@@ -19,11 +19,11 @@
 
 ## 判据（守卫）
 
-- **像素等价**：`--overlay` = `--plugin hud` = 内部 hud 回退，BMP 2764854 B / sha256 `01468478066F2C2DC728E535569FCFA412C6266DD8954BB951A55DC18FC818E7`（★ 2026-11-25 D4 版式后重算；旧 `3E72F989…` 作废）、guest dump 逐字节同（`tests/aot_overlay.cpp` ⑦ 三方 `equal=1`）。
-- `--overlay` + 无 `render` 的 `--plugin` ⇒ HUD 仍在（`apps/emulator-lift/tests/aot_overlay.cpp#overlay-with-run-only-plugin`）。
+- **像素等价**：`--plugin hud` 的 id 形式 = `hud.js` 路径形式，BMP + guest dump 逐字节同（`apps/emulator-lift/tests/aot_overlay.cpp#plugin-hud-path-form`）。
+- `--plugin hud` + 无 `render` 的 `--plugin` ⇒ HUD 仍在（`apps/emulator-lift/tests/aot_overlay.cpp#plugin-hud-with-run-only-plugin`）。
 - `--ui` ⇒ `exit 2` + `未知参数：--ui`（`apps/emulator-lift/tests/cli_aot_flags.cpp#ui-removed-unknown-arg`）。
-- `--overlay --input-plan` ⇒ `exit 5`；`--overlay --plugin hud --input-plan` ⇒ `exit 2`（预设不改互斥语义）。
-- `RenderCtx` 运行期恰好 **8** 成员（含 `profile`；2026-11-26 起加回 `config` —— `--overlay` 的 HUD 插件也要能读写 `plugin-config.json`，与经典回退 HUD 的 `host.config` 同一份桥）。
+- `--overlay` ⇒ `exit 2` + `未知参数：--overlay`（`apps/emulator-lift/tests/cli_aot_flags.cpp#overlay-removed-unknown-arg`）。
+- `RenderCtx` 运行期恰好 **8** 成员（含 `profile`；2026-11-26 起加回 `config` —— `--plugin hud` 的 HUD 插件也要能读写 `plugin-config.json`，与经典回退 HUD 的 `host.config` 同一份桥）。
 
 ## 读数（2026-11-25 / win32 / RelWithDebInfo）
 

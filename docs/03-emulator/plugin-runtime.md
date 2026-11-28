@@ -1574,33 +1574,41 @@ int global `0xb1b6` → `|0x10` → 写回（`BATTLE_HELP_GLOBAL_ID` / `BATTLE_H
 
 ### 4.17 ADV 日文 hover 叠层（2026-11-28）
 
-- **目标**：中文资源 + Amayui CN 为底；**hover 到 ADV 区域**时用**不透明叠层**显示**该页日文原文**。
+- **目标**：中文资源 + Amayui CN 为底；**hover 到 ADV 区域**时用**半透明黑底（默认 80%）**显示**该页日文原文**。
   定位按**指令 site**（`show-text 0x6e` / `display-furigana 0x196` / `end-text-line 0x6f`）反查，**不做文本匹配**
-  （字体映射非双射、日↔中非双射）。允许一帧延迟。
+  （字体映射非双射、日↔中非双射）。允许一帧延迟；`game.script !== 该页 script`（含 `undefined`）⇒ **不画**。
 - **索引**（生成物，⛔ 不入库）：`pnpm tools adv-overlay-index gen --write` → `dist/adv-overlay/`
   （schema **v2**）。**`--overlay-index` 可省略**：默认按 exe 相对路径/`LIFT_ADV_OVERLAY_DIR` 找
   `dist/adv-overlay`（命中打一行；找不到 ⇒ `available=false`）。分组 = **页级**（切页符 `wait-for-input 0x72`）：
   基线日文按 page 与产物 site 对齐（453/453 支页数相等）；每页 `tokens` 按基线行序 =
   `[{kind:"text"}` | `{kind:"ruby",word,reading}]`；`japanese`/`furigana` 是兼容投影。
   非字面量 `show-text (global-string …)` 不进 tokens（全量 205 条，**待核**）。
-- **宿主 `ctx.patch`（只 RunCtx）**：`{ available, reason?, lookup(script,pos), group(script,id) }`；
+- **窗口矩形**：**从脚本配置/运行状态推导**，⛔ 不按脚本名硬编码中心/下方。构建期 `layout` 读
+  `SYSTEM4.BIN` 的 `0x70` 层矩形 / `0x79` 文本原点 / `0x303` 对齐，`CALLBACK_LOAD.BIN` 的 `i080`
+  默认层选择子；运行期 `ctx.patch.layout()` + `ctx.read.global.get("int", 0)` 选层，按层矩形/原点/
+  对齐算 `{x,y,w,h}`。`adv.rect` 只作显式覆盖/索引缺字段兜底。
+  （`alignMode=1` 的垂直居中仍是实测推断，逐行精确矩形属 P3。）
+- **宿主 `ctx.patch`（只 RunCtx）**：`{ available, reason?, lookup(script,pos), group(script,id), layout() }`；
   索引懒加载（manifest 白名单 + 逐脚本 JSON）；缺/坏 ⇒ `available=false` + `undefined`，不崩；
   参数错 TypeError。`patchLookup.page == groupId`（索引无物理页号）。
-- **字体**：插件 UI 默认 **Std（标准字体）**；`--std-font <绝对路径>`（`--jp-font` 为同值别名），
+- **字体/颜色**：插件 UI 默认 **Std（标准字体）**；`--std-font <绝对路径>`（`--jp-font` 为同值别名），
   缺省自动找 `LIFT_STD_FONT_PATH` → `YuGothM.ttc` → `msyh.ttc`；`DrawStyle.font:"std"|"host"|"jp"`
   （`jp` = std 别名；text/measure；rect 上 TypeError）。**Amayui CN（host）只用于 GDI/游戏文本**，
   插件显式 `font:"host"` 才用；Std 缺/坏 ⇒ warn 后退回 host。
+  叠层颜色在 `adv` 域：`bg` 缺省 `#000000CC`（80% 黑）、`fg` 缺省 `#F0F0F0`、`rubyFg` 缺省同 fg、
+  `rubySize` 缺省 12；非法颜色 ⇒ warn + 缺省。
 - **插件 `scripts/plugins/adv-jp-hover.ts`**：任意脚本订阅三个 opcode；`(script, groupId)` 变化才取 `group()`；
-  `render` 里 `game.mouse()` 命中 `adv` 配置域（`x/y/w/h`，缺省 `250,280,800,200`）⇒
-  不透明 `draw.rect` + 逐行 `draw.text`（默认 Std）；`ruby: 1` 内联 `（よみ）`；
-  `hover: 1` 是**诊断口**（截图用，⛔ 不是产品行为）。PUA/C0 控制符在显示时滤掉。
+  `render` 只在 `game.script === groupScript` 且 `game.mouse()` 命中矩形时画；`draw.rect` 用 `bg`（alpha 合成）
+  + 逐行 `draw.text`（默认 Std）；**振假名**：`ruby` token 的 reading 以 `rubySize` 画在 word 正上方、
+  按 word 屏幕宽居中，含 ruby 的行行高增加；排版按 group/矩形/字号缓存。`hover: 1` 是诊断口。
+  PUA/C0 控制符在显示时滤掉。
 - **用法**（从仓根）：
   `--plugin adv-jp-hover --overlay-index dist/adv-overlay --std-font <Sarasa 绝对路径>`
   （索引/字体都可省略：默认按 exe 相对路径找，dev 下即 `dist/adv-overlay` 与 Sarasa）。
 - **门禁**：`plugin-patch-index`、`plugin/patch-api`、`ui-draw-font-*`、`quickts/ts-plugins-compile`；
-  真 exe 截图（SN0000 第 0 页）作人工验收。
+  真 exe 截图（SN0000 第 0 页 / 菜单不响应 / 振假名）作人工验收。
 - **边界**：逐行精确矩形（P3）、backlog/读档重放（可能不刷新）、人名/说话人（不在 0x6e 系）、
-  ruby 真排版（现在只是内联括号）、索引分发/LFS/许可未定。
+  索引分发/LFS/许可未定。
 
 ### 4.18 多插件：一个 context + 顶层注册（最终形态，2026-11-28）
 
@@ -1616,6 +1624,7 @@ int global `0xb1b6` → `|0x10` → 写回（`BATTLE_HELP_GLOBAL_ID` / `BATTLE_H
 - 运行期 `at/once/task/render` 抛到最外层 ⇒ **log + 忽略**；render 按注册顺序逐个隔离
   （一个坏 module 只跳自己）；`ctx.fail`/timeout 仍按合同。
 - `ctx.at` 是**一条共享链**：插件自己决定是否 `next()`；不调 = 截断后续插件。
+- **`--overlay` 已删除**；`hud.js` 仍是普通插件（`--plugin hud` / `--plugin hud.js`），与其它插件同时列时按注册顺序各自 render（同一个叠层 host，不跑第二套 UI 运行时）。
 - **readout**：host 只打 `plugin: <name>`；状态/内容由插件自己 `log`。
 - **`--plugin-param`**：JSON object，按 domain/key 覆盖 appdata 的 `plugin-config`（测试/诊断，不落盘）；
   `ctx.params` 只是覆盖值的扁平 string 视图（测试用）；主业务读 `ctx.config`。
