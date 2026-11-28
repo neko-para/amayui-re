@@ -86,6 +86,12 @@ const CORE_FILES = [
   //   它也是**宿主 I/O** 面（与 appdata 同一条：插件能碰到的文件系统只经宿主）⇒ 逐文件登记。
   'apps/emulator-lift/src/plugin/plugin_config.h',
   'apps/emulator-lift/src/plugin/plugin_config.cpp',
+  // ★ 2026-11-28（B 片）：`ctx.patch` 的 ADV 日文反查索引（manifest 白名单 + 逐脚本懒加载）与
+  //   它的**语言无关值头**。索引是宿主 I/O（第二个 include nlohmann 的插件 TU）⇒ 同样逐文件登记；
+  //   `runtime/patch_view.h` 是值类型头（⛔ 无 nlohmann / ⛔ 无 JS），与 `runtime/config.h` 同一条。
+  'apps/emulator-lift/src/plugin/plugin_patch_index.h',
+  'apps/emulator-lift/src/plugin/plugin_patch_index.cpp',
+  'apps/emulator-lift/src/runtime/patch_view.h',
   'apps/emulator-lift/src/plugin/guest_read.h',
   'apps/emulator-lift/src/plugin/guest_read.cpp',
   // ★ S1（2026-11-25）：`--plugin <id|path>` 的纯解析器（id 语法 + 两处非递归根）。它不碰 guest /

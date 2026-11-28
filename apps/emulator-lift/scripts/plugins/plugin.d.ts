@@ -225,6 +225,16 @@ declare module "@amayui/lift-plugin" {
         readonly bold?: boolean;
         readonly key?: string;
         readonly z?: number;
+        /**
+         * 主 face 选择（C 片；只对 `text` / `measure` 有意义）：
+         * · 缺省 / `"host"` = 宿主主 face（Amayui CN；与不写这一项逐字相同）；
+         * · `"jp"` = 第二主 face（宿主 `--jp-font <绝对路径>`；画日文原文用）。
+         *   ⛔ 宿主没配 / 文件坏了 ⇒ 宿主侧退回 host（同字宽、不崩），**不抛错**。
+         * ⛔ 未知值 / 非字符串 ⇒ TypeError；在 `rect` 上传它 ⇒ TypeError（没有文本可画）。
+         * ★ 宿主**不向插件暴露**"第二 face 到底装上没有"（没有 `available`）：选 `"jp"` 就是
+         *   请求这个通道，缺席由宿主退回 host —— 同一份插件在两种环境都能跑。
+         */
+        readonly font?: "host" | "jp";
         /** 以下字段运行期**不支持**（TypeError）；留在类型里只为示例展示"不支持"的写法。 */
         readonly stroke?: string;
         readonly width?: number;

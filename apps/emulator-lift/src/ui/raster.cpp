@@ -105,7 +105,7 @@ bool resolveOne(const Element& e, const CanvasOrigin& canvas, int picture_x, int
     out->font_px = scaleRef(e.font_size, canvas.scale, true);
     int w = 0;
     int h = 0;
-    if (!measureText(e.text, out->font_px, e.bold, font, &w, &h, err)) return false;
+    if (!measureText(e.text, out->font_px, e.bold, font, &w, &h, err, e.font_face)) return false;
     out->w = std::max(1, w);
     out->h = std::max(1, h);
     return true;
@@ -125,7 +125,7 @@ void putPixel(std::vector<std::uint8_t>& rgba, int width, int height, int x, int
 bool drawText(std::vector<std::uint8_t>& rgba, int img_w, int img_h, int origin_x, int origin_y,
               const Element& e, int font_px, FontEngine& font, std::string* err) {
     HostTextMetrics metrics;
-    if (!font.metrics(font_px, e.bold, &metrics)) {
+    if (!font.metrics(font_px, e.bold, &metrics, e.font_face)) {
         if (err) *err = "宿主字体不可用（LIFT_HOST_FONT_PATH）⇒ 无法栅格化 UI 文本";
         return false;
     }
@@ -135,7 +135,7 @@ bool drawText(std::vector<std::uint8_t>& rgba, int img_w, int img_h, int origin_
     while (i < e.text.size()) {
         const char32_t cp = nextCodepoint(e.text, &i);
         GlyphMask glyph;
-        if (!font.glyph(cp, font_px, e.bold, &glyph)) {
+        if (!font.glyph(cp, font_px, e.bold, &glyph, e.font_face)) {
             if (err) *err = "宿主字体不可用（LIFT_HOST_FONT_PATH）⇒ 无法栅格化 UI 文本";
             return false;
         }
@@ -172,9 +172,9 @@ bool drawsBefore(const Element& a, const Element& b) {
 }
 
 bool measureText(const std::string& text, int pixel_size, bool bold, FontEngine& font, int* w, int* h,
-                 std::string* err) {
+                 std::string* err, FontFace face) {
     HostTextMetrics metrics;
-    if (!font.metrics(pixel_size, bold, &metrics)) {
+    if (!font.metrics(pixel_size, bold, &metrics, face)) {
         if (err) *err = "宿主字体不可用（LIFT_HOST_FONT_PATH）⇒ 无法度量 UI 文本";
         return false;
     }
@@ -183,7 +183,7 @@ bool measureText(const std::string& text, int pixel_size, bool bold, FontEngine&
     while (i < text.size()) {
         const char32_t cp = nextCodepoint(text, &i);
         GlyphMask glyph;
-        if (!font.glyph(cp, pixel_size, bold, &glyph)) {
+        if (!font.glyph(cp, pixel_size, bold, &glyph, face)) {
             if (err) *err = "宿主字体不可用（LIFT_HOST_FONT_PATH）⇒ 无法度量 UI 文本";
             return false;
         }

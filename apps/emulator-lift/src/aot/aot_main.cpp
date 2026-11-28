@@ -126,6 +126,8 @@ void usage() {
         "  --scale-filter nearest|linear  放大滤波器（缺省 linear）\n"
         "  --baseline-lift <N>        基线补偿的默认字号像素（0..64；缺省 = 编译期 kBaselineLift）\n"
         "  --baseline-lift-by-size 0|1  1 = 按字号查表（缺省）；0 = 全字号固定 --baseline-lift\n"
+        "  --jp-font <绝对路径>      第二主 face（日文；插件 ctx.draw 的 style.font:\"jp\"）\n"
+        "                           缺省 = 不配置 ⇒ font:\"jp\" 退回宿主 face；⛔ 不猜路径\n"
         "\n"
         "★ env（缺省不设 = 不做）：\n"
         "  LIFT_FAULT_DUMP=<spec>   guest fault 时 dump 内存（spec 见 docs/03-emulator/measurement.md）\n"
@@ -171,6 +173,19 @@ bool parseU32Hex(const std::string& s, std::uint32_t* out) {
     if (end == p || *end != '\0' || v > 0xFFFFFFFFull) return false;
     *out = static_cast<std::uint32_t>(v);
     return true;
+}
+
+// `--jp-font` 的路径判据：**绝对路径**（或空 = 不配置）—— ⛔ 不默认猜路径、不解析相对路径。
+//   · win32：`X:\…` / `X:/…` / `\\server\…`（含 `\\?\`）；
+//   · POSIX：`/…`。
+//   ★ 不碰文件系统（不 canon / 不 `exists`）：这里只判**形状**；文件在不在由 `FontEngine`
+//     首次使用时报（一行 warn + 退回 host）。
+bool isAbsoluteHostPath(const std::string& path) {
+    if (path.empty()) return false;
+    if (path[0] == '/' || path[0] == '\\') return true;
+    const unsigned char c0 = static_cast<unsigned char>(path[0]);
+    const bool drive = (c0 >= 'A' && c0 <= 'Z') || (c0 >= 'a' && c0 <= 'z');
+    return drive && path.size() >= 3 && path[1] == ':' && (path[2] == '/' || path[2] == '\\');
 }
 
 }  // namespace
@@ -221,6 +236,12 @@ int main(int argc, char** argv) {
     bool baseline_lift_set = false;
     bool baseline_lift_by_size = true;
     bool baseline_lift_by_size_set = false;
+    // ★ C 片：`--jp-font <绝对路径>`（第二主 face；插件 `ctx.draw.*` 的 `style.font:"jp"`）。
+    //   · 缺省空 = 不配置 ⇒ `font:"jp"` 在宿主侧退回 host（同字宽 / 不崩）；
+    //   · ⛔ 不默认猜路径（必须显式绝对路径）；相对路径 ⇒ exit 2（见下面的校验）；
+    //   · 落点与 `--baseline-lift` 同一段（任何 `FontEngine` / `SdlWindow` 使用之前）。
+    std::string jp_font;
+    bool jp_font_set = false;
     // ★ `--profile-slow-frames <ms>`（缺省不给 = 关；**必须与 `--profile` 同给** ⇒ 见下面的校验）。
     //   为什么单独记一个 bool：值 0 也是"给了这个 flag"（= 显式关），⛔ 不要靠 `!= 0` 判"给没给"。
     bool profile_slow_frames_set = false;
@@ -414,6 +435,28 @@ int main(int argc, char** argv) {
             }
             baseline_lift_by_size = v == "1";
             baseline_lift_by_size_set = true;
+        } else if (a == "--jp-font") {
+            // ★ C 片：第二主 face（日文）。**只收绝对路径**（空串不是"关掉"；要关就不给这个参数）
+            //   —— 相对路径的含义取决于 cwd，会在"构建树 / exe 目录 / 用户目录"之间漂移，
+            //   而字体来源必须是可复述的读数。⛔ 不默认猜 `corpus/…/SarasaGothicJ/…`（不随仓分发）。
+            std::string v;
+            if (!needValue("--jp-font", &v)) return 2;
+            if (!isAbsoluteHostPath(v)) {
+                std::fprintf(stderr,
+                             "emulator-lift-aot: --jp-font 需要**绝对路径**（收到 `%s`）⇒ exit 2"
+                             "（⛔ 不猜路径 / 不解析相对路径；不给这个参数 = 不配置第二 face）\n",
+                             v.c_str());
+                return 2;
+            }
+            if (jp_font_set && v != jp_font) {
+                std::fprintf(stderr,
+                             "emulator-lift-aot: --jp-font 给了两份不同的路径（`%s` / `%s`）⇒ exit 2"
+                             "（⛔ 不静默取一个）\n",
+                             jp_font.c_str(), v.c_str());
+                return 2;
+            }
+            jp_font = v;
+            jp_font_set = true;
         } else if (a == "--skip-logo") {
             // ★ 与已退役解释器臂同一条：只置一个 bool（一次性 latch，语义在 aot_run.cpp）。
             run_opts.skip_logo = true;
@@ -925,16 +968,18 @@ int main(int argc, char** argv) {
         if (fileExists(candidate)) hud_fallback_script = candidate;
     }
 
-    // ---- 宿主字体配置：`--baseline-lift` / `--baseline-lift-by-size` **落在这里** ----
+    // ---- 宿主字体配置：`--baseline-lift` / `--baseline-lift-by-size` / `--jp-font` **落在这里** ----
     //   ★ 必须在**任何** `FontEngine` / `SdlWindow` 使用之前：`SdlWindow::init` 会为
     //     HUD（`--overlay` / 内部 hud 回退）建 `FontEngine`（R5），`AotHost` 里也有引擎 ⇒ 晚于它就不再是"缺省配置"。
-    //   ★ 缺省（两个参数都不给）⇒ **不调用** `fontSetConfig`：进程里生效的就是 `fontDefaultConfig()`
-    //     那一份（`kBaselineLift` + by_size=true），与"只改代码不动配置"逐位相同。
+    //   ★ 缺省（三个参数都不给）⇒ **不调用** `fontSetConfig`：进程里生效的就是 `fontDefaultConfig()`
+    //     那一份（`kBaselineLift` + by_size=true + `jp_path` 空），与"只改代码不动配置"逐位相同
+    //     ⇒ ⛔ 不传 `--jp-font` 时宿主字体的行为 / 缓存 / 基线逐字节不变。
     //   ★ `fontSetConfig` 自己 bump 代际 ⇒ 已存在的引擎会在下次取字 / 度量时清缓存（`syncConfigEpoch`）。
-    if (baseline_lift_set || baseline_lift_by_size_set) {
+    if (baseline_lift_set || baseline_lift_by_size_set || jp_font_set) {
         lift::FontConfig cfg = lift::fontDefaultConfig();
         if (baseline_lift_set) cfg.baseline_lift = baseline_lift;
         if (baseline_lift_by_size_set) cfg.baseline_lift_by_size = baseline_lift_by_size;
+        if (jp_font_set) cfg.jp_path = jp_font;
         lift::fontSetConfig(cfg);
     }
 
