@@ -40,6 +40,7 @@
 
 #include "plugin/plugin_appdata.h"
 #include "plugin/plugin_config.h"
+#include "plugin/plugin_patch_index.h"
 #include "runtime/edit_sink.h"
 #include "runtime/intent_executor.h"
 #include "runtime/intent_queue.h"
@@ -96,6 +97,11 @@ public:
     // 返回 false ⇒ 配置文件坏（调用方 **exit 2**）；true 时 `available=false` 只是"没有 appdata"。
     bool attachConfig(std::string* err);
 
+    // `ctx.patch`：`--overlay-index <dir>`（**在 `init` / `initFromFile` 之前**由 `aot_main` 调）。
+    // 返回 false ⇒ manifest 缺失 / 坏（调用方 **warn + 继续**，⛔ 不是 exit 2）；
+    // 逐脚本 JSON 的坏 / 缺是**首次查询**时才发现（同样降级，不崩）。
+    bool attachPatchIndex(const std::string& dir, std::string* err);
+
     // `ctx.draw.text` / `ctx.draw.measure` 的生产字体来源（**非拥有**）。`nullptr` = 没接。
     void setFont(lift::FontEngine* font);
 
@@ -141,6 +147,18 @@ public:
     std::string appDataPath() const override { return appdata_.path(); }
     lift::plugin::AppDataStat appDataStat(const std::string& rel) override {
         return appdata_.stat(rel);
+    }
+    // ---- Patch（ADV 日文反查；同步宿主 I/O；只 RunCtx）----
+    //   ★ 未接索引 / 索引坏 ⇒ `available=false` + `lookup/group` false（JS 侧 `undefined`）。
+    bool patchAvailable() const override { return patch_.available(); }
+    std::string patchReason() const override { return patch_.reason(); }
+    bool patchLookup(const std::string& script, std::uint32_t pos,
+                     lift::PatchLookup* out) override {
+        return patch_.lookup(script, pos, out);
+    }
+    bool patchGroup(const std::string& script, std::uint32_t id,
+                    lift::PatchGroup* out) override {
+        return patch_.group(script, id, out);
     }
     // ---- Config（同步宿主 I/O；**RunCtx 与 RenderCtx 两面都有**）----
     bool available() const override { return config_.available(); }
@@ -239,6 +257,8 @@ private:
     std::unique_ptr<ui::PluginScript> script_;
     PluginAppData appdata_;
     PluginConfig config_;
+    // ★ ADV 日文反查索引（`ctx.patch`）：懒加载 + 窄查询；没 `--overlay-index` ⇒ available=false。
+    PluginPatchIndex patch_;
     Budget budget_{};
 
     const ui::UiHostOps* host_ops_ = nullptr;

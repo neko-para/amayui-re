@@ -121,6 +121,7 @@ void usage() {
         "  --ui-input=consume|pass    注入点击是否也过叠层命中路由（缺省 consume；也收 --ui-input consume|pass）\n"
         "  --plugin <id|path>         用这份 ES module 当插件（与 --control-root 互斥）\n"
         "  --plugin-param k=v         给插件的只读参数（可重复；重复 key ⇒ exit 2）\n"
+        "  --overlay-index <dir>      ADV 日文反查索引目录（生成物；缺省不接 ⇒ ctx.patch.available=false）\n"
         "  --scale auto|数值          窗口客户区 = round(1280×s)×round(720×s)（缺省 1.0；headless 下不生效）\n"
         "  --scale-filter nearest|linear  放大滤波器（缺省 linear）\n"
         "  --baseline-lift <N>        基线补偿的默认字号像素（0..64；缺省 = 编译期 kBaselineLift）\n"
@@ -186,6 +187,9 @@ int main(int argc, char** argv) {
     std::string exe_path;
     std::string game_dir;
     std::string appdata_dir;
+    // ★ B 片：`--overlay-index <dir>`（ADV 日文反查索引目录；缺省不接）。⛔ 不猜 `dist/adv-overlay`
+    //   —— 路径是显式输入（含日文原文的生成物不随包分发，落在哪由调用方决定）。
+    std::string overlay_index_dir;
     // ★ C7：`--vfs-cache-mb`（缺省 256 MiB；0 = 关）。`_set` 单独记：值 0 也是"给了这个 flag"。
     std::uint64_t vfs_cache_mb = 256;
     bool vfs_cache_mb_set = false;
@@ -289,6 +293,8 @@ int main(int argc, char** argv) {
             if (!needValue("--game-dir", &game_dir)) return 2;
         } else if (a == "--appdata") {
             if (!needValue("--appdata", &appdata_dir)) return 2;
+        } else if (a == "--overlay-index") {
+            if (!needValue("--overlay-index", &overlay_index_dir)) return 2;
         } else if (a == "--vfs-cache-mb") {
             // ★ C7：只读安装树内容缓存的字节预算（MiB；0 = 关；缺省 256）。
             //   **只收十进制非负整数**：`strtoull("-1")` 会静默回绕成巨大值 ⇒ 负号 / 小数 / 垃圾一律 exit 2。
@@ -1142,6 +1148,25 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "emulator-lift-aot: --plugin 配置装载失败（exit 2）：%s\n",
                              config_err.c_str());
                 return 2;
+            }
+        }
+        // ★ B 片：`ctx.patch` 的 ADV 日文反查索引（`--overlay-index <dir>`；**在 `initFromFile`
+        //   之前**装）。缺省不传 ⇒ 不调 attach ⇒ `available=false`（正常）；给了但清单缺失 / 坏
+        //   ⇒ **一行 warn + 继续**（插件能力缺失不是启动失败，⛔ 不 exit 2 —— 与 appdata 同口径）。
+        if (!overlay_index_dir.empty()) {
+            std::string patch_err;
+            if (!plugin_host->attachPatchIndex(overlay_index_dir, &patch_err)) {
+                std::fprintf(stderr, "emulator-lift-aot: [plugin] ctx.patch 不可用：%s\n",
+                             patch_err.c_str());
+                std::fflush(stderr);
+            } else {
+                // 部分可用（manifest 有 mismatch）也要说出来：那是"有些脚本查不到"的唯一消息面。
+                const std::string patch_note = plugin_host->patchReason();
+                if (!patch_note.empty()) {
+                    std::fprintf(stderr, "emulator-lift-aot: [plugin] ctx.patch：%s\n",
+                                 patch_note.c_str());
+                    std::fflush(stderr);
+                }
             }
         }
         std::string plugin_err;

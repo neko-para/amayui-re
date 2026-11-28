@@ -213,6 +213,10 @@ bool PluginHost::attachConfig(std::string* err) {
     return config_.attach(appdata_.path(), err);
 }
 
+bool PluginHost::attachPatchIndex(const std::string& dir, std::string* err) {
+    return patch_.attach(dir, err);
+}
+
 // =====================================================================================
 // ReadPointObserver（唯一入口）
 // =====================================================================================

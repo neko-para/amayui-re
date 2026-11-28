@@ -264,13 +264,23 @@ struct Fixture {
     // 从**任意绝对路径**装载（`origin` = 该路径：QJS 的 import 根 = 它的目录）。
     // ★ 路径形式走 `PluginHost::initFromFile`（与生产的 `--plugin <路径>` 同一条；⛔ 不要测试
     //   自己读源码再 `init` —— 那会漏掉 initFromFile 的读文件 / 日志归属面）。
+    // ★ `patch_index_dir` 非空 ⇒ 在 `initFromFile` **之前** `attachPatchIndex`（与 `aot_main`
+    //   的装配顺序一致；`--overlay-index` 是 `ctx.patch` 的唯一来路）。
     bool loadFile(const std::string& path, const std::map<std::string, std::string>& params = {},
-                  const lift::ui::UiHostOps* host_ops = nullptr) {
+                  const lift::ui::UiHostOps* host_ops = nullptr,
+                  const std::string& patch_index_dir = {}) {
         host = std::make_unique<lift::plugin::PluginHost>();
         // ★ 预算（D5 的 2 ms / 100k 是**运行时口径**，不是本用例的判据）：这里放宽到
         //   500 ms / 1e7 ops —— 只为让"QJS 冷启动（第一次 JS_Call + 若干个对象分配）"不把
         //   用例变成随机红。⛔ 生产值仍只有一份（`runtime/budget.h`）。
         host->setBudget(lift::plugin::Budget{500'000'000ull, 10'000'000u});
+        if (!patch_index_dir.empty()) {
+            std::string patch_err;
+            if (!host->attachPatchIndex(patch_index_dir, &patch_err)) {
+                load_error = patch_err;
+                return false;
+            }
+        }
         // ★ 装配顺序与 `aot_main` **一致**：`init`（编译 + 沙箱）→ `attachMemory`（Edit/Read）。
         //   `host_ops` 只在需要判"profile 桥有没有被调到"的用例里给（`plugin/render-stored-runctx-rejected`）。
         if (!host->initFromFile(path, params, host_ops, &load_error)) return false;
@@ -279,8 +289,9 @@ struct Fixture {
     }
 
     bool load(const std::string& file, const std::map<std::string, std::string>& params = {},
-              const lift::ui::UiHostOps* host_ops = nullptr) {
-        return loadFile(fixturePath(file), params, host_ops);
+              const lift::ui::UiHostOps* host_ops = nullptr,
+              const std::string& patch_index_dir = {}) {
+        return loadFile(fixturePath(file), params, host_ops, patch_index_dir);
     }
 
     // ★ S1：参考入口（config > params > 默认、自带 TITLE 门）在根 `load-save.ts` —— 与 e2e
@@ -639,6 +650,57 @@ void caseConfigRoundtrip() {
     LIFT_CHECK(after.find("keep.me") != std::string::npos);
     LIFT_CHECK(after.find("untouched") != std::string::npos);
     LIFT_CHECK(after.find("temp") == std::string::npos);  // delete 过的 key 不落盘
+}
+
+// =====================================================================================
+// `plugin/patch-api`（B 片）：`ctx.patch` 的**正 / 负**两臂
+//
+// 判据（红了意味着什么）：
+//   · 正臂（`Fixture::load(..., patch_index_dir=fixtures/adv-index)`）：`ctx.patch.available=true`、
+//     夹具索引的 `lookup` / `group` 读数逐项对（2 页 / 3 site；含 furigana 与 `japanese: []`
+//     的空页）；参数类型错一律 TypeError；
+//   · 负臂（**不** attach 索引）：`available=false`、`reason` 缺省、`lookup/group` 返回
+//     `undefined`（⛔ 不崩、⛔ 不编 group），参数类型错照样 TypeError。
+// ★ 索引只在 `initFromFile` **之前** attach（与 `aot_main --overlay-index` 的装配顺序一致）；
+//   夹具 JS 不拿路径（插件没有"任意路径"的口子）。
+// =====================================================================================
+void casePatchApi() {
+    lift_test::g_current_case = "plugin/patch-api";
+    Fixture f;
+    LIFT_CHECK(f.mem_ok && f.win_ok);
+    if (!f.mem_ok || !f.win_ok) return;
+    const bool loaded = f.load("patch-api.js", {{"probe", "patch-api"}}, nullptr,
+                               fixturePath("adv-index"));
+    LIFT_CHECK(loaded);
+    if (!loaded) {
+        std::fprintf(stderr, "  load error: %s\n", f.load_error.c_str());
+        return;
+    }
+    f.pump();  // start：读 ctx.patch + 参数校验 → finish(0, "patch ok")
+    dumpFail(f);
+    LIFT_CHECK(!f.host->failed());
+    LIFT_CHECK(f.host->finished());
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.host->finishCode()), 0);
+    LIFT_CHECK(f.host->finishReason() == "patch ok");
+    if (f.host->failed()) std::fprintf(stderr, "  finish reason: %s\n", f.host->finishReason().c_str());
+
+    // ---- 负臂：没有 --overlay-index ⇒ available=false，但 ctx.patch 仍是普通对象 ----
+    Fixture g;
+    LIFT_CHECK(g.mem_ok && g.win_ok);
+    if (!g.mem_ok || !g.win_ok) return;
+    const bool loaded2 = g.load("patch-api.js", {{"probe", "patch-missing"}});
+    LIFT_CHECK(loaded2);
+    if (!loaded2) {
+        std::fprintf(stderr, "  load error: %s\n", g.load_error.c_str());
+        return;
+    }
+    g.pump();
+    dumpFail(g);
+    LIFT_CHECK(!g.host->failed());
+    LIFT_CHECK(g.host->finished());
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(g.host->finishCode()), 0);
+    LIFT_CHECK(g.host->finishReason() == "patch unavailable ok");
+    if (g.host->failed()) std::fprintf(stderr, "  fail reason: %s\n", g.host->failReason().c_str());
 }
 
 // =====================================================================================
@@ -4148,6 +4210,8 @@ int main() {
     caseApiSurface();
     caseSaveMissingPrecheck();
     caseConfigRoundtrip();
+    // ---- B 片：`ctx.patch`（ADV 日文反查索引；只 RunCtx）----
+    casePatchApi();
     caseConfigHostPause();
     caseGlobalReadModifyWrite();
     caseCallbackCpuBudget();
