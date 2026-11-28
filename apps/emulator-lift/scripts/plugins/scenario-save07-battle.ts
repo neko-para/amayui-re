@@ -1,4 +1,5 @@
 // scripts/plugins/scenario-save07-battle.ts —— **可跑样例**：启动到 TITLE → 载入存档 007 → 结束回合 → 決定 → 进战斗
+// ★ 测试驱动，**不是发行插件**（分类见 README「目录里哪些是发行内容」）。
 //
 // 这就是「新场景怎么写」的样板：**不重写载入存档那一段**（那是 `save.ts` 的 `loadSave`），
 // 也不重写"启动到 TITLE"那一段（那是 `boot-to-title.ts` 的 `bootToTitle`）；只写"载入完成之后"

@@ -1,4 +1,5 @@
 // scripts/plugins/scenario-save10-field.ts —— **复现**「载入存档 10 → 在 FIELD 点 (540,450) → 退出」
+// ★ 测试驱动，**不是发行插件**（分类见 README「目录里哪些是发行内容」）。
 //
 // 三段组合（v2）：`bootToTitle(t)` → `loadSave(t, slot, …)` → 本文件的场景 —— 一条 `ctx.task` 的
 // 顺序 `await`。它是**一条可复跑的复现入口**（不是产品场景）：所有翻页都走 `loadSave` 的真翻页

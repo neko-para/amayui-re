@@ -1,4 +1,5 @@
 // scripts/plugins/quit-at-title.ts —— **TITLE → Quit** 的 e2e 驱动器（CTest `aot-quit-exit` 用；v2）
+// ★ 测试驱动，**不是发行插件**（分类见 README「目录里哪些是发行内容」）。
 //
 // 判据（红了意味着什么）：TITLE 的输入回调段门命中之后，点一次 **Quit**（1280×720 参考系的
 //   `(1180,640)`），guest 自己的退出路径（`Command_Exit_Exception` 的 catch 续延 → `ExitProcess`）

@@ -36,6 +36,16 @@ scripts/plugins/
   （loader 不补扩展名；见下节）。★ 2026-11-28（T1）起**发行插件本身就是 `.ts`**（12 个），
   类型档 = `pnpm typecheck` 的 `plugins/tsconfig.json`（`strict` + `erasableSyntaxOnly`）。
 
+### 目录里哪些是"发行内容"
+
+- **用户面 / 发行插件**：`field-point-visible.ts`（FIELD 静态门；`--plugin field-point-visible`）。另有
+  `load-save.ts` 是**载入存档的参考入口**（也常被测试驱动）。
+- **测试驱动（⛔ 不是发行内容）**：`quit-at-title.ts`（`aot-quit-exit`）、`scenario-save07-battle.ts`、
+  `scenario-save10-field.ts`、`scenario-fellow-switch.ts`（`aot-stress-fellow-switch`）。它们只服务
+  CTest / 复现；不要在发行说明里把它们当插件卖点。
+- 它们与 `lib/` 必须同处根目录，**不是**因为"发行"，而是因为 **import 根 = 入口目录**：入口若搬进子目录，
+  `./lib/*` 会越根被 QJS 拒。 ⇒ 分类靠本说明与文件头注释，**不靠目录位置**。
+
 ## `.ts` 插件（E1）
 
 宿主**直接装载** `.ts` / `.mts`，运行时不依赖 Node / tsc：`--plugin <路径>.ts`，或

@@ -1,4 +1,5 @@
 // scripts/plugins/scenario-fellow-switch.ts —— **复现**「载入存档 009 → 进 FELLOW → 立绘来回切换 3 轮（6 次）」
+// ★ 测试驱动，**不是发行插件**（分类见 README「目录里哪些是发行内容」）。
 //
 // 它是 `scripts/recipes/fellow-switch.plan` 的**取代件**（那个 `.plan` 的文件头已注明）。为什么换掉配方：
 //   · 配方第 4 步之前用的是**硬编码行 y=626**（只在读档界面**第 1 页** `LOAD 000..009` 成立）；
