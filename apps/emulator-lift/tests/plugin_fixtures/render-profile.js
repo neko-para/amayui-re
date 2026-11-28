@@ -6,7 +6,7 @@
 //   ② `ctx.profile.end()` 返回与旧 UiScript `host.profileEnd()` **同形**的 `{ok,text,error}`
 //      （S2 复审 I3：HUD 要判报告文本里的 `INVALID`）—— ⛔ 不是 undefined、⛔ 失败不抛；
 //   ③ 宿主失败 ⇒ `end()` 回 `{ok:false, error:<why>, text:""}`（结果对象，不是异常）。
-// ★ mode 由 `--plugin-param mode=` 给（ok / fail-begin / fail-end）：C++ 侧按画出来的文本判。
+// ★ mode 由 `ctx.params.mode` 给（`--plugin-param` 覆盖的扁平测试视图；ok / fail-begin / fail-end）：C++ 侧按画出来的文本判。
 const plugin = {
     name: "render-profile",
     render(ctx) {

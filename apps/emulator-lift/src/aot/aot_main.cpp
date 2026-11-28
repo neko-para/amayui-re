@@ -165,7 +165,8 @@ void usage() {
         "  --plugin <id|path>         装载一个 ES module 插件（可重复；全部在**同一个 QJS context**；\n"
         "                             模块顶层 registerPlugin；重复的同一份文件 ⇒ warn + 跳过）\n"
         "  （多个 --plugin：start / render 都按注册顺序；tick.input 全插件共享一个队列）\n"
-        "  --plugin-param k=v         给插件的只读参数（可重复；重复 key ⇒ exit 2；多个 --plugin 时全局共享）\n"
+        "  --plugin-param <json>      给插件的 JSON 覆盖（可重复；例 --plugin-param '{\"adv\":{\"x\":250}}'；\n"
+        "                             逐 domain 的 key 浅合并、后写覆盖；只改内存视图、不落盘；多个 --plugin 共享）\n"
         "  --overlay-index <dir>      ADV 日文反查索引目录（缺省 = 按 exe 目录自动找 dist/adv-overlay；\n"
         "                             命中时打一行 `--overlay-index ⇒ <path>`；⛔ 不猜 appdata）\n"
         "  --scale auto|数值          窗口客户区 = round(1280×s)×round(720×s)（缺省 1.0；headless 下不生效）\n"
@@ -345,8 +346,13 @@ int main(int argc, char** argv) {
     //   · ⛔ 不隐含 `overlay`（是否开窗由 `--present` 决定；`--present headless` 也能跑）；
     //   · 与 `--control-root` 互斥 ⇒ 启动即 exit 2（两套输入写预算不能共存）。
     std::vector<std::string> plugin_specs;
-    // ★ `--plugin-param k=v`（可重复；`ctx.params` 只读；**重复 key ⇒ exit 2**，D-C2-9）。
+    // ★ `--plugin-param <json>`（可重复；JSON object：domain → key → 值）。
+    //   · **覆盖**到 `<--appdata>/plugin-config.json` 的**内存视图**上（逐 domain 的 key；不落盘）；
+    //   · 多个 flag 按出现顺序**浅合并**（同名 key 后写覆盖，其它 key 保留）；
+    //   · `plugin_params` = 覆盖值的**扁平测试视图**（`ctx.params`；key = 域内 key，值统一 string）。
+    std::vector<std::map<std::string, lift::plugin::ConfigValue>> plugin_param_overlays;
     std::map<std::string, std::string> plugin_params;
+    std::size_t plugin_param_count = 0;
     // ★ S9 `--ui-input=consume|pass`（D2 / D6 / R3；缺省 Consume）：注入点击是否也过叠层的命中
     //   路由。值域的唯一一份在 `runtime/ui_input.h` 的 `parseUiInputMode`（⛔ 不在这里另写比较）。
     //   `ui_input_set` 只用于"它是窗口参数"这条判据（`--present headless` 与 `--overlay` 同一条拒绝）。
@@ -680,23 +686,20 @@ int main(int argc, char** argv) {
             }
             plugin_specs.push_back(v);
         } else if (a == "--plugin-param") {
-            // ★ `k=v`（可重复；`ctx.params` 只读）。**重复 key ⇒ exit 2**（D-C2-9）：
-            //   ⛔ 不静默"后一个赢"——那是"我明明传了，插件读到的却是别的"这种无症状的坑。
+            // ★ `--plugin-param <json>`（可重复；**JSON object**：domain → key → 任意 JSON 值）。
+            //   ⛔ 不接受旧的 `k=v`：它不是 JSON object ⇒ exit 2 并点名（避免"我传了，插件读到的却是别的"）。
+            //   多个 flag 在**应用期**按出现顺序浅合并；解析期只把扁平测试视图写进 `plugin_params`。
             std::string v;
             if (!needValue("--plugin-param", &v)) return 2;
-            const std::size_t eq = v.find('=');
-            if (eq == std::string::npos || eq == 0) {
-                std::fprintf(stderr, "emulator-lift-aot: --plugin-param 需要 k=v 形式（收到 `%s`）\n",
-                             v.c_str());
+            std::map<std::string, lift::plugin::ConfigValue> domains;
+            std::string why;
+            if (!lift::plugin::PluginConfig::parseOverlay(v, &domains, &plugin_params, &why)) {
+                std::fprintf(stderr, "emulator-lift-aot: --plugin-param 的值非法（exit 2）：%s\n",
+                             why.c_str());
                 return 2;
             }
-            const std::string key = v.substr(0, eq);
-            const std::string value = v.substr(eq + 1);
-            if (!plugin_params.emplace(key, value).second) {
-                std::fprintf(stderr, "emulator-lift-aot: --plugin-param 的 key 重复：`%s` ⇒ exit 2\n",
-                             key.c_str());
-                return 2;
-            }
+            plugin_param_overlays.push_back(std::move(domains));
+            ++plugin_param_count;
         } else if (a == "--ui-input" || a.rfind("--ui-input=", 0) == 0) {
             // ★ S9 / D2：注入点击的叠层路由模式。两种写法都收（help 里写明）：
             //   `--ui-input=consume|pass` 与 `--ui-input consume|pass`。
@@ -845,13 +848,14 @@ int main(int argc, char** argv) {
             return 2;
         }
         // ★ S3：`--ui` 已从 CLI 面删除（⇒ 未知参数 exit 2）；这里只剩插件自己的语义。
-    } else if (!plugin_params.empty()) {
+    } else if (plugin_param_count > 0) {
         // ★ F6：`--plugin-param` 是给插件的 ⇒ 没有 `--plugin` 时它**没有消费者**。
         //   ⛔ 不静默忽略（那会让"我明明传了参数、插件却没收到"变成无症状的错）。
+        //   ★ 判据是**给了几个 flag**（⛔ 不是 `plugin_params.empty()`：`{}` 是合法覆盖、但没有消费者）。
         std::fprintf(stderr,
                      "emulator-lift-aot: --plugin-param 需要同时给 --plugin <id|path>"
                      "（收到 %zu 个参数但没有插件）⇒ exit 2\n",
-                     plugin_params.size());
+                     plugin_param_count);
         return 2;
     }
     // =====================================================================================
@@ -1300,6 +1304,16 @@ int main(int argc, char** argv) {
             if (!plugin_host->attachConfig(&config_err)) {
                 std::fprintf(stderr, "emulator-lift-aot: --plugin 配置装载失败（exit 2）：%s\n",
                              config_err.c_str());
+                return 2;
+            }
+        }
+        // ★ ②' `--plugin-param` 的覆盖层：**attachConfig 之后、initFromFiles / start 之前**装进内存。
+        //   多个 flag 按 CLI 出现顺序浅合并（`applyOverlay` 每次只改覆盖层，⛔ 不标脏 / 不写盘）。
+        for (const auto& overlay : plugin_param_overlays) {
+            std::string overlay_err;
+            if (!plugin_host->applyConfigOverlay(overlay, &overlay_err)) {
+                std::fprintf(stderr, "emulator-lift-aot: --plugin-param 覆盖失败（exit 2）：%s\n",
+                             overlay_err.c_str());
                 return 2;
             }
         }

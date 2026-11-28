@@ -321,6 +321,11 @@ bool PluginHost::attachAppData(const std::string& appdata_dir, const std::string
 
 bool PluginHost::attachConfig(std::string* err) { return cfg().attach(appdata_.path(), err); }
 
+bool PluginHost::applyConfigOverlay(const std::map<std::string, ConfigValue>& domains,
+                                    std::string* err) {
+    return cfg().applyOverlay(domains, err);
+}
+
 bool PluginHost::attachPatchIndex(const std::string& dir, std::string* err) {
     return patch_.attach(dir, err);
 }

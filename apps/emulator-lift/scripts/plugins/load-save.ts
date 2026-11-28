@@ -11,12 +11,13 @@
 //
 // 参考入口（**只是参考**；库消费者用 `./lib/save.ts` 的 `loadSave`）
 //
-// 参数来源（2026-11-25 起）：**config > --plugin-param > 默认**
+// 参数来源（2026-11-25 起）：**config > --plugin-param 的扁平视图 > 默认**
 //   · config = `<--appdata>/plugin-config.json` 的域 **`save`**（ctx.config；没 appdata ⇒ 完全回退）；
 //     key：`slot`（number）、`expect`（string[] 或逗号串）、可选 `saveDir`（string，相对 appdata 根）、
 //     `timeoutMs`（number）、`precheck`（boolean）。
-//   · params = `--plugin-param k=v`（夹具 / 诊断口）；五个 key（`slot` / `expect` / `saveDir` /
-//     `timeoutMs` / `precheck`）都支持 params 回退（后三个是 2026-11-25 加的，值 = 字符串）。
+//   · params = `--plugin-param '{"save":{"slot":7}}'` 的**扁平测试视图**（夹具 / 诊断口；覆盖也落在域
+//     `save` 上）；五个 key（`slot` / `expect` / `saveDir` / `timeoutMs` / `precheck`）都支持
+//     params 回退（后三个是 2026-11-25 加的，值 = 字符串）。
 //   · 默认：`expect` 缺 ⇒ `FIELD,SC0000` 并打一行 info；`slot` 没有默认值（缺 ⇒ `loadSave` 响亮 throw）。
 // ★ "给了"的判据是 `has()`（⛔ 不是真值）：`slot: 0` 这种 falsy 值也算给了。
 // ★ 2026-11-25：**取配置的六件事全部搬进 `./lib/settings.ts`**（`openConfigDomain` / `slotSetting` /
@@ -53,7 +54,7 @@ const DEFAULT_EXPECT: string[] = ["FIELD.BIN", "SC0000.BIN"];
 
 /**
  * 本入口的四个可选值：**唯一**的取配置入口 = `./lib/settings.ts`（2026-11-25 抽取）。
- * ★ 这里的顺序就是"config > `--plugin-param` > 默认"；`slot` 的"没给"仍交给 `loadSave`（NaN / 越界）。
+ * ★ 这里的顺序就是"`ctx.config`（含覆盖）> `ctx.params` 扁平视图 > 默认"；`slot` 的"没给"仍交给 `loadSave`（NaN / 越界）。
  *
  * @param ctx RunCtx。
  * @param domain 域对象（不可用 = null）。
@@ -84,7 +85,7 @@ const plugin = {
         if (scriptListSetting(ctx, domain, "expect", CONFIG_DOMAIN) === null) {
             log.info(
                 `load-save: expect 未给 ⇒ 用默认 ${DEFAULT_EXPECT.join(",")}` +
-                    `（写在 plugin-config.json 的 ${CONFIG_DOMAIN}.expect，或用 --plugin-param expect=FIELD,SC0000）`,
+                    `（写在 plugin-config.json 的 ${CONFIG_DOMAIN}.expect，或用 --plugin-param '{"save":{"expect":["FIELD.BIN","SC0000.BIN"]}}'）`,
             );
         }
         const slot = slotSetting(ctx, domain, undefined, CONFIG_DOMAIN);

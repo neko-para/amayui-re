@@ -12,6 +12,14 @@
 //   · `config/bad-top-level`    ：顶层不是对象 / `version` 不是 1 / `domains` 不是对象 / 缺 `domains`
 //                                 ⇒ 装载失败。
 //   · `config/bad-domain-value` ：域值不是对象 ⇒ 装载失败（点名域）。
+//   · `config/overlay-precedence`：`--plugin-param` 的覆盖层**盖在**文件值上（`get` / `has` / `all`），
+//                                 且**不触发写盘**（文件字节不变）。
+//   · `config/overlay-merge`    ：多次 `applyOverlay` = domain 内 key 浅合并（后写覆盖、其它保留；
+//                                 没有文件的 appdata 在覆盖后 flush **仍不存在**）。
+//   · `config/overlay-not-persisted`：覆盖后插件 `set` 自己的 key ⇒ 落盘的**只有**基座 + 新 key，
+//                                 覆盖值不写进文件；二次装载看不到覆盖值。
+//   · `config/overlay-parse`    ：`parseOverlay` 的 JSON 形状 / 扁平视图（值 → string、数组逗号拼接、
+//                                 后写覆盖）与非法输入（旧 `k=v` / 非 object / 域值非 object / 保留名）。
 //   · `config/proto-key`        ：域 id 与 key 都拒 `__proto__` / `prototype` / `constructor`；
 //                                 域 id 字符集 / 长度、key 长度也在这里钉。
 //   · `config/limits`           ：set 的嵌套深度 / 节点数 / 字符串长度 / NaN 全拒。
@@ -37,6 +45,7 @@
 #include <fstream>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <string>
 
 #ifdef _WIN32
@@ -342,6 +351,185 @@ int main() {
         LIFT_CHECK(!attachFile(dir, R"({"version":1,"domains":{"d":[]}})", &err));
         LIFT_CHECK(err.find("域 'd'") != std::string::npos);
         LIFT_CHECK(!attachFile(dir, R"({"version":1,"domains":{"d":1}})", &err));
+    }
+
+    // ---- config/overlay-precedence：覆盖层优先于文件；覆盖后不写盘 ----
+    lift_test::g_current_case = "config/overlay-precedence";
+    {
+        const fs::path dir = temp.path / "overlay-precedence";
+        fs::create_directories(dir, ec);
+        const fs::path file = dir / "plugin-config.json";
+        const std::string original =
+            R"({"version":1,"domains":{"d":{"a":1,"b":2},"keep":{"untouched":true}}})";
+        LIFT_CHECK(writeFile(file, original));
+        PluginConfig cfg;
+        std::string err;
+        LIFT_CHECK(cfg.attach(toUtf8(dir), &err));
+        std::map<std::string, ConfigValue> overlay;
+        ConfigValue d = ConfigValue::object();
+        d.put("a", number(9)).put("c", text("x"));
+        overlay.emplace("d", std::move(d));
+        std::string why;
+        LIFT_CHECK(cfg.applyOverlay(overlay, &why));
+        ConfigValue out;
+        LIFT_CHECK(getValue(cfg, "d", "a", &out));
+        LIFT_CHECK(out.kind == lift::plugin::ConfigValueKind::Number && out.number == 9.0);
+        LIFT_CHECK(getValue(cfg, "d", "b", &out));
+        LIFT_CHECK(out.kind == lift::plugin::ConfigValueKind::Number && out.number == 2.0);
+        LIFT_CHECK(getValue(cfg, "d", "c", &out));
+        LIFT_CHECK(out.kind == lift::plugin::ConfigValueKind::String && out.text == "x");
+        bool found = false;
+        LIFT_CHECK(cfg.has("d", "c", &found, &why) && found);
+        // `all()` 也是覆盖后的视图（3 个 key：a 被覆盖、b 保留、c 新增）。
+        const ConfigValue all = cfg.all("d");
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(all.members.size()), 3);
+        const ConfigValue* av = member(all, "a");
+        LIFT_CHECK(av != nullptr && av->number == 9.0);
+        LIFT_CHECK(member(all, "b") != nullptr && member(all, "c") != nullptr);
+        // ★ applyOverlay 不标脏 ⇒ 文件字节不变（也不需要 flush）。
+        std::string after;
+        LIFT_CHECK(readFile(file, &after));
+        LIFT_CHECK(after == original);
+        std::string warn;
+        cfg.flushIfDirty(&warn);
+        LIFT_CHECK(warn.empty());
+        LIFT_CHECK(readFile(file, &after));
+        LIFT_CHECK(after == original);
+    }
+
+    // ---- config/overlay-merge：多次 applyOverlay = 浅合并；没有文件 ⇒ flush 仍不建文件 ----
+    lift_test::g_current_case = "config/overlay-merge";
+    {
+        const fs::path dir = temp.path / "overlay-merge";
+        fs::create_directories(dir, ec);
+        const fs::path file = dir / "plugin-config.json";
+        PluginConfig cfg;
+        std::string err;
+        LIFT_CHECK(cfg.attach(toUtf8(dir), &err));
+        std::string why;
+        ConfigValue first = ConfigValue::object();
+        first.put("a", number(1)).put("b", number(2));
+        std::map<std::string, ConfigValue> overlay1;
+        overlay1.emplace("d", std::move(first));
+        LIFT_CHECK(cfg.applyOverlay(overlay1, &why));
+        ConfigValue second = ConfigValue::object();
+        second.put("a", number(3));
+        std::map<std::string, ConfigValue> overlay2;
+        overlay2.emplace("d", std::move(second));
+        ConfigValue only = ConfigValue::object();
+        only.put("only", text("overlay"));
+        overlay2.emplace("newdom", std::move(only));
+        LIFT_CHECK(cfg.applyOverlay(overlay2, &why));
+        ConfigValue out;
+        LIFT_CHECK(getValue(cfg, "d", "a", &out));
+        LIFT_CHECK(out.number == 3.0);
+        LIFT_CHECK(getValue(cfg, "d", "b", &out));
+        LIFT_CHECK(out.number == 2.0);
+        // ★ 文件里完全没有的域：`all()` 也必须看到覆盖值（不能因基座缺域提前返回空）。
+        const ConfigValue only_all = cfg.all("newdom");
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(only_all.members.size()), 1);
+        const ConfigValue* only_value = member(only_all, "only");
+        LIFT_CHECK(only_value != nullptr && only_value->text == "overlay");
+        std::string warn;
+        cfg.flushIfDirty(&warn);
+        LIFT_CHECK(warn.empty());
+        LIFT_CHECK(!fs::exists(file));  // 覆盖本身永不写盘
+    }
+
+    // ---- config/overlay-not-persisted：插件 set 自己的 key ⇒ 写出的文件不含覆盖值 ----
+    lift_test::g_current_case = "config/overlay-not-persisted";
+    {
+        const fs::path dir = temp.path / "overlay-not-persisted";
+        fs::create_directories(dir, ec);
+        const fs::path file = dir / "plugin-config.json";
+        LIFT_CHECK(writeFile(file, R"({"version":1,"domains":{"d":{"a":1,"b":2}}})"));
+        PluginConfig cfg;
+        std::string err;
+        LIFT_CHECK(cfg.attach(toUtf8(dir), &err));
+        ConfigValue over = ConfigValue::object();
+        over.put("a", number(9)).put("c", number(3));
+        std::map<std::string, ConfigValue> overlay;
+        overlay.emplace("d", std::move(over));
+        std::string why;
+        LIFT_CHECK(cfg.applyOverlay(overlay, &why));
+        // 覆盖层里的 `a` 现在读到 9；插件写**自己的** key（不是覆盖 key）仍按原逻辑持久化。
+        ConfigValue out;
+        LIFT_CHECK(getValue(cfg, "d", "a", &out));
+        LIFT_CHECK(out.number == 9.0);
+        LIFT_CHECK(setValue(cfg, "d", "written", number(7)));
+        std::string warn;
+        cfg.flushIfDirty(&warn);
+        LIFT_CHECK(warn.empty());
+        std::string after;
+        LIFT_CHECK(readFile(file, &after));
+        LIFT_CHECK(after.find("\"written\": 7") != std::string::npos);
+        LIFT_CHECK(after.find("\"a\": 1") != std::string::npos);  // 基座值原样写回
+        LIFT_CHECK(after.find("\"c\"") == std::string::npos);     // 覆盖值**不**落盘
+        // 二次装载（没有覆盖）⇒ 只看到基座 + 本次写。
+        PluginConfig reread;
+        LIFT_CHECK(reread.attach(toUtf8(dir), &err));
+        LIFT_CHECK(getValue(reread, "d", "a", &out));
+        LIFT_CHECK(out.number == 1.0);
+        bool found = true;
+        LIFT_CHECK(reread.has("d", "c", &found, &why));
+        LIFT_CHECK(!found);
+        LIFT_CHECK(getValue(reread, "d", "written", &out));
+        LIFT_CHECK(out.number == 7.0);
+    }
+
+    // ---- config/overlay-parse：JSON 形状 + 扁平视图 + 非法输入 ----
+    lift_test::g_current_case = "config/overlay-parse";
+    {
+        std::map<std::string, ConfigValue> domains;
+        std::map<std::string, std::string> flat;
+        std::string why;
+        LIFT_CHECK(PluginConfig::parseOverlay(
+            R"({"adv":{"x":250,"hover":1,"flag":true,"name":"n","arr":["A","B"],"obj":{"k":1}}})",
+            &domains, &flat, &why));
+        LIFT_CHECK(domains.size() == 1);
+        const ConfigValue& adv = domains["adv"];
+        LIFT_CHECK(adv.isObject());
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(adv.members.size()), 6);
+        const ConfigValue* x = member(adv, "x");
+        LIFT_CHECK(x != nullptr && x->number == 250.0);
+        // 扁平视图：number → 十进制串；array → 逗号拼接；object → 紧凑 JSON。
+        LIFT_CHECK(flat["x"] == "250");
+        LIFT_CHECK(flat["hover"] == "1");
+        LIFT_CHECK(flat["flag"] == "true");
+        LIFT_CHECK(flat["name"] == "n");
+        LIFT_CHECK(flat["arr"] == "A,B");
+        LIFT_CHECK(flat["obj"].find("\"k\":1") != std::string::npos);
+        // 后写覆盖：共享的 flat 里同名 key 被第二次解析盖掉。
+        std::map<std::string, ConfigValue> domains2;
+        LIFT_CHECK(PluginConfig::parseOverlay(R"({"save":{"x":"last"}})", &domains2, &flat, &why));
+        LIFT_CHECK(flat["x"] == "last");
+        // 空对象合法。
+        std::map<std::string, ConfigValue> empty;
+        std::map<std::string, std::string> empty_flat;
+        LIFT_CHECK(PluginConfig::parseOverlay("{}", &empty, &empty_flat, &why));
+        LIFT_CHECK(empty.empty());
+        // 非法输入（全部点名）。
+        for (const char* bad : {"k=1", "[1]", R"({"adv":1})", R"({"bad id":{"x":1}})",
+                                R"({"adv":{"__proto__":1}})", R"({"adv":{"k":)"}) {
+            std::map<std::string, ConfigValue> bad_domains;
+            std::map<std::string, std::string> bad_flat;
+            std::string bad_why;
+            LIFT_CHECK(!PluginConfig::parseOverlay(bad, &bad_domains, &bad_flat, &bad_why));
+            LIFT_CHECK(!bad_why.empty());
+        }
+        // 直接 applyOverlay 也执行同一套校验（⛔ 不是只有 CLI 解析器校验）。
+        const fs::path dir = temp.path / "overlay-validate";
+        fs::create_directories(dir, ec);
+        PluginConfig cfg;
+        std::string err;
+        LIFT_CHECK(cfg.attach(toUtf8(dir), &err));
+        ConfigValue reserved = ConfigValue::object();
+        reserved.put("__proto__", number(1));
+        std::map<std::string, ConfigValue> bad_overlay;
+        bad_overlay.emplace("d", std::move(reserved));
+        std::string bad_why;
+        LIFT_CHECK(!cfg.applyOverlay(bad_overlay, &bad_why));
+        LIFT_CHECK(bad_why.find("保留名") != std::string::npos);
     }
 
     // ---- config/proto-key：保留名 / 字符集 / 长度 ----

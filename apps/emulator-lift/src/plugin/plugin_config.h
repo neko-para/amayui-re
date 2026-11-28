@@ -10,9 +10,13 @@
 // ★ 持久化：`set` / `delete` 只改内存 + 标脏；`PluginHost` 在**每个插件回调末**调一次
 //   `flushIfDirty`（临时文件 + 原子替换）。第一次写盘失败 ⇒ 返回一行 warn（调用方 `ctx.log("warn")`
 //   一次），之后**不再重试**（⛔ 不重试风暴）。
+// ★ `--plugin-param <json>` 的覆盖走**独立的内存覆盖层**（`applyOverlay`）：读（`get` / `has` /
+//   `all`）先看覆盖层、再看法文件；`set` / `erase` / `flushIfDirty` 只碰基座 ⇒ **覆盖本身永不落盘**
+//   （即使插件之后写了别的 key，写出的也**不含**覆盖值）。测试 / 诊断口，⛔ 不是主业务路径。
 // ★ 读 / 写宿主段都不在这里包 `HostPause`：那是 QJS trampoline 的事（`script_quickjs.cpp`）。
 #pragma once
 
+#include <map>
 #include <memory>
 #include <string>
 
@@ -40,6 +44,22 @@ public:
     bool readOnly() const;
     // 绝对文件路径（UTF-8；不可用 ⇒ 空串）。只用于错误消息 / 测试读数。
     const std::string& path() const;
+
+    // ---- `--plugin-param <json>`（测试 / 诊断覆盖；⛔ 不落盘）----
+    // 解析**一次** `--plugin-param`（顶层 object：domain → object → 任意 JSON 值）：
+    //   `*domains` = 域 id → 该域的对象值（本次 JSON 的书写顺序；交给 `applyOverlay`）；
+    //   `*flat`    = 域内 key → 字符串（**跨调用共享**：后写的同名 key 覆盖先写的；⛔ 不在本函数里清空）。
+    // false ⇒ 非法 JSON / 顶层非 object / 域值非 object / 域 id / key / 值超出 `set` 同一套上限；
+    // `*why` 点名（域 / key / byte 位置）。
+    static bool parseOverlay(const std::string& text, std::map<std::string, ConfigValue>* domains,
+                             std::map<std::string, std::string>* flat, std::string* why);
+
+    // 把覆盖层叠到**内存视图**上（可多次调用 = 按出现顺序浅合并：domain 内同名 key 后写覆盖，
+    // 其它 key 保留）。读面（`get` / `has` / `all`）先看覆盖层；`set` / `flushIfDirty` 只写基座
+    // ⇒ 覆盖值**不落盘**。没有 appdata（`available=false`）⇒ 只校验、不安装（覆盖对 ctx.config
+    // 不可见；`ctx.params` 仍由 CLI 侧给）。
+    // false ⇒ 域 / key / 值 / 域数 / 每域 key 数校验错误（`*why` 是原因）。
+    bool applyOverlay(const std::map<std::string, ConfigValue>& domains, std::string* why);
 
     // 域 id / key 的形状校验（保留名 / 字符集 / 长度）。false ⇒ `*why` 是原因（JS 侧转 TypeError）。
     static bool checkDomain(const std::string& id, std::string* why);

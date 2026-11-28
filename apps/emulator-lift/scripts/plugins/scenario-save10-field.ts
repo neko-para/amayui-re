@@ -18,7 +18,7 @@
 //     --game-dir ../../links/install --appdata ../../.tmp/save10-crash/appdata-<x> \
 //     --present headless --skip-logo --audio off --time-limit 120 --log-level info --frame-log \
 //     --plugin scripts/plugins/scenario-save10-field.ts
-//   ★ 回退（夹具 / 诊断）：`--plugin-param slot=10 --plugin-param expect=FIELD`。
+//   ★ 回退（夹具 / 诊断）：`--plugin-param '{"scenario.save10-field":{"slot":10,"expect":["FIELD.BIN"]}}'`。
 //
 // 判据（"点击之后能继续"）：点完**再活 `SURVIVE_MS`** ⇒ `ctx.finish(0)`；期间进程没了 ⇒ stderr 的 `stop :` 就是现场。
 //

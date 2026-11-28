@@ -207,6 +207,10 @@ declare module "@amayui/lift-plugin" {
     /** RunCtx：`start(ctx)` 的参数，也是 `ctx.task(async (t) => …)` 的 continuation 参数。 */
     export interface RunCtx {
         readonly read: ReadApi;
+        /**
+         * **扁平测试视图**：只来自 `--plugin-param <json>` 的覆盖（key = 域内 key，值统一 string；
+         * 同名 key 后写覆盖）。只给测试 / 夹具用；主业务配置走 `ctx.config`。
+         */
         readonly params: Readonly<Record<string, string>>;
         readonly appdata: AppDataApi;
         readonly config: ConfigApi;

@@ -109,6 +109,10 @@ public:
     // 返回 false ⇒ 配置文件坏（调用方 **exit 2**）；true 时 `available=false` 只是"没有 appdata"。
     bool attachConfig(std::string* err);
 
+    // `--plugin-param <json>` 的内存覆盖层（**必须在 `attachConfig` 之后、`initFromFiles` / `start`
+    // 之前**调用；可多次 = 按 CLI 出现顺序浅合并）。不落盘：`flushIfDirty` 只写基座文件。
+    bool applyConfigOverlay(const std::map<std::string, ConfigValue>& domains, std::string* err);
+
     // `ctx.patch`：`--overlay-index <dir>`（**在 `initFromFiles` 之前**由 `aot_main` 调）。
     // 返回 false ⇒ manifest 缺失 / 坏（调用方 **warn + 继续**，⛔ 不是 exit 2）；
     // 逐脚本 JSON 的坏 / 缺是**首次查询**时才发现（同样降级，不崩）。

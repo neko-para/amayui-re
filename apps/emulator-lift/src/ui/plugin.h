@@ -47,6 +47,9 @@ class FontEngine;
 
 namespace lift::ui {
 
+// `ctx.params` 的宿主形状：**只来自 `--plugin-param <json>` 覆盖的扁平测试视图**
+// （key = 域内 key；值统一 string；同名 key 后写覆盖）。主业务配置走 `ctx.config`；
+// ⛔ 不要把它当产品配置面（`--plugin-param` 是测试 / 诊断口）。
 using PluginParams = std::map<std::string, std::string>;
 
 // `ctx.input.status(id)` 的四态（d.ts 的 `"queued" | "applied" | "failed" | "unknown"`）。

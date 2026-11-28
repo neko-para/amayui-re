@@ -22,7 +22,7 @@
 //                                            自己**不等 TITLE**；TITLE 门在 `lib/boot-to-title.ts`）：
 //                                            `boot:title` 命中 → `start` 点 LoadData → SAVE → 读点 →
 //                                            SBUNKI → `expect` 命中（用例显式给
-//                                            `--plugin-param expect=FIELD,SC0000`）；两个 slot 的 `move`
+//                                            `--plugin-param '{"save":{"slot":5}}'`）；两个 slot 的 `move`
 //                                            落**不同** y（实测表，⛔ 不是公式）；精确坐标
 //                                            (1070,480) / (300,rowY) / (640,323) + `done`/`fired=5`/`calls=6`。
 //   · `control-script/save-missing-precheck`：缺存档文件（临时 appdata 只建目录、不放
@@ -715,6 +715,61 @@ void caseConfigRoundtrip() {
     LIFT_CHECK(after.find("keep.me") != std::string::npos);
     LIFT_CHECK(after.find("untouched") != std::string::npos);
     LIFT_CHECK(after.find("temp") == std::string::npos);  // delete 过的 key 不落盘
+}
+
+// =====================================================================================
+// `control-script/config-overlay`：`--plugin-param <json>` 的覆盖层（读可见 / 不落盘 / set 仍持久）
+//
+// 判据（红了意味着什么）：覆盖没有盖到 `ctx.config` 的读面（插件读到的还是文件值），或覆盖被
+//   flush 带进 appdata（"测试参数改了用户配置"），或覆盖之后插件自己的 set 不再持久化。
+// ★ 装配顺序照生产：`attachConfig` → `applyConfigOverlay` → `start`（`pump` 才调 start）。
+// =====================================================================================
+void caseConfigOverlay() {
+    lift_test::g_current_case = "control-script/config-overlay";
+    Fixture f;
+    LIFT_CHECK(f.mem_ok && f.win_ok);
+    if (!f.mem_ok || !f.win_ok) return;
+    ScopedTempDir appdata;
+    LIFT_CHECK(appdata.make("lift-plugin-config-overlay"));
+    if (appdata.path.empty()) return;
+    std::error_code ec;
+    fs::create_directories(appdata.path, ec);
+    LIFT_CHECK(!ec);
+    const fs::path file = appdata.path / "plugin-config.json";
+    LIFT_CHECK(writeHostFile(file, R"({"version":1,"domains":{"test.overlay":{"pre":123,"keep":true}}})"));
+
+    std::map<std::string, lift::plugin::ConfigValue> domains;
+    std::map<std::string, std::string> flat;
+    std::string why;
+    LIFT_CHECK(lift::plugin::PluginConfig::parseOverlay(
+        R"({"test.overlay":{"pre":456,"added":"x"}})", &domains, &flat, &why));
+    LIFT_CHECK(flat["pre"] == "456");
+    const bool loaded = f.load("config-overlay.js", flat);
+    LIFT_CHECK(loaded);
+    if (!loaded) {
+        std::fprintf(stderr, "  load error: %s\n", f.load_error.c_str());
+        return;
+    }
+    LIFT_CHECK(f.attachAppData(hostPathText(appdata.path)));
+    LIFT_CHECK(f.attachConfig());
+    std::string overlay_err;
+    LIFT_CHECK(f.host->applyConfigOverlay(domains, &overlay_err));
+    f.pump();
+    dumpFail(f);
+    LIFT_CHECK(!f.host->failed());
+    LIFT_CHECK(f.host->finished());
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.host->finishCode()), 0);
+    LIFT_CHECK(f.host->finishReason() == "overlay ok");
+    if (f.host->failed()) {
+        std::fprintf(stderr, "  finish reason: %s\n", f.host->finishReason().c_str());
+    }
+
+    // ★ 文件：基座值原样、覆盖 key 不在、插件自己的写落盘。
+    std::string after;
+    LIFT_CHECK(readHostFile(hostPathText(file), &after));
+    LIFT_CHECK(after.find("\"pre\": 123") != std::string::npos);
+    LIFT_CHECK(after.find("\"added\"") == std::string::npos);
+    LIFT_CHECK(after.find("\"written\": 9") != std::string::npos);
 }
 
 // =====================================================================================
@@ -4533,6 +4588,7 @@ int main() {
     caseApiSurface();
     caseSaveMissingPrecheck();
     caseConfigRoundtrip();
+    caseConfigOverlay();
     // ---- B 片：`ctx.patch`（ADV 日文反查索引；只 RunCtx）----
     casePatchApi();
     caseConfigHostPause();

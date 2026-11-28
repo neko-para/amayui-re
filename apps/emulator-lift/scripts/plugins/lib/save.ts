@@ -1,8 +1,8 @@
 // scripts/plugins/lib/save.ts —— `loadSave(ctx, slot, options, titleTick)`：**async 载入链**（v2）
 //
 // ★ **S1（2026-11-25）起本文件只是「库」**：只有具名导出 `loadSave` / `SAVE_DIR_REL` 等，
-//   **没有 `export default`、没有 entry 解析**（config 域 `save` / `--plugin-param` / 默认值那套
-//   搬到了根入口 `scripts/plugins/load-save.ts`，id = `load-save`）。
+//   **没有 `export default`、没有 entry 解析**（config 域 `save` / `--plugin-param` 的扁平视图 /
+//   默认值那套搬到了根入口 `scripts/plugins/load-save.ts`，id = `load-save`）。
 //   理由（用户口径）：`--plugin` 的 id 只查 `scripts/plugins/` 根（非递归），`lib/` 只被 import
 //   ⇒ 「需要单独加载的入口」必须在根上；库永远不是 id 目标。
 //
@@ -111,7 +111,7 @@
 //
 // ★ **本文件没有 default 导出**（S1）：`--plugin <本文件>` 不再是合法用法（id 也不查 `lib/`）。
 //   要"直接当插件跑"请用根入口 `scripts/plugins/load-save.ts`（`--plugin load-save` 或给路径）；
-//   它负责 config > `--plugin-param` > 默认 的那套取值，再调本文件的 `loadSave`。
+//   它负责 `ctx.config`（含覆盖）> `ctx.params` 扁平视图 > 默认 的那套取值，再调本文件的 `loadSave`。
 // 库消费者请用具名 `export async function loadSave(ctx, slot, { expect, … }, titleTick)`。
 //   ★ 本文件只 import **同目录的兄弟文件**（`./gates.ts` / `./guest-globals.ts` / `./script-positions.ts`）：
 //   宿主 QJS 的 import 根 = **入口文件所在目录** ⇒ 入口在根上时，根入口用 `./lib/…` import 本文件，

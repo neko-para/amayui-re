@@ -34,6 +34,9 @@ namespace {
 
 namespace fs = std::filesystem;
 using json = nlohmann::json;
+// ★ `--plugin-param` 用**保序** JSON：扁平视图的"同名 key 后写覆盖"依赖书写顺序
+//   （普通 `json` 的对象是 std::map，会按 key 字典序重排）。
+using ordered_json = nlohmann::ordered_json;
 
 fs::path pathFromUtf8(const std::string& text) {
 #ifdef _WIN32
@@ -69,7 +72,10 @@ bool isDomainIdChar(unsigned char c) {
 
 // JSON → 中立值树。★ **带深度/节点护栏**：`attach` 已经校验过（见 `validateJsonValue`），这里是
 //   第二条保险 —— 即使将来有人绕过 attach，也只会返回 false，⛔ 不会在 `get` 里把栈递归爆。
-bool fromJson(const json& j, std::size_t depth, std::size_t* nodes, ConfigValue* out) {
+// ★ 模板：`json`（文件 / `set` 的存储形状）与 `ordered_json`（`--plugin-param` 的**书写顺序**）共用
+//   同一份转换；顺序对覆盖层的"后写覆盖"有影响，所以覆盖解析不能先转成按 key 排序的 `json`。
+template <typename Json>
+bool fromJsonAny(const Json& j, std::size_t depth, std::size_t* nodes, ConfigValue* out) {
     if (depth > kConfigMaxDepth) return false;
     if (++(*nodes) > kConfigMaxNodes) return false;
     if (j.is_null()) {
@@ -77,23 +83,23 @@ bool fromJson(const json& j, std::size_t depth, std::size_t* nodes, ConfigValue*
         return true;
     }
     if (j.is_boolean()) {
-        *out = ConfigValue::fromBool(j.get<bool>());
+        *out = ConfigValue::fromBool(j.template get<bool>());
         return true;
     }
     if (j.is_number()) {
-        *out = ConfigValue::fromNumber(j.get<double>());
+        *out = ConfigValue::fromNumber(j.template get<double>());
         return true;
     }
     if (j.is_string()) {
-        *out = ConfigValue::fromString(j.get<std::string>());
+        *out = ConfigValue::fromString(j.template get<std::string>());
         return true;
     }
     if (j.is_array()) {
         ConfigValue arr = ConfigValue::array();
         arr.items.reserve(j.size());
-        for (const json& item : j) {
+        for (const auto& item : j) {
             ConfigValue child;
-            if (!fromJson(item, depth + 1, nodes, &child)) return false;
+            if (!fromJsonAny(item, depth + 1, nodes, &child)) return false;
             arr.items.push_back(std::move(child));
         }
         *out = std::move(arr);
@@ -104,12 +110,16 @@ bool fromJson(const json& j, std::size_t depth, std::size_t* nodes, ConfigValue*
         object.members.reserve(j.size());
         for (auto it = j.begin(); it != j.end(); ++it) {
             ConfigValue child;
-            if (!fromJson(it.value(), depth + 1, nodes, &child)) return false;
+            if (!fromJsonAny(it.value(), depth + 1, nodes, &child)) return false;
             object.members.emplace_back(it.key(), std::move(child));
         }
     }
     *out = std::move(object);
     return true;
+}
+
+bool fromJson(const json& j, std::size_t depth, std::size_t* nodes, ConfigValue* out) {
+    return fromJsonAny(j, depth, nodes, out);
 }
 
 json toJson(const ConfigValue& v) {
@@ -200,9 +210,11 @@ bool validateValue(const ConfigValue& v, std::size_t depth, std::size_t* nodes, 
 // `attach` 期对**文件里的每个域值**做与 `set` 同一套上限校验（深度 / 节点 / 串长 / UTF-8）。
 // ★ 必须**非递归**（显式栈）：校验对象正是"可能有一万层嵌套"的文件 —— 递归校验自己就会爆栈
 //   （B1 的原始症状在 `get` 的 `fromJson`，这里再用递归就是换个地方爆）。
-bool validateJsonValue(const json& root, std::string* why) {
+// ★ 模板：文件（`json`）与 `--plugin-param`（`ordered_json`）共用同一套上限。
+template <typename Json>
+bool validateJsonValue(const Json& root, std::string* why) {
     struct Frame {
-        const json* value;
+        const Json* value;
         std::size_t depth;
     };
     std::vector<Frame> stack;
@@ -211,7 +223,7 @@ bool validateJsonValue(const json& root, std::string* why) {
     while (!stack.empty()) {
         const Frame frame = stack.back();
         stack.pop_back();
-        const json& value = *frame.value;
+        const Json& value = *frame.value;
         if (frame.depth > kConfigMaxDepth) {
             *why = "值嵌套太深（上限 " + std::to_string(kConfigMaxDepth) + " 层）";
             return false;
@@ -221,12 +233,12 @@ bool validateJsonValue(const json& root, std::string* why) {
             return false;
         }
         if (value.is_number()) {
-            if (!std::isfinite(value.get<double>())) {
+            if (!std::isfinite(value.template get<double>())) {
                 *why = "数字必须是有限的（NaN / Infinity 不支持）";
                 return false;
             }
         } else if (value.is_string()) {
-            const std::string& text = value.get_ref<const std::string&>();
+            const std::string& text = value.template get_ref<const std::string&>();
             if (text.size() > kConfigMaxStringBytes) {
                 *why = "字符串太长（上限 " + std::to_string(kConfigMaxStringBytes) + " 字节）";
                 return false;
@@ -259,6 +271,30 @@ bool validateJsonValue(const json& root, std::string* why) {
     return true;
 }
 
+// `--plugin-param` 的**扁平测试视图**：一个 JSON 值 → `ctx.params` 里的 string。
+// 口径（与 `ctx.params: Record<string,string>` 对齐）：
+//   · string 原样；number 用 JSON 文本（`250` / `1.5`）；bool = `true`/`false`；null = `null`；
+//   · array = 逐项**逗号拼接**（`["FIELD","SC0000"]` ⇒ `FIELD,SC0000`，兼容旧 `expect` 逗号串）；
+//   · object = 紧凑 JSON 文本（`ctx.params` 只给测试 / 夹具读，主业务走 `ctx.config` 的类型值）。
+template <typename Json>
+std::string flattenJsonValue(const Json& value) {
+    if (value.is_string()) return value.template get<std::string>();
+    if (value.is_boolean()) return value.template get<bool>() ? "true" : "false";
+    if (value.is_null()) return "null";
+    if (value.is_number() || value.is_object()) return value.dump();
+    if (value.is_array()) {
+        std::string out;
+        bool first = true;
+        for (const auto& item : value) {
+            if (!first) out += ",";
+            first = false;
+            out += flattenJsonValue(item);
+        }
+        return out;
+    }
+    return value.dump();
+}
+
 }  // namespace
 
 struct PluginConfig::Impl {
@@ -271,6 +307,8 @@ struct PluginConfig::Impl {
     fs::path temp;
     std::string path_utf8;  // 错误消息 / 测试读数
     json doc = {{"version", 1}, {"domains", json::object()}};
+    // ★ `--plugin-param` 的**内存覆盖层**（domain → key → 值；与 `doc` 分开 ⇒ flush 只写基座）。
+    json overlay = json::object();
 };
 
 PluginConfig::PluginConfig() : impl_(std::make_unique<Impl>()) {}
@@ -406,6 +444,171 @@ bool PluginConfig::available() const { return impl_->available; }
 bool PluginConfig::readOnly() const { return impl_->read_only; }
 const std::string& PluginConfig::path() const { return impl_->path_utf8; }
 
+bool PluginConfig::parseOverlay(const std::string& text, std::map<std::string, ConfigValue>* domains,
+                                std::map<std::string, std::string>* flat, std::string* why) {
+    if (domains != nullptr) domains->clear();
+    ordered_json root;
+    try {
+        root = ordered_json::parse(text);
+    } catch (const ordered_json::parse_error& e) {
+        if (why != nullptr) {
+            *why = "JSON 解析失败（byte " + std::to_string(e.byte) + "）：" + e.what();
+        }
+        return false;
+    } catch (const std::exception& e) {
+        if (why != nullptr) *why = std::string("JSON 解析失败：") + e.what();
+        return false;
+    }
+    if (!root.is_object()) {
+        if (why != nullptr) *why = "顶层必须是 JSON 对象（domain → key → 值）";
+        return false;
+    }
+    if (root.size() > kConfigMaxDomains) {
+        if (why != nullptr) {
+            *why = "域太多（" + std::to_string(root.size()) + "，上限 " +
+                   std::to_string(kConfigMaxDomains) + "）";
+        }
+        return false;
+    }
+    std::map<std::string, ConfigValue> parsed;
+    for (auto dom = root.begin(); dom != root.end(); ++dom) {
+        const std::string& domain = dom.key();
+        std::string dwhy;
+        if (!checkDomain(domain, &dwhy)) {
+            if (why != nullptr) *why = "域 '" + domain + "' 非法：" + dwhy;
+            return false;
+        }
+        if (!dom.value().is_object()) {
+            if (why != nullptr) *why = "域 '" + domain + "' 的值必须是 JSON 对象";
+            return false;
+        }
+        if (dom.value().size() > kConfigMaxKeysPerDomain) {
+            if (why != nullptr) {
+                *why = "域 '" + domain + "' 的 key 太多（上限 " +
+                       std::to_string(kConfigMaxKeysPerDomain) + "）";
+            }
+            return false;
+        }
+        ConfigValue object = ConfigValue::object();
+        object.members.reserve(dom.value().size());
+        for (auto key = dom.value().begin(); key != dom.value().end(); ++key) {
+            const std::string& name = key.key();
+            std::string kwhy;
+            if (!checkKey(name, &kwhy)) {
+                if (why != nullptr) *why = "域 '" + domain + "' 的 key '" + name + "' 非法：" + kwhy;
+                return false;
+            }
+            std::string vwhy;
+            if (!validateJsonValue(key.value(), &vwhy)) {
+                if (why != nullptr) {
+                    *why = "域 '" + domain + "' 的 key '" + name + "' 超限（" + vwhy + "）";
+                }
+                return false;
+            }
+            ConfigValue child;
+            std::size_t nodes = 0;
+            if (!fromJsonAny(key.value(), 1, &nodes, &child)) {
+                // validateJsonValue 已经跑过 ⇒ 正常不可达；保留一条显式失败面（⛔ 不静默吞值）。
+                if (why != nullptr) *why = "域 '" + domain + "' 的 key '" + name + "' 无法转换";
+                return false;
+            }
+            object.members.emplace_back(name, std::move(child));
+            if (flat != nullptr) (*flat)[name] = flattenJsonValue(key.value());
+        }
+        parsed[domain] = std::move(object);
+    }
+    if (domains != nullptr) *domains = std::move(parsed);
+    return true;
+}
+
+bool PluginConfig::applyOverlay(const std::map<std::string, ConfigValue>& domains, std::string* why) {
+    Impl& s = *impl_;
+    // ---- 形状 / 值校验（与 `set` 同一套；⛔ 不因为它是"测试口"就放宽）----
+    for (const auto& entry : domains) {
+        const std::string& domain = entry.first;
+        const ConfigValue& value = entry.second;
+        std::string dwhy;
+        if (!checkDomain(domain, &dwhy)) {
+            if (why != nullptr) *why = "域 '" + domain + "' 非法：" + dwhy;
+            return false;
+        }
+        if (!value.isObject()) {
+            if (why != nullptr) *why = "域 '" + domain + "' 的值必须是对象";
+            return false;
+        }
+        if (value.members.size() > kConfigMaxKeysPerDomain) {
+            if (why != nullptr) {
+                *why = "域 '" + domain + "' 的 key 太多（上限 " +
+                       std::to_string(kConfigMaxKeysPerDomain) + "）";
+            }
+            return false;
+        }
+        for (const auto& member : value.members) {
+            std::string kwhy;
+            if (!checkKey(member.first, &kwhy)) {
+                if (why != nullptr) {
+                    *why = "域 '" + domain + "' 的 key '" + member.first + "' 非法：" + kwhy;
+                }
+                return false;
+            }
+            std::string vwhy;
+            std::size_t nodes = 0;
+            if (!validateValue(member.second, 1, &nodes, &vwhy)) {
+                if (why != nullptr) {
+                    *why = "域 '" + domain + "' 的 key '" + member.first + "' 超限（" + vwhy + "）";
+                }
+                return false;
+            }
+        }
+    }
+    // 没有 appdata ⇒ `ctx.config` 本来就不可用；覆盖层不安装（`ctx.params` 仍由 CLI 侧给）。
+    if (!s.available) return true;
+
+    json& base = s.doc["domains"];
+    json& overlay = s.overlay;
+    // 域数 / 每域 key 数的**并集**上限（覆盖层与文件基座一起算；只增不重排）。
+    std::size_t union_domains = base.is_object() ? base.size() : 0;
+    for (auto it = overlay.begin(); it != overlay.end(); ++it) {
+        if (!base.contains(it.key())) ++union_domains;
+    }
+    for (const auto& entry : domains) {
+        const std::string& domain = entry.first;
+        const ConfigValue& value = entry.second;
+        const bool in_base = base.is_object() && base.contains(domain) && base[domain].is_object();
+        const bool in_overlay = overlay.contains(domain) && overlay[domain].is_object();
+        if (!in_base && !in_overlay) {
+            if (union_domains >= kConfigMaxDomains) {
+                if (why != nullptr) {
+                    *why = "域太多（上限 " + std::to_string(kConfigMaxDomains) + "）";
+                }
+                return false;
+            }
+            ++union_domains;
+        }
+        std::size_t union_keys =
+            (in_base ? base[domain].size() : 0) + (in_overlay ? overlay[domain].size() : 0);
+        if (!in_overlay) overlay[domain] = json::object();
+        json& target = overlay[domain];
+        for (const auto& member : value.members) {
+            const bool key_in_base = in_base && base[domain].contains(member.first);
+            const bool key_in_overlay = target.contains(member.first);
+            if (!key_in_base && !key_in_overlay) {
+                if (union_keys >= kConfigMaxKeysPerDomain) {
+                    if (why != nullptr) {
+                        *why = "域 '" + domain + "' 的 key 太多（上限 " +
+                               std::to_string(kConfigMaxKeysPerDomain) + "）";
+                    }
+                    return false;
+                }
+                ++union_keys;
+            }
+            // ★ 覆盖层**只改内存视图**，⛔ 不触 `dirty` / ⛔ 不写 `doc`。
+            target[member.first] = toJson(member.second);
+        }
+    }
+    return true;
+}
+
 bool PluginConfig::checkDomain(const std::string& id, std::string* why) {
     if (id.empty() || id.size() > kConfigMaxDomainIdLength) {
         if (why != nullptr) {
@@ -456,6 +659,22 @@ bool PluginConfig::get(const std::string& domain, const std::string& key, Config
     if (!checkDomain(domain, why) || !checkKey(key, why)) return false;
     const Impl& s = *impl_;
     if (!s.available) return true;
+    // ★ 覆盖层优先（`--plugin-param` 的语义 = 盖在 appdata 的 JSON 上）。
+    const auto overlay_dom = s.overlay.find(domain);
+    if (overlay_dom != s.overlay.end() && overlay_dom->is_object()) {
+        const auto overlayed = overlay_dom->find(key);
+        if (overlayed != overlay_dom->end()) {
+            if (out != nullptr) {
+                std::size_t nodes = 0;
+                if (!fromJson(*overlayed, 1, &nodes, out)) {
+                    if (why != nullptr) *why = "覆盖值超过上限 / 非法（正常应在解析期被拒绝）";
+                    return false;
+                }
+            }
+            if (found != nullptr) *found = true;
+            return true;
+        }
+    }
     const auto domains = s.doc.find("domains");
     if (domains == s.doc.end() || !domains->is_object()) return true;
     const auto dom = domains->find(domain);
@@ -521,32 +740,70 @@ bool PluginConfig::erase(const std::string& domain, const std::string& key, bool
     if (removed != nullptr) *removed = false;
     if (!checkDomain(domain, why) || !checkKey(key, why)) return false;
     Impl& s = *impl_;
-    if (!s.available || s.read_only) return true;
+    // ★ 覆盖层也要撤（否则"删了还在"）：覆盖是内存态 ⇒ 撤它**不**标脏、不写盘。
+    bool overlay_removed = false;
+    const auto overlay_dom = s.overlay.find(domain);
+    if (overlay_dom != s.overlay.end() && overlay_dom->is_object()) {
+        const auto overlayed = overlay_dom->find(key);
+        if (overlayed != overlay_dom->end()) {
+            overlay_dom->erase(overlayed);
+            overlay_removed = true;
+            if (overlay_dom->empty()) s.overlay.erase(overlay_dom);
+        }
+    }
+    if (!s.available || s.read_only) {
+        if (removed != nullptr) *removed = overlay_removed;
+        return true;
+    }
+    bool base_removed = false;
     json& domains = s.doc["domains"];
-    if (!domains.contains(domain) || !domains[domain].is_object()) return true;
-    json& dom = domains[domain];
-    if (!dom.contains(key)) return true;
-    dom.erase(key);
-    s.dirty = true;
-    if (removed != nullptr) *removed = true;
+    if (domains.contains(domain) && domains[domain].is_object()) {
+        json& dom = domains[domain];
+        if (dom.contains(key)) {
+            dom.erase(key);
+            s.dirty = true;
+            base_removed = true;
+        }
+    }
+    if (removed != nullptr) *removed = overlay_removed || base_removed;
     return true;
 }
 
 ConfigValue PluginConfig::all(const std::string& domain) const {
     const Impl& s = *impl_;
     if (!s.available) return ConfigValue::object();
-    const auto domains = s.doc.find("domains");
-    if (domains == s.doc.end() || !domains->is_object()) return ConfigValue::object();
-    const auto dom = domains->find(domain);
-    if (dom == domains->end() || !dom->is_object()) return ConfigValue::object();
     ConfigValue out = ConfigValue::object();
-    out.members.reserve(dom->size());
-    for (auto it = dom->begin(); it != dom->end(); ++it) {
-        ConfigValue child;
-        std::size_t nodes = 0;
-        // 装载期已校验；这里失败只可能是内部不一致 ⇒ 返回空域（⛔ 不递归爆栈、不抛）。
-        if (!fromJson(it.value(), 1, &nodes, &child)) return ConfigValue::object();
-        out.members.emplace_back(it.key(), std::move(child));
+    const auto domains = s.doc.find("domains");
+    if (domains != s.doc.end() && domains->is_object()) {
+        const auto dom = domains->find(domain);
+        if (dom != domains->end() && dom->is_object()) {
+            out.members.reserve(dom->size());
+            for (auto it = dom->begin(); it != dom->end(); ++it) {
+                ConfigValue child;
+                std::size_t nodes = 0;
+                // 装载期已校验；这里失败只可能是内部不一致 ⇒ 返回空域（⛔ 不递归爆栈、不抛）。
+                if (!fromJson(it.value(), 1, &nodes, &child)) return ConfigValue::object();
+                out.members.emplace_back(it.key(), std::move(child));
+            }
+        }
+    }
+    // ★ 覆盖层合并：同名 key 覆盖基座值，其它 key 保留（`all()` 也是深拷贝快照）。
+    //   覆盖层可以有**文件里不存在的域 / key** ⇒ 上面不能因为"基座没有这个域"就提前 return。
+    const auto overlay_dom = s.overlay.find(domain);
+    if (overlay_dom != s.overlay.end() && overlay_dom->is_object()) {
+        for (auto it = overlay_dom->begin(); it != overlay_dom->end(); ++it) {
+            ConfigValue child;
+            std::size_t nodes = 0;
+            if (!fromJson(it.value(), 1, &nodes, &child)) return ConfigValue::object();
+            bool replaced = false;
+            for (auto& member : out.members) {
+                if (member.first != it.key()) continue;
+                member.second = std::move(child);
+                replaced = true;
+                break;
+            }
+            if (!replaced) out.members.emplace_back(it.key(), std::move(child));
+        }
     }
     return out;
 }

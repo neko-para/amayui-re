@@ -154,7 +154,9 @@ int main(int argc, char** argv) {
         //   ★ 2026-11-27：id 搜索根 / 保留 id `hud` / `export default` 这些细节搬进
         //     `docs/03-emulator/plugin-runtime.md` ⇒ help 只判**入口与值形状**在。
         LIFT_CHECK(r.out.find("--plugin <id|path>") != std::string::npos);
-        LIFT_CHECK(r.out.find("--plugin-param k=v") != std::string::npos);
+        // ★ 2026-11-28：`--plugin-param` 改收 **JSON object**；help 必须给出形状 + 一行示例。
+        LIFT_CHECK(r.out.find("--plugin-param <json>") != std::string::npos);
+        LIFT_CHECK(r.out.find(R"(--plugin-param '{"adv":{"x":250}}')") != std::string::npos);
         LIFT_CHECK(r.out.find("--plugin hud") != std::string::npos);  // `--overlay` 的组合约束
         // ★ 标准字体：`--std-font` 主名 + `--jp-font` 别名都必须在 help 里（否则用户不知道
         //   插件 / UI 绘制的缺省 face 从哪来，也不知道旧命令行还能用）。
@@ -243,12 +245,19 @@ int main(int argc, char** argv) {
         };
         const Case cases[] = {
             {"plugin+control-root", {"--plugin", "a.js", "--control-root", "ctl"}, "--plugin", "--control-root"},
-            {"plugin-param-duplicate", {"--plugin", "a.js", "--plugin-param", "k=1", "--plugin-param", "k=2"},
-             "--plugin-param", "k"},
-            {"plugin-param-shape", {"--plugin", "a.js", "--plugin-param", "novalue"}, "--plugin-param", "k=v"},
-            // ★ 重复 `--plugin` 不再在 CLI 面 exit 2（由装载器 canonical realpath warn + skip）。
+            // ★ 2026-11-28：`--plugin-param` 只收 JSON object（旧的 `k=v` 现在必须 exit 2）。
+            {"plugin-param-old-kv", {"--plugin", "a.js", "--plugin-param", "k=1"}, "--plugin-param", "JSON"},
+            {"plugin-param-bad-json", {"--plugin", "a.js", "--plugin-param", "{bad"}, "--plugin-param",
+             "JSON"},
+            {"plugin-param-not-object", {"--plugin", "a.js", "--plugin-param", "[1]"}, "--plugin-param",
+             "对象"},
+            {"plugin-param-domain-not-object",
+             {"--plugin", "a.js", "--plugin-param", R"({"adv":1})"}, "--plugin-param", "adv"},
+            {"plugin-param-shape", {"--plugin", "a.js", "--plugin-param", "novalue"}, "--plugin-param",
+             "JSON"},
             // ★ F6 的另一半：`--plugin-param` 没有 `--plugin` ⇒ 它**没有消费者**，⛔ 不许静默忽略。
-            {"plugin-param-without-plugin", {"--plugin-param", "k=v"}, "--plugin-param", "--plugin"},
+            {"plugin-param-without-plugin", {"--plugin-param", R"({"adv":{"x":1}})"}, "--plugin-param",
+             "--plugin"},
         };
         for (const Case& c : cases) {
             const ChildResult bad = runChild(exe, c.args, childOptions(root));
@@ -258,6 +267,19 @@ int main(int argc, char** argv) {
             LIFT_CHECK(bad.err.find("未知参数") == std::string::npos);
             LIFT_CHECK(bad.err.find(c.must) != std::string::npos);
             LIFT_CHECK(bad.err.find(c.also) != std::string::npos);
+        }
+        // ★ 浅合并 / 空对象：**被 CLI 接受**（不是 `--plugin-param` 的拒绝；后面才因没有 --exe /
+        //   id 不存在而失败）。重复 flag 不再 exit 2 —— 同名 key 后写覆盖是**定义好的**语义。
+        for (const std::vector<std::string>& args :
+             {std::vector<std::string>{"--plugin", "does-not-exist", "--plugin-param", R"({"adv":{"x":1}})",
+                                       "--plugin-param", R"({"adv":{"y":2}})"},
+              std::vector<std::string>{"--plugin", "does-not-exist", "--plugin-param", "{}"}}) {
+            const ChildResult ok = runChild(exe, args, childOptions(root));
+            LIFT_CHECK(ok.started);
+            LIFT_CHECK(!ok.timed_out);
+            LIFT_CHECK(ok.err.find("未知参数") == std::string::npos);
+            LIFT_CHECK(ok.err.find("--plugin-param 的值非法") == std::string::npos);
+            LIFT_CHECK(ok.err.find("--plugin-param 覆盖失败") == std::string::npos);
         }
     }
 
@@ -364,7 +386,7 @@ int main(int argc, char** argv) {
     g_current_case = "overlay-plugin-param-rejected";
     {
         const ChildResult r =
-            runChild(exe, {"--overlay", "--plugin-param", "k=v"}, childOptions(root));
+            runChild(exe, {"--overlay", "--plugin-param", R"({"adv":{"x":1}})"}, childOptions(root));
         LIFT_CHECK(r.started);
         LIFT_CHECK(!r.timed_out);
         LIFT_CHECK_EQ_U32(r.exit_code, 2u);

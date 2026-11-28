@@ -83,7 +83,7 @@
 //   （设置页据此画控件）；这两项**每次 fire 重读**（页面 `set` 之后下一次位置订阅就生效）。
 //   `types` **不在 schema 里** ⇒ 只在 start 读一次并缓存。
 //
-// 用法（cwd = apps/emulator-lift；参数来源 **config > --plugin-param > 默认**）：
+// 用法（cwd = apps/emulator-lift；参数来源 **config > --plugin-param 扁平视图 > 默认**）：
 //   1) 在 **appdata 根**（与 `Local/` 同级，⛔ 不在 `SAVE/` 下）写 `plugin-config.json`：
 //        {"version":1,"domains":{"field.point-visible":{"on":1}}}
 //      域 key（全部可选；缺省 = `on false` / `types ["1f","20"]` / `diag 0`）：
@@ -97,7 +97,7 @@
 //        本插件与它可叠加（两者都只读/写各自的面；本插件不画、不抢输入）。
 //      ★ `--time-limit` 只决定"看多久"：插件不 finish，进程按时间上限/关窗收口。
 //   ★ 回退（夹具 / 诊断；config 里没给的 key 才生效）：
-//        --plugin-param on=1 --plugin-param types=1f,20
+//        --plugin-param '{"field.point-visible":{"on":1,"types":"1f,20"}}'
 //
 // 为什么 MO 纹理是这两个槽（已核，`docs/03-emulator/scripts/FIELD.md` §地块特效渲染模型）：
 //   `DRAWOBJ.BIN` instr#44 `add (local-int 11) fa (local-int 1)` ⇒ 纹理槽 = `0xFA + 类型`；
@@ -157,7 +157,8 @@ const MAX_LOGGED_SLOTS = 12;
 const DIAG_DRAW_EVERY = 60;
 
 /**
- * `types`：config 可给 hex 串 `"1f,20"` 或数组（元素 = hex 串或数字）；params 只有逗号串。
+ * `types`：config 可给 hex 串 `"1f,20"` 或数组（元素 = hex 串或数字）；`ctx.params` 的扁平视图
+ * 只有逗号串（`--plugin-param '{"field.point-visible":{"types":"1f,20"}}'`）。
  *
  * @param raw 缺省 = undefined/null ⇒ 採集 + 発掘。
  */
@@ -165,7 +166,7 @@ function parseTypes(raw: unknown): number[] {
     if (raw === undefined || raw === null) {
         return [FIELD_POINT_TYPE_GATHER, FIELD_POINT_TYPE_DIG];
     }
-    // `--plugin-param types=`（空串）= 没给（旧行为）；config 里给空串 ⇒ 响亮拒绝（下走 out.length）。
+    // `--plugin-param` 的扁平视图给空串（如 `types=""`）= 没给（旧行为）；config 里给空串 ⇒ 响亮拒绝（下走 out.length）。
     if (typeof raw === "string" && raw.trim() === "") {
         return [FIELD_POINT_TYPE_GATHER, FIELD_POINT_TYPE_DIG];
     }
@@ -213,7 +214,7 @@ let configDomain: ConfigDomain | null | undefined;
 let typesCache: number[] | null = null;
 
 /**
- * 本次 fire 的设置：**config > `--plugin-param` > 默认**（优先级只看"给没给"，`0` / `false` 也算给了）。
+ * 本次 fire 的设置：**config > `--plugin-param` 的扁平视图 > 默认**（优先级只看"给没给"，`0` / `false` 也算给了）。
  *
  * ★ `on` / `diag` **每次 fire 重读** = D3 的 live 读点：设置页 `set` 之后下一次位置订阅就生效。
  * ★ `types` 只在第一次读（start）：它**不在**本期 schema 里，页面改不到；要暴露它时必须

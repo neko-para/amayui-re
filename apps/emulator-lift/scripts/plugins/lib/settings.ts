@@ -3,7 +3,8 @@
 // ★ 为什么有一层 lib（2026-11-25）：`load-save.ts` / `scenario-save10-field.ts` 各自抄了一份
 //   `configDomainOrNull` + `hasConfig` + `intSetting` / `boolSetting` / …；`field-point-visible.ts`
 //   也有一份。四份语义**不完全一样**（`precheck` 收 `"true"`、`on` 只收数字…），改一处另一处静默过期。
-//   ⇒ 本文件是"config > `--plugin-param` > 默认"这条优先级的**唯一**实现。
+//   ⇒ 本文件是"`ctx.config`（含 `--plugin-param` 覆盖）> `ctx.params` 扁平视图 > 默认"这条
+//   优先级的**唯一**实现。
 //
 // ★ v2（2026-11-28）：语义全留（`ctx.config` / `ctx.params` 是"保留"面，不是兼容层）；唯一改动是
 //   日志从 `ctx.log` 换成**全局 `log`**（`log.warn`）。`ctx.config` 的门 = **Run 侧入口**
@@ -66,7 +67,7 @@ function configValue(domain: ConfigDomain | null, key: string): unknown {
 }
 
 /**
- * `--plugin-param` 的空判（`undefined` / `null` / 空白串 = 没给）。
+ * `--plugin-param` 覆盖的扁平视图（`ctx.params`）的空判（`undefined` / `null` / 空白串 = 没给）。
  *
  * @param params 插件参数表。
  * @param key 参数名。

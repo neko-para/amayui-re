@@ -6596,6 +6596,8 @@ std::unique_ptr<PluginScript> makeQuickJsPlugin(const std::vector<PluginSource>&
     impl->module_load_ns = steadyNowNs() - module_load_start_ns;  // 诊断：见上面的起点注
 
     // ---- `ctx.params`（只读：非 writable ⇒ strict 下赋值抛 TypeError）----
+    //   ★ 来源 = `--plugin-param <json>` 覆盖的**扁平测试视图**（key = 域内 key，值 = string）；
+    //     主业务走 `ctx.config`。同名 key 的"后写覆盖"在 CLI 侧合并完成（这里只按键值装入）。
     Value params = qjs::newObject(ctx);
     if (params.isException()) {
         qjs::clearException(ctx);
