@@ -5175,6 +5175,9 @@ JSValue jsCtxAppDataStat(JSContext* ctx, JSValueConst /*this_val*/, int argc, JS
 //
 // 合同：`docs/03-emulator/plugin-runtime.md`；索引真源 = `tools/adv-overlay-index.md`。
 // 形状：`{ available, reason?, lookup(script,pos), group(script,id) }`（d.ts 的 `PatchApi`）。
+// `group()` 的一页 = `{id, japanese, furigana, tokens, sites}`：`tokens` 是 schema v2 的主字段
+// （按基线页内行序的 `{kind:"text",text}` / `{kind:"ruby",word,reading}`），`japanese` / `furigana`
+// 是兼容投影（只有 show-text / 只有振り仮名；⛔ 插件别再 `japanese.join("")`，那会丢主词）。
 //
 // ★ 只 RunCtx：两个 trampoline 都过 `runSideAllowed`（存下来的 RunCtx 在 render 里 TypeError）。
 // ★ 参数类型错 ⇒ TypeError（script 非空 string、pos/id 是 uint32）；索引不可用 ⇒ `undefined`
@@ -5288,8 +5291,10 @@ JSValue jsCtxPatchGroup(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSV
         bool ok = defineReadOnly(ctx, out.raw(), "id", qjs::newInt64(ctx, page.id));
         Value japanese(ctx, JS_NewArray(ctx));
         Value furigana(ctx, JS_NewArray(ctx));
+        Value tokens(ctx, JS_NewArray(ctx));
         Value sites(ctx, JS_NewArray(ctx));
-        ok = ok && !japanese.isException() && !furigana.isException() && !sites.isException();
+        ok = ok && !japanese.isException() && !furigana.isException() && !tokens.isException() &&
+             !sites.isException();
         if (ok) {
             for (std::size_t i = 0; i < page.japanese.size(); ++i) {
                 if (!appendArrayValue(ctx, japanese.raw(), static_cast<std::uint32_t>(i),
@@ -5316,6 +5321,34 @@ JSValue jsCtxPatchGroup(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSV
                 }
             }
         }
+        // ★ v2 主字段：按基线页内行序的 `{kind:"text",text}` / `{kind:"ruby",word,reading}`。
+        //   插件照序追加即可拼回日文原文（⛔ 不要再 `japanese.join("")` —— 那会丢振り仮名主词）。
+        if (ok) {
+            for (std::size_t i = 0; i < page.tokens.size(); ++i) {
+                const lift::PatchToken& token = page.tokens[i];
+                Value item = qjs::newObject(ctx);
+                if (item.isException()) {
+                    ok = false;
+                    break;
+                }
+                if (token.kind == lift::PatchToken::Kind::Text) {
+                    ok = defineReadOnly(ctx, item.raw(), "kind", qjs::newString(ctx, "text")) &&
+                         defineReadOnly(ctx, item.raw(), "text", qjs::newString(ctx, token.text));
+                } else {
+                    ok = defineReadOnly(ctx, item.raw(), "kind", qjs::newString(ctx, "ruby")) &&
+                         defineReadOnly(ctx, item.raw(), "word", qjs::newString(ctx, token.word)) &&
+                         defineReadOnly(ctx, item.raw(), "reading", qjs::newString(ctx, token.reading));
+                }
+                if (!ok) {
+                    qjs::clearException(ctx);
+                    break;
+                }
+                if (!appendArrayValue(ctx, tokens.raw(), static_cast<std::uint32_t>(i), std::move(item))) {
+                    ok = false;
+                    break;
+                }
+            }
+        }
         if (ok) {
             for (std::size_t i = 0; i < page.sites.size(); ++i) {
                 if (!appendArrayValue(ctx, sites.raw(), static_cast<std::uint32_t>(i),
@@ -5327,6 +5360,7 @@ JSValue jsCtxPatchGroup(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSV
         }
         if (ok) ok = defineReadOnly(ctx, out.raw(), "japanese", std::move(japanese));
         if (ok) ok = defineReadOnly(ctx, out.raw(), "furigana", std::move(furigana));
+        if (ok) ok = defineReadOnly(ctx, out.raw(), "tokens", std::move(tokens));
         if (ok) ok = defineReadOnly(ctx, out.raw(), "sites", std::move(sites));
         if (!ok) {
             qjs::clearException(ctx);

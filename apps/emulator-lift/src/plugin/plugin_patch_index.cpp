@@ -27,7 +27,7 @@ namespace fs = std::filesystem;
 using json = nlohmann::json;
 
 // ★ 上限只防"坏文件把宿主吃光"，不是 schema 的一部分：真实 manifest 31,865 B、最大逐脚本
-//   263,099 B（`dist/adv-overlay/manifest.json` 的 totals）。给足两个数量级余量。
+//   453,249 B（schema v2 的 tokens；`dist/adv-overlay/manifest.json` 的 totals）。给足两个数量级余量。
 constexpr std::uintmax_t kMaxManifestBytes = 16ull * 1024ull * 1024ull;
 constexpr std::uintmax_t kMaxScriptBytes = 64ull * 1024ull * 1024ull;
 
@@ -128,6 +128,7 @@ struct Page {
     std::uint32_t id = 0;
     std::vector<std::string> japanese;
     std::vector<std::pair<std::string, std::string>> furigana;
+    std::vector<lift::PatchToken> tokens;
     std::vector<std::uint32_t> sites;
 };
 
@@ -202,8 +203,8 @@ bool PluginPatchIndex::attach(const std::string& dir, std::string* err) {
     }
     if (!doc.is_object()) return fail_attach(manifest_utf8 + ": 顶层必须是对象");
     if (!doc.contains("schemaVersion") || !doc["schemaVersion"].is_number_integer() ||
-        doc["schemaVersion"].get<std::int64_t>() != 1) {
-        return fail_attach(manifest_utf8 + ": `schemaVersion` 必须是数字 1");
+        doc["schemaVersion"].get<std::int64_t>() != 2) {
+        return fail_attach(manifest_utf8 + ": `schemaVersion` 必须是数字 2（v2 每页带 `tokens`）");
     }
     if (!doc.contains("scripts") || !doc["scripts"].is_array()) {
         return fail_attach(manifest_utf8 + ": `scripts` 必须是数组");
@@ -259,6 +260,13 @@ std::string PluginPatchIndex::reason() const {
 }
 
 namespace {
+
+// 对象成员必须是字符串（⛔ 不收数字 / null / 数组）。
+bool jsonStringField(const json& obj, const char* key, std::string* out) {
+    if (!obj.contains(key) || !obj[key].is_string()) return false;
+    *out = obj[key].get<std::string>();
+    return true;
+}
 
 // 逐脚本 JSON 的**整份**校验：任何字段类型 / 范围 / 自洽错都返回 false + `why`（调用方把整份索引
 // 标成不可用并点名文件）。⛔ 不"跳过坏条目"—— 那会造出"看起来能用、其实少一页"的半索引。
@@ -328,6 +336,46 @@ bool parseScriptIndex(const json& doc, const std::string& script, const std::str
                 return false;
             }
             page.furigana.emplace_back(jf[0].get<std::string>(), jf[1].get<std::string>());
+        }
+        // ★ v2 主字段：按基线页内行序的片段。⛔ 不收 v1（`schemaVersion` 已在 attach 挡掉），
+        //   ⛔ 不"缺了就当空"—— 那会让插件静默丢词（正是本 schema 要修的 bug）。
+        if (!jp.contains("tokens") || !jp["tokens"].is_array()) {
+            *why += "pages[" + std::to_string(i) + "].tokens 必须是数组（schema v2）";
+            return false;
+        }
+        page.tokens.reserve(jp["tokens"].size());
+        for (std::size_t t = 0; t < jp["tokens"].size(); ++t) {
+            const json& jt = jp["tokens"][t];
+            const std::string where_token =
+                "pages[" + std::to_string(i) + "].tokens[" + std::to_string(t) + "]";
+            if (!jt.is_object()) {
+                *why += where_token + " 必须是对象";
+                return false;
+            }
+            std::string kind;
+            if (!jsonStringField(jt, "kind", &kind)) {
+                *why += where_token + ".kind 必须是字符串";
+                return false;
+            }
+            lift::PatchToken token;
+            if (kind == "text") {
+                token.kind = lift::PatchToken::Kind::Text;
+                if (!jsonStringField(jt, "text", &token.text)) {
+                    *why += where_token + ".text 必须是字符串（kind=text）";
+                    return false;
+                }
+            } else if (kind == "ruby") {
+                token.kind = lift::PatchToken::Kind::Ruby;
+                if (!jsonStringField(jt, "word", &token.word) ||
+                    !jsonStringField(jt, "reading", &token.reading)) {
+                    *why += where_token + ".word / .reading 必须是字符串（kind=ruby）";
+                    return false;
+                }
+            } else {
+                *why += where_token + ".kind 必须是 \"text\" 或 \"ruby\"（收到 `" + kind + "`）";
+                return false;
+            }
+            page.tokens.push_back(std::move(token));
         }
         if (!jp.contains("sites") || !jp["sites"].is_array()) {
             *why += "pages[" + std::to_string(i) + "].sites 必须是数组";
@@ -445,6 +493,7 @@ bool PluginPatchIndex::group(const std::string& script, std::uint32_t id, lift::
         out->id = page.id;
         out->japanese = page.japanese;
         out->furigana = page.furigana;
+        out->tokens = page.tokens;
         out->sites = page.sites;
     }
     return true;

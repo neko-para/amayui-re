@@ -4,18 +4,21 @@
 //       `tools/adv-overlay-index.md` / `pnpm tools adv-overlay-index describe`。
 //
 // ★ 索引 = `dist/adv-overlay/**`（**生成物**；含日文原文 ⇒ 不入库）：
-//   · `manifest.json`：`schemaVersion == 1` + `scripts[]` 白名单 + `mismatches[]`；
-//   · `<SCRIPT>.json`：`{script, pages:[{id,japanese,furigana,sites}], siteToGroup}`（`<SCRIPT>` 含 `.BIN`）。
+//   · `manifest.json`：`schemaVersion == 2` + `scripts[]` 白名单 + `mismatches[]`；
+//   · `<SCRIPT>.json`：`{script, pages:[{id,japanese,furigana,tokens,sites}], siteToGroup}`
+//     （`<SCRIPT>` 含 `.BIN`）。`tokens` 是 v2 的主字段（**按基线页内行序**的
+//     `{kind:"text",text}` / `{kind:"ruby",word,reading}`）；`japanese` / `furigana` 是**兼容投影**。
+//   · v1（没有 `tokens`）⇒ `schemaVersion` 不匹配、整份拒读（调用方 `gen --write` 重生成）。
 //
-// ★ **不做 6.3 MB 全量预解析**：`attach` 只读 manifest；`lookup` / `group` 首次碰到某脚本时才
-//   解析它，之后按脚本缓存（`std::map`）。中位 443 B / 最大 263 KB ⇒ 一次 parse 毫秒级。
+// ★ **不做 ~11 MB 全量预解析**：`attach` 只读 manifest；`lookup` / `group` 首次碰到某脚本时才
+//   解析它，之后按脚本缓存（`std::map`）。中位 < 1 KB / 最大 < 0.5 MB ⇒ 一次 parse 毫秒级。
 //
 // ★ **只允许 manifest 名单 + 固定目录**：`script` 参数只能命中 `manifest.scripts[].name`，
 //   路径永远是 `<dir>/<name>.json` ⇒ 插件没有"传任意路径"的口子（⛔ 不做 `--overlay-index` 的
 //   缺省猜测：调用方给哪个目录就是哪个目录）。
 //
 // ★ 失败口径（⛔ 不崩、⛔ 不半可用）：
-//   · manifest 缺失 / 坏 JSON / `schemaVersion != 1` / `scripts` 形状错 / 非法脚本名 ⇒
+//   · manifest 缺失 / 坏 JSON / `schemaVersion != 2` / `scripts` 形状错 / 非法脚本名 ⇒
 //     `attach` 返回 false（调用方 **warn + 继续**，⛔ 不是 exit 2），`available=false` + `reason` 点名文件；
 //   · 逐脚本 JSON 缺失 / 坏 JSON / 字段类型错 / 与 manifest 不自洽 ⇒ **整份索引** `available=false` +
 //     `reason` 点名那个文件；之后 `lookup` / `group` 一律 false（⛔ 不"这一支坏了别的照用"）；

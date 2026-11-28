@@ -7,9 +7,16 @@
  *   · **切页**：`wait-for-input`（opcode `0x72`）是页边界（含在页尾）；
  *   · **算 pos**：`pos = 0x3C + Σ(4 + argc*8)`，与 `dist/views/data/*.txt` 的 `label_%08x`
  *     和运行时 `Tick.now.pos` **同一个坐标系**；
- *   · **分组**：基线页 ⇄ 产物页按页对齐，产出"这一页的日文（show-text 字面量）+ 振假名
- *     （display-furigana 的两个字面量）+ 产物侧 site（show-text / display-furigana /
- *     end-text-line 的 pos）"。
+ *   · **分组**：基线页 ⇄ 产物页按页对齐，产出"这一页的**有序片段 tokens**（`show-text` 字面量 /
+ *     `display-furigana` 的 [主词, よみ]）+ 兼容视图 `japanese` / `furigana` + 产物侧 site
+ *     （show-text / display-furigana / end-text-line 的 pos）"。
+ *
+ * ## 为什么要有 `tokens`（schema v2）
+ * v1 把 `show-text` 与 `display-furigana` 分成两个**独立数组**：插件 `japanese.join("")`
+ * 就**丢掉了振り仮名的主词**（SN0000 第 0 页 ⇒ `二つの世界がして生まれた『』の…`，缺
+ * `融合` / `ディル＝リフィーナ` / `三神戦争`）。`tokens` 是**基线页内行序**的单条序列：
+ * `{kind:"text",text}`（show-text 字面量）与 `{kind:"ruby",word,reading}`（display-furigana），
+ * 插件照序追加即可拼回原文。`japanese` / `furigana` 保留为**兼容 / deprecated** 视图。
  *
  * ## 真源（⛔ 不在这里另造一套）
  * | 东西 | 真源 | 本文件怎么用 |
@@ -235,30 +242,40 @@ export function labelCheck(text) {
 }
 
 /**
- * 从一页的基线行里取日文与振假名。
+ * 从一页的基线行里取**有序片段**（tokens）与兼容视图（japanese / furigana）。
  *
+ * ★ **顺序 = 基线页内行序**（⛔ 不是"先所有 show-text 再所有 display-furigana"）：SN0000 第 0 页
+ *   是 text("二つの世界が") → ruby("融合","ゆうごう") → text("して生まれた『") → …
  * ★ **只收字面量**：存在 `show-text <layer> (global-string d5d)` 这种"正文来自全局字符串、
- *   这一行没有字面量"的形态。这类行不贡献 `japanese`（索引只承诺"这一页的日文**字面量**"），
+ *   这一行没有字面量"的形态。这类行不贡献 token / `japanese`（索引只承诺"这一页的日文**字面量**"），
  *   但它的 site 仍进 `sites` —— 宿主命中它时能拿到本页其余字面量，不会因为一条全局串把整页吞掉。
- *   `display-furigana` 不足 2 个字面量的按"无法表示"跳过。
+ *   `display-furigana` 不足 2 个字面量的按"无法表示"跳过（既不进 tokens，也不进 furigana）。
  * @param {string[]} pageRows
+ * @returns {{japanese:string[], furigana:string[][], tokens:Array<{kind:'text',text:string}|{kind:'ruby',word:string,reading:string}>}}
  */
-function pageJapanese(pageRows) {
+function pageText(pageRows) {
   const japanese = [];
   const furigana = [];
+  const tokens = [];
   for (const line of pageRows) {
     const name = mnemonic(line);
     if (name === 'show-text') {
       const s = literal(line);
-      if (s !== null) japanese.push(s);
+      if (s !== null) {
+        japanese.push(s);
+        tokens.push({ kind: 'text', text: s });
+      }
     } else if (name === 'display-furigana') {
       const pair = literals(line);
       // 半个振假名（主词或读音是全局串）无法用 [主词,よみ] 表示 ⇒ 跳过（不抛错：一条坏行不该
       // 让整本索引产不出来；页数 / site 仍然有效）。本语料零出现。
-      if (pair.length === 2) furigana.push([pair[0], pair[1]]);
+      if (pair.length === 2) {
+        furigana.push([pair[0], pair[1]]);
+        tokens.push({ kind: 'ruby', word: pair[0], reading: pair[1] });
+      }
     }
   }
-  return { japanese, furigana };
+  return { japanese, furigana, tokens };
 }
 
 /**
@@ -270,19 +287,23 @@ function pageJapanese(pageRows) {
  * P_base = splitPages(baseRows); P_res = splitPages(resultRows)
  * len(P_base) != len(P_res) ⇒ mismatch（诚实失败；不按 min 截断）
  * page k:
- *   japanese = 基线该页 show-text 的字面量（按行序）
- *   furigana = 基线该页 display-furigana 的 [主词, よみ]
+ *   tokens   = 基线该页**按行序**的片段：show-text 字面量 → {kind:"text",text}；
+ *              display-furigana 两字面量 → {kind:"ruby",word,reading}
+ *   japanese = 基线该页 show-text 的字面量（按行序；兼容 / deprecated，= tokens 里 kind=text 的序列）
+ *   furigana = 基线该页 display-furigana 的 [主词, よみ]（兼容 / deprecated，= tokens 里 kind=ruby 的序列）
  *   sites    = 产物该页 show-text / display-furigana / end-text-line 的 pos（按行序）
  * ```
  *
  * ★ 产物页的 pos 由**整本** `posOf(resultRows)` 算出来再按页切片（页起点依赖前面的页）。
- * ★ 空页（既无 japanese/furigana 也无 sites）**不建 group**：它们没有可查的 site，留在索引里只是
+ * ★ 空页（既无 japanese/furigana/tokens 也无 sites）**不建 group**：它们没有可查的 site，留在索引里只是
  *   充数。group id 因此可能比物理页号小（`--describe` 里写明"id 是 group 序，不是物理页号"）。
  *
  * @param {{baseText:string, resultText:string, script:string}} ctx
  * @returns {{
  *   script:string, mismatch:boolean, basePages:number, resultPages:number,
- *   pages:Array<{id:number, japanese:string[], furigana:string[][], sites:number[]}>,
+ *   pages:Array<{id:number, japanese:string[], furigana:string[][],
+ *                tokens:Array<{kind:'text',text:string}|{kind:'ruby',word:string,reading:string}>,
+ *                sites:number[]}>,
  *   siteToGroup:Record<string, number>, skippedPages:number
  * }}
  */
@@ -309,7 +330,7 @@ export function groupOfScript({ baseText, resultText, script }) {
   let cursor = 0;
   for (let k = 0; k < basePages.length; k += 1) {
     const where = `${script} 第 ${k} 页`;
-    const { japanese, furigana } = pageJapanese(basePages[k]);
+    const { japanese, furigana, tokens } = pageText(basePages[k]);
     const rowCount = resultPages[k].length;
     const slice = resultPos.slice(cursor, cursor + rowCount);
     cursor += rowCount;
@@ -326,7 +347,7 @@ export function groupOfScript({ baseText, resultText, script }) {
       continue;
     }
     const id = pages.length;
-    pages.push({ id, japanese, furigana, sites });
+    pages.push({ id, japanese, furigana, tokens, sites });
     for (const p of sites) siteToGroup[String(p)] = id;
   }
   if (cursor !== R.raw.length) {

@@ -2,7 +2,7 @@
 //
 // 判据（红了意味着什么）：宿主注入的 `ctx.patch` 与 d.ts 的 `PatchApi` 不一致 ——
 //   · 缺成员 / `available` 不是 bool / `lookup` / `group` 不是函数；
-//   · 有索引时读不到夹具的 2 页 / 3 site（含 furigana 与 `japanese: []` 的空页）；
+//   · 有索引时读不到夹具的 2 页 / 3 site（含 furigana、v2 的 `tokens` 行序、`japanese: []` 的空页）；
 //   · 没索引（`ctx.params.probe = "patch-missing"`）时 `available !== false`、`lookup/group`
 //     没有返回 `undefined`（⛔ 不崩、⛔ 不编造 group）；
 //   · 参数类型错没有抛 TypeError。
@@ -79,6 +79,17 @@ const plugin = {
                 } else if (page.furigana[0][0] !== "融合" || page.furigana[0][1] !== "ゆうごう") {
                     bad.push("group.0.furigana[0]");
                 }
+                // ★ schema v2 主字段：按基线页内行序的 text / ruby / text。
+                if (!page.tokens || page.tokens.length !== 3) {
+                    bad.push("group.0.tokens:" + String(page.tokens && page.tokens.length));
+                } else {
+                    const [t0, t1, t2] = page.tokens;
+                    if (t0.kind !== "text" || t0.text !== "二つの世界が") bad.push("group.0.tokens[0]");
+                    if (t1.kind !== "ruby" || t1.word !== "融合" || t1.reading !== "ゆうごう") {
+                        bad.push("group.0.tokens[1]");
+                    }
+                    if (t2.kind !== "text" || t2.text !== "して生まれた『") bad.push("group.0.tokens[2]");
+                }
                 if (!page.sites || page.sites.length !== 2 ||
                     page.sites[0] !== 100 || page.sites[1] !== 108) {
                     bad.push("group.0.sites:" + String(page.sites && page.sites.length));
@@ -90,6 +101,9 @@ const plugin = {
             } else {
                 if (empty.japanese.length !== 0) bad.push("group.1.japanese:" + String(empty.japanese.length));
                 if (empty.furigana.length !== 0) bad.push("group.1.furigana:" + String(empty.furigana.length));
+                if (!empty.tokens || empty.tokens.length !== 0) {
+                    bad.push("group.1.tokens:" + String(empty.tokens && empty.tokens.length));
+                }
                 if (empty.sites.length !== 1 || empty.sites[0] !== 200) {
                     bad.push("group.1.sites:" + String(empty.sites.length));
                 }

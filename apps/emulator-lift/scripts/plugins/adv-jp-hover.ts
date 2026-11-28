@@ -23,15 +23,19 @@
 //     ★ 层 3–7 是 800×720 @ x=250、层 8 是 1280×720（`SYSTEM4.BIN` 的 `i070`）⇒ 跨场景要调配置。
 //   · `rctx.game.mouse()` 在 1280×720 参考系里命中矩形才画；没有鼠标读数 ⇒ 不画（⛔ 不编 0）。
 //   · 不透明底 = `draw.rect(...,{fill:"#101014"})`；正文 = `draw.text(...,{size,font:"jp",fill:"#f0f0f0"})`。
-//   · `group.japanese` 是**页内的 show-text 片段**：先 `join("")` 成整页文本（并滤掉引擎私有区 /
-//     控制码位 —— 索引里有 U+E000…U+E003 这类排版控制符，Sarasa 无字形会变豆腐块），再按矩形可用宽度
-//     **逐字折行**（用 `draw.measure(ch,{size,font:"jp"})` 的 advance 累加；宿主 measure 的宽度就是
-//     逐字 advance 之和）。超出矩形高度的行不画。
-//   · `furigana` **暂不画**（仍留在 group 里；ruby 排版 / 逐行框 / backlog 都见文件尾「未做」）。
-//   · 空 `japanese` ⇒ 整块不画（不是"索引坏了"，只是这页只有 site、没有字面量）。
+//   · `group.tokens` 是**按基线页内行序**的片段（索引 schema v2）：`text` 直接追加、`ruby` 追加
+//     **主词**（`advRuby=1` 时再追加 `（よみ）`）⇒ 拼回整页日文。⛔ 不再 `group.japanese.join("")`：
+//     那会把 `display-furigana` 的主词（`融合` / `ディル＝リフィーナ` / `三神戦争` …）整段丢掉。
+//     `japanese` / `furigana` 仍留在 group 里（兼容 / deprecated），本插件不拿它渲染。
+//   · PUA / C0/C1 仍逐字过滤（索引里有 U+E000…U+E003 这类排版控制符，Sarasa 无字形会变豆腐块），
+//     再按矩形可用宽度**逐字折行**（用 `draw.measure(ch,{size,font:"jp"})` 的 advance 累加；宿主
+//     measure 的宽度就是逐字 advance 之和）。超出矩形高度的行不画。
+//   · 空 `tokens` ⇒ 整块不画（不是"索引坏了"，只是这页只有 site、没有字面量）。
 //
 // ★ `advHover=1`（`--plugin-param advHover=1`）= **诊断口 / 截图口**：跳过鼠标命中检查、每帧都画。
 //   只为 CTest / 真 exe 截图取证；⛔ 不是玩家开关，正常用法是真实鼠标 hover（一帧延迟可接受）。
+// ★ `advRuby=0|1`（`--plugin-param advRuby=1`，优先）或配置域 `adv.ruby`（number `0`/`1`；缺省 `0`）：
+//   `1` = ruby 片段画成 `主词（よみ）`（同字号）；`0`（缺省）= 只画主词。诊断口不是玩家开关。
 //
 // 用法（cwd = apps/emulator-lift；用户面发行插件，与 `field-point-visible` 同级）
 //   ./out/emulator-lift-aot.exe --exe ../../corpus/assets/age/AGE.EXE__dumped.sectfix.EXE \
@@ -40,16 +44,17 @@
 //     --overlay-index ../../dist/adv-overlay \
 //     --jp-font E:\Projects\amayui-re\corpus\assets\fonts\SarasaGothicSC\SarasaGothicSC-Regular.ttf
 //   ★ 玩家自己读档进 ADV（本插件不读档、不点鼠标、不写盘、不 finish；Run 靠 `ctx.at` 常驻）。
-//   ★ 设置：`{"version":1,"domains":{"adv":{"x":250,"y":280,"w":800,"h":200}}}`
-//     （`x`/`y`/`w`/`h` 都是数字；`w`/`h` 必须 > 0；缺一个就回退该键的缺省）。
+//   ★ 设置：`{"version":1,"domains":{"adv":{"x":250,"y":280,"w":800,"h":200,"ruby":0}}}`
+//     （`x`/`y`/`w`/`h` / `ruby` 都是数字；`w`/`h` 必须 > 0；缺一个就回退该键的缺省）。
 //
-// 未做（父级已知并接受）：振り仮名（`furigana` 未画）、逐行精确矩形（P3 宿主面）、backlog / 读档
-//   重放兜底（`0x20a` / `0x1ce` 未证）、人名/说话人（不在三条指令里）、系统日文字体 fallback。
+// 未做（父级已知并接受）：真正的 ruby 排版（注音小字挂在主词上方 / 侧注；当前 `advRuby=1` 只是
+//   同字号 `（よみ）` 内联）、逐行精确矩形（P3 宿主面）、backlog / 读档重放兜底（`0x20a` / `0x1ce` 未证）、
+//   人名/说话人（不在三条指令里）、系统日文字体 fallback。
 //
 // ★ 类型面：`export default { start, render } satisfies PluginModule`；只用 E1 可擦语法
 //   （interface / type / 注解 / satisfies；⛔ enum / namespace / 构造参数属性）。
 
-import type { ConfigDomain, PatchGroup, PluginModule, RenderCtx, RunCtx } from "@amayui/lift-plugin";
+import type { ConfigDomain, PatchGroup, PatchToken, PluginModule, RenderCtx, RunCtx } from "@amayui/lift-plugin";
 
 /** `show-text`（spec 62 的 ADV 主正文；一个视觉行一条）。 */
 const SHOW_TEXT_OPCODE = 110;
@@ -113,6 +118,8 @@ let groupId = -1;
 let forceHover = false;
 /** `advRect=x,y,w,h` 诊断覆盖（优先于配置域）。 */
 let rectOverride: Rect | undefined;
+/** `advRuby=0|1` 诊断覆盖（`undefined` = 每帧读配置域 `adv.ruby`）。 */
+let rubyOverride: boolean | undefined;
 
 /** 已经 warn 过的键（⛔ 不刷屏；`log` 每帧可用，但同一句只说一次）。 */
 const warned: Record<string, boolean> = {};
@@ -202,6 +209,41 @@ function parseRectParam(raw: string | undefined): Rect | undefined {
 }
 
 /**
+ * 解析 `advRuby=0|1`（诊断 / 配置覆盖）。`undefined` = 不覆盖（render 读配置域）。
+ * 非法值 ⇒ 一行 warn 并忽略（不打死 Run）。
+ *
+ * @param raw `ctx.params.advRuby` 的原值。
+ */
+function parseRubyParam(raw: string | undefined): boolean | undefined {
+    if (raw === undefined || raw.trim() === "") return undefined;
+    const value = raw.trim();
+    if (value === "1" || value === "true") return true;
+    if (value === "0" || value === "false") return false;
+    warnOnce("param:advRuby", `adv-jp-hover: advRuby 需要 0 或 1（收到 \`${raw}\`）⇒ 忽略，用配置 / 缺省`);
+    return undefined;
+}
+
+/**
+ * 本帧是否画 `（よみ）`：`advRuby` 参数 > 配置域 `adv.ruby`（number 0/1）> 缺省 `false`（只画主词）。
+ *
+ * @param config RenderCtx 的配置面。
+ */
+function resolveRuby(config: RenderCtx["config"]): boolean {
+    if (rubyOverride !== undefined) return rubyOverride;
+    if (config.available !== true) return false;
+    const domain = config.domain(CONFIG_DOMAIN);
+    const raw = domain.get("ruby", 0);
+    if (typeof raw === "number") {
+        if (raw === 1) return true;
+        if (raw === 0) return false;
+    } else if (typeof raw === "boolean") {
+        return raw;
+    }
+    warnOnce("cfg:ruby", `adv-jp-hover: config adv.ruby 需要 0 或 1（收到 ${String(raw)}）⇒ 用缺省 0（只画主词）`);
+    return false;
+}
+
+/**
  * 鼠标是否在矩形内（1280×720 参考系；右/下边界是开区间）。
  *
  * @param rect 本帧矩形。
@@ -236,7 +278,7 @@ function charWidth(draw: RenderCtx["draw"], ch: string, size: number): number {
  * 整页日文按矩形可用宽度逐字折行（⛔ 不按字符数硬折：日文标点 / 假名 / 汉字宽度不等）。
  *
  * @param draw RenderCtx 的绘制面。
- * @param text 整页日文（`group.japanese.join("")`）。
+ * @param text 整页日文（`displayText(group.tokens, …)`）。
  * @param maxWidth 可用宽度（矩形宽 - 2×PAD）。
  * @param size 像素字号。
  */
@@ -260,21 +302,38 @@ function wrapText(draw: RenderCtx["draw"], text: string, maxWidth: number, size:
 }
 
 /**
- * 拼出**可显示**的整页日文：`japanese` 片段 `join("")`，滤掉引擎私有区 / 控制码位
- * （Sarasa 没有这些字形；见上面的常量注释）。
+ * 滤掉引擎私有区 / 控制码位（Sarasa 没有这些字形；见上面的常量注释）。
  *
- * @param fragments `group.japanese`。
+ * @param text 一段原文。
  */
-function displayText(fragments: readonly string[]): string {
+function visibleChars(text: string): string {
     let out = "";
-    for (const fragment of fragments) {
-        for (const ch of fragment) {
-            const cp = ch.codePointAt(0);
-            if (cp === undefined) continue;
-            if (cp >= PUA_START && cp <= PUA_END) continue;
-            if (cp <= C0_END) continue;
-            if (cp >= DEL && cp <= C1_END) continue;
-            out += ch;
+    for (const ch of text) {
+        const cp = ch.codePointAt(0);
+        if (cp === undefined) continue;
+        if (cp >= PUA_START && cp <= PUA_END) continue;
+        if (cp <= C0_END) continue;
+        if (cp >= DEL && cp <= C1_END) continue;
+        out += ch;
+    }
+    return out;
+}
+
+/**
+ * 拼出**可显示**的整页日文：**按基线页内行序**追加 `tokens` —— `text` 直接追加、`ruby` 追加主词
+ * （`withRuby` 时再追加同字号 `（よみ）`）。⛔ 不用 `group.japanese.join("")`：那会丢振り仮名主词。
+ *
+ * @param tokens `group.tokens`。
+ * @param withRuby 是否追加 `（よみ）`。
+ */
+function displayText(tokens: readonly PatchToken[], withRuby: boolean): string {
+    let out = "";
+    for (const token of tokens) {
+        if (token.kind === "text") {
+            out += visibleChars(token.text);
+        } else {
+            out += visibleChars(token.word);
+            if (withRuby) out += "（" + visibleChars(token.reading) + "）";
         }
     }
     return out;
@@ -298,6 +357,7 @@ function start(ctx: RunCtx): void {
 
     forceHover = ctx.params["advHover"] === "1";
     rectOverride = parseRectParam(ctx.params["advRect"]);
+    rubyOverride = parseRubyParam(ctx.params["advRuby"]);
 
     for (const opcode of ADV_TEXT_OPCODES) {
         ctx.at({ opcode }, (tick, next) => {
@@ -314,11 +374,11 @@ function start(ctx: RunCtx): void {
                     group = page;
                     groupScript = script;
                     groupId = hit.groupId;
-                    const first = group.japanese.length === 0 ? "(无字面量)" : displayText(group.japanese).slice(0, 24);
+                    const first = group.tokens.length === 0 ? "(无片段)" : displayText(group.tokens, false).slice(0, 24);
                     if (loggedFirstDraw) {
-                        log.debug(`adv-jp-hover: group script=${script} id=${groupId} jp=${group.japanese.length} first=${first}`);
+                        log.debug(`adv-jp-hover: group script=${script} id=${groupId} jp=${group.japanese.length} tokens=${group.tokens.length} first=${first}`);
                     } else {
-                        log.info(`adv-jp-hover: group script=${script} id=${groupId} jp=${group.japanese.length} first=${first}`);
+                        log.info(`adv-jp-hover: group script=${script} id=${groupId} jp=${group.japanese.length} tokens=${group.tokens.length} first=${first}`);
                     }
                 }
             }
@@ -327,7 +387,7 @@ function start(ctx: RunCtx): void {
     }
 
     log.info(
-        `adv-jp-hover: subscribed opcodes=${ADV_TEXT_OPCODES.length} hover=${forceHover ? "force(advHover=1)" : "mouse"} rect=${rectOverride === undefined ? "config/default" : "param"}`,
+        `adv-jp-hover: subscribed opcodes=${ADV_TEXT_OPCODES.length} hover=${forceHover ? "force(advHover=1)" : "mouse"} rect=${rectOverride === undefined ? "config/default" : "param"} ruby=${rubyOverride === undefined ? "config/default" : `param(${rubyOverride ? 1 : 0})`}`,
     );
 }
 
@@ -337,7 +397,7 @@ function start(ctx: RunCtx): void {
  * @param rctx RenderCtx（只有 draw / ui / config / game）。
  */
 function render(rctx: RenderCtx): void {
-    if (group === undefined || group.japanese.length === 0) return;
+    if (group === undefined || group.tokens.length === 0) return;
     // 脚本已经换走（例如回到 FIELD / TITLE）⇒ 不拿上一页的日文画在新场景上。
     // `game.script` 没有读数时是 `undefined`（⛔ 不编 0），那一档保持旧行为（照画）。
     const currentScript = rctx.game.script;
@@ -349,7 +409,8 @@ function render(rctx: RenderCtx): void {
         if (mouse === undefined || !inside(rect, mouse.x, mouse.y)) return;
     }
 
-    const text = displayText(group.japanese);
+    const withRuby = resolveRuby(rctx.config);
+    const text = displayText(group.tokens, withRuby);
     if (text.length === 0) return;
 
     rctx.draw.rect(rect.x, rect.y, rect.w, rect.h, { fill: BACKGROUND_FILL });
@@ -369,7 +430,7 @@ function render(rctx: RenderCtx): void {
     if (!loggedFirstDraw) {
         loggedFirstDraw = true;
         log.info(
-            `adv-jp-hover: first overlay frame=${rctx.game.frame} script=${groupScript} lines=${drawn}/${lines.length} text=${text.slice(0, 24)}`,
+            `adv-jp-hover: first overlay frame=${rctx.game.frame} script=${groupScript} tokens=${group.tokens.length} ruby=${withRuby ? 1 : 0} lines=${drawn}/${lines.length} text=${text.slice(0, 200)}`,
         );
     }
 }

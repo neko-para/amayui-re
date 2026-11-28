@@ -25,7 +25,7 @@
  * 本文件只做：**读输入 → 调模型 → 写/比较生成物 → 打印**。
  *
  * ## 生成物（`dist/` 已被 `.gitignore` 覆盖 ⇒ 不入库）
- * · `dist/adv-overlay/<脚本>.json`：`{ script, pages:[{id,japanese,furigana,sites}], siteToGroup }`
+ * · `dist/adv-overlay/<脚本>.json`：`{ script, pages:[{id,japanese,furigana,tokens,sites}], siteToGroup }`
  * · `dist/adv-overlay/manifest.json`：`{schemaVersion, generatedFrom, scripts, mismatches, totals}`
  * 字段语义 / 不变量 / 失败模式只有一份真源：`pnpm tools adv-overlay-index describe`（说明书 `tools/adv-overlay-index.md`）。
  *
@@ -58,12 +58,12 @@ export const DEFAULT_VIEW_DIR = path.join(PATCH_VIEW_DIR, 'data');
 /** 基线索引（生成物；`patch view` 顺手写，用来判"视图是不是这份基线"） */
 export const DEFAULT_BASE_INDEX = path.join(REPO_ROOT, 'dist', 'index', 'base.json');
 
-/** 清单 schema 版本；不匹配即拒读 */
-export const SCHEMA_VERSION = 1;
+/** 清单 schema 版本；不匹配即拒读。v2 = 每页增 `tokens`（按基线页内行序）。 */
+export const SCHEMA_VERSION = 2;
 
 const MANIFEST_DOC =
   'ADV 日文/页/站点反查索引的**生成物清单**（不入库；`tools/adv-overlay-index.mjs gen --write` 重写）。' +
-  '字段 / 不变量 / 失败模式见 `pnpm tools adv-overlay-index describe`。**不要手改**。';
+  'schemaVersion 2 起每页带 `tokens`（按基线页内行序）。字段 / 不变量 / 失败模式见 `pnpm tools adv-overlay-index describe`。**不要手改**。';
 
 /** 工具层自我声明：我动哪片数据、有哪些操作（`tools/cli.mjs` 的域地图从它派生） */
 export const DOMAIN = {
@@ -531,17 +531,23 @@ export function describe() {
     notHere:
       '这里不是 patch 的写入面：patch 的唯一写入口是 tools/patch.mjs。本工具只读 patch、只写 dist/adv-overlay/**。',
     topLevel: {
-      'dist/adv-overlay/<脚本>.json': '{script, pages[], siteToGroup} —— 一支脚本一份，宿主按脚本懒加载',
+      'dist/adv-overlay/<脚本>.json': '{script, pages[{id,japanese,furigana,tokens,sites}], siteToGroup} —— 一支脚本一份，宿主按脚本懒加载（`tokens` = 按基线页内行序的日文片段）',
       'dist/adv-overlay/manifest.json': '{schemaVersion, generatedFrom, scripts[], mismatches[], totals}',
     },
     fields: [
       ['script', '✅', 'string', '脚本文件名（如 `SN0000.BIN`；含 `.BIN`，与 patch 的键同形）'],
       ['pages[].id', '✅', 'number', 'group id（= `pages` 数组下标；**不是**物理页号：空页会被跳过）'],
-      ['pages[].japanese', '✅', 'string[]', '基线该页 `show-text` 的**字符串字面量**（已解码；按行序）。无字面量的 `show-text … (global-string id)` 不贡献条目'],
-      ['pages[].furigana', '✅', 'string[][]', '基线该页 `display-furigana` 的 `[主词, よみ]`（按行序；两个字面量齐全才收）'],
+      [
+        'pages[].tokens',
+        '✅',
+        '`({kind:"text",text} | {kind:"ruby",word,reading})[]`',
+        '★ **按基线页内行序**的有序片段（v2 的主字段；插件照序追加即可拼回日文原文）：`text` = `show-text` 字面量；`ruby` = `display-furigana` 的 `word`（主词）/ `reading`（よみ）。只收字面量（无字面量的 `show-text … (global-string …)` 不进）',
+      ],
+      ['pages[].japanese', '✅', 'string[]', '**兼容 / deprecated**：基线该页 `show-text` 的字符串字面量（按行序；= `tokens` 里 `kind:"text"` 的序列）。⚠ 只有它 `join("")` 会丢振り仮名主词 ⇒ 插件请用 `tokens`'],
+      ['pages[].furigana', '✅', 'string[][]', '**兼容 / deprecated**：基线该页 `display-furigana` 的 `[主词, よみ]`（按行序；= `tokens` 里 `kind:"ruby"` 的序列；两个字面量齐全才收）'],
       ['pages[].sites', '✅', 'number[]', '产物该页 `show-text` / `display-furigana` / `end-text-line` 的 pos（按行序，升序）'],
       ['siteToGroup', '✅', '对象：pos(十进制字符串) → id', '宿主查询用的扁平 map（`lookup(script,pos)`）'],
-      ['manifest.schemaVersion', '✅', '1', 'schema 版本；不匹配即拒读'],
+      ['manifest.schemaVersion', '✅', '2', 'schema 版本；不匹配即拒读（v1 没有 `tokens`）'],
       ['manifest.generatedFrom', '✅', 'object', '`patchSha`（patch 字节 sha256）· `patch` / `viewDir`（仓库相对路径）· `baseKey` / `codecSha`（来自基线索引；没有索引时为 null）'],
       ['manifest.scripts[]', '✅', '`{name,pages,groups,sites,bytes}`', '逐脚本计数；`pages` = 物理页数，`groups` = 产出的 group 数（空页跳过），`bytes` = 该 JSON 文件字节数（含结尾换行）'],
       ['manifest.mismatches[]', '✅', '`{script,basePages,resultPages,reason}`', '页数不等 ⇒ 该脚本不产索引（`reason: "page-count"`）'],
@@ -565,21 +571,26 @@ export function describe() {
       },
       {
         id: 4,
-        text: '`japanese` / `furigana` 取**基线**侧、`sites` 取**产物**侧（这是"日文原文 ↔ 中文译文"配对的定义）',
+        text: '`tokens` / `japanese` / `furigana` 取**基线**侧、`sites` 取**产物**侧（这是"日文原文 ↔ 中文译文"配对的定义）',
         enforcedBy: '`groupOfScript()`（两侧分别 `splitPages`）；研究 §C.4.3',
       },
       {
         id: 5,
-        text: '`japanese` 只收**字面量**：`show-text` 无字面量（`(global-string …)` 操作数）时不贡献条目、但 site 照收；`display-furigana` 只收两个字的齐全对',
-        enforcedBy: '`groupOfScript()` 的 `pageJapanese()`（全量扫描的计数见 `.tmp/plugin-adv-overlay/index-report.md`；不进 test）',
+        text: '`tokens` 的顺序 = **基线页内行序**（`show-text` 与 `display-furigana` 交错，⛔ 不是"先所有 show-text 再所有 ruby"）；`japanese` / `furigana` 是它的兼容投影（分别等于 `kind:"text"` / `kind:"ruby"` 的序列）',
+        enforcedBy: '`pageText()` 单趟扫页 + `tools/test/adv-overlay.test.mjs`（顺序 / 字面量 / 空页）；SN0000 第 0 页实测对照见 `.tmp/plugin-adv-overlay/tokens-report.md`',
       },
       {
         id: 6,
+        text: '`tokens` 只收**字面量**：`show-text` 无字面量（`(global-string …)` 操作数）时不贡献 token、但 site 照收；`display-furigana` 只收两个字的齐全对',
+        enforcedBy: '`pageText()`（全量扫描的计数见 `.tmp/plugin-adv-overlay/index-report.md`；不进 test）',
+      },
+      {
+        id: 7,
         text: '同一份 patch + 基线视图 ⇒ 生成物**逐字节确定**（不含时间戳 / 绝对路径）；`check` 才能当判据',
         enforcedBy: '`gen` 的固定 key 顺序 + `check` 的逐结构比较',
       },
       {
-        id: 7,
+        id: 8,
         text: '`--name`（partial）只允许 dry-run：manifest 是全量的账，部分重写会造出"看起来新、其实旧"的清单',
         enforcedBy: '`actionGen()` 对 `--name --write` 直接 exit 2',
       },
@@ -608,6 +619,7 @@ export function describe() {
       'label 地址 ≠ 累加 pos ⇒ gen 直接失败（pos 公式不成立；写出去会全错）',
       '磁盘生成物与重算不符 / 缺文件 / 多文件 ⇒ `check` exit 1 并点名',
       '`--name --write` ⇒ exit 2（partial 不写 manifest）',
+      '宿主读到 `schemaVersion != 2` 的旧索引（v1 没有 `tokens`）⇒ `attach` 失败、`ctx.patch.available=false`；重跑 `gen --write`',
     ],
   };
 }

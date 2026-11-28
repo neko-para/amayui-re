@@ -2,7 +2,8 @@
 
 > 本文件是 `apps/emulator-lift/tests/plugin_fixtures/adv-index/manifest.json` 的说明书。
 > ⛔ 不是索引 schema 的真源：真源是 `pnpm tools adv-overlay-index describe`（`tools/adv-overlay-index.md`）；
-> 这里只是**手写的 1 脚本 / 2 页 / 3 site**夹具，供 `plugin-patch-index` 与 `plugin/patch-api` 用。
+> 这里只是**手写的 1 脚本 / 2 页 / 3 site**夹具（`schemaVersion: 2`；每页带 `tokens`），
+> 供 `plugin-patch-index` 与 `plugin/patch-api` 用。
 
 ## 怎么查
 

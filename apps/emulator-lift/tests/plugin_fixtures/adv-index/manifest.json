@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "generatedFrom": {
     "patchSha": "0000000000000000000000000000000000000000000000000000000000000000",
     "patch": "data/translations/patch.json",
@@ -8,7 +8,7 @@
     "codecSha": "0000000000000000000000000000000000000000000000000000000000000000"
   },
   "scripts": [
-    { "name": "TEST01.BIN", "pages": 2, "groups": 2, "sites": 3, "bytes": 321 }
+    { "name": "TEST01.BIN", "pages": 2, "groups": 2, "sites": 3, "bytes": 611 }
   ],
   "mismatches": [],
   "totals": {
@@ -16,9 +16,9 @@
     "pages": 2,
     "groups": 2,
     "sites": 3,
-    "bytes": 321,
-    "medianBytes": 321,
-    "maxBytes": 321,
+    "bytes": 611,
+    "medianBytes": 611,
+    "maxBytes": 611,
     "labelChecked": 4,
     "labelBad": 0,
     "labelEndChecked": 0,

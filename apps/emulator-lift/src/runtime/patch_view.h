@@ -26,11 +26,31 @@ struct PatchLookup {
     std::uint32_t page = 0;
 };
 
-/** `ctx.patch.group(script,id)` 的一页：日文字面量 / 振假名对 / 该页 site 的 pos。 */
+/** 一页里的一个日文片段（索引 `pages[].tokens[]`；顺序 = 基线页内行序）。 */
+struct PatchToken {
+    enum class Kind { Text, Ruby };
+    Kind kind = Kind::Text;
+    /** `kind == Text`：`show-text` 的字面量。 */
+    std::string text;
+    /** `kind == Ruby`：`display-furigana` 的主词。 */
+    std::string word;
+    /** `kind == Ruby`：`display-furigana` 的よみ。 */
+    std::string reading;
+};
+
+/** `ctx.patch.group(script,id)` 的一页（索引 schema v2）。 */
 struct PatchGroup {
     std::uint32_t id = 0;
+    /** **兼容 / deprecated**：`tokens` 里 `kind=text` 的序列（只有 show-text 字面量，丢振り仮名主词）。 */
     std::vector<std::string> japanese;
+    /** **兼容 / deprecated**：`tokens` 里 `kind=ruby` 的序列（`[主词, よみ]`）。 */
     std::vector<std::pair<std::string, std::string>> furigana;
+    /**
+     * ★ **按基线页内行序**的日文片段（schema v2 的主字段；插件应优先用它）。
+     * `text` = `show-text` 字面量；`ruby` = `display-furigana` 的 `word`（主词）/ `reading`（よみ）。
+     * 只收字面量（无字面量的 `show-text … (global-string …)` 不进）。
+     */
+    std::vector<PatchToken> tokens;
     std::vector<std::uint32_t> sites;
 };
 

@@ -160,14 +160,24 @@ declare module "@amayui/lift-plugin" {
     }
 
     /**
-     * `ctx.patch` 的一页（索引的 `pages[]`）。`japanese` 只含**字面量**：没有字面量的
-     * `show-text (global-string …)` 不贡献条目；`furigana` 是 `[主词, よみ]` 成对。
+     * `ctx.patch` 的一页（索引 schema v2 的 `pages[]`）。
+     *
+     * `tokens` 是**按基线页内行序**的有序片段：`text` = `show-text` 字面量；`ruby` = `display-furigana`
+     * 的 `word`（主词）/ `reading`（よみ）。★ 渲染日文请**照序追加 tokens**；`japanese` / `furigana`
+     * 是**兼容 / deprecated** 投影（`japanese.join("")` 会丢掉振り仮名主词）。
      */
+    export type PatchToken =
+        | { readonly kind: "text"; readonly text: string }
+        | { readonly kind: "ruby"; readonly word: string; readonly reading: string };
     export interface PatchGroup {
         /** group id（= `pages` 下标；**不是**物理页号 —— 空页不建 group）。 */
         readonly id: number;
+        /** **兼容 / deprecated**：`tokens` 里 `kind:"text"` 的序列（只有 show-text 字面量）。 */
         readonly japanese: readonly string[];
+        /** **兼容 / deprecated**：`tokens` 里 `kind:"ruby"` 的序列（`[主词, よみ]`）。 */
         readonly furigana: readonly (readonly [string, string])[];
+        /** ★ **按基线页内行序**的日文片段（schema v2 主字段；空页 = `[]`）。 */
+        readonly tokens: readonly PatchToken[];
         /** 该页 `show-text` / `display-furigana` / `end-text-line` 的 pos（与 `Tick.now.pos` 同坐标系）。 */
         readonly sites: readonly number[];
     }

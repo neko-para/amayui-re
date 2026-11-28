@@ -7,6 +7,7 @@
  *   ② `posOf()`：`0x3C + 4*(1+2*argc)`，argc 0/1/2 各一段；`from` 可平移；
  *   ③ 字面量：空格 / 日文 / 转义（`\"` `\\` `\xNN` `\uNNNN`）/ 多个字面量；
  *   ④ `groupOfScript()`：同页多 show-text、无 show-text 的页、无字面量的 `show-text (global-string …)`；
+ *      以及 `tokens`（**按基线页内行序**的 text / ruby 交错、只收字面量、空页 `tokens: []`、SN0000 第 0 页形状）；
  *   ⑤ `replay()` 之后行数不等（合并 / 插入）仍按**页**对齐；页数不等 ⇒ `mismatch: true`；
  *   ⑥ `labelCheck()`：label 地址 == 该行累加 pos；错一个就报。
  *
@@ -116,12 +117,27 @@ test('groupOfScript：同页多 show-text / 无 show-text 的页 / 无字面量�
 
   assert.deepEqual(g.pages[0].japanese, ['a', 'b']);
   assert.deepEqual(g.pages[0].furigana, [['融合', 'ゆうごう']]);
+  assert.deepEqual(
+    g.pages[0].tokens,
+    [
+      { kind: 'text', text: 'a' },
+      { kind: 'ruby', word: '融合', reading: 'ゆうごう' },
+      { kind: 'text', text: 'b' },
+    ],
+    'tokens 按基线页内行序（show-text / display-furigana 交错），不是"先所有 text 再所有 ruby"',
+  );
   assert.equal(g.pages[0].sites.length, 3);
 
   assert.deepEqual(g.pages[1].japanese, [], '无 show-text 的页仍要建 group（有 end-text-line site）');
+  assert.deepEqual(g.pages[1].tokens, [], '只有 site、没有字面量的页 tokens 是空数组（不是缺字段）');
   assert.equal(g.pages[1].sites.length, 1);
 
   assert.deepEqual(g.pages[2].japanese, ['c'], '无字面量的 show-text 不贡献日文，但不影响同页其它字面量');
+  assert.deepEqual(
+    g.pages[2].tokens,
+    [{ kind: 'text', text: 'c' }],
+    '无字面量的 show-text（global-string）不进 tokens',
+  );
   assert.equal(g.pages[2].sites.length, 2, '无字面量的 show-text 仍是一个 site');
 
   // siteToGroup 与 pages[].sites 必须互相对得上
@@ -129,6 +145,52 @@ test('groupOfScript：同页多 show-text / 无 show-text 的页 / 无字面量�
     for (const p of page.sites) assert.equal(g.siteToGroup[String(p)], id);
   }
   assert.equal(Object.keys(g.siteToGroup).length, 6);
+});
+
+test('tokens：SN0000 第 0 页形状 —— 振り仮名主词夹在 show-text 之间（japanese.join 会丢词）', () => {
+  // 这 9 条就是 SN0000.BIN 第 0 页的基线行（`dist/views/data/SN0000.BIN.txt` 1209–1221）。
+  const base = textOf(
+    'show-text 0 "二つの世界が"',
+    'display-furigana 0 "融合" "ゆうごう"',
+    'show-text 0 "して生まれた『"',
+    'display-furigana 0 "ディル＝リフィーナ" "二つの回廊の終わり"',
+    'show-text 0 "』の"',
+    'show-text 0 "世界にてかつて、世界の命運を分ける『"',
+    'display-furigana 0 "三神戦争" "さんじんせんそう"',
+    'show-text 0 "』と"',
+    'show-text 0 "呼ばれる神々の戦いがあった。"',
+    'wait-for-input 0',
+  );
+  const g = groupOfScript({ baseText: base, resultText: base, script: 'SN0000.BIN' });
+  assert.equal(g.mismatch, false);
+  assert.equal(g.pages.length, 1);
+  const page = g.pages[0];
+  assert.equal(page.tokens.length, 9, '6 条 show-text + 3 条 display-furigana = 9 条 tokens');
+  assert.deepEqual(
+    page.tokens.map((t) => (t.kind === 'text' ? t.text : `${t.word}/${t.reading}`)),
+    [
+      '二つの世界が',
+      '融合/ゆうごう',
+      'して生まれた『',
+      'ディル＝リフィーナ/二つの回廊の終わり',
+      '』の',
+      '世界にてかつて、世界の命運を分ける『',
+      '三神戦争/さんじんせんそう',
+      '』と',
+      '呼ばれる神々の戦いがあった。',
+    ],
+    '顺序 = 基线页内行序（实测基线 1209–1221）',
+  );
+  const appended = page.tokens.map((t) => (t.kind === 'text' ? t.text : t.word)).join('');
+  assert.ok(
+    appended.includes('二つの世界が融合して生まれた『ディル＝リフィーナ』の'),
+    '照 tokens 追加能拼回原文（含 融合 / ディル＝リフィーナ）',
+  );
+  assert.ok(appended.includes('三神戦争'));
+  // 兼容视图仍是"只有 show-text"的旧形状 —— 正是插件不再用它渲染的原因。
+  assert.equal(page.japanese.length, 6);
+  assert.ok(!page.japanese.join('').includes('融合'), 'japanese 不含振り仮名主词（旧 bug 的形状）');
+  assert.equal(page.furigana.length, 3);
 });
 
 test('replay 后行数不等（合并 / 插入）仍按页对齐；页数不等 ⇒ mismatch', () => {
@@ -152,8 +214,21 @@ test('replay 后行数不等（合并 / 插入）仍按页对齐；页数不等 
   assert.equal(g.basePages, 2);
   assert.equal(g.pages.length, 2);
   assert.deepEqual(g.pages[0].japanese, ['a', 'b'], '日文取基线侧（合并前）');
+  assert.deepEqual(
+    g.pages[0].tokens,
+    [
+      { kind: 'text', text: 'a' },
+      { kind: 'text', text: 'b' },
+    ],
+    'tokens 取基线侧（合并前的两段），不跟着产物侧合并',
+  );
   assert.equal(g.pages[0].sites.length, 1, 'site 取产物侧（合并后 1 条）');
   assert.deepEqual(g.pages[1].japanese, ['c']);
+  assert.deepEqual(
+    g.pages[1].tokens,
+    [{ kind: 'text', text: 'c' }],
+    '产物侧新插入的 display-furigana 不进 tokens（tokens 是基线日文）',
+  );
   assert.equal(g.pages[1].sites.length, 2, 'show-text + display-furigana 两条 site');
 
   // 在末尾插一条 show-text + 一条 wait-for-input ⇒ 产物多一页 ⇒ mismatch
