@@ -1,0 +1,55 @@
+# ADV 日文原文 hover 叠层插件：patch 反查索引 + ctx.patch + 第二字体
+
+- id: REQ-01M8GEBHFCA7W3S8GZG9BF2C62
+- type: req
+- status: doing
+- parent: REQ-01M7T0VJPG2S0RZ1HNWW0HH3HY
+- tags: [emulator-lift, plugin, adv, font]
+
+## 目标
+
+在**中文资源 + Amayui CN 字体**之上，**hover 到 ADV 区域**时用**不透明叠层显示该页的日文原文**（不是中文）。
+定位按**指令 site**（`show-text 0x6e` / `display-furigana 0x196` / `end-text-line 0x6f`）反查，**不做文本匹配**
+（字体映射非双射、日↔中非双射）。允许一帧延迟；hover 只用 UI 条件。
+
+## 调研结论（`.tmp/plugin-adv-overlay/research.md`）
+
+- ADV 正文不是 `TextOutA`；是 `GetGlyphOutlineA` + 引擎自贴层画布 ⇒ 位置不在 shim 入参。
+- `0x82` draw-text 在 ADV 脚本 0 次；正文 = `0x6e` / `0x196` / `0x6f`；`ctx.at({script,opcode})` 真跑 8/8，
+  `Tick.now.pos` 与离线索引逐个相同。
+- `patch.json` **没有日文**且 `ops[].i` 是 diff 锚，不是语义对应 ⇒ **页级分组**：
+  切页符 `wait-for-input`；453/453 支两侧页数相等（30,657 页）；SN0000 第 0 页 6 条日文 `show-text`
+  → 产物 5 条中文（行数不等也能对上）；label 地址校验 436/436。
+- 索引 30,539 group / 88,958 site；JSON 4.63 MB、紧凑 3.53 MB（最大 191 KB/脚本）>> 16 MiB heap，
+  且沙箱无 `JSON`/`Map`/`Set` ⇒ **宿主预加载 + 窄查询**，⛔ 整份进 JS。
+- 字体：`FontEngine` 单主 face + 后备链、`DrawStyle` 无 family ⇒ 需第二 face；SarasaGothicSC 已在
+  `corpus/assets/fonts/SarasaGothicSC/`（临时绝对路径引用）。
+
+## 收什么
+
+1. **索引工具**：`tools/adv-overlay-index.mjs`（+ `tools/lib/adv-overlay.mjs` 纯函数）复用
+   `tools/lib/patch.mjs` 的 `rowsOf`/`replay`：基线日文 + patch → 每脚本
+   `{groups:[{id, japanese[], furigana[], sites[]}], sites:{pos→group}}`；输出 `dist/adv-overlay/`（生成物，
+   ⛔ 不入库）；页数不等 ⇒ 该脚本 `mismatch` 不产索引；纯函数有单测。
+2. **宿主 `ctx.patch`**：`{ available, reason?, lookup(script,pos), group(script,id) }`（只 RunCtx）；
+   宿主懒加载索引（nlohmann），缺/坏 ⇒ `available=false` + lookup `undefined`（不崩）；参数错 TypeError。
+3. **第二字体**：`FontEngine` 第二主 face + `DrawStyle.font:"host"|"jp"`；`--jp-font <绝对路径>`（或配置）；
+   未知 font ⇒ TypeError；不提供 jp 字体时退回 host（warn 一次）。
+4. **插件**：`scripts/plugins/adv-jp-hover.ts`：订阅 `0x6e/0x196/0x6f`；`groupId` 变化才取 `group()`；
+   `render(rctx)` 里 `rctx.game.mouse()` 命中 ADV 矩形 ⇒ 不透明 `draw.rect` + 日文 `draw.text({font:"jp"})`；
+   矩形先按配置（P1），配置项 `adv.rect` / `adv.jpFont`。
+5. **装配/文档/门禁**：`--overlay-index <dir>`；`plugin.d.ts` 的 `PatchApi`/`DrawStyle.font`；
+   合同 §4.17；e2e 用 SN0000 第 0 页验证（hover 前无叠层、hover 后有日文像素/readout）。
+
+## 判据
+
+- 索引：SN0000 的 page/site 与调研读数一致；全量 453 支页数相等；mismatch 不产索引。
+- `ctx.patch`：纯 C++ 用例（lookup/group/缺失/坏索引/参数错）。
+- 字体：jp 文本用 Sarasa 面渲染（像素/字形可判）；host 文本不受影响。
+- 插件 e2e：hover 矩形内出现不透明层 + 日文；非 hover 不画；一帧延迟可接受。
+- 全量 `ctest` / `pnpm test` / `pnpm verify` / `requirements validate` 绿。
+
+## 未做 / 边界
+
+P3 逐行精确框；backlog/读档重放兜底（`0x20a`/`0x1ce` 未证）；人名/说话人（不在 0x6e 系）；
+系统日文字体 fallback；索引是否 LFS/随包分发（含日文原文，需许可）；多场景矩形（层 3–7 是 800×720@250）。
