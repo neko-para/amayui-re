@@ -40,8 +40,8 @@ scripts/plugins/
 ### 目录里哪些是"发行内容"
 
 - **用户面 / 发行插件**：`field-point-visible.ts`（FIELD 静态门；`--plugin field-point-visible`）与
-  `adv-jp-hover.ts`（ADV 日文原文 hover 叠层；`--plugin adv-jp-hover`，需要 `--overlay-index` /
-  `--jp-font`，见下节）。另有 `load-save.ts` 是**载入存档的参考入口**（也常被测试驱动）。
+  `adv-jp-hover.ts`（ADV 日文原文 hover 叠层；`--plugin adv-jp-hover` + `--jp-font`；`--overlay-index`
+  可选，缺省按 exe 目录自动找 `dist/adv-overlay`，见下节）。另有 `load-save.ts` 是**载入存档的参考入口**（也常被测试驱动）。
 - **测试驱动（⛔ 不是发行内容）**：`quit-at-title.ts`（`aot-quit-exit`）、`scenario-save07-battle.ts`、
   `scenario-save10-field.ts`、`scenario-fellow-switch.ts`（`aot-stress-fellow-switch`）。它们只服务
   CTest / 复现；不要在发行说明里把它们当插件卖点。
@@ -168,7 +168,9 @@ quickjs-ng 的 quickts E1 补丁（纯类型擦除），补丁口径见
 - **干什么**：中文资源照常显示；鼠标进入 ADV 文本矩形时，用**不透明叠层** + **第二主 face**
   （`--jp-font`）画该页的**日文原文**。文本身份 = 指令 site（`show-text` 110 / `display-furigana` 406 /
   `end-text-line` 111 的**任意脚本**订阅），⛔ 不做文本匹配。日文来自宿主预加载的 ADV 索引
-  （`--overlay-index <dir>`；索引由 `pnpm tools adv-overlay-index` 生成，⛔ 不入库）。
+  （`--overlay-index <dir>`；索引由 `pnpm tools adv-overlay-index` 生成，⛔ 不入库）。**不给**
+  `--overlay-index` 时宿主按 exe 目录 / 编译期根自动找 `dist/adv-overlay`（命中打一行
+  `--overlay-index ⇒ <path>`；都不在 ⇒ `ctx.patch.available=false`，插件静默不显示、不崩）。
 - **用法**（cwd = `apps/emulator-lift`；玩家自己读档进 ADV，插件不读档 / 不点鼠标 / 不写盘）：
 
   ```bash

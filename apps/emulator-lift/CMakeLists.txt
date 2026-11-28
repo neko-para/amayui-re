@@ -357,6 +357,12 @@ elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     # 只做兼容性验证，不阻塞本轮）。
 endif()
 
+# ★ C（2026-11-28）：`--overlay-index` 的**编译期根**（开发树 = `<repo>/dist/adv-overlay`）。
+#   运行时只在**目录里有 `manifest.json`** 时才用（生成物可能还没生成 / 索引不入库）；
+#   缺省查找的顺序与理由见 `src/aot/aot_main.cpp` 的 `hasOverlayManifest` 上方。
+target_compile_definitions(emulator-lift-aot PRIVATE
+    LIFT_ADV_OVERLAY_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../../dist/adv-overlay")
+
 # =====================================================================================
 # Shape A · T1a：`emulator-lift-gen`（**构建期 host tool**）
 # ★ 只做"入口 EA 集合 + PE 字节 → `.ll`"：⛔ 不做 census、⛔ 不建 `closure.txt`、

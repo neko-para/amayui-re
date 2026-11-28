@@ -170,7 +170,8 @@ public:
 
     // ---- Patch（ADV 日文反查索引；同步宿主 I/O；**只 RunCtx**）----
     // ★ 形状 = `{ available, reason?, lookup(script,pos), group(script,id) }`；索引目录由
-    //   `--overlay-index <dir>` 给（⛔ 不猜缺省路径），实现在 `plugin/plugin_patch_index.{h,cpp}`。
+    //   `--overlay-index <dir>` 或**缺省按 exe 目录自动找**（`aot_main` 的候选顺序）给，
+    //   实现在 `plugin/plugin_patch_index.{h,cpp}`。
     // ★ **没有** `patchWired()`：`ctx.patch` 在 RunCtx 里恒在（普通对象），没接索引时
     //   `available=false` + `reason` 为空 + `lookup/group` 一律 `undefined`。
     // ★ 默认实现 = "没有索引"（false / 空）：⛔ 不静默编造 group；`PluginHost` 覆盖为真实转发。

@@ -66,6 +66,49 @@ std::string envOr(const char* name) {
     return v ? v : "";
 }
 
+// ---------------------------------------------------------------------------------------
+// `--overlay-index` 的**缺省查找**（C：用户口径 2026-11-28）
+//
+//   优先级（第一个**存在 `manifest.json`** 的目录胜出）：
+//     ① 显式 `--overlay-index <dir>`（最高；原样用，缺清单由 `attachPatchIndex` 报）
+//     ② 编译期根 `LIFT_ADV_OVERLAY_DIR`（CMake 注入 `${CMAKE_CURRENT_SOURCE_DIR}/../../dist/adv-overlay`）
+//     ③ `<exeDir>/../../../dist/adv-overlay`（开发树：out → <repo>/dist）
+//     ④ `<exeDir>/../../dist/adv-overlay`
+//     ⑤ `<exeDir>/../dist/adv-overlay`
+//     ⑥ `<exeDir>/dist/adv-overlay`
+//     ⑦ `<exeDir>/scripts/plugins/adv-overlay`（将来随包时的布局）
+//
+//   ⛔ 不查 cwd（"从哪跑就接哪个索引"是隐变量）、⛔ 不猜用户 appdata；
+//   ⛔ 不改 `--plugin <id|path>` 的解析（那是 `plugin/plugin_search.cpp` 的事）。
+//   全都没有 ⇒ 不 attach（插件侧 `ctx.patch.available=false`）+ 一行 reason，⛔ 不 exit。
+// ---------------------------------------------------------------------------------------
+std::string joinHostPath(const std::string& dir, const char* rel) {
+    if (dir.empty()) return std::string();
+    std::string out = dir;
+    const char last = out[out.size() - 1];
+    if (last != '/' && last != '\\') out.push_back('/');
+    out += rel;
+    return out;
+}
+
+// 只做**词法**规范化（`..` / 多余的 `.` / 分隔符）；⛔ 不 realpath、⛔ 不查文件系统。
+std::string lexicalHostPath(const std::string& raw) {
+    if (raw.empty()) return raw;
+#ifdef _WIN32
+    const std::wstring wide = lift::utf8ToWide(raw);
+    if (wide.empty()) return raw;
+    const std::wstring normalized = std::filesystem::path(wide).lexically_normal().wstring();
+    return lift::wideToUtf8(normalized.c_str());
+#else
+    return std::filesystem::path(raw).lexically_normal().string();
+#endif
+}
+
+// 目录里有没有索引清单（"这是不是一份 ADV 索引目录"的**唯一**判据）。
+bool hasOverlayManifest(const std::string& dir) {
+    return !dir.empty() && fileExists(joinHostPath(dir, "manifest.json"));
+}
+
 // 输入驱动（`ControlInput` / 插件 `IntentExecutor`）的**帧线**：`presenter.frameCount()` = 已完成
 // guest 回调数（`present.cpp` 在 `++frame_count_` 同一刻 +1）。
 // ★ 两个驱动**同一个计数源**（拉取，不再向 presenter 推事件）—— ⛔ 不另建第二份帧账、
@@ -121,7 +164,8 @@ void usage() {
         "  --ui-input=consume|pass    注入点击是否也过叠层命中路由（缺省 consume；也收 --ui-input consume|pass）\n"
         "  --plugin <id|path>         用这份 ES module 当插件（与 --control-root 互斥）\n"
         "  --plugin-param k=v         给插件的只读参数（可重复；重复 key ⇒ exit 2）\n"
-        "  --overlay-index <dir>      ADV 日文反查索引目录（生成物；缺省不接 ⇒ ctx.patch.available=false）\n"
+        "  --overlay-index <dir>      ADV 日文反查索引目录（缺省 = 按 exe 目录自动找 dist/adv-overlay；\n"
+        "                             命中时打一行 `--overlay-index ⇒ <path>`；⛔ 不猜 appdata）\n"
         "  --scale auto|数值          窗口客户区 = round(1280×s)×round(720×s)（缺省 1.0；headless 下不生效）\n"
         "  --scale-filter nearest|linear  放大滤波器（缺省 linear）\n"
         "  --baseline-lift <N>        基线补偿的默认字号像素（0..64；缺省 = 编译期 kBaselineLift）\n"
@@ -202,8 +246,9 @@ int main(int argc, char** argv) {
     std::string exe_path;
     std::string game_dir;
     std::string appdata_dir;
-    // ★ B 片：`--overlay-index <dir>`（ADV 日文反查索引目录；缺省不接）。⛔ 不猜 `dist/adv-overlay`
-    //   —— 路径是显式输入（含日文原文的生成物不随包分发，落在哪由调用方决定）。
+    // ★ B 片 / C：`--overlay-index <dir>`（ADV 日文反查索引目录；**可选**）。
+    //   显式 = 最高优先级；缺省按 exe 目录 / 编译期根自动找（见 `hasOverlayManifest` 上方的顺序）。
+    //   ⛔ 不猜 appdata；找到 / 找不到都不 exit。
     std::string overlay_index_dir;
     // ★ C7：`--vfs-cache-mb`（缺省 256 MiB；0 = 关）。`_set` 单独记：值 0 也是"给了这个 flag"。
     std::uint64_t vfs_cache_mb = 256;
@@ -1195,22 +1240,72 @@ int main(int argc, char** argv) {
                 return 2;
             }
         }
-        // ★ B 片：`ctx.patch` 的 ADV 日文反查索引（`--overlay-index <dir>`；**在 `initFromFile`
-        //   之前**装）。缺省不传 ⇒ 不调 attach ⇒ `available=false`（正常）；给了但清单缺失 / 坏
-        //   ⇒ **一行 warn + 继续**（插件能力缺失不是启动失败，⛔ 不 exit 2 —— 与 appdata 同口径）。
-        if (!overlay_index_dir.empty()) {
-            std::string patch_err;
-            if (!plugin_host->attachPatchIndex(overlay_index_dir, &patch_err)) {
-                std::fprintf(stderr, "emulator-lift-aot: [plugin] ctx.patch 不可用：%s\n",
-                             patch_err.c_str());
+        // ★ B / C（2026-11-28）：`ctx.patch` 的 ADV 日文反查索引。显式 `--overlay-index` **最高**；
+        //   缺省按 `hasOverlayManifest` 上方那张顺序表自动找（第一个有 manifest.json 的目录胜出）。
+        //   ★ **在 `initFromFile` 之前**装。给了但清单缺失 / 坏 ⇒ 一行 warn + 继续
+        //   （插件能力缺失不是启动失败，⛔ 不 exit 2 —— 与 appdata 同口径）；全都没找到 ⇒
+        //   available=false + reason（同样不 exit）。
+        {
+            std::string patch_dir = overlay_index_dir;
+            if (!patch_dir.empty()) {
+                std::fprintf(stderr, "emulator-lift-aot: --overlay-index ⇒ %s\n", patch_dir.c_str());
                 std::fflush(stderr);
             } else {
-                // 部分可用（manifest 有 mismatch）也要说出来：那是"有些脚本查不到"的唯一消息面。
-                const std::string patch_note = plugin_host->patchReason();
-                if (!patch_note.empty()) {
-                    std::fprintf(stderr, "emulator-lift-aot: [plugin] ctx.patch：%s\n",
-                                 patch_note.c_str());
+                struct OverlayIndexCandidate {
+                    std::string dir;
+                    std::string origin;
+                };
+                std::vector<OverlayIndexCandidate> candidates;
+#ifdef LIFT_ADV_OVERLAY_DIR
+                candidates.push_back({lexicalHostPath(LIFT_ADV_OVERLAY_DIR), "LIFT_ADV_OVERLAY_DIR"});
+#endif
+                const std::string exe_dir = exeDirOf(args.empty() ? std::string() : args[0]);
+                if (!exe_dir.empty()) {
+                    const char* rel[] = {
+                        "../../../dist/adv-overlay",
+                        "../../dist/adv-overlay",
+                        "../dist/adv-overlay",
+                        "dist/adv-overlay",
+                        "scripts/plugins/adv-overlay",
+                    };
+                    for (const char* r : rel) {
+                        candidates.push_back(
+                            {lexicalHostPath(joinHostPath(exe_dir, r)), std::string("<exeDir>/") + r});
+                    }
+                }
+                for (const OverlayIndexCandidate& candidate : candidates) {
+                    if (hasOverlayManifest(candidate.dir)) {
+                        patch_dir = candidate.dir;
+                        break;
+                    }
+                }
+                if (patch_dir.empty()) {
+                    std::fprintf(stderr,
+                                 "emulator-lift-aot: [plugin] ctx.patch 不可用：没给 --overlay-index，"
+                                 "按 exe 目录 / 编译期根也没找到 manifest.json（available=false）\n");
+                    for (const OverlayIndexCandidate& candidate : candidates) {
+                        std::fprintf(stderr, "  [missing] %s（%s）\n", candidate.dir.c_str(),
+                                     candidate.origin.c_str());
+                    }
+                } else {
+                    std::fprintf(stderr, "emulator-lift-aot: --overlay-index ⇒ %s\n", patch_dir.c_str());
+                }
+                std::fflush(stderr);
+            }
+            if (!patch_dir.empty()) {
+                std::string patch_err;
+                if (!plugin_host->attachPatchIndex(patch_dir, &patch_err)) {
+                    std::fprintf(stderr, "emulator-lift-aot: [plugin] ctx.patch 不可用：%s\n",
+                                 patch_err.c_str());
                     std::fflush(stderr);
+                } else {
+                    // 部分可用（manifest 有 mismatch）也要说出来：那是"有些脚本查不到"的唯一消息面。
+                    const std::string patch_note = plugin_host->patchReason();
+                    if (!patch_note.empty()) {
+                        std::fprintf(stderr, "emulator-lift-aot: [plugin] ctx.patch：%s\n",
+                                     patch_note.c_str());
+                        std::fflush(stderr);
+                    }
                 }
             }
         }

@@ -28,8 +28,13 @@
 //     那会把 `display-furigana` 的主词（`融合` / `ディル＝リフィーナ` / `三神戦争` …）整段丢掉。
 //     `japanese` / `furigana` 仍留在 group 里（兼容 / deprecated），本插件不拿它渲染。
 //   · PUA / C0/C1 仍逐字过滤（索引里有 U+E000…U+E003 这类排版控制符，Sarasa 无字形会变豆腐块），
-//     再按矩形可用宽度**逐字折行**（用 `draw.measure(ch,{size,font:"jp"})` 的 advance 累加；宿主
-//     measure 的宽度就是逐字 advance 之和）。超出矩形高度的行不画。
+//     再按矩形可用宽度**按字符类折行**：全角（CJK / 假名 / 全角标点）= `FONT_SIZE`、半角
+//     （ASCII / 半角片假名）= `FONT_SIZE/2`；两类宽度在字号变化时用至多 2 次 `draw.measure`
+//     （`国` / `A`）取，之后按字号缓存 ⇒ ⛔ 不再逐字 measure。★ 为什么：一页 60+ 个不重复字符
+//     逐字 measure 会打爆宿主 20 ms render 预算，宿主随后**永久关掉**该插件 render
+//     （症状 = 只有第一页可用、hover 不再刷新、切页后再也不出现）。
+//   · 折行结果按 `(script, groupId, ruby, 矩形可用宽, size)` **缓存**：同一页每帧只
+//     `draw.rect` + N 次 `draw.text`（换页 / 改矩形 / 改 ruby 才重折）。超出矩形高度的行不画。
 //   · 空 `tokens` ⇒ 整块不画（不是"索引坏了"，只是这页只有 site、没有字面量）。
 //
 // ★ `advHover=1`（`--plugin-param advHover=1`）= **诊断口 / 截图口**：跳过鼠标命中检查、每帧都画。
@@ -254,40 +259,78 @@ function inside(rect: Rect, x: number, y: number): boolean {
     return x >= rect.x && x < rect.x + rect.w && y >= rect.y && y < rect.y + rect.h;
 }
 
-/** 逐字 advance 缓存（键 = `size:char`；字体 / 字号在运行期是常量）。 */
-const charWidths: Record<string, number> = {};
+/**
+ * 字体度量：本字号下的全角 / 半角 advance 与行高。
+ *
+ * ★ **每帧至多 2 次 `draw.measure`**（而且只在字号变化时）：`国` 取全角宽 + 行高，`A` 取半角宽。
+ *   ⛔ 不逐字 measure —— 首帧一页 60+ 个不重复字符就是 60+ 次宿主字体调用，会打爆 20 ms
+ *   render 预算；宿主随后会**永久关掉**叠层（症状 = 只有第一页能用 / 切页后再也不出现）。
+ */
+interface FontAdvances {
+    readonly size: number;
+    readonly full: number;
+    readonly half: number;
+    readonly lineHeight: number;
+}
+
+let advances: FontAdvances | undefined;
 
 /**
- * 一个字符的 advance（`draw.measure` 的宽度就是逐字 advance 之和）。
+ * 取 / 缓存本字号的两个 advance 与行高（宿主 `measure` 的宽度 = 逐字 advance 之和）。
  *
  * @param draw RenderCtx 的绘制面。
- * @param ch 一个 Unicode 码位（`for-of` 给的是码位）。
  * @param size 像素字号。
  */
-function charWidth(draw: RenderCtx["draw"], ch: string, size: number): number {
-    const key = String(size) + ":" + ch;
-    const cached = charWidths[key];
-    if (cached !== undefined) return cached;
-    const measured = draw.measure(ch, { size, font: "jp" });
-    const width = measured.width;
-    charWidths[key] = width;
-    return width;
+function fontAdvances(draw: RenderCtx["draw"], size: number): FontAdvances {
+    if (advances !== undefined && advances.size === size) return advances;
+    const full = draw.measure("国", { size, font: "jp" });
+    const half = draw.measure("A", { size, font: "jp" });
+    const fullWidth = Number.isFinite(full.width) && full.width > 0 ? full.width : size;
+    const halfWidth = Number.isFinite(half.width) && half.width > 0 ? half.width : size / 2;
+    const lineHeight = Number.isFinite(full.height) && full.height > 0 ? full.height : size;
+    advances = { size, full: fullWidth, half: halfWidth, lineHeight };
+    return advances;
+}
+
+/** 东亚**全角**码位区间（十进制；注释里写码位）。⛔ 半角片假名（U+FF61–U+FFDC）不在表内。 */
+const FULL_WIDTH_RANGES: readonly (readonly [number, number])[] = [
+    [11904, 40959], // U+2E80–U+9FFF：部首 / 假名 / 注音 / CJK 基本区
+    [40960, 42127], // U+A000–U+A48F：彝文音节
+    [44032, 55203], // U+AC00–U+D7A3：谚文音节
+    [63744, 64255], // U+F900–U+FAFF：CJK 兼容
+    [65040, 65055], // U+FE30–U+FE4F：CJK 兼容形式
+    [65280, 65376], // U+FF00–U+FF60：全角形式
+    [65504, 65510], // U+FFE0–U+FFE6：全角符号
+    [131072, 262143], // U+20000–U+3FFFF：CJK 扩展 B 起
+];
+
+/**
+ * 一个码位是不是全角（决定用哪个 advance）。
+ *
+ * @param ch 一个 Unicode 码位（`for-of` 给的是码位）。
+ */
+function isFullWidth(ch: string): boolean {
+    const cp = ch.codePointAt(0);
+    if (cp === undefined) return false;
+    for (const range of FULL_WIDTH_RANGES) {
+        if (cp >= range[0] && cp <= range[1]) return true;
+    }
+    return false;
 }
 
 /**
- * 整页日文按矩形可用宽度逐字折行（⛔ 不按字符数硬折：日文标点 / 假名 / 汉字宽度不等）。
+ * 整页日文按矩形可用宽度**按字符类折行**（全角 / 半角 advance 见 `fontAdvances`）。
  *
- * @param draw RenderCtx 的绘制面。
  * @param text 整页日文（`displayText(group.tokens, …)`）。
  * @param maxWidth 可用宽度（矩形宽 - 2×PAD）。
- * @param size 像素字号。
+ * @param metric 本字号的度量（全角 / 半角 advance）。
  */
-function wrapText(draw: RenderCtx["draw"], text: string, maxWidth: number, size: number): string[] {
+function wrapText(text: string, maxWidth: number, metric: FontAdvances): string[] {
     const lines: string[] = [];
     let line = "";
     let width = 0;
     for (const ch of text) {
-        const advance = charWidth(draw, ch, size);
+        const advance = isFullWidth(ch) ? metric.full : metric.half;
         if (line.length > 0 && width + advance > maxWidth) {
             lines.push(line);
             line = ch;
@@ -340,6 +383,66 @@ function displayText(tokens: readonly PatchToken[], withRuby: boolean): string {
 }
 
 /**
+ * 一页的折行缓存（键 = script + groupId + ruby + 矩形可用宽 + 字号）。
+ * ★ 同一页每帧只 `draw.rect` + N 次 `draw.text`；换页 / 改矩形 / 改 ruby 才重折。
+ */
+interface WrappedPage {
+    readonly script: string;
+    readonly groupId: number;
+    readonly ruby: boolean;
+    readonly maxWidth: number;
+    readonly size: number;
+    readonly text: string;
+    readonly lines: readonly string[];
+}
+
+let wrapped: WrappedPage | undefined;
+
+/**
+ * 取 / 缓存本页的折行结果（`group.tokens` 按 `withRuby` 拼成整页日文）。
+ *
+ * @param draw RenderCtx 的绘制面。
+ * @param script 当前脚本名。
+ * @param id 当前 group id。
+ * @param tokens 当前页 `group.tokens`。
+ * @param withRuby 是否追加 `（よみ）`。
+ * @param maxWidth 可用宽度。
+ * @param size 像素字号。
+ */
+function wrappedPage(
+    draw: RenderCtx["draw"],
+    script: string,
+    id: number,
+    tokens: readonly PatchToken[],
+    withRuby: boolean,
+    maxWidth: number,
+    size: number,
+): WrappedPage {
+    if (
+        wrapped !== undefined &&
+        wrapped.script === script &&
+        wrapped.groupId === id &&
+        wrapped.ruby === withRuby &&
+        wrapped.maxWidth === maxWidth &&
+        wrapped.size === size
+    ) {
+        return wrapped;
+    }
+    const metric = fontAdvances(draw, size);
+    const text = displayText(tokens, withRuby);
+    wrapped = {
+        script,
+        groupId: id,
+        ruby: withRuby,
+        maxWidth,
+        size,
+        text,
+        lines: wrapText(text, maxWidth, metric),
+    };
+    return wrapped;
+}
+
+/**
  * `start(ctx)`：只装三条 `ctx.at` 订阅（Run 侧）。
  *
  * @param ctx RunCtx（`ctx.patch` 只在这里有）。
@@ -374,6 +477,8 @@ function start(ctx: RunCtx): void {
                     group = page;
                     groupScript = script;
                     groupId = hit.groupId;
+                    // ★ 换页 / 换脚本 ⇒ 折行缓存作废（键里也有 script+groupId，这里是显式清掉旧页）。
+                    wrapped = undefined;
                     const first = group.tokens.length === 0 ? "(无片段)" : displayText(group.tokens, false).slice(0, 24);
                     if (loggedFirstDraw) {
                         log.debug(`adv-jp-hover: group script=${script} id=${groupId} jp=${group.japanese.length} tokens=${group.tokens.length} first=${first}`);
@@ -410,27 +515,28 @@ function render(rctx: RenderCtx): void {
     }
 
     const withRuby = resolveRuby(rctx.config);
-    const text = displayText(group.tokens, withRuby);
-    if (text.length === 0) return;
+    const maxWidth = rect.w - PAD * 2;
+    const page = wrappedPage(rctx.draw, groupScript, groupId, group.tokens, withRuby, maxWidth, FONT_SIZE);
+    if (page.text.length === 0) return;
 
+    // ★ 每帧只有 `rect` + N 次 `text`（折行 / 拼串都走缓存）；鼠标不在矩形 ⇒ 上面已 return，
+    //   这一帧**什么都不画** ⇒ 宿主的空 display list 会清掉上一帧叠层（hover 移出即还原）。
+    const metric = fontAdvances(rctx.draw, FONT_SIZE);
     rctx.draw.rect(rect.x, rect.y, rect.w, rect.h, { fill: BACKGROUND_FILL });
 
-    const lineHeight = rctx.draw.measure("国", { size: FONT_SIZE, font: "jp" }).height + LINE_GAP;
-    const maxWidth = rect.w - PAD * 2;
-    const lines = wrapText(rctx.draw, text, maxWidth, FONT_SIZE);
     let y = rect.y + PAD;
     let drawn = 0;
-    for (const line of lines) {
-        if (y + lineHeight > rect.y + rect.h) break;
+    for (const line of page.lines) {
+        if (y + metric.lineHeight + LINE_GAP > rect.y + rect.h) break;
         rctx.draw.text(rect.x + PAD, y, line, { size: FONT_SIZE, font: "jp", fill: TEXT_FILL });
-        y += lineHeight;
+        y += metric.lineHeight + LINE_GAP;
         drawn += 1;
     }
 
     if (!loggedFirstDraw) {
         loggedFirstDraw = true;
         log.info(
-            `adv-jp-hover: first overlay frame=${rctx.game.frame} script=${groupScript} tokens=${group.tokens.length} ruby=${withRuby ? 1 : 0} lines=${drawn}/${lines.length} text=${text.slice(0, 200)}`,
+            `adv-jp-hover: first overlay frame=${rctx.game.frame} script=${groupScript} tokens=${group.tokens.length} ruby=${withRuby ? 1 : 0} lines=${drawn}/${page.lines.length} text=${page.text.slice(0, 200)}`,
         );
     }
 }

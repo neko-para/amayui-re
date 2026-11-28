@@ -727,8 +727,9 @@ bool SdlWindow::drawOverlay(std::string* err) {
     //   ★ **无条件**（不看成败）：脚本抛错之前那几拍 `set` 已经改了内存，丢了就是用户可见的丢写。
     //   ⛔ 不进 2 ms 预算（它不在 Run 回调里；render 的 20 ms 预算窗只罩 JS 本体）。
     impl_->flushOverlayConfig();
-    // ★ 只有**成功 present** 的那一帧才更新命中表：没有几何 / 空 list / 合成失败 ⇒ 屏幕上仍是
-    //   上一次的叠层，命中表必须跟着它（⛔ 不清空：那会让"画着按钮但点不中"）。
+    // ★ 只有**成功 present** 的那一帧才更新命中表：没有几何 / 合成失败 ⇒ 屏幕上仍是上一次的
+    //   叠层，命中表必须跟着它（⛔ 不清空：那会让"画着按钮但点不中"）。
+    //   ★ 空 display list 也算成功 present（`presentUi` 清掉叠层 + 空 hits）⇒ 命中表一起变空。
     if (ok && presented.presented) impl_->click_router.commitFrame(std::move(presented.hits));
     return ok;
 }
@@ -1477,10 +1478,14 @@ bool SdlWindow::presentGeometry(PresentGeometry* out) const {
 //   ⛔ 不写 guest、⛔ 不进 `--dump-frame`；`rgba` 只在本次调用内有效（这里自己拷进纹理 / GPU）。
 bool SdlWindow::presentOverlay(const std::uint8_t* rgba, int w, int h, int x, int y, std::string* err) {
     if (!impl_->overlay) return true;  // 关掉时一次判空
-    if (rgba == nullptr || w <= 0 || h <= 0) return true;
+    // ★ GPU 直出路径的叠层是**持久纹理** ⇒ `rgba == nullptr`（= 脚本这一帧什么都不画）也必须
+    //   转给它（`directOverlay` 的 null 分支才真正清掉纹理）—— 放在 null 早退**之前**，
+    //   否则 hover 移出 / HUD 隐藏时旧叠层会一直留在屏幕上。
     if (impl_->direct_present && impl_->direct != nullptr) {
         return impl_->direct->directOverlay(rgba, w, h, x, y, err);
     }
+    // renderer 路径每帧整帧重画 ⇒ "这一帧不画"天然就是没有叠层（null 只需 no-op）。
+    if (rgba == nullptr || w <= 0 || h <= 0) return true;
     if (impl_->renderer == nullptr) {
         if (err) *err = "SDL 窗口未初始化";
         return false;

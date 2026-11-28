@@ -257,7 +257,7 @@ private:
     std::unique_ptr<ui::PluginScript> script_;
     PluginAppData appdata_;
     PluginConfig config_;
-    // ★ ADV 日文反查索引（`ctx.patch`）：懒加载 + 窄查询；没 `--overlay-index` ⇒ available=false。
+    // ★ ADV 日文反查索引（`ctx.patch`）：懒加载 + 窄查询；没接（显式 / 缺省都没找到）⇒ available=false。
     PluginPatchIndex patch_;
     Budget budget_{};
 

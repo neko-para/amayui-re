@@ -30,9 +30,23 @@ bool presentUi(PresentSink* sink, FontEngine& font, UiScript& script, const UiFr
     UiBuilder builder;
     builder.clear();
     if (!script.render(builder, readings, err)) return false;
-    // ★ 空 list = "这一帧什么都不画"（脚本自己决定的，例如版式无关的暂停态）⇒ 正常返回。
-    //   ⛔ 这时屏幕上仍是上一帧的叠层 ⇒ 命中表也不更新（presented == false）。
-    if (builder.elements().empty()) return true;
+    // ★ 空 list = "这一帧什么都不画"（脚本自己决定的，例如鼠标不在 ADV 矩形 / HUD 隐藏）。
+    //   ⛔ 不是"保留上一帧"：GPU 直出路径的叠层纹理是**持久**的（`directOverlay` 只在
+    //   `rgba == nullptr` 时清掉），不在这里清就会停在屏幕上（实测：hover 移出后叠层不还原）。
+    //   ⇒ 用 sink 的 null 约定清一次，并把 `presented = true` + **空 hits** 交回去 ——
+    //   屏幕与命中表同时变空（⛔ 留着旧按钮吃点击）。
+    if (builder.elements().empty()) {
+        std::string clear_err;
+        if (!sink->presentOverlay(nullptr, 0, 0, 0, 0, &clear_err)) {
+            if (err != nullptr) *err = "presentOverlay(clear) 失败：" + clear_err;
+            return false;
+        }
+        if (frame != nullptr) {
+            frame->presented = true;
+            frame->hits.clear();
+        }
+        return true;
+    }
     RasterImage image;
     if (!rasterize(builder.elements(), canvas, geometry.picture_x, geometry.picture_y, font, &image, err)) {
         return false;

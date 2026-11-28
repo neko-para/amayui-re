@@ -70,6 +70,9 @@ public:
     //   画到 (x,y)（= UI 层算好的画布原点），⛔ 不缩放、超出窗口裁掉。
     //   两条呈现路径（SDL_Renderer / GPU 直出）都在 sink 内部分派到同一个入口后的实现。
     //   ★ 契约：`rgba` **只在本次调用内有效**（sink 自己拷走所需字节：`SDL_UpdateTexture` / GPU 上传）。
+    //   ★ `rgba == nullptr`（w/h 同时 ≤ 0）= **清掉上一帧的叠层**：脚本产出空 display list 时
+    //     调用方走这一条（GPU 直出路径的叠层纹理是持久的 ⇒ ⛔ 不能靠"这帧不调用"来隐藏）。
+    //     renderer 路径逐帧重画 ⇒ 这一条是 no-op。
     //   ★ 默认 no-op（headless / 测试替身不画叠层）⇒ false + err；调用方只在 `overlayEnabled()` 时才会走到它。
     virtual bool presentOverlay(const std::uint8_t* /*rgba*/, int /*w*/, int /*h*/, int /*x*/, int /*y*/,
                                 std::string* err) {

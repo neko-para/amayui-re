@@ -37,8 +37,11 @@ inline constexpr int kUiFontRefPx = 16;
 //
 // ★ **命中表**（`REQ-01M7QF01A00F9946DX0GPH23JQ` 切片 2 后半）：`presented` 记录"这一帧真的
 //   交给 sink 且 **成功**"；只有那时 `hits` 才是新命中表（绘制序，含 resolved rect）。
-//   ⛔ 不清空调用方手里的旧表：没有几何 / 空 list / 合成失败 ⇒ `presented == false`，
-//   调用方保留**上一次成功 present** 的命中表（那才是屏幕上真正画着的东西）。
+//   ★ **空 display list 也算一次成功**：`presentUi` 会调 `presentOverlay(nullptr,…)` 清掉上一帧
+//     的叠层（GPU 直出路径的叠层纹理是持久的，不清就会"hover 移出后不还原"），并给出
+//     `presented == true` + **空 hits** ⇒ 屏幕与命中表同时变空。
+//   ⛔ 不清空调用方手里的旧表：没有几何 / **合成失败** ⇒ `presented == false`，调用方保留
+//   **上一次成功 present** 的命中表（那才是屏幕上真正画着的东西）。
 //   `frame == nullptr` ⇒ 不产出命中表（老调用方的零成本路径）。
 struct UiPresentedFrame {
     bool presented = false;
