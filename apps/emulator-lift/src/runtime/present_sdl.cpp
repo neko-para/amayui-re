@@ -136,7 +136,7 @@ bool mouseButtonFromSdl(Uint8 button, MouseButton* out) {
     }
 }
 
-// ---- 调试叠层（`--overlay`）----
+// ---- 调试叠层（插件 render）----
 // ★ fps 的滚动窗口 = 最近 1 s；`kOverlayFpsWindowNs` 是这条口径的唯一定义。
 constexpr std::uint64_t kOverlayFpsWindowNs = 1000ull * 1000ull * 1000ull;
 // ★ 脚本每帧的**墙钟预算**（HUD 是诊断层：它超时 ⇒ 关掉叠层，⛔ 不拖慢 guest）。
@@ -225,7 +225,7 @@ struct SdlWindow::Impl : public UiInputRouter {
     //   `"window-closed"`，其余停机原因保持 nullptr（⛔ 不冒充控制层口径）。
     const char* control_stop_reason = nullptr;
 
-    // ---- 调试叠层（`--overlay`，默认关）----
+    // ---- 调试叠层（插件 render，默认关）----
     // ★ HUD 是**脚本**产出的 display list（`scripts/ui/hud.js`，QuickJS 同步跑）；两条呈现路径共用
     //   `PresentSink::presentOverlay` 一个合成入口；文本由**宿主字体**（`ui_font`）按最终像素
     //   栅格化（支持中文）。⛔ 不再有"renderer 一套 / 直出一套"的绘制代码，⛔ 也没有
@@ -244,7 +244,7 @@ struct SdlWindow::Impl : public UiInputRouter {
     //   仍在 GPU 队列里）。增长次数有界 ⇒ 只留到 `shutdown()`（renderer 销毁前）统一
     //   `SDL_DestroyTexture`。⛔ 不许在 `presentOverlay` / `setOverlay(false)` 里直接销毁。
     std::vector<SDL_Texture*> retired_overlay_tex;
-    // 宿主字体：**只在真的要画时构造**（`--overlay`，或 adopt 插件 render ⇒
+    // 宿主字体：**只在真的要画时构造**（插件 render / 直接构造 `SdlWindowOptions` 的测试 ⇒
     // `ensureOverlayFont`；默认档零成本）；字体不可用 ⇒ init 硬失败（R5）/ adopt 失败。
     std::unique_ptr<lift::FontEngine> ui_font;
     // 脚本内核 + 这一份脚本（aot_main 给的发行布局或随发行的 `scripts/ui/hud.js`）。空 = 没装 / 已关。
@@ -266,6 +266,12 @@ struct SdlWindow::Impl : public UiInputRouter {
     std::vector<std::uint64_t> present_times_ns;
     // ★ `Machine` 推来的只读读数（`script` 身份 / `worst` 3 s 最大值）；脚本每帧读一次。
     UiReadings ui_readings;
+    // ★ AOT 臂没有 `Machine` 的 `setUiReadings` 推送（2026-11-28）：`game.script` 改由
+    //   `ui_frame_source` 的 **top 帧**补（每帧至多扫一次，结果按 `frame_no` 缓存）。
+    //   这对 `adv-jp-hover` 的 "SCRIPT 限定" 是硬前提：读数缺席 ⇒ 渲染必须不画。
+    std::uint64_t ui_script_frame = ~0ull;
+    bool ui_script_cache_ok = false;
+    std::string ui_script_cache;
     // ★ 帧列表读数源（`game.local_frames()`；非 owning，生命周期 = 调用方 = Machine / AotHost）。
     //   `nullptr` = 没接 ⇒ 脚本侧 `undefined`。⛔ 不在这里推表：脚本**按需**查询。
     lift::ui::UiFrameSource* ui_frame_source = nullptr;
@@ -411,7 +417,7 @@ bool SdlWindow::Impl::shotWanted() const {
 }
 
 // ---------------------------------------------------------------------------------------
-// 调试叠层（`--overlay`）：行 / 时间窗 / 两条路径各自的上传与绘制
+// 调试叠层（插件 render）：行 / 时间窗 / 两条路径各自的上传与绘制
 // ---------------------------------------------------------------------------------------
 // ★ 鼠标坐标的真源 = `WindowManager::cursorClientPos(hwnd)` —— 与 `click x y` /
 //   注入（`InputScript`；CLI 已退役）用的是**同一格**（guest 客户区坐标）。没有主窗口 ⇒ 整行省略。
@@ -439,7 +445,7 @@ bool SdlWindow::Impl::overlayMousePos(int* x, int* y) const {
     return true;
 }
 
-// ★ 装脚本（B 的唯一加载点；S3 起只服务 `--overlay` 的内部 hud 回退）。
+// ★ 装脚本（B 的唯一加载点；S3 起只服务直接构造 `SdlWindowOptions` 的内部测试）。
 //   · `ui_script_path` 非空 = `aot_main` 解析好的 `<exe 目录>/scripts/ui/hud.js`（发行布局；
 //     origin = 原样路径，错误里因此点名文件与行号）；
 //   · 空 = 开发回退 `LIFT_UI_SCRIPT_DIR/hud.js`（CMake 注入的源码树路径）。
@@ -462,7 +468,7 @@ bool SdlWindow::Impl::loadUiScript(std::string* err) {
             if (err) {
                 *err = std::string("HUD 脚本不在：试过 <exe 所在目录>/scripts/ui/hud.js（发行布局，") +
                        "aot 臂会先找它）与 " + path +
-                       "（开发回退 LIFT_UI_SCRIPT_DIR）；`--overlay` 需要随发行的 scripts/ui/hud.js";
+                       "（开发回退 LIFT_UI_SCRIPT_DIR）；`--plugin hud` 需要随发行的 scripts/ui/hud.js";
             }
             return false;
         }
@@ -627,7 +633,7 @@ bool SdlWindow::drawOverlay(std::string* err) {
     // ★ C2b-2：本帧的脚本 = adopted（`--plugin` 的 render）优先，否则本窗口拥有的那一份。
     lift::ui::UiScript* const script = impl_->activeUiScript();
     if (script == nullptr || impl_->ui_font == nullptr) {
-        if (err) *err = "HUD 脚本未初始化（--overlay / hud 回退 / --plugin render 需要 UiScript + FontEngine）";
+        if (err) *err = "HUD 脚本未初始化（插件 render 需要 UiScript + FontEngine）";
         return false;
     }
     lift::ui::UiFrameReadings readings;
@@ -657,6 +663,28 @@ bool SdlWindow::drawOverlay(std::string* err) {
     const UiReadings& r = impl_->ui_readings;
     readings.script_ok = r.has_script;
     readings.script = r.script;
+    // ★ AOT 臂：没有 `Machine` 推送时，用帧列表的 top 帧补 `game.script`（每帧一次，缓存）。
+    //   ⛔ 不每帧重建表给脚本 —— 只在本帧还没读过时补一次；失败 ⇒ 仍 `undefined`（不编脚本名）。
+    if (!readings.script_ok && impl_->ui_frame_source != nullptr) {
+        if (impl_->ui_script_frame != impl_->frame_no) {
+            impl_->ui_script_frame = impl_->frame_no;
+            impl_->ui_script_cache.clear();
+            impl_->ui_script_cache_ok = false;
+            std::string frame_err;
+            const std::vector<lift::ui::UiFrameInfo> frames = impl_->ui_frame_source->localFrames(&frame_err);
+            for (const lift::ui::UiFrameInfo& frame : frames) {
+                if (frame.top && !frame.script.empty()) {
+                    impl_->ui_script_cache = frame.script;
+                    impl_->ui_script_cache_ok = true;
+                    break;
+                }
+            }
+        }
+        if (impl_->ui_script_cache_ok) {
+            readings.script_ok = true;
+            readings.script = impl_->ui_script_cache;
+        }
+    }
     readings.worst_ok = r.has_worst;
     readings.worst_wall_ms = r.wall_max_ms;
     readings.worst_guest_ms = r.guest_max_ms;
@@ -1024,7 +1052,7 @@ bool SdlWindow::init(const SdlWindowOptions& options, std::string* err) {
     // ★ S9：注入点击的模式（`--ui-input`；缺省 Consume）。`attachWindowManager` 时按它 + 叠层状态
     //   把 router 装到 `WindowManager`（见 `syncUiInputRouter`）。
     impl_->ui_input = options.ui_input;
-    // ★ B：`--overlay` 的叠层由**脚本**产出 display list（发行布局或开发回退的 `scripts/ui/hud.js`）。
+    // ★ B：插件叠层由**脚本**产出 display list（发行布局或开发回退的 `scripts/ui/hud.js`）。
     //   装脚本 = ① 宿主字体（`ui.measure` 的来源，缺失 ⇒ 硬失败 R5）② 源码（发行布局 / 开发回退）
     //   ③ QuickJS 编译 + 抓 `globalThis.render`。任何一步失败 ⇒ **启动硬错**（AOT 侧 exit 2；
     //   ⛔ 不静默画空白、⛔ 不退回 5×7 点阵）。
@@ -1829,7 +1857,7 @@ const char* SdlWindow::rendererName() const { return impl_->renderer_name.c_str(
 // 调试叠层开关：关掉时把两条路径的叠层状态都**退役**（renderer 纹理进 `retired_overlay_tex`，
 // 由 `shutdown()` 统一销毁；直出那一份由后端 `directOverlay(nullptr,...)` 移交 retired ——
 // ⛔ 都不在关的这一下立即释放：上一帧的 draw 可能仍在 GPU 队列里，提前释放会让叠层撕裂/丢失）。
-// 下一帧起窗口像素恢复成"只有画面"。默认关（`--overlay` 才打开）。
+// 下一帧起窗口像素恢复成"只有画面"。默认关（只由插件 render 打开）。
 // ★ C2b-2 的 adopt 语义：关只表示"不画"，**不摘** adopted 指针；再打开时继续画**同一份**插件
 //   脚本（⛔ 不会退回 hud.js —— 那会在 `--plugin` 的窗口档静默换掉内容）。要摘 adopted 用
 //   `releaseOverlayScript()`（`aot_main` 在 run 收口处调）。
@@ -1842,7 +1870,7 @@ void SdlWindow::setOverlay(bool on) {
         //   （测试 / 未来开关）：装不上 ⇒ **一次性 stderr + 保持关**（⛔ 不静默画空白、
         //   ⛔ 不让一个诊断层把 run 打死）。★ adopted 在场时 `loadUiScript` 直接 true（不装 hud.js）。
         if (!impl_->loadUiScript(nullptr)) {
-            std::fprintf(stderr, "[overlay] 脚本 / 宿主字体不可用 ⇒ 拒绝启用（--overlay；R5）\n");
+            std::fprintf(stderr, "[overlay] 脚本 / 宿主字体不可用 ⇒ 拒绝启用（插件 render；R5）\n");
             impl_->overlay = false;
         }
         // ★ S9：装/卸注入 router（条件 = `overlay && activeUiScript()`；失败时 overlay 已回 false ⇒ 卸）。

@@ -48,7 +48,7 @@ import {
   loadPatch,
   replay,
 } from './lib/patch.mjs';
-import { groupOfScript, labelCheck } from './lib/adv-overlay.mjs';
+import { advLayoutFromViews, groupOfScript, labelCheck } from './lib/adv-overlay.mjs';
 
 /** 生成物落点（`dist/` 已被 `.gitignore` 覆盖） */
 export const OUT_DIR = path.join(REPO_ROOT, 'dist', 'adv-overlay');
@@ -296,6 +296,10 @@ export function computeAll({ patchPath = DEFAULT_PATCH, viewDir = DEFAULT_VIEW_D
     skippedPages: perScript.reduce((a, s) => a + (s.skippedPages ?? 0), 0),
   };
 
+  // ★ ADV 文本层几何（构建期从视图解析一次；与逐脚本页分组无关）。
+  //   缺 `SYSTEM4.BIN.txt` / `CALLBACK_LOAD.BIN.txt` ⇒ null（不写字段，⛔ 不猜）。
+  const advLayout = advLayoutFromViews(viewDir, (file) => fs.readFileSync(file, 'utf8'));
+
   const manifest = {
     schemaVersion: SCHEMA_VERSION,
     _doc: MANIFEST_DOC,
@@ -306,6 +310,10 @@ export function computeAll({ patchPath = DEFAULT_PATCH, viewDir = DEFAULT_VIEW_D
       baseKey: baseIndex?.baselineKey ?? null,
       codecSha: baseIndex?.codecSha ?? null,
     },
+    // ★ `advLayout`（可选，schema 仍是 2）：ADV 文本层的**几何 + 默认层规则**，由
+    //   `SYSTEM4.BIN` / `CALLBACK_LOAD.BIN` 的 `i070` / `i079` / `i303` / `i080` 解析而来。
+    //   插件用 `ctx.patch.layout()` 读；缺它（视图不全）⇒ 插件退回 `adv.rect` 显式覆盖。
+    ...(advLayout ? { advLayout } : {}),
     scripts: perScript.map(({ name, pages, groups: g, sites: n, bytes }) => ({ name, pages, groups: g, sites: n, bytes })),
     mismatches,
     totals,
@@ -532,7 +540,8 @@ export function describe() {
       '这里不是 patch 的写入面：patch 的唯一写入口是 tools/patch.mjs。本工具只读 patch、只写 dist/adv-overlay/**。',
     topLevel: {
       'dist/adv-overlay/<脚本>.json': '{script, pages[{id,japanese,furigana,tokens,sites}], siteToGroup} —— 一支脚本一份，宿主按脚本懒加载（`tokens` = 按基线页内行序的日文片段）',
-      'dist/adv-overlay/manifest.json': '{schemaVersion, generatedFrom, scripts[], mismatches[], totals}',
+      'dist/adv-overlay/manifest.json':
+        '{schemaVersion, generatedFrom, scripts[], mismatches[], totals, advLayout?}（`advLayout` = ADV 文本层几何 + 默认层规则，可选）',
     },
     fields: [
       ['script', '✅', 'string', '脚本文件名（如 `SN0000.BIN`；含 `.BIN`，与 patch 的键同形）'],
@@ -552,6 +561,14 @@ export function describe() {
       ['manifest.scripts[]', '✅', '`{name,pages,groups,sites,bytes}`', '逐脚本计数；`pages` = 物理页数，`groups` = 产出的 group 数（空页跳过），`bytes` = 该 JSON 文件字节数（含结尾换行）'],
       ['manifest.mismatches[]', '✅', '`{script,basePages,resultPages,reason}`', '页数不等 ⇒ 该脚本不产索引（`reason: "page-count"`）'],
       ['manifest.totals', '✅', 'object', '全量读数：scripts / pages / groups / sites / bytes / medianBytes / maxBytes / labelChecked / labelBad / labelEndChecked / labelEndBad / skippedPages'],
+      [
+        'manifest.advLayout',
+        '可选',
+        '`{layerRule?, layers{}}`',
+        '★ ADV 文本层的**几何 + 默认层规则**（2026-11-28）：`layers[<层号>] = {layer,x,y,w,h,originX,originY,alignMode,alignBase}` 来自 `SYSTEM4.BIN` 的 `0x70` / `0x79` / `0x303`；`layerRule = {globalInt,equals,whenTrue,whenFalse}` 来自 `CALLBACK_LOAD.BIN` 的 `i080` 两支。插件用 `ctx.patch.layout()` 读；缺该字段 = 视图不全 ⇒ 插件退回 `adv.rect` 显式覆盖',
+      ],
+      ['advLayout.layerRule', '可选', '`{globalInt,equals,whenTrue,whenFalse}`', '运行期 `global[globalInt] == equals` ⇒ 用 `whenTrue` 层，否则 `whenFalse` 层（实测 SN0000：`global-int 0 = 6 ⇒ 层 8`；普通对话 `= 1 ⇒ 层 1`）'],
+      ['advLayout.layers[]', '可选', '`{layer,x,y,w,h,originX,originY,alignMode,alignBase}`', '1280×720 参考系；`x/y/w/h` = 层矩形（`0x70`），`originX/originY` = 文本原点（`0x79`），`alignMode/alignBase` = 逐行对齐对（`0x303`；模式 1 = 居中）'],
     ],
     invariants: [
       {

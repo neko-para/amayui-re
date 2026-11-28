@@ -20,6 +20,8 @@
 //                                    ⇒ `attach` false + reason；`lookup` 也 false。
 //   · `patch/mismatches`           ：manifest 有 mismatch ⇒ `available` 仍 true（列出的脚本完整），
 //                                    但 `reason` 记下"这些脚本没有索引"（调用方 warn / 插件展示）。
+//   · `patch/adv-layout`           ：manifest 的可选 `advLayout`（层几何 + 默认层规则）能读出来；
+//                                    坏 `advLayout` **不**判整份索引坏（几何缺 ⇒ 插件退回 `adv.rect`）。
 //
 // ★ 端口：只用 `tests/plugin_fixtures/adv-index/` 的小索引 + `std::filesystem::temp_directory_path()`
 //   下的临时树 ⇒ 零游戏安装 / 零 GPU / 零窗口；**⛔ 不依赖 `dist/`**（顶层无条件注册 = pure 档）。
@@ -485,6 +487,52 @@ void caseMismatches() {
     LIFT_CHECK(index.available());
 }
 
+// ---------------------------------------------------------------------------------------
+// `patch/adv-layout`：manifest 的可选 `advLayout`（ADV 文本层几何 + 默认层规则）
+// ---------------------------------------------------------------------------------------
+void caseAdvLayout() {
+    lift_test::g_current_case = "patch/adv-layout";
+    TempRoot temp;
+    LIFT_CHECK(temp.ok);
+    if (!temp.ok) return;
+    LIFT_CHECK(writeText(temp.path / "manifest.json",
+                         "{\"schemaVersion\":2,"
+                         "\"scripts\":[{\"name\":\"TEST01.BIN\",\"pages\":2}],"
+                         "\"mismatches\":[],"
+                         "\"advLayout\":{"
+                         "\"layerRule\":{\"globalInt\":0,\"equals\":6,\"whenTrue\":8,\"whenFalse\":1},"
+                         "\"layers\":{"
+                         "\"1\":{\"layer\":1,\"x\":190,\"y\":557,\"w\":880,\"h\":148,"
+                         "\"originX\":36,\"originY\":15,\"alignMode\":0,\"alignBase\":0},"
+                         "\"8\":{\"layer\":8,\"x\":0,\"y\":0,\"w\":1280,\"h\":720,"
+                         "\"originX\":140,\"originY\":16,\"alignMode\":1,\"alignBase\":500}}}}"));
+    LIFT_CHECK(writeText(temp.path / "TEST01.BIN.json", kScript));
+    PluginPatchIndex index;
+    std::string err;
+    LIFT_CHECK(index.attach(toUtf8(temp.path), &err));
+    LIFT_CHECK(index.available());
+    lift::PatchAdvLayout layout;
+    LIFT_CHECK(index.advLayout(&layout));
+    LIFT_CHECK(layout.valid);
+    LIFT_CHECK(layout.has_rule);
+    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(layout.global_int), 0u);
+    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(layout.equals), 6u);
+    LIFT_CHECK_EQ_U32(layout.when_true, 8u);
+    LIFT_CHECK_EQ_U32(layout.when_false, 1u);
+    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(layout.layers.size()), 2u);
+    // 坏 `advLayout` 不判整份索引坏：几何块拿不到，lookup 照旧可用。
+    LIFT_CHECK(writeText(temp.path / "manifest.json",
+                         "{\"schemaVersion\":2,"
+                         "\"scripts\":[{\"name\":\"TEST01.BIN\",\"pages\":2}],"
+                         "\"mismatches\":[],\"advLayout\":{\"layers\":\"bad\"}}"));
+    PluginPatchIndex degraded;
+    LIFT_CHECK(degraded.attach(toUtf8(temp.path), &err));
+    LIFT_CHECK(degraded.available());
+    LIFT_CHECK(!degraded.advLayout(&layout));
+    PatchLookup hit;
+    LIFT_CHECK(degraded.lookup("TEST01.BIN", 100, &hit));
+}
+
 }  // namespace
 
 int main() {
@@ -496,5 +544,6 @@ int main() {
     caseFieldTypes();
     caseBadManifest();
     caseMismatches();
+    caseAdvLayout();
     return lift_test::finish("plugin-patch-index");
 }

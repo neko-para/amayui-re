@@ -1,17 +1,15 @@
-# `scripts/ui` —— HUD 脚本（`--overlay` / `--plugin hud`；`--ui` 已删除）
+# `scripts/ui` —— HUD 脚本（普通插件 `--plugin hud`；`--overlay` / `--ui` 均已删除）
 
-`--overlay` 的 HUD **不是 C++ 画出来的**：它由这份目录里的 JS 脚本经 QuickJS **同步**跑出
-一份 display list，宿主再交给宿主字体栅格化、合成进窗口像素。默认脚本就是 `hud.js`
-（贴左侧、**垂直居中**的面板）；按钮之类的外观 / 状态 / 主题在组件库 `kit.js`，
-二级设置页在同目录的 `settings-page.js`。
+HUD **不是 C++ 画出来的**：它由这份目录里的 JS 脚本经 QuickJS **同步**跑出一份 display list，
+宿主再交给宿主字体栅格化、合成进窗口像素。默认脚本就是 `hud.js`（贴左侧、**垂直居中**的面板）；
+按钮之类的外观 / 状态 / 主题在组件库 `kit.js`，二级设置页在同目录的 `settings-page.js`。
 
-★ **S2（2026-11-25）起 `hud.js` 是真插件**：入口是 `export default { render(ctx) }`，用
-`ctx.draw.*` / `ctx.game.*` / `ctx.profile.*`（契约 = `scripts/plugins/plugin.d.ts` 的 `RenderCtx`，
-说明 = `docs/03-emulator/plugin-runtime.md` §4.6）。`--overlay` = 「装载内置 `hud`（保留 id）+
-要窗口」的预设；`--plugin hud` 是同一个入口（⛔ 不隐含开窗）。
-★ **S3 起 `--ui` 已从 CLI 面删除**：装载点只有 `--plugin <id|path>`（`--overlay` 是它的窗口预设）。
-`globalThis.render` 这个**经典入口仍在**，但只服务**内部 hud 回退**（`--overlay` + 无 render 的
-`--plugin`，见下）；用户自己的脚本一律写成**插件模块**（`export default { render(ctx) }`）。
+★ **2026-11-28 起 `hud.js` 是普通插件**：顶层 `registerPlugin({ name: "hud", render(ctx) })`，
+用 `ctx.draw.*` / `ctx.game.*` / `ctx.profile.*`（契约 = `scripts/plugins/plugin.d.ts` 的 `RenderCtx`，
+说明 = `docs/03-emulator/plugin-runtime.md` §4.6）。入口 = `--plugin hud`（保留 id；⛔ 不隐含开窗）。
+`--overlay` 已从 CLI 面删除（旧参数 ⇒ 未知参数 `exit 2`）；`--ui` 更早删除。
+`globalThis.render` 这个**经典入口仍在**，但只服务直接构造 `SdlWindowOptions` 的内部测试。
+用户自己的脚本一律写成**插件模块**（`registerPlugin({ render })`）。
 两个入口共用**同一份绘制体**、只换薄适配器（`classicHost()` / `pluginHost(ctx)`）。
 ★ `hud.js` 是 **module**：它 `import { Button } from './kit.js'` 与
 `import { canOpen, drawPage, hasSettings } from './settings-page.js'` ⇒ 发行时 `hud.js` / `kit.js` /
@@ -26,24 +24,21 @@
 ## 怎么用
 
 ```bash
-# 默认 HUD（`--overlay` = 内置 hud 插件 + 要窗口）
-emulator-lift-aot --present window --overlay ...
-
-# 等价写法（显式插件；⛔ 不隐含 overlay ⇒ 想开窗要自己给 --present window）
+# 默认 HUD（普通插件；显式 `--present window` 才会出现）
 emulator-lift-aot --present window --plugin hud ...
 
-# 自己的脚本（插件模块：export default { render(ctx) }）
+# 自己的脚本（插件模块：顶层 registerPlugin({ render(ctx) })）
 emulator-lift-aot --present window --plugin E:\my-hud.js ...
 
-# 内部 hud 回退：`--overlay` + 一个**没有 render** 的插件 ⇒ 默认 hud 照画
-emulator-lift-aot --present window --overlay --plugin E:\my-run-only.js ...
+# 与游戏插件共存：HUD 也列进 `--plugin` 列表（顺序 = 注册顺序）
+emulator-lift-aot --present window --plugin hud --plugin adv-jp-hover ...
 ```
 
 `--plugin <path>` 的脚本可以 `import` **它自己所在目录的子树**里的相对模块（例如把 `kit.js` 拷到
 旁边，然后 `import { Button } from './kit.js'`）。⛔ bare specifier（`react`）/ 绝对路径 /
 `data:` URL / `..` 逃出脚本目录一律**加载期拒绝**（启动期 exit 2，错误串带 `<path>:<行>:<列>`）。
 
-`--overlay`（= `--plugin hud`）的保留 id 解析顺序：
+`--plugin hud` 的保留 id 解析顺序：
 
 1. `<exe 所在目录>/scripts/ui/hud.js` —— **发行布局**（`aot_main` 从 `argv[0]` 取目录）；
 2. `<LIFT_UI_SCRIPT_DIR>/hud.js` —— **开发回退**（构建时注入的源码树路径，指向本目录）；
@@ -52,7 +47,7 @@ emulator-lift-aot --present window --overlay --plugin E:\my-run-only.js ...
 ★ **用户插件根里的 `hud.js`**（`<exe>/scripts/plugins/hud.js` 或 `LIFT_PLUGIN_DIR/hud.js`）⇒ 启动
 **exit 2** 并列出路径（`hud` 是保留 id；改名或给路径）——⛔ 不静默被内置件遮住。
 
-**加载期**的失败（语法错 / 缺入口 / 字体不可用）是**硬失败**：`--overlay` / `--plugin hud` /
+**加载期**的失败（语法错 / 缺入口 / 字体不可用）是**硬失败**：`--plugin hud` /
 `--plugin <path>` 在启动期 exit 2，错误串带 `<path>:<行>:<列>`（字体不可用 = R5）。**运行期**抛错 /
 超预算不是启动失败：一次性 `[overlay] …` 进 stderr + **关掉叠层**，**呈现照旧**（exit 0）。
 
@@ -78,7 +73,7 @@ emulator-lift-aot --present window --overlay --plugin E:\my-run-only.js ...
   `game.overlayKeySeq`（`undefined` = 没有源）；模块级记住上一次的值，**变了才切换**显隐（⛔ 当电平用）。
   显示时按钮画在面板**下方**（`key:"profile"`，`kit.Button` 的尺寸 / 主题）。★ F9 **不吞键**（仍到
   guest）⇒ 可能与游戏自己的 F9 动作同时触发；本期固定键，`--overlay-key` 记进 `## 未做`。
-- **可复跑**：窗口档直接 `emulator-lift-aot --present window --overlay ...`，按 F9 两次看 PROFILE
+- **可复跑**：窗口档直接 `emulator-lift-aot --present window --plugin hud ...`，按 F9 两次看 PROFILE
   出现 / 消失（窗口档要真键；无键盘源时 `overlayKeySeq` 是 `undefined`，按钮不会出现）。结构判据 =
   `tests/ui_hud_script.cpp`（CTest `ui-hud-script`，假读数、无窗口 / 无 GPU）。
 
@@ -106,8 +101,8 @@ emulator-lift-aot --present window --overlay --plugin E:\my-run-only.js ...
   ```
 
   ★ module 里顶层的声明**不会**挂到 `globalThis` ⇒ 即便用 `import`，经典入口也**必须**显式写这一行。
-  ★ `hud.js` 同时有两个入口：上面这行给**内部 hud 回退 loader**，`export default` 给插件
-  （`--plugin hud` / `--overlay` 预设）。
+  ★ `hud.js` 同时有两个入口：上面这行给**直接构造 `SdlWindowOptions` 的内部测试**，
+  `registerPlugin` 给插件装载（`--plugin hud`）。
 * 经典 `render()` 里只能用三个宿主全局：`ui`（画 list）、`game`（读这一帧的读数）与 `host`（宿主能力，
   例如 PROFILE 的开始 / 结束）。类型声明见同目录的 `ui.d.ts`（随发行分发，⛔ 不参与构建）。
   插件 `render(ctx)` 的同一份数据面 = `ctx.draw` / `ctx.game` / `ctx.profile`（映射见下）。
@@ -198,7 +193,7 @@ if (canOpen(h) && hasSettings(h)) {
   经典回退 HUD 的 `UiHostOps::config` / 插件档的 `ctx.config`（后者 **2026-11-26 加回 `RenderCtx`**；
   `docs/03-emulator/plugin-runtime.md`）。`undefined` ⇒ `canOpen(h) === false`、`drawPage` 返回
   `{ closed: true, status: "没有插件在跑" }` 且**不画控件**（⛔ 不造假开关）；生产上只有
-  **测试替身**会造 `undefined`（`--plugin hud` / `--overlay` 都有 `ctx.config`，只是没有 `--appdata`
+  **测试替身**会造 `undefined`（`--plugin hud` 有 `ctx.config`，只是没有 `--appdata`
   时 `available:false`）。
 - **`hasSettings(h)`**（`hud.js` 的入口用它）：`canOpen` 只回答"桥在不在"，本函数回答"打开之后有没有
   东西可画"（`settings.schema` 至少一项；坏形状照 `drawPage` 的规则跳过）。桥可用但空表 ⇒ **不打开**，
@@ -228,7 +223,7 @@ if (canOpen(h) && hasSettings(h)) {
 
 ### 旧全局 ↔ 插件 `ctx` 的映射（S2）
 
-| 旧（内部 hud 回退 / classic） | 插件（`--overlay` / `--plugin hud` / `--plugin <path>`） |
+| 旧（classic / 内部测试） | 插件（`--plugin hud` / `--plugin <path>`） |
 |---|---|
 | `ui.rect({x,y,w,h,fill,key?})` | `ctx.draw.rect(x, y, w, h, { fill, key? })` |
 | `ui.text({x,y,text,size,color,bold?})` | `ctx.draw.text(x, y, text, { size, fill, bold? })` |
@@ -345,7 +340,7 @@ pnpm exec tsc -p apps/emulator-lift/scripts/ui   # exit 0、无输出 = 干净
 
 ## 现在**没有**的
 
-* **热重载**：脚本在装叠层时编译一次（插件换文件要重启；`--overlay` / `--plugin hud` 每次启动
+* **热重载**：脚本在装叠层时编译一次（插件换文件要重启；`--plugin hud` 每次启动
   重读）。⇒ `host.reload()` / `host.time_budget_ms()` **都还没实现**（`overlay.md` §3.5 的目标 API 里的
   另外两项；调用时是 `TypeError`（没有这个成员），⛔ 不是静默 no-op）。
 * 通用布局 / 锚点 / 百分比 / 窗口管理：组件库只按调用方给的 `rect` 画，命中区是宿主从

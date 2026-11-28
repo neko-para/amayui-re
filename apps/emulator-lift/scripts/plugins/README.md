@@ -35,7 +35,7 @@ scripts/plugins/
   目录下跑就指到路由文件。★ 路径形式**不补扩展名**，所以 `routes/quit-at-title` 不是合法路径 ——
   要么写全 `routes/quit-at-title.ts`，要么用 id `quit-at-title`）。两个候选根都为空 ⇒ `exit 2`
   并列搜过的根与候选。
-- ★ **`hud` 是保留 id**（S2）：`--overlay` = 「`--plugin hud` + 要窗口」的预设，解析的是
+- ★ **`hud` 是保留 id**（S2；2026-11-28 起 `--overlay` 已删除）：`--plugin hud` 解析的是
   `scripts/ui/hud.js`（`<exeDir>/scripts/ui/` → `LIFT_UI_SCRIPT_DIR`），**不是**本目录。
   ⇒ ⛔ 不要在本目录放 `hud.js`：它会**遮蔽**保留 id ⇒ 启动 `exit 2`（列路径 + "改名或给路径"），
   而不是被静默装上（⛔ 不静默被内置件遮住，也不静默换源）。保留 id 判据 **ASCII 大小写不敏感**
@@ -188,7 +188,7 @@ quickjs-ng 的 quickts E1 补丁（纯类型擦除），补丁口径见
   ⛔ 不轮询（没有 `afterDelay` / `poll` / `FIELD_MAIN_LOOP`）、⛔ 不读档（不 import `lib/save.ts` /
   `lib/boot-to-title.ts` / `lib/chains.ts`）、
   ⛔ 不点鼠标、⛔ 不写盘、⛔ 不 `finish`（正常路径常驻；进程按 `--time-limit` / 关窗结束）。
-  ⇒ 验收用法 = **玩家自己读档**：`--overlay --plugin field-point-visible`（`--plugin` 与
+  ⇒ 验收用法 = **玩家自己读档**：`--plugin hud --plugin field-point-visible`（`--plugin` 与
   `--input-plan` / `--control-root` 互斥 ⇒ 没有"输入计划驱动"这条验收）；FIELD 的**自动化复现**仍归
   `scenario-save10-field.ts`。守卫：CTest `plugin-field-switch`（静态契约 + headless 常驻）与
   `plugin-runtime` 的 `plugin/field-switch-apply`（`DRAWOBJ` 入口：`0x2→0x3` / `0x6→0x7` 补 bit0，
@@ -201,13 +201,20 @@ quickjs-ng 的 quickts E1 补丁（纯类型擦除），补丁口径见
 
 ### `adv-jp-hover.ts`：ADV 日文原文 hover 叠层（用户面）
 
-- **干什么**：中文资源照常显示；鼠标进入 ADV 文本矩形时，用**不透明叠层** + **标准字体**
-  （`--std-font`；dev 缺省自动用 `LIFT_STD_FONT_PATH` 指向的 Sarasa Gothic SC）画该页的**日文原文**。
-  文本身份 = 指令 site（`show-text` 110 / `display-furigana` 406 /
-  `end-text-line` 111 的**任意脚本**订阅），⛔ 不做文本匹配。日文来自宿主预加载的 ADV 索引
-  （`--overlay-index <dir>`；索引由 `pnpm tools adv-overlay-index` 生成，⛔ 不入库）。**不给**
-  `--overlay-index` 时宿主按 exe 目录 / 编译期根自动找 `dist/adv-overlay`（命中打一行
+- **干什么**：中文资源照常显示；鼠标进入 ADV 文本矩形时，用**半透明黑底**（缺省 `#000000CC` = 80% 黑）
+  + **标准字体**（`--std-font`；dev 缺省自动用 `LIFT_STD_FONT_PATH` 指向的 Sarasa Gothic SC）画该页的
+  **日文原文 + 振假名**（reading 挂在 word 上方）。文本身份 = 指令 site（`show-text` 110 /
+  `display-furigana` 406 / `end-text-line` 111 的**任意脚本**订阅），⛔ 不做文本匹配。日文来自宿主
+  预加载的 ADV 索引（`--overlay-index <dir>`；索引由 `pnpm tools adv-overlay-index` 生成，⛔ 不入库）。
+  **不给** `--overlay-index` 时宿主按 exe 目录 / 编译期根自动找 `dist/adv-overlay`（命中打一行
   `--overlay-index ⇒ <path>`；都不在 ⇒ `ctx.patch.available=false`，插件静默不显示、不崩）。
+- **窗口矩形从脚本配置推导**（2026-11-28；⛔ 不按脚本名硬编码）：索引 manifest 的 `advLayout`
+  来自 `SYSTEM4.BIN` 的 `0x70`（层矩形）/ `0x79`（文本原点）/ `0x303`（对齐模式 + 基准）与
+  `CALLBACK_LOAD.BIN` 的 `i080`（默认层两支）。运行期按 `layerRule` 读 `global-int 0` 选层
+  （实测 SN0000 = 6 ⇒ 层 8 居中旁白；普通对话 = 1 ⇒ 层 1 下方窗口），再按层几何算矩形。
+  `adv.rect` 只作**显式覆盖 / 索引缺 `advLayout` 时的兜底**。
+- **SCRIPT 限定**：`render` 只在 `rctx.game.script === groupScript` 时画；读数缺失（`undefined` / 空串）
+  或已切到别的脚本（读档界面 / FIELD / TITLE）⇒ 立即不画。
 - **用法**（cwd = `apps/emulator-lift`；玩家自己读档进 ADV，插件不读档 / 不点鼠标 / 不写盘）：
 
   ```bash
@@ -221,23 +228,20 @@ quickjs-ng 的 quickts E1 补丁（纯类型擦除），补丁口径见
   ★ dev 构建通常**可以省掉** `--std-font`：`LIFT_STD_FONT_PATH` 已指向同一份 Sarasa；
   `--jp-font` 仍是这个参数的别名（旧脚本 / 旧命令行不坏）。
 
-- **配置域 `adv`**（`<--appdata>/plugin-config.json`；`x`/`y`/`w`/`h` + `ruby` + `hover`，1280×720 参考系）：
-  `{"version":1,"domains":{"adv":{"x":250,"y":280,"w":800,"h":200,"ruby":0,"hover":0}}}`。缺省 `x`/`w` 取层 3–7 的左界 /
-  宽（`x=250` / `w=800`），`y`/`h` 只取 ADV 正文区（`280` / `200`）；层 8 是 1280×720 ⇒ 跨场景按需调。
-  `ruby`：`0`（缺省）= ruby 片段只画**主词**，`1` = 追加同字号 `（よみ）`。
-  `hover`：`0`（缺省）= 鼠标命中才画，`1` = 跳过命中检查、每帧都画（诊断 / 截图口）。
+- **配置域 `adv`**（`<--appdata>/plugin-config.json`；颜色 / 字号 / 诊断口 + 显式矩形覆盖）：
+  `{"version":1,"domains":{"adv":{"bg":"#000000CC","fg":"#F0F0F0","rubyFg":"#F0F0F0","rubySize":12,"hover":0}}}`。
+  `bg` / `fg` / `rubyFg` 收 `#RRGGBB` 或 `#RRGGBBAA`（alpha 由 renderer 合成）；非法值 ⇒ warn + 缺省。
+  `rubySize` = 振假名字号（4..64；缺省 12）。`hover`：`0`（缺省）= 鼠标命中才画，`1` = 跳过命中检查、
+  每帧都画（诊断 / 截图口）。显式覆盖：`{"adv":{"rect":{"x":250,"y":280,"w":800,"h":200}}}`。
   ★ 测试 / 诊断用 `--plugin-param` 覆盖**同一个域**：
-  `--plugin-param '{"adv":{"hover":1}}'`、`--plugin-param '{"adv":{"x":250,"y":280,"w":800,"h":200}}'`、
-  `--plugin-param '{"adv":{"ruby":1}}'`。
-- **日文按 `tokens` 渲染**（索引 schema v2）：`text` 直接追加、`ruby` 追加主词（`adv.ruby=1` 时再追加
-  `（よみ）`）——⛔ 不再 `japanese.join("")`（那会丢 `融合` / `ディル＝リフィーナ` / `三神戦争` 这类主词）。
-  `japanese` / `furigana` 仍留在 group 里（兼容 / deprecated）。
-- **`adv.hover = 1` 是诊断口**（`--plugin-param '{"adv":{"hover":1}}'`）：跳过鼠标命中检查、每帧都画，
-  只为 CTest / 截图取证；⛔ 不是玩家开关，正常用法是真实鼠标 hover（一帧延迟可接受）。
+  `--plugin-param '{"adv":{"hover":1}}'`、`--plugin-param '{"adv":{"bg":"#000000CC"}}'`。
+- **日文按 `tokens` 渲染**（索引 schema v2）：`text` 直接追加、`ruby` = 主词 + よみ（reading 以主词
+  屏幕宽度居中、画在主词上方）——⛔ 不再 `japanese.join("")`（那会丢 `融合` / `ディル＝リフィーナ` /
+  `三神戦争` 这类主词）。`japanese` / `furigana` 仍留在 group 里（兼容 / deprecated）。
 - **缺 / 坏索引**（`ctx.patch.available === false`）：`log.warn` 一次、**不装订阅**、不画、不崩。
   空 `tokens`（该页只有 site、没有字面量）⇒ 不画，不是索引坏。
-- **未做**：真正的 ruby 排版（注音小字挂在主词上方；`adv.ruby=1` 目前只是同字号内联 `（よみ）`）、
-  逐行精确矩形（P3 宿主面）、backlog / 读档重放兜底、人名/说话人（不在三条指令里）、系统日文字体 fallback。
+- **未做**：逐行精确矩形（P3 宿主面；当前是"按层 + 文本块"的整块窗口）、backlog / 读档重放兜底、
+  人名/说话人（不在三条指令里）、系统日文字体 fallback。
 
 ### `settings.schema`：插件自报的设置表（D1，2026-11-25）
 
@@ -256,7 +260,7 @@ quickjs-ng 的 quickts E1 补丁（纯类型擦除），补丁口径见
   `live: 正在运行的插件当拍生效；其余为预配置`；`live` 只是插件自报，⛔ 不当判据。
 - ★ **live = 读点**：`live:"frame"|"run"` 只在消费者**自己的读点重读**时才成立（`field.point-visible`
   的 `on`/`diag` 每次 fire 重读；`types` 不在 schema 里 ⇒ 只读一次）。`live:"restart"` = 预配置。
-- ★ 与页面**同进程**才有热改：`--overlay --plugin field-point-visible`（经典回退 HUD 与 Run 插件
+- ★ 与页面**同进程**才有热改：`--plugin hud --plugin field-point-visible`（HUD 与 Run 插件
   同进程、同一份 store）。跨进程（hud 写、另一个 run 进程读）改完要重启。
 - 新增一条可配置项：**先**在 owner 的 `registerSettings.entries` 里登记（页面据此画控件）**再**在
   消费者读点用 `lib/settings.ts` 读它 —— 只登记不读 = 假开关，只读不登记 = 页面上改不到。

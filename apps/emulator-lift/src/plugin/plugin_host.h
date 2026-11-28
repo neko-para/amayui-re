@@ -183,6 +183,7 @@ public:
                     lift::PatchGroup* out) override {
         return patch_.group(script, id, out);
     }
+    bool patchAdvLayout(lift::PatchAdvLayout* out) override { return patch_.advLayout(out); }
     // ---- Config（同步宿主 I/O；**RunCtx 与 RenderCtx 两面都有**）----
     bool available() const override { return cfg().available(); }
     bool checkDomain(const std::string& id, std::string* why) const override {

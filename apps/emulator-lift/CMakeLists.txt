@@ -166,7 +166,7 @@ add_library(emulator-lift-runtime STATIC
     # ★ M0 / B：UI display list 的最终模型子集（`ui/element.h` 的 POD + `UiBuilder`）、宿主字体文本
     #   栅格化（`ui/raster.cpp`；唯一外部依赖 FontEngine / FreeType，支持中文）、统一合成入口
     #   （`ui/present_ui.cpp` → `PresentSink::presentOverlay`）。⛔ 不另开 HUD 专用渲染路径（D12）。
-    #   ★ HUD 的**内容**不再在 C++ 里：它由外置脚本 `scripts/ui/hud.js` 产出（`--overlay`）。
+    #   ★ HUD 的**内容**不再在 C++ 里：它由外置脚本 `scripts/ui/hud.js` 产出（`--plugin hud`）。
     src/ui/raster.cpp
     # ★ B：唯一的"脚本 → 窗口像素"入口（几何 → 画布原点 → `UiScript::render` → 栅格化 → sink）。
     src/ui/present_ui.cpp
@@ -1309,7 +1309,7 @@ endif()
 # ★ 2026-11-13 用户裁决：档位按**用途**，⛔ 不按"资产在不在" —— 这条是设计的合同（游戏自带字体的
 #   缺字后备），就注册在**默认档**；⛔ 不要再用 `if(EXISTS …/SYS4INI.BIN)` 让它随机器漂。
 # ★ 2026-11-13 CTest 瘦身：`overlay-window-smoke` 已删（叠层的像素判据由 pure 的 `overlay` ③④
-#   覆盖；"带 `--overlay` 的真 boot 不崩"由其它起子进程的 CTest 覆盖）。
+#   覆盖；"带 `--plugin hud` 的真 boot 不崩"由其它起子进程的 CTest 覆盖）。
 # =====================================================================================
 
 # ---- 默认：游戏自带 `AGE-EXTEND.TTF` 的 U+E010（`REQ-01M79N1ZV391BCM7MYSKK0GVV0`）----
@@ -1658,7 +1658,8 @@ add_test(NAME present-window-gpu COMMAND lift-present-window --gpu)
 set_tests_properties(present-window-gpu PROPERTIES SKIP_RETURN_CODE 77)
 
 # =====================================================================================
-# 窗口调试叠层（`--overlay`，默认关）—— 判据见 `tests/overlay.cpp` 文件头
+# 窗口调试叠层（sink 的内部 `overlay` 位，默认关；AOT CLI 的 `--overlay` 已删除）
+# —— 判据见 `tests/overlay.cpp` 文件头
 # =====================================================================================
 # ★ 顶层无条件注册 ⇒ **pure** 档（字体 / 格式化 / 只写矩形 + software 渲染器上的可见性）。
 #   dummy 视频下只测窗口/纹理/上传/回读的机械正确性；`--gpu` 那条测**直出**（无 GPU ⇒ SKIP 77）。
@@ -2771,11 +2772,12 @@ add_test(NAME aot-audio-wiring
     COMMAND lift-aot-audio-wiring $<TARGET_FILE:emulator-lift-aot> "${AGE_SECTFIX_EXE}")
 set_tests_properties(aot-audio-wiring PROPERTIES SKIP_RETURN_CODE 77)
 
-# ---- M0：AOT `--overlay` 的端到端（真子进程 + 窗口截图 + guest 帧对照）-----------------------
-# ★ 判据：`--present window --present-hidden --overlay --max-frames 2` ⇒ exit 0；窗口截图在
-#   **画布原点**出现 HUD 底色；同一命令关掉 `--overlay` ⇒ 那个像素是 guest 色；
-#   `--dump-frame` 两次逐字节相同（⛔ UI 不进 guest 后缓冲）；`present : … lastHash=` 相同；
-#   stderr 里 `[overlay]` / `[ui]` 至多一条（一次性收口行允许）。
+# ---- M0：AOT HUD 的端到端（真子进程 + 窗口截图 + guest 帧对照）---------------------------
+# ★ `--overlay` 已于 2026-11-28 删除：判据改成 `--present window --present-hidden --plugin hud
+#   --max-frames 2` ⇒ exit 0；窗口截图在**画布原点**出现 HUD 底色；同一命令不带 `--plugin hud`
+#   ⇒ 那个像素是 guest 色；`--dump-frame` 两次逐字节相同（⛔ UI 不进 guest 后缓冲）；
+#   `present : … lastHash=` 相同；stderr 里 `[overlay]` / `[ui]` 至多一条（一次性收口行允许）。
+#   旧参数 `--overlay` ⇒ **未知参数 exit 2**（与其它已删 flag 同形）。
 # ★ 缺 GPU / 生成物 / 执行源 / 宿主字体 ⇒ 测试体自己 `LIFT_SKIP(77)`；`add_test` 在最外层
 #   ⇒ 档位 = pure（`AGENTS.md` §12.4：输入假定在场，缺了不改变档位）。
 # ★ 子进程 spawn 产品 exe ⇒ 必须带 `add_dependencies`（否则 `--target lift-aot-overlay` 只重建
@@ -2868,20 +2870,20 @@ if(LIFT_BUILD_TESTS)
 endif()
 
 # =====================================================================================
-# B · `--overlay` 的 HUD 迁到**外置脚本**（`scripts/ui/hud.js`，QuickJS 同步产出 display list）
+# B · HUD 迁到**外置脚本**（`scripts/ui/hud.js`，QuickJS 同步产出 display list）
 # ★ 纯追加块：不改上面任何一行（除 B 的边界：runtime 源列表里的 overlay.cpp / hud.cpp 已换成
 #   `src/ui/present_ui.cpp`）。
 # ★ 为什么脚本**外置**（用户 2026-11-18 裁决）：JS 是**用户可自行发挥的 feature**，
 #   `scripts/ui/ui.d.ts` 随发行分发 ⇒ ⛔ 不把 `hud.js` 编进 exe（否则用户改了也不生效）。
-#   解析顺序（S2 起 = 保留 id `hud` 的解析；`--overlay` 预设与 `--plugin hud` 同一条）：
+#   解析顺序（2026-11-28 起 = 保留 id `hud` 的 `--plugin hud` 解析；`--overlay` 已删除）：
 #     ① `<exe 所在目录>/scripts/ui/hud.js`（发行布局；`aot_main` 从 argv[0] 取目录来解析）
 #     ② `LIFT_UI_SCRIPT_DIR/hud.js`（**开发回退**，本文件注入的源码树路径；S2 起由
 #        `src/plugin/plugin_search.cpp` 解析 —— `SdlWindow::loadUiScript` 那条开发回退只留给
-#        **内部 hud 回退**（`--overlay` + 无 render 的 `--plugin`）与直接构造 `SdlWindowOptions` 的测试）
+#        直接构造 `SdlWindowOptions` 的测试）
 #     ③ 都不在 ⇒ **启动硬错**（err 点名试过的两个路径，⛔ 不静默回退空 HUD）
 #   ⇒ `scripts/ui/hud.js` 是**运行时读**的文件：改它**不需要重编**（只重跑）。
-# ★ S3：`--ui <path>` 已从 CLI 面删除（⇒ 未知参数 exit 2）；装载点只剩 `--plugin <id|path>`。`--overlay`
-#   是它的窗口预设（`--plugin hud` + 要窗口）；显式 `--plugin` 无 render 时仍装默认 hud（S2 I2 兼容）。
+# ★ S3：`--ui <path>` 已从 CLI 面删除（⇒ 未知参数 exit 2）；装载点只剩 `--plugin <id|path>`。
+#   2026-11-28：`--overlay` 也删除了 —— HUD 就是一个普通插件，显式 `--plugin hud` 装载。
 # =====================================================================================
 target_compile_definitions(emulator-lift-runtime PUBLIC
     LIFT_UI_SCRIPT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/scripts/ui")

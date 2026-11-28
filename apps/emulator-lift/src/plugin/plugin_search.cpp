@@ -147,13 +147,13 @@ PluginResolveResult resolvePluginSpec(const std::string& spec, const PluginResol
         }
     };
 
-    // ---- S2：保留 id `hud`（`--overlay` 预设与 `--plugin hud` 走同一解析）----
+    // ---- S2：保留 id `hud`（`--plugin hud` 的解析）----
     //   ① 用户插件根里的 `hud.js` = **遮蔽**（exit 2；⛔ 不静默换源 / 不静默被内置件遮住）；
-    //   ② 之后才是保留根（发行 → 开发回退），顺序与旧 `--overlay` 完全一致；
+    //   ② 之后才是保留根（发行 → 开发回退），顺序与旧入口完全一致；
     //   ③ 普通根的候选**不进** `searched` 的"找不到"清单（那一层不参与保留 id 的解析）。
     if (isReservedHudId(spec)) {
         // ★ S1b 裁决：`hud` 的遮蔽检查**保持只看 `.js`**。保留 id 解析的是内置 `scripts/ui/hud.js`
-        //   （发行件）；`.ts` HUD 不在本轮范围，让它参与遮蔽只会把 `--overlay` 变成一次静默换源
+        //   （发行件）；`.ts` HUD 不在本轮范围，让它参与遮蔽只会把 `--plugin hud` 变成一次静默换源
         //   （而且没有"内置 `.ts`"可回退）⇒ 用户根里的 `hud.ts` 不触发 `ReservedShadowed`。
         const std::string shadow_name = std::string(kReservedHudId) + ".js";
         if (!roots.exe_dir.empty()) {
@@ -170,7 +170,7 @@ PluginResolveResult resolvePluginSpec(const std::string& spec, const PluginResol
         // 遮蔽检查的候选已用完 ⇒ 换成保留根的候选（`searched` 是 NotFound 的唯一文案来源）。
         result.searched.clear();
         if (!roots.exe_dir.empty()) {
-            // `<exeDir>scripts/ui/hud.js`（发行布局；与 `--overlay` 旧解析同形）。
+            // `<exeDir>scripts/ui/hud.js`（发行布局；与 `--plugin hud` 解析同形）。
             fs::path hud_exe = pathFromUtf8(roots.exe_dir);
             hud_exe /= "scripts";
             hud_exe /= "ui";
@@ -181,7 +181,7 @@ PluginResolveResult resolvePluginSpec(const std::string& spec, const PluginResol
             push_candidate(absoluteOf(candidatePath(roots.hud_dev_dir, shadow_name, false)));
         }
         collect_hits();
-        // ★ 保留 id 用**优先序**（发行 → 开发回退），与 S2 之前的 `--overlay` 逐字同一条：
+        // ★ 保留 id 用**优先序**（发行 → 开发回退），与旧入口逐字同一条：
         //   两份都在场时 exe 那份赢（⛔ 不报歧义 —— 那会把"发行优先"变成启动失败）。
         if (!result.hits.empty()) {
             result.path = result.hits.front();

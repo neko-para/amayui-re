@@ -138,6 +138,63 @@ struct ScriptIndex {
     std::map<std::uint32_t, std::uint32_t> site_to_group;
 };
 
+// JSON 整数 → int32（⛔ 不收字符串化数字 / 小数；坏字段 = 这一整块不要）。
+bool jsonI32(const json& j, std::int32_t* out) {
+    if (!j.is_number_integer()) return false;
+    const std::int64_t v = j.is_number_unsigned() ? static_cast<std::int64_t>(j.get<std::uint64_t>())
+                                                  : j.get<std::int64_t>();
+    if (v < -2147483647ll - 1 || v > 2147483647ll) return false;
+    *out = static_cast<std::int32_t>(v);
+    return true;
+}
+
+// `advLayout` 是**可选**字段（schema 仍是 2）：形状不符 ⇒ `valid=false`（⛔ 不因此判整份索引坏）。
+bool parseAdvLayoutJson(const json& doc, lift::PatchAdvLayout* out) {
+    *out = lift::PatchAdvLayout{};
+    if (!doc.contains("advLayout") || !doc["advLayout"].is_object()) return false;
+    const json& block = doc["advLayout"];
+    lift::PatchAdvLayout parsed;
+    if (block.contains("layerRule") && block["layerRule"].is_object()) {
+        const json& rule = block["layerRule"];
+        std::int32_t global_int = 0;
+        std::int32_t equals = 0;
+        std::uint32_t when_true = 0;
+        std::uint32_t when_false = 0;
+        const bool ok = rule.contains("globalInt") && jsonI32(rule["globalInt"], &global_int) &&
+                        rule.contains("equals") && jsonI32(rule["equals"], &equals) &&
+                        rule.contains("whenTrue") && jsonU32(rule["whenTrue"], &when_true) &&
+                        rule.contains("whenFalse") && jsonU32(rule["whenFalse"], &when_false);
+        if (ok) {
+            parsed.has_rule = true;
+            parsed.global_int = global_int;
+            parsed.equals = equals;
+            parsed.when_true = when_true;
+            parsed.when_false = when_false;
+        }
+    }
+    if (!block.contains("layers") || !block["layers"].is_object()) return false;
+    for (auto it = block["layers"].begin(); it != block["layers"].end(); ++it) {
+        if (!it.value().is_object()) continue;
+        const json& src = it.value();
+        lift::PatchAdvLayer layer;
+        const bool ok = src.contains("layer") && jsonU32(src["layer"], &layer.layer) &&
+                        src.contains("x") && jsonI32(src["x"], &layer.x) &&
+                        src.contains("y") && jsonI32(src["y"], &layer.y) &&
+                        src.contains("w") && jsonI32(src["w"], &layer.w) &&
+                        src.contains("h") && jsonI32(src["h"], &layer.h) &&
+                        src.contains("originX") && jsonI32(src["originX"], &layer.origin_x) &&
+                        src.contains("originY") && jsonI32(src["originY"], &layer.origin_y) &&
+                        src.contains("alignMode") && jsonI32(src["alignMode"], &layer.align_mode) &&
+                        src.contains("alignBase") && jsonI32(src["alignBase"], &layer.align_base);
+        if (!ok || layer.w <= 0 || layer.h <= 0) continue;
+        parsed.layers.push_back(layer);
+    }
+    if (parsed.layers.empty()) return false;
+    parsed.valid = true;
+    *out = std::move(parsed);
+    return true;
+}
+
 }  // namespace
 
 struct PluginPatchIndex::Impl {
@@ -146,6 +203,8 @@ struct PluginPatchIndex::Impl {
     fs::path dir;
     std::string dir_utf8;
     std::set<std::string> scripts;  // manifest 白名单（唯一允许的脚本名）
+    // manifest 的可选 `advLayout`（ADV 文本层几何 + 默认层规则）。`valid=false` = 没有 / 形状不符。
+    lift::PatchAdvLayout layout;
     // ★ 懒加载缓存：`std::map`（不透明指针）⇒ 解析过的脚本只留一份；`attach` 失败会清空。
     std::map<std::string, std::unique_ptr<ScriptIndex>> cache;
 
@@ -247,6 +306,10 @@ bool PluginPatchIndex::attach(const std::string& dir, std::string* err) {
         reason += "；这些脚本没有索引（其余脚本可查）";
         s.reason = std::move(reason);
     }
+
+    // ★ 可选：ADV 文本层几何（`advLayout`）。坏形状**不**判整份索引坏 —— 它只是插件的一个
+    //   "自动定位"输入，缺了插件退回 `adv.rect`（显式覆盖）或干脆不画。
+    parseAdvLayoutJson(doc, &s.layout);
 
     s.available = true;
     return true;
@@ -496,6 +559,12 @@ bool PluginPatchIndex::group(const std::string& script, std::uint32_t id, lift::
         out->tokens = page.tokens;
         out->sites = page.sites;
     }
+    return true;
+}
+
+bool PluginPatchIndex::advLayout(lift::PatchAdvLayout* out) const {
+    if (!available() || !impl_->layout.valid) return false;
+    if (out != nullptr) *out = impl_->layout;
     return true;
 }
 

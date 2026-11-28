@@ -57,6 +57,10 @@ public:
     // 同文件的 `pages[id]`（校验 `id` 范围）；返回日文 / 振假名 / site pos。
     bool group(const std::string& script, std::uint32_t id, lift::PatchGroup* out);
 
+    // manifest 的 `advLayout`（ADV 文本层几何 + 默认层规则；可选字段）。没有 ⇒ false。
+    // ★ 只读 manifest，不触发逐脚本懒加载。
+    bool advLayout(lift::PatchAdvLayout* out) const;
+
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

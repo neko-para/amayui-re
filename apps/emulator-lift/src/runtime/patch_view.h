@@ -54,4 +54,41 @@ struct PatchGroup {
     std::vector<std::uint32_t> sites;
 };
 
+/**
+ * ADV 文本层的一层几何（索引 manifest 的 `advLayout.layers[]`）。
+ *
+ * 来源（构建期从视图解析，⛔ 不是插件里硬编码的脚本表）：
+ *   · `x/y/w/h` ← `SYSTEM4.BIN` 的 `0x70`（层矩形；坐标 / 尺寸是 1280×720 参考系）；
+ *   · `origin_x/origin_y` ← `0x79`（层内文本原点）；
+ *   · `align_mode/align_base` ← `0x303`（绘制期逐行对齐；模式 1 = 居中，基准是层内坐标）。
+ */
+struct PatchAdvLayer {
+    std::uint32_t layer = 0;
+    std::int32_t x = 0;
+    std::int32_t y = 0;
+    std::int32_t w = 0;
+    std::int32_t h = 0;
+    std::int32_t origin_x = 0;
+    std::int32_t origin_y = 0;
+    std::int32_t align_mode = 0;
+    std::int32_t align_base = 0;
+};
+
+/**
+ * ADV 默认层规则（索引 manifest 的 `advLayout.layerRule`）。
+ *
+ * `CALLBACK_LOAD.BIN` 的 `i080` 两支：条件 = `eq (local) (global-int G) V` ⇒
+ * `global[G] == V` 时用 `when_true` 层，否则 `when_false` 层。插件在 Run 侧读
+ * `ctx.read.global.get("int", G)` 即可选层（⛔ 不需要按脚本名硬编码）。
+ */
+struct PatchAdvLayout {
+    bool valid = false;
+    bool has_rule = false;
+    std::int32_t global_int = 0;
+    std::int32_t equals = 0;
+    std::uint32_t when_true = 0;
+    std::uint32_t when_false = 0;
+    std::vector<PatchAdvLayer> layers;
+};
+
 }  // namespace lift

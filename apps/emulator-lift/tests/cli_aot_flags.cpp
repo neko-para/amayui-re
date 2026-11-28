@@ -157,7 +157,7 @@ int main(int argc, char** argv) {
         // ★ 2026-11-28：`--plugin-param` 改收 **JSON object**；help 必须给出形状 + 一行示例。
         LIFT_CHECK(r.out.find("--plugin-param <json>") != std::string::npos);
         LIFT_CHECK(r.out.find(R"(--plugin-param '{"adv":{"x":250}}')") != std::string::npos);
-        LIFT_CHECK(r.out.find("--plugin hud") != std::string::npos);  // `--overlay` 的组合约束
+        LIFT_CHECK(r.out.find("--plugin hud") != std::string::npos);  // HUD 的显式入口
         // ★ 标准字体：`--std-font` 主名 + `--jp-font` 别名都必须在 help 里（否则用户不知道
         //   插件 / UI 绘制的缺省 face 从哪来，也不知道旧命令行还能用）。
         LIFT_CHECK(r.out.find("--std-font") != std::string::npos);
@@ -354,7 +354,7 @@ int main(int argc, char** argv) {
     // ---- ①⁰² S3 `--ui` **已从 CLI 面删除** ⇒ 与其它未知参数**同形**（exit 2 + `未知参数：--ui`）----
     //   判据（红了意味着什么）：`--ui` 又被接受（旧 loader 被悄悄装回来）、或它变成一条
     //   **另一种**拒绝（deprecated warn / 专门的"已删除"提示）—— 用户口径是"一个装载点"：
-    //   `--plugin <id|path>`；`--overlay` 只是它的窗口预设。
+    //   `--plugin <id|path>`（`--overlay` 已在 2026-11-28 删除，HUD 用 `--plugin hud`）。
     //   ★ 同样钉"不再有 deprecation warn"：stderr 里不许出现 `已弃用` 那句（否则 CLI 面还是两套）。
     g_current_case = "ui-removed-unknown-arg";
     {
@@ -369,31 +369,27 @@ int main(int argc, char** argv) {
         LIFT_CHECK(r.err.find("--ui <path>") == std::string::npos);
     }
 
-    // ---- ①⁰³ S2 `--overlay` = `--plugin hud` 预设，但**仍是窗口参数** ----
-    //   判据（红了意味着什么）：预设把"要窗口"吃掉了（`--overlay --present headless` 不再 exit 2），
-    //   或预设没解析 hud（没有那行 `--plugin id=hud` —— 用户看不到"它到底装了谁"）。
-    //   ★ 这条在 `--present` 校验之前完成解析（与 `--plugin` 同一条），所以纯 CLI 可判。
-    g_current_case = "overlay-headless-rejected";
+    // ---- ①⁰³ 2026-11-28：`--overlay` 已从 CLI 面删除 ⇒ **未知参数 exit 2** ----
+    //   判据（红了意味着什么）：旧 flag 被静默接受（用户以为 HUD 在跑，其实是未知参数被吞），
+    //   或 help 里还在列它（用户照着 help 写会撞未知参数）。HUD 的入口只剩 `--plugin hud`。
+    //   ★ 与其它已删 flag 同形：⛔ 不另开"已删除"文案；这条同时判 `--overlay` 不在窗口参数清单里。
+    g_current_case = "overlay-removed-unknown-arg";
     {
-        // ★ `--plugin id=hud ⇒ …` 路径回显只在 `--log-level info`（2026-11-27）⇒ 显式开 info
-        //   才能判"预设真的解析了保留 id"。⛔ 判据没放宽（仍判 `--plugin id=hud` 原文）。
         const ChildResult r =
             runChild(exe, {"--overlay", "--present", "headless", "--log-level", "info"}, childOptions(root));
         LIFT_CHECK(r.started);
         LIFT_CHECK(!r.timed_out);
         LIFT_CHECK_EQ_U32(r.exit_code, 2u);
-        LIFT_CHECK(r.err.find("headless 不接受窗口参数") != std::string::npos);
-        LIFT_CHECK(r.err.find("--overlay") != std::string::npos);  // 窗口参数清单点名它
-        LIFT_CHECK(r.err.find("--plugin id=hud") != std::string::npos);  // 预设真的解析了保留 id
+        LIFT_CHECK(r.err.find("未知参数：--overlay") != std::string::npos);
+        LIFT_CHECK(r.err.find("headless 不接受窗口参数") == std::string::npos);
+        LIFT_CHECK(r.err.find("已弃用") == std::string::npos);
     }
 
-    // ---- S2 复审 minor 3：`--overlay` **不吃** `--plugin-param`（hud 没有参数面）----
-    //   `--overlay` = `--plugin hud` 的预设，但参数面**不等价**：`--plugin-param` 仍要求显式
-    //   `--plugin`（与 S2 之前同一条早报）。红了 ⇒ 预设把"没有消费者"变成静默忽略。
-    g_current_case = "overlay-plugin-param-rejected";
+    // ---- `--plugin-param` 没有 `--plugin` ⇒ exit 2（消费者检查与 `--overlay` 无关）----
+    //   红了 ⇒ 参数面被静默忽略（"我明明传了参数、插件却没收到"变成无症状的错）。
+    g_current_case = "plugin-param-needs-plugin";
     {
-        const ChildResult r =
-            runChild(exe, {"--overlay", "--plugin-param", R"({"adv":{"x":1}})"}, childOptions(root));
+        const ChildResult r = runChild(exe, {"--plugin-param", R"({"adv":{"x":1}})"}, childOptions(root));
         LIFT_CHECK(r.started);
         LIFT_CHECK(!r.timed_out);
         LIFT_CHECK_EQ_U32(r.exit_code, 2u);

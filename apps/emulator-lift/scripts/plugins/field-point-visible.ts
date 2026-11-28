@@ -51,7 +51,7 @@
 //
 // ⛔ 三件事本插件**永远不做**（用户裁决：开关不许驱动任何输入）：
 //   ① ⛔ **不读档**：不 import `lib/save.ts`（`loadSave`）、不 import `lib/boot-to-title.ts`、
-//      也不 import 已删除的 `lib/chains.ts`。验收时**玩家自己读档**：`--overlay --plugin
+//      也不 import 已删除的 `lib/chains.ts`。验收时**玩家自己读档**：`--plugin hud --plugin
 //      field-point-visible` 是目标用法（`--plugin` 与 `--input-plan` / `--control-root` 互斥 ⇒
 //      "输入计划驱动"这条路不存在）。FIELD 的**自动化复现**仍归 `scenario-save10-field.ts`。
 //   ② ⛔ **不点鼠标**：一次都不碰输入写面（插件 API 的输入面只有它 ⇒ 不碰 = 不驱动输入）。
@@ -93,7 +93,7 @@
 //      ./out/emulator-lift-aot.exe --game-dir ../../links/install --appdata <本树 .tmp 下的私有 appdata> \
 //        --present headless --skip-logo --audio off --time-limit 180 --log-level warn \
 //        --plugin field-point-visible
-//      ★ 目标用法带窗口（`--overlay --plugin field-point-visible`）：`--overlay` = 要窗口 + `hud`，
+//      ★ 目标用法带窗口（`--plugin hud --plugin field-point-visible`）：`hud` 画叠层，
 //        本插件与它可叠加（两者都只读/写各自的面；本插件不画、不抢输入）。
 //      ★ `--time-limit` 只决定"看多久"：插件不 finish，进程按时间上限/关窗收口。
 //   ★ 回退（夹具 / 诊断；config 里没给的 key 才生效）：

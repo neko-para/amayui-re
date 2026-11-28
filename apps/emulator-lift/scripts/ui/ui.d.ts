@@ -75,7 +75,7 @@ interface UiMouse {
   y: number;
   /**
    * 三键电平。★ C2b-2：窗口装配现在有**生产读数源**（`WindowManager::mouseButtons()`，
-   * 与 guest 输入同一张 `InputDevice` 电平表）⇒ `--overlay` 的脚本也会拿到这个键。
+   * 与 guest 输入同一张 `InputDevice` 电平表）⇒ `--plugin hud` 的脚本也会拿到这个键。
    * 没有源（headless / 没有 WindowManager）⇒ **缺键**，⛔ 不是 `false`（`mouse.buttons?.left ?? false`）。
    */
   readonly buttons?: {
@@ -256,7 +256,7 @@ interface UiConfigApi {
  * ★ 对象**恒存在**；缺接线（非窗口臂 / 测试替身）是**调用时**的 `TypeError`，不是 `undefined`。
  * ★ **只在 `render` 内可调用**；副作用就发生在 render 里（⛔ 不在 `handleEvent`）。
  * ★ 用法错 ⇒ `TypeError`；领域失败 ⇒ **返回值**（`ok:false`，不抛 —— HUD 要显示"失败"并继续画）。
- * ★ 只在窗口档可达：`--present headless` 与 `--overlay` 同给是 `exit 2`。
+ * ★ 只在窗口档可达：`--present headless` 与窗口参数同给是 `exit 2`。
  * ★ 这一版只有这两项 + `config`；`reload()` / `time_budget_ms()`（`docs/03-emulator/overlay.md`
  *   §3.5 的目标 API）**尚未实现**。
  */

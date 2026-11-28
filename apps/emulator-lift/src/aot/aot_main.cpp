@@ -159,7 +159,8 @@ void usage() {
         "  --present-hidden           强制隐藏窗口（需 --present window/auto）\n"
         "  --present-screenshot <path>  每次可见窗口 Present 后存一张窗口 BMP（{frame} 可用）\n"
         "  --present-screenshot-frame N 只回读第 N 帧（1 起；0 = 每帧）\n"
-        "  --overlay                  左上角调试 HUD（等价于 --plugin hud + 要求窗口）\n"
+        "  --plugin hud               调试 HUD（保留 id，等价于 --plugin <exe>/scripts/ui/hud.js；\n"
+        "                             只画在 --present window/auto 的窗口上）\n"
         "%s"
         "  --ui-input=consume|pass    注入点击是否也过叠层命中路由（缺省 consume；也收 --ui-input consume|pass）\n"
         "  --plugin <id|path>         装载一个 ES module 插件（可重复；全部在**同一个 QJS context**；\n"
@@ -330,20 +331,13 @@ int main(int argc, char** argv) {
     std::uint32_t present_vsync = 0;
     bool present_vsync_set = false;
     bool present_hidden = false;
-    // ★ `--overlay`（M0；缺省关）：AOT 臂的调试 HUD。只改**宿主送显的窗口像素**
-    //   （`--present-screenshot` 含它；`--dump-frame` / `arena.hash` 不含）。HUD 由**脚本**
-    //   （默认**外置** `scripts/ui/hud.js`）经 QuickJS 产出 display list；文本走宿主字体
-    //   （`FontEngine`；支持中文）⇒ 字体缺失 / 脚本加载失败时 `SdlWindow::init` 硬失败（R5）。
-    bool overlay = false;
-    // ★ `--overlay` 的**显式**位（C2a）：overlay 在解析**之后**统一合成（`overlay = overlay_flag`）。
-    bool overlay_flag = false;
-    // ★ 内部 hud 回退脚本（S3 起**没有** CLI 入口）：只有 `--overlay` + **显式** `--plugin`
-    //   （且插件无 render）时，`SdlWindow::init` 才拿它装默认 hud（S2 复审 I2 的保留行为）。
-    //   预设路径（`--overlay` 没有 `--plugin`）**不**填它 —— HUD 由 `--plugin hud` 的 adopt 提供。
-    std::string hud_fallback_script;
+    // ★ 窗口调试叠层（`SdlWindowOptions.overlay`）只改**宿主送显的窗口像素**
+    //   （`--present-screenshot` 含它；`--dump-frame` / `arena.hash` 不含）。AOT 臂**没有**
+    //   `--overlay` CLI 入口（2026-11-28）：HUD 是一个普通插件，用 `--plugin hud` 装载；
+    //   窗口 sink 的内部 `overlay` 位只留给直接构造 `SdlWindowOptions` 的单测。
     // ★ `--plugin <id|path>`（C2a；缺省空 = 不装载插件）：ES module 插件。**可重复**
     //   （多插件 = N 个独立宿主，按 CLI 顺序调用；同一份 spec / 归一化后同路径重复 ⇒ exit 2）。
-    //   · ⛔ 不隐含 `overlay`（是否开窗由 `--present` 决定；`--present headless` 也能跑）；
+    //   · ⛔ 不隐含开窗（是否开窗由 `--present` 决定；`--present headless` 也能跑）；
     //   · 与 `--control-root` 互斥 ⇒ 启动即 exit 2（两套输入写预算不能共存）。
     std::vector<std::string> plugin_specs;
     // ★ `--plugin-param <json>`（可重复；JSON object：domain → key → 值）。
@@ -355,7 +349,7 @@ int main(int argc, char** argv) {
     std::size_t plugin_param_count = 0;
     // ★ S9 `--ui-input=consume|pass`（D2 / D6 / R3；缺省 Consume）：注入点击是否也过叠层的命中
     //   路由。值域的唯一一份在 `runtime/ui_input.h` 的 `parseUiInputMode`（⛔ 不在这里另写比较）。
-    //   `ui_input_set` 只用于"它是窗口参数"这条判据（`--present headless` 与 `--overlay` 同一条拒绝）。
+    //   `ui_input_set` 只用于"它是窗口参数"这条判据（`--present headless` 的窗口参数拒绝）。
     lift::UiInputMode ui_input_mode = lift::UiInputMode::Consume;
     bool ui_input_set = false;
     // ★ 宿主真光标（`--cursor-warp`，缺省关；与已退役解释器臂同一个值）：只加宿主副作用，
@@ -665,9 +659,6 @@ int main(int argc, char** argv) {
             present_vsync_set = true;
         } else if (a == "--present-hidden") {
             present_hidden = true;
-        } else if (a == "--overlay") {
-            // ★ M0：窗口参数（`--present headless` 下由 `present_window_flag` 拒绝）。
-            overlay_flag = true;
         } else if (a == "--plugin") {
             // ★ C2a：ES module 插件（`export default { render?, start? }`）。
             //   · **可重复**：不同 spec ⇒ 追加（顺序 = 注册顺序；全部共享**一个** QJS context）。
@@ -836,7 +827,7 @@ int main(int argc, char** argv) {
     }
 
     // =====================================================================================
-    // `--plugin`（C2a）：互斥 + overlay 合成
+    // `--plugin`（C2a）：互斥 + `--plugin-param` 的消费者检查
     //   ★ 两条都**启动即 exit 2**（不是运行期拒绝）：两条命令行的冲突必须在 GPU bring-up 之前判，
     //     否则用户会先看到一整屏 readout 再看到拒绝（测绘 §3.1 第 4 条 / D-C2-2）。
     // =====================================================================================
@@ -864,44 +855,10 @@ int main(int argc, char** argv) {
     //     ⛔ id 只给 `--plugin`（`--ui` 已删，S3）。
     //   ★ id 只查两处**白名单根**（`<exeDir>scripts/plugins/` 与编译期 `LIFT_PLUGIN_DIR`）及其
     //     `routes/` 子目录（2026-11-28 插件布局 v2），⛔ 不查 `lib/`、⛔ 不递归其它子目录。
+    //     ★ 保留 id `hud` 另查 `<exeDir>scripts/ui/hud.js` 与 `LIFT_UI_SCRIPT_DIR/hud.js`
+    //       （`--overlay` 已删除；HUD 就是一个普通插件，见 help）。
     //   ★ 歧义 / 找不到都 exit 2（⛔ 不静默取第一个）；命中 ⇒ 换成**绝对路径**并打**一行**日志。
     // =====================================================================================
-    // =====================================================================================
-    // S2：`--overlay` = 「装载内置 `hud` + 要求窗口」的**预设**（⛔ 不是第三个装载器）
-    //   ★ 触发条件 = **显式 `--overlay`** 且没有 `--plugin`：
-    //     · `--overlay --plugin X` ⇒ **插件赢**（⛔ 不解析 hud；取代语在 ⑤' 打）。
-    //   ★ 位置在**互斥检查之后**（`--plugin` 与 `--control-root` 的那一组）：预设不能把
-    //     `--overlay` 变成"插件 + 控制层"而 exit 2。
-    //   ★ 解析结果与普通 id **同形**：一行 `--plugin id=hud ⇒ <绝对路径>`，交给 `initFromFile`。
-    // =====================================================================================
-    bool overlay_preset_hud = false;
-    // ★ S2 复审 I2：`--overlay` 与**显式** `--plugin` 同给 ⇒ **旧行为不变**（默认 hud 照装，
-    //   有 render 的插件再 adopt 取代它；无 render 的插件 ⇒ hud 留着照画）。只有"没有 --plugin"
-    //   才走预设（= `--plugin hud`）。
-    const bool plugin_explicit = !plugin_specs.empty();
-    if (overlay_flag && !plugin_explicit) {
-        plugin_specs.push_back(lift::plugin::kReservedHudId);
-        overlay_preset_hud = true;
-    }
-    // ★ S2 复审 minor 1：显式 `--plugin hud`（或显式给内置 hud 的**绝对路径**）不是"取代"——
-    //   后面那句"HUD 已被插件的 render 取代"对它是一句假话。按解析结果判，⛔ 不按"是不是预设"。
-    bool plugin_is_builtin_hud = false;
-    // 归一化（**跨 spec 去重** + "是不是内置 hud"共用的唯一一份）：
-    //   `\`→`/` + 仅 win32 小写化 + `absolute().lexically_normal()`（**不要求文件存在**；
-    //   cwd 相对路径按当前进程 cwd 解析，与 `initFromFile` 的读文件口径一致）。
-    //   已知缺口（接受）：符号链接 / junction 的不同名不会被识别（本仓不鼓励跨树指路径）。
-    const auto normalizePluginPath = [](const std::string& path) {
-        std::string text = path;
-        for (char& c : text) {
-            if (c == '\\') c = '/';
-#ifdef _WIN32
-            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-#endif
-        }
-        std::error_code ec;
-        const std::filesystem::path abs = std::filesystem::absolute(std::filesystem::path(text), ec);
-        return ec ? text : abs.lexically_normal().generic_string();
-    };
     // ★ 解析后的装载路径（顺序 = CLI 顺序；Path 形式 = spec 原样）。
     std::vector<std::string> plugin_paths;
     if (!plugin_specs.empty()) {
@@ -912,7 +869,7 @@ int main(int argc, char** argv) {
         //   `resolve/id-empty-exe-root` 用例钉住"空 exe 根 = 只剩 dev 根"。
         roots.exe_dir = exeDirOf(args.empty() ? std::string() : args[0]);
         roots.dev_dir = LIFT_PLUGIN_DIR;
-        // ★ 保留 id `hud` 的开发回退根（与 `--overlay` 旧解析同一条；发行侧由 exe_dir 派生）。
+        // ★ 保留 id `hud` 的开发回退根（`--plugin hud` 的解析根；发行侧由 exe_dir 派生）。
         roots.hud_dev_dir = LIFT_UI_SCRIPT_DIR;
         for (const std::string& spec : plugin_specs) {
             lift::plugin::PluginResolveResult resolved =
@@ -937,8 +894,8 @@ int main(int argc, char** argv) {
             if (resolved.status == lift::plugin::PluginResolveResult::Status::NotFound) {
                 if (resolved.id == lift::plugin::kReservedHudId) {
                     std::fprintf(stderr,
-                                 "emulator-lift-aot: 找不到保留 id `hud`（exit 2；`--overlay` 预设与 "
-                                 "`--plugin hud` 同一条解析）。搜索过：\n");
+                                 "emulator-lift-aot: 找不到保留 id `hud`（exit 2；`--plugin hud` 的"
+                                 "唯一解析入口）。搜索过：\n");
                     for (const std::string& candidate : resolved.searched) {
                         std::fprintf(stderr, "  %s\n", candidate.c_str());
                     }
@@ -963,7 +920,7 @@ int main(int argc, char** argv) {
                 // ★ 一次性（⛔ 不周期）**开发者读数**：路径回显只在 `--log-level info` 时打。
                 //   默认档一个字都不打（解析成功是正常路径，不是警告）；解析失败仍是 exit 2 +
                 //   列出全部候选（那才是可操作的信息）。
-                //   `--overlay` 预设也走这一行（与普通 id 同形；用户口径 2026-11-25）。
+                //   （保留 id `hud` 也走这一行，与普通 id 同形；用户口径 2026-11-25）。
                 if (readout_detail) {
                     std::fprintf(stderr, "emulator-lift-aot: --plugin id=%s ⇒ %s\n", resolved.id.c_str(),
                                  resolved.path.c_str());
@@ -974,28 +931,6 @@ int main(int argc, char** argv) {
     }
     // ★ 跨 spec 去重 = **装载器**的事（`PluginHost::initFromFiles` 按 canonical realpath warn + skip）。
     //   ⛔ 不在 CLI 面 exit 2：用户显式重复同一份是"无操作"，不是启动错误。
-    // ★ S2 复审 minor 1：**解析结果是不是内置 hud**（预设 / `--plugin hud` / 显式给内置 hud 路径）。
-    //   ⇒ ⑤' 不打"HUD 已被插件的 render 取代"（那对同一份 HUD 是假话；多插件时"列表里含 hud"
-    //   同样不是"取代" —— hud 只是其中一个脚本）。
-    {
-        const std::string dev_hud = normalizePluginPath(std::string(LIFT_UI_SCRIPT_DIR) + "/hud.js");
-        std::string exe_hud;
-        if (!args.empty()) {
-            const std::string dir = exeDirOf(args[0]);
-            if (!dir.empty()) exe_hud = normalizePluginPath(dir + "scripts/ui/hud.js");
-        }
-        for (const std::string& path : plugin_paths) {
-            const std::string normalized = normalizePluginPath(path);
-            if (normalized == dev_hud || (!exe_hud.empty() && normalized == exe_hud)) {
-                plugin_is_builtin_hud = true;
-                break;
-            }
-        }
-        plugin_is_builtin_hud = plugin_is_builtin_hud || overlay_preset_hud;
-    }
-
-    // ★ `overlay` 的唯一合成点：显式 `--overlay`（S3 起没有第二个 CLI 入口：`--ui` 已删）。
-    overlay = overlay_flag;
 
     // ---- `--sound`：**接受**（⛔ 不 exit 2、⛔ 不改档位），默认档**一个字都不打** ----
     //   ★ 解释性文字（档位 / 读数在哪看 / WAV 口径 / 跟踪单号）只在 `--help`（`kAotSoundHelp`，
@@ -1039,7 +974,7 @@ int main(int argc, char** argv) {
         return 2;
     }
     const bool present_window_flag = present_driver_set || present_vsync_set || present_hidden ||
-                                     present_screenshot_set || cursor_warp || overlay || ui_input_set;
+                                     present_screenshot_set || cursor_warp || ui_input_set;
     if (present_screenshot_frame != 0 && present_screenshot.empty()) {
         std::fprintf(stderr, "--present-screenshot-frame 需要同时给 --present-screenshot <path>\n");
         return 2;
@@ -1054,21 +989,9 @@ int main(int argc, char** argv) {
                      "（只用于测试 / 诊断）\n");
     }
 
-    // ★ S2 复审 I2：`--overlay` + **显式** `--plugin` ⇒ 恢复 S2 之前的"默认 hud 照装"：
-    //   有 render 的插件随后被 adopt 取代它（取代语才成立）；**无 render** 的插件 ⇒ hud 留着照画
-    //   （旧行为；⛔ 不静默变成"HUD 与插件都不画"）。
-    //   ★ 预设路径（`--overlay` 且没有 `--plugin`）**不**填：HUD 由 `--plugin hud` 的 adopt 提供。
-    //   ★ 这是 **内部** hud 回退路径（⛔ 没有 CLI 入口）：S3 删掉 `--ui` 之后，它只剩"显式
-    //     `--plugin` 没有 render 时仍保留 HUD"这一条 S2 行为兼容。
-    if (overlay && plugin_explicit && hud_fallback_script.empty()) {
-        const std::string candidate =
-            exeDirOf(args.empty() ? std::string() : args[0]) + "scripts/ui/hud.js";
-        if (fileExists(candidate)) hud_fallback_script = candidate;
-    }
-
     // ---- 字体配置：`--baseline-lift` / `--baseline-lift-by-size` / `--std-font`（`--jp-font` 别名）----
     //   ★ 必须在**任何** `FontEngine` / `SdlWindow` 使用之前：`SdlWindow::init` 会为
-    //     HUD（`--overlay` / 内部 hud 回退）建 `FontEngine`（R5），`AotHost` 里也有引擎 ⇒ 晚于它就不再是"缺省配置"。
+    //     插件 render（`--plugin hud` 等）建 `FontEngine`（R5），`AotHost` 里也有引擎 ⇒ 晚于它就不再是"缺省配置"。
     //   ★ **标准 face 缺省装配**（用户口径 2026-11-28）：没给 `--std-font` / `--jp-font` 时，
     //     按 `defaultStdFontPath()` 找（LIFT_STD_FONT_PATH → YuGothM.ttc → msyh.ttc）。
     //     找到 ⇒ 写进 `cfg.std_path`；找不到 ⇒ 不写（`Std` 在首次使用时退回 Host + 一行 warn）。
@@ -1109,13 +1032,10 @@ int main(int argc, char** argv) {
         // ★ 与解释器臂同一个字段（已退役解释器臂同一个字段）：缺这一行 ⇒ sink 恒 `cursor_warp=false`
         //   ⇒ `hostCursorWarpEnabled()` 恒假 ⇒ shim 只改虚拟光标（用户看到的"不会移动鼠标"）。
         wopt.cursor_warp = cursor_warp;
-        // ★ S2：`--overlay` 的 HUD 现在是**插件**（保留 id `hud`），由 ⑤' 的 adopt 接进叠层；
-        //   ★ I2：**显式** `--plugin` + `--overlay` 例外 —— 仍让 init 装默认 hud（无 render 的插件
-        //     不 adopt ⇒ hud 留着照画；有 render ⇒ adopt 取代它）。所以 `wopt.overlay` 只排除
-        //     **预设**（`--overlay` 没有 --plugin 的那条）。
+        // ★ 叠层只由插件 `render` 打开（`--plugin hud` / `--plugin adv-jp-hover` …）：
+        //   AOT 臂**没有** `--overlay` CLI 入口（2026-11-28 删除）⇒ 内部 hud / `ui_script` 回退
+        //   一律不开（字段缺省 = false / 空 ⇒ sink 不装默认 hud）。
         //   `--present headless` 已在上面按 `present_window_flag` 拒绝。
-        wopt.overlay = overlay && !overlay_preset_hud;
-        wopt.ui_script = hud_fallback_script;
         // ★ S9：注入点击的叠层路由模式（`--ui-input=consume|pass`；缺省 Consume）。
         //   没有叠层脚本 ⇒ sink 那边根本不装 router ⇒ 两种模式都是无害 no-op。
         wopt.ui_input = ui_input_mode;
@@ -1147,7 +1067,7 @@ int main(int argc, char** argv) {
         }
         if (!ok || !sdl->rasterActive()) {
             // ★ 标题按 `ok` 分（原因行照打，⛔ 不吞）：
-            //   · `!ok` = `SdlWindow::init` 拒绝 ⇒ 窗口 / 字体（`--overlay` 的宿主字体，R5）/ GPU device；
+            //   · `!ok` = `SdlWindow::init` 拒绝 ⇒ 窗口 / 字体（插件 render 的宿主字体，R5）/ GPU device；
             //   · `ok && !rasterActive` = device 建出来了但光栅后端没激活 ⇒ 这才是"没有可用的 GPU 后端"。
             //   ⛔ 不改 exit 2、不改判据（`lift/no-gpu-refuses-start` 仍靠"拒绝启动" + 原因里的 GPU 文案）。
             if (!ok) {
@@ -1155,8 +1075,8 @@ int main(int argc, char** argv) {
                              "emulator-lift-aot: 拒绝启动 —— 窗口/字体初始化失败\n"
                              "  原因：%s\n"
                              "  请检查：\n"
-                             "    · `--overlay` / 插件的 render 需要宿主字体（`LIFT_HOST_FONT_PATH`，缺 ⇒ 硬错、\n"
-                             "      ⛔ 不静默画空白）与可用的 HUD 脚本（默认 hud 的语法错 / 找不到入口\n"
+                             "    · 插件的 render（`--plugin hud` 等）需要宿主字体（`LIFT_HOST_FONT_PATH`，缺 ⇒ 硬错、\n"
+                             "      ⛔ 不静默画空白）与可用的 HUD 脚本（hud.js 的语法错 / 找不到入口\n"
                              "      也走这一处）；\n"
                              "    · 窗口 / GPU device 是否建得出来（Windows: D3D12 / Vulkan；macOS: Metal）；\n"
                              "    · 是否在**没有桌面**的环境里跑（远程会话 / 服务 / `SDL_VIDEODRIVER=dummy`）。\n",
@@ -1423,14 +1343,7 @@ int main(int argc, char** argv) {
             std::fputs("[plugin] render is defined but no window; it will not be called\n", stderr);
             std::fflush(stderr);
         }
-        // ★ S2 复审 minor 7：`--overlay` 预设装到的 hud **没有 render** ⇒ 叠层不会出现。
-        if (overlay_preset_hud && plugin_host->script() != nullptr &&
-            !plugin_host->script()->hasRender()) {
-            std::fputs("[plugin] --overlay 的 hud 没有 render：叠层不会出现（检查 scripts/ui/hud.js）\n",
-                       stderr);
-            std::fflush(stderr);
-        }
-        // ★ ⑩ D2（2026-11-25）：经典回退 HUD 的 `host.config` 也必须有桥（同一个 `PluginHost`）。
+        // ★ ⑩ D2（2026-11-25）：HUD（`--plugin hud`）的 `host.config` 也必须有桥（同一个 `PluginHost`）。
         host.setConfigBridge(plugin_host->config());
     }
 
@@ -1547,26 +1460,13 @@ int main(int argc, char** argv) {
                              adopt_err.c_str());
                 return 2;
             }
-            // ★ `--overlay` 与**显式** `--plugin` 同给 ⇒ 用户以为看的是 hud.js，实际被插件 render 取代
-            //   （同一个叠层 host）。一次性说清，⛔ 不静默换内容。
-            if (overlay && !overlay_preset_hud && !plugin_is_builtin_hud) {
-                if (render_count == 1) {
-                    std::fputs("[plugin] --overlay 的 HUD 已被插件的 render 取代（同一个叠层 host；"
-                               "⛔ 不跑第二套 UI 运行时）\n",
-                               stderr);
-                } else {
-                    std::fprintf(stderr,
-                                 "[plugin] --overlay 的 HUD 已被 %zu 个插件的 render 取代（同一叠层 host，"
-                                 "顺序 = 注册顺序；要保留 HUD 就把 `--plugin hud` 也列进列表）\n",
-                                 render_count);
-                }
-                std::fflush(stderr);
-            }
+            // ★ 多个 `--plugin` 的 render 全部接进**同一个**叠层 host（顺序 = 注册顺序）：
+            //   要 HUD 就显式把 `--plugin hud` 也列进列表（`--overlay` 已删除，⛔ 没有隐含预设）。
         }
         // ★ 帧列表读数源（`game.local_frames()`）：叠层**真的开着**时接一次（脚本按需查询，⛔ 不每帧推表）。
-        //   ★ 判据用 sink 自己的状态（`overlayEnabled()`）而不是 CLI 的 `overlay`：C2b-2 的 adopt
-        //     会在窗口档打开叠层（`--plugin` 有 render、没给 `--overlay`）⇒ 那一刻它必须也接上
-        //     帧列表 / 宿主能力表，否则同一份 RenderCtx 的成员表按 CLI 旗标分叉。
+        //   ★ 判据用 sink 自己的状态（`overlayEnabled()`）而不是 CLI 旗标：adopt 会在窗口档打开叠层
+        //     （`--plugin` 有 render）⇒ 那一刻它必须也接上帧列表 / 宿主能力表，否则同一份
+        //     RenderCtx 的成员表按 CLI 旗标分叉。
         //   `sink()` 可能为空（`setSink` 失败 / 被换掉）⇒ 判空。
         if (sdl_display->overlayEnabled()) {
             if (lift::PresentSink* sink = host.presenter().sink()) {

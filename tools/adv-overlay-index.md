@@ -19,7 +19,7 @@
 
 ```text
 dist/adv-overlay/
-  manifest.json          # {schemaVersion, generatedFrom, scripts[], mismatches[], totals}
+  manifest.json          # {schemaVersion, generatedFrom, scripts[], mismatches[], totals, advLayout?}
   SN0000.BIN.json        # {script, pages:[{id,japanese,furigana,tokens,sites}], siteToGroup}
   ...
 ```
@@ -48,6 +48,7 @@ dist/adv-overlay/
 | `manifest.scripts[]` | object | `{name,pages,groups,sites,bytes}` 逐脚本计数 |
 | `manifest.mismatches[]` | object | `{script,basePages,resultPages,reason}`；页数不等 |
 | `manifest.totals` | object | 全量读数（含 label 校验计数） |
+| `manifest.advLayout` | object? | **可选**：ADV 文本层几何 + 默认层规则（`SYSTEM4.BIN` 的 `0x70`/`0x79`/`0x303` + `CALLBACK_LOAD.BIN` 的 `i080`）。插件用 `ctx.patch.layout()` 读；缺它 ⇒ 插件退回 `adv.rect` 显式覆盖 |
 
 字段 / 枚举的**唯一真源**是 `pnpm tools adv-overlay-index describe`（本文只列名字，不复述不变量）。
 

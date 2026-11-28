@@ -19,7 +19,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { argc, groupOfScript, labelCheck, literal, literals, mnemonic, posOf, splitPages, SCRIPT_HEADER_LEN } from '../lib/adv-overlay.mjs';
+import { argc, groupOfScript, labelCheck, literal, literals, mnemonic, parseAdvLayout, posOf, splitPages, SCRIPT_HEADER_LEN } from '../lib/adv-overlay.mjs';
 import { rowsOf, replay, sha8 } from '../lib/patch.mjs';
 
 /** `rowsOf()` 的前 4 行是头部（不是指令）；后面接一条空行再放指令，与真实反汇编同形。 */
@@ -265,4 +265,41 @@ test('labelCheck：label 地址 == 该行累加 pos（错一个就点名）', ()
   assert.equal(r2.bad, 1);
   assert.equal(r2.examples[0].addr, '00000044');
   assert.equal(r2.examples[0].pos, 0x3c);
+});
+
+test('parseAdvLayout：层矩形 / 文本原点 / 对齐对 / 默认层两支（十六进制操作数）', () => {
+  // SYSTEM4：层 1（下方窗口）与层 8（全屏居中）；层 8 的对齐模式 1 / 基准 0x1F4。
+  const system4 = [
+    'i070 1 370 94 be 22d',
+    'i070 8 500 2d0 0 0',
+    'i079 1 24 f',
+    'i079 8 8c 10',
+    'i303 8 1 1f4',
+  ].join('\n');
+  // CALLBACK_LOAD：`local1 = (global-int 0 == 6)`；假支跳 label，两支分别 `i080 8` / `i080 1`。
+  const callback = [
+    'eq (local-int 1) (global-int 0) 6',
+    'jcc (local-int 1) ffffffff label_0000046c',
+    'i080 8',
+    'jmp label_00000494',
+    'label_0000046c',
+    'i080 1',
+    'i303 1 0 0',
+  ].join('\n');
+  const layout = parseAdvLayout(system4, callback);
+  assert.ok(layout);
+  assert.deepEqual(layout.layerRule, { globalInt: 0, equals: 6, whenTrue: 8, whenFalse: 1 });
+  // 操作数是十六进制：0x370 = 880、0x94 = 148、0xbe = 190、0x22d = 557。
+  assert.deepEqual(layout.layers['1'], {
+    layer: 1, x: 190, y: 557, w: 880, h: 148,
+    originX: 0x24, originY: 0xf, alignMode: 0, alignBase: 0,
+  });
+  assert.equal(layout.layers['8'].w, 0x500);
+  assert.equal(layout.layers['8'].h, 0x2d0);
+  assert.equal(layout.layers['8'].originX, 0x8c);
+  assert.equal(layout.layers['8'].originY, 0x10);
+  assert.equal(layout.layers['8'].alignMode, 1);
+  assert.equal(layout.layers['8'].alignBase, 0x1f4);
+  // 缺视图 / 形状不符 ⇒ null（调用方不写 `advLayout`，插件退回 `adv.rect`）。
+  assert.equal(parseAdvLayout('', ''), null);
 });

@@ -189,6 +189,40 @@ declare module "@amayui/lift-plugin" {
         readonly page: number;
     }
     /**
+     * ADV 文本层的一层几何（`ctx.patch.layout()` 的 `layers[]`）。
+     *
+     * 来源是构建期索引（`SYSTEM4.BIN` 的 `0x70` 层矩形 / `0x79` 文本原点 / `0x303` 对齐对），
+     * ⛔ 不是插件里的"按脚本名硬编码"表。
+     */
+    export interface PatchAdvLayer {
+        readonly layer: number;
+        readonly x: number;
+        readonly y: number;
+        readonly w: number;
+        readonly h: number;
+        readonly originX: number;
+        readonly originY: number;
+        /** `0` = 不对齐（按文本原点）；`1` = 居中；`2` = 靠另一端。 */
+        readonly alignMode: number;
+        /** 对齐基准（层内、未缩放；与 `x`/`y` 同一坐标空间）。 */
+        readonly alignBase: number;
+    }
+    /**
+     * 默认层规则：`CALLBACK_LOAD.BIN` 的 `i080` 两支。
+     * 运行期读 `ctx.read.global.get("int", rule.globalInt)`；等于 `equals` ⇒ `whenTrue`，否则 `whenFalse`。
+     */
+    export interface PatchLayerRule {
+        readonly globalInt: number;
+        readonly equals: number;
+        readonly whenTrue: number;
+        readonly whenFalse: number;
+    }
+    /** `ctx.patch.layout()`：ADV 文本层几何 + 默认层规则（索引 manifest 的可选 `advLayout`）。 */
+    export interface PatchAdvLayout {
+        readonly rule?: PatchLayerRule;
+        readonly layers: readonly PatchAdvLayer[];
+    }
+    /**
      * ADV 日文反查（**只 RunCtx**；索引 = 宿主 `--overlay-index <dir>` 给的生成物目录）。
      *
      * - 没接索引 / 索引坏 ⇒ `available === false`（`reason` 有原因时是 string），
@@ -202,6 +236,11 @@ declare module "@amayui/lift-plugin" {
         readonly reason?: string;
         lookup(script: string, pos: number): PatchLookup | undefined;
         group(script: string, id: number): PatchGroup | undefined;
+        /**
+         * ADV 文本层几何 + 默认层规则（manifest 的可选 `advLayout`；没有 ⇒ `undefined`）。
+         * ★ 用它**自动定位** ADV 窗口（层矩形 + 原点 + 对齐）；`adv.rect` 只作显式覆盖 / 兜底。
+         */
+        layout(): PatchAdvLayout | undefined;
     }
 
     /** RunCtx：`start(ctx)` 的参数，也是 `ctx.task(async (t) => …)` 的 continuation 参数。 */

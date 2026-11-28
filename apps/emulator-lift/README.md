@@ -531,7 +531,7 @@ click 1070 480                     # ⛔ 不带 timeout（没有可等待的东�
   帧锚点在这种路径上会**永远等不到**（这是时间线在 EU-ROOM 上点不到「戻る」的实证原因）。
 - **门只有两个源**：引擎脚本身份（marker，纯读 guest 内存）与**脚本内位置**（`await position`；
   读数只有一份 —— `runtime/engine_marker.h` 的 `readScriptPositionSample`）。
-  ⇒ 配方**不消费画面采样**：整帧 hash / 矩形均值那一路服务 `--overlay` 与夹具的采样计数
+  ⇒ 配方**不消费画面采样**：整帧 hash / 矩形均值那一路服务 HUD / 插件叠层与夹具的采样计数
   （效果级判据的 CLI 已随 `--input-script` 退役，见 §4.2c）。
 - **`wait <ms>` 是宿主墙钟** ⇒ 同一份配方两次跑的完成时刻不可复现（判定只能看完成度 / `pending`，
   ⛔ 不要拿两次跑的墙钟差当读数）。
@@ -859,7 +859,7 @@ partial / instrument / unaccounted / coverage / lift_dyn / verdict`）。
   不计入上面的表 —— 摘要会显式列出每一项的 hits / declines / fallbacks。
 - 是否继续扩展、以及 A/B 数字见需求单（§5）。
 
-**窗口调试叠层（`--overlay`，默认关；只作用于 `--present window`）**：在画面**左侧、垂直居中**叠一块
+**窗口调试叠层（HUD 插件 `--plugin hud`，默认关；只作用于 `--present window`）**：在画面**左侧、垂直居中**叠一块
 `mouse <x>,<y>` / `script` / `fps <x.x>` / `worst 3s …` / 状态行 / `settings…` 的 HUD
 （`mouse` = **guest 客户区坐标**，与配方的 `click x y` 同一格；最近 1 s 的 Present 次数 = `fps`；
 `script` 取帧列表的 top 项，没有就回退当前帧身份；`worst` = 最近 3 s 的 wall / guest / shim 最大值；
@@ -870,17 +870,22 @@ partial / instrument / unaccounted / coverage / lift_dyn / verdict`）。
 两条呈现路径（GPU 直出 / SDL_Renderer 上传）都画；守卫 = `tests/overlay.cpp`（CTest `overlay` /
 `overlay-gpu`）与 `tests/aot_overlay.cpp`（`aot-overlay`）。
 
+★ **2026-11-28（用户口径）**：`--overlay` 已从 CLI 面**删除**（旧参数 ⇒ 未知参数 `exit 2`）。
+HUD 就是一个普通插件：`--plugin hud`（保留 id，解析到 `<exeDir>/scripts/ui/hud.js` 或
+`LIFT_UI_SCRIPT_DIR/hud.js`）。它**不隐含开窗**（headless ⇒ 一行 `render is defined but no window`）。
+
 ★ **D4（2026-11-25）版式 / 设置入口 / F9**：面板贴左、垂直居中（`x=0`、`y=round((720−panelH)/2)`，
 `PAD=8` / `SIZE=16`）；末行 `settings…` 是一条 `key:"settings"` 的**透明命中 Rect** ⇒ 点击打开二级页
 （`scripts/ui/settings-page.js`；页面开着时不画 HUD 面板，`BACK` 关闭）。`PROFILE` 按钮**默认隐藏**；
 按键 = 固定 **F9**，读数 = `game.overlayKeySeq`（单调按下沿计数，变了才切显隐）⇒ 显示时按钮在面板
 下方。★ F9 **不吞键**（仍到 guest）⇒ 可能与游戏自己的 F9 动作**同时触发**。
 
-★ **S2（2026-11-25）**：HUD 已是**真插件**（`scripts/ui/hud.js` 的 `export default { render(ctx) }`）；
-`--overlay` = 「装载内置 `hud`（保留 id）+ 要求窗口」的**预设**，与 `--overlay --plugin hud` 逐字节
-等价（`tests/aot_overlay.cpp` 的窗口 BMP / guest dump 对照）。`hud` 的解析顺序 =
-`<exeDir>/scripts/ui/hud.js` → `LIFT_UI_SCRIPT_DIR/hud.js`（exe 赢）；用户插件根里的 `hud.js`
-⇒ `exit 2`。`--plugin hud` **不隐含开窗**（headless ⇒ 一行 `render is defined but no window`）。
+★ **S2（2026-11-25）/ 2026-11-28**：HUD 是**真插件**（`scripts/ui/hud.js` 顶层
+`registerPlugin({ name: "hud", render(ctx) })`）；`--overlay` 已删除，入口只剩 `--plugin hud`
+（保留 id）。`hud` 的解析顺序 = `<exeDir>/scripts/ui/hud.js` → `LIFT_UI_SCRIPT_DIR/hud.js`（exe 赢）；
+用户插件根里的 `hud.js` ⇒ `exit 2`。`--plugin hud` **不隐含开窗**（headless ⇒ 一行
+`render is defined but no window`）。说明见 [`scripts/ui/README.md`](scripts/ui/README.md) 与
+[`docs/03-emulator/plugin-runtime.md`](../../docs/03-emulator/plugin-runtime.md) §4.6。
 说明见 [`scripts/ui/README.md`](scripts/ui/README.md) 与
 [`docs/03-emulator/plugin-runtime.md`](../../docs/03-emulator/plugin-runtime.md) §4.6。
 
@@ -892,7 +897,7 @@ id 查 `scripts/plugins/` 的**根与 `routes/`**（`<exeDir>/scripts/plugins/<i
 目录布局 = **业务插件在根、路由入口在 `routes/`、库在 `lib/`**（`lib/` 只被 import），说明与域表见
 [`scripts/plugins/README.md`](scripts/plugins/README.md)。`hud` 是**保留 id**（解析在 `scripts/ui/`，
 不在本目录；见上）。**S3（2026-11-25）起 `--ui` 已从 CLI 面删除**：`--ui` ⇒ 未知参数 `exit 2`；
-装载点只剩 `--plugin <id|path>`，`--overlay` 是它的窗口预设（`--plugin hud` + 要窗口）。
+装载点只剩 `--plugin <id|path>`（`--overlay` 已于 2026-11-28 删除；HUD 用 `--plugin hud`）。
 
 ### 4.3.1 一帧的墙钟去哪了（逐帧诊断）
 

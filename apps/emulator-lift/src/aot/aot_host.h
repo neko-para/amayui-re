@@ -386,7 +386,7 @@ public:
     // 状态位（`REQ-01M7QF01A00F9946DX0GPH23JQ` 设计第 2 条的只读半边）。
     bool profileOpen() const { return win_.profileOpen(); }
     // ★ 宿主能力表（`REQ-01M7QF01A00F9946DX0GPH23JQ` 切片 3）：`ctx = this`，两个 thunk 见下。
-    //   返回**成员**地址（生命周期 = 本宿主）；`aot_main` 在 `--overlay` 时交给 sink。
+    //   返回**成员**地址（生命周期 = 本宿主）；`aot_main` 在有 render 插件时交给 sink。
     //   ⛔ 不要把 ops 建在 `aot_main` 的局部变量里（析构顺序反了：局部先于 host 亡）。
     const ui::UiHostOps* uiHostOps();
     // ★ D2（2026-11-25）：把 `PluginHost` 的 config 桥挂进 `ui_host_ops_.config`（**非拥有**）。
@@ -407,7 +407,7 @@ public:
     const GuestMemory& mem() const { return mem_; }
     const GuestHeap& heap() const { return heap_; }
     // ★ 帧列表读数源（`game.local_frames()` 的宿主取数口）：`init()` 里 bind `&mem_ / &control_marker_`；
-    //   `aot_main` 在 `--overlay` 打开时把它交给 sink（⛔ 不每帧推表 —— 脚本按需查询）。
+    //   `aot_main` 在插件叠层打开时把它交给 sink（⛔ 不每帧推表 —— 脚本按需查询）。
     ui::UiFrameSource* frameSource() { return &frame_source_; }
     const ui::UiFrameSource* frameSource() const { return &frame_source_; }
     // ★ `surfaces()` / `presenter()` / `seh()` 只在 `HostServices` 那一节实现一次（`override`）——

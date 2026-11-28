@@ -97,9 +97,123 @@ export function argc(line) {
 }
 
 /**
- * 一条指令占多少字节 = `4 + argc*8`（= `4 * (1 + 2*argc)`）。
- * 真源是 `instructionByteLength()`（`packages/age-format/src/asm/opcodes.mts`）。
+ * 从**反汇编视图**解析 ADV 文本层的几何 + 默认层规则（构建期、纯函数）。
+ *
+ * 证据（只认这两份基线视图里的**指令**，⛔ 不按脚本名猜）：
+ *   · `SYSTEM4.BIN` 的 `i070`（层矩形：层, 宽, 高, 左, 上）、`i079`（文本原点）、
+ *     `i303`（对齐模式 / 基准）—— 全部是十六进制操作数（反汇编器不带 `0x`）。
+ *   · `CALLBACK_LOAD.BIN` 的 `i080 <层>` 两支：条件 = 前面最近的
+ *     `eq (local-int N) (global-int G) V`，`jcc` 的「不跳」支写第一支、跳转支写第二支。
+ *     ⇒ 运行期读 `global-int G` 与 `V` 比较即可选层（本作实测 SN0000 = 6 / 普通对话 = 1）。
+ *   · `CALLBACK_LOAD.BIN` 的 `i303 1 0 0` 补上系统表没写的层 1 对齐对。
+ *
+ * 返回 `null`：两份视图缺一 / 形状不符（调用方**不写** `advLayout`，插件会退回 `adv.rect`）。
+ *
+ * @param {string} system4Text `SYSTEM4.BIN.txt` 全文
+ * @param {string} callbackLoadText `CALLBACK_LOAD.BIN.txt` 全文
+ * @returns {{layerRule: object|null, layers: Record<string, object>}|null}
  */
+export function parseAdvLayout(system4Text, callbackLoadText) {
+  if (typeof system4Text !== 'string' || typeof callbackLoadText !== 'string') return null;
+  /** @type {Map<number, object>} */
+  const layers = new Map();
+  const ensure = (layer) => {
+    let item = layers.get(layer);
+    if (!item) {
+      item = { layer, x: 0, y: 0, w: 0, h: 0, originX: 0, originY: 0, alignMode: 0, alignBase: 0 };
+      layers.set(layer, item);
+    }
+    return item;
+  };
+  // 反汇编操作数 = 十六进制、不带 0x；负数写 `-1`。
+  const hex = (token) => {
+    const n = Number.parseInt(String(token), 16);
+    return Number.isFinite(n) ? n : null;
+  };
+  const applyLine = (line, mergeOnly) => {
+    const parts = String(line).trim().split(/\s+/);
+    const op = parts[0];
+    if (op === 'i070' && parts.length >= 6) {
+      const layer = hex(parts[1]);
+      const w = hex(parts[2]);
+      const h = hex(parts[3]);
+      const x = hex(parts[4]);
+      const y = hex(parts[5]);
+      if ([layer, w, h, x, y].some((v) => v === null)) return;
+      if (mergeOnly && !layers.has(layer)) return;
+      Object.assign(ensure(layer), { x, y, w, h });
+    } else if (op === 'i079' && parts.length >= 4) {
+      const layer = hex(parts[1]);
+      const originX = hex(parts[2]);
+      const originY = hex(parts[3]);
+      if ([layer, originX, originY].some((v) => v === null)) return;
+      if (mergeOnly && !layers.has(layer)) return;
+      Object.assign(ensure(layer), { originX, originY });
+    } else if (op === 'i303' && parts.length >= 4) {
+      const layer = hex(parts[1]);
+      const alignMode = hex(parts[2]);
+      const alignBase = hex(parts[3]);
+      if ([layer, alignMode, alignBase].some((v) => v === null)) return;
+      if (mergeOnly && !layers.has(layer)) return;
+      Object.assign(ensure(layer), { alignMode, alignBase });
+    }
+  };
+  for (const line of system4Text.split(/\r?\n/)) applyLine(line, false);
+
+  // `CALLBACK_LOAD`：默认层两支 + 系统表没写的对齐对（只补已有的层，⛔ 不新建）。
+  const cbLines = callbackLoadText.split(/\r?\n/);
+  for (const line of cbLines) {
+    if (/^\s*i303\s/.test(line)) applyLine(line, true);
+  }
+  const i080 = [];
+  cbLines.forEach((line, index) => {
+    if (/^\s*i080\s+\S+/.test(line)) i080.push({ index, layer: hex(line.trim().split(/\s+/)[1]) });
+  });
+  let layerRule = null;
+  if (i080.length >= 2 && i080.every((it) => it.layer !== null)) {
+    // 条件 = 第一条 i080 之前最近的 `eq (local-int …) (global-int G) V`。
+    let cond = null;
+    for (let i = i080[0].index - 1; i >= 0 && i >= i080[0].index - 8; --i) {
+      const m = /^\s*eq\s+\(local-int\s+\d+\)\s+\(global-int\s+(\S+)\)\s+(\S+)\s*$/.exec(cbLines[i]);
+      if (m) {
+        const globalInt = hex(m[1]);
+        const equals = hex(m[2]);
+        if (globalInt !== null && equals !== null) cond = { globalInt, equals };
+        break;
+      }
+    }
+    if (cond) {
+      layerRule = {
+        globalInt: cond.globalInt,
+        equals: cond.equals,
+        // ★ `jcc cond -1 <label>` = 条件为假才跳 ⇒ 第一支 = 条件成立时的层。
+        whenTrue: i080[0].layer,
+        whenFalse: i080[1].layer,
+      };
+    }
+  }
+  if (layers.size === 0) return null;
+  const out = {};
+  for (const layer of [...layers.keys()].sort((a, b) => a - b)) out[String(layer)] = layers.get(layer);
+  return { layerRule, layers: out };
+}
+
+/**
+ * 从视图目录读两份基线反汇编并解析 `advLayout`（构建期 I/O；仅 CLI 调用）。
+ * 缺文件 / 解析不出 ⇒ `null`（⛔ 不抛：索引其余部分仍然可用）。
+ *
+ * @param {string} viewDir `dist/views/data`
+ * @param {(p:string)=>string} readFile 读文本的函数（由 CLI 传 `fs.readFileSync`）
+ */
+export function advLayoutFromViews(viewDir, readFile) {
+  try {
+    const system4 = readFile(`${viewDir}/SYSTEM4.BIN.txt`);
+    const callback = readFile(`${viewDir}/CALLBACK_LOAD.BIN.txt`);
+    return parseAdvLayout(system4, callback);
+  } catch {
+    return null;
+  }
+}
 export function byteLength(line) {
   return instructionByteLength(instructionOf(line));
 }

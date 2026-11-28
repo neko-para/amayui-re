@@ -320,7 +320,7 @@ struct Impl {
     //   都已经复位 ⇒ 桥必须在这里缓存（⛔ 不靠 `current` 再解析一次）。
     //   nullptr = 这一帧没有桥 ⇒ flush 是 no-op。
     // ★ 消费者 = **两条渲染面**：经典回退 HUD 的 `host.config` 与 `RenderCtx.config`（2026-11-26
-    //   加回；父级裁决：它挡住 `--overlay` 下最基本的设置页 / 预配置）。两者**同一份**
+    //   加回；父级裁决：它挡住 `--plugin hud` 下最基本的设置页 / 预配置）。两者**同一份**
     //   `makeConfigObject(impl, /*render=*/true)` ⇒ 同一套校验 / 转换 / 回执。
     lift::plugin::ConfigBridge* render_bridge = nullptr;
 
@@ -1175,7 +1175,7 @@ JSValue jsHostProfileBegin(JSContext* ctx, JSValueConst /*this_val*/, int argc, 
         const UiHostOps* ops = impl->current->host;
         if (ops == nullptr || ops->profile_begin == nullptr) {
             return JS_ThrowTypeError(ctx,
-                                     "host.profileBegin: 宿主没有接 profile 桥（--overlay 未接线 / 测试替身）");
+                                     "host.profileBegin: 宿主没有接 profile 桥（--plugin 叠层未接线 / 测试替身）");
         }
         if (argc < 1) {
             return JS_ThrowTypeError(ctx, "host.profileBegin: label 必须是可转成 UTF-8 的字符串");
@@ -1206,7 +1206,7 @@ JSValue jsHostProfileEnd(JSContext* ctx, JSValueConst /*this_val*/, int /*argc*/
         }
         const UiHostOps* ops = impl->current->host;
         if (ops == nullptr || ops->profile_end == nullptr) {
-            return JS_ThrowTypeError(ctx, "host.profileEnd: 宿主没有接 profile 桥（--overlay 未接线 / 测试替身）");
+            return JS_ThrowTypeError(ctx, "host.profileEnd: 宿主没有接 profile 桥（--plugin 叠层未接线 / 测试替身）");
         }
         std::string text;
         std::string error;
@@ -2083,6 +2083,7 @@ JSValue jsCtxReadGlobalGet(JSContext*, JSValueConst, int, JSValueConst*);
 // ---- B 片：`ctx.patch.*`（ADV 日文反查索引；只 RunCtx）----
 JSValue jsCtxPatchLookup(JSContext*, JSValueConst, int, JSValueConst*);
 JSValue jsCtxPatchGroup(JSContext*, JSValueConst, int, JSValueConst*);
+JSValue jsCtxPatchLayout(JSContext*, JSValueConst, int, JSValueConst*);
 // ---- S2b：异步面（`once` 返回 Promise；`task` 登记一个协程）----
 JSValue jsCtxOnce(JSContext*, JSValueConst, int, JSValueConst*);
 // ---- P0：`ctx.delay(ms)` → `Promise<void>`（墙钟；NON-DIFFABLE；由泵推进）----
@@ -2345,11 +2346,12 @@ bool buildRunCtx(Impl& impl, Value* out) {
         }
         if (ok) ok = setFunction(ctx, patch.raw(), "lookup", jsCtxPatchLookup, 2, nullptr);
         if (ok) ok = setFunction(ctx, patch.raw(), "group", jsCtxPatchGroup, 2, nullptr);
+        if (ok) ok = setFunction(ctx, patch.raw(), "layout", jsCtxPatchLayout, 0, nullptr);
         if (ok) ok = defineReadOnly(ctx, obj.raw(), "patch", std::move(patch));
         if (!ok) qjs::clearException(ctx);
     }
     // ---- config = { available, domain(id) }（域式 JSON 配置；**RunCtx**）----
-    //   ★ `--overlay` 的经典回退 HUD 用同一个桥、同一份 JS 形状（`host.config`，D2）；
+    //   ★ 插件叠层的经典回退 HUD 用同一个桥、同一份 JS 形状（`host.config`，D2）；
     //     ★ 2026-11-26 起 **`RenderCtx` 也有 `config`**（父级裁决：7→8 成员）——
     //     它与 `host.config` 复用**同一份** `makeConfigObject(impl, /*render=*/true)`。
     //   ★ 没有 `--appdata` ⇒ `available=false` 且 `domain()` 抛 `Error("no_appdata")`
@@ -2392,7 +2394,7 @@ bool buildRunCtx(Impl& impl, Value* out) {
 // 裁决：`.tmp/plugin-runtime/c2-decisions.md` D-C2-3（不支持的 style 字段 ⇒ **TypeError**，
 //       ⛔ 不静默忽略）、D-C2-6（`read.frameHash` 不安装）、D-C2-7（`run`/`dispatch` 留 C5）。
 //       ★ 2026-11-26 父级裁决：`config` **加回** `RenderCtx`（7→8）—— 当初撤它的理由是
-//       "预设模式没有插件注册 schema"，但它挡住了 `--overlay` 下最基本的设置页 / 预配置；
+//       "预设模式没有插件注册 schema"，但它挡住了 `--plugin hud` 下最基本的设置页 / 预配置；
 //       与经典回退 HUD 的 `host.config` **同一份**实现（见 `makeConfigObject`）。
 //
 // ★ **成员表写死 = d.ts 的 `RenderCtx` 减 `run`**（`run`/`dispatch` 属 C5）：
@@ -5493,6 +5495,77 @@ JSValue jsCtxPatchGroup(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSV
         return out.take();
     } catch (...) {
         return JS_ThrowTypeError(ctx, "ctx.patch.group: 宿主异常（C++ exception at script boundary）");
+    }
+}
+
+// `ctx.patch.layout()`：manifest 的可选 `advLayout`（ADV 文本层几何 + 默认层规则）。
+//
+// 形状：`{ rule?: {globalInt, equals, whenTrue, whenFalse},
+//          layers: [{layer, x, y, w, h, originX, originY, alignMode, alignBase}] }`
+// 没有该字段 / 索引不可用 ⇒ `undefined`（⛔ 不编几何）。只读 manifest，不触发懒加载。
+JSValue jsCtxPatchLayout(JSContext* ctx, JSValueConst /*this_val*/, int /*argc*/, JSValueConst* /*argv*/) {
+    try {
+        lift::ui::PluginCallHost* host = callHost(ctx);
+        Impl* impl = implOf(ctx);
+        if (!runSideAllowed(impl, host)) {
+            return JS_ThrowTypeError(
+                ctx, "ctx.patch.layout: 不在 Run 侧入口（Run 回调 / task continuation / 泵）里");
+        }
+        lift::PatchAdvLayout layout;
+        bool found = false;
+        {
+            HostPause pause(impl);
+            found = host->patchAdvLayout(&layout);
+        }
+        if (!found) return JS_UNDEFINED;
+
+        Value out = qjs::newObject(ctx);
+        if (out.isException()) return out.take();
+        bool ok = true;
+        if (layout.has_rule) {
+            Value rule = qjs::newObject(ctx);
+            if (rule.isException()) return rule.take();
+            ok = defineReadOnly(ctx, rule.raw(), "globalInt", qjs::newInt64(ctx, layout.global_int)) &&
+                 defineReadOnly(ctx, rule.raw(), "equals", qjs::newInt64(ctx, layout.equals)) &&
+                 defineReadOnly(ctx, rule.raw(), "whenTrue", qjs::newInt64(ctx, layout.when_true)) &&
+                 defineReadOnly(ctx, rule.raw(), "whenFalse", qjs::newInt64(ctx, layout.when_false));
+            if (ok) ok = defineReadOnly(ctx, out.raw(), "rule", std::move(rule));
+        }
+        Value layers(ctx, JS_NewArray(ctx));
+        if (layers.isException()) return layers.take();
+        for (std::size_t i = 0; ok && i < layout.layers.size(); ++i) {
+            const lift::PatchAdvLayer& src = layout.layers[i];
+            Value item = qjs::newObject(ctx);
+            if (item.isException()) {
+                ok = false;
+                break;
+            }
+            ok = defineReadOnly(ctx, item.raw(), "layer", qjs::newInt64(ctx, src.layer)) &&
+                 defineReadOnly(ctx, item.raw(), "x", qjs::newInt64(ctx, src.x)) &&
+                 defineReadOnly(ctx, item.raw(), "y", qjs::newInt64(ctx, src.y)) &&
+                 defineReadOnly(ctx, item.raw(), "w", qjs::newInt64(ctx, src.w)) &&
+                 defineReadOnly(ctx, item.raw(), "h", qjs::newInt64(ctx, src.h)) &&
+                 defineReadOnly(ctx, item.raw(), "originX", qjs::newInt64(ctx, src.origin_x)) &&
+                 defineReadOnly(ctx, item.raw(), "originY", qjs::newInt64(ctx, src.origin_y)) &&
+                 defineReadOnly(ctx, item.raw(), "alignMode", qjs::newInt64(ctx, src.align_mode)) &&
+                 defineReadOnly(ctx, item.raw(), "alignBase", qjs::newInt64(ctx, src.align_base));
+            if (!ok) {
+                qjs::clearException(ctx);
+                break;
+            }
+            if (!appendArrayValue(ctx, layers.raw(), static_cast<std::uint32_t>(i), std::move(item))) {
+                ok = false;
+                break;
+            }
+        }
+        if (ok) ok = defineReadOnly(ctx, out.raw(), "layers", std::move(layers));
+        if (!ok) {
+            qjs::clearException(ctx);
+            return JS_EXCEPTION;
+        }
+        return out.take();
+    } catch (...) {
+        return JS_ThrowTypeError(ctx, "ctx.patch.layout: 宿主异常（C++ exception at script boundary）");
     }
 }
 

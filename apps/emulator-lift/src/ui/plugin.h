@@ -194,6 +194,11 @@ public:
         (void)out;
         return false;
     }
+    // ADV 文本层几何 + 默认层规则（manifest 的 `advLayout`；可选）。没有 ⇒ false。
+    virtual bool patchAdvLayout(lift::PatchAdvLayout* out) {
+        (void)out;
+        return false;
+    }
 
     // ---- Config（同步宿主 I/O；**`RunCtx` 与 `RenderCtx` 都有** `ctx.config`）----
     // ★ 形状 = `{ available, domain(id) }`；域对象 =

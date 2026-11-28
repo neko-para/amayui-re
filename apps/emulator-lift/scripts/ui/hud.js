@@ -1,10 +1,11 @@
 // @ts-check
-// emulator-lift · 默认 HUD（`--overlay` 的 HUD；随发行分发，运行时读）
+// emulator-lift · 默认 HUD（`--plugin hud` 的 HUD；随发行分发，运行时读）
 //
-// ★ S2 起本文件是**插件模块**：顶层 `registerPlugin({ name: "hud", render(ctx) })`（`--overlay` =
-//   `--plugin hud` 预设；契约见 `scripts/plugins/plugin.d.ts` 的 `RenderCtx` / `plugin-runtime.md` §4.6）。
-//   ★ **仍保留一句旧入口** `globalThis.render`：**内部 hud 回退**走的是旧 UiScript
-//     loader（`--overlay` + 无 render 的 `--plugin`；`--ui` 已从 CLI 面删除）。两个入口共用**同一份绘制体**（`drawHud`），
+// ★ 2026-11-28：本文件是**普通插件**：顶层 `registerPlugin({ name: "hud", render(ctx) })`
+//   （`--overlay` 已从 CLI 面删除；入口只剩 `--plugin hud`；契约见 `scripts/plugins/plugin.d.ts` 的
+//   `RenderCtx` / `plugin-runtime.md` §4.6）。
+//   ★ **仍保留一句旧入口** `globalThis.render`：只服务**直接构造 `SdlWindowOptions` 的内部测试**
+//     （`--ui` 早已删除；`--overlay` 的 CLI 入口也已删除）。两个入口共用**同一份绘制体**（`drawHud`），
 //     只换一个薄适配器 ⇒ 不可能"旧版画一套、插件版画另一套"。
 // ★ 入口约定（旧 loader，`src/ui/script.h`）：脚本是 UTF-8、strict；入口必须**显式**赋给
 //   `globalThis.render`。宿主每帧调一次，调用前 builder 已清空 ⇒ 这里只追加 display list。
@@ -16,7 +17,7 @@
 //   ★ 两条入口的 config 都经各自的适配器变成 `h.config`（同一个 `{ available, domain(id) }` 形状）。
 //   ⛔ 没有 Date / Math.random（沙箱里也不存在）⇒ 同一份读数必然产出同一份 list（可测）。
 // ★ 发行件：同目录必须有 `kit.js` 与 `settings-page.js`（`import` 的相对解析以本文件所在目录为根）；
-//   缺任一与缺 hud 同属**加载期硬失败**（`--overlay` / `--plugin hud` exit 2，错误里点名路径）。
+//   缺任一与缺 hud 同属**加载期硬失败**（`--plugin hud` exit 2，错误里点名路径）。
 // ★ 颜色：底 `#101820CC`（80% 不透明 —— 半透明底，画面还看得见）、字 `#EBFFEB`（不透明）。
 // ★ 版式（1280×720 参考像素；与 `src/ui/present_ui.h` 的 `kUiFontRefPx` 同一档字号）：
 //     四边内边距 PAD=8、字号 SIZE=16、
@@ -53,7 +54,7 @@
 //   INVALID（已复制）。★ 副作用在 render **开头**（`game.click` 自驱）：状态行要参与面板尺寸，
 //   不能等按钮画完才知道结果 ⇒ `Button()` 只画外观、**不传 `on`**。
 //   ★ S2 复审 I3：插件侧 `ctx.profile.end()` 回传 `{ok,text,error}`（与旧 `host.profileEnd()` 同形）
-//     ⇒ `--overlay` / `--plugin hud` 也走四态；报告文本**不**再额外写 stdout。
+//     ⇒ `--plugin hud` 也走四态；报告文本**不**再额外写 stdout。
 //   ★ D4：PROFILE **默认隐藏**（不画、也不挂 `key` ⇒ 不可命中）。按键 = 固定 **F9**，读数 =
 //     `h.overlayKeySeq`（无源 ⇒ `undefined`）。模块级记住上一次的值，**变了才切换**显隐
 //     （⛔ 当电平用 —— 电平每帧都触发）。显示时按钮画在面板**下方**
@@ -433,7 +434,7 @@ globalThis.render = function render() {
   drawHud(classicHost());
 };
 
-// ---- 新入口（`--plugin hud` / `--overlay` 预设）----
+// ---- 插件入口（`--plugin hud`）----
 // ★ v2 最终：module 顶层 `registerPlugin`（**不是** default export）。本文件同时是内部 hud
 //   回退的 classic/module 脚本（那条 loader **不装** `registerPlugin`）⇒ 必须按 typeof 守卫。
 if (typeof registerPlugin === "function") {
