@@ -7,6 +7,7 @@ let started = false;
 let renders = 0;
 
 const plugin = {
+    name: "hud-ui",
     render(ctx) {
         if (!started) return;
         renders += 1;
@@ -24,4 +25,4 @@ const plugin = {
     },
 };
 
-export default plugin;
+registerPlugin(plugin);

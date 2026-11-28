@@ -1,14 +1,16 @@
 // emulator-lift · `PluginHost` 的实现 —— 口径见头注（这里只写"这一段为什么这样写"）
 #include "plugin/plugin_host.h"
 
-#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>  // std::getenv（诊断开关；⛔ 不是 CLI 旋钮、不进 --help）
 #include <cstring>  // std::strcmp（`no_injection` 的响亮分支）
+#include <filesystem>
+#include <set>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "plugin/guest_read.h"     // GuestEngineRead（ctx.read.global.get 的生产实现）
 #include "runtime/budget.h"        // Budget（回调预算的唯一真源）
@@ -19,17 +21,6 @@
 
 namespace lift::plugin {
 namespace {
-
-// ★ 多 `--plugin` 的**阻断项**（§4-①）：`instr_hook` 的 owner 表是**进程级**的
-//   （`instrHookAddEx(owner,…)` 写入 / `instrHookReleaseOwner(owner)` 按 owner 释放），而每个
-//   `PluginHost` 以前都在自己的第一个读点把 `run_serial_` 从 0 加到 1 ⇒ 两个 host 撞 owner。
-//   症状（真实发生）：render-only host 的 `runClosed()` 恒真 ⇒ **每个读点**都 `releaseRunHooks()`
-//   → `instrHookReleaseOwner(1)`，把另一个 Run 插件的 `ctx.at` 订阅每读点清一次。
-//   ⇒ owner 编号必须**进程级单调**（起点 1；owner 0 = "还没跑过"，保持原形状）。
-std::uint64_t nextRunOwnerSerial() {
-    static std::atomic<std::uint64_t> next{1};
-    return next.fetch_add(1, std::memory_order_relaxed);
-}
 
 // 读一个宿主文件（UTF-8 路径；失败 ⇒ false）。⛔ 不用 std::ifstream：Windows 上它按 ANSI
 // 代码页解释路径，而本仓路径一律 UTF-8（游戏目录本身是日文名）。
@@ -42,6 +33,49 @@ bool readHostSource(const std::string& path, std::string* out) {
     const bool bad = std::ferror(f) != 0;
     std::fclose(f);
     return !bad;
+}
+
+std::string pathToUtf8(const std::filesystem::path& p) {
+    const std::u8string u8 = p.u8string();
+    return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
+}
+
+std::filesystem::path pathFromUtf8(const std::string& text) {
+    const std::u8string u8(reinterpret_cast<const char8_t*>(text.data()), text.size());
+    return std::filesystem::path(u8);
+}
+
+// canonical realpath（失败 ⇒ false）。`--plugin` 去重的**唯一**判据（同一文件的不同写法）。
+bool canonicalHostPath(const std::string& path, std::string* out) {
+    std::error_code ec;
+    const std::filesystem::path p = pathFromUtf8(path);
+    std::filesystem::path canonical = std::filesystem::canonical(p, ec);
+    if (ec) canonical = std::filesystem::weakly_canonical(p, ec);
+    if (ec) return false;
+    std::string text = pathToUtf8(canonical);
+    for (char& c : text) {
+        if (c == '\\') c = '/';
+    }
+    *out = std::move(text);
+    return true;
+}
+
+// 内置 `settings` module：`LIFT_PLUGIN_DIR/settings.ts`（开发）或 `<exeDir>/scripts/plugins/settings.ts`
+// （发行）。找不到 ⇒ 空串（调用方**整体失败**，⛔ 不静默跳过自动依赖）。
+std::string findBuiltinSettingsPath(const std::string& exe_dir) {
+    std::vector<std::string> candidates;
+#ifdef LIFT_PLUGIN_DIR
+    candidates.push_back(std::string(LIFT_PLUGIN_DIR) + "/settings.ts");
+#endif
+    if (!exe_dir.empty()) candidates.push_back(exe_dir + "/scripts/plugins/settings.ts");
+    std::error_code ec;
+    for (const std::string& candidate : candidates) {
+        if (!std::filesystem::is_regular_file(pathFromUtf8(candidate), ec)) continue;
+        std::string canonical;
+        if (canonicalHostPath(candidate, &canonical)) return canonical;
+        return candidate;
+    }
+    return {};
 }
 
 // 插件入口路径 → 日志归属名（文件名的 stem）：`.../field-point-visible.js` ⇒ `field-point-visible`。
@@ -59,18 +93,6 @@ std::string oneLine(std::string text) {
         if (c == '\n' || c == '\r') c = ' ';
     }
     return text;
-}
-
-std::string paramsText(const std::map<std::string, std::string>& params) {
-    if (params.empty()) return "-";
-    std::string out;
-    for (const auto& kv : params) {
-        if (!out.empty()) out += ',';
-        out += kv.first;
-        out += '=';
-        out += kv.second;
-    }
-    return out;
 }
 
 // `ctx.at` / `once` 的日志描述（`form` 决定读哪几个字段）。
@@ -176,18 +198,65 @@ PluginHost::~PluginHost() {
     if (script_ != nullptr) script_->setCallHost(nullptr);
 }
 
-bool PluginHost::init(const std::string& source, const std::string& origin, const Params& params,
-                      const ui::UiHostOps* host_ops, std::string* err) {
-    origin_ = origin;
+bool PluginHost::initFromFiles(const std::vector<std::string>& paths, const Params& params,
+                               const ui::UiHostOps* host_ops, std::string* err,
+                               const std::string& exe_dir) {
     params_ = params;
     host_ops_ = host_ops;
+
+    // ---- ① 内置 `settings` module（最先求值；插件 `import "./settings.ts"` 时 JS 去重）----
+    const std::string settings_path = findBuiltinSettingsPath(exe_dir);
+    if (settings_path.empty()) {
+        if (err != nullptr) {
+            *err = "找不到内置 settings module（查 LIFT_PLUGIN_DIR/settings.ts 与 "
+                   "<exeDir>/scripts/plugins/settings.ts）";
+        }
+        return false;
+    }
+    std::vector<lift::ui::PluginSource> sources;
+    {
+        std::string source;
+        if (!readHostSource(settings_path, &source)) {
+            if (err != nullptr) *err = settings_path + ": 读不到内置 settings module";
+            return false;
+        }
+        sources.push_back({settings_path, std::move(source), /*builtin=*/true});
+    }
+
+    // ---- ② 显式 entry：canonical realpath 去重（**只有显式重复才 warn**；依赖重复是正常的）----
+    std::set<std::string> seen;
+    seen.insert(settings_path);
+    for (const std::string& raw : paths) {
+        std::string canonical = raw;
+        if (!canonicalHostPath(raw, &canonical)) canonical = raw;
+        if (!seen.insert(canonical).second) {
+            std::fprintf(stderr,
+                         "emulator-lift-aot: --plugin 重复（canonical realpath 相同：`%s`）⇒ warn + 跳过\n",
+                         canonical.c_str());
+            std::fflush(stderr);
+            continue;
+        }
+        std::string source;
+        if (!readHostSource(canonical, &source)) {
+            if (err != nullptr) *err = raw + ": 读不到插件文件";
+            return false;
+        }
+        sources.push_back({canonical, std::move(source), /*builtin=*/false});
+    }
+    if (sources.size() <= 1) {
+        if (err != nullptr) *err = "没有可装载的 --plugin entry";
+        return false;
+    }
+    origin_ = sources[1].path;
+    name_ = pluginNameFromPath(sources[1].path);
+
     lift::ui::PluginLoadOptions opts;
-    opts.origin = origin;
+    opts.origin = origin_;
     opts.params = &params_;
     std::string load_err;
-    script_ = lift::ui::makeQuickJsPlugin(source, opts, &load_err);
+    script_ = lift::ui::makeQuickJsPlugin(sources, opts, &load_err);
     if (script_ == nullptr) {
-        if (err != nullptr) *err = load_err.empty() ? (origin + ": 插件装载失败") : load_err;
+        if (err != nullptr) *err = load_err.empty() ? (origin_ + ": 插件装载失败") : load_err;
         return false;
     }
     // ★ config / draw 的宿主来路（非拥有；生命周期 = 本对象 > 脚本）。
@@ -195,15 +264,44 @@ bool PluginHost::init(const std::string& source, const std::string& origin, cons
     return true;
 }
 
-bool PluginHost::initFromFile(const std::string& path, const Params& params, const ui::UiHostOps* host_ops,
-                              std::string* err) {
-    name_ = pluginNameFromPath(path);
-    std::string source;
-    if (!readHostSource(path, &source)) {
-        if (err != nullptr) *err = path + ": 读不到插件文件";
+bool PluginHost::initFromFile(const std::string& path, const Params& params,
+                              const ui::UiHostOps* host_ops, std::string* err) {
+    return initFromFiles({path}, params, host_ops, err);
+}
+
+bool PluginHost::initFromSource(const std::string& source, const std::string& origin,
+                                const Params& params, const ui::UiHostOps* host_ops,
+                                std::string* err) {
+    params_ = params;
+    host_ops_ = host_ops;
+    const std::string settings_path = findBuiltinSettingsPath({});
+    if (settings_path.empty()) {
+        if (err != nullptr) {
+            *err = "找不到内置 settings module（查 LIFT_PLUGIN_DIR/settings.ts）";
+        }
         return false;
     }
-    return init(source, path, params, host_ops, err);
+    std::string settings_source;
+    if (!readHostSource(settings_path, &settings_source)) {
+        if (err != nullptr) *err = settings_path + ": 读不到内置 settings module";
+        return false;
+    }
+    std::vector<lift::ui::PluginSource> sources;
+    sources.push_back({settings_path, std::move(settings_source), /*builtin=*/true});
+    sources.push_back({origin, source, /*builtin=*/false});
+    origin_ = origin;
+    name_ = pluginNameFromPath(origin);
+    lift::ui::PluginLoadOptions opts;
+    opts.origin = origin_;
+    opts.params = &params_;
+    std::string load_err;
+    script_ = lift::ui::makeQuickJsPlugin(sources, opts, &load_err);
+    if (script_ == nullptr) {
+        if (err != nullptr) *err = load_err.empty() ? (origin_ + ": 插件装载失败") : load_err;
+        return false;
+    }
+    script_->setCallHost(this);
+    return true;
 }
 
 void PluginHost::setFont(lift::FontEngine* font) {
@@ -221,11 +319,7 @@ bool PluginHost::attachAppData(const std::string& appdata_dir, const std::string
     return appdata_.attach(appdata_dir, install_dir, err);
 }
 
-bool PluginHost::attachConfig(std::string* err) {
-    // ★ 多 `--plugin`：已共享 ⇒ **不再读第二份文件**（一个 appdata ⇒ 一个实例）。
-    if (config_shared_ != nullptr) return true;
-    return cfg().attach(appdata_.path(), err);
-}
+bool PluginHost::attachConfig(std::string* err) { return cfg().attach(appdata_.path(), err); }
 
 bool PluginHost::attachPatchIndex(const std::string& dir, std::string* err) {
     return patch_.attach(dir, err);
@@ -237,31 +331,20 @@ bool PluginHost::attachPatchIndex(const std::string& dir, std::string* err) {
 void PluginHost::onReadPoint(WindowManager& wm, InputPoint point) {
     if (script_ == nullptr) return;
     current_wm_ = &wm;
-    // ① executor（② `beginReadPoint` 已跑；没有可做的工作时早退）。
-    //   ★ 多 `--plugin`（§2-①）：**非 driver 不调它** —— 不 `beginReadPoint` / 不
-    //     `closeSessionIfDone`（那会 `releaseProgram` 全抬）/ 不占任何读点预算。队列永远空
-    //     （input 门已关，队列只由 `tick.input` 写）。
-    if (input_driver_) executor_.atPoint(wm, point);
-    // ★ S2b：async 泵（**没有独立 timer**）。位置有意：`runClosed()` 判断**之前** ——
+    // ① executor：全部注册项共享**一个**队列 / executor（用户口径 10）。
+    executor_.atPoint(wm, point);
+    // ★ async 泵（**没有独立 timer**）。位置有意：`runClosed()` 判断**之前** ——
     //   泵可能在**本读点**把最后一个 task settle 掉 / 把 once 超时处理掉 ⇒ 同一个读点就要能收口。
     //   ★ 已经到终态时**不再**跑用户 JS（Run 已收口；残余 job 交给 `Impl::shutdown` 的兜底 drain）。
     if (!runTerminal()) script_->pump(*this, budget_);
-    // 已开始的 Run：收口判定。
+    // 收口判定（start 已在 `startAll` 里跑完）。
     if (runClosed()) releaseRunHooks();
-    if (begun_ || failed_ || quit_requested_) return;
-
-    // ② 首个读点：`start`（只调一次）。
-    begun_ = true;
-    // ★ 多 `--plugin`：owner 必须**进程级唯一**（见文件头的 `nextRunOwnerSerial()`）。
-    run_serial_ = nextRunOwnerSerial();
-    runStart();
-    if (runClosed()) releaseRunHooks();
-    // ★ `start` 里 `ctx.fail` / `ctx.quit` 是终态异常 ⇒ 已 staged 的 input 不许落地。
     if (failed_ || quit_requested_) releaseRunInput();
 }
 
 void PluginHost::releaseRunHooks() {
-    lift::instrHookReleaseOwner(run_serial_);
+    // ★ 一个 host ⇒ 一个 owner（`kOwner` 是 Run 级的账；⛔ 不再有进程级单调序号）。
+    lift::instrHookReleaseOwner(kOwner);
     // ★ Run 收口也丢掉**不再推进**的脚本侧异步工作（`ctx.delay` / `waitAny` 的账）。
     if (script_ != nullptr) script_->onRunClosed();
 }
@@ -275,18 +358,45 @@ bool PluginHost::runClosed() const {
 }
 
 // =====================================================================================
-// start
+// start（加载完成后，按注册顺序逐个）
 // =====================================================================================
-void PluginHost::runStart() {
-    if (!script_->hasStart()) return;  // render-only 插件没有 Run
-    ++callbacks_;
+bool PluginHost::startAll(std::string* err) {
+    if (script_ == nullptr) {
+        if (err != nullptr) *err = "quickjs: 插件已 shutdown";
+        return false;
+    }
+    if (begun_) return true;
+    const std::vector<ui::PluginFacet> facets = script_->facets();
+    for (std::size_t i = 0; i < facets.size(); ++i) {
+        if (!facets[i].has_start) continue;
+        if (!runStartOne(i, err)) {
+            // ★ 加载期失败：记下原因 + 撤掉已经装上的 hook / 异步账（调用方 exit 2；⛔ 不带着半套状态启动）。
+            markFailed(err != nullptr && !err->empty() ? *err : std::string("plugin start failed"));
+            return false;
+        }
+    }
+    begun_ = true;
+    if (runClosed()) releaseRunHooks();
+    // ★ `start` 里 `ctx.fail` / `ctx.quit` 是终态异常 ⇒ 已 staged 的 input 不许落地。
+    if (failed_ || quit_requested_) releaseRunInput();
+    return true;
+}
+
+bool PluginHost::runStartOne(std::size_t index, std::string* err) {
+    const std::vector<ui::PluginFacet> facets = script_->facets();
+    if (index >= facets.size()) {
+        if (err != nullptr) *err = "quickjs: 注册项不存在";
+        return false;
+    }
+    // ★ `callbacks()` 是历史诊断：只数**用户插件**（内置 `settings` 的 start 是自动依赖）。
+    if (!facets[index].builtin) ++callbacks_;
     const std::uint64_t host_start_ns = pluginNowNs();
     lift::plugin::CallbackDiag& diag = lift::plugin::callbackDiag();
     diag = lift::plugin::CallbackDiag{};
     in_callback_ = true;
     std::string call_err;
     const Budget budget = budget_;
-    bool ok = script_->start(*this, budget, &call_err);
+    bool ok = script_->startOne(*this, budget, index, &call_err);
     // ★ `ctx.config` 的持久化：**每个回调末** flush 一次（只写脏数据；原子替换）。
     {
         std::string flush_warn;
@@ -310,9 +420,15 @@ void PluginHost::runStart() {
             !call_err.empty() ? call_err
                               : (script_->overran() ? "plugin: 回调超出预算（deadline / op_limit）"
                                                     : "plugin: 回调失败");
+        const std::string display = "plugin '" + facets[index].name + "' 的 start 失败：" + why;
+        if (err != nullptr) *err = display;
+        // ★ 加载期 start 失败 ⇒ 调用方 exit 2（⛔ 强行启动）。`fail_reason_` 保留**原始** why
+        //   （诊断 / 既有用例读它；不要被前缀污染）。
         markFailed(why);
-        report("run failed", why);
+        report("start failed", display);
+        return false;
     }
+    return true;
 }
 
 void PluginHost::markFailed(const std::string& reason) {
@@ -322,7 +438,9 @@ void PluginHost::markFailed(const std::string& reason) {
 }
 
 void PluginHost::report(const char* what, const std::string& text) {
-    std::fprintf(stderr, "[plugin %s] %s: %s\n", name_.c_str(), what != nullptr ? what : "error",
+    const std::string& active = script_ != nullptr ? script_->activeName() : name_;
+    const std::string& who = active.empty() ? name_ : active;
+    std::fprintf(stderr, "[plugin %s] %s: %s\n", who.c_str(), what != nullptr ? what : "error",
                  oneLine(text).c_str());
     std::fflush(stderr);
 }
@@ -349,7 +467,7 @@ bool PluginHost::editGlobalSet(lift::GlobalKind kind, std::uint32_t id, const li
 std::uint32_t PluginHost::instrHookAddWhere(const lift::InstrHookWhere& where, lift::InstrHookKind kind,
                                             const char** err) {
     const char* why = nullptr;
-    const std::uint32_t handle = lift::instrHookAddEx(run_serial_, where, kind, &why);
+    const std::uint32_t handle = lift::instrHookAddEx(kOwner, where, kind, &why);
     if (err != nullptr) *err = why;
     if (handle == 0) {
         // ★ `no_injection` 不是用户输入错，而是**这一趟构建没有注入站点**
@@ -446,11 +564,16 @@ bool PluginHost::readLocal(const lift::InstrLocalView& view, lift::InstrLocalKin
 // 观测 / 归因
 // =====================================================================================
 void PluginHost::log(const char* level, const std::string& message) {
+    // ★ 归属 = 正在执行的注册项；入口外（once / task 的 continuation）没有单一归属 ⇒ 打通用
+    //   `[plugin]`（⛔ 不拿第一个 entry 的名字冒充）。
+    static const std::string kGeneric = "plugin";
+    const std::string& active = script_ != nullptr ? script_->activeName() : kGeneric;
+    const std::string& who = active.empty() ? kGeneric : active;
     // ★ 有界 + 一行一条 + 连续重复去重（合同 §4.10；⛔ 不每读点刷屏）。
     if (log_lines_ >= kLogLineLimit) {
         if (log_lines_ == kLogLineLimit) {
             ++log_lines_;
-            std::fprintf(stderr, "[plugin %s] log: 已达上限 %llu 行（后续丢弃）\n", name_.c_str(),
+            std::fprintf(stderr, "[plugin %s] log: 已达上限 %llu 行（后续丢弃）\n", who.c_str(),
                          static_cast<unsigned long long>(kLogLineLimit));
             std::fflush(stderr);
         }
@@ -461,7 +584,7 @@ void PluginHost::log(const char* level, const std::string& message) {
     last_line_ = message;
     last_level_ = level != nullptr ? level : "info";
     ++log_lines_;
-    std::fprintf(stderr, "[plugin %s] %s: %s\n", name_.c_str(), level != nullptr ? level : "info",
+    std::fprintf(stderr, "[plugin %s] %s: %s\n", who.c_str(), level != nullptr ? level : "info",
                  oneLine(message).c_str());
     std::fflush(stderr);
 }
@@ -534,44 +657,34 @@ void PluginHost::quit(const std::string& reason) {
 // =====================================================================================
 std::size_t PluginHost::releaseOwner(WindowManager& wm) {
     releaseRunHooks();
-    // ★ 非 driver：没有经过 `executor_.atPoint`（也从不写队列）⇒ 没有本 owner 的输入账可释放。
-    //   仍要 `releaseRunHooks()`（hook / 脚本异步账与 input 无关）。
-    return input_driver_ ? executor_.releaseOwner(wm, kOwner) : 0;
+    return executor_.releaseOwner(wm, kOwner);
 }
 
 void PluginHost::releaseRunInput() {
-    if (!input_driver_ || current_wm_ == nullptr) return;
+    if (current_wm_ == nullptr) return;
     // `IntentExecutor::releaseOwner`：真的抬起已按住的 / 丢掉队列里未落地的。
     executor_.releaseOwner(*current_wm_, kOwner);
 }
 
-std::string PluginHost::readout() const {
-    std::string out = readout_label_ + ": file=";
-    out += origin_.empty() ? "(none)" : origin_;
-    out += " entry=default";
-    out += std::string(" render=") + (script_ != nullptr && script_->hasRender() ? "yes" : "no");
-    out += std::string(" callbacks=") + (script_ != nullptr && script_->hasStart() ? "yes" : "no");
-    out += " params=" + paramsText(params_);
-    out += " calls=" + std::to_string(callbacks_);
-    const char* state = "waiting";
-    if (failed_) {
-        state = "failed";
-    } else if (quit_requested_) {
-        state = "quit";
-    } else if (finished_) {
-        state = "finished";
-    } else if (begun_ && !hasPendingWork()) {
-        state = "done";
+std::vector<ui::PluginFacet> PluginHost::facets() const {
+    return script_ != nullptr ? script_->facets() : std::vector<ui::PluginFacet>{};
+}
+
+std::vector<std::string> PluginHost::readoutLines() const {
+    // ★ 用户口径 8：readout **没有** host 状态行；每注册项一行 `plugin: <name>`（名字来自
+    //   `registerPlugin`），其余内容插件自己 `log`。
+    std::vector<std::string> lines;
+    for (const ui::PluginFacet& facet : facets()) {
+        lines.push_back("plugin: " + facet.name);
     }
-    out += std::string(" run=") + state;
-    if (!fail_name_.empty()) out += " name=" + oneLine(fail_name_);
-    if (finished_) out += " exit=" + std::to_string(finish_code_);
-    if (failed_) {
-        if (!fail_reason_.empty()) out += " reason=" + oneLine(fail_reason_);
-    } else if (quit_requested_) {
-        if (!quit_reason_.empty()) out += " reason=" + oneLine(quit_reason_);
-    } else if (finished_ && !finish_reason_.empty()) {
-        out += " reason=" + oneLine(finish_reason_);
+    return lines;
+}
+
+std::string PluginHost::readout() const {
+    std::string out;
+    for (const std::string& line : readoutLines()) {
+        if (!out.empty()) out += '\n';
+        out += line;
     }
     return out;
 }

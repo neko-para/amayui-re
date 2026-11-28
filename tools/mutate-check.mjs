@@ -4646,25 +4646,6 @@ const MUTATIONS = [
   //     `saved.fail/finish/quit/profile/at/delay` 全部被接受（成员表不是门面；render 能改 Run 终态）。
   //   ★ 红点 = `plugin/render-stored-runctx-rejected`（夹具的 `accepted:` 列表非空 ⇒ render false）。
 
-  // ── 多 `--plugin`：Run owner 必须**进程级唯一**（`instr_hook` 的 owner 表是进程级的）──────────
-  //   ★ 代表这一类错：每个 `PluginHost` 的 `run_serial_` 都从 1 起（退回 `++run_serial_`）⇒
-  //     render-only host 的 `runClosed()` 恒真、**每读点**都 `releaseRunHooks()` →
-  //     `instrHookReleaseOwner(1)`，把另一个 Run 插件的 `ctx.at` 订阅每读点清一次
-  //     （`field-point-visible` 那一类常驻插件静默失去订阅；readout 也从 waiting 变 done）。
-  //   ★ 红点 = `plugin/multi-owner-serial`（render-only host 在前、Run host 在后；第二个读点之后
-  //     `instrHookList()` 必须仍有 1 条 —— 撞 owner 时是 0）。
-  {
-    file: 'apps/emulator-lift/src/plugin/plugin_host.cpp',
-    from: '    run_serial_ = nextRunOwnerSerial();',
-    to: '    ++run_serial_;  // 变异：owner 退回每 host 从 1 起',
-    guard: 'ctest:plugin-runtime',
-    ctest: 'plugin-runtime',
-    buildDir: 'apps/emulator-lift/out',
-    buildTarget: 'lift-plugin-runtime',
-    what:
-      'Run owner 退回每 host 从 1 起 ⇒ render-only host 每读点 releaseRunHooks 清掉另一个 host 的 ' +
-      '`ctx.at` 订阅（plugin/multi-owner-serial 红：第二个读点后 instrHookList 应为 1 条，实为 0）',
-  },
 ];
 
 let mutationRunSeq = 0;

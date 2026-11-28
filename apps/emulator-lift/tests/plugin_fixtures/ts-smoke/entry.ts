@@ -29,7 +29,8 @@ interface RunCtxLike {
     off(id: number): boolean;
 }
 
-export default {
+registerPlugin({
+    name: "entry",
     start(ctx: RunCtxLike) {
         const settings = { tag: TAG } as Settings;
         const tag = (settings.tag ?? BANNER.tag) as string;
@@ -40,4 +41,4 @@ export default {
             tick.input.click(TARGET.x, TARGET.y);
         });
     },
-};
+});

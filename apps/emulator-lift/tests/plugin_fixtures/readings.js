@@ -10,6 +10,7 @@
 //
 // 参数 `probe` 点名一个场景；任何一处不符就 `throw`（宿主侧判据 = render 返回 true）。
 const plugin = {
+    name: "readings",
     render(ctx) {
         const probe = ctx.params.probe;
 
@@ -99,4 +100,4 @@ const plugin = {
     },
 };
 
-export default plugin;
+registerPlugin(plugin);

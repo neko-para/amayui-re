@@ -16,6 +16,7 @@ const SIGNAL = 0xb1b5;  // JS 写 1：宿主线程据此挂起主线程
 const FLAG = 0xb1b4;    // 宿主线程恢复后写 1：JS 据此退出
 
 const plugin = {
+    name: "cpu-budget",
     start(ctx) {
         if (ctx.params.mode === "stall") {
             ctx.profile.begin("stall");  // ★ P2b：RunCtx 没有 edit ⇒ 用宿主桥把 SIGNAL 交给测试线程（见 C++）
@@ -48,4 +49,4 @@ const plugin = {
     },
 };
 
-export default plugin;
+registerPlugin(plugin);

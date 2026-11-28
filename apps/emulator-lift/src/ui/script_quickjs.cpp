@@ -203,6 +203,7 @@ struct AtSub {
     Value handler;
     std::uint64_t serial = 0;
     std::string where;          // 日志 / 诊断用（`ctx.at script=… pos=0x… handle=N`）
+    std::string plugin;         // 注册项名字（日志归属；多插件共享一个 context）
     bool warned_async = false;  // B-5 的一次性 warn（handler 返回 Promise）
 };
 
@@ -232,20 +233,30 @@ struct Impl {
     std::string origin;  // 错误里的文件名（hud 回退脚本路径 / `builtin:hud`）
 
     // ---- ES module（只在 module 路径启用；classic 路径连 loader 都不装 ⇒ 旧语义不变）----
-    std::string module_root;                           // UI 根 = 入口 origin 的目录（归一化）
+    // ★ 单入口（classic / hud 回退）只有一个根；多入口插件 = 每个入口目录 + settings 目录的**并集**
+    //   （依赖 import 只在这几个根之下；`settings` 与用户插件可以不同目录）。
+    std::vector<std::string> module_roots;
     bool module_entry_is_path = false;                 // origin 是文件路径（而不是 `builtin:hud`）
     std::map<std::string, std::string> module_sources;    // 归一化 module 名 → 源码（只为错误定位）
     std::map<std::string, std::string> module_import_at;  // 归一化 module 名 → 首次导入点
     std::string module_error_at;                          // resolve 期拒绝的 `<file>:<line>:<col>`
 
-    // ---- 插件（C2a；只有 `--plugin` 路径填）----
-    Value plugin_default;    // `export default {…}`（持有）
-    Value plugin_render;     // default.render（C2b 才调用；装载只回答 `hasRender()`）
-    Value plugin_start;      // default.start
-    Value plugin_params;     // `ctx.params`（装载期建；属性只读）
-    Value ui_data;           // `ctx.ui.state` 的数据面（宿主本地 JS 状态；⛔ 不进 guest）
-    bool plugin_has_render = false;
-    bool plugin_has_start = false;
+    // ---- 插件（v2 最终：一个 context + N 个自注册 module）----
+    // ★ 每个 module 在顶层调 `registerPlugin({ name, start?, render? })`；收集顺序 = 求值顺序。
+    //   `builtin` = 内置 `settings`（readout 照打；`callbacks()` 诊断只数用户插件）。
+    struct PluginRegistration {
+        std::string name;
+        Value start;
+        Value render;
+        bool has_start = false;
+        bool has_render = false;
+        bool builtin = false;
+    };
+    std::vector<PluginRegistration> plugins;
+    std::string active_plugin;      // 正在执行的注册项（`log` / 错误归属；入口外为空）
+    bool register_builtin = false;  // 正在求值内置 `settings` module（registerPlugin 据此打标）
+    Value plugin_params;        // `ctx.params`（装载期建；属性只读）
+    Value ui_data;              // `ctx.ui.state` 的数据面（宿主本地 JS 状态；⛔ 不进 guest）
     std::set<std::string> ui_visible;                // `ctx.ui.visible(id)` 的宿主侧集合
     lift::ui::PluginCallHost* call_host = nullptr;   // 只在入口期间非空（`ctx.*` 的来路）
     // ---- 插件：异步面（once / task）----
@@ -357,10 +368,9 @@ struct Impl {
             // ★ 先释放值、再忘掉 ctx：`Value` 析构时不能碰到已经被 Free 的 ctx。
             render.invalidate();
             game_obj.invalidate();
-            // 插件面（C2a）：与上面同一时刻、同一个理由（顺序无关，全部在 FreeContext 之前）。
-            plugin_default.invalidate();
-            plugin_render.invalidate();
-            plugin_start.invalidate();
+            // 插件面：与上面同一时刻、同一个理由（顺序无关，全部在 FreeContext 之前）。
+            plugins.clear();
+            active_plugin.clear();
             plugin_params.invalidate();
             ui_data.invalidate();
             // ★ at 订阅 / Tick 值表必须在 `JS_FreeContext` 之前清（前者持有 `Value`）。
@@ -1549,8 +1559,20 @@ char* moduleNormalize(JSContext* ctx, const char* base_name, const char* module_
     }
     const std::string dir = pathDirName(base);
     const std::string resolved = normalizePath(dir.empty() ? name : dir + "/" + name);
-    if (!pathWithinRoot(resolved, impl->module_root)) {
-        return reject("拒绝 import '" + name + "'：解析结果越出 UI 根目录（" + impl->module_root + "）");
+    bool within = false;
+    for (const std::string& root : impl->module_roots) {
+        if (pathWithinRoot(resolved, root)) {
+            within = true;
+            break;
+        }
+    }
+    if (!within) {
+        std::string roots;
+        for (const std::string& root : impl->module_roots) {
+            if (!roots.empty()) roots += " / ";
+            roots += root;
+        }
+        return reject("拒绝 import '" + name + "'：解析结果越出 UI 根目录（" + roots + "）");
     }
     // 同一条 specifier 的首次导入点（只用于 loader 读文件失败时的错误定位）。
     if (impl->module_import_at.find(resolved) == impl->module_import_at.end()) {
@@ -1855,7 +1877,7 @@ public:
             ts_entry || (!classic_ok && JS_DetectModule(source.c_str(), source.size()));
         if (is_module) {
             impl->module_entry_is_path = isFilePathLike(origin);
-            impl->module_root = pathDirName(origin);
+            impl->module_roots.push_back(pathDirName(origin));
             impl->module_sources[origin] = source;  // 入口源码：错误定位要用
             JS_SetModuleLoaderFunc(impl->rt, moduleNormalize, moduleLoad, impl.get());
         }
@@ -3607,6 +3629,7 @@ JSValue jsCtxAt(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValueCons
         sub.handler = Value(ctx, JS_DupValue(ctx, argv[1]));
         sub.serial = impl->next_at_serial++;
         sub.where = describeAtWhere(where);
+        sub.plugin = impl->active_plugin;
         try {
             impl->at_subs.emplace(handle, std::move(sub));
         } catch (...) {
@@ -4043,11 +4066,9 @@ bool runWaitAnyTimeout(Impl& impl, std::uint64_t serial, std::string* reason_out
     return true;
 }
 
-// 每个入口末尾（drain 之后）检查 task：FULFILLED ⇒ 移除；REJECTED ⇒ **fail Run**；PENDING ⇒ 保留。
-// ★ S2b-1（复审 S2-1）：判据是 `runTerminal()`（failed / finished / quit / runner failed），
-//   ⛔ 不是只判 `failed()`：`ctx.finish()` / `ctx.quit()` 之后同一入口里拒绝的 task 若走 `fail()`，
-//   `PluginHost::fail` 会**覆盖** reason 并把 `run=finished exit=N` 翻成 `run=failed`（exit 读数被覆盖）。
-//   ⇒ Run 已到终态 = **静默丢弃**（不 fail、不写日志、不覆盖读数）；否则 rejected ⇒ `fail("task", …)`。
+// 每个入口末尾（drain 之后）检查 task：FULFILLED ⇒ 移除；REJECTED ⇒ **log + 忽略**；PENDING ⇒ 保留。
+// ★ 用户口径（2026-11-28）：运行期回调（task / at / once / render）抛到最外层 = log + 忽略，
+//   **不杀宿主 / 其他插件**。显式 `ctx.fail` / timeout 仍按合同（`pumpImpl` 的 fail）。
 void settleTasks(Impl& impl, lift::ui::PluginCallHost* host) {
     if (impl.tasks.empty()) return;
     JSContext* ctx = impl.ctx;
@@ -4056,13 +4077,18 @@ void settleTasks(Impl& impl, lift::ui::PluginCallHost* host) {
         const JSPromiseStateEnum state = JS_PromiseState(ctx, impl.tasks[i].raw());
         if (state == JS_PROMISE_FULFILLED) continue;  // 移除
         if (state == JS_PROMISE_REJECTED) {
+            // ★ Run 已收口（finish / quit / fail）后 task 的 reject = 取消的副作用 ⇒ **静默丢弃**
+            //   （不 log、不覆盖读数）；只有还在跑的 Run 才按"回调异常 log + 忽略"。
             if (host != nullptr && !host->runTerminal()) {
                 Value reason(ctx, JS_PromiseResult(ctx, impl.tasks[i].raw()));
                 std::string text;
                 formatThrownValue(ctx, impl.origin, reason.raw(), &text);
-                host->fail("task", text.empty() ? (impl.origin + ": ctx.task rejected") : text);
+                if (text.empty()) text = impl.origin + ": ctx.task rejected";
+                impl.active_plugin.empty() ? host->log("error", "ctx.task 失败（已忽略）：" + text)
+                                           : host->log("error", "plugin '" + impl.active_plugin +
+                                                                    "' 的 ctx.task 失败（已忽略）：" + text);
             }
-            continue;  // 移除（失败任务不再重复报；终态 Run 静默丢弃）
+            continue;  // 移除（失败任务不重复报）
         }
         // PENDING（登记时已校验是 Promise，⛔ 不会走到 NOT_A_PROMISE）⇒ 保留。
         if (keep != i) impl.tasks[keep] = std::move(impl.tasks[i]);
@@ -4356,12 +4382,16 @@ void runInstrHits(Impl& impl, const lift::InstrHit* hits, std::size_t n) {
                     if (truncated) continue;
                     // ★ 擦除之后不许再碰 `sub`（`off` / 失败都会 erase）⇒ 先取走日志要用的两位。
                     const std::uint64_t sub_serial = sub->second.serial;
+                    const std::string sub_plugin = sub->second.plugin;
                     Value fn(impl.ctx, JS_DupValue(impl.ctx, sub->second.handler.raw()));
                     impl.chain_step = Impl::ChainStep{true, false};
                     impl.tick_writer = handle;  // `tick.patch` 归到**这条订阅**
                     JSValueConst argv[2] = {tick.raw(), next_fn.raw()};
                     js_called = true;
+                    const std::string saved_active = impl.active_plugin;
+                    impl.active_plugin = sub_plugin;
                     Value ret(impl.ctx, JS_Call(impl.ctx, fn.raw(), JS_UNDEFINED, 2, argv));
+                    impl.active_plugin = saved_active;
                     impl.chain_step.active = false;  // next() 的窗口到此结束
                     impl.tick_writer = 0;
                     if (ret.isException()) {
@@ -4931,6 +4961,97 @@ bool installGlobalLog(Impl& impl, std::string* err) {
     if (ok) ok = defineReadOnly(ctx, global.raw(), "log", std::move(log_obj));
     if (!ok && err != nullptr && err->empty()) *err = "quickjs: 装 globalThis.log 失败";
     return ok;
+}
+
+// =====================================================================================
+// v2 最终 · 全局 `registerPlugin(obj)`（**只有一个 QJS context**；module 顶层调用）
+//
+//   registerPlugin({ name: "adv-jp-hover", start(ctx) {…}, render(rctx) {…} });
+//
+// · `name` 必填非空 string（readout / 错误归属）；`start` / `render` 都可选，至少一个。
+// · 收集顺序 = module 求值顺序。依赖 = 普通 ESM `import`（引擎按归一化名去重 / 求值）。
+// · `onTrigger` / `initialState` 仍是已删除的 v1 成员 ⇒ 响亮错误（⛔ 静默忽略）。
+// · 内置 `settings` module 求值期间置 `register_builtin` ⇒ 那些注册项只影响 `callbacks()` 诊断。
+// =====================================================================================
+JSValue jsGlobalRegisterPlugin(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValueConst* argv) {
+    try {
+        Impl* impl = implOf(ctx);
+        if (impl == nullptr) {
+            return JS_ThrowTypeError(ctx, "registerPlugin: 不在插件上下文里（没有宿主来路）");
+        }
+        if (argc < 1 || !JS_IsObject(argv[0])) {
+            return JS_ThrowTypeError(ctx, "registerPlugin(obj): 参数必须是一个对象");
+        }
+        Value name_v = qjs::getProperty(ctx, argv[0], "name");
+        if (name_v.isException()) return JS_EXCEPTION;
+        std::string name;
+        if (!JS_IsString(name_v.raw()) || !qjs::toString(ctx, name_v.raw(), &name)) {
+            qjs::clearException(ctx);
+            return JS_ThrowTypeError(ctx, "registerPlugin: `name` 必须是非空字符串");
+        }
+        if (name.empty()) {
+            return JS_ThrowTypeError(ctx, "registerPlugin: `name` 必须是非空字符串");
+        }
+        const auto readMember = [&](const char* key, Value* out, bool* present) -> bool {
+            Value v = qjs::getProperty(ctx, argv[0], key);
+            if (v.isException()) return false;
+            if (v.isUndefined() || v.isNull()) {
+                *present = false;
+                return true;
+            }
+            if (!v.isFunction()) {
+                JS_ThrowTypeError(ctx, "registerPlugin('%s'): `%s` 必须是函数", name.c_str(), key);
+                return false;
+            }
+            *present = true;
+            *out = std::move(v);
+            return true;
+        };
+        Impl::PluginRegistration reg;
+        reg.name = name;
+        reg.builtin = impl->register_builtin;
+        if (!readMember("start", &reg.start, &reg.has_start)) return JS_EXCEPTION;
+        if (!readMember("render", &reg.render, &reg.has_render)) return JS_EXCEPTION;
+        // v1 成员已删除：出现即装载失败（⛔ 装上但永不回调）。
+        for (const char* legacy_key : {"onTrigger", "initialState"}) {
+            Value legacy = qjs::getProperty(ctx, argv[0], legacy_key);
+            if (legacy.isException()) return JS_EXCEPTION;
+            if (!legacy.isUndefined() && !legacy.isNull()) {
+                return JS_ThrowTypeError(ctx, "registerPlugin('%s'): `%s` 已删除（v1 兼容层）", name.c_str(),
+                                         legacy_key);
+            }
+        }
+        if (!reg.has_start && !reg.has_render) {
+            return JS_ThrowTypeError(ctx, "registerPlugin('%s'): 至少要提供 start 或 render 之一",
+                                     name.c_str());
+        }
+        impl->plugins.push_back(std::move(reg));
+        return JS_UNDEFINED;
+    } catch (...) {
+        return JS_ThrowTypeError(ctx, "registerPlugin: 宿主异常（C++ exception at script boundary）");
+    }
+}
+
+/** 把 `globalThis.registerPlugin` 装上（**只在插件装载路径**；module 求值之前）。 */
+bool installGlobalRegisterPlugin(Impl& impl, std::string* err) {
+    JSContext* ctx = impl.ctx;
+    Value global = qjs::getGlobalObject(ctx);
+    if (global.isException()) {
+        qjs::clearException(ctx);
+        if (err != nullptr) *err = "quickjs: 取 globalThis 失败";
+        return false;
+    }
+    Value fn(ctx, JS_NewCFunction(ctx, jsGlobalRegisterPlugin, "registerPlugin", 1));
+    if (fn.isException()) {
+        qjs::clearException(ctx);
+        if (err != nullptr) *err = "quickjs: 分配 globalThis.registerPlugin 失败";
+        return false;
+    }
+    if (!defineReadOnly(ctx, global.raw(), "registerPlugin", std::move(fn))) {
+        if (err != nullptr) *err = "quickjs: 装 globalThis.registerPlugin 失败";
+        return false;
+    }
+    return true;
 }
 
 JSValue jsCtxProfileBegin(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValueConst* argv) {
@@ -5991,12 +6112,41 @@ public:
         if (impl_) impl_->shutdown();
     }
 
-    bool hasRender() const override { return impl_->plugin_has_render; }
-    bool hasStart() const override { return impl_->plugin_has_start; }
-
-    bool start(PluginCallHost& host, const lift::plugin::Budget& budget, std::string* err) override {
-        return call(host, impl_->plugin_start, budget, err);
+    bool hasRender() const override {
+        for (const Impl::PluginRegistration& reg : impl_->plugins) {
+            if (reg.has_render) return true;
+        }
+        return false;
     }
+    bool hasStart() const override {
+        for (const Impl::PluginRegistration& reg : impl_->plugins) {
+            if (reg.has_start) return true;
+        }
+        return false;
+    }
+
+    std::vector<PluginFacet> facets() const override {
+        std::vector<PluginFacet> out;
+        if (impl_ == nullptr) return out;
+        out.reserve(impl_->plugins.size());
+        for (const Impl::PluginRegistration& reg : impl_->plugins) {
+            out.push_back({reg.name, reg.has_start, reg.has_render, reg.builtin});
+        }
+        return out;
+    }
+
+    bool startOne(PluginCallHost& host, const lift::plugin::Budget& budget, std::size_t index,
+                  std::string* err) override {
+        if (impl_ == nullptr || index >= impl_->plugins.size()) {
+            if (err != nullptr) *err = "quickjs: 插件已 shutdown / 注册项不存在";
+            return false;
+        }
+        const Impl::PluginRegistration& reg = impl_->plugins[index];
+        if (!reg.has_start) return true;
+        return call(host, reg.start, budget, reg.name, err);
+    }
+
+    const std::string& activeName() const override { return impl_->active_plugin; }
 
     bool overran() const override { return impl_->overran; }
 
@@ -6089,90 +6239,99 @@ private:
         const bool pump_overran = impl.overran;
         // ★ 这一帧没有桥 / 没有 render ⇒ flush 必须是 no-op（⛔ 不能拿上一帧的桥再 flush 一次）。
         impl.render_bridge = nullptr;
-        // ★ 没有 `render` 的插件**合法**（纯 Run / headless）：present_sdl 只在挂了 overlay 时调
+        // ★ 没有 `render` 的注册项**合法**（纯 Run / headless）：present_sdl 只在挂了 overlay 时调
         //   render ⇒ 这里必须干净地返回 true + 空 list（⛔ 不是失败、也不逼插件画东西）。
-        if (!impl.plugin_has_render) return true;
-        if (!impl.plugin_render.isFunction()) {
-            if (err != nullptr) *err = impl.origin + ": 这个插件没有 render";
-            return false;
-        }
+        // ★ 每个注册项**单独 catch**：一个坏 module 只跳过自己（log 一行），不杀宿主 / 其他插件。
+        bool any_render = false;
+        bool any_overran = false;
         // ★ 三个指针与 RunCtx 的注入同一套纪律：无论成败都复位（下一次 render 不能看到上一次的）。
         impl.builder = &builder;
         impl.current = &readings;
-        impl.ops = 0;
-        // ★ 本帧 render 自己的预算窗从 0 起（泵的读数已存进 `pump_overran`，下面并回来）。
-        impl.overran = false;
+        // ★ render 里 `ctx.read` / `ctx.log` 也要有来路：宿主在 init 时设的**非拥有**指针在这里
+        //   临时成为 `call_host`（回调外没有别的 ctx；回调期间由 `call()` 的形参覆盖）。
+        impl.call_host = impl.call_host_persistent;
         // ★ D2：把本帧的 config 桥缓存到 `render_bridge`（flushConfig 在 render 返回之后还要用它
         //   —— 那时 current / call_host 已经复位）。消费者 = 经典 `host.config` **与**
         //   `RenderCtx.config`（两条渲染面同一份）。
         impl.render_bridge = configBridgeFor(impl, /*render=*/true);
-        // ★ render 的预算是 `setBudget` 给的**墙钟** deadline（`deadline_ns`）⇒ 这里必须清掉
-        //   上一次回调留下的 CPU deadline（否则过期的 CPU deadline 会让 render 第一次中断就误判）。
-        impl.cpu_deadline_ns = 0;
-        // ★ render 里 `ctx.read` / `ctx.log` 也要有来路：宿主在 init 时设的**非拥有**指针在这里
-        //   临时成为 `call_host`（回调外没有别的 ctx；回调期间由 `call()` 的形参覆盖）。
-        impl.call_host = impl.call_host_persistent;
-        bool ok = true;
-        bool js_called = false;
-        std::string local_err;
-        try {
-            Value ctx_obj;
-            if (!buildRenderCtx(impl, &ctx_obj)) {
-                ok = false;
-                local_err = impl.origin + ": 组 RenderCtx 失败";
-            } else {
-                JSValueConst argv[1] = {ctx_obj.raw()};
-                js_called = true;
-                Value ret(impl.ctx, JS_Call(impl.ctx, impl.plugin_render.raw(), JS_UNDEFINED, 1, argv));
-                if (ret.isException()) {
-                    qjs::takeException(impl.ctx, impl.origin, &local_err);
+        for (Impl::PluginRegistration& reg : impl.plugins) {
+            if (!reg.has_render) continue;
+            any_render = true;
+            const std::string saved_active = impl.active_plugin;
+            impl.active_plugin = reg.name;
+            // ★ 本帧 render 的预算窗从 0 起；`deadline_ns` 是 present_sdl 给的**整帧**墙钟。
+            impl.ops = 0;
+            impl.overran = false;
+            impl.cpu_deadline_ns = 0;
+            bool ok = true;
+            bool js_called = false;
+            std::string local_err;
+            try {
+                Value ctx_obj;
+                if (!buildRenderCtx(impl, &ctx_obj)) {
                     ok = false;
+                    local_err = "组 RenderCtx 失败";
+                } else {
+                    JSValueConst argv[1] = {ctx_obj.raw()};
+                    js_called = true;
+                    Value ret(impl.ctx, JS_Call(impl.ctx, reg.render.raw(), JS_UNDEFINED, 1, argv));
+                    if (ret.isException()) {
+                        qjs::takeException(impl.ctx, impl.origin, &local_err);
+                        ok = false;
+                    }
+                }
+            } catch (...) {
+                ok = false;
+                local_err = "宿主异常（C++ exception at script boundary）";
+            }
+            // ★ 同一墙钟预算窗内 drain（microtask 仍属于这个 render 的入口）。
+            if (js_called) {
+                std::string drain_err;
+                if (!drainPendingJobs(impl, &drain_err) && ok) {
+                    ok = false;
+                    local_err = drain_err.empty() ? "microtask drain 失败" : drain_err;
                 }
             }
-        } catch (...) {
-            ok = false;
-            local_err = impl.origin + ": 宿主异常（C++ exception at script boundary）";
-        }
-        // ★ S2a：**同一墙钟预算窗内** drain（`deadline_ns` 由 present_sdl 每帧设，此处仍 armed）。
-        //   为什么在复位三个指针**之前**：render 的 microtask 可能继续 `ctx.log`（要 call_host）
-        //   或 `ctx.draw.*`（要 builder）；`presentUi` 在 render 返回**之后**才取元素 ⇒ 仍会被采集。
-        if (js_called) {
-            std::string drain_err;
-            if (!drainPendingJobs(impl, &drain_err) && ok) {
-                ok = false;
-                local_err = drain_err.empty() ? (impl.origin + ": microtask drain 失败") : drain_err;
+            // ★ 本帧 render 自己的 overrun 读数（逐注册项累计）。
+            if (impl.overran) any_overran = true;
+            if (!ok) {
+                const std::string text = impl.origin + ": plugin '" + reg.name +
+                                         "' 的 render 失败（已跳过这个插件）：" + local_err;
+                if (impl.call_host_persistent != nullptr) {
+                    impl.call_host_persistent->log("error", text);
+                } else {
+                    std::fprintf(stderr, "%s\n", text.c_str());
+                }
             }
+            impl.active_plugin = saved_active;
         }
         // ★ S2b：render 的 drain 也可能让 task 完成 / 拒绝 ⇒ **同一入口**检查 settle
-        //   （在 `call_host` 复位之前；task 拒绝要经宿主 fail）。
+        //   （在 `call_host` 复位之前）。task 拒绝按"运行期回调异常"口径 log + 忽略。
         if (impl.call_host != nullptr) settleTasks(impl, impl.call_host);
-        // ★ S2b-2（复审 S3）：本帧 render 自己的 overrun 读数（只用于下面的消息面），
-        //   最终 `overran()` = 本帧 render or 泵（泵的读数不能被冲掉）。
-        const bool render_overran = impl.overran;
+        impl.active_plugin.clear();
         impl.builder = nullptr;
         impl.current = nullptr;
         impl.call_host = nullptr;
-        impl.overran = render_overran || pump_overran;
-        if (!ok) {
-            if (render_overran) {
-                local_err += "\n(plugin: render 超出预算（deadline / op_limit）⇒ 已中断)";
-            }
-            if (err != nullptr) *err = local_err;
-            return false;
-        }
+        impl.overran = any_overran || pump_overran;
+        // ★ 任一 render 抛错 ⇒ 已 log + 跳过；宿主照常 present（⛔ 不把整帧判失败）。
+        (void)any_render;
+        (void)err;
         return true;
     }
     bool call(PluginCallHost& host, const Value& fn, const lift::plugin::Budget& budget,
-              std::string* err) {
+              const std::string& plugin_name, std::string* err) {
         Impl& impl = *impl_;
         if (impl.ctx == nullptr) {
             if (err != nullptr) *err = "quickjs: 插件已 shutdown";
             return false;
         }
         if (!fn.isFunction()) {
-            if (err != nullptr) *err = impl.origin + ": 这个插件没有 start";
+            if (err != nullptr) *err = impl.origin + ": 插件 '" + plugin_name + "' 没有 start";
             return false;
         }
+        // ★ 错误 / 日志归属：本入口期间 `active_plugin` = 这个注册项；出口复位（保存-恢复）。
+        const std::string saved_active = impl.active_plugin;
+        impl.active_plugin = plugin_name;
         // ★ 预算两件：deadline（**本线程 CPU 钟**；0 = 不限）+ op_limit（中断步长）；**每次回调重置**。
         //   ⛔ 不要沿用 render 的 20 ms / 1e6（那会让一次跑飞的回调卡住 guest 20 ms；合同 §4.5 D5）。
         // ★ CPU 钟的**首发频率标定**（Windows 主源需要，~0.8 ms）放在计时窗**之外**：
@@ -6245,10 +6404,10 @@ private:
                 } else if (JS_IsPromise(ret.raw())) {
                     ok = false;
                     local_err = impl.origin + ": start 必须**同步**返回（拿到 Promise ⇒ async/await 不支持）";
-                } else if (!ret.isUndefined() && !ret.isNull()) {
-                    // ★ v1 的 `Trigger | Trigger[]` 返回值已删除：非空返回值是迁移残留，必须响亮。
+                } else if (!ret.isUndefined()) {
+                    // ★ 用户口径：`start` 必须**同步返回 undefined**（null / 其它值都是迁移残留）。
                     ok = false;
-                    local_err = impl.origin + ": start 必须返回 undefined / null（v1 的 Trigger 返回值已删除）";
+                    local_err = impl.origin + ": start 必须返回 undefined（v1 的 Trigger 返回值已删除）";
                 }
             }
         } catch (...) {
@@ -6302,11 +6461,12 @@ private:
         diag.module_load_ns = impl.module_load_ns;
         diag.inner_overran = impl.overran;
         impl.call_host = nullptr;
+        impl.active_plugin = saved_active;
         if (!ok) {
             if (impl.overran) {
                 local_err += "\n(plugin: 回调超出预算（deadline / op_limit）⇒ 已中断)";
             }
-            if (err != nullptr) *err = local_err;
+            if (err != nullptr) *err = local_err;  // 调用方（`runStartOne`）加注册项名字
             return false;
         }
         return true;
@@ -6322,164 +6482,118 @@ std::unique_ptr<ScriptRuntime> makeQuickJsRuntime() { return std::make_unique<Qu
 // =======================================================================================
 // 插件装载（`--plugin` 的唯一入口；实现见上面的匿名命名空间）
 //
-// ★ **强制 module**：插件必须是 ES module（`export default`）⇒ 不走 classic 探测
-//   （内部 hud 回退那条路才 classic 优先）。⇒ 一个 classic 文件用 `--plugin` 打开会得到
-//   "插件必须 export default"这条明确错误，而不是被当成 HUD 静默跑起来。
-// ★ 取 default 导出的路：`JS_Eval(MODULE|COMPILE_ONLY)` → `JS_ResolveModule` →
-//   `JS_EvalFunction`（求值 + 返回 promise）→ drain → `JS_GetModuleNamespace(ctx, m)` →
-//   `getProperty(ns, "default")`。
-//   ⚠ **不能**从求值返回的 promise 里取：`js_evaluate_module` 用 `JS_UNDEFINED` resolve
-//   （`quickjs.c` 的 `js_evaluate_module` 里 `resolving_funcs[0]` 的参数就是 `JS_UNDEFINED`）
-//   ⇒ namespace 只能从 module def 拿（`JS_GetModuleNamespace` 是公开 API）。
+// ★ **一个 QJS context + N 个自注册 module**（用户 2026-11-28 最终口径）：
+//   · 所有 module 共用一个 runtime / context / 沙箱 / 全局 `log` / 全局 `registerPlugin`；
+//   · 每个 module 顶层调 `registerPlugin`；收集顺序 = 求值顺序；
+//   · 依赖 = 普通 ESM `import`（QJS 按归一化 module 名去重 / 求值一次）⇒ 宿主不发明依赖声明。
+// ★ **没有 default export 路径**：module 不注册 / 注册项非法 / 求值失败 ⇒ 装载失败。
+// ★ `settings` 由调用方排在**第一个**（`PluginSource.builtin=true`）；它的注册项照常 start / readout。
 // ⚠ **不能** `JS_FreeValue` 一个 module 值（`quickjs.c` 的 `case JS_TAG_MODULE` 是 `abort()`）：
 //   `module_value.take()` 把所有权交给 `JS_EvalFunction`。
 // =======================================================================================
-std::unique_ptr<PluginScript> makeQuickJsPlugin(const std::string& source, const PluginLoadOptions& opts,
-                                                std::string* err) {
-    const std::string origin = opts.origin;
+namespace {
+
+// 求值一个 module（编译 → resolve → 求值 → drain → 查 rejection）。`path` 必须已归一化。
+bool evalPluginModule(Impl& impl, const PluginSource& source, std::string* err) {
+    JSContext* ctx = impl.ctx;
+    Value module_value(ctx, JS_Eval(ctx, source.source.c_str(), source.source.size(), source.path.c_str(),
+                                    JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY | tsFlags(source.path)));
+    if (module_value.isException()) {
+        qjs::takeException(ctx, source.path, err);
+        appendModuleErrorAt(impl, err);
+        return false;
+    }
+    if (JS_ResolveModule(ctx, module_value.raw()) < 0) {
+        qjs::takeException(ctx, source.path, err);
+        appendModuleErrorAt(impl, err);
+        module_value.take();  // module 值不能 FreeValue
+        return false;
+    }
+    Value eval_ret(ctx, JS_EvalFunction(ctx, module_value.take()));
+    if (eval_ret.isException()) {
+        qjs::takeException(ctx, source.path, err);
+        appendModuleErrorAt(impl, err);
+        return false;
+    }
+    std::string drain_err;
+    if (!drainPendingJobs(impl, &drain_err)) {
+        if (err != nullptr) *err = drain_err.empty() ? (source.path + ": 插件求值失败") : drain_err;
+        return false;
+    }
+    const JSPromiseStateEnum promise_state = JS_PromiseState(ctx, eval_ret.raw());
+    if (promise_state == JS_PROMISE_REJECTED) {
+        Value reason(ctx, JS_PromiseResult(ctx, eval_ret.raw()));
+        formatThrownValue(ctx, source.path, reason.raw(), err);
+        return false;
+    }
+    if (promise_state == JS_PROMISE_PENDING) {
+        if (err != nullptr) {
+            *err = source.path +
+                   ": 插件顶层 await 没有可执行的异步来源（module 求值未完成；回调必须同步）";
+        }
+        return false;
+    }
+    return true;
+}
+
+}  // namespace
+
+std::unique_ptr<PluginScript> makeQuickJsPlugin(const std::vector<PluginSource>& sources,
+                                                const PluginLoadOptions& opts, std::string* err) {
+    if (sources.empty()) {
+        if (err != nullptr) *err = "quickjs: 没有插件模块";
+        return nullptr;
+    }
+    const std::string origin = !opts.origin.empty() ? opts.origin : sources[0].path;
     std::unique_ptr<Impl> impl = createImpl(origin, opts.font, err);
     if (impl == nullptr) return nullptr;
     JSContext* ctx = impl->ctx;
 
-    // ★ S3：**插件上下文**的独立全局 `log`。装在这里（装载路径）而不是 `createImpl` ——
-    //   后者也是 `QuickJsRuntime::load` 的装配点，classic / 内部 hud 回退**没有**这个全局
-    //   （负控制 = `ui-script-quickjs/sandbox` 的 `typeof log === "undefined"`）。
-    //   必须在 module 求值之前：插件顶层就可能用 `log`。
+    // ★ 插件上下文独有的两个全局（⛔ 不装在 `createImpl`：classic / hud 回退没有它们）。
+    //   必须在 module 求值之前：module 顶层就可能用 `log` / `registerPlugin`。
     {
         std::string log_err;
         if (!installGlobalLog(*impl, &log_err)) {
             if (err != nullptr) *err = origin + ": " + log_err;
             return nullptr;
         }
+        std::string reg_err;
+        if (!installGlobalRegisterPlugin(*impl, &reg_err)) {
+            if (err != nullptr) *err = origin + ": " + reg_err;
+            return nullptr;
+        }
     }
 
-    // ---- module loader：入口 = origin（绝对路径）；相对 import 的根 = 它的目录 ----
-    impl->module_entry_is_path = isFilePathLike(origin);
-    impl->module_root = pathDirName(origin);
-    impl->module_sources[origin] = source;
+    // ---- module loader：每个入口的目录都是合法的 import 根（settings 与用户插件可不同目录） ----
+    impl->module_entry_is_path = true;
+    for (const PluginSource& source : sources) {
+        impl->module_roots.push_back(pathDirName(source.path));
+        impl->module_sources[source.path] = source.source;
+    }
     JS_SetModuleLoaderFunc(impl->rt, moduleNormalize, moduleLoad, impl.get());
 
     // ★ 诊断（`module_load_us`）：装载 = 编译 + resolve + 求值 + drain。它**在** `call()` 的预算起点
     //   **之前**完成 ⇒ 2 ms 不含装载；这个读数用来证明（而不是声称）这一点。
     const std::uint64_t module_load_start_ns = steadyNowNs();
-    // ★ S1b：`opts.origin` 是插件**绝对路径** ⇒ `.ts` / `.mts` 入口在这里拿到 flag
-    //   （`--plugin x.ts` 的必经点）；`.js` ⇒ 0（行为不变）。
-    Value module_value(ctx, JS_Eval(ctx, source.c_str(), source.size(), origin.c_str(),
-                                    JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY | tsFlags(origin)));
-    if (module_value.isException()) {
-        qjs::takeException(ctx, origin, err);
-        appendModuleErrorAt(*impl, err);
-        return nullptr;
-    }
-    if (JS_ResolveModule(ctx, module_value.raw()) < 0) {
-        qjs::takeException(ctx, origin, err);
-        appendModuleErrorAt(*impl, err);
-        module_value.take();  // 见头注：module 值不能 FreeValue
-        return nullptr;
-    }
-    JSModuleDef* module = static_cast<JSModuleDef*>(JS_VALUE_GET_PTR(module_value.raw()));
-    Value eval_ret(ctx, JS_EvalFunction(ctx, module_value.take()));
-    if (eval_ret.isException()) {
-        qjs::takeException(ctx, origin, err);
-        appendModuleErrorAt(*impl, err);
-        return nullptr;
-    }
-    std::string drain_err;
-    if (!drainPendingJobs(*impl, &drain_err)) {
-        if (err != nullptr) *err = drain_err.empty() ? (origin + ": 插件求值失败") : drain_err;
-        return nullptr;
-    }
-    const JSPromiseStateEnum promise_state = JS_PromiseState(ctx, eval_ret.raw());
-    if (promise_state == JS_PROMISE_REJECTED) {
-        Value reason(ctx, JS_PromiseResult(ctx, eval_ret.raw()));
-        formatThrownValue(ctx, origin, reason.raw(), err);
-        return nullptr;
-    }
-    if (promise_state == JS_PROMISE_PENDING) {
-        if (err != nullptr) {
-            *err = origin + ": 插件顶层 await 没有可执行的异步来源（module 求值未完成；回调必须同步）";
+    for (const PluginSource& source : sources) {
+        const std::size_t before = impl->plugins.size();
+        impl->register_builtin = source.builtin;
+        std::string load_err;
+        const bool ok = evalPluginModule(*impl, source, &load_err);
+        impl->register_builtin = false;
+        if (!ok) {
+            if (err != nullptr) *err = load_err.empty() ? (source.path + ": 插件装载失败") : load_err;
+            return nullptr;
         }
-        return nullptr;
+        if (impl->plugins.size() == before) {
+            if (err != nullptr) {
+                *err = source.path +
+                       ": 模块没有调用 registerPlugin（entry 必须注册至少一个插件；依赖可以只 import）";
+            }
+            return nullptr;
+        }
     }
     impl->module_load_ns = steadyNowNs() - module_load_start_ns;  // 诊断：见上面的起点注
-
-    // ---- default 导出 ----
-    Value ns(ctx, JS_GetModuleNamespace(ctx, module));
-    if (ns.isException()) {
-        qjs::takeException(ctx, origin, err);
-        return nullptr;
-    }
-    Value def = qjs::getProperty(ctx, ns.raw(), "default");
-    if (def.isException()) {
-        qjs::takeException(ctx, origin, err);
-        return nullptr;
-    }
-    if (!def.isObject()) {
-        if (err != nullptr) {
-            *err = origin +
-                   ": 插件必须 `export default { render?, start? }`（读到 "
-                   "default 不是对象；⛔ 不读 globalThis / 命名导出）";
-        }
-        return nullptr;
-    }
-
-    // ---- 两个可选成员 + 至少一个 ----
-    bool has_render = false;
-    bool has_start = false;
-    const auto readMember = [&](const char* name, Value* out, bool* present) -> bool {
-        Value v = qjs::getProperty(ctx, def.raw(), name);
-        if (v.isException()) {
-            qjs::takeException(ctx, origin, err);
-            return false;
-        }
-        if (v.isUndefined() || v.isNull()) {
-            *present = false;
-            return true;
-        }
-        if (!v.isFunction()) {
-            if (err != nullptr) {
-                *err = origin + ": `export default` 的 `" + name + "` 必须是函数（`export default { " +
-                       name + "(ctx) { … } }`）";
-            }
-            return false;
-        }
-        *present = true;
-        *out = std::move(v);
-        return true;
-    };
-    if (!readMember("render", &impl->plugin_render, &has_render)) return nullptr;
-    if (!readMember("start", &impl->plugin_start, &has_start)) return nullptr;
-    // ★ v1 成员已删除：出现 `onTrigger` / `initialState` ⇒ 装载失败（⛔ 静默忽略 = 装上但永不回调）。
-    {
-        Value legacy = qjs::getProperty(ctx, def.raw(), "onTrigger");
-        if (legacy.isException()) {
-            qjs::takeException(ctx, origin, err);
-            return nullptr;
-        }
-        if (!legacy.isUndefined() && !legacy.isNull()) {
-            if (err != nullptr) {
-                *err = origin + ": `onTrigger` 已删除（v1 兼容层）—— 用 ctx.at / ctx.once / ctx.task";
-            }
-            return nullptr;
-        }
-        Value seed = qjs::getProperty(ctx, def.raw(), "initialState");
-        if (seed.isException()) {
-            qjs::takeException(ctx, origin, err);
-            return nullptr;
-        }
-        if (!seed.isUndefined() && !seed.isNull()) {
-            if (err != nullptr) {
-                *err = origin + ": `initialState` 已删除（v1 兼容层）—— 状态放模块变量";
-            }
-            return nullptr;
-        }
-    }
-    if (!has_render && !has_start) {
-        if (err != nullptr) *err = origin + ": 插件至少要有 render 或 start 之一（两个都缺席）";
-        return nullptr;
-    }
-    impl->plugin_has_render = has_render;
-    impl->plugin_has_start = has_start;
 
     // ---- `ctx.params`（只读：非 writable ⇒ strict 下赋值抛 TypeError）----
     Value params = qjs::newObject(ctx);
@@ -6506,8 +6620,15 @@ std::unique_ptr<PluginScript> makeQuickJsPlugin(const std::string& source, const
         return nullptr;
     }
 
-    impl->plugin_default = std::move(def);
     return std::make_unique<QuickJsPluginScript>(std::move(impl));
+}
+
+// 测试便利：单个 source（无内置 settings 预加载；生产路径只用 vector 版）。
+std::unique_ptr<PluginScript> makeQuickJsPlugin(const std::string& source, const PluginLoadOptions& opts,
+                                                std::string* err) {
+    std::vector<PluginSource> sources;
+    sources.push_back({opts.origin, source, false});
+    return makeQuickJsPlugin(sources, opts, err);
 }
 
 }  // namespace lift::ui

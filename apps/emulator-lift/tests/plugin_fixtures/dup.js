@@ -4,6 +4,7 @@
 const SCRIPT = "SCENE1";
 
 const plugin = {
+    name: "dup",
     start(ctx) {
         return [
             ctx.trigger.afterPosition(SCRIPT, 0x10, 0x20, { name: "dup" }),
@@ -15,4 +16,4 @@ const plugin = {
     },
 };
 
-export default plugin;
+registerPlugin(plugin);

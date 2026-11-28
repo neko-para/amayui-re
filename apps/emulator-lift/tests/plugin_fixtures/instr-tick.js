@@ -17,6 +17,7 @@ const OUT_ID = 0xb105;
 let seen = 0;
 
 const plugin = {
+    name: "instr-tick",
     start(ctx) {
         const mode = ctx.params.mode;
         if (mode === "hit") {
@@ -59,4 +60,4 @@ const plugin = {
     },
 };
 
-export default plugin;
+registerPlugin(plugin);

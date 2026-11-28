@@ -3,7 +3,8 @@
 // 判据（`tests/aot_overlay.cpp` 的 `overlay-with-run-only-plugin`）：`--overlay` + 这个插件
 // 仍要画 HUD（`(0,0)=#0D131A`）—— S2 之前的行为；⛔ 不许因为"插件没有 render"就静默无 HUD。
 const plugin = {
+    name: "overlay-run-only",
     start() {},
 };
 
-export default plugin;
+registerPlugin(plugin);

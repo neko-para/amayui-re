@@ -3110,10 +3110,6 @@ target_sources(emulator-lift-runtime PRIVATE
     # ★ 2026-11-28（B 片）：`ctx.patch` 的 ADV 日文反查索引（manifest 白名单 + 逐脚本懒加载）。
     #   第二个 include `<nlohmann/json.hpp>` 的插件 TU（头同样 PIMPL；值类型在 `runtime/patch_view.h`）。
     src/plugin/plugin_patch_index.cpp
-    # ★ 2026-11-28（多 `--plugin`）：读点 fanout + 叠层 composition 的**适配层**（只认
-    #   `PluginScript` / `ReadPointObserver`；⛔ 不 include quickjs、不碰 input:: / writeGlobal）。
-    #   pure 用例 `plugin-runtime` 的 `plugin/multi-ui-order` / `plugin/multi-owner-serial` 直接判它。
-    src/plugin/multi_plugin.cpp
     # ★ S1（2026-11-25）：`--plugin <id|path>` 的**纯**解析器（`^[A-Za-z0-9_-]{1,64}$` 判据 +
     #   两处非递归根）。⛔ 不查 `lib/`、⛔ 不递归：id 只认"入口在 `scripts/plugins/` 根"的文件。
     #   纯函数（roots 由调用方注入）⇒ pure CTest `plugin-resolve` 直接判，不需要 exe / GPU。

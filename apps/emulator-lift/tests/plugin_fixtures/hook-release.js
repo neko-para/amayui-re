@@ -7,6 +7,7 @@ const POS = 0x0100;
 const BUDGET_MARK = 0xb1b6;
 
 const plugin = {
+    name: "hook-release",
     start(ctx) {
         const handle = ctx.at({ script: SCRIPT, pos: POS }, (tick) => {
             tick.patch({ ptrLocal: 0 }, 1);
@@ -35,4 +36,4 @@ const plugin = {
     },
 };
 
-export default plugin;
+registerPlugin(plugin);

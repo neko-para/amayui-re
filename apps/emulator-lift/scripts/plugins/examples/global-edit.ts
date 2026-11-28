@@ -52,6 +52,6 @@ function start(ctx: RunCtx): void {
     if (subId === undefined) ctx.fail("global-edit", "ctx.at 未装（no_injection）");
 }
 
-const plugin = { start } satisfies PluginModule;
+const plugin = { name: "global-edit", start } satisfies PluginModule;
 
-export default plugin;
+registerPlugin(plugin);

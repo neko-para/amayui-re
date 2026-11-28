@@ -6,6 +6,7 @@
 //   ③ `measure` 返回 **`{width,height}`**（⛔ 不是 overlay 的 `{w,h}`），且尺寸与宿主自己的度量一致；
 //   ④ `RenderCtx.ui` 可写（同一帧后续读得到 —— 同一个数据面）。
 const plugin = {
+    name: "draw",
     render(ctx) {
         // ① 调用顺序 = 绘制序：先 rect、再 text、最后用 measure 的量再画一个 rect。
         //   ★ S2：`style.key`（命中区）/ `style.bold`（粗体）是 hud 迁移需要的两个字段。
@@ -30,4 +31,4 @@ const plugin = {
     },
 };
 
-export default plugin;
+registerPlugin(plugin);

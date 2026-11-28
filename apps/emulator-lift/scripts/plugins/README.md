@@ -91,10 +91,11 @@ quickjs-ng 的 quickts E1 补丁（纯类型擦除），补丁口径见
 ## 合同
 
 - 模块 specifier：`@amayui/lift-plugin`（`plugin.d.ts` 是 ambient module）。
-- 插件文件 = ES module：`export default { render?, start? } satisfies PluginModule`。
+- 插件文件 = ES module：**顶层** `registerPlugin({ name, start?, render? })`（依赖 = 普通 `import`）。
   `start(ctx)` 返回 `void`（只做 `ctx.at` / `ctx.once` / `ctx.task` 注册）；返回非 `undefined` ⇒ 装载失败。
   `onTrigger` / `initialState` 已整条删除（出现即装载失败，退出码 2）。
-- 宿主 QJS 装载后只读 **default 导出**；不再读 `globalThis.render/start/onTrigger`，也没有运行时 `definePlugin`。
+- 宿主 QJS 装载后只收 `registerPlugin` 的注册；⛔ **没有 default 导出入口**。内置 `settings`
+  module 在入口之前预加载一次（`import "./settings.ts"` 由 JS 去重）。
 - `sample` / `screenshot` 不在插件 API 里（它们是 `emu-ctl` 的控制面组合）；插件读 `scriptPos` 用 `ctx.read.scriptPos`。
 - guest 写**只走 `Tick`**：`tick.edit`（立即持久写）/ `tick.input`（入队、下一读点落地）/ `tick.patch`
   （本拍瞬时覆盖、下一拍恢复）。`RunCtx` 没有 `edit` / `input`。合同见 `docs/03-emulator/plugin-runtime.md` §4.5 / §4.15。

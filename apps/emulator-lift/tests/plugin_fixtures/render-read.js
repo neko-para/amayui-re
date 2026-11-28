@@ -4,6 +4,7 @@
 //   没有接上 —— 那会让 render 的读数面**静默缺失**：插件在 render 里读一个 global 就 TypeError，
 //   或者 `ctx.log` 直接抛。合同 §4.4c 的"render 只拿当帧 readings"**包括** `ctx.read`。
 const plugin = {
+    name: "render-read",
     render(ctx) {
         const probe = ctx.params.probe;
         if (probe === "global") {
@@ -20,4 +21,4 @@ const plugin = {
     },
 };
 
-export default plugin;
+registerPlugin(plugin);

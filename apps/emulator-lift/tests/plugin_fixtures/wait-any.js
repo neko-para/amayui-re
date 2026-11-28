@@ -24,6 +24,7 @@ const POS_MISS2 = 0x0300; // 超时档的第二条：也不命中
 let lastIndex = -1;
 
 const plugin = {
+    name: "wait-any",
     start(ctx) {
         const mode = ctx.params.mode;
         if (mode === "two-arms") {
@@ -46,7 +47,7 @@ const plugin = {
                 );
             });
             log.info( "wait-any: armed two-arms");
-            return null;  // 不返回 v1 集合：Run 靠 waitAny（+ task）活着
+            return;  // 不返回 v1 集合：Run 靠 waitAny（+ task）活着
         }
         if (mode === "timeout") {
             const pending = ctx.waitAny(
@@ -67,7 +68,7 @@ const plugin = {
                 }
             });
             log.info( "wait-any: armed timeout");
-            return null;
+            return;
         }
         if (mode === "timeout-finish") {
             const pending = ctx.waitAny(
@@ -87,11 +88,11 @@ const plugin = {
                 }
             });
             log.info( "wait-any: armed timeout-finish");
-            return null;
+            return;
         }
         ctx.fail("wait-any", "unknown mode " + String(mode));
-        return null;
+        return;
     },
 };
 
-export default plugin;
+registerPlugin(plugin);

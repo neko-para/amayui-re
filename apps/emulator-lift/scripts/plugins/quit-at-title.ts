@@ -30,6 +30,7 @@ const QUIT_X = 1180;
 const QUIT_Y = 640;
 
 const plugin = {
+    name: "quit-at-title",
     start(ctx: RunCtx): void {
         ctx.task(async (t) => {
             const tick = await bootToTitle(t, { timeoutMs: 120000 });
@@ -38,4 +39,4 @@ const plugin = {
     },
 } satisfies PluginModule;
 
-export default plugin;
+registerPlugin(plugin);

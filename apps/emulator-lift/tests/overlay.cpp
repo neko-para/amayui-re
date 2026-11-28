@@ -345,12 +345,13 @@ globalThis.render = function render() {
 )JS";
 
 const char* kOverlayKeyPluginSource = R"JS(
-export default {
+registerPlugin({
+  name: "overlay-key-plugin",
   render(ctx) {
     const v = ctx.game.overlayKeySeq;
     ctx.draw.text(0, 0, 'seq=' + (v === undefined ? 'undefined' : v), { size: 1 });
   },
-};
+});
 )JS";
 
 void caseOverlayKey() {

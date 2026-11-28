@@ -10,6 +10,7 @@
 // ★ 索引目录由 C++ 侧 `Fixture::load(..., patch_index_dir)` 在 `initFromFile` 之前 attach：
 //   本夹具只读 `ctx.patch`，不知道路径（插件本来就不许拿路径）。
 const plugin = {
+    name: "patch-api",
     start(ctx) {
         const bad = [];
         if (!ctx.patch || typeof ctx.patch !== "object") {
@@ -131,4 +132,4 @@ const plugin = {
     },
 };
 
-export default plugin;
+registerPlugin(plugin);

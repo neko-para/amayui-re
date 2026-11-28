@@ -16,7 +16,7 @@
 //   · `multi-same-pos`  ：同点 4 条（at×2 + v1 onTick + once）⇒ 一条链；截断只影响 at 参与者，
 //     v1 与 once 照跑（once 的 `.then` 在同一入口的 drain 里 ⇒ onTrigger 读到 onceRan=1）；
 //     `duplicate` 只对 v1 生效 ⇒ 4 条都能装上。
-//   · `keeps-run`       ：`start` 返回 null + 一条 at ⇒ Run 靠订阅存活（run=waiting）；handler 里
+//   · `keeps-run`       ：`start` 返回 undefined + 一条 at ⇒ Run 靠订阅存活（run=waiting）；handler 里
 //     `ctx.off(self)` ⇒ 再一个读点后收口（run=done、表空）。
 //   · `next-outside`    ：把 `next` 存下来、在 handler 返回之后（下一个 onTrigger）调用 ⇒ 抛
 //     TypeError（消息含 `next_outside_chain`）；插件自己接住 ⇒ Run 不因这个用错 API 而崩。
@@ -184,6 +184,7 @@ function scheduleDump(ctx) {
 }
 
 const plugin = {
+    name: "at-chain",
     start(ctx) {
         const mode = ctx.params.mode;
         if (mode === "chain-order") {
@@ -350,13 +351,13 @@ const plugin = {
             return;
         }
         if (mode === "keeps-run") {
-            // start 返回 null（runner done）；一条 at 订阅就是 Run 的存活来源。handler 里撤掉它。
+            // start 返回 undefined（runner done）；一条 at 订阅就是 Run 的存活来源。handler 里撤掉它。
             selfSub = ctx.at({ script: SCRIPT, pos: POS }, (tick) => {
                 ctx.off(selfSub);
             });
             if (typeof selfSub !== "number") throw new Error("keeps-run: at failed");
             log.info( "at-chain: installed mode=keeps-run");
-            return null;
+            return;
         }
         if (mode === "next-outside") {
             h1 = ctx.at({ script: SCRIPT, pos: POS }, (tick, next) => {
@@ -977,5 +978,5 @@ const plugin = {
     },
 };
 
-export default plugin;
+registerPlugin(plugin);
 

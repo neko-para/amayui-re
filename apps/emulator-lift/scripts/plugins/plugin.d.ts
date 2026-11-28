@@ -1,7 +1,9 @@
 // 合同 — plugin API v2（最终形态；v1 兼容层已于 2026-11-28 删除）。
 // 模块 specifier: "@amayui/lift-plugin"。
-// 插件文件 = ES module；`export default { render?, start? } satisfies PluginModule`。
-// 宿主 QJS 装载后读 default 导出；`onTrigger` / `initialState` 装载期即报错。
+// ★ 插件文件 = ES module，**在模块顶层**调宿主注入的全局：
+//     registerPlugin({ name: "adv-jp-hover", start(ctx) {…}, render(rctx) {…} });
+//   ⛔ **没有 default export 入口约定**；依赖 = 普通 ESM `import`（JS 去重 / 求值顺序）。
+//   `onTrigger` / `initialState` 装载期即报错。
 //
 // 核心语义（先读这 7 条）：
 // 1. `start(ctx)` 只做注册；Run 的存活 = 没有待推的异步工作（task / once / waitAny / delay / at）。
@@ -293,10 +295,20 @@ declare module "@amayui/lift-plugin" {
     }
 
     export interface PluginModule {
-        render?(ctx: RenderCtx): void;
+        /** 宿主只知道这个名字（readout / 错误归属）。 */
+        readonly name: string;
         start?(ctx: RunCtx): void;
+        render?(ctx: RenderCtx): void;
     }
 }
+
+// ---------------------------------------------------------------------------
+// 独立全局 `registerPlugin`（**插件上下文**的全局；不是 `@amayui/lift-plugin` 的导出）
+//
+// ★ 每个 module **顶层**调用一次（依赖模块各自注册自己）；宿主按 module 求值顺序收集。
+// ★ `start` 必须同步返回 `undefined`（Promise / 其它返回值 ⇒ 整体装载失败）。
+// ---------------------------------------------------------------------------
+declare function registerPlugin(plugin: import("@amayui/lift-plugin").PluginModule): void;
 
 // ---------------------------------------------------------------------------
 // 独立全局 `log`（**插件上下文**的全局；不是 `@amayui/lift-plugin` 的导出）

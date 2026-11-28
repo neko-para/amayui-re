@@ -16,6 +16,7 @@ let phase = 1;
 let tickLogs = 0;
 
 const plugin = {
+    name: "drain-entry",
     start(ctx) {
         const mode = ctx.params.mode;
         if (mode === "spin") {
@@ -40,4 +41,4 @@ const plugin = {
     },
 };
 
-export default plugin;
+registerPlugin(plugin);

@@ -6,6 +6,7 @@
 const PLACE = { script: "FIELD.BIN", pos: 0x100 };
 
 const plugin = {
+    name: "readwrite",
     start(ctx) {
         ctx.at(PLACE, (tick) => {
             const before = ctx.read.global.get("int", 0xb1b6);
@@ -19,4 +20,4 @@ const plugin = {
     },
 };
 
-export default plugin;
+registerPlugin(plugin);

@@ -4,10 +4,11 @@ const a = 20;
 const b = 5;
 const r = f < a > (b);
 
-export default {
+registerPlugin({
+    name: "comparison-call",
     start(ctx) {
         if (r !== false) {
             ctx.fail("js-comparison", `f<a>(b) 不是比较语义：r=${String(r)}`);
         }
     },
-};
+});

@@ -8,6 +8,7 @@
 //   ③ 宿主失败 ⇒ `end()` 回 `{ok:false, error:<why>, text:""}`（结果对象，不是异常）。
 // ★ mode 由 `--plugin-param mode=` 给（ok / fail-begin / fail-end）：C++ 侧按画出来的文本判。
 const plugin = {
+    name: "render-profile",
     render(ctx) {
         const mode = ctx.params.mode === undefined ? "ok" : ctx.params.mode;
         const draw = (text) => ctx.draw.text(0, 0, text, { size: 16 });
@@ -56,4 +57,4 @@ const plugin = {
     },
 };
 
-export default plugin;
+registerPlugin(plugin);

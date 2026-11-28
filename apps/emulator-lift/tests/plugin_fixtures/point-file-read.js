@@ -5,6 +5,7 @@
 // 都必须是 `"fileRead"`（与 `pluginPointName()` 的输出侧同一个名字 —— 一边能给、一边抛 TypeError
 // 就是"声明与实现漂移"的另一种症状）。
 const plugin = {
+    name: "point-file-read",
     start(ctx) {
         return ctx.trigger.atReadPoint("fileRead", 1, { name: "fr" });
     },
@@ -25,4 +26,4 @@ const plugin = {
     },
 };
 
-export default plugin;
+registerPlugin(plugin);

@@ -46,6 +46,7 @@ const FORBIDDEN = [
 const SCRIPT_FOR_SHAPE = "FIELD.BIN";
 
 const plugin = {
+    name: "api",
     start(ctx) {
         const bad = [];
         for (const key of REQUIRED) {
@@ -248,4 +249,4 @@ const plugin = {
     },
 };
 
-export default plugin;
+registerPlugin(plugin);

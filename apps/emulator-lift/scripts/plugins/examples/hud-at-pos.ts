@@ -107,6 +107,6 @@ function render(rctx: RenderCtx): void {
     });
 }
 
-const plugin = { render, start } satisfies PluginModule;
+const plugin = { name: "hud-at-pos", render, start } satisfies PluginModule;
 
-export default plugin;
+registerPlugin(plugin);

@@ -106,6 +106,6 @@ function render(rctx: RenderCtx): void {
     });
 }
 
-const plugin = { render, start } satisfies PluginModule;
+const plugin = { name: "dispatch", render, start } satisfies PluginModule;
 
-export default plugin;
+registerPlugin(plugin);

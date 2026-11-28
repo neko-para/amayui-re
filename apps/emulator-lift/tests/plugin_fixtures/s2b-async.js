@@ -65,6 +65,7 @@ function scheduleDump(ctx) {
 }
 
 const plugin = {
+    name: "s2b-async",
     start(ctx) {
         const mode = ctx.params.mode;
         if (mode === "once-resolve") {
@@ -171,4 +172,4 @@ const plugin = {
     },
 };
 
-export default plugin;
+registerPlugin(plugin);

@@ -120,7 +120,7 @@ import {
     hex,
     readIntGlobal,
 } from "./lib/guest-globals.ts";
-import { boolSetting, openConfigDomain, registerSettings } from "./lib/settings.ts";
+import { boolSetting, openConfigDomain, registerSettings } from "./settings.ts";
 import {
     DRAWOBJ_ENTRY_HI,
     DRAWOBJ_ENTRY_LO,
@@ -377,6 +377,7 @@ function applyAtDraw(ctx: RunCtx, tick: Tick, settings: Settings): void {
 }
 
 const plugin = {
+    name: "field-point-visible",
     start(ctx: RunCtx): void {
         // ★ 位置表的不变量：静态门必须落在 DRAWOBJ 的入口窗口里（否则那条订阅永远不会命中）。
         //   这条检查同时把 `DRAWOBJ_ENTRY_HI` 的消费方留在代码里（表本身是生成物，数值不动）。
@@ -442,4 +443,4 @@ const plugin = {
     },
 } satisfies PluginModule;
 
-export default plugin;
+registerPlugin(plugin);

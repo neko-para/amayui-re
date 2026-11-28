@@ -40,7 +40,7 @@ import {
     openConfigDomain,
     scriptListSetting,
     slotSetting,
-} from "./lib/settings.ts";
+} from "./settings.ts";
 
 // 点击点（用户报的坐标；1280×720 参考系，原样照抄 —— ⛔ 不要按"看起来像"改）。
 const CLICK_X = 540;
@@ -63,6 +63,7 @@ const DEFAULT_EXPECT: string[] = ["FIELD.BIN"];
 const CONFIG_DOMAIN = "scenario.save10-field";
 
 const plugin = {
+    name: "scenario-save10-field",
     start(ctx: RunCtx): void {
         // ★ 一次 Run 内 config / params 不变 ⇒ 只在 `start`（Run 回调）里读一次。
         //   取配置的语义统一在 `./lib/settings.ts`（`slot` 整数校验 / `expect` 归一 / 默认 10）。
@@ -106,4 +107,4 @@ const plugin = {
     },
 } satisfies PluginModule;
 
-export default plugin;
+registerPlugin(plugin);

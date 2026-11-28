@@ -7,6 +7,7 @@
 let once;
 
 const plugin = {
+    name: "fail-install",
     start(ctx) {
         once = ctx.trigger.atReadPoint("any", 1, { name: "a" });
         return once;
@@ -16,4 +17,4 @@ const plugin = {
     },
 };
 
-export default plugin;
+registerPlugin(plugin);

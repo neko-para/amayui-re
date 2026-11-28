@@ -13,6 +13,7 @@ const SCRIPT = "FIELD.BIN";
 const POS = 0x0100;
 
 const plugin = {
+    name: "global-log",
     start(ctx) {
         const mode = ctx.params.mode;
         if (mode === "all") {
@@ -35,7 +36,7 @@ const plugin = {
                 next();
             });
             if (typeof handle !== "number") throw new Error("global-log: ctx.at failed");
-            return null;  // Run 靠 at 订阅活着（下面还要 dispatch / render）
+            return;  // Run 靠 at 订阅活着（下面还要 dispatch / render）
         }
         if (mode === "timeout") {
             ctx.task(async () => {
@@ -47,11 +48,11 @@ const plugin = {
                     log.error("global-log: timeout");
                 }
             });
-            return null;
+            return;
         }
         if (mode === "number") {
             log.info(42, { ignored: true });
-            return null;
+            return;
         }
         throw new Error("global-log: unknown mode: " + String(mode));
     },
@@ -60,4 +61,4 @@ const plugin = {
     },
 };
 
-export default plugin;
+registerPlugin(plugin);

@@ -6,10 +6,11 @@
 //
 // ★ `for(;;)` 是承重的：中断回调每 ~10000 条字节码才跑一次；短脚本可能整段跑完都进不了中断。
 const plugin = {
+    name: "budget",
     render(ctx) {
         void ctx;
         for (;;) {}
     },
 };
 
-export default plugin;
+registerPlugin(plugin);

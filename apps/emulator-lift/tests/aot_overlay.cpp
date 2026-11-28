@@ -452,13 +452,13 @@ int main(int argc, char** argv) {
                 if (r.err.find("宿主字体不可用") != std::string::npos) LIFT_SKIP("缺宿主字体");
                 if (r.err.find("拒绝启动") != std::string::npos) LIFT_SKIP("窗口 / GPU 初始化不成立");
                 LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(r.exit_code), 0u);
-                // ① readout：插件真的装了 + 有 render（`render=yes` 是 `hasRender()` 的读数面）。
-                LIFT_CHECK(r.out.find("plugin    : ") != std::string::npos);
-                LIFT_CHECK(r.out.find("render=yes") != std::string::npos);
-                LIFT_CHECK(r.out.find("run=done") != std::string::npos);
+                // ① readout：每注册项一行 `plugin: <name>`（settings + overlay-render）。
+                LIFT_CHECK(r.out.find("plugin: settings") != std::string::npos);
+                LIFT_CHECK(r.out.find("plugin: overlay-render") != std::string::npos);
+                LIFT_CHECK(r.out.find("run=") == std::string::npos);
                 // ③ 没给 --overlay ⇒ adopt 自己开；stderr 不该有叠层失败 / hud 相关的一次性行。
                 LIFT_CHECK(r.err.find("[overlay]") == std::string::npos);
-                if (r.exit_code != 0 || r.out.find("plugin    : ") == std::string::npos) {
+                if (r.exit_code != 0 || r.out.find("plugin: overlay-render") == std::string::npos) {
                     std::fprintf(stderr, "  stdout:\n%s\n  stderr:\n%s\n", r.out.c_str(), r.err.c_str());
                 }
                 // ② 窗口像素：画布原点 = 插件 fill（首帧 guest 是黑；fill 不透明 ⇒ 逐位相等）。

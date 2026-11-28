@@ -109,6 +109,7 @@ async function run(ctx: RunCtx, tick: Tick): Promise<void> {
 }
 
 const plugin = {
+    name: "scenario-save07-battle",
     start(ctx: RunCtx): void {
         // 槽 7 = 存档 007（行 y 507，见 `save.ts` 的 ROW_Y 实测表）；落点 = FIELD（工具不猜）。
         ctx.task(async (t) => {
@@ -119,4 +120,4 @@ const plugin = {
     },
 } satisfies PluginModule;
 
-export default plugin;
+registerPlugin(plugin);

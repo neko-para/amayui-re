@@ -8,6 +8,7 @@
 //   不依赖"某条指令在 60 s 内出现"这种脆判据。60 s 超时 = 失败截止（`--time-limit 60` 之前
 //   就会给出响亮原因，而不是静默等上限）。
 const plugin = {
+    name: "headless",
     start(ctx) {
         log.info("plugin-e2e start");
         ctx.task(async (t) => {
@@ -17,4 +18,4 @@ const plugin = {
     },
 };
 
-export default plugin;
+registerPlugin(plugin);

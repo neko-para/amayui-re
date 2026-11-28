@@ -222,26 +222,45 @@ public:
 };
 
 // =====================================================================================
-// `PluginScript`：一个**已装载**的插件（ES module 的 default 导出）
+// `PluginScript`：**一个 QJS context** 里装载的 N 个自注册 module
 //
-// ★ 两个可选成员：`render` / `start`（`start(ctx): void`）。
-//   `render` 可单独存在；`start` 可单独存在（v2 用 `ctx.at` / `once` / `task` 驱动，
-//   `start` 只做注册）。两个都缺席 ⇒ 装载失败。
-//   `render` 的面 = 基类 `UiScript`：`render(builder, readings, err)` 每次 render 调 JS
-//   `render(RenderCtx)`；没有 `render` 的插件返回 true + 空 list。
-// ★ `start` 必须**同步**返回 `undefined`（返回 Promise / 其它值 ⇒ 明确错误）：Run 的存活与收口
-//   完全由 `hasPendingWork()` / 终态账驱动，不再有 armed 集合。
+// ★ 用户口径（2026-11-28 最终）：所有 `--plugin` 共享**一个** context；模块在**顶层**调
+//   `registerPlugin({ name, start?, render? })` 注册自己；依赖 = 普通 ESM `import`（JS 负责
+//   去重 / 求值顺序）；宿主不发明依赖声明 / 拓扑 / 循环检测。
+//   `registerPlugin` 的收集顺序 = module 求值顺序（内置 `settings` 最先）。
+// ★ 每个注册项：
+//   · `name` 必填（宿主只知道这个名字；readout / 错误归属用它）；
+//   · `start(ctx): void` 可选，**必须同步**返回 `undefined`（Promise / 其它返回值 ⇒ 整体失败）；
+//   · `render(rctx)` 可选；`start` / `render` 至少一个。
+// ★ 生命周期：装载完成后按注册顺序逐个 `startOne`（任一失败 ⇒ 调用方 exit 2）；`render` 按注册
+//   顺序逐个调、**每个单独 catch**（一个坏 module 只跳过自己）。`at` / `once` / `task` 的回调异常
+//   在最外层 log + 忽略（显式 `ctx.fail` / timeout 仍按合同）。
 // =====================================================================================
+struct PluginFacet {
+    std::string name;
+    bool has_start = false;
+    bool has_render = false;
+    // 内置 `settings` module 的注册（readout 照打；`callbacks()` 这类旧诊断只数用户插件）。
+    bool builtin = false;
+};
+
 class PluginScript : public UiScript {
 public:
     ~PluginScript() override = default;
 
+    // 任意注册项有 render / start。
     virtual bool hasRender() const = 0;
-    // 有 `start`（`render` 可单独存在）。
     virtual bool hasStart() const = 0;
 
-    // 调 JS `start(ctx)`。false ⇒ `*err` 非空（Run fail）。
-    virtual bool start(PluginCallHost& host, const lift::plugin::Budget& budget, std::string* err) = 0;
+    // 注册项（顺序 = module 求值顺序；`settings` 在最前）。readout / 测试的唯一读数面。
+    virtual std::vector<PluginFacet> facets() const = 0;
+
+    // 调第 `index` 个注册项的 JS `start(ctx)`。false ⇒ `*err` 非空（整体装载失败）。
+    virtual bool startOne(PluginCallHost& host, const lift::plugin::Budget& budget,
+                          std::size_t index, std::string* err) = 0;
+
+    // 当前正在执行的注册项名字（`log` / 错误归属；入口外为空）。
+    virtual const std::string& activeName() const = 0;
 
     // 上一次**入口**是否被预算（deadline / op_limit）打断 —— 是 false 的原因之一。
     bool overran() const override = 0;
@@ -280,7 +299,15 @@ public:
     virtual void setFont(lift::FontEngine* font) = 0;
 };
 
-// 装载参数（`origin` = `--plugin <path>` 原样：错误定位与 module 解析根都用它）。
+// 一个待求值的 ES module（`path` = 规范化后的绝对路径；`source` = 宿主读到的原文）。
+struct PluginSource {
+    std::string path;
+    std::string source;
+    // 内置 `settings` module：它的注册项仍照常 start / readout，只是不进 `callbacks()` 诊断。
+    bool builtin = false;
+};
+
+// 装载参数（`origin` = 第一个 entry 的路径：错误定位用）。
 struct PluginLoadOptions {
     std::string origin;
     const PluginParams* params = nullptr;
@@ -289,13 +316,15 @@ struct PluginLoadOptions {
     FontEngine* font = nullptr;
 };
 
-// 装载一个插件（实现 = `ui/script_quickjs.cpp` 的唯一 QJS TU）。
+// 在**一个** QJS context 里装载 N 个 ES module（实现 = `ui/script_quickjs.cpp` 的唯一 QJS TU）。
+//   · `sources` 顺序 = 求值顺序（`settings` 在前，然后 `--plugin` 顺序）；
+//   · 每个 module 顶层调 `registerPlugin`；**每个 entry 必须至少产生一个新注册**（否则该 entry 失败）；
 //   · 失败 ⇒ 返回 nullptr 且 `*err` 非空（形状 `<origin>: <message>\n<stack>`）；
-//   · **只读 ES module 的 default 导出**（⛔ 不读 `globalThis` / 命名导出）；
-//   · `render` / `start` 都可选，**至少一个**；类型不是函数 / 出现已删除的 v1 成员
-//     （`onTrigger` / 大写 `initialState`）⇒ 错误（带 `file:line`）。
-//   · `render` 的 JS 契约 = `render(RenderCtx)`（C2b）；装载后由 `UiScript::render` 驱动。
-//   · `setCallHost` 不在装载参数里：宿主在 `init` 之后自己设（`PluginHost::init` 就会）。
+//   · ⛔ 没有 default export 路径；`onTrigger` / `initialState` 出现 ⇒ 装载错误（带 `file:line`）。
+std::unique_ptr<PluginScript> makeQuickJsPlugin(const std::vector<PluginSource>& sources,
+                                                const PluginLoadOptions& opts, std::string* err);
+
+// 测试便利重载：单个 source（无内置 settings 预加载）。生产路径只用上面的 vector 版。
 std::unique_ptr<PluginScript> makeQuickJsPlugin(const std::string& source, const PluginLoadOptions& opts,
                                                 std::string* err);
 

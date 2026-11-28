@@ -90,6 +90,6 @@ function start(ctx: RunCtx): void {
     });
 }
 
-const plugin = { start } satisfies PluginModule;
+const plugin = { name: "load-save", start } satisfies PluginModule;
 
-export default plugin;
+registerPlugin(plugin);

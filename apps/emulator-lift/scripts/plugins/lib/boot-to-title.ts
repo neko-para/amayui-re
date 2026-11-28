@@ -65,5 +65,3 @@ export async function bootToTitle(
     log.info("boot: TITLE hit");
     return tick;
 }
-
-export default bootToTitle;

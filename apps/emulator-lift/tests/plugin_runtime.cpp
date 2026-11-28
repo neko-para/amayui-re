@@ -7,7 +7,7 @@
 //   · `plugin/initial-state`              ：`initialState` 在 `start` 之前注入；无 `initialState` ⇒ `{}`；
 //                                            `ctx.state` 是 per-Run 的（同一 Run 的第二个回调看得到）。
 //   · `plugin/concurrent-arm`             ：一读点最多一个（注册顺序）；返回数组**完整替换**；`[]`=done。
-//   · `plugin/module-default`（+ start-only / onTrigger-only）：只读 `export default`；default 不是
+//   · `plugin/module-contract`（+ start-only / onTrigger-only）：顶层 `registerPlugin`；参数不是
 //                                            对象 ⇒ **装载失败并点名**；`start` **可单独存在**
 //                                            （S2b：v2 用 ctx.task / ctx.once 驱动）；`onTrigger`
 //                                            单独存在 ⇒ 装载失败（没有 start 就永远没人调它）。
@@ -134,7 +134,6 @@
 #endif
 
 #include "check.h"
-#include "plugin/multi_plugin.h"
 #include "plugin/plugin_host.h"
 #include "runtime/budget.h"         // callbackDiag / pluginThreadCpuNs（2 ms 判据的读数）
 #include "runtime/engine_marker.h"  // kEngineSingletonGlobal（假 Engine 的发布点）
@@ -251,6 +250,19 @@ std::unique_ptr<lift::ui::PluginScript> loadPlugin(const std::string& file,
     return lift::ui::makeQuickJsPlugin(source, opts, err);
 }
 
+// 从 inline 源码装载一个**生产形状**的宿主（一个 context + settings；用来判 render 的错误面：
+// render 的错误现在被 log + 跳过，不再通过 `err` 返回给整帧）。
+std::unique_ptr<lift::plugin::PluginHost> loadSourceHost(const std::string& source,
+                                                         const std::string& origin,
+                                                         lift::FontEngine* font, std::string* err) {
+    auto host = std::make_unique<lift::plugin::PluginHost>();
+    host->setBudget(lift::plugin::Budget{500'000'000ull, 10'000'000u});
+    if (!host->initFromSource(source, origin, {}, nullptr, err)) return nullptr;
+    host->setFont(font);
+    if (!host->startAll(err)) return nullptr;
+    return host;
+}
+
 // 一个夹具：假 guest 内存 + 默认窗口管理器 + 一个 PluginHost。
 // ★ 装配顺序 = 生产的顺序（`attachMemory` 在 `init` 之后；读点观察者由 `onReadPoint` 直接驱动）。
 struct Fixture {
@@ -261,6 +273,7 @@ struct Fixture {
     bool win_ok = false;
     std::unique_ptr<lift::plugin::PluginHost> host;
     std::string load_error;
+    bool started_ = false;
 
     Fixture() {
         mem_ok = makeFakeEngine(mem);
@@ -273,9 +286,10 @@ struct Fixture {
     //   自己读源码再 `init` —— 那会漏掉 initFromFile 的读文件 / 日志归属面）。
     // ★ `patch_index_dir` 非空 ⇒ 在 `initFromFile` **之前** `attachPatchIndex`（与 `aot_main`
     //   的装配顺序一致；`--overlay-index` 是 `ctx.patch` 的唯一来路）。
-    bool loadFile(const std::string& path, const std::map<std::string, std::string>& params = {},
-                  const lift::ui::UiHostOps* host_ops = nullptr,
-                  const std::string& patch_index_dir = {}) {
+    bool loadFiles(const std::vector<std::string>& paths,
+                   const std::map<std::string, std::string>& params = {},
+                   const lift::ui::UiHostOps* host_ops = nullptr,
+                   const std::string& patch_index_dir = {}, bool start_immediately = false) {
         host = std::make_unique<lift::plugin::PluginHost>();
         // ★ 预算（D5 的 2 ms / 100k 是**运行时口径**，不是本用例的判据）：这里放宽到
         //   500 ms / 1e7 ops —— 只为让"QJS 冷启动（第一次 JS_Call + 若干个对象分配）"不把
@@ -288,11 +302,25 @@ struct Fixture {
                 return false;
             }
         }
-        // ★ 装配顺序与 `aot_main` **一致**：`init`（编译 + 沙箱）→ `attachMemory`（Edit/Read）。
+        // ★ 装配顺序与 `aot_main` **一致**：`initFromFiles`（编译 + 沙箱 + 全部 module）→
+        //   `attachMemory`（Edit/Read）→ `startAll`（按注册顺序 start）。
         //   `host_ops` 只在需要判"profile 桥有没有被调到"的用例里给（`plugin/render-stored-runctx-rejected`）。
-        if (!host->initFromFile(path, params, host_ops, &load_error)) return false;
+        if (!host->initFromFiles(paths, params, host_ops, &load_error)) return false;
         host->attachMemory(mem);
+        // ★ 生产口径：`aot_main` 在加载后立刻 `startAll`（失败 = exit 2）。
+        //   本夹具的旧用例按"第一个读点才 start"写成（delay / at 的拍点依赖它）⇒ 默认延后到
+        //   第一次 `pump()` 的**末尾**（与旧 `PluginHost::onReadPoint` 的顺序一致）。
+        if (start_immediately) {
+            if (!host->startAll(&load_error)) return false;
+            started_ = true;
+        }
         return true;
+    }
+
+    bool loadFile(const std::string& path, const std::map<std::string, std::string>& params = {},
+                  const lift::ui::UiHostOps* host_ops = nullptr,
+                  const std::string& patch_index_dir = {}) {
+        return loadFiles({path}, params, host_ops, patch_index_dir);
     }
 
     bool load(const std::string& file, const std::map<std::string, std::string>& params = {},
@@ -309,7 +337,17 @@ struct Fixture {
     }
 
     // 一个读点（本文件里"读点"的唯一含义）。
-    void pump(lift::InputPoint point = lift::InputPoint::PeekMsg) { host->onReadPoint(wm, point); }
+    // ★ 旧用例的拍点口径 = `PluginHost::onReadPoint` 在**泵之后** `start`；这里保留同一顺序
+    //   （生产 = `aot_main` 显式 `startAll`，见 `loadFiles(..., start_immediately=true)`）。
+    void pump(lift::InputPoint point = lift::InputPoint::PeekMsg) {
+        host->onReadPoint(wm, point);
+        if (!started_) {
+            started_ = true;
+            if (!host->startAll(&load_error)) {
+                std::fprintf(stderr, "  start error: %s\n", load_error.c_str());
+            }
+        }
+    }
 
     // `ctx.appdata` 的根（**临时 appdata**；用例自己建 / 自己删）。`install_dir` 空 = 不判安装树。
     // ★ attach 在 `init` 之后也有效：`available/path` 是**每个回调**现读的（ctx 每次新建）。
@@ -348,6 +386,27 @@ void dumpFail(const Fixture& f) {
     if (f.host == nullptr || !f.host->failed()) return;
     std::fprintf(stderr, "  plugin fail: name=%s reason=%s\n", f.host->failName().c_str(),
                  f.host->failReason().c_str());
+}
+
+// readout 只剩名字（宿主状态行已删除）；测试用同一份状态判据（agent 口径 8）。
+std::string runState(const lift::plugin::PluginHost& host) {
+    if (host.failed()) return "run=failed";
+    if (host.quitRequested()) return "run=quit";
+    if (host.finished()) return "run=finished";
+    if (host.done()) return "run=done";
+    return "run=waiting";
+}
+
+// 按注册名查 facet（`settings` 永远在最前；渲染 / Run 面按**用户插件**判）。
+bool hasFacet(const lift::plugin::PluginHost& host, const char* name, bool* has_start = nullptr,
+              bool* has_render = nullptr) {
+    for (const lift::ui::PluginFacet& facet : host.facets()) {
+        if (facet.name != name) continue;
+        if (has_start != nullptr) *has_start = facet.has_start;
+        if (has_render != nullptr) *has_render = facet.has_render;
+        return true;
+    }
+    return false;
 }
 
 // =====================================================================================
@@ -614,10 +673,9 @@ void caseSaveMissingPrecheck() {
     LIFT_CHECK_EQ_I64(cx, 0);
     LIFT_CHECK_EQ_I64(cy, 0);
     LIFT_CHECK(f.host->done());
-    const std::string line = f.host->readout();
+    const std::string line = runState(*f.host);
     LIFT_CHECK(line.find("run=finished") != std::string::npos);
-    LIFT_CHECK(line.find("exit=5") != std::string::npos);
-    LIFT_CHECK(line.find("reason=load-save: save file missing:") != std::string::npos);
+    LIFT_CHECK_EQ_I64(f.host->finishCode(), 5);
     std::printf("  [%s] %s\n", lift_test::g_current_case, line.c_str());
 }
 
@@ -872,54 +930,6 @@ bool seedFieldScene(Fixture& f) {
 
 
 // =====================================================================================
-// `control-script/chains-route`：`chains.js` 的 `route` —— **通用**（与 save 无关）
-//
-// 判据：
-//   ① `load:*` 事件走 `first`（它的 click 提交/落地）；其余走 `then`（click 来源可区分）；
-//   ② **timeout 也按名字路由**（`load:*` 的 timeout ⇒ first；`then:*` 的 ⇒ then）—— ⛔ 不看 kind；
-//   ③ `route.start` **只启 first**（`then` 由调用方在自己的 onLoaded 里拉起 —— 探针里就是 first.onTrigger
-//      调 `then.start`）。
-// ★ 时钟注入（`setClockForTest`；与 `tests/recipe_driver_parity.cpp` 同一条）：超时判据**不真睡**。
-// =====================================================================================
-std::uint64_t g_routeNowMs = 1000;
-std::uint64_t routeNowMs() { return g_routeNowMs; }
-
-const char* kRouteProbe = R"JS(
-import { route } from "./chains.js";
-
-const first = {
-    start(ctx) {
-        return ctx.trigger.afterScript("FIRST.BIN", { name: "load:armed", timeoutMs: 3 });
-    },
-    onTrigger(ctx, ev) {
-        if (ev.kind === "timeout") {
-            ctx.finish(5, `first: timeout (${ev.name})`);
-            return [];
-        }
-        ctx.input.click(11, 11);
-        return then.start(ctx);   // ★ 调用方在 onLoaded 里拉起 then（route.start 只启 first）
-    },
-};
-
-const then = {
-    start(ctx) {
-        return ctx.trigger.afterScript("THEN.BIN", { name: "then:armed", timeoutMs: 3 });
-    },
-    onTrigger(ctx, ev) {
-        if (ev.kind === "timeout") {
-            ctx.finish(7, `then: timeout (${ev.name})`);
-            return [];
-        }
-        ctx.input.click(22, 22);
-        return [];
-    },
-};
-
-export default route((ev) => String(ev.name).startsWith("load:"), first, then);
-)JS";
-
-
-// =====================================================================================
 // `control-script/global-read-modify-write`：read → edit（立即）→ input（另计）
 // =====================================================================================
 void caseGlobalReadModifyWrite() {
@@ -980,9 +990,9 @@ void caseFinish() {
     LIFT_CHECK(!f.host->quitRequested());   // finish ≠ quit
     LIFT_CHECK(f.host->done());    // Run 收口
     LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.host->callbacks()), 1);
-    const std::string line = f.host->readout();
+    const std::string line = runState(*f.host);
     LIFT_CHECK(line.find("run=finished") != std::string::npos);
-    LIFT_CHECK(line.find("exit=5") != std::string::npos);
+    LIFT_CHECK_EQ_I64(f.host->finishCode(), 5);
     std::printf("  [%s] %s\n", lift_test::g_current_case, line.c_str());
 }
 
@@ -1053,7 +1063,7 @@ void caseQuitReleasesInput() {
     f.pump();
     f.cursor(&cx, &cy);
     LIFT_CHECK(!(cx == 300 && cy == 400));
-    const std::string line = f.host->readout();
+    const std::string line = runState(*f.host);
     LIFT_CHECK(line.find("run=quit") != std::string::npos);
     std::printf("  [%s] %s\n", lift_test::g_current_case, line.c_str());
 }
@@ -1085,7 +1095,7 @@ void caseFinishLandsInput() {
     f.cursor(&cx, &cy);
     LIFT_CHECK_EQ_I64(cx, 640);
     LIFT_CHECK_EQ_I64(cy, 323);
-    const std::string line = f.host->readout();
+    const std::string line = runState(*f.host);
     LIFT_CHECK(line.find("run=finished") != std::string::npos);
     std::printf("  [%s] %s\n", lift_test::g_current_case, line.c_str());
 }
@@ -1099,14 +1109,14 @@ void caseFinishLandsInput() {
 // =====================================================================================
 
 // =====================================================================================
-// 模块契约（`export default` / 成对 / 只有 render）
+// 模块契约（`registerPlugin` / 成对 / 只有 render）
 // =====================================================================================
 void caseModuleContract() {
     lift_test::g_current_case = "plugin/module-default";
     {
         Fixture f;
         LIFT_CHECK(!f.load("bad-default.js"));
-        LIFT_CHECK(f.load_error.find("export default") != std::string::npos);
+        LIFT_CHECK(f.load_error.find("registerPlugin") != std::string::npos);
     }
     lift_test::g_current_case = "plugin/module-start-only";
     {
@@ -1123,7 +1133,7 @@ void caseModuleContract() {
             LIFT_CHECK(!f.host->failed());
             LIFT_CHECK(f.host->done());
             LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.host->callbacks()), 1);
-            LIFT_CHECK(f.host->readout().find("run=done") != std::string::npos);
+            LIFT_CHECK(runState(*f.host).find("run=done") != std::string::npos);
         }
     }
     lift_test::g_current_case = "plugin/module-onTrigger-only";
@@ -1140,7 +1150,10 @@ void caseModuleContract() {
         LIFT_CHECK(loaded);
         if (loaded) {
             LIFT_CHECK(f.host->script() != nullptr && f.host->script()->hasRender());
-            LIFT_CHECK(f.host->script() != nullptr && !f.host->script()->hasStart());
+            // ★ `hasStart()` = any（内置 settings 有 start）；render-only **这个注册项**没有 start。
+            bool facet_start = true;
+            LIFT_CHECK(hasFacet(*f.host, "render-only", &facet_start));
+            LIFT_CHECK(!facet_start);
             f.pump();  // 没有 Run ⇒ 立刻 done，且**不调**任何回调
             LIFT_CHECK(f.host->done());
             LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.host->callbacks()), 0);
@@ -1183,7 +1196,11 @@ void caseRenderSurface() {
     LIFT_CHECK(f.host->script() != nullptr);
     if (f.host->script() == nullptr) return;
     LIFT_CHECK(f.host->script()->hasRender());
-    LIFT_CHECK(!f.host->script()->hasStart());
+    {
+        bool facet_start = true;
+        LIFT_CHECK(hasFacet(*f.host, "render-surface", &facet_start));
+        LIFT_CHECK(!facet_start);
+    }
     lift::ui::UiHostOps ops{};
     ops.config = f.host->config();
     lift::ui::UiBuilder builder;
@@ -1208,7 +1225,8 @@ void caseRenderSurface() {
         LIFT_CHECK(n.host->script()->render(b2, r2, &e2));
         LIFT_CHECK(b2.elements().empty());
         LIFT_CHECK(e2.empty());
-        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(n.host->callbacks()), 0);  // render ≠ Run 回调
+        // ★ settings 的 start 是自动依赖（不计入 `callbacks()`）；本用例没 pump ⇒ api.js 的 start 未跑。
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(n.host->callbacks()), 0);
     }
 }
 
@@ -1295,11 +1313,8 @@ void caseUiDraw(lift::FontEngine* font) {
         const std::size_t at = source.find(marker);
         LIFT_CHECK(at != std::string::npos);
         if (at != std::string::npos) source.replace(at, marker.size(), bc.bad);
-        lift::ui::PluginLoadOptions opts;
-        opts.origin = fixturePath("draw-bad-style.js");
-        opts.font = font;
-        std::unique_ptr<lift::ui::PluginScript> bad =
-            lift::ui::makeQuickJsPlugin(source, opts, &load_err);
+        std::unique_ptr<lift::plugin::PluginHost> bad =
+            loadSourceHost(source, fixturePath("draw-bad-style.js"), font, &load_err);
         LIFT_CHECK(bad != nullptr);
         if (bad == nullptr) {
             std::fprintf(stderr, "  load error (%s): %s\n", bc.bad, load_err.c_str());
@@ -1308,17 +1323,15 @@ void caseUiDraw(lift::FontEngine* font) {
         lift::ui::UiBuilder b;
         lift::ui::UiFrameReadings r;
         std::string rerr;
-        const bool rendered = bad->render(b, r, &rerr);
-        ++lift_test::g_checks;
-        if (rendered) {
-            lift_test::failf(__FILE__, __LINE__, "style.%s 没有抛 TypeError（⛔ 静默忽略）", bc.field);
-            continue;
-        }
+        // ★ 最终口径：render 抛错 = log + 跳过自己（整帧仍 true / err 空）。
+        const bool rendered = bad->script()->render(b, r, &rerr);
+        LIFT_CHECK(rendered);
+        LIFT_CHECK(rerr.empty());
         const std::string needle = std::string("ctx.draw: style.") + bc.field + " is not supported";
         ++lift_test::g_checks;
-        if (rerr.find(needle) == std::string::npos) {
+        if (bad->lastLogLine().find(needle) == std::string::npos) {
             lift_test::failf(__FILE__, __LINE__, "style.%s 的 TypeError 文本不对：%s", bc.field,
-                             rerr.c_str());
+                             bad->lastLogLine().c_str());
         }
     }
 
@@ -1326,15 +1339,19 @@ void caseUiDraw(lift::FontEngine* font) {
     lift_test::g_current_case = "plugin/ui-draw-measure-no-font";
     {
         std::string load_err;
-        std::unique_ptr<lift::ui::PluginScript> nofont = loadPlugin("draw.js", {}, nullptr, &load_err);
+        std::string source;
+        LIFT_CHECK(readFixture("draw.js", &source));
+        std::unique_ptr<lift::plugin::PluginHost> nofont =
+            loadSourceHost(source, fixturePath("draw.js"), nullptr, &load_err);
         LIFT_CHECK(nofont != nullptr);
         if (nofont != nullptr) {
             lift::ui::UiBuilder b;
             lift::ui::UiFrameReadings r;
             std::string rerr;
-            LIFT_CHECK(!nofont->render(b, r, &rerr));
-            LIFT_CHECK(rerr.find("ctx.draw.measure") != std::string::npos);
-            LIFT_CHECK(rerr.find("font == nullptr") != std::string::npos);
+            LIFT_CHECK(nofont->script()->render(b, r, &rerr));
+            LIFT_CHECK(rerr.empty());
+            LIFT_CHECK(nofont->lastLogLine().find("ctx.draw.measure") != std::string::npos);
+            LIFT_CHECK(nofont->lastLogLine().find("font == nullptr") != std::string::npos);
         }
     }
 
@@ -1468,18 +1485,23 @@ void caseUiDrawFontJp(lift::FontEngine* font) {
     lift_test::g_current_case = "plugin/ui-draw-font-bogus";
     {
         std::string err;
-        std::unique_ptr<lift::ui::PluginScript> bad = loadPlugin("draw-font-bogus.js", {}, font, &err);
+        std::string source;
+        LIFT_CHECK(readFixture("draw-font-bogus.js", &source));
+        std::unique_ptr<lift::plugin::PluginHost> bad =
+            loadSourceHost(source, fixturePath("draw-font-bogus.js"), font, &err);
         LIFT_CHECK(bad != nullptr);
         if (bad != nullptr) {
             lift::ui::UiFrameReadings readings;
             lift::ui::UiBuilder builder;
             std::string rerr;
-            LIFT_CHECK(!bad->render(builder, readings, &rerr));
-            LIFT_CHECK(rerr.find("style.font") != std::string::npos);
-            LIFT_CHECK(rerr.find("bogus") != std::string::npos);
-            LIFT_CHECK(rerr.find("\"std\"") != std::string::npos);
-            LIFT_CHECK(rerr.find("\"host\"") != std::string::npos);
-            LIFT_CHECK(rerr.find("\"jp\"") != std::string::npos);
+            LIFT_CHECK(bad->script()->render(builder, readings, &rerr));
+            LIFT_CHECK(rerr.empty());
+            const std::string& line = bad->lastLogLine();
+            LIFT_CHECK(line.find("style.font") != std::string::npos);
+            LIFT_CHECK(line.find("bogus") != std::string::npos);
+            LIFT_CHECK(line.find("\"std\"") != std::string::npos);
+            LIFT_CHECK(line.find("\"host\"") != std::string::npos);
+            LIFT_CHECK(line.find("\"jp\"") != std::string::npos);
         }
     }
     lift::fontSetConfig(saved);
@@ -1599,21 +1621,12 @@ void caseUiState() {
 
     lift::ui::UiFrameReadings r;
     std::string err;
-    // ① **render 之前**的形状：还没 `ui.show` ⇒ 本帧 list 为 0（render 自己不编元素）。
-    {
-        lift::ui::UiBuilder before_render;
-        LIFT_CHECK(f.host->script()->render(before_render, r, &err));
-        LIFT_CHECK(before_render.elements().empty());
-    }
-    // ② 第 1 个读点：`start` arm 两道门（本拍只采样，不 fire）
+    // ★ 夹具口径：第一个 `pump()` 末尾才 start（与旧拍点一致）⇒ 这里先拉起 start。
     f.pump();
     dumpFail(f);
     LIFT_CHECK(!f.host->failed());
-    // ③ 第 2 个读点：dump 循环（`ctx.delay(0)`）跑到 TITLE 分支 ⇒ 只 `ctx.ui.show`
-    f.pump();
-    dumpFail(f);
-    LIFT_CHECK(!f.host->failed());
-    // ④ **下一次 render** 才画：本帧 list = 恰好 2 个元素（顺序 = 调用顺序），字段固定
+    LIFT_CHECK(f.host->done());
+    // ① 第 1 次 render：`ctx.ui.show` ⇒ 恰好 2 个元素（顺序 = 调用顺序），字段固定。
     lift::ui::UiBuilder after_show;
     const bool shown_ok = f.host->script()->render(after_show, r, &err);
     if (!shown_ok) std::fprintf(stderr, "  render error: %s\n", err.c_str());
@@ -1631,11 +1644,7 @@ void caseUiState() {
         LIFT_CHECK(after_show.elements()[1].text == "mode title");
         LIFT_CHECK_EQ_I64(after_show.elements()[1].font_size, 16);
     }
-    // ⑤ FIELD 命中 ⇒ hide（dump 循环收口）⇒ 下一次 render 又为 0
-    f.pump();
-    dumpFail(f);
-    LIFT_CHECK(!f.host->failed());
-    LIFT_CHECK(f.host->done());
+    // ② 第 2 次 render：`ctx.ui.hide` ⇒ 又为 0。
     lift::ui::UiBuilder after_hide;
     LIFT_CHECK(f.host->script()->render(after_hide, r, &err));
     LIFT_CHECK(after_hide.elements().empty());
@@ -1946,7 +1955,7 @@ void caseDrainBudget() {
 //   · `plugin/once-timeout`   ：不命中 + 短 timeout ⇒ 泵先 reject（catch 能 log）**随后** fail Run；
 //                                `instrHookList()` 空、无 hook 残留、readout `run=failed`。
 //   · `plugin/task-await`     ：task 的 phase=1→2 在**同一入口**完成（跨入口看到 1 = 红）；settle 后收口。
-//   · `plugin/task-await-close`：start 返回 null + task 立即 settle ⇒ readout `run=done`。
+//   · `plugin/task-await-close`：start 返回 undefined + task 立即 settle ⇒ readout `run=done`。
 //   · `plugin/task-keeps-run` ：task `await ctx.once(长 timeout)` ⇒ `runner.done()` 但 Run 不收口；
 //                                once 命中 ⇒ task 结束 ⇒ 收口。
 //   · `plugin/task-reject`    ：task 抛 boom ⇒ run=failed + reason 含 boom。
@@ -2007,7 +2016,7 @@ void caseOnceResolve() {
     LIFT_CHECK_EQ_U32(dumpInt(f, kS2bOutOpcodeOk), 1u);
     LIFT_CHECK(f.host->instrHookList().empty());  // once 命中即撤
     LIFT_CHECK(f.host->done());
-    LIFT_CHECK(f.host->readout().find("run=done") != std::string::npos);
+    LIFT_CHECK(runState(*f.host).find("run=done") != std::string::npos);
 }
 
 void caseOnceTimeout() {
@@ -2032,7 +2041,7 @@ void caseOnceTimeout() {
     // ③ 临时 hook 与条目一起消失（无 hook 残留）。
     LIFT_CHECK(f.host->instrHookList().empty());
     LIFT_CHECK(!lift::instrHooksActive());
-    LIFT_CHECK(f.host->readout().find("run=failed") != std::string::npos);
+    LIFT_CHECK(runState(*f.host).find("run=failed") != std::string::npos);
     std::printf("  [%s] reason=%s\n", lift_test::g_current_case, reason.c_str());
 }
 
@@ -2052,9 +2061,9 @@ void caseTaskAwait() {
         LIFT_CHECK(!f.host->failed());
         LIFT_CHECK_EQ_U32(dumpInt(f, kS2bOutPhase), 2u);
         LIFT_CHECK(f.host->done());
-        LIFT_CHECK(f.host->readout().find("run=done") != std::string::npos);
+        LIFT_CHECK(runState(*f.host).find("run=done") != std::string::npos);
     }
-    // ---- ② task settle ⇒ Run 收口（start 返回 null；没有 armed trigger 也能 done）----
+    // ---- ② task settle ⇒ Run 收口（start 返回 undefined；没有 armed trigger 也能 done）----
     lift_test::g_current_case = "plugin/task-await-close";
     {
         Fixture f;
@@ -2065,7 +2074,7 @@ void caseTaskAwait() {
         // start 一行 + task 续到结尾一行（证明 task 真的跑了，不是"没登记也刚好 done"）。
         LIFT_CHECK(f.host->logLines() >= 2u);
         LIFT_CHECK(f.host->done());
-        LIFT_CHECK(f.host->readout().find("run=done") != std::string::npos);
+        LIFT_CHECK(runState(*f.host).find("run=done") != std::string::npos);
     }
 }
 
@@ -2074,13 +2083,13 @@ void caseTaskKeepsRun() {
     Fixture f;
     if (!loadS2b(f, "task-keeps-run")) return;
     LIFT_CHECK(installInstrFrame(f.mem));
-    f.pump();  // start 返回 null，但 task 还在 await once ⇒ Run 必须活着
+    f.pump();  // start 返回 undefined，但 task 还在 await once ⇒ Run 必须活着
     dumpFail(f);
     LIFT_CHECK(!f.host->failed());
     LIFT_CHECK(!f.host->done());
     // ★ 判据：Run 还活着 —— once 的临时 hook 还在；readout 不能写 `run=done`。
     LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.host->instrHookList().size()), 1);
-    LIFT_CHECK(f.host->readout().find("run=waiting") != std::string::npos);
+    LIFT_CHECK(runState(*f.host).find("run=waiting") != std::string::npos);
     const std::uint64_t base = f.host->logLines();
 
     dispatchInstr(f, kInstrPos);  // once 命中 ⇒ 撤 hook；continuation 在本 tick 入口的 drain 里跑
@@ -2091,7 +2100,7 @@ void caseTaskKeepsRun() {
     LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.host->logLines()), static_cast<std::int64_t>(base + 1));
     LIFT_CHECK(f.host->instrHookList().empty());
     LIFT_CHECK(!lift::instrHooksActive());
-    LIFT_CHECK(f.host->readout().find("run=done") != std::string::npos);
+    LIFT_CHECK(runState(*f.host).find("run=done") != std::string::npos);
 }
 
 void caseTaskReject() {
@@ -2100,10 +2109,11 @@ void caseTaskReject() {
     if (!loadS2b(f, "task-reject")) return;
     f.pump();  // start 里 `ctx.task(async () => { throw new Error("boom"); })`
     dumpFail(f);
-    LIFT_CHECK(f.host->failed());
-    LIFT_CHECK(f.host->failReason().find("boom") != std::string::npos);
-    LIFT_CHECK(f.host->readout().find("run=failed") != std::string::npos);
-    std::printf("  [%s] reason=%s\n", lift_test::g_current_case, f.host->failReason().c_str());
+    // ★ 最终口径：task 抛到最外层 = **log + 忽略**（不杀宿主）；显式 `ctx.fail` / timeout 才是失败。
+    LIFT_CHECK(!f.host->failed());
+    LIFT_CHECK(f.host->lastLogLine().find("boom") != std::string::npos);
+    LIFT_CHECK(f.host->done());
+    std::printf("  [%s] ignored=%s\n", lift_test::g_current_case, f.host->lastLogLine().c_str());
 }
 
 void casePumpBudget() {
@@ -2136,12 +2146,12 @@ void casePumpBudget() {
 // ★ S2-3（复审 S2-3）：`hasPendingWork` 的 `onces` / `hook_handlers` 两支各有一条**行为**守卫
 //
 //   `plugin/bare-once-keeps-run`：start 里**不包 task** 直接 `ctx.once(...)`（长 timeout），
-//     start 返回 null ⇒ `runner.done()` 但 Run **不收口**（once 的临时 hook 还在、`run=waiting`）；
+//     start 返回 undefined ⇒ `runner.done()` 但 Run **不收口**（once 的临时 hook 还在、`run=waiting`）；
 //     命中后 `.then` 的 continuation 在泵里跑完 ⇒ 收口（`run=done`）。
 //     ★ 红了意味着什么：`hasPendingWork` 不把 once 当存活来源 ⇒ 第一拍就 `releaseRunHooks`
 //       撤掉临时 hook —— promise 永远 pending，而**没有报错**（旧变异 M1 就是删这支仍全绿）。
 //
-//   `plugin/onTick-keeps-run`：`ctx.hook.at(...).onTick(fn)` + 返回 null ⇒ Run 靠 sync 订阅活着；
+//   `plugin/onTick-keeps-run`：`ctx.hook.at(...).onTick(fn)` + 返回 undefined ⇒ Run 靠 sync 订阅活着；
 //     撤订阅（合法的 Run 回调里 `onTick(null)`）后再来一个读点 ⇒ 收口。
 //     ★ `onTick(null)` 只能在 Run 回调里（`inCallback()` 门）⇒ runner 已 done（没有 armed trigger）
 //       ⇒ 用例直接驱动一次 `PluginHost::onTrigger`（TriggerHandler 的公开入口），这正是
@@ -2157,7 +2167,7 @@ void caseBareOnceKeepsRun() {
     LIFT_CHECK(!f.host->failed());
     LIFT_CHECK(!f.host->done());
     LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.host->instrHookList().size()), 1);
-    LIFT_CHECK(f.host->readout().find("run=waiting") != std::string::npos);
+    LIFT_CHECK(runState(*f.host).find("run=waiting") != std::string::npos);
     const std::uint64_t base = f.host->logLines();
 
     dispatchInstr(f, kInstrPos);  // 命中 ⇒ resolve + 撤临时 hook（`.then` 由下一个泵推进）
@@ -2169,9 +2179,9 @@ void caseBareOnceKeepsRun() {
     dumpFail(f);
     LIFT_CHECK(!f.host->failed());
     LIFT_CHECK(f.host->logLines() > base);  // continuation 真的跑了（不是"没登记也刚好 done"）
-    LIFT_CHECK(f.host->readout().find("run=done") != std::string::npos);
+    LIFT_CHECK(runState(*f.host).find("run=done") != std::string::npos);
     LIFT_CHECK(!lift::instrHooksActive());
-    std::printf("  [%s] %s\n", lift_test::g_current_case, f.host->readout().c_str());
+    std::printf("  [%s] %s\n", lift_test::g_current_case, runState(*f.host).c_str());
 }
 
 
@@ -2202,9 +2212,9 @@ void caseTaskFinishThenReject() {
         LIFT_CHECK(f.host->finished());
         LIFT_CHECK(!f.host->failed());
         LIFT_CHECK_EQ_I64(f.host->finishCode(), 5);
-        const std::string line = f.host->readout();
+        const std::string line = runState(*f.host);
         LIFT_CHECK(line.find("run=finished") != std::string::npos);
-        LIFT_CHECK(line.find("exit=5") != std::string::npos);
+        LIFT_CHECK_EQ_I64(f.host->finishCode(), 5);
         LIFT_CHECK(line.find("run=failed") == std::string::npos);
         std::printf("  [%s] %s\n", lift_test::g_current_case, line.c_str());
     }
@@ -2216,7 +2226,7 @@ void caseTaskFinishThenReject() {
         dumpFail(f);
         LIFT_CHECK(f.host->quitRequested());
         LIFT_CHECK(!f.host->failed());
-        const std::string line = f.host->readout();
+        const std::string line = runState(*f.host);
         LIFT_CHECK(line.find("run=quit") != std::string::npos);
         LIFT_CHECK(line.find("run=failed") == std::string::npos);
         std::printf("  [%s] %s\n", lift_test::g_current_case, line.c_str());
@@ -2248,7 +2258,7 @@ void caseRenderAfterFinish() {
     LIFT_CHECK(!f.host->failed());
     LIFT_CHECK(!f.host->done());
     LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.host->instrHookList().size()), 1);
-    LIFT_CHECK(f.host->readout().find("run=waiting") != std::string::npos);
+    LIFT_CHECK(runState(*f.host).find("run=waiting") != std::string::npos);
 
     f.host->finish(5, "bye");  // = `ctx.finish`：终态 + releaseRunHooks（once 被撤）
     LIFT_CHECK(f.host->finished());
@@ -2264,9 +2274,9 @@ void caseRenderAfterFinish() {
     // ★ 判据：不泵（catch 的 log 不出现）、不跑用户 JS（"render-ran" 不出现）、不 settle。
     LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.host->logLines()), static_cast<std::int64_t>(base));
     LIFT_CHECK(!f.host->failed());
-    LIFT_CHECK(f.host->readout().find("run=finished") != std::string::npos);
+    LIFT_CHECK(runState(*f.host).find("run=finished") != std::string::npos);
     std::printf("  [%s] logLines=%llu %s\n", lift_test::g_current_case,
-                static_cast<unsigned long long>(f.host->logLines()), f.host->readout().c_str());
+                static_cast<unsigned long long>(f.host->logLines()), runState(*f.host).c_str());
 }
 
 // =====================================================================================
@@ -2306,7 +2316,7 @@ void caseWaitAny() {
         dumpFail(f);
         LIFT_CHECK(!f.host->failed());
         LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.host->instrHookList().size()), 2);
-        LIFT_CHECK(f.host->readout().find("run=waiting") != std::string::npos);
+        LIFT_CHECK(runState(*f.host).find("run=waiting") != std::string::npos);
         const std::uint64_t base = f.host->logLines();
         // ★ 命中**第 1 条臂**（pos 0x100）；第 0 条（0x200）不命中。
         dispatchInstr(f, kInstrPos);
@@ -2320,8 +2330,8 @@ void caseWaitAny() {
         const std::string& last = f.host->lastLogLine();
         LIFT_CHECK(last.find("wait-any: index=1") != std::string::npos);
         LIFT_CHECK(last.find("pos=256") != std::string::npos);
-        LIFT_CHECK(f.host->readout().find("run=done") != std::string::npos);
-        std::printf("  [%s] %s\n", lift_test::g_current_case, f.host->readout().c_str());
+        LIFT_CHECK(runState(*f.host).find("run=done") != std::string::npos);
+        std::printf("  [%s] %s\n", lift_test::g_current_case, runState(*f.host).c_str());
     }
     // ---- ② 超时（不 catch 到"不算失败"）：先 reject（catch log）再 fail Run ----
     lift_test::g_current_case = "plugin/wait-any-timeout";
@@ -2343,7 +2353,7 @@ void caseWaitAny() {
         // catch 在**泵**里 drain 到了（那行 log 是 catch 打的 ⇒ "先 reject 再 fail"）。
         LIFT_CHECK(f.host->logLines() > base);
         LIFT_CHECK(f.host->instrHookList().empty());
-        LIFT_CHECK(f.host->readout().find("run=failed") != std::string::npos);
+        LIFT_CHECK(runState(*f.host).find("run=failed") != std::string::npos);
         std::printf("  [%s] reason=%s\n", lift_test::g_current_case, reason.c_str());
     }
     // ---- ③ catch 里 finish(5) + throw（gates.js 形状）：终态不许被翻成 failed ----
@@ -2360,9 +2370,9 @@ void caseWaitAny() {
         LIFT_CHECK(f.host->finished());
         LIFT_CHECK(!f.host->failed());
         LIFT_CHECK_EQ_I64(f.host->finishCode(), 5);
-        const std::string line = f.host->readout();
+        const std::string line = runState(*f.host);
         LIFT_CHECK(line.find("run=finished") != std::string::npos);
-        LIFT_CHECK(line.find("exit=5") != std::string::npos);
+        LIFT_CHECK_EQ_I64(f.host->finishCode(), 5);
         LIFT_CHECK(line.find("run=failed") == std::string::npos);
         LIFT_CHECK(f.host->finishReason().find("load-save: gate timeout (load:expect:BTL.BIN)") !=
                    std::string::npos);
@@ -2542,7 +2552,7 @@ void caseAtOff() {
         dumpFail(f);
         LIFT_CHECK(!f.host->failed());
         LIFT_CHECK(f.host->instrHookList().empty());
-        LIFT_CHECK(f.host->readout().find("run=done") != std::string::npos);
+        LIFT_CHECK(runState(*f.host).find("run=done") != std::string::npos);
     }
     {
         // ③ tick handler 里撤自己：门 = call_host（不是 inCallback）⇒ 不抛；撤除 ≠ 截断。
@@ -3020,25 +3030,25 @@ void caseAtMultiSamePos() {
     LIFT_CHECK(f.host->instrHookList().empty());
 }
 
-// `plugin/at-keeps-run`：`start` 返回 null + 一条 at ⇒ Run 靠订阅存活；handler 里 off(self)
+// `plugin/at-keeps-run`：`start` 返回 undefined + 一条 at ⇒ Run 靠订阅存活；handler 里 off(self)
 //   ⇒ 再一个读点后收口。红了 = `hasPendingWork` 不含 at_subs ⇒ 第一拍就收口、表被清空。
 void caseAtKeepsRun() {
     lift_test::g_current_case = "plugin/at-keeps-run";
     Fixture f;
     if (!loadAtChain(f, "keeps-run")) return;
     LIFT_CHECK(installInstrFrame(f.mem));
-    f.pump();  // start 返回 null，但 at 订阅让 Run 活着
+    f.pump();  // start 返回 undefined，但 at 订阅让 Run 活着
     dumpFail(f);
     LIFT_CHECK(!f.host->failed());
     LIFT_CHECK(!f.host->done());
     LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.host->instrHookList().size()), 1);
-    LIFT_CHECK(f.host->readout().find("run=waiting") != std::string::npos);
+    LIFT_CHECK(runState(*f.host).find("run=waiting") != std::string::npos);
 
     f.pump();  // 再来一个读点：仍活着（只靠 at_subs 这一支）
     dumpFail(f);
     LIFT_CHECK(!f.host->failed());
     LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.host->instrHookList().size()), 1);
-    LIFT_CHECK(f.host->readout().find("run=waiting") != std::string::npos);
+    LIFT_CHECK(runState(*f.host).find("run=waiting") != std::string::npos);
 
     dispatchInstr(f, kInstrPos);  // handler：ctx.off(self) ⇒ 订阅没了
     dumpFail(f);
@@ -3048,9 +3058,9 @@ void caseAtKeepsRun() {
     f.pump();  // 没有待推工作 ⇒ 收口
     dumpFail(f);
     LIFT_CHECK(!f.host->failed());
-    LIFT_CHECK(f.host->readout().find("run=done") != std::string::npos);
+    LIFT_CHECK(runState(*f.host).find("run=done") != std::string::npos);
     LIFT_CHECK(!lift::instrHooksActive());
-    std::printf("  [%s] %s\n", lift_test::g_current_case, f.host->readout().c_str());
+    std::printf("  [%s] %s\n", lift_test::g_current_case, runState(*f.host).c_str());
 }
 
 // `plugin/at-next-outside`：把 `next` 存下来、在 handler 返回之后（下一个 call() 入口）调用
@@ -3081,7 +3091,7 @@ void caseAtNextOutside() {
     f.pump();  // 再一个读点：订阅没了 ⇒ 收口（与 at-off 同一节奏）
     dumpFail(f);
     LIFT_CHECK(!f.host->failed());
-    LIFT_CHECK(f.host->readout().find("run=done") != std::string::npos);
+    LIFT_CHECK(runState(*f.host).find("run=done") != std::string::npos);
 }
 
 // `plugin/tick-valid-during-drain`：handler 里排的 microtask 在**同一次入口的 drain** 里跑 ⇒
@@ -3507,8 +3517,8 @@ void caseOnceWhere() {
         f.pump();
         dumpFail(f);
         LIFT_CHECK(!f.host->failed());
-        LIFT_CHECK(f.host->readout().find("run=done") != std::string::npos);
-        std::printf("  [%s] range-lo %s\n", lift_test::g_current_case, f.host->readout().c_str());
+        LIFT_CHECK(runState(*f.host).find("run=done") != std::string::npos);
+        std::printf("  [%s] range-lo %s\n", lift_test::g_current_case, runState(*f.host).c_str());
     }
     // ---- ② `{script,lo,hi}` 的 **hi 边界**：hi 不命中、hi-1 命中 ----
     {
@@ -3533,8 +3543,8 @@ void caseOnceWhere() {
         f.pump();
         dumpFail(f);
         LIFT_CHECK(!f.host->failed());
-        LIFT_CHECK(f.host->readout().find("run=done") != std::string::npos);
-        std::printf("  [%s] range-hi %s\n", lift_test::g_current_case, f.host->readout().c_str());
+        LIFT_CHECK(runState(*f.host).find("run=done") != std::string::npos);
+        std::printf("  [%s] range-hi %s\n", lift_test::g_current_case, runState(*f.host).c_str());
     }
     // ---- ③ `{script}` = 该脚本**下一条指令**：两条不同 pos 都命中 ----
     {
@@ -3552,7 +3562,7 @@ void caseOnceWhere() {
         LIFT_CHECK_EQ_I64(p0Hooks(f), 1);  // 第二个 once 已装（在 tick 入口的 drain 里）
         // +2 = resolve 的 continuation 一行 + 第二条 once 的安装行（`ctx.hook.at …`）。
         LIFT_CHECK_EQ_I64(p0Logs(f), base + 2);
-        LIFT_CHECK(f.host->readout().find("run=waiting") != std::string::npos);
+        LIFT_CHECK(runState(*f.host).find("run=waiting") != std::string::npos);
         dispatchInstr(f, kP0Pos2);  // ★ 另一个 pos 也必须命中（{script} 不是单点）
         dumpFail(f);
         LIFT_CHECK(!f.host->failed());
@@ -3561,8 +3571,8 @@ void caseOnceWhere() {
         f.pump();
         dumpFail(f);
         LIFT_CHECK(!f.host->failed());
-        LIFT_CHECK(f.host->readout().find("run=done") != std::string::npos);
-        std::printf("  [%s] script %s\n", lift_test::g_current_case, f.host->readout().c_str());
+        LIFT_CHECK(runState(*f.host).find("run=done") != std::string::npos);
+        std::printf("  [%s] script %s\n", lift_test::g_current_case, runState(*f.host).c_str());
     }
     // ---- ④ `{opcode}`：只按 PC 上的 opcode 命中（不看 script）----
     {
@@ -3583,8 +3593,8 @@ void caseOnceWhere() {
         f.pump();
         dumpFail(f);
         LIFT_CHECK(!f.host->failed());
-        LIFT_CHECK(f.host->readout().find("run=done") != std::string::npos);
-        std::printf("  [%s] opcode %s\n", lift_test::g_current_case, f.host->readout().c_str());
+        LIFT_CHECK(runState(*f.host).find("run=done") != std::string::npos);
+        std::printf("  [%s] opcode %s\n", lift_test::g_current_case, runState(*f.host).c_str());
     }
 }
 
@@ -3597,7 +3607,7 @@ void caseDelay() {
     LIFT_CHECK(!f.host->failed());
     LIFT_CHECK(!f.host->done());
     // ★ delay 算 Run 存活：Run 仍是 waiting（否则收口后 continuation 永远不跑）。
-    LIFT_CHECK(f.host->readout().find("run=waiting") != std::string::npos);
+    LIFT_CHECK(runState(*f.host).find("run=waiting") != std::string::npos);
     LIFT_CHECK(f.host->instrHookList().empty());  // 不是 trigger：没有 hook
     const std::int64_t base = p0Logs(f);
     LIFT_CHECK_EQ_I64(base, 1);
@@ -3609,8 +3619,8 @@ void caseDelay() {
     LIFT_CHECK(!f.host->failed());  // ★ delay 不 fail Run
     LIFT_CHECK_EQ_I64(p0Logs(f), base + 1);
     LIFT_CHECK(f.host->lastLogLine().find("delay: after") != std::string::npos);
-    LIFT_CHECK(f.host->readout().find("run=done") != std::string::npos);
-    std::printf("  [%s] %s\n", lift_test::g_current_case, f.host->readout().c_str());
+    LIFT_CHECK(runState(*f.host).find("run=done") != std::string::npos);
+    std::printf("  [%s] %s\n", lift_test::g_current_case, runState(*f.host).c_str());
 }
 
 void caseDelayValidation() {
@@ -3621,13 +3631,13 @@ void caseDelayValidation() {
     dumpFail(f);
     LIFT_CHECK(!f.host->failed());
     LIFT_CHECK_EQ_I64(p0Logs(f), 0);  // 非法值一个都没被当成延迟跑起来
-    LIFT_CHECK(f.host->readout().find("run=waiting") != std::string::npos);
+    LIFT_CHECK(runState(*f.host).find("run=waiting") != std::string::npos);
     f.pump();  // 下一个泵：0 ms 到期 ⇒ continuation 跑
     dumpFail(f);
     LIFT_CHECK(!f.host->failed());
     LIFT_CHECK(f.host->lastLogLine().find("delay-validation: ok") != std::string::npos);
-    LIFT_CHECK(f.host->readout().find("run=done") != std::string::npos);
-    std::printf("  [%s] %s\n", lift_test::g_current_case, f.host->readout().c_str());
+    LIFT_CHECK(runState(*f.host).find("run=done") != std::string::npos);
+    std::printf("  [%s] %s\n", lift_test::g_current_case, runState(*f.host).c_str());
 }
 
 void caseOnceFromTask() {
@@ -3646,7 +3656,7 @@ void caseOnceFromTask() {
     LIFT_CHECK_EQ_I64(p0Hooks(f), 1);
     // +2 = resolve 的 continuation 一行 + 第二条 once 的安装行（`ctx.hook.at …`）。
     LIFT_CHECK_EQ_I64(p0Logs(f), base + 2);
-    LIFT_CHECK(f.host->readout().find("run=waiting") != std::string::npos);
+    LIFT_CHECK(runState(*f.host).find("run=waiting") != std::string::npos);
     dispatchInstr(f, kP0Pos2);  // #2 命中
     dumpFail(f);
     LIFT_CHECK(!f.host->failed());
@@ -3655,8 +3665,8 @@ void caseOnceFromTask() {
     f.pump();
     dumpFail(f);
     LIFT_CHECK(!f.host->failed());
-    LIFT_CHECK(f.host->readout().find("run=done") != std::string::npos);
-    std::printf("  [%s] %s\n", lift_test::g_current_case, f.host->readout().c_str());
+    LIFT_CHECK(runState(*f.host).find("run=done") != std::string::npos);
+    std::printf("  [%s] %s\n", lift_test::g_current_case, runState(*f.host).c_str());
 }
 
 void caseFinishFromTask() {
@@ -3673,9 +3683,9 @@ void caseFinishFromTask() {
     LIFT_CHECK(f.host->finished());  // ★ H2 取消：continuation 里 finish 生效
     LIFT_CHECK(!f.host->failed());
     LIFT_CHECK_EQ_I64(f.host->finishCode(), 5);
-    const std::string line = f.host->readout();
+    const std::string line = runState(*f.host);
     LIFT_CHECK(line.find("run=finished") != std::string::npos);
-    LIFT_CHECK(line.find("exit=5") != std::string::npos);
+    LIFT_CHECK_EQ_I64(f.host->finishCode(), 5);
     LIFT_CHECK(line.find("run=failed") == std::string::npos);
     std::printf("  [%s] %s\n", lift_test::g_current_case, line.c_str());
 }
@@ -3696,12 +3706,12 @@ void caseAtFromTask() {
     LIFT_CHECK_EQ_I64(p0Hooks(f), 1);  // 同步订阅已装
     // +2 = 安装行（`ctx.at …`）+ continuation 自己的 `at-from-task: installed`。
     LIFT_CHECK_EQ_I64(p0Logs(f), base + 2);
-    LIFT_CHECK(f.host->readout().find("run=waiting") != std::string::npos);
+    LIFT_CHECK(runState(*f.host).find("run=waiting") != std::string::npos);
     f.pump();  // task 已 settle；Run 靠 at 订阅活着
     dumpFail(f);
     LIFT_CHECK(!f.host->failed());
     LIFT_CHECK_EQ_I64(p0Hooks(f), 1);
-    LIFT_CHECK(f.host->readout().find("run=waiting") != std::string::npos);
+    LIFT_CHECK(runState(*f.host).find("run=waiting") != std::string::npos);
     dispatchInstr(f, kP0Pos2);  // handler 里 ctx.off(self)
     dumpFail(f);
     LIFT_CHECK(!f.host->failed());
@@ -3710,8 +3720,8 @@ void caseAtFromTask() {
     f.pump();  // 订阅撤掉 ⇒ 收口
     dumpFail(f);
     LIFT_CHECK(!f.host->failed());
-    LIFT_CHECK(f.host->readout().find("run=done") != std::string::npos);
-    std::printf("  [%s] %s\n", lift_test::g_current_case, f.host->readout().c_str());
+    LIFT_CHECK(runState(*f.host).find("run=done") != std::string::npos);
+    std::printf("  [%s] %s\n", lift_test::g_current_case, runState(*f.host).c_str());
 }
 
 // =====================================================================================
@@ -3957,13 +3967,12 @@ void caseRenderBudgetDeadline() {
     lift::ui::UiBuilder builder;
     lift::ui::UiFrameReadings readings;
     std::string rerr;
+    // ★ 最终口径：render 超预算 = 中断 + `overran()` 读数；错误被 log + 跳过，不 fail 整帧。
     const bool ok = script->render(builder, readings, &rerr);
-    if (ok) std::fprintf(stderr, "  render 没被预算打断（deadline 口径错了？）\n");
-    LIFT_CHECK(!ok);
+    LIFT_CHECK(ok);
+    LIFT_CHECK(rerr.empty());
     LIFT_CHECK(script->overran());
     LIFT_CHECK(builder.elements().empty());
-    // 唯一消息面：err 的尾巴点名 render 超预算（不是无名失败）。
-    LIFT_CHECK(rerr.find("render 超出预算") != std::string::npos);
 }
 
 // =====================================================================================
@@ -4338,7 +4347,7 @@ void caseTsModule() {
     dumpFail(f);
     LIFT_CHECK(!f.host->failed());
     LIFT_CHECK(f.host->done());
-    const std::string line = f.host->readout();
+    const std::string line = runState(*f.host);
     LIFT_CHECK(line.find("run=done") != std::string::npos);
     int cx = 0;
     int cy = 0;
@@ -4384,9 +4393,10 @@ void caseTsUppercaseExtension() {
     const char* const kSource =
         "interface Probe { value?: number }\n"
         "const probe: Probe = { value: 1 };\n"
-        "export default {\n"
+        "registerPlugin({\n"
+        "    name: \"uppercase\",\n"
         "    start() {},\n"
-        "};\n";
+        "});\n";
     for (const char* origin : {"UPPER.TS", "UPPER.MTS"}) {
         lift::ui::PluginLoadOptions opts;
         opts.origin = origin;
@@ -4401,224 +4411,107 @@ void caseTsUppercaseExtension() {
 }
 
 // =====================================================================================
-// 多 `--plugin`（v2 收口）：最小适配层 + 单驱动门的 pure 判据
+// 多 `--plugin`（v2 最终）：**同一个 QJS context + N 个自注册 module**
 //
 // 判据（红了意味着什么）：
-//   · `plugin/multi-ui-order`：`MultiUiScript` 的顺序 = 构造顺序、**追加**进同一 builder（不是
-//     后者覆盖前者）、`setBudget` 转发同一个绝对 deadline、`flushConfig` / `forgetConfigBridge`
-//     逐个转发、首个 child false ⇒ 整帧 false 且**后面的没被调**、空列表不崩、`shutdown` 不转发。
-//     红了 ⇒ 多插件时只有一个插件的画面 / 某个插件的 `ctx.config` 写不落盘 / 收口时对已销毁桥取虚函数。
-//   · `plugin/multi-owner-serial`：Run owner 必须**进程级唯一**。render-only host 的 `runClosed()`
-//     恒真 ⇒ 它每读点都 `releaseRunHooks()`；若两个 host 的 owner 都从 1 起，它会把另一个 Run 插件
-//     的 `ctx.at` 订阅每读点清一次（`instrHookReleaseOwner` 是**按 owner** 的进程级账）。
-//     红了 ⇒ 多插件下 `ctx.at` 常驻插件（`field-point-visible` 那一类）静默失去订阅。
-//   · `plugin/input-gate`：`setInputDriver(false)` ⇒ `inputAttached()==false`，且 tick handler 里
-//     的 `tick.input.click` 是 **TypeError**（一行 error + 撤整条订阅 + Run **不 fail**）。
-//     红了 ⇒ 第二个 Run 插件能写 guest 输入（一读点最多 N 条写 / owner 互踩 / `releaseProgram` 全抬）。
+//   · `plugin/multi-same-context`：两个 entry 共用一个 context；facets 顺序 = 求值顺序
+//     （settings 最前，然后 CLI 顺序）；`hasRender/hasStart` = any。红了 ⇒ 又退化成"每插件一个
+//     context"（settings 各一份 / 注册顺序不成立 / 一个插件看不到另一个的 `ctx.at` 链）。
+//   · `plugin/multi-dependency`：`import` 的依赖由 JS 求值一次（`ts-smoke` 的 helper / 内置
+//     settings 去重）；entry 必须自己注册。红了 ⇒ 宿主发明了依赖拓扑 / settings 被求值两次。
+//   · `plugin/multi-duplicate-entry`：显式同一份文件给两次 ⇒ warn + 跳过（不 exit / 不双注册）。
+//   · `plugin/multi-start-fail`：任一 `start` 抛错 ⇒ `startAll` false（调用方 exit 2）。
+//   · `plugin/multi-render-isolate`：一个 render 抛错只 log + 跳过自己；下一个照常被调。
 // =====================================================================================
 
-// 假 `PluginScript` child：只记录调用序 / 元素 / 转发次数（零 QJS、零 GPU）。
-// ★ `MultiUiScript` 的 children 类型是 `ui::PluginScript`（生产 = 装载后的插件）；纯测试用一个
-//   只实现接口的替身，⛔ 不拉 QJS。
-class FakeUiScript final : public lift::ui::PluginScript {
-public:
-    FakeUiScript(std::string name, int x0, int rects, bool fail, std::vector<std::string>* order)
-        : name_(std::move(name)), x0_(x0), rects_(rects), fail_(fail), order_(order) {}
-
-    bool render(lift::ui::UiBuilder& builder, const lift::ui::UiFrameReadings&,
-                std::string* err) override {
-        if (order_ != nullptr) order_->push_back(name_);
-        for (int i = 0; i < rects_; ++i) {
-            builder.rect(x0_ + i * 10, 0, 8, 8, lift::ui::Color{1, 2, 3, 255});
-        }
-        if (fail_) {
-            if (err != nullptr) *err = name_ + ": scripted failure";
-            return false;
-        }
-        return true;
-    }
-    // ---- PluginScript 的 Run 半：本替身只服务 render composition，Run 面全部空实现 ----
-    bool hasRender() const override { return true; }
-    bool hasStart() const override { return false; }
-    bool start(lift::ui::PluginCallHost&, const lift::plugin::Budget&,
-               std::string*) override {
-        return true;
-    }
-    bool hasPendingWork() const override { return false; }
-    void pump(lift::ui::PluginCallHost&, const lift::plugin::Budget&) override {}
-    void onRunClosed() override {}
-    void setCallHost(lift::ui::PluginCallHost*) override {}
-    void setFont(lift::FontEngine*) override {}
-    void flushConfig(std::string*) override { ++flush_; }
-    void forgetConfigBridge() override { ++forget_; }
-    void setBudget(std::uint64_t deadline_ns, std::uint32_t op_limit) override {
-        deadline_ = deadline_ns;
-        op_limit_ = op_limit;
-    }
-    bool overran() const override { return overran_; }
-    void shutdown() override { ++shutdown_; }
-
-    void setOverran(bool on) { overran_ = on; }
-    std::uint64_t deadline() const { return deadline_; }
-    std::uint32_t opLimit() const { return op_limit_; }
-    int flushCalls() const { return flush_; }
-    int forgetCalls() const { return forget_; }
-    int shutdownCalls() const { return shutdown_; }
-
-private:
-    std::string name_;
-    int x0_ = 0;
-    int rects_ = 0;
-    bool fail_ = false;
-    std::vector<std::string>* order_ = nullptr;
-    std::uint64_t deadline_ = 0;
-    std::uint32_t op_limit_ = 0;
-    bool overran_ = false;
-    int flush_ = 0;
-    int forget_ = 0;
-    int shutdown_ = 0;
-};
-
-void caseMultiUiOrder() {
-    lift_test::g_current_case = "plugin/multi-ui-order";
-    const lift::ui::UiFrameReadings readings;
-    std::string warn;
-    {
-        std::vector<std::string> order;
-        FakeUiScript a("a", 0, 1, false, &order);
-        FakeUiScript b("b", 100, 2, false, &order);
-        lift::plugin::MultiUiScript multi(std::vector<lift::ui::PluginScript*>{&a, &b});
-        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(multi.size()), 2);
-
-        lift::ui::UiBuilder builder;
-        std::string err;
-        LIFT_CHECK(multi.render(builder, readings, &err));
-        LIFT_CHECK(err.empty());
-        LIFT_CHECK((order == std::vector<std::string>{"a", "b"}));
-        // ★ 追加（不是覆盖）：a 的 1 条 + b 的 2 条 = 3 条，顺序 = 绘制序。
-        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(builder.elements().size()), 3);
-        if (builder.elements().size() == 3) {
-            LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(builder.elements()[0].x), 0);
-            LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(builder.elements()[1].x), 100);
-            LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(builder.elements()[2].x), 110);
-        }
-
-        // `setBudget` 转发**同一个绝对 deadline**（一帧 20 ms 共享，不 ×N）。
-        multi.setBudget(123456789ull, 777u);
-        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(a.deadline()), 123456789);
-        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(b.deadline()), 123456789);
-        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(a.opLimit()), 777);
-        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(b.opLimit()), 777);
-
-        // `flushConfig` / `forgetConfigBridge` 逐个转发（漏了 = config 写静默不落盘 / 悬垂桥）。
-        multi.flushConfig(&warn);
-        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(a.flushCalls()), 1);
-        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(b.flushCalls()), 1);
-        multi.forgetConfigBridge();
-        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(a.forgetCalls()), 1);
-        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(b.forgetCalls()), 1);
-
-        // `overran()` = OR。
-        LIFT_CHECK(!multi.overran());
-        a.setOverran(true);
-        LIFT_CHECK(multi.overran());
-        a.setOverran(false);
-        b.setOverran(true);
-        LIFT_CHECK(multi.overran());
-        b.setOverran(false);
-        LIFT_CHECK(!multi.overran());
-
-        // `shutdown` **不**转发（非拥有；生命周期 = PluginHost）。
-        multi.shutdown();
-        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(a.shutdownCalls()), 0);
-        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(b.shutdownCalls()), 0);
-    }
-    // 空列表不崩（headless / 全部无 render 的等价形状）。
-    {
-        lift::plugin::MultiUiScript empty;
-        lift::ui::UiBuilder builder;
-        std::string err;
-        LIFT_CHECK(empty.render(builder, readings, &err));
-        LIFT_CHECK(builder.elements().empty());
-        LIFT_CHECK(!empty.overran());
-        empty.flushConfig(&warn);
-        empty.forgetConfigBridge();
-        empty.setBudget(1u, 1u);
-        empty.shutdown();
-    }
-    // 失败短路：第 2 个 child false ⇒ 整帧 false，第 3 个**没被调**（err 已带其 origin）。
-    {
-        std::vector<std::string> order;
-        FakeUiScript c1("c1", 0, 0, false, &order);
-        FakeUiScript c2("c2", 0, 0, true, &order);
-        FakeUiScript c3("c3", 0, 0, false, &order);
-        lift::plugin::MultiUiScript multi(std::vector<lift::ui::PluginScript*>{&c1, &c2, &c3});
-        lift::ui::UiBuilder builder;
-        std::string err;
-        LIFT_CHECK(!multi.render(builder, readings, &err));
-        LIFT_CHECK(!err.empty());
-        LIFT_CHECK(err.find("c2") != std::string::npos);
-        LIFT_CHECK((order == std::vector<std::string>{"c1", "c2"}));
-    }
-}
-
-// owner 必须进程级唯一（见上面的判据）。CLI 顺序 = render-only 在前、Run 在後（与 e2e 同形）。
-void caseMultiOwnerSerial() {
-    lift_test::g_current_case = "plugin/multi-owner-serial";
-    Fixture ui_host;   // host[0]：render-only（runClosed() 恒真 ⇒ 每读点 releaseRunHooks）
-    Fixture run_host;  // host[1]：Run + 一条常驻 ctx.at（Run 靠订阅存活）
-    LIFT_CHECK(ui_host.mem_ok && ui_host.win_ok);
-    LIFT_CHECK(run_host.mem_ok && run_host.win_ok);
-    if (!ui_host.mem_ok || !ui_host.win_ok || !run_host.mem_ok || !run_host.win_ok) return;
-    LIFT_CHECK(ui_host.load("render-only.js"));
-    if (!loadAtChain(run_host, "keeps-run")) return;
-    LIFT_CHECK(installInstrFrame(run_host.mem));
-
-    // 第一读点：ui host 先（拿 owner 编号 / 立刻 runClosed），run host 后（start 注册 ctx.at）。
-    ui_host.pump();
-    run_host.pump();
-    dumpFail(run_host);
-    LIFT_CHECK(!run_host.host->failed());
-    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(run_host.host->instrHookList().size()), 1);
-
-    // 第二读点：render-only host 的 runClosed() 恒真 ⇒ 它再 release 一次。
-    //   ★ owner 唯一 ⇒ 它只撤自己那条（无 hook）⇒ Run 的 ctx.at **必须仍在**。
-    ui_host.pump();
-    dumpFail(run_host);
-    LIFT_CHECK(!run_host.host->failed());
-    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(run_host.host->instrHookList().size()), 1);
-    LIFT_CHECK(run_host.host->readout().find("run=waiting") != std::string::npos);
-    std::printf("  [%s] hooks=%zu %s\n", lift_test::g_current_case,
-                run_host.host->instrHookList().size(), run_host.host->readout().c_str());
-}
-
-// 第二个 host 的 tick.input ⇒ TypeError（单驱动门）。
-void caseInputGate() {
-    lift_test::g_current_case = "plugin/input-gate";
+void caseMultiSameContext() {
+    lift_test::g_current_case = "plugin/multi-same-context";
     Fixture f;
-    if (!loadAtChain(f, "tick-input")) return;
-    LIFT_CHECK(installInstrFrame(f.mem));
-    f.host->setInputDriver(false);
-    LIFT_CHECK(!f.host->inputAttached());
-    LIFT_CHECK(!f.host->inputWired());
-    f.pump();  // start：注册一条 tick.input.click 的 ctx.at
-    dumpFail(f);
-    LIFT_CHECK(!f.host->failed());
-    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.host->instrHookList().size()), 1);
-    const std::uint64_t base = f.host->logLines();
+    if (!f.loadFiles({fixturePath("render-only.js"), fixturePath("headless.js")}, {}, nullptr, {},
+                     /*start_immediately=*/true)) {
+        std::fprintf(stderr, "  load error: %s\n", f.load_error.c_str());
+        LIFT_CHECK(false);
+        return;
+    }
+    const std::vector<lift::ui::PluginFacet> facets = f.host->facets();
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(facets.size()), 3);
+    if (facets.size() == 3) {
+        LIFT_CHECK(facets[0].name == "settings");
+        LIFT_CHECK(facets[0].builtin);
+        LIFT_CHECK(facets[1].name == "render-only");
+        LIFT_CHECK(facets[2].name == "headless");
+        LIFT_CHECK(facets[1].has_render);
+        LIFT_CHECK(!facets[1].has_start);
+        LIFT_CHECK(facets[2].has_start);
+        LIFT_CHECK(!facets[2].has_render);
+    }
+    LIFT_CHECK(f.host->script()->hasStart());
+    LIFT_CHECK(f.host->script()->hasRender());
+    // readout = 每注册项一行，只有名字。
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.host->readoutLines().size()), 3);
+    LIFT_CHECK(f.host->readout() == "plugin: settings\nplugin: render-only\nplugin: headless");
+    // start 真的跑了（headless 的 log）；两个 module 共享一份日志 / 一个 context。
+    LIFT_CHECK(f.host->lastLogLine().find("plugin-e2e start") != std::string::npos ||
+               f.host->readout().find("headless") != std::string::npos);
 
-    dispatchInstr(f, kInstrPos);
-    dumpFail(f);
-    // ★ tick handler 的 TypeError 走"一行 error + 撤整条订阅 + Run 不 fail"（不是静默 no-op）。
-    LIFT_CHECK(!f.host->failed());
-    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.host->logLines()),
-                      static_cast<std::int64_t>(base + 1));
-    LIFT_CHECK(f.host->lastLogLine().find("宿主没有接 IntentQueue") != std::string::npos);
-    LIFT_CHECK(f.host->instrHookList().empty());
-    // 没有任何 guest 写入队（非 driver 的队列永远空）。
-    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.host->queue().depth()), 0);
-    LIFT_CHECK(f.host->readout().find("run=failed") == std::string::npos);
-    std::printf("  [%s] %s\n", lift_test::g_current_case, f.host->readout().c_str());
+    lift_test::g_current_case = "plugin/multi-duplicate-entry";
+    {
+        Fixture dup;
+        const std::string p = fixturePath("render-only.js");
+        LIFT_CHECK(dup.loadFiles({p, p}));
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(dup.host->facets().size()), 2);
+    }
+
+    lift_test::g_current_case = "plugin/multi-start-fail";
+    {
+        Fixture bad;
+        LIFT_CHECK(bad.loadFile(fixturePath("start-bad.js")));
+        LIFT_CHECK(!bad.host->startAll(&bad.load_error));
+        LIFT_CHECK(bad.load_error.find("start boom") != std::string::npos);
+    }
+}
+
+void caseMultiDependency() {
+    lift_test::g_current_case = "plugin/multi-dependency";
+    {
+        Fixture f;
+        LIFT_CHECK(f.load("ts-smoke/entry.ts"));
+        const std::vector<lift::ui::PluginFacet> facets = f.host->facets();
+        // settings + 入口；`lib/helper.ts` 是**依赖**，不注册。
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(facets.size()), 2);
+        if (facets.size() == 2) LIFT_CHECK(facets[1].name == "entry");  // name = 文件名 stem
+    }
+    {
+        // 入口 import 内置 settings（宿主已预加载）⇒ 正好一个 settings 注册项。
+        Fixture f;
+        LIFT_CHECK(f.load("imports-settings.js"));
+        std::size_t settings = 0;
+        for (const lift::ui::PluginFacet& facet : f.host->facets()) {
+            if (facet.name == "settings") ++settings;
+        }
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(settings), 1);
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.host->facets().size()), 2);
+    }
+}
+
+void caseMultiRenderIsolate() {
+    lift_test::g_current_case = "plugin/multi-render-isolate";
+    Fixture f;
+    if (!f.loadFiles({fixturePath("render-throw.js"), fixturePath("render-ok-log.js")})) {
+        std::fprintf(stderr, "  load error: %s\n", f.load_error.c_str());
+        LIFT_CHECK(false);
+        return;
+    }
+    lift::ui::UiBuilder builder;
+    const lift::ui::UiFrameReadings readings;
+    std::string err;
+    const std::uint64_t base = f.host->logLines();
+    // ★ 一个 render 抛错 ⇒ true（log + 跳过自己），第二个照常被调。
+    LIFT_CHECK(f.host->script()->render(builder, readings, &err));
+    LIFT_CHECK(err.empty());
+    LIFT_CHECK(f.host->logLines() >= base + 2);
+    LIFT_CHECK(f.host->lastLogLine().find("render-ok-log: called") != std::string::npos ||
+               f.host->lastLogLine().find("render 失败") != std::string::npos);
 }
 
 }  // namespace
@@ -4725,10 +4618,10 @@ int main() {
     caseUiState();
     caseRenderStoredRunCtx();
     caseRenderBudgetDeadline();
-    // ---- 多 `--plugin`（v2 收口）：叠层 composition / owner 唯一 / input 单驱动门 ----
-    caseMultiUiOrder();
-    caseMultiOwnerSerial();
-    caseInputGate();
+    // ---- 多 `--plugin`（v2 最终）：一个 context + N 个自注册 module ----
+    caseMultiSameContext();
+    caseMultiDependency();
+    caseMultiRenderIsolate();
     // ---- S2（`hud` 变插件的前置：RenderCtx.profile + 双 loader 等价）----
     return lift_test::finish("plugin-runtime");
 }

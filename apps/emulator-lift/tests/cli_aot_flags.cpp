@@ -246,9 +246,7 @@ int main(int argc, char** argv) {
             {"plugin-param-duplicate", {"--plugin", "a.js", "--plugin-param", "k=1", "--plugin-param", "k=2"},
              "--plugin-param", "k"},
             {"plugin-param-shape", {"--plugin", "a.js", "--plugin-param", "novalue"}, "--plugin-param", "k=v"},
-            // ★ 多 `--plugin`：**同一份 spec 重复** ⇒ exit 2（装两次 = 两套 QJS / 两遍回调 /
-            //   双份 render；`--plugin-param` 是全局的，没有合法用法）。
-            {"plugin-duplicate-same", {"--plugin", "a.js", "--plugin", "a.js"}, "重复", "a.js"},
+            // ★ 重复 `--plugin` 不再在 CLI 面 exit 2（由装载器 canonical realpath warn + skip）。
             // ★ F6 的另一半：`--plugin-param` 没有 `--plugin` ⇒ 它**没有消费者**，⛔ 不许静默忽略。
             {"plugin-param-without-plugin", {"--plugin-param", "k=v"}, "--plugin-param", "--plugin"},
         };
@@ -263,22 +261,23 @@ int main(int argc, char** argv) {
         }
     }
 
-    // ---- ①⁰⁰' 多 `--plugin`：**两份不同 spec 不再被 CLI 拒**（顺序 = 调用顺序）----
+    // ---- ①⁰⁰' 多 `--plugin`：**两份不同 / 同一份 spec 都不再被 CLI 拒** ----
     //   判据（红了意味着什么）：`--plugin` 仍然只收一份（第二份被静默丢掉 / 被当成 CLI 冲突）——
-    //   用户给了两个插件，实际只跑了一个，而且**没有症状**。
-    //   ★ 本用例只判"不是 CLI 冲突"：两份路径都过了解析后，失败点是后面的执行源 / GPU（没有 --exe）。
+    //   用户给了两个插件，实际只跑了一个，而且**没有症状**。重复的同一份由装载器 warn + skip。
+    //   ★ 本用例只判"不是 CLI 冲突"：路径都过了解析后，失败点是后面的执行源 / GPU（没有 --exe）。
     g_current_case = "plugin-multi-specs-accepted";
     {
-        const ChildResult r =
-            runChild(exe, {"--plugin", "a.js", "--plugin", "b.js"}, childOptions(root));
-        LIFT_CHECK(r.started);
-        LIFT_CHECK(!r.timed_out);
-        // 仍是非 0（没有 --exe；即使有执行源，两份 a.js / b.js 也不存在 ⇒ 装载失败），
-        // 但**不是** CLI 面的拒绝 —— 判据只看"两份都过了 CLI / 解析"。
-        LIFT_CHECK(r.exit_code != 0);
-        LIFT_CHECK(r.err.find("两份不同的 spec") == std::string::npos);
-        LIFT_CHECK(r.err.find("未知参数") == std::string::npos);
-        LIFT_CHECK(r.err.find("重复给了同一份") == std::string::npos);
+        for (const std::vector<std::string>& args :
+             {std::vector<std::string>{"--plugin", "a.js", "--plugin", "b.js"},
+              std::vector<std::string>{"--plugin", "a.js", "--plugin", "a.js"}}) {
+            const ChildResult r = runChild(exe, args, childOptions(root));
+            LIFT_CHECK(r.started);
+            LIFT_CHECK(!r.timed_out);
+            // 仍是非 0（没有 --exe / 文件不存在 ⇒ 后面的失败），但**不是** CLI 面的拒绝。
+            LIFT_CHECK(r.exit_code != 0);
+            LIFT_CHECK(r.err.find("未知参数") == std::string::npos);
+            LIFT_CHECK(r.err.find("重复给了同一份") == std::string::npos);
+        }
     }
 
     // ---- ①⁰¹ S1 `--plugin <id>`：找不到 ⇒ **启动即 exit 2** + 列出搜过的根 / 每个候选 ----

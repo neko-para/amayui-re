@@ -97,26 +97,6 @@ std::size_t countOccurrences(const std::string& text, const std::string& needle)
     return n;
 }
 
-// readout 的 `calls=`（找不到 / 不是数字 ⇒ -1；⛔ 不把"没找到"当 0）。
-// ★ 必须**从 `plugin    : ` 那一行**往后找：启动读数里的 `services  : … calls=yes …` 也含
-//   `calls=` 这个子串（但它不是计数）—— 直接从 0 找会拿到 `yes` ⇒ 永远判 -1。
-std::int64_t readoutCalls(const std::string& out) {
-    const std::size_t line = out.find("plugin    : ");
-    if (line == std::string::npos) return -1;
-    const std::string key = "calls=";
-    std::size_t at = out.find(key, line);
-    if (at == std::string::npos) return -1;
-    at += key.size();
-    std::int64_t value = 0;
-    bool any = false;
-    while (at < out.size() && out[at] >= '0' && out[at] <= '9') {
-        value = value * 10 + (out[at] - '0');
-        ++at;
-        any = true;
-    }
-    return any ? value : -1;
-}
-
 // 第一行含 `field-points:` 的 stderr 行（⛔ 不编：没有就返回空串，由断言点名）。
 std::string firstFieldPointsLine(const std::string& err) {
     const std::size_t at = err.find("field-points:");
@@ -250,26 +230,19 @@ int main(int argc, char** argv) {
         LIFT_SKIP("GPU / 窗口初始化不成立（headless 也要 GPU device）");
     }
 
-    // ---- 常驻：进程按 `--time-limit` 收口（⛔ 不是 done / finished / failed）----
-    if (r.exit_code != 0 || r.out.find("run=waiting") == std::string::npos) {
+    // ---- 常驻：进程按 `--time-limit` 收口（readout 只剩名字；状态看摘要 / 插件日志）----
+    if (r.exit_code != 0 || r.out.find("stop      : time-limit") == std::string::npos) {
         std::fprintf(stderr, "  stdout:\n%s\n  stderr:\n%s\n", r.out.c_str(), r.err.c_str());
     }
     LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(r.exit_code), 0);
-    LIFT_CHECK(r.out.find("plugin    : ") != std::string::npos);
-    LIFT_CHECK(r.out.find("field-point-visible.ts") != std::string::npos);
-    LIFT_CHECK(r.out.find("entry=default") != std::string::npos);
-    LIFT_CHECK(r.out.find("callbacks=yes") != std::string::npos);
-    LIFT_CHECK(r.out.find("run=waiting") != std::string::npos);   // ★ 常驻（Run 还没收口）
-    LIFT_CHECK(r.out.find("run=failed") == std::string::npos);
-    LIFT_CHECK(r.out.find("run=done") == std::string::npos);
-    LIFT_CHECK(r.out.find("run=finished") == std::string::npos);
+    LIFT_CHECK(r.out.find("plugin: settings") != std::string::npos);
+    LIFT_CHECK(r.out.find("plugin: field-point-visible") != std::string::npos);
     LIFT_CHECK(r.out.find("stop      : time-limit") != std::string::npos);
-    // readout 只一行（⛔ 不是每帧 / 每读点一行；`AGENTS.md` §12.8 第 3 条）。
-    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(countOccurrences(r.out, "plugin    : ")), 1);
-    const std::int64_t calls = readoutCalls(r.out);
-    // ★ 位置触发只在玩家进 FIELD 时 fire；headless 停在标题 ⇒ 只有 start 那一次回调。
-    if (calls < 1) std::fprintf(stderr, "  calls=%lld（至少要有 start）\n", static_cast<long long>(calls));
-    LIFT_CHECK(calls >= 1);
+    // readout 每个注册项一行（⛔ 不是每帧 / 每读点一行；`AGENTS.md` §12.8 第 3 条）。
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(countOccurrences(r.out, "plugin: settings")), 1);
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(countOccurrences(r.out, "plugin: field-point-visible")), 1);
+    // ★ 插件自己的日志面仍在（start 注册 = 至少一行 `[plugin field-point-visible]`）。
+    LIFT_CHECK(r.err.find("[plugin field-point-visible]") != std::string::npos);
 
     // ---- 不自驱：没有 boot / load / input 的行（stdout 与 stderr 都查）----
     for (const char* token : kForbiddenOutput) {

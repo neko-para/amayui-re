@@ -21,6 +21,7 @@ const FORBIDDEN = [
 ];
 
 const plugin = {
+    name: "render-surface",
     render(ctx) {
         const bad = [];
         // ★ 精确成员表：多一个 / 少一个都红（`Object.keys` 是这个判据的唯一来路）。
@@ -49,4 +50,4 @@ const plugin = {
     },
 };
 
-export default plugin;
+registerPlugin(plugin);

@@ -8,6 +8,7 @@
 let badField = "__BAD__";
 
 const plugin = {
+    name: "draw-bad-style",
     render(ctx) {
         switch (badField) {
             case "rect.stroke":
@@ -45,4 +46,4 @@ const plugin = {
     },
 };
 
-export default plugin;
+registerPlugin(plugin);

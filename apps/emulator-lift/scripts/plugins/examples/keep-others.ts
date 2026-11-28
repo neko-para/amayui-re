@@ -75,6 +75,6 @@ function render(rctx: RenderCtx): void {
     rctx.draw.rect(HUD_X, HUD_Y, HUD_W, HUD_H, { fill: HUD_FILL });
 }
 
-const plugin = { render, start } satisfies PluginModule;
+const plugin = { name: "keep-others", render, start } satisfies PluginModule;
 
-export default plugin;
+registerPlugin(plugin);

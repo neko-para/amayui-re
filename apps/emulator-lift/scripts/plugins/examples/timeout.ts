@@ -46,6 +46,6 @@ function start(ctx: RunCtx): void {
     log.info("info", "timeout: task registered; timeoutMs is a failure deadline");
 }
 
-const plugin = { start } satisfies PluginModule;
+const plugin = { name: "timeout", start } satisfies PluginModule;
 
-export default plugin;
+registerPlugin(plugin);

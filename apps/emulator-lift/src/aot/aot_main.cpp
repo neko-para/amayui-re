@@ -23,8 +23,7 @@
 
 #include "aot/aot_dispatch.h"
 #include "aot/aot_host.h"
-#include "plugin/multi_plugin.h"     // 多 `--plugin`：读点 fanout + 叠层 composition
-#include "plugin/plugin_host.h"      // C2a：QJS 插件（--plugin，可重复）的宿主适配器
+#include "plugin/plugin_host.h"      // C2a：QJS 插件（--plugin，可重复；一个 context + N 个自注册 module）
 #include "plugin/plugin_search.h"    // S1：`--plugin <id|path>` 的**纯**解析器（id 只查两个白名单根）
 #include "runtime/capability.h"      // ★ 能力面（`caps=` 的**唯一真源**：与 hello 同一张表）
 #include "runtime/control.h"          // 控制层端点（`--control-root`；PIMPL，⛔ 不含 beast / nlohmann）
@@ -163,8 +162,9 @@ void usage() {
         "  --overlay                  左上角调试 HUD（等价于 --plugin hud + 要求窗口）\n"
         "%s"
         "  --ui-input=consume|pass    注入点击是否也过叠层命中路由（缺省 consume；也收 --ui-input consume|pass）\n"
-        "  --plugin <id|path>         装载一个 ES module 插件（可重复；按 CLI 顺序调用；同一份重复 ⇒ exit 2）\n"
-        "  （多个 --plugin：只有第一个有 start 的插件能用 tick.input；render 按命令行顺序叠加）\n"
+        "  --plugin <id|path>         装载一个 ES module 插件（可重复；全部在**同一个 QJS context**；\n"
+        "                             模块顶层 registerPlugin；重复的同一份文件 ⇒ warn + 跳过）\n"
+        "  （多个 --plugin：start / render 都按注册顺序；tick.input 全插件共享一个队列）\n"
         "  --plugin-param k=v         给插件的只读参数（可重复；重复 key ⇒ exit 2；多个 --plugin 时全局共享）\n"
         "  --overlay-index <dir>      ADV 日文反查索引目录（缺省 = 按 exe 目录自动找 dist/adv-overlay；\n"
         "                             命中时打一行 `--overlay-index ⇒ <path>`；⛔ 不猜 appdata）\n"
@@ -664,31 +664,19 @@ int main(int argc, char** argv) {
             overlay_flag = true;
         } else if (a == "--plugin") {
             // ★ C2a：ES module 插件（`export default { render?, start? }`）。
-            //   · **可重复**：不同 spec ⇒ 追加（顺序 = 调用顺序；多插件 = N 个独立宿主）。
-            //   · **同一份 spec 重复 ⇒ exit 2**（装两次 = 两套 QJS / 两遍回调 / 双份 render；
-            //     `--plugin-param` 是全局的，无法给两份不同参数 ⇒ 没有任何合法用法）。
-            //     解析后**归一化路径**再撞也在下面拒（`a.js` vs `./a.js`）。
+            //   · **可重复**：不同 spec ⇒ 追加（顺序 = 注册顺序；全部共享**一个** QJS context）。
+            //   · 同一份文件重复（canonical realpath 相同）由 `PluginHost::initFromFiles` **warn +
+            //     跳过**（⛔ 不再 exit 2）。不同文件一律照装。
             //   · ⛔ **不**设 `overlay`（D-C2-5：是否开窗由 `--present` 决定 ⇒ headless 也能跑）；
             //   · ⛔ **不**进 `present_window_flag`（见下面的注释）。
             std::string v;
             if (!needValue("--plugin", &v)) return 2;
             // ★ S1 复审：显式空串 ⇒ **exit 2**（⛔ 不静默当成"没有插件"）。
-            //   空串既不是 id（`^[A-Za-z0-9_-]{1,64}$` 要求至少 1 个字符）也不是可装载的路径；
-            //   旧实现会因 `plugin_specs.empty()` 整块跳过 ⇒ "我明明给了 --plugin 却没生效"。
             if (v.empty()) {
                 std::fprintf(stderr,
                              "emulator-lift-aot: --plugin 需要 id 或路径（收到空串）⇒ exit 2"
                              "（空串不是 id：id 只匹配 ^[A-Za-z0-9_-]{1,64}$；路径见 --help）\n");
                 return 2;
-            }
-            for (const std::string& existing : plugin_specs) {
-                if (existing == v) {
-                    std::fprintf(stderr,
-                                 "emulator-lift-aot: --plugin 重复给了同一份 spec（`%s`）⇒ exit 2"
-                                 "（同一插件装两次 = 两套 QJS / 两遍回调 / 双份 render；⛔ 不静默去重）\n",
-                                 v.c_str());
-                    return 2;
-                }
             }
             plugin_specs.push_back(v);
         } else if (a == "--plugin-param") {
@@ -980,20 +968,8 @@ int main(int argc, char** argv) {
             plugin_paths.push_back(resolved.path);
         }
     }
-    // ★ 跨 spec 去重（**必须**：`--plugin hud --plugin <abs>/hud.js` 会装两份、画面双 HUD）。
-    //   比较的是**归一化后的装载路径**（`a.js` vs `./a.js` / 大写盘符能合并）。
-    for (std::size_t i = 0; i < plugin_paths.size(); ++i) {
-        const std::string normalized = normalizePluginPath(plugin_paths[i]);
-        for (std::size_t j = 0; j < i; ++j) {
-            if (normalizePluginPath(plugin_paths[j]) == normalized) {
-                std::fprintf(stderr,
-                             "emulator-lift-aot: --plugin 重复给了同一份插件（归一化后同路径：`%s` / `%s`）"
-                             "⇒ exit 2（⛔ 不静默去重）\n",
-                             plugin_paths[j].c_str(), plugin_paths[i].c_str());
-                return 2;
-            }
-        }
-    }
+    // ★ 跨 spec 去重 = **装载器**的事（`PluginHost::initFromFiles` 按 canonical realpath warn + skip）。
+    //   ⛔ 不在 CLI 面 exit 2：用户显式重复同一份是"无操作"，不是启动错误。
     // ★ S2 复审 minor 1：**解析结果是不是内置 hud**（预设 / `--plugin hud` / 显式给内置 hud 路径）。
     //   ⇒ ⑤' 不打"HUD 已被插件的 render 取代"（那对同一份 HUD 是假话；多插件时"列表里含 hud"
     //   同样不是"取代" —— hud 只是其中一个脚本）。
@@ -1294,51 +1270,37 @@ int main(int argc, char** argv) {
     //     两条命令面互斥（D-C2-2），所以这里只有一条会装配。
     //   ★ 顺序照测绘 §3.3：`init`（= 编译 + 沙箱，⛔ 不调 start）→ `attachMemory`（Edit/Read）→
     //     `setReadPointObserver`（装配点必须在**循环外**）→ `stop_requested`。
-    //   ★ **多 `--plugin`**（用户口径：N 个独立插件，宿主顺序调用每一个）：
-    //     每个 host 一份 QJS context / Run 状态 / queue / executor；只有三处"单例"约束：
-    //       ① input 驱动 = 第一个有 `start` 的 host（`setInputDriver`）；
-    //       ② 叠层 composition = 一个 `MultiUiScript`（⑤' adopt 一次）；
-    //       ③ stop 汇总 = 一个 `plugin_quit`（每 host `quit()` write-through）。
+    //   ★ **多 `--plugin`**（用户口径：所有插件共享**一个** QJS context；N 个自注册 module）：
+    //     一个 `PluginHost` / 一份 queue / executor / config；`start` / `render` / `ctx.at` 都按
+    //     注册顺序在同一个 context 里跑。
     //   ★ ⛔ 不装在 `aot_run.cpp` / `machine.cpp`（守卫：执行循环里 0 命中 pump 词）。
-    //   ★ 声明顺序 = 析构逆序：`plugin_ui` 最后声明 ⇒ 最先析构（hosts 还活着时先解引用完）；
-    //     `plugin_quit` / `plugin_observer` / `plugin_ptrs` 都先于 `plugin_hosts` 声明。
-    std::vector<std::unique_ptr<lift::plugin::PluginHost>> plugin_hosts;
-    std::vector<lift::plugin::PluginHost*> plugin_ptrs;
+    //   ★ `plugin_quit` 声明在 `plugin_host` 之后 ⇒ 先于 host 析构（host 的 `stop_flag_` 不悬垂）；
+    //     窗口 sink 只持有 host 的指针，run 收口时已 `releaseOverlayScript`。
+    // ★ **一个** `PluginHost`（一个 QJS context + N 个自注册 module）。全部 `--plugin` 共享它。
+    std::unique_ptr<lift::plugin::PluginHost> plugin_host;
     bool plugin_quit = false;
-    lift::plugin::MultiReadPointObserver plugin_observer;
-    std::unique_ptr<lift::plugin::MultiUiScript> plugin_ui;
     if (!plugin_paths.empty()) {
-        plugin_hosts.reserve(plugin_paths.size());
-        for (std::size_t i = 0; i < plugin_paths.size(); ++i) {
-            plugin_hosts.push_back(std::make_unique<lift::plugin::PluginHost>());
-        }
-        for (auto& h : plugin_hosts) plugin_ptrs.push_back(h.get());
+        plugin_host = std::make_unique<lift::plugin::PluginHost>();
 
-        // ★ ① `ctx.appdata`（每 host 一个独立实例、**同一根**）：根由宿主绝对化
-        //   （`Vfs::setAppDataDir` 存的是 CLI 原串）。没有 `--appdata` ⇒ `available=false`（正常）；
-        //   根不可用 / 落在安装树 ⇒ 一行 warn + 继续 —— 插件能力缺失不是启动失败（⛔ 不 exit 2）。
-        for (auto& h : plugin_hosts) {
+        // ★ ① `ctx.appdata`：根由宿主绝对化（`Vfs::setAppDataDir` 存的是 CLI 原串）。
+        //   没有 `--appdata` ⇒ `available=false`（正常）；根不可用 / 落在安装树 ⇒ 一行 warn + 继续
+        //   —— 插件能力缺失不是启动失败（⛔ 不 exit 2）。
+        {
             std::string appdata_err;
-            if (!h->attachAppData(appdata_dir, game_dir, &appdata_err)) {
+            if (!plugin_host->attachAppData(appdata_dir, game_dir, &appdata_err)) {
                 std::fprintf(stderr, "emulator-lift-aot: [plugin] ctx.appdata 不可用：%s\n",
                              appdata_err.c_str());
             }
         }
-        // ★ ② `ctx.config`（2026-11-25 / 多插件裁决 §2-④）：`<--appdata>/plugin-config.json`
-        //   （appdata 根；⛔ 不在 SAVE/）。**一个 appdata ⇒ 一个 `PluginConfig` 实例**：
-        //   只让 `hosts[0]` attach（坏 ⇒ exit 2），其余 `shareConfig`（一个内存文档 / 一个文件）。
-        //   ⛔ 每 host 各 attach 会让后写者用自己那份内存文档覆盖前写者（新域 / 新 key 静默丢失）。
-        //   ★ 必须在 `initFromFile` **之前**读：配置文件的形状坏 = **装载失败**（exit 2，与
+        // ★ ② `ctx.config`（2026-11-25）：`<--appdata>/plugin-config.json`（appdata 根；⛔ 不在 SAVE/）。
+        //   ★ 必须在 `initFromFiles` **之前**读：配置文件的形状坏 = **装载失败**（exit 2，与
         //   `--plugin-param` 形状错误同口径），⛔ 不像 appdata 那样降级。
         {
             std::string config_err;
-            if (!plugin_hosts[0]->attachConfig(&config_err)) {
+            if (!plugin_host->attachConfig(&config_err)) {
                 std::fprintf(stderr, "emulator-lift-aot: --plugin 配置装载失败（exit 2）：%s\n",
                              config_err.c_str());
                 return 2;
-            }
-            for (std::size_t i = 1; i < plugin_hosts.size(); ++i) {
-                plugin_hosts[i]->shareConfig(plugin_hosts[0]->configStore());
             }
         }
         // ★ ③ B / C（2026-11-28）：`ctx.patch` 的 ADV 日文反查索引。显式 `--overlay-index` **最高**；
@@ -1397,118 +1359,65 @@ int main(int argc, char** argv) {
             }
         }
         if (!patch_dir.empty()) {
-            for (auto& h : plugin_hosts) {
-                std::string patch_err;
-                if (!h->attachPatchIndex(patch_dir, &patch_err)) {
-                    std::fprintf(stderr, "emulator-lift-aot: [plugin] ctx.patch 不可用：%s\n",
-                                 patch_err.c_str());
+            std::string patch_err;
+            if (!plugin_host->attachPatchIndex(patch_dir, &patch_err)) {
+                std::fprintf(stderr, "emulator-lift-aot: [plugin] ctx.patch 不可用：%s\n",
+                             patch_err.c_str());
+                std::fflush(stderr);
+            } else {
+                // 部分可用（manifest 有 mismatch）也要说出来：那是"有些脚本查不到"的唯一消息面。
+                const std::string patch_note = plugin_host->patchReason();
+                if (!patch_note.empty()) {
+                    std::fprintf(stderr, "emulator-lift-aot: [plugin] ctx.patch：%s\n",
+                                 patch_note.c_str());
                     std::fflush(stderr);
-                } else {
-                    // 部分可用（manifest 有 mismatch）也要说出来：那是"有些脚本查不到"的唯一消息面。
-                    const std::string patch_note = h->patchReason();
-                    if (!patch_note.empty()) {
-                        std::fprintf(stderr, "emulator-lift-aot: [plugin] ctx.patch：%s\n",
-                                     patch_note.c_str());
-                        std::fflush(stderr);
-                    }
                 }
             }
         }
-        // ★ ④ 装载（每 host；**第 N 个失败 ⇒ 整体 exit 2**，⛔ 不降级成"装了 N-1 个"——
-        //   用户显式要的插件没跑却继续跑 = 无症状的错）。文案在 N>1 时点名第几个。
-        for (std::size_t i = 0; i < plugin_hosts.size(); ++i) {
-            std::string plugin_err;
-            if (!plugin_hosts[i]->initFromFile(plugin_paths[i], plugin_params, host.uiHostOps(),
-                                               &plugin_err)) {
-                if (plugin_hosts.size() == 1) {
-                    std::fprintf(stderr, "emulator-lift-aot: --plugin 装载失败（exit 2）：%s\n",
-                                 plugin_err.c_str());
-                } else {
-                    std::fprintf(stderr,
-                                 "emulator-lift-aot: --plugin 装载失败（第 %zu/%zu 个，exit 2）：%s\n",
-                                 i + 1, plugin_hosts.size(), plugin_err.c_str());
-                }
-                return 2;
-            }
-            // ★ Edit / EngineRead：`host.cpu().mem`（`init()` 之后才可读）。
-            plugin_hosts[i]->attachMemory(*host.cpu().mem);
-            // ★ **回调边界**（2026-11-22）：插件 executor 与控制层输入队列走**同一条**帧线 ——
-            //   `presenter.frameCount()`（`present.cpp` 在 `++frame_count_` 同一刻 +1；拉取）。
-            //   ⇒ `ctx.input.click` 的抬起同样要跨过一个完整 guest 回调（闸门 ②′；阈值只有
-            //   `PointerCore::kCallbackFramesBeforeRelease` 一份）。⛔ 不按插件 / 场景开特判。
-            //   （driver 用；非 driver 的队列永远空 ⇒ 无害。）
-            plugin_hosts[i]->executor().setFrameSource(&host, &presentFrameCount);
+        // ★ ④ 装载（**一个 context**：内置 settings 先求值，再按 CLI 顺序求值 entry）。
+        //   任一失败 ⇒ 整体 exit 2（⛔ 不降级成"装了 N-1 个"）。
+        std::string plugin_err;
+        if (!plugin_host->initFromFiles(plugin_paths, plugin_params, host.uiHostOps(), &plugin_err,
+                                        exeDirOf(args.empty() ? std::string() : args[0]))) {
+            std::fprintf(stderr, "emulator-lift-aot: --plugin 装载失败（exit 2）：%s\n",
+                         plugin_err.c_str());
+            return 2;
         }
-        // ★ ⑤ input 单驱动（§2-①）：**第一个有 `start` 的 host**（不是第一个 `--plugin`：
-        //   纯 render 插件没有输入面，让它当 driver 只会让真正的 Run 插件失去 input）。
-        std::size_t input_driver = plugin_hosts.size();
-        for (std::size_t i = 0; i < plugin_hosts.size(); ++i) {
-            const lift::ui::PluginScript* s = plugin_hosts[i]->script();
-            if (s != nullptr && s->hasStart()) {
-                input_driver = i;
-                break;
-            }
-        }
-        for (std::size_t i = 0; i < plugin_hosts.size(); ++i) {
-            plugin_hosts[i]->setInputDriver(i == input_driver);
-        }
-        if (plugin_hosts.size() > 1 && input_driver < plugin_hosts.size()) {
-            std::fprintf(stderr,
-                         "[plugin] 多个插件：只有第 %zu 个（%s）能写 guest 输入（tick.input）；其余为只读\n",
-                         input_driver + 1, plugin_paths[input_driver].c_str());
-            std::fflush(stderr);
-        }
-        // ★ ⑥ readout 标签：N=1 保持 `plugin    `（逐字节不变）；N>1 用 `plugin[i] `。
-        for (std::size_t i = 0; i < plugin_hosts.size(); ++i) {
-            plugin_hosts[i]->setReadoutLabel(plugin_hosts.size() == 1
-                                                 ? std::string("plugin    ")
-                                                 : "plugin[" + std::to_string(i) + "] ");
-        }
-        // ★ ⑦ 读点观察者：单指针 + **一个** `MultiReadPointObserver` 顺序 fanout（循环外、run 之前）。
-        plugin_observer.setHosts(plugin_ptrs);
-        host.cpu().windows->setReadPointObserver(&plugin_observer);
-        // ★ ⑧ stop 汇总（§2-③ / §4-⑤）：mirror **无条件装在所有 host 上**（`quit()` 不装 mirror
-        //   就不汇总）；`any_start` 只决定 `run_opts.stop_requested` 接不接。
-        //   ★ 只有**有 Run**（`start`）的插件才可能调 `ctx.quit`（`RenderCtx` 没有 `quit`）⇒
-        //     纯 render 插件（含内置 `hud`）不覆盖 `run_opts.stop_requested`（否则 `--overlay`
-        //     的输入队列会被一个永远为 false 的 flag 顶掉）。
-        for (auto& h : plugin_hosts) h->setStopFlag(&plugin_quit);
-        const bool any_start = input_driver < plugin_hosts.size();
-        if (any_start) {
+        // ★ Edit / EngineRead：`host.cpu().mem`（`init()` 之后才可读）。
+        plugin_host->attachMemory(*host.cpu().mem);
+        // ★ **回调边界**（2026-11-22）：插件 executor 与控制层输入队列走**同一条**帧线 ——
+        //   `presenter.frameCount()`（`present.cpp` 在 `++frame_count_` 同一刻 +1；拉取）。
+        plugin_host->executor().setFrameSource(&host, presentFrameCount);
+        // ★ ⑤ stop 汇总（**必须在 start 之前**：`start` 里就可能 `ctx.quit`）。
+        plugin_host->setStopFlag(&plugin_quit);
+        if (plugin_host->script() != nullptr && plugin_host->script()->hasStart()) {
             run_opts.stop_requested = &plugin_quit;
             run_opts.stop_detail = "plugin: quit";
         }
+        // ★ ⑥ 按注册顺序逐个 `start(ctx)`（**加载期**；任一失败 ⇒ exit 2，⛔ 不强行启动）。
+        if (!plugin_host->startAll(&plugin_err)) {
+            std::fprintf(stderr, "emulator-lift-aot: --plugin start 失败（exit 2）：%s\n",
+                         plugin_err.c_str());
+            return 2;
+        }
+        // ★ ⑦ 读点观察者：**一个** host（`WindowManager` 只收一个观察者）。
+        host.cpu().windows->setReadPointObserver(plugin_host.get());
         // ★ ⑨ D-C2-5：有 `render` 但 headless ⇒ **允许**执行（`render` 永不调用），一次性 stderr 说明。
         //   ⛔ 不 exit 2：CLI 阶段还不知道模块有没有 render；启动后知道了也只警告一次。
-        //   ★ N=1 逐字保留原句；N>1 逐 host 点名。
-        if (present_mode == "headless") {
-            for (std::size_t i = 0; i < plugin_hosts.size(); ++i) {
-                const lift::ui::PluginScript* s = plugin_hosts[i]->script();
-                if (s == nullptr || !s->hasRender()) continue;
-                if (plugin_hosts.size() == 1) {
-                    std::fputs("[plugin] render is defined but no window; it will not be called\n", stderr);
-                } else {
-                    std::fprintf(stderr,
-                                 "[plugin] plugin[%zu] %s: render is defined but no window; it will not "
-                                 "be called\n",
-                                 i, plugin_paths[i].c_str());
-                }
-            }
+        if (present_mode == "headless" && plugin_host->script() != nullptr &&
+            plugin_host->script()->hasRender()) {
+            std::fputs("[plugin] render is defined but no window; it will not be called\n", stderr);
             std::fflush(stderr);
         }
-        // ★ S2 复审 minor 7：`--overlay` 预设装到的 hud **没有 render** ⇒ 叠层不会出现
-        //   （预设路径 N 恒为 1）。一次性说清（⛔ 静默无 HUD）。
-        if (overlay_preset_hud && plugin_hosts[0]->script() != nullptr &&
-            !plugin_hosts[0]->script()->hasRender()) {
+        // ★ S2 复审 minor 7：`--overlay` 预设装到的 hud **没有 render** ⇒ 叠层不会出现。
+        if (overlay_preset_hud && plugin_host->script() != nullptr &&
+            !plugin_host->script()->hasRender()) {
             std::fputs("[plugin] --overlay 的 hud 没有 render：叠层不会出现（检查 scripts/ui/hud.js）\n",
                        stderr);
             std::fflush(stderr);
         }
         // ★ ⑩ D2（2026-11-25）：经典回退 HUD 的 `host.config` 也必须有桥（同一个 `PluginHost`）。
-        //   位置 = 插件宿主建好之后、**第一帧渲染之前**（与 ⑤ 的 `setUiHostOps` 同一时刻）；
-        //   有 / 没有 render 的插件都挂（`--overlay` + 无 render 的插件 = 经典侧的唯一用法）。
-        //   ★ 多插件：桥用 **hosts[0]**（所有 host 已共享同一份 config ⇒ 语义一致）。
-        host.setConfigBridge(plugin_hosts[0]->config());
+        host.setConfigBridge(plugin_host->config());
     }
 
     // ---- ③' AGERC.DLL：真实 guest 模块（口径同已退役解释器臂 `main.cpp`：`--game-dir` 下那份，走 VFS 解析）----
@@ -1597,15 +1506,17 @@ int main(int argc, char** argv) {
         //     adopt 再丢掉"的那一段；同一时刻只有一个 QJS context（合同 §6 行 9 / 11）。
         //   ★ `--plugin`（有 render）**不隐含** `--overlay`（D-C2-5：headless 照样能跑）⇒ 窗口档由
         //     这里打开叠层；headless 走上面的 D-C2-5 警告，不 adopt、不建字体。
-        //   ★ **多 `--plugin`**（§2-②）：`adoptOverlayScript` 只接**一个** `UiScript` ⇒ 把有
-        //     `render` 的插件合成一个 `MultiUiScript`（顺序 = CLI 顺序），**adopt 一次**；
-        //     ⛔ 不循环 adopt（第二次会覆盖第一次 ⇒ 只剩最后一个插件的画面）。
-        std::vector<lift::ui::PluginScript*> render_scripts;
-        for (auto& h : plugin_hosts) {
-            lift::ui::PluginScript* s = h->script();
-            if (s != nullptr && s->hasRender()) render_scripts.push_back(s);
+        //   ★ **一个 QJS context + N 个注册项**：`PluginScript` 自己按注册顺序逐个 render
+        //     （每个单独 catch / 错误隔离）⇒ 直接 adopt **一次**，⛔ 不需要合成脚本。
+        lift::ui::PluginScript* const render_script =
+            plugin_host != nullptr ? plugin_host->script() : nullptr;
+        std::size_t render_count = 0;
+        if (plugin_host != nullptr) {
+            for (const lift::ui::PluginFacet& facet : plugin_host->facets()) {
+                if (facet.has_render) ++render_count;
+            }
         }
-        if (!render_scripts.empty()) {
+        if (render_script != nullptr && render_count != 0) {
             std::string font_err;
             lift::FontEngine* const font = sdl_display->ensureOverlayFont(&font_err);
             if (font == nullptr) {
@@ -1614,34 +1525,26 @@ int main(int argc, char** argv) {
                              font_err.c_str());
                 return 2;
             }
-            // ★ 字体**在装载之后**才接线（装载时还不知道模块有没有 render）⇒ late setter 写的是
-            //   与 `PluginLoadOptions::font` 同一个字段（`PluginScript::setFont`）。
-            //   每个 render host 都接**同一个**宿主字体（进程级配置 ⇒ 所有插件共享）。
-            for (auto& h : plugin_hosts) {
-                const lift::ui::PluginScript* s = h->script();
-                if (s != nullptr && s->hasRender()) h->setFont(font);
-            }
-            plugin_ui = std::make_unique<lift::plugin::MultiUiScript>(render_scripts);
+            // ★ 字体**在装载之后**才接线（装载时还不知道模块有没有 render）；所有注册项共享同一份。
+            plugin_host->setFont(font);
             std::string adopt_err;
-            if (!sdl_display->adoptOverlayScript(*plugin_ui, &adopt_err)) {
+            if (!sdl_display->adoptOverlayScript(*render_script, &adopt_err)) {
                 std::fprintf(stderr, "emulator-lift-aot: --plugin 的 render 接不进叠层（exit 2）：%s\n",
                              adopt_err.c_str());
                 return 2;
             }
             // ★ `--overlay` 与**显式** `--plugin` 同给 ⇒ 用户以为看的是 hud.js，实际被插件 render 取代
             //   （同一个叠层 host）。一次性说清，⛔ 不静默换内容。
-            //   ⛔ 预设 / **显式但解析结果就是内置 hud**（`--plugin hud`）**不**打这一行：那不是"取代"。
-            //   ★ N>1：取代语带数量 + "要保留 HUD 就把 `--plugin hud` 列进来"（hud 作为脚本之一）。
             if (overlay && !overlay_preset_hud && !plugin_is_builtin_hud) {
-                if (plugin_hosts.size() == 1) {
+                if (render_count == 1) {
                     std::fputs("[plugin] --overlay 的 HUD 已被插件的 render 取代（同一个叠层 host；"
                                "⛔ 不跑第二套 UI 运行时）\n",
                                stderr);
                 } else {
                     std::fprintf(stderr,
                                  "[plugin] --overlay 的 HUD 已被 %zu 个插件的 render 取代（同一叠层 host，"
-                                 "顺序 = 命令行顺序；要保留 HUD 就把 `--plugin hud` 也列进列表）\n",
-                                 render_scripts.size());
+                                 "顺序 = 注册顺序；要保留 HUD 就把 `--plugin hud` 也列进列表）\n",
+                                 render_count);
                 }
                 std::fflush(stderr);
             }
@@ -1819,32 +1722,19 @@ int main(int argc, char** argv) {
     //   ★ 这一行是 C2a 的**可判面**：`run=done|failed|finished|quit` 与 `render=` / `callbacks=`。
     //   ★ C2b-2：adopt 是**非拥有**指针（插件 host 的析构早于窗口对象）⇒ run 收口后立刻从叠层
     //     host 摘掉（⛔ 不让窗口留一个指向已销毁 `PluginScript` 的指针）。之后不再提交帧。
-    if (!plugin_hosts.empty()) {
+    if (plugin_host != nullptr) {
         host.cpu().windows->setReadPointObserver(nullptr);
-        // ★ 2026-11-28（P1 复审 S2 · readout 顺序）：**先拍全部 readout 快照，再逐个 `releaseOwner()`**。
-        //   为什么顺序是承重的：`releaseOwner` → `releaseRunHooks` → `instrHookReleaseOwner` →
-        //   `on_released` 会把本 Run 的 `ctx.at` 订阅（`at_subs`）逐条摘掉；而 readout 的
-        //   `run=done` 判据是 `runner.done() && !hasPendingWork()`，`hasPendingWork` 恰好把
-        //   `at_subs` 算作存活来源 ⇒ 先 release 再打，**只靠 `at` 常驻的插件**会被误读成 `run=done`
-        //   （`plugin-field-switch` 的 e2e 判据是 `run=waiting`）。跳过这一行的症状是"常驻插件
-        //   在 readout 里看起来已经收口"，而它其实还在等指令点。
-        //   ★ 多插件：必须**先快照所有行**再 release（一个 host 的 release 会摘它自己的 hook；若
-        //     边 release 边打，后面的行会读到前面 release 的副作用）。
-        std::vector<std::string> plugin_readouts;
-        plugin_readouts.reserve(plugin_hosts.size());
-        for (auto& h : plugin_hosts) plugin_readouts.push_back(h->readout());
-        // ★ 释放（顺序无关；非 driver 只 releaseRunHooks）。
-        for (auto& h : plugin_hosts) h->releaseOwner(*host.cpu().windows);
+        // ★ readout = **每注册项一行 `plugin: <name>`**（名字来自 `registerPlugin`）；⛔ 没有
+        //   host 状态行（run / callbacks / render 那些读数已删除）。
+        const std::vector<std::string> plugin_readouts = plugin_host->readoutLines();
+        plugin_host->releaseOwner(*host.cpu().windows);
         // ★ D2（2026-11-25）：config 桥的收口**必须在 host 还活着的时候**做 ——
         //   桥的实现 = `PluginHost`，而它比 `host` / 窗口 sink 后声明 ⇒ 先析构。
-        //   顺序：先 flush + 摘掉脚本里的缓存（`releaseOverlayConfig`），再摘 adopted 指针。
-        //   ★ 一次（adopt 的 `MultiUiScript` 内部逐个转发 `flushConfig` / `forgetConfigBridge`）。
         if (present_window_active) {
             sdl_display->releaseOverlayConfig();
             sdl_display->releaseOverlayScript();
         }
         host.setConfigBridge(nullptr);
-        // ★ 一次性打印（⛔ 不周期）：N=1 一行（逐字节不变）；N>1 每个 host 一行 `plugin[i] : …`。
         for (const std::string& line : plugin_readouts) std::printf("%s\n", line.c_str());
         std::fflush(stdout);
     }

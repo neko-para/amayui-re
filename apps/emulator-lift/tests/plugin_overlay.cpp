@@ -96,6 +96,7 @@ const COLOR_UP = "#CCAA22";         // 有源、左键抬起
 const COLOR_DOWN = "#33CC44";       // 有源、左键按下
 
 const plugin = {
+    name: "c2b2-plugin-overlay",
     render(ctx) {
         // ③ 字体：measure 必须在 render 里可用（宿主字体经 PluginHost::setFont 接线）。
         //    没有字体 ⇒ TypeError（render false）⇒ 本用例红；⛔ 不返回 0 尺寸冒充可用。
@@ -115,7 +116,7 @@ const plugin = {
     },
 };
 
-export default plugin;
+registerPlugin(plugin);
 )JS";
 
 constexpr std::uint32_t kGuestArgb = 0x00402080u;  // X8R8G8B8：R=40 G=20 B=80
@@ -221,9 +222,14 @@ int main() {
     // ---- 装载插件：字体走**装载之后**的接线（与 aot_main 的窗口装配同一顺序）----
     g_current_case = "plugin-overlay/load";
     host = std::make_unique<lift::plugin::PluginHost>();
-    if (!host->init(kPluginOverlaySource, "builtin:c2b2-plugin-overlay", {}, nullptr, &err)) {
-        LIFT_CHECK(false);  // PluginHost::init 失败
+    if (!host->initFromSource(kPluginOverlaySource, "builtin:c2b2-plugin-overlay", {}, nullptr, &err)) {
+        LIFT_CHECK(false);  // PluginHost::initFromSource 失败
         std::fprintf(stderr, "  load error: %s\n", err.c_str());
+        return lift_test::finish("plugin-overlay");
+    }
+    if (!host->startAll(&err)) {
+        LIFT_CHECK(false);
+        std::fprintf(stderr, "  start error: %s\n", err.c_str());
         return lift_test::finish("plugin-overlay");
     }
     LIFT_CHECK(host->script() != nullptr);

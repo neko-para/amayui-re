@@ -30,7 +30,7 @@
  *    那是"一个能力两处实现"的入口，而且**没有运行期症状**。
  * ⑦ **`instr_hook` 的代码里 0 命中 `quickjs`**（S2a）：反向 sink 只能是函数指针 + 纯值。
  * ⑧ **每个 host→JS 入口都含 `JS_Call(` + `drainPendingJobs(`**（S2a）：漏 drain ⇒ continuation
- *    落到下一个入口；全文件 `JS_Call(` 白名单 = 11 处（4 个入口 + 2 个宿主值构造 + 4 个异步面 + 1 个 v1 步），新增必须登记。
+ *    落到下一个入口；全文件 `JS_Call(` 白名单 = 10 处（4 个入口 + 2 个宿主值构造 + 4 个异步面），新增必须登记。
  *
  * ## 为什么现在就要它（⛔ 不要推迟到 C2/C4）
  * C1b 一落地，"核心没长出 plan VM"就是**当天**可被静默破坏的性质（下一个人给 trigger 加个
@@ -98,11 +98,6 @@ const CORE_FILES = [
   //   输入 / 文件写入，但它在 `src/plugin/**` 下 ⇒ 照 ⑥ 的覆盖检查**逐文件登记**（漏登记会红）。
   'apps/emulator-lift/src/plugin/plugin_search.h',
   'apps/emulator-lift/src/plugin/plugin_search.cpp',
-  // ★ 2026-11-28（多 `--plugin`）：读点 fanout + 叠层 composition 的适配层（只认
-  //   `PluginScript` / `ReadPointObserver`；⛔ 不碰 guest / 输入 / 文件写入）。它在 `src/plugin/**`
-  //   下 ⇒ 照 ⑥ 的覆盖检查**逐文件登记**（漏登记会红）。
-  'apps/emulator-lift/src/plugin/multi_plugin.h',
-  'apps/emulator-lift/src/plugin/multi_plugin.cpp',
 ];
 
 /** ★ 核心不许出现的词（每条都是"配方 VM 的一个形状"；理由见头注 ②）。 */
@@ -486,7 +481,7 @@ test('⑧ 每个 host→JS 入口都含 `JS_Call(` + `drainPendingJobs(`（且�
   const signatures = calls.map((c) => {
     if (c.text.includes('impl.render.raw(), JS_UNDEFINED, 0, nullptr')) return 'classic-render';
     if (c.text.includes('assign.raw()')) return 'object-assign';
-    if (c.text.includes('impl.plugin_render.raw(), JS_UNDEFINED, 1, argv')) return 'plugin-renderFrame';
+    if (c.text.includes('reg.render.raw(), JS_UNDEFINED, 1, argv')) return 'plugin-renderFrame';
     if (c.text.includes('fn.raw(), JS_UNDEFINED, 2, argv')) return 'runInstrHits';
     if (c.text.includes('fn.raw(), JS_UNDEFINED, argc, argv')) return 'call';
     // ★ v2 的 `start` 是单参数入口（`call(host, fn, budget, err)`）⇒ 也是 `fn.raw(), … 1, argv`。

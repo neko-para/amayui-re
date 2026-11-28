@@ -195,7 +195,7 @@ void instrHookRemoveSink(void* user);
 bool instrHookHasSink();
 
 /**
- * 装一条**任意形状**的订阅。`owner` = 本条订阅的归属（`PluginHost` 传 `run_serial_`）。
+ * 装一条**任意形状**的订阅。`owner` = 本条订阅的归属（一个 `PluginHost` 传 `kOwner`）。
  * 失败 ⇒ 0 + `*err` 静态字面量：
  *   `script_empty` / `pos_zero` / `range_empty` / `bad_where` / `no_injection`。
  * ★ 每条订阅 = 一条 Entry（各自 handle、同一个 owner）；同点多条**允许**（v2 的链 / 多 handler）。

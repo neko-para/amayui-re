@@ -50,6 +50,6 @@ function start(ctx: RunCtx): void {
     log.info("info", "concurrent: task registered");
 }
 
-const plugin = { start } satisfies PluginModule;
+const plugin = { name: "concurrent", start } satisfies PluginModule;
 
-export default plugin;
+registerPlugin(plugin);

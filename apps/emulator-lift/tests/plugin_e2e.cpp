@@ -2,12 +2,12 @@
 //
 // 判据（红了意味着什么）：
 //   ① 子进程 **exit 0**（`--time-limit 60` 属正常结局：`TimeLimit` 在 `aotStopOk()` 里）；
-//   ② stdout 有**一次性** `plugin    : ` 行（`file=` / `entry=default` / `callbacks=yes` / `run=done`）；
-//      红了 ⇒ 读点观察者没接上（`start` 不跑 / `atReadPoint` 不触发 / Run 收不了口）。
+//   ② stdout 有**一次性** `plugin: <name>` 行（每注册项一行；名字来自 `registerPlugin`）：
+//      `settings` + `headless`。红了 ⇒ 读点观察者没接上 / 模块没注册 / 内置 settings 没预加载。
 //   ③ stderr 里**没有** `render is defined but no window`（本夹具没有 render）——它只该在
 //      `--plugin` 带 render + headless 时出现一次（D-C2-5）；
-//   ④ `plugin    : ` **只出现一次**（⛔ 不是每帧 / 每读点一行；AGENTS §12.8 第 3 条）。
-//   ⑤ `plugin/quit-attribution`：`ctx.quit()` ⇒ readout `run=quit` + 停机摘要点名 `plugin: quit`。
+//   ④ 每个名字**只出现一次**（⛔ 不是每帧 / 每读点一行；AGENTS §12.8 第 3 条）。
+//   ⑤ `plugin/quit-attribution`：`ctx.quit()` ⇒ 停机摘要点名 `plugin: quit`（readout 不再有 run 状态）。
 //   ⑥ `plugin/bad-config-exit2`：坏 `plugin-config.json` ⇒ 产品 exe **exit 2** + stderr 点名
 //      `plugin-config.json`（配置装载失败是**启动失败**，不是 warn + 继续）。
 //
@@ -38,19 +38,6 @@ std::size_t countOccurrences(const std::string& text, const std::string& needle)
         ++n;
     }
     return n;
-}
-
-// 以 `prefix` 开头的那一行（找不到 ⇒ 空串）。
-std::string lineStartingWith(const std::string& text, const std::string& prefix) {
-    std::size_t pos = 0;
-    while (pos <= text.size()) {
-        const std::size_t nl = text.find('\n', pos);
-        const std::string line = text.substr(pos, nl == std::string::npos ? std::string::npos : nl - pos);
-        if (line.compare(0, prefix.size(), prefix) == 0) return line;
-        if (nl == std::string::npos) break;
-        pos = nl + 1;
-    }
-    return {};
 }
 
 // 写一份 UTF-8 文本（父目录必须已存在；只给 `plugin-config.json` 用）。
@@ -134,16 +121,16 @@ int main(int argc, char** argv) {
     }
     LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(r.exit_code), 0u);
 
-    // ---- 判据 ②：一次性 readout 行 + Run 收口 ----
-    LIFT_CHECK(r.out.find("plugin    : ") != std::string::npos);
-    LIFT_CHECK(r.out.find("entry=default") != std::string::npos);
-    LIFT_CHECK(r.out.find("callbacks=yes") != std::string::npos);
-    LIFT_CHECK(r.out.find("run=done") != std::string::npos);
+    // ---- 判据 ②：一次性 readout 行（每注册项一行，只有名字）----
+    LIFT_CHECK(r.out.find("plugin: settings") != std::string::npos);
+    LIFT_CHECK(r.out.find("plugin: headless") != std::string::npos);
+    LIFT_CHECK(r.out.find("run=") == std::string::npos);
     // ---- 判据 ③：本夹具没有 render ⇒ 那条一次性说明**不该**出现 ----
     LIFT_CHECK(r.err.find("render is defined but no window") == std::string::npos);
-    // ---- 判据 ④：`plugin    : ` 只出现一次（⛔ 不周期）----
-    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(countOccurrences(r.out, "plugin    : ")), 1);
-    if (r.out.find("plugin    : ") == std::string::npos) {
+    // ---- 判据 ④：每行只出现一次（⛔ 不周期）----
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(countOccurrences(r.out, "plugin: settings")), 1);
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(countOccurrences(r.out, "plugin: headless")), 1);
+    if (r.out.find("plugin: headless") == std::string::npos) {
         std::fprintf(stderr, "  stdout:\n%s\n  stderr:\n%s\n", r.out.c_str(), r.err.c_str());
     }
 
@@ -181,9 +168,9 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "  stdout:\n%s\n  stderr:\n%s\n", q.out.c_str(), q.err.c_str());
         }
         LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(q.exit_code), 0u);
-        LIFT_CHECK(q.out.find("plugin    : ") != std::string::npos);
-        LIFT_CHECK(q.out.find("run=quit") != std::string::npos);
         LIFT_CHECK(q.out.find("plugin: quit") != std::string::npos);
+        LIFT_CHECK(q.out.find("plugin: settings") != std::string::npos);
+        LIFT_CHECK(q.out.find("run=quit") == std::string::npos);
         LIFT_CHECK(q.out.find("input-plan: quit") == std::string::npos);
     }
 
@@ -227,18 +214,14 @@ int main(int argc, char** argv) {
         LIFT_CHECK(bad.err.find("配置装载失败（exit 2）") != std::string::npos);
         LIFT_CHECK(bad.err.find("plugin-config.json") != std::string::npos);
         // ⛔ 坏配置不许被当成"没有配置"继续跑（没有 readout = 没进 Run）。
-        LIFT_CHECK(bad.out.find("plugin    : ") == std::string::npos);
+        LIFT_CHECK(bad.out.find("plugin: ") == std::string::npos);
     }
-    // ---- ⑦ 多 `--plugin`：两个**独立**宿主按 CLI 顺序调用（readout 两行 `plugin[0]/[1]`）----
+    // ---- ⑦ 多 `--plugin`：**同一个 QJS context + 两个自注册 module** ----
     //   判据（红了意味着什么）：
-    //     ① 两个 host 都跑（stdout 各有**恰好一行** `plugin[i] : `，不是一行 / 不是每帧一行）；
-    //     ② plugin[0]（render-only）与 plugin[1]（Run）都 `run=done`：render-only 没有 start
-    //        也在首读点收口，Run 的 `ctx.once(TITLE.BIN)` 命中后收口；
-    //     ③ stderr 有 `plugin-e2e fired` ⇒ 第二个 host 的订阅真的在**另一个 host 同时跑**时命中；
-    //     ④ N>1 的 input 单驱动说明点名"第 2 个"（第一个有 `start` 的 host）。
-    //   ★ 这条同时钉 **owner 进程级唯一**：render-only host 在前 ⇒ 它 `runClosed()` 恒真、
-    //     **每读点**都 `releaseRunHooks()`；owner 撞了会把 Run host 的 once 订阅清掉
-    //     （不再有 `plugin-e2e fired`，readout 也不是 done）。
+    //     ① stdout 每注册项一行 `plugin: <name>`（settings / render-only / headless，各一次）；
+    //     ② 顺序 = 求值顺序（settings → render-only → headless）；
+    //     ③ stderr 有 `plugin-e2e fired` ⇒ 两个 module 在同一条读点 / 同一个 context 里都跑了；
+    //     ④ 不再有"input 单驱动"说明（tick.input 全插件共享一个队列）。
     g_current_case = "plugin/multi-headless";
     {
         const fs::path multi_appdata = root / "appdata-multi";
@@ -282,33 +265,64 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "  stdout:\n%s\n  stderr:\n%s\n", m.out.c_str(), m.err.c_str());
         }
         LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(m.exit_code), 0u);
-        // ① 两行、各恰好一次；N>1 时不再有单插件 label（否则 N=1 的判据面会混进来）。
-        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(countOccurrences(m.out, "plugin[0] : ")), 1);
-        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(countOccurrences(m.out, "plugin[1] : ")), 1);
-        LIFT_CHECK(m.out.find("plugin    : ") == std::string::npos);
-        const std::string line0 = lineStartingWith(m.out, "plugin[0] : ");
-        const std::string line1 = lineStartingWith(m.out, "plugin[1] : ");
-        if (line0.empty() || line1.empty()) {
-            std::fprintf(stderr, "  stdout:\n%s\n  stderr:\n%s\n", m.out.c_str(), m.err.c_str());
-        }
-        // ② plugin[0] = render-only（render=yes / callbacks=no，run=done）
-        LIFT_CHECK(line0.find("render=yes") != std::string::npos);
-        LIFT_CHECK(line0.find("callbacks=no") != std::string::npos);
-        LIFT_CHECK(line0.find("run=done") != std::string::npos);
-        // plugin[1] = Run（callbacks=yes / run=done）
-        LIFT_CHECK(line1.find("callbacks=yes") != std::string::npos);
-        LIFT_CHECK(line1.find("run=done") != std::string::npos);
-        LIFT_CHECK(line1.find("render=no") != std::string::npos);
-        // ③ 第二个 host 的 once 真的命中（两个 host 同时在跑）
+        // ① 每注册项一行、各恰好一次；⛔ 没有旧的 host 状态 / `plugin[i]` label。
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(countOccurrences(m.out, "plugin: settings")), 1);
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(countOccurrences(m.out, "plugin: render-only")), 1);
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(countOccurrences(m.out, "plugin: headless")), 1);
+        LIFT_CHECK(m.out.find("plugin[") == std::string::npos);
+        LIFT_CHECK(m.out.find("run=") == std::string::npos);
+        // ② 顺序 = module 求值顺序（settings 最前）。
+        const std::size_t at_settings = m.out.find("plugin: settings");
+        const std::size_t at_render = m.out.find("plugin: render-only");
+        const std::size_t at_headless = m.out.find("plugin: headless");
+        LIFT_CHECK(at_settings < at_render && at_render < at_headless);
+        // ③ headless 的 `ctx.once(TITLE.BIN)` 真的命中（两个 module 同一 context / 同一读点泵）。
         LIFT_CHECK(m.err.find("plugin-e2e fired") != std::string::npos);
-        // ④ 单驱动说明：第一个有 start 的是**第 2 个** plugin（不是第 1 个 --plugin）
-        LIFT_CHECK(m.err.find("只有第 2 个") != std::string::npos);
+        // ④ 不再有单驱动说明。
+        LIFT_CHECK(m.err.find("只有第") == std::string::npos);
     }
 
-    // ---- ⑧ 多 `--plugin`：**第 2 个** host 的 `ctx.quit` 必须停机（钉 write-through）----
-    //   判据（红了意味着什么）：quit 只汇总在 driver / 只在读点末尾 ⇒ 第 2 个 host 的 quit 被吞掉，
-    //   进程跑到 `--time-limit`（摘要 `stop : time-limit`，readout 第 2 行仍 run=quit 但宿主没停）。
-    //   断言：exit 0 + 摘要点名 `plugin: quit` + 第 2 行 `run=quit` + 第 1 行不是 failed。
+    // ---- ⑦b 显式重复 `--plugin`（canonical realpath 相同）⇒ warn + 跳过（⛔ 不 exit / 不双注册）----
+    g_current_case = "plugin/duplicate-entry-warn";
+    {
+        const fs::path dup_appdata = root / "appdata-dup";
+        fs::create_directories(dup_appdata, ec);
+        const fs::path fixture = fs::path(LIFT_PLUGIN_FIXTURES_DIR) / "headless.js";
+        const std::vector<std::string> dup_args = {
+            "--exe",
+            pathToUtf8(age_exe),
+            "--game-dir",
+            pathToUtf8(game_dir),
+            "--appdata",
+            pathToUtf8(dup_appdata),
+            "--present",
+            "headless",
+            "--skip-logo",
+            "--audio",
+            "off",
+            "--time-limit",
+            "30",
+            "--plugin",
+            pathToUtf8(fixture),
+            "--plugin",
+            pathToUtf8(fixture),
+        };
+        ChildOptions dup_opts;
+        dup_opts.cwd = root;
+        dup_opts.timeout = std::chrono::milliseconds(120000);
+        const ChildResult d = runChild(exe, dup_args, dup_opts);
+        LIFT_CHECK(d.started);
+        LIFT_CHECK(!d.timed_out);
+        if (d.err.find("宿主字体不可用") != std::string::npos) LIFT_SKIP("缺宿主字体（LIFT_HOST_FONT_PATH）");
+        if (d.err.find("没有生成物") != std::string::npos) LIFT_SKIP("AOT 生成物不在场（缺 clang / 执行源）");
+        if (d.err.find("拒绝启动") != std::string::npos) LIFT_SKIP("GPU / 窗口初始化不成立");
+        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(d.exit_code), 0u);
+        LIFT_CHECK(d.err.find("--plugin 重复") != std::string::npos);
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(countOccurrences(d.out, "plugin: headless")), 1);
+    }
+
+    // ---- ⑧ 多 `--plugin`：第二个注册项的 `ctx.quit` 必须停机（共享一个 stop 位）----
+    //   判据：exit 0 + 摘要点名 `plugin: quit` + 没有 `time-limit`；readout 只列名字。
     g_current_case = "plugin/multi-quit-second";
     {
         const fs::path quit2_appdata = root / "appdata-multi-quit";
@@ -343,17 +357,12 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "  stdout:\n%s\n  stderr:\n%s\n", q2.out.c_str(), q2.err.c_str());
         }
         LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(q2.exit_code), 0u);
-        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(countOccurrences(q2.out, "plugin[0] : ")), 1);
-        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(countOccurrences(q2.out, "plugin[1] : ")), 1);
-        const std::string line0 = lineStartingWith(q2.out, "plugin[0] : ");
-        const std::string line1 = lineStartingWith(q2.out, "plugin[1] : ");
-        if (line0.empty() || line1.empty()) {
-            std::fprintf(stderr, "  stdout:\n%s\n  stderr:\n%s\n", q2.out.c_str(), q2.err.c_str());
-        }
-        LIFT_CHECK(line1.find("run=quit") != std::string::npos);
-        LIFT_CHECK(line0.find("run=failed") == std::string::npos);
-        // 摘要的停机归因：第 2 个 host 的 quit 让宿主在**下一个块边界**停下（不是 time-limit）。
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(countOccurrences(q2.out, "plugin: settings")), 1);
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(countOccurrences(q2.out, "plugin: headless")), 1);
         LIFT_CHECK(q2.out.find("plugin: quit") != std::string::npos);
+        LIFT_CHECK(q2.out.find("run=") == std::string::npos);
+        // 摘要的停机归因：第二个注册项的 quit 让宿主在**下一个块边界**停下（不是 time-limit）。
+        LIFT_CHECK(q2.out.find("stop      : stopped") != std::string::npos);
         LIFT_CHECK(q2.out.find("time-limit") == std::string::npos);
     }
     return lift_test::finish("plugin-headless");

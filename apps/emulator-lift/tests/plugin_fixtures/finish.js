@@ -3,9 +3,10 @@
 // 判据（D-C2-9 / R3）：`ctx.finish(5, reason)` **只结束 Run**（readout `run=finished exit=5`），
 // ⛔ **不改进程 exit**。
 const plugin = {
+    name: "finish",
     start(ctx) {
         ctx.finish(5, "old-exit5");
     },
 };
 
-export default plugin;
+registerPlugin(plugin);

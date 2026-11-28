@@ -3,6 +3,7 @@ const SCRIPT = "FIELD.BIN";
 const POS = 0x0100;
 
 const plugin = {
+    name: "render-after-finish",
     start(ctx) {
         ctx.task(async () => {
             try {
@@ -19,4 +20,4 @@ const plugin = {
     },
 };
 
-export default plugin;
+registerPlugin(plugin);

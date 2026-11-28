@@ -9,6 +9,7 @@
 const DOMAIN = "test.config";
 
 const plugin = {
+    name: "config-roundtrip",
     start(ctx) {
         const bad = [];
         const expectTypeError = (tag, fn) => {
@@ -104,6 +105,6 @@ const plugin = {
     },
 };
 
-export default plugin;
+registerPlugin(plugin);
 
 

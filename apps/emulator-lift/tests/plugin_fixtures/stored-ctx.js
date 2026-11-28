@@ -11,6 +11,7 @@ let saved = null;
 let sub = null;
 
 const plugin = {
+    name: "stored-ctx",
     render(ctx) {
         if (saved === null || sub === null) throw new Error("render before start: RunCtx not stored");
         const accepted = [];
@@ -51,4 +52,4 @@ const plugin = {
     },
 };
 
-export default plugin;
+registerPlugin(plugin);

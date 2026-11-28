@@ -60,7 +60,7 @@
 //   同字号 `（よみ）` 内联）、逐行精确矩形（P3 宿主面）、backlog / 读档重放兜底（`0x20a` / `0x1ce` 未证）、
 //   人名/说话人（不在三条指令里）、系统日文字体 fallback。
 //
-// ★ 类型面：`export default { start, render } satisfies PluginModule`；只用 E1 可擦语法
+// ★ 类型面：顶层 `registerPlugin({ name, start, render })`；只用 E1 可擦语法
 //   （interface / type / 注解 / satisfies；⛔ enum / namespace / 构造参数属性）。
 
 import type { ConfigDomain, PatchGroup, PatchToken, PluginModule, RenderCtx, RunCtx } from "@amayui/lift-plugin";
@@ -545,6 +545,6 @@ function render(rctx: RenderCtx): void {
     }
 }
 
-const plugin = { start, render } satisfies PluginModule;
+const plugin = { name: "adv-jp-hover", start, render } satisfies PluginModule;
 
-export default plugin;
+registerPlugin(plugin);

@@ -6,6 +6,7 @@
 const PLACE = { script: "FIELD.BIN", pos: 0x100 };
 
 const plugin = {
+    name: "finish-click",
     start(ctx) {
         ctx.at(PLACE, (tick) => {
             tick.input.click(640, 323);
@@ -14,4 +15,4 @@ const plugin = {
     },
 };
 
-export default plugin;
+registerPlugin(plugin);

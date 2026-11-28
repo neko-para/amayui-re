@@ -8,6 +8,7 @@
 // ★ 测试用**现有宿主字体路径**冒充 std（`fontSetConfig().std_path = regular_path`），
 //   ⛔ 不依赖 Sarasa 的解压产物在场（pure 档可跑）。
 const plugin = {
+    name: "draw-font-std",
     render(ctx) {
         ctx.draw.text(0, 0, "日本語", { size: 16, fill: "#FFFFFF" });  // 缺省 = Std
         ctx.draw.text(0, 24, "abc", { size: 16, font: "std", fill: "#FFFFFF" });
@@ -17,4 +18,4 @@ const plugin = {
     },
 };
 
-export default plugin;
+registerPlugin(plugin);

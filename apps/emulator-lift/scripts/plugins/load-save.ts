@@ -44,7 +44,7 @@ import {
     scriptListSetting,
     slotSetting,
     textSetting,
-} from "./lib/settings.ts";
+} from "./settings.ts";
 
 /** 配置文件里的域（`<--appdata>/plugin-config.json`；只读）。 */
 const CONFIG_DOMAIN = "save";
@@ -76,6 +76,7 @@ function optionsFor(ctx: RunCtx, domain: ConfigDomain | null): LoadSaveOptions {
 }
 
 const plugin = {
+    name: "load-save",
     start(ctx: RunCtx): void {
         // ★ config / params 的读取只在 `start`（Run 回调）里做一次：一次 Run 内它们不变
         //   （v1 用模块级 `entryChain` 缓存省掉的就是这个；v2 的 task 只捕这一份值）。
@@ -104,4 +105,4 @@ const plugin = {
     },
 } satisfies PluginModule;
 
-export default plugin;
+registerPlugin(plugin);

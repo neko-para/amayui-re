@@ -59,6 +59,6 @@ function start(ctx: RunCtx): void {
     log.info("info", "rearm: two independent subscriptions installed (v2 has no mode)");
 }
 
-const plugin = { start } satisfies PluginModule;
+const plugin = { name: "rearm", start } satisfies PluginModule;
 
-export default plugin;
+registerPlugin(plugin);

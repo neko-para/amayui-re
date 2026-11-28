@@ -26,6 +26,7 @@ const HI = 0x0120;
 const OPCODE = 114;   // 只是**值**（与 `instr-tick.js` / `at-chain.js` 同一个数；⛔ 不是语义结论）
 
 const plugin = {
+    name: "p0-async",
     start(ctx) {
         const mode = ctx.params.mode;
         if (mode === "once-where-range-lo" || mode === "once-where-range-hi") {
@@ -33,7 +34,7 @@ const plugin = {
                 const tick = await ctx.once({ script: SCRIPT, lo: LO, hi: HI }, { timeoutMs: 60000 });
                 log.info("once-where: range resolved mode=" + mode + " pos=" + String(tick.now.pos));
             });
-            return null;
+            return;
         }
         if (mode === "once-where-script") {
             ctx.task(async (t) => {
@@ -42,14 +43,14 @@ const plugin = {
                 const b = await ctx.once({ script: SCRIPT }, { timeoutMs: 60000 });
                 log.info("once-where: script second pos=" + String(b.now.pos));
             });
-            return null;
+            return;
         }
         if (mode === "once-where-opcode") {
             ctx.task(async (t) => {
                 const tick = await ctx.once({ opcode: OPCODE }, { timeoutMs: 60000 });
                 log.info("once-where: opcode resolved pos=" + String(tick.now.pos));
             });
-            return null;
+            return;
         }
         if (mode === "delay") {
             ctx.task(async (t) => {
@@ -57,7 +58,7 @@ const plugin = {
                 await ctx.delay(5);
                 log.info("delay: after");
             });
-            return null;
+            return;
         }
         if (mode === "delay-validation") {
             // 必填 / 整数 / 0..24h：这 6 种都必须 TypeError（⛔ 不截断 1.5、不 toString "5"）。
@@ -79,7 +80,7 @@ const plugin = {
                 await ctx.delay(0);
                 log.info("delay-validation: ok");
             });
-            return null;
+            return;
         }
         if (mode === "once-from-task") {
             ctx.task(async (t) => {
@@ -89,7 +90,7 @@ const plugin = {
                 const b = await ctx.once({ script: SCRIPT, pos: POS2 }, { timeoutMs: 60000 });
                 log.info("once-from-task: second pos=" + String(b.now.pos));
             });
-            return null;
+            return;
         }
         if (mode === "finish-from-task") {
             ctx.task(async (t) => {
@@ -98,7 +99,7 @@ const plugin = {
                 // ★ H2 取消的判据：continuation 里 finish（Run 侧入口）。
                 ctx.finish(5, "task-finish");
             });
-            return null;
+            return;
         }
         if (mode === "at-from-task") {
             ctx.task(async (t) => {
@@ -111,7 +112,7 @@ const plugin = {
                 });
                 log.info("at-from-task: installed id=" + String(atHandle));
             });
-            return null;
+            return;
         }
         throw new Error("p0-async: unknown mode: " + String(mode));
     },
@@ -119,5 +120,5 @@ const plugin = {
 
 let atHandle = null;
 
-export default plugin;
+registerPlugin(plugin);
 

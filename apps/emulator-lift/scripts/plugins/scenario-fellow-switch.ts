@@ -137,6 +137,7 @@ const backName = (i: number): string => `${SCENARIO_PREFIX}back:${i}`;
 const settleName = (i: number): string => `${SCENARIO_PREFIX}settle:${i}`;
 
 const plugin = {
+    name: "scenario-fellow-switch",
     start(ctx: RunCtx): void {
         ctx.task(async (t) => {
             const titleTick = await bootToTitle(t);
@@ -221,4 +222,4 @@ const plugin = {
     },
 } satisfies PluginModule;
 
-export default plugin;
+registerPlugin(plugin);

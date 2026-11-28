@@ -4,6 +4,7 @@
 // （⛔ 不是把 JS 算出来的数抄进断言）；实现若吞掉 `bold`，第一条会与第二条相同 ⇒ 交叉核对红
 // （前提：本机字体的粗体度量与常规不同 —— 缺粗体 face 时会在输出里点名）。
 const plugin = {
+    name: "measure-bold",
     render(ctx) {
         const bold = ctx.draw.measure("hello", { size: 18, bold: true });
         ctx.draw.rect(0, 0, bold.width, bold.height, { fill: "#000000" });
@@ -12,4 +13,4 @@ const plugin = {
     },
 };
 
-export default plugin;
+registerPlugin(plugin);

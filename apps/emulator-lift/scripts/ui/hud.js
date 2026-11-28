@@ -1,8 +1,8 @@
 // @ts-check
 // emulator-lift · 默认 HUD（`--overlay` 的 HUD；随发行分发，运行时读）
 //
-// ★ S2 起本文件是**插件模块**：`export default { render(ctx) }`（`--overlay` = `--plugin hud` 预设；
-//   契约见 `scripts/plugins/plugin.d.ts` 的 `RenderCtx` / `docs/03-emulator/plugin-runtime.md` §4.6）。
+// ★ S2 起本文件是**插件模块**：顶层 `registerPlugin({ name: "hud", render(ctx) })`（`--overlay` =
+//   `--plugin hud` 预设；契约见 `scripts/plugins/plugin.d.ts` 的 `RenderCtx` / `plugin-runtime.md` §4.6）。
 //   ★ **仍保留一句旧入口** `globalThis.render`：**内部 hud 回退**走的是旧 UiScript
 //     loader（`--overlay` + 无 render 的 `--plugin`；`--ui` 已从 CLI 面删除）。两个入口共用**同一份绘制体**（`drawHud`），
 //     只换一个薄适配器 ⇒ 不可能"旧版画一套、插件版画另一套"。
@@ -434,9 +434,14 @@ globalThis.render = function render() {
 };
 
 // ---- 新入口（`--plugin hud` / `--overlay` 预设）----
-export default {
-  /** @param {any} ctx */
-  render(ctx) {
-    drawHud(pluginHost(ctx));
-  },
-};
+// ★ v2 最终：module 顶层 `registerPlugin`（**不是** default export）。本文件同时是内部 hud
+//   回退的 classic/module 脚本（那条 loader **不装** `registerPlugin`）⇒ 必须按 typeof 守卫。
+if (typeof registerPlugin === "function") {
+  registerPlugin({
+    name: "hud",
+    /** @param {any} ctx */
+    render(ctx) {
+      drawHud(pluginHost(ctx));
+    },
+  });
+}

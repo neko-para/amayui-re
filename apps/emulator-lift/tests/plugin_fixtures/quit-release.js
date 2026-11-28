@@ -5,6 +5,7 @@
 const PLACE = { script: "FIELD.BIN", pos: 0x100 };
 
 const plugin = {
+    name: "quit-release",
     start(ctx) {
         ctx.at(PLACE, (tick) => {
             tick.input.click(300, 400);
@@ -13,4 +14,4 @@ const plugin = {
     },
 };
 
-export default plugin;
+registerPlugin(plugin);
