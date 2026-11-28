@@ -62,3 +62,13 @@ P3 逐行精确框；backlog/读档重放兜底（`0x20a`/`0x1ce` 未证）；�
 - **插件**：`adv-jp-hover.ts` 订阅 0x6e/0x196/0x6f，site→`ctx.patch` 反查，hover 不透明叠层 + 日文 tokens（`advRuby` 可选）；SN0000 第 0 页截图完整（含 融合/ディル＝リフィーナ/三神戦争）。
 - 门禁：全量 `ctest` 144/144、`pnpm test` 187、`pnpm verify` 448、`typecheck` 0；真 exe 截图在 `.tmp/plugin-adv-overlay/`。
 - **待体验后调**：hover 矩形（P1 配置 / 后续 P3 逐行）、backlog/读档刷新、人名/说话人、ruby 真排版、索引分发/许可。
+
+## 最终形态补记（2026-11-28）
+
+- **单 context**：全部 `--plugin` 一个 QJS context；模块顶层 `registerPlugin({name,start,render?})`；依赖 = 普通 ESM import；`settings` 自动预加载；`--plugin` 重复 warn；任一加载/start 失败 exit 2；运行期异常 log+ignore；readout 只名字。
+- **字体**：插件 UI 默认 Std（`--std-font`，`--jp-font` 别名；dev 自动 Sarasa），Amayui CN 只给游戏文本（`font:"host"` 显式）。
+- **参数**：`--plugin-param` = JSON domain/key 覆盖 appdata config（测试用，不落盘）；`ctx.params` 只是扁平测试视图；adv 诊断键 = `adv.hover/ruby/x/y/w/h`。
+- **布局**：`routes/`（load-save/quit-at-title/scenario-*）、`lib/scene/TITLE.ts`、`lib/` 纯库、顶层业务/基建；相对 import 语义不变，边界=plugin 根；id 搜索含 routes。
+- **adv 修复**：折行缓存（无逐字 measure）、hover 移出清叠层、换页继续、默认索引按 exe 路径找；两页 A/B 截图在 `.tmp/plugin-adv-overlay/shot-fix-*`。
+- 门禁：全量 ctest 144/144；`plugin-runtime` 1408；`plugin-config` 4871；`pnpm test` 187；`verify` 448/2。
+- **待你体验**：hover 矩形/叠层位置/是否要注音/backlog；之后再决定 P3 逐行框与索引分发。

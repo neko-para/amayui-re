@@ -2,9 +2,10 @@
 
 > ★★ **2026-11-28 最终形态（当前合同）**：插件 v1 兼容层**已删除**（`TriggerRunner` / armed 集合 /
 > `onTrigger` / `ctx.trigger|now|state|ui|hook|log`），发行插件全部是 **`.ts`**。
-> 当前 API = **§4.12–§4.16**（`RunCtx`/`Tick`/`RenderCtx`、`at`/`once`/`waitAny`/`task`、全局 `log`、
-> 指令点 `patch` 与多槽 CAS）。本文 §4.2 / §4.4b / §4.5 / §4.6 / §5 / §7 中的 v1 描述**只作历史**，
-> 不再是合同；守卫与读数以 §6 行 44–49 与 `ctest` 现状为准。
+> 当前 API = **§4.12–§4.18**（`RunCtx`/`Tick`/`RenderCtx`、`at`/`once`/`waitAny`/`task`、全局 `log`、
+> 指令点 `patch` 与多槽 CAS、`ctx.patch`、Std 字体、单 context 多注册/依赖/路由布局）。
+> 本文 §4.2 / §4.4b / §4.5 / §4.6 / §5 / §7 中的 v1 描述**只作历史**，不再是合同；
+> 守卫与读数以 §6 行 44–51 与 `ctest` 现状为准。
 >
 > 2026-11-19 / macOS arm64 · **合同 v1**（= 设计 v5.3.2 + Timeout 合同）。
 > 本文是**已入库的合同**：API 声明 = `apps/emulator-lift/scripts/plugins/plugin.d.ts`；
@@ -872,12 +873,10 @@ struct Context {
 - `ctx.fail/finish/quit`：只影响 runner/owner，不直接改 guest；`ctx.finish(code, reason)` 结束本 Run
   （映射历史 exit 5；C2c 的 `loadSave` 门超时用它），`ctx.quit()` 请求宿主停机。
 
-### 4.6 JS 单插件契约（render / start / onTrigger 可选）
+### 4.6 JS 单插件契约（顶层 registerPlugin，无 default export）
 
-> ★ 2026-11-28（v2 最终形态）：`PluginModule` 只有 **`render?`** 与 **`start(ctx): void`**；
-> **没有** `onTrigger` / `initialState`；`start` 同步返回空，异步只用 `ctx.task`；
-> 发行插件是 **`.ts`**（loader 按扩展名加 `JS_EVAL_FLAG_TYPESCRIPT`）。本节以下 `start/onTrigger`
-> 的描述是 **v1 历史**（兼容层已删）。
+> ★ 2026-11-28 最终形态：模块顶层调用 `registerPlugin({name, start?, render?})`；依赖用普通 ESM import；
+> 一个 context 装载多个 module（§4.18）。以下 `start/onTrigger` 的 v1 细节只作历史。
 
 **入口**：`--plugin <id|path>` 是**唯一**脚本装载点（D1）。`--overlay` 自 **S2** 起是
 「装载内置 `hud`（保留 id）+ 要求窗口」的**布尔预设**（⛔ 不是第三个装载器）；旧 `--ui`
@@ -1579,26 +1578,50 @@ int global `0xb1b6` → `|0x10` → 写回（`BATTLE_HELP_GLOBAL_ID` / `BATTLE_H
   定位按**指令 site**（`show-text 0x6e` / `display-furigana 0x196` / `end-text-line 0x6f`）反查，**不做文本匹配**
   （字体映射非双射、日↔中非双射）。允许一帧延迟。
 - **索引**（生成物，⛔ 不入库）：`pnpm tools adv-overlay-index gen --write` → `dist/adv-overlay/`
-  （schema **v2**；`--overlay-index <dir>` 显式传给宿主）。分组 = **页级**（切页符 `wait-for-input 0x72`）：
+  （schema **v2**）。**`--overlay-index` 可省略**：默认按 exe 相对路径/`LIFT_ADV_OVERLAY_DIR` 找
+  `dist/adv-overlay`（命中打一行；找不到 ⇒ `available=false`）。分组 = **页级**（切页符 `wait-for-input 0x72`）：
   基线日文按 page 与产物 site 对齐（453/453 支页数相等）；每页 `tokens` 按基线行序 =
   `[{kind:"text"}` | `{kind:"ruby",word,reading}]`；`japanese`/`furigana` 是兼容投影。
   非字面量 `show-text (global-string …)` 不进 tokens（全量 205 条，**待核**）。
 - **宿主 `ctx.patch`（只 RunCtx）**：`{ available, reason?, lookup(script,pos), group(script,id) }`；
   索引懒加载（manifest 白名单 + 逐脚本 JSON）；缺/坏 ⇒ `available=false` + `undefined`，不崩；
   参数错 TypeError。`patchLookup.page == groupId`（索引无物理页号）。
-- **第二字体**：`--jp-font <绝对路径>` + `DrawStyle.font:"host"|"jp"`（text/measure；rect 上 TypeError）；
-  jp 未配置/文件坏 ⇒ 一行 warn + 退回 host（同字宽）；host 默认路径逐字节不变。
+- **字体**：插件 UI 默认 **Std（标准字体）**；`--std-font <绝对路径>`（`--jp-font` 为同值别名），
+  缺省自动找 `LIFT_STD_FONT_PATH` → `YuGothM.ttc` → `msyh.ttc`；`DrawStyle.font:"std"|"host"|"jp"`
+  （`jp` = std 别名；text/measure；rect 上 TypeError）。**Amayui CN（host）只用于 GDI/游戏文本**，
+  插件显式 `font:"host"` 才用；Std 缺/坏 ⇒ warn 后退回 host。
 - **插件 `scripts/plugins/adv-jp-hover.ts`**：任意脚本订阅三个 opcode；`(script, groupId)` 变化才取 `group()`；
   `render` 里 `game.mouse()` 命中 `adv` 配置域（`x/y/w/h`，缺省 `250,280,800,200`）⇒
-  不透明 `draw.rect` + 逐行 `draw.text(...,{font:"jp"})`；`advRuby=1` 内联 `（よみ）`；
-  `advHover=1` / `advRect` 是**诊断口**（截图用，⛔ 不是产品行为）。PUA/C0 控制符在显示时滤掉。
-- **用法**（从 `apps/emulator-lift` 起）：
-  `--plugin adv-jp-hover --overlay-index ../../dist/adv-overlay --jp-font <Sarasa 绝对路径>`
-  （从仓根则 `dist/adv-overlay`；⛔ 不默认猜路径）。
-- **门禁**：`plugin-patch-index`（索引查询/失败模式）、`plugin/patch-api`、`ui-draw-font-jp[-unconfigured]`、
-  `quickts/ts-plugins-compile`（13/13）；真 exe 截图（SN0000 第 0 页）作人工验收。
+  不透明 `draw.rect` + 逐行 `draw.text`（默认 Std）；`ruby: 1` 内联 `（よみ）`；
+  `hover: 1` 是**诊断口**（截图用，⛔ 不是产品行为）。PUA/C0 控制符在显示时滤掉。
+- **用法**（从仓根）：
+  `--plugin adv-jp-hover --overlay-index dist/adv-overlay --std-font <Sarasa 绝对路径>`
+  （索引/字体都可省略：默认按 exe 相对路径找，dev 下即 `dist/adv-overlay` 与 Sarasa）。
+- **门禁**：`plugin-patch-index`、`plugin/patch-api`、`ui-draw-font-*`、`quickts/ts-plugins-compile`；
+  真 exe 截图（SN0000 第 0 页）作人工验收。
 - **边界**：逐行精确矩形（P3）、backlog/读档重放（可能不刷新）、人名/说话人（不在 0x6e 系）、
   ruby 真排版（现在只是内联括号）、索引分发/LFS/许可未定。
+
+### 4.18 多插件：一个 context + 顶层注册（最终形态，2026-11-28）
+
+- **一个 QJS context** 装载全部 `--plugin` entry；没有多 context/多 host。
+- 每个 module 顶层调用宿主注入的 **`registerPlugin({ name, start?, render? })`**；不读 default export。
+  `name` 只作日志/readout；host 不按 id 查对象。
+- **依赖 = 普通 ESM `import`**：QJS 自己按 module specifier 去重/求值；host **不做依赖图**。
+  `settings` 是内置自动依赖：先预加载并注册一次，插件 `import "./settings.ts"` 自然去重。
+- **相对 import 语义不变**（按文件自身路径）；QJS 只把**允许边界**从入口目录放宽到 **plugin 根**
+  （`scripts/plugins/`），仍拒绝越出该根。
+- **`--plugin` 重复**（同一 spec/规范路径）⇒ **warn + skip**；依赖导致的重复加载静默。
+  **任一模块加载 / 无注册 / `start` 失败** ⇒ 整体 exit 2；`start` 必须同步返回 `undefined`。
+- 运行期 `at/once/task/render` 抛到最外层 ⇒ **log + 忽略**；render 按注册顺序逐个隔离
+  （一个坏 module 只跳自己）；`ctx.fail`/timeout 仍按合同。
+- `ctx.at` 是**一条共享链**：插件自己决定是否 `next()`；不调 = 截断后续插件。
+- **readout**：host 只打 `plugin: <name>`；状态/内容由插件自己 `log`。
+- **`--plugin-param`**：JSON object，按 domain/key 覆盖 appdata 的 `plugin-config`（测试/诊断，不落盘）；
+  `ctx.params` 只是覆盖值的扁平 string 视图（测试用）；主业务读 `ctx.config`。
+- **布局**：业务插件在根（`adv-jp-hover.ts` / `field-point-visible.ts`）；基建 `settings.ts`；
+  纯库在 `lib/`（`boot-to-title` / `save` / `gates` / `scene/TITLE.ts`）；路由在 `routes/`
+  （`load-save` / `quit-at-title` / `scenario-*`）。`--plugin` id 同时查根与 `routes/`，歧义 ⇒ exit 2。
 
 ## §5 迁移切片 C0–C5
 
@@ -1625,8 +1648,8 @@ int global `0xb1b6` → `|0x10` → 写回（`BATTLE_HELP_GLOBAL_ID` / `BATTLE_H
 
 ★ **2026-11-27 起，新工作的入口是 v2 分片 S0–S5**（AGE VM 指令点 + TypeScript；需求单
 `REQ-01M8EKFAP4QJY9G12K7KB9YEQB`）。C0–C5 是 v1 的**落地史**，⛔ 不再是新工作的排期表；
-v1 的 `start`/`onTrigger`/具名 armed 集合在 v2 期间**保留为 deprecated 兼容层**（新写法 = `RunCtx`/`Tick` +
-`at`/`once`/`task`，见 v2 子单 `REQ-01M8EKFS5HSQFP93T19JDD50ZD`）。
+v1 的 `start`/`onTrigger`/具名 armed 集合 **已删除**（2026-11-28；新写法 = `RunCtx`/`Tick` +
+`at`/`once`/`task` + 顶层 `registerPlugin`，见 §4.12–§4.18）。
 
 ### C0 — 能力表 + 接口 + control 9 项同源
 
@@ -1951,7 +1974,8 @@ C5 是单插件 Run/dispatch 线；三者可与 C2 并行/后置。v3 的 S1/S2 
 | 47 | **同步订阅（S2c-1）**：`ctx.at` 每条订阅一条 Entry、链按 handle 升序、`next()` 截断、二次幂等、链外抛；handler 抛错摘整条订阅；`Tick` = `{id,now,local,log}`、`local` 是 DEC 语义值、越界/无 key ⇒ undefined、跨入口 `local.*` 抛 `stale_tick`；`at` 算 Run 存活、`off` 幂等且门 = `call_host` | 链序/截断错；僵尸订阅让 Run 永不收口；stale Tick 读到别人视图；越界读编 0；`at` 不阻止 Run 提前收口 | 9 条 `plugin/at-*`/`tick-*` + `instr-hook/sink-hit-batch` + `add-ex-shared` + 6 条变异 |
 | 48 | **where 过滤 + Tick 写面 + 多槽 Pending（S2c-2）**：`where` 五形态（`{script,pos}` / `{script,lo,hi}` / `{script}` / `{opcode}` / `{script,opcode}`），`{opcode}` 才多付 `rd32(pc)`；`Tick.edit/input/patch` 走 `editAttached/inputAttached`（⛔ 不开 `in_callback_`），`tick.patch` 在 handler 之后写；`Pending` 多槽（≤8、逐槽 CAS、同址保留最初 raw、按 handle/owner 结算、持久写撤销全部同址槽）；Tick 归属本 Impl；stale 写零变化 | where 边界/形态错；`{opcode}` 让每拍多读；tick 写面把 `ctx.fail` 等一起放开；链上多 patch 静默丢一次覆盖；同址恢复抹掉别人的写；stale Tick 写 guest | `at-where-{range,script,opcode,mixed}` + `at-tick-id-attribution` + `tick-{edit,input,patch-cas,patch-limit,stale-write,once-tick-writable}` + `instr-hook/pending-{multi-slot,same-addr,remove-isolation,slot-limit}` + 变异 3 条（`--match` 实测） |
 | 49 | **全局 `log`（S3）**：插件上下文有 `log.info/warn/error/debug(msg,data?)`，Run/tick/render/timeout 都可用；复用 `PluginCallHost::log`；只装插件路径（classic HUD 没有）；不可写/不可配置 | 超时 catch / render / tick 里无法记日志；把 `log` 泄给 classic 脚本；复制第二套格式化/上限 | `plugin/global-log` / `global-log-timeout` / `global-log-number` + `ui-script-quickjs/sandbox` 负控制 + 变异 `installGlobalLog` |
-| 50 | **ADV 日文 hover 叠层（§4.17）**：索引页级分组（`wait-for-input`）+ tokens 基线行序；`ctx.patch` 只 RunCtx、缺索引 `available=false`；`font:"jp"` 第二 face；插件按 0x6e/0x196/0x6f site 反查、`(script,groupId)` 边沿、hover 才画不透明日文；不做文本反查 | 文本反查的歧义（字体/日↔中非双射）；把整份 patch 塞进 16 MiB heap；index 坏导致崩；日文落到 CN 字体缺字；一直显示叠层 | `plugin-patch-index` + `plugin/patch-api` + `ui-draw-font-jp[-unconfigured]` + `quickts/ts-plugins-compile`（13/13）+ 真 exe 截图（SN0000 第 0 页） |
+| 50 | **ADV 日文 hover 叠层（§4.17）**：索引页级分组（`wait-for-input`）+ tokens 基线行序；`ctx.patch` 只 RunCtx、缺索引 `available=false`；Std 字体（默认标准字体）；插件按 0x6e/0x196/0x6f site 反查、`(script,groupId)` 边沿、hover 才画不透明日文；不做文本反查 | 文本反查的歧义（字体/日↔中非双射）；把整份 patch 塞进 16 MiB heap；index 坏导致崩；日文落到 CN 字体缺字；一直显示叠层 | `plugin-patch-index` + `plugin/patch-api` + `ui-draw-font-*` + `quickts/ts-plugins-compile` + 真 exe 截图（SN0000 第 0 页） |
+| 51 | **单 context 多插件（§4.18）**：全部 `--plugin` 一个 QJS context；顶层 `registerPlugin`；依赖=普通 import；settings 自动预加载；`--plugin` 重复 warn；任一加载/start 失败 exit 2；运行期异常 log+ignore；readout 只名字；`--plugin-param` JSON 覆盖 config；`routes/` 路由 + `lib/` 纯库 | 多 context/多 host；default export；host 自造依赖图；输入门；一个坏 render 杀全部；`--plugin-param k=v`；固定 import 根 | `plugin/multi-*`（同 context 两 module）+ `plugin/input-gate`（删除/改共享）+ `cli-aot-flags`（重复 warn）+ `plugin-config` overlay + `quickts`（routes 路径）+ `plugin-resolve`（routes id） |
 
 **不进 test（文档/读数）**：JS 回调性能、QJS 内存、`afterDelay` 的墙钟读数、文本 plan 的复用行数、
 callback 链的可读性（进 `ctx.log`/设计文档）。
