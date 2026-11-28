@@ -98,6 +98,11 @@ const CORE_FILES = [
   //   输入 / 文件写入，但它在 `src/plugin/**` 下 ⇒ 照 ⑥ 的覆盖检查**逐文件登记**（漏登记会红）。
   'apps/emulator-lift/src/plugin/plugin_search.h',
   'apps/emulator-lift/src/plugin/plugin_search.cpp',
+  // ★ 2026-11-28（多 `--plugin`）：读点 fanout + 叠层 composition 的适配层（只认
+  //   `PluginScript` / `ReadPointObserver`；⛔ 不碰 guest / 输入 / 文件写入）。它在 `src/plugin/**`
+  //   下 ⇒ 照 ⑥ 的覆盖检查**逐文件登记**（漏登记会红）。
+  'apps/emulator-lift/src/plugin/multi_plugin.h',
+  'apps/emulator-lift/src/plugin/multi_plugin.cpp',
 ];
 
 /** ★ 核心不许出现的词（每条都是"配方 VM 的一个形状"；理由见头注 ②）。 */

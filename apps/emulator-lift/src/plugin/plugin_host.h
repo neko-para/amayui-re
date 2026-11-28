@@ -1,4 +1,6 @@
-// emulator-lift · **`PluginHost`** —— QJS 单插件的宿主适配器
+// emulator-lift · **`PluginHost`** —— QJS 插件的宿主适配器（★ 多 `--plugin`：**每插件一个实例**，
+// 由 `aot_main` 顺序装配 / 顺序调用；本类只多三处"我是第几个"的开关：input 单驱动 / stop 汇总 /
+// readout 前缀 —— 见下面 `setInputDriver` / `setStopFlag` / `setReadoutLabel`）。
 //
 // 合同：`docs/03-emulator/plugin-runtime.md` §4.1（分层：`src/plugin/` 只做适配）/ §4.5 / §4.6。
 // 最终形态（2026-11-28 父级裁决）：v1 兼容层（`TriggerRunner` / 工厂 / armed 集合 /
@@ -36,6 +38,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "plugin/plugin_appdata.h"
@@ -96,6 +99,12 @@ public:
     // `ctx.config`：读 `<--appdata>/plugin-config.json`。
     // 返回 false ⇒ 配置文件坏（调用方 **exit 2**）；true 时 `available=false` 只是"没有 appdata"。
     bool attachConfig(std::string* err);
+    // ★ 多 `--plugin`：**一个 appdata ⇒ 一份 `PluginConfig`**（头注合同）。`aot_main` 只让 `hosts[0]`
+    //   `attachConfig`，其余 `shareConfig(hosts[0]->configStore())`；`shared` 非拥有，生命周期 =
+    //   `hosts[0]`（`plugin_hosts` 逆序析构 ⇒ 被借的那份**最后**才死）。
+    //   ⛔ 不共享的代价是"后写者用自己那份内存文档覆盖前写者"（新域 / 新 key 静默丢失）。
+    lift::plugin::PluginConfig* configStore() { return &cfg(); }
+    void shareConfig(lift::plugin::PluginConfig* shared) { config_shared_ = shared; }
 
     // `ctx.patch`：`--overlay-index <dir>`（**在 `init` / `initFromFile` 之前**由 `aot_main` 调）。
     // 返回 false ⇒ manifest 缺失 / 坏（调用方 **warn + 继续**，⛔ 不是 exit 2）；
@@ -105,6 +114,13 @@ public:
     // `ctx.draw.text` / `ctx.draw.measure` 的生产字体来源（**非拥有**）。`nullptr` = 没接。
     void setFont(lift::FontEngine* font);
 
+    // ★ 多 `--plugin`（§2-①）：是不是**唯一的** input 驱动。缺省 true ⇒ 单插件路径逐字节不变。
+    void setInputDriver(bool on) { input_driver_ = on; }
+    // ★ 多 `--plugin`（§2-③ / §4-⑤）：`ctx.quit()` 的**汇总位**（非拥有；指向 `aot_main` 的
+    //   `plugin_quit`）。`quit()` 直写它 ⇒ tick handler（指令点，**不在读点**）里的 quit 也在
+    //   下一个块边界生效。⛔ 不在 fanout 末尾汇总：那会漏掉 tick handler 的 quit。
+    void setStopFlag(bool* flag) { stop_flag_ = flag; }
+
     // ---- ReadPointObserver（唯一入口）----
     void onReadPoint(WindowManager& wm, InputPoint point) override;
 
@@ -112,11 +128,15 @@ public:
     // ★ 三条**写类**装配线（Edit / Input / Read）各判各的，Edit/Input 还要求**正在 Run 回调里**
     //   （`in_callback_`）：回调外调用它们是实现错误 ⇒ JS 侧一律 TypeError（⛔ 不静默 no-op）。
     bool editWired() const override { return in_callback_ && edit_ != nullptr; }
-    bool inputWired() const override { return in_callback_ && true; }
+    bool inputWired() const override { return input_driver_ && in_callback_ && true; }
     bool readWired() const override { return read_ != nullptr; }
     // ★ `Tick.edit` / `Tick.input` 的**装配**门（⛔ 不含 `in_callback_`）。
     bool editAttached() const override { return edit_ != nullptr; }
-    bool inputAttached() const override { return true; }
+    // ★ 多 `--plugin` 的**单驱动**约束（§2-①）：只有 CLI 顺序里**第一个有 `start`** 的 host 能写
+    //   guest 输入（`tick.input.*`）；其余 host 这里是 false ⇒ JS 侧 **TypeError**（⛔ 不静默 no-op）。
+    //   为什么必须限一个：`kOwner` 是 `constexpr 1`（两个 driver 会互相抬按钮）、`IntentExecutor` 的
+    //   "一读点最多一条写"是**每 executor** 的账（N 个 driver ⇒ 一读点最多 N 条 guest 写）。
+    bool inputAttached() const override { return input_driver_; }
     // ★ render 期 `call_host` **非空**（config / draw 要用），但 `fail`/`finish`/`quit`/
     //   `profile.*` 是 **Run 回调**的出口 ⇒ 那些 trampoline 靠这一位拒绝"存下来的 RunCtx
     //   在 render 里用"。⛔ 不要把它也放松成恒 true。
@@ -161,29 +181,29 @@ public:
         return patch_.group(script, id, out);
     }
     // ---- Config（同步宿主 I/O；**RunCtx 与 RenderCtx 两面都有**）----
-    bool available() const override { return config_.available(); }
+    bool available() const override { return cfg().available(); }
     bool checkDomain(const std::string& id, std::string* why) const override {
         return PluginConfig::checkDomain(id, why);
     }
     bool get(const std::string& domain, const std::string& key, lift::plugin::ConfigValue* out,
              bool* found, std::string* why) override {
-        return config_.get(domain, key, out, found, why);
+        return cfg().get(domain, key, out, found, why);
     }
     bool has(const std::string& domain, const std::string& key, bool* found,
              std::string* why) override {
-        return config_.has(domain, key, found, why);
+        return cfg().has(domain, key, found, why);
     }
     bool set(const std::string& domain, const std::string& key,
              const lift::plugin::ConfigValue& value, lift::plugin::ConfigReceipt* receipt,
              std::string* why) override {
-        return config_.set(domain, key, value, receipt, why);
+        return cfg().set(domain, key, value, receipt, why);
     }
     bool erase(const std::string& domain, const std::string& key, bool* removed,
                std::string* why) override {
-        return config_.erase(domain, key, removed, why);
+        return cfg().erase(domain, key, removed, why);
     }
-    lift::plugin::ConfigValue all(const std::string& domain) override { return config_.all(domain); }
-    void flushIfDirty(std::string* warn) override { config_.flushIfDirty(warn); }
+    lift::plugin::ConfigValue all(const std::string& domain) override { return cfg().all(domain); }
+    void flushIfDirty(std::string* warn) override { cfg().flushIfDirty(warn); }
     lift::plugin::ConfigBridge* config() override { return this; }
     void log(const char* level, const std::string& message) override;
     bool profileBegin(const std::string& label, std::string* err) override;
@@ -230,9 +250,17 @@ public:
     std::size_t releaseOwner(WindowManager& wm);
 
     // 一次性 readout（stdout；⛔ 不周期；键名固定，CTest 按 `plugin    : ` / `run=` 抓）。
+    // ★ 多 `--plugin`：`aot_main` 逐 host `setReadoutLabel("plugin[i] ")`；**缺省 label 保持
+    //   `plugin    ` ⇒ N=1 的 readout 逐字节不变**。
+    void setReadoutLabel(std::string label) { readout_label_ = std::move(label); }
     std::string readout() const;
 
 private:
+    // ★ `ctx.config` 的**唯一**来路：自己那份，或 `shareConfig` 借来的那份（一个 appdata ⇒
+    //   一个实例）。两个重载都要：`available/get/has` 是 const，`set/erase/flushIfDirty` 不是。
+    PluginConfig& cfg() { return config_shared_ != nullptr ? *config_shared_ : config_; }
+    const PluginConfig& cfg() const { return config_shared_ != nullptr ? *config_shared_ : config_; }
+
     // 一次 `start` 的公共壳：预算 + 归因。
     void runStart();
     bool hasPendingWork() const;
@@ -257,6 +285,8 @@ private:
     std::unique_ptr<ui::PluginScript> script_;
     PluginAppData appdata_;
     PluginConfig config_;
+    // ★ 多 `--plugin`：非拥有；非空 ⇒ 用借来的那份（见 `cfg()` / `shareConfig`）。
+    PluginConfig* config_shared_ = nullptr;
     // ★ ADV 日文反查索引（`ctx.patch`）：懒加载 + 窄查询；没接（显式 / 缺省都没找到）⇒ available=false。
     PluginPatchIndex patch_;
     Budget budget_{};
@@ -269,8 +299,16 @@ private:
 
     bool in_callback_ = false;
     bool begun_ = false;
-    // ★ 本 Run 的序号（Run 开始 +1）。它只给 `ctx.at` / `once` 装的条目**归属**
+    // ★ 多 `--plugin`：是否唯一的 input 驱动（缺省 true = 单插件路径不变）。
+    bool input_driver_ = true;
+    // ★ 多 `--plugin`：`ctx.quit()` 的汇总位（非拥有；`nullptr` = 不汇总，单插件测试夹具的缺省）。
+    bool* stop_flag_ = nullptr;
+    // ★ readout 的前缀（含冒号前的那段空白）：缺省 `plugin    ` ⇒ N=1 逐字节不变。
+    std::string readout_label_ = "plugin    ";
+    // ★ 本 Run 的 owner 编号（Run 开始取一个**进程级单调**的值，见 `plugin_host.cpp` 的
+    //   `nextRunOwnerSerial()`）。它只给 `ctx.at` / `once` 装的条目**归属**
     //   （`instrHookAddWhere(owner,…)`）⇒ Run 收口时可以只撤自己那批。
+    //   ⚠ 0 仍表示"还没跑过"（`~PluginHost` 会 `instrHookReleaseOwner(0)`）；⛔ 不要把 0 改成有效 owner。
     std::uint64_t run_serial_ = 0;
 
     // 本次读点的窗口管理器（`onReadPoint` 存；`releaseRunInput` 要用它）。

@@ -1,6 +1,7 @@
 // emulator-lift · `PluginHost` 的实现 —— 口径见头注（这里只写"这一段为什么这样写"）
 #include "plugin/plugin_host.h"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -18,6 +19,17 @@
 
 namespace lift::plugin {
 namespace {
+
+// ★ 多 `--plugin` 的**阻断项**（§4-①）：`instr_hook` 的 owner 表是**进程级**的
+//   （`instrHookAddEx(owner,…)` 写入 / `instrHookReleaseOwner(owner)` 按 owner 释放），而每个
+//   `PluginHost` 以前都在自己的第一个读点把 `run_serial_` 从 0 加到 1 ⇒ 两个 host 撞 owner。
+//   症状（真实发生）：render-only host 的 `runClosed()` 恒真 ⇒ **每个读点**都 `releaseRunHooks()`
+//   → `instrHookReleaseOwner(1)`，把另一个 Run 插件的 `ctx.at` 订阅每读点清一次。
+//   ⇒ owner 编号必须**进程级单调**（起点 1；owner 0 = "还没跑过"，保持原形状）。
+std::uint64_t nextRunOwnerSerial() {
+    static std::atomic<std::uint64_t> next{1};
+    return next.fetch_add(1, std::memory_order_relaxed);
+}
 
 // 读一个宿主文件（UTF-8 路径；失败 ⇒ false）。⛔ 不用 std::ifstream：Windows 上它按 ANSI
 // 代码页解释路径，而本仓路径一律 UTF-8（游戏目录本身是日文名）。
@@ -210,7 +222,9 @@ bool PluginHost::attachAppData(const std::string& appdata_dir, const std::string
 }
 
 bool PluginHost::attachConfig(std::string* err) {
-    return config_.attach(appdata_.path(), err);
+    // ★ 多 `--plugin`：已共享 ⇒ **不再读第二份文件**（一个 appdata ⇒ 一个实例）。
+    if (config_shared_ != nullptr) return true;
+    return cfg().attach(appdata_.path(), err);
 }
 
 bool PluginHost::attachPatchIndex(const std::string& dir, std::string* err) {
@@ -224,7 +238,10 @@ void PluginHost::onReadPoint(WindowManager& wm, InputPoint point) {
     if (script_ == nullptr) return;
     current_wm_ = &wm;
     // ① executor（② `beginReadPoint` 已跑；没有可做的工作时早退）。
-    executor_.atPoint(wm, point);
+    //   ★ 多 `--plugin`（§2-①）：**非 driver 不调它** —— 不 `beginReadPoint` / 不
+    //     `closeSessionIfDone`（那会 `releaseProgram` 全抬）/ 不占任何读点预算。队列永远空
+    //     （input 门已关，队列只由 `tick.input` 写）。
+    if (input_driver_) executor_.atPoint(wm, point);
     // ★ S2b：async 泵（**没有独立 timer**）。位置有意：`runClosed()` 判断**之前** ——
     //   泵可能在**本读点**把最后一个 task settle 掉 / 把 once 超时处理掉 ⇒ 同一个读点就要能收口。
     //   ★ 已经到终态时**不再**跑用户 JS（Run 已收口；残余 job 交给 `Impl::shutdown` 的兜底 drain）。
@@ -235,7 +252,8 @@ void PluginHost::onReadPoint(WindowManager& wm, InputPoint point) {
 
     // ② 首个读点：`start`（只调一次）。
     begun_ = true;
-    ++run_serial_;
+    // ★ 多 `--plugin`：owner 必须**进程级唯一**（见文件头的 `nextRunOwnerSerial()`）。
+    run_serial_ = nextRunOwnerSerial();
     runStart();
     if (runClosed()) releaseRunHooks();
     // ★ `start` 里 `ctx.fail` / `ctx.quit` 是终态异常 ⇒ 已 staged 的 input 不许落地。
@@ -272,7 +290,7 @@ void PluginHost::runStart() {
     // ★ `ctx.config` 的持久化：**每个回调末** flush 一次（只写脏数据；原子替换）。
     {
         std::string flush_warn;
-        config_.flushIfDirty(&flush_warn);
+        cfg().flushIfDirty(&flush_warn);
         if (!flush_warn.empty()) log("warn", flush_warn);
     }
     const std::uint64_t host_end_ns = pluginNowNs();
@@ -500,6 +518,12 @@ void PluginHost::finish(int exit_code, const std::string& reason) {
 
 void PluginHost::quit(const std::string& reason) {
     quit_requested_ = true;
+    // ★ 多 `--plugin`（§2-③ / §4-⑤）：**write-through** 到汇总位。为什么写在这里而不是在
+    //   fanout 末尾汇总：`ctx.quit` 允许在 tick handler 里调，而 tick handler 跑在**指令点**上
+    //   （不在读点上）⇒ 汇总式会漏掉它（要等下一个读点；guest 长时间不读输入时会被拖住）。
+    //   ⚠ `quit_requested_` 的**唯一**置 true 点就是这里（`script_quickjs.cpp` 的 `host->quit()`）；
+    //     将来若加第二个写点，必须同步写 mirror（否则"某个插件 quit 了却不停机"）。
+    if (stop_flag_ != nullptr) *stop_flag_ = true;
     if (!reason.empty()) quit_reason_ = reason;
     releaseRunHooks();
     report("quit", quit_reason_.empty() ? std::string("(no reason)") : quit_reason_);
@@ -510,17 +534,19 @@ void PluginHost::quit(const std::string& reason) {
 // =====================================================================================
 std::size_t PluginHost::releaseOwner(WindowManager& wm) {
     releaseRunHooks();
-    return executor_.releaseOwner(wm, kOwner);
+    // ★ 非 driver：没有经过 `executor_.atPoint`（也从不写队列）⇒ 没有本 owner 的输入账可释放。
+    //   仍要 `releaseRunHooks()`（hook / 脚本异步账与 input 无关）。
+    return input_driver_ ? executor_.releaseOwner(wm, kOwner) : 0;
 }
 
 void PluginHost::releaseRunInput() {
-    if (current_wm_ == nullptr) return;
+    if (!input_driver_ || current_wm_ == nullptr) return;
     // `IntentExecutor::releaseOwner`：真的抬起已按住的 / 丢掉队列里未落地的。
     executor_.releaseOwner(*current_wm_, kOwner);
 }
 
 std::string PluginHost::readout() const {
-    std::string out = "plugin    : file=";
+    std::string out = readout_label_ + ": file=";
     out += origin_.empty() ? "(none)" : origin_;
     out += " entry=default";
     out += std::string(" render=") + (script_ != nullptr && script_->hasRender() ? "yes" : "no");

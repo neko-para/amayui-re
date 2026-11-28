@@ -132,6 +132,7 @@
 #endif
 
 #include "check.h"
+#include "plugin/multi_plugin.h"
 #include "plugin/plugin_host.h"
 #include "runtime/budget.h"         // callbackDiag / pluginThreadCpuNs（2 ms 判据的读数）
 #include "runtime/engine_marker.h"  // kEngineSingletonGlobal（假 Engine 的发布点）
@@ -4306,6 +4307,227 @@ void caseTsUppercaseExtension() {
     }
 }
 
+// =====================================================================================
+// 多 `--plugin`（v2 收口）：最小适配层 + 单驱动门的 pure 判据
+//
+// 判据（红了意味着什么）：
+//   · `plugin/multi-ui-order`：`MultiUiScript` 的顺序 = 构造顺序、**追加**进同一 builder（不是
+//     后者覆盖前者）、`setBudget` 转发同一个绝对 deadline、`flushConfig` / `forgetConfigBridge`
+//     逐个转发、首个 child false ⇒ 整帧 false 且**后面的没被调**、空列表不崩、`shutdown` 不转发。
+//     红了 ⇒ 多插件时只有一个插件的画面 / 某个插件的 `ctx.config` 写不落盘 / 收口时对已销毁桥取虚函数。
+//   · `plugin/multi-owner-serial`：Run owner 必须**进程级唯一**。render-only host 的 `runClosed()`
+//     恒真 ⇒ 它每读点都 `releaseRunHooks()`；若两个 host 的 owner 都从 1 起，它会把另一个 Run 插件
+//     的 `ctx.at` 订阅每读点清一次（`instrHookReleaseOwner` 是**按 owner** 的进程级账）。
+//     红了 ⇒ 多插件下 `ctx.at` 常驻插件（`field-point-visible` 那一类）静默失去订阅。
+//   · `plugin/input-gate`：`setInputDriver(false)` ⇒ `inputAttached()==false`，且 tick handler 里
+//     的 `tick.input.click` 是 **TypeError**（一行 error + 撤整条订阅 + Run **不 fail**）。
+//     红了 ⇒ 第二个 Run 插件能写 guest 输入（一读点最多 N 条写 / owner 互踩 / `releaseProgram` 全抬）。
+// =====================================================================================
+
+// 假 `PluginScript` child：只记录调用序 / 元素 / 转发次数（零 QJS、零 GPU）。
+// ★ `MultiUiScript` 的 children 类型是 `ui::PluginScript`（生产 = 装载后的插件）；纯测试用一个
+//   只实现接口的替身，⛔ 不拉 QJS。
+class FakeUiScript final : public lift::ui::PluginScript {
+public:
+    FakeUiScript(std::string name, int x0, int rects, bool fail, std::vector<std::string>* order)
+        : name_(std::move(name)), x0_(x0), rects_(rects), fail_(fail), order_(order) {}
+
+    bool render(lift::ui::UiBuilder& builder, const lift::ui::UiFrameReadings&,
+                std::string* err) override {
+        if (order_ != nullptr) order_->push_back(name_);
+        for (int i = 0; i < rects_; ++i) {
+            builder.rect(x0_ + i * 10, 0, 8, 8, lift::ui::Color{1, 2, 3, 255});
+        }
+        if (fail_) {
+            if (err != nullptr) *err = name_ + ": scripted failure";
+            return false;
+        }
+        return true;
+    }
+    // ---- PluginScript 的 Run 半：本替身只服务 render composition，Run 面全部空实现 ----
+    bool hasRender() const override { return true; }
+    bool hasStart() const override { return false; }
+    bool start(lift::ui::PluginCallHost&, const lift::plugin::Budget&,
+               std::string*) override {
+        return true;
+    }
+    bool hasPendingWork() const override { return false; }
+    void pump(lift::ui::PluginCallHost&, const lift::plugin::Budget&) override {}
+    void onRunClosed() override {}
+    void setCallHost(lift::ui::PluginCallHost*) override {}
+    void setFont(lift::FontEngine*) override {}
+    void flushConfig(std::string*) override { ++flush_; }
+    void forgetConfigBridge() override { ++forget_; }
+    void setBudget(std::uint64_t deadline_ns, std::uint32_t op_limit) override {
+        deadline_ = deadline_ns;
+        op_limit_ = op_limit;
+    }
+    bool overran() const override { return overran_; }
+    void shutdown() override { ++shutdown_; }
+
+    void setOverran(bool on) { overran_ = on; }
+    std::uint64_t deadline() const { return deadline_; }
+    std::uint32_t opLimit() const { return op_limit_; }
+    int flushCalls() const { return flush_; }
+    int forgetCalls() const { return forget_; }
+    int shutdownCalls() const { return shutdown_; }
+
+private:
+    std::string name_;
+    int x0_ = 0;
+    int rects_ = 0;
+    bool fail_ = false;
+    std::vector<std::string>* order_ = nullptr;
+    std::uint64_t deadline_ = 0;
+    std::uint32_t op_limit_ = 0;
+    bool overran_ = false;
+    int flush_ = 0;
+    int forget_ = 0;
+    int shutdown_ = 0;
+};
+
+void caseMultiUiOrder() {
+    lift_test::g_current_case = "plugin/multi-ui-order";
+    const lift::ui::UiFrameReadings readings;
+    std::string warn;
+    {
+        std::vector<std::string> order;
+        FakeUiScript a("a", 0, 1, false, &order);
+        FakeUiScript b("b", 100, 2, false, &order);
+        lift::plugin::MultiUiScript multi(std::vector<lift::ui::PluginScript*>{&a, &b});
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(multi.size()), 2);
+
+        lift::ui::UiBuilder builder;
+        std::string err;
+        LIFT_CHECK(multi.render(builder, readings, &err));
+        LIFT_CHECK(err.empty());
+        LIFT_CHECK((order == std::vector<std::string>{"a", "b"}));
+        // ★ 追加（不是覆盖）：a 的 1 条 + b 的 2 条 = 3 条，顺序 = 绘制序。
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(builder.elements().size()), 3);
+        if (builder.elements().size() == 3) {
+            LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(builder.elements()[0].x), 0);
+            LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(builder.elements()[1].x), 100);
+            LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(builder.elements()[2].x), 110);
+        }
+
+        // `setBudget` 转发**同一个绝对 deadline**（一帧 20 ms 共享，不 ×N）。
+        multi.setBudget(123456789ull, 777u);
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(a.deadline()), 123456789);
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(b.deadline()), 123456789);
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(a.opLimit()), 777);
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(b.opLimit()), 777);
+
+        // `flushConfig` / `forgetConfigBridge` 逐个转发（漏了 = config 写静默不落盘 / 悬垂桥）。
+        multi.flushConfig(&warn);
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(a.flushCalls()), 1);
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(b.flushCalls()), 1);
+        multi.forgetConfigBridge();
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(a.forgetCalls()), 1);
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(b.forgetCalls()), 1);
+
+        // `overran()` = OR。
+        LIFT_CHECK(!multi.overran());
+        a.setOverran(true);
+        LIFT_CHECK(multi.overran());
+        a.setOverran(false);
+        b.setOverran(true);
+        LIFT_CHECK(multi.overran());
+        b.setOverran(false);
+        LIFT_CHECK(!multi.overran());
+
+        // `shutdown` **不**转发（非拥有；生命周期 = PluginHost）。
+        multi.shutdown();
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(a.shutdownCalls()), 0);
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(b.shutdownCalls()), 0);
+    }
+    // 空列表不崩（headless / 全部无 render 的等价形状）。
+    {
+        lift::plugin::MultiUiScript empty;
+        lift::ui::UiBuilder builder;
+        std::string err;
+        LIFT_CHECK(empty.render(builder, readings, &err));
+        LIFT_CHECK(builder.elements().empty());
+        LIFT_CHECK(!empty.overran());
+        empty.flushConfig(&warn);
+        empty.forgetConfigBridge();
+        empty.setBudget(1u, 1u);
+        empty.shutdown();
+    }
+    // 失败短路：第 2 个 child false ⇒ 整帧 false，第 3 个**没被调**（err 已带其 origin）。
+    {
+        std::vector<std::string> order;
+        FakeUiScript c1("c1", 0, 0, false, &order);
+        FakeUiScript c2("c2", 0, 0, true, &order);
+        FakeUiScript c3("c3", 0, 0, false, &order);
+        lift::plugin::MultiUiScript multi(std::vector<lift::ui::PluginScript*>{&c1, &c2, &c3});
+        lift::ui::UiBuilder builder;
+        std::string err;
+        LIFT_CHECK(!multi.render(builder, readings, &err));
+        LIFT_CHECK(!err.empty());
+        LIFT_CHECK(err.find("c2") != std::string::npos);
+        LIFT_CHECK((order == std::vector<std::string>{"c1", "c2"}));
+    }
+}
+
+// owner 必须进程级唯一（见上面的判据）。CLI 顺序 = render-only 在前、Run 在後（与 e2e 同形）。
+void caseMultiOwnerSerial() {
+    lift_test::g_current_case = "plugin/multi-owner-serial";
+    Fixture ui_host;   // host[0]：render-only（runClosed() 恒真 ⇒ 每读点 releaseRunHooks）
+    Fixture run_host;  // host[1]：Run + 一条常驻 ctx.at（Run 靠订阅存活）
+    LIFT_CHECK(ui_host.mem_ok && ui_host.win_ok);
+    LIFT_CHECK(run_host.mem_ok && run_host.win_ok);
+    if (!ui_host.mem_ok || !ui_host.win_ok || !run_host.mem_ok || !run_host.win_ok) return;
+    LIFT_CHECK(ui_host.load("render-only.js"));
+    if (!loadAtChain(run_host, "keeps-run")) return;
+    LIFT_CHECK(installInstrFrame(run_host.mem));
+
+    // 第一读点：ui host 先（拿 owner 编号 / 立刻 runClosed），run host 后（start 注册 ctx.at）。
+    ui_host.pump();
+    run_host.pump();
+    dumpFail(run_host);
+    LIFT_CHECK(!run_host.host->failed());
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(run_host.host->instrHookList().size()), 1);
+
+    // 第二读点：render-only host 的 runClosed() 恒真 ⇒ 它再 release 一次。
+    //   ★ owner 唯一 ⇒ 它只撤自己那条（无 hook）⇒ Run 的 ctx.at **必须仍在**。
+    ui_host.pump();
+    dumpFail(run_host);
+    LIFT_CHECK(!run_host.host->failed());
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(run_host.host->instrHookList().size()), 1);
+    LIFT_CHECK(run_host.host->readout().find("run=waiting") != std::string::npos);
+    std::printf("  [%s] hooks=%zu %s\n", lift_test::g_current_case,
+                run_host.host->instrHookList().size(), run_host.host->readout().c_str());
+}
+
+// 第二个 host 的 tick.input ⇒ TypeError（单驱动门）。
+void caseInputGate() {
+    lift_test::g_current_case = "plugin/input-gate";
+    Fixture f;
+    if (!loadAtChain(f, "tick-input")) return;
+    LIFT_CHECK(installInstrFrame(f.mem));
+    f.host->setInputDriver(false);
+    LIFT_CHECK(!f.host->inputAttached());
+    LIFT_CHECK(!f.host->inputWired());
+    f.pump();  // start：注册一条 tick.input.click 的 ctx.at
+    dumpFail(f);
+    LIFT_CHECK(!f.host->failed());
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.host->instrHookList().size()), 1);
+    const std::uint64_t base = f.host->logLines();
+
+    dispatchInstr(f, kInstrPos);
+    dumpFail(f);
+    // ★ tick handler 的 TypeError 走"一行 error + 撤整条订阅 + Run 不 fail"（不是静默 no-op）。
+    LIFT_CHECK(!f.host->failed());
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.host->logLines()),
+                      static_cast<std::int64_t>(base + 1));
+    LIFT_CHECK(f.host->lastLogLine().find("宿主没有接 IntentQueue") != std::string::npos);
+    LIFT_CHECK(f.host->instrHookList().empty());
+    // 没有任何 guest 写入队（非 driver 的队列永远空）。
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.host->queue().depth()), 0);
+    LIFT_CHECK(f.host->readout().find("run=failed") == std::string::npos);
+    std::printf("  [%s] %s\n", lift_test::g_current_case, f.host->readout().c_str());
+}
+
 }  // namespace
 
 int main() {
@@ -4409,6 +4631,10 @@ int main() {
     caseUiState();
     caseRenderStoredRunCtx();
     caseRenderBudgetDeadline();
+    // ---- 多 `--plugin`（v2 收口）：叠层 composition / owner 唯一 / input 单驱动门 ----
+    caseMultiUiOrder();
+    caseMultiOwnerSerial();
+    caseInputGate();
     // ---- S2（`hud` 变插件的前置：RenderCtx.profile + 双 loader 等价）----
     return lift_test::finish("plugin-runtime");
 }
