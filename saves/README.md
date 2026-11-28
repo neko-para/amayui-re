@@ -22,7 +22,7 @@
 | `SAVE07.DAT` | SC0000 第二个地图中即将战斗 | 点击右上角的回合结束按钮，敌怪会来触发战斗动画，点击战斗可触发后续 |
 | `SAVE08.DAT` | **未登记** | 用途待用户补；agent ⛔ 不猜 |
 | `SAVE09.DAT` | **未登记** | 同上 |
-| `SAVE10.DAT` | **FIELD**（地图 `0xb`） | 2026-11-25 读数：载入后 `FIELD.BIN` 就绪、21 个 live 槽（`--plugin-param '{"scenario.save10-field":{"slot":10}}'`） |
+| `SAVE10.DAT` | **FIELD**（地图 `0xb`） | 2026-11-25 读数：载入后 `FIELD.BIN` 就绪、21 个 live 槽（路由 `scenario-save10-field` 硬编码 slot 10） |
 | `SAVE11.DAT` | **未登记** | 同上 |
 | `SAVE99.DAT` | **未登记** | 用途待用户补 |
 | `SAVE.DAT` | **脚本键持久化池**（含读档界面的页号） | ★ **不是槽位索引**（里面没有“哪些槽存在”的清单，见 `docs/03-emulator/save-format.md` §角色）；缺它最多让页号回 0。读档界面进屏时 `SAVE.BIN` 用 `load-int (global-int 138e)` 从这里读回页号 |

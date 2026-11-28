@@ -10,15 +10,12 @@
 //   直接点会被加载过程吞掉（实测：第一版在 `expect` 命中那一拍就点，什么也没发生）。
 //
 // 用法（cwd = apps/emulator-lift；存档 010/011/… 在**第 2 页**，翻页由 `save.ts` 自己做）：
-//   ★ 参数来源（2026-11-25 起）：`<--appdata>/plugin-config.json` 的域 **`scenario.save10-field`**
-//     （`slot` number / `expect` string[] 或逗号串），**优于** `--plugin-param`；没有 appdata 时
-//     完全回退到 params。例：
-//     {"version":1,"domains":{"scenario.save10-field":{"slot":10,"expect":["FIELD.BIN"]}}}
+//   ★ **本路由硬编码 slot 10 / expect `FIELD.BIN`**；要换变体就**复制路由或改常量** ——
+//     ⛔ 不读 `<--appdata>/plugin-config.json`、⛔ 不吃 `--plugin-param`（scenario 类型一般不需要参数）。
 //   ./out/emulator-lift-aot.exe --exe ../../corpus/assets/age/AGE.EXE__dumped.sectfix.EXE \
 //     --game-dir ../../links/install --appdata ../../.tmp/save10-crash/appdata-<x> \
 //     --present headless --skip-logo --audio off --time-limit 120 --log-level info --frame-log \
 //     --plugin scripts/plugins/routes/scenario-save10-field.ts
-//   ★ 回退（夹具 / 诊断）：`--plugin-param '{"scenario.save10-field":{"slot":10,"expect":["FIELD.BIN"]}}'`。
 //
 // 判据（"点击之后能继续"）：点完**再活 `SURVIVE_MS`** ⇒ `ctx.finish(0)`；期间进程没了 ⇒ stderr 的 `stop :` 就是现场。
 //
@@ -36,11 +33,6 @@ import { bootToTitle } from "../lib/boot-to-title.ts";
 import { awaitPosition, awaitWhere } from "../lib/gates.ts";
 import { FIELD_MAIN_LOOP_HI, FIELD_MAIN_LOOP_LO } from "../lib/script-positions.ts";
 import { loadSave } from "../lib/save.ts";
-import {
-    openConfigDomain,
-    scriptListSetting,
-    slotSetting,
-} from "../settings.ts";
 
 // 点击点（用户报的坐标；1280×720 参考系，原样照抄 —— ⛔ 不要按"看起来像"改）。
 const CLICK_X = 540;
@@ -55,28 +47,18 @@ const SURVIVE_MS = 8000;
 //   （实测 `applied=true`、进屏仍读回 1；读数见 `docs/03-emulator/save-format.md` §翻页）。
 //   翻页这件事由 `loadSave` 自己读页号 + 走箭头完成，本文件不再需要诊断旋钮。
 
+// 槽 10 = 存档 `SAVE10.DAT`（页号由 `loadSave` 自己判断）。
 const SLOT: number = 10;
 
-const DEFAULT_EXPECT: string[] = ["FIELD.BIN"];
-
-/** 配置文件里的域（`<--appdata>/plugin-config.json`；只读）。 */
-const CONFIG_DOMAIN = "scenario.save10-field";
+// 载入**落点**（工具不猜）：SAVE10 落在 FIELD 地图。
+const EXPECT: string[] = ["FIELD.BIN"];
 
 const plugin = {
     name: "scenario-save10-field",
     start(ctx: RunCtx): void {
-        // ★ 一次 Run 内 config / params 不变 ⇒ 只在 `start`（Run 回调）里读一次。
-        //   取配置的语义统一在 `../lib/settings.ts`（`slot` 整数校验 / `expect` 归一 / 默认 10）。
-        const domain = openConfigDomain(ctx, CONFIG_DOMAIN);
-        const slot = slotSetting(ctx, domain, SLOT, CONFIG_DOMAIN);
-        const listed = scriptListSetting(ctx, domain, "expect", CONFIG_DOMAIN);
-        // ★ 与旧行为逐字一致：config 给了空表 ⇒ `normalizeScriptList` 已 throw；params 给空（如 `","`）
-        //   也回退 `DEFAULT_EXPECT`（旧代码就是这么判的）。
-        const expect = listed === null || listed.length === 0 ? DEFAULT_EXPECT : listed;
-
         ctx.task(async (t) => {
             const titleTick = await bootToTitle(t);
-            await loadSave(t, slot, { expect }, titleTick);
+            await loadSave(t, SLOT, { expect: EXPECT }, titleTick);
             log.info("scenario-save10: FIELD.BIN reached ⇒ 等主轮询体（地图就绪）");
             let tick = await awaitPosition(
                 t,

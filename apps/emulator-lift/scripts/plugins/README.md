@@ -145,7 +145,6 @@ quickjs-ng 的 quickts E1 补丁（纯类型擦除），补丁口径见
   --plugin-param '{"adv":{"x":250,"y":280,"w":800,"h":200,"ruby":1}}'
   --plugin-param '{"save":{"slot":7,"expect":["FIELD.BIN","SC0000.BIN"]}}'
   --plugin-param '{"field.point-visible":{"on":1,"types":"1f,20"}}'
-  --plugin-param '{"scenario.save10-field":{"slot":10,"expect":["FIELD.BIN"]}}'
   ```
 
 ★ **`null` = 没给**（与 2026-11 前逐字一致）：`{"on":null}` 等价于没写这个 key ⇒ 回退
@@ -160,11 +159,12 @@ quickjs-ng 的 quickts E1 补丁（纯类型擦除），补丁口径见
 | 域 id | key | owner（文件） |
 |---|---|---|
 | `save` | `slot` (number)、`expect` (string[] 或逗号串)、可选 `saveDir` (string，相对 appdata 根)、`timeoutMs` (number)、`precheck` (boolean，缺省 true；false = 跳过存档文件前置检查) | `routes/load-save.ts`（库 = `lib/save.ts`） |
-| `scenario.save10-field` | `slot` (number)、`expect` (string[] 或逗号串) | `routes/scenario-save10-field.ts`（路由） |
 | `field.point-visible` | `on` (bool / `0|1` / `"true"|"false"`，缺省 false)、`types` (hex 串 `"1f,20"` 或数组)、`diag` (bool，缺省 false)；旧配置里的 `static` / `poll` **无害忽略** | `field-point-visible.ts`（plugin 根） |
 | `adv` | `x` / `y` / `w` / `h`（number；缺省 `250` / `280` / `800` / `200`；`w`/`h` 必须 > 0）、`ruby`（number `0`/`1`，缺省 `0` = 只画主词）、`hover`（number `0`/`1`，缺省 `0` = 鼠标命中才画；`1` = 诊断 / 截图口，每帧都画） | `adv-jp-hover.ts`（plugin 根） |
 | `settings.schema` | **保留域（机器写，⛔ 人不用手改）**：key = 插件域 id；值 = `{owner?, title, live, entries}`（`owner` = 插件名，可缺省） | 写 = `lib/settings.ts` 的 `registerSettings`；读 = `scripts/ui/settings-page.js` |
 
+- ★ **scenario 路由**（`routes/scenario-*.ts`）**硬编码**槽位 / 落点：⛔ 不读配置域、⛔ 不吃
+  `--plugin-param`（scenario 类型一般不需要参数）。要换变体就**复制路由或改常量**。
 - ★ `field-point-visible.ts` 是**常驻开关**（用户裁决 2026-11-25：目标 = **无条件显示所有采集 / 挖掘点**，
   不是"在 FIELD 里无条件显示 `?`/`!`"）：它常驻 arm **一条** `afterPosition(…, { mode: "reenter" })`
   （判据 = **已知脚本位置**）：
