@@ -1573,6 +1573,33 @@ int global `0xb1b6` → `|0x10` → 写回（`BATTLE_HELP_GLOBAL_ID` / `BATTLE_H
 
 ---
 
+### 4.17 ADV 日文 hover 叠层（2026-11-28）
+
+- **目标**：中文资源 + Amayui CN 为底；**hover 到 ADV 区域**时用**不透明叠层**显示**该页日文原文**。
+  定位按**指令 site**（`show-text 0x6e` / `display-furigana 0x196` / `end-text-line 0x6f`）反查，**不做文本匹配**
+  （字体映射非双射、日↔中非双射）。允许一帧延迟。
+- **索引**（生成物，⛔ 不入库）：`pnpm tools adv-overlay-index gen --write` → `dist/adv-overlay/`
+  （schema **v2**；`--overlay-index <dir>` 显式传给宿主）。分组 = **页级**（切页符 `wait-for-input 0x72`）：
+  基线日文按 page 与产物 site 对齐（453/453 支页数相等）；每页 `tokens` 按基线行序 =
+  `[{kind:"text"}` | `{kind:"ruby",word,reading}]`；`japanese`/`furigana` 是兼容投影。
+  非字面量 `show-text (global-string …)` 不进 tokens（全量 205 条，**待核**）。
+- **宿主 `ctx.patch`（只 RunCtx）**：`{ available, reason?, lookup(script,pos), group(script,id) }`；
+  索引懒加载（manifest 白名单 + 逐脚本 JSON）；缺/坏 ⇒ `available=false` + `undefined`，不崩；
+  参数错 TypeError。`patchLookup.page == groupId`（索引无物理页号）。
+- **第二字体**：`--jp-font <绝对路径>` + `DrawStyle.font:"host"|"jp"`（text/measure；rect 上 TypeError）；
+  jp 未配置/文件坏 ⇒ 一行 warn + 退回 host（同字宽）；host 默认路径逐字节不变。
+- **插件 `scripts/plugins/adv-jp-hover.ts`**：任意脚本订阅三个 opcode；`(script, groupId)` 变化才取 `group()`；
+  `render` 里 `game.mouse()` 命中 `adv` 配置域（`x/y/w/h`，缺省 `250,280,800,200`）⇒
+  不透明 `draw.rect` + 逐行 `draw.text(...,{font:"jp"})`；`advRuby=1` 内联 `（よみ）`；
+  `advHover=1` / `advRect` 是**诊断口**（截图用，⛔ 不是产品行为）。PUA/C0 控制符在显示时滤掉。
+- **用法**（从 `apps/emulator-lift` 起）：
+  `--plugin adv-jp-hover --overlay-index ../../dist/adv-overlay --jp-font <Sarasa 绝对路径>`
+  （从仓根则 `dist/adv-overlay`；⛔ 不默认猜路径）。
+- **门禁**：`plugin-patch-index`（索引查询/失败模式）、`plugin/patch-api`、`ui-draw-font-jp[-unconfigured]`、
+  `quickts/ts-plugins-compile`（13/13）；真 exe 截图（SN0000 第 0 页）作人工验收。
+- **边界**：逐行精确矩形（P3）、backlog/读档重放（可能不刷新）、人名/说话人（不在 0x6e 系）、
+  ruby 真排版（现在只是内联括号）、索引分发/LFS/许可未定。
+
 ## §5 迁移切片 C0–C5
 
 > 每片小、可独立验收、可回退。**现有 CTest 名**来自 `ctest -N`（§8.1）；
@@ -1924,6 +1951,7 @@ C5 是单插件 Run/dispatch 线；三者可与 C2 并行/后置。v3 的 S1/S2 
 | 47 | **同步订阅（S2c-1）**：`ctx.at` 每条订阅一条 Entry、链按 handle 升序、`next()` 截断、二次幂等、链外抛；handler 抛错摘整条订阅；`Tick` = `{id,now,local,log}`、`local` 是 DEC 语义值、越界/无 key ⇒ undefined、跨入口 `local.*` 抛 `stale_tick`；`at` 算 Run 存活、`off` 幂等且门 = `call_host` | 链序/截断错；僵尸订阅让 Run 永不收口；stale Tick 读到别人视图；越界读编 0；`at` 不阻止 Run 提前收口 | 9 条 `plugin/at-*`/`tick-*` + `instr-hook/sink-hit-batch` + `add-ex-shared` + 6 条变异 |
 | 48 | **where 过滤 + Tick 写面 + 多槽 Pending（S2c-2）**：`where` 五形态（`{script,pos}` / `{script,lo,hi}` / `{script}` / `{opcode}` / `{script,opcode}`），`{opcode}` 才多付 `rd32(pc)`；`Tick.edit/input/patch` 走 `editAttached/inputAttached`（⛔ 不开 `in_callback_`），`tick.patch` 在 handler 之后写；`Pending` 多槽（≤8、逐槽 CAS、同址保留最初 raw、按 handle/owner 结算、持久写撤销全部同址槽）；Tick 归属本 Impl；stale 写零变化 | where 边界/形态错；`{opcode}` 让每拍多读；tick 写面把 `ctx.fail` 等一起放开；链上多 patch 静默丢一次覆盖；同址恢复抹掉别人的写；stale Tick 写 guest | `at-where-{range,script,opcode,mixed}` + `at-tick-id-attribution` + `tick-{edit,input,patch-cas,patch-limit,stale-write,once-tick-writable}` + `instr-hook/pending-{multi-slot,same-addr,remove-isolation,slot-limit}` + 变异 3 条（`--match` 实测） |
 | 49 | **全局 `log`（S3）**：插件上下文有 `log.info/warn/error/debug(msg,data?)`，Run/tick/render/timeout 都可用；复用 `PluginCallHost::log`；只装插件路径（classic HUD 没有）；不可写/不可配置 | 超时 catch / render / tick 里无法记日志；把 `log` 泄给 classic 脚本；复制第二套格式化/上限 | `plugin/global-log` / `global-log-timeout` / `global-log-number` + `ui-script-quickjs/sandbox` 负控制 + 变异 `installGlobalLog` |
+| 50 | **ADV 日文 hover 叠层（§4.17）**：索引页级分组（`wait-for-input`）+ tokens 基线行序；`ctx.patch` 只 RunCtx、缺索引 `available=false`；`font:"jp"` 第二 face；插件按 0x6e/0x196/0x6f site 反查、`(script,groupId)` 边沿、hover 才画不透明日文；不做文本反查 | 文本反查的歧义（字体/日↔中非双射）；把整份 patch 塞进 16 MiB heap；index 坏导致崩；日文落到 CN 字体缺字；一直显示叠层 | `plugin-patch-index` + `plugin/patch-api` + `ui-draw-font-jp[-unconfigured]` + `quickts/ts-plugins-compile`（13/13）+ 真 exe 截图（SN0000 第 0 页） |
 
 **不进 test（文档/读数）**：JS 回调性能、QJS 内存、`afterDelay` 的墙钟读数、文本 plan 的复用行数、
 callback 链的可读性（进 `ctx.log`/设计文档）。

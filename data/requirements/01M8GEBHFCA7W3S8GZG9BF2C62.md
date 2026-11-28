@@ -53,3 +53,12 @@
 
 P3 逐行精确框；backlog/读档重放兜底（`0x20a`/`0x1ce` 未证）；人名/说话人（不在 0x6e 系）；
 系统日文字体 fallback；索引是否 LFS/随包分发（含日文原文，需许可）；多场景矩形（层 3–7 是 800×720@250）。
+
+## 进展（2026-11-28）
+
+- **索引**：`tools/adv-overlay-index`（schema v2，页级 + `tokens` 基线行序）；全量 453 支 / 30,539 groups / 88,958 sites / 10.8 MB，0 mismatch；`dist/adv-overlay` 生成（不入库）。
+- **宿主**：`ctx.patch`（RunCtx，manifest 白名单懒加载）+ `--overlay-index`；`plugin-patch-index` / `plugin/patch-api` 绿。
+- **字体**：`FontFace{Host,Jp}` + `--jp-font <绝对路径>` + `DrawStyle.font:"jp"`；Sarasa SC e2e：jp 行 999 px 差异、host 行 0 px。
+- **插件**：`adv-jp-hover.ts` 订阅 0x6e/0x196/0x6f，site→`ctx.patch` 反查，hover 不透明叠层 + 日文 tokens（`advRuby` 可选）；SN0000 第 0 页截图完整（含 融合/ディル＝リフィーナ/三神戦争）。
+- 门禁：全量 `ctest` 144/144、`pnpm test` 187、`pnpm verify` 448、`typecheck` 0；真 exe 截图在 `.tmp/plugin-adv-overlay/`。
+- **待体验后调**：hover 矩形（P1 配置 / 后续 P3 逐行）、backlog/读档刷新、人名/说话人、ruby 真排版、索引分发/许可。
