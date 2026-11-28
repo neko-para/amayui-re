@@ -73,3 +73,7 @@ P3 逐行精确框；backlog/读档重放兜底（`0x20a`/`0x1ce` 未证）；�
 - **窗口矩形**：从 `SYSTEM4.BIN` 的 `0x70/0x79/0x303` + `CALLBACK_LOAD.BIN` 默认层选择子构建期生成 `advLayout`，运行期 `ctx.patch.layout()` + `global0` 选层；SN0000=层8(96,298,1088,124)、SC0000=层1(210,556,860,149)；不再硬编码中心/下方；`adv.rect` 仅兜底。
 - 门禁：全量 ctest 144/144；pnpm test 188；verify 448/2；`plugin-patch-index` 等绿。
 - **未证**：alignMode=1 垂直居中为实测推断；层 8 叠层横向比文本宽；P3 逐行框；backlog/读档刷新。
+
+## 字号/颜色/折行（2026-11-29）
+索引 schema 3：每页 `font`（`0x75/0x197/0x76/0x77`；颜色 global/literal）+ tokens `line`（`end-text-line`）；SN0000 页 0 = 30/10、3 行；SC0000 = `#FFE100`（与游戏正文同色）。
+- 插件按 `tokens.line` 分行渲染，**不再按宽度重排**；ruby 仍上挂；字号/颜色优先 group 元数据，`adv.fg/rubyFg` 可覆盖。

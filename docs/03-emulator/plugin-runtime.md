@@ -1578,10 +1578,12 @@ int global `0xb1b6` → `|0x10` → 写回（`BATTLE_HELP_GLOBAL_ID` / `BATTLE_H
   定位按**指令 site**（`show-text 0x6e` / `display-furigana 0x196` / `end-text-line 0x6f`）反查，**不做文本匹配**
   （字体映射非双射、日↔中非双射）。允许一帧延迟；`game.script !== 该页 script`（含 `undefined`）⇒ **不画**。
 - **索引**（生成物，⛔ 不入库）：`pnpm tools adv-overlay-index gen --write` → `dist/adv-overlay/`
-  （schema **v2**）。**`--overlay-index` 可省略**：默认按 exe 相对路径/`LIFT_ADV_OVERLAY_DIR` 找
+  （schema **v3**）。**`--overlay-index` 可省略**：默认按 exe 相对路径/`LIFT_ADV_OVERLAY_DIR` 找
   `dist/adv-overlay`（命中打一行；找不到 ⇒ `available=false`）。分组 = **页级**（切页符 `wait-for-input 0x72`）：
   基线日文按 page 与产物 site 对齐（453/453 支页数相等）；每页 `tokens` 按基线行序 =
-  `[{kind:"text"}` | `{kind:"ruby",word,reading}]`；`japanese`/`furigana` 是兼容投影。
+  `[{kind:"text"}` | `{kind:"ruby",word,reading}` | `{kind:"line"}`]`（`line` = 原文 `end-text-line 0x6f`）；
+  `japanese`/`furigana` 是兼容投影。每页 `font` = 该页首条文本那一刻的 `fontSize` / `rubySize` /
+  `mainColor` / `subColor`（颜色存 `{kind:"literal"}` 或 `{kind:"global",globalInt}`）。
   非字面量 `show-text (global-string …)` 不进 tokens（全量 205 条，**待核**）。
 - **窗口矩形**：**从脚本配置/运行状态推导**，⛔ 不按脚本名硬编码中心/下方。构建期 `layout` 读
   `SYSTEM4.BIN` 的 `0x70` 层矩形 / `0x79` 文本原点 / `0x303` 对齐，`CALLBACK_LOAD.BIN` 的 `i080`
@@ -1595,19 +1597,23 @@ int global `0xb1b6` → `|0x10` → 写回（`BATTLE_HELP_GLOBAL_ID` / `BATTLE_H
   缺省自动找 `LIFT_STD_FONT_PATH` → `YuGothM.ttc` → `msyh.ttc`；`DrawStyle.font:"std"|"host"|"jp"`
   （`jp` = std 别名；text/measure；rect 上 TypeError）。**Amayui CN（host）只用于 GDI/游戏文本**，
   插件显式 `font:"host"` 才用；Std 缺/坏 ⇒ warn 后退回 host。
-  叠层颜色在 `adv` 域：`bg` 缺省 `#000000CC`（80% 黑）、`fg` 缺省 `#F0F0F0`、`rubyFg` 缺省同 fg、
-  `rubySize` 缺省 12；非法颜色 ⇒ warn + 缺省。
+  **ADV 字号/颜色从脚本提取**：`fontSize` / `rubySize` 取 `0x75` / `0x197`（SN0000 = 30/10）；
+  `mainColor` / `subColor` 取 `0x76` / `0x77` 的操作数（可能是 `global-int`，运行期 `ctx.read` 读）。
+  脚本侧颜色就是 `#RRGGBB`；`bswap24` 只发生在写进字体对象时，⛔ 不要在插件里再换字节序。
+  `adv.fg` / `adv.rubyFg` 可显式覆盖；`adv.bg` 缺省 `#000000CC`（80% 黑）；非法颜色 ⇒ warn + 缺省。
 - **插件 `scripts/plugins/adv-jp-hover.ts`**：任意脚本订阅三个 opcode；`(script, groupId)` 变化才取 `group()`；
   `render` 只在 `game.script === groupScript` 且 `game.mouse()` 命中矩形时画；`draw.rect` 用 `bg`（alpha 合成）
-  + 逐行 `draw.text`（默认 Std）；**振假名**：`ruby` token 的 reading 以 `rubySize` 画在 word 正上方、
-  按 word 屏幕宽居中，含 ruby 的行行高增加；排版按 group/矩形/字号缓存。`hover: 1` 是诊断口。
-  PUA/C0 控制符在显示时滤掉。
+  + **按 `tokens` 的 `line` 分行** `draw.text`（默认 Std），**不再按宽度重排整串**；字号/颜色用 `group.font`
+  （全局色在 Run 侧 `ctx.read.global.get` 解析并缓存）；**振假名**：`ruby` token 的 reading 以 `rubySize`
+  画在 word 正上方、按 word 屏幕宽居中，含 ruby 的行行高增加；排版按 group/矩形/字号/颜色缓存。
+  `hover: 1` 是诊断口。PUA/C0 控制符在显示时滤掉。
 - **用法**（从仓根）：
   `--plugin adv-jp-hover --overlay-index dist/adv-overlay --std-font <Sarasa 绝对路径>`
   （索引/字体都可省略：默认按 exe 相对路径找，dev 下即 `dist/adv-overlay` 与 Sarasa）。
 - **门禁**：`plugin-patch-index`、`plugin/patch-api`、`ui-draw-font-*`、`quickts/ts-plugins-compile`；
   真 exe 截图（SN0000 第 0 页 / 菜单不响应 / 振假名）作人工验收。
 - **边界**：逐行精确矩形（P3）、backlog/读档重放（可能不刷新）、人名/说话人（不在 0x6e 系）、
+  126 页（0.41%）页内后续字号/颜色变化只按页首值显示、单行超宽选择"仍画不重排"、
   索引分发/LFS/许可未定。
 
 ### 4.18 多插件：一个 context + 顶层注册（最终形态，2026-11-28）
@@ -1983,7 +1989,7 @@ C5 是单插件 Run/dispatch 线；三者可与 C2 并行/后置。v3 的 S1/S2 
 | 47 | **同步订阅（S2c-1）**：`ctx.at` 每条订阅一条 Entry、链按 handle 升序、`next()` 截断、二次幂等、链外抛；handler 抛错摘整条订阅；`Tick` = `{id,now,local,log}`、`local` 是 DEC 语义值、越界/无 key ⇒ undefined、跨入口 `local.*` 抛 `stale_tick`；`at` 算 Run 存活、`off` 幂等且门 = `call_host` | 链序/截断错；僵尸订阅让 Run 永不收口；stale Tick 读到别人视图；越界读编 0；`at` 不阻止 Run 提前收口 | 9 条 `plugin/at-*`/`tick-*` + `instr-hook/sink-hit-batch` + `add-ex-shared` + 6 条变异 |
 | 48 | **where 过滤 + Tick 写面 + 多槽 Pending（S2c-2）**：`where` 五形态（`{script,pos}` / `{script,lo,hi}` / `{script}` / `{opcode}` / `{script,opcode}`），`{opcode}` 才多付 `rd32(pc)`；`Tick.edit/input/patch` 走 `editAttached/inputAttached`（⛔ 不开 `in_callback_`），`tick.patch` 在 handler 之后写；`Pending` 多槽（≤8、逐槽 CAS、同址保留最初 raw、按 handle/owner 结算、持久写撤销全部同址槽）；Tick 归属本 Impl；stale 写零变化 | where 边界/形态错；`{opcode}` 让每拍多读；tick 写面把 `ctx.fail` 等一起放开；链上多 patch 静默丢一次覆盖；同址恢复抹掉别人的写；stale Tick 写 guest | `at-where-{range,script,opcode,mixed}` + `at-tick-id-attribution` + `tick-{edit,input,patch-cas,patch-limit,stale-write,once-tick-writable}` + `instr-hook/pending-{multi-slot,same-addr,remove-isolation,slot-limit}` + 变异 3 条（`--match` 实测） |
 | 49 | **全局 `log`（S3）**：插件上下文有 `log.info/warn/error/debug(msg,data?)`，Run/tick/render/timeout 都可用；复用 `PluginCallHost::log`；只装插件路径（classic HUD 没有）；不可写/不可配置 | 超时 catch / render / tick 里无法记日志；把 `log` 泄给 classic 脚本；复制第二套格式化/上限 | `plugin/global-log` / `global-log-timeout` / `global-log-number` + `ui-script-quickjs/sandbox` 负控制 + 变异 `installGlobalLog` |
-| 50 | **ADV 日文 hover 叠层（§4.17）**：索引页级分组（`wait-for-input`）+ tokens 基线行序；`ctx.patch` 只 RunCtx、缺索引 `available=false`；Std 字体（默认标准字体）；插件按 0x6e/0x196/0x6f site 反查、`(script,groupId)` 边沿、hover 才画不透明日文；不做文本反查 | 文本反查的歧义（字体/日↔中非双射）；把整份 patch 塞进 16 MiB heap；index 坏导致崩；日文落到 CN 字体缺字；一直显示叠层 | `plugin-patch-index` + `plugin/patch-api` + `ui-draw-font-*` + `quickts/ts-plugins-compile` + 真 exe 截图（SN0000 第 0 页） |
+| 50 | **ADV 日文 hover 叠层（§4.17）**：索引页级分组（`wait-for-input`）+ tokens 基线行序（含 `line`）+ 页字号/颜色；`ctx.patch` 只 RunCtx、缺索引 `available=false`；Std 字体（默认标准字体）；插件按 0x6e/0x196/0x6f site 反查、`(script,groupId)` 边沿、hover 才画不透明日文；不做文本反查 | 文本反查的歧义（字体/日↔中非双射）；把整份 patch 塞进 16 MiB heap；index 坏导致崩；日文落到 CN 字体缺字；一直显示叠层 | `plugin-patch-index` + `plugin/patch-api` + `ui-draw-font-*` + `quickts/ts-plugins-compile` + 真 exe 截图（SN0000 第 0 页） |
 | 51 | **单 context 多插件（§4.18）**：全部 `--plugin` 一个 QJS context；顶层 `registerPlugin`；依赖=普通 import；settings 自动预加载；`--plugin` 重复 warn；任一加载/start 失败 exit 2；运行期异常 log+ignore；readout 只名字；`--plugin-param` JSON 覆盖 config；`routes/` 路由 + `lib/` 纯库 | 多 context/多 host；default export；host 自造依赖图；输入门；一个坏 render 杀全部；`--plugin-param k=v`；固定 import 根 | `plugin/multi-*`（同 context 两 module）+ `plugin/input-gate`（删除/改共享）+ `cli-aot-flags`（重复 warn）+ `plugin-config` overlay + `quickts`（routes 路径）+ `plugin-resolve`（routes id） |
 
 **不进 test（文档/读数）**：JS 回调性能、QJS 内存、`afterDelay` 的墙钟读数、文本 plan 的复用行数、
