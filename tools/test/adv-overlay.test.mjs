@@ -6,8 +6,9 @@
  *   ① `splitPages()`：`wait-for-input`（0x72）是页尾（含）；末尾残余也算一页；连续切页符不吞页；
  *   ② `posOf()`：`0x3C + 4*(1+2*argc)`，argc 0/1/2 各一段；`from` 可平移；
  *   ③ 字面量：空格 / 日文 / 转义（`\"` `\\` `\xNN` `\uNNNN`）/ 多个字面量；
- *   ④ `groupOfScript()`：同页多 show-text、无 show-text 的页、无字面量的 `show-text (global-string …)`；
- *      以及 `tokens`（**按基线页内行序**的 text / ruby 交错、只收字面量、空页 `tokens: []`、SN0000 第 0 页形状）；
+ *   ④ `groupOfScript()`：同页多 show-text、页尾 `end-text-line` 归本页、无字面量的 `show-text (global-string …)`；
+ *      以及 `tokens`（**按基线页内行序**的 text / ruby / line 交错、只收字面量、SN0000 第 0 页 3 个 line）
+ *      与 `font` 元数据（0x75 / 0x197 / 0x76 / 0x77 的扫描规则 + 缺省 24 / 8 / 白 / 黑）；
  *   ⑤ `replay()` 之后行数不等（合并 / 插入）仍按**页**对齐；页数不等 ⇒ `mismatch: true`；
  *   ⑥ `labelCheck()`：label 地址 == 该行累加 pos；错一个就报。
  *
@@ -19,7 +20,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { argc, groupOfScript, labelCheck, literal, literals, mnemonic, parseAdvLayout, posOf, splitPages, SCRIPT_HEADER_LEN } from '../lib/adv-overlay.mjs';
+import { argc, groupOfScript, labelCheck, literal, literals, mnemonic, parseAdvLayout, parseColorOperand, posOf, splitPages, SCRIPT_HEADER_LEN } from '../lib/adv-overlay.mjs';
 import { rowsOf, replay, sha8 } from '../lib/patch.mjs';
 
 /** `rowsOf()` 的前 4 行是头部（不是指令）；后面接一条空行再放指令，与真实反汇编同形。 */
@@ -33,21 +34,24 @@ const header = [
 /** 合成一份反汇编文本（行尾换行，`rowsOf` 只吃前 4 行当头部）。 */
 const textOf = (...rows) => `${header.concat(rows).join('\n')}\n`;
 
-test('splitPages：wait-for-input 在页尾（含），末尾残余也算一页，连续切页符不吞页', () => {
+test('splitPages：wait-for-input 在页尾（含）且紧跟的 end-text-line 归本页，末尾残余也算一页，连续切页符不吞页', () => {
   const rows = [
     'show-text 0 "a"',
     'wait-for-input 0',
+    'end-text-line 0',
     'show-text 0 "b"',
     'end-text-line 0',
     'wait-for-input 0',
+    'end-text-line 0',
     'abort',
   ];
   const pages = splitPages(rows);
   assert.equal(pages.length, 3);
-  assert.deepEqual(pages[0], ['show-text 0 "a"', 'wait-for-input 0']);
-  assert.deepEqual(pages[1], ['show-text 0 "b"', 'end-text-line 0', 'wait-for-input 0']);
+  assert.deepEqual(pages[0], ['show-text 0 "a"', 'wait-for-input 0', 'end-text-line 0']);
+  assert.deepEqual(pages[1], ['show-text 0 "b"', 'end-text-line 0', 'wait-for-input 0', 'end-text-line 0']);
   assert.deepEqual(pages[2], ['abort']);
 
+  // 连续两个切页符 = 两页（第二个后面没有 end-text-line ⇒ 第二页只有它自己），不许吞掉。
   const doubled = splitPages(['wait-for-input 0', 'wait-for-input 0']);
   assert.equal(doubled.length, 2, '连续两个切页符 = 两页（第二页只有它自己），不许吞掉');
   assert.deepEqual(doubled.map((p) => p.length), [1, 1]);
@@ -91,29 +95,29 @@ test('literal / literals：空格、日文、转义、多个字面量都按字�
   assert.deepEqual(literals('end-text-line 0'), []);
 });
 
-test('groupOfScript：同页多 show-text / 无 show-text 的页 / 无字面量的 global-string 页', () => {
+test('groupOfScript：同页多 show-text / 页尾 end-text-line 归本页 / 无字面量的 global-string 页', () => {
   const base = textOf(
-    // 第 0 页：两条 show-text + 一条振假名
+    // 第 0 页：两条 show-text + 一条振假名；`wait-for-input` 后面的 `end-text-line` 属于这一页。
     'show-text 0 "a"',
     'display-furigana 0 "融合" "ゆうごう"',
     'show-text 0 "b"',
     'wait-for-input 0',
-    // 第 1 页：没有 show-text，但有 end-text-line（site 仍要收）
     'end-text-line 0',
+    // 第 1 页：只有一个 wait（没有文本指令）⇒ 空页，不建 group
     'wait-for-input 0',
     // 第 2 页：只有非字面量 show-text + 一条字面量
     'show-text 2 (global-string d5d)',
     'show-text 0 "c"',
     'wait-for-input 0',
-    // 第 3 页：没有任何文本指令 ⇒ 空页，不建 group
+    // 第 3 页：没有文本指令 ⇒ 空页
     'abort',
     'wait-for-input 0',
   );
   const g = groupOfScript({ baseText: base, resultText: base, script: 'T.BIN' });
   assert.equal(g.mismatch, false);
   assert.equal(g.basePages, 4);
-  assert.equal(g.skippedPages, 1);
-  assert.equal(g.pages.length, 3);
+  assert.equal(g.skippedPages, 2);
+  assert.equal(g.pages.length, 2);
 
   assert.deepEqual(g.pages[0].japanese, ['a', 'b']);
   assert.deepEqual(g.pages[0].furigana, [['融合', 'ゆうごう']]);
@@ -123,22 +127,19 @@ test('groupOfScript：同页多 show-text / 无 show-text 的页 / 无字面量�
       { kind: 'text', text: 'a' },
       { kind: 'ruby', word: '融合', reading: 'ゆうごう' },
       { kind: 'text', text: 'b' },
+      { kind: 'line' },
     ],
-    'tokens 按基线页内行序（show-text / display-furigana 交错），不是"先所有 text 再所有 ruby"',
+    'tokens 按基线页内行序（text / ruby 交错 + end-text-line 的 line），不是"先所有 text 再所有 ruby"',
   );
-  assert.equal(g.pages[0].sites.length, 3);
+  assert.equal(g.pages[0].sites.length, 4, '两条 show-text + 一条 display-furigana + 页尾 end-text-line');
 
-  assert.deepEqual(g.pages[1].japanese, [], '无 show-text 的页仍要建 group（有 end-text-line site）');
-  assert.deepEqual(g.pages[1].tokens, [], '只有 site、没有字面量的页 tokens 是空数组（不是缺字段）');
-  assert.equal(g.pages[1].sites.length, 1);
-
-  assert.deepEqual(g.pages[2].japanese, ['c'], '无字面量的 show-text 不贡献日文，但不影响同页其它字面量');
+  assert.deepEqual(g.pages[1].japanese, ['c'], '无字面量的 show-text 不贡献日文，但不影响同页其它字面量');
   assert.deepEqual(
-    g.pages[2].tokens,
+    g.pages[1].tokens,
     [{ kind: 'text', text: 'c' }],
     '无字面量的 show-text（global-string）不进 tokens',
   );
-  assert.equal(g.pages[2].sites.length, 2, '无字面量的 show-text 仍是一个 site');
+  assert.equal(g.pages[1].sites.length, 2, '无字面量的 show-text 仍是一个 site');
 
   // siteToGroup 与 pages[].sites 必须互相对得上
   for (const [id, page] of g.pages.entries()) {
@@ -147,41 +148,48 @@ test('groupOfScript：同页多 show-text / 无 show-text 的页 / 无字面量�
   assert.equal(Object.keys(g.siteToGroup).length, 6);
 });
 
-test('tokens：SN0000 第 0 页形状 —— 振り仮名主词夹在 show-text 之间（japanese.join 会丢词）', () => {
-  // 这 9 条就是 SN0000.BIN 第 0 页的基线行（`dist/views/data/SN0000.BIN.txt` 1209–1221）。
+test('tokens：SN0000 第 0 页形状 —— 3 条 end-text-line 各一个 line token（含 wait 之后那条）', () => {
+  // 这 12 条就是 SN0000.BIN 第 0 页的基线行（`dist/views/data/SN0000.BIN.txt` 1209–1227）：
+  // 注意 1227 的 `end-text-line` 在 `wait-for-input`（1226）之后，仍属于第 0 页（见 splitPages）。
   const base = textOf(
     'show-text 0 "二つの世界が"',
     'display-furigana 0 "融合" "ゆうごう"',
     'show-text 0 "して生まれた『"',
     'display-furigana 0 "ディル＝リフィーナ" "二つの回廊の終わり"',
     'show-text 0 "』の"',
+    'end-text-line 0',
     'show-text 0 "世界にてかつて、世界の命運を分ける『"',
     'display-furigana 0 "三神戦争" "さんじんせんそう"',
     'show-text 0 "』と"',
+    'end-text-line 0',
     'show-text 0 "呼ばれる神々の戦いがあった。"',
     'wait-for-input 0',
+    'end-text-line 0',
   );
   const g = groupOfScript({ baseText: base, resultText: base, script: 'SN0000.BIN' });
   assert.equal(g.mismatch, false);
   assert.equal(g.pages.length, 1);
   const page = g.pages[0];
-  assert.equal(page.tokens.length, 9, '6 条 show-text + 3 条 display-furigana = 9 条 tokens');
+  assert.equal(page.tokens.length, 12, '6 条 show-text + 3 条 display-furigana + 3 条 end-text-line = 12 条 tokens');
   assert.deepEqual(
-    page.tokens.map((t) => (t.kind === 'text' ? t.text : `${t.word}/${t.reading}`)),
+    page.tokens.map((t) => (t.kind === 'text' ? t.text : t.kind === 'ruby' ? `${t.word}/${t.reading}` : '<line>')),
     [
       '二つの世界が',
       '融合/ゆうごう',
       'して生まれた『',
       'ディル＝リフィーナ/二つの回廊の終わり',
       '』の',
+      '<line>',
       '世界にてかつて、世界の命運を分ける『',
       '三神戦争/さんじんせんそう',
       '』と',
+      '<line>',
       '呼ばれる神々の戦いがあった。',
+      '<line>',
     ],
-    '顺序 = 基线页内行序（实测基线 1209–1221）',
+    '顺序 = 基线页内行序；3 个 line = 3 个 end-text-line（1227 那条归第 0 页）',
   );
-  const appended = page.tokens.map((t) => (t.kind === 'text' ? t.text : t.word)).join('');
+  const appended = page.tokens.map((t) => (t.kind === 'text' ? t.text : t.kind === 'ruby' ? t.word : '')).join('');
   assert.ok(
     appended.includes('二つの世界が融合して生まれた『ディル＝リフィーナ』の'),
     '照 tokens 追加能拼回原文（含 融合 / ディル＝リフィーナ）',
@@ -265,6 +273,76 @@ test('labelCheck：label 地址 == 该行累加 pos（错一个就点名）', ()
   assert.equal(r2.bad, 1);
   assert.equal(r2.examples[0].addr, '00000044');
   assert.equal(r2.examples[0].pos, 0x3c);
+});
+
+test('parseColorOperand：字面量 / (global-int X) / 其它形态（不猜）', () => {
+  assert.deepEqual(parseColorOperand('ffffff'), { kind: 'literal', value: 0xffffff });
+  assert.deepEqual(parseColorOperand('0'), { kind: 'literal', value: 0 });
+  assert.deepEqual(parseColorOperand('30ffff'), { kind: 'literal', value: 0x30ffff });
+  assert.deepEqual(parseColorOperand('(global-int f807b)'), { kind: 'global', globalInt: 0xf807b });
+  assert.equal(parseColorOperand('(local-int 1)'), null);
+  assert.equal(parseColorOperand('(global-string bba)'), null);
+  assert.equal(parseColorOperand(''), null);
+});
+
+test('font：页元数据 = 第一个文本那一刻（设置可在页前 / 页内之前）；script 级 = 第一个含文本的页', () => {
+  const base = textOf(
+    // 第 0 页：四条设置都在第一个 show-text 之前（SN0000 的形状）
+    'i075 1e',
+    'i076 ffffff',
+    'i077 (global-int f807b)',
+    'i197 a',
+    'show-text 0 "a"',
+    'end-text-line 0',
+    'wait-for-input 0',
+    'end-text-line 0',
+    // 第 1 页：页内、第一个文本之前改字号
+    'i075 1c',
+    'show-text 0 "b"',
+    'end-text-line 0',
+    'wait-for-input 0',
+    'end-text-line 0',
+    // 第 2 页：第一个文本之后才改字号 ⇒ 本页仍取第一个文本那一刻，下一页才用新值
+    'show-text 0 "c"',
+    'i075 20',
+    'end-text-line 0',
+    'wait-for-input 0',
+    'end-text-line 0',
+  );
+  const g = groupOfScript({ baseText: base, resultText: base, script: 'F.BIN' });
+  assert.equal(g.mismatch, false);
+  assert.equal(g.pages.length, 3);
+  assert.deepEqual(g.font, {
+    fontSize: 30,
+    rubySize: 10,
+    mainColor: { kind: 'literal', value: 0xffffff },
+    subColor: { kind: 'global', globalInt: 0xf807b },
+  });
+  assert.equal(g.pages[0].font.fontSize, 30);
+  assert.equal(g.pages[0].font.rubySize, 10);
+  assert.deepEqual(g.pages[0].font.mainColor, { kind: 'literal', value: 0xffffff });
+  assert.deepEqual(g.pages[0].font.subColor, { kind: 'global', globalInt: 0xf807b });
+  assert.equal(g.pages[1].font.fontSize, 28, '页内、第一个文本之前的 i075 1c 生效');
+  assert.equal(g.pages[1].font.rubySize, 10, '没有重设 ⇒ 继承上一页');
+  assert.deepEqual(g.pages[1].font.subColor, { kind: 'global', globalInt: 0xf807b }, '颜色继承');
+  assert.equal(g.pages[2].font.fontSize, 28, '第一个文本之后才改字号 ⇒ 本页仍取第一个文本那一刻');
+  // 每个 page.font 与 script font 都是独立对象（⛔ 共享可变引用）。
+  g.pages[0].font.fontSize = 99;
+  assert.equal(g.pages[1].font.fontSize, 28);
+  assert.equal(g.font.fontSize, 30);
+});
+
+test('font：整本没有设置 ⇒ 引擎缺省 24 / 8 / 白 / 黑', () => {
+  const base = textOf('show-text 0 "a"', 'wait-for-input 0', 'end-text-line 0');
+  const g = groupOfScript({ baseText: base, resultText: base, script: 'D.BIN' });
+  assert.equal(g.mismatch, false);
+  assert.deepEqual(g.font, {
+    fontSize: 24,
+    rubySize: 8,
+    mainColor: { kind: 'literal', value: 0xffffff },
+    subColor: { kind: 'literal', value: 0 },
+  });
+  assert.deepEqual(g.pages[0].font, g.font);
 });
 
 test('parseAdvLayout：层矩形 / 文本原点 / 对齐对 / 默认层两支（十六进制操作数）', () => {

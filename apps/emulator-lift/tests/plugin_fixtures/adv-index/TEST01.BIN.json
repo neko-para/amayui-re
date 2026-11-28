@@ -1,5 +1,11 @@
 {
   "script": "TEST01.BIN",
+  "font": {
+    "fontSize": 30,
+    "rubySize": 10,
+    "mainColor": { "kind": "global", "globalInt": 1015931 },
+    "subColor": { "kind": "literal", "value": 0 }
+  },
   "pages": [
     {
       "id": 0,
@@ -8,21 +14,35 @@
       "tokens": [
         { "kind": "text", "text": "二つの世界が" },
         { "kind": "ruby", "word": "融合", "reading": "ゆうごう" },
-        { "kind": "text", "text": "して生まれた『" }
+        { "kind": "text", "text": "して生まれた『" },
+        { "kind": "line" }
       ],
-      "sites": [100, 108]
+      "font": {
+        "fontSize": 30,
+        "rubySize": 10,
+        "mainColor": { "kind": "global", "globalInt": 1015931 },
+        "subColor": { "kind": "literal", "value": 0 }
+      },
+      "sites": [100, 108, 116]
     },
     {
       "id": 1,
       "japanese": [],
       "furigana": [],
-      "tokens": [],
+      "tokens": [{ "kind": "line" }],
+      "font": {
+        "fontSize": 24,
+        "rubySize": 8,
+        "mainColor": { "kind": "literal", "value": 16777215 },
+        "subColor": { "kind": "literal", "value": 0 }
+      },
       "sites": [200]
     }
   ],
   "siteToGroup": {
     "100": 0,
     "108": 0,
+    "116": 0,
     "200": 1
   }
 }

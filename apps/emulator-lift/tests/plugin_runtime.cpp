@@ -778,8 +778,8 @@ void caseConfigOverlay() {
 //
 // 判据（红了意味着什么）：
 //   · 正臂（`Fixture::load(..., patch_index_dir=fixtures/adv-index)`）：`ctx.patch.available=true`、
-//     夹具索引的 `lookup` / `group` 读数逐项对（2 页 / 3 site；含 furigana、v2 的 `tokens` 行序
-//     与 `japanese: []` 的空页）；参数类型错一律 TypeError；
+//     夹具索引的 `lookup` / `group` 读数逐项对（2 页 / 4 site；含 furigana、v3 的 `tokens` 行序 / `line`
+//     与 `font`（30/10 + global 主色）；`japanese: []` 的空页）；参数类型错一律 TypeError；
 //   · 负臂（**不** attach 索引）：`available=false`、`reason` 缺省、`lookup/group` 返回
 //     `undefined`（⛔ 不崩、⛔ 不编 group），参数类型错照样 TypeError。
 // ★ 索引只在 `initFromFile` **之前** attach（与 `aot_main --overlay-index` 的装配顺序一致）；

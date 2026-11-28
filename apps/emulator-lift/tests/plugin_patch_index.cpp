@@ -3,8 +3,8 @@
 // 判据（红了意味着什么）——索引 = `<--overlay-index>/manifest.json` + 逐脚本 `<SCRIPT>.json`
 // （生成物；schema 真源 `pnpm tools adv-overlay-index describe`）：
 //   · `patch/attach-lookup`        ：manifest 白名单 + 懒加载；有效 `lookup`（2 页 / 3 site）与
-//                                    `group`（japanese / furigana 对 / **tokens 行序** / sites；
-//                                    含 `japanese: []` 的页）。
+//                                    `group`（japanese / furigana 对 / **tokens 行序（含 line）** /
+//                                    **font 元数据（30/10 + global 主色）** / sites；含 `japanese: []` 的页）。
 //   · `patch/miss-and-unknown`     ：pos 不在 ⇒ false（**不**把索引标坏）；脚本不在 manifest /
 //                                    空串 / 带分隔符的脚本名 ⇒ false；`id` 越界 ⇒ false。
 //   · `patch/lazy-parse`           ：`attach` **不**预解析逐脚本 JSON（坏 JSON 也能先 attach 成功），
@@ -13,9 +13,10 @@
 //                                    `lookup/group` 全 false；再 `attach` 好索引能恢复。
 //   · `patch/missing-script-file`  ：manifest 列了但文件缺 ⇒ 同上（整份不可用，⛔ 不半可用）。
 //   · `patch/field-types`          ：`id` 不是下标 / furigana 不是两字符串 / **tokens 缺失 / 不是数组 /
-//                                    未知 kind / text 不是字符串 / ruby 缺 word/reading** / `siteToGroup`
-//                                    键不是十进制 / 数量对不上 / `script` 与文件名不符 ⇒ 整份不可用。
-//   · `patch/bad-manifest`         ：缺 dir / 缺 manifest / 坏 JSON / schemaVersion != 2 /
+//                                    未知 kind / text 不是字符串 / ruby 缺 word/reading** / **font 形状坏 /
+//                                    字号 0 / 颜色 kind 未知** / `siteToGroup` 键不是十进制 / 数量对不上 /
+//                                    `script` 与文件名不符 ⇒ 整份不可用。
+//   · `patch/bad-manifest`         ：缺 dir / 缺 manifest / 坏 JSON / schemaVersion != 3 /
 //                                    `scripts` 不是数组 / 非法脚本名（`../evil`）/ `mismatches` 形状错
 //                                    ⇒ `attach` false + reason；`lookup` 也 false。
 //   · `patch/mismatches`           ：manifest 有 mismatch ⇒ `available` 仍 true（列出的脚本完整），
@@ -112,7 +113,7 @@ bool copyFixture(const fs::path& dst) {
 
 const char* kManifest =
     "{\n"
-    "  \"schemaVersion\": 2,\n"
+    "  \"schemaVersion\": 3,\n"
     "  \"scripts\": [ { \"name\": \"TEST01.BIN\", \"pages\": 2, \"groups\": 2, \"sites\": 3 } ],\n"
     "  \"mismatches\": []\n"
     "}\n";
@@ -169,9 +170,9 @@ void caseAttachLookup() {
         LIFT_CHECK(group.furigana[0].first == "融合");
         LIFT_CHECK(group.furigana[0].second == "ゆうごう");
     }
-    // ★ schema v2 主字段：tokens **按基线页内行序** = text / ruby / text（⛔ 不是先 2 个 text 再 ruby）。
-    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(group.tokens.size()), 3);
-    if (group.tokens.size() == 3) {
+    // ★ schema v2/v3 主字段：tokens **按基线页内行序** = text / ruby / text / line（⛔ 不是先 2 个 text 再 ruby）。
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(group.tokens.size()), 4);
+    if (group.tokens.size() == 4) {
         LIFT_CHECK(group.tokens[0].kind == lift::PatchToken::Kind::Text);
         LIFT_CHECK(group.tokens[0].text == "二つの世界が");
         LIFT_CHECK(group.tokens[1].kind == lift::PatchToken::Kind::Ruby);
@@ -179,11 +180,20 @@ void caseAttachLookup() {
         LIFT_CHECK(group.tokens[1].reading == "ゆうごう");
         LIFT_CHECK(group.tokens[2].kind == lift::PatchToken::Kind::Text);
         LIFT_CHECK(group.tokens[2].text == "して生まれた『");
+        LIFT_CHECK(group.tokens[3].kind == lift::PatchToken::Kind::Line);
     }
-    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(group.sites.size()), 2);
-    if (group.sites.size() == 2) {
+    // ★ v3 字体元数据：页级 30 / 10 / global 主色 / 黑副色。
+    LIFT_CHECK_EQ_U32(group.font.font_size, 30u);
+    LIFT_CHECK_EQ_U32(group.font.ruby_size, 10u);
+    LIFT_CHECK(group.font.main_color.kind == lift::PatchColor::Kind::Global);
+    LIFT_CHECK_EQ_U32(group.font.main_color.global_int, 1015931u);
+    LIFT_CHECK(group.font.sub_color.kind == lift::PatchColor::Kind::Literal);
+    LIFT_CHECK_EQ_U32(group.font.sub_color.value, 0u);
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(group.sites.size()), 3);
+    if (group.sites.size() == 3) {
         LIFT_CHECK_EQ_U32(group.sites[0], 100u);
         LIFT_CHECK_EQ_U32(group.sites[1], 108u);
+        LIFT_CHECK_EQ_U32(group.sites[2], 116u);
     }
 
     // 空页：有 site 可查，但**没有日文字面量**（索引的诚实形态，不是"索引缺了"）。
@@ -191,8 +201,11 @@ void caseAttachLookup() {
     LIFT_CHECK_EQ_U32(group.id, 1u);
     LIFT_CHECK(group.japanese.empty());
     LIFT_CHECK(group.furigana.empty());
-    // 空页 tokens 是空数组（不是缺字段）。
-    LIFT_CHECK(group.tokens.empty());
+    // 只有 line token 的页（`end-text-line` 的封口；不是空数组）。
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(group.tokens.size()), 1);
+    if (group.tokens.size() == 1) LIFT_CHECK(group.tokens[0].kind == lift::PatchToken::Kind::Line);
+    LIFT_CHECK_EQ_U32(group.font.font_size, 24u);
+    LIFT_CHECK_EQ_U32(group.font.ruby_size, 8u);
     LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(group.sites.size()), 1);
     if (group.sites.size() == 1) LIFT_CHECK_EQ_U32(group.sites[0], 200u);
 }
@@ -344,6 +357,21 @@ void caseFieldTypes() {
         {"token-ruby-missing-reading",
          "{\"script\":\"TEST01.BIN\",\"pages\":[{\"id\":0,\"japanese\":[],\"furigana\":[],"
          "\"tokens\":[{\"kind\":\"ruby\",\"word\":\"a\"}],\"sites\":[]}],\"siteToGroup\":{}}"},
+        // ★ v3：`font` 形状坏 / 字号 0 / 颜色 kind 未知 ⇒ 整份不可用（缺 font 则用缺省，不算坏）。
+        {"font-bad-kind",
+         "{\"script\":\"TEST01.BIN\",\"pages\":[{\"id\":0,\"japanese\":[],\"furigana\":[],"
+         "\"tokens\":[],\"sites\":[],\"font\":{\"fontSize\":24,\"rubySize\":8,"
+         "\"mainColor\":{\"kind\":\"bgra\",\"value\":1},\"subColor\":{\"kind\":\"literal\",\"value\":0}}}],"
+         "\"siteToGroup\":{}}"},
+        {"font-size-zero",
+         "{\"script\":\"TEST01.BIN\",\"pages\":[{\"id\":0,\"japanese\":[],\"furigana\":[],"
+         "\"tokens\":[],\"sites\":[],\"font\":{\"fontSize\":0,\"rubySize\":8,"
+         "\"mainColor\":{\"kind\":\"literal\",\"value\":1},\"subColor\":{\"kind\":\"literal\",\"value\":0}}}],"
+         "\"siteToGroup\":{}}"},
+        {"font-missing-color",
+         "{\"script\":\"TEST01.BIN\",\"pages\":[{\"id\":0,\"japanese\":[],\"furigana\":[],"
+         "\"tokens\":[],\"sites\":[],\"font\":{\"fontSize\":24,\"rubySize\":8,"
+         "\"mainColor\":{\"kind\":\"literal\",\"value\":1}}}],\"siteToGroup\":{}}"},
         {"sites-not-array",
          "{\"script\":\"TEST01.BIN\",\"pages\":[{\"id\":0,\"japanese\":[],\"furigana\":[],"
          "\"tokens\":[],\"sites\":\"x\"}],\"siteToGroup\":{}}"},
@@ -424,25 +452,26 @@ void caseBadManifest() {
     const Variant variants[] = {
         {"bad-json", "{ oops", "JSON 解析失败"},
         {"schema-1", "{\"schemaVersion\":1,\"scripts\":[],\"mismatches\":[]}", "schemaVersion"},
-        {"scripts-not-array", "{\"schemaVersion\":2,\"scripts\":{},\"mismatches\":[]}", "scripts"},
+        {"schema-2", "{\"schemaVersion\":2,\"scripts\":[],\"mismatches\":[]}", "schemaVersion"},
+        {"scripts-not-array", "{\"schemaVersion\":3,\"scripts\":{},\"mismatches\":[]}", "scripts"},
         {"script-name-missing",
-         "{\"schemaVersion\":2,\"scripts\":[{\"pages\":0}],\"mismatches\":[]}", "name"},
+         "{\"schemaVersion\":3,\"scripts\":[{\"pages\":0}],\"mismatches\":[]}", "name"},
         {"script-name-traversal",
-         "{\"schemaVersion\":2,\"scripts\":[{\"name\":\"../evil.BIN\"}],\"mismatches\":[]}",
+         "{\"schemaVersion\":3,\"scripts\":[{\"name\":\"../evil.BIN\"}],\"mismatches\":[]}",
          "非法脚本名"},
         {"script-name-separator",
-         "{\"schemaVersion\":2,\"scripts\":[{\"name\":\"a/b.BIN\"}],\"mismatches\":[]}",
+         "{\"schemaVersion\":3,\"scripts\":[{\"name\":\"a/b.BIN\"}],\"mismatches\":[]}",
          "非法脚本名"},
         {"script-name-duplicate",
-         "{\"schemaVersion\":2,\"scripts\":[{\"name\":\"A.BIN\"},{\"name\":\"A.BIN\"}],"
+         "{\"schemaVersion\":3,\"scripts\":[{\"name\":\"A.BIN\"},{\"name\":\"A.BIN\"}],"
          "\"mismatches\":[]}",
          "重复"},
         {"mismatches-not-array",
-         "{\"schemaVersion\":2,\"scripts\":[],\"mismatches\":{}}", "mismatches"},
+         "{\"schemaVersion\":3,\"scripts\":[],\"mismatches\":{}}", "mismatches"},
         {"mismatch-entry-not-object",
-         "{\"schemaVersion\":2,\"scripts\":[],\"mismatches\":[7]}", "mismatches"},
+         "{\"schemaVersion\":3,\"scripts\":[],\"mismatches\":[7]}", "mismatches"},
         {"mismatch-script-not-string",
-         "{\"schemaVersion\":2,\"scripts\":[],\"mismatches\":[{\"script\":7}]}", "script"},
+         "{\"schemaVersion\":3,\"scripts\":[],\"mismatches\":[{\"script\":7}]}", "script"},
     };
     for (const Variant& v : variants) {
         std::printf("  [patch/bad-manifest] variant=%s\n", v.what);
@@ -468,7 +497,7 @@ void caseMismatches() {
     LIFT_CHECK(temp.ok);
     if (!temp.ok) return;
     LIFT_CHECK(writeText(temp.path / "manifest.json",
-                         "{\"schemaVersion\":2,"
+                         "{\"schemaVersion\":3,"
                          "\"scripts\":[{\"name\":\"TEST01.BIN\"}],"
                          "\"mismatches\":[{\"script\":\"BROKEN.BIN\",\"basePages\":3,"
                          "\"resultPages\":4,\"reason\":\"page-count\"}]}"));
@@ -496,7 +525,7 @@ void caseAdvLayout() {
     LIFT_CHECK(temp.ok);
     if (!temp.ok) return;
     LIFT_CHECK(writeText(temp.path / "manifest.json",
-                         "{\"schemaVersion\":2,"
+                         "{\"schemaVersion\":3,"
                          "\"scripts\":[{\"name\":\"TEST01.BIN\",\"pages\":2}],"
                          "\"mismatches\":[],"
                          "\"advLayout\":{"
@@ -522,7 +551,7 @@ void caseAdvLayout() {
     LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(layout.layers.size()), 2u);
     // 坏 `advLayout` 不判整份索引坏：几何块拿不到，lookup 照旧可用。
     LIFT_CHECK(writeText(temp.path / "manifest.json",
-                         "{\"schemaVersion\":2,"
+                         "{\"schemaVersion\":3,"
                          "\"scripts\":[{\"name\":\"TEST01.BIN\",\"pages\":2}],"
                          "\"mismatches\":[],\"advLayout\":{\"layers\":\"bad\"}}"));
     PluginPatchIndex degraded;

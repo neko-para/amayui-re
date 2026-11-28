@@ -26,8 +26,8 @@ namespace {
 namespace fs = std::filesystem;
 using json = nlohmann::json;
 
-// ★ 上限只防"坏文件把宿主吃光"，不是 schema 的一部分：真实 manifest 31,865 B、最大逐脚本
-//   453,249 B（schema v2 的 tokens；`dist/adv-overlay/manifest.json` 的 totals）。给足两个数量级余量。
+// ★ 上限只防"坏文件把宿主吃光"，不是 schema 的一部分：真实 manifest 40 KB 量级、最大逐脚本
+//   ~640 KB（schema v3 的 tokens + 每页 font；`dist/adv-overlay/manifest.json` 的 totals）。给足两个数量级余量。
 constexpr std::uintmax_t kMaxManifestBytes = 16ull * 1024ull * 1024ull;
 constexpr std::uintmax_t kMaxScriptBytes = 64ull * 1024ull * 1024ull;
 
@@ -129,11 +129,13 @@ struct Page {
     std::vector<std::string> japanese;
     std::vector<std::pair<std::string, std::string>> furigana;
     std::vector<lift::PatchToken> tokens;
+    lift::PatchFont font;
     std::vector<std::uint32_t> sites;
 };
 
 struct ScriptIndex {
     std::string script;
+    lift::PatchFont font;
     std::vector<Page> pages;
     std::map<std::uint32_t, std::uint32_t> site_to_group;
 };
@@ -192,6 +194,89 @@ bool parseAdvLayoutJson(const json& doc, lift::PatchAdvLayout* out) {
     if (parsed.layers.empty()) return false;
     parsed.valid = true;
     *out = std::move(parsed);
+    return true;
+}
+
+/**
+ * 解析一个颜色设置（`font.mainColor` / `subColor`）。
+ *
+ * 形状（schema v3）：`{kind:"literal",value}`（操作数原值，脚本侧 0xRRGGBB）或
+ * `{kind:"global",globalInt}`（guest global id）。⛔ 构建期已经决定**不折算 RGB**，
+ * 所以在宿主这里也不需要（也不允许）猜字节序。
+ */
+bool parseColorJson(const json& j, const std::string& where, lift::PatchColor* out, std::string* why) {
+    if (!j.is_object()) {
+        *why = where + " 必须是对象";
+        return false;
+    }
+    if (!j.contains("kind") || !j["kind"].is_string()) {
+        *why = where + ".kind 必须是字符串";
+        return false;
+    }
+    const std::string kind = j["kind"].get<std::string>();
+    lift::PatchColor color;
+    if (kind == "literal") {
+        std::uint32_t value = 0;
+        if (!j.contains("value") || !jsonU32(j["value"], &value)) {
+            *why = where + ".value 必须是 0..0xFFFFFF 的整数（kind=literal）";
+            return false;
+        }
+        if (value > 0xFFFFFFu) {
+            *why = where + ".value 超出 24 位颜色（kind=literal）";
+            return false;
+        }
+        color.kind = lift::PatchColor::Kind::Literal;
+        color.value = value;
+    } else if (kind == "global") {
+        std::uint32_t global_int = 0;
+        if (!j.contains("globalInt") || !jsonU32(j["globalInt"], &global_int)) {
+            *why = where + ".globalInt 必须是 0..0xFFFFFFFF 的整数（kind=global）";
+            return false;
+        }
+        color.kind = lift::PatchColor::Kind::Global;
+        color.global_int = global_int;
+    } else {
+        *why = where + ".kind 必须是 \"literal\" 或 \"global\"（收到 `" + kind + "`）";
+        return false;
+    }
+    *out = color;
+    return true;
+}
+
+/**
+ * 解析一份字体元数据（schema v3；script 级与每页各一份，四个字段都必填）。
+ *
+ * ★ 缺字段 / 类型错 ⇒ 整份索引坏（⛔ 不按缺省兜底）：缺省只在**生成器**那一侧补，
+ *   宿主读到的必须是显式值 —— 否则"v3 但少字段"会静默用 24/8/白/黑 盖掉游戏设置。
+ */
+bool parseFontJson(const json& j, const std::string& where, lift::PatchFont* out, std::string* why) {
+    if (!j.is_object()) {
+        *why = where + " 必须是对象";
+        return false;
+    }
+    lift::PatchFont font;
+    std::uint32_t size = 0;
+    if (!j.contains("fontSize") || !jsonU32(j["fontSize"], &size) || size == 0 || size > 4096) {
+        *why = where + ".fontSize 必须是 1..4096 的整数";
+        return false;
+    }
+    font.font_size = size;
+    if (!j.contains("rubySize") || !jsonU32(j["rubySize"], &size) || size == 0 || size > 4096) {
+        *why = where + ".rubySize 必须是 1..4096 的整数";
+        return false;
+    }
+    font.ruby_size = size;
+    if (!j.contains("mainColor")) {
+        *why = where + ".mainColor 缺失";
+        return false;
+    }
+    if (!parseColorJson(j["mainColor"], where + ".mainColor", &font.main_color, why)) return false;
+    if (!j.contains("subColor")) {
+        *why = where + ".subColor 缺失";
+        return false;
+    }
+    if (!parseColorJson(j["subColor"], where + ".subColor", &font.sub_color, why)) return false;
+    *out = std::move(font);
     return true;
 }
 
@@ -262,8 +347,9 @@ bool PluginPatchIndex::attach(const std::string& dir, std::string* err) {
     }
     if (!doc.is_object()) return fail_attach(manifest_utf8 + ": 顶层必须是对象");
     if (!doc.contains("schemaVersion") || !doc["schemaVersion"].is_number_integer() ||
-        doc["schemaVersion"].get<std::int64_t>() != 2) {
-        return fail_attach(manifest_utf8 + ": `schemaVersion` 必须是数字 2（v2 每页带 `tokens`）");
+        doc["schemaVersion"].get<std::int64_t>() != 3) {
+        return fail_attach(manifest_utf8 +
+                           ": `schemaVersion` 必须是数字 3（v3 每页带 `tokens`（含 line）/ `font`）");
     }
     if (!doc.contains("scripts") || !doc["scripts"].is_array()) {
         return fail_attach(manifest_utf8 + ": `scripts` 必须是数组");
@@ -359,6 +445,15 @@ bool parseScriptIndex(const json& doc, const std::string& script, const std::str
 
     ScriptIndex parsed;
     parsed.script = script;
+    // ★ v3：script 级字体元数据（**可选**；生成器一定会写，手工 / 旧夹具可缺 ⇒ 用引擎缺省）。
+    //   形状**存在但坏** ⇒ 整份坏（⛔ 不静默降级）。插件拿到的是**每页**的 `font`。
+    if (doc.contains("font")) {
+        std::string font_why;
+        if (!parseFontJson(doc["font"], "font", &parsed.font, &font_why)) {
+            *why += font_why;
+            return false;
+        }
+    }
     parsed.pages.reserve(doc["pages"].size());
     for (std::size_t i = 0; i < doc["pages"].size(); ++i) {
         const json& jp = doc["pages"][i];
@@ -434,8 +529,11 @@ bool parseScriptIndex(const json& doc, const std::string& script, const std::str
                     *why += where_token + ".word / .reading 必须是字符串（kind=ruby）";
                     return false;
                 }
+            } else if (kind == "line") {
+                // v3：`end-text-line` 的行封口符号；没有字符字段（多出来的字段忽略）。
+                token.kind = lift::PatchToken::Kind::Line;
             } else {
-                *why += where_token + ".kind 必须是 \"text\" 或 \"ruby\"（收到 `" + kind + "`）";
+                *why += where_token + ".kind 必须是 \"text\" / \"ruby\" / \"line\"（收到 `" + kind + "`）";
                 return false;
             }
             page.tokens.push_back(std::move(token));
@@ -452,6 +550,15 @@ bool parseScriptIndex(const json& doc, const std::string& script, const std::str
                 return false;
             }
             page.sites.push_back(pos);
+        }
+        // ★ v3：每页字体元数据（**可选**；生成器一定写，缺 ⇒ 引擎缺省；存在但坏 ⇒ 整份坏）。
+        if (jp.contains("font")) {
+            std::string font_why;
+            if (!parseFontJson(jp["font"], "pages[" + std::to_string(i) + "].font", &page.font,
+                               &font_why)) {
+                *why += font_why;
+                return false;
+            }
         }
         parsed.pages.push_back(std::move(page));
     }
@@ -557,6 +664,7 @@ bool PluginPatchIndex::group(const std::string& script, std::uint32_t id, lift::
         out->japanese = page.japanese;
         out->furigana = page.furigana;
         out->tokens = page.tokens;
+        out->font = page.font;
         out->sites = page.sites;
     }
     return true;

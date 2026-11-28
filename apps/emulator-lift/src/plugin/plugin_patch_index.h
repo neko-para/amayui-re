@@ -4,11 +4,13 @@
 //       `tools/adv-overlay-index.md` / `pnpm tools adv-overlay-index describe`。
 //
 // ★ 索引 = `dist/adv-overlay/**`（**生成物**；含日文原文 ⇒ 不入库）：
-//   · `manifest.json`：`schemaVersion == 2` + `scripts[]` 白名单 + `mismatches[]`；
-//   · `<SCRIPT>.json`：`{script, pages:[{id,japanese,furigana,tokens,sites}], siteToGroup}`
-//     （`<SCRIPT>` 含 `.BIN`）。`tokens` 是 v2 的主字段（**按基线页内行序**的
-//     `{kind:"text",text}` / `{kind:"ruby",word,reading}`）；`japanese` / `furigana` 是**兼容投影**。
-//   · v1（没有 `tokens`）⇒ `schemaVersion` 不匹配、整份拒读（调用方 `gen --write` 重生成）。
+//   · `manifest.json`：`schemaVersion == 3` + `scripts[]` 白名单 + `mismatches[]`；
+//   · `<SCRIPT>.json`：`{script, font, pages:[{id,japanese,furigana,tokens,font,sites}], siteToGroup}`
+//     （`<SCRIPT>` 含 `.BIN`）。`tokens` 是 v2 起的主字段（**按基线页内行序**的
+//     `{kind:"text",text}` / `{kind:"ruby",word,reading}`；v3 加 `{kind:"line"}` = `end-text-line`）；
+//     `font` 是 v3 的字体元数据（字号 / 振り仮名字号 / 主色 / 副色 raw 或 global 引用）。
+//     `japanese` / `furigana` 是**兼容投影**。
+//   · v1（没有 `tokens`）/ v2（没有 `line` / `font`）⇒ `schemaVersion` 不匹配、整份拒读（调用方 `gen --write` 重生成）。
 //
 // ★ **不做 ~11 MB 全量预解析**：`attach` 只读 manifest；`lookup` / `group` 首次碰到某脚本时才
 //   解析它，之后按脚本缓存（`std::map`）。中位 < 1 KB / 最大 < 0.5 MB ⇒ 一次 parse 毫秒级。

@@ -28,7 +28,7 @@ struct PatchLookup {
 
 /** 一页里的一个日文片段（索引 `pages[].tokens[]`；顺序 = 基线页内行序）。 */
 struct PatchToken {
-    enum class Kind { Text, Ruby };
+    enum class Kind { Text, Ruby, Line };
     Kind kind = Kind::Text;
     /** `kind == Text`：`show-text` 的字面量。 */
     std::string text;
@@ -38,7 +38,43 @@ struct PatchToken {
     std::string reading;
 };
 
-/** `ctx.patch.group(script,id)` 的一页（索引 schema v2）。 */
+/**
+ * 字体对象的一个颜色设置（索引 `font.mainColor` / `subColor`）。
+ *
+ * ★ **只存 raw / global 引用**：`0x76` / `0x77` 的操作数可能是字面量，也可能是 `(global-int X)`。
+ *   构建期不折算最终 RGB（字节序口径见 `tools/adv-overlay-index.mjs` 的 `describe()` 的
+ *   「颜色字节序」：脚本侧 = `0xRRGGBB`；字体对象里按 COLORREF 的 BGR 序存放）。
+ */
+struct PatchColor {
+    enum class Kind { Literal, Global };
+    Kind kind = Kind::Literal;
+    /** `kind == Literal`：操作数原值（0..0xFFFFFF，脚本侧 0xRRGGBB）。 */
+    std::uint32_t value = 0;
+    /** `kind == Global`：guest global 的 id（运行期用 `ctx.read.global.get("int", global_int)` 读）。 */
+    std::uint32_t global_int = 0;
+};
+
+/**
+ * 索引的字体元数据（script 级 / 每页各一份）。
+ *
+ * 缺省 = 引擎建立字体对象时的值：A 支字号 24、B 支字号 8、主色白、副色黑
+ * （spec `60-ops-forward` / `60-ops-render`）。
+ */
+struct PatchFont {
+    std::uint32_t font_size = 24;
+    std::uint32_t ruby_size = 8;
+    PatchColor main_color;  // 缺省 literal 0xFFFFFF
+    PatchColor sub_color;   // 缺省 literal 0x000000
+
+    PatchFont() {
+        main_color.kind = PatchColor::Kind::Literal;
+        main_color.value = 0xFFFFFFu;
+        sub_color.kind = PatchColor::Kind::Literal;
+        sub_color.value = 0u;
+    }
+};
+
+/** `ctx.patch.group(script,id)` 的一页（索引 schema v3）。 */
 struct PatchGroup {
     std::uint32_t id = 0;
     /** **兼容 / deprecated**：`tokens` 里 `kind=text` 的序列（只有 show-text 字面量，丢振り仮名主词）。 */
@@ -46,11 +82,14 @@ struct PatchGroup {
     /** **兼容 / deprecated**：`tokens` 里 `kind=ruby` 的序列（`[主词, よみ]`）。 */
     std::vector<std::pair<std::string, std::string>> furigana;
     /**
-     * ★ **按基线页内行序**的日文片段（schema v2 的主字段；插件应优先用它）。
-     * `text` = `show-text` 字面量；`ruby` = `display-furigana` 的 `word`（主词）/ `reading`（よみ）。
+     * ★ **按基线页内行序**的日文片段（schema v2 主字段；v3 加 `Line`）。
+     * `text` = `show-text` 字面量；`ruby` = `display-furigana` 的 `word`（主词）/ `reading`（よみ）；
+     * `line` = `end-text-line`（行封口，没有字符；插件按它分行，⛔ 不再按宽度重排）。
      * 只收字面量（无字面量的 `show-text … (global-string …)` 不进）。
      */
     std::vector<PatchToken> tokens;
+    /** 该页的字体元数据（页内第一个文本指令那一刻；见索引 `describe` 的 invariant 8）。 */
+    PatchFont font;
     std::vector<std::uint32_t> sites;
 };
 

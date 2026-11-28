@@ -11,12 +11,14 @@
  *     `display-furigana` 的 [主词, よみ]）+ 兼容视图 `japanese` / `furigana` + 产物侧 site
  *     （show-text / display-furigana / end-text-line 的 pos）"。
  *
- * ## 为什么要有 `tokens`（schema v2）
+ * ## 为什么要有 `tokens`（schema v2，v3 加 `line` / `font`）
  * v1 把 `show-text` 与 `display-furigana` 分成两个**独立数组**：插件 `japanese.join("")`
  * 就**丢掉了振り仮名的主词**（SN0000 第 0 页 ⇒ `二つの世界がして生まれた『』の…`，缺
  * `融合` / `ディル＝リフィーナ` / `三神戦争`）。`tokens` 是**基线页内行序**的单条序列：
- * `{kind:"text",text}`（show-text 字面量）与 `{kind:"ruby",word,reading}`（display-furigana），
- * 插件照序追加即可拼回原文。`japanese` / `furigana` 保留为**兼容 / deprecated** 视图。
+ * `{kind:"text",text}`（show-text 字面量）与 `{kind:"ruby",word,reading}`（display-furigana）。
+ * v3 再补两类：`{kind:"line"}`（`end-text-line` ⇒ 插件**按游戏原行**分行，⛔ 不再按宽度重排整串）
+ * 与每页 / 每 script 的 `font` 元数据（字号 / 振り仮名字号 / 主色 / 副色的 raw 或 global 引用）。
+ * `japanese` / `furigana` 保留为**兼容 / deprecated** 视图。
  *
  * ## 真源（⛔ 不在这里另造一套）
  * | 东西 | 真源 | 本文件怎么用 |
@@ -54,11 +56,23 @@ import { rowsOf } from './patch.mjs';
 /** `pos` 的坐标系原点 = 脚本头长度（`engine_marker.h` 的 `kScriptHeaderLen`；v5 的 `0x44` 在本语料零出现）。 */
 export const SCRIPT_HEADER_LEN = 0x3c;
 
-/** 切页符：`wait-for-input`（含在该页页尾）。 */
+/** 切页符：`wait-for-input`（含在该页页尾；紧跟它的 `end-text-line` 也归该页，见 `splitPages()`）。 */
 export const WAIT_FOR_INPUT_OPCODE = 0x72;
 export const SHOW_TEXT_OPCODE = 0x6e;
 export const END_TEXT_LINE_OPCODE = 0x6f;
 export const DISPLAY_FURIGANA_OPCODE = 0x196;
+
+/** 字体对象的四个设置入口（元数据扫描用；见 `fontStateOf()`）。 */
+export const FONT_SIZE_OPCODE = 0x75;
+export const RUBY_SIZE_OPCODE = 0x197;
+export const MAIN_COLOR_OPCODE = 0x76;
+export const SUB_COLOR_OPCODE = 0x77;
+
+/** 字体对象建立时的缺省（spec `60-ops-forward`：A 支 24 / B 支 8；`60-ops-render`：主色白 / 副色黑）。 */
+export const DEFAULT_FONT_SIZE = 24;
+export const DEFAULT_RUBY_SIZE = 8;
+export const DEFAULT_MAIN_COLOR = Object.freeze({ kind: 'literal', value: 0xffffff });
+export const DEFAULT_SUB_COLOR = Object.freeze({ kind: 'literal', value: 0x000000 });
 
 /** 进 `sites` 的三条 ADV 文本指令（恰好是 patch 里被替换 / 插入的那些行）。 */
 export const TEXT_MNEMONICS = Object.freeze(['show-text', 'display-furigana', 'end-text-line']);
@@ -271,6 +285,117 @@ export function isTextMnemonic(name) {
   return TEXT_SET.has(name);
 }
 
+/** 一行里助记符之后的**整段操作数原文**（去首尾空白；没有 ⇒ 空串）。 */
+function operandTextOf(line) {
+  const text = String(line ?? '').trim();
+  const space = text.search(/\s/);
+  return space < 0 ? '' : text.slice(space).trim();
+}
+
+/**
+ * 解析一个**字面量整型**操作数（反汇编器写十六进制、不带 `0x`；`0` 也是十六进制）。
+ * 不是纯十六进制 ⇒ `null`。
+ *
+ * @param {string} raw
+ * @returns {number|null}
+ */
+function hexOperand(raw) {
+  const text = String(raw).trim();
+  if (!/^[0-9a-fA-F]+$/.test(text)) return null;
+  const value = Number.parseInt(text, 16);
+  return Number.isFinite(value) ? value : null;
+}
+
+/**
+ * 解析 `0x76` / `0x77` 的颜色操作数（spec `60-ops-scalar`：操作数可以是字面量，也可以是
+ * `(global-int X)`）。**构建期只保留 raw / global 引用，不猜最终 RGB**：
+ *
+ *   · `i076 ffffff`         ⇒ `{kind:"literal", value:0xffffff}`
+ *   · `i076 (global-int f807b)` ⇒ `{kind:"global", globalInt:0xf807b}`
+ *
+ * 其它形态（理论不可达：全量 941 支视图 0 例）⇒ `null`（调用方保留旧值，⛔ 不猜）。
+ *
+ * @param {string} raw
+ * @returns {{kind:'literal',value:number}|{kind:'global',globalInt:number}|null}
+ */
+export function parseColorOperand(raw) {
+  const text = String(raw).trim();
+  const global = /^\(global-int\s+([0-9a-fA-F]+)\)$/.exec(text);
+  if (global) {
+    const globalInt = Number.parseInt(global[1], 16);
+    return Number.isFinite(globalInt) ? { kind: 'global', globalInt } : null;
+  }
+  const value = hexOperand(text);
+  return value === null ? null : { kind: 'literal', value };
+}
+
+/** 字体元数据的初始状态（引擎建立字体对象时的缺省；见上面的常量）。 */
+function defaultFontState() {
+  return {
+    fontSize: DEFAULT_FONT_SIZE,
+    rubySize: DEFAULT_RUBY_SIZE,
+    mainColor: { ...DEFAULT_MAIN_COLOR },
+    subColor: { ...DEFAULT_SUB_COLOR },
+  };
+}
+
+/** 深拷贝一份字体元数据（页 / 脚本各存一份，⛔ 不共享可变对象）。 */
+function cloneFont(font) {
+  return {
+    fontSize: font.fontSize,
+    rubySize: font.rubySize,
+    mainColor: { ...font.mainColor },
+    subColor: { ...font.subColor },
+  };
+}
+
+/**
+ * 把一行**字体设置指令**应用到 `font`（原地）；不是四条之一 / 操作数无法表示 ⇒ 不动。
+ *
+ * @param {{fontSize:number,rubySize:number,mainColor:object,subColor:object}} font
+ * @param {string} line
+ * @returns {boolean} 是否真的改了一项
+ */
+function applyFontLine(font, line) {
+  const opcode = instructionOf(line).opcode;
+  if (opcode === FONT_SIZE_OPCODE) {
+    const value = hexOperand(operandTextOf(line));
+    if (value === null) return false;
+    font.fontSize = value;
+    return true;
+  }
+  if (opcode === RUBY_SIZE_OPCODE) {
+    const value = hexOperand(operandTextOf(line));
+    if (value === null) return false;
+    font.rubySize = value;
+    return true;
+  }
+  if (opcode === MAIN_COLOR_OPCODE) {
+    const color = parseColorOperand(operandTextOf(line));
+    if (color === null) return false;
+    font.mainColor = color;
+    return true;
+  }
+  if (opcode === SUB_COLOR_OPCODE) {
+    const color = parseColorOperand(operandTextOf(line));
+    if (color === null) return false;
+    font.subColor = color;
+    return true;
+  }
+  return false;
+}
+
+/** 一行是不是四条字体设置指令之一（不看操作数是否能表示）。 */
+function isFontLine(line) {
+  const opcode = instructionOf(line).opcode;
+  return (
+    opcode === FONT_SIZE_OPCODE ||
+    opcode === RUBY_SIZE_OPCODE ||
+    opcode === MAIN_COLOR_OPCODE ||
+    opcode === SUB_COLOR_OPCODE
+  );
+}
+
 /**
  * 给一串**连续指令行**算绝对 `pos`。
  *
@@ -296,9 +421,18 @@ export function posOf(rows, opts = {}) {
 }
 
 /**
- * 切页：页 = 从上一页结束到**下一个 `wait-for-input`（含）**。
+ * 切页：页 = 从上一页结束到**下一个 `wait-for-input`（含）**，并且**把紧跟其后的
+ * `end-text-line` 也收进这一页**。
+ *
+ * ★ 为什么要收尾巴（2026-11-28 实证）：`0x72` 是**行内**的等待，下一拍的 `0x6f` 才结束这一行。
+ *   全量 941 支基线视图里 `wait-for-input` 出现 **30,204 次，30,204 次的下一条都是
+ *   `end-text-line`**（0 条例外）。若把 `end-text-line` 留给下一页，SN0000 第 0 页就只剩
+ *   2 个行结束（第三行的 `0x6f` 在下一页），叠层会少一行 / 多一个空行。
+ *   把尾巴收进来后：页数不变，`sites` 只把那个 `end-text-line` 的 pos 从第 k+1 页挪到第 k 页
+ *   （它是屏幕上第 k 页那一行的结束，本来就属于第 k 页）。
+ *
  * 末尾没有切页符的残余行也算一页（只有非空才 push）；连续两个 `wait-for-input` 会产生两页
- * （第二页只有它自己）—— 这是有意的：页数必须**逐页对齐**，不许把空页吞掉。
+ * （第二个若是页尾、后面没有 `end-text-line`，第二页只有它自己）—— 页数必须**逐页对齐**。
  *
  * @param {string[]} rows `rowsOf(text).raw` 的形态
  * @returns {string[][]}
@@ -306,9 +440,15 @@ export function posOf(rows, opts = {}) {
 export function splitPages(rows) {
   const pages = [];
   let cur = [];
-  for (const line of rows) {
+  for (let i = 0; i < rows.length; i += 1) {
+    const line = rows[i];
     cur.push(line);
     if (instructionOf(line).opcode === WAIT_FOR_INPUT_OPCODE) {
+      // `0x72` 之后的 `0x6f` 属于同一行（见上）；只吞紧跟的 `end-text-line`，别的不动。
+      while (i + 1 < rows.length && instructionOf(rows[i + 1]).opcode === END_TEXT_LINE_OPCODE) {
+        i += 1;
+        cur.push(rows[i]);
+      }
       pages.push(cur);
       cur = [];
     }
@@ -364,8 +504,13 @@ export function labelCheck(text) {
  *   这一行没有字面量"的形态。这类行不贡献 token / `japanese`（索引只承诺"这一页的日文**字面量**"），
  *   但它的 site 仍进 `sites` —— 宿主命中它时能拿到本页其余字面量，不会因为一条全局串把整页吞掉。
  *   `display-furigana` 不足 2 个字面量的按"无法表示"跳过（既不进 tokens，也不进 furigana）。
+ * ★ **`end-text-line` 进一个 `{kind:"line"}` token**（schema v3）：它不贡献任何字符，只把当前行
+ *   封口；插件据此**按游戏原行**分行，⛔ 不再按宽度把整串重排。连续多个 `end-text-line` ⇒ 多个
+ *   line token（空行也是行，⛔ 不合并）。
+ *
  * @param {string[]} pageRows
- * @returns {{japanese:string[], furigana:string[][], tokens:Array<{kind:'text',text:string}|{kind:'ruby',word:string,reading:string}>}}
+ * @returns {{japanese:string[], furigana:string[][], tokens:Array<
+ *   {kind:'text',text:string}|{kind:'ruby',word:string,reading:string}|{kind:'line'}>}}
  */
 function pageText(pageRows) {
   const japanese = [];
@@ -387,6 +532,8 @@ function pageText(pageRows) {
         furigana.push([pair[0], pair[1]]);
         tokens.push({ kind: 'ruby', word: pair[0], reading: pair[1] });
       }
+    } else if (name === 'end-text-line') {
+      tokens.push({ kind: 'line' });
     }
   }
   return { japanese, furigana, tokens };
@@ -402,11 +549,26 @@ function pageText(pageRows) {
  * len(P_base) != len(P_res) ⇒ mismatch（诚实失败；不按 min 截断）
  * page k:
  *   tokens   = 基线该页**按行序**的片段：show-text 字面量 → {kind:"text",text}；
- *              display-furigana 两字面量 → {kind:"ruby",word,reading}
+ *              display-furigana 两字面量 → {kind:"ruby",word,reading}；
+ *              end-text-line → {kind:"line"}（v3：按游戏原行分行）
  *   japanese = 基线该页 show-text 的字面量（按行序；兼容 / deprecated，= tokens 里 kind=text 的序列）
  *   furigana = 基线该页 display-furigana 的 [主词, よみ]（兼容 / deprecated，= tokens 里 kind=ruby 的序列）
+ *   font     = 该页**第一个文本指令那一刻**的字体对象状态（见下）
  *   sites    = 产物该页 show-text / display-furigana / end-text-line 的 pos（按行序）
  * ```
+ *
+ * ★ **字体元数据的扫描规则**（v3；`0x75` / `0x197` / `0x76` / `0x77`）：
+ *   1. 按**基线整本行序**走一遍，维护一份字体状态（初值 = 引擎缺省 24 / 8 / 白 / 黑）；
+ *   2. 每进一页，先记下"页首状态"；页内遇到四条字体指令就更新状态；
+ *   3. **页的元数据 = 该页第一个 `show-text` / `display-furigana` 那一刻的状态** ——
+ *      这正是引擎"追加那一刻取字形样式"的口径（spec `62-adv-text` 的逐格条）。设置可能出现在
+ *      页前（前面的页）或**页内、第一个文本之前**；SN0000 的 `i075 1e` / `i197 a` 就在第 0 页
+ *      第 486 / 494 行，而第 0 页第一个 `show-text` 在 1209 行 ⇒ 页元数据取 30 / 10。
+ *   4. 没有文本的页 ⇒ 元数据 = **页首状态**（没有可显示的字，取哪一刻都一样；只为字段齐全）。
+ *   5. 第一个含文本的页的页元数据 = script 级元数据；整本没有文本 ⇒ script 级 = 走完后的状态。
+ *   ★ **限制**：一页内若在第一个文本之后又改字体，本 schema 只有一个页级值（取第一个文本那一刻）；
+ *     这类页会把"后半段的字体"记在下一页（若设置发生在页尾、下一文本在下一页）。全量读数见
+ *     `.tmp/plugin-adv-overlay/adv-font-break-report.md`。
  *
  * ★ 产物页的 pos 由**整本** `posOf(resultRows)` 算出来再按页切片（页起点依赖前面的页）。
  * ★ 空页（既无 japanese/furigana/tokens 也无 sites）**不建 group**：它们没有可查的 site，留在索引里只是
@@ -414,10 +576,10 @@ function pageText(pageRows) {
  *
  * @param {{baseText:string, resultText:string, script:string}} ctx
  * @returns {{
- *   script:string, mismatch:boolean, basePages:number, resultPages:number,
+ *   script:string, mismatch:boolean, basePages:number, resultPages:number, font:object,
  *   pages:Array<{id:number, japanese:string[], furigana:string[][],
- *                tokens:Array<{kind:'text',text:string}|{kind:'ruby',word:string,reading:string}>,
- *                sites:number[]}>,
+ *                tokens:Array<{kind:'text',text:string}|{kind:'ruby',word:string,reading:string}|{kind:'line'}>,
+ *                font:object, sites:number[]}>,
  *   siteToGroup:Record<string, number>, skippedPages:number
  * }}
  */
@@ -431,6 +593,7 @@ export function groupOfScript({ baseText, resultText, script }) {
     mismatch: true,
     basePages: basePages.length,
     resultPages: resultPages.length,
+    font: defaultFontState(),
     pages: [],
     siteToGroup: {},
     skippedPages: 0,
@@ -442,9 +605,37 @@ export function groupOfScript({ baseText, resultText, script }) {
   const siteToGroup = {};
   let skippedPages = 0;
   let cursor = 0;
+
+  /** 字体状态（跨页累积；初值 = 引擎缺省）。 */
+  const fontState = defaultFontState();
+  /** script 级元数据：第一个含文本的页的页元数据。 */
+  let scriptFont = null;
+
+  /**
+   * 走一页的行：更新字体状态，返回该页的元数据（第一个文本那一刻 / 页首）。
+   *
+   * @param {string[]} pageRows
+   * @returns {{font:object, hasText:boolean}}
+   */
+  const pageFont = (pageRows) => {
+    const start = cloneFont(fontState);
+    let snapshot = null;
+    let hasText = false;
+    for (const line of pageRows) {
+      if (!hasText && isTextMnemonic(mnemonic(line))) {
+        hasText = true;
+        snapshot = cloneFont(fontState);
+      }
+      if (isFontLine(line)) applyFontLine(fontState, line);
+    }
+    return { font: snapshot ?? start, hasText };
+  };
+
   for (let k = 0; k < basePages.length; k += 1) {
     const where = `${script} 第 ${k} 页`;
     const { japanese, furigana, tokens } = pageText(basePages[k]);
+    const font = pageFont(basePages[k]);
+    if (scriptFont === null && font.hasText) scriptFont = cloneFont(font.font);
     const rowCount = resultPages[k].length;
     const slice = resultPos.slice(cursor, cursor + rowCount);
     cursor += rowCount;
@@ -461,7 +652,7 @@ export function groupOfScript({ baseText, resultText, script }) {
       continue;
     }
     const id = pages.length;
-    pages.push({ id, japanese, furigana, tokens, sites });
+    pages.push({ id, japanese, furigana, tokens, font: font.font, sites });
     for (const p of sites) siteToGroup[String(p)] = id;
   }
   if (cursor !== R.raw.length) {
@@ -472,6 +663,7 @@ export function groupOfScript({ baseText, resultText, script }) {
     mismatch: false,
     basePages: basePages.length,
     resultPages: resultPages.length,
+    font: scriptFont ?? cloneFont(fontState),
     pages,
     siteToGroup,
     skippedPages,

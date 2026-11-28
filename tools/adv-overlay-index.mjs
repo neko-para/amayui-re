@@ -58,12 +58,13 @@ export const DEFAULT_VIEW_DIR = path.join(PATCH_VIEW_DIR, 'data');
 /** 基线索引（生成物；`patch view` 顺手写，用来判"视图是不是这份基线"） */
 export const DEFAULT_BASE_INDEX = path.join(REPO_ROOT, 'dist', 'index', 'base.json');
 
-/** 清单 schema 版本；不匹配即拒读。v2 = 每页增 `tokens`（按基线页内行序）。 */
-export const SCHEMA_VERSION = 2;
+/** 清单 schema 版本；不匹配即拒读。v2 = 每页增 `tokens`；v3 = `tokens` 加 `{kind:"line"}` + 每页 / 每 script 的 `font`。 */
+export const SCHEMA_VERSION = 3;
 
 const MANIFEST_DOC =
   'ADV 日文/页/站点反查索引的**生成物清单**（不入库；`tools/adv-overlay-index.mjs gen --write` 重写）。' +
-  'schemaVersion 2 起每页带 `tokens`（按基线页内行序）。字段 / 不变量 / 失败模式见 `pnpm tools adv-overlay-index describe`。**不要手改**。';
+  'schemaVersion 3 起每页带 `tokens`（按基线页内行序，含 `{kind:"line"}`）与 `font`（字号 / 振り仮名字号 / 主色 / 副色）；' +
+  '字段 / 不变量 / 失败模式见 `pnpm tools adv-overlay-index describe`。**不要手改**。';
 
 /** 工具层自我声明：我动哪片数据、有哪些操作（`tools/cli.mjs` 的域地图从它派生） */
 export const DOMAIN = {
@@ -185,7 +186,7 @@ export function buildScript(name, doc, viewDir = DEFAULT_VIEW_DIR) {
 
 /** 生成物文档（逐脚本 JSON 的**精确**形状；B 片的宿主按它读）。 */
 export function indexDocOf(name, group) {
-  return { script: name, pages: group.pages, siteToGroup: group.siteToGroup };
+  return { script: name, font: group.font, pages: group.pages, siteToGroup: group.siteToGroup };
 }
 
 function textOfDoc(doc) {
@@ -252,18 +253,23 @@ export function computeAll({ patchPath = DEFAULT_PATCH, viewDir = DEFAULT_VIEW_D
         resultPages: group.resultPages,
         reason: 'page-count',
       });
-      perScript.push({ name, pages: group.basePages, groups: 0, sites: 0, bytes: 0, skippedPages: 0, mismatch: true });
+      perScript.push({ name, pages: group.basePages, groups: 0, sites: 0, lines: 0, bytes: 0, skippedPages: 0, mismatch: true });
       continue;
     }
     const outDoc = indexDocOf(name, group);
     const text = textOfDoc(outDoc);
     const bytes = Buffer.byteLength(text);
     const sites = Object.keys(outDoc.siteToGroup).length;
+    const lines = outDoc.pages.reduce(
+      (n, p) => n + p.tokens.reduce((m, t) => m + (t.kind === 'line' ? 1 : 0), 0),
+      0,
+    );
     perScript.push({
       name,
       pages: group.basePages,
       groups: outDoc.pages.length,
       sites,
+      lines,
       bytes,
       skippedPages: group.skippedPages,
     });
@@ -280,12 +286,14 @@ export function computeAll({ patchPath = DEFAULT_PATCH, viewDir = DEFAULT_VIEW_D
   const bytesList = perScript.filter((s) => !s.mismatch).map((s) => s.bytes);
   const groups = perScript.reduce((a, s) => a + s.groups, 0);
   const sites = perScript.reduce((a, s) => a + s.sites, 0);
+  const lines = perScript.reduce((a, s) => a + (s.lines ?? 0), 0);
   const totalBytes = bytesList.reduce((a, b) => a + b, 0);
   const totals = {
     scripts: perScript.length,
     pages: perScript.reduce((a, s) => a + s.pages, 0),
     groups,
     sites,
+    lines,
     bytes: totalBytes,
     medianBytes: median(bytesList),
     maxBytes: bytesList.length ? Math.max(...bytesList) : 0,
@@ -314,7 +322,14 @@ export function computeAll({ patchPath = DEFAULT_PATCH, viewDir = DEFAULT_VIEW_D
     //   `SYSTEM4.BIN` / `CALLBACK_LOAD.BIN` 的 `i070` / `i079` / `i303` / `i080` 解析而来。
     //   插件用 `ctx.patch.layout()` 读；缺它（视图不全）⇒ 插件退回 `adv.rect` 显式覆盖。
     ...(advLayout ? { advLayout } : {}),
-    scripts: perScript.map(({ name, pages, groups: g, sites: n, bytes }) => ({ name, pages, groups: g, sites: n, bytes })),
+    scripts: perScript.map(({ name, pages, groups: g, sites: n, lines: ln, bytes }) => ({
+      name,
+      pages,
+      groups: g,
+      sites: n,
+      lines: ln,
+      bytes,
+    })),
     mismatches,
     totals,
   };
@@ -339,6 +354,7 @@ function formatStats(r, outDir) {
       `（文件末尾 label：${totals.labelEndChecked - totals.labelEndBad}/${totals.labelEndChecked}）`,
   );
   L.push(`group / site ${totals.groups} / ${totals.sites}（物理页 ${totals.pages}；空页跳过 ${totals.skippedPages}）`);
+  L.push(`行结束      ${totals.lines} 个 \`{kind:"line"}\` token（= 基线页内 \`end-text-line\` 数，含页尾等待后的那一条）`);
   L.push(
     `逐脚本字节   ${totals.bytes} B（中位 ${totals.medianBytes} · 最大 ${totals.maxBytes}）`,
   );
@@ -539,28 +555,47 @@ export function describe() {
     notHere:
       '这里不是 patch 的写入面：patch 的唯一写入口是 tools/patch.mjs。本工具只读 patch、只写 dist/adv-overlay/**。',
     topLevel: {
-      'dist/adv-overlay/<脚本>.json': '{script, pages[{id,japanese,furigana,tokens,sites}], siteToGroup} —— 一支脚本一份，宿主按脚本懒加载（`tokens` = 按基线页内行序的日文片段）',
+      'dist/adv-overlay/<脚本>.json':
+        '{script, font, pages[{id,japanese,furigana,tokens,font,sites}], siteToGroup} —— 一支脚本一份，宿主按脚本懒加载（`tokens` = 按基线页内行序的日文片段 / 行结束；`font` = 该页字体设置）',
       'dist/adv-overlay/manifest.json':
         '{schemaVersion, generatedFrom, scripts[], mismatches[], totals, advLayout?}（`advLayout` = ADV 文本层几何 + 默认层规则，可选）',
     },
     fields: [
       ['script', '✅', 'string', '脚本文件名（如 `SN0000.BIN`；含 `.BIN`，与 patch 的键同形）'],
+      [
+        'font',
+        '✅',
+        '`{fontSize,rubySize,mainColor,subColor}`',
+        '★ **script 级字体元数据**（v3）：取**第一个含文本的页**的页元数据；整本没有文本 ⇒ 用走完后的状态。缺省 = 引擎建字体对象时的 24 / 8 / 白 / 黑',
+      ],
       ['pages[].id', '✅', 'number', 'group id（= `pages` 数组下标；**不是**物理页号：空页会被跳过）'],
       [
         'pages[].tokens',
         '✅',
-        '`({kind:"text",text} | {kind:"ruby",word,reading})[]`',
-        '★ **按基线页内行序**的有序片段（v2 的主字段；插件照序追加即可拼回日文原文）：`text` = `show-text` 字面量；`ruby` = `display-furigana` 的 `word`（主词）/ `reading`（よみ）。只收字面量（无字面量的 `show-text … (global-string …)` 不进）',
+        '`({kind:"text",text} | {kind:"ruby",word,reading} | {kind:"line"})[]`',
+        '★ **按基线页内行序**的有序片段（v2 起的主字段；v3 加 `line`）：`text` = `show-text` 字面量；`ruby` = `display-furigana` 的 `word`（主词）/ `reading`（よみ）；`line` = `end-text-line`（行封口，**没有**其它字段）。插件照序追加 / 遇到 `line` 换行即可拼回原文与**游戏原行**。只收字面量（无字面量的 `show-text … (global-string …)` 不进）',
       ],
       ['pages[].japanese', '✅', 'string[]', '**兼容 / deprecated**：基线该页 `show-text` 的字符串字面量（按行序；= `tokens` 里 `kind:"text"` 的序列）。⚠ 只有它 `join("")` 会丢振り仮名主词 ⇒ 插件请用 `tokens`'],
       ['pages[].furigana', '✅', 'string[][]', '**兼容 / deprecated**：基线该页 `display-furigana` 的 `[主词, よみ]`（按行序；= `tokens` 里 `kind:"ruby"` 的序列；两个字面量齐全才收）'],
+      [
+        'pages[].font',
+        '✅',
+        '`{fontSize,rubySize,mainColor,subColor}`',
+        '★ **该页字体元数据**（v3）：= 该页**第一个 `show-text` / `display-furigana` 那一刻**的字体对象状态（设置可在页前或页内、第一个文本之前；没有文本的页取页首状态）。`fontSize` ← `0x75` 操作数；`rubySize` ← `0x197` 操作数；`mainColor` / `subColor` ← `0x76` / `0x77` 操作数（见 `mainColor`）',
+      ],
+      [
+        'font.mainColor / subColor',
+        '✅',
+        '`{kind:"literal",value}` | `{kind:"global",globalInt}`',
+        '★ **不做构建期 RGB 猜测**：`0x76` / `0x77` 的操作数可能是字面量（反汇编里是十六进制、不带 `0x`）或 `(global-int X)` ⇒ 分别存 `value`（原值，0..0xFFFFFF）/ `globalInt`（guest global id）。运行期再按 spec 的字节序解析（见 `pnpm tools adv-overlay-index describe` 的 `fontColor` 说明与插件实现）',
+      ],
       ['pages[].sites', '✅', 'number[]', '产物该页 `show-text` / `display-furigana` / `end-text-line` 的 pos（按行序，升序）'],
       ['siteToGroup', '✅', '对象：pos(十进制字符串) → id', '宿主查询用的扁平 map（`lookup(script,pos)`）'],
-      ['manifest.schemaVersion', '✅', '2', 'schema 版本；不匹配即拒读（v1 没有 `tokens`）'],
+      ['manifest.schemaVersion', '✅', '3', 'schema 版本；不匹配即拒读（v1 没有 `tokens`；v2 没有 `line` / `font`）'],
       ['manifest.generatedFrom', '✅', 'object', '`patchSha`（patch 字节 sha256）· `patch` / `viewDir`（仓库相对路径）· `baseKey` / `codecSha`（来自基线索引；没有索引时为 null）'],
-      ['manifest.scripts[]', '✅', '`{name,pages,groups,sites,bytes}`', '逐脚本计数；`pages` = 物理页数，`groups` = 产出的 group 数（空页跳过），`bytes` = 该 JSON 文件字节数（含结尾换行）'],
+      ['manifest.scripts[]', '✅', '`{name,pages,groups,sites,lines,bytes}`', '逐脚本计数；`pages` = 物理页数，`groups` = 产出的 group 数（空页跳过），`lines` = `{kind:"line"}` token 数，`bytes` = 该 JSON 文件字节数（含结尾换行）'],
       ['manifest.mismatches[]', '✅', '`{script,basePages,resultPages,reason}`', '页数不等 ⇒ 该脚本不产索引（`reason: "page-count"`）'],
-      ['manifest.totals', '✅', 'object', '全量读数：scripts / pages / groups / sites / bytes / medianBytes / maxBytes / labelChecked / labelBad / labelEndChecked / labelEndBad / skippedPages'],
+      ['manifest.totals', '✅', 'object', '全量读数：scripts / pages / groups / sites / lines / bytes / medianBytes / maxBytes / labelChecked / labelBad / labelEndChecked / labelEndBad / skippedPages'],
       [
         'manifest.advLayout',
         '可选',
@@ -593,21 +628,31 @@ export function describe() {
       },
       {
         id: 5,
-        text: '`tokens` 的顺序 = **基线页内行序**（`show-text` 与 `display-furigana` 交错，⛔ 不是"先所有 show-text 再所有 ruby"）；`japanese` / `furigana` 是它的兼容投影（分别等于 `kind:"text"` / `kind:"ruby"` 的序列）',
-        enforcedBy: '`pageText()` 单趟扫页 + `tools/test/adv-overlay.test.mjs`（顺序 / 字面量 / 空页）；SN0000 第 0 页实测对照见 `.tmp/plugin-adv-overlay/tokens-report.md`',
+        text: '`tokens` 的顺序 = **基线页内行序**（`show-text` / `display-furigana` / `end-text-line` 交错，⛔ 不是"先所有 show-text 再所有 ruby"）；`japanese` / `furigana` 是它的兼容投影（分别等于 `kind:"text"` / `kind:"ruby"` 的序列，`line` 不进这两个投影）',
+        enforcedBy: '`pageText()` 单趟扫页 + `tools/test/adv-overlay.test.mjs`（顺序 / 字面量 / 空页 / line）；SN0000 第 0 页实测对照见 `.tmp/plugin-adv-overlay/tokens-report.md` / `adv-font-break-report.md`',
       },
       {
         id: 6,
-        text: '`tokens` 只收**字面量**：`show-text` 无字面量（`(global-string …)` 操作数）时不贡献 token、但 site 照收；`display-furigana` 只收两个字的齐全对',
+        text: '`tokens` 只收**字面量**：`show-text` 无字面量（`(global-string …)` 操作数）时不贡献 token、但 site 照收；`display-furigana` 只收两个字的齐全对；`end-text-line` 恒产出一个 `{kind:"line"}`',
         enforcedBy: '`pageText()`（全量扫描的计数见 `.tmp/plugin-adv-overlay/index-report.md`；不进 test）',
       },
       {
         id: 7,
+        text: '页边界 = `wait-for-input`（含）**加上紧跟它的 `end-text-line`**（`0x72` 是行内等待，下一拍 `0x6f` 才封这一行；全量 30,204/30,204 条 `wait-for-input` 的下一条都是 `end-text-line`）。页数在基线与产物两侧仍必须相等',
+        enforcedBy: '`splitPages()` 的收尾 `while` + `tools/test/adv-overlay.test.mjs` 的 splitPages 用例 + `groupOfScript()` 的页数校验',
+      },
+      {
+        id: 8,
+        text: '页 `font` = 该页**第一个文本指令**那一刻的字体状态（`0x75` / `0x197` / `0x76` / `0x77` 按整本行序累积；初值 = 24 / 8 / 白 / 黑）；script `font` = 第一个含文本的页；颜色只存 raw / global 引用，⛔ 不在构建期折算 RGB',
+        enforcedBy: '`groupOfScript()` 的 `fontState` / `pageFont()` + `tools/test/adv-overlay.test.mjs` 的字体元数据用例',
+      },
+      {
+        id: 9,
         text: '同一份 patch + 基线视图 ⇒ 生成物**逐字节确定**（不含时间戳 / 绝对路径）；`check` 才能当判据',
         enforcedBy: '`gen` 的固定 key 顺序 + `check` 的逐结构比较',
       },
       {
-        id: 8,
+        id: 10,
         text: '`--name`（partial）只允许 dry-run：manifest 是全量的账，部分重写会造出"看起来新、其实旧"的清单',
         enforcedBy: '`actionGen()` 对 `--name --write` 直接 exit 2',
       },
@@ -626,8 +671,28 @@ export function describe() {
       rowsAndReplay: 'tools/lib/patch.mjs（rowsOf / replay）',
       instructionTable: 'packages/age-format/src/asm/instruction-set.json（经 OPCODE_TABLE / instructionByteLength）',
       posOrigin: 'apps/emulator-lift/src/runtime/engine_marker.h 的 kScriptHeaderLen = 0x3C',
-      pageBoundary: 'opcode 0x72 wait-for-input（research.md §C.4.3 的 453/453 页数校验）',
+      pageBoundary: 'opcode 0x72 wait-for-input（research.md §C.4.3 的 453/453 页数校验；尾随 0x6f 归本页见 invariant 7）',
       runtimeConsumer: 'apps/emulator-lift/src/runtime/instr_hook.h:21（pos = 0x3C + (pc − 体基址)）',
+      fontMetadata:
+        '0x75 / 0x197 / 0x76 / 0x77 的操作数（spec 60-ops-forward / 60-ops-scalar）；颜色只存 raw / (global-int X)，不折算 RGB',
+    },
+    /**
+     * 颜色字节序的唯一口径（构建期与运行期都按它；⛔ 不要在插件里凭"看起来像"再换一次）。
+     *
+     * spec `60-ops-render.md` §颜色：**脚本侧写进来的是 `0xRRGGBB`（高字节红、低字节蓝）；
+     * 写入字体对象时按 COLORREF 的 BGR 序存放**（低字节红、高字节蓝）。⇒ 脚本操作数（本索引的
+     * `value` / `globalInt` 读到的 raw）**已经是 `#RRGGBB`**；`bswap24` 是"脚本侧 → 存储侧"的
+     * 变换，**不要**再对操作数做一次（那会把红蓝对调）。
+     */
+    fontColor: {
+      literal:
+        '`{kind:"literal",value}`：`value` 是 0x76/0x77 的操作数原值（0..0xFFFFFF），即 0xRRGGBB ⇒ 插件直接格式化成 `#RRGGBB`',
+      global:
+        '`{kind:"global",globalInt}`：运行期 `ctx.read.global.get("int", globalInt)` 读到的 raw 同样是 0xRRGGBB ⇒ 同样直接格式化成 `#RRGGBB`',
+      bswap24:
+        '`bswap24(v) = ((v & 0xFF) << 16) | (v & 0xFF00) | ((v >> 16) & 0xFF)` —— 这是**写进字体对象那两格**时的变换（`0x76`/`0x77` 的写形态），目标值是 COLORREF（低字节红）。要拿回 `#RRGGBB` 就必须再 bswap24 一次 ⇒ 净效果 = 操作数原值。⛔ 不要只做一次',
+      evidence:
+        'spec `60-ops-render.md` 的「颜色」条（脚本侧 0xRRGGBB / 存储侧 COLORREF BGR）+ `data/ledger/observation/2026-10.jsonl` 的 0x76/0x77 条（bswap24 逐字 + 存储格被当 COLORREF 送绘制原语）；运行期像素核验见 `.tmp/plugin-adv-overlay/adv-font-break-report.md`',
     },
     failureModes: [
       '缺 `dist/views/data/<脚本>.txt` ⇒ gen 报错并给出 `pnpm tools patch view --kind data`（不静默少一支）',
@@ -636,7 +701,7 @@ export function describe() {
       'label 地址 ≠ 累加 pos ⇒ gen 直接失败（pos 公式不成立；写出去会全错）',
       '磁盘生成物与重算不符 / 缺文件 / 多文件 ⇒ `check` exit 1 并点名',
       '`--name --write` ⇒ exit 2（partial 不写 manifest）',
-      '宿主读到 `schemaVersion != 2` 的旧索引（v1 没有 `tokens`）⇒ `attach` 失败、`ctx.patch.available=false`；重跑 `gen --write`',
+      '宿主读到 `schemaVersion != 3` 的旧索引（v1 没有 `tokens`；v2 没有 `line` / `font`）⇒ `attach` 失败、`ctx.patch.available=false`；重跑 `gen --write`',
     ],
   };
 }
@@ -664,6 +729,9 @@ export function describeText(d = describe()) {
   L.push('');
   L.push('## 真源');
   for (const [k, v] of Object.entries(d.sources)) L.push(`* ${k}: ${v}`);
+  L.push('');
+  L.push('## 颜色字节序（`font.mainColor` / `subColor`）');
+  for (const [k, v] of Object.entries(d.fontColor)) L.push(`* **${k}**：${v}`);
   L.push('');
   L.push('## 写路径');
   L.push(d.writePath);

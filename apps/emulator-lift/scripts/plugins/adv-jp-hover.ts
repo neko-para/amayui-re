@@ -27,17 +27,27 @@
 //         · 对齐模式 1（层 8，SN0000 的居中旁白）：文本块按基准水平居中、在层内**垂直居中**。
 //       `adv.rect`（配置域 `adv` 的对象）只作**显式覆盖 / 索引缺该字段时的兜底**；它不是主路径。
 //   · `rctx.game.mouse()` 在 1280×720 参考系里命中矩形才画；没有鼠标读数 ⇒ 不画（⛔ 不编 0）。
-//   · 颜色：底 `adv.bg`（缺省 `#000000CC`，alpha 由 renderer 合成）、正文 `adv.fg`（缺省
-//     `#F0F0F0`）、振假名 `adv.rubyFg`（缺省 = `fg`）。`#RRGGBB` / `#RRGGBBAA` 都收；
-//     非法值 ⇒ `log.warn` + 用缺省（⛔ 不静默）。
-//   · `group.tokens` 是**按基线页内行序**的片段（索引 schema v2）：`text` 直接追加、`ruby` =
-//     主词 + よみ。**振假名画在主词正上方**（小字号 `adv.rubySize`，缺省 12）：reading 以主词的
-//     屏幕宽度居中；含 ruby 的行行高加 reading 高度；折行以 word 为不可分单元。
+//   · **字号 / 振り仮名字号 / 颜色都从索引的 `group.font` 来**（schema v3）：
+//       `fontSize` ← `0x75` 的操作数、`rubySize` ← `0x197` 的操作数；
+//       `mainColor` / `subColor` ← `0x76` / `0x77`（raw 或 `(global-int X)`，运行期解析）。
+//     显式配置 `adv.size` / `adv.rubySize` 可覆盖；索引缺 `font` 时才退回 24 / 12。
+//   · **颜色字节序**（spec `60-ops-render` 的「颜色」条）：脚本侧写进来的是 `0xRRGGBB`；
+//     `0x76` / `0x77` 写进字体对象时按 **COLORREF 的 BGR 序**存放（低字节红）—— 这是**存储侧**。
+//     运行期读到的 raw（字面量或 global）也在**脚本侧** ⇒ **直接就是 `#RRGGBB`**；⛔ 不要对 raw
+//     再做一次 `bswap24`（那会把红蓝对调）。`subColor` 在游戏里是**描边色**（常常是黑），
+//     所以 `rubyFg` 只在 subColor 非黑时采用它，否则跟 `fg`（否则振假名会黑底黑字）。
+//     缺省底 `adv.bg` = `#000000CC`，仍可配。
+//   · **折行 = 完全按索引 `tokens` 的 `{kind:"line"}`**（v3；`end-text-line` 的封口）：⛔ **不再**
+//     按矩形宽度把整串文字重排。每一行按层对齐（居中 / 左）单独定位；单行超宽时**仍画**（游戏原行
+//     优先，⛔ 不缩字号、⛔ 不裁字）。
+//   · `japanese` / `furigana` 只是兼容投影；⛔ 不要 `japanese.join("")`（会丢振り仮名主词）。
 //   · PUA / C0/C1 仍逐字过滤（索引里有 U+E000…U+E003 这类排版控制符，Sarasa 无字形会变豆腐块）。
-//   · 排版 / 折行按 `(script, groupId, 矩形宽, size, rubySize, 颜色)` **缓存**：同一页每帧只
-//     `draw.rect` + N 次 `draw.text`；换页 / 改矩形 / 改颜色才重排。⛔ 不逐字 measure。
+//   · 排版按 `(script, groupId, fontSize, rubySize, 行数, 颜色)` **缓存**：同一页每帧只
+//     `draw.rect` + 每行几次 `draw.text`；换页 / 换层 / 改字号 / 改颜色才重排。⛔ 不逐字 measure。
 //   · **SCRIPT 限定**：`render` 只在 `rctx.game.script === groupScript` 时画；读数缺失
 //     （`undefined` / 空串）或已切到别的脚本（加载界面 / FIELD / TITLE）⇒ 立即不画。
+//   · **颜色 global 的读点在 Run 侧**：`ctx.read` 只在 `start` 的订阅回调里；group / 层变化时读一次，
+//     缓存进 `metaColors`（render 没有 read）。
 //
 // ★ `adv.hover = 1`（诊断 / 截图口）：跳过鼠标命中检查、每帧都画。只为 CTest / 真 exe 截图取证；
 //   ⛔ 不是玩家开关，正常用法是真实鼠标 hover（一帧延迟可接受）。
@@ -52,7 +62,8 @@
 //   ★ 玩家自己读档进 ADV（本插件不读档、不点鼠标、不写盘、不 finish；Run 靠 `ctx.at` 常驻）。
 //   ★ 设置（`<--appdata>/plugin-config.json`）：
 //     `{"version":1,"domains":{"adv":{"bg":"#000000CC","fg":"#F0F0F0","rubyFg":"#F0F0F0",
-//       "rubySize":12,"hover":0}}}`；`rect` 可作显式覆盖：
+//       "size":30,"rubySize":10,"hover":0}}}`；`fg` / `rubyFg` / `size` / `rubySize` 是**显式覆盖**
+//     （不给就用索引 `font`）；`rect` 可作显式覆盖：
 //     `{"adv":{"rect":{"x":250,"y":280,"w":800,"h":200}}}`（索引缺 `advLayout` 时也可用它兜底）。
 //
 // 未做（父级已知并接受）：逐行精确矩形（P3 宿主面；当前是"按层 + 文本块"的整块窗口）、
@@ -66,6 +77,8 @@ import type {
     ConfigDomain,
     PatchAdvLayer,
     PatchAdvLayout,
+    PatchColor,
+    PatchFont,
     PatchGroup,
     PatchToken,
     PluginModule,
@@ -90,18 +103,22 @@ const ADV_TEXT_OPCODES: readonly number[] = [
 /** 配置域名（`<--appdata>/plugin-config.json` 的 `domains.adv`）。 */
 const CONFIG_DOMAIN = "adv";
 
-/** 叠层内边距 / 字号 / 行距（px；1280×720 参考系）。 */
+/** 叠层内边距 / 行间 / 振假名与主词之间的间隙（px；1280×720 参考系）。 */
 const PAD = 16;
-const FONT_SIZE = 24;
-/** 行高（px）：字号 + 行间；ruby 行另加 reading 高度。 */
-const LINE_HEIGHT = FONT_SIZE + 8;
-/** 振假名与主词之间的间隙（px）。 */
+const LINE_GAP = 8;
 const RUBY_GAP = 2;
 
-/** 缺省半透明底（80% 黑）与字色。 */
+/** 索引缺 `font` 时的兜底（`fontSize` / `rubySize`）；有 `font` 时**永远**用 `font`。 */
+const FALLBACK_FONT_SIZE = 24;
+const FALLBACK_RUBY_SIZE = 12;
+
+/** 字号覆盖的合法区间（配置域 `adv.size` / `adv.rubySize`）。 */
+const SIZE_MIN = 4;
+const SIZE_MAX = 256;
+
+/** 缺省半透明底（80% 黑）与字色（索引缺 `font` 时的最后兜底）。 */
 const DEFAULT_BG = "#000000CC";
 const DEFAULT_FG = "#F0F0F0";
-const DEFAULT_RUBY_SIZE = 12;
 
 // 索引里的日文字面量含**引擎私有区码位**（实测全量 968,134 字里 U+E000 20,225 / U+E001 527 /
 // U+E002 7 / U+E003 527；它们成对出现在词后 / 标点前，是排版控制符，不是可读文字）。
@@ -128,6 +145,10 @@ let group: PatchGroup | undefined;
 let groupScript = "";
 /** 当前 group id（初值 -1：宿主 group id 从 0 起）。 */
 let groupId = -1;
+/** 当前页的字体元数据（group 变化时更新；render 只读）。 */
+let currentFont: PatchFont | undefined;
+/** 由 `font.mainColor` / `subColor` 解析出来的颜色（Run 侧读 global，缓存到 group / 层变化）。 */
+let metaColors: MetaColors | undefined;
 /** 索引的可选 `advLayout`（层几何 + 默认层规则；缺 ⇒ 退回 `adv.rect`）。 */
 let advLayout: PatchAdvLayout | undefined;
 /** 本拍选中的 ADV 文本层（由 `layerRule` + `ctx.read.global` 决定）。 */
@@ -142,15 +163,23 @@ const warned: Record<string, boolean> = {};
 let loggedFirstDraw = false;
 /** 首帧"因脚本不匹配而隐藏"只打一行读数（证明 SCRIPT 限定真的生效；⛔ 不每帧刷）。 */
 let loggedScriptHide = false;
+/** 单行超宽只报一行（⛔ 不每帧刷）。 */
+let loggedOverflow = false;
 
-/** 一帧的颜色（配置 `adv.bg` / `adv.fg` / `adv.rubyFg`）。 */
+/** 一帧的颜色（配置 `adv.bg` / `adv.fg` / `adv.rubyFg`，或索引 `font`）。 */
 interface Colors {
     readonly bg: string;
     readonly fg: string;
     readonly ruby: string;
 }
 
-/** 一个文字原子（要么是一个可折行字符，要么是一个不可分的 ruby 主词）。 */
+/** 索引字体颜色解析结果（fg = 主色；ruby = 副色可用时用副色，否则跟 fg）。 */
+interface MetaColors {
+    readonly fg: string;
+    readonly ruby: string;
+}
+
+/** 一个文字原子（要么是一个**原行**里的字符，要么是一个不可分的 ruby 主词）。 */
 type Atom =
     | { readonly kind: "char"; readonly text: string; readonly width: number }
     | {
@@ -161,7 +190,7 @@ type Atom =
           readonly readingWidth: number;
       };
 
-/** 一个视觉行（atoms 顺序 = 绘制顺序）。 */
+/** 一个**游戏原行**（atoms 顺序 = 绘制顺序；由 `{kind:"line"}` 切开，⛔ 不按宽度重排）。 */
 interface RichLine {
     readonly atoms: readonly Atom[];
     readonly width: number;
@@ -221,32 +250,36 @@ function isHexColor(value: unknown): value is string {
  *
  * @param domain 配置域（不可用 = null）。
  * @param key `bg` / `fg` / `rubyFg`。
- * @param fallback 缺省颜色。
+ * @param fallback 缺省颜色（`undefined` = "没配，交给索引 font"）。
  */
-function readColor(domain: ConfigDomain | null, key: string, fallback: string): string {
+function readColor(domain: ConfigDomain | null, key: string, fallback: string | undefined): string | undefined {
     if (domain === null) return fallback;
-    const raw = domain.get(key, fallback);
+    const raw = domain.get(key, undefined);
+    if (raw === undefined || raw === null) return fallback;
     if (isHexColor(raw)) return raw;
-    warnOnce("cfg:" + key, `adv-jp-hover: config adv.${key} 需要 #RRGGBB 或 #RRGGBBAA（收到 ${String(raw)}）⇒ 用缺省 ${fallback}`);
+    warnOnce("cfg:" + key, `adv-jp-hover: config adv.${key} 需要 #RRGGBB 或 #RRGGBBAA（收到 ${String(raw)}）⇒ 用缺省`);
     return fallback;
 }
 
 /**
- * 读 `adv.rubySize`（缺省 12；必须是 4..64 的有限整数）。
+ * 读一个**字号覆盖**（`adv.size` / `adv.rubySize`）：缺失 ⇒ `undefined`（用索引 font），
+ * 非法 ⇒ warn 一次 + `undefined`（⛔ 不静默用缺省盖掉索引）。
  *
  * @param domain 配置域（不可用 = null）。
+ * @param key `size` / `rubySize`。
  */
-function readRubySize(domain: ConfigDomain | null): number {
-    if (domain === null) return DEFAULT_RUBY_SIZE;
-    const raw = domain.get("rubySize", DEFAULT_RUBY_SIZE);
-    if (typeof raw === "number" && Number.isFinite(raw) && Number.isInteger(raw) && raw >= 4 && raw <= 64) {
+function readSizeOverride(domain: ConfigDomain | null, key: string): number | undefined {
+    if (domain === null) return undefined;
+    const raw = domain.get(key, undefined);
+    if (raw === undefined || raw === null) return undefined;
+    if (typeof raw === "number" && Number.isFinite(raw) && Number.isInteger(raw) && raw >= SIZE_MIN && raw <= SIZE_MAX) {
         return raw;
     }
     warnOnce(
-        "cfg:rubySize",
-        `adv-jp-hover: config adv.rubySize 需要 4..64 的整数（收到 ${String(raw)}）⇒ 用缺省 ${DEFAULT_RUBY_SIZE}`,
+        "cfg:" + key,
+        `adv-jp-hover: config adv.${key} 需要 ${SIZE_MIN}..${SIZE_MAX} 的整数（收到 ${String(raw)}）⇒ 用索引 font`,
     );
-    return DEFAULT_RUBY_SIZE;
+    return undefined;
 }
 
 /**
@@ -384,39 +417,108 @@ function visibleChars(text: string): string {
 }
 
 /**
- * 缓存键：脚本 / group / 可用宽 / 字号 / ruby 字号 / 三个颜色 / 折行字宽（FONT_SIZE 固定）。
+ * 24 位整数 → `#RRGGBB`（大写；⛔ 不做字节序变换，见文件头）。
  *
- * @param script 当前脚本名。
- * @param id 当前 group id。
- * @param maxWidth 可用宽度。
- * @param rubySize 振假名字号。
- * @param colors 本帧颜色。
+ * @param value 0..0xFFFFFF 的整数。
  */
-function layoutCacheKey(script: string, id: number, maxWidth: number, rubySize: number, colors: Colors): string {
-    return `${script}\u0000${id}\u0000${maxWidth}\u0000${FONT_SIZE}\u0000${rubySize}\u0000${colors.bg}\u0000${colors.fg}\u0000${colors.ruby}`;
+function hex24(value: number): string {
+    let v = Math.trunc(value) & 16777215; // 0xFFFFFF
+    let out = "";
+    for (let i = 0; i < 6; i += 1) {
+        const digit = v & 15;
+        out = "0123456789ABCDEF".charAt(digit) + out;
+        v = v >>> 4;
+    }
+    return "#" + out;
 }
 
 /**
- * 把一页 `tokens` 排成视觉行：字符可折行、ruby 主词是不可分单元；ruby 行行高加 reading。
+ * 解析索引里的一个颜色设置（`PatchColor`）。
+ *
+ * ★ **字节序**：`0x76` / `0x77` 的操作数在**脚本侧**是 `0xRRGGBB`；写进字体对象时才
+ * `bswap24` 成 COLORREF（低字节红，spec `60-ops-render` 的「颜色」条）。运行期读到的 raw 也是
+ * 脚本侧 ⇒ **直接 `#RRGGBB`**。⛔ 不要再 bswap24 一次（会把红蓝对调）。
+ *
+ * @param ctx RunCtx（`global` 分支要 `ctx.read`）。
+ * @param color 索引的 `mainColor` / `subColor`。
+ * @param what 日志用的字段名。
+ */
+function colorToHex(ctx: RunCtx, color: PatchColor, what: string): string | undefined {
+    if (color.kind === "literal") return hex24(color.value);
+    try {
+        const raw = ctx.read.global.get("int", color.globalInt);
+        if (typeof raw === "number" && Number.isFinite(raw)) return hex24(raw);
+    } catch {
+        // 读口缺席 / id 越界 ⇒ 退回配置 / 缺省（⛔ 不崩、⛔ 不编颜色）。
+    }
+    warnOnce(
+        "font:" + what,
+        `adv-jp-hover: 读不到字体颜色 global-int ${color.globalInt}（${what}）⇒ 退回配置 / 缺省色`,
+    );
+    return undefined;
+}
+
+/**
+ * 由索引 `font` 解析出本页的 fg / ruby 颜色（Run 侧调用；group / 层变化时缓存）。
+ *
+ * `subColor` 在游戏里是**描边色**（很多场景是黑）：只有它非黑时才拿来当振假名色，
+ * 否则跟主色 —— 否则振假名会在 80% 黑底上看不见。
+ *
+ * @param ctx RunCtx（`ctx.read` 只在这里）。
+ * @param font 该页的 `group.font`。
+ */
+function resolveMetaColors(ctx: RunCtx, font: PatchFont | undefined): MetaColors | undefined {
+    if (font === undefined) return undefined;
+    const fg = colorToHex(ctx, font.mainColor, "mainColor");
+    const sub = colorToHex(ctx, font.subColor, "subColor");
+    const ruby = sub !== undefined && sub !== "#000000" ? sub : fg;
+    if (fg === undefined && ruby === undefined) return undefined;
+    return { fg: fg ?? DEFAULT_FG, ruby: ruby ?? fg ?? DEFAULT_FG };
+}
+
+/**
+ * 缓存键：脚本 / group / 字号 / ruby 字号 / 行数 / 三个颜色。
+ *
+ * @param script 当前脚本名。
+ * @param id 当前 group id。
+ * @param fontSize 正文字号。
+ * @param rubySize 振假名字号。
+ * @param lineTokens `tokens` 里 `{kind:"line"}` 的个数（行数变化 ⇒ 必须重排）。
+ * @param colors 本帧颜色。
+ */
+function layoutCacheKey(
+    script: string,
+    id: number,
+    fontSize: number,
+    rubySize: number,
+    lineTokens: number,
+    colors: Colors,
+): string {
+    return `${script}\u0000${id}\u0000${fontSize}\u0000${rubySize}\u0000${lineTokens}\u0000${colors.bg}\u0000${colors.fg}\u0000${colors.ruby}`;
+}
+
+/**
+ * 把一页 `tokens` 按**游戏原行**排好：`{kind:"line"}` 换行，字符 / ruby 主词只决定宽度。
+ * ⛔ **没有**按 `maxWidth` 的整串重排（v3 的核心变化）；超宽的行由 render 原样画。
  *
  * @param tokens `group.tokens`。
- * @param maxWidth 可用宽度（矩形宽 - 2×PAD）。
+ * @param fontSize 正文字号。
  * @param rubySize 振假名字号。
  * @param key 缓存键。
  */
-function buildLayout(tokens: readonly PatchToken[], maxWidth: number, rubySize: number, key: string): PageLayout {
+function buildLayout(tokens: readonly PatchToken[], fontSize: number, rubySize: number, key: string): PageLayout {
     const lines: RichLine[] = [];
     let atoms: Atom[] = [];
     let width = 0;
     let hasRuby = false;
 
-    const flush = (): void => {
-        if (atoms.length === 0) return;
+    const flush = (force: boolean): void => {
+        if (atoms.length === 0 && !force) return;
         lines.push({
             atoms,
             width,
             hasRuby,
-            height: LINE_HEIGHT + (hasRuby ? rubySize + RUBY_GAP : 0),
+            height: fontSize + LINE_GAP + (hasRuby ? rubySize + RUBY_GAP : 0),
         });
         atoms = [];
         width = 0;
@@ -424,10 +526,13 @@ function buildLayout(tokens: readonly PatchToken[], maxWidth: number, rubySize: 
     };
 
     for (const token of tokens) {
+        if (token.kind === "line") {
+            flush(true);
+            continue;
+        }
         if (token.kind === "text") {
             for (const ch of visibleChars(token.text)) {
-                const w = charWidth(ch, FONT_SIZE);
-                if (width > 0 && width + w > maxWidth) flush();
+                const w = charWidth(ch, fontSize);
                 atoms.push({ kind: "char", text: ch, width: w });
                 width += w;
             }
@@ -436,8 +541,7 @@ function buildLayout(tokens: readonly PatchToken[], maxWidth: number, rubySize: 
         const word = visibleChars(token.word);
         const reading = visibleChars(token.reading);
         if (word.length === 0) continue;
-        const wordWidth = textWidth(word, FONT_SIZE);
-        if (width > 0 && width + wordWidth > maxWidth) flush();
+        const wordWidth = textWidth(word, fontSize);
         atoms.push({
             kind: "ruby",
             word,
@@ -448,7 +552,7 @@ function buildLayout(tokens: readonly PatchToken[], maxWidth: number, rubySize: 
         width += wordWidth;
         hasRuby = true;
     }
-    flush();
+    flush(false);
 
     let blockW = 0;
     let blockH = 0;
@@ -465,7 +569,7 @@ function buildLayout(tokens: readonly PatchToken[], maxWidth: number, rubySize: 
  * @param script 当前脚本名。
  * @param id 当前 group id。
  * @param tokens `group.tokens`。
- * @param maxWidth 可用宽度。
+ * @param fontSize 正文字号。
  * @param rubySize 振假名字号。
  * @param colors 本帧颜色。
  */
@@ -473,13 +577,15 @@ function pageLayoutFor(
     script: string,
     id: number,
     tokens: readonly PatchToken[],
-    maxWidth: number,
+    fontSize: number,
     rubySize: number,
     colors: Colors,
 ): PageLayout {
-    const key = layoutCacheKey(script, id, maxWidth, rubySize, colors);
+    let lineTokens = 0;
+    for (const token of tokens) if (token.kind === "line") lineTokens += 1;
+    const key = layoutCacheKey(script, id, fontSize, rubySize, lineTokens, colors);
     if (pageLayout !== undefined && pageLayout.key === key) return pageLayout;
-    pageLayout = buildLayout(tokens, maxWidth, rubySize, key);
+    pageLayout = buildLayout(tokens, fontSize, rubySize, key);
     return pageLayout;
 }
 
@@ -517,8 +623,10 @@ function resolveRect(override: Rect | undefined, layer: PatchAdvLayer | undefine
 /**
  * 用 `ctx.read.global` 刷新当前 ADV 层（Run 侧；每拍一次，便宜）。
  *
+ * 换层时也把字体颜色重读一遍（任务口径：颜色缓存到 group / 层变化）。
+ *
  * @param ctx RunCtx（`ctx.read` 只在这里）。
- * @param tick 当前回调的脚本（只用于日志去重，不参与选层）。
+ * @param script 当前回调的脚本（只用于日志去重，不参与选层）。
  */
 function refreshLayer(ctx: RunCtx, script: string): void {
     const layout = advLayout;
@@ -538,7 +646,9 @@ function refreshLayer(ctx: RunCtx, script: string): void {
     const layer = layout.layers.find((item) => item.layer === layerId);
     if (layer !== currentLayer) {
         currentLayer = layer;
-        // 换层 ⇒ 排版缓存靠 key 失效（maxWidth 变了）；这里只打一行读数。
+        // 换层 ⇒ 重读颜色 + 排版缓存失效（maxWidth / 矩形会变）。
+        metaColors = group === undefined ? undefined : resolveMetaColors(ctx, group.font);
+        pageLayout = undefined;
         if (layer !== undefined) {
             log.debug(
                 `adv-jp-hover: layer=${layer.layer} (global-int ${rule.globalInt}=${value}) rect=${layer.x},${layer.y},${layer.w},${layer.h} origin=${layer.originX},${layer.originY} align=${layer.alignMode}/${layer.alignBase} script=${script}`,
@@ -588,16 +698,24 @@ function start(ctx: RunCtx): void {
                     group = page;
                     groupScript = script;
                     groupId = hit.groupId;
+                    // ★ 字体元数据 + 颜色：只在换页时解析一次（global 读点在 Run 侧）。
+                    currentFont = page.font;
+                    metaColors = resolveMetaColors(ctx, page.font);
                     // ★ 换页 / 换脚本 ⇒ 排版缓存作废（键里也有 script+groupId，这里是显式清掉旧页）。
                     pageLayout = undefined;
                     const firstToken = group.tokens[0];
                     const first = firstToken === undefined
                         ? "(无片段)"
-                        : visibleChars(firstToken.kind === "text" ? firstToken.text : firstToken.word).slice(0, 24);
+                        : visibleChars(firstToken.kind === "text" ? firstToken.text : firstToken.kind === "ruby" ? firstToken.word : "").slice(0, 24);
+                    const font = page.font;
+                    const fontText = font === undefined
+                        ? "font=(无)"
+                        : `size=${font.fontSize} ruby=${font.rubySize} main=${font.mainColor.kind} sub=${font.subColor.kind}` +
+                          (metaColors === undefined ? "" : ` => fg=${metaColors.fg} ruby=${metaColors.ruby}`);
                     if (loggedFirstDraw) {
-                        log.debug(`adv-jp-hover: group script=${script} id=${groupId} jp=${group.japanese.length} tokens=${group.tokens.length} first=${first}`);
+                        log.debug(`adv-jp-hover: group script=${script} id=${groupId} jp=${group.japanese.length} tokens=${group.tokens.length} ${fontText} first=${first}`);
                     } else {
-                        log.info(`adv-jp-hover: group script=${script} id=${groupId} jp=${group.japanese.length} tokens=${group.tokens.length} first=${first}`);
+                        log.info(`adv-jp-hover: group script=${script} id=${groupId} jp=${group.japanese.length} tokens=${group.tokens.length} ${fontText} first=${first}`);
                     }
                 }
             }
@@ -613,7 +731,7 @@ function start(ctx: RunCtx): void {
 }
 
 /**
- * `render(rctx)`：脚本匹配 + hover 命中 / 诊断口强制 ⇒ 画半透明底 + 日文行（ruby 在主词上方）。
+ * `render(rctx)`：脚本匹配 + hover 命中 / 诊断口强制 ⇒ 画半透明底 + **按原行**的日文（ruby 在主词上方）。
  *
  * @param rctx RenderCtx（只有 draw / ui / config / game）。
  */
@@ -633,20 +751,21 @@ function render(rctx: RenderCtx): void {
     }
 
     const domain = configDomain(rctx.config);
-    const colors: Colors = {
-        bg: readColor(domain, "bg", DEFAULT_BG),
-        fg: readColor(domain, "fg", DEFAULT_FG),
-        ruby: readColor(domain, "rubyFg", readColor(domain, "fg", DEFAULT_FG)),
-    };
-    const rubySize = readRubySize(domain);
-    const override = readRectOverride(domain);
+    // 颜色：显式配置 > 索引 font > 缺省。`bg` 永远可配；缺省 80% 黑。
+    const bg = readColor(domain, "bg", DEFAULT_BG) ?? DEFAULT_BG;
+    const fgOverride = readColor(domain, "fg", undefined);
+    const rubyOverride = readColor(domain, "rubyFg", undefined);
+    const fg = fgOverride ?? metaColors?.fg ?? DEFAULT_FG;
+    const ruby = rubyOverride ?? metaColors?.ruby ?? fg;
+    const colors: Colors = { bg, fg, ruby };
 
-    // 可用宽度：显式覆盖优先；否则用层剩余宽度（对齐模式 1 的文本块宽度由排版自然决定）。
-    const maxWidth = override !== undefined
-        ? Math.max(1, override.w - PAD * 2)
-        : currentLayer !== undefined
-          ? Math.max(1, currentLayer.w - Math.max(0, currentLayer.originX) - PAD * 2)
-          : 1;
+    // 字号：显式覆盖 > 索引 font > 24 / 12。
+    const sizeOverride = readSizeOverride(domain, "size");
+    const rubySizeOverride = readSizeOverride(domain, "rubySize");
+    const fontSize = sizeOverride ?? currentFont?.fontSize ?? FALLBACK_FONT_SIZE;
+    const rubySize = rubySizeOverride ?? currentFont?.rubySize ?? FALLBACK_RUBY_SIZE;
+
+    const override = readRectOverride(domain);
     if (override === undefined && currentLayer === undefined) {
         warnOnce(
             "layout:no-layer",
@@ -655,7 +774,7 @@ function render(rctx: RenderCtx): void {
         return;
     }
 
-    const layout = pageLayoutFor(groupScript, groupId, group.tokens, maxWidth, rubySize, colors);
+    const layout = pageLayoutFor(groupScript, groupId, group.tokens, fontSize, rubySize, colors);
     if (layout.lines.length === 0) return;
     const rect = resolveRect(override, currentLayer, layout);
     if (rect === null) return;
@@ -669,17 +788,23 @@ function render(rctx: RenderCtx): void {
     //   这一帧**什么都不画** ⇒ 宿主的空 display list 会清掉上一帧叠层（hover 移出即还原）。
     rctx.draw.rect(rect.x, rect.y, rect.w, rect.h, { fill: colors.bg });
 
+    // 对齐：层对齐模式 1 = 居中（每行各自居中）；其它 / 显式 `adv.rect` = 左对齐。
+    const alignMode = override !== undefined ? 0 : currentLayer === undefined ? 0 : currentLayer.alignMode;
+    const left = rect.x + PAD;
+    const innerW = Math.max(1, rect.w - PAD * 2);
+
     let y = rect.y + PAD;
     let drawn = 0;
     for (const line of layout.lines) {
-        if (y + line.height > rect.y + rect.h) break;
+        if (y + line.height > rect.y + rect.h + 1) break;
         const textY = y + (line.hasRuby ? rubySize + RUBY_GAP : 0);
-        let x = rect.x + PAD;
+        let x = alignMode === 1 ? rect.x + PAD + Math.round((innerW - line.width) / 2) : left;
+        const lineStart = x;
         let run = "";
         let runX = x;
         const flushRun = (): void => {
             if (run.length === 0) return;
-            rctx.draw.text(runX, textY, run, { size: FONT_SIZE, fill: colors.fg });
+            rctx.draw.text(runX, textY, run, { size: fontSize, fill: colors.fg });
             run = "";
         };
         for (const atom of line.atoms) {
@@ -694,10 +819,18 @@ function render(rctx: RenderCtx): void {
             if (atom.reading.length > 0) {
                 rctx.draw.text(readingX, y, atom.reading, { size: rubySize, fill: colors.ruby });
             }
-            rctx.draw.text(x, textY, atom.word, { size: FONT_SIZE, fill: colors.fg });
+            rctx.draw.text(x, textY, atom.word, { size: fontSize, fill: colors.fg });
             x += atom.width;
         }
         flushRun();
+        if (!loggedOverflow && line.width > innerW) {
+            loggedOverflow = true;
+            log.info(
+                `adv-jp-hover: 原行宽 ${Math.round(line.width)} > 可用宽 ${Math.round(innerW)} ⇒ 仍按游戏原行画（⛔ 不重排 / 不缩字号）；line=${drawn}/${layout.lines.length}`,
+            );
+        }
+        // 防御：lineStart 目前只用于"行首固定"的可读性（居中 / 左都从它出发）。
+        void lineStart;
         y += line.height;
         drawn += 1;
     }
@@ -706,8 +839,8 @@ function render(rctx: RenderCtx): void {
         loggedFirstDraw = true;
         log.info(
             `adv-jp-hover: first overlay frame=${rctx.game.frame} script=${groupScript} tokens=${group.tokens.length} ` +
-                `ruby=${rubySize} lines=${drawn}/${layout.lines.length} rect=${rect.x},${rect.y},${rect.w},${rect.h} ` +
-                `colors=${colors.bg}/${colors.fg}/${colors.ruby} text=${visibleChars(group.tokens.map((t) => (t.kind === "text" ? t.text : t.word)).join("")).slice(0, 160)}`,
+                `size=${fontSize} ruby=${rubySize} lines=${drawn}/${layout.lines.length} rect=${rect.x},${rect.y},${rect.w},${rect.h} ` +
+                `colors=${colors.bg}/${colors.fg}/${colors.ruby} text=${visibleChars(group.tokens.map((t) => (t.kind === "text" ? t.text : t.kind === "ruby" ? t.word : "")).join("")).slice(0, 160)}`,
         );
     }
 }

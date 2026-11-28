@@ -19,6 +19,6 @@ node -e "const d=require('./apps/emulator-lift/tests/plugin_fixtures/adv-index/T
   `apps/emulator-lift/tests/plugin_patch_index.cpp`（以及 `plugin-runtime` 的
   `tests/plugin_fixtures/patch-api.js`）。
 - 保持 `pages[].id == 数组下标`、`siteToGroup` 与 `pages[].sites` 一一对应（索引的硬不变量）。
-- `tokens` 是 v2 的主字段：`japanese` / `furigana` 是它的兼容投影（分别为 `kind:"text"` / `kind:"ruby"`
-  的序列），改一处要同步另一处。
+- `tokens` 是 v2 起的主字段（v3 加 `kind:"line"`）：`japanese` / `furigana` 是它的兼容投影（分别为
+  `kind:"text"` / `kind:"ruby"` 的序列），改一处要同步另一处。`font` 是 v3 的字体元数据（页级 / script 级）。
 - ⛔ 不要用真实 `dist/adv-overlay/**` 覆盖：pure 档 CTest 不依赖安装树 / 生成物。

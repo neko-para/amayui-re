@@ -162,15 +162,40 @@ declare module "@amayui/lift-plugin" {
     }
 
     /**
-     * `ctx.patch` 的一页（索引 schema v2 的 `pages[]`）。
+     * `ctx.patch` 的一页（索引 schema v3 的 `pages[]`）。
      *
      * `tokens` 是**按基线页内行序**的有序片段：`text` = `show-text` 字面量；`ruby` = `display-furigana`
-     * 的 `word`（主词）/ `reading`（よみ）。★ 渲染日文请**照序追加 tokens**；`japanese` / `furigana`
-     * 是**兼容 / deprecated** 投影（`japanese.join("")` 会丢掉振り仮名主词）。
+     * 的 `word`（主词）/ `reading`（よみ）；`line` = `end-text-line`（**行封口**，没有其它字段）。
+     * ★ 渲染日文请**照序追加 tokens，遇 `line` 换行**（⛔ 不要再按宽度把整串重排）；`japanese` /
+     * `furigana` 是**兼容 / deprecated** 投影（`japanese.join("")` 会丢掉振り仮名主词）。
+     * `font` 是 v3 的字体元数据（该页第一个文本指令那一刻；见 `PatchFont`）。
      */
     export type PatchToken =
         | { readonly kind: "text"; readonly text: string }
-        | { readonly kind: "ruby"; readonly word: string; readonly reading: string };
+        | { readonly kind: "ruby"; readonly word: string; readonly reading: string }
+        | { readonly kind: "line" };
+    /**
+     * 字体对象的一个颜色设置（索引 `font.mainColor` / `subColor`；v3）。
+     *
+     * ★ **构建期不折算 RGB**：`0x76` / `0x77` 的操作数可能是字面量（`literal`，`value` = 原值
+     * 0..0xFFFFFF）或 `(global-int X)`（`global`，运行期 `ctx.read.global.get("int", globalInt)` 读 raw）。
+     * 字节序口径：脚本侧是 `0xRRGGBB`；**运行期拿到的 raw 直接就是 `#RRGGBB`**（`bswap24` 是
+     * 脚本侧 → 字体对象存储侧的变换，见索引 `describe()` 的「颜色字节序」）。
+     */
+    export type PatchColor =
+        | { readonly kind: "literal"; readonly value: number }
+        | { readonly kind: "global"; readonly globalInt: number };
+    /** 一页 / 一支脚本的字体元数据（索引 schema v3；缺省值 = 引擎建字体对象时的 24 / 8 / 白 / 黑）。 */
+    export interface PatchFont {
+        /** A 支字号（`0x75` 的操作数；主文本用）。 */
+        readonly fontSize: number;
+        /** B 支字号（`0x197` 的操作数；振り仮名用）。 */
+        readonly rubySize: number;
+        /** 主色（`0x76` 的操作数；raw / global 引用）。 */
+        readonly mainColor: PatchColor;
+        /** 副色（`0x77` 的操作数；raw / global 引用）。 */
+        readonly subColor: PatchColor;
+    }
     export interface PatchGroup {
         /** group id（= `pages` 下标；**不是**物理页号 —— 空页不建 group）。 */
         readonly id: number;
@@ -178,8 +203,10 @@ declare module "@amayui/lift-plugin" {
         readonly japanese: readonly string[];
         /** **兼容 / deprecated**：`tokens` 里 `kind:"ruby"` 的序列（`[主词, よみ]`）。 */
         readonly furigana: readonly (readonly [string, string])[];
-        /** ★ **按基线页内行序**的日文片段（schema v2 主字段；空页 = `[]`）。 */
+        /** ★ **按基线页内行序**的日文片段（schema v3；空页 = `[]`）。 */
         readonly tokens: readonly PatchToken[];
+        /** 该页的字体元数据（字号 / 振り仮名字号 / 主色 / 副色；v3）。 */
+        readonly font: PatchFont;
         /** 该页 `show-text` / `display-furigana` / `end-text-line` 的 pos（与 `Tick.now.pos` 同坐标系）。 */
         readonly sites: readonly number[];
     }

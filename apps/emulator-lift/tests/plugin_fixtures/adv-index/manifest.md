@@ -2,7 +2,7 @@
 
 > 本文件是 `apps/emulator-lift/tests/plugin_fixtures/adv-index/manifest.json` 的说明书。
 > ⛔ 不是索引 schema 的真源：真源是 `pnpm tools adv-overlay-index describe`（`tools/adv-overlay-index.md`）；
-> 这里只是**手写的 1 脚本 / 2 页 / 3 site**夹具（`schemaVersion: 2`；每页带 `tokens`），
+> 这里只是**手写的 1 脚本 / 2 页 / 4 site / 2 个 line token**夹具（`schemaVersion: 3`；每页带 `tokens`（含 `line`）与 `font`），
 > 供 `plugin-patch-index` 与 `plugin/patch-api` 用。
 
 ## 怎么查
@@ -11,7 +11,7 @@
 # 真实索引的字段 / 不变量 / 失败模式（唯一真源）
 pnpm tools adv-overlay-index describe
 
-# 本夹具的读数（1 个脚本、2 个 group、3 个 site）
+# 本夹具的读数（1 个脚本、2 个 group、4 个 site、2 个 line token）
 node -e "const m=require('./apps/emulator-lift/tests/plugin_fixtures/adv-index/manifest.json'); console.log(m.scripts, m.totals)"
 ```
 

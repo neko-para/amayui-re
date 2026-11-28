@@ -80,19 +80,34 @@ const plugin = {
                 } else if (page.furigana[0][0] !== "融合" || page.furigana[0][1] !== "ゆうごう") {
                     bad.push("group.0.furigana[0]");
                 }
-                // ★ schema v2 主字段：按基线页内行序的 text / ruby / text。
-                if (!page.tokens || page.tokens.length !== 3) {
+                // ★ schema v2/v3 主字段：按基线页内行序的 text / ruby / text / line。
+                if (!page.tokens || page.tokens.length !== 4) {
                     bad.push("group.0.tokens:" + String(page.tokens && page.tokens.length));
                 } else {
-                    const [t0, t1, t2] = page.tokens;
+                    const [t0, t1, t2, t3] = page.tokens;
                     if (t0.kind !== "text" || t0.text !== "二つの世界が") bad.push("group.0.tokens[0]");
                     if (t1.kind !== "ruby" || t1.word !== "融合" || t1.reading !== "ゆうごう") {
                         bad.push("group.0.tokens[1]");
                     }
                     if (t2.kind !== "text" || t2.text !== "して生まれた『") bad.push("group.0.tokens[2]");
+                    if (t3.kind !== "line") bad.push("group.0.tokens[3]");
                 }
-                if (!page.sites || page.sites.length !== 2 ||
-                    page.sites[0] !== 100 || page.sites[1] !== 108) {
+                if (!page.font) {
+                    bad.push("group.0.font:missing");
+                } else {
+                    if (page.font.fontSize !== 30) bad.push("group.0.font.fontSize:" + String(page.font.fontSize));
+                    if (page.font.rubySize !== 10) bad.push("group.0.font.rubySize:" + String(page.font.rubySize));
+                    if (!page.font.mainColor || page.font.mainColor.kind !== "global" ||
+                        page.font.mainColor.globalInt !== 1015931) {
+                        bad.push("group.0.font.mainColor");
+                    }
+                    if (!page.font.subColor || page.font.subColor.kind !== "literal" ||
+                        page.font.subColor.value !== 0) {
+                        bad.push("group.0.font.subColor");
+                    }
+                }
+                if (!page.sites || page.sites.length !== 3 ||
+                    page.sites[0] !== 100 || page.sites[1] !== 108 || page.sites[2] !== 116) {
                     bad.push("group.0.sites:" + String(page.sites && page.sites.length));
                 }
             }
@@ -102,8 +117,11 @@ const plugin = {
             } else {
                 if (empty.japanese.length !== 0) bad.push("group.1.japanese:" + String(empty.japanese.length));
                 if (empty.furigana.length !== 0) bad.push("group.1.furigana:" + String(empty.furigana.length));
-                if (!empty.tokens || empty.tokens.length !== 0) {
+                if (!empty.tokens || empty.tokens.length !== 1 || empty.tokens[0].kind !== "line") {
                     bad.push("group.1.tokens:" + String(empty.tokens && empty.tokens.length));
+                }
+                if (!empty.font || empty.font.fontSize !== 24 || empty.font.rubySize !== 8) {
+                    bad.push("group.1.font");
                 }
                 if (empty.sites.length !== 1 || empty.sites[0] !== 200) {
                     bad.push("group.1.sites:" + String(empty.sites.length));

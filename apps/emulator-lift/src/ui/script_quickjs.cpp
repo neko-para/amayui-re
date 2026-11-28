@@ -5301,9 +5301,10 @@ JSValue jsCtxAppDataStat(JSContext* ctx, JSValueConst /*this_val*/, int argc, JS
 //
 // 合同：`docs/03-emulator/plugin-runtime.md`；索引真源 = `tools/adv-overlay-index.md`。
 // 形状：`{ available, reason?, lookup(script,pos), group(script,id) }`（d.ts 的 `PatchApi`）。
-// `group()` 的一页 = `{id, japanese, furigana, tokens, sites}`：`tokens` 是 schema v2 的主字段
-// （按基线页内行序的 `{kind:"text",text}` / `{kind:"ruby",word,reading}`），`japanese` / `furigana`
-// 是兼容投影（只有 show-text / 只有振り仮名；⛔ 插件别再 `japanese.join("")`，那会丢主词）。
+// `group()` 的一页 = `{id, japanese, furigana, tokens, font, sites}`：`tokens` 是 v2 起的主字段
+// （按基线页内行序的 `{kind:"text",text}` / `{kind:"ruby",word,reading}`；v3 加 `{kind:"line"}`），
+// `font` 是 v3 的字体元数据（`fontSize` / `rubySize` / `mainColor` / `subColor`，颜色只给 raw / global 引用），
+// `japanese` / `furigana` 是兼容投影（只有 show-text / 只有振り仮名；⛔ 插件别再 `japanese.join("")`，那会丢主词）。
 //
 // ★ 只 RunCtx：两个 trampoline 都过 `runSideAllowed`（存下来的 RunCtx 在 render 里 TypeError）。
 // ★ 参数类型错 ⇒ TypeError（script 非空 string、pos/id 是 uint32）；索引不可用 ⇒ `undefined`
@@ -5385,6 +5386,37 @@ JSValue jsCtxPatchLookup(JSContext* ctx, JSValueConst /*this_val*/, int argc, JS
     }
 }
 
+// 一个颜色设置 → `{kind:"literal",value}` / `{kind:"global",globalInt}`（v3；只读对象）。
+Value makePatchColorObject(JSContext* ctx, const lift::PatchColor& color) {
+    Value out = qjs::newObject(ctx);
+    if (out.isException()) return out;
+    const bool literal = color.kind == lift::PatchColor::Kind::Literal;
+    bool ok = defineReadOnly(ctx, out.raw(), "kind", qjs::newString(ctx, literal ? "literal" : "global"));
+    if (ok) {
+        ok = literal
+                 ? defineReadOnly(ctx, out.raw(), "value", qjs::newInt64(ctx, color.value))
+                 : defineReadOnly(ctx, out.raw(), "globalInt", qjs::newInt64(ctx, color.global_int));
+    }
+    if (!ok) return Value(ctx, JS_EXCEPTION);
+    return out;
+}
+
+// 一份字体元数据 → `{fontSize, rubySize, mainColor, subColor}`（v3；只读对象）。
+Value makePatchFontObject(JSContext* ctx, const lift::PatchFont& font) {
+    Value main = makePatchColorObject(ctx, font.main_color);
+    if (main.isException()) return main;
+    Value sub = makePatchColorObject(ctx, font.sub_color);
+    if (sub.isException()) return sub;
+    Value out = qjs::newObject(ctx);
+    if (out.isException()) return out;
+    const bool ok = defineReadOnly(ctx, out.raw(), "fontSize", qjs::newInt64(ctx, font.font_size)) &&
+                    defineReadOnly(ctx, out.raw(), "rubySize", qjs::newInt64(ctx, font.ruby_size)) &&
+                    defineReadOnly(ctx, out.raw(), "mainColor", std::move(main)) &&
+                    defineReadOnly(ctx, out.raw(), "subColor", std::move(sub));
+    if (!ok) return Value(ctx, JS_EXCEPTION);
+    return out;
+}
+
 JSValue jsCtxPatchGroup(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValueConst* argv) {
     try {
         lift::ui::PluginCallHost* host = callHost(ctx);
@@ -5460,10 +5492,13 @@ JSValue jsCtxPatchGroup(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSV
                 if (token.kind == lift::PatchToken::Kind::Text) {
                     ok = defineReadOnly(ctx, item.raw(), "kind", qjs::newString(ctx, "text")) &&
                          defineReadOnly(ctx, item.raw(), "text", qjs::newString(ctx, token.text));
-                } else {
+                } else if (token.kind == lift::PatchToken::Kind::Ruby) {
                     ok = defineReadOnly(ctx, item.raw(), "kind", qjs::newString(ctx, "ruby")) &&
                          defineReadOnly(ctx, item.raw(), "word", qjs::newString(ctx, token.word)) &&
                          defineReadOnly(ctx, item.raw(), "reading", qjs::newString(ctx, token.reading));
+                } else {
+                    // v3：行封口（`end-text-line`）—— 只有 kind，没有字符字段。
+                    ok = defineReadOnly(ctx, item.raw(), "kind", qjs::newString(ctx, "line"));
                 }
                 if (!ok) {
                     qjs::clearException(ctx);
@@ -5484,9 +5519,17 @@ JSValue jsCtxPatchGroup(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSV
                 }
             }
         }
+        // ★ v3：该页的字体元数据（字号 / 振り仮名字号 / 主色 / 副色）。颜色只给 raw / global 引用，
+        //   运行期解析（字节序口径见 `tools/adv-overlay-index.mjs` 的 describe「颜色字节序」）。
+        Value font = ok ? makePatchFontObject(ctx, page.font) : Value(ctx, JS_EXCEPTION);
+        if (font.isException()) {
+            qjs::clearException(ctx);
+            return JS_EXCEPTION;
+        }
         if (ok) ok = defineReadOnly(ctx, out.raw(), "japanese", std::move(japanese));
         if (ok) ok = defineReadOnly(ctx, out.raw(), "furigana", std::move(furigana));
         if (ok) ok = defineReadOnly(ctx, out.raw(), "tokens", std::move(tokens));
+        if (ok) ok = defineReadOnly(ctx, out.raw(), "font", std::move(font));
         if (ok) ok = defineReadOnly(ctx, out.raw(), "sites", std::move(sites));
         if (!ok) {
             qjs::clearException(ctx);

@@ -20,13 +20,14 @@
 ```text
 dist/adv-overlay/
   manifest.json          # {schemaVersion, generatedFrom, scripts[], mismatches[], totals, advLayout?}
-  SN0000.BIN.json        # {script, pages:[{id,japanese,furigana,tokens,sites}], siteToGroup}
+  SN0000.BIN.json        # {script, font, pages:[{id,japanese,furigana,tokens,font,sites}], siteToGroup}
   ...
 ```
 
-`schemaVersion` = **2**：每页带 `tokens`（**按基线页内行序**的日文片段）。v1（只有 `japanese` /
-`furigana` 两个独立数组）**会被宿主拒读** —— 因为 `japanese.join("")` 会丢掉振り仮名的主词
-（SN0000 第 0 页会变成 `二つの世界がして生まれた『』の…`，缺 `融合` / `ディル＝リフィーナ` / `三神戦争`）。
+`schemaVersion` = **3**：每页带 `tokens`（**按基线页内行序**的日文片段，含 `{kind:"line"}`）与 `font`
+（字号 / 振り仮名字号 / 主色 / 副色）。v1（只有 `japanese` / `furigana`）与 v2（没有 `line` / `font`）
+**会被宿主拒读** —— v1 的 `japanese.join("")` 会丢掉振り仮名的主词（SN0000 第 0 页会变成
+`二つの世界がして生まれた『』の…`，缺 `融合` / `ディル＝リフィーナ` / `三神戦争`）。
 `japanese` / `furigana` 仍保留为**兼容 / deprecated** 投影。
 
 `pages[].id` 是 **group id**（= 数组下标），**不是物理页号**：没有文本指令的空页不建 group，所以
@@ -38,14 +39,16 @@ dist/adv-overlay/
 |---|---|---|
 | `script` | string | 脚本文件名（含 `.BIN`，与 patch 的键同形） |
 | `pages[].id` | number | group id（`pages` 下标；不是物理页号） |
-| `pages[].tokens` | `({kind:"text",text} \| {kind:"ruby",word,reading})[]` | ★ **按基线页内行序**的有序片段（v2 主字段）：`text` = `show-text` 字面量，`ruby` = `display-furigana` 的主词 / よみ。插件照序追加即可拼回原文 |
+| `pages[].tokens` | `({kind:"text",text} \| {kind:"ruby",word,reading} \| {kind:"line"})[]` | ★ **按基线页内行序**的有序片段（v2 起的主字段；v3 加 `line`）：`text` = `show-text` 字面量，`ruby` = `display-furigana` 的主词 / よみ，`line` = `end-text-line`（行封口，无字符）。插件照序追加、遇 `line` 换行即可拼回原文与**游戏原行** |
 | `pages[].japanese` | string[] | **兼容 / deprecated**：`tokens` 里 `kind:"text"` 的序列（只有 show-text 字面量） |
 | `pages[].furigana` | `[主词,よみ][]` | **兼容 / deprecated**：`tokens` 里 `kind:"ruby"` 的序列 |
+| `pages[].font` | object | **v3**：该页字体元数据（`fontSize` / `rubySize` / `mainColor` / `subColor`）；= 该页第一个文本指令那一刻。`mainColor` / `subColor` 只存 raw / global 引用（`{kind:"literal",value}` / `{kind:"global",globalInt}`） |
+| `font` | object | **v3**：script 级元数据（第一个含文本的页；整本无文本 ⇒ 走完后的状态） |
 | `pages[].sites` | number[] | 产物该页 `show-text` / `display-furigana` / `end-text-line` 的 pos（按行序） |
 | `siteToGroup` | `{[pos]: id}` | 扁平反查表；值 = `pages[].id` |
-| `manifest.schemaVersion` | number | 2；不匹配即拒读（v1 没有 `tokens`） |
+| `manifest.schemaVersion` | number | 3；不匹配即拒读（v1 没有 `tokens`；v2 没有 `line` / `font`） |
 | `manifest.generatedFrom` | object | `patchSha` / `baseKey` / `codecSha` / 相对路径（判"输入变没变"） |
-| `manifest.scripts[]` | object | `{name,pages,groups,sites,bytes}` 逐脚本计数 |
+| `manifest.scripts[]` | object | `{name,pages,groups,sites,lines,bytes}` 逐脚本计数 |
 | `manifest.mismatches[]` | object | `{script,basePages,resultPages,reason}`；页数不等 |
 | `manifest.totals` | object | 全量读数（含 label 校验计数） |
 | `manifest.advLayout` | object? | **可选**：ADV 文本层几何 + 默认层规则（`SYSTEM4.BIN` 的 `0x70`/`0x79`/`0x303` + `CALLBACK_LOAD.BIN` 的 `i080`）。插件用 `ctx.patch.layout()` 读；缺它 ⇒ 插件退回 `adv.rect` 显式覆盖 |
@@ -54,15 +57,21 @@ dist/adv-overlay/
 
 ### `tokens` 的顺序 / 边界（⛔ 变了就是叠层丢词）
 
-- **顺序 = 基线页内行序**：`show-text` 与 `display-furigana` **交错**排列，⛔ 不是"先所有
-  `text` 再所有 `ruby`"。示例（2026-11-28 读数；patch 改了就重跑 `gen` + `check` 复核）—— SN0000 第 0 页
-  （基线 `dist/views/data/SN0000.BIN.txt` 1209–1221）：
+- **顺序 = 基线页内行序**：`show-text` / `display-furigana` / `end-text-line` **交错**排列，⛔ 不是
+  "先所有 `text` 再所有 `ruby`"。示例（2026-11-28 读数；patch 改了就重跑 `gen` + `check` 复核）—— SN0000 第 0 页
+  （基线 `dist/views/data/SN0000.BIN.txt` 1209–1227）：
   `text("二つの世界が") → ruby("融合","ゆうごう") → text("して生まれた『") →
-  ruby("ディル＝リフィーナ","二つの回廊の終わり") → text("』の") → text("世界にてかつて、…『") →
-  ruby("三神戦争","さんじんせんそう") → text("』と") → text("呼ばれる神々の戦いがあった。")`。
+  ruby("ディル＝リフィーナ","二つの回廊の終わり") → text("』の") → line →
+  text("世界にてかつて、…『") → ruby("三神戦争","さんじんせんそう") → text("』と") → line →
+  text("呼ばれる神々の戦いがあった。") → line`。
+- **`{kind:"line"}` = 一个 `end-text-line`（行封口）**：它不贡献字符，只让插件按**游戏原行**换行
+  （⛔ 不再按矩形宽度把整串重排）。页边界 = `wait-for-input`（含）**加上紧跟它的 `end-text-line`**
+  —— `0x72` 是行内等待、下一拍 `0x6f` 才封这一行；全量 30,204/30,204 条 `wait-for-input` 的下一条
+  都是 `end-text-line`（所以 SN0000 第 0 页有 3 个 line，不是 2 个）。
 - **只收字面量**：`show-text <layer> (global-string d5d)` 这类正文来自全局字符串的行**不进
-  `tokens`**（它的 site 仍进 `sites` / `siteToGroup`）；`display-furigana` 只收两个字面量齐全的对。
-- **两侧不同源**：`tokens` / `japanese` / `furigana` 取**基线**侧（日文原文顺序），`sites` 取**产物**侧。
+  `tokens`**（它的 site 仍进 `sites` / `siteToGroup`）；`display-furigana` 只收两个字面量齐全的对；
+  `end-text-line` 恒产出一个 `line`。
+- **两侧不同源**：`tokens` / `japanese` / `furigana` / `font` 取**基线**侧（日文原文顺序），`sites` 取**产物**侧。
   若基线页内顺序与产物不一致，**以基线为准**。
 
 ## 先决条件
@@ -104,7 +113,8 @@ node -e "const m=require('./dist/adv-overlay/manifest.json'); console.log(m.tota
 | `patch.json`（译文） | `pnpm tools adv-overlay-index gen --write` |
 | 基线安装树 / 视图 | `pnpm tools patch view --kind data` 后 `gen --write`（`check` 会先报 `baseKey` 变了） |
 | 分组语义（切页符 / site 集合 / 日文取哪侧） | 改 `tools/lib/adv-overlay.mjs` + `tools/test/adv-overlay.test.mjs` + 同步 `--describe` |
-| 每页的日文片段（`tokens` 顺序 / 字面量边界） | 改 `tools/lib/adv-overlay.mjs` 的 `pageText()` + `tools/test/adv-overlay.test.mjs` + 同步 `--describe`；`schemaVersion` 变了要让宿主接受（`plugin_patch_index.cpp`） |
+| 每页的日文片段（`tokens` 顺序 / 字面量边界 / `line`） | 改 `tools/lib/adv-overlay.mjs` 的 `pageText()` + `tools/test/adv-overlay.test.mjs` + 同步 `--describe`；`schemaVersion` 变了要让宿主接受（`plugin_patch_index.cpp`） |
+| 字体元数据（字号 / 颜色 / 扫描规则） | 改 `tools/lib/adv-overlay.mjs` 的 `applyFontLine()` / `pageFont()` + `tools/test/adv-overlay.test.mjs` + 同步 `--describe` 与 `plugin.d.ts` |
 | 索引字段 / manifest 字段 | 改 `tools/adv-overlay-index.mjs` 的 `describe()` 与写盘处；**同一处**改 `describe` 才算数 |
 
 ⛔ **不要手改 `dist/adv-overlay/**`**：`check` 会红（它按当前 patch + 视图重算）。
@@ -117,15 +127,20 @@ node -e "const m=require('./dist/adv-overlay/manifest.json'); console.log(m.tota
 
 ```text
 lookup(script, pos) -> groupId | undefined     // 读 <script>.json 的 siteToGroup[String(pos)]
-group(script, groupId) -> {id, japanese, furigana, tokens, sites}
+group(script, groupId) -> {id, japanese, furigana, tokens, font, sites}
 ```
 
 - **按脚本懒加载**：中位 / 最大文件字节看 `manifest.totals.medianBytes` / `maxBytes`；一次 `parse` 毫秒级。
 - **`lookup` 的 pos 是十进制整数**（JSON 对象的键是字符串，宿主侧用 `std::to_string(pos)` /
   `std::stoul` 这一层转换）；`pos` 与 `Tick.now.pos` 同一坐标系。
 - **group id 不是页号**：不要拿它去算"第几页"；要页号请从 `pages` 的下标反推（空页已被跳过）。
-- **渲染日文请用 `tokens`**：`kind:"text"` 直接追加、`kind:"ruby"` 追加主词（要注音时再追加
-  `（よみ）`）。⛔ **不要 `japanese.join("")`**：那会整段丢掉振り仮名的主词。
+- **渲染日文请用 `tokens`**：`kind:"text"` 直接追加、`kind:"ruby"` 追加主词、`kind:"line"` 换行
+  （⛔ 不要按宽度把整串重排）。⛔ **不要 `japanese.join("")`**：那会整段丢掉振り仮名的主词。
+- **字号 / 颜色用 `font`**：`fontSize` / `rubySize` 直接用；`mainColor` / `subColor` 是
+  `{kind:"literal",value}` 或 `{kind:"global",globalInt}`（后者在 Run 侧用
+  `ctx.read.global.get("int", globalInt)` 读 raw）。**字节序**：脚本侧 `0xRRGGBB`；`bswap24` 是
+  "脚本侧 → 字体对象存储侧（COLORREF）"的变换 ⇒ **运行期读到的 raw 直接就是 `#RRGGBB`**，
+  ⛔ 不要再 bswap24 一次（会把红蓝对调）。
 - **`tokens` 只含字面量**：`show-text … (global-string id)`（如 `show-text 2 (global-string d5d)`）不贡献
   条目，但它的 site 仍在 `sites` / `siteToGroup` 里 ⇒ 命中它时能拿到本页其余字面量。
 - **不可用时的语义**：索引目录不存在 / 脚本没有文件 / pos 没命中 ⇒ `ctx.patch.available=false` 或
