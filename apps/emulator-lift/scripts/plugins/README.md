@@ -9,6 +9,7 @@
 scripts/plugins/
 ├── plugin.d.ts / README.md      # 合同 + 本说明
 ├── examples/                    # 类型示例（不参与构建）
+├── adv-jp-hover.ts              # 入口：ADV 日文原文 hover 叠层（用户面插件）
 ├── load-save.ts                 # 入口：save 的参考插件（id = load-save）
 ├── quit-at-title.ts             # 入口：TITLE → Quit 的 e2e 驱动器（CTest aot-quit-exit）
 ├── scenario-save07-battle.ts    # 入口（id = 文件名 stem）
@@ -33,13 +34,14 @@ scripts/plugins/
   （`--plugin HUD` 同样触发遮蔽 / 同样解析内置件）。
 - import 根 = **入口文件所在目录**：入口用 `./lib/x.ts`（向下，允许）；`lib/` 内部用同目录 `./x.ts`。
   ⛔ 入口不能住在库的下层（`../` 越根会被 QJS 拒）。`.ts` / `.mts` 同形，且 specifier **必须带扩展名**
-  （loader 不补扩展名；见下节）。★ 2026-11-28（T1）起**发行插件本身就是 `.ts`**（12 个），
+  （loader 不补扩展名；见下节）。★ 2026-11-28（T1）起**发行插件本身就是 `.ts`**（13 个），
   类型档 = `pnpm typecheck` 的 `plugins/tsconfig.json`（`strict` + `erasableSyntaxOnly`）。
 
 ### 目录里哪些是"发行内容"
 
-- **用户面 / 发行插件**：`field-point-visible.ts`（FIELD 静态门；`--plugin field-point-visible`）。另有
-  `load-save.ts` 是**载入存档的参考入口**（也常被测试驱动）。
+- **用户面 / 发行插件**：`field-point-visible.ts`（FIELD 静态门；`--plugin field-point-visible`）与
+  `adv-jp-hover.ts`（ADV 日文原文 hover 叠层；`--plugin adv-jp-hover`，需要 `--overlay-index` /
+  `--jp-font`，见下节）。另有 `load-save.ts` 是**载入存档的参考入口**（也常被测试驱动）。
 - **测试驱动（⛔ 不是发行内容）**：`quit-at-title.ts`（`aot-quit-exit`）、`scenario-save07-battle.ts`、
   `scenario-save10-field.ts`、`scenario-fellow-switch.ts`（`aot-stress-fellow-switch`）。它们只服务
   CTest / 复现；不要在发行说明里把它们当插件卖点。
@@ -124,6 +126,7 @@ quickjs-ng 的 quickts E1 补丁（纯类型擦除），补丁口径见
 | `save` | `slot` (number)、`expect` (string[] 或逗号串)、可选 `saveDir` (string，相对 appdata 根)、`timeoutMs` (number)、`precheck` (boolean，缺省 true；false = 跳过存档文件前置检查) | 根入口 `load-save.ts`（库 = `lib/save.ts`） |
 | `scenario.save10-field` | `slot` (number)、`expect` (string[] 或逗号串) | `scenario-save10-field.ts`（根） |
 | `field.point-visible` | `on` (bool / `0|1` / `"true"|"false"`，缺省 false)、`types` (hex 串 `"1f,20"` 或数组)、`diag` (bool，缺省 false)；旧配置里的 `static` / `poll` **无害忽略** | `field-point-visible.ts`（根） |
+| `adv` | `x` / `y` / `w` / `h`（number；缺省 `250` / `280` / `800` / `200`；`w`/`h` 必须 > 0） | `adv-jp-hover.ts`（根） |
 | `settings.schema` | **保留域（机器写，⛔ 人不用手改）**：key = 插件域 id；值 = `{owner?, title, live, entries}`（`owner` = 插件名，可缺省） | 写 = `lib/settings.ts` 的 `registerSettings`；读 = `scripts/ui/settings-page.js` |
 
 - ★ `field-point-visible.ts` 是**常驻开关**（用户裁决 2026-11-25：目标 = **无条件显示所有采集 / 挖掘点**，
@@ -159,6 +162,33 @@ quickjs-ng 的 quickts E1 补丁（纯类型擦除），补丁口径见
   **每次位置触发（fire）重读**；`types` 不在 schema 里 ⇒ 只在 `start` 读一次。
 - ★ 旧配置里残留的 `slot` / `hold` / `poll` 对本插件**无害忽略**（不读、不报错；它不再读档、
   不再一次性结束、不再轮询）。
+
+### `adv-jp-hover.ts`：ADV 日文原文 hover 叠层（用户面）
+
+- **干什么**：中文资源照常显示；鼠标进入 ADV 文本矩形时，用**不透明叠层** + **第二主 face**
+  （`--jp-font`）画该页的**日文原文**。文本身份 = 指令 site（`show-text` 110 / `display-furigana` 406 /
+  `end-text-line` 111 的**任意脚本**订阅），⛔ 不做文本匹配。日文来自宿主预加载的 ADV 索引
+  （`--overlay-index <dir>`；索引由 `pnpm tools adv-overlay-index` 生成，⛔ 不入库）。
+- **用法**（cwd = `apps/emulator-lift`；玩家自己读档进 ADV，插件不读档 / 不点鼠标 / 不写盘）：
+
+  ```bash
+  ./out/emulator-lift-aot.exe --exe ../../corpus/assets/age/AGE.EXE__dumped.sectfix.EXE \
+    --game-dir ../../links/install --appdata <私有 appdata> --present window \
+    --plugin adv-jp-hover \
+    --overlay-index ../../dist/adv-overlay \
+    --jp-font 'E:\Projects\amayui-re\corpus\assets\fonts\SarasaGothicSC\SarasaGothicSC-Regular.ttf'
+  ```
+
+- **配置域 `adv`**（`<--appdata>/plugin-config.json`；`x`/`y`/`w`/`h`，1280×720 参考系）：
+  `{"version":1,"domains":{"adv":{"x":250,"y":280,"w":800,"h":200}}}`。缺省 `x`/`w` 取层 3–7 的左界 /
+  宽（`x=250` / `w=800`），`y`/`h` 只取 ADV 正文区（`280` / `200`）；层 8 是 1280×720 ⇒ 跨场景按需调。
+  `--plugin-param advRect=x,y,w,h` 只作**诊断覆盖**（优先于配置）。
+- **`advHover=1` 是诊断口**（`--plugin-param advHover=1`）：跳过鼠标命中检查、每帧都画，
+  只为 CTest / 截图取证；⛔ 不是玩家开关，正常用法是真实鼠标 hover（一帧延迟可接受）。
+- **缺 / 坏索引**（`ctx.patch.available === false`）：`log.warn` 一次、**不装订阅**、不画、不崩。
+  空 `japanese`（该页只有 site、没有字面量）⇒ 不画，不是索引坏。
+- **未做**：振り仮名（`furigana` 留在 group 里但未画）、逐行精确矩形（P3 宿主面）、backlog / 读档
+  重放兜底、人名/说话人（不在三条指令里）、系统日文字体 fallback。
 
 ### `settings.schema`：插件自报的设置表（D1，2026-11-25）
 
