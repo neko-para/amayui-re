@@ -156,12 +156,78 @@ int main(int argc, char** argv) {
         LIFT_CHECK(r.out.find("--plugin <id|path>") != std::string::npos);
         LIFT_CHECK(r.out.find("--plugin-param k=v") != std::string::npos);
         LIFT_CHECK(r.out.find("--plugin hud") != std::string::npos);  // `--overlay` 的组合约束
+        // ★ 标准字体：`--std-font` 主名 + `--jp-font` 别名都必须在 help 里（否则用户不知道
+        //   插件 / UI 绘制的缺省 face 从哪来，也不知道旧命令行还能用）。
+        LIFT_CHECK(r.out.find("--std-font") != std::string::npos);
+        LIFT_CHECK(r.out.find("--jp-font") != std::string::npos);
         // ★ 多 `--plugin`：help 必须写明"可重复"（否则用户不知道 N 个插件是合法形状）。
         LIFT_CHECK(r.out.find("可重复") != std::string::npos);
         // ★ S3：`--ui` 已从 CLI 面删除 ⇒ help **不许**再列它（`--ui-input` 是另一个 flag，仍在）。
         //   删掉这条断言 ⇒ help 与解析器分叉（用户照着 help 写的 `--ui` 会变成未知参数）。
         LIFT_CHECK(r.out.find("--ui <path>") == std::string::npos);
         LIFT_CHECK(r.out.find("已弃用") == std::string::npos);
+    }
+
+    // ---- ①⁰⁰⁰ 标准字体 CLI：`--std-font` 主名 + `--jp-font` 别名（用户口径 2026-11-28）----
+    //   判据（红了意味着什么）：
+    //   ① 两个名字都被接受（⛔ 不是 `未知参数`）；
+    //   ② 相对路径 ⇒ exit 2 且点名叫的那个 flag（⛔ 不静默按 cwd 解析）；
+    //   ③ 两者给**不同值** ⇒ exit 2 并同时点名两个名字（⛔ 不静默取一个）；
+    //   ④ 两者给**同一个值** ⇒ 接受（别名语义）；
+    //   ⑤ 缺值 ⇒ exit 2 + `需要一个值`。
+    g_current_case = "std-font-cli";
+    {
+        const std::string a = pathToUtf8(root / "std-font-a.ttf");
+        const std::string b = pathToUtf8(root / "std-font-b.ttf");
+        // ① 两个名字分别被接受。
+        for (const char* flag : {"--std-font", "--jp-font"}) {
+            const ChildResult r = runChild(exe, {flag, a}, childOptions(root));
+            LIFT_CHECK(r.started);
+            LIFT_CHECK(!r.timed_out);
+            LIFT_CHECK(r.err.find("未知参数") == std::string::npos);
+            LIFT_CHECK(r.err.find("需要**绝对路径**") == std::string::npos);
+        }
+        // ② 相对路径 ⇒ exit 2 + 点名该 flag。
+        for (const char* flag : {"--std-font", "--jp-font"}) {
+            const ChildResult r = runChild(exe, {flag, "relative-font.ttf"}, childOptions(root));
+            LIFT_CHECK(r.started);
+            LIFT_CHECK(!r.timed_out);
+            LIFT_CHECK_EQ_U32(r.exit_code, 2u);
+            LIFT_CHECK(r.err.find("未知参数") == std::string::npos);
+            LIFT_CHECK(r.err.find(flag) != std::string::npos);
+            LIFT_CHECK(r.err.find("绝对路径") != std::string::npos);
+        }
+        // ③ 不同值（两种顺序都要判）⇒ exit 2 + 两个名字都出现。
+        for (const auto& args : std::vector<std::vector<std::string>>{
+                 {"--std-font", a, "--jp-font", b},
+                 {"--jp-font", b, "--std-font", a},
+             }) {
+            const ChildResult r = runChild(exe, args, childOptions(root));
+            LIFT_CHECK(r.started);
+            LIFT_CHECK(!r.timed_out);
+            LIFT_CHECK_EQ_U32(r.exit_code, 2u);
+            LIFT_CHECK(r.err.find("未知参数") == std::string::npos);
+            LIFT_CHECK(r.err.find("--std-font") != std::string::npos);
+            LIFT_CHECK(r.err.find("--jp-font") != std::string::npos);
+            LIFT_CHECK(r.err.find("两份不同的路径") != std::string::npos);
+        }
+        // ④ 同一个值 ⇒ 接受（别名不是"两个不同参数"）。
+        {
+            const ChildResult r = runChild(exe, {"--std-font", a, "--jp-font", a}, childOptions(root));
+            LIFT_CHECK(r.started);
+            LIFT_CHECK(!r.timed_out);
+            LIFT_CHECK(r.err.find("未知参数") == std::string::npos);
+            LIFT_CHECK(r.err.find("两份不同的路径") == std::string::npos);
+        }
+        // ⑤ 缺值 ⇒ exit 2 + `需要一个值`。
+        {
+            const ChildResult r = runChild(exe, {"--std-font"}, childOptions(root));
+            LIFT_CHECK(r.started);
+            LIFT_CHECK(!r.timed_out);
+            LIFT_CHECK_EQ_U32(r.exit_code, 2u);
+            LIFT_CHECK(r.err.find("--std-font") != std::string::npos);
+            LIFT_CHECK(r.err.find("需要一个值") != std::string::npos);
+        }
     }
 
     // ---- ①⁰⁰ C2a `--plugin` 的**启动即拒绝**（parse 期；⛔ 不需要 GPU / 资产）----

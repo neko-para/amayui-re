@@ -100,9 +100,11 @@
 //   · `plugin/ui-draw-measure-bold`（S2）  ：`ctx.draw.measure` 的 `bold` 真参与度量（与宿主
 //                                            `measureText(…, bold)` 交叉核对；⛔ 静默按非粗体量）。
 //   · `plugin/ui-draw-font-jp`（C 片）     ：`ctx.draw.text/measure` 的 `style.font:"host"|"jp"`
-//                                            真的选 `Element.font_face` / 度量 face；`jp` 未配置
-//                                            ⇒ 退回 host（同字宽、能栅格化）；`font:"bogus"` ⇒
-//                                            TypeError（⛔ 静默当 host）。
+//                                            （`"jp"` 是 `Std` 的旧名别名）真的选 `Element.font_face` /
+//                                            度量 face；`jp` 未配置 ⇒ 退回 host（同字宽、能栅格化）；
+//                                            `font:"bogus"` ⇒ TypeError（⛔ 静默当 host）。
+//   · `plugin/ui-draw-font-std`             ：缺省 `font` / `"std"` ⇒ `Std`；`"host"` ⇒ Host；
+//                                            标准 face 未配置 ⇒ 退回 Host（同字宽、能栅格化）。
 //   · `plugin/render-stored-runctx-rejected`：把 **RunCtx 存下来**在 render 里用 `fail`/`finish`/
 //                                            `quit`/`profile.*` ⇒ TypeError（复审 F2：成员表不是门面；
 //                                            S2 起 `RenderCtx` **自己**有 profile，但存下来的 RunCtx 仍被拒）。
@@ -1371,13 +1373,13 @@ void caseUiDraw(lift::FontEngine* font) {
 }
 
 // =====================================================================================
-// C 片 · `plugin/ui-draw-font-jp`：`style.font`（host / jp 两个主 face）
-//   ① `Element.font_face` 真的按 `style.font` 选（jp / host 各一条）；
-//   ② `measure(...,{font:"jp"})` 与宿主 `measureText(..., FontFace::Jp)` 交叉一致；
-//   ③ display list 能被 `ui::rasterize` 画出来（jp face 不崩）；
-//   ④ 宿主没配 `jp_path` 时 `font:"jp"` 退回 host（**同字宽**、不崩）；
+// C 片 · `plugin/ui-draw-font-jp`：`style.font` 的 **`"jp"` 旧名别名**（= `Std`）
+//   ① `Element.font_face` 真的按 `style.font` 选（jp 别名 / host 各一条）；
+//   ② `measure(...,{font:"jp"})` 与宿主 `measureText(..., FontFace::Jp)`（= `Std` 别名）交叉一致；
+//   ③ display list 能被 `ui::rasterize` 画出来（标准 face 不崩）；
+//   ④ 宿主没配 `std_path` 时 `font:"jp"` 退回 host（**同字宽**、不崩）；
 //   ⑤ `font:"bogus"` ⇒ TypeError（⛔ 静默当 host）。
-// ★ 用现有宿主字体冒充 jp（`jp_path = regular_path`）⇒ 不依赖 Sarasa 解压产物（pure 档可跑）。
+// ★ 用现有宿主字体冒充 std（`std_path = regular_path`）⇒ 不依赖 Sarasa 解压产物（pure 档可跑）。
 // ⛔ 不要拿"两套字体数值碰巧不同"当判据：这里钉的是**选择器**与**退回**这两条机制。
 // =====================================================================================
 void caseUiDrawFontJp(lift::FontEngine* font) {
@@ -1386,7 +1388,7 @@ void caseUiDrawFontJp(lift::FontEngine* font) {
     if (font == nullptr) return;
     const lift::FontConfig saved = lift::fontConfig();
     lift::FontConfig cfg = saved;
-    cfg.jp_path = saved.regular_path;  // 冒充 jp（同一份文件）
+    cfg.std_path = saved.regular_path;  // 冒充标准 face（同一份文件）
     lift::fontSetConfig(cfg);
     {
         std::string err;
@@ -1401,6 +1403,7 @@ void caseUiDrawFontJp(lift::FontEngine* font) {
             if (e.size() == 3) {
                 LIFT_CHECK(e[0].kind == lift::ui::ElementKind::Text);
                 LIFT_CHECK(e[0].font_face == lift::FontFace::Jp);
+                LIFT_CHECK(e[0].font_face == lift::FontFace::Std);  // `Jp` 是 `Std` 的别名
                 LIFT_CHECK(e[1].kind == lift::ui::ElementKind::Text);
                 LIFT_CHECK(e[1].font_face == lift::FontFace::Host);
                 // ② 与宿主自己的度量交叉核对（⛔ 不抄 JS 的数）。
@@ -1423,9 +1426,9 @@ void caseUiDrawFontJp(lift::FontEngine* font) {
             LIFT_CHECK(!image.rgba.empty());
         }
     }
-    // ④ 宿主没配 jp ⇒ `font:"jp"` 退回 host：同字宽、能画、不崩。
+    // ④ 宿主没配标准 face ⇒ `font:"jp"` 退回 host：同字宽、能画、不崩。
     lift_test::g_current_case = "plugin/ui-draw-font-jp-unconfigured";
-    cfg.jp_path.clear();
+    cfg.std_path.clear();
     lift::fontSetConfig(cfg);
     {
         std::string err;
@@ -1474,8 +1477,98 @@ void caseUiDrawFontJp(lift::FontEngine* font) {
             LIFT_CHECK(!bad->render(builder, readings, &rerr));
             LIFT_CHECK(rerr.find("style.font") != std::string::npos);
             LIFT_CHECK(rerr.find("bogus") != std::string::npos);
+            LIFT_CHECK(rerr.find("\"std\"") != std::string::npos);
             LIFT_CHECK(rerr.find("\"host\"") != std::string::npos);
             LIFT_CHECK(rerr.find("\"jp\"") != std::string::npos);
+        }
+    }
+    lift::fontSetConfig(saved);
+}
+
+// =====================================================================================
+// `plugin/ui-draw-font-std`：**缺省 = 标准 face `Std`**（用户口径 2026-11-28）
+//   ① 不写 `style.font` ⇒ `Element.font_face == Std`（UI / 插件绘制默认标准字体）；
+//   ② 显式 `font:"std"` ⇒ `Std`；`font:"host"` ⇒ `Host`（Amayui CN 仍可显式选择）；
+//   ③ 缺省 `measure` 与宿主 `measureText(..., Std)` 交叉一致；
+//   ④ 标准 face 未配置 ⇒ `Std` 退回 Host（同字宽、不崩）。
+// ★ 用现有宿主字体冒充 std（`std_path = regular_path`）⇒ pure 档不依赖 Sarasa 解压产物。
+// =====================================================================================
+void caseUiDrawFontStd(lift::FontEngine* font) {
+    lift_test::g_current_case = "plugin/ui-draw-font-std";
+    LIFT_CHECK(font != nullptr);
+    if (font == nullptr) return;
+    const lift::FontConfig saved = lift::fontConfig();
+    lift::FontConfig cfg = saved;
+    cfg.std_path = saved.regular_path;  // 冒充标准 face（同一份文件）
+    lift::fontSetConfig(cfg);
+    {
+        std::string err;
+        std::unique_ptr<lift::ui::PluginScript> script = loadPlugin("draw-font-std.js", {}, font, &err);
+        LIFT_CHECK(script != nullptr);
+        if (script != nullptr) {
+            lift::ui::UiFrameReadings readings;
+            lift::ui::UiBuilder builder;
+            LIFT_CHECK(script->render(builder, readings, &err));
+            const std::vector<lift::ui::Element>& e = builder.elements();
+            LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(e.size()), 4);
+            if (e.size() == 4) {
+                LIFT_CHECK(e[0].kind == lift::ui::ElementKind::Text);
+                LIFT_CHECK(e[0].font_face == lift::FontFace::Std);  // 缺省
+                LIFT_CHECK(e[1].kind == lift::ui::ElementKind::Text);
+                LIFT_CHECK(e[1].font_face == lift::FontFace::Std);  // 显式 "std"
+                LIFT_CHECK(e[2].kind == lift::ui::ElementKind::Text);
+                LIFT_CHECK(e[2].font_face == lift::FontFace::Host);  // 显式 "host"
+                int want_w = 0;
+                int want_h = 0;
+                std::string merr;
+                LIFT_CHECK(lift::ui::measureText("日本語", 16, false, *font, &want_w, &want_h, &merr,
+                                                 lift::FontFace::Std));
+                LIFT_CHECK_EQ_I64(e[3].w, want_w);
+                LIFT_CHECK_EQ_I64(e[3].h, want_h);
+                std::printf("  [%s] default std measure 日本語/16 = %dx%d\n", lift_test::g_current_case,
+                            want_w, want_h);
+            }
+            lift::ui::RasterImage image;
+            std::string rerr;
+            LIFT_CHECK(lift::ui::rasterize(e, lift::ui::uiCanvasOrigin(1280, 720), 0, 0, *font, &image,
+                                           &rerr));
+            LIFT_CHECK(!image.rgba.empty());
+        }
+    }
+    // 标准 face 未配置 ⇒ 缺省 Std 退回 Host（同字宽、能画、不崩）。
+    lift_test::g_current_case = "plugin/ui-draw-font-std-unconfigured";
+    cfg.std_path.clear();
+    lift::fontSetConfig(cfg);
+    {
+        std::string err;
+        std::unique_ptr<lift::ui::PluginScript> script = loadPlugin("draw-font-std.js", {}, font, &err);
+        LIFT_CHECK(script != nullptr);
+        if (script != nullptr) {
+            lift::ui::UiFrameReadings readings;
+            lift::ui::UiBuilder builder;
+            LIFT_CHECK(script->render(builder, readings, &err));
+            const std::vector<lift::ui::Element>& e = builder.elements();
+            LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(e.size()), 4);
+            if (e.size() == 4) {
+                LIFT_CHECK(e[0].font_face == lift::FontFace::Std);
+                int std_w = 0;
+                int std_h = 0;
+                int host_w = 0;
+                int host_h = 0;
+                std::string merr;
+                LIFT_CHECK(lift::ui::measureText("日本語", 16, false, *font, &std_w, &std_h, &merr,
+                                                 lift::FontFace::Std));
+                LIFT_CHECK(lift::ui::measureText("日本語", 16, false, *font, &host_w, &host_h, &merr,
+                                                 lift::FontFace::Host));
+                LIFT_CHECK_EQ_I64(std_w, host_w);  // 退回 host（不是 0 / 不是另一套）
+                LIFT_CHECK_EQ_I64(std_h, host_h);
+                LIFT_CHECK_EQ_I64(e[3].w, std_w);
+            }
+            lift::ui::RasterImage image;
+            std::string rerr;
+            LIFT_CHECK(lift::ui::rasterize(e, lift::ui::uiCanvasOrigin(1280, 720), 0, 0, *font, &image,
+                                           &rerr));
+            LIFT_CHECK(!image.rgba.empty());
         }
     }
     lift::fontSetConfig(saved);
@@ -4628,6 +4721,7 @@ int main() {
     caseRenderSurface();
     caseUiDraw(&font);
     caseUiDrawFontJp(&font);
+    caseUiDrawFontStd(&font);
     caseUiState();
     caseRenderStoredRunCtx();
     caseRenderBudgetDeadline();

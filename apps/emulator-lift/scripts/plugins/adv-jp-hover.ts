@@ -2,7 +2,8 @@
 //
 // 是什么
 //   · 中文资源（已汉化 BIN）+ Amayui CN 照常显示；玩家把鼠标移到 ADV 文本区时，上面盖一块不透明
-//     矩形，用**第二主 face**（`--jp-font`，建议 Sarasa Gothic）画该页的日文原文。
+//     矩形，用**标准字体**（`--std-font`；缺省自动找 Sarasa Gothic SC / 系统中日字体）画该页的
+//     日文原文。Amayui CN 只服务游戏正文，不参与这块叠层。
 //   · 文本身份 = **指令 site**（`show-text` / `display-furigana` / `end-text-line`），
 //     ⛔ 不做文本反查（字体 cmap 非双射、日↔中非双射；见 `.tmp/plugin-adv-overlay/research.md` §C.0）。
 //   · 日文来自宿主预加载的 ADV 索引（`--overlay-index <dir>`，由 `tools/adv-overlay-index.mjs`
@@ -22,7 +23,8 @@
 //     （`<--appdata>/plugin-config.json` 的 `domains.adv`），都没有就用 `{x:250,y:280,w:800,h:200}`。
 //     ★ 层 3–7 是 800×720 @ x=250、层 8 是 1280×720（`SYSTEM4.BIN` 的 `i070`）⇒ 跨场景要调配置。
 //   · `rctx.game.mouse()` 在 1280×720 参考系里命中矩形才画；没有鼠标读数 ⇒ 不画（⛔ 不编 0）。
-//   · 不透明底 = `draw.rect(...,{fill:"#101014"})`；正文 = `draw.text(...,{size,font:"jp",fill:"#f0f0f0"})`。
+//   · 不透明底 = `draw.rect(...,{fill:"#101014"})`；正文 = `draw.text(...,{size,fill:"#f0f0f0"})`
+//     （不写 `font` ⇒ 缺省 = 标准 face `Std`；`font:"host"` 才是 Amayui CN）。
 //   · `group.tokens` 是**按基线页内行序**的片段（索引 schema v2）：`text` 直接追加、`ruby` 追加
 //     **主词**（`advRuby=1` 时再追加 `（よみ）`）⇒ 拼回整页日文。⛔ 不再 `group.japanese.join("")`：
 //     那会把 `display-furigana` 的主词（`融合` / `ディル＝リフィーナ` / `三神戦争` …）整段丢掉。
@@ -47,7 +49,9 @@
 //     --game-dir ../../links/install --appdata <本树 .tmp 下的私有 appdata> \
 //     --present window --plugin adv-jp-hover \
 //     --overlay-index ../../dist/adv-overlay \
-//     --jp-font E:\Projects\amayui-re\corpus\assets\fonts\SarasaGothicSC\SarasaGothicSC-Regular.ttf
+//     --std-font E:\Projects\amayui-re\corpus\assets\fonts\SarasaGothicSC\SarasaGothicSC-Regular.ttf
+//   ★ dev 构建通常**不用给** `--std-font`：`LIFT_STD_FONT_PATH` 已指向同一份 Sarasa；
+//     `--jp-font` 仍是这个参数的别名（旧脚本不坏）。
 //   ★ 玩家自己读档进 ADV（本插件不读档、不点鼠标、不写盘、不 finish；Run 靠 `ctx.at` 常驻）。
 //   ★ 设置：`{"version":1,"domains":{"adv":{"x":250,"y":280,"w":800,"h":200,"ruby":0}}}`
 //     （`x`/`y`/`w`/`h` / `ruby` 都是数字；`w`/`h` 必须 > 0；缺一个就回退该键的缺省）。
@@ -283,8 +287,8 @@ let advances: FontAdvances | undefined;
  */
 function fontAdvances(draw: RenderCtx["draw"], size: number): FontAdvances {
     if (advances !== undefined && advances.size === size) return advances;
-    const full = draw.measure("国", { size, font: "jp" });
-    const half = draw.measure("A", { size, font: "jp" });
+    const full = draw.measure("国", { size });
+    const half = draw.measure("A", { size });
     const fullWidth = Number.isFinite(full.width) && full.width > 0 ? full.width : size;
     const halfWidth = Number.isFinite(half.width) && half.width > 0 ? half.width : size / 2;
     const lineHeight = Number.isFinite(full.height) && full.height > 0 ? full.height : size;
@@ -528,7 +532,7 @@ function render(rctx: RenderCtx): void {
     let drawn = 0;
     for (const line of page.lines) {
         if (y + metric.lineHeight + LINE_GAP > rect.y + rect.h) break;
-        rctx.draw.text(rect.x + PAD, y, line, { size: FONT_SIZE, font: "jp", fill: TEXT_FILL });
+        rctx.draw.text(rect.x + PAD, y, line, { size: FONT_SIZE, fill: TEXT_FILL });
         y += metric.lineHeight + LINE_GAP;
         drawn += 1;
     }

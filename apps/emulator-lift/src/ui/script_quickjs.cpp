@@ -2483,10 +2483,13 @@ bool readStyleSize(JSContext* ctx, JSValueConst style, std::int32_t* out, std::s
     return true;
 }
 
-// `style.font`（C 片；可选；缺省 "host"）：`"host"` | `"jp"`，**未知值 ⇒ TypeError**。
-//   · `"host"` = 宿主主 face（Amayui CN；与不写 `font` 逐字相同）；
-//   · `"jp"`   = 第二主 face（`--jp-font`）；未配置 / 文件坏了 ⇒ 宿主侧**退回 Host**（不崩，
-//     也不抛错 —— "第二套字体缺席"是环境问题，⛔ 不该让整帧 render 失败）。
+// `style.font`（可选；缺省 "std"）：`"std"` | `"host"` | `"jp"`（`"jp"` = `"std"` 的别名），
+//   **未知值 / 非字符串 ⇒ TypeError**。
+//   · `"std"`  = 标准 face（`--std-font` / 缺省查找）；UI / 插件绘制的缺省值；
+//   · `"host"` = 宿主主 face（Amayui CN；与 GDI / 游戏文本同一份）；
+//   · `"jp"`   = `"std"` 的旧名别名（现有 adv 插件不立刻坏）。
+//   标准 face 未配置 / 文件坏了 ⇒ 宿主侧**退回 Host**（不崩，也不抛错 —— 环境问题，
+//   ⛔ 不该让整帧 render 失败）。
 //   ★ 严格判据：非字符串 / 其他字符串都**不接受**（与 `stroke`/`align` 的"声明之外不接受"同一条）。
 bool readStyleFont(JSContext* ctx, JSValueConst style, lift::FontFace* out, std::string* why) {
     Value v = qjs::getProperty(ctx, style, "font");
@@ -2496,11 +2499,11 @@ bool readStyleFont(JSContext* ctx, JSValueConst style, lift::FontFace* out, std:
         return false;
     }
     if (v.isUndefined()) {
-        *out = lift::FontFace::Host;
+        *out = lift::FontFace::Std;
         return true;
     }
     if (!v.isString()) {
-        *why = "style.font 必须是 \"host\" 或 \"jp\"";
+        *why = "style.font 必须是 \"std\" / \"host\" / \"jp\"";
         return false;
     }
     std::string text;
@@ -2509,15 +2512,15 @@ bool readStyleFont(JSContext* ctx, JSValueConst style, lift::FontFace* out, std:
         *why = "style.font 无法转成 UTF-8 字符串";
         return false;
     }
+    if (text == "std" || text == "jp") {
+        *out = lift::FontFace::Std;
+        return true;
+    }
     if (text == "host") {
         *out = lift::FontFace::Host;
         return true;
     }
-    if (text == "jp") {
-        *out = lift::FontFace::Jp;
-        return true;
-    }
-    *why = "style.font 只能是 \"host\" / \"jp\"（收到 `" + text + "`）";
+    *why = "style.font 只能是 \"std\" / \"host\" / \"jp\"（收到 `" + text + "`）";
     return false;
 }
 
@@ -2588,7 +2591,7 @@ JSValue jsCtxDrawText(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSVal
         std::int32_t size = 16;
         Color color{255, 255, 255, 255};
         bool bold = false;
-        lift::FontFace font_face = lift::FontFace::Host;
+        lift::FontFace font_face = lift::FontFace::Std;
         if (argc >= 4 && !JS_IsUndefined(argv[3]) && !JS_IsNull(argv[3])) {
             if (!JS_IsObject(argv[3])) return JS_ThrowTypeError(ctx, "ctx.draw.text: style 必须是对象");
             if (!rejectUnsupportedStyle(ctx, argv[3], kTextBlockedStyle)) return JS_EXCEPTION;
@@ -2603,7 +2606,7 @@ JSValue jsCtxDrawText(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSVal
             if (!readBool(ctx, argv[3], "bold", false, &bold, &why)) {
                 return JS_ThrowTypeError(ctx, "ctx.draw.text: %s", why.c_str());
             }
-            // ★ C：`style.font`（缺省 host；未知值 TypeError）→ `Element.font_face`。
+            // ★ C：`style.font`（缺省 std；未知值 TypeError）→ `Element.font_face`。
             if (!readStyleFont(ctx, argv[3], &font_face, &why)) {
                 return JS_ThrowTypeError(ctx, "ctx.draw.text: %s", why.c_str());
             }
@@ -2638,7 +2641,7 @@ JSValue jsCtxDrawMeasure(JSContext* ctx, JSValueConst /*this_val*/, int argc, JS
         }
         std::int32_t size = 16;
         bool bold = false;
-        lift::FontFace font_face = lift::FontFace::Host;
+        lift::FontFace font_face = lift::FontFace::Std;
         std::string why;
         if (argc >= 2 && !JS_IsUndefined(argv[1]) && !JS_IsNull(argv[1])) {
             if (!JS_IsObject(argv[1])) return JS_ThrowTypeError(ctx, "ctx.draw.measure: style 必须是对象");

@@ -211,7 +211,7 @@ struct FontEngine::Impl {
     std::map<std::string, FT_Face> faces;   // host path → face（生命周期 = 本对象）
     std::map<std::string, int> face_size;   // host path → 当前 pixel size
     // ★ 字形缓存键 = `(cp, size, bold, face, provider)`。`face` = 请求的**主 face 选择器**
-    //   （0 = Host、1 = Jp；`Jp` 不可用而退回 Host 时仍记 1 —— 那次解析的"提供者"确实是 Jp 通道的
+    //   （0 = Host、1 = Std；`Std` 不可用而退回 Host 时仍记 1 —— 那次解析的"提供者"确实是 Std 通道的
     //   退路，键多一维不会串值）。`provider` = 这个字形**最终由谁提供**
     //   （0 = 主 face、1+i = 第 i 个后备、-1 = 都缺 ⇒ `.notdef`）。⛔ 少 provider 这一维时，同一码位今天
     //   由后备提供、明天由主 face 提供（换字体 / 后备增减）就会拿到另一条来源的位图；
@@ -245,11 +245,10 @@ struct FontEngine::Impl {
     bool warned_missing_glyph = false;
     bool warned_missing = false;
     bool warned_bold = false;
-    // ★ 第二主 face（`--jp-font`）的一次性诊断（每台引擎各一次；⛔ 不按帧 / 按字刷屏）。
-    bool warned_jp_unconfigured = false;  // `font:"jp"` 但 `jp_path` 空
-    bool warned_jp_missing = false;       // 路径非空但文件不存在
-    bool warned_jp_unparseable = false;   // 文件在但 FreeType 解析失败
-    bool logged_jp_face = false;          // 首次成功加载（打 family，e2e 读它）
+    // ★ 标准 face（`--std-font` / `LIFT_STD_FONT_PATH` / 系统字体）的一次性诊断
+    //   （每台引擎各一次；⛔ 不按帧 / 按字刷屏）。
+    bool warned_std_missing = false;       // 路径非空但文件不存在
+    bool warned_std_unparseable = false;   // 文件在但 FreeType 解析失败
 };
 
 // 度量缓存上限：条目数天然是个位数（字号 × regular/bold），到顶**整表 clear**（不做 LRU、不引依赖）。
@@ -283,8 +282,8 @@ int traceCharmapIndex(FT_Face face) {
     return -1;
 }
 
-// `label` 只用于**失败诊断**（宿主 / 日文（--jp-font））。成功路径不打印任何东西 ——
-//   jp 成功的那一行由 `jpFaceForSize` 一次性打（带 family）。
+// `label` 只用于**失败诊断**（宿主 / 标准（--std-font））。成功路径不打印任何东西 ——
+//   std 成功的那一行由 `stdFaceForSize` 一次性打（带 family）。
 FT_Face faceFromPath(FontEngine::Impl& impl, const std::string& path, const char* label = "宿主") {
     if (path.empty()) return nullptr;
     const auto it = impl.faces.find(path);
@@ -316,73 +315,78 @@ FT_Face faceFromPath(FontEngine::Impl& impl, const std::string& path, const char
 // bold 且 bold 为空 ⇒ 常规；bold 文件**存在但加载失败**时 `faceForSize` 会回退常规字面，而这里仍是
 // bold_path ⇒ 那种情况下会多出一条**重复条目**（值由同一个 face 算出，数值不会串）。
 // ⛔ 但**不能**把这一维去掉改成裸字号当键：bold/常规是两份 face（ascent 与 'M'/漢/あ 的 advance 都不同）。
-// ★ `Jp`：键用 `jp_path`；未配置（空）时**退回宿主键**（那时两个选择器字面上就是同一份 face ⇒
-//   共用缓存条目是精确的，也保证"缺省时 font:'jp' 与 host 同字宽"不是靠两套数值碰巧相等）。
+// ★ `Std`：键用 `std_path`；未配置（空）时**退回宿主键**（那时两个选择器字面上就是同一份 face ⇒
+//   共用缓存条目是精确的，也保证"缺省时 Std 与 Host 同字宽"不是靠两套数值碰巧相等）。
 std::string facePathFor(bool bold, FontFace face = FontFace::Host) {
     const FontConfig& cfg = fontConfig();
-    if (face == FontFace::Jp && !cfg.jp_path.empty()) return cfg.jp_path;
+    if (face == FontFace::Std && !cfg.std_path.empty()) return cfg.std_path;
     std::string path = bold ? cfg.bold_path : cfg.regular_path;
     if (path.empty()) path = cfg.regular_path;
     return path;
 }
 
-// `Jp` 主 face 的解析（**不**退回到宿主；调用方负责退回）。返回值：
-//   · 非空 = 可用的日文 face（已按 `pixel_size` 设好字号）；
+// `Std` 主 face 的解析（**不**退回到宿主；调用方负责退回）。返回值：
+//   · 非空 = 可用的标准 face（已按 `pixel_size` 设好字号）；
 //   · 空   = 未配置 / 文件不存在 / FreeType 解析失败 —— 每种都只打**一行**诊断（首次）。
-// ★ 诊断只打一次：`font:"jp"` 可能出现在每帧的每个文本上，⛔ 不能按调用刷屏（AGENTS.md §12.8 第 3 条）。
-FT_Face jpFaceForSize(FontEngine::Impl& impl, int pixel_size) {
+// ★ 诊断只打一次：UI 文本可能出现在每帧的每个文本上，⛔ 不能按调用刷屏（AGENTS.md §12.8 第 3 条）。
+// ★ 首次成功加载打一行 `[font] std face: family=… path=…`（**进程级一次**；e2e 的判据是这一行）。
+// ★ 未配置也只在进程里 warn 一次（配置是进程级的；HUD / 插件各有引擎时不应刷两行）。
+bool g_logged_std_face = false;
+bool g_warned_std_unconfigured = false;
+FT_Face stdFaceForSize(FontEngine::Impl& impl, int pixel_size) {
     const FontConfig& cfg = fontConfig();
-    if (cfg.jp_path.empty()) {
-        if (!impl.warned_jp_unconfigured) {
-            impl.warned_jp_unconfigured = true;
+    if (cfg.std_path.empty()) {
+        if (!g_warned_std_unconfigured) {
+            g_warned_std_unconfigured = true;
             std::fprintf(stderr,
-                         "[font] font:\"jp\" 未配置第二主 face（--jp-font <绝对路径>）⇒ 退回宿主 face\n");
+                         "[font] 标准 face 未配置（--std-font <绝对路径>；缺省查找也没找到系统字体）"
+                         "⇒ 插件/UI 绘制退回宿主 face\n");
         }
         return nullptr;
     }
-    if (!hostFileExists(cfg.jp_path)) {
-        if (!impl.warned_jp_missing) {
-            impl.warned_jp_missing = true;
+    if (!hostFileExists(cfg.std_path)) {
+        if (!impl.warned_std_missing) {
+            impl.warned_std_missing = true;
             std::fprintf(stderr,
-                         "[font] --jp-font 文件不存在：%s ⇒ font:\"jp\" 退回宿主 face（不崩）\n",
-                         cfg.jp_path.c_str());
+                         "[font] --std-font 文件不存在：%s ⇒ 标准 face 退回宿主 face（不崩）\n",
+                         cfg.std_path.c_str());
         }
         return nullptr;
     }
     // 文件在 ⇒ 让 FreeType 真解析（坏文件由 `faceFromPath` 打它自己那一行；⛔ 不假装可用）。
-    FT_Face face = faceFromPath(impl, cfg.jp_path, "日文（--jp-font）");
+    FT_Face face = faceFromPath(impl, cfg.std_path, "标准（--std-font）");
     if (face == nullptr) {
-        if (!impl.warned_jp_unparseable) {
-            impl.warned_jp_unparseable = true;
+        if (!impl.warned_std_unparseable) {
+            impl.warned_std_unparseable = true;
             std::fprintf(stderr,
-                         "[font] --jp-font 无法解析：%s ⇒ font:\"jp\" 退回宿主 face（不崩）\n",
-                         cfg.jp_path.c_str());
+                         "[font] --std-font 无法解析：%s ⇒ 标准 face 退回宿主 face（不崩）\n",
+                         cfg.std_path.c_str());
         }
         return nullptr;
     }
-    const auto it = impl.face_size.find(cfg.jp_path);
+    const auto it = impl.face_size.find(cfg.std_path);
     if (it == impl.face_size.end() || it->second != pixel_size) {
         if (FT_Set_Pixel_Sizes(face, 0, static_cast<FT_UInt>(pixel_size)) != 0) return nullptr;
-        impl.face_size[cfg.jp_path] = pixel_size;
+        impl.face_size[cfg.std_path] = pixel_size;
     }
-    if (!impl.logged_jp_face) {
-        impl.logged_jp_face = true;
-        // ★ 一次性 readout（⛔ 不是周期输出）：e2e 的判据是"日志里的 family 就是那张日文字体"，
+    if (!g_logged_std_face) {
+        g_logged_std_face = true;
+        // ★ 一次性 readout（⛔ 不是周期输出）：e2e 的判据是"日志里的 family 就是那张标准字体"，
         //   不必靠截图颜色猜（`docs/03-emulator/fonts.md` 的读法）。
-        std::fprintf(stderr, "[font] jp face: family=\"%s\" path=%s\n",
-                     face->family_name != nullptr ? face->family_name : "", cfg.jp_path.c_str());
+        std::fprintf(stderr, "[font] std face: family=\"%s\" path=%s\n",
+                     face->family_name != nullptr ? face->family_name : "", cfg.std_path.c_str());
     }
     return face;
 }
 
 // 取（并切换）一个字号的 face。bold 缺字体文件时回退常规字面（与 emulator-cxx 同口径）。
-// ★ `face == Jp`：`jpFaceForSize` 失败 ⇒ **退回 Host**（口径见 `FontConfig::jp_path`）；
-//   `bold` 对 Jp 不另取文件（第二主 face 只有一个路径；粗体请求用同一份 —— d.ts 只声明 `font`，
-//   ⛔ 不声明 jp 的粗体档）。
+// ★ `face == Std`：`stdFaceForSize` 失败 ⇒ **退回 Host**（口径见 `FontConfig::std_path`）；
+//   `bold` 对 Std 不另取文件（标准 face 只有一个路径；粗体请求用同一份 —— d.ts 只声明 `font`，
+//   ⛔ 不声明 std 的粗体档）。
 FT_Face faceForSize(FontEngine::Impl& impl, bool bold, int pixel_size, FontFace face = FontFace::Host) {
-    if (face == FontFace::Jp) {
-        if (FT_Face jp = jpFaceForSize(impl, pixel_size)) return jp;
-        // 退回宿主（与"没配置第二 face"同一条；诊断已由 `jpFaceForSize` 打过）。
+    if (face == FontFace::Std) {
+        if (FT_Face std = stdFaceForSize(impl, pixel_size)) return std;
+        // 退回宿主（与"没配置标准 face"同一条；诊断已由 `stdFaceForSize` 打过）。
         return faceForSize(impl, bold, pixel_size, FontFace::Host);
     }
     const FontConfig& cfg = fontConfig();
@@ -625,14 +629,14 @@ std::uint64_t FontEngine::metricsMisses() const { return impl_ ? impl_->metrics_
 
 bool FontEngine::fontFileAvailable(bool bold, FontFace face) const {
     const FontConfig& cfg = fontConfig();
-    if (face == FontFace::Jp) {
-        // ★ Jp 的"可用" = 配置了 + 文件在 + FreeType 解析得了（未配置 / 坏文件都 false）。
+    if (face == FontFace::Std) {
+        // ★ Std 的"可用" = 配置了 + 文件在 + FreeType 解析得了（未配置 / 坏文件都 false）。
         //   为什么要解析：只用 `hostFileExists` 会把"路径写错成一张图 / 半个下载文件"报成可用，
-        //   而那正是 `font:"jp"` 静默退回宿主、用户却以为在看 Sarasa 的形态。
-        if (cfg.jp_path.empty()) return false;
-        if (!hostFileExists(cfg.jp_path)) return false;
+        //   而那正是 UI 绘制静默退回宿主、用户却以为在看标准字体的形态。
+        if (cfg.std_path.empty()) return false;
+        if (!hostFileExists(cfg.std_path)) return false;
         if (!impl_) return false;
-        return faceFromPath(*impl_, cfg.jp_path, "日文（--jp-font）") != nullptr;
+        return faceFromPath(*impl_, cfg.std_path, "标准（--std-font）") != nullptr;
     }
     const std::string& path = (bold && !cfg.bold_path.empty()) ? cfg.bold_path : cfg.regular_path;
     return hostFileExists(path);
@@ -652,7 +656,7 @@ bool FontEngine::glyph(char32_t cp, int pixel_size, bool bold, GlyphMask* out, F
     if (!impl_) return false;
     syncConfigEpoch(*impl_);
     // 主 face：真字体档必须有（纯档接缝用替身，不需要字体文件 —— 否则 pure 档没法守 fallback）。
-    //   ★ `face == Jp` 且第二 face 不可用 ⇒ `faceForSize` 内部退回 Host（⛔ 不是失败）。
+    //   ★ `face == Std` 且标准 face 不可用 ⇒ `faceForSize` 内部退回 Host（⛔ 不是失败）。
     FT_Face primary = nullptr;
     if (!impl_->glyph_source.has_value()) {
         primary = faceForSize(*impl_, bold, size, face);

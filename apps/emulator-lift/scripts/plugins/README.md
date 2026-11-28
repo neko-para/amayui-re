@@ -40,7 +40,7 @@ scripts/plugins/
 ### 目录里哪些是"发行内容"
 
 - **用户面 / 发行插件**：`field-point-visible.ts`（FIELD 静态门；`--plugin field-point-visible`）与
-  `adv-jp-hover.ts`（ADV 日文原文 hover 叠层；`--plugin adv-jp-hover` + `--jp-font`；`--overlay-index`
+  `adv-jp-hover.ts`（ADV 日文原文 hover 叠层；`--plugin adv-jp-hover` + `--std-font`；`--overlay-index`
   可选，缺省按 exe 目录自动找 `dist/adv-overlay`，见下节）。另有 `load-save.ts` 是**载入存档的参考入口**（也常被测试驱动）。
 - **测试驱动（⛔ 不是发行内容）**：`quit-at-title.ts`（`aot-quit-exit`）、`scenario-save07-battle.ts`、
   `scenario-save10-field.ts`、`scenario-fellow-switch.ts`（`aot-stress-fellow-switch`）。它们只服务
@@ -165,8 +165,9 @@ quickjs-ng 的 quickts E1 补丁（纯类型擦除），补丁口径见
 
 ### `adv-jp-hover.ts`：ADV 日文原文 hover 叠层（用户面）
 
-- **干什么**：中文资源照常显示；鼠标进入 ADV 文本矩形时，用**不透明叠层** + **第二主 face**
-  （`--jp-font`）画该页的**日文原文**。文本身份 = 指令 site（`show-text` 110 / `display-furigana` 406 /
+- **干什么**：中文资源照常显示；鼠标进入 ADV 文本矩形时，用**不透明叠层** + **标准字体**
+  （`--std-font`；dev 缺省自动用 `LIFT_STD_FONT_PATH` 指向的 Sarasa Gothic SC）画该页的**日文原文**。
+  文本身份 = 指令 site（`show-text` 110 / `display-furigana` 406 /
   `end-text-line` 111 的**任意脚本**订阅），⛔ 不做文本匹配。日文来自宿主预加载的 ADV 索引
   （`--overlay-index <dir>`；索引由 `pnpm tools adv-overlay-index` 生成，⛔ 不入库）。**不给**
   `--overlay-index` 时宿主按 exe 目录 / 编译期根自动找 `dist/adv-overlay`（命中打一行
@@ -178,8 +179,11 @@ quickjs-ng 的 quickts E1 补丁（纯类型擦除），补丁口径见
     --game-dir ../../links/install --appdata <私有 appdata> --present window \
     --plugin adv-jp-hover \
     --overlay-index ../../dist/adv-overlay \
-    --jp-font 'E:\Projects\amayui-re\corpus\assets\fonts\SarasaGothicSC\SarasaGothicSC-Regular.ttf'
+    --std-font 'E:\Projects\amayui-re\corpus\assets\fonts\SarasaGothicSC\SarasaGothicSC-Regular.ttf'
   ```
+
+  ★ dev 构建通常**可以省掉** `--std-font`：`LIFT_STD_FONT_PATH` 已指向同一份 Sarasa；
+  `--jp-font` 仍是这个参数的别名（旧脚本 / 旧命令行不坏）。
 
 - **配置域 `adv`**（`<--appdata>/plugin-config.json`；`x`/`y`/`w`/`h` + `ruby`，1280×720 参考系）：
   `{"version":1,"domains":{"adv":{"x":250,"y":280,"w":800,"h":200,"ruby":0}}}`。缺省 `x`/`w` 取层 3–7 的左界 /

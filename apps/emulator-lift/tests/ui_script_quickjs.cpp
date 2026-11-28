@@ -14,7 +14,7 @@
 //      且脚本里的 `try/catch` 吞不掉（context §5：不可 catch）；内存超限（大数组）⇒ false + err，
 //      **不崩**、`overran()` 仍 false（那是内存面，不是 CPU 预算面）。
 //   ③ api：`ui.rect` / `ui.text` 的元素字段逐项正确（坐标 / 尺寸 / 字号 / 颜色 / bold / z / seq），
-//      缺省值正确，未知键被忽略；C 片起 `Element.font_face` 缺省恒 `Host`（经典面没有 font 选择）；
+//      缺省值正确，未知键被忽略；`Element.font_face` 缺省恒 `Std`（UI 默认标准字体；
 //      `ui.measure` 走宿主 `FontEngine`（字体不可用时**只跳这一条**）；
 //      `font == nullptr` ⇒ TypeError。
 //   ④ readings：`game.*` 的 getter 值 / 缺省 `undefined` / 只读（strict 赋值抛 TypeError）/
@@ -373,11 +373,12 @@ void caseApi() {
                         lift_test::failf(__FILE__, __LINE__, "ui.text 缺省 size/bold/z 错：size=%d bold=%d z=%d",
                                          e[3].font_size, e[3].bold ? 1 : 0, e[3].z);
                     }
-                    // ★ C 片：经典 `ui.text` **没有** font 选择 ⇒ 全部是宿主主 face（⛔ 不许被 jp 通道影响）。
-                    //   插件面的 `style.font:"jp"` 在 `plugin-runtime` 的 `ui-draw-font-jp` 里验。
+                    // ★ 经典 `ui.text` / `ui.measure` 没有 font 选择 ⇒ 缺省 = 标准 face `Std`
+                    //   （用户口径 2026-11-28：UI 默认标准字体；GDI / 游戏文本才恒 Host）。
+                    //   插件面的 `style.font:"std"|"host"|"jp"` 在 `plugin-runtime` 里验。
                     ++lift_test::g_checks;
-                    if (e[1].font_face != lift::FontFace::Host || e[3].font_face != lift::FontFace::Host) {
-                        lift_test::failf(__FILE__, __LINE__, "ui.text 的缺省 font_face 必须是 Host（经典面没有 font 选择）");
+                    if (e[1].font_face != lift::FontFace::Std || e[3].font_face != lift::FontFace::Std) {
+                        lift_test::failf(__FILE__, __LINE__, "ui.text 的缺省 font_face 必须是 Std（UI 默认标准字体）");
                     }
                     expectChannels(e[3].color, 255, 255, 255, 255, "ui.text 缺省 color");
                     // 未知键忽略（context §4）：still 一条普通 rect，字段照常。

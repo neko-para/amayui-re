@@ -835,6 +835,14 @@ target_link_libraries(emulator-lift-runtime PRIVATE Freetype::Freetype)
 set(LIFT_HOST_FONT_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../../corpus/assets/fonts/Amayui-CN_cnjp.ttf")
 target_compile_definitions(emulator-lift-runtime PRIVATE
     LIFT_HOST_FONT_PATH="${LIFT_HOST_FONT_PATH}")
+# ★ 标准字体（插件 / UI 绘制的缺省 face；用户口径 2026-11-28）：dev 指向仓库内 Sarasa Gothic SC。
+#   ★ 只注入 `emulator-lift-aot`（缺省查找在 `aot_main.cpp`；`fontDefaultConfig()` **不改** ——
+#     单测 / 直接构造 `FontEngine` 仍为空 std ⇒ 既有像素断言不变）。
+#   ★ 文件不存在 / 未配置 ⇒ 运行时继续按系统字体查找（`YuGothM.ttc` → `msyh.ttc`）。
+set(LIFT_STD_FONT_PATH
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../corpus/assets/fonts/SarasaGothicSC/SarasaGothicSC-Regular.ttf")
+target_compile_definitions(emulator-lift-aot PRIVATE
+    LIFT_STD_FONT_PATH="${LIFT_STD_FONT_PATH}")
 # =====================================================================================
 # P4 · GDI region（矩形表 / 椭圆 / 多边形 + CombineRgn + RGNDATA）+ 窗口无效区
 # ★ 纯追加块：不改上面任何一行（并发编辑协议：另一个代理同时在改本文件）。
