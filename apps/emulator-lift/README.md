@@ -886,9 +886,10 @@ partial / instrument / unaccounted / coverage / lift_dyn / verdict`）。
 
 **插件入口（`--plugin <id|path>`）**：`--plugin` 收两种 spec —— **id**（`^[A-Za-z0-9_-]{1,64}$`，
 文件名 stem）或**路径**（含 `.` / `/` / `\` 的写法一律当路径，所以 `x.js` 仍是 cwd 相对路径）。
-id 只查 `scripts/plugins/` 的**根**（`<exeDir>/scripts/plugins/<id>.js` 与编译期
-`LIFT_PLUGIN_DIR/<id>.js` 两处，**非递归**；⛔ 不查 `lib/`），两根都命中 / 都不在都 `exit 2`
-并列出候选。目录布局 = **入口在根、库在 `lib/`**（`lib/` 只被 import），说明与域表见
+id 查 `scripts/plugins/` 的**根与 `routes/`**（`<exeDir>/scripts/plugins/<id>.js` / `…/routes/<id>.js`
+与编译期 `LIFT_PLUGIN_DIR/<id>.js` / `LIFT_PLUGIN_DIR/routes/<id>.js`，各试 `.js`→`.ts`→`.mts`；
+⛔ 不查 `lib/`、⛔ 不递归更深），任一扩展名在根与 `routes/` 都命中 / 都不在都 `exit 2` 并列出候选。
+目录布局 = **业务插件在根、路由入口在 `routes/`、库在 `lib/`**（`lib/` 只被 import），说明与域表见
 [`scripts/plugins/README.md`](scripts/plugins/README.md)。`hud` 是**保留 id**（解析在 `scripts/ui/`，
 不在本目录；见上）。**S3（2026-11-25）起 `--ui` 已从 CLI 面删除**：`--ui` ⇒ 未知参数 `exit 2`；
 装载点只剩 `--plugin <id|path>`，`--overlay` 是它的窗口预设（`--plugin hud` + 要窗口）。

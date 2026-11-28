@@ -60,6 +60,38 @@ bool canonicalHostPath(const std::string& path, std::string* out) {
     return true;
 }
 
+/** 目录部分（UTF-8；`/` 与反斜杠都转 `'/'`，与 `canonicalHostPath` 同形）。 */
+std::string hostDirName(const std::string& path) {
+    const std::filesystem::path dir = pathFromUtf8(path).parent_path();
+    std::string text = pathToUtf8(dir);
+    for (char& c : text) {
+        if (c == '\\') c = '/';
+    }
+    return text;
+}
+
+/**
+ * `path` 是否在 `root` **之下**（root 本身不算；两段都按 `/` 归一化，win32 上 ASCII 大小写不敏感）。
+ * 只在 `initFromFiles` 里判"entry 在不在 plugin 根下"，决定要不要给 `PluginSource::root` 填值。
+ */
+bool hostPathWithinRoot(const std::string& path, const std::string& root) {
+    if (path.empty() || root.empty()) return false;
+    const auto normalize = [](std::string text) {
+        for (char& c : text) {
+            if (c == '\\') c = '/';
+#ifdef _WIN32
+            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+#endif
+        }
+        return text;
+    };
+    const std::string p = normalize(path);
+    const std::string r = normalize(root);
+    if (p.size() <= r.size()) return false;
+    if (p.compare(0, r.size(), r) != 0) return false;
+    return p[r.size()] == '/';
+}
+
 // 内置 `settings` module：`LIFT_PLUGIN_DIR/settings.ts`（开发）或 `<exeDir>/scripts/plugins/settings.ts`
 // （发行）。找不到 ⇒ 空串（调用方**整体失败**，⛔ 不静默跳过自动依赖）。
 std::string findBuiltinSettingsPath(const std::string& exe_dir) {
@@ -214,13 +246,17 @@ bool PluginHost::initFromFiles(const std::vector<std::string>& paths, const Para
         return false;
     }
     std::vector<lift::ui::PluginSource> sources;
+    // ★ 2026-11-28（插件布局 v2）：**plugin 根** = 内置 settings 所在目录
+    //   （`LIFT_PLUGIN_DIR` 或 `<exeDir>/scripts/plugins`）。QJS 相对 import 的允许边界 = 这个根
+    //   ⇒ `routes/` 里的路由入口可以 `import "../lib/…"`；越出根本仍被拒。
+    const std::string plugin_root = hostDirName(settings_path);
     {
         std::string source;
         if (!readHostSource(settings_path, &source)) {
             if (err != nullptr) *err = settings_path + ": 读不到内置 settings module";
             return false;
         }
-        sources.push_back({settings_path, std::move(source), /*builtin=*/true});
+        sources.push_back({settings_path, std::move(source), /*builtin=*/true, plugin_root});
     }
 
     // ---- ② 显式 entry：canonical realpath 去重（**只有显式重复才 warn**；依赖重复是正常的）----
@@ -241,7 +277,11 @@ bool PluginHost::initFromFiles(const std::vector<std::string>& paths, const Para
             if (err != nullptr) *err = raw + ": 读不到插件文件";
             return false;
         }
-        sources.push_back({canonical, std::move(source), /*builtin=*/false});
+        // ★ entry 在 plugin 根下（`routes/x.ts` / 根上的 `x.ts`）⇒ 边界 = 整个根；
+        //   外部路径（夹具 / 用户自己的目录）保持"自己的目录"兜底（⛔ 不把根外的文件当根内）。
+        const std::string entry_root =
+            hostPathWithinRoot(canonical, plugin_root) ? plugin_root : std::string();
+        sources.push_back({canonical, std::move(source), /*builtin=*/false, entry_root});
     }
     if (sources.size() <= 1) {
         if (err != nullptr) *err = "没有可装载的 --plugin entry";
@@ -253,6 +293,7 @@ bool PluginHost::initFromFiles(const std::vector<std::string>& paths, const Para
     lift::ui::PluginLoadOptions opts;
     opts.origin = origin_;
     opts.params = &params_;
+    opts.plugin_root = plugin_root;
     std::string load_err;
     script_ = lift::ui::makeQuickJsPlugin(sources, opts, &load_err);
     if (script_ == nullptr) {
@@ -287,8 +328,9 @@ bool PluginHost::initFromSource(const std::string& source, const std::string& or
         return false;
     }
     std::vector<lift::ui::PluginSource> sources;
-    sources.push_back({settings_path, std::move(settings_source), /*builtin=*/true});
-    sources.push_back({origin, source, /*builtin=*/false});
+    sources.push_back({settings_path, std::move(settings_source), /*builtin=*/true,
+                       hostDirName(settings_path)});
+    sources.push_back({origin, source, /*builtin=*/false, std::string()});
     origin_ = origin;
     name_ = pluginNameFromPath(origin);
     lift::ui::PluginLoadOptions opts;

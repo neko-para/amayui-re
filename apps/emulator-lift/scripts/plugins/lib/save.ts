@@ -19,14 +19,15 @@
 //     TypeError）。
 //
 // ★ **前提：调用方保证已经在 TITLE**（2026-11-21 起，TITLE 门不再在本文件里）：
-//   `run` 的第一件事就是 `titleTick.input.click(1070,480)`（TITLE 的 LoadData 入口），然后等 SAVE 门。
-//   从**冷启动**跑 ⇒ 先 `await bootToTitle(ctx)`（样板 = `../scenario-save07-battle.ts`）。
+//   `run` 的第一件事就是 `titleTick.input.click(TITLE_BUTTONS.load.x, TITLE_BUTTONS.load.y)`（TITLE 的
+//   LoadData 入口；坐标真源 = `./scene/TITLE.ts`），然后等 SAVE 门。
+//   从**冷启动**跑 ⇒ 先 `await bootToTitle(ctx)`（样板 = `../routes/scenario-save07-battle.ts`）。
 //   ⚠ 不在 TITLE ⇒ 这一下点不进 LoadData ⇒ SAVE 门超时（`load-save: gate timeout (load:save)`）。
 //     那是**响亮失败**、也是本文件想要的形态：⛔ 不自己再等一轮 TITLE（那会把"启动没到"与
 //     "TITLE 上没点进去"混成同一条超时）。
 //
 // 链（slot 5 实测；**终态 = 调用方给的 `expect`**，⛔ 本文件不内置场景清单）：
-//   click(1070,480) → SAVE [0x1104,0x11C4)
+//   click(TITLE_BUTTONS.load.x, TITLE_BUTTONS.load.y) → SAVE [0x1104,0x11C4)
 //   → move(300,rowY) → 下一拍 → click(300,rowY) → SBUNKI [0x0B18,0x0C58)
 //   → click(640,323) → [expect 里任一脚本 | SBUNKI 0x0AF8]：
 //        expect 命中 ⇒ done（返回那一拍的 Tick）
@@ -133,6 +134,7 @@ import type { AtWhere, RunCtx, Tick } from "@amayui/lift-plugin";
 
 import { awaitPosition, awaitWhere, waitFirst } from "./gates.ts";
 import { readSavePage } from "./guest-globals.ts";
+import { TITLE_BUTTONS } from "./scene/TITLE.ts";
 import {
     SAVE_INPUT_CALLBACK_HI,
     SAVE_INPUT_CALLBACK_LO,
@@ -209,8 +211,11 @@ const SCRIPT_SBUNKI = "SBUNKI.BIN";
 //     3 份 `.plan` 仍以字面量用它 —— 清单见 `.tmp/script-map/provenance.md` §4-1）。
 
 // 坐标（1280×720 参考系；实测）。
-const LOAD_MENU_X = 1070;
-const LOAD_MENU_Y = 480;
+// ★ TITLE 上的按钮坐标**只有一份**：`./scene/TITLE.ts`（见那里的"未取证不编"口径）。
+//   本文件只消费 LoadData 入口那一跳；`SLOT_*` / `CONFIRM*` / 翻页箭头是**载入屏内**的坐标，
+//   不属于 TITLE ⇒ 仍留在这里（各自的读数见文件头）。
+const LOAD_MENU_X = TITLE_BUTTONS.load.x;
+const LOAD_MENU_Y = TITLE_BUTTONS.load.y;
 const SLOT_X = 300;
 const CONFIRM_X = 640;
 const CONFIRM_Y = 323;

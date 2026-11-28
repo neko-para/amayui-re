@@ -1,4 +1,4 @@
-// scripts/plugins/scenario-fellow-switch.ts —— **复现**「载入存档 009 → 进 FELLOW → 立绘来回切换 3 轮（6 次）」
+// scripts/plugins/routes/scenario-fellow-switch.ts —— **复现**「载入存档 009 → 进 FELLOW → 立绘来回切换 3 轮（6 次）」
 // ★ 测试驱动，**不是发行插件**（分类见 README「目录里哪些是发行内容」）。
 //
 // 它是 `scripts/recipes/fellow-switch.plan` 的**取代件**（那个 `.plan` 的文件头已注明）。为什么换掉配方：
@@ -13,10 +13,10 @@
 //   scripts/clean-appdata.sh ../../.tmp/fellow-js/appdata-1
 //   ./out/emulator-lift-aot.exe --game-dir ../../links/install --appdata ../../.tmp/fellow-js/appdata-1 \
 //     --present headless --skip-logo --audio off --time-limit 240 \
-//     --plugin scripts/plugins/scenario-fellow-switch.ts
+//     --plugin scripts/plugins/routes/scenario-fellow-switch.ts
 //
 // 时序 / 门（**全部来自 `scripts/recipes/fellow-switch.plan` 已取证的那几个读数**，⛔ 本文件不另立数值；位置值只在
-// `./lib/script-positions.ts` 里写一次，坐标是本文件的 1280×720 参考系常量）：
+// `../lib/script-positions.ts` 里写一次，坐标是本文件的 1280×720 参考系常量）：
 //   TITLE  回调体 `[0x0460,0x0520)`          → 载入屏（`boot-to-title.ts`）
 //   SAVE   回调体 `[0x1104,0x11C4)`          → 列表就绪；页号由 `loadSave` 自己判断（`save.ts`）
 //   SBUNKI 读段之后 `[0x0B18,0x0C58)`        → 「是」(640,323)
@@ -68,9 +68,9 @@
 
 import type { PluginModule, RunCtx } from "@amayui/lift-plugin";
 
-import { bootToTitle } from "./lib/boot-to-title.ts";
-import { awaitPosition, awaitScript } from "./lib/gates.ts";
-import { loadSave } from "./lib/save.ts";
+import { bootToTitle } from "../lib/boot-to-title.ts";
+import { awaitPosition, awaitScript } from "../lib/gates.ts";
+import { loadSave } from "../lib/save.ts";
 import {
     FELLOW_POLL_HI,
     FELLOW_POLL_LO,
@@ -80,7 +80,7 @@ import {
     REIGN_CALLBACK_LO,
     REIGN_READ_INPUT_HI,
     REIGN_READ_INPUT_LO,
-} from "./lib/script-positions.ts";
+} from "../lib/script-positions.ts";
 
 // marker 身份 = **文件名**（含 `.BIN`；C1 的门是精确 `==`，⛔ 不剥后缀）。
 // ★ `SETTOOLLIST.BIN` 只当**脚本身份**用（`{script}` = 该脚本下一条指令），没有一个取证过的位置区间

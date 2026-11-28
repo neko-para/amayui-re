@@ -7,7 +7,8 @@
 //     `LIFT_AOT_ENTRY`，不跑游戏）。本文件是它的**端到端复现件**，不是门禁。
 //
 // ★ 驱动器（2026-11-27 用户裁决：`--input-plan` / `.plan` 整体退役）：JS 插件
-//   `scripts/plugins/quit-at-title.ts`（`bootToTitle` 门 + TITLE 上一条 `ctx.input.click(1180,640)`）
+//   `scripts/plugins/routes/quit-at-title.ts`（`bootToTitle` 门 + TITLE 上一条 `tick.input.click`；
+//   坐标 = `lib/scene/TITLE.ts` 的 `TITLE_BUTTONS.quit`）
 //   经 `--plugin <绝对路径>`（CTest 第 5 个参数）装载。⛔ 插件**不许**用 `ctx.quit()` /
 //   `ctx.finish()` 代替 guest 退出 —— 那测的就不是 guest 自己的 Quit 路径了。
 //
@@ -165,7 +166,7 @@ int main(int argc, char** argv) {
     if (!fs::is_directory(game_dir, ec)) LIFT_SKIP("links/raw 不在场（原版安装树）");
     if (!fs::exists(wrong_pe, ec)) LIFT_SKIP("links/raw/AGE.EXE 不在场（反向对照需要一份 sha 不同的 PE）");
     if (!fs::exists(right_pe, ec)) LIFT_SKIP("执行源（corpus/assets/age/AGE.EXE__dumped.sectfix.EXE）不在场");
-    if (!fs::exists(plugin, ec)) LIFT_SKIP("插件入口 scripts/plugins/quit-at-title.ts 不在场");
+    if (!fs::exists(plugin, ec)) LIFT_SKIP("插件入口 scripts/plugins/routes/quit-at-title.ts 不在场");
 
     const fs::path root =
         fs::temp_directory_path(ec) / ("lift-aot-quit-exit-" + std::to_string(

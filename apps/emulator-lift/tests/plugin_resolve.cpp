@@ -140,8 +140,8 @@ int main() {
             const PluginResolveResult r = resolve(flagish, roots);
             LIFT_CHECK(r.kind == PluginSpecKind::Id);
             LIFT_CHECK(r.status == Status::NotFound);
-            // 两个根 × 三个扩展名（`.js` → `.ts` → `.mts`）；候选清单是 NotFound 文案的唯一来源。
-            LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(r.searched.size()), 6);
+            // 两个根 × `routes/` × 三个扩展名（`.js` → `.ts` → `.mts`）；候选清单是 NotFound 文案的唯一来源。
+            LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(r.searched.size()), 12);
         }
     }
 
@@ -179,7 +179,7 @@ int main() {
         LIFT_CHECK(r.kind == PluginSpecKind::Id);
         LIFT_CHECK(r.id == "save");
         LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(r.hits.size()), 1);
-        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(r.searched.size()), 1);
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(r.searched.size()), 2);
         if (!r.hits.empty()) LIFT_CHECK(r.path == r.hits.front());
         LIFT_CHECK(fs::path(r.path).is_absolute());  // 命中 ⇒ 绝对路径
         LIFT_CHECK(contains(r.path, "scripts/plugins/save.js") || contains(r.path, "scripts\\plugins\\save.js"));
@@ -193,7 +193,7 @@ int main() {
         only_dev.dev_dir = roots.dev_dir;
         const PluginResolveResult r = resolve("fellow", only_dev);
         LIFT_CHECK(r.status == Status::Ok);
-        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(r.searched.size()), 1);
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(r.searched.size()), 2);
         LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(r.hits.size()), 1);
         LIFT_CHECK(r.path == toUtf8(dev_root / "fellow.js"));
     }
@@ -204,7 +204,7 @@ int main() {
         LIFT_CHECK(writeFile(dev_root / "save.js"));
         const PluginResolveResult r = resolve("save", roots);
         LIFT_CHECK(r.status == Status::Ambiguous);
-        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(r.searched.size()), 2);
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(r.searched.size()), 4);
         LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(r.hits.size()), 2);
         LIFT_CHECK(r.path.empty());  // 歧义 ⇒ 没有"选中的那一个"
         if (r.hits.size() == 2) {
@@ -225,14 +225,20 @@ int main() {
         LIFT_CHECK(r.status == Status::NotFound);
         LIFT_CHECK(r.path.empty());
         LIFT_CHECK(r.hits.empty());
-        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(r.searched.size()), 6);
-        if (r.searched.size() == 6) {
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(r.searched.size()), 12);
+        if (r.searched.size() == 12) {
             LIFT_CHECK(r.searched[0] == toUtf8(exe_plugins / "ghost.js"));
-            LIFT_CHECK(r.searched[1] == toUtf8(dev_root / "ghost.js"));
-            LIFT_CHECK(r.searched[2] == toUtf8(exe_plugins / "ghost.ts"));
-            LIFT_CHECK(r.searched[3] == toUtf8(dev_root / "ghost.ts"));
-            LIFT_CHECK(r.searched[4] == toUtf8(exe_plugins / "ghost.mts"));
-            LIFT_CHECK(r.searched[5] == toUtf8(dev_root / "ghost.mts"));
+            LIFT_CHECK(r.searched[1] == toUtf8(exe_plugins / "routes" / "ghost.js"));
+            LIFT_CHECK(r.searched[2] == toUtf8(dev_root / "ghost.js"));
+            LIFT_CHECK(r.searched[3] == toUtf8(dev_root / "routes" / "ghost.js"));
+            LIFT_CHECK(r.searched[4] == toUtf8(exe_plugins / "ghost.ts"));
+            LIFT_CHECK(r.searched[5] == toUtf8(exe_plugins / "routes" / "ghost.ts"));
+            LIFT_CHECK(r.searched[6] == toUtf8(dev_root / "ghost.ts"));
+            LIFT_CHECK(r.searched[7] == toUtf8(dev_root / "routes" / "ghost.ts"));
+            LIFT_CHECK(r.searched[8] == toUtf8(exe_plugins / "ghost.mts"));
+            LIFT_CHECK(r.searched[9] == toUtf8(exe_plugins / "routes" / "ghost.mts"));
+            LIFT_CHECK(r.searched[10] == toUtf8(dev_root / "ghost.mts"));
+            LIFT_CHECK(r.searched[11] == toUtf8(dev_root / "routes" / "ghost.mts"));
         }
     }
 
@@ -246,9 +252,9 @@ int main() {
         LIFT_CHECK(r.status == Status::Ok);
         LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(r.hits.size()), 1);
         LIFT_CHECK(r.path == toUtf8(dev_root / "ts-only.ts"));
-        // 试过 `.js`（不存在）→ `.ts`（命中）⇒ 恰好 2 个候选、第 2 个是 `.ts`。
-        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(r.searched.size()), 2);
-        if (r.searched.size() == 2) LIFT_CHECK(r.searched[1] == toUtf8(dev_root / "ts-only.ts"));
+        // 试过 `.js`（根 + routes，都不存在）→ `.ts`（根命中）⇒ 4 个候选、第 3 个是 `.ts`。
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(r.searched.size()), 4);
+        if (r.searched.size() == 4) LIFT_CHECK(r.searched[2] == toUtf8(dev_root / "ts-only.ts"));
     }
 
     // ---- ⑥'' S1b：id 能解析到 **`.mts`**（第三个候选）----
@@ -260,7 +266,7 @@ int main() {
         const PluginResolveResult r = resolve("mts-only", only_dev);
         LIFT_CHECK(r.status == Status::Ok);
         LIFT_CHECK(r.path == toUtf8(dev_root / "mts-only.mts"));
-        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(r.searched.size()), 3);
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(r.searched.size()), 6);
     }
 
     // ---- ⑥''' S1b 裁决：同一 id 同时有 `.js` / `.ts` ⇒ **`.js` 优先**（⛔ 不是歧义、⛔ 不静默换成 .ts）----
@@ -273,7 +279,7 @@ int main() {
         const PluginResolveResult r = resolve("both", only_dev);
         LIFT_CHECK(r.status == Status::Ok);
         LIFT_CHECK(r.path == toUtf8(dev_root / "both.js"));
-        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(r.searched.size()), 1);  // `.js` 命中就停
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(r.searched.size()), 2);  // `.js` 命中就停（根 + routes 都试过）
     }
 
     // ---- ⑥'''' S1b 裁决：扩展名优先于根 —— exe 根的 `.ts` 不压过 dev 根的 `.js` ----
@@ -284,7 +290,7 @@ int main() {
         const PluginResolveResult r = resolve("cross", roots);
         LIFT_CHECK(r.status == Status::Ok);
         LIFT_CHECK(r.path == toUtf8(dev_root / "cross.js"));
-        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(r.searched.size()), 2);
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(r.searched.size()), 4);
     }
 
     // ---- ⑦ 空根 ⇒ 不构造假候选（`<空>/scripts/plugins/x.js` 那种噪声不许出现）----
@@ -305,7 +311,7 @@ int main() {
         no_exe.dev_dir = roots.dev_dir;  // exe_dir 空 = 发行根跳过
         const PluginResolveResult r = resolve("fallback", no_exe);
         LIFT_CHECK(r.status == Status::Ok);
-        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(r.searched.size()), 1);
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(r.searched.size()), 2);
         LIFT_CHECK(r.searched[0] == toUtf8(dev_root / "fallback.js"));
         LIFT_CHECK(r.path == toUtf8(dev_root / "fallback.js"));
     }
@@ -322,9 +328,53 @@ int main() {
         same.dev_dir = toUtf8(shared_plugins);
         const PluginResolveResult r = resolve("dup", same);
         LIFT_CHECK(r.status == Status::Ok);  // ⛔ 同一份文件不许报歧义
-        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(r.searched.size()), 1);
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(r.searched.size()), 2);
         LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(r.hits.size()), 1);
         LIFT_CHECK(r.path == toUtf8(shared_plugins / "dup.js"));
+    }
+
+    // ---- ⑦''' 2026-11-28（插件布局 v2）：id 命中 **`routes/`**（开发根 / 发行根都查）----
+    //   ★ 判据（红了意味着什么）：路由入口搬进 `routes/` 之后 `--plugin <id>` 找不到它 ⇒
+    //     README / 文档写的 `--plugin quit-at-title` 静默变成 exit 2（而路径写法仍能跑 ⇒ 不容易发现）。
+    //   ★ `routes/` 只多这一层：⛔ 仍不递归（`routes/x/y.ts` 不算），⛔ 不查 `lib/`。
+    lift_test::g_current_case = "resolve/id-routes-dev-root";
+    {
+        LIFT_CHECK(writeFile(dev_root / "routes" / "route-only.ts"));
+        PluginResolveRoots only_dev;
+        only_dev.dev_dir = roots.dev_dir;
+        const PluginResolveResult r = resolve("route-only", only_dev);
+        LIFT_CHECK(r.status == Status::Ok);
+        LIFT_CHECK(r.path == toUtf8(dev_root / "routes" / "route-only.ts"));
+        // `.js`（根 + routes）都没命中 → `.ts`（根 / routes）第二档命中 ⇒ 4 个候选。
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(r.searched.size()), 4);
+        if (r.searched.size() == 4) LIFT_CHECK(r.searched[3] == toUtf8(dev_root / "routes" / "route-only.ts"));
+    }
+    lift_test::g_current_case = "resolve/id-routes-exe-root";
+    {
+        LIFT_CHECK(writeFile(exe_plugins / "routes" / "route-exe.js"));
+        PluginResolveRoots only_exe;
+        only_exe.exe_dir = roots.exe_dir;
+        const PluginResolveResult r = resolve("route-exe", only_exe);
+        LIFT_CHECK(r.status == Status::Ok);
+        LIFT_CHECK(r.path == toUtf8(exe_plugins / "routes" / "route-exe.js"));
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(r.searched.size()), 2);
+    }
+    // ---- ⑦'''' 同一扩展名在**根与 `routes/` 都命中** ⇒ Ambiguous（exit 2 的判据面；⛔ 不静默取第一个）----
+    lift_test::g_current_case = "resolve/id-root-and-routes-ambiguous";
+    {
+        LIFT_CHECK(writeFile(dev_root / "dup-route.js"));
+        LIFT_CHECK(writeFile(dev_root / "routes" / "dup-route.js"));
+        PluginResolveRoots only_dev;
+        only_dev.dev_dir = roots.dev_dir;
+        const PluginResolveResult r = resolve("dup-route", only_dev);
+        LIFT_CHECK(r.status == Status::Ambiguous);
+        LIFT_CHECK(r.path.empty());
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(r.searched.size()), 2);
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(r.hits.size()), 2);
+        if (r.hits.size() == 2) {
+            LIFT_CHECK(r.hits[0] == toUtf8(dev_root / "dup-route.js"));
+            LIFT_CHECK(r.hits[1] == toUtf8(dev_root / "routes" / "dup-route.js"));
+        }
     }
 
     // ---- ⑧ 命中必须是**常规文件**（目录不算）----

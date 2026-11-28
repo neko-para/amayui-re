@@ -308,6 +308,10 @@ struct PluginSource {
     std::string source;
     // 内置 `settings` module：它的注册项仍照常 start / readout，只是不进 `callbacks()` 诊断。
     bool builtin = false;
+    // 本 entry 所属的 **plugin 根**（可空）。非空 ⇒ 相对 import 的允许边界 = 这个根（`routes/` 里的
+    // 入口可以用 `../lib/…`）；空 ⇒ 边界退回本 entry 自己的目录（外部路径 / 夹具）。
+    // ★ 与 `PluginLoadOptions::plugin_root` 的区别：这里按 entry 声明，后者是整个 context 的缺省根。
+    std::string root;
 };
 
 // 装载参数（`origin` = 第一个 entry 的路径：错误定位用）。
@@ -317,6 +321,11 @@ struct PluginLoadOptions {
     // `ctx.draw.measure` 用（度量走宿主字体，`ui/raster.h` 的 `measureText`）；
     // noexcept：nullptr ⇒ `measure` 抛 TypeError（⛔ 不返回 0 尺寸冒充可用）。
     FontEngine* font = nullptr;
+    // QJS 相对 import 的**允许边界**（plugin 根，生产 = settings 所在目录：
+    // `LIFT_PLUGIN_DIR` 或 `<exeDir>/scripts/plugins`）。空 ⇒ 只用各 entry 的目录（旧行为）。
+    // ★ ⛔ 不改解析语义：相对 import 仍以**导入方模块的路径**为基准（`moduleNormalize` 的
+    //   `base_name` 目录），这里只放宽"落在哪个根之内"的判据；越出根仍拒。
+    std::string plugin_root;
 };
 
 // 在**一个** QJS context 里装载 N 个 ES module（实现 = `ui/script_quickjs.cpp` 的唯一 QJS TU）。

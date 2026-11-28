@@ -87,6 +87,8 @@ public:
     // ★ 一个 context 装载全部 entry：先内置 `settings` module（`LIFT_PLUGIN_DIR/settings.ts` 或
     //   `<exeDir>/scripts/plugins/settings.ts`），再按 CLI 顺序装载 entry；entry 的 `import` 依赖由
     //   JS 自己求值 / 去重。`--plugin` 重复（canonical realpath 相同）⇒ warn 一行 + skip。
+    // ★ **plugin 根**（2026-11-28）= 内置 settings 所在目录 ⇒ QJS 相对 import 的允许边界；
+    //   `routes/` 里的路由入口因此可以 `../lib/…`，越出该根仍拒（外部 entry 用自己的目录兜底）。
     bool initFromFiles(const std::vector<std::string>& paths, const Params& params,
                        const ui::UiHostOps* host_ops, std::string* err,
                        const std::string& exe_dir = std::string());

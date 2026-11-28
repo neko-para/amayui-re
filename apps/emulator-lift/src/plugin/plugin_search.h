@@ -13,13 +13,17 @@
 //     ⛔ 不要靠"空 spec 走路径 ⇒ 装载失败"兜底：`plugin_path.empty()` 会被整块跳过，
 //     静默变成"没有插件"（S1 复审 minor 1 的来路）。
 //
-// ★ 搜索根**只有两处、非递归**（用户口径 2026-11-25，比设计报告 A2 更硬）：
+// ★ 搜索根**只有两处**（用户口径 2026-11-25，比设计报告 A2 更硬）+ 每处的 `routes/` 子目录：
 //     ① `<exeDir>scripts/plugins/<id>.js|.ts|.mts`（发行；与 `--overlay` 的 `<exeDir>scripts/ui/hud.js` 同形）
+//        ＋ `<exeDir>scripts/plugins/routes/<id>.js|.ts|.mts`（2026-11-28 插件布局 v2）
 //     ② `LIFT_PLUGIN_DIR/<id>.js|.ts|.mts`（开发；CMake 注入**源码** `apps/emulator-lift/scripts/plugins`）
+//        ＋ `LIFT_PLUGIN_DIR/routes/<id>.js|.ts|.mts`
 //   ★ S1b 候选顺序 = `.js` → `.ts` → `.mts`，**扩展名优先于根**（同 id 同时有 `.js`/`.ts` ⇒ `.js` 优先；
-//     ⛔ 不报歧义、⛔ 不静默换源）。命中第一档就停，之前 0 命中的候选仍进 `searched`。
+//     ⛔ 不报歧义、⛔ 不静默换源）。同一扩展名内顺序 = exe 根 → exe routes → dev 根 → dev routes；
+//     同 id 的根与 `routes/` 都命中 ⇒ **Ambiguous**（exit 2，⛔ 不静默取第一个）。
+//     命中第一档就停，之前 0 命中的候选仍进 `searched`。
 //   ⛔ **不查 `lib/`**（库只被 import，永远不是 `--plugin` 的 id 目标）、
-//   ⛔ **不递归子目录**、⛔ 不查 `cwd` / `PATH` / 系统目录 / `--appdata`。
+//   ⛔ **不递归子目录**（`routes/` 是**唯一**的例外层）、⛔ 不查 `cwd` / `PATH` / 系统目录 / `--appdata`。
 //   ★ `exe_dir` 为空（`argv[0]` 不含分隔符 / PATH 启动）⇒ 该根跳过，**只查 `LIFT_PLUGIN_DIR`**；
 //     两个根指向同一路径时**去重**（同一份文件不报成歧义）。
 //
@@ -59,9 +63,11 @@ enum class PluginSpecKind {
 };
 
 struct PluginResolveRoots {
-    /** ① 发行根：`<exeDir>scripts/plugins/` 的**目录部分**（含或不含尾分隔符都可以；空 = 跳过这个根）。 */
+    /** ① 发行根：`<exeDir>scripts/plugins/` 的**目录部分**（含或不含尾分隔符都可以；空 = 跳过这个根）。
+     *  `routes/` 候选由它派生（`<exeDir>scripts/plugins/routes/`），不需要新字段。 */
     std::string exe_dir;
-    /** ② 开发根：编译期 `LIFT_PLUGIN_DIR`（源码树 `scripts/plugins`；空 = 跳过这个根）。 */
+    /** ② 开发根：编译期 `LIFT_PLUGIN_DIR`（源码树 `scripts/plugins`；空 = 跳过这个根）。
+     *  `routes/` 候选由它派生（`<dev_dir>/routes/`）。 */
     std::string dev_dir;
     /**
      * 保留 id `hud` 的**开发回退根**：编译期 `LIFT_UI_SCRIPT_DIR`（源码树 `scripts/ui`；空 = 跳过）。

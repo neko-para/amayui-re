@@ -3968,19 +3968,20 @@ const MUTATIONS = [
       '（"位置只有一个数字真源"被绕过；而这条链照旧能跑完 ⇒ 只看 run=done 的断言抓不到）',
   },
 
-  // ── 同一守卫的另一半：**根上的入口**也必须被扫到（S1 把 `scenario-*.js` 搬到 plugin 根）──
-  //   ★ 为什么单列一条：`script-map` 扫两个目录（根 + `lib/`），只证明 `lib/` 会红**证明不了**
-  //     根目录被扫（漏扫根 ⇒ 入口里的裸字面量静默通过，而库那条变异照旧红 ⇒ 看起来"守卫好的"）。
+  // ── 同一守卫的另一半：**routes/ 里的路由入口**也必须被扫到（2026-11-28 插件布局 v2）──
+  //   ★ 为什么单列一条：`script-map` 扫根 + `lib/` + `lib/scene/` + `routes/`，只证明 `lib/` 会红
+  //     **证明不了** `routes/` 被扫（漏扫 routes ⇒ 路由入口里的裸字面量静默通过，而库那条变异
+  //     照旧红 ⇒ 看起来"守卫好的"）。
   {
-    file: 'apps/emulator-lift/scripts/plugins/scenario-save07-battle.ts',
-    from: 'import { bootToTitle } from "./lib/boot-to-title.ts";',
+    file: 'apps/emulator-lift/scripts/plugins/routes/scenario-save07-battle.ts',
+    from: 'import { bootToTitle } from "../lib/boot-to-title.ts";',
     to:
-      'const BARE_0X579C = 0x579C;  // 变异：根上的入口裸写位置字面量（绕过 lib/script-positions.ts）\n' +
-      'import { bootToTitle } from "./lib/boot-to-title.ts";',
+      'const BARE_0X579C = 0x579C;  // 变异：路由入口裸写位置字面量（绕过 lib/script-positions.ts）\n' +
+      'import { bootToTitle } from "../lib/boot-to-title.ts";',
     guard: 'tools/test/script-map.test.mjs',
     what:
-      '往 plugin 根上的 `scenario-save07-battle.ts` 塞一个裸 `0x579C` 常量 ⇒ `script-map/no-bare-hex` 红' +
-      '（根目录确实被 `script-map` 扫到；别靠 `lib/save.js` 那条变异冒充"根也扫了"）',
+      '往 `routes/scenario-save07-battle.ts` 塞一个裸 `0x579C` 常量 ⇒ `script-map/no-bare-hex` 红' +
+      '（`routes/` 确实被 `script-map` 扫到；别靠 `lib/save.ts` 那条变异冒充"routes 也扫了"）',
   },
 
   // ── S1：`--plugin <id>` 的歧义判据（`== 1` → 非空就取第一个）─────────────────────────────

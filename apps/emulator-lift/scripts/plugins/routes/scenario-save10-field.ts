@@ -1,4 +1,4 @@
-// scripts/plugins/scenario-save10-field.ts —— **复现**「载入存档 10 → 在 FIELD 点 (540,450) → 退出」
+// scripts/plugins/routes/scenario-save10-field.ts —— **复现**「载入存档 10 → 在 FIELD 点 (540,450) → 退出」
 // ★ 测试驱动，**不是发行插件**（分类见 README「目录里哪些是发行内容」）。
 //
 // 三段组合（v2）：`bootToTitle(t)` → `loadSave(t, slot, …)` → 本文件的场景 —— 一条 `ctx.task` 的
@@ -17,7 +17,7 @@
 //   ./out/emulator-lift-aot.exe --exe ../../corpus/assets/age/AGE.EXE__dumped.sectfix.EXE \
 //     --game-dir ../../links/install --appdata ../../.tmp/save10-crash/appdata-<x> \
 //     --present headless --skip-logo --audio off --time-limit 120 --log-level info --frame-log \
-//     --plugin scripts/plugins/scenario-save10-field.ts
+//     --plugin scripts/plugins/routes/scenario-save10-field.ts
 //   ★ 回退（夹具 / 诊断）：`--plugin-param '{"scenario.save10-field":{"slot":10,"expect":["FIELD.BIN"]}}'`。
 //
 // 判据（"点击之后能继续"）：点完**再活 `SURVIVE_MS`** ⇒ `ctx.finish(0)`；期间进程没了 ⇒ stderr 的 `stop :` 就是现场。
@@ -32,15 +32,15 @@
 
 import type { PluginModule, RunCtx } from "@amayui/lift-plugin";
 
-import { bootToTitle } from "./lib/boot-to-title.ts";
-import { awaitPosition, awaitWhere } from "./lib/gates.ts";
-import { FIELD_MAIN_LOOP_HI, FIELD_MAIN_LOOP_LO } from "./lib/script-positions.ts";
-import { loadSave } from "./lib/save.ts";
+import { bootToTitle } from "../lib/boot-to-title.ts";
+import { awaitPosition, awaitWhere } from "../lib/gates.ts";
+import { FIELD_MAIN_LOOP_HI, FIELD_MAIN_LOOP_LO } from "../lib/script-positions.ts";
+import { loadSave } from "../lib/save.ts";
 import {
     openConfigDomain,
     scriptListSetting,
     slotSetting,
-} from "./settings.ts";
+} from "../settings.ts";
 
 // 点击点（用户报的坐标；1280×720 参考系，原样照抄 —— ⛔ 不要按"看起来像"改）。
 const CLICK_X = 540;
@@ -66,7 +66,7 @@ const plugin = {
     name: "scenario-save10-field",
     start(ctx: RunCtx): void {
         // ★ 一次 Run 内 config / params 不变 ⇒ 只在 `start`（Run 回调）里读一次。
-        //   取配置的语义统一在 `./lib/settings.ts`（`slot` 整数校验 / `expect` 归一 / 默认 10）。
+        //   取配置的语义统一在 `../lib/settings.ts`（`slot` 整数校验 / `expect` 归一 / 默认 10）。
         const domain = openConfigDomain(ctx, CONFIG_DOMAIN);
         const slot = slotSetting(ctx, domain, SLOT, CONFIG_DOMAIN);
         const listed = scriptListSetting(ctx, domain, "expect", CONFIG_DOMAIN);

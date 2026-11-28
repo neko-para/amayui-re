@@ -3,50 +3,64 @@
 本目录是**插件运行时**的 API 合同与参考示例；口径与切片见
 [`docs/03-emulator/plugin-runtime.md`](../../../../docs/03-emulator/plugin-runtime.md)。
 
-## 目录布局：**入口 vs 库**（S1，2026-11-25）
+## 目录布局：**基建 / 业务 / 路由 / 库**（v2，2026-11-28）
 
 ```
 scripts/plugins/
 ├── plugin.d.ts / README.md      # 合同 + 本说明
 ├── examples/                    # 类型示例（不参与构建）
-├── adv-jp-hover.ts              # 入口：ADV 日文原文 hover 叠层（用户面插件）
-├── load-save.ts                 # 入口：save 的参考插件（id = load-save）
-├── quit-at-title.ts             # 入口：TITLE → Quit 的 e2e 驱动器（CTest aot-quit-exit）
-├── scenario-save07-battle.ts    # 入口（id = 文件名 stem）
-├── scenario-save10-field.ts
-├── scenario-fellow-switch.ts
-├── field-point-visible.ts
-└── lib/                         # **只被 import**：永远不是 --plugin 的 id 目标
-    ├── save.ts                  #   loadSave / validateLoadSave / SAVE_DIR_REL / 前置检查（没有 default 导出）
-    ├── settings.ts              #   插件侧**唯一**的取配置入口（config > params > 默认 + settings.schema）
-    ├── boot-to-title.ts · gates.ts · script-positions.ts · guest-globals.ts
+├── settings.ts                   # 基建插件：自注册 **且**可被 import（`export * from "./lib/settings.ts"`）
+├── adv-jp-hover.ts               # 业务插件：ADV 日文原文 hover 叠层（用户面；--plugin adv-jp-hover）
+├── field-point-visible.ts        # 业务插件：FIELD 点位常驻开关（用户面；--plugin field-point-visible）
+├── lib/                          # **只被 import**：永远不是 --plugin 的 id 目标
+│   ├── boot-to-title.ts          #   纯工具：启动到 TITLE 的门（⛔ 不是插件）
+│   ├── save.ts                   #   loadSave / validateLoadSave / SAVE_DIR_REL / 前置检查（没有 default 导出）
+│   ├── gates.ts · guest-globals.ts · script-positions.ts
+│   ├── settings.ts               #   插件侧**唯一**的取配置入口（config > params > 默认 + settings.schema）
+│   └── scene/TITLE.ts            #   TITLE 按钮坐标的**唯一**真源（1280×720；未取证不编）
+└── routes/                       # **路由插件**：要单独 `--plugin` 装载的入口（id = 文件名 stem）
+    ├── load-save.ts              #   save 的参考入口（id = load-save）
+    ├── quit-at-title.ts          #   TITLE → Quit 的 e2e 驱动器（CTest aot-quit-exit）
+    ├── scenario-save07-battle.ts
+    ├── scenario-save10-field.ts
+    └── scenario-fellow-switch.ts
 ```
 
-- **`--plugin <id>` 只查本目录的根**（`<exeDir>/scripts/plugins/<id>.js|.ts|.mts` 与编译期
-  `LIFT_PLUGIN_DIR/<id>.js|.ts|.mts` 两处，**非递归**；S1b 起同一 id 也试 `.ts` / `.mts`，见下节）；⛔ 不查
-  `lib/`、⛔ 不递归子目录。需要单独加载的东西必须在根上；库只被 `import`。
-- id 语法 `^[A-Za-z0-9_-]{1,64}$`；含 `.` / `/` / `\` 的写法**一律当路径**（所以 `x.js` / `x.ts` 是
-  cwd 相对路径，与旧版逐字相同）。两根都命中 ⇒ `exit 2` 并列全部候选；都不在 ⇒ `exit 2` 并列搜过的根与候选。
+- **`--plugin <id>` 先查 plugin 根、再查 `routes/`**（`<exeDir>/scripts/plugins/<id>.js|.ts|.mts`
+  与 `<exeDir>/scripts/plugins/routes/<id>.js|.ts|.mts`；开发侧同理走编译期 `LIFT_PLUGIN_DIR`）。
+  ⇒ `--plugin load-save` / `--plugin quit-at-title` 解析到 `routes/` 里的文件；同一 id 在根与
+  `routes/` 都命中 ⇒ `exit 2`（列全部候选，⛔ 不静默取第一个）。⛔ 不查 `lib/`、⛔ 不递归
+  `routes/` 以下。id 语法 `^[A-Za-z0-9_-]{1,64}$`；含 `.` / `/` / `\` 的写法**一律当路径**
+  （`routes/quit-at-title.ts` 是**相对 cwd 的路径**，按文件系统自然解析；在 `scripts/plugins/`
+  目录下跑就指到路由文件。★ 路径形式**不补扩展名**，所以 `routes/quit-at-title` 不是合法路径 ——
+  要么写全 `routes/quit-at-title.ts`，要么用 id `quit-at-title`）。两个候选根都为空 ⇒ `exit 2`
+  并列搜过的根与候选。
 - ★ **`hud` 是保留 id**（S2）：`--overlay` = 「`--plugin hud` + 要窗口」的预设，解析的是
   `scripts/ui/hud.js`（`<exeDir>/scripts/ui/` → `LIFT_UI_SCRIPT_DIR`），**不是**本目录。
   ⇒ ⛔ 不要在本目录放 `hud.js`：它会**遮蔽**保留 id ⇒ 启动 `exit 2`（列路径 + "改名或给路径"），
   而不是被静默装上（⛔ 不静默被内置件遮住，也不静默换源）。保留 id 判据 **ASCII 大小写不敏感**
   （`--plugin HUD` 同样触发遮蔽 / 同样解析内置件）。
-- import 根 = **入口文件所在目录**：入口用 `./lib/x.ts`（向下，允许）；`lib/` 内部用同目录 `./x.ts`。
-  ⛔ 入口不能住在库的下层（`../` 越根会被 QJS 拒）。`.ts` / `.mts` 同形，且 specifier **必须带扩展名**
-  （loader 不补扩展名；见下节）。★ 2026-11-28（T1）起**发行插件本身就是 `.ts`**（13 个），
-  类型档 = `pnpm typecheck` 的 `plugins/tsconfig.json`（`strict` + `erasableSyntaxOnly`）。
+- **相对 import 的允许边界 = plugin 根**（`scripts/plugins`，即内置 settings 所在目录；
+  `src/ui/script_quickjs.cpp` 的 `moduleNormalize`）：根上的插件用 `./lib/x.ts`，`routes/` 里的
+  路由入口用 `../lib/x.ts`（向上，允许）；`lib/` 内部用同目录 `./x.ts`。解析仍按**导入方文件自身的
+  路径**（不改语义），只是"落在哪个根之内"的判据放宽到整根；**越出 plugin 根仍拒**（外部路径 /
+  测试夹具不在根下，只能 import 自己目录里的文件）。`.ts` / `.mts` 同形，且 specifier **必须带扩展名**
+  （loader 不补扩展名；见下节）。★ 2026-11-28（T1）起**发行插件本身就是 `.ts`**，类型档 =
+  `pnpm typecheck` 的 `plugins/tsconfig.json`（`strict` + `erasableSyntaxOnly`）。
 
 ### 目录里哪些是"发行内容"
 
 - **用户面 / 发行插件**：`field-point-visible.ts`（FIELD 静态门；`--plugin field-point-visible`）与
   `adv-jp-hover.ts`（ADV 日文原文 hover 叠层；`--plugin adv-jp-hover` + `--std-font`；`--overlay-index`
-  可选，缺省按 exe 目录自动找 `dist/adv-overlay`，见下节）。另有 `load-save.ts` 是**载入存档的参考入口**（也常被测试驱动）。
-- **测试驱动（⛔ 不是发行内容）**：`quit-at-title.ts`（`aot-quit-exit`）、`scenario-save07-battle.ts`、
-  `scenario-save10-field.ts`、`scenario-fellow-switch.ts`（`aot-stress-fellow-switch`）。它们只服务
-  CTest / 复现；不要在发行说明里把它们当插件卖点。
-- 它们与 `lib/` 必须同处根目录，**不是**因为"发行"，而是因为 **import 根 = 入口目录**：入口若搬进子目录，
-  `./lib/*` 会越根被 QJS 拒。 ⇒ 分类靠本说明与文件头注释，**不靠目录位置**。
+  可选，缺省按 exe 目录自动找 `dist/adv-overlay`，见下节）。另有 `routes/load-save.ts` 是**载入存档的
+  参考入口**（也常被测试驱动）。
+- **测试驱动（⛔ 不是发行内容）**：`routes/quit-at-title.ts`（`aot-quit-exit`）、
+  `routes/scenario-save07-battle.ts`、`routes/scenario-save10-field.ts`、
+  `routes/scenario-fellow-switch.ts`（`aot-stress-fellow-switch`）。它们只服务 CTest / 复现；
+  不要在发行说明里把它们当插件卖点。
+- 分类靠本说明与文件头注释，**不靠目录位置**；`routes/` 只是"要单独 `--plugin` 的入口"的落点
+  （v1 曾把入口放在 plugin 根 —— 那时 import 边界是入口目录，入口进子目录就会被拒；v2 把边界放宽到
+  plugin 根，入口因此能住 `routes/`）。
 
 ## `.ts` 插件（E1）
 
@@ -145,10 +159,10 @@ quickjs-ng 的 quickts E1 补丁（纯类型擦除），补丁口径见
 
 | 域 id | key | owner（文件） |
 |---|---|---|
-| `save` | `slot` (number)、`expect` (string[] 或逗号串)、可选 `saveDir` (string，相对 appdata 根)、`timeoutMs` (number)、`precheck` (boolean，缺省 true；false = 跳过存档文件前置检查) | 根入口 `load-save.ts`（库 = `lib/save.ts`） |
-| `scenario.save10-field` | `slot` (number)、`expect` (string[] 或逗号串) | `scenario-save10-field.ts`（根） |
-| `field.point-visible` | `on` (bool / `0|1` / `"true"|"false"`，缺省 false)、`types` (hex 串 `"1f,20"` 或数组)、`diag` (bool，缺省 false)；旧配置里的 `static` / `poll` **无害忽略** | `field-point-visible.ts`（根） |
-| `adv` | `x` / `y` / `w` / `h`（number；缺省 `250` / `280` / `800` / `200`；`w`/`h` 必须 > 0）、`ruby`（number `0`/`1`，缺省 `0` = 只画主词）、`hover`（number `0`/`1`，缺省 `0` = 鼠标命中才画；`1` = 诊断 / 截图口，每帧都画） | `adv-jp-hover.ts`（根） |
+| `save` | `slot` (number)、`expect` (string[] 或逗号串)、可选 `saveDir` (string，相对 appdata 根)、`timeoutMs` (number)、`precheck` (boolean，缺省 true；false = 跳过存档文件前置检查) | `routes/load-save.ts`（库 = `lib/save.ts`） |
+| `scenario.save10-field` | `slot` (number)、`expect` (string[] 或逗号串) | `routes/scenario-save10-field.ts`（路由） |
+| `field.point-visible` | `on` (bool / `0|1` / `"true"|"false"`，缺省 false)、`types` (hex 串 `"1f,20"` 或数组)、`diag` (bool，缺省 false)；旧配置里的 `static` / `poll` **无害忽略** | `field-point-visible.ts`（plugin 根） |
+| `adv` | `x` / `y` / `w` / `h`（number；缺省 `250` / `280` / `800` / `200`；`w`/`h` 必须 > 0）、`ruby`（number `0`/`1`，缺省 `0` = 只画主词）、`hover`（number `0`/`1`，缺省 `0` = 鼠标命中才画；`1` = 诊断 / 截图口，每帧都画） | `adv-jp-hover.ts`（plugin 根） |
 | `settings.schema` | **保留域（机器写，⛔ 人不用手改）**：key = 插件域 id；值 = `{owner?, title, live, entries}`（`owner` = 插件名，可缺省） | 写 = `lib/settings.ts` 的 `registerSettings`；读 = `scripts/ui/settings-page.js` |
 
 - ★ `field-point-visible.ts` 是**常驻开关**（用户裁决 2026-11-25：目标 = **无条件显示所有采集 / 挖掘点**，

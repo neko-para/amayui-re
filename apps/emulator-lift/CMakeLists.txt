@@ -1385,17 +1385,17 @@ if(DEFINED ENV{LIFT_STRESS})
     #   lift-aot-quit-exit` 只编守卫 exe、产品 exe 停在变异前 ⇒ 变异自检假绿。
     add_dependencies(lift-aot-quit-exit emulator-lift-aot)
     # ★ 2026-11-27（用户裁决：`--input-plan` 整体退役）：本用例的**驱动器**从 `.plan` 换成
-    #   JS 插件 `scripts/plugins/quit-at-title.ts`（`bootToTitle` 门 + TITLE 上一条 `ctx.input.click`）。
-    #   第 5 个参数 = 插件入口的**绝对路径**（QJS 的 import 根 = 入口文件目录 ⇒ 入口必须与
-    #   `lib/` 同一个根：`scripts/plugins/`；夹具不能放 `tests/plugin_fixtures/` 再向上 import，
-    #   实测被 `moduleNormalize` 拒成"越出 UI 根目录"）。
+    #   JS 插件 `scripts/plugins/routes/quit-at-title.ts`（`bootToTitle` 门 + TITLE 上一条 `ctx.input.click`）。
+    #   第 5 个参数 = 插件入口的**绝对路径**（2026-11-28 插件布局 v2：相对 import 的允许边界 =
+    #   **plugin 根** `scripts/plugins/`（settings 所在目录）⇒ `routes/` 的入口可以 `../lib/…`；
+    #   越出该根仍拒。夹具仍不能放 `tests/plugin_fixtures/` 再向上 import —— 那不在 plugin 根下）。
     #   判据不变：TITLE 门命中 → click 被 guest 消费 → guest 自己的退出路径走完 ⇒ exit 0 + stop stopped
     #   + misses=0，且**不含** `达到 --time-limit`（防"用时间上限蒙出 exit 0"）。
     add_test(NAME aot-quit-exit
         COMMAND lift-aot-quit-exit
                 "$<TARGET_FILE:emulator-lift-aot>" "${_LIFT_STRESS_RAW_GAME_DIR}"
                 "${_LIFT_STRESS_RAW_GAME_DIR}/AGE.EXE" "${AGE_SECTFIX_EXE}"
-                "${CMAKE_CURRENT_SOURCE_DIR}/scripts/plugins/quit-at-title.ts")
+                "${CMAKE_CURRENT_SOURCE_DIR}/scripts/plugins/routes/quit-at-title.ts")
     set_tests_properties(aot-quit-exit PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 420)
 
     # ---- 2026-11-27：`aot-stress-plan-exit5` / `aot-stress-boot-title` **已按用户裁决删除** ----
@@ -1407,7 +1407,8 @@ if(DEFINED ENV{LIFT_STRESS})
 
     # ---- LIFT_STRESS：**路径 2（打开 FELLOW，6 次立绘切换）**的读数面 ----
     # ★ 判据（详见 `tests/aot_stress_fellow_switch.cpp` 文件头）：真库驱动
-    #   `scripts/plugins/scenario-fellow-switch.ts`（S1 起入口在**根**，库在 `lib/`）⇒ **exit 0** +
+    #   `scripts/plugins/routes/scenario-fellow-switch.ts`（2026-11-28 插件布局 v2：路由入口在
+    #   `routes/`，库在 `lib/`；允许边界 = plugin 根，入口用 `../lib/…`）⇒ **exit 0** +
     #   readout `run=finished exit=0` + stdout 里 `=== profile window:` **恰好 6 条**（6 个切换
     #   窗口标签逐字齐全）。⛔ 不断言 ms（读数进文档）。
     # ★ 为什么判 readout 而不只判退出码：`--plugin` 路的失败**不**改宿主退出码
@@ -1428,7 +1429,7 @@ if(DEFINED ENV{LIFT_STRESS})
         COMMAND lift-aot-stress-fellow-switch
                 "$<TARGET_FILE:emulator-lift-aot>" "${AGE_SECTFIX_EXE}"
                 "${LIFT_STRESS_GAME_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/../../saves"
-                "${CMAKE_CURRENT_SOURCE_DIR}/scripts/plugins/scenario-fellow-switch.ts")
+                "${CMAKE_CURRENT_SOURCE_DIR}/scripts/plugins/routes/scenario-fellow-switch.ts")
     # ★ 2026-11-24 曾登记 `DISABLED TRUE`（两张既有缺口挡路）；2026-11-25 两张单都收口 ⇒ **已删除**。
     #   ⛔ 今后再红就当一个真回归修，⛔ 不要用 `DISABLED` 藏起来（`ctest -N` 里 Disabled 看得见，
     #   但"没跑"与"跑绿了"在输出里长得一样 —— 那正是 AGENTS §12.4 反对的形状）。
@@ -3111,21 +3112,24 @@ target_sources(emulator-lift-runtime PRIVATE
     #   第二个 include `<nlohmann/json.hpp>` 的插件 TU（头同样 PIMPL；值类型在 `runtime/patch_view.h`）。
     src/plugin/plugin_patch_index.cpp
     # ★ S1（2026-11-25）：`--plugin <id|path>` 的**纯**解析器（`^[A-Za-z0-9_-]{1,64}$` 判据 +
-    #   两处非递归根）。⛔ 不查 `lib/`、⛔ 不递归：id 只认"入口在 `scripts/plugins/` 根"的文件。
+    #   白名单根 + 它们的 `routes/`）。⛔ 不查 `lib/`、⛔ 不递归其它子目录：id 只认"入口在
+    #   `scripts/plugins/` 根或 `scripts/plugins/routes/`"的文件。
     #   纯函数（roots 由调用方注入）⇒ pure CTest `plugin-resolve` 直接判，不需要 exe / GPU。
     src/plugin/plugin_search.cpp)
 
 # ★ S1：`--plugin <id>` 的**开发根**（编译期注入源码树，与 `LIFT_UI_SCRIPT_DIR` 同形）。
-#   id 只查 `<exeDir>/scripts/plugins/<id>.js|.ts|.mts`（发行）与 `<本目录>/<id>.js|.ts|.mts`（开发）两处，
-#   ⛔ 不查 `lib/`（那是被 import 的库目录）、⛔ 不递归子目录。
+#   id 查 `<exeDir>/scripts/plugins/<id>.js|.ts|.mts` 与 `<本目录>/<id>...`（发行 / 开发），
+#   以及两者的 `routes/` 子目录（2026-11-28 插件布局 v2）；
+#   ⛔ 不查 `lib/`（那是被 import 的库目录）、⛔ 不递归其它子目录。
 target_compile_definitions(emulator-lift-runtime PUBLIC
     LIFT_PLUGIN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/scripts/plugins")
 
 if(LIFT_BUILD_TESTS)
-    # ★ C2c：`LIFT_PLUGIN_LIB_DIR` = **库**目录（`scripts/plugins/lib`）。QJS 的 import 根是
-    #   **入口文件目录**（`script_quickjs.cpp` 的 `moduleNormalize`）⇒ `tests/plugin_fixtures/*`
-    #   **不能** import 它。★ S1 起 `save.ts` 只是**库**（`loadSave` 等），参考入口拆到
-    #   **根** `scripts/plugins/load-save.ts`（id = `load-save`）；场景入口也都在根（id = 文件名 stem）。
+    # ★ C2c：`LIFT_PLUGIN_LIB_DIR` = **库**目录（`scripts/plugins/lib`）。QJS 的相对 import 按
+    #   文件自身路径解析，允许边界 = **plugin 根**（settings 所在目录）⇒ `routes/` 里的入口用
+    #   `../lib/…`（2026-11-28 插件布局 v2）；`tests/plugin_fixtures/*` 不在该根下 ⇒ 只能 import
+    #   它自己目录里的文件（`imports-settings.js` 走的是 plugin 根里的 `settings.ts`，仍在边界内）。
+    #   ★ 路由入口在 `scripts/plugins/routes/`（id = 文件名 stem）；纯库在 `lib/`。
     #   ⛔ 不复制文件、不另开 lib 子目录。
     # ★ `LIFT_SAVES_DIR`（只给 e2e）：`saves/` 是**只读**复现素材 ⇒ 测试把需要的存档**复制**进
     #   `.tmp/` 下的私有 `--appdata`（照 `apps/emulator-lift/scripts/clean-appdata.sh`），⛔ 不就地写。
@@ -3277,7 +3281,8 @@ endif()
 # ★ 判据（详 `tests/quickts.cpp` 文件头）：① 剩下的发行 `.js`（`ui/*.js` 3 个，module）在 flags 0 与
 #   `JS_EVAL_FLAG_TYPESCRIPT` 下 `JS_WriteObject(BYTECODE|STRIP_SOURCE)` **逐字节相同**；
 #   ② 一组内联 GLOBAL 脚本同上（含 `a < b` / `b > c`、计算字段、static block、模板串）；
-#   ⑧ 发行插件 `plugins/**` 的 12 个 `.ts` 用 `MODULE|COMPILE_ONLY|TYPESCRIPT`（同形 loader）编过；
+#   ⑧ 发行插件 `plugins/**` 的 14 个 `.ts`（根 2 + `routes/` 5 + `lib/` 6 + `lib/scene/` 1）用
+#   `MODULE|COMPILE_ONLY|TYPESCRIPT`（同形 loader）编过；
 #   ③ examples 9/9 用 `MODULE|COMPILE_ONLY|TYPESCRIPT` 编过 + `JS_ResolveModule` 成功
 #   （证明 `import type` 整条擦掉、零 module request）+ 不带 flag 时 9/9 报错；
 #   ④ 一个 `.ts` module 求值并调导出函数；⑤ class 夹具实跑 R1（index signature vs 计算字段）
@@ -3286,7 +3291,7 @@ endif()
 #   `if(LIFT_BUILD_TESTS)` 当透明）。零资产：只读 `scripts/**` 文本，零窗口 / 字体 / 安装树 / LFS。
 # ★ 直接链 `lift-qjs`（⛔ 不链 `emulator-lift-runtime`）：这是**引擎内部**判据，只 include
 #   `quickjs.h`；宿主 TU（`src/ui/script_quickjs.cpp`）仍是唯一的**产品** QJS 边界。
-# ★ 目录宏：测试自己遍历清单（`scripts/ui/*.js` 的 3 个 + `plugins/**` 的 12 个 `.ts` +
+# ★ 目录宏：测试自己遍历清单（`scripts/ui/*.js` 的 3 个 + `plugins/**` 的 14 个 `.ts` +
 #   `plugins/examples/*.ts` 的 9 个）。
 # ★ 变异：`tools/mutate-check.mjs` 的 `quickts-flag-not-read` 把
 #   `quickjs.c` 的 `s->ts = (flags & JS_EVAL_FLAG_TYPESCRIPT) != 0;` 改成 `s->ts = false;`

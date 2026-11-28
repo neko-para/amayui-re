@@ -1,4 +1,4 @@
-// scripts/plugins/scenario-save07-battle.ts —— **可跑样例**：启动到 TITLE → 载入存档 007 → 结束回合 → 決定 → 进战斗
+// scripts/plugins/routes/scenario-save07-battle.ts —— **可跑样例**：启动到 TITLE → 载入存档 007 → 结束回合 → 決定 → 进战斗
 // ★ 测试驱动，**不是发行插件**（分类见 README「目录里哪些是发行内容」）。
 //
 // 这就是「新场景怎么写」的样板：**不重写载入存档那一段**（那是 `save.ts` 的 `loadSave`），
@@ -7,15 +7,14 @@
 //
 // 跑法（cwd = apps/emulator-lift；appdata 必须用 `scripts/clean-appdata.sh` 生成的那一份 ——
 // 它复制 `saves/SAVE07.*` 等，页基 = 0 ⇒ 槽 007 才点得中，见 `scripts/recipes/save07-battle.plan` 头）：
-//   out\emulator-lift-aot.exe --plugin scripts/plugins/scenario-save07-battle.ts ^
+//   out\emulator-lift-aot.exe --plugin scripts/plugins/routes/scenario-save07-battle.ts ^
 //     --game-dir ..\..\links\install --appdata <私有 appdata> ^
 //     --skip-logo --audio off --present window --present-vsync 0 --time-limit 180 --frame-log
 //
-// ★ 为什么本文件必须在 `scripts/plugins/` **根**（S1 起）：宿主 QJS 的 import 根 = **入口文件所在目录**
-//   （`src/ui/script_quickjs.cpp` 的 `moduleNormalize`），且解析结果必须在该根之下（`../` 越根被拒）。
-//   ⇒ 入口在上、库在 `lib/`：本文件 `import "./lib/save.ts"`（向下，合法），
-//     `lib/` 里的库彼此 `./x.ts`（同目录）。⛔ 入口不能住在库的下层（`../lib/...` 会红）。
-//   同一原因：`--plugin` 的 id 只查这个根（非递归）、`lib/` 永远不是 id 目标。
+// ★ 为什么本文件在 `scripts/plugins/routes/`：宿主 QJS 的相对 import **按本文件路径**解析，
+//   允许边界 = **plugin 根**（`scripts/plugins`；见 `src/ui/script_quickjs.cpp` 的
+//   `moduleNormalize`）⇒ 路由入口用 `../lib/...`（向上，允许），越出 plugin 根仍被拒。
+//   `--plugin` 的 id 先查 plugin 根、再查 `routes/`（两处同名 ⇒ exit 2）；`lib/` 永远不是 id 目标。
 // ★ **`expect` 由调用方按预期给**：这里 `['FIELD.BIN']` —— SAVE07 落在**地图**上，
 //   战斗（`BTL.BIN`）是之后由用户动作（结束回合 / 決定）进的，不是载入落点。工具不猜。
 // ★ **三段 = 三次顺序 `await`**（v2）：
@@ -35,10 +34,10 @@
 
 import type { PluginModule, RunCtx, Tick } from "@amayui/lift-plugin";
 
-import { bootToTitle } from "./lib/boot-to-title.ts";
-import { awaitPosition } from "./lib/gates.ts";
-import { hideBattleHelp } from "./lib/guest-globals.ts";
-import { loadSave } from "./lib/save.ts";
+import { bootToTitle } from "../lib/boot-to-title.ts";
+import { awaitPosition } from "../lib/gates.ts";
+import { hideBattleHelp } from "../lib/guest-globals.ts";
+import { loadSave } from "../lib/save.ts";
 import {
     BTL_MAIN_LOOP_HI,
     BTL_MAIN_LOOP_LO,
@@ -46,7 +45,7 @@ import {
     FIELD_MAIN_LOOP_LO,
     SELACT_MAIN_LOOP_HI,
     SELACT_MAIN_LOOP_LO,
-} from "./lib/script-positions.ts";
+} from "../lib/script-positions.ts";
 
 // ★ marker 身份 = **文件名**（含 `.BIN`；C1 的门是精确 `==`，⛔ 不剥后缀）。
 const SCRIPT_FIELD = "FIELD.BIN";

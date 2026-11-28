@@ -17,7 +17,7 @@
 //   · `plugin/js-comparison-unchanged`（S1b）：`.js` 的 `f<a>(b)` 仍是比较（⛔ 不按泛型调用）。
 //   · `plugin/ts-uppercase-ext`（S1b）     ：扩展名判据 ASCII 大小写不敏感（`.TS` / `.MTS`）。
 //   · `control-script/start-on-trigger-chain`：**真库** `scripts/plugins/lib/save.ts`（假读数）；
-//                                            参考入口 = 根 `scripts/plugins/load-save.ts`（S1 拆出）：
+//                                            参考入口 = `scripts/plugins/routes/load-save.ts`（v2 布局）：
 //                                            `bootToTitle` + 载入链（2026-11-21 起 `loadSave`
 //                                            自己**不等 TITLE**；TITLE 门在 `lib/boot-to-title.ts`）：
 //                                            `boot:title` 命中 → `start` 点 LoadData → SAVE → 读点 →
@@ -193,16 +193,17 @@ std::string fixturePath(const std::string& name) {
     return (fs::path(LIFT_PLUGIN_FIXTURES_DIR) / name).string();
 }
 
-// ★ C2c：**真库**目录（`scripts/plugins/lib`）。QJS 的 import 根 = 入口文件目录 ⇒ 夹具不能
-//   import 它。★ S1 起 `lib/save.ts` 只是库（没有 default 导出）；参考入口在**根** `load-save.ts`。
+// ★ C2c：**真库**目录（`scripts/plugins/lib`）。QJS 的相对 import 按文件自身路径解析（边界 =
+//   plugin 根，2026-11-28 起）⇒ 夹具不在 plugin 根下，只能 import 自己目录里的文件。
+//   ★ S1 起 `lib/save.ts` 只是库（没有 default 导出）；路由入口在 `routes/`。
 std::string libPath(const std::string& name) {
     return (fs::path(LIFT_PLUGIN_LIB_DIR) / name).string();
 }
 
-// ★ S1：`--plugin` 的 id 根 = `scripts/plugins/`（`LIFT_PLUGIN_LIB_DIR` 的父目录）。场景入口在根上，
-//   库仍在 `lib/`；`load-save.ts` 是 `lib/save.ts` 的参考入口（id = `load-save`）。
-std::string pluginRootPath(const std::string& name) {
-    return (fs::path(LIFT_PLUGIN_LIB_DIR).parent_path() / name).string();
+// ★ 2026-11-28（插件布局 v2）：**路由入口**目录 = `scripts/plugins/routes/`
+//   （`LIFT_PLUGIN_LIB_DIR` 的兄弟目录）。`load-save.ts` 是 `lib/save.ts` 的参考入口（id = `load-save`）。
+std::string pluginRoutesPath(const std::string& name) {
+    return (fs::path(LIFT_PLUGIN_LIB_DIR).parent_path() / "routes" / name).string();
 }
 
 // 宿主 `fs::path` → UTF-8（`ctx.appdata` 的根参数是 UTF-8；Windows 上不能拿 `.string()`）。
@@ -329,11 +330,11 @@ struct Fixture {
         return loadFile(fixturePath(file), params, host_ops, patch_index_dir);
     }
 
-    // ★ S1：参考入口（config > params > 默认、自带 TITLE 门）在根 `load-save.ts` —— 与 e2e
-    //   同一个文件，⛔ 不复制。
+    // ★ 2026-11-28（插件布局 v2）：参考入口（config > params > 默认、自带 TITLE 门）在
+    //   `routes/load-save.ts` —— 与 e2e 同一个文件，⛔ 不复制。
     bool loadLib(const std::map<std::string, std::string>& params = {},
                  const lift::ui::UiHostOps* host_ops = nullptr) {
-        return loadFile(pluginRootPath("load-save.ts"), params, host_ops);
+        return loadFile(pluginRoutesPath("load-save.ts"), params, host_ops);
     }
 
     // 一个读点（本文件里"读点"的唯一含义）。
@@ -573,10 +574,10 @@ void caseApiSurface() {
 // =====================================================================================
 
 // =====================================================================================
-// `control-script/start-on-trigger-chain`：**真库** `lib/save.ts`（经根入口 `load-save.ts`）+ 假读数走完整条链
+// `control-script/start-on-trigger-chain`：**真库** `lib/save.ts`（经路由入口 `routes/load-save.ts`）+ 假读数走完整条链
 //
 // ★ 2026-11-21 起 `loadSave.start` **不等 TITLE**（前提 = 调用方保证已在 TITLE；TITLE 门搬到了
-//   `lib/boot-to-title.ts`）⇒ 以根入口 `load-save.ts` 当入口时走的是它的**参考入口**（`bootToTitle` + 载入链）：
+//   `lib/boot-to-title.ts`）⇒ 以路由入口 `routes/load-save.ts` 当入口时走的是它的**参考入口**（`bootToTitle` + 载入链）：
 //   `start` arm `boot:title`，命中后才 `click(1070,480)` 并 arm `load:save`。
 //   ⇒ 下面两道 armed-name 断言就是"拆分"的地面真相：TITLE 门属于 boot 链，载入链的第一道门是 SAVE。
 //
@@ -4569,6 +4570,53 @@ void caseMultiRenderIsolate() {
                f.host->lastLogLine().find("render 失败") != std::string::npos);
 }
 
+// =====================================================================================
+// 2026-11-28（插件布局 v2）· QJS 相对 import 的**允许边界 = plugin 根**
+//   ① 真路由入口 `routes/quit-at-title.ts` 用 `../lib/…` ⇒ 必须装载成功
+//      （旧边界 = 入口目录 ⇒ `../` 越根被拒；红了 = 路由入口又只能放回 plugin 根）；
+//   ② 反例：根内的模块 import 到根外（`../../package.json`）⇒ 仍拒绝
+//      （红了 = 边界被放到整棵树 / 文件系统，脚本面能读任意文件）。
+// =====================================================================================
+void caseRoutesRelativeImport() {
+    lift_test::g_current_case = "plugin/routes-relative-import";
+    {
+        Fixture f;
+        const bool loaded = f.loadFile(pluginRoutesPath("quit-at-title.ts"));
+        LIFT_CHECK(loaded);
+        if (!loaded) {
+            std::fprintf(stderr, "  load error: %s\n", f.load_error.c_str());
+        } else {
+            const std::vector<lift::ui::PluginFacet> facets = f.host->facets();
+            LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(facets.size()), 2);  // settings + quit-at-title
+            if (facets.size() == 2) {
+                LIFT_CHECK(facets[1].name == "quit-at-title");
+                LIFT_CHECK(facets[1].has_start);
+                LIFT_CHECK(!facets[1].has_render);
+            }
+        }
+    }
+    lift_test::g_current_case = "plugin/routes-import-escape-rejected";
+    {
+        // ★ 直接给 `makeQuickJsPlugin` 一个"根内路径 + 越根 import"的 source（不落盘、不碰源码树）：
+        //   这与生产 `--plugin <root>/routes/x.ts` 走同一个 loader，只把 specifier 换成逃逸路径。
+        const std::string plugin_root = (fs::path(LIFT_PLUGIN_LIB_DIR).parent_path()).string();
+        std::vector<lift::ui::PluginSource> sources;
+        sources.push_back({(fs::path(plugin_root) / "routes" / "probe.ts").string(),
+                           "import x from '../../package.json';\n"
+                           "registerPlugin({ name: 'probe' });\n",
+                           /*builtin=*/false, plugin_root});
+        lift::ui::PluginLoadOptions opts;
+        opts.origin = sources[0].path;
+        opts.plugin_root = plugin_root;
+        std::string err;
+        const std::unique_ptr<lift::ui::PluginScript> script =
+            lift::ui::makeQuickJsPlugin(sources, opts, &err);
+        LIFT_CHECK(script == nullptr);
+        LIFT_CHECK(err.find("越出") != std::string::npos);
+        LIFT_CHECK(err.find("package.json") != std::string::npos);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -4678,6 +4726,8 @@ int main() {
     caseMultiSameContext();
     caseMultiDependency();
     caseMultiRenderIsolate();
+    // ---- 2026-11-28（插件布局 v2）：routes/ 的相对 import 边界 ----
+    caseRoutesRelativeImport();
     // ---- S2（`hud` 变插件的前置：RenderCtx.profile + 双 loader 等价）----
     return lift_test::finish("plugin-runtime");
 }

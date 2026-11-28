@@ -317,14 +317,21 @@ int main(int argc, char** argv) {
         LIFT_CHECK(r.err.find("找不到 id") != std::string::npos);
         LIFT_CHECK(r.err.find("does-not-exist") != std::string::npos);
         // ★ S1 复审：两个根都要**逐字**点名（只断言"含 scripts/plugins"两条候选都满足 ⇒ 删掉
-        //   任一根仍绿）。候选行 = `<id>.js` 恰 2 次 + 发行根 / 开发根各一条绝对路径。
+        //   任一根仍绿）。★ 2026-11-28（插件布局 v2）：每个根还带 `routes/` 候选 ⇒ `<id>.js`
+        //   恰 4 次（exe 根 / exe routes / dev 根 / dev routes），四行的父目录各一条绝对路径。
         const std::string exe_candidate =
             pathToUtf8(exe.parent_path() / "scripts" / "plugins" / "does-not-exist.js");
+        const std::string exe_routes_candidate =
+            pathToUtf8(exe.parent_path() / "scripts" / "plugins" / "routes" / "does-not-exist.js");
         const std::string dev_candidate = pathToUtf8(fs::path(LIFT_PLUGIN_DIR) / "does-not-exist.js");
+        const std::string dev_routes_candidate =
+            pathToUtf8(fs::path(LIFT_PLUGIN_DIR) / "routes" / "does-not-exist.js");
         const std::string err_norm = normalizedSeparators(r.err);
-        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(countOccurrences(r.err, "does-not-exist.js")), 2);
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(countOccurrences(r.err, "does-not-exist.js")), 4);
         LIFT_CHECK(err_norm.find(normalizedSeparators(exe_candidate)) != std::string::npos);
+        LIFT_CHECK(err_norm.find(normalizedSeparators(exe_routes_candidate)) != std::string::npos);
         LIFT_CHECK(err_norm.find(normalizedSeparators(dev_candidate)) != std::string::npos);
+        LIFT_CHECK(err_norm.find(normalizedSeparators(dev_routes_candidate)) != std::string::npos);
         // 启动前拒绝 ⇒ 一行运行摘要都没有。
         LIFT_CHECK(!hasLineStartingWith(r.out, "stop"));
     }

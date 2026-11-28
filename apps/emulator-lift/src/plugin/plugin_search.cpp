@@ -43,6 +43,23 @@ fs::path candidatePath(const std::string& root, const std::string& file, bool un
     return path;
 }
 
+/**
+ * 路由候选：`<root>[/scripts/plugins]/routes/<file>`（2026-11-28 插件布局 v2）。
+ * ★ `routes/` 是**路由插件**的落点（要单独 `--plugin` 的入口）；纯库仍在 `lib/`，⛔ 不搜。
+ * ★ 仍**非递归**：只认 `routes/` 这一层，⛔ 不往下钻。
+ */
+fs::path routesCandidatePath(const std::string& root, const std::string& file,
+                             bool under_scripts_plugins) {
+    fs::path path = pathFromUtf8(root);
+    if (under_scripts_plugins) {
+        path /= "scripts";
+        path /= "plugins";
+    }
+    path /= "routes";
+    path /= pathFromUtf8(file);
+    return path;
+}
+
 /** 绝对化（失败 ⇒ 原样返回；⛔ 不抛异常 —— 解析器不该把进程带崩）。 */
 std::string absoluteOf(const fs::path& path) {
     std::error_code ec;
@@ -179,15 +196,19 @@ PluginResolveResult resolvePluginSpec(const std::string& spec, const PluginResol
     //   裁决：同一 id 同时有 `.js` / `.ts` ⇒ **`.js` 优先**（`.js` 是历史行为、也是发行件；
     //   `.ts` 是新增能力；⛔ 不静默换源，也⛔ 不报歧义 —— 没有任何读数能判"用户要哪一个"）。
     //   命中第一档就停；前面 0 命中的候选仍进 `searched`（NotFound 的文案要列全试过哪些）。
+    // ★ 2026-11-28（插件布局 v2）：每个扩展名的候选 = 根、`routes/`、开发根、开发 `routes/`
+    //   （`routes/` 是路由插件的落点）。同 id 的根与 `routes/` 都命中 ⇒ 现有 Ambiguous（exit 2）。
     // ⛔ 不查 `lib/`、⛔ 不递归（与之前同一条）。
     const char* const kExtensions[] = {".js", ".ts", ".mts"};
     for (const char* extension : kExtensions) {
         const std::string file_name = spec + extension;
         if (!roots.exe_dir.empty()) {
             push_candidate(absoluteOf(candidatePath(roots.exe_dir, file_name, true)));
+            push_candidate(absoluteOf(routesCandidatePath(roots.exe_dir, file_name, true)));
         }
         if (!roots.dev_dir.empty()) {
             push_candidate(absoluteOf(candidatePath(roots.dev_dir, file_name, false)));
+            push_candidate(absoluteOf(routesCandidatePath(roots.dev_dir, file_name, false)));
         }
         const std::size_t before = result.hits.size();
         collect_hits();

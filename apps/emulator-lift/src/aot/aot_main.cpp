@@ -862,8 +862,8 @@ int main(int argc, char** argv) {
     // S1：`--plugin <id|path>` 的解析（**parse 之后、GPU bring-up 之前**）
     //   ★ 路径形式原样交给 `initFromFile`（cwd 相对 / 绝对 / 装载失败 exit 2）；
     //     ⛔ id 只给 `--plugin`（`--ui` 已删，S3）。
-    //   ★ id 只查两处**非递归**根（`<exeDir>scripts/plugins/` 与编译期 `LIFT_PLUGIN_DIR`），
-    //     ⛔ 不查 `lib/`、⛔ 不递归子目录（用户口径 2026-11-25，比设计报告 A2 更硬）。
+    //   ★ id 只查两处**白名单根**（`<exeDir>scripts/plugins/` 与编译期 `LIFT_PLUGIN_DIR`）及其
+    //     `routes/` 子目录（2026-11-28 插件布局 v2），⛔ 不查 `lib/`、⛔ 不递归其它子目录。
     //   ★ 歧义 / 找不到都 exit 2（⛔ 不静默取第一个）；命中 ⇒ 换成**绝对路径**并打**一行**日志。
     // =====================================================================================
     // =====================================================================================
@@ -948,7 +948,7 @@ int main(int argc, char** argv) {
                 }
                 std::fprintf(stderr,
                              "emulator-lift-aot: --plugin 找不到 id `%s`（exit 2）。搜索过"
-                             "（非递归；⛔ 不查 lib/、不递归子目录）：\n",
+                             "（只查白名单根与它们的 routes/；⛔ 不查 lib/、不递归其它子目录）：\n",
                              resolved.id.c_str());
                 for (const std::string& candidate : resolved.searched) {
                     std::fprintf(stderr, "  %s\n", candidate.c_str());

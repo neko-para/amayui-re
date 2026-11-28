@@ -2,20 +2,21 @@
 /**
  * tools/test/script-map.test.mjs —— "脚本位置 / guest global 只有一个数字真源"的守卫
  *
- * 红了意味着什么（三件都是"变了就是 bug、而且变了**是静默的**"）：
- *   ① `apps/emulator-lift/scripts/plugins/` **两个目录**（根上的入口 `*.ts` 与 `lib/*.ts` 的库）里
+ * 红了意味着什么（三件都是"变了就是 bug、而且变了**是静默的**）：
+ *   ① `apps/emulator-lift/scripts/plugins/` 的三个目录（根 / `lib/` / `routes/`；`lib/scene/` 也扫）里
  *      出现了 `0x…` 字面量 —— 除了两张常量表
  *      （`lib/script-positions.ts` = 脚本内位置；`lib/guest-globals.ts` = guest global 的 id / 位）。
  *      危害不是"难读"：同一段区间被写死在两处之后，改一处读数另一处**照样跑**，只是门不命中 /
  *      点不进窗口 ⇒ 表现成"偶发 gate timeout"，没人能看出是哪份数字过期了。
  *   ② 常量表里的导出**重名**（ES module 同文件重名是语法错，但复制粘贴时很容易造成"以为用了新的、
  *      其实是旧的"的假象；这里按名字查一遍，报错时点名）。
- *   ③ 两个已知消费方（`lib/save.ts` / 根上的 `scenario-save07-battle.ts`）不再 import 常量表 ——
+ *   ③ 两个已知消费方（`lib/save.ts` / `routes/scenario-save07-battle.ts`）不再 import 常量表 ——
  *      那意味着它们把值写成了十进制/字符串形式（钻字面量检查的空子）或者根本没接线。
  *
- * ★ **S1（2026-11-25）起扫两个目录**：入口（`scenario-*.ts` / `load-save.ts`）搬到了 plugin 根，
- *   库（`save.ts` / `script-positions.ts` / `guest-globals.ts` / …）留在 `lib/`。
- *   只扫其中一个 ⇒ 另一个里的裸 `0x…` **静默漏检**（本文件的地板断言就是防这个）。
+ * ★ **S1（2026-11-25）起扫两个目录**：入口搬到了 plugin 根，库留在 `lib/`。
+ * ★ **2026-11-28（插件布局 v2）起扫三个目录 + `lib/scene/`**：路由入口搬进 `routes/`（`--plugin`
+ *   的 id 也按 `routes/` 找），TITLE 按钮坐标抽到 `lib/scene/TITLE.ts`。只扫其中一个 ⇒ 另一个里的
+ *   裸 `0x…` **静默漏检**（本文件的地板断言就是防这个）。`routes/` 只多这一层，⛔ 不递归更深。
  * ★ **必须剥注释再扫**：`save.ts` / `scenario-save07-battle.ts` 的头注释里印着同一批区间
  *   （那是给人看的读数台账）—— 朴素扫描会在"已经改对了"的树上误报。`stripComments()` 同时
  *   认得字符串字面量（`//` 在字符串里不是注释），所以 `save.ts` 里 `"0x" + text` 这类写法不会被当成注释吃掉。
@@ -34,15 +35,17 @@ import { REPO_ROOT } from '../lib/paths.mjs';
 
 const PLUGIN_DIR = path.join(REPO_ROOT, 'apps', 'emulator-lift', 'scripts', 'plugins');
 const LIB_DIR = path.join(PLUGIN_DIR, 'lib');
+const SCENE_DIR = path.join(LIB_DIR, 'scene');
+const ROUTES_DIR = path.join(PLUGIN_DIR, 'routes');
 
 /** 唯一允许出现 `0x…` 的文件（各自是**一张表的真源**；都在 `lib/` 下）。 */
 const HEX_ALLOWED = new Set(['script-positions.ts', 'guest-globals.ts']);
 
-/** 必须 import 常量表的消费方（③）；`dir` 区分根上的入口与 `lib/` 的库。 */
+/** 必须 import 常量表的消费方（③）；`dir` 区分根上的入口 / `lib/` 的库 / `routes/` 的路由。 */
 const CONSUMERS = [
     { dir: LIB_DIR, file: 'save.ts', table: './script-positions.ts' },
-    { dir: PLUGIN_DIR, file: 'scenario-save07-battle.ts', table: './lib/script-positions.ts' },
-    { dir: PLUGIN_DIR, file: 'scenario-save07-battle.ts', table: './lib/guest-globals.ts' },
+    { dir: ROUTES_DIR, file: 'scenario-save07-battle.ts', table: '../lib/script-positions.ts' },
+    { dir: ROUTES_DIR, file: 'scenario-save07-battle.ts', table: '../lib/guest-globals.ts' },
 ];
 
 /**
@@ -107,13 +110,15 @@ export function findHexLiterals(code) {
 }
 
 /**
- * 两个目录下的全部 `.ts`：`{ rel, name, file }`（`rel` 是相对 `scripts/plugins/` 的展示路径）。
+ * 各目录下的全部 `.ts`：`{ rel, name, file }`（`rel` 是相对 `scripts/plugins/` 的展示路径）。
  * ★ 读不到目录 ⇒ 直接抛 —— 路径错了不许变成"0 个文件 ⇒ 恒绿"。
  */
 function pluginFiles() {
     const entries = [];
     for (const [dir, prefix] of [
         [LIB_DIR, 'lib/'],
+        [SCENE_DIR, 'lib/scene/'],
+        [ROUTES_DIR, 'routes/'],
         [PLUGIN_DIR, ''],
     ]) {
         for (const name of fs.readdirSync(dir)) {
@@ -140,20 +145,21 @@ test('script-map/scanner-strips-comments：注释里的 0x 不算，代码里的
     assert.ok(!code.includes('0x999'), '行尾注释没被剥掉');
 });
 
-test('script-map/no-bare-hex：plugins 根 + lib/ 里除两张常量表外不许出现 `0x…` 字面量（剥注释后）', () => {
+test('script-map/no-bare-hex：plugins 根 + lib/ + lib/scene/ + routes/ 里除两张常量表外不许出现 `0x…` 字面量（剥注释后）', () => {
     const files = pluginFiles();
-    // 地板：两个目录都真的扫到了（路径错 / 后缀变 / 漏扫一个目录 ⇒ 不许空扫描变绿）。
-    assert.ok(files.length >= 7, `只扫到 ${files.length} 个 .ts（${PLUGIN_DIR}）—— 路径 / 后缀变了？`);
+    // 地板：四个目录都真的扫到了（路径错 / 后缀变 / 漏扫一个目录 ⇒ 不许空扫描变绿）。
+    assert.ok(files.length >= 10, `只扫到 ${files.length} 个 .ts（${PLUGIN_DIR}）—— 路径 / 后缀变了？`);
     const names = new Set(files.map((f) => f.rel));
     assert.ok(names.has('lib/save.ts'), `lib/ 里没有 save.ts：${[...names].join(', ')}`);
     assert.ok(
         names.has('lib/script-positions.ts') && names.has('lib/guest-globals.ts'),
         `lib/ 里没有常量表：${[...names].join(', ')}`,
     );
-    // ★ 根上的入口必须真的被扫到（S1 的移动就是把入口搬到这里；漏扫 ⇒ 整个根目录静默失守）。
+    assert.ok(names.has('lib/scene/TITLE.ts'), `lib/scene/ 里没有 TITLE.ts：${[...names].join(', ')}`);
+    // ★ 路由入口必须真的被扫到（v2 的移动就是把入口搬到这里；漏扫 ⇒ 整个 routes/ 目录静默失守）。
     assert.ok(
-        names.has('scenario-save07-battle.ts') && names.has('load-save.ts'),
-        `plugins 根上没扫到已知入口：${[...names].join(', ')}`,
+        names.has('routes/scenario-save07-battle.ts') && names.has('routes/load-save.ts'),
+        `routes/ 里没扫到已知入口：${[...names].join(', ')}`,
     );
 
     const violations = [];

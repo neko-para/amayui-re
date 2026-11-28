@@ -233,8 +233,8 @@ struct Impl {
     std::string origin;  // 错误里的文件名（hud 回退脚本路径 / `builtin:hud`）
 
     // ---- ES module（只在 module 路径启用；classic 路径连 loader 都不装 ⇒ 旧语义不变）----
-    // ★ 单入口（classic / hud 回退）只有一个根；多入口插件 = 每个入口目录 + settings 目录的**并集**
-    //   （依赖 import 只在这几个根之下；`settings` 与用户插件可以不同目录）。
+    // ★ 单入口（classic / hud 回退）只有一个根；多入口插件 = **plugin 根**（若有，2026-11-28 起）
+    //   + 每个入口目录的并集（外部路径 / 夹具的兜底）。相对 import 仍按 base 的目录解析。
     std::vector<std::string> module_roots;
     bool module_entry_is_path = false;                 // origin 是文件路径（而不是 `builtin:hud`）
     std::map<std::string, std::string> module_sources;    // 归一化 module 名 → 源码（只为错误定位）
@@ -1572,7 +1572,7 @@ char* moduleNormalize(JSContext* ctx, const char* base_name, const char* module_
             if (!roots.empty()) roots += " / ";
             roots += root;
         }
-        return reject("拒绝 import '" + name + "'：解析结果越出 UI 根目录（" + roots + "）");
+        return reject("拒绝 import '" + name + "'：解析结果越出允许的 import 根目录（" + roots + "）");
     }
     // 同一条 specifier 的首次导入点（只用于 loader 读文件失败时的错误定位）。
     if (impl->module_import_at.find(resolved) == impl->module_import_at.end()) {
@@ -6564,10 +6564,27 @@ std::unique_ptr<PluginScript> makeQuickJsPlugin(const std::vector<PluginSource>&
         }
     }
 
-    // ---- module loader：每个入口的目录都是合法的 import 根（settings 与用户插件可不同目录） ----
+    // ---- module loader：允许边界 = plugin 根（若有）∪ 每个入口的目录（兜底） ----
+    // ★ 2026-11-28（插件布局 v2）：`routes/` 里的路由入口要能 `import "../lib/x.ts"` ⇒ 边界从
+    //   "入口所在目录" 放宽到 **plugin 根**（生产 = settings 所在目录，即 `scripts/plugins`）。
+    //   ⛔ 解析语义没变：`moduleNormalize` 仍以 **base_name 的目录**为基准，这里只是"落在哪个根
+    //   之内"的判据变宽；越出 plugin 根仍拒。
+    // ★ 每个 entry 的目录仍进 roots（兜底）：外部路径 / 测试夹具不在 plugin 根下，靠它自己的目录；
+    //   `PluginSource::root` 非空时按它声明（`initFromFiles` 对根下的 entry 填 plugin 根）。
     impl->module_entry_is_path = true;
+    const auto push_module_root = [&impl](const std::string& root) {
+        if (root.empty()) return;
+        const std::string normalized = normalizePath(root);
+        if (normalized.empty()) return;
+        for (const std::string& seen : impl->module_roots) {
+            if (seen == normalized) return;
+        }
+        impl->module_roots.push_back(normalized);
+    };
+    push_module_root(opts.plugin_root);
     for (const PluginSource& source : sources) {
-        impl->module_roots.push_back(pathDirName(source.path));
+        push_module_root(source.root);
+        push_module_root(pathDirName(source.path));
         impl->module_sources[source.path] = source.source;
     }
     JS_SetModuleLoaderFunc(impl->rt, moduleNormalize, moduleLoad, impl.get());
@@ -6629,7 +6646,7 @@ std::unique_ptr<PluginScript> makeQuickJsPlugin(const std::vector<PluginSource>&
 std::unique_ptr<PluginScript> makeQuickJsPlugin(const std::string& source, const PluginLoadOptions& opts,
                                                 std::string* err) {
     std::vector<PluginSource> sources;
-    sources.push_back({opts.origin, source, false});
+    sources.push_back({opts.origin, source, false, std::string()});
     return makeQuickJsPlugin(sources, opts, err);
 }
 
