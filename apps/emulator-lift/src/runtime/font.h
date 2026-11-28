@@ -23,6 +23,7 @@
 #include <string_view>
 #include <vector>
 
+#include "runtime/font_face.h"
 #include "runtime/handles.h"
 #include "runtime/memory.h"
 #include "runtime/surface.h"
@@ -64,6 +65,14 @@ constexpr BaselineLiftRow kBaselineLiftBySize[] = {
 struct FontConfig {
     std::string regular_path;      // 宿主常规字体（CMake 注入 `LIFT_HOST_FONT_PATH`）
     std::string bold_path;         // 同上 `-Bold.ttf`（空 = 由 regular_path 派生）
+    // ★ **第二主 face**（日文；`--jp-font <绝对路径>`，空 = 未配置）：只服务插件绘制面的
+    //   `ctx.draw.*` 的 `style.font:"jp"`（`Element.font_face`），⛔ 不改变宿主主 face 的
+    //   路径 / 度量 / 缓存 / 基线补偿，也⛔ 不参与 GDI（`gdi*`）路径。
+    //   · 空 = 未配置 ⇒ `font:"jp"` 退回宿主 face（同字宽、不崩）；
+    //   · 文件不存在 / 无法解析 ⇒ 首次使用时一行 warn + 退回宿主 face（可观测面 =
+    //     `FontEngine::fontFileAvailable(…, FontFace::Jp)`）。
+    //   · 绝对路径由 CLI 校验（⛔ 不默认猜路径；不做相对路径解析）。
+    std::string jp_path;
     int baseline_lift = kBaselineLift;  // 补偿量：默认字号的目标值 / `by_size=false` 的全字号常量（0 = 关）
     // ★ `true`（缺省）= 按字号查 `kBaselineLiftBySize`（小字号 1、其余 `baseline_lift`）；
     //   `false` = 旧行为（全字号恒 `baseline_lift`，A/B 对照用）；`baseline_lift == 0` 恒关（逐字号 0）。
@@ -215,17 +224,24 @@ public:
     //   ★ `origin_y` 已含宿主基线补偿 `FontConfig::baseline_lift`（`kBaselineLift`）：**位移在 origin，
     //     不在度量** —— 这样 `gmptGlyphOrigin.y` 与 guest 自己算的基线一起把墨迹抬 N px，而
     //     `tmAscent` / 行高仍是 FT 真值（⛔ 不动 guest 的行距）。
-    bool glyph(char32_t cp, int pixel_size, bool bold, GlyphMask* out);
+    //   ★ `face` 缺省 `Host` ⇒ 所有既有调用（GDI / HUD / 经典 `ui.text`）逐字不变；
+    //     `Jp` 只在插件 `ctx.draw.*` 的 `style.font:"jp"` 上由 UI 层显式传入。
+    //     `Jp` 不可用（未配置 / 文件不存在 / 解析失败）⇒ **退回 Host**（不是失败，不崩）。
+    bool glyph(char32_t cp, int pixel_size, bool bold, GlyphMask* out, FontFace face = FontFace::Host);
 
     // 由 FT face 的 `size` 算 TEXTMETRICA 要的几格（tmHeight/tmAscent/tmDescent/...）。
     //   ★ 结果按 `(clamp 后像素字号, bold, 字体路径)` 缓存（上限 64 条，到顶整表 clear）。
     //   **只出 FT 派生段**：`weight` / `italic` / `underlined` / `struck_out` 不在这里，也不进键 ——
     //   它们由 `GdiFontDesc` 派生，只由 `gdiTextMetrics` 每次覆盖（唯一一处；⛔ 别在这里再写一遍：
     //   两处写同一字段时删掉任一处守卫都照样绿）。`setSyntheticForTest` / `fontSetConfig` 会清表（见 .cpp）。
-    bool metrics(int pixel_size, bool bold, HostTextMetrics* out);
+    //   ★ `face` 与 `glyph` 同一口径（缺省 Host；Jp 不可用 ⇒ 退回 Host 的度量）。
+    bool metrics(int pixel_size, bool bold, HostTextMetrics* out, FontFace face = FontFace::Host);
 
-    // 诊断 / assets 测试：宿主字体文件在不在（不加载）
-    bool fontFileAvailable(bool bold) const;
+    // 诊断 / assets 测试：某个主 face 可用（不栅格化）。
+    //   · `Host`：宿主字体文件在不在（**不加载**；既有语义逐字不变）。
+    //   · `Jp`：`jp_path` 非空 **且** 文件在 **且** FreeType 能解析（未配置 / 不存在 / 坏文件都 false）。
+    //   ★ 只有宿主侧能问（⛔ 不暴露给插件；插件面只有 `style.font` 的选择）。
+    bool fontFileAvailable(bool bold, FontFace face = FontFace::Host) const;
 
 private:
     std::unique_ptr<Impl> impl_;

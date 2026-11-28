@@ -28,7 +28,7 @@
 //   ⑦ ts-flag-load-bearing（S1 复审 I1 的阳性对照）：带类型注解的片段 flags 0 必须报错、
 //      TYPESCRIPT 必须求值成功（default = 42）；另一个两腿都能编的片段（`f<a>(b)`）两腿
 //      字节码必须**不同** ⇒ `s->ts=false` 的变异会当场打红，而不是只靠 examples 用例兜底。
-//   ⑧ ts-plugins-compile（2026-11-28 T1）：`scripts/plugins/**` 的 **12 个发行 `.ts`** 用
+//   ⑧ ts-plugins-compile（2026-11-28 T1）：`scripts/plugins/**` 的 **13 个发行 `.ts`** 用
 //      `MODULE|COMPILE_ONLY|TYPESCRIPT` + 同形 module loader 编译；失败即红。
 //
 // ★ 顶层无条件注册（`if(LIFT_BUILD_TESTS)` 之外还有一层透明条件）⇒ **pure** 档
@@ -282,7 +282,8 @@ void expectIdentical(const char* what, const CompileResult& off, const CompileRe
 // ---------------------------------------------------------------------------------------
 // ① 剩下的发行 .js（全部是 ES module；经 `rg '^\s*(import|export)\s'` 取证）
 //   ★ 2026-11-28：v1 的 `plugins/lib/chains.js`（`route`）已随插件 v2 迁移删除；同一批里
-//     12 个发行插件又迁到 `.ts`（宿主直接装载，见 `ts-plugins-compile`）⇒ 本清单只剩 `ui/*.js`。
+//     12 个发行插件迁到 `.ts`（宿主直接装载，见 `ts-plugins-compile`），本轮又新增
+//     `adv-jp-hover.ts`（现 13 个）⇒ 本清单只剩 `ui/*.js`。
 // ---------------------------------------------------------------------------------------
 constexpr const char* kLiftScripts[] = {
     "ui/hud.js",
@@ -418,7 +419,7 @@ void caseTsExamplesCompile() {
 }
 
 // ---------------------------------------------------------------------------------------
-// ⑧ 发行插件 `.ts`（12 个）：`MODULE|COMPILE_ONLY|TYPESCRIPT` 必须编过（带同形 module loader）。
+// ⑧ 发行插件 `.ts`（13 个）：`MODULE|COMPILE_ONLY|TYPESCRIPT` 必须编过（带同形 module loader）。
 //   ★ 2026-11-28（T1）：插件从 `.js` 迁到 `.ts` ⇒ ① 的清单不再覆盖它们；这里补上"引擎能读"的判据。
 //   ★ 为什么带 loader：`load-save.ts` / `scenario-*.ts` 有**运行期** import（`./lib/x.ts`），
 //     `JS_Eval(MODULE|COMPILE_ONLY)` 会 `js_resolve_module()` ⇒ 没有 loader 就只报 "could not load module"，
@@ -427,12 +428,13 @@ void caseTsExamplesCompile() {
 //     （发行插件本来就有运行期 import，见文件头 ③ 的说明）。
 // ---------------------------------------------------------------------------------------
 constexpr const char* kPluginTs[] = {
-    "plugins/field-point-visible.ts",    "plugins/load-save.ts",
-    "plugins/quit-at-title.ts",          "plugins/scenario-fellow-switch.ts",
-    "plugins/scenario-save07-battle.ts", "plugins/scenario-save10-field.ts",
-    "plugins/lib/boot-to-title.ts",      "plugins/lib/gates.ts",
-    "plugins/lib/guest-globals.ts",      "plugins/lib/save.ts",
-    "plugins/lib/script-positions.ts",   "plugins/lib/settings.ts",
+    "plugins/adv-jp-hover.ts",           "plugins/field-point-visible.ts",
+    "plugins/load-save.ts",              "plugins/quit-at-title.ts",
+    "plugins/scenario-fellow-switch.ts", "plugins/scenario-save07-battle.ts",
+    "plugins/scenario-save10-field.ts",  "plugins/lib/boot-to-title.ts",
+    "plugins/lib/gates.ts",              "plugins/lib/guest-globals.ts",
+    "plugins/lib/save.ts",               "plugins/lib/script-positions.ts",
+    "plugins/lib/settings.ts",
 };
 
 void caseTsPluginsCompile() {
@@ -455,7 +457,7 @@ void caseTsPluginsCompile() {
             ++compiled;
         }
     }
-    LIFT_CHECK_EQ_I64(compiled, 12);
+    LIFT_CHECK_EQ_I64(compiled, 13);
 }
 
 // ---------------------------------------------------------------------------------------

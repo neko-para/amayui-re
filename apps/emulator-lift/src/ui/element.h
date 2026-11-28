@@ -14,6 +14,8 @@
 #include <utility>
 #include <vector>
 
+#include "runtime/font_face.h"  // FontFace（host / jp 两个主 face；零依赖的极小头）
+
 namespace lift::ui {
 
 // RGBA8（不透明底 + 亮字是 M0 HUD 的两种颜色；`ui/raster.cpp` 只写这两种值，便于像素判据）。
@@ -45,6 +47,10 @@ struct Element {
     std::string key;
     int font_size = 16;      // Text 的参考像素字号（D5：实际 = round(size*s)，按最终像素重绘）
     bool bold = false;       // Text 是否用粗体 face
+    // ★ 主 face 选择器（C 片）：缺省 `Host` = 宿主 Amayui CN（**与改动前逐字节相同**）；
+    //   `Jp` = 第二主 face（`--jp-font`），只由插件 `ctx.draw.*` 的 `style.font:"jp"` 产生。
+    //   Rect 忽略它（没有文本）；未知字体值在 JS 边界就是 TypeError（⛔ 到不了这里）。
+    lift::FontFace font_face = lift::FontFace::Host;
     Color fill{0, 0, 0, 255};   // Rect 填充（Text 的底色由下层 Rect 提供）
     Color color{255, 255, 255, 255};  // Text 前景
     int z = 0;               // 绘制序：z 升序、同 z 按 seq 升序（稳定；M0 全 0）

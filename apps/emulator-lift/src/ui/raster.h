@@ -21,9 +21,11 @@
 namespace lift::ui {
 
 // 一行文本在给定**最终像素**字号下的宽 / 高（rasterize 与 hud 共用这一份度量）。
-// 宽 = Σ `glyph.advance`，高 = `metrics.height`。false = 宿主字体不可用（err 必须填）。
+// 宽 = Σ `glyph.advance`，高 = `metrics.height`。false = 字体不可用（err 必须填）。
+// ★ `face` 缺省 `Host`（既有调用逐字不变）；插件 `ctx.draw.measure(...,{font:"jp"})` 显式传 `Jp`。
+//   `Jp` 不可用（未配置 / 文件不存在 / 解析失败）⇒ `FontEngine` 退回 Host ⇒ 同字宽、不崩。
 bool measureText(const std::string& text, int pixel_size, bool bold, FontEngine& font, int* w, int* h,
-                 std::string* err);
+                 std::string* err, FontFace face = FontFace::Host);
 
 // ---------------------------------------------------------------------------------------
 // 命中区与 `rasterize` **共用**的两份纯算术（`REQ-01M7QF01A00F9946DX0GPH23JQ` 切片 2 后半）

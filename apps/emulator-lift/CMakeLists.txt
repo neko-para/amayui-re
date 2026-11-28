@@ -3093,6 +3093,9 @@ target_sources(emulator-lift-runtime PRIVATE
     # ★ 2026-11-25：`ctx.config`（`<--appdata>/plugin-config.json`）的宿主实现。**唯一** include
     #   `<nlohmann/json.hpp>` 的插件 TU（头是 PIMPL；`runtime/config.h` 只有中立值类型）。
     src/plugin/plugin_config.cpp
+    # ★ 2026-11-28（B 片）：`ctx.patch` 的 ADV 日文反查索引（manifest 白名单 + 逐脚本懒加载）。
+    #   第二个 include `<nlohmann/json.hpp>` 的插件 TU（头同样 PIMPL；值类型在 `runtime/patch_view.h`）。
+    src/plugin/plugin_patch_index.cpp
     # ★ S1（2026-11-25）：`--plugin <id|path>` 的**纯**解析器（`^[A-Za-z0-9_-]{1,64}$` 判据 +
     #   两处非递归根）。⛔ 不查 `lib/`、⛔ 不递归：id 只认"入口在 `scripts/plugins/` 根"的文件。
     #   纯函数（roots 由调用方注入）⇒ pure CTest `plugin-resolve` 直接判，不需要 exe / GPU。
@@ -3148,6 +3151,18 @@ if(LIFT_BUILD_TESTS)
     add_test(NAME plugin-config COMMAND lift-plugin-config)
     # 只读文件探针在"文件系统不把只读位当不可写"的环境（如 root）不可判定 ⇒ LIFT_SKIP（77）。
     set_tests_properties(plugin-config PROPERTIES SKIP_RETURN_CODE 77)
+
+    # ---- `plugin-patch-index`：`ctx.patch` 的索引加载 / 查询 / 失败口径（B 片，pure）------------
+    # ★ 判据（详 `tests/plugin_patch_index.cpp` 文件头）：manifest 白名单 · 懒加载 · 有效
+    #   lookup/group（含 furigana / 空页）· pos 不在 · 脚本不在 manifest · 坏 JSON / 缺文件 ⇒
+    #   整份不可用 + reason 点名文件 · 坏 manifest / 缺 dir / 路径注入。
+    # ★ 只用 `tests/plugin_fixtures/adv-index/` 的小索引 + 宿主临时目录 ⇒ **⛔ 不依赖 `dist/`**；
+    #   顶层无条件注册 = pure 档（`AGENTS.md` §12.4）。
+    add_executable(lift-plugin-patch-index tests/plugin_patch_index.cpp)
+    target_link_libraries(lift-plugin-patch-index PRIVATE emulator-lift-runtime)
+    target_compile_definitions(lift-plugin-patch-index PRIVATE
+        LIFT_PLUGIN_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/plugin_fixtures")
+    add_test(NAME plugin-patch-index COMMAND lift-plugin-patch-index)
 
     add_executable(lift-plugin-headless tests/plugin_e2e.cpp)
     target_link_libraries(lift-plugin-headless PRIVATE emulator-lift-runtime lift-test-support)

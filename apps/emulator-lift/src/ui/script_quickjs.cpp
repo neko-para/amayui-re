@@ -1931,7 +1931,7 @@ public:
 //   ⇒ 一个同时带 `export default` 与 `globalThis.render` 的文件，行为不随实现漂。
 //
 // ★ **`ctx` 是每次回调新建的值对象**（`Tick.now` 是命中那一拍的快照，D-C2-7）：
-//   RunCtx 的成员 = `at/once/waitAny/task/off/delay/finish/quit/fail/config/appdata/read/params/profile`；
+//   RunCtx 的成员 = `at/once/waitAny/task/off/delay/finish/quit/fail/config/appdata/patch/read/params/profile`；
 //   ⛔ **没有** `draw`（C2b 只装在 RenderCtx 上）、`run`/`dispatch`（C5）、
 //   `sample`/`screenshot`（永远不做）、`edit`/`input`（guest 写只走 `Tick`）。
 //   `api-surface` 用例断言这些**缺席**（不是"有但抛"）。
@@ -2058,6 +2058,9 @@ JSValue jsTickInputUp(JSContext*, JSValueConst, int, JSValueConst*);
 JSValue jsTickInputStatus(JSContext*, JSValueConst, int, JSValueConst*);
 JSValue jsTickPatch(JSContext*, JSValueConst, int, JSValueConst*);
 JSValue jsCtxReadGlobalGet(JSContext*, JSValueConst, int, JSValueConst*);
+// ---- B 片：`ctx.patch.*`（ADV 日文反查索引；只 RunCtx）----
+JSValue jsCtxPatchLookup(JSContext*, JSValueConst, int, JSValueConst*);
+JSValue jsCtxPatchGroup(JSContext*, JSValueConst, int, JSValueConst*);
 // ---- S2b：异步面（`once` 返回 Promise；`task` 登记一个协程）----
 JSValue jsCtxOnce(JSContext*, JSValueConst, int, JSValueConst*);
 // ---- P0：`ctx.delay(ms)` → `Promise<void>`（墙钟；NON-DIFFABLE；由泵推进）----
@@ -2301,6 +2304,28 @@ bool buildRunCtx(Impl& impl, Value* out) {
         if (ok) ok = defineReadOnly(ctx, obj.raw(), "appdata", std::move(appdata));
         if (!ok) qjs::clearException(ctx);
     }
+    // ---- patch = { available, reason?, lookup, group }（ADV 日文反查；**只 RunCtx**）----
+    //   ★ 索引 = `dist/adv-overlay/**`（生成物；宿主按 `(script,pos)` 懒加载）。没给
+    //     `--overlay-index` / 索引坏 ⇒ `available=false` + `lookup/group` 返回 undefined
+    //     （⛔ 不崩、⛔ 不编 group）；参数类型错仍是 TypeError（与索引可用性无关）。
+    //   ★ `reason` 只在有话说时给（不可用原因 / manifest 有 mismatch 的提示）—— d.ts 是可选项。
+    if (ok) {
+        Value patch = qjs::newObject(ctx);
+        ok = !patch.isException();
+        lift::ui::PluginCallHost* host = impl.call_host;
+        const bool available = host != nullptr && host->patchAvailable();
+        if (ok) ok = defineReadOnly(ctx, patch.raw(), "available", qjs::newBool(ctx, available));
+        if (ok && host != nullptr) {
+            const std::string reason = host->patchReason();
+            if (!reason.empty()) {
+                ok = defineReadOnly(ctx, patch.raw(), "reason", qjs::newString(ctx, reason));
+            }
+        }
+        if (ok) ok = setFunction(ctx, patch.raw(), "lookup", jsCtxPatchLookup, 2, nullptr);
+        if (ok) ok = setFunction(ctx, patch.raw(), "group", jsCtxPatchGroup, 2, nullptr);
+        if (ok) ok = defineReadOnly(ctx, obj.raw(), "patch", std::move(patch));
+        if (!ok) qjs::clearException(ctx);
+    }
     // ---- config = { available, domain(id) }（域式 JSON 配置；**RunCtx**）----
     //   ★ `--overlay` 的经典回退 HUD 用同一个桥、同一份 JS 形状（`host.config`，D2）；
     //     ★ 2026-11-26 起 **`RenderCtx` 也有 `config`**（父级裁决：7→8 成员）——
@@ -2406,7 +2431,9 @@ bool rejectUnsupportedStyle(JSContext* ctx, JSValueConst style, const char* cons
 // `stroke` / `width` / `alpha` 在**两种** style 上都没有表示；`align` 只在 text/measure 的
 // `TextStyle` 里出现（d.ts 的 `DrawStyle` 没有它）。★ S2：`key` 只对 rect 有意义（命中区），
 // 在 text/measure 上传它 ⇒ 同样响亮 TypeError。
-const char* const kRectBlockedStyle[] = {"stroke", "width", "alpha", nullptr};
+// ★ C：`font` 只对 text/measure 有意义（选主 face）；在 rect 上传它 ⇒ 同样 TypeError
+//   （d.ts 的 `DrawStyle.font` 对 rect 的"声明之外"用同一条边界处理，与 text 的 `key` 对称）。
+const char* const kRectBlockedStyle[] = {"stroke", "width", "alpha", "font", nullptr};
 const char* const kTextBlockedStyle[] = {"stroke", "width", "alpha", "align", "key", nullptr};
 
 // `style.fill`（可选；缺省 = `dflt`）。★ 复用 `parseColor`（唯一色解析；⛔ 不写第二份）。
@@ -2454,6 +2481,44 @@ bool readStyleSize(JSContext* ctx, JSValueConst style, std::int32_t* out, std::s
     }
     *out = size;
     return true;
+}
+
+// `style.font`（C 片；可选；缺省 "host"）：`"host"` | `"jp"`，**未知值 ⇒ TypeError**。
+//   · `"host"` = 宿主主 face（Amayui CN；与不写 `font` 逐字相同）；
+//   · `"jp"`   = 第二主 face（`--jp-font`）；未配置 / 文件坏了 ⇒ 宿主侧**退回 Host**（不崩，
+//     也不抛错 —— "第二套字体缺席"是环境问题，⛔ 不该让整帧 render 失败）。
+//   ★ 严格判据：非字符串 / 其他字符串都**不接受**（与 `stroke`/`align` 的"声明之外不接受"同一条）。
+bool readStyleFont(JSContext* ctx, JSValueConst style, lift::FontFace* out, std::string* why) {
+    Value v = qjs::getProperty(ctx, style, "font");
+    if (v.isException()) {
+        qjs::clearException(ctx);
+        *why = "style.font 读取失败";
+        return false;
+    }
+    if (v.isUndefined()) {
+        *out = lift::FontFace::Host;
+        return true;
+    }
+    if (!v.isString()) {
+        *why = "style.font 必须是 \"host\" 或 \"jp\"";
+        return false;
+    }
+    std::string text;
+    if (!qjs::toString(ctx, v.raw(), &text)) {
+        qjs::clearException(ctx);
+        *why = "style.font 无法转成 UTF-8 字符串";
+        return false;
+    }
+    if (text == "host") {
+        *out = lift::FontFace::Host;
+        return true;
+    }
+    if (text == "jp") {
+        *out = lift::FontFace::Jp;
+        return true;
+    }
+    *why = "style.font 只能是 \"host\" / \"jp\"（收到 `" + text + "`）";
+    return false;
 }
 
 // `ctx.draw.rect(x, y, w, h, style?)` → `UiBuilder::rect`（`style.fill` 映射；其余见上）。
@@ -2523,6 +2588,7 @@ JSValue jsCtxDrawText(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSVal
         std::int32_t size = 16;
         Color color{255, 255, 255, 255};
         bool bold = false;
+        lift::FontFace font_face = lift::FontFace::Host;
         if (argc >= 4 && !JS_IsUndefined(argv[3]) && !JS_IsNull(argv[3])) {
             if (!JS_IsObject(argv[3])) return JS_ThrowTypeError(ctx, "ctx.draw.text: style 必须是对象");
             if (!rejectUnsupportedStyle(ctx, argv[3], kTextBlockedStyle)) return JS_EXCEPTION;
@@ -2537,8 +2603,13 @@ JSValue jsCtxDrawText(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSVal
             if (!readBool(ctx, argv[3], "bold", false, &bold, &why)) {
                 return JS_ThrowTypeError(ctx, "ctx.draw.text: %s", why.c_str());
             }
+            // ★ C：`style.font`（缺省 host；未知值 TypeError）→ `Element.font_face`。
+            if (!readStyleFont(ctx, argv[3], &font_face, &why)) {
+                return JS_ThrowTypeError(ctx, "ctx.draw.text: %s", why.c_str());
+            }
         }
-        impl->builder->text(x, y, std::move(text), size, color, bold, 0);
+        Element& element = impl->builder->text(x, y, std::move(text), size, color, bold, 0);
+        element.font_face = font_face;
         return JS_UNDEFINED;
     } catch (...) {
         return JS_ThrowTypeError(ctx, "ctx.draw.text: 宿主异常（C++ exception at script boundary）");
@@ -2567,6 +2638,7 @@ JSValue jsCtxDrawMeasure(JSContext* ctx, JSValueConst /*this_val*/, int argc, JS
         }
         std::int32_t size = 16;
         bool bold = false;
+        lift::FontFace font_face = lift::FontFace::Host;
         std::string why;
         if (argc >= 2 && !JS_IsUndefined(argv[1]) && !JS_IsNull(argv[1])) {
             if (!JS_IsObject(argv[1])) return JS_ThrowTypeError(ctx, "ctx.draw.measure: style 必须是对象");
@@ -2579,11 +2651,15 @@ JSValue jsCtxDrawMeasure(JSContext* ctx, JSValueConst /*this_val*/, int argc, JS
             if (!readBool(ctx, argv[1], "bold", false, &bold, &why)) {
                 return JS_ThrowTypeError(ctx, "ctx.draw.measure: %s", why.c_str());
             }
+            // ★ C：`style.font`（与 `ctx.draw.text` 同一份解析；未知值 TypeError）。
+            if (!readStyleFont(ctx, argv[1], &font_face, &why)) {
+                return JS_ThrowTypeError(ctx, "ctx.draw.measure: %s", why.c_str());
+            }
         }
         int width = 0;
         int height = 0;
         std::string merr;
-        if (!measureText(text, size, bold, *impl->font, &width, &height, &merr)) {
+        if (!measureText(text, size, bold, *impl->font, &width, &height, &merr, font_face)) {
             return JS_ThrowTypeError(ctx, "ctx.draw.measure: 宿主字体度量失败：%s", merr.c_str());
         }
         Value out = qjs::newObject(ctx);
@@ -5091,6 +5167,208 @@ JSValue jsCtxAppDataStat(JSContext* ctx, JSValueConst /*this_val*/, int argc, JS
         return out.take();
     } catch (...) {
         return JS_ThrowTypeError(ctx, "ctx.appdata.stat: 宿主异常（C++ exception at script boundary）");
+    }
+}
+
+// =======================================================================================
+// `ctx.patch`（B 片）：ADV 日文反查索引的 RunCtx 面
+//
+// 合同：`docs/03-emulator/plugin-runtime.md`；索引真源 = `tools/adv-overlay-index.md`。
+// 形状：`{ available, reason?, lookup(script,pos), group(script,id) }`（d.ts 的 `PatchApi`）。
+// `group()` 的一页 = `{id, japanese, furigana, tokens, sites}`：`tokens` 是 schema v2 的主字段
+// （按基线页内行序的 `{kind:"text",text}` / `{kind:"ruby",word,reading}`），`japanese` / `furigana`
+// 是兼容投影（只有 show-text / 只有振り仮名；⛔ 插件别再 `japanese.join("")`，那会丢主词）。
+//
+// ★ 只 RunCtx：两个 trampoline 都过 `runSideAllowed`（存下来的 RunCtx 在 render 里 TypeError）。
+// ★ 参数类型错 ⇒ TypeError（script 非空 string、pos/id 是 uint32）；索引不可用 ⇒ `undefined`
+//   （⛔ 不抛 —— "没有索引"是正常状态，与"参数写错"必须分开）。
+// ★ 宿主段包 `HostPause`（同 `ctx.appdata.stat`）：懒加载 + JSON parse 是宿主 I/O，不计用户 2 ms。
+// ★ 返回的 group 是**拷贝**（`PatchGroup` 由宿主填完交出去）：之后宿主清缓存也不会悬垂。
+// =======================================================================================
+
+// `script` 参数：必须是**非空字符串**（⛔ 不收 `String(x)` 强转的数字 / 对象）。
+bool readPatchScriptArg(JSContext* ctx, JSValueConst v, std::string* out) {
+    if (!JS_IsString(v)) return false;
+    if (!qjs::toString(ctx, v, out)) {
+        qjs::clearException(ctx);
+        return false;
+    }
+    return !out->empty();
+}
+
+// `pos` / `id` 参数：必须是非负**整数**且 <= 0xFFFFFFFF（1.5 / -1 / NaN / 字符串都 ⇒ TypeError）。
+bool readPatchU32Arg(JSContext* ctx, JSValueConst v, std::uint32_t* out) {
+    // ★ 先判**数字**：`qjs::toDouble` 走 ToNumber ⇒ `"100"` 会被静默接受；d.ts 是 number。
+    if (!JS_IsNumber(v)) return false;
+    double d = 0.0;
+    if (!qjs::toDouble(ctx, v, &d) || !std::isfinite(d) || d < 0.0 || d > 4294967295.0 ||
+        std::trunc(d) != d) {
+        qjs::clearException(ctx);
+        return false;
+    }
+    *out = static_cast<std::uint32_t>(d);
+    return true;
+}
+
+bool appendArrayValue(JSContext* ctx, JSValueConst array, std::uint32_t index, Value value) {
+    if (JS_DefinePropertyValueUint32(ctx, array, index, value.take(),
+                                     JS_PROP_ENUMERABLE | JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE) < 0) {
+        qjs::clearException(ctx);
+        return false;
+    }
+    return true;
+}
+
+JSValue jsCtxPatchLookup(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValueConst* argv) {
+    try {
+        lift::ui::PluginCallHost* host = callHost(ctx);
+        Impl* impl = implOf(ctx);
+        if (!runSideAllowed(impl, host)) {
+            return JS_ThrowTypeError(
+                ctx, "ctx.patch.lookup: 不在 Run 侧入口（Run 回调 / task continuation / 泵）里");
+        }
+        if (argc < 2 || !JS_IsString(argv[0])) {
+            return JS_ThrowTypeError(ctx,
+                                     "ctx.patch.lookup(script, pos): script 必须是非空字符串");
+        }
+        std::string script;
+        if (!readPatchScriptArg(ctx, argv[0], &script)) {
+            return JS_ThrowTypeError(ctx,
+                                     "ctx.patch.lookup(script, pos): script 必须是非空字符串");
+        }
+        std::uint32_t pos = 0;
+        if (!readPatchU32Arg(ctx, argv[1], &pos)) {
+            return JS_ThrowTypeError(ctx,
+                                     "ctx.patch.lookup: pos 必须是 0..0xFFFFFFFF 的整数");
+        }
+        lift::PatchLookup hit;
+        bool found = false;
+        {
+            HostPause pause(impl);
+            found = host->patchLookup(script, pos, &hit);
+        }
+        if (!found) return JS_UNDEFINED;
+        Value out = qjs::newObject(ctx);
+        if (out.isException()) return out.take();
+        bool ok = defineReadOnly(ctx, out.raw(), "groupId", qjs::newInt64(ctx, hit.group_id));
+        if (ok) ok = defineReadOnly(ctx, out.raw(), "page", qjs::newInt64(ctx, hit.page));
+        if (!ok) return JS_EXCEPTION;
+        return out.take();
+    } catch (...) {
+        return JS_ThrowTypeError(ctx, "ctx.patch.lookup: 宿主异常（C++ exception at script boundary）");
+    }
+}
+
+JSValue jsCtxPatchGroup(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValueConst* argv) {
+    try {
+        lift::ui::PluginCallHost* host = callHost(ctx);
+        Impl* impl = implOf(ctx);
+        if (!runSideAllowed(impl, host)) {
+            return JS_ThrowTypeError(
+                ctx, "ctx.patch.group: 不在 Run 侧入口（Run 回调 / task continuation / 泵）里");
+        }
+        if (argc < 2 || !JS_IsString(argv[0])) {
+            return JS_ThrowTypeError(ctx, "ctx.patch.group(script, id): script 必须是非空字符串");
+        }
+        std::string script;
+        if (!readPatchScriptArg(ctx, argv[0], &script)) {
+            return JS_ThrowTypeError(ctx, "ctx.patch.group(script, id): script 必须是非空字符串");
+        }
+        std::uint32_t id = 0;
+        if (!readPatchU32Arg(ctx, argv[1], &id)) {
+            return JS_ThrowTypeError(ctx, "ctx.patch.group: id 必须是 0..0xFFFFFFFF 的整数");
+        }
+        lift::PatchGroup page;
+        bool found = false;
+        {
+            HostPause pause(impl);
+            found = host->patchGroup(script, id, &page);
+        }
+        if (!found) return JS_UNDEFINED;
+
+        Value out = qjs::newObject(ctx);
+        if (out.isException()) return out.take();
+        bool ok = defineReadOnly(ctx, out.raw(), "id", qjs::newInt64(ctx, page.id));
+        Value japanese(ctx, JS_NewArray(ctx));
+        Value furigana(ctx, JS_NewArray(ctx));
+        Value tokens(ctx, JS_NewArray(ctx));
+        Value sites(ctx, JS_NewArray(ctx));
+        ok = ok && !japanese.isException() && !furigana.isException() && !tokens.isException() &&
+             !sites.isException();
+        if (ok) {
+            for (std::size_t i = 0; i < page.japanese.size(); ++i) {
+                if (!appendArrayValue(ctx, japanese.raw(), static_cast<std::uint32_t>(i),
+                                      qjs::newString(ctx, page.japanese[i]))) {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if (ok) {
+            for (std::size_t i = 0; i < page.furigana.size(); ++i) {
+                const auto& pair = page.furigana[i];
+                Value item(ctx, JS_NewArray(ctx));
+                if (item.isException()) {
+                    ok = false;
+                    break;
+                }
+                if (!appendArrayValue(ctx, item.raw(), 0, qjs::newString(ctx, pair.first)) ||
+                    !appendArrayValue(ctx, item.raw(), 1, qjs::newString(ctx, pair.second)) ||
+                    !appendArrayValue(ctx, furigana.raw(), static_cast<std::uint32_t>(i),
+                                      std::move(item))) {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        // ★ v2 主字段：按基线页内行序的 `{kind:"text",text}` / `{kind:"ruby",word,reading}`。
+        //   插件照序追加即可拼回日文原文（⛔ 不要再 `japanese.join("")` —— 那会丢振り仮名主词）。
+        if (ok) {
+            for (std::size_t i = 0; i < page.tokens.size(); ++i) {
+                const lift::PatchToken& token = page.tokens[i];
+                Value item = qjs::newObject(ctx);
+                if (item.isException()) {
+                    ok = false;
+                    break;
+                }
+                if (token.kind == lift::PatchToken::Kind::Text) {
+                    ok = defineReadOnly(ctx, item.raw(), "kind", qjs::newString(ctx, "text")) &&
+                         defineReadOnly(ctx, item.raw(), "text", qjs::newString(ctx, token.text));
+                } else {
+                    ok = defineReadOnly(ctx, item.raw(), "kind", qjs::newString(ctx, "ruby")) &&
+                         defineReadOnly(ctx, item.raw(), "word", qjs::newString(ctx, token.word)) &&
+                         defineReadOnly(ctx, item.raw(), "reading", qjs::newString(ctx, token.reading));
+                }
+                if (!ok) {
+                    qjs::clearException(ctx);
+                    break;
+                }
+                if (!appendArrayValue(ctx, tokens.raw(), static_cast<std::uint32_t>(i), std::move(item))) {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if (ok) {
+            for (std::size_t i = 0; i < page.sites.size(); ++i) {
+                if (!appendArrayValue(ctx, sites.raw(), static_cast<std::uint32_t>(i),
+                                      qjs::newInt64(ctx, page.sites[i]))) {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if (ok) ok = defineReadOnly(ctx, out.raw(), "japanese", std::move(japanese));
+        if (ok) ok = defineReadOnly(ctx, out.raw(), "furigana", std::move(furigana));
+        if (ok) ok = defineReadOnly(ctx, out.raw(), "tokens", std::move(tokens));
+        if (ok) ok = defineReadOnly(ctx, out.raw(), "sites", std::move(sites));
+        if (!ok) {
+            qjs::clearException(ctx);
+            return JS_EXCEPTION;
+        }
+        return out.take();
+    } catch (...) {
+        return JS_ThrowTypeError(ctx, "ctx.patch.group: 宿主异常（C++ exception at script boundary）");
     }
 }
 

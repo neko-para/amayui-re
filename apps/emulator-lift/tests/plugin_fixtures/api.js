@@ -19,6 +19,8 @@ const REQUIRED = [
     "params",
     "appdata",
     "config",
+    // ★ B 片：ADV 日文反查（只 RunCtx；没接索引时 `available=false`）。
+    "patch",
     "fail",
     "finish",
     "quit",

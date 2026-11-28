@@ -99,6 +99,10 @@
 //                                            （含 PROFILE 点击两拍，第二拍带 `INVALID` 文本 ⇒ 四态）。
 //   · `plugin/ui-draw-measure-bold`（S2）  ：`ctx.draw.measure` 的 `bold` 真参与度量（与宿主
 //                                            `measureText(…, bold)` 交叉核对；⛔ 静默按非粗体量）。
+//   · `plugin/ui-draw-font-jp`（C 片）     ：`ctx.draw.text/measure` 的 `style.font:"host"|"jp"`
+//                                            真的选 `Element.font_face` / 度量 face；`jp` 未配置
+//                                            ⇒ 退回 host（同字宽、能栅格化）；`font:"bogus"` ⇒
+//                                            TypeError（⛔ 静默当 host）。
 //   · `plugin/render-stored-runctx-rejected`：把 **RunCtx 存下来**在 render 里用 `fail`/`finish`/
 //                                            `quit`/`profile.*` ⇒ TypeError（复审 F2：成员表不是门面；
 //                                            S2 起 `RenderCtx` **自己**有 profile，但存下来的 RunCtx 仍被拒）。
@@ -264,13 +268,23 @@ struct Fixture {
     // 从**任意绝对路径**装载（`origin` = 该路径：QJS 的 import 根 = 它的目录）。
     // ★ 路径形式走 `PluginHost::initFromFile`（与生产的 `--plugin <路径>` 同一条；⛔ 不要测试
     //   自己读源码再 `init` —— 那会漏掉 initFromFile 的读文件 / 日志归属面）。
+    // ★ `patch_index_dir` 非空 ⇒ 在 `initFromFile` **之前** `attachPatchIndex`（与 `aot_main`
+    //   的装配顺序一致；`--overlay-index` 是 `ctx.patch` 的唯一来路）。
     bool loadFile(const std::string& path, const std::map<std::string, std::string>& params = {},
-                  const lift::ui::UiHostOps* host_ops = nullptr) {
+                  const lift::ui::UiHostOps* host_ops = nullptr,
+                  const std::string& patch_index_dir = {}) {
         host = std::make_unique<lift::plugin::PluginHost>();
         // ★ 预算（D5 的 2 ms / 100k 是**运行时口径**，不是本用例的判据）：这里放宽到
         //   500 ms / 1e7 ops —— 只为让"QJS 冷启动（第一次 JS_Call + 若干个对象分配）"不把
         //   用例变成随机红。⛔ 生产值仍只有一份（`runtime/budget.h`）。
         host->setBudget(lift::plugin::Budget{500'000'000ull, 10'000'000u});
+        if (!patch_index_dir.empty()) {
+            std::string patch_err;
+            if (!host->attachPatchIndex(patch_index_dir, &patch_err)) {
+                load_error = patch_err;
+                return false;
+            }
+        }
         // ★ 装配顺序与 `aot_main` **一致**：`init`（编译 + 沙箱）→ `attachMemory`（Edit/Read）。
         //   `host_ops` 只在需要判"profile 桥有没有被调到"的用例里给（`plugin/render-stored-runctx-rejected`）。
         if (!host->initFromFile(path, params, host_ops, &load_error)) return false;
@@ -279,8 +293,9 @@ struct Fixture {
     }
 
     bool load(const std::string& file, const std::map<std::string, std::string>& params = {},
-              const lift::ui::UiHostOps* host_ops = nullptr) {
-        return loadFile(fixturePath(file), params, host_ops);
+              const lift::ui::UiHostOps* host_ops = nullptr,
+              const std::string& patch_index_dir = {}) {
+        return loadFile(fixturePath(file), params, host_ops, patch_index_dir);
     }
 
     // ★ S1：参考入口（config > params > 默认、自带 TITLE 门）在根 `load-save.ts` —— 与 e2e
@@ -639,6 +654,57 @@ void caseConfigRoundtrip() {
     LIFT_CHECK(after.find("keep.me") != std::string::npos);
     LIFT_CHECK(after.find("untouched") != std::string::npos);
     LIFT_CHECK(after.find("temp") == std::string::npos);  // delete 过的 key 不落盘
+}
+
+// =====================================================================================
+// `plugin/patch-api`（B 片）：`ctx.patch` 的**正 / 负**两臂
+//
+// 判据（红了意味着什么）：
+//   · 正臂（`Fixture::load(..., patch_index_dir=fixtures/adv-index)`）：`ctx.patch.available=true`、
+//     夹具索引的 `lookup` / `group` 读数逐项对（2 页 / 3 site；含 furigana、v2 的 `tokens` 行序
+//     与 `japanese: []` 的空页）；参数类型错一律 TypeError；
+//   · 负臂（**不** attach 索引）：`available=false`、`reason` 缺省、`lookup/group` 返回
+//     `undefined`（⛔ 不崩、⛔ 不编 group），参数类型错照样 TypeError。
+// ★ 索引只在 `initFromFile` **之前** attach（与 `aot_main --overlay-index` 的装配顺序一致）；
+//   夹具 JS 不拿路径（插件没有"任意路径"的口子）。
+// =====================================================================================
+void casePatchApi() {
+    lift_test::g_current_case = "plugin/patch-api";
+    Fixture f;
+    LIFT_CHECK(f.mem_ok && f.win_ok);
+    if (!f.mem_ok || !f.win_ok) return;
+    const bool loaded = f.load("patch-api.js", {{"probe", "patch-api"}}, nullptr,
+                               fixturePath("adv-index"));
+    LIFT_CHECK(loaded);
+    if (!loaded) {
+        std::fprintf(stderr, "  load error: %s\n", f.load_error.c_str());
+        return;
+    }
+    f.pump();  // start：读 ctx.patch + 参数校验 → finish(0, "patch ok")
+    dumpFail(f);
+    LIFT_CHECK(!f.host->failed());
+    LIFT_CHECK(f.host->finished());
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.host->finishCode()), 0);
+    LIFT_CHECK(f.host->finishReason() == "patch ok");
+    if (f.host->failed()) std::fprintf(stderr, "  finish reason: %s\n", f.host->finishReason().c_str());
+
+    // ---- 负臂：没有 --overlay-index ⇒ available=false，但 ctx.patch 仍是普通对象 ----
+    Fixture g;
+    LIFT_CHECK(g.mem_ok && g.win_ok);
+    if (!g.mem_ok || !g.win_ok) return;
+    const bool loaded2 = g.load("patch-api.js", {{"probe", "patch-missing"}});
+    LIFT_CHECK(loaded2);
+    if (!loaded2) {
+        std::fprintf(stderr, "  load error: %s\n", g.load_error.c_str());
+        return;
+    }
+    g.pump();
+    dumpFail(g);
+    LIFT_CHECK(!g.host->failed());
+    LIFT_CHECK(g.host->finished());
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(g.host->finishCode()), 0);
+    LIFT_CHECK(g.host->finishReason() == "patch unavailable ok");
+    if (g.host->failed()) std::fprintf(stderr, "  fail reason: %s\n", g.host->failReason().c_str());
 }
 
 // =====================================================================================
@@ -1301,6 +1367,117 @@ void caseUiDraw(lift::FontEngine* font) {
             }
         }
     }
+}
+
+// =====================================================================================
+// C 片 · `plugin/ui-draw-font-jp`：`style.font`（host / jp 两个主 face）
+//   ① `Element.font_face` 真的按 `style.font` 选（jp / host 各一条）；
+//   ② `measure(...,{font:"jp"})` 与宿主 `measureText(..., FontFace::Jp)` 交叉一致；
+//   ③ display list 能被 `ui::rasterize` 画出来（jp face 不崩）；
+//   ④ 宿主没配 `jp_path` 时 `font:"jp"` 退回 host（**同字宽**、不崩）；
+//   ⑤ `font:"bogus"` ⇒ TypeError（⛔ 静默当 host）。
+// ★ 用现有宿主字体冒充 jp（`jp_path = regular_path`）⇒ 不依赖 Sarasa 解压产物（pure 档可跑）。
+// ⛔ 不要拿"两套字体数值碰巧不同"当判据：这里钉的是**选择器**与**退回**这两条机制。
+// =====================================================================================
+void caseUiDrawFontJp(lift::FontEngine* font) {
+    lift_test::g_current_case = "plugin/ui-draw-font-jp";
+    LIFT_CHECK(font != nullptr);
+    if (font == nullptr) return;
+    const lift::FontConfig saved = lift::fontConfig();
+    lift::FontConfig cfg = saved;
+    cfg.jp_path = saved.regular_path;  // 冒充 jp（同一份文件）
+    lift::fontSetConfig(cfg);
+    {
+        std::string err;
+        std::unique_ptr<lift::ui::PluginScript> script = loadPlugin("draw-font-jp.js", {}, font, &err);
+        LIFT_CHECK(script != nullptr);
+        if (script != nullptr) {
+            lift::ui::UiFrameReadings readings;
+            lift::ui::UiBuilder builder;
+            LIFT_CHECK(script->render(builder, readings, &err));
+            const std::vector<lift::ui::Element>& e = builder.elements();
+            LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(e.size()), 3);
+            if (e.size() == 3) {
+                LIFT_CHECK(e[0].kind == lift::ui::ElementKind::Text);
+                LIFT_CHECK(e[0].font_face == lift::FontFace::Jp);
+                LIFT_CHECK(e[1].kind == lift::ui::ElementKind::Text);
+                LIFT_CHECK(e[1].font_face == lift::FontFace::Host);
+                // ② 与宿主自己的度量交叉核对（⛔ 不抄 JS 的数）。
+                int want_w = 0;
+                int want_h = 0;
+                std::string merr;
+                LIFT_CHECK(lift::ui::measureText("日本語", 16, false, *font, &want_w, &want_h, &merr,
+                                                 lift::FontFace::Jp));
+                LIFT_CHECK_EQ_I64(e[2].w, want_w);
+                LIFT_CHECK_EQ_I64(e[2].h, want_h);
+                // 读数（不是断言）：jp face 的度量；本机用宿主字体冒充 jp ⇒ 与 host 同值属正常。
+                std::printf("  [%s] jp measure 日本語/16 = %dx%d\n", lift_test::g_current_case, want_w,
+                            want_h);
+            }
+            // ③ 真栅格化一次：jp 通道能画（不崩、非空）。
+            lift::ui::RasterImage image;
+            std::string rerr;
+            LIFT_CHECK(lift::ui::rasterize(e, lift::ui::uiCanvasOrigin(1280, 720), 0, 0, *font, &image,
+                                           &rerr));
+            LIFT_CHECK(!image.rgba.empty());
+        }
+    }
+    // ④ 宿主没配 jp ⇒ `font:"jp"` 退回 host：同字宽、能画、不崩。
+    lift_test::g_current_case = "plugin/ui-draw-font-jp-unconfigured";
+    cfg.jp_path.clear();
+    lift::fontSetConfig(cfg);
+    {
+        std::string err;
+        std::unique_ptr<lift::ui::PluginScript> script = loadPlugin("draw-font-jp.js", {}, font, &err);
+        LIFT_CHECK(script != nullptr);
+        if (script != nullptr) {
+            lift::ui::UiFrameReadings readings;
+            lift::ui::UiBuilder builder;
+            LIFT_CHECK(script->render(builder, readings, &err));
+            const std::vector<lift::ui::Element>& e = builder.elements();
+            LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(e.size()), 3);
+            if (e.size() == 3) {
+                LIFT_CHECK(e[0].font_face == lift::FontFace::Jp);
+                int jw = 0;
+                int jh = 0;
+                int hw = 0;
+                int hh = 0;
+                std::string merr;
+                LIFT_CHECK(lift::ui::measureText("日本語", 16, false, *font, &jw, &jh, &merr,
+                                                 lift::FontFace::Jp));
+                LIFT_CHECK(lift::ui::measureText("日本語", 16, false, *font, &hw, &hh, &merr,
+                                                 lift::FontFace::Host));
+                LIFT_CHECK_EQ_I64(jw, hw);  // 同字宽（退回 host，不是 0 / 不是另一套）
+                LIFT_CHECK_EQ_I64(jh, hh);
+                LIFT_CHECK_EQ_I64(e[2].w, jw);
+                std::printf("  [%s] fallback measure 日本語/16 jp=%dx%d host=%dx%d\n",
+                            lift_test::g_current_case, jw, jh, hw, hh);
+            }
+            lift::ui::RasterImage image;
+            std::string rerr;
+            LIFT_CHECK(lift::ui::rasterize(e, lift::ui::uiCanvasOrigin(1280, 720), 0, 0, *font, &image,
+                                           &rerr));
+            LIFT_CHECK(!image.rgba.empty());
+        }
+    }
+    // ⑤ 未知值 ⇒ TypeError（⛔ 静默当 host）。
+    lift_test::g_current_case = "plugin/ui-draw-font-bogus";
+    {
+        std::string err;
+        std::unique_ptr<lift::ui::PluginScript> bad = loadPlugin("draw-font-bogus.js", {}, font, &err);
+        LIFT_CHECK(bad != nullptr);
+        if (bad != nullptr) {
+            lift::ui::UiFrameReadings readings;
+            lift::ui::UiBuilder builder;
+            std::string rerr;
+            LIFT_CHECK(!bad->render(builder, readings, &rerr));
+            LIFT_CHECK(rerr.find("style.font") != std::string::npos);
+            LIFT_CHECK(rerr.find("bogus") != std::string::npos);
+            LIFT_CHECK(rerr.find("\"host\"") != std::string::npos);
+            LIFT_CHECK(rerr.find("\"jp\"") != std::string::npos);
+        }
+    }
+    lift::fontSetConfig(saved);
 }
 
 // =====================================================================================
@@ -4148,6 +4325,8 @@ int main() {
     caseApiSurface();
     caseSaveMissingPrecheck();
     caseConfigRoundtrip();
+    // ---- B 片：`ctx.patch`（ADV 日文反查索引；只 RunCtx）----
+    casePatchApi();
     caseConfigHostPause();
     caseGlobalReadModifyWrite();
     caseCallbackCpuBudget();
@@ -4226,6 +4405,7 @@ int main() {
     // ---- C2b（render / ui / draw；pure 半）----
     caseRenderSurface();
     caseUiDraw(&font);
+    caseUiDrawFontJp(&font);
     caseUiState();
     caseRenderStoredRunCtx();
     caseRenderBudgetDeadline();

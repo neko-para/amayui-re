@@ -71,6 +71,72 @@ void caseChineseCoverage(lift::FontEngine& font) {
     }
 }
 
+// ---- ①-2 第二主 face（C 片）：`FontFace::Jp` 能取字 / 度量；未配置或文件不存在 ⇒ 退回 host ----
+// ★ 用**现有宿主字体路径**冒充 jp（`FontConfig::jp_path = regular_path`）⇒ pure 档**不依赖 Sarasa**
+//   的解压产物在场；它验的是"第二 face 通道 / 缓存维度 / 退回 host"这三条机制，不是某个字形设计。
+bool sameGlyph(const lift::GlyphMask& a, const lift::GlyphMask& b) {
+    return a.black_box_x == b.black_box_x && a.black_box_y == b.black_box_y &&
+           a.origin_x == b.origin_x && a.origin_y == b.origin_y && a.advance == b.advance &&
+           a.coverage == b.coverage;
+}
+
+void caseJpFace() {
+    const lift::FontConfig saved = lift::fontConfig();
+    {
+        lift_test::g_current_case = "ui-text/jp-face-host-standin";
+        lift::FontConfig cfg = saved;
+        cfg.jp_path = saved.regular_path;  // 冒充：同一份文件既是 host 也是 jp
+        lift::fontSetConfig(cfg);
+        lift::FontEngine engine;
+        LIFT_CHECK(engine.fontFileAvailable(false, lift::FontFace::Jp));
+        lift::GlyphMask host;
+        lift::GlyphMask jp;
+        LIFT_CHECK(engine.glyph(static_cast<char32_t>(kTian), 16, false, &host, lift::FontFace::Host));
+        LIFT_CHECK(engine.glyph(static_cast<char32_t>(kTian), 16, false, &jp, lift::FontFace::Jp));
+        // 同一份文件 ⇒ 逐字段相同（也证明 jp 通道没有走另一套栅格化 / 另一份基线补偿）。
+        LIFT_CHECK(sameGlyph(host, jp));
+        lift::HostTextMetrics host_m;
+        lift::HostTextMetrics jp_m;
+        LIFT_CHECK(engine.metrics(16, false, &host_m, lift::FontFace::Host));
+        LIFT_CHECK(engine.metrics(16, false, &jp_m, lift::FontFace::Jp));
+        LIFT_CHECK_EQ_I64(jp_m.ascent, host_m.ascent);
+        LIFT_CHECK_EQ_I64(jp_m.height, host_m.height);
+    }
+    {
+        lift_test::g_current_case = "ui-text/jp-face-unconfigured-falls-back";
+        lift::FontConfig cfg = saved;
+        cfg.jp_path.clear();  // 未配置 ⇒ font:"jp" 退回 host（同字宽 / 不崩）
+        lift::fontSetConfig(cfg);
+        lift::FontEngine engine;
+        LIFT_CHECK(!engine.fontFileAvailable(false, lift::FontFace::Jp));
+        lift::GlyphMask host;
+        lift::GlyphMask jp;
+        LIFT_CHECK(engine.glyph(static_cast<char32_t>(kTian), 16, false, &host, lift::FontFace::Host));
+        LIFT_CHECK(engine.glyph(static_cast<char32_t>(kTian), 16, false, &jp, lift::FontFace::Jp));
+        LIFT_CHECK(sameGlyph(host, jp));
+        lift::HostTextMetrics host_m;
+        lift::HostTextMetrics jp_m;
+        LIFT_CHECK(engine.metrics(16, false, &host_m, lift::FontFace::Host));
+        LIFT_CHECK(engine.metrics(16, false, &jp_m, lift::FontFace::Jp));
+        LIFT_CHECK_EQ_I64(jp_m.ascent, host_m.ascent);
+        LIFT_CHECK_EQ_I64(jp_m.height, host_m.height);
+    }
+    {
+        lift_test::g_current_case = "ui-text/jp-face-missing-file-falls-back";
+        lift::FontConfig cfg = saved;
+        cfg.jp_path = saved.regular_path + ".does-not-exist";  // 文件不存在 ⇒ 一行 warn + 退回 host
+        lift::fontSetConfig(cfg);
+        lift::FontEngine engine;
+        LIFT_CHECK(!engine.fontFileAvailable(false, lift::FontFace::Jp));
+        lift::GlyphMask host;
+        lift::GlyphMask jp;
+        LIFT_CHECK(engine.glyph(static_cast<char32_t>(kTian), 16, false, &host, lift::FontFace::Host));
+        LIFT_CHECK(engine.glyph(static_cast<char32_t>(kTian), 16, false, &jp, lift::FontFace::Jp));
+        LIFT_CHECK(sameGlyph(host, jp));
+    }
+    lift::fontSetConfig(saved);
+}
+
 // ---- ② display list → 宿主字体栅格化（最终像素）+ 画布原点 ----
 void caseRaster(lift::FontEngine& font) {
     lift_test::g_current_case = "ui-text/raster-origin-16x9";
@@ -170,6 +236,7 @@ int main() {
         LIFT_SKIP("缺宿主字体 Amayui-CN_cnjp.ttf（LIFT_HOST_FONT_PATH / corpus/assets/fonts）");
     }
     caseChineseCoverage(font);
+    caseJpFace();
     caseRaster(font);
     caseFontMissing();
     return lift_test::finish("ui-text");

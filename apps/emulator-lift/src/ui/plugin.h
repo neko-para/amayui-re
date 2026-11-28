@@ -3,7 +3,7 @@
 //
 // 合同：`docs/03-emulator/plugin-runtime.md` §4.5 / §4.6 / §5 C2。
 // 最终形态（2026-11-28 父级裁决）：**只剩 v2** —— RunCtx = `at/once/waitAny/task/off/finish/
-//   quit/fail/config/appdata/read/params/profile`；Tick = `now/local/edit/input/patch`
+//   quit/fail/config/appdata/patch/read/params/profile`；Tick = `now/local/edit/input/patch`
 //   （guest 写**只**走 Tick）；RenderCtx = `draw/ui/config/game`。
 //   v1 兼容层（`onTrigger` / Trigger 工厂 / armed 集合 / `ctx.hook` / `ctx.now` / `ctx.state` /
 //   `ctx.ui` / `ctx.log` / `ctx.edit` / `ctx.input`）已整条删除。
@@ -37,6 +37,7 @@
 #include "runtime/input_device.h"    // MouseButton
 #include "runtime/input_point.h"     // InputPoint
 #include "runtime/intent.h"          // Receipt（Input 的回执；与 Edit 共用同一份形状）
+#include "runtime/patch_view.h"      // PatchLookup / PatchGroup（ctx.patch 的语言无关值；无 nlohmann / 无 JS）
 #include "runtime/script_globals.h"  // GlobalKind / GlobalValue（EngineRead / EditSink 的词汇）
 #include "ui/script.h"               // UiScript / UiFrameReadings（render 的**唯一**出口）
 
@@ -166,6 +167,29 @@ public:
     virtual bool appDataAvailable() const = 0;
     virtual std::string appDataPath() const = 0;  // 空串 = null（不可用）
     virtual lift::plugin::AppDataStat appDataStat(const std::string& rel) = 0;
+
+    // ---- Patch（ADV 日文反查索引；同步宿主 I/O；**只 RunCtx**）----
+    // ★ 形状 = `{ available, reason?, lookup(script,pos), group(script,id) }`；索引目录由
+    //   `--overlay-index <dir>` 给（⛔ 不猜缺省路径），实现在 `plugin/plugin_patch_index.{h,cpp}`。
+    // ★ **没有** `patchWired()`：`ctx.patch` 在 RunCtx 里恒在（普通对象），没接索引时
+    //   `available=false` + `reason` 为空 + `lookup/group` 一律 `undefined`。
+    // ★ 默认实现 = "没有索引"（false / 空）：⛔ 不静默编造 group；`PluginHost` 覆盖为真实转发。
+    // ★ `reason` 只在有话说时非空（不可用原因 / manifest 有 mismatch 的提示）；`available=true`
+    //   时也可能带 reason（部分脚本没有索引）—— 插件应把两者分开读。
+    virtual bool patchAvailable() const { return false; }
+    virtual std::string patchReason() const { return {}; }
+    virtual bool patchLookup(const std::string& script, std::uint32_t pos, lift::PatchLookup* out) {
+        (void)script;
+        (void)pos;
+        (void)out;
+        return false;
+    }
+    virtual bool patchGroup(const std::string& script, std::uint32_t id, lift::PatchGroup* out) {
+        (void)script;
+        (void)id;
+        (void)out;
+        return false;
+    }
 
     // ---- Config（同步宿主 I/O；**`RunCtx` 与 `RenderCtx` 都有** `ctx.config`）----
     // ★ 形状 = `{ available, domain(id) }`；域对象 =

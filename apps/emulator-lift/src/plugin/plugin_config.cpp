@@ -1,6 +1,7 @@
 // emulator-lift · `ctx.config` 的宿主实现（JSON 文本 ↔ 中立值树；口径见头注释）
 //
-// ★ 本文件是**唯一** include `<nlohmann/json.hpp>` 的插件侧 TU（`plugin_config.h` 用 PIMPL）。
+// ★ 本文件是 `src/plugin/` 下 include `<nlohmann/json.hpp>` 的**两个** TU 之一（另一个是
+//   `plugin_patch_index.cpp`；本头用 PIMPL）。
 // ★ 失败面分两类，⛔ 不要合并：
 //   · **装载失败**（attach 返回 false）= 文件的形状坏 / 读不到 / 太大 / 值超限 / 非法 UTF-8 ⇒ exit 2；
 //     值上限（深度 / 节点 / 串长）在 attach 与 set **两侧都执行**（attach 用显式栈，⛔ 不在 get 爆栈）。

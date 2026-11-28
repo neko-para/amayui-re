@@ -159,6 +159,49 @@ declare module "@amayui/lift-plugin" {
         domain(id: string): ConfigDomain;
     }
 
+    /**
+     * `ctx.patch` 的一页（索引 schema v2 的 `pages[]`）。
+     *
+     * `tokens` 是**按基线页内行序**的有序片段：`text` = `show-text` 字面量；`ruby` = `display-furigana`
+     * 的 `word`（主词）/ `reading`（よみ）。★ 渲染日文请**照序追加 tokens**；`japanese` / `furigana`
+     * 是**兼容 / deprecated** 投影（`japanese.join("")` 会丢掉振り仮名主词）。
+     */
+    export type PatchToken =
+        | { readonly kind: "text"; readonly text: string }
+        | { readonly kind: "ruby"; readonly word: string; readonly reading: string };
+    export interface PatchGroup {
+        /** group id（= `pages` 下标；**不是**物理页号 —— 空页不建 group）。 */
+        readonly id: number;
+        /** **兼容 / deprecated**：`tokens` 里 `kind:"text"` 的序列（只有 show-text 字面量）。 */
+        readonly japanese: readonly string[];
+        /** **兼容 / deprecated**：`tokens` 里 `kind:"ruby"` 的序列（`[主词, よみ]`）。 */
+        readonly furigana: readonly (readonly [string, string])[];
+        /** ★ **按基线页内行序**的日文片段（schema v2 主字段；空页 = `[]`）。 */
+        readonly tokens: readonly PatchToken[];
+        /** 该页 `show-text` / `display-furigana` / `end-text-line` 的 pos（与 `Tick.now.pos` 同坐标系）。 */
+        readonly sites: readonly number[];
+    }
+    /** `ctx.patch.lookup` 的命中；`page` 与 `groupId` 同值（索引没有物理页号）。 */
+    export interface PatchLookup {
+        readonly groupId: number;
+        readonly page: number;
+    }
+    /**
+     * ADV 日文反查（**只 RunCtx**；索引 = 宿主 `--overlay-index <dir>` 给的生成物目录）。
+     *
+     * - 没接索引 / 索引坏 ⇒ `available === false`（`reason` 有原因时是 string），
+     *   `lookup` / `group` 返回 `undefined` —— ⛔ 不崩、⛔ 不编造 group。
+     * - `available === true` 时 `reason` 仍可能出现（manifest 里有页数不等的脚本 ⇒ 那些脚本没索引）。
+     * - 参数类型错 ⇒ **TypeError**（`script` 必须是非空 string；`pos` / `id` 是 uint32）。
+     * - `lookup` 没命中（pos 不在索引里 / 脚本不在 manifest）⇒ `undefined`。
+     */
+    export interface PatchApi {
+        readonly available: boolean;
+        readonly reason?: string;
+        lookup(script: string, pos: number): PatchLookup | undefined;
+        group(script: string, id: number): PatchGroup | undefined;
+    }
+
     /** RunCtx：`start(ctx)` 的参数，也是 `ctx.task(async (t) => …)` 的 continuation 参数。 */
     export interface RunCtx {
         readonly read: ReadApi;
@@ -166,6 +209,8 @@ declare module "@amayui/lift-plugin" {
         readonly appdata: AppDataApi;
         readonly config: ConfigApi;
         readonly profile: ProfileApi;
+        /** ADV 日文反查（**只 RunCtx**；缺索引 `available=false`，不崩）。 */
+        readonly patch: PatchApi;
         /** 一条同步订阅（同点多条 = 一条链：`next()` 继续、不调 = 截断）。 */
         at(where: AtWhere, handler: (tick: Tick, next: () => void) => void): number;
         /** 撤一条订阅（幂等：不存在 ⇒ false）。 */
@@ -190,6 +235,16 @@ declare module "@amayui/lift-plugin" {
         readonly bold?: boolean;
         readonly key?: string;
         readonly z?: number;
+        /**
+         * 主 face 选择（C 片；只对 `text` / `measure` 有意义）：
+         * · 缺省 / `"host"` = 宿主主 face（Amayui CN；与不写这一项逐字相同）；
+         * · `"jp"` = 第二主 face（宿主 `--jp-font <绝对路径>`；画日文原文用）。
+         *   ⛔ 宿主没配 / 文件坏了 ⇒ 宿主侧退回 host（同字宽、不崩），**不抛错**。
+         * ⛔ 未知值 / 非字符串 ⇒ TypeError；在 `rect` 上传它 ⇒ TypeError（没有文本可画）。
+         * ★ 宿主**不向插件暴露**"第二 face 到底装上没有"（没有 `available`）：选 `"jp"` 就是
+         *   请求这个通道，缺席由宿主退回 host —— 同一份插件在两种环境都能跑。
+         */
+        readonly font?: "host" | "jp";
         /** 以下字段运行期**不支持**（TypeError）；留在类型里只为示例展示"不支持"的写法。 */
         readonly stroke?: string;
         readonly width?: number;
