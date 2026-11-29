@@ -4,7 +4,8 @@
  * 分层（`tools/README.md` §0）：本文件不认识 argv、不打印、不读写文件；CLI 在
  * `tools/adv-overlay-index.mjs`。它只做三件事：
  *
- *   · **切页**：`wait-for-input`（opcode `0x72`）是页边界（含在页尾）；
+ *   · **切页**：`wait-for-input`（opcode `0x72`，含在页尾）与 `0x71`（文本层请求：清空 + 复位文本游标，
+ *     切在它之前）都是页边界；
  *   · **算 pos**：`pos = 0x3C + Σ(4 + argc*8)`，与 `dist/views/data/*.txt` 的 `label_%08x`
  *     和运行时 `Tick.now.pos` **同一个坐标系**；
  *   · **分组**：基线页 ⇄ 产物页按页对齐，产出"这一页的**有序片段 tokens**（`show-text` 字面量 /
@@ -28,6 +29,7 @@
  * | patch 顺序语义 | `tools/lib/patch.mjs` 的 `replay()` | **CLI** 调用；本文件只吃重放后的文本（测试里也会用 replay 造样本） |
  * | pos 原点 `0x3C` | `apps/emulator-lift/src/runtime/engine_marker.h` 的 `kScriptHeaderLen`（v4 = `0x20 + 0x1C`） | `SCRIPT_HEADER_LEN` |
  * | 页边界 opcode `0x72` | 指令表（`wait-for-input`）；调研 `research.md` §C.4.3 的 453/453 页数校验 | `WAIT_FOR_INPUT_OPCODE` |
+ * | 页边界 opcode `0x71` | spec `62-adv-text.md` 的「文本层：矩形、原点、清空与画布」（清空画布 / 复位文本游标）；全量分布见 `.tmp/plugin-adv-overlay/adv-index-split-report.md` | `REQUEST_TEXT_OPCODE` |
  *
  * ## 为什么不用 `patch` 的 `i` 当日文键
  * `i` 是**行内容锚**（`diffRows` 的锚），译文合并 / 拆行时 diff 只能把"下一句"挂到当前 anchor
@@ -58,6 +60,13 @@ export const SCRIPT_HEADER_LEN = 0x3c;
 
 /** 切页符：`wait-for-input`（含在该页页尾；紧跟它的 `end-text-line` 也归该页，见 `splitPages()`）。 */
 export const WAIT_FOR_INPUT_OPCODE = 0x72;
+
+/**
+ * 切页符：`0x71`（文本层请求：清空该层画布 + 把文本游标复位到原点；spec `62-adv-text.md` 的
+ * 「文本层：矩形、原点、清空与画布」）。切在它**之前**：复位归下一条消息。指令表里它没有名字
+ * （反汇编写 `i071`）。
+ */
+export const REQUEST_TEXT_OPCODE = 0x71;
 export const SHOW_TEXT_OPCODE = 0x6e;
 export const END_TEXT_LINE_OPCODE = 0x6f;
 export const DISPLAY_FURIGANA_OPCODE = 0x196;
@@ -499,18 +508,27 @@ export function posOf(rows, opts = {}) {
 }
 
 /**
- * 切页：页 = 从上一页结束到**下一个 `wait-for-input`（含）**，并且**把紧跟其后的
- * `end-text-line` 也收进这一页**。
+ * 切页：页 = 从上一页结束到**下一个 `wait-for-input`（含）**，或者到**下一个 `0x71`（不含）**，
+ * 并且**把紧跟 `wait-for-input` 的 `end-text-line` 也收进这一页**。
  *
- * ★ 为什么要收尾巴（2026-11-28 实证）：`0x72` 是**行内**的等待，下一拍的 `0x6f` 才结束这一行。
+ * ★ 为什么要收 `0x72` 的尾巴（2026-11-28 实证）：`0x72` 是**行内**的等待，下一拍的 `0x6f` 才结束这一行。
  *   全量 941 支基线视图里 `wait-for-input` 出现 **30,204 次，30,204 次的下一条都是
  *   `end-text-line`**（0 条例外）。若把 `end-text-line` 留给下一页，SN0000 第 0 页就只剩
  *   2 个行结束（第三行的 `0x6f` 在下一页），叠层会少一行 / 多一个空行。
  *   把尾巴收进来后：页数不变，`sites` 只把那个 `end-text-line` 的 pos 从第 k+1 页挪到第 k 页
  *   （它是屏幕上第 k 页那一行的结束，本来就属于第 k 页）。
  *
+ * ★ 为什么 `0x71` 也是页边界（2026-11-29 实证）：`0x71` 清空文本层并把文本游标复位到原点
+ *   ⇒ 它之后的第一条 `show-text` 是**新的消息**，不可能和它之前的正文同屏。同一份 `wait` 页里
+ *   可以有多条消息（SG0012：两条消息之间没有 `0x72`，但有 `i071 8 / 2 / 1`），只按 `0x72` 切会把
+ *   它们并成一个 hover group。切在 `0x71` **之前**（复位跟着新消息），空页照旧被 `groupOfScript()`
+ *   跳过。全量读数：941 支里 340 支含 `0x71`（90,713 条，层号 1 / 2 / 8 各约 30,2xx）；453 支有
+ *   patch 的脚本基线 / 产物两侧页数 **453/453 相等**（含 patch 自己插入 `0x71` 的 SG0132 / SG1625）。
+ *   19 个"首末文本之间夹 0x71"的旧页**全部**是 `end-text-line` 之后接 `i071`（= 两条消息的分界），
+ *   没有一条是同一行内部（证据见 `.tmp/plugin-adv-overlay/adv-index-split-report.md`）。
+ *
  * 末尾没有切页符的残余行也算一页（只有非空才 push）；连续两个 `wait-for-input` 会产生两页
- * （第二个若是页尾、后面没有 `end-text-line`，第二页只有它自己）—— 页数必须**逐页对齐**。
+ * （第二个若是页尾、后面没有 `end-text-line`，第二页只有它自己）。页数必须**逐页对齐**。
  *
  * @param {string[]} rows `rowsOf(text).raw` 的形态
  * @returns {string[][]}
@@ -520,8 +538,14 @@ export function splitPages(rows) {
   let cur = [];
   for (let i = 0; i < rows.length; i += 1) {
     const line = rows[i];
+    const opcode = instructionOf(line).opcode;
+    // `0x71` 切在它之前（清空 / 复位归下一条消息）；已经在页首 ⇒ 不产空页。
+    if (opcode === REQUEST_TEXT_OPCODE && cur.length) {
+      pages.push(cur);
+      cur = [];
+    }
     cur.push(line);
-    if (instructionOf(line).opcode === WAIT_FOR_INPUT_OPCODE) {
+    if (opcode === WAIT_FOR_INPUT_OPCODE) {
       // `0x72` 之后的 `0x6f` 属于同一行（见上）；只吞紧跟的 `end-text-line`，别的不动。
       while (i + 1 < rows.length && instructionOf(rows[i + 1]).opcode === END_TEXT_LINE_OPCODE) {
         i += 1;

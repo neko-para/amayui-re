@@ -14,7 +14,7 @@
  * 基线 BIN 的反汇编（dist/views/data/<脚本>.txt）
  *   + data/translations/patch.json
  *   ── replay()（tools/lib/patch.mjs，⛔ 本工具不复制 patch 语义）
- * 产物行序 → 页（wait-for-input 切）→ 每页的 site pos → siteToGroup
+ * 产物行序 → 页（`wait-for-input` 0x72 与文本层请求 0x71 切）→ 每页的 site pos → siteToGroup
  * ```
  *
  * ## 真源 / 分工（⛔ 不要在别处再写一套）
@@ -121,7 +121,7 @@ const HELP = `tools/adv-overlay-index.mjs —— ADV 日文 / 页 / 站点反查
   行序 / patch 语义  tools/lib/patch.mjs（rowsOf / replay）
   指令边界 / argc    packages/age-format 的指令表（instructionByteLength）
   pos 原点 0x3C      apps/emulator-lift/src/runtime/engine_marker.h（kScriptHeaderLen）
-  切页（0x72）       wait-for-input（research.md §C.4.3：453/453 页数相等）
+  切页（0x72 / 0x71） wait-for-input + 文本层请求（research.md §C.4.3 的 453/453 页数校验；0x71 见 describe）
 
 ★ 先决条件：dist/views/data/ 在场；缺了就 pnpm tools patch view --kind data（一次几秒）。
 ★ check 红 = 忘了 gen --write / 基线视图换了 / patch 改了但索引没重算。
@@ -628,7 +628,7 @@ export function describe() {
       },
       {
         id: 3,
-        text: '页数（`wait-for-input` 切，含页尾）在基线与产物两侧必须相等；不等 ⇒ `mismatch`，不按 min 截断',
+        text: '页数（`wait-for-input` 0x72 与文本层请求 0x71 切，含页尾）在基线与产物两侧必须相等；不等 ⇒ `mismatch`，不按 min 截断',
         enforcedBy: '`groupOfScript()` + manifest.mismatches',
       },
       {
@@ -648,8 +648,8 @@ export function describe() {
       },
       {
         id: 7,
-        text: '页边界 = `wait-for-input`（含）**加上紧跟它的 `end-text-line`**（`0x72` 是行内等待，下一拍 `0x6f` 才封这一行；全量 30,204/30,204 条 `wait-for-input` 的下一条都是 `end-text-line`）。页数在基线与产物两侧仍必须相等',
-        enforcedBy: '`splitPages()` 的收尾 `while` + `tools/test/adv-overlay.test.mjs` 的 splitPages 用例 + `groupOfScript()` 的页数校验',
+        text: '页边界 = `wait-for-input`（含）**加上紧跟它的 `end-text-line`**，**加上 `0x71`（切在它之前）**（`0x72` 是行内等待，下一拍 `0x6f` 才封这一行；全量 30,204/30,204 条 `wait-for-input` 的下一条都是 `end-text-line`。`0x71` 清文本层 + 复位文本游标 ⇒ 它之后是新的消息；全量 941 支里 340 支含 `0x71`，453 支 patch 脚本两侧页数 453/453 相等）。页数在基线与产物两侧仍必须相等',
+        enforcedBy: '`splitPages()` 的 `0x71` 切点 + 收尾 `while` + `tools/test/adv-overlay.test.mjs` 的 splitPages 用例 + `groupOfScript()` 的页数校验',
       },
       {
         id: 8,
@@ -681,7 +681,9 @@ export function describe() {
       rowsAndReplay: 'tools/lib/patch.mjs（rowsOf / replay）',
       instructionTable: 'packages/age-format/src/asm/instruction-set.json（经 OPCODE_TABLE / instructionByteLength）',
       posOrigin: 'apps/emulator-lift/src/runtime/engine_marker.h 的 kScriptHeaderLen = 0x3C',
-      pageBoundary: 'opcode 0x72 wait-for-input（research.md §C.4.3 的 453/453 页数校验；尾随 0x6f 归本页见 invariant 7）',
+      pageBoundary:
+        'opcode 0x72 wait-for-input（research.md §C.4.3 的 453/453 页数校验；尾随 0x6f 归本页见 invariant 7）' +
+        ' + opcode 0x71 文本层请求（清空 / 复位文本游标；spec 62-adv-text.md，切在它之前；读数见 .tmp/plugin-adv-overlay/adv-index-split-report.md）',
       runtimeConsumer: 'apps/emulator-lift/src/runtime/instr_hook.h:21（pos = 0x3C + (pc − 体基址)）',
       fontMetadata:
         '0x75 / 0x197 / 0x76 / 0x77 的操作数（spec 60-ops-forward / 60-ops-scalar）；颜色只存 raw / (global-int X)，不折算 RGB',

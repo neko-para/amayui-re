@@ -12,7 +12,7 @@
 基线反汇编（dist/views/data/<脚本>.txt）
   + data/translations/patch.json
   ── tools/lib/patch.mjs 的 replay()（⛔ 不复制 patch 语义）
-产物行序 ⇒ 按页（wait-for-input 0x72）切 ⇒ 每页 site pos ⇒ siteToGroup
+产物行序 ⇒ 按页（`wait-for-input` 0x72 + 文本层请求 0x71）切 ⇒ 每页 site pos ⇒ siteToGroup
 ```
 
 产出的文件（一支脚本一份，宿主按脚本懒加载）：
@@ -65,9 +65,12 @@ dist/adv-overlay/
   text("世界にてかつて、…『") → ruby("三神戦争","さんじんせんそう") → text("』と") → line →
   text("呼ばれる神々の戦いがあった。") → line`。
 - **`{kind:"line"}` = 一个 `end-text-line`（行封口）**：它不贡献字符，只让插件按**游戏原行**换行
-  （⛔ 不再按矩形宽度把整串重排）。页边界 = `wait-for-input`（含）**加上紧跟它的 `end-text-line`**
-  —— `0x72` 是行内等待、下一拍 `0x6f` 才封这一行；全量 30,204/30,204 条 `wait-for-input` 的下一条
-  都是 `end-text-line`（所以 SN0000 第 0 页有 3 个 line，不是 2 个）。
+  （⛔ 不再按矩形宽度把整串重排）。页边界 = `wait-for-input`（含）**加上紧跟它的 `end-text-line`**，
+  **加上 `0x71`（切在它之前）** —— `0x72` 是行内等待、下一拍 `0x6f` 才封这一行；全量 30,204/30,204 条
+  `wait-for-input` 的下一条都是 `end-text-line`（所以 SN0000 第 0 页有 3 个 line，不是 2 个）。
+  `0x71` 清文本层 + 复位文本游标（spec `62-adv-text.md`）⇒ 它之后是**新的消息**；同一 `wait` 页里可以有
+  多条消息（SG0012 两条消息之间没有 `0x72`），只按 `0x72` 切会把它们并成一个 hover group。
+  941 支里 340 支含 `0x71`；纯 `0x71` 的页没有 site ⇒ 不建 group（`pages[].id` 仍不是物理页号）。
 - **只收字面量**：`show-text <layer> (global-string d5d)` 这类正文来自全局字符串的行**不进
   `tokens`**（它的 site 仍进 `sites` / `siteToGroup`）；`display-furigana` 只收两个字面量齐全的对；
   `end-text-line` 恒产出一个 `line`。
@@ -153,7 +156,7 @@ group(script, groupId) -> {id, japanese, furigana, tokens, font, sites}
 |---|---|
 | `缺基线视图：dist/views/data/…` | 没生成视图 ⇒ `pnpm tools patch view --kind data` |
 | `基线视图与 patch 不是同一份基线` | patch 的 `baseSha` 与 `dist/index/base.json` 不符 ⇒ 重新生成视图，或确认 patch 锚的是当前安装树 |
-| `页数校验 N/N` 里出现 mismatch | 译文改了**页数**（插入 / 删除了 `wait-for-input` 或整页）⇒ 该脚本不产索引；先确认 patch 是否该动页边界 |
+| `页数校验 N/N` 里出现 mismatch | 译文改了**页数**（插入 / 删除了 `wait-for-input`、`0x71` 或整页）⇒ 该脚本不产索引；先确认 patch 是否该动页边界 |
 | `label 校验失败` | 指令表 / 反汇编器变了，`0x3C + 4*(1+2*argc)` 不再成立 ⇒ 修格式层，不要改索引 |
 | `check` 报 `patchSha / baseKey` | 输入变了 ⇒ `gen --write` 或重建视图 |
 | `check` 报 `多余文件` / `缺逐脚本 JSON` | 生成物目录被手改 / 上次 gen 中断 ⇒ 重跑全量 `gen --write`（会清掉不再产出的 `*.json`） |

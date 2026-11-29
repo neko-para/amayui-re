@@ -3,7 +3,8 @@
  * tools/test/adv-overlay.test.mjs — `tools/lib/adv-overlay.mjs` 的纯函数合同
  *
  * 测什么（全部合成 rows，不读语料）：
- *   ① `splitPages()`：`wait-for-input`（0x72）是页尾（含）；末尾残余也算一页；连续切页符不吞页；
+ *   ① `splitPages()`：`wait-for-input`（0x72）是页尾（含）；`0x71`（清文本层 / 复位）切在它之前；
+ *      末尾残余也算一页；连续切页符不吞页；
  *   ② `posOf()`：`0x3C + 4*(1+2*argc)`，argc 0/1/2 各一段；`from` 可平移；
  *   ③ 字面量：空格 / 日文 / 转义（`\"` `\\` `\xNN` `\uNNNN`）/ 多个字面量；
  *   ④ `groupOfScript()`：同页多 show-text、页尾 `end-text-line` 归本页、无字面量的 `show-text (global-string …)`；
@@ -55,6 +56,42 @@ test('splitPages：wait-for-input 在页尾（含）且紧跟的 end-text-line �
   const doubled = splitPages(['wait-for-input 0', 'wait-for-input 0']);
   assert.equal(doubled.length, 2, '连续两个切页符 = 两页（第二页只有它自己），不许吞掉');
   assert.deepEqual(doubled.map((p) => p.length), [1, 1]);
+});
+
+test('splitPages：0x71（清文本层 / 复位）切在它之前，页首的 0x71 不产空页', () => {
+  // 两条消息之间没有 wait，只有一条 `0x71` ⇒ 必须切成两页（SG0012 的形状）。
+  const two = splitPages([
+    'show-text 0 "a"',
+    'end-text-line 0',
+    'i071 1',
+    'show-text 0 "b"',
+    'end-text-line 0',
+    'wait-for-input 0',
+  ]);
+  assert.equal(two.length, 2);
+  assert.deepEqual(two[0], ['show-text 0 "a"', 'end-text-line 0']);
+  assert.deepEqual(two[1], ['i071 1', 'show-text 0 "b"', 'end-text-line 0', 'wait-for-input 0']);
+
+  // 0x71 在页首（前面刚切过）⇒ 不与上一页合并、也不产开头的空页。
+  const atStart = splitPages(['i071 1', 'show-text 0 "x"', 'wait-for-input 0']);
+  assert.equal(atStart.length, 1);
+  assert.deepEqual(atStart[0], ['i071 1', 'show-text 0 "x"', 'wait-for-input 0']);
+
+  // wait 之后紧跟 0x71：wait 页关闭后 0x71 起新页，不许把两者之间算成空页。
+  const afterWait = splitPages([
+    'show-text 0 "a"',
+    'wait-for-input 0',
+    'i071 1',
+    'show-text 0 "b"',
+    'wait-for-input 0',
+  ]);
+  assert.equal(afterWait.length, 2);
+  assert.deepEqual(afterWait[1], ['i071 1', 'show-text 0 "b"', 'wait-for-input 0']);
+
+  // 连续多条 0x71（`i071 8 / 2 / 1`）：每条都起一页，中间的纯 0x71 页是空页（由 groupOfScript 跳过）。
+  const triple = splitPages(['show-text 0 "a"', 'i071 8', 'i071 2', 'i071 1', 'show-text 0 "b"']);
+  assert.equal(triple.length, 4);
+  assert.deepEqual(triple.map((p) => p.length), [1, 1, 1, 2]);
 });
 
 test('posOf：0x3C + 4*(1+2*argc)，argc 0/1/2 各一段；from 可平移', () => {
@@ -146,6 +183,44 @@ test('groupOfScript：同页多 show-text / 页尾 end-text-line 归本页 / 无
     for (const p of page.sites) assert.equal(g.siteToGroup[String(p)], id);
   }
   assert.equal(Object.keys(g.siteToGroup).length, 6);
+});
+
+test('groupOfScript：同一 wait 页里的两条消息被中间的 0x71 分成两组（SG0012 形状）', () => {
+  // 基线视图 SG0012.BIN.txt 1048–1100 的形状：两条消息之间只有 `i071 8 / 2 / 1`，没有 `0x72`。
+  const base = textOf(
+    'show-text 0 "グアラクーナ城砦の迷宮"',
+    'end-text-line 0',
+    'show-text 0 "『"',
+    'display-furigana 0 "魔物" "まもの"',
+    'show-text 0 "のいた"',
+    'end-text-line 0',
+    'i071 8',
+    'i071 2',
+    'i071 1',
+    'show-text 0 "城砦が次のポイントまで移動可能になる為には"',
+    'end-text-line 0',
+    'show-text 0 "女神ランク５への上昇が必要です。"',
+    'end-text-line 0',
+    'wait-for-input 0',
+  );
+  const g = groupOfScript({ baseText: base, resultText: base, script: 'SG0012.BIN' });
+  assert.equal(g.mismatch, false);
+  assert.equal(g.basePages, 4, '0x71 前各切一刀（第一条 0x71 之前 / 8 / 2 各一页）');
+  assert.equal(g.skippedPages, 2, '两条纯 0x71 的页没有 site ⇒ 跳过');
+  assert.equal(g.pages.length, 2, '两条消息各一组，⛔ 不再并进同一个 hover group');
+  assert.deepEqual(g.pages[0].japanese, ['グアラクーナ城砦の迷宮', '『', 'のいた']);
+  assert.deepEqual(g.pages[1].japanese, [
+    '城砦が次のポイントまで移動可能になる為には',
+    '女神ランク５への上昇が必要です。',
+  ]);
+  assert.equal(g.pages[0].tokens.some((t) => t.kind === 'text' && t.text.includes('城砦が次の')), false);
+  assert.equal(g.pages[1].tokens.some((t) => t.kind === 'text' && t.text.includes('グアラクーナ')), false);
+  // site 只落在各自那一组（第一组 = 6 条文本指令，第二组 = 4 条）。
+  assert.equal(g.pages[0].sites.length, 6);
+  assert.equal(g.pages[1].sites.length, 4);
+  for (const [id, page] of g.pages.entries()) {
+    for (const p of page.sites) assert.equal(g.siteToGroup[String(p)], id);
+  }
 });
 
 test('tokens：SN0000 第 0 页形状 —— 3 条 end-text-line 各一个 line token（含 wait 之后那条）', () => {
