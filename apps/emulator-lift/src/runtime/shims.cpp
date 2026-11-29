@@ -452,13 +452,16 @@ bool ShimRegistry::bind(GuestMemory& mem, const PeImage& img, std::uint32_t shim
             def = &defs_.back();
         }
         // ★ B2′/M2′ 登记期检查（**不 abort**，复审 S2-1）：本导入的 `fast` 分类必须与
-        //   `add()` 用**同一个函数**算出来的一致，且快路径的前提（stdcall / 0 参 / 有实现）成立。
-        //   不成立时只**降级成 `None` + 一次 warn**：`fn == nullptr` 是合法形态（"未实现的导入"必须
-        //   仍走 `stub ⇒ trampoline ⇒ trap` 的原路），非 stdcall / 有参也一样 —— 它们只是**不许**
+        //   `add()` 用**同一个函数**算出来的一致，且快路径的前提（stdcall / 该分类要求的 argc /
+        //   有实现）成立。不成立时只**降级成 `None` + 一次 warn**：`fn == nullptr` 是合法形态（"未实现的导入"必须
+        //   仍走 `stub ⇒ trampoline ⇒ trap` 的原路），非 stdcall / 参数个数不符也一样 —— 它们只是**不许**
         //   进快路径。⛔ 不要改回 `std::abort()`：那会把"某份镜像没实现 timeGetTime"变成启动即死。
+        //   ★ M4：argc 判据从写死的 0 改成 `fastShimArity(want)`（`PeekDirect` = 5，`ClockMs` = 0）——
+        //     仍然只有这一份 "分类 → 形状" 的表。
         {
             const FastShim want = fastShimFor(imp.module, name);
-            const bool protocol_ok = def->conv == Conv::Stdcall && def->argc == 0 && def->fn != nullptr;
+            const bool protocol_ok = def->conv == Conv::Stdcall && def->argc == fastShimArity(want) &&
+                                     def->fn != nullptr;
             if (want != FastShim::None && (def->fast != want || !protocol_ok)) {
                 std::fprintf(stderr,
                              "[shim] ⚠ 导入 %s!%s 的 fast 分类不成立"

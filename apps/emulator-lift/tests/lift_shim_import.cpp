@@ -35,9 +35,13 @@
 #include "runtime/image.h"
 #include "runtime/guest_token.h"  // M2′ 的令牌不变量（`shim.invoke` 检查点）
 #include "runtime/insn.h"
+#include "runtime/control_input.h"    // M4：控制层在快路径上仍要走读点
+#include "runtime/host_window.h"      // M4：消息队列 / 读点观察者
 #include "runtime/lift_abi.h"
 #include "runtime/machine.h"
+#include "runtime/read_point.h"       // M4：插件观察者的令牌用例
 #include "runtime/shim_clock_fast.h"  // M2′：trampoline shim 分支的判据 + 执行叶子
+#include "runtime/shim_peek_fast.h"   // M4：PeekMessageA 直呼快路径（判据 + 执行叶子）
 #include "runtime/shims.h"
 #include "runtime/x86.h"
 #include "shims/register.h"
@@ -212,6 +216,13 @@ constexpr std::uint32_t kShimSlots = 1024u;   // ★ 不是 64：bind 还会给�
 constexpr std::uint32_t kStackTop = 0x70000000u;
 constexpr std::uint32_t kResumeEa = 0x00401456u;
 constexpr std::uint32_t kRewritten = 0x00401234u;
+// ★ M4：`PeekMessageA` 的出参缓冲（28 B = WinMessage 的 7 个 dword）+ 两个 hwnd。
+constexpr std::uint32_t kMsgEa = 0x00420000u;
+constexpr std::uint8_t kMsgSentinel = 0xA5u;
+constexpr std::uint32_t kHwndA = 0x00010001u;
+constexpr std::uint32_t kHwndB = 0x00010002u;
+constexpr std::uint32_t kWmApp = 0x8000u;
+constexpr std::uint32_t kWmQuitMsg = 0x0012u;
 
 // 假时钟（`setRawNowForTest`）：固定读数 ⇒ 两臂读到同一个 ms。
 std::uint64_t fixedRawNow100ns() { return 12345678901234ull; }
@@ -256,7 +267,7 @@ struct Rig {
     lift::Machine m;
     std::string err;
     lift::PeImage img;
-    std::uint32_t slot[4] = {};
+    std::uint32_t slot[5] = {};
     std::uint64_t calls_at_arm = 0;  // 每臂开始时的 `winmm!timeGetTime` 调用数（差分用）
 };
 
@@ -277,7 +288,7 @@ void snapshot(const Rig& rig, const LiftRegs& regs, std::uint32_t next_ea, Snap*
     const lift::ShimDef* d0 = rig.m.shims().byImportIndex(0);
     out->call_count = d0 != nullptr ? lift::shimCallCount(*d0) - rig.calls_at_arm : 0;
     out->mem.clear();
-    for (int i = 0; i < 4; ++i) out->mem.push_back(rig.m.mem().rd32(kIatEa + 4u * static_cast<std::uint32_t>(i)));
+    for (int i = 0; i < 5; ++i) out->mem.push_back(rig.m.mem().rd32(kIatEa + 4u * static_cast<std::uint32_t>(i)));
     for (int i = 0; i < 8; ++i) {
         out->mem.push_back(rig.m.mem().rd32(kStackTop - 0x40u + 4u * static_cast<std::uint32_t>(i)));
     }
@@ -318,7 +329,7 @@ void armState(Rig& rig, LiftRegs* regs) {
     rig.m.mem().wr32(cpu.esp(), kResumeEa);       // [esp] = 返回地址
     rig.m.mem().wr32(cpu.esp() + 4u, 0u);         // [esp+4] = stdcall 第 1 参（timeBeginPeriod）
     for (int i = 2; i < 16; ++i) rig.m.mem().wr32(cpu.esp() + 4u * static_cast<std::uint32_t>(i), 0u);
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 5; ++i) {
         const lift::ShimDef* d = rig.m.shims().byImportIndex(static_cast<std::uint32_t>(i));
         rig.m.mem().wr32(rig.slot[i], d != nullptr ? d->stub_ea : 0u);
     }
@@ -333,11 +344,13 @@ bool setupRig(Rig* rig) {
     // ★ 只注册时间族（`winmm!timeGetTime` / `timeBeginPeriod` …）+ 两条合成项。
     //   ⛔ 不调 `registerAotShims`（`add` 不幂等；这里要的是可追踪的最小集）。
     lift::registerTimeShims(rig->m.shims());
+    // ★ M4：`PeekMessageA` 的真 shim 体（5 参 stdcall）+ 同族的窗口 / 消息泵条目。
+    lift::registerUser32WindowShims(rig->m.shims());
     rig->m.shims().add("test", "TakeCtl", Conv::Stdcall, 0, &shimTakeCtl);
     rig->m.shims().addUnimplemented("test", "Gap", "lift-shim-import 夹具：未实现导入");
     // 合成导入表：下标 = 槽序号（`bind()` 按这条顺序分槽）。
     rig->img.image_base = kImageBase;
-    rig->img.imports.resize(4);
+    rig->img.imports.resize(5);
     rig->img.imports[0].module = "WINMM.dll";
     rig->img.imports[0].name = "timeGetTime";
     rig->img.imports[0].iat_rva = kIatRva0 + 0u;
@@ -350,8 +363,12 @@ bool setupRig(Rig* rig) {
     rig->img.imports[3].module = "WINMM.dll";
     rig->img.imports[3].name = "timeBeginPeriod";
     rig->img.imports[3].iat_rva = kIatRva0 + 12u;
-    for (int i = 0; i < 4; ++i) rig->slot[i] = kIatEa + 4u * static_cast<std::uint32_t>(i);
-    const std::uint32_t zeros[4] = {0, 0, 0, 0};
+    // ★ M4：`PeekMessageA`（下标 4 ⇒ 槽 4）。
+    rig->img.imports[4].module = "USER32.dll";
+    rig->img.imports[4].name = "PeekMessageA";
+    rig->img.imports[4].iat_rva = kIatRva0 + 16u;
+    for (int i = 0; i < 5; ++i) rig->slot[i] = kIatEa + 4u * static_cast<std::uint32_t>(i);
+    const std::uint32_t zeros[5] = {0, 0, 0, 0, 0};
     if (!rig->m.placeData(kIatEa, zeros, sizeof(zeros), &rig->err)) return false;
     return rig->m.shims().bind(rig->m.mem(), rig->img, kStubPage, kShimSlots, &rig->err);
 }
@@ -373,19 +390,23 @@ void caseDifferential() {
     const lift::ShimDef* d1 = shims.byImportIndex(1);
     const lift::ShimDef* d2 = shims.byImportIndex(2);
     const lift::ShimDef* d3 = shims.byImportIndex(3);
-    LIFT_CHECK(d0 != nullptr && d1 != nullptr && d2 != nullptr && d3 != nullptr);
-    LIFT_CHECK(shims.byImportIndex(4) == nullptr);
+    const lift::ShimDef* d4 = shims.byImportIndex(4);  // M4：PeekMessageA（下标 4）
+    LIFT_CHECK(d0 != nullptr && d1 != nullptr && d2 != nullptr && d3 != nullptr && d4 != nullptr);
+    LIFT_CHECK(shims.byImportIndex(5) == nullptr);
     LIFT_CHECK(d0->name == "timeGetTime");
     LIFT_CHECK(d1->name == "TakeCtl");
     LIFT_CHECK(d2->name == "Gap" && d2->fn == nullptr);
     LIFT_CHECK(d3->name == "timeBeginPeriod");
+    LIFT_CHECK(d4->name == "PeekMessageA");
     LIFT_CHECK_EQ_U32(d0->stub_ea, kStubPage + 0u);
     LIFT_CHECK_EQ_U32(d1->stub_ea, kStubPage + 4u);
     LIFT_CHECK_EQ_U32(d2->stub_ea, kStubPage + 8u);
     LIFT_CHECK_EQ_U32(d3->stub_ea, kStubPage + 12u);
+    LIFT_CHECK_EQ_U32(d4->stub_ea, kStubPage + 16u);
     LIFT_CHECK(d0->fast == lift::FastShim::ClockMs);   // 登记期分类（`fastShimFor`）真的落到了 def 上
     LIFT_CHECK(d1->fast == lift::FastShim::None);
-    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(shims.importCount()), 4);
+    LIFT_CHECK(d4->fast == lift::FastShim::PeekDirect);  // M4：5 参 stdcall 也过了 bind 的登记期检查
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(shims.importCount()), 5);
 
     LiftRegs regs{};
     Snap oldv;
@@ -719,6 +740,368 @@ void caseBindDegradeFast() {
     LIFT_CHECK_EQ_U32(ret, d->stub_ea);
 }
 
+// ---------------------------------------------------------------------------------------
+// ④ M4：`PeekMessageA` 的 **trampoline 内直呼**快路径（`runtime/shim_peek_fast.h`）
+//
+// 判据 = `peekShimFastAllowed`（def/fast/windows/trace/no-flag）；执行 = `liftPeekShimFast`。
+// 守的是三件事：
+//   ① 前提表（任一不成立必须回退到 `lift_shim_id`）；
+//   ② 执行结果与慢路（`lift_shim_id` → `invokePrepared`）**逐位相同**：EAX / ESP / EIP / insns /
+//      `call_count` / 队列内容 / `msg` 缓冲 28 B；
+//   ③ 快路径仍走**真 shim 体**（PM_NOREMOVE / 非零过滤 / WM_QUIT / 控制层读点 / 观察者令牌）。
+// ---------------------------------------------------------------------------------------
+struct QueueSnap {
+    std::size_t size = 0;
+    bool quit = false;
+    bool has_front = false;
+    lift::WinMessage front{};
+};
+
+struct PeekArm {
+    Snap snap;
+    std::uint32_t ret = 0;
+    std::vector<std::uint8_t> msg;
+    QueueSnap queue;
+    std::uint64_t calls_delta = 0;       // Peek 的 `call_count` 增量
+    std::uint64_t peek_fast_delta = 0;   // `shim-import: peek_fast` 增量
+};
+
+struct PeekScenario {
+    std::uint32_t msg_ea = kMsgEa;
+    std::uint32_t hwnd = 0;
+    std::uint32_t min_msg = 0;
+    std::uint32_t max_msg = 0;
+    bool remove = false;
+    bool post = false;
+    lift::WinMessage posted{};
+    bool quit = false;
+    std::uint32_t quit_code = 0;
+};
+
+void resetWm(Rig& rig) {
+    lift::WindowManager& wm = *rig.m.cpu().windows;
+    lift::WinMessage m;
+    while (wm.peek(&m, true)) {
+    }
+}
+
+std::vector<std::uint8_t> readMsgBuf(Rig& rig) {
+    std::vector<std::uint8_t> v(28);
+    rig.m.mem().readBytes(kMsgEa, v.data(), v.size());
+    return v;
+}
+
+QueueSnap snapQueue(Rig& rig) {
+    lift::WindowManager& wm = *rig.m.cpu().windows;
+    QueueSnap q;
+    q.size = wm.queueSize();
+    q.quit = wm.quitPosted();
+    q.has_front = q.size != 0 && wm.peekAt(0, &q.front);
+    return q;
+}
+
+void armPeek(Rig& rig, LiftRegs* shadow, const PeekScenario& s) {
+    armState(rig, shadow);
+    lift::X86& cpu = rig.m.cpu();
+    rig.m.mem().wr32(cpu.esp() + 4u, s.msg_ea);
+    rig.m.mem().wr32(cpu.esp() + 8u, s.hwnd);
+    rig.m.mem().wr32(cpu.esp() + 12u, s.min_msg);
+    rig.m.mem().wr32(cpu.esp() + 16u, s.max_msg);
+    rig.m.mem().wr32(cpu.esp() + 20u, s.remove ? 1u : 0u);
+}
+
+bool sameFront(const QueueSnap& a, const QueueSnap& b) {
+    if (a.has_front != b.has_front) return false;
+    if (!a.has_front) return true;
+    return a.front.hwnd == b.front.hwnd && a.front.message == b.front.message &&
+           a.front.wparam == b.front.wparam && a.front.lparam == b.front.lparam &&
+           a.front.time == b.front.time && a.front.pt_x == b.front.pt_x &&
+           a.front.pt_y == b.front.pt_y;
+}
+
+PeekArm peekArm(Rig& rig, LiftRegs* shadow, const lift::ShimDef* def, bool fast,
+                const PeekScenario& s) {
+    // 两臂各自从**同一份**队列 / 出参缓冲 / 寄存器起步。
+    resetWm(rig);
+    lift::WindowManager& wm = *rig.m.cpu().windows;
+    if (s.post) wm.post(s.posted);
+    if (s.quit) wm.postQuit(s.quit_code);
+    std::uint8_t sentinel[28];
+    std::memset(sentinel, kMsgSentinel, sizeof(sentinel));
+    rig.m.mem().writeBytes(kMsgEa, sentinel, sizeof(sentinel));
+
+    armPeek(rig, shadow, s);
+    lift::X86& cpu = rig.m.cpu();
+    const std::uint64_t c0 = lift::shimCallCount(*def);
+    const lift::ShimImportReadout r0 = lift::shimImportReadout();
+    PeekArm out;
+    out.ret = fast
+                  ? lift::liftPeekShimFast(cpu, *def)
+                  : ::lift_shim_id(def->id + 1u, def->stub_ea, lift::liftRegsView(cpu), &cpu);
+    const lift::ShimImportReadout r1 = lift::shimImportReadout();
+    snapshot(rig, *shadow, out.ret, &out.snap);
+    out.msg = readMsgBuf(rig);
+    out.queue = snapQueue(rig);
+    out.calls_delta = lift::shimCallCount(*def) - c0;
+    out.peek_fast_delta = r1.peek_fast - r0.peek_fast;
+    return out;
+}
+
+// 快路 vs 慢路：**逐位相同** + 每臂 `call_count` 各 +1 + `peek_fast` 只在快臂 +1。
+void expectPeekSame(const char* label, const PeekArm& oldv, const PeekArm& newv) {
+    expectSame(label, oldv.snap, newv.snap);
+    bool same = oldv.ret == newv.ret && oldv.msg == newv.msg &&
+                oldv.queue.size == newv.queue.size && oldv.queue.quit == newv.queue.quit &&
+                sameFront(oldv.queue, newv.queue) && oldv.calls_delta == newv.calls_delta;
+    if (!same) {
+        std::fprintf(stderr, "  [%s] peek old ret=%08X msg=%zu q=%zu/%d new ret=%08X msg=%zu q=%zu/%d\n",
+                     label, oldv.ret, oldv.msg.size(), oldv.queue.size,
+                     static_cast<int>(oldv.queue.quit), newv.ret, newv.msg.size(),
+                     newv.queue.size, static_cast<int>(newv.queue.quit));
+    }
+    LIFT_CHECK(same);
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(oldv.calls_delta), 1);  // 慢路由 prepareLocked 记
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(newv.calls_delta), 1);  // 快路由 shimNoteCall 补
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(oldv.peek_fast_delta), 0);
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(newv.peek_fast_delta), 1);
+}
+
+class FakeReadPoint final : public lift::ReadPointObserver {
+public:
+    int calls = 0;
+    bool held = false;
+    void onReadPoint(lift::WindowManager&, lift::InputPoint) override {
+        ++calls;
+        held = lift::guestToken().heldByCurrentThread();
+    }
+};
+
+void casePeekFast() {
+    Rig rig;
+    lift_test::g_current_case = "lift-shim-import/peek-setup";
+    LIFT_CHECK(setupRig(&rig));
+    if (!rig.err.empty()) std::fprintf(stderr, "setup: %s\n", rig.err.c_str());
+    lift::ShimRegistry& shims = rig.m.shims();
+    lift::X86& cpu = rig.m.cpu();
+    cpu.clock = &rig.m.clock();
+    rig.m.clock().setRawNowForTest(&fixedRawNow100ns);
+    lift::WindowManager& wm = *cpu.windows;
+    LIFT_CHECK(cpu.windows != nullptr);
+    const lift::ShimDef* d0 = shims.byImportIndex(0);  // ClockMs（不是 Peek）
+    const lift::ShimDef* d4 = shims.byImportIndex(4);  // PeekMessageA
+    LIFT_CHECK(d0 != nullptr && d4 != nullptr);
+    LIFT_CHECK_EQ_U32(d4->stub_ea, kStubPage + 16u);
+    LIFT_CHECK(d4->name == "PeekMessageA");
+    LIFT_CHECK(d4->conv == Conv::Stdcall);
+    LIFT_CHECK_EQ_I64(d4->argc, 5);
+    LIFT_CHECK(d4->fn != nullptr);
+    LIFT_CHECK(d4->fast == lift::FastShim::PeekDirect);  // `fastShimFor` 真的落到了 def 上
+    LIFT_CHECK_EQ_I64(lift::fastShimArity(lift::FastShim::PeekDirect), 5);
+    std::uint8_t init[28];
+    std::memset(init, kMsgSentinel, sizeof(init));
+    LIFT_CHECK(rig.m.placeData(kMsgEa, init, sizeof(init), &rig.err));
+
+    LiftRegs shadow{};
+
+    // ---- 前提表：任一不成立都必须回退（反例逐条点名）----
+    lift_test::g_current_case = "lift-shim-import/peek-predicate";
+    LIFT_CHECK(lift::peekShimFastAllowed(cpu, d4, /*trace=*/false, /*no_flag=*/false));
+    LIFT_CHECK(!lift::peekShimFastAllowed(cpu, nullptr, false, false));
+    LIFT_CHECK(!lift::peekShimFastAllowed(cpu, d0, false, false));  // fast != PeekDirect
+    LIFT_CHECK(!lift::peekShimFastAllowed(cpu, d4, /*trace=*/true, false));   // trace ⇒ 回退
+    LIFT_CHECK(!lift::peekShimFastAllowed(cpu, d4, false, /*no_flag=*/true));  // --no-shim-peek-fast
+    {
+        lift::WindowManager* saved = cpu.windows;
+        cpu.windows = nullptr;
+        LIFT_CHECK(!lift::peekShimFastAllowed(cpu, d4, false, false));  // 没装配 wm ⇒ 回退
+        cpu.windows = saved;
+    }
+    {
+        // 登记期不变量被破坏（fast 漂成 None）⇒ 不许静默快
+        lift::ShimDef* m4 = shims.findMutable("user32", "PeekMessageA");
+        LIFT_CHECK(m4 != nullptr);
+        m4->fast = lift::FastShim::None;
+        LIFT_CHECK(!lift::peekShimFastAllowed(cpu, m4, false, false));
+        m4->fast = lift::FastShim::PeekDirect;
+    }
+
+    // ---- 1) 空队列：EAX=0、ESP +24、不写 msg、队列原样；与慢路逐位相同 ----
+    lift_test::g_current_case = "lift-shim-import/peek-direct-empty";
+    {
+        PeekScenario s;  // 全零过滤 / PM_NOREMOVE
+        const PeekArm oldv = peekArm(rig, &shadow, d4, false, s);
+        const PeekArm newv = peekArm(rig, &shadow, d4, true, s);
+        expectPeekSame("peek-direct-empty", oldv, newv);
+        LIFT_CHECK_EQ_U32(newv.ret, kResumeEa);
+        LIFT_CHECK_EQ_U32(newv.snap.r[0], 0u);  // EAX = 0
+        LIFT_CHECK_EQ_U32(newv.snap.r[4], kStackTop - 0x40u + 24u);  // 返回地址 + 5 参
+        LIFT_CHECK_EQ_U32(newv.snap.eip, kResumeEa);
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(newv.snap.insns), 777);
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(newv.queue.size), 0);
+        // ⛔ 空队列不写 msg：28 B 全哨兵
+        const std::vector<std::uint8_t> sentinel(28, kMsgSentinel);
+        LIFT_CHECK(newv.msg == sentinel);
+    }
+
+    // ---- 2) 有消息 + PM_REMOVE：EAX=1、msg 写好、队列清空；msg 缓冲逐字节相同 ----
+    lift_test::g_current_case = "lift-shim-import/peek-direct-message";
+    {
+        PeekScenario s;
+        s.post = true;
+        s.posted.hwnd = kHwndA;
+        s.posted.message = kWmApp;
+        s.posted.wparam = 0x1234u;
+        s.posted.lparam = 0x5678u;
+        s.posted.time = 999u;
+        s.posted.pt_x = -3;
+        s.posted.pt_y = 7;
+        s.remove = true;
+        const PeekArm oldv = peekArm(rig, &shadow, d4, false, s);
+        const PeekArm newv = peekArm(rig, &shadow, d4, true, s);
+        expectPeekSame("peek-direct-message", oldv, newv);
+        LIFT_CHECK_EQ_U32(newv.snap.r[0], 1u);
+        LIFT_CHECK_EQ_U32(newv.snap.r[4], kStackTop - 0x40u + 24u);
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(newv.queue.size), 0);
+        LIFT_CHECK(newv.msg != std::vector<std::uint8_t>(28, kMsgSentinel));
+        // 出参 7 个 dword = 投进去的那条（逐字读，⛔ 不靠 `readMsg` 再解释一遍）
+        LIFT_CHECK_EQ_U32(rig.m.mem().rd32(kMsgEa + 0u), kHwndA);
+        LIFT_CHECK_EQ_U32(rig.m.mem().rd32(kMsgEa + 4u), kWmApp);
+        LIFT_CHECK_EQ_U32(rig.m.mem().rd32(kMsgEa + 8u), 0x1234u);
+        LIFT_CHECK_EQ_U32(rig.m.mem().rd32(kMsgEa + 12u), 0x5678u);
+        LIFT_CHECK_EQ_U32(rig.m.mem().rd32(kMsgEa + 16u), 999u);
+        LIFT_CHECK_EQ_U32(rig.m.mem().rd32(kMsgEa + 20u), 0xFFFFFFFDu);  // pt_x = -3
+        LIFT_CHECK_EQ_U32(rig.m.mem().rd32(kMsgEa + 24u), 7u);
+    }
+
+    // ---- 3a) PM_NOREMOVE：EAX=1、msg 写好、队列**还在**；与慢路相同 ----
+    lift_test::g_current_case = "lift-shim-import/peek-direct-noremove";
+    {
+        PeekScenario s;
+        s.post = true;
+        s.posted.hwnd = kHwndA;
+        s.posted.message = kWmApp;
+        s.posted.wparam = 0xBEEFu;
+        s.remove = false;
+        const PeekArm oldv = peekArm(rig, &shadow, d4, false, s);
+        const PeekArm newv = peekArm(rig, &shadow, d4, true, s);
+        expectPeekSame("peek-direct-noremove", oldv, newv);
+        LIFT_CHECK_EQ_U32(newv.snap.r[0], 1u);
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(newv.queue.size), 1);
+        LIFT_CHECK_EQ_U32(newv.queue.front.message, kWmApp);
+        LIFT_CHECK_EQ_U32(newv.queue.front.wparam, 0xBEEFu);
+        LIFT_CHECK_EQ_U32(rig.m.mem().rd32(kMsgEa + 4u), kWmApp);
+    }
+
+    // ---- 3b) 非零过滤值：只 post hwnd=B，用 hwnd=A 过滤 ⇒ EAX=0、消息**仍在队列** ----
+    lift_test::g_current_case = "lift-shim-import/peek-direct-filter";
+    {
+        PeekScenario s;
+        s.post = true;
+        s.posted.hwnd = kHwndB;
+        s.posted.message = kWmApp;
+        s.hwnd = kHwndA;  // 非零 hwnd 过滤
+        s.min_msg = 0x0400u;
+        s.max_msg = 0x07FFu;  // 同时给非零范围（kWmApp 不在范围内）
+        const PeekArm oldv = peekArm(rig, &shadow, d4, false, s);
+        const PeekArm newv = peekArm(rig, &shadow, d4, true, s);
+        expectPeekSame("peek-direct-filter", oldv, newv);
+        LIFT_CHECK_EQ_U32(newv.snap.r[0], 0u);
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(newv.queue.size), 1);
+        LIFT_CHECK_EQ_U32(newv.queue.front.hwnd, kHwndB);
+        const std::vector<std::uint8_t> sentinel(28, kMsgSentinel);
+        LIFT_CHECK(newv.msg == sentinel);  // 没命中 ⇒ 不写 msg
+    }
+
+    // ---- 3c) WM_QUIT（队尾虚拟项）：EAX=1、message=WM_QUIT、wParam=退出码、PM_REMOVE 消费 ----
+    lift_test::g_current_case = "lift-shim-import/peek-direct-quit";
+    {
+        PeekScenario s;
+        s.quit = true;
+        s.quit_code = 0x1234u;
+        s.remove = true;
+        const PeekArm oldv = peekArm(rig, &shadow, d4, false, s);
+        const PeekArm newv = peekArm(rig, &shadow, d4, true, s);
+        expectPeekSame("peek-direct-quit", oldv, newv);
+        LIFT_CHECK_EQ_U32(newv.snap.r[0], 1u);
+        LIFT_CHECK_EQ_U32(rig.m.mem().rd32(kMsgEa + 4u), kWmQuitMsg);
+        LIFT_CHECK_EQ_U32(rig.m.mem().rd32(kMsgEa + 8u), 0x1234u);
+        LIFT_CHECK(!newv.queue.quit);  // PM_REMOVE 消费掉虚拟项
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(newv.queue.size), 0);
+    }
+
+    // ---- 4a) 控制层：快路径仍走真 shim 体 ⇒ `atPoint(PeekMsg)` 照常触发 ----
+    lift_test::g_current_case = "lift-shim-import/peek-control-point";
+    {
+        lift::ControlInput ci;
+        wm.setControlInput(&ci);
+        PeekScenario s;
+        const PeekArm newv = peekArm(rig, &shadow, d4, true, s);
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(ci.deliverCalls(lift::InputPoint::PeekMsg)), 1);
+        LIFT_CHECK(ci.readPoints() >= 1u);
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(newv.peek_fast_delta), 1);
+        LIFT_CHECK_EQ_U32(newv.snap.r[0], 0u);
+        wm.setControlInput(nullptr);
+    }
+
+    // ---- 4b) 读点观察者：快路径**必须**持 `GuestToken`（观察者直接读 `heldByCurrentThread()`）----
+    lift_test::g_current_case = "lift-shim-import/peek-observer-token";
+    {
+        FakeReadPoint obs;
+        wm.setReadPointObserver(&obs);
+        lift::guestToken().arm(/*profile=*/false);
+        const std::uint64_t v0 = lift::guestToken().violations();
+        PeekScenario s;
+        const PeekArm newv = peekArm(rig, &shadow, d4, true, s);
+        const std::uint64_t v1 = lift::guestToken().violations();
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(obs.calls), 1);
+        LIFT_CHECK(obs.held);  // ★ 变异 `peek_token` 去掉后这一条红
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(v1), static_cast<std::int64_t>(v0));
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(newv.peek_fast_delta), 1);
+        lift::guestToken().disarm();
+        wm.setReadPointObserver(nullptr);
+    }
+
+    // ---- 5a) `--shim-trace`（trace_on）⇒ 前提为假，回退慢路；慢路仍逐位正确 ----
+    lift_test::g_current_case = "lift-shim-import/peek-trace-fallback";
+    {
+        LIFT_CHECK(!lift::peekShimFastAllowed(cpu, d4, /*trace=*/true, false));
+        PeekScenario s;
+        s.post = true;
+        s.posted.hwnd = kHwndA;
+        s.posted.message = kWmApp;
+        s.remove = true;
+        const PeekArm slow = peekArm(rig, &shadow, d4, false, s);
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(slow.calls_delta), 1);
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(slow.peek_fast_delta), 0);
+        LIFT_CHECK_EQ_U32(slow.snap.r[0], 1u);
+    }
+
+    // ---- 5b) `--no-shim-peek-fast`：前提为假，回退慢路且结果与快路逐位相同 ----
+    lift_test::g_current_case = "lift-shim-import/peek-no-fast";
+    {
+        LIFT_CHECK(!lift::peekShimFastAllowed(cpu, d4, false, /*no_flag=*/true));
+        PeekScenario s;
+        s.post = true;
+        s.posted.hwnd = kHwndA;
+        s.posted.message = kWmApp;
+        s.remove = true;
+        const PeekArm oldv = peekArm(rig, &shadow, d4, false, s);  // = --no-shim-peek-fast 臂
+        const PeekArm newv = peekArm(rig, &shadow, d4, true, s);
+        expectPeekSame("peek-no-fast", oldv, newv);
+    }
+
+    // ---- 5c) `cpu.windows == nullptr`：前提为假（快路不替 shim 体兜底；慢路今天会崩）----
+    lift_test::g_current_case = "lift-shim-import/peek-windows-null";
+    {
+        lift::WindowManager* saved = cpu.windows;
+        cpu.windows = nullptr;
+        LIFT_CHECK(!lift::peekShimFastAllowed(cpu, d4, false, false));
+        cpu.windows = saved;
+    }
+
+    std::printf("M4: peek_fast predicate 7 条 / 差分 6 组 / msg 28 B 逐字节 / 观察者持令牌\n");
+}
+
 }  // namespace
 
 int main() {
@@ -729,6 +1112,7 @@ int main() {
     caseDifferential();
     caseTrampolineClockFast();
     caseBindDegradeFast();
+    casePeekFast();
 
     return finish("lift-shim-import");
 }

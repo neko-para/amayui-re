@@ -33,6 +33,7 @@
 #include "aot/memcpy_diag.h"  // 临时诊断：`LIFT_MEMCPY_DIAG=1`（缺省零输出 / 每派发一次 bool）
 #include "runtime/lift_intrinsics.h"  // `--no-intrinsics`（只关闸门；A/B 与诊断）
 #include "runtime/shim_clock_fast.h"  // M2′：trampoline shim 分支的 ClockMs 快路径（判据 + 执行叶子）
+#include "runtime/shim_peek_fast.h"  // M4：trampoline shim 分支的 PeekMessageA 直呼快路径
 #include "runtime/log.h"       // `--log-level`（缺省 warn）：闸 `probe` 这类启动细节
 #include "runtime/control.h"  // Control（PIMPL 门面：⛔ 不含 beast / nlohmann / guest 头）
 #include "runtime/fault_state.h"  // guest fault 现场（AOT 没有 Machine；只登记 / 清除，零周期输出）
@@ -931,8 +932,17 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
             //   ★ 计时采样照旧包住这一段 ⇒ 快路径的 `shim_ms` 应≈0、`calls` 次数不变。
             const bool clock_fast =
                 lift::clockMsShimFastAllowed(cpu_, def, shimTraceOn(), opts.no_shim_clock_fast);
+            // ★ M4（2026-11-30）：`PeekMessageA` 的**直呼**快路径（判据 + 执行叶子见
+            //   `runtime/shim_peek_fast.h`）。与 M2′ 同一条纪律：只换"**怎么执行 shim**"，
+            //   后置段（`logPresentedFrames` / `!cpu_.running` 归类 / `kLiftHalt` / `ea = next` /
+            //   `--max-frames` / `continue`）一行不动，计时采样仍包住。
+            //   ⛔ 不要在这里写"空队列早退"：消息队列语义只有 `shimPeekMessageA` 一份实现。
+            const bool peek_fast =
+                !clock_fast &&
+                lift::peekShimFastAllowed(cpu_, def, shimTraceOn(), opts.no_shim_peek_fast);
             const std::uint32_t next = clock_fast ? lift::liftClockMsShimFast(cpu_, *def)
-                                                  : ::lift_shim_id(shim_id1, ea, liftRegsView(cpu_), &cpu_);
+                                        : peek_fast ? lift::liftPeekShimFast(cpu_, *def)
+                                                    : ::lift_shim_id(shim_id1, ea, liftRegsView(cpu_), &cpu_);
             if (shim_timed) {
                 const std::uint64_t shim_dt = windowNowNs() - shim_wall_t0;
                 if (win_.on) win_.noteShim(def_id, shim_dt);

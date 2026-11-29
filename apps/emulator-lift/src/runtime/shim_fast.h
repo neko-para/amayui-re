@@ -6,8 +6,8 @@
 //   建 `槽 EA → 导入序号`）⇒ 放 `runtime/` 让两侧都只是 `#include`。
 //
 // ★ 单一真源怎么保证：`add()` 按本函数写 `ShimDef::fast`；`bind()` 用**同一个函数**从 PE 导入名
-//   重算一次并做登记期检查（`stdcall && argc==0 && fn!=nullptr`，不成立 ⇒ **降级成 `None` + warn**，
-//   ⛔ 不 abort —— 复审 S2-1：`fn == nullptr` 必须仍走"stub ⇒ trap"的原路）。
+//   重算一次并做登记期检查（stdcall && `argc == fastShimArity(want)` && `fn != nullptr`，不成立 ⇒
+//   **降级成 `None` + warn**，⛔ 不 abort —— 复审 S2-1：`fn == nullptr` 必须仍走"stub ⇒ trap"的原路）。
 //   运行期只信 `ShimDef::fast`。
 //
 // ★ 名字归一与 `shims.cpp` 的 `normalizeModule()` **同口径**：大小写不敏感 + 去掉尾部 `.dll`
@@ -19,11 +19,24 @@
 
 namespace lift {
 
-// ★ 闭集合：本单只需要 `ClockMs`（`winmm!timeGetTime`）。其余常量留给以后（`None` 恒占 0）。
+// ★ 闭集合：`ClockMs`（`winmm!timeGetTime`）+ `PeekDirect`（`user32!PeekMessageA`，M4/2026-11-30）。
+//   其余常量留给以后（`None` 恒占 0）。
 enum class FastShim : std::uint8_t {
     None = 0,
-    ClockMs = 1,  // 无参 stdcall 的纯读时钟（`timeGetTime`）⇒ 直呼快路径可**完全**跳过 trampoline
+    ClockMs = 1,     // 无参 stdcall 的纯读时钟（`timeGetTime`）⇒ 执行叶子自己算完
+    PeekDirect = 2,  // 5 参 stdcall（`PeekMessageA`）⇒ **直呼真 shim 体**（不是"空队列早退"）
 };
+
+// ★ 每个 fast 分类要求的**参数个数**（`bind()` 的登记期检查与 `add()` 的分类共用这一份）。
+//   `None` ⇒ -1（没有 fast 前提）。⛔ 不要在两处各写一份 argc（那会让"名单"漂移）。
+constexpr int fastShimArity(FastShim f) {
+    switch (f) {
+        case FastShim::None: return -1;
+        case FastShim::ClockMs: return 0;
+        case FastShim::PeekDirect: return 5;
+    }
+    return -1;
+}
 
 namespace shim_fast_detail {
 
@@ -47,13 +60,19 @@ constexpr std::string_view stripDll(std::string_view m) {
 
 }  // namespace shim_fast_detail
 
-// ⛔ 不要在这里按"哪些导入慢"加条目：本表的准入是"**能不能在直呼里完全执行完**"
-//   （无参 stdcall + 不碰 guest 内存 + 不 take_control），不是"快不快"。
+// ⛔ 不要在这里按"哪些导入慢"加条目：准入是"**能不能在宿主里把这次 shim 的可见效果做对**"，
+//   不是"快不快"。两种准入形状不同：
+//     · `ClockMs`：纯读时钟 ⇒ `shim_clock_fast.h` 的叶子**自己算完**（不建 `ShimCall`）；
+//     · `PeekDirect`：消息队列语义只有一份实现 ⇒ `shim_peek_fast.h` 的叶子**直呼同一个 shim 体**
+//       （`fn != nullptr` 是硬前提），⛔ 不许在这里再写一套"空队列"判据。
 constexpr FastShim fastShimFor(std::string_view module, std::string_view name) {
-    return (shim_fast_detail::iequals(shim_fast_detail::stripDll(module), "winmm") &&
-            shim_fast_detail::iequals(name, "timeGetTime"))
-               ? FastShim::ClockMs
-               : FastShim::None;
+    if (shim_fast_detail::iequals(shim_fast_detail::stripDll(module), "winmm") &&
+        shim_fast_detail::iequals(name, "timeGetTime"))
+        return FastShim::ClockMs;
+    if (shim_fast_detail::iequals(shim_fast_detail::stripDll(module), "user32") &&
+        shim_fast_detail::iequals(name, "PeekMessageA"))
+        return FastShim::PeekDirect;
+    return FastShim::None;
 }
 
 }  // namespace lift

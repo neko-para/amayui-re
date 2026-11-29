@@ -20,6 +20,7 @@
 #include "runtime/rep_bulk.h"
 #include "runtime/shim_clock_fast.h"
 #include "runtime/shim_fast.h"
+#include "runtime/shim_peek_fast.h"
 #include "runtime/shims.h"
 #include "runtime/x86.h"
 #include "runtime/x87_layout.h"
@@ -494,6 +495,8 @@ std::atomic<std::uint64_t> g_importGeneric{0};
 std::atomic<std::uint64_t> g_importFallback{0};
 // ★ M2′（2026-11-29）：trampoline 的 shim 分支走快路径的次数（`--profile` 的两帧读数要它自证）。
 std::atomic<std::uint64_t> g_clockFastCalls{0};
+// ★ M4（2026-11-30）：trampoline 的 shim 分支走 `PeekMessageA` 直呼快路径的次数。
+std::atomic<std::uint64_t> g_peekFastCalls{0};
 }  // namespace
 
 extern "C" std::uint32_t lift_shim_import(std::uint32_t import_index, std::uint32_t slot_ea, void* st,
@@ -545,6 +548,7 @@ ShimImportReadout shimImportReadout() {
     r.generic = g_importGeneric.load(std::memory_order_relaxed);
     r.fallback = g_importFallback.load(std::memory_order_relaxed);
     r.clock_fast = g_clockFastCalls.load(std::memory_order_relaxed);
+    r.peek_fast = g_peekFastCalls.load(std::memory_order_relaxed);
     return r;
 }
 }  // namespace lift
@@ -586,6 +590,69 @@ std::uint32_t liftClockMsShimFast(X86& cpu, const ShimDef& def) {
     cpu.esp() += 4u;  // stdcall 0 参 ⇒ 只弹返回地址
     cpu.eip = ret;
     return ret;  // = 老路的 `cpu.running ? cpu.eip : kLiftHalt`
+}
+
+// ★ M4（2026-11-30）：trampoline 的 shim 分支用的 `PeekMessageA` 执行叶子（契约 / 判据见
+//   `shim_peek_fast.h`）。**直呼同一个 `shimPeekMessageA`**（消息队列 / 过滤 / `WM_QUIT` /
+//   控制层 / 读点观察者全由它处理），只把 `invokeById` + `invokePrepared` 的**框架税**换成这里：
+//   · 不拿 shims 锁、不建 `prepareLocked` 的 48 B POD（`def` 已是稳定登记项）；
+//   · 仍**照 invokePrepared 的顺序**建 `ShimCall`（含 `call.def` 的栈上 POD 视图）、取 `GuestToken`
+//     + `check("shim.invoke")`、写 EAX、`take_control` 短路、弹参、置 EIP、返回返回地址。
+//   ⛔ 不要在这里补"shim 后置段"（帧读数 / 停机归类 / 定时器）—— 那仍由 `aot_run.cpp` 的同一条
+//      分支在**调用之后**做；本函数只是"怎么执行 shim"，不是"执行完做什么"。
+std::uint32_t liftPeekShimFast(X86& cpu, const ShimDef& def) {
+    if (cpu.mem == nullptr) {
+        // 与 `lift_dyn` / `lift_shim_import` / `liftClockMsShimFast` 同一档响亮停
+        std::fprintf(stderr, "[liftPeekShimFast] cpu.mem == nullptr（%s!%s）⇒ 响亮停\n",
+                     def.module.c_str(), def.name.c_str());
+        std::fflush(stderr);
+        if (cpu.running) {
+            cpu.running = false;
+            cpu.stop_why = "liftPeekShimFast: 宿主没有装配 guest 内存";
+        }
+        return ::kLiftHalt;
+    }
+    g_peekFastCalls.fetch_add(1u, std::memory_order_relaxed);
+    // 记账：绕开了 `invokeById` ⇒ `prepareLocked` 那两笔在这里补（与 trampoline 老路同一口径）。
+    shimNoteCall(def);
+    const std::uint32_t ret_ea = cpu.mem->rd32(cpu.esp());  // = `invokePrepared` 的第一条
+
+    // ★ `ShimCall::def` 的类型是 `const ShimCallDef*`（热路径 POD 视图）⇒ 这里按 `prepareLocked`
+    //   的同一组字段建一份栈上视图（`fn` 返回即失效，与老路同寿命）。Peek 的 shim 体今天不读它，
+    //   但"等价于 invokePrepared"包括这一格 ⇒ 不省。
+    ShimCallDef local;
+    local.module = def.module.c_str();
+    local.name = def.name.c_str();
+    local.reason = def.reason;
+    local.fn = def.fn;
+    local.stub_ea = def.stub_ea;
+    local.id = def.id;
+    local.conv = def.conv;
+    local.argc = def.argc;
+
+    ShimCall call;
+    call.cpu = &cpu;
+    call.conv = def.conv;
+    call.argc = def.argc;
+    call.ret_ea = ret_ea;
+    call.def = &local;
+    // 式子照 `invokePrepared:619`：对已过 `bind()` 硬检的 `PeekMessageA` 恒为 5*4 = 20。
+    call.stdcall_bytes = (def.conv == Conv::Stdcall) ? static_cast<std::uint32_t>(def.argc) * 4u : 0u;
+
+    {
+        // ★ 令牌**必须取**（⛔ 不豁免）：`invokePrepared` 的不变量是"每次 shim 调用都持 `GuestToken`"，
+        //   本函数只换"怎么执行"，不换这条纪律。插件观察者（`onReadPoint`）可能碰 guest 共享容器
+        //   ⇒ 观察者用例直接读 `heldByCurrentThread()`（`tests/lift_shim_import.cpp` 的 peek/observer-token）。
+        GuestToken::Guard peek_token(guestToken());
+        guestToken().check("shim.invoke");  // 与 `invokePrepared:667` 同一个检查点
+        def.fn(cpu, call);
+    }
+    cpu.eax() = call.result;
+    // ★ 与 `invokePrepared:698-704` 逐字同序：接管控制流的 shim 自己安排了 esp/eip ⇒ 不许再弹参。
+    if (call.take_control) return cpu.eip;
+    cpu.esp() += 4u + call.stdcall_bytes;
+    cpu.eip = ret_ea;
+    return ret_ea;  // = 老路的 `cpu.running ? cpu.eip : kLiftHalt`（Peek 不置停）
 }
 
 }  // namespace lift

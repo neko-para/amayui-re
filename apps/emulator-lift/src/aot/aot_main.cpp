@@ -147,6 +147,8 @@ void usage() {
         "                          执行与改动前等价；生成物不变。A/B 用）\n"
         "  --no-shim-clock-fast    关掉 M2′ 的 ClockMs 快路径（派发循环的 shim 分支回退 `lift_shim_id`；\n"
         "                          同一二进制内的 A/B，IR 不变）\n"
+        "  --no-shim-peek-fast     关掉 M4 的 PeekMessageA 直呼快路径（派发循环的 shim 分支回退\n"
+        "                          `lift_shim_id`；同一二进制内的 A/B，IR 不变）\n"
         "  --user-run              标记「用户本人正在体验」：写机器级体验锁；杀进程前先看这里（缺省关）\n"
         "\n"
         "★ 控制层（缺省不启动；需显式 --control-root）：\n"
@@ -605,6 +607,9 @@ int main(int argc, char** argv) {
             // ★ M2′ 的同一二进制 A/B：关掉派发循环 shim 分支里的 ClockMs 快路径 ⇒ 回退 `lift_shim_id`。
             //   （B2′ 的直呼在 2026-11-29 收窄后**没有**快路径，所以这个开关只影响 M2′。）
             run_opts.no_shim_clock_fast = true;
+        } else if (a == "--no-shim-peek-fast") {
+            // ★ M4 的同一二进制 A/B：关掉派发循环 shim 分支里的 PeekMessageA 直呼 ⇒ 回退 `lift_shim_id`。
+            run_opts.no_shim_peek_fast = true;
         } else if (a == "--present") {
             if (!needValue("--present", &present_mode)) return 2;
         } else if (a == "--control-root") {
@@ -1673,12 +1678,14 @@ int main(int argc, char** argv) {
     //   · `generic`  = 命中表且槽值 sane ⇒ 返回桩 EA（交回 trampoline 跑 shim + 后置段）
     //   · `fallback` = 没命中 / 槽值被改写 / `--no-shim-import` ⇒ 返回**槽值**
     //   · `clock_fast` = M2′：**trampoline 的 shim 分支**走 ClockMs 快路径的次数（`call reg` 站点）
+    //   · `peek_fast`  = M4：同一分支走 PeekMessageA 直呼快路径的次数（`call [IAT 槽]` 站点）
     {
         const lift::ShimImportReadout si = lift::shimImportReadout();
-        std::printf("shim-import: generic=%llu fallback=%llu clock_fast=%llu\n",
+        std::printf("shim-import: generic=%llu fallback=%llu clock_fast=%llu peek_fast=%llu\n",
                     static_cast<unsigned long long>(si.generic),
                     static_cast<unsigned long long>(si.fallback),
-                    static_cast<unsigned long long>(si.clock_fast));
+                    static_cast<unsigned long long>(si.clock_fast),
+                    static_cast<unsigned long long>(si.peek_fast));
     }
     if (r.reason == lift::aot::AotStop::DecodeError) {
         // ★ "EA 不在表里 / 不是 shim" 这一类**必须**在 stderr 上也响亮一次（stdout 的摘要可能被管道吞）。

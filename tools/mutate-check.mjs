@@ -4757,6 +4757,23 @@ const MUTATIONS = [
       'M2′ 快路径把 stdcall 0 参的退栈写成 `ESP += 8`（多弹一个字）⇒ ' +
       '`lift-shim-import` 的 M2′ 差分红（ESP 与 `lift_shim_id` 不同）',
   },
+  // ── M4（2026-11-30）：Peek 直呼**不取令牌** ────────────────────────────────────────────────────
+  //   ★ 这一类错长什么样：`liftPeekShimFast` 直呼 `shimPeekMessageA`，但把 `GuestToken::Guard`
+  //     那一步删掉 ⇒ 插件观察者（`onReadPoint`）可能在**共享容器外**跑，而 guest 可见状态一切照旧
+  //     ⇒ 没有第二个症状。令牌是单例不变式，只能靠"观察者读 `heldByCurrentThread()`"抓。
+  //   ★ 红点 = `lift-shim-import` 的 `peek/observer-token`（`obs.held` 为假 / violations 涨 1）。
+  {
+    file: 'apps/emulator-lift/src/runtime/lift_abi.cpp',
+    from: 'GuestToken::Guard peek_token(guestToken());',
+    to: '/* mutant: Peek 快路径的令牌那一步被去掉 */',
+    guard: 'ctest:lift-shim-import',
+    ctest: 'lift-shim-import',
+    buildDir: 'apps/emulator-lift/out',
+    buildTarget: 'lift-shim-import',
+    what:
+      'Peek 直呼不取 GuestToken（`peek_token` 那一步被删）⇒ `lift-shim-import` 的 peek/observer-token 红' +
+      '（插件读点在共享容器外跑，且无其它症状）',
+  },
 ];
 
 let mutationRunSeq = 0;

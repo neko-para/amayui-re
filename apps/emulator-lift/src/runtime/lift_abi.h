@@ -303,6 +303,11 @@ struct ShimImportReadout {
     //   （`lift::liftClockMsShimFast`；`--no-shim-clock-fast` 关 ⇒ 恒 0）。
     //   ⚠ 这是"派发循环里的 `call reg` 站点"（`timeGetTime` 的热路径），与 B2′ 无关。
     std::uint64_t clock_fast = 0;
+    // ★ M4（2026-11-30）：**trampoline 的 shim 分支**走 `PeekDirect` 直呼快路径的次数
+    //   （`lift::liftPeekShimFast`；`--no-shim-peek-fast` 关 / 没进快路径 ⇒ 恒 0）。
+    //   `call_count(PeekMessageA)` 与这一栏**两臂相同**（快路补了 `shimNoteCall`），
+    //   ⛔ 不要拿 `clock_fast` 判 Peek（它是另一个分类）。
+    std::uint64_t peek_fast = 0;
 };
 
 ShimImportReadout shimImportReadout();
