@@ -63392,7 +63392,7 @@
   },
   "SC5710.BIN": {
    "baseSha": "a059bc7646e8851802eb7b7d588eec5fd301e3c16b8d309cd779ba7941198c52",
-   "resultSha": "5e7532f6d190c209271f778fb4533779512ae6f2c6725eebc418275651977e85",
+   "resultSha": "08e112a0c17f6faa4970f3c487002b70e4c3574928beacf349a78be61b7a9c13",
    "ops": [
     {"op":"replace-line","i":474,"sha8":"78f684f0","line":"set-string (global-string f17) \"要返回标题画面吗？\""},
     {"op":"replace-line","i":477,"sha8":"b851ef24","line":"set-string (local-string-ptr 0) \"是\""},
@@ -63475,7 +63475,7 @@
     {"op":"replace-line","i":4026,"sha8":"bbf12e54","line":"show-text 0 \"「还要抱抱？」\""},
     {"op":"replace-line","i":4129,"sha8":"a0bc4e21","line":"show-text 0 \"「当然啦。我也要抱抱你哦——，抱抱！」\""},
     {"op":"replace-line","i":4243,"sha8":"7bc42ef1","line":"show-text 0 \"「菲亚，朋友……抱抱」\""},
-    {"op":"replace-line","i":4346,"sha8":"80b6c236","line":"show-text 0 \"「啊啊，果然好想把她带回家。呐，要不要跟我一\""},
+    {"op":"replace-line","i":4346,"sha8":"80b6c236","line":"show-text 0 \"「啊啊，果然好想把他带回家。呐，要不要跟我一\""},
     {"op":"insert-after","i":4346,"instr":"end-text-line 0"},
     {"op":"insert-after","i":4346,"instr":"show-text 0 \"起走？」\""},
     {"op":"replace-line","i":4449,"sha8":"af301a17","line":"show-text 0 \"「不行……因为，离不开这里。守护这里，是使命……」\""},
