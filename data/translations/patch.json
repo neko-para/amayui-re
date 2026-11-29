@@ -58716,7 +58716,7 @@
   },
   "SC3010.BIN": {
    "baseSha": "4999d41e8bcb2ac7077ed2da9f025111da40b248d44fa6bf5c605053a4a931ee",
-   "resultSha": "84766e0ad3fec1601eca743d09748011c0b215926e78973e952d410c46b35f37",
+   "resultSha": "6cbd7e9d28c745e3d4effb7278a8618e4b3cc8cee10d987351fd5ac5a0357d8d",
    "ops": [
     {"op":"replace-line","i":474,"sha8":"78f684f0","line":"set-string (global-string f17) \"要返回标题画面吗？\""},
     {"op":"replace-line","i":477,"sha8":"b851ef24","line":"set-string (local-string-ptr 0) \"是\""},
@@ -58758,7 +58758,7 @@
     {"op":"delete","i":1804,"sha8":"c6b56559"},
     {"op":"delete","i":1805,"sha8":"9bdd47fc"},
     {"op":"replace-line","i":1898,"sha8":"15b91630","line":"show-text 0 \"「哇，开满了花呢」\""},
-    {"op":"replace-line","i":1916,"sha8":"82cff735","line":"show-text 0 \"「可不是光为了好看哦。这个有『结阵』的效果」\""},
+    {"op":"replace-line","i":1916,"sha8":"82cff735","line":"show-text 0 \"「可不只是摆满了花而已哦。这个有『结阵』的效果」\""},
     {"op":"delete","i":1917,"sha8":"ebb24b69"},
     {"op":"delete","i":1918,"sha8":"04840410"},
     {"op":"replace-line","i":1922,"sha8":"5b0be15e","line":"set-string (global-string e3a) \"要接受结阵教程吗？\""},
