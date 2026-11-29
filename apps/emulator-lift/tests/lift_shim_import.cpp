@@ -33,9 +33,11 @@
 #include "aot/lift_gen_emit.h"
 #include "check.h"
 #include "runtime/image.h"
+#include "runtime/guest_token.h"  // M2′ 的令牌不变量（`shim.invoke` 检查点）
 #include "runtime/insn.h"
 #include "runtime/lift_abi.h"
 #include "runtime/machine.h"
+#include "runtime/shim_clock_fast.h"  // M2′：trampoline shim 分支的判据 + 执行叶子
 #include "runtime/shims.h"
 #include "runtime/x86.h"
 #include "shims/register.h"
@@ -389,86 +391,73 @@ void caseDifferential() {
     Snap oldv;
     Snap newv;
 
-    // ---- A. ClockMs 快路径 vs 老路（`lift_shim_id`）----
-    lift_test::g_current_case = "lift-shim-import/fast-clock";
+    // ---- A. ClockMs 导入 ⇒ `lift_shim_import` **不执行** shim（2026-11-29 收窄后），
+    //         只交回桩 EA；与老路（`lift_shim_id`）在同一个 trampoline 裁决后到达同一状态 ----
+    lift_test::g_current_case = "lift-shim-import/clock-ms-generic";
     {
         armState(rig, &regs);
         const std::uint32_t old_ret = ::lift_shim_id(d0->id + 1u, d0->stub_ea, &regs, &cpu);
         snapshot(rig, regs, old_ret, &oldv);
         armState(rig, &regs);
         const lift::ShimImportReadout r0 = lift::shimImportReadout();
-        const std::uint32_t new_ret = ::lift_shim_import(0, rig.slot[0], &regs, &cpu);
-        const lift::ShimImportReadout r1 = lift::shimImportReadout();
-        snapshot(rig, regs, new_ret, &newv);
-        LIFT_CHECK_EQ_U32(new_ret, kResumeEa);       // 快路径返回 resume EA（本帧继续）
-        expectSame("fast-clock", oldv, newv);
-        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(r1.fast), static_cast<std::int64_t>(r0.fast) + 1);
-        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(r1.fallback), static_cast<std::int64_t>(r0.fallback));
-        // EAX = 注入时钟的 ms；ESP 只 +4；call_count +1（与老路同）
-        LIFT_CHECK_EQ_U32(newv.r[0], 1234567890u);
-        LIFT_CHECK_EQ_U32(newv.r[4], kStackTop - 0x40u + 4u);
-        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(newv.insns), 777);  // 不动 insns
-    }
-
-    // ---- B. 定时器闸门：timers 非空 ⇒ 回通用路（同一终点），并留一条到期读数 ----
-    lift_test::g_current_case = "lift-shim-import/timer-gate";
-    {
-        armState(rig, &regs);
-        const std::uint32_t old_ret = ::lift_shim_id(d0->id + 1u, d0->stub_ea, &regs, &cpu);
-        snapshot(rig, regs, old_ret, &oldv);
-
-        armState(rig, &regs);
-        lift::GuestTimer t;
-        t.id = 1;
-        t.due_100ns = 1;  // 早就到期 ⇒ `timer_fires` 也该 +1
-        cpu.shim.timers.push_back(t);
-        const lift::ShimImportReadout r0 = lift::shimImportReadout();
         const std::uint32_t inner = ::lift_shim_import(0, rig.slot[0], &regs, &cpu);
         const lift::ShimImportReadout r1 = lift::shimImportReadout();
-        LIFT_CHECK_EQ_U32(inner, d0->stub_ea);  // 不绕过 trampoline（定时器那条唯一有语义后果的分支）
-        LIFT_CHECK_EQ_U32(regs.r[4], kStackTop - 0x40u);  // 直呼没碰 esp
-        const std::uint32_t new_ret = trampolineStep(shims, cpu, &regs, inner);
-        cpu.shim.timers.clear();
-        snapshot(rig, regs, new_ret, &newv);
-        expectSame("timer-gate", oldv, newv);
-        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(r1.generic), static_cast<std::int64_t>(r0.generic) + 1);
-        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(r1.timer_fires),
-                          static_cast<std::int64_t>(r0.timer_fires) + 1);
-        LIFT_CHECK(r1.timers_max >= 1);
-    }
-
-    // ---- C. `--no-shim-clock-fast`（同一二进制 A/B）⇒ 通用路 ----
-    lift_test::g_current_case = "lift-shim-import/no-clock-fast";
-    {
-        armState(rig, &regs);
-        const std::uint32_t old_ret = ::lift_shim_id(d0->id + 1u, d0->stub_ea, &regs, &cpu);
-        snapshot(rig, regs, old_ret, &oldv);
-        armState(rig, &regs);
-        lift::liftShimClockFast = false;
-        const std::uint32_t inner = ::lift_shim_import(0, rig.slot[0], &regs, &cpu);
-        lift::liftShimClockFast = true;
-        LIFT_CHECK_EQ_U32(inner, d0->stub_ea);
+        LIFT_CHECK_EQ_U32(inner, d0->stub_ea);            // 只交回桩 EA（⛔ 不在这里跑 shim）
+        LIFT_CHECK_EQ_U32(regs.r[4], kStackTop - 0x40u);  // 不碰 ESP
+        LIFT_CHECK_EQ_U32(regs.r[0], 0x11000000u);        // 不碰 EAX
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(r1.generic),
+                          static_cast<std::int64_t>(r0.generic) + 1);
         const std::uint32_t new_ret = trampolineStep(shims, cpu, &regs, inner);
         snapshot(rig, regs, new_ret, &newv);
-        expectSame("no-clock-fast", oldv, newv);
+        expectSame("clock-ms-generic", oldv, newv);
     }
 
-    // ---- D. `def.fast` 被改回 None（同一 def）⇒ 通用路（前提漂了不许静默快）----
-    lift_test::g_current_case = "lift-shim-import/fast-none";
+    // ---- A2. 复审 S1-1：`st == liftRegsView(cpu)`（生产 AOT 的**别名**形态）⇒ 完全不碰 st ----
+    //   红了意味着什么：`lift_shim_import` 又把 `st` 当 `LiftRegs&` 解引用（严格别名 UB）。
+    lift_test::g_current_case = "lift-shim-import/alias-st";
     {
         armState(rig, &regs);
-        const std::uint32_t old_ret = ::lift_shim_id(d0->id + 1u, d0->stub_ea, &regs, &cpu);
-        snapshot(rig, regs, old_ret, &oldv);
+        std::uint32_t r_before[8] = {};
+        for (int i = 0; i < 8; ++i) r_before[i] = cpu.r[i];
+        const std::uint32_t eflags_before = cpu.eflags;
+        const std::uint32_t eip_before = cpu.eip;
+        const std::uint64_t insns_before = cpu.insns;
+        const std::uint64_t calls_before = lift::shimCallCount(*d0);
+        const std::uint32_t slot_before = rig.m.mem().rd32(rig.slot[0]);
+        const std::uint32_t ret = ::lift_shim_import(0, rig.slot[0], lift::liftRegsView(cpu), &cpu);
+        LIFT_CHECK_EQ_U32(ret, d0->stub_ea);
+        for (int i = 0; i < 8; ++i) LIFT_CHECK_EQ_U32(cpu.r[i], r_before[i]);
+        LIFT_CHECK_EQ_U32(cpu.eflags, eflags_before);
+        LIFT_CHECK_EQ_U32(cpu.eip, eip_before);
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(cpu.insns), static_cast<std::int64_t>(insns_before));
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(lift::shimCallCount(*d0)),
+                          static_cast<std::int64_t>(calls_before));
+        LIFT_CHECK_EQ_U32(rig.m.mem().rd32(rig.slot[0]), slot_before);
+        // 毒化的 `LiftRegs`：如果实现仍然解引用 / 写 st，这 36 B 会被改（或读到垃圾）
+        LiftRegs poison{};
+        for (int i = 0; i < 8; ++i) poison.r[i] = 0xDEADBEEFu;
+        poison.eflags = 0xDEADBEEFu;
+        const std::uint32_t ret2 = ::lift_shim_import(0, rig.slot[0], &poison, &cpu);
+        LIFT_CHECK_EQ_U32(ret2, d0->stub_ea);
+        for (int i = 0; i < 8; ++i) LIFT_CHECK_EQ_U32(poison.r[i], 0xDEADBEEFu);
+        LIFT_CHECK_EQ_U32(poison.eflags, 0xDEADBEEFu);
+    }
+
+    // ---- B. `def.fast` 被改回 None ⇒ `lift_shim_import` 根本不看它（结果逐位相同）----
+    lift_test::g_current_case = "lift-shim-import/fast-ignored";
+    {
+        armState(rig, &regs);
+        const std::uint32_t base = ::lift_shim_import(0, rig.slot[0], &regs, &cpu);
+        const std::uint32_t esp_after = regs.r[4];
         armState(rig, &regs);
         lift::ShimDef* m0 = shims.findMutable("winmm", "timeGetTime");
         LIFT_CHECK(m0 != nullptr && m0 == d0);
         m0->fast = lift::FastShim::None;
-        const std::uint32_t inner = ::lift_shim_import(0, rig.slot[0], &regs, &cpu);
+        const std::uint32_t off = ::lift_shim_import(0, rig.slot[0], &regs, &cpu);
         m0->fast = lift::FastShim::ClockMs;
-        LIFT_CHECK_EQ_U32(inner, d0->stub_ea);
-        const std::uint32_t new_ret = trampolineStep(shims, cpu, &regs, inner);
-        snapshot(rig, regs, new_ret, &newv);
-        expectSame("fast-none", oldv, newv);
+        LIFT_CHECK_EQ_U32(off, base);
+        LIFT_CHECK_EQ_U32(regs.r[4], esp_after);
+        LIFT_CHECK_EQ_U32(off, d0->stub_ea);
     }
 
     // ---- E. 普通 stdcall 1 参 shim（`timeBeginPeriod`）⇒ 通用路 + trampoline ----
@@ -622,7 +611,112 @@ void caseDifferential() {
         std::printf("stop why: old=[%s] new=[%s]\n", old_why.c_str(), new_why.c_str());
     }
 
-    std::printf("differential: 12 groups, EAX/ESP/EIP/insns/call_count/mem 逐位相同\n");
+    std::printf("differential: 11 groups, EAX/ESP/EIP/insns/call_count/mem 逐位相同\n");
+}
+
+// ---------------------------------------------------------------------------------------
+// ③ M2′：**trampoline 的 shim 分支**里的 `timeGetTime` 快路径
+//   判据 = `runtime/shim_clock_fast.h` 的 `clockMsShimFastAllowed`（五个前提）；
+//   执行 = `liftClockMsShimFast`（AOT 臂的真实形状：`%st` 是 `liftRegsView(cpu)` 的**别名**）。
+//   守的是两件事：① 前提表（任一不成立必须回退）；② 执行结果与 `lift_shim_id` 逐位相同。
+// ---------------------------------------------------------------------------------------
+void caseTrampolineClockFast() {
+    Rig rig;
+    lift_test::g_current_case = "lift-shim-import/m2-setup";
+    LIFT_CHECK(setupRig(&rig));
+    lift::X86& cpu = rig.m.cpu();
+    cpu.clock = &rig.m.clock();
+    rig.m.clock().setRawNowForTest(&fixedRawNow100ns);
+    lift::ShimRegistry& shims = rig.m.shims();
+    const lift::ShimDef* d0 = shims.byImportIndex(0);
+    const lift::ShimDef* d1 = shims.byImportIndex(1);  // test!TakeCtl（fast == None）
+    LIFT_CHECK(d0 != nullptr && d1 != nullptr);
+
+    lift_test::g_current_case = "lift-shim-import/m2-predicate";
+    LIFT_CHECK(lift::clockMsShimFastAllowed(cpu, d0, /*trace=*/false, /*no_fast=*/false));
+    LIFT_CHECK(!lift::clockMsShimFastAllowed(cpu, nullptr, false, false));   // 没解析出 def
+    LIFT_CHECK(!lift::clockMsShimFastAllowed(cpu, d1, false, false));        // fast != ClockMs
+    LIFT_CHECK(!lift::clockMsShimFastAllowed(cpu, d0, /*trace=*/true, false));  // --shim-trace ⇒ 回退
+    LIFT_CHECK(!lift::clockMsShimFastAllowed(cpu, d0, false, /*no_fast=*/true));  // --no-shim-clock-fast
+    {
+        lift::Clock* saved = cpu.clock;
+        cpu.clock = nullptr;
+        LIFT_CHECK(!lift::clockMsShimFastAllowed(cpu, d0, false, false));  // 没有 Clock ⇒ 回退
+        cpu.clock = saved;
+    }
+    {
+        // 登记期不变量被破坏（fast 漂成 None）⇒ 不许静默快
+        lift::ShimDef* m0 = shims.findMutable("winmm", "timeGetTime");
+        LIFT_CHECK(m0 != nullptr);
+        m0->fast = lift::FastShim::None;
+        LIFT_CHECK(!lift::clockMsShimFastAllowed(cpu, m0, false, false));
+        m0->fast = lift::FastShim::ClockMs;
+    }
+
+    lift_test::g_current_case = "lift-shim-import/m2-diff";
+    // 老路 = `aot_run.cpp` 里那一跳（`st` 传 `liftRegsView(cpu)`，与 AOT 臂逐字同形）。
+    LiftRegs shadow{};
+    Snap oldv;
+    Snap newv;
+    armState(rig, &shadow);
+    const std::uint32_t old_ret = ::lift_shim_id(d0->id + 1u, d0->stub_ea, lift::liftRegsView(cpu), &cpu);
+    snapshot(rig, shadow, old_ret, &oldv);
+
+    armState(rig, &shadow);
+    const lift::ShimImportReadout r0 = lift::shimImportReadout();
+    const std::uint32_t new_ret = lift::liftClockMsShimFast(cpu, *d0);
+    const lift::ShimImportReadout r1 = lift::shimImportReadout();
+    snapshot(rig, shadow, new_ret, &newv);
+
+    LIFT_CHECK_EQ_U32(new_ret, kResumeEa);
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(r1.clock_fast - r0.clock_fast), 1);
+    expectSame("m2-trampoline-fast", oldv, newv);
+    LIFT_CHECK_EQ_U32(newv.r[0], 1234567890u);            // EAX = 注入时钟的 ms
+    LIFT_CHECK_EQ_U32(newv.r[4], kStackTop - 0x40u + 4u);  // ESP 只 +4
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(newv.insns), 777);
+    // ★ 复审 S1-2：快路径**必须**持 `GuestToken`（并在持有时过 `shim.invoke` 检查点）。
+    //   没有 Guard 的 `check()` 会记一次 violation ⇒ 这条会红。
+    {
+        lift::guestToken().arm(/*profile=*/false);
+        const std::uint64_t v0 = lift::guestToken().violations();
+        armState(rig, &shadow);
+        (void)lift::liftClockMsShimFast(cpu, *d0);
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(lift::guestToken().violations()),
+                          static_cast<std::int64_t>(v0));
+        lift::guestToken().disarm();
+    }
+    std::printf("M2': clock_fast +1, EAX=%08X ESP=%08X EIP=%08X\n", newv.r[0], newv.r[4], newv.eip);
+}
+
+// ---------------------------------------------------------------------------------------
+// ④ 复审 S2-1：`bind()` 的登记期检查**不 abort** —— 分类不成立就降级成 `None` + warn。
+//    `winmm!timeGetTime` 只 `addUnimplemented`（`fn == nullptr`）⇒ 必须仍走"stub ⇒ trap"的原路。
+// ---------------------------------------------------------------------------------------
+void caseBindDegradeFast() {
+    Rig rig;
+    lift_test::g_current_case = "lift-shim-import/bind-degrade";
+    LIFT_CHECK(rig.m.initBare(&rig.err) && rig.m.prepareStack(&rig.err));
+    rig.m.shims().addUnimplemented("winmm", "timeGetTime", "夹具：未实现的 timeGetTime");
+    rig.img.image_base = kImageBase;
+    rig.img.imports.resize(1);
+    rig.img.imports[0].module = "WINMM.dll";
+    rig.img.imports[0].name = "timeGetTime";
+    rig.img.imports[0].iat_rva = kIatRva0;
+    rig.slot[0] = kIatEa;
+    const std::uint32_t zeros[4] = {0, 0, 0, 0};
+    LIFT_CHECK(rig.m.placeData(kIatEa, zeros, sizeof(zeros), &rig.err));
+    // ★ 若实现回到 `std::abort()`，这一行会把测试进程打死 ⇒ 用例红（响亮）。
+    LIFT_CHECK(rig.m.shims().bind(rig.m.mem(), rig.img, kStubPage, kShimSlots, &rig.err));
+    const lift::ShimDef* d = rig.m.shims().byImportIndex(0);
+    LIFT_CHECK(d != nullptr);
+    LIFT_CHECK(d->fn == nullptr);
+    LIFT_CHECK(d->fast == lift::FastShim::None);  // 降级（不是 abort、也不是保留 ClockMs）
+    lift::X86& cpu = rig.m.cpu();
+    cpu.clock = &rig.m.clock();
+    LIFT_CHECK(!lift::clockMsShimFastAllowed(cpu, d, false, false));  // M2′ 必须拒绝
+    // B2′ 直呼只交回桩 EA（随后 trampoline 的 `invokeById` 会走同一条 trap）。
+    const std::uint32_t ret = ::lift_shim_import(0, rig.slot[0], lift::liftRegsView(cpu), &cpu);
+    LIFT_CHECK_EQ_U32(ret, d->stub_ea);
 }
 
 }  // namespace
@@ -633,6 +727,8 @@ int main() {
     g_current_case = "lift-shim-import";
     caseIrShape();
     caseDifferential();
+    caseTrampolineClockFast();
+    caseBindDegradeFast();
 
     return finish("lift-shim-import");
 }

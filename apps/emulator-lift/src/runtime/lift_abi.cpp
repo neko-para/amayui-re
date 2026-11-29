@@ -15,8 +15,10 @@
 #include "runtime/decode.h"
 #include "runtime/decode_cache.h"
 #include "runtime/exec.h"
+#include "runtime/guest_token.h"
 #include "runtime/host_services.h"
 #include "runtime/rep_bulk.h"
+#include "runtime/shim_clock_fast.h"
 #include "runtime/shim_fast.h"
 #include "runtime/shims.h"
 #include "runtime/x86.h"
@@ -442,48 +444,15 @@ std::uint32_t liftShimCommon(std::uint32_t id_plus_one, std::uint32_t stub_ea, v
 }
 
 // =========================================================================================
-// ★ B2′ / C：`lift_shim_import` 的**宿主叶子**（唯一一份时钟读数 + 唯一一份收尾）
+// ★ 时钟读数的**唯一一份**宿主叶子（M2′ 用；B2′ 直呼不再有快路径）
 // =========================================================================================
 // `lift_now_ms` = `Clock::nowMs()` 的同一次读数（⛔ 不在这里复制时钟公式；`shimTimeGetTime`
 // 走的是同一个 `Clock::nowMs()`，两条路只在"谁调用它"上不同）。
-//   ★ 为什么必须是**本 TU** 的 static：`LIFT_AOT_LTO_ABI=ON` 只把 `lift_abi.cpp` 编成 bitcode
-//     （`CMakeLists.txt` 的 LTO_ABI 那条）⇒ 只有本 TU 的叶子才可能被内联进 8 份 IR；
-//     `shims/*.cpp` 不在 LTO 单元（`LIFT_AOT_LTO_RUNTIME=OFF`）。放这里 ⇒ 单调用点 + 同 TU，
-//     `-O2` 的 TU 内内联把那次调用开销结构性地消掉（不需要 `always_inline`）。
-//   ★ 匿名 namespace 的 static（不是 `extern "C"`）：生成物**不需要** `declare`，ABI 面不扩大。
+//   ★ 为什么必须是**本 TU** 的叶子：`LIFT_AOT_LTO_ABI=ON` 只把 `lift_abi.cpp` 编成 bitcode
+//     （`CMakeLists.txt` 的 LTO_ABI 那条）⇒ 只有本 TU 的叶子才可能被内联；
+//     `shims/*.cpp` 不在 LTO 单元（`LIFT_AOT_LTO_RUNTIME=OFF`）。
+//   ★ 匿名 namespace 的 static（不是 `extern "C"`）：ABI 面不扩大。
 std::uint32_t lift_now_ms(lift::X86& cpu) { return cpu.clock->nowMs(); }
-
-// 快路径的收尾 = **逐字照** `invokePrepared` 的 `timeGetTime` 那一回合（`shims.cpp:652-670`）：
-//   EAX = shim 的 `call.result`（= `nowMs()`）、ESP += 4（stdcall 0 参 ⇒ 只弹返回地址）、
-//   EIP = 返回地址（它的值 = shim 返回值 = `cpu.eip`）。
-//   ★ 为什么还要写 `cpu.r[0]` / `cpu.r[4]`：非别名调用方（夹具 / 音频 feeder）里 `cpu` 与 `st`
-//     是两份对象，而今天的 `liftShimCommon` 会把整块回读进 `st`（并已经在 `cpu` 上写过 EAX/ESP）
-//     ⇒ 下一个 shim 调用的 `liftRegsToCpu` 拿到的必须是同一份值。别名的 AOT 臂上这是同地址的
-//     两次 store，代价 ≈0。
-//   ⛔ 不写 EFLAGS / 其余 6 个 GPR：`shimTimeGetTime` 只写 `call.result`，其余在今天的整块回读里
-//     也是恒等搬运（`liftRegsToCpu` → `liftCpuToRegs`）。
-//   ⛔ 不写任何 guest 内存（`timeGetTime` 没有出参）；`[esp]` 只**读**一次。
-std::uint32_t lift_clock_ms_fast(lift::X86& cpu, LiftRegs& st) {
-    const std::uint32_t ms = lift_now_ms(cpu);
-    const std::uint32_t ret = cpu.mem->rd32(st.r[4]);  // = `[esp]`（`invokePrepared` 的第一条）
-    st.r[0] = ms;                                      // EAX
-    st.r[4] = st.r[4] + 4u;                            // ESP：stdcall 0 参 ⇒ 只弹返回地址
-    cpu.r[0] = st.r[0];
-    cpu.r[4] = st.r[4];
-    cpu.eip = ret;
-    return ret;  // = `abi.cpp` 老路的 `cpu.running ? cpu.eip : kLiftHalt` 里的那个 eip
-}
-
-// 定时器闸门的**只读读数**（⛔ 不是闸门真源：定时器触发逻辑的唯一实现仍在 `aot_run.cpp`）。
-// 只在"快路径因为 timers 非空而回退"时读一次，用来回答"闸门要不要改成 due 判据"。
-bool anyTimerDue(const lift::X86& cpu) {
-    if (cpu.clock == nullptr) return false;
-    const std::uint64_t now = cpu.clock->now100ns();
-    for (const lift::GuestTimer& t : cpu.shim.timers) {
-        if (t.due_100ns <= now) return true;
-    }
-    return false;
-}
 
 }  // namespace
 
@@ -505,29 +474,26 @@ extern "C" std::uint32_t lift_shim_id(std::uint32_t id_plus_one, std::uint32_t s
 //   ①  表没建 / idx 越界 / 关档 ⇒ **返回槽值**（= 今天 `call [IAT]` → `lift_dyn(槽值)` 未命中的契约）。
 //   ②  槽值 != 这个导入的桩 EA ⇒ **返回槽值**（`call [IAT]` 是真间接调用；交回同一段 trampoline 裁决）。
 //      ★ 静态证明（`.tmp/iat-static/report.md`）显示 AGE.EXE 的 guest 代码 0 处写 IAT 槽 ⇒ 这一格
-//        今天恒等；它保留的唯一理由是"漂了就退化成逐位等价的回退"，运行期一行 `-D` 就能关。
-//   ③  `fn == nullptr` ⇒ 返回桩 EA（交回 trampoline 走 `invokeById` 的同一条 `trapUnimplemented`）。
-//   ④  ClockMs 快路径（5 个前提全成立才走）：**完全在宿主里执行完**并返回 resume EA。
-//   ⑤  其余一律返回桩 EA（交回 trampoline 跑 shim + 后置段；⛔ 不在这里执行 shim）。
+//        今天恒等；它保留的唯一理由是"漂了就退化成逐位等价的回退"。
+//   ③  命中且槽值 sane ⇒ **返回桩 EA**（交回 trampoline 跑 shim + 后置段；`fn == nullptr` 同一格，
+//      由 `invokeById` 走同一条 `trapUnimplemented`）。
+//
+// ★★ 2026-11-29 收窄（复审 `.tmp/m1-review/report.md` 的 S1-1）：本函数**完全不碰 `st`**。
+//   原先这里有一条"ClockMs 全内联"（把 `st` 当 `LiftRegs&` 写 EAX/ESP）——生产 AOT 的 `st` 是
+//   `liftRegsView(cpu)`（**别名**），而 `lift_abi.h:39-46` 明令禁止形成指向 `X86` 的 `LiftRegs*`
+//   （严格别名 UB，LTO 下可能把回写重排掉）。⇒ 那条快路径整条删除；"`timeGetTime` 全内联"改挂在
+//   **trampoline 的 shim 分支**上（`runtime/shim_clock_fast.h` 的 `liftClockMsShimFast`，驱动的是
+//   真 `X86`，不产生任何 `LiftRegs*`）。
 //
 // ⛔ 不拿 shims 锁；⛔ 不改 `liftShimCommon`（解释器臂 / 老的 `lift_shim` 路径逐字不变）。
 // ---------------------------------------------------------------------------------------
 bool lift::liftShimImportOff = false;
-bool lift::liftShimClockFast = true;
 
 namespace {
-std::atomic<std::uint64_t> g_importFast{0};
 std::atomic<std::uint64_t> g_importGeneric{0};
 std::atomic<std::uint64_t> g_importFallback{0};
-std::atomic<std::uint64_t> g_importTimersMax{0};
-std::atomic<std::uint64_t> g_importTimerFires{0};
-
-// 峰值更新（只增；`compare_exchange` 循环在手算的"更大的值"上，没有别的写者会降它）。
-void noteTimersMax(std::uint64_t n) {
-    std::uint64_t prev = g_importTimersMax.load(std::memory_order_relaxed);
-    while (n > prev && !g_importTimersMax.compare_exchange_weak(prev, n, std::memory_order_relaxed)) {
-    }
-}
+// ★ M2′（2026-11-29）：trampoline 的 shim 分支走快路径的次数（`--profile` 的两帧读数要它自证）。
+std::atomic<std::uint64_t> g_clockFastCalls{0};
 }  // namespace
 
 extern "C" std::uint32_t lift_shim_import(std::uint32_t import_index, std::uint32_t slot_ea, void* st,
@@ -540,7 +506,8 @@ extern "C" std::uint32_t lift_shim_import(std::uint32_t import_index, std::uint3
         std::_Exit(4);  // 宿主自身 bug（与 lift_shim / lift_dyn 同一档退出码）
     }
     lift::X86& cpu = *static_cast<lift::X86*>(cpu_ptr);
-    LiftRegs& st_ = *static_cast<LiftRegs*>(st);
+    // ★ 收窄后 `st` 只参与上面的判空：⛔ 不要在这里 `static_cast<LiftRegs*>`（见上方的 S1-1 注释）。
+    (void)st;
     // ⓪′ 与 `lift_dyn` 同一个响亮停（今天 `call [IAT]` 的 `load` 也会在这里炸）
     if (cpu.mem == nullptr) {
         std::fprintf(stderr, "[lift_shim_import] cpu.mem == nullptr（idx=%u slot=%08X）⇒ 响亮停\n",
@@ -566,27 +533,8 @@ extern "C" std::uint32_t lift_shim_import(std::uint32_t import_index, std::uint3
         g_importFallback.fetch_add(1u, std::memory_order_relaxed);
         return slotv;
     }
-    // ③ 没有实现 ⇒ 把桩 EA 交回（trampoline 的 `invokeById` 会走同一条 trap；⛔ 不在这里计数
-    //   `call_count`：`invokeById` 会记，重复就是双计）
-    if (def->fn == nullptr) {
-        g_importGeneric.fetch_add(1u, std::memory_order_relaxed);
-        return def->stub_ea;
-    }
-    // ④ 时钟快路径的 5 个前提（缺一 ⇒ 回 ⑤ 的通用路，逐项对应今天的某一个行为）
-    if (lift::liftShimClockFast && def->fast == lift::FastShim::ClockMs && cpu.clock != nullptr) {
-        // 定时器闸门（设计单 §1.5）：定时器的触发点在 trampoline 的块边界（`aot_run.cpp` 的 ⑤）
-        // ⇒ 有定时器就不绕开，否则"无派发循环"里的定时器会饿死。
-        if (cpu.shim.timers.empty()) {
-            g_importFast.fetch_add(1u, std::memory_order_relaxed);
-            // ★ 记账：快路径绕开了 `invokeById` ⇒ `prepareLocked` 那两笔必须在这里补上（且只在这里）。
-            lift::shimNoteCall(*def);
-            return lift_clock_ms_fast(cpu, st_);
-        }
-        // 只读读数（⛔ 不是闸门）：timers 常驻吗？其中真的有到期的吗？
-        noteTimersMax(cpu.shim.timers.size());
-        if (anyTimerDue(cpu)) g_importTimerFires.fetch_add(1u, std::memory_order_relaxed);
-    }
-    // ⑤ 通用路：返回桩 EA ⇒ `%r != resume` ⇒ `ret i32 <桩 EA>` ⇒ trampoline ⇒ `lift_shim_id`
+    // ③ 命中且槽值 sane ⇒ 把桩 EA 交回 trampoline（⛔ 不在这里执行 shim、⛔ 不在这里计数
+    //   `call_count`：`invokeById` 会记，重复就是双计）。
     g_importGeneric.fetch_add(1u, std::memory_order_relaxed);
     return def->stub_ea;
 }
@@ -594,13 +542,52 @@ extern "C" std::uint32_t lift_shim_import(std::uint32_t import_index, std::uint3
 namespace lift {
 ShimImportReadout shimImportReadout() {
     ShimImportReadout r;
-    r.fast = g_importFast.load(std::memory_order_relaxed);
     r.generic = g_importGeneric.load(std::memory_order_relaxed);
     r.fallback = g_importFallback.load(std::memory_order_relaxed);
-    r.timers_max = g_importTimersMax.load(std::memory_order_relaxed);
-    r.timer_fires = g_importTimerFires.load(std::memory_order_relaxed);
+    r.clock_fast = g_clockFastCalls.load(std::memory_order_relaxed);
     return r;
 }
+}  // namespace lift
+
+namespace lift {
+
+// ★ M2′（2026-11-29）：trampoline 的 shim 分支用的执行叶子（契约 / 判据见 `shim_clock_fast.h`）。
+//   这是**同一个** `timeGetTime`（`shims/kernel32_time.cpp` 的 `shimTimeGetTime`）的等价执行：
+//   它只做 `call.result = cpu.clock->nowMs()` 一件事，`invokePrepared` 再把它搬进 EAX、`+4` ESP、置 EIP。
+//   ⛔ 不要在这里补"shim 后置段"的任何一项（帧读数 / 停机归类 / 定时器）：那些仍由 `aot_run.cpp`
+//     的同一条分支在**调用之后**做 —— 本函数只是"怎么执行 shim"，不是"执行完做什么"。
+std::uint32_t liftClockMsShimFast(X86& cpu, const ShimDef& def) {
+    if (cpu.mem == nullptr) {
+        // 与 `lift_dyn` / `lift_shim_import` 同一档响亮停（派发循环的正常装配下不可达）
+        std::fprintf(stderr, "[liftClockMsShimFast] cpu.mem == nullptr（%s!%s）⇒ 响亮停\n",
+                     def.module.c_str(), def.name.c_str());
+        std::fflush(stderr);
+        if (cpu.running) {
+            cpu.running = false;
+            cpu.stop_why = "liftClockMsShimFast: 宿主没有装配 guest 内存";
+        }
+        return ::kLiftHalt;
+    }
+    g_clockFastCalls.fetch_add(1u, std::memory_order_relaxed);
+    // 记账：绕开了 `invokeById` ⇒ `prepareLocked` 那两笔在这里补（与 trampoline 老路同一口径）。
+    shimNoteCall(def);
+    // ★ 令牌（复审 S1-2 的收窄）：`invokePrepared` 的不变量是"**每次 shim 调用都持 `GuestToken`**"，
+    //   M2′ 只是把 shim 的**执行**换成直算，不换这条纪律 ⇒ 与 `invokePrepared:652-663` 逐字同序：
+    //   `Guard` + `check("shim.invoke")` + 在 Guard 内读时钟。⛔ 不要为省 ~15 ns 去掉它
+    //   （去令牌是 design 的 D 步，前提是 `Clock` 的暂停三字段原子化，本单不做）。
+    const std::uint32_t ret = cpu.mem->rd32(cpu.esp());  // = `invokePrepared` 的第一条
+    std::uint32_t ms = 0;
+    {
+        GuestToken::Guard shim_token(guestToken());
+        guestToken().check("shim.invoke");  // 与 `invokePrepared` 同一个检查点（计数不丢）
+        ms = lift_now_ms(cpu);              // 唯一一份时钟读数（⛔ 不复制公式）
+    }
+    cpu.eax() = ms;
+    cpu.esp() += 4u;  // stdcall 0 参 ⇒ 只弹返回地址
+    cpu.eip = ret;
+    return ret;  // = 老路的 `cpu.running ? cpu.eip : kLiftHalt`
+}
+
 }  // namespace lift
 
 // ---------------------------------------------------------------------------------------

@@ -1,14 +1,14 @@
 // emulator-lift · B2′/C：哪些导入允许走"全内联时钟"（**唯一一份名单**）
 //
 // ★ 为什么是 `runtime/` 的 `constexpr` 头，而不是 `aot/` 里的表：
-//   注册期（`ShimRegistry::add()`）与运行期（`lift_shim_import`）都要读它；生成期**不读**
-//   （`lift_gen` 只从 `PeImage::imports` 建 `槽 EA → 导入序号`，见 `lift_gen.cpp` 与
-//   `lift_gen_emit.h` 的 `GenStructure::import_slots`）。⇒ 放 `runtime/` 让两侧都只是
-//   `#include`，`shims/*.cpp` 与 `aot/*` 都不新增依赖。
+//   注册期（`ShimRegistry::add()`）与运行期（`aot_run.cpp` 的 M2′ 快路径判据 /
+//   `runtime/shim_clock_fast.h`）都要读它；生成期**不读**（`lift_gen` 只从 `PeImage::imports`
+//   建 `槽 EA → 导入序号`）⇒ 放 `runtime/` 让两侧都只是 `#include`。
 //
 // ★ 单一真源怎么保证：`add()` 按本函数写 `ShimDef::fast`；`bind()` 用**同一个函数**从 PE 导入名
-//   重算一次并做登记期硬检查（`stdcall && argc==0 && fn!=nullptr`，违反即 `std::abort`）
-//   ⇒ 漂了是**启动即红**，不会静默调错 shim。运行期只信 `ShimDef::fast`。
+//   重算一次并做登记期检查（`stdcall && argc==0 && fn!=nullptr`，不成立 ⇒ **降级成 `None` + warn**，
+//   ⛔ 不 abort —— 复审 S2-1：`fn == nullptr` 必须仍走"stub ⇒ trap"的原路）。
+//   运行期只信 `ShimDef::fast`。
 //
 // ★ 名字归一与 `shims.cpp` 的 `normalizeModule()` **同口径**：大小写不敏感 + 去掉尾部 `.dll`
 //   （PE 里写 `WINMM.dll`，host 侧登记写 `winmm`）。

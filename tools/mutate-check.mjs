@@ -4724,23 +4724,38 @@ const MUTATIONS = [
     what:
       '发射器把 import_index 写成 index+1 ⇒ `lift-shim-import` 的 IR 文本断言红（直呼了错 shim）',
   },
-  // ── B2′ / C（2026-11-29）：快路径的 `def->fast` 前提被短路 ────────────────────────────────────
-  //   ★ 这一类错长什么样：把 `def->fast == ClockMs` 改成恒真（只留 `liftShimClockFast && clock`）⇒
-  //     **任何**有实现的导入都会走"全内联时钟"：`take_control` 导入被当成无参 stdcall 时钟执行，
-  //     EAX/ESP/EIP 全错、`shim` 的副作用整段丢失。真实模块里前几个导入恰好是时间族 ⇒ 不崩、只是
-  //     静默错（这正是必须有一个"前提守卫"的理由）。
-  //   ★ 红点 = `lift-shim-import` 的 take_control / generic-argc1 两组差分（EAX/ESP/EIP 不同）。
+  // ── M2′（2026-11-29）：trampoline 的 shim 快路径前提被短路 ────────────────────────────────────
+  //   ★ 这一类错长什么样：`def->fast == ClockMs` 这个前提被删 ⇒ **任何**有实现的导入在派发循环里
+  //     都被当成"无参 stdcall 时钟"执行（`take_control` / stdcall 1 参的 shim 会被错弹栈、副作用全丢）。
+  //     真实模块里前几个导入恰好是时间族 ⇒ 不崩、只是静默错。
+  //   ★ 红点 = `lift-shim-import` 的 M2′ 前提表（`fast != ClockMs` 的 def 必须返回 false）。
   {
-    file: 'apps/emulator-lift/src/runtime/lift_abi.cpp',
-    from: 'lift::liftShimClockFast && def->fast == lift::FastShim::ClockMs && cpu.clock != nullptr',
-    to: 'lift::liftShimClockFast && cpu.clock != nullptr',
+    file: 'apps/emulator-lift/src/runtime/shim_clock_fast.h',
+    from: 'def->fast == FastShim::ClockMs',
+    to: 'true',
     guard: 'ctest:lift-shim-import',
     ctest: 'lift-shim-import',
     buildDir: 'apps/emulator-lift/out',
     buildTarget: 'lift-shim-import',
     what:
-      '快路径的 `def->fast == ClockMs` 前提被短路（任何有实现的导入都走全内联时钟）⇒ ' +
-      '`lift-shim-import` 的 take_control / generic-argc1 差分红',
+      'M2′ 的 `def->fast == ClockMs` 前提被短路（任何导入都被当成无参 stdcall 时钟）⇒ ' +
+      '`lift-shim-import` 的 M2′ 前提表红（`fast == None` 的 def 也放行）',
+  },
+  // ── M2′（2026-11-29）：快路径的退栈字节写错 ──────────────────────────────────────────────────
+  //   ★ 这一类错长什么样：`stdcall 0 参` 只该弹返回地址（`ESP += 4`），写成 `+= 8` 就多弹一个字：
+  //     EAX 还是 `nowMs()`（看起来对），但返回后 guest 栈偏 4 字节 ⇒ 后续解析/返回全错、且**静默**。
+  //   ★ 红点 = `lift-shim-import` 的 M2′ 差分（ESP 与老路不同）。
+  {
+    file: 'apps/emulator-lift/src/runtime/lift_abi.cpp',
+    from: 'cpu.esp() += 4u;',
+    to: 'cpu.esp() += 8u;',
+    guard: 'ctest:lift-shim-import',
+    ctest: 'lift-shim-import',
+    buildDir: 'apps/emulator-lift/out',
+    buildTarget: 'lift-shim-import',
+    what:
+      'M2′ 快路径把 stdcall 0 参的退栈写成 `ESP += 8`（多弹一个字）⇒ ' +
+      '`lift-shim-import` 的 M2′ 差分红（ESP 与 `lift_shim_id` 不同）',
   },
 ];
 

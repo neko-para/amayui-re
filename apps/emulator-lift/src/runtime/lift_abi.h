@@ -267,10 +267,14 @@ extern "C" std::uint32_t lift_shim_id(std::uint32_t id_plus_one, std::uint32_t s
 //         `st` / `cpu`   = 与 `lift_shim` 同口径（AOT 臂 `st == liftRegsView(cpu)`）。
 //
 //   ★ 返回值只有三种语义（判定顺序保证），IR 侧统一用**既有** `emitCallReturnCheck` 续接：
-//     ① == resume EA               ⇒ 快路径在宿主里**已经完全执行完**（本单只有 ClockMs 一类）；
-//     ② == 某个桩 EA               ⇒ 与今天 `lift_dyn` 未命中**同一个数** ⇒ trampoline 跑 shim；
-//     ③ == 槽里当前的值（原样）    ⇒ 与今天 `call [IAT]` 读槽 → `lift_dyn(槽值)` → 未命中原样返回
+//     ① == 某个桩 EA               ⇒ 与今天 `lift_dyn` 未命中**同一个数** ⇒ trampoline 跑 shim；
+//     ② == 槽里当前的值（原样）    ⇒ 与今天 `call [IAT]` 读槽 → `lift_dyn(槽值)` → 未命中原样返回
 //        逐位相同（含 IAT 被 guest 改写这一情形）。
+//
+//   ★★ 2026-11-29 收窄（复审 S1-1）：本函数**完全不碰 `st`**（只做判空）。生产 AOT 的 `st` 是
+//     `liftRegsView(cpu)`（别名），把它当 `LiftRegs&` 解引用是 `lift_abi.h:39-46` 明令禁止的
+//     严格别名 UB ⇒ 原先的 "ClockMs 自己执行完" 分支已整条删除；`timeGetTime` 全内联改挂在
+//     trampoline 的 shim 分支（`runtime/shim_clock_fast.h`，驱动真 `X86`）。
 //
 //   ★ 锁：整条路径**不拿** shims 的 `recursive_mutex`。依据：`import_defs_` 在 `bind()` 之后不再改；
 //     `def` 指向 `defs_`（`std::deque`，引用稳定）里已存在的元素；`fn/conv/argc/stub_ea/fast`
@@ -279,25 +283,26 @@ extern "C" std::uint32_t lift_shim_id(std::uint32_t id_plus_one, std::uint32_t s
 extern "C" std::uint32_t lift_shim_import(std::uint32_t import_index, std::uint32_t slot_ea, void* st,
                                          void* cpu);
 
-// ★ 运行期开关（**启动期写、运行期只读**；与 `GuestToken` 的诊断开关同口径）。
-//   · `--no-shim-import`     ✔ `liftShimImportOff = true`：每条直呼都"返回槽值"（= 今天
+// ★ 运行期开关（**启动期写、运行期只读**）。
+//   · `--no-shim-import` ⇒ `liftShimImportOff = true`：每条直呼都"返回槽值"（= 今天
 //     `call [IAT]` → trampoline 的裁决面）⇒ 生成物不变、执行与今天等价（多一次空宿主调用）。
-//   · `--no-shim-clock-fast` ✔ `liftShimClockFast = false`（**缺省 true**）：仍直呼，但只返回桩 EA
-//     ⇒ 交回 trampoline 跑 shim（同一二进制内的 A/B；IR 不变）。
-//   ⛔ 缺省档两者都保持"开"，否则本机制等于没接上。
+//   · `--no-shim-clock-fast` 由 `AotRunOptions::no_shim_clock_fast` 传给 **M2′**（派发循环的
+//     shim 分支）；B2′ 直呼**没有**快路径（收窄后），所以这里不再有 `liftShimClockFast`。
 namespace lift {
 
 extern bool liftShimImportOff;
-extern bool liftShimClockFast;
 
 // ★ 一次性读数（run 收口时打**一行**；⛔ 不周期打）。计数器**恒开**（缺省档也要有真读数）：
 //   每次导入直呼多一次 relaxed `fetch_add`，相对 200+ ns 的调用链可忽略。
+//   ⚠ 收窄后**没有** `fast` / `timers_max` / `timer_fires`：直呼不再执行 shim（也不再有定时器闸门），
+//     那三个字段会恒 0 ⇒ 删掉（⛔ 不留"永远 0"的读数面，它会被误读成"快路径没走到"）。
 struct ShimImportReadout {
-    std::uint64_t fast = 0;         // ClockMs 快路径（完全在宿主里跑完，returns resume）
-    std::uint64_t generic = 0;      // 命中表 ⇒ 返回桩 EA，交回 trampoline 跑 shim
+    std::uint64_t generic = 0;      // 命中表且槽值 sane ⇒ 返回桩 EA，交回 trampoline 跑 shim
     std::uint64_t fallback = 0;     // 没命中 / 槽值被改写 / `--no-shim-import` ⇒ 返回**槽值**
-    std::uint64_t timers_max = 0;   // 快路径判定点上 `cpu.shim.timers.size()` 的峰值
-    std::uint64_t timer_fires = 0;  // 其中"已经有定时器到期"的次数（决定闸门要不要换成 due 判据）
+    // ★ M2′（2026-11-29）：**trampoline 的 shim 分支**走 `ClockMs` 快路径的次数
+    //   （`lift::liftClockMsShimFast`；`--no-shim-clock-fast` 关 ⇒ 恒 0）。
+    //   ⚠ 这是"派发循环里的 `call reg` 站点"（`timeGetTime` 的热路径），与 B2′ 无关。
+    std::uint64_t clock_fast = 0;
 };
 
 ShimImportReadout shimImportReadout();

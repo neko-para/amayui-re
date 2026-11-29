@@ -32,6 +32,7 @@
 #include "aot/call_diag.h"    // 临时诊断：`LIFT_CALL_DIAG=1`（缺省零输出 / 每派发一次表查找判定）
 #include "aot/memcpy_diag.h"  // 临时诊断：`LIFT_MEMCPY_DIAG=1`（缺省零输出 / 每派发一次 bool）
 #include "runtime/lift_intrinsics.h"  // `--no-intrinsics`（只关闸门；A/B 与诊断）
+#include "runtime/shim_clock_fast.h"  // M2′：trampoline shim 分支的 ClockMs 快路径（判据 + 执行叶子）
 #include "runtime/log.h"       // `--log-level`（缺省 warn）：闸 `probe` 这类启动细节
 #include "runtime/control.h"  // Control（PIMPL 门面：⛔ 不含 beast / nlohmann / guest 头）
 #include "runtime/fault_state.h"  // guest fault 现场（AOT 没有 Machine；只登记 / 清除，零周期输出）
@@ -915,7 +916,23 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
             const bool shim_timed = (win_.on || frame_prof_.on) && def != nullptr;
             std::uint64_t shim_wall_t0 = 0;
             if (shim_timed) shim_wall_t0 = windowNowNs();
-            const std::uint32_t next = ::lift_shim_id(shim_id1, ea, liftRegsView(cpu_), &cpu_);
+            // ★ M2′（2026-11-29）：`timeGetTime` 的**trampoline 内**快路径。
+            //   B2′ 只认 `call [IAT 槽]`；REIGN 卡顿帧的热站点是 `mov ebx, timeGetTime` + `call ebx`
+            //   （寄存器间接）⇒ 95.4 万次调用仍走 `lift_dyn` → 这里。M2′ 只换"**怎么执行 shim**"：
+            //   判据 = `runtime/shim_clock_fast.h` 的 `clockMsShimFastAllowed`（五个前提），执行 =
+            //   `liftClockMsShimFast`（读宿主 Clock + 写 EAX / `+4` ESP / 置 EIP + `called/call_count`）。
+            //   ⛔ **不换**"执行完做什么"：下面的 `logPresentedFrames` / `!cpu_.running` 归类 /
+            //      `kLiftHalt` / `ea = next` / `--max-frames` / `continue` 一行不动（design §1.5 的
+            //      后置段就是那张表：帧读数、DDraw Flip 闸门、停机归类、定时器泵）。
+            //   ★ 为什么**不需要** `timers.empty()` 闸门（B2′ 那条需要）：定时器泵在**同一循环的顶部**
+            //     （本文件 ⑤，块边界），本分支不跳过任何块边界 ⇒ 定时器照常触发；而且
+            //     `timeGetTime` 自己不泵定时器（见 `shimTimeGetTime`），所以"本应在 shim 里跑的
+            //     定时器回调"不存在。
+            //   ★ 计时采样照旧包住这一段 ⇒ 快路径的 `shim_ms` 应≈0、`calls` 次数不变。
+            const bool clock_fast =
+                lift::clockMsShimFastAllowed(cpu_, def, shimTraceOn(), opts.no_shim_clock_fast);
+            const std::uint32_t next = clock_fast ? lift::liftClockMsShimFast(cpu_, *def)
+                                                  : ::lift_shim_id(shim_id1, ea, liftRegsView(cpu_), &cpu_);
             if (shim_timed) {
                 const std::uint64_t shim_dt = windowNowNs() - shim_wall_t0;
                 if (win_.on) win_.noteShim(def_id, shim_dt);

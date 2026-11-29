@@ -146,6 +146,11 @@ struct AotRunOptions {
     //   IR 里的闸门块 / 快路径**仍然在**（构建期决定）；闸门返回 false ⇒ 回退原 lifted 函数体。
     //   ⛔ 不是运行期 override：本开关只让一个只读判定改答案，不替换任何执行来源。
     bool no_intrinsics = false;
+    // ★ M2′（2026-11-29）：`--no-shim-clock-fast`（**缺省 false = 快路径开**）。
+    //   关掉 ⇒ 派发循环的 shim 分支回退 `lift_shim_id`（同一二进制内的 A/B；IR 不变）。
+    //   ★ 唯一判据在 `runtime/shim_clock_fast.h` 的 `clockMsShimFastAllowed`（本字段只是它的
+    //     `no_clock_fast` 入参）。⛔ 收窄后 B2′ 直呼**没有**快路径，所以没有第二个读点。
+    bool no_shim_clock_fast = false;
     // ★ **外部请求停止**（缺省 nullptr = 从不请求）。生产者 = 插件的 `ctx.quit()`
     //   （`plugin_host->quitFlag()`）⇒ 与解释器臂**同一条口径**（`machine.cpp` 的
     //   `input_script_.quitRequested()` ⇒ `Stopped` + detail `… quit`）：

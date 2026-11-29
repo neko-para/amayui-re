@@ -451,25 +451,29 @@ bool ShimRegistry::bind(GuestMemory& mem, const PeImage& img, std::uint32_t shim
             defs_.push_back(std::move(d));
             def = &defs_.back();
         }
-        // ★ B2′ 登记期硬检查（**响亮停**，与 `checkStubEaShape` 同档）：本导入的 `fast` 分类必须与
+        // ★ B2′/M2′ 登记期检查（**不 abort**，复审 S2-1）：本导入的 `fast` 分类必须与
         //   `add()` 用**同一个函数**算出来的一致，且快路径的前提（stdcall / 0 参 / 有实现）成立。
-        //   为什么必须在这里：生成期**不读**这张表（只按 PE 导入序号发 idx），运行期只信
-        //   `def->fast` ⇒ 两个输入（PE 导入名、host 登记）漂了就会静默调错 shim。
-        //   ⛔ 不要降级成警告：那会让"直呼快路径"带上一个不可见的错误前提。
+        //   不成立时只**降级成 `None` + 一次 warn**：`fn == nullptr` 是合法形态（"未实现的导入"必须
+        //   仍走 `stub ⇒ trampoline ⇒ trap` 的原路），非 stdcall / 有参也一样 —— 它们只是**不许**
+        //   进快路径。⛔ 不要改回 `std::abort()`：那会把"某份镜像没实现 timeGetTime"变成启动即死。
         {
             const FastShim want = fastShimFor(imp.module, name);
-            if (want != FastShim::None &&
-                (def->fast != want || def->conv != Conv::Stdcall || def->argc != 0 ||
-                 def->fn == nullptr)) {
+            const bool protocol_ok = def->conv == Conv::Stdcall && def->argc == 0 && def->fn != nullptr;
+            if (want != FastShim::None && (def->fast != want || !protocol_ok)) {
                 std::fprintf(stderr,
-                             "[shim] ⛔ 导入 %s!%s 的 fast 分类与登记不一致"
-                             "（want=%u def.fast=%u has_fn=%d conv=%u argc=%d）\n"
-                             "  ⇒ 直呼快路径的前提（stdcall 0 参、有实现）不成立，拒绝启动。\n",
+                             "[shim] ⚠ 导入 %s!%s 的 fast 分类不成立"
+                             "（want=%u def.fast=%u has_fn=%d conv=%u argc=%d）⇒ 降级成 None"
+                             "（仍按普通 shim 执行：stub ⇒ trampoline）\n",
                              imp.module.c_str(), name.c_str(), static_cast<unsigned>(want),
                              static_cast<unsigned>(def->fast), def->fn != nullptr ? 1 : 0,
                              static_cast<unsigned>(def->conv), def->argc);
-                std::fflush(stderr);
-                std::abort();
+                def->fast = FastShim::None;
+            } else if (want == FastShim::None && def->fast != FastShim::None) {
+                // PE 名与 host 登记名归一到不同分类（例如按序号导入）⇒ 同样降级，⛔ 不静默沿用。
+                std::fprintf(stderr,
+                             "[shim] ⚠ 导入 %s!%s 在 PE 侧不属于 fast 分类（def.fast=%u）⇒ 降级成 None\n",
+                             imp.module.c_str(), name.c_str(), static_cast<unsigned>(def->fast));
+                def->fast = FastShim::None;
             }
         }
         if (slot >= shim_slots) {
