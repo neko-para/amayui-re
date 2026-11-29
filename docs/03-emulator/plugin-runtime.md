@@ -1579,8 +1579,8 @@ int global `0xb1b6` → `|0x10` → 写回（`BATTLE_HELP_GLOBAL_ID` / `BATTLE_H
   （字体映射非双射、日↔中非双射）。允许一帧延迟；`game.script !== 该页 script`（含 `undefined`）⇒ **不画**。
 - **索引**（生成物，⛔ 不入库）：`pnpm tools adv-overlay-index gen --write` → `dist/adv-overlay/`
   （schema **v3**）。**`--overlay-index` 可省略**：默认按 exe 相对路径/`LIFT_ADV_OVERLAY_DIR` 找
-  `dist/adv-overlay`（命中打一行；找不到 ⇒ `available=false`）。分组 = **页级**（切页符 `wait-for-input 0x72`）：
-  基线日文按 page 与产物 site 对齐（453/453 支页数相等）；每页 `tokens` 按基线行序 =
+  `dist/adv-overlay`（命中打一行；找不到 ⇒ `available=false`）。分组 = **消息级**（切分点 = `wait-for-input 0x72` **和** `0x71` 文本层复位；`0x71` 清画布/复位游标 ⇒ 新消息，SG0012/SG0070 这类无 `0x72` 的多消息页靠它分开）：
+  基线日文按消息页与产物 site 对齐（453/453 支页数相等）；每页 `tokens` 按基线行序 =
   `[{kind:"text"}` | `{kind:"ruby",word,reading}` | `{kind:"line"}`]`（`line` = 原文 `end-text-line 0x6f`）；
   `japanese`/`furigana` 是兼容投影。每页 `font` = 该页首条文本那一刻的 `fontSize` / `rubySize` /
   `mainColor` / `subColor`（颜色存 `{kind:"literal"}` 或 `{kind:"global",globalInt}`）。

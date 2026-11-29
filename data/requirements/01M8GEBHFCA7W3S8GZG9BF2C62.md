@@ -66,7 +66,7 @@ P3 逐行精确框；backlog/读档重放兜底（`0x20a`/`0x1ce` 未证）；�
 
 ## 最终收尾（2026-11-29）
 
-- 索引 v3：tokens line + 页 font（30/10；颜色 global/literal）；层几何含 textRight/textBottom（i1c1）。
+- 索引 v3：tokens line + 页 font（30/10；颜色 global/literal）；层几何 textRight/textBottom；分组 = wait-for-input **+ 0x71**（SG0012 多消息页分开）。
 - 插件：段内 greedy 折行（adv.wrapMargin 0/16）、统一行高（每行留 ruby）、背景 adv.bgWidth=area / bgMinLines=2 / bgPad=8；文字位置不变。
 - GDI 宽度语义：tmAve=OS/2（19/20）+ lfWidth 横向缩放位图/advance；SAVE02 仍 27/13（真机 26/14 的剩余差在边界/字体面；845 可复现 26，⛔ 不硬编码）。
 - 顶部/三行/PUA（2026-11-29）：行高 46、bg 顶=首行行顶（含 ruby；有/无 ruby 同矩形）、`bgLines=3`、`bgInsetLeft=15`；U+E000..E003 一对一 `―`（SAVE15 カミカミ――神だけに？）。
