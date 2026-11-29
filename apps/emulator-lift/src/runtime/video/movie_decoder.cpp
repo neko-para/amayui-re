@@ -30,6 +30,7 @@
 
 #include "pl_mpeg.h"          // 只有本 .cpp（与 pl_mpeg_impl.cpp）看见第三方的声明
 #include "runtime/log.h"
+#include "runtime/video/mpeg1_layer1.h"
 
 namespace lift::video {
 namespace {
@@ -79,25 +80,66 @@ public:
         plm_set_audio_enabled(plm_, 1);
         plm_set_loop(plm_, 0);  // 循环由调用方决定（本模块不接管）
 
-        if (!plm_has_headers(plm_)) {
-            // ★ 有界退路（2026-11-22，缺陷现场见 `docs/03-emulator/defects.md#BUG-39`）：
+        const bool has_headers = plm_has_headers(plm_) != 0;
+        // ★ 必须在 `plm_has_headers` 之后取：它内部的 `plm_demux_has_headers` 才解析 system header
+        //   （之前 `num_audio_streams` 还是 0 ⇒ 会把“有音频但解不了”误记成 None）。
+        const int num_audio_streams = plm_get_num_audio_streams(plm_);
+        num_audio_streams_ = num_audio_streams;
+        if (!has_headers) {
+            // ★ 有界退路（2026-11-22，缺陷现场见 `docs/03-emulator/defects.md#BUG-39`；
+            //   Layer I 支持于 2026-11-29 补）：
             //   `plm_has_headers` 要求**视频头与音频头都成立**，而 `plm_init_decoders` 在
             //   `num_audio_streams > 0` 时**无条件**建音频解码器（`third_party/pl_mpeg/pl_mpeg.h`
             //   的 `plm_init_decoders`：`audio_enabled` 只决定 packet type，不阻止建对象）⇒
             //   **音频流不是 MPEG-1 Layer II 的整部片会被判死**，哪怕视频是标准 MPEG-1 PS。
-            //   游戏的 `MVS*.MPG`（120×120 / 30 fps 的特效小片，ALF 里 65540 字节）正是这种：
-            //   视频能完整解出（实测 26 / 29 帧），音频不是 MP2（`0xC0` 包里没有 MPEG audio 帧头）。
-            //   ⇒ 只认视频：关音频包，用 sequence header 的宽/高/帧率当判据（⛔ 不看音频头）。
-            //   ★ 口径（用户裁决 2026-11-27）：**视频头 OK、音频头不是 MP2 ⇒ 只播视频**是**正常业务**
-            //   （游戏 `MVS*.MPG` 这类"只有画面、没有音频"的流本来就是这样），不是降级/不是缺陷
-            //   ⇒ ⛔ **不打印日志**（别用 warn 把它报出来）。
-            //   ⛔ 不改 vendored pl_mpeg（三处逐字节守卫）。
-            plm_set_audio_enabled(plm_, 0);
-            video_only_ = true;
+            //   游戏的 `MVS*.MPG`（120×120 / 30 fps 的卡片特效小片）正是这种：视频能完整解，
+            //   而 `0xC0` 里是 **MPEG-1 Layer I**（`FF FF 60 00` / 192 kbps / 44.1 kHz / 208 B 帧）。
+            //   ⇒ 视频头是硬判据；音频分两路：
+            //     · 合法 Layer I ⇒ 宿主侧 `layer1::Decoder`（`nextAudio` 有样本）；
+            //     · 其它（AC-3 / MPEG-2 / 坏帧 / 真无音轨）⇒ 只播视频，`Info::audio` 标原因。
+            //   ⛔ 不改 vendored pl_mpeg（三处逐字节守卫）；⛔ 不把 Layer I 当 Layer II 解。
             if (plm_get_width(plm_) <= 0 || plm_get_height(plm_) <= 0 || !(plm_get_framerate(plm_) > 0.0)) {
                 setError(err, "不是 MPEG-1 program stream（找不到 pack/system header，或视频头不可用）");
                 return false;
             }
+
+            layer1::StreamInfo l1;
+            std::string l1err;
+            if (layer1::probe(bytes, size, &l1, &l1err) &&
+                layer1_audio_.open(bytes, size, &l1err)) {
+                layer1_ = true;
+                audio_kind_ = AudioKind::Mpeg1Layer1;
+                audio_samplerate_ = l1.samplerate;
+                audio_channels_ = 2;
+                audio_reason_.clear();
+                // 音频由宿主侧解；pl_mpeg 的 demux 不再往 MP2 缓冲写（避免把 Layer I 当 MP2）。
+                plm_set_audio_enabled(plm_, 0);
+            } else {
+                plm_set_audio_enabled(plm_, 0);
+                video_only_ = true;
+                layer1_ = false;
+                audio_kind_ = (num_audio_streams > 0) ? AudioKind::Unsupported : AudioKind::None;
+                audio_samplerate_ = 0;
+                audio_channels_ = 0;
+                audio_reason_ = l1err.empty() ? "不是 MPEG-1 Layer I/II 音频流" : l1err;
+                if (audio_kind_ == AudioKind::Unsupported) {
+                    // 只播视频是既有正常业务；这里只留一条 Debug（⛔ 不用 Warn 报正常路径）。
+                    vlog(LogLevel::Debug, "音频：%s ⇒ 只播视频（%s）",
+                         audioKindName(audio_kind_), audio_reason_.c_str());
+                }
+            }
+        } else {
+            layer1_ = false;
+            if (num_audio_streams > 0) {
+                audio_kind_ = AudioKind::Mpeg1Layer2;
+                audio_samplerate_ = static_cast<std::uint32_t>(plm_get_samplerate(plm_));
+                audio_channels_ = 2;
+            } else {
+                audio_kind_ = AudioKind::None;
+                audio_samplerate_ = 0;
+                audio_channels_ = 0;
+            }
+            audio_reason_.clear();
         }
         const int width = plm_get_width(plm_);
         const int height = plm_get_height(plm_);
@@ -118,6 +160,10 @@ public:
         info_.height = static_cast<std::uint32_t>(height);
         info_.fps = fps;
         info_.duration_100ns = secondsTo100ns(duration);
+        info_.audio = audio_kind_;
+        info_.audio_samplerate = audio_samplerate_;
+        info_.audio_channels = audio_channels_;
+        info_.audio_reason = audio_reason_;
         return true;
     }
 
@@ -154,7 +200,48 @@ public:
 
     bool nextAudio(AudioFrame* out, bool* ended, std::string* err) override {
         if (ended != nullptr) *ended = false;
-        // 视频-only 模式（音频头不是 MP2，见 init()）：⛔ 不去 pl_mpeg 里扫一个解不了的音频流
+        // ★ Layer I：宿主侧解码（`mpeg1_layer1.h`）。它自己管帧边界 / 位流越界；
+        //   这里把 **3 个 Layer I 帧（384×3 = 1152 样本，约 26 ms）聚成一段**再交出去 ——
+        //   与 MP2 的 chunk 粒度一致。为什么必须聚合：`Graph::pumpAudio` 的上限是
+        //   “队列 < 8 段”，8 段 Layer I 单帧只有 8×8.7 ms ≈ 70 ms，而卡片影片的 Video
+        //   `Receive` 在 0.9 s 里只发生 5 次（实测）⇒ 单帧粒度只能泵到约 0.42 s 就被 Stop。
+        //   1152 样本/段 ⇒ 8 段 ≈ 208 ms（与 MP2 同量级），5 次泵就能覆盖整段 0.9 s。
+        if (layer1_) {
+            constexpr std::uint32_t kChunkFrames = 1152;  // 3 × 384；与 MP2 一帧同量级
+            audio_i16_.clear();
+            std::uint32_t frames = 0;
+            std::int64_t first_pts = 0;
+            bool have_pts = false;
+            while (frames < kChunkFrames) {
+                layer1::PcmFrame f;
+                bool e = false;
+                std::string layer1_err;
+                if (!layer1_audio_.next(&f, &e, &layer1_err)) {
+                    if (frames > 0) break;  // 交付已经解出的部分（不丢有效样本）
+                    if (e) {
+                        if (ended) *ended = true;
+                    } else if (!layer1_err.empty()) {
+                        setError(err, layer1_err);
+                    }
+                    return false;
+                }
+                if (!have_pts) {
+                    first_pts = f.pts_100ns;
+                    have_pts = true;
+                }
+                audio_i16_.insert(audio_i16_.end(), f.samples,
+                                  f.samples + static_cast<std::size_t>(f.frames) * f.channels);
+                frames += f.frames;
+            }
+            if (frames == 0) return false;
+            out->samples = audio_i16_.data();
+            out->frames = frames;
+            out->samplerate = layer1_audio_.info().samplerate;
+            out->channels = 2;
+            out->pts_100ns = first_pts;
+            return true;
+        }
+        // 视频-only 模式（音频不是 Layer I/II，见 init()）：⛔ 不去 pl_mpeg 里扫一个解不了的音频流
         // （`audio_packet_type = 0` 时它会一路读到流尾才返回 null）；就是"没有音频样本"。
         if (video_only_) return false;
         if (plm_ == nullptr) {
@@ -190,6 +277,7 @@ public:
     void rewind() override {
         has_pending_ = false;
         if (plm_ != nullptr) plm_rewind(plm_);
+        if (layer1_) layer1_audio_.rewind();
     }
 
     bool seek(std::int64_t t_100ns, std::string* err) override {
@@ -208,6 +296,12 @@ public:
         }
         if (!convert(found, &pending_.pts_100ns, &pending_, err)) return false;
         has_pending_ = true;
+        // Layer I 音频跟着视频位置走：从头解到 t 之前（丢弃的帧也进合成器，保持滤波器状态）。
+        // 音频 seek 失败不让视频 seek 失败（视频仍是主判据）；退回音频开头，最坏只是多一段前导。
+        if (layer1_) {
+            std::string audio_err;
+            if (!layer1_audio_.seek(t_100ns, &audio_err)) layer1_audio_.rewind();
+        }
         return true;
     }
 
@@ -215,10 +309,18 @@ private:
     bool convert(plm_frame_t* decoded, std::int64_t* pts_100ns, Frame* frame, std::string* err) {
         if (!audio_logged_) {
             audio_logged_ = true;
-            const int n = plm_get_num_audio_streams(plm_);
-            const int rate = plm_get_samplerate(plm_);
-            // 只播视频（音频头不是 MP2）是正常业务 ⇒ 这里只报事实（流数 / 采样率），不额外标注它。
-            vlog(LogLevel::Info, "音频流：%d 个，samplerate=%d（宿主侧播放，同步见 audio_render.h）", n, rate);
+            if (layer1_) {
+                // ★ Layer I 是新增的真实音轨：readout 必须标实际层（旧口径会把这里印成 samplerate=0）。
+                vlog(LogLevel::Info,
+                     "音频流：%d 个，MPEG-1 Layer I，samplerate=%u（宿主侧解码，同步见 audio_render.h）",
+                     num_audio_streams_, layer1_audio_.info().samplerate);
+            } else {
+                const int n = plm_get_num_audio_streams(plm_);
+                const int rate = plm_get_samplerate(plm_);
+                // Layer II / 只播视频：保持旧文本（MP2 路径逐字不变）。
+                vlog(LogLevel::Info, "音频流：%d 个，samplerate=%d（宿主侧播放，同步见 audio_render.h）",
+                     n, rate);
+            }
         }
         const std::uint32_t width = decoded->width;
         const std::uint32_t height = decoded->height;
@@ -246,8 +348,15 @@ private:
     Frame pending_{};
     bool has_pending_ = false;
     bool audio_logged_ = false;
-    // 音频头不是 MP2 ⇒ 只播视频（`init()` 的退路；`nextAudio()` 直接报"没有音频样本"）。
+    // 音频不是 Layer II 时的退路：Layer I ⇒ 宿主侧解码；其它 ⇒ 只播视频。
     bool video_only_ = false;
+    bool layer1_ = false;
+    layer1::Decoder layer1_audio_;  // 只在 layer1_ 为真时使用（open 失败时保持 closed）
+    AudioKind audio_kind_ = AudioKind::None;
+    std::uint32_t audio_samplerate_ = 0;
+    std::uint32_t audio_channels_ = 0;
+    std::string audio_reason_;
+    int num_audio_streams_ = 0;
     std::vector<std::int16_t> audio_i16_;
 };
 

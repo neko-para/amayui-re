@@ -921,7 +921,11 @@ elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
 endif()
 
 target_sources(emulator-lift-runtime PRIVATE
-    src/runtime/video/movie_decoder.cpp)
+    src/runtime/video/movie_decoder.cpp
+    # ★ MPEG-1 Layer I（MP1）音频：vendored pl_mpeg 只解 Layer II；游戏的 `MVS*.MPG` 卡片影片
+    #   音轨是 Layer I（`FF FF 60 00` / 192 kbps / 44.1 kHz / 208 B 帧）。本 TU 自带 PS 的 0xC0
+    #   PES 抽取 + 反量化 + 512 窗多相合成，⛔ 不改 vendored `third_party/pl_mpeg`。
+    src/runtime/video/mpeg1_layer1.cpp)
 target_link_libraries(emulator-lift-runtime PRIVATE lift-pl-mpeg)
 # =====================================================================================
 # M4 · 纹理影片 = 真 DirectShow 服务端的**协议核心**（契约：docs/movie-dshow-protocol.md）
@@ -2094,6 +2098,18 @@ add_test(NAME movie-decoder COMMAND lift-movie-decoder)
 add_executable(lift-movie-audio tests/movie_audio.cpp)
 target_link_libraries(lift-movie-audio PRIVATE emulator-lift-runtime)
 add_test(NAME movie-audio COMMAND lift-movie-audio)
+
+# ---- MPEG-1 Layer I 解码（纯合成帧；`--assets` 臂读安装树里的 MVS125.MPG）----
+# 判据见 tests/mpeg1_layer1.cpp 文件头：① 帧头解析（MPEG-1/Layer I/bitrate/samplerate/帧长）；
+# ② MPEG-PS 的 0xC0 PES 抽取 + Layer I ES 拼接；③ 合成帧解码出 384×2 非零样本；
+# ④ 坏帧/截断/不支持的层 ⇒ false（⛔ 不静默造声）；⑤ 真实 MVS125.MPG（ALF 里）⇒ 44100 Hz、
+#    每帧 384、样本非零。缺安装树 ⇒ 测试自己 `LIFT_SKIP(77)`（⛔ 不假绿）。
+add_executable(lift-mpeg1-layer1 tests/mpeg1_layer1.cpp)
+target_link_libraries(lift-mpeg1-layer1 PRIVATE emulator-lift-runtime)
+add_test(NAME mpeg1-layer1 COMMAND lift-mpeg1-layer1)
+# 真实资产的第二个注册（同一 exe 的 `--assets` 臂；先例 `gdi-font-fallback-assets`）。
+add_test(NAME mpeg1-layer1-assets COMMAND lift-mpeg1-layer1 --assets "${LIFT_STRESS_GAME_DIR}")
+set_tests_properties(mpeg1-layer1-assets PROPERTIES SKIP_RETURN_CODE 77)
 
 # ---- pure：协议核心（假引擎 filter + 假帧源 + 假时钟；不碰游戏 / LFS）----
 # 判据见 tests/dshow_graph.cpp 文件头：D1 接线（含 QI/NotifyAllocator）、媒体类型逐字段、

@@ -1511,15 +1511,28 @@ const MUTATIONS = [
     // ★ 代表"影片解码只认视频头、不被非 MP2 音频头否决"这一类错（缺陷现场 = 存档 010 → FIELD 点
     //   (540,450) 放 `MVS*.MPG`：视频是标准 MPEG-1 PS，音频不是 MP2 ⇒ pl_mpeg 的
     //   `plm_has_headers` 会把整部片判死 ⇒ dshow 渲染器没有输入 pin ⇒ 运行被结束）。
-    //   把退路拆掉（恢复"整部片判死"）⇒ `movie-decoder` 的 video-only-audio-not-mp2 断言红。
+    //   2026-11-29 起这条退路分两支：Layer I（上面的 probe 分支，见下一条变异）与
+    //   “只播视频”（这里的 else）。本条只拆 else ⇒ `movie-decoder` 的 Unsupported/video-only 断言红。
     file: 'apps/emulator-lift/src/runtime/video/movie_decoder.cpp',
-    from: '            plm_set_audio_enabled(plm_, 0);\n            video_only_ = true;',
-    to: '            setError(err, "变异：音频头不是 MP2 时仍然整部片判死");\n            return false;',
+    from: '                plm_set_audio_enabled(plm_, 0);\n                video_only_ = true;',
+    to: '                setError(err, "变异：音频头不是 MP2（或 Layer I）时仍然整部片判死");\n                return false;',
     guard: 'ctest:movie-decoder',
     ctest: 'movie-decoder',
     buildDir: 'apps/emulator-lift/out',
     buildTarget: 'lift-movie-decoder',
-    what: '影片解码拆掉"音频头不是 MP2 ⇒ 只播视频"的退路 ⇒ 整部片被判死 ⇒ movie-decoder 的 video-only 断言红',
+    what: '影片解码拆掉 `plm_has_headers` 为假时的“只播视频”退路 ⇒ movie-decoder 的 Unsupported / video-only 断言红',
+  },
+  {
+    // ★ 代表"Layer I 探测被拆掉"这一类错：`plm_has_headers` 为假时不再 probe `0xC0` 的 Layer I，
+    //   而是直接落到“只播视频” ⇒ `movie-decoder` 的 Layer I 断言（info=Mpeg1Layer1 / nextAudio 有样本）红。
+    file: 'apps/emulator-lift/src/runtime/video/movie_decoder.cpp',
+    from: '            if (layer1::probe(bytes, size, &l1, &l1err) &&\n                layer1_audio_.open(bytes, size, &l1err)) {',
+    to: '            if (false) {  // 变异：不再探测 Layer I',
+    guard: 'ctest:movie-decoder',
+    ctest: 'movie-decoder',
+    buildDir: 'apps/emulator-lift/out',
+    buildTarget: 'lift-movie-decoder',
+    what: '影片解码不再探测 `0xC0` 的 MPEG-1 Layer I ⇒ 卡片影片被当成只播视频 ⇒ movie-decoder 的 Layer I 断言红',
   },
 
 

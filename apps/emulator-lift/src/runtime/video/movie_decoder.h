@@ -41,11 +41,33 @@ struct AudioFrame {
     std::int64_t pts_100ns = 0;
 };
 
+// 影片音轨的实际编码（`info()` 的读数面；⛔ 不把 Layer I 混成 Layer II）。
+enum class AudioKind {
+    None = 0,       // 没有音频流
+    Mpeg1Layer1,    // 宿主侧 Layer I 解码（`mpeg1_layer1.h`；nextAudio 有样本）
+    Mpeg1Layer2,    // pl_mpeg 的 Layer II（LOGO 等 MP2 影片，行为不变）
+    Unsupported,    // 有音频流，但不是 MPEG-1 Layer I/II ⇒ 只播视频（原因见 audio_reason）
+};
+
+inline const char* audioKindName(AudioKind kind) {
+    switch (kind) {
+        case AudioKind::None: return "none";
+        case AudioKind::Mpeg1Layer1: return "MPEG-1 Layer I";
+        case AudioKind::Mpeg1Layer2: return "MPEG-1 Layer II";
+        case AudioKind::Unsupported: return "unsupported";
+    }
+    return "unknown";
+}
+
 struct Info {
     std::uint32_t width = 0;
     std::uint32_t height = 0;
     double fps = 0.0;
     std::int64_t duration_100ns = 0;
+    AudioKind audio = AudioKind::None;
+    std::uint32_t audio_samplerate = 0;
+    std::uint32_t audio_channels = 0;  // 解码输出声道数（Layer I/II 都是 2；None/Unsupported 为 0）
+    std::string audio_reason;          // 空 = 正常；非空 = 为什么没有/不能解这条音轨
 };
 
 // 帧源 seam：真实实现包 pl_mpeg；测试注入 fake 来验证**时间语义**（不需要真影片）。
@@ -77,10 +99,15 @@ public:
 
 // MPEG-1 program stream 解码器。
 //
-// ★ 判据分层（2026-11-22；日志口径 2026-11-27）：**视频头**是硬判据；**音频头不是 MPEG-1 Layer II
-//   时只播视频**（pl_mpeg 的 `plm_has_headers` 会把这种整部片判死 —— 游戏里的 `MVS*.MPG` 特效小片
-//   就是这种，视频完全可解）。★ 这是**正常业务场景**（只有画面、没有音频）⇒ ⛔ **不打印日志**；
-//   退路在 `movie_decoder.cpp` 的 `PlMpegFrameSource::init()`，⛔ 不改 vendored pl_mpeg）。
+// ★ 判据分层（2026-11-22；Layer I 于 2026-11-29 补）：**视频头**是硬判据；音频头不是
+//   MPEG-1 Layer II 时不再一律只播视频：
+//     · MPEG-PS 的 `0xC0..0xDF` 是**合法 MPEG-1 Layer I**（游戏的 `MVS*.MPG` 卡片影片）⇒
+//       宿主侧 Layer I 解码（`mpeg1_layer1.h`），`nextAudio()` 有样本；视频仍由 pl_mpeg 解；
+//     · 其它（AC-3 / MPEG-2 / 真无音轨 / 坏 Layer I）⇒ 只播视频（`video_only_`），
+//       `Info::audio` = Unsupported/None、`Info::audio_reason` 写明原因；
+//   ⛔ 不放宽 pl_mpeg 的 `layer != Layer II` 检查，⛔ 不改 vendored pl_mpeg。
+//   （旧口径“音频头不是 MP2 ⇒ 只播视频是正常业务”只在“该片确实无音轨/确实不支持”时成立；
+//     Layer I 是真实存在的音轨，⛔ 不再静音。）
 //
 // ★ 缓冲所有权（**零拷贝**，调用方保证字节寿命）：
 //   `open(bytes, size, …)` 走 `plm_create_with_memory(bytes, size, /*free_when_done=*/0)`，
@@ -139,6 +166,8 @@ public:
 
     // 解下一段音频（宿主侧播放用）。到结尾 ⇒ false 且 `*ended=true`；无音频流 / 出错 ⇒ false（`err`）。
     // 成功时 `AudioFrame::samples` 指向解码器自有缓冲，**下次 nextAudio/decodeTo/seek/close 之前有效**。
+    // Layer I 影片的 samples 来自宿主侧 `layer1::Decoder`（每帧 384 个每声道样本，恒 stereo）；
+    // Layer II 影片仍走 pl_mpeg（每帧 1152）。
     bool nextAudio(AudioFrame* out, bool* ended, std::string* err);
 
     // 回到影片开头（清掉「已返回帧 / 已报结束」状态）。
