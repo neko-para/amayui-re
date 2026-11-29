@@ -47,23 +47,32 @@
 //     ★ 折行结果进排版缓存（键含右界 / margin）；真机与模拟器在**同一右界下折行点可能差 1 字**
 //     （2026-11-29：真机 SAVE02 目标页到「抑」、本引擎路径到「え」），差因在另开的诊断里 ——
 //     ⛔ 不要把任何具体字数写进断言 / 结论。
-//   · **背景 = 引擎文本区（水平，`adv.bgWidth` 缺省 `area`）× 至少 `adv.bgMinLines` 行（缺省 2）
-//     + `adv.bgPad`**（缺省 8；可配 0–24），**左沿再向右收 `adv.bgInsetLeft`**（缺省 5；可配 0–24）：
-//     ⛔ 不再拿层矩形 / `blockW/H` 当背景（那样文字离背景边很远）。文字位置**照旧**由
-//     `resolveRect` / 层对齐 / `PAD` 得到 —— 本插件只改"背景画多大"，不改"字画在哪"。
+//   · **背景 = 引擎文本区（水平，`adv.bgWidth` 缺省 `area`）× 固定 `adv.bgLines` 行（缺省 3）
+//     + 左右 / 底部 `adv.bgPad`**（缺省 8；可配 0–24），**左沿再向右收 `adv.bgInsetLeft`**
+//     （缺省 5；可配 0–24）：
+//     ⛔ 不再拿层矩形 / `blockW/H` 当背景（那样文字离背景边很远）。文字位置由
+//     `resolveRect` / 层对齐 / `PAD` 得到 —— 本插件只改"背景画多大 / 画在哪"，不改"字的 x / y"。
 //     ★ 为什么左沿要收 5 px（2026-11-29 用户反馈）：`area` 的左边界 = `layer.x`（= ADV 窗口左沿）
 //     ⇒ 半透明底把窗口自己的左边框也盖住了。右收 5 px 后左沿 = 195，而中文最左墨迹是 214
 //     （见下条）⇒ 仍盖得住中文，边框露出来。右边界 / 高度都不动。
 //     ★ 为什么水平不能只按日文 bbox（2026-11-29 用户反馈）：中文补丁把行首的「」排成半角，
 //     引擎会把它画到文本原点**以左**（SAVE02 第 0 页实测中文墨迹 **214** < 文本原点 226），
 //     而日文 bbox 的左边是 218 ⇒ 中文最左侧那几 px 会露在背景外。`area` 的口径见 `textAreaOf()`。
-//     bbox 必须含 ruby（振假名挂在主词上方，引擎里会越出文本区右界 4 / 层顶 3 px）⇒ `area` 取
-//     （文本区 ∪ 墨迹）；最终矩形只 clamp 到屏幕 / 层底，**不**按层裁剪字 —— 否则 ruby 的越界会被切掉。
-//     ★ 高度至少 `bgMinLines` 行：中文比日文换行更激进 ⇒ 日文 1 行时中文可能 2 行、下面会漏出来；
-//     行高用排版里的**统一行高**（含 ruby 空间），纵向锚点见 `bgRectOf()`。
+//     bbox 必须含 ruby（振假名挂在主词上方）⇒ `area` 取（文本区 ∪ 墨迹）。
+//     ★ **纵向（2026-11-29 用户口径）**：bg 顶边**贴住第一行墨迹顶**（有 ruby = ruby 顶，没有 =
+//     正文顶；⛔ 不再 `− bgPad`），高度 = `bgLines × lineHeight + bgPad`（只做底部余量），
+//     底超出层文本区底（`textBottom` = 702，正好在窗口底框 703 之上）⇒ **压缩高度**。
+//     三行页因此正好不盖底框；1 / 2 行的页也按 3 行高（固定行范围）。
+//     ★ **落字口径**：主文本从行顶开始、振假名画在行顶**上方** `rubySize + RUBY_GAP` 处；
+//     行高 = `fontSize + LINE_GAP + rubySize + RUBY_GAP` = 30+4+10+2 = **46**，与引擎三行正文
+//     的行起点（575 / 621 / 667）逐行对齐。旧版把 ruby 画在行顶、正文压到 `+12`，没有 ruby 的
+//     首行白留 12 px ⇒ 整块正文比引擎低 12 px、第三行压到底框（2026-11-29 用户反馈）。
 //   · `japanese` / `furigana` 只是兼容投影；⛔ 不要 `japanese.join("")`（会丢振り仮名主词）。
-//   · PUA / C0/C1 仍逐字过滤（索引里有 U+E000…U+E003 这类排版控制符，Sarasa 无字形会变豆腐块）。
-//   · 排版按 `(script, groupId, fontSize, rubySize, 行数, 颜色)` **缓存**：同一页每帧只
+//   · PUA：`U+E000`–`U+E003` 按 `adv.pua`（缺省 `dash`）**一对一**画成 `―`（U+2015），
+//     **不看上下文 / 位置**；其余 PUA / C0/C1 仍逐字过滤（Sarasa 无字形会变豆腐块）。
+//     ★ 依据：日文原文的视觉（关键词文档第 232 行 `「カミカミ――神だけに？」`），不是
+//     中文译文「U+E000→……」的约定（那是译文标点选择）。见 §PUA 的常量注释。
+//   · 排版按 `(script, groupId, fontSize, rubySize, 行数, 颜色, PUA 档)` **缓存**：同一页每帧只
 //     `draw.rect` + 每行几次 `draw.text`；换页 / 换层 / 改字号 / 改颜色才重排。⛔ 不逐字 measure。
 //   · **SCRIPT 限定**：`render` 只在 `rctx.game.script === groupScript` 时画；读数缺失
 //     （`undefined` / 空串）或已切到别的脚本（加载界面 / FIELD / TITLE）⇒ 立即不画。
@@ -84,17 +93,18 @@
 //   ★ 设置（`<--appdata>/plugin-config.json`）：
 //     `{"version":1,"domains":{"adv":{"bg":"#000000CC","fg":"#F0F0F0","rubyFg":"#F0F0F0",
 //       "size":30,"rubySize":10,"hover":0,"bgPad":8,"bgInsetLeft":5,"wrapMargin":0,
-//       "bgWidth":"area","bgMinLines":2}}}`；
+//       "bgWidth":"area","bgLines":3,"pua":"dash"}}}`；
 //     `fg` / `rubyFg` / `size` / `rubySize` 是**显式覆盖**（不给就用索引 `font`）；`rect` 可作显式覆盖：
 //     `{"adv":{"rect":{"x":250,"y":280,"w":800,"h":200}}}`（索引缺 `advLayout` 时也可用它兜底）。
-//     `bgPad` = 背景四边外扩（0–24，缺省 8）；`bgInsetLeft` = 背景**左沿右移**（0–24，缺省 5；
-//     `0` = 贴回层左沿）；`wrapMargin` = 折行右界的额外收缩（0–256，缺省 0）；
+//     `bgPad` = 背景左右 / 底部余量（0–24，缺省 8；⛔ 不用于顶部）；`bgInsetLeft` = 背景**左沿右移**
+//     （0–24，缺省 5；`0` = 贴回层左沿）；`wrapMargin` = 折行右界的额外收缩（0–256，缺省 0）；
 //     `bgWidth` = 背景水平口径（`"area"` 缺省 = 引擎文本区 / `"bbox"` = 旧行为：只包日文墨迹）；
-//     `bgMinLines` = 背景高度至少几行（1–3，缺省 2）。非法值一律 warn 一次 + 缺省。
+//     `bgLines` = 背景**固定**几行（1–3，缺省 3；1/2 行的页也按它画）；`pua` = `"dash"`（缺省；
+//     U+E000–U+E003 每个画 `―`）或 `"strip"`（旧行为：全滤掉）。非法值一律 warn 一次 + 缺省。
 //
 // 未做（父级已知并接受）：backlog / 读档重放兜底（`0x20a` / `0x1ce` 未证）、人名/说话人（不在三条
-//   指令里）、系统日文字体 fallback。★ 行距不追引擎（真机实测 46 px，来源未证）：行高用叠层自己的
-//   `fontSize + LINE_GAP + rubySize + RUBY_GAP`，背景 bbox 也用它（⛔ 不拿引擎行距反推）。
+//   指令里）、系统日文字体 fallback。★ 行高 = `fontSize + LINE_GAP + rubySize + RUBY_GAP`（30px ⇒ 46），
+//   与引擎实测三行行距 46 对齐；理由见 `LINE_GAP` 的常量注释。
 //
 // ★ 类型面：顶层 `registerPlugin({ name, start, render })`；只用 E1 可擦语法
 //   （interface / type / 注解 / satisfies；⛔ enum / namespace / 构造参数属性）。
@@ -131,7 +141,15 @@ const CONFIG_DOMAIN = "adv";
 
 /** 叠层内边距 / 行间 / 振假名与主词之间的间隙（px；1280×720 参考系）。 */
 const PAD = 16;
-const LINE_GAP = 8;
+/**
+ * 行间残余间隙：`lineHeight = fontSize + LINE_GAP + rubySize + RUBY_GAP`。
+ *
+ * ★ 2026-11-29 实测（真 exe SAVE14 / SAVE02，Amayui CN 30px）：引擎正文三行的**行起点**是
+ *   575 / 621 / 667 ⇒ **行距 46 px**。叠层的 30 + 4 + 10 + 2 = **46** 与它逐行对齐；
+ *   只有这个行高能让「固定 3 行」的 bg 正好落在 ADV 窗口底框（y=703）之上。
+ *   ⛔ 不要把 LINE_GAP 改回 8（= 50）：3 行 = 150 > 窗口内高，第三行会压到底框。
+ */
+const LINE_GAP = 4;
 const RUBY_GAP = 2;
 
 /** 1280×720 参考系（插件的所有坐标 / 鼠标读数都是这一系；背景 clamp 用它）。 */
@@ -169,10 +187,36 @@ const BG_WIDTH_DEFAULT = "area";
 const BG_WIDTH_BBOX = "bbox";
 const BG_WIDTH_AREA = "area";
 
-/** 背景**高度**至少几行（配置域 `adv.bgMinLines`；缺省 2 = 中文比日文换行更激进时的兜底）。 */
-const BG_MIN_LINES_DEFAULT = 2;
-const BG_MIN_LINES_MIN = 1;
-const BG_MIN_LINES_MAX = 3;
+/**
+ * 背景**固定覆盖几行**（配置域 `adv.bgLines`；缺省 **3** = 用户 2026-11-29 口径：bg 的行范围固定
+ * 为 3 行，1 / 2 行的页也按 3 行高画）。
+ *
+ * ⛔ 不再用 `max(2, 实际行数)`：那样三行页会因行数变多而把 bg 顶上去、反而压住底框。
+ */
+const BG_LINES_DEFAULT = 3;
+const BG_LINES_MIN = 1;
+const BG_LINES_MAX = 3;
+
+/**
+ * PUA（CP932 用户定义区 → `U+E000` 起）在**叠层显示**里的处理（配置域 `adv.pua`）：
+ * · `dash`（缺省）：`U+E000` / `U+E001` / `U+E002` / `U+E003` **每个**都画成一个 `―`（U+2015）；
+ * · `strip`：仍旧全部滤掉（旧行为）。
+ *
+ * ★ 为什么是 `dash`：这是**日文原文**的视觉，不是译文约定。全工程「U+E000→……」是**中文译文**
+ *   的标点选择（`docs/01-translation/ref/assets/keywords/keywords-角色语气.md` 第 8 行 /
+ *   第 1103 行），而叠层画的是原文；同文档第 232 行把 `カミカミ` + 2×U+E000 + `神` 记作
+ *   `「カミカミ――神だけに？」`（两个破折号）。引擎本身也不做上下文判断 ⇒ 这里**按码位一对一**
+ *   映射，**不看**前后字 / 位置 / 标点（用户 2026-11-29 明确纠正）。
+ * ⛔ 其余 PUA（U+E004–U+F8FF）仍过滤：没有证据说它们也是破折号，且数量少、多为控制码。
+ */
+const PUA_MODE_DEFAULT = "dash";
+const PUA_MODE_DASH = "dash";
+const PUA_MODE_STRIP = "strip";
+
+/** 引擎私有区里**已知是破折号**的四个码位（`U+E000`–`U+E003`）与它们画出来的字符。 */
+const PUA_DASH_FIRST = 57344; // U+E000
+const PUA_DASH_LAST = 57347; // U+E003
+const PUA_DASH = "\u2015"; // ― HORIZONTAL BAR（全角；Sarasa 有字形）
 
 /** 索引缺 `font` 时的兜底（`fontSize` / `rubySize`）；有 `font` 时**永远**用 `font`。 */
 const FALLBACK_FONT_SIZE = 24;
@@ -186,16 +230,20 @@ const SIZE_MAX = 256;
 const DEFAULT_BG = "#000000CC";
 const DEFAULT_FG = "#F0F0F0";
 
-// 索引里的日文字面量含**引擎私有区码位**（实测全量 968,134 字里 U+E000 20,225 / U+E001 527 /
-// U+E002 7 / U+E003 527；它们成对出现在词后 / 标点前，是排版控制符，不是可读文字）。
-// Sarasa 没有这些码位的字形 ⇒ 直接画会变成豆腐块。MVP 在**显示**时滤掉（⛔ 不改索引 / 语料）。
-// 下面用十进制写死（`tools/test/script-map.test.mjs` 禁止插件里出现裸十六进制字面量）。
+// 索引里的日文字面量含**引擎私有区码位**（实测全量 30,413 页 / 968k 字里 U+E000 20,225 /
+// U+E001 527 / U+E002 7 / U+E003 527；2026-11-29 用 `.tmp/plugin-adv-overlay/scripts/pua-context.mjs`
+// 对 `dist/adv-overlay` 全量统计）。U+E000 成对出现（每对 2 个），是原文的停顿 / 破折号类外字。
+// Sarasa 没有这些码位的字形 ⇒ 直接画会变豆腐块；故**显示**时按 §PUA 的口径映射 / 过滤
+// （⛔ 不改索引 / 语料）。下面用十进制写死（`tools/test/script-map.test.mjs` 禁止插件里出现裸十六进制字面量）。
 const PUA_START = 57344; // U+E000
 const PUA_END = 63743; // U+F8FF
 const C0_END = 31; // U+001F
 const DEL = 127; // U+007F
 const C1_START = 128; // U+0080
 const C1_END = 159; // U+009F
+
+/** 本帧 PUA 显示档（`adv.pua`；`start` 读一次，缺省 `dash`）。 */
+let puaMode = PUA_MODE_DEFAULT;
 
 /** 一帧的矩形（1280×720 参考系）。 */
 interface Rect {
@@ -264,9 +312,11 @@ interface RichLine {
     readonly width: number;
     /** 行**占位**高（含行间 `LINE_GAP`；行距推进用它）。 */
     readonly height: number;
-    /** 行顶 → 主文本顶（= 振假名那一层的高度；ruby 画在行顶）。 */
-    readonly textOffset: number;
-    /** 行**实际画出**的高度（ruby 顶 → 主文本底；⛔ 不含行间 `LINE_GAP`）：背景 bbox 用它。 */
+    /** 行顶 → 振假名底 / 主文本顶之间的**上方**空隙（振假名画在行顶**之上**）。 */
+    readonly rubyOffset: number;
+    /** 本行是否有振假名（决定墨迹顶是 `y − rubyOffset` 还是 `y`）。 */
+    readonly hasRuby: boolean;
+    /** 行**实际占用**的高度（ruby 顶 → 主文本底；⛔ 不含行间 `LINE_GAP`）：居中块高用它。 */
     readonly inkHeight: number;
 }
 
@@ -303,10 +353,12 @@ type PlacedAtom =
 
 /** 一**视觉行**的定位结果。 */
 interface PlacedLine {
-    /** 行顶（ruby 画在这里）。 */
+    /** 行顶（主文本画在这里；振假名画在 `rubyY`）。 */
     readonly y: number;
-    /** 主文本顶（`y + textOffset`）。 */
+    /** 主文本顶（= `y`；留字段是为了绘制侧读得直白）。 */
     readonly textY: number;
+    /** 振假名顶（= `y − rubyOffset`；没有振假名时无意义，绘制侧不看）。 */
+    readonly rubyY: number;
     readonly atoms: readonly PlacedAtom[];
 }
 
@@ -450,6 +502,29 @@ function readBgWidth(domain: ConfigDomain | null): string {
 }
 
 /**
+ * 读 PUA 显示档（`adv.pua`）：缺失 ⇒ 缺省 `"dash"`；非法 ⇒ warn 一次 + 缺省。
+ *
+ * 只收 `"dash"` / `"strip"`（大小写与首尾空白不敏感）。
+ *
+ * @param domain 配置域（不可用 = null）。
+ */
+function readPuaMode(domain: ConfigDomain | null): string {
+    if (domain === null) return PUA_MODE_DEFAULT;
+    const raw = domain.get("pua", undefined);
+    if (raw === undefined || raw === null) return PUA_MODE_DEFAULT;
+    if (typeof raw === "string") {
+        const text = raw.trim().toLowerCase();
+        if (text === PUA_MODE_DASH) return PUA_MODE_DASH;
+        if (text === PUA_MODE_STRIP) return PUA_MODE_STRIP;
+    }
+    warnOnce(
+        "cfg:pua",
+        `adv-jp-hover: config adv.pua 需要 "${PUA_MODE_DASH}" 或 "${PUA_MODE_STRIP}"（收到 ${String(raw)}）⇒ 用缺省 ${PUA_MODE_DEFAULT}`,
+    );
+    return PUA_MODE_DEFAULT;
+}
+
+/**
  * 读一个矩形字段：有限数字才收，否则 `null`。
  *
  * @param value 待校验值。
@@ -519,6 +594,7 @@ function inside(rect: Rect, x: number, y: number): boolean {
 
 /** 东亚**全角**码位区间（十进制；注释里写码位）。⛔ 半角片假名（U+FF61–U+FFDC）不在表内。 */
 const FULL_WIDTH_RANGES: readonly (readonly [number, number])[] = [
+    [8213, 8213], // U+2015 HORIZONTAL BAR：PUA 映射出来的 `―`；Sarasa 实测 advance = 全角（30px @30）
     [11904, 40959], // U+2E80–U+9FFF：部首 / 假名 / 注音 / CJK 基本区
     [40960, 42127], // U+A000–U+A48F：彝文音节
     [44032, 55203], // U+AC00–U+D7A3：谚文音节
@@ -566,7 +642,11 @@ function textWidth(text: string, size: number): number {
 }
 
 /**
- * 滤掉引擎私有区 / 控制码位（Sarasa 没有这些字形；见上面的常量注释）。
+ * 把原文变成**能画出来的字**：PUA 里已知的 `U+E000`–`U+E003` 按 `adv.pua` 映射成 `―`
+ * （缺省）或滤掉；其余 PUA / C0 / C1 一律滤掉（Sarasa 没有字形）。
+ *
+ * ★ 一对一映射，**不看上下文**：`カミカミ` + 2×U+E000 + `神` ⇒ `カミカミ――神だけに？」`。
+ *   引擎自己也不按位置区分（见 §PUA 的常量注释）。
  *
  * @param text 一段原文。
  */
@@ -575,6 +655,10 @@ function visibleChars(text: string): string {
     for (const ch of text) {
         const cp = ch.codePointAt(0);
         if (cp === undefined) continue;
+        if (cp >= PUA_DASH_FIRST && cp <= PUA_DASH_LAST) {
+            if (puaMode === PUA_MODE_DASH) out += PUA_DASH;
+            continue;
+        }
         if (cp >= PUA_START && cp <= PUA_END) continue;
         if (cp <= C0_END) continue;
         if (cp >= DEL && cp <= C1_END) continue;
@@ -697,14 +781,20 @@ function buildLayout(
     const lines: RichLine[] = [];
     let atoms: Atom[] = [];
     let width = 0;
-    const textOffset = rubySize + RUBY_GAP;
-    const inkHeight = textOffset + fontSize;
-    const lineHeight = fontSize + LINE_GAP + rubySize + RUBY_GAP;
+    // ★ 主文本**从行顶开始**（`textY = y`），振假名画在行顶**上方** `rubyOffset` 处 ——
+    //   与引擎的落字口径一致（引擎三行正文的行起点 = 575 / 621 / 667，见 LINE_GAP 的注释）。
+    //   ⛔ 旧版把振假名画在行顶、主文本压到 `y + textOffset` ⇒ 没有振假名的首行也白留 12 px，
+    //     整块文字比引擎低 12 px、第三行压到底框。
+    const rubyOffset = rubySize + RUBY_GAP;
+    const lineHeight = fontSize + LINE_GAP + rubyOffset;
+    const inkHeight = rubyOffset + fontSize;
     const limit = Math.max(1, wrap.limit);
 
     const flush = (force: boolean): void => {
         if (atoms.length === 0 && !force) return;
-        lines.push({ atoms, width, height: lineHeight, textOffset, inkHeight });
+        let hasRuby = false;
+        for (const atom of atoms) if (atom.kind === "ruby") hasRuby = true;
+        lines.push({ atoms, width, height: lineHeight, rubyOffset, hasRuby, inkHeight });
         atoms = [];
         width = 0;
     };
@@ -744,7 +834,9 @@ function buildLayout(
     let blockH = 0;
     for (const line of lines) {
         blockW = Math.max(blockW, line.width);
-        blockH += line.height;
+        // ★ 居中块的**高度 = 墨迹高**（ruby 顶 → 主文本底），⛔ 不把末行的行间空隙也算进去：
+        //   否则居中层（SN0000）会整体下移半个行距。行距只用于逐行推进。
+        blockH += line.inkHeight;
     }
     return { key, lines, blockW, blockH };
 }
@@ -771,7 +863,8 @@ function pageLayoutFor(
 ): PageLayout {
     let lineTokens = 0;
     for (const token of tokens) if (token.kind === "line") lineTokens += 1;
-    const key = layoutCacheKey(script, id, fontSize, rubySize, lineTokens, colors, wrap);
+    // ★ `puaMode` 进键：它决定 `visibleChars` 的映射（dash / strip）⇒ 换档必须重排。
+    const key = layoutCacheKey(script, id, fontSize, rubySize, lineTokens, colors, wrap) + `\u0000${puaMode}`;
     if (pageLayout !== undefined && pageLayout.key === key) return pageLayout;
     pageLayout = buildLayout(tokens, fontSize, rubySize, key, wrap);
     return pageLayout;
@@ -862,7 +955,9 @@ function placeFrame(layout: PageLayout, rect: Rect, alignMode: number, key: stri
     let y = rect.y + PAD;
 
     for (const line of layout.lines) {
-        if (y + line.height > bottom + 1) break;
+        // ★ 判"这一行画不画"用**墨迹底**（`y + fontSize`），⛔ 不用行占位高（含末行行间空隙）：
+        //   否则三行页的第三行会因 `+46` 越过矩形底而不画，虽然它的字形（到 `+30`）完全放得下。
+        if (y + (line.inkHeight - line.rubyOffset) > bottom + 1) break;
         let x = alignMode === 1 ? left + Math.round((innerW - line.width) / 2) : left;
         const placed: PlacedAtom[] = [];
         for (const atom of line.atoms) {
@@ -882,7 +977,12 @@ function placeFrame(layout: PageLayout, rect: Rect, alignMode: number, key: stri
             });
             x += atom.width;
         }
-        lines.push({ y, textY: y + line.textOffset, atoms: placed });
+        lines.push({
+            y,
+            textY: y,
+            rubyY: y - line.rubyOffset,
+            atoms: placed,
+        });
         // ★ 只有**真的有原子**的行进 bbox：空行（连续 `{kind:"line"}`）什么都没画，
         //   把它算进来会让背景凭空高出一整行。
         if (placed.length > 0) {
@@ -896,8 +996,10 @@ function placeFrame(layout: PageLayout, rect: Rect, alignMode: number, key: stri
                     maxX = Math.max(maxX, atom.x + atom.width, atom.readingX + atom.readingWidth);
                 }
             }
-            minY = Math.min(minY, y);
-            maxY = Math.max(maxY, y + line.inkHeight);
+            // ★ 墨迹顶 = 本行**真的画出来**的最高处：有振假名 ⇒ `rubyY`；没有 ⇒ 主文本顶 `y`。
+            //   旧版无条件用 `y`（= 虚拟的振假名顶），没有振假名的首行会白留 12 px。
+            minY = Math.min(minY, line.hasRuby ? y - line.rubyOffset : y);
+            maxY = Math.max(maxY, y + line.inkHeight - line.rubyOffset);
         }
         y += line.height;
     }
@@ -962,8 +1064,8 @@ function textAreaOf(override: Rect | undefined, layer: PatchAdvLayer | undefined
 }
 
 /**
- * 背景矩形 = （水平按 `bgWidth` 口径，左沿再右收 `bgInsetLeft`）+（高度至少 `bgMinLines` 行）+
- * `bgPad`，再 clamp 到屏幕 / 层底。
+ * 背景矩形 = （水平按 `bgWidth` 口径，左沿再右收 `bgInsetLeft`）+（高度**固定** `bgLines` 行）+
+ * 只在左右 / 底加 `bgPad`，再 clamp 到屏幕 / 层底。
  *
  * · `bgWidth = "area"`：水平 = **并集**（引擎文本区, 本帧墨迹外包）——文本区保证中文不漏，
  *   并集墨迹保证 ruby 的越界不漏；`"bbox"` = 只按墨迹（旧行为）。
@@ -973,19 +1075,19 @@ function textAreaOf(override: Rect | undefined, layer: PatchAdvLayer | undefined
  *   （同一语义，⛔ 不让 `area` / `bbox` 分叉），但**永远不把背景推进墨迹里**（最多到 `ink.x`）：
  *   `area` 的左沿是窗口左沿（离墨迹 36 px），`bbox` 的左沿 = `ink.x - bgPad`，所以 `bgPad < 5`
  *   时只吃掉余量、不切字。
- * · 高度：`contentH = max(ink.h, bgMinLines * lineHeight)`，`h = contentH + 2 * pad`。
- * · 纵向锚点：**从内容顶向下扩展**（`y = ink.y - pad`）；底超出 `bottomLimit`（层底 / 屏幕底）⇒
- *   **整块向上平移**（`y = bottomLimit - h`），再 clamp 到屏幕顶（`y < 0` 时从顶部截）。
- *   理由：背景的用途是盖住字，字从第一行往下排；向上平移只多盖到上一行的空白，不会漏掉下面的行。
+ * · **纵向（2026-11-29 用户口径）**：`y = ink.y`（**顶边贴住第一行墨迹顶，⛔ 不加顶部 padding**），
+ *   `h = bgLines × lineHeight + bgPad`（`bgPad` 只做**底部**余量）。底超出 `bottomLimit`
+ *   （= 层文本区底，`0x1c1` 的 `textBottom`）⇒ **压缩高度**（`h = bottomLimit − y`），**不再整块上移**：
+ *   上移会在顶部重新露出一截 padding，还会让三行页的 bg 顶盖到窗口上边框。
  * · 取整：坐标可能带 .5（半角宽 = 字号/2），落到像素上取整即可（`bgPad` 已给足余量）。
  *
- * @param ink 墨迹外包。
- * @param pad 配置 `adv.bgPad`。
+ * @param ink 墨迹外包（`ink.y` = 第一行**真的画出来**的墨迹顶：有 ruby 取 ruby 顶，没有取正文顶）。
+ * @param pad 配置 `adv.bgPad`（左右 + 底部；⛔ 不用于顶部）。
  * @param widthMode 配置 `adv.bgWidth`（`"area"` / `"bbox"`）。
  * @param area 引擎文本区（`widthMode = "area"` 时用；`null` = 没有几何 ⇒ 退回墨迹）。
- * @param minLines 配置 `adv.bgMinLines`（1..3）。
- * @param lineHeight 统一行高（含 ruby 空间；= 排版里每行的 `height`）。
- * @param bottomLimit 背景底可以到哪（层底 / 屏幕底；屏幕坐标）。
+ * @param lines 配置 `adv.bgLines`（1..3；缺省 3 = 固定三行）。
+ * @param lineHeight 统一行高（= 排版里每行的 `height`；30px 字号下 = 46）。
+ * @param bottomLimit 背景底可以到哪（层文本区底 / 屏幕底；屏幕坐标）。
  * @param layerBounds 层矩形的水平范围（`area` 模式下把背景夹在窗口里；`null` = 不夹）。
  * @param insetLeft 配置 `adv.bgInsetLeft`（0..24；左沿右移的像素数）。
  */
@@ -994,7 +1096,7 @@ function bgRectOf(
     pad: number,
     widthMode: string,
     area: TextAreaSpan | null,
-    minLines: number,
+    lines: number,
     lineHeight: number,
     bottomLimit: number,
     layerBounds: TextAreaSpan | null,
@@ -1035,12 +1137,14 @@ function bgRectOf(
     }
     if (x + w > SCREEN_W) w = SCREEN_W - x;
 
-    const contentH = Math.max(ink.h, Math.max(1, minLines) * Math.max(1, lineHeight));
-    let y = Math.floor(ink.y - pad);
-    let h = Math.ceil(contentH + pad * 2);
+    // ★ 纵向：顶边 = 第一行墨迹顶（**不加顶部 padding**）；高度 = 固定 `lines` 行 + 底部余量。
+    const rows = Math.max(1, lines);
+    const contentH = rows * Math.max(1, lineHeight);
+    let y = Math.floor(ink.y);
+    let h = Math.ceil(contentH + pad);
     const limit = Math.min(SCREEN_H, bottomLimit);
-    // 先按「从内容顶向下扩展」；超出层底 / 屏幕底 ⇒ 整块上移（内容仍全在框内）。
-    if (y + h > limit) y = limit - h;
+    // 底超出层文本区底 / 屏幕底 ⇒ **压缩高度**（⛔ 不整块上移：上移会重新露出顶部空隙）。
+    if (y + h > limit) h = limit - y;
     if (y < 0) {
         h += y;
         y = 0;
@@ -1095,6 +1199,8 @@ function refreshLayer(ctx: RunCtx, script: string): void {
 function start(ctx: RunCtx): void {
     // ★ 诊断口在 patch 检查**之前**读：没有索引时也照实反映配置（但不装订阅、不画）。
     forceHover = resolveHover(ctx.config);
+    // ★ PUA 显示档只读一次（换档 = 重启；与 `adv.hover` 同口径）。
+    puaMode = readPuaMode(configDomain(ctx.config));
     const patch = ctx.patch;
     if (patch === undefined || patch === null || patch.available !== true) {
         const reason = patch !== undefined && patch !== null && typeof patch.reason === "string" ? `（${patch.reason}）` : "";
@@ -1207,10 +1313,14 @@ function render(rctx: RenderCtx): void {
         BG_INSET_LEFT_DEFAULT,
     );
     const wrapMargin = readIntInRange(domain, "wrapMargin", WRAP_MARGIN_MIN, WRAP_MARGIN_MAX, WRAP_MARGIN_DEFAULT);
-    // ★ 背景水平口径（缺省 area）/ 至少几行（缺省 2）：`area` 盖引擎文本区（中文可能比日文更靠左），
-    //   `bgMinLines` 兜住「中文换行更激进、下面漏出来」。
+    // ★ 背景水平口径（缺省 area）/ 固定几行（缺省 3）：`area` 盖引擎文本区（中文可能比日文更靠左），
+    //   `bgLines` = 用户 2026-11-29 口径：bg 的行范围**固定 3 行**（1/2 行的页也按 3 行画）。
     const bgWidth = readBgWidth(domain);
-    const bgMinLines = readIntInRange(domain, "bgMinLines", BG_MIN_LINES_MIN, BG_MIN_LINES_MAX, BG_MIN_LINES_DEFAULT);
+    // ★ 旧键 `bgMinLines` 已由 `bgLines` 取代 ⇒ 出现时 warn 一次（⛔ 不静默忽略）。
+    if (domain !== null && domain.get("bgMinLines", undefined) !== undefined) {
+        warnOnce("cfg:bgMinLines", "adv-jp-hover: config adv.bgMinLines 已由 adv.bgLines 取代 ⇒ 忽略旧键（用 bgLines / 缺省 3）");
+    }
+    const bgLines = readIntInRange(domain, "bgLines", BG_LINES_MIN, BG_LINES_MAX, BG_LINES_DEFAULT);
 
     const override = readRectOverride(domain);
     if (override === undefined && currentLayer === undefined) {
@@ -1241,20 +1351,24 @@ function render(rctx: RenderCtx): void {
         );
     }
 
-    // ★ 背景 = 水平按 `adv.bgWidth`（缺省 `area` = 引擎文本区）、高度至少 `adv.bgMinLines` 行、
-    //   四边再外扩 `adv.bgPad`、左沿右收 `adv.bgInsetLeft`；只 clamp 到屏幕 / 层底。**文字位置不参与**（帧坐标已经算好）。
+    // ★ 背景 = 水平按 `adv.bgWidth`（缺省 `area` = 引擎文本区）、高度**固定 `adv.bgLines` 行**、
+    //   顶边贴第一行墨迹顶（无顶部 padding）、左右 / 底部 `adv.bgPad`、左沿右收 `adv.bgInsetLeft`；
+    //   只压缩到层文本区底 / 屏幕底。**文字位置不参与**（帧坐标已经算好）。
     const lineHeight = layout.lines[0] === undefined ? fontSize + LINE_GAP + rubySize + RUBY_GAP : layout.lines[0].height;
     const area = textAreaOf(override, currentLayer);
     // 显式 `adv.rect` 覆盖时窗口 = 覆盖矩形（⛔ 不拿层矩形去夹它）；否则用层矩形。
     const layerBounds = override !== undefined || currentLayer === undefined
         ? null
         : { left: currentLayer.x, right: currentLayer.x + Math.max(1, currentLayer.w) };
-    const bottomLimit = override !== undefined
-        ? override.y + override.h
-        : currentLayer !== undefined
-          ? currentLayer.y + currentLayer.h
-          : SCREEN_H;
-    const bgRect = bgRectOf(frame.ink, bgPad, bgWidth, area, bgMinLines, lineHeight, bottomLimit, layerBounds, bgInsetLeft);
+    // ★ 底界 = 层**文本区**底（`0x1c1` 的 `textBottom`，层内坐标）；缺该字段 ⇒ 层矩形底。
+    //   SAVE14 实测：layer 1 的 y=557 / textBottom=145 ⇒ 702，正好在窗口底框（703）之上。
+    const layerTextBottom = currentLayer === undefined
+        ? undefined
+        : typeof currentLayer.textBottom === "number" && Number.isFinite(currentLayer.textBottom)
+          ? currentLayer.y + currentLayer.textBottom
+          : currentLayer.y + currentLayer.h;
+    const bottomLimit = override !== undefined ? override.y + override.h : layerTextBottom ?? SCREEN_H;
+    const bgRect = bgRectOf(frame.ink, bgPad, bgWidth, area, bgLines, lineHeight, bottomLimit, layerBounds, bgInsetLeft);
 
     // ★ hover 判据用 `bgRect`（= 玩家看到的那块）：叠层现在只覆盖文字，命中区也就跟着收紧
     //   —— 鼠标停在对话框的空白处不再弹出一块"离鼠标很远"的黑色 bbox。
@@ -1277,7 +1391,8 @@ function render(rctx: RenderCtx): void {
         for (const atom of line.atoms) {
             if (atom.kind === "ruby") {
                 if (atom.reading.length > 0) {
-                    rctx.draw.text(atom.readingX, line.y, atom.reading, { size: rubySize, fill: colors.ruby });
+                    // ★ 振假名画在主文本**上方**（`rubyY`），主文本从行顶开始 ⇒ 与引擎落字口径一致。
+                    rctx.draw.text(atom.readingX, line.rubyY, atom.reading, { size: rubySize, fill: colors.ruby });
                 }
                 rctx.draw.text(atom.x, line.textY, atom.word, { size: fontSize, fill: colors.fg });
                 continue;
@@ -1299,7 +1414,8 @@ function render(rctx: RenderCtx): void {
     const areaText = area === null ? "none" : `${Math.round(area.left)},${Math.round(area.right)}`;
     const rects = `rect=${rect.x},${rect.y},${rect.w},${rect.h} bg=${bgRect.x},${bgRect.y},${bgRect.w},${bgRect.h} ` +
         `ink=${Math.round(frame.ink.x)},${Math.round(frame.ink.y)},${Math.round(frame.ink.w)},${Math.round(frame.ink.h)} ` +
-        `wrap=${wrap.right}/${wrap.margin} pad=${bgPad} inset=${bgInsetLeft} bw=${bgWidth} min=${bgMinLines} area=${areaText}`;
+        `wrap=${wrap.right}/${wrap.margin} pad=${bgPad} inset=${bgInsetLeft} bw=${bgWidth} lines=${bgLines} ` +
+        `pua=${puaMode} area=${areaText}`;
     // 每换一页 / 换一次几何打一行（debug）：折行结果要能在日志里读出来，⛔ 不靠看截图猜。
     if (frame.key !== loggedDrawKey) {
         loggedDrawKey = frame.key;

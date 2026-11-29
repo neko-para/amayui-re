@@ -155,11 +155,13 @@ declare module "@amayui/lift-plugin" {
      * ★ 域 id / key 的 owner 是插件自己（README §配置域 有总表）。`adv`（`adv-jp-hover.ts`）当前收：
      * · 颜色 / 字号：`bg` / `fg` / `rubyFg` / `size` / `rubySize`；
      * · 排版 / 命中：`hover`（`0`/`1`）、`rect`（`{x,y,w,h}` 显式覆盖）、`wrapMargin`（折行右界收缩）；
-     * · 背景：`bgPad`（四边外扩 0..24，缺省 8）、
+     * · 背景：`bgPad`（左右 / 底部余量 0..24，缺省 8；⛔ 不用于顶部）、
      *   **`bgInsetLeft`**（背景左沿**右移** 0..24，缺省 **5**；`0` = 贴回层左沿 ——
      *   缺省值让 ADV 窗口自己的左边框露出来，同时仍盖住中文最左墨迹）、
      *   **`bgWidth`**（`"area"` 缺省 = 水平盖**引擎文本区**；`"bbox"` = 旧行为：只包日文墨迹）、
-     *   **`bgMinLines`**（背景高度至少几行，1..3，缺省 **2**；行高 = 排版统一行高，含 ruby 空间）。
+     *   **`bgLines`**（背景高度**固定**几行，1..3，缺省 **3**；1/2 行的页也按它画；
+     *   顶边贴第一行墨迹顶、底界 = 层 `textBottom`）、
+     *   **`pua`**（`"dash"` 缺省 = `U+E000`–`U+E003` 每个画 `―` / `"strip"` = 旧行为：滤掉）。
      * 非法值一律 warn 一次 + 用缺省（⛔ 不静默 clamp）。
      */
     export interface ConfigDomain {
