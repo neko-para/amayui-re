@@ -1102,8 +1102,12 @@
     **无条件**建音频解码器 —— `audio_enabled` 只决定 `audio_packet_type`，**不阻止建对象**；
   - `plm_has_headers`（同文件 `:979-984`）要求**视频头与音频头都成立**
     （`(video_decoder && !video_has_header) || (audio_decoder && !audio_has_header)` ⇒ false）；
-  - 这些片的 `0xC0` 包里**没有 MPEG audio 帧头**（不是 MPEG-1 Layer II）⇒ 音频头永不成立 ⇒
-    **整部片被判死**，尽管视频能完整解。
+  - 这些片的 `0xC0` 包里**有 MPEG audio 帧头，但不是 MPEG-1 Layer II**（2026-11-29 实测为 **Layer I**：
+    `FF FF 60 00`，192 kbps / 44.1 kHz / 208 B 帧）⇒ `plm_audio_has_header` 只认 Layer II ⇒
+    音频头永不成立 ⇒ **整部片被判死**，尽管视频能完整解。
+  - ★ 2026-11-29 后续：`src/runtime/video/mpeg1_layer1.*` 已补宿主 Layer I 解码；
+    `REQ-01M8K23EK1XY2087BQN7669FHG`（SAVE13/FIELD `MVS125.MPG`）已能出声；
+    其它非 Layer II 编码仍 video-only。
   - 读数（**逐字**，2026-11-22 / win32 / 一次性探针 `.tmp/save10-crash/probe2.exe` + `probe3.exe`）：
     - `probe2.exe MVS006.MPG` ⇒ `size=65540` · `demux_has_headers = 1` · `has_pack_header=1 has_system_header=1 audio=1 video=1` ·
       `init_decoders = 1` · `video_has_header = 1 (has_sequence_header=1) start_code=0xb3 tell=76` · **`has_headers = 0`**；
