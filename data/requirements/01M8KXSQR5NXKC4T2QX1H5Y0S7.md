@@ -8,7 +8,7 @@
 
 ## 一句话
 
-REIGN 的「移動 / 放置」各有一帧 ~1.4 s（产品口径），其中约 24% 是 shim 入口的锁/POD/令牌 chrome、约 13% 是块边界税；把 `call [IAT槽]` 在生成期直呼、把 `timeGetTime` 全内联、把 `PeekMessageA` 的空队列路径早退。
+REIGN 的「移動 / 放置」各有一帧 ~1.4 s（产品口径），其中约 24% 是 shim 入口的锁/POD/令牌 chrome、约 13% 是块边界税；把 `call [IAT槽]` 在生成期直呼、把 `timeGetTime` 全内联、把 `PeekMessageA` 的直调路径折薄。
 
 ## 现状（2026-11-29 读数，详见 `docs/03-emulator/perf-reign-move.md`）
 
@@ -22,13 +22,15 @@ REIGN 的「移動 / 放置」各有一帧 ~1.4 s（产品口径），其中约 
 
 - **M1**：`call [IAT槽]` → 生成期 `lift_shim_import(idx)`（`SLOT_GATE` 缺省关；回退交回 trampoline）。预期 −20~30 ms。
 - **M2**：`timeGetTime` 全内联（`fast=ClockMs`；有到期 winmm 定时器时回退）。预期 −210 ms。
-- **M4**：`PeekMessageA` 空队列早退（无 control / 插件 / 定时器 / 消息 ⇒ 返回 0）。预期 −85 ms。
+- **M4**：`PeekMessageA` 直调快路径（A2：`fast==PeekDirect` 时直调真 `shimPeekMessageA`，跳过 trampoline 与 `invokeById` 锁；无读点观察者时免 token）。预期 −66~76 ms。
+  - 注：A0（空队列直接返回 0）在 `--control-root` 下被 `controlInput != nullptr` 恒关，而 1604 的读数正是带控制层跑的 ⇒ A0 拿不到那 86.8 ms，已否。
 
 ## 判据
 
 - 新 CTest `lift-shim-import`：IR 形状断言 + 与老路逐位差分（8 GPR/EFLAGS/insns/esp/内存）+ `take_control` / 未实现导入用例。
 - 五项指纹逐位相同；`insns` ±0.2%；交错 ≥3 对取中位。
 - 产品口径两帧：1.40 s → 目标 ~1.1 s（M1+M2）、~1.0 s（再加 M4）。
+- M4 用同一二进制 `--no-shim-peek-fast` 做 A/B，比 `frame-ms` n=1604/1726 与 `shim_ms`。
 
 ## 未做
 
