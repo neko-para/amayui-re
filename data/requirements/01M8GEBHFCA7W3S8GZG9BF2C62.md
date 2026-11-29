@@ -69,4 +69,5 @@ P3 逐行精确框；backlog/读档重放兜底（`0x20a`/`0x1ce` 未证）；�
 - 索引 v3：tokens line + 页 font（30/10；颜色 global/literal）；层几何含 textRight/textBottom（i1c1）。
 - 插件：段内 greedy 折行（adv.wrapMargin 0/16）、统一行高（每行留 ruby）、背景 adv.bgWidth=area / bgMinLines=2 / bgPad=8；文字位置不变。
 - GDI 宽度语义：tmAve=OS/2（19/20）+ lfWidth 横向缩放位图/advance；SAVE02 仍 27/13（真机 26/14 的剩余差在边界/字体面；845 可复现 26，⛔ 不硬编码）。
-- 门禁：ctest 146/146；gdi-width/font-width-scale；pnpm test 192；verify 448/2。
+- 顶部/三行/PUA（2026-11-29）：行高 46、bg 顶贴首行 ruby、`bgLines=3`、`bgInsetLeft=5`；U+E000..E003 一对一 `―`（SAVE15 カミカミ――神だけに？）。
+- 门禁：插件 8/8、quickts、pnpm test 192、verify 448/2；全量 ctest 首跑 148/148（用户 --user-run 负载下单跑 plugin-runtime 偶发时序 flake，1416 checks 绿）。

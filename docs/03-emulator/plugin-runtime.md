@@ -1607,10 +1607,12 @@ int global `0xb1b6` → `|0x10` → 写回（`BATTLE_HELP_GLOBAL_ID` / `BATTLE_H
   + `tokens` 的 `line` 硬换行；**段内**按 `cursor + 字宽 > textRight - originX - adv.wrapMargin` greedy
   折行（`adv.wrapMargin` 缺省 0；引擎严格大于；ruby 整词不拆）；字号/颜色用 `group.font`
   （全局色在 Run 侧 `ctx.read.global.get` 解析并缓存）；**振假名**：reading 以 `rubySize` 画在 word
-  正上方、按 word 屏幕宽居中；**每行统一预留 ruby 空间**（无 ruby 行也留），行高一致；排版按 group/矩形/
-  字号/颜色/right/margin 缓存。背景用 `adv.bgWidth`（缺省 `area` = 层文本区，`bbox` = 旧文字外包）
-  与 `adv.bgMinLines`（缺省 2；1..3）——至少两行高，中文多换行不漏；`adv.bgPad` 缺省 8；
-  文字位置用 `resolveRect`/对齐/PAD 不变，只换背景 rect。`hover: 1` 是诊断口。PUA/C0 在显示时滤掉。
+  正上方、按 word 屏幕宽居中；行高统一 **46px**（引擎实测行距；主文本从行顶起、ruby 在行顶上方 12px），
+  保证 SAVE14 三行放得下。背景用 `adv.bgWidth`（缺省 `area` = 层文本区，`bbox` = 旧文字外包）、
+  `adv.bgLines=3`（固定三行高；SAVE14 三行正好不压底框）、`adv.bgPad=8`、`adv.bgInsetLeft=5`；
+  bg 顶 = 首行 ruby 墨迹顶（无额外顶部 padding）；文字位置只做上述统一行高上移，水平/对齐不动。
+  `adv.pua`：`dash`（缺省）把 U+E000..U+E003 一对一显示为 `―`（U+2015，全角；不做上下文判断），
+  `strip` 为旧过滤；其它 PUA/C0/C1 仍过滤。`hover: 1` 是诊断口。
 - **用法**（从仓根）：
   `--plugin adv-jp-hover --overlay-index dist/adv-overlay --std-font <Sarasa 绝对路径>`
   （索引/字体都可省略：默认按 exe 相对路径找，dev 下即 `dist/adv-overlay` 与 Sarasa）。
@@ -1624,7 +1626,8 @@ int global `0xb1b6` → `|0x10` → 写回（`BATTLE_HELP_GLOBAL_ID` / `BATTLE_H
   845 边界可复现 26；⛔ 不在插件/guest 硬编码。
 - **边界**：逐行精确矩形（P3）、backlog/读档重放（可能不刷新）、人名/说话人（不在 0x6e 系）、
   126 页（0.41%）页内后续字号/颜色变化只按页首值显示、单行超宽选择"仍画不重排"、
-  层 8 `area` 背景为全宽、GDI `lfWidth` 对 bold/参考字体的取整仍有 ±1 风险、索引分发/LFS/许可未定。
+  层 8 `area` 背景为全宽、GDI `lfWidth` 对 bold/参考字体的取整仍有 ±1 风险、
+  PUA 只覆盖 U+E000..E003（其它 PUA 仍过滤）、索引分发/LFS/许可未定。
 
 ### 4.18 多插件：一个 context + 顶层注册（最终形态，2026-11-28）
 
