@@ -30,10 +30,10 @@
 
 ## 2. 怎么跑（逐字）
 
-★ **必须用控制层**，不能用 `routes/scenario-*.ts` 插件：点「移動」后 REIGN 进入一个
-**阻塞式 native 循环**（它自己 Present、自己轮询输入，**不再执行任何脚本指令**）⇒ 插件的
-`ctx.delay` / `ctx.once` / `tick.input` 全部停摆（`ctx.delay` 永远不 resolve，一个 Tick 都拿不到；
-从 PLANTMENU 排队 ④⑤ 也会被吞，实测 run4/5/7 都没有出现 1.3 s 帧）。控制层在宿主侧，不受泵影响。
+★ **为什么用控制层**：插件路由能载入 SAVE17、进入配置&移动、并等到 `PLANTMENU.BIN`；但把
+④⑤ 一次排队后实测**没有产生 1.3 s 帧**（run4/5/7；两条 click 被吞，具体注入原因此页未取证）。
+逐步 `pause` → `click` → `resume` 的控制层 4/4 复现 ⇒ 用它当驱动面。
+⚠ 这**不是**宿主 native 阻塞，也不是"guest 在轮询 AsyncKeyState"；循环本身见 §2.1。
 
 ```powershell
 # 0) 私有 appdata（⛔ 不就地写 saves/；SAVE17 已入库）
@@ -60,6 +60,23 @@ node apps/emulator-lift/scripts/reign-move-profile.mjs --control-root .tmp/reign
   ④ 的 (160,210) 是本次建筑的实际菜单项位置，**不是**场景常量。
 - 判据 = `TIMELINE ... "done":true` + 日志里出现 `slow-frame: n=… wall_ms≈1.4 s`（见 §3）。
   `control: quit` 是工具收尾，不是失败。
+
+### 2.1 这个"循环"到底是什么（不是宿主 native，也不是 AsyncKeyState 轮询）
+
+- **是 guest x86 代码**：引擎主循环 `sub_412290`（每回合的 EA / 形状见 `perf-fellow-switch.md` §3.3）
+  在这一帧里跑了 ≈95.4 万回合（`timeGetTime` 954,209 次）。每回合 1 次取时、≈0.33 次
+  `PeekMessageA`（318,068 次）、1 条脚本指令；本帧 `insns/回合` ≈ 294。`presents=1`
+  ⇒ 中间没有新画面，用户看到的就是一帧 ~1.4 s。
+- **不是 `GetAsyncKeyState` 轮询**：`GetAsyncKeyState` 的调用点在输入采样器
+  `poll-input (0x101) → sub_419CC0 → sub_478090 → sub_477130 / sub_477280`（EA 见
+  `corpus/disasm/files/AGE.EXE__dumped.sectfix.EXE.lst`）。本帧 shim 总调用 1,274,537，其中
+  `timeGetTime` 954,209 + `PeekMessageA` 318,068；余下 ~2,260 次才轮到 `GetAsyncKeyState` /
+  `Present` / `Clear` 等 ⇒ 它不是热路径，也不是"AsyncKeyState 被轮询 95 万次"。
+- **不是宿主 native 循环**：宿主没有阻塞；是 guest 主循环一直占着执行器。上一版文档写的
+  "阻塞式 native 循环"是措辞错误，已改。
+- **插件泵并没有被"冻住"**：`PeekMessageA` 会走 `input::deliverQueue` →
+  `PluginHost::onReadPoint`（`shims/user32_window.cpp:572`），所以这一帧有 31.8 万次泵回合；
+  run4/5/7 失败的是**排队的两条 click 没落地**（注入时序 / 菜单命中未取证），不是泵死锁。
 
 ## 3. 读数
 

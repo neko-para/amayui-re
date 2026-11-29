@@ -2,11 +2,14 @@
 // apps/emulator-lift/scripts/reign-move-profile.mjs —— 控制层驱动「SAVE17 → REIGN → 配置&移动 → 选建筑 → 移動 → 放置」
 //
 // ★ 为什么是**控制层**而不是 `routes/scenario-*.ts` 插件：
-//   点「移動」之后，REIGN 进入一个**阻塞式 native 循环**（配置&移动模式）：它自己 Present、
-//   自己轮询输入，**不再执行任何脚本指令**。插件侧所有 Run 侧入口（`ctx.delay` / `ctx.once` /
-//   `tick.input`）都靠泵推进 ⇒ 一进这个循环，task 就停住、拿不到任何 Tick（实测：run2/3 停在
-//   `ctx.delay` 上直到 `--time-limit`；run4/5/7 排队的 ④⑤ click 也被吞）。
-//   控制层在宿主侧（暂停 / 立即输入队列），不受泵影响 ⇒ 这是唯一能走完 ④⑤ 的驱动面。
+//   点「移動」之后，guest 的引擎主循环（`sub_412290` 形状）会忙等约 95 万回合：每回合 1 次
+//   `timeGetTime` + ~0.33 次 `PeekMessageA` + 1 条脚本指令；这一帧只在末尾 Present 一次。
+//   插件路由能载入、进入配置&移动、并等到 `PLANTMENU.BIN`；但把 ④⑤ 一次排队后实测没有产生
+//   1.3 s 帧（run4/5/7；两条 click 被吞，注入时序 / 菜单命中未取证）。控制层逐步 pause/click
+//   4/4 复现 ⇒ 用它当驱动面。
+//   ⚠ 这**不是**宿主 native 阻塞，也不是"guest 在轮询 AsyncKeyState"：AsyncKeyState 只在输入
+//   采样器（`poll-input 0x101` → `sub_419CC0` → `sub_478090`）里出现，本帧的 shim 余量只有
+//   ~2,260 次，不是 95 万次的主循环（详见 `docs/03-emulator/perf-reign-move.md` §2.1）。
 //   ⛔ 不要把它改写成插件路由来"统一"。
 //
 // 用法（两步；cwd = 仓根）：
