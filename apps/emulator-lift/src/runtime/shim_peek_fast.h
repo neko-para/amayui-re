@@ -38,14 +38,19 @@
 
 #include <cstdint>
 
-#include "runtime/shims.h"  // ShimDef / FastShim
-#include "runtime/x86.h"    // X86（windows 判据 / EAX / ESP / EIP）
+#include "runtime/memory.h"  // watchOn()（`LIFT_WATCH` 下 shim 名归属要回慢路）
+#include "runtime/shims.h"   // ShimDef / FastShim
+#include "runtime/x86.h"     // X86（windows 判据 / EAX / ESP / EIP）
 
 namespace lift {
 
 inline bool peekShimFastAllowed(const X86& cpu, const ShimDef* def, bool trace_on, bool no_flag) {
-    return def != nullptr && def->fast == FastShim::PeekDirect && cpu.windows != nullptr && !trace_on &&
-           !no_flag;
+    // ★ `def->fn != nullptr` 是**防御性**的（`bind()` 已把 fn==nullptr 的 fast 降级成 None）；
+    //   少了它，万一将来有人直写 `fast`，这里会调空指针而不是走 stub ⇒ trap 的原路。
+    // ★ `!watchOn()`：`LIFT_WATCH` 的写命中行靠 `invokePrepared` 的 `WatchShimNameScope` 带 shim 名；
+    //   快路径不建那个 scope ⇒ 开档时一律回慢路，⛔ 不让诊断读数静默失去归属。
+    return def != nullptr && def->fn != nullptr && def->fast == FastShim::PeekDirect &&
+           cpu.windows != nullptr && !trace_on && !no_flag && !watchOn();
 }
 
 // 执行一个 PeekDirect shim（**等价于** `invokePrepared` 对 `PeekMessageA` 的全部可见效果）：

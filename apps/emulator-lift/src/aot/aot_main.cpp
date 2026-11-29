@@ -1678,7 +1678,7 @@ int main(int argc, char** argv) {
     //   · `generic`  = 命中表且槽值 sane ⇒ 返回桩 EA（交回 trampoline 跑 shim + 后置段）
     //   · `fallback` = 没命中 / 槽值被改写 / `--no-shim-import` ⇒ 返回**槽值**
     //   · `clock_fast` = M2′：**trampoline 的 shim 分支**走 ClockMs 快路径的次数（`call reg` 站点）
-    //   · `peek_fast`  = M4：同一分支走 PeekMessageA 直呼快路径的次数（`call [IAT 槽]` 站点）
+    //   · `peek_fast`  = M4：同一分支走 PeekMessageA 直呼快路径的次数（**所有**到桩的调用形态：`call [IAT 槽]` 与 `call reg`）
     {
         const lift::ShimImportReadout si = lift::shimImportReadout();
         std::printf("shim-import: generic=%llu fallback=%llu clock_fast=%llu peek_fast=%llu\n",

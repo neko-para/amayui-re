@@ -27,7 +27,7 @@ enum class FastShim : std::uint8_t {
     PeekDirect = 2,  // 5 参 stdcall（`PeekMessageA`）⇒ **直呼真 shim 体**（不是"空队列早退"）
 };
 
-// ★ 每个 fast 分类要求的**参数个数**（`bind()` 的登记期检查与 `add()` 的分类共用这一份）。
+// ★ 每个 fast 分类要求的**参数个数**（`bind()` 的登记期检查用；`fastShimFor()` 只做名字 → 分类）。
 //   `None` ⇒ -1（没有 fast 前提）。⛔ 不要在两处各写一份 argc（那会让"名单"漂移）。
 constexpr int fastShimArity(FastShim f) {
     switch (f) {

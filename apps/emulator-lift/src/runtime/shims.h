@@ -115,7 +115,8 @@ struct ShimDef {
                                     // false = 导入表里有、但我们连一行登记都没有（bind 现场补的）
     // ★ B2′/C：允许"直呼快路径**完全**执行完"的分类（见 `runtime/shim_fast.h`）。
     //   只由 `add()` 按 `fastShimFor(module, name)` 写；`addUnimplemented` / `addStub` /
-    //   `addRuntime` 恒 `None`；`bind()` 从 PE 导入名重算一次并硬检查（违反 ⇒ `std::abort`）。
+    //   `addRuntime` 恒 `None`；`bind()` 从 PE 导入名重算一次并检查形状
+    //   （不成立 ⇒ **降级成 `None` + 一次 warn**，⛔ 不 abort：未实现的导入仍要走 stub ⇒ trap）。
     //   ⛔ 不要在别的登记路径上补这个字段：那会让"名单"出现第二个写法。
     FastShim fast = FastShim::None;
     // ★ B2′：这两个字段会被 **AOT 直呼快路径在不拿锁的情况下写**（`lift_shim_import`）⇒
