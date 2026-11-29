@@ -8,6 +8,13 @@
 //   · `GetGlyphOutlineA` 支持 `GGO_METRICS(0)` / `GGO_BITMAP(1)` / `GGO_GRAY4(5)` / `GGO_GRAY8(6)`；
 //     其它格式**如实拒绝**（`GDI_ERROR` + 一行日志），⛔ 不猜布局。
 //   · `lpmat2` 只接受单位矩阵（16.16 的 eM11 = eM22 = 1、其余 0）；其它如实拒绝。
+//   · **自洽**：`GetTextExtentPoint32A` 的宽 == Σ `GetGlyphOutlineA` 的 gmCellIncX == `TextOutA`
+//     的推进 —— 三者都走 `font.h` 的 `gdiGlyph()` 这一条路径。
+//   · **`lfWidth` 按 GDI 语义横向缩放**（`runtime/font.cpp` 的 `fontWidthScaleGlyph`）：advance /
+//     `gmBlackBoxX` / `gmptGlyphOrigin.x` 与位图**一起**缩；`GetTextMetricsA.tmAveCharWidth` =
+//     |lfWidth|。`lfWidth == 0` = 自然宽度（原样；`tmAveCharWidth` 仍是 OS/2 平均宽）。
+//     ⛔ 不能只缩推进不缩位图（字形会重叠），也⛔ 不能把缩放塞进 `FontEngine::glyph`（UI / 插件
+//     经 `raster.cpp` 取字，那条路不吃 GDI 的 `lfWidth`）。
 //   · `cbBuffer == 0` ⇒ 返回**所需字节数**（行按 DWORD 对齐），同时照常写 GLYPHMETRICS。
 //   · **自洽**：`GetTextExtentPoint32A` 的宽 == Σ `GetGlyphOutlineA` 的 gmCellIncX == `TextOutA`
 //     的推进 —— 三者都走 `font.h` 的 `gdiGlyph()` 这一条路径。
@@ -156,8 +163,9 @@ void shimCreateFontIndirectA(X86& cpu, ShimCall& call) {
                 desc.face_name.c_str());
     }
     shimLog("gdi32", "CreateFontIndirectA",
-            "lfHeight=%d weight=%d face=\"%s\" ⇒ 字体 0x%08X（宿主替换：Amayui CN）", desc.height,
-            desc.weight, desc.face_name.c_str(), handle);
+            "lfHeight=%d lfWidth=%d weight=%d face=\"%s\" ⇒ 字体 0x%08X（宿主替换：Amayui CN；"
+            "lfWidth≠0 时按 GDI 语义横向缩放字形/推进）",
+            desc.height, desc.width, desc.weight, desc.face_name.c_str(), handle);
     call.result = handle;
 }
 

@@ -1805,6 +1805,54 @@ const MUTATIONS = [
   },
 
   {
+    // ★ 代表 "GDI `lfWidth` 又被忽略成 0" 这一类错（本片：真机 Amayui CN + lfWidth=-20 ⇒ 31px/字，
+    //   我们固定 30px/字 ⇒ ADV 折行差 1 字）。破坏点 = 纯函数入口恒返回 base（lfWidth 不参与）。
+    //   守卫选 **pure** 的 `font-width-scale`：不读字体、不依赖资产 ⇒ 任何机器都能红；
+    //   资产臂（`gdi-width`）只补"真字体接线"的证据，⛔ 不拿它当唯一守卫（缺字体会 SKIP）。
+    file: 'apps/emulator-lift/src/runtime/font.cpp',
+    from: '    if (lf_width == 0 || natural_num <= 0 || natural_den <= 0) return base;',
+    to: '    return base;  // 变异：lfWidth 不再影响推进',
+    guard: 'ctest:font-width-scale',
+    ctest: 'font-width-scale',
+    buildDir: 'apps/emulator-lift/out',
+    buildTarget: 'lift-font-width-scale',
+    what:
+      '`fontWidthScaleValue` 恒返回 base（lfWidth 不参与）⇒ 30px 在 -20 下仍是 30（真机 31）⇒ ' +
+      'font-width-scale 的 probe-table / rounding-and-clamp 当场红',
+  },
+
+  {
+    // ★ 代表 "`tmAveCharWidth` 又退回 'M' 的 advance"（本片：真 GDI = OS/2 平均宽 19，'M' = 27）。
+    //   引擎 `0x458C2B` 用 `lfWidth = -tmAveCharWidth` ⇒ 退回 27 会把 lfWidth 推成 -28，字距错位。
+    //   守卫 = 资产档 `gdi-width`（① 直接断 tmAve == 19 且 ≠ 'M' 的 advance）。
+    file: 'apps/emulator-lift/src/runtime/font.cpp',
+    from: "    out->ave_char_width = use_os2 ? ave : advanceOf(face, 'M');",
+    to: "    out->ave_char_width = advanceOf(face, 'M');  // 变异：GDI 平均宽退回 'M'",
+    guard: 'ctest:gdi-width',
+    ctest: 'gdi-width',
+    buildDir: 'apps/emulator-lift/out',
+    buildTarget: 'lift-gdi-width',
+    what:
+      "`computeFaceMetrics` 的 tmAveCharWidth 退回 'M' 的 advance（30px = 27，真 GDI = 19）⇒ " +
+      'gdi-width 的 natural-ave-os2 当场红（19 → 27）',
+  },
+
+  {
+    // ★ 代表 "字形的 lfWidth 缩放被跳过"（只缩推进不缩位图 = 字形重叠；完全不缩 = 折行差 1 字）。
+    //   破坏点 = `gdiGlyph` 的缩放分支永远不进。
+    file: 'apps/emulator-lift/src/runtime/font.cpp',
+    from: '    const bool scale_width = desc.width != 0 && !gdiHalfEmReferenceRequest(desc);',
+    to: '    const bool scale_width = false;  // 变异：忽略 lfWidth',
+    guard: 'ctest:gdi-width',
+    ctest: 'gdi-width',
+    buildDir: 'apps/emulator-lift/out',
+    buildTarget: 'lift-gdi-width',
+    what:
+      '`gdiGlyph` 不再按 `lfWidth` 缩放（advance/黑框/origin/位图都不变）⇒ gdi-width 的 ' +
+      'lfwidth-scale-table（-20 要 31）与 guest-gdi-width（gmCellIncX 要 31）当场红',
+  },
+
+  {
     // ★ 代表 "点/线的 GPU 展开退化成零宽" 这一类错（`REQ-01M78BF1FNNH6K8N8GEY6GQYXX`）：
     //   把 1px 宽 quad 的**半宽**写成 0 ⇒ 每秒线展开出的两个三角形都退化成线（面积 0，被退化判据丢掉）
     //   ⇒ 线上一个像素都不写。守卫：`apps/emulator-lift/tests/gpu_batch.cpp` 的
