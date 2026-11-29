@@ -1912,6 +1912,26 @@ add_executable(lift-gdi tests/gdi.cpp)
 target_link_libraries(lift-gdi PRIVATE emulator-lift-runtime)
 add_test(NAME gdi COMMAND lift-gdi)
 
+# ---- pure：GDI `lfWidth` 的横向缩放（纯函数；不读字体）----
+# 判据见 tests/font_width_scale.cpp 文件头：lfWidth==0/natural<=0 原样、真机比值表（-20⇒31、-10⇒16）、
+# **四舍五入**（分母 = 未取整的 19.2）、至少 1px、正负同值、INT_MIN 不溢出、字形（advance/黑框/origin/
+# 覆盖率）同一比例缩放且比例 1 时逐字节不变。
+# ★ 顶层无条件注册 ⇒ pure 档；`tools/mutate-check.mjs` 的 `fontWidthScaleAdvance` 变异指向它。
+add_executable(lift-font-width-scale tests/font_width_scale.cpp)
+target_link_libraries(lift-font-width-scale PRIVATE emulator-lift-runtime)
+add_test(NAME font-width-scale COMMAND lift-font-width-scale)
+
+# ---- assets：GDI `lfWidth` 的完整语义（真 Amayui CN：tmAve = OS/2 19、lfWidth=-20 ⇒ 31）----
+# 判据见 tests/gdi_width.cpp 文件头：① tmAve = OS/2 平均宽（19，⛔ 不是 'M' 的 27）；
+# ② lfWidth=0 = 自然宽度（advance/位图逐字节同 FT）；③ lfWidth 缩放 advance/黑框/origin/位图一起；
+# ④ GGO gmCellIncX / GetTextMetricsA / extent / TextOut 同源；⑤ 纵向不动、确定性。
+# ★ 缺字体文件 ⇒ SKIP 77（与 `gdi-font` / `ui-text` 同一档）。
+# ★ `tools/mutate-check.mjs`：`tmAveCharWidth` 退回 'M' / `gdiGlyph` 忽略 lfWidth 两条变异的守卫。
+add_executable(lift-gdi-width tests/gdi_width.cpp)
+target_link_libraries(lift-gdi-width PRIVATE emulator-lift-runtime)
+add_test(NAME gdi-width COMMAND lift-gdi-width)
+set_tests_properties(gdi-width PROPERTIES SKIP_RETURN_CODE 77)
+
 # ---- pure：`FontEngine::metrics` 的度量缓存 —— **已删（2026-11-13，BUG-14）** ----
 # ★ 原来整条在钉"缓存键 / 失效 / hit-miss 计数"（`tests/gdi_font_metrics_cache.cpp`），那是**内部实现
 #   取舍**（键 = 字号 / bold / 字体路径；见 `docs/03-emulator/design-notes.md` 的 L3-gdi-01），

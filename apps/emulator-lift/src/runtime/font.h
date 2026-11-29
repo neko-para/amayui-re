@@ -89,6 +89,30 @@ struct FontConfig {
 //   合成字形档不经过它（`syntheticMask` 的 `origin_y = black_box_y` 是格式算术契约）。
 int fontBaselineLiftForPixelSize(int pixel_size);
 
+// =======================================================================================
+// ★ GDI `lfWidth` 的横向缩放（纯函数；口径 = 真 GDI 实测表）
+//
+//   真机读数（`measure_gdi2.exe`，Amayui CN、`lfHeight=-30`、weight normal、逐字
+//   `GetTextExtentPoint32W`）：`lfWidth` 0/-19/-20/-18/-21/-22/-25/-30/-10 ⇒ 单字
+//   30/30/**31**/28/33/34/39/47/**16**。
+//   `tmAveCharWidth` = **round(OS/2.xAvgCharWidth × ppem / units_per_EM)**（Amayui CN regular
+//   @30px = round(19.2) = **19**；bold @30px = round(19.83) = 20）。
+//   ⇒ 缩放比 = `|lfWidth| / 未取整的自然平均宽`（@30px = 640×30/1000 = **19.2**），结果**四舍五入**。
+//   ⛔ 不是 `floor(base * |w| / round(自然平均))`：那会给 -20 ⇒ 32、-10 ⇒ 15（真机是 31 / 16）。
+//
+//   `natural_num / natural_den` = 自然平均宽的**精确有理数**（像素）：`num = xAvgCharWidth × ppem`、
+//   `den = units_per_EM`。`lf_width == 0` / 分母非正 ⇒ 原样返回（= 自然宽度；默认路径不变）。
+//
+//   ★ `fontWidthScaleGlyph` 对**整个字形**做同一比例：`advance` / `black_box_x` / `origin_x`
+//     一起缩放，`coverage` 按新宽**行主序重建**（最近邻、中心采样）；纵向不动。
+//     ⛔ 只缩推进不缩位图 = 字形重叠（`.tmp/plugin-adv-overlay/gdi-lfwidth-report.md` §4）。
+// =======================================================================================
+struct GlyphMask;  // 定义在下方；缩放函数只需要引用
+int fontWidthScaleValue(int base, int natural_num, int natural_den, int lf_width);
+int fontWidthScaleAdvance(int base_advance, int natural_num, int natural_den, int lf_width);
+void fontWidthScaleGlyph(const GlyphMask& in, int natural_num, int natural_den, int lf_width,
+                         GlyphMask* out);
+
 FontConfig fontDefaultConfig();          // CMake 注入的那一份（不含 CLI 覆盖）
 void fontSetConfig(const FontConfig&);   // CLI 覆盖（进程级；在任何 FontEngine 使用前调用）
 const FontConfig& fontConfig();          // 当前生效的配置（基线补偿也从这里读）
@@ -238,7 +262,19 @@ public:
     //   它们由 `GdiFontDesc` 派生，只由 `gdiTextMetrics` 每次覆盖（唯一一处；⛔ 别在这里再写一遍：
     //   两处写同一字段时删掉任一处守卫都照样绿）。`setSyntheticForTest` / `fontSetConfig` 会清表（见 .cpp）。
     //   ★ `face` 与 `glyph` 同一口径（缺省 Host；Std 不可用 ⇒ 退回 Host 的度量）。
+    //   ★ `ave_char_width` 自 2026-11-29 起 = **GDI 语义**：`round(OS/2.xAvgCharWidth × ppem /
+    //     units_per_EM)`（30px regular Amayui CN = 19）；读不到 OS/2 ⇒ 退回 `'M'` 的 advance + warn 一次。
+    //     `max_char_width` = 字体的最大 advance（`hhea.advanceWidthMax` 按 ppem 换算）。
+    //     ★ 这两格是**自然宽度**（`lfWidth == 0` 的值）；`GdiFontDesc.width != 0` 的覆盖只在
+    //       `gdiTextMetrics` 里做（desc 派生、不进本缓存 —— 与 weight 等同一口径）。
     bool metrics(int pixel_size, bool bold, HostTextMetrics* out, FontFace face = FontFace::Host);
+
+    // ★ 该 face 的**自然平均宽**（OS/2 `xAvgCharWidth`）按 `pixel_size` 换算成**未取整**的像素值：
+    //   `numerator / denominator`（= xAvgCharWidth × ppem / units_per_EM）。给 `lfWidth` 缩放当分母，
+    //   ⛔ 不能用 `metrics().ave_char_width`（那是**取整后**的 19；缩放真值 19.2 —— 差 1px 就在这里）。
+    //   false = 该 face 没有可用 OS/2（调用方退回"不缩放"，⛔ 不除 0、不猜一个分母）。
+    bool naturalAverageWidth(int pixel_size, bool bold, int* numerator, int* denominator,
+                             FontFace face = FontFace::Host);
 
     // 诊断 / assets 测试：某个主 face 可用（不栅格化）。
     //   · `Host`：宿主字体文件在不在（**不加载**；既有语义逐字不变）。

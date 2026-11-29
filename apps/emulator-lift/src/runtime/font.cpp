@@ -23,6 +23,7 @@
 
 #include <ft2build.h>
 #include FT_FREETYPE_H
+#include FT_TRUETYPE_TABLES_H  // TT_OS2（xAvgCharWidth）/ FT_SFNT_OS2
 
 #include "runtime/cp932.h"
 #include "runtime/pixel_format.h"
@@ -203,6 +204,99 @@ int fontBaselineLiftForPixelSize(int pixel_size) {
 }
 
 // =======================================================================================
+// ★ GDI `lfWidth` 的横向缩放（纯函数；口径见 font.h）
+// =======================================================================================
+namespace {
+
+// 四舍五入（.5 远离 0）。`num/den` 可负（origin_x）；den 恒 > 0（调用方保证）。
+long long roundDivAway(long long num, long long den) {
+    long long q = num / den;
+    const long long r = num % den;
+    if (r == 0) return q;
+    const long long abs_r = r < 0 ? -r : r;
+    if (abs_r * 2 >= den) q += (num < 0 ? -1 : 1);
+    return q;
+}
+
+int clampToInt(long long v) {
+    if (v > 0x7FFFFFFFll) return 0x7FFFFFFF;
+    if (v < -0x7FFFFFFFll - 1) return -0x7FFFFFFF - 1;
+    return static_cast<int>(v);
+}
+
+}  // namespace
+
+int fontWidthScaleValue(int base, int natural_num, int natural_den, int lf_width) {
+    // `lf_width == 0` = 自然宽度（默认路径）⇒ 原样。分母非正 ⇒ 没有自然平均（⛔ 不除 0）。
+    if (lf_width == 0 || natural_num <= 0 || natural_den <= 0) return base;
+    // `lf_width` 可以是 INT_MIN ⇒ 升 long long 再取绝对值。
+    const long long width = lf_width < 0 ? -static_cast<long long>(lf_width) : lf_width;
+    if (width == 0) return base;
+    // base × |w| / (num/den) = base × |w| × den / num。量级：2^15 × 2^31 × 2^16 < 2^63。
+    const long long numerator = static_cast<long long>(base) * width * natural_den;
+    return clampToInt(roundDivAway(numerator, natural_num));
+}
+
+int fontWidthScaleAdvance(int base_advance, int natural_num, int natural_den, int lf_width) {
+    // `lf_width == 0` 是**默认路径** ⇒ 逐字节原样返回（含 0 / 负 base）。
+    if (lf_width == 0 || natural_num <= 0 || natural_den <= 0) return base_advance;
+    const int scaled = fontWidthScaleValue(base_advance, natural_num, natural_den, lf_width);
+    // GDI 的推进不为 0：`lfWidth != 0` 时至少 1 px（默认路径不夹，避免改变 0 的语义）。
+    return scaled < 1 ? 1 : scaled;
+}
+
+void fontWidthScaleGlyph(const GlyphMask& in, int natural_num, int natural_den, int lf_width,
+                         GlyphMask* out) {
+    if (out == nullptr) return;
+    if (lf_width == 0 || natural_num <= 0 || natural_den <= 0) {
+        *out = in;
+        return;
+    }
+    const int old_w = in.black_box_x;
+    const int old_h = in.black_box_y;
+    GlyphMask m;
+    // 黑框宽 / origin.x / advance 用**同一个比例**（round）；纵向一格不动。
+    m.black_box_x = fontWidthScaleValue(old_w, natural_num, natural_den, lf_width);
+    if (old_w > 0 && m.black_box_x < 1) m.black_box_x = 1;  // 有墨迹的字形别缩成 0 宽
+    m.black_box_y = old_h;
+    m.origin_x = fontWidthScaleValue(in.origin_x, natural_num, natural_den, lf_width);
+    m.origin_y = in.origin_y;
+    m.advance = std::max(1, fontWidthScaleValue(in.advance, natural_num, natural_den, lf_width));
+    const int new_w = m.black_box_x;
+    if (new_w == old_w || old_h <= 0) {
+        // 比例 1（或空字形）：覆盖率逐字节不变。
+        m.coverage = in.coverage;
+        *out = std::move(m);
+        return;
+    }
+    if (new_w <= 0 || old_w <= 0) {
+        m.coverage.clear();
+        *out = std::move(m);
+        return;
+    }
+    if (in.coverage.size() < static_cast<std::size_t>(old_w) * static_cast<std::size_t>(old_h)) {
+        // 输入自相矛盾（黑框与覆盖率长度对不上）：⛔ 不越界读，原样返回（调用方按原 mask 打包会失败）。
+        *out = in;
+        return;
+    }
+    // 最近邻 + 中心采样：目标 x 的中心 (x+0.5)/new_w 映射回源列。
+    // ★ old_w == new_w 时上式恒等（已提前返回）⇒ 比例 1 的路径逐字节不变。
+    m.coverage.assign(static_cast<std::size_t>(new_w) * static_cast<std::size_t>(old_h), 0);
+    for (int y = 0; y < old_h; ++y) {
+        const std::size_t src_row = static_cast<std::size_t>(y) * static_cast<std::size_t>(old_w);
+        const std::size_t dst_row = static_cast<std::size_t>(y) * static_cast<std::size_t>(new_w);
+        for (int x = 0; x < new_w; ++x) {
+            int sx = static_cast<int>((static_cast<long long>(2 * x + 1) * old_w) / (2 * new_w));
+            if (sx < 0) sx = 0;
+            if (sx >= old_w) sx = old_w - 1;
+            m.coverage[dst_row + static_cast<std::size_t>(x)] =
+                in.coverage[src_row + static_cast<std::size_t>(sx)];
+        }
+    }
+    *out = std::move(m);
+}
+
+// =======================================================================================
 // FontEngine
 // =======================================================================================
 struct FontEngine::Impl {
@@ -245,6 +339,8 @@ struct FontEngine::Impl {
     bool warned_missing_glyph = false;
     bool warned_missing = false;
     bool warned_bold = false;
+    // ★ OS/2 缺失（`tmAveCharWidth` 退回 'M' 的 advance）：每台引擎只 warn 一次。
+    bool warned_os2 = false;
     // ★ 标准 face（`--std-font` / `LIFT_STD_FONT_PATH` / 系统字体）的一次性诊断
     //   （每台引擎各一次；⛔ 不按帧 / 按字刷屏）。
     bool warned_std_missing = false;       // 路径非空但文件不存在
@@ -412,6 +508,34 @@ FT_Face faceForSize(FontEngine::Impl& impl, bool bold, int pixel_size, FontFace 
 std::int32_t advanceOf(FT_Face face, std::uint32_t cp) {
     if (FT_Load_Char(face, static_cast<FT_ULong>(cp), FT_LOAD_DEFAULT) != 0) return 0;
     return static_cast<std::int32_t>(face->glyph->advance.x >> 6);
+}
+
+// ★ GDI `tmAveCharWidth` 的真值来源：OS/2 表的 `xAvgCharWidth`（**字体单位**）。
+//   返回**未取整**的像素平均值（精确有理数 `numerator / denominator`）：
+//   `xAvgCharWidth × ppem / units_per_EM`（Amayui CN regular @30px = 640×30/1000 = 19.2）。
+//   ⛔ 不是 'M' 的 advance（30px 下 27）；GDI 也不用取整后的 19 当缩放分母（见 font.h）。
+//   false = 该 face 没有可用的 OS/2（version==0xFFFF / 缺表 / xAvg<=0 / upem==0）。
+bool os2AverageWidth(FT_Face face, int pixel_size, int* numerator, int* denominator) {
+    if (face == nullptr || pixel_size <= 0) return false;
+    const FT_UInt upem = face->units_per_EM;
+    if (upem == 0) return false;
+    const TT_OS2* os2 = static_cast<const TT_OS2*>(FT_Get_Sfnt_Table(face, FT_SFNT_OS2));
+    if (os2 == nullptr || os2->version == 0xFFFF || os2->xAvgCharWidth <= 0) return false;
+    const long long num = static_cast<long long>(os2->xAvgCharWidth) * pixel_size;
+    if (num <= 0 || num > 0x7FFFFFFFll) return false;
+    if (numerator != nullptr) *numerator = static_cast<int>(num);
+    if (denominator != nullptr) *denominator = static_cast<int>(upem);
+    return true;
+}
+
+// 自然平均宽取整（= GDI `tmAveCharWidth`）：四舍五入。19.2 ⇒ 19、19.83 ⇒ 20、12.8 ⇒ 13。
+int os2AveragePixels(FT_Face face, int pixel_size, bool* has_os2) {
+    int num = 0;
+    int den = 0;
+    const bool ok = os2AverageWidth(face, pixel_size, &num, &den);
+    if (has_os2 != nullptr) *has_os2 = ok;
+    if (!ok) return 0;
+    return static_cast<int>(roundDivAway(num, den));
 }
 
 // ★ 推进 = **floor**(26.6)：`>> 6`（不是四舍五入）。extent / GGO / TextOut 共用它（`gdiGlyph` 是唯一路径）。
@@ -794,9 +918,33 @@ bool computeFaceMetrics(FontEngine::Impl& impl, bool bold, int size, HostTextMet
     out->external_leading =
         std::max<std::int32_t>(0, static_cast<std::int32_t>(sm.height >> 6) - out->height);
     out->internal_leading = std::max<std::int32_t>(0, out->height - size);
-    out->ave_char_width = advanceOf(face, 'M');
-    out->max_char_width = std::max({out->ave_char_width, advanceOf(face, 0x6F22u),  // 漢
-                                    advanceOf(face, 0x3042u)});                       // あ
+    // ★ `tmAveCharWidth` = **GDI 语义**：OS/2 `xAvgCharWidth` 按 ppem 换算后四舍五入
+    //   （Amayui CN regular @30px = round(19.2) = 19；bold = round(19.83) = 20）。
+    //   ⛔ 不是 'M' 的 advance（30px regular = 27）：用 'M' 会让引擎把 `lfWidth` 推成 -28，
+    //   再经 lfWidth 缩放后字距错位（`.tmp/plugin-adv-overlay/gdi-lfwidth-report.md` §2）。
+    //   读不到 OS/2 ⇒ 退回 'M' 的 advance + 每台引擎 warn 一次（⛔ 不崩、不猜 0）。
+    bool has_os2 = false;
+    const int ave = os2AveragePixels(face, size, &has_os2);
+    const bool use_os2 = has_os2 && ave > 0;
+    if (!use_os2 && !impl.warned_os2) {
+        impl.warned_os2 = true;
+        std::fprintf(stderr,
+                     "[font] 字体没有可用的 OS/2 xAvgCharWidth（%s）⇒ tmAveCharWidth 退回 'M' 的 "
+                     "advance（GDI 语义对不齐；不影响取字）\n",
+                     face->family_name != nullptr ? face->family_name : "?");
+    }
+    out->ave_char_width = use_os2 ? ave : advanceOf(face, 'M');
+    // `tmMaxCharWidth` = 字体里最宽字形的 advance：`hhea.advanceWidthMax` 按 ppem 换算（四舍五入）。
+    //   ★ 真 GDI 对 Amayui CN 报 118（本机 hhea 只给 3000 单位 = 90px）—— GDI 会逐字形扫；
+    //     这里用 face 级的最大值（GDI 语义的**下界**），⛔ 不为此逐字形扫全表。
+    std::int32_t max_adv = out->ave_char_width;
+    if (face->units_per_EM != 0 && face->max_advance_width > 0) {
+        max_adv = std::max<std::int32_t>(
+            max_adv, static_cast<std::int32_t>(roundDivAway(
+                         static_cast<long long>(face->max_advance_width) * size,
+                         static_cast<long long>(face->units_per_EM))));
+    }
+    out->max_char_width = max_adv;
     out->overhang = 0;
     return true;
 }
@@ -847,6 +995,62 @@ bool FontEngine::metrics(int pixel_size, bool bold, HostTextMetrics* out, FontFa
     impl_->metrics_cache.emplace(key, *out);
     return true;
 }
+
+bool FontEngine::naturalAverageWidth(int pixel_size, bool bold, int* numerator, int* denominator,
+                                     FontFace face) {
+    if (numerator != nullptr) *numerator = 0;
+    if (denominator != nullptr) *denominator = 0;
+    if (!impl_) return false;
+    const int size = std::clamp(pixel_size, 1, 512);
+    syncConfigEpoch(*impl_);
+    FT_Face ft = faceForSize(*impl_, bold, size, face);
+    if (ft == nullptr) return false;
+    // `faceForSize` 已经按 `size` 设过字号；OS/2 的 xAvg 是字体单位，换算只用 ppem + upem。
+    return os2AverageWidth(ft, size, numerator, denominator);
+}
+
+// =======================================================================================
+// ★ 引擎的「参考字体」请求（半 em 自然宽）—— 字体替换补偿
+//
+//   EA：`sub_456DF0`（横，0x456DF0）与 `sub_456F40`（竖，0x456F40）固定用
+//   `asc_52686C` = "ＭＳ ゴシック" / `asc_52687C` = "@ＭＳ ゴシック"，`lfHeight=-size`、
+//   `lfWidth = -size/2`。**真机** GDI 选中真正的 MS Gothic：它的自然平均宽 = **size/2**
+//   （本机实测：MS Gothic @30px 的 `tmAveCharWidth` = 15），⇒ 这个请求在真机上是**中性**（scale 1）。
+//
+//   我们的 GDI 把**所有** face 都替换成宿主 Amayui CN（OS/2 平均宽 = 0.64 em）。若按宿主缩放
+//   `-size/2`，参考量度会被缩到 `15/19.2 = 0.78×`；引擎随后用
+//   `sub_4581F0`（0x4581F0，`reference.gmBlackBoxX / own.gmBlackBoxX × -tmAve`）反推描述 width
+//   ⇒ 得到 **-14**（不是 -19）⇒ 正文 advance 22px/字（36 字/行）—— 实测见
+//   `.tmp/plugin-adv-overlay/gdi-width-report.md`。
+//   ⇒ 这两个 face + `|lfWidth| == |lfHeight|/2` 的请求按**中性**处理（跳过缩放），但
+//   `tmAveCharWidth` 仍按 GDI 报 `|lfWidth|`（= size/2，与真机 MS Gothic 同值）。
+//   ★ 只跳过 lfWidth 缩放；字形仍来自宿主（⛔ 不是"按 face 路由字形"）。
+// =======================================================================================
+namespace {
+
+bool gdiHalfEmReferenceRequest(const GdiFontDesc& desc) {
+    if (desc.width == 0 || desc.height == 0) return false;
+    const long long h = desc.height < 0 ? -static_cast<long long>(desc.height) : desc.height;
+    const long long w = desc.width < 0 ? -static_cast<long long>(desc.width) : desc.width;
+    if (h <= 0 || w * 2 != h) return false;  // |lfWidth| == |lfHeight|/2
+    // CP932「ＭＳ ゴシック」/「@ＭＳ ゴシック」（引擎的常量字面名，见 EA 0x52686C / 0x52687C）。
+    static const char kMsGothic[] = "\x82\x6C\x82\x72\x20\x83\x53\x83\x56\x83\x62\x83\x4E";
+    constexpr std::size_t kMsGothicLen = sizeof(kMsGothic) - 1;
+    const std::string& name = desc.face_name;
+    if (name.size() == kMsGothicLen && name.compare(0, kMsGothicLen, kMsGothic) == 0) return true;
+    if (name.size() == kMsGothicLen + 1 && name[0] == '@' &&
+        name.compare(1, kMsGothicLen, kMsGothic) == 0) {
+        return true;
+    }
+    // ASCII 形式（配置里写 "MS Gothic"；真机同样选到半 em 的 MS Gothic）。
+    std::string lower;
+    lower.reserve(name.size());
+    for (const char c : name) lower.push_back(static_cast<char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c));
+    if (lower == "ms gothic" || lower == "@ms gothic") return true;
+    return false;
+}
+
+}  // namespace
 
 // =======================================================================================
 // GDI 对象表 helper
@@ -979,11 +1183,54 @@ char32_t gdiCp932Char(std::uint32_t uchar) {
 }
 
 bool gdiGlyph(FontEngine& fonts, const GdiFontDesc& desc, char32_t cp, GlyphMask* out) {
-    return fonts.glyph(cp, gdiPixelSize(desc), gdiBold(desc), out);
+    if (out == nullptr) return false;
+    const int size = gdiPixelSize(desc);
+    const bool bold = gdiBold(desc);
+    GlyphMask mask;
+    if (!fonts.glyph(cp, size, bold, &mask)) return false;
+    // ★ `lfWidth != 0` ⇒ GDI 把**整份字形**横向缩放：advance / 黑框宽 / origin.x 一起变，
+    //   位图按新宽重建（`fontWidthScaleGlyph`）。`lfWidth == 0` 是自然宽度 ⇒ 原样（逐字节不变）。
+    //   分母 = 该 face 的**未取整**自然平均宽（OS/2 xAvg × ppem / upem）；读不到 ⇒ 不缩放。
+    //   ★ 引擎的「参考字体」半 em 请求（MS Gothic + |lfWidth|==|lfHeight|/2）跳过缩放：
+    //     真机在该 face 上本来就是中性（MS Gothic 自然平均 = size/2）；见上方注释。
+    int natural_num = 0;
+    int natural_den = 0;
+    const bool scale_width = desc.width != 0 && !gdiHalfEmReferenceRequest(desc);
+    if (scale_width && fonts.naturalAverageWidth(size, bold, &natural_num, &natural_den)) {
+        GlyphMask scaled;
+        fontWidthScaleGlyph(mask, natural_num, natural_den, desc.width, &scaled);
+        *out = std::move(scaled);
+        return true;
+    }
+    *out = std::move(mask);
+    return true;
 }
 
 bool gdiTextMetrics(FontEngine& fonts, const GdiFontDesc& desc, HostTextMetrics* out) {
-    if (!fonts.metrics(gdiPixelSize(desc), gdiBold(desc), out)) return false;
+    if (out == nullptr) return false;
+    const int size = gdiPixelSize(desc);
+    const bool bold = gdiBold(desc);
+    if (!fonts.metrics(size, bold, out)) return false;
+    // ★ `lfWidth != 0` 的 GDI 语义：`tmAveCharWidth` = **请求的平均宽**（|lfWidth|），
+    //   `tmMaxCharWidth` 按同一比例缩放；`tmHeight / ascent / descent` 不动（纵向）。
+    //   分母与字形缩放**同一个**（未取整的自然平均宽）—— extent / GGO / TextOut 才自洽。
+    //   ★ 半 em 参考请求（MS Gothic + |width|==|height|/2）：不缩放（真机中性），但 tmAve
+    //     仍报 |width| = size/2（与真机 MS Gothic 同值）。
+    if (desc.width != 0) {
+        const long long width = desc.width < 0 ? -static_cast<long long>(desc.width) : desc.width;
+        const int requested = width > 0x7FFFFFFFll ? 0x7FFFFFFF : static_cast<int>(width);
+        if (!gdiHalfEmReferenceRequest(desc)) {
+            int natural_num = 0;
+            int natural_den = 0;
+            const bool exact = fonts.naturalAverageWidth(size, bold, &natural_num, &natural_den);
+            const int natural_ave = out->ave_char_width;  // 取整值（仅作 exact=false 的退路）
+            out->max_char_width =
+                exact ? fontWidthScaleValue(out->max_char_width, natural_num, natural_den, desc.width)
+                      : fontWidthScaleValue(out->max_char_width, natural_ave, 1, desc.width);
+            if (out->max_char_width < requested) out->max_char_width = requested;
+        }
+        out->ave_char_width = requested;
+    }
     out->weight = desc.weight;
     out->italic = desc.italic;
     out->underlined = desc.underline;
@@ -995,12 +1242,18 @@ bool gdiTextExtent(FontEngine& fonts, const GdiFontDesc& desc, std::string_view 
                    std::int32_t* width, std::int32_t* height) {
     HostTextMetrics tm;
     if (!gdiTextMetrics(fonts, desc, &tm)) return false;
+    if (textTraceEnabled()) {
+        // 取证用（默认零输出）：折行判据读的是**哪个字体对象**的 extent（lfHeight / lfWidth / weight）。
+        textTrace("extent desc h=%d w=%d weight=%d bold=%d ave=%d max=%d", desc.height, desc.width,
+                  desc.weight, gdiBold(desc) ? 1 : 0, tm.ave_char_width, tm.max_char_width);
+    }
     std::int32_t pen = 0;
     for (const char32_t cp : gdiDecodeCp932(cp932)) {
         GlyphMask mask;
         if (!gdiGlyph(fonts, desc, cp, &mask)) return false;
         pen += mask.advance;  // ★ 与 GGO 的 gmCellIncX / TextOut 的推进同一个字段
     }
+    if (textTraceEnabled()) textTrace("extent ⇒ w=%d h=%d", pen, tm.height);
     if (width) *width = pen;
     if (height) *height = tm.height;
     return true;
