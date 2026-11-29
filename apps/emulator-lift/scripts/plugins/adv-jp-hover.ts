@@ -47,11 +47,17 @@
 //     ★ 折行结果进排版缓存（键含右界 / margin）；真机与模拟器在**同一右界下折行点可能差 1 字**
 //     （2026-11-29：真机 SAVE02 目标页到「抑」、本引擎路径到「え」），差因在另开的诊断里 ——
 //     ⛔ 不要把任何具体字数写进断言 / 结论。
-//   · **背景 = 本帧画出来的文字 + ruby 的外包矩形 + `adv.bgPad`**（缺省 8；可配 0–24）：
+//   · **背景 = 引擎文本区（水平，`adv.bgWidth` 缺省 `area`）× 至少 `adv.bgMinLines` 行（缺省 2）
+//     + `adv.bgPad`**（缺省 8；可配 0–24）：
 //     ⛔ 不再拿层矩形 / `blockW/H` 当背景（那样文字离背景边很远）。文字位置**照旧**由
 //     `resolveRect` / 层对齐 / `PAD` 得到 —— 本插件只改"背景画多大"，不改"字画在哪"。
-//     bbox 必须含 ruby（振假名挂在主词上方，引擎里会越出文本区右界 4 / 层顶 3 px）；
-//     最终矩形只 clamp 到屏幕（1280×720），**不** clamp 到层 —— 否则 ruby 的越界部分会被切掉。
+//     ★ 为什么水平不能只按日文 bbox（2026-11-29 用户反馈）：中文补丁把行首的「」排成半角，
+//     引擎会把它画到文本原点**以左**（SAVE02 第 0 页实测中文墨迹 **214** < 文本原点 226），
+//     而日文 bbox 的左边是 218 ⇒ 中文最左侧那几 px 会露在背景外。`area` 的口径见 `textAreaOf()`。
+//     bbox 必须含 ruby（振假名挂在主词上方，引擎里会越出文本区右界 4 / 层顶 3 px）⇒ `area` 取
+//     （文本区 ∪ 墨迹）；最终矩形只 clamp 到屏幕 / 层底，**不**按层裁剪字 —— 否则 ruby 的越界会被切掉。
+//     ★ 高度至少 `bgMinLines` 行：中文比日文换行更激进 ⇒ 日文 1 行时中文可能 2 行、下面会漏出来；
+//     行高用排版里的**统一行高**（含 ruby 空间），纵向锚点见 `bgRectOf()`。
 //   · `japanese` / `furigana` 只是兼容投影；⛔ 不要 `japanese.join("")`（会丢振り仮名主词）。
 //   · PUA / C0/C1 仍逐字过滤（索引里有 U+E000…U+E003 这类排版控制符，Sarasa 无字形会变豆腐块）。
 //   · 排版按 `(script, groupId, fontSize, rubySize, 行数, 颜色)` **缓存**：同一页每帧只
@@ -74,10 +80,12 @@
 //   ★ 玩家自己读档进 ADV（本插件不读档、不点鼠标、不写盘、不 finish；Run 靠 `ctx.at` 常驻）。
 //   ★ 设置（`<--appdata>/plugin-config.json`）：
 //     `{"version":1,"domains":{"adv":{"bg":"#000000CC","fg":"#F0F0F0","rubyFg":"#F0F0F0",
-//       "size":30,"rubySize":10,"hover":0,"bgPad":8,"wrapMargin":0}}}`；`fg` / `rubyFg` / `size` /
-//     `rubySize` 是**显式覆盖**（不给就用索引 `font`）；`rect` 可作显式覆盖：
+//       "size":30,"rubySize":10,"hover":0,"bgPad":8,"wrapMargin":0,"bgWidth":"area","bgMinLines":2}}}`；
+//     `fg` / `rubyFg` / `size` / `rubySize` 是**显式覆盖**（不给就用索引 `font`）；`rect` 可作显式覆盖：
 //     `{"adv":{"rect":{"x":250,"y":280,"w":800,"h":200}}}`（索引缺 `advLayout` 时也可用它兜底）。
-//     `bgPad` = 背景 bbox 的外扩（0–24，缺省 8）；`wrapMargin` = 折行右界的额外收缩（0–256，缺省 0）。
+//     `bgPad` = 背景外扩（0–24，缺省 8）；`wrapMargin` = 折行右界的额外收缩（0–256，缺省 0）；
+//     `bgWidth` = 背景水平口径（`"area"` 缺省 = 引擎文本区 / `"bbox"` = 旧行为：只包日文墨迹）；
+//     `bgMinLines` = 背景高度至少几行（1–3，缺省 2）。非法值一律 warn 一次 + 缺省。
 //
 // 未做（父级已知并接受）：backlog / 读档重放兜底（`0x20a` / `0x1ce` 未证）、人名/说话人（不在三条
 //   指令里）、系统日文字体 fallback。★ 行距不追引擎（真机实测 46 px，来源未证）：行高用叠层自己的
@@ -134,6 +142,22 @@ const BG_PAD_MAX = 24;
 const WRAP_MARGIN_DEFAULT = 0;
 const WRAP_MARGIN_MIN = 0;
 const WRAP_MARGIN_MAX = 256;
+
+/**
+ * 背景**水平**口径（配置域 `adv.bgWidth`）：
+ * · `"bbox"` = 只包本帧画出来的日文墨迹（旧行为；ruby 越界也算进去）；
+ * · `"area"` = **引擎文本区**（缺省）：覆盖该层矩形里引擎能画字的水平范围 —— 中文可能比日文
+ *   更靠左 / 更靠右（半角「」在行首会画到文本原点以左；2026-11-29 实测 214 < 226），
+ *   只按日文 bbox 会漏出中文。
+ */
+const BG_WIDTH_DEFAULT = "area";
+const BG_WIDTH_BBOX = "bbox";
+const BG_WIDTH_AREA = "area";
+
+/** 背景**高度**至少几行（配置域 `adv.bgMinLines`；缺省 2 = 中文比日文换行更激进时的兜底）。 */
+const BG_MIN_LINES_DEFAULT = 2;
+const BG_MIN_LINES_MIN = 1;
+const BG_MIN_LINES_MAX = 3;
 
 /** 索引缺 `font` 时的兜底（`fontSize` / `rubySize`）；有 `font` 时**永远**用 `font`。 */
 const FALLBACK_FONT_SIZE = 24;
@@ -385,6 +409,29 @@ function readIntInRange(
         `adv-jp-hover: config adv.${key} 需要 ${min}..${max} 的整数（收到 ${String(raw)}）⇒ 用缺省 ${fallback}`,
     );
     return fallback;
+}
+
+/**
+ * 读背景水平口径（`adv.bgWidth`）：缺失 ⇒ 缺省 `"area"`；非法 ⇒ warn 一次 + 缺省。
+ *
+ * 收 `"area"` / `"bbox"`（大小写与首尾空白不敏感）。
+ *
+ * @param domain 配置域（不可用 = null）。
+ */
+function readBgWidth(domain: ConfigDomain | null): string {
+    if (domain === null) return BG_WIDTH_DEFAULT;
+    const raw = domain.get("bgWidth", undefined);
+    if (raw === undefined || raw === null) return BG_WIDTH_DEFAULT;
+    if (typeof raw === "string") {
+        const text = raw.trim().toLowerCase();
+        if (text === BG_WIDTH_AREA) return BG_WIDTH_AREA;
+        if (text === BG_WIDTH_BBOX) return BG_WIDTH_BBOX;
+    }
+    warnOnce(
+        "cfg:bgWidth",
+        `adv-jp-hover: config adv.bgWidth 需要 "${BG_WIDTH_BBOX}" 或 "${BG_WIDTH_AREA}"（收到 ${String(raw)}）⇒ 用缺省 ${BG_WIDTH_DEFAULT}`,
+    );
+    return BG_WIDTH_DEFAULT;
 }
 
 /**
@@ -861,29 +908,110 @@ function placedFrameFor(layout: PageLayout, rect: Rect, alignMode: number): Plac
     return placedFrame;
 }
 
+/** 引擎文本区的**水平**范围（屏幕坐标；`area` 口径的背景用它）。 */
+interface TextAreaSpan {
+    /** 左边界（屏幕坐标）。 */
+    readonly left: number;
+    /** 右边界（屏幕坐标，开区间）。 */
+    readonly right: number;
+}
+
 /**
- * 背景矩形 = 墨迹外包 + `bgPad`，再 clamp 到屏幕（1280×720）。
+ * 本帧的**引擎文本区**水平范围（`adv.bgWidth = "area"`）。
  *
- * ★ **不** clamp 到层：振假名在引擎里会越出层顶 3 px / 文本区右界 4 px，clamp 到层会把 ruby 切掉。
- * ★ 取整：bbox 的坐标可能带 .5（半角宽 = 字号/2），落到像素上取整即可（`bgPad` 已经给足余量）。
+ * 推导（★ 2026-11-29 实测证据）：
+ * · **左 = 层矩形左边 `layer.x`**，⛔ 不是 `layer.x + originX`：中文补丁把行首的「」排成**半角**，
+ *   引擎会把它画到文本原点**以左** —— SAVE02 第 0 页实测中文墨迹 x=**214**，而文本原点是 226、
+ *   旧 bbox 左边是 218 ⇒ 只用 `layer.x + originX` 会漏出中文最左侧那 4 px。
+ * · **右 = `layer.x + textRight`**（`0x1c1` 的宽拷贝；索引缺该字段 ⇒ 层宽 `w`）：文本区右界。
+ *   振假名可以越出 4 px，由 `bgPad` 吸收（缺省 8）。
+ * · 居中模式（`alignMode === 1`，如层 8 整屏旁白）：文本在层内**居中**，左右都可能被中文撑出去
+ *   ⇒ 面积取层矩形本身（`layer.x .. layer.x + w`）；这样「居中块比日文块宽」时两边都不会漏。
+ * · `adv.rect` 显式覆盖时没有层几何 ⇒ 用覆盖矩形当文本区（它就是配置者声明的排版区）。
+ *
+ * @param override `adv.rect`（显式覆盖；有就不看层）。
+ * @param layer 当前层（没有 ⇒ `null`）。
+ */
+function textAreaOf(override: Rect | undefined, layer: PatchAdvLayer | undefined): TextAreaSpan | null {
+    if (override !== undefined) return { left: override.x, right: override.x + override.w };
+    if (layer === undefined) return null;
+    const layerLeft = layer.x;
+    const layerRight = layer.x + Math.max(1, layer.w);
+    if (layer.alignMode === 1) return { left: layerLeft, right: layerRight };
+    let right = layerRight;
+    if (typeof layer.textRight === "number" && Number.isFinite(layer.textRight)) {
+        right = layer.x + layer.textRight;
+    }
+    const left = Math.min(layerLeft, right - 1);
+    return { left, right: Math.max(left + 1, right) };
+}
+
+/**
+ * 背景矩形 = （水平按 `bgWidth` 口径）+（高度至少 `bgMinLines` 行）+ `bgPad`，再 clamp 到屏幕 / 层底。
+ *
+ * · `bgWidth = "area"`：水平 = **并集**（引擎文本区, 本帧墨迹外包）——文本区保证中文不漏，
+ *   并集墨迹保证 ruby 的越界不漏；`"bbox"` = 只按墨迹（旧行为）。
+ *   ★ `area` 模式下再**水平 clamp 到层矩形**（`layerBounds`）：背景不越出 ADV 窗口的左右边
+ *   （「层矩形内文本区」；文本区右界比层右界小 34 px，ruby 的 4 px 越界仍在层内）。
+ * · 高度：`contentH = max(ink.h, bgMinLines * lineHeight)`，`h = contentH + 2 * pad`。
+ * · 纵向锚点：**从内容顶向下扩展**（`y = ink.y - pad`）；底超出 `bottomLimit`（层底 / 屏幕底）⇒
+ *   **整块向上平移**（`y = bottomLimit - h`），再 clamp 到屏幕顶（`y < 0` 时从顶部截）。
+ *   理由：背景的用途是盖住字，字从第一行往下排；向上平移只多盖到上一行的空白，不会漏掉下面的行。
+ * · 取整：坐标可能带 .5（半角宽 = 字号/2），落到像素上取整即可（`bgPad` 已给足余量）。
  *
  * @param ink 墨迹外包。
  * @param pad 配置 `adv.bgPad`。
+ * @param widthMode 配置 `adv.bgWidth`（`"area"` / `"bbox"`）。
+ * @param area 引擎文本区（`widthMode = "area"` 时用；`null` = 没有几何 ⇒ 退回墨迹）。
+ * @param minLines 配置 `adv.bgMinLines`（1..3）。
+ * @param lineHeight 统一行高（含 ruby 空间；= 排版里每行的 `height`）。
+ * @param bottomLimit 背景底可以到哪（层底 / 屏幕底；屏幕坐标）。
+ * @param layerBounds 层矩形的水平范围（`area` 模式下把背景夹在窗口里；`null` = 不夹）。
  */
-function bgRectOf(ink: Rect, pad: number): Rect {
-    let x = Math.floor(ink.x - pad);
-    let y = Math.floor(ink.y - pad);
-    let w = Math.ceil(ink.w + pad * 2);
-    let h = Math.ceil(ink.h + pad * 2);
+function bgRectOf(
+    ink: Rect,
+    pad: number,
+    widthMode: string,
+    area: TextAreaSpan | null,
+    minLines: number,
+    lineHeight: number,
+    bottomLimit: number,
+    layerBounds: TextAreaSpan | null,
+): Rect {
+    const areaMode = widthMode === BG_WIDTH_AREA;
+    let left = ink.x;
+    let right = ink.x + ink.w;
+    if (areaMode && area !== null) {
+        left = Math.min(left, area.left);
+        right = Math.max(right, area.right);
+    }
+    let x = Math.floor(left - pad);
+    let w = Math.ceil(right - left + pad * 2);
+    if (areaMode && layerBounds !== null) {
+        // 「层矩形内文本区」：左右都不越出窗口（右侧文本区比层右界小 34 px，pad 8 不会切到 ruby）。
+        const lo = Math.floor(layerBounds.left);
+        const hi = Math.ceil(layerBounds.right);
+        const rightEdge = x + w;
+        x = Math.max(x, lo);
+        w = Math.min(rightEdge, hi) - x;
+        if (w < 1) w = 1;
+    }
     if (x < 0) {
         w += x;
         x = 0;
     }
+    if (x + w > SCREEN_W) w = SCREEN_W - x;
+
+    const contentH = Math.max(ink.h, Math.max(1, minLines) * Math.max(1, lineHeight));
+    let y = Math.floor(ink.y - pad);
+    let h = Math.ceil(contentH + pad * 2);
+    const limit = Math.min(SCREEN_H, bottomLimit);
+    // 先按「从内容顶向下扩展」；超出层底 / 屏幕底 ⇒ 整块上移（内容仍全在框内）。
+    if (y + h > limit) y = limit - h;
     if (y < 0) {
         h += y;
         y = 0;
     }
-    if (x + w > SCREEN_W) w = SCREEN_W - x;
     if (y + h > SCREEN_H) h = SCREEN_H - y;
     return { x, y, w: Math.max(1, w), h: Math.max(1, h) };
 }
@@ -1036,9 +1164,13 @@ function render(rctx: RenderCtx): void {
     const fontSize = sizeOverride ?? currentFont?.fontSize ?? FALLBACK_FONT_SIZE;
     const rubySize = rubySizeOverride ?? currentFont?.rubySize ?? FALLBACK_RUBY_SIZE;
 
-    // ★ 两个新配置：背景外扩 / 折行右界收缩（缺省 8 / 0；非法值 warn 一次 + 缺省）。
+    // ★ 背景外扩 / 折行右界收缩（缺省 8 / 0；非法值 warn 一次 + 缺省）。
     const bgPad = readIntInRange(domain, "bgPad", BG_PAD_MIN, BG_PAD_MAX, BG_PAD_DEFAULT);
     const wrapMargin = readIntInRange(domain, "wrapMargin", WRAP_MARGIN_MIN, WRAP_MARGIN_MAX, WRAP_MARGIN_DEFAULT);
+    // ★ 背景水平口径（缺省 area）/ 至少几行（缺省 2）：`area` 盖引擎文本区（中文可能比日文更靠左），
+    //   `bgMinLines` 兜住「中文换行更激进、下面漏出来」。
+    const bgWidth = readBgWidth(domain);
+    const bgMinLines = readIntInRange(domain, "bgMinLines", BG_MIN_LINES_MIN, BG_MIN_LINES_MAX, BG_MIN_LINES_DEFAULT);
 
     const override = readRectOverride(domain);
     if (override === undefined && currentLayer === undefined) {
@@ -1069,8 +1201,20 @@ function render(rctx: RenderCtx): void {
         );
     }
 
-    // ★ 背景 = **本帧真正画出来的字 + ruby** 的外包 + `adv.bgPad`（clamp 到屏幕）。
-    const bgRect = bgRectOf(frame.ink, bgPad);
+    // ★ 背景 = 水平按 `adv.bgWidth`（缺省 `area` = 引擎文本区）、高度至少 `adv.bgMinLines` 行、
+    //   四边再外扩 `adv.bgPad`；只 clamp 到屏幕 / 层底。**文字位置不参与**（帧坐标已经算好）。
+    const lineHeight = layout.lines[0] === undefined ? fontSize + LINE_GAP + rubySize + RUBY_GAP : layout.lines[0].height;
+    const area = textAreaOf(override, currentLayer);
+    // 显式 `adv.rect` 覆盖时窗口 = 覆盖矩形（⛔ 不拿层矩形去夹它）；否则用层矩形。
+    const layerBounds = override !== undefined || currentLayer === undefined
+        ? null
+        : { left: currentLayer.x, right: currentLayer.x + Math.max(1, currentLayer.w) };
+    const bottomLimit = override !== undefined
+        ? override.y + override.h
+        : currentLayer !== undefined
+          ? currentLayer.y + currentLayer.h
+          : SCREEN_H;
+    const bgRect = bgRectOf(frame.ink, bgPad, bgWidth, area, bgMinLines, lineHeight, bottomLimit, layerBounds);
 
     // ★ hover 判据用 `bgRect`（= 玩家看到的那块）：叠层现在只覆盖文字，命中区也就跟着收紧
     //   —— 鼠标停在对话框的空白处不再弹出一块"离鼠标很远"的黑色 bbox。
@@ -1112,9 +1256,10 @@ function render(rctx: RenderCtx): void {
             return String(n);
         })
         .join(",");
+    const areaText = area === null ? "none" : `${Math.round(area.left)},${Math.round(area.right)}`;
     const rects = `rect=${rect.x},${rect.y},${rect.w},${rect.h} bg=${bgRect.x},${bgRect.y},${bgRect.w},${bgRect.h} ` +
         `ink=${Math.round(frame.ink.x)},${Math.round(frame.ink.y)},${Math.round(frame.ink.w)},${Math.round(frame.ink.h)} ` +
-        `wrap=${wrap.right}/${wrap.margin} pad=${bgPad}`;
+        `wrap=${wrap.right}/${wrap.margin} pad=${bgPad} bw=${bgWidth} min=${bgMinLines} area=${areaText}`;
     // 每换一页 / 换一次几何打一行（debug）：折行结果要能在日志里读出来，⛔ 不靠看截图猜。
     if (frame.key !== loggedDrawKey) {
         loggedDrawKey = frame.key;

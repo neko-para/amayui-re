@@ -149,6 +149,17 @@ declare module "@amayui/lift-plugin" {
         readonly applied: boolean;
         readonly code?: string;
     }
+    /**
+     * 一个配置域（`<--appdata>/plugin-config.json` 的 `domains.<id>`；`--plugin-param` 同域覆盖）。
+     *
+     * ★ 域 id / key 的 owner 是插件自己（README §配置域 有总表）。`adv`（`adv-jp-hover.ts`）当前收：
+     * · 颜色 / 字号：`bg` / `fg` / `rubyFg` / `size` / `rubySize`；
+     * · 排版 / 命中：`hover`（`0`/`1`）、`rect`（`{x,y,w,h}` 显式覆盖）、`wrapMargin`（折行右界收缩）；
+     * · 背景：`bgPad`（四边外扩 0..24，缺省 8）、
+     *   **`bgWidth`**（`"area"` 缺省 = 水平盖**引擎文本区**；`"bbox"` = 旧行为：只包日文墨迹）、
+     *   **`bgMinLines`**（背景高度至少几行，1..3，缺省 **2**；行高 = 排版统一行高，含 ruby 空间）。
+     * 非法值一律 warn 一次 + 用缺省（⛔ 不静默 clamp）。
+     */
     export interface ConfigDomain {
         get(key: string, fallback?: unknown): unknown;
         has(key: string): boolean;
