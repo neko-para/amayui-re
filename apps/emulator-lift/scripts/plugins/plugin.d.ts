@@ -156,6 +156,8 @@ declare module "@amayui/lift-plugin" {
      * · 颜色 / 字号：`bg` / `fg` / `rubyFg` / `size` / `rubySize`；
      * · 排版 / 命中：`hover`（`0`/`1`）、`rect`（`{x,y,w,h}` 显式覆盖）、`wrapMargin`（折行右界收缩）；
      * · 背景：`bgPad`（四边外扩 0..24，缺省 8）、
+     *   **`bgInsetLeft`**（背景左沿**右移** 0..24，缺省 **5**；`0` = 贴回层左沿 ——
+     *   缺省值让 ADV 窗口自己的左边框露出来，同时仍盖住中文最左墨迹）、
      *   **`bgWidth`**（`"area"` 缺省 = 水平盖**引擎文本区**；`"bbox"` = 旧行为：只包日文墨迹）、
      *   **`bgMinLines`**（背景高度至少几行，1..3，缺省 **2**；行高 = 排版统一行高，含 ruby 空间）。
      * 非法值一律 warn 一次 + 用缺省（⛔ 不静默 clamp）。
