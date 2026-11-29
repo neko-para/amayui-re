@@ -1586,9 +1586,10 @@ int global `0xb1b6` → `|0x10` → 写回（`BATTLE_HELP_GLOBAL_ID` / `BATTLE_H
   `mainColor` / `subColor`（颜色存 `{kind:"literal"}` 或 `{kind:"global",globalInt}`）。
   非字面量 `show-text (global-string …)` 不进 tokens（全量 205 条，**待核**）。
 - **窗口矩形**：**从脚本配置/运行状态推导**，⛔ 不按脚本名硬编码中心/下方。构建期 `layout` 读
-  `SYSTEM4.BIN` 的 `0x70` 层矩形 / `0x79` 文本原点 / `0x303` 对齐，`CALLBACK_LOAD.BIN` 的 `i080`
-  默认层选择子；运行期 `ctx.patch.layout()` + `ctx.read.global.get("int", 0)` 选层，按层矩形/原点/
+  `SYSTEM4.BIN` 的 `0x70` 层矩形 / `0x79` 文本原点 / `0x303` 对齐 / `i1c1` 文本区宽高（`textRight`/`textBottom`），
+  `CALLBACK_LOAD.BIN` 的 `i080` 默认层选择子；运行期 `ctx.patch.layout()` + `ctx.read.global.get("int", 0)` 选层，按层矩形/原点/
   对齐算 `{x,y,w,h}`。`adv.rect` 只作显式覆盖/索引缺字段兜底。
+  `i1c1` 折叠不出时 `textRight` 缺省 ⇒ 插件回落层宽并 warn。
   （`alignMode=1` 的垂直居中仍是实测推断，逐行精确矩形属 P3。）
 - **宿主 `ctx.patch`（只 RunCtx）**：`{ available, reason?, lookup(script,pos), group(script,id), layout() }`；
   索引懒加载（manifest 白名单 + 逐脚本 JSON）；缺/坏 ⇒ `available=false` + `undefined`，不崩；
@@ -1603,18 +1604,27 @@ int global `0xb1b6` → `|0x10` → 写回（`BATTLE_HELP_GLOBAL_ID` / `BATTLE_H
   `adv.fg` / `adv.rubyFg` 可显式覆盖；`adv.bg` 缺省 `#000000CC`（80% 黑）；非法颜色 ⇒ warn + 缺省。
 - **插件 `scripts/plugins/adv-jp-hover.ts`**：任意脚本订阅三个 opcode；`(script, groupId)` 变化才取 `group()`；
   `render` 只在 `game.script === groupScript` 且 `game.mouse()` 命中矩形时画；`draw.rect` 用 `bg`（alpha 合成）
-  + **按 `tokens` 的 `line` 分行** `draw.text`（默认 Std），**不再按宽度重排整串**；字号/颜色用 `group.font`
-  （全局色在 Run 侧 `ctx.read.global.get` 解析并缓存）；**振假名**：`ruby` token 的 reading 以 `rubySize`
-  画在 word 正上方、按 word 屏幕宽居中，含 ruby 的行行高增加；排版按 group/矩形/字号/颜色缓存。
-  `hover: 1` 是诊断口。PUA/C0 控制符在显示时滤掉。
+  + `tokens` 的 `line` 硬换行；**段内**按 `cursor + 字宽 > textRight - originX - adv.wrapMargin` greedy
+  折行（`adv.wrapMargin` 缺省 0；引擎严格大于；ruby 整词不拆）；字号/颜色用 `group.font`
+  （全局色在 Run 侧 `ctx.read.global.get` 解析并缓存）；**振假名**：reading 以 `rubySize` 画在 word
+  正上方、按 word 屏幕宽居中；**每行统一预留 ruby 空间**（无 ruby 行也留），行高一致；排版按 group/矩形/
+  字号/颜色/right/margin 缓存。背景用 `adv.bgWidth`（缺省 `area` = 层文本区，`bbox` = 旧文字外包）
+  与 `adv.bgMinLines`（缺省 2；1..3）——至少两行高，中文多换行不漏；`adv.bgPad` 缺省 8；
+  文字位置用 `resolveRect`/对齐/PAD 不变，只换背景 rect。`hover: 1` 是诊断口。PUA/C0 在显示时滤掉。
 - **用法**（从仓根）：
   `--plugin adv-jp-hover --overlay-index dist/adv-overlay --std-font <Sarasa 绝对路径>`
   （索引/字体都可省略：默认按 exe 相对路径找，dev 下即 `dist/adv-overlay` 与 Sarasa）。
 - **门禁**：`plugin-patch-index`、`plugin/patch-api`、`ui-draw-font-*`、`quickts/ts-plugins-compile`；
   真 exe 截图（SN0000 第 0 页 / 菜单不响应 / 振假名）作人工验收。
+- **GDI 宽度语义（2026-11-29）**：`GetTextMetricsA.tmAveCharWidth` = **OS/2 xAvgCharWidth**（Amayui CN
+  regular@30px=19、bold=20；读不到才退回 `M` + warn）；`lfWidth != 0` 时 **advance / gmBlackBoxX /
+  gmptGlyphOrigin.x / coverage 一起横向缩放**（GDI 语义），GGO / `GetTextExtentPoint32A` / TextOut 同源；
+  `GetTextMetricsA.tmAve = abs(lfWidth)`。参考字体 MS Gothic 半 em 请求补偿为中性，避免引擎 bbox 反馈
+  二次缩放。**已知**：SAVE02 目标页仍 27/13（真机 26/14 的剩余差在引擎取到的边界/字体面），
+  845 边界可复现 26；⛔ 不在插件/guest 硬编码。
 - **边界**：逐行精确矩形（P3）、backlog/读档重放（可能不刷新）、人名/说话人（不在 0x6e 系）、
   126 页（0.41%）页内后续字号/颜色变化只按页首值显示、单行超宽选择"仍画不重排"、
-  索引分发/LFS/许可未定。
+  层 8 `area` 背景为全宽、GDI `lfWidth` 对 bold/参考字体的取整仍有 ±1 风险、索引分发/LFS/许可未定。
 
 ### 4.18 多插件：一个 context + 顶层注册（最终形态，2026-11-28）
 
@@ -1991,6 +2001,7 @@ C5 是单插件 Run/dispatch 线；三者可与 C2 并行/后置。v3 的 S1/S2 
 | 49 | **全局 `log`（S3）**：插件上下文有 `log.info/warn/error/debug(msg,data?)`，Run/tick/render/timeout 都可用；复用 `PluginCallHost::log`；只装插件路径（classic HUD 没有）；不可写/不可配置 | 超时 catch / render / tick 里无法记日志；把 `log` 泄给 classic 脚本；复制第二套格式化/上限 | `plugin/global-log` / `global-log-timeout` / `global-log-number` + `ui-script-quickjs/sandbox` 负控制 + 变异 `installGlobalLog` |
 | 50 | **ADV 日文 hover 叠层（§4.17）**：索引页级分组（`wait-for-input`）+ tokens 基线行序（含 `line`）+ 页字号/颜色；`ctx.patch` 只 RunCtx、缺索引 `available=false`；Std 字体（默认标准字体）；插件按 0x6e/0x196/0x6f site 反查、`(script,groupId)` 边沿、hover 才画不透明日文；不做文本反查 | 文本反查的歧义（字体/日↔中非双射）；把整份 patch 塞进 16 MiB heap；index 坏导致崩；日文落到 CN 字体缺字；一直显示叠层 | `plugin-patch-index` + `plugin/patch-api` + `ui-draw-font-*` + `quickts/ts-plugins-compile` + 真 exe 截图（SN0000 第 0 页） |
 | 51 | **单 context 多插件（§4.18）**：全部 `--plugin` 一个 QJS context；顶层 `registerPlugin`；依赖=普通 import；settings 自动预加载；`--plugin` 重复 warn；任一加载/start 失败 exit 2；运行期异常 log+ignore；readout 只名字；`--plugin-param` JSON 覆盖 config；`routes/` 路由 + `lib/` 纯库 | 多 context/多 host；default export；host 自造依赖图；输入门；一个坏 render 杀全部；`--plugin-param k=v`；固定 import 根 | `plugin/multi-*`（同 context 两 module）+ `plugin/input-gate`（删除/改共享）+ `cli-aot-flags`（重复 warn）+ `plugin-config` overlay + `quickts`（routes 路径）+ `plugin-resolve`（routes id） |
+| 52 | **GDI 宽度语义（§4.17）**：tmAve=OS/2 xAvg（19/20）；lfWidth 横向缩放 advance/黑框/origin/coverage；GGO/extent/TextOut 同源；参考 MS Gothic 半 em 中性 | 用 `M` 当代替平均宽；忽略 lfWidth；只缩 advance 不缩位图；参考量度二次缩放 | `gdi-width`（143 checks）+ `font-width-scale`（59）+ `ui-text`/`gdi-font` + 3 条变异 |
 
 **不进 test（文档/读数）**：JS 回调性能、QJS 内存、`afterDelay` 的墙钟读数、文本 plan 的复用行数、
 callback 链的可读性（进 `ctx.log`/设计文档）。

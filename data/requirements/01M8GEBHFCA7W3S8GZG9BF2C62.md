@@ -64,16 +64,9 @@ P3 逐行精确框；backlog/读档重放兜底（`0x20a`/`0x1ce` 未证）；�
 - 门禁：全量 ctest 144/144；`plugin-runtime` 1408；`plugin-config` 4871；`pnpm test` 187；`verify` 448/2。
 - **待你体验**：hover 矩形/叠层位置/是否要注音/backlog；之后再决定 P3 逐行框与索引分发。
 
-## 体验回归修复（2026-11-28）
+## 最终收尾（2026-11-29）
 
-- **`--overlay` 删除**，`hud.js` 保留为普通插件（`--plugin hud` / `--plugin hud.js`）；旧参数 exit 2。
-- **颜色**：`adv.bg` 缺省 `#000000CC`（80% 黑）、`adv.fg` 缺省 `#F0F0F0`、`adv.rubyFg`/`rubySize` 可配；alpha 合成已逐像素验证。
-- **振假名**：ruby reading 小字号画在 word 正上方（居中、行高增加、按 group 缓存）；截图可见。
-- **script 限定**：只有 `game.script === groupScript` 才画；菜单/读档界面不响应；AOT 补 `setUiReadings` 使 `game.script` 有值。
-- **窗口矩形**：从 `SYSTEM4.BIN` 的 `0x70/0x79/0x303` + `CALLBACK_LOAD.BIN` 默认层选择子构建期生成 `advLayout`，运行期 `ctx.patch.layout()` + `global0` 选层；SN0000=层8(96,298,1088,124)、SC0000=层1(210,556,860,149)；不再硬编码中心/下方；`adv.rect` 仅兜底。
-- 门禁：全量 ctest 144/144；pnpm test 188；verify 448/2；`plugin-patch-index` 等绿。
-- **未证**：alignMode=1 垂直居中为实测推断；层 8 叠层横向比文本宽；P3 逐行框；backlog/读档刷新。
-
-## 字号/颜色/折行（2026-11-29）
-索引 schema 3：每页 `font`（`0x75/0x197/0x76/0x77`；颜色 global/literal）+ tokens `line`（`end-text-line`）；SN0000 页 0 = 30/10、3 行；SC0000 = `#FFE100`（与游戏正文同色）。
-- 插件按 `tokens.line` 分行渲染，**不再按宽度重排**；ruby 仍上挂；字号/颜色优先 group 元数据，`adv.fg/rubyFg` 可覆盖。
+- 索引 v3：tokens line + 页 font（30/10；颜色 global/literal）；层几何含 textRight/textBottom（i1c1）。
+- 插件：段内 greedy 折行（adv.wrapMargin 0/16）、统一行高（每行留 ruby）、背景 adv.bgWidth=area / bgMinLines=2 / bgPad=8；文字位置不变。
+- GDI 宽度语义：tmAve=OS/2（19/20）+ lfWidth 横向缩放位图/advance；SAVE02 仍 27/13（真机 26/14 的剩余差在边界/字体面；845 可复现 26，⛔ 不硬编码）。
+- 门禁：ctest 146/146；gdi-width/font-width-scale；pnpm test 192；verify 448/2。
