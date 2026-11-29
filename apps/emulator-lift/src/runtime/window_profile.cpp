@@ -92,7 +92,7 @@ void WindowProfiler::snapshotShims(const ShimRegistry& shims) {
     shim_calls_at_begin_.clear();
     for (const ShimDef& d : shims.all()) {
         shim_ns_at_begin_.push_back(d.ns);
-        shim_calls_at_begin_.push_back(d.call_count);
+        shim_calls_at_begin_.push_back(shimCallCount(d));
     }
 }
 
@@ -120,7 +120,8 @@ void WindowProfiler::finishShims(const ShimRegistry& shims) {
         const std::uint64_t before_ns = i < shim_ns_at_begin_.size() ? shim_ns_at_begin_[i] : 0;
         const std::uint64_t before_calls = i < shim_calls_at_begin_.size() ? shim_calls_at_begin_[i] : 0;
         const std::uint64_t ns = defs[i].ns > before_ns ? defs[i].ns - before_ns : 0;
-        const std::uint64_t calls = defs[i].call_count > before_calls ? defs[i].call_count - before_calls : 0;
+        const std::uint64_t total_calls = shimCallCount(defs[i]);
+        const std::uint64_t calls = total_calls > before_calls ? total_calls - before_calls : 0;
         if (ns == 0 && calls == 0) continue;
         // 只留"有耗时或有调用"的项；打印时再排序取前 N。
         shim_rows_.push_back(WindowShimRow{defs[i].id, ns, calls});

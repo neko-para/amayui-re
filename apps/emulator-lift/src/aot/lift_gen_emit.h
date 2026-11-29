@@ -158,6 +158,18 @@ struct GenStructure {
     //   会先过闸门，闸门 Ok 走宿主快路径，拒绝回退原 lifted 函数体（见 `runtime/lift_intrinsics.h`）。
     //   ⚠ 只允许**单元根**（`lift-gen` 已硬校验）；resume EA 不进这张表。
     std::map<std::uint32_t, std::string> intrinsic_roots;
+    // =================================================================================
+    // ★ B2′（2026-11-29）：`call [IAT 槽]` 的**生成期**直呼表。
+    //
+    //   `import_slots`: 槽 EA（= `image_base + PeImportInfo::iat_rva`）→ `PeImage::imports` 下标。
+    //   ⛔ **只从 `PeImage::imports` 建**（`lift_gen.cpp`）：不碰 `ShimRegistry`、不打开
+    //     `LIFT_S7_IAT`、不把 shim 注册链链进这个构建期工具。运行期那半边（`byImportIndex()`）
+    //     由 `bind()` 按**同一条遍历序**填 ⇒ 两边唯一的共同输入就是 PE 导入表的下标。
+    //
+    //   `enable_shim_import`: 正交开关（`lift-gen --no-shim-import`，缺省 true）。关掉时生成物与
+    //   今天**逐字节相同**（与 `--no-s7` 同一口径的回退面）。
+    std::map<std::uint32_t, std::uint32_t> import_slots;
+    bool enable_shim_import = true;
 };
 
 struct GenEmitStats {
@@ -238,6 +250,10 @@ struct GenEmitStats {
     std::uint64_t s7_ret_dispatch = 0;
     std::uint64_t s7_call_host = 0;       // 静态目标 + 可结构化 caller/callee ⇒ 宿主 `call`
     std::uint64_t s7_call_lift_dyn = 0;   // 间接 `call reg/mem` ⇒ `lift_dyn`（**普通 call**：返回值被 resume 判据使用）
+    // ★ B2′（2026-11-29）：`call [IAT 槽]` 命中 `GenStructure::import_slots` ⇒
+    //   `%r = call i32 @lift_shim_import(i32 <idx>, i32 <slot_ea>, ptr %st, ptr %cpu)`（**普通 call**）。
+    //   ⛔ 与 `s7_call_lift_dyn` 互斥：命中就不发 `lift_dyn`，也不读槽（少 3 条 IR 语句 + 一次 load）。
+    std::uint64_t s7_call_import = 0;
     std::uint64_t s7_call_shim = 0;       // 目标 = shim 桩 ⇒ 保持今天的 `ret i32`（派发）
     std::uint64_t s7_call_dispatch = 0;   // 其余 ⇒ 保持今天的 `ret i32`（派发）
     std::uint64_t s7_jmp_tail = 0;        // 跨单元 `jmp` + 目标可结构化 ⇒ 尾调用
@@ -251,6 +267,7 @@ struct GenEmitStats {
     std::uint64_t s7_instr_hook_sites = 0;
     bool used_lift_dyn = false;
     bool used_instr_hook = false;
+    bool used_lift_shim_import = false;  // ★ B2′：决定发不发 `declare i32 @lift_shim_import(i32, i32, ptr, ptr)`
 };
 
 // =====================================================================================

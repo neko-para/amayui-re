@@ -2670,6 +2670,23 @@ target_link_libraries(lift-emit-edges PRIVATE emulator-lift-runtime)
 add_test(NAME lift-emit-edges COMMAND lift-emit-edges)
 
 # =====================================================================================
+# ★ B2′ + C 守卫（2026-11-29）：`call [IAT 槽]` 生成期直呼 + `timeGetTime` 全内联
+# 判据（红了意味着什么，详见 `tests/lift_shim_import.cpp` 头注）：
+#   ① **IR 形状**：命中 `GenStructure::import_slots` ⇒ `@lift_shim_import(i32 idx, i32 slot_ea,
+#      ptr %st, ptr %cpu)` + `declare`，不读槽、不发 `lift_dyn`；未命中 / 表关 ⇒ 原样 `lift_dyn`；
+#      `--no-s7` 与 `enable_shim_import=false` 的全文**逐字节相等**；脚本派发 EA 的
+#      `lift_instr_hook` 仍在直呼**之前**。
+#   ② **运行期逐位差分**：合成 `PeImage` + **真** `bind()`（顺带实测 `img.imports[i]` ⇔ 第 i 个槽），
+#      新路 `lift_shim_import` 与老路（`lift_shim_id` / `lift_dyn`）在 12 组上到达同一状态
+#      （8 GPR + EFLAGS + `%st` 镜像 + insns + eip + esp + guest 内存 + `call_count`）。
+# 档位 = **pure**（`add_test` 在最外层；不读 PE / `.lst` / clang ⇒ 毫秒级，AGENTS.md §12.4）。
+# 变异：`tools/mutate-check.mjs` 的两条（idx off-by-one / 快路径前提短路）。
+# =====================================================================================
+add_executable(lift-shim-import tests/lift_shim_import.cpp src/aot/lift_gen_emit.cpp)
+target_link_libraries(lift-shim-import PRIVATE emulator-lift-runtime)
+add_test(NAME lift-shim-import COMMAND lift-shim-import)
+
+# =====================================================================================
 # S7-IAT（REQ-01M86NMT0YJ9V78XS2DZZV364Q）：`call *<IAT 槽>` 的清理字节 + 尾跳壳的 ret_cleanup
 # ★ 判据（红了意味着什么）：`tests/s7_iat.cpp` 的 **9 个合成 case**（公式 / `modelled=false` /
 #   尾跳传递 / 发射形状）+ **生成期** 4 根集的 `[S7 criteria]` / `[S7 criteria/site accounts]` 逐字

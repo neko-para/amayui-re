@@ -258,6 +258,52 @@ extern "C" std::uint32_t lift_shim(std::uint32_t stub_ea, void* st, void* cpu);
 extern "C" std::uint32_t lift_shim_id(std::uint32_t id_plus_one, std::uint32_t stub_ea, void* st,
                                       void* cpu);
 
+// =====================================================================================
+// ★ B2′（2026-11-29）：生成期直呼导入 —— `call [IAT 槽]` 在**生成期**被认出来，站点发这一条
+//   宿主调用（不再 `load 槽` + `lift_dyn(槽值)` + trampoline 一圈）。
+//
+//   参数：`import_index` = `PeImage::imports` 的下标（`ShimRegistry::bind()` 按同一顺序分槽）；
+//         `slot_ea`      = 那个 IAT 槽的 guest EA（常量；判定顺序的第 ② 步要读**这个槽**）；
+//         `st` / `cpu`   = 与 `lift_shim` 同口径（AOT 臂 `st == liftRegsView(cpu)`）。
+//
+//   ★ 返回值只有三种语义（判定顺序保证），IR 侧统一用**既有** `emitCallReturnCheck` 续接：
+//     ① == resume EA               ⇒ 快路径在宿主里**已经完全执行完**（本单只有 ClockMs 一类）；
+//     ② == 某个桩 EA               ⇒ 与今天 `lift_dyn` 未命中**同一个数** ⇒ trampoline 跑 shim；
+//     ③ == 槽里当前的值（原样）    ⇒ 与今天 `call [IAT]` 读槽 → `lift_dyn(槽值)` → 未命中原样返回
+//        逐位相同（含 IAT 被 guest 改写这一情形）。
+//
+//   ★ 锁：整条路径**不拿** shims 的 `recursive_mutex`。依据：`import_defs_` 在 `bind()` 之后不再改；
+//     `def` 指向 `defs_`（`std::deque`，引用稳定）里已存在的元素；`fn/conv/argc/stub_ea/fast`
+//     登记后不再改写；`called` / `call_count` 走 `shimNoteCall()`（`atomic_ref`）。
+// =====================================================================================
+extern "C" std::uint32_t lift_shim_import(std::uint32_t import_index, std::uint32_t slot_ea, void* st,
+                                         void* cpu);
+
+// ★ 运行期开关（**启动期写、运行期只读**；与 `GuestToken` 的诊断开关同口径）。
+//   · `--no-shim-import`     ✔ `liftShimImportOff = true`：每条直呼都"返回槽值"（= 今天
+//     `call [IAT]` → trampoline 的裁决面）⇒ 生成物不变、执行与今天等价（多一次空宿主调用）。
+//   · `--no-shim-clock-fast` ✔ `liftShimClockFast = false`（**缺省 true**）：仍直呼，但只返回桩 EA
+//     ⇒ 交回 trampoline 跑 shim（同一二进制内的 A/B；IR 不变）。
+//   ⛔ 缺省档两者都保持"开"，否则本机制等于没接上。
+namespace lift {
+
+extern bool liftShimImportOff;
+extern bool liftShimClockFast;
+
+// ★ 一次性读数（run 收口时打**一行**；⛔ 不周期打）。计数器**恒开**（缺省档也要有真读数）：
+//   每次导入直呼多一次 relaxed `fetch_add`，相对 200+ ns 的调用链可忽略。
+struct ShimImportReadout {
+    std::uint64_t fast = 0;         // ClockMs 快路径（完全在宿主里跑完，returns resume）
+    std::uint64_t generic = 0;      // 命中表 ⇒ 返回桩 EA，交回 trampoline 跑 shim
+    std::uint64_t fallback = 0;     // 没命中 / 槽值被改写 / `--no-shim-import` ⇒ 返回**槽值**
+    std::uint64_t timers_max = 0;   // 快路径判定点上 `cpu.shim.timers.size()` 的峰值
+    std::uint64_t timer_fires = 0;  // 其中"已经有定时器到期"的次数（决定闸门要不要换成 due 判据）
+};
+
+ShimImportReadout shimImportReadout();
+
+}  // namespace lift
+
 namespace lift {
 // 入口 = **resume EA**（复审裁决 1a）：`sub_436D00` 的两条 `call` 返回点 0x436D14 / 0x436D19
 // 都在函数中段 ⇒ 一个 `.ll` 导出**一个**函数，函数体开头按 `%ea` 分派到对应入口块。

@@ -622,7 +622,7 @@ void Machine::flushFrameTrace() {
         const std::uint64_t prev = frame_trace_prev_shim_ns_[i];
         frame_trace_prev_shim_ns_[i] = total;
         // ★ 调用次数增量：墙钟高但次数少 ⇒ 单次很慢（找实现）；次数多 ⇒ 调用点太密（找 guest 路径）。
-        const std::uint64_t calls_total = defs[i].call_count;
+        const std::uint64_t calls_total = lift::shimCallCount(defs[i]);
         const std::uint64_t calls_prev = frame_trace_prev_shim_calls_[i];
         frame_trace_prev_shim_calls_[i] = calls_total;
         const std::uint64_t calls = calls_total >= calls_prev ? calls_total - calls_prev : 0;
@@ -2662,7 +2662,7 @@ void Machine::dumpRunSummary(const RunResult& r, std::FILE* out, SummaryMode mod
     //   只在**有调用**或**显式传了恢复 flag** 时打。
     {
         const ShimDef* mb = shims_.find("user32", "MessageBoxA");
-        const std::uint64_t mb_calls = mb != nullptr ? mb->call_count : 0;
+        const std::uint64_t mb_calls = mb != nullptr ? lift::shimCallCount(*mb) : 0;
         if (mb_calls > 0 || accept_recovery_dialog_) {
             std::fprintf(out, "messagebox: calls=%llu last-type=0x%08X last-result=%u\n",
                          static_cast<unsigned long long>(mb_calls), messageBoxLastType(),
@@ -2938,7 +2938,7 @@ void Machine::dumpProfile(std::FILE* out, std::size_t top) const {
         std::uint64_t shim_total_ns = 0;
         for (const ShimDef& d : shims_.all()) {
             if (d.ns == 0) continue;
-            shim_rows.push_back(ShimRow{&d, d.ns, d.call_count});
+            shim_rows.push_back(ShimRow{&d, d.ns, lift::shimCallCount(d)});
             shim_total_ns += d.ns;
         }
         // 排序：ns desc → calls desc → module asc → name asc（同分也要确定性，⛔ 不按注册顺序）。

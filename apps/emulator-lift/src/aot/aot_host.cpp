@@ -1132,7 +1132,7 @@ void AotHost::printProfile(std::FILE* out) const {
     {
         std::map<std::string, std::uint64_t> call_counts;
         for (const ShimDef& d : shims_.all()) {
-            call_counts[d.module + "!" + d.name] = d.call_count;
+            call_counts[d.module + "!" + d.name] = lift::shimCallCount(d);
         }
         struct Row {
             std::string key;

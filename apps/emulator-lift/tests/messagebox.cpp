@@ -110,7 +110,8 @@ void caseHeadlessDefaults() {
     const lift::ShimDef* def = f.m.shims().find("user32", "MessageBoxA");
     LIFT_CHECK(def != nullptr);
     if (def != nullptr)
-        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(def->call_count), static_cast<std::int64_t>(calls));
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(lift::shimCallCount(*def)),
+                          static_cast<std::int64_t>(calls));
     LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(lift::messageBoxCalls()), static_cast<std::int64_t>(calls));
     LIFT_CHECK_EQ_U32(lift::messageBoxLastType(), 0x000003F0u);
     LIFT_CHECK_EQ_U32(lift::messageBoxLastResult(), kIdOk);

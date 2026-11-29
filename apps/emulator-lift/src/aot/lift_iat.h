@@ -69,15 +69,24 @@ inline IatModelStats iatModelStats(const IatModel& m) {
     return s;
 }
 
-// `call` 的操作数 → 模型行。判据**全部**来自 `Operand` / `MemOperand`：
+// `call` 的操作数 → "纯绝对地址"的槽 EA（**唯一一份**判据；`iatOf` 与 B2′ 的直呼识别共用）。
+// 判据**全部**来自 `Operand` / `MemOperand`：
 //   ⛔ 不看助记符、⛔ 不看 `.lst`、⛔ 不看 EA 的数值是不是"像导入"。
 // 只接受"纯绝对地址"（`absolute` ⇒ base/index 都空，见 `runtime/decode.cpp` 的 :427），
 // 且不带 fs/gs 段前缀 —— 其余（`call *%eax` / `call *0x10(%ecx)` / `fs:`）都是运行期才知道的目标。
-inline const IatRow* iatOf(const Operand& op, const IatModel& m) {
-    if (op.kind != OpKind::Mem) return nullptr;  // 寄存器间接
+inline bool absoluteSlotEa(const Operand& op, std::uint32_t* ea) {
+    if (op.kind != OpKind::Mem) return false;  // 寄存器间接
     const MemOperand& mo = op.mem;
-    if (!mo.absolute || mo.index != Reg::None || mo.seg_fs || mo.seg_gs) return nullptr;
-    const auto it = m.find(mo.disp);
+    if (!mo.absolute || mo.index != Reg::None || mo.seg_fs || mo.seg_gs) return false;
+    *ea = mo.disp;
+    return true;
+}
+
+// `call` 的操作数 → 模型行。先过上面那条（行为逐字不变），再查表。
+inline const IatRow* iatOf(const Operand& op, const IatModel& m) {
+    std::uint32_t ea = 0;
+    if (!absoluteSlotEa(op, &ea)) return nullptr;
+    const auto it = m.find(ea);
     return it == m.end() ? nullptr : &it->second;
 }
 

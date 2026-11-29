@@ -174,6 +174,9 @@ void ShimRegistry::add(const char* module, const char* name, Conv conv, int argc
     def.fn = fn;
     def.id = static_cast<std::uint32_t>(defs_.size());
     def.declared = true;
+    // ★ B2′/C：**唯一**一处按 `fastShimFor` 分类（`bind()` 用同一个函数从 PE 导入名复核）。
+    //   ⛔ 不要在 addUnimplemented / addStub / addRuntime 里补这一行（它们恒 `None`）。
+    def.fast = fastShimFor(def.module, def.name);
     defs_.push_back(std::move(def));
 }
 
@@ -426,6 +429,11 @@ bool ShimRegistry::bind(GuestMemory& mem, const PeImage& img, std::uint32_t shim
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     std::uint32_t slot = 0;
     std::size_t unresolved = 0;
+    // ★ B2′：`import_defs_[i]` = 第 i 个**导入**分到的登记项。形状由遍历序钉死：
+    //   `img.imports` 升序 × `slot` 每次一条 `++`（重复 bind 也只是不再重新发号，槽号照增）
+    //   ⇒ `img.imports[i]` ⇔ 第 i 个槽 ⇔ 生成期写进 IR 的 `i`。这一条由 CTest
+    //   `lift-shim-import` 的合成 `PeImage` + 真 `bind()` 实测（⛔ 不靠论证）。
+    import_defs_.assign(img.imports.size(), nullptr);
     for (const PeImportInfo& imp : img.imports) {
         std::string name = imp.by_ordinal ? ("#" + std::to_string(imp.ordinal)) : imp.name;
         ShimDef* def = findMutable(imp.module.c_str(), name.c_str());
@@ -443,6 +451,27 @@ bool ShimRegistry::bind(GuestMemory& mem, const PeImage& img, std::uint32_t shim
             defs_.push_back(std::move(d));
             def = &defs_.back();
         }
+        // ★ B2′ 登记期硬检查（**响亮停**，与 `checkStubEaShape` 同档）：本导入的 `fast` 分类必须与
+        //   `add()` 用**同一个函数**算出来的一致，且快路径的前提（stdcall / 0 参 / 有实现）成立。
+        //   为什么必须在这里：生成期**不读**这张表（只按 PE 导入序号发 idx），运行期只信
+        //   `def->fast` ⇒ 两个输入（PE 导入名、host 登记）漂了就会静默调错 shim。
+        //   ⛔ 不要降级成警告：那会让"直呼快路径"带上一个不可见的错误前提。
+        {
+            const FastShim want = fastShimFor(imp.module, name);
+            if (want != FastShim::None &&
+                (def->fast != want || def->conv != Conv::Stdcall || def->argc != 0 ||
+                 def->fn == nullptr)) {
+                std::fprintf(stderr,
+                             "[shim] ⛔ 导入 %s!%s 的 fast 分类与登记不一致"
+                             "（want=%u def.fast=%u has_fn=%d conv=%u argc=%d）\n"
+                             "  ⇒ 直呼快路径的前提（stdcall 0 参、有实现）不成立，拒绝启动。\n",
+                             imp.module.c_str(), name.c_str(), static_cast<unsigned>(want),
+                             static_cast<unsigned>(def->fast), def->fn != nullptr ? 1 : 0,
+                             static_cast<unsigned>(def->conv), def->argc);
+                std::fflush(stderr);
+                std::abort();
+            }
+        }
         if (slot >= shim_slots) {
             if (err) *err = "shim 桩页槽位不够（shim_slots=" + std::to_string(shim_slots) + "）";
             return false;
@@ -452,6 +481,7 @@ bool ShimRegistry::bind(GuestMemory& mem, const PeImage& img, std::uint32_t shim
             def->stub_ea = shim_page + slot * 4u;
             checkStubEaShape(def->stub_ea, shim_page, shim_slots, "bind/import");
         }
+        import_defs_[slot] = def;
         ++slot;
         if (!def->fn) ++unresolved;
         // IAT 槽指向桩页里的唯一地址
@@ -502,7 +532,7 @@ std::vector<const ShimDef*> ShimRegistry::calledUnimplemented() const {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     std::vector<const ShimDef*> out;
     for (const ShimDef& d : defs_)
-        if (d.called && !d.fn) out.push_back(&d);
+        if (shimCalled(d) && !d.fn) out.push_back(&d);
     return out;
 }
 
@@ -532,8 +562,8 @@ void ShimRegistry::prepareLocked(const ShimDef& src, ShimCallDef* out, bool* tra
     *trace_on = trace_;
     *timing_on = timing_;
     if (out->id < defs_.size()) {
-        defs_[out->id].called = true;
-        ++defs_[out->id].call_count;
+        // ★ B2′：记账只经 `shimNoteCall()`（`std::atomic_ref`）—— 快路径也会写同一对字段。
+        shimNoteCall(defs_[out->id]);
     }
 }
 

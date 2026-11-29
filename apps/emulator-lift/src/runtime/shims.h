@@ -18,6 +18,8 @@
 #include <string>
 #include <vector>
 
+#include "runtime/shim_fast.h"  // `FastShim` / `fastShimFor`（唯一一份"允许全内联"的名单）
+
 namespace lift {
 
 struct X86;
@@ -111,12 +113,45 @@ struct ShimDef {
     bool imported = false;          // 这个导入在本镜像的导入表里出现过
     bool declared = false;          // true = host 侧**显式**登记过（add / addUnimplemented）
                                     // false = 导入表里有、但我们连一行登记都没有（bind 现场补的）
+    // ★ B2′/C：允许"直呼快路径**完全**执行完"的分类（见 `runtime/shim_fast.h`）。
+    //   只由 `add()` 按 `fastShimFor(module, name)` 写；`addUnimplemented` / `addStub` /
+    //   `addRuntime` 恒 `None`；`bind()` 从 PE 导入名重算一次并硬检查（违反 ⇒ `std::abort`）。
+    //   ⛔ 不要在别的登记路径上补这个字段：那会让"名单"出现第二个写法。
+    FastShim fast = FastShim::None;
+    // ★ B2′：这两个字段会被 **AOT 直呼快路径在不拿锁的情况下写**（`lift_shim_import`）⇒
+    //   所有访问点都走 `shimNoteCall()` / `shimCalled()` / `shimCallCount()`（`std::atomic_ref`）。
+    //   保留裸字段（⛔ 不改成 `std::atomic`）：`snapshot()` 整份拷贝 `ShimDef`，`std::atomic`
+    //   会删掉拷贝 / 移动；`atomic_ref` 是零结构代价的等价物（先例 `memory.cpp:951`）。
     bool called = false;
     std::uint64_t call_count = 0;
     // ★ 诊断（`LIFT_FRAME_TRACE=1` / `--profile`）：宿主实现自身的墙钟累计（ns）。
     //   ⛔ 不是 guest 块 profile 的一部分；默认 0、默认不计时。
     std::uint64_t ns = 0;
 };
+
+// =====================================================================================
+// ★ B2′：`called` / `call_count` 的**唯一**访问口径。
+//
+// 为什么需要它：AOT 直呼快路径（`lift_shim_import` 的 ClockMs 分支）**不拿 shims 锁**地补这两笔
+// 记账（`prepareLocked` 里的那两笔在快路径上不会发生）⇒ 任何一处"原子写 + 裸读"仍是数据竞争 /
+// 形式化 UB（`AGENTS.md` §12.4 R12 的同类）。⇒ 写只经 `shimNoteCall()`、读只经
+// `shimCalled()` / `shimCallCount()`。
+//
+// `relaxed` 够用的理由：这两个字段只是计数 / 布尔，不是同步点；`--profile` 的采样相位允许 ±1 的读偏
+// （今天也已经允许：`aot_run.cpp` 读的是同一份计数器）。
+// =====================================================================================
+inline void shimNoteCall(const ShimDef& d) {
+    std::atomic_ref<bool>(const_cast<bool&>(d.called)).store(true, std::memory_order_relaxed);
+    std::atomic_ref<std::uint64_t>(const_cast<std::uint64_t&>(d.call_count))
+        .fetch_add(1u, std::memory_order_relaxed);
+}
+inline bool shimCalled(const ShimDef& d) {
+    return std::atomic_ref<bool>(const_cast<bool&>(d.called)).load(std::memory_order_relaxed);
+}
+inline std::uint64_t shimCallCount(const ShimDef& d) {
+    return std::atomic_ref<std::uint64_t>(const_cast<std::uint64_t&>(d.call_count))
+        .load(std::memory_order_relaxed);
+}
 
 class ShimRegistry {
 public:
@@ -172,6 +207,17 @@ public:
     //   ★ 这就是"为什么 `lift_shim` 仍然可以拿它当唯一来源"：索引**不是**第二份真源。
     const ShimDef* byStubEa(std::uint32_t ea) const;
     const ShimDef* byId(std::uint32_t id) const;
+    // ★ B2′（AOT 生成期直呼）：按 **PE 导入序号** 取登记项。
+    //   `import_defs_[i]` = `bind()` 第 i 个导入分到的登记项（= `PeImage::imports[i]`，见 bind 的
+    //   遍历序）。生成期写进 IR 的 idx 就是 `PeImage::imports` 的下标 ⇒ 两边**只有这一个**共同输入。
+    //   返回 nullptr 的三种情形：还没 bind / idx 越界 / 该导入没登记 ⇒ 调用方回退到"返回槽值"
+    //   （= 今天 `call [IAT]` 读槽 → `lift_dyn` 未命中**原样返回**的契约）。
+    //   ★ `bind()` 之后这张表**不再改**（`addRuntime` 只 push_back `defs_`，不碰它）⇒ 读它不需要锁；
+    //     `def` 指向 `defs_`（deque，引用稳定）⇒ 指针在 `addRuntime` 之后仍然有效。
+    const ShimDef* byImportIndex(std::uint32_t idx) const {
+        return idx < import_defs_.size() ? import_defs_[idx] : nullptr;
+    }
+    std::uint32_t importCount() const { return static_cast<std::uint32_t>(import_defs_.size()); }
     // ★ 方案 C：返回 id 而不是指针（feeder 线程不能被主线程的 addRuntime 扩容弄成悬垂）。
     std::uint32_t idForStub(std::uint32_t ea) const;  // 0 = 没有
     // ★ 诊断（只读计数器，⛔ 不参与任何判定）：`byStubEa` / `idForStub` 走**慢路径**（线性扫描）的次数。
@@ -232,6 +278,10 @@ private:
     //     与旧实现逐字相同的线性扫描）。
     // =================================================================================
     std::vector<std::uint32_t> slot_index_;
+    // ★ B2′：`import_defs_[i]` = `bind()` 第 i 个导入分到的登记项（遍历序 = `PeImage::imports`）。
+    //   bind 之后**不再改**（`addRuntime` 不追加）⇒ 读它不需要锁（见 `byImportIndex()`）。
+    //   空表 / idx 越界 ⇒ `byImportIndex()` 返回 nullptr（调用方回退"返回槽值"）。
+    std::vector<const ShimDef*> import_defs_;
     // 在 bind() / configureStubPage() 的**末尾**调（都在锁内）：按 `defs_` 重建整张表。
     void rebuildSlotIndexLocked();
     // 登记期断言（**响亮停**）：`stub_ea == 0 || (stub_ea 在 [page, page+slots*4) 且 4 字节对齐)`。

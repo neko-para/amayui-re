@@ -4708,6 +4708,40 @@ const MUTATIONS = [
   //     `saved.fail/finish/quit/profile/at/delay` 全部被接受（成员表不是门面；render 能改 Run 终态）。
   //   ★ 红点 = `plugin/render-stored-runctx-rejected`（夹具的 `accepted:` 列表非空 ⇒ render false）。
 
+  // ── B2′（2026-11-29）：导入直呼的 `idx` 错一位 ──────────────────────────────────────────────
+  //   ★ 这一类错长什么样：发射器把 `PeImage::imports` 的下标写成 `idx + 1` ⇒ 生成物去直呼**下一个**
+  //     导入的 shim（运行期 `byImportIndex(idx)` 拿到错的登记项）。后果是"调错 Win32 函数"，但在
+  //     真实模块里往往**不立刻崩**（前几个导入都是 stdcall 0 参的时钟族）⇒ 只能靠形状 / 差分抓。
+  //   ★ 红点 = `lift-shim-import` 的组 1：IR 文本断言 `i32 7` 不成立（并打出实际印出的 idx）。
+  {
+    file: 'apps/emulator-lift/src/aot/lift_gen_emit.cpp',
+    from: 'i32c(import_index)',
+    to: 'i32c(import_index + 1u)',
+    guard: 'ctest:lift-shim-import',
+    ctest: 'lift-shim-import',
+    buildDir: 'apps/emulator-lift/out',
+    buildTarget: 'lift-shim-import',
+    what:
+      '发射器把 import_index 写成 index+1 ⇒ `lift-shim-import` 的 IR 文本断言红（直呼了错 shim）',
+  },
+  // ── B2′ / C（2026-11-29）：快路径的 `def->fast` 前提被短路 ────────────────────────────────────
+  //   ★ 这一类错长什么样：把 `def->fast == ClockMs` 改成恒真（只留 `liftShimClockFast && clock`）⇒
+  //     **任何**有实现的导入都会走"全内联时钟"：`take_control` 导入被当成无参 stdcall 时钟执行，
+  //     EAX/ESP/EIP 全错、`shim` 的副作用整段丢失。真实模块里前几个导入恰好是时间族 ⇒ 不崩、只是
+  //     静默错（这正是必须有一个"前提守卫"的理由）。
+  //   ★ 红点 = `lift-shim-import` 的 take_control / generic-argc1 两组差分（EAX/ESP/EIP 不同）。
+  {
+    file: 'apps/emulator-lift/src/runtime/lift_abi.cpp',
+    from: 'lift::liftShimClockFast && def->fast == lift::FastShim::ClockMs && cpu.clock != nullptr',
+    to: 'lift::liftShimClockFast && cpu.clock != nullptr',
+    guard: 'ctest:lift-shim-import',
+    ctest: 'lift-shim-import',
+    buildDir: 'apps/emulator-lift/out',
+    buildTarget: 'lift-shim-import',
+    what:
+      '快路径的 `def->fast == ClockMs` 前提被短路（任何有实现的导入都走全内联时钟）⇒ ' +
+      '`lift-shim-import` 的 take_control / generic-argc1 差分红',
+  },
 ];
 
 let mutationRunSeq = 0;

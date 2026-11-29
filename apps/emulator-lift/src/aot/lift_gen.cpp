@@ -252,6 +252,10 @@ struct Options {
     //     断言的是"派发序列 / call 后 esp 与 [esp]"—— 那是 S7 **故意改变**的形状。让那些夹具
     //     继续跑旧形状（它们自己的判据一字不改），S7 的形状由 `lift-s7-structured` + AOT 臂覆盖。
     bool s7 = true;
+    // ★ B2′（2026-11-29）：`call [IAT 槽]` 的**生成期**直呼（缺省开；`--no-shim-import` 关）。
+    //   与 `s7` **正交**：关掉时生成物与今天逐字节相同（回退面 + 「关档全文相等」的机械判据）。
+    //   ⛔ 不打开 `LIFT_S7_IAT`、不链 shim 注册链：这张表**只**从 `PeImage::imports` 建。
+    bool shim_import = true;
     // =================================================================================
     // ★ AOT 拆分（`.tmp/aot/irsplit/design.md`）：`--split N` + `--out-dir DIR`。
     //   · 缺省 **1** = 今天的单份路径，`--out` 一字不变（逐字节同产物）。
@@ -333,6 +337,8 @@ void usage() {
         "  --dump-blocks <file>  read-only coverage readout: `start EA / byte length / instruction count` per final block (ascending text; does not change .ll / dispatch table)\n"
         "  --no-s7               disable S7 one-to-one structural translation (default on): back to the shape before D55\n"
         "                        (every call/ret goes back through the trampoline; protocol-shape fixtures use it)\n"
+        "  --no-shim-import      disable B2' `call [IAT slot]` -> `@lift_shim_import` (default on; output is then\n"
+        "                        byte-identical to before this mechanism; orthogonal to --no-s7)\n"
         "  --max-components N    component count limit (exceeding => exit code 2; default unlimited)\n"
         "  --verbose             per-component readout\n"
         "  --quiet               suppress non-error progress/accounting output (errors, guard failures and the\n"
@@ -3672,6 +3678,10 @@ int main(int argc, char** argv) {
             opt.close_calls = false;
         } else if (a == "--no-s7") {
             opt.s7 = false;
+        } else if (a == "--no-shim-import") {
+            // ★ B2′ 的正交回退面（生成期）：关掉 ⇒ `call [IAT 槽]` 的原形状（读槽 + `lift_dyn`）
+            //   ⇒ 生成物与改动前**逐字节相同**（与 `--no-s7` 同一口径）。
+            opt.shim_import = false;
         } else if (a == "--no-close-stores") {
             opt.close_stores = false;
         } else if (a == "--max-components") {
@@ -3979,6 +3989,15 @@ int main(int argc, char** argv) {
     }
     gen_structure.shim_begin = layout.shim_page;
     gen_structure.shim_end = layout.shim_page + layout.shim_slots * 4u;
+    // ★ B2′（2026-11-29）：`槽 EA → PeImage::imports 下标`。
+    //   **无条件**从 PE 导入表建（与 `LIFT_S7_IAT` 无关、不碰 `ShimRegistry`）：`parsePeImage`
+    //   本来就在 OFF 档跑，运行期 `bind()` 按**同一条** `img.imports` 顺序分槽 ⇒ 下标就是槽序号。
+    //   ⛔ 不要在这里查 shim / 判 fast：生成期只需要"这是不是导入槽 + 第几个"。
+    for (std::size_t i = 0; i < image.imports.size(); ++i) {
+        gen_structure.import_slots.emplace(image.image_base + image.imports[i].iat_rva,
+                                           static_cast<std::uint32_t>(i));
+    }
+    gen_structure.enable_shim_import = opt.shim_import;
     // ★ 构建期库内建表 → 发射器的唯一输入（EA → 内建名）。表已经过 PE pin + 单元根两条硬校验。
     for (const IntrinsicEntry& e : intrinsics.entries) {
         gen_structure.intrinsic_roots.emplace(e.ea, e.builtin);

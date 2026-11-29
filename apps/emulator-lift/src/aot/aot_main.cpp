@@ -143,6 +143,10 @@ void usage() {
         "  --frame-log             每次 Present 打一行帧号 + guest 后缓冲哈希（缺省关）\n"
         "  --region-log            启动 readout 末尾追加 guest 区域表（缺省关；需 --log-level info）\n"
         "  --no-intrinsics         关掉构建期库内建闸门（缺省 = 开；只给 A/B 与诊断）\n"
+        "  --no-shim-import        关掉 B2′ 导入直呼（运行期：每条直呼都退回\"读槽 + trampoline\"，\n"
+        "                          执行与改动前等价；生成物不变。A/B 用）\n"
+        "  --no-shim-clock-fast    关掉 ClockMs 快路径（仍直呼，但返回桩 EA ⇒ 走 trampoline 跑 shim；\n"
+        "                          同一二进制内的 A/B，IR 不变）\n"
         "  --user-run              标记「用户本人正在体验」：写机器级体验锁；杀进程前先看这里（缺省关）\n"
         "\n"
         "★ 控制层（缺省不启动；需显式 --control-root）：\n"
@@ -593,6 +597,13 @@ int main(int argc, char** argv) {
         } else if (a == "--no-intrinsics") {
             // ★ 构建期库内建（v1：`_memcpy`）只关运行期闸门（A/B 与诊断）。缺省 = 开。
             run_opts.no_intrinsics = true;
+        } else if (a == "--no-shim-import") {
+            // ★ B2′（运行期）：每条导入直呼都"返回槽值" ⇒ 交回 trampoline 裁决（= 改动前的执行面）。
+            //   ⛔ 生成物不变：要"生成也回到今天"用 `lift-gen --no-shim-import`（构建期决定）。
+            lift::liftShimImportOff = true;
+        } else if (a == "--no-shim-clock-fast") {
+            // ★ M2 的同一二进制 A/B：仍直呼，但 ClockMs 快路径关掉 ⇒ 返回桩 EA ⇒ trampoline 跑 shim。
+            lift::liftShimClockFast = false;
         } else if (a == "--present") {
             if (!needValue("--present", &present_mode)) return 2;
         } else if (a == "--control-root") {
@@ -1653,6 +1664,22 @@ int main(int argc, char** argv) {
         std::fflush(stdout);
     }
     host.printRunSummary(r, stdout, readout_detail);
+    // ★ B2′（2026-11-29）：**一次性**读数（⛔ 不周期打；`AGENTS.md` §12.8-3 允许一次性输出）。
+    //   缺省档也打这一行：它是"导入直呼真的被走到 / 回退到哪"的唯一读面，收口后没有第二个观测点。
+    //   · `fast`     = ClockMs 快路径（完全在宿主里跑完，没进 trampoline）
+    //   · `generic`  = 命中表但返回桩 EA（交回 trampoline 跑 shim + 后置段）
+    //   · `fallback` = 没命中 / 槽值被改写 / `--no-shim-import` ⇒ 返回**槽值**
+    //   · `timers_max` / `timer_fires` = 快路径判定点上定时器的峰值 / 其中"已到期"的次数
+    //     （决定要不要把 `timers.empty()` 闸门换成 `earliestTimerDue() <= now` 判据）
+    {
+        const lift::ShimImportReadout si = lift::shimImportReadout();
+        std::printf("shim-import: fast=%llu generic=%llu fallback=%llu timers_max=%llu timer_fires=%llu\n",
+                    static_cast<unsigned long long>(si.fast),
+                    static_cast<unsigned long long>(si.generic),
+                    static_cast<unsigned long long>(si.fallback),
+                    static_cast<unsigned long long>(si.timers_max),
+                    static_cast<unsigned long long>(si.timer_fires));
+    }
     if (r.reason == lift::aot::AotStop::DecodeError) {
         // ★ "EA 不在表里 / 不是 shim" 这一类**必须**在 stderr 上也响亮一次（stdout 的摘要可能被管道吞）。
         std::fprintf(stderr, "emulator-lift-aot: ⛔ 停在一个派发表里没有的 EA：%s\n", r.detail.c_str());

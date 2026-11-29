@@ -63,6 +63,7 @@
 //   先 flush 掉 ⇒ 观测点看到的 `insns` 精确；`rep` 按 1 条算（与解释器同一口径）。
 #include "aot/lift_gen_emit.h"
 #include "aot/aot_hook_ea.h"  // 脚本 VM 的 3 个派发点（注入 `@lift_instr_hook` 的唯一判据）
+#include "aot/lift_iat.h"     // `absoluteSlotEa`（"纯绝对地址"的唯一判据；B2′ 与 IatModel 共用）
 
 #include <algorithm>
 #include <cstdint>
@@ -2009,19 +2010,60 @@ void FnEmit::emitTailCallTo(std::uint32_t owner_root, std::uint32_t target) {
 void FnEmit::emitCall(const Insn& in) {
     const std::uint32_t ret = in.ea + in.length;
     const Operand& op = in.op0();
-    // ★ 先读目标（`call [esp+x]` 依赖压栈前的 ESP；与 exec_control.cpp 同序），再压栈。
-    std::string dyn;
-    if (op.kind != OpKind::Imm) dyn = readValue(op);
-    pushValue(i32c(ret));
-    flushRegs();  // 块出口（E2/S2）：`pushValue` 刚改过 ESP ⇒ 必须在宿主调用 / `ret` 之前写回 `%st`
-    // ---- 间接 `call reg/mem`：查派发表 + 进目标（⛔ 不回宿主主循环）----
-    //   ★ 进入目标是**真尾调用**（在 `lift_dyn` 内部 `return fn(...)`）；但本调用点本身是
-    //     **普通 `call`**（返回值 `%r` 要用来做 resume 判据）—— 见下面 D3 的注释。
+    // ★ S7 / B2′：`call` 只有两大类 —— 静态目标（`Imm`）与间接（`reg` / `mem`）。
+    //   ★ 先读目标（`call [esp+x]` 依赖压栈前的 ESP；与 exec_control.cpp 同序），再压栈。
+    //     B2′ 的唯一例外：命中 PE 导入槽的**纯绝对** `call [slot]` 在**压栈之后**由宿主读槽
+    //     （`lift_shim_import`）⇒ 这里不发那次 load（省 3 条 IR 语句 + 一次访存）。
+    //     "压栈前读"与"压栈后读"的等价性：槽在镜像的节里、guest 栈顶是 0x70000000（`image.h`
+    //     的 `GuestLayout`）⇒ 槽不在栈区间，压栈写的是 `[esp-4]`，两者不可能相交（设计单 §1.6）。
     if (op.kind != OpKind::Imm) {
         if (!structure_.enabled) {
             // `--no-s7`：回到 D55 之前的形状（目标 EA 交回 trampoline）
+            const std::string dyn = readValue(op);
+            pushValue(i32c(ret));
+            flushRegs();
             add("ret i32 " + dyn);
             ++stats_->s7_call_dispatch;
+            return;
+        }
+        // ★ B2′（2026-11-29）：生成期识别 `call [IAT 槽]`（三条，缺一不可）：
+        //   ① `structure_.enable_shim_import`（`lift-gen --no-shim-import` 的正交回退面）；
+        //   ② 纯绝对 disp（`absoluteSlotEa` —— 与 `IatModel` **同一份**判据：无 base/index、无 fs/gs）；
+        //   ③ 命中 `import_slots`（只从 `PeImage::imports` 建，⛔ 不碰 shim 注册表）。
+        //   命中 ⇒ 发一条直呼；未命中 / 寄存器间接 / vtable / `call eax` ⇒ 原样走 `lift_dyn`。
+        //   ★ 这段**必须**在 `--no-s7` 早退之后（见上）：那条路要用 `dyn`，且 `--no-s7` 的生成物
+        //     必须逐字节不变。
+        std::uint32_t slot_ea = 0;
+        std::uint32_t import_index = 0;
+        bool import_hit = false;
+        if (structure_.enable_shim_import && absoluteSlotEa(op, &slot_ea)) {
+            const auto it = structure_.import_slots.find(slot_ea);
+            if (it != structure_.import_slots.end()) {
+                import_index = it->second;
+                import_hit = true;
+            }
+        }
+        std::string dyn;
+        if (!import_hit) dyn = readValue(op);
+        pushValue(i32c(ret));
+        flushRegs();  // 块出口（E2/S2）：`pushValue` 刚改过 ESP ⇒ 必须在宿主调用 / `ret` 之前写回 `%st`
+        // ★ 脚本 VM 的 3 个派发点：在宿主调用**之前**注入一次钩子（见 `aot_hook_ea.h`）。
+        //   ★ B2′：**两条分支都发**（直呼 / `lift_dyn`），位置与条件不变 ⇒ 钩子不会因为直呼而静默失效。
+        if (isScriptDispatchEa(in.ea)) {
+            add("call void @lift_instr_hook(ptr %cpu)");
+            stats_->used_instr_hook = true;
+            ++stats_->s7_instr_hook_sites;
+        }
+        if (import_hit) {
+            // ★ B2′：一条直呼。参数里的 `import_index` 是 `PeImage::imports` 下标，`slot_ea` 是那个
+            //   IAT 槽（② 的闸门要读它）。续接仍用**既有** `emitCallReturnCheck`（判据一个字没改）：
+            //   宿主返回 resume EA ⇒ 本帧继续；返回桩 EA / 槽值 ⇒ `ret i32` 交回 trampoline 裁决。
+            const std::string r = tmp();
+            add(r + " = call i32 @lift_shim_import(i32 " + i32c(import_index) + ", i32 " +
+                i32c(slot_ea) + ", ptr %st, ptr %cpu)");
+            stats_->used_lift_shim_import = true;
+            ++stats_->s7_call_import;
+            emitCallReturnCheck(r, ret);
             return;
         }
         // ★ D3（2026-11-24）：这里是**普通 `call`**，⛔ 不是 `tail call`。
@@ -2029,14 +2071,6 @@ void FnEmit::emitCall(const Insn& in) {
         //   **不在尾位置**；`tail` 标记会让 IR 的"这个调用点没有 caller 帧"读法的前提不成立
         //   （D53 判据 4 与 D4 放宽的论证都建立在这件事上）。旧标记是错的，已撤回。
         //   ⛔ 不要动 `lift_dyn` **内部**的 `return fn(...)`（那才是真尾调用，见 lift_abi.cpp）。
-        // ★ 脚本 VM 的 3 个派发点：在进 `lift_dyn` **之前**注入一次宿主钩子（见 `aot_hook_ea.h`）。
-        //   这是"某条脚本指令执行前拿到控制权"的唯一入口；`lift_instr_hook` 缺省是 no-op
-        //   （一个 latched bool）。⛔ 不要把它挪进 `lift_dyn`：那会让每次间接跳转都付判定成本。
-        if (isScriptDispatchEa(in.ea)) {
-            add("call void @lift_instr_hook(ptr %cpu)");
-            stats_->used_instr_hook = true;
-            ++stats_->s7_instr_hook_sites;
-        }
         const std::string r = tmp();
         add(r + " = call i32 @lift_dyn(ptr %cpu, ptr %st, i32 " + dyn + ")");
         stats_->used_lift_dyn = true;
@@ -2047,6 +2081,8 @@ void FnEmit::emitCall(const Insn& in) {
         emitCallReturnCheck(r, ret);
         return;
     }
+    pushValue(i32c(ret));
+    flushRegs();  // 块出口（E2/S2）：`pushValue` 刚改过 ESP ⇒ 必须在宿主调用 / `ret` 之前写回 `%st`
     const std::uint32_t target = genBranchTarget(in);
     // ---- 静态目标 ----
     // 宿主 `call` 的条件（D53 + 传递闭包）：caller 可结构化、目标不是 shim 桩、不是钩子点、
@@ -5922,6 +5958,16 @@ std::string emitPrologue(const GenClosureStats& closure, const GenEmitStats* sta
                  static_cast<unsigned long long>(stats->s7_jmp_dispatch),
                  static_cast<unsigned long long>(stats->s7_jcc_tail),
                  static_cast<unsigned long long>(stats->s7_tail_calls));
+    // ★ B2′（2026-11-29）：`call [IAT 槽]` → `@lift_shim_import` 的站点数（按 `.ll` 里**实际发射**的
+    //   站点计；⛔ 不是估值）。★ 只在**非零**时加这一行 ⇒ `--no-s7` / `--no-shim-import` / 无导入
+    //   站点的夹具产物**逐字节不变**（与 `intrinsic_memcpy_sites` 同一手法）。
+    if (stats->s7_call_import != 0) {
+        text += "; B2′ 导入直呼（`call [IAT 槽]` → `@lift_shim_import`）：站点=" +
+                std::to_string(stats->s7_call_import) + "（不再读槽 / 不进 `lift_dyn`）\n";
+        if (!ir_target.quiet) std::fprintf(stderr,
+                     "lift-gen: [B2′ 导入直呼] `call [IAT 槽]` → `@lift_shim_import` 站点=%llu\n",
+                     static_cast<unsigned long long>(stats->s7_call_import));
+    }
     // ★ D14：静态调用闭包的读数写进产物头部 —— 拿到一份 `.ll` 就能看出它收了多少软根、
     //   丢了多少（⛔ 不让"生成了什么"只存在于 stderr 里）。数字全部由输入确定 ⇒ 同输入同字节。
     text += "; 静态调用闭包（D14；--no-close-calls 关）= ";
@@ -6130,6 +6176,13 @@ std::string emitPrologue(const GenClosureStats& closure, const GenEmitStats* sta
     //   guest 内存（"参数里**存的**指针"那一层），与 `lift_one` 同一条理由 —— 一上属性就是
     //   静默数据损坏的许可。
     if (stats->used_lift_dyn) text += "declare i32 @lift_dyn(ptr, ptr, i32)\n";
+    // ★ B2′（2026-11-29）：`lift_shim_import(import_index, slot_ea, st, cpu)` —— AOT 在 `call [IAT 槽]`
+    //   站点**直呼**的那条宿主调用（实现见 `runtime/lift_abi.cpp`；判定顺序见 `lift_abi.h`）。
+    //   ⚠ 声明**无属性**（⛔ `argmemonly` / `readnone` / `nounwind`）：它经由 `cpu->mem` 读写 guest
+    //   内存（"参数里**存的**指针"那一层），并且会改 `cpu` 的 EAX/ESP/EIP 与计数器 ⇒ 与
+    //   `lift_dyn` / `lift_one` 同一条理由，一上属性就是静默数据损坏的许可。
+    if (stats->used_lift_shim_import)
+        text += "declare i32 @lift_shim_import(i32, i32, ptr, ptr)\n";
     // ★ 脚本派发点的宿主钩子（`aot_hook_ea.h` 的 3 个 EA）：无属性（读写 `cpu->mem` 那一层）。
     if (stats->used_instr_hook) text += "declare void @lift_instr_hook(ptr)\n";
     // ★ 检查点 2（D49）：x87 的宿主 helper 与它用到的 LLVM 内建。

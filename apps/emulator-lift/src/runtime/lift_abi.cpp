@@ -17,6 +17,7 @@
 #include "runtime/exec.h"
 #include "runtime/host_services.h"
 #include "runtime/rep_bulk.h"
+#include "runtime/shim_fast.h"
 #include "runtime/shims.h"
 #include "runtime/x86.h"
 #include "runtime/x87_layout.h"
@@ -440,6 +441,50 @@ std::uint32_t liftShimCommon(std::uint32_t id_plus_one, std::uint32_t stub_ea, v
     return cpu.running ? cpu.eip : ::kLiftHalt;
 }
 
+// =========================================================================================
+// ★ B2′ / C：`lift_shim_import` 的**宿主叶子**（唯一一份时钟读数 + 唯一一份收尾）
+// =========================================================================================
+// `lift_now_ms` = `Clock::nowMs()` 的同一次读数（⛔ 不在这里复制时钟公式；`shimTimeGetTime`
+// 走的是同一个 `Clock::nowMs()`，两条路只在"谁调用它"上不同）。
+//   ★ 为什么必须是**本 TU** 的 static：`LIFT_AOT_LTO_ABI=ON` 只把 `lift_abi.cpp` 编成 bitcode
+//     （`CMakeLists.txt` 的 LTO_ABI 那条）⇒ 只有本 TU 的叶子才可能被内联进 8 份 IR；
+//     `shims/*.cpp` 不在 LTO 单元（`LIFT_AOT_LTO_RUNTIME=OFF`）。放这里 ⇒ 单调用点 + 同 TU，
+//     `-O2` 的 TU 内内联把那次调用开销结构性地消掉（不需要 `always_inline`）。
+//   ★ 匿名 namespace 的 static（不是 `extern "C"`）：生成物**不需要** `declare`，ABI 面不扩大。
+std::uint32_t lift_now_ms(lift::X86& cpu) { return cpu.clock->nowMs(); }
+
+// 快路径的收尾 = **逐字照** `invokePrepared` 的 `timeGetTime` 那一回合（`shims.cpp:652-670`）：
+//   EAX = shim 的 `call.result`（= `nowMs()`）、ESP += 4（stdcall 0 参 ⇒ 只弹返回地址）、
+//   EIP = 返回地址（它的值 = shim 返回值 = `cpu.eip`）。
+//   ★ 为什么还要写 `cpu.r[0]` / `cpu.r[4]`：非别名调用方（夹具 / 音频 feeder）里 `cpu` 与 `st`
+//     是两份对象，而今天的 `liftShimCommon` 会把整块回读进 `st`（并已经在 `cpu` 上写过 EAX/ESP）
+//     ⇒ 下一个 shim 调用的 `liftRegsToCpu` 拿到的必须是同一份值。别名的 AOT 臂上这是同地址的
+//     两次 store，代价 ≈0。
+//   ⛔ 不写 EFLAGS / 其余 6 个 GPR：`shimTimeGetTime` 只写 `call.result`，其余在今天的整块回读里
+//     也是恒等搬运（`liftRegsToCpu` → `liftCpuToRegs`）。
+//   ⛔ 不写任何 guest 内存（`timeGetTime` 没有出参）；`[esp]` 只**读**一次。
+std::uint32_t lift_clock_ms_fast(lift::X86& cpu, LiftRegs& st) {
+    const std::uint32_t ms = lift_now_ms(cpu);
+    const std::uint32_t ret = cpu.mem->rd32(st.r[4]);  // = `[esp]`（`invokePrepared` 的第一条）
+    st.r[0] = ms;                                      // EAX
+    st.r[4] = st.r[4] + 4u;                            // ESP：stdcall 0 参 ⇒ 只弹返回地址
+    cpu.r[0] = st.r[0];
+    cpu.r[4] = st.r[4];
+    cpu.eip = ret;
+    return ret;  // = `abi.cpp` 老路的 `cpu.running ? cpu.eip : kLiftHalt` 里的那个 eip
+}
+
+// 定时器闸门的**只读读数**（⛔ 不是闸门真源：定时器触发逻辑的唯一实现仍在 `aot_run.cpp`）。
+// 只在"快路径因为 timers 非空而回退"时读一次，用来回答"闸门要不要改成 due 判据"。
+bool anyTimerDue(const lift::X86& cpu) {
+    if (cpu.clock == nullptr) return false;
+    const std::uint64_t now = cpu.clock->now100ns();
+    for (const lift::GuestTimer& t : cpu.shim.timers) {
+        if (t.due_100ns <= now) return true;
+    }
+    return false;
+}
+
 }  // namespace
 
 extern "C" std::uint32_t lift_shim(std::uint32_t stub_ea, void* st, void* cpu_ptr) {
@@ -450,6 +495,113 @@ extern "C" std::uint32_t lift_shim_id(std::uint32_t id_plus_one, std::uint32_t s
                                       void* cpu_ptr) {
     return liftShimCommon(id_plus_one, stub_ea, st, cpu_ptr);
 }
+
+// ---------------------------------------------------------------------------------------
+// ★ B2′（2026-11-29）：`lift_shim_import` —— AOT 在 `call [IAT 槽]` 站点**直呼**的那一条
+//
+// 判定顺序（**照设计单 §3.1**，每一步对应今天的一个行为；⛔ 不要重排）：
+//   ⓪  调用方契约（空指针 ⇒ `_Exit(4)`，与 `liftShimCommon` 同一档）。
+//   ⓪′ 内存没装配 ⇒ 与 `lift_dyn` 同一个响亮停（今天读槽会在 `cpu.mem->rd32` 那里炸）。
+//   ①  表没建 / idx 越界 / 关档 ⇒ **返回槽值**（= 今天 `call [IAT]` → `lift_dyn(槽值)` 未命中的契约）。
+//   ②  槽值 != 这个导入的桩 EA ⇒ **返回槽值**（`call [IAT]` 是真间接调用；交回同一段 trampoline 裁决）。
+//      ★ 静态证明（`.tmp/iat-static/report.md`）显示 AGE.EXE 的 guest 代码 0 处写 IAT 槽 ⇒ 这一格
+//        今天恒等；它保留的唯一理由是"漂了就退化成逐位等价的回退"，运行期一行 `-D` 就能关。
+//   ③  `fn == nullptr` ⇒ 返回桩 EA（交回 trampoline 走 `invokeById` 的同一条 `trapUnimplemented`）。
+//   ④  ClockMs 快路径（5 个前提全成立才走）：**完全在宿主里执行完**并返回 resume EA。
+//   ⑤  其余一律返回桩 EA（交回 trampoline 跑 shim + 后置段；⛔ 不在这里执行 shim）。
+//
+// ⛔ 不拿 shims 锁；⛔ 不改 `liftShimCommon`（解释器臂 / 老的 `lift_shim` 路径逐字不变）。
+// ---------------------------------------------------------------------------------------
+bool lift::liftShimImportOff = false;
+bool lift::liftShimClockFast = true;
+
+namespace {
+std::atomic<std::uint64_t> g_importFast{0};
+std::atomic<std::uint64_t> g_importGeneric{0};
+std::atomic<std::uint64_t> g_importFallback{0};
+std::atomic<std::uint64_t> g_importTimersMax{0};
+std::atomic<std::uint64_t> g_importTimerFires{0};
+
+// 峰值更新（只增；`compare_exchange` 循环在手算的"更大的值"上，没有别的写者会降它）。
+void noteTimersMax(std::uint64_t n) {
+    std::uint64_t prev = g_importTimersMax.load(std::memory_order_relaxed);
+    while (n > prev && !g_importTimersMax.compare_exchange_weak(prev, n, std::memory_order_relaxed)) {
+    }
+}
+}  // namespace
+
+extern "C" std::uint32_t lift_shim_import(std::uint32_t import_index, std::uint32_t slot_ea, void* st,
+                                         void* cpu_ptr) {
+    if (!cpu_ptr || !st) {
+        // ⛔ 不静默：这是调用方的编程错误（生成物只该递有效状态）
+        std::fprintf(stderr, "[lift_shim_import] 调用方传了空指针（cpu=%p st=%p idx=%u slot=%08X）\n",
+                     cpu_ptr, st, import_index, slot_ea);
+        std::fflush(stderr);
+        std::_Exit(4);  // 宿主自身 bug（与 lift_shim / lift_dyn 同一档退出码）
+    }
+    lift::X86& cpu = *static_cast<lift::X86*>(cpu_ptr);
+    LiftRegs& st_ = *static_cast<LiftRegs*>(st);
+    // ⓪′ 与 `lift_dyn` 同一个响亮停（今天 `call [IAT]` 的 `load` 也会在这里炸）
+    if (cpu.mem == nullptr) {
+        std::fprintf(stderr, "[lift_shim_import] cpu.mem == nullptr（idx=%u slot=%08X）⇒ 响亮停\n",
+                     import_index, slot_ea);
+        std::fflush(stderr);
+        if (cpu.running) {
+            cpu.running = false;
+            cpu.stop_why = "lift_shim_import: 宿主没有装配 guest 内存";
+        }
+        return ::kLiftHalt;
+    }
+    // ① 表没建 / idx 越界 / 运行期关档（`--no-shim-import`）⇒ 返回槽值
+    const lift::ShimDef* def =
+        (!lift::liftShimImportOff && cpu.shims != nullptr) ? cpu.shims->byImportIndex(import_index)
+                                                          : nullptr;
+    if (def == nullptr) {
+        g_importFallback.fetch_add(1u, std::memory_order_relaxed);
+        return cpu.mem->rd32(slot_ea);
+    }
+    // ② 槽值一致性闸门（唯一的等价性载体）：槽里不是这个导入的桩 ⇒ 这是一次真间接调用
+    const std::uint32_t slotv = cpu.mem->rd32(slot_ea);
+    if (slotv != def->stub_ea) {
+        g_importFallback.fetch_add(1u, std::memory_order_relaxed);
+        return slotv;
+    }
+    // ③ 没有实现 ⇒ 把桩 EA 交回（trampoline 的 `invokeById` 会走同一条 trap；⛔ 不在这里计数
+    //   `call_count`：`invokeById` 会记，重复就是双计）
+    if (def->fn == nullptr) {
+        g_importGeneric.fetch_add(1u, std::memory_order_relaxed);
+        return def->stub_ea;
+    }
+    // ④ 时钟快路径的 5 个前提（缺一 ⇒ 回 ⑤ 的通用路，逐项对应今天的某一个行为）
+    if (lift::liftShimClockFast && def->fast == lift::FastShim::ClockMs && cpu.clock != nullptr) {
+        // 定时器闸门（设计单 §1.5）：定时器的触发点在 trampoline 的块边界（`aot_run.cpp` 的 ⑤）
+        // ⇒ 有定时器就不绕开，否则"无派发循环"里的定时器会饿死。
+        if (cpu.shim.timers.empty()) {
+            g_importFast.fetch_add(1u, std::memory_order_relaxed);
+            // ★ 记账：快路径绕开了 `invokeById` ⇒ `prepareLocked` 那两笔必须在这里补上（且只在这里）。
+            lift::shimNoteCall(*def);
+            return lift_clock_ms_fast(cpu, st_);
+        }
+        // 只读读数（⛔ 不是闸门）：timers 常驻吗？其中真的有到期的吗？
+        noteTimersMax(cpu.shim.timers.size());
+        if (anyTimerDue(cpu)) g_importTimerFires.fetch_add(1u, std::memory_order_relaxed);
+    }
+    // ⑤ 通用路：返回桩 EA ⇒ `%r != resume` ⇒ `ret i32 <桩 EA>` ⇒ trampoline ⇒ `lift_shim_id`
+    g_importGeneric.fetch_add(1u, std::memory_order_relaxed);
+    return def->stub_ea;
+}
+
+namespace lift {
+ShimImportReadout shimImportReadout() {
+    ShimImportReadout r;
+    r.fast = g_importFast.load(std::memory_order_relaxed);
+    r.generic = g_importGeneric.load(std::memory_order_relaxed);
+    r.fallback = g_importFallback.load(std::memory_order_relaxed);
+    r.timers_max = g_importTimersMax.load(std::memory_order_relaxed);
+    r.timer_fires = g_importTimerFires.load(std::memory_order_relaxed);
+    return r;
+}
+}  // namespace lift
 
 // ---------------------------------------------------------------------------------------
 // ⑤ lift_dyn —— S7 的动态入口（间接 jmp / 间接 call）：查派发表 + **尾调用**进目标

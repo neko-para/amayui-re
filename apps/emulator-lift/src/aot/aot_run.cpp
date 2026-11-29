@@ -897,7 +897,7 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
             //     `D3D9::Present`（300 次）会拿到 0–1 个样本 ⇒ 它那一行的"总量"整块失真。
             const bool shim_sample =
                 prof_.on && def != nullptr &&
-                ((def->call_count + 1u) % AotProfile::kShimStride) == 0;
+                ((lift::shimCallCount(*def) + 1u) % AotProfile::kShimStride) == 0;
             std::uint64_t shim_t0 = 0;
             if (shim_sample) {
                 shim_t0 = profileTicks();
