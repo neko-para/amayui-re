@@ -160,7 +160,7 @@ quickjs-ng 的 quickts E1 补丁（纯类型擦除），补丁口径见
 |---|---|---|
 | `save` | `slot` (number)、`expect` (string[] 或逗号串)、可选 `saveDir` (string，相对 appdata 根)、`timeoutMs` (number)、`precheck` (boolean，缺省 true；false = 跳过存档文件前置检查) | `routes/load-save.ts`（库 = `lib/save.ts`） |
 | `field.point-visible` | `on` (bool / `0|1` / `"true"|"false"`，缺省 false)、`types` (hex 串 `"1f,20"` 或数组)、`diag` (bool，缺省 false)；旧配置里的 `static` / `poll` **无害忽略** | `field-point-visible.ts`（plugin 根） |
-| `adv` | `bg`/`fg`/`rubyFg`（色）、`size`/`rubySize`（字号覆盖）、`hover`（`0`/`1`）、`rect`（`{x,y,w,h}` 覆盖）、`bgPad`（0..24）、`bgInsetLeft`（0..24，缺省 5）、`wrapMargin`（0..256）、`bgWidth`（`"area"` 缺省 / `"bbox"`）、`bgLines`（1..3，缺省 3）、`pua`（`"dash"` 缺省 / `"strip"`）；细节见 `adv-jp-hover.ts` 一节 | `adv-jp-hover.ts`（plugin 根） |
+| `adv` | `bg`/`fg`/`rubyFg`（色）、`size`/`rubySize`（字号覆盖）、`hover`（`0`/`1`）、`rect`（`{x,y,w,h}` 覆盖）、`bgPad`（0..24）、`bgInsetLeft`（0..24，缺省 15）、`wrapMargin`（0..256）、`bgWidth`（`"area"` 缺省 / `"bbox"`）、`bgLines`（1..3，缺省 3）、`pua`（`"dash"` 缺省 / `"strip"`）；细节见 `adv-jp-hover.ts` 一节 | `adv-jp-hover.ts`（plugin 根） |
 | `settings.schema` | **保留域（机器写，⛔ 人不用手改）**：key = 插件域 id；值 = `{owner?, title, live, entries}`（`owner` = 插件名，可缺省） | 写 = `lib/settings.ts` 的 `registerSettings`；读 = `scripts/ui/settings-page.js` |
 
 - ★ **scenario 路由**（`routes/scenario-*.ts`）**硬编码**槽位 / 落点：⛔ 不读配置域、⛔ 不吃
@@ -208,18 +208,19 @@ quickjs-ng 的 quickts E1 补丁（纯类型擦除），补丁口径见
   预加载的 ADV 索引（`--overlay-index <dir>`；索引由 `pnpm tools adv-overlay-index` 生成，⛔ 不入库）。
   **不给** `--overlay-index` 时宿主按 exe 目录 / 编译期根自动找 `dist/adv-overlay`（命中打一行
   `--overlay-index ⇒ <path>`；都不在 ⇒ `ctx.patch.available=false`，插件静默不显示、不崩）。
-- **背景：水平盖引擎文本区、高度固定 3 行、顶边贴第一行墨迹顶、左沿右收 5 px**（2026-11-29 用户反馈后改）：
+- **背景：水平盖引擎文本区、高度固定 3 行、顶边 = 第一行行顶（含 ruby 预留）、左沿右收 15 px**（2026-11-29 用户反馈后改）：
   - **水平**（`adv.bgWidth`，缺省 `"area"`）= 层的**引擎文本区** ∪ 本帧墨迹外包：
     左边界 = **`layer.x`**（⛔ 不是 `layer.x + originX` —— 中文补丁把行首的「」排成半角，引擎把它画到
     文本原点**以左**：SAVE02 第 0 页实测中文墨迹 **214** < 文本原点 226，日文 bbox 的 218 会漏出它）；
     右边界 = `layer.x + textRight`（`0x1c1` 的宽拷贝；缺字段 ⇒ 层宽 `w`）。居中模式（层 8）文本在层内
     居中、两边都可能被中文撑出去 ⇒ 取层矩形本身。`"bbox"` = 旧行为（只包日文墨迹 + ruby）。
-  - **左沿右收**（`adv.bgInsetLeft`，0..24，缺省 **5**）：`x += 5`、`w -= 5` ⇒ 左边界向右、**右边界 /
+  - **左沿右收**（`adv.bgInsetLeft`，0..24，缺省 **15**）：`x += 15`、`w -= 15` ⇒ 左边界向右、**右边界 /
     高度都不动**。`area` 的左沿本来是窗口左沿（`layer.x` = 190），会把 ADV 窗口自己的左边框一起盖住；
-    右收 5 px 后左沿 = **195**，仍盖得住中文最左墨迹 214。`"bbox"` 模式**同样应用**（不让两种口径
-    语义分叉），但背景永远不推进墨迹里（`bbox` 左沿 = `ink.x - bgPad` ⇒ `bgPad < 5` 时只吃掉余量）。
-  - **高度固定 3 行**（`adv.bgLines`，1..3，缺省 **3**）：`y = 第一行墨迹顶`（有 ruby = ruby 顶，
-    没有 = 正文顶；**⛔ 不加顶部 padding**）、`h = bgLines × 统一行高 + bgPad`（`bgPad` 只做**底部**
+    右收 15 px 后左沿 = **205**，仍盖得住中文最左墨迹 214（余量 9 px）。`"bbox"` 模式**同样应用**（不让两种口径
+    语义分叉），但背景永远不推进墨迹里（`bbox` 左沿 = `ink.x - bgPad` ⇒ `bgPad < 15` 时只吃掉余量）。
+  - **高度固定 3 行**（`adv.bgLines`，1..3，缺省 **3**）：`y = 第一行行顶`（= 主文本顶 − ruby 预留；
+    **有 ruby / 没有 ruby 都是同一条线** —— ⛔ 不取"首行墨迹顶"，那会在无 ruby 时低 12 px）、
+    `h = bgLines × 统一行高 + bgPad`（`bgPad` 只做**底部**
     余量）。底超出层文本区底（`textBottom`：层 1 = 702，正好在窗口底框 703 之上）⇒ **压缩高度**，
     ⛔ 不整块上移（上移会重新露出顶部空隙、三行页还会盖到窗口上边框）。1 / 2 行的页也按 3 行画。
   - **落字口径**：主文本**从行顶开始**，振假名画在行顶**上方**（`rubySize + RUBY_GAP`，即 12 px）；
@@ -257,11 +258,11 @@ quickjs-ng 的 quickts E1 补丁（纯类型擦除），补丁口径见
   `--jp-font` 仍是这个参数的别名（旧脚本 / 旧命令行不坏）。
 
 - **配置域 `adv`**（`<--appdata>/plugin-config.json`；颜色 / 字号 / 折行 / 背景 + 显式矩形覆盖）：
-  `{"version":1,"domains":{"adv":{"bg":"#000000CC","fg":"#F0F0F0","rubyFg":"#F0F0F0","rubySize":12,"hover":0,"bgPad":8,"bgInsetLeft":5,"wrapMargin":0,"bgWidth":"area","bgLines":3,"pua":"dash"}}}`。
+  `{"version":1,"domains":{"adv":{"bg":"#000000CC","fg":"#F0F0F0","rubyFg":"#F0F0F0","rubySize":12,"hover":0,"bgPad":8,"bgInsetLeft":15,"wrapMargin":0,"bgWidth":"area","bgLines":3,"pua":"dash"}}}`。
   `bg` / `fg` / `rubyFg` 收 `#RRGGBB` 或 `#RRGGBBAA`（alpha 由 renderer 合成）；非法值 ⇒ warn + 缺省。
   `rubySize` = 振假名字号（4..64；缺省 12）。`hover`：`0`（缺省）= 鼠标命中才画，`1` = 跳过命中检查、
   每帧都画（诊断 / 截图口）。`bgPad` = 背景**左右 / 底部**余量（0..24；缺省 8；⛔ 不用于顶部）。
-  `bgInsetLeft` = 背景**左沿右移**（0..24；缺省 5；`0` = 贴回层左沿）。
+  `bgInsetLeft` = 背景**左沿右移**（0..24；缺省 15；`0` = 贴回层左沿）。
   `bgWidth` = 背景水平口径（`"area"` 缺省 = 引擎文本区；`"bbox"` = 旧行为：只包日文墨迹）；
   `bgLines` = 背景**固定**几行（1..3；缺省 3；1/2 行的页也按它画）。
   `pua` = `U+E000`–`U+E003` 的显示档：`"dash"`（缺省）= 每个画一个 `―`（U+2015）；
