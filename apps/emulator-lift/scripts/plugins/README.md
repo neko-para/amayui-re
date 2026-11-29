@@ -201,18 +201,31 @@ quickjs-ng 的 quickts E1 补丁（纯类型擦除），补丁口径见
 
 ### `adv-jp-hover.ts`：ADV 日文原文 hover 叠层（用户面）
 
-- **干什么**：中文资源照常显示；鼠标进入 ADV 文本矩形时，用**半透明黑底**（缺省 `#000000CC` = 80% 黑）
+- **干什么**：中文资源照常显示；鼠标移到 ADV 文本区时，用**半透明黑底**（缺省 `#000000CC` = 80% 黑）
   + **标准字体**（`--std-font`；dev 缺省自动用 `LIFT_STD_FONT_PATH` 指向的 Sarasa Gothic SC）画该页的
   **日文原文 + 振假名**（reading 挂在 word 上方）。文本身份 = 指令 site（`show-text` 110 /
   `display-furigana` 406 / `end-text-line` 111 的**任意脚本**订阅），⛔ 不做文本匹配。日文来自宿主
   预加载的 ADV 索引（`--overlay-index <dir>`；索引由 `pnpm tools adv-overlay-index` 生成，⛔ 不入库）。
   **不给** `--overlay-index` 时宿主按 exe 目录 / 编译期根自动找 `dist/adv-overlay`（命中打一行
   `--overlay-index ⇒ <path>`；都不在 ⇒ `ctx.patch.available=false`，插件静默不显示、不崩）。
+- **背景只包文字**：背景矩形 = **本帧真正画出来的字 + 振假名**的外包 + `adv.bgPad`（缺省 8 px），
+  clamp 到屏幕（1280×720）——⛔ 不再拿层矩形 / 文本块宽高当背景。**文字位置一个字都没改**：仍由
+  `resolveRect` / 层对齐 / `PAD` 决定。ruby 必须算进 bbox（它挂在主词上方，引擎里会越出文本区右界
+  4 px / 层顶 3 px）；因此**不**把背景 clamp 到层（那会把 ruby 切掉）。`adv.rect` 显式覆盖时只决定
+  **排版锚点**（起点 / 宽度上限），背景同样按 bbox。
+- **折行 = 原行硬换行 + 段内 greedy**：`tokens` 的 `{kind:"line"}` 是**游戏原行**（硬换行，⛔ 绝不把
+  两行合成一行重排）；一个原行内按右界折：游标从文本原点起、`候选 = 游标 + 字宽`，**候选 >
+  右界 − `adv.wrapMargin` 才折**（严格大于 ⇒ 候选正好等于右界不折）。右界 = 层的 `textRight`
+  （`0x1c1` 的宽拷贝、层内坐标）− 文本原点 x；索引缺该字段（如层 8）⇒ 退回层宽 `w` 并 warn 一次。
+  量度 = 全角 `fontSize` / 半角 `fontSize/2`（⛔ 不 measure）；ruby 主词**不可拆**（整词参与判定）。
+  ⛔ 不缩字号、⛔ 不裁字、⛔ 不做行头禁则（本作禁则表恒空）。
+  ★ 2026-11-29：真机截图在 SAVE02 的目标页把 L1 断在「抑」、本引擎路径断在「え」（差 1 字；右界 /
+  比较符 / 字体的差异在另开的诊断里）。⇒ ⛔ 不要把任何具体字数写进断言或日志结论。
 - **窗口矩形从脚本配置推导**（2026-11-28；⛔ 不按脚本名硬编码）：索引 manifest 的 `advLayout`
-  来自 `SYSTEM4.BIN` 的 `0x70`（层矩形）/ `0x79`（文本原点）/ `0x303`（对齐模式 + 基准）与
-  `CALLBACK_LOAD.BIN` 的 `i080`（默认层两支）。运行期按 `layerRule` 读 `global-int 0` 选层
-  （实测 SN0000 = 6 ⇒ 层 8 居中旁白；普通对话 = 1 ⇒ 层 1 下方窗口），再按层几何算矩形。
-  `adv.rect` 只作**显式覆盖 / 索引缺 `advLayout` 时的兜底**。
+  来自 `SYSTEM4.BIN` 的 `0x70`（层矩形）/ `0x79`（文本原点）/ `0x303`（对齐模式 + 基准）/
+  `0x1c1`（文本区宽高拷贝）与 `CALLBACK_LOAD.BIN` 的 `i080`（默认层两支）。运行期按 `layerRule`
+  读 `global-int 0` 选层（实测 SN0000 = 6 ⇒ 层 8 居中旁白；普通对话 = 1 ⇒ 层 1 下方窗口），再按层几何
+  算矩形。`adv.rect` 只作**显式覆盖 / 索引缺 `advLayout` 时的兜底**。
 - **SCRIPT 限定**：`render` 只在 `rctx.game.script === groupScript` 时画；读数缺失（`undefined` / 空串）
   或已切到别的脚本（读档界面 / FIELD / TITLE）⇒ 立即不画。
 - **用法**（cwd = `apps/emulator-lift`；玩家自己读档进 ADV，插件不读档 / 不点鼠标 / 不写盘）：
@@ -228,20 +241,24 @@ quickjs-ng 的 quickts E1 补丁（纯类型擦除），补丁口径见
   ★ dev 构建通常**可以省掉** `--std-font`：`LIFT_STD_FONT_PATH` 已指向同一份 Sarasa；
   `--jp-font` 仍是这个参数的别名（旧脚本 / 旧命令行不坏）。
 
-- **配置域 `adv`**（`<--appdata>/plugin-config.json`；颜色 / 字号 / 诊断口 + 显式矩形覆盖）：
-  `{"version":1,"domains":{"adv":{"bg":"#000000CC","fg":"#F0F0F0","rubyFg":"#F0F0F0","rubySize":12,"hover":0}}}`。
+- **配置域 `adv`**（`<--appdata>/plugin-config.json`；颜色 / 字号 / 折行 / 背景 + 显式矩形覆盖）：
+  `{"version":1,"domains":{"adv":{"bg":"#000000CC","fg":"#F0F0F0","rubyFg":"#F0F0F0","rubySize":12,"hover":0,"bgPad":8,"wrapMargin":0}}}`。
   `bg` / `fg` / `rubyFg` 收 `#RRGGBB` 或 `#RRGGBBAA`（alpha 由 renderer 合成）；非法值 ⇒ warn + 缺省。
   `rubySize` = 振假名字号（4..64；缺省 12）。`hover`：`0`（缺省）= 鼠标命中才画，`1` = 跳过命中检查、
-  每帧都画（诊断 / 截图口）。显式覆盖：`{"adv":{"rect":{"x":250,"y":280,"w":800,"h":200}}}`。
+  每帧都画（诊断 / 截图口）。`bgPad` = 背景 bbox 外扩（0..24；缺省 8；`0` = 紧贴字形）。
+  `wrapMargin` = 折行右界的额外收缩（0..256；缺省 0；设 16 会让右边多留一段、更早折）。越界 ⇒ warn
+  一次 + 缺省（⛔ 不静默 clamp）。显式覆盖：`{"adv":{"rect":{"x":250,"y":280,"w":800,"h":200}}}`。
   ★ 测试 / 诊断用 `--plugin-param` 覆盖**同一个域**：
   `--plugin-param '{"adv":{"hover":1}}'`、`--plugin-param '{"adv":{"bg":"#000000CC"}}'`。
-- **日文按 `tokens` 渲染**（索引 schema v2）：`text` 直接追加、`ruby` = 主词 + よみ（reading 以主词
-  屏幕宽度居中、画在主词上方）——⛔ 不再 `japanese.join("")`（那会丢 `融合` / `ディル＝リフィーナ` /
-  `三神戦争` 这类主词）。`japanese` / `furigana` 仍留在 group 里（兼容 / deprecated）。
+- **日文按 `tokens` 渲染**（索引 schema v3）：`text` 直接追加、`ruby` = 主词 + よみ（reading 以主词
+  屏幕宽度居中、画在主词上方）、`line` = **硬换行**——⛔ 不再 `japanese.join("")`（那会丢 `融合` /
+  `ディル＝リフィーナ` / `三神戦争` 这类主词）。`japanese` / `furigana` 仍留在 group 里（兼容 / deprecated）。
+  ★ **逐原子定位**：每个字 / 每个 ruby 主词一次 `draw.text`（⛔ 不拼 run）：run 内的推进由字体 advance
+  决定，而折行与 bbox 用固定量度算 ⇒ 半角混排时"算出来的 x"会与"画出来的 x"漂开。逐字画 = 两边同一份坐标。
 - **缺 / 坏索引**（`ctx.patch.available === false`）：`log.warn` 一次、**不装订阅**、不画、不崩。
   空 `tokens`（该页只有 site、没有字面量）⇒ 不画，不是索引坏。
-- **未做**：逐行精确矩形（P3 宿主面；当前是"按层 + 文本块"的整块窗口）、backlog / 读档重放兜底、
-  人名/说话人（不在三条指令里）、系统日文字体 fallback。
+- **未做**：backlog / 读档重放兜底、人名/说话人（不在三条指令里）、系统日文字体 fallback；
+  行距不追引擎（真机实测 46 px、来源未证；行高用叠层自己的 `fontSize + LINE_GAP + rubySize + RUBY_GAP`）。
 
 ### `settings.schema`：插件自报的设置表（D1，2026-11-25）
 

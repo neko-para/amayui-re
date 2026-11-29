@@ -99,7 +99,10 @@ struct PatchGroup {
  * 来源（构建期从视图解析，⛔ 不是插件里硬编码的脚本表）：
  *   · `x/y/w/h` ← `SYSTEM4.BIN` 的 `0x70`（层矩形；坐标 / 尺寸是 1280×720 参考系）；
  *   · `origin_x/origin_y` ← `0x79`（层内文本原点）；
- *   · `align_mode/align_base` ← `0x303`（绘制期逐行对齐；模式 1 = 居中，基准是层内坐标）。
+ *   · `align_mode/align_base` ← `0x303`（绘制期逐行对齐；模式 1 = 居中，基准是层内坐标）；
+ *   · `text_right/text_bottom` ← `0x1c1` 的**宽 / 高拷贝**（文本区；层内坐标、未缩放）。
+ *     ★ 这两格**不是**层矩形的一部分：折行的右界就是 `text_right`，不是 `w`。
+ *     该层没被 `0x1c1` 写过 ⇒ `has_* = false`（消费方退回 `w` / `h`，⛔ 不猜）。
  */
 struct PatchAdvLayer {
     std::uint32_t layer = 0;
@@ -111,6 +114,12 @@ struct PatchAdvLayer {
     std::int32_t origin_y = 0;
     std::int32_t align_mode = 0;
     std::int32_t align_base = 0;
+    /** `0x1c1` 的宽拷贝（文本区右界；层内、未缩放）。`has_text_right = false` = 这一层没写过。 */
+    bool has_text_right = false;
+    std::int32_t text_right = 0;
+    /** `0x1c1` 的高拷贝（文本区高）。`has_text_bottom = false` = 这一层没写过。 */
+    bool has_text_bottom = false;
+    std::int32_t text_bottom = 0;
 };
 
 /**

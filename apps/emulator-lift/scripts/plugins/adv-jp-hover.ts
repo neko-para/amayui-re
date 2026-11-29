@@ -37,9 +37,21 @@
 //     再做一次 `bswap24`（那会把红蓝对调）。`subColor` 在游戏里是**描边色**（常常是黑），
 //     所以 `rubyFg` 只在 subColor 非黑时采用它，否则跟 `fg`（否则振假名会黑底黑字）。
 //     缺省底 `adv.bg` = `#000000CC`，仍可配。
-//   · **折行 = 完全按索引 `tokens` 的 `{kind:"line"}`**（v3；`end-text-line` 的封口）：⛔ **不再**
-//     按矩形宽度把整串文字重排。每一行按层对齐（居中 / 左）单独定位；单行超宽时**仍画**（游戏原行
-//     优先，⛔ 不缩字号、⛔ 不裁字）。
+//   · **分行 = 索引 `tokens` 的 `{kind:"line"}`（硬换行）+ 段内 greedy 折行**：
+//     原行**永远**是硬换行（⛔ 不把两行合成一行再重排）；一个原行内，游标从**文本原点**起，
+//     `候选 x = 游标 + 该字量度宽`，**`候选 > 右界 − adv.wrapMargin` 才折**（严格大于 —— 候选
+//     等于右界**不折**）。右界 = 层的 `textRight`（`0x1c1` 的宽拷贝、层内坐标）− 文本原点 x；
+//     索引缺 `textRight` ⇒ 退回层宽 `w`（warn 一次）。量度 = 全角 `fontSize` / 半角 `fontSize/2`
+//     （⛔ 不 measure，也不看字体 advance）；**ruby 主词不可拆**（整词宽度参与，放不下就整词换行）。
+//     ⛔ 不缩字号、⛔ 不裁字、⛔ 不做行头禁则（本作禁则表恒空）。
+//     ★ 折行结果进排版缓存（键含右界 / margin）；真机与模拟器在**同一右界下折行点可能差 1 字**
+//     （2026-11-29：真机 SAVE02 目标页到「抑」、本引擎路径到「え」），差因在另开的诊断里 ——
+//     ⛔ 不要把任何具体字数写进断言 / 结论。
+//   · **背景 = 本帧画出来的文字 + ruby 的外包矩形 + `adv.bgPad`**（缺省 8；可配 0–24）：
+//     ⛔ 不再拿层矩形 / `blockW/H` 当背景（那样文字离背景边很远）。文字位置**照旧**由
+//     `resolveRect` / 层对齐 / `PAD` 得到 —— 本插件只改"背景画多大"，不改"字画在哪"。
+//     bbox 必须含 ruby（振假名挂在主词上方，引擎里会越出文本区右界 4 / 层顶 3 px）；
+//     最终矩形只 clamp 到屏幕（1280×720），**不** clamp 到层 —— 否则 ruby 的越界部分会被切掉。
 //   · `japanese` / `furigana` 只是兼容投影；⛔ 不要 `japanese.join("")`（会丢振り仮名主词）。
 //   · PUA / C0/C1 仍逐字过滤（索引里有 U+E000…U+E003 这类排版控制符，Sarasa 无字形会变豆腐块）。
 //   · 排版按 `(script, groupId, fontSize, rubySize, 行数, 颜色)` **缓存**：同一页每帧只
@@ -62,13 +74,14 @@
 //   ★ 玩家自己读档进 ADV（本插件不读档、不点鼠标、不写盘、不 finish；Run 靠 `ctx.at` 常驻）。
 //   ★ 设置（`<--appdata>/plugin-config.json`）：
 //     `{"version":1,"domains":{"adv":{"bg":"#000000CC","fg":"#F0F0F0","rubyFg":"#F0F0F0",
-//       "size":30,"rubySize":10,"hover":0}}}`；`fg` / `rubyFg` / `size` / `rubySize` 是**显式覆盖**
-//     （不给就用索引 `font`）；`rect` 可作显式覆盖：
+//       "size":30,"rubySize":10,"hover":0,"bgPad":8,"wrapMargin":0}}}`；`fg` / `rubyFg` / `size` /
+//     `rubySize` 是**显式覆盖**（不给就用索引 `font`）；`rect` 可作显式覆盖：
 //     `{"adv":{"rect":{"x":250,"y":280,"w":800,"h":200}}}`（索引缺 `advLayout` 时也可用它兜底）。
+//     `bgPad` = 背景 bbox 的外扩（0–24，缺省 8）；`wrapMargin` = 折行右界的额外收缩（0–256，缺省 0）。
 //
-// 未做（父级已知并接受）：逐行精确矩形（P3 宿主面；当前是"按层 + 文本块"的整块窗口）、
-//   backlog / 读档重放兜底（`0x20a` / `0x1ce` 未证）、人名/说话人（不在三条指令里）、
-//   系统日文字体 fallback。
+// 未做（父级已知并接受）：backlog / 读档重放兜底（`0x20a` / `0x1ce` 未证）、人名/说话人（不在三条
+//   指令里）、系统日文字体 fallback。★ 行距不追引擎（真机实测 46 px，来源未证）：行高用叠层自己的
+//   `fontSize + LINE_GAP + rubySize + RUBY_GAP`，背景 bbox 也用它（⛔ 不拿引擎行距反推）。
 //
 // ★ 类型面：顶层 `registerPlugin({ name, start, render })`；只用 E1 可擦语法
 //   （interface / type / 注解 / satisfies；⛔ enum / namespace / 构造参数属性）。
@@ -107,6 +120,20 @@ const CONFIG_DOMAIN = "adv";
 const PAD = 16;
 const LINE_GAP = 8;
 const RUBY_GAP = 2;
+
+/** 1280×720 参考系（插件的所有坐标 / 鼠标读数都是这一系；背景 clamp 用它）。 */
+const SCREEN_W = 1280;
+const SCREEN_H = 720;
+
+/** 背景 bbox 的额外外扩（配置域 `adv.bgPad`；缺省 8 = 字形抗锯齿 / 描边不露头）。 */
+const BG_PAD_DEFAULT = 8;
+const BG_PAD_MIN = 0;
+const BG_PAD_MAX = 24;
+
+/** 折行右界的额外收缩（配置域 `adv.wrapMargin`；缺省 0 = 只用右界本身）。 */
+const WRAP_MARGIN_DEFAULT = 0;
+const WRAP_MARGIN_MIN = 0;
+const WRAP_MARGIN_MAX = 256;
 
 /** 索引缺 `font` 时的兜底（`fontSize` / `rubySize`）；有 `font` 时**永远**用 `font`。 */
 const FALLBACK_FONT_SIZE = 24;
@@ -163,8 +190,10 @@ const warned: Record<string, boolean> = {};
 let loggedFirstDraw = false;
 /** 首帧"因脚本不匹配而隐藏"只打一行读数（证明 SCRIPT 限定真的生效；⛔ 不每帧刷）。 */
 let loggedScriptHide = false;
-/** 单行超宽只报一行（⛔ 不每帧刷）。 */
-let loggedOverflow = false;
+/** "行数被矩形底截断"只报一行（⛔ 不每帧刷）。 */
+let loggedClip = false;
+/** 上一次打 `draw` 读数时用的定位键（换页 / 换层 / 换右界才再打一行）。 */
+let loggedDrawKey = "";
 
 /** 一帧的颜色（配置 `adv.bg` / `adv.fg` / `adv.rubyFg`，或索引 `font`）。 */
 interface Colors {
@@ -190,11 +219,16 @@ type Atom =
           readonly readingWidth: number;
       };
 
-/** 一个**游戏原行**（atoms 顺序 = 绘制顺序；由 `{kind:"line"}` 切开，⛔ 不按宽度重排）。 */
+/** 一个**视觉行**（atoms 顺序 = 绘制顺序；由原行 + greedy 折行切出来，⛔ 不跨原行重排）。 */
 interface RichLine {
     readonly atoms: readonly Atom[];
     readonly width: number;
+    /** 行**占位**高（含行间 `LINE_GAP`；行距推进用它）。 */
     readonly height: number;
+    /** 行顶 → 主文本顶（= 振假名那一层的高度；ruby 画在行顶）。 */
+    readonly textOffset: number;
+    /** 行**实际画出**的高度（ruby 顶 → 主文本底；⛔ 不含行间 `LINE_GAP`）：背景 bbox 用它。 */
+    readonly inkHeight: number;
 }
 
 /** 一页的排版结果（缓存键见 `layoutCacheKey`）。 */
@@ -205,7 +239,49 @@ interface PageLayout {
     readonly blockH: number;
 }
 
+/** 折行的右界（层内 → 相对文本原点；`limit = right - originX - margin`）。 */
+interface WrapSpec {
+    /** 层内坐标的右界（`textRight`，缺字段时 = 层宽 `w`）。 */
+    readonly right: number;
+    /** 额外收缩（配置 `adv.wrapMargin`）。 */
+    readonly margin: number;
+    /** 游标可用的宽度（`right - originX - margin`，≥ 1）。 */
+    readonly limit: number;
+}
+
+/** 一个**已经定位**的原子（x 就是绘制 x；背景 bbox 与绘制共用同一份坐标，⛔ 不各算一遍）。 */
+type PlacedAtom =
+    | { readonly kind: "char"; readonly x: number; readonly width: number; readonly text: string }
+    | {
+          readonly kind: "ruby";
+          readonly x: number;
+          readonly width: number;
+          readonly word: string;
+          readonly reading: string;
+          readonly readingX: number;
+          readonly readingWidth: number;
+      };
+
+/** 一**视觉行**的定位结果。 */
+interface PlacedLine {
+    /** 行顶（ruby 画在这里）。 */
+    readonly y: number;
+    /** 主文本顶（`y + textOffset`）。 */
+    readonly textY: number;
+    readonly atoms: readonly PlacedAtom[];
+}
+
+/** 本帧的定位结果 + 墨迹外包（不含 `bgPad`；两个用途共用同一份坐标）。 */
+interface PlacedFrame {
+    readonly key: string;
+    readonly lines: readonly PlacedLine[];
+    /** 画出来的文字 + ruby 的外包（可能退化 ⇒ 调用方按 ≥1 px 处理）。 */
+    readonly ink: Rect;
+}
+
 let pageLayout: PageLayout | undefined;
+/** 本帧定位缓存（键含排版键 + 矩形 + 对齐模式 ⇒ 同一帧 / 同一页只算一次，⛔ 不每帧重排）。 */
+let placedFrame: PlacedFrame | undefined;
 
 /**
  * 只警告一次（键 = 文案里的稳定标识）。
@@ -279,6 +355,36 @@ function readSizeOverride(domain: ConfigDomain | null, key: string): number | un
         `adv-jp-hover: config adv.${key} 需要 ${SIZE_MIN}..${SIZE_MAX} 的整数（收到 ${String(raw)}）⇒ 用索引 font`,
     );
     return undefined;
+}
+
+/**
+ * 读一个**有界整数**配置（`adv.bgPad` / `adv.wrapMargin`）：缺失 ⇒ `fallback`，
+ * 非法（非整数 / 越界）⇒ warn 一次 + `fallback`（⛔ 不静默 clamp：那会让"我设了 40"变成"其实 24"）。
+ *
+ * @param domain 配置域（不可用 = null）。
+ * @param key `bgPad` / `wrapMargin`。
+ * @param min 合法下界（含）。
+ * @param max 合法上界（含）。
+ * @param fallback 缺省值。
+ */
+function readIntInRange(
+    domain: ConfigDomain | null,
+    key: string,
+    min: number,
+    max: number,
+    fallback: number,
+): number {
+    if (domain === null) return fallback;
+    const raw = domain.get(key, undefined);
+    if (raw === undefined || raw === null) return fallback;
+    if (typeof raw === "number" && Number.isFinite(raw) && Number.isInteger(raw) && raw >= min && raw <= max) {
+        return raw;
+    }
+    warnOnce(
+        "cfg:" + key,
+        `adv-jp-hover: config adv.${key} 需要 ${min}..${max} 的整数（收到 ${String(raw)}）⇒ 用缺省 ${fallback}`,
+    );
+    return fallback;
 }
 
 /**
@@ -476,14 +582,18 @@ function resolveMetaColors(ctx: RunCtx, font: PatchFont | undefined): MetaColors
 }
 
 /**
- * 缓存键：脚本 / group / 字号 / ruby 字号 / 行数 / 三个颜色。
+ * 缓存键：脚本 / group / 字号 / ruby 字号 / 行数 / 三个颜色 / **折行右界 + margin**。
+ *
+ * ★ 右界 / margin 进键的理由：同一页在不同层（`textRight` 不同）或不同 `adv.wrapMargin` 下
+ *   折行结果不同 ⇒ 只按 group 缓存会把"上一次的折行"画到这一次。
  *
  * @param script 当前脚本名。
  * @param id 当前 group id。
  * @param fontSize 正文字号。
  * @param rubySize 振假名字号。
- * @param lineTokens `tokens` 里 `{kind:"line"}` 的个数（行数变化 ⇒ 必须重排）。
+ * @param lineTokens `tokens` 里 `{kind:"line"}` 的个数（原行数变化 ⇒ 必须重排）。
  * @param colors 本帧颜色。
+ * @param wrap 折行右界（`right` / `margin`；`limit` 由它们 + 原点算出）。
  */
 function layoutCacheKey(
     script: string,
@@ -492,33 +602,55 @@ function layoutCacheKey(
     rubySize: number,
     lineTokens: number,
     colors: Colors,
+    wrap: WrapSpec,
 ): string {
-    return `${script}\u0000${id}\u0000${fontSize}\u0000${rubySize}\u0000${lineTokens}\u0000${colors.bg}\u0000${colors.fg}\u0000${colors.ruby}`;
+    return (
+        `${script}\u0000${id}\u0000${fontSize}\u0000${rubySize}\u0000${lineTokens}` +
+        `\u0000${colors.bg}\u0000${colors.fg}\u0000${colors.ruby}` +
+        `\u0000${wrap.right}\u0000${wrap.margin}\u0000${wrap.limit}`
+    );
 }
 
 /**
- * 把一页 `tokens` 按**游戏原行**排好：`{kind:"line"}` 换行，字符 / ruby 主词只决定宽度。
- * ⛔ **没有**按 `maxWidth` 的整串重排（v3 的核心变化）；超宽的行由 render 原样画。
+ * 把一页 `tokens` 排成**视觉行**：`{kind:"line"}` 是**硬**换行（⛔ 不跨原行重排），
+ * 原行内按右界做 greedy 折行。
+ *
+ * 折行判据（与 spec 同形）：`游标 + 该原子宽 > wrap.limit` 才折（**严格大于** ⇒ 候选 == 右界不折）；
+ * `limit = 右界 − 文本原点 x − margin`。★ 行首原子即使自己就超过 `limit` 也**放在本行**
+ * （`游标 === 0` 时不折）—— 否则会折出一串空行 / 死循环。
  *
  * @param tokens `group.tokens`。
  * @param fontSize 正文字号。
  * @param rubySize 振假名字号。
  * @param key 缓存键。
+ * @param wrap 折行右界（`limit` = 游标可用宽度）。
  */
-function buildLayout(tokens: readonly PatchToken[], fontSize: number, rubySize: number, key: string): PageLayout {
+function buildLayout(
+    tokens: readonly PatchToken[],
+    fontSize: number,
+    rubySize: number,
+    key: string,
+    wrap: WrapSpec,
+): PageLayout {
     const lines: RichLine[] = [];
     let atoms: Atom[] = [];
     let width = 0;
+    const textOffset = rubySize + RUBY_GAP;
+    const inkHeight = textOffset + fontSize;
+    const lineHeight = fontSize + LINE_GAP + rubySize + RUBY_GAP;
+    const limit = Math.max(1, wrap.limit);
 
     const flush = (force: boolean): void => {
         if (atoms.length === 0 && !force) return;
-        lines.push({
-            atoms,
-            width,
-            height: fontSize + LINE_GAP + rubySize + RUBY_GAP,
-        });
+        lines.push({ atoms, width, height: lineHeight, textOffset, inkHeight });
         atoms = [];
         width = 0;
+    };
+    /** 放一个原子；放不下（且本行已有东西）就先折行。 */
+    const place = (atom: Atom): void => {
+        if (width > 0 && width + atom.width > limit) flush(false);
+        atoms.push(atom);
+        width += atom.width;
     };
 
     for (const token of tokens) {
@@ -528,24 +660,21 @@ function buildLayout(tokens: readonly PatchToken[], fontSize: number, rubySize: 
         }
         if (token.kind === "text") {
             for (const ch of visibleChars(token.text)) {
-                const w = charWidth(ch, fontSize);
-                atoms.push({ kind: "char", text: ch, width: w });
-                width += w;
+                place({ kind: "char", text: ch, width: charWidth(ch, fontSize) });
             }
             continue;
         }
         const word = visibleChars(token.word);
         const reading = visibleChars(token.reading);
         if (word.length === 0) continue;
-        const wordWidth = textWidth(word, fontSize);
-        atoms.push({
+        // ★ ruby 主词**不可拆**：整个词的宽度参与折行判定（放不下 ⇒ 整词换行）。
+        place({
             kind: "ruby",
             word,
             reading,
-            width: wordWidth,
+            width: textWidth(word, fontSize),
             readingWidth: textWidth(reading, rubySize),
         });
-        width += wordWidth;
     }
     flush(false);
 
@@ -559,7 +688,7 @@ function buildLayout(tokens: readonly PatchToken[], fontSize: number, rubySize: 
 }
 
 /**
- * 取 / 缓存本页排版（同一页每帧不重排）。
+ * 取 / 缓存本页排版（同一页 + 同一右界每帧不重排）。
  *
  * @param script 当前脚本名。
  * @param id 当前 group id。
@@ -567,6 +696,7 @@ function buildLayout(tokens: readonly PatchToken[], fontSize: number, rubySize: 
  * @param fontSize 正文字号。
  * @param rubySize 振假名字号。
  * @param colors 本帧颜色。
+ * @param wrap 折行右界。
  */
 function pageLayoutFor(
     script: string,
@@ -575,12 +705,13 @@ function pageLayoutFor(
     fontSize: number,
     rubySize: number,
     colors: Colors,
+    wrap: WrapSpec,
 ): PageLayout {
     let lineTokens = 0;
     for (const token of tokens) if (token.kind === "line") lineTokens += 1;
-    const key = layoutCacheKey(script, id, fontSize, rubySize, lineTokens, colors);
+    const key = layoutCacheKey(script, id, fontSize, rubySize, lineTokens, colors, wrap);
     if (pageLayout !== undefined && pageLayout.key === key) return pageLayout;
-    pageLayout = buildLayout(tokens, fontSize, rubySize, key);
+    pageLayout = buildLayout(tokens, fontSize, rubySize, key, wrap);
     return pageLayout;
 }
 
@@ -616,6 +747,148 @@ function resolveRect(override: Rect | undefined, layer: PatchAdvLayer | undefine
 }
 
 /**
+ * 本帧的**折行右界**：层的 `textRight`（`0x1c1` 的宽拷贝、层内坐标）− 文本原点 x − `adv.wrapMargin`。
+ *
+ * · 索引缺 `textRight`（该层没被 `0x1c1` 写过，如层 8）⇒ 退回**层宽 `w`**（warn 一次）；
+ * · `adv.rect` 显式覆盖时没有层几何 ⇒ 右界 = 覆盖矩形的宽 − 两侧 `PAD`（与旧"可用宽"同口径）。
+ *
+ * @param override `adv.rect`（显式覆盖）。
+ * @param layer 当前层（没有 ⇒ `undefined`）。
+ * @param margin 配置 `adv.wrapMargin`。
+ */
+function wrapSpecOf(override: Rect | undefined, layer: PatchAdvLayer | undefined, margin: number): WrapSpec {
+    if (override !== undefined) {
+        return { right: override.w, margin, limit: Math.max(1, override.w - PAD * 2 - margin) };
+    }
+    const originX = layer === undefined ? 0 : Math.max(0, layer.originX);
+    let right = SCREEN_W;
+    if (layer !== undefined) {
+        if (typeof layer.textRight === "number" && Number.isFinite(layer.textRight)) {
+            right = layer.textRight;
+        } else {
+            right = layer.w;
+            warnOnce(
+                "wrap:textRight",
+                `adv-jp-hover: 层 ${layer.layer} 没有 textRight（该层没被 i1c1 写过）⇒ 折行右界退回层宽 ${layer.w}`,
+            );
+        }
+    }
+    return { right, margin, limit: Math.max(1, right - originX - margin) };
+}
+
+/**
+ * 把排版结果**定位**到屏幕（每行的 x / y 与每个原子的 x），同时算出墨迹外包。
+ *
+ * ★ 文字位置的口径**完全不变**：仍然是 `rect.x + PAD` 起排、居中层每行各自居中、行高按排版。
+ *   本函数只把"要画在哪"显式算出来，好让**背景 bbox 与绘制共用同一份坐标**（⛔ 不各算一遍）。
+ * ★ 放不下的行（超出矩形底）仍然**不画**（与旧行为一致）；它也不进 bbox。
+ *
+ * @param layout 本页排版。
+ * @param rect 本帧矩形（文字起点 = `rect.x + PAD` / `rect.y + PAD`）。
+ * @param alignMode `1` = 每行居中；其它 = 从文字起点左对齐。
+ * @param key 缓存键。
+ */
+function placeFrame(layout: PageLayout, rect: Rect, alignMode: number, key: string): PlacedFrame {
+    const lines: PlacedLine[] = [];
+    const left = rect.x + PAD;
+    const innerW = Math.max(1, rect.w - PAD * 2);
+    const bottom = rect.y + rect.h;
+    let minX = Number.POSITIVE_INFINITY;
+    let maxX = Number.NEGATIVE_INFINITY;
+    let minY = Number.POSITIVE_INFINITY;
+    let maxY = Number.NEGATIVE_INFINITY;
+    let y = rect.y + PAD;
+
+    for (const line of layout.lines) {
+        if (y + line.height > bottom + 1) break;
+        let x = alignMode === 1 ? left + Math.round((innerW - line.width) / 2) : left;
+        const placed: PlacedAtom[] = [];
+        for (const atom of line.atoms) {
+            if (atom.kind === "char") {
+                placed.push({ kind: "char", x, width: atom.width, text: atom.text });
+                x += atom.width;
+                continue;
+            }
+            placed.push({
+                kind: "ruby",
+                x,
+                width: atom.width,
+                word: atom.word,
+                reading: atom.reading,
+                readingX: x + (atom.width - atom.readingWidth) / 2,
+                readingWidth: atom.readingWidth,
+            });
+            x += atom.width;
+        }
+        lines.push({ y, textY: y + line.textOffset, atoms: placed });
+        // ★ 只有**真的有原子**的行进 bbox：空行（连续 `{kind:"line"}`）什么都没画，
+        //   把它算进来会让背景凭空高出一整行。
+        if (placed.length > 0) {
+            for (const atom of placed) {
+                if (atom.kind === "char") {
+                    minX = Math.min(minX, atom.x);
+                    maxX = Math.max(maxX, atom.x + atom.width);
+                } else {
+                    // ruby 的读音可能比主词宽 / 被居中推出主词两侧 ⇒ 两边都要包进来。
+                    minX = Math.min(minX, atom.x, atom.readingX);
+                    maxX = Math.max(maxX, atom.x + atom.width, atom.readingX + atom.readingWidth);
+                }
+            }
+            minY = Math.min(minY, y);
+            maxY = Math.max(maxY, y + line.inkHeight);
+        }
+        y += line.height;
+    }
+
+    if (lines.length === 0 || !Number.isFinite(minX) || !Number.isFinite(minY)) {
+        // 一页没有任何可见字（全是控制符 / 空行）⇒ 退化成一个 1 px 的墨迹（调用方还会加 pad）。
+        return { key, lines, ink: { x: left, y: rect.y + PAD, w: 1, h: 1 } };
+    }
+    return { key, lines, ink: { x: minX, y: minY, w: Math.max(1, maxX - minX), h: Math.max(1, maxY - minY) } };
+}
+
+/**
+ * 取 / 缓存本帧定位结果（键 = 排版键 + 矩形 + 对齐模式；同一页每帧只算一次）。
+ *
+ * @param layout 本页排版。
+ * @param rect 本帧矩形。
+ * @param alignMode 对齐模式。
+ */
+function placedFrameFor(layout: PageLayout, rect: Rect, alignMode: number): PlacedFrame {
+    const key = `${layout.key}\u0000${rect.x},${rect.y},${rect.w},${rect.h}\u0000${alignMode}`;
+    if (placedFrame !== undefined && placedFrame.key === key) return placedFrame;
+    placedFrame = placeFrame(layout, rect, alignMode, key);
+    return placedFrame;
+}
+
+/**
+ * 背景矩形 = 墨迹外包 + `bgPad`，再 clamp 到屏幕（1280×720）。
+ *
+ * ★ **不** clamp 到层：振假名在引擎里会越出层顶 3 px / 文本区右界 4 px，clamp 到层会把 ruby 切掉。
+ * ★ 取整：bbox 的坐标可能带 .5（半角宽 = 字号/2），落到像素上取整即可（`bgPad` 已经给足余量）。
+ *
+ * @param ink 墨迹外包。
+ * @param pad 配置 `adv.bgPad`。
+ */
+function bgRectOf(ink: Rect, pad: number): Rect {
+    let x = Math.floor(ink.x - pad);
+    let y = Math.floor(ink.y - pad);
+    let w = Math.ceil(ink.w + pad * 2);
+    let h = Math.ceil(ink.h + pad * 2);
+    if (x < 0) {
+        w += x;
+        x = 0;
+    }
+    if (y < 0) {
+        h += y;
+        y = 0;
+    }
+    if (x + w > SCREEN_W) w = SCREEN_W - x;
+    if (y + h > SCREEN_H) h = SCREEN_H - y;
+    return { x, y, w: Math.max(1, w), h: Math.max(1, h) };
+}
+
+/**
  * 用 `ctx.read.global` 刷新当前 ADV 层（Run 侧；每拍一次，便宜）。
  *
  * 换层时也把字体颜色重读一遍（任务口径：颜色缓存到 group / 层变化）。
@@ -641,9 +914,10 @@ function refreshLayer(ctx: RunCtx, script: string): void {
     const layer = layout.layers.find((item) => item.layer === layerId);
     if (layer !== currentLayer) {
         currentLayer = layer;
-        // 换层 ⇒ 重读颜色 + 排版缓存失效（maxWidth / 矩形会变）。
+        // 换层 ⇒ 重读颜色 + 排版缓存失效（右界 / 矩形都会变）。
         metaColors = group === undefined ? undefined : resolveMetaColors(ctx, group.font);
         pageLayout = undefined;
+        placedFrame = undefined;
         if (layer !== undefined) {
             log.debug(
                 `adv-jp-hover: layer=${layer.layer} (global-int ${rule.globalInt}=${value}) rect=${layer.x},${layer.y},${layer.w},${layer.h} origin=${layer.originX},${layer.originY} align=${layer.alignMode}/${layer.alignBase} script=${script}`,
@@ -698,6 +972,7 @@ function start(ctx: RunCtx): void {
                     metaColors = resolveMetaColors(ctx, page.font);
                     // ★ 换页 / 换脚本 ⇒ 排版缓存作废（键里也有 script+groupId，这里是显式清掉旧页）。
                     pageLayout = undefined;
+                    placedFrame = undefined;
                     const firstToken = group.tokens[0];
                     const first = firstToken === undefined
                         ? "(无片段)"
@@ -726,7 +1001,8 @@ function start(ctx: RunCtx): void {
 }
 
 /**
- * `render(rctx)`：脚本匹配 + hover 命中 / 诊断口强制 ⇒ 画半透明底 + **按原行**的日文（ruby 在主词上方）。
+ * `render(rctx)`：脚本匹配 + hover 命中 / 诊断口强制 ⇒ 画**文字 + ruby 的 bbox 背景** +
+ * 按原行 / 段内折行的日文（ruby 在主词上方）。
  *
  * @param rctx RenderCtx（只有 draw / ui / config / game）。
  */
@@ -760,6 +1036,10 @@ function render(rctx: RenderCtx): void {
     const fontSize = sizeOverride ?? currentFont?.fontSize ?? FALLBACK_FONT_SIZE;
     const rubySize = rubySizeOverride ?? currentFont?.rubySize ?? FALLBACK_RUBY_SIZE;
 
+    // ★ 两个新配置：背景外扩 / 折行右界收缩（缺省 8 / 0；非法值 warn 一次 + 缺省）。
+    const bgPad = readIntInRange(domain, "bgPad", BG_PAD_MIN, BG_PAD_MAX, BG_PAD_DEFAULT);
+    const wrapMargin = readIntInRange(domain, "wrapMargin", WRAP_MARGIN_MIN, WRAP_MARGIN_MAX, WRAP_MARGIN_DEFAULT);
+
     const override = readRectOverride(domain);
     if (override === undefined && currentLayer === undefined) {
         warnOnce(
@@ -769,73 +1049,88 @@ function render(rctx: RenderCtx): void {
         return;
     }
 
-    const layout = pageLayoutFor(groupScript, groupId, group.tokens, fontSize, rubySize, colors);
+    // 排版（含段内折行）→ 矩形 → 定位（每行 x/y + 墨迹 bbox）。
+    const wrap = wrapSpecOf(override, currentLayer, wrapMargin);
+    const layout = pageLayoutFor(groupScript, groupId, group.tokens, fontSize, rubySize, colors, wrap);
     if (layout.lines.length === 0) return;
     const rect = resolveRect(override, currentLayer, layout);
     if (rect === null) return;
-
-    if (!forceHover) {
-        const mouse = rctx.game.mouse();
-        if (mouse === undefined || !inside(rect, mouse.x, mouse.y)) return;
-    }
-
-    // ★ 每帧只有 `rect` + 每行几次 `text`（排版 / 拼串都走缓存）；鼠标不在矩形 ⇒ 上面已 return，
-    //   这一帧**什么都不画** ⇒ 宿主的空 display list 会清掉上一帧叠层（hover 移出即还原）。
-    rctx.draw.rect(rect.x, rect.y, rect.w, rect.h, { fill: colors.bg });
-
     // 对齐：层对齐模式 1 = 居中（每行各自居中）；其它 / 显式 `adv.rect` = 左对齐。
     const alignMode = override !== undefined ? 0 : currentLayer === undefined ? 0 : currentLayer.alignMode;
-    const left = rect.x + PAD;
-    const innerW = Math.max(1, rect.w - PAD * 2);
+    const frame = placedFrameFor(layout, rect, alignMode);
+    if (frame.lines.length === 0) return;
+    // ★ 折行把行数变多之后，末尾几行可能超出矩形底 ⇒ 照旧不画（与旧行为一致），但要报一次：
+    //   "少画了行"是可见的错，不能静默（⛔ 不刷屏，只说一次）。
+    if (!loggedClip && frame.lines.length < layout.lines.length) {
+        loggedClip = true;
+        log.warn(
+            `adv-jp-hover: 只画得下 ${frame.lines.length}/${layout.lines.length} 行（矩形底 ${rect.y + rect.h} 到了）` +
+                ` ⇒ 余下几行不画（⛔ 不缩字号）；rect=${rect.x},${rect.y},${rect.w},${rect.h}`,
+        );
+    }
 
-    let y = rect.y + PAD;
+    // ★ 背景 = **本帧真正画出来的字 + ruby** 的外包 + `adv.bgPad`（clamp 到屏幕）。
+    const bgRect = bgRectOf(frame.ink, bgPad);
+
+    // ★ hover 判据用 `bgRect`（= 玩家看到的那块）：叠层现在只覆盖文字，命中区也就跟着收紧
+    //   —— 鼠标停在对话框的空白处不再弹出一块"离鼠标很远"的黑色 bbox。
+    if (!forceHover) {
+        const mouse = rctx.game.mouse();
+        if (mouse === undefined || !inside(bgRect, mouse.x, mouse.y)) return;
+    }
+
+    // ★ 先背景、后文字：背景只是 bbox（`adv.bg`，缺省 80% 黑），位置与大小都不参与文字定位。
+    //   鼠标不在 bbox ⇒ 上面已 return，这一帧**什么都不画** ⇒ 宿主的空 display list 会清掉
+    //   上一帧叠层（hover 移出即还原）。
+    rctx.draw.rect(bgRect.x, bgRect.y, bgRect.w, bgRect.h, { fill: colors.bg });
+
+    // 绘制：**逐原子定位**（每个字 / 每个 ruby 主词一次 `draw.text`）。
+    // ★ 为什么不把连续字符拼成一段 run：`draw.text` 的 run 内推进由字体 advance 决定，
+    //   而折行 / bbox 是用固定量度（全角 = 字号、半角 = 字号/2）算的 ⇒ 半角混排时会漂，
+    //   "算出来的 x"就不再是"画出来的 x"，背景也就贴不住字。逐字画 = 两边永远同一份坐标。
     let drawn = 0;
-    for (const line of layout.lines) {
-        if (y + line.height > rect.y + rect.h + 1) break;
-        const textY = y + rubySize + RUBY_GAP;
-        let x = alignMode === 1 ? rect.x + PAD + Math.round((innerW - line.width) / 2) : left;
-        const lineStart = x;
-        let run = "";
-        let runX = x;
-        const flushRun = (): void => {
-            if (run.length === 0) return;
-            rctx.draw.text(runX, textY, run, { size: fontSize, fill: colors.fg });
-            run = "";
-        };
+    for (const line of frame.lines) {
         for (const atom of line.atoms) {
-            if (atom.kind === "char") {
-                if (run.length === 0) runX = x;
-                run += atom.text;
-                x += atom.width;
+            if (atom.kind === "ruby") {
+                if (atom.reading.length > 0) {
+                    rctx.draw.text(atom.readingX, line.y, atom.reading, { size: rubySize, fill: colors.ruby });
+                }
+                rctx.draw.text(atom.x, line.textY, atom.word, { size: fontSize, fill: colors.fg });
                 continue;
             }
-            flushRun();
-            const readingX = x + (atom.width - atom.readingWidth) / 2;
-            if (atom.reading.length > 0) {
-                rctx.draw.text(readingX, y, atom.reading, { size: rubySize, fill: colors.ruby });
-            }
-            rctx.draw.text(x, textY, atom.word, { size: fontSize, fill: colors.fg });
-            x += atom.width;
+            rctx.draw.text(atom.x, line.textY, atom.text, { size: fontSize, fill: colors.fg });
         }
-        flushRun();
-        if (!loggedOverflow && line.width > innerW) {
-            loggedOverflow = true;
-            log.info(
-                `adv-jp-hover: 原行宽 ${Math.round(line.width)} > 可用宽 ${Math.round(innerW)} ⇒ 仍按游戏原行画（⛔ 不重排 / 不缩字号）；line=${drawn}/${layout.lines.length}`,
-            );
-        }
-        // 防御：lineStart 目前只用于"行首固定"的可读性（居中 / 左都从它出发）。
-        void lineStart;
-        y += line.height;
         drawn += 1;
+    }
+
+    // 逐行的**字符数**（ruby 主词按它的字数算）：折行点只能这样读出来。
+    // ⛔ 断言里不写任何具体字数 —— 这是本次运行的读数，不是合同（真机与模拟器可能差 1 字）。
+    const lineChars = frame.lines
+        .map((line) => {
+            let n = 0;
+            for (const atom of line.atoms) n += atom.kind === "char" ? 1 : Array.from(atom.word).length;
+            return String(n);
+        })
+        .join(",");
+    const rects = `rect=${rect.x},${rect.y},${rect.w},${rect.h} bg=${bgRect.x},${bgRect.y},${bgRect.w},${bgRect.h} ` +
+        `ink=${Math.round(frame.ink.x)},${Math.round(frame.ink.y)},${Math.round(frame.ink.w)},${Math.round(frame.ink.h)} ` +
+        `wrap=${wrap.right}/${wrap.margin} pad=${bgPad}`;
+    // 每换一页 / 换一次几何打一行（debug）：折行结果要能在日志里读出来，⛔ 不靠看截图猜。
+    if (frame.key !== loggedDrawKey) {
+        loggedDrawKey = frame.key;
+        log.debug(
+            `adv-jp-hover: draw script=${groupScript} id=${groupId} lines=${drawn}/${layout.lines.length} ` +
+                `lineChars=${lineChars} ${rects}`,
+        );
     }
 
     if (!loggedFirstDraw) {
         loggedFirstDraw = true;
         log.info(
             `adv-jp-hover: first overlay frame=${rctx.game.frame} script=${groupScript} tokens=${group.tokens.length} ` +
-                `size=${fontSize} ruby=${rubySize} lines=${drawn}/${layout.lines.length} rect=${rect.x},${rect.y},${rect.w},${rect.h} ` +
-                `colors=${colors.bg}/${colors.fg}/${colors.ruby} text=${visibleChars(group.tokens.map((t) => (t.kind === "text" ? t.text : t.kind === "ruby" ? t.word : "")).join("")).slice(0, 160)}`,
+                `size=${fontSize} ruby=${rubySize} lines=${drawn}/${layout.lines.length} lineChars=${lineChars} ` +
+                `${rects} colors=${colors.bg}/${colors.fg}/${colors.ruby} ` +
+                `text=${visibleChars(group.tokens.map((t) => (t.kind === "text" ? t.text : t.kind === "ruby" ? t.word : "")).join("")).slice(0, 160)}`,
         );
     }
 }

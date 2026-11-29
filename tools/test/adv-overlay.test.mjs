@@ -381,3 +381,56 @@ test('parseAdvLayout：层矩形 / 文本原点 / 对齐对 / 默认层两支（
   // 缺视图 / 形状不符 ⇒ null（调用方不写 `advLayout`，插件退回 `adv.rect`）。
   assert.equal(parseAdvLayout('', ''), null);
 });
+
+test('parseAdvLayout：i1c1 的宽 / 高拷贝（常量折叠 add/sub；折叠不出来 ⇒ 不写字段）', () => {
+  const noRule = 'label_00000000';
+  // ① 与真语料同形：`local 0 = 24 + 32a`、`local 1 = f + 82` ⇒ 文本区 846 / 145。
+  const folded = parseAdvLayout(
+    [
+      'i070 1 370 94 be 22d',
+      'sub (local-int 0) 0 1',
+      'i079 1 24 f',
+      'add (local-int 0) 24 32a',
+      'add (local-int 1) f 82',
+      'i1c1 1 (local-int 0) (local-int 1)',
+    ].join('\n'),
+    noRule,
+  );
+  assert.ok(folded);
+  assert.equal(folded.layers['1'].textRight, 0x24 + 0x32a);
+  assert.equal(folded.layers['1'].textBottom, 0xf + 0x82);
+  // 层矩形仍是 `0x70` 的 880 / 148（文本区是**另一份**拷贝，⛔ 不覆盖 w/h）。
+  assert.equal(folded.layers['1'].w, 880);
+  assert.equal(folded.layers['1'].h, 148);
+
+  // ② 字面量操作数直接收（`i1c1 <层> <宽> <高>`）。
+  const literal = parseAdvLayout(['i070 2 1ae 28 78 1fc', 'i1c1 2 1ae 28'].join('\n'), noRule);
+  assert.ok(literal);
+  assert.equal(literal.layers['2'].textRight, 0x1ae);
+  assert.equal(literal.layers['2'].textBottom, 0x28);
+
+  // ③ local 的值**未知**（没写过 / 被别的指令改过）⇒ ⛔ 不写字段（不把它当 0）。
+  const unknown = parseAdvLayout(['i070 1 370 94 be 22d', 'i1c1 1 (local-int 5) (local-int 6)'].join('\n'), noRule);
+  assert.ok(unknown);
+  assert.equal('textRight' in unknown.layers['1'], false);
+  assert.equal('textBottom' in unknown.layers['1'], false);
+  // 写过的 local 又被人改掉 ⇒ 也变未知（`eq` 不是 add/sub）。
+  const clobbered = parseAdvLayout(
+    [
+      'i070 1 370 94 be 22d',
+      'add (local-int 0) 24 32a',
+      'add (local-int 1) f 82',
+      'eq (local-int 0) (global-int 0) 1',
+      'i1c1 1 (local-int 0) (local-int 1)',
+    ].join('\n'),
+    noRule,
+  );
+  assert.ok(clobbered);
+  assert.equal('textRight' in clobbered.layers['1'], false);
+  assert.equal(clobbered.layers['1'].textBottom, 0xf + 0x82, '没被改的那个 local 仍然折得出来');
+
+  // ④ 写到一个**不存在**的层 ⇒ ⛔ 不造幽灵层（只有 `0x70` 建的层才进 `layers`）。
+  const ghost = parseAdvLayout(['i070 1 370 94 be 22d', 'i1c1 9 1ae 28'].join('\n'), noRule);
+  assert.ok(ghost);
+  assert.deepEqual(Object.keys(ghost.layers), ['1']);
+});

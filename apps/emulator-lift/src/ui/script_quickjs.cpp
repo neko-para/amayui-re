@@ -5544,7 +5544,10 @@ JSValue jsCtxPatchGroup(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSV
 // `ctx.patch.layout()`：manifest 的可选 `advLayout`（ADV 文本层几何 + 默认层规则）。
 //
 // 形状：`{ rule?: {globalInt, equals, whenTrue, whenFalse},
-//          layers: [{layer, x, y, w, h, originX, originY, alignMode, alignBase}] }`
+//          layers: [{layer, x, y, w, h, originX, originY, alignMode, alignBase,
+//                    textRight?, textBottom?}] }`
+// ★ `textRight` / `textBottom` = `0x1c1` 的宽 / 高拷贝（文本区；层内、未缩放）。**只在索引里有这个键时
+//   才出现**（该层没被 `0x1c1` 写过 ⇒ 属性不存在，消费方退回 `w` / `h`；⛔ 不在这里补 0）。
 // 没有该字段 / 索引不可用 ⇒ `undefined`（⛔ 不编几何）。只读 manifest，不触发懒加载。
 JSValue jsCtxPatchLayout(JSContext* ctx, JSValueConst /*this_val*/, int /*argc*/, JSValueConst* /*argv*/) {
     try {
@@ -5592,6 +5595,14 @@ JSValue jsCtxPatchLayout(JSContext* ctx, JSValueConst /*this_val*/, int /*argc*/
                  defineReadOnly(ctx, item.raw(), "originY", qjs::newInt64(ctx, src.origin_y)) &&
                  defineReadOnly(ctx, item.raw(), "alignMode", qjs::newInt64(ctx, src.align_mode)) &&
                  defineReadOnly(ctx, item.raw(), "alignBase", qjs::newInt64(ctx, src.align_base));
+            // ★ 可选：`0x1c1` 的宽 / 高拷贝只在该层写过时出现（⛔ 不补 0 —— 0 是个合法宽度，
+            //   补了就会把"没写"变成"右界 0"，插件的折行会当场退化成每字一行）。
+            if (ok && src.has_text_right) {
+                ok = defineReadOnly(ctx, item.raw(), "textRight", qjs::newInt64(ctx, src.text_right));
+            }
+            if (ok && src.has_text_bottom) {
+                ok = defineReadOnly(ctx, item.raw(), "textBottom", qjs::newInt64(ctx, src.text_bottom));
+            }
             if (!ok) {
                 qjs::clearException(ctx);
                 break;

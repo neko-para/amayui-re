@@ -116,6 +116,10 @@ export function argc(line) {
  * 证据（只认这两份基线视图里的**指令**，⛔ 不按脚本名猜）：
  *   · `SYSTEM4.BIN` 的 `i070`（层矩形：层, 宽, 高, 左, 上）、`i079`（文本原点）、
  *     `i303`（对齐模式 / 基准）—— 全部是十六进制操作数（反汇编器不带 `0x`）。
+ *   · `SYSTEM4.BIN` 的 `i1c1 <层> <宽> <高>` = 文本区的**宽 / 高拷贝**（折行的右界就是这份宽，
+ *     不是 `i070` 的层宽）：操作数可以是字面量，也可以是前面 `add` / `sub` 算出来的
+ *     `(local-int N)` ⇒ 这里做一次**常量折叠**（见下面的 `scanLocals`）。折叠不出来 ⇒ **不写**该字段
+ *     （⛔ 不猜：插件那一侧会退回层宽 `w`）。
  *   · `CALLBACK_LOAD.BIN` 的 `i080 <层>` 两支：条件 = 前面最近的
  *     `eq (local-int N) (global-int G) V`，`jcc` 的「不跳」支写第一支、跳转支写第二支。
  *     ⇒ 运行期读 `global-int G` 与 `V` 比较即可选层（本作实测 SN0000 = 6 / 普通对话 = 1）。
@@ -144,10 +148,81 @@ export function parseAdvLayout(system4Text, callbackLoadText) {
     const n = Number.parseInt(String(token), 16);
     return Number.isFinite(n) ? n : null;
   };
+  /**
+   * `local-int` 的已知值（**每份视图各一张表**：两支脚本的 local 不是同一组格子）。
+   *
+   * 只认两种写法：`(local-int N)`（查表）与十六进制字面量。查不到 ⇒ `null`（⛔ 不当 0）。
+   * ★ 为什么只在**本视图的行序**里折：`i1c1` 的三个操作数可以是前面 `add` / `sub` 的结果
+   *   （本作 `SYSTEM4` 的 `local 0 = 24 + 32a` / `local 1 = f + 82`），而 `local` 是**运行时**格子；
+   *   把它当常量需要"这几行之间没人改过它"这个前提 —— 下面 `applyLine` 用**写者清空**来守：
+   *   任何以 `(local-int N)` 为目的地的其它指令 ⇒ 该格变**未知**（删表项），⛔ 不沿用旧值。
+   * @type {Map<number, number>}
+   */
+  let scanLocals = new Map();
+  const localRef = /^\(local-int\s+([0-9a-fA-F]+)\)$/;
+  /**
+   * 把一行拆成「助记符 + 操作数」。★ 反汇编的**间接操作数本身含空格**
+   * （`(local-int 0)` / `(global-int 3f36)`）⇒ 不能只用 `split(/\s+/)`：那会把一个操作数拆成两段，
+   * 于是 `i1c1 1 (local-int 0) (local-int 1)` 会被读成 4 个操作数。
+   * @param {string} line
+   * @returns {string[]}
+   */
+  const operandTokens = (line) => {
+    const text = String(line);
+    const out = [];
+    let i = 0;
+    while (i < text.length) {
+      while (i < text.length && /\s/.test(text[i])) i += 1;
+      if (i >= text.length) break;
+      if (text[i] === '(') {
+        const close = text.indexOf(')', i);
+        if (close < 0) {
+          out.push(text.slice(i));
+          break;
+        }
+        out.push(text.slice(i, close + 1));
+        i = close + 1;
+        continue;
+      }
+      let j = i;
+      while (j < text.length && !/\s/.test(text[j])) j += 1;
+      out.push(text.slice(i, j));
+      i = j;
+    }
+    return out;
+  };
+  /** 一个操作数的值：`(local-int N)` 查表、十六进制字面量直接解析，其余 ⇒ `null`。 */
+  const operandValue = (token) => {
+    const m = localRef.exec(String(token));
+    if (!m) return hex(token);
+    const id = Number.parseInt(m[1], 16);
+    return scanLocals.has(id) ? scanLocals.get(id) : null;
+  };
   const applyLine = (line, mergeOnly) => {
-    const parts = String(line).trim().split(/\s+/);
+    const parts = operandTokens(line);
     const op = parts[0];
-    if (op === 'i070' && parts.length >= 6) {
+    // ── `local-int` 表：`add` / `sub` 是本作唯一的两种写形态；其余写形态 ⇒ 值变未知 ──
+    const dst = parts.length >= 2 ? localRef.exec(parts[1]) : null;
+    if (dst) {
+      const id = Number.parseInt(dst[1], 16);
+      const a = parts.length >= 4 ? operandValue(parts[2]) : null;
+      const b = parts.length >= 4 ? operandValue(parts[3]) : null;
+      if ((op === 'add' || op === 'sub') && a !== null && b !== null) {
+        scanLocals.set(id, op === 'add' ? a + b : a - b);
+      } else {
+        scanLocals.delete(id);
+      }
+    }
+    if (op === 'i1c1' && parts.length >= 4) {
+      // 文本区的宽 / 高拷贝（层内坐标、未缩放）。只写到**已经存在**的层（⛔ 不造幽灵层）。
+      const layer = hex(parts[1]);
+      if (layer === null || !layers.has(layer)) return;
+      const item = layers.get(layer);
+      const textRight = operandValue(parts[2]);
+      const textBottom = operandValue(parts[3]);
+      if (textRight !== null) item.textRight = textRight;
+      if (textBottom !== null) item.textBottom = textBottom;
+    } else if (op === 'i070' && parts.length >= 6) {
       const layer = hex(parts[1]);
       const w = hex(parts[2]);
       const h = hex(parts[3]);
@@ -173,6 +248,9 @@ export function parseAdvLayout(system4Text, callbackLoadText) {
     }
   };
   for (const line of system4Text.split(/\r?\n/)) applyLine(line, false);
+
+  // `CALLBACK_LOAD` 是**另一支脚本**：它的 `local-int` 与 `SYSTEM4` 不是同一组格子 ⇒ 换表重来。
+  scanLocals = new Map();
 
   // `CALLBACK_LOAD`：默认层两支 + 系统表没写的对齐对（只补已有的层，⛔ 不新建）。
   const cbLines = callbackLoadText.split(/\r?\n/);

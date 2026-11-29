@@ -51,7 +51,7 @@ dist/adv-overlay/
 | `manifest.scripts[]` | object | `{name,pages,groups,sites,lines,bytes}` 逐脚本计数 |
 | `manifest.mismatches[]` | object | `{script,basePages,resultPages,reason}`；页数不等 |
 | `manifest.totals` | object | 全量读数（含 label 校验计数） |
-| `manifest.advLayout` | object? | **可选**：ADV 文本层几何 + 默认层规则（`SYSTEM4.BIN` 的 `0x70`/`0x79`/`0x303` + `CALLBACK_LOAD.BIN` 的 `i080`）。插件用 `ctx.patch.layout()` 读；缺它 ⇒ 插件退回 `adv.rect` 显式覆盖 |
+| `manifest.advLayout` | object? | **可选**：ADV 文本层几何 + 默认层规则（`SYSTEM4.BIN` 的 `0x70`/`0x79`/`0x303`/`0x1c1` + `CALLBACK_LOAD.BIN` 的 `i080`）。`layers[]` 里的 `textRight` / `textBottom` = `0x1c1` 的宽 / 高拷贝（文本区），**可选**：该层没被 `0x1c1` 写过就没有这两个键。插件用 `ctx.patch.layout()` 读；缺 `advLayout` ⇒ 插件退回 `adv.rect` 显式覆盖 |
 
 字段 / 枚举的**唯一真源**是 `pnpm tools adv-overlay-index describe`（本文只列名字，不复述不变量）。
 
@@ -115,6 +115,7 @@ node -e "const m=require('./dist/adv-overlay/manifest.json'); console.log(m.tota
 | 分组语义（切页符 / site 集合 / 日文取哪侧） | 改 `tools/lib/adv-overlay.mjs` + `tools/test/adv-overlay.test.mjs` + 同步 `--describe` |
 | 每页的日文片段（`tokens` 顺序 / 字面量边界 / `line`） | 改 `tools/lib/adv-overlay.mjs` 的 `pageText()` + `tools/test/adv-overlay.test.mjs` + 同步 `--describe`；`schemaVersion` 变了要让宿主接受（`plugin_patch_index.cpp`） |
 | 字体元数据（字号 / 颜色 / 扫描规则） | 改 `tools/lib/adv-overlay.mjs` 的 `applyFontLine()` / `pageFont()` + `tools/test/adv-overlay.test.mjs` + 同步 `--describe` 与 `plugin.d.ts` |
+| 文本区（`0x1c1` 的 `textRight` / `textBottom`） | 改 `tools/lib/adv-overlay.mjs` 的 `operandTokens()` / `scanLocals` 常量折叠 + `tools/test/adv-overlay.test.mjs` + 同步 `--describe`、`plugin.d.ts` 与宿主的 `parseAdvLayoutJson()` |
 | 索引字段 / manifest 字段 | 改 `tools/adv-overlay-index.mjs` 的 `describe()` 与写盘处；**同一处**改 `describe` 才算数 |
 
 ⛔ **不要手改 `dist/adv-overlay/**`**：`check` 会红（它按当前 patch + 视图重算）。

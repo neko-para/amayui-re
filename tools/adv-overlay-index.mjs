@@ -463,6 +463,10 @@ function actionCheck(args) {
   }
   const tDiff = firstDiff(r.totals, manifest.totals ?? {});
   if (tDiff) problems.push(`manifest.totals 不符：${tDiff}`);
+  // ★ `advLayout`（可选块）也要比：它不在逐脚本 JSON 里，只在这里 —— 视图换了 / 手改过
+  //   ⇒ 只有"重算 vs 磁盘"能发现（少了这一条，`advLayout` 就是 check 唯一的盲区）。
+  const aDiff = firstDiff(r.manifest.advLayout ?? null, manifest.advLayout ?? null);
+  if (aDiff) problems.push(`manifest.advLayout 不符：${aDiff} ⇒ 重跑 gen --write`);
 
   // ① 输入指纹：patchSha / baseKey
   if (manifest.generatedFrom?.patchSha !== r.manifest.generatedFrom.patchSha) {
@@ -600,10 +604,16 @@ export function describe() {
         'manifest.advLayout',
         '可选',
         '`{layerRule?, layers{}}`',
-        '★ ADV 文本层的**几何 + 默认层规则**（2026-11-28）：`layers[<层号>] = {layer,x,y,w,h,originX,originY,alignMode,alignBase}` 来自 `SYSTEM4.BIN` 的 `0x70` / `0x79` / `0x303`；`layerRule = {globalInt,equals,whenTrue,whenFalse}` 来自 `CALLBACK_LOAD.BIN` 的 `i080` 两支。插件用 `ctx.patch.layout()` 读；缺该字段 = 视图不全 ⇒ 插件退回 `adv.rect` 显式覆盖',
+        '★ ADV 文本层的**几何 + 默认层规则**（2026-11-28）：`layers[<层号>] = {layer,x,y,w,h,originX,originY,alignMode,alignBase,textRight?,textBottom?}` 来自 `SYSTEM4.BIN` 的 `0x70` / `0x79` / `0x303` / `0x1c1`；`layerRule = {globalInt,equals,whenTrue,whenFalse}` 来自 `CALLBACK_LOAD.BIN` 的 `i080` 两支。插件用 `ctx.patch.layout()` 读；缺该字段 = 视图不全 ⇒ 插件退回 `adv.rect` 显式覆盖',
       ],
       ['advLayout.layerRule', '可选', '`{globalInt,equals,whenTrue,whenFalse}`', '运行期 `global[globalInt] == equals` ⇒ 用 `whenTrue` 层，否则 `whenFalse` 层（实测 SN0000：`global-int 0 = 6 ⇒ 层 8`；普通对话 `= 1 ⇒ 层 1`）'],
-      ['advLayout.layers[]', '可选', '`{layer,x,y,w,h,originX,originY,alignMode,alignBase}`', '1280×720 参考系；`x/y/w/h` = 层矩形（`0x70`），`originX/originY` = 文本原点（`0x79`），`alignMode/alignBase` = 逐行对齐对（`0x303`；模式 1 = 居中）'],
+      ['advLayout.layers[]', '可选', '`{layer,x,y,w,h,originX,originY,alignMode,alignBase,textRight?,textBottom?}`', '1280×720 参考系；`x/y/w/h` = 层矩形（`0x70`），`originX/originY` = 文本原点（`0x79`），`alignMode/alignBase` = 逐行对齐对（`0x303`；模式 1 = 居中）'],
+      [
+        'advLayout.layers[].textRight / textBottom',
+        '可选',
+        'number（层内坐标、未缩放）',
+        '★ **文本区的宽 / 高拷贝**（`SYSTEM4.BIN` 的 `i1c1 <层> <宽> <高>`；本作只有层 1 一处，= 846 / 145）。折行的**右界**就是 `textRight`（相对文本原点），⛔ 不是层宽 `w`（880）。★ **可选**：该层没被 `0x1c1` 写过（如层 8）⇒ **没有这两个键**，消费方退回 `w` / `h`。★ 操作数可以是 `add` / `sub` 算出来的 `(local-int N)` ⇒ `parseAdvLayout()` 按行序做**常量折叠**；折叠不出来（没写过 / 被别的指令改过）⇒ **不写字段**（⛔ 不当 0）',
+      ],
     ],
     invariants: [
       {
@@ -675,6 +685,9 @@ export function describe() {
       runtimeConsumer: 'apps/emulator-lift/src/runtime/instr_hook.h:21（pos = 0x3C + (pc − 体基址)）',
       fontMetadata:
         '0x75 / 0x197 / 0x76 / 0x77 的操作数（spec 60-ops-forward / 60-ops-scalar）；颜色只存 raw / (global-int X)，不折算 RGB',
+      advTextArea:
+        '0x1c1 的宽 / 高拷贝（spec 62-adv-text 的「超右界」条：右界 = 0x70 初始化、0x1c1 覆盖的那份宽拷贝）；' +
+        '`i1c1` 的操作数可以是 `add` / `sub` 出来的 `(local-int N)` ⇒ 建索引时按行序常量折叠，折叠不出来就不写字段',
     },
     /**
      * 颜色字节序的唯一口径（构建期与运行期都按它；⛔ 不要在插件里凭"看起来像"再换一次）。

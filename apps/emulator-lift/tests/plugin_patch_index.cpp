@@ -532,7 +532,8 @@ void caseAdvLayout() {
                          "\"layerRule\":{\"globalInt\":0,\"equals\":6,\"whenTrue\":8,\"whenFalse\":1},"
                          "\"layers\":{"
                          "\"1\":{\"layer\":1,\"x\":190,\"y\":557,\"w\":880,\"h\":148,"
-                         "\"originX\":36,\"originY\":15,\"alignMode\":0,\"alignBase\":0},"
+                         "\"originX\":36,\"originY\":15,\"alignMode\":0,\"alignBase\":0,"
+                         "\"textRight\":846,\"textBottom\":145},"
                          "\"8\":{\"layer\":8,\"x\":0,\"y\":0,\"w\":1280,\"h\":720,"
                          "\"originX\":140,\"originY\":16,\"alignMode\":1,\"alignBase\":500}}}}"));
     LIFT_CHECK(writeText(temp.path / "TEST01.BIN.json", kScript));
@@ -549,6 +550,28 @@ void caseAdvLayout() {
     LIFT_CHECK_EQ_U32(layout.when_true, 8u);
     LIFT_CHECK_EQ_U32(layout.when_false, 1u);
     LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(layout.layers.size()), 2u);
+    // `textRight` / `textBottom`（`0x1c1` 的宽 / 高拷贝）是**可选**字段：层 1 有、层 8 没有。
+    {
+        const lift::PatchAdvLayer* one = nullptr;
+        const lift::PatchAdvLayer* eight = nullptr;
+        for (const lift::PatchAdvLayer& item : layout.layers) {
+            if (item.layer == 1u) one = &item;
+            if (item.layer == 8u) eight = &item;
+        }
+        LIFT_CHECK(one != nullptr);
+        LIFT_CHECK(eight != nullptr);
+        if (one != nullptr) {
+            LIFT_CHECK(one->has_text_right);
+            LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(one->text_right), 846u);
+            LIFT_CHECK(one->has_text_bottom);
+            LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(one->text_bottom), 145u);
+        }
+        if (eight != nullptr) {
+            // 层 8 没被 `0x1c1` 写过 ⇒ ⛔ 不补 0（"没写"≠"右界 0"）。
+            LIFT_CHECK(!eight->has_text_right);
+            LIFT_CHECK(!eight->has_text_bottom);
+        }
+    }
     // 坏 `advLayout` 不判整份索引坏：几何块拿不到，lookup 照旧可用。
     LIFT_CHECK(writeText(temp.path / "manifest.json",
                          "{\"schemaVersion\":3,"
@@ -560,6 +583,24 @@ void caseAdvLayout() {
     LIFT_CHECK(!degraded.advLayout(&layout));
     PatchLookup hit;
     LIFT_CHECK(degraded.lookup("TEST01.BIN", 100, &hit));
+    // `textRight` 类型坏 ⇒ 只当"没写"（该层仍有效、仍然有 `w`），⛔ 不判这一层坏。
+    LIFT_CHECK(writeText(temp.path / "manifest.json",
+                         "{\"schemaVersion\":3,"
+                         "\"scripts\":[{\"name\":\"TEST01.BIN\",\"pages\":2}],"
+                         "\"mismatches\":[],"
+                         "\"advLayout\":{\"layers\":{"
+                         "\"1\":{\"layer\":1,\"x\":190,\"y\":557,\"w\":880,\"h\":148,"
+                         "\"originX\":36,\"originY\":15,\"alignMode\":0,\"alignBase\":0,"
+                         "\"textRight\":\"846\"}}}}"));
+    PluginPatchIndex badText;
+    LIFT_CHECK(badText.attach(toUtf8(temp.path), &err));
+    lift::PatchAdvLayout badLayout;
+    LIFT_CHECK(badText.advLayout(&badLayout));
+    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(badLayout.layers.size()), 1u);
+    if (!badLayout.layers.empty()) {
+        LIFT_CHECK(!badLayout.layers[0].has_text_right);
+        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(badLayout.layers[0].w), 880u);
+    }
 }
 
 }  // namespace

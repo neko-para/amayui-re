@@ -189,6 +189,19 @@ bool parseAdvLayoutJson(const json& doc, lift::PatchAdvLayout* out) {
                         src.contains("alignMode") && jsonI32(src["alignMode"], &layer.align_mode) &&
                         src.contains("alignBase") && jsonI32(src["alignBase"], &layer.align_base);
         if (!ok || layer.w <= 0 || layer.h <= 0) continue;
+        // ★ `textRight` / `textBottom`（`0x1c1` 的宽 / 高拷贝）是**可选**字段：
+        //   该层没被 `0x1c1` 写过（如层 8）⇒ 没有这两个键。坏类型 ⇒ **不**判这一层坏，
+        //   只当"没写"（消费方退回 `w` / `h`）—— 它们是几何的**附加**信息，不是索引的骨架。
+        std::int32_t text_right = 0;
+        if (src.contains("textRight") && jsonI32(src["textRight"], &text_right)) {
+            layer.text_right = text_right;
+            layer.has_text_right = true;
+        }
+        std::int32_t text_bottom = 0;
+        if (src.contains("textBottom") && jsonI32(src["textBottom"], &text_bottom)) {
+            layer.text_bottom = text_bottom;
+            layer.has_text_bottom = true;
+        }
         parsed.layers.push_back(layer);
     }
     if (parsed.layers.empty()) return false;

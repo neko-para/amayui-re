@@ -218,8 +218,8 @@ declare module "@amayui/lift-plugin" {
     /**
      * ADV 文本层的一层几何（`ctx.patch.layout()` 的 `layers[]`）。
      *
-     * 来源是构建期索引（`SYSTEM4.BIN` 的 `0x70` 层矩形 / `0x79` 文本原点 / `0x303` 对齐对），
-     * ⛔ 不是插件里的"按脚本名硬编码"表。
+     * 来源是构建期索引（`SYSTEM4.BIN` 的 `0x70` 层矩形 / `0x79` 文本原点 / `0x303` 对齐对 /
+     * `0x1c1` 文本区宽高拷贝），⛔ 不是插件里的"按脚本名硬编码"表。
      */
     export interface PatchAdvLayer {
         readonly layer: number;
@@ -233,6 +233,13 @@ declare module "@amayui/lift-plugin" {
         readonly alignMode: number;
         /** 对齐基准（层内、未缩放；与 `x`/`y` 同一坐标空间）。 */
         readonly alignBase: number;
+        /**
+         * 文本区**右界**（`0x1c1` 的宽拷贝；层内坐标、未缩放）。**可选**：该层没被 `0x1c1` 写过
+         * ⇒ 属性不存在（如层 8）⇒ 消费方退回 `w`。★ 折行的阈值是它（相对文本原点），不是层宽 `w`。
+         */
+        readonly textRight?: number;
+        /** 文本区**高**（`0x1c1` 的高拷贝）；**可选**，同 `textRight`。 */
+        readonly textBottom?: number;
     }
     /**
      * 默认层规则：`CALLBACK_LOAD.BIN` 的 `i080` 两支。
