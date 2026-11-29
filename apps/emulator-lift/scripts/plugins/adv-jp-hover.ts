@@ -194,7 +194,6 @@ type Atom =
 interface RichLine {
     readonly atoms: readonly Atom[];
     readonly width: number;
-    readonly hasRuby: boolean;
     readonly height: number;
 }
 
@@ -510,19 +509,16 @@ function buildLayout(tokens: readonly PatchToken[], fontSize: number, rubySize: 
     const lines: RichLine[] = [];
     let atoms: Atom[] = [];
     let width = 0;
-    let hasRuby = false;
 
     const flush = (force: boolean): void => {
         if (atoms.length === 0 && !force) return;
         lines.push({
             atoms,
             width,
-            hasRuby,
-            height: fontSize + LINE_GAP + (hasRuby ? rubySize + RUBY_GAP : 0),
+            height: fontSize + LINE_GAP + rubySize + RUBY_GAP,
         });
         atoms = [];
         width = 0;
-        hasRuby = false;
     };
 
     for (const token of tokens) {
@@ -550,7 +546,6 @@ function buildLayout(tokens: readonly PatchToken[], fontSize: number, rubySize: 
             readingWidth: textWidth(reading, rubySize),
         });
         width += wordWidth;
-        hasRuby = true;
     }
     flush(false);
 
@@ -797,7 +792,7 @@ function render(rctx: RenderCtx): void {
     let drawn = 0;
     for (const line of layout.lines) {
         if (y + line.height > rect.y + rect.h + 1) break;
-        const textY = y + (line.hasRuby ? rubySize + RUBY_GAP : 0);
+        const textY = y + rubySize + RUBY_GAP;
         let x = alignMode === 1 ? rect.x + PAD + Math.round((innerW - line.width) / 2) : left;
         const lineStart = x;
         let run = "";
