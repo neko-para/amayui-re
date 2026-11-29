@@ -1,0 +1,132 @@
+# REIGN 建筑移动 / 放置的单帧 ~1.5 s 卡顿（profile 归因）
+
+> 目的：把用户报的「进入移动」与「放置下来」两处卡顿落成**可复跑的控制层路径 + 逐帧读数**，
+> 回答"钱花在 guest 还是 shim"。
+> ⚠ 下面全是**当时的**读数（命令 + 日期 + 二进制 sha + 档），⛔ 不是"现在有多快"的断言；
+> profile 读数不进任何判据（`AGENTS.md` §12.5）。同类基准：`perf-fellow-switch.md`。
+
+## 0. 快照（先冻结二进制，再谈读数）
+
+| 项 | 值（2026-11-29） |
+|---|---|
+| 执行源 | `apps/emulator-lift/out/emulator-lift-aot.exe`（RelWithDebInfo / clang-cl / win32 x64）· `sha256` `8377ECED4CAB19CFC29E8A1B2A06C662EEE4E382F01EFFF4DC30D61575D3C80F` |
+| 档位 | `--present window --present-hidden --skip-logo --audio off` · `--profile --profile-slow-frames 1000` · `--control-root` |
+| 并发现场 | ★ 读数期间用户自己的体验实例（`out-user`，pid 35932，`--user-run`）在跑 ⇒ **墙钟非独占**；`insns` 与 shim 份额仍可用，绝对 ms 只当量级（同一轮控制层读数 1.32 s，本表 1.47 s，差 ~11%，`insns` 差 <0.1%） |
+| 读数文件 | `.tmp/reign-move/run.log`（控制层驱动；gitignored） |
+
+## 1. 路径与坐标（用户 2026-11-29，1280×720 参考系）
+
+| # | 动作 | 坐标 | 读数 / 说明 |
+|---|---|---|---|
+| ① | 载入 `saves/SAVE17.DAT` | 槽 17 = 页 1 / 行 7 | 落 `REIGN.BIN`（目录 / 地图屏） |
+| ② | 进入「配置&移動」模式 | **(1200,600)** | 坐标真源 = `apps/emulator-lift/scripts/plugins/lib/scene/REIGN.ts` 的 `configMove` |
+| ③ | 选地图上的建筑 | (190,320) | 弹 `PLANTMENU.BIN`（移動 / 保管 / キャンセル） |
+| ④ | 「移動」 | (160,210) | ★ **动态菜单位置**：跟着建筑出现，用户明确不记录 ⇒ 不进 `lib/scene/` |
+| ⑤ | 放下 | (240,360) | 建筑落到该点 |
+
+- 模式入口另有一帧 **139.6 ms / 32.6 M insns**（控制层那轮 `n=1470`；shim 只 28.5 ms ⇒ guest 计算）
+  —— 比 ④⑤ 小一个量级，但同一族。
+- 建筑菜单打开期间不是"一帧卡"：控制层那轮 `n=1617..1676` 约 60 帧、均值 ~41 ms（菜单自己重绘）。
+
+## 2. 怎么跑（逐字）
+
+★ **必须用控制层**，不能用 `routes/scenario-*.ts` 插件：点「移動」后 REIGN 进入一个
+**阻塞式 native 循环**（它自己 Present、自己轮询输入，**不再执行任何脚本指令**）⇒ 插件的
+`ctx.delay` / `ctx.once` / `tick.input` 全部停摆（`ctx.delay` 永远不 resolve，一个 Tick 都拿不到；
+从 PLANTMENU 排队 ④⑤ 也会被吞，实测 run4/5/7 都没有出现 1.3 s 帧）。控制层在宿主侧，不受泵影响。
+
+```powershell
+# 0) 私有 appdata（⛔ 不就地写 saves/；SAVE17 已入库）
+$root='E:\Projects\amayui-re'; $dst="$root\.tmp\reign-move\appdata"
+$game="$dst\Local\Eushully\天結いキャッスルマイスター\SAVE"
+New-Item -ItemType Directory -Path $game -Force | Out-Null
+Copy-Item "$root\saves\SAVE*.DAT","$root\saves\SAVE*.STH","$root\saves\SAVE.DAT","$root\saves\RT.DAT" -Destination $game
+
+# 1) 带控制层 + profile 的实例（cwd = apps/emulator-lift）
+./out/emulator-lift-aot.exe --exe ../../corpus/assets/age/AGE.EXE__dumped.sectfix.EXE `
+  --game-dir ../../links/install --appdata ../../.tmp/reign-move/appdata `
+  --present window --present-hidden --skip-logo --audio off --time-limit 120 `
+  --control-root ../../.tmp/reign-move/ctl `
+  --control-idle-timeout 1800 --control-orphan-timeout 1800 `
+  --log-level warn --profile --profile-slow-frames 1000 > ../../.tmp/reign-move/run.log 2>&1
+
+# 2) 另一终端（仓根）：驱动 ①–⑤，打印 timeline，最后 quit
+node apps/emulator-lift/scripts/reign-move-profile.mjs --control-root .tmp/reign-move/ctl
+```
+
+- `--profile-slow-frames 1000` 是**刻意抬高**的阈值：默认 32 帧上限会被启动 / 读档帧占满，
+  1.3 s 的动作帧根本进不了表（实测 `--profile-slow-frames 100` 时表尾只剩 `n=1` 和读档帧）。
+- 工具会读 `lib/scene/REIGN.ts` 的 `configMove`（⛔ 不在工具里复写一份 1200,600）；
+  ④ 的 (160,210) 是本次建筑的实际菜单项位置，**不是**场景常量。
+- 判据 = `TIMELINE ... "done":true` + 日志里出现 `slow-frame: n=… wall_ms≈1.4 s`（见 §3）。
+  `control: quit` 是工具收尾，不是失败。
+
+## 3. 读数
+
+timeline（本表这一轮；帧号是 `present` 计数）：
+
+| 标记 | 帧 | 脚本 | pos |
+|---|---:|---|---|
+| reign | 1388 | `REIGN.BIN` | `0xEF04` |
+| config-move-clicked | 1540 | `REIGN.BIN` | `0xEF04` |
+| building-clicked | 1600 | `PLANTMENU.BIN` | `0x022C` |
+| move-clicked | 1723 | `REIGN.BIN` | `0x1FF8` |
+| place-clicked | 1874 | `REIGN.BIN` | `0x2030` |
+
+★ 标记帧是"click + 等待"**之后**的采样 ⇒ 实际 click 在**上一个标记帧**：move 点 1600、place 点 1723；
+卡顿帧是紧随其后的 1604 / 1726。
+
+### 3.1 两个卡顿帧
+
+| 动作 | 帧 | `wall_ms` | `insns` | `shim_ms`（占比） | `timeGetTime` | `PeekMessageA` | guest（wall−shim） |
+|---|---:|---:|---:|---:|---|---|---:|
+| ④ 進入移動 | **1604** | 1470.3 | **280.86 M** | 358.2（24.4%） | 243.2 ms / 954,209 | 105.1 ms / 318,068 | 1112.2 ms（75.6%） |
+| ⑤ 放置 | **1726** | 1466.9 | **310.50 M** | 350.3（23.9%） | 236.7 ms / 952,786 | 101.0 ms / 317,261 | 1116.6 ms（76.1%） |
+
+- 两帧的 insns 在两次独立运行里几乎逐位相同（控制层那轮 280.86 M / 310.52 M；本工具 280.86 M / 310.50 M）
+  ⇒ 这是**确定性的 guest 计算量**，不是墙钟抖动。
+- 每帧 `timeGetTime` ≈ 95 万次、`PeekMessageA` ≈ 31.8 万次 ⇒ 一帧里 guest 在跑一个
+  **~95 万回合的忙等循环**（每次取时 ≈0.25 µs、每次 Peek ≈0.32 µs）；这一族开销 = 24% 墙钟。
+- 其余 shim 全 < 1.5 ms（`Present` 6.5 / 6.6 ms 已含在 shim 内）⇒ **不是某个慢 API**。
+- 75% 是 guest 指令（`lift + boundary`）：`insns / wall` ≈ 191 M/s / 212 M/s，与 FELLOW 切换帧
+  （433 M / ~1.0 s）同量级但少 ~1/3。
+
+### 3.2 与 FELLOW 切换的关系
+
+| | FELLOW 切立绘（`perf-fellow-switch.md`） | 本页（REIGN 移动 / 放置） |
+|---|---|---|
+| 形状 | 单帧 ~1.0 s | 单帧 ~1.47 s |
+| `insns` | 433–437 M | 281 M / 311 M |
+| `lift + boundary` | 56–61% | ~75%（反推） |
+| 忙等 shim | 26 点（`PeekMessageA` 0.9 µs/次 + `timeGetTime` 0.26 µs/次） | 24 点（0.32 / 0.25 µs/次） |
+| 结论 | 真机也卡、不修 | 真机也卡（用户口述）⇒ 只归因，未修 |
+
+⇒ 同族：**不是 shim 缺陷、也不是我们造出来的卡顿**；可省的是模拟器税（忙等 shim 的入口/出口 +
+派发边界），量级 ~10–20%，改变不了"一帧 ~1.5 s"的观感。
+
+## 4. 归因口径（三条容易读错的）
+
+1. **`frame-ms` 的 `t_ms` 是"自进程启动"的墙钟**（Windows `GetProcessTimes`）；`Pause/Resume`
+   会让相邻两帧的差变大 ⇒ 控制层每步的**第一帧**是暂停缝，⛔ 不要把它当卡顿帧
+   （本表已按"click 之后的下一帧"取，`n=1617/1677/1809` 那类 ~450 ms 是暂停缝）。
+2. **`slow-frame` 的 `shim_ms` 只含主线程 shim**；音频 feeder 不计。这里的 `timeGetTime` /
+   `PeekMessageA` 是 guest 自己调的忙等，不是宿主在等。
+3. **`insns` 才是稳定指纹**；墙钟受用户同时跑 `out-user` 影响 ~10%（1.32 s vs 1.47 s），
+   ⛔ 不要拿本表绝对值与另一轮比"快了/慢了"。
+
+## 5. 未做 / 待核
+
+1. **guest 那 281 M / 311 M 条指令花在哪个 EA**：整跑 `dispatch-top` 被读档（1.3 G 帧）主导，
+   读不出这两帧的归属。需要**边际法**（同前缀、只少 ④ 或 ⑤ 的对照跑）做差，或窗口级
+   `dispatch-top`。今天没有这张表。
+2. **真机读数**：用户口述"有卡顿"（定性）；没有截图 / 帧时间。⛔ 不据此算倍数。
+3. **④⑤ 是否可以合并成一次重算**：从 insns 看两次各 ~300 M，若引擎在 ④ 已经算过、⑤ 又重算，
+   那是 guest 语义层面的优化机会；但改它就是改语义（§6 准入门），先取证再谈。
+4. **模式入口的 139 ms / 32.6 M insns** 是另一条（较小）的 stall；与 ④⑤ 是否同一段代码未定。
+
+## 6. 结论（只归因，未修）
+
+- 两处卡顿 = **各一帧、guest 计算主导**：281 M / 311 M 条指令，75% 墙钟；忙等 shim 占 24%。
+- 不是单个慢 API，也不是 present / 纹理加载（`Present` 6.5 ms，`CreateFileA` ≤1.3 ms）。
+- 可省上界 ~10–20%（忙等 shim + 派发边界），**不改变观感** ⇒ 与 FELLOW 切换同一条裁决：
+  先记录、不排期；要动先补 §5-1 的边际读数。
