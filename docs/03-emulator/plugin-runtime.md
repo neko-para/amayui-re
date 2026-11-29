@@ -1609,8 +1609,8 @@ int global `0xb1b6` → `|0x10` → 写回（`BATTLE_HELP_GLOBAL_ID` / `BATTLE_H
   （全局色在 Run 侧 `ctx.read.global.get` 解析并缓存）；**振假名**：reading 以 `rubySize` 画在 word
   正上方、按 word 屏幕宽居中；行高统一 **46px**（引擎实测行距；主文本从行顶起、ruby 在行顶上方 12px），
   保证 SAVE14 三行放得下。背景用 `adv.bgWidth`（缺省 `area` = 层文本区，`bbox` = 旧文字外包）、
-  `adv.bgLines=3`（固定三行高；SAVE14 三行正好不压底框）、`adv.bgPad=8`、`adv.bgInsetLeft=5`；
-  bg 顶 = 首行 ruby 墨迹顶（无额外顶部 padding）；文字位置只做上述统一行高上移，水平/对齐不动。
+  `adv.bgLines=3`（固定三行高；SAVE14 三行正好不压底框）、`adv.bgPad=8`、`adv.bgInsetLeft=15`；
+  bg 顶 = 第一行行顶（始终含 ruby 预留；有/无 ruby 页同一矩形），文字位置只做统一行高上移，水平/对齐不动。
   `adv.pua`：`dash`（缺省）把 U+E000..U+E003 一对一显示为 `―`（U+2015，全角；不做上下文判断），
   `strip` 为旧过滤；其它 PUA/C0/C1 仍过滤。`hover: 1` 是诊断口。
 - **用法**（从仓根）：
