@@ -33,55 +33,84 @@ NameResult failName(const char* why) {
     return r;
 }
 
-// id → 名字：严格照 `sub_454FA0` 的三条臂（§3.3/§3.4/§3.7），但**每一跳先判可读**。
+// id → 名字条目的 guest EA：严格照 `sub_454FA0` 的三条臂（§3.3/§3.4/§3.7），但**每一跳先判可读**。
+// ★ 这是 `resolveName`（控制层 sample）与 fault 诊断（`readScriptNameAscii`）**共用**的机械部分
+//   ⇒ ⛔ 不许在别处再写一遍卷表 / 根表 / 条目越界的判据（那正是"第二份公式"）。
 // ★ 与引擎的**有意差异**（父级裁决 2 + 取证 §3.7）：
 //   · `id < 0`：引擎高字节非 0 ⇒ 走区号臂，`sar 24` 得 −1 ⇒ 读卷表**之前** 4 字节（表外读）。
 //     宿主不复刻未定义行为，直接降级成 `id:0x…`；
 //   · `+0x414`/`+0x11C` 为 0：引擎不判空（会返回 `80*id` 这种小整数当指针），宿主直接降级；
 //   · `+0x40C` 构造期**没清零**（唯一写者是 `0x454D9B`）⇒ 读到 0 / 超上界都按"未装载"降级。
-NameResult resolveIdName(const GuestMemory& mem, std::uint32_t db_ea, std::uint32_t raw_id) {
+bool nameEntryEa(const GuestMemory& mem, std::uint32_t db_ea, std::uint32_t raw_id, std::uint64_t* entry,
+                 const char** why) {
+    if (entry == nullptr) return false;
+    *entry = 0;
     if (static_cast<std::int32_t>(raw_id) < 0) {
-        return failName("id<0（引擎走区号臂会读表外；宿主直接降级）");
+        *why = "id<0（引擎走区号臂会读表外；宿主直接降级）";
+        return false;
     }
     const std::uint32_t volume = (raw_id >> 24) & 0xFFu;
-    std::uint64_t entry = 0;
+    std::uint64_t ea = 0;
     if (volume != 0) {
         // 区号臂：卷表 `[index+0x3028 + 4*volume]` → 子索引对象。
         std::uint32_t sub = 0;
         if (!readU32(mem, static_cast<std::uint64_t>(db_ea) + kFileVolumeTableOffset + 4ull * volume, &sub) ||
             sub == 0) {
-            return failName("卷表项不可读或为 0");
+            *why = "卷表项不可读或为 0";
+            return false;
         }
         std::uint32_t count = 0;
         if (!readU32(mem, static_cast<std::uint64_t>(sub) + kFileSubIndexCountOffset, &count) || count == 0 ||
             count > kMaxFileEntries) {
-            return failName("子索引条目数不可读 / 为 0 / 越界（卷未装载）");
+            *why = "子索引条目数不可读 / 为 0 / 越界（卷未装载）";
+            return false;
         }
         const std::uint32_t idx = raw_id & 0xFFFFFFu;
-        if (idx >= count) return failName("id 的低 24 位越界（>= 子索引条目数）");
+        if (idx >= count) {
+            *why = "id 的低 24 位越界（>= 子索引条目数）";
+            return false;
+        }
         std::uint32_t name_base = 0;
         if (!readU32(mem, static_cast<std::uint64_t>(sub) + kFileSubIndexNameBaseOffset, &name_base) ||
             name_base == 0) {
-            return failName("子索引名字数组基址为 0");
+            *why = "子索引名字数组基址为 0";
+            return false;
         }
-        entry = static_cast<std::uint64_t>(name_base) + static_cast<std::uint64_t>(kFileNameStride) * idx;
+        ea = static_cast<std::uint64_t>(name_base) + static_cast<std::uint64_t>(kFileNameStride) * idx;
     } else {
         // 根臂（区号 = 0）：`id < count`、名字 = `[+0x414] + 80*id`。
         std::uint32_t count = 0;
         if (!readU32(mem, static_cast<std::uint64_t>(db_ea) + kFileRootCountOffset, &count) || count == 0 ||
             count > kMaxFileEntries) {
-            return failName("根条目数不可读 / 为 0 / 越界（TOC 未装载）");
+            *why = "根条目数不可读 / 为 0 / 越界（TOC 未装载）";
+            return false;
         }
-        if (raw_id >= count) return failName("id 越界（>= 根条目数）");
+        if (raw_id >= count) {
+            *why = "id 越界（>= 根条目数）";
+            return false;
+        }
         std::uint32_t name_base = 0;
         if (!readU32(mem, static_cast<std::uint64_t>(db_ea) + kFileRootNameBaseOffset, &name_base) ||
             name_base == 0) {
-            return failName("根名字数组基址为 0");
+            *why = "根名字数组基址为 0";
+            return false;
         }
-        entry = static_cast<std::uint64_t>(name_base) + static_cast<std::uint64_t>(kFileNameStride) * raw_id;
+        ea = static_cast<std::uint64_t>(name_base) + static_cast<std::uint64_t>(kFileNameStride) * raw_id;
     }
     // ★ 64 位算术：`80*id` 在 id=0xFFFFFF 时已经 0x4FFFFFF0，32 位会回绕到低地址（静默读别的页）。
-    if (entry + kFileNameMaxBytes > 0x100000000ull) return failName("名字条目跨出 4 GiB 地址空间");
+    if (ea + kFileNameMaxBytes > 0x100000000ull) {
+        *why = "名字条目跨出 4 GiB 地址空间";
+        return false;
+    }
+    *entry = ea;
+    return true;
+}
+
+// id → 名字（人类可读，UTF-8）。fault 上下文**不**走这里（它分配）——见 `readScriptNameAscii`。
+NameResult resolveIdName(const GuestMemory& mem, std::uint32_t db_ea, std::uint32_t raw_id) {
+    std::uint64_t entry = 0;
+    const char* why = nullptr;
+    if (!nameEntryEa(mem, db_ea, raw_id, &entry, &why)) return failName(why);
     std::string bytes;
     bytes.reserve(kFileNameMaxBytes);
     for (std::uint32_t i = 0; i < kFileNameMaxBytes; ++i) {
@@ -166,6 +195,62 @@ ScriptPositionSample readScriptPositionAt(const GuestMemory& mem, std::uint32_t 
     out.valid = true;
     out.pos = static_cast<std::uint32_t>(at);
     return out;
+}
+
+// fault 上下文专用：**零分配**读脚本名。
+// ★ 为什么不用 `MarkerSampler::resolveName`：它做 CP932→UTF-16→UTF-8（两次堆分配），而 fault 钩子
+//   的合同是"只许 fprintf / 读已提交页"（`memory.h` 的 `FaultHook` 注释）。脚本名是 `SC0400.BIN`
+//   这类 ASCII 文件名 ⇒ 只在全 ASCII 可打印时原样拷贝；含非 ASCII ⇒ 不转码、如实说 why。
+// ★ 与 `resolveName` **共用** `nameEntryEa`（卷表 / 根表 / 条目越界的判据只有一份）。
+bool readScriptNameAscii(const GuestMemory& mem, const MarkerSample& identity, char* out, std::size_t cap,
+                         const char** why) {
+    if (out == nullptr || cap < 2 || why == nullptr) return false;
+    out[0] = '\0';
+    *why = nullptr;
+    if (!identity.valid) {
+        *why = "identity-invalid";
+        return false;
+    }
+    std::uint32_t engine = 0;
+    if (!readU32(mem, kEngineSingletonGlobal, &engine) || engine == 0) {
+        *why = "engine-unpublished";
+        return false;
+    }
+    const std::uint64_t db_ea = static_cast<std::uint64_t>(engine) + kFileIndexOffset;
+    if (db_ea > 0xFFFFFFFFull) {
+        *why = "FileDB 偏移跨出 4 GiB";
+        return false;
+    }
+    std::uint64_t entry = 0;
+    if (!nameEntryEa(mem, static_cast<std::uint32_t>(db_ea), identity.id, &entry, why)) return false;
+    std::size_t n = 0;
+    for (std::uint32_t i = 0; i < kFileNameMaxBytes; ++i) {
+        const std::uint32_t a = static_cast<std::uint32_t>(entry + i);
+        if (!mem.committed(a, 1u)) {
+            *why = "名字条目未提交";
+            out[0] = '\0';
+            return false;
+        }
+        const std::uint8_t b = mem.rd8(a);
+        if (b == 0) break;
+        if (b < 0x20u || b > 0x7Eu) {
+            *why = "名字含非 ASCII 字节（fault 上下文不转码）";
+            out[0] = '\0';
+            return false;
+        }
+        if (n + 1u >= cap) {
+            *why = "名字超出缓冲";
+            out[n] = '\0';
+            return false;
+        }
+        out[n++] = static_cast<char>(b);
+    }
+    out[n] = '\0';
+    if (n == 0) {
+        *why = "名字为空（条目未初始化？）";
+        return false;
+    }
+    return true;
 }
 
 MarkerSample MarkerSampler::sampleIdentity(const GuestMemory& mem) {

@@ -7,6 +7,7 @@
 #include <cstdio>
 
 #include "runtime/exec.h"     // dumpRegisters / dumpGuestStack（与解释器臂同一份实现）
+#include "runtime/fault_diag.h"  // 追加现场：host ctx / 脚本位置 / local-ptr 池（只追加行）
 #include "runtime/memory.h"   // FaultHook / setGuestFaultHook
 #include "runtime/x86.h"      // X86（cpu->eip / mem / r）
 
@@ -66,6 +67,10 @@ void printGuestFaultSite(const GuestFaultSite& site, std::FILE* out) {
                                        : "cpu (没有 LiftRegs 可读)")));
     dumpRegisters(cpu, out);
     dumpGuestStack(cpu, out, 32);
+    // ★ 追加现场（`runtime/fault_diag.h`）：host 异常上下文 / 脚本位置 / local-ptr 池。
+    //   ★ **只追加行**：上面每一行逐字不变；没有 fault ⇒ 这里一条都不执行（零稳态成本）。
+    //   ★ 内部每次 guest 读都先 `committed()`（⛔ 不许在 fault 处理器里二次 fault）。
+    if (cpu.mem != nullptr) printFaultDiagAtFault(*cpu.mem, cpu, out);
 }
 
 void installAotFaultHook() {

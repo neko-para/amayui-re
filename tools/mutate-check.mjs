@@ -2015,6 +2015,25 @@ const MUTATIONS = [
     what: '归因恒为 guest ⇒ 宿主 AV 又被报成上一条 guest 访存（`access :` 行回来了）⇒ fault-report 红',
   },
 
+  {
+    // ★ 代表"fault 侧新读取绕过了 committed 保护"这一类错（在 fault 处理器里二次 fault
+    //   = 把真正要看的现场覆盖掉，症状是新加的诊断行自己把进程打崩）：
+    //   `readU32` 是 `fault_diag.cpp` 里**唯一**的 guest 读入口；去掉这里的 committed 判断，
+    //   池基址指向未提交页时 `collectFaultDiag` 会直接解引用 ⇒ 平台 fault → `_Exit(3)`。
+    //   守卫 `fault-diag` 的 `collector-committed-guard` 正用"未提交的池基址"钉这一点
+    //   （⛔ 测试不制造真 AV：修好的实现只打"不可用（ptr 池基址未提交）"）。
+    file: 'apps/emulator-lift/src/runtime/fault_diag.cpp',
+    from: '    if (!mem.committed(a, 4u)) return false;',
+    to: '    // 变异：去掉 fault 侧唯一的 committed 保护',
+    guard: 'ctest:fault-diag',
+    ctest: 'fault-diag',
+    buildDir: 'apps/emulator-lift/out',
+    buildTarget: 'lift-fault-diag',
+    what:
+      'fault 侧唯一的 guest 读入口不再判 committed ⇒ 池基址未提交时 collect 直接解引用 ⇒ ' +
+      'fault-diag 的 collector-committed-guard 变成真 AV（_Exit(3)）⇒ 红',
+  },
+
 
   {
     file: 'apps/emulator-lift/src/shims/kernel32_file.cpp',

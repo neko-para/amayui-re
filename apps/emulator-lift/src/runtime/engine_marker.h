@@ -19,6 +19,7 @@
 //   发布 `0x4BAA3A` 与收尾置 0；boot 到发布之前 / 退出之后读到 0。
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 
@@ -102,6 +103,15 @@ ScriptPositionSample readScriptPositionSample(const GuestMemory& mem, const Mark
 //   "identity 检查 + 取 engine + 调本函数"，⛔ 不许在调用方复制第二份判据。
 //   `slot` 越界不在这里判：帧列表只对已确认 `committed` 的记录调用。
 ScriptPositionSample readScriptPositionAt(const GuestMemory& mem, std::uint32_t engine, std::uint32_t slot);
+
+// ★ **fault 上下文专用**的零分配名字读法（唯一实现；`runtime/fault_diag.cpp` 调用）。
+//   与 `MarkerSampler::resolveName`（控制层 `sample`）共用"id → 名字条目 EA"那段判据（`nameEntryEa`），
+//   但**不做 CP932 转码**：它的两次 `std::string` 分配违反 fault 钩子的"零分配"合同
+//   （`memory.h` 的 `FaultHook` 注释）。只接受全 ASCII 可打印字节（脚本名是 `SC0400.BIN` 这类文件名）；
+//   含非 ASCII ⇒ false + `*why`（如实说"不转码"，⛔ 不猜、⛔ 不打印半个名字）。
+//   读取逐字节 `committed()`；`why` 是静态字面量。
+bool readScriptNameAscii(const GuestMemory& mem, const MarkerSample& identity, char* out, std::size_t cap,
+                         const char** why);
 
 // marker 采样器（有状态：告警**每类只打一次**；计数供 run summary / CTest 读）。
 // ★ **告警口径**：`WarnCur` / `WarnRecord` 只在**本进程曾经读到过一次合法身份**之后才打印。

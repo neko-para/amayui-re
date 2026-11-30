@@ -58,6 +58,11 @@ find_package(Zydis CONFIG REQUIRED)
 # =====================================================================================
 add_library(emulator-lift-core STATIC
     src/runtime/memory.cpp
+    # ★ fault 追加现场的**线程级种子**（`HostFaultRegs` / `fault_ea`）：写种子的是 memory.cpp
+    #   （平台 handler），而 memory.cpp 在本 target（gen 的默认档闭包）⇒ 种子定义必须也在本 target，
+    #   否则 gen 链接会报 undefined（实测）。采集 / 格式化依赖 engine_marker（runtime）⇒ 那半在
+    #   `emulator-lift-runtime`（见下面的 `fault_diag.cpp`）。⛔ 不定义第二份 thread_local。
+    src/runtime/fault_diag_seed.cpp
     src/runtime/sha256.cpp
     src/runtime/image.cpp
     src/runtime/mnemonics.cpp
@@ -100,6 +105,13 @@ add_library(emulator-lift-runtime STATIC
     #   纯 CTest `fault-report` 只链本 target（合成 fault 直接驱动打印函数），AOT 臂也链它
     #   ⇒ **一份实现两处用**（⛔ 只放进 AOT target 会让测试链接失败）。
     src/runtime/fault_state.cpp
+    # ★ fault 报告的**追加现场**（`runtime/fault_diag.h`）：host 异常上下文 / 脚本位置 / local-ptr 池。
+    #   归属本 target 的理由与 `fault_state.cpp` 相同：纯 CTest `fault-diag` 只链本 target
+    #   （`printFaultDiag` 是纯函数，合成数据直接驱动），AOT 臂也链它 ⇒ **一份实现两处用**。
+    #   ★ 只在 fault 路径上执行（`printGuestFaultSite` 末尾）⇒ 缺省档零稳态成本。
+    #   ★ 它依赖 `engine_marker.cpp`（同为 runtime）⇒ 不能进 core；只用 seed 的那半在
+    #     `fault_diag_seed.cpp`（core）。
+    src/runtime/fault_diag.cpp
     # ★ 窗口 profile 的**闭式实现**（`aot/window_prof.h` 的唯一 out-of-line 部分）。
     #   归属本 target 而不是 AOT target：纯 CTest `lift-aot-window-profile` 只链本 target，
     #   AOT 臂也链它 ⇒ **一份实现两处用**。⛔ 只放进 AOT target 会让测试链接失败。
@@ -1572,6 +1584,14 @@ add_test(NAME pe-loader COMMAND lift-pe-loader)
 add_executable(lift-fault-report tests/fault_report.cpp)
 target_link_libraries(lift-fault-report PRIVATE emulator-lift-runtime)
 add_test(NAME fault-report COMMAND lift-fault-report)
+
+# ---- pure：fault 报告的**追加现场**（host ctx / 脚本 / local-ptr 池）的格式化与采集保护 ----
+# ★ 顶层无条件注册 ⇒ pure 档：合成 `FaultDiag` 直接驱动纯函数 `printFaultDiag`
+#   （⛔ 不制造真 AV），另用 `GuestMemory` 的未提交页断言"每一次 guest 读都先 committed()、
+#   读失败不崩"。真 fault 的端到端面仍由上面的 `fault-report` 钉。
+add_executable(lift-fault-diag tests/fault_diag.cpp)
+target_link_libraries(lift-fault-diag PRIVATE emulator-lift-runtime)
+add_test(NAME fault-diag COMMAND lift-fault-diag)
 
 add_executable(lift-shim-abi tests/shim_abi.cpp)
 target_link_libraries(lift-shim-abi PRIVATE emulator-lift-runtime)

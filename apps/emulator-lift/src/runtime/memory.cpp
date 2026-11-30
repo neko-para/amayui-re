@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "runtime/fault_diag.h"  // 追加现场：平台 handler 登记 host ctx / fault ea（只追加行）
 #include "runtime/host_encoding.h"
 
 #if defined(_WIN32)
@@ -78,6 +79,8 @@ void printFaultEa(const PlatformFault* plat, std::FILE* out) {
     const std::uintptr_t host_base = reinterpret_cast<std::uintptr_t>(base);
     // inGuestSpace 保证差值 < 4 GiB ⇒ 截断成 uint32_t 安全（64 位 guest 空间要重审）。
     const std::uint32_t ea = static_cast<std::uint32_t>(plat->host_addr - host_base);
+    // ★ 追加现场（`runtime/fault_diag.h`）的 `fault_ea` 用**同一个**换算结果（⛔ 不另算一遍）。
+    noteFaultDiagEa(ea);
     const Region* const region = g_memory->regionOf(ea);
     std::fprintf(out, "  fault ea   : 0x%08X  (host 0x%llX - base 0x%llX)  region=%s  dir=%s\n",
                  static_cast<unsigned>(ea), static_cast<unsigned long long>(plat->host_addr),
@@ -760,6 +763,45 @@ bool inGuestSpace(const void* guest_base, std::uintptr_t fault_addr) {
 #if defined(_WIN32)
 
 namespace {
+// ★ 追加现场（`runtime/fault_diag.h`）：把 VEH 的 `ContextRecord` 抄成一个 POD。
+//   理由：① fault_diag 只认 POD（窗口 / 平台头不进它的 TU）；② 这里只读一次，打印时 CONTEXT
+//   是否仍有效不再是隐变量。★ 拿不到 / 架构未接 ⇒ `available=false` + 静态原因（⛔ 不编 0）。
+HostFaultRegs hostRegsFromContext(const CONTEXT* ctx) {
+    HostFaultRegs r;
+    if (ctx == nullptr) {
+        r.why = "VEH 未给出 ContextRecord";
+        return r;
+    }
+#if defined(_M_X64)
+    r.available = true;
+    r.why = nullptr;
+    r.rip = ctx->Rip;
+    r.rsp = ctx->Rsp;
+    r.rax = ctx->Rax;
+    r.rbx = ctx->Rbx;
+    r.rcx = ctx->Rcx;
+    r.rdx = ctx->Rdx;
+    r.rsi = ctx->Rsi;
+    r.rdi = ctx->Rdi;
+    r.rbp = ctx->Rbp;
+#elif defined(_M_IX86)
+    r.available = true;
+    r.why = nullptr;
+    r.rip = ctx->Eip;
+    r.rsp = ctx->Esp;
+    r.rax = ctx->Eax;
+    r.rbx = ctx->Ebx;
+    r.rcx = ctx->Ecx;
+    r.rdx = ctx->Edx;
+    r.rsi = ctx->Esi;
+    r.rdi = ctx->Edi;
+    r.rbp = ctx->Ebp;
+#else
+    r.why = "未支持的 Windows 宿主架构（只接了 x64 / x86 的 CONTEXT 字段）";
+#endif
+    return r;
+}
+
 LONG CALLBACK vectoredHandler(EXCEPTION_POINTERS* info) {
     if (!info || !info->ExceptionRecord) return EXCEPTION_CONTINUE_SEARCH;
     const DWORD code = info->ExceptionRecord->ExceptionCode;
@@ -811,6 +853,7 @@ LONG CALLBACK vectoredHandler(EXCEPTION_POINTERS* info) {
                 default: break;  // 其它/未知 ⇒ unknown（⛔ 不折叠成 READ）
             }
         }
+        noteHostFaultRegs(hostRegsFromContext(info->ContextRecord));
         const PlatformFault plat{fault_addr, access};
         guestFault(g_access, why, &plat);
     }
@@ -855,6 +898,10 @@ void segvHandler(int sig, siginfo_t* info, void*) {
     if (inGuestSpace(guest_base, fault_addr)) {
         std::snprintf(why, sizeof(why), "SIGSEGV @ host %p（guest 空间内未提交页）",
                       reinterpret_cast<const void*>(fault_addr));
+        // 宿主寄存器快照：POSIX 侧**没接** ucontext ⇒ 如实打"不可用"（⛔ 不拿 cpu 的 guest 值冒充）。
+        HostFaultRegs host;
+        host.why = "POSIX 信号上下文未接入（本诊断只接了 Windows VEH 的 ContextRecord）";
+        noteHostFaultRegs(host);
         // POSIX 的信号上下文没有访存方向（`si_code` 只区分 MAPERR / ACCERR，不区分读/写/执行）
         // ⇒ 恒 unknown（⛔ 不猜成 READ）。
         const PlatformFault plat{fault_addr, FaultAccess::Unknown};
