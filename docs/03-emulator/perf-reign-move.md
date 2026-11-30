@@ -63,10 +63,14 @@ node apps/emulator-lift/scripts/reign-move-profile.mjs --control-root .tmp/reign
 
 ### 2.1 这个"循环"到底是什么（不是宿主 native，也不是 AsyncKeyState 轮询）
 
-- **是 guest x86 代码**：引擎主循环 `sub_412290`（每回合的 EA / 形状见 `perf-fellow-switch.md` §3.3）
-  在这一帧里跑了 ≈95.4 万回合（`timeGetTime` 954,209 次）。每回合 1 次取时、≈0.33 次
-  `PeekMessageA`（318,068 次）、1 条脚本指令；本帧 `insns/回合` ≈ 294。`presents=1`
-  ⇒ 中间没有新画面，用户看到的就是一帧 ~1.4 s。
+- **是 guest x86 代码，而且不是"忙等"**（2026-11-30 更正）：这一帧是 `COUNTLINK.BIN` 的一整段嵌套循环——
+  主循环 `sub_412290` 跑了 **954,209 回合 = 954,209 条脚本 opcode**（每回合 1 条，`[engine+0xAAB44]==0` 路径），
+  280,855,910 insns / 954,209 = **294.33 insns/回合**。每回合 1 次取时（`0x412496`）、
+  每 3 回合 1 次 `PeekMessageA`（掩码 4 ⇒ 318,068 次）、13.4 次派发。
+  ⇒ 这是**确定性工作循环**，不是等时间：两次独立运行 `insns` 逐位相同，墙钟差 11% 也不变。
+- **出口是确定性的**：`COUNTLINK.BIN` 的 `exit`（pos `0x14BC`），上界全是常量（38×38 格、`0x1e`=30 槽等），
+  唯一变量是脚本全局 `0x70154A`；**没有墙钟 deadline**，60 s 看门狗 `0x41241F` 未触发。
+- `presents=1`：COUNTLINK 窗口 `frames=0`、无 `Present`/`Sleep`；回到 REIGN 的 yield 才 Present 一次。
 - **不是 `GetAsyncKeyState` 轮询**：`GetAsyncKeyState` 的调用点在输入采样器
   `poll-input (0x101) → sub_419CC0 → sub_478090 → sub_477130 / sub_477280`（EA 见
   `corpus/disasm/files/AGE.EXE__dumped.sectfix.EXE.lst`）。本帧 shim 总调用 1,274,537，其中
@@ -118,8 +122,20 @@ timeline（本表这一轮；帧号是 `present` 计数）：
 | 忙等 shim | 26 点（`PeekMessageA` 0.9 µs/次 + `timeGetTime` 0.26 µs/次） | 24 点（0.32 / 0.25 µs/次） |
 | 结论 | 真机也卡、不修 | 真机也卡（用户口述）⇒ 只归因，未修 |
 
-⇒ 同族：**不是 shim 缺陷、也不是我们造出来的卡顿**；可省的是模拟器税（忙等 shim 的入口/出口 +
-派发边界），量级 ~10–20%，改变不了"一帧 ~1.5 s"的观感。
+⇒ 同族：**不是 shim 缺陷、也不是我们造出来的卡顿**；可省的是模拟器税（shim 入口/出口 + 派发边界）。
+
+### 3.3 修后读数（2026-11-30，AOT 边界税）
+
+判据与复现见 `call-sites-iat.md`；墙钟都是同二进制 A/B、非独占机器，只作量级：
+
+| 步 | 改动 | 读数 |
+|---|---|---|
+| M1 `5e92fb3` | `call [IAT槽]` 生成期直呼 | 静态站点 1,783；本帧热站点是 `call ebx` ⇒ 覆盖 0 |
+| M2′ `aca7cf4` | `timeGetTime` 的 trampoline 内快路径 | 同档 **1314.4 → 1202.7 ms（−8.5%）**；`clock_fast` 整跑 14,822,508 == `timeGetTime` 调用数 |
+| M4 `06f6733` | `PeekMessageA` 直呼快路径 | 每帧 **−13~22 ms**（不是设计单估的 66–76） |
+
+⇒ 单帧 1.40 s → **~1.20 s**。剩余大头是 guest call/ret 的回派发税（E2，估 144–165 ms）与
+`timeGetTime` 的 `call reg` 识别（估 25 ms）。
 
 ## 4. 归因口径（三条容易读错的）
 
@@ -133,17 +149,19 @@ timeline（本表这一轮；帧号是 `present` 计数）：
 
 ## 5. 未做 / 待核
 
-1. **guest 那 281 M / 311 M 条指令花在哪个 EA**：整跑 `dispatch-top` 被读档（1.3 G 帧）主导，
-   读不出这两帧的归属。需要**边际法**（同前缀、只少 ④ 或 ⑤ 的对照跑）做差，或窗口级
-   `dispatch-top`。今天没有这张表。
+1. ~~**guest 那 281 M / 311 M 条指令花在哪个 EA**~~：2026-11-30 已答到"循环级"——
+   整帧 = `COUNTLINK.BIN` 的 954,209 条 opcode（294.33 insns/回合，出口 pos `0x14BC`）；
+   **逐 block 的 insns 拆分**仍未取（需要窗口级 `dispatch-top` + 每入口 `insns/派发`）。
 2. **真机读数**：用户口述"有卡顿"（定性）；没有截图 / 帧时间。⛔ 不据此算倍数。
 3. **④⑤ 是否可以合并成一次重算**：从 insns 看两次各 ~300 M，若引擎在 ④ 已经算过、⑤ 又重算，
    那是 guest 语义层面的优化机会；但改它就是改语义（§6 准入门），先取证再谈。
 4. **模式入口的 139 ms / 32.6 M insns** 是另一条（较小）的 stall；与 ④⑤ 是否同一段代码未定。
 
-## 6. 结论（只归因，未修）
+## 6. 结论
 
-- 两处卡顿 = **各一帧、guest 计算主导**：281 M / 311 M 条指令，75% 墙钟；忙等 shim 占 24%。
+- 两处卡顿 = **各一帧、guest 计算主导**：281 M / 311 M 条指令（`COUNTLINK.BIN` 的 954,209 条 opcode），
+  75% 墙钟；shim 入口/chrome 约 24%。
+- 2026-11-30 起两处 shim 已折薄：M2′ 同档 **−8.5%**、M4 每帧 −13~22 ms ⇒ **1.40 → ~1.20 s**。
 - 不是单个慢 API，也不是 present / 纹理加载（`Present` 6.5 ms，`CreateFileA` ≤1.3 ms）。
-- 可省上界 ~10–20%（忙等 shim + 派发边界），**不改变观感** ⇒ 与 FELLOW 切换同一条裁决：
-  先记录、不排期；要动先补 §5-1 的边际读数。
+- 要继续往 1 s 走只剩 **E2**（guest call/ret 结构化，估 144–165 ms，风险最高）；
+  `call reg` 的 IAT 识别只值 ~25 ms（见 `call-sites-iat.md`）。
