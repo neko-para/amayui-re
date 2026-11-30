@@ -262,6 +262,11 @@ struct Options {
     //   `clock_direct_sites`，站点仍发 `@lift_shim_reg`（= A-only 的逐字节回退面）。
     //   ⛔ 与 `shim_import` 正交：后者关掉时整张 A 站点表都空，本条无从生效。
     bool clock_direct = true;
+    // ★ Peek direct（2026-11-30）：把**绝对槽**站点里 `fastShimFor == PeekDirect` 的导入再发一档
+    //   （`@lift_peek_direct`）。缺省**开**；`--no-shim-direct` 关 ⇒ 集合为空，站点仍发
+    //   `@lift_shim_import`（= **今天**的逐字节回退面）。与 `shim_import` 正交：后者关掉时整张
+    //   槽表都空，本条无从生效。
+    bool shim_direct = true;
     // =================================================================================
     // ★ AOT 拆分（`.tmp/aot/irsplit/design.md`）：`--split N` + `--out-dir DIR`。
     //   · 缺省 **1** = 今天的单份路径，`--out` 一字不变（逐字节同产物）。
@@ -347,6 +352,9 @@ void usage() {
         "                        byte-identical to before this mechanism; orthogonal to --no-s7)\n"
         "  --no-clock-direct     disable direct-clock (`ClockMs` A-sites -> `@lift_clock_ms_direct`; default on).\n"
         "                        A-sites still emit `@lift_shim_reg` => byte-identical to the A-only arm;\n"
+        "                        orthogonal to --no-s7 / --no-shim-import (both also yield no direct sites)\n"
+        "  --no-shim-direct      disable Peek direct (`PeekDirect` absolute IAT slots -> `@lift_peek_direct`;\n"
+        "                        default on). Sites still emit `@lift_shim_import` => byte-identical to today;\n"
         "                        orthogonal to --no-s7 / --no-shim-import (both also yield no direct sites)\n"
         "  --max-components N    component count limit (exceeding => exit code 2; default unlimited)\n"
         "  --verbose             per-component readout\n"
@@ -3695,6 +3703,10 @@ int main(int argc, char** argv) {
             // ★ direct-clock 的正交回退面（生成期）：只清 `clock_direct_sites` ⇒ A 站点仍发
             //   `@lift_shim_reg`（A-only 的逐字节回退面）。
             opt.clock_direct = false;
+        } else if (a == "--no-shim-direct") {
+            // ★ Peek direct 的正交回退面（生成期）：只清 `peek_direct_imports` ⇒ 绝对槽站点仍发
+            //   `@lift_shim_import`（= 今天的逐字节回退面）。
+            opt.shim_direct = false;
         } else if (a == "--no-close-stores") {
             opt.close_stores = false;
         } else if (a == "--max-components") {
@@ -4088,6 +4100,29 @@ int main(int argc, char** argv) {
                                                    : 0u;
                     std::fprintf(stderr, "lift-gen: [Clock direct] site=%08X slot=%08X idx=%u\n", site,
                                  slot, idx);
+                }
+            }
+        }
+    }
+    // ★ Peek direct（2026-11-30）：**绝对槽**站点里 `fastShimFor(module,name) == PeekDirect` 的导入。
+    //   选站键 = `PeImage::imports` 下标（绝对槽分支手里只有 `(import_index, slot_ea)`；
+    //   `import_slots` 的表就是"槽 EA → 下标"）⇒ 与 `clock_direct_sites`（键 = 站点 EA）**不是同一张表**。
+    //   ⛔ 不写死 `256` / 不写死名字（唯一名单是 `runtime/shim_fast.h`）⇒ 换 PE / 换导入序也不会错。
+    //   ★ `--no-s7` / `--no-shim-import`：与 clock direct 同一条（发射面早退；读数值也必须为空）。
+    if (opt.s7 && opt.shim_import && opt.shim_direct) {
+        for (std::size_t i = 0; i < image.imports.size(); ++i) {
+            const lift::PeImportInfo& imp = image.imports[i];
+            if (lift::fastShimFor(imp.module, imp.name) == lift::FastShim::PeekDirect)
+                gen_structure.peek_direct_imports.insert(static_cast<std::uint32_t>(i));
+        }
+        if (!quiet() && !gen_structure.peek_direct_imports.empty()) {
+            std::fprintf(stderr, "lift-gen: [Peek direct] imports=%zu（`PeekDirect` 的绝对槽）\n",
+                         gen_structure.peek_direct_imports.size());
+            if (opt.verbose) {
+                for (const std::uint32_t idx : gen_structure.peek_direct_imports) {
+                    const std::uint32_t slot =
+                        idx < image.imports.size() ? image.image_base + image.imports[idx].iat_rva : 0u;
+                    std::fprintf(stderr, "lift-gen: [Peek direct] idx=%u slot=%08X\n", idx, slot);
                 }
             }
         }

@@ -2084,7 +2084,18 @@ void FnEmit::emitCall(const Insn& in) {
             //   （同一宿主帧继续）；否则返回 stub 交回 trampoline（原分支语义一行不丢）。
             const bool clock_direct_hit =
                 reg_hit && structure_.clock_direct_sites.count(in.ea) != 0;
-            if (clock_direct_hit) {
+            // ★ Peek direct（2026-11-30）：**绝对槽**站点里 `fastShimFor == PeekDirect` 的那个导入
+            //   （集合键 = `PeImage::imports` 下标）。helper 命中且 `peekShimFastAllowed` 时执行既有
+            //   叶子 `liftPeekShimFast` 并返回 resume EA（同一宿主帧继续）；否则返回 stub 交回
+            //   trampoline（原分支语义一行不丢）。`reg_hit` 与绝对槽互斥 ⇒ 只可能在 else 侧出现。
+            const bool peek_direct_hit =
+                !reg_hit && structure_.peek_direct_imports.count(import_index) != 0;
+            if (peek_direct_hit) {
+                add(r + " = call i32 @lift_peek_direct(i32 " + i32c(import_index) + ", i32 " +
+                    i32c(slot_ea) + ", ptr %st, ptr %cpu)");
+                stats_->used_lift_peek_direct = true;
+                ++stats_->s7_call_peek_direct;
+            } else if (clock_direct_hit) {
                 add(r + " = call i32 @lift_clock_ms_direct(i32 " + i32c(import_index) + ", i32 " +
                     i32c(slot_ea) + ", i32 " + dyn + ", ptr %st, ptr %cpu)");
                 stats_->used_lift_clock_ms_direct = true;
@@ -6027,6 +6038,18 @@ std::string emitPrologue(const GenClosureStats& closure, const GenEmitStats* sta
                      "lift-gen: [Clock direct] `ClockMs` 的 `call r` → `@lift_clock_ms_direct` 站点=%llu\n",
                      static_cast<unsigned long long>(stats->s7_call_clock_direct));
     }
+    // ★ Peek direct（2026-11-30）：`PeekDirect` 的**绝对槽**站点 → `@lift_peek_direct` 的站点数。
+    //   只在**非零**时加这一行 ⇒ `--no-shim-direct` / 无站点的夹具 / `--no-shim-import` /
+    //   `--no-s7` 的生成物**逐字节不变**。
+    if (stats->s7_call_peek_direct != 0) {
+        text += "; shim-direct（`PeekDirect` 的绝对槽 → `@lift_peek_direct`）：站点=" +
+                std::to_string(stats->s7_call_peek_direct) +
+                "（命中执行快叶子并原地续接 / 否则返回 stub 走 trampoline）\n";
+        if (!ir_target.quiet) std::fprintf(
+                     stderr,
+                     "lift-gen: [Peek direct] `PeekDirect` 的绝对槽 → `@lift_peek_direct` 站点=%llu\n",
+                     static_cast<unsigned long long>(stats->s7_call_peek_direct));
+    }
     // ★ D14：静态调用闭包的读数写进产物头部 —— 拿到一份 `.ll` 就能看出它收了多少软根、
     //   丢了多少（⛔ 不让"生成了什么"只存在于 stderr 里）。数字全部由输入确定 ⇒ 同输入同字节。
     text += "; 静态调用闭包（D14；--no-close-calls 关）= ";
@@ -6252,6 +6275,11 @@ std::string emitPrologue(const GenClosureStats& closure, const GenEmitStats* sta
     //   它经由 `cpu->mem` 读槽、写 `cpu` 的 EAX/ESP/EIP，失败时转 `lift_dyn`。
     if (stats->used_lift_clock_ms_direct)
         text += "declare i32 @lift_clock_ms_direct(i32, i32, i32, ptr, ptr)\n";
+    // ★ Peek direct（2026-11-30）：`lift_peek_direct(import_index, slot_ea, st, cpu)` —— 绝对槽
+    //   站点里 `PeekDirect` 子集的直呼（实现见 `runtime/lift_abi.cpp`）。同样**无属性**：
+    //   它经由 `cpu->mem` 读槽、写 `cpu` 的 EAX/ESP/EIP，并可能执行 shim 体。
+    if (stats->used_lift_peek_direct)
+        text += "declare i32 @lift_peek_direct(i32, i32, ptr, ptr)\n";
     // ★ 脚本派发点的宿主钩子（`aot_hook_ea.h` 的 3 个 EA）：无属性（读写 `cpu->mem` 那一层）。
     if (stats->used_instr_hook) text += "declare void @lift_instr_hook(ptr)\n";
     // ★ 检查点 2（D49）：x87 的宿主 helper 与它用到的 LLVM 内建。

@@ -326,6 +326,30 @@ extern "C" std::uint32_t lift_shim_reg(std::uint32_t import_index, std::uint32_t
 extern "C" std::uint32_t lift_clock_ms_direct(std::uint32_t import_index, std::uint32_t slot_ea,
                                               std::uint32_t regv, void* st, void* cpu);
 
+// =====================================================================================
+// ★ Peek direct（2026-11-30，通用 shim 第二例）：**绝对 IAT 槽**站点的 `PeekMessageA` 直呼。
+//
+//   参数与 `lift_shim_import` 逐字相同（同一张 `PeImage::imports` 下标表 / 同一个
+//   `ShimRegistry`；`slot_ea` = 那个 IAT 槽的 guest EA）—— **没有 `regv`**：绝对槽站点的语义
+//   就是"槽里是什么"，生成代码在 `call [槽]` 站点**不读槽**（B2′ 已如此）⇒ 多一个 `regv`
+//   就是多一条 IR + 一条假闸门。
+//
+//   ★ 判据（与 `lift_shim_import` **共用同一个 `importGate`**；⛔ 不写第二套 dispatch）：
+//       def / 槽一致 ⇒ gate.hit；失败 ⇒ **返回槽值**（与 `lift_shim_import` 逐位相同）。
+//   ★ 命中但"不该快"（trace / `--no-shim-direct` / `--no-shim-peek-fast` / `windows==nullptr` /
+//     `fast` 降级 / `LIFT_WATCH`）⇒ 返回 `def->stub_ea`，让 trampoline 的**既有** shim 分支执行
+//     （`[aot-shim]` 行 / 后置段 / 停因分类一行不丢）；`peek_direct_slow` +1。
+//   ★ 命中且快 ⇒ 执行**既有叶子** `liftPeekShimFast`（⛔ 不写第二套消息队列语义），返回 resume EA
+//     （同一宿主帧继续）；`take_control` 时叶子返回 `cpu.eip`（≠ resume ⇒ 生成代码 `ret i32`）。
+//   ★★ **硬点**：`liftPeekShimFast` 不看 `cpu.running`（trampoline 紧接着查）。`shimPeekMessageA`
+//     的 `writeMsg` 写 guest 缓冲可能 fault（`running=false`）⇒ 本 helper **必须**
+//     `return cpu.running ? ret : ::kLiftHalt`；少了这一行就是"在一次 guest fault 之后继续跑"。
+//   ★ 非别名调用方（测试夹具 / feeder）先 `st → cpu`，执行完 `cpu → st`；AOT 臂
+//     （`st == liftRegsView(cpu)`）两步都跳过（严格别名红线见 `liftRegsView` 的注记）。
+// =====================================================================================
+extern "C" std::uint32_t lift_peek_direct(std::uint32_t import_index, std::uint32_t slot_ea, void* st,
+                                          void* cpu);
+
 // ★ 运行期开关（**启动期写、运行期只读**）。
 //   · `--no-shim-import` ⇒ `liftShimImportOff = true`：每条直呼都"返回槽值"（= 今天
 //     `call [IAT]` → trampoline 的裁决面）⇒ 生成物不变、执行与今天等价（多一次空宿主调用）。
@@ -343,6 +367,10 @@ extern bool liftShimImportOff;
 //     `runtime` 库，不能反向依赖 `aot_run.cpp` 的 static）⇒ trace 时返回 stub，`[aot-shim]` 行照旧。
 extern bool liftClockDirectOff;
 extern bool liftAotShimTrace;
+// ★ Peek direct（2026-11-30）的运行期开关：`--no-shim-direct`（同一二进制 A/B）或
+//   `--no-shim-peek-fast`（快叶子被关 ⇒ direct 也没有意义）⇒ gate 命中后返回 stub，走 trampoline
+//   的 M4 / 原路。与 `liftClockDirectOff` 同口径（启动期写、运行期只读，唯一写点在 `AotHost::run`）。
+extern bool liftShimDirectOff;
 
 // ★ 最长"无 trampoline 区间"的量法（设计 §5.2，**opt-in**；默认档 helper 只付一次 bool 判空）。
 //   · `liftClockDirectGapOn`：`--profile` 或 `LIFT_CLOCK_DIRECT_GAP=1` 时由 `AotHost::run` 打开；
@@ -381,6 +409,14 @@ struct ShimImportReadout {
     // ★ gate 命中但**没执行快叶子**（trace / off / clock==null / `def->fast != ClockMs`）⇒ 返回
     //   `def->stub_ea` 交回 trampoline 的次数。⛔ 这不是 `fallback`：没有转 `lift_dyn`。
     std::uint64_t clock_direct_slow = 0;
+    // ★ Peek direct（2026-11-30）：绝对槽 direct 站点**真的执行了** `liftPeekShimFast` 的次数。
+    //   ⚠ `peek_fast` = **所有** `liftPeekShimFast` 执行次数（trampoline M4 + direct），
+    //     `peek_direct` 是它的**子集** ⇒ 两者**不可相加**；`peek_fast − peek_direct` = 仍从
+    //     trampoline 走的 Peek。⛔ direct 命中**不再记 `generic`**（A 路径会记）。
+    std::uint64_t peek_direct = 0;
+    // ★ Peek direct 命中但没执行快叶子（trace / off / windows==null / fast 降级 / LIFT_WATCH）
+    //   ⇒ 返回 `def->stub_ea` 交回 trampoline 的次数。⛔ 不是 `fallback`（没有转 `lift_dyn`）。
+    std::uint64_t peek_direct_slow = 0;
 };
 
 ShimImportReadout shimImportReadout();

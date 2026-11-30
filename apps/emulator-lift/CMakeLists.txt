@@ -560,6 +560,16 @@ option(LIFT_AOT_NOTE_WRITE
 option(LIFT_CLOCK_DIRECT "Emit @lift_clock_ms_direct for ClockMs A-sites (default ON; OFF = A-only IR)"
        ON)
 
+# =====================================================================================
+# ★ `LIFT_SHIM_DIRECT`（Peek direct，2026-11-30）：**绝对 IAT 槽**站点里 `PeekDirect` 的导入是否
+#   发 `@lift_peek_direct`（缺省 **ON**）。
+#   · OFF ⇒ 给 `lift-gen` 传 `--no-shim-direct`：站点仍发 `@lift_shim_import`（= **今天**的逐字节
+#     生成物）⇒ A/B 的**控制臂**（运行时 `--no-shim-direct` 仍会付一次 helper 调用 + 闸门）。
+#   · ⛔ 不是新的 build target；与 `LIFT_CLOCK_DIRECT` 同一种"只 gate 发射"的小选项。
+# =====================================================================================
+option(LIFT_SHIM_DIRECT "Emit @lift_peek_direct for PeekDirect absolute IAT slots (default ON; OFF = today's IR)"
+       ON)
+
 # ★ IR 的编译参数**唯一落点**（configure 期断言盯的就是这一行；OFF 档一字不动）。
 set(LIFT_AOT_CLANG_FLAGS -c -O2)
 if(LIFT_AOT_LTO)
@@ -710,6 +720,9 @@ if(LIFT_AOT_IR_CLANG AND EXISTS "${LIFT_AOT_AGE_EXE}" AND EXISTS "${LIFT_AOT_CLO
         if(NOT LIFT_CLOCK_DIRECT)
             list(APPEND LIFT_AOT_GEN_STEP2 --no-clock-direct)
         endif()
+        if(NOT LIFT_SHIM_DIRECT)
+            list(APPEND LIFT_AOT_GEN_STEP2 --no-shim-direct)
+        endif()
     else()
         set(LIFT_AOT_GEN_OUTS "${LIFT_AOT_DIR}/lift_aot.ll")
         set(LIFT_AOT_OBJS "${LIFT_AOT_DIR}/lift_aot.obj")
@@ -728,6 +741,9 @@ if(LIFT_AOT_IR_CLANG AND EXISTS "${LIFT_AOT_AGE_EXE}" AND EXISTS "${LIFT_AOT_CLO
         endif()
         if(NOT LIFT_CLOCK_DIRECT)
             list(APPEND LIFT_AOT_GEN_STEP2 --no-clock-direct)
+        endif()
+        if(NOT LIFT_SHIM_DIRECT)
+            list(APPEND LIFT_AOT_GEN_STEP2 --no-shim-direct)
         endif()
     endif()
     # ★ `--quiet` 只加在**这一条** AOT 生成命令上：静音非错误的进度 / 对账打印（`lift-gen: …` 读数、

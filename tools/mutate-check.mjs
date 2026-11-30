@@ -4892,6 +4892,26 @@ const MUTATIONS = [
       'frame_watch 漏掉 `frame_log_on` ⇒ `--frame-log` 被接受却 0 行 ⇒ ' +
       'aot-token-summary/frame-log-lines 红（行数 0 != frames 2）',
   },
+  // ── Peek direct（2026-11-30）：发射器的 `peek_direct_imports` 站点选择被跳过 ──────────────
+  //   ★ 错长什么样：所有**绝对槽**站点都发 `@lift_peek_direct`。运行期不会崩（`lift_peek_direct`
+  //     的 `peekShimFastAllowed` 会因 `fast != PeekDirect` 返回 stub）⇒ **静默无收益**：
+  //     任何差分 / 语义指纹都看不见。只有 IR 形状断言抓得住（与 A 的 `ir-kill` 同一条哲学）。
+  //   ★ 判据 = `tests/lift_shim_import_reg.cpp` 的 `peek-direct-ir-hit`（期望恰好一条
+  //     `@lift_peek_direct`；变异后该站点发 `@lift_shim_import` ⇒ 红）与 `peek-direct-ir-off`
+  //     （清空集合后必须逐字节等于 B2′-only；变异后仍发 direct ⇒ 红）。
+  {
+    file: 'apps/emulator-lift/src/aot/lift_gen_emit.cpp',
+    from: '!reg_hit && structure_.peek_direct_imports.count(import_index) != 0',
+    to:
+      '!reg_hit /* 变异：Peek direct 的站点选择被跳过 ⇒ 所有绝对槽都发 @lift_peek_direct */',
+    guard: 'ctest:lift-shim-import-reg',
+    ctest: 'lift-shim-import-reg',
+    buildDir: 'apps/emulator-lift/out',
+    buildTarget: 'lift-shim-import-reg',
+    what:
+      'Peek direct 的站点选择被跳过（所有绝对槽都发 @lift_peek_direct）⇒ ' +
+      'lift-shim-import-reg/peek-direct-ir-hit / -ir-off 红',
+  },
 ];
 
 let mutationRunSeq = 0;

@@ -151,6 +151,8 @@ void usage() {
         "                          同一二进制内的 A/B，IR 不变）\n"
         "  --no-shim-peek-fast     关掉 M4 的 PeekMessageA 直呼快路径（派发循环的 shim 分支回退\n"
         "                          `lift_shim_id`；同一二进制内的 A/B，IR 不变）\n"
+        "  --no-shim-direct        关掉 Peek direct（绝对 IAT 槽的 `@lift_peek_direct` 在 gate 命中后\n"
+        "                          返回 stub，走 trampoline 的 M4；同一二进制内的 A/B，IR 不变）\n"
         "  --user-run              标记「用户本人正在体验」：写机器级体验锁；杀进程前先看这里（缺省关）\n"
         "\n"
         "★ 控制层（缺省不启动；需显式 --control-root）：\n"
@@ -618,6 +620,11 @@ int main(int argc, char** argv) {
         } else if (a == "--no-shim-peek-fast") {
             // ★ M4 的同一二进制 A/B：关掉派发循环 shim 分支里的 PeekMessageA 直呼 ⇒ 回退 `lift_shim_id`。
             run_opts.no_shim_peek_fast = true;
+        } else if (a == "--no-shim-direct") {
+            // ★ Peek direct 的同一二进制 A/B：只关 direct（IR 不变）⇒ helper 在 gate 命中后返回
+            //   stub，走 trampoline 的 M4。⛔ 不要拿 `--no-shim-peek-fast` 当 A/B 开关：它同时关掉
+            //   M4，会把两笔收益混在一起（与 `--no-clock-direct` 同一条）。
+            run_opts.no_shim_direct = true;
         } else if (a == "--present") {
             if (!needValue("--present", &present_mode)) return 2;
         } else if (a == "--control-root") {
@@ -1754,6 +1761,32 @@ int main(int argc, char** argv) {
                         static_cast<unsigned long long>(
                             lift::liftClockDirectMaxGapInsns.load(std::memory_order_relaxed)),
                         static_cast<unsigned long long>(gap_samples));
+        }
+    }
+    // ★ Peek direct（2026-11-30）：**一次性**行，只在 direct 相关计数非零时打。
+    //   · 缺省档（direct 命中）打 `peek-direct: hits=…`；
+    //   · `--no-shim-direct` / trace / windows=null / fast 降级会打 `hits=0 slow=…`；
+    //   · 只有 `--no-shim-import` / `--no-s7` / 无 Peek 站点时**不打印**（stdout 与 B2′-only 相同）。
+    //   `hits` = 绝对槽 direct 站点执行 `liftPeekShimFast` 的次数；`slow` = gate 命中但返回 stub
+    //   （trace / off / windows=null / fast 降级 / LIFT_WATCH）的次数。
+    //   ⛔ `peek_fast` **包含** `hits`，两者不可相加。
+    {
+        const lift::ShimImportReadout si = lift::shimImportReadout();
+        if constexpr (lift::kInstrument) {
+            if (si.peek_direct != 0 || si.peek_direct_slow != 0) {
+                std::printf(
+                    "peek-direct: hits=%llu slow=%llu（slow = trace/--no-shim-direct/"
+                    "--no-shim-peek-fast/windows=null/fast!=PeekDirect/LIFT_WATCH；返回 stub）\n",
+                    static_cast<unsigned long long>(si.peek_direct),
+                    static_cast<unsigned long long>(si.peek_direct_slow));
+            }
+        } else if (si.peek_direct_slow != 0) {
+            // ★ `hits` 是热路径计数（OFF 档没有）；`slow` 是冷路径、恒开 ⇒ n/a + 实数。
+            std::printf(
+                "peek-direct: hits=n/a slow=%llu（LIFT_INSTRUMENT=OFF；slow = trace/"
+                "--no-shim-direct/--no-shim-peek-fast/windows=null/fast!=PeekDirect/LIFT_WATCH；"
+                "返回 stub）\n",
+                static_cast<unsigned long long>(si.peek_direct_slow));
         }
     }
     if (r.reason == lift::aot::AotStop::DecodeError) {

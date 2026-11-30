@@ -14,7 +14,7 @@
 //   两者的共同点：执行完仍回到 `aot_run.cpp` 的**同一条 shim 后置段**（帧读数 / `!cpu_.running`
 //   归类 / `kLiftHalt` / `--max-frames` / `continue`），那一段一行不动。
 //
-// ★ 判据（唯一一份；`aot_run.cpp` 的 shim 分支与 CTest 共用）：
+// ★ 判据（唯一一份；`aot_run.cpp` 的 shim 分支、`lift_peek_direct` 与 CTest 共用）：
 //     def != nullptr            —— 桩 EA 已解析出登记项
 //     def->fast == PeekDirect   —— 只有 `user32!PeekMessageA` 会被 `fastShimFor` 分类成它；
 //                                  `bind()` 的登记期检查已钉住 stdcall / 5 参 / `fn != nullptr`
@@ -22,6 +22,8 @@
 //     cpu.windows != nullptr    —— `shimPeekMessageA` 直接解引用它；快路径**不替它兜底**
 //     !trace_on                —— `[aot-shim]` 行在派发循环里打；快路径不进那条分支 ⇒ 开 trace 回退
 //     !no_flag                 —— `--no-shim-peek-fast`（同一二进制 A/B / 回退开关）
+//   ★ 两个调用方的 `no_flag` 不同：trampoline 传 `no_shim_peek_fast`；`lift_peek_direct` 传
+//     `liftShimDirectOff`（= `--no-shim-direct` 或 `--no-shim-peek-fast` 的合成）。判据本身一格不改。
 //
 // ★ 等价性（`invokePrepared` 对 Peek 的全部可见效果，逐项）：
 //     `ret_ea = mem.rd32(esp)` · `ShimCall`（cpu/conv/argc/ret_ea/def/stdcall_bytes）·
@@ -30,6 +32,9 @@
 //     `take_control` 短路 · `ESP += 4 + stdcall_bytes` · `EIP = ret_ea` ·
 //     `called` / `call_count` 经 `shimNoteCall()` 补上（`invokeById` 的那一笔在快路径上不发生）。
 //   ⚠ 不累计 `ShimDef::ns`（计时仍由 `aot_run.cpp` 的 `shim_ms` 采样包住），也不打 `[shim]` 行。
+//   ★ **`running` 的兜底不在这里**（M4 的既有断言依赖 `return ret_ea`）：trampoline 在调用之后
+//     紧接着查 `!cpu_.running`；`lift_peek_direct` 没有那段后置段 ⇒ **它自己**必须
+//     `return cpu.running ? ret : kLiftHalt`（`lift_abi.cpp` 的 helper 末行 / 设计 §4.2）。
 //
 // ★ 为什么可以**不拿** shims 锁：`def` 指向 `defs_`（`std::deque`，引用稳定）里已存在的元素，
 //   `fn/conv/argc/stub_ea/fast` 登记后不再改写；`called` / `call_count` 走 `atomic_ref`

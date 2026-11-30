@@ -395,6 +395,9 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
     //   · `LIFT_AOT_SHIM_TRACE` 的 static bool 抄一份给 helper（`runtime` 库不能反向依赖这里）
     //     ⇒ trace 时返回 stub，`[aot-shim]` 行照旧。
     lift::liftClockDirectOff = opts.no_clock_direct || opts.no_shim_clock_fast;
+    // ★ Peek direct（2026-11-30）：同一条口径（`--no-shim-direct` 或 `--no-shim-peek-fast` ⇒
+    //   helper 在 gate 命中后返回 stub，走 trampoline 的 M4 / 原路）。唯一写点。
+    lift::liftShimDirectOff = opts.no_shim_direct || opts.no_shim_peek_fast;
     // ★ OFF 档没有 trace 消费者（`[aot-shim]` 整段编译期消失）⇒ 连 env 读都省掉。
     lift::liftAotShimTrace = lift::kInstrument && shimTraceOn();
     // ★ 后置段量法（设计 §5.2）：opt-in（`--profile` 或 `LIFT_CLOCK_DIRECT_GAP=1`）。默认关 ⇒

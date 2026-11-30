@@ -97,6 +97,19 @@ Insn mkCallReg(std::uint32_t ea, std::uint8_t len, Reg reg) {
     return in;
 }
 
+// `call [abs IAT 槽]`：B2′ / Peek direct 的绝对槽形态。
+Insn mkCallAbs(std::uint32_t ea, std::uint8_t len, std::uint32_t slot) {
+    Insn in = mkInsn(ea, len, Op::Call);
+    in.ops[0].kind = OpKind::Mem;
+    in.ops[0].size = 4;
+    in.ops[0].mem.absolute = true;
+    in.ops[0].mem.base = Reg::None;
+    in.ops[0].mem.index = Reg::None;
+    in.ops[0].mem.size = 4;
+    in.ops[0].mem.disp = slot;
+    return in;
+}
+
 Insn mkXorReg(std::uint32_t ea, std::uint8_t len, Reg reg) {
     Insn in = mkInsn(ea, len, Op::Xor);
     in.ops[0].kind = OpKind::Reg;
@@ -528,6 +541,116 @@ void caseDirectIrShape() {
 }
 
 // ---------------------------------------------------------------------------------------
+// ④b Peek direct（2026-11-30）：**绝对槽**站点的 `@lift_peek_direct` IR 形状与四个回退档
+// ---------------------------------------------------------------------------------------
+std::vector<GenComponent> mkCallAbsFixture() {
+    constexpr std::uint32_t kAbsResume = kRoot + 6u;  // = call 的 resume（len=6）
+    std::vector<GenComponent> comps(1);
+    GenComponent& c = comps[0];
+    c.root = kRoot;
+    c.entries = {kRoot, kAbsResume};
+    GenBlock call_block;
+    call_block.ea = kRoot;
+    call_block.terminated = true;
+    call_block.insns.push_back(mkCallAbs(kRoot, 6, kSlot));
+    c.blocks.emplace(kRoot, std::move(call_block));
+    GenBlock ret_block;
+    ret_block.ea = kAbsResume;
+    ret_block.terminated = true;
+    ret_block.insns.push_back(mkInsn(kAbsResume, 1, Op::Ret));
+    c.blocks.emplace(kAbsResume, std::move(ret_block));
+    return comps;
+}
+
+// 与 `lift_gen.cpp` 的填表同一口径（只认 import 下标；夹具里直接给下标）。
+void markPeekDirect(GenStructure* s, std::uint32_t idx = kImportIdx) {
+    s->peek_direct_imports.insert(idx);
+}
+
+void casePeekDirectIrShape() {
+    const std::vector<GenComponent> comps = mkCallAbsFixture();
+    const StructResult sr = analyze(comps);
+    // 绝对槽站点不在 A 的 `call r` 表里（两张表互不覆盖）。
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(sr.import_call_sites.size()), 0);
+
+    GenStructure base = mkStructureFrom(comps, sr);  // = 今天 B2′ 的产物（@lift_shim_import）
+    GenStructure direct = base;
+    markPeekDirect(&direct);
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(direct.peek_direct_imports.size()), 1);
+
+    // ---- peek-direct-ir-hit：绝对槽 + 下标命中 ⇒ `@lift_peek_direct` + `declare`，不发 import/dyn ----
+    lift_test::g_current_case = "lift-shim-import-reg/peek-direct-ir-hit";
+    GenEmitStats st_direct;
+    const std::string ir_direct = emitOne(comps, direct, &st_direct);
+    LIFT_CHECK(ir_direct.find("call i32 @lift_peek_direct(i32 7, i32 4563136, ptr %st, ptr %cpu)") !=
+               std::string::npos);
+    LIFT_CHECK(ir_direct.find("declare i32 @lift_peek_direct(i32, i32, ptr, ptr)") !=
+               std::string::npos);
+    LIFT_CHECK(ir_direct.find("@lift_shim_import") == std::string::npos);
+    LIFT_CHECK(ir_direct.find("@lift_dyn") == std::string::npos);
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(st_direct.s7_call_peek_direct), 1);
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(st_direct.s7_call_import), 0);
+    LIFT_CHECK(st_direct.used_lift_peek_direct);
+
+    // ---- peek-direct-ir-off：清空集合 ⇒ 与 B2′-only **逐字节相同** ----
+    lift_test::g_current_case = "lift-shim-import-reg/peek-direct-ir-off";
+    GenStructure off = direct;
+    off.peek_direct_imports.clear();
+    GenEmitStats st_off;
+    const std::string ir_off = emitOne(comps, off, &st_off);
+    GenEmitStats st_base;
+    const std::string ir_base = emitOne(comps, base, &st_base);
+    LIFT_CHECK(ir_off == ir_base);
+    LIFT_CHECK(ir_off.find("@lift_peek_direct") == std::string::npos);
+    LIFT_CHECK(ir_off.find("@lift_shim_import") != std::string::npos);
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(st_off.s7_call_peek_direct), 0);
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(st_off.s7_call_import), 1);
+
+    // ---- peek-direct-ir-not-in-set：集合里是别的下标 ⇒ 仍走 @lift_shim_import（选择器不是"所有槽"）----
+    lift_test::g_current_case = "lift-shim-import-reg/peek-direct-ir-not-in-set";
+    GenStructure other = base;
+    markPeekDirect(&other, kImportIdx + 1u);
+    GenEmitStats st_other;
+    const std::string ir_other = emitOne(comps, other, &st_other);
+    LIFT_CHECK(ir_other == ir_base);
+    LIFT_CHECK(ir_other.find("@lift_peek_direct") == std::string::npos);
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(st_other.s7_call_peek_direct), 0);
+
+    // ---- peek-direct-ir-no-s7 / -no-import：两条回退档都不发 direct（逐字节 == A-only 同档）----
+    lift_test::g_current_case = "lift-shim-import-reg/peek-direct-ir-no-s7";
+    GenStructure no_s7 = direct;
+    no_s7.enabled = false;
+    GenStructure no_s7_base = base;
+    no_s7_base.enabled = false;
+    GenEmitStats st_ns7, st_ns7b;
+    const std::string ir_ns7 = emitOne(comps, no_s7, &st_ns7);
+    const std::string ir_ns7b = emitOne(comps, no_s7_base, &st_ns7b);
+    LIFT_CHECK(ir_ns7 == ir_ns7b);
+    LIFT_CHECK(ir_ns7.find("@lift_peek_direct") == std::string::npos);
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(st_ns7.s7_call_peek_direct), 0);
+
+    lift_test::g_current_case = "lift-shim-import-reg/peek-direct-ir-no-import";
+    GenStructure no_imp = direct;
+    no_imp.enable_shim_import = false;
+    GenStructure no_imp_base = base;
+    no_imp_base.enable_shim_import = false;
+    GenEmitStats st_ni, st_nib;
+    const std::string ir_ni = emitOne(comps, no_imp, &st_ni);
+    const std::string ir_nib = emitOne(comps, no_imp_base, &st_nib);
+    LIFT_CHECK(ir_ni == ir_nib);
+    LIFT_CHECK(ir_ni.find("@lift_peek_direct") == std::string::npos);
+    LIFT_CHECK(ir_ni.find("@lift_shim_import") == std::string::npos);
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(st_ni.s7_call_peek_direct), 0);
+
+    std::printf("IR(peek direct): hit peek=%zu import=%zu dyn=%zu / off==B2'=%d / other==B2'=%d "
+                "/ no-s7==B2'=%d / no-import==B2'=%d\n",
+                countOf(ir_direct, "@lift_peek_direct"), countOf(ir_direct, "@lift_shim_import"),
+                countOf(ir_direct, "@lift_dyn"), static_cast<int>(ir_off == ir_base),
+                static_cast<int>(ir_other == ir_base), static_cast<int>(ir_ns7 == ir_ns7b),
+                static_cast<int>(ir_ni == ir_nib));
+}
+
+// ---------------------------------------------------------------------------------------
 // ⑤ direct-clock：运行期（合成 PeImage + 真 bind()；`lift_shim_id` 作差分对照）
 // ---------------------------------------------------------------------------------------
 constexpr std::uint32_t kDirectMarkerEa = kImageBase + 0x11000u;
@@ -753,6 +876,7 @@ int main() {
     caseAnalysisMeet();
     caseRuntimeGate();
     caseDirectIrShape();
+    casePeekDirectIrShape();
     caseDirectRuntime();
 
     return finish("lift-shim-import-reg");

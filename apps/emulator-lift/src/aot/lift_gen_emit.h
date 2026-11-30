@@ -182,6 +182,13 @@ struct GenStructure {
     //   · `--no-clock-direct` / `--no-shim-import` / `--no-s7` ⇒ 空（生成物与 A-only / 今天逐字节相同）；
     //   · 发射器只对这些站点发 `@lift_clock_ms_direct`，其余 `import_call_sites` 仍发 `@lift_shim_reg`。
     std::set<std::uint32_t> clock_direct_sites;
+    // ★ Peek direct（2026-11-30）：**绝对 IAT 槽**站点的 `PeekMessageA` 直呼集合。
+    //   与上面两张表都不同：键是 **`PeImage::imports` 下标**（绝对槽分支手里只有
+    //   `(import_index, slot_ea)`；`import_slots` 的表就是"槽 EA → 下标"）⇒ ⛔ 不是站点 EA。
+    //   · 生成期由 `lift_gen.cpp` 用**名字判定**填（`fastShimFor == PeekDirect`；⛔ 不写死 idx/名字）；
+    //   · `--no-shim-direct` / `--no-shim-import` / `--no-s7` ⇒ 空（生成物与今天逐字节相同）；
+    //   · 发射器只在这些下标对应的**绝对槽**分支发 `@lift_peek_direct`，其余仍发 `@lift_shim_import`。
+    std::set<std::uint32_t> peek_direct_imports;
 };
 
 struct GenEmitStats {
@@ -275,6 +282,11 @@ struct GenEmitStats {
     //   ⛔ 与 `s7_call_import_reg` **分开计数 / 分开打印**（两条机制、两个回退面）；命中 direct 时
     //   不再走 `@lift_shim_reg`，所以两者之和 = A 的总站点数（今天 481）。
     std::uint64_t s7_call_clock_direct = 0;
+    // ★ Peek direct（2026-11-30）：`peek_direct_imports` 命中的**绝对槽**站点 ⇒
+    //   `%r = call i32 @lift_peek_direct(i32 <idx>, i32 <slot_ea>, ptr %st, ptr %cpu)`。
+    //   ⛔ 与 `s7_call_import` **分开计数 / 分开打印**（两条机制、两个回退面）；命中时不再走
+    //   `@lift_shim_import`。
+    std::uint64_t s7_call_peek_direct = 0;
     std::uint64_t s7_call_shim = 0;       // 目标 = shim 桩 ⇒ 保持今天的 `ret i32`（派发）
     std::uint64_t s7_call_dispatch = 0;   // 其余 ⇒ 保持今天的 `ret i32`（派发）
     std::uint64_t s7_jmp_tail = 0;        // 跨单元 `jmp` + 目标可结构化 ⇒ 尾调用
@@ -291,6 +303,7 @@ struct GenEmitStats {
     bool used_lift_shim_import = false;  // ★ B2′：决定发不发 `declare i32 @lift_shim_import(i32, i32, ptr, ptr)`
     bool used_lift_shim_reg = false;     // ★ A：决定发不发 `declare i32 @lift_shim_reg(i32, i32, i32, ptr, ptr)`
     bool used_lift_clock_ms_direct = false;  // ★ direct-clock：决定发不发 `declare i32 @lift_clock_ms_direct(...)`
+    bool used_lift_peek_direct = false;      // ★ Peek direct：决定发不发 `declare i32 @lift_peek_direct(...)`
 };
 
 // =====================================================================================

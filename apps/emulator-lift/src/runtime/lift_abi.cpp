@@ -493,6 +493,7 @@ bool lift::liftShimImportOff = false;
 // ★ direct-clock（2026-11-30）：两个运行期开关（启动期写、运行期只读；见 `lift_abi.h`）。
 bool lift::liftClockDirectOff = false;
 bool lift::liftAotShimTrace = false;
+bool lift::liftShimDirectOff = false;
 // ★ 后置段量法（设计 §5.2，opt-in）：默认关 ⇒ helper 只付一次 bool 判空；trampoline 只付一次
 //   `last != 0` 判空（默认档 last 恒 0）。
 std::atomic<bool> lift::liftClockDirectGapOn{false};
@@ -510,6 +511,10 @@ std::atomic<std::uint64_t> g_peekFastCalls{0};
 // ★ direct-clock（2026-11-30）：生成物 direct 站点真的执行了快叶子的次数 / gate 命中但返回 stub 的次数。
 std::atomic<std::uint64_t> g_clockDirect{0};
 std::atomic<std::uint64_t> g_clockDirectSlow{0};
+// ★ Peek direct（2026-11-30）：生成物绝对槽 direct 站点真的执行了 `liftPeekShimFast` 的次数 /
+//   gate 命中但返回 stub 的次数（与 `clock-direct` 两栏同口径）。
+std::atomic<std::uint64_t> g_peekDirect{0};
+std::atomic<std::uint64_t> g_peekDirectSlow{0};
 
 // ★ A（2026-11-30）：导入槽闸门 —— `lift_shim_import`（绝对槽）与 `lift_shim_reg`（寄存器来源）
 //   **共用这一段**（⛔ 不写第二套 dispatch / 不复制 `rd32` + `stub_ea` 比较）。
@@ -708,6 +713,70 @@ extern "C" std::uint32_t lift_clock_ms_direct(std::uint32_t import_index, std::u
     return ret;  // == 调用前的 [esp] = resume EA
 }
 
+// ---------------------------------------------------------------------------------------
+// ★ Peek direct（2026-11-30，通用 shim 第二例）：`PeekMessageA` 的**绝对 IAT 槽**直呼。
+//   判定顺序照 `lift_shim_import` / `lift_clock_ms_direct`（⛔ 不重排）：
+//     ⓪ 调用方契约 → ⓪′ 内存没装配 → ①②③ 共用 `importGate`（失败**返回槽值**，与
+//     `lift_shim_import` 逐位相同）→ ④ 能快吗（trace / off / windows / fast / LIFT_WATCH）→
+//     ⑤ 执行**既有叶子** `liftPeekShimFast`。
+//   ★ 新增的语义只有一条（设计 §4.2 的硬点）：叶子**不看** `cpu.running`（trampoline 紧接着查）；
+//     `writeMsg` 的 guest 缓冲 fault 会置 `running=false` ⇒ 这里必须返回 `kLiftHalt`，
+//     否则生成代码会把一次 fault 当成"resume"，**继续跑 guest**。
+//   ★ `st`：非别名调用方先 st→cpu、执行完 cpu→st；AOT 臂（`st == liftRegsView(cpu)`）两步都跳过。
+//   ⛔ 不复制消息队列语义（只有 `shimPeekMessageA` 一份）；⛔ 不重复记账（叶子内 `shimNoteCall`）。
+// ---------------------------------------------------------------------------------------
+extern "C" std::uint32_t lift_peek_direct(std::uint32_t import_index, std::uint32_t slot_ea, void* st,
+                                          void* cpu_ptr) {
+    if (!cpu_ptr || !st) {
+        // ⛔ 不静默：这是调用方的编程错误（生成物只该递有效状态）
+        std::fprintf(stderr,
+                     "[lift_peek_direct] 调用方传了空指针（cpu=%p st=%p idx=%u slot=%08X）\n",
+                     cpu_ptr, st, import_index, slot_ea);
+        std::fflush(stderr);
+        std::_Exit(4);  // 与 lift_shim / lift_shim_import / lift_shim_reg 同一档退出码
+    }
+    lift::X86& cpu = *static_cast<lift::X86*>(cpu_ptr);
+    // ⓪′ 与 `lift_dyn` / `lift_shim_import` 同一个响亮停（没有内存就读不了槽）
+    if (cpu.mem == nullptr) {
+        std::fprintf(stderr, "[lift_peek_direct] cpu.mem == nullptr（idx=%u slot=%08X）⇒ 响亮停\n",
+                     import_index, slot_ea);
+        std::fflush(stderr);
+        if (cpu.running) {
+            cpu.running = false;
+            cpu.stop_why = "lift_peek_direct: 宿主没有装配 guest 内存";
+        }
+        return ::kLiftHalt;
+    }
+    // ①②③ 共用闸门；失败**返回槽值**（= 今天 `lift_shim_import` 的契约；⛔ 不转 `lift_dyn`）。
+    //   ★ 与 `lift_shim_import` 同一栏 `fallback`：direct 替换了那个站点的调用，每个失败事件只记一次。
+    const ImportGateResult gate = importGate(cpu, import_index, slot_ea, /*reg_fallback=*/0u,
+                                             /*slot_fallback=*/true, /*require_reg=*/false);
+    if (!gate.hit) {
+        g_importFallback.fetch_add(1u, std::memory_order_relaxed);
+        return gate.value;  // == rd32(slot_ea)，逐位等同 lift_shim_import
+    }
+    const lift::ShimDef* const def = gate.def;  // == byImportIndex(idx)，bind 后稳定
+    // ④ trace / `--no-shim-direct` / `--no-shim-peek-fast` / windows==nullptr / fast 降级 / LIFT_WATCH
+    //    ⇒ 返回 stub，让 trampoline 的**既有** shim 分支执行（诊断 / 后置段 / 停因分类一行不丢）。
+    const bool trace = lift::liftAotShimTrace || (cpu.shims != nullptr && cpu.shims->trace());
+    if (!lift::peekShimFastAllowed(cpu, def, trace, lift::liftShimDirectOff)) {
+        g_peekDirectSlow.fetch_add(1u, std::memory_order_relaxed);  // 冷路径、恒开
+        return def->stub_ea;  // `%next != resume` ⇒ 生成代码 `ret i32` 交回 trampoline
+    }
+    // ⑤ 真 direct：非别名调用方先 st→cpu；执行完 cpu→st（AOT 臂是别名 ⇒ 两步都跳过）。
+#if LIFT_INSTRUMENT
+    g_peekDirect.fetch_add(1u, std::memory_order_relaxed);  // 热路径 ⇒ OFF 档编译期消失
+#endif
+    const bool alias = lift::regsAliasCpu(st, cpu);
+    if (!alias) lift::liftRegsToCpu(*static_cast<const LiftRegs*>(st), cpu);
+    const std::uint32_t ret = lift::liftPeekShimFast(cpu, *def);  // 唯一一份 shim 体
+    if (!alias) lift::liftCpuToRegs(cpu, *static_cast<LiftRegs*>(st));
+    // ★★ 硬点（设计 §4.2）：叶子不看 `running`；`writeMsg` 的 fault 已经把它置 false
+    //   ⇒ 这里必须复现旧路 `liftShimCommon` 的 `cpu.running ? eip : kLiftHalt`。
+    //   ⛔ 不要"直接 return ret"：那会让生成代码把一次 guest fault 当成 resume（静默继续）。
+    return cpu.running ? ret : ::kLiftHalt;
+}
+
 namespace lift {
 ShimImportReadout shimImportReadout() {
     ShimImportReadout r;
@@ -717,6 +786,8 @@ ShimImportReadout shimImportReadout() {
     r.peek_fast = g_peekFastCalls.load(std::memory_order_relaxed);
     r.clock_direct = g_clockDirect.load(std::memory_order_relaxed);
     r.clock_direct_slow = g_clockDirectSlow.load(std::memory_order_relaxed);
+    r.peek_direct = g_peekDirect.load(std::memory_order_relaxed);
+    r.peek_direct_slow = g_peekDirectSlow.load(std::memory_order_relaxed);
     return r;
 }
 }  // namespace lift
