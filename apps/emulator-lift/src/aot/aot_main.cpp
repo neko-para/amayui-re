@@ -34,6 +34,7 @@
 #include "runtime/host_encoding.h"
 #include "runtime/control_input.h"     // 控制层 `click` / `move` 的立即队列（guest 读点上施加）
 #include "runtime/log.h"              // `--log-level`（缺省 warn；AOT 臂过去没有这个开关）
+#include "runtime/lift_instrument.h"  // `LIFT_INSTRUMENT=OFF` 档的 `--profile` 响亮拒绝 / 读数口径
 #include "runtime/lift_intrinsics.h"  // `--no-intrinsics` + `kMemcpyFastMaxBytes`（启动 readout）
 #include "runtime/memory.h"           // guest fault 的文本钩子（LIFT_FAULT_DUMP 等）
 #include "runtime/present_flags.h"    // `--cursor-warp` / `--sound` 的**唯一**一份判据 + 文案
@@ -138,9 +139,10 @@ void usage() {
         "%s"
         "  --log-level <L>         日志级别：quiet|error|warn|info|debug|trace（缺省 warn）\n"
         "  --dump-frame <path>     每次 Present 导出 guest 后缓冲 BMP（{frame} = 4 位帧号）\n"
-        "  --profile               采样式内部 profile（缺省关）\n"
+        "  --profile               采样式内部 profile（缺省关；需要 LIFT_INSTRUMENT=ON 的构建）\n"
         "  --profile-slow-frames <ms>  慢帧的 shim 分桶（缺省 0 = 关；必须与 --profile 同用）\n"
-        "  --frame-log             每次 Present 打一行帧号 + guest 后缓冲哈希（缺省关）\n"
+        "  --frame-log             每次 Present 打一行帧号 + guest 后缓冲哈希"
+        "（缺省关；需要 LIFT_INSTRUMENT=ON 的构建）\n"
         "  --region-log            启动 readout 末尾追加 guest 区域表（缺省关；需 --log-level info）\n"
         "  --no-intrinsics         关掉构建期库内建闸门（缺省 = 开；只给 A/B 与诊断）\n"
         "  --no-shim-import        关掉 B2′ 导入直呼（运行期：每条直呼都退回\"读槽 + trampoline\"，\n"
@@ -823,6 +825,26 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "emulator-lift-aot: --audio 的值非法：`%s`（%s）\n", audio_mode.c_str(),
                      audio_parse.error != nullptr ? audio_parse.error : "值域 = off / sdl");
         return 2;
+    }
+
+    // ---- `LIFT_INSTRUMENT=OFF` 档：`--profile` / `--frame-log` **响亮拒绝**（⛔ 不许静默 no-op）----
+    //   ★ 为什么是 exit 2：OFF 档的每派发 / 每 shim 采样、逐帧 hash 打印在编译期就不存在；
+    //     接受 `--profile` 却打出一张全零的表 = "以为在量、其实没量"（设计 §3.2 / §3.6）。
+    //     `--frame-log` 同一条纪律：帧体被 `if constexpr` 编译掉，接受了却 0 行 = 同样的静默失效。
+    //   ★ `--profile-slow-frames` 离开 `--profile` 没有时间轴 ⇒ 一并拒绝，并点名编译开关。
+    if constexpr (!lift::kInstrument) {
+        if (run_opts.profile || profile_slow_frames_set) {
+            std::fprintf(stderr,
+                         "emulator-lift-aot: --profile / --profile-slow-frames 需要 LIFT_INSTRUMENT=ON 的"
+                         "构建（当前二进制是 LIFT_INSTRUMENT=OFF：每派发 / 每 shim 仪器没有编译进来）\n");
+            return 2;
+        }
+        if (run_opts.frame_log) {
+            std::fprintf(stderr,
+                         "emulator-lift-aot: --frame-log 需要 LIFT_INSTRUMENT=ON 的构建（当前二进制是 "
+                         "LIFT_INSTRUMENT=OFF：逐帧帧体没有编译进来）\n");
+            return 2;
+        }
     }
 
     // ---- `--profile-slow-frames`：**必须与 `--profile` 一起给**（⛔ 不静默忽略）----
@@ -1687,11 +1709,20 @@ int main(int argc, char** argv) {
     //   · `peek_fast`  = M4：同一分支走 PeekMessageA 直呼快路径的次数（**所有**到桩的调用形态：`call [IAT 槽]` 与 `call reg`）
     {
         const lift::ShimImportReadout si = lift::shimImportReadout();
-        std::printf("shim-import: generic=%llu fallback=%llu clock_fast=%llu peek_fast=%llu\n",
-                    static_cast<unsigned long long>(si.generic),
-                    static_cast<unsigned long long>(si.fallback),
-                    static_cast<unsigned long long>(si.clock_fast),
-                    static_cast<unsigned long long>(si.peek_fast));
+        if constexpr (lift::kInstrument) {
+            std::printf("shim-import: generic=%llu fallback=%llu clock_fast=%llu peek_fast=%llu\n",
+                        static_cast<unsigned long long>(si.generic),
+                        static_cast<unsigned long long>(si.fallback),
+                        static_cast<unsigned long long>(si.clock_fast),
+                        static_cast<unsigned long long>(si.peek_fast));
+        } else {
+            // ★ 不静默给 0：`generic` / `clock_fast` / `peek_fast` 在 OFF 档**没有计数**；
+            //   `fallback` 是冷路径、恒开 ⇒ 照打实数（它是"闸门真的在回退"的唯一信号）。
+            std::printf(
+                "shim-import: generic=n/a fallback=%llu clock_fast=n/a peek_fast=n/a"
+                "（LIFT_INSTRUMENT=OFF）\n",
+                static_cast<unsigned long long>(si.fallback));
+        }
     }
     // ★ direct-clock（2026-11-30）：**一次性**行，只在 direct 真的走了一档时打 ⇒ 缺省档 /
     //   `--no-clock-direct` / `--no-shim-import` / `--no-s7` 的 stdout 逐字节不变。
@@ -1699,11 +1730,19 @@ int main(int argc, char** argv) {
     //   clock=null / fast 降级）的次数。⛔ `clock_fast` **包含** `hits`，两者不可相加。
     {
         const lift::ShimImportReadout si = lift::shimImportReadout();
-        if (si.clock_direct != 0 || si.clock_direct_slow != 0) {
+        if constexpr (lift::kInstrument) {
+            if (si.clock_direct != 0 || si.clock_direct_slow != 0) {
+                std::printf(
+                    "clock-direct: hits=%llu slow=%llu（slow = trace/--no-shim-clock-fast/clock=null/"
+                    "fast!=ClockMs；返回 stub）\n",
+                    static_cast<unsigned long long>(si.clock_direct),
+                    static_cast<unsigned long long>(si.clock_direct_slow));
+            }
+        } else if (si.clock_direct_slow != 0) {
+            // ★ `hits` 是热路径计数（OFF 档没有）；`slow` 是冷路径、恒开 ⇒ n/a + 实数。
             std::printf(
-                "clock-direct: hits=%llu slow=%llu（slow = trace/--no-shim-clock-fast/clock=null/"
-                "fast!=ClockMs；返回 stub）\n",
-                static_cast<unsigned long long>(si.clock_direct),
+                "clock-direct: hits=n/a slow=%llu（LIFT_INSTRUMENT=OFF；slow = trace/"
+                "--no-shim-clock-fast/clock=null/fast!=ClockMs；返回 stub）\n",
                 static_cast<unsigned long long>(si.clock_direct_slow));
         }
         // ★ 后置段量法（设计 §5.2，opt-in：`--profile` 或 `LIFT_CLOCK_DIRECT_GAP=1`）：

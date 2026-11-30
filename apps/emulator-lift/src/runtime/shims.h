@@ -18,6 +18,7 @@
 #include <string>
 #include <vector>
 
+#include "runtime/lift_instrument.h"  // `LIFT_INSTRUMENT`（`call_count` 的编译期门）
 #include "runtime/shim_fast.h"  // `FastShim` / `fastShimFor`（唯一一份"允许全内联"的名单）
 
 namespace lift {
@@ -142,9 +143,14 @@ struct ShimDef {
 // （今天也已经允许：`aot_run.cpp` 读的是同一份计数器）。
 // =====================================================================================
 inline void shimNoteCall(const ShimDef& d) {
+    // ★ `called` **恒开**（1 次字节 store）：`calledUnimplemented()` 的缺口清单靠它，
+    //   OFF 档把它关掉 = **静默丢掉缺口面**（设计 §3.3 第 1 条）。
     std::atomic_ref<bool>(const_cast<bool&>(d.called)).store(true, std::memory_order_relaxed);
+#if LIFT_INSTRUMENT
+    // ★ `call_count` 是每 shim 的热路径 RMW（`--profile` 的调用数 / 采样相位）⇒ OFF 档编译期消失。
     std::atomic_ref<std::uint64_t>(const_cast<std::uint64_t&>(d.call_count))
         .fetch_add(1u, std::memory_order_relaxed);
+#endif
 }
 inline bool shimCalled(const ShimDef& d) {
     return std::atomic_ref<bool>(const_cast<bool&>(d.called)).load(std::memory_order_relaxed);

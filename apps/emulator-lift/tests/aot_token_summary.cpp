@@ -147,6 +147,19 @@ std::string tokenLine(const std::string& out) {
     return {};
 }
 
+/** 取以 `prefix` 开头的那一行（没有 ⇒ 空串）。 */
+std::string lineStartingWith(const std::string& out, const std::string& prefix) {
+    std::size_t pos = 0;
+    while (pos <= out.size()) {
+        const std::size_t nl = out.find('\n', pos);
+        const std::string line = out.substr(pos, nl == std::string::npos ? std::string::npos : nl - pos);
+        if (line.compare(0, prefix.size(), prefix) == 0) return line;
+        if (nl == std::string::npos) break;
+        pos = nl + 1;
+    }
+    return {};
+}
+
 /** 取 `name=` 后面的十进制整数；没有 / 非法 ⇒ -1。 */
 long long fieldValue(const std::string& line, const std::string& name) {
     const std::size_t at = line.find(name);
@@ -265,6 +278,42 @@ int main(int argc, char** argv) {
         LIFT_CHECK(!contains(stdout_text, "holdhist  : "));
         LIFT_CHECK(!contains(stdout_text, "waithist  : "));
         LIFT_CHECK(!contains(stdout_text, "shimmax   : "));
+        // ★ `--frame-log` 是 opt-in：缺省档不许有帧体输出（`frame_watch` 漏了任何一项都会在这里红）。
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(countOf(stdout_text, "[frame] n=")), 0);
+    }
+
+    // ---- ③ `--frame-log`：帧体只在 opt-in 时跑；行数 == 实际 Present 帧数 ----
+    //   红了意味着：`frame_watch` 漏了 `frame_log_on`（或帧体调用被删 / 被提前 return 挡住）
+    //   ⇒ 接受了 `--frame-log` 却 0 行 —— 正是设计 §2.2 / §4.3 要防的静默失效。
+    g_current_case = "aot-token-summary/frame-log-lines";
+    {
+        const fs::path appdata = root / "appdata-frame-log";
+        fs::create_directories(appdata, ec);
+        LIFT_CHECK(!ec);
+        const std::vector<std::string> args = {"--present", "headless", "--audio", "off",
+                                               "--exe", exec_pe.string(), "--max-frames", "2",
+                                               "--frame-log", "--game-dir", game_dir.string(),
+                                               "--appdata", appdata.string(), "--time-limit", "120",
+                                               "--log-level", "info"};
+        const fs::path out = root / "frame-log.out";
+        const fs::path err = root / "frame-log.err";
+        const int code = runChild(aot_exe, args, root, out, err);
+        const std::string stdout_text = readAll(out);
+        if (code != 0) {
+            const std::string tail = stdout_text.size() > 4000 ? stdout_text.substr(stdout_text.size() - 4000) : stdout_text;
+            failf(__FILE__, __LINE__, "--frame-log 的短跑应 exit 0，实际 exit=%d\n--- stdout tail ---\n%s", code,
+                  tail.c_str());
+        } else {
+            ++g_checks;
+        }
+        // 先证明这一跑真的跑完并打了摘要（否则“0 行”可能只是“什么都没跑”）。
+        const std::string frames_line = lineStartingWith(stdout_text, "frames    : ");
+        LIFT_CHECK(!frames_line.empty());
+        const long long frames = fieldValue(frames_line, ": ");
+        LIFT_CHECK_EQ_I64(frames, 2);
+        const long long frame_lines =
+            static_cast<long long>(countOf(stdout_text, "[frame] n="));
+        LIFT_CHECK_EQ_I64(frame_lines, frames);
     }
 
     fs::remove_all(root, ec);  // 诊断文件不留在 temp 里；失败时也删（stdout 已经把内容打出去了）

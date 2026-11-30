@@ -585,6 +585,13 @@ private:
     //   `[present] sink 失败`）：周期定时器的回调为 NULL 时每次到期都会走到那条分支 ⇒ 不节流就是刷屏。
     bool timer_null_warned_ = false;
 
+    // ★ 帧体（`logPresentedFrames`）的**每 shim 门**：run 开头按静态开关算一次；窗口 profile 可以
+    //   由插件 / 控制层在**运行中**开（`beginWindow`）⇒ 那里也要把它置 true，否则 `present` 子桶 /
+    //   VFS 帧边界**静默丢失**（设计 §2.2 只写了"外提 bool"，没说这个动态面）。
+    //   只在主线程读写（执行循环与 `beginWindow` 都在主线程）⇒ 普通 bool 即可。
+    //   ⛔ 不要用"在块顶每迭代重算"来修这个动态面（那是 ×14.2 计数回归）。
+    bool frame_readout_wanted_ = false;
+
     // ---- 采样式内部 profile（`--profile`；`on == false` 时所有字段恒为初值、零成本）----
     AotProfile prof_;
 

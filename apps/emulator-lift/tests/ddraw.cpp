@@ -724,6 +724,62 @@ void caseFlip() {
 }
 
 // ---------------------------------------------------------------------------------------
+// ⑦' `--max-frames`：**权威在 Present shim 里**（与 D3D9 同形），Flip 之后置停。
+//
+// ★ 先红后绿：修前 DDraw Flip 只 `present()` + `kDevFlips`，不比对 `max_frames`
+//   ⇒ 帧数照加、`cpu.running` 仍真，这一条必红。补上 4 行后绿。
+// ★ 判据 = `!running` + `stop_why == "max-frames"` + 帧数**恰好**到上限（⛔ 不多跑一帧）。
+// ---------------------------------------------------------------------------------------
+void caseMaxFrames() {
+    lift_test::g_current_case = "ddraw/max-frames-stop";
+    Fixture f;
+    LIFT_CHECK(f.boot());
+    LIFT_CHECK(f.createDirectDraw());
+    if (f.device == 0) return;
+    std::uint32_t primary = 0;
+    if (f.createSurface(4, 4, 0x00000200u /* PRIMARYSURFACE */, &primary) != 0) return;
+    LIFT_CHECK_NE_U32(primary, 0u);
+    if (primary == 0) return;
+    // 第一次 Flip：不在上限档（max_frames 缺省 0）⇒ 照常走到哨兵。
+    LIFT_CHECK_EQ_U32(f.method(primary, 44u, {0u, 1u}), 0u);
+    const std::uint64_t first_frames = f.m.presenter().frameCount();
+    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(first_frames), 1u);
+
+    // 上限 = 当前 +1 ⇒ **第二次** Flip 的 present 之后必须置停。
+    f.m.cpu().shim.max_frames = static_cast<std::uint32_t>(first_frames + 1u);
+
+    // 直接从 guest 起一段 `call [vtbl+44](back=NULL, flags=DDFLIP_WAIT)`；本轮**预期** shim 置停，
+    // 所以不能用 `Fixture::run`（它要求走到哨兵）。
+    const std::uint32_t vtbl = f.m.mem().rd32(primary);
+    Asm a;
+    a.movEaxImm(vtbl);
+    a.pushImm(1u);
+    a.pushImm(0u);
+    a.pushImm(primary);
+    a.callMemEaxDisp8(44u);
+    a.ret();
+    const std::uint32_t ea = f.code_ea;
+    LIFT_CHECK(f.m.placeCode(ea, a.b.data(), a.b.size(), &f.err));
+    f.code_ea += kCodeStride;
+    f.m.cpu().eip = ea;
+    f.m.cpu().esp() = f.m.layout().stack_top - 4u;
+    f.m.mem().wr32(f.m.cpu().esp(), kSentinel);
+    f.m.cpu().running = true;
+    lift::RunOptions o;
+    o.until_ea = kSentinel;
+    o.max_insns = 200000;
+    const lift::RunResult rr = f.m.run(o);
+
+    LIFT_CHECK(!f.m.cpu().running);
+    LIFT_CHECK(f.m.cpu().stop_why != nullptr);
+    LIFT_CHECK(f.m.cpu().stop_why != nullptr && std::string(f.m.cpu().stop_why) == "max-frames");
+    LIFT_CHECK(rr.reason == lift::StopReason::Stopped);
+    // 帧数**恰好**到上限：不许因为"两处都判"而多跑 / 因为没判而少跑。
+    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(f.m.presenter().frameCount()),
+                      static_cast<std::uint32_t>(first_frames + 1u));
+}
+
+// ---------------------------------------------------------------------------------------
 // ⑧ EnumDisplayModes：guest 回调真的被调到；CANCEL(0) 提前终止
 // ---------------------------------------------------------------------------------------
 void caseEnumDisplayModes() {
@@ -873,6 +929,7 @@ int main() {
         caseLockUnlock();
         caseGetDc();
         caseFlip();
+        caseMaxFrames();
         caseEnumDisplayModes();
         caseReleaseReclaimsArenaOfOwnerNotActive();
         return finish("ddraw");

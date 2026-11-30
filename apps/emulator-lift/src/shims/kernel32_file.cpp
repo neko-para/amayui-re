@@ -2863,6 +2863,9 @@ void shimFindClose(X86& cpu, ShimCall& call) {
 //   必须在匿名命名空间**外面**定义 —— 否则是内部链接，AOT 臂（另一个 TU）链接不到。
 void vfsTimingFrameBoundary(std::uint64_t frame) { vfstime::frameBoundary(frame); }
 
+// ★ 同上：`frame_watch` 的判据之一（缺了它，`LIFT_VFS_TIMING` 在帧体里静默失效）。
+bool vfsTimingOn() { return vfstime::on(); }
+
 std::FILE* liftFileStream(X86& cpu, std::uint32_t handle) {
     if (!cpu.handles) return nullptr;
     HandleEntry* e = cpu.handles->get(handle);

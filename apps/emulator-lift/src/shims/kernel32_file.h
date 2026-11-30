@@ -26,4 +26,8 @@ std::FILE* liftFileStream(X86& cpu, std::uint32_t handle);
 //   AOT 臂的帧边界唯一落在 `aot_run.cpp` 的 Present 收口处。
 void vfsTimingFrameBoundary(std::uint64_t frame);
 
+// ★ `LIFT_VFS_TIMING=1` 是否开着（**一次静态 bool 判定**；帧体的 `frame_watch` 要用它）。
+//   为什么要这个口：`frame_watch` 必须把 VFS 帧边界纳入，否则那条诊断**静默失效**。
+bool vfsTimingOn();
+
 }  // namespace lift

@@ -5,9 +5,39 @@ project(emulator-lift
     DESCRIPTION "Run AGE.EXE's real machine code on a guest-state x86 interpreter (SDL3 host)"
     LANGUAGES C CXX)
 
+# ★ **发布 / 体验档：不编译 AOT 的每派发 / 每 shim 仪器**（设计 `.tmp/lift-eff/shim-boundary-design.md` §3）。
+#   · ON  = dev / 验收（三个 preset 都是 RelWithDebInfo ⇒ 默认 ON ⇒ 现有 CTest 一条不改）
+#   · OFF = Release / 体验构建（`-DLIFT_INSTRUMENT=OFF`）
+#   ⛔ 缺省值**不按 `LIFT_BUILD_TESTS` 推**：那会让"只构建产品"的树与"要跑测"的树行为不同。
+if(CMAKE_BUILD_TYPE STREQUAL "Release")
+    set(_LIFT_INSTRUMENT_DEFAULT OFF)
+else()
+    set(_LIFT_INSTRUMENT_DEFAULT ON)
+endif()
+option(LIFT_INSTRUMENT
+    "Compile AOT per-dispatch/per-shim instrumentation (--profile / window profile / shim-import counters)"
+    ${_LIFT_INSTRUMENT_DEFAULT})
+# ★ **目录级**（与 `/utf-8` 同一个落点）：必须覆盖 core + runtime + aot + gen + 全部测试 target，
+#   否则 `shims.h` 的 inline `shimNoteCall` 在不同 TU 里编出两份体 = ODR 违规。
+#   ⛔ 不要改成某个 target 的 PUBLIC 定义。
+add_compile_definitions(LIFT_INSTRUMENT=$<BOOL:${LIFT_INSTRUMENT}>)
+
 # ---- 测试开关：`OFF` ⇒ 只构建产品二进制（不编测试 target / 不注册 CTest）----
-# ★ 默认 ON：现有门禁（`ctest --test-dir out`）不变。
-option(LIFT_BUILD_TESTS "Build emulator-lift tests / CTest suite" ON)
+# ★ 缺省值随仪器开关走：ON ⇒ 测试 ON（现有门禁一条不改）；OFF ⇒ 测试 OFF
+#   （发布 / 体验档按设计本来就只构建产品；这样也不再有"OFF + 测试"的 4 条已知红）。
+#   ★ 用户**显式** `-DLIFT_BUILD_TESTS=ON` 时 CMake 用命令行值覆盖这个缺省 ⇒ 仍可按需编测试。
+#   ⛔ 不给每条测试加 `#if LIFT_INSTRUMENT`：那会把"发布档不测"变成"每个测试自己判档位"。
+if(LIFT_INSTRUMENT)
+    set(_LIFT_BUILD_TESTS_DEFAULT ON)
+else()
+    set(_LIFT_BUILD_TESTS_DEFAULT OFF)
+endif()
+option(LIFT_BUILD_TESTS "Build emulator-lift tests / CTest suite" ${_LIFT_BUILD_TESTS_DEFAULT})
+if(NOT LIFT_INSTRUMENT AND NOT LIFT_BUILD_TESTS)
+    message(STATUS
+        "LIFT_INSTRUMENT=OFF => LIFT_BUILD_TESTS defaults OFF (product-only; "
+        "pass -DLIFT_BUILD_TESTS=ON to build tests)")
+endif()
 
 # ★ **目录级** `/utf-8`：源码里有中日文注释 / 字面量；MSVC 默认按本地码页（中文 Windows = 936）
 #   读源文件并生成窄字符串字面量 ⇒ 输出双重乱码。放在 `project()` 之后、任何 target / 子目录之前，

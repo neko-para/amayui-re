@@ -36,6 +36,7 @@
 #include "aot/aot_feeder.h"       // feeder 的 IR 执行器（音频真线程用）
 #include "aot/call_diag.h"        // 临时诊断：`LIFT_CALL_DIAG=1`（缺省零输出）
 #include "aot/memcpy_diag.h"      // 临时诊断：`LIFT_MEMCPY_DIAG=1`（缺省零输出）
+#include "runtime/lift_instrument.h"  // `LIFT_INSTRUMENT`：`dispatch :` / 窗口 profile 的 OFF 档口径
 #include "runtime/lift_intrinsics.h"  // 构建期库内建的收口计数（一次性输出）
 #include "runtime/clipboard.h"     // 剪贴板（切片 3：overlay 的 PROFILE 桥在 profile_end 里写）
 #include "runtime/control.h"       // 控制层 Present 闸门 / Context（轻头：⛔ 无 beast / nlohmann）
@@ -567,10 +568,16 @@ void AotHost::printRunSummary(const AotRunResult& r, std::FILE* out, bool detail
                      static_cast<unsigned long long>(r.insns));
         std::fprintf(out, "frames    : %llu（present 计数；本臂 --max-frames=%u）\n",
                      static_cast<unsigned long long>(r.frames), cpu_.shim.max_frames);
-        std::fprintf(out, "dispatch  : total=%llu（lifted=%llu shim=%llu）\n",
-                     static_cast<unsigned long long>(r.dispatches),
-                     static_cast<unsigned long long>(r.lifted_calls),
-                     static_cast<unsigned long long>(r.shim_calls));
+        if constexpr (lift::kInstrument) {
+            std::fprintf(out, "dispatch  : total=%llu（lifted=%llu shim=%llu）\n",
+                         static_cast<unsigned long long>(r.dispatches),
+                         static_cast<unsigned long long>(r.lifted_calls),
+                         static_cast<unsigned long long>(r.shim_calls));
+        } else {
+            // ★ OFF 档不记每派发 / 每 shim 计数 ⇒ 打 `n/a` 并点名，⛔ 不给一张全零的假读数。
+            std::fprintf(out,
+                         "dispatch  : total=n/a（LIFT_INSTRUMENT=OFF；本档不记每派发 / 每 shim 计数）\n");
+        }
         // ★ `comparisons` / `avg_cmp` 只在 `--profile` 开档时记账（`DispatchStats::comparisons_armed`）：
         //   缺省档打 `n/a`，⛔ 不打 `0`（那是"查找 0 次比较"的假读数）。`lookups/hits/misses` 不变
         //   （语义指纹里的 `table misses` 就取这几个数）。
@@ -1350,8 +1357,19 @@ GlobalError AotHost::controlGlobalSet(GlobalKind kind, std::uint32_t id, const G
 // "开/关 + 快照 + 打表"。⛔ 零新 CLI：不开窗 ⇒ 一个取时都不做、一行都不打。
 // =====================================================================================
 bool AotHost::beginWindow(const char* label) {
+    // ★ OFF 档：窗口 profile 的采样点（`win_.on`）编译期已不存在 ⇒ **响亮拒绝**，⛔ 不静默开一张空表。
+    if constexpr (!lift::kInstrument) {
+        std::fprintf(stderr,
+                     "[aot] 窗口 profile 需要 LIFT_INSTRUMENT=ON 的构建（当前二进制是 "
+                     "LIFT_INSTRUMENT=OFF）⇒ 拒绝开窗%s\n",
+                     (label != nullptr && *label != '\0') ? label : "");
+        return false;
+    }
     // ★ 状态位先判：已开 ⇒ false 且**不 reset**（`AotWindowProf::beginWindow()` 的唯一实现）。
     if (!win_.beginWindow()) return false;
+    // ★ 窗口是**运行中**开的（插件 `profile_begin` / 控制层）⇒ 帧体从这一刻起必须运行
+    //   （`win_.notePresent` / VFS 帧边界都在那里）。`frame_readout_wanted_` 只升不降。
+    frame_readout_wanted_ = true;
     win_.label = (label != nullptr && *label != '\0') ? label : "(unnamed)";
     // ★ 临时诊断（`LIFT_MEMCPY_DIAG=1`）：只对目标窗口（缺省 `move11`）开始收集；缺省档 no-op。
     memcpy_diag::beginWindow(win_.label.c_str());

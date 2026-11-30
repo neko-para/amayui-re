@@ -17,6 +17,7 @@
 #include "runtime/exec.h"
 #include "runtime/guest_token.h"
 #include "runtime/host_services.h"
+#include "runtime/lift_instrument.h"
 #include "runtime/rep_bulk.h"
 #include "runtime/shim_clock_fast.h"
 #include "runtime/shim_fast.h"
@@ -583,8 +584,11 @@ extern "C" std::uint32_t lift_shim_import(std::uint32_t import_index, std::uint3
     const ImportGateResult gate = importGate(cpu, import_index, slot_ea, /*reg_fallback=*/0u,
                                              /*slot_fallback=*/true, /*require_reg=*/false);
     if (gate.hit) {
-        g_importGeneric.fetch_add(1u, std::memory_order_relaxed);
+#if LIFT_INSTRUMENT
+        g_importGeneric.fetch_add(1u, std::memory_order_relaxed);  // 热路径 ⇒ OFF 档编译期消失
+#endif
     } else {
+        // ★ `fallback` **恒开**：冷路径（闸门失败 / 降级），是"直呼闸门还在生效"的唯一信号。
         g_importFallback.fetch_add(1u, std::memory_order_relaxed);
     }
     return gate.value;
@@ -619,7 +623,9 @@ extern "C" std::uint32_t lift_shim_reg(std::uint32_t import_index, std::uint32_t
     const ImportGateResult gate = importGate(cpu, import_index, slot_ea, /*reg_fallback=*/regv,
                                              /*slot_fallback=*/false, /*require_reg=*/true);
     if (gate.hit) {
-        g_importGeneric.fetch_add(1u, std::memory_order_relaxed);
+#if LIFT_INSTRUMENT
+        g_importGeneric.fetch_add(1u, std::memory_order_relaxed);  // 热路径 ⇒ OFF 档编译期消失
+#endif
         return gate.value;  // == def->stub_ea（交回 trampoline 跑 shim）
     }
     g_importFallback.fetch_add(1u, std::memory_order_relaxed);
@@ -683,7 +689,9 @@ extern "C" std::uint32_t lift_clock_ms_direct(std::uint32_t import_index, std::u
         return def->stub_ea;  // `%next != resume` ⇒ 生成代码 `ret i32` 交回 trampoline
     }
     // ⑤ 真 direct：非别名调用方先 st→cpu；执行完 cpu→st（AOT 臂是别名 ⇒ 两步都跳过）。
-    g_clockDirect.fetch_add(1u, std::memory_order_relaxed);
+#if LIFT_INSTRUMENT
+    g_clockDirect.fetch_add(1u, std::memory_order_relaxed);  // 热路径 ⇒ OFF 档编译期消失
+#endif
     const bool alias = lift::regsAliasCpu(st, cpu);
     if (!alias) lift::liftRegsToCpu(*static_cast<const LiftRegs*>(st), cpu);
     // ★ 后置段量法（opt-in）：`flushTick` 已在宿主调用前把挂账条数 flush 掉 ⇒ 这个数是精确的。
@@ -732,7 +740,9 @@ std::uint32_t liftClockMsShimFast(X86& cpu, const ShimDef& def) {
         }
         return ::kLiftHalt;
     }
-    g_clockFastCalls.fetch_add(1u, std::memory_order_relaxed);
+#if LIFT_INSTRUMENT
+    g_clockFastCalls.fetch_add(1u, std::memory_order_relaxed);  // 热路径 ⇒ OFF 档编译期消失
+#endif
     // 记账：绕开了 `invokeById` ⇒ `prepareLocked` 那两笔在这里补（与 trampoline 老路同一口径）。
     shimNoteCall(def);
     // ★ 令牌（复审 S1-2 的收窄）：`invokePrepared` 的不变量是"**每次 shim 调用都持 `GuestToken`**"，
@@ -772,7 +782,9 @@ std::uint32_t liftPeekShimFast(X86& cpu, const ShimDef& def) {
         }
         return ::kLiftHalt;
     }
-    g_peekFastCalls.fetch_add(1u, std::memory_order_relaxed);
+#if LIFT_INSTRUMENT
+    g_peekFastCalls.fetch_add(1u, std::memory_order_relaxed);  // 热路径 ⇒ OFF 档编译期消失
+#endif
     // 记账：绕开了 `invokeById` ⇒ `prepareLocked` 那两笔在这里补（与 trampoline 老路同一口径）。
     shimNoteCall(def);
     const std::uint32_t ret_ea = cpu.mem->rd32(cpu.esp());  // = `invokePrepared` 的第一条

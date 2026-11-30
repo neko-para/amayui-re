@@ -4846,6 +4846,52 @@ const MUTATIONS = [
       'direct ClockMs 的 regv 闸门被关掉（require_reg=false）⇒ ' +
       'lift-shim-import-reg/direct-gate-mismatch 红',
   },
+  // ── shim 边界清理（2026-11-30）：`--max-frames` 的权威下沉到 DDraw Flip ──────────────────
+  //   ★ 错长什么样：DDraw Flip 只在 `present()` 之后加帧数、**不比对** `cpu.shim.max_frames`
+  //     ⇒ `--max-frames` 在 DDraw 呈现路径上永远到不了（修前就是这个形状，靠 AOT 主循环里
+  //     每 shim 兜一次才没暴露；那层兜底已按设计删除）。
+  //   ★ 变异 = 把 `>=` 反转成 `<`：第二帧（frameCount == max）不成立 ⇒ 守卫红。
+  //     ⛔ 不用 `if (false)`：那会在 `/W4 /WX` 下变成构建失败（记成不可判定，等于没验）。
+  //   ★ 判据 = `tests/ddraw.cpp` 的 `ddraw/max-frames-stop`（`!running` + `stop_why ==
+  //     "max-frames"` + 帧数恰好到上限）。
+  {
+    file: 'apps/emulator-lift/src/runtime/ddraw_surface.cpp',
+    from:
+      '    if (cpu.shim.max_frames != 0 && m->presenter().frameCount() >= cpu.shim.max_frames) {\n',
+    to:
+      '    if (cpu.shim.max_frames != 0 && m->presenter().frameCount() < cpu.shim.max_frames) {  ' +
+      '// 变异：比较方向反转 ⇒ 到期那一帧不置停\n',
+    guard: 'ctest:ddraw',
+    ctest: 'ddraw',
+    buildDir: 'apps/emulator-lift/out',
+    buildTarget: 'lift-ddraw',
+    what:
+      'DDraw Flip 的 max-frames 闸门比较方向反转 ⇒ ddraw/max-frames-stop 红' +
+      '（`!running` / `stop_why` / 帧数三条断言）',
+  },
+  // ── shim 边界清理（2026-11-30）：`frame_watch` 漏掉 `frame_log_on` ──────────────────────
+  //   ★ 错长什么样：`--frame-log` 被 CLI 接受，但帧体的门恒 false ⇒ **0 行 `[frame]`、无提示**。
+  //     这正是设计 §2.2 / §4.3 要防的静默失效（默认档没有第二个观测点）。
+  //   ★ 判据 = `tests/aot_token_summary.cpp` 新加的 `frame-log-lines`：`--frame-log --max-frames 2`
+  //     的 `[frame]` 行数必须等于摘要的 `frames`（变异后 0 != 2）。⛔ 不依赖真游戏帧数（就是 2）。
+  //   ★ 不用 `if (true)` 那种“帧体常开”：它会改变默认档的调用频率，却不是本守卫要抓的漏项
+  //     （漏 `frame_log_on` 才是“接受了却不出行”）。
+  {
+    file: 'apps/emulator-lift/src/aot/aot_run.cpp',
+    from:
+      '        const bool frame_watch = frame_log_on || prof_.on || win_.on || frame_prof_.on ||\n' +
+      '                                 memcpy_diag_on || lift::vfsTimingOn();\n',
+    to:
+      '        const bool frame_watch = prof_.on || win_.on || frame_prof_.on ||  // 变异：漏 frame_log_on\n' +
+      '                                 memcpy_diag_on || lift::vfsTimingOn();\n',
+    guard: 'ctest:aot-token-summary',
+    ctest: 'aot-token-summary',
+    buildDir: 'apps/emulator-lift/out',
+    buildTarget: 'lift-aot-token-summary',
+    what:
+      'frame_watch 漏掉 `frame_log_on` ⇒ `--frame-log` 被接受却 0 行 ⇒ ' +
+      'aot-token-summary/frame-log-lines 红（行数 0 != frames 2）',
+  },
 ];
 
 let mutationRunSeq = 0;
