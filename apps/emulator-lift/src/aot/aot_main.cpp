@@ -606,7 +606,13 @@ int main(int argc, char** argv) {
         } else if (a == "--no-shim-clock-fast") {
             // ★ M2′ 的同一二进制 A/B：关掉派发循环 shim 分支里的 ClockMs 快路径 ⇒ 回退 `lift_shim_id`。
             //   （B2′ 的直呼在 2026-11-29 收窄后**没有**快路径，所以这个开关只影响 M2′。）
+            //   ★ direct-clock（2026-11-30）：它同时让 direct 返回 stub（快叶子被关 ⇒ direct 无意义）。
             run_opts.no_shim_clock_fast = true;
+        } else if (a == "--no-clock-direct") {
+            // ★ direct-clock 的同一二进制 A/B：只关 direct（IR 不变）⇒ helper gate 命中后返回 stub，
+            //   走 trampoline 的 M2′。⛔ 不要拿 `--no-shim-clock-fast` 当 direct 的 A/B 开关：
+            //   它同时关掉 M2′，会把两笔收益混在一起。
+            run_opts.no_clock_direct = true;
         } else if (a == "--no-shim-peek-fast") {
             // ★ M4 的同一二进制 A/B：关掉派发循环 shim 分支里的 PeekMessageA 直呼 ⇒ 回退 `lift_shim_id`。
             run_opts.no_shim_peek_fast = true;
@@ -1686,6 +1692,30 @@ int main(int argc, char** argv) {
                     static_cast<unsigned long long>(si.fallback),
                     static_cast<unsigned long long>(si.clock_fast),
                     static_cast<unsigned long long>(si.peek_fast));
+    }
+    // ★ direct-clock（2026-11-30）：**一次性**行，只在 direct 真的走了一档时打 ⇒ 缺省档 /
+    //   `--no-clock-direct` / `--no-shim-import` / `--no-s7` 的 stdout 逐字节不变。
+    //   `hits` = 生成物 direct 站点执行快叶子的次数；`slow` = gate 命中但返回 stub（trace / off /
+    //   clock=null / fast 降级）的次数。⛔ `clock_fast` **包含** `hits`，两者不可相加。
+    {
+        const lift::ShimImportReadout si = lift::shimImportReadout();
+        if (si.clock_direct != 0 || si.clock_direct_slow != 0) {
+            std::printf(
+                "clock-direct: hits=%llu slow=%llu（slow = trace/--no-shim-clock-fast/clock=null/"
+                "fast!=ClockMs；返回 stub）\n",
+                static_cast<unsigned long long>(si.clock_direct),
+                static_cast<unsigned long long>(si.clock_direct_slow));
+        }
+        // ★ 后置段量法（设计 §5.2，opt-in：`--profile` 或 `LIFT_CLOCK_DIRECT_GAP=1`）：
+        //   只在真量到样本时打一行。`max_insns` = direct 命中到下一次 trampoline 边界的最大 guest 条数。
+        const std::uint64_t gap_samples =
+            lift::liftClockDirectMaxGapCount.load(std::memory_order_relaxed);
+        if (gap_samples != 0) {
+            std::printf("clock-direct-gap: max_insns=%llu samples=%llu\n",
+                        static_cast<unsigned long long>(
+                            lift::liftClockDirectMaxGapInsns.load(std::memory_order_relaxed)),
+                        static_cast<unsigned long long>(gap_samples));
+        }
     }
     if (r.reason == lift::aot::AotStop::DecodeError) {
         // ★ "EA 不在表里 / 不是 shim" 这一类**必须**在 stderr 上也响亮一次（stdout 的摘要可能被管道吞）。

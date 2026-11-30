@@ -151,6 +151,11 @@ struct AotRunOptions {
     //   ★ 唯一判据在 `runtime/shim_clock_fast.h` 的 `clockMsShimFastAllowed`（本字段只是它的
     //     `no_clock_fast` 入参）。⛔ 收窄后 B2′ 直呼**没有**快路径，所以没有第二个读点。
     bool no_shim_clock_fast = false;
+    // ★ direct-clock（2026-11-30）：`--no-clock-direct`（**缺省 false = direct 开**）。
+    //   关掉 ⇒ helper 在 gate 命中后返回 stub（走 trampoline 的 M2′），IR 不变 ⇒ 同一二进制 A/B。
+    //   ★ `--no-shim-clock-fast` 也等价于关 direct（快叶子被关 ⇒ direct 没有意义）；两者在
+    //     `AotHost::run` 开头合成一次 `lift::liftClockDirectOff`（唯一写点）。
+    bool no_clock_direct = false;
     // ★ M4（2026-11-30）：`--no-shim-peek-fast`（**缺省 false = 快路径开**）。
     //   关掉 ⇒ 派发循环的 shim 分支回退 `lift_shim_id`（同一二进制内的 A/B；IR 不变）。
     //   ★ 唯一判据在 `runtime/shim_peek_fast.h` 的 `peekShimFastAllowed`（本字段只是它的 `no_flag`）。

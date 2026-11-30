@@ -97,6 +97,12 @@ struct StructResult {
     std::map<std::uint32_t, StructReason> reason;         // 每个**被降级**根的（最终）原因
     std::map<std::uint32_t, std::uint32_t> reason_ea;     // 首因站点 EA（报告用；0 = 无）
     std::map<std::uint32_t, std::uint32_t> contagious_from;  // 传染源根（仅 CalleeCascade）
+    // ★ A（2026-11-30）：`mov r32, [<纯绝对地址>]`（中间无写 r）之后的 `call r` 站点。
+    //   键 = **站点 EA**（`call` 那条指令的 EA），值 = 寄存器里可证的槽 EA。
+    //   ⛔ 这里**不**判"这个槽是不是 IAT 导入"（那要 `PeImage::imports`；映射在 `lift_gen.cpp`）。
+    //   ⛔ 也**不**挂 `structured` / `self_ok`：热点 `0x412496` 所在单元即使 S7 降级，事实照样要能记到
+    //   （判据 = must 格本身；运行期闸门保证语义）。
+    std::map<std::uint32_t, std::uint32_t> import_call_sites;
     StructStats stats;
 };
 

@@ -135,6 +135,7 @@
 #include "runtime/image.h"
 #include "runtime/memory.h"
 #include "runtime/sha256.h"  // `--split` 清单里每份的 sha256（与 PE pin 同一份实现）
+#include "runtime/shim_fast.h"  // direct-clock：`fastShimFor(module,name) == ClockMs`（唯一名单）
 #include "shims/register.h"
 
 // ★ S7-IAT（REQ-01M86NMT0YJ9V78XS2DZZV364Q）：`call *<IAT 槽>` 的清理字节建模开关，
@@ -256,6 +257,11 @@ struct Options {
     //   与 `s7` **正交**：关掉时生成物与今天逐字节相同（回退面 + 「关档全文相等」的机械判据）。
     //   ⛔ 不打开 `LIFT_S7_IAT`、不链 shim 注册链：这张表**只**从 `PeImage::imports` 建。
     bool shim_import = true;
+    // ★ direct-clock（2026-11-30）：把 A 站点表里 `fastShimFor == ClockMs` 的子集再发一档
+    //   （`@lift_clock_ms_direct`）。缺省**开**；`--no-clock-direct` 关 ⇒ 只清
+    //   `clock_direct_sites`，站点仍发 `@lift_shim_reg`（= A-only 的逐字节回退面）。
+    //   ⛔ 与 `shim_import` 正交：后者关掉时整张 A 站点表都空，本条无从生效。
+    bool clock_direct = true;
     // =================================================================================
     // ★ AOT 拆分（`.tmp/aot/irsplit/design.md`）：`--split N` + `--out-dir DIR`。
     //   · 缺省 **1** = 今天的单份路径，`--out` 一字不变（逐字节同产物）。
@@ -339,6 +345,9 @@ void usage() {
         "                        (every call/ret goes back through the trampoline; protocol-shape fixtures use it)\n"
         "  --no-shim-import      disable B2' `call [IAT slot]` -> `@lift_shim_import` (default on; output is then\n"
         "                        byte-identical to before this mechanism; orthogonal to --no-s7)\n"
+        "  --no-clock-direct     disable direct-clock (`ClockMs` A-sites -> `@lift_clock_ms_direct`; default on).\n"
+        "                        A-sites still emit `@lift_shim_reg` => byte-identical to the A-only arm;\n"
+        "                        orthogonal to --no-s7 / --no-shim-import (both also yield no direct sites)\n"
         "  --max-components N    component count limit (exceeding => exit code 2; default unlimited)\n"
         "  --verbose             per-component readout\n"
         "  --quiet               suppress non-error progress/accounting output (errors, guard failures and the\n"
@@ -3682,6 +3691,10 @@ int main(int argc, char** argv) {
             // ★ B2′ 的正交回退面（生成期）：关掉 ⇒ `call [IAT 槽]` 的原形状（读槽 + `lift_dyn`）
             //   ⇒ 生成物与改动前**逐字节相同**（与 `--no-s7` 同一口径）。
             opt.shim_import = false;
+        } else if (a == "--no-clock-direct") {
+            // ★ direct-clock 的正交回退面（生成期）：只清 `clock_direct_sites` ⇒ A 站点仍发
+            //   `@lift_shim_reg`（A-only 的逐字节回退面）。
+            opt.clock_direct = false;
         } else if (a == "--no-close-stores") {
             opt.close_stores = false;
         } else if (a == "--max-components") {
@@ -3998,6 +4011,87 @@ int main(int argc, char** argv) {
                                            static_cast<std::uint32_t>(i));
     }
     gen_structure.enable_shim_import = opt.shim_import;
+    // ★ A（2026-11-30）：寄存器来源的导入站点表（`analyzeStructure` 的 8 GPR must 格 → 发射器输入）。
+    //   分析侧只给"站点 EA → 槽 EA"（**不**判导入）；这里用**同一份** `import_slots`
+    //   （`PeImage::imports`）映射成 `站点 EA → (imports 下标, 槽 EA)`。
+    //   槽不在导入表 ⇒ 跳过并计数（`slot_not_in_imports`）。
+    //   `--no-shim-import` ⇒ **整段不建表**（生成物与今天逐字节相同；分析本身仍跑，只当读数）。
+    //   ★ `--no-s7` 同理：`emitCall` 在 `structure_.enabled == false` 时早退，根本走不到 import
+    //     分支 ⇒ 这张表即使填了也不会被发射（实现在 A 之前）。但**读数**必须与发射面一致
+    //     （`GenStructure` 的头注说 no-s7 ⇒ 空）⇒ 这里也看 `opt.s7`（复审 direct §2.2.5）。
+    if (opt.s7 && opt.shim_import) {
+        std::size_t unmapped = 0;
+        for (const auto& kv : structure.import_call_sites) {
+            const auto it = gen_structure.import_slots.find(kv.second);
+            if (it == gen_structure.import_slots.end()) {
+                ++unmapped;
+                continue;
+            }
+            gen_structure.import_call_sites.emplace(kv.first,
+                                                    std::make_pair(it->second, kv.second));
+        }
+        // 读数（**一次性、确定性**；⛔ 不进判据）：站点数 / 涉及的函数数 / 涉及的导入下标数。
+        std::set<std::uint32_t> site_funcs;
+        std::set<std::uint32_t> site_imports;
+        for (const GenComponent& comp : components) {
+            for (const auto& bkv : comp.blocks) {
+                bool any = false;
+                for (const lift::Insn& in : bkv.second.insns) {
+                    if (gen_structure.import_call_sites.count(in.ea) != 0) {
+                        any = true;
+                        break;
+                    }
+                }
+                if (any) site_funcs.insert(comp.root);
+            }
+        }
+        for (const auto& kv : gen_structure.import_call_sites) site_imports.insert(kv.second.first);
+        if (!quiet()) {
+            std::fprintf(stderr,
+                         "lift-gen: [IAT call-reg] sites=%zu functions=%zu imports=%zu"
+                         " (slot_not_in_imports=%zu)\n",
+                         gen_structure.import_call_sites.size(), site_funcs.size(),
+                         site_imports.size(), unmapped);
+            // `--verbose`：逐站点清单（opt-in；⛔ 默认档不打）。热点核对靠它（EA 精确可比）。
+            if (opt.verbose) {
+                for (const auto& kv : gen_structure.import_call_sites) {
+                    std::fprintf(stderr, "lift-gen: [IAT call-reg] site=%08X slot=%08X idx=%u\n",
+                                 kv.first, kv.second.second, kv.second.first);
+                }
+            }
+        }
+    }
+    // ★ direct-clock（2026-11-30）：A 站点表里 `fastShimFor(module,name) == ClockMs` 的子集。
+    //   ⛔ 不写死 `timeGetTime` 的 idx 7：只认**名字**（`runtime/shim_fast.h` 是唯一名单），
+    //     换 PE / 换导入序/下标也不会错。`--no-clock-direct` ⇒ 不填（A-only 回退面）。
+    //   ★ `--no-s7`：与 `import_call_sites` 同一条（发射面早退；读数值也必须为空）。
+    if (opt.s7 && opt.shim_import && opt.clock_direct) {
+        for (const auto& kv : gen_structure.import_call_sites) {
+            const std::uint32_t idx = kv.second.first;
+            if (idx >= image.imports.size()) continue;  // 防御：idx 来自同一张表
+            const lift::PeImportInfo& imp = image.imports[idx];
+            if (lift::fastShimFor(imp.module, imp.name) == lift::FastShim::ClockMs) {
+                gen_structure.clock_direct_sites.insert(kv.first);
+            }
+        }
+        if (!quiet() && !gen_structure.clock_direct_sites.empty()) {
+            std::fprintf(stderr, "lift-gen: [Clock direct] 站点=%zu（`ClockMs` 的 `call r`）\n",
+                         gen_structure.clock_direct_sites.size());
+            if (opt.verbose) {
+                for (const std::uint32_t site : gen_structure.clock_direct_sites) {
+                    const auto it = gen_structure.import_call_sites.find(site);
+                    const std::uint32_t idx = it != gen_structure.import_call_sites.end()
+                                                  ? it->second.first
+                                                  : 0u;
+                    const std::uint32_t slot = it != gen_structure.import_call_sites.end()
+                                                   ? it->second.second
+                                                   : 0u;
+                    std::fprintf(stderr, "lift-gen: [Clock direct] site=%08X slot=%08X idx=%u\n", site,
+                                 slot, idx);
+                }
+            }
+        }
+    }
     // ★ 构建期库内建表 → 发射器的唯一输入（EA → 内建名）。表已经过 PE pin + 单元根两条硬校验。
     for (const IntrinsicEntry& e : intrinsics.entries) {
         gen_structure.intrinsic_roots.emplace(e.ea, e.builtin);

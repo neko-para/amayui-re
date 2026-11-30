@@ -520,6 +520,16 @@ endif()
 option(LIFT_AOT_NOTE_WRITE
        "Emit lift_note_write for AOT guest stores (debug/diagnostic only; OFF in release)" OFF)
 
+# =====================================================================================
+# ★ `LIFT_CLOCK_DIRECT`（direct-clock，2026-11-30）：A 站点表里 `def->fast == ClockMs` 的子集是否
+#   发 `@lift_clock_ms_direct`（缺省 **ON**）。
+#   · OFF ⇒ 给 `lift-gen` 传 `--no-clock-direct`：站点仍发 `@lift_shim_reg`（= **A-only** 的
+#     逐字节生成物）⇒ A/B 的**控制臂**（运行时 `--no-clock-direct` 仍会付一次 helper 调用 + 闸门）。
+#   · ⛔ 不是新的 build target；与 `LIFT_AOT_NOTE_WRITE` 同一种"只 gate 发射"的小选项。
+# =====================================================================================
+option(LIFT_CLOCK_DIRECT "Emit @lift_clock_ms_direct for ClockMs A-sites (default ON; OFF = A-only IR)"
+       ON)
+
 # ★ IR 的编译参数**唯一落点**（configure 期断言盯的就是这一行；OFF 档一字不动）。
 set(LIFT_AOT_CLANG_FLAGS -c -O2)
 if(LIFT_AOT_LTO)
@@ -667,6 +677,9 @@ if(LIFT_AOT_IR_CLANG AND EXISTS "${LIFT_AOT_AGE_EXE}" AND EXISTS "${LIFT_AOT_CLO
         if(LIFT_AOT_NOTE_WRITE)
             list(APPEND LIFT_AOT_GEN_STEP2 --note-write)
         endif()
+        if(NOT LIFT_CLOCK_DIRECT)
+            list(APPEND LIFT_AOT_GEN_STEP2 --no-clock-direct)
+        endif()
     else()
         set(LIFT_AOT_GEN_OUTS "${LIFT_AOT_DIR}/lift_aot.ll")
         set(LIFT_AOT_OBJS "${LIFT_AOT_DIR}/lift_aot.obj")
@@ -682,6 +695,9 @@ if(LIFT_AOT_IR_CLANG AND EXISTS "${LIFT_AOT_AGE_EXE}" AND EXISTS "${LIFT_AOT_CLO
             --table "${LIFT_AOT_DIR}/lift_table.inc")
         if(LIFT_AOT_NOTE_WRITE)
             list(APPEND LIFT_AOT_GEN_STEP2 --note-write)
+        endif()
+        if(NOT LIFT_CLOCK_DIRECT)
+            list(APPEND LIFT_AOT_GEN_STEP2 --no-clock-direct)
         endif()
     endif()
     # ★ `--quiet` 只加在**这一条** AOT 生成命令上：静音非错误的进度 / 对账打印（`lift-gen: …` 读数、
@@ -2705,6 +2721,23 @@ add_test(NAME lift-emit-edges COMMAND lift-emit-edges)
 add_executable(lift-shim-import tests/lift_shim_import.cpp src/aot/lift_gen_emit.cpp)
 target_link_libraries(lift-shim-import PRIVATE emulator-lift-runtime)
 add_test(NAME lift-shim-import COMMAND lift-shim-import)
+
+# =====================================================================================
+# ★ A（2026-11-30）：`mov r32,[IAT 槽]` + `call r` → `@lift_shim_reg` 的守卫
+# 判据（红了意味着什么，详见 `tests/lift_shim_import_reg.cpp` 头注）：
+#   ① `ir-hit` / `ir-kill` / `ir-off` 的 IR 形状 —— 尤其 `ir-kill`：中间 `xor ebx,ebx` 之后
+#      必须走 `lift_dyn`。★ 这是"must 格清位"的**唯一**文本判据（运行期闸门会把语义错误兜成
+#      "能跑、没收益"，差分 / 指纹都看不见）。
+#   ② `runtime-gate`：合成 `PeImage` + 真 `bind()`；命中返回 stub，失败**唯一**回退
+#      `lift_dyn(cpu, st, regv)`（槽改写 / regv 不等 / idx 越界 / 关档 各一条）。
+#   ③ `analysis-meet`：循环携带事实 / 未定义前驱不参与 meet / diamond 交汇清位。
+# 档位 = **pure**（顶层无条件 `add_test`；不读 PE / `.lst` / clang ⇒ 毫秒级，AGENTS.md §12.4）。
+# 变异：`tools/mutate-check.mjs` 的"A：must 格不按隐式写清位"。
+# =====================================================================================
+add_executable(lift-shim-import-reg tests/lift_shim_import_reg.cpp src/aot/lift_struct.cpp
+                                 src/aot/lift_gen_emit.cpp)
+target_link_libraries(lift-shim-import-reg PRIVATE emulator-lift-runtime)
+add_test(NAME lift-shim-import-reg COMMAND lift-shim-import-reg)
 
 # =====================================================================================
 # S7-IAT（REQ-01M86NMT0YJ9V78XS2DZZV364Q）：`call *<IAT 槽>` 的清理字节 + 尾跳壳的 ret_cleanup

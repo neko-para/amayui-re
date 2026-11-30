@@ -18,6 +18,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "runtime/insn.h"
@@ -170,6 +171,17 @@ struct GenStructure {
     //   今天**逐字节相同**（与 `--no-s7` 同一口径的回退面）。
     std::map<std::uint32_t, std::uint32_t> import_slots;
     bool enable_shim_import = true;
+    // ★ A（2026-11-30）：寄存器来源的导入站点表 —— **键是站点 EA**（`call r` 那条指令的 EA），
+    //   值是 `(PeImage::imports 下标, 槽 EA)`。
+    //   ⛔ 与上面的 `import_slots`（槽 EA → 下标）不是一回事；也**不**是"槽表"。
+    //   只有 `lift-gen --no-shim-import` 时为空（那一档的生成物必须与今天逐字节相同）。
+    std::map<std::uint32_t, std::pair<std::uint32_t, std::uint32_t>> import_call_sites;
+    // ★ direct-clock（2026-11-30）：`import_call_sites` 的一个**子集** —— 只含
+    //   `fastShimFor(module, name) == FastShim::ClockMs` 的站点（键 = **站点 EA**，与上面同键）。
+    //   · 生成期由 `lift_gen.cpp` 用**名字判定**填（⛔ 不写死 idx 7）；
+    //   · `--no-clock-direct` / `--no-shim-import` / `--no-s7` ⇒ 空（生成物与 A-only / 今天逐字节相同）；
+    //   · 发射器只对这些站点发 `@lift_clock_ms_direct`，其余 `import_call_sites` 仍发 `@lift_shim_reg`。
+    std::set<std::uint32_t> clock_direct_sites;
 };
 
 struct GenEmitStats {
@@ -254,6 +266,15 @@ struct GenEmitStats {
     //   `%r = call i32 @lift_shim_import(i32 <idx>, i32 <slot_ea>, ptr %st, ptr %cpu)`（**普通 call**）。
     //   ⛔ 与 `s7_call_lift_dyn` 互斥：命中就不发 `lift_dyn`，也不读槽（少 3 条 IR 语句 + 一次 load）。
     std::uint64_t s7_call_import = 0;
+    // ★ A（2026-11-30）：寄存器来源的导入直呼 —— `mov r32,[槽]` + `call r` 命中站点表 ⇒
+    //   `%r = call i32 @lift_shim_reg(i32 <idx>, i32 <slot_ea>, i32 <regv>, ptr %st, ptr %cpu)`。
+    //   ⛔ 与 `s7_call_import` **分开计数 / 分开打印**（两条机制、两个回退面）。
+    std::uint64_t s7_call_import_reg = 0;
+    // ★ direct-clock（2026-11-30）：`clock_direct_sites` 命中 ⇒
+    //   `%r = call i32 @lift_clock_ms_direct(i32 <idx>, i32 <slot_ea>, i32 <regv>, ptr %st, ptr %cpu)`。
+    //   ⛔ 与 `s7_call_import_reg` **分开计数 / 分开打印**（两条机制、两个回退面）；命中 direct 时
+    //   不再走 `@lift_shim_reg`，所以两者之和 = A 的总站点数（今天 481）。
+    std::uint64_t s7_call_clock_direct = 0;
     std::uint64_t s7_call_shim = 0;       // 目标 = shim 桩 ⇒ 保持今天的 `ret i32`（派发）
     std::uint64_t s7_call_dispatch = 0;   // 其余 ⇒ 保持今天的 `ret i32`（派发）
     std::uint64_t s7_jmp_tail = 0;        // 跨单元 `jmp` + 目标可结构化 ⇒ 尾调用
@@ -268,6 +289,8 @@ struct GenEmitStats {
     bool used_lift_dyn = false;
     bool used_instr_hook = false;
     bool used_lift_shim_import = false;  // ★ B2′：决定发不发 `declare i32 @lift_shim_import(i32, i32, ptr, ptr)`
+    bool used_lift_shim_reg = false;     // ★ A：决定发不发 `declare i32 @lift_shim_reg(i32, i32, i32, ptr, ptr)`
+    bool used_lift_clock_ms_direct = false;  // ★ direct-clock：决定发不发 `declare i32 @lift_clock_ms_direct(...)`
 };
 
 // =====================================================================================

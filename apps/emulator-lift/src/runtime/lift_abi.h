@@ -283,6 +283,49 @@ extern "C" std::uint32_t lift_shim_id(std::uint32_t id_plus_one, std::uint32_t s
 extern "C" std::uint32_t lift_shim_import(std::uint32_t import_index, std::uint32_t slot_ea, void* st,
                                          void* cpu);
 
+// =====================================================================================
+// ★ A（2026-11-30）：寄存器来源的导入直呼 —— `mov r32, [IAT 槽]`（中间无写 r）之后的 `call r`
+//   在**生成期**被 must 格认出来，站点发这一条宿主调用（多带 `regv`）。
+//
+//   参数：`import_index` / `slot_ea` / `st` / `cpu` 与 `lift_shim_import` 同口径（同一张
+//         `PeImage::imports` 下标表、同一个 `ShimRegistry`）；
+//         `regv` = `call r` 那条指令**寄存器里的值**（生成期读出来当参数；既是闸门输入，
+//         也是失败时的回退目标）。
+//
+//   ★ 判据（与 `lift_shim_import` **共用同一个 gate**，只换回退值；⛔ 不写第二套 dispatch）：
+//       def = byImportIndex(idx)                     失败 → 回退 `regv`
+//       slotv = rd32(slot_ea)；slotv != def->stub_ea  失败 → 回退 `regv`
+//       regv != slotv                                 失败 → 回退 `regv`
+//       命中（`regv == slotv == def->stub_ea`）⇒ 返回 `def->stub_ea`（交回 trampoline 跑 shim）
+//   ★ 失败的唯一回退 = `return lift_dyn(cpu, st, regv)`（今天 `call reg` 那条路；⛔ 不在这里
+//     执行 shim、⛔ 不复制 dispatch）。静态分析只决定"候选"，语义由这个闸门兜住。
+//   ★ 返回值要能区分"命中 stub"与"回退值恰好等于 stub" ⇒ 内部用 `hit` 标志，⛔ 不按值猜。
+// =====================================================================================
+extern "C" std::uint32_t lift_shim_reg(std::uint32_t import_index, std::uint32_t slot_ea,
+                                       std::uint32_t regv, void* st, void* cpu);
+
+// =====================================================================================
+// ★ direct-clock（2026-11-30）：A 的站点表里 `def->fast == FastShim::ClockMs` 的那些站点
+//   （今天 = 3 个 `timeGetTime` 热站）在**生成期**再分一档，发这条宿主调用。
+//
+//   参数与 `lift_shim_reg` 逐字相同（同一张 `PeImage::imports` 下标表 / 同一个 `ShimRegistry`；
+//   `regv` 在生成代码 `pushValue` 之前读）。区别只在**命中之后**：
+//     · `lift_shim_reg` 命中 ⇒ 返回 `def->stub_ea`（交回 trampoline 的 shim 分支）；
+//     · `lift_clock_ms_direct` 命中且 `clockMsShimFastAllowed` ⇒ **执行既有叶子**
+//       `liftClockMsShimFast`（⛔ 不写第二套时钟语义），返回 = 调用前的 `[esp]`（= resume EA）
+//       ⇒ 生成代码的 `%next == resume` 成立，**同一个宿主帧里继续**，不经过 trampoline。
+//
+//   ★ 命中但"不该快"（trace / `--no-clock-direct` / `--no-shim-clock-fast` / `clock == nullptr` /
+//     `def->fast != ClockMs`）⇒ **返回 `def->stub_ea`**，让 trampoline 的**既有** shim 分支执行
+//     （`[aot-shim]` 行 / `classifyShimStop` / `requireClock` 诊断一行不丢）。
+//   ★ gate 失败（表没建 / idx 越界 / 运行期关档 / 槽漂移 / `regv` 漂移）⇒ **唯一**回退
+//     `lift_dyn(cpu, st, regv)`，与 `lift_shim_reg` 逐位相同。
+//   ★ 非别名调用方（测试夹具 / feeder）先 `st → cpu`，执行完 `cpu → st`；AOT 臂（`st ==
+//     liftRegsView(cpu)`）两步都跳过（严格别名红线见 `liftRegsView` 的注记）。
+// =====================================================================================
+extern "C" std::uint32_t lift_clock_ms_direct(std::uint32_t import_index, std::uint32_t slot_ea,
+                                              std::uint32_t regv, void* st, void* cpu);
+
 // ★ 运行期开关（**启动期写、运行期只读**）。
 //   · `--no-shim-import` ⇒ `liftShimImportOff = true`：每条直呼都"返回槽值"（= 今天
 //     `call [IAT]` → trampoline 的裁决面）⇒ 生成物不变、执行与今天等价（多一次空宿主调用）。
@@ -292,6 +335,26 @@ namespace lift {
 
 extern bool liftShimImportOff;
 
+// ★ direct-clock（2026-11-30）的两个运行期开关（与 `liftShimImportOff` 同口径：启动期写、
+//   运行期只读）：
+//   · `liftClockDirectOff`：`--no-clock-direct`（同一二进制 A/B）或 `--no-shim-clock-fast`
+//     （快叶子被关 ⇒ direct 也不该执行）⇒ gate 命中后返回 stub，走 trampoline 的 M2′ / 原路。
+//   · `liftAotShimTrace`：`LIFT_AOT_SHIM_TRACE` 的静态 bool 在 run 开头抄一份（helper 在
+//     `runtime` 库，不能反向依赖 `aot_run.cpp` 的 static）⇒ trace 时返回 stub，`[aot-shim]` 行照旧。
+extern bool liftClockDirectOff;
+extern bool liftAotShimTrace;
+
+// ★ 最长"无 trampoline 区间"的量法（设计 §5.2，**opt-in**；默认档 helper 只付一次 bool 判空）。
+//   · `liftClockDirectGapOn`：`--profile` 或 `LIFT_CLOCK_DIRECT_GAP=1` 时由 `AotHost::run` 打开；
+//   · `liftClockDirectLastInsns`：direct 命中时记 `cpu.insns`（宿主调用前已 flushTick ⇒ 精确）。
+//     只记**区间内第一次**命中（非零不再覆盖）⇒ gap = 第一次 direct 到下一次块边界；
+//   · trampoline 在块边界取差值、更新 max / samples，然后把 last 清 0。
+//   ★ 一个区间里 `samples` 只 +1（不是每次 direct 都 +1）；`max_insns` 是最长的一段。
+extern std::atomic<bool> liftClockDirectGapOn;
+extern std::atomic<std::uint64_t> liftClockDirectLastInsns;
+extern std::atomic<std::uint64_t> liftClockDirectMaxGapInsns;
+extern std::atomic<std::uint64_t> liftClockDirectMaxGapCount;
+
 // ★ 一次性读数（run 收口时打**一行**；⛔ 不周期打）。计数器**恒开**（缺省档也要有真读数）：
 //   每次导入直呼多一次 relaxed `fetch_add`，相对 200+ ns 的调用链可忽略。
 //   ⚠ 收窄后**没有** `fast` / `timers_max` / `timer_fires`：直呼不再执行 shim（也不再有定时器闸门），
@@ -299,6 +362,7 @@ extern bool liftShimImportOff;
 struct ShimImportReadout {
     std::uint64_t generic = 0;      // 命中表且槽值 sane ⇒ 返回桩 EA，交回 trampoline 跑 shim
     std::uint64_t fallback = 0;     // 没命中 / 槽值被改写 / `--no-shim-import` ⇒ 返回**槽值**
+                                    // ★ A：`lift_shim_reg` 的失败也记在这里（回退目标是 `regv`）
     // ★ M2′（2026-11-29）：**trampoline 的 shim 分支**走 `ClockMs` 快路径的次数
     //   （`lift::liftClockMsShimFast`；`--no-shim-clock-fast` 关 ⇒ 恒 0）。
     //   ⚠ 这是"派发循环里的 `call reg` 站点"（`timeGetTime` 的热路径），与 B2′ 无关。
@@ -308,6 +372,15 @@ struct ShimImportReadout {
     //   `call_count(PeekMessageA)` 与这一栏**两臂相同**（快路补了 `shimNoteCall`），
     //   ⛔ 不要拿 `clock_fast` 判 Peek（它是另一个分类）。
     std::uint64_t peek_fast = 0;
+    // ★ direct-clock（2026-11-30）：生成物 direct 站点**真的执行了快叶子**的次数。
+    //   ⚠ `clock_fast` = **所有** `liftClockMsShimFast` 执行次数（trampoline M2′ + direct），
+    //     `clock_direct` 是它的**子集** ⇒ 两者**不可相加**；`clock_fast − clock_direct` = 仍从
+    //     trampoline 走的 ClockMs 次数。
+    //   ⛔ direct 命中**不再记 `generic`**（A 路径会记）⇒ A 的 `generic/clock_fast` 比值不可再用。
+    std::uint64_t clock_direct = 0;
+    // ★ gate 命中但**没执行快叶子**（trace / off / clock==null / `def->fast != ClockMs`）⇒ 返回
+    //   `def->stub_ea` 交回 trampoline 的次数。⛔ 这不是 `fallback`：没有转 `lift_dyn`。
+    std::uint64_t clock_direct_slow = 0;
 };
 
 ShimImportReadout shimImportReadout();

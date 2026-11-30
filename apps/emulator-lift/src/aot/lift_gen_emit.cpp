@@ -2030,21 +2030,39 @@ void FnEmit::emitCall(const Insn& in) {
         //   ① `structure_.enable_shim_import`（`lift-gen --no-shim-import` 的正交回退面）；
         //   ② 纯绝对 disp（`absoluteSlotEa` —— 与 `IatModel` **同一份**判据：无 base/index、无 fs/gs）；
         //   ③ 命中 `import_slots`（只从 `PeImage::imports` 建，⛔ 不碰 shim 注册表）。
-        //   命中 ⇒ 发一条直呼；未命中 / 寄存器间接 / vtable / `call eax` ⇒ 原样走 `lift_dyn`。
+        //   命中 ⇒ 发一条直呼；未命中 / vtable / 未证来源的 `call eax` ⇒ 原样走 `lift_dyn`。
+        //   ★ A（2026-11-30）：`call r` 的**寄存器来源**另有一条旁路 —— 站点命中
+        //     `structure_.import_call_sites` 时同样发直呼（`@lift_shim_reg`，多带 `regv`）。
         //   ★ 这段**必须**在 `--no-s7` 早退之后（见上）：那条路要用 `dyn`，且 `--no-s7` 的生成物
         //     必须逐字节不变。
         std::uint32_t slot_ea = 0;
         std::uint32_t import_index = 0;
         bool import_hit = false;
-        if (structure_.enable_shim_import && absoluteSlotEa(op, &slot_ea)) {
-            const auto it = structure_.import_slots.find(slot_ea);
-            if (it != structure_.import_slots.end()) {
-                import_index = it->second;
-                import_hit = true;
+        // ★ A（2026-11-30）：寄存器来源。`mov r32,[槽]`（中间无写 r）之后的 `call r` 由
+        //   `analyzeStructure` 的 must 格记进 `structure_.import_call_sites`（键 = **站点 EA**）。
+        //   命中 ⇒ 用**同一个**发射块，但发 `@lift_shim_reg`（多带 `regv` 当回退目标）。
+        bool reg_hit = false;
+        if (structure_.enable_shim_import) {
+            if (absoluteSlotEa(op, &slot_ea)) {
+                const auto it = structure_.import_slots.find(slot_ea);
+                if (it != structure_.import_slots.end()) {
+                    import_index = it->second;
+                    import_hit = true;
+                }
+            } else if (op.kind == OpKind::Reg) {
+                const auto it = structure_.import_call_sites.find(in.ea);
+                if (it != structure_.import_call_sites.end()) {
+                    import_index = it->second.first;
+                    slot_ea = it->second.second;
+                    import_hit = true;
+                    reg_hit = true;
+                }
             }
         }
         std::string dyn;
-        if (!import_hit) dyn = readValue(op);
+        // ★ 寄存器来源要**值**（`regv` 既是闸门输入也是回退目标）；绝对槽直呼不读槽。
+        //   读必须在 `pushValue` 之前（与今天同序：`call [esp+x]` 依赖压栈前的 ESP）。
+        if (!import_hit || reg_hit) dyn = readValue(op);
         pushValue(i32c(ret));
         flushRegs();  // 块出口（E2/S2）：`pushValue` 刚改过 ESP ⇒ 必须在宿主调用 / `ret` 之前写回 `%st`
         // ★ 脚本 VM 的 3 个派发点：在宿主调用**之前**注入一次钩子（见 `aot_hook_ea.h`）。
@@ -2055,14 +2073,33 @@ void FnEmit::emitCall(const Insn& in) {
             ++stats_->s7_instr_hook_sites;
         }
         if (import_hit) {
-            // ★ B2′：一条直呼。参数里的 `import_index` 是 `PeImage::imports` 下标，`slot_ea` 是那个
-            //   IAT 槽（② 的闸门要读它）。续接仍用**既有** `emitCallReturnCheck`（判据一个字没改）：
-            //   宿主返回 resume EA ⇒ 本帧继续；返回桩 EA / 槽值 ⇒ `ret i32` 交回 trampoline 裁决。
+            // ★ B2′ / A：一条直呼。参数里的 `import_index` 是 `PeImage::imports` 下标，`slot_ea` 是那个
+            //   IAT 槽（闸门要读它）。续接仍用**既有** `emitCallReturnCheck`（判据一个字没改）：
+            //   宿主返回 resume EA ⇒ 本帧继续；返回桩 EA / 槽值 / `regv` ⇒ `ret i32` 交回 trampoline 裁决。
+            //   ★ A 的寄存器来源：多发一个 `regv`（`dyn`）当**回退目标** —— 闸门只在
+            //     `regv == rd32(slot_ea) == def->stub_ea` 时直呼；否则宿主 `lift_shim_reg` 转 `lift_dyn`。
             const std::string r = tmp();
-            add(r + " = call i32 @lift_shim_import(i32 " + i32c(import_index) + ", i32 " +
-                i32c(slot_ea) + ", ptr %st, ptr %cpu)");
-            stats_->used_lift_shim_import = true;
-            ++stats_->s7_call_import;
+            // ★ direct-clock（2026-11-30）：A 站点表里 `ClockMs` 子集的站点再多一档 ——
+            //   helper 命中且 `clockMsShimFastAllowed` 时**执行既有快叶子**并返回 resume EA
+            //   （同一宿主帧继续）；否则返回 stub 交回 trampoline（原分支语义一行不丢）。
+            const bool clock_direct_hit =
+                reg_hit && structure_.clock_direct_sites.count(in.ea) != 0;
+            if (clock_direct_hit) {
+                add(r + " = call i32 @lift_clock_ms_direct(i32 " + i32c(import_index) + ", i32 " +
+                    i32c(slot_ea) + ", i32 " + dyn + ", ptr %st, ptr %cpu)");
+                stats_->used_lift_clock_ms_direct = true;
+                ++stats_->s7_call_clock_direct;
+            } else if (reg_hit) {
+                add(r + " = call i32 @lift_shim_reg(i32 " + i32c(import_index) + ", i32 " +
+                    i32c(slot_ea) + ", i32 " + dyn + ", ptr %st, ptr %cpu)");
+                stats_->used_lift_shim_reg = true;
+                ++stats_->s7_call_import_reg;
+            } else {
+                add(r + " = call i32 @lift_shim_import(i32 " + i32c(import_index) + ", i32 " +
+                    i32c(slot_ea) + ", ptr %st, ptr %cpu)");
+                stats_->used_lift_shim_import = true;
+                ++stats_->s7_call_import;
+            }
             emitCallReturnCheck(r, ret);
             return;
         }
@@ -5968,6 +6005,28 @@ std::string emitPrologue(const GenClosureStats& closure, const GenEmitStats* sta
                      "lift-gen: [B2′ 导入直呼] `call [IAT 槽]` → `@lift_shim_import` 站点=%llu\n",
                      static_cast<unsigned long long>(stats->s7_call_import));
     }
+    // ★ A（2026-11-30）：寄存器来源导入直呼（`mov r32,[槽]` + `call r` → `@lift_shim_reg`）的站点数。
+    //   只在**非零**时加这一行 ⇒ `--no-shim-import` / `--no-s7` / 无站点的夹具产物**逐字节不变**。
+    if (stats->s7_call_import_reg != 0) {
+        text += "; A 导入直呼（`mov r32,[IAT 槽]` + `call r` → `@lift_shim_reg`）：站点=" +
+                std::to_string(stats->s7_call_import_reg) + "（闸门命中直呼 / 否则回退 `lift_dyn`）\n";
+        if (!ir_target.quiet) std::fprintf(
+                     stderr,
+                     "lift-gen: [A 导入直呼] `mov r32,[IAT 槽]` + `call r` → `@lift_shim_reg` 站点=%llu\n",
+                     static_cast<unsigned long long>(stats->s7_call_import_reg));
+    }
+    // ★ direct-clock（2026-11-30）：A 站点表里 `ClockMs` 子集 → `@lift_clock_ms_direct` 的站点数。
+    //   只在**非零**时加这一行 ⇒ `--no-clock-direct` / 无站点的夹具 / `--no-shim-import` /
+    //   `--no-s7` 的生成物**逐字节不变**。
+    if (stats->s7_call_clock_direct != 0) {
+        text += "; direct-clock（`ClockMs` 的 `call r` → `@lift_clock_ms_direct`）：站点=" +
+                std::to_string(stats->s7_call_clock_direct) +
+                "（命中执行快叶子并原地续接 / 否则返回 stub 走 trampoline）\n";
+        if (!ir_target.quiet) std::fprintf(
+                     stderr,
+                     "lift-gen: [Clock direct] `ClockMs` 的 `call r` → `@lift_clock_ms_direct` 站点=%llu\n",
+                     static_cast<unsigned long long>(stats->s7_call_clock_direct));
+    }
     // ★ D14：静态调用闭包的读数写进产物头部 —— 拿到一份 `.ll` 就能看出它收了多少软根、
     //   丢了多少（⛔ 不让"生成了什么"只存在于 stderr 里）。数字全部由输入确定 ⇒ 同输入同字节。
     text += "; 静态调用闭包（D14；--no-close-calls 关）= ";
@@ -6183,6 +6242,16 @@ std::string emitPrologue(const GenClosureStats& closure, const GenEmitStats* sta
     //   `lift_dyn` / `lift_one` 同一条理由，一上属性就是静默数据损坏的许可。
     if (stats->used_lift_shim_import)
         text += "declare i32 @lift_shim_import(i32, i32, ptr, ptr)\n";
+    // ★ A（2026-11-30）：`lift_shim_reg(import_index, slot_ea, regv, st, cpu)` —— 寄存器来源的
+    //   导入直呼（`mov r32,[槽]` + `call r`；实现见 `runtime/lift_abi.cpp`）。同样**无属性**：
+    //   它经由 `cpu->mem` 读槽，失败时会转 `lift_dyn`（读内存 + 改 cpu 状态）。
+    if (stats->used_lift_shim_reg)
+        text += "declare i32 @lift_shim_reg(i32, i32, i32, ptr, ptr)\n";
+    // ★ direct-clock（2026-11-30）：`lift_clock_ms_direct(import_index, slot_ea, regv, st, cpu)` ——
+    //   A 站点表里 `ClockMs` 子集的直呼（实现见 `runtime/lift_abi.cpp`）。同样**无属性**：
+    //   它经由 `cpu->mem` 读槽、写 `cpu` 的 EAX/ESP/EIP，失败时转 `lift_dyn`。
+    if (stats->used_lift_clock_ms_direct)
+        text += "declare i32 @lift_clock_ms_direct(i32, i32, i32, ptr, ptr)\n";
     // ★ 脚本派发点的宿主钩子（`aot_hook_ea.h` 的 3 个 EA）：无属性（读写 `cpu->mem` 那一层）。
     if (stats->used_instr_hook) text += "declare void @lift_instr_hook(ptr)\n";
     // ★ 检查点 2（D49）：x87 的宿主 helper 与它用到的 LLVM 内建。

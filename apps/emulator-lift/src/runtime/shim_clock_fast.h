@@ -15,6 +15,11 @@
 //   所以 `timeGetTime` 全内联的**唯一**落点就是本头 + `lift_abi.cpp` 的 `liftClockMsShimFast`。
 //   ⛔ 不要再把它加回 `lift_shim_import`：那里的 `st` 是 `liftRegsView(cpu)` 别名，不许当
 //      `LiftRegs&` 解引用（`lift_abi.h:39-46`）。
+//
+// ★ direct-clock（2026-11-30）：`lift_clock_ms_direct` **复用本头的判据与叶子**（同一
+//   `clockMsShimFastAllowed` + 同一 `liftClockMsShimFast`，⛔ 不写第二套时钟语义）。生成期
+//   （`lift-gen`）也读 `runtime/shim_fast.h` 的 `fastShimFor`，但那只是**名字 → `ClockMs`** 的
+//   站点筛选（决定发不发 `@lift_clock_ms_direct`），⛔ 不做注册、不做执行、不判定运行期条件。
 #pragma once
 
 #include <cstdint>

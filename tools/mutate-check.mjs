@@ -4734,14 +4734,33 @@ const MUTATIONS = [
   //   ★ 红点 = `lift-shim-import` 的组 1：IR 文本断言 `i32 7` 不成立（并打出实际印出的 idx）。
   {
     file: 'apps/emulator-lift/src/aot/lift_gen_emit.cpp',
-    from: 'i32c(import_index)',
-    to: 'i32c(import_index + 1u)',
+    // ★ A（2026-11-30）：`from` 必须带 `@lift_shim_import` 这个**唯一片段** —— 新机制加了
+    //   同形的 `@lift_shim_reg(... i32c(import_index) ...)` 分支后，裸 `i32c(import_index)`
+    //   在文件里出现 2 次；静态检查要求恰好 1 次（否则该变异只改新分支、旧守卫不红）。
+    from: 'call i32 @lift_shim_import(i32 " + i32c(import_index)',
+    to: 'call i32 @lift_shim_import(i32 " + i32c(import_index + 1u)',
     guard: 'ctest:lift-shim-import',
     ctest: 'lift-shim-import',
     buildDir: 'apps/emulator-lift/out',
     buildTarget: 'lift-shim-import',
     what:
       '发射器把 import_index 写成 index+1 ⇒ `lift-shim-import` 的 IR 文本断言红（直呼了错 shim）',
+  },
+  // ── A（2026-11-30）：寄存器直呼的 `idx` 错一位（与上一条同形的**新分支**变异）──────────────
+  //   ★ 错长什么样：`@lift_shim_reg` 的 `import_index` 写成 `idx + 1` ⇒ 寄存器来源的直呼去
+  //     调下一个导入的 shim。运行期闸门仍会兜住（`slot_ea` 对不上 / `regv` 对不上 ⇒ `lift_dyn`），
+  //     但**形状**已经错了 ⇒ 只能靠 IR 文本抓。
+  //   ★ 红点 = `lift-shim-import-reg/ir-hit`：断言 `call i32 @lift_shim_reg(i32 7, …)`。
+  {
+    file: 'apps/emulator-lift/src/aot/lift_gen_emit.cpp',
+    from: 'call i32 @lift_shim_reg(i32 " + i32c(import_index)',
+    to: 'call i32 @lift_shim_reg(i32 " + i32c(import_index + 1u)',
+    guard: 'ctest:lift-shim-import-reg',
+    ctest: 'lift-shim-import-reg',
+    buildDir: 'apps/emulator-lift/out',
+    buildTarget: 'lift-shim-import-reg',
+    what:
+      '寄存器直呼把 import_index 写成 index+1 ⇒ lift-shim-import-reg/ir-hit 的 `i32 7` 文本断言红',
   },
   // ── M2′（2026-11-29）：trampoline 的 shim 快路径前提被短路 ────────────────────────────────────
   //   ★ 这一类错长什么样：`def->fast == ClockMs` 这个前提被删 ⇒ **任何**有实现的导入在派发循环里
@@ -4792,6 +4811,40 @@ const MUTATIONS = [
     what:
       'Peek 直呼不取 GuestToken（`peek_token` 那一步被删）⇒ `lift-shim-import` 的 peek/observer-token 红' +
       '（插件读点在共享容器外跑，且无其它症状）',
+  },
+  // ── A（2026-11-30）：寄存器 must 格的"写即清"被去掉 ─────────────────────────────────────────
+  //   ★ 错长什么样：`mustClearReg` 不再清位（`xor ebx,ebx` 之后仍认为 ebx == 槽）⇒ `call ebx`
+  //     仍被当成导入直呼。**运行期闸门会把它兜住**（regv=0 != slotv ⇒ 回退 `lift_dyn`）
+  //     ⇒ 行为正确、只是没有收益，**任何差分 / 指纹都看不见**。
+  //   ★ 红点只能是文本：`lift-shim-import-reg/ir-kill` 断言"该 EA 必须发 @lift_dyn"。
+  {
+    file: 'apps/emulator-lift/src/aot/lift_struct.cpp',
+    from: '        mustClearIndex(g, s.index);',
+    to: '        (void)g; /* mutant: 寄存器写不再清位 */',
+    guard: 'ctest:lift-shim-import-reg',
+    ctest: 'lift-shim-import-reg',
+    buildDir: 'apps/emulator-lift/out',
+    buildTarget: 'lift-shim-import-reg',
+    what:
+      'must 格不按隐式写清位（xor 不清 ebx）⇒ lift-shim-import-reg/ir-kill 红（`xor ebx,ebx` 之后仍直呼导入）',
+  },
+  // ── direct-clock（2026-11-30）：direct 的 `regv == slotv` 闸门被关掉 ─────────────────────────
+  //   ★ 错长什么样：静态多认 / 槽漂移 / guest 不守 ABI 时，direct 仍执行 timeGetTime，
+  //     而 A 路径会回退 `lift_dyn(regv)`。运行期**看得见**（clock_direct +1、EAX 变、fallback 不变），
+  //     所以这条变异由 `direct-gate-mismatch` 点名红，不是只靠整体退出码。
+  //   ★ 目标行 = direct 调用共用闸门时只给 direct 生效的 `kDirectRequireReg`；`lift_shim_reg`
+  //     自己那次调用仍是 `/*require_reg=*/true`（A 的守卫不受影响，direct 的闸门单独失效）。
+  {
+    file: 'apps/emulator-lift/src/runtime/lift_abi.cpp',
+    from: 'constexpr bool kDirectRequireReg = true;',
+    to: 'constexpr bool kDirectRequireReg = false; /* mutant: direct 的 regv 闸门被关掉 */',
+    guard: 'ctest:lift-shim-import-reg',
+    ctest: 'lift-shim-import-reg',
+    buildDir: 'apps/emulator-lift/out',
+    buildTarget: 'lift-shim-import-reg',
+    what:
+      'direct ClockMs 的 regv 闸门被关掉（require_reg=false）⇒ ' +
+      'lift-shim-import-reg/direct-gate-mismatch 红',
   },
 ];
 

@@ -489,6 +489,15 @@ extern "C" std::uint32_t lift_shim_id(std::uint32_t id_plus_one, std::uint32_t s
 // ⛔ 不拿 shims 锁；⛔ 不改 `liftShimCommon`（解释器臂 / 老的 `lift_shim` 路径逐字不变）。
 // ---------------------------------------------------------------------------------------
 bool lift::liftShimImportOff = false;
+// ★ direct-clock（2026-11-30）：两个运行期开关（启动期写、运行期只读；见 `lift_abi.h`）。
+bool lift::liftClockDirectOff = false;
+bool lift::liftAotShimTrace = false;
+// ★ 后置段量法（设计 §5.2，opt-in）：默认关 ⇒ helper 只付一次 bool 判空；trampoline 只付一次
+//   `last != 0` 判空（默认档 last 恒 0）。
+std::atomic<bool> lift::liftClockDirectGapOn{false};
+std::atomic<std::uint64_t> lift::liftClockDirectLastInsns{0};
+std::atomic<std::uint64_t> lift::liftClockDirectMaxGapInsns{0};
+std::atomic<std::uint64_t> lift::liftClockDirectMaxGapCount{0};
 
 namespace {
 std::atomic<std::uint64_t> g_importGeneric{0};
@@ -497,6 +506,52 @@ std::atomic<std::uint64_t> g_importFallback{0};
 std::atomic<std::uint64_t> g_clockFastCalls{0};
 // ★ M4（2026-11-30）：trampoline 的 shim 分支走 `PeekMessageA` 直呼快路径的次数。
 std::atomic<std::uint64_t> g_peekFastCalls{0};
+// ★ direct-clock（2026-11-30）：生成物 direct 站点真的执行了快叶子的次数 / gate 命中但返回 stub 的次数。
+std::atomic<std::uint64_t> g_clockDirect{0};
+std::atomic<std::uint64_t> g_clockDirectSlow{0};
+
+// ★ A（2026-11-30）：导入槽闸门 —— `lift_shim_import`（绝对槽）与 `lift_shim_reg`（寄存器来源）
+//   **共用这一段**（⛔ 不写第二套 dispatch / 不复制 `rd32` + `stub_ea` 比较）。
+//
+//   成功判据：`def` 存在 && `rd32(slot_ea) == def->stub_ea`。
+//   失败判据：表没建 / idx 越界 / 运行期关档（`--no-shim-import`）⇒ 失败；
+//             槽值 != 该导入的桩 EA ⇒ 失败（真间接调用 / guest 改写过槽）。
+//   回退值**参数化**：`slot_fallback` = true ⇒ 回退槽的当前值（`lift_shim_import` 的今天契约）；
+//                       false ⇒ 回退 `reg_fallback`（`lift_shim_reg` 的 `regv`）。
+//   ★ 命中与失败必须由 `hit` 区分，⛔ 不能拿"返回值 == 回退值"猜（回退值可能恰好等于桩 EA）。
+//   ★ direct-clock（2026-11-30）：本函数改成**纯判定**（不再自增 `generic` / `fallback`），由三个
+//     调用方各自记账（`lift_shim_import` / `lift_shim_reg` 记 generic / fallback，direct 记
+//     `clock_direct` / `clock_direct_slow` / `fallback`）⇒ ⛔ 不双计。`def` 同时返回给 direct
+//     复用（避免二次 `byImportIndex`）。
+struct ImportGateResult {
+    bool hit = false;
+    std::uint32_t value = 0;  // hit ⇒ 桩 EA；否则 = 回退值
+    const lift::ShimDef* def = nullptr;  // hit ⇒ 那个导入的登记项；否则 nullptr
+};
+
+ImportGateResult importGate(lift::X86& cpu, std::uint32_t import_index, std::uint32_t slot_ea,
+                            std::uint32_t reg_fallback, bool slot_fallback, bool require_reg) {
+    // ① 表没建 / idx 越界 / 运行期关档（`--no-shim-import`）
+    const lift::ShimDef* def =
+        (!lift::liftShimImportOff && cpu.shims != nullptr) ? cpu.shims->byImportIndex(import_index)
+                                                          : nullptr;
+    if (def == nullptr) {
+        return ImportGateResult{false, slot_fallback ? cpu.mem->rd32(slot_ea) : reg_fallback, nullptr};
+    }
+    // ② 槽值一致性闸门（唯一的等价性载体）：槽里不是这个导入的桩 ⇒ 这是一次真间接调用
+    const std::uint32_t slotv = cpu.mem->rd32(slot_ea);
+    if (slotv != def->stub_ea) {
+        return ImportGateResult{false, slot_fallback ? slotv : reg_fallback, nullptr};
+    }
+    // ②′（仅寄存器来源）：静态分析可能多说了一个站点 ⇒ 寄存器真值必须**等于**槽值。
+    //   ⛔ 这一条是"静态分析只决定候选、运行期闸门决定语义"的落点；少了它，(b) 用例会误直呼。
+    if (require_reg && reg_fallback != slotv) {
+        return ImportGateResult{false, reg_fallback, nullptr};
+    }
+    // ③ 命中且槽值 sane ⇒ 把桩 EA 交回（⛔ 不在这里执行 shim、⛔ 不在这里计数 `call_count`：
+    //   `invokeById` 会记，重复就是双计）。
+    return ImportGateResult{true, def->stub_ea, def};
+}
 }  // namespace
 
 extern "C" std::uint32_t lift_shim_import(std::uint32_t import_index, std::uint32_t slot_ea, void* st,
@@ -522,24 +577,127 @@ extern "C" std::uint32_t lift_shim_import(std::uint32_t import_index, std::uint3
         }
         return ::kLiftHalt;
     }
-    // ① 表没建 / idx 越界 / 运行期关档（`--no-shim-import`）⇒ 返回槽值
-    const lift::ShimDef* def =
-        (!lift::liftShimImportOff && cpu.shims != nullptr) ? cpu.shims->byImportIndex(import_index)
-                                                          : nullptr;
-    if (def == nullptr) {
+    // ①–③ 交给**共用**的导入槽闸门（见上方的 `importGate`）：本函数回退**槽值**
+    //   （= 今天 `call [IAT]` → `lift_dyn(槽值)` 未命中的契约）。
+    //   ★ direct-clock 起闸门是**纯判定**：本函数自己记账（命中 = generic，失败 = fallback）。
+    const ImportGateResult gate = importGate(cpu, import_index, slot_ea, /*reg_fallback=*/0u,
+                                             /*slot_fallback=*/true, /*require_reg=*/false);
+    if (gate.hit) {
+        g_importGeneric.fetch_add(1u, std::memory_order_relaxed);
+    } else {
         g_importFallback.fetch_add(1u, std::memory_order_relaxed);
-        return cpu.mem->rd32(slot_ea);
     }
-    // ② 槽值一致性闸门（唯一的等价性载体）：槽里不是这个导入的桩 ⇒ 这是一次真间接调用
-    const std::uint32_t slotv = cpu.mem->rd32(slot_ea);
-    if (slotv != def->stub_ea) {
+    return gate.value;
+}
+
+// ★ A（2026-11-30）：寄存器来源的导入直呼（`mov r32,[IAT 槽]` + `call r`）。
+//   ⛔ 判据只有"共用闸门"那三步（见 `lift_abi.h` 的契约）；失败**唯一**的回退是 `lift_dyn`。
+extern "C" std::uint32_t lift_shim_reg(std::uint32_t import_index, std::uint32_t slot_ea,
+                                       std::uint32_t regv, void* st, void* cpu_ptr) {
+    if (!cpu_ptr || !st) {
+        // ⛔ 不静默：这是调用方的编程错误（生成物只该递有效状态）
+        std::fprintf(stderr,
+                     "[lift_shim_reg] 调用方传了空指针（cpu=%p st=%p idx=%u slot=%08X regv=%08X）\n",
+                     cpu_ptr, st, import_index, slot_ea, regv);
+        std::fflush(stderr);
+        std::_Exit(4);  // 宿主自身 bug（与 lift_shim / lift_dyn / lift_shim_import 同一档退出码）
+    }
+    lift::X86& cpu = *static_cast<lift::X86*>(cpu_ptr);
+    // ⓪′ 与 `lift_dyn` / `lift_shim_import` 同一个响亮停（没有内存就读不了槽）
+    if (cpu.mem == nullptr) {
+        std::fprintf(stderr, "[lift_shim_reg] cpu.mem == nullptr（idx=%u slot=%08X）⇒ 响亮停\n",
+                     import_index, slot_ea);
+        std::fflush(stderr);
+        if (cpu.running) {
+            cpu.running = false;
+            cpu.stop_why = "lift_shim_reg: 宿主没有装配 guest 内存";
+        }
+        return ::kLiftHalt;
+    }
+    // ①②③ 共用闸门；失败回退 `regv`（不是槽值：寄存器来源的语义就是"寄存器里是什么"）。
+    //   ★ direct-clock 起闸门是**纯判定**：本函数自己记账（命中 = generic，失败 = fallback）。
+    const ImportGateResult gate = importGate(cpu, import_index, slot_ea, /*reg_fallback=*/regv,
+                                             /*slot_fallback=*/false, /*require_reg=*/true);
+    if (gate.hit) {
+        g_importGeneric.fetch_add(1u, std::memory_order_relaxed);
+        return gate.value;  // == def->stub_ea（交回 trampoline 跑 shim）
+    }
+    g_importFallback.fetch_add(1u, std::memory_order_relaxed);
+    // ★ 失败的唯一回退：今天 `call reg` 那条路（`lift_dyn` 查派发表 + 尾调用）。
+    //   ⛔ 不在这里执行 shim / 不复制 dispatch（AGENTS §12.8 第 1 条：执行来源只有 IR 与 shim）。
+    return ::lift_dyn(cpu_ptr, st, regv);
+}
+
+// ---------------------------------------------------------------------------------------
+// ★ direct-clock（2026-11-30）：A 站点表里 `def->fast == ClockMs` 的那些站点（今天 3 个
+//   `timeGetTime` 热站）的直呼。判据顺序与 `lift_shim_reg` **逐字相同**（共用闸门，⛔ 不重排），
+//   只在"命中"之后多一步：能快就**执行既有叶子** `liftClockMsShimFast`，不能快就返回 `stub_ea`
+//   交回 trampoline（`[aot-shim]` / 后置段 / `requireClock` 诊断全部保留）。
+//
+//   ⛔ 本函数**不写时钟语义**：`nowMs()` / GuestToken / `shimNoteCall` / EAX/ESP/EIP 的写法全在
+//      `liftClockMsShimFast` 里（唯一一份）。
+//   ⛔ 不复制 dispatch：gate 失败仍只有 `lift_dyn(cpu, st, regv)` 这一条回退。
+// ---------------------------------------------------------------------------------------
+namespace {
+// ★ 变异锚（`tools/mutate-check.mjs` 的 `direct ClockMs 的 regv` 条目）：把 direct 自己的
+//   `regv == slotv` 闸门关掉 —— `lift_shim_reg` 那次调用仍是 true（A 的守卫不受影响）。
+constexpr bool kDirectRequireReg = true;
+}  // namespace
+
+extern "C" std::uint32_t lift_clock_ms_direct(std::uint32_t import_index, std::uint32_t slot_ea,
+                                              std::uint32_t regv, void* st, void* cpu_ptr) {
+    if (!cpu_ptr || !st) {
+        // ⛔ 不静默：这是调用方的编程错误（生成物只该递有效状态）
+        std::fprintf(stderr,
+                     "[lift_clock_ms_direct] 调用方传了空指针（cpu=%p st=%p idx=%u slot=%08X regv=%08X）\n",
+                     cpu_ptr, st, import_index, slot_ea, regv);
+        std::fflush(stderr);
+        std::_Exit(4);  // 与 lift_shim / lift_shim_reg / lift_shim_import 同一档退出码
+    }
+    lift::X86& cpu = *static_cast<lift::X86*>(cpu_ptr);
+    // ⓪′ 与 `lift_dyn` / `lift_shim_import` / `lift_shim_reg` 同一个响亮停
+    if (cpu.mem == nullptr) {
+        std::fprintf(stderr, "[lift_clock_ms_direct] cpu.mem == nullptr（idx=%u slot=%08X）⇒ 响亮停\n",
+                     import_index, slot_ea);
+        std::fflush(stderr);
+        if (cpu.running) {
+            cpu.running = false;
+            cpu.stop_why = "lift_clock_ms_direct: 宿主没有装配 guest 内存";
+        }
+        return ::kLiftHalt;
+    }
+    // ①②③ 共用闸门；失败**唯一**回退 `lift_dyn`（与 `lift_shim_reg` 逐位相同）。
+    const ImportGateResult gate = importGate(cpu, import_index, slot_ea,
+                                             /*reg_fallback=*/regv, /*slot_fallback=*/false,
+                                             /*require_reg=*/kDirectRequireReg);
+    if (!gate.hit) {
         g_importFallback.fetch_add(1u, std::memory_order_relaxed);
-        return slotv;
+        return ::lift_dyn(cpu_ptr, st, regv);
     }
-    // ③ 命中且槽值 sane ⇒ 把桩 EA 交回 trampoline（⛔ 不在这里执行 shim、⛔ 不在这里计数
-    //   `call_count`：`invokeById` 会记，重复就是双计）。
-    g_importGeneric.fetch_add(1u, std::memory_order_relaxed);
-    return def->stub_ea;
+    const lift::ShimDef* const def = gate.def;  // == byImportIndex(idx)，bind 后稳定
+    // ④ trace / `--no-clock-direct` / `--no-shim-clock-fast` / clock==nullptr / fast 降级
+    //    ⇒ 返回 stub，让 trampoline 的**既有** shim 分支执行（诊断 / 后置段一行不丢）。
+    const bool trace = lift::liftAotShimTrace || (cpu.shims != nullptr && cpu.shims->trace());
+    if (!lift::clockMsShimFastAllowed(cpu, def, trace, lift::liftClockDirectOff)) {
+        g_clockDirectSlow.fetch_add(1u, std::memory_order_relaxed);
+        return def->stub_ea;  // `%next != resume` ⇒ 生成代码 `ret i32` 交回 trampoline
+    }
+    // ⑤ 真 direct：非别名调用方先 st→cpu；执行完 cpu→st（AOT 臂是别名 ⇒ 两步都跳过）。
+    g_clockDirect.fetch_add(1u, std::memory_order_relaxed);
+    const bool alias = lift::regsAliasCpu(st, cpu);
+    if (!alias) lift::liftRegsToCpu(*static_cast<const LiftRegs*>(st), cpu);
+    // ★ 后置段量法（opt-in）：`flushTick` 已在宿主调用前把挂账条数 flush 掉 ⇒ 这个数是精确的。
+    //   ★ 只记**区间内第一次** direct 命中（`last == 0` 才写）—— 这样 gap 量的是"从第一次
+    //     未被 trampoline 观测到的 direct 到下一次块边界"，⛔ 不会被同区间后续 direct 覆盖成低估。
+    if (lift::liftClockDirectGapOn.load(std::memory_order_relaxed)) {
+        std::uint64_t expected = 0;
+        lift::liftClockDirectLastInsns.compare_exchange_strong(expected, cpu.insns,
+                                                              std::memory_order_relaxed,
+                                                              std::memory_order_relaxed);
+    }
+    const std::uint32_t ret = lift::liftClockMsShimFast(cpu, *def);
+    if (!alias) lift::liftCpuToRegs(cpu, *static_cast<LiftRegs*>(st));
+    return ret;  // == 调用前的 [esp] = resume EA
 }
 
 namespace lift {
@@ -549,6 +707,8 @@ ShimImportReadout shimImportReadout() {
     r.fallback = g_importFallback.load(std::memory_order_relaxed);
     r.clock_fast = g_clockFastCalls.load(std::memory_order_relaxed);
     r.peek_fast = g_peekFastCalls.load(std::memory_order_relaxed);
+    r.clock_direct = g_clockDirect.load(std::memory_order_relaxed);
+    r.clock_direct_slow = g_clockDirectSlow.load(std::memory_order_relaxed);
     return r;
 }
 }  // namespace lift

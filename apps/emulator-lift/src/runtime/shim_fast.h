@@ -2,8 +2,9 @@
 //
 // ★ 为什么是 `runtime/` 的 `constexpr` 头，而不是 `aot/` 里的表：
 //   注册期（`ShimRegistry::add()`）与运行期（`aot_run.cpp` 的 M2′ 快路径判据 /
-//   `runtime/shim_clock_fast.h`）都要读它；生成期**不读**（`lift_gen` 只从 `PeImage::imports`
-//   建 `槽 EA → 导入序号`）⇒ 放 `runtime/` 让两侧都只是 `#include`。
+//   `runtime/shim_clock_fast.h`）都要读它；生成期（`lift-gen`）只读它做**名字 → `ClockMs`** 的
+//   判定（direct-clock 的站点子集，⛔ 不做注册 / 不做执行）；`槽 EA → 导入序号` 仍只从
+//   `PeImage::imports` 建 ⇒ 放 `runtime/` 让两侧都只是 `#include`。
 //
 // ★ 单一真源怎么保证：`add()` 按本函数写 `ShimDef::fast`；`bind()` 用**同一个函数**从 PE 导入名
 //   重算一次并做登记期检查（stdcall && `argc == fastShimArity(want)` && `fn != nullptr`，不成立 ⇒

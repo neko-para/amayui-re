@@ -388,6 +388,20 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
     //   IR 形状是构建期决定的；`--no-intrinsics` 让闸门返回 false ⇒ 回退原 lifted 函数体。
     lift::setIntrinsicsEnabled(!opts.no_intrinsics);
     lift::resetIntrinsicCounters();
+    // ★ direct-clock（2026-11-30）：运行期开关的**唯一写点**（与 `liftShimImportOff` 同口径）。
+    //   · `--no-clock-direct`（同一二进制 A/B）或 `--no-shim-clock-fast`（快叶子被关 ⇒ direct 无意义）
+    //     ⇒ helper 在 gate 命中后返回 stub，走 trampoline 的 M2′ / 原路；
+    //   · `LIFT_AOT_SHIM_TRACE` 的 static bool 抄一份给 helper（`runtime` 库不能反向依赖这里）
+    //     ⇒ trace 时返回 stub，`[aot-shim]` 行照旧。
+    lift::liftClockDirectOff = opts.no_clock_direct || opts.no_shim_clock_fast;
+    lift::liftAotShimTrace = shimTraceOn();
+    // ★ 后置段量法（设计 §5.2）：opt-in（`--profile` 或 `LIFT_CLOCK_DIRECT_GAP=1`）。默认关 ⇒
+    //   helper 只付一次 bool 判空；trampoline 的 `last != 0` 判空恒不成立。
+    const bool clock_gap_on = opts.profile || std::getenv("LIFT_CLOCK_DIRECT_GAP") != nullptr;
+    lift::liftClockDirectGapOn.store(clock_gap_on, std::memory_order_relaxed);
+    lift::liftClockDirectLastInsns.store(0, std::memory_order_relaxed);
+    lift::liftClockDirectMaxGapInsns.store(0, std::memory_order_relaxed);
+    lift::liftClockDirectMaxGapCount.store(0, std::memory_order_relaxed);
     // ★ 临时诊断（`LIFT_MEMCPY_DIAG=1`）：`_memcpy` 里 `0x55F2E8` 是 SSE 分支的全局开关，
     //   只读一次（缺省档 `on()==false` ⇒ 连这次读都不做）。
     const bool memcpy_diag_on = memcpy_diag::on();
@@ -629,6 +643,26 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
         // ★ 块边界：lifted 代码已经把寄存器写进 `cpu_`（`%st` 别名）⇒ 这里只定 `cpu_.eip`。
         //   ⛔ A′ 之前这里是一次 `liftRegsToCpu`（22 条/派发）；现在结构上不存在。
         cpu_.eip = ea;
+        // ★ direct-clock（§5.2，opt-in）：direct 命中到**本次** trampoline 边界的 guest 条数。
+        //   · 默认档 `clock_gap_on == false` ⇒ 连这次 load 都不做；
+        //   · 同一区间内多次 direct 只有**第一次**被记（helper 的 `last == 0` 才写）⇒ 量的是完整
+        //     的"无 trampoline 区间"，⛔ 不是最后一次命中到边界的低估；
+        //   · `last` 只在 helper 里写、这里读并清 0 ⇒ 每个区间只量一次。
+        if (clock_gap_on) {
+            const std::uint64_t last =
+                lift::liftClockDirectLastInsns.load(std::memory_order_relaxed);
+            if (last != 0) {
+                lift::liftClockDirectLastInsns.store(0, std::memory_order_relaxed);
+                const std::uint64_t gap = cpu_.insns >= last ? cpu_.insns - last : 0;
+                std::uint64_t prev =
+                    lift::liftClockDirectMaxGapInsns.load(std::memory_order_relaxed);
+                while (gap > prev &&
+                       !lift::liftClockDirectMaxGapInsns.compare_exchange_weak(
+                           prev, gap, std::memory_order_relaxed, std::memory_order_relaxed)) {
+                }
+                lift::liftClockDirectMaxGapCount.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
 
         // ---- ⓪− 控制层闸门（`--control-root`；缺省 nullptr ⇒ 只有一次判空）----
         //   ★ 位置 = 寄存器同步之后、合成 EA 泵之前（`design-review.md` §1 第 2 条的裁决）：

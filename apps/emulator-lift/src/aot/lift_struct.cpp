@@ -107,6 +107,186 @@ bool writesOp0Memory(Op op) {
     }
 }
 
+// =====================================================================================
+// ★ A（2026-11-30）：8 GPR 的 **must 格** —— `mov r32, [<纯绝对地址>]` 之后的 `call r`
+//   站点识别（需求单 REQ-01M8N242A698RN3A46W3YECXKZ）。
+//
+//   格子：每个 32 位 GPR 一格 = `kMustUndef` 或"该寄存器此刻**可证**等于那个绝对地址处的值"。
+//   ⛔ 只看"寄存器里装的是哪个槽"，不看槽里是什么（槽值 / 桩 EA 只有运行期闸门知道）。
+//   ★ 正确性：静态分析**只决定候选**；运行期 `lift_shim_reg` 的闸门
+//     （`regv == rd32(slot_ea) == def->stub_ea`）才是语义兜底 ⇒ 多认是性能问题、不是正确性问题。
+//     但站点表仍按"宁可少认"写（多认 = 多一次闸门调用）。
+// =====================================================================================
+constexpr std::uint32_t kMustUndef = 0xFFFFFFFFu;
+
+struct MustGrid {
+    std::uint32_t slot[8] = {kMustUndef, kMustUndef, kMustUndef, kMustUndef,
+                             kMustUndef, kMustUndef, kMustUndef, kMustUndef};
+};
+
+bool mustSame(const MustGrid& a, const MustGrid& b) {
+    for (int r = 0; r < 8; ++r)
+        if (a.slot[r] != b.slot[r]) return false;
+    return true;
+}
+void mustClearIndex(MustGrid* g, std::uint8_t i) { g->slot[i & 7u] = kMustUndef; }
+// 8/16 位写按 GPR 别名归并（`al` / `ax` / `eax` 是同一只）。
+void mustClearReg(MustGrid* g, Reg r) {
+    const RegSpec s = regSpec(r);
+    if (s.cls == RegClass::Gpr8 || s.cls == RegClass::Gpr16 || s.cls == RegClass::Gpr32)
+        mustClearIndex(g, s.index);
+}
+void mustClearAll(MustGrid* g) {
+    for (auto& s : g->slot) s = kMustUndef;
+}
+
+// ★ 白名单 + 默认清位（保守）。判据 / 理由见需求单 §4.3：
+//   · 生成只有一条：`Mov r32, [纯绝对地址]`（`absoluteSlotEa` 同一判据；8/16 位目的不生成）；
+//   · 任何**可能写** r 的指令 ⇒ 清 r（隐式写按 op 分类展开；`call` 清 eax/ecx/edx = guest ABI 假设）；
+//   · ⛔ 不认识的 op / 形态 ⇒ 清全部 8 格（宁可少认）。
+void mustApply(const Insn& in, MustGrid* g) {
+    // ---- 生成（唯一）：`mov r32, [纯绝对地址]` ----
+    if (in.op == Op::Mov && in.op0().kind == OpKind::Reg && isGpr32(in.op0().reg)) {
+        std::uint32_t abs = 0;
+        if (absoluteSlotEa(in.op1(), &abs)) {
+            g->slot[regSpec(in.op0().reg).index] = abs;
+            return;  // 唯一目的 = op0：新事实替换旧的
+        }
+    }
+    // ---- x87：不动 GPR（唯一例外 `fnstsw ax` 写 eax）----
+    if (in.op >= Op::Fld && in.op <= Op::F2xm1) {
+        if (in.op == Op::Fnstsw) mustClearIndex(g, kEax);
+        return;
+    }
+    switch (in.op) {
+        // ---- 写 op0（目的寄存器）：一律清；`pop` 还动 esp ----
+        case Op::Mov:
+        case Op::Movzx:
+        case Op::Movsx:
+        case Op::Lea:  // ⛔ `lea r,[r+0]` **不**建模为恒等（单文口径：丢 2 站，值得）
+        case Op::Add:
+        case Op::Adc:
+        case Op::Sub:
+        case Op::Sbb:
+        case Op::And:
+        case Op::Or:
+        case Op::Xor:
+        case Op::Inc:
+        case Op::Dec:
+        case Op::Neg:
+        case Op::Not:
+        case Op::Shl:
+        case Op::Shr:
+        case Op::Sar:
+        case Op::Rol:
+        case Op::Ror:
+        case Op::Rcl:
+        case Op::Rcr:
+        case Op::Shld:
+        case Op::Shrd:
+        case Op::Bswap:
+        case Op::Setcc:
+        case Op::Cmovcc:
+        case Op::Bsf:
+        case Op::Bsr:
+        case Op::Bts:
+        case Op::Btr:
+        case Op::Btc:
+            if (in.op0().kind == OpKind::Reg) mustClearReg(g, in.op0().reg);
+            break;
+        // ---- 乘除 / 符号扩展（隐式写）----
+        case Op::Imul:  // 1 操作数写 edx:eax；2/3 操作数写 op0
+            if (in.op0().kind == OpKind::Reg) mustClearReg(g, in.op0().reg);
+            mustClearIndex(g, kEax);
+            mustClearIndex(g, kEdx);
+            break;
+        case Op::Mul:
+        case Op::Div:
+        case Op::Idiv:
+            mustClearIndex(g, kEax);
+            mustClearIndex(g, kEdx);
+            break;
+        case Op::Cdq:
+        case Op::Cwd: mustClearIndex(g, kEdx); break;
+        case Op::Cwde:
+        case Op::Cbw: mustClearIndex(g, kEax); break;
+        case Op::Lahf: mustClearIndex(g, kEax); break;
+        // ---- 读写两只 ----
+        case Op::Xchg:
+            if (in.op0().kind == OpKind::Reg) mustClearReg(g, in.op0().reg);
+            if (in.op1().kind == OpKind::Reg) mustClearReg(g, in.op1().reg);
+            break;
+        case Op::Cmpxchg:  // op0 条件写、eax 总是被写（比较值 / 旧值）
+            if (in.op0().kind == OpKind::Reg) mustClearReg(g, in.op0().reg);
+            mustClearIndex(g, kEax);
+            break;
+        case Op::Xadd:  // op0 / op1 两边都被写
+            if (in.op0().kind == OpKind::Reg) mustClearReg(g, in.op0().reg);
+            if (in.op1().kind == OpKind::Reg) mustClearReg(g, in.op1().reg);
+            break;
+        // ---- 栈 ----
+        case Op::Pushad: mustClearIndex(g, kEsp); break;
+        case Op::Push:
+        case Op::Pushfd: mustClearIndex(g, kEsp); break;
+        case Op::Popfd: mustClearIndex(g, kEsp); break;
+        case Op::Pop:
+            if (in.op0().kind == OpKind::Reg) mustClearReg(g, in.op0().reg);
+            mustClearIndex(g, kEsp);
+            break;
+        case Op::Popad: mustClearAll(g); break;
+        case Op::Leave:
+            mustClearIndex(g, kEsp);
+            mustClearIndex(g, kEbp);
+            break;
+        // ---- 其它隐式写 ----
+        case Op::Cpuid:
+            mustClearIndex(g, kEax);
+            mustClearIndex(g, kEbx);
+            mustClearIndex(g, kEcx);
+            mustClearIndex(g, kEdx);
+            break;
+        // ---- 串操作：esi/edi 总动；`rep` 再动 ecx；stos/lods/scas/cmps 还动 eax ----
+        case Op::Movs:
+        case Op::Stos:
+        case Op::Lods:
+        case Op::Scas:
+        case Op::Cmps:
+            mustClearIndex(g, kEsi);
+            mustClearIndex(g, kEdi);
+            if (in.rep != 0) mustClearIndex(g, kEcx);
+            if (in.op != Op::Movs) mustClearIndex(g, kEax);
+            break;
+        // ---- `call`：guest ABI 假设（caller-saved = eax/ecx/edx）+ esp（压了返回地址）----
+        //   ★ 承重假设：把它放宽成"清全部 8 个"会把可证站点从 319 砍到 111（−65%）。
+        //     ⇒ 运行期闸门**不是**优化，是这套静态分析的唯一正确性兜底。
+        case Op::Call:
+            mustClearIndex(g, kEax);
+            mustClearIndex(g, kEcx);
+            mustClearIndex(g, kEdx);
+            mustClearIndex(g, kEsp);
+            break;
+        // ---- 明确不写 GPR 的（`cmp/test/bt` 不是写；控制流不写）----
+        case Op::Cmp:
+        case Op::Test:
+        case Op::Bt:
+        case Op::Jmp:
+        case Op::Jcc:
+        case Op::Ret:
+        case Op::Nop:
+        case Op::Hlt:
+        case Op::Int3:
+        case Op::Int:
+        case Op::Cld:
+        case Op::Std:
+        case Op::Pause:
+        case Op::Sahf:
+            break;
+        // ---- 没列到的：默认清全部 8 格（保守）----
+        //   `Op::Other` / `Op::Invalid` / `Packed` / `Sse` / `Enter`… 都走这里。
+        default: mustClearAll(g); break;
+    }
+}
+
 // 返回地址那一格（**语法**判据，D53 §3）：`[esp+0]`（esp 尚未被本函数改动时）或 `[ebp+4]`。
 // ⚠ `[esp+0]` 在函数中段可能只是"刚 push 的实参槽"（D54 §2.1 的 false positive 正例）⇒ 保守：
 //   只要**任何**一条写 `[esp+0]` 就把整函数降级（单调、可回退）。
@@ -603,6 +783,99 @@ StructResult analyzeStructure(const std::vector<GenComponent>& comps,
         }
 
         callees[c.root] = std::move(cs);
+
+        // ---- ②-b′ 8 GPR must 格（A：`mov r32,[纯绝对槽]` → `call r` 的站点事实）----
+        //   与 ②-b **同一套 CFG / 同一套 worklist 形态**（`genBlockEdges` 是唯一判据）：
+        //   · 入口块的 IN = 全 `kMustUndef`（**不**参与 meet：调用方可以带任意寄存器进来）；
+        //   · 其余块的 IN = 已算出的前驱 OUT 的交；**未定义 / 不可达的前驱不参与 meet**。
+        //     ⛔ 不要初始化成空集再求交：那会在回边上收敛到"永远没有事实"（实测 319 → 263，
+        //       丢的正是循环携带的忙等形态）。
+        //   · 终止性：格子高度有限（8×槽数）、meet 只减 ⇒ 单调 + worklist 必收敛（实测 2.5 s Python）。
+        //   · 站点事实按**不动点的 IN** 记（与参照实现同口径）。
+        //   ★ 这一段**不**挂 `self_ok` / `structured`：事实表只回答"寄存器里装的是哪个槽"，
+        //     热点 `0x412496` 所在单元即使 S7 降级也必须能记到（判据 = must 格本身）。
+        {
+            std::map<std::uint32_t, std::vector<std::uint32_t>> mg_succ;
+            std::map<std::uint32_t, std::vector<std::uint32_t>> mg_pred;
+            for (const auto& kv : c.blocks) {
+                std::vector<std::uint32_t> succ;
+                const GenBlock& b = kv.second;
+                if (b.insns.empty()) {
+                    // 空块：没有可发射的边（保守：不给后继事实）
+                } else if (!b.terminated) {
+                    const Insn& last = b.insns.back();
+                    succ.push_back(last.ea + last.length);
+                } else {
+                    for (const GenEdge& e : genBlockEdges(b)) {
+                        if (e.dynamic) continue;
+                        succ.push_back(e.ea);
+                    }
+                }
+                for (const std::uint32_t t : succ) {
+                    if (c.blocks.count(t) == 0) continue;  // 单元外（入口 / dropped / shim）
+                    mg_pred[t].push_back(kv.first);
+                    mg_succ[kv.first].push_back(t);
+                }
+            }
+            std::map<std::uint32_t, MustGrid> mg_in;
+            std::map<std::uint32_t, MustGrid> mg_out;
+            std::vector<std::uint32_t> work;
+            std::set<std::uint32_t> queued;
+            work.push_back(c.root);
+            queued.insert(c.root);
+            while (!work.empty()) {
+                const std::uint32_t ea = work.back();
+                work.pop_back();
+                queued.erase(ea);
+                const auto bit = c.blocks.find(ea);
+                if (bit == c.blocks.end()) continue;
+                MustGrid inb;
+                if (ea != c.root) {
+                    bool have = false;
+                    const auto pit = mg_pred.find(ea);
+                    if (pit != mg_pred.end()) {
+                        for (const std::uint32_t p : pit->second) {
+                            const auto oi = mg_out.find(p);
+                            if (oi == mg_out.end()) continue;  // ★ 未定义前驱不参与 meet
+                            if (!have) {
+                                inb = oi->second;
+                                have = true;
+                            } else {
+                                for (int r = 0; r < 8; ++r)
+                                    if (inb.slot[r] != oi->second.slot[r]) inb.slot[r] = kMustUndef;
+                            }
+                        }
+                    }
+                    if (!have) continue;  // 不可达 / 前驱都还没算 ⇒ 不给事实
+                }
+                mg_in[ea] = inb;
+                MustGrid outg = inb;
+                for (const Insn& in : bit->second.insns) mustApply(in, &outg);
+                const auto oi = mg_out.find(ea);
+                if (oi == mg_out.end() || !mustSame(oi->second, outg)) {
+                    mg_out[ea] = outg;
+                    const auto sit = mg_succ.find(ea);
+                    if (sit != mg_succ.end()) {
+                        for (const std::uint32_t t : sit->second)
+                            if (queued.insert(t).second) work.push_back(t);
+                    }
+                }
+            }
+            for (const auto& kv : c.blocks) {
+                const auto ii = mg_in.find(kv.first);
+                if (ii == mg_in.end()) continue;  // 不可达块没有事实
+                MustGrid g = ii->second;
+                for (const Insn& in : kv.second.insns) {
+                    if (in.op == Op::Call && in.op0().kind == OpKind::Reg &&
+                        isGpr32(in.op0().reg)) {
+                        const std::uint32_t slot = g.slot[regSpec(in.op0().reg).index];
+                        if (slot != kMustUndef) out.import_call_sites.emplace(in.ea, slot);
+                    }
+                    mustApply(in, &g);
+                }
+            }
+        }
+
         if (self_ok) {
             ++st.self_ok;
         } else {
