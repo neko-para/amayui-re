@@ -20,6 +20,10 @@
 //      `.lst` 可见部分这类写入是 **0**（D54 §2，含一次 false positive 的复核）。
 //   3. **无动态返回**：每个 `ret` 站点的 `esp` 偏移必须是静态已知的 **0**（= 入口那一格）。
 //      未知 / 非 0 ⇒ 这个 `ret` 的"返回地址"不是调用者压的那一格 ⇒ 不可结构化。
+//      ★ X（`LIFT_S7_RUNTIME_GUARD=ON`，REQ-01M8N2437D0YK0S3YMR0PCQCSP）：**只有"未知"这一半**
+//      被放宽 —— 它进 `ret_esp_unknown`，改为在**每一个宿主 call 到它的站点**上由运行期守卫
+//      （`%r == resume` ∧ `%st.esp == 调用前 esp + C_expected`）验证；**非 0 的已知偏移照旧判死**。
+//      OFF 档（缺省）一字不变。
 //   4. **无间接 `call reg/mem`**：这类站点的目标是运行期才知道的（要落 `lift_dyn`），
 //      按 D53 的裁决，caller 的宿主帧在那次尾调用里就没了 ⇒ 它自己的 `ret` 不能落宿主 `ret`。
 //      （`jmp reg/mem` 是**尾巴**位置，不要求 continuation ⇒ 不算阻塞，落 `lift_dyn` 尾调用。）
@@ -90,6 +94,13 @@ struct StructStats {
     std::uint64_t jmp_sites_tail = 0;     // 跨函数 + 目标可结构化 ⇒ 尾调用
     std::uint64_t jmp_sites_lift_dyn = 0; // 间接 ⇒ `lift_dyn` 尾调用
     std::uint64_t jmp_sites_dispatch = 0; // 跨函数 + 目标不可结构化 ⇒ `ret i32`
+    // ---- ★ X（`LIFT_S7_RUNTIME_GUARD=ON`）：运行期 ESP 守卫的读数（⛔ 不进判据）----
+    std::uint64_t guard_ret_unknown = 0;   // `ret_esp_unknown` 的单元根数
+    std::uint64_t guard_sites = 0;         // 守卫表条目（站点 EA）数
+    std::uint64_t guard_sites_skipped_noesp = 0;    // 站点在 caller esp 未知处 ⇒ 推不出
+    std::uint64_t guard_sites_skipped_noderive = 0; // esp 已知但 C_expected 证不出 / 与 callee 矛盾
+    std::uint64_t guard_sites_skipped_indirect = 0; // 间接 call 站点（callee 根未知 ⇒ 无法守卫）
+    std::uint64_t guard_fixpoint_rounds = 0;        // `ret_esp_unknown` 不动点跑了几轮
 };
 
 struct StructResult {
@@ -103,6 +114,19 @@ struct StructResult {
     //   ⛔ 也**不**挂 `structured` / `self_ok`：热点 `0x412496` 所在单元即使 S7 降级，事实照样要能记到
     //   （判据 = must 格本身；运行期闸门保证语义）。
     std::map<std::uint32_t, std::uint32_t> import_call_sites;
+    // =================================================================================
+    // ★ X（REQ-01M8N2437D0YK0S3YMR0PCQCSP）：`LIFT_S7_RUNTIME_GUARD` 的两张表。
+    //   两张都**无条件**存在于结构体里（⛔ 不按宏改布局：`lift_struct.cpp` /
+    //   `lift_gen_emit.cpp` / `lift_gen.cpp` 由**多个** target 编译，宏值必须一致才不会
+    //   出现两套 `StructResult`）；OFF 档里它们恒为空 ⇒ 发射器看不到任何东西。
+    // =================================================================================
+    // true ⇒ 这个单元有 `ret` 在 esp == kUnknown 处退出：允许它进 `structured`，但**每一个**
+    // 宿主 `call` 到它的站点都必须带运行期 ESP 守卫，否则发射器回退成 `ret i32 <target>`。
+    std::set<std::uint32_t> ret_esp_unknown;
+    // 站点 EA（`call` 那条指令的 EA）→ 该次 call 返回后 guest esp 的**增量**
+    // （= 期望的 `%st.esp - 调用前 %st.esp`）。只有能从调用者自己的栈调整证明的站点才进表；
+    // 不在表里 ⇒ 发射器发今天的 `ret i32 <target>`。
+    std::map<std::uint32_t, std::int32_t> guarded_call_sites;
     StructStats stats;
 };
 

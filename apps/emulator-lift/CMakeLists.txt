@@ -419,6 +419,22 @@ target_compile_definitions(emulator-lift-aot PRIVATE
 #   `LIFT_S7_IAT=ON` 那一档需要 `registerAotShims`（整条 shim 注册链）⇒ 见下面的 `if(LIFT_S7_IAT)`。
 # ★ 告警口径与上面两个 target 一致：本块**不加**任何 `-W` / `/W` 覆盖。
 # =====================================================================================
+# ★ X（REQ-01M8N2437D0YK0S3YMR0PCQCSP）：S7 的**运行期 ESP 守卫** + 周期 checkpoint。
+#   语义（真源 `src/aot/lift_struct.h` 的判据 3、`src/aot/lift_gen_emit.h` 的 `GenStructure`）：
+#   `ret` 处 guest esp 静态**未知**的单元也允许进 `structured`，代价是**每一个**宿主 `call`
+#   到它的站点都要在运行期验证 `%r == resume` ∧ `%st.esp == 调用前 esp + C_expected`；
+#   验证失败走**今天同一条** `ret i32 %r`。没有 `C_expected` 的站点回退成今天的
+#   `ret i32 <target>`（逐站点回退，⛔ 不是"全转"）。
+#   ★ **缺省 OFF**（回退 = 一行 flag）：OFF ⇒ 判据一字不动、两张表恒空、发射器一行行为都不变
+#     ⇒ 8 份 `.ll` 与不带本机制时**逐字节相同**。
+option(LIFT_S7_RUNTIME_GUARD
+       "S7: allow unknown ret-esp units with a runtime ESP+continuation guard at host call sites" OFF)
+# ★ 宏必须让**所有**编译 `lift_struct.cpp` / `lift_gen_emit.cpp` / `lift_gen.cpp` 的 target 看到
+#   同一个值（判据 / 发射 / 读数三处共享一个开关）。⛔ 不用全局 `add_compile_definitions`：
+#   那会让**每一趟 A/B 切换**都全量重编（与 S7 无关的 runtime / shims 全进）。下面按 target 挂，
+#   一个都不能漏 —— 漏了只会退化成 OFF（`#ifndef` 兜底），而 ON 档的夹具会当场红（⛔ 不静默）。
+set(LIFT_S7_GUARD_DEFINE LIFT_S7_RUNTIME_GUARD=$<BOOL:${LIFT_S7_RUNTIME_GUARD}>)
+
 add_executable(emulator-lift-gen src/aot/lift_gen.cpp src/aot/lift_gen_emit.cpp
                                 src/aot/lift_struct.cpp src/aot/lift_iat.cpp)
 target_link_libraries(emulator-lift-gen PRIVATE emulator-lift-core)
@@ -440,7 +456,8 @@ option(LIFT_S7_IAT "S7: resolve `call *[IAT slot]` cleanup bytes from the shim r
 
 target_compile_definitions(emulator-lift-gen PRIVATE
     LIFT_S7_RELAX_INDIRECT=$<BOOL:${LIFT_S7_RELAX_INDIRECT}>
-    LIFT_S7_IAT=$<BOOL:${LIFT_S7_IAT}>)
+    LIFT_S7_IAT=$<BOOL:${LIFT_S7_IAT}>
+    ${LIFT_S7_GUARD_DEFINE})
 # ★ ON 档 = **允许 gen 多链**：`registerAotShims` 会实例化整条 shim 注册链（d3d9 → present →
 #   quickjs …）⇒ 只有这一档回到全量 `emulator-lift-runtime`（core 由它 PUBLIC 带进来）。
 #   OFF 档（缺省）⛔ 不链 runtime：那正是"gen 只依赖它需要的内容"的落点（见 core 的注释）。
@@ -449,6 +466,7 @@ if(LIFT_S7_IAT)
 endif()
 message(STATUS "LIFT_S7_RELAX_INDIRECT: ${LIFT_S7_RELAX_INDIRECT} (S7 criterion 4: indirect call relaxed; OFF = old criterion)")
 message(STATUS "LIFT_S7_IAT: ${LIFT_S7_IAT} (S7 indirect-call cleanup bytes from the IAT slot; OFF = today's kUnknown)")
+message(STATUS "LIFT_S7_RUNTIME_GUARD: ${LIFT_S7_RUNTIME_GUARD} (S7 runtime ESP guard + back-edge checkpoint; OFF = today's byte-identical IR)")
 
 # =====================================================================================
 # Shape A · T2b：`emulator-lift-aot` 的**执行源**（生成物 + 派发表）
@@ -892,6 +910,7 @@ endif()
 # =====================================================================================
 add_executable(emulator-lift-closure src/aot/closure_build.cpp src/aot/lift_gen_emit.cpp)
 target_link_libraries(emulator-lift-closure PRIVATE emulator-lift-runtime)
+target_compile_definitions(emulator-lift-closure PRIVATE ${LIFT_S7_GUARD_DEFINE})
 
 
 # =====================================================================================
@@ -2749,6 +2768,7 @@ set_tests_properties(lift-s7-indirect PROPERTIES SKIP_RETURN_CODE 77)
 # =====================================================================================
 add_executable(lift-emit-edges tests/emit_edges.cpp src/aot/lift_gen_emit.cpp)
 target_link_libraries(lift-emit-edges PRIVATE emulator-lift-runtime)
+target_compile_definitions(lift-emit-edges PRIVATE ${LIFT_S7_GUARD_DEFINE})
 add_test(NAME lift-emit-edges COMMAND lift-emit-edges)
 
 # =====================================================================================
@@ -2766,6 +2786,7 @@ add_test(NAME lift-emit-edges COMMAND lift-emit-edges)
 # =====================================================================================
 add_executable(lift-shim-import tests/lift_shim_import.cpp src/aot/lift_gen_emit.cpp)
 target_link_libraries(lift-shim-import PRIVATE emulator-lift-runtime)
+target_compile_definitions(lift-shim-import PRIVATE ${LIFT_S7_GUARD_DEFINE})
 add_test(NAME lift-shim-import COMMAND lift-shim-import)
 
 # =====================================================================================
@@ -2783,6 +2804,7 @@ add_test(NAME lift-shim-import COMMAND lift-shim-import)
 add_executable(lift-shim-import-reg tests/lift_shim_import_reg.cpp src/aot/lift_struct.cpp
                                  src/aot/lift_gen_emit.cpp)
 target_link_libraries(lift-shim-import-reg PRIVATE emulator-lift-runtime)
+target_compile_definitions(lift-shim-import-reg PRIVATE ${LIFT_S7_GUARD_DEFINE})
 add_test(NAME lift-shim-import-reg COMMAND lift-shim-import-reg)
 
 # =====================================================================================
@@ -2802,7 +2824,7 @@ set(LIFT_S7_IAT_ROOTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/ir/s7_iat_roots.txt")
 add_executable(lift-s7-iat tests/s7_iat.cpp src/aot/lift_struct.cpp src/aot/lift_gen_emit.cpp)
 target_link_libraries(lift-s7-iat PRIVATE emulator-lift-runtime)
 target_compile_definitions(lift-s7-iat PRIVATE LIFT_S7_IAT=1
-    LIFT_S7_IAT_GEN=$<BOOL:${LIFT_S7_IAT}> _CRT_SECURE_NO_WARNINGS)
+    LIFT_S7_IAT_GEN=$<BOOL:${LIFT_S7_IAT}> _CRT_SECURE_NO_WARNINGS ${LIFT_S7_GUARD_DEFINE})
 if(LIFT_IR_CLANG AND EXISTS "${LIFT_GEN_AGE_EXE}")
     # 生成期读数：由 `cmake -P` 捕获（与 `lift-s7-indirect` 同一套脚本 ⇒ 判据与 `.ll` 同源）。
     add_custom_command(
@@ -2830,6 +2852,28 @@ else()
     message(STATUS "lift-s7-iat: missing clang or execution source (${LIFT_GEN_AGE_EXE}) => generation-time half is not linked (only the 9 synthetic cases run)")
 endif()
 add_test(NAME lift-s7-iat COMMAND lift-s7-iat)
+
+# =====================================================================================
+# ★ X（REQ-01M8N2437D0YK0S3YMR0PCQCSP）：`LIFT_S7_RUNTIME_GUARD` 的守卫（`lift-s7-runtime-guard`）
+# ★ 判据（红了意味着什么）：
+#   ① 分析侧：`ret` 处 esp 未知的单元进 `ret_esp_unknown` 且仍可结构化；调用它的站点在
+#      `C_expected` 可证时进 `guarded_call_sites`（值 = 期望的 esp 增量）、推不出时**不进表**；
+#   ② 发射侧：守卫 = `%r == resume` ∧ `%st.esp == 调用前 esp + C`（一条 `and i1` + 两条 `icmp`），
+#      失败路径是**今天那条** `ret i32 %r`；没有 `C_expected` 的站点**不发**宿主 call；
+#      `runtime_guard=false` 时两张表**完全不可见**（与空表逐字节相同的 IR ⇒ OFF 回退判据）；
+#   ③ checkpoint：只在本单元后边且目标是**可派发入口**时发 —— 目标不可派发的后边发
+#      `ret i32 <非 entry>` 会让 trampoline 找不到执行源（实测 1,037 条后边里 1,008 条如此）。
+# ★ 本 target **强制** `LIFT_S7_RUNTIME_GUARD=1`（钉"机制打开时"的语义，与 `lift-s7-iat` 同一手法）。
+#   生成物层面的 OFF 逐字节由 `-DLIFT_S7_RUNTIME_GUARD=OFF` 的 A/B 记录在
+#   `docs/03-emulator/aot-s7-evaluation.md`（⛔ 本夹具不读 `out/aot`）。
+# ★ 档位 = **pure**（顶层无条件 `add_test`；不读 PE / `.lst` / clang ⇒ 毫秒级，AGENTS.md §12.4）。
+# =====================================================================================
+add_executable(lift-s7-runtime-guard tests/s7_runtime_guard.cpp src/aot/lift_struct.cpp
+                                 src/aot/lift_gen_emit.cpp)
+target_link_libraries(lift-s7-runtime-guard PRIVATE emulator-lift-runtime)
+target_compile_definitions(lift-s7-runtime-guard PRIVATE LIFT_S7_RUNTIME_GUARD=1
+    _CRT_SECURE_NO_WARNINGS)
+add_test(NAME lift-s7-runtime-guard COMMAND lift-s7-runtime-guard)
 
 # =====================================================================================
 # BUG-24 / `REQ-01M7FS59VTS7X4TGVK6Z7MTKJG`：**跳表项必须可派发 + 表区间内不许有块首**

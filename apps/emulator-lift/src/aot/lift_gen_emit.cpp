@@ -77,10 +77,17 @@
 #include "runtime/exec.h"     // opIsControl / opIsX87（与解释器同一份判据）
 #include "runtime/lift_abi.h"  // kLiftHalt（停机哨兵；`lift_one` 失败 ⇒ ret i32 kLiftHalt）
 #include "runtime/x87_layout.h"  // ★ 检查点 2：x87 状态在 %cpu 里的**生成代码契约**（唯一一份常量）
+#include "aot/lift_cpu_layout.h"  // ★ X：`cpu.insns` 的偏移（周期 checkpoint 的生成代码契约）
 
 namespace lift {
 namespace aot {
 namespace {
+
+// ★ X（REQ-01M8N2437D0YK0S3YMR0PCQCSP）：运行期 ESP 守卫 / 周期 checkpoint 的编译期开关。
+//   **缺省 OFF**（宏没定义也当 OFF）；OFF ⇒ 本文件里所有 `#if` 分支都不编 ⇒ 发射面逐字节不变。
+#ifndef LIFT_S7_RUNTIME_GUARD
+#define LIFT_S7_RUNTIME_GUARD 0
+#endif
 
 // ★ 2026-11-15：x87 / SSE / 段基址在 `%cpu` 里的偏移契约（唯一一份：`runtime/x87_layout.h`）。
 //   提到 TU 顶部：`eaOf`（fs:/gs:）与 MMX/SSE 的向量读写都要用，而它们的定义在 x87 那一段之前。
@@ -1016,7 +1023,43 @@ private:
     //   `%r == 本次 call 的 resume EA` ⇔ 目标正常返回（它 `ret` 弹的就是我们压的那一格）
     //   ⇒ 在本宿主帧里 `br` 到 resume 块继续；否则它把控制权交给了别处 ⇒ 原样上抛 `ret i32 %r`
     //   （单调回退：goal 语义仍是"下一个 guest EA"，与今天的 trampoline 口径逐位相同）。
-    void emitCallReturnCheck(const std::string& r, std::uint32_t resume);
+    void emitCallReturnCheck(const std::string& r, std::uint32_t resume,
+                             const std::string& esp_before = std::string(),
+                             const std::int32_t* expected = nullptr);
+    // ★ X：`call` 的**下一条**（resume 块首条）若是 `add esp, args` ⇒ 调用者自己弹参。
+    //   只服务于 `C_expected` 的推导（`lift_struct.cpp` 的 `expectedEspAfterCall` 同名判据）。
+    // -------------------------------------------------------------------------------------
+    // ★ X（`LIFT_S7_RUNTIME_GUARD`）：**周期职责**的 checkpoint
+    // -------------------------------------------------------------------------------------
+    //   判据（⛔ 不按 EA 常量）：结构化单元里，CFG 的**后边**（DFS 回边）= "能被反复走到、
+    //   且不回 trampoline"的边。每条后边发一次 `if ((cpu.insns & (K-1)) == 0) ret i32 <目标>`
+    //   ⇒ 最长"无 trampoline 检查"区间回到 K 条 guest 指令量级（K = 4096，与 `kCheckStride` 同档）。
+    //   为什么在**边**上发而不是块头：块头可能被多条边进入，按边发才不会把检查丢在"从别的
+    //   入口进来"的那条路上；后边是环的唯一必经边（每个环至少一条 DFS 回边）。
+    void computeBackEdges();
+    bool backEdge(std::uint32_t from, std::uint32_t to) const {
+        return back_edges_.count(std::make_pair(from, to)) != 0;
+    }
+    // 这条边要不要带 checkpoint：结构化的本单元内部边 + 是后边（钩子 / intrinsic / dropped 不走）。
+    // ★ 硬前提：`ret i32 <目标>` 只有目标**可派发**时才合法 —— trampoline 的 `switch` 只覆盖
+    //   `comp_.entries`（单元根 + resume EA + 跳表入口）。实测（2026-12-01）：1,037 个 CFG 后边里
+    //   只有 29 个的目标是 entry EA；其余（含 COUNTLINK 的循环头 `0x4123F0`）**不在**派发表里
+    //   ⇒ 发 `ret i32 <非 entry>` 会让 trampoline 落 `bad:` / 找不到函数（**不是**"多一次派发"）。
+    //   ⛔ 所以这里必须排除它们；"让循环头变成可派发入口"是闭包 / 派发表层面的改动，不在本机制里。
+    bool checkpointEdge(std::uint32_t from, std::uint32_t to) const {
+        if (!structure_.runtime_guard || !structure_.periodic_checkpoint) return false;
+        if (!backEdge(from, to)) return false;
+        if (comp_.blocks.count(to) == 0) return false;
+        if (mustDispatchAt(to)) return false;
+        if (structure_.intrinsic_roots.count(to) != 0) return false;
+        if (std::find(comp_.entries.begin(), comp_.entries.end(), to) == comp_.entries.end())
+            return false;  // ⛔ 目标不可派发 ⇒ 不能 `ret i32 <目标>`
+        return true;
+    }
+    // 发 `if ((insns & (K-1)) != 0) br <目标>; else ret i32 <目标>`（后一块在函数里就地展开）。
+    void emitYieldCheckpoint(std::uint32_t target);
+    // checkpoint 的掩码（K-1）；非 2 的幂 ⇒ 退回 4096。
+    std::uint32_t checkpointMask() const;
     // `tail call` 到目标单元 + `ret i32 %r`（跨函数 jmp 的落点；LLVM 会把它变成 jmp）。
     void emitTailCallTo(std::uint32_t owner_root, std::uint32_t target);
 
@@ -1205,6 +1248,11 @@ private:
     // ★ `emitTrap` 之后**必须**停止发射本块（P5：`unreachable` 后面再发指令 = 非法 IR）。
     //   机械判据（而不是"今天到不了"的隐式不变量）。
     bool trapped_ = false;
+    // ★ X（`LIFT_S7_RUNTIME_GUARD`）：CFG 的 DFS 回边（`(from, to)` 对）与"当前块 EA"。
+    //   `cur_block_ea_` 由 `emitBlock` 设置 —— 后边判定要**源块**的身份，emitEdge / emitJcc
+    //   只拿到目标 EA。
+    std::set<std::pair<std::uint32_t, std::uint32_t>> back_edges_;
+    std::uint32_t cur_block_ea_ = 0;
 };
 
 // ---------------------------------------------------------------------------------------
@@ -1964,6 +2012,11 @@ void FnEmit::emitEdge(std::uint32_t ea) {
         add("ret i32 " + i32c(ea));
         return;
     }
+    // ★ X（`LIFT_S7_RUNTIME_GUARD`）：本单元的后边 ⇒ checkpoint（见 `computeBackEdges`）。
+    if (checkpointEdge(cur_block_ea_, ea)) {
+        emitYieldCheckpoint(ea);
+        return;
+    }
     add("br label %bb_" + hexEa(ea));
 }
 
@@ -1973,7 +2026,8 @@ std::uint32_t FnEmit::ownerOf(std::uint32_t ea) const {
 }
 
 // 宿主 `call` / `lift_dyn` 之后的 continuation（D53 的唯一判据，见类内声明的长注释）。
-void FnEmit::emitCallReturnCheck(const std::string& r, std::uint32_t resume) {
+void FnEmit::emitCallReturnCheck(const std::string& r, std::uint32_t resume,
+                                 const std::string& esp_before, const std::int32_t* expected) {
     // 被调方在退出前把 GPR / EFLAGS 写回了 `%st`（`ret` 出口是 flags 的 escape 块 ⇒ ALL 位物化）
     // ⇒ 本块的寄存器缓存整份作废；flags 槽回到 FromBase（下一块按自己的 need_in 取）。
     invalidateRegs();
@@ -1981,8 +2035,25 @@ void FnEmit::emitCallReturnCheck(const std::string& r, std::uint32_t resume) {
         slot_[b] = Slot::FromBase;
         slot_val_[b].clear();
     }
-    const std::string ok = tmp();
-    add(ok + " = icmp eq i32 " + r + ", " + i32c(resume));
+    const std::string ok_r = tmp();
+    add(ok_r + " = icmp eq i32 " + r + ", " + i32c(resume));
+    std::string ok = ok_r;
+    // ★ X（`LIFT_S7_RUNTIME_GUARD`）：`C_expected != nullptr` ⇒ callee 的 ret esp 静态未知，
+    //   这个站点必须**当场验证**返回后的 guest esp。`esp_before` 是 `call` 压返回地址**之前**
+    //   的 `%st.esp`（运行期值）⇒ 期望值 = `esp_before + C_expected`：
+    //     · cdecl（C = 0）：callee 只弹返回地址 ⇒ 返回后 esp 回到压栈前；
+    //     · stdcall/thiscall（C = args）：callee 连实参一起弹。
+    //   ⛔ 失败路径与 `%r != resume` **同一条**（下面那个 `ret i32 %r`），语义逐位相同。
+    if (expected != nullptr) {
+        // `invalidateRegs()` 刚清过缓存 ⇒ 这是一次**新鲜**的 `load %st+16`（callee 留下的真值）。
+        const std::string esp_now = loadReg(4);
+        const std::string want =
+            *expected == 0 ? esp_before : bin("add", "i32", esp_before, i32c(*expected));
+        const std::string ok_e = tmp();
+        add(ok_e + " = icmp eq i32 " + esp_now + ", " + want);
+        ok = tmp();
+        add(ok + " = and i1 " + ok_r + ", " + ok_e);
+    }
     const std::string id = std::to_string(label_id_++);
     add("br i1 " + ok + ", label %s7_ok_" + id + ", label %s7_esc_" + id);
     put("s7_esc_" + id + ":\n");
@@ -1997,8 +2068,103 @@ void FnEmit::emitCallReturnCheck(const std::string& r, std::uint32_t resume) {
     }
 }
 
-void FnEmit::emitTailCallTo(std::uint32_t owner_root, std::uint32_t target) {
-    // ★ `tail` 关键字是**要求**而不是提示：`ret i32 %r` 紧跟其后 ⇒ LLVM 必须把它落成 jmp
+// =====================================================================================
+// ★ X（`LIFT_S7_RUNTIME_GUARD`）：周期职责的 checkpoint
+// =====================================================================================
+// ★ 为什么需要：结构化单元里的环**不再回 trampoline** ⇒ `aot_run.cpp` 在块边界做的那一套
+//   （控制层 / 停止请求 / `--time-limit` / present 事件泵 / winmm 定时器）在那一段里一次都不跑。
+//   实测口径（design §5.2）：COUNTLINK 循环 ~280 M 条 guest 指令可以一个 trampoline 边界都不回。
+//   ⇒ 每个**后边**发一次 "每 K 条指令 yield 一次"：`cpu.insns` 的低 log2(K) 位为 0 时
+//   `ret i32 <回边目标 EA>`，让 trampoline 跑一次它那一套；否则照常 `br`。
+//   ⛔ 判据是**按 CFG 的通用规则**（DFS 后边），⛔ 不是某个 EA 的常量、⛔ 不是"这条边看着像循环"。
+void FnEmit::computeBackEdges() {
+    back_edges_.clear();
+    // 后继 = `genBlockEdges`（分区 / 发射 / 这里共用的唯一判据），只留**本单元内**的静态边。
+    auto succOf = [&](const GenBlock& b, std::vector<std::uint32_t>* out) {
+        if (b.insns.empty()) return;
+        if (!b.terminated) {
+            const Insn& last = b.insns.back();
+            const std::uint32_t t = last.ea + last.length;
+            if (comp_.blocks.count(t) != 0) out->push_back(t);
+            return;
+        }
+        for (const GenEdge& e : genBlockEdges(b)) {
+            if (e.dynamic) continue;
+            if (comp_.blocks.count(e.ea) == 0) continue;
+            out->push_back(e.ea);
+        }
+    };
+    struct Frame {
+        std::uint32_t ea = 0;
+        std::size_t next = 0;
+        std::vector<std::uint32_t> succ;
+    };
+    std::set<std::uint32_t> gray;
+    std::set<std::uint32_t> black;
+    std::vector<Frame> stack;
+    auto pushFrame = [&](std::uint32_t ea) {
+        Frame f;
+        f.ea = ea;
+        succOf(comp_.blocks.at(ea), &f.succ);
+        stack.push_back(std::move(f));
+        gray.insert(ea);
+    };
+    // 起点：单元根 + 每个 entry（resume EA 也可能是环的一部分 —— `entries` 就是 switch 的 case 集）。
+    std::vector<std::uint32_t> starts;
+    starts.push_back(comp_.root);
+    for (const std::uint32_t e : comp_.entries)
+        if (comp_.blocks.count(e) != 0) starts.push_back(e);
+    std::sort(starts.begin(), starts.end());
+    starts.erase(std::unique(starts.begin(), starts.end()), starts.end());
+    for (const std::uint32_t s : starts) {
+        if (gray.count(s) != 0 || black.count(s) != 0) continue;
+        pushFrame(s);
+        while (!stack.empty()) {
+            Frame& f = stack.back();
+            if (f.next < f.succ.size()) {
+                const std::uint32_t t = f.succ[f.next++];
+                if (black.count(t) != 0) continue;
+                if (gray.count(t) != 0) {  // 指向祖先 ⇒ 后边
+                    back_edges_.insert(std::make_pair(f.ea, t));
+                    continue;
+                }
+                pushFrame(t);  // ⚠ 这一步可能让 `f` 失效 ⇒ 下面只用 `stack.back()`
+            } else {
+                black.insert(f.ea);
+                stack.pop_back();
+            }
+        }
+    }
+}
+
+void FnEmit::emitYieldCheckpoint(std::uint32_t target) {
+    // `cpu.insns` 是 8 字节计数，只由 `lift_tick` 写；这里**只读**。
+    // `& (K-1) == 0` ⇔ 全局指令计数又走过了 K 条（K 必须是 2 的幂；非 2 的幂在发射器入口已被拒）。
+    const std::string p = tmp();
+    add(p + " = getelementptr i8, ptr %cpu, i64 " +
+        std::to_string(static_cast<unsigned long long>(::lift::cpulayout::kInsns)));
+    const std::string v = tmp();
+    add(v + " = load i64, ptr " + p + ", align 8");
+    const std::string m = tmp();
+    add(m + " = and i64 " + v + ", " +
+        std::to_string(static_cast<unsigned long long>(checkpointMask())));
+    const std::string zero = tmp();
+    add(zero + " = icmp eq i64 " + m + ", 0");
+    const std::string id = std::to_string(label_id_++);
+    add("br i1 " + zero + ", label %s7_ck_" + id + ", label %bb_" + hexEa(target));
+    // escape 块在 `br` 之后就地展开（与 `emitJcc` 的尾巴块 / `emitCallReturnCheck` 同一手法）。
+    put("s7_ck_" + id + ":\n");
+    add("ret i32 " + i32c(target));
+    ++stats_->s7_checkpoint_edges;
+}
+
+std::uint32_t FnEmit::checkpointMask() const {
+    std::uint32_t k = structure_.checkpoint_stride != 0 ? structure_.checkpoint_stride : 4096u;
+    if ((k & (k - 1)) != 0) k = 4096u;  // 只接受 2 的幂（否则 `&` 不是"每 K 条"）
+    return k - 1;
+}
+
+void FnEmit::emitTailCallTo(std::uint32_t owner_root, std::uint32_t target) {    // ★ `tail` 关键字是**要求**而不是提示：`ret i32 %r` 紧跟其后 ⇒ LLVM 必须把它落成 jmp
     //   （否则宿主栈会随跨函数 `jmp` 增长）。真正的保证由构建期 objdump 守卫复核。
     const std::string r = tmp();
     add(r + " = tail call i32 @" + genFunctionName(owner_root) +
@@ -2129,21 +2295,38 @@ void FnEmit::emitCall(const Insn& in) {
         emitCallReturnCheck(r, ret);
         return;
     }
+    // ---- 静态目标 ----
+    const std::uint32_t target = genBranchTarget(in);
+    const std::uint32_t owner = ownerOf(target);
+    // ★ X：守卫的期望值（站点表）。`esp_before` 必须在 `pushValue` **之前**取 —— 那是
+    //   "压返回地址之前"的 guest esp，也正是运行期守卫的基准。
+    const std::int32_t* expected = nullptr;
+    std::string esp_before;
+    if (structure_.runtime_guard) {
+        const auto git = structure_.guarded_call_sites.find(in.ea);
+        if (git != structure_.guarded_call_sites.end()) expected = &git->second;
+    }
+    if (expected != nullptr) esp_before = loadReg(4);  // 缓存里就是当前的 `%st.esp`
     pushValue(i32c(ret));
     flushRegs();  // 块出口（E2/S2）：`pushValue` 刚改过 ESP ⇒ 必须在宿主调用 / `ret` 之前写回 `%st`
-    const std::uint32_t target = genBranchTarget(in);
-    // ---- 静态目标 ----
     // 宿主 `call` 的条件（D53 + 传递闭包）：caller 可结构化、目标不是 shim 桩、不是钩子点、
     // 且目标的单元根也可结构化。⚠ 这些条件对"结构化 caller"是**由判据保证**的（`analyzeStructure`
     // 已经要求所有静态 callee 都可结构化）；写成显式判断是为了让发射器的形状**自证**。
-    const std::uint32_t owner = ownerOf(target);
+    //
+    // ★ X（`LIFT_S7_RUNTIME_GUARD`）：callee 带 `ret_esp_unknown` ⇒ **没有守卫就不许**发宿主 call
+    //   （那等于让一个"可能弹错格"的 callee 直接回到本帧的续延）。⇒ 逐站点回退成今天的
+    //   `ret i32 <target>`（派发；语义与今天逐位相同）。
+    const bool callee_unknown_ret =
+        structure_.runtime_guard && structure_.ret_esp_unknown.count(owner) != 0;
+    if (callee_unknown_ret && expected == nullptr) ++stats_->s7_guard_fallback;
     if (selfStructured() && !inShimPage(target) && !mustDispatchAt(target) && owner != 0 &&
-        structuredRoot(owner)) {
+        structuredRoot(owner) && !(callee_unknown_ret && expected == nullptr)) {
         const std::string r = tmp();
         add(r + " = call i32 @" + genFunctionName(owner) + "(ptr %st, ptr %mem, i32 " +
             i32c(target) + ", ptr %cpu)");
         ++stats_->s7_call_host;
-        emitCallReturnCheck(r, ret);
+        if (expected != nullptr) ++stats_->s7_guard_sites;
+        emitCallReturnCheck(r, ret, esp_before, expected);
         return;
     }
     // ---- 其余：保持今天的语义（`ret i32 <目标>` 交回 trampoline）----
@@ -2171,16 +2354,30 @@ void FnEmit::emitJcc(const Insn& in) {
     //   ⚠ 每个走尾巴调用的臂要**自己一个块**（`br` 只能带 label）⇒ IR 体积 +1 块 / 臂。
     const bool tail_hi = tailCallEdge(target);
     const bool tail_lo = tailCallEdge(fall);
-    if (!tail_hi && !tail_lo) {
+    // ★ X：**后边**的臂也要各走一个块（checkpoint 需要 `br` 的另一条出口）。与 tail 互斥
+    //   （tail = 跨单元 / 不可结构化；后边 = 本单元内部边）。
+    const bool ck_hi = !tail_hi && checkpointEdge(cur_block_ea_, target);
+    const bool ck_lo = !tail_lo && checkpointEdge(cur_block_ea_, fall);
+    if (!tail_hi && !tail_lo && !ck_hi && !ck_lo) {
         add("br i1 " + cond + ", label " + labelFor(target) + ", label " + labelFor(fall));
         return;
     }
     const std::string id = std::to_string(label_id_++);
-    const std::string l_hi = tail_hi ? "%s7_jc_" + id + "_hi" : labelFor(target);
-    const std::string l_lo = tail_lo ? "%s7_jc_" + id + "_lo" : labelFor(fall);
+    const std::string l_hi =
+        tail_hi ? "%s7_jc_" + id + "_hi" : (ck_hi ? "%s7_ck_" + id + "_hi" : labelFor(target));
+    const std::string l_lo =
+        tail_lo ? "%s7_jc_" + id + "_lo" : (ck_lo ? "%s7_ck_" + id + "_lo" : labelFor(fall));
     add("br i1 " + cond + ", label " + l_hi + ", label " + l_lo);
     // ⚠ 两个尾巴块都发在 `br` **之后**：`emitJcc` 是块的最后一条（`emitBlock` 调完就 `return`）
     //   ⇒ 不会把后续指令发进这两个块（与 `emitCallReturnCheck` 的 `s7_ok_/s7_esc_` 同一手法）。
+    if (ck_hi) {
+        put("s7_ck_" + id + "_hi:\n");
+        emitYieldCheckpoint(target);
+    }
+    if (ck_lo) {
+        put("s7_ck_" + id + "_lo:\n");
+        emitYieldCheckpoint(fall);
+    }
     if (tail_hi) {
         put("s7_jc_" + id + "_hi:\n");
         emitTailCallTo(ownerOf(target), target);
@@ -2238,7 +2435,9 @@ void FnEmit::emitTerminator(const Insn& in) {
             if (comp_.blocks.count(target) != 0 && !mustDispatchAt(target)) {
                 // 单元内 ⇒ `br`（今天的形状；块入口标签唯一）
                 flushRegs();
-                add("br label %bb_" + hexEa(target));
+                // ★ X：本单元的后边 ⇒ 先过 checkpoint（"每 K 条指令 yield 一次"）。
+                if (checkpointEdge(cur_block_ea_, target)) emitYieldCheckpoint(target);
+                else add("br label %bb_" + hexEa(target));
                 break;
             }
             if (mustDispatchAt(target)) {
@@ -5742,6 +5941,7 @@ void FnEmit::emitBlock(const GenBlock& block) {
     for (int b = 0; b < 6; ++b) bit_owner_[b] = -1;
     cmp_recs_.assign(block.insns.size(), CmpRec{});
     cur_index_ = -1;
+    cur_block_ea_ = block.ea;  // ★ X：后边（checkpoint）判定要**源块**的身份
     put("bb_" + hexEa(block.ea) + ":\n");
     for (std::size_t i = 0; i < block.insns.size(); ++i) {
         const int index = static_cast<int>(i);
@@ -5808,6 +6008,15 @@ std::string FnEmit::run() {
     std::vector<std::uint32_t> entries = comp_.entries;
     std::sort(entries.begin(), entries.end());
     entries.erase(std::unique(entries.begin(), entries.end()), entries.end());
+
+    // ★ X（`LIFT_S7_RUNTIME_GUARD`）：周期职责 —— 先算本单元 CFG 的**后边**（DFS back edges）。
+    //   为什么在这里：emit 期间每个边都要问"这条边是不是后边"，重算代价大；且后边是**纯 CFG
+    //   性质**（⛔ 不看 EA 数值、⛔ 不看哪个函数）。
+    //   语义前提：本单元可结构化 ⇒ 单元内的环**不需要**回 trampoline ⇒ 没有任何 stop /
+    //   time-limit / winmm / present / 控制层检查会跑。后边每 K 条指令 yield 一次把它补回来。
+    if (structure_.runtime_guard && structure_.periodic_checkpoint && selfStructured()) {
+        computeBackEdges();
+    }
 
     // ★ 本单：`ir_target_` 非空 ⇒ 定义行挂 `#0 {`（属性组在 `emitPrologue` 里发；两组值同源）；
     //   空 ⇒ 与今天**逐字节相同**（既有夹具 / `--check` / golden 走的就是这条路）。

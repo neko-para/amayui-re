@@ -264,3 +264,124 @@ cmake --build out --target emulator-lift-gen 2>&1 | Tee-Object ..\..\.tmp\leave-
 > 二进制不回显 argv。④ 的 `measure.ps1` 采集的是 **boot→TITLE** 窗口，不是 FELLOW 切换帧
 > （`saves/` 多了 SAVE10 之后旧配方点空，报告 §0）。
 > `.tmp/lift-opt/**` 与 `.tmp/leave-model/**` 是本地实验记录（gitignored）：patch、清单与日志都**不是入库件**。
+
+## 8 运行期 ESP 守卫（X，`LIFT_S7_RUNTIME_GUARD`）：2026-12-01
+
+> 需求单 `REQ-01M8N2437D0YK0S3YMR0PCQCSP`（E2）的**重定义版**。合同（含宿主帧图、判据伪代码、
+> 反例与 gate）是 `.tmp/e2/design.md`；gate 读数在 `.tmp/e2/gates.md`；本轮实施记录在
+> `.tmp/e2/impl-report.md`（三者都是本地实验记录，⛔ 不是入库件）。
+
+### 8.1 改了什么
+
+判据 3（"`ret` 处 esp 必须静态已知且为 0"）里**只有"未知"这一半**被放宽：
+
+- `ret` 处 `esp == kUnknown` 的单元不再判死 ⇒ 进 `ret_esp_unknown`，仍然可以结构化；
+- 代价：**每一个**宿主 `call` 到它的站点都要在运行期验证
+  `%r == resume` ∧ `%st.esp == 调用前 esp + C_expected`；
+- `C_expected` 从**调用者自己的**栈调整推（`args` = 自最近一次 esp 基准重置以来压的实参字节；
+  `call` 下一条是 `add esp,args` ⇒ cdecl ⇒ 0，否则 ⇒ `args`），并与 callee 的**唯一**
+  `retn imm16` 交叉核对；对不上 / caller esp 未知 ⇒ **该站点不进表**、发今天的 `ret i32 <目标>`；
+- 守卫失败路径 = **今天同一条** `ret i32 %r`（`emitRet` 一个字没改）；
+- 顺带实现周期职责：结构化单元的 CFG **后边**（DFS 回边）上每 `K=4096` 条 guest 指令 yield
+  一次（`cpu.insns & 4095 == 0` ⇒ `ret i32 <回边目标>`）；
+- 开关 **缺省 OFF**；OFF 档 8 份 `.ll` 与本轮改动前**逐字节相同**（下面 8.2 有 sha256 证据）。
+
+### 8.2 生成期读数（同一份 PE、同一闭包；`LIFT_S7_IAT=OFF`）
+
+| 读数 | OFF（今天） | ON | Δ |
+|---|---:|---:|---:|
+| 单元根 | 10,980 | 10,980 | — |
+| 自身通过 | 9,533 | **10,303** | +770 |
+| **可结构化** | **6,411** | **7,610** | **+1,199（+18.7%）** |
+| 传染降级 | 3,122 | 2,693 | −429 |
+| 首因 间接 call | 703 | **0** | −703 |
+| 首因 动态返回 | 696 | 629 | −67 |
+| 宿主 `call` 站点 | 2,967 | **4,798** | +1,831 |
+| 其余派发站点 | 17,104 | 15,273 | −1,831 |
+| `ret` 站点（在可结构化单元内） | 2,234 | 3,639 | +1,405 |
+| `ret_esp_unknown` 单元根 | — | **1,043** | — |
+| 守卫表条目 | — | **885** | — |
+| **真发出去的守卫**（宿主 call 站点） | 0 | **126** | +126 |
+| 守卫回退（callee 未知 ret esp、站点无 `C_expected`） | — | **2,033** | — |
+| 间接站点（callee 根未知 ⇒ 无法守卫） | — | 5,423 | — |
+| 回边 checkpoint 站点 | 0 | **29** | — |
+| `ret_esp_unknown` 不动点轮数 | — | 7 | — |
+
+- **守卫成本 = 126 站点 / 今天 2,967 = 4.25%**（gate 红线 10%）。表内 885 条是候选，绝大多数落在
+  "caller/callee 有一个不可结构化"或"站点本身发 `ret i32`"的位置，**不发任何 IR**。
+- IR 体积：ON 八份合计 133,231,907 B vs OFF 132,867,807 B（**+364,100 B / +0.27%**）。
+- **OFF 逐字节**：用改动前的二进制先生成一份基线（`.tmp/e2/baseline.sha256`），再用
+  `-DLIFT_S7_RUNTIME_GUARD=OFF` 的新二进制重生成 ⇒ **8/8 相同**（命令见 8.6）。
+
+### 8.3 目标单元**仍然**不可结构化（E2 的收益没有拿到）
+
+```
+00412290 ← 004E8C21 ← 004F5AE2 ← 004EE375 ← 004EE341 ← 004EE1EB ← 004F1230  可变长栈 @004F1248
+004122E0 ← 00409400 ← 0045BE20 ← 0045B2B0 ← 004AC750  动态返回（ret esp 已知但 ≠ 0）@004AC7B4
+```
+
+- `004F1230` = `__SEH_prolog`：判据 1（esp 全程可静态跟踪）失败 —— X **没有**放宽这一类。
+- `004AC750`：`ret` 处 esp 已知但非 0（= 现行闭包里某条静态 `call` 的 `retn imm16` 模型与实际不符）
+  —— design 明确只放宽"未知"，**非 0 的已知偏移照旧判死**。
+- ⇒ `00412290` / `004122E0` **都不在** `structured` 里 ⇒ 它们的 `call` 仍然发 `ret i32`
+  ⇒ COUNTLINK 帧的 13.4 次/回合派发**一次都不会少**。E2 的"~50–72 ms、10.35 M → 3.95 M"**未达到**。
+- X 确实吃掉了它该吃的那一类（首因 间接 call 703 → 0），新解锁的 1,199 个单元**几乎都是冷代码**
+  （CRT 辅助 / 小包装），8.4 的运行期读数就是这条判断的量化。
+
+### 8.4 运行期（60 帧定长、headless、同一负载；两臂 = 顺序重建 + 复制 exe）
+
+| 读数 | OFF（`2a5dfb29…`） | ON（`bd8d3d60…`） | Δ |
+|---|---:|---:|---|
+| `exit` | 0 | 0 | 同 |
+| `frames` | 60 | 60 | 同 |
+| `stop @` | `eip=00498AE4`（max-frames · Present） | 同 | 同 |
+| arena | `in_use=108595152 peak=108595152 surfaces=21 heap_blocks=6667` | 同 | 同 |
+| `table misses` | 0（entries=35222） | 0（entries=35222） | 同 |
+| `dispatch total` | 11,168,079 | **11,159,041** | **−9,038（−0.081%）** |
+| `lift_dyn lookups` | 971,051 | **953,134** | −17,917（−1.85%） |
+| `insns` | 658,027,578 | 656,605,768 | −0.22%（⛔ 不作判据，见 §4.2 的同口径） |
+
+**五项语义指纹逐位相同**（`exit` / `frames` / `stop @` / arena 三元组 / `table misses`）。
+⇒ 机制本身**没有**引入语义回归；但 60 帧整体派发只降 **0.081%**，与"目标单元没解锁"一致。
+
+### 8.5 周期职责：设计给的修法**不成立**（本轮最重要的否定结论）
+
+- 回边 checkpoint 的落点是 `ret i32 <回边目标 EA>`，而 trampoline 的 `switch` **只覆盖
+  `comp_.entries`**（单元根 + resume EA + 跳表入口）。实测：CFG 后边 **1,037** 条里
+  **1,008 条**的目标**不是**可派发入口 ⇒ 发出去就是 `bad:` / 找不到执行源（**停机**，不是"多一次派发"）。
+- 加了"目标必须可派发"的硬条件后只剩 **29** 条 checkpoint（2.8%）。
+- **`0x4123F0`（COUNTLINK 的循环头）不是 entry EA**（8 份 `.ll` 里 `i32 4269040` 0 次、
+  `lift_table.inc` 里也没有）⇒ design §5.2 的"在循环头加 checkpoint"**无法照字面实现**。
+  要让那个循环有周期检查，得先把"循环头"变成可派发入口（闭包 / 派发表层面）——
+  另一张单，不在 X 的范围里。
+- 本轮的处理：**⛔ 不发明不可派发的 `ret i32`**（第一版实现就踩了这个坑：1,037 个 checkpoint 里
+  1,008 个指向 trap；已修 + 加了一条 CTest 与一条变异钉住它）。
+
+### 8.6 命令
+
+```powershell
+# 生成期（两档各跑一次；--out-dir 换成各自的目录）
+apps\emulator-lift\out\emulator-lift-gen.exe --exe corpus\assets\age\AGE.EXE__dumped.sectfix.EXE `
+  --roots apps\emulator-lift\aot\closure.txt --closure-gate --split 8 --split-prefix lift_aot `
+  --out-dir .tmp\e2\on --ir-target-cpu x86-64 `
+  --ir-target-features "+cmov,+cx8,+fxsr,+mmx,+sse,+sse2,+x87" `
+  --intrinsics apps\emulator-lift\aot\intrinsics.txt --pin .tmp\e2\on\lift_pin.h `
+  --table .tmp\e2\on\lift_table.inc --verbose     # [S7 criteria] / [S7 guard] / [S7 guard/emit]
+
+# 切档（回退 = 一行）
+cmake --preset windows-x64 -DLIFT_S7_RUNTIME_GUARD=ON    # 或 OFF
+cmake --build out -- -j 8
+
+# 运行期 60 帧指纹（两臂各一次；--log-level info 才有收口 readout）
+out\emulator-lift-aot.exe --present headless --skip-logo --audio off --max-frames 60 `
+  --time-limit 180 --log-level info --game-dir ..\..\links\install --appdata <每趟新建空目录>
+```
+
+### 8.7 没做 / 留给下一张单
+
+1. **REIGN ④⑤ 的同档 A/B**（≥3 对交错、`--profile --profile-slow-frames 1000`）**没有跑**：
+   8.3 的链已经证明目标单元不可结构化 ⇒ 那个窗口的派发**不会**降；8.4 的 60 帧读数
+   （−0.081%）是替代证据。要把它做成正式读数，先解决 8.3 的两类判据。
+2. `ret` 处 **esp 已知但非 0**（629 个单元）与 **可变长栈**（33 个）这两类没有放宽 —— 它们才是
+   00412290 / 004122E0 的链尾。
+3. 让循环头可派发（= 周期职责的前提）没有做。

@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <optional>
 
 namespace lift {
@@ -31,6 +32,13 @@ constexpr std::int32_t kUnknown = 0x7FFFFFFF;
 #define LIFT_S7_IAT 0
 #endif
 
+// ★ X（REQ-01M8N2437D0YK0S3YMR0PCQCSP）：运行期 ESP 守卫 + 周期 checkpoint 的编译期开关。
+//   **缺省 OFF**（宏没定义也当 OFF —— 单独编译本文件的夹具不会意外打开它）。
+//   OFF ⇒ `ret` 处 `esp == kUnknown` 照旧判死、两张表恒空 ⇒ 与今天逐字节等价。
+#ifndef LIFT_S7_RUNTIME_GUARD
+#define LIFT_S7_RUNTIME_GUARD 0
+#endif
+
 // ★ D4 的前提（**不是装饰**）：`kUnknown` 参与算术**必须仍是"未知"**。
 //   两条理由：① `kUnknown + 4` 会变成一个**看着已知**的偏移（把判据变成假绿）；
 //   ② `0x7FFFFFFF + d` 是有符号溢出（UB）。间接 `call` 会把 esp 标成未知（见 ②-b），
@@ -47,6 +55,11 @@ inline std::int32_t espAdd(std::int32_t esp, std::int32_t d) {
 struct EspState {
     std::int32_t esp = 0;
     std::int32_t ebp = kUnknown;
+    // ★ X（`LIFT_S7_RUNTIME_GUARD`）：自"最近一次 esp 基准重置"以来压入的**实参字节**。
+    //   -1 = 证不出（合并冲突 / 遇见过 pop 之类）。它**只**服务于站点守卫的 `C_expected`
+    //   推导（`expectedEspAfterCall`），⛔ 不参与任何 esp 判据（所以 OFF 档算不算都无所谓 ——
+    //   这里无条件维护，值不落进任何输出）。
+    std::int32_t args = 0;
 };
 
 bool isEsp32(const Operand& o) {
@@ -323,6 +336,7 @@ bool transferEsp(const Insn& in, EspState* s, StructReason* why) {
                             return false;
                         }
                         s->esp = s->ebp;
+                        s->args = 0;  // ★ X：基准重置（帧恢复之后没有"已压的实参"）
                         return true;
                     }
                 }
@@ -337,6 +351,7 @@ bool transferEsp(const Insn& in, EspState* s, StructReason* why) {
                 const std::int32_t d = static_cast<std::int32_t>(m.disp);
                 if (m.base == Reg::ESP) {
                     s->esp = espAdd(s->esp, d);
+                    s->args = 0;  // ★ X：基准重置（`lea esp,[esp+d]` 是一次显式的栈调整）
                     return true;
                 }
                 if (m.base == Reg::EBP) {
@@ -345,6 +360,7 @@ bool transferEsp(const Insn& in, EspState* s, StructReason* why) {
                         return false;
                     }
                     s->esp = static_cast<std::int32_t>(s->ebp + d);
+                    s->args = 0;
                     return true;
                 }
                 *why = StructReason::VarStack;  // lea esp,[其它寄存器+…]
@@ -356,6 +372,7 @@ bool transferEsp(const Insn& in, EspState* s, StructReason* why) {
                     const std::int32_t d = static_cast<std::int32_t>(
                         static_cast<std::uint32_t>(in.op1().imm));
                     s->esp = espAdd(s->esp, in.op == Op::Add ? d : -d);
+                    s->args = 0;  // ★ X：基准重置（prologue 的 `sub esp,N` / cdecl 的 `add esp,N`）
                     return true;
                 }
                 *why = StructReason::VarStack;  // add/sub esp,reg / [mem]
@@ -398,20 +415,21 @@ bool transferEsp(const Insn& in, EspState* s, StructReason* why) {
     }
     // ---- 隐式改 esp 的形态 ----
     switch (in.op) {
-        case Op::Push: s->esp = espAdd(s->esp, -4); return true;
-        case Op::Pushfd: s->esp = espAdd(s->esp, -4); return true;
-        case Op::Pushad: s->esp = espAdd(s->esp, -32); return true;
+        case Op::Push: s->esp = espAdd(s->esp, -4); s->args = (s->args < 0) ? -1 : s->args + 4; return true;
+        case Op::Pushfd: s->esp = espAdd(s->esp, -4); s->args = (s->args < 0) ? -1 : s->args + 4; return true;
+        case Op::Pushad: s->esp = espAdd(s->esp, -32); s->args = (s->args < 0) ? -1 : s->args + 32; return true;
         case Op::Pop: {
             if (isEsp32(in.op0())) {  // pop esp：值来自栈 ⇒ 不可跟踪
                 *why = StructReason::VarStack;
                 return false;
             }
             s->esp = espAdd(s->esp, 4);
+            s->args = 0;  // ★ X：pop 把基准挪了 ⇒ 这条路上的"已压实参"不再可证
             if (isEbp32(in.op0())) s->ebp = kUnknown;
             return true;
         }
-        case Op::Popfd: s->esp = espAdd(s->esp, 4); return true;
-        case Op::Popad: s->esp = espAdd(s->esp, 32); return true;
+        case Op::Popfd: s->esp = espAdd(s->esp, 4); s->args = 0; return true;
+        case Op::Popad: s->esp = espAdd(s->esp, 32); s->args = 0; return true;
         case Op::Leave: {
             // leave = mov esp,ebp; pop ebp（D53 明确：帧恢复不算失效）
             if (s->ebp == kUnknown) {
@@ -420,10 +438,43 @@ bool transferEsp(const Insn& in, EspState* s, StructReason* why) {
             }
             s->esp = s->ebp;
             s->ebp = kUnknown;
+            s->args = 0;
             return true;
         }
         default: return true;
     }
+}
+
+// ★ X（`LIFT_S7_RUNTIME_GUARD`）：一条静态 `call` 的**期望返回后 esp 增量**（`C_expected`）。
+//
+//   口径（design §3.3(b)，从**调用者自己的**栈调整推，⛔ 不假设 callee 的实现）：
+//     · `args` = 调用者自最近一次"基准重置"以来压入的实参字节（`EspState::args`）；
+//     · `call` 的**下一条**（= resume 块的首条，块一定在 call 处断开）是 `add esp,args`
+//       ⇒ cdecl：调用者自己弹参 ⇒ `C = 0`；
+//     · 否则 ⇒ 调用者不弹 ⇒ 只能由 callee 弹（stdcall/thiscall 形态）⇒ `C = args`。
+//   交叉核对（单调、可回退）：callee 的 `retn imm16` **唯一**时（`!multi`）它必须与 `C` 一致；
+//   不一致 ⇒ 这个站点**证不出**（⛔ 不许猜），发射器在那里发今天的 `ret i32 <target>`。
+//   ⚠ `multi`（多出口 / 共享 epilogue）时 `ret_cleanup` 只是 0 的兜底值、**不是知识**
+//     ⇒ 不做交叉核对，C 由调用者一侧给（错了只会在运行期被守卫判否 ⇒ 退回派发，不会错语义）。
+bool expectedEspAfterCall(const GenComponent& c, std::uint32_t ret_ea, std::int32_t args,
+                          bool callee_multi, std::int32_t callee_cleanup, std::int32_t* out_c) {
+    if (args < 0) return false;  // 实参区证不出（合并冲突 / 见过 pop）
+    // `call` 的下一条：resume 块的首条指令（call 是块的终结指令 ⇒ 一定在下一块开头）。
+    bool clean_here = false;
+    const auto it = c.blocks.find(ret_ea);
+    if (it != c.blocks.end() && !it->second.insns.empty()) {
+        const Insn& next = it->second.insns.front();
+        if (next.op == Op::Add && isEsp32(next.op0()) && next.op1().kind == OpKind::Imm) {
+            const std::int32_t d = static_cast<std::int32_t>(
+                static_cast<std::uint32_t>(next.op1().imm));
+            clean_here = (d == args);
+        }
+    }
+    const std::int32_t cand = clean_here ? 0 : args;
+    if (cand < 0 || (cand & 3) != 0) return false;  // esp 一定是 4 的倍数
+    if (!callee_multi && callee_cleanup != cand) return false;  // 与 callee 的唯一 retn imm 矛盾
+    *out_c = cand;
+    return true;
 }
 
 // 被调方 `retn imm16` 的立即数（= caller 在 `call` 之后要多加的字节）。
@@ -584,216 +635,343 @@ StructResult analyzeStructure(const std::vector<GenComponent>& comps,
     }
 #endif
 
+    // =====================================================================================
     // ---- ② 自身分析：esp 数据流 + 返回槽写 + 间接 call + 调用图边 ----
+    //   ★ X（`LIFT_S7_RUNTIME_GUARD=ON`，REQ-01M8N2437D0YK0S3YMR0PCQCSP）：`ret` 处
+    //     `esp == kUnknown` 不再判死 —— 它进 `ret_esp_unknown`，改为**在每一个宿主 `call`
+    //     到它的站点上**由运行期守卫验证（`%r == resume` ∧ `%st.esp == 调用前 esp + C_expected`）。
+    //     守卫的期望值 `C_expected` 由**调用者自己的**栈调整推出（`expectedEspAfterCall`），
+    //     所以"这个 callee 是不是 `ret_esp_unknown`"必须先知道 ⇒ 这里对 U 求单调不动点：
+    //       ① 用当前 U 跑一遍自身分析：callee ∈ U 的站点要么进守卫表并把继续态钉成
+    //          `s.esp + C_expected`（守卫通过 ⇔ esp 就是这个值），要么继续态 = kUnknown
+    //          且**该站点不进表**（发射器那时发今天的 `ret i32 <target>`）；
+    //       ② 记下这一遍里"ret 处 esp 未知"的根 ⇒ U′；
+    //       ③ U′ ⊆ U ⇒ 收敛；否则 U ∪= U′ 再跑一趟。
+    //     U 只增 ⇒ 必收敛。收敛后 U 就是 `ret_esp_unknown`；发射器按它逐站点要求守卫
+    //     （**没有守卫就必须回退派发** —— 这条是正确性硬线，⛔ 不许省）。
+    //     OFF 档（缺省）：U 恒空、只跑一趟、判据与今天**逐字节等价**。
+    // =====================================================================================
     std::map<std::uint32_t, std::set<std::uint32_t>> callees;  // root → 静态 callee roots
     std::map<std::uint32_t, StructReason> self_reason;
+    std::set<std::uint32_t> unknown_new;  // 本趟"ret 处 esp 未知"的根（ON）
 
-    for (const GenComponent& c : comps) {
-        ++st.functions;
-        StructReason why = StructReason::None;
-        std::uint32_t why_ea = 0;
-        std::set<std::uint32_t> cs;
-        bool self_ok = true;
-
-        // ---- ②-a 语法判据（返回槽写 / 间接 call / 识别不了的 esp 形态）----
-        //   注意：`ret` 的 esp 偏移由 ②-b 的数据流判，不在这里。
-        //   ★ D4：间接 `call` 不再**直接判死**（见下面的 `LIFT_S7_RELAX_INDIRECT`）。
-#if LIFT_S7_RELAX_INDIRECT
-        //   旧判据（D53 第 4 条）的理由是"caller 的宿主帧在那次尾调用里就没了"。但发射器的
-        //   **事实**是：间接 `call` 发 `%r = call i32 @lift_dyn(...)`（**普通 call**，D3 已把误标的
-        //   `tail` 撤回；`%r` 被 `emitCallReturnCheck` 的 `icmp` 使用 ⇒ 该点不在尾位置），
-        //   `lift_dyn` 内部的 `return fn(...)` 才是真尾调用 ⇒ 目标的 `ret` 直接回到**本调用点**，
-        //   `%r` 就是它 `ret` 弹出的 guest EA；一旦 `%r != resume`，兜底 `ret i32 %r` 原样上抛给
-        //   调用链 / trampoline，语义与今天的 `ret i32` 出口逐位相同。
-        //   真正拦着的是**静态证明**：间接 callee 的 `ret imm16` 清理字节数运行期才知道 ⇒ 之后
-        //   esp 不可静态跟踪（②-b 把 esp 标成未知）。⇒ 只放宽到"函数必须自己把 esp **可证明地**
-        //   重建回入口值"（帧恢复 `mov esp,ebp` / `leave`，且 ebp 自入口起可跟踪）。
-        //   ⛔ 这里**不假设**任何 callee 的清理字节数（那才是不能证的东西）。
-        bool has_indirect_call = false;
-        std::uint32_t first_indirect_ea = 0;
+#if LIFT_S7_RUNTIME_GUARD
+    std::set<std::uint32_t> guard_roots;                   // U
+    std::map<std::uint32_t, std::int32_t> guard_sites;      // 站点 EA → C_expected
+    std::uint64_t guard_skip_noesp = 0;      // 站点在 caller esp 未知处 ⇒ 推不出
+    std::uint64_t guard_skip_noderive = 0;   // esp 已知但 C_expected 证不出 / 与 callee 的 retn imm 矛盾
+    std::uint64_t guard_skip_indirect = 0;   // 间接 call 站点（callee 根未知 ⇒ 无法守卫）
 #endif
-        for (const auto& kv : c.blocks) {
-            for (const Insn& in : kv.second.insns) {
-                if (!self_ok) break;
-                if (in.op == Op::Call && in.op0().kind != OpKind::Imm) {
+
+    // 一趟自身分析。`unknown_rets` 只在 ON 档非空：其中的 callee 的宿主 call 站点要带守卫。
+    auto runSelfPass = [&](const std::set<std::uint32_t>& unknown_rets) {
+        callees.clear();
+        self_reason.clear();
+        out.reason_ea.clear();
+        unknown_new.clear();
+#if LIFT_S7_RUNTIME_GUARD
+        guard_sites.clear();
+        guard_skip_noesp = guard_skip_noderive = guard_skip_indirect = 0;
+#endif
+
+        for (const GenComponent& c : comps) {
+            StructReason why = StructReason::None;
+            std::uint32_t why_ea = 0;
+            std::set<std::uint32_t> cs;
+            bool self_ok = true;
+            // ★ X：本单元是否有 `ret` 在 esp == kUnknown 处退出（⇒ 调用它的站点必须守卫）。
+            bool ret_unknown = false;
+
+            // ---- ②-a 语法判据（返回槽写 / 间接 call / 识别不了的 esp 形态）----
+            //   注意：`ret` 的 esp 偏移由 ②-b 的数据流判，不在这里。
+            //   ★ D4：间接 `call` 不再**直接判死**（见下面的 `LIFT_S7_RELAX_INDIRECT`）。
 #if LIFT_S7_RELAX_INDIRECT
-                    if (!has_indirect_call) {
-                        has_indirect_call = true;
-                        first_indirect_ea = in.ea;
-                    }
+            //   旧判据（D53 第 4 条）的理由是"caller 的宿主帧在那次尾调用里就没了"。但发射器的
+            //   **事实**是：间接 `call` 发 `%r = call i32 @lift_dyn(...)`（**普通 call**，D3 已把误标的
+            //   `tail` 撤回；`%r` 被 `emitCallReturnCheck` 的 `icmp` 使用 ⇒ 该点不在尾位置），
+            //   `lift_dyn` 内部的 `return fn(...)` 才是真尾调用 ⇒ 目标的 `ret` 直接回到**本调用点**，
+            //   `%r` 就是它 `ret` 弹出的 guest EA；一旦 `%r != resume`，兜底 `ret i32 %r` 原样上抛给
+            //   调用链 / trampoline，语义与今天的 `ret i32` 出口逐位相同。
+            //   真正拦着的是**静态证明**：间接 callee 的 `ret imm16` 清理字节数运行期才知道 ⇒ 之后
+            //   esp 不可静态跟踪（②-b 把 esp 标成未知）。⇒ 只放宽到"函数必须自己把 esp **可证明地**
+            //   重建回入口值"（帧恢复 `mov esp,ebp` / `leave`，且 ebp 自入口起可跟踪）。
+            //   ⛔ 这里**不假设**任何 callee 的清理字节数（那才是不能证的东西）。
+            bool has_indirect_call = false;
+            std::uint32_t first_indirect_ea = 0;
+#endif
+            for (const auto& kv : c.blocks) {
+                for (const Insn& in : kv.second.insns) {
+                    if (!self_ok) break;
+                    if (in.op == Op::Call && in.op0().kind != OpKind::Imm) {
+#if LIFT_S7_RELAX_INDIRECT
+                        if (!has_indirect_call) {
+                            has_indirect_call = true;
+                            first_indirect_ea = in.ea;
+                        }
 #else
-                    self_ok = false;
-                    why = StructReason::IndirectCall;
-                    why_ea = in.ea;
-                    break;
+                        self_ok = false;
+                        why = StructReason::IndirectCall;
+                        why_ea = in.ea;
+                        break;
 #endif
+                    }
+                    if (!self_ok) break;
+                    // 写返回地址那一格（op0 是内存目的操作数；`xchg` 的 op1 也算）
+                    if (writesOp0Memory(in.op) && in.op0().kind == OpKind::Mem &&
+                        isReturnSlotForm(in.op0().mem)) {
+                        self_ok = false;
+                        why = StructReason::ReturnSlotWrite;
+                        why_ea = in.ea;
+                        break;
+                    }
+                    if (in.op == Op::Xchg && in.op1().kind == OpKind::Mem &&
+                        isReturnSlotForm(in.op1().mem)) {
+                        self_ok = false;
+                        why = StructReason::ReturnSlotWrite;
+                        why_ea = in.ea;
+                        break;
+                    }
                 }
                 if (!self_ok) break;
-                // 写返回地址那一格（op0 是内存目的操作数；`xchg` 的 op1 也算）
-                if (writesOp0Memory(in.op) && in.op0().kind == OpKind::Mem &&
-                    isReturnSlotForm(in.op0().mem)) {
-                    self_ok = false;
-                    why = StructReason::ReturnSlotWrite;
-                    why_ea = in.ea;
-                    break;
-                }
-                if (in.op == Op::Xchg && in.op1().kind == OpKind::Mem &&
-                    isReturnSlotForm(in.op1().mem)) {
-                    self_ok = false;
-                    why = StructReason::ReturnSlotWrite;
-                    why_ea = in.ea;
-                    break;
-                }
             }
-            if (!self_ok) break;
-        }
 
-        // ---- ②-b esp / ebp 数据流（CFG；块按 `genBlockEdges` 连边）----
-        if (self_ok) {
-            std::map<std::uint32_t, EspState> state;
-            std::vector<std::uint32_t> work;
-            const auto root_it = c.blocks.find(c.root);
-            if (root_it == c.blocks.end()) {
-                // 根没有块（不该发生：`claim(root)` 成功才成单元）⇒ 保守降级
-                self_ok = false;
-                why = StructReason::DynamicReturn;
-                why_ea = c.root;
-            } else {
-                state[c.root] = EspState{0, kUnknown};
-                work.push_back(c.root);
-            }
-            while (self_ok && !work.empty()) {
-                const std::uint32_t ea = work.back();
-                work.pop_back();
-                const auto bit = c.blocks.find(ea);
-                if (bit == c.blocks.end()) continue;
-                EspState s = state[ea];
-                bool block_ok = true;
-                // 顺序执行块内指令；遇到 `call` 时把它的栈清理并进状态（D54 §1 的方法学）。
-                for (const Insn& in : bit->second.insns) {
-                    if (in.op == Op::Call) {
-                        if (in.op0().kind == OpKind::Imm) {
-                            const std::uint32_t target = genBranchTarget(in);
-                            // shim 桩：清理由宿主 shim 做，静态看不见 ⇒ 0（帧恢复兜底）
-                            if (!(target >= shim_begin && target < shim_end)) {
-                                const auto oi = entry_owner.find(target);
-                                if (oi == entry_owner.end()) {
-                                    self_ok = false;
-                                    why = StructReason::UnknownCallee;
-                                    why_ea = in.ea;
-                                    block_ok = false;
-                                    break;
+            // ---- ②-b esp / ebp 数据流（CFG；块按 `genBlockEdges` 连边）----
+            if (self_ok) {
+                std::map<std::uint32_t, EspState> state;
+                std::vector<std::uint32_t> work;
+                const auto root_it = c.blocks.find(c.root);
+                if (root_it == c.blocks.end()) {
+                    // 根没有块（不该发生：`claim(root)` 成功才成单元）⇒ 保守降级
+                    self_ok = false;
+                    why = StructReason::DynamicReturn;
+                    why_ea = c.root;
+                } else {
+                    state[c.root] = EspState{0, kUnknown, 0};
+                    work.push_back(c.root);
+                }
+                while (self_ok && !work.empty()) {
+                    const std::uint32_t ea = work.back();
+                    work.pop_back();
+                    const auto bit = c.blocks.find(ea);
+                    if (bit == c.blocks.end()) continue;
+                    EspState s = state[ea];
+                    bool block_ok = true;
+                    // 顺序执行块内指令；遇到 `call` 时把它的栈清理并进状态（D54 §1 的方法学）。
+                    for (const Insn& in : bit->second.insns) {
+                        if (in.op == Op::Call) {
+                            if (in.op0().kind == OpKind::Imm) {
+                                const std::uint32_t target = genBranchTarget(in);
+                                // shim 桩：清理由宿主 shim 做，静态看不见 ⇒ 0（帧恢复兜底）
+                                if (!(target >= shim_begin && target < shim_end)) {
+                                    const auto oi = entry_owner.find(target);
+                                    if (oi == entry_owner.end()) {
+                                        self_ok = false;
+                                        why = StructReason::UnknownCallee;
+                                        why_ea = in.ea;
+                                        block_ok = false;
+                                        break;
+                                    }
+                                    cs.insert(oi->second);
+                                    const auto cl = ret_cleanup.find(oi->second);
+                                    const std::int32_t cleanup =
+                                        cl != ret_cleanup.end() ? cl->second : 0;
+#if LIFT_S7_RUNTIME_GUARD
+                                    // ★ X：callee 带 `ret_esp_unknown` ⇒ 这个站点的继续态**必须**
+                                    //   由运行期守卫钉住；推不出 C_expected 就把继续态打成未知，
+                                    //   并让发射器在该站点回退成今天的 `ret i32 <target>`。
+                                    if (unknown_rets.count(oi->second) != 0) {
+                                        const auto ui = unit_ret.find(oi->second);
+                                        const bool callee_multi =
+                                            ui != unit_ret.end() && ui->second.multi;
+                                        std::int32_t cand = 0;
+                                        if (s.esp == kUnknown) {
+                                            ++guard_skip_noesp;
+                                            s.esp = kUnknown;
+                                        } else if (!expectedEspAfterCall(
+                                                       c, in.ea + in.length, s.args, callee_multi,
+                                                       cleanup, &cand)) {
+                                            ++guard_skip_noderive;
+                                            s.esp = kUnknown;
+                                        } else {
+                                            guard_sites[in.ea] = cand;
+                                            s.esp = espAdd(s.esp, cand);
+                                        }
+                                        s.args = 0;
+                                        continue;
+                                    }
+#endif
+                                    s.esp = espAdd(s.esp, cleanup);
                                 }
-                                cs.insert(oi->second);
-                                const auto cl = ret_cleanup.find(oi->second);
-                                s.esp = espAdd(s.esp, cl != ret_cleanup.end() ? cl->second : 0);
-                            }
+                                // shim 桩 / 静态 call：实参区已被 callee（或 shim）弹掉 ⇒ 基准重置。
+                                s.args = 0;
 #if LIFT_S7_RELAX_INDIRECT
-                        } else {
-                            // ★ D4：间接 `call` 的**栈清理**（callee 的 `ret imm16`）运行期才知道
-                            //   ⇒ 静态上**不假设任何字节数**，把 esp 标成未知；之后必须由函数自己
-                            //   用**可跟踪的帧基准**重建 esp（`mov esp,ebp` / `leave`；ebp 从入口起
-                            //   可跟踪）⇒ 只有那时 `ret` 的 "esp == 0" 判据才成立。
-                            //   ⛔ 不许写 `s.esp += 0`：那等于假设 cdecl，是**不能证**的东西。
-                            //   ⛔ 也不许"按 callee 的 ret_cleanup 建模"：间接 callee 是谁运行期才知道。
-                            //
-                            // ★ S7-IAT（REQ-01M86NMT0YJ9V78XS2DZZV364Q）：上面两条说的都是"运行期
-                            //   才知道"。`call *<IAT 槽>` 是一个**例外**：槽里是宿主 shim，它的清理
-                            //   字节由 `ShimDef::conv/argc` 决定 —— 生成期就能从同一份注册表得到
-                            //   （`iatOf()` 只认纯绝对地址；⛔ 不看助记符 / 不看 `.lst`）。
-                            //   仍然未知的：寄存器 / 基址 / 段前缀目标、表里没有的绝对地址、
-                            //   `modelled == false`（未实现导入 ⇒ 执行即 trap；会 take_control 的
-                            //   shim ⇒ 自己安排 esp/eip）。⇒ 那条路保持 kUnknown，⛔ 不许兜底成 0。
-#if LIFT_S7_IAT
-                            const IatRow* row = (iat != nullptr) ? iatOf(in.op0(), *iat) : nullptr;
-                            if (row != nullptr && row->modelled) {
-                                // 与静态 `call` 同一条记账（见上面的 `ret_cleanup`）：模型记的是
-                                // "callee 在返回地址之外多弹了多少字节"（= `ShimCall::stdcall_bytes`）。
-                                s.esp = espAdd(s.esp, static_cast<std::int32_t>(row->cleanup));
                             } else {
+                                // ★ D4：间接 `call` 的**栈清理**（callee 的 `ret imm16`）运行期才知道
+                                //   ⇒ 静态上**不假设任何字节数**，把 esp 标成未知；之后必须由函数自己
+                                //   用**可跟踪的帧基准**重建 esp（`mov esp,ebp` / `leave`；ebp 从入口起
+                                //   可跟踪）⇒ 只有那时 `ret` 的 "esp == 0" 判据才成立。
+                                //   ⛔ 不许写 `s.esp += 0`：那等于假设 cdecl，是**不能证**的东西。
+                                //   ⛔ 也不许"按 callee 的 ret_cleanup 建模"：间接 callee 是谁运行期才知道。
+                                //
+                                // ★ S7-IAT（REQ-01M86NMT0YJ9V78XS2DZZV364Q）：上面两条说的都是"运行期
+                                //   才知道"。`call *<IAT 槽>` 是一个**例外**：槽里是宿主 shim，它的清理
+                                //   字节由 `ShimDef::conv/argc` 决定 —— 生成期就能从同一份注册表得到
+                                //   （`iatOf()` 只认纯绝对地址；⛔ 不看助记符 / 不看 `.lst`）。
+                                //   仍然未知的：寄存器 / 基址 / 段前缀目标、表里没有的绝对地址、
+                                //   `modelled == false`（未实现导入 ⇒ 执行即 trap；会 take_control 的
+                                //   shim ⇒ 自己安排 esp/eip）。⇒ 那条路保持 kUnknown，⛔ 不许兜底成 0。
+#if LIFT_S7_IAT
+                                const IatRow* row =
+                                    (iat != nullptr) ? iatOf(in.op0(), *iat) : nullptr;
+                                if (row != nullptr && row->modelled) {
+                                    // 与静态 `call` 同一条记账（见上面的 `ret_cleanup`）：模型记的是
+                                    // "callee 在返回地址之外多弹了多少字节"（= `ShimCall::stdcall_bytes`）。
+                                    s.esp = espAdd(s.esp, static_cast<std::int32_t>(row->cleanup));
+                                } else {
+                                    (void)first_indirect_ea;
+                                    s.esp = kUnknown;
+                                }
+#else
                                 (void)first_indirect_ea;
                                 s.esp = kUnknown;
+#if LIFT_S7_RUNTIME_GUARD
+                                // ★ X 的读数（⛔ 不进判据）：间接站点**无法**守卫 —— callee 根
+                                //   运行期才知道，`ret_esp_unknown` 查不到。
+                                ++guard_skip_indirect;
+#endif
+#endif
+                                s.args = 0;
                             }
 #else
-                            (void)first_indirect_ea;
-                            s.esp = kUnknown;
+                            }
 #endif
+                            continue;
                         }
-#else
-                        }
+                        if (in.op == Op::Ret) {
+#if LIFT_S7_RUNTIME_GUARD
+                            if (s.esp == kUnknown) {
+                                // ★ X：**允许**。语义由"每一个宿主 call 到本单元的站点"上的
+                                //   运行期 ESP 守卫兜住（`ret_esp_unknown` + `guarded_call_sites`）。
+                                //   ⛔ 不要再加"必须帧恢复"之类的前提：那会把这条放宽变成死码。
+                                ret_unknown = true;
+                                continue;
+                            }
 #endif
-                        continue;
-                    }
-                    if (in.op == Op::Ret) {
-                        if (s.esp == kUnknown || s.esp != 0) {
-                            self_ok = false;
+                            if (s.esp == kUnknown || s.esp != 0) {
+                                self_ok = false;
 #if LIFT_S7_RELAX_INDIRECT
-                            // ★ 归因（只影响报告）：带间接 `call` 的单元里 esp 未知 ⇒ 首因就是那条
-                            //   间接 `call`（它与"动态返回"在读数上分开，才能看出放宽命中了多少）。
-                            why = (has_indirect_call && s.esp == kUnknown) ? StructReason::IndirectCall
-                                                                          : StructReason::DynamicReturn;
+                                // ★ 归因（只影响报告）：带间接 `call` 的单元里 esp 未知 ⇒ 首因就是那条
+                                //   间接 `call`（它与"动态返回"在读数上分开，才能看出放宽命中了多少）。
+                                why = (has_indirect_call && s.esp == kUnknown)
+                                          ? StructReason::IndirectCall
+                                          : StructReason::DynamicReturn;
 #else
-                            why = StructReason::DynamicReturn;
+                                why = StructReason::DynamicReturn;
 #endif
+                                why_ea = in.ea;
+                                block_ok = false;
+                                break;
+                            }
+                            continue;
+                        }
+                        if (!transferEsp(in, &s, &why)) {
+                            self_ok = false;
                             why_ea = in.ea;
                             block_ok = false;
                             break;
                         }
-                        continue;
                     }
-                    if (!transferEsp(in, &s, &why)) {
-                        self_ok = false;
-                        why_ea = in.ea;
-                        block_ok = false;
-                        break;
-                    }
-                }
-                if (!self_ok || !block_ok) break;
-                // 后继：块图的静态边（`genBlockEdges` = 分区与发射共用的唯一判据）。
-                std::vector<std::uint32_t> succ;
-                if (!bit->second.terminated) {
-                    const Insn& last = bit->second.insns.back();
-                    succ.push_back(last.ea + last.length);
-                } else {
-                    for (const GenEdge& e : genBlockEdges(bit->second)) {
-                        if (e.dynamic) continue;
-                        succ.push_back(e.ea);
-                    }
-                }
-                for (const std::uint32_t t : succ) {
-                    if (c.blocks.count(t) == 0) continue;  // 入口 / dropped：跨单元（ret i32 / 尾巴调用）
-                    const auto si = state.find(t);
-                    if (si == state.end()) {
-                        state[t] = s;
-                        work.push_back(t);
+                    if (!self_ok || !block_ok) break;
+                    // 后继：块图的静态边（`genBlockEdges` = 分区与发射共用的唯一判据）。
+                    std::vector<std::uint32_t> succ;
+                    if (!bit->second.terminated) {
+                        const Insn& last = bit->second.insns.back();
+                        succ.push_back(last.ea + last.length);
                     } else {
-                        // 合并：不一致 ⇒ UNKNOWN（不做路径特判）
-                        const std::int32_t esp =
-                            (si->second.esp != kUnknown && si->second.esp == s.esp) ? s.esp : kUnknown;
-                        const std::int32_t ebp =
-                            (si->second.ebp != kUnknown && si->second.ebp == s.ebp) ? s.ebp : kUnknown;
-                        if (esp != si->second.esp || ebp != si->second.ebp) {
-                            si->second.esp = esp;
-                            si->second.ebp = ebp;
+                        for (const GenEdge& e : genBlockEdges(bit->second)) {
+                            if (e.dynamic) continue;
+                            succ.push_back(e.ea);
+                        }
+                    }
+                    for (const std::uint32_t t : succ) {
+                        if (c.blocks.count(t) == 0) continue;  // 入口 / dropped：跨单元（ret i32 / 尾巴调用）
+                        const auto si = state.find(t);
+                        if (si == state.end()) {
+                            state[t] = s;
                             work.push_back(t);
+                        } else {
+                            // 合并：不一致 ⇒ UNKNOWN（不做路径特判）
+                            const std::int32_t esp = (si->second.esp != kUnknown && si->second.esp == s.esp)
+                                                         ? s.esp
+                                                         : kUnknown;
+                            const std::int32_t ebp = (si->second.ebp != kUnknown && si->second.ebp == s.ebp)
+                                                         ? s.ebp
+                                                         : kUnknown;
+                            // ★ X：实参区也按同一条合并规则（不一致 ⇒ 证不出 ⇒ -1）。
+                            const std::int32_t args =
+                                (si->second.args >= 0 && si->second.args == s.args) ? s.args : -1;
+                            if (esp != si->second.esp || ebp != si->second.ebp ||
+                                args != si->second.args) {
+                                si->second.esp = esp;
+                                si->second.ebp = ebp;
+                                si->second.args = args;
+                                work.push_back(t);
+                            }
                         }
                     }
                 }
             }
+
+            callees[c.root] = std::move(cs);
+            if (ret_unknown) unknown_new.insert(c.root);
+            if (self_ok) {
+                // 读数在收敛之后统一算（见下面 ③ 之前的 `st.*` 汇总）。
+            } else {
+                self_reason[c.root] = why;
+                out.reason_ea[c.root] = why_ea;
+            }
         }
+    };
 
-        callees[c.root] = std::move(cs);
+#if LIFT_S7_RUNTIME_GUARD
+    // U 的单调不动点（最多 64 轮；不收敛 = 生成期硬错，⛔ 不许静默发出没有守卫的宿主 call）。
+    for (std::uint64_t round = 1;; ++round) {
+        runSelfPass(guard_roots);
+        bool grown = false;
+        for (const std::uint32_t r : unknown_new)
+            if (guard_roots.insert(r).second) grown = true;
+        st.guard_fixpoint_rounds = round;
+        if (!grown) break;
+        if (round >= 64) {
+            std::fprintf(stderr,
+                         "lift-gen: [S7 guard] `ret_esp_unknown` fixpoint did not converge in 64 rounds"
+                         " (internal inconsistency; refusing to emit unguarded host calls)\n");
+            std::exit(1);
+        }
+    }
+    out.ret_esp_unknown = guard_roots;
+    out.guarded_call_sites = guard_sites;
+    st.guard_ret_unknown = guard_roots.size();
+    st.guard_sites = guard_sites.size();
+    st.guard_sites_skipped_noesp = guard_skip_noesp;
+    st.guard_sites_skipped_noderive = guard_skip_noderive;
+    st.guard_sites_skipped_indirect = guard_skip_indirect;
+#else
+    runSelfPass({});
+#endif
 
-        // ---- ②-b′ 8 GPR must 格（A：`mov r32,[纯绝对槽]` → `call r` 的站点事实）----
-        //   与 ②-b **同一套 CFG / 同一套 worklist 形态**（`genBlockEdges` 是唯一判据）：
-        //   · 入口块的 IN = 全 `kMustUndef`（**不**参与 meet：调用方可以带任意寄存器进来）；
-        //   · 其余块的 IN = 已算出的前驱 OUT 的交；**未定义 / 不可达的前驱不参与 meet**。
-        //     ⛔ 不要初始化成空集再求交：那会在回边上收敛到"永远没有事实"（实测 319 → 263，
-        //       丢的正是循环携带的忙等形态）。
-        //   · 终止性：格子高度有限（8×槽数）、meet 只减 ⇒ 单调 + worklist 必收敛（实测 2.5 s Python）。
-        //   · 站点事实按**不动点的 IN** 记（与参照实现同口径）。
-        //   ★ 这一段**不**挂 `self_ok` / `structured`：事实表只回答"寄存器里装的是哪个槽"，
-        //     热点 `0x412496` 所在单元即使 S7 降级也必须能记到（判据 = must 格本身）。
+    // ---- ②-b′ 8 GPR must 格（A：`mov r32,[纯绝对槽]` → `call r` 的站点事实）----
+    //   与 ②-b **同一套 CFG / 同一套 worklist 形态**（`genBlockEdges` 是唯一判据）：
+    //   · 入口块的 IN = 全 `kMustUndef`（**不**参与 meet：调用方可以带任意寄存器进来）；
+    //   · 其余块的 IN = 已算出的前驱 OUT 的交；**未定义 / 不可达的前驱不参与 meet**。
+    //     ⛔ 不要初始化成空集再求交：那会在回边上收敛到"永远没有事实"（实测 319 → 263，
+    //       丢的正是循环携带的忙等形态）。
+    //   · 终止性：格子高度有限（8×槽数）、meet 只减 ⇒ 单调 + worklist 必收敛（实测 2.5 s Python）。
+    //   · 站点事实按**不动点的 IN** 记（与参照实现同口径）。
+    //   ★ 这一段**不**挂 `self_ok` / `structured`：事实表只回答"寄存器里装的是哪个槽"，
+    //     热点 `0x412496` 所在单元即使 S7 降级也必须能记到（判据 = must 格本身）。
+    //   ★ X：与 `ret_esp_unknown` 的不动点**无关**（它不读 esp），⇒ 收敛之后只跑一次。
+    for (const GenComponent& c : comps) {
         {
             std::map<std::uint32_t, std::vector<std::uint32_t>> mg_succ;
             std::map<std::uint32_t, std::vector<std::uint32_t>> mg_pred;
@@ -875,24 +1053,25 @@ StructResult analyzeStructure(const std::vector<GenComponent>& comps,
                 }
             }
         }
+    }
 
-        if (self_ok) {
-            ++st.self_ok;
-        } else {
-            ++st.downgraded_self;
-            self_reason[c.root] = why;
-            out.reason_ea[c.root] = why_ea;
-            switch (why) {
-                case StructReason::VarStack: ++st.reason_varstack; break;
-                case StructReason::ReturnSlotWrite: ++st.reason_return_slot; break;
-                case StructReason::IndirectCall: ++st.reason_indirect_call; break;
-                case StructReason::DynamicReturn: ++st.reason_dynamic_ret; break;
-                case StructReason::UnknownCallee: ++st.reason_unknown_callee; break;
-                default: break;
-            }
+    // ---- ②-c 读数：自身分析的汇总（收敛后算一次；OFF 档数值与今天相同）----
+    st.functions = comps.size();
+    st.downgraded_self = self_reason.size();
+    st.self_ok = comps.size() - st.downgraded_self;
+    for (const auto& kv : self_reason) {
+        switch (kv.second) {
+            case StructReason::VarStack: ++st.reason_varstack; break;
+            case StructReason::ReturnSlotWrite: ++st.reason_return_slot; break;
+            case StructReason::IndirectCall: ++st.reason_indirect_call; break;
+            case StructReason::DynamicReturn: ++st.reason_dynamic_ret; break;
+            case StructReason::UnknownCallee: ++st.reason_unknown_callee; break;
+            default: break;
         }
+    }
 
-        // ---- ②-c 站点读数（判据不需要，但覆盖率要按**发射形状**给出；只数一次，⛔ 不放在数据流里）----
+    // ---- ②-d 站点读数（判据不需要，但覆盖率要按**发射形状**给出；只数一次，⛔ 不放在数据流里）----
+    for (const GenComponent& c : comps) {
         for (const auto& kv : c.blocks) {
             for (const Insn& in : kv.second.insns) {
                 if (in.op == Op::Ret) {

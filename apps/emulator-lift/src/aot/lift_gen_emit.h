@@ -189,6 +189,28 @@ struct GenStructure {
     //   · `--no-shim-direct` / `--no-shim-import` / `--no-s7` ⇒ 空（生成物与今天逐字节相同）；
     //   · 发射器只在这些下标对应的**绝对槽**分支发 `@lift_peek_direct`，其余仍发 `@lift_shim_import`。
     std::set<std::uint32_t> peek_direct_imports;
+    // =================================================================================
+    // ★ X（REQ-01M8N2437D0YK0S3YMR0PCQCSP / 编译期开关 `LIFT_S7_RUNTIME_GUARD`）
+    //
+    //   语义：`ret` 处 guest esp 静态**未知**的单元（`ret_esp_unknown`）也允许进 `structured`，
+    //   代价是**每一个**宿主 `call` 到它的站点都要在运行期验证
+    //     `%r == resume` ∧ `%st.esp == 调用前 %st.esp + C_expected`；
+    //   验证失败 ⇒ 走**今天同一条** `ret i32 %r`（派发 / 上抛），逐位等价。
+    //   ⛔ 没有 `C_expected` 的站点**不许**发宿主 call ⇒ 发今天的 `ret i32 <target>`。
+    //
+    //   OFF（缺省）：下面四个字段恒为空 / false ⇒ 发射器一行行为都不变（8 份 `.ll` 逐字节相同）。
+    // =================================================================================
+    bool runtime_guard = false;  // ON ⇒ 按下面两张表发守卫、并按 checkpoint 发回边检查
+    // 单元根 ⇒ 它的某个 `ret` 在 esp 未知处退出（**必须**在调用点带守卫）。
+    std::set<std::uint32_t> ret_esp_unknown;
+    // 站点 EA（`call` 那条指令的 EA）→ 该次 call 返回后 guest esp 的**增量**（= `C_expected`）。
+    std::map<std::uint32_t, std::int32_t> guarded_call_sites;
+    // ★ 周期职责：结构化单元里"能被反复走到、且不回 trampoline"的回边（CFG 的后边）上，
+    //   每 `checkpoint_stride` 条 guest 指令 yield 一次（`ret i32 <回边目标 EA>`）⇒ 让
+    //   trampoline 跑它的 stop / time-limit / winmm / present / 控制层那一套。
+    //   ⛔ 判据是**按 CFG 的通用规则**（DFS 后边），不是某个 EA 的常量。
+    bool periodic_checkpoint = false;
+    std::uint32_t checkpoint_stride = 4096;  // 与 `aot_run.cpp` 的 `kCheckStride` 同量级
 };
 
 struct GenEmitStats {
@@ -298,6 +320,10 @@ struct GenEmitStats {
     std::uint64_t s7_tail_calls = 0;      // 所有**真** `tail call` 站点（jmp 尾调用 + 间接 jmp 的 lift_dyn）
     // ★ 脚本派发点注入的宿主钩子（`aot_hook_ea.h` 的 3 个 EA）：本数按**站点**计（应为 3）。
     std::uint64_t s7_instr_hook_sites = 0;
+    // ★ X（`LIFT_S7_RUNTIME_GUARD=ON`）的发射读数（⛔ OFF 档恒 0 ⇒ 头部注释逐字节不变）。
+    std::uint64_t s7_guard_sites = 0;       // 真发了 ESP 守卫的宿主 `call` 站点
+    std::uint64_t s7_guard_fallback = 0;    // callee 的 ret esp 未知、但站点没有 C_expected ⇒ 回退派发
+    std::uint64_t s7_checkpoint_edges = 0;  // 回边 checkpoint 站点（每个发一次"每 K 条 yield"检查）
     bool used_lift_dyn = false;
     bool used_instr_hook = false;
     bool used_lift_shim_import = false;  // ★ B2′：决定发不发 `declare i32 @lift_shim_import(i32, i32, ptr, ptr)`
