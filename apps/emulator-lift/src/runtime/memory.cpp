@@ -25,9 +25,27 @@
 #endif
 #include <windows.h>
 #else
+// ★ 宿主 fault 的栈回溯：只取**原始 PC**（`backtrace`），⛔ 不在 handler 里 `backtrace_symbols`
+//   （会 malloc）。mac / Linux / FreeBSD 都有 <execinfo.h>；没有的平台退化到 PC/LR/SP/FP。
+#if defined(__APPLE__) || defined(__linux__) || defined(__FreeBSD__)
+#define LIFT_HOST_BACKTRACE 1
+#include <execinfo.h>
+#endif
 #include <signal.h>
 #include <sys/mman.h>
 #include <unistd.h>
+// ★ macOS 的 <ucontext.h> 是 XSI 遗留接口：不定义 `_XOPEN_SOURCE` 就 #error。
+//   只包住**这一个头**：全局定义会关掉 Darwin 的 BSD 扩展 ⇒ `MAP_ANONYMOUS` / `madvise` /
+//   `MADV_DONTNEED` 立刻变成未声明（实测）。前面的 <sys/mman.h> / <unistd.h> 必须保持原样。
+#if defined(__APPLE__) && !defined(_XOPEN_SOURCE)
+#define _XOPEN_SOURCE 600
+#define LIFT_UNDEF_XOPEN_SOURCE 1
+#endif
+#include <ucontext.h>
+#if defined(LIFT_UNDEF_XOPEN_SOURCE)
+#undef _XOPEN_SOURCE
+#undef LIFT_UNDEF_XOPEN_SOURCE
+#endif
 #endif
 
 namespace lift {
@@ -729,11 +747,59 @@ bool inGuestSpace(const void* guest_base, std::uintptr_t fault_addr) {
 }
 
 // ---------------------------------------------------------------------------------------
+// 宿主 fault 的 `host ctx` 块：**只追加**（既有 why / host addr / guest range / last guest 四行逐字不变）。
+// ★ 数据源是 POSIX 信号上下文（见 memory.h 的 `HostFaultCtx`）；Windows 传 nullptr ⇒ 一条也不打。
+// ★ 这里只 fprintf（零分配）⇒ 可以在信号上下文里调用。
+// ---------------------------------------------------------------------------------------
+namespace {
+
+void printHostFaultCtx(const HostFaultCtx* ctx) {
+    if (ctx == nullptr) return;  // Windows / 其它没有信号上下文的入口：输出逐字不变
+    if (!ctx->available) {
+        std::fprintf(stderr, "  host ctx   : 不可用（%s）\n",
+                     ctx->why != nullptr ? ctx->why : "未登记原因");
+        return;
+    }
+    std::fprintf(stderr, "  host ctx   : POSIX 信号上下文（原始宿主地址，离线用 atos 解）\n");
+    std::fprintf(stderr, "  host pc    : 0x%016llX\n", static_cast<unsigned long long>(ctx->pc));
+    if (ctx->lr_available) {
+        std::fprintf(stderr, "  host lr    : 0x%016llX\n", static_cast<unsigned long long>(ctx->lr));
+    } else {
+        std::fprintf(stderr, "  host lr    : (不可用：%s)\n",
+                     ctx->lr_why != nullptr ? ctx->lr_why : "未登记原因");
+    }
+    std::fprintf(stderr, "  host sp/fp : 0x%016llX / 0x%016llX\n",
+                 static_cast<unsigned long long>(ctx->sp),
+                 static_cast<unsigned long long>(ctx->fp));
+    if (ctx->x_available) {
+        std::fputs("  host x0..x7:", stderr);
+        for (int i = 0; i < 8; ++i) {
+            std::fprintf(stderr, " 0x%016llX", static_cast<unsigned long long>(ctx->x[i]));
+        }
+        std::fputc('\n', stderr);
+    } else {
+        std::fprintf(stderr, "  host x0..x7: (不可用：%s)\n",
+                     ctx->x_why != nullptr ? ctx->x_why : "未登记原因");
+    }
+    if (ctx->bt_available && ctx->bt_count > 0) {
+        std::fputs("  host bt    :", stderr);
+        const int n = ctx->bt_count < HostFaultCtx::kMaxBt ? ctx->bt_count : HostFaultCtx::kMaxBt;
+        for (int i = 0; i < n; ++i) std::fprintf(stderr, " %p", ctx->bt[i]);
+        std::fputc('\n', stderr);
+    } else {
+        std::fprintf(stderr, "  host bt    : (backtrace 不可用：%s)\n",
+                     ctx->bt_why != nullptr ? ctx->bt_why : "未登记原因");
+    }
+}
+
+}  // namespace
+
+// ---------------------------------------------------------------------------------------
 // 宿主 fault：**不是** guest 访存引起的（异常地址不在 guest 空间）⇒ 换一份诊断 + 不同的退出码。
 // ★ 判据见 inGuestSpace；这里刻意**不打** `access     :` 行（那是 guest fault 的行，打了就会把
 //   排查方向带回上一条无关的 guest 指令）；最近一次 guest 访存只作附注，并显式标注可能无关。
 // ---------------------------------------------------------------------------------------
-[[noreturn]] void hostFault(std::uintptr_t fault_addr, const char* why) {
+[[noreturn]] void hostFault(std::uintptr_t fault_addr, const char* why, const HostFaultCtx* ctx) {
     std::fprintf(stderr, "\n=== host fault（宿主自身的异常，不是 guest 访存）===\n");
     std::fprintf(stderr, "  why        : %s\n", why ? why : "(unspecified)");
     std::fprintf(stderr, "  host addr  : 0x%llX\n", static_cast<unsigned long long>(fault_addr));
@@ -750,6 +816,8 @@ bool inGuestSpace(const void* guest_base, std::uintptr_t fault_addr) {
                      "  last guest : %s 0x%08X  size=%u  ← **最近一次** guest 访存，与本次 fault 可能无关\n",
                      g_access.write ? "WRITE" : "READ", g_access.ea, static_cast<unsigned>(g_access.size));
     }
+    // ★ 只追加：POSIX 信号上下文（PC / LR / SP / FP / x0-x7 / 原始返回地址）。
+    printHostFaultCtx(ctx);
     std::fflush(nullptr);
     restoreConsoleUtf8();
     // ★ 4 而不是 3：`3` 是 guest fault 的判据（有测试与人工排查都靠它区分）；也不 return 给平台
@@ -889,7 +957,78 @@ void platformRelease(void* base) { ::VirtualFree(base, 0, MEM_RELEASE); }
 #else  // POSIX
 
 namespace {
-void segvHandler(int sig, siginfo_t* info, void*) {
+
+// ★ 信号上下文 → POD（只读，不分配）。平台字段差异全在这里；⛔ 不编 0：
+//   拿不到的字段留 `available=false` / 静态 `why`，打印时如实写"不可用"。
+// ★ `backtrace()` 在信号栈上取**原始 PC**；⛔ 不调 `backtrace_symbols`（会 malloc）。
+void captureHostFaultCtx(void* ucontext, HostFaultCtx* out) {
+    if (out == nullptr) return;
+    if (ucontext == nullptr) {
+        out->why = "SIGSEGV handler 未拿到 ucontext（第三个参数为空）";
+        return;
+    }
+    const auto* const uc = static_cast<const ucontext_t*>(ucontext);
+#if defined(__APPLE__) && defined(__aarch64__)
+    // Apple arm64：`uc_mcontext` 是指针，寄存器在 `__ss`（`__darwin_arm_thread_state64`）。
+    const auto& ss = uc->uc_mcontext->__ss;
+    out->available = true;
+    out->why = nullptr;
+    out->pc = ss.__pc;
+    out->lr = ss.__lr;
+    out->sp = ss.__sp;
+    out->fp = ss.__fp;
+    for (int i = 0; i < 8; ++i) out->x[i] = ss.__x[i];
+#elif defined(__APPLE__) && defined(__x86_64__)
+    const auto& ss = uc->uc_mcontext->__ss;
+    out->available = true;
+    out->why = nullptr;
+    out->pc = ss.__rip;
+    out->sp = ss.__rsp;
+    out->fp = ss.__rbp;
+    // x86_64 没有 LR：返回地址在栈顶，但信号上下文里不能保证 `[sp]` 可读 ⇒ 如实标不可用。
+    out->lr_available = false;
+    out->lr_why = "x86_64 没有 LR 寄存器（返回地址在栈上；见 host bt）";
+    out->x_available = false;
+    out->x_why = "x86_64 没有 x0-x7（见 host bt）";
+#elif defined(__linux__) && defined(__aarch64__)
+    const auto& mc = uc->uc_mcontext;
+    out->available = true;
+    out->why = nullptr;
+    out->pc = mc.pc;
+    out->sp = mc.sp;
+    out->lr = mc.regs[30];
+    out->fp = mc.regs[29];
+    for (int i = 0; i < 8; ++i) out->x[i] = mc.regs[i];
+#elif defined(__linux__) && defined(__x86_64__)
+    const auto& mc = uc->uc_mcontext;
+    out->available = true;
+    out->why = nullptr;
+    out->pc = static_cast<std::uint64_t>(mc.gregs[REG_RIP]);
+    out->sp = static_cast<std::uint64_t>(mc.gregs[REG_RSP]);
+    out->fp = static_cast<std::uint64_t>(mc.gregs[REG_RBP]);
+    out->lr_available = false;
+    out->lr_why = "x86_64 没有 LR 寄存器（返回地址在栈上；见 host bt）";
+    out->x_available = false;
+    out->x_why = "x86_64 没有 x0-x7（见 host bt）";
+#else
+    out->why = "未接该 POSIX 宿主架构的 ucontext 字段（只接了 mac arm64 / mac x86_64 / "
+               "linux aarch64 / linux x86_64）";
+#endif
+#if defined(LIFT_HOST_BACKTRACE)
+    const int n = ::backtrace(out->bt, HostFaultCtx::kMaxBt);
+    if (n > 0) {
+        out->bt_available = true;
+        out->bt_why = nullptr;
+        out->bt_count = n < HostFaultCtx::kMaxBt ? n : HostFaultCtx::kMaxBt;
+    } else {
+        out->bt_why = "backtrace() 返回 0";
+    }
+#else
+    out->bt_why = "本平台没有 <execinfo.h>";
+#endif
+}
+
+void segvHandler(int sig, siginfo_t* info, void* ucontext) {
     (void)sig;
     const std::uintptr_t fault_addr = info ? reinterpret_cast<std::uintptr_t>(info->si_addr) : 0;
     // ★ 归因看**异常地址**（与 Windows 同一条判据 inGuestSpace），不看 `g_access`（宿主 AV 时那是陈旧值）。
@@ -911,7 +1050,10 @@ void segvHandler(int sig, siginfo_t* info, void*) {
     // ⛔ 不 return（返回会回到同一条 fault 指令 ⇒ 无限重入）。
     std::snprintf(why, sizeof(why), "SIGSEGV @ host %p（不在 guest 空间）",
                   reinterpret_cast<const void*>(fault_addr));
-    hostFault(fault_addr, why);
+    // ★ 只有这里取 ucontext（guest 分支的文本逐字不变）；取不到 ⇒ available=false + 静态原因。
+    HostFaultCtx ctx;
+    captureHostFaultCtx(ucontext, &ctx);
+    hostFault(fault_addr, why, &ctx);
 }
 }  // namespace
 

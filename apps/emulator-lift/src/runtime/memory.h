@@ -162,9 +162,37 @@ const char* watchShimName();
 //   宿主 AV 时它可能是完全无关的陈旧值（REQ-01M6JCBYBW8DV0920T28337ACF 的成因）。
 // `guest_base` 为 nullptr（没有预留的 guest 空间）⇒ 一律 false。
 bool inGuestSpace(const void* guest_base, std::uintptr_t fault_addr);
+// ---- 宿主 fault 的**信号上下文**（只有 POSIX 填；Windows 沿用 VEH 的 ContextRecord 诊断）----
+// ★ 为什么需要它：host fault 原先只打 why / addr / range / last guest，**一个栈地址都没有**
+//   ⇒ 事后无从解栈。本结构是 `hostFault` 追加的 `host ctx` 块的数据源（只追加行，⛔ 不动既有四行）。
+// ★ 零分配：`bt` 由 `backtrace()` 在信号上下文里直接填**原始 PC**（最多 32 个）；
+//   ⛔ 在 handler 里不要调 `backtrace_symbols`（它会 malloc）。离线符号化：
+//   `atos -o <binary> -arch arm64 <addr>`。
+// ★ 拿不到 ucontext / 架构字段未接 ⇒ `available=false` + 静态 `why`（⛔ 不编 0）。
+struct HostFaultCtx {
+    static constexpr int kMaxBt = 32;
+    bool available = false;
+    const char* why = "本次路径没有 POSIX ucontext";
+    std::uint64_t pc = 0;
+    std::uint64_t lr = 0;
+    bool lr_available = true;      // x86_64 没有 LR ⇒ false + 静态原因（⛔ 不拿栈顶值冒充）
+    const char* lr_why = nullptr;
+    std::uint64_t sp = 0;
+    std::uint64_t fp = 0;
+    bool x_available = true;       // 非 arm64 没有 x0-x7 ⇒ false + 静态原因
+    const char* x_why = nullptr;
+    std::uint64_t x[8] = {};       // arm64: x0..x7
+    bool bt_available = false;
+    const char* bt_why = "backtrace() 未调用";
+    int bt_count = 0;
+    void* bt[kMaxBt] = {};         // 原始返回地址（backtrace 的调用点起算）
+};
+
 // 宿主自身的 fault：打印**与 guest fault 不同**的诊断（不含 `access     :` 行），`_Exit(4)`。
 // ★ 退出码 4 与 guest fault 的 3 区分开；最近一次 guest 访存只作"可能无关"的附注打印。
-[[noreturn]] void hostFault(std::uintptr_t fault_addr, const char* why);
+// ★ `ctx != nullptr` ⇒ 在 `last guest` 行之后**追加** `host ctx` 块（POSIX 信号上下文）；
+//   Windows 分支传 nullptr ⇒ 输出逐字不变。⛔ 这不是第二套 fault 诊断：宿主 fault 的唯一出口仍是这里。
+[[noreturn]] void hostFault(std::uintptr_t fault_addr, const char* why, const HostFaultCtx* ctx = nullptr);
 
 // 打印一条区域表（诊断 / 报告用）
 void dumpRegions(const std::vector<Region>& regions, std::FILE* out);

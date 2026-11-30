@@ -848,6 +848,12 @@ int main(int argc, char** argv) {
     LIFT_CHECK(host.stderr_text.find("access     :") == std::string::npos);  // ★ 陈旧 g_access 不许冒充本次 fault
     // 附注：那条"最近 guest 访存"确实被弄脏过（否则本用例证明不了"陈旧值不会冒充"）
     LIFT_CHECK(host.stderr_text.find("0x00401000") != std::string::npos);
+    // ★ 只追加：host ctx 块必须真的带上 PC / SP / 原始返回地址（这是"下一次 crash 能解栈"的判据）。
+    //   ⛔ 不断言具体地址值（那是每次运行都变的状态）；只钉"行在、且带地址"。
+    LIFT_CHECK(host.stderr_text.find("host ctx   : POSIX") != std::string::npos);
+    LIFT_CHECK(host.stderr_text.find("host pc    : 0x") != std::string::npos);
+    LIFT_CHECK(host.stderr_text.find("host sp/fp : 0x") != std::string::npos);
+    LIFT_CHECK(host.stderr_text.find("host bt    :") != std::string::npos);
 
     // ③ 反向：guest fault 仍是 guest fault（EA / 宽度 / 方向 + 退出码 3 都不回退）
     g_current_case = "guest-fault-still-guest";
