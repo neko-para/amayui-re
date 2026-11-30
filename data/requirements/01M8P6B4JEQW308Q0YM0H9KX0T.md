@@ -2,8 +2,9 @@
 
 - id: REQ-01M8P6B4JEQW308Q0YM0H9KX0T
 - type: req
-- status: doing
+- status: done
 - parent: REQ-01M7JHSEZVMYB4XHEN32V7V6HJ
+- verify: apps/emulator-lift/tests/lift_shim_import.cpp#lift-shim-import/peek-direct-fault
 - tags: [aot, performance, shim]
 
 ## 一句话
