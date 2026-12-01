@@ -64,8 +64,9 @@ S7 的传递闭包对**没有 guest `ret`** 的单元做了一次多余的传染
 
 ## 2026-12-01 回退（crash 归因中）
 
-`BUG · no-ret 缺省 ON 后 host fault`（`REQ-01M8R3ETJ451FNDEFPGP4VB2M6`）：
-用户 `out-user` 13:59 构建出现 host SIGSEGV，PC/LR 落在数据段，疑似 no-ret 把“能被宿主 call 但会
-`ret i32` 派发出去”的单元标成 structured，导致 caller 宿主帧不被收回。已把 `lift-gen` 的
-`Options::noret_relax` 缺省回退 **OFF**；ON 仍可用 `--noret-relax`。修复 `host_callable` 判据并
-复现/对照 OFF 后，再翻缺省 ON。
+`BUG · host fault`（`REQ-01M8R3ETJ451FNDEFPGP4VB2M6`）：用户 `out-user` 13:59 出现 host SIGSEGV。
+起初疑似 no-ret host-call 帧泄漏，已把 `Options::noret_relax` 缺省**暂回退 OFF** 作为止血。
+**2026-12-01 独立复核（`noret-safety`）排除了 no-ret**：5,312 个 lifted-call 站点 0 个缺 `icmp`，
+caller 帧必被 `emitCallReturnCheck` 收回；崩溃栈是 `GuestHeap::alloc`（dshow `continueChain`），
+无 `_lift_cc_*` 帧。⇒ 等 `crash-symbolize` 确认 ASLR slide 后，把缺省恢复 **ON**；
+`host_callable` 只作为未来安全边际（代价 27.6% 宿主 call 站点、收益 0，不优先）。

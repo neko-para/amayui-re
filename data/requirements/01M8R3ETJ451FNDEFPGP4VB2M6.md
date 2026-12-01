@@ -53,3 +53,27 @@ ON 仍可用 `--noret-relax`。用户重建 `out-user` 后不会再默认带这�
 4. 修复方向：引入 **host_callable**（或类似）判据 —— no-ret 单元可以 `structured` 用于自己的调用点，
    但只有“所有出口都是 tail call / 不派发出去”的单元才允许被宿主 `call`；否则调用点保持 `ret i32`。
    或以 per-site 返回检查/帧恢复替代 all-or-nothing。
+
+## 2026-12-01 14:xx · no-ret 排除（`noret-safety`，独立复核）
+
+- **【事实】** 宿主 `call` 之后**永远**紧跟 `icmp eq` + `br`：非 resume ⇒ `s7_esc: ret i32 %r`，
+  resume ⇒ `br bb_<resume>`；ON 生成物 5,312 个 “调用 lifted 函数”站点 **0 个缺 `icmp`**（4,017 个
+  `@lift_cc_*`）。⇒ caller 宿主帧**会被**收回，之前的“帧泄漏”假设不成立。
+- **【事实】** `out-user/aot/lift_aot.part00.ll` 与 `gen-on` 的 part00 **sha256 相同**（`39eb4374…`）
+  ⇒ 13:59 的 out-user 编的确实是 no-ret ON 的 IR；`4122E0` 的 29 个宿主 call 里 7 个目标无 guest-ret
+  （`444350`/`441E10`/`447810`/`4034F0`/`418E30`/`5C3360`/`5C3366`），链 `4122E0:164312 → 444350 → ret i32 0x445CEF`
+  的**帧账是平的**，与 OFF 逐位相同，只多派发。
+- **【推断】** 崩溃 PC/LR 先减 ASLR slide：用“返回地址前一条必须是 `bl`”拟合，`0..32 MB / 16 KB`
+  唯一拟合 **`0xE28000`**（7/9；bt[0..1] = `captureHostFaultCtx ← segvHandler`）。减掉后：
+  - `pc 0x100075A54 = lift::GuestHeap::alloc+0x150`，`ldr x12,[x12]`，`x12=0x6925A`；
+  - 栈：`GuestHeap::alloc ← dshow::Graph::continueChain+0xCEC ← std::function<…invokeGuest…> ←
+    GuestCallStack::resume ← AotHost::pumpSyntheticEas ← AotHost::run ← _main`；
+  - 调用点 `0x100132B5C: bl GuestHeap::alloc` ⇒ `graph.cpp:738 read_buf_ = cpu_.heap->alloc(bytes,false)`。
+- **⇒ 崩溃归因改为宿主 `GuestHeap::blocks_`（`std::map`）节点指针被写坏**，不是 no-ret；
+  栈上**没有 `_lift_cc_*` 帧**；guest 写经 `%mem`，起点 `0x300000000`，写不到宿主容器。
+  旁证：11-30 11:02 的 out-user（**no-ret 之前**）已报过 `host 0x0`。
+## 下一步（堆损坏）
+1. 等 `crash-symbolize` 独立确认 slide/PC；若一致，恢复 no-ret 缺省 ON（崩溃与它无关）。
+2. 找 `blocks_` 的第一次越界写：`--assert-guest-token` + `blocks_` 一致性自检 / TSan / guard page；
+   重点 `graph.cpp:738` 的 `read_buf_` 大小与 `GuestHeap` 的 alloc/free 配对。
+3. 需要用户补：崩溃时的 **save / 操作**（dshow `continueChain` 暗示视频/播放链）；否则只能静态。
