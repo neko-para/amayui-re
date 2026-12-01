@@ -4932,6 +4932,52 @@ const MUTATIONS = [
       'Peek direct 的站点选择被跳过（所有绝对槽都发 @lift_peek_direct）⇒ ' +
       'lift-shim-import-reg/peek-direct-ir-hit / -ir-off 红',
   },
+  // ── GPR 回填活性过滤（2026-12-01 / REQ-01M8RBYJ8JS54DCEJHEKD0M6E9 阶段 1）：8/16 位 partial 写当整写 ──
+  //   ★ 这一类错长什么样：`gprWriteDest` 把 8/16 位写（`mov al,1` / `mov ax,…`）当成"整 32 位覆写"
+  //     ⇒ `gprRWOf` 的 `write` 含该槽、`read` 不含 ⇒ 目标块"先写后读"（其实旧值必须保留）被判成
+  //     入口值死 ⇒ 前驱不再回填 EAX。目标块读到的高 24 位是**上上个块**的旧值。
+  //   ★ 为什么运行期指纹抓不住：只在走过该路径、且目标块真的读旧高位时才分叉；冷路径整帧全绿。
+  //     能红的只有 IR 形状：`lift-gpr-live-flush` 的 "B：partial 写（mov al,1）必须仍回填 EAX"。
+  {
+    file: 'apps/emulator-lift/src/aot/lift_gen_emit.cpp',
+    from:
+      '    } else if (spec.cls == lift::RegClass::Gpr8 || spec.cls == lift::RegClass::Gpr16) {\n' +
+      '        rw->read = static_cast<std::uint8_t>(rw->read | (1u << spec.index));',
+    to:
+      '    } else if (spec.cls == lift::RegClass::Gpr8 || spec.cls == lift::RegClass::Gpr16) {\n' +
+      '        rw->write = static_cast<std::uint8_t>(rw->write | (1u << spec.index));  // 变异：partial 写当整写',
+    guard: 'ctest:lift-gpr-live-flush',
+    ctest: 'lift-gpr-live-flush',
+    buildDir: 'apps/emulator-lift/out',
+    buildTarget: 'lift-gpr-live-flush',
+    what:
+      '把 `gprRWOf` 的 8/16 位 partial 写从"算 read（保留旧值）"改成"算整写" ⇒ ' +
+      '`lift-gpr-live-flush` 当场红：**生成期硬检查先**点名 `edge 401000 -> 401100 slot=0 (eax)`' +
+      '（B 用例的 `emitModule` 返回 false），断言的期望值不变（B：OFF={EAX} / ON={EAX}）。' +
+      '同类错会让目标块读到旧的高 24 位，而运行期指纹只在冷路径分叉时才看得见',
+  },
+  // ── GPR 回填活性过滤（2026-12-01 · 复审 R1 修复）：入口判据退回 `all_entries`（漏 D21 case） ──
+  //   ★ 这一类错长什么样：§4-2/§4-3 的入口判据（GPR deny + liveness seed）用 `all_entries`
+  //     而不是**派发入口集**（`components` 的 `entries` 并集）。D21 跳表把某个已发射块首加进
+  //     `comp.entries`（switch case）但故意不加进 `all_entries` ⇒ 该 case 的前驱回填被过滤，
+  //     目标从 trampoline 直接进来时读到旧寄存器。真闭包上有 2 条这样的边（43AC00→43AC69、
+  //     4D7871→4D7880）；能红的只有 IR 形状：`lift-gpr-live-flush` 的 H 用例。
+  {
+    file: 'apps/emulator-lift/src/aot/lift_gen_emit.cpp',
+    from:
+      '    std::set<std::uint32_t> gpr_entries = entry_set;\n' +
+      '    for (const GenComponent& c : components) gpr_entries.insert(c.entries.begin(), c.entries.end());',
+    to:
+      '    std::set<std::uint32_t> gpr_entries = entry_set;  // 变异：GPR 入口判据退回 all_entries（漏 D21 case）',
+    guard: 'ctest:lift-gpr-live-flush',
+    ctest: 'lift-gpr-live-flush',
+    buildDir: 'apps/emulator-lift/out',
+    buildTarget: 'lift-gpr-live-flush',
+    what:
+      '把 GPR 回填的入口判据从**派发入口集**（含 D21 跳表 case）退回 `all_entries` ⇒ ' +
+      '`lift-gpr-live-flush` 的 H 用例当场红：`H: ON={} != 期望 {EAX}`（D21 case 目标的前驱 ' +
+      'EAX 回填被静默省掉）。F 用例覆盖不到这个分裂（那里 `entries == comp.entries`）',
+  },
 ];
 
 let mutationRunSeq = 0;

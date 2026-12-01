@@ -346,6 +346,20 @@ struct GenIrTarget {
     //   `[S7 结构翻译]` / `[EFLAGS 活性]` 两条 stderr 汇总）。这两条读数**同一份内容**也写在 `.ll`
     //   头部注释里 ⇒ quiet 下不丢信息；⛔ 判据 / 产物字节一个都不动。缺省 false = 输出逐字不变。
     bool quiet = false;
+    // =================================================================================
+    // ★ `--gpr-live-flush`（`lift-gen`，**缺省 false**；CMake `LIFT_AOT_GPR_LIVE_FLUSH`，缺省 OFF）：
+    //   内部 `br` / `jcc` / 单元内 `jmp` 的块出口 `%st` 回填按**目标块的 GPR live_in** 过滤。
+    //   live_in(B) 的 bit i = GPR i 的旧值在 B 的入口还活着（从 `comp_.blocks` 的 `Insn` 走
+    //   use/def 不动点算；⛔ 不从 `.ll` 文本反推）。**不在** live_in 里的槽 ⇒ 前驱的 store 是死值。
+    //   保守边界（§4 的 11 条）**一律仍全量回填**：component 入口 / 多入口 case / 宿主调用前 /
+    //   两种 `ret i32` / 间接控制流 / SEH / shim 续延 / dropped / intrinsic 根 / 钩子 / shim 桩。
+    //   ★ false ⇒ 产物与今天**逐字节相同**（所有 `flushRegs` 走缺省 mask = 0xFF）。
+    //   ★ true 只允许少 `store i32 …, ptr %tN, align 4` 行：GEP / 临时编号 / `#0` / 头注释一律不动
+    //     （守卫 `tests/lift_gpr_live_flush.cpp` 断言"删掉这些 store 行后 OFF/ON 逐字节相同"）。
+    bool gpr_live_flush = false;
+    // ★ `--gpr-live-stats`（**缺省 false**）：只算并打印 GPR 活性统计（每 component + 全量的
+    //   可省 store 条数 / 按边类型分档 / 边界挡下的条数）。**不改一个字节 IR**（不打开回填过滤）。
+    bool gpr_live_stats = false;
     // 两个都非空才发属性（见上：任一为空 ⇒ 今天的字节）。
     bool empty() const { return cpu.empty() || features.empty(); }
 };

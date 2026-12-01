@@ -68,6 +68,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <initializer_list>
 #include <string>
@@ -258,6 +259,257 @@ const char* unsupportedReasonOf(const Insn& in) {
         }
     }
     return nullptr;
+}
+
+// =====================================================================================
+// GPR 活性 / 回填过滤（`--gpr-live-flush` / `--gpr-live-stats`）
+// =====================================================================================
+// ★ 一条指令对 8 个 GPR 的**保守**读 / 写分类（⛔ 只服务"目标块的块入口值是否还活着"，
+//   不参与任何发射语义）：
+//   · `read`  = 这条指令**可能**读该槽的旧值 —— 含 8/16 位 partial 写（它必须保留其余位）；
+//   · `write` = 这条指令**确定**把整个 32 位寄存器覆写成与原值无关的值。
+//   ⛔ 不确定 ⇒ `read = 0xFF` / `write = 0`：漏算读会让 kill 偏大，而 kill 偏大 = **静默少写
+//     `%st`**（目标块读到上上个块的值）；多算读只少省几条 store（可测的收益损失，不是语义错）。
+// ★ 宿主调用（`lift_one` / `lift_dyn` / `lift_cc_*` / shim / `lift_rep_bulk` / `lift_x87_sem` /
+//   `lift_stop`）会把 `%st` 整份交给宿主 ⇒ 一律"读全部"（见 `gprRWOf` 的三个入口）。
+struct GprRW {
+    std::uint8_t read = 0;
+    std::uint8_t write = 0;
+};
+
+void gprReadReg(GprRW* rw, lift::Reg reg) {
+    const lift::RegSpec spec = lift::regSpec(reg);
+    if (spec.cls == lift::RegClass::Gpr8 || spec.cls == lift::RegClass::Gpr16 ||
+        spec.cls == lift::RegClass::Gpr32)
+        rw->read = static_cast<std::uint8_t>(rw->read | (1u << spec.index));
+}
+
+void gprReadMem(GprRW* rw, const lift::MemOperand& m) {
+    if (m.base != lift::Reg::None) gprReadReg(rw, m.base);
+    if (m.index != lift::Reg::None) gprReadReg(rw, m.index);
+}
+
+void gprReadOperand(GprRW* rw, const lift::Operand& op) {
+    if (op.kind == OpKind::Reg) gprReadReg(rw, op.reg);
+    else if (op.kind == OpKind::Mem) gprReadMem(rw, op.mem);
+}
+
+// 目的操作数：32 位寄存器整写 ⇒ `write`；8/16 位 partial 写 ⇒ `read`（旧值必须保留）；
+// 内存目的 ⇒ 只读地址计算用的 base/index。段 / x87 / XMM 不影响 GPR。
+void gprWriteDest(GprRW* rw, const lift::Operand& op) {
+    if (op.kind == OpKind::Mem) {
+        gprReadMem(rw, op.mem);
+        return;
+    }
+    if (op.kind != OpKind::Reg) return;
+    const lift::RegSpec spec = lift::regSpec(op.reg);
+    if (spec.cls == lift::RegClass::Gpr32) {
+        // 16 位前缀在解码器里已经把 Reg 归一成 AX/…；这里再核一次操作数宽度（防御未来变化）。
+        if (op.size == 0 || op.size == 4)
+            rw->write = static_cast<std::uint8_t>(rw->write | (1u << spec.index));
+        else
+            rw->read = static_cast<std::uint8_t>(rw->read | (1u << spec.index));
+    } else if (spec.cls == lift::RegClass::Gpr8 || spec.cls == lift::RegClass::Gpr16) {
+        rw->read = static_cast<std::uint8_t>(rw->read | (1u << spec.index));
+    }
+}
+
+// x87 的"宿主 helper"族（`emitX87HelperCall`）：调用前 `syncBeforeHostCall()` 把整个 `%st` 交出去
+// ⇒ 与 `lift_one` 同一个口径（读全部）。判据 = `emitX87` 的 helper 分支（唯一一份）。
+bool gprX87HelperOp(Op op) {
+    switch (op) {
+        case Op::Fsin:
+        case Op::Fcos:
+        case Op::Fsincos:
+        case Op::Fptan:
+        case Op::Fpatan:
+        case Op::Fyl2x:
+        case Op::Fyl2xp1:
+        case Op::F2xm1:
+        case Op::Fscale:
+        case Op::Fprem:
+        case Op::Fprem1:
+        case Op::Fxtract:
+        case Op::Fxam: return true;
+        default: return false;
+    }
+}
+
+GprRW gprRWOf(const Insn& in) {
+    GprRW rw;
+    constexpr std::uint8_t kAllGpr = 0xFFu;
+    // `lift_one` 站点 = 宿主调用：解释器整份回读 / 读 GPR ⇒ 读全部、不算任何写。
+    if (unsupportedReasonOf(in) != nullptr) {
+        rw.read = kAllGpr;
+        return rw;
+    }
+    if (gprX87HelperOp(in.op)) {
+        rw.read = kAllGpr;
+        return rw;
+    }
+    switch (in.op) {
+        // ---- 纯写目的（kill 的主要来源）----
+        case Op::Mov:
+        case Op::Movzx:
+        case Op::Movsx:
+        case Op::Lea:
+            gprReadOperand(&rw, in.op1());
+            gprWriteDest(&rw, in.op0());
+            return rw;
+        case Op::Pop:
+            rw.read = static_cast<std::uint8_t>(rw.read | (1u << lift::kEsp));
+            gprWriteDest(&rw, in.op0());
+            return rw;
+        // ---- 读 / 读-改-写 / 条件写：旧值一定被读 ⇒ 绝不进 kill ----
+        case Op::Push:
+            rw.read = static_cast<std::uint8_t>(rw.read | (1u << lift::kEsp));
+            gprReadOperand(&rw, in.op0());
+            return rw;
+        case Op::Pushad:
+        case Op::Popad:
+            rw.read = kAllGpr;  // esp 与全部 GPR 都可能被读（整份覆写也不当 kill：保守）
+            return rw;
+        case Op::Pushfd:
+        case Op::Popfd:
+            rw.read = static_cast<std::uint8_t>(rw.read | (1u << lift::kEsp));
+            return rw;
+        case Op::Xchg:
+        case Op::Xadd:
+            gprReadOperand(&rw, in.op0());
+            gprReadOperand(&rw, in.op1());
+            return rw;
+        case Op::Cmpxchg:
+            rw.read = static_cast<std::uint8_t>(rw.read | (1u << lift::kEax));
+            gprReadOperand(&rw, in.op0());
+            gprReadOperand(&rw, in.op1());
+            return rw;
+        case Op::Add:
+        case Op::Or:
+        case Op::And:
+        case Op::Sub:
+        case Op::Xor:
+        case Op::Cmp:
+        case Op::Test:
+        case Op::Adc:
+        case Op::Sbb:
+        case Op::Inc:
+        case Op::Dec:
+        case Op::Neg:
+        case Op::Not:
+            gprReadOperand(&rw, in.op0());
+            gprReadOperand(&rw, in.op1());
+            return rw;
+        case Op::Shl:
+        case Op::Shr:
+        case Op::Sar:
+        case Op::Rol:
+        case Op::Ror:
+        case Op::Rcl:
+        case Op::Rcr:
+        case Op::Shld:
+        case Op::Shrd:
+            gprReadOperand(&rw, in.op0());
+            gprReadOperand(&rw, in.op1());
+            gprReadOperand(&rw, in.op2());
+            return rw;
+        // ---- 乘除 / 符号扩展：隐式 eax/edx 一律算读（写不算 kill：保守）----
+        case Op::Mul:
+        case Op::Imul:
+            rw.read = static_cast<std::uint8_t>(rw.read | (1u << lift::kEax) | (1u << lift::kEdx));
+            gprReadOperand(&rw, in.op0());
+            gprReadOperand(&rw, in.op1());
+            gprReadOperand(&rw, in.op2());
+            return rw;
+        case Op::Div:
+        case Op::Idiv:
+            // ★ `div/idiv` 是 inline 的，但它的 `#DE` 停在**块中间**发 `ret i32 kLiftHalt`
+            //   （块出口 flush **之前**，见 `emitDivIdiv`）⇒ 本块还没写过的槽会以"未 flush 的旧值"
+            //   到达那个出口。§2.4 的 IR 检查把 `ret` 当观察点 ⇒ 这里必须"读全部"，否则
+            //   `use ∪ (live_out \ def)` 会用**div 之后**的写把入口值错误地判死。
+            rw.read = kAllGpr;
+            return rw;
+        case Op::Cdq:
+            // `cdq` 读 eax、**整写** edx（无 partial）⇒ 唯一可 kill 的隐式整写（§7-5）。
+            rw.read = static_cast<std::uint8_t>(rw.read | (1u << lift::kEax));
+            rw.write = static_cast<std::uint8_t>(rw.write | (1u << lift::kEdx));
+            return rw;
+        case Op::Cwd:
+            // 写 DX（16 位 partial）⇒ 读 eax / edx。
+            rw.read = static_cast<std::uint8_t>(rw.read | (1u << lift::kEax) | (1u << lift::kEdx));
+            return rw;
+        case Op::Cwde:
+        case Op::Cbw:
+            rw.read = static_cast<std::uint8_t>(rw.read | (1u << lift::kEax));
+            return rw;
+        case Op::Bswap:
+            gprReadOperand(&rw, in.op0());
+            return rw;
+        case Op::Bt:
+        case Op::Bts:
+        case Op::Btr:
+        case Op::Btc:
+        case Op::Bsf:
+        case Op::Bsr:
+            gprReadOperand(&rw, in.op0());
+            gprReadOperand(&rw, in.op1());
+            return rw;
+        case Op::Setcc:
+        case Op::Cmovcc:
+            gprReadOperand(&rw, in.op0());  // 条件写 / partial 写：旧值必须保留
+            gprReadOperand(&rw, in.op1());
+            return rw;
+        // ---- 控制流：call 会把当前 GPR 全暴露给被调方；jmp/jcc 只读目标操作数 ----
+        case Op::Call:
+            rw.read = kAllGpr;
+            return rw;
+        case Op::Jmp:
+        case Op::Jcc:
+            gprReadOperand(&rw, in.op0());
+            return rw;
+        case Op::Ret:
+            rw.read = static_cast<std::uint8_t>(rw.read | (1u << lift::kEsp));
+            return rw;
+        case Op::Leave:
+            rw.read = static_cast<std::uint8_t>(rw.read | (1u << lift::kEsp) | (1u << lift::kEbp));
+            return rw;
+        case Op::Nop:
+        case Op::Pause:
+        case Op::Cld:
+        case Op::Std:
+            return rw;
+        case Op::Sahf:
+        case Op::Lahf:
+            rw.read = static_cast<std::uint8_t>(rw.read | (1u << lift::kEax));
+            return rw;
+        case Op::Cpuid:
+            // 读 leaf（eax）/ 子 leaf（ecx）；写 eax/ecx/edx 但不进 kill（保守）。
+            rw.read = static_cast<std::uint8_t>(rw.read | (1u << lift::kEax) | (1u << lift::kEcx));
+            return rw;
+        // ---- 串操作：rep 可能一条都不执行 / 覆盖 esi/edi/ecx/eax ⇒ 读全部、不算写 ----
+        case Op::Movs:
+        case Op::Stos:
+        case Op::Lods:
+        case Op::Scas:
+        case Op::Cmps:
+            rw.read = kAllGpr;
+            return rw;
+        case Op::Hlt:
+        case Op::Int3:
+        case Op::Int:
+        case Op::Other:
+        case Op::Invalid:
+            rw.read = kAllGpr;
+            return rw;
+        default:
+            break;
+    }
+    // x87 / Packed / Sse：寄存器操作数可能是 GPR（`movd` / `fnstsw ax` 等），内存操作数读 base/index。
+    //   ⇒ 逐操作数算读、不算写（这几族的 GPR 写很少，不值得冒险）。
+    for (int i = 0; i < 3; ++i) gprReadOperand(&rw, in.ops[i]);
+    if (opIsX87(in.op) || in.op == Op::Packed || in.op == Op::Sse) return rw;
+    // 一切没点名的 op ⇒ 读全部（"不确定就按全读"）。
+    rw.read = kAllGpr;
+    return rw;
 }
 
 // §1.2 的 W 表：**这条指令写哪些位**（0 = 不碰 flags；kAllBits = 整字覆写）。
@@ -831,6 +1083,146 @@ bool computeFlagsLiveness(const std::vector<GenComponent>& comps,
     return true;
 }
 
+// =====================================================================================
+// GPR 块级活性（`--gpr-live-flush` / `--gpr-live-stats`）：`live_in(B)` 的 bit i = 槽 i 的
+// **块入口值**在 B 里还活着（或沿后继闭包可能被观察）。⛔ 数据源 = `comp_.blocks` 的 `Insn`
+// + `gprRWOf`（⛔ 不从 `.ll` 文本反推；文本只当 §2.4 的独立校验器）。
+//
+// 边界（§4，全部 seed 成 ALL）：
+//   · 入口块（component 根 / call resume / D21 跳表 case）的 `live_in` **固定 0xFF** —— 它们可以
+//     被 dispatcher 从 `%st` 直接进入（§4-1/2/3）；★ 这里的 `entries` 参数必须是**派发入口集**
+//     （`components` 的 `entries` 并集，含 D21），⛔ 不是 `all_entries`（后者故意不含 D21）；
+//   · 任何"不可直连 / 不可过滤"的后继（跨分量 / 入口 / 钩子 / dropped / intrinsic 根 / shim 桩 /
+//     `ret` / 间接 `jmp`/`call` / 停机面）⇒ 该块 `live_out = 0xFF`（§4-4/5/6/7/9/10/11）。
+//   ⇒ 这两条合起来保证"被过滤的槽在目标块（及后继闭包）里一定先被整写"。
+bool gprInternalTarget(const GenComponent& comp, std::uint32_t t,
+                       const std::set<std::uint32_t>& entries,
+                       const std::set<std::uint32_t>& dropped, const GenStructure& structure) {
+    if (!structure.enabled) return false;                       // §4-11（--no-s7 ⇒ 没有内部直连）
+    if (comp.blocks.count(t) == 0) return false;                // §4-3 其它分量 / dispatcher
+    if (entries.count(t) != 0) return false;                    // §4-1/2 多入口 / switch case
+    if (dropped.count(t) != 0) return false;                    // §4-11 dropped
+    if (structure.hook_eas.count(t) != 0) return false;         // §4-4/11 宿主钩子（派发边界）
+    if (structure.intrinsic_roots.count(t) != 0) return false;  // §4-10 intrinsic 根
+    if (structure.shim_begin != structure.shim_end && t >= structure.shim_begin &&
+        t < structure.shim_end)
+        return false;                                           // §4-8 shim 桩 / 回调续延
+    return true;
+}
+
+bool computeGprLiveness(const std::vector<GenComponent>& comps,
+                        const std::set<std::uint32_t>& entries,
+                        const std::set<std::uint32_t>& dropped, const GenStructure& structure,
+                        std::map<std::uint32_t, std::uint8_t>* out, std::string* err) {
+    std::map<std::uint32_t, const GenBlock*> block_of;
+    std::map<std::uint32_t, const GenComponent*> comp_of;
+    for (const GenComponent& c : comps) {
+        for (const auto& kv : c.blocks) {
+            block_of[kv.first] = &kv.second;
+            comp_of[kv.first] = &c;
+        }
+    }
+    out->clear();
+    std::map<std::uint32_t, std::uint8_t> use, def;
+    std::map<std::uint32_t, std::vector<std::uint32_t>> succs, preds;
+    std::map<std::uint32_t, bool> escape;
+    for (const auto& kv : block_of) {
+        const std::uint32_t ea = kv.first;
+        const GenBlock& b = *kv.second;
+        const GenComponent& comp = *comp_of.at(ea);
+        // ---- use / def（按**指令顺序**；partial 写是 read，然后才轮到 write）----
+        std::uint8_t u = 0, d = 0, wrote = 0;
+        for (const Insn& in : b.insns) {
+            const GprRW rw = gprRWOf(in);
+            u = static_cast<std::uint8_t>(u | (rw.read & ~wrote));
+            wrote = static_cast<std::uint8_t>(wrote | rw.write);
+            d = static_cast<std::uint8_t>(d | rw.write);
+        }
+        use[ea] = u;
+        def[ea] = d;
+        // ---- 静态后继（唯一来源 = 发射器同一条判据：块最后一条指令 + 块图）----
+        bool esc = false;
+        std::vector<std::uint32_t> ss;
+        auto resolve = [&](std::uint32_t t, bool dynamic) {
+            if (dynamic) {
+                esc = true;  // 目标运行期才知道（间接 jmp/call / ret）
+                return;
+            }
+            if (!gprInternalTarget(comp, t, entries, dropped, structure)) {
+                esc = true;  // 不可直连 / 不可过滤 ⇒ 目标入口状态未知
+                return;
+            }
+            ss.push_back(t);
+        };
+        if (b.insns.empty()) {
+            esc = true;
+        } else if (!b.terminated) {
+            resolve(b.insns.back().ea + b.insns.back().length, /*dynamic=*/false);
+        } else {
+            const Insn& last = b.insns.back();
+            switch (last.op) {
+                case Op::Call:
+                    // 被调方 / resume 都从 `%st` 进；宿主调用本身读全部 GPR。
+                    esc = true;
+                    break;
+                case Op::Ret:
+                    esc = true;  // §4-6（目标运行期才知道）
+                    break;
+                case Op::Jmp:
+                    if (last.op0().kind == OpKind::Imm) resolve(genBranchTarget(last), false);
+                    else esc = true;  // §4-9 间接控制流
+                    break;
+                case Op::Jcc:
+                    resolve(genBranchTarget(last), false);
+                    resolve(last.ea + last.length, false);
+                    break;
+                default:
+                    esc = true;  // §4-10 停机面 / trap
+                    break;
+            }
+        }
+        escape[ea] = esc;
+        succs[ea] = std::move(ss);
+        for (const std::uint32_t t : succs[ea]) preds[t].push_back(ea);
+    }
+    // ---- 不动点（单调增 ⇒ 必收敛；入口块固定 ALL）----
+    std::map<std::uint32_t, std::uint8_t> live_in;
+    for (const auto& kv : block_of) live_in[kv.first] = 0;
+    for (const auto& kv : block_of)
+        if (entries.count(kv.first) != 0) live_in[kv.first] = 0xFFu;
+    std::vector<std::uint32_t> work;
+    work.reserve(block_of.size());
+    for (const auto& kv : block_of) work.push_back(kv.first);
+    std::size_t cursor = 0, steps = 0;
+    std::size_t edge_count = 0;
+    for (const auto& kv : succs) edge_count += kv.second.size();
+    const std::size_t kMaxSteps = 16u * (block_of.size() + edge_count) + 65536u;
+    while (cursor < work.size()) {
+        if (++steps > kMaxSteps) {
+            *err = "GPR 活性不动点不收敛（worklist 超过护栏）";
+            return false;
+        }
+        const std::uint32_t ea = work[cursor++];
+        std::uint8_t lo = 0;
+        if (escape[ea]) {
+            lo = 0xFFu;
+        } else {
+            for (const std::uint32_t t : succs[ea])
+                lo = static_cast<std::uint8_t>(lo | live_in.at(t));
+        }
+        const std::uint8_t li =
+            entries.count(ea) != 0
+                ? 0xFFu
+                : static_cast<std::uint8_t>(use[ea] | (lo & static_cast<std::uint8_t>(~def[ea])));
+        if (li != live_in[ea]) {
+            live_in[ea] = li;
+            for (const std::uint32_t p : preds[ea]) work.push_back(p);
+        }
+    }
+    *out = std::move(live_in);
+    return true;
+}
+
 std::uint32_t maskOfSize(unsigned size) {
     return size == 1 ? 0xFFu : (size == 2 ? 0xFFFFu : 0xFFFFFFFFu);
 }
@@ -848,29 +1240,86 @@ std::string hexEa(std::uint32_t ea) {
 }
 
 // =====================================================================================
+// `--gpr-live-stats` 的读数（生成期确定性计数；⛔ 不进 `.ll` 头部，只进 stderr）
+// =====================================================================================
+struct GprLiveStats {
+    std::uint64_t blocks = 0;
+    std::uint64_t filter_edges = 0;  // 可过滤的内部边（jcc 按一次 flush 计 1 条）
+    std::uint64_t skippable_br = 0;
+    std::uint64_t skippable_jcc = 0;
+    std::uint64_t skippable_fall = 0;
+    std::uint64_t entry_blocked = 0;     // 目标 = 入口 / case ⇒ 整条 flush 不能过滤
+    std::uint64_t boundary_blocked = 0;  // ret / 宿主调用 / 间接 / 钩子 / dropped / intrinsic / shim
+    std::uint64_t st_stores = 0;         // 实际发射的 `%st` store 行（分母）
+    std::uint64_t skipped = 0;           // 实际跳过（只在 --gpr-live-flush 下非 0）
+    std::uint64_t skippable() const { return skippable_br + skippable_jcc + skippable_fall; }
+    void add(const GprLiveStats& o) {
+        blocks += o.blocks;
+        filter_edges += o.filter_edges;
+        skippable_br += o.skippable_br;
+        skippable_jcc += o.skippable_jcc;
+        skippable_fall += o.skippable_fall;
+        entry_blocked += o.entry_blocked;
+        boundary_blocked += o.boundary_blocked;
+        st_stores += o.st_stores;
+        skipped += o.skipped;
+    }
+};
+
+int popcount8(std::uint8_t v) {
+    int n = 0;
+    while (v != 0) {
+        v = static_cast<std::uint8_t>(v & static_cast<std::uint8_t>(v - 1));
+        ++n;
+    }
+    return n;
+}
+
+// =====================================================================================
 // 一个入口函数的发射器
 // =====================================================================================
 class FnEmit {
 public:
+    // ★ `gpr_entries` = **派发入口集**（`components` 的 `entries` 并集，含 D21 跳表 case），
+    //   与 `entries`（= `all_entries`，决定"边目标要不要 `ret i32`"）**刻意不同**：
+    //   前者是 §4-2/§4-3 的"回填 must be 全量"判据，后者是边形状判据（见 `lift_gen.cpp:2216`）。
     FnEmit(const GenComponent& comp, const std::set<std::uint32_t>& entries,
+           const std::set<std::uint32_t>& gpr_entries,
            const std::set<std::uint32_t>& dropped_blocks,
            const std::map<std::uint32_t, BlockFlags>& flags, const GenStructure& structure,
            const std::map<std::uint32_t, std::uint32_t>& entry_owner, GenEmitStats* stats,
-           std::vector<GenUnsupported>* unsupported, const GenIrTarget& ir_target)
-        : comp_(comp), entries_(entries), dropped_(dropped_blocks), flags_(flags),
+           std::vector<GenUnsupported>* unsupported, const GenIrTarget& ir_target,
+           const std::map<std::uint32_t, std::uint8_t>* gpr_live, GprLiveStats* gpr_stats)
+        : comp_(comp), entries_(entries), gpr_entries_(gpr_entries), dropped_(dropped_blocks), flags_(flags),
           structure_(structure), owner_(entry_owner), stats_(stats), unsupported_(unsupported),
-          ir_target_(ir_target) {}
+          ir_target_(ir_target), gpr_live_(gpr_live), gpr_stats_(gpr_stats) {
+        track_off_body_ = ir_target_.gpr_live_flush;
+    }
 
     std::string run();
     // ★ S3：生成期硬错（不是警告）。`emitModule` 见到 true ⇒ 返回 false ⇒ `lift-gen` 退出码 1。
     bool failed() const { return failed_; }
     const std::string& failWhy() const { return fail_why_; }
+    // `--gpr-live-stats`：把本分量的读数累加出去（只读，不改一个字节 IR）。
+    void collectGprLiveStats(GprLiveStats* out) const;
 
 private:
     // ---- 基础 ----
     std::string tmp() { return "%t" + std::to_string(tmp_++); }
-    void add(const std::string& s) { body_ += "  " + s + "\n"; }
-    void put(const std::string& s) { body_ += s; }
+    // ★ `off_body_` = 同一份发射文本，但**被跳过的 store 行仍在**（只有 `--gpr-live-flush` 时维护）。
+    //   它是 §2.4 生成期硬检查的输入：检查器必须看到"目标块本来会写的那个 store"，否则
+    //   "目标块自己就是被跳过的 store 的落点"（自环 / 链式跳过）会被误判成"没人写"。
+    void add(const std::string& s) {
+        body_ += "  " + s + "\n";
+        if (track_off_body_) off_body_ += "  " + s + "\n";
+    }
+    void addOffOnly(const std::string& s) {
+        if (track_off_body_) off_body_ += "  " + s + "\n";
+    }
+    void put(const std::string& s) {
+        body_ += s;
+        if (track_off_body_) off_body_ += s;
+    }
 
     std::string bin(const char* op, const char* ty, const std::string& a, const std::string& b) {
         std::string r = tmp();
@@ -1030,9 +1479,34 @@ private:
     //   · invalidateRegs()：整份作废（`lift_one` 之后 / 每个块开头 —— 前者的 `%st` 被整块回读，
     //     后者是"块开头的状态来自调用方"）。
     //   · syncBeforeHostCall()：`flushTick()` + `flushRegs()` —— **任何**宿主调用之前调它。
-    void flushRegs();
+    // ★ `gpr_flush_mask`（`--gpr-live-flush`）：bit i = 1 ⇒ 槽 i 的 dirty 值要写回。
+    //   缺省 0xFF = 今天的全量回填（EFLAGS 槽 8 不在掩码里，**恒写**）。被跳过的 dirty 槽也
+    //   清脏：调用点只有"块出口"，目标块的 live_in 已证明它先写后读，本块到此结束。
+    void flushRegs(std::uint8_t gpr_flush_mask = 0xFFu);
     void invalidateRegs();
     void syncBeforeHostCall();
+    // ---- GPR 回填过滤（`--gpr-live-flush`）----
+    // 目标块可过滤 ⇒ `*kill` = "在目标入口已死"的 GPR（bit i）；不可过滤 ⇒ false（调用方用 0xFF）。
+    // ⛔ §4 的 11 条否定清单（第一份实现；发射前逐条挡）。
+    bool gprKillOfEdge(std::uint32_t target, std::uint8_t* kill) const;
+    // 内部单目标边的 flush mask（不可过滤 ⇒ 0xFF；OFF ⇒ 0xFF）。
+    std::uint8_t gprFlushMaskForEdge(std::uint32_t target) const;
+    // `jcc` 两臂共用的 flush mask：**两臂都死**的槽才跳过（= live_in(t) | live_in(f)）。
+    std::uint8_t gprFlushMaskForJcc(std::uint32_t target, std::uint32_t fall) const;
+    // 块尾终结指令的 flush mask（只对 jcc / 单元内 jmp 收窄；其余 0xFF）。
+    std::uint8_t blockExitGprMask(const Insn& term) const;
+    // 块出口 flush：先按 mask 记账"真要跳过"的 (target, slots)（生成期硬检查的输入），再 flush。
+    void flushBlockExit(const std::vector<std::uint32_t>& targets, std::uint8_t mask);
+    // `--gpr-live-stats`：在**块出口**的 flush 之前记下还脏的 GPR 掩码。同一块可能 flush 多次
+    //   （`emitBlock` 块尾 + `emitJcc`/`emitEdge`），**只记第一次真正的出口**（`gpr_exit_recorded_`）：
+    //   第二次的 dirty 已空，覆盖会把"退化 jcc"的跳过记成 0（复审 B.5 undercount 的机制）。
+    void recordExitMaskIfStats();
+    // §4 的**第二份**否定清单（⛔ 不调用 gprKillOfEdge / localBlockEdge）：命中 = 本来就不许过滤。
+    bool gprBoundaryDenyIndependent(std::uint32_t target) const;
+    // §2.4 的生成期硬检查（读**已发射的 IR 文本**，与 `gprRWOf` 不共享代码）：
+    // 每条被跳过的 (edge, slot)，目标块沿后继闭包第一次访问必须是 store（或宿主屏障/`ret` 之前
+    // 必须已经 store）；否则 `exit 1` 并点名 EA/slot。
+    void verifyGprSkipsAgainstIr();
     void emitLiftOne(const Insn& in, bool terminating);
 
     // ---- 指令 ----
@@ -1129,6 +1603,8 @@ private:
 
     const GenComponent& comp_;
     const std::set<std::uint32_t>& entries_;
+    // ★ §4-2/§4-3 的入口判据 = **派发入口集**（含 D21 跳表 case）；⛔ 不是 `entries_`。
+    const std::set<std::uint32_t>& gpr_entries_;
     const std::set<std::uint32_t>& dropped_;  // 被丢弃的派生 leader（没有块 ⇒ 边发 `ret i32`）
     const std::map<std::uint32_t, BlockFlags>& flags_;  // ★ S3-c：块首 EA → 活性（全部块，全局一份）
     const GenStructure& structure_;                      // ★ S7：结构翻译的判据结论（全局一份）
@@ -1139,6 +1615,9 @@ private:
     //   （都由 `lift-gen --ir-target-*` 传进来）。`empty()` ⇒ 定义行与今天逐字节相同（⛔ 不发 `#0`）。
     const GenIrTarget& ir_target_;
     std::string body_;
+    // ★ §2.4 的检查输入：完整 store 集合的那份文本（只在 `--gpr-live-flush` 时维护）。
+    std::string off_body_;
+    bool track_off_body_ = false;
     int tmp_ = 0;
     std::set<std::uint32_t> exit_ea_;  // 需要单独 `ret` 块的入口 EA（jcc 的两个出口）
     // ★ 块内寄存器缓存（E2 / S2）：下标 = `LiftRegs` 的 dword 下标（0..7 = GPR，8 = EFLAGS@+32）。
@@ -1205,6 +1684,29 @@ private:
     // ★ `emitTrap` 之后**必须**停止发射本块（P5：`unreachable` 后面再发指令 = 非法 IR）。
     //   机械判据（而不是"今天到不了"的隐式不变量）。
     bool trapped_ = false;
+    // ---- GPR 回填过滤（`--gpr-live-flush` / `--gpr-live-stats`）----
+    // 块首 EA → `live_in`（bit i = GPR i 在块入口活着）。nullptr = 两个开关都关 ⇒ 所有 mask = 0xFF。
+    const std::map<std::uint32_t, std::uint8_t>* gpr_live_ = nullptr;
+    GprLiveStats* gpr_stats_ = nullptr;
+    std::uint32_t cur_block_ea_ = 0;  // 当前发射块的块首 EA（只给 stats 记块出口 dirty 掩码）
+    // 块首 EA → 块出口时**还脏**的 GPR 掩码（stats 的分母面；**只记第一次真正的出口**）。
+    std::map<std::uint32_t, std::uint8_t> gpr_exit_mask_;
+    // 已记过出口掩码的块（`recordExitMaskIfStats` 的 once 判据）。⚠ 块出口 flush 会被调两次
+    //   （`emitBlock` 块尾 + `emitJcc`/`emitEdge`），第二次 dirty 已空 —— 不记 once 的话 stats 会把
+    //   "退化 jcc 的 undercount" 记成 0（复审 B.5 的机制 2）。
+    std::set<std::uint32_t> gpr_exit_recorded_;
+    // 在块**中途**停机的块（`emitStop` 时后面还有不可达后缀）：它的 `b.insns.back()` 不是真实出口，
+    //   stats 必须按"全量 flush"归类（复审 B.5 的机制 1：`stmxcsr` 后面的不可达 Jcc 被当成出口）。
+    std::set<std::uint32_t> gpr_stopped_mid_;
+    // 真要跳过的 (前驱块 EA, 目标块 EA, 槽集合)。§2.4 的生成期硬检查按它逐条验。
+    struct GprSkipped {
+        std::uint32_t pred = 0;
+        std::uint32_t target = 0;
+        std::uint8_t slots = 0;
+    };
+    std::vector<GprSkipped> gpr_skipped_;
+    // 本分量实际发射的 `%st` store 行数（= `--gpr-live-stats` 的分母；188,029 口径可复算）。
+    std::uint64_t st_store_lines_ = 0;
 };
 
 // ---------------------------------------------------------------------------------------
@@ -1236,11 +1738,23 @@ void FnEmit::storeReg(int index, const std::string& v) {
 }
 
 // 把脏槽写回 `%st`。⛔ 只在"宿主可观察点"之前调：块出口（`ret` / `br`）与任何宿主调用之前。
-void FnEmit::flushRegs() {
+// ★ `gpr_flush_mask`：只写掩码里的 GPR（slot 8 = EFLAGS 恒写）。★ GEP **照旧先发**（即使这条
+//   store 被过滤）⇒ ON/OFF 的 IR 差异**只有** `%st` store 行，没有临时编号 / 其它形状变化。
+void FnEmit::flushRegs(std::uint8_t gpr_flush_mask) {
     for (int i = 0; i < 9; ++i) {
         if (!reg_dirty_[i]) continue;
         const std::string g = stGep(i);  // ★ A3：与 `loadReg` 共用同一条 GEP（原来这里重发一条）
-        add("store i32 " + reg_cache_[i] + ", ptr " + g + ", align 4");
+        const bool skip = (i < 8) && ((gpr_flush_mask & (1u << i)) == 0);
+        const std::string st = "store i32 " + reg_cache_[i] + ", ptr " + g + ", align 4";
+        if (!skip) {
+            add(st);
+            ++st_store_lines_;
+        } else {
+            // 被跳过的 store 仍进 `off_body_`（生成期硬检查要看到它）；输出字节里没有它。
+            addOffOnly(st);
+            if (gpr_stats_ != nullptr) ++gpr_stats_->skipped;
+        }
+        // 被过滤的槽也清脏：调用点只有块出口（目标块的 live_in 已证明它先写后读）。
         reg_dirty_[i] = false;
     }
 }
@@ -1256,6 +1770,371 @@ void FnEmit::invalidateRegs() {
 void FnEmit::syncBeforeHostCall() {
     flushTick();
     flushRegs();
+}
+
+// ---- `--gpr-live-flush`：§4 的 11 条否定清单（第一份实现）------------------------------
+// 目标块可过滤 ⇔ 它是**本分量内部、非入口、非钩子、非 dropped、非 intrinsic 根、非 shim 桩**的块。
+// 命中任一 ⇒ 返回 false（调用方把整条 flush 的 mask 退回 0xFF）。
+bool FnEmit::gprKillOfEdge(std::uint32_t target, std::uint8_t* kill) const {
+    if (gpr_live_ == nullptr) return false;
+    // §4-1 / §4-2 / §4-3：component 入口块、多入口（call resume / D21 跳表 case）、dispatcher 入口。
+    //   这三类都可以被派发器从 `%st` 直接进入 ⇒ 前驱的 store 是它的**唯一输入**，不许过滤。
+    if (!structure_.enabled) return false;  // §4-11：「--no-s7」⇒ 根本没有内部直连边
+    if (target == comp_.root) return false;
+    // ★ §4-2/§4-3 必须用**派发入口集**（含 D21 跳表 case / `comp_.entries`），⛔ 不是 `entries_`
+    //   （= `all_entries`，故意不含 D21）。用错会让"switch case 目标"的前驱回填被过滤。
+    if (gpr_entries_.count(target) != 0) return false;
+    if (comp_.blocks.count(target) == 0) return false;  // 别的分量 / 派发器 / 无块
+    // §4-4 / §4-11：宿主语义钩子（钩子跑在派发边界上，不是普通块入口）。
+    if (mustDispatchAt(target)) return false;
+    // §4-10 / §4-11：intrinsic 根（闸门块只从 switch 根 case 进）与被丢弃的派生 leader。
+    if (structure_.intrinsic_roots.count(target) != 0) return false;
+    if (dropped_.count(target) != 0) return false;
+    // §4-8：shim 桩页 / shim 回调续延。
+    if (inShimPage(target)) return false;
+    const auto it = gpr_live_->find(target);
+    if (it == gpr_live_->end()) return false;
+    // 块入口仍活着的槽 ⇒ 值不是死值；只有 `~live_in` 的槽可以跳过。
+    *kill = static_cast<std::uint8_t>(~it->second & 0xFFu);
+    return true;
+}
+
+std::uint8_t FnEmit::gprFlushMaskForEdge(std::uint32_t target) const {
+    if (!ir_target_.gpr_live_flush) return 0xFFu;
+    std::uint8_t kill = 0;
+    if (!gprKillOfEdge(target, &kill)) return 0xFFu;
+    return static_cast<std::uint8_t>(~kill & 0xFFu);
+}
+
+std::uint8_t FnEmit::gprFlushMaskForJcc(std::uint32_t target, std::uint32_t fall) const {
+    if (!ir_target_.gpr_live_flush) return 0xFFu;
+    std::uint8_t k1 = 0;
+    std::uint8_t k2 = 0;
+    // ★ 两臂**都能过滤**才过滤，且只跳过**两个目标都 kill** 的槽（交集）；任一臂不可过滤 ⇒ 0xFF。
+    if (!gprKillOfEdge(target, &k1) || !gprKillOfEdge(fall, &k2)) return 0xFFu;
+    return static_cast<std::uint8_t>(~(k1 & k2) & 0xFFu);
+}
+
+std::uint8_t FnEmit::blockExitGprMask(const Insn& term) const {
+    if (!ir_target_.gpr_live_flush) return 0xFFu;
+    if (term.op == Op::Jcc) {
+        // 退化 jcc（target == fall）由 `emitJcc` 走 `emitEdge`；这里的交集对同目标等价。
+        return gprFlushMaskForJcc(genBranchTarget(term), term.ea + term.length);
+    }
+    if (term.op == Op::Jmp && term.op0().kind == OpKind::Imm) {
+        const std::uint32_t target = genBranchTarget(term);
+        // 与 `emitTerminator` 的单元内 `br` 分支同一判据（`gprKillOfEdge` 会再核 entry 等）。
+        if (comp_.blocks.count(target) != 0 && !mustDispatchAt(target))
+            return gprFlushMaskForEdge(target);
+    }
+    // 宿主调用 / guest ret / 尾巴调用 / 派发 / 间接控制流 / 停机面：契约上的全量（§4-4/5/6/7/9/10）。
+    return 0xFFu;
+}
+
+void FnEmit::recordExitMaskIfStats() {
+    if (gpr_stats_ == nullptr) return;
+    // ★ 只记**第一次**真正的出口：块尾已经记过之后，`emitJcc`/`emitEdge` 会再 flush 一次（此时
+    //   dirty 已被清空）⇒ 覆盖会把真实跳过量记成 0（复审 B.5 的 undercount 机制）。
+    if (!gpr_exit_recorded_.insert(cur_block_ea_).second) return;
+    std::uint8_t dirty = 0;
+    for (int i = 0; i < 8; ++i)
+        if (reg_dirty_[i]) dirty = static_cast<std::uint8_t>(dirty | (1u << i));
+    gpr_exit_mask_[cur_block_ea_] = dirty;
+}
+
+void FnEmit::flushBlockExit(const std::vector<std::uint32_t>& targets, std::uint8_t mask) {
+    if (mask != 0xFFu) {
+        // 先算"真要跳过"的 dirty GPR（flushRegs 会清脏）⇒ §2.4 的生成期硬检查按它逐条验。
+        std::uint8_t skipped = 0;
+        for (int i = 0; i < 8; ++i)
+            if (reg_dirty_[i] && ((mask & (1u << i)) == 0))
+                skipped = static_cast<std::uint8_t>(skipped | (1u << i));
+        for (const std::uint32_t t : targets) {
+            if (skipped != 0) gpr_skipped_.push_back(GprSkipped{cur_block_ea_, t, skipped});
+        }
+    }
+    flushRegs(mask);
+}
+
+// ---- §4 的**第二份**否定清单（⛔ 不调用 gprKillOfEdge / localBlockEdge）-------------------
+// 每条边界一个独立判断；任一条命中 ⇒ 这条边本来就不许过滤 ⇒ 生成期硬错（第一份实现漏了）。
+bool FnEmit::gprBoundaryDenyIndependent(std::uint32_t target) const {
+    // 1. component 入口块（`switch` 的根 case / `entry:` 进来的状态来自 `%st`）。
+    if (target == comp_.root) return true;
+    // 2. 多入口 / switch case 目标（含 call resume 与 D21 跳表加进来的 EA）。
+    //    ★ 同样用**派发入口集**（`gpr_entries_`）—— 两张清单的输入必须都是它，否则 D21 共模漏。
+    for (const std::uint32_t e : gpr_entries_)
+        if (e == target) return true;
+    // 3. dispatcher 入口 / 别的分量：本分量里没有这个块。
+    if (comp_.blocks.find(target) == comp_.blocks.end()) return true;
+    // 4. 宿主调用边界（`mustDispatchAt` 的同一张表：S7 之后钩子必须留在派发边界）。
+    for (const std::uint32_t h : structure_.hook_eas)
+        if (h == target) return true;
+    // 5. `ret i32 <const>` / `ret i32 %t` 的落点不在余下判断里 —— 它们不是"块目标"，由调用方
+    //    只在内部 `br` / `jcc` / 单元内 `jmp` 上记账（`emitEdge` / `blockExitGprMask`）。
+    // 6. 间接控制流：同上（`dynamic` 边永不进 `gpr_skipped_`）。
+    // 7. SEH 派发边界：`ret i32` 出口 + shim 调用，同上。
+    // 8. shim 回调续延 / shim 桩页。
+    if (structure_.shim_begin != structure_.shim_end && target >= structure_.shim_begin &&
+        target < structure_.shim_end)
+        return true;
+    // 9. 钩子 / dropped（`dropped_` 没有块，但保留一条独立判断，防止将来口径变化）。
+    for (const std::uint32_t d : dropped_)
+        if (d == target) return true;
+    // 10. `bb_exit_*` / `bad` / halt / intrinsic 根。
+    for (const auto& kv : structure_.intrinsic_roots)
+        if (kv.first == target) return true;
+    // 11. `--no-s7`：没有内部直连边，一切 mask 都该是 0xFF。
+    if (!structure_.enabled) return true;
+    return false;
+}
+
+// ---- §2.4 的生成期硬检查：读**已发射的 IR 文本**，独立验"被跳过的槽在目标闭包里先被写" ------
+// ⛔ 与 `gprRWOf` / `computeGprLiveness` 不共享任何代码：这里解析 `%st` 的 GEP / store / load /
+//   宿主调用 / 终结符。表漏一个 use 会以"IR 里先 load"的形式当场暴露 ⇒ `lift-gen` exit 1。
+void FnEmit::verifyGprSkipsAgainstIr() {
+    struct IrBlock {
+        std::uint8_t first_bad = 0;    // 块内对某槽的第一次访问是 load / 宿主屏障
+        std::uint8_t first_store = 0;  // 块内对某槽的第一次访问是整写
+        bool escape = false;           // 块出口把 %st 交给别人（ret / switch / trap / 无静态后继）
+        std::vector<std::string> succ;
+    };
+    std::map<std::string, IrBlock> blocks;
+    IrBlock* cur = nullptr;
+    std::map<std::string, int> gep;  // 本块内 temp → %st 槽（0..7；8 = EFLAGS，不参与）
+    auto mark = [&](std::uint8_t* dst, int slot) {
+        *dst = static_cast<std::uint8_t>(*dst | (1u << slot));
+    };
+    auto mark_bad_all_pending = [&]() {
+        if (cur == nullptr) return;
+        for (int s = 0; s < 8; ++s) {
+            const std::uint8_t bit = static_cast<std::uint8_t>(1u << s);
+            if ((cur->first_bad & bit) == 0 && (cur->first_store & bit) == 0)
+                cur->first_bad = static_cast<std::uint8_t>(cur->first_bad | bit);
+        }
+    };
+    auto is_host_call = [](const std::string& ins) {
+        const std::size_t c = ins.find("call ");
+        if (c == std::string::npos) return false;
+        const std::size_t at = ins.find('@', c);
+        if (at == std::string::npos) return false;
+        std::size_t end = at + 1;
+        while (end < ins.size() && ((ins[end] >= 'a' && ins[end] <= 'z') ||
+                                    (ins[end] >= 'A' && ins[end] <= 'Z') ||
+                                    (ins[end] >= '0' && ins[end] <= '9') || ins[end] == '_' ||
+                                    ins[end] == '.'))
+            ++end;
+        const std::string callee = ins.substr(at + 1, end - at - 1);
+        // `lift_tick` 只碰 `%cpu->insns`，不读 `%st`；`llvm.*` 是内建（不读 `%st`）。
+        if (callee == "lift_tick") return false;
+        if (callee.size() > 5 && callee.compare(0, 5, "llvm.") == 0) return false;
+        return true;
+    };
+    const std::string& ir = off_body_;  // ★ 完整 store 集合的那份（见 `off_body_` 的注释）
+    std::size_t pos = 0;
+    while (pos <= ir.size()) {
+        std::size_t nl = ir.find('\n', pos);
+        if (nl == std::string::npos) nl = ir.size();
+        const std::string line = ir.substr(pos, nl - pos);
+        pos = nl + 1;
+        if (line.empty()) continue;
+        if (line[0] != ' ' && line[0] != '\t') {
+            if (line.back() == ':') {
+                const std::string name = line.substr(0, line.size() - 1);
+                cur = &blocks[name];
+                gep.clear();
+            }
+            continue;
+        }
+        if (cur == nullptr) continue;
+        if (line.size() > 1 && line[1] == ';') continue;  // 缩进的注释行
+        std::size_t b = line.find_first_not_of(" \t");
+        if (b == std::string::npos) continue;
+        const std::string ins = line.substr(b);
+        // ---- GEP：%tN = getelementptr i8, ptr %st, i64 <off> ----
+        {
+            const std::string needle = " = getelementptr i8, ptr %st, i64 ";
+            const std::size_t at = ins.find(needle);
+            if (at != std::string::npos) {
+                const std::string name = ins.substr(0, at);
+                const std::string off_s = ins.substr(at + needle.size());
+                char* endp = nullptr;
+                const long long off = std::strtoll(off_s.c_str(), &endp, 10);
+                if (endp != off_s.c_str() && off >= 0 && off % 4 == 0 && off / 4 <= 8)
+                    gep[name] = static_cast<int>(off / 4);
+            }
+        }
+        // ---- 宿主调用 = 屏障（它读到 `%st` 的当前值 ⇒ 还没写过的槽就是前驱的值）----
+        if (is_host_call(ins)) mark_bad_all_pending();
+        // ---- store i32 <v>, ptr %tX, align 4 ----
+        if (ins.compare(0, 10, "store i32 ") == 0) {
+            const std::size_t at = ins.find(", ptr ");
+            if (at != std::string::npos && ins.find(", align 4", at) != std::string::npos) {
+                const std::size_t lo = at + 6;
+                const std::size_t hi = ins.find(',', lo);
+                const std::string name = ins.substr(lo, hi == std::string::npos ? hi : hi - lo);
+                const auto it = gep.find(name);
+                if (it != gep.end() && it->second < 8) mark(&cur->first_store, it->second);
+            }
+        }
+        // ---- %tY = load i32, ptr %tX, align 4 ----
+        {
+            const std::string needle = " = load i32, ptr ";
+            const std::size_t at = ins.find(needle);
+            if (at != std::string::npos && ins.find(", align 4", at) != std::string::npos) {
+                const std::size_t lo = at + needle.size();
+                const std::size_t hi = ins.find(',', lo);
+                const std::string name = ins.substr(lo, hi == std::string::npos ? hi : hi - lo);
+                const auto it = gep.find(name);
+                if (it != gep.end() && it->second < 8) mark(&cur->first_bad, it->second);
+            }
+        }
+        // ---- 终结符 / 后继 ----
+        auto add_succ = [&](const std::string& s) {
+            std::size_t k = s.find("label %");
+            while (k != std::string::npos) {
+                std::size_t lo = k + 7;
+                std::size_t hi = lo;
+                while (hi < s.size() && s[hi] != ',' && s[hi] != ' ' && s[hi] != ']') ++hi;
+                cur->succ.push_back(s.substr(lo, hi - lo));
+                k = s.find("label %", hi);
+            }
+        };
+        if (ins.compare(0, 9, "br label ") == 0) add_succ(ins);
+        else if (ins.compare(0, 6, "br i1 ") == 0) add_succ(ins);
+        else if (ins.compare(0, 4, "ret ") == 0) cur->escape = true;
+        else if (ins == "unreachable") cur->escape = true;
+        else if (ins.compare(0, 7, "switch ") == 0) cur->escape = true;
+    }
+    // ---- 不动点：bad(B) = 块内先读的槽 ∪ （块内没访问过的槽 ∩ 后继 bad / escape）----
+    // ★ 初值必须取"下界"：escape 块的正确值 = first_bad ∪ (块内没访问过的槽)，**不是**裸 0xFF。
+    //   （裸 0xFF 会被同一轮里先访问的后继读到 ⇒ 再降下来 ⇒ 非单调 ⇒ 假红。）
+    std::map<std::string, std::uint8_t> bad;
+    for (const auto& kv : blocks) {
+        const std::uint8_t no_access = static_cast<std::uint8_t>(
+            ~(kv.second.first_bad | kv.second.first_store) & 0xFFu);
+        bad[kv.first] = static_cast<std::uint8_t>(
+            kv.second.first_bad | (kv.second.escape ? no_access : 0u));
+    }
+    bool changed = true;
+    std::size_t rounds = 0;
+    while (changed) {
+        if (++rounds > 4 * blocks.size() + 64) break;  // 单调增 ⇒ 8 位至多 8 轮
+        changed = false;
+        for (const auto& kv : blocks) {
+            const IrBlock& ib = kv.second;
+            std::uint8_t inherited = 0;
+            if (ib.escape) {
+                inherited = 0xFFu;
+            } else {
+                for (const std::string& s : ib.succ) {
+                    const auto it = bad.find(s);
+                    inherited = static_cast<std::uint8_t>(
+                        inherited | (it == bad.end() ? 0xFFu : it->second));
+                }
+            }
+            const std::uint8_t no_access = static_cast<std::uint8_t>(
+                ~(ib.first_bad | ib.first_store) & 0xFFu);
+            const std::uint8_t cand =
+                static_cast<std::uint8_t>(ib.first_bad | (no_access & inherited));
+            if (cand != bad[kv.first]) {
+                bad[kv.first] = cand;
+                changed = true;
+            }
+        }
+    }
+    static const char* kSlotNames[8] = {"eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi"};
+    for (const GprSkipped& sk : gpr_skipped_) {
+        // 第二份 §4 否定清单（与 `gprKillOfEdge` 互不共享）：命中 ⇒ 第一份实现漏了一条边界。
+        if (gprBoundaryDenyIndependent(sk.target)) {
+            fail("GPRLIVE: edge " + hexEa(sk.pred) + " -> " + hexEa(sk.target) +
+                 " 落在 §4 的保守边界上（第二份否定清单命中；第一份实现不一致）");
+            return;
+        }
+        const std::string label = "bb_" + hexEa(sk.target);
+        const auto it = blocks.find(label);
+        if (it == blocks.end()) {
+            fail("GPRLIVE: edge " + hexEa(sk.pred) + " -> " + hexEa(sk.target) +
+                 " 的目标块在已发射的 IR 里不存在");
+            return;
+        }
+        for (int s = 0; s < 8; ++s) {
+            if ((sk.slots & (1u << s)) == 0) continue;
+            if ((bad[it->first] & (1u << s)) != 0) {
+                fail(std::string("GPRLIVE: edge ") + hexEa(sk.pred) + " -> " + hexEa(sk.target) +
+                     " slot=" + std::to_string(s) + " (" + kSlotNames[s] +
+                     ") 在目标块的后继闭包里先被读（live_in 不一致）");
+                return;
+            }
+        }
+    }
+}
+
+void FnEmit::collectGprLiveStats(GprLiveStats* out) const {
+    if (out == nullptr) return;
+    out->st_stores += st_store_lines_;
+    if (gpr_live_ == nullptr) return;
+    for (const auto& kv : comp_.blocks) {
+        const GenBlock& b = kv.second;
+        ++out->blocks;
+        if (b.insns.empty()) continue;
+        const Insn& last = b.insns.back();
+        std::uint8_t exit = 0;
+        const auto em = gpr_exit_mask_.find(b.ea);
+        if (em != gpr_exit_mask_.end()) exit = em->second;
+        // ★ 块中途停机的块：真实出口是那次 `emitStop`（全量 flush），不是不可达后缀的终结符。
+        //   ⇒ 按 §4 的边界归类（0 条跳过），与实际删除量一致（复审 B.5 overcount 的修复）。
+        if (gpr_stopped_mid_.count(b.ea) != 0) {
+            out->boundary_blocked += static_cast<std::uint64_t>(popcount8(exit));
+            continue;
+        }
+        // ★ 入口 / case 判据 = **派发入口集**（含 D21），与 `gprKillOfEdge` 同一份输入。
+        auto is_entry = [&](std::uint32_t t) { return gpr_entries_.count(t) != 0; };
+        if (!b.terminated) {
+            const std::uint32_t t = last.ea + last.length;
+            std::uint8_t kill = 0;
+            if (gprKillOfEdge(t, &kill)) {
+                out->skippable_fall += static_cast<std::uint64_t>(popcount8(exit & kill));
+                ++out->filter_edges;
+            } else if (is_entry(t)) {
+                out->entry_blocked += static_cast<std::uint64_t>(popcount8(exit));
+            } else {
+                out->boundary_blocked += static_cast<std::uint64_t>(popcount8(exit));
+            }
+            continue;
+        }
+        if (last.op == Op::Jcc) {
+            const std::uint32_t t = genBranchTarget(last);
+            const std::uint32_t f = last.ea + last.length;
+            std::uint8_t k1 = 0;
+            std::uint8_t k2 = 0;
+            if (gprKillOfEdge(t, &k1) && gprKillOfEdge(f, &k2)) {
+                out->skippable_jcc +=
+                    static_cast<std::uint64_t>(popcount8(static_cast<std::uint8_t>(exit & k1 & k2)));
+                ++out->filter_edges;
+            } else if (is_entry(t) || is_entry(f)) {
+                out->entry_blocked += static_cast<std::uint64_t>(popcount8(exit));
+            } else {
+                out->boundary_blocked += static_cast<std::uint64_t>(popcount8(exit));
+            }
+            continue;
+        }
+        if (last.op == Op::Jmp && last.op0().kind == OpKind::Imm) {
+            const std::uint32_t t = genBranchTarget(last);
+            std::uint8_t kill = 0;
+            if (comp_.blocks.count(t) != 0 && !mustDispatchAt(t) && gprKillOfEdge(t, &kill)) {
+                out->skippable_br += static_cast<std::uint64_t>(popcount8(exit & kill));
+                ++out->filter_edges;
+            } else if (is_entry(t)) {
+                out->entry_blocked += static_cast<std::uint64_t>(popcount8(exit));
+            } else {
+                out->boundary_blocked += static_cast<std::uint64_t>(popcount8(exit));
+            }
+            continue;
+        }
+        // ret / call / 间接 / 停机面 / trap：契约上的全量回填（§4-4/5/6/7/9/10）。
+        out->boundary_blocked += static_cast<std::uint64_t>(popcount8(exit));
+    }
 }
 
 std::string FnEmit::readRegValue(Reg reg) {
@@ -1944,9 +2823,11 @@ void FnEmit::emitIntrinsicMemcpyEntry(std::uint32_t root) {
         ")");
     // EAX = dst（cdecl 返回值）；ESP += 4（只弹返回地址）；EBX/ESI/EDI/EBP 未动（没执行 prologue）。
     add("store i32 " + dst + ", ptr " + stGep(0) + ", align 4");
+    ++st_store_lines_;
     const std::string resume = loadAt(esp);
     const std::string esp2 = bin("add", "i32", esp, "4");
     add("store i32 " + esp2 + ", ptr " + stGep(4) + ", align 4");
+    ++st_store_lines_;
     add("ret i32 " + resume);
     stats_->used_intrinsic_memcpy = true;
     ++stats_->intrinsic_memcpy_sites;
@@ -1954,7 +2835,9 @@ void FnEmit::emitIntrinsicMemcpyEntry(std::uint32_t root) {
 
 void FnEmit::emitEdge(std::uint32_t ea) {
     // ★ 块出口（E2 / S2）：`ret`/`br` 之后 `%st` 就是下一个执行者的输入 ⇒ 先写回缓存。
-    flushRegs();
+    // ★ `--gpr-live-flush`：内部边只写 `live_in(目标)` 里的槽；其它出口仍全量（mask = 0xFF）。
+    recordExitMaskIfStats();
+    flushBlockExit({ea}, gprFlushMaskForEdge(ea));
     // ★ D1：同分量的块 ⇒ 直连（派发回来只会 `switch` 到**同一个** `%bb_<EA>`）。
     if (!localBlockEdge(ea) &&
         (entries_.count(ea) != 0 || dropped_.count(ea) != 0 || mustDispatchAt(ea))) {
@@ -2021,6 +2904,7 @@ void FnEmit::emitCall(const Insn& in) {
             // `--no-s7`：回到 D55 之前的形状（目标 EA 交回 trampoline）
             const std::string dyn = readValue(op);
             pushValue(i32c(ret));
+            recordExitMaskIfStats();
             flushRegs();
             add("ret i32 " + dyn);
             ++stats_->s7_call_dispatch;
@@ -2064,6 +2948,7 @@ void FnEmit::emitCall(const Insn& in) {
         //   读必须在 `pushValue` 之前（与今天同序：`call [esp+x]` 依赖压栈前的 ESP）。
         if (!import_hit || reg_hit) dyn = readValue(op);
         pushValue(i32c(ret));
+        recordExitMaskIfStats();
         flushRegs();  // 块出口（E2/S2）：`pushValue` 刚改过 ESP ⇒ 必须在宿主调用 / `ret` 之前写回 `%st`
         // ★ 脚本 VM 的 3 个派发点：在宿主调用**之前**注入一次钩子（见 `aot_hook_ea.h`）。
         //   ★ B2′：**两条分支都发**（直呼 / `lift_dyn`），位置与条件不变 ⇒ 钩子不会因为直呼而静默失效。
@@ -2130,6 +3015,7 @@ void FnEmit::emitCall(const Insn& in) {
         return;
     }
     pushValue(i32c(ret));
+    recordExitMaskIfStats();
     flushRegs();  // 块出口（E2/S2）：`pushValue` 刚改过 ESP ⇒ 必须在宿主调用 / `ret` 之前写回 `%st`
     const std::uint32_t target = genBranchTarget(in);
     // ---- 静态目标 ----
@@ -2162,7 +3048,10 @@ void FnEmit::emitJcc(const Insn& in) {
     }
     // ★ S3-b：能融合 ⇒ 一条 icmp（不产生任何 flag 位）；否则逐位惰性读。
     const std::string cond = condForReader(in.cc, /*kind=*/0);
-    flushRegs();  // 块出口（E2/S2）：两个后继块都以 `%st` 为输入
+    // ★ 块出口（E2/S2）：两个后继块都以 `%st` 为输入。`--gpr-live-flush` 下只写
+    //   `live_in(两臂)` 并集的槽（= 只跳过**两臂都死**的槽）；任一臂不可过滤 ⇒ 全量。
+    //   块尾的 `blockExitGprMask` 已经按同一掩码写过一次 ⇒ 这里通常是空操作。
+    flushBlockExit({target, fall}, gprFlushMaskForJcc(target, fall));
     // ★ D2（2026-11-24）：两个臂**各自**判"要不要走尾巴调用"——形态 / 参数 / 返回值与静态 `jmp`
     //   完全相同（`emitTailCallTo`：`%r = tail call i32 @lift_cc_<owner>(%st, %mem, <目标 EA>, %cpu)`
     //   + `ret i32 %r`），判据见 `tailCallEdge`。为什么可以：guest `jcc` 的"跳成功"与 `jmp` 是同
@@ -2206,6 +3095,7 @@ void FnEmit::emitRet(const Insn& in) {
         const std::uint32_t imm = static_cast<std::uint32_t>(in.op0().imm) & 0xFFFFu;
         if (imm != 0) storeReg(4, bin("add", "i32", loadReg(4), i32c(imm)));
     }
+    recordExitMaskIfStats();
     flushRegs();  // 块出口（E2/S2）：弹出的返回地址 + `esp += 4 [+ imm]` 都要先写回 `%st`
     add("ret i32 " + ret);
 }
@@ -2237,7 +3127,8 @@ void FnEmit::emitTerminator(const Insn& in) {
             const std::uint32_t target = genBranchTarget(in);
             if (comp_.blocks.count(target) != 0 && !mustDispatchAt(target)) {
                 // 单元内 ⇒ `br`（今天的形状；块入口标签唯一）
-                flushRegs();
+                // ★ `--gpr-live-flush`：内部 `br` 只写 `live_in(target)` 里的槽。
+                flushBlockExit({target}, gprFlushMaskForEdge(target));
                 add("br label %bb_" + hexEa(target));
                 break;
             }
@@ -2913,7 +3804,17 @@ void FnEmit::emitBitScan(const Insn& in) {
 //   它不是"执行一条 guest 指令"，而是把解释器在同一个停机点上的两步
 //   （`running=false` + `stop_why=<同一句>`）表达出来（见 `lift_abi.h` 的 `LiftStopKind`）。
 void FnEmit::emitStop(const Insn& in, std::uint32_t kind) {
+    // ★ `--gpr-live-stats`：块**中途**停机（后面还有不可达后缀）时，`b.insns.back()` 不是真实
+    //   出口 ⇒ 记下来，让 stats 按"全量 flush"归类（复审 B.5 overcount 的机制：`stmxcsr` 后的
+    //   不可达 Jcc 曾被当成块出口记了 1 条从未发生的跳过）。
+    if (gpr_stats_ != nullptr) {
+        const auto bit = comp_.blocks.find(cur_block_ea_);
+        if (bit != comp_.blocks.end() &&
+            cur_index_ + 1 < static_cast<int>(bit->second.insns.size()))
+            gpr_stopped_mid_.insert(cur_block_ea_);
+    }
     // 宿主调用之前同步 `%st`（`lift_stop` 会打印寄存器现场）。
+    recordExitMaskIfStats();
     syncBeforeHostCall();
     add("; lift_stop @ " + hexEa(in.ea) + " (" + (in.mnemonic ? in.mnemonic : "?") + " / " +
         opName(in.op) + ") — 解释器在同一条停机面上（⛔ 不是解释执行一条指令）");
@@ -5720,6 +6621,7 @@ void FnEmit::emitBlock(const GenBlock& block) {
     //   `expected instruction opcode`（G3 实测：`bb_50C5C6` 是 `int`，紧随其后的 `bb_50C694` 就断了）。
     //   每个基本块是独立的 IR 块 ⇒ 这里按块复位。
     trapped_ = false;
+    cur_block_ea_ = block.ea;
     // ★ E2 / S2：块入口的寄存器状态**来自调用方**（`%st`），缓存必须空起步 ——
     //   跨块复用一个"只在本块里定义过"的 SSA 值会用到不支配本块的值（非法 IR，且语义错）。
     invalidateRegs();
@@ -5777,7 +6679,20 @@ void FnEmit::emitBlock(const GenBlock& block) {
             // ★ S3-c：退出前把**后继真的要读**的位并进 base（`need_out`；escape 块 = ALL）。
             //   ⚠ 必须在 `flushRegs()` 之前（`materialize` 只改缓存 + 记脏）。
             materialize(need_out_);
-            syncBeforeHostCall();
+            // ★ `--gpr-live-flush`：与 `syncBeforeHostCall()` 同一份序列（flushTick + flushRegs），
+            //   但块出口的 GPR mask 按终结指令收窄（只对 jcc / 单元内 jmp；其余 = 0xFF = 今天）。
+            //   ⛔ 不改 `syncBeforeHostCall()` 本身：`lift_one` / note-write 等宿主调用前仍是全量。
+            const std::uint8_t exit_mask = blockExitGprMask(in);
+            std::vector<std::uint32_t> exit_targets;
+            if (in.op == Op::Jcc) {
+                exit_targets.push_back(genBranchTarget(in));
+                exit_targets.push_back(in.ea + in.length);
+            } else if (in.op == Op::Jmp && in.op0().kind == OpKind::Imm) {
+                exit_targets.push_back(genBranchTarget(in));
+            }
+            recordExitMaskIfStats();
+            flushTick();
+            flushBlockExit(exit_targets, exit_mask);
             emitTerminator(in);
             return;
         }
@@ -5859,6 +6774,9 @@ std::string FnEmit::run() {
         add("ret i32 " + i32c(::kLiftHalt));
     }
     put("}\n");
+    // ★ §2.4 的生成期硬检查（只在 `--gpr-live-flush` 且真的跳过过 store 时跑）：读**已发射的
+    //   IR 文本**复算"目标闭包里该槽第一次访问是不是 store"；不一致 ⇒ `failed_` ⇒ `lift-gen` exit 1。
+    if (!failed_ && ir_target_.gpr_live_flush && !gpr_skipped_.empty()) verifyGprSkipsAgainstIr();
     return body_;
 }
 
@@ -5942,9 +6860,32 @@ bool emitBodies(const std::vector<GenComponent>& components,
             return false;
         }
     }
+    // ★ GPR 活性（`--gpr-live-flush` / `--gpr-live-stats`）：同一份块图、**全局算一次**（与
+    //   `entry_owner` / `block_flags` 同一红线：按份重算会让跨份边静默退化）。两个开关都关 ⇒
+    //   `gpr_live` 保持空、指针为 nullptr ⇒ 所有 mask = 0xFF ⇒ 产物与今天**逐字节相同**。
+    // ★ 入口判据 = **派发入口集**（`entry_owner` 的键 = `components` 的 `entries` 并集，含 D21 跳表
+    //   case）。⛔ 不能用 `entry_set`（= `all_entries`）：那是"边目标要不要 `ret i32`"的判据，
+    //   故意不含 D21（`lift_gen.cpp` 的 `addJumpTableEntries` 头注）⇒ 用它会让 switch case 目标的
+    //   前驱回填被过滤，违反 §4-2/§4-3（复审 verify-stage1 §A.3 / R1）。
+    std::set<std::uint32_t> gpr_entries = entry_set;
+    for (const GenComponent& c : components) gpr_entries.insert(c.entries.begin(), c.entries.end());
+    std::map<std::uint32_t, std::uint8_t> gpr_live;
+    const bool want_gpr = ir_target.gpr_live_flush || ir_target.gpr_live_stats;
+    if (want_gpr) {
+        std::string gpr_err;
+        if (!computeGprLiveness(components, gpr_entries, dropped_blocks, structure, &gpr_live,
+                                &gpr_err)) {
+            std::fprintf(stderr, "emulator-lift-gen: GPR liveness computation failed: %s\n",
+                         gpr_err.c_str());
+            return false;
+        }
+    }
+    GprLiveStats gpr_total;
     for (const GenComponent& comp : components) {
-        FnEmit emit(comp, entry_set, dropped_blocks, block_flags, structure, entry_owner, stats,
-                    unsupported, ir_target);
+        GprLiveStats gpr_comp;
+        FnEmit emit(comp, entry_set, gpr_entries, dropped_blocks, block_flags, structure,
+                    entry_owner, stats, unsupported, ir_target, want_gpr ? &gpr_live : nullptr,
+                    ir_target.gpr_live_stats ? &gpr_comp : nullptr);
         std::string one = emit.run();
         if (emit.failed()) {
             // ★ S3-a：生成期硬错（"读了/要物化一个 Poison 位"= flags 活性自相矛盾）。
@@ -5953,8 +6894,46 @@ bool emitBodies(const std::vector<GenComponent>& components,
                          emit.failWhy().c_str(), comp.root);
             return false;
         }
+        if (ir_target.gpr_live_stats) {
+            emit.collectGprLiveStats(&gpr_comp);
+            if (gpr_comp.skippable() != 0) {
+                std::fprintf(stderr,
+                             "lift-gen: [GPR 活性] root=%08X blocks=%llu filter-edges=%llu "
+                             "skippable=%llu (br=%llu jcc=%llu fall=%llu) · entry-blocked=%llu · "
+                             "boundary-blocked=%llu\n",
+                             comp.root, static_cast<unsigned long long>(gpr_comp.blocks),
+                             static_cast<unsigned long long>(gpr_comp.filter_edges),
+                             static_cast<unsigned long long>(gpr_comp.skippable()),
+                             static_cast<unsigned long long>(gpr_comp.skippable_br),
+                             static_cast<unsigned long long>(gpr_comp.skippable_jcc),
+                             static_cast<unsigned long long>(gpr_comp.skippable_fall),
+                             static_cast<unsigned long long>(gpr_comp.entry_blocked),
+                             static_cast<unsigned long long>(gpr_comp.boundary_blocked));
+            }
+            gpr_total.add(gpr_comp);
+        }
         one += "\n";
         chunks->push_back(std::move(one));
+    }
+    if (ir_target.gpr_live_stats) {
+        const double pct = gpr_total.st_stores == 0
+                               ? 0.0
+                               : 100.0 * static_cast<double>(gpr_total.skippable()) /
+                                     static_cast<double>(gpr_total.st_stores);
+        std::fprintf(stderr,
+                     "gpr-live: blocks=%llu edges=%llu skippable=%llu (%.2f%% of %llu %%st stores) · "
+                     "entry-blocked=%llu · ret/boundary-blocked=%llu · by-edge br=%llu jcc=%llu "
+                     "fall=%llu · actual-skipped=%llu\n",
+                     static_cast<unsigned long long>(gpr_total.blocks),
+                     static_cast<unsigned long long>(gpr_total.filter_edges),
+                     static_cast<unsigned long long>(gpr_total.skippable()), pct,
+                     static_cast<unsigned long long>(gpr_total.st_stores),
+                     static_cast<unsigned long long>(gpr_total.entry_blocked),
+                     static_cast<unsigned long long>(gpr_total.boundary_blocked),
+                     static_cast<unsigned long long>(gpr_total.skippable_br),
+                     static_cast<unsigned long long>(gpr_total.skippable_jcc),
+                     static_cast<unsigned long long>(gpr_total.skippable_fall),
+                     static_cast<unsigned long long>(gpr_total.skipped));
     }
     return true;
 }

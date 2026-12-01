@@ -308,6 +308,12 @@ struct Options {
     //   （call / `declare` / `used_note_write` 都不出现，也不为它做 `syncBeforeHostCall()`）。
     //   只在 debug / 诊断（`LIFT_WATCH` 观测 SMC）构建里开。完整理由见 `GenIrTarget::note_write` 的头注。
     bool note_write = false;
+    // ★ `--gpr-live-flush`（CMake `LIFT_AOT_GPR_LIVE_FLUSH`，**缺省 false**）：内部 `br` / `jcc` /
+    //   单元内 `jmp` 的块出口 `%st` 回填按**目标块的 GPR live_in** 过滤。完整理由与保守边界见
+    //   `GenIrTarget::gpr_live_flush` 的头注。false ⇒ 生成物与今天**逐字节相同**。
+    bool gpr_live_flush = false;
+    // ★ `--gpr-live-stats`（缺省 false）：只算并打印 GPR 活性统计，**不改一个字节 IR**（Gate 0 的入口）。
+    bool gpr_live_stats = false;
     // ★ 入库件硬闸（`--closure-gate`）：**生成这一趟同时**做 `--check` 的五条校验并打同一行汇总。
     //   CMake 的 AOT 生成命令带它 ⇒ 坏闭包在**构建期**硬红，且只分析一次（省 48.6 s）。
     //   ⛔ 缺省关：测试夹具的 roots 文件不是 `0x`+8 位严格文法（`tests/ir/*_roots.txt`），
@@ -342,6 +348,11 @@ void usage() {
         "                        (gate declines => the original lifted body, byte-for-byte)\n"
         "  --note-write          emit `lift_note_write` (SMC accounting) before every guest store (CMake\n"
         "                        LIFT_AOT_NOTE_WRITE; default OFF = nothing emitted in release builds; ON = debug/diagnostic)\n"
+        "  --gpr-live-flush      filter internal br/jcc block-exit `%%st` write-back by the target block's GPR\n"
+        "                        live_in (CMake LIFT_AOT_GPR_LIVE_FLUSH; default OFF = byte-identical output;\n"
+        "                        ON only removes those `%%st` store lines)\n"
+        "  --gpr-live-stats      only compute + print GPR live_in statistics (skippable store slots by edge kind);\n"
+        "                        changes no byte of the emitted IR\n"
         "  --no-close-calls      disable the static call closure (D14 defaults on; control mode = expand --roots only)\n"
         "  --no-close-stores     disable soft roots of kind 2 (D15: imm32 code pointers stored into memory; defaults on)\n"
         "  --close-data          enable soft roots of kind 3 (D17: statically initialised code pointers in non-executable sections = `.data` pointer tables)\n"
@@ -3703,6 +3714,12 @@ int main(int argc, char** argv) {
             if (!needValue("--intrinsics", &opt.intrinsics)) return 2;
         } else if (a == "--note-write") {
             opt.note_write = true;
+        } else if (a == "--gpr-live-flush") {
+            // ★ 回填活性过滤（缺省 OFF；ON 只影响内部 br/jcc/单元内 jmp 出口的 `%st` store 行）。
+            opt.gpr_live_flush = true;
+        } else if (a == "--gpr-live-stats") {
+            // ★ 只打统计（不改一个字节 IR）。
+            opt.gpr_live_stats = true;
         } else if (a == "--no-close-calls") {
             opt.close_calls = false;
         } else if (a == "--no-s7") {
@@ -3781,6 +3798,10 @@ int main(int argc, char** argv) {
     // ★ `--note-write` 直接落到发射器的 target 旋钮上（`GenIrTarget` 已经一路传到 `FnEmit` ——
     //   ⛔ 不再加一条并行参数链，避免"解析了但没传到"这种静默失效）。
     opt.ir_target.note_write = opt.note_write;
+    // ★ `--gpr-live-flush` / `--gpr-live-stats` 落到**同一份** target 旋钮上（⛔ 不加并行参数链）。
+    //   两者都缺省 false ⇒ OFF 档的产物与今天逐字节相同。
+    opt.ir_target.gpr_live_flush = opt.gpr_live_flush;
+    opt.ir_target.gpr_live_stats = opt.gpr_live_stats;
     opt.ir_target.quiet = opt.quiet;  // ★ 同一口径：只静音非错误读数，产物字节不动
     // ★ `--verify-split` 是**独立模式**：只读 `out/aot/` 的产物，⛔ 不需要 `--exe/--roots/--out`。
     if (!opt.verify_split.empty()) {

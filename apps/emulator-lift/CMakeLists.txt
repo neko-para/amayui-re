@@ -570,6 +570,19 @@ option(LIFT_CLOCK_DIRECT "Emit @lift_clock_ms_direct for ClockMs A-sites (defaul
 option(LIFT_SHIM_DIRECT "Emit @lift_peek_direct for PeekDirect absolute IAT slots (default ON; OFF = today's IR)"
        ON)
 
+# =====================================================================================
+# ★ `LIFT_AOT_GPR_LIVE_FLUSH`（REQ-01M8RBYJ8JS54DCEJHEKD0M6E9 阶段 1，2026-12-01）：
+#   内部 `br` / `jcc` / 单元内 `jmp` 的块出口 `%st` 回填是否按**目标块的 GPR live_in** 过滤
+#   （缺省 **OFF**）。
+#   · OFF ⇒ 不给 `lift-gen` 传 `--gpr-live-flush` ⇒ 生成命令与今天**一字不差**、产物逐字节相同。
+#   · ON  ⇒ 只少 `store i32 …, ptr %tN, align 4` 行；GEP / 临时编号 / 属性 / 头注释一律不动
+#            （守卫 `tests/lift_gpr_live_flush.cpp` 断言"删掉这些行后 OFF/ON 逐字节相同"）。
+#   ⛔ **不用环境变量**：OFF 的逐字节不变必须由构建命令决定（见设计单 §6.1）。
+#   ⛔ 不是新的 build target；与 `LIFT_AOT_NOTE_WRITE` 同一种"只 gate 发射"的小选项。
+# =====================================================================================
+option(LIFT_AOT_GPR_LIVE_FLUSH
+       "Filter internal br/jcc %st write-back by target GPR live_in (default OFF = byte-identical IR)" OFF)
+
 # ★ IR 的编译参数**唯一落点**（configure 期断言盯的就是这一行；OFF 档一字不动）。
 set(LIFT_AOT_CLANG_FLAGS -c -O2)
 if(LIFT_AOT_LTO)
@@ -717,6 +730,9 @@ if(LIFT_AOT_IR_CLANG AND EXISTS "${LIFT_AOT_AGE_EXE}" AND EXISTS "${LIFT_AOT_CLO
         if(LIFT_AOT_NOTE_WRITE)
             list(APPEND LIFT_AOT_GEN_STEP2 --note-write)
         endif()
+        if(LIFT_AOT_GPR_LIVE_FLUSH)
+            list(APPEND LIFT_AOT_GEN_STEP2 --gpr-live-flush)
+        endif()
         if(NOT LIFT_CLOCK_DIRECT)
             list(APPEND LIFT_AOT_GEN_STEP2 --no-clock-direct)
         endif()
@@ -738,6 +754,9 @@ if(LIFT_AOT_IR_CLANG AND EXISTS "${LIFT_AOT_AGE_EXE}" AND EXISTS "${LIFT_AOT_CLO
             --table "${LIFT_AOT_DIR}/lift_table.inc")
         if(LIFT_AOT_NOTE_WRITE)
             list(APPEND LIFT_AOT_GEN_STEP2 --note-write)
+        endif()
+        if(LIFT_AOT_GPR_LIVE_FLUSH)
+            list(APPEND LIFT_AOT_GEN_STEP2 --gpr-live-flush)
         endif()
         if(NOT LIFT_CLOCK_DIRECT)
             list(APPEND LIFT_AOT_GEN_STEP2 --no-clock-direct)
@@ -2750,6 +2769,25 @@ set_tests_properties(lift-s7-indirect PROPERTIES SKIP_RETURN_CODE 77)
 add_executable(lift-emit-edges tests/emit_edges.cpp src/aot/lift_gen_emit.cpp)
 target_link_libraries(lift-emit-edges PRIVATE emulator-lift-runtime)
 add_test(NAME lift-emit-edges COMMAND lift-emit-edges)
+
+# =====================================================================================
+# ★ GPR 回填活性过滤守卫（REQ-01M8RBYJ8JS54DCEJHEKD0M6E9 阶段 1，2026-12-01）
+# 判据（红了意味着什么，详见 `tests/lift_gpr_live_flush.cpp` 头注）：
+#   ① 8 个合成用例（A–H）的块出口 `%st` store **槽集合**必须与设计单 §5.1 的表逐条一致
+#      （⛔ 不是断言总数：跳错槽 / 跳到 entry / partial 写当整写都只有槽集合抓得住）；
+#      ★ H = 复审 R1 的 D21 形状：`comp.entries`（switch case）里有、`all_entries` 里没有的
+#      目标 ⇒ 回填**也必须全量**（旧实现会错误地省掉 EAX）；
+#   ② `gpr_live_flush=false`（缺省）与显式 false **逐字节相同**；
+#   ③ ON 相对 OFF **只允许少** `store i32 …, ptr %tN, align 4` 行：删掉这些行后 OFF/ON 逐字节相同。
+# ★ 为什么必须有这条（⛔ 不是风格检查）：被跳过的 store 读的是**死值** ⇒ guest 可见语义不变，
+#   运行期指纹 / 差分全绿，唯一会变的就是"块出口写了哪些槽"。
+# ★ 档位 = **pure**（顶层无条件 `add_test`；合成输入、毫秒级，AGENTS.md §12.4）。
+# ★ 变异：`tools/mutate-check.mjs` 的 "gpr-live-flush：8/16 位 partial 写当整写" 与
+#   "gpr-live-flush：入口判据退回 all_entries（漏 D21 case）"。
+# =====================================================================================
+add_executable(lift-gpr-live-flush tests/lift_gpr_live_flush.cpp src/aot/lift_gen_emit.cpp)
+target_link_libraries(lift-gpr-live-flush PRIVATE emulator-lift-runtime)
+add_test(NAME lift-gpr-live-flush COMMAND lift-gpr-live-flush)
 
 # =====================================================================================
 # ★ B2′ + C 守卫（2026-11-29）：`call [IAT 槽]` 生成期直呼 + `timeGetTime` 全内联
