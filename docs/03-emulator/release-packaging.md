@@ -44,7 +44,7 @@
 
 ```
 AmayuiCN-v<X.Y>-win64/
-  AGE-CN.exe                     ← 由 emulator-lift-aot.exe 改名（见 §6：改名要在打包时做，不在源码里）
+  AGE-CN.exe                     ← **GUI target**（§4；打包时改名，⛔ 不在源码里）；CLI target 不进包
   SDL3.dll Zydis.dll freetype.dll libpng16.dll z.dll bz2.dll brotlicommon.dll brotlidec.dll
   amayui.json                    ← 便携配置（§4），带注释字段 = 空模板
   fonts/Amayui-CN_cnjp.ttf  fonts/Amayui-CN_cnjp-Bold.ttf
@@ -69,7 +69,7 @@ AmayuiCN-v<X.Y>-win64/
 ```
 AmayuiCN.app/Contents/
   Info.plist
-  MacOS/AGE-CN                 ← emulator-lift-aot（**按宿主架构原生编译**：Apple Silicon = arm64）
+  MacOS/AGE-CN                 ← **GUI target**（**按宿主架构原生编译**：Apple Silicon = arm64）
   MacOS/amayui.json            ← 与 win 同名同格式；资源根 = **可执行文件所在目录**（与 win 同构）
   MacOS/resources/…  MacOS/fonts/…
   MacOS/libSDL3.dylib libfreetype.dylib libpng16.dylib libz.dylib libbz2.dylib
@@ -90,9 +90,15 @@ AmayuiCN.app/Contents/
 
 ## 4. 便携配置 + 设置界面（新增能力，必做）
 
-**位置**：`<exeDir>/amayui.json`（win `<root>\amayui.json`；mac `Contents/MacOS/amayui.json`）。**单一位置**、便携式；不另开"每用户"档（两处各说一套 = 第二真源，与本仓既有口径冲突）。写不进去（只读介质）⇒ 明确报错，不静默降级。
+**位置与发现条件**：`<exeDir>/amayui.json`（win `<root>\amayui.json`；mac `Contents/MacOS/amayui.json` **v1 只作只读模板**，
+可写档落 `~/Library/Application Support/AmayuiCN/amayui.json` —— 理由 = `.app` 封条与 `/Applications` 权限，见 `entry-binary.md` §Ⓐ-1）。
+★ **两个 target**（用户 2026-12-02 裁决，见 `entry-binary.md` §⑥）：`emulator-lift-aot`（CLI，开发 / CTest）**永不读配置、永不弹窗**；
+新 **GUI target** 才是发行入口，配置与界面只在它里面。⇒ 不再需要"发行标记门"，`out/` 里放什么都影响不到测试。
+（可选的防误用：GUI 侧认 `<exeDir>/resources/manifest.json` 在场，缺了报"包不完整"。）写不进去（只读介质）⇒ 明确报错，不静默降级。
 
-**格式**：JSON（`nlohmann/json.hpp` 已在 `aot_main.cpp` 里 include，`vcpkg.json` 已列 `nlohmann-json`，**零新依赖**）。
+**格式**：严格 JSON（**JSON 不支持注释**；模板里用 `"_readme": [...]` 写说明，载入器忽略一切 `_` 前缀键）。
+`nlohmann-json` 已在依赖里（header-only；`plugin_config.cpp` / `plugin_patch_index.cpp` / `control_ws.cpp` 已在用），
+但 `aot_main.cpp` 今天**没有** include 它 ⇒ 新 TU 自己 include（"零新依赖"的依据是这一条）。
 
 | 键 | 缺省 | 说明 |
 |---|---|---|
@@ -116,7 +122,19 @@ AmayuiCN.app/Contents/
 ★ **"想共享真机存档"只有 `system` 一档能做到**：真机存档在 `%LOCALAPPDATA%\Eushully\天結いキャッスルマイスター\SAVE\`（`saves/README.md`）。
 ⚠ **⛔ 不要用 `custom` 指向 `%USERPROFILE%\AppData` 来假装互通**：那会让每次启动 `remove_all(<appdata>/Local/Temp)`（`vfs.cpp:887`，无条件）删掉**真实**的用户 Temp。
 
-**与 CLI 的优先级**：`--flag`（最高）> 环境变量 > `amayui.json` > 内置缺省。配置文件只提供**缺省值**，永远被 CLI 覆盖；`--game-dir`/`--appdata` 都按这条。⚠ 现存的硬编码探测 `E:\Games\Eushully\天結`（`aot_main.cpp:1180-1182`）**必须移出发行版**（改成 dev 构建的编译期开关），否则就是"猜路径"。
+**与 CLI 的优先级**：`--flag`（最高）> 环境变量 > `amayui.json` > 内置缺省。环境变量只有 `AMAYUI_GAME_DIR` / `AMAYUI_INSTALL`
+（`aot_main.cpp:1177-1178`）与 `LIFT_AGE_EXE` / `AMAYUI_AGE_EXE`（`:210`）两组，**其余键没有 env 层**。
+实现必须先解析 CLI（给 `present` / `audio` / `sound` / `exe` / `game_dir` / `appdata` 各加一个 `_set` 标志）再分层，
+⛔ 不许用"变量是不是空"当"给没给"（那会让 config 把 env 压下去，直接违反本行优先级）。
+⚠ 现存的硬编码探测 `E:\Games\Eushully\天結`（`aot_main.cpp:1180-1182`）**必须移出发行版**（改成 dev 构建的编译期开关）。
+
+**界面触发**：**GUI target 启动时总是弹配置界面**（用户 2026-12-02 口径）—— 这同时解决了"发行包带空模板 ⇒ 界面永远死代码"那个坑，
+也给玩家一个**事后改设置**的入口。⛔ 不要按"配置文件是否存在"判触发条件。
+非交互环境（CI / 脚本 / 无桌面）：`--no-ui` + `SDL_Init(VIDEO)` 失败或 `SDL_VIDEODRIVER=dummy` ⇒ 不弹、一行指路、
+缺关键键就 exit 2。⛔ 不用 `isatty` 判定（mac Finder 无 tty、win 双击是控制台 exe，两个方向都会判错）。
+
+**两个 CLI 入口**（GUI target 上；必须进 `--help`）：`--no-ui`（不弹界面，供 CI / 脚本）· `--config <path>`（显式给一份配置，仍是 CLI 之下的缺省来源）。
+`--no-config` 降级为**可选诊断**（CLI target 本来就不读配置）。
 
 **坏配置怎么报**：能解析但值不合法（`game_dir` 不存在 / 不是目录 / 目录里没有 `AGE.EXE` / `appdata.mode` 未知）⇒ **exit 2 + 明确指出"哪个文件、哪个键、期望什么"**，⛔ 不回落、⛔ 不换别的目录试。`schema`/JSON 语法错同档。
 
@@ -140,7 +158,15 @@ AmayuiCN.app/Contents/
 
 **两条硬口径**：① 配置界面必须在 **guest init 之前关窗销毁**，⛔ 不许出现第二套窗口 / 事件循环；
 ② `ensureProcessDpiAware()` 必须在**任何 `SDL_Init` 之前**调一次。⚠ `SDL_ShowOpenFolderDialog` **只起线程跑系统对话框、不要求视频层**；
-需要视频的是消息框与自绘窗口。**失败回退**：任何时刻 `--game-dir` 都还能直接起（跳过界面），⛔ 不许"猜一个目录先跑起来"。
+**失败回退**：任何时刻 `--game-dir` 都还能直接起（跳过界面），⛔ 不许"猜一个目录先跑起来"。无视频层 / `--no-ui` /
+关键键缺失 ⇒ exit 2 + 一行指路（"用 `--game-dir`，或按 `安装说明.md` 填 `<exeDir>/amayui.json`"），⛔ 不等待输入。
+
+**开发 / 测试不变量**（两个 target 形态下只剩三条）：
+
+1. **CLI target 一个字节都不变**：不读配置、不弹窗、不加载 GUI 代码路径 ⇒ 现有 CTest 与 dev 用法逐位不变（这是选两个 target 的主要理由）；
+2. **GUI target 自己要有 CI 覆盖**：最低一条 CTest 跑它的**非交互**分支（`--no-ui` 或等价），断言 exit 码 + 一行 stdout；⛔ 不靠人工点击，
+   否则就变成"发行入口的代码路径 CI 从不执行"（`entry-binary.md` §① 里那条被否掉的理由）；
+3. 判据 P2：GUI target + `--no-ui` + 显式 `--exe`/`--game-dir` ⇒ 语义指纹与 CLI target 同 argv **逐位相同**（证明 core 只有一份）。
 
 ---
 
