@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <utility>
 
+#include "runtime/guest_token.h"
 #include "runtime/memory.h"
 #include "runtime/watch.h"
 #include "runtime/x86.h"
@@ -106,7 +107,18 @@ bool GuestCallStack::resume(X86& cpu, std::string* err) {
 
     std::uint32_t shim_result = 0;
     in_continuation_ = true;
-    const bool done = f.cont(cpu, callback_result, &shim_result);
+    // ★ 续延是**宿主代码**：它会碰 guest 可见的容器（`GuestHeap::alloc/free` 等），也可能 `start()`
+    //   下一个 guest 回调。按 `guest_token.h` 的不变量，这些访问必须在令牌里 ⇒ 这段必须持令牌。
+    //   - 解释器路径：`Machine::run` 每块已持令牌，`Guard` 可重入（只加深度）⇒ 零变化。
+    //   - AOT 路径：块循环**不**每块持令牌（`aot_run.cpp` 的已知偏差）⇒ 这里就是唯一的补点。
+    //     缺了它，`EnumFontFamiliesExA` 收尾的 free 与音频 feeder 的 alloc/free 并发，
+    //     会把 `GuestHeap::free_offsets_` 红黑树写坏（`REQ-01M7SAHRTGZ760B35CQXASXT0R`，S1）。
+    //   - 未 arm 的纯夹具：`Guard` 照旧取/放令牌，`check()` 恒真 ⇒ 无违规计数、无语义变化。
+    bool done = false;
+    {
+        GuestToken::Guard token_guard(guestToken());
+        done = f.cont(cpu, callback_result, &shim_result);
+    }
     in_continuation_ = false;
     if (!done) {
         // 多回调枚举：续延必须自己 start() 了下一个回调；否则就是编程错误。

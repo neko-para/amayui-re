@@ -4,7 +4,7 @@
 //   ① `--profile --max-frames 1` 的 stdout 里**恰好一行** `token     : violations=<n> max-concurrent=<m>`
 //      （与解释器 `Machine::dumpRunSummary` 同形：`first=<site>` 只在 n != 0 时出现，m >= 1）。
 //      红了意味着：AOT 不再 `guestToken().arm(...)`（相位 0 关着 ⇒ 一行不打），或摘要那行被删 /
-//      被无条件打 / 形状与解释器分叉。
+//      被无条件打 / 形状与解释器分叉；或 `violations != 0`（令牌外碰 guest 堆，见文件头末段）。
 //   ② **缺省档**（不给 `--profile`、不设 `LIFT_AUDIO_TRACE`）的 stdout 里**没有** `token     :`，
 //      也没有 Phase-0 的四行（`tokenhold` / `holdhist` / `waithist` / `shimmax`），而 `frames    : 1`
 //      在场（证明这一跑真的跑完并打了摘要）。
@@ -17,10 +17,11 @@
 // ★ 输入（执行源 / 安装树）假定在场，缺了 `LIFT_SKIP`（77）。
 // ★ 子进程输出**重定向到文件**（⛔ 不走管道：受限沙箱里管道会 EPERM；与 `tests/aot_quit_exit.cpp`
 //   的 `runChild` 同一口径）。
-// ★ **本用例不断言 `violations==0`**：2026-11-19 实测 AOT 真跑 `violations=2 first=GuestHeap::free`
+// ★ 2026-12-01 起**要求 `violations==0`**：此前 AOT 真跑是 `violations=2 first=GuestHeap::free`
 //   （`EnumFontFamiliesExA` 的续延在令牌外 free guest 堆；AOT 的块循环不像解释器那样每块持令牌）。
-//   那是**另一个缺陷**（`REQ-01M7SAHRTGZ760B35CQXASXT0R`），⛔ 不许为了让它变绿而改弱这里或把它调成 0；
-//   本用例只钉"读数存在、形状与解释器同形、缺省档不出现"。
+//   那个缺陷（`REQ-01M7SAHRTGZ760B35CQXASXT0R`）已按修法 ① 修掉：`GuestCallStack::resume` 的
+//   `f.cont(...)` 包了一层 `GuestToken::Guard` ⇒ 本用例现在**同时**钉"读数存在、形状与解释器同形、
+//   缺省档不出现、violations 必须为 0"。⛔ 不许把它改回"只钉形状"（那是掩盖令牌外碰 guest 堆）。
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -236,7 +237,9 @@ int main(int argc, char** argv) {
         LIFT_CHECK(violations >= 0);
         LIFT_CHECK(max_concurrent >= 1);
         const bool has_first = contains(line, " first=");
-        // ★ 这里**故意不要求 violations==0**：非 0 是另一个缺陷（见文件头），⛔ 不许在这里改弱 / 归零。
+        // ★ 修法 ① 已落地（`resume` 的 `f.cont` 持令牌）⇒ 短跑必须是 0。
+        //   非 0 = 又有令牌外的容器入口（曾因此把 `GuestHeap::free_offsets_` 写坏成宿主 SEGV）。
+        LIFT_CHECK_EQ_I64(violations, 0);
         LIFT_CHECK_EQ_I64(has_first ? 1 : 0, violations == 0 ? 0 : 1);
         if (has_first) {
             // `first=` 后面必须点名一个站点（⛔ 不许只打一个空的 `first=`）。
