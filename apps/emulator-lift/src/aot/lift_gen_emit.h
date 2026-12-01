@@ -380,8 +380,18 @@ struct GenIrTarget {
     //   三个静态分析（`esc` / `avail` / 发射序 `pos`）的口径 = 独立复审
     //   `.tmp/regionb-review/review.md` 的修法（⛔ 不是 `analysis.md` 的原公式）。
     //   ★ 本阶段**只统计、不发射**：不发 phi、不改任何 store / mask ⇒ 8 份 `.ll` 必须逐字节不变。
-    //   ★ B 的**开关**（`LIFT_AOT_GPR_SSA_JOIN` / `--gpr-ssa-join`）留给下一阶段。
     bool gpr_ssa_join_stats = false;
+    // ★ `--gpr-ssa-join`（`lift-gen`，**缺省 false**；CMake `LIFT_AOT_GPR_SSA_JOIN`，缺省 OFF；
+    //   **硬依赖 `gpr_ssa`** —— 未给 `--gpr-ssa` ⇒ `lift-gen` exit 2）：
+    //   **region B 的 Phase 1 = 单前驱 store 删除（不需要 phi）**。
+    //   · 判据：块出口 flush 时，某 dirty 槽 s 的目标块**全部**只有唯一一个归一化 guest 级前驱
+    //     （= 本块；复用 `cacheFreeCore` 的同一份 `preds_` 归一化）、`esc[P]` 没有 s、且读 s 的目标
+    //     都拿得到值（`avail`）⇒ 这次 flush **抑制** s 的 `store` 行；join 一律 deny（Phase 1 不落 phi）。
+    //   · 值不丢：目标块入口的 seed 复制前驱出口快照（快照在 flush **之前**取，携带 B 的抑制位），
+    //     所以被删的 store 在目标块里仍可读；只有 `esc` 证明"没有下游观察点"时才允许删。
+    //   · B ON 的 diff **只允许少 `store i32 …, ptr %tN` 行**：⛔ 不新增任何行（不发 phi / 不补 load）。
+    //   · OFF ⇒ 一个字节都不改（所有 B 分支）⇒ `S0` / `A` / `S1` 产物逐字节不变。
+    bool gpr_ssa_join = false;
     // 两个都非空才发属性（见上：任一为空 ⇒ 今天的字节）。
     bool empty() const { return cpu.empty() || features.empty(); }
 };

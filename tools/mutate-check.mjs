@@ -5050,6 +5050,46 @@ const MUTATIONS = [
       '对账先抓住；#1/#3 两个 case 都红）。dispatcher 直接进来时会读到旧值',
   },
 
+  // ── region B Phase 1（单前驱 store 删除，2026-12-02）：`free` 的 join 活性判据放宽 ────────────
+  //   ★ 这一类错长什么样：`free` 的"目标是否需要这个值"（`live_true`，must 的 join 条件）被放宽成
+  //     "一律不需要" ⇒ 多前驱 J 处的活性被无视，P 的 store 被删、J 的入口从 `%st` 读到旧值
+  //     （或两臂各物化一次 = 1→2）。运行期只在走到 join 时错；能红的只有 IR 槽集合：
+  //     `lift-gpr-ssa-join` 的 #10（`bb_409000` 的 EAX store 必须还在）。
+  //   （任务的原始说法是"avail 的 join 取 ∩ 改 ∪"；本实现用 `free` 的 `live_true ∧ seedable`
+  //     表达同一件事 ⇒ 放宽 `live_true` 那一半就是等价放宽。）
+  {
+    file: 'apps/emulator-lift/src/aot/lift_gen_emit.cpp',
+    from: '                        if ((tf.live_true & sbit) == 0) continue;  // 目标不需要它',
+    to: '                        continue;  // 变异：不检查目标是否需要这个值（join 活性放宽）',
+    guard: 'ctest:lift-gpr-ssa-join',
+    ctest: 'lift-gpr-ssa-join',
+    buildDir: 'apps/emulator-lift/out',
+    buildTarget: 'lift-gpr-ssa-join',
+    what:
+      'region-B 的 `free` 判据把**多前驱 join 处的活性**放宽成"一律不需要"（去掉 `live_true` 检查）⇒ ' +
+      '`lift-gpr-ssa-join` 的 **#10 菱形（值在 join 处活着）**当场红、点名 `bb_409000`：' +
+      '`FAIL [#10 diamond-live] bb_409000 ON store 槽数 0 != 1`（P 的 EAX store 被删，' +
+      '多前驱 J 的入口会从 `%st` 读到旧值；两臂各物化一次还会把 store 1→2）',
+  },
+  // ── region B Phase 1（2026-12-02）：`esc` 的块内观察点（obs_all）不按 ALL ───────────────────
+  //   ★ 这一类错长什么样：`esc` 只按后继的**出口**观察点传播，漏了后继**块中途**的宿主调用 /
+  //     停机（`syncBeforeHostCall` 读整份 `%st`）⇒ 上游 store 被删，宿主调用读到旧值（**静默**）。
+  //     能红的只有 IR 槽集合：`lift-gpr-ssa-join` 的 #3（后继 `fsin`）与 #4（`stopped_mid`）。
+  {
+    file: 'apps/emulator-lift/src/aot/lift_gen_emit.cpp',
+    from: '                    if (wf.obs_all) e = static_cast<std::uint8_t>(e | (0xFFu & ~wf.predef));',
+    to: '                    // 变异：块内观察点不按 ALL（漏掉中途宿主调用/停机要看的旧值）',
+    guard: 'ctest:lift-gpr-ssa-join',
+    ctest: 'lift-gpr-ssa-join',
+    buildDir: 'apps/emulator-lift/out',
+    buildTarget: 'lift-gpr-ssa-join',
+    what:
+      'region-B 的 `esc` 漏掉后继**块内观察点**（`obs_all` / `predef`）的 ALL 义务 ⇒ ' +
+      '`lift-gpr-ssa-join` 的 **#3 后继中途宿主调用**当场红、点名 `bb_403000`：' +
+      '`FAIL [#3 mid-host-call] bb_403000 ON store 槽数 0 != 1`（P 的 EAX store 被删，' +
+      '`fsin` 的 `syncBeforeHostCall` 读到旧值）；#4 `stopped_mid` 同样红',
+  },
+
   // ── s7-contagion（2026-12-01 / `.tmp/aot-gpr-ssa/s7-poison/design.md` 的 `RELAX-SAFE`）─────────
   //   ★ 这一类错长什么样：开关**形参存在、判据失效** —— `if (!contagion_relax)` 写成 `if (true)`
   //     （闭包永远跑）。产物与今天逐字节相同（`--no-contagion-relax` 那一档"回退成功"照样绿），

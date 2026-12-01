@@ -657,6 +657,26 @@ option(LIFT_AOT_GPR_LIVE_FLUSH
 option(LIFT_AOT_GPR_SSA
        "region-SSA level 1: keep single-predecessor direct edges intact (default OFF = byte-identical IR)" OFF)
 
+# =====================================================================================
+# ★ `LIFT_AOT_GPR_SSA_JOIN`（region B · **Phase 1 = 单前驱 store 删除**，2026-12-02）：
+#   块出口 flush 时，若某 dirty 槽的目标块**都只有一个归一化 guest 级前驱**（= 本块）、`esc` 证明
+#   这个值在下游没有观察点、且读它的目标拿得到 seed ⇒ **抑制这条 `%st` store**（Phase 1 不落 phi）。
+#   实施契约 = `docs/03-emulator/aot-region-ssa-design.md` + `.tmp/regionb-review/review.md`。
+#   · OFF ⇒ 不给 `lift-gen` 传 `--gpr-ssa-join` ⇒ 生成命令与今天**一字不差**、产物逐字节相同。
+#   · ON  ⇒ 只少 `store i32 …, ptr %tN, align 4` 行；⛔ 不新增任何行（不发 phi / 不补 load）。
+#   · **硬依赖 `LIFT_AOT_GPR_SSA`**：B 的 seed 复用 A 的 `cacheFree` / 出口快照 / 归一化 ⇒ configure
+#     期直接拒（与 `lift-gen` 的 exit 2 同一口径，⛔ 不留"构建能过、产物丢值"的路）。
+#   ⛔ 不用环境变量（与 `LIFT_AOT_GPR_LIVE_FLUSH` 同一条理由：OFF 的逐字节不变必须由构建命令决定）。
+# =====================================================================================
+option(LIFT_AOT_GPR_SSA_JOIN
+       "region-SSA Phase 1: delete single-predecessor block-exit %st stores (default OFF; requires LIFT_AOT_GPR_SSA)"
+       OFF)
+if(LIFT_AOT_GPR_SSA_JOIN AND NOT LIFT_AOT_GPR_SSA)
+    message(FATAL_ERROR
+            "LIFT_AOT_GPR_SSA_JOIN=ON requires LIFT_AOT_GPR_SSA=ON (region B Phase 1 seeds target blocks "
+            "from region A exit snapshots)")
+endif()
+
 # ★ `LIFT_AOT_S7_CONTAGION_RELAX`（传染条款放宽，`.tmp/aot-gpr-ssa/s7-poison/design.md` 的 `RELAX-SAFE`）：
 #   ③ 的 `∀callee structured` 传递闭包是否**整条不跑**（缺省 **ON** = `structured(F) = selfOk(F)`）。
 #   · ON  ⇒ 不给 `lift-gen` 传开关（CLI 缺省就是 ON）⇒ 生成命令与今天一字不差。
@@ -840,6 +860,9 @@ if(LIFT_AOT_IR_CLANG AND EXISTS "${LIFT_AOT_AGE_EXE}" AND EXISTS "${LIFT_AOT_CLO
         if(LIFT_AOT_GPR_SSA)
             list(APPEND LIFT_AOT_GEN_STEP2 --gpr-ssa)
         endif()
+        if(LIFT_AOT_GPR_SSA_JOIN)
+            list(APPEND LIFT_AOT_GEN_STEP2 --gpr-ssa-join)
+        endif()
         if(NOT LIFT_AOT_S7_CONTAGION_RELAX)
             list(APPEND LIFT_AOT_GEN_STEP2 --no-contagion-relax)
         endif()
@@ -870,6 +893,9 @@ if(LIFT_AOT_IR_CLANG AND EXISTS "${LIFT_AOT_AGE_EXE}" AND EXISTS "${LIFT_AOT_CLO
         endif()
         if(LIFT_AOT_GPR_SSA)
             list(APPEND LIFT_AOT_GEN_STEP2 --gpr-ssa)
+        endif()
+        if(LIFT_AOT_GPR_SSA_JOIN)
+            list(APPEND LIFT_AOT_GEN_STEP2 --gpr-ssa-join)
         endif()
         if(NOT LIFT_AOT_S7_CONTAGION_RELAX)
             list(APPEND LIFT_AOT_GEN_STEP2 --no-contagion-relax)
@@ -2923,6 +2949,24 @@ add_test(NAME lift-gpr-live-flush COMMAND lift-gpr-live-flush)
 add_executable(lift-gpr-ssa-edge tests/lift_gpr_ssa_edge.cpp src/aot/lift_gen_emit.cpp)
 target_link_libraries(lift-gpr-ssa-edge PRIVATE emulator-lift-runtime)
 add_test(NAME lift-gpr-ssa-edge COMMAND lift-gpr-ssa-edge)
+
+# =====================================================================================
+# ★ region B · **Phase 1** 守卫（`--gpr-ssa-join`，单前驱 store 删除、**不落 phi**，2026-12-02）：
+# 判据（红了意味着什么，详见 `tests/lift_gpr_ssa_join.cpp` 头注）：
+#   ① B ON 的 diff **只许少** `store i32 …, ptr %tN, align 4` 行：把 `%st` store 行两边都摘掉
+#      之后其余文本逐字节相同（⛔ 不许发 phi / 补 load / 改标签序）；
+#   ② store 只减不增；slot 8（EFLAGS@+32）逐块条数不变；load 不增；
+#   ③ **`S1B1 == S0B1` 逐字节相同**（S1 的删除集合是 B 的子集）；
+#   ④ 8 条形状（基本链 / seed 链 / 后继中途宿主调用 / `stopped_mid` / hook+shim+intrinsic+dropped /
+#      `predef`+`postdef` / 后向边 / 入口+`--no-s7`）+ 两条菱形（join 处死掉可删、join 处活着零变化）。
+# ★ 为什么必须有这条：删错一条 = guest 寄存器**静默错**（指纹 / 差分全绿，只有 IR 槽集合抓得住）。
+# ★ 档位 = **pure**（顶层无条件 `add_test`；合成输入、毫秒级，AGENTS.md §12.4）。
+# ★ 变异：`tools/mutate-check.mjs` 的「region-B：free 的 seedable 去掉单前驱」与
+#   「region-B：esc 的块内观察点不按 ALL」。
+# =====================================================================================
+add_executable(lift-gpr-ssa-join tests/lift_gpr_ssa_join.cpp src/aot/lift_gen_emit.cpp)
+target_link_libraries(lift-gpr-ssa-join PRIVATE emulator-lift-runtime)
+add_test(NAME lift-gpr-ssa-join COMMAND lift-gpr-ssa-join)
 
 
 # =====================================================================================
