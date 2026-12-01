@@ -374,6 +374,14 @@ struct GenIrTarget {
     //   （free-edges / seed-blocks / would-skip-loads / deny 桶 / seed-lost + B 级 store 侧证据）。
     //   与发射共用同一份 `cacheFree`；`gpr_ssa=false` 时**不改一个字节 IR**（Gate 0 的入口）。
     bool gpr_ssa_stats = false;
+    // ★ `--gpr-ssa-join-stats`（**缺省 false**，**只 CLI、CMake 不传**；region B 的 **Phase 0 影子档**）：
+    //   只算并打印 "join/phi 能删多少块出口 `%st` store" 的读数：`would-skip-total` /
+    //   `would-skip-over-s1`（扣掉 S1 本来就能删的）/ deny 桶 / 单前驱 vs join / 逐 slot。
+    //   三个静态分析（`esc` / `avail` / 发射序 `pos`）的口径 = 独立复审
+    //   `.tmp/regionb-review/review.md` 的修法（⛔ 不是 `analysis.md` 的原公式）。
+    //   ★ 本阶段**只统计、不发射**：不发 phi、不改任何 store / mask ⇒ 8 份 `.ll` 必须逐字节不变。
+    //   ★ B 的**开关**（`LIFT_AOT_GPR_SSA_JOIN` / `--gpr-ssa-join`）留给下一阶段。
+    bool gpr_ssa_join_stats = false;
     // 两个都非空才发属性（见上：任一为空 ⇒ 今天的字节）。
     bool empty() const { return cpu.empty() || features.empty(); }
 };

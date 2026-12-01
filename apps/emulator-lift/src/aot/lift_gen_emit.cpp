@@ -1084,6 +1084,121 @@ bool computeFlagsLiveness(const std::vector<GenComponent>& comps,
 }
 
 // =====================================================================================
+// region B（join/phi）的**静态影子分析** —— 块内位置模型
+//
+// 口径 = `.tmp/regionb-review/review.md`（独立复审；⛔ **不按 analysis.md 的原公式**）：
+//   · `esc`（必须物化）= 反向 worklist 不动点。块内观察点 = **宿主调用 / 块中途停机**。
+//     屏障块对前驱的贡献是 `(ALL & ~predef) | (esc[w] & ~def[w])`；一个块有多个观察点时取
+//     **第一个**（`predef` 只含第一个观察点之前的整写 —— 取最后一个会把"第一个之后、最后一个
+//     之前"的整写吞进 `predef`，从而**静默**漏掉第一个观察点要看的旧值）。
+//     `stopped_mid` 也是块内观察点：它的**前驱**同样要被保护（`emitStop` 的 `syncBeforeHostCall`
+//     只 flush 当前缓存，声明的终结符根本不可达）。
+//   · `avail`（must 可用）= 正向 worklist ∩ 不动点。块中途的宿主调用 / 停机 ⇒ 出口只有
+//     `postdef`（观察点**之后**才写的槽）；块中途的 `invalidateRegs()` 合并点同样 kill
+//     （`rep/div/string/shld/cmpxchg/sse` 的缓存被清空 ⇒ 观察点之前的 def 不在出口缓存里）。
+//   · `pos` = 发射序（`comp_.blocks` 升序 = EA 升序）：前驱必须先发射，phi / seed 才拿得到值。
+//   ⛔ 三个都是**整块图**不动点，不是按 EA 序单趟扫（后向边会漏）。
+// =====================================================================================
+struct GprInsnSite {
+    bool host = false;        // 宿主调用：`syncBeforeHostCall()` 把 `%st` 交出去（读全部槽）
+    bool stop = false;        // 块中途 `emitStop`（`lift_stop` 前 `syncBeforeHostCall()`）
+    bool invalidate = false;  // 块中途 `invalidateRegs()`（缓存 + dirty 全清）
+};
+
+// 一条指令在块内的"观察点"分类。**必须与发射器的实际动作一一对应**（不是按 op 名猜）：
+//   · `unsupportedReasonOf` ⇒ `emitLiftOne`：`syncBeforeHostCall()` + `invalidateRegs()`；
+//   · x87 超越函数 ⇒ `emitX87HelperCall`：`syncBeforeHostCall()`（无 invalidate）；
+//   · `Call` ⇒ 宿主 `call` / shim / `lift_dyn`：`syncBeforeHostCall()` + `invalidateRegs()`；
+//   · 停机类 ⇒ `emitStop`：`syncBeforeHostCall()` + `lift_stop`（之后本块不再发指令）；
+//   · `rep movs/stos` ⇒ `emitString` 先 `syncBeforeHostCall()` 再 `call @lift_rep_bulk(…, ptr %st, …)`，
+//     而 `liftRegsToCpu`（`lift_abi.cpp`）**读整份 `%st`** ⇒ 它是块内"读全部"的观察点
+//     （手头 `rep_bulk` 站点 325 个；不标 host 会让 `esc` 欠近似、would-skip 偏乐观）；
+//   · `div/idiv`、串操作、mem 目的的 shift/shld/cmpxchg、对齐检查的 SSE 搬移：块中途
+//     `flushRegs()` 后 `invalidateRegs()`（调用点见各 `emit*` 的注释）。
+GprInsnSite gprSiteOf(const Insn& in) {
+    GprInsnSite s;
+    if (in.op == Op::Hlt || in.op == Op::Int3 || in.op == Op::Int || in.op == Op::Other ||
+        in.op == Op::Invalid) {
+        s.host = true;
+        s.stop = true;
+        return s;
+    }
+    if (unsupportedReasonOf(in) != nullptr) {  // ⇒ emitLiftOne
+        s.host = true;
+        s.invalidate = true;
+        return s;
+    }
+    if (gprX87HelperOp(in.op)) {  // ⇒ emitX87HelperCall
+        s.host = true;
+        return s;
+    }
+    if (in.op == Op::Call) {  // 终结符；块出口 flush 在它**之前**发生
+        s.host = true;
+        return s;
+    }
+    switch (in.op) {
+        case Op::Div:
+        case Op::Idiv: s.invalidate = true; break;
+        case Op::Movs:
+        case Op::Stos:
+            // ★ `rep` 前缀（`in.rep != 0`）⇒ `emitString` 的 `@lift_rep_bulk` 闸门 = 宿主调用
+            //   （`liftRegsToCpu` 读整份 `%st`）⇒ 块内观察点，`esc` 必须按 ALL 保护。
+            if (in.rep != 0) s.host = true;
+            s.invalidate = true;
+            break;
+        case Op::Scas:
+        case Op::Cmps: s.invalidate = true; break;
+        case Op::Shl:
+        case Op::Shr:
+        case Op::Sar:
+        case Op::Rol:
+        case Op::Ror:
+        case Op::Rcl:
+        case Op::Rcr:
+            // `emitShift`（imm/CL）→ `emitShiftReg`；只有 **mem 目的**走分支 + invalidate。
+            if (in.op0().kind == OpKind::Mem) s.invalidate = true;
+            break;
+        case Op::Shld:
+        case Op::Shrd:
+            if (in.op0().kind == OpKind::Mem) s.invalidate = true;
+            break;
+        case Op::Cmpxchg:
+            if (in.op0().kind == OpKind::Mem) s.invalidate = true;
+            break;
+        case Op::Sse:
+            // `emitSse`：只有对齐的 m128 搬移（Movdqa/Movaps）在 mem 操作数上发对齐闸门。
+            if ((in.sse == SseOp::Movdqa || in.sse == SseOp::Movaps) &&
+                (in.op0().kind == OpKind::Mem || in.op1().kind == OpKind::Mem))
+                s.invalidate = true;
+            break;
+        default: break;
+    }
+    return s;
+}
+
+// 每块的块内位置模型 + 两个整图不动点的结果（`--gpr-ssa-join-stats` 的影子；未来 B 的发射共用）。
+struct GprBlockFlow {
+    std::uint8_t use = 0;     // 块内 upward-exposed 读（`gprRWOf` 的**过**近似读）
+    std::uint8_t def = 0;     // 块内确定整写（`gprRWOf` 的**欠**近似写）
+    std::uint8_t predef = 0;  // 第一个"读全部"观察点（宿主调用/块中途停机）之前的整写
+    std::uint8_t postdef = 0; // 最后一个 avail-kill 点（宿主调用/停机/invalidateRegs）之后的整写
+    std::uint8_t esc = 0;     // 必须物化（这些槽的块出口 store 删不得）
+    std::uint8_t avail = 0;   // 块入口处"每个前驱的出口缓存都供得上"的槽（单前驱=seed / 多前驱=phi）
+    bool escape = false;      // 终结符把 `%st` 交给 region 外（ret/call/间接/非内部目标/停机面）
+    bool escape_term = false; // 终结符本身交出控制（ret/call/间接/停机/trap）⇒ `esc = ALL`
+    bool stopped_mid = false; // 块中途停机（`emitStop` 之后本块不再发指令）
+    bool obs_all = false;     // 有"读全部"的观察点（宿主调用 / 块中途停机）
+    bool obs_kill = false;    // 有 avail kill 点（宿主调用 / 停机 / invalidateRegs 合并点）
+    bool reach = false;       // 从本分量 `entries` 沿本地静态边可达
+    std::uint8_t live_true = 0;  // **真** live_in（不把入口块种成 ALL；只给 boundary 后继用）
+    std::vector<std::uint32_t> succs;           // **内部可直连**后继（与 `computeGprLiveness` 同源）
+    std::vector<std::uint32_t> boundary_succs;  // 静态本地、但不是内部可直连（入口/钩子/…）
+};
+struct GprJoinFlow {
+    std::map<std::uint32_t, GprBlockFlow> blocks;
+};
+
+// =====================================================================================
 // GPR 块级活性（`--gpr-live-flush` / `--gpr-live-stats`）：`live_in(B)` 的 bit i = 槽 i 的
 // **块入口值**在 B 里还活着（或沿后继闭包可能被观察）。⛔ 数据源 = `comp_.blocks` 的 `Insn`
 // + `gprRWOf`（⛔ 不从 `.ll` 文本反推；文本只当 §2.4 的独立校验器）。
@@ -1113,7 +1228,8 @@ bool gprInternalTarget(const GenComponent& comp, std::uint32_t t,
 bool computeGprLiveness(const std::vector<GenComponent>& comps,
                         const std::set<std::uint32_t>& entries,
                         const std::set<std::uint32_t>& dropped, const GenStructure& structure,
-                        std::map<std::uint32_t, std::uint8_t>* out, std::string* err) {
+                        std::map<std::uint32_t, std::uint8_t>* out, GprJoinFlow* join,
+                        std::string* err) {
     std::map<std::uint32_t, const GenBlock*> block_of;
     std::map<std::uint32_t, const GenComponent*> comp_of;
     for (const GenComponent& c : comps) {
@@ -1131,31 +1247,67 @@ bool computeGprLiveness(const std::vector<GenComponent>& comps,
         const GenBlock& b = *kv.second;
         const GenComponent& comp = *comp_of.at(ea);
         // ---- use / def（按**指令顺序**；partial 写是 read，然后才轮到 write）----
+        // ★ 同时算块内位置模型（region B 的 `esc`/`avail` 用；`--gpr-ssa-join-stats`）：
+        //   · `predef` = **第一个**"读全部"观察点之前的整写（多个观察点取第一个：取最后一个会把
+        //     "第一个之后、最后一个之前"的整写吞进来 ⇒ 静默漏掉第一个观察点要看的旧值）；
+        //   · `postdef` = **最后一个** avail-kill 点之后的整写（屏障/停机/invalidate 都清缓存）；
+        //   · `obs_all` / `obs_kill` 分别是这两类观察点的存在性。
         std::uint8_t u = 0, d = 0, wrote = 0;
-        for (const Insn& in : b.insns) {
+        std::uint8_t predef = 0, postdef = 0;
+        bool seen_obs_all = false, obs_all = false, obs_kill = false;
+        for (std::size_t ii = 0; ii < b.insns.size(); ++ii) {
+            const Insn& in = b.insns[ii];
             const GprRW rw = gprRWOf(in);
+            // ★ 块出口 flush 发生在**终结指令之前** ⇒ 终结指令自己的观察点不算进本块的
+            //   `predef`/`postdef`（它不会改变"出口缓存里有什么"）。`use`/`def` 照旧吃它
+            //   （`call` 的 read=ALL 是 reader_ok 的输入）。
+            const bool is_term = b.terminated && (ii + 1 == b.insns.size());
+            const GprInsnSite site = is_term ? GprInsnSite{} : gprSiteOf(in);
+            if (site.host && !seen_obs_all) {
+                predef = wrote;  // 第一个观察点之前已经整写过的槽
+                seen_obs_all = true;
+                obs_all = true;
+            }
+            if (site.host || site.invalidate) {
+                // avail kill：从这里之后缓存里只剩"之后才写"的槽（观察点自己这条指令的写算之后）。
+                postdef = 0;
+                obs_kill = true;
+            }
             u = static_cast<std::uint8_t>(u | (rw.read & ~wrote));
             wrote = static_cast<std::uint8_t>(wrote | rw.write);
             d = static_cast<std::uint8_t>(d | rw.write);
+            postdef = static_cast<std::uint8_t>(postdef | rw.write);
         }
         use[ea] = u;
         def[ea] = d;
         // ---- 静态后继（唯一来源 = 发射器同一条判据：块最后一条指令 + 块图）----
+        // ★ `esc`（活性口径）= 任一后继不可过滤 / 终结符交出控制（与改动前逐字相同，S1 的合同不动）。
+        // ★ `escape_term` / `boundary_succs` 只服务 region B 的 `esc`（**逐 slot**，不是整块 0xFF）：
+        //   · 终结符本身交出控制（ret/call/间接/停机/trap）⇒ `esc = ALL`；
+        //   · 静态本地后继但不可直连（入口/钩子/intrinsic/dropped/shim）⇒ 用目标的**真** live_in
+        //     （复审 §1.2 的 `e = live_in[w]`），⛔ 不沿用 S1 的整条 0xFF；
+        //   · 目标不在任何块（跨分量 / shim 桩 / dropped）⇒ 状态未知 ⇒ 保守 ALL。
         bool esc = false;
+        bool escape_term = false;
         std::vector<std::uint32_t> ss;
+        std::vector<std::uint32_t> bss;
         auto resolve = [&](std::uint32_t t, bool dynamic) {
             if (dynamic) {
                 esc = true;  // 目标运行期才知道（间接 jmp/call / ret）
+                escape_term = true;
                 return;
             }
             if (!gprInternalTarget(comp, t, entries, dropped, structure)) {
                 esc = true;  // 不可直连 / 不可过滤 ⇒ 目标入口状态未知
+                if (block_of.count(t) != 0) bss.push_back(t);
+                else escape_term = true;
                 return;
             }
             ss.push_back(t);
         };
         if (b.insns.empty()) {
             esc = true;
+            escape_term = true;
         } else if (!b.terminated) {
             resolve(b.insns.back().ea + b.insns.back().length, /*dynamic=*/false);
         } else {
@@ -1164,13 +1316,18 @@ bool computeGprLiveness(const std::vector<GenComponent>& comps,
                 case Op::Call:
                     // 被调方 / resume 都从 `%st` 进；宿主调用本身读全部 GPR。
                     esc = true;
+                    escape_term = true;
                     break;
                 case Op::Ret:
                     esc = true;  // §4-6（目标运行期才知道）
+                    escape_term = true;
                     break;
                 case Op::Jmp:
                     if (last.op0().kind == OpKind::Imm) resolve(genBranchTarget(last), false);
-                    else esc = true;  // §4-9 间接控制流
+                    else {
+                        esc = true;  // §4-9 间接控制流
+                        escape_term = true;
+                    }
                     break;
                 case Op::Jcc:
                     resolve(genBranchTarget(last), false);
@@ -1178,11 +1335,36 @@ bool computeGprLiveness(const std::vector<GenComponent>& comps,
                     break;
                 default:
                     esc = true;  // §4-10 停机面 / trap
+                    escape_term = true;
                     break;
+            }
+        }
+        // `stopped_mid`：**非末条**出现停机类 ⇒ `emitStop` 提前 `ret`（与 `buildSsaGraph` 同一判据）。
+        bool stopped_mid = false;
+        for (std::size_t i = 0; i + 1 < b.insns.size(); ++i) {
+            const Op op = b.insns[i].op;
+            if (op == Op::Hlt || op == Op::Int3 || op == Op::Int || op == Op::Other ||
+                op == Op::Invalid) {
+                stopped_mid = true;
+                break;
             }
         }
         escape[ea] = esc;
         succs[ea] = std::move(ss);
+        if (join != nullptr) {
+            GprBlockFlow& jb = join->blocks[ea];
+            jb.use = u;
+            jb.def = d;
+            jb.predef = predef;
+            jb.postdef = postdef;
+            jb.escape = esc;
+            jb.escape_term = escape_term;
+            jb.stopped_mid = stopped_mid;
+            jb.obs_all = obs_all;
+            jb.obs_kill = obs_kill;
+            jb.succs = succs[ea];
+            jb.boundary_succs = std::move(bss);
+        }
         for (const std::uint32_t t : succs[ea]) preds[t].push_back(ea);
     }
     // ---- 不动点（单调增 ⇒ 必收敛；入口块固定 ALL）----
@@ -1217,6 +1399,182 @@ bool computeGprLiveness(const std::vector<GenComponent>& comps,
         if (li != live_in[ea]) {
             live_in[ea] = li;
             for (const std::uint32_t p : preds[ea]) work.push_back(p);
+        }
+    }
+    // =================================================================================
+    // region B 的两个整图不动点（`--gpr-ssa-join-stats` 的影子；未来 B 的发射共用）
+    // ⛔ 不是按 EA 序单趟：后向边会漏。`avail` 是 must（从 ALL 往下 ∩），`esc` 是 must
+    //    （从 0 往上 ∪）；两者都单调 ⇒ 必收敛。
+    // =================================================================================
+    if (join != nullptr) {
+        // ---- 可达性：每个分量从自己的 `entries` 沿**本地**静态边 BFS（与 `buildSsaGraph` 同形）----
+        std::map<std::uint32_t, std::set<std::uint32_t>> local;
+        for (const auto& kv : block_of) {
+            const auto cit = comp_of.find(kv.first);
+            if (cit == comp_of.end()) continue;
+            for (const GenEdge& e : genBlockEdges(*kv.second)) {
+                if (e.dynamic) continue;
+                if (cit->second->blocks.count(e.ea) == 0) continue;
+                local[kv.first].insert(e.ea);
+            }
+        }
+        for (const GenComponent& c : comps) {
+            std::vector<std::uint32_t> stack;
+            for (const std::uint32_t e : c.entries)
+                if (c.blocks.count(e) != 0) {
+                    join->blocks[e].reach = true;
+                    stack.push_back(e);
+                }
+            while (!stack.empty()) {
+                const std::uint32_t v = stack.back();
+                stack.pop_back();
+                for (const std::uint32_t w : local[v])
+                    if (!join->blocks[w].reach) {
+                        join->blocks[w].reach = true;
+                        stack.push_back(w);
+                    }
+            }
+        }
+        auto internal_enterable = [&](std::uint32_t ea) {
+            const auto cit = comp_of.find(ea);
+            if (cit == comp_of.end()) return false;
+            const auto bit = join->blocks.find(ea);
+            if (bit == join->blocks.end() || !bit->second.reach) return false;
+            return gprInternalTarget(*cit->second, ea, entries, dropped, structure);
+        };
+        std::map<std::uint32_t, std::vector<std::uint32_t>> jpreds;
+        for (const auto& kv : join->blocks)
+            for (const std::uint32_t t : kv.second.succs) jpreds[t].push_back(kv.first);
+        const std::size_t kJoinCap =
+            64u * (join->blocks.size() + 1u) + 65536u;
+
+        // ---- 真 live_in（**不**把入口块种成 ALL）：给 boundary 后继用 ----
+        //   复审 §1.2 的 `e = live_in[w]`：入口 / 钩子 / intrinsic / dropped 这类"不能被 seed/phi
+        //   的目标"只按**它自己会不会先读**这个槽决定要不要保留上游 store（⛔ 不是整条 0xFF）。
+        {
+            std::vector<std::uint32_t> wl;
+            wl.reserve(block_of.size());
+            for (const auto& kv : block_of) wl.push_back(kv.first);
+            std::size_t cur = 0, steps2 = 0;
+            while (cur < wl.size()) {
+                if (++steps2 > kMaxSteps) {
+                    *err = "GPR join live_in(真) 不动点不收敛（超过护栏）";
+                    return false;
+                }
+                const std::uint32_t ea = wl[cur++];
+                std::uint8_t lo = 0;
+                if (escape[ea]) {
+                    lo = 0xFFu;
+                } else {
+                    for (const std::uint32_t t : succs[ea])
+                        lo = static_cast<std::uint8_t>(lo | join->blocks.at(t).live_true);
+                }
+                const std::uint8_t li =
+                    static_cast<std::uint8_t>(use[ea] | (lo & static_cast<std::uint8_t>(~def[ea])));
+                if (li != join->blocks[ea].live_true) {
+                    join->blocks[ea].live_true = li;
+                    for (const std::uint32_t p : preds[ea]) wl.push_back(p);
+                }
+            }
+        }
+
+        // ---- avail：块入口处"每个前驱的出口缓存都供得上这个槽" ----
+        for (auto& kv : join->blocks)
+            kv.second.avail = internal_enterable(kv.first) ? 0xFFu : 0u;
+        bool changed = true;
+        std::size_t it = 0;
+        while (changed) {
+            if (++it > kJoinCap) {
+                *err = "GPR join avail 不动点不收敛（超过护栏）";
+                return false;
+            }
+            changed = false;
+            for (auto& kv : join->blocks) {
+                const std::uint32_t ea = kv.first;
+                if (!internal_enterable(ea)) {
+                    if (kv.second.avail != 0) {
+                        kv.second.avail = 0;
+                        changed = true;
+                    }
+                    continue;
+                }
+                const auto pit = jpreds.find(ea);
+                std::uint8_t nv = 0xFFu;
+                if (pit == jpreds.end() || pit->second.empty()) {
+                    nv = 0;
+                } else {
+                    for (const std::uint32_t p : pit->second) {
+                        const GprBlockFlow& pf = join->blocks.at(p);
+                        // 块中途屏障 / 停机 ⇒ 出口只有 `postdef`（观察点之后才写的槽）；
+                        // 块中途 invalidateRegs ⇒ 同样只剩 `postdef`；前驱中途停机 ⇒ 这条边不可达。
+                        const std::uint8_t pv =
+                            pf.stopped_mid
+                                ? 0u
+                                : (pf.obs_kill ? pf.postdef
+                                               : static_cast<std::uint8_t>(pf.avail | pf.def));
+                        nv = static_cast<std::uint8_t>(nv & pv);
+                    }
+                    for (const std::uint32_t p : pit->second)
+                        if (!(p < ea)) {  // `pos`：前驱必须先发射（A 的 #13 的多前驱推广）
+                            nv = 0;
+                            break;
+                        }
+                    if (pit->second.size() > 1) {
+                        // all-clean join：所有前驱都没"确定写过"这个槽 ⇒ 按设计**不发 phi**
+                        // ⇒ 目标入口缓存为空。这里**静态 deny**（⛔ 不留成运行期硬错）。
+                        std::uint8_t phi_mask = 0;
+                        for (const std::uint32_t p : pit->second)
+                            phi_mask = static_cast<std::uint8_t>(phi_mask | join->blocks.at(p).def);
+                        nv = static_cast<std::uint8_t>(nv & phi_mask);
+                    }
+                }
+                if (nv != kv.second.avail) {
+                    kv.second.avail = nv;
+                    changed = true;
+                }
+            }
+        }
+
+        // ---- esc：这个槽的值**必须**在块出口之前物化到 `%st` ----
+        for (auto& kv : join->blocks) {
+            GprBlockFlow& bf = kv.second;
+            bf.esc = bf.stopped_mid ? 0u : (bf.escape_term ? 0xFFu : 0u);
+        }
+        changed = true;
+        it = 0;
+        while (changed) {
+            if (++it > kJoinCap) {
+                *err = "GPR join esc 不动点不收敛（超过护栏）";
+                return false;
+            }
+            changed = false;
+            for (auto& kv : join->blocks) {
+                GprBlockFlow& bf = kv.second;
+                if (bf.escape_term || bf.stopped_mid) continue;  // 固定点
+                std::uint8_t nv = 0;
+                for (const std::uint32_t w : bf.succs) {
+                    const GprBlockFlow& wf = join->blocks.at(w);
+                    // 后继出口要的（被它自己整写覆盖的部分不必由本块承担）
+                    std::uint8_t e = static_cast<std::uint8_t>(wf.esc & ~wf.def);
+                    // 块内观察点：第一个宿主调用/停机之前的旧值必须已经在 `%st` 里
+                    if (wf.obs_all) e = static_cast<std::uint8_t>(e | (0xFFu & ~wf.predef));
+                    nv = static_cast<std::uint8_t>(nv | e);
+                }
+                // 不可 seed/phi 的后继（入口 / 钩子 / intrinsic / dropped）：按它**自己**的
+                // 真 live_in 逐槽判断（复审 §1.2 的 `e = live_in[w]`）。
+                for (const std::uint32_t w : bf.boundary_succs) {
+                    const auto wit = join->blocks.find(w);
+                    if (wit == join->blocks.end()) {  // 目标不在块里（跨分量 / shim 桩）：保守 ALL
+                        nv = 0xFFu;
+                        break;
+                    }
+                    nv = static_cast<std::uint8_t>(nv | wit->second.live_true);
+                }
+                if (nv != bf.esc) {
+                    bf.esc = nv;
+                    changed = true;
+                }
+            }
         }
     }
     *out = std::move(live_in);
@@ -1364,6 +1722,74 @@ struct GprSsaStats {
 };
 
 // =====================================================================================
+// `--gpr-ssa-join-stats` 的读数（region B 的**影子档**：一个字节 IR 都不改）
+//
+// 计数口径（Gate 0 在真闭包上读的就是这些数；每个槽 = 一次块出口 `%st` store）：
+//   exit-gpr-stores   所有块**出口 flush** 真的会写的 GPR 槽（dirty & slot 0..7）之和。
+//                     这是候选池的分母；块中途停机的块没有出口 flush ⇒ 不计。
+//   would-skip-total  B 会删掉的 store 数（按下方判据；**不扣** S1 已经删掉的）。
+//   would-skip-over-s1 B 的**增量**：`would-skip-total` 里扣掉"`--gpr-live-flush` 本来就会删"
+//                     的槽（= 这次 flush 的 mask 已把该槽置 0）⇒ **Gate 0 用这个**。
+//   single / join     按"目标块是否多前驱"分档（任一后继 preds>1 ⇒ join）。
+//   deny-boundary     P 的后继里有一个不是本分量内部可直连目标（入口 / 钩子 / shim /
+//                     intrinsic / dropped / 不可达 / 跨分量 / ret / call / 间接 / 停机面 /
+//                     `--no-s7`）⇒ **整块**没有候选（沿用 `blockExitGprMask` 的 0xFF 口径）。
+//   deny-esc          该槽在 `esc[P]` 里（值可能在 region 外 / 屏障 / 停机点被观察）⇒ 必须保留。
+//   deny-reload       某后继 w 先读该槽（`use[w]`），而 w 拿不到值：`avail[w]` 缺位，或
+//                     seed/phi 的发射序不成立（单前驱 P<w / 多前驱 ∀p<w）。
+//     deny-reload-avail 其中 `avail[w]` 缺位的（= 模型里"目标会 reload"的对应桶）。
+//     deny-reload-order 其中纯粹发射序不成立的（后向边）。
+//   already-s1        候选里"`--gpr-live-flush` 已经删掉"的槽（S1 OFF 时恒 0）。
+//   slot-*[8]         逐槽（slot 0..7）的 total / over-s1。
+// ⚠ 模型（`region_b_model.py`）的 13,585 / 2,481 / 8,761 是**另一份口径**（IR 级、按 region
+//   支配子树切分、没有建模屏障/停机/invalidate/边界 deny）⇒ 只作对照，⛔ 不当判据。
+// =====================================================================================
+struct GprJoinStats {
+    std::uint64_t exit_gpr_stores = 0;
+    std::uint64_t would_skip_total = 0;
+    std::uint64_t would_skip_over_s1 = 0;
+    std::uint64_t would_skip_single = 0;
+    std::uint64_t would_skip_join = 0;
+    std::uint64_t deny_boundary = 0;
+    std::uint64_t deny_esc = 0;
+    std::uint64_t deny_esc_exit = 0;  // 其中：本块终结符交出控制（ret/call/间接/停机）
+    std::uint64_t deny_esc_prop = 0;  // 其中：从后继 / 块内观察点回传的"必须物化"
+    std::uint64_t deny_reload = 0;
+    std::uint64_t deny_reload_avail = 0;
+    std::uint64_t deny_reload_order = 0;
+    std::uint64_t deny_no_s7 = 0;
+    std::uint64_t already_s1 = 0;
+    std::uint64_t s1_mask_mismatch = 0;  // S1 ON 时"静态复算 vs 真实 mask"不一致的槽（应恒 0）
+    std::uint64_t slot_total[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+    std::uint64_t slot_over_s1[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+    bool any() const {
+        return would_skip_total != 0 || exit_gpr_stores != 0 || deny_boundary != 0 ||
+               deny_esc != 0 || deny_reload != 0 || deny_no_s7 != 0 || already_s1 != 0;
+    }
+    void add(const GprJoinStats& o) {
+        exit_gpr_stores += o.exit_gpr_stores;
+        would_skip_total += o.would_skip_total;
+        would_skip_over_s1 += o.would_skip_over_s1;
+        would_skip_single += o.would_skip_single;
+        would_skip_join += o.would_skip_join;
+        deny_boundary += o.deny_boundary;
+        deny_esc += o.deny_esc;
+        deny_esc_exit += o.deny_esc_exit;
+        deny_esc_prop += o.deny_esc_prop;
+        deny_reload += o.deny_reload;
+        deny_reload_avail += o.deny_reload_avail;
+        deny_reload_order += o.deny_reload_order;
+        deny_no_s7 += o.deny_no_s7;
+        already_s1 += o.already_s1;
+        s1_mask_mismatch += o.s1_mask_mismatch;
+        for (int i = 0; i < 8; ++i) {
+            slot_total[i] += o.slot_total[i];
+            slot_over_s1[i] += o.slot_over_s1[i];
+        }
+    }
+};
+
+// =====================================================================================
 // 一个入口函数的发射器
 // =====================================================================================
 class FnEmit {
@@ -1378,13 +1804,15 @@ public:
            const std::map<std::uint32_t, std::uint32_t>& entry_owner, GenEmitStats* stats,
            std::vector<GenUnsupported>* unsupported, const GenIrTarget& ir_target,
            const std::map<std::uint32_t, std::uint8_t>* gpr_live, GprLiveStats* gpr_stats,
-           GprSsaStats* ssa_stats)
+           GprSsaStats* ssa_stats, const GprJoinFlow* join_flow, GprJoinStats* join_stats)
         : comp_(comp), entries_(entries), gpr_entries_(gpr_entries), dropped_(dropped_blocks), flags_(flags),
           structure_(structure), owner_(entry_owner), stats_(stats), unsupported_(unsupported),
           ir_target_(ir_target), gpr_live_(gpr_live), gpr_stats_(gpr_stats) {
         track_off_body_ = ir_target_.gpr_live_flush;
         a_on_ = ir_target_.gpr_ssa;
         ssa_stats_ = ssa_stats;
+        join_flow_ = join_flow;
+        join_stats_ = join_stats;
     }
 
     std::string run();
@@ -1604,6 +2032,11 @@ private:
     std::uint8_t blockExitGprMask(const Insn& term) const;
     // 块出口 flush：先按 mask 记账"真要跳过"的 (target, slots)（生成期硬检查的输入），再 flush。
     void flushBlockExit(const std::vector<std::uint32_t>& targets, std::uint8_t mask);
+    // region B 的影子档（`--gpr-ssa-join-stats`）：在块出口 flush **之前**按 `join_flow_` 的
+    //   `esc`/`avail`/`pos` 复算"这些 dirty 槽删不删"，只记计数（⛔ 不改 mask、不改 IR）。
+    //   `mask` = S1 这次真正用的回填掩码（用来把"B 的增量"从"总收益"里扣出来）。
+    void countJoinShadow(std::uint32_t block_ea, const std::vector<std::uint32_t>& targets,
+                         std::uint8_t mask);
     // `--gpr-live-stats`：在**块出口**的 flush 之前记下还脏的 GPR 掩码。同一块可能 flush 多次
     //   （`emitBlock` 块尾 + `emitJcc`/`emitEdge`），**只记第一次真正的出口**（`gpr_exit_recorded_`）：
     //   第二次的 dirty 已空，覆盖会把"退化 jcc"的跳过记成 0（复审 B.5 undercount 的机制）。
@@ -1838,6 +2271,11 @@ private:
     // ---- region 内 SSA 第一级（`--gpr-ssa` / `--gpr-ssa-stats`）----
     bool a_on_ = false;                // `--gpr-ssa`（缺省 false）：**只做 load 侧 seed**
     GprSsaStats* ssa_stats_ = nullptr; // `--gpr-ssa-stats`（缺省 nullptr ⇒ 不记）
+    // ---- region B 的**影子档**（`--gpr-ssa-join-stats`）：只读分析结果 + 只记计数 ----
+    //   ⛔ `join_flow_` 只读；`join_stats_` 只写 stderr 的计数（不进 `.ll`）。
+    const GprJoinFlow* join_flow_ = nullptr;
+    GprJoinStats* join_stats_ = nullptr;
+    std::set<std::uint32_t> join_counted_;  // 每块只记一次（flushBlockExit 会被调多次）
     // 边的唯一来源 = `genBlockEdges`（契约 §2.1）；distinct **块**，在 `run()` 的块循环前算一次。
     std::map<std::uint32_t, std::set<std::uint32_t>> preds_, succs_;
     std::set<std::uint32_t> dynamic_src_;   // 有 dynamic 出边（ret / 间接 jmp / call）
@@ -2027,6 +2465,8 @@ void FnEmit::flushBlockExit(const std::vector<std::uint32_t>& targets, std::uint
     // ★ A：非终结块的 flush 已提到 `emitBlock`（为了在 flush **之后**拍出口快照）⇒ `emitEdge`
     //   里的那次必须直接 return，否则同一条 flush 会发两遍（store 翻倍）。
     if (suppress_exit_flush_) return;
+    // ★ region B 影子档：在 `flushRegs` **之前**读 dirty（它会把 dirty 清掉）。只记计数。
+    countJoinShadow(cur_block_ea_, targets, mask);
     if (mask != 0xFFu) {
         // 先算"真要跳过"的 dirty GPR（flushRegs 会清脏）⇒ §2.4 的生成期硬检查按它逐条验。
         std::uint8_t skipped = 0;
@@ -2038,6 +2478,143 @@ void FnEmit::flushBlockExit(const std::vector<std::uint32_t>& targets, std::uint
         }
     }
     flushRegs(mask);
+}
+
+// region B 影子档：**在同一个 flush 点上**用静态分析复算"这些 dirty 槽删不删"。
+//   输入与将来真正实现完全相同（本块 EA / 出口 targets / 这次 flush 的 mask），
+//   只是这里**不**改 mask、不发 phi —— 所以 IR 一个字节都不变（硬自检 = sha256 逐份）。
+void FnEmit::countJoinShadow(std::uint32_t block_ea, const std::vector<std::uint32_t>& targets,
+                             std::uint8_t mask) {
+    if (join_stats_ == nullptr || join_flow_ == nullptr) return;
+    if (!join_counted_.insert(block_ea).second) return;  // 每块只数**第一次真正的出口 flush**
+    const std::uint8_t dirty = dirtyGprMask();
+    if (dirty == 0) return;
+    GprJoinStats& st = *join_stats_;
+    st.exit_gpr_stores += static_cast<std::uint64_t>(popcount8(dirty));
+    // 边界口径（复审 §1.2）：**逐 slot** —— 不能被 seed/phi 的后继（入口 / 钩子 / intrinsic /
+    //   dropped）只按它**自己**的 `live_in` 决定要不要保留上游 store（`esc` 不动点里已折入），
+    //   ⛔ 不再沿用 S1 的"整条 flush 0xFF"。只有"目标根本不在块图里"（跨分量 / shim 桩 / nonlocal）
+    //   才是状态未知 ⇒ 保守 deny。
+    const bool no_s7 = !structure_.enabled;
+    bool unknown_target = false;
+    for (const std::uint32_t t : targets) {
+        if (join_flow_->blocks.find(t) == join_flow_->blocks.end()) {
+            unknown_target = true;
+            break;
+        }
+    }
+    if (!unknown_target && !targets.empty()) {
+        // 出口 flush 的 targets 必须覆盖本块**全部**静态本地后继（结构自检；否则有一条边没被保护）。
+        //   targets 为空 = ret / call / 停机面：由 `esc = ALL`（escape_term）覆盖，不做覆盖率检查。
+        const auto sit = succs_.find(block_ea);
+        if (sit != succs_.end()) {
+            for (const std::uint32_t w : sit->second) {
+                bool listed = false;
+                for (const std::uint32_t t : targets)
+                    if (t == w) {
+                        listed = true;
+                        break;
+                    }
+                if (!listed) {
+                    unknown_target = true;
+                    break;
+                }
+            }
+        }
+    }
+    const auto bit = join_flow_->blocks.find(block_ea);
+    if (bit == join_flow_->blocks.end()) unknown_target = true;
+    // ★ S1 的"本来就会删"= 与 `gprKillOfEdge` / `gprFlushMaskForEdge(Jcc)` **同一判据**的静态复算
+    //   （⛔ 不看 `mask`：`--gpr-live-flush` OFF 时 mask 恒 0xFF，但 B 的**增量**仍要扣掉 S1 的证据）。
+    //   单目标：目标 killable 且 `s ∉ live_in[target]`；jcc：**两臂都 killable 且两臂都 `s ∉ live_in`**。
+    bool s1_ok = gpr_live_ != nullptr && !targets.empty();
+    std::uint8_t s1_kill = 0xFFu;
+    if (s1_ok) {
+        for (const std::uint32_t t : targets) {
+            std::uint8_t k = 0;
+            if (!gprKillOfEdge(t, &k)) {
+                s1_ok = false;
+                break;
+            }
+            s1_kill = static_cast<std::uint8_t>(s1_kill & k);
+        }
+    }
+    for (int s = 0; s < 8; ++s) {
+        if ((dirty & (1u << s)) == 0) continue;
+        const bool s1_skipped = s1_ok && ((s1_kill & (1u << s)) != 0);
+        if (s1_skipped) ++st.already_s1;  // 这个槽 S1 本来就能删 ⇒ 不是 B 的增量
+        if (ir_target_.gpr_live_flush && (((mask & (1u << s)) == 0) != s1_skipped))
+            ++st.s1_mask_mismatch;  // S1 ON 时静态复算必须与真实 mask 逐位一致
+        const char* why = nullptr;
+        bool reload_avail = false;
+        bool reload_order = false;
+        if (no_s7) {
+            why = "no-s7";
+        } else if (unknown_target) {
+            why = "boundary";
+        } else if ((bit->second.esc & (1u << s)) != 0) {
+            why = "esc";
+            // 细分：本块自己的终结符把 `%st` 交出去（ret/call/间接/停机）vs 从后继/屏障回传。
+            if (bit->second.escape_term) ++st.deny_esc_exit;
+            else ++st.deny_esc_prop;
+        } else {
+            // `reader_ok(w, s)`：w 不先读 ⇒ 平凡可删；否则 w 必须拿得到值（avail + 发射序）。
+            for (const std::uint32_t t : targets) {
+                const auto wit = join_flow_->blocks.find(t);
+                if (wit == join_flow_->blocks.end()) {
+                    why = "boundary";
+                    break;
+                }
+                if ((wit->second.use & (1u << s)) == 0) continue;
+                if ((wit->second.avail & (1u << s)) == 0) {
+                    why = "reload";
+                    reload_avail = true;
+                    break;
+                }
+                // `pos`：单前驱 = P 已发射；多前驱 = **全部**前驱都已发射（否则 phi 写不出来）。
+                const auto pit = preds_.find(t);
+                bool order_ok = pit != preds_.end() && !pit->second.empty();
+                if (order_ok)
+                    for (const std::uint32_t p : pit->second)
+                        if (!(p < t)) {
+                            order_ok = false;
+                            break;
+                        }
+                if (!order_ok) {
+                    why = "reload";
+                    reload_order = true;
+                    break;
+                }
+            }
+        }
+        if (why == nullptr) {
+            ++st.would_skip_total;
+            ++st.slot_total[s];
+            if (!s1_skipped) {
+                ++st.would_skip_over_s1;
+                ++st.slot_over_s1[s];
+            }
+            bool join = false;
+            for (const std::uint32_t t : targets) {
+                const auto pit = preds_.find(t);
+                if (pit != preds_.end() && pit->second.size() > 1) {
+                    join = true;
+                    break;
+                }
+            }
+            if (join) ++st.would_skip_join;
+            else ++st.would_skip_single;
+        } else if (!s1_skipped) {
+            if (std::strcmp(why, "no-s7") == 0) ++st.deny_no_s7;
+            else if (std::strcmp(why, "boundary") == 0) ++st.deny_boundary;
+            else if (std::strcmp(why, "esc") == 0) ++st.deny_esc;
+            else {
+                ++st.deny_reload;
+                if (reload_avail) ++st.deny_reload_avail;
+                if (reload_order) ++st.deny_reload_order;
+            }
+        }
+    }
 }
 
 // =====================================================================================
@@ -7215,8 +7792,8 @@ void FnEmit::emitBlock(const GenBlock& block) {
 }
 
 std::string FnEmit::run() {
-    // ★ 两个开关都关 ⇒ **整段跳过**（连 preds/succs 都不算）⇒ 默认档逐字节不变是结构性的。
-    if (a_on_ || ssa_stats_ != nullptr) buildSsaGraph();
+    // ★ 三个开关都关 ⇒ **整段跳过**（连 preds/succs 都不算）⇒ 默认档逐字节不变是结构性的。
+    if (a_on_ || ssa_stats_ != nullptr || join_stats_ != nullptr) buildSsaGraph();
     std::vector<std::uint32_t> entries = comp_.entries;
     std::sort(entries.begin(), entries.end());
     entries.erase(std::unique(entries.begin(), entries.end()), entries.end());
@@ -7371,11 +7948,14 @@ bool emitBodies(const std::vector<GenComponent>& components,
     std::set<std::uint32_t> gpr_entries = entry_set;
     for (const GenComponent& c : components) gpr_entries.insert(c.entries.begin(), c.entries.end());
     std::map<std::uint32_t, std::uint8_t> gpr_live;
-    const bool want_gpr = ir_target.gpr_live_flush || ir_target.gpr_live_stats;
+    // ★ 复审 (d)：`want_gpr` 必须覆盖 region B —— `S0B1`（A OFF / B ON）时 `gpr_live_` 不能是空指针。
+    const bool want_join = ir_target.gpr_ssa_join_stats;
+    const bool want_gpr = ir_target.gpr_live_flush || ir_target.gpr_live_stats || want_join;
+    GprJoinFlow join_flow;
     if (want_gpr) {
         std::string gpr_err;
         if (!computeGprLiveness(components, gpr_entries, dropped_blocks, structure, &gpr_live,
-                                &gpr_err)) {
+                                want_join ? &join_flow : nullptr, &gpr_err)) {
             std::fprintf(stderr, "emulator-lift-gen: GPR liveness computation failed: %s\n",
                          gpr_err.c_str());
             return false;
@@ -7383,13 +7963,16 @@ bool emitBodies(const std::vector<GenComponent>& components,
     }
     GprLiveStats gpr_total;
     GprSsaStats ssa_total;
+    GprJoinStats join_total;
     for (const GenComponent& comp : components) {
         GprLiveStats gpr_comp;
         GprSsaStats ssa_comp;
+        GprJoinStats join_comp;
         FnEmit emit(comp, entry_set, gpr_entries, dropped_blocks, block_flags, structure,
                     entry_owner, stats, unsupported, ir_target, want_gpr ? &gpr_live : nullptr,
                     ir_target.gpr_live_stats ? &gpr_comp : nullptr,
-                    ir_target.gpr_ssa_stats ? &ssa_comp : nullptr);
+                    ir_target.gpr_ssa_stats ? &ssa_comp : nullptr,
+                    want_join ? &join_flow : nullptr, want_join ? &join_comp : nullptr);
         std::string one = emit.run();
         if (emit.failed()) {
             // ★ S3-a：生成期硬错（"读了/要物化一个 Poison 位"= flags 活性自相矛盾）。
@@ -7433,8 +8016,71 @@ bool emitBodies(const std::vector<GenComponent>& components,
             }
             ssa_total.add(ssa_comp);
         }
+        if (want_join) {
+            // 每分量一行（只打有活动的分量）；Gate 0 读循环之后的全量汇总。
+            if (join_comp.any()) {
+                std::fprintf(stderr,
+                             "gpr-ssa-join: [component %08X] exit-gpr-stores=%llu · would-skip-total=%llu "
+                             "· over-s1=%llu · single=%llu join=%llu · denied: boundary=%llu esc=%llu "
+                             "reload=%llu no-s7=%llu\n",
+                             comp.root, static_cast<unsigned long long>(join_comp.exit_gpr_stores),
+                             static_cast<unsigned long long>(join_comp.would_skip_total),
+                             static_cast<unsigned long long>(join_comp.would_skip_over_s1),
+                             static_cast<unsigned long long>(join_comp.would_skip_single),
+                             static_cast<unsigned long long>(join_comp.would_skip_join),
+                             static_cast<unsigned long long>(join_comp.deny_boundary),
+                             static_cast<unsigned long long>(join_comp.deny_esc),
+                             static_cast<unsigned long long>(join_comp.deny_reload),
+                             static_cast<unsigned long long>(join_comp.deny_no_s7));
+            }
+            join_total.add(join_comp);
+        }
         one += "\n";
         chunks->push_back(std::move(one));
+    }
+    if (want_join) {
+        // ★ Gate 0 读这三行（`--gpr-ssa-join-stats`；影子档，⛔ 不进 `.ll`）。
+        std::fprintf(stderr,
+                     "gpr-ssa-join: exit-gpr-stores=%llu · would-skip-total=%llu · "
+                     "would-skip-over-s1=%llu · single-pred=%llu join=%llu\n",
+                     static_cast<unsigned long long>(join_total.exit_gpr_stores),
+                     static_cast<unsigned long long>(join_total.would_skip_total),
+                     static_cast<unsigned long long>(join_total.would_skip_over_s1),
+                     static_cast<unsigned long long>(join_total.would_skip_single),
+                     static_cast<unsigned long long>(join_total.would_skip_join));
+        std::fprintf(stderr,
+                     "gpr-ssa-join: denied(over-s1): boundary=%llu esc=%llu (exit=%llu prop=%llu) "
+                     "reload=%llu (avail=%llu order=%llu) no-s7=%llu · already-s1=%llu · "
+                     "s1-mask-mismatch=%llu\n",
+                     static_cast<unsigned long long>(join_total.deny_boundary),
+                     static_cast<unsigned long long>(join_total.deny_esc),
+                     static_cast<unsigned long long>(join_total.deny_esc_exit),
+                     static_cast<unsigned long long>(join_total.deny_esc_prop),
+                     static_cast<unsigned long long>(join_total.deny_reload),
+                     static_cast<unsigned long long>(join_total.deny_reload_avail),
+                     static_cast<unsigned long long>(join_total.deny_reload_order),
+                     static_cast<unsigned long long>(join_total.deny_no_s7),
+                     static_cast<unsigned long long>(join_total.already_s1),
+                     static_cast<unsigned long long>(join_total.s1_mask_mismatch));
+        std::fprintf(stderr,
+                     "gpr-ssa-join: slots-total=[%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu] "
+                     "slots-over-s1=[%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu]\n",
+                     static_cast<unsigned long long>(join_total.slot_total[0]),
+                     static_cast<unsigned long long>(join_total.slot_total[1]),
+                     static_cast<unsigned long long>(join_total.slot_total[2]),
+                     static_cast<unsigned long long>(join_total.slot_total[3]),
+                     static_cast<unsigned long long>(join_total.slot_total[4]),
+                     static_cast<unsigned long long>(join_total.slot_total[5]),
+                     static_cast<unsigned long long>(join_total.slot_total[6]),
+                     static_cast<unsigned long long>(join_total.slot_total[7]),
+                     static_cast<unsigned long long>(join_total.slot_over_s1[0]),
+                     static_cast<unsigned long long>(join_total.slot_over_s1[1]),
+                     static_cast<unsigned long long>(join_total.slot_over_s1[2]),
+                     static_cast<unsigned long long>(join_total.slot_over_s1[3]),
+                     static_cast<unsigned long long>(join_total.slot_over_s1[4]),
+                     static_cast<unsigned long long>(join_total.slot_over_s1[5]),
+                     static_cast<unsigned long long>(join_total.slot_over_s1[6]),
+                     static_cast<unsigned long long>(join_total.slot_over_s1[7]));
     }
     if (ir_target.gpr_live_stats) {
         const double pct = gpr_total.st_stores == 0
