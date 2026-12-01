@@ -22,6 +22,11 @@
 namespace lift::plugin {
 namespace {
 
+// `AotRunOptions::stop_source` 的值域（与 `aot/aot_host.h` 那份常量**逐值相同**；
+//   ⛔ 不要在第三处再写一遍数字）。0 = none / 1 = quit / 2 = exit。
+constexpr std::uint8_t kStopSourceQuit = 1;
+constexpr std::uint8_t kStopSourceExit = 2;
+
 // 读一个宿主文件（UTF-8 路径；失败 ⇒ false）。⛔ 不用 std::ifstream：Windows 上它按 ANSI
 // 代码页解释路径，而本仓路径一律 UTF-8（游戏目录本身是日文名）。
 bool readHostSource(const std::string& path, std::string* out) {
@@ -386,7 +391,7 @@ void PluginHost::onReadPoint(WindowManager& wm, InputPoint point) {
     if (!runTerminal()) script_->pump(*this, budget_);
     // 收口判定（start 已在 `startAll` 里跑完）。
     if (runClosed()) releaseRunHooks();
-    if (failed_ || quit_requested_) releaseRunInput();
+    if (failed_ || quit_requested_ || exit_requested_) releaseRunInput();
 }
 
 void PluginHost::releaseRunHooks() {
@@ -424,8 +429,8 @@ bool PluginHost::startAll(std::string* err) {
     }
     begun_ = true;
     if (runClosed()) releaseRunHooks();
-    // ★ `start` 里 `ctx.fail` / `ctx.quit` 是终态异常 ⇒ 已 staged 的 input 不许落地。
-    if (failed_ || quit_requested_) releaseRunInput();
+    // ★ `start` 里 `ctx.fail` / `ctx.quit` / `ctx.exit` 是终态异常 ⇒ 已 staged 的 input 不许落地。
+    if (failed_ || quit_requested_ || exit_requested_) releaseRunInput();
     return true;
 }
 
@@ -686,6 +691,23 @@ void PluginHost::finish(int exit_code, const std::string& reason) {
     releaseRunHooks();
 }
 
+void PluginHost::exit(int exit_code, const std::string& reason) {
+    // ★ 第四个出口（2026-12-01，`IMPLEMENT(b)`）：结束本 Run **并**请求宿主停机。
+    //   与 `quit()` 同一条写点纪律：`stop_flag_` 的唯一写点只有 `quit()` / `exit()` 两处，
+    //   且**先**写 `stop_source_` / `stop_code_`、**再**写共享 stop 位（同线程、程序序，不需要原子）。
+    //   ⛔ `finish` 的 R3 一个字节都不动：`finish` 仍不写 stop 位、不改进程 exit。
+    exit_requested_ = true;
+    exit_code_ = exit_code;
+    if (!reason.empty()) exit_reason_ = reason;
+    if (stop_source_ != nullptr) *stop_source_ = kStopSourceExit;
+    if (stop_code_ != nullptr) *stop_code_ = exit_code;
+    if (stop_flag_ != nullptr) *stop_flag_ = true;
+    // ★ exit 是终态（与 quit 同一条 F3 裁决）：已 staged 的 input 不落地。
+    releaseRunHooks();
+    releaseRunInput();
+    report("exit", exit_reason_.empty() ? std::string("(no reason)") : exit_reason_);
+}
+
 void PluginHost::quit(const std::string& reason) {
     quit_requested_ = true;
     // ★ 多 `--plugin`（§2-③ / §4-⑤）：**write-through** 到汇总位。为什么写在这里而不是在
@@ -693,6 +715,8 @@ void PluginHost::quit(const std::string& reason) {
     //   （不在读点上）⇒ 汇总式会漏掉它（要等下一个读点；guest 长时间不读输入时会被拖住）。
     //   ⚠ `quit_requested_` 的**唯一**置 true 点就是这里（`script_quickjs.cpp` 的 `host->quit()`）；
     //     将来若加第二个写点，必须同步写 mirror（否则"某个插件 quit 了却不停机"）。
+    //   ★ `exit()` 是第二个写点：它**先**写 `stop_source_ = 2` / `stop_code_`，再写这里。
+    if (stop_source_ != nullptr) *stop_source_ = kStopSourceQuit;
     if (stop_flag_ != nullptr) *stop_flag_ = true;
     if (!reason.empty()) quit_reason_ = reason;
     releaseRunHooks();

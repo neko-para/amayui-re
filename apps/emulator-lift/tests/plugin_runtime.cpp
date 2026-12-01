@@ -330,6 +330,18 @@ struct Fixture {
         return loadFile(fixturePath(file), params, host_ops, patch_index_dir);
     }
 
+    // 内联源码（`initFromSource`；`origin` 只做错误定位、不做相对 import）。
+    // ★ 给"判定不依赖 guest 指令"的用例（如 `ctx.exit` 的终态 / 写穿 stop 桥）。
+    bool loadSource(const std::string& source, const std::string& origin = "inline.js") {
+        host = std::make_unique<lift::plugin::PluginHost>();
+        host->setBudget(lift::plugin::Budget{500'000'000ull, 10'000'000u});
+        if (!host->initFromSource(source, origin, lift::ui::PluginParams{}, nullptr, &load_error)) {
+            return false;
+        }
+        host->attachMemory(mem);
+        return true;
+    }
+
     // ★ 2026-11-28（插件布局 v2）：参考入口（config > params > 默认、自带 TITLE 门）在
     //   `routes/load-save.ts` —— 与 e2e 同一个文件，⛔ 不复制。
     bool loadLib(const std::map<std::string, std::string>& params = {},
@@ -393,6 +405,7 @@ void dumpFail(const Fixture& f) {
 std::string runState(const lift::plugin::PluginHost& host) {
     if (host.failed()) return "run=failed";
     if (host.quitRequested()) return "run=quit";
+    if (host.exitRequested()) return "run=exit";
     if (host.finished()) return "run=finished";
     if (host.done()) return "run=done";
     return "run=waiting";
@@ -1050,6 +1063,88 @@ void caseFinish() {
     LIFT_CHECK(line.find("run=finished") != std::string::npos);
     LIFT_CHECK_EQ_I64(f.host->finishCode(), 5);
     std::printf("  [%s] %s\n", lift_test::g_current_case, line.c_str());
+}
+
+// =====================================================================================
+// `ctx.exit(code)`（2026-12-01，`IMPLEMENT(b)`）：收口本 Run + 写穿共享 stop 桥
+//
+// 判据（红了意味着什么）：
+//   · `exit(0)` ⇒ `exitRequested()` / `exitCode()==0` / `runTerminal()`，且**不是**
+//     `finished()` / `quitRequested()` / `failed()`（四个出口的语义没有互相污染）；
+//   · 写穿：`stop_flag` 变 true、`stop_source==2`、`stop_code==0`（`aot_run` 靠这三格把停因
+//     归成 `plugin-exit`）。★ 这里用**裸 2**（= `aot::kStopSourcePluginExit`）：本用例不 link
+//     `src/aot/**`，插件侧的写点常量与那份**逐值相同**（两处都注明了）。
+//   · `exit(7)` ⇒ code 原样进 `exitCode()` / `stop_code`（非正常结局由 `aot_run` 的 `ok()` 判）。
+// =====================================================================================
+void caseExit() {
+    lift_test::g_current_case = "plugin/exit";
+    const char* const kExit0 =
+        "const plugin = { name: \"exit-inline\", start(ctx) { ctx.exit(0, \"in-process exit\"); } };"
+        "registerPlugin(plugin);\n";
+    const char* const kExit7 =
+        "const plugin = { name: \"exit-inline\", start(ctx) { ctx.exit(7, \"in-process fail\"); } };"
+        "registerPlugin(plugin);\n";
+    {
+        Fixture f;
+        LIFT_CHECK(f.mem_ok && f.win_ok);
+        if (!f.mem_ok || !f.win_ok) return;
+        bool stop_flag = false;
+        std::uint8_t stop_source = 0;  // 0 = none（aot::kStopSourceNone）
+        int stop_code = -1;
+        const bool loaded = f.loadSource(kExit0);
+        LIFT_CHECK(loaded);
+        if (!loaded) {
+            std::fprintf(stderr, "  load error: %s\n", f.load_error.c_str());
+            return;
+        }
+        // ★ `loadSource` 建**新的** host ⇒ 桥必须在装载之后接（与 `aot_main` 同一条顺序）。
+        f.host->setStopBridge(&stop_flag, &stop_source, &stop_code);
+        LIFT_CHECK(!stop_flag);  // start 之前不置停
+        f.pump();                // start：ctx.exit(0) ⇒ 终态
+        dumpFail(f);
+        LIFT_CHECK(f.host->exitRequested());
+        LIFT_CHECK_EQ_I64(f.host->exitCode(), 0);
+        LIFT_CHECK(f.host->exitReason() == "in-process exit");
+        LIFT_CHECK(f.host->runTerminal());
+        LIFT_CHECK(f.host->done());
+        // ★ 四个出口不互相污染：exit ≠ finish / quit / fail。
+        LIFT_CHECK(!f.host->finished());
+        LIFT_CHECK(!f.host->quitRequested());
+        LIFT_CHECK(!f.host->failed());
+        // ★ 写穿共享 stop 桥（`PluginHost::exit` 的唯一写点纪律）。
+        LIFT_CHECK(stop_flag);
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(stop_source), 2);
+        LIFT_CHECK_EQ_I64(stop_code, 0);
+        LIFT_CHECK(runState(*f.host).find("run=exit") != std::string::npos);
+        std::printf("  [%s] %s\n", lift_test::g_current_case, runState(*f.host).c_str());
+    }
+    lift_test::g_current_case = "plugin/exit-code-nonzero";
+    {
+        Fixture f;
+        LIFT_CHECK(f.mem_ok && f.win_ok);
+        if (!f.mem_ok || !f.win_ok) return;
+        bool stop_flag = false;
+        std::uint8_t stop_source = 0;
+        int stop_code = -1;
+        const bool loaded = f.loadSource(kExit7);
+        LIFT_CHECK(loaded);
+        if (!loaded) {
+            std::fprintf(stderr, "  load error: %s\n", f.load_error.c_str());
+            return;
+        }
+        f.host->setStopBridge(&stop_flag, &stop_source, &stop_code);
+        f.pump();
+        dumpFail(f);
+        LIFT_CHECK(f.host->exitRequested());
+        LIFT_CHECK_EQ_I64(f.host->exitCode(), 7);
+        LIFT_CHECK(f.host->runTerminal());
+        LIFT_CHECK(!f.host->failed());
+        LIFT_CHECK(stop_flag);
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(stop_source), 2);
+        LIFT_CHECK_EQ_I64(stop_code, 7);
+        std::printf("  [%s] %s code=%d\n", lift_test::g_current_case,
+                    runState(*f.host).c_str(), f.host->exitCode());
+    }
 }
 
 // =====================================================================================
@@ -3885,9 +3980,9 @@ void caseGlobalLog() {
 
 // =====================================================================================
 // C2b · `plugin/render-stored-runctx-rejected`（复审 F2）：**存下来的 RunCtx** 不能在 render 里用
-//   `fail`/`finish`/`quit`/`profile.*`
+//   `fail`/`finish`/`quit`/`exit`/`profile.*`
 //
-//   ★ render 期 `call_host` 非空（`read`/`log` 要用）⇒ 那 5 个"run-context 出口"必须靠
+//   ★ render 期 `call_host` 非空（`read`/`log` 要用）⇒ 那几个"run-context 出口"必须靠
 //     `PluginCallHost::inCallback()` 拒绝，⛔ 不能只判 `call_host != nullptr`。
 //   ★ 判据两侧：① render **返回 true**（5 个出口各抛 TypeError、夹具自己接住；有任何一个被接受
 //     ⇒ 夹具抛 `accepted:…` ⇒ render false）；② 宿主侧 `failed/finished/quit` 与 profile 桥的
@@ -3966,7 +4061,8 @@ void caseRenderStoredRunCtx() {
     // ★ 订阅是"render 没动过 hook 表"的**基准**（表里那一行必须原样）。
     const std::vector<lift::InstrHookStatus> hooks_before = f.host->instrHookList();
     LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(hooks_before.size()), 1);
-    // ② render：5 个 run-context 出口全部 TypeError（夹具自吞）；`off` 正控制可用
+    // ② render：6 个 run-context 出口（fail/finish/quit/exit/at/delay）全部 TypeError
+    //    （夹具自吞）；`off` 正控制可用
     lift::ui::UiBuilder builder;
     lift::ui::UiFrameReadings readings;
     std::string err;
@@ -3992,6 +4088,7 @@ void caseRenderStoredRunCtx() {
     LIFT_CHECK(!f.host->failed());
     LIFT_CHECK(!f.host->finished());
     LIFT_CHECK(!f.host->quitRequested());
+    LIFT_CHECK(!f.host->exitRequested());
     LIFT_CHECK_EQ_I64(probe.begins, 0);
     LIFT_CHECK_EQ_I64(probe.ends, 0);
 }
@@ -4648,6 +4745,7 @@ int main() {
     caseCallbackWallOnly();
 #endif
     caseFinish();
+    caseExit();
     caseFailReleasesInput();
     caseQuitReleasesInput();
     caseFinishLandsInput();

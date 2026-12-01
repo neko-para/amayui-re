@@ -231,6 +231,9 @@ function makeWorld(model) {
     ctx.config = { available: false, domain() { throw new Error('no_appdata'); } };
     ctx.fail = (name, reason) => { failed = { name, reason }; };
     ctx.finish = (code, reason) => { finished = { code, reason: reason === undefined ? '' : reason }; };
+    // ★ 2026-12-01：门超时（`lib/gates.ts`）改走 `ctx.exit`；本驱动不实现 timeout、不会走到，
+    //   但 mock 必须跟得上 API（缺了它，将来一旦走到超时就是 TypeError 而不是"记录一次收口"）。
+    ctx.exit = (code, reason) => { finished = { code, reason: reason === undefined ? '' : reason }; };
 
     return {
         ctx,

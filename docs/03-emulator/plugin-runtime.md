@@ -808,7 +808,9 @@ struct Context {
     没有 `--appdata` 时更早一步停在 `settings: 没有 appdata`。要有设置面就显式
     `--plugin field-point-visible --appdata <根>`（它自己 `registerSettings`）。
 - **`ctx.input.status(id)`**：`queued/applied/failed/unknown`；click 只保证入队，完成要查询。
-- **`ctx.finish(code, reason)`**：结束当前 Run（可映射历史 exit 5）；**`ctx.quit()`** 请求宿主停机。
+- **`ctx.finish(code, reason)`**：结束当前 Run（可映射历史 exit 5）；**`ctx.quit()`** 请求宿主停机；
+  **`ctx.exit(code, reason?)`** 结束当前 Run **并**请求宿主在下一个块边界停机（停因 `plugin-exit`；
+  `code=0` ⇒ 正常结局 / 宿主 exit 0，`code≠0` ⇒ 非正常结局 / 宿主 exit 2；见 §4.14b）。
 - **`sample`/`screenshot` 不在 Context**：它们是 `emu-ctl` 的组合命令（pause + EngineRead/HostAction + 元数据）；
   插件要 script/pos 用 `ctx.read.scriptPos`（无暂停）。
 - **没有 mutable `WindowManager&` / `GuestMemory&`**：C++ handler 也不能 `wm.mouseButton`/`writeGlobal`；
@@ -841,7 +843,7 @@ struct Context {
     `(0,0,0,0)` 会把底下已画的面板 / 文本擦掉。守卫 = `overlay` 的 `overlay/rect-alpha-zero`。
     `draw.text` 的 style 支持 `bold`（与 `ui.text({bold})` 同一条渲染路径）。`text/measure` 上传
     `key` ⇒ TypeError（D-C2-3 同口径）。
-  · ⛔ `RenderCtx` 仍**没有** `edit`/`input`/`state`/`now`/`trigger`/`fail`/`finish`/`quit`/
+  · ⛔ `RenderCtx` 仍**没有** `edit`/`input`/`state`/`now`/`trigger`/`fail`/`finish`/`quit`/`exit`/
     `sample`/`screenshot`；存下来的 **RunCtx** 在 render 里调 `profile.*` 仍 TypeError
     （两份 trampoline，`plugin/render-stored-runctx-rejected`）。
 - **`ctx.hook`（脚本指令位置钩子；只 RunCtx）**：`at(script, pos)` → 句柄；句柄上 `patch` / `capture` /
@@ -870,8 +872,9 @@ struct Context {
     0 时 `at()` **当场**返回 `undefined`（`no_injection` + 一行 error），⛔ 不是"装上了、永远 hits=0"。
   · 失败 ⇒ `at` 返回 `undefined`（`script_empty` / `pos_zero` / `duplicate` / `no_injection`，宿主另打一行 error）；
     `patch` 失败 ⇒ 回执 `{accepted:false, code}`。
-- `ctx.fail/finish/quit`：只影响 runner/owner，不直接改 guest；`ctx.finish(code, reason)` 结束本 Run
-  （映射历史 exit 5；C2c 的 `loadSave` 门超时用它），`ctx.quit()` 请求宿主停机。
+- `ctx.fail/finish/quit/exit`：只影响 runner/owner，不直接改 guest；`ctx.finish(code, reason)` 结束本 Run
+  （映射历史 exit 5；`loadSave` 的缺档前置检查用它），`ctx.quit()` 请求宿主停机，
+  `ctx.exit(code, reason?)` 显式退出（停进程 + verdict；门超时用 `exit(5)`，见 §4.14b）。
 
 ### 4.6 JS 单插件契约（顶层 registerPlugin，无 default export）
 
@@ -1049,7 +1052,8 @@ export default plugin;   // 宿主 QJS 读 default 导出；⛔ 不读 globalThi
   `pnpm tools script-positions check`（红 = 忘了 `gen`）。
 - **失败面**（全部响亮）：slot 非整数 / 越界 ⇒ **构造时 throw**；`expect` 缺 / 空 / 元素非法 ⇒ **构造时 throw**
   （消息给出 ADV / 战斗 / 地图三类别名）；未知 `ev.name` ⇒ `ctx.fail` + `[]`；
-  门超 `timeoutMs`（缺省 30000）⇒ `ctx.finish(5, "load-save: gate timeout (…)")` + `[]`（⛔ 不用 `ctx.quit`）。
+  门超 `timeoutMs`（缺省 30000）⇒ `ctx.exit(5, "load-save: gate timeout (…)")`（停因 `plugin-exit`、
+  宿主 exit 2；⛔ 不用 `ctx.quit`，也⛔ 不用只收 Run 的 `ctx.finish`）。
 - **参考入口**（S1 起在**根**）：`scripts/plugins/load-save.js`（id = `load-save`）负责
   config 域 `save` > `--plugin-param` > 默认，再调 `lib/save.js` 的 `loadSave`；
   `lib/save.js` 只是**库**（没有 `export default`、⛔ 不是 `--plugin` 的 id 目标）。
@@ -1223,7 +1227,7 @@ cd apps/emulator-lift && ./out/emulator-lift-aot --exe ../../corpus/assets/age/A
 **规则 1（前提：已经在 TITLE）**：`loadSave` 的 `start(ctx)` 第一件事就是 `click(1070,480)`（LoadData 入口），
 然后 arm SAVE 门 —— ⛔ **不等启动**。冷启动跑 ⇒ `bootToTitle({ onDone: (ctx) => load.start(ctx) })` 盖在前面：
 它只有一道门 `afterPosition TITLE [0x0460,0x0520)`（吃 click 的窗口，15/15；数值在 `script-positions.js`），
-命中才拉起载入链；trigger 名一律 `boot:` 前缀。门超时 ⇒ `ctx.finish(5, "boot: gate timeout (…)")`。
+命中才拉起载入链；trigger 名一律 `boot:` 前缀。门超时 ⇒ `ctx.exit(5, "boot: gate timeout (…)")`。
 ⚠ 拆分后两类超时**判据不同**：`boot: gate timeout` = 启动没到 TITLE；`load-save: gate timeout (load:save)` =
 TITLE 上那一下没被吃（⛔ 不自己再等一轮 TITLE）。
 
@@ -1512,7 +1516,7 @@ int global `0xb1b6` → `|0x10` → 写回（`BATTLE_HELP_GLOBAL_ID` / `BATTLE_H
 - **`ctx.task` 返回的 Promise 被 reject**（含 catch 后 `throw`）⇒ **`fail Run`（reason = 该 rejection）**。
   若 Run 已经是 `finished` / `quit` / `failed`，rejection 被**静默丢弃**（不覆盖 exit/reason）。
 - **终止的是"这个 Run"，不是进程、不是 guest**：该 Run 的 hook / `at` 订阅 / `once` 账随收口释放；`task` 不再被泵推进；
-  读点 / render / tick 不再跑该 Run 的插件 JS。guest 继续执行；`--time-limit` / `ctx.quit` 才能停进程。
+  读点 / render / tick 不再跑该 Run 的插件 JS。guest 继续执行；`--time-limit` / `ctx.quit` / `ctx.exit` 才能停进程。
   当前一个 host 只有一个插件 / 一个 Run（多 Run 属 C5），所以"终止所有插件执行"实际 = 终止**本插件本 Run**。
 - **没被 `ctx.task` 跟踪的浮动 Promise**：宿主不观察、不会因此 fail Run；QuickJS 也不会崩。
   ⛔ 不要用"裸 Promise"表达需要收口的异步；用 `ctx.task`（或 `once`，它的超时由宿主负责）。
@@ -1520,6 +1524,39 @@ int global `0xb1b6` → `|0x10` → 写回（`BATTLE_HELP_GLOBAL_ID` / `BATTLE_H
   `load-save.ts` / `concurrent.ts` 故意不 catch —— 超时同样会让宿主 fail Run（catch 不是"续命"手段）。
 - **门禁**：`plugin/once-timeout`（catch 吞掉 ⇒ 仍 `run=failed`）；`plugin/task-reject`；`plugin/task-finish-*`
   （终态不被 rejection 翻面）。
+
+### 4.14b 显式退出（`ctx.exit`，2026-12-01）
+
+> 起因：场景驱动跑完时调 `ctx.finish(0, …)`，而 `finish` 只收 Run（R3）⇒ 进程一路跑到 `--time-limit`
+> （实测 ~15 s 的场景拖成 100 s+，`REQ-01M8RX64YXFMEWBTW4FQ5PVD1A`）。`quit` 能停但没有 verdict
+> （失败场景会假绿成 exit 0）。⇒ 第四个出口 `ctx.exit(code, reason?)`（`fail` / `finish` / `quit` 之外的显式退出）。
+
+| | `finish(code, reason?)` | `quit(reason?)` | **`exit(code, reason?)`** |
+|---|---|---|---|
+| 收口本 Run | ✅ | ✅ | ✅ |
+| 停宿主进程 | ⛔（R3） | ✅ 下一个块边界 | ✅ 下一个块边界 |
+| 停因 / 名字 | —（Run 终态） | `Stopped` / `stopped` | **`PluginExit` / `plugin-exit`** |
+| `detail` | — | `plugin: quit` | **`plugin: exit (code N)`** |
+| verdict（`r.ok()`） | 记 code、不判 | 恒正常 | **`code == 0` 正常；否则非正常** |
+| 宿主退出码 | 按 guest 的 `ExitProcess` 槽 | 0 | **0（code=0）/ 2（code≠0）** |
+
+- **参数**：`code` 是 `0..255` 的整数（越界 / 非有限 / 非整数 ⇒ TypeError；比 `finish` 的"有限数字"
+  更窄 —— 它是 verdict）；`reason` 可省略，进 `detail` 与一行 stderr（`[plugin <name>] exit: <reason>`）。
+- **门**：与 `quit` 相同（`runSideAllowed`：Run 回调 / task continuation / tick handler）；render 里 TypeError。
+- **不写 guest**：不改寄存器 / 内存 / shim 返回值，只在块边界让宿主不再派发下一块（控制面，不是 guest 语义）。
+- **优先级**（块顶检查顺序固定；块内 shim 置停在返回后**立即** break，不回块顶）：
+  控制层 `serve()` 先 → plugin `exit` / `quit` → `--time-limit` → 关窗 / 控制层 stop → `--until` /
+  `--max-insns`；**块内** guest `ExitProcess` / `--max-frames` 仍先 break。`--user-run` 不参与、也不拦 `exit`。
+- **指纹不可比**：停点提前 ⇒ `insns` / `frames` / `stop @ EA` / `table` / arena 都会变；指纹只在
+  **同一停点判据**下逐位可比（`AGENTS.md §12.6`）。⛔ 不要把 "plugin-exit 的 run" 去 diff "time-limit 的 run"
+  并当成语义回归。
+- **失败收口**：`lib/gates.ts` 的门超时改成 `ctx.exit(5, …)`（停因 `plugin-exit`、宿主 exit 2）；
+  `ctx.finish(5)` 仍只收 Run、不改进程 exit（`lib/save.ts` 的缺档前置检查用它）。
+- **守卫**：`plugin/exit-stops`（e2e：`--max-frames 1000` + `exit(0)` 后 `stop      : plugin-exit`、
+  `frames < 1000`、exit 0、stderr 一行 reason；⛔ 不用墙钟）；`plugin/exit`（in-process：
+  `exited()` / `exitCode()` / `stop_source=2`，且不污染 `finished` / `quitRequested` / `failed`）；
+  `aot-stress/fellow-switch` 的停因断言；`plugin-field-switch` 的常驻插件静态禁令含 `ctx.exit`。
+  变异 = 删掉 `PluginHost::exit` 里的 `*stop_flag_ = true;`（停因变回 `max-frames` / `time-limit`）。
 
 ### 4.15 同步订阅（S2c-1：`ctx.at` 链 + 只读 `Tick` + `local` + stale）
 
@@ -2005,6 +2042,7 @@ C5 是单插件 Run/dispatch 线；三者可与 C2 并行/后置。v3 的 S1/S2 
 | 50 | **ADV 日文 hover 叠层（§4.17）**：索引页级分组（`wait-for-input`）+ tokens 基线行序（含 `line`）+ 页字号/颜色；`ctx.patch` 只 RunCtx、缺索引 `available=false`；Std 字体（默认标准字体）；插件按 0x6e/0x196/0x6f site 反查、`(script,groupId)` 边沿、hover 才画不透明日文；不做文本反查 | 文本反查的歧义（字体/日↔中非双射）；把整份 patch 塞进 16 MiB heap；index 坏导致崩；日文落到 CN 字体缺字；一直显示叠层 | `plugin-patch-index` + `plugin/patch-api` + `ui-draw-font-*` + `quickts/ts-plugins-compile` + 真 exe 截图（SN0000 第 0 页） |
 | 51 | **单 context 多插件（§4.18）**：全部 `--plugin` 一个 QJS context；顶层 `registerPlugin`；依赖=普通 import；settings 自动预加载；`--plugin` 重复 warn；任一加载/start 失败 exit 2；运行期异常 log+ignore；readout 只名字；`--plugin-param` JSON 覆盖 config；`routes/` 路由 + `lib/` 纯库 | 多 context/多 host；default export；host 自造依赖图；输入门；一个坏 render 杀全部；`--plugin-param k=v`；固定 import 根 | `plugin/multi-*`（同 context 两 module）+ `plugin/input-gate`（删除/改共享）+ `cli-aot-flags`（重复 warn）+ `plugin-config` overlay + `quickts`（routes 路径）+ `plugin-resolve`（routes id） |
 | 52 | **GDI 宽度语义（§4.17）**：tmAve=OS/2 xAvg（19/20）；lfWidth 横向缩放 advance/黑框/origin/coverage；GGO/extent/TextOut 同源；参考 MS Gothic 半 em 中性 | 用 `M` 当代替平均宽；忽略 lfWidth；只缩 advance 不缩位图；参考量度二次缩放 | `gdi-width`（143 checks）+ `font-width-scale`（59）+ `ui-text`/`gdi-font` + 3 条变异 |
+| 53 | **`ctx.exit` 显式退出有出口（§4.14b）**：停因 `PluginExit` / 名字 `plugin-exit`；`exit(0)` ⇒ 正常结局 + 宿主 exit 0，`exit(n≠0)` ⇒ 非正常结局 + 宿主 exit 2；`quit` 仍是 `Stopped` / exit 0；`ctx.exit` 只写共享 stop 位（唯一写点纪律 = `quit` / `exit`），块内 guest `ExitProcess` / `--max-frames` 仍先 break | 场景"跑完了"仍跑满 `--time-limit`；或失败场景被读成 exit 0 | `plugin/exit-stops`（e2e：`stop : plugin-exit` + `frames < 1000` + exit 0）+ `plugin/exit`（in-process：`exited/exitCode/stop_source=2`）+ `aot-stress/fellow-switch`（`stop : plugin-exit`）+ `plugin-field-switch` 的静态禁令含 `ctx.exit` |
 
 **不进 test（文档/读数）**：JS 回调性能、QJS 内存、`afterDelay` 的墙钟读数、文本 plan 的复用行数、
 callback 链的可读性（进 `ctx.log`/设计文档）。

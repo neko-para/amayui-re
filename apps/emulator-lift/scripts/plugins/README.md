@@ -58,6 +58,10 @@ scripts/plugins/
   `routes/scenario-save07-battle.ts`、`routes/scenario-save10-field.ts`、
   `routes/scenario-fellow-switch.ts`（`aot-stress-fellow-switch`）。它们只服务 CTest / 复现；
   不要在发行说明里把它们当插件卖点。
+- **一次性驱动 vs 常驻**：一次性驱动（`routes/scenario-*.ts`）跑完用 **`ctx.exit(0, reason)`** 收口
+  （停因 `plugin-exit`、宿主 exit 0；门超时由 `lib/gates.ts` 用 `ctx.exit(5, …)` ⇒ 宿主 exit 2）。
+  常驻开关（`field-point-visible.ts`）⛔ 不调 `finish` / `quit` / `exit`（进程按
+  `--time-limit` / 关窗结束）—— 用 `exit` 等于让宿主提前退出，e2e 仍可能是绿的。
 - 分类靠本说明与文件头注释，**不靠目录位置**；`routes/` 只是"要单独 `--plugin` 的入口"的落点
   （v1 曾把入口放在 plugin 根 —— 那时 import 边界是入口目录，入口进子目录就会被拒；v2 把边界放宽到
   plugin 根，入口因此能住 `routes/`）。

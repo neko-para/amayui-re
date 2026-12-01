@@ -24,6 +24,8 @@ const REQUIRED = [
     "fail",
     "finish",
     "quit",
+    // ★ 2026-12-01：显式退出（停因 `plugin-exit`；code 定 verdict）。
+    "exit",
 ];
 
 const FORBIDDEN = [

@@ -8,14 +8,14 @@
 // 核心语义（先读这 7 条）：
 // 1. `start(ctx)` 只做注册；Run 的存活 = 没有待推的异步工作（task / once / waitAny / delay / at）。
 // 2. `ctx.at` / `ctx.once` / `ctx.task` / `ctx.delay` / `ctx.waitAny` / `ctx.off` / `ctx.finish` /
-//    `ctx.quit` / `ctx.fail` / `ctx.profile` / `ctx.config` / `ctx.appdata` 的入口是 **Run 侧入口**
+//    `ctx.quit` / `ctx.exit` / `ctx.fail` / `ctx.profile` / `ctx.config` / `ctx.appdata` 的入口是 **Run 侧入口**
 //    （Run 回调 / task continuation / 泵）；render 里 TypeError。
 // 3. 指令点回调 / `once` 的 resolve 给一个 `Tick`：`now` / `local` / `edit` / `input` / `patch`。
 //    Tick 只在产生它的那次入口内有效（跨入口 `local`/`edit`/`input`/`patch` ⇒ stale_tick）。
 // 4. guest 写只走 `Tick`：`tick.edit` / `tick.input` / `tick.patch`（RunCtx 没有 `edit` / `input`；
 //    render 里也不做 guest 写）。
 // 5. `ctx.fail` = 当前 Run 失败；`ctx.finish` = 结束 Run + 记 exit（**不改进程 exit**）；
-//    `ctx.quit` = 请求宿主停机。
+//    `ctx.quit` = 请求宿主停机（无 verdict）；`ctx.exit(code)` = 结束 Run + 停宿主（code 定 verdict）。
 // 6. `render(rctx)` 只画：`rctx = { draw, ui, config, game }`（⛔ 没有 read/log/profile/params）。
 // 7. 日志：全局 `log.info/warn/error/debug`（`ctx.log` / `tick.log` 已删除）。
 declare module "@amayui/lift-plugin" {
@@ -318,8 +318,19 @@ declare module "@amayui/lift-plugin" {
         /** 登记一个协程（必须返回 Promise）；settle 之后 Run 才可能收口。 */
         task(fn: (ctx: RunCtx) => Promise<unknown>): void;
         fail(name: string, reason: string): void;
+        /** 结束本 Run；只记 exit code，**不**改宿主进程的退出码（R3）。 */
         finish(exitCode: number, reason?: string): void;
+        /** 请求宿主停机（停因 `stopped`，归因 `plugin: quit`）；没有 verdict ⇒ 宿主 exit 0。 */
         quit(reason?: string): void;
+        /**
+         * 结束本 Run **并**请求宿主在下一个块边界停机（停因 `plugin-exit`）。
+         *
+         * · `code = 0` ⇒ 正常结局（宿主 exit 0）；`code != 0` ⇒ 非正常结局（宿主 exit 2）。
+         * · `code` 必须是 `0..255` 的整数，否则 TypeError；`reason` 进停因 detail 与一行 stderr。
+         * · 不改 guest 状态（寄存器 / 内存 / shim 返回值都不动）；块内 guest `ExitProcess`
+         *   与 `--max-frames` 仍会先 break。
+         */
+        exit(code: number, reason?: string): void;
     }
 
     export interface DrawStyle {

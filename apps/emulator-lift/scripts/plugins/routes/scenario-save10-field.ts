@@ -17,7 +17,7 @@
 //     --present headless --skip-logo --audio off --time-limit 120 --log-level info --frame-log \
 //     --plugin scripts/plugins/routes/scenario-save10-field.ts
 //
-// 判据（"点击之后能继续"）：点完**再活 `SURVIVE_MS`** ⇒ `ctx.finish(0)`；期间进程没了 ⇒ stderr 的 `stop :` 就是现场。
+// 判据（"点击之后能继续"）：点完**再活 `SURVIVE_MS`** ⇒ `ctx.exit(0)`；期间进程没了 ⇒ stderr 的 `stop :` 就是现场。
 //
 // ★ v2 的两处机械变化（2026-11-28）：
 //   · `atReadPoint("any", 1)`（"下一个读点"）⇒ `{script:"FIELD.BIN"}`（该脚本的下一条指令）：
@@ -25,7 +25,7 @@
 //     这一拍只是保持"move 之后隔一拍再点"的旧形状。
 //   · `afterDelay(8000)` ⇒ `await t.delay(SURVIVE_MS)`（**墙钟、NON-DIFFABLE**；P0 的 `ctx.delay`）。
 //     它是**诊断判据**（"点完之后还活着"），不是业务门；⛔ 不要拿它做 A/B 或指纹。
-//   · 终点 `ctx.finish(0)` 在 task 里可用（P0 起 Run 侧门）⇒ 读数仍是 `run=finished exit=0`。
+//   · 终点 `ctx.exit(0)` 在 task 里可用（P0 起 Run 侧门）⇒ 宿主停在 `stop : plugin-exit` + exit 0。
 
 import type { PluginModule, RunCtx } from "@amayui/lift-plugin";
 
@@ -84,7 +84,7 @@ const plugin = {
             tick.input.click(CLICK_X, CLICK_Y);
             await t.delay(SURVIVE_MS);
             log.info(`scenario-save10: 点击之后 ${SURVIVE_MS} ms 仍在跑`);
-            t.finish(0, "scenario-save10: survived");
+            t.exit(0, "scenario-save10: survived");
         });
     },
 } satisfies PluginModule;

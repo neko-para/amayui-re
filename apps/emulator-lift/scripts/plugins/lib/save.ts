@@ -123,8 +123,8 @@
 //      （根入口在 `start` 里调 ⇒ Run fail + 点名）；⚠ 槽 ≥100 的文件名字形**未取证**；
 //   ①' `expect` 缺 / 空 / 元素不是非空字符串 ⇒ **调用时** throw（消息给出 ADV / 战斗 / 地图三类别名）；
 //   ② 未知 / 等不到的状态 ⇒ 现在没有"未知事件"这回事（v2 没有 `onTrigger`），门等不到 = `once` 超时；
-//   ③ 门超时（`timeoutMs`）⇒ `ctx.finish(5, "load-save: gate timeout …")` + 结束（`gates.ts`）。
-//      ⛔ 不用 `ctx.quit`（那会把归因改成 `plugin: quit`）/ ⛔ 不用 `ctx.run`（C5）。
+//   ③ 门超时（`timeoutMs`）⇒ `ctx.exit(5, "load-save: gate timeout …")` + 结束（`gates.ts`；
+//      停因 `plugin-exit`、宿主 exit 2）。⛔ 不用 `ctx.quit`（没有 verdict）/ ⛔ 不用 `ctx.run`（C5）。
 // ★ 本函数**不依赖**模块级进度状态：所有进度都在这一次 async 调用的局部变量里（v2 的 task 就是
 //   那条链本身）。
 
@@ -639,7 +639,7 @@ export async function loadSave(
     //   ⛔ 不用 `Promise.race([once])`：输的那条 once 不能撤，会一直算 Run 存活直到 timeout ⇒ fail。
     //   ★ 超时（`gateTimeoutMs`）是**真的 wall-clock 失败截止**（P1 复审 S2）：v1 在这里 30 s 后
     //     `finish(5, "load-save: gate timeout (load:expect:<name>)")`；v2 由 `waitFirst` 的 catch
-    //     复现同一文案（`finish(5)` 后重新 throw，task 结束；`waitAny` 的 pending 已撤干净）。
+    //     复现同一文案（`exit(5)` 后重新 throw，task 结束；`waitAny` 的 pending 已撤干净）。
     const first = await waitFirst(ctx, expectTerminals(true), gateTimeoutMs, "load-save");
     if (first.tag === "load:confirm2") {
         log.info("load-save: SBUNKI confirm read-segment ⇒ second confirm");

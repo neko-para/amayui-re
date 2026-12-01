@@ -4,21 +4,22 @@
 // `routes/`，库在 `lib/`；`--present headless --skip-logo --audio off --time-limit 240 --profile`）交给
 // `emulator-lift-aot --plugin` ⇒ 宿主进程必须
 //   ① **exit 0**；
-//   ② 插件 readout 是 **`run=finished exit=0`**（⛔ 不是 `exit=5 reason=…`；也不许"只靠
-//      `--time-limit` 收尾"——`--plugin` 路的失败**不**改宿主退出码，所以判据必须读 readout）；
+//   ② 摘要的停机行是 **`stop      : plugin-exit`**（驱动的终点 `t.exit(0, …)`）——⛔ 不是
+//      `time-limit` / `max-frames`（"场景跑完了"必须真的停进程；只看退出码会把"跑满上限"读成绿）；
 //   ③ stdout 里 **`=== profile window:` 恰好 6 条**，且 6 个切换窗口标签逐字齐全
 //      （`s1-to-avaro` / `s1-to-fia` / `s2-…` / `s3-to-fia`）——这是"6 次切换真的都走完了"的读数面；
 //      ⛔ **不断言任何 ms / ns 数字**（AGENTS.md §12.6：读数进文档，不进 test）；
 //   ④ 没有 `⛔` / `派发表里没有的 EA` / `decode-error`。
 //   ⇒ 红了意味着：打开 FELLOW 这条端到端路径断了（载入前缀 / 右键进 FELLOW / 6 个切换窗口之一）。
 //
-// ★ 为什么读 out 而不只读退出码：`src/plugin/plugin_host.cpp` 的合同是"插件失败 ⇒ receipt + 一行，
-//   ⛔ 不让核心 exit 5"（`ctx.finish(5)` 只写 readout）⇒ **只看退出码会把失败读成绿**。
-//   注：本档没有 `--input-plan`，所以没有 `pending=` 这行；`run=finished exit=0` 是它的等价面。
+// ★ 为什么读 out 而不只读退出码：`ctx.fail` 只写一行 stderr、`finish` 只收 Run（R3：**不改进程
+//   exit**）⇒ 只看退出码会把失败读成绿。`stop      : plugin-exit` 是"驱动自己宣告跑完"的
+//   等价面（停因名字是一等公民，⛔ 不解析人写的 detail）。
 //
 // ★ 能红的改法（⛔ 不动 `scripts/plugins/lib/**` 的共用件）：把 `script-positions.ts` 的
 //   `FELLOW_READ_INPUT_LO/HI` 换成 FELLOW 的**轮询体**区间（`script-positions.ts` 已记的负对照：
-//   门命中但点击被吞）⇒ 切换门超时 ⇒ `ctx.finish(5)` ⇒ readout `exit=5` ⇒ ②③ 红。
+//   门命中但点击被吞）⇒ 切换门超时 ⇒ `gates.ts` 的 `ctx.exit(5, …)` ⇒ 停因 `plugin-exit`
+//   **非正常结局** + 宿主 exit 2 ⇒ ①②③ 红。
 //   实测记录：本用例第一次跑（2026-11-24）在**载入前缀**就红了 —— `loadSave(9)` 的翻页门
 //   `load-save: page not reached (target 0, still 1)`（见报告 `## 未做`：路径 3 的翻页是既有缺口）。
 //
@@ -153,8 +154,8 @@ int main(int argc, char** argv) {
     }
 
     // 失败时把 readout + 关键行打出来（ctest --output-on-failure 能直接读）。
-    const bool readout_ok = contains(r.out, "run=finished exit=0");
-    if (r.exit_code != 0 || !readout_ok) {
+    const bool stop_ok = contains(r.out, "stop      : plugin-exit");
+    if (r.exit_code != 0 || !stop_ok) {
         std::fprintf(stderr, "--- plugin readout ---\n");
         for (std::size_t at = r.out.find("plugin    : "); at != std::string::npos;
              at = r.out.find("plugin    : ", at + 1)) {
@@ -166,9 +167,10 @@ int main(int argc, char** argv) {
     }
     // ---- ① 宿主进程正常收尾（`--time-limit` 也是"正常结局" ⇒ 这条**单独不足以**判成功）----
     LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(r.exit_code), 0);
-    // ---- ② 插件 readout：驱动自己走完了（这才是 `--plugin` 路的可判面）----
-    LIFT_CHECK(readout_ok);
-    LIFT_CHECK(!contains(r.out, "run=failed"));
+    // ---- ② 停因：驱动自己走完了（`t.exit(0)` ⇒ `plugin-exit`；⛔ 不是上限收尾）----
+    LIFT_CHECK(stop_ok);
+    LIFT_CHECK(!contains(r.out, "stop      : time-limit"));
+    LIFT_CHECK(!contains(r.out, "— max-frames"));
     // ---- ③ 6 个切换窗口，标签逐字齐全（⛔ 不判 ms）----
     LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(countOccurrences(r.out, "=== profile window:")), 6);
     for (const char* label : {"s1-to-avaro", "s1-to-fia", "s2-to-avaro", "s2-to-fia", "s3-to-avaro",

@@ -1953,7 +1953,7 @@ public:
 //   ⇒ 一个同时带 `export default` 与 `globalThis.render` 的文件，行为不随实现漂。
 //
 // ★ **`ctx` 是每次回调新建的值对象**（`Tick.now` 是命中那一拍的快照，D-C2-7）：
-//   RunCtx 的成员 = `at/once/waitAny/task/off/delay/finish/quit/fail/config/appdata/patch/read/params/profile`；
+//   RunCtx 的成员 = `at/once/waitAny/task/off/delay/finish/quit/exit/fail/config/appdata/patch/read/params/profile`；
 //   ⛔ **没有** `draw`（C2b 只装在 RenderCtx 上）、`run`/`dispatch`（C5）、
 //   `sample`/`screenshot`（永远不做）、`edit`/`input`（guest 写只走 `Tick`）。
 //   `api-surface` 用例断言这些**缺席**（不是"有但抛"）。
@@ -2113,6 +2113,8 @@ bool readAtWhereU32(JSContext*, const Value&, const char*, double, double, std::
 JSValue jsCtxFail(JSContext*, JSValueConst, int, JSValueConst*);
 JSValue jsCtxFinish(JSContext*, JSValueConst, int, JSValueConst*);
 JSValue jsCtxQuit(JSContext*, JSValueConst, int, JSValueConst*);
+// ★ 第四个出口：显式退出 + verdict（停因 `plugin-exit`；host exit 0 / 2）。
+JSValue jsCtxExit(JSContext*, JSValueConst, int, JSValueConst*);
 // ---- AppData（同步只读宿主 I/O；只 RunCtx；宿主段包 `HostPause`）----
 JSValue jsCtxAppDataStat(JSContext*, JSValueConst, int, JSValueConst*);
 // ---- Config（域式 JSON 配置；RunCtx 的 `ctx.config` 与经典回退 HUD 的 `host.config`）----
@@ -2375,11 +2377,12 @@ bool buildRunCtx(Impl& impl, Value* out) {
         if (ok) ok = qjs::setProperty(ctx, obj.raw(), "profile", std::move(profile));
         if (!ok) qjs::clearException(ctx);
     }
-    // ---- params / fail / finish / quit（RunCtx 的只读参数与三个出口）----
+    // ---- params / fail / finish / quit / exit（RunCtx 的只读参数与四个出口）----
     if (ok) ok = defineReadOnly(ctx, obj.raw(), "params", impl.plugin_params.dup());
     if (ok) ok = setFunction(ctx, obj.raw(), "fail", jsCtxFail, 2, nullptr);
     if (ok) ok = setFunction(ctx, obj.raw(), "finish", jsCtxFinish, 2, nullptr);
     if (ok) ok = setFunction(ctx, obj.raw(), "quit", jsCtxQuit, 1, nullptr);
+    if (ok) ok = setFunction(ctx, obj.raw(), "exit", jsCtxExit, 2, nullptr);
     if (!ok) return false;
     *out = std::move(obj);
     return true;
@@ -4268,12 +4271,14 @@ void runInstrHits(Impl& impl, const lift::InstrHit* hits, std::size_t n) {
     // ★ P0：tick handler 是 **Run 侧入口**（脚本把 RunCtx 存到模块变量后在 tick 里用它 = 允许；
     //   `once` / `at` / `task` / `finish` / … 都可调）。写面只有 `Tick`（`tick.edit/input/patch`）。
     RunEntryScope run_entry(&impl, true);
-    // ★ F3（v2 延伸）：本入口（含 tick handler 与 drain 里的 continuation）fail / quit ⇒
+    // ★ F3（v2 延伸）：本入口（含 tick handler 与 drain 里的 continuation）fail / quit / exit ⇒
     //   已提交的 input 必须被立刻丢掉（`ctx.finish` 不丢 —— 那是正常收口）。
     struct AbortInputScope {
         lift::ui::PluginCallHost* host = nullptr;
         ~AbortInputScope() {
-            if (host != nullptr && (host->failed() || host->quitRequested())) host->releaseAbortedInput();
+            if (host != nullptr && (host->failed() || host->quitRequested() || host->exitRequested())) {
+                host->releaseAbortedInput();
+            }
         }
     } abort_input{impl.call_host_persistent};
     // ⓪ 这次派发里有没有**本实例**的订阅 / handler？没有 ⇒ 零成本早退
@@ -4856,7 +4861,7 @@ JSValue jsCtxUiGet(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValueC
     }
 }
 
-// ---- ctx.log / profile / fail / finish / quit ----
+// ---- ctx.log / profile / fail / finish / quit / exit ----
 JSValue jsCtxLog(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValueConst* argv) {
     try {
         lift::ui::PluginCallHost* host = callHost(ctx);
@@ -5243,6 +5248,40 @@ JSValue jsCtxQuit(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValueCo
         return JS_UNDEFINED;
     } catch (...) {
         return JS_ThrowTypeError(ctx, "ctx.quit: 宿主异常（C++ exception at script boundary）");
+    }
+}
+
+// ★ 第四个出口（2026-12-01，`IMPLEMENT(b)`）：`ctx.exit(code, reason?)` = 结束本 Run **并**请求
+//   宿主在**下一个块边界**停机（停因 `plugin-exit`）。与 `quit` 的区别只有 verdict：
+//   `code == 0` ⇒ 正常结局 / 宿主 exit 0；`code != 0` ⇒ 非正常结局 / 宿主 exit 2
+//   （`runtime/guest_exit.h` 的既有口径；code 数值进 `detail` 与 stderr，不丢）。
+//   ★ 门 = 与 `quit` 完全相同（`runSideAllowed`：Run 回调 / task continuation / 泵）。
+//   ★ `code` 收窄到 `0..255` 的整数（比 `finish` 的"有限数字"更窄）：它是 verdict，不是自由读数。
+JSValue jsCtxExit(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValueConst* argv) {
+    try {
+        lift::ui::PluginCallHost* host = callHost(ctx);
+        Impl* impl = implOf(ctx);
+        if (!runSideAllowed(impl, host)) {
+            return JS_ThrowTypeError(
+                ctx, "ctx.exit: 不在 Run 侧入口（Run 回调 / task continuation / 泵）里");
+        }
+        if (argc < 1) return JS_ThrowTypeError(ctx, "ctx.exit(code, reason?)");
+        double code = 0.0;
+        if (!qjs::toDouble(ctx, argv[0], &code) || !std::isfinite(code) || code < 0.0 ||
+            code > 255.0 || code != static_cast<double>(static_cast<int>(code))) {
+            qjs::clearException(ctx);
+            return JS_ThrowTypeError(ctx, "ctx.exit: code 必须是 0..255 的整数");
+        }
+        std::string reason;
+        if (argc >= 2 && !JS_IsUndefined(argv[1]) && !JS_IsNull(argv[1]) &&
+            !qjs::toString(ctx, argv[1], &reason)) {
+            qjs::clearException(ctx);
+            return JS_ThrowTypeError(ctx, "ctx.exit: reason 必须能转成字符串");
+        }
+        host->exit(static_cast<int>(code), reason);
+        return JS_UNDEFINED;
+    } catch (...) {
+        return JS_ThrowTypeError(ctx, "ctx.exit: 宿主异常（C++ exception at script boundary）");
     }
 }
 
@@ -6292,7 +6331,7 @@ public:
     }
 
     // ★ P0：Run 收口 ⇒ 丢掉不再推进的 `ctx.delay`（不 resolve、也不再跑 JS）。
-    //   `PluginHost::releaseRunHooks()` 是唯一调用点（fail / finish / quit / runner done /
+    //   `PluginHost::releaseRunHooks()` 是唯一调用点（fail / finish / quit / exit / runner done /
     //   budget 超限 / 卸载 / 析构都经它）⇒ 不新增"第二个收口点"。
     void onRunClosed() override {
         if (impl_ != nullptr && impl_->ctx != nullptr) {
@@ -6337,12 +6376,12 @@ private:
             if (err != nullptr) *err = "quickjs: 插件已 shutdown";
             return false;
         }
-        // ★ P0：**render 永不打开 Run 侧门** —— 存下来的 RunCtx 里的 fail / finish / quit / profile /
+        // ★ P0：**render 永不打开 Run 侧门** —— 存下来的 RunCtx 里的 fail / finish / quit / exit / profile /
         //   appdata / config / once / at / task / delay 一律 TypeError（既有守卫
         //   `plugin/render-stored-runctx-rejected`）。变异条目 `plugin-render-gate` 把下面这个
         //   `false` 改成 `true` ⇒ 那条守卫当场红。
         RunEntryScope render_entry(&impl, /*run=*/false);
-        // ★ S2b-2（复审 S2-2）：Run 已到**终态**（failed / finished / quit / runner failed）⇒
+        // ★ S2b-2（复审 S2-2）：Run 已到**终态**（failed / finished / quit / exit / runner failed）⇒
         //   与 `PluginHost::onReadPoint` 的早退**同口径**：不泵、不 settle、不跑用户 JS。
         //   Run 收口后窗口档每个 present 仍会调 render；继续 drain 用户 continuation 等于绕过
         //   "Run 已收口后不再跑用户 JS"这条不变量，配合 `settleTasks` 还能把 finished 翻成 failed。

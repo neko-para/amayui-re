@@ -57,10 +57,10 @@
 //     → REIGN 回调体门 → move → REIGN 读输入段门 → 右键
 //     → for (const sw of SWITCHES) { FELLOW 读输入段门 → profile.begin → click → SETTOOLLIST →
 //       回 FELLOW → FELLOW 主轮询体门 → profile.end }
-//     → t.finish(0, "scenario-fellow: 6 switches done")
+//     → t.exit(0, "scenario-fellow: 6 switches done")
 //   v1 的 `scenario:<kind>:<i>` 具名状态 + 6×4 预注册门**不再需要**：P0 起 `ctx.once` 可以在 task
 //   continuation 里注册 ⇒ 每一轮按顺序等下一道门即可（动态链就是 async 链）。
-//   `profile.begin/end` 也走 Run 侧门（P0）⇒ 6 个窗口照旧；`finish(0)` 在 continuation 里可用。
+//   `profile.begin/end` 也走 Run 侧门（P0）⇒ 6 个窗口照旧；`exit(0)` 在 continuation 里可用。
 // ★ **无模块级进度状态**：轮次是局部 `for` 循环（`SWITCHES` 只是**数据**，不是进度）。
 //
 // ★ 超时那拍**不** `profile.end()`：超时可能没有开着的窗口，硬关会 TypeError；半开的窗口随 Run 收口
@@ -217,7 +217,7 @@ const plugin = {
             }
 
             log.info(`scenario-fellow: ${SWITCHES.length} 次切换全部走完`);
-            t.finish(0, `scenario-fellow: ${SWITCHES.length} switches done`);
+            t.exit(0, `scenario-fellow: ${SWITCHES.length} switches done`);
         });
     },
 } satisfies PluginModule;

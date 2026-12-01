@@ -104,7 +104,7 @@ async function run(ctx: RunCtx, tick: Tick): Promise<void> {
         "scenario",
     );
     log.info("scenario: BTL main loop hit");
-    ctx.finish(0, "scenario: battle reached");
+    ctx.exit(0, "scenario: battle reached");
 }
 
 const plugin = {

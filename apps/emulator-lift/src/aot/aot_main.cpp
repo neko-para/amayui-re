@@ -11,6 +11,7 @@
 // ★ 为什么执行源要跟解释器臂同一套解析：读数（base / entry / 节表 / 导入数）必须与
 //   `emulator-lift` 报的是**同一份字节**，否则两边对不上时无法判断"是 lift 的问题还是喂了别的 exe"。
 // ★ `getenv` 在 MSVC 口径里是 deprecated 警告（不是问题）；与已退役解释器臂 `main.cpp` 同一条处置。
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -1257,11 +1258,16 @@ int main(int argc, char** argv) {
     //     一个 `PluginHost` / 一份 queue / executor / config；`start` / `render` / `ctx.at` 都按
     //     注册顺序在同一个 context 里跑。
     //   ★ ⛔ 不装在 `aot_run.cpp` / `machine.cpp`（守卫：执行循环里 0 命中 pump 词）。
-    //   ★ `plugin_quit` 声明在 `plugin_host` 之后 ⇒ 先于 host 析构（host 的 `stop_flag_` 不悬垂）；
+    //   ★ `plugin_quit` / `plugin_stop_source` / `plugin_exit_code` 声明在 `plugin_host` 之后 ⇒
+    //     先于 host 析构（host 的 `stop_flag_` 等不悬垂）；
     //     窗口 sink 只持有 host 的指针，run 收口时已 `releaseOverlayScript`。
     // ★ **一个** `PluginHost`（一个 QJS context + N 个自注册 module）。全部 `--plugin` 共享它。
     std::unique_ptr<lift::plugin::PluginHost> plugin_host;
     bool plugin_quit = false;
+    // ★ `ctx.quit()` / `ctx.exit()` 的**归因槽**（`AotRunOptions::stop_source` / `stop_code`）。
+    //   0 = none / 1 = quit / 2 = exit；写点只有 `PluginHost::quit()` / `PluginHost::exit()`。
+    std::uint8_t plugin_stop_source = lift::aot::kStopSourceNone;
+    int plugin_exit_code = 0;
     if (!plugin_paths.empty()) {
         plugin_host = std::make_unique<lift::plugin::PluginHost>();
 
@@ -1381,11 +1387,14 @@ int main(int argc, char** argv) {
         // ★ **回调边界**（2026-11-22）：插件 executor 与控制层输入队列走**同一条**帧线 ——
         //   `presenter.frameCount()`（`present.cpp` 在 `++frame_count_` 同一刻 +1；拉取）。
         plugin_host->executor().setFrameSource(&host, presentFrameCount);
-        // ★ ⑤ stop 汇总（**必须在 start 之前**：`start` 里就可能 `ctx.quit`）。
-        plugin_host->setStopFlag(&plugin_quit);
+        // ★ ⑤ stop 汇总（**必须在 start 之前**：`start` 里就可能 `ctx.quit` / `ctx.exit`）。
+        //   `setStopBridge` 一次给出三个槽：共享 stop 位 + 停因来源 + exit code。
+        plugin_host->setStopBridge(&plugin_quit, &plugin_stop_source, &plugin_exit_code);
         if (plugin_host->script() != nullptr && plugin_host->script()->hasStart()) {
             run_opts.stop_requested = &plugin_quit;
             run_opts.stop_detail = "plugin: quit";
+            run_opts.stop_source = &plugin_stop_source;
+            run_opts.stop_code = &plugin_exit_code;
         }
         // ★ ⑥ 按注册顺序逐个 `start(ctx)`（**加载期**；任一失败 ⇒ exit 2，⛔ 不强行启动）。
         if (!plugin_host->startAll(&plugin_err)) {
@@ -1807,6 +1816,9 @@ int main(int argc, char** argv) {
     //   ② run 正常停下 ⇒ 再看 guest 自己有没有 `ExitProcess(n)` / `TerminateProcess(_, n)`：
     //      n == 0 ⇒ 0，n != 0 ⇒ 2。⛔ 漏掉 ② 就是 "guest 调 ExitProcess(3) 而宿主仍 exit 0"。
     //   本臂读 `host.cpu().shim.exit_code`（与解释器 `machine.guestExitCode()` 同一个字段）。
+    // ★ `ctx.exit(code)` 的显式退出单独一支（自文档；⛔ 不落到 `exitCodeForGuestExit`：
+    //   guest 的 `shim.exit_code` 在这一路上没有意义）。`exit(0)` ⇒ 0；`exit(n≠0)` ⇒ 2。
+    if (r.reason == lift::aot::AotStop::PluginExit) return r.plugin_exit_code == 0 ? 0 : 2;
     if (!r.ok()) return 2;
     return lift::exitCodeForGuestExit(host.cpu().shim.exit_code);
 }

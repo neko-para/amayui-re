@@ -10,6 +10,8 @@
 //   ⑤ `plugin/quit-attribution`：`ctx.quit()` ⇒ 停机摘要点名 `plugin: quit`（readout 不再有 run 状态）。
 //   ⑥ `plugin/bad-config-exit2`：坏 `plugin-config.json` ⇒ 产品 exe **exit 2** + stderr 点名
 //      `plugin-config.json`（配置装载失败是**启动失败**，不是 warn + 继续）。
+//   ⑦ `plugin/exit-stops`：`ctx.exit(0)` ⇒ 停因 `plugin-exit` + detail `plugin: exit` + exit 0，
+//      且 `frames < --max-frames`（显式退出真的接到了共享 stop 位；⛔ 不用墙钟）。
 //
 // ★ 缺执行源 / 安装树 / GPU / 宿主字体 ⇒ `LIFT_SKIP(77)`（⛔ 不假绿；输入假定在场）。
 // ★ 子进程统一走 `tests/support/subprocess.h` 的 `runChild`（跨平台；capture = 两个临时文件）。
@@ -172,6 +174,74 @@ int main(int argc, char** argv) {
         LIFT_CHECK(q.out.find("plugin: settings") != std::string::npos);
         LIFT_CHECK(q.out.find("run=quit") == std::string::npos);
         LIFT_CHECK(q.out.find("input-plan: quit") == std::string::npos);
+    }
+
+    // ---- ⑤b `ctx.exit(0)`：显式退出 ⇒ 宿主在**下一个块边界**停（停因 `plugin-exit`）----
+    //   判据（红了意味着什么）：`exit` 只收 Run、**没接到共享 stop 位** ⇒ 进程跑满
+    //   `--max-frames 1000`（或 `--time-limit`）：摘要没有 `stop      : plugin-exit`，
+    //   且 `frames` 撞上限。⛔ 不用墙钟 —— 可判面只有 stop 名字 / exit code / frames 计数。
+    g_current_case = "plugin/exit-stops";
+    {
+        const fs::path exit_appdata = root / "appdata-exit";
+        fs::create_directories(exit_appdata, ec);
+        const std::vector<std::string> exit_args = {
+            "--exe",
+            pathToUtf8(age_exe),
+            "--game-dir",
+            pathToUtf8(game_dir),
+            "--appdata",
+            pathToUtf8(exit_appdata),
+            "--present",
+            "headless",
+            "--skip-logo",
+            "--audio",
+            "off",
+            "--max-frames",
+            "1000",
+            "--time-limit",
+            "120",
+            // ★ `--log-level info` 是这条用例自己给的：`frames` 行只在 info 档出现，
+            //   解析不到 = 当场失败（⛔ 不 skip）。
+            "--log-level",
+            "info",
+            "--plugin",
+            pathToUtf8(fs::path(LIFT_PLUGIN_FIXTURES_DIR) / "exit.js"),
+        };
+        ChildOptions exit_opts;
+        exit_opts.cwd = root;
+        exit_opts.timeout = std::chrono::milliseconds(180000);
+        const ChildResult e = runChild(exe, exit_args, exit_opts);
+        LIFT_CHECK(e.started);
+        LIFT_CHECK(!e.timed_out);
+        if (e.err.find("宿主字体不可用") != std::string::npos) LIFT_SKIP("缺宿主字体（LIFT_HOST_FONT_PATH）");
+        if (e.err.find("没有生成物") != std::string::npos) LIFT_SKIP("AOT 生成物不在场（缺 clang / 执行源）");
+        if (e.err.find("拒绝启动") != std::string::npos) LIFT_SKIP("GPU / 窗口初始化不成立");
+        if (e.exit_code != 0 || e.timed_out) {
+            std::fprintf(stderr, "  stdout:\n%s\n  stderr:\n%s\n", e.out.c_str(), e.err.c_str());
+        }
+        // ① exit 0（`PluginExit` + code 0 属正常结局）
+        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(e.exit_code), 0u);
+        // ② 停因名字 + detail 前缀（`plugin: exit (code 0)`）
+        LIFT_CHECK(e.out.find("stop      : plugin-exit") != std::string::npos);
+        LIFT_CHECK(e.out.find("— plugin: exit") != std::string::npos);
+        // ③ 不是被上限收掉的
+        LIFT_CHECK(e.out.find("— 达到 --time-limit") == std::string::npos);
+        LIFT_CHECK(e.out.find("— max-frames") == std::string::npos);
+        // ④ frames 计数 < --max-frames 的 1000（解析不到 ⇒ 当场失败，⛔ 不 skip）
+        const std::size_t at = e.out.find("frames    : ");
+        LIFT_CHECK(at != std::string::npos);
+        if (at != std::string::npos) {
+            unsigned long long frames = 0;
+            const bool parsed = std::sscanf(e.out.c_str() + at, "frames    : %llu", &frames) == 1;
+            LIFT_CHECK(parsed);
+            if (!parsed) std::fprintf(stderr, "  frames 行解析失败：%s\n", e.out.substr(at, 40).c_str());
+            LIFT_CHECK(frames < 1000ull);
+        }
+        // ⑤ reason 不丢：stderr 一行（`[plugin <name>] exit: <reason>`）
+        LIFT_CHECK(e.err.find("[plugin exit] exit: guard: exit at title") != std::string::npos);
+        // ⑥ readout 仍只有名字（⛔ 没有 `run=`）
+        LIFT_CHECK(e.out.find("run=") == std::string::npos);
+        LIFT_CHECK(e.out.find("plugin: exit") != std::string::npos);
     }
 
     // ---- ⑥ `plugin/bad-config-exit2`：坏 plugin-config.json ⇒ **进程 exit 2** ----

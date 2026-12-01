@@ -92,6 +92,7 @@ const char* aotStopName(AotStop r) {
         case AotStop::MaxInsns: return "max-insns";
         case AotStop::UntilEa: return "until-ea";
         case AotStop::TimeLimit: return "time-limit";
+        case AotStop::PluginExit: return "plugin-exit";
         case AotStop::Unimplemented: return "unimplemented";
         case AotStop::DecodeError: return "decode-error";
         case AotStop::NoCode: return "no-code";
@@ -105,6 +106,8 @@ const char* aotStopName(AotStop r) {
 
 bool aotStopOk(AotStop r) {
     // 与 `machine.h:147-149` 的 `RunResult::ok()` 同一组（本臂没有 FirstShim）。
+    // ★ `PluginExit` **不在这里**：它的 verdict 由 `AotRunResult::ok()` 按 `plugin_exit_code` 判
+    //   （`exit(0)` 正常 / `exit(n≠0)` 非正常）⇒ ⛔ 不要把它加成“恒正常”。
     return r == AotStop::UntilEa || r == AotStop::MaxInsns || r == AotStop::Stopped ||
            r == AotStop::TimeLimit;
 }
@@ -686,6 +689,9 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
     const std::uint32_t until_ea = opts.until_ea;
     const std::uint64_t max_insns = opts.max_insns;
     const bool* const stop_requested = opts.stop_requested;
+    // ★ 停因来源 / code：热路径仍只读 `stop_requested`（一次 bool load）；这两格只在它成立后才读。
+    const std::uint8_t* const stop_source = opts.stop_source;
+    const int* const stop_code = opts.stop_code;
     const bool audio_enabled = audio_.enabled();
     // ★ 临时诊断（`LIFT_CALL_DIAG=1`）的**口径前提**：窗口状态是 thread_local ⇒ 音频 feeder 线程
     //   （它自己的 IR 执行器也会调 `lookupUncounted`）里的调用**不计入**。audio off 时没有 feeder
@@ -784,10 +790,21 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
         //     ⇒ `decode-error`，退出码 2），那与"quit 是正常结局"这条语义冲突。
         //   ★ 判据只读一个 bool（读点在主线程写、这里主线程读）⇒ 缺省 nullptr 时是一条判空。
         if (stop_requested != nullptr && *stop_requested) {
-            r.reason = AotStop::Stopped;
-            // ★ 归因（C2a）：唯一生产者 = `--input-plan` 的 `quit` 或 `--plugin` 的 `ctx.quit()`
-            //   （两者互斥）。缺省 `stop_detail == nullptr` ⇒ **逐字**保持旧文本。
-            r.detail = opts.stop_detail != nullptr ? opts.stop_detail : "input-plan: quit";
+            // ★ 归因（C2a；2026-12-01 加 `exit`）：`stop_source` 说**谁**请求的停机 ——
+            //   2 = 插件 `ctx.exit(code)`（`PluginExit`，verdict 按 code），否则旧口径 `Stopped`。
+            //   ★ 优先级（design §4.5）：控制层 `serve()` 在更上面先判；块内 guest `ExitProcess` /
+            //     `--max-frames` 在 shim 返回后**立即** break（不回块顶）⇒ 它们先。
+            const std::uint8_t source = stop_source != nullptr ? *stop_source : kStopSourceNone;
+            if (source == kStopSourcePluginExit) {
+                r.reason = AotStop::PluginExit;
+                r.plugin_exit_code = stop_code != nullptr ? *stop_code : 0;
+                r.detail = "plugin: exit (code " + std::to_string(r.plugin_exit_code) + ")";
+            } else {
+                r.reason = AotStop::Stopped;
+                // ★ 唯一生产者 = `--input-plan` 的 `quit` 或 `--plugin` 的 `ctx.quit()`
+                //   （两者互斥）。缺省 `stop_detail == nullptr` ⇒ **逐字**保持旧文本。
+                r.detail = opts.stop_detail != nullptr ? opts.stop_detail : "input-plan: quit";
+            }
             cpu_.running = false;
             break;
         }

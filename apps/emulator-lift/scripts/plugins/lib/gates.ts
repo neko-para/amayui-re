@@ -1,7 +1,7 @@
 // scripts/plugins/lib/gates.ts —— **门的薄封装**（v2：`ctx.once` + 一条失败收口 + 多臂等待）
 //
 // 为什么有一层（2026-11-25 v1 起；2026-11-28 迁 v2）：每道门的**调用形状**逐字相同
-//   （`{script, lo, hi}` / `{script}` + `timeoutMs` + 失败文案），"超时 ⇒ finish(5)"也每处相同。
+//   （`{script, lo, hi}` / `{script}` + `timeoutMs` + 失败文案），"超时 ⇒ exit(5)"也每处相同。
 //   复制的是**形状**，不是数值 —— 区间 / 超时按文件、按场景各不同（属读数）⇒ 本文件只收形状。
 //
 // ⛔ 三条边界（别把工具做成第二份真源）：
@@ -9,9 +9,11 @@
 //     本文件一格都不写）；门的**名字**（`boot:title` / `load:save` / `scenario:fellow:0` …）
 //     同样由调用方给 —— 名字是失败文案里的定位标签（`<label>: gate timeout (<name>)`）。
 //   · **不 import `./chains.ts`**（该文件已删）：v2 没有"按名字路由"，组合就是顺序 `await`。
-//   · **不改判据**：超时只做 `ctx.finish(5, …)`（⛔ 不 `quit` —— 那会把归因改成 `plugin: quit`）。
-//     ★ P0 起 `ctx.finish` 在 task continuation / 泵里也可用；超时后**再 throw** 让 task 结束 ——
-//       Run 已到终态，`once-timeout` 的 fail 不会覆盖 `finished exit=5`（`runTerminal` 早退）。
+//   · **不改判据**：超时做 `ctx.exit(5, …)` —— 它**收口本 Run 并停宿主**（停因 `plugin-exit`，
+//     非正常结局 ⇒ 宿主 exit 2）。⛔ 不用 `ctx.quit`（没有 verdict，会假绿成 `plugin: quit` / exit 0），
+//     ⛔ 也不用 `ctx.finish(5)`（R3：只收 Run、不停进程 ⇒ 失败场景仍跑满 `--time-limit`）。
+//     ★ `ctx.exit` 的门与 `ctx.finish` 相同（task continuation / 泵里也可用）；超时后**再 throw**
+//       让 task 结束 —— Run 已到终态，`once-timeout` 的 fail 不会覆盖 exit（`runTerminal` 早退）。
 //
 // ★ 文案（前缀）逐字保留 v1：`<label>: <phrase> (<name>)`。`label` 省略 = 不带前缀。
 //   `plugin_e2e.cpp` / `plugin_runtime.cpp` 的负断言与排障口径都按前缀分链（`load-save: gate timeout` …）。
@@ -26,10 +28,11 @@
 import type { AtWhere, RunCtx, Tick } from "@amayui/lift-plugin";
 
 /**
- * 超时 = **响亮收口**：`ctx.finish(5, "<label>: <phrase> (<name>)")`。
+ * 超时 = **响亮收口**：`ctx.exit(5, "<label>: <phrase> (<name>)")`。
  *
- * ★ 为什么是 `finish(5)`：那是历史 exit 5 的映射，也是 `plugin_e2e` / 排障沿用的归因；
- *   ⛔ 不要用 `ctx.quit` —— 归因会变成 `plugin: quit`，看起来像"用户关窗口"。
+ * ★ 为什么是 `exit(5)`：code 5 沿用历史退出码，且它是**停进程的显式退出**（停因 `plugin-exit`、
+ *   宿主 exit 2）⇒ 失败场景不再跑满 `--time-limit`。⛔ 不要用 `ctx.quit` —— 它没有 verdict，
+ *   归因会变成 `plugin: quit`，看起来像"用户关窗口"。
  *
  * @param ctx RunCtx。
  * @param label 前缀（`boot` / `load-save` / `scenario` / `scenario-fellow` / …）；空串 = 不带。
@@ -37,11 +40,11 @@ import type { AtWhere, RunCtx, Tick } from "@amayui/lift-plugin";
  * @param phrase 超时短语；缺省 `gate timeout`（`scenario-save10` 的历史文案是 `timeout`）。
  */
 export function failOnTimeout(ctx: RunCtx, label: string, name: string, phrase = "gate timeout"): void {
-    ctx.finish(5, `${label === "" ? "" : label + ": "}${phrase} (${name})`);
+    ctx.exit(5, `${label === "" ? "" : label + ": "}${phrase} (${name})`);
 }
 
 /**
- * 等一个 `AtWhere`；超时 ⇒ `finish(5, …)` 然后**重新抛出**（task 结束；Run 已是终态）。
+ * 等一个 `AtWhere`；超时 ⇒ `exit(5, …)` 然后**重新抛出**（task 结束；Run 已是终态）。
  *
  * @param ctx RunCtx。
  * @param where 与 `ctx.once` 完全相同的形态。
@@ -171,7 +174,7 @@ export async function waitFirst(
         }
         return { tick: hit.tick, tag: arm.tag };
     } catch (err) {
-        // 超时（或被 clear）= 失败截止：与 `awaitWhere` 同一条 —— 先 `finish(5)`（Run 已终态 ⇒
+        // 超时（或被 clear）= 失败截止：与 `awaitWhere` 同一条 —— 先 `exit(5)`（Run 已终态 ⇒
         // 泵随后的 timeout fail 不覆盖读数），再 throw 让 task 结束。
         failOnTimeout(ctx, label, arms[0].tag);
         throw err;

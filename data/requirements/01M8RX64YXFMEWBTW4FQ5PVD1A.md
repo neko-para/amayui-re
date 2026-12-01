@@ -2,8 +2,9 @@
 
 - id: REQ-01M8RX64YXFMEWBTW4FQ5PVD1A
 - type: bug
-- status: open
+- status: done
 - parent: REQ-01M8FP9GQBMA7K6JBTQ4YZZ6JB
+- verify: apps/emulator-lift/tests/plugin_e2e.cpp#plugin/exit-stops
 - repro: apps/emulator-lift/src/plugin/plugin_host.cpp#PluginHost::finish
 - severity: S3
 - tags: [emulator-lift, plugin, tooling]
@@ -57,3 +58,16 @@
   `aot_stress_fellow_switch.cpp` 的 `run=finished` 是**陈旧 readout**（`plugin_host.cpp:720` 只打名字）⇒ 改 `stop : plugin-exit` ·
   `docs/03-emulator/plugin-runtime.md` 加 `### 4.14b` + §4.5/§6 表 · `scripts/plugins/README.md` · `tools/mutate-check.mjs`。
 - 未做：不改 `finish`；不决定 `quit` 是否退化；不透传任意进程码；不设计"Run 自然 done 自动停"；不碰多 Run（C5）。
+
+## 收口（2026-12-01）
+
+- 新增 `t.exit(code, reason?)`（`RunCtx` + QuickJS 绑定 + `plugin.d.ts`），停因 `AotStop::PluginExit` / `plugin-exit`；
+  `exit(0)` ⇒ `r.ok()` 真 / 宿主 exit 0；`exit(n≠0)` ⇒ 非正常结局 / 宿主 exit 2；`finish` 的 R3 与 `quit` 的停因未动。
+- 迁移：`lib/gates.ts` + 三个 tracked scenario 驱动改用 `exit`；`.tmp/aot-412290/reign-place.ts` 是本地件（需用户手改）。
+- 守卫：e2e case `plugin/exit-stops`（`tests/plugin_e2e.cpp`）+ 夹具 `tests/plugin_fixtures/exit.js` + in-process `caseExit`。
+- 实测：`ctest -R plugin-headless` **Passed 154.56 s**（含新 case）；`pnpm typecheck` 五链绿；
+  一次性变异（删 `*stop_flag_ = true;`）**红**、还原后绿（**按 §9 决策不入 `mutate-check` 清单**：这条属于控制面接线、
+  且守卫本身已钉死两个失败模式，不为它付每次 4 分钟的永久变异代价）。
+- 停点/耗时：FELLOW 6 窗 **16.31 s**（`stop : plugin-exit`、`frames=91`）、save07 **16.36 s**（`frames=105`）——
+  此前同场景要空转到 `--time-limit`（180 s / 100 s+）。
+- 未做：`aot-stress-fellow-switch` 本轮 configure 未注册（`LIFT_STRESS` 关）；`.tmp` 本地件需用户手改。

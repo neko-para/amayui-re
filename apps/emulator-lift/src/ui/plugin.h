@@ -3,7 +3,7 @@
 //
 // 合同：`docs/03-emulator/plugin-runtime.md` §4.5 / §4.6 / §5 C2。
 // 最终形态（2026-11-28 父级裁决）：**只剩 v2** —— RunCtx = `at/once/waitAny/task/off/finish/
-//   quit/fail/config/appdata/patch/read/params/profile`；Tick = `now/local/edit/input/patch`
+//   quit/exit/fail/config/appdata/patch/read/params/profile`；Tick = `now/local/edit/input/patch`
 //   （guest 写**只**走 Tick）；RenderCtx = `draw/ui/config/game`。
 //   v1 兼容层（`onTrigger` / Trigger 工厂 / armed 集合 / `ctx.hook` / `ctx.now` / `ctx.state` /
 //   `ctx.ui` / `ctx.log` / `ctx.edit` / `ctx.input`）已整条删除。
@@ -117,16 +117,21 @@ public:
     // ★ 本 Run 是否**请求停机**（`ctx.quit`）。`runInstrHits` 的收口用它判"要不要丢已提交的 input"。
     virtual bool quitRequested() const { return false; }
 
+    // ★ 本 Run 是否**请求显式退出**（`ctx.exit`；停因 `plugin-exit`）。与 `quitRequested()` 分开：
+    //   它不是"请求宿主停机"，而是"插件宣告本次运行的结局"（code 决定正常 / 非正常）。
+    //   `runInstrHits` 的收口用它判"要不要丢已提交的 input"（与 `quit` 同一条 F3 裁决）。
+    virtual bool exitRequested() const { return false; }
+
     /**
-     * ★ F3 裁决的 v2 延伸：`ctx.fail` / `ctx.quit` 从**任意 Run 侧入口**（Run 回调 / task
-     * continuation / tick handler）返回后，本入口已提交的 input 必须被丢掉（⛔ 不许在下一读点落地）。
+     * ★ F3 裁决的 v2 延伸：`ctx.fail` / `ctx.quit` / `ctx.exit` 从**任意 Run 侧入口**（Run 回调 /
+     * task continuation / tick handler）返回后，本入口已提交的 input 必须被丢掉（⛔ 不许在下一读点落地）。
      * 默认 no-op（没有输入面的实现）；`PluginHost` 覆盖为 `releaseRunInput()`。
      */
     virtual void releaseAbortedInput() {}
 
-    // ★ 本 Run 是否**已经到终态**（`failed` / `finished` / `quit`）。
-    //   为什么不能只判 `failed()`：`ctx.finish()` / `ctx.quit()` **不**置 `failed_` ⇒ 一个在
-    //   finish/quit 之后同一入口里拒绝的 task 会把 `run=finished exit=N` **翻成 failed**。
+    // ★ 本 Run 是否**已经到终态**（`failed` / `finished` / `quit` / `exit`）。
+    //   为什么不能只判 `failed()`：`ctx.finish()` / `ctx.quit()` / `ctx.exit()` **不**置 `failed_` ⇒
+    //   一个在终态之后同一入口里拒绝的 task 会把 `run=finished exit=N` **翻成 failed**。
     //   ⇒ 泵 / task settle 的"Run 已收口"判据一律用它。
     //   ⛔ 不把"没有待推工作"算进来：正常 done 的 Run 仍要每帧 render。
     virtual bool runTerminal() const = 0;
@@ -220,13 +225,15 @@ public:
      */
     virtual bool profileEndText(std::string* text, std::string* err) = 0;
 
-    // ---- 归因（三个出口各有各的语义；⛔ 不要合并）----
+    // ---- 归因（四个出口各有各的语义；⛔ 不要合并）----
     // `fail` = 当前 Run 失败（点名 name / reason）；
     // `finish` = 结束 Run + 记录 exit code（**不改进程 exit**；R3）；
-    // `quit` = 请求宿主停机（`stop_requested` + detail 归因；D-C2-9）。
+    // `quit` = 请求宿主停机（`stop_requested` + detail 归因；D-C2-9）；
+    // `exit` = 结束 Run **并**请求宿主停机（停因 `plugin-exit`；code=0 正常 / 非 0 非正常）。
     virtual void fail(const std::string& name, const std::string& reason) = 0;
     virtual void finish(int exit_code, const std::string& reason) = 0;
     virtual void quit(const std::string& reason) = 0;
+    virtual void exit(int exit_code, const std::string& reason) = 0;
 };
 
 // =====================================================================================

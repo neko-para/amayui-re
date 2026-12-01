@@ -141,6 +141,9 @@ int main(int argc, char** argv) {
     LIFT_CHECK(code.find("chains.js") == std::string::npos);
     LIFT_CHECK(code.find("ctx.finish") == std::string::npos);
     LIFT_CHECK(code.find("ctx.quit") == std::string::npos);
+    // ★ 2026-12-01：`ctx.exit` 是**停进程**的显式退出 ⇒ 常驻开关用它等于"让宿主提前结束"，
+    //   而 e2e 仍可能是绿的（Run 正常收口）。禁令必须把它一起挡住。
+    LIFT_CHECK(code.find("ctx.exit") == std::string::npos);
     // 正向：该写的那条链还在（否则"禁令全过"可以靠一个空文件达成）。
     LIFT_CHECK(code.find("forceFieldPointsVisible") != std::string::npos);
     // ★ 施加面 = **`DRAWOBJ.BIN` 入口**的位置触发（`fp:draw`）：它补 `50ff9f` 的 bit0，
@@ -165,7 +168,7 @@ int main(int argc, char** argv) {
     LIFT_CHECK(code.find("poll") == std::string::npos);
     // 日志前缀是外部可判面（下面 ② 与文档都按它抓）。
     LIFT_CHECK(source.find("field-points:") != std::string::npos);
-    const std::size_t forbidden_tokens = sizeof(kForbiddenOutput) / sizeof(kForbiddenOutput[0]) + 11;
+    const std::size_t forbidden_tokens = sizeof(kForbiddenOutput) / sizeof(kForbiddenOutput[0]) + 12;
     std::printf("plugin-field-switch: static checks done（source=%zu B / code=%zu B / %zu 个禁令 token；"
                 "failures=%d）\n",
                 source.size(), code.size(), forbidden_tokens, g_failures);

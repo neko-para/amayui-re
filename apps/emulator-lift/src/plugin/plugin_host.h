@@ -25,11 +25,14 @@
 //   · 收口 = `runTerminal() || (begun_ && !hasPendingWork())`；
 //   · 预算 = 本类的 `budget_`（缺省 `Budget{}` = 2 ms / 100k；测试可 `setBudget`）。
 //
-// ★ **三个出口各有各的语义**（⛔ 不要合并）：
+// ★ **四个出口各有各的语义**（⛔ 不要合并）：
 //   · `ctx.fail(name, reason)` → 本次 Run 失败（readout `run=failed`）；
 //   · `ctx.finish(code, reason)` → 结束本次 Run + 记录 exit（**不改进程 exit**；R3）；
 //   · `ctx.quit(reason)` → `stop_requested`（宿主在**下一个块边界**以 `Stopped` 收口，
-//     `detail` 由 `AotRunOptions::stop_detail` 归因为 `plugin: quit`）。
+//     `detail` 由 `AotRunOptions::stop_detail` 归因为 `plugin: quit`）；
+//   · `ctx.exit(code, reason)` → `stop_requested` + `stop_source=2` / `stop_code=code`
+//     （宿主在**下一个块边界**以 `PluginExit` 收口，`detail` = `plugin: exit (code N)`；
+//     `code == 0` ⇒ 正常结局 / 宿主 exit 0，否则非正常结局 / 宿主 exit 2）。
 #pragma once
 
 #include <cstddef>
@@ -123,9 +126,16 @@ public:
     // `ctx.draw.text` / `ctx.draw.measure` 的生产字体来源（**非拥有**）。`nullptr` = 没接。
     void setFont(lift::FontEngine* font);
 
-    // `ctx.quit()` 的汇总位（非拥有；指向 `aot_main` 的 `plugin_quit`）。`quit()` 直写它 ⇒
-    //   tick handler（指令点，不在读点）里的 quit 也在下一个块边界生效。
-    void setStopFlag(bool* flag) { stop_flag_ = flag; }
+    // `ctx.quit()` / `ctx.exit()` 的汇总位（非拥有；指向 `aot_main` 的 `plugin_quit` /
+    //   `plugin_stop_source` / `plugin_exit_code`）。写法直写 ⇒ tick handler（指令点，不在读点）
+    //   里的 quit / exit 也在下一个块边界生效。
+    //   ★ **唯一写点纪律**：`stop_flag_` 只由 `quit()` / `exit()` 写，且在写它**之前**先把
+    //     `stop_source_`（0 = none / 1 = quit / 2 = exit）与 `stop_code_` 写好（同线程、程序序）。
+    void setStopBridge(bool* flag, std::uint8_t* source, int* code) {
+        stop_flag_ = flag;
+        stop_source_ = source;
+        stop_code_ = code;
+    }
 
     // ---- ReadPointObserver（唯一入口）----
     void onReadPoint(WindowManager& wm, InputPoint point) override;
@@ -216,23 +226,29 @@ public:
     void fail(const std::string& name, const std::string& reason) override;
     void finish(int exit_code, const std::string& reason) override;
     void quit(const std::string& reason) override;
+    void exit(int exit_code, const std::string& reason) override;
 
     // ---- 读数 / 收口（readout 与用例的唯一入口；⛔ 不是性能判据）----
     bool begun() const { return begun_; }
     // ★ Run 存活 = 有 start 且没有待推工作（终态另算）。
     bool done() const { return begun_ && !hasPendingWork(); }
     bool failed() const override { return failed_; }
-    // ★ 终态判据只有一份（failed / finished / quit）。
-    bool runTerminal() const override { return failed_ || finished_ || quit_requested_; }
+    // ★ 终态判据只有一份（failed / finished / quit / exit）。
+    bool runTerminal() const override {
+        return failed_ || finished_ || quit_requested_ || exit_requested_;
+    }
     const std::string& failName() const { return fail_name_; }
     const std::string& failReason() const { return fail_reason_; }
     bool finished() const { return finished_; }
     int finishCode() const { return finish_code_; }
     const std::string& finishReason() const { return finish_reason_; }
     bool quitRequested() const override { return quit_requested_; }
+    bool exitRequested() const override { return exit_requested_; }
+    int exitCode() const { return exit_code_; }
+    const std::string& exitReason() const { return exit_reason_; }
 
-    // ★ F3（v2 延伸）：tick handler / 本入口 drain 里 `ctx.fail` / `ctx.quit` ⇒ 立刻丢已提交的
-    //   input（与 Run 回调同一条裁决；`ctx.finish` 不丢）。
+    // ★ F3（v2 延伸）：tick handler / 本入口 drain 里 `ctx.fail` / `ctx.quit` / `ctx.exit` ⇒
+    //   立刻丢已提交的 input（与 Run 回调同一条裁决；`ctx.finish` 不丢）。
     void releaseAbortedInput() override { releaseRunInput(); }
     // 给 `AotRunOptions::stop_requested` 的**非拥有**指针（生命周期 = 本对象）。
     const bool* quitFlag() const { return &quit_requested_; }
@@ -267,7 +283,7 @@ private:
     // 一次 `start` 的公共壳：预算 + 归因（`startAll` 逐注册项调用）。
     bool runStartOne(std::size_t index, std::string* err);
     bool hasPendingWork() const;
-    // ★ 终态异常（`fail` / `quit`）⇒ 立刻清掉本 owner 的 staged input / 按住
+    // ★ 终态异常（`fail` / `quit` / `exit`）⇒ 立刻清掉本 owner 的 staged input / 按住
     //   （在 `executor_.atPoint` 的 drain **之前**）。`finish` / 正常 done **不**释放。
     void releaseRunInput();
     // ★ Run 的每一条收口路径都要释放本 Run 的 hook（`instrHookReleaseOwner`）。
@@ -300,8 +316,11 @@ private:
 
     bool in_callback_ = false;
     bool begun_ = false;
-    // `ctx.quit()` 的汇总位（非拥有；`nullptr` = 不汇总）。
+    // `ctx.quit()` / `ctx.exit()` 的汇总位（非拥有；`nullptr` = 不汇总）。
+    //   ★ `stop_source_` = 0（none）/ 1（quit）/ 2（exit）；`stop_code_` 只在 2 时被读。
     bool* stop_flag_ = nullptr;
+    std::uint8_t* stop_source_ = nullptr;
+    int* stop_code_ = nullptr;
 
     // 本次读点的窗口管理器（`onReadPoint` 存；`releaseRunInput` 要用它）。
     lift::WindowManager* current_wm_ = nullptr;
@@ -314,6 +333,9 @@ private:
     std::string finish_reason_;
     bool quit_requested_ = false;
     std::string quit_reason_;
+    bool exit_requested_ = false;
+    int exit_code_ = 0;
+    std::string exit_reason_;
 
     std::uint64_t callbacks_ = 0;
     std::uint64_t log_lines_ = 0;

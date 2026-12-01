@@ -84,6 +84,8 @@ namespace aot {
 // ★ 值域与名字**照 `machine.h:46-82` 的 `StopReason` 抄一份**（D3 想把枚举搬去
 //   `runtime/stop_reason.h` 让两臂共用；本轮那份还没落地 ⇒ 这里是第二份）。⛔ 不许在这里
 //   发明新的停因：每一条都对应解释器的一条**已有**判据（见 T2 §2.2 的全表）。
+//   ★ **唯一例外 = `PluginExit`**（2026-12-01）：它是**控制面**（插件显式退出），不是 guest
+//     语义，解释器臂没有对应判据 —— 见枚举里那条注释。
 //   ⚠ 两份枚举会漂 ⇒ 这是**留给父级的裁决**（D3 落地后删掉这份）。
 enum class AotStop : std::uint8_t {
     None = 0,              // 循环退出但没给原因（解释器里这是静默缝 ⇒ 本臂把它变成响亮错）
@@ -98,7 +100,18 @@ enum class AotStop : std::uint8_t {
     Trap,                  // 已注册的槽 / 形态没实现（含"缺执行能力"）
     UnhandledException,    // SEH 走不完
     NonContinuableException,  // EXCEPTION_NONCONTINUABLE 被要求继续执行
+    // ★ 2026-12-01：插件 `ctx.exit(code)` 的显式退出（控制面，不是 guest 语义）。
+    //   名字 `plugin-exit`；`ok()` 按 `plugin_exit_code == 0` 判（见 `AotRunResult::ok()`）。
+    //   ⛔ 不复用 `Stopped` + detail：守卫要读停因**名字**，且 verdict 要能非 0。
+    PluginExit,
 };
+
+// `AotRunOptions::stop_source` 的值域（0 = none / 1 = quit / 2 = exit）。
+//   ★ 生产者 = `PluginHost::quit()` / `PluginHost::exit()`（`plugin/plugin_host.cpp` 那份常量
+//     与这里**逐值相同**；⛔ 不要在第三处再写一遍数字）。
+constexpr std::uint8_t kStopSourceNone = 0;
+constexpr std::uint8_t kStopSourceQuit = 1;
+constexpr std::uint8_t kStopSourcePluginExit = 2;
 
 const char* aotStopName(AotStop r);
 // `ok()` 的口径与 `machine.h:147-149` 相同：UntilEa / MaxInsns / Stopped / TimeLimit（本臂没有
@@ -179,6 +192,12 @@ struct AotRunOptions {
     //   插件的 quit 说成别的来源（`bye.reason` 也跟着错）。
     //   ⛔ 不要改成"按有没有装插件分支"：那是第二个判据，而这里只需要一个标签。
     const char* stop_detail = nullptr;
+    // ★ **停因来源**（2026-12-01；`kStopSource*`）：`stop_requested` 被触发时区分
+    //   `quit` 与 `exit`。热路径**仍只读** `stop_requested`（bool）；只有它成立后才读这一格。
+    //   `nullptr`（缺省）⇒ 旧口径（`Stopped` + `stop_detail`）。
+    const std::uint8_t* stop_source = nullptr;
+    // ★ `ctx.exit(code)` 的 code（只在 `stop_source == kStopSourcePluginExit` 时被读）。
+    const int* stop_code = nullptr;
 };
 
 struct AotRunResult {
@@ -193,7 +212,14 @@ struct AotRunResult {
     std::uint64_t dispatches = 0; // 本轮的 lift / shim 分派次数
     std::uint64_t lifted_calls = 0;
     std::uint64_t shim_calls = 0;
-    bool ok() const { return aotStopOk(reason); }
+    // ★ `ctx.exit(code)` 的 code（缺省 0；只有 `PluginExit` 时被 `ok()` 读）。
+    int plugin_exit_code = 0;
+    // ★ `PluginExit` 的 verdict 按 code 判（`exit(0)` = 正常结局，`exit(n≠0)` = 非正常）；
+    //   其余停因仍走 `aotStopOk()`。⛔ 不要把 `PluginExit` 塞进 `aotStopOk`（那会让
+    //   `exit(5)` 变成正常结局 ⇒ 宿主 exit 0 的假绿）。
+    bool ok() const {
+        return reason == AotStop::PluginExit ? plugin_exit_code == 0 : aotStopOk(reason);
+    }
 };
 
 // =====================================================================================
