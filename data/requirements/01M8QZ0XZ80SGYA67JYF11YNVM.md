@@ -2,7 +2,7 @@
 
 - id: REQ-01M8QZ0XZ80SGYA67JYF11YNVM
 - type: req
-- status: open
+- status: doing
 - parent: REQ-01M7JHSEZVMYB4XHEN32V7V6HJ
 - tags: [emulator-lift, aot, perf, codegen]
 
