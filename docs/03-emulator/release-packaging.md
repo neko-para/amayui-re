@@ -127,7 +127,20 @@ AmayuiCN.app/Contents/
 | ① 独立 `amayui-settings`（win 小 exe / mac 小 .app） | win：原生 Win32 对话框（`DialogBoxIndirect` + 自制模板，约 200–300 行）；mac：AppKit `.mm`（`NSOpenPanel`+`NSAlert`，约 80 行）**或**同样用 SDL | 多一个 target、多一个图标、mac 上多一个 bundle、多一套签名；两个程序同时写同一个 JSON 的并发/版本问题要另定 |
 | ② **主二进制在 guest init 之前弹原生对话框**（仅当配置缺失/无效且无 CLI/env） | **复用已链接的 SDL3**：`SDL_ShowOpenFolderDialog` / `SDL_ShowMessageBox`（`out/vcpkg_installed/x64-windows/include/SDL3/SDL_dialog.h`、`SDL_messagebox.h` 都在，SDL **3.4.18**；两平台同一份代码，无 `#ifdef`）≈ 60–100 行 | 要把 `SDL_Init(VIDEO)` 提到目录解析之前（现在在显示 bring-up 里）；无 GPU 机器上对话框可能起不来（但那种机器本来也跑不了游戏） |
 
-**结论：v1 走 ②**（零新 target / 零新依赖 / 零 ObjC、与"一个二进制 + 配置"的便携模型一致）；① 留到"设置项多到对话框放不下"时再拆。**失败回退**：任何时刻 `--game-dir` 都还能直接起（跳过对话框），⛔ 不许"猜一个目录先跑起来"。
+**结论（2026-12-02 选型评估后改判）：v1 = 三段式，不引通用组件库。**
+
+1. **载入校验**：`amayui.json` + CLI/env 解析 → 逐键校验（`game_dir` 存在且含 `AGE.EXE`；`appdata.mode` 合法）；坏了 **exit 2** 并说清哪个键。
+2. **自绘模态小窗**（仅在"配置缺失/无效且无 CLI/env"时弹）：控件只有**目录选择器**（`SDL_ShowOpenFolderDialog`）+ 勾选 / N 选一 / 焦点环 / 错误行；
+   文本复用 `font.cpp` 的 freetype + Amayui CN（与游戏同字形），HiDPI 复用 `ensureProcessDpiAware()`。代价 ≈400–700 行（新 `src/ui/config_ui.*`）+ 载入 ~200 行；
+   **+0 端口 / +0 DLL / +0 条款**。
+3. **引库判据**（任一成立才换 `SDL3 + Dear ImGui`，MIT、静态库、0 DLL）：① 可见设置项 **> 12**（v1 = 7）② 需要滚动 / 分组 / 多标签
+   ③ ≥3 个自由文本输入框或需要 a11y ④ v1.5 的**插件动态 schema 段**进原生界面（项数无上界）。
+   ★ 反向硬门槛：**a11y 与系统输入法候选窗定位自绘做不到**（不是不够好）⇒ 一旦成为硬需求就必须走原生控件（那时 `wxWidgets` 回归首选）。
+   选型依据与代价（wx = 7 个新端口 / 约 10–15 个新 DLL / 体积 ×4 / `clang-cl /W4 /WX` 未实测）见 `docs/03-emulator/native-ui-toolkit.md`。
+
+**两条硬口径**：① 配置界面必须在 **guest init 之前关窗销毁**，⛔ 不许出现第二套窗口 / 事件循环；
+② `ensureProcessDpiAware()` 必须在**任何 `SDL_Init` 之前**调一次。⚠ `SDL_ShowOpenFolderDialog` **只起线程跑系统对话框、不要求视频层**；
+需要视频的是消息框与自绘窗口。**失败回退**：任何时刻 `--game-dir` 都还能直接起（跳过界面），⛔ 不许"猜一个目录先跑起来"。
 
 ---
 
