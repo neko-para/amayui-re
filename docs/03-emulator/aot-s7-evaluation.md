@@ -283,10 +283,19 @@ cmake --build out --target emulator-lift-gen 2>&1 | Tee-Object ..\..\.tmp\leave-
 | `insns`（⑤ 整帧） | 309.34 M | 309.92 / 309.33 M（稳定） |
 
 `4B5230` / `404C20` 在 ON 的 `dispatch-top` 里完全消失；墙钟 532.9/553.9 ms vs 590.2/553.3/564.3 ms
-（设备被第三方构建占满，只作方向）。**clean retest run-7**（pre-load 2.78，post-load 5.02）复现了同一结构：
-`place` 窗口 568.909 ms / `iter` 10,844,219 / `insns` 279.94 M / `lift` 62.1% / `boundary` **34.6%** /
-`shim` 2.2%，⑤ 整帧 585.701 ms / 313.55 M ⇒ `boundary ≈ 34%` 不是 load 48 的假象；但 run-8/9 因
-Bazel 又起未跑，clean 墙钟只有这一趟。守卫 = CTest `lift-s7-noret`（合成 3 单元，OFF 红 / ON 绿）+
+（设备被第三方构建占满，只作方向）。**Bazel 空闲后的 clean A/B**（run-7 OFF pre/post 2.78/5.02；
+run-8/9 ON pre/post 2.46/1.96、1.96/2.63）：
+
+| run | 二进制 | `place` wall | `iter` | `insns` | `lift` | `boundary` | `shim` |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 7 | OFF | 568.909 ms | 10,844,219 | 279.94 M | 62.1% | 34.6% | 2.2% |
+| 8 | ON | **501.930 ms** | **6,966,918** | 281.34 M | 61.2% | 35.9% | 2.1% |
+| 9 | ON | **502.661 ms** | **6,958,975** | 281.07 M | 60.6% | 36.4% | 2.2% |
+
+⇒ clean wall **−11.7%**（⑤ 整帧 585.7 → 521.3/522.0 ms，−11.0%）；`iter` **−35.8%/−35.9%**；
+`insns` +0.4–0.5%（在 ⑤ 的 1.3% 离散内）；`boundary` 份额仍 ~35–36%。run-7 的 post-load 5.02
+（Bazel 在末尾又起）⇒ OFF 的 568.9 ms 可能略偏高，wall 是方向性读数；`iter`/`insns` 是计数。
+守卫 = CTest `lift-s7-noret`（合成 3 单元，OFF 红 / ON 绿）+
 `mutate-check --match s7-noret`；需求单 `REQ-01M8QYD56FME3SM4KWRCZMZV4X`（done）。
 
 **残留**：`4BBAB0`（`4B60C0` 的寄存器间接 call，要指向分析）与 `41284C`（opcode 间接派发）未覆盖；
