@@ -305,3 +305,51 @@ run-8/9 ON pre/post 2.46/1.96、1.96/2.63）：
 宿主栈最坏深度未量（`--no-noret-relax` 是回退面）；`412290`→`4122E0` 的跨 component jmp 仍
 `ret i32`（价值 0）。块级 `%st` 回填的保守子集实测只有 −0.7% store，低于 Gate，已 dropped
 （`REQ-01M8QZ0XZ80SGYA67JYF11YNVM`）。
+
+## 9. 2026-12-01 · 传染解除（删 `∀callee structured` 闭包，缺省 ON）
+
+**放宽的是什么**：③ 的 fixpoint `structured(F) = selfOk(F) && ∀callee structured(C)` 里的**传递闭包**整段删掉；
+发射器**按站点**的 `structuredRoot(owner)`（`lift_gen_emit.cpp` 的 `emitCall`）一字未动。
+开关 `--s7-contagion-relax`（**CLI 缺省 ON**）/ `--no-contagion-relax`；API `analyzeStructure(..., bool = false)`。
+`--no-contagion-relax` 时 8 份 `.ll` 与放宽前**逐字节相同**（`same=8 diff=0`）。
+
+**为什么可以删**（`.tmp/aot-gpr-ssa/s7-poison/design.md`，`RELAX-SAFE`）：
+- D53 写的理由（"caller 宿主帧在尾调用里没了"）**前提已被 D3 撤掉** —— `lift_dyn` 自 2026-11-24 起是普通 `call`；
+- callee 的 `ret imm16`（`ret_cleanup`）**从来不是**这条条款的输入（②-b 的 call 记账不查 `structured`）；
+- ⇒ 它实际防的是**成本**（宿主 call 快速通道会不会走空）。上抛链的 6 条不变量里 5 条早有守卫；
+  第 6 条「宿主 call 深度」由本轮的 `LIFT_AOT_HOST_DEPTH_GUARD`（opt-in）覆盖。
+- ⛔ 父级曾提的「callee `ret imm16` 唯一可定」方向反了：会丢掉 no-ret 刚解禁的那一类，且本语料 multi ret-imm = 0 实例。
+
+**读数**（mac arm64 / RelWithDebInfo / split8-O2-lto-abi / 2026-12-01 / `4905783`）：
+
+| 量 | 前 | 后 |
+|---|---:|---:|
+| `structurable` 单元 | 7,349 | **9,533** |
+| `callgraph contagion` 降级 | 2,184 | **0** |
+| `[S7 downgrade]` 总行 | 3,631 | **1,447** |
+| 回派发器出口（序言） | 22,207 | **7,672** |
+| ├ ret 宿主ret/回派发器 | 2,333 / 4,762 | 2,944 / **1,818** |
+| ├ call 宿主call/其余派发 | 4,017 / 16,049 | **14,850** / 5,216 |
+| └ jmp tail/lift_dyn/派发 | 1,520 / 492 / 1,396 | 1,520 / 492 / **638** |
+| `__text` / 指令 | 14,251,284 / 3,571,103 | 14,782,572 / 3,703,925（**+3.73%**） |
+
+**指纹（3 对交错）**：REIGN ④/⑤ 六项（`exit` / `frames` / `stop@00498AE4` / `table misses=0` /
+arena `61,992,536·119,683,880·38`）3/3 逐位相同，④ `insns` 6 跑极差 **312（0.00011%）**；
+FELLOW 6 窗五项逐位相同、窗口 `insns` 极差 **0.0016%**（⚠ FELLOW 唯一的 slow-frame 是 `n=1` 资产加载帧，
+`insns` 0.55% 不稳定 ⇒ **不当指纹**）。
+
+**`iter`（不作通过条件）**：REIGN `move` −36.11% / `place` −35.26%（3/3 同向）。
+**墙钟**：该时段 loadavg 3.47–6.73（非独占），配对差 −10.7%…+27.9%、符号不稳 ⇒ **本机该时段不可判定**；
+同期 `insns` 逐位相同说明差异是宿主噪声。⛔ 不把 `iter` 换算成墙钟。
+
+**守卫**：CTest `lift-s7-contagion`（4 单元合成夹具 + 真闭包 witness `W(on) > 0`，实测 `W(off)=0 → W(on)=81`）；
+`mutate-check --match s7-contagion` 红并点名 `s7-contagion/on` 与 `real-closure-witness`。
+`lift-aot-host-depth` **只在 `-DLIFT_AOT_HOST_DEPTH_GUARD=ON` 的构建里注册**（缺省档 `-N` 命中 0）；
+探针缺省 OFF ⇒ 默认档 `__text` 不付那 2.47 MB（探针 ON 档 17,257,356 B = +21.09%）。
+
+**残留 / 未验**：
+- **win32 `/W4 /WX` 未验**（本机 macOS）：MSVC 分支、`getenv/strtoull`、`/Ob2` 与探针的交互都没编过。
+- **I6 深度读数只由实现者量过一次**（`depth` 最大 1,984 B vs 缺省上限 1 MiB ⇒ 528×；未第二人复算）。
+- 设计原断言「今天不存在 structured→¬structured 的派发出口」**不成立**：本子图 OFF 档有 **19** 个
+  （`jmp` 尾巴调用不进 `callees` 闭包）⇒ witness 写成 `ON > OFF`，不是 `OFF == 0`；成本论仍成立。
+- call / ret 边界的 `%st` 物化仍是全量（→ `REQ-01M8RBYJ8JS54DCEJHEKD0M6E9` 的阶段 1b）。

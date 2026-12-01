@@ -2,8 +2,9 @@
 
 - id: REQ-01M8RKV2A5ETS4W6896WPGK2E0
 - type: req
-- status: doing
+- status: done
 - parent: REQ-01M7JHSEZVMYB4XHEN32V7V6HJ
+- verify: apps/emulator-lift/tests/s7_contagion.cpp#lift-s7-contagion
 - tags: [emulator-lift, aot, perf, codegen, s7]
 
 ## 一句话
@@ -46,3 +47,16 @@
 - self 判据（间接 call / 动态返回）不放宽 —— 那是另一条（R-TAIL-EPI 形态另开单，且要单独开关与运行期读数）。
 - 不做 per-EA 特判。
 - 动态每 EA 派发次数仍不可得（`window-dispatch-top` 未接主程序）⇒ 收益只能用 `iter` 配对差表达。
+
+## 收口（2026-12-01 实测 + 独立复审 CONDITIONAL PASS）
+
+- `--no-contagion-relax` ⇒ 8 份 `.ll` 与放宽前逐字节相同（`same=8 diff=0`）。
+- `structurable 7,349→9,533` · `contagion 2,184→0` · 收口数为**实测**：`回派发器 22,207→7,672`（ret 1,818 / call 5,216 / jmp 638）、
+  宿主 call `4,017→14,850`（+10,833）；`__text 14,251,284→14,782,572`（+3.73%）、指令 +3.72%。
+- 指纹：REIGN 六项 3/3 逐位同（④ `insns` 极差 0.00011%）；FELLOW 五项 3/3、6 窗 `insns` 极差 0.0016%。
+- `iter`：`move −36.11%` / `place −35.26%`（3/3 同向）；**墙钟该时段不可判定**（load 3.47–6.73、符号不稳），如实记录。
+- 守卫：CTest `lift-s7-contagion`（4 单元 + witness `W(on)=81 > W(off)=0`）；`mutate-check --match s7-contagion` 红并点名。
+- **I6 宿主栈深**：`LIFT_AOT_HOST_DEPTH_GUARD` **缺省 OFF**（探针 ON 档 `__text` +21.09% ⇒ 不进默认档）；
+  它的 CTest 只在 guard ON 档注册。实现者实测最大深度 **1,984 B** vs 缺省上限 1 MiB（528×）。
+- **未验**：win32 `/W4 /WX`（本机 macOS）；I6 深度读数的第二人复算；`19` 个 structured→¬structured 的 jmp 尾巴实例
+  （设计原断言 0，实测 19 ⇒ witness 改成 `ON > OFF`）。
