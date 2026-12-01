@@ -2644,6 +2644,22 @@ const MUTATIONS = [
       'cmake-test-entry 必须点名 "add_test gpu-batch-order / flag --gpu-bogus / tests/gpu_batch.cpp 找不到" 并红',
   },
 
+  // ── 脚本型 `add_test`（`COMMAND ${CMAKE_COMMAND} … -P <脚本>`）的被测 target 必须已注册 ──────
+  //   故障形态：`-D<名>=$<TARGET_FILE:<target>>` 指向一个**不存在的 target**（target 改名 / 删了
+  //   `add_executable` 却忘了同步这条），而脚本只拿到一个空路径 ⇒ 解析器若把"脚本型"当特例放过，
+  //   就再也没有东西检查它断言的是哪个 target。判据必须**点名**那个未注册的 target，⛔ 不是跳过。
+  //   ★ 这正是"解析不了 ⇒ 红"在脚本型上的等价物（与上一条的 flag 分派判据同一守卫、不同机制）。
+  {
+    file: 'apps/emulator-lift/CMakeLists.txt',
+    from: '-DFIXTURE=$<TARGET_FILE:lift-host-depth>',
+    to: '-DFIXTURE=$<TARGET_FILE:lift-host-depth-typo>',
+    guard: 'tools/test/cmake-test-entry.test.mjs',
+    what:
+      '脚本型 add_test 的 `-DFIXTURE=$<TARGET_FILE:…>` 改成未注册的 `lift-host-depth-typo` ⇒ ' +
+      'cmake-test-entry 的「每个 `$<TARGET_FILE:>` 的 target 都是已注册的 add_executable」判据必须点名 ' +
+      '`lift-host-depth-typo` 并红（否则"脚本型"就成了"解析不了就放过"的后门）',
+  },
+
   // ── `--cursor-warp`：宿主映射**忘了减 guest 窗口原点** ────────────────────────────────────
   //   代表这一类错：warp 的落点用 guest **屏幕**坐标当客户区坐标（少减 `primaryWindow()` 的 x/y）。
   //   ★ 这种错在 `win.x == win.y == 0` 的全屏式窗口上**完全看不见**（引擎那两处"屏幕中心"调用点后面
@@ -4464,6 +4480,21 @@ const MUTATIONS = [
     what:
       '判活被短路（锁永远 stale）⇒ 用户正在体验时 `status` / `guard` 都报 INACTIVE ⇒ agent 再次打断用户' +
       '（`pid 活着 ⇒ active` 红）',
+  },
+
+  // ── 用户体验锁（`--user-run` · AGENTS §17）：win32 的命令行兜底不许把**扫描子进程自身**算命中 ──
+  //   ★ 代表这一类错：`Get-CimInstance Win32_Process` 会列出 powershell 自己，而
+  //     `-match '--user-run'` 这个字面量就在它自己的命令行里 ⇒ 不排除就必然自命中 ⇒
+  //     用户退出游戏后 `status` 仍**恒报 ACTIVE**（且没有任何症状：看起来像"用户还在玩"）。
+  {
+    file: 'tools/lib/experience.mjs',
+    from: '  if (Number.isInteger(spawnedPid) && spawnedPid > 0) selfPids.add(spawnedPid);',
+    to: '  void spawnedPid; // 变异：selfPids 只含 process.pid（不排除扫描子进程自身）',
+    guard: 'tools/test/experience.test.mjs',
+    what:
+      'win32 的命令行兜底不再把扫描子进程自己的 pid 加进 selfPids（selfPids 只含 process.pid）⇒ ' +
+      '扫描必然自命中 ⇒ `tools/test/experience.test.mjs` 的「排除扫描子进程自身的 pid」用例红' +
+      '（`status` 恒报 ACTIVE）',
   },
 
   // ── S0（插件运行时 v2）：`patch` 恢复的 **CAS**（缺陷 2）────────────────────────────────
