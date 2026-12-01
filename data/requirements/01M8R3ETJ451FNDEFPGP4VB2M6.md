@@ -2,9 +2,10 @@
 
 - id: REQ-01M8R3ETJ451FNDEFPGP4VB2M6
 - type: bug
-- status: doing
+- status: dropped
 - parent: REQ-01M7JHSEZVMYB4XHEN32V7V6HJ
 - repro: .tmp/aot-412290/crash-bug-body.md
+- dropped_reason: 与 REQ-01M7SAHRTGZ760B35CQXASXT0R 重复：崩溃是 GuestToken 令牌外 GuestHeap::alloc 与音频 feeder 并发写坏 free_offsets_；no-ret 已独立排除，证据并入该单。
 - tags: [emulator-lift, aot, crash, s7]
 
 ## 现象
@@ -44,7 +45,6 @@ host bt    : 0x101042fcc 0x1010420ac 0x188921764 0x100e9d940 0x100f5ab60 0x100f6
 
 `fix(aot): no-ret 缺省回退 OFF（host fault 归因中）`：`lift-gen` 的 `Options::noret_relax = false`；
 ON 仍可用 `--noret-relax`。用户重建 `out-user` 后不会再默认带这条路径。
-
 ## 待核
 
 1. 崩溃时的 **scenario / save / 操作**（用户提供；当前报告没有）。

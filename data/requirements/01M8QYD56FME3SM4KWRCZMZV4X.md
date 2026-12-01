@@ -2,7 +2,7 @@
 
 - id: REQ-01M8QYD56FME3SM4KWRCZMZV4X
 - type: req
-- status: doing
+- status: done
 - parent: REQ-01M7JHSEZVMYB4XHEN32V7V6HJ
 - verify: apps/emulator-lift/tests/s7_noret.cpp#s7-noret/on
 - tags: [emulator-lift, aot, perf, s7]
@@ -62,11 +62,9 @@ S7 的传递闭包对**没有 guest `ret`** 的单元做了一次多余的传染
 - run-7 的 post-load 5.02 ⇒ OFF 的 wall 可能略偏高；`iter`/`insns` 是计数，不受负载影响。
 - run-8/9 的 `out/emulator-lift-aot` 是缺省 ON 的二进制；run-7 是 OFF。两次 ON 的 `iter` 互差 0.1%。
 
-## 2026-12-01 回退（crash 归因中）
+## 2026-12-01 crash 归因（已恢复 ON）
 
-`BUG · host fault`（`REQ-01M8R3ETJ451FNDEFPGP4VB2M6`）：用户 `out-user` 13:59 出现 host SIGSEGV。
-起初疑似 no-ret host-call 帧泄漏，已把 `Options::noret_relax` 缺省**暂回退 OFF** 作为止血。
-**2026-12-01 独立复核（`noret-safety`）排除了 no-ret**：5,312 个 lifted-call 站点 0 个缺 `icmp`，
-caller 帧必被 `emitCallReturnCheck` 收回；崩溃栈是 `GuestHeap::alloc`（dshow `continueChain`），
-无 `_lift_cc_*` 帧。⇒ 等 `crash-symbolize` 确认 ASLR slide 后，把缺省恢复 **ON**；
-`host_callable` 只作为未来安全边际（代价 27.6% 宿主 call 站点、收益 0，不优先）。
+`BUG · host fault` 曾疑似 no-ret；独立复核排除：5,312 个 lifted-call 站点 0 个缺 `icmp`，崩溃栈是
+`GuestHeap::alloc`/dshow `continueChain`，无 `_lift_cc_*` 帧；根因 = 令牌外 `GuestHeap::alloc` 与音频
+feeder 并发（`REQ-01M7SAHRTGZ760B35CQXASXT0R`）。重合单 `REQ-01M8R3ETJ451FNDEFPGP4VB2M6` 已 dropped。
+缺省已恢复 **ON**；`--no-noret-relax` 是回退面。
