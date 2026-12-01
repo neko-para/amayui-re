@@ -4270,6 +4270,26 @@ const MUTATIONS = [
       '可结构化）与 case 3（表写 Cdecl/0 ⇒ 期望 dynamic-return）当场红；这条错**只影响记账**' +
       '（运行期语义等价 ⇒ 差分 / 五项指纹全绿）',
   },
+  // ── s7-noret（2026-12-01 / REQ-01M8QYD56FME3SM4KWRCZMZV4X）：no-ret 放宽的判据条件写反 ──────
+  //   ★ 这一类错长什么样：③ 的 fixpoint 把 `!has_ret` 写成 `has_ret` ⇒ 有 guest `ret` 的单元
+  //     反而不要求 callee（本该被放宽的无-ret 单元照旧被 callee 传染）⇒ `--noret-relax` 的 ON 档
+  //     与 OFF 档同形，"放宽生效"的判据整体失效。**运行期语义不变**（判据只决定谁进 structured
+  //     ⇒ 派发密度），差分 / 五项指纹 / 端到端全绿；红只能来自 `lift-s7-noret` 的 ON 档断言。
+  {
+    file: 'apps/emulator-lift/src/aot/lift_struct.cpp',
+    from:
+      '                if (ur != unit_ret.end() && !ur->second.has_ret) continue;  // 无 guest ret ⇒ 不要求 callee\n',
+    to:
+      '                if (ur != unit_ret.end() && ur->second.has_ret) continue;  // 变异：条件翻转（有 ret 的反而不要求 callee）\n',
+    guard: 'ctest:lift-s7-noret',
+    ctest: 'lift-s7-noret',
+    buildDir: 'apps/emulator-lift/out',
+    buildTarget: 'lift-s7-noret',
+    what:
+      '把 no-ret 放宽的判据翻转（`!has_ret` → `has_ret`）⇒ 无 guest `ret` 的 F 照旧被 callee 传染、' +
+      '`--noret-relax` ON 档不再生效 ⇒ `lift-s7-noret` 的 `s7-noret/on`（F 必须 structured + ' +
+      'host-call=1）当场红；这条错**只影响派发密度**（运行期语义等价 ⇒ 差分 / 五项指纹全绿）',
+  },
   // ── s7-iat（2026-11-24 / Step 4）：`ret_cleanup` 不沿尾跳壳传递（design §2.3 收回）──────────
   //   ★ 这一类错长什么样：`004B60C0` / `004B6130` 这类"静态 call 一个 jmp 壳"的单元，
   //     壳（`004034C0`：`push ebp / mov ecx,[ecx+4] / pop ebp / jmp 0x497620`）自己没有 `ret`

@@ -253,6 +253,11 @@ struct Options {
     //     断言的是"派发序列 / call 后 esp 与 [esp]"—— 那是 S7 **故意改变**的形状。让那些夹具
     //     继续跑旧形状（它们自己的判据一字不改），S7 的形状由 `lift-s7-structured` + AOT 臂覆盖。
     bool s7 = true;
+    // ★ 通用 no-ret 放宽（REQ-01M8QYD56FME3SM4KWRCZMZV4X，2026-12-01）：③ 的传递闭包里，
+    //   无 guest `ret` 的单元不要求 callee 全 structured（语义见 `aot/lift_struct.h` 的
+    //   `analyzeStructure` 头注）。缺省 **OFF** ⇒ 生成物与改动前逐字节相同（回退面 = 不传这个 flag）。
+    //   ⛔ 与 `--no-s7` 正交：后者关掉整条 S7 发射面，本开关只影响 `structured` 集合。
+    bool noret_relax = false;
     // ★ B2′（2026-11-29）：`call [IAT 槽]` 的**生成期**直呼（缺省开；`--no-shim-import` 关）。
     //   与 `s7` **正交**：关掉时生成物与今天逐字节相同（回退面 + 「关档全文相等」的机械判据）。
     //   ⛔ 不打开 `LIFT_S7_IAT`、不链 shim 注册链：这张表**只**从 `PeImage::imports` 建。
@@ -348,6 +353,9 @@ void usage() {
         "  --dump-blocks <file>  read-only coverage readout: `start EA / byte length / instruction count` per final block (ascending text; does not change .ll / dispatch table)\n"
         "  --no-s7               disable S7 one-to-one structural translation (default on): back to the shape before D55\n"
         "                        (every call/ret goes back through the trampoline; protocol-shape fixtures use it)\n"
+        "  --noret-relax         S7 no-ret relaxation (default OFF = today's output byte-identical): a unit with no\n"
+        "                        guest `ret` stays structured even if one of its callees is not structural\n"
+        "                        (it never returns to its guest caller, so D53's caller-frame premise does not apply)\n"
         "  --no-shim-import      disable B2' `call [IAT slot]` -> `@lift_shim_import` (default on; output is then\n"
         "                        byte-identical to before this mechanism; orthogonal to --no-s7)\n"
         "  --no-clock-direct     disable direct-clock (`ClockMs` A-sites -> `@lift_clock_ms_direct`; default on).\n"
@@ -3695,6 +3703,8 @@ int main(int argc, char** argv) {
             opt.close_calls = false;
         } else if (a == "--no-s7") {
             opt.s7 = false;
+        } else if (a == "--noret-relax") {
+            opt.noret_relax = true;
         } else if (a == "--no-shim-import") {
             // ★ B2′ 的正交回退面（生成期）：关掉 ⇒ `call [IAT 槽]` 的原形状（读槽 + `lift_dyn`）
             //   ⇒ 生成物与改动前**逐字节相同**（与 `--no-s7` 同一口径）。
@@ -4004,7 +4014,8 @@ int main(int argc, char** argv) {
 #endif
     const lift::aot::StructResult structure =
         lift::aot::analyzeStructure(components, entry_owner, drops.dropped, layout.shim_page,
-                                    layout.shim_page + layout.shim_slots * 4u, iat_model);
+                                    layout.shim_page + layout.shim_slots * 4u, iat_model,
+                                    opt.noret_relax);
     // ★ S7：交给发射器的**结论**（判据在上面；发射器只消费）。
     lift::aot::GenStructure gen_structure;
     gen_structure.enabled = opt.s7;

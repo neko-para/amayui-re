@@ -450,7 +450,7 @@ const char* structReasonName(StructReason r) { return structReasonNameImpl(r); }
 StructResult analyzeStructure(const std::vector<GenComponent>& comps,
                               const std::map<std::uint32_t, std::uint32_t>& entry_owner,
                               const std::set<std::uint32_t>& dropped, std::uint32_t shim_begin,
-                              std::uint32_t shim_end, const IatModel* iat) {
+                              std::uint32_t shim_end, const IatModel* iat, bool noret_relax) {
     StructResult out;
     StructStats& st = out.stats;
 #if !LIFT_S7_IAT
@@ -915,6 +915,15 @@ StructResult analyzeStructure(const std::vector<GenComponent>& comps,
     }
 
     // ---- ③ 传递闭包（fixpoint）：自身通过 && 所有 callee 都可结构化 ----
+    //   ★ 通用 no-ret 放宽（`noret_relax`，缺省 OFF = 与改动前逐字等价；开机 = `lift-gen --noret-relax`）：
+    //     单元里**一条 guest `ret` 都没有**（`unit_ret[root].has_ret == false`）⇒ 它永远不会把控制权
+    //     交还给 guest caller ⇒ D53 的"caller 宿主帧没了 ⇒ 自己的 ret 不能落宿主 ret"前提不适用
+    //     ⇒ 只要求 `selfOk`（`self_reason` 里没有它），**不**因 callee 传染而 erase。
+    //     ⛔ 这不是按 EA 特判：判据只看 ③ 已经算好的 `unit_ret`（`call` 清理建模的同一份事实）。
+    //     ⛔ 不改发射形状：`emitRet` / `emitCall` 一个字都不看这个标志，它只改谁进 `structured`
+    //     （发射器消费的是 ④ 的结论；语义论证见 `.tmp/aot-412290/s7-status.md` §3）。
+    //     ★ 单调性：只**减少**降级（把一些根留在 `structured` 里），不会让原本不 structured 的根
+    //     变成 structured 之外的任何新状态；`self_reason` 仍然无条件生效（自身不过的一律不进来）。
     std::set<std::uint32_t> structured;
     for (const GenComponent& c : comps) {
         if (self_reason.count(c.root) == 0) structured.insert(c.root);
@@ -922,6 +931,10 @@ StructResult analyzeStructure(const std::vector<GenComponent>& comps,
     for (;;) {
         bool changed = false;
         for (const std::uint32_t root : std::vector<std::uint32_t>(structured.begin(), structured.end())) {
+            if (noret_relax) {
+                const auto ur = unit_ret.find(root);
+                if (ur != unit_ret.end() && !ur->second.has_ret) continue;  // 无 guest ret ⇒ 不要求 callee
+            }
             const auto it = callees.find(root);
             if (it == callees.end()) continue;
             for (const std::uint32_t callee : it->second) {
