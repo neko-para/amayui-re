@@ -4979,6 +4979,46 @@ const MUTATIONS = [
       'EAX 回填被静默省掉）。F 用例覆盖不到这个分裂（那里 `entries == comp.entries`）',
   },
 
+  // ── region 内 SSA 第一级（纯 load 侧，2026-12-01 · 父级裁决 ①/③）：多前驱被当单前驱 ──
+  //   ★ 这一类错长什么样：`cacheFreeCore` 的目标前驱判据写成"Q 有前驱就行" ⇒ 多前驱 Q 也被 seed
+  //     （只用**一条**前驱的值；另一条路径本来就该从 `%st` 读）。运行期只在走到另一条路径时错；
+  //     能红的只有 IR 形状：`lift-gpr-ssa-edge` 的 #2（Q=0x401100 的 entry load 必须仍在）。
+  {
+    file: 'apps/emulator-lift/src/aot/lift_gen_emit.cpp',
+    from:
+      '    if (it == preds_.end() || it->second.size() != 1) return false;\n' +
+      '    if (*it->second.begin() != p) return false;',
+    to: '    if (it == preds_.end()) return false;  // 变异：多前驱当单前驱',
+    guard: 'ctest:lift-gpr-ssa-edge',
+    ctest: 'lift-gpr-ssa-edge',
+    buildDir: 'apps/emulator-lift/out',
+    buildTarget: 'lift-gpr-ssa-edge',
+    what:
+      'region-SSA 的 seed 判据把 **多前驱 Q 当成单前驱**（只要 Q 有前驱就 seed）⇒ ' +
+      '`lift-gpr-ssa-edge` 的 **#2 多前驱反例**当场红、**点名 bb_401100**：' +
+      '`FAIL [#2 multi-pred] bb_401100 ON load 槽数 1 != 期望 2`' +
+      '（OFF {EAX,ESP} / ON {ESP} —— 多前驱 Q 的 EAX entry load 被静默省掉，另一条路径会读到单一前驱的值）',
+  },
+  // ── region 内 SSA 第一级（2026-12-01）：入口块也 seed（漏 D21 / 派发入口 deny） ─────────
+  //   ★ 这一类错长什么样：目标侧漏了 `gpr_entries_`（派发入口集，**含 D21 跳表 case**）⇒ case 目标
+  //     被 seed；dispatcher 从 `%st` 直接进该块时读到的是前驱的值。能红的只有 IR 形状：
+  //     `lift-gpr-ssa-edge` 的 #3（H 形状：`comp.entries` 含 Q、`emitModule` 的 entries 不含）。
+  {
+    file: 'apps/emulator-lift/src/aot/lift_gen_emit.cpp',
+    from: '    if (gpr_entries_.count(q) != 0) return false;',
+    to:
+      '    if (gpr_entries_.count(q) != 0 && false) return false;  // 变异：入口块也 seed（漏 D21）',
+    guard: 'ctest:lift-gpr-ssa-edge',
+    ctest: 'lift-gpr-ssa-edge',
+    buildDir: 'apps/emulator-lift/out',
+    buildTarget: 'lift-gpr-ssa-edge',
+    what:
+      'region-SSA 的 seed 判据漏掉**派发入口**（`gpr_entries_`，含 D21 跳表 case）⇒ ' +
+      '`lift-gpr-ssa-edge` 的 **#3 entry/D21 反例**当场红：**生成期硬错**点名' +
+      '`GPRSSA: bb_401100 has predecessor label \'entry\' …`（entry 块被 seed ⇒ §4.3 的 IR pred ' +
+      '对账先抓住；#1/#3 两个 case 都红）。dispatcher 直接进来时会读到旧值',
+  },
+
   // ── s7-contagion（2026-12-01 / `.tmp/aot-gpr-ssa/s7-poison/design.md` 的 `RELAX-SAFE`）─────────
   //   ★ 这一类错长什么样：开关**形参存在、判据失效** —— `if (!contagion_relax)` 写成 `if (true)`
   //     （闭包永远跑）。产物与今天逐字节相同（`--no-contagion-relax` 那一档"回退成功"照样绿），

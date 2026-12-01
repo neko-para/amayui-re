@@ -583,6 +583,20 @@ option(LIFT_SHIM_DIRECT "Emit @lift_peek_direct for PeekDirect absolute IAT slot
 option(LIFT_AOT_GPR_LIVE_FLUSH
        "Filter internal br/jcc %st write-back by target GPR live_in (default OFF = byte-identical IR)" OFF)
 
+# =====================================================================================
+# ★ `LIFT_AOT_GPR_SSA`（region 内 SSA 第一级：单前驱直连边不切断，2026-12-01）：
+#   边 P→Q 满足判据时 P 出口不写 `%st` 的 GPR 槽、Q 入口不读 `%st`，值以 SSA 直传（缺省 **OFF**）。
+#   实施契约 = `docs/03-emulator/aot-region-ssa-design.md`（判据 / 快照 / 解耦 / 守卫唯一真源）。
+#   · OFF ⇒ 不给 `lift-gen` 传 `--gpr-ssa` ⇒ 生成命令与今天**一字不差**、产物逐字节相同
+#           （preds/succs 段整段不跑 ⇒ 结构性）。
+#   · ON  ⇒ **只少 `%st` load 行**：目标块入口不读 `%st`（用前驱出口快照的 SSA 值），
+#           P 的块出口 flush **照发** ⇒ `%st` store 一条不变（父级裁决：A 级 = 纯 load 侧）。
+#   ⛔ **不用环境变量**（与 `LIFT_AOT_GPR_LIVE_FLUSH` 同一条理由：OFF 的逐字节不变必须由构建命令决定）。
+#   ⛔ 不是新的 build target；与 `LIFT_AOT_NOTE_WRITE` 同一种"只 gate 发射"的小选项。
+# =====================================================================================
+option(LIFT_AOT_GPR_SSA
+       "region-SSA level 1: keep single-predecessor direct edges intact (default OFF = byte-identical IR)" OFF)
+
 # ★ `LIFT_AOT_S7_CONTAGION_RELAX`（传染条款放宽，`.tmp/aot-gpr-ssa/s7-poison/design.md` 的 `RELAX-SAFE`）：
 #   ③ 的 `∀callee structured` 传递闭包是否**整条不跑**（缺省 **ON** = `structured(F) = selfOk(F)`）。
 #   · ON  ⇒ 不给 `lift-gen` 传开关（CLI 缺省就是 ON）⇒ 生成命令与今天一字不差。
@@ -763,6 +777,9 @@ if(LIFT_AOT_IR_CLANG AND EXISTS "${LIFT_AOT_AGE_EXE}" AND EXISTS "${LIFT_AOT_CLO
         if(LIFT_AOT_GPR_LIVE_FLUSH)
             list(APPEND LIFT_AOT_GEN_STEP2 --gpr-live-flush)
         endif()
+        if(LIFT_AOT_GPR_SSA)
+            list(APPEND LIFT_AOT_GEN_STEP2 --gpr-ssa)
+        endif()
         if(NOT LIFT_AOT_S7_CONTAGION_RELAX)
             list(APPEND LIFT_AOT_GEN_STEP2 --no-contagion-relax)
         endif()
@@ -790,6 +807,9 @@ if(LIFT_AOT_IR_CLANG AND EXISTS "${LIFT_AOT_AGE_EXE}" AND EXISTS "${LIFT_AOT_CLO
         endif()
         if(LIFT_AOT_GPR_LIVE_FLUSH)
             list(APPEND LIFT_AOT_GEN_STEP2 --gpr-live-flush)
+        endif()
+        if(LIFT_AOT_GPR_SSA)
+            list(APPEND LIFT_AOT_GEN_STEP2 --gpr-ssa)
         endif()
         if(NOT LIFT_AOT_S7_CONTAGION_RELAX)
             list(APPEND LIFT_AOT_GEN_STEP2 --no-contagion-relax)
@@ -2824,6 +2844,26 @@ add_test(NAME lift-emit-edges COMMAND lift-emit-edges)
 add_executable(lift-gpr-live-flush tests/lift_gpr_live_flush.cpp src/aot/lift_gen_emit.cpp)
 target_link_libraries(lift-gpr-live-flush PRIVATE emulator-lift-runtime)
 add_test(NAME lift-gpr-live-flush COMMAND lift-gpr-live-flush)
+
+# =====================================================================================
+# ★ region 内 SSA 第一级守卫（`--gpr-ssa`，**纯 load 侧**，2026-12-01 · 父级裁决）：
+# 判据（红了意味着什么，详见 `tests/lift_gpr_ssa_edge.cpp` 头注）：
+#   ① 9 个合成用例的**每个块**三组量必须与契约表一致：
+#      `%st` store 槽集合 / `%st` load 槽集合 / **slot-8（EFLAGS@+32）store 条数**；
+#   ② **store 一条不变**：逐块 store 槽集合 + slot-8 条数 + 全局 store 行数 OFF == ON
+#      （A 只做 load 侧 ⇒ flush 照发）；缺省与显式 OFF 逐字节相同；
+#   ③ 2x2 矩阵（S0A0 / S1A0 / S0A1 / S1A1）：规范化临时名之后，ON 是 OFF 的子序列，
+#      删除只允许 `%st` 的 load；其余行（br / call / ret / 标签序 / store）一字不变。
+# ★ 为什么必须有这条：seed 只省 load 时 guest 可见语义逐位相同（运行期指纹全绿），
+#   唯一会变的就是"哪一块还从 `%st` 读"。
+# ★ 档位 = **pure**（顶层无条件 `add_test`；合成输入、毫秒级，AGENTS.md §12.4）。
+# ★ 变异：`tools/mutate-check.mjs` 的「region-SSA：多前驱被当单前驱」与
+#   「region-SSA：入口块也 seed（漏 D21/派发入口 deny）」。
+# =====================================================================================
+add_executable(lift-gpr-ssa-edge tests/lift_gpr_ssa_edge.cpp src/aot/lift_gen_emit.cpp)
+target_link_libraries(lift-gpr-ssa-edge PRIVATE emulator-lift-runtime)
+add_test(NAME lift-gpr-ssa-edge COMMAND lift-gpr-ssa-edge)
+
 
 # =====================================================================================
 # ★ B2′ + C 守卫（2026-11-29）：`call [IAT 槽]` 生成期直呼 + `timeGetTime` 全内联

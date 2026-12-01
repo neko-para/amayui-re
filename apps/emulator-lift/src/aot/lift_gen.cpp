@@ -324,6 +324,12 @@ struct Options {
     bool gpr_live_flush = false;
     // ★ `--gpr-live-stats`（缺省 false）：只算并打印 GPR 活性统计，**不改一个字节 IR**（Gate 0 的入口）。
     bool gpr_live_stats = false;
+    // ★ `--gpr-ssa`（CMake `LIFT_AOT_GPR_SSA`，**缺省 false**）：region 内 SSA 第一级 —— 单前驱直连边
+    //   不切断（详细判据见 `GenIrTarget::gpr_ssa` 的头注与 `docs/03-emulator/aot-region-ssa-design.md`）。
+    //   false ⇒ 生成物与今天**逐字节相同**（preds/succs 段整段不跑）。
+    bool gpr_ssa = false;
+    // ★ `--gpr-ssa-stats`（缺省 false，**只 CLI**）：只算并打印 region-SSA 的影子读数，不改一个字节 IR。
+    bool gpr_ssa_stats = false;
     // ★ 入库件硬闸（`--closure-gate`）：**生成这一趟同时**做 `--check` 的五条校验并打同一行汇总。
     //   CMake 的 AOT 生成命令带它 ⇒ 坏闭包在**构建期**硬红，且只分析一次（省 48.6 s）。
     //   ⛔ 缺省关：测试夹具的 roots 文件不是 `0x`+8 位严格文法（`tests/ir/*_roots.txt`），
@@ -363,6 +369,11 @@ void usage() {
         "                        ON only removes those `%%st` store lines)\n"
         "  --gpr-live-stats      only compute + print GPR live_in statistics (skippable store slots by edge kind);\n"
         "                        changes no byte of the emitted IR\n"
+        "  --gpr-ssa             region-SSA level 1 (**load side only**): a single-predecessor target block\n"
+        "                        seeds its GPR cache from the predecessor's exit snapshot (no `%%st` load);\n"
+        "                        flush/store are untouched. CMake LIFT_AOT_GPR_SSA; default OFF = byte-identical\n"
+        "  --gpr-ssa-stats       only compute + print region-SSA shadow counters (free edges / seed blocks /\n"
+        "                        would-skip store-load / deny buckets); changes no byte of the emitted IR\n"
         "  --no-close-calls      disable the static call closure (D14 defaults on; control mode = expand --roots only)\n"
         "  --no-close-stores     disable soft roots of kind 2 (D15: imm32 code pointers stored into memory; defaults on)\n"
         "  --close-data          enable soft roots of kind 3 (D17: statically initialised code pointers in non-executable sections = `.data` pointer tables)\n"
@@ -3734,6 +3745,12 @@ int main(int argc, char** argv) {
         } else if (a == "--gpr-live-stats") {
             // ★ 只打统计（不改一个字节 IR）。
             opt.gpr_live_stats = true;
+        } else if (a == "--gpr-ssa") {
+            // ★ region 内 SSA 第一级（缺省 OFF；ON 只在单前驱直连边上少 load / 位移 store）。
+            opt.gpr_ssa = true;
+        } else if (a == "--gpr-ssa-stats") {
+            // ★ 只打 region-SSA 的影子读数（不改一个字节 IR）。
+            opt.gpr_ssa_stats = true;
         } else if (a == "--no-close-calls") {
             opt.close_calls = false;
         } else if (a == "--no-s7") {
@@ -3822,6 +3839,9 @@ int main(int argc, char** argv) {
     //   两者都缺省 false ⇒ OFF 档的产物与今天逐字节相同。
     opt.ir_target.gpr_live_flush = opt.gpr_live_flush;
     opt.ir_target.gpr_live_stats = opt.gpr_live_stats;
+    // ★ `--gpr-ssa` / `--gpr-ssa-stats` 同一份 target 旋钮（⛔ 不加并行参数链，避免"解析了但没传到"）。
+    opt.ir_target.gpr_ssa = opt.gpr_ssa;
+    opt.ir_target.gpr_ssa_stats = opt.gpr_ssa_stats;
     opt.ir_target.quiet = opt.quiet;  // ★ 同一口径：只静音非错误读数，产物字节不动
     // ★ `--verify-split` 是**独立模式**：只读 `out/aot/` 的产物，⛔ 不需要 `--exe/--roots/--out`。
     if (!opt.verify_split.empty()) {

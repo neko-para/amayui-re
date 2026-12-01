@@ -1276,6 +1276,94 @@ int popcount8(std::uint8_t v) {
 }
 
 // =====================================================================================
+// `--gpr-ssa-stats` 的读数（生成期确定性计数；⛔ 不进 `.ll` 头部，只进 stderr）
+// 与发射共用**同一份** `cacheFree` / `flushFree`（契约 §2 的唯一判据）。
+// ★ `gpr_ssa=false` 时是**影子**（`would-skip-*` = 若不切断会省多少，IR 一个字节不改）；
+//   `gpr_ssa=true` 时同一批计数就是**实际**删除量（store 条 / seed 命中 load 条），
+//   ⇒ 契约 §4.2-3 的 `actual == stats` 由同一个计数器给出。
+// =====================================================================================
+struct GprSsaStats {
+    std::uint64_t free_edges = 0;    // `cacheFree(P→Q)` 为真的 distinct 本地边
+    std::uint64_t free_br = 0;       // 按前驱终结符分档：本地 `jmp` / 非终结 fall-through / jcc
+    std::uint64_t free_jcc = 0;
+    std::uint64_t free_fall = 0;
+    std::uint64_t seed_blocks = 0;   // 被 seed 的目标块数（每个 Q 至多 1 次；= free_edges）
+    std::uint64_t crossed_slots = 0; // 跨边携带的槽数（Σ 快照里的非空槽）
+    // ★ A 级 = **只做 load 侧**（父级裁决 2026-12-01）：`would-skip-loads` 是 A 的收益；
+    //   下面两个 `b_*` 是"如果做 store 侧（唯一后继 + 目标可 seed）会省多少"的**结构性证据**
+    //   （B 级 join/phi 的量级），⛔ 不是 A 的行为。
+    std::uint64_t would_skip_loads = 0;   // 因 seed 而消失的 entry load（只数 seed 带来的命中）
+    std::uint64_t b_store_would_skip = 0; // B 级：flush-skip 会省的 GPR 回填 store（slot 0..7）
+    std::uint64_t b_flush_free_blocks = 0;// B 级：`flushFree(P)` 的前驱块数
+    // denied 桶（每个"本地静态边"落在第一个失败的判据上；A 的 11 条 deny + 新增 5 条）
+    std::uint64_t deny_multi_pred = 0;
+    std::uint64_t deny_order = 0;
+    std::uint64_t deny_entry = 0;
+    std::uint64_t deny_hook = 0;
+    std::uint64_t deny_intrinsic = 0;
+    std::uint64_t deny_dropped = 0;
+    std::uint64_t deny_shim = 0;
+    std::uint64_t deny_stopped = 0;
+    std::uint64_t deny_unreachable = 0;
+    std::uint64_t deny_dynamic = 0;  // = 有 dynamic 出边的块数（它们没有任何本地静态边可 seed）
+    // flush 侧的诊断（store 收益去哪了）：有 succ 的块数 / 恰好 1 个 distinct 后继的块数，
+    //   以及这些 succ1 块的唯一后继被 deny 的原因分布。
+    std::uint64_t blocks_with_succ = 0;
+    std::uint64_t blocks_succ1 = 0;
+    std::uint64_t flush_deny_multi_pred = 0;
+    std::uint64_t flush_deny_order = 0;
+    std::uint64_t flush_deny_entry = 0;
+    std::uint64_t flush_deny_hook = 0;
+    std::uint64_t flush_deny_nonlocal = 0;  // 唯一本地后继，但该块还有 dynamic / 非本地静态出边
+    std::uint64_t flush_deny_other = 0;
+    std::uint64_t deny_no_s7 = 0;
+    std::uint64_t seed_lost_barrier = 0;           // seed 之后遇到宿主调用（syncBeforeHostCall）
+    std::uint64_t seed_lost_internal = 0;          // seed 之后块内 invalidateRegs（lift_one/rep/div/…）
+    std::uint64_t st_store_lines = 0;              // 本分量实际发射的 `%st` store 行（分母口径）
+    std::uint64_t denied() const {
+        return deny_multi_pred + deny_order + deny_entry + deny_hook + deny_intrinsic + deny_dropped +
+               deny_shim + deny_stopped + deny_unreachable + deny_no_s7;
+    }
+    bool any() const {
+        return free_edges != 0 || seed_blocks != 0 || b_flush_free_blocks != 0 ||
+               b_store_would_skip != 0 || would_skip_loads != 0 || denied() != 0;
+    }
+    void add(const GprSsaStats& o) {
+        free_edges += o.free_edges;
+        free_br += o.free_br;
+        free_jcc += o.free_jcc;
+        free_fall += o.free_fall;
+        seed_blocks += o.seed_blocks;
+        crossed_slots += o.crossed_slots;
+        would_skip_loads += o.would_skip_loads;
+        b_store_would_skip += o.b_store_would_skip;
+        b_flush_free_blocks += o.b_flush_free_blocks;
+        deny_multi_pred += o.deny_multi_pred;
+        deny_order += o.deny_order;
+        deny_entry += o.deny_entry;
+        deny_hook += o.deny_hook;
+        deny_intrinsic += o.deny_intrinsic;
+        deny_dropped += o.deny_dropped;
+        deny_shim += o.deny_shim;
+        deny_stopped += o.deny_stopped;
+        deny_unreachable += o.deny_unreachable;
+        deny_dynamic += o.deny_dynamic;
+        deny_no_s7 += o.deny_no_s7;
+        blocks_with_succ += o.blocks_with_succ;
+        blocks_succ1 += o.blocks_succ1;
+        flush_deny_multi_pred += o.flush_deny_multi_pred;
+        flush_deny_order += o.flush_deny_order;
+        flush_deny_entry += o.flush_deny_entry;
+        flush_deny_hook += o.flush_deny_hook;
+        flush_deny_nonlocal += o.flush_deny_nonlocal;
+        flush_deny_other += o.flush_deny_other;
+        seed_lost_barrier += o.seed_lost_barrier;
+        seed_lost_internal += o.seed_lost_internal;
+        st_store_lines += o.st_store_lines;
+    }
+};
+
+// =====================================================================================
 // 一个入口函数的发射器
 // =====================================================================================
 class FnEmit {
@@ -1289,11 +1377,14 @@ public:
            const std::map<std::uint32_t, BlockFlags>& flags, const GenStructure& structure,
            const std::map<std::uint32_t, std::uint32_t>& entry_owner, GenEmitStats* stats,
            std::vector<GenUnsupported>* unsupported, const GenIrTarget& ir_target,
-           const std::map<std::uint32_t, std::uint8_t>* gpr_live, GprLiveStats* gpr_stats)
+           const std::map<std::uint32_t, std::uint8_t>* gpr_live, GprLiveStats* gpr_stats,
+           GprSsaStats* ssa_stats)
         : comp_(comp), entries_(entries), gpr_entries_(gpr_entries), dropped_(dropped_blocks), flags_(flags),
           structure_(structure), owner_(entry_owner), stats_(stats), unsupported_(unsupported),
           ir_target_(ir_target), gpr_live_(gpr_live), gpr_stats_(gpr_stats) {
         track_off_body_ = ir_target_.gpr_live_flush;
+        a_on_ = ir_target_.gpr_ssa;
+        ssa_stats_ = ssa_stats;
     }
 
     std::string run();
@@ -1319,6 +1410,22 @@ private:
     void put(const std::string& s) {
         body_ += s;
         if (track_off_body_) off_body_ += s;
+        // ★ A（父级裁决 ③）：内联子块（`x87p_*` / `s7_*` / `dv_*` / `st_*` / `cx*` / `sse*`…）的
+        //   `br` 是**所属 guest 块的出口** ⇒ 前驱/后继必须先把它们归一化到所属块。
+        //   归属**只用生成器自己的结构**（发射序 + 当前块号 `cur_block_ea_`），⛔ 不从 IR 文本反推。
+        if (in_block_body_) {
+            std::size_t n = s.size();
+            while (n > 0 && (s[n - 1] == '\n')) --n;
+            if (n >= 2 && s[n - 1] == ':') {
+                std::size_t b = 0;
+                while (b < n && (s[b] == '\n' || s[b] == ' ')) ++b;
+                const std::string lab = s.substr(b, n - 1 - b);
+                const bool single_token =
+                    !lab.empty() && lab.find_first_of(" \t\n") == std::string::npos;
+                if (single_token && lab.compare(0, 3, "bb_") != 0)
+                    inline_owner_[lab] = cur_block_ea_;
+            }
+        }
     }
 
     std::string bin(const char* op, const char* ty, const std::string& a, const std::string& b) {
@@ -1508,6 +1615,27 @@ private:
     // 必须已经 store）；否则 `exit 1` 并点名 EA/slot。
     void verifyGprSkipsAgainstIr();
     void emitLiftOne(const Insn& in, bool terminating);
+
+    // ---- region 内 SSA 第一级（`--gpr-ssa` / `--gpr-ssa-stats`）----
+    // 判据只有一份（契约 §2 + 父级裁决 ③）：`buildSsaGraph()` 在 `run()` 的块循环之前算
+    //   preds/succs（distinct **guest 块**，唯一来源 = `genBlockEdges`；内联子块的边由
+    //   `generate` 时记的 `inline_owner_` 在 IR 对账里折回所属块）。
+    // ★ A 级 = **只做 load 侧**（父级裁决 ①）：`cacheFree` 决定目标块入口要不要恢复前驱快照；
+    //   flush / store 一条都不动。
+    void buildSsaGraph();
+    bool cacheFreeCore(std::uint32_t p, std::uint32_t q) const;
+    bool cacheFree(std::uint32_t p, std::uint32_t q) const { return a_on_ && cacheFreeCore(p, q); }
+    // ★ B 级证据（**不是** A 的行为）：如果按"唯一后继 + 目标可 seed"跳整条 flush 会省多少。
+    //   保留它只为把"为什么 A 拿不到 store"（39,461 / 24,710 / 13,745）算给报告。
+    bool flushSkipWouldBeFree(std::uint32_t p) const;
+    // stats 用：一条本地静态边被 deny 的**第一原因**（顺序与 `cacheFreeCore` 一致）；nullptr = 可 seed。
+    const char* cacheDenyReason(std::uint32_t p, std::uint32_t q) const;
+    // 块出口快照：`{reg_cache_[0..7], reg_dirty_[0..7]}`（slot 8 / `st_gep_` **不跨**）。
+    void snapshotExit(std::uint32_t ea);
+    std::uint8_t dirtyGprMask() const;
+    // 父级裁决 ③：从**已发射的 IR 文本**数每个被 seed 的 `bb_<EA>` 的 distinct 前驱，
+    //   先把内联子块 label 折成**所属 guest 块**，再与 `preds_` 对账；不一致 ⇒ 生成期硬错。
+    void verifySsaPredsAgainstIr();
 
     // ---- 指令 ----
     void emitBlock(const GenBlock& block);
@@ -1707,6 +1835,33 @@ private:
     std::vector<GprSkipped> gpr_skipped_;
     // 本分量实际发射的 `%st` store 行数（= `--gpr-live-stats` 的分母；188,029 口径可复算）。
     std::uint64_t st_store_lines_ = 0;
+    // ---- region 内 SSA 第一级（`--gpr-ssa` / `--gpr-ssa-stats`）----
+    bool a_on_ = false;                // `--gpr-ssa`（缺省 false）：**只做 load 侧 seed**
+    GprSsaStats* ssa_stats_ = nullptr; // `--gpr-ssa-stats`（缺省 nullptr ⇒ 不记）
+    // 边的唯一来源 = `genBlockEdges`（契约 §2.1）；distinct **块**，在 `run()` 的块循环前算一次。
+    std::map<std::uint32_t, std::set<std::uint32_t>> preds_, succs_;
+    std::set<std::uint32_t> dynamic_src_;   // 有 dynamic 出边（ret / 间接 jmp / call）
+    std::set<std::uint32_t> nonlocal_src_;  // 有「静态但不在 `comp_.blocks`」的出边
+    std::set<std::uint32_t> ssa_reach_;     // 从 `comp_.entries` 沿本地静态边可达
+    std::set<std::uint32_t> stopped_mid_;   // 块中途停机（非末条 `Hlt/Int3/Int/Other/Invalid`）
+    // 块出口的 GPR 0..7 快照。★ A 只做 **load 侧**：P 的 flush 照发（store 一条不变）⇒ 快照里的
+    //   值都是**干净**的（`flushRegs` 清 dirty，不清 cache）⇒ 只存 SSA 名，不存 dirty。
+    //   slot 8 / `st_gep_` **不跨**（目标块入口照 `need_in` 重新决定）。
+    struct ExitSnap {
+        std::string cache[8];
+    };
+    std::map<std::uint32_t, ExitSnap> exit_cache_;
+    // 内联子块 label → 所属 guest 块 EA（`put()` 在块体里记录；判据只用生成器结构）。
+    std::map<std::string, std::uint32_t> inline_owner_;
+    bool in_block_body_ = false;
+    // 被 seed 过的目标块（只给 IR pred 对账）。
+    std::set<std::uint32_t> ssa_seeded_;
+    // 本块入口由 seed 带来的槽（bit i）。stats 用它只数"seed 带来的命中"，⛔ 不把块内本来
+    //   就有的缓存命中算进 A 的收益。`storeReg` / 消费掉一个槽就清对应位。
+    std::uint8_t seeded_ = 0;
+    // 只给非终结块：flush 已提到 `emitBlock`（为了在 flush 之后拍快照），`emitEdge` 里的那次
+    //   必须直接 return，否则 flush 会发两遍（store 翻倍）。终结块不受影响。
+    bool suppress_exit_flush_ = false;
 };
 
 // ---------------------------------------------------------------------------------------
@@ -1723,10 +1878,23 @@ std::string FnEmit::stGep(int index) {
 }
 
 std::string FnEmit::loadReg(int index) {
-    if (!reg_cache_[index].empty()) return reg_cache_[index];  // 块内已有当前值 ⇒ 零 IR
+    if (!reg_cache_[index].empty()) {
+        // ★ A：这个值可能是**上一条边 seed 进来的**（不是本块自己 load 的）⇒ 数进 A 的收益。
+        //   ⛔ 只数 seed 带来的命中；块内本来就有的缓存命中不算（契约 §5 第 1 条）。
+        if (ssa_stats_ != nullptr && index < 8 && (seeded_ & (1u << index)) != 0) {
+            ++ssa_stats_->would_skip_loads;
+            seeded_ = static_cast<std::uint8_t>(seeded_ & ~(1u << index));
+        }
+        return reg_cache_[index];  // 块内已有当前值 ⇒ 零 IR
+    }
     const std::string g = stGep(index);  // ★ A3：同块同槽只发一条 GEP（原来每次访问都重发）
     std::string v = tmp();
     add(v + " = load i32, ptr " + g + ", align 4");
+    // ★ `--gpr-ssa-stats`（A OFF 的影子）：这条 load 在 A 下会被 seed 命中 ⇒ 只记不删。
+    if (ssa_stats_ != nullptr && index < 8 && (seeded_ & (1u << index)) != 0) {
+        ++ssa_stats_->would_skip_loads;
+        seeded_ = static_cast<std::uint8_t>(seeded_ & ~(1u << index));
+    }
     reg_cache_[index] = v;
     reg_dirty_[index] = false;  // 刚从 `%st` 读出来 ⇒ 干净
     return v;
@@ -1735,6 +1903,8 @@ std::string FnEmit::loadReg(int index) {
 void FnEmit::storeReg(int index, const std::string& v) {
     reg_cache_[index] = v;
     reg_dirty_[index] = true;
+    // ★ A：整写覆盖了 seed 进来的旧值 ⇒ 这个槽不再有"seed 省一条 load"的收益。
+    if (index < 8) seeded_ = static_cast<std::uint8_t>(seeded_ & ~(1u << index));
 }
 
 // 把脏槽写回 `%st`。⛔ 只在"宿主可观察点"之前调：块出口（`ret` / `br`）与任何宿主调用之前。
@@ -1760,6 +1930,12 @@ void FnEmit::flushRegs(std::uint8_t gpr_flush_mask) {
 }
 
 void FnEmit::invalidateRegs() {
+    // ★ A：块内作废（`lift_one` / rep / div / 对齐闸门…）⇒ seed 的链在这一点断开（契约 §2.4 的
+    //   自然止损）。块入口的作废在 `emitBlock` 里先把 `seeded_` 清 0 再调，所以不会误计。
+    if (seeded_ != 0) {
+        if (ssa_stats_ != nullptr) ++ssa_stats_->seed_lost_internal;
+        seeded_ = 0;
+    }
     for (int i = 0; i < 9; ++i) {
         reg_cache_[i].clear();
         reg_dirty_[i] = false;
@@ -1768,6 +1944,11 @@ void FnEmit::invalidateRegs() {
 }
 
 void FnEmit::syncBeforeHostCall() {
+    // ★ A：宿主调用可能改写 `%st` ⇒ 从 seed 继承来的缓存值不再是权威（链在此断开）。
+    if (seeded_ != 0) {
+        if (ssa_stats_ != nullptr) ++ssa_stats_->seed_lost_barrier;
+        seeded_ = 0;
+    }
     flushTick();
     flushRegs();
 }
@@ -1843,6 +2024,9 @@ void FnEmit::recordExitMaskIfStats() {
 }
 
 void FnEmit::flushBlockExit(const std::vector<std::uint32_t>& targets, std::uint8_t mask) {
+    // ★ A：非终结块的 flush 已提到 `emitBlock`（为了在 flush **之后**拍出口快照）⇒ `emitEdge`
+    //   里的那次必须直接 return，否则同一条 flush 会发两遍（store 翻倍）。
+    if (suppress_exit_flush_) return;
     if (mask != 0xFFu) {
         // 先算"真要跳过"的 dirty GPR（flushRegs 会清脏）⇒ §2.4 的生成期硬检查按它逐条验。
         std::uint8_t skipped = 0;
@@ -1854,6 +2038,247 @@ void FnEmit::flushBlockExit(const std::vector<std::uint32_t>& targets, std::uint
         }
     }
     flushRegs(mask);
+}
+
+// =====================================================================================
+// region 内 SSA 第一级（`--gpr-ssa` / `--gpr-ssa-stats`）：判据 / 出口快照 / 归一化 pred 对账
+// 实施契约 = `docs/03-emulator/aot-region-ssa-design.md` §2（判据只此一份）+ 父级裁决 2026-12-01
+// （**A 级 = 只做 load 侧**：flush / store 一条不动；`flushFree` 已删除、归 B 级 join/phi）。
+// ★ `--gpr-ssa-stats` 是**影子**（一个字节 IR 都不改）；`--gpr-ssa` 用同一份 `cacheFree` 真 seed。
+// =====================================================================================
+void FnEmit::buildSsaGraph() {
+    preds_.clear();
+    succs_.clear();
+    dynamic_src_.clear();
+    nonlocal_src_.clear();
+    ssa_reach_.clear();
+    stopped_mid_.clear();
+    exit_cache_.clear();
+    // 边的**唯一**来源 = `genBlockEdges`（分区与发射共用；⛔ 不从 `.ll` 文本反推）。
+    // `jcc target == fall` ⇒ 两条相同的边，`std::set` 去重成 1 个 distinct 块。
+    for (const auto& kv : comp_.blocks) {
+        const std::uint32_t ea = kv.first;
+        const GenBlock& b = kv.second;
+        for (const GenEdge& e : genBlockEdges(b)) {
+            if (e.dynamic) {
+                dynamic_src_.insert(ea);
+                continue;
+            }
+            if (comp_.blocks.count(e.ea) == 0) {
+                nonlocal_src_.insert(ea);
+                continue;
+            }
+            succs_[ea].insert(e.ea);
+            preds_[e.ea].insert(ea);
+        }
+        // `stopped_mid(P)`：**非末条**出现停机类 ⇒ `emitStop` 提前 `ret`，声明的终结符不可达。
+        for (std::size_t i = 0; i + 1 < b.insns.size(); ++i) {
+            const Op op = b.insns[i].op;
+            if (op == Op::Hlt || op == Op::Int3 || op == Op::Int || op == Op::Other || op == Op::Invalid) {
+                stopped_mid_.insert(ea);
+                break;
+            }
+        }
+    }
+    // 可达性（只用来挡不可达块；根 = 本分量的 switch case 集）。
+    std::vector<std::uint32_t> work;
+    for (const std::uint32_t e : comp_.entries) {
+        if (comp_.blocks.count(e) != 0 && ssa_reach_.insert(e).second) work.push_back(e);
+    }
+    while (!work.empty()) {
+        const std::uint32_t u = work.back();
+        work.pop_back();
+        const auto it = succs_.find(u);
+        if (it == succs_.end()) continue;
+        for (const std::uint32_t v : it->second)
+            if (ssa_reach_.insert(v).second) work.push_back(v);
+    }
+    // stats 的边级读数（与将来发射共用同一份判据）。
+    if (ssa_stats_ != nullptr) {
+        ssa_stats_->deny_dynamic += dynamic_src_.size();
+        ssa_stats_->blocks_with_succ += succs_.size();
+        for (const auto& kv : succs_) {
+            if (kv.second.size() != 1) continue;
+            ++ssa_stats_->blocks_succ1;
+            const char* why = cacheDenyReason(kv.first, *kv.second.begin());
+            if (why == nullptr) {
+                // `flushFree` 还要求这条边是**唯一**出边（另一臂是 dynamic / 非本地时，P 的
+                // flush 仍要发）。
+                if (dynamic_src_.count(kv.first) != 0 || nonlocal_src_.count(kv.first) != 0)
+                    ++ssa_stats_->flush_deny_nonlocal;
+                continue;
+            }
+            if (std::strcmp(why, "multi-pred") == 0) ++ssa_stats_->flush_deny_multi_pred;
+            else if (std::strcmp(why, "order") == 0) ++ssa_stats_->flush_deny_order;
+            else if (std::strcmp(why, "entry") == 0) ++ssa_stats_->flush_deny_entry;
+            else if (std::strcmp(why, "hook") == 0) ++ssa_stats_->flush_deny_hook;
+            else ++ssa_stats_->flush_deny_other;
+        }
+        for (const auto& kv : succs_) {
+            const GenBlock& pb = comp_.blocks.at(kv.first);
+            const bool fall = !pb.terminated;
+            const bool jcc = pb.terminated && !pb.insns.empty() && pb.insns.back().op == Op::Jcc;
+            for (const std::uint32_t q : kv.second) {
+                const char* why = cacheDenyReason(kv.first, q);
+                if (why == nullptr) {
+                    ++ssa_stats_->free_edges;
+                    if (fall) ++ssa_stats_->free_fall;
+                    else if (jcc) ++ssa_stats_->free_jcc;
+                    else ++ssa_stats_->free_br;
+                } else if (std::strcmp(why, "multi-pred") == 0) {
+                    ++ssa_stats_->deny_multi_pred;
+                } else if (std::strcmp(why, "order") == 0) {
+                    ++ssa_stats_->deny_order;
+                } else if (std::strcmp(why, "entry") == 0) {
+                    ++ssa_stats_->deny_entry;
+                } else if (std::strcmp(why, "hook") == 0) {
+                    ++ssa_stats_->deny_hook;
+                } else if (std::strcmp(why, "intrinsic") == 0) {
+                    ++ssa_stats_->deny_intrinsic;
+                } else if (std::strcmp(why, "dropped") == 0) {
+                    ++ssa_stats_->deny_dropped;
+                } else if (std::strcmp(why, "shim") == 0) {
+                    ++ssa_stats_->deny_shim;
+                } else if (std::strcmp(why, "stopped") == 0) {
+                    ++ssa_stats_->deny_stopped;
+                } else if (std::strcmp(why, "unreachable") == 0) {
+                    ++ssa_stats_->deny_unreachable;
+                } else if (std::strcmp(why, "no-s7") == 0) {
+                    ++ssa_stats_->deny_no_s7;
+                }
+            }
+        }
+    }
+}
+
+bool FnEmit::cacheFreeCore(std::uint32_t p, std::uint32_t q) const {
+    // #11 `--no-s7`：没有内部直连边（那个开关的语义 = 回到逐块回 trampoline）。
+    if (!structure_.enabled) return false;
+    // #1 component 根：dispatcher 能从 `%st` 直接进根。
+    if (q == comp_.root) return false;
+    // #2/#3 派发入口集（★ 含 D21 跳表 case；⛔ 不是 `entries_` = all_entries）。
+    if (gpr_entries_.count(q) != 0) return false;
+    // #3 别的分量 / 无块（本地边上机械为假，保留同形判断）。
+    if (comp_.blocks.count(q) == 0) return false;
+    // #4 宿主语义钩子：必须由 dispatcher 进。
+    if (mustDispatchAt(q)) return false;
+    // #10 intrinsic 根（闸门块只从 switch 根 case 进）。
+    if (structure_.intrinsic_roots.count(q) != 0) return false;
+    // #9 被丢弃的派生 leader（没有块 ⇒ 交回 trampoline）。
+    if (dropped_.count(q) != 0) return false;
+    // #8 shim 桩页 / 回调续延。
+    if (inShimPage(q)) return false;
+    // #16 不可达块（A 拿不到快照的依据不成立；也避免 LLVM 支配判定拒）。
+    if (ssa_reach_.count(q) == 0) return false;
+    // #15 前驱中途停机：声明的终结符不可达 ⇒ 它的"出口"不是一个出口。
+    if (stopped_mid_.count(p) != 0) return false;
+    // #12 ★ 目标**恰好**一个前驱且就是 P（多前驱 Q 被 seed ⇒ 用单一前驱的值，另一条路径错）。
+    const auto it = preds_.find(q);
+    if (it == preds_.end() || it->second.size() != 1) return false;
+    if (*it->second.begin() != p) return false;
+    // #13 ★ 发射序：`comp_.blocks` 按 EA 升序发射（`run()`），快照必须**已经拍过**。
+    if (!(p < q)) return false;
+    return true;
+}
+
+bool FnEmit::flushSkipWouldBeFree(std::uint32_t p) const {
+    // ⚠ **B 级证据**，不是 A 的判据（A 只做 load 侧，flush 一条都不动）。留着它只为报告里的
+    //   "为什么 A 拿不到 store"：唯一后继 + 目标可 seed 的块只有 48 个（真闭包）。
+    if (dynamic_src_.count(p) != 0) return false;
+    if (nonlocal_src_.count(p) != 0) return false;
+    const auto it = succs_.find(p);
+    if (it == succs_.end() || it->second.size() != 1) return false;
+    return cacheFreeCore(p, *it->second.begin());
+}
+
+const char* FnEmit::cacheDenyReason(std::uint32_t p, std::uint32_t q) const {
+    if (!structure_.enabled) return "no-s7";
+    if (q == comp_.root) return "entry";
+    if (gpr_entries_.count(q) != 0) return "entry";
+    if (comp_.blocks.count(q) == 0) return "entry";
+    if (mustDispatchAt(q)) return "hook";
+    if (structure_.intrinsic_roots.count(q) != 0) return "intrinsic";
+    if (dropped_.count(q) != 0) return "dropped";
+    if (inShimPage(q)) return "shim";
+    if (ssa_reach_.count(q) == 0) return "unreachable";
+    if (stopped_mid_.count(p) != 0) return "stopped";
+    const auto it = preds_.find(q);
+    if (it == preds_.end() || it->second.size() != 1) return "multi-pred";
+    if (*it->second.begin() != p) return "multi-pred";
+    if (!(p < q)) return "order";
+    return nullptr;
+}
+
+void FnEmit::snapshotExit(std::uint32_t ea) {
+    ExitSnap& s = exit_cache_[ea];
+    for (int i = 0; i < 8; ++i) s.cache[i] = reg_cache_[i];
+}
+
+std::uint8_t FnEmit::dirtyGprMask() const {
+    std::uint8_t m = 0;
+    for (int i = 0; i < 8; ++i)
+        if (reg_dirty_[i]) m = static_cast<std::uint8_t>(m | (1u << i));
+    return m;
+}
+
+void FnEmit::verifySsaPredsAgainstIr() {
+    // ★ 父级裁决 ③：内联子块（`x87p_*` / `s7_*` / `dv_*` / `st_*` / `cx*` / `sse*`…）的 `br` 是
+    //   **所属 guest 块的出口** ⇒ 先折回所属块，再与 `preds_` 对账。只核**被 seed 的**目标块。
+    //   ⛔ 不把"内联子块的入口"当 seed 目标（保守：它们仍然从当前块的状态继续）。
+    if (ssa_seeded_.empty()) return;
+    std::map<std::uint32_t, std::set<std::uint32_t>> folded;  // 目标块 → 归一化后的前驱 guest 块
+    std::string cur_label;
+    auto noteTarget = [&](const std::string& target_label) {
+        if (target_label.compare(0, 3, "bb_") != 0) return;
+        const std::uint32_t q =
+            static_cast<std::uint32_t>(std::strtoul(target_label.c_str() + 3, nullptr, 16));
+        if (ssa_seeded_.count(q) == 0) return;
+        // 源 label 归一化：`bb_<EA>` 就是它自己；否则查发射期记下的**所属 guest 块**。
+        std::uint32_t owner = 0;
+        if (cur_label.compare(0, 3, "bb_") == 0) {
+            owner = static_cast<std::uint32_t>(std::strtoul(cur_label.c_str() + 3, nullptr, 16));
+        } else {
+            const auto it = inline_owner_.find(cur_label);
+            if (it == inline_owner_.end()) {
+                fail("GPRSSA: bb_" + hexEa(q) + " has predecessor label '" + cur_label +
+                     "' that is neither a guest block nor a known inline subblock");
+                return;
+            }
+            owner = it->second;
+        }
+        folded[q].insert(owner);
+    };
+    std::size_t p = 0;
+    while (p <= body_.size()) {
+        std::size_t nl = body_.find('\n', p);
+        if (nl == std::string::npos) nl = body_.size();
+        const std::string line = body_.substr(p, nl - p);
+        if (!line.empty() && line[0] != ' ' && line[0] != '}' && line.back() == ':')
+            cur_label = line.substr(0, line.size() - 1);
+        std::size_t pos = 0;
+        const std::string needle = "label %";
+        while ((pos = line.find(needle, pos)) != std::string::npos) {
+            pos += needle.size();
+            std::size_t e = pos;
+            while (e < line.size() && line[e] != ',' && line[e] != ']' && line[e] != ' ' && line[e] != '\t')
+                ++e;
+            noteTarget(line.substr(pos, e - pos));
+            if (failed_) return;
+            pos = e;
+        }
+        p = nl + 1;
+    }
+    for (const std::uint32_t q : ssa_seeded_) {
+        const auto pit = preds_.find(q);
+        const std::set<std::uint32_t> want = pit == preds_.end() ? std::set<std::uint32_t>() : pit->second;
+        const auto fit = folded.find(q);
+        const std::set<std::uint32_t> got = fit == folded.end() ? std::set<std::uint32_t>() : fit->second;
+        if (got != want) {
+            fail("GPRSSA: normalized IR predecessor mismatch for bb_" + hexEa(q) + " (IR=" +
+                 std::to_string(got.size()) + " guest_preds, " + std::to_string(want.size()) + " preds_)");
+            return;
+        }
+    }
 }
 
 // ---- §4 的**第二份**否定清单（⛔ 不调用 gprKillOfEdge / localBlockEdge）-------------------
@@ -6624,7 +7049,48 @@ void FnEmit::emitBlock(const GenBlock& block) {
     cur_block_ea_ = block.ea;
     // ★ E2 / S2：块入口的寄存器状态**来自调用方**（`%st`），缓存必须空起步 ——
     //   跨块复用一个"只在本块里定义过"的 SSA 值会用到不支配本块的值（非法 IR，且语义错）。
+    seeded_ = 0;  // 块入口的作废不是"seed 丢失"（`invalidateRegs` 只在有 pending seed 时记）
     invalidateRegs();
+    // ★ A（`--gpr-ssa`，**只做 load 侧**）：目标 Q 的 **guest 级**前驱恰好一个 P 且
+    //   `cacheFree(P→Q)` ⇒ 用 P 的出口快照**恢复 0..7 的干净值**（不碰 flush：store 一条不变）。
+    //   slot 8 / `st_gep_` 不跨（上面 `invalidateRegs()` 已清；slot 8 由本块 `need_in` 重新决定）。
+    //   `--gpr-ssa-stats` 且 A OFF 时只推演"会省哪些 entry load"，一个字节 IR 都不改。
+    if (a_on_ || ssa_stats_ != nullptr) {
+        // ★ 判据只有一份：这里只挑一个**候选前驱**（最早的那个），"恰好一个前驱且就是它" 由
+        //   `cacheFreeCore` 自己核（⛔ 不要在这里再写一遍尺寸判断 —— 那会让判据出现第二份，
+        //   改判据时只改一处、守卫生效）。
+        const auto pit = preds_.find(block.ea);
+        if (pit != preds_.end() && !pit->second.empty()) {
+            const std::uint32_t pred = *pit->second.begin();
+            if (cacheFreeCore(pred, block.ea)) {
+                const auto cit = exit_cache_.find(pred);
+                const ExitSnap* snap = cit == exit_cache_.end() ? nullptr : &cit->second;
+                std::uint8_t present = 0;
+                for (int i = 0; i < 8; ++i)
+                    if (snap != nullptr && !snap->cache[i].empty()) present |= 1u << i;
+                if (a_on_) {
+                    // ★ 生成期硬错：说可 seed 但快照缺失 ⇒ ⛔ 不许静默退化成 `invalidateRegs()`
+                    //   （那会把"省 load"悄悄变成"多 load"而不报错，Gate 读数就不可信）。
+                    if (snap == nullptr) {
+                        fail("GPRSSA: cacheFree says edge from bb_" + hexEa(pred) + " can seed bb_" +
+                             hexEa(block.ea) + " but the exit snapshot is missing");
+                        return;
+                    }
+                    for (int i = 0; i < 8; ++i) {
+                        if (snap->cache[i].empty()) continue;
+                        reg_cache_[i] = snap->cache[i];
+                        reg_dirty_[i] = false;  // P 已 flush ⇒ 值干净；A 只省 load，不省 store
+                    }
+                    ssa_seeded_.insert(block.ea);
+                }
+                seeded_ = present;
+                if (ssa_stats_ != nullptr) {
+                    ++ssa_stats_->seed_blocks;
+                    ssa_stats_->crossed_slots += static_cast<std::uint64_t>(popcount8(present));
+                }
+            }
+        }
+    }
     // ★ S3-c：块首按 `need_in` 逐位决定 `FromBase` / `Poison`（plan §1.6(b)）。
     //   `FromBase` = 这位在块首就正确（前面某条边把它物化过）；`Poison` = 块内没人读它
     //   ⇒ 写它的时候也不算（死写 = 0 语句）。⛔ 顺序：`need_in` 必须在块首就位。
@@ -6645,6 +7111,7 @@ void FnEmit::emitBlock(const GenBlock& block) {
     cmp_recs_.assign(block.insns.size(), CmpRec{});
     cur_index_ = -1;
     put("bb_" + hexEa(block.ea) + ":\n");
+    in_block_body_ = true;  // 之后 `put()` 记到的非 bb_ 标签 = 本块的内联子块
     for (std::size_t i = 0; i < block.insns.size(); ++i) {
         const int index = static_cast<int>(i);
         const Insn& in = block.insns[i];
@@ -6692,7 +7159,18 @@ void FnEmit::emitBlock(const GenBlock& block) {
             }
             recordExitMaskIfStats();
             flushTick();
+            if (ssa_stats_ != nullptr) {
+                // ★ B 级证据（不是 A 的行为）：这里若跳整条 flush 会省几条 store。
+                if (flushSkipWouldBeFree(block.ea)) {
+                    ++ssa_stats_->b_flush_free_blocks;
+                    ssa_stats_->b_store_would_skip +=
+                        static_cast<std::uint64_t>(popcount8(dirtyGprMask()));
+                }
+            }
+            // ★ A：flush **照发**（store 一条不变）；快照在 flush 之后拍（`flushRegs` 只清 dirty，
+            //   不动 cache ⇒ 前后 cache 相同，快照的槽都是干净值）。
             flushBlockExit(exit_targets, exit_mask);
+            if (a_on_ || ssa_stats_ != nullptr) snapshotExit(block.ea);
             emitTerminator(in);
             return;
         }
@@ -6716,10 +7194,29 @@ void FnEmit::emitBlock(const GenBlock& block) {
     const Insn& last = block.insns.back();
     materialize(need_out_);  // 块出口：只物化后继要读的位（S3-c；escape 块才是 ALL）
     flushTick();  // 块边界：把本块挂账的静态条数一次发出去（寄存器写回由 `emitEdge` 负责）
-    emitEdge(last.ea + last.length);
+    if (!a_on_ && ssa_stats_ == nullptr) {
+        emitEdge(last.ea + last.length);
+        return;
+    }
+    // ★ A / 影子：非终结块的 flush 在 `emitEdge` 里。要拍快照就必须在 flush **之后** ⇒ 把 flush
+    //   提到这里（发射序与今天**逐字节相同**：record → flush → `br`），`emitEdge` 里的 flush 由
+    //   `suppress_exit_flush_` 抑制。store 行一条不变。
+    const std::uint32_t next = last.ea + last.length;
+    recordExitMaskIfStats();
+    if (ssa_stats_ != nullptr && flushSkipWouldBeFree(block.ea)) {
+        ++ssa_stats_->b_flush_free_blocks;
+        ssa_stats_->b_store_would_skip += static_cast<std::uint64_t>(popcount8(dirtyGprMask()));
+    }
+    flushBlockExit({next}, gprFlushMaskForEdge(next));
+    snapshotExit(block.ea);
+    suppress_exit_flush_ = true;
+    emitEdge(next);
+    suppress_exit_flush_ = false;
 }
 
 std::string FnEmit::run() {
+    // ★ 两个开关都关 ⇒ **整段跳过**（连 preds/succs 都不算）⇒ 默认档逐字节不变是结构性的。
+    if (a_on_ || ssa_stats_ != nullptr) buildSsaGraph();
     std::vector<std::uint32_t> entries = comp_.entries;
     std::sort(entries.begin(), entries.end());
     entries.erase(std::unique(entries.begin(), entries.end()), entries.end());
@@ -6756,6 +7253,7 @@ std::string FnEmit::run() {
         put("\n");
         emitBlock(kv.second);
     }
+    in_block_body_ = false;  // 函数尾的 `bb_exit_*` / 停机出口不是任何 guest 块的内联子块
     for (std::uint32_t ea : exit_ea_) {
         put("\nbb_exit_" + hexEa(ea) + ":\n");
         add("ret i32 " + i32c(ea));
@@ -6776,7 +7274,10 @@ std::string FnEmit::run() {
     put("}\n");
     // ★ §2.4 的生成期硬检查（只在 `--gpr-live-flush` 且真的跳过过 store 时跑）：读**已发射的
     //   IR 文本**复算"目标闭包里该槽第一次访问是不是 store"；不一致 ⇒ `failed_` ⇒ `lift-gen` exit 1。
+    // ★ 父级裁决 ③：内联子块 → 所属 guest 块归一化后的 pred 数必须与 `preds_` 一致。
+    if (!failed_ && a_on_) verifySsaPredsAgainstIr();
     if (!failed_ && ir_target_.gpr_live_flush && !gpr_skipped_.empty()) verifyGprSkipsAgainstIr();
+    if (ssa_stats_ != nullptr) ssa_stats_->st_store_lines = st_store_lines_;
     return body_;
 }
 
@@ -6881,11 +7382,14 @@ bool emitBodies(const std::vector<GenComponent>& components,
         }
     }
     GprLiveStats gpr_total;
+    GprSsaStats ssa_total;
     for (const GenComponent& comp : components) {
         GprLiveStats gpr_comp;
+        GprSsaStats ssa_comp;
         FnEmit emit(comp, entry_set, gpr_entries, dropped_blocks, block_flags, structure,
                     entry_owner, stats, unsupported, ir_target, want_gpr ? &gpr_live : nullptr,
-                    ir_target.gpr_live_stats ? &gpr_comp : nullptr);
+                    ir_target.gpr_live_stats ? &gpr_comp : nullptr,
+                    ir_target.gpr_ssa_stats ? &ssa_comp : nullptr);
         std::string one = emit.run();
         if (emit.failed()) {
             // ★ S3-a：生成期硬错（"读了/要物化一个 Poison 位"= flags 活性自相矛盾）。
@@ -6912,6 +7416,23 @@ bool emitBodies(const std::vector<GenComponent>& components,
             }
             gpr_total.add(gpr_comp);
         }
+        if (ir_target.gpr_ssa_stats) {
+            // 每分量一行（只打有活动的分量）；全量汇总在循环之后（Gate 0 读那一行）。
+            if (ssa_comp.any()) {
+                std::fprintf(stderr,
+                             "gpr-ssa: [component %08X] free-edges=%llu (br=%llu jcc=%llu fall=%llu) · "
+                             "seed-blocks=%llu · crossed-slots=%llu · would-skip-loads=%llu · denied=%llu\n",
+                             comp.root, static_cast<unsigned long long>(ssa_comp.free_edges),
+                             static_cast<unsigned long long>(ssa_comp.free_br),
+                             static_cast<unsigned long long>(ssa_comp.free_jcc),
+                             static_cast<unsigned long long>(ssa_comp.free_fall),
+                             static_cast<unsigned long long>(ssa_comp.seed_blocks),
+                             static_cast<unsigned long long>(ssa_comp.crossed_slots),
+                             static_cast<unsigned long long>(ssa_comp.would_skip_loads),
+                             static_cast<unsigned long long>(ssa_comp.denied()));
+            }
+            ssa_total.add(ssa_comp);
+        }
         one += "\n";
         chunks->push_back(std::move(one));
     }
@@ -6934,6 +7455,53 @@ bool emitBodies(const std::vector<GenComponent>& components,
                      static_cast<unsigned long long>(gpr_total.skippable_jcc),
                      static_cast<unsigned long long>(gpr_total.skippable_fall),
                      static_cast<unsigned long long>(gpr_total.skipped));
+    }
+    if (ir_target.gpr_ssa_stats) {
+        // ★ Gate 0 读这三行（契约 §5 第 1 条的形状）。A OFF 时 `would-skip-*` 是影子；
+        //   A ON 时同一批计数器就是**实际**删除量（`actual == stats`）。
+        std::fprintf(stderr,
+                     "gpr-ssa: free-edges=%llu (br=%llu jcc=%llu fall=%llu) · seed-blocks=%llu · "
+                     "crossed-slots=%llu · would-skip-loads=%llu · st-stores=%llu\n",
+                     static_cast<unsigned long long>(ssa_total.free_edges),
+                     static_cast<unsigned long long>(ssa_total.free_br),
+                     static_cast<unsigned long long>(ssa_total.free_jcc),
+                     static_cast<unsigned long long>(ssa_total.free_fall),
+                     static_cast<unsigned long long>(ssa_total.seed_blocks),
+                     static_cast<unsigned long long>(ssa_total.crossed_slots),
+                     static_cast<unsigned long long>(ssa_total.would_skip_loads),
+                     static_cast<unsigned long long>(ssa_total.st_store_lines));
+        std::fprintf(stderr,
+                     "gpr-ssa: denied: multi-pred=%llu order=%llu entry=%llu hook=%llu intrinsic=%llu "
+                     "dropped=%llu shim=%llu stopped=%llu unreachable=%llu dynamic-blocks=%llu no-s7=%llu\n",
+                     static_cast<unsigned long long>(ssa_total.deny_multi_pred),
+                     static_cast<unsigned long long>(ssa_total.deny_order),
+                     static_cast<unsigned long long>(ssa_total.deny_entry),
+                     static_cast<unsigned long long>(ssa_total.deny_hook),
+                     static_cast<unsigned long long>(ssa_total.deny_intrinsic),
+                     static_cast<unsigned long long>(ssa_total.deny_dropped),
+                     static_cast<unsigned long long>(ssa_total.deny_shim),
+                     static_cast<unsigned long long>(ssa_total.deny_stopped),
+                     static_cast<unsigned long long>(ssa_total.deny_unreachable),
+                     static_cast<unsigned long long>(ssa_total.deny_dynamic),
+                     static_cast<unsigned long long>(ssa_total.deny_no_s7));
+        // ★ B 级证据（父级裁决 ②：store 侧归 B 级 join/phi；这行是"为什么 A 拿不到 store"）。
+        std::fprintf(stderr,
+                     "gpr-ssa: b-level: flush-free-blocks=%llu would-skip-stores=%llu · "
+                     "blocks-with-succ=%llu blocks-succ1=%llu flush-denied: "
+                     "multi-pred=%llu order=%llu entry=%llu hook=%llu nonlocal=%llu other=%llu\n",
+                     static_cast<unsigned long long>(ssa_total.b_flush_free_blocks),
+                     static_cast<unsigned long long>(ssa_total.b_store_would_skip),
+                     static_cast<unsigned long long>(ssa_total.blocks_with_succ),
+                     static_cast<unsigned long long>(ssa_total.blocks_succ1),
+                     static_cast<unsigned long long>(ssa_total.flush_deny_multi_pred),
+                     static_cast<unsigned long long>(ssa_total.flush_deny_order),
+                     static_cast<unsigned long long>(ssa_total.flush_deny_entry),
+                     static_cast<unsigned long long>(ssa_total.flush_deny_hook),
+                     static_cast<unsigned long long>(ssa_total.flush_deny_nonlocal),
+                     static_cast<unsigned long long>(ssa_total.flush_deny_other));
+        std::fprintf(stderr, "gpr-ssa: seed-lost: barrier=%llu internal-invalidate=%llu\n",
+                     static_cast<unsigned long long>(ssa_total.seed_lost_barrier),
+                     static_cast<unsigned long long>(ssa_total.seed_lost_internal));
     }
     return true;
 }

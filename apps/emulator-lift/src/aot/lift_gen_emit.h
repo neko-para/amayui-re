@@ -360,6 +360,20 @@ struct GenIrTarget {
     // ★ `--gpr-live-stats`（**缺省 false**）：只算并打印 GPR 活性统计（每 component + 全量的
     //   可省 store 条数 / 按边类型分档 / 边界挡下的条数）。**不改一个字节 IR**（不打开回填过滤）。
     bool gpr_live_stats = false;
+    // =================================================================================
+    // ★ `--gpr-ssa`（`lift-gen`，**缺省 false**；CMake `LIFT_AOT_GPR_SSA`，缺省 OFF）：
+    //   **region 内 SSA 第一级 —— 只做 load 侧**（父级裁决 2026-12-01；契约 =
+    //   `docs/03-emulator/aot-region-ssa-design.md`）。边 P→Q 的 Q 有**恰好一个 guest 级前驱** P
+    //   （内联子块的 `br` 先折回所属 guest 块）且不是派发入口 / 钩子 / dropped / shim / 不可达、
+    //   P 没中途停机、`P.ea < Q.ea` ⇒ Q 的入口**不读 `%st`**，直接用 P 出口快照里的 SSA 值。
+    //   ★ **flush / store 一条不动**：P 的块出口回填照发（快照里的值因此都是干净的），
+    //     slot 8（EFLAGS）与 `%st` GEP 也照旧块内决定 ⇒ A 的风险面只有"seed 的支配性"一条。
+    //   ★ false ⇒ **不算 preds/succs**、不发任何新 IR ⇒ 产物与今天**逐字节相同**（结构性）。
+    bool gpr_ssa = false;
+    // ★ `--gpr-ssa-stats`（**缺省 false**，**只 CLI、CMake 不传**）：只算并打印 region-SSA 的读数
+    //   （free-edges / seed-blocks / would-skip-loads / deny 桶 / seed-lost + B 级 store 侧证据）。
+    //   与发射共用同一份 `cacheFree`；`gpr_ssa=false` 时**不改一个字节 IR**（Gate 0 的入口）。
+    bool gpr_ssa_stats = false;
     // 两个都非空才发属性（见上：任一为空 ⇒ 今天的字节）。
     bool empty() const { return cpu.empty() || features.empty(); }
 };
