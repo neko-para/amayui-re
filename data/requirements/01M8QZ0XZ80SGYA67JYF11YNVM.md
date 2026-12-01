@@ -2,8 +2,9 @@
 
 - id: REQ-01M8QZ0XZ80SGYA67JYF11YNVM
 - type: req
-- status: doing
+- status: dropped
 - parent: REQ-01M7JHSEZVMYB4XHEN32V7V6HJ
+- dropped_reason: 保守 entry-kill 实测 %st store −0.7%（2,117/296,036），低于 Gate 10%；全局 live_in 预计 ~2% 但需全局数据流、算错=静默丢 store，风险不划算。保守子集实现留在 .tmp/aot-412290/impl-gpr-live/failed.patch；不做。
 - tags: [emulator-lift, aot, perf, codegen]
 
 ## 一句话
