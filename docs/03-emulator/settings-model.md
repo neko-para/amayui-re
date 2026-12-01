@@ -41,7 +41,12 @@
 2. **循环**：`plugin-config.json` 在 `<--appdata>/`（`plugin_config.cpp:321`），而 **appdata 档正是界面要配的东西**（`release-packaging.md` §4 三档）⇒ 想读 schema 先得知道 appdata 根。
 3. **缺省档直接没有这个文件**：不给 `--appdata` ⇒ `attach("")` ⇒ `available=false`（`plugin_config.cpp:320`、`plugin_appdata.cpp:114`）⇒ `ctx.config` 不可用、`registerSettings` 静默返回 ⇒ **install 档（§4 现状缺省）下插件标准配置完全不存在**；`system` 档未实现。
 
-⇒ 结论：**v1 原生界面只能显示"静态可知的宿主配置"**（`amayui.json`，schema 编译进二进制，无循环）；插件 schema 只能是"可发现才显示的附加段"（读 appdata 下的 plugin-config.json，缺 → 显式写"无 appdata / 插件未运行 ⇒ 无插件设置"）。⛔ 不要为拿 schema 在启动期加载插件（`start` 要 RunCtx，发行包也未必带 `--plugin`）。
+★ **2026-12-02 追加**：若采纳 `plugin-schema.md` 的**声明式 schema**（schema 写进 module 顶层的 `registerPlugin({ settings })`，
+宿主在装载期就拿到、不调 `start`），则**墙 1 与墙 2 对 schema 消失**（schema 不再依赖 appdata，也不再等 `start`）；
+**墙 3 只影响"值"**（`plugin-config.json` 仍可能不存在）⇒ 唯一剩下的前置是 appdata 缺省档的裁决。
+
+⇒ 结论：**v1 原生界面只能显示"静态可知的宿主配置"**（`amayui.json`，schema 编译进二进制，无循环）；插件 schema 只能是"可发现才显示的附加段"（读 appdata 下的 plugin-config.json，缺 → 显式写"无 appdata / 插件未运行 ⇒ 无插件设置"）。⛔ 不要为拿 schema 在启动期**调 `start`**（那要 RunCtx）。
+★ 若采纳声明式 schema（`plugin-schema.md`），本条改成：**装载期 module 求值收 schema**（仍⛔ 不调 `start`），schema 不再读 appdata。
 
 ### Q4 两渲染器漂移
 
