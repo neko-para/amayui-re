@@ -291,3 +291,4 @@ cd /Users/nekosu/Documents/Projects/amayui-re && python3 .tmp/aot-gpr-ssa/native
 - `measurement.md`（M-01 / M-02）：墙钟"同口径才可比"、仪器三位标签与 N=5 中位数 —— §3 的 T/F 两臂与手拼标签照它。
 - `aot-lto-evaluation.md`：native 侧口径（`__text` / 站点 / `[x19]` 怎么数，以及 LTO 在本形状已内联掉什么）—— §2 的 native 读数与它同源。
 - `aot-alloca-evaluation.md`：同类量级的先例 —— `%st` 通道改造的 native 收益在 1% 量级，且抽样会给出假象；用来读 §1 的 0.05% 天花板。
+- `aot-region-ssa-design.md`：**region 内 SSA 第一级的实施契约**（判据 / 快照形状 / 守卫 / Gate / 未做）—— "怎么做"看它，"测到过什么"看本文。
