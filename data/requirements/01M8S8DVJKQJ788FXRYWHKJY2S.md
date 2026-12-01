@@ -51,6 +51,8 @@ macOS 打成**非沙盒 `.app`**（资源目录与 win 同构，**app 不自包�
 | win exe 的 RC 图标 + VERSIONINFO | 做中 | `apps/emulator-lift/assets/win/**` + CMake `WIN32` 段 |
 | 配置文件（格式/位置/优先级） | 设计已出，实施未做 | 同文档 §4；⛔ 缺省档待裁（§7-8） |
 | native 设置界面 | 设计已出（结论：主程序内嵌 SDL 对话框） | 同文档 §4 |
+| native 配置界面的**组件库选型** | 评估中 | 用户口径：不要 Qt 式渲染一致性，预期 wxWidgets 风格（用系统原生控件）；只做配置界面够不够是评估点 |
+| **插件标准配置 schema** → 配置界面动态表单 | 评估中 | 用户设想：VSCode 风格（标准配置定义 schema 交给配置界面；插件自有配置=内部变量）；本仓已有 `settings.schema` 域 + JS 覆盖层渲染，评估是否小步快跑 |
 | mac `.app` 布局 / Info.plist / icns | 设计已出，实施未做 | 同文档 §3 |
 | win zip 打包脚本 | 未做 | 新开 `tools/package.mjs`（同文档 §6） |
 | VFS "裸日文 + 叠加汉化" | 未做 | 子单（读侧 bundle 层 + 清单缺件硬错） |
@@ -70,4 +72,5 @@ macOS 打成**非沙盒 `.app`**（资源目录与 win 同构，**app 不自包�
 ## 未做
 
 - 不决定是否公证 / 是否随包 vc runtime / 图标再分发口径 / mac 是否出 x64·universal（要用户裁决）。
+- **项目名先预留**（产品名 / `CFBundleIdentifier` / win exe 名）：用户 2026-12-02 口径 —— 分发前定即可，不阻塞设计。
 - 不改 `release/CHANGELOG.md` 规格；不改现有翻译包打包链。
