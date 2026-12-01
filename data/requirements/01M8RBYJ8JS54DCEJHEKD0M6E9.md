@@ -2,72 +2,66 @@
 
 - id: REQ-01M8RBYJ8JS54DCEJHEKD0M6E9
 - type: req
-- status: open
+- status: doing
 - parent: REQ-01M7JHSEZVMYB4XHEN32V7V6HJ
+- verify: apps/emulator-lift/tests/lift_gpr_live_flush.cpp#lift-gpr-live-flush
 - tags: [emulator-lift, aot, perf, codegen, ssa]
 
 ## 一句话
 
-把 translated component 内部的 GPR 状态，从当前“**每个 basic block 出口 flush 到 `%st`、下个 block 再 reload**”的模型，逐步改成**可跨直连 CFG 边传递的 SSA/host-register 状态**；同步加入 **GPR live-out / successor live-in 驱动的 selective flush**，并逐步细化 `%st`/`%cpu`/`%mem` 与 helper 的 alias / memory-effect contract，让 LLVM 能保留更多跨块 forwarding。多入口、dispatcher、shim、SEH、callback、间接控制流一律保留保守 materialization。
+把 translated component 内部的 GPR 状态，从「每个 basic block 出口 flush 到 `%st`、下个 block 再 reload」改成按需传递；并把可省的物化按数据逐段收掉。多入口、dispatcher、shim、SEH、callback、间接控制流一律保留保守 materialization。
 
-## 现状（实施前基线，2026-12-01）
+## 现状（2026-12-01 实测基线）
 
 - 每个 `lift_cc_*` 是 component 级 host 函数；`%st` 是 guest GPR 文件（`cpu_.r[0]` 别名）。
-- `reg_cache_` 是**块内**缓存；每个 `bb_` 开头 `invalidateRegs()`；块出口 `flushRegs()` 写**全部 dirty** GPR；宿主调用/`ret i32` 前也 flush。
-- 没有 GPR liveness：dirty 但后继不读的槽仍会 store；EFLAGS 已有 `computeFlagsLiveness` + 位级 `materialize`，是唯一已做 liveness 的状态。
-- 已见的量级：4122E0 的 `%st` IR store/load 约 600–700 级，native 仍保留约 500–660；跨控制转移 reload 保活约 396 条；LLVM 只转发掉约 56 条（约 8% load / 20% store）。用 entry-kill/live_in 模型估算：内部边上约 **25,425 条 store（13.9% 的 `%st` store）**是目标 live_in 不含该槽的可省项——**尚未实现**。
-- 直连边（同 component `br`）仍然 flush + 下一块 reload；没有跨块 SSA/phi；`tail call`/host call 是控制边，不是状态边。
+- 全量 `repo:apps/emulator-lift/src/aot` 的生成物（8 份 `.ll`）：`%st` store **188,029** / load **174,378**；
+  按出口 store：br→非case 18,431 · br→case 166 · jcc 36,006 / 4,279 · `ret i32 <const>` 57,215 ·
+  `ret i32 %t` 32,827 · 宿主调用前 39,103。
+- ★ **正文旧前提（store 296,036 / load 262,302 / dead-store 25,425 = 13.9%）不可复现**，
+  实测模型只有 2,382（保守）/ 3,166（精确）；证据与命令见 `repo:docs/03-emulator/aot-gpr-ssa-evaluation.md` §1。
+- 直连边（同 component `br`）仍 flush + 下一块 reload；没有跨块 SSA/phi。
 
-## 任务（分阶段，先测量后扩展）
+## 阶段 1 · selective flush（**已实现，opt-in 缺省 OFF**）
 
-### 阶段 0 · 基线与度量（先做）
+`--gpr-live-flush` / `LIFT_AOT_GPR_LIVE_FLUSH`：按目标块 GPR `live_in` 过滤块出口回填；
+11 条否定清单（派发入口集 / switch case / 宿主调用 / 两种 `ret` / 间接控制流 / SEH / shim 续延 / 块中途停机）一律全量；
+jcc 取两臂交集；partial 8/16 位写算 read。生成期硬检查兜底（被跳过的 `(edge,slot)` 目标首访问必须是 store）。
 
-对**热点 component**（至少 `4122E0`、`42C5E0` 家族、`401080`、`48B4FC`，可按最新 profile 调整）和**真实高计算帧**（REIGN ⑤ / FELLOW 切换）记录：
-- block transition 次数、GPR flush store / reload load 次数；
-- dispatcher round-trip（`iter` / `ret i32` 出口）次数；
-- retired instructions、cycles、IPC（可用 `perf stat` / `instruments` / 现有 profile；平台差异要注明）；
-- 同一帧的 `insns` 指纹（guest 工作量不变）。
-基线读数落 docs 或需求单正文（命令 + 读数 + 日期 + 平台），⛔ 不拿静态计数冒充动态收益。
+读数（mac arm64 / RelWithDebInfo / split8-O2-lto-abi）：store **188,029 → 184,018（−4,011，−2.13%）**、
+`__text` −19,104 B（−0.134%）、lift `[x19]` store 槽 53,689 → 52,218；OFF 逐字节 8/8 同。
+⇒ 静态上界 ≈1.3–1.7% store、native ≈0.05%，**不能以墙钟为 Gate**。
 
-### 阶段 1 · selective flush（低风险先落）
+## 阶段 2 · 跨边保 SSA → **已拆到 `REQ-01M8RK24WM5Y6DS3HPT0Q3QN2X`**
 
-- 对**已知直连 CFG 边**（同 component `br`，先单前驱/单后继，再推广到多前驱）计算 successor `live_in`；块出口只 flush `dirty ∩ live_out`。
-- 目标：先消除已确认的 dead store（阶段 0 的 25,425 条量级）；不改变任何 guest 可见语义。
-- 保守边界：多入口/`switch` case 目标、dispatcher 入口、宿主调用前、`ret i32`、SEH、callback、间接控制流、shim 一律**仍全量 materialize**；先不碰这些路径。
-- 先 opt-in（`--gpr-live-flush` 或等价开关，缺省 OFF）；OFF 时 8 份 `.ll` 逐字节不变；先统计不发射也行。
+普查（`region_census.py`，只读 IR）显示：单入口 region 覆盖 **99.64%** 的 guest 块，
+region 内 SSA 的模型收益 **50,223 次访问（13.86%）**，其中 **load −46,742（26.80%）**、store −16,327（8.68%）——
+是阶段 1 的 8.2×，且「内部边 join 只占 28%」。⇒ 阶段 2 的一般形态（含 phi）并入那一单，不在本单重复。
 
-### 阶段 2 · 跨直连边保留 SSA/host-register
+## 阶段 3 · alias / memory-effect contract（未开始，风险最高）
 
-- 对**单前驱 + 单后继 + 目标不是 entry/switch case**的直连边，保留 `reg_cache_`（不清空、不 flush），让值以 SSA 形式跨过 `br`；有 join/多前驱时用 `phi` 或保守 materialize。
-- 只覆盖直连 CFG 边；**不**先动跨 component call/tail-call、dispatcher-entry specialization、间接控制流。
-- 入口仍可被 dispatcher 直接从中间进入：只有“该块不是任何 entry、且该边是唯一前驱”的边才允许保留；判据必须可静态复核。
+细化 `%st` / `%cpu` / `%mem` 与 `lift_tick` / `lift_dyn` / `lift_note_write` / shim 的别名与 memory-effect：
+`%st` 是 `%cpu` 的内部别名，⛔ 不能对两者都加 `noalias`；先证明「某 helper 不读/不写哪些槽」再缩窄。
+目标：让 LLVM 在 helper 调用周围保留更多跨块 forwarding。任何 contract 必须有反例测试/守卫。
 
-### 阶段 3 · alias / memory-effect contract（风险最高，单独评估）
+## 阶段 4 · 按数据决定是否扩展
 
-- 逐步细化 `%st` / `%cpu` / `%mem` 与 `lift_tick` / `lift_dyn` / `lift_note_write` / shim / `lift_one` 的 alias 与 memory-effect：
-  - `%st` 是 `%cpu` 的内部别名，不能简单对两者都加 `noalias`；
-  - 先证明“某 helper 不读/不写哪些槽”，再缩窄其 effect；⛔ 不靠猜测加 `noalias`/`alias.scope`。
-- 目标：让 LLVM 能在 helper 调用周围保留更多跨块 forwarding；任何 contract 必须有反例测试/守卫。
-
-### 阶段 4 · 按数据决定是否扩展
-
-只有阶段 0–3 的 cycles/IPC/retired 读数证明有收益时，才评估：
-- 跨 component 的 call/tail-call 状态传递；
-- dispatcher-entry specialization（已知入口的薄入口）；
-- 多入口块的 phi/状态缓存。
-⛔ 不在本单默认做；先看数据。
+已测到的派发构成（`attribution.md`，静态站点）：回派发器 **22,207** = ret 4,762 + call 16,049 + jmp 1,396；
+其中 **66.2% 来自「自身能过 S7 判据、只因调用图传染降级」的单元**（2,184 个，最长链 8 层，
+单个 `004BEDC0` 毒化 240 个）。设计复审判定：传染条款可删（保留发射器按站点的 `structuredRoot(owner)`），
+模型 +10,387 个宿主 call —— 见 `REQ-01M8N2437D0YK0S3YMR0PCQCSP` 的后续与新增单。
+⇒ 跨 component 的状态传递 / dispatcher-entry specialization 仍待阶段 3 之后的数据。
 
 ## 判据 / 守卫
 
-- 语义：`exit` / `frames` / `stop @ EA` / arena 三元组 / `table misses` 逐位相同；`lift-ops-diff` / AOT 语义用例 / `pnpm test` / `pnpm verify` 全绿。
-- 形状：`%st` store/load 的静态计数、native `ldr/str [x19]` 计数、`__text`/objdump 指令数；阶段 1 要求 store 有明确下降，阶段 2 要求跨边 reload 下降。
-- 每个阶段一个 opt-in 开关；OFF 逐字节不变；先红后绿（改动前该守卫红）。
-- 多入口/SEH/callback/间接/shim 的 conservative path 必须有专门用例，证明它们仍全量 materialize。
-- 性能读数只在 release、干净机器、交错 A/B、≥3 对、中位数；mac/win 分开记，⛔ 不跨平台搬绝对 ms。
+- 语义：`exit` / `frames` / `stop @ EA` / arena 三元组 / `table misses` 逐位相同；
+  slow-frame ④ `insns` 极差 ≤0.01%（基线 0.00024%）。
+- 形状：`%st` store/load 静态计数、native `[x19]` 槽计数、`__text`；OFF 逐字节不变。
+- 每个阶段一个 opt-in 开关；先红后绿；`mutate-check` 每条点名机制（⛔ 不断言当前数字）。
+- 性能读数只在 release、交错 A/B、≥3 对、中位数；本机墙钟 <5% 不可分辨（loadavg 中位 6.5，≤3 的采样 0/56）。
 
 ## 未做 / 不在本单
 
-- 不先做跨 component call/tail-call 的状态传递（阶段 4 才评估）。
-- 不做 per-EA 特判；不做“所有块都不清缓存”的全局改动。
-- 不替 `%st`/`%cpu` 的别名关系下未经证明的 `noalias`。
-- 不把阶段 1 的 dead store 模型量（25,425）当成已实现收益。
+- 跨 component call/tail-call 的状态传递（阶段 4 才评估）。
+- per-EA 特判；「所有块都不清缓存」的全局改动。
+- 未经证明的 `noalias` / `alias.scope`。
+- ⛔ 不把 25,425 当已实现收益（不可复现）。
