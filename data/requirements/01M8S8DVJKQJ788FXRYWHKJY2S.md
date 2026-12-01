@@ -50,7 +50,8 @@ macOS 打成**非沙盒 `.app`**（资源目录与 win 同构，**app 不自包�
 | 隐式依赖盘点 + 初步设计 | ✅ 定稿 | `docs/03-emulator/release-packaging.md` |
 | win exe 的 RC 图标 + VERSIONINFO | 做中 | `apps/emulator-lift/assets/win/**` + CMake `WIN32` 段 |
 | 配置文件（格式/位置/优先级） | 设计已出，实施未做 | 同文档 §4；⛔ 缺省档待裁（§7-8） |
-| native 设置界面 | 设计已出（结论：主程序内嵌 SDL 对话框） | 同文档 §4 |
+| native 设置界面 | 设计已出（三段式；结论：SDL 自绘，不引库） | 同文档 §4 |
+| **两个 target**：CLI + GUI（共享 core，GUI 启动即弹配置界面） | 已裁决，实施未做 | 子单 `REQ-01M8S9WE3C9C5GHNPNBVF2E9MX` |
 | native 配置界面的**组件库选型** | 评估中 | 用户口径：不要 Qt 式渲染一致性，预期 wxWidgets 风格（用系统原生控件）；只做配置界面够不够是评估点 |
 | **插件标准配置 schema** → 配置界面动态表单 | 评估中 | 用户设想：VSCode 风格（标准配置定义 schema 交给配置界面；插件自有配置=内部变量）；本仓已有 `settings.schema` 域 + JS 覆盖层渲染，评估是否小步快跑 |
 | mac `.app` 布局 / Info.plist / icns | 设计已出，实施未做 | 同文档 §3 |
