@@ -265,7 +265,7 @@ cd /Users/nekosu/Documents/Projects/amayui-re && python3 .tmp/aot-gpr-ssa/native
 热泵 `004BBAB0` 经 `004B60C0` 被传染；`00412290`（主循环）可结构化，只有 2 call + 1 jmp 派发。
 `[模型]` 只解除传染 = 14,788 个出口（66.6%）变宿主 `call`。
 
-## 8. call / ret 边界的物化上限（**已否决，不要重做**）
+## 8. call / ret 边界的物化上限（阶段 1b 的排期依据）
 
 > 复现：`python3 .tmp/aot-gpr-ssa/entry-livein/analyze.py`（exit 0，~8 s）+ 报告 `entry-livein.md`。
 
@@ -280,7 +280,9 @@ cd /Users/nekosu/Documents/Projects/amayui-re && python3 .tmp/aot-gpr-ssa/native
 - `ret i32 %t` 侧 31,174 条 GPR store：即便按"该函数所有静态调用者的 resume 之并"算，上限也只有 **2,719（8.7%）**，
   且返回目标运行期决定、`s7_esc` 可透传任意 EA ⇒ **不可直接用**。
 
-⇒ 结论：**不做** call/ret 边界的物化收紧；这一段的上限在 2% 量级，而 ABI 版本会破坏 `this`。
+⇒ 结论：**做**阶段 1b，但只做安全子集——公式 `dirty ∩ (live_in(callee 入口) ∪ live_in(resume))`，
+`live_in` 一律从目标块自己的代码算（⛔ 不用 ABI 假设，ABI 版会破坏 `this`）；`lift_dyn` / shim / `ret i32 %t`
+/ 间接控制流 / `lift_one` 仍 ALL。模型上界 3,200 条（1.70%）；`ret` 侧（上限 2,719）目标运行期决定，暂不做。
 
 ## 9. 与其它文档的关系
 
