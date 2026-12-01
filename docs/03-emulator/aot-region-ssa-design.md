@@ -12,6 +12,9 @@
 > `rg -n '^void FnEmit::emitBlock' …` → `:6616`；另两条**非定义行**：`rg -n 'flushBlockExit\(\{target, fall\}' …` → `:3054` ·
 > `rg -n 'flushBlockExit\(\{ea\}' …` → `:2840`。落盘时这 5 条全部命中（任务正文给的 6 个符号行号在 HEAD 上也都对得上）。
 
+> ★ 本文引用的分析脚本已归档：`apps/emulator-lift/scripts/analysis/aot-gpr-analysis-2026-12.tar.gz`（解包后用，见同目录 README.md）。
+> 下文出现的 `.tmp/…` 是当时的工作路径（已不存在），按归档包里的同名脚本重跑。
+
 ## 1. 目标与形状
 
 ### 1.1 一句话

@@ -8,6 +8,9 @@
 > ⛔ **以下都是读数，不是断言。** 每个数字都追到一条可重跑的命令（§6）；标 `[模型]` 的是"按该判据过滤会少发多少"，
 > **不是已实现收益**。`.tmp/` 是 gitignored 临时区：脚本 / 日志 / 冻结二进制都不是入库件。
 
+> ★ 本文引用的分析脚本已归档：`apps/emulator-lift/scripts/analysis/aot-gpr-analysis-2026-12.tar.gz`（解包后用，见同目录 README.md）。
+> 下文出现的 `.tmp/…` 是当时的工作路径（已不存在），按归档包里的同名脚本重跑。
+
 ## 1. 需求单原前提的订正（最重要的一节）
 
 > 口径：Darwin 25.3 arm64 · macos-arm64/RelWithDebInfo · `663ac67` · `split8-O2-lto-abi` · 2026-12-01。
@@ -51,7 +54,7 @@
 
 ```bash
 cd /Users/nekosu/Documents/Projects/amayui-re
-python3 .tmp/aot-gpr-ssa/ir_census.py   # 摘要 → stdout；明细 → summary.json / components.json / edges-*.csv
+python3 <解包后的 aot-gpr-analysis-2026-12>/ir_census.py   # 摘要 → stdout；明细 → summary.json / components.json / edges-*.csv
 ```
 
 | 量 | 读数 |
@@ -114,7 +117,7 @@ python3 .tmp/aot-gpr-ssa/ir_census.py   # 摘要 → stdout；明细 → summary
 cd /Users/nekosu/Documents/Projects/amayui-re/apps/emulator-lift/out
 /opt/homebrew/opt/llvm/bin/llvm-size -m emulator-lift-aot | grep 'Section __text'
 /opt/homebrew/opt/llvm/bin/llvm-objdump -d --no-show-raw-insn emulator-lift-aot > /Users/nekosu/Documents/Projects/amayui-re/.tmp/aot-gpr-ssa/native.txt
-cd /Users/nekosu/Documents/Projects/amayui-re && python3 .tmp/aot-gpr-ssa/native_census.py
+cd /Users/nekosu/Documents/Projects/amayui-re && python3 <解包后的 aot-gpr-analysis-2026-12>/native_census.py
 ```
 
 | 量 | 读数 |
@@ -228,9 +231,9 @@ cmake --build --preset macos-arm64 && ctest --test-dir out          # S 里同�
 
 # ② 静态 / IR 普查（≈20 s：IR 扫描 5 s + objdump 8 s + native 解析 4 s）
 cd /Users/nekosu/Documents/Projects/amayui-re
-python3 .tmp/aot-gpr-ssa/ir_census.py
+python3 <解包后的 aot-gpr-analysis-2026-12>/ir_census.py
 ( cd apps/emulator-lift/out && /opt/homebrew/opt/llvm/bin/llvm-objdump -d --no-show-raw-insn emulator-lift-aot > /Users/nekosu/Documents/Projects/amayui-re/.tmp/aot-gpr-ssa/native.txt )
-cd /Users/nekosu/Documents/Projects/amayui-re && python3 .tmp/aot-gpr-ssa/native_census.py
+cd /Users/nekosu/Documents/Projects/amayui-re && python3 <解包后的 aot-gpr-analysis-2026-12>/native_census.py
 
 # ③ 动态：命令与抓数脚本全在 D §8（run-reign-t.sh / run-fellow-t.sh / collect.py），本文件不复述
 ```
@@ -267,7 +270,7 @@ cd /Users/nekosu/Documents/Projects/amayui-re && python3 .tmp/aot-gpr-ssa/native
 
 ## 8. call / ret 边界的物化上限（阶段 1b 的排期依据）
 
-> 复现：`python3 .tmp/aot-gpr-ssa/entry-livein/analyze.py`（exit 0，~8 s）+ 报告 `entry-livein.md`。
+> 复现：`python3 <解包后的 aot-gpr-analysis-2026-12>/entry-livein/analyze.py`（exit 0，~8 s）+ 报告 `entry-livein.md`。
 
 - 16,049 个回派发器 call 站点（判据 = 完整 push 序列 + push 立即数 ∈ case 集，与 S7 头逐位相同）今天写 **52,959** 条 GPR store
   （在 `ret i32 <const>` 的 57,215 桶里，占 95.6%）。其中 **esp 29,001（54.8%）**——跨任何派发边界都必须物化。
