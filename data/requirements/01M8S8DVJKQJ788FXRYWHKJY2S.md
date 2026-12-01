@@ -49,7 +49,7 @@ macOS 打成**非沙盒 `.app`**（资源目录与 win 同构，**app 不自包�
 |---|---|---|
 | 隐式依赖盘点 + 初步设计 | ✅ 定稿 | `docs/03-emulator/release-packaging.md` |
 | win exe 的 RC 图标 + VERSIONINFO | 做中 | `apps/emulator-lift/assets/win/**` + CMake `WIN32` 段 |
-| 配置文件（格式/位置/优先级） | 设计已出，实施未做 | 同文档 §4；⛔ 缺省档待裁（§7-8） |
+| 配置文件（格式/位置/优先级） | 设计已出，实施未做 | 同文档 §4；缺省 `appdata = custom`（父级裁决：`install` 会让插件配置失效且直接写游戏目录） |
 | native 设置界面 | 设计已出（三段式；结论：SDL 自绘，不引库） | 同文档 §4 |
 | **两个 target**：CLI + GUI（共享 core，GUI 启动即弹配置界面） | 已裁决，实施未做 | 子单 `REQ-01M8S9WE3C9C5GHNPNBVF2E9MX` |
 | native 配置界面的**组件库选型** | 评估中 | 用户口径：不要 Qt 式渲染一致性，预期 wxWidgets 风格（用系统原生控件）；只做配置界面够不够是评估点 |
