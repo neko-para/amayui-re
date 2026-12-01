@@ -28,6 +28,8 @@
    退出码映射 · `--user-run` 锁的建立与释放（`aot_main.cpp:440` 一带）。
 2. **GUI target**：新 main + 配置界面（`docs/03-emulator/release-packaging.md` §4 的三段式：载入校验 → 自绘模态小窗 → 引库判据）。
    配置与界面**只在 GUI target**；CLI target ⛔ 不读配置、⛔ 不弹窗。
+   ★ 资源根 = `distRoot()`：win = exe 目录；mac = `.app` 的**父目录**（分发形态是"一个目录的 zip"，`.app` 只装最小静态件）；
+   ⛔ 不把数据放 `Contents/Resources/`。`.app` 单独被拖走（丢了兄弟目录）⇒ 响亮报错"包不完整"。
 3. **CI 覆盖**：至少一条 CTest 跑 GUI target 的**非交互**分支（`--no-ui` 或等价），断言 exit 码 + 一行 stdout。⛔ 不靠人工点击。
 4. **共享不变量**：`--help` / 未知参数 / `--user-run` 锁 / 退出码映射必须走**同一份 core**（⛔ 不许 GUI 再抄一遍）；
    `--present` / `--audio` 等 dev 参数只在 CLI 有意义，GUI 从配置读。
