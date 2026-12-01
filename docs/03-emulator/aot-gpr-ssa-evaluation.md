@@ -292,3 +292,30 @@ cd /Users/nekosu/Documents/Projects/amayui-re && python3 .tmp/aot-gpr-ssa/native
 - `aot-lto-evaluation.md`：native 侧口径（`__text` / 站点 / `[x19]` 怎么数，以及 LTO 在本形状已内联掉什么）—— §2 的 native 读数与它同源。
 - `aot-alloca-evaluation.md`：同类量级的先例 —— `%st` 通道改造的 native 收益在 1% 量级，且抽样会给出假象；用来读 §1 的 0.05% 天花板。
 - `aot-region-ssa-design.md`：**region 内 SSA 第一级的实施契约**（判据 / 快照形状 / 守卫 / Gate / 未做）—— "怎么做"看它，"测到过什么"看本文。
+
+## 10. region A 落地后的读数（2026-12-01）
+
+> 口径同 §2（`split8-O2-lto-abi` / mac arm64）。`--gpr-ssa`（缺省 OFF）；实施契约见
+> `docs/03-emulator/aot-region-ssa-design.md`。
+> 复现：`cmake --preset macos-arm64 -DLIFT_AOT_GPR_SSA=ON && cmake --build --preset macos-arm64`，再用
+> `ir_census.py` / `native_census.py` 数；OFF 档跑同两条。**同一源码快照**的 ON/OFF 二进制各存一份再比。
+
+| 量 | OFF | ON | 差 |
+|---|---:|---:|---:|
+| `%st` load | 174,378 | **146,459** | **−27,919（−16.01%）** |
+| `%st` store | 188,029 | **188,029** | **0** |
+| `__text` | 14,782,572 | 14,715,920 | −66,652（−0.451%） |
+| lift 指令 | 2,358,984 | 2,342,321 | −16,663（−0.706%） |
+| lift `[x19]` load 槽 | 96,560 | 87,120 | −9,440（−9.78%） |
+| lift `[x19]` store 槽 | 98,333 | 98,513 | +180（分配副作用，仅记读数） |
+
+2×2（两开关正交）：S0A0 `174,378/188,029` · S0A1 `146,459/188,029` · S1A0 `174,378/184,018` · S1A1 `146,459/184,018`
+（前数 = load，后数 = store；S=阶段 1 `--gpr-live-flush`，A=region A）。`S1A1` 与 `S0A1` 摘掉 `%st` store 行后
+10,980 个函数逐字节相同。
+
+语义指纹：REIGN `move`/`place` 窗 `insns` 极差 0.000097% / 0.000030%，slow-frame ④ **0.000091%**；
+FELLOW 6 窗 **0.00133–0.00137%**；六项（`exit`/`frames`/`stop`/`arena`/`table misses`）逐位同。
+⛔ 总 run `insns` 有 0.06–0.32% 抖动（§12.6 不作判据，只有窗口/慢帧是）。
+
+**为什么只省 load**：`flushFree(P)` 要求 Q 单前驱 ⇒ 39,461 个唯一后继块里 62.6% 的唯一后继是派发入口、
+34.8% 是 join（都是语义必需 deny）⇒ 只剩 48 块 / 49 条 store。store 侧收益归 join/phi（B 级，未做）。
