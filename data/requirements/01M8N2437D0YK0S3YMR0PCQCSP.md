@@ -2,9 +2,14 @@
 
 - id: REQ-01M8N2437D0YK0S3YMR0PCQCSP
 - type: req
-- status: open
+- status: dropped
 - parent: REQ-01M7JHSEZVMYB4XHEN32V7V6HJ
+- dropped_reason: 字面做法被证伪（caller 宿主帧本来就在；改 lift_dyn 收益 0、最坏栈更深）；重定义 X 实测只降 0.081% 已回滚；链尾归因转 REQ-01M8QPTWQQGKQ9RR3C3A5N1N6Z
 - tags: [aot, lift, s7]
+
+## 裁决（2026-12-01）
+
+字面做法**被证伪**：`lift_dyn` 的 caller 帧今天本来就在（调用点是普通 `call`），改它 S7 判定不变、派发收益 0、`/STACK` 更紧。重定义版 X（运行期 ESP 守卫）实测只降 0.081% 后回滚（实现 `19bb8f4` / 回滚 `dca7cc3`）。链尾归因与后续见 `REQ-01M8QPTWQQGKQ9RR3C3A5N1N6Z`。
 
 ## 一句话
 
