@@ -1097,12 +1097,6 @@
       "kind": "asset",
       "role": "rebuild",
       "storage": "git",
-      "origin": [
-        {
-          "root": "oldRepo",
-          "path": "install/"
-        }
-      ],
       "derivedFrom": [
         {
           "ref": "translation/translated",
