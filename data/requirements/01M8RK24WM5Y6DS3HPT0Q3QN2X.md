@@ -66,11 +66,13 @@
 - `div/idiv` 的 `#DE` 中途停机与串操作的 `postdef` 污染（Phase 0.5 的待核，见 `REQ-01M8SA66SSZ2CJN5Y695D89ZCE` 报告）。
 - ⛔ 按 EA 特判；⛔ 用墙钟当 Gate（win32 本机需 ≥5 对交错才能判，见 `.tmp/win-baseline/measure.md`）。
 
-## Phase 1（单前驱）· 现状（2026-12-02）
+## Phase 1（单前驱 store 删除）· 现状（2026-12-02，待复审/未进库）
 
-- 首版实现**未进库**：`single` 影子档 2,831 是"源侧可抑制"，实际净删 **1,725**（+0 新增）；差额是 `deny-carry`（值在目标侧仍 live ⇒ 只删不增做不到）。
-- 复审抓到 **blocker**：clean seed 撞上 `invalidateRegs` 类（div / mem-shift / shld / cmpxchg / SSE-align / 非 rep 串）与 div `#DE`
-  ⇒ 被删的 store 既不在内存也不在出口快照，后继 `load %st` 读旧值（**静默错**）。真实闭包 7 处（`bb_453B7C/s0` 等）。
-  修法：`free` 的链条件改成 `exit_cache(t,s)`（`obs_kill ? postdef : (avail|def)`），并把 div `#DE` 纳入 `esc`；补对应夹具。
-- **`S1 ⊆ B` 是错的**（此前的模型断言）：Phase 1 的 1,725 与 S1 的 4,011 只交 **440** ⇒ `S1B1 == S0B1` 对 Phase 1 不成立
-  （S1 是 block-exit live_in 判据、B 是 region-exit 判据，两个池不同）。这条只在**完整 B（含 join）**上才有意义。
+- **实测净删除 = 1,745（added 0）**；`deny-join 12,755` · `deny-carry 1,171`；影子档 `single 2,781`（B OFF 口径）。
+  ★ 影子档的 `single` 是"**源侧可抑制**"，不等于净删除：差额是"目标侧仍 live、出口缓存留不住"的槽 ⇒ 不落 phi / 只删不增时只能搬 store（净 0）。
+- **复审抓到并已修的 blocker**：clean seed 撞 `invalidateRegs` 类（div / mem-shift / shld / cmpxchg / SSE-align / 非 rep 串）与 div `#DE`
+  ⇒ 被删 store 既不在内存也不在出口快照 ⇒ 后继 `load %st` 读旧值（静默错；真实闭包 7 处，`bb_453B7C/s0` 等）。
+  修法：`free` 链条件加 `exit_cache(t,s)`（`stopped_mid ? 0 : (obs_kill ? postdef : (avail|def))`，与 `avail` 同口径）+ `Div/Idiv` 进 `esc`；
+  夹具 4 条修前红（`#12/#13/#14/#15`）。
+- **「`S1 ⊆ B`」是错的**：Phase 1 的 1,745 与 S1 的 4,011 只交 **463**（并集 5,293）⇒ `S1B1 == S0B1` 只在**合成夹具**成立，
+  真实闭包 8/8 不同。那两条断言已退役；只在**完整 B（含 join）**上才可能成立。
