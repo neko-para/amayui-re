@@ -217,11 +217,12 @@ A 的结构性前提 = **guest 块图对"非入口 Q"是完整的**：`x87p_*` /
    `__text` **不作唯一 Gate**：主 Gate = IR 的 load/store 删除量；native 只作"不退化"检查（`__text` 不增加 >0.05% 且 `[x19]` load 槽下降）。⛔ 不用墙钟当判据（AGENTS §12.6）。
 
    ★ **B 级实测（2026-12-02 / win32 / `split8-O2-lto-abi`，影子档 `--gpr-ssa-join-stats`，零 IR 改动：S0 与 S1 两条路上 8 份 `.ll` 带/不带 stats 逐份 sha256 相同）**：
-   `would-skip-total` **9,832**（5.23%）· `over-s1` **5,821**（3.10%）· 单前驱 1,716 · join 8,116 · `deny-reload` **3,511**；
-   逐桶守恒 `9,832 + 8 + 123,721 + 3,511 = 137,072`；S1 的 4,011 独立吻合（188,029−184,018；S1 档 `s1-mask-mismatch=0`）。
-   ⇒ 落在上表 store 区间**中间偏上**，不是模型乐观值。与模型（13,585 / 8,761）差 −27.6%，来自 def 口径：
-   `gprRWOf.write` 是"确定整写"的**欠近似**（`push`/`pop`/ALU/串操作/`div` 的 GPR 目的不算 def，`deny-reload` 也从 2,481 升到 3,511）
-   ⇒ 实测是安全数字、模型是乐观上界；追这个差见 `REQ-01M8SA66SSZ2CJN5Y695D89ZCE`。
+   分母 = `exit-gpr-stores` **137,072**。**Phase 0.5（def 加严）后**：`would-skip` **14,517**（10.6%）· `over-s1` **10,506** ·
+   单前驱 2,831 · join 11,686 · `deny-reload` 5,007 · `deny-esc` 117,540；逐桶守恒 `14,517 + 8 + 117,540 + 5,007 = 137,072`；
+   S1 的 4,011 独立吻合（188,029−184,018）。⇒ **Gate 0（`over-s1 ≥ 6,500`）通过**（161.6%）。
+   ★ 本表的产物是**实现的池**，与 `region_b_model.mjs` 的模型口径（region 支配切分 + 它自己的 def/deny 集）**不嵌套** ⇒
+   「total ≤ 13,585」不再是断言（模型值只作量级参考）；判据改为逐桶守恒 + `already-s1 == 实测 S1`。
+   历史：def 加严前该池只有 9,832 / 5,821，差的主因是 `gprRWOf.write` 的欠近似（`REQ-01M8SA66SSZ2CJN5Y695D89ZCE`，已收口）。
 5. **不到模型一半时的定位顺序**（看第 1 条输出的 `denied:` 桶，⛔ 不要先改判据凑数）：① `denied: multi-pred` 大 ⇒ 标签级单前驱 ≠ GenBlock 单前驱（块内 `br` / `s7_ok` / `x87p_cont` 各自算成入口），是**模型口径宽**、不是实现窄；② `denied: order` 大 ⇒ 后向边，A 拿不到，记读数不做例外；③ `denied: stopped` / `unreachable` 大 ⇒ 合理保守；④ `seed-lost: barrier` / `internal-invalidate` 大 ⇒ 块太大、一进门就宿主调用，A 治不了；⑤ `would-skip-loads` 高但实际删除低 ⇒ **实现 bug**（seed 没恢复 / 第二次 flush 没抑制），先看 `S0A1` 的规范化 diff 有没有新增 store；⑥ store 到不了 2.7k ⇒ 先确认 `flushFree` 没被误缩成"整链"（传递是逐边的），再确认 `stopped_mid` 没挡太多块。
 
 ## 6. 怎么查 / 怎么改
