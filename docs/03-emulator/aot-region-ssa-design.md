@@ -223,6 +223,15 @@ A 的结构性前提 = **guest 块图对"非入口 Q"是完整的**：`x87p_*` /
    ★ 本表的产物是**实现的池**，与 `region_b_model.mjs` 的模型口径（region 支配切分 + 它自己的 def/deny 集）**不嵌套** ⇒
    「total ≤ 13,585」不再是断言（模型值只作量级参考）；判据改为逐桶守恒 + `already-s1 == 实测 S1`。
    历史：def 加严前该池只有 9,832 / 5,821，差的主因是 `gprRWOf.write` 的欠近似（`REQ-01M8SA66SSZ2CJN5Y695D89ZCE`，已收口）。
+
+   ★ **Phase 1（单前驱发射）已落地（2026-12-02，`--gpr-ssa-join` 缺省 OFF、硬依赖 `--gpr-ssa`）**：净删 **1,745** 条 store（`added 0`）· `deny-join 12,700` · `deny-carry 1,159`；`ctest` **156/156**。
+   ⚠ **影子档的 `single` 不是净删除**：它是"源侧可抑制"，差额是"目标侧仍 live、出口缓存留不住"的槽 —— 不落 phi / 只删不增时只能搬 store（净 0）。⛔ 不要拿它当 Gate。
+
+   ★ **观察面必须从 emitter 派生（Phase 1 三轮复审的教训）**：`gprSiteOf` 手写镜像 emitter 会持续漏站点，每漏一处都是**静默错**
+   （第一轮 div/`invalidateRegs` · 第二轮 `cmpxchg`/`shl [mem],cl` 的"kill 之后先读后写" · 第三轮 SSE `movdqa/movaps` 在 `invalidateRegs()` 之后重算 EA）。
+   现在做成一张表：`insnInvalidatesRegs` / `insnStopsMidBlock` / `insnHostCall` / `isObservationPoint`，`gprSiteOf` 只做表→site 映射、`esc` 只从它取。
+   ⇒ **新增任何 `invalidateRegs()`/`lift_stop` 站点都必须同步改这张表**，并由 CTest `lift-gpr-ssa-join` 的"观察面核对"夹具（13 个最小形状）兜住。
+   ⚠ 两条曾被写进契约的断言**退役**：`actual == 影子档 single`（源侧 ≠ 净）· `S1B1 == S0B1`（S1 与 B 只交 463、并集 5,293 ⇒「S1 ⊆ B」是错的）。
 5. **不到模型一半时的定位顺序**（看第 1 条输出的 `denied:` 桶，⛔ 不要先改判据凑数）：① `denied: multi-pred` 大 ⇒ 标签级单前驱 ≠ GenBlock 单前驱（块内 `br` / `s7_ok` / `x87p_cont` 各自算成入口），是**模型口径宽**、不是实现窄；② `denied: order` 大 ⇒ 后向边，A 拿不到，记读数不做例外；③ `denied: stopped` / `unreachable` 大 ⇒ 合理保守；④ `seed-lost: barrier` / `internal-invalidate` 大 ⇒ 块太大、一进门就宿主调用，A 治不了；⑤ `would-skip-loads` 高但实际删除低 ⇒ **实现 bug**（seed 没恢复 / 第二次 flush 没抑制），先看 `S0A1` 的规范化 diff 有没有新增 store；⑥ store 到不了 2.7k ⇒ 先确认 `flushFree` 没被误缩成"整链"（传递是逐边的），再确认 `stopped_mid` 没挡太多块。
 
 ## 6. 怎么查 / 怎么改
