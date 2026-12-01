@@ -237,10 +237,10 @@
   },
   "$1$OFINIT.BIN": {
    "baseSha": "44aa521713e3de94fe190ce065b5067bbbab60d962e8a7d7f7eb59c054c90091",
-   "resultSha": "d33c6db443e13caf63cb37ece2559d99138dce9be9a57ad8defa2e565c266ed8",
+   "resultSha": "3cd2b197197f64b06be3ae872ff06ecb8b26df66568f16bf0f8356c671674ae4",
    "ops": [
     {"op":"replace-line","i":5,"sha8":"d7a46271","line":"set-string (global-string 1ee08) \"【装备连携：歪精灵】\""},
-    {"op":"replace-line","i":6,"sha8":"c2c1c535","line":"set-string (global-string 1ee09) \"　歪精域精灵们的款式　附加『隐匿Ⅲ』技能\""}
+    {"op":"replace-line","i":6,"sha8":"c2c1c535","line":"set-string (global-string 1ee09) \"　歪精域精灵们的款式　赋予『隐匿Ⅲ』技能\""}
    ]
   },
   "$1$PLINIT.BIN": {
