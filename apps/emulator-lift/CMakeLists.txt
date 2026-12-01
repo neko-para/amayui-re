@@ -406,6 +406,66 @@ target_compile_definitions(emulator-lift-aot PRIVATE
     LIFT_ADV_OVERLAY_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../../dist/adv-overlay")
 
 # =====================================================================================
+# Win32 资源：真机图标 + VERSIONINFO（**可复用**；⛔ 不给测试可执行）
+# ★ 产品形态：**两个 target、共用同一批核心静态库** —— 现在的 CLI `emulator-lift-aot`
+#   （开发 / CTest 用）与将来的 GUI target（发行包入口，带 native 配置界面）。
+#   玩家看到的那个图标属于 **GUI target**（任务栏 / 资源管理器）⇒ 资源必须能原样挂上去，
+#   所以这里只提供 `lift_apply_win_resources(<target>)`，路径全部是绝对路径、与 target 名无关。
+# ★ 只对显式调用者生效：⛔ 不要传给 `lift-*` 测试可执行（会让 `out/tests/` 的产物与发行物混淆）。
+# ★ 为什么是 `.rc.in` + `configure_file`：版本号唯一真源 = 上面的 `project(... VERSION ...)`
+#   ⇒ 模板里 ⛔ 不写死第二份版本。生成物落构建目录（`out/assets/win/`，gitignored）。
+# ★ 为什么不引入任何编译 / 链接 flag：`LIFT_AOT_LTO` 的 configure 期断言只看 IR 的
+#   编译命令行（`-c -O2 [-flto]`）。这里只往 target 的 source 列表里加一个 RC 源，
+#   ⛔ 不动那些 flag、也不动 `/W4 /WX`。
+# ★ 增量：`CMAKE_CONFIGURE_DEPENDS` 让模板 / ico 变化触发 reconfigure；llvm-rc 不产
+#   依赖文件 ⇒ 用 `OBJECT_DEPENDS` 钉住 rc.obj 与 ico 的关系（换图标会重编 RC）。
+# =====================================================================================
+if(WIN32)
+    set(LIFT_WIN_ASSET_DIR "${CMAKE_CURRENT_SOURCE_DIR}/assets/win")
+    set(LIFT_WIN_RC_TEMPLATE "${LIFT_WIN_ASSET_DIR}/emulator.rc.in")
+    set(LIFT_WIN_ICO_SRC "${LIFT_WIN_ASSET_DIR}/amayui.ico")
+    # 生成物**不按 target 命名**：多个 target 共用同一份 .rc / .ico 拷贝。
+    set(LIFT_WIN_RC_DIR "${CMAKE_CURRENT_BINARY_DIR}/assets/win")
+    set(LIFT_WIN_RC "${LIFT_WIN_RC_DIR}/emulator.rc")
+    set(LIFT_WIN_ICO "${LIFT_WIN_RC_DIR}/amayui.ico")
+    # `.rc` 里的 `ICON "amayui.ico"` 由 RC 编译器按**它自己的工作目录**解析 ⇒ 把 ico 拷到 .rc 同目录。
+    # 这个列表就是"要挂到产品 target 上的 RC 源"；将来若加 manifest 之类，也追加在这里。
+    set(LIFT_WIN_RC_FILES "${LIFT_WIN_RC}")
+
+    if(NOT EXISTS "${LIFT_WIN_ICO_SRC}")
+        message(FATAL_ERROR "win32 resources: missing icon asset ${LIFT_WIN_ICO_SRC}")
+    endif()
+
+    # VERSIONINFO 的 FILEVERSION / PRODUCTVERSION 要 4 段数字 ⇒ 由 PROJECT_VERSION 拼。
+    set(LIFT_VERSION_QUAD "${PROJECT_VERSION_MAJOR},${PROJECT_VERSION_MINOR},${PROJECT_VERSION_PATCH},0")
+    set(LIFT_VERSION_STRING "${PROJECT_VERSION}")
+
+    configure_file("${LIFT_WIN_RC_TEMPLATE}" "${LIFT_WIN_RC}" @ONLY)
+    configure_file("${LIFT_WIN_ICO_SRC}" "${LIFT_WIN_ICO}" COPYONLY)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        "${LIFT_WIN_RC_TEMPLATE}" "${LIFT_WIN_ICO_SRC}")
+
+    # 把同一份 ICON + VERSIONINFO 挂到任意**产品** target：
+    #   lift_apply_win_resources(emulator-lift-aot)
+    #   lift_apply_win_resources(emulator-lift-gui)   # ← 将来的 GUI target（发行包入口）
+    # ⛔ 不要传给测试 target。必须在**本目录**里调用（路径变量是本目录作用域）。
+    function(lift_apply_win_resources target)
+        if(NOT TARGET "${target}")
+            message(FATAL_ERROR "lift_apply_win_resources: no such target: ${target}")
+        endif()
+        target_sources("${target}" PRIVATE ${LIFT_WIN_RC_FILES})
+        set_source_files_properties(${LIFT_WIN_RC_FILES} PROPERTIES OBJECT_DEPENDS "${LIFT_WIN_ICO}")
+        message(STATUS
+            "${target}: win32 resources = ${LIFT_WIN_RC_FILES} (ICON 1 + VERSIONINFO ${LIFT_VERSION_STRING})")
+    endfunction()
+
+    lift_apply_win_resources(emulator-lift-aot)
+
+    # ★ 将来的 GUI target（发行包入口）在这里接同一份资源；名字未定，先留注释：
+    # lift_apply_win_resources(emulator-lift-gui)
+endif()
+
+# =====================================================================================
 # Shape A · T1a：`emulator-lift-gen`（**构建期 host tool**）
 # ★ 只做"入口 EA 集合 + PE 字节 → `.ll`"：⛔ 不做 census、⛔ 不建 `closure.txt`、
 #   ⛔ 不把批量 IR 链进 AOT（那是 T1c）。
