@@ -2834,11 +2834,13 @@ add_test(NAME lift-s7-iat COMMAND lift-s7-iat)
 # =====================================================================================
 # S7 · **通用 no-ret 放宽**（REQ-01M8QYD56FME3SM4KWRCZMZV4X）：无 guest `ret` 的单元不要求 callee 全 structured
 # ★ 判据（红了意味着什么，详见 `tests/s7_noret.cpp` 头注）：
-#   ① **OFF（缺省）**：合成 F（无 guest `ret`，静态 call H/G）因 G 不可结构化被 `调用图传染` 降级
-#      —— F 在 `reason` 里、不在 `structured`，两个站点都 `call_sites_dispatch`（= 今天的行为）；
-#   ② **ON（`--noret-relax` 的语义，同一份二进制换参数）**：F 留在 `structured`，到 H 的站点
+#   ① **显式 OFF（`noret_relax=false`）**：合成 F（无 guest `ret`，静态 call H/G）因 G 不可结构化被
+#      `调用图传染` 降级 —— F 在 `reason` 里、不在 `structured`，两个站点都 `call_sites_dispatch`
+#      （= 放宽前的形状；`lift-gen --no-noret-relax` 走这一档）。
+#   ② **显式 ON（`noret_relax=true`；`lift-gen` 的缺省）**：F 留在 `structured`，到 H 的站点
 #      `call_sites_host`、到 G 的仍 `call_sites_dispatch`；自身不过的无-ret 单元仍不得进 `structured`；
-#   ③ 缺省参数 = OFF（`--noret-relax` 缺省 OFF 的机械判据）。
+#   ③ `analyzeStructure` 的**缺省参数 = `false`**（API 稳定性；⚠ 与 `lift-gen` 的 CLI 缺省 ON 是
+#      两件事，⛔ 不要为了翻 CLI 缺省去改 API 缺省）。
 #   ★ 判据被翻转 / 条件写反 ⇒ ①或②当场红（变异条目见 `tools/mutate-check.mjs` 的 `--match s7-noret`）。
 # ★ 夹具 = 合成的 `GenComponent`（3 个单元 / 3 条静态 call / 1 条 `ret`）：⛔ 不读 PE / `.lst` / clang，
 #   毫秒级；开关是**运行期**的（两档跑同一份 exe），所以这里不需要生成物 / 生成期读数。

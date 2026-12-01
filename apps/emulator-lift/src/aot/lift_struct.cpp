@@ -915,7 +915,7 @@ StructResult analyzeStructure(const std::vector<GenComponent>& comps,
     }
 
     // ---- ③ 传递闭包（fixpoint）：自身通过 && 所有 callee 都可结构化 ----
-    //   ★ 通用 no-ret 放宽（`noret_relax`，缺省 OFF = 与改动前逐字等价；开机 = `lift-gen --noret-relax`）：
+    //   ★ 通用 no-ret 放宽（`noret_relax`，`lift-gen` 缺省 ON；`--no-noret-relax` = 与改动前逐字等价）：
     //     单元里**一条 guest `ret` 都没有**（`unit_ret[root].has_ret == false`）⇒ 它永远不会把控制权
     //     交还给 guest caller ⇒ D53 的"caller 宿主帧没了 ⇒ 自己的 ret 不能落宿主 ret"前提不适用
     //     ⇒ 只要求 `selfOk`（`self_reason` 里没有它），**不**因 callee 传染而 erase。

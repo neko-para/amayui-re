@@ -116,7 +116,9 @@ struct StructResult {
 //   定义：OFF 那一侧连"查表"都不存在，传进来的模型不会被看。
 //
 // `noret_relax`（★ 通用 no-ret 放宽，REQ-01M8QYD56FME3SM4KWRCZMZV4X）：**运行期**开关
-//   （`lift-gen --noret-relax`；缺省 `false` = ③ 的式子逐字不变 ⇒ 8 份 `.ll` 逐字节相同）。
+//   （`lift-gen` 缺省 **ON**；回退面 = `--no-noret-relax` ⇒ ③ 的式子逐字不变、8 份 `.ll` 逐字节相同）。
+//   ⚠ 本 API 的**缺省参数仍是 `false`**（稳定性：既有直接调用方 / 夹具的语义不被静默改变；
+//     两档判据见 `tests/s7_noret.cpp` 的 ④）。`lift-gen` 的 CLI 缺省与它不同，这是有意的。
 //   语义：③ 的传递闭包里，`unit_ret[root].has_ret == false` 的单元**不要求 callee 全 structured**
 //   （只要求 `selfOk`，即 `self_reason` 里没有它）。理由：该单元没有 guest `ret` ⇒ 永远不会把
 //   控制权交还给 guest caller ⇒ D53 的"caller 宿主帧没了 ⇒ 自己的 ret 不能落宿主 ret"前提不适用。

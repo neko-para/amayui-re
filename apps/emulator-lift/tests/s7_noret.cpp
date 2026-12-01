@@ -1,18 +1,20 @@
 // emulator-lift · S7（D53）**通用 no-ret 放宽**的形状级守卫（CTest: lift-s7-noret）
 //
 // 红了意味着什么（判据）：
-//   ① **OFF（缺省）必须是今天的行为**：无 guest `ret` 的 F 因为 callee G 不可结构化而被
-//      `调用图传染` 降级 —— F 在 `reason` 里、不在 `structured` 里，F 的两个静态 call 站点
-//      都落 `call_sites_dispatch`。判据如果被**错翻**（把 no-ret 放宽无条件打开 / 条件写反）
-//      ⇒ 这一半当场红。
-//   ② **ON（`--noret-relax` 的语义）**：F 仍要求 `selfOk`，但**不**要求 callee 全 structured
+//   ① **显式 OFF（`noret_relax=false`）必须是放宽前的行为**：无 guest `ret` 的 F 因为 callee G
+//      不可结构化而被 `调用图传染` 降级 —— F 在 `reason` 里、不在 `structured` 里，F 的两个静态
+//      call 站点都落 `call_sites_dispatch`。判据如果被**错翻**（把 no-ret 放宽无条件打开 /
+//      条件写反）⇒ 这一半当场红。
+//   ② **显式 ON（`noret_relax=true`）**：F 仍要求 `selfOk`，但**不**要求 callee 全 structured
 //      ⇒ F 留在 `structured`；它到 H（structured）的站点计入 `call_sites_host`，到 G
 //      （不可结构化）的站点仍计入 `call_sites_dispatch`。判据回退（放宽没生效）⇒ 这一半红。
 //   ③ **自身不过的无-ret 单元不会被放宽进来**：F2 自己写变长栈（`add esp,ecx`）⇒ 即使
 //      `noret_relax` 开也**不得**进 `structured`（放宽只去掉"callee 传染"这一条，⛔ 不碰
 //      `selfOk`）。
-//   ④ **缺省参数 = OFF**：`analyzeStructure(...)` 不传 `noret_relax` 的结果必须与显式 `false`
-//      逐项相同（`--noret-relax` 缺省 OFF 的机械判据）。
+//   ④ **`analyzeStructure` 的缺省参数 = `false`（API 稳定性）**：不传 `noret_relax` 的结果必须
+//      与显式 `false` 逐项相同。⚠ 这与 **`lift-gen` 的 CLI 缺省**是两件事：后者自本轮起是 **ON**
+//      （回退面 `--no-noret-relax`）；本 API 的缺省参数**不改**，免得静默改变既有调用方 / 夹具。
+//      本测试的两档仍是**显式** `false` / `true`（⛔ 不测 CLI 缺省，那由生成期读数覆盖）。
 //
 // ★ 为什么用合成 `GenComponent`（不读 PE / `.lst` / clang）：判据是**分析器的结论**
 //   （`structured` / `reason` / 站点账），运行期差分与五项指纹在放宽前后都绿（只影响派发密度）
@@ -139,7 +141,8 @@ StructResult analyze(const std::vector<GenComponent>& comps, bool noret_relax) {
                                        /*iat=*/nullptr, noret_relax);
 }
 
-// 缺省参数（= 不传 `noret_relax`）那一档。
+// 缺省参数（= 不传 `noret_relax`）那一档：**API 缺省仍是 `false`**（`lift-gen` 的 CLI 缺省是 ON，
+// 两者不同；见文件头 ④）。
 StructResult analyzeDefault(const std::vector<GenComponent>& comps) {
     std::map<std::uint32_t, std::uint32_t> entry_owner;
     for (const GenComponent& c : comps) {
@@ -162,7 +165,7 @@ int main() {
 
     const std::vector<GenComponent> comps = fixture();
 
-    // ---- ① OFF（缺省）：F 被 callee 传染 ⇒ 不 structured（现状红）----
+    // ---- ① 显式 OFF：F 被 callee 传染 ⇒ 不 structured（放宽前的形状）----
     {
         g_current_case = "s7-noret/off";
         const StructResult off = analyze(comps, /*noret_relax=*/false);
@@ -220,7 +223,7 @@ int main() {
         LIFT_CHECK(on.structured.count(kH) == 1);
     }
 
-    // ---- ④ 缺省参数 = OFF（`--noret-relax` 缺省 OFF 的机械判据）----
+    // ---- ④ `analyzeStructure` 缺省参数 = `false`（API 稳定性；CLI 缺省是 ON）----
     {
         g_current_case = "s7-noret/default-is-off";
         const StructResult def = analyzeDefault(comps);
