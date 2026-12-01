@@ -59,6 +59,16 @@ region 内 SSA 的模型收益 **50,223 次访问（13.86%）**，其中 **load 
 - 每个阶段一个 opt-in 开关；先红后绿；`mutate-check` 每条点名机制（⛔ 不断言当前数字）。
 - 性能读数只在 release、交错 A/B、≥3 对、中位数；本机墙钟 <5% 不可分辨（loadavg 中位 6.5，≤3 的采样 0/56）。
 
+## 已否决的支路（2026-12-01 实测，别再重做）
+
+**call / ret 边界按 ABI 或按读分析收紧物化**：
+- 16,049 个回派发器 call 站点今天的 dirty store 共 **52,959** 条，其中 **esp 29,001（54.8%）**——任何跨派发边界都必须物化；
+- 真实读分析 `dirty ∩ (callee_live_in ∪ resume_live_in)` 只省 **3,200 条 = 全部 store 的 1.70%**（把动态 `ret` 也算 ALL 则 1,820）；
+- "callee 不读 eax/ecx/edx"的 ABI 版本能省 14,023 条，但差值 **70.3% 是 ecx**：本二进制 `__thiscall` 2,910 个函数（`this` 在 ecx），
+  直接用会**静默把 `this` 变成旧值**；
+- `ret i32 %t` 侧 31,174 条，即使按"该函数所有静态调用者的 resume 之并"算上限也只有 2,719（8.7%），且目标运行期决定 ⇒ 不可直接用。
+⇒ **不做**。证据：`.tmp/aot-gpr-ssa/entry-livein/entry-livein.md`（410 行，含逐入口 live_in 分布）。
+
 ## 未做 / 不在本单
 
 - 跨 component call/tail-call 的状态传递（阶段 4 才评估）。
