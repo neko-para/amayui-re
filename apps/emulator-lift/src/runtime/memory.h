@@ -194,6 +194,23 @@ struct HostFaultCtx {
 //   Windows 分支传 nullptr ⇒ 输出逐字不变。⛔ 这不是第二套 fault 诊断：宿主 fault 的唯一出口仍是这里。
 [[noreturn]] void hostFault(std::uintptr_t fault_addr, const char* why, const HostFaultCtx* ctx = nullptr);
 
+// ---- 宿主 fault 的 **crash report** 开关（POSIX；⛔ 默认关）----
+// ★ 为什么要它：`hostFault` 以 `_Exit(4)` 结束进程 ⇒ macOS **不会**写 `.ips` / core，事后只能靠终端里
+//   那份 stderr。用户跑游戏时的崩溃又**无法给复现步骤**（随机），所以有时必须让系统自己写报告。
+// ★ 打开后的行为（只改 **host fault** 分支）：
+//   ① 先打印**与缺省档逐字相同**的完整报告（why / addr / range / last guest / host ctx / bt）；
+//   ② 把 `SIGSEGV` / `SIGBUS` 的处置恢复成 `SIG_DFL`，然后从 handler **返回** ⇒ 同一条 fault 指令
+//      在 default handler 下重新执行 ⇒ OS 用**原始 fault PC** 写
+//      `~/Library/Logs/DiagnosticReports/emulator-lift-aot-*.ips`（需要 core 时另开 `ulimit -c`）。
+//   ③ 进程因此被信号杀死（shell `$?` = 128+signal，SIGSEGV = 139），**不再**是 exit 4。
+// ★ 开关来源（后者可被 env 显式压掉）：
+//   · `LIFT_HOST_FAULT_CRASH` 非空且不是 `"0"` ⇒ 开；恰为 `"0"` ⇒ **强制关**；
+//   · `--user-run`（`aot_main.cpp`）⇒ 自动开（用户正常玩，不需要预知何时崩）。
+// ★ ⛔ 缺省（未设 env、非 `--user-run`）仍是 `_Exit(4)`：测试 / 自动化靠 4 与 guest fault 的 3 区分。
+// ★ ⛔ 只影响 host fault；guest fault 的 `_Exit(3)` / 映射 / 归因逻辑一行不动。
+bool hostFaultCrashReport();
+void setHostFaultCrashReport(bool on);
+
 // 打印一条区域表（诊断 / 报告用）
 void dumpRegions(const std::vector<Region>& regions, std::FILE* out);
 const char* regionKindName(RegionKind kind);

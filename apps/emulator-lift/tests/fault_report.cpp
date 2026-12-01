@@ -8,6 +8,10 @@
 //   ③ 反向（同机制）：safe 模式读一个未提交页 ⇒ stderr **有** `access     :` 行、退出码 = 3
 //      （证明按地址归因之后 guest 诊断没被弄坏）；
 //   ④ win32：`hostPageSize()` 必须是 `GetSystemInfo().dwPageSize`（⛔ 不许硬编码 0x1000）。
+//   ⑤ POSIX：host fault 的 **crash-report 模式**（`LIFT_HOST_FAULT_CRASH=1` / `--user-run` 自动开）：
+//      报告照打（`=== host fault` + `host ctx` + `crash mode`），然后 handler 返回 ⇒ 同一 fault 指令
+//      在 `SIG_DFL` 下重执行 ⇒ 子进程被 **SIGSEGV 杀死**。缺省档（env 未设、非 --user-run）仍是 exit 4，
+//      两条路径都由本用例真跑钉住（开关语义另有一条进程内检查）。
 // ⚠ ②③ 需要"子进程 + 收回它的 stderr"：POSIX 用 fork + 管道，Windows 用**同一个 exe 再启动一次**
 //   （`--child-<mode>` 参数）+ 临时文件（写句柄经 STARTUPINFO 继承给子进程）。
 //   ★ 两平台都**真跑**，没有 LIFT_SKIP；理由：fault 诊断以 `_Exit(3|4)` 结束进程 ——
@@ -30,6 +34,8 @@
 #if defined(_WIN32)
 #include <cwchar>  // std::swprintf（check.h 已经带 <windows.h>：NOMINMAX / WIN32_LEAN_AND_MEAN）
 #else
+#include <csignal>
+#include <sys/resource.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -54,6 +60,25 @@ void dirtyGuestAccess() { g_mem->wr32(kCommitted, 0xA5A5A5A5u); }
     (void)v;
     std::_Exit(90);  // 没 fault ⇒ 用例红（父进程期望 4，看到 90）
 }
+
+#if !defined(_WIN32)
+// 子进程：**crash-report 模式**（`LIFT_HOST_FAULT_CRASH=1`）下制造同样的宿主 AV。
+// 期望：完整报告照打 ⇒ handler 恢复 SIG_DFL 并 return ⇒ 同一条 fault 指令在 default handler 下
+// 重执行 ⇒ 进程被 **SIGSEGV 杀死**（而不是 `_Exit(4)`）。报告里那句 `crash mode` 是这条路径的标记。
+// ★ core 关掉（本用例只验"信号终止 + 报告前缀"，不往磁盘写大文件）；`.ips` 由系统自己决定。
+[[noreturn]] void childFaultHostCrash() {
+    ::setenv("LIFT_HOST_FAULT_CRASH", "1", 1);
+    struct rlimit rl{};
+    rl.rlim_cur = 0;
+    rl.rlim_max = 0;
+    ::setrlimit(RLIMIT_CORE, &rl);
+    dirtyGuestAccess();
+    volatile int* const p = reinterpret_cast<volatile int*>(0x1);
+    const volatile int v = *p;
+    (void)v;
+    std::_Exit(90);  // 没 fault ⇒ 用例红（父进程期望 WIFSIGNALED(SIGSEGV)）
+}
+#endif
 
 // 子进程：safe 模式读未提交页 ⇒ 走 guestFault（有 access 行，_Exit(3)）
 [[noreturn]] void childFaultGuest() {
@@ -288,6 +313,9 @@ constexpr std::uint32_t kWatchShimStack = 0x00406000u;  // invoke 从 [esp] 读�
 struct ChildRun {
     int exit_code = -1;
     bool exited = false;
+    // ★ POSIX：子进程被信号杀死（crash-report 模式就靠这个判据；其余用例仍要求正常退出）。
+    bool signaled = false;
+    int signal = 0;
     std::string stderr_text;
 };
 
@@ -391,7 +419,9 @@ ChildRun runChild(const wchar_t* mode) {
 #else  // POSIX
 
 // fork 一个子进程跑 fn()，把它写到 fd 2 的东西全部收回来（先读干净再 waitpid，避免管道写满互锁）。
-ChildRun runChild(void (*fn)()) {
+// ★ `allow_signal`：crash-report 模式**期望**子进程被 SIGSEGV 杀死 ⇒ 只有那条用例把它置真；
+//   其余用例保持"被信号杀死 = 用例红"（⛔ 不许把这条默认放宽）。
+ChildRun runChild(void (*fn)(), bool allow_signal = false) {
     ChildRun r;
     int fds[2] = {-1, -1};
     if (::pipe(fds) != 0) {
@@ -427,7 +457,9 @@ ChildRun runChild(void (*fn)()) {
     }
     r.exited = WIFEXITED(status) != 0;
     r.exit_code = r.exited ? WEXITSTATUS(status) : -1;
-    if (!r.exited) lift_test::failf(__FILE__, __LINE__, "子进程被信号杀死（signal %d）", WTERMSIG(status));
+    r.signaled = WIFSIGNALED(status) != 0;
+    if (r.signaled) r.signal = WTERMSIG(status);
+    if (!r.exited && !allow_signal) lift_test::failf(__FILE__, __LINE__, "子进程被信号杀死（signal %d）", WTERMSIG(status));
     // 子进程的 stderr 原样留一份在测试输出里（红了才有用；绿了只是背景）
     std::printf("[child stderr]\n%s[/child stderr]\n", r.stderr_text.c_str());
     return r;
@@ -837,6 +869,11 @@ int main(int argc, char** argv) {
 
     return finish("fault-report");
 #else
+    // ★ 本进程的 env 从开发机的 shell 继承 ⇒ 先明确清掉 crash-report 开关，
+    //   否则下面"缺省档 = exit 4"的判据会被 shell 里的 `LIFT_HOST_FAULT_CRASH=1` 翻成信号终止。
+    ::unsetenv("LIFT_HOST_FAULT_CRASH");
+    lift::setHostFaultCrashReport(false);
+
     // ② 宿主 AV：先弄脏 g_access，再解引用 0x1 ⇒ 必须是 host fault（不许报成 guest 访存）
     g_current_case = "host-av-attributed-to-host";
     const ChildRun host = runChild(&childFaultHost);
@@ -854,6 +891,33 @@ int main(int argc, char** argv) {
     LIFT_CHECK(host.stderr_text.find("host pc    : 0x") != std::string::npos);
     LIFT_CHECK(host.stderr_text.find("host sp/fp : 0x") != std::string::npos);
     LIFT_CHECK(host.stderr_text.find("host bt    :") != std::string::npos);
+
+    // ②' crash-report 开关的**语义**（进程内；⛔ 不真跑长任务）：
+    //     `--user-run` 的自动开启就是 `setHostFaultCrashReport(true)`；env 是显式覆盖（"0" 压过它）。
+    g_current_case = "host-fault-crash-switch";
+    {
+        LIFT_CHECK(!lift::hostFaultCrashReport());   // 缺省：关（缺省档必须仍是 _Exit(4)）
+        lift::setHostFaultCrashReport(true);          // = `--user-run` 里的那一句
+        LIFT_CHECK(lift::hostFaultCrashReport());
+        ::setenv("LIFT_HOST_FAULT_CRASH", "0", 1);
+        LIFT_CHECK(!lift::hostFaultCrashReport());   // env 显式关压过 --user-run
+        ::setenv("LIFT_HOST_FAULT_CRASH", "1", 1);
+        lift::setHostFaultCrashReport(false);
+        LIFT_CHECK(lift::hostFaultCrashReport());    // env 显式开压过 set(false)
+        ::unsetenv("LIFT_HOST_FAULT_CRASH");
+        LIFT_CHECK(!lift::hostFaultCrashReport());
+    }
+
+    // ②'' `LIFT_HOST_FAULT_CRASH=1` 的**端到端**：完整报告照打 + 进程被 SIGSEGV 杀死（不是 _Exit(4)）。
+    //     ★ 只验信号终止与报告前缀（⛔ 不在这里制造/等待 .ips；core 已在子进程里关掉）。
+    g_current_case = "host-fault-crash-report-sigsegv";
+    const ChildRun host_crash = runChild(&childFaultHostCrash, /*allow_signal=*/true);
+    LIFT_CHECK(host_crash.signaled);
+    LIFT_CHECK_EQ_I64(host_crash.signal, SIGSEGV);
+    LIFT_CHECK(host_crash.stderr_text.find("=== host fault") != std::string::npos);
+    LIFT_CHECK(host_crash.stderr_text.find("host ctx   : POSIX") != std::string::npos);
+    LIFT_CHECK(host_crash.stderr_text.find("host pc    : 0x") != std::string::npos);
+    LIFT_CHECK(host_crash.stderr_text.find("crash mode :") != std::string::npos);
 
     // ③ 反向：guest fault 仍是 guest fault（EA / 宽度 / 方向 + 退出码 3 都不回退）
     g_current_case = "guest-fault-still-guest";

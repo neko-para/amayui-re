@@ -795,11 +795,14 @@ void printHostFaultCtx(const HostFaultCtx* ctx) {
 }  // namespace
 
 // ---------------------------------------------------------------------------------------
-// 宿主 fault：**不是** guest 访存引起的（异常地址不在 guest 空间）⇒ 换一份诊断 + 不同的退出码。
+// 宿主 fault 的报告正文（**不退出**）：缺省档的 `hostFault` 与 crash-report 模式共用这一份文本
+// ⇒ 打开 `LIFT_HOST_FAULT_CRASH` / `--user-run` 时，用户手里的终端输出**逐字不变**。
 // ★ 判据见 inGuestSpace；这里刻意**不打** `access     :` 行（那是 guest fault 的行，打了就会把
 //   排查方向带回上一条无关的 guest 指令）；最近一次 guest 访存只作附注，并显式标注可能无关。
 // ---------------------------------------------------------------------------------------
-[[noreturn]] void hostFault(std::uintptr_t fault_addr, const char* why, const HostFaultCtx* ctx) {
+namespace {
+
+void printHostFaultReport(std::uintptr_t fault_addr, const char* why, const HostFaultCtx* ctx) {
     std::fprintf(stderr, "\n=== host fault（宿主自身的异常，不是 guest 访存）===\n");
     std::fprintf(stderr, "  why        : %s\n", why ? why : "(unspecified)");
     std::fprintf(stderr, "  host addr  : 0x%llX\n", static_cast<unsigned long long>(fault_addr));
@@ -818,10 +821,44 @@ void printHostFaultCtx(const HostFaultCtx* ctx) {
     }
     // ★ 只追加：POSIX 信号上下文（PC / LR / SP / FP / x0-x7 / 原始返回地址）。
     printHostFaultCtx(ctx);
+}
+
+// ---- crash report 开关（口径见 memory.h）----
+// 为什么是 `std::atomic<bool>`：fault 可能发生在音频 feeder 等子线程；`--user-run` 的设置在
+// 主线程启动期完成（线程创建点同步），但读端不依赖那个时序假设。
+std::atomic<bool> g_host_fault_crash_report{false};
+
+// env 的**唯一读点**：每次 host fault 读一次（每进程最多一次；⛔ 不在热路径，⛔ 不缓存 ——
+// 测试 / shell 可能在 handler 安装之后才设它）。
+// 返回：0 = 未设（不覆盖）/ 1 = 显式关（`"0"`）/ 2 = 显式开（其余非空值，含 `"1"`）。
+int hostFaultCrashEnv() {
+    const char* v = std::getenv("LIFT_HOST_FAULT_CRASH");
+    if (v == nullptr || v[0] == '\0') return 0;
+    return std::strcmp(v, "0") == 0 ? 1 : 2;
+}
+
+}  // namespace
+
+void setHostFaultCrashReport(bool on) { g_host_fault_crash_report.store(on, std::memory_order_relaxed); }
+
+bool hostFaultCrashReport() {
+    // ★ 显式 env 压过 `--user-run` 的自动开启：`LIFT_HOST_FAULT_CRASH=0` 能把行为退回 `_Exit(4)`。
+    const int env = hostFaultCrashEnv();
+    if (env == 1) return false;
+    if (env == 2) return true;
+    return g_host_fault_crash_report.load(std::memory_order_relaxed);
+}
+
+// ---------------------------------------------------------------------------------------
+// 宿主 fault：**不是** guest 访存引起的（异常地址不在 guest 空间）⇒ 换一份诊断 + 不同的退出码。
+// ---------------------------------------------------------------------------------------
+[[noreturn]] void hostFault(std::uintptr_t fault_addr, const char* why, const HostFaultCtx* ctx) {
+    printHostFaultReport(fault_addr, why, ctx);
     std::fflush(nullptr);
     restoreConsoleUtf8();
     // ★ 4 而不是 3：`3` 是 guest fault 的判据（有测试与人工排查都靠它区分）；也不 return 给平台
     //   （POSIX 上返回会回到同一条 fault 指令 ⇒ 无限重入）。
+    //   ★ 要让系统写 `.ips` 的路径**不在这里**：见 `segvHandler` 的 crash-report 分支（显式 opt-in）。
     std::_Exit(4);
 }
 
@@ -1047,12 +1084,33 @@ void segvHandler(int sig, siginfo_t* info, void* ucontext) {
         guestFault(g_access, why, &plat);
     }
     // 不在 guest 空间 ⇒ 宿主自己的 bug：走 host 诊断并 `_Exit(4)`。
-    // ⛔ 不 return（返回会回到同一条 fault 指令 ⇒ 无限重入）。
+    // ⛔ 缺省不 return（返回会回到同一条 fault 指令 ⇒ 无限重入）。
     std::snprintf(why, sizeof(why), "SIGSEGV @ host %p（不在 guest 空间）",
                   reinterpret_cast<const void*>(fault_addr));
     // ★ 只有这里取 ucontext（guest 分支的文本逐字不变）；取不到 ⇒ available=false + 静态原因。
     HostFaultCtx ctx;
     captureHostFaultCtx(ucontext, &ctx);
+    // ★ crash-report 模式（`LIFT_HOST_FAULT_CRASH` 非空非 "0" / `--user-run`；口径见 memory.h）：
+    //   先把**与缺省档逐字相同**的报告打出来，再把 SIGSEGV / SIGBUS 的处置恢复成 `SIG_DFL` 并
+    //   **return**。return 之后内核回到同一条 fault 指令重新执行；这次没有本 handler 接，系统按
+    //   default action 终止进程，并用**原始 fault PC** 写
+    //   `~/Library/Logs/DiagnosticReports/emulator-lift-aot-*.ips`（可选 core：`ulimit -c`）。
+    //   ⛔ 缺省路径不进来：不带这个开关时下面照旧 `_Exit(4)`（测试 / 自动化靠 4 与 3 区分）。
+    if (hostFaultCrashReport()) {
+        printHostFaultReport(fault_addr, why, &ctx);
+        std::fprintf(stderr,
+                     "  crash mode : 恢复 SIG_DFL 并返回，让系统写崩溃报告（.ips 在 "
+                     "~/Library/Logs/DiagnosticReports）\n");
+        std::fflush(nullptr);
+        restoreConsoleUtf8();
+        struct sigaction dfl {};
+        dfl.sa_handler = SIG_DFL;
+        dfl.sa_flags = 0;
+        sigemptyset(&dfl.sa_mask);
+        ::sigaction(SIGSEGV, &dfl, nullptr);
+        ::sigaction(SIGBUS, &dfl, nullptr);
+        return;  // 同一条 fault 指令在 default handler 下重执行 ⇒ 信号终止（SIGSEGV = 139）
+    }
     hostFault(fault_addr, why, &ctx);
 }
 }  // namespace

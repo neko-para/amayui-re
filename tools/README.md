@@ -72,6 +72,7 @@ pnpm test           # ② 全仓测试（不属于任何域）
 | `old-repo-inventory.mjs` | `old-repo` | **只读旧仓**：重新实测 → `docs/00-origin/old-repo-inventory.md`；重建翻译参考快照 → `docs/01-translation/ref/`（资产散件 + `archive.zip`） |
 | `spec.mjs` | `spec` | ★ **引擎 + 二进制协议 spec**：Markdown 章节（可分发，不打包单文件）+ 协议数据 + manifest + 内部绑定/审计；effect 级覆盖校验、派生审计账 |
 | `platform.mjs` | `platform` | ★ **平台面普查**（只读）：导入函数（按 DLL）/ COM vtable 调用点（按 offset）/ 动态解析（`LoadLibrary`·`GetProcAddress`）三张表；只给坐标与计数，不做语义裁决（见 `pnpm tools platform describe`） |
+| `crash-report.mjs` | `crash-report` | **只读** macOS 崩溃报告（`.ips`）：找最新 / 全部、复制到 `.tmp/crash-reports/`、摊平 faulting thread 的帧并 `atos` 交叉核对（`--user-run` 的 host fault 会由系统写 `.ips`；见 `runtime/memory.h`） |
 | `test/*.test.mjs` | —— | 基建契约测试（`node --test`） |
 
 ★ **每个自有的结构化数据文件都有一份同名说明书**（`assets.json` → `assets.md`、`samples.json` → `samples.md`）：

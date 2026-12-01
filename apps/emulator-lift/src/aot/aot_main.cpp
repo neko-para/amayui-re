@@ -153,7 +153,8 @@ void usage() {
         "                          `lift_shim_id`；同一二进制内的 A/B，IR 不变）\n"
         "  --no-shim-direct        关掉 Peek direct（绝对 IAT 槽的 `@lift_peek_direct` 在 gate 命中后\n"
         "                          返回 stub，走 trampoline 的 M4；同一二进制内的 A/B，IR 不变）\n"
-        "  --user-run              标记「用户本人正在体验」：写机器级体验锁；杀进程前先看这里（缺省关）\n"
+        "  --user-run              标记「用户本人正在体验」：写机器级体验锁；杀进程前先看这里。\n"
+        "                          同时把 host fault 交给系统写崩溃报告（.ips；缺省关，见 memory.h）\n"
         "\n"
         "★ 控制层（缺省不启动；需显式 --control-root）：\n"
         "  --control-root <dir>      端点文件目录\n"
@@ -808,6 +809,12 @@ int main(int argc, char** argv) {
             lift::experience::pathToUtf8(std::filesystem::current_path(cwd_ec));
         user_run_lock.acquire(args.empty() ? std::string() : args.front(), cwd_text, game_dir,
                               appdata_dir, args);
+        // ★ 用户正常体验**无法预知何时崩**（随机 host fault，给不出复现步骤）⇒ 这里自动把 host fault
+        //   交回系统：打印完现场（与缺省档逐字相同）后恢复 SIG_DFL 并 return，让 OS 用原始 fault PC
+        //   写 `~/Library/Logs/DiagnosticReports/emulator-lift-aot-*.ips`（口径见 runtime/memory.h）。
+        //   ⛔ 只影响 host fault；guest fault 的 `_Exit(3)` 不变。⛔ 非 `--user-run` 仍是 `_Exit(4)`
+        //   （测试 / 自动化口径不变）；`LIFT_HOST_FAULT_CRASH=0` 可显式压掉这次自动开启。
+        lift::setHostFaultCrashReport(true);
     }
     // ★ `--help` 放到锁之后：`--user-run --help` 也能证明"锁在进程存活期间存在、退出后消失"
     //   （本进程立刻退出，锁由 RAII / atexit 删掉）。其余参数的错误仍在前面就 exit 2。
