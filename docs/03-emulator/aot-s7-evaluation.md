@@ -265,15 +265,15 @@ cmake --build out --target emulator-lift-gen 2>&1 | Tee-Object ..\..\.tmp\leave-
 > （`saves/` 多了 SAVE10 之后旧配方点空，报告 §0）。
 > `.tmp/lift-opt/**` 与 `.tmp/leave-model/**` 是本地实验记录（gitignored）：patch、清单与日志都**不是入库件**。
 
-## 8. 2026-12-01 · 通用 no-ret 放宽（当前缺省 OFF；ON 为 `--noret-relax`）
+## 8. 2026-12-01 · 通用 no-ret 放宽（缺省 ON）
 
 **规则**：③ 的传递闭包里，`unit_ret[root].has_ret == false`（该单元没有 guest `ret`）时只要求
 `selfOk`，**不要求 callee 全 structured**。理由：它永远不会把控制权还给 guest caller，D53 的
 “caller 宿主帧没了 ⇒ 自己的 ret 不能落宿主 ret”前提不适用。实现 = `lift-gen` 的
-`--noret-relax`（显式开）/ `--no-noret-relax`（缺省）；OFF 的 8 份 `.ll` 与改动前逐字节相同。
-**2026-12-01 回退**：`out-user` 出现 host fault（PC/LR 落在数据段），疑似 no-ret 把可被宿主 `call`
-但会 `ret i32` 派发出去的单元标成 structured ⇒ caller 宿主帧未收回；缺省已回退 OFF，见
-`REQ-01M8R3ETJ451FNDEFPGP4VB2M6`。修复 `host_callable` 判据并复现/对照后再翻 ON。
+`--noret-relax`（缺省）/ `--no-noret-relax`（回退）；OFF 的 8 份 `.ll` 与改动前逐字节相同。
+**2026-12-01 的 host fault 已归因到 `GuestToken` 令牌外 `GuestHeap::alloc`**（`REQ-01M7SAHRTGZ760B35CQXASXT0R`；
+崩溃栈没有 `_lift_cc_*` 帧，5,312 个 lifted-call 站点 0 个缺 `icmp`）⇒ 与 no-ret 无关，缺省保持 ON。
+新开的重合单 `REQ-01M8R3ETJ451FNDEFPGP4VB2M6` 已按重复/归因关闭。
 
 **读数**（mac，2026-12-01；生成期 + `place` 单帧 A/B）：
 

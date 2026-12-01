@@ -255,11 +255,12 @@ struct Options {
     bool s7 = true;
     // ★ 通用 no-ret 放宽（REQ-01M8QYD56FME3SM4KWRCZMZV4X，2026-12-01）：③ 的传递闭包里，
     //   无 guest `ret` 的单元不要求 callee 全 structured（语义见 `aot/lift_struct.h` 的
-    //   `analyzeStructure` 头注）。**缺省暂回退 OFF**（2026-12-01 host fault 归因中；ON 的 A/B 已验
-    //   `iter` −35.7/−36.1%，但 host-call 帧安全性未证）；显式开 = `--noret-relax`，
-    //   缺省/`--no-noret-relax` = 生成物与改动前逐字节相同（8 份 `.ll` 的 sha 逐项可复核）。
+    //   `analyzeStructure` 头注）。**缺省 ON**（A/B：`iter` −35.7/−36.1%；clean wall −11.7%）。
+    //   2026-12-01 的 host fault 已归因到 `GuestToken` 令牌外 `GuestHeap::alloc`（`REQ-01M7SAHRTGZ…`），
+    //   与 no-ret 无关（崩溃栈没有 `_lift_cc_*` 帧；5,312 个 lifted-call 站点 0 个缺 `icmp`）。
+    //   回退面 = `--no-noret-relax` ⇒ 生成物与改动前逐字节相同（8 份 `.ll` 的 sha 逐项可复核）。
     //   ⛔ 与 `--no-s7` 正交：后者关掉整条 S7 发射面，本开关只影响 `structured` 集合。
-    bool noret_relax = false;
+    bool noret_relax = true;
     // ★ B2′（2026-11-29）：`call [IAT 槽]` 的**生成期**直呼（缺省开；`--no-shim-import` 关）。
     //   与 `s7` **正交**：关掉时生成物与今天逐字节相同（回退面 + 「关档全文相等」的机械判据）。
     //   ⛔ 不打开 `LIFT_S7_IAT`、不链 shim 注册链：这张表**只**从 `PeImage::imports` 建。
@@ -355,10 +356,10 @@ void usage() {
         "  --dump-blocks <file>  read-only coverage readout: `start EA / byte length / instruction count` per final block (ascending text; does not change .ll / dispatch table)\n"
         "  --no-s7               disable S7 one-to-one structural translation (default on): back to the shape before D55\n"
         "                        (every call/ret goes back through the trampoline; protocol-shape fixtures use it)\n"
-        "  --noret-relax         enable S7 no-ret relaxation (default OFF; host-fault investigation): a unit with\n"
-        "                        no guest `ret` stays structured even if one of its callees is not structural\n"
-        "                        (it never returns to its guest caller, so D53's caller-frame premise does not apply)\n"
-        "  --no-noret-relax      disable it (the default; output byte-identical to the pre-relaxation baseline)\n"
+        "  --noret-relax         explicit ON (the default): a unit with no guest `ret` stays structured even if\n"
+        "                        one of its callees is not structural (it never returns to its guest caller, so\n"
+        "                        D53's caller-frame premise does not apply)\n"
+        "  --no-noret-relax      disable it; output byte-identical to the pre-relaxation baseline\n"
         "  --no-shim-import      disable B2' `call [IAT slot]` -> `@lift_shim_import` (default on; output is then\n"
         "                        byte-identical to before this mechanism; orthogonal to --no-s7)\n"
         "  --no-clock-direct     disable direct-clock (`ClockMs` A-sites -> `@lift_clock_ms_direct`; default on).\n"

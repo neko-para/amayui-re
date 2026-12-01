@@ -12,8 +12,8 @@
 //      `noret_relax` 开也**不得**进 `structured`（放宽只去掉"callee 传染"这一条，⛔ 不碰
 //      `selfOk`）。
 //   ④ **`analyzeStructure` 的缺省参数 = `false`（API 稳定性）**：不传 `noret_relax` 的结果必须
-//      与显式 `false` 逐项相同。⚠ 这与 **`lift-gen` 的 CLI 缺省**是两件事：后者当前是 **OFF**
-//      （2026-12-01 host fault 归因中；显式开 = `--noret-relax`）；本 API 的缺省参数**不改**，
+//      与显式 `false` 逐项相同。⚠ 这与 **`lift-gen` 的 CLI 缺省**是两件事：后者当前是 **ON**
+//      （回退面 `--no-noret-relax`）；本 API 的缺省参数**不改**，
 //      免得静默改变既有调用方 / 夹具。本测试的两档仍是**显式** `false` / `true`。
 //
 // ★ 为什么用合成 `GenComponent`（不读 PE / `.lst` / clang）：判据是**分析器的结论**
@@ -141,7 +141,7 @@ StructResult analyze(const std::vector<GenComponent>& comps, bool noret_relax) {
                                        /*iat=*/nullptr, noret_relax);
 }
 
-// 缺省参数（= 不传 `noret_relax`）那一档：**API 缺省仍是 `false`**（`lift-gen` 的 CLI 缺省是 OFF，
+// 缺省参数（= 不传 `noret_relax`）那一档：**API 缺省仍是 `false`**（`lift-gen` 的 CLI 缺省是 ON，
 // 两者不同；见文件头 ④）。
 StructResult analyzeDefault(const std::vector<GenComponent>& comps) {
     std::map<std::uint32_t, std::uint32_t> entry_owner;
@@ -223,7 +223,7 @@ int main() {
         LIFT_CHECK(on.structured.count(kH) == 1);
     }
 
-    // ---- ④ `analyzeStructure` 缺省参数 = `false`（API 稳定性；CLI 缺省是 OFF）----
+    // ---- ④ `analyzeStructure` 缺省参数 = `false`（API 稳定性；CLI 缺省是 ON）----
     {
         g_current_case = "s7-noret/default-is-off";
         const StructResult def = analyzeDefault(comps);
