@@ -1,132 +1,98 @@
-# CTX — 交接快照（2026-11-21 19:05，macOS arm64 · 单树 main）
+# CTX — 交接快照（2026-12-01 23:40，macOS arm64 · 单树 main）
 
 > 本文件只在"换设备 / 看交接"时重建；平时不维护。真源仍是 git + `docs/` + 需求树
 > （`pnpm tools requirements plan`）。
-> ★ 本版与 2026-11-20 10:40 那版**不是同一台设备**：那版是 win32 双工作树（`main` + `dev`）；
-> 本机是 **macOS arm64、只有 `main` 一棵树**，没有 `dev` checkout。
+> ★ 本版与 2026-11-21 那版不同：那一版记的是 SAVE05/Present 那条线；本版是 **AOT codegen（GPR / `%st` / 派发）**
+> 这一轮的结果，且插件宿主多了一条"显式退出"。
 
 ## 0. 环境 / HEAD / 构建树
 
 | 项 | 值 |
 |---|---|
-| 设备 | macOS arm64（Apple clang / Metal） |
-| 工作树 | 只有 `main`：`/Users/nekosu/Documents/Projects/amayui-re`；⛔ 没有 `dev` |
-| HEAD | `f69d70a`（+ 本 CTX 提交） |
-| 构建树 | `apps/emulator-lift/out`（**唯一**；RelWithDebInfo；`--preset macos-arm64`） |
-| 正在跑 | 无（`.tmp` 引用盘点已完成；结果见 §6） |
+| 设备 | macOS arm64（Darwin 25.3，Apple clang；**只有 `main` 一棵树**，没有 `dev`） |
+| HEAD | `abba75f`（+ 本 CTX 提交） |
+| 构建树 | `apps/emulator-lift/out`（**唯一**；RelWithDebInfo；`--preset macos-arm64`；shape `split8-O2-lto-abi`） |
+| 默认档 | `LIFT_AOT_S7_CONTAGION_RELAX=ON` · `LIFT_AOT_GPR_LIVE_FLUSH=OFF` · `LIFT_AOT_GPR_SSA=OFF` · `LIFT_AOT_HOST_DEPTH_GUARD=OFF` |
+| 正在跑 | 无 |
 
-## 1. 门禁现状（上次全量，2026-11-21）
+## 1. 门禁现状
 
-- `ctest --test-dir apps/emulator-lift/out`：**134 条 = 131 绿 + 2 skip + 1 红（已知偶发）**
-  - skip：`gpu-raster`（mac）· `frame-dump-failure`（MSVC `<io.h>`，POSIX 没补）
-  - 红：`plugin-headless` → `plugin/load-save-e2e` 第二道确认 gate timeout
-    （`REQ-01M7W2X81F1ASB488EJFQGMQSH`，S2；累计 **6 红 2 绿**，用**改动前 exe** 也红 ⇒ 与 Phase A 无关）
-- `pnpm test` **604/604** · `pnpm verify` 500 pass / 0 fail / 2 skip · `requirements --validate` **6/6**
-- 需求树：**74 活节点**（doing 20 · open 54 · 未收口缺陷 14）
+- `pnpm test`：**202/202 pass**（默认只跑 `@env pure`）
+- `pnpm typecheck`：五条链绿
+- `node tools/requirements.mjs --validate`：**6/6**
+- `ctest --test-dir apps/emulator-lift/out`：本轮相关子集 **20/20**（`-R 'gpr|aot|ir-gen|s7'`）；
+  `plugin-headless` **Passed 154.56 s**（含新 case `plugin/exit-stops`）
+- **mac 上 4 条既有红**（与本轮无关，别当回归）：`input-injection` · `gpu-batch-barrier` · `plugin-runtime` ·
+  `plugin-appdata`（macOS `\file.txt` 绝对路径断言）；2 skip：`gpu-raster`、`frame-dump-failure`
 
-## 2. 最近提交（本轮全部）
+## 2. 本轮提交（全部）
 
 | 提交 | 内容 |
 |---|---|
-| `f69d70a` | `.tmp` 引用收口：`clean-appdata.sh` / `ui-frames.md` 入库，present-readback 改符号锚 |
-| `4d29765` | 测试基建 P1–P5 立单（母单 + 5 子单） |
-| `befc1f3` | drop `VB0CWG9X`（M8 旧仓收尾，项目形态已变） |
-| `0e0f8e1` | 插件 flake 标题订正（6 红 2 绿） |
-| `e75dd04` | 关 present-readback triage；Phase B 改挂；flake 证据 |
-| `ca0b877` | **Phase A 落地**（needs 谓词 + dump 拒写旧帧 + 惰性 lastHash） |
-| `7f108ac` | 关 6 条旧单 + Phase B/两个发现立单 |
-| `4062f05` | **P1 跨平台 subprocess**（`runChild` + 自检 + 3 处迁移） |
-| `87805fb` | C6 Vfs 负缓存读数归档 |
+| `abba75f` | docs：region A 落地读数（load −16.01% / store 0）+ region 单更新 |
+| `ccf6a71` | **region A**：`--gpr-ssa`（单前驱直连边按 SSA 传值，只省 load） |
+| `e3ac56f` `5941454` | 开 🐞S3 插件"无法显式停机"并补设计裁决 |
+| `db92a98` | region A 收敛为只做 load 侧（Gate 0 改判） |
+| `5f88cfd` | docs：S7 评估 §9（传染解除）+ 单收口 |
+| `c8217aa` | **S7 传染解除**：删 `∀callee structured` 闭包（缺省 ON） |
+| `9d5eb21` | docs：region 内 SSA 实施契约 |
+| `4905783` `efa86c5` | call 边界收紧改判为阶段 1b；评估文档补派发构成/S7 传染 |
+| `746a17c` `6b96611` | **阶段 1**：`--gpr-live-flush`（GPR 块出口按 live_in 过滤）+ 基线读数入库 |
+| `27cadc2` | 阶段 1 实现提交 |
 
 ## 3. 线状态
 
-### 3.1 AOT / 性能（用户目标 = SAVE05 移动窗口的卡顿）
+### 3.1 AOT codegen（GPR `%st` / 派发）—— 三件已落地
 
-- 已落地：P `793826b`（boundary −8.9% ns/派发）· A′ `fbe4760`（−5.02%，6/6 同向）·
-  C1 `b48fdad`（8 尖峰 959→805 ms，−16%）· C6 `7f47235`（hidden 8 事件 −7.8%，`CreateFileA` 151→38 µs）·
-  诊断 `8b015f6`。
-- 基线（hidden，mac）：SAVE05 `s05move` 195 帧 / 7.59 s；Present **8.8 ms/帧**
-  （readback 7.93 · hash 0.748 · sink 0.117）；lift 24.3% · boundary 21.2% · shim 48.1%。
-- 口径：主判据 = **每派发 ns**（wait-closed 窗口）；指纹 = `exit` + `stop @ EA` + `frames` +
-  arena 三元组 + `table misses`（`insns`/`lastHash` 不作判据）。
-- ⚠ win32 的 6–8x 与 SAVE05 卡顿**未在本机复核**；换回 win32 先跑
-  `docs/03-emulator/perf-bench-save05.md` 的配方（hidden 两档同一命令）。
+| 件 | 开关（缺省） | 读数（实测） |
+|---|---|---|
+| 阶段 1 selective flush | `--gpr-live-flush` / `LIFT_AOT_GPR_LIVE_FLUSH`（OFF） | `%st` store 188,029 → 184,018（**−4,011**）；`__text` −0.134% |
+| S7 传染解除 | `--s7-contagion-relax`（**ON**）/ `--no-contagion-relax` | 回派发器 22,207 → **7,672**；宿主 call 4,017 → **14,850**；`iter` **−36%**（3/3 同向）；`__text` **+3.73%** |
+| region A（load 侧） | `--gpr-ssa` / `LIFT_AOT_GPR_SSA`（OFF） | `%st` load 174,378 → **146,459（−27,919，−16.0%）**；store **0 变化**；`__text` −0.451% |
 
-### 3.2 Present 回读（Phase A 完成 / Phase B 待做）
+- 关掉任一开关 ⇒ 8 份 `.ll` 与该档冻结基线**逐字节相同**；三个开关两两正交（2×2 矩阵见评估文档 §10）。
+- 语义指纹：REIGN slow-frame ④ `insns` 极差 0.000091%、FELLOW 6 窗 0.0013–0.0014%；六项逐位同（`exit`/`frames`/`stop`/arena/`table misses`）。
+- **未做（按价值排序）**：
+  1. **region B（join/phi）** —— store 侧收益全在这里（`[模型]` 上界 11,693 条）；A 的 pred/归一化/快照机器已就位。
+  2. **阶段 1b**：call 边界按 `dirty ∩ (live_in(callee 入口) ∪ live_in(resume))` 收紧（实测上界 **3,200 条 = 1.70%**，
+     ⛔ 不能用 ABI 假设：本二进制 `__thiscall` 2,910 个、ecx 读率 74.8%，ABI 版会静默毁 `this`）。
+  3. S7 self 侧（间接 call / 动态返回）：只剩 IAT-only 238 单元（`LIFT_S7_IAT=ON` 救 195，但那档是产品取舍）+
+     vtable 255（要 `C==M` 证明，需 vtable 解析）+ `.lst` COLLAPSED 109。
+- 需求单：`REQ-01M8RBYJ8JS54DCEJHEKD0M6E9`（阶段 1 + 1b）· `REQ-01M8RKV2A5ETS4W6896WPGK2E0`（传染解除，done）·
+  `REQ-01M8RK24WM5Y6DS3HPT0Q3QN2X`（region A done / B 待）· `REQ-01M8N2437D0YK0S3YMR0PCQCSP`（E2 残留分类）
 
-- **Phase A 已落地** `ca0b877`：needs 谓词（renderer sink / `--dump-frame` / freeze / sampler /
-  `--frame-log|--profile` / Info frameStats）· dump 拒写旧帧 · 惰性 `lastHash` · `LIFT_PRESENT_EAGER=1` 回退。
-  守卫 `present-readback` **7 case / 84 checks**；复审 **9/9 PASS**（W1/W3/W4 已修）。
-- A/B（无仪器 600 帧 3 对）：19.15 → 18.82 s = **−1.7%，低于本机 5% 分辨力，不宣称收益**；
-  `readback` **未归零**（`Clear` 下一帧重新材质化 ⇒ 成本从 Present 迁到 Clear）。
-- **Phase B 待做** `REQ-01M7W2FR9EJEMG2QDMZNG6N7WV`（`Clear` 走 GPU 侧 + guest 后缓冲降为派生）。
-  动工前先量三处 `<待核>`：`!dirty`/upload 帧占比 · 引擎是否用 rect `Clear` · CPU 回退是否逐帧触发。
-- 文档：`docs/03-emulator/present-readback.md`。
+### 3.2 插件宿主：显式退出（本轮修的缺陷）
 
-### 3.3 插件运行时（C0–C2c done / C3–C5 open）
+- `t.exit(code, reason?)`（`RunCtx` + QuickJS + `plugin.d.ts`）；停因 `AotStop::PluginExit` / `plugin-exit`；
+  `exit(0)` ⇒ 正常结局 / 宿主 exit 0，`exit(n≠0)` ⇒ 非正常结局 / 宿主 exit 2。
+- `finish` 保持"只记录不置停"（R3），`quit` 原样。
+- 收益：FELLOW 6 窗 **180 s → 16.31 s**、save07 **100 s+ → 16.36 s**（此前空转到 `--time-limit`）。
+- ⚠ **本地件** `.tmp/aot-412290/reign-place.ts` 的 `t.finish` → `t.exit` 需**用户手改**（不入库）。
 
-- 已入库：C2b-2 `68ac4ae` · C2c `6dc3543`/`23ba007` · docs `da3d845`。父单
-  `REQ-01M7T0VJPG2S0RZ1HNWW0HH3HY`（正文已刷新：C2c 已完成，剩 C3/C4/C5）。
-- 已知 flake 见 §1（独立缺陷单，未 skip、未改）。
+### 3.3 读数口径：这台机器能测什么
 
-### 3.4 测试基建（P1 done / P2–P5 open）
+- 能：静态 IR / native（`llvm-objdump`）、`insns` / `iter` / `frames` / arena / `table misses`（都是计数器，逐次稳定）。
+- **不能**：墙钟 A/B（loadavg 1 m 中位 6.5、`≤3` 采样 0/56，配对差符号不稳 ⇒ 只作护栏）；
+  cycles / IPC / retired instructions（无 `perf`；`xctrace` SIGABRT；arm64 无 TSC）。
+- 硬指纹：**REIGN slow-frame ④ `insns`**（基线极差 0.00024%）；FELLOW 只有 6 窗 `insns`（极差 ≤1%），没有 slow-frame。
 
-- P1 `4062f05`：`tests/support/subprocess`（Win32 `CreateProcessW` / POSIX `fork+execv`、文件捕获、
-  超时 991、argv UTF-8）+ `support-child-proc`（37 checks）+ 迁移 `plugin_e2e` / `cli_aot_flags` /
-  `aot_audio_wiring`（mac 真跑 329 / 13 checks）。
-- 母单 `REQ-01M7W7RSC34YJTNMK3ESYVXZY2`；P2 `…SCMK7`（7 处 spawn）· P3 `…SCW4Z`（temp/appdata/
-  saves/paths/skip）· P4 `…SD3VJ`（BMP/pixel）· P5 `…SDATY`（注册/死件）。
-- 裁决 D1–D5 在母单正文（后端 std/POSIX；`check.h` 不搬；`plugin/load-save-e2e` 不拆；saves 显式列表；
-  stress 负控留 `LIFT_STRESS`）。
+## 4. 未验 / 坑（下一台机器先看这里）
 
-### 3.5 需求树清理（本轮）
+1. **win32 `/W4 /WX` 全部未验**（本机 macOS）：本轮新增的 S7 传染/`host_depth`/region A/plugin-exit 都只在 clang 下编过。
+   换到 win32 先 `cmake --preset windows-x64 && cmake --build --preset windows-x64`。
+2. **`mutate-check` 全量一次 4 分钟起**（每条 CTest 要 2 次构建 + 3 次 ctest）⇒ 日常只用 `--match '<一条>'`。
+3. **场景脚本不调 `exit` 就会空转到 `--time-limit`**（`finish` 不置停）；跑场景一律带 `--max-frames` 收口。
+4. `host_depth` 探针是 **opt-in**（`LIFT_AOT_HOST_DEPTH_GUARD=OFF`）：它的 CTest 只在 guard ON 档注册；
+   实测最大宿主栈深 1,984 B vs 缺省上限 1 MiB（**只由实现者量过一次**，未第二人复算）。
+5. `LIFT_S7_IAT`（缺省 OFF）能再救 195 个间接 call 单元，但它是**产品取舍**（A/B 不可判定），不是缺陷修复。
 
-- 关 6：`G8XBDTX7` / `6ZPBD7TE` / `AMXBANYT` / `XQ9TTXPG` / `DXYZM3CJ` / `2ZEKJHHQ`。
-- drop `VB0CWG9X`；刷新 `9J4T1YPS`（win32 已验，Linux 留 open，用户裁决先不动）与 `WW0HH3HY`。
-- 新单：Phase B · `requirements` 位置参数静默退回 plan（`REQ-01M7W2WKFA21NJ0YRYRP950V5X`，S3）·
-  插件 flake（S2）。审计报告 `.tmp/req-audit/report.md`（临时区；结论已进单）。
-
-## 4. 下一步（按顺序）
-
-1. **P2**：7 处 spawn 迁 `runChild`（一文件一 commit；判绿见单）。
-2. **plugin flake 10 连跑**：独立窗口、不抢 CPU；仍偶发再二分「30 s gate」/「C6 负缓存」。
-3. **Phase B**：量三处 `<待核>` + 用户点头「放弃帧边界权威」后再动。
-4. **win32 复核**（换设备时）：全量 ctest + SAVE05 / 6–8x + `AMXBANYT` 的 win32 读数。
-
-## 5. 常用命令
+## 5. 交接后的第一条命令
 
 ```bash
-cd apps/emulator-lift
-cmake --preset macos-arm64 && cmake --build --preset macos-arm64
-ctest --test-dir out --output-on-failure            # 134 条；已知 1 红见 §1
-ctest --test-dir out -R 'present-readback|aot-overlay'
-
-cd ../.. && pnpm test && pnpm verify
-node tools/requirements.mjs --plan
-node tools/mutate-check.mjs --match present-readback   # 只跑这一条（⛔ 不跑全量）
+cd /Users/nekosu/Documents/Projects/amayui-re
+pnpm tools requirements plan          # 进度真源
+cd apps/emulator-lift && cmake --build --preset macos-arm64 && ctest --test-dir out -R 's7|gpr|aot|ir-gen'
 ```
 
-- 需求写入只走 `--set` / `--add`（**位置参数形式会静默退回 plan**，见 `REQ-01M7W2WKFA…`）。
-
-## 6. `.tmp` 现状与"只在 `.tmp` 里"的引用（2026-11-21 盘点）
-
-- **已搬进入库位置（本轮）**：
-  - `apps/emulator-lift/scripts/clean-appdata.sh`（原 `.tmp/save05-bench/clean-appdata.sh`；去掉硬编码
-    `/Users/nekosu`，仓库根由 `git rev-parse` 解析）。
-  - `docs/03-emulator/ui-frames.md`（原 `.tmp/ui-qjs/frames-research.md`；C1–C14 / U1–U8 的语义真源，
-    7 处引用已改指）。
-  - `docs/03-emulator/present-readback.md` 的消费者 / 7 个读点段已改成**符号锚**（原唯一出处是
-    `.tmp/present-readback/evaluation.md` §1-2）。
-  - `REQ-01M7M1C59PJ2M4MMF69J4T1YPS` 的 Linux LTO 判据改内联 `llvm-objdump` 命令
-    （原引用的 `.tmp/lto/measure.mjs` 已不存在 ⇒ 判据原本无法执行）。
-  - `docs/03-emulator/perf-bench-save05.md` 的 hidden 档读数已补（`hpa1` 195 帧；原先写"没有读数"）。
-- **证据型（结论已进单/文档，文件仍留作当时读数）**：`.tmp/present-readback/` · `.tmp/save05-bench/` ·
-  `.tmp/perf-reassess/` · `.tmp/test-infra/` · `.tmp/req-audit/` · `.tmp/ctx-audit/`。
-- **运行时派生区（删了无害）**：`.tmp/ui-bake/` · `.tmp/emu-ctl/` · `.tmp/mutate-check/` ·
-  `.tmp/lift-plugin-load-save-*`（e2e 私有 appdata 遗留）· `.tmp/appdata/`。
-- **盘点全文**：`.tmp/ctx-audit/report.md`（989 处引用 / 95 处现存 / 808 处指向已不存在的 win32 时代路径）。
-  A 类 2 条已清零；剩余 4 条不确定项（`deleteobject-profile/report.md` 的竞态读数、
-  `plugin-runtime/c2c-decisions.md` 的 D-C2C-2…6、`perf-reassess/p2-design.md`、`overlay-profile/slice3-report.md`）
-  见报告 §4 —— 清 `.tmp` 前若要保留，按报告动作 ② 摘进对应文档。
-- 另：`src/plugin/*` 等 24 处注释指向**已不存在**的 `.tmp/plugin-runtime/{c1-design-review,c2-decisions,c2-survey}.md`
-  （施工图丢失，不影响构建）—— 见报告 §3；要补就把"为什么"写回 `docs/03-emulator/plugin-runtime.md`。
+下一件该做的事：**region B（join/phi）** —— 机器已就位，契约见 `docs/03-emulator/aot-region-ssa-design.md`
+（A 级的 pred/归一化/快照三件都必须复用，不要重写）。
