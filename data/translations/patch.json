@@ -1558,15 +1558,15 @@
   },
   "$2$CDINIT2.BIN": {
    "baseSha": "d24f5826afca8cc5ccbbe152393673e370c817bb0b9250c3b55ed31744ef4ef9",
-   "resultSha": "58a974e177fcab1ceeab70127fcab4b5e49765063eb31cb87116ac325e606b02",
+   "resultSha": "6ef8cd0f45ef3b206721af566b1a45e215b103b73cea00496e3e839af36f726d",
    "ops": [
-    {"op":"replace-line","i":4,"sha8":"fd03576a","line":"set-string (global-string 17590) \"素材卡片\""},
+    {"op":"replace-line","i":4,"sha8":"fd03576a","line":"set-string (global-string 17590) \"素材卡\""},
     {"op":"replace-line","i":5,"sha8":"0f65afcc","line":"set-string (global-string 17658) \"【素材】获得魔神神珠１个！\""},
-    {"op":"replace-line","i":10,"sha8":"3baa6a82","line":"set-string (global-string 17591) \"素材卡片\""},
+    {"op":"replace-line","i":10,"sha8":"3baa6a82","line":"set-string (global-string 17591) \"素材卡\""},
     {"op":"replace-line","i":11,"sha8":"e721d4a4","line":"set-string (global-string 17659) \"【素材】获得歪魔神珠１个！\""},
-    {"op":"replace-line","i":16,"sha8":"5300dd2c","line":"set-string (global-string 17592) \"素材卡片\""},
+    {"op":"replace-line","i":16,"sha8":"5300dd2c","line":"set-string (global-string 17592) \"素材卡\""},
     {"op":"replace-line","i":17,"sha8":"3414ce9a","line":"set-string (global-string 1765a) \"【素材】获得恶魔神珠１个！\""},
-    {"op":"replace-line","i":22,"sha8":"a5c1d3f8","line":"set-string (global-string 17593) \"素材卡片\""},
+    {"op":"replace-line","i":22,"sha8":"a5c1d3f8","line":"set-string (global-string 17593) \"素材卡\""},
     {"op":"replace-line","i":23,"sha8":"20347113","line":"set-string (global-string 1765b) \"【素材】获得幻兽神珠１个！\""}
    ]
   },
@@ -1580,7 +1580,7 @@
   },
   "$2$EBINIT.BIN": {
    "baseSha": "324e69342215697ab373196b53d28f9e5f0bbe446621ab9e4cb2217d3a8a5353",
-   "resultSha": "0ec1a72177c8844c6a42b8ca8b80aadca34519c6708b08967b9fa9efccd8bd7d",
+   "resultSha": "aeab83299ea7cdfb124572e1aea495fa16a3b5a8a4284ae9cbb21906739c8576",
    "ops": [
     {"op":"replace-line","i":2,"sha8":"63d2aec2","line":"set-string (global-string 17b17) \"菲亚\""},
     {"op":"replace-line","i":3,"sha8":"0a1d238a","line":"set-string (global-string 17eff) \"可疑的自称女神\""},
@@ -1593,7 +1593,7 @@
     {"op":"replace-line","i":310,"sha8":"a590931d","line":"set-string (global-string 1819b) \"魔兽／EX种\""},
     {"op":"replace-line","i":390,"sha8":"7ab62127","line":"set-string (global-string 1819c) \"不死体／EX种\""},
     {"op":"replace-line","i":450,"sha8":"b9c994a2","line":"set-string (global-string 1819d) \"幻兽／EX种\""},
-    {"op":"replace-line","i":505,"sha8":"b79c5ac7","line":"set-string (global-string 17db6) \"恼杀凭魅灵\""},
+    {"op":"replace-line","i":505,"sha8":"b79c5ac7","line":"set-string (global-string 17db6) \"销魂凭魅灵\""},
     {"op":"replace-line","i":506,"sha8":"9d75c76c","line":"set-string (global-string 1819e) \"灵属／EX种\""},
     {"op":"replace-line","i":586,"sha8":"551c4915","line":"set-string (global-string 1819f) \"创造体／EX种\""},
     {"op":"replace-line","i":638,"sha8":"85da0f9b","line":"set-string (global-string 17db8) \"食后捕食箱\""},
@@ -1613,30 +1613,30 @@
   },
   "$2$ITINIT.BIN": {
    "baseSha": "29607385baa393da877a85d2bf7fdd22f2d5304b9462ca3d37f131077c126578",
-   "resultSha": "f22ee121f4e9f9705a4ca84a06ca90509793cd8470986674dcf09bbc472c161b",
+   "resultSha": "fa616fd3b68b7a91ddaf6fbe10630e2ea1a5d4f3b05f34e4e802ad5dc338ac98",
    "ops": [
     {"op":"replace-line","i":0,"sha8":"c213e5ae","line":"set-string (global-string 19233) \"大师手套\""},
     {"op":"replace-line","i":8,"sha8":"7d233903","line":"set-string (global-string 1b566) \"【拳：大师手套】\""},
-    {"op":"replace-line","i":9,"sha8":"efaae20d","line":"set-string (global-string 1b567) \"　大师的手套　付加『连击Ⅲ』\""},
+    {"op":"replace-line","i":9,"sha8":"efaae20d","line":"set-string (global-string 1b567) \"　登峰造极者的手套　附加『连击Ⅲ』\""},
     {"op":"replace-line","i":10,"sha8":"e61fcdd4","line":"set-string (global-string 192fd) \"菲亚的枕头\""},
     {"op":"replace-line","i":31,"sha8":"80a14c8c","line":"set-string (global-string 1b6fa) \"【弓：菲亚的枕头／菲亚专用】\""},
-    {"op":"replace-line","i":32,"sha8":"136f0b1b","line":"set-string (global-string 1b6fb) \"　菲亚就寝用的枕头　付加『再生Ⅲ』『投枕Ｍ』\""},
+    {"op":"replace-line","i":32,"sha8":"136f0b1b","line":"set-string (global-string 1b6fb) \"　菲亚就寝用的枕头　附加『再生Ⅲ』『投枕Ｍ』\""},
     {"op":"replace-line","i":33,"sha8":"5ea4275d","line":"set-string (global-string 1a29d) \"自身『再生Ⅲ』效果\""},
     {"op":"replace-line","i":34,"sha8":"14453d7c","line":"set-string (global-string 19687) \"大师之衣\""},
     {"op":"replace-line","i":40,"sha8":"93fb3399","line":"set-string (global-string 1be0e) \"【轻装：大师之衣】\""},
-    {"op":"replace-line","i":41,"sha8":"05c024e8","line":"set-string (global-string 1be0f) \"　大师之衣　付加『威压Ⅲ』\""},
+    {"op":"replace-line","i":41,"sha8":"05c024e8","line":"set-string (global-string 1be0f) \"　登峰造极者之衣　附加『威压Ⅲ』\""},
     {"op":"replace-line","i":42,"sha8":"0cb859a6","line":"set-string (global-string 19688) \"菲亚的睡衣\""},
     {"op":"replace-line","i":58,"sha8":"63a10670","line":"set-string (global-string 1be10) \"【轻装：菲亚的睡衣／菲亚专用】\""},
-    {"op":"replace-line","i":59,"sha8":"90528556","line":"set-string (global-string 1be11) \"　菲亚就寝用的衣物　付加『间接减轻』\""},
+    {"op":"replace-line","i":59,"sha8":"90528556","line":"set-string (global-string 1be11) \"　菲亚就寝用的衣物　附加『间接减轻』\""},
     {"op":"replace-line","i":60,"sha8":"24e91f36","line":"set-string (global-string 197b1) \"大师之靴\""},
     {"op":"replace-line","i":66,"sha8":"2fb1351b","line":"set-string (global-string 1c062) \"【轻靴：大师之靴】\""},
-    {"op":"replace-line","i":67,"sha8":"182ac675","line":"set-string (global-string 1c063) \"　大师之靴　付加『四属性耐性』\""},
+    {"op":"replace-line","i":67,"sha8":"182ac675","line":"set-string (global-string 1c063) \"　登峰造极者之靴　附加『四属性耐性』\""},
     {"op":"replace-line","i":68,"sha8":"3949f070","line":"set-string (global-string 19878) \"睡魔之盾\""},
     {"op":"replace-line","i":81,"sha8":"04875efa","line":"set-string (global-string 1c1f0) \"【小盾：睡魔之盾】\""},
-    {"op":"replace-line","i":82,"sha8":"67401c72","line":"set-string (global-string 1c1f1) \"　装备连携后能使用睡魔捕获魔法的盾　付加『盾Ⅰ』\""},
+    {"op":"replace-line","i":82,"sha8":"67401c72","line":"set-string (global-string 1c1f1) \"　通过装备连携能使用睡魔的捕获魔法的盾　附加『盾Ⅰ』\""},
     {"op":"replace-line","i":83,"sha8":"f271ade6","line":"set-string (global-string 1999e) \"大师之戒\""},
     {"op":"replace-line","i":89,"sha8":"e8b350af","line":"set-string (global-string 1c43c) \"【装饰：大师之戒】\""},
-    {"op":"replace-line","i":90,"sha8":"c24c4257","line":"set-string (global-string 1c43d) \"　大师之戒　付加『飞行转移』\""},
+    {"op":"replace-line","i":90,"sha8":"c24c4257","line":"set-string (global-string 1c43d) \"　登峰造极者之戒　附加『飞行转移』\""},
     {"op":"replace-line","i":91,"sha8":"26785d37","line":"set-string (global-string 19a79) \"异质体冲撞\""},
     {"op":"replace-line","i":98,"sha8":"0e3b9acd","line":"set-string (global-string 1aa19) \"攻击时『FS吸收Ⅴ』效果\""},
     {"op":"replace-line","i":99,"sha8":"f214eb42","line":"set-string (global-string 19a7a) \"神速冲撞\""},
@@ -1671,10 +1671,10 @@
   },
   "$2$MIINIT.BIN": {
    "baseSha": "5eccc17f5d74726722799f22563d0fe97c7794103f608673e5f3ad0b3a591ae2",
-   "resultSha": "e48d72ea421cad3c46bbd433fc8691141fec138cf00d413e577bd65cd9a5cc4a",
+   "resultSha": "997b3819309e29bea8393e087576942cc6dfd3fa7f068cffeb5677cca523a2ca",
    "ops": [
     {"op":"replace-line","i":0,"sha8":"3eb4e297","line":"set-string (global-string 12ce7) \"占有率１００％\""},
-    {"op":"replace-line","i":5,"sha8":"f12d4cbd","line":"set-string (global-string 12ce8) \"回收全部『女神卡片』\""},
+    {"op":"replace-line","i":5,"sha8":"f12d4cbd","line":"set-string (global-string 12ce8) \"回收全部『女神卡』\""},
     {"op":"replace-line","i":11,"sha8":"a620622d","line":"set-string (global-string 12ce9) \"压制全部『出击门』\""},
     {"op":"replace-line","i":17,"sha8":"4e9c2dcf","line":"set-string (global-string 12cea) \"回收全部宝箱\""},
     {"op":"replace-line","i":23,"sha8":"eeabe0d4","line":"set-string (global-string 12ceb) \"封锁全部『魔物漩涡』\""},
@@ -1683,7 +1683,7 @@
     {"op":"replace-line","i":41,"sha8":"0cd57b89","line":"set-string (global-string 13421) \"击败全部敌人\""},
     {"op":"replace-line","i":47,"sha8":"5dee12e9","line":"set-string (global-string 1342b) \"击败全部敌人\""},
     {"op":"replace-line","i":53,"sha8":"ef8eaeaf","line":"set-string (global-string 1451f) \"占有率１００％\""},
-    {"op":"replace-line","i":58,"sha8":"45e20926","line":"set-string (global-string 14520) \"回收全部『女神卡片』\""},
+    {"op":"replace-line","i":58,"sha8":"45e20926","line":"set-string (global-string 14520) \"回收全部『女神卡』\""},
     {"op":"replace-line","i":64,"sha8":"577f4985","line":"set-string (global-string 14521) \"回收隐藏财宝\""},
     {"op":"replace-line","i":70,"sha8":"e647dbdc","line":"set-string (global-string 14522) \"封锁全部『魔物漩涡』\""},
     {"op":"replace-line","i":76,"sha8":"4a9c41a5","line":"set-string (global-string 14523) \"击败全部敌人\""}
@@ -1691,17 +1691,17 @@
   },
   "$2$OFINIT.BIN": {
    "baseSha": "483095b4cfba80cc3f0cd6bd17070e53e103543fb6792407e195e088db180c37",
-   "resultSha": "7c3704bcda8e74038f8d879f589cddb46186bef750c26716d3d6c51d71f267a7",
+   "resultSha": "0ba19b55b03a0bfdb854484adac11e9c15fbdfd60b51dbc0ecacb5892e0a14c4",
    "ops": [
     {"op":"replace-line","i":0,"sha8":"32f175f1","line":"set-string (global-string 1e5e4) \"天结大师\""},
     {"op":"replace-line","i":19,"sha8":"5ecede58","line":"set-string (global-string 1ee0a) \"【装备连携：天结大师】\""},
-    {"op":"replace-line","i":20,"sha8":"e495ebbb","line":"set-string (global-string 1ee0b) \"　精通天结神缘之人的型\""},
+    {"op":"replace-line","i":20,"sha8":"e495ebbb","line":"set-string (global-string 1ee0b) \"　精通天结神缘之人的款式\""},
     {"op":"replace-line","i":21,"sha8":"bcdc0397","line":"set-string (global-string 1e5e5) \"晚安\""},
     {"op":"replace-line","i":29,"sha8":"7fa2e63d","line":"set-string (global-string 1ee0c) \"【装备连携：晚安】\""},
-    {"op":"replace-line","i":30,"sha8":"29bed8f8","line":"set-string (global-string 1ee0d) \"　菲亚就寝时的姿态　付与『隐匿Ⅱ』技能\""},
+    {"op":"replace-line","i":30,"sha8":"29bed8f8","line":"set-string (global-string 1ee0d) \"　菲亚就寝时的姿态　赋予『隐匿Ⅱ』技能\""},
     {"op":"replace-line","i":31,"sha8":"dbf6e5d9","line":"set-string (global-string 1e5e6) \"捕获大师\""},
     {"op":"replace-line","i":35,"sha8":"57b65132","line":"set-string (global-string 1ee0e) \"【装备连携：捕获大师】\""},
-    {"op":"replace-line","i":36,"sha8":"ed18a466","line":"set-string (global-string 1ee0f) \"　寄宿睡魔之力　付与『伊尔莎的束缚弹』技能\""}
+    {"op":"replace-line","i":36,"sha8":"ed18a466","line":"set-string (global-string 1ee0f) \"　寄宿睡魔之力　赋予『伊尔莎的束缚弹』技能\""}
    ]
   },
   "$2$PLINIT.BIN": {
@@ -1888,7 +1888,7 @@
   },
   "$2$SKINIT.BIN": {
    "baseSha": "3716f9133c11c1b192ababd88e51e4d108cbf2627fa00726c97b800830cec272",
-   "resultSha": "384334257dcc042c8816c951f506a323ee63518636f6f259db42c06595aa1a22",
+   "resultSha": "25c202b1cc11c4791989a0cb77af92ecae3a377974a1088030155156b0b08ca8",
    "ops": [
     {"op":"replace-line","i":0,"sha8":"6c784ed3","line":"set-string (global-string 1d6eb) \"伊尔莎的束缚弹\""},
     {"op":"replace-line","i":11,"sha8":"745aa169","line":"set-string (global-string 1e0b2) \"【魔法：伊尔莎的束缚弹】　无属性\""},
@@ -1896,8 +1896,8 @@
     {"op":"replace-line","i":13,"sha8":"d80dde8b","line":"set-string (global-string 1dad3) \"击破时可能捕获\""},
     {"op":"replace-line","i":14,"sha8":"20fe6383","line":"set-string (global-string 1d7b8) \"投枕Ｍ\""},
     {"op":"replace-line","i":32,"sha8":"2ce843e2","line":"set-string (global-string 1e24c) \"【范围魔法：投枕Ｍ】　神圣属性 再充填3\""},
-    {"op":"replace-line","i":33,"sha8":"f9b30c43","line":"set-string (global-string 1e24d) \"　射程极太5 命中+30 魔攻+20 痛击-10 SP12消耗\""},
-    {"op":"replace-line","i":34,"sha8":"d26e7f70","line":"set-string (global-string 1dba0) \"魔法 神圣 极太5 魔攻+20 SP12\""}
+    {"op":"replace-line","i":33,"sha8":"f9b30c43","line":"set-string (global-string 1e24d) \"　射程极粗5 命中+30 魔攻+20 痛击-10 SP12消耗\""},
+    {"op":"replace-line","i":34,"sha8":"d26e7f70","line":"set-string (global-string 1dba0) \"魔法 神圣 极粗5 魔攻+20 SP12\""}
    ]
   },
   "$2$STINIT.BIN": {
