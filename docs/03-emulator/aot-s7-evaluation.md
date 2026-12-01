@@ -264,3 +264,29 @@ cmake --build out --target emulator-lift-gen 2>&1 | Tee-Object ..\..\.tmp\leave-
 > 二进制不回显 argv。④ 的 `measure.ps1` 采集的是 **boot→TITLE** 窗口，不是 FELLOW 切换帧
 > （`saves/` 多了 SAVE10 之后旧配方点空，报告 §0）。
 > `.tmp/lift-opt/**` 与 `.tmp/leave-model/**` 是本地实验记录（gitignored）：patch、清单与日志都**不是入库件**。
+
+## 8. 2026-12-01 · 通用 no-ret 放宽（缺省 ON）
+
+**规则**：③ 的传递闭包里，`unit_ret[root].has_ret == false`（该单元没有 guest `ret`）时只要求
+`selfOk`，**不要求 callee 全 structured**。理由：它永远不会把控制权还给 guest caller，D53 的
+“caller 宿主帧没了 ⇒ 自己的 ret 不能落宿主 ret”前提不适用。实现 = `lift-gen` 的
+`--noret-relax` / `--no-noret-relax`（缺省 ON）；`--no-noret-relax` 的 8 份 `.ll` 与改动前逐字节相同。
+
+**读数**（mac，2026-12-01；生成期 + `place` 单帧 A/B）：
+
+| 量 | OFF | ON |
+|---|---:|---:|
+| `structurable` | 6,411 | **7,349** |
+| `host-call` 站点 | 2,967 | **4,018（+1,051）** |
+| `004122E0` 宿主 call | 0 | **29**（`4B5230`/`404C20` 两对热站点） |
+| `place` 窗口 `iter` | 10,359,482 | **6,665,141 / 6,619,865（−35.7% / −36.1%）** |
+| `insns`（⑤ 整帧） | 309.34 M | 309.92 / 309.33 M（稳定） |
+
+`4B5230` / `404C20` 在 ON 的 `dispatch-top` 里完全消失；墙钟 532.9/553.9 ms vs 590.2/553.3/564.3 ms
+（设备被第三方构建占满，只作方向）。守卫 = CTest `lift-s7-noret`（合成 3 单元，OFF 红 / ON 绿）+
+`mutate-check --match s7-noret`；需求单 `REQ-01M8QYD56FME3SM4KWRCZMZV4X`（done）。
+
+**残留**：`4BBAB0`（`4B60C0` 的寄存器间接 call，要指向分析）与 `41284C`（opcode 间接派发）未覆盖；
+宿主栈最坏深度未量（`--no-noret-relax` 是回退面）；`412290`→`4122E0` 的跨 component jmp 仍
+`ret i32`（价值 0）。块级 `%st` 回填的保守子集实测只有 −0.7% store，低于 Gate，已 dropped
+（`REQ-01M8QZ0XZ80SGYA67JYF11YNVM`）。
