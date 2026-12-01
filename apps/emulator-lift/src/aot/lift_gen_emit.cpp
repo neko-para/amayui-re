@@ -270,6 +270,12 @@ const char* unsupportedReasonOf(const Insn& in) {
 //   · `write` = 这条指令**确定**把整个 32 位寄存器覆写成与原值无关的值。
 //   ⛔ 不确定 ⇒ `read = 0xFF` / `write = 0`：漏算读会让 kill 偏大，而 kill 偏大 = **静默少写
 //     `%st`**（目标块读到上上个块的值）；多算读只少省几条 store（可测的收益损失，不是语义错）。
+// ★ Phase 0.5（REQ-01M8SA66SSZ2CJN5Y695D89ZCE）：`write` 同时是 region B 的 `def`（"确定产出
+//   了一个新值"）⇒ **只**把"无条件 32 位整写、无 partial、无保留位"的指令族放进来
+//   （push/pop 的 ESP、ALU/移位目的、mul/imul 的隐式与目的、cwde/bswap/bts 族/xchg/xadd/
+//   cpuid/leave/popad）。**不加**：条件写（cmovcc/setcc/cmpxchg/bsf/bsr）、8/16 位 partial
+//   （cbw/cwd、mul r/m16、lahf、fnstsw ax）、`#DE` 中途停机（div/idiv）、以及"写完之后又被
+//   `invalidateRegs()` 清掉缓存"（串操作）——理由逐条写在各自的 `case`。
 // ★ 宿主调用（`lift_one` / `lift_dyn` / `lift_cc_*` / shim / `lift_rep_bulk` / `lift_x87_sem` /
 //   `lift_stop`）会把 `%st` 整份交给宿主 ⇒ 一律"读全部"（见 `gprRWOf` 的三个入口）。
 struct GprRW {
@@ -313,6 +319,10 @@ void gprWriteDest(GprRW* rw, const lift::Operand& op) {
         rw->read = static_cast<std::uint8_t>(rw->read | (1u << spec.index));
     }
 }
+
+// 操作数宽度：`Operand::size == 0` = 解码器没填（缺省 32 位）。只服务下面"这条路是不是 32 位整写"。
+unsigned gprOperandSize(const Operand& op) { return op.size == 0 ? 4u : op.size; }
+unsigned gprBitsOf(unsigned size) { return size == 1 ? 8u : (size == 2 ? 16u : 32u); }
 
 // x87 的"宿主 helper"族（`emitX87HelperCall`）：调用前 `syncBeforeHostCall()` 把整个 `%st` 交出去
 // ⇒ 与 `lift_one` 同一个口径（读全部）。判据 = `emitX87` 的 helper 分支（唯一一份）。
@@ -359,24 +369,40 @@ GprRW gprRWOf(const Insn& in) {
         case Op::Pop:
             rw.read = static_cast<std::uint8_t>(rw.read | (1u << lift::kEsp));
             gprWriteDest(&rw, in.op0());
+            // `popValue` 的 `storeReg(4, esp+4)` ⇒ ESP 整写（无 partial / 无保留位）。
+            rw.write = static_cast<std::uint8_t>(rw.write | (1u << lift::kEsp));
             return rw;
         // ---- 读 / 读-改-写 / 条件写：旧值一定被读 ⇒ 绝不进 kill ----
         case Op::Push:
             rw.read = static_cast<std::uint8_t>(rw.read | (1u << lift::kEsp));
             gprReadOperand(&rw, in.op0());
+            // `pushValue` 的 `storeReg(4, esp−4)` ⇒ ESP 整写（发射器不读 `operand16` ⇒ IR 恒 esp−4）。
+            rw.write = static_cast<std::uint8_t>(rw.write | (1u << lift::kEsp));
             return rw;
         case Op::Pushad:
+            // 8 次 `pushValue` ⇒ 只有 ESP 被写；8 个 GPR 都被读（保守 read=ALL 不动）。
+            rw.read = kAllGpr;
+            rw.write = static_cast<std::uint8_t>(1u << lift::kEsp);
+            return rw;
         case Op::Popad:
-            rw.read = kAllGpr;  // esp 与全部 GPR 都可能被读（整份覆写也不当 kill：保守）
+            // 8 次 `popValue`（ESP 加 8 次）+ `storeReg(i)`（i≠4）⇒ 8 个 GPR 全部整写。
+            rw.read = kAllGpr;
+            rw.write = kAllGpr;
             return rw;
         case Op::Pushfd:
         case Op::Popfd:
+            // 两者都过 `pushValue`/`popValue` ⇒ ESP 整写（flags 不在这张位图里）。
             rw.read = static_cast<std::uint8_t>(rw.read | (1u << lift::kEsp));
+            rw.write = static_cast<std::uint8_t>(rw.write | (1u << lift::kEsp));
             return rw;
         case Op::Xchg:
         case Op::Xadd:
             gprReadOperand(&rw, in.op0());
             gprReadOperand(&rw, in.op1());
+            // 两个操作数都整写：`xchg` 交换；`xadd` 的 op0 = op0+op1、op1 = 旧 op0
+            // （`emitInsn` 的 `Xchg`/`Xadd`：两次 `writeDest`）⇒ 32 位时都是 def。
+            gprWriteDest(&rw, in.op0());
+            gprWriteDest(&rw, in.op1());
             return rw;
         case Op::Cmpxchg:
             rw.read = static_cast<std::uint8_t>(rw.read | (1u << lift::kEax));
@@ -388,14 +414,21 @@ GprRW gprRWOf(const Insn& in) {
         case Op::And:
         case Op::Sub:
         case Op::Xor:
-        case Op::Cmp:
-        case Op::Test:
         case Op::Adc:
         case Op::Sbb:
         case Op::Inc:
         case Op::Dec:
         case Op::Neg:
         case Op::Not:
+            gprReadOperand(&rw, in.op0());
+            gprReadOperand(&rw, in.op1());
+            // `emitAlu` / `emitIncDec` / `Neg` / `Not` 都无条件 `writeDest(op0)`：
+            // 32 位目的 = 整写（RMW 也整写；partial 写由 `gprWriteDest` 记成 read）。
+            gprWriteDest(&rw, in.op0());
+            return rw;
+        case Op::Cmp:
+        case Op::Test:
+            // 只写 flags（`emitAlu` 的 Cmp/Test 分支没有 `writeDest`）⇒ 目的寄存器一个字节都不写。
             gprReadOperand(&rw, in.op0());
             gprReadOperand(&rw, in.op1());
             return rw;
@@ -407,25 +440,54 @@ GprRW gprRWOf(const Insn& in) {
         case Op::Rcl:
         case Op::Rcr:
         case Op::Shld:
-        case Op::Shrd:
+        case Op::Shrd: {
             gprReadOperand(&rw, in.op0());
             gprReadOperand(&rw, in.op1());
             gprReadOperand(&rw, in.op2());
+            // 目的整写的**唯一**例外是立即数计数 0（`emitShift` 的 `c==0 ⇒ return`；`shld/shrd`
+            // 还有 `c >= 位宽`，见 `emitShldShrd`）——那时发一条语句都不发，旧值穿过 ⇒ 不给 def。
+            // 寄存器计数（CL）走 `select(c_nz, 新, 旧)`，运行期无条件写 ⇒ 给 def。
+            bool writes_dest = true;
+            if (in.op1().kind == OpKind::Imm) {
+                const unsigned c = static_cast<unsigned>(in.op1().imm) & 0x1Fu;
+                if (in.op == Op::Shld || in.op == Op::Shrd) {
+                    // `emitShldShrd`：`c == 0 || c >= 位宽 ⇒ return`（两侧都不写）。
+                    writes_dest = (c != 0 && c < gprBitsOf(gprOperandSize(in.op0())));
+                } else {
+                    // `emitShift`：只有 `c == 0` 早退；`c >= 位宽` 仍然写（结果 0 / 符号位）。
+                    writes_dest = (c != 0);
+                }
+            }
+            if (writes_dest) gprWriteDest(&rw, in.op0());
             return rw;
-        // ---- 乘除 / 符号扩展：隐式 eax/edx 一律算读（写不算 kill：保守）----
+        }
+        // ---- 乘除 / 符号扩展：隐式 eax/edx 一律算读（保守；`div` 的写**不**加，见下）----
         case Op::Mul:
-        case Op::Imul:
+        case Op::Imul: {
             rw.read = static_cast<std::uint8_t>(rw.read | (1u << lift::kEax) | (1u << lift::kEdx));
             gprReadOperand(&rw, in.op0());
             gprReadOperand(&rw, in.op1());
             gprReadOperand(&rw, in.op2());
+            if (in.op == Op::Imul && in.op1().kind != OpKind::None) {
+                // 2 / 3 操作数 `imul`：`writeDest(op0)`（不碰 EDX）⇒ 32 位目的整写。
+                gprWriteDest(&rw, in.op0());
+            } else if (gprOperandSize(in.op0()) == 4) {
+                // 1 操作数 `mul/imul r/m32`：`storeReg(0/2)` ⇒ EAX+EDX 整写。
+                // ⚠ 16/8 位形态是 `writeRegValue(AX/DX/AL/AH)` = **partial** ⇒ 只算 read（不动）。
+                rw.write =
+                    static_cast<std::uint8_t>(rw.write | (1u << lift::kEax) | (1u << lift::kEdx));
+            }
             return rw;
+        }
         case Op::Div:
         case Op::Idiv:
             // ★ `div/idiv` 是 inline 的，但它的 `#DE` 停在**块中间**发 `ret i32 kLiftHalt`
             //   （块出口 flush **之前**，见 `emitDivIdiv`）⇒ 本块还没写过的槽会以"未 flush 的旧值"
             //   到达那个出口。§2.4 的 IR 检查把 `ret` 当观察点 ⇒ 这里必须"读全部"，否则
             //   `use ∪ (live_out \ def)` 会用**div 之后**的写把入口值错误地判死。
+            // ★ Phase 0.5：**不加 def** —— 成功路径的 `storeReg(0/2)` 是整写，但三条 `#DE`
+            //   出口（除零 / idiv 溢出 / 商溢出）一条都不写 EAX/EDX，而 `gprSiteOf` 没把 div
+            //   标成 host/stop（`obs_all` 不存在）⇒ 前驱的 store 仍要保留（`待核`）。
             rw.read = kAllGpr;
             return rw;
         case Op::Cdq:
@@ -438,16 +500,29 @@ GprRW gprRWOf(const Insn& in) {
             rw.read = static_cast<std::uint8_t>(rw.read | (1u << lift::kEax) | (1u << lift::kEdx));
             return rw;
         case Op::Cwde:
+            // `cwde`：AX 符号扩展到 EAX ⇒ `storeReg(0, …)` 整写 EAX。
+            rw.read = static_cast<std::uint8_t>(rw.read | (1u << lift::kEax));
+            rw.write = static_cast<std::uint8_t>(rw.write | (1u << lift::kEax));
+            return rw;
         case Op::Cbw:
+            // `cbw`：AL 符号扩展到 AX ⇒ `writeRegValue(AX)` = 16 位 **partial**（高 16 位保留）。
             rw.read = static_cast<std::uint8_t>(rw.read | (1u << lift::kEax));
             return rw;
         case Op::Bswap:
+            // `bswap r32`：`writeRegValue(op0)` 整写（无 16 位形态；partial 由 `gprWriteDest` 兜住）。
             gprReadOperand(&rw, in.op0());
+            gprWriteDest(&rw, in.op0());
             return rw;
         case Op::Bt:
         case Op::Bts:
         case Op::Btr:
         case Op::Btc:
+            gprReadOperand(&rw, in.op0());
+            gprReadOperand(&rw, in.op1());
+            // `emitBitTest`：`bt` 只写 CF；`bts/btr/btc` 的**寄存器形** `writeDest(op0)` 整写
+            // （内存形只写内存，`gprWriteDest` 只算地址读）。
+            if (in.op != Op::Bt) gprWriteDest(&rw, in.op0());
+            return rw;
         case Op::Bsf:
         case Op::Bsr:
             gprReadOperand(&rw, in.op0());
@@ -470,7 +545,10 @@ GprRW gprRWOf(const Insn& in) {
             rw.read = static_cast<std::uint8_t>(rw.read | (1u << lift::kEsp));
             return rw;
         case Op::Leave:
+            // `leave`：`mov esp, ebp` + `pop ebp` ⇒ `storeReg(5, saved)` + `storeReg(4, ebp+4)`，
+            // 两个都是 32 位整写（无 partial）。
             rw.read = static_cast<std::uint8_t>(rw.read | (1u << lift::kEsp) | (1u << lift::kEbp));
+            rw.write = static_cast<std::uint8_t>(rw.write | (1u << lift::kEsp) | (1u << lift::kEbp));
             return rw;
         case Op::Nop:
         case Op::Pause:
@@ -482,10 +560,19 @@ GprRW gprRWOf(const Insn& in) {
             rw.read = static_cast<std::uint8_t>(rw.read | (1u << lift::kEax));
             return rw;
         case Op::Cpuid:
-            // 读 leaf（eax）/ 子 leaf（ecx）；写 eax/ecx/edx 但不进 kill（保守）。
+            // 读 leaf（eax）/ 子 leaf（ecx）；**四个输出全都整写**：`emitCpuid` 无条件
+            // `storeReg(0/3/1/2)`（每个 leaf 都写 0 或常量）⇒ EAX/EBX/ECX/EDX 都是 def。
             rw.read = static_cast<std::uint8_t>(rw.read | (1u << lift::kEax) | (1u << lift::kEcx));
+            rw.write = static_cast<std::uint8_t>(rw.write | (1u << lift::kEax) | (1u << lift::kEbx) |
+                                                (1u << lift::kEcx) | (1u << lift::kEdx));
             return rw;
-        // ---- 串操作：rep 可能一条都不执行 / 覆盖 esi/edi/ecx/eax ⇒ 读全部、不算写 ----
+        // ---- 串操作：rep 可能一条都不执行 / 覆盖 esi/edi/ecx/eax ⇒ 读全部、**暂不算写** ----
+        // ★ Phase 0.5：`movs/stos/scas/cmps` 的 ECX/ESI/EDI 确实是无条件 32 位 `storeReg`，
+        //   **但**这些写发生在最后一次 `invalidateRegs()` **之前**（`rep movs/stos` 的合并点
+        //   `done` / `rep scas/cmps` 的 `exit` 之后缓存已清；非 rep 单元素路径也被 `gprSiteOf`
+        //   标成 invalidate）⇒ 加进 `write` 会同时进 `def` 与 `postdef`，而 `avail`/`postdef`
+        //   的语义是"**出口缓存里**有这个 SSA 名"——那一位是假的。按指令的位置模型表达不了
+        //   "先写、后被 kill"⇒ 本阶段**不加**（见 Phase 0.5 报告 §5 待核）。
         case Op::Movs:
         case Op::Stos:
         case Op::Lods:
@@ -1179,7 +1266,8 @@ GprInsnSite gprSiteOf(const Insn& in) {
 // 每块的块内位置模型 + 两个整图不动点的结果（`--gpr-ssa-join-stats` 的影子；未来 B 的发射共用）。
 struct GprBlockFlow {
     std::uint8_t use = 0;     // 块内 upward-exposed 读（`gprRWOf` 的**过**近似读）
-    std::uint8_t def = 0;     // 块内确定整写（`gprRWOf` 的**欠**近似写）
+    std::uint8_t def = 0;     // 块内**无条件 32 位整写**（`gprRWOf` 的 `write`；Phase 0.5 加严后
+                              // 仍是欠近似：div/串操作/条件写/partial 写都不在里面）
     std::uint8_t predef = 0;  // 第一个"读全部"观察点（宿主调用/块中途停机）之前的整写
     std::uint8_t postdef = 0; // 最后一个 avail-kill 点（宿主调用/停机/invalidateRegs）之后的整写
     std::uint8_t esc = 0;     // 必须物化（这些槽的块出口 store 删不得）
