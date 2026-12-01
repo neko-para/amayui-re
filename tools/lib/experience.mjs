@@ -191,6 +191,14 @@ export function scanProcessesForUserRun({ platform = process.platform, spawn = s
       error: `扫进程命令行失败（${command.bin} 退出 ${r?.status ?? 'null'}）：${String(r?.stderr ?? '').trim()}`,
     };
   }
+  // ★ 必须排除**本次 spawn 的子进程自己**：win32 的 `Get-CimInstance Win32_Process` 会把 powershell
+  //   自己列进去，而 `-match '--user-run'` 这个字面量就在它自己的命令行里 ⇒ 不排除就必然自命中，
+  //   `status` 恒报 ACTIVE（= 用户报的"退出了还在那没删掉"）。POSIX 的 pgrep 不匹配自己。
+  //   `r.pid` 是这次 spawn 的 pid（spawnSync 结果），与 `process.pid`（node 自己）一起排除。
+  const selfPids = new Set([process.pid]);
+  const spawnedPid = Number(r?.pid);
+  if (Number.isInteger(spawnedPid) && spawnedPid > 0) selfPids.add(spawnedPid);
+
   const pids = [];
   for (const line of out.split(/\r?\n/)) {
     const t = line.trim();
@@ -198,7 +206,7 @@ export function scanProcessesForUserRun({ platform = process.platform, spawn = s
     const m = /^(\d+)(?:\s+(.*))?$/.exec(t);
     if (!m) continue;
     const pid = Number(m[1]);
-    if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) continue;
+    if (!Number.isInteger(pid) || pid <= 0 || selfPids.has(pid)) continue;
     pids.push({ pid, command: (m[2] ?? '').trim() });
   }
   return { ok: true, pids, error: null };

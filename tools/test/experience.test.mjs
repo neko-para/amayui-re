@@ -212,3 +212,25 @@ test('isExperienceActive：锁死 + 命令行也没命中 ⇒ INACTIVE（陈旧�
   assert.equal(r.state, 'stale');
   assert.deepEqual(r.scan, { ok: true, error: null });
 });
+
+// =====================================================================================
+// ⑥ 命令行兜底：**扫描子进程自身必须被排除**（win32 `Get-CimInstance` 会列出自己）
+// =====================================================================================
+
+test('scanProcessesForUserRun(win32)：排除扫描子进程自身的 pid（否则 status 恒 ACTIVE）', () => {
+  const calls = [];
+  // 假 spawn：4321 = 这台 powershell（它自己的命令行里就有 --user-run 字面量）· 9999 = 真命中
+  const fake = (bin, args, opts) => {
+    calls.push({ bin, args, opts });
+    return { pid: 4321, status: 0, stdout: '4321\n9999\n', stderr: '' };
+  };
+  const r = E.scanProcessesForUserRun({ platform: 'win32', spawn: fake });
+  assert.equal(calls.length, 1, '只该 spawn 一次');
+  assert.equal(calls[0].bin, 'powershell.exe');
+  assert.equal(r.ok, true);
+  assert.deepEqual(
+    r.pids.map((p) => p.pid),
+    [9999],
+    '扫描子进程自己的 pid（4321）必须被排除，只留真命中',
+  );
+});
