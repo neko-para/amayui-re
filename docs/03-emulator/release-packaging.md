@@ -66,16 +66,25 @@ AmayuiCN-v<X.Y>-win64/
 
 ## 3. mac `.app` 草案
 
+★ **分发形态也是 zip，玩家看到的仍然是一个目录**（用户 2026-12-02 口径）：`.app` 只装**最小静态件**，
+资源（`fonts/` `resources/` `amayui.json`）放在 **`.app` 旁边的分发根**，与 win 完全同构。
+
 ```
-AmayuiCN.app/Contents/
-  Info.plist
-  MacOS/AGE-CN                 ← **GUI target**（**按宿主架构原生编译**：Apple Silicon = arm64）
-  MacOS/amayui.json            ← 与 win 同名同格式；资源根 = **可执行文件所在目录**（与 win 同构）
-  MacOS/resources/…  MacOS/fonts/…
-  MacOS/libSDL3.dylib libfreetype.dylib libpng16.dylib libz.dylib libbz2.dylib
-        libbrotlidec.dylib libbrotlicommon.dylib libZydis.dylib libZycore.dylib
-  Resources/AppIcon.icns       ← 唯一放在 Resources 的东西（图标）
+AmayuiCN-v<X.Y>-macos-arm64/            ← 分发根（zip 解开后就是这个目录）
+  AmayuiCN.app/Contents/                ← 只装最小静态件
+    Info.plist
+    MacOS/AGE-CN                        ← **GUI target**（**按宿主架构原生编译**：Apple Silicon = arm64）
+    MacOS/libSDL3.dylib … libZycore.dylib（9 个 dylib，`@executable_path`）
+    Resources/AppIcon.icns              ← 唯一放在 Resources 的东西（图标）
+  amayui.json                           ← 与 win 同名同格式（可写；**不在 bundle 内** ⇒ 不碰封条）
+  fonts/…  resources/…                  ← 与 win 逐项同构
+  安装说明.md  CHANGELOG.md
 ```
+
+★ **资源根（两平台统一）**：`distRoot()` = mac 且 `exeDir` 在 `*.app/Contents/MacOS` 下 ⇒ 取 **`.app` 的父目录**；否则 `= exeDir`。
+⛔ 不把资源放进 `Contents/Resources/`（Apple 惯例），因为那会让两平台的目录结构分叉、且必须新加 `--bundle-root` 一类开关。
+⚠ 玩家把 `.app` 单独拖进 `/Applications`（丢了兄弟目录）⇒ 必须**响亮报错**（"包不完整：缺 fonts/ 或 resources/，请保留整个目录"），⛔ 不许静默用空资源跑。
+★ 附带收益：配置写在 bundle 外面 ⇒ **不破坏 ad-hoc 封条**（`codesign --verify --deep --strict` 不受玩家改配置影响）。
 
 * **架构**：`macos-arm64` preset = `VCPKG_TARGET_TRIPLET=arm64-osx`（`CMakePresets.json`），IR 与宿主架构无关、上一轮已在 arm64 原生跑过（shape `split8-O2-lto-abi`）⇒ **不做 Rosetta**，`Info.plist` 不写 `LSArchitecturePriority`。
   **universal 结论：不做**。代价 = 两个 triplet（`arm64-osx` + 无现成 preset 的 `x64-osx`）× 两棵树构建 × 每个二进制与**每个 dylib** 都要 `lipo` 后才能签一次；而收益只覆盖 Intel Mac。要支持就**另发一个 x64 `.app`**（同一条流水线，只换 triplet），代价线性且可控。
@@ -84,14 +93,14 @@ AmayuiCN.app/Contents/
 * **签名 = ad-hoc、不公证**：先签 `Contents/MacOS/*.dylib`，再整包 `codesign --force --deep --sign - AmayuiCN.app`；`codesign -dv --verbose=2` 只应看到 `Signature=adhoc`。改任何资源都要**重签整包**（ad-hoc 成本≈0）。
 * **Gatekeeper**：未公证 ⇒ 首次启动被拦。安装说明写：① `xattr -dr com.apple.quarantine /Applications/AmayuiCN.app`（从 zip 解出来的必然带隔离标记）；② 若仍被拦：**系统设置 → 隐私与安全性 → "仍要打开"**（macOS 15 起 Apple 移除了 ⌃点按→"打开"的绕过，老系统仍可用）。提示原文是「"AmayuiCN" 无法打开，因为 Apple 无法检查其是否包含恶意软件」——说明里**逐字**给出这句，让玩家认得出。
 * **`.icns` 怎么来**：源图 `assets/icon/icon.png`（1024²，与 RC 用**同一张**）→ `iconutil --convert icns AppIcon.iconset`（需要 mac）。**win 上也能产出**：`.icns` 就是 `'icns'` 头 + 若干 PNG 块（`ic07`128 / `ic08`256 / `ic09`512 / `ic10`1024 / `ic11`32@2x / `ic12`64 / `ic13`256@2x / `ic14`512@2x），PNG 载荷自 10.7 起被接受 ⇒ 用 `tools/lib/icns.mjs`（几十行）在 win 上直接写出来，与 RC 的 `.ico` 共用一条源图流水线。**推荐后者**（打包机不需要 mac）。
-* **资源目录同构**：资源根 = **可执行文件所在目录**，两平台唯一的差别是 win 在 `<root>/`、mac 在 `Contents/MacOS/`。这样 `exeDirOf(argv[0])`（`aot_main.cpp:60-65`）在两平台都直接可用，**不需要新路径逻辑**。代价：数据文件放在 `MacOS/` 不符合 Apple 惯例（惯例是 `Contents/Resources/`）；换惯例就要加一个新的 `--bundle-root` flag，v1 不换。
+* **资源目录同构**：资源根见上面的 `distRoot()` 规则（win = exe 目录；mac = `.app` 的父目录）。⇒ 两平台的 `fonts/` `resources/` `amayui.json` **逐项同构**，`exeDirOf(argv[0])`（`aot_main.cpp:60-65`）仍是 win 的直接来源；mac 只多一步"从 `Contents/MacOS` 上溯三层"。⛔ 不把数据塞进 `Contents/Resources/`（会让两平台分叉）。
 
 ---
 
 ## 4. 便携配置 + 设置界面（新增能力，必做）
 
-**位置与发现条件**：`<exeDir>/amayui.json`（win `<root>\amayui.json`；mac `Contents/MacOS/amayui.json` **v1 只作只读模板**，
-可写档落 `~/Library/Application Support/AmayuiCN/amayui.json` —— 理由 = `.app` 封条与 `/Applications` 权限，见 `entry-binary.md` §Ⓐ-1）。
+**位置**：`<distRoot>/amayui.json`（win = exe 目录；mac = `.app` 的父目录，见 §3 的 `distRoot()`）—— **两平台同一个相对位置**，
+且**在 bundle 外面** ⇒ 不碰 `.app` 封条、不需要 `~/Library/Application Support` 的副本（分发形态本来就是"一个目录"，用户 2026-12-02 口径）。
 ★ **两个 target**（用户 2026-12-02 裁决，见 `entry-binary.md` §⑥）：`emulator-lift-aot`（CLI，开发 / CTest）**永不读配置、永不弹窗**；
 新 **GUI target** 才是发行入口，配置与界面只在它里面。⇒ 不再需要"发行标记门"，`out/` 里放什么都影响不到测试。
 （可选的防误用：GUI 侧认 `<exeDir>/resources/manifest.json` 在场，缺了报"包不完整"。）写不进去（只读介质）⇒ 明确报错，不静默降级。

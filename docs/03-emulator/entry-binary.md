@@ -59,6 +59,8 @@
 **S7 写配置的两个硬边界（mac 封条）**
 - 会变：首次运行要**写** `<exeDir>/amayui.json`。win：只读介质 / `Program Files` ⇒ 写失败（§4:93 已定"明确报错"）。mac：文件在 `.app` **内部**（`Contents/MacOS/`）⇒ 写入改变 bundle 内容，`codesign --verify` 的封条失效（Apple 论坛：改 bundle 资源后 `spctl` 报 "a sealed resource is missing or invalid"；且"把非可执行文件放进 `Contents/MacOS`"本身就是签名问题的常见来源），重新评估时可能被判"已损坏"⇒ Finder 打不开。
 - 约束（择一，必须在 §4 写死）：(a) mac 也写 exeDir，明确接受"封条失效"；(b) **推荐**：bundle 内只放**只读模板**，可写档落 `~/Library/Application Support/AmayuiCN/amayui.json`（`SDL_GetPrefPath`），优先级 CLI > env > 用户档 > bundle 模板 > 内置缺省——仍然只有**一个可写位置**，不构成第二真源。验证 = mac 上写入前后各跑一次 `codesign --verify --deep --strict AmayuiCN.app` 并记录（"封条会不会坏"的唯一判据，别靠推断）。
+- ★ **2026-12-02 用户口径后此条作废**：mac 的**分发形态也是 zip（一个目录）**，`.app` 只装最小静态件，`amayui.json` 与 `fonts/` `resources/` 都放在 **`.app` 旁边的分发根** ⇒ 配置**永远在 bundle 外**，(a)/(b) 两个变体都不需要；封条自然不被玩家改动影响。
+  唯一新风险：玩家把 `.app` 单独拖进 `/Applications`（丢了兄弟目录）⇒ 必须响亮报错"包不完整"，⛔ 不许静默用空资源跑。资源根规则见 `release-packaging.md` §3 的 `distRoot()`。
 
 **S8 启动期 QJS（插件 schema）**
 - 会变：若要"预执行 JS 拿 schema"，QJS 在 guest init 之前跑。`lift-qjs` 已是 STATIC 且 PUBLIC 链进 exe（`third_party/quickjs-ng/CMakeLists.txt:11`、`CMakeLists.txt:3226`）⇒ **不需要新库、也不需要第二个二进制**——这反过来支持单二进制。但 `plugin-config.json` 在 `<--appdata>/`，而 appdata 档正是界面要配的东西（`settings-model.md` Q3-2）⇒ **循环**。
@@ -85,6 +87,9 @@
 - **P3**：发行布局 + `--no-ui` + 缺 `game_dir` ⇒ exit 2 + 指路文案，**0 窗口、不挂**。
 
 ## ④ 对 `docs/03-emulator/release-packaging.md` §4 的具体改动建议
+
+> ⚠ 本节 1–7 是**针对"单二进制"形态**给的；§⑥ 改判为两个 target 后，只有与 target 无关的条目仍适用 ——
+> "位置 / 发现条件 / `--no-config`"三项已被 §⑥ 与 `release-packaging.md` §3·§4 取代（配置放 bundle 外的分发根）。
 
 1. **替换 §4 第 1 段（`:93`）**：
    > **位置**：`<exeDir>/amayui.json`（win `<root>\amayui.json`；mac `Contents/MacOS/amayui.json`，**v1 只作只读模板**；
@@ -118,7 +123,7 @@
 
 ## ⑤ 待核
 
-1. **mac 封条**：写入 `Contents/MacOS/amayui.json` 后 `codesign --verify --deep --strict` 与 Finder 双击各是什么结果（决定 S7 走 (a) 还是 (b)）。本文只给依据，不定论。
+1. **mac 封条**：~~写入 `Contents/MacOS/amayui.json` 后 `codesign --verify --deep --strict` 与 Finder 双击各是什么结果~~ **已由 §⑥ 的"配置放 `.app` 外（分发根）"解决**；仍需实测的是"玩家把 `.app` 拖进 `/Applications`、兄弟目录没跟过去"时的报错是否响亮。
 2. **发行标记选谁**：`resources/manifest.json`（§5 已要求，零新增文件）vs 专用标记文件；若玩家删了 manifest，配置会"静默失效 ⇒ 永远首启"——必须有一条明确报错（"包不完整：缺 resources/manifest.json"）。
 3. **appdata 缺省档**（§7-8 未裁决）⇒ 决定界面首启写什么档，也决定插件标准配置在 `install` 档下是否为空功能（`settings-model.md` §④）。
 4. **插件 schema 预执行的归属**（另一个 agent）：若它坚持启动期跑 QJS，S8 的"appdata 循环"要先解；本节只保证"不需要第二个二进制"。
