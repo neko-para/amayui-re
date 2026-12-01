@@ -13,35 +13,47 @@
 场景插件没有**显式停机**能力：`t.finish(code, reason)` 只记录、不置停，于是"跑完了"的场景仍然一路跑到 `--time-limit`，
 把 ~15 s 的场景拖成 100 s+。
 
-## 症状（实测）
+## 归因（已证明）
 
-- 用 `--plugin <scenario.ts>` 跑一个 ~15 s 能走完的场景，实际每次都要等 `--time-limit`（`--time-limit 40` ⇒ 40 s；
-  FELLOW 6 窗用 `--time-limit 180` ⇒ 180 s）。REIGN 场景本体 `t_ms≈11,606`，窗口墙钟 ~600 ms/窗。
-- 机制（`apps/emulator-lift/src/plugin/plugin_host.cpp`）：
-  - `finish(exit_code, reason)`（`:681`）**只**置 `finished_` / `finish_code_` / `finish_reason_` + `releaseRunHooks()`；
-    注释写明 R3「不改进程 exit」⇒ **也不停机**；
-  - `quit(reason)`（`:691`）才写 `*stop_flag_ = true` 并 `report("quit", …)`。
-  - ⇒ 只要场景脚本用 `t.finish(0)` 表达"我跑完了"，运行就会继续到时间上限。
+- 两个场景驱动都用 **`t.finish`**、从未用 `t.quit`：`.tmp/aot-412290/reign-place.ts:158`（失败分支 `:129`）、
+  `scripts/plugins/routes/scenario-fellow-switch.ts:220`（门超时经 `lib/gates.ts:39-41` 的 `ctx.finish(5, …)`）；
+  另两个 tracked 驱动同形（`scenario-save07-battle.ts:107` / `scenario-save10-field.ts:87`）。
+  `rg '\.quit\(' scripts/plugins` 只命中 `quit-at-title.ts:8` 的注释。
+- `PluginHost::finish`（`apps/emulator-lift/src/plugin/plugin_host.cpp:681`）只置 `finished_` / 记 code / `releaseRunHooks()`：
+  **不写 `*stop_flag_`、也不打任何一行**；只有 `quit()`（`:689`）写 `*stop_flag_ = true`。
+- 既有读数（`.tmp/aot-412290/run-4.log`）：`rp: done` 在 frame `n=530` / `t_ms=13117`（13.1 s），
+  随后 `stop : time-limit` 在 `n=6370` / `t_ms=119991` ⇒ 场景结束后又跑了 **~106.9 s / 5,840 帧**。
 
-## 影响（不用墙钟也能量）
+## 设计裁决（2026-12-01，`.tmp/plugin-exit/design.md`，`IMPLEMENT(b)`）
 
-- 每次场景运行的**浪费 = time-limit − 场景本体**：REIGN 约 **28 s/跑**、FELLOW 约 **170 s/跑**；
-  本轮 region/传染的 A/B 一共跑了 ~30 次场景 ⇒ 累计浪费 1 小时级。
-- 它还让"每跑一次"的成本变得与场景无关，长程任务里很难压测次。
-- ⛔ 不是 guest 语义问题：改的是控制面（插件 → 宿主停机），不影响任何 guest 可见状态。
+- 新增 **`t.exit(code, reason?)`**（保留 `finish` 的 R3 口径，不改它的语义）：
 
-## 要做什么（设计已另派，见 `.tmp/plugin-exit/design.md`）
+  | | `exit(0)` | `exit(n≠0)` | `quit` |
+  |---|---|---|---|
+  | `AotStop` / 名字 | `PluginExit` / `plugin-exit` | 同左 | `Stopped` / `stopped` |
+  | `r.ok()` / 汇总 | true / 正常结局 | **false** / 非正常结局 | true |
+  | 宿主 exit | 0 | **2** | 0 |
 
-- 选一种形状：`finish` 顺带停机 / 新增 `t.exit(code, reason)` / 只改文档教人用 `t.quit`；
-- 停机原因要与 `quit` 分开（汇总行能区分"场景自己跑完"与"time-limit 截断"）；
-- 与 `--user-run` / `--time-limit` / `--max-frames` 的优先级要写死。
+- `code` 进 `r.detail`（`plugin: exit (code 5)`）+ stderr 一行；非 0 → exit 2 沿用 `runtime/guest_exit.h` 的既有口径。
+- **优先级**：控制层 `serve()` 先；plugin `exit`/`quit` 在**块顶**先于 `--time-limit` / 关窗 / `--until` / `--max-insns`；
+  但块内 guest `ExitProcess` 与 `--max-frames` 会先 break（不再回块顶）。`--user-run` 不参与停机判据、也不拦 `exit`。
+- 迁移：3 个 tracked 驱动 + `lib/gates.ts:39-41` 的终点点改用 `exit`；`.tmp/…/reign-place.ts` 是本地件，需手改。
+- `rg` 确认 `t` 的完整方法表（`script_quickjs.cpp:2279-2386` 注册、`:5201-5247` 的 `finish`/`quit` 绑定）里**没有 `exit`**。
 
-## 判据 / 守卫
+## 判据 / 守卫（不用墙钟）
 
-- 不用墙钟：插件在第 N 帧调退出 ⇒ 进程在 `--time-limit`/`--max-frames` **之前**停，`stop` 行点名新原因、退出码符合预期。
-- 改动前红（今天会跑到 time-limit）；`mutate-check` 一条点名"停机标志没置"。
-- 现有 CTest / 场景脚本里依赖"跑到 time-limit"的断言要逐条点名并改（或证明不受影响）。
+- 扩展顶层 `plugin-headless`（`tests/plugin_e2e.cpp`）+ 夹具 `tests/plugin_fixtures/exit.js`：TITLE 门后 `t.exit(0)`，
+  参数 `--max-frames 1000 --time-limit 120 --log-level info`。断言：exit 0 · `stop : plugin-exit` + `— plugin: exit` ·
+  不含 `达到 --time-limit` / `— max-frames` · `frames N < 1000` · stderr 有 `[plugin exit]`。
+- **改动前红**：今天 `ctx.exit` 是 `undefined` ⇒ TypeError ⇒ Run 失败但**不置停**，进程停在 `--max-frames 1000`（或 time-limit）。
+- `mutate-check`：删 `PluginHost::exit` 里那行 `*stop_flag_ = true;` ⇒ 停因变回 `max-frames`/`time-limit`、`frames=1000`，点名该夹具。
 
-## 未做
+## 影响面 / 未做
 
-- 不改 guest 语义；不动插件日志 100 行上限；不动 `--user-run` 锁。
+- 代码：`ui/plugin.h` · `script_quickjs.cpp`（`jsCtxExit` + `buildRunCtx` 注册，`t.*` 绑定表同步）· `plugin_host.{h,cpp}` ·
+  `aot_host.h`（`PluginExit` / `stop_source` / `stop_code` / `ok()`）· `aot_run.cpp`（名字表 + 块顶分支）· `aot_main.cpp`（接线 + 退出码）·
+  `plugin.d.ts` · `gates.ts` · 3 个 scenario 路由。
+- 测试/文档：`plugin_e2e.cpp` + 夹具 · `plugin_runtime.cpp`（in-process）· `plugin_field_switch.cpp:142-143` 的静态禁令加 `ctx.exit` ·
+  `aot_stress_fellow_switch.cpp` 的 `run=finished` 是**陈旧 readout**（`plugin_host.cpp:720` 只打名字）⇒ 改 `stop : plugin-exit` ·
+  `docs/03-emulator/plugin-runtime.md` 加 `### 4.14b` + §4.5/§6 表 · `scripts/plugins/README.md` · `tools/mutate-check.mjs`。
+- 未做：不改 `finish`；不决定 `quit` 是否退化；不透传任意进程码；不设计"Run 自然 done 自动停"；不碰多 Run（C5）。
