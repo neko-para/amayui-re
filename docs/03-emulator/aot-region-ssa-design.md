@@ -92,7 +92,14 @@ bool cacheFree(std::uint32_t p, std::uint32_t q) const {
 
 **A 自己新增的 5 条**：`#12` 目标**恰好**一个前驱且就是 P（多前驱 Q 被 seed ⇒ 用单一前驱的值，另一条路径错）· `#13` `P.ea < Q.ea`（前驱还没发射 ⇒ 快照不存在；语义上单前驱已保证 P 支配 Q，这条是**实现可行性**）· `#14` P 唯一后继（§2.4）· `#15` `stopped_mid(P)` 静态预计算（非末条出现 `Hlt/Int3/Int/Other/Invalid` ⇒ `emitStop` 提前 return，声明的终结符不可达）· `#16` `reach(Q)`。⛔ **不为 A 新增 `entries_`**：A 与阶段 1 都只认 `gpr_entries_`。
 
-### 2.4 `flushFree(P)` —— flush-skip 判据（store + load 都省）
+### 2.4 `flushFree(P)` —— **A 级不实现**（保留作 B 级的思路与反例）
+
+> ★ **2026-12-01 裁决**：A 级**不跳过任何 flush**，`flushFree` / `flushFlagsOnly` / `suppress_exit_flush_` 都不实现。
+> 理由（实测）：`flushFree(P)` 要求 Q 单前驱 ⇒ 39,461 个唯一后继块里 **24,710（62.6%）的唯一后继是派发入口、
+> 13,745（34.8%）是 join**，两者都是语义必需 deny ⇒ 只剩 **48 块 / 49 条 store**（0.026%），不值一个独立机制；
+> store 侧的收益归 **B 级（join/phi）**。下面这段保留，是因为 (a) B 级要复用"先算 succ/pred 再判"的形状，
+> (b) 菱形反例正是"**不能把判据放宽成目标单前驱**"的理由。
+
 
 ```cpp
 bool flushFree(std::uint32_t p) const {
@@ -105,18 +112,18 @@ bool flushFree(std::uint32_t p) const {
 }
 ```
 
-执行点：`emitBlock` 的 block-exit flush 换成 `if (a_on_ && flushFree(block.ea)) flushFlagsOnly();` `else flushBlockExit(exit_targets, exit_mask);`（今天的路径）。
+（A 级不做这一处）B 级的执行点：`emitBlock` 的 block-exit flush 换成 `if (a_on_ && flushFree(block.ea)) flushFlagsOnly();` `else flushBlockExit(exit_targets, exit_mask);`（今天的路径）。
 
 **⚠ 菱形反例（`flushFree` 存在的唯一理由，必须钉住）**：`P: mov eax,1; jcc Q,R` · `Q: add eax,1; jmp S` · `R: add ecx,1; jmp S` · `S` 多前驱。P 的两个后继 Q/R **各自都只有一个前驱**（就是 P）。若只按"目标单前驱"跳 flush：OFF 在 P 出口写 **1** 条 EAX store，而跳过之后 P 的 flush 消失、EAX 的 dirty 被 Q、R **各继承一次** ⇒ Q 出口写一次、R 出口写一次 ⇒ **store 1 → 2（增加）**。⇒ `flushFree(P)` 必须要求 P 的**唯一后继**；Q/R 仍可 `cacheFree`（吃 clean 值、省 load），但 P 的 flush 保留。⛔ **不许**把 `flushFree` 放宽成"所有后继都单前驱"——那正是这个反例。
 
 **传递是逐边局部的，不是整链不动点**：`flushFree(P)` 且 `cacheFree(P→Q)` ⇒ Q 入口恢复 P 的快照（dirty 原样带过来）；Q 没碰的槽沿用 P 的值与 dirty，Q 碰过的才是 Q 的新值 ⇒ 中间块都不写 `%st`，在第一个非 `flushFree` 的出口物化一次。中途遇宿主调用 / `lift_one` / rep / div 内部合并（`syncBeforeHostCall` + `invalidateRegs`）⇒ 链**自然断开**。
 
-### 2.5 jcc：只做 cache-only
+### 2.5 jcc：只做 cache-only（A 级：P 的 flush 照发）
 
 - 一条 jcc 的 flush 服务两臂 ⇒ 只要 P 有 2 个 distinct 后继，`flushFree(P)` 恒 false ⇒ **P 的 flush 照发**（退化 jcc `target == fall` 例外：去重后 succ=1，可以 `flushFree`；IR 里是 `br i1 %c, label %bb_Q, label %bb_Q`）。
 - 能做的只有：**目标单前驱的那一臂吃缓存**（目标块开头恢复快照）；另一臂照旧 `invalidateRegs()` 从 `%st` 读（P 的 flush 刚写过，正确）⇒ 那一臂的 load 消失、store 不变。两臂都单前驱时仍**不**跳 P 的 flush。
-- **⚠ 必须抑制第二次 flush**：`emitJcc :3054` 自己再调一次 `flushBlockExit`，A 没清 dirty ⇒ 它会把 A 省下的 store **真的再发一遍**（收益归零，Gate 假红）⇒ `flushBlockExit` 在"本块的 block-exit flush 已做过"时**直接 return**（成员 `suppress_exit_flush_`，围绕 `emitTerminator` 置位）；`emitEdge :2840` 同样处理。
-- **非终结块（`!terminated`）的 flush 要挪位**：今天在 `emitEdge`（`:2840`），A 要提到 `emitBlock :6716-6719`（`materialize → flushTick → A 决策/flush → emitEdge`）；`emitEdge` 之后只负责 `br` / `ret i32`，⛔ 不改它的调用点（`emitJcc` 的退化 jcc 仍走它，只是 flush 被抑制）。
+- **（A 级不需要这条）** 只有在跳 flush 时才有「第二次 flush」问题；A 的 flush 照发、`dirty` 照清 ⇒ `suppress_exit_flush_` 不实现。B 级若跳 flush 则必须抑制：`emitJcc :3054` 自己再调一次 `flushBlockExit`，A 没清 dirty ⇒ 它会把 A 省下的 store **真的再发一遍**（收益归零，Gate 假红）⇒ `flushBlockExit` 在"本块的 block-exit flush 已做过"时**直接 return**（成员 `suppress_exit_flush_`，围绕 `emitTerminator` 置位）；`emitEdge :2840` 同样处理。
+- **（A 级不需要这条）** 同样只在跳 flush 时才有挪位需求；A 保持今天的两处 flush 点不变。B 级：今天在 `emitEdge`（`:2840`），A 要提到 `emitBlock :6716-6719`（`materialize → flushTick → A 决策/flush → emitEdge`）；`emitEdge` 之后只负责 `br` / `ret i32`，⛔ 不改它的调用点（`emitJcc` 的退化 jcc 仍走它，只是 flush 被抑制）。
 
 ## 3. 与阶段 1 的解耦
 
@@ -194,8 +201,8 @@ A 的结构性前提 = **guest 块图对"非入口 Q"是完整的**：`x87p_*` /
             seed-lost: barrier=N internal-invalidate=N
    ```
 
-2. **Gate 0（真闭包上跑一次，过了才落发射）**：`would-skip-stores ≥ 2,700`（≈ 中心 5.4k 的一半）**且** `would-skip-loads ≥ 21,900`（= 43,847 的一半）。不到 ⇒ **停**，按下面第 5 条定位；⛔ 不许解读成"收益本来小"。
-3. 再落发射（seed + flush-skip + 抑制第二次 flush + slot-8 补发）。落完：`S0A1` 的实际删除量 ≥ Gate 0 的 **90%**（剩余 10% 只允许来自 `off_body_` / stats 口径差）。
+2. **Gate 0（真闭包上跑一次，过了才落发射）**：**只判 load** `would-skip-loads ≥ 21,900`（实测 **24,023 = 13.78%** ✅）。store 侧**不设 Gate**（实测结构性只剩 49 条，见 §2.4；收益归 B 级）。不到 ⇒ **停**，按下面第 5 条定位；⛔ 不许解读成「收益本来小」。
+3. 再落发射（**只做 seed**；A 级不跳 flush、不补 slot-8、不抑制第二次 flush）。落完：`S0A1` 实际删的 **load** ≥ Gate 0 的 **90%**（剩余 10% 只允许来自 `off_body_` / stats 口径差），且 **store 一条不变**。
 4. **Gate 区间 `[模型]`**（分母一律用 OFF 的 174,378 load / 188,029 store；⛔ 不拿 ON 的分母算掉幅）：
 
    | 量 | `[模型]` 区间 | 占分母 | 备注 |

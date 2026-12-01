@@ -35,9 +35,13 @@
 
 ## 任务（分两级落，先 A 后 B）
 
-- **A. 单前驱链不切断**（无 phi）：目标块非 entry 且单前驱、前驱唯一后继 ⇒ 前驱不发 store、目标不发 load，值以 SSA 直传。
-  这是「if 直落 / 循环体尾」那类；判据可静态复核，守卫可复用 `lift-gpr-live-flush` 的夹具形状。
-- **B. join 用 phi**：目标块非 entry、多前驱 ⇒ 每槽一个 `phi`；join 处不再从 `%st` 读。
+- **A. 单前驱链不切断 —— 实测收敛为「只做 load 侧」**（无 phi）：目标块非 entry 且**guest 级**前驱只有 P ⇒ P 出口照发 flush、
+  Q 入口改成从 P 的快照 seed（省 load）。**store 侧一条都不动**。
+  ★ 为什么不是"前驱唯一后继就跳 flush"：`flushFree(P)` 要求 Q 单前驱 ⇒ 39,461 个唯一后继块里 **62.6% 的唯一后继是派发入口、
+  34.8% 是 join**，两者都是语义必需 deny ⇒ 只剩 **48 块 / 49 store**（实测）。契约原 Gate 的 store ≥2,700 与它自己的判据不自洽，已改判。
+  ★ 结构性前提（实现时抓到的真 bug）：**内联子块（`x87p_*`/`s7_*`/`dv_*`/`st_*`/`cx_*`/`sse_*`）的 `br` 是所属 guest 块的出口**
+  （全量 **21,916 条内联子块→guest 块边**）⇒ pred/succ 必须先归一化到 guest 块再判 `cacheFree`。
+- **B. join 用 phi**：目标块非 entry、多前驱 ⇒ 每槽一个 `phi`；join 处不再从 `%st` 读。**store 侧的收益全在这一级**。
 - **C. region 出口**：call / ret / 跨单元 / 间接控制流一律全量或按 live_out；**不碰** `ret i32` 的 ABI 契约。
 - opt-in 开关（缺省 OFF）；OFF 时 8 份 `.ll` 逐字节不变；A 与 B 各自一个子开关，便于分别 A/B。
 
