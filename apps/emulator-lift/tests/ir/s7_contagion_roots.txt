@@ -1,0 +1,23 @@
+# S7 **传染条款放宽**（`--s7-contagion-relax`）的形状级差分根集 —— `lift-s7-contagion`（一行一个 hex EA）
+#
+# 只放一个根：`0x4B60C0`。选它的判据（可复核，⛔ 不是"随便挑的 EA"）：
+#   · 它是 `.tmp/aot-gpr-ssa/s7-poison/design.md` §5.2 / §7 点名的"两跳链"的一端；
+#   · 只要这一个根，**静态 call 闭包**（D14 默认开）就会拉进它的整张调用图 =
+#     115 个单元 / 82 个 self-pass / 44 个"只被传染"的根（OFF 档读数，见下）；
+#   · 于是**两个方向**的 witness 都在这一份图里（⛔ 不需要写死任何"必须变成宿主 call"的 EA）：
+#       W（新形状 · 宿主 call）：ON 档里存在 **structured 单元** `call i32 @lift_cc_<X>`，
+#         而 `<X>` 在 **OFF 档**的 `[S7 downgrade]` 集合里（= OFF 档它根本不是 structured）。
+#         OFF 档这个数必须恰好 **0**（闭包是闭的：structured 单元的 callee 全 structured）；
+#         ON 档必须 > 0，且至少一个 caller 自己在 OFF 档是"调用图传染"降级的。
+#       N（派发出口的形态变化）：ON 档里 **structured 单元** 的 `ret i32 <EA>` 目标落在
+#         ON 档的 `[S7 downgrade]` 集合里（= 到"自身判据不过"的单元的派发出口）。
+#         ⚠ OFF 档**不是 0**（`jmp` 尾巴调用不参与 `callees` 闭包 ⇒ 这个形态今天已经存在 19 处），
+#         所以断言写成 **ON > OFF**（实测 19 → 156），⛔ 不写成"OFF 必须 0"。
+#   · 判据回退（闭包又跑起来）⇒ W 在 ON 档也变 0；开关写成恒 false ⇒ OFF/ON 两档读数相同 ⇒ 红。
+#
+# ★ 测试体（`tests/s7_contagion.cpp`）**只读**这两份生成物的集合与 `.ll` 里的站点：
+#   ⛔ 不按 EA 写死任何"必须/不许宿主 call"的断言（`4B60C0` 只是根集输入）。
+# ★ 输入形状与 `lift-s7-indirect` / `lift-s7-iat` 的捕获脚本**完全同一份**
+#   （`tests/cmake/lift_gen_capture.cmake`：`--no-close-stores/-data/-jmptab`，闭包默认开）。
+# ★ 档位 = pure（`add_test` 在最外层；AGENTS.md §12.4）；缺 clang / 缺执行源 ⇒ 测试只跑合成那一半。
+0x4B60C0

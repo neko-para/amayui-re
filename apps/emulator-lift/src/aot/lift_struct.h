@@ -123,11 +123,24 @@ struct StructResult {
 //   （只要求 `selfOk`，即 `self_reason` 里没有它）。理由：该单元没有 guest `ret` ⇒ 永远不会把
 //   控制权交还给 guest caller ⇒ D53 的"caller 宿主帧没了 ⇒ 自己的 ret 不能落宿主 ret"前提不适用。
 //   ⛔ 这不是按 EA 特判、⛔ 不改 `emitRet` / `emitCall` 的发射形状（它只决定谁进 `structured`）。
+//
+// `contagion_relax`（★ 传染条款放宽，`.tmp/aot-gpr-ssa/s7-poison/design.md` 的 `RELAX-SAFE` 裁决）：
+//   **运行期**开关（`lift-gen` 缺省 **ON**；回退面 = `--no-contagion-relax` ⇒ ③ 的式子逐字不变、
+//   8 份 `.ll` 与 `round1/ll-off` 逐字节相同）。⚠ 本 API 的**缺省参数仍是 `false`**（稳定性，
+//   理由同 `noret_relax`）。语义：③ **整条 `∀callee structured` 传递闭包不跑** ——
+//   `structured(F) = selfOk(F)`，发射器的**按站点**判据 `selfStructured() && structuredRoot(owner)`
+//   （`lift_gen_emit.cpp` 的 `emitCall`）继续保证"每个宿主 `call` 的 callee 都 structured"。
+//   为什么安全（设计 §1 / §4）：传染条款防的是**成本**（少发宿主 call），不是正确性 ——
+//   (a) 宿主帧论证的前提已被 D3 撤掉（`lift_dyn` 不再是 tail call）；(b) 静态 esp 模型
+//   （`ret_cleanup`）对**所有**单元算、且 `②-b` 的 `call` 记账**不看** `structured`；
+//   上抛路径 `%r == resume` 闸门逐次核对，失配时 `ret i32 %r` 与派发路径**逐位同形**。
+//   ⇒ 放宽的代价只是"多一次上抛 + 一次派发"，前置条件是宿主栈深度守卫（I6，`aot_run` 侧）。
+//   ⛔ 与 `noret_relax` **正交**：ON 时后者是前者的子集（no-ret 单元本来就 `self_ok`）。
 StructResult analyzeStructure(const std::vector<GenComponent>& comps,
                               const std::map<std::uint32_t, std::uint32_t>& entry_owner,
                               const std::set<std::uint32_t>& dropped, std::uint32_t shim_begin,
                               std::uint32_t shim_end, const IatModel* iat = nullptr,
-                              bool noret_relax = false);
+                              bool noret_relax = false, bool contagion_relax = false);
 
 }  // namespace aot
 }  // namespace lift

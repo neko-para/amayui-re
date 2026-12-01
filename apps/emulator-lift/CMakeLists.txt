@@ -583,6 +583,36 @@ option(LIFT_SHIM_DIRECT "Emit @lift_peek_direct for PeekDirect absolute IAT slot
 option(LIFT_AOT_GPR_LIVE_FLUSH
        "Filter internal br/jcc %st write-back by target GPR live_in (default OFF = byte-identical IR)" OFF)
 
+# ★ `LIFT_AOT_S7_CONTAGION_RELAX`（传染条款放宽，`.tmp/aot-gpr-ssa/s7-poison/design.md` 的 `RELAX-SAFE`）：
+#   ③ 的 `∀callee structured` 传递闭包是否**整条不跑**（缺省 **ON** = `structured(F) = selfOk(F)`）。
+#   · ON  ⇒ 不给 `lift-gen` 传开关（CLI 缺省就是 ON）⇒ 生成命令与今天一字不差。
+#   · OFF ⇒ 传 `--no-contagion-relax` ⇒ 8 份 `.ll` 与 `round1/ll-off` **逐字节相同**（回退面）。
+#   ⛔ 不用环境变量（与 `LIFT_AOT_GPR_LIVE_FLUSH` 同一条理由：回退面必须由构建命令决定）；
+#   ⛔ 不是新的 build target；⛔ 不改任何发射形状（只决定谁进 `structured`）。
+option(LIFT_AOT_S7_CONTAGION_RELAX
+       "Drop the all-callee structured closure (default ON; OFF = byte-identical to round1/ll-off)" ON)
+
+# ★ `LIFT_AOT_HOST_DEPTH_GUARD`（I6 宿主 call 深度守卫，缺省 **OFF**）：
+#   ON  ⇒ `lift_tick` 里带深度探针（`runtime/host_depth.h`：宿主栈深度 / 上限 / 越限 `_Exit(70)`），
+#          CTest `lift-aot-host-depth` 才注册；
+#   OFF ⇒ 探针**整段不编**（`lift_tick` 逐字回到"只加 insns"）⇒ 默认档的 `__text` / 指令数与
+#          "只有传染解除、没有探针"的那一档**逐字节相同**，且 `lift-aot-host-depth` **不注册**
+#          （⛔ 不留一个永远 skip 的用例）。
+#   ★ 为什么缺省 OFF（2026-12-01 父级裁决）：这个守卫在真场景里**从不触发**（实测最大深度 1,984 B
+#     vs 8/32 MiB 的宿主栈），而 `lift_tick` 会被 LTO 内联进 74,691 个站点 ⇒ 探针把 `__text` 从
+#     14,251,240 抬到 16,739,868（**+2,488,628 B / +17.46%**）。一个从不触发的诊断守卫不该占默认档
+#     17.5% 的代码体积：它会污染 I-cache，也会让以后每一次 A/B 都先付掉自己仪器的一部分。
+#   ★ ⛔ 不用环境变量（与 `LIFT_AOT_GPR_LIVE_FLUSH` 同一条理由）："探针在不在"必须是**构建期**决定，
+#     否则"默认档没有仪器"这句话没法由产物证明。
+option(LIFT_AOT_HOST_DEPTH_GUARD
+       "Emit the I6 host-call-depth probe in lift_tick (+_Exit(70)); default OFF = no probe (no __text cost)" OFF)
+if(LIFT_AOT_HOST_DEPTH_GUARD)
+    # 探针的**代码**在 `emulator-lift-runtime` 的 `lift_abi.cpp`（`lift_tick`）；
+    # 安装点 / 读数在 AOT 臂（`aot_run.cpp` / `aot_host.cpp`）。
+    target_compile_definitions(emulator-lift-runtime PRIVATE LIFT_AOT_HOST_DEPTH_GUARD=1)
+    target_compile_definitions(emulator-lift-aot PRIVATE LIFT_AOT_HOST_DEPTH_GUARD=1)
+endif()
+
 # ★ IR 的编译参数**唯一落点**（configure 期断言盯的就是这一行；OFF 档一字不动）。
 set(LIFT_AOT_CLANG_FLAGS -c -O2)
 if(LIFT_AOT_LTO)
@@ -733,6 +763,9 @@ if(LIFT_AOT_IR_CLANG AND EXISTS "${LIFT_AOT_AGE_EXE}" AND EXISTS "${LIFT_AOT_CLO
         if(LIFT_AOT_GPR_LIVE_FLUSH)
             list(APPEND LIFT_AOT_GEN_STEP2 --gpr-live-flush)
         endif()
+        if(NOT LIFT_AOT_S7_CONTAGION_RELAX)
+            list(APPEND LIFT_AOT_GEN_STEP2 --no-contagion-relax)
+        endif()
         if(NOT LIFT_CLOCK_DIRECT)
             list(APPEND LIFT_AOT_GEN_STEP2 --no-clock-direct)
         endif()
@@ -757,6 +790,9 @@ if(LIFT_AOT_IR_CLANG AND EXISTS "${LIFT_AOT_AGE_EXE}" AND EXISTS "${LIFT_AOT_CLO
         endif()
         if(LIFT_AOT_GPR_LIVE_FLUSH)
             list(APPEND LIFT_AOT_GEN_STEP2 --gpr-live-flush)
+        endif()
+        if(NOT LIFT_AOT_S7_CONTAGION_RELAX)
+            list(APPEND LIFT_AOT_GEN_STEP2 --no-contagion-relax)
         endif()
         if(NOT LIFT_CLOCK_DIRECT)
             list(APPEND LIFT_AOT_GEN_STEP2 --no-clock-direct)
@@ -2887,6 +2923,92 @@ add_test(NAME lift-s7-iat COMMAND lift-s7-iat)
 add_executable(lift-s7-noret tests/s7_noret.cpp src/aot/lift_struct.cpp src/aot/lift_gen_emit.cpp)
 target_link_libraries(lift-s7-noret PRIVATE emulator-lift-runtime)
 add_test(NAME lift-s7-noret COMMAND lift-s7-noret)
+
+# =====================================================================================
+# S7 · **传染条款放宽**（`--s7-contagion-relax`；`.tmp/aot-gpr-ssa/s7-poison/design.md` 的 `RELAX-SAFE`）
+# ★ 判据（红了意味着什么，详见 `tests/s7_contagion.cpp` 头注）：
+#   ① **显式 OFF（`contagion_relax=false`）**：合成 F（自身过、有 guest `ret`，`call H` + `call G`）因
+#      G 自身不过被**调用图传染**降级 —— F 在 `reason` 里、不在 `structured`，两个站点都 dispatch
+#      （= 今天的闭包；`lift-gen --no-contagion-relax` 走这一档，8 份 `.ll` 与 `round1/ll-off` 逐字节相同）。
+#   ② **显式 ON（`contagion_relax=true`；`lift-gen` 的缺省）**：F 留在 `structured`，到 H 的站点
+#      `call_sites_host`、到 G 的仍 `call_sites_dispatch`（发射器的**按站点** `structuredRoot(owner)` 在守）；
+#      自身不过的单元仍不得进 `structured`；`analyzeStructure` 的**缺省参数仍是 `false`**（API 稳定性）；
+#      与 no-ret 放宽**正交**（互不代偿）。
+#   ⑥ **真闭包 witness**（有 clang + 执行源时）：`tests/ir/s7_contagion_roots.txt` 一个根跑**两趟**生成
+#      （OFF / ON）；断言"ON 档 structured 单元宿主 call 的目标在 OFF 档降级集合里"的站点数
+#      **OFF = 0 / ON > 0**（且 caller 里有 OFF 档被传染降级的单元），以及"到降级单元的 `ret i32`"站点
+#      ON > OFF。⛔ 全部是**集合判据**（读两份 criteria 的 downgrade 集合 + `.ll` 站点），不按 EA 写死。
+#   ★ 判据被翻转 / 条件写反 ⇒ ①② 当场红（变异条目见 `tools/mutate-check.mjs` 的 `--match s7-contagion`）。
+# ★ 档位 = **pure**（`add_test` 在最外层；AGENTS.md §12.4）。缺 clang / 执行源 ⇒ 只跑合成那一半。
+# =====================================================================================
+set(LIFT_S7_CONTAGION_DIR "${CMAKE_CURRENT_BINARY_DIR}/s7contagion")
+set(LIFT_S7_CONTAGION_ROOTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/ir/s7_contagion_roots.txt")
+add_executable(lift-s7-contagion tests/s7_contagion.cpp src/aot/lift_struct.cpp src/aot/lift_gen_emit.cpp)
+target_link_libraries(lift-s7-contagion PRIVATE emulator-lift-runtime)
+if(LIFT_IR_CLANG AND EXISTS "${LIFT_GEN_AGE_EXE}")
+    # ★ 两趟生成用**同一个**捕获脚本（与 `lift-s7-indirect` / `lift-s7-iat` 同一份输入形状）；
+    #   OFF 趟只多一个 `--no-contagion-relax`（`EXTRA`）⇒ "判据差分"与"产物"来自同一次执行。
+    foreach(_arm off on)
+        set(_extra "")
+        if(_arm STREQUAL "off")
+            set(_extra --no-contagion-relax)
+        endif()
+        add_custom_command(
+            OUTPUT "${LIFT_S7_CONTAGION_DIR}/${_arm}/lift_aot.ll"
+                   "${LIFT_S7_CONTAGION_DIR}/${_arm}/lift_pin.h"
+                   "${LIFT_S7_CONTAGION_DIR}/${_arm}/lift_table.inc"
+                   "${LIFT_S7_CONTAGION_DIR}/${_arm}/criteria.txt"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${LIFT_S7_CONTAGION_DIR}/${_arm}"
+            COMMAND ${CMAKE_COMMAND}
+                    -DGEN=$<TARGET_FILE:emulator-lift-gen>
+                    -DEXE=${LIFT_GEN_AGE_EXE}
+                    -DROOTS=${LIFT_S7_CONTAGION_ROOTS}
+                    -DOUT=${LIFT_S7_CONTAGION_DIR}/${_arm}/lift_aot.ll
+                    -DPIN=${LIFT_S7_CONTAGION_DIR}/${_arm}/lift_pin.h
+                    -DTABLE=${LIFT_S7_CONTAGION_DIR}/${_arm}/lift_table.inc
+                    -DLOG=${LIFT_S7_CONTAGION_DIR}/${_arm}/criteria.txt
+                    -DEXTRA=${_extra}
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/lift_gen_capture.cmake"
+            DEPENDS emulator-lift-gen "${LIFT_S7_CONTAGION_ROOTS}" "${LIFT_GEN_AGE_EXE}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/lift_gen_capture.cmake"
+            COMMENT "lift-s7-contagion: roots + PE -> s7contagion/${_arm}/{ll,criteria} (${_arm})"
+            VERBATIM)
+    endforeach()
+    add_custom_target(lift-s7-contagion-capture DEPENDS
+        "${LIFT_S7_CONTAGION_DIR}/off/criteria.txt" "${LIFT_S7_CONTAGION_DIR}/on/criteria.txt")
+    add_dependencies(lift-s7-contagion lift-s7-contagion-capture)
+    target_compile_definitions(lift-s7-contagion PRIVATE
+        LIFT_S7_CONTAGION_WITNESS=1
+        LIFT_S7_CONTAGION_CRITERIA_OFF="${LIFT_S7_CONTAGION_DIR}/off/criteria.txt"
+        LIFT_S7_CONTAGION_CRITERIA_ON="${LIFT_S7_CONTAGION_DIR}/on/criteria.txt"
+        LIFT_S7_CONTAGION_LL_OFF="${LIFT_S7_CONTAGION_DIR}/off/lift_aot.ll"
+        LIFT_S7_CONTAGION_LL_ON="${LIFT_S7_CONTAGION_DIR}/on/lift_aot.ll")
+else()
+    message(STATUS "lift-s7-contagion: missing clang or execution source (${LIFT_GEN_AGE_EXE}) => generation-time witness half is not linked (synthetic cases still run)")
+endif()
+add_test(NAME lift-s7-contagion COMMAND lift-s7-contagion)
+
+# =====================================================================================
+# I6 · **宿主 call 深度守卫**（`lift-aot-host-depth`；`.tmp/aot-gpr-ssa/s7-poison/design.md` §3.1）
+# ★ 判据（红了意味着什么，详见 `tests/host_depth.cpp` 头注）：`HostCallDepth` 的三条 API 语义
+#   （未安装 ⇒ 不探测；track ⇒ 只记最深；不跟踪 ⇒ 只守上限）**并且**越限时 loud stop —— 由
+#   `tests/cmake/host_depth_check.cmake` 起子进程，断言退出码 = 70 且 stderr 一行点名 depth / EA / limit。
+#   ⛔ 只判"退出码非 0"不够（别的崩溃也能非 0）⇒ 四个子串都要求。
+# ★ 档位 = **pure**（`add_test` 在最外层）；零资产、毫秒级。
+# =====================================================================================
+# ★ 只在 `-DLIFT_AOT_HOST_DEPTH_GUARD=ON` 的构建里注册（这条用例要的正是那个探针）：
+#   OFF（缺省）⇒ **不注册**（⛔ 不留一个永远 skip 的用例）。落在这个 `if()` 里 ⇒ 按 AGENTS.md §12.4
+#   它自动是 `assets` 档（判据 = 注册位置，不是"资产在不在"）。
+if(LIFT_AOT_HOST_DEPTH_GUARD)
+    add_executable(lift-host-depth tests/host_depth.cpp)
+    target_link_libraries(lift-host-depth PRIVATE emulator-lift-runtime)
+    target_compile_definitions(lift-host-depth PRIVATE LIFT_AOT_HOST_DEPTH_GUARD=1)
+    add_test(NAME lift-aot-host-depth COMMAND ${CMAKE_COMMAND}
+             -DFIXTURE=$<TARGET_FILE:lift-host-depth>
+             -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/host_depth_check.cmake")
+else()
+    message(STATUS "lift-aot-host-depth: LIFT_AOT_HOST_DEPTH_GUARD=OFF (default) => I6 probe not compiled, CTest not registered")
+endif()
 
 # =====================================================================================
 # BUG-24 / `REQ-01M7FS59VTS7X4TGVK6Z7MTKJG`：**跳表项必须可派发 + 表区间内不许有块首**

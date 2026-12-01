@@ -22,6 +22,7 @@
 #include "runtime/decode.h"
 #include "runtime/handles.h"
 #include "runtime/heap.h"
+#include "runtime/host_depth.h"  // I6：宿主 call 深度守卫的状态（`X86::host_call_depth`）
 #include "runtime/insn.h"
 #include "runtime/memory.h"
 #include "runtime/regs.h"
@@ -394,6 +395,14 @@ struct X86 {
     void popFlags();
     // 第 i 个栈参数（返回地址在 `[esp]`）
     std::uint32_t arg(int i) const { return mem->rd32(esp() + 4 + 4u * static_cast<std::uint32_t>(i)); }
+
+    // ---- I6：宿主 call 深度守卫（**纯宿主诊断**；AOT 的 `AotHost::run` 安装，解释器恒不安装）----
+    //   ★ 为什么是 `X86` 的字段：探针在 `lift_tick` 里，而生成物把 `lift_tick` 声明成
+    //     `argmemonly`（只许读写 `%cpu` 指向的内存）⇒ 状态不能是全局 / TLS。详见 `runtime/host_depth.h`。
+    //   ★ 按 CPU 实例隔离 ⇒ 天然按线程隔离：`AudioEngine` 的 `audio_cpu_` 是另一份副本，
+    //     它的 `low == 0`（`AotHost::run` 在 `audio_.begin()` 之后才安装守卫，且每轮开头先清零）。
+    //   ⛔ 不进 guest 内存、不改任何执行语义（未安装时 `low == 0` ⇒ 逐 tick 的 `frame < low` 恒假）。
+    HostCallDepth host_call_depth;
 
     // inline 缓存命中 / 未命中统计（bench 用）
 };

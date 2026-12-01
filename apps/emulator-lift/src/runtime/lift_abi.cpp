@@ -162,6 +162,41 @@ extern "C" bool lift_rep_bulk(void* cpu_ptr, void* st, std::uint32_t ea, std::ui
 // ---------------------------------------------------------------------------------------
 // ① lift_tick —— 只记条数（D2b：时钟 = wall clock ⇒ 不推进虚拟时间）
 // ---------------------------------------------------------------------------------------
+// ★ I6（宿主 call 深度守卫）—— **只在 `-DLIFT_AOT_HOST_DEPTH_GUARD=ON` 的构建里编**。
+//   缺省 OFF ⇒ 下面整段（含 `lift_tick` 里的探针）不存在 ⇒ `lift_tick` 逐字回到"只加 insns"，
+//   默认档的 `__text` / 指令数与"只有传染解除、没有探针"的那一档相同（设计依据见 `runtime/host_depth.h`）。
+#if defined(LIFT_AOT_HOST_DEPTH_GUARD) && LIFT_AOT_HOST_DEPTH_GUARD
+// ★ 越限的**唯一**出口：一行点名 `depth` / `EA` / `limit`，然后 `_Exit(70)`。
+//   ⛔ 不静默、⛔ 不等到"能优雅停"（`lift_tick` 返回 void，生成代码在它之后还会继续跑 ⇒ 那一段就是
+//   溢出窗口）。与 `lift_one` / `lift_rep_bulk` 空指针路径同一条纪律。设计依据：`runtime/host_depth.h`。
+namespace lift {
+void hostCallDepthOverflow(const HostCallDepth& s, std::uintptr_t frame, std::uint32_t ea) {
+    const std::uint64_t depth = static_cast<std::uint64_t>(s.base - frame);
+    std::fprintf(stderr,
+                 "[aot] 停机原因 host-call-depth：宿主 call 深度越限 depth=%lluB ≥ limit=%uB @ EA=%08X"
+                 "（`lift_cc_*` 宿主 call 嵌套太深；再往下就是宿主栈溢出，⛔ 不是可接的 guest fault）\n",
+                 static_cast<unsigned long long>(depth), static_cast<unsigned>(s.limit), ea);
+    std::fprintf(stderr,
+                 "      I6 守卫（runtime/host_depth.h）⇒ exit %d；LIFT_AOT_HOST_DEPTH_LIMIT=<字节> 可调，"
+                 "0 = 关\n",
+                 kHostCallDepthExitCode);
+    std::fflush(stderr);
+    std::_Exit(kHostCallDepthExitCode);
+}
+
+// ★ 慢路径（`noinline`）：只有"打破最深深度的记录"才会进来 ⇒ 逐 tick 的跟踪 / 读数不额外花钱。
+//   顺序：先记读数（这样越限那一刻的 `max` 已经等于 `depth`），再判上限。
+void hostCallDepthDeeper(HostCallDepth& s, std::uintptr_t frame, std::uint32_t ea) {
+    if (s.track) {
+        s.low = frame;
+        s.used_max = static_cast<std::uint64_t>(s.base - frame);
+        s.max_ea = ea;
+    }
+    if (s.limit_addr != 0 && frame < s.limit_addr) hostCallDepthOverflow(s, frame, ea);
+}
+}  // namespace lift
+#endif  // LIFT_AOT_HOST_DEPTH_GUARD
+
 extern "C" void lift_tick(void* cpu_ptr, std::uint32_t n) {
     // ★ 2026-11-17：**移除**空指针分支（用户裁决），改 Debug 档 `assert`。
     //   · 为什么可以删：唯一调用方是**生成物**（`lift_gen_emit.cpp` 发的 `call void @lift_tick`），
@@ -174,7 +209,21 @@ extern "C" void lift_tick(void* cpu_ptr, std::uint32_t n) {
     //     单一固定成本之一。
     //   ⛔ 不要顺手把 `lift_one` / `lift_shim` 的判空也删掉：它们不是 10 万站点级的热路径。
     assert(cpu_ptr != nullptr);
+#if defined(LIFT_AOT_HOST_DEPTH_GUARD) && LIFT_AOT_HOST_DEPTH_GUARD
+    // ★ I6（宿主 call 深度守卫）：`AotHost::run` 安装（`host_call_depth.low != 0`）。
+    //   为什么探针在这里：`lift_tick` 是**每个块边界**都会调的宿主函数（发射器 `flushTick()`），
+    //   而且它是在**最深的那一帧里**被调的 ⇒ 它的宿主帧地址就是当前 `lift_cc_*` 嵌套的直接读数。
+    //   ⛔ 未安装时只付一次 load + 比较（`low == 0` ⇒ 恒假）；状态挂在 `%cpu` 上是为了守住
+    //   `declare void @lift_tick(ptr, i32) argmemonly`（只许读写参数所指内存）。
+    //   ⛔ 不要在这里再加第二次比较：本函数会被 LTO 内联进 74,691 个站点（一条比较 ≈ 0.9 MB `__text`）。
+    lift::X86& cpu = *static_cast<lift::X86*>(cpu_ptr);
+    cpu.insns += n;
+    lift::hostCallDepthProbe(cpu.host_call_depth, LIFT_HOST_FRAME_ADDRESS(), cpu.eip);
+#else
+    // ★ 缺省档（`LIFT_AOT_HOST_DEPTH_GUARD=OFF`）：与"没有 I6 探针"的那一档逐字相同 ——
+    //   一个 `+=`，没有任何比较 / 帧地址读取。⛔ 不要在这里留"零成本的一次判空"。
     static_cast<lift::X86*>(cpu_ptr)->insns += n;
+#endif
 }
 
 // ---------------------------------------------------------------------------------------

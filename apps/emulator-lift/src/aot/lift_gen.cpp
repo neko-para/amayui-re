@@ -261,6 +261,16 @@ struct Options {
     //   回退面 = `--no-noret-relax` ⇒ 生成物与改动前逐字节相同（8 份 `.ll` 的 sha 逐项可复核）。
     //   ⛔ 与 `--no-s7` 正交：后者关掉整条 S7 发射面，本开关只影响 `structured` 集合。
     bool noret_relax = true;
+    // ★ 传染条款放宽（`.tmp/aot-gpr-ssa/s7-poison/design.md` 的 `RELAX-SAFE` 裁决，2026-12-01）：
+    //   ③ 的 `∀callee structured` 传递闭包**整条不跑** ⇒ `structured(F) = selfOk(F)`。发射器的
+    //   **按站点**判据 `selfStructured() && structuredRoot(owner)` 继续保证"每个宿主 call 的 callee
+    //   都 structured"（两者是同一件事；按单元的闭包只是冗余保守化，少发宿主 call）。
+    //   语义安全论证见设计 §1 / §4（传染防的是**成本**不是正确性；派发出口与放宽前逐位同形）。
+    //   **缺省 ON**；回退面 = `--no-contagion-relax` ⇒ 8 份 `.ll` 与 `round1/ll-off` 逐字节相同。
+    //   ⛔ 与 `noret_relax` 正交（ON 时后者是本开关的子集）；⛔ 不改任何发射形状。
+    //   ★ 前置条件 I6（宿主 call 深度守卫）在运行期：`aot_run.cpp` 的 `HostCallDepth` 安装 +
+    //     `runtime/host_depth.h` 的探针 + `LIFT_AOT_HOST_DEPTH_LIMIT`。
+    bool contagion_relax = true;
     // ★ B2′（2026-11-29）：`call [IAT 槽]` 的**生成期**直呼（缺省开；`--no-shim-import` 关）。
     //   与 `s7` **正交**：关掉时生成物与今天逐字节相同（回退面 + 「关档全文相等」的机械判据）。
     //   ⛔ 不打开 `LIFT_S7_IAT`、不链 shim 注册链：这张表**只**从 `PeImage::imports` 建。
@@ -371,6 +381,10 @@ void usage() {
         "                        one of its callees is not structural (it never returns to its guest caller, so\n"
         "                        D53's caller-frame premise does not apply)\n"
         "  --no-noret-relax      disable it; output byte-identical to the pre-relaxation baseline\n"
+        "  --s7-contagion-relax  explicit ON (the default): drop the `∀callee structured` call-graph closure\n"
+        "                        in the ③ fixpoint => structurable(F) = selfOk(F); the emitter's per-site\n"
+        "                        `structuredRoot(owner)` check still guards every host call (RELAX-SAFE)\n"
+        "  --no-contagion-relax  disable it; output byte-identical to the round1/ll-off baseline\n"
         "  --no-shim-import      disable B2' `call [IAT slot]` -> `@lift_shim_import` (default on; output is then\n"
         "                        byte-identical to before this mechanism; orthogonal to --no-s7)\n"
         "  --no-clock-direct     disable direct-clock (`ClockMs` A-sites -> `@lift_clock_ms_direct`; default on).\n"
@@ -3730,6 +3744,12 @@ int main(int argc, char** argv) {
         } else if (a == "--no-noret-relax") {
             // 回退面：OFF ⇒ ③ 的式子与改动前逐字等价（8 份 `.ll` 逐字节相同）。
             opt.noret_relax = false;
+        } else if (a == "--s7-contagion-relax") {
+            // 显式开（= 缺省；保留旧命令行）。
+            opt.contagion_relax = true;
+        } else if (a == "--no-contagion-relax") {
+            // 回退面：OFF ⇒ ③ 的 `∀callee structured` 闭包逐字回到今天（8 份 `.ll` 逐字节相同）。
+            opt.contagion_relax = false;
         } else if (a == "--no-shim-import") {
             // ★ B2′ 的正交回退面（生成期）：关掉 ⇒ `call [IAT 槽]` 的原形状（读槽 + `lift_dyn`）
             //   ⇒ 生成物与改动前**逐字节相同**（与 `--no-s7` 同一口径）。
@@ -4044,7 +4064,7 @@ int main(int argc, char** argv) {
     const lift::aot::StructResult structure =
         lift::aot::analyzeStructure(components, entry_owner, drops.dropped, layout.shim_page,
                                     layout.shim_page + layout.shim_slots * 4u, iat_model,
-                                    opt.noret_relax);
+                                    opt.noret_relax, opt.contagion_relax);
     // ★ S7：交给发射器的**结论**（判据在上面；发射器只消费）。
     lift::aot::GenStructure gen_structure;
     gen_structure.enabled = opt.s7;
@@ -4271,6 +4291,12 @@ int main(int argc, char** argv) {
     // ★ S7（D53）的覆盖率读数（stderr + `.ll` 头部都有；⛔ 只进读数、不进判据）。
     {
         const lift::aot::StructStats& s7 = structure.stats;
+        // ★ 放宽开关的形状读数（一次性；`--no-*` 两档都点名）。⛔ 不改下面 `[S7 criteria]` 的逐字格式
+        //   （既有夹具按子串解析它；`callgraph contagion=` 本身已经会随开关变 0）。
+        if (!quiet()) std::fprintf(stderr,
+                     "lift-gen: [S7 relax] contagion-relax=%s noret-relax=%s"
+                     "（OFF 档 = 8 份 .ll 与 round1/ll-off 逐字节相同）\n",
+                     opt.contagion_relax ? "on" : "off", opt.noret_relax ? "on" : "off");
         if (!quiet()) std::fprintf(stderr,
                      "lift-gen: [S7 criteria] unit roots=%llu self-pass=%llu structurable=%llu (self-downgrade=%llu - "
                      "callgraph contagion=%llu) - primary causes variable-stack=%llu writes-return-slot=%llu indirect-call=%llu dynamic-return=%llu "

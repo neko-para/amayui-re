@@ -566,6 +566,23 @@ void AotHost::printRunSummary(const AotRunResult& r, std::FILE* out, bool detail
         const DispatchStats ds = dispatchStats();
         std::fprintf(out, "insns     : %llu（`lift_tick` 记账；与解释器同一份 `X86::insns` 语义）\n",
                      static_cast<unsigned long long>(r.insns));
+#if defined(LIFT_AOT_HOST_DEPTH_GUARD) && LIFT_AOT_HOST_DEPTH_GUARD
+        // ★ I6（宿主 call 深度守卫）：**一次性** readout（⛔ 不是周期输出）。`max` = 本轮观测到的
+        //   最大宿主栈深度（字节；`depth = base - frame`，探针在 `lift_tick` 里，见 `runtime/host_depth.h`）。
+        //   `limit=0` ⇒ 守卫被 `LIFT_AOT_HOST_DEPTH_LIMIT=0` 关了 ⇒ 如实打 `off`（⛔ 不打 0 冒充读数）。
+        //   ⛔ 缺省档（`LIFT_AOT_HOST_DEPTH_GUARD=OFF`）不打这一行：那一档根本**没有**探针
+        //     （打 `max=0` 会让"没有仪器"看起来像"量到了 0"）。
+        if (cpu_.host_call_depth.limit == 0) {
+            std::fprintf(out, "host-depth: off（LIFT_AOT_HOST_DEPTH_LIMIT=0）\n");
+        } else {
+            std::fprintf(out,
+                         "host-depth: max=%llu B limit=%u B（宿主 call 嵌套深度 = base-frame；"
+                         "EA=%08X；I6 守卫）\n",
+                         static_cast<unsigned long long>(cpu_.host_call_depth.used_max),
+                         static_cast<unsigned>(cpu_.host_call_depth.limit),
+                         cpu_.host_call_depth.max_ea);
+        }
+#endif
         std::fprintf(out, "frames    : %llu（present 计数；本臂 --max-frames=%u）\n",
                      static_cast<unsigned long long>(r.frames), cpu_.shim.max_frames);
         if constexpr (lift::kInstrument) {

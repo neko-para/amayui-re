@@ -54,6 +54,15 @@ namespace {
 // 每 4096 条查一次墙钟（与解释器 `machine.cpp` 同粒度）。
 constexpr std::uint64_t kCheckStride = 4096u;
 
+#if defined(LIFT_AOT_HOST_DEPTH_GUARD) && LIFT_AOT_HOST_DEPTH_GUARD
+// ★ I6（宿主 call 深度守卫）的**缺省上限**（字节；`LIFT_AOT_HOST_DEPTH_LIMIT` 覆盖，0 = 关）。
+//   取值依据（⛔ 不是拍的）：mac 主线程栈 8 MiB、win32 的 `emulator-lift-aot` 链接 `/STACK:33554432`；
+//   实测最大深度（REIGN ④/⑤ 窗口 + FELLOW 六窗口）见 `.tmp/aot-gpr-ssa/contagion-report.md`。
+//   1 MiB = 实测最大值的 ~10×（保守但足够大）：既不误伤真实链路，又远在栈容量之内 ⇒ 越限时
+//   **先于**宿主栈溢出触发，还留出 `_Exit` 之前的余量。
+constexpr std::uint64_t kDefaultHostCallDepthBytes = 1u << 20;
+#endif  // LIFT_AOT_HOST_DEPTH_GUARD
+
 // ★ S7（D53）：生成代码的 `lift_dyn` 用的派发表查找 —— 与 trampoline 走的是**同一张表**
 //   （同一个 `aot_dispatch.cpp` 的哈希槽数组，⛔ 不另建第二份），但**不记 trampoline 的派发账**：
 //   那是"尾调用进目标"的一次查找，不是一次派发（见 `lookupUncounted` 的注释）。
@@ -381,6 +390,12 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
     calls_.reset();  // 与 seh 同口径：一次 run 的嵌套回调状态不跨 run
     cpu_.running = true;
     cpu_.stop_kind = HostStopKind::None;  // ★ 按轮重置（machine.cpp:1094）
+#if defined(LIFT_AOT_HOST_DEPTH_GUARD) && LIFT_AOT_HOST_DEPTH_GUARD
+    // ★ I6：**先清**宿主 call 深度守卫（下一行的 `audio_.begin()` 会把 `cpu_` 整份拷给 feeder 的
+    //   `audio_cpu_`；带上一轮装好的 `limit_addr` 过去 ⇒ feeder 那条**自己的**宿主栈会被误判越限）。
+    //   真正的安装在本函数后面（`audio_.begin()` **之后**）；清零本身零成本。
+    cpu_.host_call_depth = lift::HostCallDepth{};
+#endif
     control_stop_ = false;               // 控制层的置停标志也是**按轮**的事实（不跨 run）
     cpu_.shim.max_frames = opts.max_frames;
     // ★ 时钟 = 墙钟（`Clock` 只有这一个档；⛔ 没有 `--clock=` 开关）。
@@ -587,6 +602,38 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
         return due;
     };
     std::uint32_t ea = cpu_.eip;
+#if defined(LIFT_AOT_HOST_DEPTH_GUARD) && LIFT_AOT_HOST_DEPTH_GUARD
+    // ★ I6（宿主 call 深度守卫，`.tmp/aot-gpr-ssa/s7-poison/design.md` §3.1）：装在这里 = `audio_.begin()`
+    //   **之后**（feeder 的 `audio_cpu_` 副本已经拿到 `limit_addr == 0`，另一条宿主栈不参与判定）。
+    //   口径：`depth = base - frame`，**字节**；探针在 `runtime/lift_abi.cpp` 的 `lift_tick`
+    //   （每块边界一次，且是在最深那一帧里被调的）。
+    //   · 上限：`LIFT_AOT_HOST_DEPTH_LIMIT=<字节>` 覆盖；`0` = 关（A/B / 排障用）。
+    //   · 为什么缺省值是一个**远小于**真实栈容量的数：mac 主线程栈 8 MiB / win32 `emulator-lift-aot`
+    //     链接时 `/STACK:33554432`（32 MiB）。缺省 1 MiB = 留 7 MiB / 31 MiB 余量，同时比实测最大
+    //     深度（见 `contagion-report.md` 的读数）大一个数量级 ⇒ **保守但足够大**。
+    //   · 越限 ⇒ 一行诊断 + `_Exit(70)`（`runtime/host_depth.h` 的 `kHostCallDepthExitCode`）。
+    {
+        std::uint64_t limit_bytes = kDefaultHostCallDepthBytes;
+        if (const char* env = std::getenv("LIFT_AOT_HOST_DEPTH_LIMIT")) {
+            char* end = nullptr;
+            const unsigned long long v = std::strtoull(env, &end, 10);
+            if (end != nullptr && *end == '\0') limit_bytes = static_cast<std::uint64_t>(v);
+        }
+        if (limit_bytes != 0) {
+            const std::uintptr_t base = LIFT_HOST_FRAME_ADDRESS();
+            const std::uint64_t lim = std::min<std::uint64_t>(limit_bytes, 0xFFFFFFFFu);
+            cpu_.host_call_depth = lift::HostCallDepth{};
+            cpu_.host_call_depth.base = base;
+            cpu_.host_call_depth.limit = static_cast<std::uint32_t>(lim);
+            cpu_.host_call_depth.limit_addr =
+                base > lim ? base - static_cast<std::uintptr_t>(lim) : 1u;
+            // ★ 热路径只比较 `low`：跟踪开 ⇒ 从 `base` 起（每次刷新最深记录进慢路径）；
+            //   跟踪关 ⇒ 直接等于触发水位（只在越限时进慢路径）。两者都是"打破记录才动"。
+            cpu_.host_call_depth.track = true;
+            cpu_.host_call_depth.low = base;
+        }
+    }
+#endif  // LIFT_AOT_HOST_DEPTH_GUARD
     // ★ guest fault 现场（`runtime/fault_state.h`）：**入口登记一次**（⛔ 不是每块 / 每帧）。
     //   `block_ea` 指向本函数的 `ea` ⇒ fault 时读到的就是当前派发块的 EA（lifted 代码不逐条更新
     //   `cpu_.eip`）。★ A′：`%st` 与 `cpu_` 是同一份内存 ⇒ `cpu_` 就是活现场，`regs = nullptr`

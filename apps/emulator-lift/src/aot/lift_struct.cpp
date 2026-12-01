@@ -450,7 +450,8 @@ const char* structReasonName(StructReason r) { return structReasonNameImpl(r); }
 StructResult analyzeStructure(const std::vector<GenComponent>& comps,
                               const std::map<std::uint32_t, std::uint32_t>& entry_owner,
                               const std::set<std::uint32_t>& dropped, std::uint32_t shim_begin,
-                              std::uint32_t shim_end, const IatModel* iat, bool noret_relax) {
+                              std::uint32_t shim_end, const IatModel* iat, bool noret_relax,
+                              bool contagion_relax) {
     StructResult out;
     StructStats& st = out.stats;
 #if !LIFT_S7_IAT
@@ -924,29 +925,42 @@ StructResult analyzeStructure(const std::vector<GenComponent>& comps,
     //     （发射器消费的是 ④ 的结论；语义论证见 `.tmp/aot-412290/s7-status.md` §3）。
     //     ★ 单调性：只**减少**降级（把一些根留在 `structured` 里），不会让原本不 structured 的根
     //     变成 structured 之外的任何新状态；`self_reason` 仍然无条件生效（自身不过的一律不进来）。
+    //   ★ 传染条款放宽（`contagion_relax`，`lift-gen` 缺省 ON；`--no-contagion-relax` = 逐字回退）：
+    //     整条 `∀callee structured` 闭包**不跑**。判据 = `selfOk`，而"每个宿主 `call` 的 callee 都
+    //     structured"由发射器**按站点**的 `selfStructured() && structuredRoot(owner)`
+    //     （`lift_gen_emit.cpp` 的 `emitCall`）保证 —— 两者本来就是同一件事，差别只是
+    //     "按单元提前收缩"还是"按站点当场判"。理由 / 反例构造 / 代价见
+    //     `.tmp/aot-gpr-ssa/s7-poison/design.md` §1（传染防的是成本不是正确性）、§4（构造不出静默错）。
+    //     ⛔ 这不是按 EA 特判、⛔ 不改 `emitRet` / `emitCall` 的发射形状；`noret_relax` 保持独立
+    //     （ON 时它是本开关的子集：no-ret 单元本来就 `self_ok`）。
+    //     ★ 前置条件 I6（宿主 call 深度守卫）在运行期（`aot/aot_run.cpp` 的 `HostDepth`）。
     std::set<std::uint32_t> structured;
     for (const GenComponent& c : comps) {
         if (self_reason.count(c.root) == 0) structured.insert(c.root);
     }
-    for (;;) {
-        bool changed = false;
-        for (const std::uint32_t root : std::vector<std::uint32_t>(structured.begin(), structured.end())) {
-            if (noret_relax) {
-                const auto ur = unit_ret.find(root);
-                if (ur != unit_ret.end() && !ur->second.has_ret) continue;  // 无 guest ret ⇒ 不要求 callee
+    //   ★ 传染放宽 ⇒ **整段不跑**（`structured` 只由上面的 `selfOk` 决定）。
+    if (!contagion_relax) {
+        for (;;) {
+            bool changed = false;
+            for (const std::uint32_t root :
+                 std::vector<std::uint32_t>(structured.begin(), structured.end())) {
+                if (noret_relax) {
+                    const auto ur = unit_ret.find(root);
+                    if (ur != unit_ret.end() && !ur->second.has_ret) continue;  // 无 guest ret ⇒ 不要求 callee
+                }
+                const auto it = callees.find(root);
+                if (it == callees.end()) continue;
+                for (const std::uint32_t callee : it->second) {
+                    if (structured.count(callee) != 0) continue;
+                    structured.erase(root);
+                    out.reason[root] = StructReason::CalleeCascade;
+                    out.contagious_from[root] = callee;
+                    changed = true;
+                    break;
+                }
             }
-            const auto it = callees.find(root);
-            if (it == callees.end()) continue;
-            for (const std::uint32_t callee : it->second) {
-                if (structured.count(callee) != 0) continue;
-                structured.erase(root);
-                out.reason[root] = StructReason::CalleeCascade;
-                out.contagious_from[root] = callee;
-                changed = true;
-                break;
-            }
+            if (!changed) break;
         }
-        if (!changed) break;
     }
     // 首因优先：自身不过的原因保留（传染只在"自身过"的根上记）
     for (const auto& kv : self_reason) out.reason[kv.first] = kv.second;

@@ -4978,6 +4978,29 @@ const MUTATIONS = [
       '`lift-gpr-live-flush` 的 H 用例当场红：`H: ON={} != 期望 {EAX}`（D21 case 目标的前驱 ' +
       'EAX 回填被静默省掉）。F 用例覆盖不到这个分裂（那里 `entries == comp.entries`）',
   },
+
+  // ── s7-contagion（2026-12-01 / `.tmp/aot-gpr-ssa/s7-poison/design.md` 的 `RELAX-SAFE`）─────────
+  //   ★ 这一类错长什么样：开关**形参存在、判据失效** —— `if (!contagion_relax)` 写成 `if (true)`
+  //     （闭包永远跑）。产物与今天逐字节相同（`--no-contagion-relax` 那一档"回退成功"照样绿），
+  //     运行期语义也**不变**（判据只决定谁进 `structured` ⇒ 派发密度）⇒ 差分 / 五项指纹 / 端到端
+  //     全绿；能红的只有 `lift-s7-contagion`：
+  //       · 合成 `s7-contagion/on`：F（`0x91000000`）必须 structured + 到 H 的站点 host-call=1；
+  //       · 真闭包 witness：`witness W(on)` 归零（OFF 档那 81 个"传染单元发出的宿主 call"站点消失）。
+  {
+    file: 'apps/emulator-lift/src/aot/lift_struct.cpp',
+    from: '    if (!contagion_relax) {\n',
+    to: '    if (true) {  // 变异：开关恒假 ⇒ 闭包永远跑（ON 档等于 OFF 档）\n',
+    guard: 'ctest:lift-s7-contagion',
+    ctest: 'lift-s7-contagion',
+    buildDir: 'apps/emulator-lift/out',
+    buildTarget: 'lift-s7-contagion',
+    what:
+      '把传染条款放宽的判据写死（`if (!contagion_relax)` → `if (true)`）⇒ 闭包永远跑、' +
+      '`--s7-contagion-relax` 的 ON 档不再生效 ⇒ `lift-s7-contagion` 的 ' +
+      '`s7-contagion/on`（合成单元 F=`0x91000000` 必须 structured + `call_sites_host==1`）当场红，' +
+      '真闭包 witness 的 `W(on) > 0`（OFF 档传染单元 `4E7C41`/`4B77E0` 等发出的 81 个宿主 call 站点）' +
+      '也归零；这条错只影响 `structured` 集合（运行期语义等价 ⇒ 差分 / 五项指纹全绿）',
+  },
 ];
 
 let mutationRunSeq = 0;
