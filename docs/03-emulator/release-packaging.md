@@ -115,7 +115,7 @@ AmayuiCN-v<X.Y>-macos-arm64/            ← 分发根（zip 解开后就是这�
 | `game_dir` | 空 | 玩家游戏根。**相对路径按 exe 目录解析**，⛔ 不按 cwd |
 | `exe` | `resources/age/AGE.EXE` | 执行源（pin 的那份） |
 | `bundle_dir` | `resources` | 汉化资源叠加目录（§5） |
-| `appdata` | **待裁决（§7-8）** | `{"mode":"system"}` / `{"mode":"install"}` / `{"mode":"custom","path":"…"}` 三选一，语义见下表 |
+| `appdata` | **`custom`**（`<distRoot>/appdata`，便携） | `{"mode":"system"}` / `{"mode":"install"}` / `{"mode":"custom","path":"…"}` 三选一，语义见下表。★ 缺省裁决（父级，2026-12-02）：`custom` —— `install` 档会让插件配置失效（没有 `plugin-config.json`）且直接写玩家游戏目录；`system` 留作设置界面里的**可选项**（实现后出现） |
 | `present` | `"window"` | 覆盖 `--present` 的缺省 headless |
 | `audio` | `{"mode":"sdl","sound":true}` | 覆盖缺省的 off / 静音 |
 | `font` | `{"face":"fonts/Amayui-CN_cnjp.ttf"}` | **主 face**（补 #8 的缺口） |
