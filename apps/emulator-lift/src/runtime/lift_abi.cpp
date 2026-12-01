@@ -25,7 +25,6 @@
 #include "runtime/shims.h"
 #include "runtime/x86.h"
 #include "runtime/x87_layout.h"
-#include "aot/lift_cpu_layout.h"
 
 namespace lift {
 namespace {
@@ -105,13 +104,6 @@ static_assert(lift::x87layout::kTag == offsetof(lift::X86, fpu) + offsetof(lift:
               "x87 tag 偏移漂了：同步 runtime/x87_layout.h 的 kTag");
 static_assert(lift::x87layout::kSlotSize == sizeof(double), "x87 槽宽度必须是 sizeof(double)");
 static_assert(sizeof(lift::X87State::regs) == 8 * sizeof(double), "x87 槽必须是 8 个 double");
-
-// ★ X（`LIFT_S7_RUNTIME_GUARD`）：`cpu.insns` 的偏移是**生成代码契约**（唯一一份常量在
-//   `aot/lift_cpu_layout.h`）。结构化单元的回边 checkpoint 发 `load i64, ptr %cpu+kInsns`
-//   ⇒ 这个常量必须等于 `offsetof(X86, insns)`；改了 `x86.h` 的字段顺序 ⇒ 这里编译期红。
-static_assert(lift::cpulayout::kInsns == offsetof(lift::X86, insns),
-              "cpu.insns 偏移漂了：同步 aot/lift_cpu_layout.h 的 kInsns");
-static_assert(sizeof(lift::X86::insns) == 8, "cpu.insns 必须是 8 字节（生成代码按 i64 读）");
 
 // ★ 2026-11-15（本轮：`lift_one` → 0）：`fs:`/`gs:` 与 SSE 状态也进了同一份**生成代码契约**。
 //   理由与上面那组逐字相同：发射器只拿到 `ptr %cpu` ⇒ 偏移必须是唯一一份常量 + 编译期断言。

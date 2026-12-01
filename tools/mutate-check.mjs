@@ -1508,25 +1508,6 @@ const MUTATIONS = [
   },
 
   {
-    // ★ X（REQ-01M8N2437D0YK0S3YMR0PCQCSP）：checkpoint 的后边目标必须**可派发**。
-    //   删掉这条判据 ⇒ 目标不在 `comp_.entries` 的后边也会发 `ret i32 <EA>` ⇒ trampoline 的
-    //   switch 落 `bad:` / 找不到执行源（实测：3,277 根闭包里 1,008/1,037 条后边如此）。
-    //   ★ 这是本轮实测抓到的**真缺陷**（实现的第一版就漏了它），所以它配一条变异。
-    file: 'apps/emulator-lift/src/aot/lift_gen_emit.cpp',
-    from:
-      '        if (std::find(comp_.entries.begin(), comp_.entries.end(), to) == comp_.entries.end())' +
-      '\n            return false;  // ⛔ 目标不可派发 ⇒ 不能 `ret i32 <目标>`',
-    to: '        // (mutated: 后边目标的可派发判据被删)',
-    guard: 'ctest:lift-s7-runtime-guard',
-    ctest: 'lift-s7-runtime-guard',
-    buildDir: 'apps/emulator-lift/out',
-    buildTarget: 'lift-s7-runtime-guard',
-    what:
-      'checkpoint 的"后边目标必须可派发"判据被删 ⇒ 目标不可派发的后边也发 `ret i32 <非 entry>` ' +
-      '⇒ lift-s7-runtime-guard 的 checkpoint-target-must-be-dispatchable 当场红（trampoline 找不到执行源）',
-  },
-
-  {
     // ★ 代表"影片解码只认视频头、不被非 MP2 音频头否决"这一类错（缺陷现场 = 存档 010 → FIELD 点
     //   (540,450) 放 `MVS*.MPG`：视频是标准 MPEG-1 PS，音频不是 MP2 ⇒ pl_mpeg 的
     //   `plm_has_headers` 会把整部片判死 ⇒ dshow 渲染器没有输入 pin ⇒ 运行被结束）。

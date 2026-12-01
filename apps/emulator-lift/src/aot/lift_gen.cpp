@@ -145,13 +145,6 @@
 #define LIFT_S7_IAT 0
 #endif
 
-// ★ X（REQ-01M8N2437D0YK0S3YMR0PCQCSP）：运行期 ESP 守卫 / 周期 checkpoint 的编译期开关，
-//   与 `aot/lift_struct.cpp` / `aot/lift_gen_emit.cpp` 的**同一个**宏。宏没定义也当 OFF ⇒
-//   两张表不建、`[S7 guard]` 读数不打 ⇒ 生成物与今天逐字节相同。
-#ifndef LIFT_S7_RUNTIME_GUARD
-#define LIFT_S7_RUNTIME_GUARD 0
-#endif
-
 namespace {
 
 using lift::aot::GenBlock;
@@ -4021,39 +4014,6 @@ int main(int argc, char** argv) {
     }
     gen_structure.shim_begin = layout.shim_page;
     gen_structure.shim_end = layout.shim_page + layout.shim_slots * 4u;
-    // ★ X（REQ-01M8N2437D0YK0S3YMR0PCQCSP / `LIFT_S7_RUNTIME_GUARD`）：两张表 + 周期 checkpoint。
-    //   OFF 档（缺省）⇒ 整块不编：`runtime_guard == false`，发射器一行行为都不变（逐字节相同）。
-    //   ⛔ `--no-s7` 时也必须是 false（那条路每个 call 都回 trampoline，没有"宿主 call 站点"）。
-#if LIFT_S7_RUNTIME_GUARD
-    gen_structure.runtime_guard = opt.s7;
-    if (gen_structure.runtime_guard) {
-        gen_structure.ret_esp_unknown = structure.ret_esp_unknown;
-        gen_structure.guarded_call_sites = structure.guarded_call_sites;
-        gen_structure.periodic_checkpoint = true;
-        // 发射侧读数：**真发出去的**守卫站点（与表大小分开 —— 表里有、但 caller/callee 不可
-        // 结构化的站点不会发）。
-        if (!quiet()) {
-            std::fprintf(stderr,
-                         "lift-gen: [S7 guard] ret-esp-unknown=%zu guard-sites=%zu"
-                         " skipped(no-caller-esp=%llu no-C_expected=%llu indirect-site=%llu)"
-                         " fixpoint-rounds=%llu checkpoint-stride=%u\n",
-                         gen_structure.ret_esp_unknown.size(),
-                         gen_structure.guarded_call_sites.size(),
-                         static_cast<unsigned long long>(structure.stats.guard_sites_skipped_noesp),
-                         static_cast<unsigned long long>(structure.stats.guard_sites_skipped_noderive),
-                         static_cast<unsigned long long>(structure.stats.guard_sites_skipped_indirect),
-                         static_cast<unsigned long long>(structure.stats.guard_fixpoint_rounds),
-                         gen_structure.checkpoint_stride);
-            if (opt.verbose) {
-                for (const auto& kv : gen_structure.guarded_call_sites)
-                    std::fprintf(stderr, "lift-gen: [S7 guard] site=%08X c_expected=%d\n", kv.first,
-                                 static_cast<int>(kv.second));
-                for (const std::uint32_t root : gen_structure.ret_esp_unknown)
-                    std::fprintf(stderr, "lift-gen: [S7 guard] ret-esp-unknown-root=%08X\n", root);
-            }
-        }
-    }
-#endif
     // ★ B2′（2026-11-29）：`槽 EA → PeImage::imports 下标`。
     //   **无条件**从 PE 导入表建（与 `LIFT_S7_IAT` 无关、不碰 `ShimRegistry`）：`parsePeImage`
     //   本来就在 OFF 档跑，运行期 `bind()` 按**同一条** `img.imports` 顺序分槽 ⇒ 下标就是槽序号。
@@ -4301,17 +4261,6 @@ int main(int argc, char** argv) {
                      static_cast<unsigned long long>(s7.jmp_sites),
                      static_cast<unsigned long long>(s7.jmp_sites_static),
                      static_cast<unsigned long long>(s7.jmp_sites_indirect));
-        // ★ X（`LIFT_S7_RUNTIME_GUARD`）：运行期 ESP 守卫 / 周期 checkpoint 的**发射**读数
-        //   （⛔ only 读数；OFF 档三行都是 0 ⇒ 下面那行不打）。
-        if (stats.s7_guard_sites != 0 || stats.s7_guard_fallback != 0 ||
-            stats.s7_checkpoint_edges != 0) {
-            if (!quiet()) std::fprintf(stderr,
-                         "lift-gen: [S7 guard/emit] guarded-host-calls=%llu unguarded-fallback=%llu"
-                         " back-edge-checkpoints=%llu\n",
-                         static_cast<unsigned long long>(stats.s7_guard_sites),
-                         static_cast<unsigned long long>(stats.s7_guard_fallback),
-                         static_cast<unsigned long long>(stats.s7_checkpoint_edges));
-        }
         // 降级清单（EA + 原因 + 首因站点 + 传染源）。**全量**打 stderr：它是裁决的可复核面。
         std::size_t printed = 0;
         for (const auto& kv : structure.reason) {
