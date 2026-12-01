@@ -3,7 +3,7 @@
 // 判据用途：`docs/03-emulator/aot-gpr-ssa-evaluation.md` §2（静态 / IR 基线）· §7/§8；region B 的 Gate 0 分母（`store` 总数）也取自这里。
 // 怎么跑：`node apps/emulator-lift/scripts/analysis/ir_census.mjs [--parts DIR] [--json] [--out DIR]`；相对路径相对仓库根（⛔ 不依赖 cwd）。
 // 输出：缺省 = 与归档 python 逐字相同的 stdout；`--json` 只打 summary；`--out` 才落盘（确定性：无时间戳 / 无随机）。
-// 等价性：归档 `aot-gpr-analysis-2026-12/ir_census.py` 的逐位等价移植（同一输入 ⇒ 同一读数）；只用 node stdlib。
+// 等价性：归档 `aot-gpr-analysis-2026-12/ir_census.py` 的逐位等价移植（同一输入 ⇒ 同一读数）；归档已于 2026-12-02 移除。只用 node stdlib。
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';

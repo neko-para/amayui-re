@@ -8,8 +8,9 @@
 > ⛔ **以下都是读数，不是断言。** 每个数字都追到一条可重跑的命令（§6）；标 `[模型]` 的是"按该判据过滤会少发多少"，
 > **不是已实现收益**。`.tmp/` 是 gitignored 临时区：脚本 / 日志 / 冻结二进制都不是入库件。
 
-> ★ 本文引用的分析脚本已归档：`apps/emulator-lift/scripts/analysis/aot-gpr-analysis-2026-12.tar.gz`（解包后用，见同目录 README.md）。
-> 下文出现的 `.tmp/…` 是当时的工作路径（已不存在），按归档包里的同名脚本重跑。
+> ★ 本文引用的分析脚本在 `apps/emulator-lift/scripts/analysis/*.mjs`（`ir_census.mjs` / `region_census.mjs`；跑法见同目录 README.md）。
+> 2026-12-01 那批 python 一次性脚本的归档已于 2026-12-02 移除；下文出现的 `.tmp/…` 是当时的工作路径（已不存在）。
+> ⚠ `native_census.py`（native 尺寸那几行读数）**没有移植**，归档移除后不可重跑 ⇒ 那些读数是 **2026-12-01 / mac arm64** 的历史记录。
 
 ## 1. 需求单原前提的订正（最重要的一节）
 
@@ -54,7 +55,7 @@
 
 ```bash
 cd /Users/nekosu/Documents/Projects/amayui-re
-python3 <解包后的 aot-gpr-analysis-2026-12>/ir_census.py   # 摘要 → stdout；明细 → summary.json / components.json / edges-*.csv
+node apps/emulator-lift/scripts/analysis/ir_census.mjs   # 摘要 → stdout；明细 → summary.json / components.json / edges-*.csv
 ```
 
 | 量 | 读数 |
@@ -117,7 +118,7 @@ python3 <解包后的 aot-gpr-analysis-2026-12>/ir_census.py   # 摘要 → stdo
 cd /Users/nekosu/Documents/Projects/amayui-re/apps/emulator-lift/out
 /opt/homebrew/opt/llvm/bin/llvm-size -m emulator-lift-aot | grep 'Section __text'
 /opt/homebrew/opt/llvm/bin/llvm-objdump -d --no-show-raw-insn emulator-lift-aot > /Users/nekosu/Documents/Projects/amayui-re/.tmp/aot-gpr-ssa/native.txt
-cd /Users/nekosu/Documents/Projects/amayui-re && python3 <解包后的 aot-gpr-analysis-2026-12>/native_census.py
+node apps/emulator-lift/scripts/analysis/ir_census.mjs  # native_census.py 已随归档移除（见文首注）
 ```
 
 | 量 | 读数 |
@@ -231,9 +232,9 @@ cmake --build --preset macos-arm64 && ctest --test-dir out          # S 里同�
 
 # ② 静态 / IR 普查（≈20 s：IR 扫描 5 s + objdump 8 s + native 解析 4 s）
 cd /Users/nekosu/Documents/Projects/amayui-re
-python3 <解包后的 aot-gpr-analysis-2026-12>/ir_census.py
+node apps/emulator-lift/scripts/analysis/ir_census.mjs
 ( cd apps/emulator-lift/out && /opt/homebrew/opt/llvm/bin/llvm-objdump -d --no-show-raw-insn emulator-lift-aot > /Users/nekosu/Documents/Projects/amayui-re/.tmp/aot-gpr-ssa/native.txt )
-cd /Users/nekosu/Documents/Projects/amayui-re && python3 <解包后的 aot-gpr-analysis-2026-12>/native_census.py
+node apps/emulator-lift/scripts/analysis/ir_census.mjs  # native_census.py 已随归档移除（见文首注）
 
 # ③ 动态：命令与抓数脚本全在 D §8（run-reign-t.sh / run-fellow-t.sh / collect.py），本文件不复述
 ```
@@ -270,7 +271,8 @@ cd /Users/nekosu/Documents/Projects/amayui-re && python3 <解包后的 aot-gpr-a
 
 ## 8. call / ret 边界的物化上限（阶段 1b 的排期依据）
 
-> 复现：`python3 <解包后的 aot-gpr-analysis-2026-12>/entry-livein/analyze.py`（exit 0，~8 s）+ 报告 `entry-livein.md`。
+> 复现：原 `entry-livein/analyze.py`（当时 exit 0，~8 s）+ 报告 `entry-livein.md`。
+> ⚠ 该脚本**没有移植**、归档已移除 ⇒ 本节读数是 **2026-12-01 / mac arm64** 的历史记录，不可直接重跑；要复核就按同口径新写。
 
 - 16,049 个回派发器 call 站点（判据 = 完整 push 序列 + push 立即数 ∈ case 集，与 S7 头逐位相同）今天写 **52,959** 条 GPR store
   （在 `ret i32 <const>` 的 57,215 桶里，占 95.6%）。其中 **esp 29,001（54.8%）**——跨任何派发边界都必须物化。
