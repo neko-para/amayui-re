@@ -2,8 +2,9 @@
 
 - id: REQ-01M7SAHRTGZ760B35CQXASXT0R
 - type: bug
-- status: open
+- status: done
 - parent: REQ-01M7JHSE82SRRH0QJ7G6GXRD0Y
+- verify: apps/emulator-lift/tests/aot_token_summary.cpp#aot-token-summary/profile-line
 - repro: apps/emulator-lift/src/aot/aot_run.cpp#pumpSyntheticEas
 - severity: S1
 - tags: [emulator-lift, aot, token]
@@ -66,3 +67,10 @@ AotHost::run
   `REQ-01M8R3ETJ451FNDEFPGP4VB2M6` 已 dropped）。
 - 该崩溃把本单从 S2 抬到 **S1**；修法 ①（resume 的 `f.cont` 包 `GuestToken::Guard`）是直接候选；
   修后判据仍是 `--profile` 短跑 `violations=0`，并补 `violations=0` 断言。
+
+## 修复（2026-12-01）
+
+`GuestCallStack::resume` 的 `f.cont(...)` 包 `GuestToken::Guard`（`e231c12`，可重入）。`aot-token-summary/profile-line`
+现在断言 `violations==0`；实跑 `--audio off --max-frames 1 --profile` = `violations=0 max-concurrent=1`，
+`tokenhold` 主线程 41.4%（非全程持有）。宿主 fault 同时由 `--user-run` 自动交系统写 `.ips`（`76b6bf8`），
+用户无需复现步骤；若仍崩，`.ips` 用 `tools/crash-report.mjs` 取。
