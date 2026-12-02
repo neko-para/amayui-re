@@ -903,7 +903,8 @@ int main(int argc, char** argv) {
         const std::uint32_t hwnd = m.cpu().windows->createWindow("CloseTest", 0x10000000u, 0, 0, 0, 1280, 720, 0);
         LIFT_CHECK_NE_U32(hwnd, 0u);
         win->attachWindowManager(m.cpu().windows);
-        m.cpu().windows->setHostEventPump([win](lift::X86&) { win->pumpHostEvents(1); });
+        m.cpu().windows->setHostEventPump(
+            [win](lift::X86&, std::uint32_t ms) { win->pumpHostEvents(static_cast<int>(ms)); });
         m.presenter().setSink(std::move(sink));
         SDL_Event quit{};
         quit.type = SDL_EVENT_QUIT;

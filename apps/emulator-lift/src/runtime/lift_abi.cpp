@@ -944,7 +944,12 @@ std::uint32_t liftPeekShimFast(X86& cpu, const ShimDef& def) {
     if (call.take_control) return cpu.eip;
     cpu.esp() += 4u + call.stdcall_bytes;
     cpu.eip = ret_ea;
-    return ret_ea;  // = 老路的 `cpu.running ? cpu.eip : kLiftHalt`（Peek 不置停）
+    // ★ = 老路的 `cpu.running ? cpu.eip : kLiftHalt`，但**"Peek 不置停"已经不是真话**：
+    //   Peek 的 shim 体内可能置停 —— UI 硬闸（`host_thread_gate.h` 的 LoudStop）与非主线程 /
+    //   关窗后的 `noteHostStopIfRequested`（`host_window.cpp`，Peek 空队列泵之后）都会写
+    //   `cpu.running = false`。⇒ 直呼 site 的 `lift_peek_direct` 里
+    //   `return cpu.running ? ret_ea : ::kLiftHalt` 这条兜底**不能删**（删了 = 置停被当成正常返回）。
+    return ret_ea;
 }
 
 }  // namespace lift

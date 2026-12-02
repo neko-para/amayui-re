@@ -19,6 +19,7 @@
 #include "runtime/handles.h"
 #include "runtime/heap.h"
 #include "runtime/host_services.h"
+#include "runtime/host_stop.h"
 #include "runtime/x86.h"
 #include "runtime/memory.h"
 #include "runtime/pixel_format.h"
@@ -830,6 +831,9 @@ std::uint32_t flip(X86& cpu, const SurfaceInfo& s, std::uint32_t back_surface, s
         cpu.stop_why = "max-frames";
         ddrawLog("Flip", "已到 --max-frames %u ⇒ 主动停", cpu.shim.max_frames);
     }
+    // ★ 关窗 / ESC 的**观察点**（与 `d3d9.cpp` 的 Present 逐字同形）：Flip/Present 之后、`--max-frames`
+    //   之后（优先级一致：`--max-frames` 已置 `running=false` ⇒ helper 早退）。
+    noteHostStopIfRequested(cpu);
     // ★ 惰性 hash（`[present-readback]` Phase A）：`lastHash()` 的实参在这里求值，而 `ddrawLog` 直到
     //   `logV` 里才查 `logVisible` ⇒ 不先门控的话，默认档每次 Flip 都白算一次全帧 hash。
     if (logVisible(LogLevel::Info, LogGeneral)) {

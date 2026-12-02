@@ -42,6 +42,7 @@
 
 #include "runtime/audio.h"
 #include "runtime/clock.h"
+#include "runtime/host_thread_gate.h"
 #include "runtime/host_window.h"
 #include "runtime/input.h"
 #include "runtime/host_services.h"
@@ -86,6 +87,10 @@ WindowManager* requireWindows(X86& cpu, const char* api) {
 // ---- SetCursor(HCURSOR) → 旧 HCURSOR ----
 // ★ Win32：不校验句柄（NULL 合法 = 隐藏光标）；返回值是**前一个**光标句柄。
 void shimSetCursor(X86& cpu, ShimCall& call) {
+    if (hostThreadGate(cpu, HostGateClass::HostQueue, "SetCursor") == HostGateDecision::LoudStop) {
+        call.result = 0;
+        return;
+    }
     WindowManager* wm = requireWindows(cpu, "SetCursor");
     const std::uint32_t hcursor = call.u32(0);
     const std::uint32_t old = wm->setCursor(hcursor);
@@ -99,6 +104,10 @@ void shimSetCursor(X86& cpu, ShimCall& call) {
 //   有 SDL 事件源时由 `SdlWindow` 在鼠标移动 / 按键 / 滚轮时更新（屏幕坐标 = 客户区 + 窗口原点）；
 //   headless 没有鼠标 ⇒ 恒成功，写虚拟位置（初值 (0,0)，`SetCursorPos` 之后就是它设的值）。
 void shimGetCursorPos(X86& cpu, ShimCall& call) {
+    if (hostThreadGate(cpu, HostGateClass::HostQueue, "GetCursorPos") == HostGateDecision::LoudStop) {
+        call.result = 0;
+        return;
+    }
     WindowManager* wm = requireWindows(cpu, "GetCursorPos");
     const std::uint32_t ea = call.u32(0);
     if (!ea || !cpu.mem->committed(ea, 8)) {
@@ -129,6 +138,13 @@ void shimGetCursorPos(X86& cpu, ShimCall& call) {
 //   ★ **除 ③ 的返回值外**两条腿都不改 guest 可见状态：开关只加宿主副作用（虚拟位置 / `WM_*`
 //     的 lParam 逐位不变）。③ 是裁决的例外 —— 返回值本身就是 guest 可见状态（见 L1-MSG-05）。
 void shimSetCursorPos(X86& cpu, ShimCall& call) {
+    // ★ 门调用在入口（LoudStop 必须**先于**任何宿主对象访问）；**Degrade 的处理留在原位置**
+    //   （`:144` 那句 warn）—— 门的判定值用局部变量跨到那里（`design-review.md` §2.3 C）。
+    const HostGateDecision gate = hostThreadGate(cpu, HostGateClass::Cursor, "SetCursorPos");
+    if (gate == HostGateDecision::LoudStop) {
+        call.result = 0;
+        return;
+    }
     WindowManager* wm = requireWindows(cpu, "SetCursorPos");
     const int x = call.i32(0);
     const int y = call.i32(1);
@@ -141,7 +157,9 @@ void shimSetCursorPos(X86& cpu, ShimCall& call) {
     //    （WindowManager 是主线程独占宿主对象；feeder 上碰它本身就在既有违规账里）。
     // ★ 空指针**降级**（语义原样保留）：没有宿主服务 ⇒ 只改虚拟光标、返回 TRUE。
     HostServices* host = hostOf(cpu);
-    if (host != nullptr && cpu.audio != nullptr && cpu.audio->onFeederThread()) {
+    // ★ 逐字保留今天的判据与次序：`host` 前置 + feeder ⇒ 只改虚拟光标 + 同一行 warn。
+    //   门的 Degrade 正好等于原来的 `cpu.audio->onFeederThread()` 那条分支（门里已含 audio 判空）。
+    if (host != nullptr && gate == HostGateDecision::Degrade) {
         shimLogWarn("user32", "SetCursorPos",
                     "(%d,%d) 在音频 feeder 线程上被调用 ⇒ 只改虚拟光标（⛔ 不碰宿主窗口 / 光标）", x, y);
         call.result = 1;
@@ -182,6 +200,10 @@ void shimSetCursorPos(X86& cpu, ShimCall& call) {
 // ★ Win32：内部**显示计数**（不是布尔）；bShow!=0 ⇒ +1，bShow==0 ⇒ -1；返回**新计数**。
 //   真机初值 0 ⇒ 第一次 ShowCursor(TRUE) 返回 1。返回值可能为负（调用方据此判断可见性）。
 void shimShowCursor(X86& cpu, ShimCall& call) {
+    if (hostThreadGate(cpu, HostGateClass::HostQueue, "ShowCursor") == HostGateDecision::LoudStop) {
+        call.result = 0;
+        return;
+    }
     WindowManager* wm = requireWindows(cpu, "ShowCursor");
     const bool show = call.u32(0) != 0;
     const int count = wm->showCursor(show);
@@ -212,6 +234,10 @@ void shimLoadCursorFromFileA(X86& cpu, ShimCall& call) {
 // ★ Win32 的三种 dwFlags：DEFAULTTONULL(0) 拿不到就给 NULL；DEFAULTTOPRIMARY(1) / DEFAULTTONEAREST(2)
 //   拿不到就给主显示器。本线只有**一台**显示器 ⇒ 有效窗口恒给 kPrimaryMonitor。
 void shimMonitorFromWindow(X86& cpu, ShimCall& call) {
+    if (hostThreadGate(cpu, HostGateClass::HostQueue, "MonitorFromWindow") == HostGateDecision::LoudStop) {
+        call.result = 0;
+        return;
+    }
     WindowManager* wm = requireWindows(cpu, "MonitorFromWindow");
     const std::uint32_t hwnd = call.u32(0);
     const std::uint32_t flags = call.u32(1);
@@ -236,6 +262,10 @@ void shimMonitorFromWindow(X86& cpu, ShimCall& call) {
 // ★ 写满 `MONITORINFO`（40 字节）：cbSize 原样保留（Win32 要求调用方填 40）、
 //   rcMonitor / rcWork = 屏幕矩形（本线没有任务栏 ⇒ work = monitor）、dwFlags = MONITORINFOF_PRIMARY(1)。
 void shimGetMonitorInfoA(X86& cpu, ShimCall& call) {
+    if (hostThreadGate(cpu, HostGateClass::HostQueue, "GetMonitorInfoA") == HostGateDecision::LoudStop) {
+        call.result = 0;
+        return;
+    }
     (void)requireWindows(cpu, "GetMonitorInfoA");
     const std::uint32_t hmon = call.u32(0);
     const std::uint32_t ea = call.u32(1);
@@ -285,6 +315,10 @@ void shimGetMonitorInfoA(X86& cpu, ShimCall& call) {
 //   · 0x005C SPI_GETWINDOWSEXTENSION：Win9x 专属；NT 家族返回 FALSE（本线按 NT 口径，与版本 shim 一致）。
 //   ⛔ 其余 action 一律 FALSE + 日志（Win32 失败值），⛔ 不许"返回 TRUE 但什么都不做"。
 void shimSystemParametersInfoA(X86& cpu, ShimCall& call) {
+    if (hostThreadGate(cpu, HostGateClass::HostQueue, "SystemParametersInfoA") == HostGateDecision::LoudStop) {
+        call.result = 0;
+        return;
+    }
     (void)requireWindows(cpu, "SystemParametersInfoA");
     const std::uint32_t action = call.u32(0);
     const std::uint32_t ui_param = call.u32(1);
@@ -348,6 +382,10 @@ std::uint32_t queueClass(const WinMessage& m) {
 //   · `nCount > 0` 且需要等对象（没有消息、timeout != 0）⇒ **硬错误**（SCOPE §1「等待（未 signaled）」）：
 //     本线没有"对象 signaled 状态"可查，⛔ 不凭空返回 WAIT_OBJECT_0 冒充对象已 signaled。
 void shimMsgWaitForMultipleObjects(X86& cpu, ShimCall& call) {
+    if (hostThreadGate(cpu, HostGateClass::HostQueue, "MsgWaitForMultipleObjects") == HostGateDecision::LoudStop) {
+        call.result = 0;
+        return;
+    }
     WindowManager* wm = requireWindows(cpu, "MsgWaitForMultipleObjects");
     const std::uint32_t n_count = call.u32(0);
     const std::uint32_t handles = call.u32(1);

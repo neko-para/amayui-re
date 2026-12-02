@@ -40,6 +40,7 @@
 #include "runtime/audio.h"
 #include "runtime/image.h"
 #include "runtime/host_services.h"
+#include "runtime/host_thread_gate.h"
 #include "runtime/message_box.h"
 #include "runtime/present.h"
 #include "runtime/x86.h"
@@ -246,6 +247,15 @@ void shimAgercGetInstance(X86& cpu, ShimCall& call) {
 //   2 = タイトルに戻る（→ 0x405A82，返回 0 不关窗）、0 = キャンセル（→ 0x405A95，撤减光）。
 //   ⛔ 文案不从 AGERC 资源取；按钮/默认键/Esc/X 见 `makeCloseConfirmSpec()`。
 void shimAgercShowDialog(X86& cpu, ShimCall& call) {
+    // ★ 门**必须在入口**（`design-review.md` §2.3 C）：`id == -1` / `id != 3` /
+    //   `--close-confirm` 策略短路都会在下面早退 —— 门只放在 feed 判据那儿会被它们绕开，
+    //   而 2/0 短路还会调 `sink->cancelCloseRequest()`（宿主副作用）。
+    //   LoudStop 在入口；**Degrade 的处理留在原位置**（`:310` 那条 warn），判定值用局部变量跨过去。
+    const HostGateDecision gate = hostThreadGate(cpu, HostGateClass::Modal, "_ShowDialog@12");
+    if (gate == HostGateDecision::LoudStop) {
+        call.result = 0;
+        return;
+    }
     const std::uint32_t id = call.u32(0);
     const std::uint32_t owner = call.u32(1);
     const std::uint32_t reserved = call.u32(2);
@@ -307,7 +317,9 @@ void shimAgercShowDialog(X86& cpu, ShimCall& call) {
     }
     const ModalSpec spec = makeCloseConfirmSpec();
     std::uint32_t result = 1;  // headless / feeder / 无 sink / 系统框失败 ⇒ 今天的行为（= 退出程序）
-    if (cpu.audio != nullptr && cpu.audio->onFeederThread()) {
+    // ★ 逐字保留今天的判据/次序：门的 Degrade == 原来的 "audio feeder" 那条分支
+    //   （warn 文案、实参、位置一字不动；`id == -1` / `id != 3` / 策略短路的返回值与次序都在它之前）。
+    if (gate == HostGateDecision::Degrade) {
         shimLogWarn(kAgerc, "_ShowDialog@12",
                     "在音频 feeder 线程上被调用 ⇒ headless 语义：返回 1（⛔ 不碰窗口）");
     } else if (sink == nullptr) {

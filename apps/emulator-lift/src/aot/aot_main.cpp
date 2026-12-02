@@ -1483,8 +1483,11 @@ int main(int argc, char** argv) {
     //   ★ 三件事缺一不可（W0 B7）：
     //     ① `presenter().setSink(...)`：像素真的送到窗口；
     //     ② `attachWindowManager`：SDL 事件才翻得成 guest 的 `WM_*`（没有它事件只更新 stop）；
-    //     ③ `setHostEventPump`：guest 阻塞在 `GetMessageA`（空队列）时代替它等事件 ——
-    //        ⛔ 不装 ⇒ `user32_window.cpp:589` 的 `shimAbort` → `std::abort()`（不可归因停机）。
+    //     ③ `setHostEventPump`：宿主的**两个读点**代替它等事件 ——
+    //        · `GetMessageA`（空队列）⇒ **阻塞泵** `pumpHostEvents(5)`（SDL_WaitEventTimeout(5ms)）；
+    //        · `PeekMessageA` / `WaitMessage`（空队列）⇒ **非阻塞限频泵** `pumpHostEvents(0)`。
+    //        ⛔ 不装 ⇒ `user32_window.cpp` 的 `shimAbort` → `std::abort()`（不可归因停机）。
+    //        ★ AOT 产品臂**没有块边界宿主泵**了（设计 v2 §4.1）⇒ 这两个读点是唯一的事件入口。
     bool present_window_active = false;
     if (present_mode != "headless") {
         if (!sdl_display->isGpuRenderer() && readout_detail) {
@@ -1545,8 +1548,12 @@ int main(int argc, char** argv) {
             }
         }
         // ★ AOT 没有输入脚本 / 交互图（那是解释器臂的宿主控制面）⇒ 泵里只有 SDL 事件。
+        //   ★ **透传 `wait_ms`**（设计 v2 §4.1）：`0` = Peek/Wait 的非阻塞泵，`5` = Get 的阻塞泵。
+        //     ⛔ 不要写死 5：那会把非阻塞的 Peek 退化成"每次空队列最多阻塞 5 ms"。
         host.cpu().windows->setHostEventPump(
-            [sdl_display](lift::X86& /*cpu*/) { sdl_display->pumpHostEvents(5); });
+            [sdl_display](lift::X86& /*cpu*/, std::uint32_t wait_ms) {
+                sdl_display->pumpHostEvents(static_cast<int>(wait_ms));
+            });
         present_window_active = true;
     }
 

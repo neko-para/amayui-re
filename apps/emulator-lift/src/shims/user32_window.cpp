@@ -12,6 +12,8 @@
 
 #include "runtime/clock.h"  // GetAsyncKeyState 的采样计数要 guest 时钟（noteInputSample）
 #include "runtime/guest_call.h"
+#include "runtime/host_stop.h"
+#include "runtime/host_thread_gate.h"
 #include "runtime/host_window.h"
 #include "runtime/input.h"
 #include "runtime/region.h"
@@ -121,6 +123,10 @@ void finishShim(ShimCall& call, bool started) {
 
 // ---- 窗口类 / 创建 / 销毁 ----
 void shimRegisterClassExA(X86& cpu, ShimCall& call) {
+    if (hostThreadGate(cpu, HostGateClass::HostQueue, "RegisterClassExA") == HostGateDecision::LoudStop) {
+        call.result = 0;
+        return;
+    }
     const std::uint32_t cls = call.u32(0);
     if (!cls || !cpu.mem->committed(cls, 0x30)) {
         cpu.shim.last_error = 87;
@@ -138,6 +144,10 @@ void shimRegisterClassExA(X86& cpu, ShimCall& call) {
 }
 
 void shimCreateWindowExA(X86& cpu, ShimCall& call) {
+    if (hostThreadGate(cpu, HostGateClass::HostQueue, "CreateWindowExA") == HostGateDecision::LoudStop) {
+        call.result = 0;
+        return;
+    }
     const std::uint32_t exstyle = call.u32(0);
     const std::string cls = call.str(1);
     const std::string title = call.str(2);
@@ -179,6 +189,10 @@ void shimCreateWindowExA(X86& cpu, ShimCall& call) {
 
 void shimDestroyWindow(X86& cpu, ShimCall& call) {
     const std::uint32_t hwnd = call.u32(0);
+    if (hostThreadGate(cpu, HostGateClass::HostQueue, "DestroyWindow") == HostGateDecision::LoudStop) {
+        call.result = 0;
+        return;
+    }
     HostWindow* w = requireWindow(cpu, hwnd, "DestroyWindow");
     const bool has_proc = w->proc != 0;
     if (has_proc) {
@@ -200,6 +214,10 @@ void shimDestroyWindow(X86& cpu, ShimCall& call) {
 }
 
 void shimShowWindow(X86& cpu, ShimCall& call) {
+    if (hostThreadGate(cpu, HostGateClass::HostQueue, "ShowWindow") == HostGateDecision::LoudStop) {
+        call.result = 0;
+        return;
+    }
     HostWindow* w = requireWindow(cpu, call.u32(0), "ShowWindow");
     const std::uint32_t cmd = call.u32(1);
     const bool old = w->visible;
@@ -226,6 +244,10 @@ void shimShowWindow(X86& cpu, ShimCall& call) {
 
 void shimUpdateWindow(X86& cpu, ShimCall& call) {
     const std::uint32_t hwnd = call.u32(0);
+    if (hostThreadGate(cpu, HostGateClass::HostQueue, "UpdateWindow") == HostGateDecision::LoudStop) {
+        call.result = 0;
+        return;
+    }
     HostWindow* w = requireWindow(cpu, hwnd, "UpdateWindow");
     if (!w->dirty) {
         call.result = 1;
@@ -259,18 +281,30 @@ void shimDefWindowProcA(X86& cpu, ShimCall& call) {
 
 // ---- 窗口状态 ----
 void shimGetClientRect(X86& cpu, ShimCall& call) {
+    if (hostThreadGate(cpu, HostGateClass::HostQueue, "GetClientRect") == HostGateDecision::LoudStop) {
+        call.result = 0;
+        return;
+    }
     HostWindow* w = requireWindow(cpu, call.u32(0), "GetClientRect");
     writeRect(cpu, call.u32(1), 0, 0, w->client_w, w->client_h);
     call.result = 1;
 }
 
 void shimGetWindowRect(X86& cpu, ShimCall& call) {
+    if (hostThreadGate(cpu, HostGateClass::HostQueue, "GetWindowRect") == HostGateDecision::LoudStop) {
+        call.result = 0;
+        return;
+    }
     HostWindow* w = requireWindow(cpu, call.u32(0), "GetWindowRect");
     writeRect(cpu, call.u32(1), w->x, w->y, w->x + w->outer_w, w->y + w->outer_h);
     call.result = 1;
 }
 
 void shimClientToScreen(X86& cpu, ShimCall& call) {
+    if (hostThreadGate(cpu, HostGateClass::HostQueue, "ClientToScreen") == HostGateDecision::LoudStop) {
+        call.result = 0;
+        return;
+    }
     HostWindow* w = requireWindow(cpu, call.u32(0), "ClientToScreen");
     std::int32_t l, t, r, b;
     if (!readRect(cpu, call.u32(1), &l, &t, &r, &b)) {
@@ -282,6 +316,10 @@ void shimClientToScreen(X86& cpu, ShimCall& call) {
 }
 
 void shimScreenToClient(X86& cpu, ShimCall& call) {
+    if (hostThreadGate(cpu, HostGateClass::HostQueue, "ScreenToClient") == HostGateDecision::LoudStop) {
+        call.result = 0;
+        return;
+    }
     HostWindow* w = requireWindow(cpu, call.u32(0), "ScreenToClient");
     std::int32_t l, t, r, b;
     if (!readRect(cpu, call.u32(1), &l, &t, &r, &b)) {
@@ -293,6 +331,10 @@ void shimScreenToClient(X86& cpu, ShimCall& call) {
 }
 
 void shimSetWindowPos(X86& cpu, ShimCall& call) {
+    if (hostThreadGate(cpu, HostGateClass::HostQueue, "SetWindowPos") == HostGateDecision::LoudStop) {
+        call.result = 0;
+        return;
+    }
     HostWindow* w = requireWindow(cpu, call.u32(0), "SetWindowPos");
     const std::uint32_t flags = call.u32(6);
     if (!(flags & 0x0002u)) {  // SWP_NOMOVE
@@ -313,6 +355,10 @@ void shimSetWindowPos(X86& cpu, ShimCall& call) {
 }
 
 void shimGetWindowLongA(X86& cpu, ShimCall& call) {
+    if (hostThreadGate(cpu, HostGateClass::HostQueue, "GetWindowLongA") == HostGateDecision::LoudStop) {
+        call.result = 0;
+        return;
+    }
     HostWindow* w = requireWindow(cpu, call.u32(0), "GetWindowLongA");
     const std::int32_t idx = call.i32(1);
     switch (idx) {
@@ -328,6 +374,10 @@ void shimGetWindowLongA(X86& cpu, ShimCall& call) {
 }
 
 void shimSetWindowLongA(X86& cpu, ShimCall& call) {
+    if (hostThreadGate(cpu, HostGateClass::HostQueue, "SetWindowLongA") == HostGateDecision::LoudStop) {
+        call.result = 0;
+        return;
+    }
     HostWindow* w = requireWindow(cpu, call.u32(0), "SetWindowLongA");
     const std::int32_t idx = call.i32(1);
     const std::uint32_t value = call.u32(2);
@@ -346,6 +396,10 @@ void shimSetWindowLongA(X86& cpu, ShimCall& call) {
 }
 
 void shimGetWindowPlacement(X86& cpu, ShimCall& call) {
+    if (hostThreadGate(cpu, HostGateClass::HostQueue, "GetWindowPlacement") == HostGateDecision::LoudStop) {
+        call.result = 0;
+        return;
+    }
     HostWindow* w = requireWindow(cpu, call.u32(0), "GetWindowPlacement");
     const std::uint32_t ea = call.u32(1);
     if (!ea || !cpu.mem->committed(ea, 44)) {
@@ -364,6 +418,10 @@ void shimGetWindowPlacement(X86& cpu, ShimCall& call) {
 }
 
 void shimInvalidateRect(X86& cpu, ShimCall& call) {
+    if (hostThreadGate(cpu, HostGateClass::HostQueue, "InvalidateRect") == HostGateDecision::LoudStop) {
+        call.result = 0;
+        return;
+    }
     HostWindow* w = requireWindow(cpu, call.u32(0), "InvalidateRect");
     const std::uint32_t ea = call.u32(1);
     RegionRect rc;
@@ -387,6 +445,10 @@ void shimInvalidateRect(X86& cpu, ShimCall& call) {
 }
 
 void shimValidateRect(X86& cpu, ShimCall& call) {
+    if (hostThreadGate(cpu, HostGateClass::HostQueue, "ValidateRect") == HostGateDecision::LoudStop) {
+        call.result = 0;
+        return;
+    }
     HostWindow* w = requireWindow(cpu, call.u32(0), "ValidateRect");
     const std::uint32_t ea = call.u32(1);
     RegionRect rc;
@@ -409,6 +471,10 @@ void shimValidateRect(X86& cpu, ShimCall& call) {
 
 // ---- 无效区（M2 · P4 / B7）：GetUpdateRgn 只读、ValidateRgn 减掉 ----
 void shimGetUpdateRgn(X86& cpu, ShimCall& call) {
+    if (hostThreadGate(cpu, HostGateClass::HostQueue, "GetUpdateRgn") == HostGateDecision::LoudStop) {
+        call.result = 0;
+        return;
+    }
     HostWindow* w = requireWindow(cpu, call.u32(0), "GetUpdateRgn");
     const std::uint32_t hrgn = call.u32(1);
     if (cpu.handles == nullptr) shimAbort("user32", "GetUpdateRgn", "cpu.handles 为空（Machine 没装配）");
@@ -427,6 +493,10 @@ void shimGetUpdateRgn(X86& cpu, ShimCall& call) {
 }
 
 void shimValidateRgn(X86& cpu, ShimCall& call) {
+    if (hostThreadGate(cpu, HostGateClass::HostQueue, "ValidateRgn") == HostGateDecision::LoudStop) {
+        call.result = 0;
+        return;
+    }
     HostWindow* w = requireWindow(cpu, call.u32(0), "ValidateRgn");
     const std::uint32_t hrgn = call.u32(1);
     if (hrgn == 0) {
@@ -483,7 +553,8 @@ void shimGetSystemMetrics(X86& cpu, ShimCall& call) {
 void shimGetAsyncKeyState(X86& cpu, ShimCall& call) {
     // ★ 与 WM_KEYDOWN/UP 同源：SDL 事件源把键状态写进 WindowManager，这里只读同一份影子状态。
     //   Win32 返回 SHORT：最高位 = 当前按下；低字节 = 自上次查询后按过（本线暂不建模低字节）。
-    if (!cpu.windows) {
+    // ★ `windows == nullptr` 的处置已统一到门（A 类 = LoudStop，⛔ 不再是"降级 0"）。
+    if (hostThreadGate(cpu, HostGateClass::HostQueue, "GetAsyncKeyState") == HostGateDecision::LoudStop) {
         call.result = 0;
         return;
     }
@@ -563,6 +634,10 @@ bool readMsg(X86& cpu, std::uint32_t ea, WinMessage* m) {
 //   `PM_NOREMOVE` 只窥视，`PM_REMOVE` 只取走**命中那一条**。
 // =====================================================================================
 void shimPeekMessageA(X86& cpu, ShimCall& call) {
+    if (hostThreadGate(cpu, HostGateClass::HostQueue, "PeekMessageA") == HostGateDecision::LoudStop) {
+        call.result = 0;
+        return;
+    }
     const std::uint32_t msg_ea = call.u32(0);
     const std::uint32_t hwnd_filter = call.u32(1);
     const std::uint32_t min_filter = call.u32(2);
@@ -579,19 +654,45 @@ void shimPeekMessageA(X86& cpu, ShimCall& call) {
     const WindowManager::MessageFilter pred{hwnd_filter, min_filter, max_filter};
     WinMessage m;
     if (!cpu.windows->peekMatching(pred, &m, do_remove)) {
-        // ★ 没有匹配的消息 ⇒ 返回 0，**队列原样保留**（不匹配的消息仍然在那里，下次还能看到）。
-        call.result = 0;
-        return;
+        // ★ **空队列 ⇒ 限频宿主泵**（设计 v2 §4.1 / `design-review.md` §2.2 B）：门（上面）→
+        //   deliverQueue → pumpTimers → peekMatching → 空 ⇒ `pumpHostEventsPeek`（wait_ms=0）
+        //   → stop 检查 → `!running` 返回 0 → **再 peek 一次**（泵期间新到的消息本次可见）。
+        if (!cpu.windows->pumpHostEventsPeek(cpu)) {
+            // 没装泵（headless / 纯夹具）或还在限频窗口内 ⇒ 行为与改动前逐字相同：返回 0。
+            call.result = 0;
+            return;
+        }
+        // ★ 关窗 / ESC 的**观察点之一**：泵之后、返回之前（设计 §4.1 第 3 条）。
+        noteHostStopIfRequested(cpu);
+        if (!cpu.running) {
+            call.result = 0;
+            return;
+        }
+        if (!cpu.windows->peekMatching(pred, &m, do_remove)) {
+            // 泵之后仍然没有匹配 ⇒ 返回 0，**队列原样保留**（不匹配的消息仍然在那里，下次还能看到）。
+            call.result = 0;
+            return;
+        }
     }
     writeMsg(cpu, msg_ea, m);
     call.result = 1;
 }
 
 void shimGetMessageA(X86& cpu, ShimCall& call) {
+    if (hostThreadGate(cpu, HostGateClass::HostQueue, "GetMessageA") == HostGateDecision::LoudStop) {
+        call.result = 0;
+        return;
+    }
     // ★ 投递层（S1）：空队列时由计划供给消息是 S5；S1 只有一次判空（行为逐字节不变）。
     input::deliverQueue(*cpu.windows, InputPoint::GetMsg);
     WinMessage m;
     if (!cpu.windows->get(cpu, &m)) {
+        // ★ 关窗后 `get` 返回 false = **宿主停**（`noteHostStopIfRequested` 已在 `get` 里置停）。
+        //   ⛔ 不能再走「headless 没有事件源」的 `shimAbort`（`register.h:142`，不可归因）。
+        if (!cpu.running) {
+            call.result = 0;
+            return;
+        }
         shimAbort("user32", "GetMessageA",
                   "没有消息可等：headless 没有宿主事件源（只有 --present window 才装 SDL 事件源）");
     }
@@ -663,7 +764,8 @@ bool charForVirtualKey(std::uint32_t vk, bool shift, bool caps, std::uint32_t* o
 }
 
 void shimTranslateMessage(X86& cpu, ShimCall& call) {
-    if (!cpu.windows) {
+    // ★ `windows == nullptr` 的处置已统一到门（A 类 = LoudStop，⛔ 不再是"降级 0"）。
+    if (hostThreadGate(cpu, HostGateClass::HostQueue, "TranslateMessage") == HostGateDecision::LoudStop) {
         call.result = 0;
         return;
     }
@@ -711,6 +813,10 @@ void shimTranslateMessage(X86& cpu, ShimCall& call) {
 }
 
 void shimDispatchMessageA(X86& cpu, ShimCall& call) {
+    if (hostThreadGate(cpu, HostGateClass::HostQueue, "DispatchMessageA") == HostGateDecision::LoudStop) {
+        call.result = 0;
+        return;
+    }
     const std::uint32_t msg_ea = call.u32(0);
     WinMessage m;
     if (!readMsg(cpu, msg_ea, &m)) {
@@ -719,6 +825,8 @@ void shimDispatchMessageA(X86& cpu, ShimCall& call) {
     }
     // ★ 投递层（S1）：队列消费端 —— flush 在 `readMsg` 之后、派发之前，保证"投递的消息"与
     //   "派发"的顺序一致（S1 只有一次判空）。
+    // ★ **Dispatch 不泵宿主事件**（设计 v2 §4.1）：它不读队列，只是把已取出的消息交给 WndProc；
+    //   在这里加泵会让"派发"多一条与消息无关的宿主副作用（负向守卫 `dispatch-no-pump` 钉住）。
     input::deliverQueue(*cpu.windows, InputPoint::Dispatch);
     HostWindow* w = cpu.windows->find(m.hwnd);
     // ★ 诊断（info 档；⛔ 默认 warn 不打印）：这条是"guest 真的把消息交给了 WndProc"的唯一证据。
@@ -743,6 +851,10 @@ void shimDispatchMessageA(X86& cpu, ShimCall& call) {
 }
 
 void shimPostMessageA(X86& cpu, ShimCall& call) {
+    if (hostThreadGate(cpu, HostGateClass::HostQueue, "PostMessageA") == HostGateDecision::LoudStop) {
+        call.result = 0;
+        return;
+    }
     WinMessage m;
     m.hwnd = call.u32(0);
     m.message = call.u32(1);
@@ -757,6 +869,10 @@ void shimPostMessageA(X86& cpu, ShimCall& call) {
 }
 
 void shimSendMessageA(X86& cpu, ShimCall& call) {
+    if (hostThreadGate(cpu, HostGateClass::HostQueue, "SendMessageA") == HostGateDecision::LoudStop) {
+        call.result = 0;
+        return;
+    }
     const std::uint32_t hwnd = call.u32(0);
     const std::uint32_t msg = call.u32(1);
     const std::uint32_t wp = call.u32(2);
@@ -779,6 +895,10 @@ void shimSendMessageA(X86& cpu, ShimCall& call) {
 }
 
 void shimPostQuitMessage(X86& cpu, ShimCall& call) {
+    if (hostThreadGate(cpu, HostGateClass::HostQueue, "PostQuitMessage") == HostGateDecision::LoudStop) {
+        call.result = 0;
+        return;
+    }
     const std::uint32_t code = call.u32(0);
     cpu.windows->postQuit(code);
     shimLog("user32", "PostQuitMessage", "exit_code=%u", code);
@@ -786,9 +906,15 @@ void shimPostQuitMessage(X86& cpu, ShimCall& call) {
 }
 
 void shimWaitMessage(X86& cpu, ShimCall& call) {
+    if (hostThreadGate(cpu, HostGateClass::HostQueue, "WaitMessage") == HostGateDecision::LoudStop) {
+        call.result = 1;
+        return;
+    }
     // ★ 投递层（S1）：队列读点，flush 在 `pumpTimers` 之前。
     input::deliverQueue(*cpu.windows, InputPoint::WaitMessage);
     cpu.windows->pumpTimers(cpu);
+    // ★ 空队列的**限频非阻塞**宿主泵（设计 v2 §4.1；Wait 也读消息队列，职责与 Peek 同形）。
+    if (cpu.windows->pumpHostEventsPeek(cpu)) noteHostStopIfRequested(cpu);
     // ⛔ 不推时钟（那需要虚拟时钟）：墙钟只由真实时间/`Sleep` 推进；本 shim 不阻塞宿主。
     call.result = 1;
 }
@@ -800,6 +926,10 @@ void shimIsDialogMessageA(X86& cpu, ShimCall& call) {
 }
 
 void shimGetQueueStatus(X86& cpu, ShimCall& call) {
+    if (hostThreadGate(cpu, HostGateClass::HostQueue, "GetQueueStatus") == HostGateDecision::LoudStop) {
+        call.result = 0;
+        return;
+    }
     (void)call.u32(0);
     // ★ 投递层（S1）：这是**队列读点**（见 `runtime/input.h` 的四类）。今天返回值恒 0（P0
     //   保守"没有队列状态"）；下面那次 `queueSize()` 读**不改变返回值**，只让"本函数读消息队列"
@@ -813,12 +943,20 @@ void shimGetQueueStatus(X86& cpu, ShimCall& call) {
 }
 
 void shimSetTimer(X86& cpu, ShimCall& call) {
+    if (hostThreadGate(cpu, HostGateClass::HostQueue, "SetTimer") == HostGateDecision::LoudStop) {
+        call.result = 0;
+        return;
+    }
     const std::uint32_t id = cpu.windows->setTimer(cpu, call.u32(0), call.u32(1), call.u32(2));
     shimLog("user32", "SetTimer", "hwnd=%08X id=%u elapse=%u ⇒ id=%u", call.u32(0), call.u32(1), call.u32(2), id);
     call.result = id;
 }
 
 void shimKillTimer(X86& cpu, ShimCall& call) {
+    if (hostThreadGate(cpu, HostGateClass::HostQueue, "KillTimer") == HostGateDecision::LoudStop) {
+        call.result = 0;
+        return;
+    }
     const bool ok = cpu.windows->killTimer(call.u32(0), call.u32(1));
     call.result = ok ? 1 : 0;
 }

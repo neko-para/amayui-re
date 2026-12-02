@@ -27,6 +27,7 @@
 #include "runtime/heap.h"
 #include "runtime/pixel_format.h"
 #include "runtime/host_services.h"
+#include "runtime/host_stop.h"
 #include "runtime/memory.h"
 #include "runtime/present.h"
 #include "runtime/surface.h"
@@ -1084,6 +1085,11 @@ std::uint32_t present(X86& cpu, const DeviceInfo& dev, std::string* why) {
         cpu.stop_why = "max-frames";
         d3d9Log("Present", "已到 --max-frames %u ⇒ 主动停", cpu.shim.max_frames);
     }
+    // ★ 关窗 / ESC 的**观察点**（设计 v2 §4.1）：Present 之后（`SdlWindow::submitFrame` 已在
+    //   `present()` 内部泵过一次 ⇒ 这一行同时覆盖"Present 后"与"帧末宿主泵后"）。
+    //   放在 `--max-frames` **之后**：那条先写 `running=false` ⇒ helper 的 `!running` 早退，
+    //   帧数上限的优先级与旧块边界逐字一致。
+    noteHostStopIfRequested(cpu);
     return kOk;
 }
 

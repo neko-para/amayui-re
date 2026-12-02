@@ -1065,6 +1065,10 @@ RunResult Machine::run(const RunOptions& opts) {
     //   误判成 `Trap`）。置位点只有 shim 的停机函数；这里不碰 `stop_why`（既有行为：它跨轮
     //   保留，本单只负责新字段）。
     cpu_.stop_kind = HostStopKind::None;
+    // ★ 宿主 stop 的**控制层原因**也按轮重置（与 AOT 臂同一口径；见 `runtime/host_stop.h`）。
+    //   Machine 自己不消费它（present-after 的检查只写不读），但同一台 Machine 可以跑多轮 ⇒
+    //   不清会让上一轮的 `"window-closed"` 留在账上，测试跨轮读到陈旧值。
+    cpu_.host_stop_reason = nullptr;
     const auto wall_start = std::chrono::steady_clock::now();
     std::uint64_t next_time_check = 0;
     std::uint64_t next_present_check = 0;
@@ -1220,6 +1224,10 @@ RunResult Machine::run(const RunOptions& opts) {
         // ★ 显示后端：块边界也要 pump（否则两次 Present 之间窗口假死）。无 sink ⇒ 零成本。
         //   ⛔ 嵌套 guest 调用进行中不 pump：音频 fill（或任何 native 嵌套调用）正在跑 guest
         //   代码，这时再铺一个 WndProc 帧会改坏它仍活着的 x87/XMM 上下文（真机上它们是两个线程）。
+        // ★★ **本泵只服务退役解释器夹具（`Machine` + `tests/*`）**：AOT 产品臂的同一格
+        //   **已删**（设计 v2 §3.1 / §4.1；`tools/test/aot-boundary-shape.test.mjs` 钉住）。
+        //   ⛔ 不要拿本夹具证明产品行为（"关窗后停了"在这里能绿，正是因为这格还在泵）；
+        //   产品臂的判据只能是 shim 侧观察点 + AOT 的形状守卫。
         const bool nested_guest_active = guest_calls_.active() || seh_.busy();
         if (!nested_guest_active && presenter_.hasSink() && cpu_.insns >= next_present_check) {
             const auto t_pump = window_prof_.active() ? std::chrono::steady_clock::now()

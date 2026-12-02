@@ -313,6 +313,16 @@ struct X86 {
     //   纯宿主状态，⛔ 不进 guest 内存 / 不改 guest 可见地址。
     HostStopKind stop_kind = HostStopKind::None;
 
+    // ★ 宿主 stop 的**控制层原因**（控制层 `bye.reason` 用；`runtime/host_stop.h` 那一族）。
+    //   **纯宿主状态**：⛔ 不进 guest 内存、不改任何 guest 可见地址 / ABI / 偏移。
+    //   唯一生产者 = 关窗观察点（`noteHostStopIfRequested`，定义在 `host_window.cpp`），
+    //   它只装 `PresentSink::controlStopReason()`（如 `"window-closed"`），**不装**普通关窗的
+    //   文本 —— 普通关窗靠 `stop_why == kPresenterWindowClosedWhy` 的指针同一性识别。
+    //   `AotHost::run` / `Machine::run` 每轮清空；收口把它拷进 `AotRunResult::host_stop_reason`。
+    //   ⚠ `AudioEngine` 的 feeder 副本（`audio_cpu_ = *cpu_`）会把它一起拷走，但 feeder 上的写入
+    //     被 `HostServices::ownsCpu` 拒掉（`noteHostStopIfRequested` 第一行）。
+    const char* host_stop_reason = nullptr;
+
     // ★ 诊断面（**纯宿主状态**）：这份 `X86` 是不是 `AudioEngine` 的 feeder **私有副本**
     //   （`audio.cpp` 的 `setupFeederContext` 在 `audio_cpu_ = *cpu_` 之后置 true；
     //   ⛔ 主 CPU 永远 false ⇒ 同一台 Machine 的另一个视图不会被误认成 feeder）。

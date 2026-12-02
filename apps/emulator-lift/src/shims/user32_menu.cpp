@@ -32,8 +32,9 @@
 
 #include "runtime/audio.h"
 #include "runtime/cp932.h"
-#include "runtime/host_window.h"
 #include "runtime/host_services.h"
+#include "runtime/host_thread_gate.h"
+#include "runtime/host_window.h"
 #include "runtime/message_box.h"
 #include "runtime/present.h"
 #include "runtime/x86.h"
@@ -47,7 +48,12 @@ constexpr std::uint32_t kFakeMenu = 0x00010001u;
 // 假系统菜单句柄（与 LoadMenuA 的假句柄区分开，日志里能看出用的是哪一条路径）。
 constexpr std::uint32_t kFakeSystemMenu = 0x00010003u;
 
+// ★ 菜单族的 A 类门放在**这里**（唯一的 wm 访问点；4 个调用点都已处理 nullptr，且 null 分支
+//   不再碰 wm）：LoudStop ⇒ 返回 nullptr（调用方走"窗口不存在"的既有分支，不会再解引用）。
+//   ⚠ stderr 行会写 `findWindow`（helper 名）而不是具体菜单 shim 名 —— 只影响归因、不影响判据。
 HostWindow* findWindow(X86& cpu, std::uint32_t hwnd) {
+    if (hostThreadGate(cpu, HostGateClass::HostQueue, "findWindow") == HostGateDecision::LoudStop)
+        return nullptr;
     return cpu.windows ? cpu.windows->find(hwnd) : nullptr;
 }
 
@@ -181,6 +187,14 @@ std::string escapeLogText(const std::string& s) {
 }
 
 void shimMessageBoxA(X86& cpu, ShimCall& call) {
+    // ★ 门调用在入口（LoudStop 必须先于任何宿主对象访问：文本 warn / sink 全在它之后）；
+    //   **Degrade 的处理留在原位置**（`:232` 那句 feeder warn）—— 判定值用局部变量跨过去。
+    //   LoudStop 时 `call.result = 0`：`fallback` 在 `:201` 才算得出来，入口拿不到；反正会停。
+    const HostGateDecision gate = hostThreadGate(cpu, HostGateClass::Modal, "MessageBoxA");
+    if (gate == HostGateDecision::LoudStop) {
+        call.result = 0;
+        return;
+    }
     // 参数：hWnd / lpText / lpCaption / uType
     // ★ 为什么要把文本打出来（2026-11-05 用户口径）：boot 上**唯一**能看见"引擎为什么停 / 为什么
     //   走错分支"的手段就是这个模态框的正文（真机上它是弹给人看的）⇒ 必须进日志。
@@ -229,7 +243,9 @@ void shimMessageBoxA(X86& cpu, ShimCall& call) {
     std::uint32_t result = fallback;
     PresentSink* sink = nullptr;
     if (host != nullptr) {
-        if (cpu.audio != nullptr && cpu.audio->onFeederThread()) {
+        // ★ 逐字保留今天的判据/次序：门的 Degrade == 原来的 "audio feeder" 那条分支
+        //   （warn 文案、实参、位置一字不动；`:190-223` 的默认级别 warn 已在它之前照旧打过）。
+        if (gate == HostGateDecision::Degrade) {
             shimLogWarn("user32", "MessageBoxA",
                         "在音频 feeder 线程上被调用 ⇒ headless 语义：立即返回默认值 %u（⛔ 不碰窗口）",
                         fallback);

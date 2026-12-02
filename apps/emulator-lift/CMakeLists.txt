@@ -3887,3 +3887,23 @@ if(NOT LIFT_ALL_TESTS)
         endforeach()
     endif()
 endif()
+
+# =====================================================================================
+# pure：**消息泵 + UI 硬闸**（`REQ-01M8VEKNFFZZVD3T683E6Z495D` 的可分离两块）
+# ★ 判据（红了意味着什么）：
+#   · `message-pump`：`PeekMessageA` / `GetMessageA` 的宿主泵之后**必须**观察关窗 stop
+#     （`Stopped` + `stop_why` 逐字），Peek 的泵 `wait_ms==0`、Get 的 `wait_ms==5`，
+#     `DispatchMessageA` 不泵；假 sink 的 `pumpHostEvents()` 清 stop ⇒ 边界泵**结构上**满足不了断言。
+#   · `winmm-host-ui-gate`：真 `Machine` + `X86` 拷贝在**非 owner、非 feeder** 的宿主线程上直接
+#     `shims().invoke()` ⇒ Peek / MessageBoxA / SetCursorPos / `_ShowDialog@12` 全部 LoudStop，
+#     且 fake sink 的宿主副作用 0 次、`windowOffThread()==0`；`windows==nullptr` 按类分策
+#     （A / Cursor = LoudStop，Modal = Allowed）。
+# ★ 顶层无条件注册 ⇒ **pure** 档（不需要安装 / 窗口 / LFS）；★ 不 spawn 别的产品 exe。
+# =====================================================================================
+add_executable(lift-message-pump tests/message_pump.cpp)
+target_link_libraries(lift-message-pump PRIVATE emulator-lift-runtime)
+add_test(NAME message-pump COMMAND lift-message-pump)
+
+add_executable(lift-winmm-host-ui-gate tests/winmm_gate.cpp)
+target_link_libraries(lift-winmm-host-ui-gate PRIVATE emulator-lift-runtime)
+add_test(NAME winmm-host-ui-gate COMMAND lift-winmm-host-ui-gate)

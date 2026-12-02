@@ -117,7 +117,7 @@ int main() {
     seq.push_back(close);
 
     std::size_t pumped = 0;
-    wm->setHostEventPump([&](lift::X86&) {
+    wm->setHostEventPump([&](lift::X86&, std::uint32_t /*wait_ms*/) {
         if (pumped < seq.size()) {
             wm->post(seq[pumped++]);
         } else {

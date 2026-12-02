@@ -5131,6 +5131,67 @@ const MUTATIONS = [
       '真闭包 witness 的 `W(on) > 0`（OFF 档传染单元 `4E7C41`/`4B77E0` 等发出的 81 个宿主 call 站点）' +
       '也归零；这条错只影响 `structured` 集合（运行期语义等价 ⇒ 差分 / 五项指纹全绿）',
   },
+  // ── 消息泵 + UI 硬闸（`REQ-01M8VEKNFFZZVD3T683E6Z495D` 的可分离两块；2026-12-02）───────────
+  //   ★ 四条各钉一类**静默**失效：
+  //     ① UI 门的 fallback 从 LoudStop 放宽成 Allowed ⇒ 非 owner 线程照旧静默碰 wm / sink；
+  //     ② Peek 泵之后不再观察 stop ⇒ 关窗永远没人看（run 会一直跑到别的原因）；
+  //     ③ Peek 的泵退化成阻塞泵（wait_ms 0→5）⇒ 违反 Win32 Peek 非阻塞语义；
+  //     ④ AOT 块边界重新长回宿主泵 ⇒ 关窗 / 输入上界静默退回"每 4096 条指令一次"。
+  {
+    file: 'apps/emulator-lift/src/runtime/host_thread_gate.h',
+    from:
+      '    hostGateLoudStop(cpu, api, kHostGateOffThreadWhy);\n' +
+      '    return HostGateDecision::LoudStop;',
+    to:
+      '    // [变异] 非 owner 也放行（不再置停）\n' +
+      '    return HostGateDecision::Allowed;',
+    guard: 'ctest:winmm-host-ui-gate',
+    ctest: 'winmm-host-ui-gate',
+    buildDir: 'apps/emulator-lift/out',
+    buildTarget: 'lift-winmm-host-ui-gate',
+    what:
+      'UI 硬闸对"非 owner、非 feeder"的宿主线程放行（fallback LoudStop→Allowed）⇒ Peek 直接碰 wm' +
+      '（windowOffThread>=1）、MessageBoxA / SetCursorPos / _ShowDialog@12 都真去碰 sink ⇒ ' +
+      '`winmm-host-ui-gate` 的 loud-stop / loud-stop-modal / loud-stop-cursor / loud-stop-dialog 同时红',
+  },
+  {
+    file: 'apps/emulator-lift/src/shims/user32_window.cpp',
+    from:
+      '        // ★ 关窗 / ESC 的**观察点之一**：泵之后、返回之前（设计 §4.1 第 3 条）。\n' +
+      '        noteHostStopIfRequested(cpu);\n',
+    to:
+      '        // [变异] 删掉 Peek 泵之后的宿主 stop 检查（关窗无人观察）\n',
+    guard: 'ctest:message-pump',
+    ctest: 'message-pump',
+    buildDir: 'apps/emulator-lift/out',
+    buildTarget: 'lift-message-pump',
+    what:
+      'Peek 的宿主泵之后不再调用 noteHostStopIfRequested（= 不再检查 stopRequested）⇒ 关窗/ESC 永远不会把 cpu.running 置 false ⇒ ' +
+      '`message-pump-stop/stop-after-pump` 的 reason==Stopped / stop_why / running 断言红（改前是 UntilEa）',
+  },
+  {
+    file: 'apps/emulator-lift/src/runtime/host_window.cpp',
+    from: '        host_event_pump_(cpu, 0);',
+    to: '        host_event_pump_(cpu, 5);  // [变异] Peek 的泵退化成阻塞泵',
+    guard: 'ctest:message-pump',
+    ctest: 'message-pump',
+    buildDir: 'apps/emulator-lift/out',
+    buildTarget: 'lift-message-pump',
+    what:
+      'Peek 的宿主泵拿到 wait_ms=5 ⇒ 每次空队列 Peek 最多阻塞 5 ms（违反 Win32 Peek 非阻塞 / 设计 v2 §4.1）⇒ ' +
+      '`message-pump-stop/peek-nonblocking` 的 wait_ms==0 断言红',
+  },
+  {
+    file: 'apps/emulator-lift/src/aot/aot_run.cpp',
+    from: '        cpu_.eip = ea;',
+    to:
+      '        presenter_.pumpHostEvents();  // [变异] 块边界重新泵宿主事件\n' +
+      '        cpu_.eip = ea;',
+    guard: 'tools/test/aot-boundary-shape.test.mjs',
+    what:
+      'AOT 块边界重新调用 presenter_.pumpHostEvents() ⇒ 宿主事件又由块边界驱动（关窗 / 输入上界退回每 4096 条）⇒ ' +
+      '`aot-boundary-shape/no-host-semantics` 的禁用词扫描红（只扫代码 token，注释不算）',
+  },
 ];
 
 let mutationRunSeq = 0;

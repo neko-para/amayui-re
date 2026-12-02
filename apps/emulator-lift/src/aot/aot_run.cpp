@@ -1,4 +1,4 @@
-// emulator-lift · Shape A / T2b：**AOT 执行循环**（`AotHost::run` + 块边界的宿主泵）
+// emulator-lift · Shape A / T2b：**AOT 执行循环**（`AotHost::run`；**没有块边界宿主事件泵**）
 //
 // ★ 复刻范围 = T2 §1.4 的**五件 guest 语义**（⛔ 不复刻 profiler / trace / watch / 块计时；
 //   `guestToken()` 只接了每轮 `arm`/`disarm` + Phase-0 读数，**没有**每块持令牌 —— 见下面"已知偏差"）：
@@ -18,7 +18,11 @@
 //     "每块 `GuestToken::Guard`"**没有**复刻 ⇒ 块边界上的宿主续延（如 `EnumFontFamiliesExA` 的
 //     free）在令牌外碰 guest 堆，会记进 `violations`（`REQ-01M7SAHRTGZ760B35CQXASXT0R`，未修）；
 //   · 边界→`cpu.eip` 的"块缓存"这一层不存在：EA 要么在派发表里、要么是 shim 桩，否则响亮停
-//     （D10 P4：⛔ 不设"返回哨兵 = 结束"的约定）。
+//     （D10 P4：⛔ 不设"返回哨兵 = 结束"的约定）；
+//   · **宿主事件泵只在 Present / 消息读点**（设计 v2 §4.1）：块边界不再泵 SDL 事件 ⇒ 关窗 / ESC /
+//     OS 输入的响应上界变成"下一次 Present 或下一次 Peek/Get/Wait 命中限频"。既不 Present 也不读
+//     消息的长帧**没有上界**（boot→TITLE 单帧 ~7.3e8 条指令）——这是设计 §4.2 显式接受的代价。
+//     ⛔ 不要为"窗口假死"把泵加回块边界：`tools/test/aot-boundary-shape.test.mjs` 钉住它。
 // ★ 本文件的诊断开关读 getenv（`LIFT_AOT_SHIM_TRACE`）；MSVC 口径里那是 deprecated 警告，不是问题。
 #include "aot/aot_host.h"
 
@@ -39,6 +43,7 @@
 #include "runtime/control.h"  // Control（PIMPL 门面：⛔ 不含 beast / nlohmann / guest 头）
 #include "runtime/fault_state.h"  // guest fault 现场（AOT 没有 Machine；只登记 / 清除，零周期输出）
 #include "runtime/guest_token.h"  // Phase-0 的 `arm()`（与解释器 `Machine::run` 同一个单例）
+#include "runtime/host_stop.h"  // `kPresenterWindowClosedWhy` / 收口对 `host_stop_reason` 的识别
 #include "shims/kernel32_file.h"  // `vfsTimingFrameBoundary`（`LIFT_VFS_TIMING=1` 的帧边界；缺省 no-op）
 
 namespace lift {
@@ -393,6 +398,9 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
     calls_.reset();  // 与 seh 同口径：一次 run 的嵌套回调状态不跨 run
     cpu_.running = true;
     cpu_.stop_kind = HostStopKind::None;  // ★ 按轮重置（machine.cpp:1094）
+    // ★ 宿主 stop 的**控制层原因**同样按轮重置：同一台 `AotHost` 可以跑多轮（见本函数
+    //   `run()` 可重入的注释）⇒ 上一轮的 `"window-closed"` 不许漏进这一轮的收口。
+    cpu_.host_stop_reason = nullptr;
 #if defined(LIFT_AOT_HOST_DEPTH_GUARD) && LIFT_AOT_HOST_DEPTH_GUARD
     // ★ I6：**先清**宿主 call 深度守卫（下一行的 `audio_.begin()` 会把 `cpu_` 整份拷给 feeder 的
     //   `audio_cpu_`；带上一轮装好的 `limit_addr` 过去 ⇒ feeder 那条**自己的**宿主栈会被误判越限）。
@@ -579,8 +587,9 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
     //   （`%st == liftRegsView(cpu_)`）⇒ 不再需要把任何 `LiftRegs` 抄进 `cpu_`。
     const auto wall_start = std::chrono::steady_clock::now();
     std::uint64_t next_time_check = 0;
-    // ★ 块边界事件泵的节流（与解释器 `machine.cpp:1097` / `:1298` 同粒度：每 4096 条一次）。
-    std::uint64_t next_present_check = 0;
+    // ★ **AOT 产品臂不再有块边界宿主事件泵**（设计 v2 §3.1 / §4.1）：宿主事件只在
+    //   Present 之后与消息读点（Peek/Wait/Get）观察；停因由 `noteHostStopIfRequested` 写进
+    //   `cpu_`，收口拷进 `AotRunResult`。形状由 `tools/test/aot-boundary-shape.test.mjs` 钉住。
     // ★ 控制层**重停谓词**（`resume --for-*`）的轮询节流（与上面同一个 kCheckStride 口径）：
     //   `watching()` 是一次 atomic load；只有真的武装了谓词才读 `steady_clock` / `frameCount`。
     std::uint64_t next_control_check = 0;
@@ -823,37 +832,6 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
                 break;
             }
             next_time_check = cpu_.insns + kCheckStride;
-        }
-
-        // ---- ①' 显示后端：块边界也要泵（真源 `machine.cpp:1279-1299`）----
-        //   ⛔ 不泵的后果是**窗口假死 / 关窗不停**：boot→TITLE 有单帧 ~7.3 亿条指令，而 Present
-        //   内部的泵只在两帧之间跑 ⇒ 那一段窗口不响应，`stopRequested()` 也没人问。
-        //   ⛔ 嵌套 guest 调用（或 SEH 派发）进行中不泵：那一刻正在跑另一段 guest 代码，插一个
-        //   WndProc 帧会改坏它仍活着的上下文（真机上它们是两个线程）。
-        {
-            // ★ lift-opt #5：门重排 —— 先比 `insns`（每 kCheckStride 条才成立一次）⇒ 绝大多数
-            //   迭代从"3 次成员读 + 1 次比较"降到"1 次比较 + 1 次分支"。
-            //   三项都是**纯读、无副作用**（`calls_.active()` / `seh_.busy()` / `hasSink()`），
-            //   短路顺序的交换不改变任何结果；`seh_.busy()` ⛔ 仍然每轮**现读**（不缓存）。
-            if (cpu_.insns >= next_present_check && !(calls_.active() || seh_.busy()) &&
-                presenter_.hasSink()) {
-                presenter_.pumpHostEvents();
-                if (presenter_.stopRequested()) {
-                    r.reason = AotStop::Stopped;
-                    // ★ 控制层口径（S4）：暂停期间的关窗 / ESC ⇒ `bye.reason:"window-closed"`，
-                    //   ⛔ 不投 `WM_CLOSE` 进 guest、⛔ 不把"停止"和"谁请求的"压进一个枚举。
-                    const char* host_reason = presenter_.controlStopReason();
-                    if (host_reason != nullptr) {
-                        r.host_stop_reason = host_reason;
-                        r.detail = "control: 暂停期间的关窗 / ESC（宿主 stop）";
-                    } else {
-                        r.detail = "present: 窗口关闭";
-                    }
-                    cpu_.running = false;
-                    break;
-                }
-                next_present_check = cpu_.insns + kCheckStride;
-            }
         }
 
         // ---- ② 三个合成 EA（必须在"桩 EA ⇒ lift_shim"之前）----
@@ -1244,6 +1222,20 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
                      "[aot] ⚠ profile 窗口 \"%s\" 未闭合（运行收口）⇒ 自动收口并打印（差一段就是漏账）\n",
                      win_.label.c_str());
         endWindow();
+    }
+    // ★ 关窗 / ESC 的收口（设计 v2 §4.1 / `design-review.md` §2.2 C）：观察点已经由
+    //   `noteHostStopIfRequested` 写进 `cpu_`（Present 后 / 消息泵后）。这里只把**控制层原因**
+    //   与**逐字旧 detail** 落回结果：
+    //   · `stop_why == kPresenterWindowClosedWhy` 是"普通关窗"的指针标识（唯一一份 inline 字面量）；
+    //   · `host_stop_reason` 非空 ⇒ 控制层在暂停期间关窗 / ESC ⇒ `bye.reason:"window-closed"`。
+    //   同时抹平 lifted 停机出口的 `（lifted 停机出口 @ …）` 后缀，保住旧文本。
+    if (cpu_.stop_why == kPresenterWindowClosedWhy) {
+        if (cpu_.host_stop_reason != nullptr) {
+            r.host_stop_reason = cpu_.host_stop_reason;
+            r.detail = "control: 暂停期间的关窗 / ESC（宿主 stop）";  // 逐字旧文本
+        } else {
+            r.detail = kPresenterWindowClosedWhy;  // 逐字旧文本
+        }
     }
     r.ea = cpu_.eip;
     r.insns = cpu_.insns;

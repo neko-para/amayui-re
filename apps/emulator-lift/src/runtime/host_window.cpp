@@ -1,10 +1,14 @@
 #include "runtime/host_window.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 
 #include "runtime/clock.h"
 #include "runtime/guest_token.h"
+#include "runtime/host_services.h"
+#include "runtime/host_stop.h"
+#include "runtime/present.h"
 #include "runtime/x86.h"
 
 namespace lift {
@@ -203,9 +207,58 @@ bool WindowManager::get(X86& cpu, WinMessage* out) {
         //   纯单线程夹具（没持令牌 / 没事件源）里 Yield 是无操作。
         {
             GuestToken::YieldGuard yield(guestToken());
-            host_event_pump_(cpu);
+            host_event_pump_(cpu, 5);  // Get = 阻塞泵（设计 v2 §4.1：Peek/Wait 才是 0）
         }
+        markHostPumped();
+        // ★ 关窗 / ESC 的**观察点之二**（`design-review.md` §2.2 C）：Get 在关窗后可能一直循环，
+        //   所以 stop 检查必须在这里，而不是只在 `shimGetMessageA` 返回之后。
+        noteHostStopIfRequested(cpu);
+        if (!cpu.running) return false;  // 调用方（shimGetMessageA）据此**不 abort**
     }
+}
+
+void WindowManager::markHostPumped() {
+    last_host_pump_ns_ = static_cast<std::uint64_t>(
+        std::chrono::steady_clock::now().time_since_epoch().count());
+}
+
+bool WindowManager::pumpHostEventsPeek(X86& cpu) {
+    // ★ 顺序写死（`design-review.md` §2.2 A）：**先判空**再 `checkMainThread` —— 否则 headless
+    //   的每个空 Peek 白付一次 thread-id 比较（`--present headless` 根本不装泵）。
+    if (!host_event_pump_) return false;
+    checkMainThread("window.pump");  // 诊断站点（不改变行为；新站点不与已有站点名混用）
+    const std::uint64_t now = static_cast<std::uint64_t>(
+        std::chrono::steady_clock::now().time_since_epoch().count());
+    // 无符号差 + 单调时钟：`last == 0` ⇒ 第一次恒泵；否则限频（4 ms 是**待核占位**，见头文件）。
+    if (last_host_pump_ns_ != 0 && now - last_host_pump_ns_ < kHostPumpIntervalNs) return false;
+    last_host_pump_ns_ = now;
+    {
+        // Peek / Wait 是**非阻塞**语义 ⇒ `wait_ms = 0`（只把已到的 SDL 事件翻成消息）。
+        // YieldGuard 让出的是主线程在 shim 里持有的同一把令牌；没持令牌时是 no-op。
+        GuestToken::YieldGuard yield(guestToken());
+        host_event_pump_(cpu, 0);
+    }
+    return true;
+}
+
+// =====================================================================================
+// 宿主 stop 的**唯一观察实现**（声明在 `runtime/host_stop.h`）
+//   · 只对「本宿主装配的那份 `X86`」生效（`ownsCpu`）：feeder 的 `audio_cpu_` 副本被拒；
+//   · `!running` 早退：不覆盖 `--max-frames` / trap / ExitProcess 的既有原因（优先级与旧
+//     AOT 块边界一致：旧实现也只在 `running` 仍真时才读 `stopRequested()`）；
+//   · `stop_kind = None`：关窗是**正常结局**，不是 Trap；
+//   · `host_stop_reason` **只装** `controlStopReason()`（普通关窗靠 `stop_why` 的指针识别）。
+// =====================================================================================
+void noteHostStopIfRequested(X86& cpu) {
+    HostServices* h = hostOf(cpu);
+    if (h == nullptr || !h->ownsCpu(cpu)) return;
+    if (!h->presenter().stopRequested()) return;
+    if (!cpu.running) return;
+    cpu.running = false;
+    cpu.stop_kind = HostStopKind::None;
+    cpu.stop_why = kPresenterWindowClosedWhy;  // 逐字旧文本
+    const char* why = h->presenter().controlStopReason();
+    if (why != nullptr) cpu.host_stop_reason = why;
 }
 
 void WindowManager::setHostEventPump(HostEventPump pump) {

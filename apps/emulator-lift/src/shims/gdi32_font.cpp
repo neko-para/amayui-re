@@ -30,6 +30,7 @@
 #include "runtime/cp932.h"
 #include "runtime/font.h"
 #include "runtime/guest_call.h"
+#include "runtime/host_thread_gate.h"
 #include "runtime/x86.h"
 #include "shims/register.h"
 
@@ -176,6 +177,10 @@ void shimGetTextMetricsA(X86& cpu, ShimCall& call) {
     const std::uint32_t hdc = call.u32(0);
     const std::uint32_t out = call.u32(1);
     GdiDcObject* dc = requireDc(cpu, hdc, "GetTextMetricsA");
+    if (hostThreadGate(cpu, HostGateClass::HostQueue, "GetTextMetricsA") == HostGateDecision::LoudStop) {
+        call.result = 0;
+        return;
+    }
     FontEngine& fonts = requireFonts(cpu, "GetTextMetricsA");
     if (out == 0 || !cpu.mem->committed(out, kTextMetricSize)) {
         shimLog("gdi32", "GetTextMetricsA", "LPTEXTMETRICA 指针无效（0x%08X）⇒ 0", out);
@@ -223,6 +228,10 @@ void shimGetGlyphOutlineA(X86& cpu, ShimCall& call) {
     const std::uint32_t mat = call.u32(6);
 
     GdiDcObject* dc = requireDc(cpu, hdc, "GetGlyphOutlineA");
+    if (hostThreadGate(cpu, HostGateClass::HostQueue, "GetGlyphOutlineA") == HostGateDecision::LoudStop) {
+        call.result = kGdiError;
+        return;
+    }
     FontEngine& fonts = requireFonts(cpu, "GetGlyphOutlineA");
     if (gm_ea == 0 || !cpu.mem->committed(gm_ea, 20)) {
         shimLog("gdi32", "GetGlyphOutlineA", "LPGLYPHMETRICS 指针无效（0x%08X）⇒ GDI_ERROR", gm_ea);
@@ -320,6 +329,10 @@ void shimGetTextExtentPoint32A(X86& cpu, ShimCall& call) {
     const std::uint32_t hdc = call.u32(0);
     const std::uint32_t size_ea = call.u32(3);
     GdiDcObject* dc = requireDc(cpu, hdc, "GetTextExtentPoint32A");
+    if (hostThreadGate(cpu, HostGateClass::HostQueue, "GetTextExtentPoint32A") == HostGateDecision::LoudStop) {
+        call.result = 0;
+        return;
+    }
     FontEngine& fonts = requireFonts(cpu, "GetTextExtentPoint32A");
     if (size_ea == 0 || !cpu.mem->committed(size_ea, 8)) {
         shimLog("gdi32", "GetTextExtentPoint32A", "LPSIZE 指针无效（0x%08X）⇒ 0", size_ea);
@@ -349,6 +362,10 @@ void shimTextOutA(X86& cpu, ShimCall& call) {
     const int x = call.i32(1);
     const int y = call.i32(2);
     GdiDcObject* dc = requireDc(cpu, hdc, "TextOutA");
+    if (hostThreadGate(cpu, HostGateClass::HostQueue, "TextOutA") == HostGateDecision::LoudStop) {
+        call.result = 0;
+        return;
+    }
     FontEngine& fonts = requireFonts(cpu, "TextOutA");
     const std::string text = readAnsiText(cpu, call, 3, 4);
     if (textTraceEnabled()) {
@@ -477,6 +494,10 @@ void shimEnumFontFamiliesExA(X86& cpu, ShimCall& call) {
     const std::uint32_t proc = call.u32(2);
     const std::uint32_t lparam = call.u32(3);
     GdiDcObject* dc = requireDc(cpu, hdc, "EnumFontFamiliesExA");
+    if (hostThreadGate(cpu, HostGateClass::HostQueue, "EnumFontFamiliesExA") == HostGateDecision::LoudStop) {
+        call.result = 0;
+        return;
+    }
     FontEngine& fonts = requireFonts(cpu, "EnumFontFamiliesExA");
     if (proc == 0) {
         shimLog("gdi32", "EnumFontFamiliesExA", "回调为 NULL ⇒ 0");
@@ -620,6 +641,10 @@ void shimEnumFontFamiliesExA(X86& cpu, ShimCall& call) {
 //   **缺字后备**（`FontEngine::addMemoryFont`）。主字体仍是 Amayui CN；⛔ 不按 `lfFaceName` 路由。
 // =====================================================================================
 void shimAddFontMemResourceEx(X86& cpu, ShimCall& call) {
+    if (hostThreadGate(cpu, HostGateClass::HostQueue, "AddFontMemResourceEx") == HostGateDecision::LoudStop) {
+        call.result = 0;
+        return;
+    }
     const std::uint32_t memory = call.u32(0);
     const std::uint32_t size = call.u32(1);
     const std::uint32_t count_out = call.u32(3);
@@ -672,6 +697,10 @@ void shimAddFontMemResourceEx(X86& cpu, ShimCall& call) {
 }
 
 void shimRemoveFontMemResourceEx(X86& cpu, ShimCall& call) {
+    if (hostThreadGate(cpu, HostGateClass::HostQueue, "RemoveFontMemResourceEx") == HostGateDecision::LoudStop) {
+        call.result = 0;
+        return;
+    }
     const std::uint32_t handle = call.u32(0);
     if (cpu.handles == nullptr) shimAbort("gdi32", "RemoveFontMemResourceEx", "cpu.handles 为空");
     HandleEntry* entry = cpu.handles->get(handle);

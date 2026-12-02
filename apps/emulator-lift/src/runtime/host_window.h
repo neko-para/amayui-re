@@ -188,11 +188,17 @@ public:
     bool get(X86& cpu, WinMessage* out);  // headless：先 pump 计时器；无消息 ⇒ false（调用方报错）
     // ★ P3 宿主事件源（SDL 窗口）：队列空时调用它；它负责把 SDL 事件翻译成 WinMessage 并 post。
     //   未安装 ⇒ `get` 保持旧语义（返回 false，调用方 abort）；安装后 ⇒ 阻塞到有消息或窗口关闭。
-    //   回调必须自己限时（SDL_WaitEventTimeout(1..10ms)），⛔ 不许永久阻塞宿主。
-    using HostEventPump = std::function<void(X86&)>;
+    //   ★ **调用方给 `wait_ms`**（设计 v2 §4.1）：`0` = Peek / Wait 的非阻塞泵（只抓事件、不睡），
+    //     `5` = Get 的阻塞泵（SDL_WaitEventTimeout(5ms)）。⛔ 回调不许永久阻塞宿主。
+    using HostEventPump = std::function<void(X86&, std::uint32_t wait_ms)>;
     void setHostEventPump(HostEventPump pump);
     void clearHostEventPump();
     bool hasHostEventPump() const { return static_cast<bool>(host_event_pump_); }
+    // ★ 空队列时的宿主泵（`PeekMessageA` / `WaitMessage`）：**先判空再取时** + 限频 + `wait_ms=0`
+    //   + 自带 `GuestToken::YieldGuard`。返回 true = 这一次真的泵了（调用方据此决定要不要读 stop）。
+    //   · 未装泵（headless / 纯夹具）⇒ 第一行就返回 false（0 次取时、0 次 thread-id 比较）；
+    //   · 限频状态在 `last_host_pump_ns_`（主线程独占成员，⛔ 不是 thread_local / static）。
+    bool pumpHostEventsPeek(X86& cpu);
     // 主窗口（第一个未销毁；本作单窗口；0 = 还没有窗口）。关窗消息的 hwnd 用它。
     std::uint32_t primaryWindow() const;
     // 影子键盘状态：WM_KEYDOWN/UP 与 GetAsyncKeyState 同源（⛔ 两套状态会打架）。
@@ -390,6 +396,15 @@ private:
     bool quit_ = false;
     std::uint32_t quit_code_ = 0;
     HostEventPump host_event_pump_;
+    // ★ 宿主泵的**限频**（设计 v2 §4.1）：Peek / Wait 的空队列泵最多每 `kHostPumpIntervalNs` 一次。
+    //   状态放 `WindowManager` 成员（主线程独占；见类头的主线程亲和性一段），
+    //   ⛔ 放 `thread_local` / `static` —— 那会让"谁在泵"的账跟着线程而不是窗口跑。
+    //   ★ `kHostPumpIntervalNs` 是 **v1 建议值 / 待核占位**（`design-review.md` §6 #1）：
+    //     4 ms 只写在这里与 `docs/03-emulator` 的读数里，⛔ **不进 test 断言**。
+    static constexpr std::uint64_t kHostPumpIntervalNs = 4'000'000;  // 4 ms（宿主 steady_clock，ns）
+    std::uint64_t last_host_pump_ns_ = 0;  // 0 = 还没泵过（第一次恒泵）
+    // 记一次"刚刚泵过"（Get 的阻塞泵也更新它，避免 Get 之后紧接 Peek 立刻双泵）。
+    void markHostPumped();
     // ★ 输入状态（S4：单一租约 + 逐电平来源都在设备里；写 API private + friend）。
     InputDevice device_;
     // 光标（见上面的方法注释）
