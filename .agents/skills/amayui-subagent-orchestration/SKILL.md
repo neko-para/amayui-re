@@ -123,14 +123,18 @@ description: 本仓「父级编排、subagent 执行」的通用工作法——*
 
 ## 7. 父级验收清单
 
+> ★ **AGENTS.md §18（2026-12-02 用户口径）**：测试**不是开发期的常驻门禁**。业务正确性由开发阶段保证；
+> 正常开发流程中不应跑全量测试。只有显式决定修改某个系统时，才跑**该系统的具名用例**。
+> ⛔ **不要**在本节例行跑全量 `ctest` / `pnpm test` / `pnpm verify` / `pnpm test:mutation`。
+
 ```bash
 # 本仓 win32 优先（AGENTS.md §2）；macOS / Linux 换对应 preset，⛔ 不要照抄别人平台的值
 cd apps/emulator-lift && cmake --build --preset windows-x64
-ctest --test-dir out --output-on-failure          # 记录 N/N（skip 要说明环境原因）
-cd <repo> && pnpm test                            # 合同档
-pnpm verify                                       # 工具链档
+# 只跑本改动相关的具名用例（例；按实际改动面写，⛔ 不是全量）
+ctest --test-dir out -R '<本改动相关用例名>' --output-on-failure
+cd <repo> && node --test <本改动相关的 *.test.mjs>   # 只跑改到的那些，⛔ 不跑 pnpm test
+# 只有动了需求单锚点 / 需求树时才跑：
 pnpm tools requirements validate
-pnpm tools lift check
 git diff --check && git status --porcelain         # 只多该改的文件
 ```
 
