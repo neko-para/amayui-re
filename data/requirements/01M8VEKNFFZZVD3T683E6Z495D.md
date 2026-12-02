@@ -54,3 +54,11 @@
 - Pause 锁环未取证；TLS destructor；uResolution；多 timer；每线程消息队列；trace 互斥；LTO 第二上下文；plugin 读定时器状态。
 - 本轮未兑现：`winmm-timer-service/oneshot`（线程轮）；4 ms Peek 限频阈值仍是待核占位；
   `AotRunResult::host_stop_reason` 的端到端与 B 类 feeder Degrade 无专门测试。
+- **设计真源不在本机**：`.tmp/winmm-thread/design.md` 与 `report.md` 在两棵工作树的 `.tmp` 里都不存在
+  （2026-12-03 核）⇒ 细节只能从本单 + 7 张已并子单正文 + `docs/03-emulator/**` 反推；重建前不要按 § 号引用它。
+- **判据悬空**：`tests/winmm_timer.cpp`（本单核心守卫）与同族 `winmm_context.cpp` / `winmm_cs.cpp` /
+  `region-layout/winmm-stack` 当前都**不存在**；`requirements validate` 只校验 `verify:`/`repro:` 字段，
+  正文里的悬空路径它抓不到 ⇒ 收口时照抄会红，先落地文件或改判据。
+- **boundary 守卫次序**：`tools/test/aot-boundary-shape.test.mjs` 的 `REQUIRED` 白名单**要求**
+  `fireDueTimer` / `kTimerCallbackReturnEa` / `pumpSyntheticEas` 在场（注释写明“属于定时器线程轮”）
+  ⇒ 删它们之前必须先改这张词表，否则 `no-host-semantics` 先红。
