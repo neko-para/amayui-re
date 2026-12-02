@@ -447,3 +447,34 @@
   RT"的帧多一跳才会暴露。实测进入/离开那 2 帧 `adj_chg 49145/49045`、锐度 `15.77 → 9.94` 双峰。
 - **重写必须保持不变**：① 屏幕→NDC 只有一处 +0.5；② sprite 的 −0.5 仍在变换**之后**（缩放不缩放它）；
   ③ 深度/裁剪/`toScreen` 的屏幕坐标仍是 **D3D9 口径**（`toScreen` 对 XYZRHW 直通、NDC −1 → 视口边界）。
+
+### L3-host-pump-01 · 宿主事件泵的落点 = **每次 Present + 每个消息读点**；块边界不再泵（2026-12-02）
+
+- **口径**：宿主事件（SDL → `WM_*`）只在两条路径上泵：
+  ① `SdlWindow::submitFrame` 每次 Present 之后（`present_sdl.cpp`，既有行为）；
+  ② `PeekMessageA` / `WaitMessage` 在**队列空时**限频非阻塞泵（`wait_ms=0` + `GuestToken::YieldGuard`）、
+  `GetMessageA` 阻塞泵（`wait_ms=5`）。`DispatchMessageA` **不泵**（Win32 的 Dispatch 不泵消息）。
+  ⛔ AOT 产品臂的块边界**没有**宿主泵（`aot_run.cpp` 的形状守卫 `tools/test/aot-boundary-shape.test.mjs` 钉住）；
+  `Machine::run` 的同一段泵**保留**，只服务退役解释器 / 测试夹具 ⇒ **不要拿 Machine 夹具证明"产品边界不泵"**。
+- **代价（用户可见，必须知道）**：关窗 / ESC / OS 输入的响应上界从"每 4096 条 guest 指令"变成
+  **"下一次 Present 或下一次消息读点"**。既不 Present 也不读消息的长帧（boot→TITLE 单帧 ~7.3e8 条指令）
+  **没有上界**；这是设计 v2 §4.2 显式接受的取舍，⛔ 不是回归。
+- **为什么 Peek 要限频**：REIGN 一帧可调 `PeekMessageA` 31.8 万次；不限频等于把 `SDL_PumpEvents` 变成新热点。
+  限频状态在 `WindowManager` 成员（主线程独占；宿主 `steady_clock`，⛔ 不是 guest `Clock`——暂停时它会冻结）。
+  ★ 具体阈值是**待核占位**（`kHostPumpIntervalNs` 的注释）：守卫只断言 `wait_ms==0`，⛔ 不把阈值写进 test。
+- **headless 零成本**：没装 `HostEventPump`（`--present headless` / 纯夹具）⇒ `pumpHostEventsPeek` 第一行
+  就返回 false（0 次取时、0 次 thread-id 比较）；`WindowManager::get` 保持旧语义（返回 false，调用方决定）。
+- **关窗 stop 的观察点**：`noteHostStopIfRequested(cpu)` 只在 **Present 后**（`d3d9.cpp` / `ddraw_surface.cpp`
+  的 `--max-frames` 块之后）与**消息泵后**调用；`!running` 早退，不覆盖 `--max-frames` / trap / `ExitProcess` 的既有原因。
+  普通关窗的 `stop_why` 逐字 `present: 窗口关闭`，控制层关窗仍走 `host_stop_reason == "window-closed"`。
+- **`--assert-guest-token` 在 AOT 臂不存在**（那是已退役解释器的开关）：AOT 的 `token :` 行只打印
+  `violations / max-concurrent`，**不设退出码**。⛔ 不要写"AOT 真跑时会被它判红"。
+- **UI 硬闸**（同轮落地）：所有 shim 层宿主 UI 入口先过 `hostThreadGate(cpu, cls, api)`（`runtime/host_thread_gate.h`）。
+  A 类（队列 / 窗口 / 定时器 / 字体）非主线程 ⇒ `Trap`；B 类（MessageBox / `_ShowDialog@12` / `SetCursorPos`）
+  的 **audio feeder 仍保留原来的 Degrade**（warn + 默认值 / 只写虚拟光标），winmm 等其它线程 ⇒ `Trap`。
+  置停文本是中性 `host-ui-gate:`（⛔ 不是 `winmm:`：同一条停也可能从 feeder 发生）。
+  ★ 摘要里的 `stop : unimplemented-slot` 因此有**两种含义**（真缺口 / UI 闸）—— 归因看 `detail` 与
+  `[host-gate]` stderr 行。★ 判据是 `winmm-host-ui-gate`；**不要**把"门漏了"归因到 `--assert-guest-token`。
+- **暂时不成立（本轮范围外）**：winmm 的第二 guest 线程 / `WinmmTimerService` 尚未落地 ⇒ 闸门的
+  "winmm 那一臂"生产可达性 = 0；它交付的是判据 + 未来线程的前置。窗口档真出现 `[host-gate]` 不是噪声，
+  是 feeder（或测试上下文）真的调到了 A 类入口。
