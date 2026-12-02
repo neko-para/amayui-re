@@ -37,6 +37,7 @@
 #include "runtime/exec.h"
 #include "runtime/memory.h"
 #include "runtime/x86.h"
+#include "shims/d3d9_buffers.h"   // ★ 本文件**导出**的 VB/IB 对象工厂（定义在文件尾；见那个头）
 #include "shims/d3dx9_effect.h"  // P4 启动守卫（caps ⇒ 实现集的硬等式）
 #include "shims/d3dx9_surface.h"
 #include "shims/register.h"
@@ -2040,5 +2041,57 @@ void registerD3D9Shims(ShimRegistry& shims) {
     // ★ 静态导入 ⇒ 走 `add`（IAT 桩页），⛔ 不是 dynamic_exports 那条动态解析路。
     shims.add("d3d9", "Direct3DCreate9", Conv::Stdcall, 1, &shimDirect3DCreate9);
 }
+
+// =====================================================================================
+// 导出面：VB / IB 的对象工厂（`shims/d3d9_buffers.h`）
+//
+// ★ 与上面 `shimCreateVertexBuffer` / `shimCreateIndexBuffer` 的"建对象"那 10 行**逐行同形**：
+//   状态块（`createVertexBufferState` / `createIndexBufferState`）+ `createObject` + 失败回滚。
+//   方法表与状态语义仍然只有一份（`vertexBufferMethods()` / `indexBufferMethods()` 复用）。
+// ★ 为什么**不**把既有 shim 改成调这里：那会把"状态块失败 ⇒ D3DERR_INVALIDCALL / 建 COM 对象失败
+//   ⇒ E_FAIL"这两条既有返回码合成一条（既有 shim 的语义要求"一字不改"）。宁可多 10 行。
+// =====================================================================================
+namespace d3d9 {
+
+std::uint32_t createVertexBufferObject(X86& cpu, std::uint32_t device_object, std::uint32_t length,
+                                       std::uint32_t usage, std::uint32_t fvf, std::uint32_t pool,
+                                       std::string* why) {
+    if (!cpu.com || !cpu.mem || !cpu.heap) {
+        if (why) *why = "建顶点缓冲对象：cpu.com / cpu.mem / cpu.heap 有空（装配问题）";
+        return 0;
+    }
+    const std::uint32_t state = createVertexBufferState(cpu, device_object, length, usage, fvf, pool, why);
+    if (state == 0) return 0;
+    const std::uint32_t obj = cpu.com->createObject(cpu, "IDirect3DVertexBuffer9", vertexBufferMethods(),
+                                                    state, &destroyVertexBufferState);
+    if (obj == 0) {
+        // 半成品不留在 guest 堆（与 shimCreateVertexBuffer 的失败路径同口径）
+        destroyVertexBufferState(cpu, state);
+        if (why) *why = "在 guest 内存里建 IDirect3DVertexBuffer9 对象失败（见上一行 com 日志）";
+        return 0;
+    }
+    return obj;
+}
+
+std::uint32_t createIndexBufferObject(X86& cpu, std::uint32_t device_object, std::uint32_t length,
+                                      std::uint32_t usage, std::uint32_t format, std::uint32_t pool,
+                                      std::string* why) {
+    if (!cpu.com || !cpu.mem || !cpu.heap) {
+        if (why) *why = "建索引缓冲对象：cpu.com / cpu.mem / cpu.heap 有空（装配问题）";
+        return 0;
+    }
+    const std::uint32_t state = createIndexBufferState(cpu, device_object, length, usage, format, pool, why);
+    if (state == 0) return 0;
+    const std::uint32_t obj = cpu.com->createObject(cpu, "IDirect3DIndexBuffer9", indexBufferMethods(), state,
+                                                    &destroyIndexBufferState);
+    if (obj == 0) {
+        destroyIndexBufferState(cpu, state);
+        if (why) *why = "在 guest 内存里建 IDirect3DIndexBuffer9 对象失败（见上一行 com 日志）";
+        return 0;
+    }
+    return obj;
+}
+
+}  // namespace d3d9
 
 }  // namespace lift

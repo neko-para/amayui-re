@@ -1197,6 +1197,36 @@ target_sources(emulator-lift-runtime PRIVATE
 target_link_libraries(emulator-lift-runtime PRIVATE PNG::PNG)
 
 # =====================================================================================
+# D3DX9 · binary `.x` 解析器（`src/runtime/d3dx9_x.{h,cpp}`；host-only）
+#   `D3DXLoadMeshHierarchyFromXInMemory` 的第一刀（C1）：把 `xof 0303bin0032` / `xof 0303bzip0032`
+#   解成 `Document`（帧树 + mesh 的规范 FVF 形态 + 材质）。下一棒 C2 才接 guest 回调 / ID3DXMesh。
+# ★ 纯追加块：不改上面任何一行（并发编辑协议：另一个代理同时在改本文件）。
+# ★ MSZip（`bzip` 容器）用 **zlib**：`inflateInit2(-15)` + 块头 `CK` + 32 KiB 窗口续用。
+#   zlib 本来是 libpng 的传递依赖 —— 但那是**幽灵依赖**，和上面 PNG 段同一个理由，这里显式
+#   `find_package` + 链接；`vcpkg.json` 的 dependencies 也显式列了 `zlib`（端口已装 ⇒ 不触发重建）。
+# ★ 判据见 `tests/d3dx9_x.cpp`（CTest `d3dx9/x-parse`）：合成 binary `.x` 的逐字段 + bzip 往返 +
+#   反例矩阵 + 可选的真实 `SAKURA1.X`（`LIFT_D3DX_X_SAMPLE`）。
+# =====================================================================================
+find_package(ZLIB REQUIRED)
+target_sources(emulator-lift-runtime PRIVATE
+    src/runtime/d3dx9_x.cpp)
+target_link_libraries(emulator-lift-runtime PRIVATE ZLIB::ZLIB)
+
+# =====================================================================================
+# D3DX9 · mesh hierarchy loader（`D3DXLoadMeshHierarchyFromXInMemory` + `ID3DXMesh`）
+#   `src/runtime/d3dx9_mesh.{h,cpp}` = 状态块 / 数据上传 / 查询（不认 COM）；
+#   `src/shims/d3dx9_mesh.{h,cpp}` = 导出 shim + 29 槽方法表 + `registerD3DX9MeshShims`。
+#   VB/IB 的对象工厂在 `shims/d3d9_buffers.h`（由 `shims/d3d9.cpp` 导出，⛔ 不复制方法表）。
+# ★ 纯追加块：不改上面任何一行（并发编辑协议：另一个代理同时在改本文件）。
+# ★ 判据见 `tests/d3dx9_mesh.cpp`（CTest `d3dx9/mesh-hierarchy`，pure）：
+#   合成 binary `.x` → guest 的 4 槽 ID3DXAllocateHierarchy → 帧树/容器字段归属 →
+#   ID3DXMesh 的 FVF/计数/锁定字节/属性表 → 反例（坏 magic / fvf==0）+ 未实现槽的 loud trap。
+# =====================================================================================
+target_sources(emulator-lift-runtime PRIVATE
+    src/runtime/d3dx9_mesh.cpp
+    src/shims/d3dx9_mesh.cpp)
+
+# =====================================================================================
 # 控制层（`--control-root`）：WebSocket over `boost::asio` / `boost::beast` + `nlohmann::json`
 # ★ 纯追加块：不改上面任何一行（并发编辑协议：另一个代理同时在改本文件）。
 # ★ 依赖从**清单**来（`vcpkg.json`；⛔ 不手工 vcpkg install、⛔ 不改 out/vcpkg_installed/）：
@@ -2235,6 +2265,29 @@ add_test(NAME d3dx9 COMMAND lift-d3dx9)
 add_test(NAME d3dx9-gpu COMMAND lift-d3dx9 --gpu)
 set_tests_properties(d3dx9-gpu PROPERTIES
     ENVIRONMENT "SDL_VIDEODRIVER=dummy" SKIP_RETURN_CODE 77)
+
+# ---- pure：binary `.x` 解析（`runtime/d3dx9_x.cpp`；host-only，不碰 guest）----
+# ★ 判据见 `tests/d3dx9_x.cpp` 头注：合成 binary `.x` 的逐字段断言（含 fvf==0x112 / 交错顶点字节 /
+#   indices / face_attrib / 材质）+ bzip 往返（测试自己用 zlib `deflateRaw` 造 `CK` 块）+
+#   反例矩阵（短头 / 坏魔数 / 声明总长不符 / txt / Skin 模板 / 坏 CK / 截断 token / 空指针）。
+# ★ 顶层无条件注册 ⇒ pure 档（判据 = 注册位置，`AGENTS.md` §12.4）。
+# ★ 真实样本是**可选**的（`LIFT_D3DX_X_SAMPLE=<path>`；未设 ⇒ 用例自己 `LIFT_SKIP` 77）——
+#   `.tmp/d3dx-mesh/sakura1.x` 不进仓库，也不许成为这条用例的存在前提。
+add_executable(lift-d3dx9-x tests/d3dx9_x.cpp)
+target_link_libraries(lift-d3dx9-x PRIVATE emulator-lift-runtime ZLIB::ZLIB)
+add_test(NAME d3dx9/x-parse COMMAND lift-d3dx9-x)
+set_tests_properties(d3dx9/x-parse PROPERTIES SKIP_RETURN_CODE 77)
+
+# ---- pure：`D3DXLoadMeshHierarchyFromXInMemory`（mesh 簇；guest 回调 + ID3DXMesh）----
+# ★ 判据见 `tests/d3dx9_mesh.cpp` 头注：合成 binary `.x` 经 guest 的 4 槽 ID3DXAllocateHierarchy
+#   建帧树 / container；`frame+0x04/+0x44/+0x48/+0x4C` 的归属；`ID3DXMesh` 的 FVF/计数/Lock 字节；
+#   反例（坏 magic ⇒ 零回调且出参不动；fvf==0 ⇒ 负数 + log 点名）；未实现槽 ⇒ loud trap。
+# ★ 顶层无条件注册 ⇒ pure 档（判据 = 注册位置，`AGENTS.md` §12.4）。
+# ★ 真实样本是**可选**的（`LIFT_D3DX_X_SAMPLE=<path>`；未设 ⇒ 用例自己 `LIFT_SKIP` 77）。
+add_executable(lift-d3dx9-mesh tests/d3dx9_mesh.cpp)
+target_link_libraries(lift-d3dx9-mesh PRIVATE emulator-lift-runtime)
+add_test(NAME d3dx9/mesh-hierarchy COMMAND lift-d3dx9-mesh)
+set_tests_properties(d3dx9/mesh-hierarchy PROPERTIES SKIP_RETURN_CODE 77)
 
 # ---- pure：fixed-function 流水线（状态机 / 变换 / 绑定生命周期 / 拒绝类合同）----
 add_executable(lift-d3d9-pipeline tests/d3d9_pipeline.cpp)

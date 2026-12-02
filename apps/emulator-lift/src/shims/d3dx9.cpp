@@ -36,6 +36,7 @@
 #include "runtime/png_decode.h"
 #include "runtime/x86.h"
 #include "shims/d3dx9_effect.h"
+#include "shims/d3dx9_mesh.h"
 #include "shims/d3dx9_surface.h"
 #include "shims/register.h"
 
@@ -1747,6 +1748,9 @@ void registerD3DX9Shims(ShimRegistry& shims) {
     // ★ 从 `register_import_gaps.cpp` 的 addUnimplemented 搬来真实现（那一行由
     //   `pnpm tools lift sync --write` 重生成时消失）；只记状态、⛔ 不执行 shader。
     d3dx9::registerD3DX9EffectShims(shims);
+    // ---- mesh 簇：`D3DXLoadMeshHierarchyFromXInMemory`（8 参）+ `ID3DXMesh` 的 29 槽 ----
+    // ★ 同上：这一条原先也在派生缺口表里（`register_import_gaps.cpp`），sync 之后消失。
+    d3dx9::registerD3DX9MeshShims(shims);
 }
 
 }  // namespace lift
