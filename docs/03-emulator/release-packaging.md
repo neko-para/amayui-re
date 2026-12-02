@@ -16,7 +16,7 @@
 | 1 | **游戏安装根** | `--game-dir` → `AMAYUI_GAME_DIR` → `AMAYUI_INSTALL` → 硬编码探测 `E:\Games\Eushully\天結`（`aot_main.cpp:1176-1182`）。⚠ **没有 `--install` 这个 CLI**：那是 `AMAYUI_INSTALL` 环境变量与 `tools/release.mjs --install`（两回事） | 玩家机上探测必失败 ⇒ `game_dir` 空 ⇒ VFS 无根 ⇒ **第一次文件调用就 `shimAbort`**（`kernel32_file.cpp:747-748`），不是 exit 2 | 配置文件（§4）/ 首次设置界面；**包内不放游戏** |
 | 2 | **执行源 PE（pin）** | 构建期把 `AGE.EXE__dumped.sectfix.EXE`（1,746,944 B）的 sha 写进 `out/aot/lift_pin.h`：`1937f086…`、entry `0x004EDBDE`（`lift_pin.h:10-11`）；启动核对，不符 **exit 2**（`aot_main.cpp:1218-1226`） | 没有第二份能过 pin ⇒ 玩家拿不到能跑的 exe（零售 `AGE.EXE` 是加壳件，pin 必不符） | **必须随包**这 1.7 MB（版权未决，见 §7-1）；首启解壳是另一条单子 |
 | 3 | **cwd** | 只影响 `--exe` 缺省候选 `corpus/assets/age/…`（`aot_main.cpp:216-219`）与相对路径入参；其余解析一律绝对化 | **解压目录双击**：cwd = 解压目录 ⇒ 候选不命中 ⇒ 同 #2 的 exit 2；**Finder 双击**：cwd 是 `/` 或 home ⇒ 必失败 | 配置里给绝对/相对 exe 的路径，⛔ 不查 cwd（`aot_main.cpp:76-84` 已是这条口径） |
-| 4 | **appdata / 存档** | **三档，见 §4**。现状只有两档：不给 `--appdata` ⇒ `SHGetFolderPathA` 返 `E_ACCESSDENIED`（`shell32.cpp:96-101`，⛔ 不回退宿主 AppData）⇒ 引擎自己回退、把设置/存档写进**安装树**（`dynamic_exports.cpp:36-38` 记的就是这条：`set:RegFilePath` 相对路径 ⇒ `SYS4REG.INI` 落安装树）；给 `--appdata` ⇒ 伪造前缀 `<appdata>/{Roaming,Local,Documents}`（`vfs.h:115-121`）+ 影子 `<appdata>/Game`（`vfs.h:141-148`）+ **每次启动清空 `<appdata>/Local/Temp`**（`vfs.cpp:887`）。存档落 `<appdata>/Local/Eushully/天結いキャッスルマイスター/SAVE/`（`saves/README.md`；`Local` ← `CSIDL_LOCALAPPDATA 0x1C`，`shell32.cpp:20-38`） | 换机：`install` 档存档跟着游戏目录、`custom` 档跟着 appdata 目录、两者**都不与真机存档互通**；`install` 档若游戏在只读位置 ⇒ 写全失败 | 玩家选（§4）；**缺省档 = 待裁决**（§7-8）。真机常态那档（`system`）**现在没有实现** |
+| 4 | **appdata / 存档** | **发行版必填，见 §4**（2026-12-02 裁决：⛔ 不支持 `install`）。给 `--appdata` ⇒ 伪造前缀 `<appdata>/{Roaming,Local,Documents}`（`vfs.h:115-121`）+ 写影子 `<appdata>/Game`（`vfs.h:141-148`）+ **每次启动清空 `<appdata>/Local/Temp`**（`vfs.cpp:887`）；存档落 `<appdata>/Local/Eushully/天結いキャッスルマイスター/SAVE/`。缺省根 = **`<distRoot>/AppData`**（二进制旁边） | 换机：存档跟着 appdata 目录走，**不与真机存档互通**（要互通只能用未实现的 `system`） | GUI target 自己解析（缺/无效 ⇒ `<distRoot>/AppData`，建不了 ⇒ exit 2）；⛔ 不回退到 `install` |
 | 5 | **配置文件** | **现在不存在**任何通用配置；唯一的落盘配置是插件用 `<--appdata>/plugin-config.json`（`aot_main.cpp:1284`） | 无配置 ⇒ 玩家只能靠 cmd 传参（zip 里没有解释器） | 新建（§4） |
 | 6 | **注册表 / 引擎设置落盘** | 注册表整体 **no-op、不落盘**（`RegQueryValueExA` 恒 `FILE_NOT_FOUND`、`RegSetValueExA` 只回成功，`advapi32_registry.cpp:1-21`）；但引擎**还有一条文件回退**：AppData 拿不到时按 `set:RegFilePath` 往安装树写 `SYS4REG.INI`（`dynamic_exports.cpp:36-38`） | 不构成换机风险，但**设置存在哪完全取决于 appdata 档**（§4）：注册表那条永远丢，文件那条跟着所选目录走 | 不提供（跟随 §4 的 appdata 档） |
 | 7 | **环境变量** | 读取点：`LIFT_AGE_EXE`/`AMAYUI_AGE_EXE`（`aot_main.cpp:210`）、`AMAYUI_GAME_DIR`/`AMAYUI_INSTALL`（`:1177-1178`）、`WINDIR`/`SystemRoot`（`:264-265`）、`LIFT_FAULT_DUMP`（`memory.cpp:283`） | 玩家机上这些都不设 = 全空，不报错（只有 #1 的连锁反应） | ⛔ 不把 env 当玩家配置面；保留为覆盖（优先级见 §4） |
@@ -115,18 +115,18 @@ AmayuiCN-v<X.Y>-macos-arm64/            ← 分发根（zip 解开后就是这�
 | `game_dir` | 空 | 玩家游戏根。**相对路径按 exe 目录解析**，⛔ 不按 cwd |
 | `exe` | `resources/age/AGE.EXE` | 执行源（pin 的那份） |
 | `bundle_dir` | `resources` | 汉化资源叠加目录（§5） |
-| `appdata` | **`custom`**（`<distRoot>/appdata`，便携） | `{"mode":"system"}` / `{"mode":"install"}` / `{"mode":"custom","path":"…"}` 三选一，语义见下表。★ 缺省裁决（父级，2026-12-02）：`custom` —— `install` 档会让插件配置失效（没有 `plugin-config.json`）且直接写玩家游戏目录；`system` 留作设置界面里的**可选项**（实现后出现） |
+| `appdata` | **必填**（见 §4；缺/无效 ⇒ 用 `<distRoot>/AppData`） | `{"mode":"system"}`（待实现）或 `{"mode":"custom","path":"…"}`；⛔ 发行版**不支持 `install` 档**（不给 AppData） |
 | `present` | `"window"` | 覆盖 `--present` 的缺省 headless |
 | `audio` | `{"mode":"sdl","sound":true}` | 覆盖缺省的 off / 静音 |
 | `font` | `{"face":"fonts/Amayui-CN_cnjp.ttf"}` | **主 face**（补 #8 的缺口） |
 
-**`appdata` 三档**（真机常态 = 系统 AppData；取不到系统 AppData 时引擎才回退到安装目录 —— 这三档的 shim 语义已经在盘上，配置只做"选择"）：
+**`appdata` 两档（2026-12-02 裁决：发行版**必填**，⛔ 不支持 `install`）** —— `install`（不给 AppData、引擎自己回退写安装树）只留在 CLI/测试路径，**不进发行版**：
 
 | 档 | 语义 | 现在有吗 | 代价 / 风险 |
 |---|---|---|---|
 | `system`（**真机常态**） | `CSIDL_LOCALAPPDATA/APPDATA/PERSONAL` 直接映射到宿主真实 `%LOCALAPPDATA%` / `%APPDATA%` / `%USERPROFILE%\Documents`（`shell32.cpp:20-38`）；存档与真机**互通** | ❌ **必须新写**：唯一入口 `setAppDataDir` 只走"伪造根 + 影子"（`vfs.h:178-190`） | 要加一条"真实系统目录"映射分支，并**跳过** `vfs.cpp:887`（否则删真实 `%LOCALAPPDATA%\Temp`）；win 上共用玩家 AppData（写坏 = 真坏）；mac 没有 Windows AppData ⇒ 用 `SDL_GetPrefPath`（`~/Library/Application Support/…`） |
-| `install`（**回退档**） | **根本不提供 AppData**（`--appdata` 为空）：`SHGetFolderPathA` 返 `E_ACCESSDENIED`（`shell32.cpp:96-101`，⛔ 不回退宿主 AppData）⇒ **引擎自己**回退，存档 + `SYS4REG.INI` 落**安装树**（`dynamic_exports.cpp:36-38`）。⚠ 不是"把 appdata 指到安装目录" | ✅ **现状缺省** | 直接写玩家的游戏目录（游戏装在只读位置 ⇒ 写全失败）；换安装目录 = 存档丢；**插件 `ctx.appdata`/`ctx.config` 全不可用**、`--vfs-cache-mb`/`--vfs-dir-index` 也不可用 |
-| `custom`（**自定义目录**） | `--appdata <dir>`：把 `<dir>` 当成**一个伪造的 AppData 根**（`Roaming`/`Local`/`Documents` 前缀映射 + 写影子 `<dir>/Game` + **每次启动清 `<dir>/Local/Temp`**，`vfs.h:141-155`、`vfs.cpp:887`）⇒ 存档落 `<dir>/Local/Eushully/…`、安装树保持只读 | ✅ 现状 | 与真机存档**不互通**；"包内便携"用 `<exeDir>/appdata` 就是这一档。⚠ 把 `<dir>` 指成游戏目录 **≠ `install`**：会同时得到 AppData 视图 + `<gameDir>/Game` 影子，插件层还会拒绝（`plugin_appdata.cpp:144`） |
+| ~~`install`~~（**发行版不支持**） | 不给 `--appdata`：`SHGetFolderPathA` 返 `E_ACCESSDENIED` ⇒ 引擎自己回退、直接写**安装树**。⚠ 这**不是**"把 appdata 指到安装目录" | 只在 CLI / CTest 路径 | 存档落玩家游戏目录（只读介质直接失败）；插件 `ctx.appdata`/`ctx.config`、VFS 缓存/目录索引全不可用 ⇒ **发行版禁止** |
+| `custom`（**缺省档**） | `--appdata <dir>`：把 `<dir>` 当成**一个伪造的 AppData 根**（`Roaming`/`Local`/`Documents` 前缀 + 写影子 `<dir>/Game` + **每次启动清 `<dir>/Local/Temp`**）⇒ 存档落 `<dir>/Local/Eushully/…`、安装树保持只读。★ **缺省 = `<distRoot>/AppData`**（二进制旁边；缺目录就建，建不了 ⇒ exit 2） | ✅ 现状 | 与真机存档**不互通**。⚠ 把 `<dir>` 指成游戏目录 ≠ `install`（会同时得到 AppData 视图 + `<gameDir>/Game` 影子，插件层还拒绝） |
 
 ★ **"想共享真机存档"只有 `system` 一档能做到**：真机存档在 `%LOCALAPPDATA%\Eushully\天結いキャッスルマイスター\SAVE\`（`saves/README.md`）。
 ⚠ **⛔ 不要用 `custom` 指向 `%USERPROFILE%\AppData` 来假装互通**：那会让每次启动 `remove_all(<appdata>/Local/Temp)`（`vfs.cpp:887`，无条件）删掉**真实**的用户 Temp。
@@ -222,7 +222,7 @@ AmayuiCN-v<X.Y>-macos-arm64/            ← 分发根（zip 解开后就是这�
 5. **设置界面**：本设计选"主程序内嵌、配置缺失时弹 SDL 原生对话框"；若要独立 `amayui-settings`，请说（多一个 target/图标/签名）。
 6. **AGERC 与 `SYS4INI.BIN` 的版本口径**（§5）：v1 不 bundle AGERC（主菜单日文）可接受吗？还是必须先做版本检测/限版本分发？
 7. **`CFBundleIdentifier` / 产品名**（`dev.amayui.cn.emulator` / `AmayuiCN`）与 win exe 文件名（`AGE-CN.exe`）——这两个名字会写进 plist / VERSIONINFO / README，定了就不再改。
-8. **`appdata` 缺省选哪一档**（§4 三档，本设计不定）：`system` = 真机常态、存档互通，但要新写映射分支 + win 上共用玩家真实 AppData；`install` = 现状缺省、零改动，但写游戏目录且换安装目录丢档；`custom` = 便携自包含（包内 `appdata/`），但与真机存档不互通、且启动清 `<dir>/Local/Temp`。
+8. **`appdata` 缺省**（**已裁决 2026-12-02**）：发行版**必填**，⛔ 不支持 `install`；缺/无效 ⇒ **`<distRoot>/AppData`**（二进制旁边，缺目录就建、建不了 exit 2）。`system`（与真机存档互通）仍待实现，作为设置界面里的可选项。
 
 ---
 
