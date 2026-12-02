@@ -125,8 +125,8 @@ AmayuiCN-v<X.Y>-macos-arm64/            ← 分发根（zip 解开后就是这�
 | 档 | 语义 | 现在有吗 | 代价 / 风险 |
 |---|---|---|---|
 | `system`（**真机常态**） | `CSIDL_LOCALAPPDATA/APPDATA/PERSONAL` 直接映射到宿主真实 `%LOCALAPPDATA%` / `%APPDATA%` / `%USERPROFILE%\Documents`（`shell32.cpp:20-38`）；存档与真机**互通** | ❌ **必须新写**：唯一入口 `setAppDataDir` 只走"伪造根 + 影子"（`vfs.h:178-190`） | 要加一条"真实系统目录"映射分支，并**跳过** `vfs.cpp:887`（否则删真实 `%LOCALAPPDATA%\Temp`）；win 上共用玩家 AppData（写坏 = 真坏）；mac 没有 Windows AppData ⇒ 用 `SDL_GetPrefPath`（`~/Library/Application Support/…`） |
-| `install`（**回退档**） | 不给 `--appdata`：`SHGetFolderPathA` 返 `E_ACCESSDENIED`（`shell32.cpp:96-101`，⛔ 不回退宿主 AppData）⇒ 引擎自己回退，存档 + `SYS4REG.INI` 落**安装树**（`dynamic_exports.cpp:36-38`） | ✅ **现状缺省** | 直接写玩家的游戏目录（游戏装在只读位置 ⇒ 写全失败）；换安装目录 = 存档丢 |
-| `custom`（**自定义目录**） | `--appdata <dir>`：伪造前缀 + 影子 `<dir>/Game` + **每次启动清 `<dir>/Local/Temp`**（`vfs.h:141-155`、`vfs.cpp:887`） | ✅ 现状 | 与真机存档**不互通**；"包内便携"用 `<exeDir>/appdata` 就是这一档 |
+| `install`（**回退档**） | **根本不提供 AppData**（`--appdata` 为空）：`SHGetFolderPathA` 返 `E_ACCESSDENIED`（`shell32.cpp:96-101`，⛔ 不回退宿主 AppData）⇒ **引擎自己**回退，存档 + `SYS4REG.INI` 落**安装树**（`dynamic_exports.cpp:36-38`）。⚠ 不是"把 appdata 指到安装目录" | ✅ **现状缺省** | 直接写玩家的游戏目录（游戏装在只读位置 ⇒ 写全失败）；换安装目录 = 存档丢；**插件 `ctx.appdata`/`ctx.config` 全不可用**、`--vfs-cache-mb`/`--vfs-dir-index` 也不可用 |
+| `custom`（**自定义目录**） | `--appdata <dir>`：把 `<dir>` 当成**一个伪造的 AppData 根**（`Roaming`/`Local`/`Documents` 前缀映射 + 写影子 `<dir>/Game` + **每次启动清 `<dir>/Local/Temp`**，`vfs.h:141-155`、`vfs.cpp:887`）⇒ 存档落 `<dir>/Local/Eushully/…`、安装树保持只读 | ✅ 现状 | 与真机存档**不互通**；"包内便携"用 `<exeDir>/appdata` 就是这一档。⚠ 把 `<dir>` 指成游戏目录 **≠ `install`**：会同时得到 AppData 视图 + `<gameDir>/Game` 影子，插件层还会拒绝（`plugin_appdata.cpp:144`） |
 
 ★ **"想共享真机存档"只有 `system` 一档能做到**：真机存档在 `%LOCALAPPDATA%\Eushully\天結いキャッスルマイスター\SAVE\`（`saves/README.md`）。
 ⚠ **⛔ 不要用 `custom` 指向 `%USERPROFILE%\AppData` 来假装互通**：那会让每次启动 `remove_all(<appdata>/Local/Temp)`（`vfs.cpp:887`，无条件）删掉**真实**的用户 Temp。
