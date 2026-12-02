@@ -2,8 +2,9 @@
 
 - id: REQ-01M8VAC36DVC0MN80FAG9MYVDT
 - type: req
-- status: open
+- status: dropped
 - parent: REQ-01M7JHSEKXW8KAKB6K2RS645M7
+- dropped_reason: 合并到 REQ-01M8VEKNFFZZVD3T683E6Z495D：设计 v2 是一个整体改造，7 单散在 5 父下会变成'实现了不关单'；范围/判据/未做都在合并单正文。
 - tags: [emulator-lift, aot, winmm]
 
 ## 一句话
