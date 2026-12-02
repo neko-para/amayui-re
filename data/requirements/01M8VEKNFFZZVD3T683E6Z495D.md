@@ -2,7 +2,7 @@
 
 - id: REQ-01M8VEKNFFZZVD3T683E6Z495D
 - type: req
-- status: open
+- status: doing
 - parent: REQ-01M7JHSDH16HCVEV4BA6NKSHN2
 - tags: [emulator-lift, aot, winmm]
 
@@ -29,6 +29,20 @@
 - 收口读数：movie `synthetic: 定时器回调 ≥1`；REIGN/FELLOW 指纹必须不变。
 - 实现顺序：静态闭包扫描（见 `## 未做` 第 1 条）→ `WinmmTimerService` + 第二 `X86` → boundary 拆除 → 消息泵 → UI/CS → 文档。
 
+## 本轮已落地（2026-12-02 · 不涉线程）
+
+- **消息泵（§4）**：`HostEventPump` 带 `wait_ms`；Peek/Wait 限频非阻塞泵（`wait_ms=0`）、Get 阻塞泵（`5`）、
+  Dispatch 不泵；`stopRequested()` 搬到 Present 后 + 消息泵后；**AOT 块边界泵已删**（`Machine::run` 的夹具泵保留）。
+- **UI 硬闸（§2.6）**：`hostThreadGate`（A/B/C 类 + `windows==nullptr` 分策）；46 个 shim 入口 / 43 处门；
+  B 类 feeder Degrade 逐字保留；置停文本中性 `host-ui-gate:`（不是 `winmm:`）。
+- 守卫：`apps/emulator-lift/tests/message_pump.cpp#message-pump-stop/stop-after-pump`、
+  `apps/emulator-lift/tests/winmm_gate.cpp#winmm-host-ui-gate/loud-stop`、
+  `tools/test/aot-boundary-shape.test.mjs#aot-boundary-shape/no-host-semantics`。
+- A/B（macOS arm64 · 3 对 · 2026-12-02）：FELLOW **−21.61%**、REIGN **−35.23%**；`exit` / `stop` 名 /
+  `table entries+misses` / `region` 三元组 / `token` 不变。命令与逐对读数：`docs/03-emulator/host-pump.md`。
+- 口径 / 响应上界 / `--assert-guest-token` 不在 AOT：`docs/03-emulator/design-notes.md` `L3-host-pump-01`；
+  `docs/03-emulator/contracts-win32.md` L1-MSG-07。
+
 ## 未做
 
 - **guest 原子性 / TSO 未建模**（`lock` 前缀只解码不执行，`Interlocked*` 是普通 rd32+wr32）。四道防线：
@@ -36,5 +50,7 @@
   2. **运行期硬闸**：winmm 线程执行到上述原子指令/API ⇒ 响亮停并点名 EA/API；主线程行为不变。
   3. **共享字审计（`--winmm-atomic-audit`，诊断档）**：主线程原子 RMW 目标地址 ∩ winmm 回调写过的地址 ⇒ 响亮停。
   4. **共享字落点**：回调链与主线程共享的 `+0x70/+0x74/+0x94/+0xB8/+0xBC/+0xC0` 必须在 `EnterCriticalSection(+0x94)` 里访问。
-  细节与判据：`.tmp/winmm-thread/design.md` §1.7。
+   细节与判据：`.tmp/winmm-thread/design.md` §1.7。
 - Pause 锁环未取证；TLS destructor；uResolution；多 timer；每线程消息队列；trace 互斥；LTO 第二上下文；plugin 读定时器状态。
+- 本轮未兑现：`winmm-timer-service/oneshot`（线程轮）；4 ms Peek 限频阈值仍是待核占位；
+  `AotRunResult::host_stop_reason` 的端到端与 B 类 feeder Degrade 无专门测试。
