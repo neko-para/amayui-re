@@ -25,8 +25,8 @@ macOS 打成**非沙盒 `.app`**（资源目录与 win 同构，**app 不自包�
 
 ## 配置文件与设置界面（用户口径 2026-12-02）
 
-- 真机常态 = **用系统 AppData**；**取不到系统 AppData 时（env 错误等）才回退写安装目录**。按**三档**设计，允许用户配置即可（保持简单）：
-  ① 标准系统 AppData；② 写安装目录（真机回退档）；③ 用户自定义目录。
+- ★ **2026-12-02 裁决：`appdata` 必填，⛔ 不支持 `install` 档**（不给 AppData ⇒ 引擎自己回退写安装树）。
+  缺/无效 ⇒ **`<distRoot>/AppData`**（二进制旁边；缺目录就建，建不了 ⇒ exit 2）。`system`（与真机存档互通）待实现、作为设置界面可选项。
 - ★ 已核事实：现在的 shim 恰好就是这三档 —— `apps/emulator-lift/src/shims/shell32.cpp` 的 `shimSHGetFolderPathA`：
   有 `--appdata` ⇒ 返回 `<--appdata>/<sub>`；**没有 ⇒ `E_ACCESSDENIED`（并打 "⛔ 不回退宿主 AppData"）** ⇒ 引擎回退、存档落安装树
   = 场景 ②。⇒ **本仓缺省行为已经等于"真机取不到 AppData"那一档**。
