@@ -444,6 +444,33 @@ void shimVirtualAlloc(X86& cpu, ShimCall& call) {
                 call.result = 0;
                 return;
             }
+            // ★ 显式 RESERVE 还要避开**已提交**的页（⛔ 不只是 guest 的预留账本）：
+            //   `commitZeroedUncommitted` 对已提交页直接成功且不清零（MEM_COMMIT 的正确行为），
+            //   所以不在这里拦 ⇒ `MEM_RESERVE|MEM_COMMIT` 会把 emulator 自己提交的
+            //   arena / heap / image / stack 当成空地，guest 的池子别名到 arena。
+            //   引擎 `sub_414AC0` 的随机槽循环（`0x30..0x37`）正是靠这里失败来换槽。
+            //   ⛔ 不能只查整段 `committed(want, reserve_span)`：**部分**重叠也会漏。
+            {
+                // 64 位算上界：`want` 接近 4 GiB 时 32 位 `+` 会回绕成小值。
+                const std::uint64_t overlap_end =
+                    static_cast<std::uint64_t>(want) + reserve_span;
+                bool taken = false;
+                for (std::uint64_t p = want; p < overlap_end; p += GuestMemory::kPage) {
+                    if (p >= GuestMemory::kSpace) break;  // 4 GiB 之外没有已提交页
+                    if (cpu.mem->committed(static_cast<std::uint32_t>(p), GuestMemory::kPage)) {
+                        taken = true;
+                        break;
+                    }
+                }
+                if (taken) {
+                    cpu.shim.last_error = kErrInvalidAddress;
+                    shimLog("kernel32", "VirtualAlloc",
+                            "0x%08X 起 0x%X 字节已经被已提交区域占用 ⇒ 返回 0（ERROR_INVALID_ADDRESS）",
+                            want, reserve_span);
+                    call.result = 0;
+                    return;
+                }
+            }
             if (do_commit && !commitZeroedUncommitted(cpu, want, page_span)) {
                 cpu.shim.last_error = kErrNotEnoughMemory;
                 shimLog("kernel32", "VirtualAlloc", "提交 [0x%08X,+0x%X) 失败：%s ⇒ 返回 0", want,
