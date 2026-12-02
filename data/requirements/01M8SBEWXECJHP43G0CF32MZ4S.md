@@ -3,7 +3,7 @@
 - id: REQ-01M8SBEWXECJHP43G0CF32MZ4S
 - type: req
 - status: open
-- parent: REQ-01M8RK24WM5Y6DS3HPT0Q3QN2X
+- parent: REQ-01M7JHSEZVMYB4XHEN32V7V6HJ
 - tags: [emulator-lift, aot, codegen]
 
 ## 一句话
