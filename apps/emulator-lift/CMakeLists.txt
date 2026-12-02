@@ -2968,6 +2968,27 @@ add_executable(lift-gpr-ssa-join tests/lift_gpr_ssa_join.cpp src/aot/lift_gen_em
 target_link_libraries(lift-gpr-ssa-join PRIVATE emulator-lift-runtime)
 add_test(NAME lift-gpr-ssa-join COMMAND lift-gpr-ssa-join)
 
+# =====================================================================================
+# ★ region B · **Phase 2** 守卫（`--gpr-ssa-join` 的 join/phi，2026-12-02）：
+# 判据（红了意味着什么，详见 `tests/lift_gpr_ssa_phi.cpp` 头注）：
+#   ① phi 只在真需要它的 join 块发（目标 `preds_.size() > 1`、槽真的被前驱抑制过、值在 join 处
+#      还活着）—— 少发 = 前驱 store 已删、join 读旧值（静默错）；多发 = 死 phi；
+#   ② incoming 逐 label 恰好等于**已发射 IR 的实际前驱**（含 `x87p_cont_*` / `sh_skip_*` 内联
+#      续接 label，折回 guest 块后 == `preds_`）；退化 jcc 不得出现同一 label 两次；
+#      ③ phi 必须在 `bb_<Q>:` 后连续、是块内第一条指令；
+#   ④ store 只减不增 / load 只降不升；phi 发射集合 = `avail & live_true`（pass-through 中间块
+#      没有 store 可抑制，窄集合会静默丢值）；⑤ 除 store/load/GEP 删除与 phi 新增外（SSA 临时名
+#      匿名后）逐行相同；⑥ 反例（all-clean join / 入口或 hook / 回边 / 单前驱 / D21 入口作
+#      前驱的 avail 缺口）零变化或不发 phi；⑦ B1+B2 合并夹具（内联续接 label + pass-through）；
+#      `--no-gpr-ssa-phi` 一条 phi 都没有。
+# ★ 档位 = **pure**（顶层无条件 `add_test`；合成输入、毫秒级，AGENTS.md §12.4）。
+# ★ 变异条目：按父级 2026-12-02 裁决**不加**（`tools/mutate-check.mjs` 不动）；"夹具确实在断言
+#   phi 存在"的证据 = 把 `gpr_ssa_phi` 临时置 false 跑一次（见 `.tmp/region-b-phase2/impl-report.md`）。
+# =====================================================================================
+add_executable(lift-gpr-ssa-phi tests/lift_gpr_ssa_phi.cpp src/aot/lift_gen_emit.cpp)
+target_link_libraries(lift-gpr-ssa-phi PRIVATE emulator-lift-runtime)
+add_test(NAME lift-gpr-ssa-phi COMMAND lift-gpr-ssa-phi)
+
 
 # =====================================================================================
 # ★ B2′ + C 守卫（2026-11-29）：`call [IAT 槽]` 生成期直呼 + `timeGetTime` 全内联

@@ -389,9 +389,21 @@ struct GenIrTarget {
     //     都拿得到值（`avail`）⇒ 这次 flush **抑制** s 的 `store` 行；join 一律 deny（Phase 1 不落 phi）。
     //   · 值不丢：目标块入口的 seed 复制前驱出口快照（快照在 flush **之前**取，携带 B 的抑制位），
     //     所以被删的 store 在目标块里仍可读；只有 `esc` 证明"没有下游观察点"时才允许删。
-    //   · B ON 的 diff **只允许少 `store i32 …, ptr %tN` 行**：⛔ 不新增任何行（不发 phi / 不补 load）。
+    //   · B ON 的 diff **只允许少 `store i32 …, ptr %tN` 行**：⛔ Phase 1 不新增任何行（不发 phi / 不补 load）。
     //   · OFF ⇒ 一个字节都不改（所有 B 分支）⇒ `S0` / `A` / `S1` 产物逐字节不变。
     bool gpr_ssa_join = false;
+    // ★ `--no-gpr-ssa-phi`（**只 CLI、CMake 不传**；缺省 **true**）：`--gpr-ssa-join` 从此表示
+    //   **Phase 1 + Phase 2**（join 处发逐槽 `phi i32`、前驱块出口 store 可删）。给
+    //   `--no-gpr-ssa-phi` ⇒ 退回 **Phase 1**（只删单前驱 store、join 一律 deny、不发 phi）：
+    //   这样 Phase 1 的历史读数（`deleted=1,745` / `deny-join=12,700` / `deny-carry=1,159`）仍可复现。
+    //   ★ 判据（父级裁决）：`allow_phi = gpr_ssa_join && gpr_ssa_phi` —— 只在 phi 打开时启用：
+    //     ① `computeGprLiveness` 的 `free`（删 `allTargetsSinglePred` 前置 + 用 `phiable`）；
+    //     ② phi 的入口/出口缓存**下近似**模型（`entry|def`，见 computeGprLiveness 里 `entry_g`）；
+    //     ③ `joinExitSkipMask`（join 从"提前 deny"降级为"free 归因"）与 `emitJoinPhi`。
+    //     phi 关时上述全走 Phase 1 的旧路径 ⇒ 与 HEAD 逐字节相同（`--no-gpr-ssa-phi` 的硬门）。
+    //   ★ 缺省 false = **API 缺省关**（⛔ 不代表 CLI 缺省）：直接 `emitModule` 的调用方必须显式打开；
+    //     `lift-gen` 的 CLI 缺省是 ON（只有 `--no-gpr-ssa-phi` 能关）。
+    bool gpr_ssa_phi = false;
     // 两个都非空才发属性（见上：任一为空 ⇒ 今天的字节）。
     bool empty() const { return cpu.empty() || features.empty(); }
 };

@@ -1344,7 +1344,7 @@ bool computeGprLiveness(const std::vector<GenComponent>& comps,
                         const std::set<std::uint32_t>& entries,
                         const std::set<std::uint32_t>& dropped, const GenStructure& structure,
                         std::map<std::uint32_t, std::uint8_t>* out, GprJoinFlow* join,
-                        std::string* err) {
+                        bool allow_phi, std::string* err) {
     std::map<std::uint32_t, const GenBlock*> block_of;
     std::map<std::uint32_t, const GenComponent*> comp_of;
     for (const GenComponent& c : comps) {
@@ -1617,6 +1617,52 @@ bool computeGprLiveness(const std::vector<GenComponent>& comps,
             }
         }
 
+        // ---- Phase 2 的**下近似**入口/出口缓存模型（只有 `allow_phi` 用）----
+        //   ⛔ 不能拿 `avail` 直接当"前驱出口缓存"来推 phi：`avail` 是**潜力**（多前驱块在 A-only
+        //   里既不 seed 也不发 phi，入口缓存实际是空；单前驱块也可能被 `cacheFreeCore` 的边界 deny
+        //   挡住）。真闭包实测（`bb_40E976 slot 4 from bb_40E936`）就是这条：静态说供得上、发射器
+        //   快照是空 ⇒ 硬错。这里按**发射器真正能保证**的集合做下近似：
+        //     entry(p) = 唯一前驱 q 可 seed 时的 exit(q)，否则 0
+        //     exit(p)  = stopped_mid ? 0 : obs_kill ? postdef : (entry(p) | def(p))
+        //   `use` **不能**进：`gprRWOf` 的 read 是保守过近似（例：2 操作数 `imul` 也把
+        //   EAX/EDX 记成读），发射器并不会因此 `loadReg`，`reg_cache_` 里没有名字（真闭包实测：
+        //   `bb_40F905` 的 `use` 含 EDX，但它的 IR 一个 EDX 字节都没读）。
+        //   ⇒ `exit_g(p) ⊆ 实际出口快照`（归纳：seed 只复制非空槽、`def` 都是发射器真的写进
+        //     `reg_cache_` 的槽），因此 "`avail[t]` 有 bit ⇒ 每个前驱的快照都有该名字"是结构保证，
+        //     发射期硬检查只是兜底。
+        //   ⛔ 多前驱块的 phi 值**不**计入 `exit_g`（那正是"潜力 vs 已决定"的分界；穿过 join 的
+        //     carry 由 `free` 的链条件自己表达，见下）。
+        std::map<std::uint32_t, std::uint8_t> entry_g, exit_g;
+        if (allow_phi) {
+            auto seedPredOf = [&](std::uint32_t p) -> std::uint32_t {
+                if (!internal_enterable(p)) return 0;
+                const auto pc = comp_of.find(p);
+                if (pc == comp_of.end() || pc->second->root == p) return 0;  // A 的 #1
+                const auto pit2 = static_preds.find(p);
+                if (pit2 == static_preds.end() || pit2->second.size() != 1) return 0;
+                const std::uint32_t q = *pit2->second.begin();
+                if (!(q < p)) return 0;                       // A 的 #13（发射序）
+                const auto qit = join->blocks.find(q);
+                if (qit == join->blocks.end() || qit->second.stopped_mid) return 0;  // A 的 #15
+                // ⛔ 不核前驱 q 的"可直连"身份：A 的 `cacheFreeCore` 只核**目标** p 的边界 deny，
+                //   前驱即使自己是 root / 入口，它的出口快照也已经拍过、可以拿来 seed。
+                return q;
+            };
+            for (auto& kv : join->blocks) {  // `std::map` 升序 ⇒ 前驱 q < p 的 exit_g 已算
+                const std::uint32_t ea = kv.first;
+                const GprBlockFlow& bf = kv.second;
+                const std::uint32_t q = seedPredOf(ea);
+                const std::uint8_t e =
+                    (q != 0 && exit_g.count(q) != 0) ? exit_g.at(q) : static_cast<std::uint8_t>(0u);
+                entry_g[ea] = e;
+                exit_g[ea] = bf.stopped_mid
+                                 ? 0u
+                                 : (bf.obs_kill
+                                        ? bf.postdef
+                                        : static_cast<std::uint8_t>(e | bf.def));
+            }
+        }
+
         // ---- avail：块入口处"每个前驱的出口缓存都供得上这个槽" ----
         for (auto& kv : join->blocks)
             kv.second.avail = internal_enterable(kv.first) ? 0xFFu : 0u;
@@ -1641,6 +1687,24 @@ bool computeGprLiveness(const std::vector<GenComponent>& comps,
                 std::uint8_t nv = 0xFFu;
                 if (pit == jpreds.end() || pit->second.empty()) {
                     nv = 0;
+                } else if (allow_phi) {
+                    // Phase 2：单前驱 = A 的 seed（`entry_g` 已含发射序 / 边界 deny）；
+                    // 多前驱 = phi 的**潜力**（∩ 前驱的保证出口缓存 + 发射序 + all-clean deny）。
+                    if (pit->second.size() == 1) {
+                        nv = entry_g.at(ea);
+                    } else {
+                        for (const std::uint32_t p : pit->second)
+                            nv = static_cast<std::uint8_t>(nv & exit_g.at(p));
+                        for (const std::uint32_t p : pit->second)
+                            if (!(p < ea)) {
+                                nv = 0;
+                                break;
+                            }
+                        std::uint8_t phi_mask = 0;
+                        for (const std::uint32_t p : pit->second)
+                            phi_mask = static_cast<std::uint8_t>(phi_mask | join->blocks.at(p).def);
+                        nv = static_cast<std::uint8_t>(nv & phi_mask);
+                    }
                 } else {
                     for (const std::uint32_t p : pit->second) {
                         const GprBlockFlow& pf = join->blocks.at(p);
@@ -1732,6 +1796,10 @@ bool computeGprLiveness(const std::vector<GenComponent>& comps,
         //     `%st`、也不在 `t` 的出口快照 ⇒ `t` 的后继 load 读到旧值（静默错）。
         //   ★ `def[t]` 单独就够：`t` 自己的 store 在 OFF 里存在于**某次 flush**（块出口，或屏障前的
         //     `flushRegs`）；B 只抑制块出口 flush，不会删它 ⇒ 下游从 `%st` 读得到。
+        //   ★ Phase 2（`allow_phi`）：多前驱后继不再一票否决 —— 只要 `avail[t]` 有位（每个前驱出口
+        //     缓存都供得上 + 全部前驱已发射 + ≥1 前驱确定写过），join 入口的 phi 就接得住这个值。
+        //     `allow_phi=false` 时**保留** Phase 1 的 `allTargetsSinglePred` 前置与旧的 `seedable`：
+        //     `--no-gpr-ssa-phi` 必须与 Phase 1 逐字节相同（历史读数可复现）。
         auto allTargetsSinglePred = [&](const GprBlockFlow& bf) {
             for (const std::uint32_t t : bf.succs) {
                 const auto pit = static_preds.find(t);
@@ -1743,17 +1811,20 @@ bool computeGprLiveness(const std::vector<GenComponent>& comps,
             }
             return true;
         };
+        auto freeBase = [&](const GprBlockFlow& bf) -> std::uint8_t {
+            if (bf.stopped_mid) return 0u;
+            if (!allow_phi) {
+                return allTargetsSinglePred(bf) ? static_cast<std::uint8_t>(~bf.esc & 0xFFu) : 0u;
+            }
+            return static_cast<std::uint8_t>(~bf.esc & 0xFFu);
+        };
+        // Phase 1 的链条件口径（`--no-gpr-ssa-phi` 必须逐字节复现 Phase 1；Phase 2 的
+        // phi 目标走上面的 `!obs_kill && free(t,s)`，不需要这里的出口缓存模型）。
         auto exitCacheOf = [](const GprBlockFlow& tf) -> std::uint8_t {
             if (tf.stopped_mid) return 0;
             return tf.obs_kill ? tf.postdef : static_cast<std::uint8_t>(tf.avail | tf.def);
         };
-        for (auto& kv : join->blocks) {
-            GprBlockFlow& bf = kv.second;
-            bf.free = bf.stopped_mid
-                          ? 0u
-                          : (allTargetsSinglePred(bf) ? static_cast<std::uint8_t>(~bf.esc & 0xFFu)
-                                                      : 0u);
-        }
+        for (auto& kv : join->blocks) kv.second.free = freeBase(kv.second);
         changed = true;
         it = 0;
         while (changed) {
@@ -1765,11 +1836,7 @@ bool computeGprLiveness(const std::vector<GenComponent>& comps,
             for (auto& kv : join->blocks) {
                 GprBlockFlow& bf = kv.second;
                 const std::uint32_t b = kv.first;
-                std::uint8_t nv = bf.stopped_mid
-                                      ? 0u
-                                      : (allTargetsSinglePred(bf)
-                                             ? static_cast<std::uint8_t>(~bf.esc & 0xFFu)
-                                             : 0u);
+                std::uint8_t nv = freeBase(bf);
                 for (int s = 0; s < 8 && nv != 0; ++s) {
                     const std::uint8_t sbit = static_cast<std::uint8_t>(1u << s);
                     if ((nv & sbit) == 0) continue;
@@ -1777,7 +1844,12 @@ bool computeGprLiveness(const std::vector<GenComponent>& comps,
                         const GprBlockFlow& tf = join->blocks.at(t);
                         if ((tf.live_true & sbit) == 0) continue;  // 目标不需要它
                         const bool seedable = singlePredOf(t, b) && (b < t);
-                        if (!seedable) {
+                        // ★ Phase 2：多前驱目标由 `avail` 判（= 每个前驱出口都有 s + ∀p<t + ≥1 def）。
+                        const auto spi = static_preds.find(t);
+                        const bool phiable =
+                            allow_phi && spi != static_preds.end() && spi->second.size() > 1 &&
+                            (join->blocks.at(t).avail & sbit) != 0;
+                        if (!seedable && !phiable) {
                             nv = static_cast<std::uint8_t>(nv & ~sbit);
                             break;
                         }
@@ -1795,6 +1867,11 @@ bool computeGprLiveness(const std::vector<GenComponent>& comps,
                         bool ok_chain;
                         if (has_def) {
                             ok_chain = true;
+                        } else if (allow_phi) {
+                            // Phase 2：b 的抑制会把值**确定**送进 t（seed 或 phi）⇒ 只要 t 没有
+                            // avail-kill，值一定活到 t 的出口快照 ⇒ 链条件只剩"t 的出口也能继续
+                            // 不物化"（`free(t,s)`）。有 kill 的块不能这么假设。
+                            ok_chain = !tf.obs_kill && (tf.free & sbit) != 0;
                         } else {
                             ok_chain = (exitCacheOf(tf) & sbit) != 0 && (tf.free & sbit) != 0;
                         }
@@ -1997,13 +2074,18 @@ struct GprJoinStats {
     //   （压制 = 值在下游死掉，不是删除；物化 = 兜底写回，净 store 不减少）。
     std::uint64_t deny_join = 0;
     std::uint64_t deny_carry = 0;  // `free` 不动点为假：删了会在下游物化（净 0 / 菱形 +1）
+    // ★ Phase 2（join / phi）发射档的实际读数：`phi_blocks` = 发过 phi 的目标块数；
+    //   `phi_slots` = 实际发射的 `phi i32` 指令条数（逐槽一条）。B OFF / phi OFF ⇒ 恒 0。
+    std::uint64_t phi_blocks = 0;
+    std::uint64_t phi_slots = 0;
     std::uint64_t already_s1 = 0;
     std::uint64_t s1_mask_mismatch = 0;  // S1 ON 时"静态复算 vs 真实 mask"不一致的槽（应恒 0）
     std::uint64_t slot_total[8] = {0, 0, 0, 0, 0, 0, 0, 0};
     std::uint64_t slot_over_s1[8] = {0, 0, 0, 0, 0, 0, 0, 0};
     bool any() const {
         return would_skip_total != 0 || exit_gpr_stores != 0 || deny_boundary != 0 ||
-               deny_esc != 0 || deny_reload != 0 || deny_no_s7 != 0 || already_s1 != 0;
+               deny_esc != 0 || deny_reload != 0 || deny_no_s7 != 0 || already_s1 != 0 ||
+               phi_blocks != 0 || phi_slots != 0;
     }
     void add(const GprJoinStats& o) {
         exit_gpr_stores += o.exit_gpr_stores;
@@ -2021,6 +2103,8 @@ struct GprJoinStats {
         deny_no_s7 += o.deny_no_s7;
         deny_join += o.deny_join;
         deny_carry += o.deny_carry;
+        phi_blocks += o.phi_blocks;
+        phi_slots += o.phi_slots;
         already_s1 += o.already_s1;
         s1_mask_mismatch += o.s1_mask_mismatch;
         for (int i = 0; i < 8; ++i) {
@@ -2052,6 +2136,7 @@ public:
         track_off_body_ = ir_target_.gpr_live_flush;
         a_on_ = ir_target_.gpr_ssa;
         b_on_ = ir_target_.gpr_ssa_join;
+        phi_on_ = ir_target_.gpr_ssa_join && ir_target_.gpr_ssa_phi;
         ssa_stats_ = ssa_stats;
         join_flow_ = join_flow;
         join_stats_ = join_stats;
@@ -2083,7 +2168,7 @@ private:
         // ★ A（父级裁决 ③）：内联子块（`x87p_*` / `s7_*` / `dv_*` / `st_*` / `cx*` / `sse*`…）的
         //   `br` 是**所属 guest 块的出口** ⇒ 前驱/后继必须先把它们归一化到所属块。
         //   归属**只用生成器自己的结构**（发射序 + 当前块号 `cur_block_ea_`），⛔ 不从 IR 文本反推。
-        if (in_block_body_) {
+        {
             std::size_t n = s.size();
             while (n > 0 && (s[n - 1] == '\n')) --n;
             if (n >= 2 && s[n - 1] == ':') {
@@ -2092,8 +2177,13 @@ private:
                 const std::string lab = s.substr(b, n - 1 - b);
                 const bool single_token =
                     !lab.empty() && lab.find_first_of(" \t\n") == std::string::npos;
-                if (single_token && lab.compare(0, 3, "bb_") != 0)
-                    inline_owner_[lab] = cur_block_ea_;
+                if (single_token) {
+                    // ★ 当前 IR label：块出口的 `br` 用它记"这条 guest 边的实际源 label"
+                    //   （B1：join 的 phi incoming 必须写**实际** IR 前驱，而不是 guest 块号）。
+                    cur_ir_label_ = lab;
+                    if (in_block_body_ && lab.compare(0, 3, "bb_") != 0)
+                        inline_owner_[lab] = cur_block_ea_;
+                }
             }
         }
     }
@@ -2284,6 +2374,21 @@ private:
     //   返回 bit 0..7 的抑制掩码；B OFF ⇒ 0（一个字节都不改）。
     std::uint8_t joinExitSkipMask(std::uint32_t block_ea, const std::vector<std::uint32_t>& targets,
                                   std::uint8_t mask);
+    // region B **Phase 2**（`--gpr-ssa-join` 且 phi 未关）：在 join 目标块的 `bb_<EA>:` 之后
+    //   **紧跟**（块内第一条指令）发逐槽 `phi i32`。incoming = `exit_cache_[p].cache[s]`、
+    //   label = `%bb_<p>`（`std::set<uint32_t>` 升序 ⇒ 确定性）；结果写进 `reg_cache_[s]` 并
+    //   **标 clean**（与 A 的 seed 同一理由：⛔ 不让被删的值在下游重新物化）。
+    //   ★ 发射集合 = `avail[Q] & live_true[Q]`（`avail` 现在是"每个前驱出口快照的**保证下界**"）：
+    //     多发的是死 phi（安全），但**不能**只看"直接前驱真的抑制过 store"——pass-through 中间块
+    //     没有 store 可抑制，会让 join 少一条 phi（B2 的静默丢值）。
+    //   ★ 硬错不降级：任何被需要的入值缺快照 / 缺实际源 label / 一条边多义 ⇒ `fail("GPRSSA-PHI: …")`
+    //     并点名 bb_Q / slot / bb_p。
+    //   ★ incoming 的 label = `edge_src_label_[p][Q]`（实际 IR 源 label；可能在内联续接块里）。
+    void emitJoinPhi(std::uint32_t block_ea);
+    // Phase 2 的 label 级硬校验（读已发射的 IR 文本；⛔ 不是按 owner 折叠的 `verifySsaPredsAgainstIr`）：
+    //   ① 只认 `%bb_<EA>` 形式的 incoming；② 每个 phi 块的 incoming label 集合必须**等于** `preds_`
+    //   （去重、无缺无多）；③ phi 行必须在 `bb_` 标签后连续出现（块内第一条）；④ 单前驱块不得有 phi。
+    void verifyJoinPhiAgainstIr();
     // `--gpr-live-stats`：在**块出口**的 flush 之前记下还脏的 GPR 掩码。同一块可能 flush 多次
     //   （`emitBlock` 块尾 + `emitJcc`/`emitEdge`），**只记第一次真正的出口**（`gpr_exit_recorded_`）：
     //   第二次的 dirty 已空，覆盖会把"退化 jcc"的跳过记成 0（复审 B.5 undercount 的机制）。
@@ -2522,6 +2627,20 @@ private:
     // ---- region B Phase 1（`--gpr-ssa-join`）：单前驱 store 删除 ----
     //   ★ 硬依赖 A（CLI / emitBodies 都核）⇒ b_on_ 恒蕴含 a_on_。
     bool b_on_ = false;
+    // ---- region B Phase 2（`--gpr-ssa-join` 且 `gpr_ssa_phi`）：join 处发 phi ----
+    //   ★ 独立计数器 `%pN`：⛔ 不占 `tmp_`（否则 Phase 1 的"摘掉 store 行后逐字节相同"失效）。
+    bool phi_on_ = false;
+    int phi_tmp_ = 0;
+    std::string phiTmp() { return "%p" + std::to_string(phi_tmp_++); }
+    // ★ B1：guest 边 `(pred 块, 目标块)` → 实际发出这条 `br` 的 IR label（可能是内联续接 label，
+    //   如 `x87p_cont_*` / `st_done_*` / `dv_done_*`）。phi 的 incoming 必须写它。
+    std::map<std::uint32_t, std::map<std::uint32_t, std::set<std::string>>> edge_src_label_;
+    std::string cur_ir_label_;  // `put()` 维护的当前 IR label（不含 `%`）
+    void noteGuestEdge(std::uint32_t target) {
+        if (cur_ir_label_.empty()) return;
+        edge_src_label_[cur_block_ea_][target].insert(cur_ir_label_);
+    }
+    std::set<std::uint32_t> ssa_phi_;  // 实际发过 phi 的目标块（label 级校验用）
     GprSsaStats* ssa_stats_ = nullptr; // `--gpr-ssa-stats`（缺省 nullptr ⇒ 不记）
     // ---- region B 的**影子档**（`--gpr-ssa-join-stats`）：只读分析结果 + 只记计数 ----
     //   ⛔ `join_flow_` 只读；`join_stats_` 只写 stderr 的计数（不进 `.ll`）。
@@ -2949,7 +3068,10 @@ std::uint8_t FnEmit::joinExitSkipMask(std::uint32_t block_ea,
             if (bit->second.escape_term) ++st.deny_esc_exit;
             else ++st.deny_esc_prop;
         } else {
-            // ---- Phase 1：join 一律 deny（Phase 1 不落 phi） ----
+            // ---- join 的两种语义（`allow_phi` 的分叉点之一；另一处是 `computeGprLiveness`）----
+            //   phi OFF（Phase 1）：join **提前 deny**（不落 phi ⇒ 多前驱目标没有值来源）。
+            //   phi ON（Phase 2）：join 不再一律 deny —— 判据全在 `free`（`phiable` 已要求
+            //   `avail`），这里只把失败**归因**到 join / carry 两个桶（⛔ 不再有第二份 join 判据）。
             bool is_join = false;
             for (const std::uint32_t t : targets) {
                 const auto pit = preds_.find(t);
@@ -2958,13 +3080,13 @@ std::uint8_t FnEmit::joinExitSkipMask(std::uint32_t block_ea,
                     break;
                 }
             }
-            if (is_join) {
+            if (is_join && !phi_on_) {
                 why = "join";
             } else if ((bit->second.free & sbit) == 0) {
-                // ★ 不作为纯删除：值虽然在本块出口"没人要"，但沿 live 的 seed 链会在下游某个
+                // ★ 不作为纯删除：值虽然在本块出口"没人要"，但沿 live 的 seed/phi 链会在下游某个
                 //   不可 seed / 会物化的出口补一条 store（净 0），或者沿两条分支各补一条（净 +1）。
                 //   `free` 是整图最大不动点，见 `computeGprLiveness`。
-                why = "carry";
+                why = is_join ? "join" : "carry";
             }
         }
         if (why == nullptr) {
@@ -2975,7 +3097,20 @@ std::uint8_t FnEmit::joinExitSkipMask(std::uint32_t block_ea,
                 ++st.would_skip_over_s1;
                 ++st.slot_over_s1[s];
             }
-            ++st.would_skip_single;  // Phase 1：只有单前驱能走到这里
+            if (phi_on_) {
+                bool is_join = false;
+                for (const std::uint32_t t : targets) {
+                    const auto pit = preds_.find(t);
+                    if (pit != preds_.end() && pit->second.size() > 1) {
+                        is_join = true;
+                        break;
+                    }
+                }
+                if (is_join) ++st.would_skip_join;
+                else ++st.would_skip_single;
+            } else {
+                ++st.would_skip_single;  // Phase 1：只有单前驱能走到这里
+            }
         } else if (!s1_skipped) {
             if (std::strcmp(why, "no-s7") == 0) ++st.deny_no_s7;
             else if (std::strcmp(why, "boundary") == 0) ++st.deny_boundary;
@@ -2990,6 +3125,273 @@ std::uint8_t FnEmit::joinExitSkipMask(std::uint32_t block_ea,
         }
     }
     return skip;
+}
+
+// =====================================================================================
+// region B **Phase 2**（`--gpr-ssa-join` + `gpr_ssa_phi`）：join 目标块入口的逐槽 phi。
+//   · 发射集合 = `avail[Q] & live_true[Q]`（`avail` = 每个前驱出口快照的**保证下界**）。
+//     ⛔ 不能只看"直接前驱真的抑制过 store"：pass-through 中间块没有 store 可抑制，会让 join
+//     少一条 phi（B2 的静默丢值）。多发的是死 phi，安全。
+//   · incoming 的 label = `edge_src_label_[p][Q]` —— 这条 guest 边**实际**是从哪个 IR label
+//     发出的（可能是 `x87p_cont_*` / `st_done_*` / `dv_done_*` 等内联续接 label）。找不到 /
+//     一条边对应多个 label ⇒ `fail()`（⛔ 不猜 guest 块 `%bb_<p>`）。
+//   · 先**整块校验**每个被需要的入值与实际源 label，再发射 —— ⛔ 不许边发边发现缺失。
+// =====================================================================================
+void FnEmit::emitJoinPhi(std::uint32_t block_ea) {
+    if (!phi_on_ || join_flow_ == nullptr) return;
+    const auto pit = preds_.find(block_ea);
+    if (pit == preds_.end() || pit->second.size() <= 1) return;  // 单前驱由 A 的 seed 负责
+    const auto jit = join_flow_->blocks.find(block_ea);
+    if (jit == join_flow_->blocks.end()) {
+        fail("GPRSSA-PHI: bb_" + hexEa(block_ea) + " needs a phi but is missing from the join flow");
+        return;
+    }
+    const std::uint8_t want =
+        static_cast<std::uint8_t>(jit->second.avail & jit->second.live_true & 0xFFu);
+    if (want == 0) return;  // 入口根本不需要这些槽 ⇒ 不发明死 phi
+    // ---- ① 解析每条 guest 边的**实际 IR 源 label**（缺失 / 多义 ⇒ 硬错，⛔ 不猜）----
+    struct Incoming {
+        std::uint32_t pred = 0;
+        std::string label;
+    };
+    std::vector<Incoming> incoming;
+    incoming.reserve(pit->second.size());
+    for (const std::uint32_t p : pit->second) {
+        const auto hit = edge_src_label_.find(p);
+        if (hit == edge_src_label_.end() || hit->second.count(block_ea) == 0 ||
+            hit->second.at(block_ea).empty()) {
+            fail("GPRSSA-PHI: bb_" + hexEa(block_ea) + " has no recorded IR source label for the "
+                 "guest edge from bb_" + hexEa(p));
+            return;
+        }
+        const std::set<std::string>& labs = hit->second.at(block_ea);
+        if (labs.size() != 1) {
+            std::string all;
+            for (const std::string& l : labs) all += (all.empty() ? "" : ", ") + l;
+            fail("GPRSSA-PHI: bb_" + hexEa(block_ea) + " guest edge from bb_" + hexEa(p) +
+                 " has ambiguous IR source labels (" + all + ")");
+            return;
+        }
+        incoming.push_back(Incoming{p, *labs.begin()});
+    }
+    // ---- ② 先整块校验快照（⛔ 不许边发边发现缺失）----
+    for (int s = 0; s < 8; ++s) {
+        const std::uint8_t sbit = static_cast<std::uint8_t>(1u << s);
+        if ((want & sbit) == 0) continue;
+        for (const Incoming& inc : incoming) {
+            const auto cit = exit_cache_.find(inc.pred);
+            if (cit == exit_cache_.end() || cit->second.cache[s].empty()) {
+                fail("GPRSSA-PHI: bb_" + hexEa(block_ea) + " slot " + std::to_string(s) +
+                     " needs an incoming from bb_" + hexEa(inc.pred) +
+                     " but the exit snapshot has no value");
+                return;
+            }
+        }
+    }
+    // ---- ③ 发射：每个槽一条 phi，incoming 按前驱 EA 升序（`std::set` ⇒ 确定性）----
+    for (int s = 0; s < 8; ++s) {
+        const std::uint8_t sbit = static_cast<std::uint8_t>(1u << s);
+        if ((want & sbit) == 0) continue;
+        const std::string ph = phiTmp();  // ★ 先取名：一行里不能调两次
+        std::string line = ph + " = phi i32 ";
+        bool first = true;
+        for (const Incoming& inc : incoming) {
+            if (!first) line += ", ";
+            first = false;
+            line += "[ " + exit_cache_.at(inc.pred).cache[s] + ", %" + inc.label + " ]";
+        }
+        add(line);
+        reg_cache_[s] = ph;
+        // ★ clean（与 A 的 seed 同一理由）：dirty 会在目标块的中途屏障 / 出口 flush 把被删的
+        //   store**搬**到下游再写一次（新增 store 行），违反"store 只减不增"。
+        reg_dirty_[s] = false;
+        if (join_stats_ != nullptr) ++join_stats_->phi_slots;
+    }
+    ssa_phi_.insert(block_ea);
+    if (join_stats_ != nullptr) ++join_stats_->phi_blocks;
+}
+
+// label 级硬校验（读已发射的 IR 文本）。⛔ 不复用 `verifySsaPredsAgainstIr`：它把内联子块
+// **按 owner 折叠**，看不见"同一 guest 块给出两条 label 边"；phi 的 incoming 必须逐 label 等于
+// **已发射 IR 的实际前驱 label 集合**（可能是 `x87p_cont_*` 这类内联续接 label，B1）。
+void FnEmit::verifyJoinPhiAgainstIr() {
+    struct PhiBlock {
+        bool is_bb = false;
+        std::uint32_t ea = 0;
+        int phi_lines = 0;
+        std::vector<std::string> first_labels;  // 第一条 phi 的 incoming label（不含 `%`）
+        bool instr_seen = false;                // 块内已经发过非 phi 指令
+        bool phi_after_instr = false;
+    };
+    std::map<std::uint32_t, std::set<std::string>> ir_preds;  // 目标 guest 块 → 实际 IR 源 label
+    PhiBlock cur;
+    std::string cur_label;
+    auto parse_bb_label = [](const std::string& tok, std::uint32_t* ea) -> bool {
+        if (tok.compare(0, 3, "bb_") != 0 || tok.size() <= 3) return false;
+        for (std::size_t i = 3; i < tok.size(); ++i) {
+            const char c = tok[i];
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')))
+                return false;
+        }
+        *ea = static_cast<std::uint32_t>(std::strtoul(tok.c_str() + 3, nullptr, 16));
+        return true;
+    };
+    auto finish = [&]() -> bool {
+        if (cur.phi_lines == 0) return true;
+        if (!cur.is_bb) {
+            fail("GPRSSA-PHI: a phi was emitted outside a bb_ block");
+            return false;
+        }
+        if (cur.phi_after_instr) {
+            fail("GPRSSA-PHI: bb_" + hexEa(cur.ea) +
+                 " has a phi after the first instruction of the block");
+            return false;
+        }
+        const auto pit = preds_.find(cur.ea);
+        const std::size_t n = pit == preds_.end() ? 0u : pit->second.size();
+        if (n <= 1) {
+            fail("GPRSSA-PHI: bb_" + hexEa(cur.ea) + " has a phi but only " +
+                 std::to_string(n) + " preds_");
+            return false;
+        }
+        std::set<std::string> got(cur.first_labels.begin(), cur.first_labels.end());
+        if (got.size() != cur.first_labels.size()) {
+            fail("GPRSSA-PHI: bb_" + hexEa(cur.ea) +
+                 " has duplicate predecessor labels in a phi");
+            return false;
+        }
+        const auto iit = ir_preds.find(cur.ea);
+        const std::set<std::string> real =
+            iit == ir_preds.end() ? std::set<std::string>() : iit->second;
+        if (got != real) {
+            fail("GPRSSA-PHI: bb_" + hexEa(cur.ea) +
+                 " phi incoming labels do not match the actual IR predecessors (IR=" +
+                 std::to_string(real.size()) + ", phi=" + std::to_string(got.size()) + ")");
+            return false;
+        }
+        // 实际 IR 源 label 折回所属 guest 块后，必须与 `preds_` 一致（不允许"多一条内联边"）。
+        std::set<std::uint32_t> owners;
+        for (const std::string& lab : real) {
+            std::uint32_t ea = 0;
+            if (parse_bb_label(lab, &ea)) {
+                owners.insert(ea);
+                continue;
+            }
+            const auto oit = inline_owner_.find(lab);
+            if (oit == inline_owner_.end()) {
+                fail("GPRSSA-PHI: bb_" + hexEa(cur.ea) + " has actual IR predecessor label '" +
+                     lab + "' that is neither a guest block nor a known inline subblock");
+                return false;
+            }
+            owners.insert(oit->second);
+        }
+        if (pit != preds_.end() && owners != pit->second) {
+            fail("GPRSSA-PHI: bb_" + hexEa(cur.ea) +
+                 " actual IR predecessor owners do not match preds_ (IR=" +
+                 std::to_string(owners.size()) + ", preds_=" + std::to_string(pit->second.size()) +
+                 ")");
+            return false;
+        }
+        if (ssa_phi_.count(cur.ea) == 0) {
+            fail("GPRSSA-PHI: bb_" + hexEa(cur.ea) +
+                 " emits a phi but was not recorded as a phi target");
+            return false;
+        }
+        return true;
+    };
+    std::size_t pos = 0;
+    while (pos <= body_.size() && !failed_) {
+        std::size_t nl = body_.find('\n', pos);
+        if (nl == std::string::npos) nl = body_.size();
+        const std::string line = body_.substr(pos, nl - pos);
+        pos = nl + 1;
+        if (line.empty()) continue;
+        if (line[0] != ' ' && line[0] != '\t') {
+            if (line.back() == ':') {
+                if (!finish()) return;
+                cur = PhiBlock{};
+                cur_label = line.substr(0, line.size() - 1);
+                if (cur_label.compare(0, 3, "bb_") == 0) {
+                    cur.is_bb = true;
+                    cur.ea = static_cast<std::uint32_t>(
+                        std::strtoul(cur_label.c_str() + 3, nullptr, 16));
+                }
+            }
+            continue;
+        }
+        const std::size_t b = line.find_first_not_of(" \t");
+        if (b == std::string::npos) continue;
+        const std::string ins = line.substr(b);
+        // ---- 实际 IR 边：`br label %X` / `br i1 …, label %X, label %Y` ----
+        if (ins.compare(0, 2, "br") == 0) {
+            std::size_t q = 0;
+            while ((q = ins.find("label %", q)) != std::string::npos) {
+                q += 7;
+                std::size_t e = q;
+                while (e < ins.size() && ins[e] != ',' && ins[e] != ']' && ins[e] != ' ' &&
+                       ins[e] != '\t')
+                    ++e;
+                std::uint32_t dst = 0;
+                if (parse_bb_label(ins.substr(q, e - q), &dst)) ir_preds[dst].insert(cur_label);
+                q = e;
+            }
+        }
+        // ---- 只认**我们发的** join phi：LHS 是独立计数器 `%pN` ----
+        const bool is_phi = ins.size() > 2 && ins[0] == '%' && ins[1] == 'p' && ins[2] >= '0' &&
+                            ins[2] <= '9' && ins.find(" = phi i32 ", 2) != std::string::npos;
+        if (!is_phi) {
+            cur.instr_seen = true;
+            continue;
+        }
+        if (cur.instr_seen) cur.phi_after_instr = true;
+        ++cur.phi_lines;
+        std::vector<std::string> labels;
+        std::size_t q = 0;
+        while ((q = ins.find(", %", q)) != std::string::npos) {
+            q += 3;
+            std::size_t e = q;
+            while (e < ins.size() && ins[e] != ',' && ins[e] != ']' && ins[e] != ' ' &&
+                   ins[e] != '\t')
+                ++e;
+            labels.push_back(ins.substr(q, e - q));
+            q = e;
+        }
+        if (cur.phi_lines == 1) {
+            cur.first_labels = labels;
+        } else if (labels != cur.first_labels) {
+            fail("GPRSSA-PHI: bb_" + hexEa(cur.ea) +
+                 " phi lines disagree on their incoming label set");
+            return;
+        }
+    }
+    if (!finish()) return;
+    for (const std::uint32_t ea : ssa_phi_) {
+        bool found = false;
+        std::size_t p2 = 0;
+        while (p2 <= body_.size()) {
+            std::size_t nl = body_.find('\n', p2);
+            if (nl == std::string::npos) nl = body_.size();
+            const std::string line = body_.substr(p2, nl - p2);
+            if (line == "bb_" + hexEa(ea) + ":") {
+                const std::size_t next = nl + 1;
+                if (next < body_.size()) {
+                    std::size_t nl2 = body_.find('\n', next);
+                    if (nl2 == std::string::npos) nl2 = body_.size();
+                    const std::string l2 = body_.substr(next, nl2 - next);
+                    const std::size_t t2 = l2.find_first_not_of(" \t");
+                    if (t2 != std::string::npos && l2.compare(t2, 2, "%p") == 0 &&
+                        l2.find(" = phi i32 ", t2) != std::string::npos)
+                        found = true;
+                }
+                break;
+            }
+            p2 = nl + 1;
+        }
+        if (!found) {
+            fail("GPRSSA-PHI: bb_" + hexEa(ea) + " was recorded for phi but emits none");
+            return;
+        }
+    }
 }
 
 // =====================================================================================
@@ -4224,6 +4626,8 @@ void FnEmit::emitEdge(std::uint32_t ea) {
         add("ret i32 " + i32c(ea));
         return;
     }
+    // ★ B1：phi 的 incoming 用**实际** IR 源 label（可能就是当前内联续接 label）。
+    noteGuestEdge(ea);
     add("br label %bb_" + hexEa(ea));
 }
 
@@ -4438,10 +4842,14 @@ void FnEmit::emitJcc(const Insn& in) {
     const bool tail_hi = tailCallEdge(target);
     const bool tail_lo = tailCallEdge(fall);
     if (!tail_hi && !tail_lo) {
+        noteGuestEdge(target);
+        noteGuestEdge(fall);
         add("br i1 " + cond + ", label " + labelFor(target) + ", label " + labelFor(fall));
         return;
     }
     const std::string id = std::to_string(label_id_++);
+    if (!tail_hi) noteGuestEdge(target);  // 非尾巴调用的那一臂仍是 `%bb_<target>`
+    if (!tail_lo) noteGuestEdge(fall);
     const std::string l_hi = tail_hi ? "%s7_jc_" + id + "_hi" : labelFor(target);
     const std::string l_lo = tail_lo ? "%s7_jc_" + id + "_lo" : labelFor(fall);
     add("br i1 " + cond + ", label " + l_hi + ", label " + l_lo);
@@ -4506,6 +4914,7 @@ void FnEmit::emitTerminator(const Insn& in) {
                 // 单元内 ⇒ `br`（今天的形状；块入口标签唯一）
                 // ★ `--gpr-live-flush`：内部 `br` 只写 `live_in(target)` 里的槽。
                 flushBlockExit({target}, gprFlushMaskForEdge(target));
+                noteGuestEdge(target);
                 add("br label %bb_" + hexEa(target));
                 break;
             }
@@ -8074,6 +8483,10 @@ void FnEmit::emitBlock(const GenBlock& block) {
     cur_index_ = -1;
     put("bb_" + hexEa(block.ea) + ":\n");
     in_block_body_ = true;  // 之后 `put()` 记到的非 bb_ 标签 = 本块的内联子块
+    // ★ Phase 2：join 的逐槽 phi 必须是本块**第一条指令**（LLVM 的 phi 必须在 block 头部且连续）。
+    //   触发集合见 `emitJoinPhi`；phi OFF / 没有需要它的槽 ⇒ 一条 IR 都不发。
+    emitJoinPhi(block.ea);
+    if (failed_) return;
     for (std::size_t i = 0; i < block.insns.size(); ++i) {
         const int index = static_cast<int>(i);
         const Insn& in = block.insns[i];
@@ -8245,6 +8658,9 @@ std::string FnEmit::run() {
     //   IR 文本**复算"目标闭包里该槽第一次访问是不是 store"；不一致 ⇒ `failed_` ⇒ `lift-gen` exit 1。
     // ★ 父级裁决 ③：内联子块 → 所属 guest 块归一化后的 pred 数必须与 `preds_` 一致。
     if (!failed_ && a_on_) verifySsaPredsAgainstIr();
+    // ★ Phase 2 的 label 级硬校验（incoming 必须逐 label 等于 `preds_`、phi 必须在块首、
+    //   单前驱块不得有 phi）。⛔ 不复用上面那条（它按 owner 折叠）。
+    if (!failed_ && phi_on_) verifyJoinPhiAgainstIr();
     // ★ S1 的生成期硬检查只对"S1 单独决定跳过"的槽成立（它要求目标块沿后继闭包第一次访问是
     //   store）。B ON 时被跳过的槽是由 seed 接住的（目标块从缓存读，不一定有 store）⇒ 这个检查
     //   在 both-ON 下会**假红**（设计契约 §2.4 的已知形状）。B 的等价检查是 `joinExitSkipMask`
@@ -8360,7 +8776,8 @@ bool emitBodies(const std::vector<GenComponent>& components,
     if (want_gpr) {
         std::string gpr_err;
         if (!computeGprLiveness(components, gpr_entries, dropped_blocks, structure, &gpr_live,
-                                want_join ? &join_flow : nullptr, &gpr_err)) {
+                                want_join ? &join_flow : nullptr,
+                                ir_target.gpr_ssa_join && ir_target.gpr_ssa_phi, &gpr_err)) {
             std::fprintf(stderr, "emulator-lift-gen: GPR liveness computation failed: %s\n",
                          gpr_err.c_str());
             return false;
@@ -8487,13 +8904,17 @@ bool emitBodies(const std::vector<GenComponent>& components,
                      static_cast<unsigned long long>(join_total.slot_over_s1[6]),
                      static_cast<unsigned long long>(join_total.slot_over_s1[7]));
         if (ir_target.gpr_ssa_join) {
-            // ★ Phase 1 的**实际**读数（`--gpr-ssa-join`）：`deleted`（= `single`）必须等于 IR 里少的
-            //   `%st` store 行；`deny-carry` 是"删了会在下游物化（净 0 / 菱形 +1）"的静态 deny。
+            // ★ Phase 2 的实际读数（`--gpr-ssa-join`）：`deleted` = 抑制的 `%st` store 槽数；
+            //   `single` = 其中目标是单前驱的槽（Phase 1 的桶）；`phi-blocks / phi-slots` = join 处
+            //   实际发出的 `phi i32`（逐块 / 逐槽）；`deny-join` / `deny-carry` = `free` 失败归因。
+            //   phi OFF（`--no-gpr-ssa-phi`）⇒ `phi-*` 恒 0、其余三桶与 Phase 1 逐位相同。
             std::fprintf(stderr,
-                         "gpr-ssa-join: [B phase1] deleted=%llu (single=%llu) · deny-join=%llu · "
-                         "deny-carry=%llu\n",
+                         "gpr-ssa-join: [B phase1] deleted=%llu (single=%llu) · phi-blocks=%llu · "
+                         "phi-slots=%llu · deny-join=%llu · deny-carry=%llu\n",
                          static_cast<unsigned long long>(join_total.would_skip_total),
                          static_cast<unsigned long long>(join_total.would_skip_single),
+                         static_cast<unsigned long long>(join_total.phi_blocks),
+                         static_cast<unsigned long long>(join_total.phi_slots),
                          static_cast<unsigned long long>(join_total.deny_join),
                          static_cast<unsigned long long>(join_total.deny_carry));
         }

@@ -338,6 +338,10 @@ struct Options {
     //   **单前驱 store 删除**（不需要 phi）。**硬依赖 `--gpr-ssa`**（未给 ⇒ exit 2；理由见
     //   `GenIrTarget::gpr_ssa_join` 的头注）。false ⇒ 生成物与今天逐字节相同。
     bool gpr_ssa_join = false;
+    // ★ `--no-gpr-ssa-phi`（**只 CLI**，缺省 = true）：`--gpr-ssa-join` 缺省 = **Phase 1 + Phase 2**
+    //   （join 处发 phi）；给 `--no-gpr-ssa-phi` ⇒ 只做 Phase 1（join 一律 deny、不发 phi），
+    //   用来复现 Phase 1 的历史读数。判据 = `ir_target.gpr_ssa_join && ir_target.gpr_ssa_phi`。
+    bool gpr_ssa_phi = true;
     // ★ 入库件硬闸（`--closure-gate`）：**生成这一趟同时**做 `--check` 的五条校验并打同一行汇总。
     //   CMake 的 AOT 生成命令带它 ⇒ 坏闭包在**构建期**硬红，且只分析一次（省 48.6 s）。
     //   ⛔ 缺省关：测试夹具的 roots 文件不是 `0x`+8 位严格文法（`tests/ir/*_roots.txt`），
@@ -385,10 +389,12 @@ void usage() {
         "  --gpr-ssa-join-stats  region-B (join/phi) **Phase-0 shadow**: only compute + print how many\n"
         "                        block-exit %%st stores would be removed (esc / avail / emission order),\n"
         "                        incl. would-skip-over-s1; emits no phi, changes no store/mask (byte-identical)\n"
-        "  --gpr-ssa-join        region-B **Phase 1**: delete block-exit %%st stores on single-predecessor\n"
-        "                        edges whose value is dead (esc/avail proven); no phi, no new line.\n"
-        "                        **Requires --gpr-ssa** (exit 2 otherwise). CMake LIFT_AOT_GPR_SSA_JOIN;\n"
+        "  --gpr-ssa-join        region-B **Phase 1 + Phase 2**: delete block-exit %%st stores and emit\n"
+        "                        per-slot `phi i32` at join targets (label-level incoming); Phase 2 is on\n"
+        "                        by default. **Requires --gpr-ssa** (exit 2 otherwise). CMake LIFT_AOT_GPR_SSA_JOIN;\n"
         "                        default OFF = byte-identical IR\n"
+        "  --no-gpr-ssa-phi      region-B rollback: with --gpr-ssa-join, do **Phase 1 only** (join stays\n"
+        "                        denied, no phi is emitted; reproduces the Phase 1 readings byte-for-byte)\n"
         "  --no-close-calls      disable the static call closure (D14 defaults on; control mode = expand --roots only)\n"
         "  --no-close-stores     disable soft roots of kind 2 (D15: imm32 code pointers stored into memory; defaults on)\n"
         "  --close-data          enable soft roots of kind 3 (D17: statically initialised code pointers in non-executable sections = `.data` pointer tables)\n"
@@ -3770,8 +3776,11 @@ int main(int argc, char** argv) {
             // ★ region B 的 Phase-0 影子档：只打 join/phi 的 would-skip 读数（不改一个字节 IR）。
             opt.gpr_ssa_join_stats = true;
         } else if (a == "--gpr-ssa-join") {
-            // ★ region B 的 Phase 1（单前驱 store 删除；硬依赖 A，解析完再核）。
+            // ★ region B 的 Phase 1+2（硬依赖 A，解析完再核）；`--no-gpr-ssa-phi` 可退回 Phase 1。
             opt.gpr_ssa_join = true;
+        } else if (a == "--no-gpr-ssa-phi") {
+            // ★ 只 CLI 的回退面：`--gpr-ssa-join` 只做 Phase 1（不发 phi、join 一律 deny）。
+            opt.gpr_ssa_phi = false;
         } else if (a == "--no-close-calls") {
             opt.close_calls = false;
         } else if (a == "--no-s7") {
@@ -3873,6 +3882,7 @@ int main(int argc, char** argv) {
     opt.ir_target.gpr_ssa_stats = opt.gpr_ssa_stats;
     opt.ir_target.gpr_ssa_join_stats = opt.gpr_ssa_join_stats;
     opt.ir_target.gpr_ssa_join = opt.gpr_ssa_join;
+    opt.ir_target.gpr_ssa_phi = opt.gpr_ssa_phi;
     opt.ir_target.quiet = opt.quiet;  // ★ 同一口径：只静音非错误读数，产物字节不动
     // ★ `--verify-split` 是**独立模式**：只读 `out/aot/` 的产物，⛔ 不需要 `--exe/--roots/--out`。
     if (!opt.verify_split.empty()) {
