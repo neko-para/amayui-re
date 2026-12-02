@@ -4,7 +4,7 @@
 - type: req
 - status: doing
 - parent: REQ-01M7JHSEZVMYB4XHEN32V7V6HJ
-- verify: apps/emulator-lift/tests/lift_gpr_ssa_edge.cpp#lift-gpr-ssa-edge
+- verify: apps/emulator-lift/tests/lift_gpr_ssa_phi.cpp#lift-gpr-ssa-phi
 - tags: [emulator-lift, aot, perf, codegen, region]
 
 ## 一句话
@@ -17,44 +17,47 @@
 `--gpr-ssa` / `LIFT_AOT_GPR_SSA`（缺省 OFF）。判据 `cacheFree(P→Q)`：Q 的**归一化后 guest 级**前驱恰好一个 P
 + 不是派发入口 + 11 条 deny + 发射序 + 可达 ⇒ Q 入口不读 `%st`（用 P 出口快照的 SSA 值）；**P 的块出口 flush 照发** ⇒ store 一条不变。
 `%st` load 174,378 → **146,459（−16.01%）**；store 0；`__text` −0.451%；指纹六项逐位同。
+守卫：CTest `lift-gpr-ssa-edge`（11 夹具）。
 
-## B 级 · Phase 0 + 0.5 实测（2026-12-02 / win32 / `split8-O2-lto-abi`）
+## B 级 · 影子档（HEAD 2026-12-02，`e213a17` 之后）
 
-影子档 `--gpr-ssa-join-stats`（只统计、不发射），分母 = `exit-gpr-stores` **137,072**：
+`--gpr-ssa-join-stats`（只统计、不发射），分母 `exit-gpr-stores` = **137,072**：
 
-| 量 | Phase 0 | Phase 0.5（def 加严后） |
-|---|---:|---:|
-| `would-skip-total` | 9,832 | **14,517**（10.6%） |
-| `over-s1` | 5,821 | **10,506** |
-| 单前驱 / join | 1,716 / 8,116 | **2,831 / 11,686** |
-| `deny-reload` / `deny-esc` | 3,511 / 123,721 | **5,007 / 117,540** |
+`would-skip 14,307`（over-s1 10,298）· `single 2,769` / `join 11,538` · `deny reload 4,843`（avail 4,843 / order 0）·
+`deny esc 117,912`（exit 86,718 / prop 31,196）· `boundary 8` · `already-s1 4,011`。
 
-- 逐桶守恒 `14,517 + 8 + 117,540 + 5,007 = 137,072`；`already-s1 = 4,011`（与实测 S1 逐位吻合）。
-- 零副作用：带 / 不带 stats，**S0 与 S1 两条路 8 份 `.ll` 逐份 sha256 相同**。
-- **Gate 0（`over-s1 ≥ 6,500`）通过**（161.6%）。⛔ `total ≤ 13,585` 已退役（模型口径与实现的池不嵌套）。
+- ⚠ 旧表（14,517 / 10,506 / 2,831 / 11,686）是 `e213a17`（Phase 1 的观察面重构）**之前**的快照；Phase 1 正文里的
+  `single=2,769` 才是 HEAD 值。`e213a17` 把观察面做成一张表，影子档读同一份 `esc/def`，计数随之变化。
+- `already-s1` 与 deny 桶有 **2 槽**重叠（只记 `already-s1`）⇒ 四桶和 = 137,070，不是通用 137,072 等式。
+- Gate 0（`over-s1 ≥ 6,500`）通过；`total ≤ 13,585` 已退役（模型与实现的池不嵌套）。
 
-## Phase 1（单前驱 store 删除）· **已落地**（`--gpr-ssa-join`，缺省 OFF，硬依赖 A）
+## Phase 1（单前驱 store 删除）· 已落地
 
-- 净删除 **1,745**（`removed 1745 / added 0`）；`deny-join 12,700` · `deny-carry 1,159`；`__text`（无 LTO 代理）−0.1329%。
-- ★ **影子档的 `single`（2,769）≠ 净删除**：差额是"目标侧仍 live、出口缓存留不住"的槽 —— 不落 phi / 只删不增时只能搬 store（净 0）
-  或菱形 1→2。⛔ 不要拿 `single` 当 Gate。
-- 三轮复审各抓到一个**静默错**（都已修 + 夹具 + 修前红）：① div/`invalidateRegs` ⇒ `free` 链条件必须含 `exit_cache(t,s)`；
-  ② `cmpxchg`/`shl [mem],cl` 的"kill 之后先读后写" ⇒ 新增 `needs_mem[t]`；③ SSE `movdqa/movaps` 的"同一 Insn 在 invalidate 之后重算 EA"
-  ⇒ 观察面必须**从 emitter 派生**。
-- **可维护性结论**：观察面做成**一张表**（`insnInvalidatesRegs` / `insnStopsMidBlock` / `insnHostCall` / `isObservationPoint`），
-  `gprSiteOf` 只做表→site 映射、`esc` 只从它取；⛔ 不要再手写镜像 emitter（三轮洞的共同根因）。已知过度保守：rep `scas/cmps` 被标 host。
-- 守卫：CTest `lift-gpr-ssa-join`（34 夹具 / 502 checks，含 13 个观察面核对形状）+ 两条变异实测红并点名 EA。
-- ⚠ 两条断言退役：`actual == single`（源侧可抑制 ≠ 净删除）· `S1B1 == S0B1`（S1 与 B 只交 463、并集 5,293 ⇒「S1 ⊆ B」是错的）。
+`--gpr-ssa-join`（缺省 OFF，硬依赖 A）。净删除 **1,745**（`removed 1745 / added 0`）；`deny-join 12,700` ·
+`deny-carry 1,159`；`__text`（无 LTO 代理）−0.1329%。
+- ⚠ 影子档 `single`（2,769）≠ 净删除：差额是"目标侧仍 live、出口缓存留不住"的槽。⛔ 不要拿 `single` 当 Gate。
+- 三轮复审的静默错（div/`invalidateRegs` ⇒ `free` 链含 `exit_cache` · `cmpxchg`/`shl [mem],cl` ⇒ `needs_mem` ·
+  SSE 的"invalidate 之后重算 EA" ⇒ 观察面从 emitter 派生），均已修 + 夹具。
+- 守卫：CTest `lift-gpr-ssa-join`（34 夹具 / 502 checks）。
+- `--no-gpr-ssa-phi` 可复现 Phase 1 的 8/8 `.ll` 逐字节 + `deleted=1,745 / deny-join=12,700 / deny-carry=1,159`。
 
-## Phase 2（join / phi）· 未做
+## Phase 2（join / phi）· 已落地代码（2026-12-02，`71c674b`）
 
-- 面量：join **11,686** 槽（Phase 0.5 影子档），是 B 的主要收益；需要在 join 处发逐槽 `phi i32`、label 级前驱、all-clean 静态 deny、退化 jcc。
-- **入口前必须先读**：`docs/03-emulator/aot-region-ssa-design.md`（B 节）· `phase0-report.md` / `phase1-report.md` 的逐桶与 `esc` 口径 ·
-  本单 Phase 1 的三轮 blocker（它们在 Phase 2 会以同样方式出现，⛔ 不要再从"跑一遍看看"开始）。
-- 判据：store 只减不增 · load 不增 · `__text` 不增 >0.05% · 语义指纹逐位同 · `S0B0` 与冻结基线逐字节同。
+- `--gpr-ssa-join` 从此 = **Phase 1 + Phase 2**；join 块入口按**实际 IR 源 label**（`edge_src_label_`，含
+  `x87p_cont_*` / `sh_skip_*` / `st_done_*` / `dv_done_*` / `cx*` 内联续接）发逐槽 `phi i32`，值取前驱出口快照；
+  `avail` 改为**保证下近似** `entry_g/exit_g`；`free` 的 `phiable` 只在 phi 开启时放宽。
+- 真闭包（macOS arm64 / `split8-O2-lto-abi`）：store **188,029 → 178,467（−9,562）** · load **146,459 → 142,898
+  （−3,561）** · phi **6,389 条 / 4,300 块** · `__text` **14,708,972 → 14,660,684（−48,288，−0.328%）** ·
+  `opt -passes=verify` **全量 0 错**。
+- `--no-gpr-ssa-phi`：8/8 `.ll` 与 Phase 1 逐字节同；OFF 档 8/8 对冻结基线同。
+- 守卫：CTest `lift-gpr-ssa-phi`（9 夹具 / 137 checks）。无 mutation 条目（用户 2026-12-02 裁决：不加）。
+- 独立复审两轮：第一轮 **B1**（phi incoming 用了 guest label，实际是内联 label ⇒ 非法 IR，70 块 / 58 函数）+
+  **B2**（`free` 链与发射集合不自洽），均已修并复验。`opt -passes=verify` 目前是**手工门**（未注册 CTest）。
+- ⚠ **语义指纹未跑**（REIGN slow-frame ④ / FELLOW 6 窗）：用户口径"测试默认不跑"；当前判据 = `opt` + 9 夹具 +
+  两轮复审 + 真闭包 IR 计数。win32 `/W4 /WX` 未验。⛔ 不把"IR 合法"当成"运行期值一定对"。
 
 ## 未做 / 待裁
 
-- 跨 component 状态传递；call/ret 边界（→ `REQ-01M8RBYJ…` 阶段 1b）。
-- `div/idiv` 的 `#DE` 与串操作的 `postdef`（Phase 0.5 的待核）。
+- 语义指纹（若按 Phase 2 原文 Gate 收口）；跨 component 状态传递；call/ret 边界（→ `REQ-01M8RBYJ…` 阶段 1b）；
+  `div/idiv` 的 `#DE` 与串操作的 `postdef`（Phase 0.5 待核）。
 - ⛔ 按 EA 特判；⛔ 用墙钟当 Gate（win32 本机需 ≥5 对交错才能判）。
