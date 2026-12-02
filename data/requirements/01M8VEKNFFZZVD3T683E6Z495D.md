@@ -27,9 +27,14 @@
 - 守卫：`apps/emulator-lift/tests/winmm_timer.cpp#winmm-timer-service/oneshot`（核心）；
   `tools/test/aot-boundary-shape.test.mjs#aot-boundary-shape/no-host-semantics`（边界形状）。
 - 收口读数：movie `synthetic: 定时器回调 ≥1`；REIGN/FELLOW 指纹必须不变。
-- 实现顺序：C1 闭包扫描 → `WinmmTimerService` + 第二 `X86` → boundary 拆除 → 消息泵 → UI/CS → 文档。
+- 实现顺序：静态闭包扫描（见 `## 未做` 第 1 条）→ `WinmmTimerService` + 第二 `X86` → boundary 拆除 → 消息泵 → UI/CS → 文档。
 
 ## 未做
 
-- 原子性/TSO 未建模（C1-C4 四重防线）；C1 闭包扫描待做。
+- **guest 原子性 / TSO 未建模**（`lock` 前缀只解码不执行，`Interlocked*` 是普通 rd32+wr32）。四道防线：
+  1. **静态闭包扫描（待做，实现期第一件事）**：从 `TimeProc` `0x4D5E40` 出发的可达 EA 集合里，不得有 `lock` 前缀、`Interlocked*` 调用点、带内存操作数的 `xchg`；产物是 `EA → 是否原子` 的清单；没扫完不许把 movie 回调链标成“可执行”。
+  2. **运行期硬闸**：winmm 线程执行到上述原子指令/API ⇒ 响亮停并点名 EA/API；主线程行为不变。
+  3. **共享字审计（`--winmm-atomic-audit`，诊断档）**：主线程原子 RMW 目标地址 ∩ winmm 回调写过的地址 ⇒ 响亮停。
+  4. **共享字落点**：回调链与主线程共享的 `+0x70/+0x74/+0x94/+0xB8/+0xBC/+0xC0` 必须在 `EnterCriticalSection(+0x94)` 里访问。
+  细节与判据：`.tmp/winmm-thread/design.md` §1.7。
 - Pause 锁环未取证；TLS destructor；uResolution；多 timer；每线程消息队列；trace 互斥；LTO 第二上下文；plugin 读定时器状态。
