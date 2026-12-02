@@ -69,7 +69,8 @@
   保留主线程的同步原语与等待、`timeSetEvent` 的计时。
 - 异常：SEH 展开 / `.xdata` handler / C++ 异常展开的语义；保留"未处理异常 = 响亮失败 + 完整诊断"。
 - Live2D：模型 / 动作 / 渲染接口（SDK 内部）；若走游戏 renderer，则不在平台层。
-- 3D：D3D9 设备状态机 / D3DX effect / `.x` 层级；只保留 2D/ADV 路径。
+- 3D：D3D9 设备状态机 / D3DX effect / `.x` 的**文本格式与 Skin·Animation 模板**（binary `.x` 的帧树 + Mesh 已实现，
+  其余**响亮拒绝**）；只保留 2D/ADV 路径。
 
 ## 3. stub 的硬要求
 
