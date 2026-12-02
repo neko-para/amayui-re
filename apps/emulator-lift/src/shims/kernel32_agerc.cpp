@@ -19,14 +19,17 @@
 //       `_SetNameLenMax@20` → **按真实实现**（见下面 `shimAgercSetNameLenMax` 的长注释）
 //   · **其余真实导出**（21 − 4 = 17 条，见 `data/requirements/01M75SDKZGY87B8SK7GBP92PXD.md`）
 //     由 `agercResolveExport` 交给**运行期 unimplemented thunk**：地址非 0（真机 loader 也这么说），
-//     真被调用时由 dispatcher **响亮失败**并打印是哪一条 —— ⛔ 不把未重定位的真实代码地址交给 guest。
-// ★ 为什么不能"给 RVA 就能跑"（本单的硬证据）：AGERC 的 ImageBase `0x10000000` 被 guest 的**堆**
-//   占着（`GuestLayout::heap_base`），所以它总被换到 `GuestLayout::agerc_fallback_base` 上
-//   （唯一真源 = `src/runtime/image.h`；⛔ 这里不抄它的数值）；而 `image.cpp` 明说
-//   「固定 imageBase ⇒ 不做重定位」。`_SetNameLenMax@20` 的真实体里有一条**绝对**引用
-//   （`0x100367F9 mov dword ptr [0x100A9000], ecx`），它在 `.reloc` 里是 HIGHLOW（RVA `0x367FB`）
-//   ⇒ 直接在 fallback base 上跑它会把值写进**堆**（`0x100A9000` ∈ 堆区间）而不是换基址后的
-//   `fallback base + 0xA9000`。
+//     真被调用时由 dispatcher **响亮失败**并打印是哪一条 —— ⛔ 不把未实现导出的真实代码地址交给 guest。
+// ★ 为什么不能"给 RVA 就能跑"（本单的历史硬证据，**旧布局**下成立）：旧 `GuestLayout::heap_base`
+//   = `0x10000000` 压在 AGERC 的 ImageBase 上，所以 AGERC 总被换到
+//   `GuestLayout::agerc_fallback_base`（唯一真源 = `src/runtime/image.h`；⛔ 这里不抄它的数值）；
+//   而 `image.cpp` 明说「固定 imageBase ⇒ 不做重定位」。`_SetNameLenMax@20` 的真实体里有一条
+//   **绝对**引用（`0x100367F9 mov dword ptr [0x100A9000], ecx`），它在 `.reloc` 里是 HIGHLOW
+//   （RVA `0x367FB`）⇒ 直接在 fallback base 上跑它会把值写进那一段旧堆（`0x100A9000` ∈ 旧堆区间）
+//   而不是换基址后的 `fallback base + 0xA9000`。
+// ★ 2026-12-02 布局重排后 heap 已移开 `0x10000000` ⇒ AGERC 正常落在自己的 ImageBase 上
+//   （`.reloc` 仍不应用，但正常布局不再需要换基址）；本文件的 stub / thunk **行为不变**，
+//   "改回真实代码"另单评估（`data/requirements/01M75SDKZGY87B8SK7GBP92PXD.md`）。
 // ★ 它们分到唯一 guest 地址（shim 桩页；见 ShimRegistry::bind 的 extras 段 / addRuntime 的后续槽），
 //   所以 guest 的 `call eax`（GetProcAddress 的返回值）与 `call [IAT]` 走同一条 dispatcher 路径。
 // ★ ⛔ 不是"静默 no-op"：每个 thunk 都打一行 `[shim] agerc!...` 日志（SCOPE §3 第 3 条）。
@@ -216,9 +219,9 @@ bool exportsOrWarn(const PeImage& img, std::vector<ExportEntry>* out, std::strin
 
 // 运行期 unimplemented thunk 的理由串：真被调用时 dispatcher 会把它打出来。
 constexpr const char* kUnimplementedExportReason =
-    "AGERC 的真实导出：有地址（真机 loader 也这么说），但本模拟器没有实现它 —— 镜像被换基址"
-    "（ImageBase 0x10000000 被堆占着 ⇒ 换到 GuestLayout::agerc_fallback_base），而 `.reloc` 未应用，"
-    "直接把真实代码地址交出去会静默写坏堆（见 src/shims/kernel32_agerc.cpp 文件头）";
+    "AGERC 的真实导出：有地址（真机 loader 也这么说），但本模拟器没有实现它 —— 未实现的导出只登记"
+    "占位 thunk，真被调用时由 dispatcher 响亮失败（布局重排后 AGERC 已在自己的 ImageBase 上；"
+    "`.reloc` 仍未应用，但正常布局不再需要换基址；见 src/shims/kernel32_agerc.cpp 文件头）";
 
 // ---- 本文件登记的 4 个实现 ----
 void shimAgercGetInstance(X86& cpu, ShimCall& call) {

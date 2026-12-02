@@ -508,8 +508,9 @@ private:
     static bool uiProfileBeginThunk(void* ctx, const char* label, std::string* err);
     static bool uiProfileEndThunk(void* ctx, std::string* text, std::string* err);
     // 块边界的宿主泵（三个合成 EA：`0x7FFEF008` 续延 / `0x7FFEF004` 定时器返回 / SEH 派发）。
-    // ★ 这三个 EA 都**落在 shim 桩页范围内**（0x7FFE0000 + 0x2000 槽）⇒ 必须在"桩 EA ⇒ lift_shim"
-    //   之前认出来，否则会被当成普通桩 EA 而落到 `lift_shim` 的"桩 EA 不在注册表"响亮停上
+    // ★ 这三个 EA 都是**宿主合成**的，⛔ **不在**桩页范围内（`0x7FFEF004/008/010/014` 都高于桩页
+    //   上界 `0x7FFE9000`）⇒ 必须在"桩 EA ⇒ lift_shim"之前认出来，否则会被当成普通桩 EA 而落到
+    //   `lift_shim` 的"桩 EA 不在注册表"响亮停上
     //   —— 那是**归因错**（缺的是合成 EA 的执行能力，不是 guest 的错）。
     // `Handled` ⇒ 调用方按 `cpu_.eip` 继续；`Stop` ⇒ `r.reason` 已写、本轮收口。
     enum class Pump : std::uint8_t { NotHandled, Handled, Stop };

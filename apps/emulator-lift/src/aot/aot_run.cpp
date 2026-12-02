@@ -860,7 +860,7 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
         //   ★ 顺序的真正理由：它们**不在派发表里**（是宿主合成的返回点，不是镜像里的代码），
         //     晚于 ③ 的查表就会落 `DecodeError`（`aot_run.cpp:800-814` 的响亮停）。
         //   ⛔ 旧注释写的「它们都落在桩页范围内」是**假的**：`0x7FFEF004/008/010/014` 全在桩页
-        //     上界 `0x7FFE8000` **之上**（桩页 = `[0x7FFE0000, 0x7FFE8000)`，`image.h:98-99`）；
+        //     上界 `0x7FFE9000` **之上**（桩页 = `[0x7FFE1000, 0x7FFE9000)`，`image.h` 的 `GuestLayout::shim_page`）；
         //     页内判定（`stub_off < stub_span`）对它们恒假 ⇒ 它们从来不是"桩 EA"。
         //   ★ P（P2 §3.1）：泵的三条**首判**在循环里内联（≈13 条），只有命中才进 `pumpSyntheticEas`
         //     （原函数一行不改）—— 旧形状每派发付一次 `bl` + 泵的 fast path ≈29 条。

@@ -213,7 +213,9 @@ constexpr std::uint32_t kIatRva0 = 0x10000u;  // ⇒ IAT 槽 EA = 0x00410000
 constexpr std::uint32_t kIatEa = kImageBase + kIatRva0;
 constexpr std::uint32_t kStubPage = 0x7FFE2000u;
 constexpr std::uint32_t kShimSlots = 1024u;   // ★ 不是 64：bind 还会给所有"已登记但没桩"的条目发 extras
-constexpr std::uint32_t kStackTop = 0x70000000u;
+// ★ 栈顶**跟随 `GuestLayout`**（不是合成夹具自己的地址）：本夹具走 `Machine::prepareStack()`，
+//   提交的就是生产栈区间；旧字面量 `0x70000000` 在栈下移后成了**未提交页**（写 [esp] 即 fault）。
+constexpr std::uint32_t kStackTop = lift::GuestLayout{}.stack_top;
 constexpr std::uint32_t kResumeEa = 0x00401456u;
 constexpr std::uint32_t kRewritten = 0x00401234u;
 // ★ M4：`PeekMessageA` 的出参缓冲（28 B = WinMessage 的 7 个 dword）+ 两个 hwnd。

@@ -46,8 +46,8 @@ constexpr std::uint32_t kErrResourceTypeNotFound = 1813u;
 constexpr const char* kVersion = "version";
 
 // `VerQueryValueA` 的字符串落点：**固定暂存页**（1 页）。
-// ★ 0x7FFF0000 在现有布局之外：桩页 ≤ 0x7FFE8000 · ddraw 设备页 0x7FFFC000 ·
-//   locale 暂存页 0x7FFFD000 · TEB/PEB/argv 0x7FFD0000..0x7FFD5000 · 栈顶 0x70000000。
+// ★ 0x7FFF0000 在现有布局之外：桩页 ≤ 0x7FFE9000 · ddraw 设备页 0x7FFFC000 ·
+//   locale 暂存页 0x7FFFD000 · TEB/PEB/argv 0x7FFD0000..0x7FFD5000 · 主栈顶 0x00130000。
 // ★ 为什么不用 guest 堆：纯档夹具没有初始化堆，而这里要的只是"一块确定的 guest 内存"
 //   （与 kernel32_string.cpp 的 locale 暂存页同一形态）；1 页足够放任何 VS_VERSIONINFO 字符串。
 constexpr std::uint32_t kAnsiScratchEa = 0x7FFF0000u;

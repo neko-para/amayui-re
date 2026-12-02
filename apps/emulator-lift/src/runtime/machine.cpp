@@ -475,11 +475,13 @@ bool Machine::loadAgercModule(const std::string& path, std::string* err) {
 
     std::uint32_t base = img.image_base;
     if (!fits(base)) {
-        // ★ 这是**预期内的重定位**（我们不打算改 guest 内存布局去消掉冲突）⇒ 属配置回声，不是告警：
-        //   默认 `--log-level warn` 静默；`--log-level info` / `-v` 时仍可查（⛔ 不删这个事实）。
+        // ★ 正常布局下这里**不该发生**（heap 已移开 `0x10000000`）⇒ 一旦打出来就是布局 bug 的回声；
+        //   仍按 Info 记（不是告警：行为不变、只是可查），默认 `--log-level warn` 静默、
+        //   `--log-level info` / `-v` 时可见（⛔ 不删这个事实）。
         logAt(LogLevel::Info, LogGeneral, "[lift] ",
-              "AGERC 的 ImageBase 0x%08X（+0x%X）与现有 guest 布局冲突 ⇒ 改用 0x%08X", img.image_base,
-              img.size_of_image, kFallbackBase);
+              "AGERC 的 ImageBase 0x%08X（+0x%X）与现有 guest 布局冲突 ⇒ 改用 0x%08X"
+              "（layout bug：heap 移开后 fallback 应永不触发）",
+              img.image_base, img.size_of_image, kFallbackBase);
         base = kFallbackBase;
         if (!fits(base)) {
             // ★ 基址写进文本（不写死字面量：它来自 `GuestLayout`，搬一次不该再漏一条旧地址）。

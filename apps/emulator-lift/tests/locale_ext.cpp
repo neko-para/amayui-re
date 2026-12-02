@@ -309,7 +309,7 @@ int main() {
     //
     // 判据（红了意味着什么）：
     //   ① 修前**必红**：铺进 guest 栈的续延桩 EA 是字面量 `0x7FFEF000`，它**在桩页之外**
-    //      （桩页 = `[0x7FFE0000, 0x7FFE8000)`）⇒ `byStubEa` 查不到 ⇒ 这一次 `EnumSystemLocalesA`
+    //      （桩页 = `[0x7FFE1000, 0x7FFE9000)`，`GuestLayout::shim_page`）⇒ `byStubEa` 查不到 ⇒ 这一次 `EnumSystemLocalesA`
     //      在任何 guest 可见动作之前 `Trap`（用户看到的那条"续延桩不可调用"）；
     //   ② 2 个 locale 的回调**都真的发生**（计数 = 2、记录 = 表序）——"真的被调用"不是"登记了就算"；
     //   ③ 停因**不是** `Trap`（`stop_kind != Trap`、`stop_why == nullptr`、`running` 仍为真）；

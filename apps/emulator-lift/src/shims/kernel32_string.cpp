@@ -700,7 +700,7 @@ void shimGetLocaleInfoA(X86& cpu, ShimCall& call) {
 //     解释器：`BlockCache::installShim(cont_ea, id)`（dispatcher 先查 shim 表，`x86.cpp`）；
 //     AOT   ：桩页内 + `byStubEa` 命中（`aot_run.cpp:729-731`）。
 // ★ 下面这个常量**只是历史 / 诊断用**：它曾经就是"续延桩地址"，但那是个**在桩页之外**的字面量
-//   （桩页 = `[0x7FFE0000, 0x7FFE8000)` = 0x2000 槽 × 4 字节，`image.h:98-99`）⇒ AOT 的识别集合
+//   （桩页 = `[0x7FFE1000, 0x7FFE9000)` = 0x2000 槽 × 4 字节，`image.h` 的 `GuestLayout::shim_page`）⇒ AOT 的识别集合
 //   永远不认它，只有解释器的块缓存认得。⛔ 不要再把它铺进 guest 栈。
 constexpr std::uint32_t kCallbackContinuationEa = 0x7FFEF000u;
 // locale 串的**固定**暂存页（1 页；不借 guest 堆 —— 那样纯档夹具还必须先初始化堆，
@@ -818,7 +818,7 @@ void shimEnumSystemLocalesA(X86& cpu, ShimCall& call) {
     //     AOT   ：识别集合 = 派发表 ∪ 桩页内 `byStubEa`（`aot_run.cpp:729-731`）⇒ 真桩 EA 命中。
     //   ⛔ 事实核查（这一段的历史必须留着，但结论要写对 —— 上一版把它写错了两处）：
     //     · 旧实现在这里铺的是**字面量** `0x7FFEF000`（`kCallbackContinuationEa`）。它**在桩页外**
-    //       （桩页 = `[0x7FFE0000, 0x7FFE8000)`，`image.h:98-99`）⇒ AOT 的识别集合永远不认它；
+    //       （桩页 = `[0x7FFE1000, 0x7FFE9000)`，`image.h` 的 `GuestLayout::shim_page`）⇒ AOT 的识别集合永远不认它；
     //       解释器能跑只因为 `installShim` 把那个字面量塞进了 `BlockCache`（`x86.cpp` 的
     //       `shim_blocks_`，dispatcher 先查这张表）⇒ "解释器能跑"**不等于**"这条路对"。
     //     · 这个 shim 由 `registerStringShims` 的 `s.add(...)` 登记：`add` 只置 `declared = true`、

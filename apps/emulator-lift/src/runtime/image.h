@@ -84,13 +84,30 @@ bool mapPeImage(GuestMemory& mem, const PeImage& img, std::string* err);
 //   `mapPeImage` 等价于 `mapPeImageAt(mem, img, img.image_base, err)`（旧行为不变）。
 bool mapPeImageAt(GuestMemory& mem, const PeImage& img, std::uint32_t base, std::string* err);
 
-// guest 的地址布局（README §2.6 的建议值，集中在结构里而不是散落成常量）
+// guest 的地址布局（README §2.6 的布局建议，集中在结构里而不是散落成常量）
+//
+// ★ 口径（2026-12-02 重排）：下面每个字段都分开写"真机参考"与"模型选择"。
+//   真机参考 = PE 头 / 公开文档 / 公开 trace 能给出的典型值；模型 = 本仓自定的区间 / 容量 / 排法。
+//   ⛔ 本仓**没有**真机地址读数（0 条）⇒ 一律不写"真机实测"。
+// ★ 引擎自己的 `VirtualAlloc` 随机窗 `0x30..0x4D`（`sub_414AC0`）是**真机用户态自由区**，不是禁区：
+//   本布局**不**为它让路（arena 仍压掉 `0x30..0x37` 是自定 arena 的后果，另有单评估）。
 struct GuestLayout {
-    std::uint32_t image_base = 0x00400000u;   // 实际从 PE 头取；这里只作缺省
-    std::uint32_t stack_top = 0x70000000u;    // 栈顶（向下增长）
-    std::uint32_t stack_size = 0x00100000u;   // 1 MiB 已提交
-    std::uint32_t stack_guard = 0x00001000u;  // 栈底再往下 1 页 guard（**不提交**）
-    std::uint32_t heap_base = 0x10000000u;
+    std::uint32_t image_base = 0x00400000u;   // 真机参考：PE 头 ImageBase；实际从 PE 头取，这里只作缺省
+    // ---- 主线程栈（真机参考：PE `SizeOfStackReserve` = 1 MiB、保留区 base `0x00030000`、ESP 典型 0x0012FFxx）----
+    // 真机保留区 = [0x00030000, 0x00130000)。模型：`stack_guard` 在保留区**下面**再留 1 页
+    //   ⇒ `GuestMemory` 区间 = [stack_top-size-guard, stack_top) = [0x0002F000, 0x00130000)。
+    //   TEB.StackBase = stack_top、TEB.StackLimit = stack_top-size = 0x00030000（与真机保留区下界
+    //   逐位一致）；guard 只影响提交 / 区间标注，不进 TEB 字段。
+    std::uint32_t stack_top = 0x00130000u;
+    std::uint32_t stack_size = 0x00100000u;   // 真机参考：1 MiB（PE SizeOfStackReserve）
+    std::uint32_t stack_guard = 0x00001000u;  // 模型：栈底再往下 1 页 guard（**不提交**）
+    // ---- 进程堆（真机参考：堆在低位、从下往上长；模型：一整段连续区间 + 128 MiB 容量）----
+    // 起点约束：① 必须在主镜像之上 —— 安装树 `AGE.EXE` 的 `SizeOfImage` = 0x26F000（末址 0x0066F000），
+    //   本仓实际执行的是拆壳件（末址 0x005C4000）⇒ 按更保守的 0x00670000 之上取；
+    //   ② 不得跨 AGERC.DLL 的 ImageBase 0x10000000 ⇒ 起点 + 0x08000000 ≤ 0x10000000。
+    // 取 `0x00800000`（整齐、离镜像有余量）⇒ [0x00800000, 0x08800000)。
+    // ★ 旧值 `0x10000000` 压在 AGERC 的 ImageBase 上，逼它换基址到 `0x40000000`（引擎窗里）⇒ 已改。
+    std::uint32_t heap_base = 0x00800000u;
     std::uint32_t heap_size = 0x08000000u;
     // ---- surface arena（纹理像素 / 后缓冲 / 深度；**独立**的 `GuestHeap`，不并进主堆）----
     // ★ 容量是**自定模型**，不是真机上限：真机 D3D9 能同时驻留多少像素由驱动 / 显存（以及
@@ -108,17 +125,25 @@ struct GuestLayout {
     std::uint32_t arena_base = 0x28000000u;
     std::uint32_t arena_size = 0x10000000u;  // 256 MiB ⇒ 上界 0x38000000
     // ---- AGERC.DLL 的 fallback base（PE 头里的 ImageBase 冲突时用它）----
-    // ★ 必须在 arena **之外**：arena 现在到 `0x38000000`，所以选 `0x40000000`（留 128 MiB 余量，
+    // ★ 真机参考：loader 尊重 PE 头里的 ImageBase（AGERC = `0x10000000`），放不下才按 `.reloc` 换基址。
+    // ★ 这是**宿主常量 / 安全网**：heap 已移开 `0x10000000`（见上）⇒ 正常布局下**永不触发**；
+    //   一旦触发就是布局 bug（说明 heap / arena / 栈 / 桩页 / bump 里又有东西占了 `0x10000000`；
+    //   日志会点名"layout bug"）。
+    // ★ 必须在 arena **之外**：arena 到 `0x38000000`，所以选 `0x40000000`（留 128 MiB 余量，
     //   也给 AGERC 的 `SizeOfImage`（实测 ≈0x1AC000）足够空间）。⛔ 不要挪回 `0x30000000`：那会落进
     //   arena ⇒ `loadAgercModule` 的 `fits()` 会拒 ⇒ **启动即响亮报错**（不是静默降级）。
-    // ★ 这是**宿主常量**：真机 loader 尊重 PE 头里的 ImageBase，我们把冲突的那一份换掉了 ⇒
-    //   只有"ImageBase 冲突时"的这条备选地址是自定的。两份消费者（`Machine::loadAgercModule` /
-    //   `AotHost::loadAgercModule`）都引用本字段；关系不变量由 CTest `region-layout` 钉住。
+    // ★ 两份消费者（`Machine::loadAgercModule` / `AotHost::loadAgercModule`）都引用本字段；
+    //   关系不变量由 CTest `region-layout` 钉住。
     std::uint32_t agerc_fallback_base = 0x40000000u;
     std::uint32_t teb_ea = 0x7FFD0000u;
     std::uint32_t peb_ea = 0x7FFD1000u;
     std::uint32_t tls_array_ea = 0x7FFD2000u;  // TEB+0x2C 指向它（64 个槽）
-    std::uint32_t shim_page = 0x7FFE0000u;     // 导入桩页（每个导入一个唯一地址）
+    // ---- 导入桩页（模型）：不占真机的 KUSER_SHARED_DATA ----
+    // ★ 真机参考：`0x7FFE0000` 是每进程固定映射的只读 OS 页（KUSER_SHARED_DATA）；真机
+    //   `0x7FFF0000..0x7FFFFFFF` 也不可访问。⇒ 桩页从 `0x7FFE1000` 起，`0x7FFE0000` 那一页留给 KUSER。
+    // ★ `0x2000` 槽 × 4 B = 32 KiB ⇒ [0x7FFE1000, 0x7FFE9000)（完全落在 `0x7FFF0000` 之下）。
+    // 本游戏 `.lst` 0 处直接读 `0x7FFE0000` ⇒ 今天没有可见后果。
+    std::uint32_t shim_page = 0x7FFE1000u;     // 导入桩页（每个导入一个唯一地址）
     std::uint32_t shim_slots = 0x2000u;        // 0x2000 = 8192 个槽（4 字节步进 = 32 KiB）
     std::uint32_t argv_block = 0x7FFD4000u;    // 命令行 / 环境块（CRT 启动读它）
     // ★ 音频 feeder（第二个 guest 线程）**自己的** TEB：真 Windows 每线程一个 TEB，`fs:[0]` 是
@@ -129,14 +154,17 @@ struct GuestLayout {
     //   0x7FFD4000 = argv、0x7FFD5000 = 纯档夹具 argv、0x7FFFC000 = ddraw device、0x7FFFD000 = locale。
     //   ⛔ 不要在别处再抄一份这个地址：布局常量只留这里。
     std::uint32_t feeder_teb = 0x7FFD6000u;
-    // ★ 音频 feeder 的**专用 guest 栈**（1 MiB，向下增长）：主栈在 `stack_top-size..stack_top`，
-    //   feeder 用**再下面**的 1 MiB（`0x6FD00000..0x6FE00000`），与主栈 guard 页相邻但不重叠。
+    // ★ 音频 feeder 的**专用 guest 栈**（1 MiB，向下增长）：
+    //   模型：放在主栈**之上**，并**保留与主栈顶 1 MiB 的间隔** `[0x00130000,0x00230000)`
+    //   （与改动前的隔离量一致：旧布局 feeder 顶 `0x6FE00000` vs 主栈底 `0x6FF00000` 也是 1 MiB）。
+    //   主栈 = [0x0002F000,0x00130000)（含 guard），feeder = [0x00230000,0x00330000)。
+    //   feeder 顶 `0x00330000` 仍在主镜像 `0x00400000` 之下（之间留 0xD0000 = 832 KiB）。
+    //   真机参考：第二个 1 MiB 栈会从低位再找一块空档（不像旧布局那样紧贴主栈下面排）。
     //   ★ 以前这个地址是 `audio.cpp` 里的字面量（`audio_stack_top_ = 0x6FE00000`）⇒ "feeder 从哪来"
     //     有两个答案，而 AGERC 选基址的冲突表（`AotHost::loadAgercModule` / `Machine::loadAgercModule`）
     //     也需要把这段算进"已用区间"。⇒ 搬进布局常量，**只留这一份**。
-    //   ★ 判据：`feeder_stack_top - feeder_stack_size == 0x6FD00000`，且
-    //     `feeder_stack_top <= stack_top - stack_size - stack_guard`（与主栈/guard 不重叠）。
-    std::uint32_t feeder_stack_top = 0x6FE00000u;
+    //   ★ 判据：`feeder_stack_bottom - stack_top >= 0x100000`（1 MiB 间隔，见上），且与主栈 / guard 不重叠。
+    std::uint32_t feeder_stack_top = 0x00330000u;
     std::uint32_t feeder_stack_size = 0x00100000u;  // 1 MiB（与主栈同尺寸）
 };
 

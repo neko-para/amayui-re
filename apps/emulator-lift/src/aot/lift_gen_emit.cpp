@@ -4678,8 +4678,9 @@ void FnEmit::emitCall(const Insn& in) {
     //   ★ 先读目标（`call [esp+x]` 依赖压栈前的 ESP；与 exec_control.cpp 同序），再压栈。
     //     B2′ 的唯一例外：命中 PE 导入槽的**纯绝对** `call [slot]` 在**压栈之后**由宿主读槽
     //     （`lift_shim_import`）⇒ 这里不发那次 load（省 3 条 IR 语句 + 一次访存）。
-    //     "压栈前读"与"压栈后读"的等价性：槽在镜像的节里、guest 栈顶是 0x70000000（`image.h`
-    //     的 `GuestLayout`）⇒ 槽不在栈区间，压栈写的是 `[esp-4]`，两者不可能相交（设计单 §1.6）。
+    //     "压栈前读"与"压栈后读"的等价性只依赖"槽与 guest 栈**不相交**"：槽在镜像的节里，
+    //     栈区间由 `GuestLayout` 给出（当前 = `[0x0002F000,0x00130000)`，镜像从 `0x00400000` 起）
+    //     ⇒ 压栈写的是 `[esp-4]`，与槽不可能相交（设计单 §1.6；⛔ 不依赖某个具体的栈顶数值）。
     if (op.kind != OpKind::Imm) {
         if (!structure_.enabled) {
             // `--no-s7`：回到 D55 之前的形状（目标 EA 交回 trampoline）

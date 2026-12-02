@@ -365,7 +365,9 @@ bool AotHost::loadAgercModule(const std::string& path, std::string* err) {
 
     std::uint32_t base = img.image_base;
     if (!fits(base)) {
-        std::fprintf(stderr, "[aot] AGERC 的 ImageBase %08X（+%X）与现有 guest 布局冲突 ⇒ 改用 %08X\n",
+        std::fprintf(stderr,
+                     "[aot] AGERC 的 ImageBase %08X（+%X）与现有 guest 布局冲突 ⇒ 改用 %08X"
+                     "（layout bug：heap 移开后 fallback 应永不触发）\n",
                      img.image_base, img.size_of_image, kFallbackBase);
         base = kFallbackBase;
         if (!fits(base)) {

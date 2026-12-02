@@ -166,8 +166,13 @@
     `madvise(DONTNEED)` / decommit；`VirtualProtect` = `mprotect`（可 no-op，记偏差）。
   - CRT：lifted 的 `malloc/new` 仍走 guest CRT → 最终落到上面的 `HeapAlloc`；若替换 CRT，
     则 shim 的 `malloc/free/new/delete` 也必须用同一个堆。
-- **布局（建议）**：image `0x00400000` 起；stack `0x70000000` 起（向下）；heap `0x10000000` 起；
-  TEB/PEB `0x7FFD0000` 起；IAT thunk 页单独一段。**整块 4 GB 预留、按需提交**；物理只占 touched 页。
+- **布局（建议）**：image `0x00400000` 起；stack `[0x0002F000,0x00130000)`（`stack_top = 0x00130000`，
+  向下；`TEB.StackLimit = 0x00030000`）；feeder 栈 `[0x00230000,0x00330000)`（与主栈顶保留 1 MiB 间隔）；
+  heap `0x00800000` 起（128 MiB ⇒ 不跨 AGERC.DLL 的 `0x10000000`）；arena `0x28000000` 起；
+  TEB/PEB `0x7FFD0000` 起；IAT thunk 页 `[0x7FFE1000,0x7FFE9000)`（`0x7FFE0000` 留给 KUSER_SHARED_DATA）。
+  **整块 4 GB 预留、按需提交**；物理只占 touched 页。
+  ★ 引擎 `sub_414AC0` 的随机窗 `0x30..0x4D` 是**真机自由区，不是禁区**：本布局不为它让路
+  （arena 压掉 `0x30..0x37` 是自定 arena 的后果，另有单评估）。
 - **对齐 / 清零**：`HeapAlloc` 8 字节、`VirtualAlloc` 64 KB；`HEAP_ZERO_MEMORY` / `LMEM_ZEROINIT` /
   `VirtualAlloc` 清零；`realloc` 保内容。`fs` 段基址指向 guest TEB（SEH / TLS 用）。
 - ⛔ guest 槽里不许出现宿主指针；⛔ 不把宿主 `malloc` 的返回值当 guest 地址。

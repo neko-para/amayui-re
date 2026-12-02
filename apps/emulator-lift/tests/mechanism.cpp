@@ -9,7 +9,7 @@
 //
 // ★ 为什么这些用例放在 bare 机器上：它们测的是**机制**，不需要游戏 / PE。
 //   真链路上 `Machine::prepare()` 的 `bind()` 会给 ShimRegistry 桩页；bare 夹具没有 bind，
-//   所以显式 `configureStubPage()` 给一页（`hPrepare` 的桩页是 0x7FFE0000，这里用 0x7FF80000 分开）。
+//   所以显式 `configureStubPage()` 给一页（`hPrepare` 用的 `GuestLayout::shim_page` 是 0x7FFE1000，这里用 0x7FF80000 分开）。
 //
 // ★ 本文件也顺带钉住 AGERC 的**新口径**（2026-11-04：真实 guest 模块；没有镜像 ⇒ 装不上）。
 //   "有镜像 ⇒ 同一 base / thunk / _GetInstance=base" 由 tests/agerc_module.cpp 覆盖。
