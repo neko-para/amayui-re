@@ -1004,6 +1004,57 @@ test('★ 锚点用 EA 不用行号：EA → 文件偏移由 PE 节表现算（�
 });
 
 /**
+ * ★ **PE32+ 的高 ImageBase（`0x140000000`）**：EA 是 64 位 VA，⛔ 不许先 `ea >>> 0` 再减 ImageBase。
+ *
+ * 为什么钉这条：x64 的 MSVC / clang-cl / lld PE 默认 `ImageBase=0x140000000`。旧写法
+ * `(ea >>> 0) - imageBase` 会得到负数 ⇒ `peMap` 恒 null ⇒ `tools/lib/package.mjs` 的 win 导入闭包
+ * **空着也算"算出来了"**，于是 win zip 不带任何第三方 DLL 且 exit 0（P0-1，独立复审 2026-12-03）。
+ * 同一份节表在 PE32 / `ImageBase=0x400000` 下必须仍给出**逐位相同**的旧结果。
+ */
+test('★ PE32+ 高 ImageBase：64 位 VA 先减基址再映射，32 位旧行为逐位不变', () => {
+  /** 合成一份单节 PE：`optSize` / `magic` / `imageBase` 由调用方给，其余固定 */
+  const makePe = ({ magic, optSize, imageBase, peAt = 0x80, section = { va: 0x1000, rawSize: 0x200, raw: 0x400 } }) => {
+    const buf = Buffer.alloc(0x1000);
+    buf.write('MZ', 0, 'latin1');
+    buf.writeUInt32LE(peAt, 0x3c);
+    buf.write('PE\0\0', peAt, 'latin1');
+    buf.writeUInt16LE(0x8664, peAt + 4); // Machine（不影响映射，只求形态像真的）
+    buf.writeUInt16LE(1, peAt + 6); // NumberOfSections
+    buf.writeUInt16LE(optSize, peAt + 20); // SizeOfOptionalHeader
+    const opt = peAt + 24;
+    buf.writeUInt16LE(magic, opt);
+    if (magic === 0x20b) buf.writeBigUInt64LE(BigInt(imageBase), opt + 24); // PE32+：ImageBase 是 u64
+    else buf.writeUInt32LE(imageBase, opt + 28); // PE32：ImageBase 是 u32
+    const table = opt + optSize;
+    buf.write('.text', table, 'latin1');
+    buf.writeUInt32LE(section.va, table + 12); // VirtualAddress（RVA）
+    buf.writeUInt32LE(section.rawSize, table + 16); // SizeOfRawData
+    buf.writeUInt32LE(section.raw, table + 20); // PointerToRawData
+    return buf;
+  };
+
+  // ── PE32+（0x20B）：ImageBase = 0x140000000（x64 默认），EA 是 64 位 VA ──
+  const pe32plus = makePe({ magic: 0x20b, optSize: 0xf0, imageBase: 0x140000000 });
+  assert.equal(peOffsetOf(pe32plus, 0x140001000), 0x400, '★ 高基址：节起点必须命中（旧写法这里恒 null）');
+  assert.equal(peOffsetOf(pe32plus, 0x140001010), 0x410);
+  assert.equal(peOffsetOf(pe32plus, 0x1400011ff), 0x5ff, '节内最后一字节');
+  assert.equal(peOffsetOf(pe32plus, 0x140001200), null, '节尾之后 ⇒ null');
+  assert.equal(peOffsetOf(pe32plus, 0x140000fff), null, '首节之前 ⇒ null');
+
+  // ── PE32（0x10B）：ImageBase = 0x400000 的旧结果必须逐位不变 ──
+  const pe32 = makePe({ magic: 0x10b, optSize: 0xe0, imageBase: 0x400000 });
+  assert.equal(peOffsetOf(pe32, 0x401000), 0x400, 'PE32 旧行为：0x401000 - 0x400000 = 0x1000');
+  assert.equal(peOffsetOf(pe32, 0x401010), 0x410);
+  assert.equal(peOffsetOf(pe32, 0x401200), null);
+
+  // ── ImageBase === 0 的兜底：EA 按 RVA 用（合成夹具 / 无基址头的形态）──
+  const peZero = makePe({ magic: 0x10b, optSize: 0xe0, imageBase: 0 });
+  assert.equal(peOffsetOf(peZero, 0x1000), 0x400, 'ImageBase=0 ⇒ 给的就是 RVA');
+  assert.equal(peOffsetOf(peZero, 0x1001), 0x401);
+  assert.equal(peOffsetOf(peZero, 0x1200), null);
+});
+
+/**
  * ★ **EA → 文件偏移只有一条路**（`peOffsetOf`）。
  *
  * 为什么要有这条：`--add` 的落盘前校验与 `validate` 的 #3/#4 都经 `resolveAnchor` → `peOffsetOf`。

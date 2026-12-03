@@ -315,7 +315,12 @@ export function peMap(buf, ea) {
   const nSections = buf.readUInt16LE(peAt + 6);
   const optSize = buf.readUInt16LE(peAt + 20);
   const imageBase = peImageBase(buf, peAt);
-  const rva = imageBase === 0 ? ea >>> 0 : (ea >>> 0) - imageBase;
+  // ★ 64 位安全（P0-1，2026-12-03 复审）：**先减 ImageBase、再截断**是错的 ——
+  //   PE32+ 的 ImageBase 是 `0x140000000`，`(ea >>> 0)` 会把 EA 截成低 32 位，
+  //   相减得负数 ⇒ 所有导入表 RVA 映射失败（`peMap` 返回 null，上游把空闭包当"已算出"）。
+  //   JS Number 对 < 2^53 精确，EA / ImageBase 都远小于它 ⇒ 直接做整数减；
+  //   `imageBase === 0` 的兜底保持**逐位不变**（把 ea 当 RVA，按 32 位截）。
+  const rva = imageBase === 0 ? (Number(ea) >>> 0) : (Number(ea) - imageBase);
   const table = peAt + 24 + optSize;
   for (let i = 0; i < nSections; i += 1) {
     const s = table + i * 40;
