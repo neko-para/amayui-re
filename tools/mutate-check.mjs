@@ -5541,6 +5541,25 @@ const MUTATIONS = [
       'module 求值的 op_limit 退回回调档（100k ≈ 2 ms）⇒ 正常的顶层建表被误杀；' +
       '只有 `plugin/module-load-big-table` 红（死循环那条在 100k 档也会被打断 ⇒ 不区分两档）',
   },
+  // ── 插件设置：读点又嵌了一份字面缺省（REQ-01M8S98VP1CK29T9GTG56X5EWY；2026-12-03）──────────
+  //   ★ 代表这一类错：读点不经过 `settingDefault(SETTINGS_SPEC, key, …)`，又手抄一份
+  //     `boolSetting(ctx, domain, "on", false)` ⇒ schema 的 `entries[k].default` 与代码 fallback
+  //     回到**两份真源**。它是**静默**的：页面按 schema 显示 10、插件按字面量 5 跑，没有日志、
+  //     没有报错；今天两者恰好相等 ⇒ 没有任何运行时症状。
+  //   ★ 判据 = `field-switch/static-contract` 的 `boolSetting(ctx, domain, "on", false` 禁令
+  //     （带前缀，修好的 `settingDefault(SETTINGS_SPEC, "on", false)` 不会被误判）。
+  {
+    file: 'apps/emulator-lift/scripts/plugins/field-point-visible.ts',
+    from: '        on: boolSetting(ctx, domain, "on", settingDefault(SETTINGS_SPEC, "on", false), { domainId: CONFIG_DOMAIN }),\n',
+    to: '        on: boolSetting(ctx, domain, "on", false, { domainId: CONFIG_DOMAIN }),\n',
+    guard: 'ctest:plugin-field-switch',
+    ctest: 'plugin-field-switch',
+    buildDir: 'apps/emulator-lift/out',
+    buildTarget: 'lift-plugin-field-switch',
+    what:
+      '`settingsFor` 的 `on` 读点又嵌了一份字面缺省（去掉 `settingDefault`）⇒ schema default 与代码 fallback ' +
+      '回到两份真源（页面 10 / 插件 5，静默）⇒ `field-switch/static-contract` 的带前缀禁令当场红',
+  },
 ];
 
 let mutationRunSeq = 0;

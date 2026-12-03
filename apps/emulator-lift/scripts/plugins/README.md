@@ -313,8 +313,11 @@ quickjs-ng 的 quickts E1 补丁（纯类型擦除），补丁口径见
   的 `on`/`diag` 每次 fire 重读；`types` 不在 schema 里 ⇒ 只读一次）。`live:"restart"` = 预配置。
 - ★ 与页面**同进程**才有热改：`--plugin hud --plugin field-point-visible`（HUD 与 Run 插件
   同进程、同一份 store）。跨进程（hud 写、另一个 run 进程读）改完要重启。
-- 新增一条可配置项：**先**在 owner 的 `registerPlugin({ settings }).entries` 里登记（页面据此画控件）
-  **再**在消费者读点用 `lib/settings.ts` 读它 —— 只登记不读 = 假开关，只读不登记 = 页面上改不到。
+- 新增一条可配置项：**先**在 owner 的 `SETTINGS_SPEC.entries` 里登记（= `registerPlugin({ settings })`
+  的声明，页面据此画控件），**再**在消费者读点用 `lib/settings.ts` 的
+  `settingDefault(SETTINGS_SPEC, key, …)` 取缺省 —— 只登记不读 = 假开关，只读不登记 = 页面上改不到。
+  ⛔ **不要手抄 `default` 字面量**（读点再写一份 fallback 就是第二份真源，会静默漂：页面显示 10、
+  插件按 5 跑）。
 
 - 域自动创建、不注册、可共享；域 id = `^[A-Za-z0-9._-]{1,64}$`；域 id 与 key 都拒
   `__proto__` / `prototype` / `constructor`。未知顶层键 / 未知域内键**保留**（前向兼容）。

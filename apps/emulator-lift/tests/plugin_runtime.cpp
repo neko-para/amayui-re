@@ -1610,6 +1610,48 @@ void caseSettingsNoAppData() {
 }
 
 // =====================================================================================
+// 本单（REQ-01M8S98VP1CK29T9GTG56X5EWY）· 读点缺省 = schema default（**只有一份真源**）
+//
+// 判据（红了意味着什么）：插件读值传的 fallback 与它自报的 `entries[k].default` 漂了 ——
+//   设置页按 schema 显示 10、插件按 5 跑，两边都不报错（静默 S3）。
+//   夹具 `settings-default.js`：schema `n.default=10` / `b.default=true`，读点传 tripwire
+//   `5` / `false` ⇒ 读点没走 `settingDefault` 时 start 里的断言当场 fail。
+// ★ 装配照生产：`attachAppData` / `attachConfig` 在 `initFromFiles` **之前**（`loadWithConfig`），
+//   之后 `syncSettingsSchema()` 写盘，再 `pump()`（= `startAll`）。
+// ★ 这里还要证明"写侧真的落盘了"：否则夹具读回 `settings.schema` 时拿到 undefined，对照是空转。
+// =====================================================================================
+void caseSettingsDefault() {
+    lift_test::g_current_case = "plugin/settings-default";
+    Fixture f;
+    LIFT_CHECK(f.mem_ok && f.win_ok);
+    if (!f.mem_ok || !f.win_ok) return;
+    ScopedTempDir appdata;
+    LIFT_CHECK(appdata.make("lift-plugin-settings-default"));
+    if (appdata.path.empty()) return;
+    const bool loaded = f.loadWithConfig("settings-default.js", hostPathText(appdata.path));
+    LIFT_CHECK(loaded);
+    if (!loaded) {
+        std::fprintf(stderr, "  load error: %s\n", f.load_error.c_str());
+        return;
+    }
+    f.host->syncSettingsSchema();
+    f.pump();
+    dumpFail(f);
+    LIFT_CHECK(!f.host->failed());
+    LIFT_CHECK(f.host->done());
+    LIFT_CHECK(f.host->finished());
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.host->finishCode()), 0);
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.host->callbacks()), 1);
+
+    const fs::path file = appdata.path / "plugin-config.json";
+    std::string after;
+    LIFT_CHECK(readHostFile(hostPathText(file), &after));
+    LIFT_CHECK(after.find("settings.schema") != std::string::npos);
+    LIFT_CHECK(after.find("test.settings-default") != std::string::npos);
+    std::printf("  [%s] %s\n", lift_test::g_current_case, runState(*f.host).c_str());
+}
+
+// =====================================================================================
 // module 求值预算（REQ-01M8S9QVBJMZKH91JCPTYWWWJN）
 //   · `plugin/module-load-budget`    ：顶层 `for(;;)` ⇒ **有限墙钟内**以"装载失败"返回，
 //                                        err 点名 entry（`module-spin.js`）与 `module 求值超出预算`，
@@ -5087,6 +5129,8 @@ int main() {
     caseSettingsNormalize();
     caseSettingsSchemaOwnerRewrite();
     caseSettingsNoAppData();
+    // ---- REQ-01M8S98VP1CK29T9GTG56X5EWY：读点缺省 = schema default（一份真源）----
+    caseSettingsDefault();
     // ---- module 求值预算（REQ-01M8S9QVBJMZKH91JCPTYWWWJN）：顶层死循环 / 正常大表 ----
     caseModuleLoadBudget();
     caseModuleLoadBigTable();

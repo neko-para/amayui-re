@@ -120,7 +120,7 @@ import {
     hex,
     readIntGlobal,
 } from "./lib/guest-globals.ts";
-import { boolSetting, openConfigDomain } from "./settings.ts";
+import { boolSetting, openConfigDomain, settingDefault } from "./settings.ts";
 import {
     DRAWOBJ_ENTRY_HI,
     DRAWOBJ_ENTRY_LO,
@@ -143,8 +143,8 @@ const CONFIG_DOMAIN = "field.point-visible";
  * 设置 schema：**module 顶层**声明，宿主在装载期（⛔ 不调 `start`）归一后写进保留域
  * `settings.schema`。设置页据此画 `on` / `diag` 两个控件。
  *
- * ★ 提成模块常量（而不是内联在 `plugin` 对象里）是为下一个单（`settings-default`）留读点：
- *   `default` 与代码 fallback 的两份真源在那一单收敛；本单只搬声明、读值逻辑一行不动。
+ * ★ `default` 是**唯一的缺省真源**：读点用 `settingDefault(SETTINGS_SPEC, key, …)` 取它
+ *   （⛔ 不要再手抄字面量）—— 设置页与本插件因此永远看同一个值。
  */
 const SETTINGS_SPEC: SettingsSpec = {
     domain: CONFIG_DOMAIN,
@@ -235,6 +235,8 @@ let typesCache: number[] | null = null;
  * 本次 fire 的设置：**config > `--plugin-param` 的扁平视图 > 默认**（优先级只看"给没给"，`0` / `false` 也算给了）。
  *
  * ★ `on` / `diag` **每次 fire 重读** = D3 的 live 读点：设置页 `set` 之后下一次位置订阅就生效。
+ * ★ 缺省 = `SETTINGS_SPEC.entries[key].default`，经 `settingDefault(...)` 取（⛔ 不手抄字面量）：
+ *   schema 与代码 fallback 是同一份，改声明就同时改了两边。
  * ★ `types` 只在第一次读（start）：它**不在**本期 schema 里，页面改不到；要暴露它时必须
  *   把这一行一起搬进下面的逐 fire 读。
  * ★ 旧配置里的 `static` / `slot` / `hold` / `poll` **不在这里出现**：它们被**无害忽略**。
@@ -250,9 +252,9 @@ function settingsFor(ctx: RunCtx): Settings {
             : parseTypes(ctx.params["types"]);
     }
     return {
-        on: boolSetting(ctx, domain, "on", false, { domainId: CONFIG_DOMAIN }),
+        on: boolSetting(ctx, domain, "on", settingDefault(SETTINGS_SPEC, "on", false), { domainId: CONFIG_DOMAIN }),
         types: typesCache,
-        diag: boolSetting(ctx, domain, "diag", false, { domainId: CONFIG_DOMAIN }),
+        diag: boolSetting(ctx, domain, "diag", settingDefault(SETTINGS_SPEC, "diag", false), { domainId: CONFIG_DOMAIN }),
     };
 }
 

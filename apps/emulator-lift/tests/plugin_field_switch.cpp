@@ -168,6 +168,13 @@ int main(int argc, char** argv) {
     LIFT_CHECK(code.find("poll") == std::string::npos);
     // 日志前缀是外部可判面（下面 ② 与文档都按它抓）。
     LIFT_CHECK(source.find("field-points:") != std::string::npos);
+    // ★ 插件设置的**缺省只有一份**：schema 的 `entries[k].default`（宿主写进 `settings.schema`）。
+    //   读点必须经 `settingDefault(...)` 取它；⛔ 不许手抄 `boolSetting(ctx, domain, "on", false)`。
+    //   ★ 判据串**必须带 `boolSetting(ctx, domain, ` 前缀**：修好的读点里也含 `"on", false`
+    //     （= `settingDefault(SETTINGS_SPEC, "on", false)` 的兜底），裸查 `"on", false` 会假红。
+    LIFT_CHECK(code.find("settingDefault(") != std::string::npos);
+    LIFT_CHECK(code.find("boolSetting(ctx, domain, \"on\", false") == std::string::npos);
+    LIFT_CHECK(code.find("boolSetting(ctx, domain, \"diag\", false") == std::string::npos);
     const std::size_t forbidden_tokens = sizeof(kForbiddenOutput) / sizeof(kForbiddenOutput[0]) + 12;
     std::printf("plugin-field-switch: static checks done（source=%zu B / code=%zu B / %zu 个禁令 token；"
                 "failures=%d）\n",

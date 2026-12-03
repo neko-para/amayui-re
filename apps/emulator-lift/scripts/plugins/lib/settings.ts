@@ -27,7 +27,7 @@
 // ⛔ 本文件不 import `scripts/ui/` 的任何东西（两个 JS 上下文互不 import）；⛔ 不用 `JSON` / `Date` /
 //   `RegExp`（沙箱没有）；⛔ 不写裸 `0x…` 字面量（`tools/test/script-map.test.mjs` 扫 `lib/`）。
 
-import type { ConfigDomain, RunCtx } from "@amayui/lift-plugin";
+import type { ConfigDomain, RunCtx, SettingsSpec } from "@amayui/lift-plugin";
 
 /**
  * 设置注册表所在的**保留域**（D1）。
@@ -90,6 +90,36 @@ function rangeText(min: number, max: number): string {
     return "[" + min + "," + max + "]";
 }
 
+
+/**
+ * 取一条设置项的**声明缺省**（`registerPlugin({ settings }).entries[key].default`）。
+ *
+ * ★ 为什么有这条（REQ-01M8S98VP1CK29T9GTG56X5EWY）：schema 的 `default`（宿主写进保留域
+ *   `settings.schema`，设置页据此画初值 / 改不到时的基数）与代码读点的 fallback 必须是**同一份**。
+ *   读点手写 `boolSetting(ctx, domain, "on", false)` 就是手抄了第二份，可以静默漂
+ *   （页面显示 10、插件实际用 5）。⇒ 读点一律写成 `settingDefault(SPEC, key, 兜底)`。
+ *
+ * ★ **纯函数**：只读传入的声明对象，**永不抛错**，不碰 `ctx` / 宿主 / 日志（读点每次 fire 都会调）。
+ *   两条硬化与设置页同侧（`scripts/ui/settings-page.js` 的 `entryDefaultBool` / `entryDefaultNumber`）：
+ *   · `type === "bool"` 但 `default` 不是 boolean ⇒ 返回 `fallback`；
+ *   · `type === "number"` 但 `default` 不是有限 number ⇒ 返回 `fallback`。
+ *   其它形状（今天的类型只有 bool / number）原样交回 —— 调用点的 `T` 必须与 `entry.type` 对齐。
+ *
+ * @param spec 插件自报的 settings 声明（通常是模块级常量）。
+ * @param key 设置项 key（`spec.entries` 的键）。
+ * @param fallback 没登记 / 没给 `default` / 值类型不匹配时的兜底。
+ */
+export function settingDefault<T>(spec: SettingsSpec, key: string, fallback: T): T {
+    // `noUncheckedIndexedAccess` 不在发行插件这档 ⇒ 显式标成可空，下面的 `undefined` 判据才有意义。
+    const entry: SettingsSpec["entries"][string] | undefined = spec.entries[key];
+    if (entry === undefined || entry.default === undefined) return fallback;
+    const value = entry.default;
+    if (entry.type === "bool" && typeof value !== "boolean") return fallback;
+    if (entry.type === "number" && (typeof value !== "number" || !Number.isFinite(value))) {
+        return fallback;
+    }
+    return value as T;
+}
 
 /** `intSetting` 的选项。 */
 export interface IntSettingOptions {
