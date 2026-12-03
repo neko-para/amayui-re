@@ -5523,6 +5523,24 @@ const MUTATIONS = [
       '的 `SetRenderTarget(0,out) ⇒ S_OK` 当场红（`D3DERR_INVALIDCALL`）；CreateRenderTarget 本身仍答 S_OK，' +
       '所以这是"看返回值发现不了"的静默绑不上',
   },
+  // ── 插件 module 求值预算（2026-12-03 / REQ-01M8S9QVBJMZKH91JCPTYWWWJN）──────────────
+  //   ★ 代表这一类错：module 窗口**照抄回调预算**（`kCallbackOpLimit` = 100k ≈ 2 ms）。
+  //     它是**静默**的：顶层死循环那条仍然会红（反正都会被打断），但"正常建表"的插件在装载期
+  //     被误杀 ⇒ 用户看到的是"这个插件装不上"，而不是"预算设错了"。
+  //   ★ 判据 = `plugin/module-load-big-table`（20 万条纯 JS 建表必须成功）；死循环那条
+  //     `plugin/module-load-budget` 不区分 2 ms 与 2 s，所以红点必须在 big-table。
+  {
+    file: 'apps/emulator-lift/src/ui/script_quickjs.cpp',
+    from: 'constexpr std::uint32_t kModuleLoadOpLimit = 100\'000\'000u;',
+    to: 'constexpr std::uint32_t kModuleLoadOpLimit = lift::plugin::kCallbackOpLimit;  // 变异：module 复用回调档',
+    guard: 'ctest:plugin-runtime',
+    ctest: 'plugin-runtime',
+    buildDir: 'apps/emulator-lift/out',
+    buildTarget: 'lift-plugin-runtime',
+    what:
+      'module 求值的 op_limit 退回回调档（100k ≈ 2 ms）⇒ 正常的顶层建表被误杀；' +
+      '只有 `plugin/module-load-big-table` 红（死循环那条在 100k 档也会被打断 ⇒ 不区分两档）',
+  },
 ];
 
 let mutationRunSeq = 0;

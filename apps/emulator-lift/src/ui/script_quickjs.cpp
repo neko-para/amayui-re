@@ -116,6 +116,14 @@ constexpr int kMaxPendingJobs = 100000;
 // 引擎每 `JS_INTERRUPT_COUNTER_INIT` 条字节码调一次回调（0.18.0 `quickjs.c:558`，值仍是 10000）；
 // op_limit 以它为步长。
 constexpr std::uint64_t kOpcodesPerInterrupt = 10000;
+// **module 求值**的预算（REQ-01M8S9QVBJMZKH91JCPTYWWWJN）：每个 entry 一份窗口，比回调宽得多 ——
+// 插件 module 顶层 legitimately 要建表，⛔ 不复用回调的 2 ms / 100k。
+// · 墙钟 2 s 是主判据（native builtin 只烧时间、几乎不烧字节码，中断回调看不出来）；
+// · op_limit 1 亿条是确定性兜底（按仓库自己的 2 ms ↔ 100k 口径 ≈ 同一量级的一对）；
+// · 两者与回调预算**同一套字段**（`deadline_ns` / `op_limit`），中断回调一行不改 ——
+//   module 窗口里 `cpu_deadline_ns` 恒 0，所以"哪把钟非 0 判哪把"不会与回调混淆。
+constexpr std::uint64_t kModuleLoadDeadlineNs = 2'000'000'000ull;
+constexpr std::uint32_t kModuleLoadOpLimit = 100'000'000u;
 
 std::uint64_t steadyNowNs() {
     const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -6659,9 +6667,76 @@ std::unique_ptr<ScriptRuntime> makeQuickJsRuntime() { return std::make_unique<Qu
 // =======================================================================================
 namespace {
 
+// module 求值窗口（REQ-01M8S9QVBJMZKH91JCPTYWWWJN）：**每个 entry 一份**，进入时 arm、离开时
+// **无条件**恢复外层的预算字段（成功 / 失败都走析构）。形状照 `pumpImpl` 的保存-恢复。
+// ★ 为什么必须显式保存-恢复：`op_limit` 在 `call()` 出口并**不**清回 0（下一个入口总会重设）——
+//   装载期设了忘了还原不会有任何症状，也正因如此才不能靠"下一个入口碰巧重设"。
+// ★ `cpu_deadline_ns = 0`：module 窗口用**墙钟**（`deadline_ns`）+ 字节码计数，⛔ 不混回调的 CPU 钟。
+//   今天 `evalPluginModule` 不会嵌套调用；将来若嵌套，这层保存-恢复就是结构保证。
+struct ModuleEvalBudget {
+    Impl& impl;
+    std::uint64_t prev_deadline_ns;
+    std::uint64_t prev_cpu_deadline_ns;
+    std::uint32_t prev_op_limit;
+    std::uint64_t prev_ops;
+    bool prev_overran;
+    std::uint64_t prev_paused_ns;
+
+    explicit ModuleEvalBudget(Impl& i)
+        : impl(i),
+          prev_deadline_ns(i.deadline_ns),
+          prev_cpu_deadline_ns(i.cpu_deadline_ns),
+          prev_op_limit(i.op_limit),
+          prev_ops(i.ops),
+          prev_overran(i.overran),
+          prev_paused_ns(i.paused_ns) {
+        impl.deadline_ns = steadyNowNs() + kModuleLoadDeadlineNs;
+        impl.cpu_deadline_ns = 0;
+        impl.op_limit = kModuleLoadOpLimit;
+        impl.ops = 0;
+        impl.overran = false;
+        impl.paused_ns = 0;
+    }
+
+    ~ModuleEvalBudget() {
+        impl.deadline_ns = prev_deadline_ns;
+        impl.cpu_deadline_ns = prev_cpu_deadline_ns;
+        impl.op_limit = prev_op_limit;
+        impl.ops = prev_ops;
+        impl.overran = prev_overran;
+        impl.paused_ns = prev_paused_ns;
+    }
+
+    ModuleEvalBudget(const ModuleEvalBudget&) = delete;
+    ModuleEvalBudget& operator=(const ModuleEvalBudget&) = delete;
+
+    // 解析阶段 QJS **不轮询中断**（`js_poll_interrupts` 只在字节码循环与少数内建里）⇒
+    // 这些显式检查点是墙钟唯一能"事后判失败"的地方。
+    bool wallExpired() const {
+        return impl.deadline_ns != 0 && steadyNowNs() >= impl.deadline_ns;
+    }
+};
+
 // 求值一个 module（编译 → resolve → 求值 → drain → 查 rejection）。`path` 必须已归一化。
 bool evalPluginModule(Impl& impl, const PluginSource& source, std::string* err) {
     JSContext* ctx = impl.ctx;
+    // ★ module 求值的独立预算（每 entry 2 s / 1 亿条）；析构时恢复外层字段。
+    ModuleEvalBudget budget(impl);
+    // 预算失败的错误行：**entry 路径 + 固定 marker**。中断路径保留 QJS 的
+    // `<path>: interrupted\n<stack>`，只在后面补一行 marker；显式墙钟检查点没有异常可取，
+    // 直接构造完整一句。⛔ 只在 `overran` / 显式检查点命中时调用（插件自己的异常不许误标）。
+    const std::string budget_reason =
+        source.path + ": plugin module 求值超出预算（deadline / op_limit）⇒ 已中断（装载失败）";
+    const auto mark_budget_failure = [&budget_reason, &source](std::string* out, bool with_detail) {
+        if (out == nullptr) return;
+        if (!with_detail || out->empty()) {
+            *out = budget_reason;
+            return;
+        }
+        // 详情可能来自 `impl.origin`（多 entry 时不一定是本 entry）⇒ 保证 entry 路径出现在 err 里。
+        if (out->find(source.path) == std::string::npos) *out = source.path + ": " + *out;
+        *out += "\n(" + budget_reason + ")";
+    };
     Value module_value(ctx, JS_Eval(ctx, source.source.c_str(), source.source.size(), source.path.c_str(),
                                     JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY | tsFlags(source.path)));
     if (module_value.isException()) {
@@ -6675,21 +6750,39 @@ bool evalPluginModule(Impl& impl, const PluginSource& source, std::string* err) 
         module_value.take();  // module 值不能 FreeValue
         return false;
     }
+    // ★ 显式墙钟检查点 ①（紧跟 `JS_ResolveModule`）：QJS 的**解析 / 解析 import 图**阶段不轮询
+    //   中断（`js_poll_interrupts` 只在字节码循环与少数内建里）⇒ 超长解析可能跑过 2 s 而中断
+    //   回调一次都不来。这里事后判失败（不能中途打断）。module 值只能 `take()` 漏掉。
+    if (budget.wallExpired()) {
+        mark_budget_failure(err, false);
+        module_value.take();
+        return false;
+    }
     Value eval_ret(ctx, JS_EvalFunction(ctx, module_value.take()));
     if (eval_ret.isException()) {
         qjs::takeException(ctx, source.path, err);
         appendModuleErrorAt(impl, err);
+        // ★ 只有本窗口真的被预算打断（`overran`）才贴"预算"标签：插件自己先干 1.5 s 再
+        //   `throw` 这类异常，⛔ 不许被误标成超预算。
+        if (impl.overran) mark_budget_failure(err, true);
         return false;
     }
     std::string drain_err;
     if (!drainPendingJobs(impl, &drain_err)) {
-        if (err != nullptr) *err = drain_err.empty() ? (source.path + ": 插件求值失败") : drain_err;
+        if (err != nullptr) {
+            *err = drain_err.empty() ? (source.path + ": 插件求值失败") : drain_err;
+            // drain 里的中断（microtask 忙等）同样属于 module 求值窗口 ⇒ 同样贴预算标签。
+            if (impl.overran) mark_budget_failure(err, true);
+        }
         return false;
     }
     const JSPromiseStateEnum promise_state = JS_PromiseState(ctx, eval_ret.raw());
     if (promise_state == JS_PROMISE_REJECTED) {
         Value reason(ctx, JS_PromiseResult(ctx, eval_ret.raw()));
         formatThrownValue(ctx, source.path, reason.raw(), err);
+        // ★ module 求值被打断时，QJS 把 `interrupted` 作为 **module promise 的 reject reason**
+        //   （不是同步异常）⇒ 这里同样只在 `overran` 时贴预算标签；插件自己的 rejection 不误标。
+        if (impl.overran) mark_budget_failure(err, true);
         return false;
     }
     if (promise_state == JS_PROMISE_PENDING) {
@@ -6697,6 +6790,12 @@ bool evalPluginModule(Impl& impl, const PluginSource& source, std::string* err) 
             *err = source.path +
                    ": 插件顶层 await 没有可执行的异步来源（module 求值未完成；回调必须同步）";
         }
+        return false;
+    }
+    // ★ 显式墙钟检查点 ②（drain / promise 检查之后、成功返回之前）：兜住"求值 + drain 都跑完
+    //   但整段已经超了 2 s"的形态（例如只调 native builtin、字节码不到一次中断）。
+    if (budget.wallExpired()) {
+        mark_budget_failure(err, false);
         return false;
     }
     return true;

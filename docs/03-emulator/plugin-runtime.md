@@ -1214,6 +1214,13 @@ cd apps/emulator-lift && ./out/emulator-lift-aot --exe ../../corpus/assets/age/A
   ① 新链让 e2e 每次都走第二道确认（分支选择变了）；② 那条回调在旧链上本来也在 2 ms 边缘。
   ⇒ **2026-11-21 起按新口径收口**：2 ms 不再罩 ctx 构造 / 收集 / 装载（缺陷单
   `REQ-01M7VVDV69MJXRHNDGR50H7VHC`）；⛔ 不据此删日志，也⛔ 不把 deadline 放宽当修法。
+- **module 求值是另一档**（2026-12-03，`REQ-01M8S9QVBJMZKH91JCPTYWWWJN`）：**每个 entry** 的
+  module 求值独立一份 **2 s 墙钟 + 1 亿条字节码**（`script_quickjs.cpp` 的
+  `kModuleLoadDeadlineNs` / `kModuleLoadOpLimit`），**不是** 2 ms 那档，⛔ 不复用 `kCallbackOpLimit`。
+  墙钟是主判据（native builtin 只烧时间、几乎不烧字节码，中断回调看不出来）；`JS_ResolveModule`
+  之后与 drain / promise 检查之后各有一个**显式墙钟检查点**（QJS 的解析阶段不轮询中断）。
+  超了 ⇒ **装载失败**：err 点名 entry 路径 + `module 求值超出预算`，多插件装载整体 **exit 2**
+  （§4.18 的失败面不变）。预算数字写死，⛔ 不做 per-plugin / env / CLI 旋钮。
 - **owner**：模块实例 = owner；`done/fail`/卸载 ⇒ `releaseOwner`；不残留按住。
 - **trace**：`ctx.log` + runner `trigger:`/`intent:`；不要求 plan DSL 图元。
 

@@ -11,6 +11,10 @@
 //                                            对象 ⇒ **装载失败并点名**；`start` **可单独存在**
 //                                            （S2b：v2 用 ctx.task / ctx.once 驱动）；`onTrigger`
 //                                            单独存在 ⇒ 装载失败（没有 start 就永远没人调它）。
+//   · `plugin/module-load-budget`         ：**module 求值**有独立预算（REQ-01M8S9QVBJMZKH91JCPTYWWWJN）：
+//                                            顶层 `for(;;)` ⇒ 有限墙钟内装载失败，err 点名 entry +
+//                                            `module 求值超出预算`，⛔ 不是"没有调用 registerPlugin"。
+//   · `plugin/module-load-big-table`      ：顶层正常建 ~20 万条的表 ⇒ 装载成功（预算别太紧）。
 //   · `plugin/ts-module`（S1b）           ：入口 `.ts` 经 `initFromFile`（路径形式）+ `lib/helper.ts`
 //                                            运行期 import（宿主按扩展名加 `JS_EVAL_FLAG_TYPESCRIPT`）；
 //                                            click 坐标 = helper 的**运行期**导出（⛔ 不是"没报错"）。
@@ -1316,6 +1320,71 @@ void caseModuleContract() {
         Fixture f;
         LIFT_CHECK(!f.load("does-not-exist.js"));
     }
+}
+
+// =====================================================================================
+// module 求值预算（REQ-01M8S9QVBJMZKH91JCPTYWWWJN）
+//   · `plugin/module-load-budget`    ：顶层 `for(;;)` ⇒ **有限墙钟内**以"装载失败"返回，
+//                                        err 点名 entry（`module-spin.js`）与 `module 求值超出预算`，
+//                                        而且**不是**"没有调用 registerPlugin"（错因不许错报）。
+//   · `plugin/module-load-big-table` ：顶层正常建 ~20 万条的表 ⇒ 必须装载成功（预算别太紧；
+//                                        误设成回调档 100k 时这条红）。
+// ★ `plugin-runtime` 是**单个 exe 顺序跑全部 case**、没有 case 过滤 / 单 case 超时 ⇒
+//   死循环那条自带看门狗：8 s 内没返回就打印 + `_Exit(1)`。看门狗**只观察**（atomic + 打印），
+//   ⛔ 不碰 QJS —— QuickJS 不是线程安全的。
+// =====================================================================================
+void caseModuleLoadBudget() {
+    // 修前（module 预算未落）：装载永不返回 ⇒ 8 s 后看门狗 `_Exit(1)`，CTest 红。
+    // 修后：有限墙钟内返回 false（2 s 墙钟或 1 亿条 op_limit 先命中），下面五条断言全绿。
+    lift_test::g_current_case = "plugin/module-load-budget";
+    {
+        std::atomic<bool> done{false};
+        std::thread watchdog([&done]() {
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+            while (!done.load(std::memory_order_acquire)) {
+                if (std::chrono::steady_clock::now() >= deadline) {
+                    std::fprintf(
+                        stderr,
+                        "FAIL [plugin/module-load-budget] module 求值 8 s 未返回（装载期死循环）\n");
+                    std::fflush(stderr);
+                    std::_Exit(1);
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+        });
+        const auto t0 = std::chrono::steady_clock::now();
+        Fixture f;
+        const bool loaded = f.load("module-spin.js");
+        done.store(true, std::memory_order_release);
+        watchdog.join();
+        const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    std::chrono::steady_clock::now() - t0)
+                                    .count();
+        // 装载期失败 ⇒ 没有脚本对象（与 `plugin/module-missing-file` 同形）。
+        LIFT_CHECK(!loaded);
+        LIFT_CHECK(f.host->script() == nullptr);
+        LIFT_CHECK(f.load_error.find("module-spin.js") != std::string::npos);
+        LIFT_CHECK(f.load_error.find("module 求值超出预算") != std::string::npos);
+        // ★ 错因不许错报：顶层死循环永远走不到 `registerPlugin`，但那**不是**失败原因。
+        LIFT_CHECK(f.load_error.find("没有调用 registerPlugin") == std::string::npos);
+        std::printf("  [%s] load_error=%s elapsed_ms=%lld\n", lift_test::g_current_case,
+                    f.load_error.c_str(), static_cast<long long>(elapsed_ms));
+    }
+}
+
+void caseModuleLoadBigTable() {
+    lift_test::g_current_case = "plugin/module-load-big-table";
+    Fixture f;
+    const auto t0 = std::chrono::steady_clock::now();
+    const bool loaded = f.load("module-table.js");
+    const auto elapsed_ms =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0)
+            .count();
+    LIFT_CHECK(loaded);
+    if (!loaded) std::fprintf(stderr, "  load error: %s\n", f.load_error.c_str());
+    LIFT_CHECK(f.host->script() != nullptr);
+    std::printf("  [%s] loaded=%d elapsed_ms=%lld\n", lift_test::g_current_case, loaded ? 1 : 0,
+                static_cast<long long>(elapsed_ms));
 }
 
 // =====================================================================================
@@ -4724,6 +4793,9 @@ int main() {
         LIFT_SKIP("缺宿主字体 Amayui-CN_cnjp.ttf（LIFT_HOST_FONT_PATH / corpus/assets/fonts）");
     }
     caseModuleContract();
+    // ---- module 求值预算（REQ-01M8S9QVBJMZKH91JCPTYWWWJN）：顶层死循环 / 正常大表 ----
+    caseModuleLoadBudget();
+    caseModuleLoadBigTable();
     // ---- S1b：`.ts` 直读（宿主按扩展名加 `JS_EVAL_FLAG_TYPESCRIPT`）----
     caseTsModule();
     // ---- S1b：扩展名判据 ASCII 大小写不敏感（`.TS` / `.MTS`）----
