@@ -282,6 +282,128 @@ void caseControlResumeStaleEvents() {
 }
 
 // =====================================================================================
+// ★ SC2060 · 关窗**只投递**、宿主永不停机（真 SDL 队列 + `SDL_PushEvent`）
+//
+// 现场（`.tmp/close-sc2060/analysis.md`）：X 的第一站是宿主 `requestClose()`；它投一条合成 guest
+// `WM_CLOSE(0,0)`，过去还起一个 **3 present 帧 / 500 ms** 的看门狗 ⇒ 到点 `requestStop()` +
+// 代 guest 造 `WM_QUIT`。guest 的消息泵按引擎自己的节奏跑（EA `0x004123F6`），常常还没轮到这条
+// 消息，run 就被宿主收掉 ⇒ 引擎的 `_ShowDialog(3)` 二次确认框永远不出现。
+//
+// 合同（红了意味着什么）：
+//   ① 新鲜关窗 ⇒ 队列里**恰好一条** `WM_CLOSE(0,0)`、目标是 guest 主窗口；宿主
+//      `stopRequested()==false`、不代造 `WM_QUIT`、不冒充控制层原因；
+//   ② 之后连跑 **30 个 present 帧**仍不停（改前第 3 帧就 `grace-expired` ⇒ 这条必红）；
+//   ③ 同一次关窗在途 ⇒ 第二条 close 事件被去重（⛔ 不叠第二个确认框）；
+//   ④ `cancelCloseRequest()`（AGERC 答 2/0）只清去重位 ⇒ 下一次 X 仍能投出第二条。
+// =====================================================================================
+struct CloseFixture {
+    lift::SdlWindow win;
+    lift::WindowManager wm;
+    Fx f;
+    std::uint32_t hwnd = 0;
+
+    bool open(std::string* err) {
+        if (!make(f, 64, 48, format32(0))) return false;
+        wm.registerClass("close-no-stop", 0, 0);
+        hwnd = wm.createWindow("close-no-stop", 0, 0, 0, 0, 1280, 720, 0);
+        if (hwnd == 0) return false;
+        lift::SdlWindowOptions opt;
+        opt.title = "close no-stop";
+        opt.driver_list = "software";
+        opt.hidden = true;
+        win.setCaptureForTest(true);
+        if (!win.init(opt, err)) return false;
+        win.attachWindowManager(&wm);
+        return true;
+    }
+
+    bool pushClose() {
+        SDL_Event ev{};
+        ev.type = SDL_EVENT_WINDOW_CLOSE_REQUESTED;
+        ev.window.windowID = win.windowIdForTest();
+        return SDL_PushEvent(&ev);
+    }
+};
+
+void caseClosePostsWmCloseNoStop() {
+    ::lift_test::g_current_case = "present-window/close-posts-wm-close-no-stop";
+
+    CloseFixture fx;
+    std::string err;
+    if (!fx.open(&err)) {
+        std::fprintf(stderr, "close 用例窗口 init 失败（dummy+software 是机械守卫）：%s\n", err.c_str());
+        LIFT_CHECK(false);
+        return;
+    }
+
+    LIFT_CHECK(fx.pushClose());
+    fx.win.pumpHostEvents();
+    // ① 恰好一条 WM_CLOSE(0,0)，目标是 guest 主窗口。
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(fx.wm.queueSize()), 1);
+    lift::WinMessage m;
+    LIFT_CHECK(fx.wm.peek(&m, false));
+    LIFT_CHECK_EQ_U32(m.message, 0x0010u);
+    LIFT_CHECK_EQ_U32(m.wparam, 0u);  // wParam=0 ⇒ 引擎走二次确认
+    LIFT_CHECK_EQ_U32(m.lparam, 0u);
+    LIFT_CHECK_EQ_U32(m.hwnd, fx.hwnd);
+    // ② 宿主不置停、不代造 WM_QUIT、不冒充控制层原因。
+    LIFT_CHECK(!fx.win.stopRequested());
+    LIFT_CHECK(!fx.wm.quitPosted());
+    LIFT_CHECK(fx.win.controlStopReason() == nullptr);
+
+    // ③ 同一次关窗在途 ⇒ 第二条 close 事件被去重（队列仍是那一条）。
+    LIFT_CHECK(fx.pushClose());
+    fx.win.pumpHostEvents();
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(fx.wm.queueSize()), 1);
+
+    // ④ 撤掉请求后再点一次 X ⇒ 仍能投出第二条（去重位被正确清掉）。
+    fx.win.cancelCloseRequest();
+    LIFT_CHECK(fx.pushClose());
+    fx.win.pumpHostEvents();
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(fx.wm.queueSize()), 2);
+    LIFT_CHECK(!fx.win.stopRequested());
+    LIFT_CHECK(!fx.wm.quitPosted());
+    fx.win.shutdown();
+}
+
+void caseCloseNoStopAfterThirtyFrames() {
+    ::lift_test::g_current_case = "present-window/close-no-stop-after-30-frames";
+
+    CloseFixture fx;
+    std::string err;
+    if (!fx.open(&err)) {
+        std::fprintf(stderr, "close 用例窗口 init 失败（dummy+software 是机械守卫）：%s\n", err.c_str());
+        LIFT_CHECK(false);
+        return;
+    }
+
+    LIFT_CHECK(fx.pushClose());
+    fx.win.pumpHostEvents();
+    lift::WinMessage m;
+    LIFT_CHECK(fx.wm.peek(&m, true));  // 取走：证明 WM_CLOSE 真的进了 guest 队列
+    LIFT_CHECK_EQ_U32(m.message, 0x0010u);
+
+    // ★ 30 个 present 帧里 guest **一条消息都不派发**（最坏形状：消息泵一直没轮到）。
+    //   宿主必须一直等 guest，⛔ 不许按帧数 / 墙钟替 guest 决定停机。
+    for (int frame = 1; frame <= 30; ++frame) {
+        LIFT_CHECK(fx.win.submitFrame(fx.f.arena, *fx.f.s, &err));
+        ++lift_test::g_checks;
+        if (fx.win.stopRequested() || fx.wm.quitPosted()) {
+            lift_test::failf(__FILE__, __LINE__,
+                             "第 %d 个 present 帧之后宿主停机了（stop=%d quitPosted=%d）"
+                             "—— X 只许投递 WM_CLOSE，停不停由 guest 决定",
+                             frame, fx.win.stopRequested() ? 1 : 0, fx.wm.quitPosted() ? 1 : 0);
+            break;
+        }
+    }
+    LIFT_CHECK(!fx.win.stopRequested());
+    LIFT_CHECK(!fx.wm.quitPosted());
+    LIFT_CHECK(fx.wm.windowCount() == 1);   // guest 窗口还在（宿主没有拆它）
+    LIFT_CHECK(fx.wm.primaryWindow() == fx.hwnd);
+    fx.win.shutdown();
+}
+
+// =====================================================================================
 // HUD 面板几何（D4：面板**贴左 + 垂直居中**）—— 取样点只能从**面板自己**的矩形来
 //
 // ★ 为什么不再取画布原点：D4（2026-11-25 父级裁决）后面板 `x = 0`、`y = round((720 - panelH)/2)`
@@ -650,7 +772,9 @@ int main(int argc, char** argv) {
         win.shutdown();
     }
 
-    // ---- P3：SDL 事件 → guest Win32 消息（键鼠 / 滚轮 / 关窗宽限）----
+    // ---- P3：SDL 事件 → guest Win32 消息（键鼠 / 滚轮 / 关窗投递）----
+    //   关窗看门狗已于 2026-12-04 删除：宿主只投递 WM_CLOSE，停机由 guest 决定
+    //   （见 `docs/03-emulator/host-pump.md` §6）。
     {
         Fx f;
         LIFT_CHECK(make(f, 64, 48, format32(0)));
@@ -740,21 +864,23 @@ int main(int argc, char** argv) {
         take(0x0202u);
         LIFT_CHECK(!wm.keyDown(0x01u));
 
-        // 关窗先发 WM_CLOSE；两帧宽限后才 stopRequested（guest 有机会自己确认）。
+        // ★ SC2060：关窗**只投递**（宿主不倒计时停机）。
+        //   判据：投出 `WM_CLOSE(0)` 之后连跑 3 个 present 帧，`stopRequested()` 必须一直为假、
+        //   宿主也不能代 guest 造 `WM_QUIT`（改前第 3 帧就 `grace-expired`）。
+        //   ★ 30 帧的完整判据见 `present-window/close-no-stop-after-30-frames`。
         e = SDL_Event{};
         e.type = SDL_EVENT_WINDOW_CLOSE_REQUESTED;
         e.window.windowID = wid;
         LIFT_CHECK(SDL_PushEvent(&e));
         win.pumpHostEvents();
-        take(0x0010u);
-        LIFT_CHECK(!win.stopRequested());
-        LIFT_CHECK(win.submitFrame(f.arena, *f.s, &err));
-        LIFT_CHECK(!win.stopRequested());
-        LIFT_CHECK(win.submitFrame(f.arena, *f.s, &err));
-        LIFT_CHECK(!win.stopRequested());
-        LIFT_CHECK(win.submitFrame(f.arena, *f.s, &err));
-        LIFT_CHECK(win.stopRequested());
-        LIFT_CHECK(wm.quitPosted());
+        const lift::WinMessage close_msg = take(0x0010u);
+        LIFT_CHECK_EQ_U32(close_msg.wparam, 0u);  // wParam=0 ⇒ 引擎走二次确认
+        LIFT_CHECK_EQ_U32(close_msg.hwnd, hwnd);
+        for (int frame = 0; frame < 3; ++frame) {
+            LIFT_CHECK(win.submitFrame(f.arena, *f.s, &err));
+            LIFT_CHECK(!win.stopRequested());
+            LIFT_CHECK(!wm.quitPosted());
+        }
         win.shutdown();
     }
 
@@ -1128,6 +1254,9 @@ int main(int argc, char** argv) {
         if (!caseOverlayCanvasComposition(gpu, &skip_why)) LIFT_SKIP(skip_why.c_str());
     }
     caseControlResumeStaleEvents();
+    // ★ SC2060：关窗只投递、永不停机（判据见这两段 case 上方的注释块）。
+    caseClosePostsWmCloseNoStop();
+    caseCloseNoStopAfterThirtyFrames();
     return lift_test::finish("present-window");
 }
 

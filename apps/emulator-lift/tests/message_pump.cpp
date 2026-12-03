@@ -11,6 +11,11 @@
 //   ④ `message-pump-stop/dispatch-no-pump`：`DispatchMessageA` **不泵**宿主事件（负向守卫）。
 //   ⑤ `message-pump-stop/host-stop-reason`：观察点写 `X86::host_stop_reason`
 //      （只装 `controlStopReason()`；普通关窗靠 `stop_why` 的指针识别）。
+//   ⑥ `message-pump/guest-destroy-stops`（★ SC2060）：**停机只能来自 guest 的关窗链** ——
+//      guest `DestroyWindowA` → shim 同步发 `WM_DESTROY` → guest WndProc 里 `PostQuitMessageA(0)`
+//      → `GetMessageA` 拿到 `WM_QUIT` 返回 0（**不 abort**）→ guest 自己 `ExitProcess(0)` ⇒ `Stopped`。
+//      判据：全程宿主 `stopRequested()` 为假、`stop_why` / `host_stop_reason` 都不被写（⛔ 宿主
+//      不许替 guest 决定停机）。红 ⇒ 又出现了"用户点 X ⇒ 无提示直接退出"的宿主抢跑。
 //
 // ★ 夹具的**关键设计**（`design-review.md` §1.3）：`Machine::run` 的**块边界泵保留**（它是退役
 //   解释器夹具，`present-window` P3 依赖它），而那个泵也会读 `presenter_.stopRequested()`。
@@ -210,6 +215,118 @@ int main() {
                 LIFT_CHECK(std::strcmp(h.f.m.cpu().host_stop_reason, "window-closed") == 0);
             }
             stopTriple(h, "host-stop-reason");
+        }
+    }
+
+    // ---- ⑥ SC2060：停机只能来自 guest 的关窗链（DestroyWindow → WM_DESTROY → PostQuit → 退出）----
+    //   ★ 为什么这条必须在（`.tmp/close-sc2060/analysis.md`）：宿主过去对 X 有一条 3 帧 / 500 ms
+    //     的看门狗，它会在 guest 的消息泵轮到 `WM_CLOSE` 之前 `requestStop()` + 代造 `WM_QUIT`
+    //     ⇒ 引擎的 `_ShowDialog(3)` 二次确认框永远不出现。删掉看门狗之后，**唯一**的停机理必须是
+    //     guest 自己的关窗链。本条用**一次 run** 把那条链从头走到尾（与引擎同形：窗口由 guest 的
+    //     `CreateWindowExA` 建、WndProc 是 guest 代码）：
+    //       RegisterClassExA → CreateWindowExA → DestroyWindowA（同步 WM_DESTROY ⇒ PostQuitMessageA）
+    //       → GetMessageA 拿到 WM_QUIT（返回 0，**不 abort**）→ guest 自己 ExitProcess(0) ⇒ Stopped。
+    //   判据：上面每一步都发生过（WndProc 看到的消息 = WM_DESTROY；窗口真的没了；exit_code=0），
+    //     且**没有**任何宿主 stop 参与（`stop_why` / `host_stop_reason` 保持 nullptr、
+    //     `stop_kind == None`、假 sink 的 stop 从未被置位）。
+    {
+        g_current_case = "message-pump/guest-destroy-stops";
+        Harness h;
+        const bool ok = h.setup();
+        LIFT_CHECK(ok);
+        if (ok) {
+            lift::registerProcessShims(h.f.m.shims());
+            const std::uint32_t reg_stub = h.f.use("user32", "RegisterClassExA");
+            const std::uint32_t create_stub = h.f.use("user32", "CreateWindowExA");
+            const std::uint32_t destroy_stub = h.f.use("user32", "DestroyWindow");
+            const std::uint32_t quit_stub = h.f.use("user32", "PostQuitMessage");
+            const std::uint32_t exit_stub = h.f.use("kernel32", "ExitProcess");
+            LIFT_CHECK_NE_U32(reg_stub, 0u);
+            LIFT_CHECK_NE_U32(create_stub, 0u);
+            LIFT_CHECK_NE_U32(destroy_stub, 0u);
+            LIFT_CHECK_NE_U32(quit_stub, 0u);
+            LIFT_CHECK_NE_U32(exit_stub, 0u);
+
+            const std::uint32_t proc_ea = lift_fixture::kCodeBase + 0x800u;
+            const std::uint32_t seen_slot = h.f.zeroData(4);   // WndProc 最近看到的消息
+            const std::uint32_t hwnd_slot = h.f.zeroData(8);   // [+0]=hwnd，[+4]=GetMessageA 返回值
+            const std::uint32_t msg_ea = h.f.zeroData(28);
+            const std::uint32_t cls_ea = h.f.zeroData(0x30);   // WNDCLASSEXA
+            const std::uint32_t cls_name = h.f.cstr("WinnerClose2060");
+            const std::uint32_t title = h.f.cstr("close");
+            // WNDCLASSEXA.lpfnWndProc = +8、lpszClassName = +40（与 tests/user32_window.cpp 同一布局）。
+            h.f.m.mem().wr32(cls_ea + 8u, proc_ea);
+            h.f.m.mem().wr32(cls_ea + 40u, cls_name);
+
+            // guest WndProc：记录 msg；WM_DESTROY(2) ⇒ PostQuitMessage(0)；return 0（ret 16）。
+            lift_fixture::Asm proc2(proc_ea);
+            proc2.u8(0x8B); proc2.u8(0x44); proc2.u8(0x24); proc2.u8(0x08);  // mov eax,[esp+8]
+            proc2.u8(0xA3); proc2.u32(seen_slot);                            // mov [seen_slot],eax
+            proc2.u8(0x83); proc2.u8(0xF8); proc2.u8(0x02);                  // cmp eax,2
+            proc2.u8(0x75); proc2.u8(0x07);                                  // jne +7
+            proc2.u8(0x6A); proc2.u8(0x00);                                  // push 0
+            proc2.callRel(quit_stub);                                        // call PostQuitMessage
+            proc2.u8(0x31); proc2.u8(0xC0);                                  // xor eax,eax
+            proc2.retImm16(16);
+            std::string err;
+            LIFT_CHECK(h.f.m.placeCode(proc_ea, proc2.b.data(), proc2.b.size(), &err));
+
+            // 一次 run 走完整条链。
+            lift_fixture::Asm a;
+            a.pushImm(cls_ea);                       // RegisterClassExA(&class)
+            a.callRel(reg_stub);
+            // CreateWindowExA：stdcall 逆序压栈（lpParam … exstyle）。
+            a.pushImm(0);                            // lpParam
+            a.pushImm(0);                            // hInstance
+            a.pushImm(0);                            // hMenu
+            a.pushImm(0);                            // parent
+            a.pushImm(480);                          // h
+            a.pushImm(640);                          // w
+            a.pushImm(0);                            // y
+            a.pushImm(0);                            // x
+            a.pushImm(0x00C00000u);                  // style（WS_CAPTION：客户区不会缩成 0）
+            a.pushImm(title);
+            a.pushImm(cls_name);
+            a.pushImm(0);                            // exstyle
+            a.callRel(create_stub);
+            a.u8(0xA3); a.u32(hwnd_slot);            // mov [hwnd_slot],eax
+            // DestroyWindowA(hwnd) ⇒ shim 同步发 WM_DESTROY ⇒ guest WndProc 里 PostQuitMessage。
+            a.u8(0xA1); a.u32(hwnd_slot);            // mov eax,[hwnd_slot]
+            a.u8(0x50);                              // push eax
+            a.callRel(destroy_stub);
+            // GetMessageA(&msg, 0, 0, 0)：队尾的 WM_QUIT ⇒ 返回 0（**不 abort**）。
+            a.pushImm(0);                            // wMsgFilterMax
+            a.pushImm(0);                            // wMsgFilterMin
+            a.pushImm(0);                            // hWnd
+            a.pushImm(msg_ea);                       // lpMsg
+            a.callRel(h.get_stub);
+            a.u8(0xA3); a.u32(hwnd_slot + 4u);       // 随手记下 GetMessageA 的返回值（=0）
+            // guest 自己退出主循环（引擎 Command_Exit 那一跳）。
+            a.pushImm(0);
+            a.callRel(exit_stub);
+            a.ret();
+            LIFT_CHECK(h.f.m.placeCode(lift_fixture::kCodeBase, a.b.data(), a.b.size(), &err));
+            h.f.rearmStack();
+            h.f.m.cpu().eip = lift_fixture::kCodeBase;
+            lift::RunOptions opt;
+            opt.until_ea = kSentinel;
+            opt.max_insns = 512;
+            const lift::RunResult r = h.f.m.run(opt);
+
+            // ① 收口 = guest 自己 ExitProcess ⇒ Stopped（**不是**宿主 stop）。
+            LIFT_CHECK(r.reason == lift::StopReason::Stopped);
+            LIFT_CHECK(r.ok());
+            LIFT_CHECK(r.detail.find("ExitProcess") != std::string::npos);
+            LIFT_CHECK(h.f.m.cpu().shim.exit_code == 0u);
+            LIFT_CHECK(h.f.m.cpu().stop_why == nullptr);
+            LIFT_CHECK(h.f.m.cpu().host_stop_reason == nullptr);
+            LIFT_CHECK(h.f.m.cpu().stop_kind == lift::HostStopKind::None);
+            LIFT_CHECK(!h.sink->stop);
+            // ② 链上的每一步都真的发生过。
+            LIFT_CHECK(h.f.m.cpu().windows->find(h.f.m.mem().rd32(hwnd_slot)) == nullptr);  // 窗口没了
+            LIFT_CHECK(h.f.m.cpu().windows->windowCount() == 0);
+            LIFT_CHECK_EQ_U32(h.f.m.mem().rd32(seen_slot), 2u);  // WndProc 最后看到 WM_DESTROY
+            LIFT_CHECK_EQ_U32(h.f.m.mem().rd32(hwnd_slot + 4u), 0u);  // GetMessageA 返回 0（WM_QUIT）
         }
     }
 

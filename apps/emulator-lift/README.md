@@ -361,8 +361,8 @@ root script 的 `0x130` 因而读到 0、不执行 `call-script 5262`（LOGO）�
 - `--close-confirm ask`（缺省）：窗口档弹系统框；Esc/X = **0（キャンセル）**。
 - `--close-confirm exit|title|cancel`：**不弹框**，直接返回 1/2/0（`exit` 与 2026-11-12 之前的行为一致）。
 - 无窗口 / headless / feeder / 系统框起不来 ⇒ 返回 1（今天的行为）+ 一行 warn。
-- 结果 **2/0** 会撤掉宿主那次关窗请求（清 `close_pending`/宽限/deadline ⇒ 窗口留着）；
-  结果 **1** 保留（guest 自己走关窗；宽限只作兜底）。
+- 结果 **2/0** 会撤掉宿主那次关窗请求的**去重位**（`cancelCloseRequest()` 只清 `close_pending` ⇒ 窗口留着、
+  下一次 X / ESC 还能再投一条 `WM_CLOSE`）；结果 **1** 保留（guest 自己走关窗链）。宿主没有"到点强停"这回事。
 - 自动化：`InputScript` 的 `close_window` 宿主动作可像点 X 一样请求关窗（**机器内/夹具**；
   `--input-script` 的 CLI 入口已退役）；
   三臂（`--close-confirm exit|title|cancel`）的复现命令见 `docs/03-emulator/observations.md`
@@ -439,7 +439,10 @@ root script 的 `0x130` 因而读到 0、不执行 `call-script 5262`（LOGO）�
   见 `docs/03-emulator/design-notes.md` 的 L3-cursor-warp-01。⚠ 打开它 = 游戏会把你的光标抢走
   （引擎本身就有"每帧钉光标"的用法），这是这个开关的定义，不是缺陷。调试：`LIFT_TRACE_INPUT=1`
   打印每个 SDL 鼠标 motion 的窗口坐标与换算后的 guest 坐标。
-  关窗（或 ESC）先发 `WM_CLOSE`，宽限 3 帧 / 500ms 后 `StopReason::Stopped`（`detail="present: 窗口关闭"`）。
+  关窗（或 ESC）宿主**只投一条** guest `WM_CLOSE(0)`；停不停由 guest 决定（它自己的二次确认 → `DestroyWindow`
+  → `WM_DESTROY` → `PostQuitMessage` → 引擎自己收口）⇒ 正常结局、`stop : stopped`。宿主侧只剩 `no-guest-window` /
+  `sdl-quit` / `control-paused-close` 三条会置宿主停（那时才有 `stop_why="present: 窗口关闭"`）；
+  时限 / 帧数看门狗**没有**（口径见 `docs/03-emulator/host-pump.md` §6）。
   headless 没有事件源时，空队列 `GetMessageA` 仍按旧语义 abort。看画面用 `--present window` / `--max-frames`；
   `--bench + window` 的 MIPS 含 SDL 上传/呈现开销，不是解释器绝对吞吐。
 - `--present-screenshot-frame N`：只回读第 N 个 Present（0/缺省 = 每帧都写）。配合 `--max-frames N`

@@ -3535,6 +3535,37 @@ const MUTATIONS = [
       '而不是 1920×1080（scale-window-follows-frame 的 ww/wh 与 960×720 四条断言红）',
   },
 
+  // ── 关窗看门狗**已删除**（2026-12-04 裁决：宿主只投递 `WM_CLOSE`，停不停由 guest 决定；
+  //    见 `docs/03-emulator/host-pump.md` §6）──
+  //   ★ 守卫 = `tests/present_window.cpp` 的 `present-window/close-no-stop-after-30-frames`
+  //     与 `close-posts-wm-close-no-stop`：变异把**按帧**看门狗加回 `submitFrame` 开头。
+  //   ★ 为什么是这个形态：这正是被裁决删除的**原缺陷**（"投 `WM_CLOSE` 后 3 帧就停"），
+  //     ⛔ 不是人造破坏；按**帧**而不是按墙钟，是因为 `present-window` 走 dummy/software，
+  //     帧是唯一确定的时钟（墙钟倒计时在测试里本来就不可判定）。
+  {
+    file: 'apps/emulator-lift/src/runtime/present_sdl.cpp',
+    from:
+      'bool SdlWindow::submitFrame(const SurfaceArena& arena, const GuestSurface& surface, std::string* err) {\n' +
+      '    if (impl_->device_lost) {',
+    to:
+      'bool SdlWindow::submitFrame(const SurfaceArena& arena, const GuestSurface& surface, std::string* err) {\n' +
+      '    // [变异] 按帧加回关窗看门狗：guest 3 帧还没走完关窗链 ⇒ 宿主抢停（原缺陷形态）\n' +
+      '    static int close_frames_left = 3;\n' +
+      '    if (!impl_->close_pending) {\n' +
+      '        close_frames_left = 3;\n' +
+      '    } else if (--close_frames_left == 0) {\n' +
+      '        impl_->requestStop("grace-expired");\n' +
+      '    }\n' +
+      '    if (impl_->device_lost) {',
+    guard: 'ctest:present-window',
+    ctest: 'present-window',
+    buildDir: 'apps/emulator-lift/out',
+    buildTarget: 'lift-present-window',
+    what:
+      '关窗看门狗按帧加回（3 帧后 `requestStop("grace-expired")`）⇒ 宿主抢在 guest 之前收 run ⇒ ' +
+      '`close-no-stop-after-30-frames` 的"30 帧内每帧 !stopRequested()"与 `close-posts-wm-close-no-stop` 当场红',
+  },
+
   // ── 窗口报告文本化（`REQ-01M7QF01A00F9946DX0GPH23JQ` 切片 1；守卫 = `tests/window_prof.cpp`）──
   //   ★ 代表"抽函数时漏掉一段"这一类静默失效：`endWindow()` 的文本现在只有一份实现
   //     （`formatWindowReportText`），少打一行 ⇒ 金样逐字节断言 + 段落闭合断言同时点名。

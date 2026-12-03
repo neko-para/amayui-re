@@ -53,7 +53,7 @@
 | 2 | 失效句柄 ⇒ 打印诊断 + `abort`（Win32 是失败返回 + `ERROR_INVALID_HANDLE`） | 返回错误码会被引擎当正常路径吞掉，症状转移到很远的地方 | 玩家：不会带着错状态继续跑坏存档 | `runtime/handles.cpp:138` |
 | 3 | `WaitForSingleObject` 未 signaled 且 `dwMilliseconds != 0` ⇒ **进程级硬错**（Win32 是阻塞） | 单线程 guest 里真阻塞会死锁；返回 `WAIT_TIMEOUT` 又会给出 `INFINITE` 下不可能的值 | 排障的人：卡住的调用点被点名，而不是永远挂着 | `shims/kernel32_sync.cpp:706-712`（用户 2026-11-04 裁决） |
 | 4 | `MsgWaitForMultipleObjects` 的 `INFINITE` / 需等对象 ⇒ 硬错 | 同 #3 | 同上 | `shims/user32_input.cpp:279-343` |
-| 5 | `DefWindowProcA(WM_CLOSE)` **不销毁窗口**（真机会 `DestroyWindow`） | 本线只有主窗口，销毁与退出由宿主/present 侧统一管（`WM_CLOSE` 后宽限 3 帧再停） | 开发：关窗时序只有一处 | `shims/user32_window.cpp:90`、`README.md` §4.2 |
+| 5 | `DefWindowProcA(WM_CLOSE)` **不销毁窗口**（真机会 `DestroyWindow`） | 本线只有主窗口，且关窗**要不要退由 guest 的 WndProc 决定**：宿主只投一条 `WM_CLOSE(0)`，不代发 `WM_DESTROY` / 不代造 `WM_QUIT`（口径见 `docs/03-emulator/host-pump.md` §6） | 开发：关窗时序只有一处（在 guest 自己那条链上） | `shims/user32_window.cpp:90`、`README.md` §4.2 |
 | 6 | `PeekMessageA` 的 `hwnd` / `min`·`max` 过滤**不匹配也取走** | 单窗口简化：留在队列里会死循环 | 开发：不会因为一条过滤不掉的消息挂死 | `shims/user32_window.cpp:558-568` |
 | 7 | `GetAsyncKeyState` 的**低字节**（"自上次查询后按过"）未建模，只给 `0x8000`/0 | 引擎只读最高位；建低字节就得维护"每次查询后清"的状态机 | 维护的人：少一份易错状态 | `shims/user32_window.cpp:480` |
 | 8 | `CreateThread` 的 **guest 服务线程**是**伪线程**：只发线程句柄，**不执行 start routine**。**音频 feeder 是例外**：`AudioEngine` 在真宿主线程上执行 `sub_4B6C30`（mixer 也是真线程） | guest 调度仍以主线程为主；音频 feeder 与 winmm 定时器回调是两条**受约束**的宿主执行流（后者受设计 v2 §1.7 的 C1–C4）；没有 TSO 全局软模拟 | 玩家：可复现；开发：只有音频这条窄路径有跨线程契约（单令牌 + 每槽 CS） | `apps/emulator-lift/README.md` §2.5 |

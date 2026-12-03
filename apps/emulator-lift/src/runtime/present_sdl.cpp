@@ -91,10 +91,11 @@ bool hasDriver(const std::string& list, const char* name) {
 
 // ---- SDL → Win32 消息（P3 输入泵）----
 // ★ 输入消息 / 鼠标键位 / WM_* 常量在 `runtime/input.h`（**唯一一份**：SDL 与注入脚本共用）。
-//   本文件只保留 SDL 平台特有的映射（SDL_Keycode → VK）与关窗宽限。
+//   本文件只保留 SDL 平台特有的映射（SDL_Keycode → VK）。
+// ★ **关窗只投递、永不停机**（SC2060）：宿主把 X 翻译成一条 guest `WM_CLOSE(0)`，之后要不要退
+//   由 guest 的 WndProc 决定（引擎会同步弹 `_ShowDialog(3)` 二次确认）。⛔ 宿主不再按帧数 /
+//   墙钟倒计时 `requestStop` —— 那会在 guest 的消息泵轮到这条消息之前把 run 收掉，确认框永不出现。
 constexpr std::uint32_t kWmClose = 0x0010u;
-constexpr int kCloseGraceFrames = 3;
-constexpr std::uint64_t kCloseGraceNs = 500ull * 1000ull * 1000ull;
 
 std::uint32_t vkFromSdlKey(SDL_Keycode key) {
     if (key >= SDLK_A && key <= SDLK_Z) return 0x41u + static_cast<std::uint32_t>(key - SDLK_A);
@@ -212,13 +213,13 @@ struct SdlWindow::Impl : public UiInputRouter {
     int raster_tex_w = 0;
     int raster_tex_h = 0;
     frame_blit::HostPixelFormat raster_tex_fmt = frame_blit::HostPixelFormat::Unsupported;
-    // P3：guest 消息泵 / 键鼠状态 / 关窗宽限
+    // P3：guest 消息泵 / 键鼠状态
     // ★ 键电平 / 按钮位图 / 虚拟光标**不在**这里：它们只在 `WindowManager`（唯一状态源），
     //   本类只把 SDL 事件翻译过去（`runtime/input.h`）。⛔ 不要再加一份 `mouse_buttons`。
     WindowManager* windows = nullptr;
+    // ★ **一次关窗请求在途**（只作去重：同一次关窗不投第二条 `WM_CLOSE`）。
+    //   ⛔ 它**不是**停机计划：没有帧计数、没有截止时间 —— 关窗后停不停由 guest 决定。
     bool close_pending = false;
-    int close_frames_left = 0;
-    std::uint64_t close_deadline_ns = 0;
     // ★ 控制层 resume 的**陈旧事件闸门**（S4）：恢复时刻（`SDL_GetTicksNS`）；0 = 没启用。
     //   判据 / 纯映射在 `runtime/present.h` 的 `classifyStaleEvent`（SDL-free，pure CTest 也测它）。
     std::uint64_t stale_input_before_ns = 0;
@@ -339,15 +340,15 @@ struct SdlWindow::Impl : public UiInputRouter {
     void releaseRetiredOverlayTextures();
 
     void postMessage(std::uint32_t message, std::uint32_t wparam, std::uint32_t lparam);
-    // ★ `why` 是"这次为什么收 run"的**唯一指纹**（info 档一行）：`sdl-quit` / `grace-expired` /
-    //   `close-deadline` / `no-guest-window`。⛔ 默认档（warn）不打印，别把普通游玩弄吵。
+    // ★ `why` 是"这次为什么收 run"的**唯一指纹**（info 档一行）：`sdl-quit` / `no-guest-window` /
+    //   `control-paused-close`。⛔ 默认档（warn）不打印，别把普通游玩弄吵。
+    //   ★ 关窗**不在**这张表里：用户点 X 不产生宿主 stop（停机只能由 guest 的关窗链产生）。
     void requestStop(const char* why);
     // ★ 陈旧事件闸门（S4）：分类 + 单条处理（`StaleAction` 直接复用纯映射的类型）。
     using StaleAction = lift::StaleEventAction;
     StaleAction classifySdlEvent(const SDL_Event& event) const;
     bool pumpOneEvent(const SDL_Event& event);
     void requestClose();
-    void advanceCloseFrame();
     void handleEvent(const SDL_Event& event);
     void pumpEvents(int wait_ms);
     void mapMouse(float mx, float my, std::int32_t* gx, std::int32_t* gy) const;
@@ -390,25 +391,17 @@ void SdlWindow::Impl::requestStop(const char* why) {
 void SdlWindow::Impl::requestClose() {
     if (stop || close_pending) return;
     if (windows == nullptr || windows->primaryWindow() == 0) {
-        // 还没有 guest 窗口（或没有消息泵）⇒ 没有可确认的对象，直接收口。
+        // ★ **没有 guest 窗口可问**（启动早期 / 没有消息泵）⇒ 没有能回答"要不要退"的对象，
+        //   直接收口。判据是"没有可确认的 guest"，⛔ 不是"用户点了 X 所以停"。
         requestStop("no-guest-window");
         return;
     }
     close_pending = true;
-    close_frames_left = kCloseGraceFrames;
-    close_deadline_ns = SDL_GetTicksNS() + kCloseGraceNs;
     // ★ 诊断（info 档）：投递是与"guest 真的派发了"配对的那一半（另一半见 user32_window.cpp
-    //   的 `[msg] dispatch …`）。判读表见 .tmp/close-path/wm-close.md §5.4。
-    lift::logAt(lift::LogLevel::Info, lift::LogGeneral, "[present] ",
-                "post WM_CLOSE hwnd=%08X（宽限 %d 帧 / %llu ms）", windows->primaryWindow(),
-                kCloseGraceFrames, static_cast<unsigned long long>(kCloseGraceNs / 1000000ull));
-    postMessage(kWmClose, 0, 0);
-}
-
-void SdlWindow::Impl::advanceCloseFrame() {
-    if (!close_pending || stop) return;
-    if (close_frames_left > 0) --close_frames_left;
-    if (close_frames_left <= 0 || SDL_GetTicksNS() >= close_deadline_ns) requestStop("grace-expired");
+    //   的 `[msg] dispatch …`）。
+    lift::logAt(lift::LogLevel::Info, lift::LogGeneral, "[present] ", "post WM_CLOSE hwnd=%08X",
+                windows->primaryWindow());
+    postMessage(kWmClose, 0, 0);  // wParam == 0 ⇒ 引擎走"二次确认"（wParam == 1 才是跳过确认）
 }
 
 bool SdlWindow::Impl::shotWanted() const {
@@ -896,7 +889,9 @@ void SdlWindow::Impl::handleEvent(const SDL_Event& event) {
             if (windows != nullptr) {
                 input::key(*windows, vk, down, scan, InputSource::Os, now_ms, event.key.repeat);
             }
-            if (down && vk == 0x1B) requestClose();  // ESC = 用户要退出（与旧行为一致）
+            // ★ ESC **不**在宿主造关窗（SC2060）：guest 自己的 WndProc 收到 `WM_KEYDOWN(VK_ESCAPE)`
+            //   会自己 `PostMessageA(hwnd, WM_CLOSE, 0, 0)`（EA `0x004B9367`）。宿主再发一条就是
+            //   双发 ⇒ 两个确认框。⇒ 这里只把按键投给 guest，关窗决策留给 guest。
             break;
         }
         case SDL_EVENT_MOUSE_MOTION: {
@@ -1034,7 +1029,6 @@ void SdlWindow::Impl::pumpEvents(int wait_ms) {
             if (!pumpOneEvent(event)) return;
         }
     }
-    if (close_pending && !stop && SDL_GetTicksNS() >= close_deadline_ns) requestStop("close-deadline");
 }
 
 SdlWindow::SdlWindow() : impl_(std::make_unique<Impl>()) { impl_->owner = this; }
@@ -1293,8 +1287,6 @@ void SdlWindow::shutdown() {
         impl_->windows = nullptr;
     }
     impl_->close_pending = false;
-    impl_->close_frames_left = 0;
-    impl_->close_deadline_ns = 0;
     impl_->stale_input_before_ns = 0;
     impl_->control_stop_reason = nullptr;
     impl_->frame_no = 0;
@@ -1343,8 +1335,6 @@ bool SdlWindow::needsGuestPixels() const {
 }
 
 bool SdlWindow::submitFrame(const SurfaceArena& arena, const GuestSurface& surface, std::string* err) {
-    // 关窗宽限按**呈现帧**计：WM_CLOSE 在上一帧末尾入队，本帧开始才消耗一格。
-    impl_->advanceCloseFrame();
     if (impl_->device_lost) {
         if (err) *err = "SDL 渲染设备已丢失";
         return false;
@@ -1746,16 +1736,12 @@ bool SdlWindow::showSystemMessageBox(const ModalSpec& spec, std::uint32_t* resul
     return true;
 }
 
-// ★ `_ShowDialog@12` 的 2/0 臂：撤掉那次关窗请求（窗口留着，⛔ 不许宽限/截止把 run 收掉）。
-//   4 个字段一起清 —— 少清任何一个，`pumpEvents` 的 500 ms 截止或 `advanceCloseFrame` 的
-//   3 帧计数都会在下一帧 `requestStop()`（系统对话框期间 deadline 已经过期）。
-void SdlWindow::cancelCloseRequest() {
-    impl_->close_pending = false;
-    impl_->close_frames_left = 0;
-    impl_->close_deadline_ns = 0;
-}
+// ★ `_ShowDialog@12` 的 2/0 臂：撤掉那次关窗请求（只清 `close_pending` 去重位；窗口留着）。
+//   ★ 今天没有"宽限帧 / deadline"可清：关窗后要不要停**只由 guest 决定**（SC2060）。这里清掉的
+//     作用只有一个 —— 让下一次 X / ESC / `close_window` 能再投一条 `WM_CLOSE`。
+void SdlWindow::cancelCloseRequest() { impl_->close_pending = false; }
 
-// 宿主侧请求关窗（`InputScript::close_window` / 测试）：与 SDL 的 X 同一条路（含宽限/二次确认）。
+// 宿主侧请求关窗（`InputScript::close_window` / 测试）：与 SDL 的 X 同一条路（只投递，不停机）。
 void SdlWindow::requestClose() { impl_->requestClose(); }
 
 // ★ S9：换 `WindowManager` 时把注入 router 一起搬家（旧的那个先摘，避免它留着一个指向本对象的

@@ -111,9 +111,11 @@ public:
     // ★ `PresentSink`：**系统对话框**（`SLD_ShowMessageBox`）。会阻塞 ⇒ 实现里套 `GuestToken::YieldGuard`；
     //   `spec.buttons[i].id` 原样当 SDL buttonid（返回哪个 id 就用哪个）。失败/无窗口 ⇒ false。
     bool showSystemMessageBox(const ModalSpec& spec, std::uint32_t* result) override;
-    // ★ `PresentSink`：AGERC 回答 2/0（不关窗）时撤掉那次关窗请求（清 close_pending / 宽限 / deadline）。
+    // ★ `PresentSink`：AGERC 回答 2/0（不关窗）时撤掉那次关窗请求（只清 `close_pending` 去重位；
+    //   关窗后要不要停由 guest 决定 ⇒ 这里没有宽限 / deadline 可清）。
     void cancelCloseRequest() override;
-    // 把 SDL 事件翻译成 guest 的 Win32 消息（WM_CLOSE / 键鼠 / 滚轮）；窗口关掉后置 stop。
+    // 把 SDL 事件翻译成 guest 的 Win32 消息（WM_CLOSE / 键鼠 / 滚轮）。★ 关窗/ESC **只投递**
+    // （`WM_CLOSE(0)` / `WM_KEYDOWN`），停机只能由 guest 的关窗链产生（SC2060）。
     void attachWindowManager(WindowManager* windows);
     // 测试用：拿 SDL 窗口 ID 构造 WINDOW_CLOSE_REQUESTED。
     std::uint32_t windowIdForTest() const;

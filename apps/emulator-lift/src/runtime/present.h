@@ -86,7 +86,8 @@ public:
     // ★ 宿主侧"像点了 X 一样"请求关窗（`InputScript` 的 `close_window` 动作 / 自动化测试用；
     //   `--input-script` 的 CLI 入口 2026-11-16 已退役）。
     //   默认 no-op（headless 没有窗口）；窗口 sink 走与 `SDL_EVENT_WINDOW_CLOSE_REQUESTED`
-    //   **同一条**路（`present_sdl.cpp` 的 `Impl::requestClose`），因此关窗宽限/二次确认语义一致。
+    //   **同一条**路（`present_sdl.cpp` 的 `Impl::requestClose`）：只投一条 guest `WM_CLOSE(0)`，
+    //   **不置 stop** —— 二次确认与停不停都由 guest 的 WndProc 决定（SC2060）。
     virtual void requestClose() {}
     // 诊断一行（driver / video / gpu），可空。
     virtual std::string describe() const { return {}; }
@@ -114,8 +115,10 @@ public:
     //   默认 `false` = 没有系统框（headless / 测试替身）⇒ 调用方立即用默认值 + 一次 warn。
     //   `result` 只在返回 true 时有效；`spec.buttons[i].id` 原样当 SDL 的 buttonid 交回。
     virtual bool showSystemMessageBox(const ModalSpec& /*spec*/, std::uint32_t* /*result*/) { return false; }
-    // ★ 取消**已经发起**的那次关窗请求（清 close_pending / 宽限帧 / deadline；窗口留着）。
+    // ★ 取消**已经发起**的那次关窗请求（只清 `close_pending` 去重位；窗口留着）。
     //   AGERC `_ShowDialog@12` 回答 2/0（タイトル / キャンセル）时调用；回答 1（終了）不调。
+    //   ★ 关窗后要不要停**只由 guest 决定**（SC2060）⇒ 这里没有停机计划可撤，清掉的只是去重位
+    //     （否则下一次 X 会被当作"已有请求在途"吞掉）。
     //   默认 no-op ⇒ headless / 测试替身零改动。
     virtual void cancelCloseRequest() {}
     // ★ 控制层 `resume` 的落点（S4；主线程）：把"恢复时刻"记在 sink 上 ⇒ 早于它入队的 OS 输入

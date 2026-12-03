@@ -100,7 +100,72 @@ FELLOW 的 `stop eip` 稳定（`plugin-exit` 由 guest 在固定位置发起）�
 
 - **4 ms 限频阈值**仍是占位：本轮无"Peek 调用数 vs SDL 泵次数"的独立计数读数；守卫只断言 `wait_ms==0`。
 - **窗口可见时的关窗 / ESC 响应上界**没有做端到端 A/B（本 A/B 用 `--present-hidden`）；上界口径见
-  `L3-host-pump-01`，设计 §4.2 已接受。
+  `L3-host-pump-01`，设计 §4.2 已接受。⚠ 关窗**不再是"宿主在某个上界内停机"**这件事（§6：只投递、永不停机）
+  ⇒ 这个上界的含义变成"最迟哪一次 Present / 消息读点把 `WM_CLOSE` 交到 guest"。
 - **winmm 那一臂**没有消费者（第二 guest 线程未落地）⇒ UI 闸的"winmm 列"生产可达性 = 0；
   本轮的守卫证明的是"非 owner、非 feeder 上下文会被停"。
 - `AotRunResult::host_stop_reason` 的端到端与 B 类 feeder Degrade 仍无专门测试（合同已登记）。
+
+## 6. 关窗（`WM_CLOSE`）投递口径（2026-12-04 起）
+
+> 这一节写的是**口径**（谁投递、谁决定停机、判据在哪），不是读数表。
+> 需求侧起因：点窗口 X 后 run 在 guest 还没派发那条消息时就结束 ⇒ 引擎自己的二次确认框（AGERC
+> `_ShowDialog@12` 的 `id == 3`）永远没机会出现。落点 `apps/emulator-lift/src/runtime/present_sdl.cpp`。
+
+**宿主只投递，永不停机。** 一条关窗请求（OS 窗口的 X → SDL 的 `SDL_EVENT_WINDOW_CLOSE_REQUESTED`）在宿主侧
+只做两件事：置去重位 `close_pending`、往 guest 队列投**一条**合成 `WM_CLOSE(0, 0)`（`Impl::requestClose`，
+`present_sdl.cpp:390-406`）。`wParam == 0` 是关键：引擎只在 `wParam == 0` 时走二次确认（`wParam == 1` 是它自己
+发的"跳过确认"，EA `0x004BA0BE`）。
+
+- ⛔ **不再有 3 个 present 帧 / 500 ms 的宿主看门狗**（`advanceCloseFrame`、`kCloseGraceFrames`、
+  `kCloseGraceNs`、`pumpEvents` 末尾的 `close-deadline` 全部删除）。旧看门狗到点无条件 `requestStop` +
+  代 guest 造 `WM_QUIT`，而 guest 的消息泵按**自己的主循环节奏**跑（不是每帧）⇒ 它能在 guest 派发之前把 run 收掉。
+- `close_pending` **只剩去重语义**：同一次关窗不投第二条；AGERC 答 **2/0**（タイトルに戻る / キャンセル）时
+  `cancelCloseRequest()` 只清这一位（窗口留着，下一次 X 能再投），答 **1** 则保留（guest 自己走关窗链）。
+  `--close-confirm` 的桥接语义不变。
+
+**停机的唯一来源（关窗这一面）**：guest 自己走完它的链 —— `DestroyWindow`（shim 同步发 `WM_DESTROY`）→
+guest 的 `WM_DESTROY` 分支 `PostQuitMessage(0)` → 主泵 `GetMessageA` 取到 `WM_QUIT` 返回 0 →
+引擎走自己的收口 ⇒ `stop : stopped`（正常结局，`exit 0`）；**宿主没有参与** ⇒ `stop_why` / `host_stop_reason`
+都不写（`message-pump/guest-destroy-stops` 断言的正是这一条）。
+宿主**不**代发 `WM_DESTROY`、**不**代造 `WM_QUIT`、**不** `DestroyWindow`。
+★ 反过来，`stop_why = "present: 窗口关闭"`（`kPresenterWindowClosedWhy`）只属于**宿主停**那三条
+（`no-guest-window` / `sdl-quit` / `control-paused-close`）⇒ 看到它就别再指望"是 guest 自己退的"。
+
+- `SDL_EVENT_QUIT`（会话结束 / 宿主级退出，`sdl-quit`）**仍是**宿主停机理（`present.h` 的 `hostQuitAction`：
+  已有一条关窗请求在途时那条 `AppQuit` 被忽略 —— 它是"最后一个窗口在请求关闭"的同义反复）。
+- **没有 guest 窗口可问**（`windows == nullptr` / `primaryWindow() == 0`，启动早期）⇒ 仍保留宿主停
+  `no-guest-window`：判据是"**没有可确认的 guest**"，⛔ 不是"用户点了 X 所以停"。
+- **ESC 不再映射成关闭**：宿主只把按键交给 guest（`input::key`，`WM_KEYDOWN` / `WM_KEYUP`）；guest 自己的 WndProc
+  在 `WM_KEYDOWN` 分支里 `PostMessageA(hwnd, WM_CLOSE, 0, 0)`（EA `0x004B9367`）。宿主再发一条就是**双发**（两个确认框）。
+
+⚠ **已知偏离：`control-paused-close`**（本轮未改，也不在"关窗只投递"的裁决范围内）。暂停期间"退出意图"的
+**陈旧事件闸门**仍是宿主收口：`present_sdl.cpp:1001-1015` → `requestStop("control-paused-close")`
+（`bye.reason:"window-closed"`），⛔ **不投 `WM_CLOSE`**；纯映射 `classifyStaleEvent`（`present.h:212-226`）把
+`CloseRequest` / `EscapeKey` / `AppQuit` 都算 `HostStop`。它是控制层 `resume` 语义的一部分（暂停期的事件不许在
+恢复首轮被当成"刚发生"），见 `control-plane.md` 的陈旧事件行。
+"pause 期间点 X"的实际落点**未取证**：`present.h:190-193`（关窗事件拿不到陈旧戳 ⇒ 生产上 `CloseRequest` 到不了
+`HostStop`，仍投 `WM_CLOSE`）与 `present_sdl.cpp:1003`（陈旧关窗 / ESC 当宿主 stop、不投 `WM_CLOSE`）的注释**互相矛盾**。
+日志可分辨：有 `[present] post WM_CLOSE` ⇒ 走投递（guest 决定）；只有 `[present] stop: <why>` 且**没有**
+`[msg] dispatch msg=0x0010` ⇒ 走宿主停（`control-paused-close`）。**要定案需一次真 run 的日志。**
+
+**判据（CTest，两条注册名、三条 case）**：
+
+```bash
+ctest --test-dir apps/emulator-lift/out -R '^(present-window|message-pump)$' --output-on-failure
+```
+
+| case（`g_current_case`） | 所在 CTest | 锁的是什么 |
+|---|---|---|
+| `present-window/close-posts-wm-close-no-stop` | `present-window` | 新鲜关窗 ⇒ 队列里**恰好 1 条** `WM_CLOSE`（`message==0x0010` / `wparam==0` / `lparam==0` / `hwnd==primaryWindow()`）；`stopRequested()` / `quitPosted()` 都还是假；在途时第二条被去重；`cancelCloseRequest()` 之后能再投 |
+| `present-window/close-no-stop-after-30-frames` | `present-window` | 取走那条消息后连跑 **30 个 present 帧**（guest 一条都没派发）⇒ 每帧都不停、窗口还在 —— 旧看门狗下第 3 帧就红 |
+| `message-pump/guest-destroy-stops` | `message-pump` | 走完 guest 的关窗链（`DestroyWindowA` → `WM_DESTROY` → `PostQuitMessageA` → `GetMessageA` 返回 0 → guest 自己 `ExitProcess(0)`）⇒ `Stopped`；宿主 stop / `stop_why` 都不许被写 |
+
+**日志判读**（`--log-level info`；停机那行是 `[present] stop: <why>`，`why` 只剩
+`control-paused-close` / `no-guest-window` / `sdl-quit`）：
+
+- 该出现：`[present] post WM_CLOSE hwnd=…`（**没有**"宽限 N 帧 / M ms"后缀）→
+  `[msg] dispatch msg=0x0010 hwnd=…`（guest 真的派发了）→ `agerc!_ShowDialog@12` 的 `id=3` 一行。
+- ⛔ **不该出现**：`[present] stop: grace-expired` / `[present] stop: close-deadline`（出现即说明跑到了旧二进制）。
+- 只有 `post WM_CLOSE` 没有 `[msg] dispatch`、却出现别的 `stop:` ⇒ 宿主又抢跑了（回退）；有 `[msg] dispatch`
+  但没有 `_ShowDialog@12` 那行 ⇒ 是系统框起不来那一面（`kernel32_agerc.cpp` 返回 1），**不是**投递口径。

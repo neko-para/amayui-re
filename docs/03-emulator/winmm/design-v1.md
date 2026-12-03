@@ -416,8 +416,9 @@ guest 的 `ret` / guest 调 `RaiseException` 决定），还是**宿主侧独立
      `cpu.stop_why = "present: 窗口关闭"`（**逐字保留**旧文本，避免指纹无谓漂移）；
      `cpu.host_stop_reason = presenter().controlStopReason()`（新 `X86` 字段，run 收口拷进
      `AotRunResult::host_stop_reason`）。
-  4. `SdlWindow::submitFrame` 每帧 `pumpHostEvents()`（`present_sdl.cpp:1467`）本来就会观察关窗/ESC/宽限帧
-     ⇒ 帧率级的响应性**不依赖**边界。
+  4. `SdlWindow::submitFrame` 每帧 `pumpHostEvents()`（`present_sdl.cpp:1467`）本来就会观察关窗 / ESC
+     ⇒ 帧率级的响应性**不依赖**边界。（★ 2026-12-04 起宿主只投递 `WM_CLOSE(0)`、**永不停机**，3 帧 / 500 ms
+     看门狗已删；当前口径见 `docs/03-emulator/host-pump.md` §6。）
 
 ### 4.2 代价（必须写进文档，不许假装没有）
 
@@ -617,7 +618,8 @@ guest 的 `ret` / guest 调 `RaiseException` 决定），还是**宿主侧独立
   `kernel32_time.cpp`（`shimTimeSetEvent` / `shimTimeKillEvent` / `timeBeginPeriod`）、
   `host_window.cpp`（`pumpTimers` / `get` / `setTimer`）、`user32_window.cpp`（Peek/Get/Dispatch/Wait/SetTimer）、
   `present.cpp`（`pumpHostEvents` / `stopRequested` / `controlStopReason`）、`present_sdl.cpp`
-  （`submitFrame` 末尾 `pumpHostEvents()`、`requestStop` 投 `WM_QUIT`、`pumpEvents` 的 close-deadline）、
+  （`submitFrame` 末尾 `pumpHostEvents()`、`requestStop` 投 `WM_QUIT`；`pumpEvents` 的 `close-deadline`
+  已于 2026-12-04 删除 —— 关窗只投递，见 `docs/03-emulator/host-pump.md` §6）、
   `aot_main.cpp:1548`（`setHostEventPump`）、`audio.cpp`（`setupFeederContext` / `feederThreadMain` /
   `joinFeeder` / `feederEvent`）、`guest_call.cpp`、`seh.h/cpp`、`critical_sections.h` /
   `kernel32_sync.cpp`、`guest_token.h`、`x86.h`、`lift_abi.cpp`、`aot_dispatch.cpp`、`aot_feeder.cpp`、

@@ -338,7 +338,8 @@ void shimAgercShowDialog(X86& cpu, ShimCall& call) {
                         "系统对话框起不来（SDL_ShowMessageBox 失败）⇒ 返回 1（今天的行为）");
         }
         // ★ 2/0 = 窗口留着：撤掉那次关窗请求（详见上面策略短路分支的注释）。
-        //   1 = 終了：**保留** close_pending，guest 自己走关窗；宽限只作兜底（⛔ 不提前 requestStop）。
+        //   1 = 終了：**保留** close_pending，guest 自己走关窗。看门狗已于 2026-12-04 删除
+        //   （宿主只投递，停机由 guest 决定，见 `docs/03-emulator/host-pump.md` §6）。
         if (result != 1) sink->cancelCloseRequest();
     }
     call.result = result;
