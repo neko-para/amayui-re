@@ -8,7 +8,7 @@
 
 ## 一句话
 
-把 winmm 定时器从 block-boundary 泵改成专用 winmm guest 线程（`WinmmTimerService` + 第二 `X86`），并把 boundary 上的 timer/宿主事件语义全部拆走；`pumpHostEvents` 回 Win32 消息泵。设计：`.tmp/winmm-thread/design.md`（v2）。
+把 winmm 定时器从 block-boundary 泵改成专用 winmm guest 线程（`WinmmTimerService` + 第二 `X86`），并把 boundary 上的 timer/宿主事件语义全部拆走；`pumpHostEvents` 回 Win32 消息泵。设计：`docs/03-emulator/winmm/design.md`（v2）。
 
 ## 范围（一个整体改造，不拆单）
 
@@ -50,12 +50,13 @@
   2. **运行期硬闸**：winmm 线程执行到上述原子指令/API ⇒ 响亮停并点名 EA/API；主线程行为不变。
   3. **共享字审计（`--winmm-atomic-audit`，诊断档）**：主线程原子 RMW 目标地址 ∩ winmm 回调写过的地址 ⇒ 响亮停。
   4. **共享字落点**：回调链与主线程共享的 `+0x70/+0x74/+0x94/+0xB8/+0xBC/+0xC0` 必须在 `EnterCriticalSection(+0x94)` 里访问。
-   细节与判据：`.tmp/winmm-thread/design.md` §1.7。
+   细节与判据：`docs/03-emulator/winmm/design.md` §1.7。
 - Pause 锁环未取证；TLS destructor；uResolution；多 timer；每线程消息队列；trace 互斥；LTO 第二上下文；plugin 读定时器状态。
 - 本轮未兑现：`winmm-timer-service/oneshot`（线程轮）；4 ms Peek 限频阈值仍是待核占位；
   `AotRunResult::host_stop_reason` 的端到端与 B 类 feeder Degrade 无专门测试。
-- **设计真源不在本机**：`.tmp/winmm-thread/design.md` 与 `report.md` 在两棵工作树的 `.tmp` 里都不存在
-  （2026-12-03 核）⇒ 细节只能从本单 + 7 张已并子单正文 + `docs/03-emulator/**` 反推；重建前不要按 § 号引用它。
+- **设计真源已入库**：`docs/03-emulator/winmm/design.md`（v2）· `report.md`（EA 取证）· `review-v1.md` /
+  `design-v1.md`（历史）；2026-12-03 从 `.tmp/winmm-thread/` 原样迁入，⛔ 不再依赖 `.tmp`；`parts/1..7.md`
+  是已并拆单提案（历史）。
 - **判据悬空**：`tests/winmm_timer.cpp`（本单核心守卫）与同族 `winmm_context.cpp` / `winmm_cs.cpp` /
   `region-layout/winmm-stack` 当前都**不存在**；`requirements validate` 只校验 `verify:`/`repro:` 字段，
   正文里的悬空路径它抓不到 ⇒ 收口时照抄会红，先落地文件或改判据。

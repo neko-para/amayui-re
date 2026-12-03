@@ -19,4 +19,4 @@ guest `CRITICAL_SECTION` 跨两条执行流真阻塞：`CriticalSectionTable` �
 ## 未做
 
 - 原子性/TSO 未建模（同第二执行流单）；Pause → kill 锁环未取证，只给上界。
-- 设计：`.tmp/winmm-thread/design.md` §2.4/§2.7。
+- 设计：`docs/03-emulator/winmm/design.md` §2.4/§2.7。

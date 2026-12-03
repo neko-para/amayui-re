@@ -19,4 +19,4 @@
 ## 未做
 
 - 不实现每线程消息队列；winmm 回调里调 user32 消息 API = 响亮停。
-- 设计：`.tmp/winmm-thread/design.md` §2.6。
+- 设计：`docs/03-emulator/winmm/design.md` §2.6。

@@ -21,4 +21,4 @@
 ## 未做
 
 - Peek 限频 4 ms 阈值待核；headless 无 sink ⇒ 零影响。
-- 设计：`.tmp/winmm-thread/design.md` §4。
+- 设计：`docs/03-emulator/winmm/design.md` §4。

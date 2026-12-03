@@ -14,7 +14,7 @@
 ## 判据
 
 - 服务状态机：`arm` / `fire` / `kill` / `erase` / id 分配与回收；one-shot 触发即移除，periodic 续约；`kill` 等待在飞回调（5 s 上界 → 12 + warn，显式偏差）。
-- 真机形态（`.tmp/winmm-thread/report.md`）：唯一 `timeSetEvent` @ `0x4CFB61`；`TimeProc` = `0x4D5E40` → `0x4D4200` → `0x4D5E50` → `0x4D4270`；one-shot，movie EOS/`EC_COMPLETE`。
+- 真机形态（`docs/03-emulator/winmm/report.md`）：唯一 `timeSetEvent` @ `0x4CFB61`；`TimeProc` = `0x4D5E40` → `0x4D4200` → `0x4D5E50` → `0x4D4270`；one-shot，movie EOS/`EC_COMPLETE`。
 - 守卫：`apps/emulator-lift/tests/winmm_timer.cpp#winmm-timer-service/oneshot`、`#/periodic-kill`、`#/kill-synchronous`。
 - 收口读数：movie 档 `synthetic: 定时器回调 ≥1`。
 
@@ -22,4 +22,4 @@
 
 - `uResolution` / `timeBeginPeriod` 不建模；多 timer 并发不建模（本作串行）；每线程消息队列不建模。
 - `TIME_KILL_SYNCHRONOUS` 5 s 上界是“确定性换忠实”的裁决；Pause 锁环未取证。
-- 设计：`.tmp/winmm-thread/design.md` §1/§6/§9。
+- 设计：`docs/03-emulator/winmm/design.md` §1/§6/§9。

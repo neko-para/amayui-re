@@ -20,4 +20,4 @@
 ## 未做
 
 - 只列清单，不改产品代码；读数进 `docs/03-emulator`。
-- 设计：`.tmp/winmm-thread/design.md` §10。
+- 设计：`docs/03-emulator/winmm/design.md` §10。

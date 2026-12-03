@@ -21,4 +21,4 @@
 
 - 原子性/TSO 未建模（C1-C4 四重防线，C1 闭包扫描待做）。
 - TLS destructor / `FlsAlloc` 不建模；`TlsAlloc` 只清调用线程。
-- 设计：`.tmp/winmm-thread/design.md` §1.1/§2.5/§2.8。
+- 设计：`docs/03-emulator/winmm/design.md` §1.1/§2.5/§2.8。

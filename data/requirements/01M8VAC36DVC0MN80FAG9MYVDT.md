@@ -20,4 +20,4 @@ AOT 块边界只做 dispatch：删 `fireDueTimer`、`pumpSyntheticEas` ②、主
 ## 未做
 
 - 旧协作式路径只服务 Machine 夹具（`timer_ext`），AOT 产品臂不允许走。
-- 设计：`.tmp/winmm-thread/design.md` §3/§5。
+- 设计：`docs/03-emulator/winmm/design.md` §3/§5。
