@@ -645,6 +645,96 @@ void shimCreateOffscreenPlainSurface(X86& cpu, ShimCall& call) {
     call.result = d3d9::kOk;
 }
 
+// ---- F1 截图用的**独立 render-target 表面**（3D P3 · `REQ-01M8X2N2PJ5W8AD4Y4N1HCNBV1`）----
+// 真机链：`sub_4B4B90`（错误串 "CaptureBuffer エラー：レンダリングターゲットサーフェイス作…"）
+//   → `0x4B4C5F` 的 `call [device_vtable+0x70]`；WndProc `0x4B93B3` 的 `cmp ebx,70h`（VK_F1）。
+// ★ 实参个数按 SDK（8 个 stdcall 参数，不含 this）：Width / Height / Format / MultiSample /
+//   MultisampleQuality / Lockable / ppSurface / pSharedHandle；`.lst` 0x4B4C24-0x4B4C5E 的 8 次 push
+//   逐条对上（Width=ebx / Height=[ebp+var_C] / Format=0x15|0x16 / MultiSample=[surface+4E8h] /
+//   Quality=0 / Lockable=0 / ppSurface=&var_4 / pSharedHandle=0）⇒ ⛔ 不是 7 个。
+// ★ 本线只做**最小可用**：32bpp（21/22）· MultiSample=0 · 无共享句柄 · D3DPOOL_DEFAULT。
+//   完整语义（MSAA / shared handle / Lockable 真语义 / Reset 时默认池资源失效）不做 —— 见需求单
+//   `## 未做`；与 `3d-gap.md` §3 P3 的"独立 managed 表面"偏差一致。
+void shimCreateRenderTarget(X86& cpu, ShimCall& call) {
+    const char* method = "IDirect3DDevice9::CreateRenderTarget(+0x70)";
+    d3d9::DeviceInfo dev;
+    if (!requireDevice(cpu, call, method, &dev)) {
+        call.result = d3d9::kInvalidCall;
+        return;
+    }
+    const std::uint32_t width = call.u32(1);
+    const std::uint32_t height = call.u32(2);
+    const std::uint32_t format = call.u32(3);
+    const std::uint32_t multisample = call.u32(4);
+    const std::uint32_t quality = call.u32(5);
+    const std::uint32_t lockable = call.u32(6);
+    const std::uint32_t out_ea = call.u32(7);
+    const std::uint32_t shared = call.u32(8);
+    if (out_ea == 0 || !cpu.mem->committed(out_ea, 4)) {
+        d3d9Trap(cpu, method, "ppSurface=0x%08X 为 NULL / 未提交", out_ea);
+        call.result = d3d9::kInvalidCall;
+        return;
+    }
+    // 下面三条都是**契约级**失败（真机同码，可继续）：⛔ 不 trap、⛔ 不写 `ppSurface`
+    // （与 CreateOffscreenPlainSurface 的"先校验后写"一致）。
+    if (shared != 0) {
+        d3d9Warn(method, "pSharedHandle=0x%08X：本线不支持共享表面句柄 ⇒ D3DERR_INVALIDCALL", shared);
+        call.result = d3d9::kInvalidCall;
+        return;
+    }
+    if (multisample != 0) {
+        d3d9Warn(method, "MultiSample=%u：本线不建多重采样 RT ⇒ D3DERR_INVALIDCALL", multisample);
+        call.result = d3d9::kInvalidCall;
+        return;
+    }
+    // ★ 格式判据**与 CheckDeviceFormat 的 RT 规则同源**（RType=TEXTURE + Usage=RENDERTARGET ⇒
+    //   只允许支持集里的 32bpp 两个：21/22）。⛔ 不在这里再写一份格式表。
+    d3d9::CheckFormatQuery q;
+    q.usage = d3d9::kUsageRenderTarget;
+    q.resource_type = d3d9::kRTypeTexture;
+    q.check_format = format;
+    if (d3d9::checkDeviceFormat(q) != d3d9::kOk) {
+        d3d9Warn(method,
+                 "D3DFORMAT=%u 不能当 render target（本线只支持 21/22 的 32bpp；"
+                 "CheckDeviceFormat(TEXTURE, RENDERTARGET) 同源判定）⇒ D3DERR_INVALIDCALL",
+                 format);
+        call.result = d3d9::kInvalidCall;
+        return;
+    }
+    // MultisampleQuality 只在 MSAA != 0 时有意义（上面已拒 MSAA）；Lockable 本线只记录 ——
+    // RT 表面的 LockRect 走 `TextureInfo` 那条路，不受这个 flag 限制（见需求单 `## 未做`）。
+    if (quality != 0) d3d9Log("CreateRenderTarget", "MultisampleQuality=%u 被忽略（MultiSample=0）", quality);
+    if (lockable != 0) d3d9Log("CreateRenderTarget", "Lockable=1：本线只记录（LockRect 不按它拒绝）");
+
+    cpu.mem->wr32(out_ea, 0);
+    std::string why;
+    bool out_of_memory = false;
+    // ★ `standalone=true` 是本条的唯一标记点：`setRenderTarget` 只对"纹理表面 ∧ owner==0"拒绝，
+    //   而这个表面**没有父纹理** ⇒ 不标就永远绑不上（`3d-gap.md` §6 #10）。
+    const std::uint32_t state =
+        d3d9::createTextureState(cpu, call.u32(0), width, height, 1u, d3d9::kUsageRenderTarget, format,
+                                 d3d9::kPoolDefault, &why, &out_of_memory, /*standalone=*/true);
+    if (state == 0) {
+        d3d9Trap(cpu, method, "%s", why.c_str());
+        call.result = out_of_memory ? d3d9::kOutOfMemory : d3d9::kInvalidCall;
+        return;
+    }
+    const std::uint32_t surface = createD3dxSurfaceObject(cpu, state, 0, &d3d9::destroyTextureState);
+    if (surface == 0) {
+        // 失败路径不泄漏状态块 + 像素块（与 CreateOffscreenPlainSurface 同形）。
+        d3d9::destroyTextureState(cpu, state);
+        d3d9Trap(cpu, method, "在 guest 内存里建 IDirect3DSurface9 对象失败");
+        call.result = d3d9::kFail;
+        return;
+    }
+    cpu.mem->wr32(out_ea, surface);
+    d3d9Log("CreateRenderTarget",
+            "%ux%u D3DFORMAT=%u MultiSample=%u Lockable=%u Pool=%u ⇒ S_OK，IDirect3DSurface9 0x%08X"
+            "（独立 RT 状态块 0x%08X）",
+            width, height, format, multisample, lockable, d3d9::kPoolDefault, surface, state);
+    call.result = d3d9::kOk;
+}
+
 void shimUpdateSurface(X86& cpu, ShimCall& call) {
     const char* method = "IDirect3DDevice9::UpdateSurface(+0x78)";
     d3d9::DeviceInfo dev;
@@ -2017,6 +2107,7 @@ const std::vector<ComMethod>& indexBufferMethods() {
 //   #20 +0x50  SetDialogBoxMode           ★ 0x4990C5
 //   #26 +0x68  CreateVertexBuffer         ★ 0x4A35B4（Length=0x90 Usage=8 FVF=0x244 Pool=1）
 //   #27 +0x6C  CreateIndexBuffer          ← 未取证（SDK 顺序）
+//   #28 +0x70  CreateRenderTarget         ★ 0x4B4C5F（8 参数；F1 截图 → BMP）
 //   #30 +0x78  UpdateSurface              ★ 0x4A479D（存档：复制到缩略图表面；4 个参数）
 //   #32 +0x80  GetRenderTargetData        ★ 0x4A05D2（存档缩略图：纹理 RT → 离屏表面）
 //   #36 +0x90  CreateOffscreenPlainSurface ★ 0x4A0570（同上；Pool=2 SYSTEMMEM）
@@ -2066,6 +2157,7 @@ const std::vector<ComMethod>& device9Methods() {
         {0x50u, "SetDialogBoxMode", Conv::Stdcall, 1, &shimSetDialogBoxMode},     // #20
         {0x68u, "CreateVertexBuffer", Conv::Stdcall, 6, &shimCreateVertexBuffer},  // #26
         {0x6Cu, "CreateIndexBuffer", Conv::Stdcall, 6, &shimCreateIndexBuffer},    // #27
+        {0x70u, "CreateRenderTarget", Conv::Stdcall, 8, &shimCreateRenderTarget},  // #28 ★ 0x4B4C5F
         {0x78u, "UpdateSurface", Conv::Stdcall, 4, &shimUpdateSurface},           // #30 ★ 0x4A479D
         {0x80u, "GetRenderTargetData", Conv::Stdcall, 2, &shimGetRenderTargetData},  // #32 ★ 0x4A05D2
         {0x90u, "CreateOffscreenPlainSurface", Conv::Stdcall, 6,

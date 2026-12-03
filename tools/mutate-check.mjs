@@ -5478,6 +5478,28 @@ const MUTATIONS = [
       '第一条断言（0x0C ⇒ D3D_OK）当场红；这条错是静默的（guest 会进一个本线永远不会自愈的' +
       ' DEVICELOST 重试循环，而 HRESULT 只有那一个调用点看得见）',
   },
+  // ── 3D P3（2026-12-03 / REQ-01M8X2N2PJ5W8AD4Y4N1HCNBV1）：CreateRenderTarget 不标 standalone ──
+  //   ★ 代表这一类错：`+0x70 CreateRenderTarget` **建出来了**、也写了 `ppSurface`，但表面没有
+  //     `TextureInfo::standalone` 标记 ⇒ `setRenderTarget` 的 ownerless 判据（纹理表面 ∧ owner==0）
+  //     把它拒成 `D3DERR_INVALIDCALL`。它是**静默**的：F1 截图整条链（`0x4B4C5F` ← `sub_4B4B90`）
+  //     只在错误串里写一句"レンダリングターゲットサーフェイス作…"，画面上什么都没有；而 `CreateRenderTarget`
+  //     本身返回 `S_OK` ⇒ 只看返回值发现不了。离屏 plain surface 的拒绝面（`d3d9p/set-render-target-offscreen-refused`）
+  //     与本条正交：那边必须继续是 false。
+  //   ★ 判据 = `d3d9/create-render-target` 的 `SetRenderTarget(0, out) ⇒ S_OK` 那一条（随后
+  //     Clear/GetRenderTargetData/LockRect 的像素断言都不会跑到）。
+  {
+    file: 'apps/emulator-lift/src/shims/d3d9.cpp',
+    from: '                                 d3d9::kPoolDefault, &why, &out_of_memory, /*standalone=*/true);',
+    to: '                                 d3d9::kPoolDefault, &why, &out_of_memory, /*standalone=*/false);',
+    guard: 'ctest:d3d9',
+    ctest: 'd3d9',
+    buildDir: 'apps/emulator-lift/out',
+    buildTarget: 'lift-d3d9',
+    what:
+      '`CreateRenderTarget` 建出的 surface 不标 standalone（owner==0 的纹理表面）⇒ `d3d9/create-render-target` ' +
+      '的 `SetRenderTarget(0,out) ⇒ S_OK` 当场红（`D3DERR_INVALIDCALL`）；CreateRenderTarget 本身仍答 S_OK，' +
+      '所以这是"看返回值发现不了"的静默绑不上',
+  },
 ];
 
 let mutationRunSeq = 0;

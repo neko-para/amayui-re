@@ -1252,6 +1252,159 @@ void caseOffscreenSurfaceRenderTargetData() {
 }
 
 // ---------------------------------------------------------------------------------------
+// ㉑ `d3d9/create-render-target`（3D P3 · `REQ-01M8X2N2PJ5W8AD4Y4N1HCNBV1`）
+//
+// 判据（红了意味着什么）：F1 截图的设备链（`.lst` 0x4B4C5F 的 `call [vtable+0x70]` ← `sub_4B4B90`）
+// 调的是 `IDirect3DDevice9::CreateRenderTarget`；它必须是**真实现**，不是 `comUnsupported` trap：
+//   ① `CreateRenderTarget(64,64,A8R8G8B8,0,0,0,&out,0)` ⇒ S_OK；`out` 是 IDirect3DSurface9，
+//      `GetDesc` 的宽 / 高 / 格式 / Usage=D3DUSAGE_RENDERTARGET / Pool=D3DPOOL_DEFAULT(0) 与入参一致；
+//   ② 这个**没有父纹理**的表面能被 `SetRenderTarget(0,out)` 绑上（standalone 放行；离屏 plain
+//      surface 仍必须被拒，那条由 `d3d9p/set-render-target-offscreen-refused` 单独守）；
+//   ③ `Clear(TARGET)` ⇒ `GetRenderTargetData(out, offscreen)` ⇒ 离屏表面 `LockRect` 读回像素
+//      **逐点等于 Clear 色**（含最后一行 / 最后一列）；
+//   ④ `SetRenderTarget(0,0)` 复原后缓冲；释放后状态块 + 像素块都回收（guest 堆 / arena 回基线）；
+//   ⑤ 负控：16bpp 格式 / `MultiSample != 0` / `pSharedHandle != 0` ⇒ `D3DERR_INVALIDCALL`、
+//      机器不停、`ppSurface` 不被写；`Lockable` 允许（另建一张 X8R8G8B8 + Lockable=1 必须 S_OK）；
+//   ⑤c 绑定期 guest 释放自己那份 ⇒ 表面由 `SetRenderTarget` 的 AddRef 保到解绑（ownerless 放行的依据）。
+// ★ 为什么是 pure 判据：Clear / GetRenderTargetData / LockRect 全走 CPU 侧 guest 像素路径，
+//   不需要真 GPU（与 `d3d9/offscreen-surface-rt-data` 同形）。
+// ---------------------------------------------------------------------------------------
+void caseCreateRenderTarget() {
+    lift_test::g_current_case = "d3d9/create-render-target";
+    Fixture f;
+    LIFT_CHECK(f.boot());
+    const std::uint32_t d3d9 = f.createDirect3D();
+    LIFT_CHECK_NE_U32(d3d9, 0u);
+    if (d3d9 == 0) return;
+    Fixture::Device dev;
+    LIFT_CHECK(f.createDevice(d3d9, 1u, 0x44u, 64, 64, lift::d3d9::kFmtX8R8G8B8, &dev));
+    if (dev.object == 0) return;
+    auto& mem = f.m.mem();
+
+    const std::uint32_t heap_base = f.m.heap().bytesInUse();
+    const std::uint32_t surfaces_base = f.m.surfaces().surfaceCount();
+    const std::uint32_t surfaces_bytes = f.m.surfaces().bytesInUse();
+
+    // ① CreateRenderTarget(Width, Height, Format, MultiSample, Quality, Lockable, ppSurface, pSharedHandle)
+    //   ★ 8 个 stdcall 参数（不含 this）；`.lst` 0x4B4C24-0x4B4C5E 的 8 次 push 逐条对上（§5 偏离 1）。
+    const std::uint32_t out = f.placeU32(0xDEADBEEFu);
+    LIFT_CHECK_EQ_U32(f.method(dev.object, 0x70u,
+                               {64u, 64u, lift::d3d9::kFmtA8R8G8B8, 0u, 0u, 0u, out, 0u}),
+                      0u);
+    LIFT_CHECK(f.m.cpu().running);
+    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(f.m.cpu().shim.unimplemented_calls), 0u);
+    const std::uint32_t rt = mem.rd32(out);
+    LIFT_CHECK_NE_U32(rt, 0u);
+    LIFT_CHECK_NE_U32(rt, 0xDEADBEEFu);
+    // 改前（0x70 = comUnsupported）已经红在上面三条；⛔ 不再拿哨兵值当指针往下踩（那会 SIGSEGV，
+    // 把"trap"读数淹没在一次 guest fault 里）。
+    if (!f.m.cpu().running) return;
+    if (rt == 0) return;
+
+    const std::uint32_t desc = f.placeBytes(std::vector<std::uint8_t>(32u, 0u));
+    LIFT_CHECK_EQ_U32(f.method(rt, 0x30u, {desc}), 0u);  // GetDesc
+    LIFT_CHECK_EQ_U32(mem.rd32(desc + 0x00u), lift::d3d9::kFmtA8R8G8B8);
+    LIFT_CHECK_EQ_U32(mem.rd32(desc + 0x08u), lift::d3d9::kUsageRenderTarget);
+    LIFT_CHECK_EQ_U32(mem.rd32(desc + 0x0Cu), lift::d3d9::kPoolDefault);
+    LIFT_CHECK_EQ_U32(mem.rd32(desc + 0x18u), 64u);
+    LIFT_CHECK_EQ_U32(mem.rd32(desc + 0x1Cu), 64u);
+
+    // ② 绑定：没有父纹理（owner == 0）的 standalone RT 必须被放行
+    LIFT_CHECK_EQ_U32(f.method(dev.object, 0x94u, {0u, rt}), 0u);
+    lift::d3d9::PipelineInfo pi;
+    LIFT_CHECK(lift::d3d9::pipelineInfoOfState(f.m.cpu(), dev.info.pipeline, &pi, nullptr));
+    LIFT_CHECK_EQ_U32(pi.color_surface, rt);
+    LIFT_CHECK_NE_U32(pi.color_arena, 0u);
+
+    // ③ Clear(TARGET) ⇒ 读回：像素真的是 Clear 色（不是"只返回成功"）
+    constexpr std::uint32_t kClear = 0xFF112233u;
+    constexpr std::uint32_t kOne = 0x3F800000u;  // 1.0f
+    LIFT_CHECK_EQ_U32(f.method(dev.object, 0xACu, {0u, 0u, 1u, kClear, kOne, 0u}), 0u);
+
+    const std::uint32_t off_out = f.placeU32(0);
+    LIFT_CHECK_EQ_U32(
+        f.method(dev.object, 0x90u, {64u, 64u, lift::d3d9::kFmtA8R8G8B8, 2u, off_out, 0u}), 0u);
+    const std::uint32_t offs = mem.rd32(off_out);
+    LIFT_CHECK_NE_U32(offs, 0u);
+    if (offs == 0) return;
+    LIFT_CHECK_EQ_U32(f.method(dev.object, 0x80u, {rt, offs}), 0u);  // GetRenderTargetData
+
+    const std::uint32_t lr = f.placeBytes(std::vector<std::uint8_t>(8u, 0xCC));
+    LIFT_CHECK_EQ_U32(f.method(offs, 0x34u, {lr, 0u, 0u}), 0u);  // LockRect(NULL, 0)
+    const std::uint32_t pitch = mem.rd32(lr + 0u);
+    const std::uint32_t bits = mem.rd32(lr + 4u);
+    LIFT_CHECK_EQ_U32(pitch, 64u * 4u);
+    LIFT_CHECK_NE_U32(bits, 0xCCCCCCCCu);
+    if (pitch == 64u * 4u && bits != 0xCCCCCCCCu) {
+        LIFT_CHECK_EQ_U32(mem.rd32(bits + 0u * pitch + 0u), kClear);        // (0,0)
+        LIFT_CHECK_EQ_U32(mem.rd32(bits + 0u * pitch + 63u * 4u), kClear);  // 最后一列
+        LIFT_CHECK_EQ_U32(mem.rd32(bits + 63u * pitch + 0u), kClear);       // 最后一行
+        LIFT_CHECK_EQ_U32(mem.rd32(bits + 32u * pitch + 32u * 4u), kClear); // 中心
+    }
+    LIFT_CHECK_EQ_U32(f.method(offs, 0x38u, {}), 0u);  // UnlockRect
+
+    // ④ 复原后缓冲
+    LIFT_CHECK_EQ_U32(f.method(dev.object, 0x94u, {0u, 0u}), 0u);
+    LIFT_CHECK(lift::d3d9::pipelineInfoOfState(f.m.cpu(), dev.info.pipeline, &pi, nullptr));
+    LIFT_CHECK_EQ_U32(pi.color_surface, 0u);
+    LIFT_CHECK_EQ_U32(pi.color_arena, 0u);
+
+    // ⑤ 负控：失败码（不是 trap）、机器继续、`ppSurface` 不被写
+    const std::uint32_t neg_out = f.placeU32(0xDEADBEEFu);
+    LIFT_CHECK_EQ_U32(f.method(dev.object, 0x70u,
+                               {64u, 64u, lift::d3d9::kFmtR5G6B5, 0u, 0u, 0u, neg_out, 0u}),
+                      lift::d3d9::kInvalidCall);  // 16bpp 不能当 RT
+    LIFT_CHECK_EQ_U32(mem.rd32(neg_out), 0xDEADBEEFu);
+    LIFT_CHECK_EQ_U32(f.method(dev.object, 0x70u,
+                               {64u, 64u, lift::d3d9::kFmtA8R8G8B8, 2u, 0u, 0u, neg_out, 0u}),
+                      lift::d3d9::kInvalidCall);  // MSAA != 0
+    LIFT_CHECK_EQ_U32(mem.rd32(neg_out), 0xDEADBEEFu);
+    LIFT_CHECK_EQ_U32(f.method(dev.object, 0x70u,
+                               {64u, 64u, lift::d3d9::kFmtA8R8G8B8, 0u, 0u, 0u, neg_out, 0x1234u}),
+                      lift::d3d9::kInvalidCall);  // pSharedHandle != 0
+    LIFT_CHECK_EQ_U32(mem.rd32(neg_out), 0xDEADBEEFu);
+    LIFT_CHECK(f.m.cpu().running);
+    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(f.m.cpu().shim.unimplemented_calls), 0u);
+
+    // ⑤b Lockable 允许：X8R8G8B8（22）也能建（本线不据此拒绝）
+    const std::uint32_t out22 = f.placeU32(0);
+    LIFT_CHECK_EQ_U32(f.method(dev.object, 0x70u,
+                               {64u, 64u, lift::d3d9::kFmtX8R8G8B8, 0u, 0u, 1u, out22, 0u}),
+                      0u);
+    const std::uint32_t rt22 = mem.rd32(out22);
+    LIFT_CHECK_NE_U32(rt22, 0u);
+    if (rt22 != 0) LIFT_CHECK_EQ_U32(f.method(rt22, 0x08u, {}), 0u);
+
+    // ⑤c 绑定期 guest 释放自己那份引用 ⇒ 表面靠 `SetRenderTarget` 的 AddRef 活到解绑
+    //   （standalone 没有 owner 的第二份引用可加，这是"放行 ownerless"的全部依据）
+    const std::uint32_t out3 = f.placeU32(0);
+    LIFT_CHECK_EQ_U32(f.method(dev.object, 0x70u,
+                               {64u, 64u, lift::d3d9::kFmtA8R8G8B8, 0u, 0u, 0u, out3, 0u}),
+                      0u);
+    const std::uint32_t rt3 = mem.rd32(out3);
+    LIFT_CHECK_NE_U32(rt3, 0u);
+    if (rt3 != 0) {
+        LIFT_CHECK_EQ_U32(f.method(dev.object, 0x94u, {0u, rt3}), 0u);
+        LIFT_CHECK_EQ_U32(f.method(rt3, 0x08u, {}), 1u);  // guest 那份走了，只剩流水线那份
+        LIFT_CHECK(lift::d3d9::pipelineInfoOfState(f.m.cpu(), dev.info.pipeline, &pi, nullptr));
+        LIFT_CHECK_EQ_U32(pi.color_surface, rt3);
+        LIFT_CHECK_NE_U32(pi.color_arena, 0u);
+        LIFT_CHECK(f.m.surfaces().find(pi.color_arena) != nullptr);  // 状态 + 像素仍活着
+        LIFT_CHECK_EQ_U32(f.method(dev.object, 0x94u, {0u, 0u}), 0u);  // 解绑 ⇒ 最后一份引用走
+        LIFT_CHECK(!f.m.cpu().com->find(rt3));
+    }
+
+    // ⑥ 释放 ⇒ 状态块 + 像素块都回收（guest 堆 / arena 回基线）
+    LIFT_CHECK_EQ_U32(f.method(offs, 0x08u, {}), 0u);
+    LIFT_CHECK_EQ_U32(f.method(rt, 0x08u, {}), 0u);
+    LIFT_CHECK(!f.m.cpu().com->find(offs));
+    LIFT_CHECK(!f.m.cpu().com->find(rt));
+    LIFT_CHECK_EQ_U32(f.m.heap().bytesInUse(), heap_base);
+    LIFT_CHECK_EQ_U32(f.m.surfaces().surfaceCount(), surfaces_base);
+    LIFT_CHECK_EQ_U32(f.m.surfaces().bytesInUse(), surfaces_bytes);
+}
+
+// ---------------------------------------------------------------------------------------
 // ⑨ 未实现的槽 ⇒ loud trap（机器停 + 报 iface/偏移），⛔ 不许返回 0 继续跑
 // ---------------------------------------------------------------------------------------
 void caseUnimplementedSlotTraps() {
@@ -3069,6 +3222,7 @@ int main(int argc, char** argv) {
         caseResetRecreatesTarget();
         caseBackBufferLockRect();
         caseOffscreenSurfaceRenderTargetData();
+        caseCreateRenderTarget();
         caseTextureBoundThenGuestRelease();
         caseArenaReclaimUnderOtherMachine();
         caseUnimplementedSlotTraps();

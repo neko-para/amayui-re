@@ -1714,8 +1714,9 @@ namespace {
 //   addRef 钉住（对象在表里 ⇒ EA 不会被复用），只有 guest 越界 Release 才可能陈旧；那一类
 //   对所有"已钉住"的缓存一样（见报告里的审计表），且流水线块在 guest 内存里、没有宿主侧
 //   per-surface 槽位可放代际 ⇒ 本单不为它新造一张宿主映射表。
-//   ★ `owner_generation != 0` 是**绑定的前提**（`setRenderTarget` 的判据拒绝 0）⇒ 进到这里时它一定非 0，
-//     所以不存在"没有代际 ⇒ 退化成不可校验的 release"这条路。
+//   ★ 普通纹理表面的 `owner_generation != 0` 是**绑定的前提**（`setRenderTarget` 拒绝 0）；
+//     `CreateRenderTarget` 建的独立 RT（`TextureInfo::standalone`）**没有 owner**（owner == 0）
+//     ⇒ 上面那条 owner 分支天然跳过，只释放 surface 那一份（像素块由 surface 的 on_zero 拥有）。
 // ★ ⛔ 只在"换 target / 解绑到后缓冲 / 设备销毁"三处调用。**不在纹理 Release 处**调用 ——
 //   那会把仍在绑定中的 RT 静默换成后缓冲（改语义）。
 void releaseRenderTarget(X86& cpu, std::uint32_t pe) {
@@ -2084,9 +2085,14 @@ std::uint32_t setRenderTarget(X86& cpu, std::uint32_t dev, std::uint32_t target,
             if (why) *why = "D3D9 流水线：SetRenderTarget 的像素块 owner AddRef 失败";
             return kInvalidCall;
         }
-        if (owner == 0 && is_texture_surface) {
+        if (owner == 0 && is_texture_surface && !tex_probe.standalone) {
             // 纹理表面却没有 owner ⇒ 绑定后像素块没有任何引用保着它（本单的缺陷会回来）。
             // ⛔ 不静默放过：这是"建 surface 时漏传 owner"的实现错误。
+            // ★ **例外**：`CreateRenderTarget` 建的独立 RT（`TextureInfo::standalone`）**没有父纹理**
+            //   ⇒ owner 恒 0 是合法形态。绑定期靠 `addRef(target)`（上面那一份）让 surface 活到解绑，
+            //   而状态块 + 像素块由 surface 的 `on_zero = destroyTextureState` 拥有 ⇒ 不会提前回收。
+            //   ⛔ `CreateOffscreenPlainSurface` **不标** standalone（D3D9 语义禁止它当 RT），
+            //   所以 `d3d9p/set-render-target-offscreen-refused` 的拒绝面原样保留。
             cpu.com->release(cpu, target);
             pipeLog("SetRenderTarget", "纹理表面 0x%08X 没有像素块 owner ⇒ D3DERR_INVALIDCALL", target);
             if (why) *why = "D3D9 流水线：SetRenderTarget 的纹理表面没有 owner（建 surface 时漏传？）";
@@ -4198,14 +4204,16 @@ void noteLinePointCapsOnce() {
 //        同一批里读到的是**本批之前**的内容 ⇒ 静默出旧像素）；
 //     ② **Usage 只记账**：纹理缺 `D3DUSAGE_RENDERTARGET` ⇒ **放行** + 一行 warn
 //        （引擎真值未取证，⛔ 不在本单新增一条静默回退；D3D9 本身会拒，本线不据此判死）。
-//   ★ ⛔ 不另立"目标必须是纹理"这条闸：`setRenderTarget` 只让**纹理 level 0 / 后缓冲表面**绑上
-//     （后缓冲表面还会被规范化成 `color_surface == 0`），离屏 plain surface 绑不进来 ⇒
-//     这条闸永远为假、只是死代码。`color_is_texture` 因此只用来决定"要不要读 Usage 做那条 warn"。
+//   ★ ⛔ 不另立"目标必须是纹理"这条闸：`setRenderTarget` 只让**纹理 level 0 / standalone RT /
+//     后缓冲表面**绑上（后缓冲表面还会被规范化成 `color_surface == 0`），离屏 plain surface 绑不进来
+//     ⇒ 这条闸永远为假、只是死代码。`color_is_texture` 因此只用来决定"要不要读 Usage 做那条 warn"。
 //   ★ "离屏 plain surface 绑不进来"这件事**有守卫**（`REQ-01M79WE8JA7V92RNS537CJB0V6`）：
 //     `d3d9p/set-render-target-offscreen-refused` —— 它的 surface 是 `'TEX1'` 状态块但 owner == 0
-//     ⇒ 被 `setRenderTarget` 的 ownerless 判据拒成 `D3DERR_INVALIDCALL`。删掉那条判据（或放宽
-//     ownerless 的绑定）⇒ 该用例当场红：离屏 plain surface 会被**静默**绑成 RT，而它正是
-//     `GetRenderTargetData` 的读回目标（坏了不可见）。
+//     且**没有** `standalone` 标记 ⇒ 被 `setRenderTarget` 的 ownerless 判据拒成 `D3DERR_INVALIDCALL`。
+//     删掉那条判据（或把离屏表面也标成 standalone）⇒ 该用例当场红：离屏 plain surface 会被**静默**
+//     绑成 RT，而它正是 `GetRenderTargetData` 的读回目标（坏了不可见）。
+//     ★ 唯一被放行的 owner==0 纹理表面是 `CreateRenderTarget` 建的独立 RT（见 `TextureInfo::standalone`），
+//       它没有父纹理、由 surface 自己拥有状态块 —— 放行不影响上面那条拒绝。
 bool gpuEligible(const DrawContext& ctx, GpuBatchPlan* plan, std::string* why, UnsupportedBit* skip_bit) {
     // ★ 每个拒批点都**指名一个位**（29..40）：`submitPrimitives` 末尾按这位 + `why` 记 `skipped`。
     //   ⛔ 不许再出现"返回 false 但不说是哪一类"的裸拒绝 —— 那正是设计 §A.3 的盲区。

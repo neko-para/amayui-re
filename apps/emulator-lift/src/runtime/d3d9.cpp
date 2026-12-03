@@ -1266,7 +1266,10 @@ enum TexOff : std::uint32_t {
     kTxPendingY0 = 92,
     kTxPendingX1 = 96,
     kTxPendingY1 = 100,
-    kTxBytes = 104,
+    // ★ 独立 render-target 表面（`CreateRenderTarget` 建的；`setRenderTarget` 的 ownerless 判据用）。
+    //   0 = 普通纹理 / 离屏 plain surface（D3D9 语义：不能当 RT），1 = 独立 RT。
+    kTxStandalone = 104,
+    kTxBytes = 108,  // ⚠ 与 P0 的 `kDvBytes`（68）是**不同块**；改这里不影响设备状态块。
 };
 constexpr std::uint32_t kTxMagicValue = 0x31584554u;  // 'TEX1'
 
@@ -1295,7 +1298,7 @@ bool surfaceFormatForD3DFormat(std::uint32_t format, SurfaceFormat* out) {
 std::uint32_t createTextureState(X86& cpu, std::uint32_t device_object, std::uint32_t width,
                                  std::uint32_t height, std::uint32_t levels, std::uint32_t usage,
                                  std::uint32_t format, std::uint32_t pool, std::string* why,
-                                 bool* out_of_memory) {
+                                 bool* out_of_memory, bool standalone) {
     if (out_of_memory) *out_of_memory = false;
     HostServices* m = nullptr;
     if (!requireMachine(cpu, &m, why)) return 0;
@@ -1358,6 +1361,7 @@ std::uint32_t createTextureState(X86& cpu, std::uint32_t device_object, std::uin
     cpu.mem->wr32(state + kTxLevels, levels);
     cpu.mem->wr32(state + kTxUsage, usage);
     cpu.mem->wr32(state + kTxPool, pool);
+    cpu.mem->wr32(state + kTxStandalone, standalone ? 1u : 0u);
     // ★ 进程级单调纹理身份：⛔ 不用指针 / 状态块 EA（arena 与 guest 堆都会复用）。
     static std::uint32_t next_texture_serial = 0;
     std::uint32_t serial = ++next_texture_serial;
@@ -1370,9 +1374,9 @@ std::uint32_t createTextureState(X86& cpu, std::uint32_t device_object, std::uin
     cpu.mem->wr32(state + kTxVersionSeq, 2u);
     d3d9Log("CreateTexture",
             "%ux%u D3DFORMAT=%u（%ubpp，pitch=%u）· MipLevels=%u · Usage=0x%X · Pool=%u · 设备 0x%08X"
-            " ⇒ 像素块 0x%08X / 状态块 0x%08X",
+            " ⇒ 像素块 0x%08X / 状态块 0x%08X%s",
             width, height, format, fmt.bpp, gs ? gs->pitch : 0u, levels, usage, pool, device_object, arena,
-            state);
+            state, standalone ? "（独立 RT 表面）" : "");
     return state;
 }
 
@@ -1404,6 +1408,7 @@ bool textureInfoOfState(X86& cpu, std::uint32_t state, TextureInfo* out, std::st
     t.levels = cpu.mem->rd32(state + kTxLevels);
     t.usage = cpu.mem->rd32(state + kTxUsage);
     t.pool = cpu.mem->rd32(state + kTxPool);
+    t.standalone = cpu.mem->rd32(state + kTxStandalone) != 0;
     t.locks = cpu.mem->rd32(state + kTxLocks);
     t.locked = cpu.mem->rd32(state + kTxLocked) != 0;
     t.version = cpu.mem->rd32(state + kTxVersion);

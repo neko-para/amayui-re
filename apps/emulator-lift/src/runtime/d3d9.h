@@ -632,6 +632,13 @@ struct TextureInfo {
     std::uint32_t levels = 0;
     std::uint32_t usage = 0;
     std::uint32_t pool = 0;
+    // ★ 独立 render-target 表面（`CreateRenderTarget` 建的那种：**没有父纹理对象**，surface 自己
+    //   （`on_zero = destroyTextureState`）拥有 `'TEX1'` 状态块 + 像素块）。
+    //   `setRenderTarget` 的 ownerless 判据只拒 `standalone == false` 的纹理表面：绑定期靠 surface
+    //   自己的 AddRef 保住状态块/像素块（`owner == 0` 时没有第二份引用可加）。
+    //   ⛔ `CreateOffscreenPlainSurface` 建的离屏表面**不标**：D3D9 语义禁止它当 render target，
+    //   那条拒绝由 `d3d9p/set-render-target-offscreen-refused` 守着。
+    bool standalone = false;
     std::uint32_t locks = 0;
     bool locked = false;
     // 内容版本（GPU 纹理上传缓存的"跳过重传"判据）：**0 = 未知**，非 0 = 已知内容的单调序列号。
@@ -667,10 +674,13 @@ bool surfaceFormatForD3DFormat(std::uint32_t format, SurfaceFormat* out);
 // ★ `out_of_memory`（可选出参）：失败原因是**我们这边的资源不够**（arena 连续块不够 / guest 堆
 //   分配状态块失败）⇒ 调用方必须报"资源耗尽"，⛔ 不许记成 "unimplemented"。判据由本函数给，
 //   不做字符串前缀嗅探（`why` 是给人读的）。
+// ★ `standalone`（可选入参，缺省 false）：这块状态块是**独立 RT 表面**（`CreateRenderTarget`）
+//   ⇒ 记进 `TextureInfo::standalone`，让 `setRenderTarget` 的 ownerless 判据放行。
+//   ⛔ `CreateOffscreenPlainSurface` 传 false（离屏 plain surface 不能当 RT）。
 std::uint32_t createTextureState(X86& cpu, std::uint32_t device_object, std::uint32_t width,
                                  std::uint32_t height, std::uint32_t levels, std::uint32_t usage,
                                  std::uint32_t format, std::uint32_t pool, std::string* why,
-                                 bool* out_of_memory = nullptr);
+                                 bool* out_of_memory = nullptr, bool standalone = false);
 bool textureInfoOfState(X86& cpu, std::uint32_t state, TextureInfo* out, std::string* why);
 bool textureInfo(X86& cpu, std::uint32_t object, TextureInfo* out, std::string* why);
 
