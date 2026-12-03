@@ -181,6 +181,11 @@ struct AotRunOptions {
     //   关掉 ⇒ 派发循环的 shim 分支回退 `lift_shim_id`（同一二进制内的 A/B；IR 不变）。
     //   ★ 唯一判据在 `runtime/shim_peek_fast.h` 的 `peekShimFastAllowed`（本字段只是它的 `no_flag`）。
     bool no_shim_peek_fast = false;
+    // ★ `--no-clipboard`（**缺省 false = 写**）：关掉 `profile_end` 的**系统剪贴板**写入。
+    //   `profile_end` 的产品语义是"把结论文本复制给用户"；自动化 / 测试 / A/B 跑一次会覆盖
+    //   用户剪贴板（2026-12-03 用户实测被 FELLOW 场景的 profile 数据覆盖）⇒ 测试一律带它。
+    //   ⛔ 不改结论文本的产出 / HUD 显示 / stderr 行，只跳过 `SDL_SetClipboardText`。
+    bool no_clipboard = false;
     // ★ **外部请求停止**（缺省 nullptr = 从不请求）。生产者 = 插件的 `ctx.quit()`
     //   （`plugin_host->quitFlag()`）⇒ 与解释器臂**同一条口径**（`machine.cpp` 的
     //   `input_script_.quitRequested()` ⇒ `Stopped` + detail `… quit`）：
@@ -631,6 +636,9 @@ private:
     //   只在主线程读写（执行循环与 `beginWindow` 都在主线程）⇒ 普通 bool 即可。
     //   ⛔ 不要用"在块顶每迭代重算"来修这个动态面（那是 ×14.2 计数回归）。
     bool frame_readout_wanted_ = false;
+    // ★ `--no-clipboard` / `LIFT_NO_CLIPBOARD`：`profile_end` 是否允许写系统剪贴板。
+    //   按轮从 `AotRunOptions::no_clipboard` 设置；默认 true（产品行为）。
+    bool clipboard_enabled_ = true;
 
     // ---- 采样式内部 profile（`--profile`；`on == false` 时所有字段恒为初值、零成本）----
     AotProfile prof_;

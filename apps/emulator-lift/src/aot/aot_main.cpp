@@ -146,6 +146,7 @@ void usage() {
         "（缺省关；需要 LIFT_INSTRUMENT=ON 的构建）\n"
         "  --region-log            启动 readout 末尾追加 guest 区域表（缺省关；需 --log-level info）\n"
         "  --no-intrinsics         关掉构建期库内建闸门（缺省 = 开；只给 A/B 与诊断）\n"
+        "  --no-clipboard          不把 profile_end 的结论文本写系统剪贴板（测试 / A/B 用）\n"
         "  --no-shim-import        关掉 B2′ 导入直呼（运行期：每条直呼都退回\"读槽 + trampoline\"，\n"
         "                          执行与改动前等价；生成物不变。A/B 用）\n"
         "  --no-shim-clock-fast    关掉 M2′ 的 ClockMs 快路径（派发循环的 shim 分支回退 `lift_shim_id`；\n"
@@ -605,6 +606,9 @@ int main(int argc, char** argv) {
         } else if (a == "--no-intrinsics") {
             // ★ 构建期库内建（v1：`_memcpy`）只关运行期闸门（A/B 与诊断）。缺省 = 开。
             run_opts.no_intrinsics = true;
+        } else if (a == "--no-clipboard") {
+            // ★ 2026-12-03：测试 / A/B 不许覆盖用户剪贴板（profile_end 的产品默认仍写）。
+            run_opts.no_clipboard = true;
         } else if (a == "--no-shim-import") {
             // ★ B2′（运行期）：每条导入直呼都"返回槽值" ⇒ 交回 trampoline 裁决（= 改动前的执行面）。
             //   ⛔ 生成物不变：要"生成也回到今天"用 `lift-gen --no-shim-import`（构建期决定）。

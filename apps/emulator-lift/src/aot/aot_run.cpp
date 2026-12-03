@@ -393,6 +393,8 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
     //   解释器那四个成员是 Machine 的（`machine.h:555-558`，进程只跑一轮）；本宿主的 `run()` 可以
     //   被调多次 ⇒ 在这里按轮重置，保证"同一台宿主第二轮不会假装命中过"。
     skip_logo_ = opts.skip_logo;
+    // ★ `--no-clipboard`：只关 `profile_end` 的系统剪贴板写入（按轮重置，与 skip_logo 同段）。
+    clipboard_enabled_ = !opts.no_clipboard;
     skip_logo_checked_ = false;
     skip_logo_applied_ = false;
     skip_logo_object_ = 0;

@@ -1628,7 +1628,15 @@ bool AotHost::uiProfileEndThunk(void* ctx, std::string* text, std::string* err) 
         return false;
     }
     // ★ 裁决 3：剪贴板在 `profileEnd` **内部**完成 —— "INVALID 仍复制"由 C++ 保证（漏不掉）。
+    //   ★ 2026-12-03：`--no-clipboard` / `LIFT_NO_CLIPBOARD` 时**跳过系统剪贴板**（自动化 / 测试
+    //     / A/B 会覆盖用户剪贴板；文本 / HUD / stderr 一律照旧）。这是唯一读点。
+    const bool clipboard_off =
+        !self->clipboard_enabled_ || std::getenv("LIFT_NO_CLIPBOARD") != nullptr;
     std::string copy_err;
+    if (clipboard_off) {
+        // 不写剪贴板，也不把"没写"报成失败：窗口已关、文本已产出。
+        return true;
+    }
     if (lift::setSystemClipboard(*text, &copy_err)) {
         // 一次性 stderr（需求单"一行 stderr"）：不读回系统剪贴板，只报我们写了多少。
         std::fprintf(stderr, "[profile] 结论文本已写入剪贴板（%zu 字节）\n", text->size());

@@ -129,6 +129,7 @@ int main(int argc, char** argv) {
         "--skip-logo",  "--audio", "off",
         "--time-limit", "240",
         "--profile",
+        "--no-clipboard",
         "--plugin",     pathToUtf8(plugin_js),
     };
     ChildOptions opts;
@@ -177,7 +178,10 @@ int main(int argc, char** argv) {
                               "s3-to-fia"}) {
         LIFT_CHECK(contains(r.out, std::string("=== profile window: ") + label + " ==="));
     }
-    // ---- ④ 没有响亮错 ----
+    // ---- ④ 不写系统剪贴板（2026-12-03 用户口径：测试 / A/B 覆盖用户剪贴板会互相影响）----
+    //   本跑带 `--no-clipboard`；profile_end 仍产出文本 / 6 个窗口，但不得出现宿主写剪贴板的那行。
+    LIFT_CHECK(!contains(r.err, "结论文本已写入剪贴板"));
+    // ---- ⑤ 没有响亮错 ----
     // ⚠ 判据是 `emulator-lift-aot: ⛔` 这个**前缀**（`aot_main` 响亮错的唯一拼法），⛔ 不是裸 `⛔`：
     //    正常读数里 `⛔` 也在**解释性文案**里出现（如 `lift_dyn` 行的 `⛔ 不进闭式`）⇒ 裸判会假红。
     LIFT_CHECK(!contains(r.err, "emulator-lift-aot: ⛔"));
