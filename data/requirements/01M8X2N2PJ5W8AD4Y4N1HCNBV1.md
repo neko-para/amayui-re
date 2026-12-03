@@ -2,8 +2,9 @@
 
 - id: REQ-01M8X2N2PJ5W8AD4Y4N1HCNBV1
 - type: req
-- status: open
+- status: done
 - parent: REQ-01M8X2MMN5X9ABFBRR606X9P6M
+- verify: apps/emulator-lift/tests/d3d9.cpp#d3d9/create-render-target
 
 ## 一句话
 
