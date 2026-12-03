@@ -78,8 +78,9 @@
   **不重烧**。原因有二：① `ui-bake build` 要 headless Chrome（`tools/ui-bake.md` §5.1）⇒ 默认路径绑浏览器 =
   「没有浏览器就发不出包」；② 同一个配方在不同 Chrome / 字体环境下烧出来的**字节不同**，而「发出去的那一版」
   必须是固定的 —— 所以发布链读固化下来的字节，读不到就**报错**（不静默回退去烧）。
-* **入库件从哪来**：v1.14（261005）发布包里的 `AGF/` 10 张，原样固化（来源材料化 = 解到 `.staging/release-v1.14-261005/`，
-  由 `pnpm tools corpus validate` 逐字节比对「入库副本 == 来源」）。
+* **入库件从哪来**：v1.14（261005）发布包里的 `AGF/` 9 张原样固化（来源材料化 = 解到 `.staging/release-v1.14-261005/`，
+  由 `pnpm tools corpus validate` 逐字节比对「入库副本 == 来源」）；另加 v1.15 开发期按「だるま→雪人」新译文重烘的 `SO017`
+  （判据 = `pnpm tools ui-bake verify SO017`）。
   ⛔ **旧仓 `patch/AGF/` 不是它的来源**：只有 6 张、且 SO009A 等**字节已不同**（实测 sha256 不同）⇒ 不能当来源记。
 * **烧图链还在，只是退到「再生成」**：`pnpm tools ui-bake build` 产出 `dist/ui-bake/*.AGF`；
   要拿它进包就显式 `release pack --baked dist/ui-bake`。**判据仍然是像素**：`pnpm tools ui-bake verify`
