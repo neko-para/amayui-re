@@ -608,7 +608,19 @@ void AotHost::printRunSummary(const AotRunResult& r, std::FILE* out, bool detail
                          skip_logo_object_);
         }
     } else {
-        const DispatchStats ds = dispatchStats();
+        DispatchStats ds = dispatchStats();
+        // ★ P4 · C-2（设计 §7.3 的摘要口径 / p4a-review §5）：`table :` 的 lookups/hits/misses
+        //   **含 winmm 回调线程**。C-1 的 runner 用 `lookup(ea, ds, nullptr)`（**取统计**，不是
+        //   `lookupUncounted`）⇒ `WinmmRunStats` 的三格是真值；green run 里 winmm 不会 miss
+        //   （miss ⇒ 回调失败 ⇒ run `Unimplemented`）⇒ 语义指纹里的 `table misses` 不受影响。
+        //   `max_probes` 保持主线程口径（runner 传 `comparisons == nullptr` ⇒ 恒 0，是"没记"不是
+        //   "量到 0"）；`lift_dyn_*` 这行本来就不打，保持旧口径。
+        {
+            const WinmmRunStats wt = winmm_.dispatchTotals();
+            ds.lookups += wt.lookups;
+            ds.hits += wt.hits;
+            ds.misses += wt.misses;
+        }
         std::fprintf(out, "insns     : %llu（`lift_tick` 记账；与解释器同一份 `X86::insns` 语义）\n",
                      static_cast<unsigned long long>(r.insns));
 #if defined(LIFT_AOT_HOST_DEPTH_GUARD) && LIFT_AOT_HOST_DEPTH_GUARD
@@ -725,13 +737,46 @@ void AotHost::printRunSummary(const AotRunResult& r, std::FILE* out, bool detail
             }
         }
         // ---- 三个合成 EA 的命中数（0 = 本轮根本没撞到；⛔ 不拿"实现了"冒充"跑过了"）----
+        // ★ P4 · C-2：`定时器回调` = 旧 boundary 的 `timerFires_` + 服务侧 `winmm_.fires()`。
+        //   为什么是**加法**而不是只读服务：P4 的旧 `fireDueTimer` / ② / ⑤ 仍在（P5 才删），
+        //   `cpu_.winmm == nullptr` 的一行回退也会走旧路径 ⇒ 只读服务会在回退后恒 0。
+        //   `winmm-seh=` 是**单列**（⛔ 不与主 `seh_` 相加）：三个数读第二上下文的 `Seh`，与主线程
+        //   那份是两个状态机；只在**本轮真起过服务线程**时追加，REIGN / FELLOW（不 arm）的行逐字不变。
         std::fprintf(out,
-                     "synthetic : 定时器回调=%llu 续延=%llu SEH 派发(raise=%llu handler=%llu unhandled=%llu)\n",
-                     static_cast<unsigned long long>(timerFires_),
+                     "synthetic : 定时器回调=%llu 续延=%llu SEH 派发(raise=%llu handler=%llu unhandled=%llu)",
+                     static_cast<unsigned long long>(timerFires_ + winmm_.fires()),
                      static_cast<unsigned long long>(callResumes_),
                      static_cast<unsigned long long>(seh_.raiseCount()),
                      static_cast<unsigned long long>(seh_.handlerCalls()),
                      static_cast<unsigned long long>(seh_.unhandledCount()));
+        if (winmm_.everStarted()) {
+            const Seh& wseh = winmm_ctx_.seh();
+            std::fprintf(out, " winmm-seh=%llu/%llu/%llu",
+                         static_cast<unsigned long long>(wseh.raiseCount()),
+                         static_cast<unsigned long long>(wseh.handlerCalls()),
+                         static_cast<unsigned long long>(wseh.unhandledCount()));
+        }
+        std::fputc('\n', out);
+        // ---- `winmm :` 一次性读数（P4 · C-2；⛔ 不是周期输出，⛔ 默认档不加行）----
+        //   门 = `--log-level info`（本块）+ "本轮 arm 过 / 已经失败 / 有人被拒"三者之一。
+        //   `started=` 读 `everStarted()`（**本轮**是否起过服务线程）：收口时已经 `stop()` 过，
+        //   所以 `started()` 必为 false，拿它打出来是假读数。
+        {
+            const bool winmm_ever_started = winmm_.everStarted();
+            const std::uint64_t winmm_start_refusals = winmm_.startRefusals();
+            if (winmm_ever_started || winmm_.failedFast() || winmm_start_refusals != 0) {
+                std::string winmm_why;
+                const bool winmm_failed = winmm_.failed(&winmm_why);
+                std::fprintf(out,
+                             "winmm : fires=%llu inflight=%u kill_timeouts=%llu start_refusals=%llu "
+                             "started=%s failed=%s\n",
+                             static_cast<unsigned long long>(winmm_.fires()),
+                             static_cast<unsigned>(winmm_.inflight()),
+                             static_cast<unsigned long long>(winmm_.killTimeouts()),
+                             static_cast<unsigned long long>(winmm_start_refusals),
+                             winmm_ever_started ? "yes" : "no", winmm_failed ? "yes" : "no");
+            }
+        }
     }
 
     // ★ `--dump-frame` 写盘失败的**一次性停机读数**（`REQ-01M73YBCC3DZ05Y9NSDTRKTMMY`）：

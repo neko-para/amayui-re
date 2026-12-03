@@ -2,12 +2,16 @@
 //
 // 判据（plan §5 A5 / §4 D6 "计时族"）：`timeSetEvent` / `timeKillEvent` / `timeGetDevCaps` 不再是 stub，
 // 而且**回调真的会跑**：
-//   ① 一次性定时器：虚拟时钟走过 uDelay 后，dispatcher 在块边界把控制权交给 guest 回调；
+//   ① 一次性定时器：可控时钟走过 uDelay 后，dispatcher 在块边界把控制权交给 guest 回调；
 //      回调收到的 `uID` 就是 timeSetEvent 的返回值；
 //   ② 周期定时器：会**重复**触发（≥2 次）；`timeKillEvent` 之后不再触发；
 //   ③ `timeGetDevCaps` 填 TIMECAPS（8 字节），非法参数 ⇒ MMSYSERR_INVALPARAM(11)。
 // ★ 这条同时是**协作式定时器**（x86.h 的 GuestTimer / kTimerCallbackReturnEa）的唯一守卫：
 //   续延点、恢复 esp/eip、周期续约任何一处写错，这里都会红。
+// ★ 时钟口径（P4 · C-2 修）：本用例**不再**假设"120k 条 guest 指令 ≈ 12 ms"（快机器上那条墙钟
+//   窗口会在 due 之前跑完 ⇒ P4a 复审实测 Failed，而源与旧 vector 都零 diff）。这里用
+//   `Clock::setRawNowForTest`（只给 CTest 的测试缝）把 raw 读数做成可控值：`timeSetEvent` 之后把
+//   读数推到 due 之后，dispatcher 在块边界读到到期 ⇒ 与宿主速度无关。⛔ 不改旧 vector 语义。
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -26,6 +30,24 @@ using lift_fixture::Fixture;
 constexpr std::uint32_t kTimePeriodic = 0x00000001u;
 constexpr std::uint32_t kMmsysErrNoError = 0u;
 constexpr std::uint32_t kMmsysErrInvalidParam = 11u;
+
+// ---- 可控时钟（测试缝）----
+// `Clock::setRawNowForTest` 只接受无捕获函数指针 ⇒ 用文件级读数 + 一个固定起点。
+// ⛔ 生产路径从不调用这个缝；这里只让"到期"成为**确定的**读数，不引入虚拟时钟语义。
+constexpr std::uint64_t kClockBase100ns = 1'000'000'000ull;  // 100 s（uptime 域，任意固定值）
+std::uint64_t g_now_100ns = kClockBase100ns;
+std::uint64_t rawNowForTest() { return g_now_100ns; }
+
+// 每个定时器用例开头：装可控时钟并回到起点。
+void installControlledClock(lift::Machine& m) {
+    g_now_100ns = kClockBase100ns;
+    m.clock().setRawNowForTest(&rawNowForTest);
+}
+
+// 登记之后把 raw 读数推过 due（`delay_ms` 的毫秒数 + 1 ms 余量）。
+void advancePastDueMs(std::uint32_t delay_ms) {
+    g_now_100ns = kClockBase100ns + (static_cast<std::uint64_t>(delay_ms) + 1ull) * 10000ull;
+}
 
 // 主程序：一段**有界**的忙循环（每次迭代都跨块边界 ⇒ dispatcher 每 2 条指令查一次定时器）
 void emitBusyLoop(Asm& a, std::uint32_t iterations) {
@@ -51,6 +73,7 @@ int main() {
         LIFT_CHECK(f.ok);
         const std::uint32_t set_event = f.use("winmm", "timeSetEvent");
         const std::uint32_t kill_event = f.use("winmm", "timeKillEvent");
+        installControlledClock(f.m);  // ★ 先装时钟：`timeSetEvent` 的 due 从固定起点算
 
         const std::uint32_t count_ea = f.zeroData(4);
         const std::uint32_t uid_ea = f.zeroData(4);
@@ -68,8 +91,10 @@ int main() {
         const std::uint32_t id = f.call(set_event, {5u, 0u, cb_ea, 0x1234u, 0u});
         LIFT_CHECK_NE_U32(id, 0u);
         LIFT_CHECK_MEM_U32(f.m.mem(), count_ea, 0u);
+        // ★ 可控时钟：把 raw 读数推到 due（5 ms）之后 ⇒ 下一次块边界必到期（与宿主速度无关）。
+        advancePastDueMs(5u);
 
-        // 忙循环 ≈ 120000 条指令 = 12 ms（> 5 ms）⇒ 恰好一次
+        // 忙循环：只需跨过块边界；到期由上面的时钟推进决定（不再依赖 120k 条 ≈ 12 ms）。
         const std::uint32_t main_ea = lift_fixture::kCodeBase + 0x800u;
         {
             Asm a(main_ea);
@@ -94,6 +119,7 @@ int main() {
         LIFT_CHECK(f.ok);
         const std::uint32_t set_event = f.use("winmm", "timeSetEvent");
         const std::uint32_t kill_event = f.use("winmm", "timeKillEvent");
+        installControlledClock(f.m);  // ★ 先装时钟：`timeSetEvent` 的 due 从固定起点算
         const std::uint32_t count_ea = f.zeroData(4);
         const std::uint32_t cb_ea = 0x00408000u;
         {
@@ -104,11 +130,14 @@ int main() {
         }
         const std::uint32_t id = f.call(set_event, {1u, 0u, cb_ea, 0u, kTimePeriodic});
         LIFT_CHECK_NE_U32(id, 0u);
+        // ★ 可控时钟：推到 1 ms due 之后（+1 ms 余量 ⇒ 首个块边界上会连续触发若干次；
+        //   `fireDueTimer` 每次续约 +1 ms，读数固定 ⇒ 次数 = 推过的毫秒数，确定且有界）。
+        advancePastDueMs(1u);
 
         const std::uint32_t main_ea = lift_fixture::kCodeBase + 0x800u;
         {
             Asm a(main_ea);
-            emitBusyLoop(a, 30000u);  // 60000 条指令 = 6 ms ⇒ 周期 1 ms ⇒ 若干次
+            emitBusyLoop(a, 30000u);  // 次数由受控时钟决定（不再假设 60000 条 = 6 ms）
             LIFT_CHECK(f.m.placeCode(main_ea, a.b.data(), a.b.size(), &f.err));
         }
         f.rearmStack();

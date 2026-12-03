@@ -236,6 +236,9 @@ int main(int argc, char** argv) {
         const long long max_concurrent = fieldValue(line, "max-concurrent=");
         LIFT_CHECK(violations >= 0);
         LIFT_CHECK(max_concurrent >= 1);
+        // ★ P4 · C-2：令牌不变式的上界。`--max-frames 1` 的 boot 不 arm winmm 定时器 ⇒ 只有主线程
+        //   持有 guest 令牌；`max-concurrent > 1` = 有第二条 guest 执行流绕过令牌（C0-3 / S15）。
+        LIFT_CHECK(max_concurrent <= 1);
         const bool has_first = contains(line, " first=");
         // ★ 修法 ① 已落地（`resume` 的 `f.cont` 持令牌）⇒ 短跑必须是 0。
         //   非 0 = 又有令牌外的容器入口（曾因此把 `GuestHeap::free_offsets_` 写坏成宿主 SEGV）。
@@ -281,6 +284,10 @@ int main(int argc, char** argv) {
         LIFT_CHECK(!contains(stdout_text, "holdhist  : "));
         LIFT_CHECK(!contains(stdout_text, "waithist  : "));
         LIFT_CHECK(!contains(stdout_text, "shimmax   : "));
+        // ★ P4 · C-2：`--max-frames 1` 的 boot **不 arm** 定时器 ⇒ 服务线程从未启动 ⇒ info 档也
+        //   不许出现一次性 `winmm :` 行。它红了 = boot 真的 arm 了（不是删断言的理由：那是要报告的
+        //   行为变化，见 p4-design §5 待核 1）。
+        LIFT_CHECK(!contains(stdout_text, "winmm : "));
         // ★ `--frame-log` 是 opt-in：缺省档不许有帧体输出（`frame_watch` 漏了任何一项都会在这里红）。
         LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(countOf(stdout_text, "[frame] n=")), 0);
     }

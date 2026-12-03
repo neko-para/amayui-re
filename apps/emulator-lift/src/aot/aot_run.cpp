@@ -1252,6 +1252,34 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
         GuestToken::YieldGuard yield(guestToken());
         winmm_.stop();
     }
+    // ②' 收口补判（P4 · C-2；设计 §1.6 / p4a-review §5）：主循环若是因 `--time-limit` / `--until` /
+    //    quit / 控制层先退出，而失败发生在 `stop()` 的 join 期间，块边界的 `failedFast()` 就没机会读。
+    //    ★ 仍然**只看无锁快照**：`failedFast()` 命中后才进冷路径 `failed(&why)`（C0-2）。
+    //    ★ 只覆盖"本来会判绿"的结局（`r.ok()`）：已有非正常停因不覆盖（⛔ 不改 `--time-limit` /
+    //      `--until` / `--max-insns` / 控制层的 detail 文本）。`kill` 返回 12 / `start_refused`
+    //      **不会**让 `failed_` 置位 ⇒ 不会在这里被误停。
+    if (winmm_.failedFast() && r.ok()) {
+        std::string why;
+        (void)winmm_.failed(&why);
+        r.reason = AotStop::Unimplemented;
+        r.detail = "winmm 定时器线程失败（收口时才发现）：" + why;
+    }
+    // ②'' `start_refused`（P4 · C-2；设计 §1.6 / gap §4.1 S13）：服务起不来 ⇒ `setEvent` 返回 0，
+    //    引擎按 `0x4D5ED5` 立即 `NotifyEndOfStream`，**run 仍可正常结束**（⛔ 不误停）。
+    //    收口只在 detail 里补一行 `winmm: unavailable（…）`；成功起过服务（或没人 arm）不加。
+    //    ★ 追加而不是覆盖：`--time-limit` / `--max-frames` 等原有 detail 文本保持在前。
+    {
+        const std::uint64_t refusals = winmm_.startRefusals();
+        if (r.ok() && refusals != 0 && !winmm_.everStarted()) {
+            const std::string note = "winmm: unavailable（timeSetEvent 被拒 " +
+                                     std::to_string(refusals) + " 次；服务未启动）";
+            if (r.detail.empty()) {
+                r.detail = note;
+            } else {
+                r.detail += "；" + note;
+            }
+        }
+    }
     // ③ 服务接管后旧协作式表在 AOT 恒空（唯一 push 点在 `shimTimeSetEvent` 的服务分叉之后不可达）。
     //    非空 / id 前移 = 有第二条路径在写 ⇒ 响亮收口（⛔ 不静默 warn）。
     //    ★ 回退时 `cpu_.winmm == nullptr`（一行 `cpu_.winmm = nullptr`）⇒ 这一整块不判，旧边界照旧。

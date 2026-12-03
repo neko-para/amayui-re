@@ -5273,6 +5273,27 @@ const MUTATIONS = [
       '`cpu.shim.timers`、返回值是旧 id ⇒ `winmm-timer-service/route-shim` 的 ' +
       '`cpu.shim.timers.empty()` / `next_timer_id == 1` / 服务 id / `svc.started()` 同时红',
   },
+  // ── winmm P4 · C-2：一次性 `winmm :` 摘要行的门（设计 §1.7；2026-12-03）────────────────────
+  //   ★ 代表"摘要读数越过 `everStarted()/failed/start_refused` 门"这一类错：`winmm :` 行若在
+  //     `--max-frames 1` 的 boot（不 arm 定时器、没有服务线程）也出现，摘要就在**没有发生**的
+  //     情况下报告了一张全零的服务读数，还会把 `aot-token-summary` 的"缺省 info 档没有 winmm 行"
+  //     变成假绿。默认档由 `detail` 门挡住，本变异只打掉"本轮 arm 过 / 失败 / 被拒"这层门。
+  {
+    file: 'apps/emulator-lift/src/aot/aot_host.cpp',
+    from:
+      '            if (winmm_ever_started || winmm_.failedFast() || winmm_start_refusals != 0) {',
+    to:
+      '            if (winmm_ever_started || winmm_.failedFast() || winmm_start_refusals != 0 || true) {  ' +
+      '// [变异] `winmm :` 行失去"本轮 arm 过"门（始终打）',
+    guard: 'ctest:aot-token-summary',
+    ctest: 'aot-token-summary',
+    buildDir: 'apps/emulator-lift/out',
+    buildTarget: 'lift-aot-token-summary',
+    what:
+      '一次性 `winmm :` 行失去"`everStarted()` / failed / start_refused"门 ⇒ 不 arm 定时器的 ' +
+      '`--max-frames 1` run 也打这张全零服务读数 ⇒ `aot-token-summary/default-gated` 的 ' +
+      '"没有 `winmm :` 行"断言红',
+  },
   // ── winmm P2：`Clock` seqlock 快照（设计 v2 §2.7；2026-12-03）──────────────────────────────
   //   ★ 代表"暂停区间没被结算"这一类错：`unfreeze()` 不把 `paused_100ns_` 加上本次冻结区间
   //     ⇒ 冻结看起来生效、但解冻后 guest 时间**向前跳**了一整段暂停（存档时间戳 / 控制层 sample
