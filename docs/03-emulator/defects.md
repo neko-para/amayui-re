@@ -1156,3 +1156,76 @@
   - 退路只在 `plm_has_headers` 为假时启用；**没有**区分"音频坏了"与"根本没有音频流"（后者本来就走正常路）。
 - **复现**：上面那条命令（`<n>` = 1/2/3；每次先 `scripts/clean-appdata.sh <appdata>`）；页机制见
   `save-format.md` §加载界面的列表与翻页。
+
+### BUG-40 · AOT 响亮停「派发表里没有的 EA」：`dropLeadersInsideBlocks` 把**确定 CFG 边**的 leader 当"块内重叠"丢掉（存档 018 → SC2060 点击；同类 3 个 EA）
+- **现象**（用户 2026-12-04）：加载**存档 018** → 进 **SC2060**（ADV 文本脚本，停在等待输入）→ **点一下** ⇒
+  进程停在派发表查询失败上（exit 2），stderr 那行是 `停在一个派发表里没有的 EA：EA 00479050 …`，后面跟着
+  `EA 00479050 既不在派发表里（closure 缺这一行？）也不是 shim 桩 EA ⇒ 响亮停（…；表 35222 项）`。
+- **根因**（不是"closure 缺一行"）：`0x00479050` 是 `sub_479010` 内的**循环头**（`Leaf` 的删除析构族；
+  该函数族唯一的静态入口是 `Leaf` vtable 槽 0 `0x00479200` → `0x00479206 call sub_479010`，只能间接到达），
+  `0x0047908D jl short 0x00479050` 把它记成 leader，来源 = `Jcc`（**确定的 CFG 边**）。
+  `dropLeadersInsideBlocks()`（`src/aot/lift_gen.cpp:1895`）当时的判据只有 `spans.inside(ea)`（是否落在**已发射块**的
+  字节区间内）：从 `0x47904D` 起的块（`bb_47904D`）线性长过了 `0x479050` ⇒ 它被永久丢进 `drops.dropped`
+  （丢弃是**单调**的、判过不再判 ⇒ 永不自愈）；发射器只好发 `bb_exit_479050: ret i32 0x479050` 交回 trampoline。
+  ★ AOT 臂**只有 IR + shim、没有解释器兜底**（`AGENTS.md` §12.5 / §12.8）⇒ `lookup(0x479050)` 未命中就是运行期
+  `decode-error`（`src/aot/aot_run.cpp` 的 lookup miss 分支）。生成器里"交回 trampoline，运行期由解释器裁决"
+  那句注释是**解释器退役前**的口径，已失效 ⇒ 这类"软出口"在 AOT 臂上**一律等于崩点**。
+- **何时 / 谁发现**：2026-12-04 用户实跑报停点（存档 018 → SC2060 → 点击）。同期两条静态取证定了方向：
+  ① `.ll` 里唯一指向 `0x479050` 的边是 `0x479089` 的 `jl`（**直接条件跳转**，不是 `call` / 返回 / 寄存器 /
+  跳表项）；② 把 `0x00479050` 按 32 位小端值在整个 PE 里搜 ⇒ **0 命中**（不在数据表 / 跳表 / vtable 里）⇒
+  排除"guest 跳进了数据或半条指令"，剩下"合法代码的块边界在生成期被丢"。
+- **是一类，不是单例**：判据 = IR 里每个 `bb_exit_<EA>` 的目标都必须可派发。修复前那批产物上同时躺着 **3 个**：
+  `0x00479050`（本次崩点）· `0x0048004C`（`sub_480040` 内，`lock xadd` 引用计数后的 `test` 落点）·
+  `0x00485447`（`sub_4853D0` 的 SEH 大函数内）。后两枚只是**还没被踩到**（同一份 `dropLeadersInsideBlocks` 机制）。
+- **修法**（改判据，⛔ 不补 `aot/closure.txt` 的行）：新增唯一判据 `isDefiniteCfgBoundary`（`src/aot/lift_gen.cpp:525`）——
+  `CallRet / Call / Jcc / Jmp` 目标 = **确定的 CFG 边**；`None / Root / DataPtr / StoreImm / JumpTabItem` 不算。
+  `dropLeadersInsideBlocks` 在"根永不丢"之后加一行（`:1905`）：确定边的 leader 不进 `junk` ⇒ `buildBlocks` 在
+  `next == ea` 处**断块**（重建到不动点），边变同分量 `br` 直连。**猜测来源**（`DataPtr` / `StoreImm` / `JumpTabItem`）
+  的"重叠即丢"一字未改；⛔ 不按 EA 开特例。
+  - 为什么不是补一个根：一个根 = 一个**独立分量**，它到后文的边要跨分量 ⇒ 走"块冲突 ⇒ 提升成新入口"的连锁重分区，
+    表涨多少不可控；根因在**丢弃判据**，不在闭包。⛔ 补行是止血，不是修法。
+- **代表守卫**：`emulator-lift-gen --verify-split` 的**判据 5**（`src/aot/lift_gen.cpp:3497` 的
+  `checkExitTargetsDispatchable`；判据在 `:3579` 的 lambda 里，单份与分片两条路径各调一次 —— `:3608` / `:3675`）：
+  每个 `bb_exit_<1..8 hex>` 的 EA 必须 ∈ `lift_table.inc` 的 EA 集 ∪ `[GuestLayout::shim_page, +shim_slots*4)` ∪
+  宿主钩子 EA，否则 **`exit 1` 并点名 EA**。该二进制由 CTest **`lift-aot-split-manifest`**
+  （`apps/emulator-lift/CMakeLists.txt:1665`）跑 ⇒ **没有新增 CTest 名**、需求单 `verify:` 锚点无需变更。
+  - ⚠ 没有 `tools/mutate-check.mjs` 条目（该文件在当时的禁改面内）；"它会红"用一次**反证构建**实测：
+    把判据还原成"一律丢" ⇒ 同一守卫点名 `00479050 0048004C 00485447` ⇒ `exit 1`；还原后文件 sha256 逐字节相同。
+- **复现（无头 route，不用点窗口）**：路由 `apps/emulator-lift/scripts/plugins/routes/scenario-save18-sc2060.ts`
+  （`bootToTitle` → `loadSave(18, {expect:["SC2060.BIN"]})` → 8 拍 `move+click(500,500)`（每拍间隔 500 ms）→
+  `delay(8000)` → `exit(0)`）。"8 拍"是**读数**不是猜：SC2060 没有命中区（任意客户区坐标都被它的
+  `wait-for-input 0` 消费），但载入后前几拍会被"跳过文字/预热"吞掉 ⇒ 换机器帧率可能要调（文件头写着）。
+  appdata 必须是**副本**（⛔ 不写 `.appdata` 原件、⛔ 不写 `saves/`）：
+
+  ```powershell
+  Copy-Item -Recurse <仓>\.appdata <本次私有 appdata>    # 需含 SAVE18.DAT / SAVE18.STH
+  cd apps\emulator-lift
+  ./out/emulator-lift-aot.exe --exe ../../corpus/assets/age/AGE.EXE__dumped.sectfix.EXE `
+    --game-dir ../../links/install --appdata <本次私有 appdata> `
+    --present headless --skip-logo --audio off --time-limit 180 --log-level info `
+    --plugin scripts/plugins/routes/scenario-save18-sc2060.ts
+  ```
+
+  - **修复前**（同一命令、旧产物）：`stop : decode-error @ eip=00479050（非正常结局）— EA 00479050 既不在派发表里…`
+    · `table … misses=1` · **exit 2**（2026-12-04 实测，18.4 s）。
+  - **修复后**：`plugin info: scenario-save18: 8 次点击之后 8000 ms 仍在跑` ·
+    `stop : plugin-exit @ eip=00498B60（正常结局）— plugin: exit (code 0)` · `frames : 119`（present 计数；
+    本臂 `--max-frames=0`）· `table … misses=0` · **exit 0**（2026-12-04 实测，22.5 s）。
+  - 旁证（同一命令加 `--until 0x00479050`）：修复前命中一次（`until-ea @ eip=00479050`）；修复后**不再命中**
+    —— 它已不是派发边界，而是同分量内的块。
+  - 读数口径（全部下同）：**2026-12-04** / **win32** / `windows-x64`（RelWithDebInfo，clang-cl + lld-link 22.1.2）·
+    `LIFT_AOT_LTO=ON` + **`LIFT_AOT_CORE_DLL=ON`** · 启动横幅 `LIFT_AOT_SHAPE="split8-O2-lto-abi"`。
+- **读数（形状 / 守卫，命令 + 口径同上）**：
+  - `./out/emulator-lift-gen.exe --verify-split out/aot --split 8` ⇒ 修复后 `OK (LIFT_AOT_SPLIT=8; sum-functions=10979;
+    max-part=…)`、exit 0；`bb_exit` 目标 − 派发表 = **空**（修复前 3 个）。
+  - 派发表项数 35,222 → 35,224：**+2 与这 3 个崩点 EA 无关**。修后它们是**同分量块**
+    （`bb_479050` / `bb_48004C` / `bb_485447`；`jl` 边变 `br i1 …, label %bb_479050`），**不新增派发入口**、
+    `lift_table.inc` 里**查不到**它们 —— 所以"派发表里必须出现 `0x00479050`"这条字面判据**与所选修法
+    （同分量直连）相矛盾**，替代证据是更强的三条：`bb_exit − 表` 空 · 运行期不崩 · 守卫在旧产物红 / 新产物绿。
+  - +2 来自**同一条判据**保住的另外两个"落在块内的确定边" `0x00440018` / `0x0044001C`（经既有"块冲突 ⇒ 提升"进表）。
+  - IR 体积 +0.049%（`.ll` 总字节 135,545,109 → 135,610,880）· `--closure-gate` PASS（`roots=3277`）· 构建 `/W4 /WX` 0 warning。
+- **未做 / 边界**：① 最初**哪一步建块**让 `bb_47904D` 长过 `0x479050` **未取证**（要生成器 stderr 的重叠 / 软根读数）；
+  ② `Leaf` 对象此时被虚删**是否语义正确**未证 —— 本单只证"这个停点是结构性的、修掉后不再停"；
+  ③ `0x00440018` / `0x0044001C` 会不会被执行**未取证**（旧产物里它们本来就是"洞"），这是本轮唯一未逐条取证的
+  行为变化；④ 具名 CTest 只跑改到的 5 条（`lift-aot-split-manifest` / `aot-token-summary` / `cli-aot-flags` /
+  `gui-config-preflight` / `aot-overlay`，5/5 passed），未跑全量。

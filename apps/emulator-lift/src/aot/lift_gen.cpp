@@ -10,6 +10,10 @@
 // ★ D10 P3（T1c）：**派生 leader 可丢、根不可丢**。`--roots` 里的 EA 解不出 / 不在可执行节
 //   ⇒ exit 4；派生 leader（call 返回 / jmp·jcc 目标 / jcc 落点）解不出或落在已发射块的字节
 //   区间内 ⇒ 丢弃 + 计数 + 样例（`--verbose` / 汇总行），它们的边发 `ret i32 <EA>` 交回 trampoline。
+//   ★ 2026-12-04 起"落在已发射块字节区间内 ⇒ 丢"**只对猜出来的来源**（data-ptr / store-imm / 表项）
+//   成立；**确定 CFG 边**（`jcc`/`jmp` 目标、`call` 目标、`call` 返回 EA）**不丢** —— 它们是真块首，
+//   `buildBlocks` 会在 `next == ea` 处断开。理由见 `dropLeadersInsideBlocks` 的长注释：
+//   AOT 臂没有解释器兜底，`ret i32 <表外 EA>` 就是运行期 `decode-error`（0x00479050 那次停机的形状）。
 //
 // ★ D14（T3a）：**静态调用闭包**（默认开，`--no-close-calls` 关）。解码过程中凡 `call rel32` 的
 //   **目标**，若 ① 不在当前入口集 ② 不是 shim 桩 EA（`GuestLayout::shim_page` 那 32 KiB）③ 落在
@@ -511,6 +515,29 @@ enum class LeaderBoundary : std::uint8_t {
     StoreImm = 7,
     JumpTabItem = 8,
 };
+
+// ★ 2026-12-04：这个 leader 的来源是不是**反汇编已经解出来的 CFG 边**（= 确定是代码 / 指令边界）？
+//   `CallRet` = 某条 `call` 的下一条 EA（返回点）；`Call` = `call rel32` 的目标；
+//   `Jcc` = 条件跳转的目标 / 落点；`Jmp` = `jmp rel32` 的目标。
+//   ⛔ 剩下三类（`DataPtr` / `StoreImm` / `JumpTabItem`）是**猜出来的**（数据里看着像代码地址 /
+//   立即数 / 表项）⇒ 可能根本不是指令边界，仍然按"与已发射块重叠"丢。
+//   ★ 判据的**唯一消费者**是 `dropLeadersInsideBlocks`；这里只把枚举再读一遍（⛔ 不按 EA 开特例）。
+constexpr bool isDefiniteCfgBoundary(LeaderBoundary b) {
+    switch (b) {
+        case LeaderBoundary::CallRet:
+        case LeaderBoundary::Call:
+        case LeaderBoundary::Jcc:
+        case LeaderBoundary::Jmp:
+            return true;
+        case LeaderBoundary::None:
+        case LeaderBoundary::Root:
+        case LeaderBoundary::DataPtr:
+        case LeaderBoundary::StoreImm:
+        case LeaderBoundary::JumpTabItem:
+            return false;
+    }
+    return false;
+}
 
 // 五类软根的账**各一份**（⛔ 不合并：读数要能回答"是哪一类出的问题"）。
 struct SoftAccounts {
@@ -1850,6 +1877,21 @@ bool buildBlocksDropping(Explorer* explorer, std::set<std::uint32_t>* leaders,
 // D10 P3 ②：派生 leader（以及五类软根）落在**已发射块的字节区间内** ⇒ 丢弃（根永不丢；
 // 返回 true = 有新的丢弃）。★ 软根的重叠与"解不出"**分开计数**，且**按类分开**（要求：不要混成一个数）。
 // ★ 用"按起点排序 + 前缀最大 end"判定，允许块**任意重叠/嵌套**（T1a §4.3：块互不重叠并不成立）。
+//
+// ★ 2026-12-04（0x00479050 的根治）：**来源是确定的 CFG 边 ⇒ 不按"重叠"丢**，只对猜出来的来源
+//   （data-ptr / store-imm / 表项）保留"重叠即丢"。判据是 `Explorer::boundaryOf(ea)`
+//   （`isDefiniteCfgBoundary`），⛔ 不是按 EA 开特例。
+//   为什么必须这样（这个分支的每一条都是实测出来的）：
+//     · 一个 `jcc` 目标的块可能被一条**从中间字节开始解码**的块"覆盖"（本输入里 `0x47904E` 从
+//       `0x47904D` 那条 3 字节 `lea` 的第 2 字节起解码、一步跨过了 `0x479050`）⇒ `spans.inside`
+//       为真，但 `0x479050` 本身是**合法指令边界**、`sub_479010` 的循环头（`loc_479050`）。
+//     · 丢弃是**单调的**（`drops.dropped` 只增不减）⇒ 丢一次之后重建的块继续覆盖它（自稳定）⇒
+//       永不自愈；发射器只能发 `bb_exit_<EA>`（`ret i32 <EA>`）。
+//     · AOT 臂**没有解释器兜底**（`AGENTS.md` §12.5/§12.8：只有 IR + shim）⇒ 那个 `ret` 回到
+//       trampoline 时若 `<EA>` 不在派发表里，就是运行期 `decode-error`（`aot_run.cpp` 的 lookup miss）。
+//       0x00479050 就是这么停的（当时表 35,222 项）；同一份 IR 里还有 0x0048004C / 0x00485447 两枚同类。
+//   ★ 保留它之后 `buildBlocks` 在 `next == ea` 处**断块**（重建到不动点），边变成同分量 `br` 直连 ——
+//   不新增根、不新增表项、不多一次派发。
 bool dropLeadersInsideBlocks(const std::map<std::uint32_t, GenBlock>& blocks,
                              const std::set<std::uint32_t>& roots, Explorer* explorer,
                              std::set<std::uint32_t>* leaders, DropStats* drops,
@@ -1859,6 +1901,8 @@ bool dropLeadersInsideBlocks(const std::map<std::uint32_t, GenBlock>& blocks,
     std::vector<std::uint32_t> junk;
     for (const std::uint32_t ea : *leaders) {
         if (roots.count(ea) != 0) continue;  // 根永不丢
+        // ★ 确定的 CFG 边 ⇒ 它是真块首，让 `buildBlocks` 去断块（理由见上）。
+        if (isDefiniteCfgBoundary(explorer->boundaryOf(ea))) continue;
         if (spans.inside(ea)) junk.push_back(ea);
     }
     bool changed = false;
@@ -3311,6 +3355,9 @@ bool writeBlockDump(const std::string& path, const std::vector<GenComponent>& co
 //   2. 各份 `define i32 @lift_cc_*` 的符号集合**两两不交**，并集 == `lift_table.inc` 的函数名集合
 //   3. 每份 `.ll` ≤ 20 MB（`design.md` §3.1 的上界）
 //   4. 份数 == `--split N`；清单里每份的 sha256 / 字节数与文件实际一致
+//   5. ★ 2026-12-04：每个 `bb_exit_<EA>` 的 `<EA>` ∈ 派发表 ∪ shim 桩页 ∪ 宿主钩子 EA ——
+//      否则点名 EA 并红。理由见 `checkExitTargetsDispatchable`：`bb_exit_` = `ret i32 <EA>`，
+//      表外就是运行期 lookup miss（0x00479050 的停点正是这一类；同一份 IR 里另有两枚）。
 //
 // ⛔ 不断言任何"当前数字"：全部由 `out/aot/` 的产物自己算。没有生成物（缺 clang / 执行源 /
 //   closure.txt）时照旧 **skip（exit 0）**，与旧的 `.cmake` 脚本口径一致（AOT 侧的"没有生成物"
@@ -3407,7 +3454,7 @@ bool readPinFunctions(const std::filesystem::path& pin, std::uint64_t* out, std:
 }
 
 bool readTableFunctions(const std::filesystem::path& table, std::set<std::string>* out,
-                        std::string* err) {
+                        std::set<std::uint32_t>* eas, std::string* err) {
     std::string text;
     if (!readTextFile(table, &text)) {
         if (err != nullptr) *err = "cannot read `" + table.string() + "`";
@@ -3421,8 +3468,76 @@ bool readTableFunctions(const std::filesystem::path& table, std::set<std::string
         const std::size_t close = line.rfind(')');
         if (sep_at == std::string::npos || close == std::string::npos || close <= sep_at) continue;
         out->insert(line.substr(sep_at + sep.size(), close - (sep_at + sep.size())));
+        // ★ 同一个行格式再读一遍 `,` 左边的 EA（⛔ 不另写一份 `LIFT_AOT_ENTRY` 的行格式判定）。
+        std::string ea_text = line.substr(prefix.size(), sep_at - prefix.size());
+        if (ea_text.size() > 2 && ea_text[0] == '0' && (ea_text[1] == 'x' || ea_text[1] == 'X')) {
+            ea_text = ea_text.substr(2);
+        }
+        if (!ea_text.empty() && (ea_text.back() == 'u' || ea_text.back() == 'U')) ea_text.pop_back();
+        char* endp = nullptr;
+        const unsigned long v = std::strtoul(ea_text.c_str(), &endp, 16);
+        if (ea_text.empty() || endp == ea_text.c_str() || *endp != '\0') {
+            if (err != nullptr) *err = "cannot parse the EA of a LIFT_AOT_ENTRY line: `" + line + "`";
+            return false;
+        }
+        eas->insert(static_cast<std::uint32_t>(v));
     }
     return true;
+}
+
+// ★ `--verify-split` 的第 5 条判据（2026-12-04）：每个 `bb_exit_<EA>` 的 `<EA>` 必须**可派发**
+//   （∈ 派发表 ∪ shim 桩页 ∪ 宿主钩子 EA）。
+//   为什么是判据（不是风格检查）：`bb_exit_<EA>` 就是 `ret i32 <EA>` —— 一次 trampoline 派发。
+//   AOT 臂只有 IR + shim（没有解释器兜底，`AGENTS.md` §12.5/§12.8）⇒ EA 不在派发表里 =
+//   运行期 `decode-error`（`aot_run.cpp` 的 lookup miss）。2026-12-04 的 0x00479050 停点就是它
+//   （当时 `bb_exit_479050` 在 IR 里、派发表 35,222 项里没有它）。⇒ 这条把"运行期才响"变成
+//   "构建期硬红 + 点名 EA"，且**覆盖整类**（同一份 IR 里另有 0x0048004C / 0x00485447）。
+//   返回 false：`bad` = 表外 EA（升序、去重），或 `malformed` 非空 = 标签形状不是
+//   `bb_exit_<1..8 hex>`（发射器的 `hexEa` 不补前导 0）。
+bool checkExitTargetsDispatchable(const std::string& text,
+                                  const std::set<std::uint32_t>& table_eas,
+                                  const std::set<std::uint32_t>& hook_eas, std::uint32_t shim_begin,
+                                  std::uint32_t shim_end, std::set<std::uint32_t>* bad,
+                                  std::string* malformed) {
+    const std::string tag = "bb_exit_";
+    for (std::size_t at = text.find(tag); at != std::string::npos; at = text.find(tag, at + 1)) {
+        // ★ 标签是 `hexEa(ea)`（**不补前导 0**：0x479050 ⇒ `bb_exit_479050`，0x401A8A ⇒
+        //   `bb_exit_401A8A`）⇒ 取紧跟其后的 1..8 个 hex 数字（下一个字符是 `:` / `,` / 空白）。
+        const std::size_t hex_at = at + tag.size();
+        std::size_t hex_len = 0;
+        while (hex_at + hex_len < text.size() && hex_len < 9 &&
+               std::isxdigit(static_cast<unsigned char>(text[hex_at + hex_len])) != 0) {
+            ++hex_len;
+        }
+        if (hex_len == 0 || hex_len > 8) {
+            *malformed = "`bb_exit_` label without 1..8 hex digits (a label shape changed)";
+            return false;
+        }
+        const std::string hex = text.substr(hex_at, hex_len);
+        char* endp = nullptr;
+        const unsigned long v = std::strtoul(hex.c_str(), &endp, 16);
+        if (endp != hex.c_str() + hex_len) {
+            *malformed = "`bb_exit_" + hex + "` is not a hex EA";
+            return false;
+        }
+        const std::uint32_t ea = static_cast<std::uint32_t>(v);
+        if (table_eas.count(ea) != 0) continue;                       // 派发表入口
+        if (ea >= shim_begin && ea < shim_end) continue;              // shim 桩 EA（trampoline 派发）
+        if (hook_eas.count(ea) != 0) continue;                        // 宿主语义钩子（必须过一次派发）
+        bad->insert(ea);
+    }
+    return bad->empty();
+}
+
+/** 表外 `bb_exit_` 目标的失败文案（点名 EA；⛔ 不静默、⛔ 不放宽成 warning）。 */
+std::string describeExitTargets(const std::set<std::uint32_t>& bad) {
+    std::string msg =
+        "bb_exit_<EA> target(s) are not dispatchable (not in lift_table.inc, not in the shim stub "
+        "page, not a host hook EA):";
+    for (const std::uint32_t ea : bad) msg += " " + hexEa(ea);
+    msg += " => the AOT arm has no interpreter fallback, so `ret i32 <EA>` would stop with decode-error"
+           " (lookup miss) at run time";
+    return msg;
 }
 
 int verifyAotSplit(const std::string& arg, std::size_t split) {
@@ -3450,8 +3565,27 @@ int verifyAotSplit(const std::string& arg, std::size_t split) {
     std::string err;
     if (!readPinFunctions(pin, &pin_functions, &err)) return fail(err);
     std::set<std::string> table_fns;
-    if (!readTableFunctions(table, &table_fns, &err)) return fail(err);
+    std::set<std::uint32_t> table_eas;
+    if (!readTableFunctions(table, &table_fns, &table_eas, &err)) return fail(err);
     if (table_fns.empty()) return fail("lift_table.inc contains no LIFT_AOT_ENTRY line");
+    // ★ 判据 5 的另外两个"可派发"来源：shim 桩页（`GuestLayout::shim_page` 那 32 KiB）与
+    //   宿主语义钩子 EA（`aot/aot_hook_ea.h` 的 `kHostHookEas`；发射器强制它们过一次派发）。
+    const lift::GuestLayout layout{};
+    const std::uint32_t shim_begin = layout.shim_page;
+    const std::uint32_t shim_end = layout.shim_page + layout.shim_slots * 4u;
+    const std::set<std::uint32_t> hook_eas(std::begin(lift::aot::kHostHookEas),
+                                           std::end(lift::aot::kHostHookEas));
+    // ★ 返回空串 = 判据 5 通过；否则是失败文案（stderr，点名 EA）。
+    auto exitTargetsFailure = [&](const std::string& text) -> std::string {
+        std::set<std::uint32_t> bad;
+        std::string malformed;
+        if (checkExitTargetsDispatchable(text, table_eas, hook_eas, shim_begin, shim_end, &bad,
+                                        &malformed)) {
+            return std::string();
+        }
+        if (!malformed.empty()) return malformed;
+        return describeExitTargets(bad);
+    };
 
     if (split == 1) {
         // ---- 单份路径（缺省回退形状）：份数必然 1，清单不应存在 ----
@@ -3470,6 +3604,9 @@ int verifyAotSplit(const std::string& arg, std::size_t split) {
         }
         const std::set<std::string> uniq(defs.begin(), defs.end());
         if (uniq.size() != defs.size()) return fail("duplicate `define` in the split=1 .ll");
+        // ★ 判据 5：每个 `bb_exit_<EA>` 都必须可派发（理由见 `checkExitTargetsDispatchable`）。
+        const std::string exit_bad = exitTargetsFailure(text);
+        if (!exit_bad.empty()) return fail(exit_bad);
         std::printf("lift-gen --verify-split: OK (single-O2; defines=%zu)\n", defs.size());
         return 0;
     }
@@ -3534,6 +3671,9 @@ int verifyAotSplit(const std::string& arg, std::size_t split) {
                         " != manifest functions=" + std::to_string(want_fns));
         }
         sum_functions += defs.size();
+        // ★ 判据 5：每个 `bb_exit_<EA>` 都必须可派发（理由见 `checkExitTargetsDispatchable`）。
+        const std::string exit_bad = exitTargetsFailure(content);
+        if (!exit_bad.empty()) return fail("part " + idx + ": " + exit_bad);
         for (const std::string& fn : defs) {
             if (!seen.insert(fn).second) {
                 return fail("symbol `" + fn + "` appears in two parts (pairwise-disjoint invariant broken)");
