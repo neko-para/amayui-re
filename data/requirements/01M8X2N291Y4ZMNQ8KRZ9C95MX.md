@@ -2,8 +2,9 @@
 
 - id: REQ-01M8X2N291Y4ZMNQ8KRZ9C95MX
 - type: req
-- status: open
+- status: done
 - parent: REQ-01M8X2MMN5X9ABFBRR606X9P6M
+- verify: apps/emulator-lift/tests/d3dx9_mesh.cpp#d3dx9/mesh-hierarchy · frame-find
 
 ## 一句话
 
