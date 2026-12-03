@@ -16,16 +16,18 @@
 |---|---:|
 | iface 数 | **30** |
 | vtable 槽总数（各 iface `max_offset/4+1` 之和） | **699** |
-| 表里声明了 `ComMethod` 的槽 | **499** |
-| 其中 `fn != nullptr`（真实现） | **476** |
-| 其中 `fn == nullptr`（也是 loud trap） | **23** |
+| 表里声明了 `ComMethod` 的槽 | **503** |
+| 其中 `fn != nullptr`（真实现） | **482** |
+| 其中 `fn == nullptr`（也是 loud trap） | **21** |
 | `0..max_offset` 里**表里没有**的槽 ⇒ `comUnsupported` | **200** |
-| **当前会 trap 的槽合计**（200 missing + 23 null） | **223** |
+| **当前会 trap 的槽合计**（196 missing + 21 null） | **217** |
 
 **guest 调用面**：`.lst` 全模块 `call reg` 3,028 个，其中 **2,648** 个是"`mov vt,[obj]; mov fn,[vt+off]; call fn`"形态 ⇒ 取出 73 个不同槽偏移。
 按**对象来源**能归到 iface 的 **180** 个（device 159 + effect 21），其余 **2,468** 个**归不到 iface**（⛔ 不猜，见 §5）。
 
 **被 guest 调用、且现在会 trap 的 (iface, off)——全部【已核】，共 10 个调用点**：
+
+> **2026-12-03**：下表 6 个槽已全部实现（P0/P3）；**被调用 trap = 0**。下表保留原始取证；`comUnsupported` 计数见 §0。
 
 | # | iface | off | 方法 | 调用点 | 证据 |
 |---:|---|---:|---|---:|---|

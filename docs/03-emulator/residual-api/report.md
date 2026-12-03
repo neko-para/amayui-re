@@ -9,21 +9,21 @@
 
 ## 0. 结论
 
-- **PE 导入：310 条，`bind()` 裸缺口 = 0**（全部有 host 登记；`register_import_gaps.cpp` 只剩 3 条且已登记）。
-- **当前是 stub / trap 的导入 = 52 条**：43 `addStub`（返回假值 + 日志）+ 9 `addUnimplemented`（loud trap）。
+- **PE 导入：310 条，`bind()` 裸缺口 = 0**（全部有 host 登记；`register_import_gaps.cpp` 只剩 `Direct3DCreate9Ex` 1 条）。
+- **当前是 stub / trap 的导入 = 50 条**：43 `addStub`（返回假值 + 日志）+ 7 `addUnimplemented`（loud trap；P1/P2 已实现 `D3DXFrameFind`/`D3DXComputeNormals`）。
   **52 条全部有静态引用**（不是死条目）。
 - **会 loud trap 的导入 = 9 条，但全部是 SCOPE 显式硬错误，不是残留缺口**：
   `CreateProcessA`（自替换 / 壳启动路径；`SCOPE.md:29` + `kernel32_process.cpp:1108`）、
   `CreateTimerQueue/CreateTimerQueueTimer/DeleteTimerQueueTimer`（伪线程 / 定时器队列）、
   `ExitThread` / `FreeLibraryAndExitThread`（伪线程）、
-  `Direct3DCreate9Ex` / `D3DXComputeNormals` / `D3DXFrameFind`（3D 簇，`register_import_gaps.cpp`）。
+  `Direct3DCreate9Ex`（3D 簇，`register_import_gaps.cpp`；`D3DXComputeNormals`/`D3DXFrameFind` 已于 2026-12-03 实现）。
   ⇒ **导入轴没有"意外漏实现"**；本报告不再把它们列为待办。
 - **动态 `GetProcAddress`：31 站 / 25 个可解名**。9 个是"XP 缺席表"（有意）；**7 个静默回落 0，而真机会成功**
   （`oleaut32!LoadTypeLib` / `LoadRegTypeLib`、`user32!MessageBoxW` / `GetActiveWindow` / `GetLastActivePopup` /
   `GetUserObjectInformationW` / `GetProcessWindowStation`）。后 5 个只影响异常/致命错误报告路径。
-- **COM：30 个 iface / 699 槽**；表里声明 499（`fn!=null` 476 / `fn==null` 23），
-  **`comUnsupported` = 223 槽**。但 guest 实际调用面只有 **6 槽 / 10 站点**会撞 trap（其余 217 槽无调用证据）。
-  **不要按 SDK 名单补**。
+- **COM：30 个 iface / 699 槽**；表里声明 503（`fn!=null` 482 / `fn==null` 21），**`comUnsupported` = 217 槽**。
+  guest 实际调用面的 6 槽 / 10 站点已于 2026-12-03 全部实现（P0/P3）；**被调用 trap = 0**。
+  **不要按 SDK 名单补**剩余的 217 槽。
 
 ## 1. 现在会 loud trap 的 COM 槽（被 guest 实际调用）
 

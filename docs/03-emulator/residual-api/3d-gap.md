@@ -1,5 +1,9 @@
 # 3D 缺失接口：路径判定 + 实施阶段计划
 
+> **2026-12-03 状态**：P0（device 3 槽 + effect 2 槽）、P1（D3DXFrameFind）、P2（ComputeNormals + CloneFVF 加宽）、
+> P3（CreateRenderTarget）均已实现并各有守卫；P4（Direct3DCreate9Ex）仍按证据不做。本文保留取证/偏差原文。
+
+
 > 只读分析（2026-12-03 · macOS arm64 · HEAD `e228d28`）。未改产品 / 测试 / 文档 / 需求；未构建、未跑 CTest / 游戏。
 > 语料：`corpus/disasm/files/AGE.EXE__dumped.sectfix.EXE.lst`（PE sha `1937f086…d3b134`，与 `aot/intrinsics.txt` 同）。
 > 口径：结论锚 **EA** 或 `文件:行`；【已核】= EA + 指令形状/参数个数（或源码逐行）；【待核】= 只有间接证据。
@@ -43,7 +47,7 @@
 |---|---|---|
 | fixed-function 主路径 | `0x44 Present` · `0x48 GetBackBuffer` · `0xA4/A8 Begin/EndScene` · `0xAC Clear` · `0xB0/B4/B8 Transform*` · `0xBC/C0 Viewport` · `0xC4 SetMaterial` · `0xCC/D4 Light` · `0xE4/E8 RenderState` · `0x104/0x10C/0x114 Texture/Sampler` · `0x144/148/14C/150 Draw*` · `0x158/15C/160/164/168 Decl/FVF` · `0x190 SetStreamSource` · `0x1A0 SetIndices` | **真实现**（EA 见 `d3d9.cpp:1980-2030` 的 ★ 注释） |
 | 资源 / 表面 | `0x1C GetDeviceCaps` · `0x50 SetDialogBoxMode` · `0x68/6C Create VB/IB` · `0x78 UpdateSurface` · `0x80 GetRenderTargetData` · `0x90 CreateOffscreenPlainSurface` · `0x94 SetRenderTarget` · `0xEC CreateStateBlock` · `0x12C/130 Scissor` | **真实现** |
-| **有调用证据但缺** | `0x0C TestCooperativeLevel`（2 站点）· `0x40 Reset`（3）· `0x70 CreateRenderTarget`（1）· `0x134 SetSoftwareVertexProcessing`（2） | **`comUnsupported`**（本单 P0/P3） |
+| **有调用证据、已实现** | `0x0C TestCooperativeLevel`（2 站点）· `0x40 Reset`（3）· `0x70 CreateRenderTarget`（1）· `0x134 SetSoftwareVertexProcessing`（2） | **真实现**（2026-12-03 P0/P3） |
 | shader 槽 | `0x16C CreateVertexShader` · `0x170 SetVertexShader` · `0x1A8 CreatePixelShader` · `0x1AC SetPixelShader` | **缺**；`com.md` §4 与本次字节扫描均 **0 调用证据**（§2 #10） |
 | 无调用证据 | 其余 63 个 missing 槽（`CreateTexture 0x5C`、`CreateDepthStencilSurface 0x74`、`StretchRect 0x88`、`GetTexture 0x100`…） | `comUnsupported`；⛔ 不按 SDK 表补 |
 | **命名/元数错位（既有）** | 表里 `0x108 GetTexture` / `0x110 GetTextureStageState` / `0x118 GetSamplerState` / `0x11C ValidateDevice` | 真实槽序是 `0x100 GetTexture` / `0x108 GetTextureStageState` / `0x110 GetSamplerState` / `0x118 ValidateDevice` / `0x11C SetPaletteEntries`（本机 mingw `d3d9.h` 逐条核对）。**今天无 device 调用点**（`com.md` §4 反向结论），但若被调用会**元数错位**（栈按 `argc+1` 结算）⇒ §6 #6 |
@@ -94,7 +98,7 @@ CheckDeviceFormat/CreateDevice` + IUnknown），缺 8 槽；**没有 `IDirect3D9
 2. **任何走显式 ResetDevice 的路径**（设置/显示变更、**最大化窗口 / Alt+Enter**）：`+0x40` / `+0x0C`，随后 effect `+0x114/+0x118` ⇒ 停。
 3. **`.x` 层级载入后的按名绑帧**：`D3DXFrameFind` ⇒ 停。
 4. **无 NORMAL 的 `.x` mesh container**：`CloneMeshFVF`（异 FVF）先停，`D3DXComputeNormals` 根本到不了 ⇒ 停。
-5. **F1 截图**：`+0x70 CreateRenderTarget` ⇒ 停。
+5. **F1 截图**：`+0x70 CreateRenderTarget` 已实现（2026-12-03 P3）。
 6. **MF/WMV/MP4 影片**：`Direct3DCreate9Ex` ⇒ 停（已证明不属正常路径，§2 #7）。
 
 ---
@@ -226,7 +230,7 @@ ComputeNormals/CloneMesh 加宽 + （可选）CreateRenderTarget**；其余是 G
 | 文件 | 改动 |
 |---|---|
 | `src/shims/d3d9.cpp` | 方法表加 `0x70 CreateRenderTarget`；`shimCreateRenderTarget`：校验 `pSharedHandle==0`、`MultiSample==0`、格式 32bpp（21/22，与 `checkDeviceFormat` 的 RT 规则同源）、`Lockable` 允许；`createTextureState(..., levels=1, usage=D3DUSAGE_RENDERTARGET, format, pool)` → `createD3dxSurfaceObject(..., on_zero=destroyTextureState)`；写 `ppSurface` |
-| `src/runtime/d3d9.cpp` | `createTextureState` 增加“**独立表面**”标记（新 state dword / `TextureInfo.standalone`）；`CreateOffscreenPlainSurface` 也标上（它本来就自己拥有状态） |
+| `src/runtime/d3d9.cpp` | `createTextureState` 增加“**独立表面**”标记（`TextureInfo.standalone`）；**只有 `CreateRenderTarget` 标上**；`CreateOffscreenPlainSurface` **不标**（P2 复审修正：标了会让 `d3d9p/set-render-target-offscreen-refused` 变放行） |
 | `src/runtime/d3d9_pipeline.cpp` | `setRenderTarget` 的 ownerless 判据：`owner==0 && is_texture_surface && !standalone` 才拒；standalone（CreateRenderTarget / CreateOffscreenPlainSurface 建的）⇒ 放行（绑定期靠对 surface 自身的 AddRef 保住状态块 + 像素块） |
 | `tests/d3d9.cpp` | 新 case `d3d9/create-render-target`：`CreateRenderTarget(64,64,21,0,0,0,&out)` ⇒ S_OK；`SetRenderTarget(0,out)` ⇒ S_OK；`Clear(TARGET,0xFF112233)`；`GetRenderTargetData(out, offscreen)`；`LockRect` 读回像素 == 颜色；`SetRenderTarget(0,0)` 复原；负控：16bpp / MSAA≠0 ⇒ 失败码 |
 

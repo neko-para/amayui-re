@@ -9,8 +9,8 @@
 > ★ **2026-12-03 用户更正（分类回填）**：`CreateProcessA` 是**显式放弃**的（壳自身解压 / 自替换启动路径；
 > `SCOPE.md:29`、`kernel32_process.cpp:1108`、`REQ-01M6K68YRBG3GB9ETF2P478VS1` 的 `done_reason`）。
 > 本文 §0/§3 把它列成 "P0 残留缺口" 是**分类错误**：它是 SCOPE 显式 hard trap。
-> 同一结论适用于全部 9 条 unimplemented：`CreateProcessA` / 线程队列 3 条 / `ExitThread` /
-> `FreeLibraryAndExitThread` / 3D 簇 3 条 —— **导入轴没有"意外漏实现"**。
+> 同一结论适用于全部 7 条 unimplemented：`CreateProcessA` / 线程队列 3 条 / `ExitThread` /
+> `FreeLibraryAndExitThread` / `Direct3DCreate9Ex` —— **导入轴没有"意外漏实现"**。
 > 本文件的 `unimplemented` 清单只能读作"SCOPE trap 的调用面"，⛔ 不是待办。
 
 **规模**（真源 = `corpus/assets/age/AGE.EXE__dumped.sectfix.EXE` 的导入表，本轮独立解析）：
@@ -27,9 +27,9 @@
 
 | 形态 | 条数 | 有引用（主扫或补扫） | call（主扫+补扫） | mov（主扫+补扫） |
 |---|---:|---:|---:|---:|
-| implemented（`add`，`fn != nullptr`） | **258** | 238 | 2,396 | 195 |
+| implemented（`add`，`fn != nullptr`） | **260** | 238 | 2,396 | 195 |
 | stub（`addStub`，有 fn + reason） | **43** | 43（全部） | 101 | 5 |
-| unimplemented（`addUnimplemented`，命中即 loud trap） | **9** | **9（全部）** | 10 | 2 |
+| unimplemented（`addUnimplemented`，命中即 loud trap） | **7** | **7（全部）** | 8 | 2 |
 | **bind-only（裸缺口，`declared=false`）** | **0** | 0 | 0 | 0 |
 | 合计 | 310 | 290 | **2,507** | **202** |
 

@@ -2,8 +2,9 @@
 
 - id: REQ-01M8X2MMN5X9ABFBRR606X9P6M
 - type: req
-- status: open
+- status: done
 - parent: REQ-01M7JHSD5MWTB9N8WJC2Y2T69M
+- verify: apps/emulator-lift/tests/d3d9.cpp#d3d9/create-render-target
 
 ## 一句话
 
@@ -50,3 +51,13 @@ shader 走**构建期预翻译 + 运行时查表**（固定少量资源），⛔
 - `D3DXComputeNormals` 的 adjacency / point reps / 面积加权 / 绕序翻面规则无真 DLL 对拍 ⇒ 先做最小并标待核。
 - `CreateRenderTarget` 的 MSAA / shared handle / `Lockable` 语义 / 默认池失效不做（明确拒绝/日志）。
 - effect 的 `OnLostDevice`/`OnResetDevice` 当前是 no-op `S_OK`；若将来 effect 拥有 GPU 资源，必须回来实现释放/重建。
+
+## 收口（2026-12-03）
+
+- P0 `f8b65208`（device lost/SWVP/effect lost-reset）；P1 `73fcc70e`（D3DXFrameFind）；
+  P2 `1d9afd54`（ComputeNormals + CloneFVF 加宽）；P3 `c06f9b66`（CreateRenderTarget）。
+- 守卫：`d3d9/device-lost-minimal` / `d3d9/reset-recreates-target` / `d3dx9-effect/object-slots` /
+  `d3dx9/mesh-hierarchy · frame-find` / `· clone-add-normal` / `· normals` / `d3d9/create-render-target`。
+- 残留接口计数：导入 `310 = 260 + 50`（43 noop + 7 trap + 0 裸缺口）；COM 被调用 trap = 0；
+  未取证的 217 槽仍 loud trap，不按 SDK 名单补。
+- 产品 3D 场景 / effect 的最小调用面已补；`.x` 文本格式 / Skin·Animation / effect shader 执行仍不做（响亮拒绝）。
