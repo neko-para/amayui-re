@@ -674,13 +674,13 @@ node tools/lift.mjs --report        # mutates:false（tools/lift.mjs:51）；只
 | `0x4B9F2E` | `user32!CloseTouchInputHandle` | 缺席表 | `:33` |
 | `0x4BB450` | `kernel32!SetThreadExecutionState` | 缺席表 | `:43` |
 | `0x4BB47C` | `comctl32!_TrackMouseEvent` | 缺席表 | `:40` |
-| `0x4D6138`/`0x4D613E` | `oleaut32!LoadRegTypeLib` | **未登记** ⇒ `0 + 127` | 反证：`grep '"LoadRegTypeLib"'` 无命中；模块可装载（`kernel32_process.cpp:302`） |
-| `0x4D615B`/`0x4D6161` | `oleaut32!LoadTypeLib` | **未登记** ⇒ `0 + 127`（`0x4D6167` 走 `or eax,80070000h` 失败分支） | 同上 |
-| `0x50811D`/`0x508123` | `user32!MessageBoxW` | **未登记** ⇒ `0 + 127` | 反证：`grep '"MessageBoxW"'` 无命中 |
-| `0x508136`/`0x508141` | `user32!GetActiveWindow` | **未登记** ⇒ `0 + 127` | 同上 |
-| `0x508146`/`0x508151` | `user32!GetLastActivePopup` | **未登记** ⇒ `0 + 127` | 同上 |
-| `0x508156`/`0x508161` | `user32!GetUserObjectInformationW` | **未登记** ⇒ `0 + 127` | 同上 |
-| `0x50816F`/`0x508175` | `user32!GetProcessWindowStation` | **未登记** ⇒ `0 + 127` | 同上 |
+| `0x4D6138`/`0x4D613E` | `oleaut32!LoadRegTypeLib` | **已实现**：`TYPE_E_LIBNOTREGISTERED(0x8002801D)` + 空输出 + 日志 | `quartz_video.cpp` 注册；2026-12-03 |
+| `0x4D615B`/`0x4D6161` | `oleaut32!LoadTypeLib` | **已实现**：同上；`0x4D6167` 失败分支按显式失败走 | `quartz_video.cpp` 注册；2026-12-03 |
+| `0x50811D`/`0x508123` | `user32!MessageBoxW` | **已实现**：UTF-16 有界读取 + MessageBoxA 的闸/spec/presenter；headless 返回默认键值 | `user32_window.cpp` 注册；2026-12-03 |
+| `0x508136`/`0x508141` | `user32!GetActiveWindow` | **已实现**：有主窗口 ⇒ primaryWindow；无 ⇒ 0 | 同上 |
+| `0x508146`/`0x508151` | `user32!GetLastActivePopup` | **已实现**：同 GetActiveWindow；本线无 popup | 同上 |
+| `0x508156`/`0x508161` | `user32!GetUserObjectInformationW` | **已实现**：任意句柄 ⇒ 0 + `ERROR_INVALID_HANDLE(6)`，不写 pvInfo/长度 | 同上 |
+| `0x50816F`/`0x508175` | `user32!GetProcessWindowStation` | **已实现**：headless 无 station ⇒ 0 + 6 | 同上 |
 | `0x422AEE`/`0x422AF0` | **【待核】** proc 名来自 `sub_41B640` 的返回值（见 §5） | 无法判定 | —— |
 | `0x42FFAF`/`0x42FFB1` | **【待核】** 同上 | 无法判定 | —— |
 
@@ -688,8 +688,9 @@ node tools/lift.mjs --report        # mutates:false（tools/lift.mjs:51）；只
 
 - **25 个可解名 + 2 个待核 = 27 个不同动态名 / 31 个站点**。与 `call-sites-iat.md` §1 的"25 处"对不上：本轮的硬读数是 19 直呼 + 12 `call reg` = 31 站；若按"可解出的名字数"算恰好是 25——两种口径都写在上面，供父级取用【已核（站点数）/ 待核（§1 的 25 是哪种口径）】。
 - **9 个名字走"缺席表"**（触摸 / 手势 7 + `_TrackMouseEvent` + `SetThreadExecutionState`）——这是**有意**的"XP 没有它"，不是漏。
-- **7 个名字会让真机会成功、host 返回 0**（动态导入残留缺口，**不是 trap**，是静默回落）：
-  `oleaut32!LoadTypeLib`、`oleaut32!LoadRegTypeLib`、`user32!MessageBoxW`、`user32!GetActiveWindow`、`user32!GetLastActivePopup`、`user32!GetUserObjectInformationW`、`user32!GetProcessWindowStation`。
+- **7 个名字已补成显式 shim**（2026-12-03；headless 真值或明确失败，不再静默 127）：
+  `oleaut32!LoadTypeLib` / `LoadRegTypeLib`、`user32!MessageBoxW` / `GetActiveWindow` / `GetLastActivePopup` /
+  `GetUserObjectInformationW` / `GetProcessWindowStation`；守卫 `user32-window` 第七阶段。
   ⚠ 后 5 个挤在同一段（`0x507Fxx-0x5082xx`），用途是**异常 / 致命错误报告**（弹框前拿窗口站 / 活动窗口）；返回 0 只会让那段报告降级，不影响正常帧。前 2 个是 OLE 类型库加载，引擎会走 `GetLastError` 失败分支（`0x4D6167`）——**语义影响待核**。
 - `dwmapi` 两个名字**不是缺口**：模块不在 `kLoadableModules` ⇒ `LoadLibraryA` 先失败（`.lst:0x452F41` 判空即返回），与"XP 没有 dwmapi"自洽。
 
@@ -698,7 +699,7 @@ node tools/lift.mjs --report        # mutates:false（tools/lift.mjs:51）；只
 1. **两个解不出的动态 proc 名**：`0x422AF0`、`0x42FFB1`。名字来自 `sub_41B640`（`__thiscall`，把数据格式化成字符串，`.lst 0x41B640-0x41B96F`）的**返回值**，不是静态字符串；模块句柄也来自运行期（`[esi+77A58h]` / `ebx`）。⛔ 按纪律不猜：需要运行期断点或读 `sub_41B640` 的调用约定 + 上层表才能定名。
 2. **可达性未证**：§3 的排序是"静态站点数（含补扫）"，不是"一局里一定会撞"。例如 `CreateProcessA` 的 3 个站点（`0x47824D` / `0x4BADF4` / `0x4BAFA8`）理由写的是自替换 / 重启路径；定时器队列三兄弟的站点在补扫区（IDA 未反汇编）。要不要把它们当 P0，取决于"这几条在正常通关路径上到不到"——本轮不做运行期验证。
 3. **补扫的指令边界**：没有反汇编器 ⇒ 命中可能落在立即数 / 内嵌数据上。现有的两个独立读数（137+65=202 与 §1 的 202；主扫 1,450 与 §1 的 1,450）一致，抽样 3 处都是真指令，但**逐条核实没做**。若要做，得用 capstone 逐字节反汇编（§1 的作者做过一次：395,548 条 + 折叠区）。
-4. **7 个动态导入回落 0 的实际语义影响**：`LoadTypeLib`/`LoadRegTypeLib`（OLE 类型库）与 5 个错误报告 API。需要一次带 `--report` 的 run 看这几条日志是否出现、以及在什么场景出现（`[shim] kernel32!GetProcAddress: module "oleaut32" 里没有导出 "LoadTypeLib"`）。
+4. **7 个动态导入的语义影响**：`LoadTypeLib`/`LoadRegTypeLib` 现在明确失败；5 个错误报告 API 有 headless 真值。⛔ 仍需一次带 `--report` 的 run 看它们在真实异常/报错路径上是否被走到（日志不再是 127）。
 5. **`ImmAssociateContext` 的 hIMC!=0 分支**：静态只有 1 个站点（`0x4BB0C4`，启动路径、hIMC==0 那一臂），hIMC!=0 的调用点在本语料里**没有**找到（主扫 / 补扫都没有）。若将来在存档改名等 UI 上触发，会 loud trap —— 属已知裁决（`shell32.cpp:139-155`），不是漏。
 6. **`not-referenced` 2 条** = `kernel32!CreateRemoteThread` / `kernel32!_beginthreadex`（`addUnimplemented`，但不在任何 guest 模块导入表）。它们不在 IAT 里、静态不可达，只影响 `overrides.json` 的计数（11 trap = 9 导入 + 这 2 条），不是缺口。
 7. **AGERC.DLL 的 30 条 bare 导入**（`node tools/lift.mjs --report` 的 `bareUnexecuted`：`user32!CreateDialogParamA` / `SetWindowTextA` / `GetDlgItemTextA` 等）。它们属 `executed=false` 模块，**不在本轴**（AGE.EXE IAT）。注：模拟器只对 AGE.EXE 跑一次 `ShimRegistry::bind`（`src/runtime/machine.cpp:534`、`src/aot/aot_host.cpp:261`），AGERC 的导出由 host thunk / 真实导出表拦截；若哪天 AGERC 自己的代码被执行，这 30 条会变成真正的 bind-only 面——先记在这里，不扩写。

@@ -6,16 +6,21 @@
 //   `SendMessage` / `DispatchMessage` / `UpdateWindow` / `DestroyWindow` 都是“shim → guest → shim”。
 // ★ P0 只做启动到 DDraw 之前需要的子集；region / 输入 / SDL 后端在 M2b。
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <string>
 #include <vector>
 
 #include "runtime/clock.h"  // GetAsyncKeyState 的采样计数要 guest 时钟（noteInputSample）
+#include "runtime/cp932.h"
 #include "runtime/guest_call.h"
+#include "runtime/host_services.h"
 #include "runtime/host_stop.h"
 #include "runtime/host_thread_gate.h"
 #include "runtime/host_window.h"
 #include "runtime/input.h"
+#include "runtime/message_box.h"
+#include "runtime/present.h"
 #include "runtime/region.h"
 #include "runtime/x86.h"
 #include "shims/register.h"
@@ -979,6 +984,216 @@ void shimRegisterWindowMessageA(X86& cpu, ShimCall& call) {
     call.result = 0xC000u + (h & 0x0FFFu);
 }
 
+// =====================================================================================
+// 动态导出补登记（2026-12-03 · REQ-01M8X2NMZSH4WXAVBFPWRNCPME）
+//
+// 引擎在**异常 / 致命错误报告**路径上动态解析这 5 个 user32 名字
+// （`.lst` 0x50811D–0x508175；依据 `docs/03-emulator/residual-api/imports.md` §4）。
+// 它们在 shim 注册表里没有条目时，`GetProcAddress` 返回 `0 + ERROR_PROC_NOT_FOUND(127)`
+// —— 真机上却会成功，所以那是**静默回落**，不是 loud trap。本段把每个名字落成显式实现：
+//   · 能给出 headless 真值的就给（活动窗口 / popup = 主窗口；没有窗口 = 0）；
+//   · 本线没有的能力就**明确失败**（window station / user object = 0 + ERROR_INVALID_HANDLE(6)），
+//     ⛔ 不造一个"假句柄 + 假名字/假长度"让引擎以为查询成功。
+//
+// ★ MessageBoxW 的模态语义照 `user32_menu.cpp` 的 `MessageBoxA`（该文件不许动）：
+//   同一个 `hostThreadGate(HostGateClass::Modal)`、同一套 `runtime/message_box.h` 纯映射、
+//   同一个 `PresentSink::showSystemMessageBox`，headless / feeder / 无 sink 一律返回默认键值。
+//   ⛔ 不开第二条窗口路径。唯一差别是文本入参：W 版是 **UTF-16**（A 版是 CP932 字节），
+//   所以直接 `utf16ToUtf8`；A 版的 `escapeLogText` 是文件内静态函数 ⇒ 这里按同样的显示规则
+//   留一份最小实现（只是日志换行转义，不参与语义）。
+// =====================================================================================
+constexpr std::uint32_t kErrInvalidHandle = 6u;  // ERROR_INVALID_HANDLE
+
+struct WideRead {
+    std::u16string text;
+    bool truncated = false;
+    bool uncommitted = false;
+};
+
+// guest 的 W 版入参：逐码元查 `committed`（⛔ 不直接 `rd16` 4096 次），上限 4096 个 UTF-16 码元
+// （与 `ShimCall::wstr` 同界）。未提交 / 未终止都显式记下，调用方负责打日志。
+WideRead readWideBounded(X86& cpu, std::uint32_t ea, std::size_t max_units) {
+    WideRead out;
+    if (ea == 0) return out;
+    for (std::size_t i = 0; i < max_units; ++i) {
+        const std::uint32_t at = ea + static_cast<std::uint32_t>(i * 2u);
+        if (!cpu.mem->committed(at, 2)) {
+            out.uncommitted = true;
+            return out;
+        }
+        const char16_t c = static_cast<char16_t>(cpu.mem->rd16(at));
+        if (c == 0) return out;
+        out.text.push_back(c);
+    }
+    out.truncated = true;
+    return out;
+}
+
+// 日志里的文本必须留在一行内（与 MessageBoxA 的 `escapeLogText` 同一条规则：\r / \n / \t / \xNN）。
+std::string escapeOneLine(const std::string& s) {
+    std::string out;
+    out.reserve(s.size() + 8);
+    for (const char ch : s) {
+        const unsigned char c = static_cast<unsigned char>(ch);
+        switch (c) {
+            case '\r': out += "\\r"; break;
+            case '\n': out += "\\n"; break;
+            case '\t': out += "\\t"; break;
+            default:
+                if (c < 0x20 || c == 0x7F) {
+                    char buf[8];
+                    std::snprintf(buf, sizeof(buf), "\\x%02X", static_cast<unsigned>(c));
+                    out += buf;
+                } else {
+                    out.push_back(ch);
+                }
+        }
+    }
+    return out;
+}
+
+void shimMessageBoxW(X86& cpu, ShimCall& call) {
+    // ★ 门在入口（与 MessageBoxA 同一类、同一判据）：LoudStop 先于任何宿主对象访问。
+    const HostGateDecision gate = hostThreadGate(cpu, HostGateClass::Modal, "MessageBoxW");
+    if (gate == HostGateDecision::LoudStop) {
+        call.result = 0;
+        return;
+    }
+    // 参数：hWnd / lpText / lpCaption / uType（⛔ 不查 hWnd：headless 的 MessageBox 不要求窗口有效）
+    const std::uint32_t hwnd = call.u32(0);
+    const std::uint32_t text_ea = call.u32(1);
+    const std::uint32_t cap_ea = call.u32(2);
+    const std::uint32_t type = call.u32(3);
+    // ★ 在第一次 Yield 之前把两段 guest 文本读成宿主字符串（设计 §1.2：跨 Yield 的 call.wstr 作废）。
+    const WideRead text_w = readWideBounded(cpu, text_ea, 4096);
+    const WideRead cap_w = readWideBounded(cpu, cap_ea, 4096);
+    std::size_t bad_text = 0;
+    std::size_t bad_cap = 0;
+    const std::string text_utf8 = utf16ToUtf8(text_w.text, &bad_text);
+    const std::string caption_utf8 = utf16ToUtf8(cap_w.text, &bad_cap);
+    const std::string text = escapeOneLine(text_utf8);
+    const std::string caption = escapeOneLine(caption_utf8);
+    const ModalSpec spec = makeMessageBoxSpec(type, caption_utf8, text_utf8);
+    const std::uint32_t fallback = modalDefaultResult(spec);
+    shimLogWarn("user32", "MessageBoxW",
+                "type=0x%08X caption=\"%s\" text=\"%s\" ⇒ 默认键值 %u（窗口档进宿主模态；headless "
+                "立即返回）",
+                type, caption.c_str(), text.c_str(), fallback);
+    if (spec.unknown_type) {
+        shimLogWarn("user32", "MessageBoxW",
+                    "未知的 uType 低 4 位（0x%08X & 0x0F = 0x%X）⇒ 按 MB_OK 处理（⛔ 不静默）", type,
+                    type & 0x0Fu);
+    }
+    if (spec.defbutton_overridden) {
+        shimLogDebug("user32", "MessageBoxW",
+                     "MB_YESNO 收到显式 DEFBUTTONn（0x%08X）⇒ 忽略、默认键强制 IDNO(7)", type);
+    }
+    if (bad_text != 0 || bad_cap != 0) {
+        shimLogWarn("user32", "MessageBoxW",
+                    "⚠ 文本里有 %u 个未配对代理（caption %u / text %u）⇒ 已写 '?'（⛔ 不静默）",
+                    static_cast<unsigned>(bad_text + bad_cap), static_cast<unsigned>(bad_cap),
+                    static_cast<unsigned>(bad_text));
+    }
+    if (text_w.uncommitted || cap_w.uncommitted || text_w.truncated || cap_w.truncated) {
+        shimLogWarn("user32", "MessageBoxW",
+                    "文本在 %s%s%s%s 处停止读取（text@0x%08X caption@0x%08X hwnd=0x%08X；"
+                    "上限 4096 码元）",
+                    text_w.uncommitted ? "text 未提交页 " : "", text_w.truncated ? "text 超限 " : "",
+                    cap_w.uncommitted ? "caption 未提交页 " : "", cap_w.truncated ? "caption 超限 " : "",
+                    text_ea, cap_ea, hwnd);
+    }
+
+    // ★ 分支口径与 MessageBoxA 逐条同形：只有"主线程 + 有窗口 sink"才弹系统对话框。
+    HostServices* host = hostOf(cpu);
+    std::uint32_t result = fallback;
+    PresentSink* sink = nullptr;
+    if (host != nullptr) {
+        if (gate == HostGateDecision::Degrade) {
+            shimLogWarn("user32", "MessageBoxW",
+                        "在音频 feeder 线程上被调用 ⇒ headless 语义：立即返回默认值 %u（⛔ 不碰窗口）",
+                        fallback);
+        } else if (!host->presenter().hasSink()) {
+            shimLogWarn("user32", "MessageBoxW",
+                        "headless / 没有窗口 sink ⇒ 立即返回默认值 %u（⛔ 不弹系统框、不阻塞）", fallback);
+        } else {
+            sink = host->presenter().sink();
+        }
+    } else {
+        shimLogWarn("user32", "MessageBoxW",
+                    "没有宿主服务（纯夹具 / AOT 未装配）⇒ 立即返回默认值 %u（⛔ 不阻塞）", fallback);
+    }
+    if (sink != nullptr) {
+        std::uint32_t shown = fallback;
+        if (sink->showSystemMessageBox(spec, &shown)) {
+            result = shown;
+        } else {
+            shimLogWarn("user32", "MessageBoxW",
+                        "系统对话框起不来（SDL_ShowMessageBox 失败）⇒ 用默认值 %u（⛔ 不挂死）", fallback);
+        }
+    }
+    noteMessageBoxCall(type, result);
+    call.result = result;
+}
+
+// ★ GetActiveWindow / GetLastActivePopup：本线只建模**主窗口**（本作单窗口），没有独立的
+//   "活动窗口 / popup" 状态 ⇒ 两者同口径：有主窗口返回主窗口 HWND，没有返回 0。
+//   ⛔ 不返回一个编造的活动窗口句柄。
+void shimGetActiveWindow(X86& cpu, ShimCall& call) {
+    if (hostThreadGate(cpu, HostGateClass::HostQueue, "GetActiveWindow") ==
+        HostGateDecision::LoudStop) {
+        call.result = 0;
+        return;
+    }
+    const std::uint32_t main = cpu.windows ? cpu.windows->primaryWindow() : 0;
+    shimLog("user32", "GetActiveWindow",
+            "主窗口 0x%08X ⇒ 返回 0x%08X（本线没有独立的活动窗口状态：有主窗口即返回它，否则 0）",
+            main, main);
+    call.result = main;
+}
+
+void shimGetLastActivePopup(X86& cpu, ShimCall& call) {
+    if (hostThreadGate(cpu, HostGateClass::HostQueue, "GetLastActivePopup") ==
+        HostGateDecision::LoudStop) {
+        call.result = 0;
+        return;
+    }
+    const std::uint32_t owner = call.u32(0);
+    const std::uint32_t main = cpu.windows ? cpu.windows->primaryWindow() : 0;
+    shimLog("user32", "GetLastActivePopup",
+            "hwnd=0x%08X：本线没有 popup ⇒ 返回主窗口 0x%08X（没有主窗口时 0）", owner, main);
+    call.result = main;
+}
+
+// ★ 本线 headless ⇒ **没有真正的 window station**。⛔ 不返回假句柄：一旦返回，
+//   `GetUserObjectInformationW` 就得为它编造名字 / 类型 / 长度，那才是"假成功"。
+//   真机失败值的形态是 0 + ERROR_INVALID_HANDLE(6)（调用方按无效句柄走失败分支）。
+void shimGetProcessWindowStation(X86& cpu, ShimCall& call) {
+    (void)call;
+    cpu.shim.last_error = kErrInvalidHandle;
+    shimLogWarn("user32", "GetProcessWindowStation",
+                "headless 没有真正的 window station ⇒ 返回 0 + ERROR_INVALID_HANDLE(6)"
+                "（⛔ 不发假句柄）");
+    call.result = 0;
+}
+
+// ★ 没有 window station / user object 可查 ⇒ 对 0 与任何"假句柄"都返回 0 + 错误 6。
+//   ⛔ 不写 pvInfo / lpnLengthNeeded：本线没有可报的名字 / 类型 / 长度，写任何值都是假数据。
+void shimGetUserObjectInformationW(X86& cpu, ShimCall& call) {
+    const std::uint32_t obj = call.u32(0);
+    const std::uint32_t index = call.u32(1);
+    const std::uint32_t buf = call.u32(2);
+    const std::uint32_t len = call.u32(3);
+    const std::uint32_t needed = call.u32(4);
+    (void)buf;
+    (void)len;
+    (void)needed;
+    cpu.shim.last_error = kErrInvalidHandle;
+    shimLog("user32", "GetUserObjectInformationW",
+            "句柄 0x%08X（nIndex=%u）：headless 没有 window station / user object ⇒ 返回 0 + "
+            "ERROR_INVALID_HANDLE(6)；⛔ 不写 pvInfo / lpnLengthNeeded",
+            obj, index);
+    call.result = 0;
+}
 
 }  // namespace
 
@@ -1023,6 +1238,15 @@ void registerUser32WindowShims(ShimRegistry& s) {
     s.add("user32", "KillTimer", Conv::Stdcall, 2, &shimKillTimer);
     s.add("user32", "PostThreadMessageA", Conv::Stdcall, 4, &shimPostThreadMessageA);
     s.add("user32", "RegisterWindowMessageA", Conv::Stdcall, 1, &shimRegisterWindowMessageA);
+
+    // ★ 动态导出补登记（`docs/03-emulator/residual-api/imports.md` §4 的 5 个 user32 名字）：
+    //   引擎在 `.lst` 0x50811D–0x508175 动态解析。追加在**表尾** ⇒ 已有条目的 `ShimDef::id`
+    //   （= trace 顺序）一个不动。
+    s.add("user32", "MessageBoxW", Conv::Stdcall, 4, &shimMessageBoxW);
+    s.add("user32", "GetActiveWindow", Conv::Stdcall, 0, &shimGetActiveWindow);
+    s.add("user32", "GetLastActivePopup", Conv::Stdcall, 1, &shimGetLastActivePopup);
+    s.add("user32", "GetProcessWindowStation", Conv::Stdcall, 0, &shimGetProcessWindowStation);
+    s.add("user32", "GetUserObjectInformationW", Conv::Stdcall, 5, &shimGetUserObjectInformationW);
 }
 
 }  // namespace lift

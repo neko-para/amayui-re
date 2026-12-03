@@ -1674,6 +1674,25 @@ const MUTATIONS = [
       '`window-scale/fixed-sizes` 的 1.33 用例红；★ 1.5 / 1.25 的乘积是整数 ⇒ 只钉"窗口建出来了"会假绿',
   },
 
+  // ── 动态 `GetProcAddress` 未登记名（`REQ-01M8X2NMZSH4WXAVBFPWRNCPME`；守卫 = CTest `user32-window`）──
+  //   ★ 代表"动态导出补登记漏了一条"这一类**静默回落**：这 7 个名字原先不在 shim 注册表里 ⇒
+  //     `GetProcAddress` 返回 0 + ERROR_PROC_NOT_FOUND(127)，而真机会成功（不是 loud trap）。
+  //     `user32_window.cpp` 的 `registerUser32WindowShims` 删掉 MessageBoxW 的 `add` ⇒
+  //     `dyn-getprocaddress`（要求非 0）与 `dyn-messageboxw`（真调用）一起红。
+  //   ★ 同一条守卫也覆盖 quartz 的两个类型库失败码（改成 S_OK 会红）—— 只登记这一条代表。
+  {
+    file: 'apps/emulator-lift/src/shims/user32_window.cpp',
+    from: '    s.add("user32", "MessageBoxW", Conv::Stdcall, 4, &shimMessageBoxW);',
+    to: '    // 变异：MessageBoxW 未登记（动态导入静默回落 0 + 127）',
+    guard: 'ctest:user32-window',
+    ctest: 'user32-window',
+    buildDir: 'apps/emulator-lift/out',
+    buildTarget: 'lift-user32-window',
+    what:
+      '删掉 MessageBoxW 的显式登记 ⇒ `GetProcAddress` 回到 0 + 127、MessageBoxW 真调用拿不到实现 ' +
+      '⇒ user32-window 的 dyn-getprocaddress / dyn-messageboxw 断言红（静默回落形状）',
+  },
+
   // ── 🐞S2 `emu-ctl screenshot` 全黑（`REQ-01M7JAGEKMYWWQPMWGV01Y1FNQ`；守卫 = `tests/control_snapshot.cpp`）──
   //   ★ 代表"截图读的不是最后呈现的那一帧"这一类静默失效：
   //     present **不冻结** ⇒ `dumpLastFrame` 退回写现场后缓冲（下一帧的 Clear(0) 之后 = 全黑 = 本缺陷形态）。

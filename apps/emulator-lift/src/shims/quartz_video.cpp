@@ -66,6 +66,7 @@ constexpr std::uint32_t kEInvalidArg = 0x80070057u;
 constexpr std::uint32_t kENotImpl = 0x80004001u;
 constexpr std::uint32_t kEOutOfMemory = 0x8007000Eu;
 constexpr std::uint32_t kEfail = 0x80004005u;
+constexpr std::uint32_t kTypeELibNotRegistered = 0x8002801Du;  // OLE：类型库 / 注册项不存在
 constexpr std::uint32_t kClassENoAggregation = 0x80040110u;
 constexpr std::uint32_t kClassEClassNotAvailable = 0x80040111u;
 
@@ -1403,6 +1404,55 @@ void shimVariantClear(X86& cpu, ShimCall& call) {
     call.result = kSOk;
 }
 
+// ---- OLE 类型库（oleaut32）-------------------------------------------------------------
+// 依据：`docs/03-emulator/residual-api/imports.md` §4 —— `.lst` 0x4D6138 / 0x4D615B 动态解析
+// `LoadRegTypeLib` / `LoadTypeLib`，引擎在 0x4D6167 用 `or eax,80070000h` 判失败。
+// ★ 本线没有 OLE 类型库注册表、也不解析 TLB ⇒ **明确失败**：空输出 + TYPE_E_LIBNOTREGISTERED。
+//   ⛔ 不返回 S_OK / 假 ITypeLib：那会让引擎以为拿到了可用的类型库。
+// ★ 出参指针显式校验（与 `CoCreateInstance` 同口径）：NULL ⇒ E_POINTER；不可写 ⇒ E_INVALIDARG。
+void shimLoadTypeLib(X86& cpu, ShimCall& call) {
+    const std::uint32_t file = call.u32(0);
+    const std::uint32_t out = call.u32(1);
+    if (out == 0) {
+        shimLog("oleaut32", "LoadTypeLib", "pptlib == NULL ⇒ E_POINTER");
+        call.result = kEPointer;
+        return;
+    }
+    if (!cpu.mem->committed(out, 4)) {
+        shimLog("oleaut32", "LoadTypeLib", "pptlib=0x%08X 不可写 ⇒ E_INVALIDARG", out);
+        call.result = kEInvalidArg;
+        return;
+    }
+    writeU32(cpu, out, 0);  // 空输出（失败时先置空，⛔ 不给半成品指针）
+    shimLog("oleaut32", "LoadTypeLib",
+            "file=0x%08X：本线没有 OLE 类型库注册表 / TLB 解析 ⇒ *pptlib=0 + "
+            "TYPE_E_LIBNOTREGISTERED(0x8002801D)",
+            file);
+    call.result = kTypeELibNotRegistered;
+}
+
+void shimLoadRegTypeLib(X86& cpu, ShimCall& call) {
+    const std::uint32_t guid = call.u32(0);
+    const std::uint32_t out = call.u32(4);
+    if (out == 0) {
+        shimLog("oleaut32", "LoadRegTypeLib", "pptlib == NULL ⇒ E_POINTER");
+        call.result = kEPointer;
+        return;
+    }
+    if (!cpu.mem->committed(out, 4)) {
+        shimLog("oleaut32", "LoadRegTypeLib", "pptlib=0x%08X 不可写 ⇒ E_INVALIDARG", out);
+        call.result = kEInvalidArg;
+        return;
+    }
+    writeU32(cpu, out, 0);
+    shimLog("oleaut32", "LoadRegTypeLib",
+            "rguid=0x%08X ver=%u.%u lcid=0x%04X：本线没有注册表类型库 ⇒ *pptlib=0 + "
+            "TYPE_E_LIBNOTREGISTERED(0x8002801D)",
+            guid, static_cast<unsigned>(call.u16(1)), static_cast<unsigned>(call.u16(2)),
+            static_cast<unsigned>(call.u16(3)));
+    call.result = kTypeELibNotRegistered;
+}
+
 }  // namespace
 
 void registerQuartzVideoShims(ShimRegistry& s) {
@@ -1419,6 +1469,12 @@ void registerQuartzVideoShims(ShimRegistry& s) {
               "M2/M4：oleaut32 序号 8 = VariantInit（16 字节清零）");
     s.addStub("oleaut32", "#9", Conv::Stdcall, 1, &shimVariantClear,
               "M2/M4：oleaut32 序号 9 = VariantClear（简单清零；复杂类型留日志）");
+    // ★ 动态导出补登记（`docs/03-emulator/residual-api/imports.md` §4）：
+    //   引擎在 `.lst` 0x4D6138 / 0x4D615B 动态解析它们；今天未登记 ⇒ `GetProcAddress` 返回 0+127。
+    //   实现是**明确失败**（TYPE_E_LIBNOTREGISTERED + 空输出），⛔ 不是假成功。
+    //   追加在表尾 ⇒ 已有条目的 `ShimDef::id`（trace 顺序）不动。
+    s.add("oleaut32", "LoadTypeLib", Conv::Stdcall, 2, &shimLoadTypeLib);
+    s.add("oleaut32", "LoadRegTypeLib", Conv::Stdcall, 5, &shimLoadRegTypeLib);
 }
 
 }  // namespace lift
