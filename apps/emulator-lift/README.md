@@ -104,7 +104,7 @@
   `guest_<EA>` / `bb_<EA>` 因此在本线指**块缓存里的条目**，不是产物文件。
   将来若真要"把某段块离线导出"（对照用 / 把函数固化成夹具），那属于**调试工具**，⛔ 不是执行前提。
 
-### 2.5 线程模型：主线程 + 音频真 feeder/mixer；guest `CreateThread` 仍是伪线程
+### 2.5 线程模型：主线程 + 音频真 feeder/mixer + winmm 回调线程；guest `CreateThread` 仍是伪线程
 
 - 证据（`.lst`）：`CreateThread` ×2（DirectShow 异步读文件 → `StartAddress`/`sub_402330`；
   Sound → `sub_4B5AA0`）、`__beginthreadex` ×1（MF 回调 → `sub_47B200`）、`timeSetEvent` ×1（多媒体定时器）。
@@ -141,9 +141,10 @@
   （`IAsyncReader`）分块读、宿主解 MPEG-1，`IMemInputPin::Receive` 逐帧送渲染器；`IMemAllocator` /
   `IMediaSample(2)` / `IReferenceClock` 都是宿主 COM 对象。`--log-cat video` 能看到 `[dshow]` 日志
   （接线 / 首帧 / `samples=` / `completed`）。⛔ 不做 MF/EVR/DXVA2、窗口影片族、影片音频。
-- ⛔ **不是通用多线程 VM**：当前有 3 条宿主线程（主线程 / 音频 feeder / mixer）；winmm 定时器线程化后 +1
-  （设计 `docs/03-emulator/winmm/design.md`，尚未落地）。游戏 VM/脚本/存档的**调度**仍在主线程；
-  `CreateThread` 的 **guest 服务线程**仍是伪线程。
+- ⛔ **不是通用多线程 VM**：当前有 4 条宿主线程（主线程 / 音频 feeder / mixer / winmm 回调）；
+  winmm 回调只在首次 `timeSetEvent` 时懒启动，有自己的 `X86` / guest 栈 / TEB / TLS / `Seh`，
+  可执行回调链受 `docs/03-emulator/winmm/design.md` §1.7 的四重限制（C1–C4），TSO/原子性**仍未建模**。
+  游戏 VM/脚本/存档的**调度**仍在主线程；`CreateThread` 的 **guest 服务线程**仍是伪线程。
   x86 TSO 没有做全局软模拟 —— 音频的并发只依赖引擎自己的每槽 CS 协议 + 环形缓冲"读当前圈 /
   写刚放完圈"的不重叠；`Interlocked` 的在飞计数在 CS 内。arm64 上这条窄路径由宿主锁的
   acquire/release 提供顺序；若将来把更多 guest 代码放线程，才需要完整 TSO 层。

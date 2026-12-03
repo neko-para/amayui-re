@@ -384,7 +384,9 @@ eip = proc;
 - **C2（运行期硬闸，保证"没建模"不会静默）**：在**两条执行路径**上加同一道闸
   `lift_guest_atomic_gate(cpu, ea, kind)`：
   - 解释器：`exec_integer.cpp` 里 `in.lock` 为真的 RMW（以及 `Xchg` + 内存目的地）执行前调用；
-  - AOT：`emitCmpxchg` / `Xadd` 发射路径（`lift_gen_emit.cpp`）与 `lock` RMW 的公共入口调用；
+  - AOT：**实现采用 deopt**（`unsupportedReasonOf` 对原子指令返回 reason ⇒ 走 `lift_one` 的解释器入口闸），
+    而不是在 `emitInsn` 里发射 gate 调用；见 `.tmp/winmm-impl/p3c-report.md`。这保留主线程语义，代价是
+    原子指令不再内联（`.lst` 折叠后 276 个 EA）；P4/P6 用有交互窗口测成本。
   - `Interlocked*`：`interlockedEa()`（`kernel32_error_tls.cpp:171`）里调用。
   判据：`cpu.guest_thread_is_main == false` ⇒ `lift_stop(..., Trap)` +
   `stop_why = "winmm: guest 原子指令/Interlocked 未建模（ea=… / api=…）"`。主线程 ⇒ **行为不变**
@@ -415,7 +417,7 @@ eip = proc;
   第二线程的查找是安全的。`AotHost::run` 已经在起任何线程之前 `ensureDispatchTable()`（`aot_run.cpp:376`）。
 - **`lookup` / `lookupUncounted` 的统计与 memo 是 `thread_local`**（`aot_dispatch.cpp:155/177/178`）⇒
   winmm 线程的计数**不会**自动进主线程的 `table :` 行。**v2 定案（P1-2）**：**合并**，且按真实字段名：
-  - winmm runner 走的是 `lookupUncounted`（形状照 `aot_feeder.cpp:66-68`），它记的是
+  - winmm runner 走的是 `lookup`（**不是** `lookupUncounted`；p4-design 的裁决），它记的是
     **`g_stats.lift_dyn_lookups` / `g_stats.lift_dyn_misses`**（`aot_dispatch.cpp:341-359`），
     **不是** `lookups / hits / misses`。v1 只写合并 `lookups/hits/misses` ⇒ 按它实现会漏账。
   - 实现：winmm runner 在**每次回调收口**（同一条线程上）调 `dispatchStats()` 取一份快照，
@@ -845,7 +847,7 @@ guest 的 `ret` / guest 调 `RaiseException` 决定），还是**宿主侧独立
 | `winmm-timer-kill-bound` | 顶层无条件 / `FakeRunner`（`run` 永久阻塞） | kill 没有上界（挂死）或超时不返回 12 / 不计数 | 去掉 `wait_for(bound)` 的 timeout 分支 |
 | `winmm-stop-bound` | 子进程 / `FakeRunner`（挂住） | `stop()` 没有上界（挂死）或超时不是 `_Exit(6)` | 把 join 改成无上界的 `join()` |
 | `winmm-second-context` | 顶层无条件 / `ShimOnlyRunner` | 回调**不是**在第二 guest 上下文里跑：`fs_base` 不是 winmm TEB、`esp` 不在 winmm 栈、`GetCurrentThreadId` 是主 id、`GetCurrentThread()!=0xFFFFFFFE`、入口 GPR/eflags 不是 §1.5 的值、`TlsSetValue` 落进主线程 TLS 数组、**回调写 boot 内存主线程看得到**（正向断言，P1-8） | 让 runner 用主 `cpu_` / 不换 TEB / 不换栈 / 不换 TLS 数组 / 不清 GPR |
-| `winmm-cs-block` | 顶层无条件 / `ShimOnlyRunner`（**两条宿主线程**） | CS 没有跨线程互斥：主线程先 `Enter`，回调 `Enter` 应立即阻塞（用事件/顺序断言），主线程 `Leave` 后回调才继续；`violations==0` | 给 winmm 用主 `thread_id` / 绕过 `cs_table` |
+| `winmm-cs-block` | 顶层无条件 / `ShimOnlyRunner`（**两条宿主线程**） | CS 没有跨线程互斥：主线程先 `Enter`，回调 `Enter` 应立即阻塞（用事件/顺序断言），主线程 `Leave` 后回调才继续；`violations==0` | 把 `CriticalSectionTable::enter` 的 `blocking` 分支改成 `try_lock`（“给 winmm 用主 `thread_id`” 不红：宿主 `recursive_mutex` 按宿主线程归属） |
 | `seh-second-context` | 顶层无条件 / `ShimOnlyRunner` + 最小 `HostServices` | SEH 串线：回调里 `RaiseException` 被主 `Seh` 吃掉 / 主 `seh_.raiseCount()` 变了 | `sehOf(cpu)` 改回共享 `host->seh()` |
 | `winmm-host-ui-gate` | 顶层无条件 / `ShimOnlyRunner` + fake sink | 宿主 UI 闸门漏了：winmm 上下文调 `PeekMessageA` / `MessageBoxA` / `SetCursorPos` 没 LoudStop，或 fake sink 的宿主方法被调用过 | 把 `guestThreadGate` 的 A/B 类动作改成 `Allowed` / 删掉某一处前置 |
 | `winmm-no-atomic` | 顶层无条件 / `ShimOnlyRunner` + `assets` 子进程（`lock` 前缀的**集成**路径） | 原子性硬闸失效：① pure 档测 `lift_guest_atomic_gate(cpu, ea, kind)` 本身（winmm 上下文 ⇒ 置停；主线程 ⇒ 放行）+ `InterlockedIncrement` 的**真实 shim 路径**（winmm 上下文 ⇒ 响亮停）；② `lock` 前缀的**真 guest 指令**集成路径由 `assets` 子进程覆盖（pure 夹具没有真 guest 执行器）。⛔ 不许把"测了闸门函数"说成"测了 guest lock" | 把 C2 的 `guest_thread_is_main` 判据删掉 / 把 `interlockedEa` 的门删掉 |

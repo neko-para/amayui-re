@@ -26,11 +26,11 @@
 //      低 32 位在 EAX、高 32 位在 EDX。这是本 shim 层约定的 64 位返回形态。
 //   4. **`timeBeginPeriod` / `timeEndPeriod` 恒返回 TIMERR_NOERROR(0)** 且什么也不改：本模拟器
 //      的定时分辨率由**墙钟**决定，没有"系统定时器精度"这回事。影响：无（调用方只检查返回值）。
-//   5. **`timeSetEvent` / `timeKillEvent` / `timeGetDevCaps` 是**协作式**实现**（不是 stub）：
-//      定时器登记进 `cpu.shim.timers`，到期的回调由 **dispatcher 在块边界**按虚拟时钟触发
-//      （机制见 x86.h 的 GuestTimer / kTimerCallbackReturnEa）。与真机的唯一差别：回调不会抢占
-//      一条 basic block（真机由 winmm 的服务线程抢占）。`TIME_CALLBACK_EVENT_SET/PULSE` 两种
-//      回调类型不支持（要求 dwUser 是事件句柄）⇒ 按文档的失败值返回 0。
+//   5. **`timeSetEvent` / `timeKillEvent` 有两条路径**：
+//      · AOT 产品臂：`cpu.winmm != nullptr` ⇒ `WinmmTimerService` 的专用宿主线程 + 私有 `X86`；
+//        `TIME_KILL_SYNCHRONOUS` 等回调返回（5 s 上界，超时 12）；
+//      · `Machine` 夹具：`cpu.winmm == nullptr` ⇒ 旧协作式 `cpu.shim.timers`，回调仍在块边界触发。
+//      `TIME_CALLBACK_EVENT_SET/PULSE` 两种回调类型不支持 ⇒ 按文档的失败值返回 0。
 //   6. `GetSystemTimeAsFileTime` / `QueryPerformanceCounter` / `QueryPerformanceFrequency` /
 //      `GetSystemTime` / `GetLocalTime` 的**空指针**按参数非法处理（打印 + abort）；
 //      真机会崩在 guest 里，我们提前响亮失败。

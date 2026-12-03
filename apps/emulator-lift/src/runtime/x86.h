@@ -108,7 +108,7 @@ struct GuestCallbackState {
     const char* api = nullptr;       // 诊断用（"EnumSystemLocalesA"）
 };
 
-// ★ winmm 多媒体定时器的**协作式**实现（D5 单线程：没有定时器服务线程）
+// ★ winmm 多媒体定时器的**协作式**实现（**只服务 `Machine` 旧夹具**；AOT 产品臂已改 `WinmmTimerService` + 第二 `X86`）
 //
 // 机制：`timeSetEvent` 只把定时器登记进 `ShimState::timers`（到期时刻用**墙钟**算）。
 // dispatcher 在**块边界**检查"有没有到期的"；到期就把 guest 栈铺成回调帧、把 eip 指向回调：
@@ -116,8 +116,8 @@ struct GuestCallbackState {
 //     [esp+4..] = uID / uMsg(0) / dwUser / dw1(0) / dw2(0)     ← 文档的 TimeProc 五个参数
 // 回调 `ret 20` 回到 `kTimerCallbackReturnEa` ⇒ dispatcher 认出它、恢复被打断的 esp/eip，
 // 周期定时器重新排队。
-// ★ 与真机的差别只有一条：**回调不会抢占一条 basic block**（真机由 winmm 的线程抢占）。
-//   在块边界触发 ⇒ 时序是"块粒度"的（⚠ 墙钟 ⇒ 不承诺跨机 / 跨次的可复现性）。
+// ★ 这条路径的差别：回调在块边界触发、不抢占 basic block；⛔ AOT 产品臂不再走它（`timeSetEvent`
+//   在 AOT 上路由到 `WinmmTimerService`，回调在专用宿主线程 + 第二 `X86` 上执行）。
 constexpr std::uint32_t kTimerCallbackReturnEa = 0x7FFEF004u;
 
 struct GuestTimer {
@@ -131,8 +131,8 @@ struct GuestTimer {
 };
 
 // 定时器回调**打断**的那份通用寄存器组。
-// ★ 为什么必须整份存：真机上 `timeSetEvent` 的回调跑在 winmm 的**另一个线程**里，被打断线程的
-//   寄存器组由 OS 的上下文切换保住；本线是单线程的协作式回调（在块边界插入），只保住 EIP/ESP
+// ★ 为什么必须整份存：`Machine` 夹具仍是单线程协作式（在块边界插入），只保住 EIP/ESP；
+//   AOT 产品的回调在自己的 `X86` 里，不需要保存被打断线程的现场。
 //   不足以让插入点继续正确执行 —— 回调（MSVC stdcall：只保 ebx/esi/edi/ebp，eax/ecx/edx 随便改）
 //   会把插入点仍然活着的值改坏。实测形态：native override 刚把 `this` 写进 ECX 就交出控制权，
 //   定时器回调把它改掉 ⇒ `sub_48AC40` 拿到错的 this。
