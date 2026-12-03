@@ -151,5 +151,29 @@ std::uint32_t meshUnlockAttributeBuffer(X86& cpu, std::uint32_t state, std::stri
 // 找不到该 attrib_id 的范围 ⇒ S_OK（什么也不画，真机同义）。返回 HRESULT。
 std::uint32_t meshDrawSubset(X86& cpu, std::uint32_t state, std::uint32_t attrib_id, std::string* why);
 
+// ---------------------------------------------------------------------------------------
+// `D3DXFrameFind`（`D3DXFRAME` 帧树在 **guest 侧**，loader 只写链接字段）
+// ---------------------------------------------------------------------------------------
+// 布局（SDK `d3dx9anim.h:107-114` 的 D3DXFRAME）：Name = **LPSTR 指针** @+0x00、
+//   TransformationMatrix = +0x04..+0x43、pMeshContainer = +0x44、pFrameSibling = +0x48、
+//   pFrameFirstChild = +0x4C。loader（`shims/d3dx9_mesh.cpp`）只写 +0x04/+0x44/+0x48/+0x4C；
+//   Name 由 guest 的 CreateFrame 自己分配 + 写指针。
+// 遍历次序 = **本节点 → `+0x4C` 子树 → `+0x48` 兄弟**（先序）；精确 `strcmp`（区分大小写、不做前缀）。
+// ★ 上限是**本线的偏差**（真 DLL 对环 / 畸形树的行为未取证）：超限 ⇒ false + why
+//   （shim 侧升级为 loud trap），⛔ 不静默返回 0 —— "没找到"与"帧树坏了"必须分开。
+constexpr std::uint32_t kFrameNameOff = 0x00u;
+constexpr std::uint32_t kFrameSiblingOff = 0x48u;
+constexpr std::uint32_t kFrameFirstChildOff = 0x4Cu;
+constexpr std::uint32_t kFrameBytes = 0x50u;  // D3DXFRAME 的最小可用前缀
+constexpr std::uint32_t kFrameFindMaxNameBytes = 256u;
+constexpr std::uint32_t kFrameFindMaxDepth = 64u;      // 子帧嵌套深度（根 = 0）
+constexpr std::uint32_t kFrameFindMaxNodes = 100000u;  // 访问节点总数（防兄弟环）
+
+// `D3DXFrameFind(root, name)`：命中 ⇒ `*out = frame EA`、true；未命中 ⇒ `*out = 0`、true。
+// 参数错误（root / name 为空、字符串不可读或超过 `kFrameFindMaxNameBytes`、帧节点不可读）
+// 或超限 ⇒ false + why（`*out` 置 0）。
+bool frameFind(X86& cpu, std::uint32_t root_ea, std::uint32_t name_ea, std::uint32_t* out,
+               std::string* why);
+
 }  // namespace d3dx9
 }  // namespace lift

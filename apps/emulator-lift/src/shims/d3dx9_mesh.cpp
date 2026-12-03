@@ -147,6 +147,24 @@ void meshResourceStop(X86& cpu, const char* method, const char* fmt, ...) {
     // ⛔ 不 ++cpu.shim.unimplemented_calls：这不是缺口。
 }
 
+// `D3DXFrameFind` 的失败面：参数非法 / 帧树畸形（环 / 超上限）。
+// ★ 真 DLL 对 NULL root / 坏帧树的行为未取证（大概率访问违例）；本线**响亮停**：
+//   ⛔ 不返回 NULL 冒充"名字没找到"——正常未命中是 NULL + 不停机，帧树坏必须能区分。
+void meshFrameFindStop(X86& cpu, const char* method, const char* fmt, ...) {
+    std::fprintf(stderr, "\n=== invalid D3DX frame tree ===\n  %s\n  reason: ", method);
+    va_list ap;
+    va_start(ap, fmt);
+    std::vfprintf(stderr, fmt, ap);
+    va_end(ap);
+    std::fprintf(stderr, "\n  （⛔ 不静默返回 NULL；正常未命中会返回 NULL 且不停机）\n");
+    dumpRegisters(cpu, stderr);
+    dumpGuestStack(cpu, stderr, 24);
+    cpu.running = false;
+    cpu.stop_why = "invalid D3DX frame tree";
+    cpu.stop_kind = HostStopKind::Trap;
+    // ⛔ 不 ++cpu.shim.unimplemented_calls：这不是"未实现"，是 guest 参数 / 帧树非法。
+}
+
 bool sameGuid(X86& cpu, std::uint32_t ea, const std::uint8_t (&want)[16]) {
     if (ea == 0 || !cpu.mem->committed(ea, 16)) return false;
     std::uint8_t got[16];
@@ -1145,7 +1163,37 @@ const std::vector<ComMethod>& meshMethods() {
 }
 
 // =====================================================================================
-// 六、导出 shim：D3DXLoadMeshHierarchyFromXInMemory（8 参 stdcall）
+// 六、导出 shim：D3DXFrameFind（2 参 stdcall）
+//
+//   ID3DXFrame* D3DXFrameFind(ID3DXFrame* pFrameRoot, LPCSTR pName);
+//
+//   ★ `.lst` 唯一站点 `0x479988`（`sub_479980` 内 `call D3DXFrameFind`，2 参数；`0x4799C7` 是 wrapper 调用点）。
+//   ★ 帧树在 **guest 侧**：只读 `Frame+0x00 Name` / `+0x4C FirstChild` / `+0x48 Sibling`
+//     （布局见 `runtime/d3dx9_mesh.h`）；命中返回该 frame EA，未命中返回 NULL 且**不停机**。
+//   ★ 参数非法 / 节点不可读 / 环或超上限 ⇒ loud trap（见 `meshFrameFindStop`）。
+// =====================================================================================
+void shimD3DXFrameFind(X86& cpu, ShimCall& call) {
+    const char* method = "D3DXFrameFind";
+    const std::uint32_t root = call.u32(0);
+    const std::uint32_t name_ea = call.u32(1);
+    if (root == 0) {
+        meshFrameFindStop(cpu, method, "pFrameRoot 为 NULL（非法参数，⛔ 不是\"没找到\"）");
+        call.result = 0;
+        return;
+    }
+    std::uint32_t found = 0;
+    std::string why;
+    if (!d3dx9::frameFind(cpu, root, name_ea, &found, &why)) {
+        meshFrameFindStop(cpu, method, "%s", why.c_str());
+        call.result = 0;
+        return;
+    }
+    meshLog(method, "root=0x%08X name=0x%08X ⇒ 0x%08X%s", root, name_ea, found, found ? "" : "（未命中）");
+    call.result = found;
+}
+
+// =====================================================================================
+// 七、导出 shim：D3DXLoadMeshHierarchyFromXInMemory（8 参 stdcall）
 // =====================================================================================
 bool readAllocator(X86& cpu, std::uint32_t alloc, std::uint32_t* vtable, std::string* why) {
     if (alloc == 0 || !cpu.mem->committed(alloc, 4)) {
@@ -1360,7 +1408,7 @@ void shimD3DXLoadMeshHierarchyFromXInMemory(X86& cpu, ShimCall& call) {
 }  // namespace
 
 // =====================================================================================
-// 七、注册（由 `registerD3DX9Shims` 末尾调用；一处名字只能注册一次）
+// 八、注册（由 `registerD3DX9Shims` 末尾调用；一处名字只能注册一次）
 // =====================================================================================
 namespace d3dx9 {
 
@@ -1369,6 +1417,8 @@ void registerD3DX9MeshShims(ShimRegistry& shims) {
     //  ⇒ callee 清栈）。★ 静态导入 ⇒ 走 `add`（IAT 桩页）。
     shims.add("d3dx9_43", "D3DXLoadMeshHierarchyFromXInMemory", Conv::Stdcall, 8,
               &shimD3DXLoadMeshHierarchyFromXInMemory);
+    // 2 参 stdcall：`ID3DXFrame* D3DXFrameFind(ID3DXFrame*, LPCSTR)`（`.lst` 0x479988 唯一站点）。
+    shims.add("d3dx9_43", "D3DXFrameFind", Conv::Stdcall, 2, &shimD3DXFrameFind);
 }
 
 }  // namespace d3dx9

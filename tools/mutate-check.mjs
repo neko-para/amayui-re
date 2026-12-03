@@ -3296,6 +3296,30 @@ const MUTATIONS = [
       '两档像素上红、effect-draw-recorded 在 `constants[0]==0.5` 上红；★ 只断言"draw 成功了"会假绿',
   },
 
+  // ── 3D P1 · `D3DXFrameFind` 的子树递归（`src/runtime/d3dx9_mesh.cpp`；守卫 = `tests/d3dx9_mesh.cpp`）──
+  //   故障形态：兄弟链照走、`+0x4C` 子树递归被丢掉（"在整棵树里找"退化成"只扫一层"）。
+  //   这是最像"能跑"的破坏：命中 root / 兄弟仍然对、未命中仍返回 NULL；只有"命中 child"与
+  //   重复名的先序口径会红。⇒ 判据必须是**具体 EA**，不能只断言"能找到 root"。
+  {
+    file: 'apps/emulator-lift/src/runtime/d3dx9_mesh.cpp',
+    from:
+      '        if (!frameFindWalk(cpu, cpu.mem->rd32(node + kFrameFirstChildOff), depth + 1u, visited, name, out,\n' +
+      '                           why))\n' +
+      '            return false;\n' +
+      '        if (*out != 0) return true;\n' +
+      '        node = cpu.mem->rd32(node + kFrameSiblingOff);',
+    to:
+      '        node = cpu.mem->rd32(node + kFrameSiblingOff);  // 变异：丢掉 +0x4C 子树递归',
+    guard: 'ctest:d3dx9/mesh-hierarchy',
+    ctest: 'd3dx9/mesh-hierarchy',
+    buildDir: 'apps/emulator-lift/out',
+    buildTarget: 'lift-d3dx9-mesh',
+    what:
+      '把 `frameFind` 的子树递归丢掉（只扫兄弟链）⇒ `d3dx9/mesh-hierarchy · frame-find` 里 ' +
+      '`Child` 命中红（期望 0x…0F0、实得 0），重复名 `Dup` 也落到 Sibling 而不是 Child；' +
+      '命中 root/兄弟两条仍绿 ⇒ 只断言"找到了根"会假绿',
+  },
+
   // ── GPU 路线 P2 ② · Fade 的 `1-Alpha` 写成 `Alpha`（`src/runtime/d3d9_gpu.cpp` 的 **MSL** 块）──
   //   故障形态：alpha 归一化的插值方向反了（`c0.a*(1-Alpha)` → `c0.a*Alpha`）。
   //   ★ `from` 特意带上前一行 `tex1.sample(...)`：DXBC 块里有**同样三行**算术（两份源必须逐句一致），

@@ -608,5 +608,116 @@ std::uint32_t meshDrawSubset(X86& cpu, std::uint32_t state, std::uint32_t attrib
     return kOk;
 }
 
+// =====================================================================================
+// `D3DXFrameFind`：沿 **guest 侧** D3DXFRAME 树做先序查找（本节点 → 子树 → 兄弟）
+// =====================================================================================
+namespace {
+
+// guest 的 NUL 结尾串：逐字节 `committed` 校验（safe 模式下 rd8 会 fault，所以先查页再读）。
+// ★ 超过 `max_bytes` 仍未终止 ⇒ false（⛔ 不截断后比较：截断前缀会造出**假命中**）。
+bool readGuestCString(X86& cpu, std::uint32_t ea, std::uint32_t max_bytes, const char* what,
+                      std::string* out, std::string* why) {
+    out->clear();
+    if (ea == 0) {
+        if (why) *why = std::string(what) + " 为 NULL";
+        return false;
+    }
+    for (std::uint32_t i = 0; i < max_bytes; ++i) {
+        const std::uint32_t at = ea + i;
+        if (at < ea) {
+            if (why) *why = std::string(what) + " 越过 4 GiB 地址空间";
+            return false;
+        }
+        if (!cpu.mem->committed(at, 1u)) {
+            if (why) *why = std::string(what) + " 在 guest 地址 " + std::to_string(at) + " 处未提交";
+            return false;
+        }
+        const char c = static_cast<char>(cpu.mem->rd8(at));
+        if (c == '\0') return true;
+        out->push_back(c);
+    }
+    if (why) *why = std::string(what) + " 超过 " + std::to_string(max_bytes) + " 字节仍未终止";
+    return false;
+}
+
+// 逐层查找：0 EA = 该链为空（正常终止）；其余任何不可读/超限都是错误（false + why）。
+// ★ 兄弟链用**循环**而不是递归：兄弟环不能靠深度上限兜住（同层），只能靠节点上限；
+//   若兄弟也递归，一个 10 万节点的环会先把**宿主栈**打爆（响亮失败变成 SIGSEGV）。
+//   深度上限只量**子帧嵌套**（真树的深度）；子帧递归深度 ≤ 64，宿主栈有界。
+bool frameFindWalk(X86& cpu, std::uint32_t frame, std::uint32_t depth, std::uint32_t* visited,
+                   const std::string& name, std::uint32_t* out, std::string* why) {
+    for (std::uint32_t node = frame; node != 0;) {
+        if (depth > kFrameFindMaxDepth) {
+            if (why)
+                *why = "帧树超过深度上限 " + std::to_string(kFrameFindMaxDepth) + "（guest 环 / 畸形树？）";
+            return false;
+        }
+        if (*visited >= kFrameFindMaxNodes) {
+            if (why)
+                *why = "帧树访问节点数超过上限 " + std::to_string(kFrameFindMaxNodes) +
+                       "（guest 环 / 畸形树？）";
+            return false;
+        }
+        ++*visited;
+        if (!cpu.mem->committed(node, kFrameBytes)) {
+            if (why)
+                *why = "帧节点 " + std::to_string(node) + " 未提交（不足 D3DXFRAME 的 0x50 字节）";
+            return false;
+        }
+        std::string node_name;
+        if (!readGuestCString(cpu, cpu.mem->rd32(node + kFrameNameOff), kFrameFindMaxNameBytes,
+                              "D3DXFRAME.Name", &node_name, why))
+            return false;
+        if (node_name == name) {
+            *out = node;
+            return true;
+        }
+        // ★ 次序写死：本节点（上面）→ FirstChild 子树 → 下一个 Sibling。重复名 ⇒ 先序第一个命中。
+        if (!frameFindWalk(cpu, cpu.mem->rd32(node + kFrameFirstChildOff), depth + 1u, visited, name, out,
+                           why))
+            return false;
+        if (*out != 0) return true;
+        node = cpu.mem->rd32(node + kFrameSiblingOff);
+    }
+    return true;
+}
+
+}  // namespace
+
+bool frameFind(X86& cpu, std::uint32_t root_ea, std::uint32_t name_ea, std::uint32_t* out,
+               std::string* why) {
+    if (out == nullptr) {
+        if (why) *why = "D3DXFrameFind：结果出参为空";
+        return false;
+    }
+    *out = 0;
+    if (!cpu.mem) {
+        if (why) *why = "D3DXFrameFind：guest 内存未就绪";
+        return false;
+    }
+    if (root_ea == 0) {
+        if (why) *why = "D3DXFrameFind：pFrameRoot 为 NULL";
+        return false;
+    }
+    if (!cpu.mem->committed(root_ea, kFrameBytes)) {
+        if (why)
+            *why = "D3DXFrameFind：pFrameRoot=" + std::to_string(root_ea) + " 不是可读的 D3DXFRAME";
+        return false;
+    }
+    std::string name;
+    if (!readGuestCString(cpu, name_ea, kFrameFindMaxNameBytes, "D3DXFrameFind 的 pName", &name, why))
+        return false;
+    if (name.empty()) {
+        if (why) *why = "D3DXFrameFind：pName 为空串";
+        return false;
+    }
+    std::uint32_t visited = 0;
+    if (!frameFindWalk(cpu, root_ea, /*depth=*/0u, &visited, name, out, why)) {
+        *out = 0;
+        return false;
+    }
+    return true;  // 命中（*out = frame）/ 未命中（*out = 0）由遍历写定
+}
+
 }  // namespace d3dx9
 }  // namespace lift
