@@ -92,7 +92,7 @@ const SYSTEM_DLLS = new Set([
   'comctl32', 'comdlg32', 'winmm', 'version', 'imm32', 'win32u', 'd3d9', 'd3d10', 'd3d10_1', 'd3d10level9',
   'd3d11', 'd3d12', 'dxgi', 'dxcore', 'd3dcompiler_47', 'dsound', 'ksuser', 'msacm32', 'setupapi', 'cfgmgr32',
   'powrprof', 'bcrypt', 'crypt32', 'cryptbase', 'ncrypt', 'wintrust', 'imagehlp', 'ntdll', 'secur32', 'sechost',
-  'iphlpapi', 'ws2_32', 'wsock32', 'dbghelp', 'psapi', 'xinput1_4', 'hid', 'dinput8', 'wldap32', 'uxtheme',
+  'iphlpapi', 'mswsock', 'ws2_32', 'wsock32', 'dbghelp', 'psapi', 'xinput1_4', 'hid', 'dinput8', 'wldap32', 'uxtheme',
   'dwmapi', 'dwrite', 'd2d1', 'mf', 'mfplat', 'mfuuid', 'mfreadwrite', 'mfcore', 'avrt', 'winhttp', 'wininet',
   'urlmon', 'winspool', 'userenv', 'mpr', 'netapi32', 'rpcrt4', 'combase', 'clbcatq', 'wtsapi32', 'dnsapi',
   'normaliz', 'profapi', 'shcore', 'twinapi', 'dcomp', 'oleacc', 'uiautomationcore', 'msimg32', 'opengl32',
