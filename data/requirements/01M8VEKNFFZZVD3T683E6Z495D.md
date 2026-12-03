@@ -24,42 +24,44 @@
 
 ## 判据
 
-- 守卫：`apps/emulator-lift/tests/winmm_timer.cpp#winmm-timer-service/oneshot`（核心）；
-  `tools/test/aot-boundary-shape.test.mjs#aot-boundary-shape/no-host-semantics`（边界形状）。
+- 守卫：`apps/emulator-lift/tests/winmm_timer.cpp#winmm-timer-service/oneshot`（核心，143 checks）；
+  `tools/test/aot-boundary-shape.test.mjs#aot-boundary-shape/no-host-semantics`（边界形状，5/5）；
+  `tests/winmm_context.cpp#winmm-second-context`（155 checks）；
+  `tests/winmm_cs.cpp#winmm-cs-block`（28 checks）；
+  `tests/seh_second_context.cpp#seh-second-context`（26 checks）；
+  `tests/winmm_no_atomic.cpp#winmm-no-atomic`（68 checks）。
 - 收口读数：movie `synthetic: 定时器回调 ≥1`；REIGN/FELLOW 指纹必须不变。
-- 实现顺序：静态闭包扫描（见 `## 未做` 第 1 条）→ `WinmmTimerService` + 第二 `X86` → boundary 拆除 → 消息泵 → UI/CS → 文档。
+- 实现顺序：静态闭包扫描 → `WinmmTimerService` + 第二 `X86` → boundary 拆除 → 消息泵 → UI/CS → 文档。
 
-## 本轮已落地（2026-12-02 · 不涉线程）
+## 已落地（2026-12-03）
 
-- **消息泵（§4）**：`HostEventPump` 带 `wait_ms`；Peek/Wait 限频非阻塞泵（`wait_ms=0`）、Get 阻塞泵（`5`）、
-  Dispatch 不泵；`stopRequested()` 搬到 Present 后 + 消息泵后；**AOT 块边界泵已删**（`Machine::run` 的夹具泵保留）。
-- **UI 硬闸（§2.6）**：`hostThreadGate`（A/B/C 类 + `windows==nullptr` 分策）；46 个 shim 入口 / 43 处门；
-  B 类 feeder Degrade 逐字保留；置停文本中性 `host-ui-gate:`（不是 `winmm:`）。
-- 守卫：`apps/emulator-lift/tests/message_pump.cpp#message-pump-stop/stop-after-pump`、
-  `apps/emulator-lift/tests/winmm_gate.cpp#winmm-host-ui-gate/loud-stop`、
-  `tools/test/aot-boundary-shape.test.mjs#aot-boundary-shape/no-host-semantics`。
-- A/B（macOS arm64 · 3 对 · 2026-12-02）：FELLOW **−21.61%**、REIGN **−35.23%**；`exit` / `stop` 名 /
-  `table entries+misses` / `region` 三元组 / `token` 不变。命令与逐对读数：`docs/03-emulator/host-pump.md`。
-- 口径 / 响应上界 / `--assert-guest-token` 不在 AOT：`docs/03-emulator/design-notes.md` `L3-host-pump-01`；
-  `docs/03-emulator/contracts-win32.md` L1-MSG-07。
+- **P1 服务**：`WinmmTimerService` + `WinmmRunner` + FakeRunner；one-shot/periodic/kill/`TIME_KILL_SYNCHRONOUS`/
+  5 s 上界 / 12 / 未知 11 / `stop()` 有界 `_Exit(6)`。
+- **P2 基础设施**：`ProcessState`（`va_*` / 唯一 thread id / TLS 位图）、`Clock` seqlock（`hostPaused`）、
+  `GuestLayout` 三页（winmm TEB/TLS/1 MiB 栈）、`X86` 的 `proc/seh/winmm/guest_thread_is_main` + `sehOf`。
+- **P3 第二上下文 + 原子闸**：`WinmmContext`（私有 X86/栈/TEB/TLS/Seh/GuestCallStack）；
+  `guestAtomicGate`（解释器入口 + AOT deopt + Interlocked/SList），主线程/audio feeder 放行；
+  UI 闸在 `!guest_thread_is_main` 时所有类 LoudStop。
+- **P4 接服务**：`timeSetEvent/timeKillEvent` 路由；AOT `AotWinmmRunner` / 快照 TEB / 生命周期 /
+  三段式 `releaseAll` / `_Exit(6)` / 摘要 `winmm-seh` / `failedFast` 失败面。
+- **P5 boundary 拆除**：删 `fireDueTimer`/②/⑤/节流变量/旧计数；形状守卫翻面；`Machine` 旧路径不动。
+- 消息泵 / UI 闸（phase 1）：`HostEventPump` wait_ms、Peek/Wait 限频、AOT 边界宿主泵删除；
+  A/B FELLOW −21.61% / REIGN −35.23%（phase 1，`docs/03-emulator/host-pump.md`）。
+- 设计/取证/复审：`docs/03-emulator/winmm/`；残留接口/3D 缺口：`docs/03-emulator/residual-api/`。
 
-## 未做
+## 未做 / 待核
 
-- **guest 原子性 / TSO 未建模**（`lock` 前缀只解码不执行，`Interlocked*` 是普通 rd32+wr32）。四道防线：
-  1. **静态闭包扫描（待做，实现期第一件事）**：从 `TimeProc` `0x4D5E40` 出发的可达 EA 集合里，不得有 `lock` 前缀、`Interlocked*` 调用点、带内存操作数的 `xchg`；产物是 `EA → 是否原子` 的清单；没扫完不许把 movie 回调链标成“可执行”。
-  2. **运行期硬闸**：winmm 线程执行到上述原子指令/API ⇒ 响亮停并点名 EA/API；主线程行为不变。
-  3. **共享字审计（`--winmm-atomic-audit`，诊断档）**：主线程原子 RMW 目标地址 ∩ winmm 回调写过的地址 ⇒ 响亮停。
-  4. **共享字落点**：回调链与主线程共享的 `+0x70/+0x74/+0x94/+0xB8/+0xBC/+0xC0` 必须在 `EnterCriticalSection(+0x94)` 里访问。
-   细节与判据：`docs/03-emulator/winmm/design.md` §1.7。
-- Pause 锁环未取证；TLS destructor；uResolution；多 timer；每线程消息队列；trace 互斥；LTO 第二上下文；plugin 读定时器状态。
-- 本轮未兑现：`winmm-timer-service/oneshot`（线程轮）；4 ms Peek 限频阈值仍是待核占位；
-  `AotRunResult::host_stop_reason` 的端到端与 B 类 feeder Degrade 无专门测试。
-- **设计真源已入库**：`docs/03-emulator/winmm/design.md`（v2）· `report.md`（EA 取证）· `review-v1.md` /
-  `design-v1.md`（历史）；2026-12-03 从 `.tmp/winmm-thread/` 原样迁入，⛔ 不再依赖 `.tmp`；`parts/1..7.md`
-  是已并拆单提案（历史）。
-- **判据悬空**：`tests/winmm_timer.cpp`（本单核心守卫）与同族 `winmm_context.cpp` / `winmm_cs.cpp` /
-  `region-layout/winmm-stack` 当前都**不存在**；`requirements validate` 只校验 `verify:`/`repro:` 字段，
-  正文里的悬空路径它抓不到 ⇒ 收口时照抄会红，先落地文件或改判据。
-- **boundary 守卫次序**：`tools/test/aot-boundary-shape.test.mjs` 的 `REQUIRED` 白名单**要求**
-  `fireDueTimer` / `kTimerCallbackReturnEa` / `pumpSyntheticEas` 在场（注释写明“属于定时器线程轮”）
-  ⇒ 删它们之前必须先改这张词表，否则 `no-host-semantics` 先红。
+- **movie `synthetic: 定时器回调 ≥1` 未观测到**：macOS headless（无 `--skip-logo`、max-frames 100000、
+  time-limit 150）exit 0 / frames=1930 / `synthetic=0` / 无 `timeSetEvent`；即**本机快路径没有 arm
+  winmm 定时器**。⛔ 不能据此声称 movie EOS 回调已验证；待 win32 / 慢路径 / 强制延迟场景实测。
+  C0-6（回调撞 `hostThreadGate` / d3d9）也因未 arm 而**未被激活**。
+- **guest 原子性 / TSO 仍未建模**：C2 只是硬闸（不许落进来），C1 静态可见面 0 但闭包不闭合
+  （7 个间接点；`renderer+8` 是 C3 共享字面）。C3 `--winmm-atomic-audit` 属诊断档，未做。
+- **AOT 原子指令 deopt**：`unsupportedReasonOf` 让原子指令走 `lift_one`（276 个 EA，折叠后下界）；
+  静态检查显示引擎热路径无原子站点，但 P4/P6 的有交互窗口成本未测。
+- **暂停 / 控制层**：`Clock` 已有 `hostPaused`；`winmm_inflight` 的 `sample`/`screenshot` 限定
+  （`kSampleInflightWaitMs=1000`）未接控制层。
+- **旧协作式路径**：`Machine::fireDueTimer` / `ShimState::timers` 保留给夹具；AOT 收口断言旧表恒空 / id=1。
+- **多 timer 并发 / TLS destructor / uResolution / 每线程消息队列 / `--trace-shims` 完整互斥**仍不做；
+  `TIME_KILL_SYNCHRONOUS` 5 s 上界 / 超时 12 是本线文档化偏差。
+- 3D / 动态导入的缺失接口不在本单：见 `REQ-01M8X2MM…`（3D P0–P3）与 `REQ-01M8X2NMZ…`（7 个动态名）。
