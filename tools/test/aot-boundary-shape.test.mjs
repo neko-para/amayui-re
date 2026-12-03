@@ -25,7 +25,7 @@
  *    （不剥注释就会假红）。字符串字面量**保留**（"代码"包括日志文案里的词）。
  * ④ 正白名单（`kContinuationEa` / `pumpSeh` / `seh_.busy()` / `kSehDispatchEa` /
  *    `pumpSyntheticEas`）：防"删定时器块时顺手把 ①（续延）/ ③（SEH 派发）一起删了"。
- * ⑤ 第二条断言：`aot_main.cpp` 的装配 lambda **必须透传 `wait_ms`**
+ * ⑤ 第二条断言：`aot_app.cpp（runApp）` 的装配 lambda **必须透传 `wait_ms`**
  *    （防"装了泵但忽略 wait_ms"的静默回退：Peek 会退化成最多阻塞 5 ms）。
  *
  * ## 自探针（防"0 命中是把代码一起剥掉/删光造成的恒真"）
@@ -41,7 +41,7 @@ import test from 'node:test';
 
 const ROOT = new URL('../../', import.meta.url);
 const AOT_RUN = new URL('apps/emulator-lift/src/aot/aot_run.cpp', ROOT);
-const AOT_MAIN = new URL('apps/emulator-lift/src/aot/aot_main.cpp', ROOT);
+const AOT_APP = new URL('apps/emulator-lift/src/aot/aot_app.cpp', ROOT);
 
 function read(url) {
   return fs.readFileSync(url, 'utf8');
@@ -141,7 +141,7 @@ function forbiddenHits(code, tokens = FORBIDDEN) {
 test('① 被扫的源码都在、都非空（改名 / 搬走 ⇒ 不许静默扫空集合）', () => {
   for (const [label, url] of [
     ['aot_run.cpp', AOT_RUN],
-    ['aot_main.cpp', AOT_MAIN],
+    ['aot_app.cpp（runApp）', AOT_APP],
   ]) {
     assert.equal(fs.existsSync(url), true, `${label} 不存在：本守卫会因此扫空集合而恒绿`);
     assert.notEqual(read(url).trim(), '', `${label} 是空文件：本守卫会因此恒绿`);
@@ -170,12 +170,12 @@ test('aot-boundary-shape/seam-kept：续延（①） / SEH 派发（③）仍在
   );
 });
 
-test('aot-boundary-shape/pump-wait-ms：aot_main 的装配 lambda 透传 wait_ms', () => {
-  const code = stripComments(read(AOT_MAIN));
+test('aot-boundary-shape/pump-wait-ms：aot_app.cpp（runApp）的装配 lambda 透传 wait_ms', () => {
+  const code = stripComments(read(AOT_APP));
   assert.equal(
     code.includes('pumpHostEvents(static_cast<int>(wait_ms))'),
     true,
-    'aot_main 的 `setHostEventPump` 不再透传 wait_ms ⇒ Peek/Wait 的非阻塞泵会退化成阻塞泵 ' +
+    'aot_app.cpp（runApp）的 `setHostEventPump` 不再透传 wait_ms ⇒ Peek/Wait 的非阻塞泵会退化成阻塞泵 ' +
       '（或装了一个忽略参数的泵）。',
   );
 });

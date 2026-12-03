@@ -958,7 +958,10 @@ bool resolveWriteTarget(X86& cpu, const std::string& guest_path, std::string* ho
         return cpu.vfs->resolveForWrite(guest_path, host, install_tree, why, opts);
     }
     *install_tree = true;
-    return cpu.vfs->resolve(guest_path, host, why, legacy_must_exist, /*resolve_case=*/true);
+    // ★ **必须显式传 `VfsAccess::Write`**：默认的 `Read` 会命中读侧 bundle 层 ⇒ 删除 / 改名 /
+    //   改属性 / 建目录会把发行方只读件当写目标（见 `runtime/vfs.h` 的 `setBundleDir`）。
+    return cpu.vfs->resolve(guest_path, host, why, legacy_must_exist, /*resolve_case=*/true,
+                            lift::VfsAccess::Write);
 }
 
 // 共享冲突判定（Windows 文档：**两个方向**都要看，且**只由访问位定义**）：

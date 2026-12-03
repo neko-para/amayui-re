@@ -254,6 +254,11 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
+// 进程 DPI awareness（per-monitor v2；Windows 上才是真的，其它平台无操作）。
+// ★ **必须在任何 `SDL_Init` 之前**调一次（GUI target 的 `main()` 第一句）。
+// ★ 幂等；已由 manifest / 更早的调用设过 ⇒ 不是失败、不打日志。
+void ensureProcessDpiAware();
+
 // 用 SDL_GPU 设备创建真正的 GPU 光栅化后端（需要 SDL_Init(VIDEO)；
 // Windows = DXBC，macOS = MSL/Metal，其它平台明确失败）。
 // ★ `filter` = 直出（`GpuDirectPresenter`）在 letterbox blit 里用的**放大**采样滤波器

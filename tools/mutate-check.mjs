@@ -2653,9 +2653,11 @@ const MUTATIONS = [
     //   守卫：`lift/no-gpu-refuses-start`（`tests/gpu_batch.cpp` 的子进程臂；`SDL_VIDEODRIVER=dummy`
     //   强制"建不出 GPU device"，⛔ 不靠真拔显卡；后端在**执行源定位之前**建 ⇒ 不需要游戏资产）。
     //   ★ 2026-11-16 起该 CTest 的子进程实参是 **AOT 臂**（`$<TARGET_FILE:emulator-lift-aot>`）
-    //   ⇒ 变异点必须跟着落到 `aot_main.cpp` 的同一条判据上；指向 `main.cpp` 会变成
+    //   ⇒ 变异点必须跟着落到 AOT 入口的同一条判据上；指向 `main.cpp` 会变成
     //   "变异施加在解释器上、守卫跑 AOT" ⇒ 变异存活（这条自检就假绿了）。
-    file: 'apps/emulator-lift/src/aot/aot_main.cpp',
+    //   ★ 2026-12-03：入口整段抽到 `aot_app.cpp`（`runApp`）；`aot_main.cpp` 只剩瘦 `main`，
+    //     所以变异点跟着落到 `aot_app.cpp`（⛔ 不要指回 aot_main.cpp —— 那会变成"行不存在"）。
+    file: 'apps/emulator-lift/src/aot/aot_app.cpp',
     from: '        if (!ok || !sdl->rasterActive()) {',
     to: '        if (false) {',
     guard: 'ctest:lift/no-gpu-refuses-start',
@@ -2731,7 +2733,8 @@ const MUTATIONS = [
   //   ★ S3：`--ui` 删除后 `present_window_flag` 只剩这一份（`!ui_script.empty()` 已随 CLI 入口删除）；
   //     2026-11-28 `--overlay` 也删除 ⇒ 变异仍只删 `|| cursor_warp` 一项（⛔ 不动 `ui_input`）。
   {
-    file: 'apps/emulator-lift/src/aot/aot_main.cpp',
+    // ★ 2026-12-03：入口整段抽到 `aot_app.cpp`（`runApp`）⇒ 变异点跟着落到那里。
+    file: 'apps/emulator-lift/src/aot/aot_app.cpp',
     from:
       '    const bool present_window_flag = present_driver_set || present_vsync_set || present_hidden ||\n' +
       '                                     present_screenshot_set || cursor_warp || ui_input_set;',
@@ -3150,11 +3153,12 @@ const MUTATIONS = [
   // ── AOT 音频接线（`REQ-01M7K04EY6D3GQNB5DRWP0DYJ8` 洞 6；守卫 = `aot-audio-wiring`）──
   //   ★ 代表"**接线断了**"这类**自证式断言抓不到**的静默失效：`--sound` 从 CLI→引擎的路上被摘掉，
   //     而 `kAotSoundNotice` 那句 `muted=0` 照旧打印 —— 引擎其实是静音的。
-  //   ★ 变异落在 `aot_main.cpp`（**产品 exe 的 TU**），守卫靠子进程跑那个 exe
-  //     ⇒ `CMakeLists.txt` 里有 `add_dependencies(lift-aot-audio-wiring emulator-lift-aot)`，
+  //   ★ 变异落在 `aot_app.cpp`（**产品 exe 的 TU**；2026-12-03 入口抽取后从 aot_main.cpp 搬来），
+  //     守卫靠子进程跑那个 exe ⇒ `CMakeLists.txt` 里有
+  //     `add_dependencies(lift-aot-audio-wiring emulator-lift-aot)`，
   //       否则 `--target <守卫>` 只重建守卫 exe、产品 exe 停在变异前 ⇒ **假绿**。
   {
-    file: 'apps/emulator-lift/src/aot/aot_main.cpp',
+    file: 'apps/emulator-lift/src/aot/aot_app.cpp',
     from: '    if (!host.configureAudio(audio_parse.mode, audio_dump, sound, &err)) {',
     to: '    if (!host.configureAudio(audio_parse.mode, audio_dump, /*变异：--sound 接线删掉*/ false, &err)) {',
     guard: 'ctest:aot-audio-wiring',

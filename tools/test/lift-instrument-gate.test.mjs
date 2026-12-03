@@ -28,7 +28,7 @@ const read = (rel) => fs.readFileSync(new URL(rel, ROOT), 'utf8');
 const HEADER = 'apps/emulator-lift/src/runtime/lift_instrument.h';
 const CMAKE = 'apps/emulator-lift/CMakeLists.txt';
 const AOT_RUN = 'apps/emulator-lift/src/aot/aot_run.cpp';
-const AOT_MAIN = 'apps/emulator-lift/src/aot/aot_main.cpp';
+const AOT_APP = 'apps/emulator-lift/src/aot/aot_app.cpp';
 const AOT_HOST_CPP = 'apps/emulator-lift/src/aot/aot_host.cpp';
 const LIFT_ABI = 'apps/emulator-lift/src/runtime/lift_abi.cpp';
 const SHIMS_H = 'apps/emulator-lift/src/runtime/shims.h';
@@ -96,8 +96,8 @@ test('beginWindow 运行中开窗 ⇒ frame_readout_wanted_ = true', () => {
   assert.ok(body.includes('frame_readout_wanted_ = true;'), 'beginWindow 成功后必须置 frame_readout_wanted_');
 });
 
-test('aot_main：OFF 档 --profile / --frame-log 都 exit 2 并点名 LIFT_INSTRUMENT', () => {
-  const text = read(AOT_MAIN);
+test('aot_app.cpp（runApp）：OFF 档 --profile / --frame-log 都 exit 2 并点名 LIFT_INSTRUMENT', () => {
+  const text = read(AOT_APP);
   const start = text.indexOf('if constexpr (!lift::kInstrument) {');
   assert.ok(start >= 0);
   const block = text.slice(start, start + 3000);
@@ -112,10 +112,10 @@ test('aot_main：OFF 档 --profile / --frame-log 都 exit 2 并点名 LIFT_INSTR
 
 test('OFF 档读数打 n/a 并点名，不给零表', () => {
   const host = read(AOT_HOST_CPP);
-  const main = read(AOT_MAIN);
+  const app = read(AOT_APP);
   assert.match(host, /dispatch  : total=n\/a（LIFT_INSTRUMENT=OFF/);
-  assert.match(main, /shim-import: generic=n\/a fallback=%llu clock_fast=n\/a peek_fast=n\/a/);
-  assert.match(main, /（LIFT_INSTRUMENT=OFF）/);
+  assert.match(app, /shim-import: generic=n\/a fallback=%llu clock_fast=n\/a peek_fast=n\/a/);
+  assert.match(app, /（LIFT_INSTRUMENT=OFF）/);
 });
 
 test('热路径计数在门内；called / fallback / clockDirectSlow 恒开', () => {

@@ -872,6 +872,24 @@ void Vfs::setGameDir(const std::string& host_dir) {
     //   临时目录的落点已改成 `<--appdata>/Local/Temp`（见 setAppDataDir / guestTempDirText）。
 }
 
+void Vfs::setBundleDir(const std::string& host_dir) {
+    // ★ 读侧 bundle 层（发行方只读件）：启动期一次性 setter（与 `setDirIndexEnabled` 同一条纪律）。
+    //   正 / 负解析缓存**不把 bundle 目录放进键** ⇒ 靠"只设一次 + 换代"保证旧结论作废；
+    //   若将来允许运行期改，必须重新评估 `NegativeKey` 的字段（见 vfs.h）。
+    invalidatePathCache();
+    if (host_dir.empty()) {
+        bundle_dir_.clear();
+        return;
+    }
+    // 规范化照 `setGameDir`：绝对化（词法；⛔ 不 realpath）、`lexically_normal`、去尾分隔符。
+    std::error_code ec;
+    fs::path p = fs::absolute(pathFromUtf8(host_dir), ec);
+    if (ec) p = pathFromUtf8(host_dir);
+    p = p.lexically_normal();
+    if (p != p.root_path() && !p.has_filename()) p = p.parent_path();
+    bundle_dir_ = pathToUtf8(p);
+}
+
 void Vfs::setAppDataDir(const std::string& host_dir) {
     invalidatePathCache();  // C6：影子根 / 特殊目录映射都变了；而且下面会清 Temp
     app_data_dir_ = host_dir;
@@ -1158,6 +1176,68 @@ bool Vfs::shadowExistingForSegments(const std::vector<std::string>& segs, std::s
     return true;
 }
 
+bool Vfs::bundleExistingForSegments(const std::vector<std::string>& segs, bool exact_only,
+                                    std::string* host_path, std::string* error) const {
+    if (host_path) host_path->clear();
+    if (bundle_dir_.empty()) return false;
+    const fs::path broot = pathFromUtf8(bundle_dir_).lexically_normal();
+    fs::path cur = broot;
+    std::error_code ec;
+    // 与影子同一条语义：**整条路径存在**才算（中间是文件 / 目录不存在 ⇒ 这一层没有）。
+    // 第一圈同时覆盖"bundle 根不是目录"（包没铺出来）⇒ 当作这一层没有，⛔ 不报错。
+    for (std::size_t i = 0; i < segs.size(); ++i) {
+        if (!fs::is_directory(cur, ec)) return false;
+        const bool last = (i + 1 == segs.size());
+        std::string real;
+        std::string err;
+        const SegLookup r = lookupSegment(cur, segs[i], last && exact_only, &real, &err);
+        if (r == SegLookup::Error) {
+            if (error) *error = err;
+            return false;
+        }
+        if (r == SegLookup::Missing) return false;
+        cur /= pathFromUtf8(real);
+    }
+    const fs::path normalized = cur.lexically_normal();
+    if (!isUnderRoot(broot, normalized)) {
+        if (error) *error = "[escape] bundle 解析结果 \"" + pathToUtf8(normalized) + "\" 不在 bundle 根之下";
+        return false;
+    }
+    if (host_path) *host_path = pathToUtf8(normalized);
+    return true;
+}
+
+bool Vfs::resolveBundleFile(const std::string& rel, std::string* host_path,
+                            std::string* error) const {
+    if (host_path) host_path->clear();
+    if (error) error->clear();
+    if (bundle_dir_.empty()) {
+        if (error) *error = "[bundle] bundle 未启用（bundle_dir 为空）";
+        return false;
+    }
+    // `\` / `/` 都收（清单里可能出现两种写法；`rel` 的 schema 已拒绝绝对 / 空段 / `..`）。
+    const std::string text = normalizeSeps(rel);
+    std::vector<std::string> segs;
+    std::string err;
+    if (!splitRelativeText(text, rel, &segs, &err, /*clamp_escape=*/false)) {
+        if (error) *error = err;
+        return false;
+    }
+    if (segs.empty()) {
+        if (error) *error = "[invalid] bundle 相对路径为空";
+        return false;
+    }
+    std::string bundle_err;
+    if (bundleExistingForSegments(segs, /*exact_only=*/false, host_path, &bundle_err)) return true;
+    if (!bundle_err.empty()) {
+        if (error) *error = bundle_err;
+        return false;
+    }
+    // 不存在：给 listing 一句人读的话（内部 Missing 分支没有 error，这一句由本函数补）。
+    if (error) *error = "[notfound] bundle 里没有 \"" + rel + "\"";
+    return false;
+}
+
 // =======================================================================================
 // C6 / C8：路径解析缓存（键 / 失效口径见 vfs.h 的 `invalidatePathCache` 与私有段的
 //          `NegativeEntry` / `PositiveEntry`）
@@ -1386,6 +1466,25 @@ bool Vfs::resolve(const std::string& guest_path, std::string* host_path, std::st
         }
     }
 
+    // ★ 读侧 bundle 层（发行方只读件）：**影子之后、安装树之前**。
+    //   整条路径存在才命中（与影子同一条语义）；不存在 ⇒ 回落安装树，⛔ 不报错。
+    //   `access == Write` 一次都不进这一支（写目标永远在影子里；bundle 只能当 copy-up 的
+    //   内容来源，见 `resolveForWrite`）。
+    if (access == VfsAccess::Read && bundleEnabled() && !segs.empty()) {
+        std::string bundle_host;
+        std::string bundle_err;
+        if (bundleExistingForSegments(segs, /*exact_only=*/!resolve_case, &bundle_host, &bundle_err)) {
+            if (cacheable) rememberPositive(segs, must_exist, resolve_case, bundle_host);
+            if (host_path) *host_path = bundle_host;
+            return true;
+        }
+        if (!bundle_err.empty()) {
+            if (cacheable) rememberNegative(segs, must_exist, resolve_case, bundle_err);
+            if (error) *error = bundle_err;
+            return false;
+        }
+    }
+
     // 安装树这一支是**失败**的主来源；成功也要存（C8）。
     //   ★ 调用方可能没要 `error`，但缓存要错误串 ⇒ 用局部兜底。
     std::string local_err;
@@ -1447,8 +1546,11 @@ bool Vfs::resolveForWrite(const std::string& guest_path, std::string* host_path,
     if (!writeOverlayEnabled()) {
         // ★ 没有 `--appdata`：**保持旧行为**（写仍落安装树）。`install_tree=true` 让调用方知道
         //   "这是只读来源"，并按 vfs.h 的口径**每次写打一行警告**（⛔ 不静默写安装树）。
+        //   ★ **必须显式传 `VfsAccess::Write`**：默认的 `Read` 会命中读侧 bundle 层 ⇒
+        //     把 bundle 当写目标（删除 / 改名会真的动到发行方只读件）。
         if (install_tree) *install_tree = true;
-        return resolve(guest, host_path, error, /*must_exist=*/false, /*resolve_case=*/true);
+        return resolve(guest, host_path, error, /*must_exist=*/false, /*resolve_case=*/true,
+                       VfsAccess::Write);
     }
 
     std::string shadow;
@@ -1460,24 +1562,61 @@ bool Vfs::resolveForWrite(const std::string& guest_path, std::string* host_path,
     const bool shadow_exists = fs::exists(pathFromUtf8(shadow), ec) && !ec;
 
     if (!shadow_exists) {
-        // 影子里还没有 ⇒ 看安装树那边有什么：
-        //   · 目录 ⇒ 返回安装树路径 + install_tree（调用方按"目标是目录 / 已存在"处理）；
-        //   · 文件 + copy_up ⇒ 复制进影子（读改写不丢内容；安装树一个字节都不动）；
-        //   · 文件 + 不 copy_up ⇒ 返回安装树路径 + install_tree（只在安装树里 ⇒ 只读）。
-        std::string install;
-        std::string ierr;
-        if (installPathForSegments(segs, /*must_exist=*/false, /*resolve_case=*/true, &install, &ierr)) {
-            std::error_code sec;
-            const fs::path ip = pathFromUtf8(install);
-            const bool install_is_dir = fs::is_directory(ip, sec) && !sec;
-            sec.clear();
-            const bool install_is_file = fs::is_regular_file(ip, sec) && !sec;
-            if (install_is_dir) {
+        // 影子里还没有 ⇒ 找**只读来源**，顺序 = **bundle → 安装树**：
+        //   · 目录 ⇒ 返回来源路径 + install_tree（调用方按"目标是目录 / 已存在"处理）；
+        //   · 文件 + copy_up ⇒ 从来源复制进影子（读改写不丢内容；来源一个字节都不动）；
+        //   · 文件 + 不 copy_up ⇒ 返回来源路径 + install_tree（只读；删除 / 改名 / 建目录拒绝）。
+        //   ★ bundle 是**发行方只读件**：它只能当 copy-up 的内容来源，⛔ 永远不当写目标。
+        //     只在 bundle 里命中的路径返回 `install_tree=true` ⇒ 复用 shim 既有的
+        //     ACCESS_DENIED / ALREADY_EXISTS 判据（⛔ 绝不能因为 bundle 不是 game_dir 就放行写它）。
+        std::string source;
+        bool source_is_dir = false;
+        bool source_is_file = false;
+        bool have_source = false;
+        // ① bundle
+        if (bundleEnabled()) {
+            std::string bundle_host;
+            std::string bundle_err;
+            if (bundleExistingForSegments(segs, /*exact_only=*/false, &bundle_host, &bundle_err)) {
+                std::error_code bec;
+                const fs::path bp = pathFromUtf8(bundle_host);
+                source_is_dir = fs::is_directory(bp, bec) && !bec;
+                bec.clear();
+                source_is_file = fs::is_regular_file(bp, bec) && !bec;
+                if (source_is_dir || source_is_file) {
+                    source = bundle_host;
+                    have_source = true;
+                }
+            } else if (!bundle_err.empty()) {
+                // 歧义 / IO：读侧本来也会响亮失败 ⇒ 写侧照样失败（⛔ 不静默挑一个来源）。
+                if (error) *error = bundle_err;
+                return false;
+            }
+        }
+        // ② 安装树
+        if (!have_source) {
+            std::string install;
+            std::string ierr;
+            if (installPathForSegments(segs, /*must_exist=*/false, /*resolve_case=*/true, &install,
+                                       &ierr)) {
+                std::error_code sec;
+                const fs::path ip = pathFromUtf8(install);
+                source_is_dir = fs::is_directory(ip, sec) && !sec;
+                sec.clear();
+                source_is_file = fs::is_regular_file(ip, sec) && !sec;
+                if (source_is_dir || source_is_file) {
+                    source = install;
+                    have_source = true;
+                }
+            }
+        }
+        if (have_source) {
+            if (source_is_dir) {
                 if (install_tree) *install_tree = true;
-                if (host_path) *host_path = install;
+                if (host_path) *host_path = source;
                 return true;
             }
-            if (install_is_file && opts.copy_up) {
+            if (source_is_file && opts.copy_up) {
                 if (!opts.create_parents) {
                     // copy-up 自己需要父目录（`OPEN_EXISTING` 的写打开不会要求 create_parents）
                     if (!shadowPathForSegments(segs, /*create_dirs=*/true, &shadow, &err)) {
@@ -1486,19 +1625,20 @@ bool Vfs::resolveForWrite(const std::string& guest_path, std::string* host_path,
                     }
                 }
                 std::error_code cec;
-                fs::copy_file(ip, pathFromUtf8(shadow), fs::copy_options::overwrite_existing, cec);
+                fs::copy_file(pathFromUtf8(source), pathFromUtf8(shadow),
+                              fs::copy_options::overwrite_existing, cec);
                 if (cec) {
                     if (error) {
                         *error = "[io] copy-up 到影子失败（\"" + shadow + "\"）：" + cec.message();
                     }
                     return false;
                 }
-                // ★ C6 失效点：copy-up 让"只在安装树里"的路径变成影子文件 ⇒ 旧的负结论作废。
+                // ★ C6 失效点：copy-up 让"只在只读来源里"的路径变成影子文件 ⇒ 旧的负结论作废。
                 //   （上面的 `shadowPathForSegments(create_dirs)` 可能已经 +1 代；多一次只是保守。）
                 invalidatePathCache();
-            } else if (install_is_file) {
+            } else if (source_is_file) {
                 if (install_tree) *install_tree = true;
-                if (host_path) *host_path = install;
+                if (host_path) *host_path = source;
                 return true;
             }
         }
@@ -1608,20 +1748,24 @@ bool Vfs::find(const std::string& guest_pattern, std::vector<HostDirEntry>* out,
     const std::string dir_guest = dir_part.empty() ? cwdOf(*this) : dir_part;
     std::string err;
 
-    // ★ 写覆盖层（vfs.h 文件上方）：读目录 = **影子 ∪ 安装树**（同名影子优先）。
-    //   只有"非 AppData 特殊目录"的游戏树路径才合并 —— AppData 本来就只落 --appdata。
+    // ★ 读侧合并（vfs.h 文件上方）：读目录 = **影子 ∪ bundle ∪ 安装树**（同名优先级
+    //   **exe overlay > 影子 > bundle > 安装树**）。只有"非 AppData 特殊目录"的游戏树路径才合并
+    //   —— AppData 本来就只落 --appdata。bundle 关闭时保留原来的单侧 / 双侧分支逐字不动。
     const std::string dir_text = guestPathForLog(dir_guest);
     std::string special_sub;
     std::string special_rest;
     std::string special_form;
-    const bool shadow_merge =
-        writeOverlayEnabled() && !matchSpecialDir(dir_text, &special_sub, &special_rest, &special_form);
+    const bool special_dir = matchSpecialDir(dir_text, &special_sub, &special_rest, &special_form);
+    const bool shadow_merge = writeOverlayEnabled() && !special_dir;
+    const bool bundle_merge = bundleEnabled() && !special_dir;
+    const bool merge = shadow_merge || bundle_merge;
 
-    std::string dir_host;      // 安装树里的同一目录（可能不存在 ⇒ 空）
-    std::string shadow_dir;    // 影子里的同一目录（可能不存在 ⇒ 空）
+    std::string dir_host;         // 安装树里的同一目录（可能不存在 ⇒ 空）
+    std::string shadow_dir;       // 影子里的同一目录（可能不存在 ⇒ 空）
+    std::string bundle_dir_host;  // bundle 里的同一目录（可能不存在 ⇒ 空）
     std::string install_err;
     std::error_code ec;
-    if (shadow_merge) {
+    if (merge) {
         std::vector<std::string> dir_segs;
         std::string root_rel;
         bool segs_ok = true;
@@ -1635,17 +1779,39 @@ bool Vfs::find(const std::string& guest_pattern, std::vector<HostDirEntry>* out,
             return false;
         }
         if (dir_segs.empty()) {
-            const std::string sroot = shadowRoot();
-            std::error_code sec;
-            if (!sroot.empty() && fs::is_directory(pathFromUtf8(sroot), sec) && !sec) shadow_dir = sroot;
-        } else {
-            std::string serr;
-            if (shadowExistingForSegments(dir_segs, &shadow_dir, &serr)) {
+            if (shadow_merge) {
+                const std::string sroot = shadowRoot();
                 std::error_code sec;
-                if (!fs::is_directory(pathFromUtf8(shadow_dir), sec) || sec) shadow_dir.clear();
-            } else if (!serr.empty()) {
-                if (error) *error = serr;
-                return false;
+                if (!sroot.empty() && fs::is_directory(pathFromUtf8(sroot), sec) && !sec) shadow_dir = sroot;
+            }
+            if (bundle_merge) {
+                std::error_code bec;
+                if (fs::is_directory(pathFromUtf8(bundle_dir_), bec) && !bec) {
+                    bundle_dir_host = bundle_dir_;
+                }
+            }
+        } else {
+            if (shadow_merge) {
+                std::string serr;
+                if (shadowExistingForSegments(dir_segs, &shadow_dir, &serr)) {
+                    std::error_code sec;
+                    if (!fs::is_directory(pathFromUtf8(shadow_dir), sec) || sec) shadow_dir.clear();
+                } else if (!serr.empty()) {
+                    if (error) *error = serr;
+                    return false;
+                }
+            }
+            if (bundle_merge) {
+                std::string berr;
+                if (bundleExistingForSegments(dir_segs, /*exact_only=*/false, &bundle_dir_host, &berr)) {
+                    std::error_code bec;
+                    if (!fs::is_directory(pathFromUtf8(bundle_dir_host), bec) || bec) {
+                        bundle_dir_host.clear();
+                    }
+                } else if (!berr.empty()) {
+                    if (error) *error = berr;
+                    return false;
+                }
             }
         }
         if (installPathForSegments(dir_segs, /*must_exist=*/true, /*resolve_case=*/true, &dir_host,
@@ -1655,12 +1821,17 @@ bool Vfs::find(const std::string& guest_pattern, std::vector<HostDirEntry>* out,
         } else {
             dir_host.clear();
         }
-        if (dir_host.empty() && shadow_dir.empty()) {
-            // 两边都没有这个目录：沿用旧口径的错误（安装树的 tag / 哪一段）
+        if (dir_host.empty() && shadow_dir.empty() && bundle_dir_host.empty()) {
+            // 所有合并侧都没有这个目录：沿用旧口径的错误（安装树的 tag / 哪一段）
             if (error) {
-                *error = !install_err.empty()
-                             ? install_err
-                             : ("[notdir] 目录 \"" + dir_text + "\" 在影子与安装树里都不存在");
+                if (!install_err.empty()) {
+                    *error = install_err;
+                } else {
+                    const char* sides = (shadow_merge && bundle_merge)
+                                            ? "影子 / bundle / 安装树"
+                                            : (bundle_merge ? "bundle 与安装树" : "影子与安装树");
+                    *error = "[notdir] 目录 \"" + dir_text + "\" 在" + sides + "里都不存在";
+                }
             }
             return false;
         }
@@ -1787,6 +1958,7 @@ bool Vfs::find(const std::string& guest_pattern, std::vector<HostDirEntry>* out,
 
     std::vector<HostDirEntry> merged;
     std::vector<HostDirEntry> install_entries;
+    std::vector<HostDirEntry> bundle_entries;
     std::vector<HostDirEntry> shadow_entries;
     if (!enumerate(dir_host, /*install_side=*/true, &install_entries)) return false;
 
@@ -1802,19 +1974,37 @@ bool Vfs::find(const std::string& guest_pattern, std::vector<HostDirEntry>* out,
         install_entries.push_back(std::move(e));
     }
 
-    if (shadow_merge) {
-        if (!enumerate(shadow_dir, /*install_side=*/false, &shadow_entries)) return false;
-        // ★ 合并：**同名（ASCII 大小写不敏感）影子优先** —— 影子项替掉安装树里的那一条。
-        //   ⛔ 不按宿主目录顺序拼（plan §8.3-4：枚举必须确定性）。
-        auto sameName = [](const std::string& a, const std::string& b) {
-            return a.size() == b.size() && asciiEqualNoCase(a, b);
-        };
+    // ★ 同名（ASCII 大小写不敏感）判定：三侧合并共用一份（⛔ 不按宿主目录顺序拼）。
+    auto sameName = [](const std::string& a, const std::string& b) {
+        return a.size() == b.size() && asciiEqualNoCase(a, b);
+    };
+    if (merge) {
         merged = std::move(install_entries);
-        for (HostDirEntry& se : shadow_entries) {
-            merged.erase(std::remove_if(merged.begin(), merged.end(),
-                                        [&](const HostDirEntry& ie) { return sameName(ie.name, se.name); }),
-                         merged.end());
-            merged.push_back(std::move(se));
+        // ① bundle 覆盖安装树（bundle 是发行方只读件，必须压过玩家安装根里的旧同名文件）。
+        //   ★ exe overlay 优先级更高：同名且命中 overlay 的那一项**不从 bundle 覆盖**
+        //     （overlay 的 size / 时间已经在 install 侧的 `fillFromOverlayHost` 里取过真字节）。
+        if (bundle_merge) {
+            if (!enumerate(bundle_dir_host, /*install_side=*/false, &bundle_entries)) return false;
+            for (HostDirEntry& be : bundle_entries) {
+                if (!overlay_name.empty() && sameName(be.name, overlay_name) &&
+                    matchesOverlay(absoluteGuest(dir_guest) + "\\" + be.name)) {
+                    continue;
+                }
+                merged.erase(std::remove_if(merged.begin(), merged.end(),
+                                            [&](const HostDirEntry& ie) { return sameName(ie.name, be.name); }),
+                             merged.end());
+                merged.push_back(std::move(be));
+            }
+        }
+        // ② 影子最后覆盖（影子是引擎自己写的东西，优先级最高）。
+        if (shadow_merge) {
+            if (!enumerate(shadow_dir, /*install_side=*/false, &shadow_entries)) return false;
+            for (HostDirEntry& se : shadow_entries) {
+                merged.erase(std::remove_if(merged.begin(), merged.end(),
+                                            [&](const HostDirEntry& ie) { return sameName(ie.name, se.name); }),
+                             merged.end());
+                merged.push_back(std::move(se));
+            }
         }
     } else {
         merged = std::move(install_entries);

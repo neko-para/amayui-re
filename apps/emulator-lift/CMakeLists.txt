@@ -382,8 +382,21 @@ lift_enable_warnings(emulator-lift-core)
 # ★ 告警口径跟既有 target 走：本块**不加**任何 `-W` / `/W` 覆盖（`/W4 /WX` 属于
 #   `emulator-lift-runtime`，⛔ 不在这里放宽、也不另立一套）。
 # =====================================================================================
-add_executable(emulator-lift-aot src/aot/aot_main.cpp src/aot/aot_host.cpp)
-target_link_libraries(emulator-lift-aot PRIVATE emulator-lift-runtime)
+# ★ 共享 AOT app 库：CLI / GUI **同一份 core**（`runApp` + AOT 运行时装配）。
+#   生成物 `.obj` ⛔ 不进静态库（避免归档 bitcode / EXTERNAL_OBJECT 的边角）⇒ 由每个 exe
+#   自己 target_sources（见下面的 AOT 生成物块）。
+add_library(emulator-lift-app STATIC
+    src/aot/aot_app.cpp
+    src/aot/aot_host.cpp)
+# ★ PUBLIC：CLI/GUI 都直接消费 runtime 的公共头（`runtime/font.h` 等）与 SDL；
+#   app 库是 core 的"入口壳"，用法要求必须传给两个 exe。
+target_link_libraries(emulator-lift-app PUBLIC emulator-lift-runtime)
+# ★ 告警门必须覆盖 app 库：`aot_app.cpp` / `aot_host.cpp` 原本在可执行文件里、由文件末尾的
+#   统一施加点覆盖；抽进 STATIC 后不再被那个循环命中 ⇒ 必须显式施加（与 app-config / GUI 一致）。
+lift_enable_warnings(emulator-lift-app)
+
+add_executable(emulator-lift-aot src/aot/aot_main.cpp)
+target_link_libraries(emulator-lift-aot PRIVATE emulator-lift-app)
 if(MSVC)
     # clang-cl 也走这一支（MSVC=TRUE）：`/MAP` 交给 lld-link。
     target_link_options(emulator-lift-aot PRIVATE "/MAP:${CMAKE_CURRENT_BINARY_DIR}/emulator-lift-aot.map")
@@ -410,7 +423,7 @@ endif()
 # ★ C（2026-11-28）：`--overlay-index` 的**编译期根**（开发树 = `<repo>/dist/adv-overlay`）。
 #   运行时只在**目录里有 `manifest.json`** 时才用（生成物可能还没生成 / 索引不入库）；
 #   缺省查找的顺序与理由见 `src/aot/aot_main.cpp` 的 `hasOverlayManifest` 上方。
-target_compile_definitions(emulator-lift-aot PRIVATE
+target_compile_definitions(emulator-lift-app PRIVATE
     LIFT_ADV_OVERLAY_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../../dist/adv-overlay")
 
 # =====================================================================================
@@ -432,13 +445,15 @@ if(WIN32)
     set(LIFT_WIN_ASSET_DIR "${CMAKE_CURRENT_SOURCE_DIR}/assets/win")
     set(LIFT_WIN_RC_TEMPLATE "${LIFT_WIN_ASSET_DIR}/emulator.rc.in")
     set(LIFT_WIN_ICO_SRC "${LIFT_WIN_ASSET_DIR}/amayui.ico")
-    # 生成物**不按 target 命名**：多个 target 共用同一份 .rc / .ico 拷贝。
+    # 生成物按 **target** 命名：`VERSIONINFO` 的 `InternalName` / `OriginalFilename` 每个 exe 不同
+    # （CLI = `emulator-lift-aot.exe`；发行入口 GUI = `AGE-CN.exe`）。两份 .rc 共用同一个 ico 拷贝。
     set(LIFT_WIN_RC_DIR "${CMAKE_CURRENT_BINARY_DIR}/assets/win")
-    set(LIFT_WIN_RC "${LIFT_WIN_RC_DIR}/emulator.rc")
+    set(LIFT_WIN_RC_AOT "${LIFT_WIN_RC_DIR}/emulator-lift-aot.rc")
+    set(LIFT_WIN_RC_GUI "${LIFT_WIN_RC_DIR}/AGE-CN.rc")
     set(LIFT_WIN_ICO "${LIFT_WIN_RC_DIR}/amayui.ico")
     # `.rc` 里的 `ICON "amayui.ico"` 由 RC 编译器按**它自己的工作目录**解析 ⇒ 把 ico 拷到 .rc 同目录。
-    # 这个列表就是"要挂到产品 target 上的 RC 源"；将来若加 manifest 之类，也追加在这里。
-    set(LIFT_WIN_RC_FILES "${LIFT_WIN_RC}")
+    set(LIFT_WIN_RC_FILES_AOT "${LIFT_WIN_RC_AOT}")
+    set(LIFT_WIN_RC_FILES_GUI "${LIFT_WIN_RC_GUI}")
 
     if(NOT EXISTS "${LIFT_WIN_ICO_SRC}")
         message(FATAL_ERROR "win32 resources: missing icon asset ${LIFT_WIN_ICO_SRC}")
@@ -448,29 +463,35 @@ if(WIN32)
     set(LIFT_VERSION_QUAD "${PROJECT_VERSION_MAJOR},${PROJECT_VERSION_MINOR},${PROJECT_VERSION_PATCH},0")
     set(LIFT_VERSION_STRING "${PROJECT_VERSION}")
 
-    configure_file("${LIFT_WIN_RC_TEMPLATE}" "${LIFT_WIN_RC}" @ONLY)
+    # ★ 模板里的 `@LIFT_RC_INTERNAL_NAME@` / `@LIFT_RC_ORIGINAL_FILENAME@` 每个 target 一份值。
+    set(LIFT_RC_INTERNAL_NAME "emulator-lift-aot")
+    set(LIFT_RC_ORIGINAL_FILENAME "emulator-lift-aot.exe")
+    configure_file("${LIFT_WIN_RC_TEMPLATE}" "${LIFT_WIN_RC_AOT}" @ONLY)
+    set(LIFT_RC_INTERNAL_NAME "AGE-CN")
+    set(LIFT_RC_ORIGINAL_FILENAME "AGE-CN.exe")
+    configure_file("${LIFT_WIN_RC_TEMPLATE}" "${LIFT_WIN_RC_GUI}" @ONLY)
     configure_file("${LIFT_WIN_ICO_SRC}" "${LIFT_WIN_ICO}" COPYONLY)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
         "${LIFT_WIN_RC_TEMPLATE}" "${LIFT_WIN_ICO_SRC}")
 
-    # 把同一份 ICON + VERSIONINFO 挂到任意**产品** target：
-    #   lift_apply_win_resources(emulator-lift-aot)
-    #   lift_apply_win_resources(emulator-lift-gui)   # ← 将来的 GUI target（发行包入口）
+    # 把 ICON + VERSIONINFO 挂到**产品** target（每个 target 用自己的 .rc）：
+    #   lift_apply_win_resources(emulator-lift-aot "${LIFT_WIN_RC_AOT}")
+    #   lift_apply_win_resources(emulator-lift-gui "${LIFT_WIN_RC_GUI}")   # 在 GUI target 定义之后调用
     # ⛔ 不要传给测试 target。必须在**本目录**里调用（路径变量是本目录作用域）。
-    function(lift_apply_win_resources target)
+    function(lift_apply_win_resources target rc_file)
         if(NOT TARGET "${target}")
             message(FATAL_ERROR "lift_apply_win_resources: no such target: ${target}")
         endif()
-        target_sources("${target}" PRIVATE ${LIFT_WIN_RC_FILES})
-        set_source_files_properties(${LIFT_WIN_RC_FILES} PROPERTIES OBJECT_DEPENDS "${LIFT_WIN_ICO}")
+        if(NOT EXISTS "${rc_file}")
+            message(FATAL_ERROR "lift_apply_win_resources: missing rc: ${rc_file}")
+        endif()
+        target_sources("${target}" PRIVATE "${rc_file}")
+        set_source_files_properties("${rc_file}" PROPERTIES OBJECT_DEPENDS "${LIFT_WIN_ICO}")
         message(STATUS
-            "${target}: win32 resources = ${LIFT_WIN_RC_FILES} (ICON 1 + VERSIONINFO ${LIFT_VERSION_STRING})")
+            "${target}: win32 resources = ${rc_file} (ICON 1 + VERSIONINFO ${LIFT_VERSION_STRING})")
     endfunction()
 
-    lift_apply_win_resources(emulator-lift-aot)
-
-    # ★ 将来的 GUI target（发行包入口）在这里接同一份资源；名字未定，先留注释：
-    # lift_apply_win_resources(emulator-lift-gui)
+    lift_apply_win_resources(emulator-lift-aot "${LIFT_WIN_RC_AOT}")
 endif()
 
 # =====================================================================================
@@ -712,7 +733,7 @@ if(LIFT_AOT_HOST_DEPTH_GUARD)
     # 探针的**代码**在 `emulator-lift-runtime` 的 `lift_abi.cpp`（`lift_tick`）；
     # 安装点 / 读数在 AOT 臂（`aot_run.cpp` / `aot_host.cpp`）。
     target_compile_definitions(emulator-lift-runtime PRIVATE LIFT_AOT_HOST_DEPTH_GUARD=1)
-    target_compile_definitions(emulator-lift-aot PRIVATE LIFT_AOT_HOST_DEPTH_GUARD=1)
+    target_compile_definitions(emulator-lift-app PRIVATE LIFT_AOT_HOST_DEPTH_GUARD=1)
 endif()
 
 # ★ IR 的编译参数**唯一落点**（configure 期断言盯的就是这一行；OFF 档一字不动）。
@@ -729,6 +750,11 @@ if(LIFT_AOT_IR_CLANG AND EXISTS "${LIFT_AOT_AGE_EXE}" AND EXISTS "${LIFT_AOT_CLO
     if(WIN32)
         # 与预设 `windows-x64` 的 clang-cl 一致（`-c` 产出 COFF，链接器与 clang-cl 编的 TU 同源）
         set(LIFT_AOT_TARGET_FLAGS --target=x86_64-pc-windows-msvc)
+    elseif(APPLE AND CMAKE_OSX_DEPLOYMENT_TARGET)
+        # ★ 发行最低版本（macOS 12.0）：`.ll` 的 clang 是**直接调用**的（不走 CMake 的
+        #   `-mmacosx-version-min` 注入）⇒ 不显式给就会产出"为 26.0 构建"的 bitcode/obj，
+        #   链接器会警告 `object file ... was built for newer 'macOS' version (26.0)`。
+        set(LIFT_AOT_TARGET_FLAGS "-mmacosx-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET}")
     endif()
 
     # =================================================================================
@@ -947,21 +973,27 @@ if(LIFT_AOT_IR_CLANG AND EXISTS "${LIFT_AOT_AGE_EXE}" AND EXISTS "${LIFT_AOT_CLO
         message(FATAL_ERROR
             "AOT shape is self-contradictory: LIFT_AOT_SPLIT=${LIFT_AOT_SPLIT} but obj count=${LIFT_AOT_OBJ_COUNT}")
     endif()
-    target_sources(emulator-lift-aot PRIVATE
+    target_sources(emulator-lift-app PRIVATE
         src/aot/aot_dispatch.cpp
         src/aot/aot_feeder.cpp
         src/aot/aot_run.cpp
         # ★ P4 · C-1：winmm 定时器的 AOT runner（只做 IR / shim 路由，⛔ 不写 guest 语义）。
-        #   它只属于 AOT target（测试 target 只链 runtime ⇒ 不能把 AOT 源拖进所有 pure 测试）。
+        #   它只属于 AOT app 库（测试 target 只链 runtime ⇒ 不能把 AOT 源拖进所有 pure 测试）。
         src/aot/aot_winmm.cpp
         src/aot/call_diag.cpp
-        src/aot/memcpy_diag.cpp
-        ${LIFT_AOT_OBJS})
-    # ★ `aot_dispatch.cpp` `#include "lift_table.inc"`（生成物）⇒ 必须显式声明文件级依赖，
-    #   否则并行构建可能在生成之前就编译它（clean build 才显形的那种红）。
-    set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/src/aot/aot_dispatch.cpp"
-        PROPERTIES OBJECT_DEPENDS "${LIFT_AOT_DIR}/lift_table.inc;${LIFT_AOT_DIR}/lift_pin.h")
-    target_include_directories(emulator-lift-aot PRIVATE "${LIFT_AOT_DIR}")
+        src/aot/memcpy_diag.cpp)
+    # 生成物 `.obj` 是**每个 exe 各自**的 source（CLI / GUI 各一份链接输入；ninja 只编一次）。
+    target_sources(emulator-lift-aot PRIVATE ${LIFT_AOT_OBJS})
+    # ★ `aot_dispatch.cpp` `#include "lift_table.inc"` / `lift_pin.h`（生成物）⇒ app 库的**所有**对象
+    #   都必须等"生成物"这一步完成，否则并行构建可能在生成之前就编译它（clean build 才显形的那种红）。
+    #   ⚠ 不能再用逐文件的 `OBJECT_DEPENDS`：`aot_dispatch.cpp` 现在属于静态库，CMake 会给
+    #   自定义命令补上"|| libemulator-lift-app.a"的顺序依赖 ⇒ 与 OBJECT_DEPENDS 构成**依赖环**
+    #   （实测：`libemulator-lift-app.a -> aot_dispatch.cpp.o -> lift_pin.h -> libemulator-lift-app.a`）。
+    #   改成一个只含生成物的 custom target + `add_dependencies`（Ninja 的 order-only 边，无环）。
+    add_custom_target(emulator-lift-aot-generated
+        DEPENDS ${LIFT_AOT_GEN_OUTS} "${LIFT_AOT_DIR}/lift_pin.h" "${LIFT_AOT_DIR}/lift_table.inc")
+    add_dependencies(emulator-lift-app emulator-lift-aot-generated)
+    target_include_directories(emulator-lift-app PRIVATE "${LIFT_AOT_DIR}")
     # ★ 这个宏是"生成物在场"的唯一判据（`aot_dispatch.cpp` 用它决定表有没有内容；
     #   `aot_main.cpp` 用它决定"没有生成物"的响亮报告）。
     # ★ `LIFT_AOT_SHAPE` = 形状进二进制 + 启动横幅一行（OFF 档 = `single-O2` / `splitN-O2`；
@@ -983,7 +1015,7 @@ if(LIFT_AOT_IR_CLANG AND EXISTS "${LIFT_AOT_AGE_EXE}" AND EXISTS "${LIFT_AOT_CLO
             set(LIFT_AOT_SHAPE "${LIFT_AOT_SHAPE}-rt")
         endif()
     endif()
-    target_compile_definitions(emulator-lift-aot PRIVATE
+    target_compile_definitions(emulator-lift-app PRIVATE
         LIFT_AOT_HAS_GENERATED=1
         LIFT_AOT_SHAPE="${LIFT_AOT_SHAPE}"
         LIFT_AOT_SPLIT=${LIFT_AOT_SPLIT})
@@ -992,9 +1024,15 @@ else()
     message(STATUS
         "emulator-lift-aot: missing clang / execution source (${LIFT_AOT_AGE_EXE}) / closure.txt => stub TU:"
         "the build continues, but the AOT exe will loudly report 'no generated artifacts' at startup and exit 1")
-    target_sources(emulator-lift-aot PRIVATE src/aot/aot_dispatch.cpp src/aot/aot_feeder.cpp src/aot/aot_run.cpp
+    target_sources(emulator-lift-app PRIVATE src/aot/aot_dispatch.cpp src/aot/aot_feeder.cpp src/aot/aot_run.cpp
         src/aot/aot_winmm.cpp
         src/aot/call_diag.cpp src/aot/memcpy_diag.cpp)
+    # ★ 修既有缺陷：`aot_app.cpp` 无条件引用 `LIFT_AOT_SHAPE` / `LIFT_AOT_SPLIT`，而 stub 分支
+    #   过去不定义它们 ⇒ 缺 clang / 执行源的树**编译失败**。stub = 没有生成物（运行期响亮 exit 1），
+    #   形状值只需要可读、不需要可判：`single-O2` / `1`。
+    target_compile_definitions(emulator-lift-app PRIVATE
+        LIFT_AOT_SHAPE="single-O2"
+        LIFT_AOT_SPLIT=1)
 endif()
 
 # =====================================================================================
@@ -1046,7 +1084,7 @@ if(LIFT_AOT_LTO)
         # 运行库里出现 bitcode ⇒ 每个链它的 target 的链接行都要 `-flto`。
         target_link_options(emulator-lift-runtime INTERFACE -flto)
     endif()
-    # AOT 臂自己的链接行：8 份 `.obj` 是 bitcode ⇒ 必须带 `-flto`。
+    # AOT 臂自己的链接行：8 份 `.obj` 是 bitcode ⇒ 必须带 `-flto`（CLI 与 GUI 都一样）。
     target_link_options(emulator-lift-aot PRIVATE -flto)
     message(STATUS
         "LIFT_AOT_LTO: ON (ABI=${LIFT_AOT_LTO_ABI} RUNTIME=${LIFT_AOT_LTO_RUNTIME}; shape=${LIFT_AOT_SHAPE})")
@@ -1088,7 +1126,7 @@ target_compile_definitions(emulator-lift-runtime PRIVATE
 #   ★ 文件不存在 / 未配置 ⇒ 运行时继续按系统字体查找（`YuGothM.ttc` → `msyh.ttc`）。
 set(LIFT_STD_FONT_PATH
     "${CMAKE_CURRENT_SOURCE_DIR}/../../corpus/assets/fonts/SarasaGothicSC/SarasaGothicSC-Regular.ttf")
-target_compile_definitions(emulator-lift-aot PRIVATE
+target_compile_definitions(emulator-lift-app PRIVATE
     LIFT_STD_FONT_PATH="${LIFT_STD_FONT_PATH}")
 # =====================================================================================
 # P4 · GDI region（矩形表 / 椭圆 / 多边形 + CombineRgn + RGNDATA）+ 窗口无效区
@@ -1256,9 +1294,60 @@ target_sources(emulator-lift-runtime PRIVATE
     # `control_snapshot.cpp` = 快照的**主线程取数**（位置走 engine_marker 的唯一公式；⛔ 不碰 GPU）。
     #   它**不** include beast / nlohmann ⇒ pure CTest 可以直接驱动它。
     src/runtime/control_snapshot.cpp
-    src/runtime/control_ws.cpp)
+    src/runtime/control_ws.cpp
+    # ★ 发行 bundle 清单（`REQ-01M8S8T6ZQ8215ZQ0SASWH02SQ`）：`bundle_manifest.cpp` 是**唯一**
+    #   include nlohmann 的 runtime TU（头 nlohmann-free）；pure CTest 直接驱动 `verifyBundleManifest`。
+    src/runtime/bundle_manifest.cpp)
 target_link_libraries(emulator-lift-runtime PRIVATE
     Boost::asio Boost::beast nlohmann_json::nlohmann_json)
+
+# =====================================================================================
+# 配置载入（GUI 与 pure CTest 用；**CLI ⛔ 不链** —— CLI target 不读配置）
+#   ★ `app_config_json.cpp` 是**唯一** include nlohmann 的 TU；CLI 的 app 库零第三方 JSON 依赖。
+#   ★ 只依赖 core（`openHostFileUtf8` / `utf8ToWide`），不拖 runtime。
+# =====================================================================================
+add_library(emulator-lift-app-config STATIC
+    src/aot/app_config.cpp
+    src/aot/app_config_json.cpp)
+target_link_libraries(emulator-lift-app-config
+    PUBLIC emulator-lift-core nlohmann_json::nlohmann_json)
+target_include_directories(emulator-lift-app-config PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+lift_enable_warnings(emulator-lift-app-config)
+
+# =====================================================================================
+# GUI target = **发行入口**（配置界面 + `require_game_dir`）
+# ★ 必须定义在 `if(LIFT_BUILD_TESTS)` **之前**（那个块把产物目录改成 `out/tests/`）。
+# ★ 生成物 `.obj` 与 CLI 一样作为**本 exe 自己的** source（同一份 .obj，ninja 只编一次）。
+# ★ ⛔ 不加 `WIN32` 位：控制台子系统是 stderr / `--help` 可见的前提（图标由 RC 提供）。
+# ★ mac 上 SDL 是静态库 ⇒ GUI 不引入新 dylib（判据：`otool -L out/emulator-lift-gui`）。
+# =====================================================================================
+add_executable(emulator-lift-gui
+    src/aot/gui_main.cpp
+    src/ui/config_ui.cpp
+    ${LIFT_AOT_OBJS})
+target_link_libraries(emulator-lift-gui PRIVATE emulator-lift-app emulator-lift-app-config)
+if(MSVC)
+    # 与 CLI 同一组（`/MAP` 名不同；clang-cl 也走这一支）。
+    target_link_options(emulator-lift-gui PRIVATE
+        "/MAP:${CMAKE_CURRENT_BINARY_DIR}/emulator-lift-gui.map" "/STACK:33554432")
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    # 驱动语法差异同 CLI（Apple ld64 只认小写 `-map`）。
+    if(APPLE)
+        target_link_options(emulator-lift-gui PRIVATE "-Wl,-map,${CMAKE_CURRENT_BINARY_DIR}/emulator-lift-gui.map")
+    else()
+        target_link_options(emulator-lift-gui PRIVATE "-Wl,-Map,${CMAKE_CURRENT_BINARY_DIR}/emulator-lift-gui.map")
+    endif()
+endif()
+# ★ 生成物 `.obj` 是 bitcode（`LIFT_AOT_LTO=ON` 时）⇒ GUI 的链接行也必须带 `-flto`
+#   （与 CLI 同一条理由；GUI target 在 LTO 块之后才定义，所以放在这里）。
+if(LIFT_AOT_LTO)
+    target_link_options(emulator-lift-gui PRIVATE -flto)
+endif()
+lift_enable_warnings(emulator-lift-gui)
+if(WIN32)
+    # 玩家看到的图标属于 GUI（发行入口）⇒ 用 GUI 自己那份 RC（`AGE-CN.exe`）。
+    lift_apply_win_resources(emulator-lift-gui "${LIFT_WIN_RC_GUI}")
+endif()
 
 enable_testing()
 
@@ -1412,6 +1501,35 @@ target_link_libraries(lift-cli-aot-flags PRIVATE emulator-lift-runtime lift-test
 add_dependencies(lift-cli-aot-flags emulator-lift-aot)
 add_test(NAME cli-aot-flags COMMAND lift-cli-aot-flags $<TARGET_FILE:emulator-lift-aot>)
 set_tests_properties(cli-aot-flags PROPERTIES SKIP_RETURN_CODE 77)
+
+# ---- pure：**bundle 清单缺件 ⇒ exit 2**（CLI 级 + 真子进程；`REQ-01M8S8T6ZQ8215ZQ0SASWH02SQ`）----
+# 判据见 tests/bundle_manifest_cli.cpp：给 `--bundle-dir` + 缺件清单 ⇒ exit 2 且输出含缺件名 + `清单`；
+# 对照组（同 argv 去掉 `--bundle-dir`）输出**不含** `清单`（证明不是"任何失败都 exit 2"）。
+# ★ 顶层无条件注册 ⇒ pure 档；无 GPU 用 `LIFT_SKIP_IF_NO_GPU` 判 SKIP 77（bundle 校验在 GPU 之后，
+#   这是分析里已知的代价 —— 不为了测试改错误优先级）。
+# ★ **必须**显式依赖产品 exe（与 cli-aot-flags 同一条：否则变异自检只重建守卫 exe）。
+add_executable(lift-bundle-manifest-cli tests/bundle_manifest_cli.cpp)
+target_link_libraries(lift-bundle-manifest-cli PRIVATE emulator-lift-runtime lift-test-support)
+add_dependencies(lift-bundle-manifest-cli emulator-lift-aot)
+add_test(NAME bundle-manifest-exit2 COMMAND lift-bundle-manifest-cli $<TARGET_FILE:emulator-lift-aot>)
+set_tests_properties(bundle-manifest-exit2 PROPERTIES SKIP_RETURN_CODE 77)
+
+# ---- pure：**GUI target 的非交互预检**（`--no-ui`；配置 / game_dir / 字体 / 未知参数）----
+# 判据见 tests/gui_config.cpp 的头注释：① 坏 schema ⇒ exit 2 点名 schema；② 缺 game_dir ⇒
+# exit 2 + game_dir / AGE.EXE 且**不到 GPU**；③ 显式 --font-face 不存在 ⇒ exit 2 + 路径；
+# ④ 未知参数仍走 core；⑤ 有效 game_dir 不因配置红 + `--no-ui` 不写 amayui.json。
+# ★ 全部在 GPU bring-up 之前 ⇒ 不需要 GPU；环境钉 `SDL_VIDEODRIVER=dummy` 让 case ⑤ 在
+#   任何机器上都确定地停在"不是配置错"这一档。
+# ★ 子进程 = 复制到 temp 的 GUI exe（distRoot = temp ⇒ ⛔ 不往 `out/` 写环境件）。
+# ★ **必须**显式依赖产品 exe（与 cli-aot-flags 同一条：否则变异自检只重建守卫 exe）。
+add_executable(lift-gui-config tests/gui_config.cpp)
+target_link_libraries(lift-gui-config PRIVATE emulator-lift-app-config lift-test-support)
+add_dependencies(lift-gui-config emulator-lift-gui)
+add_test(NAME gui-config-preflight COMMAND lift-gui-config $<TARGET_FILE:emulator-lift-gui>)
+set_tests_properties(gui-config-preflight PROPERTIES
+    SKIP_RETURN_CODE 77
+    ENVIRONMENT "SDL_VIDEODRIVER=dummy"
+    TIMEOUT 120)
 
 # ---- pure：跨平台子进程 helper 的自检（argv / 捕获 / 退出码 / 超时 / cwd）------------------
 # ★ 判据见 `tests/support/probe_child.cpp`；这个二进制**自己既是测试又是子进程**
@@ -2114,6 +2232,16 @@ add_executable(lift-file-io tests/file_io.cpp)
 target_link_libraries(lift-file-io PRIVATE emulator-lift-runtime)
 add_test(NAME file-io COMMAND lift-file-io)
 
+# ---- pure：**读侧 bundle 层 + 清单缺件**（`REQ-01M8S8T6ZQ8215ZQ0SASWH02SQ`）----
+# 判据见 tests/bundle_layer.cpp 头注释：① bundle 赢安装根 ② 影子仍压过 bundle（层不是整树切换）
+# ③ `find()` 三侧合并且无重名 / 按 UTF-8 排序 ④ 清单缺件必须走 bundle 专用解析（安装根补不上）
+# ⑤ size / sha256 的 kind 不混 ⑥ schema 硬错 ⑦ `setBundleDir("")` 关闭 ⑧ 写侧：copy-up 内容
+# 来源 = bundle，且 bundle-only 的删除 / 改名 / 建目录返回 install_tree（⛔ 不写 bundle）。
+# ★ 顶层无条件注册 ⇒ pure 档（判据 = 注册位置，AGENTS.md §12.4）；不 spawn 产品 exe、不需要 GPU。
+add_executable(lift-bundle-layer tests/bundle_layer.cpp)
+target_link_libraries(lift-bundle-layer PRIVATE emulator-lift-runtime)
+add_test(NAME bundle-layer COMMAND lift-bundle-layer)
+
 # ---- pure：本轮从 stub 变真实现的四族（M1c）----
 # ★ 判据是 A5（七族内的导入不许是 stub）：每族一组行为夹具，见 tests/*_ext.cpp 的文件头。
 add_executable(lift-sync-ext tests/sync_ext.cpp)
@@ -2577,6 +2705,12 @@ if(LIFT_IR_CLANG)
     if(WIN32)
         # 与预设 `windows-x64` 的 clang-cl 一致
         set(LIFT_IR_TARGET_FLAGS --target=x86_64-pc-windows-msvc)
+    elseif(APPLE AND CMAKE_OSX_DEPLOYMENT_TARGET)
+        # ★ 测试辅助的 `.ll → .obj` 也是**直接调用 clang**（不走 CMake 的 compiler flags）：
+        #   不带这个参数时产物是宿主机默认 minos（本机 26.0），与 12.0 的目标链接就会产生
+        #   "was built for newer 'macOS' version (26.0)" 警告（只影响测试辅助，不影响发行二进制）。
+        #   与上面的 `LIFT_AOT_TARGET_FLAGS` 同一口径（`CMakeLists.txt` 的 AOT 段）。
+        set(LIFT_IR_TARGET_FLAGS "-mmacosx-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET}")
     endif()
     add_custom_command(OUTPUT "${LIFT_IR_OBJ}"
         COMMAND ${LIFT_IR_CLANG} -c -O2 ${LIFT_IR_TARGET_FLAGS} -Wno-override-module

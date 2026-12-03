@@ -4,7 +4,7 @@
 - type: bug
 - status: open
 - parent: REQ-01M7JHSD5MWTB9N8WJC2Y2T69M
-- repro: apps/emulator-lift/src/aot/aot_main.cpp#usage
+- repro: apps/emulator-lift/src/aot/aot_app.cpp#usage
 - severity: S3
 - tags: [emulator-lift, font, cli]
 

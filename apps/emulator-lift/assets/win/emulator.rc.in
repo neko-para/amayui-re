@@ -8,7 +8,9 @@
 // ★ 资源 ID：主图标固定为 **1**（`1 ICON`），VERSIONINFO 也用 1（类型不同，互不冲突）。
 //   ⛔ 不要只给 alt 图标 ID —— Windows 取 shell 图标时按 ID 1 找。
 //
-// 只编进 win32 的 `emulator-lift-aot`（见 CMakeLists.txt 的 WIN32 段）。
+// ★ 每个 win32 产品 target 一份（同一模板、不同 `InternalName` / `OriginalFilename`）：
+//   CLI = `emulator-lift-aot` / `emulator-lift-aot.exe`；发行入口 GUI = `AGE-CN` / `AGE-CN.exe`。
+//   由 CMakeLists.txt 的 WIN32 段 configure_file 两次（见 `LIFT_RC_INTERNAL_NAME` / `_ORIGINAL_FILENAME`）。
 
 #pragma code_page(65001)
 
@@ -30,8 +32,8 @@ BEGIN
         BEGIN
             VALUE "FileDescription", "Amayui Lift AOT (AGE.EXE guest-state emulator)"
             VALUE "FileVersion", "@LIFT_VERSION_STRING@"
-            VALUE "InternalName", "emulator-lift-aot"
-            VALUE "OriginalFilename", "emulator-lift-aot.exe"
+            VALUE "InternalName", "@LIFT_RC_INTERNAL_NAME@"
+            VALUE "OriginalFilename", "@LIFT_RC_ORIGINAL_FILENAME@"
             VALUE "ProductName", "Amayui"
             VALUE "ProductVersion", "@LIFT_VERSION_STRING@"
             VALUE "LegalCopyright", "(c) amayui-re contributors; icon from AGE.EXE (c) Eushully"

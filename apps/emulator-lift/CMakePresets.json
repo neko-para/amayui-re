@@ -15,6 +15,8 @@
         "CMAKE_BUILD_TYPE": "RelWithDebInfo",
         "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/../vcpkg/scripts/buildsystems/vcpkg.cmake",
         "VCPKG_TARGET_TRIPLET": "arm64-osx",
+        "VCPKG_OVERLAY_TRIPLETS": "${sourceDir}/triplets",
+        "CMAKE_OSX_DEPLOYMENT_TARGET": "12.0",
         "VCPKG_MANIFEST_MODE": "ON",
         "VCPKG_MANIFEST_DIR": "${sourceDir}"
       }

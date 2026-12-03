@@ -249,6 +249,31 @@ public:
     bool resolveForWrite(const std::string& guest_path, std::string* host_path, bool* install_tree,
                          std::string* error, const VfsWriteOptions& opts) const;
 
+    // ===================================================================================
+    // ★ 读侧 **bundle 层**（发行方只读件；`REQ-01M8S8T6ZQ8215ZQ0SASWH02SQ`）
+    //
+    //   优先级（**改这个顺序 = 改语义**）：exe overlay > 写影子 > **bundle** > 安装树。
+    //     · `bundle_dir_` 是**宿主绝对路径**（相对路径由调用方按 distRoot 解析，⛔ Vfs 不猜 cwd）；
+    //     · 空串 = 关闭；**只允许在启动期设置一次**（同 `setDirIndexEnabled` 的纪律；设置时换代）；
+    //     · 目录不存在**不算错**：Vfs 仍是纯路径映射，"包是否完整"由启动侧判（见 bundle_manifest）。
+    //     · bundle 命中**不参与 exe overlay 的"读真字节"规则**（优先级更高的是 overlay）。
+    //   ★ 为什么要有这一层：bundle 是发行方给的只读件，必须压过玩家安装根里的旧同名文件
+    //     （否则上一版汉化残留会赢）；影子是引擎自己写的东西（存档 / 配置）必须最高。
+    // ===================================================================================
+    void setBundleDir(const std::string& host_dir);
+    const std::string& bundleDir() const { return bundle_dir_; }
+    bool bundleEnabled() const { return !bundle_dir_.empty(); }
+
+    // 清单校验专用：`rel`（相对 bundle 根；`\` / `/` 都收）→ 宿主路径。
+    //   ★ **只查 bundle 层**，⛔ 不回落安装树 —— 否则"bundle 缺件"会被玩家安装根里的旧同名文件
+    //     补上（正是"静默回退日文"）。`rel` 的 `.` / `..` 归一化与 `[escape]` 与 guest 路径同一套
+    //     `splitRelativeText`；逐段查大小写不敏感匹配（`lookupSegment`），所以"清单里的写法"与
+    //     "运行时能解析到的写法"是同一条规则。
+    //   · 不存在 ⇒ false + `error = "[notfound] bundle 里没有 \"<rel>\""`（listing 要人读的一句话；
+    //     内部 `bundleExistingForSegments` 的 Missing 分支是**空 error**，这一句由本函数补）；
+    //   · `[ambiguous]` / `[io]` / `[escape]` 原样传出（⛔ 不折成"缺件"）。
+    bool resolveBundleFile(const std::string& rel, std::string* host_path, std::string* error) const;
+
     // 写覆盖层是否启用（= `--appdata` 非空）。空 ⇒ shim 走旧行为 + 每次写打一行警告。
     bool writeOverlayEnabled() const { return !app_data_dir_.empty(); }
     // 影子目录的宿主路径 `<--appdata>/Game`（UTF-8；未启用 ⇒ 空串）。日志 / 诊断用。
@@ -430,6 +455,10 @@ private:
     // 段在影子里**整条都存在** ⇒ true + 宿主路径；不存在 ⇒ false（`error` 只在真错误时非空）。
     bool shadowExistingForSegments(const std::vector<std::string>& segs, std::string* host_path,
                                    std::string* error) const;
+    // 段 → bundle 宿主路径；**整条存在**才 true（与 `shadowExistingForSegments` 同一语义）。
+    //   `exact_only` 只影响最后一段（与安装树的 `resolve_case` 口径一致）。不存在 ⇒ false + 空 error。
+    bool bundleExistingForSegments(const std::vector<std::string>& segs, bool exact_only,
+                                   std::string* host_path, std::string* error) const;
     // 影子根 `<--appdata>/Game` 的宿主路径（未启用 / 未设置 ⇒ 空串）
     std::string shadowRoot() const;
 
@@ -568,6 +597,9 @@ private:
 
     std::string game_dir_;
     std::string app_data_dir_;
+    // ★ 读侧 bundle 根（发行方只读件）：绝对 + lexically_normal、无尾分隔符；空 = 关闭。
+    //   与 `game_dir_` 同级；只允许启动期设置一次（见 public 段的 `setBundleDir`）。
+    std::string bundle_dir_;
     std::string guest_root_ = "E:\\Games\\Eushully\\天結";
     std::string guest_cwd_;
     bool guest_cwd_set_ = false;

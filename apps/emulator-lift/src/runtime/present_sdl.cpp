@@ -38,7 +38,6 @@
 #include "ui/script.h"
 
 namespace lift {
-namespace {
 
 // ★ `--scale auto` 的**前提**：进程必须是 DPI aware。不 aware 时 Windows 会把显示内容缩放
 //   虚拟化 ⇒ `SDL_GetDisplayContentScale` 恒报 1.0，`auto` 就静默退化成 1.0（正是"取不到"的
@@ -60,6 +59,8 @@ void ensureProcessDpiAware() {
     }
 #endif
 }
+
+namespace {
 
 SDL_PixelFormat sdlFormatFor(frame_blit::HostPixelFormat fmt) {
     switch (fmt) {

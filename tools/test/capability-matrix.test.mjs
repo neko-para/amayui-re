@@ -10,7 +10,7 @@
  * 本轮（C0）之前三处**各有一份**：
  *   - `hello.capabilities`（`control_ws.cpp` 的 `helloJson`）—— 9 项，有 CTest 守着；
  *   - `controlOpName`（同文件）—— 手写 9 个 `case`；
- *   - `caps=` 启动 readout（`aot_main.cpp`）—— **6 项**（漏 `move` / `global-get` / `global-set`），
+ *   - `caps=` 启动 readout（`aot_app.cpp（runApp）`）—— **6 项**（漏 `move` / `global-get` / `global-set`），
  *     且没有任何守卫断言它 ⇒ 漂了很久没人发现（`plugin-runtime.md` §1.3 G7 / §1.4）。
  * ⇒ 这条守卫守的不是"今天有 9 项"这个读数，而是**三处只有一个来源**：
  *   表里加/删一项 ⇒ 这里红；某处又抄一份字面量清单 ⇒ 这里红；`wait` 被塞进服务端 ⇒ 这里红。
@@ -26,7 +26,7 @@
  * E. `Wait` 不是服务端 op：`ControlOp` 里没有它，它只在 `tools/lib/emu-ctl.mjs` 的客户端糖里。
  *
  * ## 为什么不断言 `--help`
- * §5 C0 的判据是"`--help` 文本**不改**"（它早就是 9 项，`aot_main.cpp` 的 `能力面（本轮）= …`）。
+ * §5 C0 的判据是"`--help` 文本**不改**"（它早就是 9 项，`aot_app.cpp（runApp）` 的 `能力面（本轮）= …`）。
  * 把中文排版拷进断言 ⇒ 改一个标点就红，而它并不表示任何漂移（`AGENTS.md` §10：不要断言易变形状）。
  *
  * ## 它怎么证明自己不是恒真
@@ -44,7 +44,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '.
 
 const HEADER = 'apps/emulator-lift/src/runtime/capability.h';
 const WS = 'apps/emulator-lift/src/runtime/control_ws.cpp';
-const MAIN = 'apps/emulator-lift/src/aot/aot_main.cpp';
+const AOT_APP = 'apps/emulator-lift/src/aot/aot_app.cpp';
 const CONTROL_H = 'apps/emulator-lift/src/runtime/control.h';
 const EMU_CTL = 'tools/lib/emu-ctl.mjs';
 
@@ -216,12 +216,12 @@ test('C) `caps=` 走同一张表的 CSV（8 项漂成 6 项那次就是这么来
   assert.match(csv, /kControlCapabilities/, 'CSV 必须来自同一张表（⛔ 第二份清单）');
   assert.match(csv, /row\.name/, 'CSV 的每一项必须取表里的 `name`（顺序因此由表决定）');
 
-  const main = src(MAIN);
-  assert.match(main, /#include\s+"runtime\/capability\.h"/, `${MAIN}: 必须 include 能力表`);
-  assert.match(main, /controlCapabilitiesCsv\s*\(\s*\)/,
-    `${MAIN}: \`caps=\` 必须由 \`lift::plugin::controlCapabilitiesCsv()\` 生成（⛔ 第二份清单）`);
-  assert.match(main, /caps=%s/, '`caps=` readout 必须把 CSV 当 `%s` 实参打（⛔ 不许再写字面量清单）');
-  assert.doesNotMatch(main, /caps=pause/, '`caps=` 不许再是字面量清单（那正是 6 项漂移的形态）');
+  const app = src(AOT_APP);
+  assert.match(app, /#include\s+"runtime\/capability\.h"/, `${AOT_APP}（runApp）: 必须 include 能力表`);
+  assert.match(app, /controlCapabilitiesCsv\s*\(\s*\)/,
+    `${AOT_APP}（runApp）: \`caps=\` 必须由 \`lift::plugin::controlCapabilitiesCsv()\` 生成（⛔ 第二份清单）`);
+  assert.match(app, /caps=%s/, '`caps=` readout 必须把 CSV 当 `%s` 实参打（⛔ 不许再写字面量清单）');
+  assert.doesNotMatch(app, /caps=pause/, '`caps=` 不许再是字面量清单（那正是 6 项漂移的形态）');
 });
 
 /* ───────────────────────── D. control.h 的注释 ───────────────────────── */

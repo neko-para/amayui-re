@@ -29,7 +29,7 @@ import test from 'node:test';
 
 const ROOT = new URL('../../', import.meta.url);
 const AOT_DIR = new URL('apps/emulator-lift/src/aot/', ROOT);
-const AOT_MAIN = new URL('apps/emulator-lift/src/aot/aot_main.cpp', ROOT);
+const AOT_APP = new URL('apps/emulator-lift/src/aot/aot_app.cpp', ROOT);
 const AOT_RUN = new URL('apps/emulator-lift/src/aot/aot_run.cpp', ROOT);
 const AOT_HOST_H = new URL('apps/emulator-lift/src/aot/aot_host.h', ROOT);
 const AOT_HOST_CPP = new URL('apps/emulator-lift/src/aot/aot_host.cpp', ROOT);
@@ -131,11 +131,11 @@ test('② 逐帧 `[frame]` 必须在 `frame_log`（或 `prof_.on`）的条件里
     );
   }
   // opt-in 的开关必须真的接上：`--frame-log` 有解析、有字段、有 --help 文案。
-  const main = read(AOT_MAIN);
-  const helpAndParse = (main.match(/--frame-log/g) ?? []).length;
+  const app = read(AOT_APP);
+  const helpAndParse = (app.match(/--frame-log/g) ?? []).length;
   assert.ok(
     helpAndParse >= 2,
-    `aot_main.cpp：\`--frame-log\` 只出现 ${helpAndParse} 次（至少要 --help 文案 + 一个解析分支）`,
+    `aot_app.cpp（runApp）：\`--frame-log\` 只出现 ${helpAndParse} 次（至少要 --help 文案 + 一个解析分支）`,
   );
   assert.ok(
     /bool frame_log\s*=/.test(read(AOT_HOST_H)),
@@ -202,11 +202,11 @@ test('③ guest 区域表的打印必须在 `region_log`（`--region-log`）的�
     );
   }
   // opt-in 的开关必须真的接上（与 ② 同一张清单）：`--region-log` 有解析、有字段（**缺省关**）、有 --help 文案。
-  const main = read(AOT_MAIN);
-  const helpAndParse = (main.match(/--region-log/g) ?? []).length;
+  const app = read(AOT_APP);
+  const helpAndParse = (app.match(/--region-log/g) ?? []).length;
   assert.ok(
     helpAndParse >= 2,
-    `aot_main.cpp：\`--region-log\` 只出现 ${helpAndParse} 次（至少要 --help 文案 + 一个解析分支）`,
+    `aot_app.cpp（runApp）：\`--region-log\` 只出现 ${helpAndParse} 次（至少要 --help 文案 + 一个解析分支）`,
   );
   assert.ok(
     /bool region_log\s*=\s*false\s*;/.test(read(AOT_HOST_H)),
