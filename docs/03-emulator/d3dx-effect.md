@@ -31,7 +31,7 @@
 
 - `src/shims/d3dx9_effect.{h,cpp}`：`readEffectSource()`（`X86::image` + 既有 `PeResources`；按内容 sha256 查 4 条入表，
   不在表里 ⇒ `Unrecorded` ⇒ 响亮停，打 id + sha256 + 前 32 字节）；`D3DXCreateEffectFromResourceA`（9 参）+
-  9 槽 COM（**只记状态**，不执行 shader、不提交 draw）。未取证的 `GetDevice/OnLostDevice/OnResetDevice` ⇒ `comUnsupported`。
+  9 槽 COM（**只记状态**，不执行 shader、不提交 draw）。`GetDevice` 仍未取证 ⇒ `comUnsupported`；`OnLostDevice/OnResetDevice` 已按 EA `0x499CA1`/`0x4A8657` 落成 no-op `S_OK`（effect 当前不拥有 device 资源；将来若拥有 GPU 资源必须回来实现释放/重建）。
 - `Begin` 的 `*pPasses` 报 **1**：4 份文本每个 technique 恰好 1 个 `pass P0`，这是**结构性下限**，⛔ 不是解析结果（P2 才解析）。
 - **caps 开发开关** `LIFT_D3D9_PS_VERSION`（缺省不存在 ⇒ 什么都不变）：只改 `+0xCC`，值域 `0/0x100/0x200/0x300`，
   非法 ⇒ 点名合法值 + `exit 2`；开档打一行 readout（等级 ⇒ 会建哪些 FX）并在**每次 effect 创建**打一条 warn（≤4 条）。

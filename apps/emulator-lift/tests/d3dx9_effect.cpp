@@ -17,9 +17,11 @@
 //      本文件的期望值（期望值是**独立抄的**读数，⛔ 不从实现里取 —— 否则断言恒真）。
 //   ④ `d3dx9-effect/object-slots`（要 `LIFT_AGE_EXE`）：`D3DXCreateEffectFromResourceA(pSrcResource=201)`
 //      ⇒ S_OK + 非 0 句柄；SetFloat/SetTexture/SetTechnique 记进状态；Begin/BeginPass/CommitChanges/
-//      EndPass/End 只推进计数并写 `*pPasses = 1`；Release 到 0 ⇒ 对象 + 状态块 + 参数表全部回收
+//      EndPass/End 只推进计数并写 `*pPasses = 1`；`+0x114 OnLostDevice` / `+0x118 OnResetDevice`
+//      （EA `0x499CA1` / `0x4A8657` 已核）⇒ `S_OK` 的 no-op，之后 Begin/End 仍然工作；
+//      Release 到 0 ⇒ 对象 + 状态块 + 参数表全部回收
 //      （guest 堆回到基线）；QueryInterface(IUnknown) 成功、别的 IID ⇒ E_NOINTERFACE；
-//      **没取证的槽**（+0x110 GetDevice）⇒ `comUnsupported` 的 loud trap（机器停 + 具名原因）。
+//      **仍然没取证的槽**（+0x110 GetDevice）⇒ `comUnsupported` 的 loud trap（机器停 + 具名原因）。
 //   ★ P2（`REQ-01M7MSGRRHCA23RAX1QGDAYJ3X`）追加的判据：
 //   ⑤ `d3dx9-effect/fx-parse`：4 份 FX 文本的 technique/pass/profile/常量/sampler/形参语义逐条读出，
 //      **没建模的 pass 状态 / sampler_state 键 ⇒ `UnsupportedState` + 点名**。
@@ -3001,6 +3003,32 @@ void caseObjectSlots(const lift::PeImage& img) {
     LIFT_CHECK_EQ_U32(info.ends, 1u);
     LIFT_CHECK_EQ_U32(info.float_param_count, 1u);
     LIFT_CHECK_EQ_U32(info.texture_count, 2u);
+
+    // ★ P0：设备丢失回调（EA `0x499CA1` / `0x4A8657` 已核）从 guest 调 ⇒ S_OK；effect 不拥有
+    //   device 资源 ⇒ 最小 no-op 是忠实的。调完之后 Begin/End **仍然工作**（不是"返回 S_OK 却弄坏状态"）。
+    LIFT_CHECK_EQ_U32(callMethod(f, effect, 0x114u, {}), lift::d3dx9::kOk);  // OnLostDevice
+    LIFT_CHECK_EQ_U32(callMethod(f, effect, 0x118u, {}), lift::d3dx9::kOk);  // OnResetDevice
+    // ★ 光看 HRESULT 不够：槽如果是 `comUnsupported`，`placeAndRun` 拿到的是停机后的 EAX（0 = kOk）
+    //   ⇒ 必须同时断言**机器没停**、没有记 unimplemented（这才是"槽真的实现了"的判据）。
+    LIFT_CHECK(f.m.cpu().running);
+    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(f.m.cpu().shim.unimplemented_calls), 0u);
+    const std::uint32_t passes2_ea = f.u32data(0xDEADBEEFu);
+    LIFT_CHECK_EQ_U32(callMethod(f, effect, 0xFCu, {passes2_ea, 0u}), lift::d3dx9::kOk);   // Begin
+    LIFT_CHECK_EQ_U32(f.m.mem().rd32(passes2_ea), 1u);
+    LIFT_CHECK_EQ_U32(callMethod(f, effect, 0x100u, {0u}), lift::d3dx9::kOk);              // BeginPass
+    LIFT_CHECK_EQ_U32(callMethod(f, effect, 0x104u, {}), lift::d3dx9::kOk);                // CommitChanges
+    LIFT_CHECK_EQ_U32(callMethod(f, effect, 0x108u, {}), lift::d3dx9::kOk);                // EndPass
+    LIFT_CHECK_EQ_U32(callMethod(f, effect, 0x10Cu, {}), lift::d3dx9::kOk);                // End
+    LIFT_CHECK(lift::d3dx9::effectInfo(f.m.cpu(), effect, &info, &why));
+    LIFT_CHECK(!info.active && !info.in_pass);
+    LIFT_CHECK_EQ_U32(info.begins, 2u);
+    LIFT_CHECK_EQ_U32(info.begin_passes, 2u);
+    LIFT_CHECK_EQ_U32(info.commits, 2u);
+    LIFT_CHECK_EQ_U32(info.end_passes, 2u);
+    LIFT_CHECK_EQ_U32(info.ends, 2u);
+    LIFT_CHECK_EQ_U32(info.set_techniques, 1u);  // 丢失回调不清参数 / technique
+    LIFT_CHECK_EQ_U32(info.set_floats, 2u);
+
     std::string name;
     float value = 0.0f;
     LIFT_CHECK(lift::d3dx9::effectFloatParamAt(f.m.cpu(), info.state, 0u, &name, &value));
@@ -3023,7 +3051,8 @@ void caseObjectSlots(const lift::PeImage& img) {
     LIFT_CHECK(f.m.heap().allocCount() > 0);
     (void)state;  // 状态块已随 Release 还回堆（判据是 heap 回到基线，⛔ 不读已释放块的内容）
 
-    // ★ 没取证的槽（+0x110 GetDevice / +0x114 / +0x118）⇒ comUnsupported 的 loud trap。
+    // ★ 仍然**没实现**的槽（+0x110 GetDevice；0 调用证据）⇒ comUnsupported 的 loud trap。
+    //   +0x114 / +0x118 已在上面翻面成真实现（`S_OK` no-op），所以这里只探 +0x110。
     //   用第二台夹具（第一台的 heap 已回到基线、对象已释放）。
     lift_fixture::Fixture g;
     LIFT_CHECK(g.ok);

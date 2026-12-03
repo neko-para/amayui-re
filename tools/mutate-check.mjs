@@ -5414,6 +5414,30 @@ const MUTATIONS = [
       '`interlocked-increment` 的主线程返回 1 / 内存变 1 / `running` 三条红；' +
       '`lock-xadd` 的正向对照（`UntilEa` / data==1 / eax==0）三条红',
   },
+  // ── 3D P0（2026-12-03 / REQ-01M8X2N220R6649N6H801J0120）：`TestCooperativeLevel` 又"答丢设备"──
+  //   ★ 代表这一类错：`+0x0C TestCooperativeLevel` 不再无条件 `S_OK`（例如"补个真机形状"：
+  //     丢焦点 / 没有 Present 过就答 `D3DERR_DEVICELOST`）。它是**静默**的：guest 的 Reset 协议
+  //     `0x498930` / `0x498720` 一读到 `88760868h` 就进 `Sleep(100) → 重试 ≤0x32` 的循环，而本线
+  //     `present` 恒 `S_OK`（没有真丢 / 恢复路径）⇒ 那个循环**永远不会自愈**，只会在宿主里空转；
+  //     而 HRESULT 只有那一个调用点看得见（没有画面 / 指纹症状）。
+  //   ★ 判据 = 本单新用例 `d3d9/device-lost-minimal` 的第一条断言（0x0C ⇒ `D3D_OK`）。
+  {
+    file: 'apps/emulator-lift/src/shims/d3d9.cpp',
+    from:
+      '    //   guest 的 `DEVICELOST → Sleep(100) → 重试` 循环因此永远不会发生（`3d-gap.md` §6 #8）。\n' +
+      '    call.result = d3d9::kOk;',
+    to:
+      '    //   guest 的 `DEVICELOST → Sleep(100) → 重试` 循环因此永远不会发生（`3d-gap.md` §6 #8）。\n' +
+      '    call.result = 0x88760868u;  // 变异：D3DERR_DEVICELOST（本线没有该状态机）',
+    guard: 'ctest:d3d9',
+    ctest: 'd3d9',
+    buildDir: 'apps/emulator-lift/out',
+    buildTarget: 'lift-d3d9',
+    what:
+      '`TestCooperativeLevel` 不再恒 S_OK（改成 D3DERR_DEVICELOST）⇒ `d3d9/device-lost-minimal` 的' +
+      '第一条断言（0x0C ⇒ D3D_OK）当场红；这条错是静默的（guest 会进一个本线永远不会自愈的' +
+      ' DEVICELOST 重试循环，而 HRESULT 只有那一个调用点看得见）',
+  },
 ];
 
 let mutationRunSeq = 0;

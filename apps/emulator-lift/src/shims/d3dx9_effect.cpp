@@ -2179,13 +2179,43 @@ void shimEffectEnd(X86& cpu, ShimCall& call) {
     call.result = hr == d3dx9::kOk ? hr : reportMethodFailure(cpu, "ID3DXEffect::End", hr, why);
 }
 
+// ID3DXEffect 的**设备丢失回调**（P0；口径见 `docs/03-emulator/residual-api/3d-gap.md` §3 P0）：
+//   · EA `0x499CA1`（`sub_499C30`：`lea esi,[ebx+0B590h]` + `edi=5` + `call [ecx+114h]`）⇒ 丢设备前
+//     遍历 5 个 effect 调 `OnLostDevice`；
+//   · EA `0x4A8657`（`sub_4A8620`：同一数组 + `call [ecx+118h]`）⇒ 复位后遍历同 5 个 effect。
+// ★ 最小 no-op 就是**忠实**的：本模块的 effect 状态只记 guest 内存里的名字 / 参数 / 纹理 EA，
+//   **不拥有任何 device 资源**（没有 GPU pipeline / 上传缓存）⇒ 没有东西要在丢失时释放、复位时重建。
+//   ⛔ 若将来把 GPU 资源挂到 effect 上，必须回来实现"丢失时释放、复位时按 pin 重建 + 重新 apply 参数"
+//   （`3d-gap.md` §6 #7）——那时这里的 no-op 就会变成静默错。
+void shimEffectOnLostDevice(X86& cpu, ShimCall& call) {
+    const std::uint32_t state = requireEffect(cpu, call, "ID3DXEffect::OnLostDevice(+0x114)");
+    if (state == 0) {
+        call.result = d3dx9::kInvalidCall;
+        return;
+    }
+    fxLog("OnLostDevice", "effect 状态块 0x%08X：effect 不拥有 device 资源 ⇒ no-op S_OK", state);
+    call.result = d3dx9::kOk;
+}
+
+void shimEffectOnResetDevice(X86& cpu, ShimCall& call) {
+    const std::uint32_t state = requireEffect(cpu, call, "ID3DXEffect::OnResetDevice(+0x118)");
+    if (state == 0) {
+        call.result = d3dx9::kInvalidCall;
+        return;
+    }
+    fxLog("OnResetDevice", "effect 状态块 0x%08X：effect 不拥有 device 资源 ⇒ no-op S_OK", state);
+    call.result = d3dx9::kOk;
+}
+
 // ID3DXEffect：S0 §3.2 的 9 个取证槽 + A 单的 2 槽（+0x88 / +0x98）+ IUnknown 的
 // QueryInterface/AddRef（Release 是第 3 槽）。
 // ★ +0x88 SetVector / +0x98 SetMatrix 的取证：202 的 `Snow::DrawOne` 用 `[eax+88h]` 设 `Color`、
 //   `Snow::Render` 用 `[ecx+98h]` 设 `Proj`（EA 锚 `0x4B55AD` / `0x4B5716`）。
-// ★ +0x110 GetDevice / +0x114 OnLostDevice / +0x118 OnResetDevice **没被读到** ⇒ fn=nullptr
-//   ⇒ `comUnsupported` 的 loud trap（⛔ 不按"应该会调"补）。填在这里的另一个作用：
-//   它们落在 vtable 内（⛔ 不越界），trap 时能打印 iface + 偏移。
+// ★ +0x110 GetDevice **没被读到**（0 站点）⇒ fn=nullptr ⇒ `comUnsupported` 的 loud trap
+//   （⛔ 不按"应该会调"补）。填在这里的另一个作用：它落在 vtable 内（⛔ 不越界），trap 时能打印
+//   iface + 偏移。
+// ★ +0x114 OnLostDevice / +0x118 OnResetDevice：EA `0x499CA1` / `0x4A8657` **已核**（`com.md` §0
+//   #5/#6）⇒ 已实现为**最小 no-op S_OK**（推翻本文件旧注释的"未取证"）。理由见上面两个 shim。
 const std::vector<ComMethod>& effectMethods() {
     static const std::vector<ComMethod> methods = {
         {0x00u, "QueryInterface", Conv::Stdcall, 2, &shimEffectQueryInterface},
@@ -2201,9 +2231,9 @@ const std::vector<ComMethod>& effectMethods() {
         {0x104u, "CommitChanges", Conv::Stdcall, 0, &shimEffectCommitChanges}, // ★ 0x4B3DE1 / 0x4B36A1
         {0x108u, "EndPass", Conv::Stdcall, 0, &shimEffectEndPass},             // ★ 0x4B3E0D / 0x4B36CE
         {0x10Cu, "End", Conv::Stdcall, 0, &shimEffectEnd},                     // ★ 0x4B3E28 / 0x4B36E8
-        {0x110u, "GetDevice", Conv::Stdcall, 1, nullptr},        // 未取证 ⇒ comUnsupported
-        {0x114u, "OnLostDevice", Conv::Stdcall, 0, nullptr},     // 未取证 ⇒ comUnsupported
-        {0x118u, "OnResetDevice", Conv::Stdcall, 0, nullptr},    // 未取证 ⇒ comUnsupported
+        {0x110u, "GetDevice", Conv::Stdcall, 1, nullptr},        // 0 站点 ⇒ comUnsupported（有意保留）
+        {0x114u, "OnLostDevice", Conv::Stdcall, 0, &shimEffectOnLostDevice},    // ★ 0x499CA1（最小 no-op）
+        {0x118u, "OnResetDevice", Conv::Stdcall, 0, &shimEffectOnResetDevice},  // ★ 0x4A8657（最小 no-op）
     };
     return methods;
 }

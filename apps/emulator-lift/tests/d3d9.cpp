@@ -207,10 +207,12 @@ struct Fixture {
 
     // `present_flags` / `multisample_type` 缺省 = 真机实测值（Flags=1 = LOCKABLE_BACKBUFFER、MSAA=NONE）；
     // 后缓冲锁的失败面守卫用非缺省值构造"不可锁的后缓冲"。
-    bool createDevice(std::uint32_t d3d9_obj, std::uint32_t device_type, std::uint32_t behavior, int width,
-                      int height, std::uint32_t format, Device* out,
-                      std::uint32_t present_flags = lift::d3d9::kPresentFlagLockableBackbuffer,
-                      std::uint32_t multisample_type = 0u) {
+    // ★ P0 起 `CreateDevice` 与 `Reset` 共用这一份 `D3DPRESENT_PARAMETERS` 构造（字段序 = 实测偏移；
+    //   两处的校验口径也必须同源 —— 见 `runtime/d3d9.cpp` 的 `resetDeviceState`）。
+    std::uint32_t placePresentParams(int width, int height, std::uint32_t format,
+                                     std::uint32_t present_flags = lift::d3d9::kPresentFlagLockableBackbuffer,
+                                     std::uint32_t multisample_type = 0u, std::uint32_t swap_effect = 1u,
+                                     std::uint32_t back_buffer_count = 1u) {
         std::vector<std::uint8_t> pp(lift::d3d9::kPresentParamsBytes, 0);
         auto wr = [&pp](std::uint32_t off, std::uint32_t v) {
             for (int i = 0; i < 4; ++i)
@@ -219,16 +221,33 @@ struct Fixture {
         wr(lift::d3d9::kPpBackBufferWidth, static_cast<std::uint32_t>(width));
         wr(lift::d3d9::kPpBackBufferHeight, static_cast<std::uint32_t>(height));
         wr(lift::d3d9::kPpBackBufferFormat, format);
-        wr(lift::d3d9::kPpBackBufferCount, 1u);
+        wr(lift::d3d9::kPpBackBufferCount, back_buffer_count);
         wr(lift::d3d9::kPpMultiSampleType, multisample_type);
-        wr(lift::d3d9::kPpSwapEffect, 1u);            // D3DSWAPEFFECT_DISCARD
+        wr(lift::d3d9::kPpSwapEffect, swap_effect);   // D3DSWAPEFFECT_DISCARD
         wr(lift::d3d9::kPpHDeviceWindow, 0x00001234u);
         wr(lift::d3d9::kPpWindowed, 1u);
         wr(lift::d3d9::kPpEnableAutoDepthStencil, 1u);
         wr(lift::d3d9::kPpAutoDepthStencilFormat, 75u);  // D3DFMT_D24S8
         wr(lift::d3d9::kPpFlags, present_flags);
-        wr(lift::d3d9::kPpPresentationInterval, 0x80000000u);
-        const std::uint32_t pp_ea = placeBytes(pp);
+        wr(lift::d3d9::kPpPresentationInterval, lift::d3d9::kPresentIntervalImmediate);
+        return placeBytes(pp);
+    }
+
+    // 0x40 Reset：**不断言**返回码（坏参数 / 空指针的负控要看 `D3DERR_INVALIDCALL`）。
+    std::uint32_t reset(const Device& dev, int width, int height, std::uint32_t format,
+                        std::uint32_t present_flags = lift::d3d9::kPresentFlagLockableBackbuffer,
+                        std::uint32_t multisample_type = 0u, std::uint32_t swap_effect = 1u,
+                        std::uint32_t back_buffer_count = 1u) {
+        const std::uint32_t pp_ea = placePresentParams(width, height, format, present_flags, multisample_type,
+                                                       swap_effect, back_buffer_count);
+        return method(dev.object, 0x40u, {pp_ea});
+    }
+
+    bool createDevice(std::uint32_t d3d9_obj, std::uint32_t device_type, std::uint32_t behavior, int width,
+                      int height, std::uint32_t format, Device* out,
+                      std::uint32_t present_flags = lift::d3d9::kPresentFlagLockableBackbuffer,
+                      std::uint32_t multisample_type = 0u) {
+        const std::uint32_t pp_ea = placePresentParams(width, height, format, present_flags, multisample_type);
         const std::uint32_t out_ea = placeU32(0u);
         const std::vector<std::uint8_t> before = bytesOf(pp_ea, lift::d3d9::kPresentParamsBytes);
         const std::uint32_t hr = method(d3d9_obj, 0x40u,
@@ -861,6 +880,206 @@ void caseGetBackBufferAndRenderTarget() {
 }
 
 // ---------------------------------------------------------------------------------------
+// ⑭ 设备丢失最小语义（P0 · `docs/03-emulator/residual-api/3d-gap.md` §3 P0）
+//
+// 判据（红了意味着什么）：引擎在丢设备 / 每个 mesh container 的 3D 渲染路径上会调这三个槽
+//   （EA `0x498842` / `0x49881F` / `0x479B99`）—— 它们现在必须是**真实现**，不是 `comUnsupported`：
+//   ① `+0x0C TestCooperativeLevel()`（0 参）⇒ `D3D_OK`，机器不停（本线设备不会真丢）；
+//   ② `+0x134 SetSoftwareVertexProcessing(BOOL)`（1 参）⇒ 写进 `DeviceInfo::software_vertex_processing` +
+//      `S_OK`；BOOL 语义 = **非 0 即 TRUE**；③ `+0x40 Reset(pp)` ⇒ `S_OK`，56 B 入参不被写、设备仍可用，
+//   软件顶点处理状态是**设备状态**（跨 Reset 保留）。空 `pPresentationParameters` ⇒ `D3DERR_INVALIDCALL`
+//   （⛔ 不静默 `S_OK`）。
+// ---------------------------------------------------------------------------------------
+void caseDeviceLostMinimal() {
+    lift_test::g_current_case = "d3d9/device-lost-minimal";
+    Fixture f;
+    LIFT_CHECK(f.boot());
+    const std::uint32_t d3d9 = f.createDirect3D();
+    LIFT_CHECK_NE_U32(d3d9, 0u);
+    if (d3d9 == 0) return;
+    Fixture::Device dev;
+    LIFT_CHECK(f.createDevice(d3d9, 1u, 0x44u, 64, 64, lift::d3d9::kFmtX8R8G8B8, &dev));
+    if (dev.object == 0) return;
+
+    std::string why;
+    lift::d3d9::DeviceInfo info;
+
+    // ① +0x0C TestCooperativeLevel：0 参、恒 D3D_OK；⛔ 不是 comUnsupported（那会停机器）
+    LIFT_CHECK_EQ_U32(f.method(dev.object, 0x0Cu, {}), lift::d3d9::kOk);
+    LIFT_CHECK(f.m.cpu().running);
+    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(f.m.cpu().shim.unimplemented_calls), 0u);
+
+    // ② +0x134 SetSoftwareVertexProcessing(TRUE) ⇒ S_OK + 状态真的写进设备状态块
+    LIFT_CHECK(!dev.info.software_vertex_processing);
+    LIFT_CHECK_EQ_U32(f.method(dev.object, 0x134u, {1u}), lift::d3d9::kOk);
+    LIFT_CHECK(lift::d3d9::deviceInfoOfState(f.m.cpu(), dev.state, &info, &why));
+    LIFT_CHECK(info.software_vertex_processing);
+    // FALSE ⇒ 清回 0（判据不是"设过一次就恒真"）
+    LIFT_CHECK_EQ_U32(f.method(dev.object, 0x134u, {0u}), lift::d3d9::kOk);
+    LIFT_CHECK(lift::d3d9::deviceInfoOfState(f.m.cpu(), dev.state, &info, &why));
+    LIFT_CHECK(!info.software_vertex_processing);
+    // BOOL 语义：非 0 即 TRUE（⛔ 不是只认 1）
+    LIFT_CHECK_EQ_U32(f.method(dev.object, 0x134u, {2u}), lift::d3d9::kOk);
+    LIFT_CHECK(lift::d3d9::deviceInfoOfState(f.m.cpu(), dev.state, &info, &why));
+    LIFT_CHECK(info.software_vertex_processing);
+    // 留给 Reset 的"设备状态跨 Reset 保留"判据
+    LIFT_CHECK_EQ_U32(f.method(dev.object, 0x134u, {1u}), lift::d3d9::kOk);
+
+    // ③ +0x40 Reset（同尺寸，合法 present params）⇒ S_OK
+    const std::uint32_t pp_ea = f.placePresentParams(64, 64, lift::d3d9::kFmtX8R8G8B8);
+    const std::vector<std::uint8_t> pp_before = f.bytesOf(pp_ea, lift::d3d9::kPresentParamsBytes);
+    LIFT_CHECK_EQ_U32(f.method(dev.object, 0x40u, {pp_ea}), lift::d3d9::kOk);
+    // ★ `pPresentationParameters` 是**入参**：一个字节都不许被写
+    LIFT_CHECK(f.bytesOf(pp_ea, lift::d3d9::kPresentParamsBytes) == pp_before);
+    LIFT_CHECK(f.m.cpu().running);
+    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(f.m.cpu().shim.unimplemented_calls), 0u);
+    LIFT_CHECK(lift::d3d9::deviceInfoOfState(f.m.cpu(), dev.state, &info, &why));
+    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(info.width), 64u);
+    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(info.height), 64u);
+    LIFT_CHECK_NE_U32(info.arena, 0u);
+    LIFT_CHECK_NE_U32(info.pipeline, 0u);
+    // 软件顶点处理是**设备状态**（不是后缓冲/流水线状态）⇒ Reset 后保留
+    LIFT_CHECK(info.software_vertex_processing);
+
+    // 空 pPresentationParameters ⇒ D3DERR_INVALIDCALL（真机同码；⛔ 不静默 S_OK）
+    const lift::d3d9::DeviceInfo keep = info;
+    LIFT_CHECK_EQ_U32(f.method(dev.object, 0x40u, {0u}), lift::d3d9::kInvalidCall);
+    LIFT_CHECK(lift::d3d9::deviceInfoOfState(f.m.cpu(), dev.state, &info, &why));
+    LIFT_CHECK_EQ_U32(info.arena, keep.arena);
+    LIFT_CHECK_EQ_U32(info.pipeline, keep.pipeline);
+    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(info.width), 64u);
+    LIFT_CHECK(f.m.cpu().running);  // 契约错 = 失败码，不是 trap
+    LIFT_CHECK(info.software_vertex_processing);
+}
+
+// ---------------------------------------------------------------------------------------
+// ⑮ Reset 真的重建渲染目标（P0）
+//
+// 判据（红了意味着什么）：
+//   ① 64×64 → Reset 32×32：`DeviceInfo` 的宽 / 高 / pitch / **arena / pipeline** 都换代，
+//      旧 arena / 旧深度 / 旧流水线**真的被回收**（不是新建一份、旧的泄漏）；
+//   ② 换代不是叠加：SurfaceArena 的 surface 数不变，字节数按尺寸差精确下降
+//      （两个尺寸的块头常量相抵 ⇒ 差值 = 2×(64² − 32²)×4）；
+//   ③ 视口 / FVF / 渲染状态是**新流水线**的默认值（Reset 的语义）；新深度的尺寸 = 新后缓冲；
+//   ④ 坏参数（SwapEffect / MSAA / BackBufferCount / 不支持的格式 / 空指针）⇒ `D3DERR_INVALIDCALL`
+//      且 `DeviceInfo` / arena / 流水线**一个字段都不变**；坏参数之后仍能正常 Reset（没留半坏设备）。
+// ---------------------------------------------------------------------------------------
+void caseResetRecreatesTarget() {
+    lift_test::g_current_case = "d3d9/reset-recreates-target";
+    Fixture f;
+    LIFT_CHECK(f.boot());
+    const std::uint32_t d3d9 = f.createDirect3D();
+    LIFT_CHECK_NE_U32(d3d9, 0u);
+    if (d3d9 == 0) return;
+    Fixture::Device dev;
+    LIFT_CHECK(f.createDevice(d3d9, 1u, 0x44u, 64, 64, lift::d3d9::kFmtX8R8G8B8, &dev));
+    if (dev.object == 0) return;
+
+    std::string why;
+    lift::d3d9::PipelineInfo before_pi;
+    LIFT_CHECK(lift::d3d9::pipelineInfoOfState(f.m.cpu(), dev.info.pipeline, &before_pi, &why));
+    const std::uint32_t old_arena = dev.info.arena;
+    const std::uint32_t old_pipeline = dev.info.pipeline;
+    const std::uint32_t old_depth = before_pi.depth_arena;
+    LIFT_CHECK_NE_U32(old_arena, 0u);
+    LIFT_CHECK_NE_U32(old_pipeline, 0u);
+    LIFT_CHECK_NE_U32(old_depth, 0u);
+    const std::size_t surfaces_before = f.m.surfaces().surfaceCount();
+    const std::uint32_t bytes_before = f.m.surfaces().bytesInUse();
+    LIFT_CHECK_EQ_U32(surfaces_before, 2u);  // 后缓冲 + 深度
+
+    // 非默认的视口 + FVF：Reset 之后必须回默认（这是"流水线状态真的重置了"的可观察判据）
+    std::vector<std::uint8_t> vp(24u, 0u);
+    const std::uint32_t vp_fields[4] = {8u, 4u, 16u, 16u};  // X / Y / Width / Height
+    for (std::size_t i = 0; i < 4; ++i)
+        for (int k = 0; k < 4; ++k)
+            vp[i * 4u + static_cast<std::size_t>(k)] = static_cast<std::uint8_t>((vp_fields[i] >> (8 * k)) & 0xFF);
+    vp[16] = 0u;  // MinZ = 0.0f
+    vp[20] = 0x3F; vp[21] = 0x80;  // MaxZ = 1.0f
+    LIFT_CHECK_EQ_U32(f.method(dev.object, 0xBCu, {f.placeBytes(vp)}), lift::d3d9::kOk);
+    LIFT_CHECK_EQ_U32(f.method(dev.object, 0x164u, {0x0112u}), lift::d3d9::kOk);  // SetFVF(XYZ|NORMAL|TEX1)
+    {
+        lift::d3d9::PipelineInfo pi;
+        LIFT_CHECK(lift::d3d9::pipelineInfoOfState(f.m.cpu(), old_pipeline, &pi, &why));
+        LIFT_CHECK_EQ_U32(pi.viewport_x, 8u);
+        LIFT_CHECK_EQ_U32(pi.viewport_y, 4u);
+        LIFT_CHECK_EQ_U32(pi.viewport_w, 16u);
+        LIFT_CHECK_EQ_U32(pi.viewport_h, 16u);
+        LIFT_CHECK_EQ_U32(pi.fvf, 0x0112u);
+    }
+
+    // ① Reset 64×64 → 32×32
+    LIFT_CHECK_EQ_U32(f.reset(dev, 32, 32, lift::d3d9::kFmtX8R8G8B8), lift::d3d9::kOk);
+    lift::d3d9::DeviceInfo after;
+    LIFT_CHECK(lift::d3d9::deviceInfoOfState(f.m.cpu(), dev.state, &after, &why));
+    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(after.width), 32u);
+    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(after.height), 32u);
+    LIFT_CHECK_EQ_U32(after.format, lift::d3d9::kFmtX8R8G8B8);
+    LIFT_CHECK_EQ_U32(after.bpp, 32u);
+    LIFT_CHECK_EQ_U32(after.pitch, 32u * 4u);
+    LIFT_CHECK_NE_U32(after.arena, old_arena);
+    LIFT_CHECK_NE_U32(after.pipeline, old_pipeline);
+    LIFT_CHECK(f.m.surfaces().find(old_arena) == nullptr);   // 旧后缓冲真的回收
+    LIFT_CHECK(f.m.surfaces().find(old_depth) == nullptr);   // 旧深度真的回收
+    {
+        lift::d3d9::PipelineInfo stale;
+        LIFT_CHECK(!lift::d3d9::pipelineInfoOfState(f.m.cpu(), old_pipeline, &stale, nullptr));
+    }
+
+    // ② 换代不是叠加；字节数按尺寸差精确下降（两个尺寸的每面块头常量相同 ⇒ 相抵）
+    LIFT_CHECK_EQ_U32(f.m.surfaces().surfaceCount(), surfaces_before);
+    LIFT_CHECK_EQ_U32(f.m.surfaces().bytesInUse(),
+                      bytes_before - 2u * (64u * 64u * 4u - 32u * 32u * 4u));
+
+    // ③ 视口 / FVF 回默认；深度随新后缓冲重建
+    {
+        lift::d3d9::PipelineInfo pi;
+        LIFT_CHECK(lift::d3d9::pipelineInfoOfState(f.m.cpu(), after.pipeline, &pi, &why));
+        LIFT_CHECK_EQ_U32(pi.viewport_x, 0u);
+        LIFT_CHECK_EQ_U32(pi.viewport_y, 0u);
+        LIFT_CHECK_EQ_U32(pi.viewport_w, 32u);
+        LIFT_CHECK_EQ_U32(pi.viewport_h, 32u);
+        LIFT_CHECK_EQ_U32(pi.fvf, 0u);
+        LIFT_CHECK_NE_U32(pi.depth_arena, 0u);
+        LIFT_CHECK_NE_U32(pi.depth_arena, old_depth);
+        LIFT_CHECK(f.m.surfaces().find(pi.depth_arena) != nullptr);
+    }
+
+    // ④ 坏参数 ⇒ D3DERR_INVALIDCALL 且状态**一字节不动**
+    const lift::d3d9::DeviceInfo keep = after;
+    const std::uint32_t flags = lift::d3d9::kPresentFlagLockableBackbuffer;
+    LIFT_CHECK_EQ_U32(f.reset(dev, 32, 32, lift::d3d9::kFmtX8R8G8B8, flags, 0u, /*swap*/2u),
+                      lift::d3d9::kInvalidCall);
+    LIFT_CHECK_EQ_U32(f.reset(dev, 32, 32, lift::d3d9::kFmtX8R8G8B8, flags, /*msaa*/2u),
+                      lift::d3d9::kInvalidCall);
+    LIFT_CHECK_EQ_U32(f.reset(dev, 32, 32, lift::d3d9::kFmtX8R8G8B8, flags, 0u, 1u, /*count*/2u),
+                      lift::d3d9::kInvalidCall);
+    LIFT_CHECK_EQ_U32(f.reset(dev, 32, 32, 99u), lift::d3d9::kInvalidCall);  // 不在支持集的格式
+    LIFT_CHECK_EQ_U32(f.method(dev.object, 0x40u, {0u}), lift::d3d9::kInvalidCall);  // 空指针
+    LIFT_CHECK(f.m.cpu().running);  // 全是失败码，⛔ 不是 trap
+    lift::d3d9::DeviceInfo now;
+    LIFT_CHECK(lift::d3d9::deviceInfoOfState(f.m.cpu(), dev.state, &now, &why));
+    LIFT_CHECK_EQ_U32(now.arena, keep.arena);
+    LIFT_CHECK_EQ_U32(now.pipeline, keep.pipeline);
+    LIFT_CHECK_EQ_U32(now.format, keep.format);
+    LIFT_CHECK_EQ_U32(now.bpp, keep.bpp);
+    LIFT_CHECK_EQ_U32(now.pitch, keep.pitch);
+    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(now.width), 32u);
+    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(now.height), 32u);
+    LIFT_CHECK_EQ_U32(f.m.surfaces().surfaceCount(), surfaces_before);
+    LIFT_CHECK_EQ_U32(f.m.surfaces().bytesInUse(),
+                      bytes_before - 2u * (64u * 64u * 4u - 32u * 32u * 4u));
+
+    // 坏参数之后仍能正常 Reset（设备没留半坏状态）
+    LIFT_CHECK_EQ_U32(f.reset(dev, 16, 16, lift::d3d9::kFmtX8R8G8B8), lift::d3d9::kOk);
+    LIFT_CHECK(lift::d3d9::deviceInfoOfState(f.m.cpu(), dev.state, &now, &why));
+    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(now.width), 16u);
+    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(now.height), 16u);
+    LIFT_CHECK_EQ_U32(now.pitch, 16u * 4u);
+    LIFT_CHECK_EQ_U32(f.m.surfaces().surfaceCount(), surfaces_before);
+}
+
+// ---------------------------------------------------------------------------------------
 // ⑬ 离屏普通表面 + GetRenderTargetData（存档缩略图路径；`.lst` 0x4A0570 / 0x4A05D2）
 //
 // 判据（红了意味着什么）：
@@ -1036,10 +1255,12 @@ void caseOffscreenSurfaceRenderTargetData() {
 // ⑨ 未实现的槽 ⇒ loud trap（机器停 + 报 iface/偏移），⛔ 不许返回 0 继续跑
 // ---------------------------------------------------------------------------------------
 void caseUnimplementedSlotTraps() {
-    // (a) IDirect3DDevice9 的未实现槽 #3 TestCooperativeLevel（+0x0C）
+    // (a) IDirect3DDevice9 的未实现槽 #4 GetAvailableTextureMem（+0x10）
     // ★ 2026-11-05 改：原先探的是 #57 SetRenderState（+0xE4），它已被 M2 的 fixed-function
-    //   流水线实现（见 tests/d3d9_pipeline.cpp）。本用例的判据是"**没填的槽** = loud trap"，
-    //   所以探针换到仍然没实现的一槽；判据本身不变（⛔ 不许返回 0 继续跑）。
+    //   流水线实现（见 tests/d3d9_pipeline.cpp）。
+    // ★ 2026-12-03 改（3D P0）：原先探的 #3 TestCooperativeLevel（+0x0C）已实现（`S_OK`），
+    //   而且引擎真的会调它 ⇒ 换成仍然**没有**实现、且没有调用证据的 #4（+0x10）。
+    //   本用例的判据是"**没填的槽** = loud trap"，判据本身不变（⛔ 不许返回 0 继续跑）。
     {
         lift_test::g_current_case = "d3d9/trap-device-slot";
         Fixture f;
@@ -1052,19 +1273,19 @@ void caseUnimplementedSlotTraps() {
         if (dev.object == 0) return;
         // vtable 里那条槽指向我们发的唯一 stub ⇒ 它的注册名就带 iface + 偏移（trap 的日志输入）
         const std::uint32_t vtbl = f.m.mem().rd32(dev.object);
-        const std::uint32_t stub = f.m.mem().rd32(vtbl + 0x0Cu);
+        const std::uint32_t stub = f.m.mem().rd32(vtbl + 0x10u);
         const lift::ShimDef* def = f.m.shims().byStubEa(stub);
         LIFT_CHECK(def != nullptr);
         if (def) {
             LIFT_CHECK(def->name.find("IDirect3DDevice9") != std::string::npos);
-            LIFT_CHECK(def->name.find("+0xC") != std::string::npos);
+            LIFT_CHECK(def->name.find("+0x10") != std::string::npos);
             // 没填的槽 ⇒ thunk 是 comUnsupported（loud trap），⛔ 不是"返回 0 的实现"
             LIFT_CHECK(def->fn == &lift::comUnsupported);
         }
         Asm a;
         a.movEaxImm(vtbl);
         a.pushImm(dev.object);
-        a.callMemEaxDisp8(0x0Cu);
+        a.callMemEaxDisp8(0x10u);
         a.ret();
         lift::RunResult r;
         f.runAsmRaw(a, &r);
@@ -1078,7 +1299,7 @@ void caseUnimplementedSlotTraps() {
         LIFT_CHECK(std::string(f.m.cpu().stop_why ? f.m.cpu().stop_why : "") == "unimplemented COM vtable slot");
         LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(f.m.cpu().shim.unimplemented_calls), 1u);
         LIFT_CHECK(r.detail.find("IDirect3DDevice9") != std::string::npos);
-        LIFT_CHECK(r.detail.find("+0xC") != std::string::npos);
+        LIFT_CHECK(r.detail.find("+0x10") != std::string::npos);
     }
     // (b) IDirect3D9 的未实现槽 #14 GetDeviceCaps（+0x38，静态 caps 查询——本线不实现）
     {
@@ -2844,6 +3065,8 @@ int main(int argc, char** argv) {
         caseVertexStreamBinding();
         caseVertexDeclaration();
         caseGetBackBufferAndRenderTarget();
+        caseDeviceLostMinimal();
+        caseResetRecreatesTarget();
         caseBackBufferLockRect();
         caseOffscreenSurfaceRenderTargetData();
         caseTextureBoundThenGuestRelease();

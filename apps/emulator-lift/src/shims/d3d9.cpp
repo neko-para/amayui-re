@@ -421,6 +421,79 @@ bool requireDeviceState(X86& cpu, ShimCall& call, const char* method, std::uint3
     return false;
 }
 
+// ---------------------------------------------------------------------------------------
+// P0：设备丢失最小语义（`docs/03-emulator/residual-api/3d-gap.md` §3 P0）
+//
+// ★ 三个槽都有 guest 调用证据（`com.md` §0 / `3d-gap.md` §2 #1–#3）：
+//   +0x0C `0x498842` / `0x498A02`（0 参）· +0x40 `0x49881F` / `0x498878` / `0x498A3E`（1 参）
+//   · +0x134 `0x479B99` / `0x479D55`（1 参）。改前它们都是 `comUnsupported` ⇒ 丢设备 / 每个 mesh
+//   container 的 3D 渲染都会 loud trap。
+// ---------------------------------------------------------------------------------------
+void shimTestCooperativeLevel(X86& cpu, ShimCall& call) {
+    std::uint32_t state = 0;
+    if (!requireDeviceState(cpu, call, "IDirect3DDevice9::TestCooperativeLevel(+0x0C)", &state)) {
+        call.result = d3d9::kInvalidCall;
+        return;
+    }
+    (void)state;
+    // ★ 恒 `D3D_OK`：本线 `present` 恒 `S_OK`，没有 `D3DERR_DEVICELOST` 状态机 ⇒ 设备**不会真丢**。
+    //   偏差（⛔ 不是"与 D3D9 等价"）：真机独占全屏丢焦点时会答 `D3DERR_DEVICELOST`，本线没有那条路；
+    //   guest 的 `DEVICELOST → Sleep(100) → 重试` 循环因此永远不会发生（`3d-gap.md` §6 #8）。
+    call.result = d3d9::kOk;
+}
+
+void shimReset(X86& cpu, ShimCall& call) {
+    const std::uint32_t self = call.u32(0);
+    const std::uint32_t pp_ea = call.u32(1);
+    std::uint32_t state = 0;
+    if (!requireDeviceState(cpu, call, "IDirect3DDevice9::Reset(+0x40)", &state)) {
+        call.result = d3d9::kInvalidCall;
+        return;
+    }
+    // 契约错（真机也是 `D3DERR_INVALIDCALL`）：⛔ 不静默返回 S_OK 而什么都没重置。
+    if (pp_ea == 0) {
+        d3d9Warn("Reset", "pPresentationParameters=NULL ⇒ D3DERR_INVALIDCALL（设备保持原状）");
+        call.result = d3d9::kInvalidCall;
+        return;
+    }
+    d3d9::PresentParams pp;
+    std::string why;
+    if (!d3d9::readPresentParams(cpu, pp_ea, &pp, &why)) {
+        // 未提交的入参 / interval 不在白名单（后者是本线的**显式拒绝**：没有 vblank 源）。
+        d3d9Warn("Reset", "%s ⇒ D3DERR_INVALIDCALL（设备保持原状）", why.c_str());
+        call.result = d3d9::kInvalidCall;
+        return;
+    }
+    const std::uint32_t hr = d3d9::resetDeviceState(cpu, state, pp, &why);
+    if (hr != d3d9::kOk) {
+        d3d9Warn("Reset", "%s ⇒ D3DERR_INVALIDCALL（设备保持原状）",
+                 why.empty() ? "Reset 失败" : why.c_str());
+        call.result = d3d9::kInvalidCall;
+        return;
+    }
+    d3d9Log("Reset", "this=0x%08X ⇒ S_OK（后缓冲 / 深度 / 流水线状态已重置）", self);
+    call.result = d3d9::kOk;
+}
+
+void shimSetSoftwareVertexProcessing(X86& cpu, ShimCall& call) {
+    std::uint32_t state = 0;
+    if (!requireDeviceState(cpu, call, "IDirect3DDevice9::SetSoftwareVertexProcessing(+0x134)", &state)) {
+        call.result = d3d9::kInvalidCall;
+        return;
+    }
+    const bool enabled = call.u32(1) != 0;
+    if (!d3d9::setSoftwareVertexProcessing(cpu, state, enabled)) {
+        d3d9Trap(cpu, "IDirect3DDevice9::SetSoftwareVertexProcessing(+0x134)",
+                 "设备状态块 0x%08X 不可用", state);
+        call.result = d3d9::kInvalidCall;
+        return;
+    }
+    // ★ 本线顶点处理**恒为 CPU**（fixed-function 流水线 / effect 的 `vs_1_0`）⇒ 只记录、不切换路径。
+    d3d9Log("SetSoftwareVertexProcessing", "bSoftwareVertexProcessing=%d（只记录；本线顶点处理恒为 CPU）",
+            enabled ? 1 : 0);
+    call.result = d3d9::kOk;
+}
+
 void shimGetDeviceCaps(X86& cpu, ShimCall& call) {
     const std::uint32_t self = call.u32(0);
     const std::uint32_t caps_ea = call.u32(1);
@@ -1937,7 +2010,9 @@ const std::vector<ComMethod>& indexBufferMethods() {
 
 // IDirect3DDevice9：119 槽（IUnknown 3 + 116），最后一个方法 CreateQuery 在 +0x1D8。
 // ★ 槽号 = 偏移/4；**每一个非哨兵槽都有 `.lst` 站点或明说"未取证"**：
+//   #3  +0x0C  TestCooperativeLevel        ★ 0x498842 / 0x498A02（P0：恒 S_OK）
 //   #7  +0x1C  GetDeviceCaps              ★ 0x499123
+//   #16 +0x40  Reset                      ★ 0x49881F / 0x498878 / 0x498A3E（P0：重建后缓冲 + 清流水线）
 //   #17 +0x44  Present                    ★ 第一帧判据（0x498AD6：4 个参数）
 //   #20 +0x50  SetDialogBoxMode           ★ 0x4990C5
 //   #26 +0x68  CreateVertexBuffer         ★ 0x4A35B4（Length=0x90 Usage=8 FVF=0x244 Pool=1）
@@ -1967,6 +2042,7 @@ const std::vector<ComMethod>& indexBufferMethods() {
 //   #71 +0x11C ValidateDevice             ← 未取证
 //   #75 +0x12C SetScissorRect             ← 未取证
 //   #76 +0x130 GetScissorRect             ← 未取证
+//   #77 +0x134 SetSoftwareVertexProcessing ★ 0x479B99 / 0x479D55（P0：只记录）
 //   #81 +0x144 DrawPrimitive              ★ 0x4A37C5（TRIANGLESTRIP,0,2 夹在 ZENABLE 开关之间）
 //   #82 +0x148 DrawIndexedPrimitive       ★ 0x4C39A9（6 参数）
 //   #83 +0x14C DrawPrimitiveUP            ★ 0x48E16D（LINELIST,1,data,0x1C）
@@ -1982,7 +2058,9 @@ const std::vector<ComMethod>& device9Methods() {
         {0x00u, "QueryInterface", Conv::Stdcall, 2, &shimQueryInterfaceDevice9},
         {0x04u, "AddRef", Conv::Stdcall, 0, &shimAddRef},
         {0x08u, "Release", Conv::Stdcall, 0, &shimRelease},
+        {0x0Cu, "TestCooperativeLevel", Conv::Stdcall, 0, &shimTestCooperativeLevel},  // #3
         {0x1Cu, "GetDeviceCaps", Conv::Stdcall, 1, &shimGetDeviceCaps},           // #7
+        {0x40u, "Reset", Conv::Stdcall, 1, &shimReset},                           // #16
         {0x44u, "Present", Conv::Stdcall, 4, &shimPresent},                       // #17 第一帧判据
         {0x48u, "GetBackBuffer", Conv::Stdcall, 4, &shimGetBackBuffer},           // #18 ★ 0x4A51DF
         {0x50u, "SetDialogBoxMode", Conv::Stdcall, 1, &shimSetDialogBoxMode},     // #20
@@ -2016,6 +2094,8 @@ const std::vector<ComMethod>& device9Methods() {
         {0x11Cu, "ValidateDevice", Conv::Stdcall, 1, &shimValidateDevice},        // #71
         {0x12Cu, "SetScissorRect", Conv::Stdcall, 1, &shimSetScissorRect},        // #75
         {0x130u, "GetScissorRect", Conv::Stdcall, 1, &shimGetScissorRect},        // #76
+        {0x134u, "SetSoftwareVertexProcessing", Conv::Stdcall, 1,
+         &shimSetSoftwareVertexProcessing},                                       // #77 ★0x479B99
         {0x144u, "DrawPrimitive", Conv::Stdcall, 3, &shimDrawPrimitive},          // #81
         {0x148u, "DrawIndexedPrimitive", Conv::Stdcall, 6, &shimDrawIndexedPrimitive},  // #82
         {0x14Cu, "DrawPrimitiveUP", Conv::Stdcall, 4, &shimDrawPrimitiveUP},      // #83

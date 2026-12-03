@@ -468,8 +468,40 @@ struct CreateRequest {
 // ★ 后缓冲尺寸 / 像素格式来自 present params（Width/Height 为 0 ⇒ 用当前显示模式，真机同义）。
 std::uint32_t createDeviceState(X86& cpu, const CreateRequest& req, std::string* why);
 
+// `IDirect3DDevice9::Reset`（+0x40）的**最小可用**语义（P0；`docs/03-emulator/residual-api/3d-gap.md` §3）。
+//
+// ★ 做什么（按这个次序，**失败不留半个设备**）：
+//   ① 与 `CreateDevice` 同源校验 present params（尺寸 / 格式支持集 / `MultiSampleType == 0` /
+//      `SwapEffect ∈ {DISCARD(1), COPY(3)}` / `BackBufferCount <= 1`；interval 白名单在
+//      `readPresentParams` 里判）⇒ 非法 ⇒ `kInvalidCall`，**旧状态一字节不动**；
+//   ② **先建新的**后缓冲 arena + 流水线状态块（含深度缓冲）——任何一步失败都把已建的回收、
+//      恢复 `+56` 的旧流水线指针，旧后缓冲 / 旧深度 / 旧流水线**原样保留**；
+//   ③ 新的建好之后才拆旧的：`destroyForDevice`（释放绑定的纹理 / 流 / 索引 / RT 引用 + 旧流水线 +
+//      旧深度）+ 释放旧后缓冲 arena（⇒ 旧 arena 被回收）；
+//   ④ 回写 `kDv*`（arena / 尺寸 / 格式 / bpp / pitch / hwnd / windowed / auto depth；`presents` /
+//      `clears` 是**设备生命周期**计数，⛔ 不因 Reset 清零）；`pPresentationParameters` 是**入参**，
+//      只读、⛔ 不回写。
+//   ⇒ 视口 / 裁剪矩形 / 变换 / 渲染状态 / 深度缓冲都是**新流水线**的默认值（= Reset 的语义）。
+//
+// ★ **不做**（显式偏差，⛔ 不写成"与 D3D9 等价"）：`D3DPOOL_DEFAULT` 资源（纹理 / VB / IB / RT）的
+//   失效与重建、swap chain / 多后缓冲、全屏模式切换、cursor / gamma、`D3DERR_DEVICELOST` 状态机。
+//   本线 `present` 恒 `S_OK` 且 `TestCooperativeLevel` 恒 `S_OK` ⇒ 设备**不会真丢**；Reset 只由 guest
+//   在设置 / 显示变更时显式调用。资源一律当 managed（不因 Reset 释放）—— 真机默认池资源会失效；
+//   这里不会（比真机宽松；真跑设置切换时再核）。
+// ★ 返回：`kOk`；present params 非法 / 中途分配失败 ⇒ `kInvalidCall`（中途失败的具体原因写 `why`，
+//   ⛔ 不返回 `kOk` 而没重置）。`*why` 只在失败路径写。
+std::uint32_t resetDeviceState(X86& cpu, std::uint32_t state, const PresentParams& present, std::string* why);
+
+// `IDirect3DDevice9::SetSoftwareVertexProcessing`（+0x134）：把 BOOL 记进设备状态块（`kDvSoftwareVp`）。
+// ★ 本线的顶点处理**恒为 CPU**（fixed-function 流水线 + effect 的 `vs_1_0`）⇒ 这个值**只记录**，
+//   不切换任何执行路径（显式偏差，见 `docs/03-emulator/residual-api/3d-gap.md` §3 P0）。
+//   `state` 不是本模块的设备状态块 ⇒ false（调用方 trap）。
+bool setSoftwareVertexProcessing(X86& cpu, std::uint32_t state, bool enabled);
+
 // 设备状态块 +60：IDirect3DDevice9 对象 EA（后缓冲 surface 的 GetDevice 要回答它）。
-// 状态块共 64 B；+56 是流水线状态 EA，+60 原先是空的。
+// 状态块共 **68 B**：+56 是流水线状态 EA，+60 是设备对象 EA，**+64 = SetSoftwareVertexProcessing 的
+// BOOL**（`kDvSoftwareVp`；见 `runtime/d3d9.cpp` 的 `DevOff`）。后三位是**追加式**扩展 ⇒ 旧 64 B 的
+// 判据（`committed`）在 68 B 下仍成立，但读写必须按 68 B（`kDvBytes`）。
 constexpr std::uint32_t kDeviceStateObjectOff = 60u;
 
 struct DeviceInfo {
@@ -489,11 +521,15 @@ struct DeviceInfo {
     std::uint32_t auto_depth_format = 0;
     std::uint32_t presents = 0;
     std::uint32_t clears = 0;
+    // ★ `IDirect3DDevice9::SetSoftwareVertexProcessing`（+0x134）的状态。本线的顶点处理**恒为 CPU**
+    //   （fixed-function 流水线 / effect 的 `vs_1_0` 都在宿主算）⇒ 这个 BOOL **只记录**，不切换任何路径
+    //   （显式偏差：真机 HAL 设备在 TRUE 时会走软件顶点处理；见 `docs/03-emulator/residual-api/3d-gap.md` §3 P0）。
+    bool software_vertex_processing = false;
 };
 bool deviceInfo(X86& cpu, std::uint32_t object, DeviceInfo* out, std::string* why);
 // ★ 热路径专用（`SetRenderState` / `SetSamplerState`）：只解析**设备状态块 EA**，不填整份
 //   `DeviceInfo`（省掉 15 次 guest 读 + 72 B 拷贝 + 失败串构造）。判据与 `deviceInfo` **同一条链**：
-//   `cpu.com` 存在 → `userOf(object)` → `committed(state, 64)` → 状态块 magic == 'D9D1'。
+//   `cpu.com` 存在 → `userOf(object)` → `committed(state, kDvBytes)` → 状态块 magic == 'D9D1'。
 //   返回 false 时调用方应走慢路径 `deviceInfo` 取诊断串（它必然也失败 ⇒ 诊断逐字不变）。
 bool deviceStateOf(X86& cpu, std::uint32_t object, std::uint32_t* out);
 // ★ 诊断用（只读）：到目前为止**清过后缓冲**的次数。`Clear(TARGET)` 是"新的一帧开始"的机械判据，

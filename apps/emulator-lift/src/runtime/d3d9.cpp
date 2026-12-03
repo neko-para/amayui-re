@@ -85,7 +85,9 @@ enum DevOff : std::uint32_t {
     kDvAutoDepthFormat = 44,
     kDvPresents = 48,
     kDvClears = 52,
-    kDvBytes = 64,
+    // ★ `SetSoftwareVertexProcessing(+0x134)` 的 BOOL（P0）：只记录（本线顶点处理恒为 CPU）。
+    kDvSoftwareVp = 64,
+    kDvBytes = 68,
 };
 constexpr std::uint32_t kDvMagicValue = 0x31443944u;  // 'D9D1'
 
@@ -406,6 +408,9 @@ std::uint32_t createDeviceState(X86& cpu, const CreateRequest& req, std::string*
     cpu.mem->wr32(state + kDvHwnd, req.hfocus_window);
     cpu.mem->wr32(state + kDvWindowed, req.present.windowed ? 1u : 0u);
     cpu.mem->wr32(state + kDvAutoDepthFormat, req.present.auto_depth_stencil_format);
+    // SetSoftwareVertexProcessing 的初值 = 0（D3D9 的缺省：由 caps/behavior 决定，本线不切换路径）；
+    // 显式写一次（堆按 zero=true 分配，但这条与 magic 同属"必须有确定值"的字段）。
+    cpu.mem->wr32(state + kDvSoftwareVp, 0u);
     // ★ 流水线状态机（fixed-function：变换 / 渲染状态 / 光栅 / 深度缓冲）—— 追加式挂在这里，
     //   与设备状态块同一生命周期（Release 到 0 时由 destroyDeviceState 一并回收）。
     if (d3d9::createForDevice(cpu, state, width, height, why) == 0) {
@@ -455,6 +460,7 @@ bool deviceInfoOfState(X86& cpu, std::uint32_t state, DeviceInfo* out, std::stri
     d.auto_depth_format = cpu.mem->rd32(state + kDvAutoDepthFormat);
     d.presents = cpu.mem->rd32(state + kDvPresents);
     d.clears = cpu.mem->rd32(state + kDvClears);
+    d.software_vertex_processing = cpu.mem->rd32(state + kDvSoftwareVp) != 0u;
     *out = d;
     return true;
 }
@@ -503,6 +509,137 @@ void destroyDeviceState(X86& cpu, std::uint32_t state) {
     cpu.mem->wr32(state + kDvMagic, 0);
     if (m != nullptr && arena != 0) m->surfaces().destroy(arena);
     if (cpu.heap) cpu.heap->free(state);
+}
+
+// ---------------------------------------------------------------------------------------
+// Reset（+0x40）的**最小可用**语义（口径 / 偏差全文见 `runtime/d3d9.h` 的同名注释块）
+//
+// ★ 次序是判据的一部分：**先建新的、成功后才拆旧的**。中途任何一步失败都保持旧状态
+//   （旧 arena / 旧流水线 / 旧深度一字节不动）并答 `D3DERR_INVALIDCALL` —— ⛔ 不留半个设备。
+// ★ 校验与 `CreateDevice` **同源**：尺寸 / 格式支持集（`formatForD3dFormat`）、MSAA==0、
+//   SwapEffect ∈ {DISCARD(1), COPY(3)}、BackBufferCount <= 1；interval 白名单已在
+//   `readPresentParams`（shim 的调用点）判过。
+// ---------------------------------------------------------------------------------------
+std::uint32_t resetDeviceState(X86& cpu, std::uint32_t state, const PresentParams& present, std::string* why) {
+    HostServices* m = nullptr;
+    if (!requireMachine(cpu, &m, why)) return kInvalidCall;
+    DeviceInfo dev;
+    if (!deviceInfoOfState(cpu, state, &dev, why)) return kInvalidCall;
+    (void)dev;  // 只用它验状态块有效（字段在下面按新 present params 写）
+
+    // ① present params 校验（顺序与 `shimCreateDevice` 同：MSAA → SwapEffect → BackBufferCount → 尺寸/格式）
+    if (present.multi_sample_type != 0u) {
+        char buf[192];
+        std::snprintf(buf, sizeof(buf),
+                      "D3D9：Reset 的 MultiSampleType=%u —— 本线不实现多重采样（只接受 NONE）⇒ 不重置",
+                      present.multi_sample_type);
+        if (why) *why = buf;
+        return kInvalidCall;
+    }
+    if (present.swap_effect != 1u && present.swap_effect != 3u) {
+        char buf[192];
+        std::snprintf(buf, sizeof(buf),
+                      "D3D9：Reset 的 SwapEffect=%u（只认 DISCARD=1 / COPY=3）⇒ 不重置", present.swap_effect);
+        if (why) *why = buf;
+        return kInvalidCall;
+    }
+    if (present.back_buffer_count > 1u) {
+        char buf[192];
+        std::snprintf(buf, sizeof(buf), "D3D9：Reset 的 BackBufferCount=%u（本线只建 1 个后缓冲）⇒ 不重置",
+                      present.back_buffer_count);
+        if (why) *why = buf;
+        return kInvalidCall;
+    }
+    // 尺寸 / 格式：0 = 用当前显示模式（与 `createDeviceState` 逐条同义）
+    AdapterMode desktop;
+    const bool need_desktop = present.width == 0 || present.height == 0 || present.format == kFmtUnknown;
+    if (need_desktop && !adapterDisplayMode(cpu, &desktop, why)) return kInvalidCall;
+    const std::int32_t width = static_cast<std::int32_t>(
+        present.width != 0 ? present.width : static_cast<std::uint32_t>(desktop.width));
+    const std::int32_t height = static_cast<std::int32_t>(
+        present.height != 0 ? present.height : static_cast<std::uint32_t>(desktop.height));
+    const std::uint32_t format = present.format != kFmtUnknown ? present.format : desktop.format;
+    unsigned bpp = 0;
+    if (!bppForD3dFormat(format, &bpp)) {
+        char buf[192];
+        std::snprintf(buf, sizeof(buf),
+                      "D3D9：Reset 的后缓冲格式 D3DFORMAT=%u 不在本线支持集（21/22 的 32bpp、23/24/25/26 "
+                      "的 16bpp）⇒ 不重置",
+                      format);
+        if (why) *why = buf;
+        return kInvalidCall;
+    }
+    if (width <= 0 || height <= 0 || width > 16384 || height > 16384) {
+        char buf[192];
+        std::snprintf(buf, sizeof(buf), "D3D9：Reset 的后缓冲尺寸非法（%dx%d）⇒ 不重置", width, height);
+        if (why) *why = buf;
+        return kInvalidCall;
+    }
+    SurfaceFormat fmt;
+    if (!formatForD3dFormat(format, &fmt)) {  // bppForD3dFormat 已经过了 ⇒ 这里不可能失败，但别假设
+        if (why) *why = "D3D9：Reset 的像素格式换算失败";
+        return kInvalidCall;
+    }
+
+    // ② 先建**新后缓冲**（arena 会清零）。失败 ⇒ 旧状态原样保留。
+    const std::uint32_t new_arena = m->surfaces().create(width, height, fmt);
+    if (new_arena == 0) {
+        if (why) *why = std::string("D3D9：Reset 的后缓冲分配失败：") + m->surfaces().lastError();
+        return kInvalidCall;
+    }
+    GuestSurface* gs = m->surfaces().find(new_arena);
+    if (gs == nullptr) {
+        m->surfaces().destroy(new_arena);
+        if (why) *why = "D3D9：Reset 的新后缓冲不在 arena 里";
+        return kInvalidCall;
+    }
+    // 与 `createDeviceState` 同口径：后缓冲能不能锁由**像素块**记（'D9D1' 状态块已满，不塞这里）。
+    gs->d3d9_lockable = (present.flags & kPresentFlagLockableBackbuffer) != 0;
+    gs->d3d9_multisample = present.multi_sample_type;
+
+    // ③ 再建**新流水线 + 新深度**。`createForDevice` 会把新流水线 EA 写进 `state+56` ⇒ 先存旧值、
+    //    把它清 0 再调；失败时恢复旧值（`createForDevice` 自己负责回收它已分配的块 / 深度）。
+    const std::uint32_t old_pipeline = cpu.mem->rd32(state + 56u);
+    const std::uint32_t old_arena = cpu.mem->rd32(state + kDvArena);
+    cpu.mem->wr32(state + 56u, 0u);
+    const std::uint32_t new_pipeline = createForDevice(cpu, state, width, height, why);
+    if (new_pipeline == 0) {
+        cpu.mem->wr32(state + 56u, old_pipeline);  // ⇒ 旧流水线 / 旧深度 / 旧后缓冲照旧可用
+        m->surfaces().destroy(new_arena);
+        if (why && why->empty()) *why = "D3D9：Reset 建新流水线 / 深度失败";
+        return kInvalidCall;
+    }
+
+    // ④ 新的建好了 ⇒ 现在才拆旧的。GPU 队列 / 镜像可能指向旧后缓冲或"当 RT 绑着的纹理"的像素
+    //    （`destroyForDevice` 会 release 掉那批绑定）⇒ 先丢宿主侧目标（⛔ 不回读到已释放的 arena）。
+    if (GpuRaster* gpu = m->gpuRaster(); gpu != nullptr) gpu->rasterDiscardTarget();
+    cpu.mem->wr32(state + 56u, old_pipeline);
+    destroyForDevice(cpu, state);  // 释放旧流水线 + 旧深度（含绑定的纹理 / 流 / 索引 / RT 引用）⇒ +56 清 0
+    cpu.mem->wr32(state + 56u, new_pipeline);
+    if (old_arena != 0) m->surfaces().destroy(old_arena);
+
+    // ⑤ 回写 kDv*（`presents` / `clears` 是设备生命周期计数，⛔ 不因 Reset 清零）
+    cpu.mem->wr32(state + kDvArena, new_arena);
+    cpu.mem->wr32(state + kDvWidth, static_cast<std::uint32_t>(width));
+    cpu.mem->wr32(state + kDvHeight, static_cast<std::uint32_t>(height));
+    cpu.mem->wr32(state + kDvFormat, format);
+    cpu.mem->wr32(state + kDvBpp, bpp);
+    cpu.mem->wr32(state + kDvPitch, gs->pitch);
+    cpu.mem->wr32(state + kDvHwnd, present.device_window);
+    cpu.mem->wr32(state + kDvWindowed, present.windowed ? 1u : 0u);
+    cpu.mem->wr32(state + kDvAutoDepthFormat, present.auto_depth_stencil_format);
+    d3d9Log("Reset",
+            "后缓冲 %dx%d D3DFORMAT=%u（%ubpp，pitch=%u）· 新 arena 0x%08X（旧 0x%08X）· 新流水线 0x%08X"
+            "（旧 0x%08X）· 状态 / 深度已重置",
+            width, height, format, bpp, gs->pitch, new_arena, old_arena, new_pipeline, old_pipeline);
+    return kOk;
+}
+
+bool setSoftwareVertexProcessing(X86& cpu, std::uint32_t state, bool enabled) {
+    if (state == 0 || !cpu.mem || !cpu.mem->committed(state, kDvBytes)) return false;
+    if (cpu.mem->rd32(state + kDvMagic) != kDvMagicValue) return false;
+    cpu.mem->wr32(state + kDvSoftwareVp, enabled ? 1u : 0u);
+    return true;
 }
 
 // ---------------------------------------------------------------------------------------
