@@ -49,11 +49,17 @@ AmayuiCN-v<X.Y>-win64/
   amayui.json                    ← 便携配置（§4），带注释字段 = 空模板
   fonts/Amayui-CN_cnjp.ttf  fonts/Amayui-CN_cnjp-Bold.ttf
   resources/age/AGE.EXE          ← **执行源 PE**（pin 的那一份，1,746,944 B）
-  resources/BIN/*.BIN            ← 汉化脚本（= patch.json 的 keys，release.mjs 已能产出）
-  resources/AGF/*.AGF            ← 汉化 UI（= corpus/assets/ui-agf/*.AGF）
+  resources/*.BIN                ← 汉化脚本（= patch.json 的 keys，release.mjs 已能产出）
+  resources/*.AGF                ← 汉化 UI（= corpus/assets/ui-agf/*.AGF）
   resources/manifest.json        ← 清单：每条 {rel, sha256, size, 来源}（§5 的缺件判据）
   安装说明.md  CHANGELOG.md
 ```
+
+★ **BIN / AGF 摊平在 `resources/` 根**（2026-12-03 父级裁决，P0-2）：运行期 `bundle_dir = resources`
+（`aot_app.cpp`），VFS bundle 层把 **guest 根**逐段映射到 bundle 根（`vfs.cpp`），引擎请求的是
+`$1$SCINIT.BIN` / `MI040.AGF` 这类**根名**。⇒ 包内必须是 `resources/<name>.BIN|AGF`；
+放进 `resources/BIN/`、`resources/AGF/` 会让启动清单校验全绿、运行期读不到包内件而回落安装树 / ALF
+的日文原件（静默不生效）。`resources/age/AGE.EXE` 与 `resources/manifest.json` 保留子路径。
 
 * **玩家提供**：只有游戏安装目录（ALF / `SYS4INI.BIN` / 原版 `AGERC.DLL` / `AGE-EXTEND.TTF`）。⛔ 包里不复制游戏。
 * **必须随包**：#2 执行源 PE · #8 两份字体 · #12 八个 DLL · #11 翻译件。**不随包**：`*.pdb`（41 MB）、`*.map`（12 MB）、`*.lib`/`*.obj`/`*.ll`、`vcpkg_installed/`、`config.json` 以外的一切生成物。
@@ -73,8 +79,7 @@ AmayuiCN-v<X.Y>-win64/
 AmayuiCN-v<X.Y>-macos-arm64/            ← 分发根（zip 解开后就是这个目录）
   AmayuiCN.app/Contents/                ← 只装最小静态件
     Info.plist
-    MacOS/AGE-CN                        ← **GUI target**（**按宿主架构原生编译**：Apple Silicon = arm64）
-    MacOS/libSDL3.dylib … libZycore.dylib（9 个 dylib，`@executable_path`）
+    MacOS/AGE-CN                        ← **GUI target**（**按宿主架构原生编译**：Apple Silicon = arm64；当前静态依赖，无 dylib）
     Resources/AppIcon.icns              ← 唯一放在 Resources 的东西（图标）
   amayui.json                           ← 与 win 同名同格式（可写；**不在 bundle 内** ⇒ 不碰封条）
   fonts/…  resources/…                  ← 与 win 逐项同构
@@ -86,13 +91,13 @@ AmayuiCN-v<X.Y>-macos-arm64/            ← 分发根（zip 解开后就是这�
 ⚠ 玩家把 `.app` 单独拖进 `/Applications`（丢了兄弟目录）⇒ 必须**响亮报错**（"包不完整：缺 fonts/ 或 resources/，请保留整个目录"），⛔ 不许静默用空资源跑。
 ★ 附带收益：配置写在 bundle 外面 ⇒ **不破坏 ad-hoc 封条**（`codesign --verify --deep --strict` 不受玩家改配置影响）。
 
-* **架构**：`macos-arm64` preset = `VCPKG_TARGET_TRIPLET=arm64-osx`（`CMakePresets.json`），IR 与宿主架构无关、上一轮已在 arm64 原生跑过（shape `split8-O2-lto-abi`）⇒ **不做 Rosetta**，`Info.plist` 不写 `LSArchitecturePriority`。
+* **架构**：`macos-arm64` preset = `VCPKG_TARGET_TRIPLET=arm64-osx`（`CMakePresets.json`），并用**同名 overlay triplet** `apps/emulator-lift/triplets/arm64-osx.cmake` 设 `VCPKG_OSX_DEPLOYMENT_TARGET=12.0`（stock triplet 不设 ⇒ 依赖会是宿主默认 minos）。IR 与宿主架构无关、上一轮已在 arm64 原生跑过（shape `split8-O2-lto-abi`）⇒ **不做 Rosetta**，`Info.plist` 不写 `LSArchitecturePriority`。
   **universal 结论：不做**。代价 = 两个 triplet（`arm64-osx` + 无现成 preset 的 `x64-osx`）× 两棵树构建 × 每个二进制与**每个 dylib** 都要 `lipo` 后才能签一次；而收益只覆盖 Intel Mac。要支持就**另发一个 x64 `.app`**（同一条流水线，只换 triplet），代价线性且可控。
-* **Info.plist 必需键**：`CFBundleIdentifier`（`dev.amayui.cn.emulator`，待定）· `CFBundleName`=`AmayuiCN` · `CFBundleExecutable`=`AGE-CN` · `CFBundlePackageType`=`APPL` · **`CFBundleIconFile`=`AppIcon`**（不带扩展）· `CFBundleShortVersionString`=（CHANGELOG 版本节）· `CFBundleVersion`=（纯数字构建号）· **`LSMinimumSystemVersion`=`12.0`**（arm64 本身要 11+，12 是保守下限）· **`NSHighResolutionCapable`=true** · **`NSSupportsAutomaticGraphicsSwitching`=true**。
-* **非沙盒**：无 entitlements、无 `com.apple.security.app-sandbox`；dylib 走 `@executable_path`（打包时对每个 dylib 做 `install_name_tool -add_rpath @executable_path` / 改写 `@rpath` 安装名）。
-* **签名 = ad-hoc、不公证**：先签 `Contents/MacOS/*.dylib`，再整包 `codesign --force --deep --sign - AmayuiCN.app`；`codesign -dv --verbose=2` 只应看到 `Signature=adhoc`。改任何资源都要**重签整包**（ad-hoc 成本≈0）。
+* **Info.plist 必需键**：`CFBundleIdentifier`（`dev.amayui.cn.emulator`）· `CFBundleName`=`AmayuiCN` · `CFBundleExecutable`=`AGE-CN` · `CFBundlePackageType`=`APPL` · **`CFBundleIconFile`=`AppIcon`**（不带扩展）· `CFBundleShortVersionString`=（CHANGELOG 版本节）· `CFBundleVersion`=（纯数字构建号）· **`LSMinimumSystemVersion`=`12.0`**（arm64 本身要 11+，12 是保守下限）· **`NSHighResolutionCapable`=true** · **`NSSupportsAutomaticGraphicsSwitching`=true**。
+* **非沙盒**：无 entitlements、无 `com.apple.security.app-sandbox`。当前 mac 构建是**静态依赖**（`otool -L` 只有 `/usr/lib` 与 `/System/Library`，没有 dylib）⇒ 包里只有 `Contents/MacOS/AGE-CN`。若将来 `otool -L` 出现非系统依赖，打包器**当场报错**（本链不复制 dylib）；要随包就得先把闭包与 `@executable_path` / `install_name_tool` 那条路补上。
+* **签名 = ad-hoc、不公证**：bundle 内容全部写完 →（若 `Contents/MacOS` 里有嵌套 Mach-O，逐个先签）→ `codesign --force --sign - --timestamp=none AmayuiCN.app` → `codesign --verify --deep --strict` 自检 → 再打 zip。`--deep` 只用在**验证**侧（签名侧已弃用）；`codesign -dv --verbose=2` 只应看到 `Signature=adhoc`。改 bundle 内任何东西都要**重签整包**（ad-hoc 成本≈0）。
 * **Gatekeeper**：未公证 ⇒ 首次启动被拦。安装说明写：① `xattr -dr com.apple.quarantine /Applications/AmayuiCN.app`（从 zip 解出来的必然带隔离标记）；② 若仍被拦：**系统设置 → 隐私与安全性 → "仍要打开"**（macOS 15 起 Apple 移除了 ⌃点按→"打开"的绕过，老系统仍可用）。提示原文是「"AmayuiCN" 无法打开，因为 Apple 无法检查其是否包含恶意软件」——说明里**逐字**给出这句，让玩家认得出。
-* **`.icns` 怎么来**：源图 `assets/icon/icon.png`（1024²，与 RC 用**同一张**）→ `iconutil --convert icns AppIcon.iconset`（需要 mac）。**win 上也能产出**：`.icns` 就是 `'icns'` 头 + 若干 PNG 块（`ic07`128 / `ic08`256 / `ic09`512 / `ic10`1024 / `ic11`32@2x / `ic12`64 / `ic13`256@2x / `ic14`512@2x），PNG 载荷自 10.7 起被接受 ⇒ 用 `tools/lib/icns.mjs`（几十行）在 win 上直接写出来，与 RC 的 `.ico` 共用一条源图流水线。**推荐后者**（打包机不需要 mac）。
+* **`.icns` 怎么来**：源图 = 仓库里的 `apps/emulator-lift/assets/win/amayui.ico`（与 RC 同一张）。实测该 `.ico` 的 15 个条目**全是 DIB/BMP、没有 PNG 载荷**，最大只有 256×256 ⇒ 不能"读 PNG 块"。打包链用纯 node 的 `tools/lib/icns.mjs`：解 256 的 DIB（BGRA、自下而上）→ 编码 PNG → 下采样 128/64/32 → 写 `ic08`256 / `ic13`256 / `ic07`128 / `ic12`64 / `ic11`32；**只写有真源的尺寸，不放大到 512/1024**。将来拿到 1024×1024 透明源图再加 `ic09`/`ic10`/`ic14`（同一函数）。
 * **资源目录同构**：资源根见上面的 `distRoot()` 规则（win = exe 目录；mac = `.app` 的父目录）。⇒ 两平台的 `fonts/` `resources/` `amayui.json` **逐项同构**，`exeDirOf(argv[0])`（`aot_main.cpp:60-65`）仍是 win 的直接来源；mac 只多一步"从 `Contents/MacOS` 上溯三层"。⛔ 不把数据塞进 `Contents/Resources/`（会让两平台分叉）。
 
 ---
@@ -205,23 +210,23 @@ AmayuiCN-v<X.Y>-macos-arm64/            ← 分发根（zip 解开后就是这�
 | | `tools/release.mjs`（现有） | 新的 `tools/package.mjs` |
 |---|---|---|
 | 输入 | `data/translations/patch.json` 的 keys + 基线（`gameInstall`）+ 入库 AGF/AGERC/字体（`tools/release.md:19-29`） | `apps/emulator-lift/out/` 的**二进制与 DLL 闭包** + 同一批翻译件 + 图标/plist |
-| 输出 | `dist/install/`（测试树）与 `dist/patch/<ver>.zip`（**补丁包**，`release/README.md:22`） | `dist/emulator/<ver>/AmayuiCN-…-win64.zip` 与 `…-macos-arm64.app.zip` |
+| 输出 | `dist/install/`（测试树）与 `dist/patch/<ver>.zip`（**补丁包**，`release/README.md:22`） | `dist/release/<ver>/<platform>/AmayuiCN-…` 与 `dist/release/<ver>/AmayuiCN-…-<platform>.zip`（**发行包**） |
 | 不变量 | 与 `patch.json` 键集一致、`resultSha` 逐支复核、CHANGELOG 版本节 ⇒ zip 名（`tools/release.md:98-100`） | 二进制/DLL 闭包完整、无 `*.pdb`/`*.lib`、RC/VERSIONINFO/plist 的版本三处同源、`manifest.json` 的 sha 与文件一致 |
 
 **为什么不在 `release.mjs` 里加一个 `--binary` 档**：① 它的模型（`tools/lib/release.mjs`）以"变更集"为中心，硬不变量是**译文完整性**；二进制包关心的是**链接闭包**（`build.ninja:1875` 的 `LINK_LIBRARIES` 派生 DLL 名单）与**产物签名**，两套判据混在一个 `describe` 里会互相污染；② 输出形态不同（补丁包无目录树、`.app` 是有结构的 bundle）；③ `pnpm tools` 的域是"一个域一件事"（`release` = 翻译补丁）。
-**共用**：`tools/lib/zip.mjs`（确定性 zip：固定时间戳/条目序/无 `generatedAt`）、`release/CHANGELOG.md` 的版本解析（`changelogVersion`）、以及"缺件就退出码 1 且一个文件都不落"的写法。⚠ `dist/` 下分目录（`dist/patch/` vs `dist/emulator/`），互不覆盖；`package.mjs` **只读** `out/`，⛔ 不构建。
+**共用**：`tools/lib/zip.mjs`（确定性 zip：固定时间戳/条目序/无 `generatedAt`）、`release/CHANGELOG.md` 的版本解析（`changelogVersion`）、以及"缺件就退出码 1 且一个文件都不落"的写法。⚠ `dist/` 下分目录（`dist/patch/` vs `dist/release/`），互不覆盖；`package.mjs` **只读** `out/`，⛔ 不构建。
 
 ---
 
 ## 7. 未决问题（要用户裁决）
 
 1. **执行源 PE 的再分发**（§1 #2）：包必须带 1,746,944 B 的拆壳 `AGE.EXE`，那是游戏代码。要么接受随包（体积+版权口径），要么先做"首启解壳"（新单，且要动 §12.5 的 pin 口径）。
-2. **win 是否随包 VC 运行库**：`VCRUNTIME140.dll` / `MSVCP140.dll`（exe 字节里可见导入）。随包 = 解压即用但多两份 MS 的再分发条款；不随包 = 要求玩家装 vc_redist（多一步、且"126"这种报错玩家看不懂）。
+2. **win 是否随包 VC 运行库** —— **已裁决（2026-12-03）**：v1 **不随包**，打包只 warn（玩家需装 vc_redist；"126"这类报错写进安装说明）。
 3. **图标版权**：源图从哪来（自绘 / 从 `AGE.EXE` 的 `RT_GROUP_ICON` 提取）。提取 = 用游戏美术资产，需要口径。★ RC agent 与 `.icns` 必须用**同一张**源图。
-4. **mac 是否出 x64 / universal**：本设计给"只出 arm64、Intel 另发一个 x64 app"；若要 universal，请确认能接受 ×2 构建 + 全量 `lipo`。
+4. **mac 是否出 x64 / universal** —— **已裁决（2026-12-03）**：**只出宿主架构**（本机 = `macos-arm64`），Intel 另发同一个 x64 `.app`，⛔ 不做 universal。
 5. **设置界面**：本设计选"主程序内嵌、配置缺失时弹 SDL 原生对话框"；若要独立 `amayui-settings`，请说（多一个 target/图标/签名）。
-6. **AGERC 与 `SYS4INI.BIN` 的版本口径**（§5）：v1 不 bundle AGERC（主菜单日文）可接受吗？还是必须先做版本检测/限版本分发？
-7. **`CFBundleIdentifier` / 产品名**（`dev.amayui.cn.emulator` / `AmayuiCN`）与 win exe 文件名（`AGE-CN.exe`）——这两个名字会写进 plist / VERSIONINFO / README，定了就不再改。
+6. **AGERC 与 `SYS4INI.BIN` 的版本口径**（§5）—— **已裁决（2026-12-03）**：v1 **不 bundle AGERC**（主菜单日文），版本检测 / 限版本分发留作后续项。
+7. **`CFBundleIdentifier` / 产品名**（`dev.amayui.cn.emulator` / `AmayuiCN`）与 win exe 文件名（`AGE-CN.exe`）—— **已裁决（2026-12-03）**：按这三个值落地；mac 主可执行名 = `AGE-CN`。定了就不再改。
 8. **`appdata` 缺省**（**已裁决 2026-12-02**）：发行版**必填**，⛔ 不支持 `install`；缺/无效 ⇒ **`<distRoot>/AppData`**（二进制旁边，缺目录就建、建不了 exit 2）。`system`（与真机存档互通）仍待实现，作为设置界面里的可选项。
 
 ---

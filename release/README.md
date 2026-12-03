@@ -20,6 +20,7 @@
 | `release/安装说明.md` | ✅ | **随包发给玩家的安装步骤**（逐字迁自旧仓 `patch/README-测试版说明.md`） |
 | `corpus/assets/ui-agf/` | ✅ | **进包的 AGF 字节（入库件）**：v1.14 发布包里那 10 张，原样固化；`release` 默认用它（§5.1） |
 | `dist/patch/<版本>.zip` | ❌ | 打出来的包（`BIN/` `AGF/` `AGERC.DLL` 字体 两份文本），**一个 zip**；旁边落一份同名 `.manifest.json`（每一件指回真源） |
+| `dist/release/<版本>/` | ❌ | **发行包**（mac `.app` / win zip 的分发根 + 同名 zip）；由 `pnpm tools package build --write` 生成，见 `tools/package.md` |
 | `dist/install/` | ❌ | **测试安装树**（旧仓 `install/` 的等价物：同一批字节 + 游戏本体，ALF 走硬链接） |
 
 ★ **名字为什么不叫 `patch/`**：`pnpm tools patch` 与 `data/translations/patch.json` 已经占用了 "patch" 这个词，

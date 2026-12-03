@@ -27,10 +27,12 @@ export function crc32(buf) {
 }
 
 /**
- * @param {Array<{name:string, data:Buffer}>} entries
+ * @param {Array<{name:string, data:Buffer, mode?:number}>} entries
+ * @param {{unix?:boolean}} [opts] `unix:true` = 按 POSIX 权限位写中央目录（mac `.app` 需要可执行位）。
+ *   ⛔ 缺省 `false`：现存调用（`release pack` / win zip）的字节行为**逐字节不变**。
  * @returns {Buffer}
  */
-export function buildZip(entries) {
+export function buildZip(entries, { unix = false } = {}) {
   const locals = [];
   const centrals = [];
   let offset = 0;
@@ -59,7 +61,9 @@ export function buildZip(entries) {
 
     const central = Buffer.alloc(46 + nameBuf.length);
     central.writeUInt32LE(0x02014b50, 0);
-    central.writeUInt16LE(20, 4);
+    // version made by：低字节 = zip 版本，高字节 = 宿主 OS。3 = Unix，0 = FAT。
+    //   ★ 只有 mac 包传 unix:true；其余保持 20（FAT），现有 zip 的字节完全不变。
+    central.writeUInt16LE(unix ? 0x031e : 20, 4);
     central.writeUInt16LE(20, 6);
     central.writeUInt16LE(0x0800, 8);
     central.writeUInt16LE(method, 10);
@@ -73,7 +77,10 @@ export function buildZip(entries) {
     central.writeUInt16LE(0, 32);
     central.writeUInt16LE(0, 34);
     central.writeUInt16LE(0, 36);
-    central.writeUInt32LE(0o644 << 16, 38);
+    // external attributes：高 16 位是 POSIX st_mode（含文件类型位 0o100000），低 16 位是 DOS 属性。
+    //   ★ 模式必须来自调用方的**固定表**，不许用 `fs.stat().mode`（umask / 平台会让字节漂）。
+    const mode = unix ? ((e.mode ?? 0o644) | 0o100000) : 0o644;
+    central.writeUInt32LE((mode << 16) >>> 0, 38);
     central.writeUInt32LE(offset, 42);
     nameBuf.copy(central, 46);
     centrals.push(central);
@@ -93,8 +100,18 @@ export function buildZip(entries) {
   return Buffer.concat([...locals, centralBuf, eocd]);
 }
 
-/** @returns {Map<string, Buffer>} 文件名 → 内容 */
-export function readZip(buf) {
+/**
+ * 读中央目录，**保留权限位**（`readZip` 只给名字 → 内容；守卫要断言执行位就需要这一份）。
+ *
+ * `mode` 是 POSIX 权限位（已剥掉文件类型位，例如 `0o755`）；`fileType` 是 `0o100000`（普通文件）。
+ * 非 Unix 宿主写出来的 zip（`version made by` 高字节 = 0）`mode` 也按中央目录里写的那样报出来
+ * （缺省 0o644），调用方自己决定要不要信它。
+ *
+ * @returns {Array<{name:string, data:Buffer, method:number, crc:number,
+ *   compressedSize:number, size:number, versionMadeBy:number, madeByOs:number,
+ *   externalAttrs:number, mode:number, fileType:number}>}
+ */
+export function readZipEntries(buf) {
   let eocd = -1;
   const min = Math.max(0, buf.length - 22 - 0xffff);
   for (let i = buf.length - 22; i >= min; i -= 1) {
@@ -106,22 +123,46 @@ export function readZip(buf) {
   if (eocd < 0) throw new Error('不是有效的 zip：找不到 EOCD');
   const count = buf.readUInt16LE(eocd + 10);
   let off = buf.readUInt32LE(eocd + 16);
-  const out = new Map();
+  const out = [];
   for (let n = 0; n < count; n += 1) {
     if (buf.readUInt32LE(off) !== 0x02014b50) throw new Error('zip 中央目录损坏');
+    const versionMadeBy = buf.readUInt16LE(off + 4);
     const method = buf.readUInt16LE(off + 10);
+    const crc = buf.readUInt32LE(off + 16);
     const compSize = buf.readUInt32LE(off + 20);
+    const size = buf.readUInt32LE(off + 24);
     const nameLen = buf.readUInt16LE(off + 28);
     const extraLen = buf.readUInt16LE(off + 30);
     const commentLen = buf.readUInt16LE(off + 32);
+    const externalAttrs = buf.readUInt32LE(off + 38);
     const localOff = buf.readUInt32LE(off + 42);
     const name = buf.subarray(off + 46, off + 46 + nameLen).toString('utf8');
     const lNameLen = buf.readUInt16LE(localOff + 26);
     const lExtraLen = buf.readUInt16LE(localOff + 28);
     const dataStart = localOff + 30 + lNameLen + lExtraLen;
     const raw = buf.subarray(dataStart, dataStart + compSize);
-    out.set(name, method === 8 ? inflateRawSync(raw) : Buffer.from(raw));
+    const stMode = externalAttrs >>> 16;
+    out.push({
+      name,
+      data: method === 8 ? inflateRawSync(raw) : Buffer.from(raw),
+      method,
+      crc,
+      compressedSize: compSize,
+      size,
+      versionMadeBy,
+      madeByOs: versionMadeBy >>> 8,
+      externalAttrs,
+      mode: stMode & 0o7777,
+      fileType: stMode & 0o170000,
+    });
     off += 46 + nameLen + extraLen + commentLen;
   }
+  return out;
+}
+
+/** @returns {Map<string, Buffer>} 文件名 → 内容 */
+export function readZip(buf) {
+  const out = new Map();
+  for (const e of readZipEntries(buf)) out.set(e.name, e.data);
   return out;
 }

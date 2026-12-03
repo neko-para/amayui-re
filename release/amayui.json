@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "_readme": [
+    "AmayuiCN 的本地配置（UTF-8 严格 JSON）。以 _ 开头的键会被忽略。",
+    "game_dir：游戏安装目录（含 AGE.EXE / SYS4INI.BIN）。留空则首次启动弹设置界面。",
+    "exe：执行源 PE，相对本文件所在目录解析；默认 resources/age/AGE.EXE。",
+    "bundle_dir：随包汉化资源目录，默认 resources。",
+    "appdata：{\"mode\":\"custom\",\"path\":\"AppData\"} 表示存档/设置写在本目录的 AppData/ 下；",
+    "appdata.mode 目前只支持 \"custom\"（\"system\" 与真机存档互通尚未实现，发行版不支持 install 档）。",
+    "present：\"window\"；audio：{\"mode\":\"sdl\",\"sound\":true}；font.face：主字体（相对本文件）。"
+  ],
+  "game_dir": "",
+  "exe": "resources/age/AGE.EXE",
+  "bundle_dir": "resources",
+  "appdata": {
+    "mode": "custom",
+    "path": "AppData"
+  },
+  "present": "window",
+  "audio": {
+    "mode": "sdl",
+    "sound": true
+  },
+  "font": {
+    "face": "fonts/Amayui-CN_cnjp.ttf"
+  }
+}
