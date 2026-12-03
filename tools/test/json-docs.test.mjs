@@ -50,6 +50,9 @@ const SKIP_DIRS = new Set([
   'tmp',
   '.cache',
   '.vscode',
+  // 本机体验存档 / 运行时 AppData（用户 2026-12-03 从 `.tmp` 迁到这里，避免被错误清理）：
+  // 里面的 JSON 是**这台机器**的运行期产物，不是本仓自有结构化数据 ⇒ 不要求同名说明书。
+  '.appdata',
   // 第三方依赖树（vcpkg submodule）：里面的 JSON 不属于本仓自有结构化数据。
   'vcpkg',
 ]);
