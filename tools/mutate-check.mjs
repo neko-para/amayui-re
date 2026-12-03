@@ -5192,6 +5192,61 @@ const MUTATIONS = [
       'AOT 块边界重新调用 presenter_.pumpHostEvents() ⇒ 宿主事件又由块边界驱动（关窗 / 输入上界退回每 4096 条）⇒ ' +
       '`aot-boundary-shape/no-host-semantics` 的禁用词扫描红（只扫代码 token，注释不算）',
   },
+  // ── winmm 定时器服务（设计 v2 §1.3 / §1.4 / §7.2 的 P1；2026-12-03）────────────────────────
+  //   ★ 三条各钉一类**静默**失效（服务在 P1 没有产品调用者，所以判据全在 `winmm_timer.cpp` /
+  //     `winmm_stop_bound.cpp` 的具名断言上）：
+  //     ① `TIME_KILL_SYNCHRONOUS` 的等待被删 ⇒ kill 早于回调返回（事件顺序红）；
+  //     ② kill 的上界退化成"立即到期" ⇒ `kill-timeout` 的**耗时下界**红（12 / 计数仍会过 ⇒
+  //        只断"返回 12"是不够的，这条变异正是那条下界的理由）；
+  //     ③ `stop()` 的有界等待改成无界 ⇒ 子进程挂住、看门狗 5 s 后以 7 退出 ⇒ 父进程的
+  //        `==6` 断言红（⛔ 不是让 CTest 等到超时 —— 那会被记成"不可判定"）。
+  {
+    file: 'apps/emulator-lift/src/runtime/winmm_timers.cpp',
+    from: '    return waitRunningCallbackLocked(lock, id);',
+    to: '    return kMmsyserrNoError;  // [变异] 删掉 TIME_KILL_SYNCHRONOUS 的等待（kill 立即返回）',
+    guard: 'ctest:winmm-timer-service',
+    ctest: 'winmm-timer-service',
+    buildDir: 'apps/emulator-lift/out',
+    buildTarget: 'lift-winmm-timer-service',
+    what:
+      '`TIME_KILL_SYNCHRONOUS(0x100)` 的 kill 不再等回调返回（直接返回 0）⇒ ' +
+      '`winmm-timer-service/kill-synchronous` 的 `!returned_early` 与事件顺序 ' +
+      '`enter → exit → kill-return` 同时红（kill 早于回调返回）',
+  },
+  {
+    file: 'apps/emulator-lift/src/runtime/winmm_timers.cpp',
+    from:
+      '    const auto deadline =\n' +
+      '        std::chrono::steady_clock::now() + std::chrono::milliseconds(options_.kill_wait_ms);',
+    to: '    const auto deadline = std::chrono::steady_clock::now();  // [变异] 上界 = 0（不等回调）',
+    guard: 'ctest:winmm-timer-service',
+    ctest: 'winmm-timer-service',
+    buildDir: 'apps/emulator-lift/out',
+    buildTarget: 'lift-winmm-timer-service',
+    what:
+      'kill 的等待上界退化成 0（等价 `wait_for(0)`）⇒ 阻塞的回调还没返回就超时 ⇒ ' +
+      '`winmm-timer-service/kill-timeout` 的 `elapsed_ms >= kill_wait_ms/2` 下界红' +
+      '（返回 12 / `killTimeouts()==1` 仍会过 ⇒ 这条变异证明"真的等满了上界"）',
+  },
+  {
+    file: 'apps/emulator-lift/src/runtime/winmm_timers.cpp',
+    from:
+      '    if (!cv_.wait_for(lock, std::chrono::milliseconds(bound_ms),\n' +
+      '                      [this] { return thread_done_; })) {\n' +
+      '        printStopTimeoutDiagLocked(bound_ms);\n' +
+      '        std::_Exit(6);  // 设计 §1.6：6 = winmm 停机超时\n' +
+      '    }',
+    to:
+      '    (void)bound_ms;  // [变异] 无界等待：删掉 stop() 的 join 上界\n' +
+      '    cv_.wait(lock, [this] { return thread_done_; });',
+    guard: 'ctest:winmm-stop-bound',
+    ctest: 'winmm-stop-bound',
+    buildDir: 'apps/emulator-lift/out',
+    buildTarget: 'lift-winmm-stop-bound',
+    what:
+      '`stop()` 的有界等待改成无界 ⇒ 回调永久的子进程挂死；子进程的测试侧看门狗 5 s 后 ' +
+      '`std::_Exit(7)` ⇒ `winmm-stop-bound` 父进程的"子进程退出码 == 6"断言红（拿到 7）',
+  },
 ];
 
 let mutationRunSeq = 0;

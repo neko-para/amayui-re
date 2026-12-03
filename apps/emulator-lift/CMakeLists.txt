@@ -290,7 +290,12 @@ add_library(emulator-lift-runtime STATIC
     src/shims/mf_video.cpp
     # ★ M4 起步：DirectShow / AMultiMediaStream 形状层（CoCreateInstance 不再 loud trap）
     src/shims/quartz_video.cpp
-    src/shims/kernel32_bootstrap.cpp)
+    src/shims/kernel32_bootstrap.cpp
+    # ★ winmm 定时器服务（设计 v2 §1.3 / §1.4；P1）。表 / id 发号 / kill 同步 / 有界 stop +
+    #   `WinmmRunner` 接口。★ P1 **没有产品调用者**：`X86::winmm` 仍空、`kernel32_time.cpp` 仍走
+    #   旧协作式 `ShimState::timers` ⇒ 本 TU 目前只被 `tests/winmm_timer.cpp` /
+    #   `tests/winmm_stop_bound.cpp` 链（接服务是 P4）。
+    src/runtime/winmm_timers.cpp)
 target_include_directories(emulator-lift-runtime PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(emulator-lift-runtime
     PUBLIC SDL3::SDL3 emulator-lift-core
@@ -3879,6 +3884,31 @@ if(LIFT_BUILD_TESTS)
     add_executable(lift-winmm-host-ui-gate tests/winmm_gate.cpp)
     target_link_libraries(lift-winmm-host-ui-gate PRIVATE emulator-lift-runtime)
     add_test(NAME winmm-host-ui-gate COMMAND lift-winmm-host-ui-gate)
+
+    # ---- winmm 定时器服务（设计 v2 §1.3/§1.4/§7.2 的 P1；`REQ-01M8VEKNFFZZVD3T683E6Z495D`）----
+    # ★ 判据（红了意味着什么）：
+    #   · `winmm-timer-service`：oneshot 只触发一次且参数是登记那一组；periodic 在 Running 中被
+    #     kill 后不续约；`TIME_KILL_SYNCHRONOUS` 的 kill 晚于回调返回、不带的可以早于；回调内
+    #     **同步** self-kill 不自锁；kill 等回调超时 ⇒ 12 + `killTimeouts()`（真的有上界）；未知
+    #     id ⇒ 11；回调里 setEvent/killEvent 不自锁；未 configure ⇒ 0；`stop()` / `reset()` 幂等。
+    #   · `winmm-stop-bound`：**子进程**里 FakeRunner 永久阻塞 + `stop_join_ms=50` ⇒ `stop()` 必须
+    #     `std::_Exit(6)`；父进程用 `runChild` 的 timeout 兜底并断言退出码 == 6。
+    # ★ **在 `if(LIFT_BUILD_TESTS)` 内**（OFF 档 = 只构建产品，用户的 out-user 就是这一档）；
+    #   `cmakeTestTier()` 把这个唯一条件 if 当透明 ⇒ 两条仍是 **pure** 档（`AGENTS.md` §12.4）。
+    # ★ 零资产：不碰 GPU / 安装树 / LFS；`winmm-stop-bound` 只 spawn **本可执行文件自己**。
+    # ★ 变异（`tools/mutate-check.mjs` 末尾三条）：
+    #   ① 删掉 `kill_synchronous` 的等待 ⇒ `kill-synchronous` 的事件顺序红；
+    #   ② 把 kill 的等待上界改成"立即到期" ⇒ `kill-timeout` 的 `elapsed_ms` 下界红；
+    #   ③ 把 `stop()` 的有界等待改成无界 ⇒ `winmm-stop-bound` 的子进程退出码 != 6（看门狗 7）。
+    add_executable(lift-winmm-timer-service tests/winmm_timer.cpp)
+    target_link_libraries(lift-winmm-timer-service PRIVATE emulator-lift-runtime)
+    add_test(NAME winmm-timer-service COMMAND lift-winmm-timer-service)
+
+    add_executable(lift-winmm-stop-bound tests/winmm_stop_bound.cpp)
+    target_link_libraries(lift-winmm-stop-bound PRIVATE emulator-lift-runtime lift-test-support)
+    # ★ 把"本 exe 自己"作为 argv[1] 传进去：测试用 `runChild`（`tests/support/subprocess.h`）
+    #   起子进程，⛔ 不用 `std::system`（win32 上 cmd.exe 的退出码透传 / 非 ASCII 路径都不可靠）。
+    add_test(NAME winmm-stop-bound COMMAND lift-winmm-stop-bound "$<TARGET_FILE:lift-winmm-stop-bound>")
 endif()
 
 # =====================================================================================
