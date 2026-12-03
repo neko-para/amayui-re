@@ -13,6 +13,8 @@
 //     ④ 主栈与 feeder 栈不重叠，且 feeder 栈底与主栈顶之间**保留 1 MiB 间隔**；
 //     ⑤ heap 与主镜像 / AGERC 的 ImageBase / VirtualAlloc bump 窗 / arena 都不相交；
 //     ⑥ 桩页不占真机的 KUSER_SHARED_DATA（0x7FFE0000），且不越过真机不可访问的 0x7FFF0000。
+//     ⑦（P2）winmm 第二上下文的 TEB / TLS / 1 MiB 栈与所有既有区间两两不相交（`winmm-disjoint`）；
+//     ⑧（P2）winmm 栈与主栈 / feeder 栈各 ≥ 1 MiB 间隔（`winmm-stack-gap`）。
 //   ⇒ 只把 `arena_size` 调大而**不搬** fallback base、或把它改回 arena 里 ⇒ ② 当场红。
 //   ⛔ 不断言"容量够用"或"某个地址等于多少"：那些是读数，会随场景变（`AGENTS.md` §10 的文档纪律；
 //      判据只允许是"变了就是 bug 且变了是静默的"那种关系）。
@@ -22,6 +24,7 @@
 //   ⛔ 不把引擎的随机窗 `0x30..0x4D` 写成"禁区 / 保留区"：那是真机自由区，本布局不为它让路。
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <vector>
 
 #include "check.h"
@@ -72,6 +75,11 @@ std::vector<Region> regionsOf(const GuestLayout& l) {
     add("argv-block", l.argv_block, 0x1000u);
     add("shim-page", l.shim_page, static_cast<std::uint64_t>(l.shim_slots) * 4u);
     add("feeder-teb", l.feeder_teb, 0x1000u);
+    // ★ P2：winmm 第二 guest 上下文的三页（TEB / TLS 数组 / 1 MiB 栈）。地址真源 = `image.h`。
+    add("winmm-teb", l.winmm_teb, 0x1000u);
+    add("winmm-tls-array", l.winmm_tls_array, 0x1000u);
+    add("winmm-stack",
+        static_cast<std::uint64_t>(l.winmm_stack_top) - l.winmm_stack_size, l.winmm_stack_size);
     return out;
 }
 
@@ -207,6 +215,83 @@ void caseShimPage() {
     LIFT_CHECK(end > begin);
 }
 
+// ⑦ winmm 第二 guest 上下文的 TEB / TLS / 1 MiB 栈（`image.h` 的 `winmm_*`，P2）：
+//    与**所有**既有命名区间两两不相交；begin/end 用 `uint64` 算 ⇒ 不倒扣 / 不回绕。
+//    ★ 这是变异 `winmm-layout` 的具名判据：把 `winmm_stack_top` 挪进主栈 ⇒ 这里点名"与主栈重叠"。
+//    ⛔ 不断言"某个地址等于多少"（那是读数）。
+void caseWinmmDisjoint() {
+    lift_test::g_current_case = "region-layout/winmm-disjoint";
+    const GuestLayout l;
+    const std::vector<Region> regions = regionsOf(l);
+    std::size_t winmm_regions = 0;
+    for (std::size_t i = 0; i < regions.size(); ++i) {
+        const Region& a = regions[i];
+        if (std::strncmp(a.name, "winmm-", 6) != 0) continue;  // 只看本用例新增的三条
+        ++winmm_regions;
+        std::printf("region-layout: %-14s [0x%08llX,0x%08llX)  %llu B\n", a.name,
+                    static_cast<unsigned long long>(a.begin), static_cast<unsigned long long>(a.end),
+                    static_cast<unsigned long long>(a.end - a.begin));
+        LIFT_CHECK(a.end > a.begin);            // 非空 / 不倒扣
+        LIFT_CHECK(a.end <= 0x100000000ull);    // 不越出 4 GiB guest 空间
+        for (std::size_t j = 0; j < regions.size(); ++j) {
+            if (i == j) continue;
+            const Region& b = regions[j];
+            const bool overlap = a.begin < b.end && b.begin < a.end;
+            if (overlap) {
+                failf(__FILE__, __LINE__,
+                      "winmm 区间重叠：%s [0x%08llX,0x%08llX) ∩ %s [0x%08llX,0x%08llX)", a.name,
+                      static_cast<unsigned long long>(a.begin), static_cast<unsigned long long>(a.end),
+                      b.name, static_cast<unsigned long long>(b.begin),
+                      static_cast<unsigned long long>(b.end));
+            }
+            LIFT_CHECK(!overlap);
+        }
+    }
+    LIFT_CHECK(winmm_regions == 3);  // 三条都在 regionsOf 里（漏一条 ⇒ 这里也红）
+}
+
+// ⑧ winmm 栈与主栈 / feeder 栈各保留 ≥ 1 MiB 间隔（方向不写死；重叠由 ② / ⑦ 报）。
+void caseWinmmStackGap() {
+    lift_test::g_current_case = "region-layout/winmm-stack-gap";
+    const GuestLayout l;
+    auto gapOf = [](std::uint64_t a_bottom, std::uint64_t a_top, std::uint64_t b_bottom,
+                    std::uint64_t b_top) {
+        if (b_bottom >= a_top) return b_bottom - a_top;  // b 在上
+        if (a_bottom >= b_top) return a_bottom - b_top;  // b 在下
+        return 0ull;                                     // 重叠 ⇒ 0（② / ⑦ 也会红）
+    };
+    const std::uint64_t main_bottom =
+        static_cast<std::uint64_t>(l.stack_top) - l.stack_size - l.stack_guard;
+    const std::uint64_t main_top = l.stack_top;
+    const std::uint64_t feeder_bottom =
+        static_cast<std::uint64_t>(l.feeder_stack_top) - l.feeder_stack_size;
+    const std::uint64_t feeder_top = l.feeder_stack_top;
+    const std::uint64_t winmm_bottom =
+        static_cast<std::uint64_t>(l.winmm_stack_top) - l.winmm_stack_size;
+    const std::uint64_t winmm_top = l.winmm_stack_top;
+    const std::uint64_t gap_main = gapOf(winmm_bottom, winmm_top, main_bottom, main_top);
+    const std::uint64_t gap_feeder = gapOf(winmm_bottom, winmm_top, feeder_bottom, feeder_top);
+    std::printf("region-layout: winmm 栈 [0x%08llX,0x%08llX] ⇒ 距主栈 %llu B / 距 feeder 栈 %llu B"
+                "（要求各 ≥ %llu B）\n",
+                static_cast<unsigned long long>(winmm_bottom),
+                static_cast<unsigned long long>(winmm_top),
+                static_cast<unsigned long long>(gap_main),
+                static_cast<unsigned long long>(gap_feeder),
+                static_cast<unsigned long long>(kFeederStackGap));
+    if (gap_main < kFeederStackGap) {
+        failf(__FILE__, __LINE__, "winmm 栈与主栈的间隔只有 %llu B（要求 ≥ %llu B）",
+              static_cast<unsigned long long>(gap_main),
+              static_cast<unsigned long long>(kFeederStackGap));
+    }
+    if (gap_feeder < kFeederStackGap) {
+        failf(__FILE__, __LINE__, "winmm 栈与 feeder 栈的间隔只有 %llu B（要求 ≥ %llu B）",
+              static_cast<unsigned long long>(gap_feeder),
+              static_cast<unsigned long long>(kFeederStackGap));
+    }
+    LIFT_CHECK(gap_main >= kFeederStackGap);
+    LIFT_CHECK(gap_feeder >= kFeederStackGap);
+}
+
 }  // namespace
 
 int main() {
@@ -216,5 +301,7 @@ int main() {
     caseFeederStackGap();
     caseHeapSeparation();
     caseShimPage();
+    caseWinmmDisjoint();
+    caseWinmmStackGap();
     return lift_test::finish("region-layout");
 }

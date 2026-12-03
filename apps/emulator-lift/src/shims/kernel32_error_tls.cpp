@@ -42,7 +42,9 @@ namespace {
 // TEB 里 TLS 数组指针的偏移（Win32 x86 TEB: ThreadLocalStoragePointer @ 0x2C）
 constexpr std::uint32_t kTebTlsArrayOff = 0x2Cu;
 constexpr std::uint32_t kTlsSlots = 64u;         // 槽 0 保留 ⇒ 可分配 63 个，与 Windows 同
-constexpr std::uint32_t kTlsBookOff = 0x100u;    // 数组页余量：魔数 + 位图（本文件独占）
+constexpr std::uint32_t kTlsBookOff = 0x100u;    // 数组页余量：魔数 + 位图。★ P2 起装配后的进程把
+                                                 //   "数组页 + 本偏移"记进 `ProcessState::tls_bitmap_ea`（位图进程级）；
+                                                 //   没有 proc 的旧夹具仍按 `array_ea + 本偏移` 落位。
 constexpr std::uint32_t kTlsBookMagic = 0x544C5342u;  // 'TLSB'
 constexpr std::uint32_t kErrInvalidParameter = 87u;
 constexpr std::uint32_t kErrNoSystemResources = 1450u;
@@ -65,8 +67,17 @@ std::uint32_t tlsArrayEa(X86& cpu, const char* api) {
 }
 
 // 返回位图 DWORD 的 guest 地址（首次使用时写入魔数并把位图清零）
+//
+// ★ P2（winmm 设计 v2 §2.5）：位图是**进程级**的（槽位表属于进程，不跟着某个线程的数组页走）。
+//   装配后的宿主在 `Machine::prepare` / `AotHost::prepare` 把 `ProcessState::tls_bitmap_ea`
+//   设成"主 TLS 数组页 + kTlsBookOff"；winmm 的第二 TLS 数组只放**值**。
+//   没有 `proc` / 未装配（`tls_bitmap_ea == 0`）的旧夹具回落到"跟着数组页走"的旧口径
+//   （`array_ea + kTlsBookOff`）⇒ 纯夹具读数逐位不变。
 std::uint32_t tlsBitmapEa(X86& cpu, std::uint32_t array_ea, const char* api) {
-    const std::uint32_t magic_ea = array_ea + kTlsBookOff;
+    const ProcessStateView proc = processOf(cpu);
+    const std::uint32_t bitmap_ea =
+        proc.tls_bitmap_ea() != 0 ? proc.tls_bitmap_ea() : array_ea + kTlsBookOff;
+    const std::uint32_t magic_ea = bitmap_ea;
     if (cpu.mem->rd32(magic_ea) != kTlsBookMagic) {
         cpu.mem->wr32(magic_ea, kTlsBookMagic);
         cpu.mem->wr32(magic_ea + 4, 0);

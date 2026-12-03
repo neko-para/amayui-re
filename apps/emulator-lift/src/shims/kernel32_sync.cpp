@@ -1180,8 +1180,10 @@ void shimCreateThread(X86& cpu, ShimCall& call) {
         return;
     }
     auto* thread = new PseudoThread();
-    thread->id = cpu.shim.next_pseudo_thread_id;
-    cpu.shim.next_pseudo_thread_id += 4u;
+    // ★ P2：guest 可见 thread id 的**唯一发号器** = `ProcessState::allocGuestThreadId()`
+    //   （`CreateThread` / 音频 feeder / winmm 三条创建路径共用）；起点 0x1008、步进 4 不变
+    //   ⇒ trace 逐位相同。没有 `X86::proc` 的旧夹具回落到 `ShimState::next_pseudo_thread_id`。
+    thread->id = processOf(cpu).allocGuestThreadId();
     thread->start = start;
     thread->param = param;
     thread->suspend_count = (flags & kCreateSuspended) != 0 ? 1u : 0u;

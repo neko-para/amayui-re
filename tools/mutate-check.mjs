@@ -5247,6 +5247,47 @@ const MUTATIONS = [
       '`stop()` 的有界等待改成无界 ⇒ 回调永久的子进程挂死；子进程的测试侧看门狗 5 s 后 ' +
       '`std::_Exit(7)` ⇒ `winmm-stop-bound` 父进程的"子进程退出码 == 6"断言红（拿到 7）',
   },
+  // ── winmm P2：`Clock` seqlock 快照（设计 v2 §2.7；2026-12-03）──────────────────────────────
+  //   ★ 代表"暂停区间没被结算"这一类错：`unfreeze()` 不把 `paused_100ns_` 加上本次冻结区间
+  //     ⇒ 冻结看起来生效、但解冻后 guest 时间**向前跳**了一整段暂停（存档时间戳 / 控制层 sample
+  //     都不对）。它是**静默**的：不崩、不报错，只是读数错。
+  //   ★ 守卫 `apps/emulator-lift/tests/clock_snapshot.cpp`（CTest `clock-snapshot`；pure / 顶层注册）。
+  {
+    file: 'apps/emulator-lift/src/runtime/clock.h',
+    from:
+      '        paused_100ns_.store(paused_100ns_.load(std::memory_order_relaxed) + elapsed,\n' +
+      '                            std::memory_order_relaxed);',
+    to:
+      '        // [变异] 不再累加暂停区间（解冻后 now100ns / pausedCommittedMs 不扣暂停）\n' +
+      '        (void)elapsed;',
+    guard: 'ctest:clock-snapshot',
+    ctest: 'clock-snapshot',
+    buildDir: 'apps/emulator-lift/out',
+    buildTarget: 'lift-clock-snapshot',
+    what:
+      '`unfreeze()` 不再把本次冻结区间累加进 `paused_100ns_` ⇒ `clock-snapshot/unfreeze-deducts-pause` 的 ' +
+      '`now100ns == 1.5s` / `pausedCommittedMs == 300` 两条当场红（解冻后时间把整段暂停算进去，' +
+      '且 committed 仍是 0）；`frozen-does-not-advance` 不受影响（它只读冻结中的一致快照）',
+  },
+  // ── winmm P2：`GuestLayout` 三页（设计 v2 §1.2 #5 / §7.2 的 `winmm-layout`；2026-12-03）───────
+  //   ★ 代表"新栈压到既有区间上"这一类错：winmm 的 1 MiB 栈一挪进主栈，两条执行流会互相踩栈
+  //     （P3 真跑回调时才炸，P2 的布局守卫是唯一能提前抓住它的地方）。
+  //   ★ 变异形态选"把 `winmm_stack_top` 挪进主栈 [0x0002F000,0x00130000)"，⛔ 不改断言强度：
+  //     `region-layout/winmm-disjoint` 会点名"winmm-stack ∩ stack"。
+  {
+    file: 'apps/emulator-lift/src/runtime/image.h',
+    from: '    std::uint32_t winmm_stack_top = 0x007F0000u;',
+    to: '    std::uint32_t winmm_stack_top = 0x00120000u;  // 变异：落进主栈 [0x0002F000,0x00130000)',
+    guard: 'ctest:region-layout',
+    ctest: 'region-layout',
+    buildDir: 'apps/emulator-lift/out',
+    buildTarget: 'lift-region-layout',
+    what:
+      '`winmm_stack_top` 从 0x007F0000 改成 0x00120000（栈 = [0x00020000,0x00120000)）⇒ 与主栈 ' +
+      '[0x0002F000,0x00130000) 重叠 ⇒ `region-layout/winmm-disjoint` 红（点名 winmm-stack ∩ stack），' +
+      '`region-layout/shape` 与 `-pairwise-disjoint` 不受影响之外的两条新用例 ' +
+      '`-winmm-stack-gap` 也会红（间隔变 0）',
+  },
 ];
 
 let mutationRunSeq = 0;

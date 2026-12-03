@@ -338,6 +338,10 @@ void Machine::wire() {
     cpu_.com = &com_;
     cpu_.fonts = &fonts_;
     cpu_.machine = this;  // ★ 宿主侧归属（销毁路径的可回收判据；见 machineOf）
+    // ★ 进程级标量（winmm 设计 v2 §1.2 #3）：`va_cursor/va_limit/发号/TLS 位图` 收归
+    //   `ProcessState`，主线程与（P3 的）第二 guest 上下文共享**同一份**。
+    //   没有 `proc` 的旧夹具仍走 `ShimState` 的 fallback（见 `processOf`）。
+    cpu_.proc = &proc_;
     // ★ 宿主服务视图（`runtime/host_services.h`）：`Machine` 自己就是那份接口的实现 ⇒
     //   shim 侧从 `hostOf(cpu)` 取 surfaces / presenter / gpuRaster / seh / decoder / 关窗策略。
     //   ⛔ 这里只接一个指针：访问器与 `Machine` 的成员访问器**同名同形** ⇒ 116 处 `m->xxx()` 不动。
@@ -457,7 +461,16 @@ bool Machine::loadAgercModule(const std::string& path, std::string* err) {
         addRange(static_cast<std::uint64_t>(layout_.feeder_stack_top) - layout_.feeder_stack_size,
                  layout_.feeder_stack_top);
     }
-    addRange(cpu_.shim.va_cursor, cpu_.shim.va_limit);
+    // ★ winmm 第二 guest 上下文的 TEB / TLS / 1 MiB 栈（winmm 设计 v2 §1.2 #5）也算已用区间：
+    //   P3 会在运行中提交它们 ⇒ AGERC 的基址不能落进去。★ 设计只写了 `AotHost`，`Machine` 也要，
+    //   否则解释器夹具的 AGERC 可能换到 winmm 栈上。
+    addRange(layout_.winmm_teb, static_cast<std::uint64_t>(layout_.winmm_teb) + 0x1000u);
+    addRange(layout_.winmm_tls_array, static_cast<std::uint64_t>(layout_.winmm_tls_array) + 0x1000u);
+    if (layout_.winmm_stack_size != 0) {
+        addRange(static_cast<std::uint64_t>(layout_.winmm_stack_top) - layout_.winmm_stack_size,
+                 layout_.winmm_stack_top);
+    }
+    addRange(proc_.va_cursor, proc_.va_limit);
     // 假模块句柄空间（kernel32_process.cpp 的 `0x7F000000 + 序号*64KiB`）：AGERC 的 base 不能落在
     // 里面，否则 `GetProcAddress` 的"句柄 → 模块"反查会与某个假句柄撞（同一个整数两种含义）。
     addRange(0x7F000000u, 0x7FF00000u);
@@ -544,10 +557,15 @@ bool Machine::prepare(std::uint32_t entry_override, std::string* err) {
     cpu_.shim.cmdline_ea = setup_.cmdline_ea;
     cpu_.shim.exe_path_ea = setup_.exe_path_ea;
     cpu_.shim.env_ea = setup_.env_ea;
-    cpu_.shim.va_cursor = 0x20000000u;
+    // ★ P2：进程级标量改由 `ProcessState` 承载（`ShimState` 那份只给没有 `proc` 的旧夹具当
+    //   fallback，产品路径不再读写它）。
+    proc_.va_cursor = 0x20000000u;
     // ★ bump 区的上界**贴着** arena 的基址：两者必须相邻而不相交（arena 自己整段 commit，
     //   落进它 = 与纹理像素抢同一段地址）。⇒ 上界直接取 `layout_.arena_base`，⛔ 不写字面量。
-    cpu_.shim.va_limit = layout_.arena_base;
+    proc_.va_limit = layout_.arena_base;
+    // ★ TLS 槽位位图是**进程级**的（设计 v2 §2.5）：装配期 = 主 TLS 数组页 + `kernel32_error_tls.cpp`
+    //   的 `kTlsBookOff(0x100)`。`winmm_tls_array` 只放值，位图不再跟着数组页走。
+    proc_.tls_bitmap_ea = layout_.tls_array_ea + 0x100u;
     return true;
 }
 

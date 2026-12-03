@@ -1031,8 +1031,10 @@ void shimRaiseException(X86& cpu, ShimCall& call) {
         cpu.stop_kind = HostStopKind::Trap;
         return;
     }
-    (void)host->seh().beginRaise(cpu, *cpu.mem, call.u32(0), call.u32(1), call.u32(2), call.u32(3),
-                                 cpu.esp(), call.ret_ea);
+    // ★ P2：SEH 状态机从 `sehOf(cpu)` 取（第二上下文自己的那一台优先；否则回落 `host->seh()`，
+    //   与改动前逐字等价）。见 runtime/x86.h 的 sehOf。
+    (void)sehOf(cpu).beginRaise(cpu, *cpu.mem, call.u32(0), call.u32(1), call.u32(2), call.u32(3),
+                                cpu.esp(), call.ret_ea);
     call.take_control = true;
     cpu.esp() += 4u + call.stdcall_bytes;
     cpu.eip = kSehDispatchEa;
@@ -1049,8 +1051,9 @@ void shimRtlUnwind(X86& cpu, ShimCall& call) {
         return;
     }
     // (TargetFrame, TargetIp, ExceptionRecord, ReturnValue)（stdcall 4 参，右到左压栈）
-    (void)host->seh().beginUnwind(cpu, *cpu.mem, call.u32(0), call.u32(1), call.u32(2), call.u32(3),
-                                  cpu.esp(), call.ret_ea);
+    // ★ P2：同 `RaiseException`，改走 `sehOf(cpu)`。
+    (void)sehOf(cpu).beginUnwind(cpu, *cpu.mem, call.u32(0), call.u32(1), call.u32(2), call.u32(3),
+                                 cpu.esp(), call.ret_ea);
     call.take_control = true;
     cpu.esp() += 4u + call.stdcall_bytes;
     cpu.eip = kSehDispatchEa;

@@ -13,6 +13,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -23,8 +24,10 @@
 #include "runtime/handles.h"
 #include "runtime/heap.h"
 #include "runtime/host_depth.h"  // I6：宿主 call 深度守卫的状态（`X86::host_call_depth`）
+#include "runtime/host_services.h"  // `sehOf(cpu)` 要从 `HostServices::seh()` 回落（P2 接缝）
 #include "runtime/insn.h"
 #include "runtime/memory.h"
+#include "runtime/process_state.h"  // 进程级标量（第二 guest 上下文共享；P2 接缝）
 #include "runtime/regs.h"
 #include "runtime/shims.h"
 
@@ -46,6 +49,10 @@ class CriticalSectionTable;
 class NativeOverrideTable;
 class NativeBlockTable;
 struct NativeOverride;
+// ★ P2 接缝（winmm 设计 v2 §2.8 #1）：第二 guest 上下文的每线程 SEH 状态机与定时器服务。
+//   这里只前置声明 —— `x86.h` 不拖 `seh.h` / `winmm_timers.h` 的整条 include 链。
+class Seh;
+class WinmmTimerService;
 
 // ★ SMC 钩子：`X86::writeMem` 在类定义之前，不能直接调 `BlockCache::noteWrite`（不完整类型）。
 //   `cache == nullptr` 时（测试里没装缓存）是 no-op。
@@ -142,12 +149,18 @@ struct TimerSavedRegs {
 };
 
 // shim 需要跨调用保存的**进程级**状态（⛔ 不要用 C++ 静态变量：一台机器一份）。
+// ★ 进程级标量（`va_cursor` / `va_limit` / 发号 / TLS 位图）在 P2 收归 `ProcessState`（见
+//   `runtime/process_state.h`）：装配后的宿主（`Machine` / `AotHost`）另有一份并经 `X86::proc`
+//   共享。**没有 proc 的旧夹具**仍用本结构里的三个旧字段 —— `processOf(cpu)` 的视图会把
+//   "有 proc / 没有 proc"统一成同一组读写入口（⛔ 不复制存储、⛔ 不删这些字段）。
 struct ShimState {
     std::uint32_t last_error = 0;        // GetLastError / SetLastError
     std::uint32_t process_id = 0x00001000u;
     std::uint32_t thread_id = 0x00001004u;
     // ★ 伪线程（SCOPE §1）：CreateThread 只发句柄、不执行 start routine。
     //   id 从 0x1008 起递增，保证 trace 确定且不同伪线程可区分。
+    //   ★ P2 起：装配后的进程走 `ProcessState::allocGuestThreadId()`（唯一发号器）；
+    //     这个字段**保留**为没有 `proc` 的旧夹具的 fallback 存储。
     std::uint32_t next_pseudo_thread_id = 0x00001008u;
     std::uint32_t process_handle = 0xFFFFFFFFu;   // 伪句柄
     std::uint32_t thread_handle = 0xFFFFFFFEu;
@@ -165,6 +178,9 @@ struct ShimState {
     std::uint32_t cmdline_ea = 0;                 // guest 里的命令行
     std::uint32_t exe_path_ea = 0;                // guest 里的 exe 全路径
     std::uint32_t env_ea = 0;                     // guest 里的环境块（UTF-16）
+    // ★ P2：这两个字段**保留**为没有 `X86::proc` 的旧夹具的 fallback 存储（产品路径改走
+    //   `ProcessState`，见 `processOf(cpu)`）。⛔ 不要删：`tests/region_layout` 以外的旧夹具 /
+    //   手工装配 `X86` 的用例仍靠它们拿 `VirtualAlloc` 的 bump 区。
     std::uint32_t va_cursor = 0;                  // VirtualAlloc 的 bump 指针
     std::uint32_t va_limit = 0;
     std::uint32_t exit_code = 0;
@@ -285,6 +301,25 @@ struct X86 {
     //   ★ 纯宿主指针：不进 guest 内存、不改 guest 布局 / 地址 / COM ABI。
     //   ★ 取用面只有一个：`hostOf(cpu)`（见本文件末尾）。
     HostServices* host = nullptr;
+
+    // =================================================================================
+    // ★ P2 接缝（winmm 设计 v2 §2.8 #1）：第二 guest 上下文必须先落在结构上。
+    //   `cpu_.winmm` 在 P2 **仍为 nullptr**（接服务是 P4）⇒ AOT 行为逐位不变。
+    // =================================================================================
+    // 进程级标量（`va_cursor/va_limit/thread id 发号/TLS 位图`）：装配后的宿主各拥有一份，
+    // 第二 `X86`（`winmm_cpu_ = *cpu_`）只共享同一个指针。见 `processOf(cpu)` 与
+    // `runtime/process_state.h`。nullptr ⇒ 回落 `ShimState` 的旧字段（旧夹具）。
+    ProcessState* proc = nullptr;
+    // 每线程 SEH 状态机（`Seh` 只存 EA/整数，可实例化多份）。nullptr ⇒ 回落 `hostOf(cpu)->seh()`
+    // （今天的行为）；见 `sehOf(cpu)`。winmm 的第二上下文在 P3 把自己的 `Seh` 接到这里。
+    Seh* seh = nullptr;
+    // winmm 定时器服务（非拥有；回调里再 `timeSetEvent/killEvent` 要回到同一张表）。
+    // ★ P2 **不接线**：这个字段只保证第二 `X86` 的拷贝能带上它（P4 才由 `AotHost` 设上）。
+    WinmmTimerService* winmm = nullptr;
+    // 这份 `X86` 是不是**主线程**（P3 的原子闸 / 宿主 UI 闸判据；P2 只落字段）。
+    // ★ 拷贝 `X86` 时会一起带走 —— `winmm_cpu_` 的装配方（P3）必须显式置 false；
+    //   `audio_cpu_ = *cpu_` 今天也会拷贝 true，但 P2 不消费这个字段 ⇒ 行为不变。
+    bool guest_thread_is_main = true;
 
     // ---- 最近执行过的指令（诊断用环形缓冲；停在 eip=0 这类地方时能看见"从哪来"）----
     // ★ 2026-11-14（阶段 B 复审判 P2-1）：24 → 64。原因不是"诊断想多看几条"，而是
@@ -475,5 +510,57 @@ private:
 //   ★ 没有 `activeMachine()` 式的兜底：`Machine::wire()` / `AotHost::init()` 是**唯一**的装配点，
 //     没装配就是 nullptr ⇒ 调用点必须显式处理（降级或响亮停，见各调用点）。
 inline HostServices* hostOf(const X86& cpu) { return cpu.host; }
+
+// 这台 cpu 的**进程级标量视图**（winmm 设计 v2 §1.2 #3 / §2.8 #3）：
+//   · 装配后的宿主（`Machine` / `AotHost`）在 `wire()` / `init()` 里设 `cpu.proc = &proc_`
+//     ⇒ 主线程与第二 guest 上下文（`winmm_cpu_ = *cpu_`，P3）共享**同一份** `ProcessState`；
+//   · 没有 `proc` 的旧夹具回落到 `ShimState` 的旧字段（`va_cursor` / `va_limit` /
+//     `next_pseudo_thread_id`），语义逐位不变。
+// ★ 为什么是**视图**而不是 `ProcessState&`：让任一侧继承另一侧都会使 `X86` 变成
+//   **非 standard-layout** ⇒ `lift_abi.cpp` 的 `offsetof(X86, fpu / fs_base / xmm / mxcsr / seg)`
+//   契约断言在 `-Winvalid-offsetof` 下构建红（布局是生成代码契约，见 `x87_layout.h`）。
+//   视图只有两个指针、⛔ 不复制存储 ⇒ 不会出现"两份 va_cursor 各自 bump"。
+// ⛔ 不要新增第二份 `va_cursor` / 发号器：两处各自 bump = 静默重叠地址 / id 撞号。
+class ProcessStateView {
+public:
+    explicit ProcessStateView(X86& cpu) : proc_(cpu.proc), shim_(&cpu.shim) {}
+
+    std::uint32_t& va_cursor() { return proc_ != nullptr ? proc_->va_cursor : shim_->va_cursor; }
+    std::uint32_t& va_limit() { return proc_ != nullptr ? proc_->va_limit : shim_->va_limit; }
+    // TLS 位图地址：装配后由 `ProcessState::tls_bitmap_ea` 给出；0 = 未装配（旧夹具）
+    // ⇒ 调用点（`kernel32_error_tls.cpp`）回退到 `array_ea + kTlsBookOff`。
+    std::uint32_t tls_bitmap_ea() const { return proc_ != nullptr ? proc_->tls_bitmap_ea : 0u; }
+    // 唯一发号器：装配后用 `ProcessState`；旧夹具从 `ShimState::next_pseudo_thread_id` 发号
+    // （起点 / 步进相同 ⇒ trace 逐位不变）。
+    std::uint32_t allocGuestThreadId() {
+        if (proc_ != nullptr) return proc_->allocGuestThreadId();
+        const std::uint32_t id = shim_->next_pseudo_thread_id;
+        shim_->next_pseudo_thread_id += 4u;
+        return id;
+    }
+
+private:
+    ProcessState* proc_ = nullptr;
+    ShimState* shim_ = nullptr;
+};
+
+inline ProcessStateView processOf(X86& cpu) { return ProcessStateView(cpu); }
+
+// 这台 cpu 的 **SEH 状态机**（winmm 设计 v2 §1.2 #6 / §2.5 / §2.8 #2）：
+//   `cpu.seh` 优先（第二上下文自己的那一台，P3 接线），否则回落 `hostOf(cpu)->seh()`
+//   —— **与改动前 `host->seh()` 逐字等价**（今天所有调用点都没有第二台 `Seh`）。
+// ★ 调用点必须先处理 `hostOf(cpu) == nullptr`（那是"装配没做"的响亮错；见
+//   `kernel32_bootstrap.cpp` 的 RaiseException / RtlUnwind）。本函数在**两者都没有**时
+//   直接宿主 abort —— 那是编程错误，不是可降级的运行状态（且它不在任何正常路径上）。
+inline Seh& sehOf(X86& cpu) {
+    if (cpu.seh != nullptr) return *cpu.seh;
+    HostServices* host = hostOf(cpu);
+    if (host == nullptr) {
+        std::fprintf(stderr,
+                     "[seh] sehOf：这台 cpu 既没有 X86::seh 也没有宿主服务（装配错误）\n");
+        std::abort();
+    }
+    return host->seh();
+}
 
 }  // namespace lift

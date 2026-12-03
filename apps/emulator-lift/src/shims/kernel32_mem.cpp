@@ -19,7 +19,7 @@
 //      64 KiB 对齐切（今天 = 128 MiB）。★ 上界**不是**本文件的常量：它是"bump 窗口的上界"，
 //      但必须**贴着** arena 的基址（相邻而不相交 —— arena 自己整段 commit，落进去就是与纹理
 //      像素抢地址）⇒ 真源 = `GuestLayout::arena_base`（`runtime/image.h`；`Machine::init` /
-//      `AotHost` 的 `shim.va_limit` 也取同一个字段）。⛔ 不再抄一份字面量（同值第二来源 =
+//      `AotHost` 的 `ProcessState::va_limit` 也取同一个字段）。⛔ 不再抄一份字面量（同值第二来源 =
 //      将来只改一处就静默分叉）。第一次调用时懒初始化（`va_cursor==0` ⇒ 置 `kVaBase` / `kVaEnd`）。
 //      影响：**不可能**预留 1 GiB 以上的单块；超过这个窗口直接 OOM（返回 0 + 错误 8）。
 //      ★ 与文档的对齐（2026-11-04 收口 REQ-01M6JJ6ZYNT6FP5ESHRTFG9HA4）：`MEM_COMMIT` 必须落在
@@ -68,7 +68,7 @@ constexpr std::uint32_t kPageReadWrite = 0x04u;
 // VirtualAlloc 的 bump 区（文件头偏差 3）
 // ★ `kVaEnd` 是**bump 窗口的上界**（不是 arena 基址本身），但两者的关系是**硬约束**：
 //   bump 区必须与 arena 相邻而不相交 ⇒ 上界 == `GuestLayout::arena_base`（唯一真源
-//   `runtime/image.h`；`Machine::init` / `AotHost` 装配 `shim.va_limit` 时取的也是它）。
+//   `runtime/image.h`；`Machine::init` / `AotHost` 装配 `ProcessState::va_limit` 时取的也是它）。
 //   ⛔ 不要再写一份同值字面量：那会让"抬 arena"只改一处、bump 区静默伸进 arena。
 constexpr std::uint32_t kVaBase = 0x20000000u;
 constexpr std::uint32_t kVaEnd = GuestLayout{}.arena_base;
@@ -510,21 +510,24 @@ void shimVirtualAlloc(X86& cpu, ShimCall& call) {
     }
 
     // 偏差 3：addr==0 ⇒ 从 [kVaBase, kVaEnd) bump，64 KiB 对齐
-    if (cpu.shim.va_cursor == 0) {
-        cpu.shim.va_cursor = kVaBase;
-        cpu.shim.va_limit = kVaEnd;
+    // ★ P2：bump 指针 / 上界是**进程级**的（`ProcessState`，第二 guest 上下文共享）；没有
+    //   `X86::proc` 的旧夹具回落到 `ShimState` 的同名旧字段（`processOf` 的 fallback）。
+    ProcessStateView proc = processOf(cpu);
+    if (proc.va_cursor() == 0) {
+        proc.va_cursor() = kVaBase;
+        proc.va_limit() = kVaEnd;
     }
     const std::uint32_t span = reserve_span;
-    if (span == 0 || cpu.shim.va_cursor >= cpu.shim.va_limit ||
-        span > cpu.shim.va_limit - cpu.shim.va_cursor) {
+    if (span == 0 || proc.va_cursor() >= proc.va_limit() ||
+        span > proc.va_limit() - proc.va_cursor()) {
         cpu.shim.last_error = kErrNotEnoughMemory;
         shimLog("kernel32", "VirtualAlloc",
                 "bump 区 [0x%08X,0x%08X) 用尽（请求 %u 字节，剩余 0x%X）⇒ 返回 0", kVaBase, kVaEnd,
-                bytes, cpu.shim.va_cursor < cpu.shim.va_limit ? cpu.shim.va_limit - cpu.shim.va_cursor : 0u);
+                bytes, proc.va_cursor() < proc.va_limit() ? proc.va_limit() - proc.va_cursor() : 0u);
         call.result = 0;
         return;
     }
-    const std::uint32_t ea = cpu.shim.va_cursor;
+    const std::uint32_t ea = proc.va_cursor();
     if (do_commit) {
         if (!commitZeroedUncommitted(cpu, ea, page_span)) {
             cpu.shim.last_error = kErrNotEnoughMemory;
@@ -537,7 +540,7 @@ void shimVirtualAlloc(X86& cpu, ShimCall& call) {
         cpu.mem->annotate(ea, span, RegionKind::Other, "VirtualAlloc(bump,reserve)");
     }
     cpu.mem->vaRanges().add(ea, ea + span, do_commit ? page_span : 0u, /*bump=*/true);
-    cpu.shim.va_cursor += span;  // 只有成功才推进（失败不留洞）
+    proc.va_cursor() += span;  // 只有成功才推进（失败不留洞）
     call.result = ea;
 }
 
@@ -576,8 +579,8 @@ void shimVirtualFree(X86& cpu, ShimCall& call) {
         const bool was_bump = r->bump;
         cpu.mem->vaRanges().release(ea);
         // bump 块若正好是游标所在的位置，游标退回去（否则保留高水位：中间挖洞是合法的，
-        // 真实 Windows 也不保证再分配的连续性）。
-        if (was_bump && cpu.shim.va_cursor == ea) cpu.shim.va_cursor = ea;
+        // 真实 Windows 也不保证再分配的连续性）。★ 游标是进程级的（`ProcessState`，P2）。
+        if (was_bump && processOf(cpu).va_cursor() == ea) processOf(cpu).va_cursor() = ea;
         call.result = 1;
         return;
     }

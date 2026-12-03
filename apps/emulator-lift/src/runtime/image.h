@@ -166,6 +166,24 @@ struct GuestLayout {
     //   ★ 判据：`feeder_stack_bottom - stack_top >= 0x100000`（1 MiB 间隔，见上），且与主栈 / guard 不重叠。
     std::uint32_t feeder_stack_top = 0x00330000u;
     std::uint32_t feeder_stack_size = 0x00100000u;  // 1 MiB（与主栈同尺寸）
+    // ---- winmm 第二 guest 上下文的三页（设计 v2 §1.2 #5 / §2.5；P2 落布局，P3 提交）----
+    // ★ 地址**不是**照抄设计 v2：那份写于 feeder 布局落地之前。这里按**当前**布局算：
+    //   · TEB / TLS 两页：feeder TEB（`0x7FFD6000`）**之上**、KUSER_SHARED_DATA（`0x7FFE0000`）
+    //     与桩页（`0x7FFE1000`）**之下**的空页 ⇒ `0x7FFD7000` / `0x7FFD8000`
+    //     （`0x7FFD3000` = guest-text 懒提交、`0x7FFD4000` = argv、`0x7FFD5000` = 纯档夹具 argv
+    //     都已占用；`0x7FFD7000` 起连续两个空页）。
+    //   · 1 MiB 栈：放在**主镜像保守末** `0x0066F000`（`tests/region_layout.cpp` 的 ⑤）与
+    //     heap 基址 `0x00800000` 之间 ⇒ `[0x006F0000, 0x007F0000)`；与主栈顶 `0x00130000`
+    //     相距 0x5C0000、与 feeder 栈顶 `0x00330000` 相距 0x3C0000（都 ≥ 1 MiB）。
+    // ★ 判据（`tests/region_layout.cpp`，CTest `region-layout`）：
+    //   `winmm-disjoint`（与所有命名区间两两不相交、不倒扣、不越 4 GiB）+
+    //   `winmm-stack-gap`（与主栈 / feeder 栈各 ≥ 1 MiB，方向不写死）。
+    // ⛔ 不要在别处再抄一份这些地址：布局常量只留这里（`AotHost` / `Machine` 的 AGERC 冲突表
+    //   都从这几个字段取）。
+    std::uint32_t winmm_teb = 0x7FFD7000u;
+    std::uint32_t winmm_tls_array = 0x7FFD8000u;
+    std::uint32_t winmm_stack_top = 0x007F0000u;
+    std::uint32_t winmm_stack_size = 0x00100000u;  // 1 MiB（与主栈 / feeder 栈同尺寸）
 };
 
 struct ProcessSetup {

@@ -38,6 +38,7 @@
 #include "runtime/memory.h"
 #include "runtime/message_box.h"
 #include "runtime/native_overrides.h"
+#include "runtime/process_state.h"
 #include "runtime/seh.h"
 #include "runtime/shims.h"
 #include "runtime/vfs.h"
@@ -519,6 +520,10 @@ private:
     AudioEngine audio_;
     GpuRaster* gpu_raster_ = nullptr;
     LstIndex lst_;
+    // ★ 进程级标量（`va_cursor` / 发号 / TLS 位图；winmm 设计 v2 §1.2 #3）。
+    //   声明在 `cpu_` **之前** ⇒ 析构晚于 `cpu_`（`cpu_.proc` 是非拥有指针，顺序只是防御）。
+    //   装配：`wire()` 里 `cpu_.proc = &proc_`；`prepare()` 写 `va_*` / `tls_bitmap_ea`。
+    ProcessState proc_;
     X86 cpu_;
     PeImage image_;
     // AGERC 的真实镜像（节已映射进 guest；`agerc_base_` 是它真实的 ImageBase / HINSTANCE）

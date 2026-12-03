@@ -60,6 +60,7 @@
 #include "runtime/lift_abi.h"
 #include "runtime/memory.h"
 #include "runtime/present.h"
+#include "runtime/process_state.h"
 #include "runtime/seh.h"
 #include "runtime/shims.h"
 #include "runtime/surface.h"
@@ -566,6 +567,10 @@ private:
     ui::UiHostOps ui_host_ops_{};
     HeadlessPresenter presenter_;
     Seh seh_;
+    // ★ 进程级标量（`va_cursor` / 发号 / TLS 位图；winmm 设计 v2 §1.2 #3）。
+    //   声明在 `cpu_` **之前** ⇒ 析构晚于 `cpu_`（`cpu_.proc` 是非拥有指针，顺序只是防御）。
+    //   装配：`init()` 里 `cpu_.proc = &proc_`；`prepare()` 写 `va_*` / `tls_bitmap_ea`。
+    ProcessState proc_;
     X86 cpu_;
     // ★ A′：lifted 代码的寄存器现场**就是** `cpu_.r[0..7] + eflags`（`liftRegsView(cpu_)`）——
     //   没有第二份 `LiftRegs` 成员，也没有块边界同步。`x86.h` 的 `r/eflags/eip` 顺序是契约

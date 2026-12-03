@@ -2064,9 +2064,21 @@ set_tests_properties(agerc-module PROPERTIES SKIP_RETURN_CODE 77)
 # 不在任何区间里（尤其不在 arena 内）且 ≥ arena 上界；③ 区间不倒扣 / 不越出 4 GiB。
 # ★ 只钉关系、⛔ 不钉"容量够用 / 地址等于多少"（那是读数）。★ 只算结构体里的数 ⇒ 资产 / GPU 都不需要
 # ⇒ 顶层无条件注册 = pure 档。★ 会红的那种改法：抬 arena 不搬 AGERC fallback base（或把它改回 arena 里）。
+# ★ P2 起还钉 winmm 第二上下文的三页：`winmm-disjoint`（与所有区间两两不相交）+
+#   `winmm-stack-gap`（与主栈 / feeder 栈各 ≥ 1 MiB）。变异 `winmm-layout`（把栈挪进主栈）
+#   在 `winmm-disjoint` 上红。
 add_executable(lift-region-layout tests/region_layout.cpp)
 target_link_libraries(lift-region-layout PRIVATE emulator-lift-runtime)
 add_test(NAME region-layout COMMAND lift-region-layout)
+
+# ---- pure：`Clock` 的 seqlock 暂停快照（winmm 设计 v2 §2.7；P2）----
+# 判据：冻结中 `now100ns` 不前进；解冻后扣掉暂停；`pausedCommittedMs` 只含已结算区间
+# （`pausedTotalMs` 含当前冻结）；`hostPaused` 与 `snap().frozen` 同源；测试缝重置暂停账。
+# ★ 只读 `Clock` 的公开读数、不真睡 ⇒ 顶层无条件注册 = pure 档。
+# ★ 变异 `clock-snapshot`：删掉 `unfreeze()` 的 `paused_100ns_` 累加 ⇒ 本用例红。
+add_executable(lift-clock-snapshot tests/clock_snapshot.cpp)
+target_link_libraries(lift-clock-snapshot PRIVATE emulator-lift-runtime)
+add_test(NAME clock-snapshot COMMAND lift-clock-snapshot)
 
 add_executable(lift-mnemonics tests/mnemonics.cpp)
 target_link_libraries(lift-mnemonics PRIVATE emulator-lift-runtime)

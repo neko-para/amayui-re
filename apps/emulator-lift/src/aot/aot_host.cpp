@@ -100,6 +100,9 @@ bool AotHost::init(std::string* err) {
     // ★ 宿主服务视图（`runtime/host_services.h`）：`AotHost` 自己实现那份接口 ⇒ shim 侧
     //   `hostOf(cpu)` / `hostOf(cpu)->ownsCpu(cpu)` 的判据对 AOT 成立（D4 的解耦面）。
     cpu_.host = this;
+    // ★ 进程级标量（winmm 设计 v2 §1.2 #3）：AOT 也**拥有**一份 `ProcessState`，主线程与
+    //   （P3 的）第二 guest 上下文共享同一个指针。没有 `proc` 的旧夹具走 `ShimState` 的 fallback。
+    cpu_.proc = &proc_;
     // ★ `present-tail` 的 insns 源：与 `Machine::wire` 同一个注入点（只读指针）。
     presenter_.setInsnSource(&cpu_.insns);
     // ★ 音频：`attach` 之后先落**缺省档**（`configure(off,"",false)`）——它与改动前的形状逐位相同。
@@ -277,9 +280,12 @@ bool AotHost::prepare(std::string* err) {
     cpu_.shim.cmdline_ea = setup_.cmdline_ea;
     cpu_.shim.exe_path_ea = setup_.exe_path_ea;
     cpu_.shim.env_ea = setup_.env_ea;
-    cpu_.shim.va_cursor = 0x20000000u;
+    // ★ P2：进程级标量改由 `ProcessState` 承载（`ShimState` 那份只给没有 `proc` 的旧夹具当
+    //   fallback，产品路径不再读写它）。AOT 与 `Machine::prepare` 写同一组初值。
+    proc_.va_cursor = 0x20000000u;
     // ★ 上界**贴着** arena 的基址（与 `Machine::prepare` 同一条口径）：两者必须相邻而不相交。
-    cpu_.shim.va_limit = layout_.arena_base;
+    proc_.va_limit = layout_.arena_base;
+    proc_.tls_bitmap_ea = layout_.tls_array_ea + 0x100u;  // 位图进程级（设计 v2 §2.5）
 
     prepared_ = true;
     return true;
@@ -348,7 +354,15 @@ bool AotHost::loadAgercModule(const std::string& path, std::string* err) {
         addRange(static_cast<std::uint64_t>(layout_.feeder_stack_top) - layout_.feeder_stack_size,
                  layout_.feeder_stack_top);
     }
-    addRange(cpu_.shim.va_cursor, cpu_.shim.va_limit);
+    // ★ winmm 第二 guest 上下文的 TEB / TLS / 1 MiB 栈（winmm 设计 v2 §1.2 #5 / §7.2 的
+    //   `winmm-layout`）：P3 会在运行中提交它们 ⇒ AGERC 的基址不能落进去。
+    addRange(layout_.winmm_teb, static_cast<std::uint64_t>(layout_.winmm_teb) + 0x1000u);
+    addRange(layout_.winmm_tls_array, static_cast<std::uint64_t>(layout_.winmm_tls_array) + 0x1000u);
+    if (layout_.winmm_stack_size != 0) {
+        addRange(static_cast<std::uint64_t>(layout_.winmm_stack_top) - layout_.winmm_stack_size,
+                 layout_.winmm_stack_top);
+    }
+    addRange(proc_.va_cursor, proc_.va_limit);
     // 假模块句柄空间（kernel32_process.cpp 的 `0x7F000000 + 序号*64KiB`）⇒ AGERC 的 base 不能落在里面。
     addRange(0x7F000000u, 0x7FF00000u);
     for (const Region& r : mem_.regions()) addRange(r.begin, r.end);
@@ -480,8 +494,8 @@ void AotHost::printReadout(std::FILE* out, bool region_log, bool detail) const {
                      "edi=%08X eflags=%08X gs_base=%08X\n",
                      cpu_.eip, cpu_.esp(), cpu_.ebp(), cpu_.eax(), cpu_.ebx(), cpu_.ecx(), cpu_.edx(),
                      cpu_.esi(), cpu_.edi(), cpu_.eflags, cpu_.gs_base);
-        std::fprintf(out, "va        : va_cursor=%08X va_limit=%08X vm=%s\n", cpu_.shim.va_cursor,
-                     cpu_.shim.va_limit, mem_.safeMode() ? "safe-memory" : "fault-handler");
+        std::fprintf(out, "va        : va_cursor=%08X va_limit=%08X vm=%s\n", proc_.va_cursor,
+                     proc_.va_limit, mem_.safeMode() ? "safe-memory" : "fault-handler");
         // ---- 宿主服务装配面（shim 依赖的是**接口**，不是解释模型 —— D4）----
         // ★ `gpuRaster` 现在是**真读数**（不再是硬 nullptr）：`presenting` 转给 sink 之后，
         //   3D 的像素路径与解释器臂才是同一条（W0 C10 Ⓐ）。
