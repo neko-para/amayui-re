@@ -3,7 +3,8 @@
 // ★ 复刻范围 = T2 §1.4 的**五件 guest 语义**（⛔ 不复刻 profiler / trace / watch / 块计时；
 //   `guestToken()` 只接了每轮 `arm`/`disarm` + Phase-0 读数，**没有**每块持令牌 —— 见下面"已知偏差"）：
 //   ① `eip → 派发表项`（lifted）、`eip → lift_shim`（shim 桩）、两者都不是 ⇒ **响亮停**；
-//   ② 三个合成 EA（`0x7FFEF008` 续延 / `0x7FFEF004` 定时器返回 / SEH 派发）+ 块边界定时器触发；
+//   ② 两个合成 EA（`0x7FFEF008` 续延 / SEH 派发）；⛔ 块边界**没有定时器触发**（P4 起定时器
+//      回调在 winmm 服务的第二上下文里跑，`AotWinmmRunner` 认它自己的返回点）；
 //   ③ 按**与解释器同一张表**（T2 §2.2）归类停因；
 //   ④ `insns` 由 `lift_tick` 记账（`X86::insns`，与解释器同一份语义；D2）；
 //   ⑤ 时钟 = **墙钟**（`Clock` 唯一档；⛔ 没有虚拟时钟 / `--real-time` 开关）。
@@ -72,9 +73,6 @@ constexpr std::uint64_t kDefaultHostCallDepthBytes = 1u << 20;
 //   （同一个 `aot_dispatch.cpp` 的哈希槽数组，⛔ 不另建第二份），但**不记 trampoline 的派发账**：
 //   那是"尾调用进目标"的一次查找，不是一次派发（见 `lookupUncounted` 的注释）。
 LiftFn lookupForLiftDyn(std::uint32_t ea) { return lookupUncounted(ea); }
-
-// ★ 定时器泵的"没有到期项"哨兵（见下面 ⑤ 的节流）：`due_100ns` 是不可能取到的最大值。
-constexpr std::uint64_t kNoTimerDue = ~std::uint64_t{0};
 
 // ★ 诊断开关（**默认关、零成本**；存在即开，与 `LIFT_FRAME_TRACE` 同口径）：
 //   `LIFT_AOT_SHIM_TRACE=1` ⇒ 每次走 `lift_shim` 打一行 `[aot-shim] …`（module!name / 桩 EA / insns）。
@@ -158,7 +156,7 @@ void AotHost::classifyShimStop(std::uint32_t def_id_plus_one, AotRunResult& r) {
 }
 
 // =====================================================================================
-// 块边界的三个合成 EA
+// 块边界的两个合成 EA（① 续延 / ③ SEH；定时器 ② 已随 P5 删除）
 // =====================================================================================
 AotHost::Pump AotHost::pumpSyntheticEas(AotRunResult& r) {
     // ---- ① 嵌套 guest 回调的续延点（`guest_call.h`；真源 `machine.cpp:1301-1321`）----
@@ -181,31 +179,9 @@ AotHost::Pump AotHost::pumpSyntheticEas(AotRunResult& r) {
         return Pump::Handled;
     }
 
-    // ---- ② winmm 定时器回调的返回点（`x86.h:98`；真源 `machine.cpp:1322-1345`）----
-    if (cpu_.eip == kTimerCallbackReturnEa) {
-        if (!cpu_.shim.timer_firing) {
-            r.reason = AotStop::Unimplemented;
-            r.detail = "定时器续延点被调到，但没有正在跑的定时器回调";
-            return Pump::Stop;
-        }
-        cpu_.esp() = cpu_.shim.timer_saved_esp;
-        cpu_.eip = cpu_.shim.timer_resume_ea;
-        // ★ 整份通用寄存器都要还回去：真机上回调在另一个线程，被打断线程的寄存器组由 OS 保住。
-        //   只还 EIP/ESP 的话，回调随手改掉的 EAX/ECX/EDX 会漏进被插入点的后续指令。
-        const TimerSavedRegs& sr = cpu_.shim.timer_saved_regs;
-        cpu_.eax() = sr.eax;
-        cpu_.ebx() = sr.ebx;
-        cpu_.ecx() = sr.ecx;
-        cpu_.edx() = sr.edx;
-        cpu_.esi() = sr.esi;
-        cpu_.edi() = sr.edi;
-        cpu_.ebp() = sr.ebp;
-        cpu_.eflags = sr.eflags;
-        cpu_.shim.timer_firing = false;
-        return Pump::Handled;
-    }
-
     // ---- ③ SEH / C++ EH 派发（**只在块边界推进**；真源 `machine.cpp:1346-1355`）----
+    //   ★ P5：原来的「② 定时器返回点」已删 —— 定时器回调在 winmm 服务的第二上下文里跑
+    //     （`AotWinmmRunner` 认它自己的返回点），主线程不再识别那个返回点 EA。
     if (seh_.busy()) return pumpSeh(r);
 
     return Pump::NotHandled;
@@ -238,10 +214,9 @@ AotHost::Pump AotHost::pumpSeh(AotRunResult& r) {
                 cpu_.running = false;
                 return Pump::Stop;
             }
-        } else if (cpu_.shim.timer_firing) {
-            // `fireDueTimer` 的帧：`[timer_saved_esp-24] = kTimerCallbackReturnEa`（5 参 + 返回地址）。
-            seh_guest_boundary_ = cpu_.shim.timer_saved_esp - 24u;
         }
+        // ★ P5：旧的「定时器帧 SEH 边界」分支已删 —— AOT 主线程不再铺定时器帧
+        //   （服务在第二上下文里跑，那条线程有自己的 `Seh` 与边界）。
     }
     std::string why;
     const SehStep s = seh_.step(cpu_, mem_, &why);
@@ -259,8 +234,7 @@ AotHost::Pump AotHost::pumpSeh(AotRunResult& r) {
                 std::snprintf(buf, sizeof(buf),
                               "guest 异常要展开跨过宿主 guest 回调帧（落地 esp=0x%08X >= 回调帧返回槽 "
                               "0x%08X；%s）⇒ 本线不支持（⛔ 不静默清栈继续跑）",
-                              s.esp, seh_guest_boundary_,
-                              calls_.active() ? "GuestCallStack" : "winmm 定时器回调");
+                              s.esp, seh_guest_boundary_, "GuestCallStack");
                 r.reason = AotStop::UnhandledException;
                 r.detail = buf;
                 seh_.reset();
@@ -279,73 +253,6 @@ AotHost::Pump AotHost::pumpSeh(AotRunResult& r) {
             return Pump::Stop;
     }
     return Pump::NotHandled;
-}
-
-bool AotHost::fireDueTimer(AotRunResult& r) {
-    // ★ 拆自 `Machine::fireDueTimer`（`machine.cpp:2140-2199`）：协作式定时器，**只在块边界**触发。
-    //   到期判定用 `clock_`（D2b：wall clock）⇒ 与解释器同一份时钟语义。
-    const std::uint64_t now = clock_.now100ns();
-    std::vector<GuestTimer>& timers = cpu_.shim.timers;
-    std::size_t best = timers.size();
-    for (std::size_t i = 0; i < timers.size(); ++i) {
-        if (timers[i].due_100ns > now) continue;
-        // 确定性：同刻到期时取 id 最小的（⛔ 不依赖 vector 的插入顺序）
-        if (best == timers.size() || timers[i].due_100ns < timers[best].due_100ns ||
-            (timers[i].due_100ns == timers[best].due_100ns && timers[i].id < timers[best].id)) {
-            best = i;
-        }
-    }
-    if (best == timers.size()) return false;
-
-    const GuestTimer t = timers[best];
-    if (t.oneshot) {
-        timers.erase(timers.begin() + static_cast<std::ptrdiff_t>(best));
-    } else {
-        // 周期定时器先续约（回调里 timeKillEvent 仍能按 id 杀掉它）
-        timers[best].due_100ns += static_cast<std::uint64_t>(t.period_ms) * 10000ull;
-    }
-    if (t.callback == 0) {
-        // ★ 节流到第一次（照 `present.cpp:43` 的 `[present] sink 失败`）：周期定时器的回调为 NULL 时
-        //   每次到期都会走到这里 ⇒ 不节流就是"一行/到期"。丢弃语义不变（⛔ 只是不再刷屏）。
-        if (!timer_null_warned_) {
-            timer_null_warned_ = true;
-            std::fprintf(stderr, "[aot] 定时器 %u 的回调为 NULL ⇒ 丢弃\n", t.id);
-        }
-        return false;
-    }
-    // 回调帧：TimeProc(uID, uMsg, dwUser, dw1, dw2)（stdcall，5 个参数 = 20 字节 + 返回地址）
-    constexpr std::uint32_t kFrame = 4u + 5u * 4u;
-    const std::uint32_t base = cpu_.esp();
-    if (base < kFrame || !mem_.committed(base - kFrame, kFrame)) {
-        r.reason = AotStop::Unimplemented;
-        r.detail = "guest 栈不够铺定时器回调帧（esp=" + std::to_string(base) + "）";
-        return false;
-    }
-    cpu_.shim.timer_resume_ea = cpu_.eip;
-    cpu_.shim.timer_saved_esp = base;
-    cpu_.shim.timer_firing = true;
-    cpu_.shim.timer_firing_id = t.id;
-    {
-        TimerSavedRegs& sr = cpu_.shim.timer_saved_regs;
-        sr.eax = cpu_.eax();
-        sr.ebx = cpu_.ebx();
-        sr.ecx = cpu_.ecx();
-        sr.edx = cpu_.edx();
-        sr.esi = cpu_.esi();
-        sr.edi = cpu_.edi();
-        sr.ebp = cpu_.ebp();
-        sr.eflags = cpu_.eflags;
-    }
-    cpu_.esp() = base - kFrame;
-    mem_.wr32(base - 24u, kTimerCallbackReturnEa);
-    mem_.wr32(base - 20u, t.id);
-    mem_.wr32(base - 16u, 0u);  // uMsg（文档：保留，不用）
-    mem_.wr32(base - 12u, t.user);
-    mem_.wr32(base - 8u, 0u);   // dw1（保留）
-    mem_.wr32(base - 4u, 0u);   // dw2（保留）
-    cpu_.eip = t.callback;
-    ++timerFires_;
-    return true;
 }
 
 // =====================================================================================
@@ -459,9 +366,7 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
     //   `resetDispatchStats()` 刚把这个对象清过 ⇒ 取引用与清账的先后无关（同一个对象）。
     //   ⛔ 不要在循环里传 `dispatchStatsRef()`（那等于没改）；它必须活过整个循环。
     DispatchStats& dispatch_stats = dispatchStatsRef();
-    timerFires_ = 0;
     callResumes_ = 0;
-    timer_null_warned_ = false;  // 节流按轮重置（一次 run 最多一行）
     // ★ `--profile`（缺省关）：清空上一轮的账 + **启动时**跑一次已知长度的忙循环校准机器频率。
     //   ⛔ 关档时这一行都不执行（`beginProfile` 不被调用 ⇒ `prof_.on == false` ⇒ 采样点全是死代码分支）。
     //   ★ 代价：开档时多花 ~60 ms（校准忙循环）；它发生在 `wall_start` 之前，**不进** `run()` 的墙钟，
@@ -604,26 +509,12 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
     // ★ 控制层**重停谓词**（`resume --for-*`）的轮询节流（与上面同一个 kCheckStride 口径）：
     //   `watching()` 是一次 atomic load；只有真的武装了谓词才读 `steady_clock` / `frameCount`。
     std::uint64_t next_control_check = 0;
-    // ★ 定时器泵的节流（S2）：`steady_clock::now()` 从"每轮派发"降到"每 kCheckStride 条一次"。
-    //   两次采样之间只做一次**整数比较**（缓存的"最早到期时间" vs 缓存的"上次采样时刻"）⇒
-    //   绝大多数轮次连取时都不做。语义口径不变（D2b）：判定用 `clock_` 的同一份墙钟、同刻到期
-    //   取 id 最小者（那是 `fireDueTimer` 自己的选择逻辑，未改）、oneshot 仍移除、周期仍续约、
-    //   回调帧仍逐字节同样铺。唯一差别 = **到期判定的粒度是 4096 条 guest 指令**（与 `--time-limit`
-    //   同一个口径）；本轮 300 帧里 `synthetic: 定时器回调=0` ⇒ 对读数逐位无影响（A/B 实测见报告）。
-    std::uint64_t next_timer_check = 0;
-    std::uint64_t timer_due_hint = kNoTimerDue;  // 上次采样时 `timers` 里最早的 due_100ns
-    std::uint64_t timer_now_hint = 0;            // 上次采样的 `clock_.now100ns()`（同一份时钟）
+    // ★ P5：块边界**没有定时器块** —— P4 起 `timeSetEvent` / `timeKillEvent` 走 `WinmmTimerService`，
+    //   回调在第二 guest 上下文里跑；主循环不读 `cpu_.shim.timers`、不取宿主时钟判到期。
+    //   形状由 `tools/test/aot-boundary-shape.test.mjs` 钉住（事件泵 / 定时器块都是禁用词）。
     // ★ 桩页判据的**一次减法**：取注册表自己的 page/slots（与 `byStubEa` 同一个来源，⛔ 不取 layout_）。
     const std::uint32_t stub_page = shims_.stubPage();
     const std::uint32_t stub_span = shims_.stubSlots() * 4u;
-    // 定时器泵的"最早到期时间"（只供上面的节流用；O(timers) 且**只在采样点/触发后**调用）。
-    auto earliestTimerDue = [&]() -> std::uint64_t {
-        std::uint64_t due = kNoTimerDue;
-        for (const GuestTimer& t : cpu_.shim.timers) {
-            if (t.due_100ns < due) due = t.due_100ns;
-        }
-        return due;
-    };
     std::uint32_t ea = cpu_.eip;
 #if defined(LIFT_AOT_HOST_DEPTH_GUARD) && LIFT_AOT_HOST_DEPTH_GUARD
     // ★ I6（宿主 call 深度守卫，`.tmp/aot-gpr-ssa/s7-poison/design.md` §3.1）：装在这里 = `audio_.begin()`
@@ -845,23 +736,23 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
             next_time_check = cpu_.insns + kCheckStride;
         }
 
-        // ---- ② 三个合成 EA（必须在"桩 EA ⇒ lift_shim"之前）----
+        // ---- ② 两个合成 EA（必须在"桩 EA ⇒ lift_shim"之前）----
         //   ★ 顺序的真正理由：它们**不在派发表里**（是宿主合成的返回点，不是镜像里的代码），
         //     晚于 ③ 的查表就会落 `DecodeError`（`aot_run.cpp:800-814` 的响亮停）。
-        //   ⛔ 旧注释写的「它们都落在桩页范围内」是**假的**：`0x7FFEF004/008/010/014` 全在桩页
+        //   ⛔ 旧注释写的「它们都落在桩页范围内」是**假的**：`0x7FFEF008/010/014` 全在桩页
         //     上界 `0x7FFE9000` **之上**（桩页 = `[0x7FFE1000, 0x7FFE9000)`，`image.h` 的 `GuestLayout::shim_page`）；
         //     页内判定（`stub_off < stub_span`）对它们恒假 ⇒ 它们从来不是"桩 EA"。
-        //   ★ P（P2 §3.1）：泵的三条**首判**在循环里内联（≈13 条），只有命中才进 `pumpSyntheticEas`
+        //   ★ P5：主线程不再认 `0x7FFEF004`（定时器回调返回点）—— 那条回调由 winmm 服务的
+        //     第二上下文跑，`AotWinmmRunner` 自己认返回点；主线程真撞到它只会落"EA 不在派发表"的响亮停。
+        //   ★ P（P2 §3.1）：泵的**首判**在循环里内联（≈13 条），只有命中才进 `pumpSyntheticEas`
         //     （原函数一行不改）—— 旧形状每派发付一次 `bl` + 泵的 fast path ≈29 条。
         //     ⛔ 不把 `seh_.busy()` 提到循环顶缓存：泵自己可能改 SEH 状态（`pumpSeh` 的
-        //     `setDispatchPending(false)`）⇒ ⑤ 的定时器闸门会读到旧值（用 8 条换一次语义偏差不值）。
-        //   ★ 判据与泵内首判逐字等价：cont / timer 两个 EA 命中 ⇒ 泵走那两条分支；`seh_.busy()` 命中
-        //     ⇒ 泵走 `pumpSeh`；都不命中 ⇒ 泵只会返回 `NotHandled`（= 这里的 else）。
+        //     `setDispatchPending(false)`）⇒ 缓存值会与状态机不同步。
+        //   ★ 判据与泵内首判逐字等价：cont EA 命中 ⇒ 泵走 ①；`seh_.busy()` 命中 ⇒ 泵走 ③（`pumpSeh`）；
+        //     都不命中 ⇒ 泵只会返回 `NotHandled`（= 这里的 else）。
         const Pump pumped =
-            (cpu_.eip == GuestCallStack::kContinuationEa || cpu_.eip == kTimerCallbackReturnEa ||
-             seh_.busy())
-                ? pumpSyntheticEas(r)
-                : Pump::NotHandled;
+            (cpu_.eip == GuestCallStack::kContinuationEa || seh_.busy()) ? pumpSyntheticEas(r)
+                                                                        : Pump::NotHandled;
         if (pumped == Pump::Stop) break;
         if (pumped == Pump::Handled) {
             // 泵可能改了 esp / eip / 寄存器（铺帧 / 恢复现场 / SEH 转移）—— 它改的就是 `cpu_`
@@ -937,38 +828,7 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
         one_shot_pending = !recovery_bypass_checked_ || (skip_logo_ && !skip_logo_checked_);
         }
 
-        // ---- ⑤ 到期的 winmm 定时器在**块边界**触发（machine.cpp:1402-1418）----
-        //   ⛔ 不嵌套：一个回调没跑完就不再触发下一个；嵌套 guest 调用 / SEH 期间也不触发。
-        //   ★ S2 节流：`timers.empty()` 之外的判定用**缓存的比较量**，只在每 kCheckStride 条
-        //     guest 指令时取一次 `clock_.now100ns()`（⛔ 不每轮派发取时；旧实现每轮一次 ≈ 21 ns）。
-        //     `timer_due_hint <= timer_now_hint` ⇔ "上次采样时刻已经有定时器到期"
-        //     ⇔ `fireDueTimer` 会选中一个（它的选择逻辑与判据**一个字都没改**）。
-        //   ★ lift-opt #5：`timers.empty()` 提到最前 —— 它是唯一能区分"这一跑根本不用管定时器"
-        //     的条件（FELLOW 切换帧里它恒空）⇒ 空表时每派发从 5 次成员读降到 1 次。
-        //     其余四项都是**纯读**；`seh_.busy()` 仍然每轮现读（⛔ 不缓存，理由见 ②）。
-        if (!cpu_.shim.timers.empty() && !calls_.active() && !cpu_.shim.timer_firing &&
-            !cpu_.shim.callback.active && !seh_.busy()) {
-            if (cpu_.insns >= next_timer_check) {
-                next_timer_check = cpu_.insns + kCheckStride;
-                timer_now_hint = clock_.now100ns();
-                timer_due_hint = earliestTimerDue();
-            }
-            if (timer_due_hint <= timer_now_hint) {  // ★ 绝大多数轮次：这一次整数比较就是全部开销
-                if (fireDueTimer(r)) {
-                    // 回调要跑很久（它自己也可能 timeSetEvent / timeKillEvent）⇒ 用**新的**采样
-                    // 重算，⛔ 不拿旧 now 再判一次（否则周期定时器会按"旧时刻"空转重复触发）。
-                    timer_now_hint = clock_.now100ns();
-                    timer_due_hint = earliestTimerDue();
-                    ea = cpu_.eip;
-                    continue;
-                }
-                // `fireDueTimer` 报"没有到期的"（拿到更新的一次 now 之后）⇒ 把缓存刷新成事实。
-                timer_due_hint = earliestTimerDue();
-                if (r.reason != AotStop::None) break;
-            }
-        }
-
-        // ---- ⑤' 音频 feeder 的**失败面**（块边界；只在音频开启时付一次原子读）----
+        // ---- ⑤ 音频 feeder 的**失败面**（块边界；只在音频开启时付一次原子读）----
         //   ★ 混音 / 喂料都在宿主线程（mixer + feeder），主线程**不再泵**：块边界只剩这条只读判据。
         //     feeder 挂了必须**停**并点名，⛔ 不许变成"继续跑但没声"。
         //   ★ `--audio off` 是**缺省档** ⇒ 它的代价必须是循环外那一个 bool + 一次分支（零级）。
@@ -978,7 +838,7 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
             break;
         }
 
-        // ---- ⑤'' winmm 回调失败面（块边界；一次 relaxed atomic 读）----
+        // ---- ⑤' winmm 回调失败面（块边界；一次 relaxed atomic 读）----
         //   ★ 不能每块写 `winmm_.failed(&why)`：它 lock mu_（与回调线程抢同一把锁，C0-2）。
         //     `failedFast()` 是唯一的无锁判据；只有命中后才进冷路径（锁 + 字符串）。
         //   ★ 停因归 `Unimplemented`（⛔ 不归 `Stopped`）：定时器回调跑不下去是我方执行能力缺口。
@@ -1065,11 +925,10 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
             //   `liftClockMsShimFast`（读宿主 Clock + 写 EAX / `+4` ESP / 置 EIP + `called/call_count`）。
             //   ⛔ **不换**"执行完做什么"：下面的 `logPresentedFrames` / `!cpu_.running` 归类 /
             //      `kLiftHalt` / `ea = next` / `--max-frames` / `continue` 一行不动（design §1.5 的
-            //      后置段就是那张表：帧读数、DDraw Flip 闸门、停机归类、定时器泵）。
-            //   ★ 为什么**不需要** `timers.empty()` 闸门（B2′ 那条需要）：定时器泵在**同一循环的顶部**
-            //     （本文件 ⑤，块边界），本分支不跳过任何块边界 ⇒ 定时器照常触发；而且
-            //     `timeGetTime` 自己不泵定时器（见 `shimTimeGetTime`），所以"本应在 shim 里跑的
-            //     定时器回调"不存在。
+            //      后置段就是那张表：帧读数、DDraw Flip 闸门、停机归类；P5 之后没有定时器泵）。
+            //   ★ 不需要 `timers.empty()` 闸门（B2′ 那条需要它）：P5 之后块边界**没有定时器块**，
+            //     定时器回调由 winmm 服务的第二线程跑（`AotWinmmRunner`）；`timeGetTime` 自己不泵
+            //     定时器（见 `shimTimeGetTime`），所以"本应在 shim 里跑的定时器回调"在本循环里不存在。
             //   ★ 计时采样照旧包住这一段 ⇒ 快路径的 `shim_ms` 应≈0、`calls` 次数不变。
             const bool clock_fast =
                 lift::clockMsShimFastAllowed(cpu_, def, trace_on, opts.no_shim_clock_fast);

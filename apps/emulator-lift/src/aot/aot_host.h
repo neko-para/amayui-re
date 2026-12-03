@@ -24,7 +24,7 @@
 //
 // ★ 执行模型（T2 §1.4 的五件 guest 语义，其余解释器实现细节一律不复刻）：
 //   `ea → 派发表 → lift_cc_<根>(regs, mem, ea, cpu)`；shim 桩 EA → `lift_shim`；两者都不是 ⇒ 响亮停。
-//   块边界：定时器泵 / SEH 派发 / 两个合成 EA / `--until` / `--max-insns` / `--time-limit` / 帧数闸门。
+//   块边界：SEH 派发 / 两个合成 EA（① 续延 / ③ SEH）/ `--until` / `--max-insns` / `--time-limit` / 帧数闸门。
 //
 // ★ **执行来源只有两个**：构建期 lift 出来的 IR，与 shim。⛔ 没有"按 EA 把 guest 函数体交给宿主 C++
 //   重实现"的第三条路（那套机制已于 2026-11-16 删除：它替换的是**执行来源**而不是 IR，
@@ -515,17 +515,16 @@ private:
     //   `text` **不回滚**（需求单"INVALID 仍复制"）。默认档**不周期输出**（只在失败 / 拒绝时一行）。
     static bool uiProfileBeginThunk(void* ctx, const char* label, std::string* err);
     static bool uiProfileEndThunk(void* ctx, std::string* text, std::string* err);
-    // 块边界的宿主泵（三个合成 EA：`0x7FFEF008` 续延 / `0x7FFEF004` 定时器返回 / SEH 派发）。
-    // ★ 这三个 EA 都是**宿主合成**的，⛔ **不在**桩页范围内（`0x7FFEF004/008/010/014` 都高于桩页
+    // 块边界的宿主泵（P5 之后只剩两个合成 EA：`0x7FFEF008` 续延 / SEH 派发）。
+    // ★ 这两个 EA 都是**宿主合成**的，⛔ **不在**桩页范围内（`0x7FFEF008/010/014` 都高于桩页
     //   上界 `0x7FFE9000`）⇒ 必须在"桩 EA ⇒ lift_shim"之前认出来，否则会被当成普通桩 EA 而落到
     //   `lift_shim` 的"桩 EA 不在注册表"响亮停上
     //   —— 那是**归因错**（缺的是合成 EA 的执行能力，不是 guest 的错）。
+    // ★ 定时器回调的返回点（`0x7FFEF004`）**不在**这里：P4 起回调在 winmm 服务的第二上下文里跑，
+    //   由 `AotWinmmRunner` 认自己的返回点；主线程不铺定时器帧。
     // `Handled` ⇒ 调用方按 `cpu_.eip` 继续；`Stop` ⇒ `r.reason` 已写、本轮收口。
     enum class Pump : std::uint8_t { NotHandled, Handled, Stop };
     Pump pumpSyntheticEas(AotRunResult& r);
-    // 到期的 winmm 定时器在块边界铺回调帧（拆自 `machine.cpp:2140-2199` 的 `Machine::fireDueTimer`）。
-    // 返回 true = 铺了帧（调用方继续）；返回 false 且 `r.reason != None` = 收口。
-    bool fireDueTimer(AotRunResult& r);
     // SEH 派发（拆自 `machine.cpp:2208-2280` 的 `Machine::pumpSeh`；影子栈部分不要 —— 那是 profiler）。
     Pump pumpSeh(AotRunResult& r);
     // shim 停机归类（真源 `machine.cpp:1651-1675`；⛔ 三条判据的顺序不许换）。
@@ -622,12 +621,9 @@ private:
     // SEH 展开**不许跨过宿主 guest 回调帧**的判据（真源 `machine.cpp:2208-2236`）：
     // 0 = 不在任何回调里；非 0 = 最内层回调帧的返回槽 EA。影子栈那块是 profiler，⛔ 不复刻。
     std::uint32_t seh_guest_boundary_ = 0;
-    // 三个合成 EA 的命中数（读数用：0 = 本轮根本没撞到 —— ⛔ 不拿"实现了"冒充"跑过了"）。
-    std::uint64_t timerFires_ = 0;   // 定时器回调铺帧次数
+    // 两个合成 EA 的命中数（读数用：0 = 本轮根本没撞到 —— ⛔ 不拿"实现了"冒充"跑过了"）。
+    // ★ `synthetic: 定时器回调` 的读数**不在这里**：P5 起直接读服务侧 `winmm_.fires()`。
     std::uint64_t callResumes_ = 0;  // guest 回调续延次数
-    // ★ `[aot] 定时器 … NULL ⇒ 丢弃` 的**节流到第一次**（按轮重置；口径同 `present.cpp:43` 的
-    //   `[present] sink 失败`）：周期定时器的回调为 NULL 时每次到期都会走到那条分支 ⇒ 不节流就是刷屏。
-    bool timer_null_warned_ = false;
 
     // ★ 帧体（`logPresentedFrames`）的**每 shim 门**：run 开头按静态开关算一次；窗口 profile 可以
     //   由插件 / 控制层在**运行中**开（`beginWindow`）⇒ 那里也要把它置 true，否则 `present` 子桶 /

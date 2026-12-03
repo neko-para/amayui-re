@@ -736,15 +736,14 @@ void AotHost::printRunSummary(const AotRunResult& r, std::FILE* out, bool detail
                 std::fprintf(out, "skip-logo : 未命中（run 在 004BAA33 之前结束）\n");
             }
         }
-        // ---- 三个合成 EA 的命中数（0 = 本轮根本没撞到；⛔ 不拿"实现了"冒充"跑过了"）----
-        // ★ P4 · C-2：`定时器回调` = 旧 boundary 的 `timerFires_` + 服务侧 `winmm_.fires()`。
-        //   为什么是**加法**而不是只读服务：P4 的旧 `fireDueTimer` / ② / ⑤ 仍在（P5 才删），
-        //   `cpu_.winmm == nullptr` 的一行回退也会走旧路径 ⇒ 只读服务会在回退后恒 0。
+        // ---- 两个合成 EA 的命中数（0 = 本轮根本没撞到；⛔ 不拿"实现了"冒充"跑过了"）----
+        // ★ P5：`定时器回调` 直接读服务侧 `winmm_.fires()` —— 旧 boundary 的 `timerFires_` 已随
+        //   `fireDueTimer` / ② / ⑤ 一起删除（P4 的加法项现在只剩服务一个源，⛔ 不要留恒 0 的加法）。
         //   `winmm-seh=` 是**单列**（⛔ 不与主 `seh_` 相加）：三个数读第二上下文的 `Seh`，与主线程
         //   那份是两个状态机；只在**本轮真起过服务线程**时追加，REIGN / FELLOW（不 arm）的行逐字不变。
         std::fprintf(out,
                      "synthetic : 定时器回调=%llu 续延=%llu SEH 派发(raise=%llu handler=%llu unhandled=%llu)",
-                     static_cast<unsigned long long>(timerFires_ + winmm_.fires()),
+                     static_cast<unsigned long long>(winmm_.fires()),
                      static_cast<unsigned long long>(callResumes_),
                      static_cast<unsigned long long>(seh_.raiseCount()),
                      static_cast<unsigned long long>(seh_.handlerCalls()),

@@ -1,4 +1,4 @@
-/** @env pure @kind gate @why AOT 产品臂的块边界重新长出宿主事件泵（`pumpHostEvents` / `next_present_check`）—— 关窗 / ESC / OS 输入的观察上界会静默退回"每 4096 条 guest 指令一次"，而 AOT 产品臂没有运行期门禁能发现它 */
+/** @env pure @kind gate @why AOT 产品臂的块边界重新长出宿主事件泵 / 定时器协作式触发（`pumpHostEvents` / `fireDueTimer` 等）—— 关窗 / ESC / OS 输入与定时器回调的执行模型会静默退回"每 4096 条 guest 指令一次"，而 AOT 产品臂没有运行期门禁能发现它 */
 /**
  * `apps/emulator-lift/src/aot/aot_run.cpp` 的**源码形态守卫**（纯文本，不构建、不跑 exe）。
  *
@@ -16,15 +16,15 @@
  * ① 只扫**一个文件**：`src/aot/aot_run.cpp`。⛔ 不声称"全树没有边界泵"：
  *    `Machine::run` 的块边界泵**有意保留**（退役解释器夹具，`present-window` P3 依赖它；
  *    `machine.cpp` 那段注释写着 ⛔ 不要拿它证明产品行为）。
- * ② 禁用词**只有两个**：`pumpHostEvents` / `next_present_check`。
- *    ⛔ **不要照抄设计 §3.1 的 7 词表**：`fireDueTimer` / `timer_due_hint` / `next_timer_check` /
- *    `earliestTimerDue` / `kTimerCallbackReturnEa` 属于**定时器线程轮**，本轮仍合法；
- *    照抄会当场红在活代码上。
- * ③ 先 `stripComments` 再扫：文件头与段注释**必须**能写"块边界不再泵宿主事件"
+ * ② 禁用词 = 宿主事件泵的两个词 + 设计 v2 §3.1 的定时器块词表：
+ *    `pumpHostEvents` / `next_present_check` / `fireDueTimer` / `kTimerCallbackReturnEa` /
+ *    `timer_due_hint` / `next_timer_check` / `earliestTimerDue` / `pumpTimers`。
+ *    定时器词在 P5 之后与事件泵同档：**AOT 块边界不许再有定时器语义**（服务已在 P4 接管）。
+ *    `Machine` 的旧协作式路径（`machine.cpp`）照旧保留，不在本守卫的扫描面里。
+ * ③ 先 `stripComments` 再扫：文件头与段注释**必须**能写"块边界不再泵宿主事件 / 不再触发定时器"
  *    （不剥注释就会假红）。字符串字面量**保留**（"代码"包括日志文案里的词）。
  * ④ 正白名单（`kContinuationEa` / `pumpSeh` / `seh_.busy()` / `kSehDispatchEa` /
- *    `kSehHandlerReturnEa` / `fireDueTimer` / `kTimerCallbackReturnEa` / `pumpSyntheticEas`）：
- *    防"删泵时顺手把 ①/③（续延 / SEH 派发）或定时器协作式路径一起删了"。
+ *    `pumpSyntheticEas`）：防"删定时器块时顺手把 ①（续延）/ ③（SEH 派发）一起删了"。
  * ⑤ 第二条断言：`aot_main.cpp` 的装配 lambda **必须透传 `wait_ms`**
  *    （防"装了泵但忽略 wait_ms"的静默回退：Peek 会退化成最多阻塞 5 ms）。
  *
@@ -105,17 +105,24 @@ function stripComments(text) {
   return out;
 }
 
-/** 本轮**唯一**的禁用词表（只有两个；⛔ 不要加定时器轮的词）。 */
-const FORBIDDEN = ['pumpHostEvents', 'next_present_check'];
+/** 本轮**唯一**的禁用词表：宿主事件泵 + 定时器块（P5 之后两者都归服务 / 宿主控制面）。 */
+const FORBIDDEN = [
+  'pumpHostEvents',
+  'next_present_check',
+  'fireDueTimer',
+  'kTimerCallbackReturnEa',
+  'timer_due_hint',
+  'next_timer_check',
+  'earliestTimerDue',
+  'pumpTimers',
+];
 
-/** 必须仍在的正白名单（①/③ 的续延与 SEH 派发、定时器协作式路径）。 */
+/** 必须仍在的正白名单（①/③ 的续延与 SEH 派发；`pumpSyntheticEas` 仍是这两条的唯一泵）。 */
 const REQUIRED = [
   'kContinuationEa',
   'pumpSeh',
   'seh_.busy()',
   'kSehDispatchEa',
-  'fireDueTimer',
-  'kTimerCallbackReturnEa',
   'pumpSyntheticEas',
 ];
 
@@ -141,25 +148,25 @@ test('① 被扫的源码都在、都非空（改名 / 搬走 ⇒ 不许静默�
   }
 });
 
-test('aot-boundary-shape/no-host-semantics：AOT 块边界没有宿主事件泵', () => {
+test('aot-boundary-shape/no-host-semantics：AOT 块边界没有宿主事件泵 / 定时器块', () => {
   const code = stripComments(read(AOT_RUN));
   const hits = forbiddenHits(code);
   assert.deepEqual(
     hits.map((h) => `${h.token} @ ${h.line}: ${h.text}`),
     [],
-    'AOT 产品臂的块边界又长回了宿主事件泵（设计 v2 §3.1 / §4.1 已删）：\n  ' +
-      '关窗 / ESC / OS 输入会被块边界每 4096 条指令泵一次 ⇒ "上界 = 下一次 Present / 消息读点" 这条行为被推翻，\n' +
-      '  Present 之后的 stop 观察点与 Peek/Wait 的限频泵才是唯一入口。',
+    'AOT 产品臂的块边界又长回了宿主事件泵 / 定时器块（设计 v2 §3.1 / §4.1 已删）：\n  ' +
+      '关窗 / ESC / OS 输入会被块边界每 4096 条指令泵一次 ⇒ "上界 = 下一次 Present / 消息读点" 这条行为被推翻；\n' +
+      '定时器回调在块边界插入 guest 帧 ⇒ 与 P4 的服务线程双触发。',
   );
 });
 
-test('aot-boundary-shape/seam-kept：续延 / SEH 派发 / 定时器协作式路径仍在（删泵时不许顺手删）', () => {
+test('aot-boundary-shape/seam-kept：续延（①） / SEH 派发（③）仍在（删定时器块时不许顺手删）', () => {
   const code = stripComments(read(AOT_RUN));
   const missing = REQUIRED.filter((token) => !code.includes(token));
   assert.deepEqual(
     missing,
     [],
-    'AOT 块边界的**非泵**接缝被顺手删掉了（这些属于消息泵轮之外的东西）：\n  ' + missing.join('\n  '),
+    'AOT 块边界的**非定时器**接缝被顺手删掉了（①续延 / ③SEH 派发）：\n  ' + missing.join('\n  '),
   );
 });
 
@@ -176,14 +183,19 @@ test('aot-boundary-shape/pump-wait-ms：aot_main 的装配 lambda 透传 wait_ms
 test('aot-boundary-shape/self-probe：禁用词在代码里会命中、只在注释里不命中', () => {
   // ★ 探针用**合成文本**，不依赖被扫源当前是红还是绿（否则"No host semantics"红了会连累自探针，
   //   让人以为 stripComments 坏了）。正探针证明"代码里的词会被抓到"，负探针证明"注释会被剥掉"。
-  const codeProbe = 'void probe() { presenter_.pumpHostEvents(); }\n';
+  const codeProbe =
+    'void probe() { presenter_.pumpHostEvents(); fireDueTimer(r); kTimerCallbackReturnEa; }\n';
   assert.ok(
     forbiddenHits(stripComments(codeProbe)).some((h) => h.token === 'pumpHostEvents'),
     '自探针失败：代码里的禁用词没有命中（stripComments 把代码剥掉了？）',
   );
+  assert.ok(
+    forbiddenHits(stripComments(codeProbe)).some((h) => h.token === 'fireDueTimer'),
+    '自探针失败：定时器块的禁用词没有命中（FORBIDDEN 表没生效？）',
+  );
   const commentProbe =
-    '// presenter_.pumpHostEvents(); next_present_check;\n' +
-    '/* next_present_check */\n' +
+    '// presenter_.pumpHostEvents(); next_present_check; fireDueTimer; timer_due_hint;\n' +
+    '/* next_timer_check earliestTimerDue pumpTimers */\n' +
     'int keep = 0;\n';
   assert.equal(
     forbiddenHits(stripComments(commentProbe)).length,
