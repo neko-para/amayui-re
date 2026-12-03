@@ -295,7 +295,12 @@ add_library(emulator-lift-runtime STATIC
     #   `WinmmRunner` 接口。★ P1 **没有产品调用者**：`X86::winmm` 仍空、`kernel32_time.cpp` 仍走
     #   旧协作式 `ShimState::timers` ⇒ 本 TU 目前只被 `tests/winmm_timer.cpp` /
     #   `tests/winmm_stop_bound.cpp` 链（接服务是 P4）。
-    src/runtime/winmm_timers.cpp)
+    src/runtime/winmm_timers.cpp
+    # ★ winmm 的第二 guest 上下文（设计 v2 §1.2 / §1.5 / §2.5；P3 的 C-1）。
+    #   第二 `X86` + 自己的 1 MiB 栈 / TEB / TLS 数组 / `Seh` / `GuestCallStack`。
+    #   ★ P3 **没有产品调用者**：`cpu_.winmm` 仍空、`kernel32_time.cpp` 仍走旧协作式表
+    #   ⇒ 本 TU 目前只被 `tests/winmm_context.cpp`（CTest `winmm-second-context`）链。
+    src/runtime/winmm_context.cpp)
 target_include_directories(emulator-lift-runtime PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(emulator-lift-runtime
     PUBLIC SDL3::SDL3 emulator-lift-core
@@ -3921,6 +3926,24 @@ if(LIFT_BUILD_TESTS)
     # ★ 把"本 exe 自己"作为 argv[1] 传进去：测试用 `runChild`（`tests/support/subprocess.h`）
     #   起子进程，⛔ 不用 `std::system`（win32 上 cmd.exe 的退出码透传 / 非 ASCII 路径都不可靠）。
     add_test(NAME winmm-stop-bound COMMAND lift-winmm-stop-bound "$<TARGET_FILE:lift-winmm-stop-bound>")
+
+    # ---- winmm 第二 guest 上下文（设计 v2 §1.2 / §1.5 / §2.5；P3 的 C-1）----
+    # ★ 判据（红了意味着什么）：
+    #   · `winmm-second-context/prepare`：`fs_base` 是 winmm TEB、`esp` 在 winmm 栈内、每线程
+    #     TEB 字段（链头 / 栈界 / Self / UniqueThread / TLS 数组）与主 TEB 的进程级字段（PEB /
+    #     UniqueProcess）**分开又正确**；私有面（GPR / eflags / fpu / host_call_depth / cache /
+    #     timers / callback / 诊断环）全清；三页的区域身份与名字逐字。
+    #   · `winmm-second-context/entry`：`beginFrame` 的入口初值 + 帧（§1.5）；`endFrame` 的
+    #     "esp 不齐"响亮失败、摆齐后成功。
+    #   · `winmm-second-context/worker`：worker 的宿主线程 id != 主 id；经 shim 调
+    #     `GetCurrentThreadId`（= winmm id != 主 id）/ `GetCurrentThread`（= 0xFFFFFFFE）；
+    #     `TlsSetValue` 落进 `winmm_tls_array` 而主线程的槽不变；winmm 写的 boot 内存主线程看得到；
+    #     `guestToken().violations()==0` / `maxConcurrent()<=1`。
+    # ★ 顶层 `if(LIFT_BUILD_TESTS)`（`cmakeTestTier()` 把该 if 当透明 ⇒ **pure** 档；
+    #   `AGENTS.md` §12.4 的判据 = 注册位置）；零资产：只 spawn 一条宿主线程，不碰 GPU / 安装树。
+    add_executable(lift-winmm-second-context tests/winmm_context.cpp)
+    target_link_libraries(lift-winmm-second-context PRIVATE emulator-lift-runtime)
+    add_test(NAME winmm-second-context COMMAND lift-winmm-second-context)
 endif()
 
 # =====================================================================================

@@ -5288,6 +5288,27 @@ const MUTATIONS = [
       '`region-layout/shape` 与 `-pairwise-disjoint` 不受影响之外的两条新用例 ' +
       '`-winmm-stack-gap` 也会红（间隔变 0）',
   },
+  // ── winmm P3 C-1：第二 guest 上下文的 TEB（设计 v2 §1.2 #5 / §2.5；2026-12-03）──────────────
+  //   ★ 代表"第二上下文没换 TEB"这一类错：`winmm_cpu_ = source` 之后忘记把 `fs_base` 指到
+  //     winmm 自己的 TEB（或谁把这一行改回 `source.fs_base`）⇒ 回调的 `fs:[0]` / TLS 数组仍是
+  //     主线程那一份（真机上就是 BUG-22 的串线形态）。它是**静默**的：能跑、能返回，只是状态写错线程。
+  //   ★ 判据不止 `fs_base`：`winmm-second-context/prepare` 还断言 TEB+0x24 == winmm id、
+  //     +0x2C == winmm TLS 数组、worker 的 `GetCurrentThreadId` == winmm id。
+  {
+    file: 'apps/emulator-lift/src/runtime/winmm_context.cpp',
+    from: '    winmm_cpu_.fs_base = winmm_teb_;',
+    to: '    winmm_cpu_.fs_base = source.fs_base;  // [变异] 第二上下文继续用主线程的 TEB',
+    guard: 'ctest:winmm-second-context',
+    ctest: 'winmm-second-context',
+    buildDir: 'apps/emulator-lift/out',
+    buildTarget: 'lift-winmm-second-context',
+    what:
+      '`WinmmContext::prepare` 的 `fs_base` 改回 `source.fs_base`（主 TEB）⇒ ' +
+      '`winmm-second-context/prepare` 的 `ctx.fsBase() == winmm_teb` 与 worker 的 `out.fs_base` 两条红；' +
+      '`TlsSetValue` 因为 `fs_base` 指向主 TEB 而写进**主线程**的 TLS 数组 ⇒ ' +
+      '`winmm_tls_array+4 == 0xDEADBEEF` / 主 `tls_array_ea+4 == 0` / 主 `TlsGetValue(1) == 0` 三条也红' +
+      '（实测 155 checks / 5 failures）',
+  },
 ];
 
 let mutationRunSeq = 0;
