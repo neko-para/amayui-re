@@ -2,8 +2,9 @@
 
 - id: REQ-01M8S8T6FHX1Y0GRP1DD8SP3J8
 - type: bug
-- status: open
+- status: done
 - parent: REQ-01M8S8DVJKQJ788FXRYWHKJY2S
+- verify: apps/emulator-lift/tests/gui_config.cpp#missing-game-dir-before-gpu
 - repro: apps/emulator-lift/src/shims/kernel32_file.cpp#requireVfs
 - severity: S2
 - tags: [emulator-lift, release, cli]
@@ -22,7 +23,9 @@
 - 触发点：`docs/03-emulator/release-packaging.md` §1 #1 —— 玩家机上 `game_dir` 为空 ⇒ 第一次 `CreateFileA` 即 abort。
 - 判据：在**没有** `E:\Games\Eushully\天結` 的机器上（或临时改掉该路径）双击/直接跑 ⇒ 进程异常终止且没有任何可见提示。
 
-## 修法（未做）
+## 修法（2026-12-03 已实施）
+
+- 落点：GUI 的 `require_game_dir`（`src/aot/aot_app.cpp`，GPU bring-up 之前）：空/不是目录/不含 `AGE.EXE` ⇒ exit 2 + 一行指路，不再走到 `shimAbort`。CLI 按父级裁决保持原链（逐字节不变）。守卫：`gui-config-preflight` 的 `missing-game-dir-before-gpu`（断言 exit 2 且不含 GPU 文案）。
 
 1. **启动期校验**（在 `run()` 之前）：`game_dir` 非空 + 是目录 + 含 `AGE.EXE`；否则 **exit 2** 并打一行**玩家能懂**的话
    （"没找到游戏目录：用 amayui.json 的 game_dir 或 --game-dir 指定"）。

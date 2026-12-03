@@ -2,8 +2,9 @@
 
 - id: REQ-01M8S8T5ZMMT5J9MJR52HPB9KK
 - type: req
-- status: open
+- status: done
 - parent: REQ-01M8S8DVJKQJ788FXRYWHKJY2S
+- verify: apps/emulator-lift/tests/gui_config.cpp#explicit-font-missing
 - tags: [emulator-lift, release, font]
 
 ## 一句话
@@ -20,7 +21,9 @@
   `apps/emulator-lift/src/ui/raster.cpp:129/139`（错误串）· `apps/emulator-lift/src/aot/aot_main.cpp:259-275`（`defaultStdFontPath` 是**另一条链**）。
 - 判据：把 exe 拷到别的目录（或改 `LIFT_HOST_FONT_PATH` 指向不存在的文件）⇒ UI 文本全空、无退出码。
 
-## 修法（未做）
+## 修法（2026-12-03 已实施）
+
+- 落点：`src/aot/app_paths.h::resolveHostFontFace` + `src/aot/aot_app.cpp`（GPU bring-up 之前校验）；顺序 `--font-face`（绝对）> config `font.face`（相对 distRoot）> `<distRoot>/fonts/Amayui-CN_cnjp.ttf` > `LIFT_HOST_FONT_PATH`；显式给了但不在 / 全都不在 ⇒ exit 2（列出试过的路径）。`bold_path.clear()` 让 `-Bold.ttf` 重新派生。守卫：`gui-config-preflight` 的 `explicit-font-missing`。
 
 1. 新增运行期指定：配置键 `font.face`（见 `docs/03-emulator/release-packaging.md` §4）+ 可选 CLI 覆盖；缺省按 **exe 相对路径** `fonts/Amayui-CN_cnjp.ttf`（粗体同规则派生）。
 2. `LIFT_HOST_FONT_PATH` 保留为**开发构建的编译期缺省**（⛔ 不要删，`SCOPE.md` 的平台偏差表与多条 assets 用例按它判定"在场/缺件"）。

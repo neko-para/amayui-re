@@ -2,8 +2,9 @@
 
 - id: REQ-01M8S8T6ZQ8215ZQ0SASWH02SQ
 - type: req
-- status: open
+- status: done
 - parent: REQ-01M8S8DVJKQJ788FXRYWHKJY2S
+- verify: apps/emulator-lift/tests/bundle_layer.cpp#manifest-missing-listing
 - tags: [emulator-lift, release, vfs]
 
 ## 一句话
@@ -17,7 +18,10 @@
 - 解析顺序只有三层：① exe overlay（只对 `AGE.EXE`，`setExeOverlay`）② 写影子 `<appdata>/Game` ③ 安装树（`vfs.h:218-238`）。
 - 缺：读侧 bundle 层、`resources/manifest.json` 的缺件判据、主字体运行期开关（另有单）。
 
-## 要做的（未做）
+## 已实施（2026-12-03）
+
+- 读侧 bundle 层（`Vfs::setBundleDir` / `resolveBundleFile`，优先级 exe overlay > 影子 > **bundle** > 安装树）· `find()` 三侧合并 · 写侧 copy-up（bundle → 安装树）与 bundle-only 拒绝 · `resources/manifest.json` 缺件/大小/sha 全列 + exit 2。
+- ★ 发行布局：BIN/AGF **摊平到 `resources/` 根**（= guest 根），不再有 `resources/BIN|AGF` 子目录；`resources/age/AGE.EXE` 与 `manifest.json` 保留。守卫：`bundle-layer` 的 `manifest-missing-listing` / `bundle-wins-install` / `write-side`，端到端 `bundle-manifest-exit2`。
 
 1. **读侧 bundle 层**：`Vfs::setBundleDir(<exeDir>/resources)`，插在**影子之后、安装树之前**
    （优先级：exe overlay > 影子 > bundle > 安装树）。理由：影子是引擎自己写的（存档/配置）必须最高；bundle 是发行方只读件，

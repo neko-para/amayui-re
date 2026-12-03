@@ -2,7 +2,7 @@
 
 - id: REQ-01M8S9WE3C9C5GHNPNBVF2E9MX
 - type: req
-- status: open
+- status: doing
 - parent: REQ-01M8S8DVJKQJ788FXRYWHKJY2S
 - tags: [emulator-lift, release, cmake, ui]
 
@@ -20,7 +20,10 @@
   ② 外壳 exe + 内嵌 CLI 二进制（双份闭包 / 双份签名 / `exeDir` 错位 / 外壳路径 CI 从不执行）。
 - GUI **总是**弹配置界面 ⇒ 顺带解决"发行包带空模板 ⇒ 界面永远死代码"，并给玩家一个**事后改设置**的入口。
 
-## 要做的（未做）
+## 已实施（2026-12-03）
+
+- `emulator-lift-app` 静态库（`runApp` + AOT 运行期 TU）；CLI 瘦成 `main`；新 `emulator-lift-gui`（发行入口，原生 SDL 对话框配置界面，`--no-ui` 非交互）。CLI `--help` 只新增 `--bundle-dir` 一行（父级允许），其余行为逐字节不变；`gui-config-preflight` 覆盖 GUI 非交互分支。
+- ⚠ P2 parity 只做了 1 帧冒烟（CLI/GUI 同 argv：exit/stop/frames 相同；`shim-import generic` 有 +10 计数抖动，未作判据），**未加资产档 CTest**；win RC 未在 win 上编译验证。
 
 1. **core 抽口**：把 `aot_main.cpp` 里"解析 → 装配 → run"抽成可复用入口（如 `int lift::aot::runApp(int argc, char** argv)` 或 options 结构），
    CLI main 退化成 `return runApp(argc, argv)`。
