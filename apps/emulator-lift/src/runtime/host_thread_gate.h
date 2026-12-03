@@ -4,9 +4,10 @@
 //   先问一句"当前线程有没有资格碰它"，没有资格就**响亮停**（`Trap`）而不是静默竞争。
 //
 // ★ 它为什么不依赖线程改造（`.tmp/winmm-pump-gate/analysis-gate.md` §1.1）：
-//   判据 = **宿主线程身份**（`WindowManager::onOwnerThread()`）+ **feeder 线程身份**
-//   （`AudioEngine::onFeederThread()`）。两者今天都已存在且在产线路径上 ⇒ 不需要第二 guest
-//   线程 / 第二 `X86` / `WinmmTimerService` / 跨线程 CS / `Clock` seqlock。
+//   判据 = **宿主的 guest 上下文身份**（`cpu.guest_thread_is_main`）+ **宿主线程身份**
+//   （`WindowManager::onOwnerThread()`）+ **feeder 线程身份**（`AudioEngine::onFeederThread()`）。
+//   前两者今天都已存在且在产线路径上（`guest_thread_is_main` 由 P3 的 `WinmmContext` 置 false）；
+//   ⇒ 不需要第二 guest 线程 / 第二 `X86` / `WinmmTimerService` / 跨线程 CS / `Clock` seqlock。
 //   ⚠ 诚实边界：生产里今天只有主线程 + audio feeder 两条执行流，**winmm 那一臂没有消费者**
 //   （`design-review.md` §0）。本闸交付的是「判据 + 未来线程的前置」，不是「winmm 已被关住」。
 //
@@ -14,6 +15,7 @@
 //
 //   | 条件（按序）                                              | HostQueue | Modal     | Cursor    |
 //   |-----------------------------------------------------------|-----------|-----------|-----------|
+//   | `!cpu.guest_thread_is_main`（winmm / 第二 guest 上下文）    | LoudStop  | LoudStop  | LoudStop  |
 //   | `cpu.windows == nullptr`                                   | LoudStop  | Allowed   | LoudStop  |
 //   | `cpu.windows->onOwnerThread()`                             | Allowed   | Allowed   | Allowed   |
 //   | `cpu.audio != nullptr && cpu.audio->onFeederThread()`      | LoudStop  | Degrade   | Degrade   |
@@ -27,6 +29,9 @@
 //     `requireWindows` 的 `shimAbort`，与"安全早退"相反。
 //   · Modal 的 null 为什么 Allowed：`MessageBoxA` / `_ShowDialog@12` 的 headless 语义是
 //     **文档化**的（没有 wm 也能返回默认值），把它改成停是零收益的口径变化。
+//     ★ 但它只对**主线程**成立：`!cpu.guest_thread_is_main` 必须**先**判（设计 §2.6 的 winmm 列是
+//     LoudStop，而 `WinmmContext` 恰好 `windows == nullptr`）⇒ null 分支不能先把 Modal 判 Allowed。
+//     这条前置对 audio feeder 无影响：它的 `guest_thread_is_main` 仍是 true（P3-2 未改 audio 装配）。
 //
 // ★ LoudStop 只做三件事：置 `running=false` / `stop_kind=Trap` / 写共享 `stop_why` + 一行 stderr。
 //   ⛔ **不** `++cpu.shim.unimplemented_calls`（那是"未实现导入"的账，会被读成缺口）。
@@ -76,6 +81,15 @@ inline void hostGateLoudStop(X86& cpu, const char* api, const char* why) {
 // ⛔ 非 const：LoudStop 由本函数**一次**置停（置停 + 一行 stderr），
 //    不留"返回 LoudStop 但调用点忘了置停"的路。
 inline HostGateDecision hostThreadGate(X86& cpu, HostGateClass cls, const char* api) {
+    // ⓪ 不是主线程的 guest 上下文（winmm 第二上下文 / 任何 `guest_thread_is_main == false`）：
+    //   **所有类**一律 LoudStop（设计 §2.6 的 winmm / 其它列），且必须早于 ① 的 null 分支 ——
+    //   `WinmmContext` 的 `windows == nullptr`，若先走 null 分支就会把 Modal 判成 Allowed。
+    //   ★ `audio_feeder` 的 `guest_thread_is_main` 仍是 true（P3-2：本阶段不改 audio 装配）
+    //   ⇒ ③ 的 feeder 分策不受影响。
+    if (!cpu.guest_thread_is_main) {
+        hostGateLoudStop(cpu, api, kHostGateOffThreadWhy);  // ⓪ 所有 class 同一条 reason
+        return HostGateDecision::LoudStop;
+    }
     // ① 没有窗口管理器：A / Cursor 停（无窗口 reason），Modal 允许（headless 语义是文档化的）。
     if (cpu.windows == nullptr) {
         if (cls != HostGateClass::Modal) {

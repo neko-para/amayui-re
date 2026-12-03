@@ -5309,6 +5309,44 @@ const MUTATIONS = [
       '`winmm_tls_array+4 == 0xDEADBEEF` / 主 `tls_array_ea+4 == 0` / 主 `TlsGetValue(1) == 0` 三条也红' +
       '（实测 155 checks / 5 failures）',
   },
+  // ── winmm P3 C-2：第二上下文的 SEH 归属（设计 v2 §1.2 #6 / §2.5 / §7.2；2026-12-03）──────────
+  //   ★ 代表"SEH 串回主线程状态机"这一类错：`sehOf(cpu)` 忽略 `cpu.seh` ⇒ 第二上下文的
+  //     `RaiseException` 被主 `Seh` 吃掉（真机上就是回调的展开帧交给另一条线程的状态机）。
+  //     它是**静默**的：两边都不崩，只是计数 / handler 派发落在错误的上下文里。
+  {
+    file: 'apps/emulator-lift/src/runtime/x86.h',
+    from: '    if (cpu.seh != nullptr) return *cpu.seh;',
+    to: '    if (false && cpu.seh != nullptr) return *cpu.seh;  // [变异] 跳过第二上下文的 Seh',
+    guard: 'ctest:seh-second-context',
+    ctest: 'seh-second-context',
+    buildDir: 'apps/emulator-lift/out',
+    buildTarget: 'lift-seh-second-context',
+    what:
+      '`sehOf(cpu)` 不再优先 `cpu.seh`（回到永远 `host->seh()`）⇒ winmm 的 `RaiseException` 落到主 `Seh`：' +
+      '`seh-second-context/prepare` 的 `&sehOf(ctx.cpu()) == &ctx.seh()` 红；`raise` 的 ' +
+      '`ctx.seh().raiseCount() == 1` 变 0、`m.seh().raiseCount() == 0` 变 1、`step()` 不再返回 ' +
+      '`CallHandler`（winmm 的 Seh 是空的）⇒ 多条红',
+  },
+  // ── winmm P3 C-2：跨宿主线程的 guest CS 真阻塞（设计 v2 §2.4 / §7.2；2026-12-03）────────────
+  //   ★ P3-9：变异**不能**选"给 winmm 用主 thread_id" —— 宿主 `recursive_mutex` 按宿主线程归属，
+  //     同一 guest id 仍会阻塞 ⇒ 那条不会让"阻塞"断言红。能红的是"不阻塞"：把 `blocking`
+  //     分支退化成 `try_lock`（拿不到立即 false）⇒ worker 在主线程 Leave 之前就返回 false。
+  {
+    file: 'apps/emulator-lift/src/shims/kernel32_sync.cpp',
+    from:
+      '        GuestToken::YieldGuard yield(guestToken());\n' + '        m->lock();',
+    to:
+      '        GuestToken::YieldGuard yield(guestToken());\n' +
+      '        if (!m->try_lock()) return false;  // [变异] blocking 分支退化成 TryEnter',
+    guard: 'ctest:winmm-cs-block',
+    ctest: 'winmm-cs-block',
+    buildDir: 'apps/emulator-lift/out',
+    buildTarget: 'lift-winmm-cs-block',
+    what:
+      '`CriticalSectionTable::enter` 的 `blocking` 分支从 `m->lock()`（真阻塞）退化成 `try_lock` ⇒ ' +
+      '主线程持锁时 worker 的 `Enter` 立即返回 false（不再阻塞）⇒ `winmm-cs-block` 的 ' +
+      '`returned_while_held` / `entered == false` 与 `worker_enter_ok` 当场红',
+  },
 ];
 
 let mutationRunSeq = 0;

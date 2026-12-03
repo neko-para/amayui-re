@@ -3944,6 +3944,30 @@ if(LIFT_BUILD_TESTS)
     add_executable(lift-winmm-second-context tests/winmm_context.cpp)
     target_link_libraries(lift-winmm-second-context PRIVATE emulator-lift-runtime)
     add_test(NAME winmm-second-context COMMAND lift-winmm-second-context)
+
+    # ---- winmm 第二上下文的 SEH 归属（设计 v2 §1.2 #6 / §2.5；P3 的 C-2）----
+    # ★ 判据（红了意味着什么）：
+    #   · `seh-second-context/prepare`：`sehOf(winmm_cpu_)` 指向 winmm 自己的 `Seh`（⛔ 不是
+    #     `host->seh()`）；主 CPU 的 `seh` 仍空（回落 host）。
+    #   · `seh-second-context/raise`：worker 宿主线程上经 `RaiseException` 派发后，winmm 的
+    #     `raiseCount()` == 1、`step()` 返回 `CallHandler`（handler 来自 winmm TEB 的假链）、
+    #     `handlerCalls()` == 1；主 `Machine::seh()` 的 `raiseCount / handlerCalls / unhandledCount`
+    #     全 0。★ P3-6：断言计数前先在 winmm TEB 的 `fs:[0]` 铺合法 record 链（空链不计数）。
+    # ★ 顶层 `if(LIFT_BUILD_TESTS)`（`cmakeTestTier()` 透明 ⇒ **pure** 档）；零资产。
+    add_executable(lift-seh-second-context tests/seh_second_context.cpp)
+    target_link_libraries(lift-seh-second-context PRIVATE emulator-lift-runtime)
+    add_test(NAME seh-second-context COMMAND lift-seh-second-context)
+
+    # ---- 跨宿主线程的 guest CRITICAL_SECTION 真阻塞（设计 v2 §2.4 / §7.2；P3 的 C-2）----
+    # ★ 判据（红了意味着什么）：主线程先 Enter，winmm 上下文的 worker 线程 Enter **必须阻塞**，
+    #   主线程 Leave 后才返回；guest `OwningThread` / `RecursionCount` 跨线程正确、两个 guest
+    #   `thread_id` 不同；`violations == 0`。顺序用 `condition_variable` 断言（⛔ 不用 sleep 当判据）。
+    # ★ 变异（`tools/mutate-check.mjs`）：`CriticalSectionTable::enter` 的 `blocking` 分支退化成
+    #   `try_lock` ⇒ worker 在主线程 Leave 之前返回 false ⇒ 红（P3-9：换 guest thread_id 不会红）。
+    # ★ 顶层 `if(LIFT_BUILD_TESTS)`（透明 ⇒ **pure** 档）；零资产，只 spawn 一条宿主线程。
+    add_executable(lift-winmm-cs-block tests/winmm_cs.cpp)
+    target_link_libraries(lift-winmm-cs-block PRIVATE emulator-lift-runtime)
+    add_test(NAME winmm-cs-block COMMAND lift-winmm-cs-block)
 endif()
 
 # =====================================================================================

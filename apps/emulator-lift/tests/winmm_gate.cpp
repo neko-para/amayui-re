@@ -15,6 +15,14 @@
 //      headless 语义：`running` 仍真 + 返回默认值）。
 //   ⑦ `winmm-host-ui-gate/null-wm-cursor`：`windows == nullptr` 的 Cursor ⇒ LoudStop
 //      （⛔ 不能落回 `requireWindows` 的 `shimAbort`）。
+//   ⑧ `winmm-host-ui-gate/winmm-null-wm-modal`：**`guest_thread_is_main == false`** + `windows == nullptr`
+//      + Modal ⇒ LoudStop（设计 §2.6：winmm 的 B 类是 LoudStop，null 分支不能先判 Allowed）。
+//   ⑨ `winmm-host-ui-gate/winmm-offthread-a`：**`windows != nullptr`** + `guest_thread_is_main == false`
+//      + owner 线程的 A 类（PeekMessageA）⇒ LoudStop，且 `stop_why == kHostGateOffThreadWhy`
+//      （= ⓪ 的 reason，⛔ 不是 `windows 为空`）。★ 这条才是 ⓪ 对 A 类的**判别性**用例：
+//      删掉 ⓪ 后 `onOwnerThread()` 会走 ② 的 Allowed，`checkLoudStop` 当场红。
+//      ★ 主线程（`guest_thread_is_main == true`）+ `windows == nullptr` 的 Modal 仍是 Allowed
+//      —— 由 ⑥ 原样保留（前置只对非主线程生效）。
 //
 // ★ 诚实边界（`design-review.md` §0 / `analysis-gate.md` §5.2）：
 //   生产里今天只有主线程 + audio feeder 两条执行流，**winmm 臂的可达性 = 0**。本用例复现的是门
@@ -34,6 +42,7 @@
 
 #include "check.h"
 #include "fixture.h"
+#include "runtime/host_thread_gate.h"
 #include "runtime/host_window.h"
 #include "runtime/machine.h"
 #include "runtime/message_box.h"
@@ -223,6 +232,35 @@ int main() {
             invokeShim(f2.m, ctx, "user32", "SetCursorPos", {10u, 20u});
             checkLoudStop(ctx, "null-wm-cursor");
             LIFT_CHECK(ctx.stop_why != nullptr && std::strstr(ctx.stop_why, "windows") != nullptr);
+        }
+
+        // ⑧ 非主线程（winmm 形态：`guest_thread_is_main=false`）+ `windows==nullptr` + Modal
+        //   ⇒ **LoudStop**。★ 这是设计 §2.6 的 winmm 列；null 分支的 Modal-Allowed 只给主线程。
+        g_current_case = "winmm-host-ui-gate/winmm-null-wm-modal";
+        {
+            lift::X86 ctx = f2.m.cpu();
+            ctx.windows = nullptr;
+            ctx.guest_thread_is_main = false;
+            const std::uint32_t got =
+                invokeShim(f2.m, ctx, "user32", "MessageBoxA", {0u, 0u, 0u, 0u});
+            checkLoudStop(ctx, "winmm-null-wm-modal");
+            LIFT_CHECK(got == 0u);  // LoudStop 返回 0（⛔ 不走 headless 默认值）
+        }
+
+        // ⑨ A 类的**判别性**形态：`windows != nullptr` + owner 线程（`f2` 的 WindowManager 没有
+        //   显式 owner ⇒ `onOwnerThread()` 恒真），只把 `guest_thread_is_main` 置 false。
+        //   ⇒ 删掉 ⓪ 后 ② 会放行（Allowed）；有 ⓪ 才 LoudStop，且 reason 必须是 ⓪ 的那一条。
+        g_current_case = "winmm-host-ui-gate/winmm-offthread-a";
+        {
+            lift::X86 ctx = f2.m.cpu();
+            LIFT_CHECK(ctx.windows != nullptr);
+            LIFT_CHECK(ctx.windows->onOwnerThread());  // 主线程是 owner ⇒ 没 ⓪ 就会走 ② 的 Allowed
+            ctx.guest_thread_is_main = false;
+            invokeShim(f2.m, ctx, "user32", "PeekMessageA", {msg2, 0u, 0u, 0u, 1u});
+            checkLoudStop(ctx, "winmm-offthread-a");
+            LIFT_CHECK(ctx.stop_why != nullptr &&
+                       std::strcmp(ctx.stop_why, lift::kHostGateOffThreadWhy) == 0);
+            LIFT_CHECK(ctx.stop_why == nullptr || std::strstr(ctx.stop_why, "windows 为空") == nullptr);
         }
     }
 
