@@ -53,7 +53,7 @@ macOS 打成**非沙盒 `.app`**（资源目录与 win 同构，**app 不自包�
 | native 设置界面 | 已实施（v1 = SDL 原生对话框，不引库；`config_ui.cpp`） | 同文档 §4 |
 | **两个 target**：CLI + GUI（共享 core，GUI 启动即弹配置界面） | 已实施（`emulator-lift-app` + CLI/GUI） | 子单 `REQ-01M8S9WE3C9C5GHNPNBVF2E9MX` |
 | native 配置界面的**组件库选型** | 已定（不引库；SDL 原生对话框） | 用户口径：不要 Qt 式渲染一致性，预期 wxWidgets 风格（用系统原生控件）；只做配置界面够不够是评估点 |
-| **插件标准配置 schema** → 配置界面动态表单 | 评估中 | 用户设想：VSCode 风格（标准配置定义 schema 交给配置界面；插件自有配置=内部变量）；本仓已有 `settings.schema` 域 + JS 覆盖层渲染，评估是否小步快跑 |
+| **插件标准配置 schema + 启动界面启停** | 已实施（`REQ-01M8S9QVY…` done；C1a/C1b/C2） | `docs/03-emulator/plugin-management.md`（随包/用户来源、`plugins` 启停、启动界面逐项开关；设置值仍在游戏内 HUD 设置页） |
 | mac `.app` 布局 / Info.plist / icns | 已实施（`tools/package.mjs`） | 同文档 §3 |
 | win zip 打包脚本 | 已实施（`tools/package.mjs`；本机 win 产物未验证） | 新开 `tools/package.mjs`（同文档 §6） |
 | VFS "裸日文 + 叠加汉化" | 已实施（读侧 bundle + 清单硬错） | 子单（读侧 bundle 层 + 清单缺件硬错） |
@@ -75,4 +75,4 @@ macOS 打成**非沙盒 `.app`**（资源目录与 win 同构，**app 不自包�
 - 不决定是否公证 / 是否随包 vc runtime / 图标再分发口径 / mac 是否出 x64·universal（要用户裁决）。
 - **项目名先预留**（产品名 / `CFBundleIdentifier` / win exe 名）：用户 2026-12-02 口径 —— 分发前定即可，不阻塞设计。
 - 不改 `release/CHANGELOG.md` 规格；不改现有翻译包打包链。
-- 2026-12-03 剩余：win 包实机冒烟 / CLI+GUI P2 资产档 parity / 插件 settings schema。
+- 2026-12-03 剩余：win 包实机冒烟 / CLI+GUI P2 资产档 parity / 启动界面手工 QA（`docs/03-emulator/plugin-management.md` §8；交互点击未自动化）。

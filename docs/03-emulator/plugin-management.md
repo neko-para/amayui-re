@@ -1,0 +1,166 @@
+# 插件管理：随包 / 用户脚本 / 启停 / 启动配置界面
+
+> 需求：`REQ-01M8S9QVY22RKC7A1XG9GBW7TZ`（C1a 声明式 schema · C1b 枚举与启停 · C2 启动配置界面）。
+> 本文是**产品行为与落点**的现行口径；设置 schema 的协议细节仍以
+> [`plugin-runtime.md`](plugin-runtime.md) §4.6 与 [`plugin-schema.md`](plugin-schema.md) 为准，
+> 发行布局以 [`release-packaging.md`](release-packaging.md) 为准。
+
+## 0. 一句话
+
+插件有两个来源：**随发行包携带、由清单审计的「随包」插件**，和**用户放进发行目录的「用户脚本」**。
+启动配置界面把两者列出来，显示来源与启用状态，允许逐项开关；开关写回 `amayui.json`，**本次启动即生效**。
+命令行 `--plugin` 仍是显式装载面，不受界面开关影响。
+
+## 1. 来源与默认值
+
+| 来源 | 位置 | 发现方式 | 默认 | 信任边界 |
+|---|---|---|---|---|
+| 随包 | `<distRoot>/resources/plugins/` | `resources/plugins/index.json` 显式清单 | **启用** | 清单是唯一枚举面；⛔ 不扫目录 |
+| 用户 | `<distRoot>/plugins/` | 非递归列 `*.ts` / `*.js` / `*.mts`（只列名，不执行） | **禁用** | 用户显式启用后才装载；文件必须满足 id 形状 |
+| CLI 显式 | `--plugin <id|path>` | 现有解析器 | 总是装载 | 现有语义不变；显式项优先 |
+
+- 随包插件在清单之外的 `resources/plugins/` 文件**不会**被装载；用户脚本在 `plugins.user_enabled`
+  命中之前**不会**被求值（顶层代码也不执行）。
+- 用户脚本目录不存在是正常状态（没放脚本），不报错。
+- 用户脚本可以自行声明 `registerPlugin({ settings })`，不需要 import 内置 `settings.ts`；
+  读值走 `ctx.config`（helper 不是协议的一部分）。
+
+## 2. `amayui.json` 的 `plugins`
+
+```json
+"plugins": {
+  "disabled": ["field-point-visible"],
+  "user_enabled": ["my-plugin"]
+}
+```
+
+- `disabled`：随包插件的**稀疏禁用表**；缺键 / 空数组 = 全启用。新增随包插件在旧配置下自动启用。
+- `user_enabled`：用户脚本的**显式启用表**；缺键 / 空数组 = 全禁用。
+- 严格 schema：`plugins` 必须是对象，只允许这两个子键；值必须是字符串数组；元素形状
+  `^[A-Za-z0-9._-]{1,64}$`；坏形状 ⇒ `AppError` 点名 `plugins.<子键>`。重复元素去重。
+- 未知 id（清单 / 用户目录里没有）⇒ 一行 warn + 忽略（降级发行 / 文件被删 / 前向兼容）。
+- 空表**不写**键；写回走"同目录临时文件 + rename"的原子路径（实现见 `app_config.cpp`）。
+- 降级到不支持 `plugins` 键的旧二进制时，旧版严格 schema 会硬错；换回旧版前删掉该键
+  （发行说明里已提示）。
+
+## 3. 随包清单与打包
+
+清单形状（`resources/plugins/index.json`，由打包器生成，⛔ 不手改）：
+
+```json
+{ "schema": 1, "plugins": [
+  { "id": "field-point-visible", "name": "FIELD points",
+    "entry": "resources/plugins/field-point-visible.ts", "sha256": "<64 hex>" }
+] }
+```
+
+- `id` 形如 `^[A-Za-z0-9_-]{1,64}$`、全局唯一、不等于保留 id `hud`、且等于 entry 的文件 stem。
+- `entry` 相对 distRoot，必须在 `resources/plugins/` 下；sha256 只核**入口字节**；
+  模块图（`settings.ts` / `lib/**`）的完整性由 `resources/manifest.json` 覆盖。
+- 仓库侧的发行 allowlist 是 `release/plugins.json`（当前只列 `field-point-visible`）；
+  打包器把入口、`scripts/plugins/settings.ts`、`scripts/plugins/lib/**` 复制到
+  `resources/plugins/**`，并生成 index + manifest 条目。allowlist 缺件 / 坏 id / 越界 entry
+  ⇒ 打包失败（exit 1），一个文件都不落。
+- 开发构建（`out/` 下既没有 index 也没有 `resources/manifest.json`）⇒ 不自动装载随包插件；
+  用户脚本仍按 `plugins/` 目录工作。
+
+## 4. 运行期装配
+
+- GUI target：`aot_app` 在 **preflight 之前**读清单 / 解析 / 核 sha（`loadPluginCatalog`），
+  同时列用户目录；preflight 里配置界面只渲染 / 切换；preflight 之后按**最终**两张表
+  `collectPluginPaths`，把随包启用项 + 用户启用项追加到 `plugin_paths`（CLI 显式项排最前）。
+- CLI target：**不读清单、不扫用户目录**；行为与加插件管理之前一致，只用 `--plugin`。
+- 内置 `settings` module 的查找顺序：显式 `resources/plugins` → 旧 `<exeDir>/scripts/plugins`
+  → 开发回退 `LIFT_PLUGIN_DIR`；发行包在玩家机上只靠第一条。
+- 清单 / 缺件 / sha 的错误在 preflight 里报（GUI 弹错误框；`--no-ui` 只 stderr），然后 exit 2；
+  `manifest.json` 在场而 index 缺失 / 坏 = 包不完整，⛔ 不静默降级。
+
+## 5. 启动配置界面（C2）
+
+流程（全部是 SDL 原生消息框，⛔ 不自绘窗口、不引第三方 GUI）：
+
+```text
+摘要 [开始游戏 0·Return] [设置… 1] [退出 2·Esc]
+  └─ 设置… [修改游戏目录 0·Return] [插件管理 1] [返回 2·Esc]
+       ├─ 修改游戏目录 → 目录选择器 → 回摘要
+       └─ 插件管理 → 逐项 [启用/禁用 0] [下一条 1·Return] [返回 2·Esc]
+            · 切换成功：立即写 amayui.json，留在同一项，正文显示"已保存…本次启动即生效"
+            · 写失败：错误框，状态不前进，重画旧状态，**不 exit**
+            · 没有插件：单按钮 [返回]
+```
+
+- 每项正文：`第 k/N 项`、`id` / 文件名、来源（`随包（resources/plugins/…）` / `用户（plugins/…）`）、
+  状态（启用 / 禁用）；用户项额外提示"启用后本次启动即装载（会执行顶层代码）"。
+- 界面只负责**启停**；逐项设置值仍在游戏内 HUD 设置页（`settings.schema`）。
+- 语义只认 `buttonID`；SDL 失败或返回 id 不命中任何 spec 按钮 ⇒ 当作"返回 / 取消"
+  （照 `present_sdl.cpp` 的系统框口径）。
+- `--no-ui`：不弹、不写；配置里的启停仍参与本次自动装载。
+- 摘要在每次启动显示；插件计数为"随包 N 项（启用 M）· 用户 K 项（启用 J）"。
+
+## 6. 失败面
+
+| 失败 | 行为 |
+|---|---|
+| index 语法 / schema / id / entry 形状错 | preflight 错误框（`--no-ui` stderr）+ exit 2 |
+| index 缺件 / 不是常规文件 / sha 不符 | 同上；错误点名文件 + 期望/实际前缀 |
+| `resources/plugins/index.json` 缺失但 manifest 在场 | 包不完整 ⇒ 同上 |
+| 用户目录不可读 / 是文件 | 当空目录；不 exit（`scanUserPlugins` 一行 warn） |
+| 用户脚本名非法（中文 / 超长 / 正则外） | 不进列表；不做成"启用后写出坏配置"的项 |
+| 写 `amayui.json` 失败（只读介质等） | 错误框 + 状态不前进 + 继续；`--no-ui` 不写 |
+| `--plugin` 指向被禁用的随包项 | 显式项仍装载（CLI 语义优先） |
+
+## 7. 守卫（改这些地方时跑）
+
+- `ctest --test-dir apps/emulator-lift/out -R '^plugin-index$'`：清单解析 / 越界 / 缺件 / sha /
+  稀疏禁用 / 用户目录非递归 / 开发构建 + 用户脚本。
+- `ctest --test-dir apps/emulator-lift/out -R '^gui-config-preflight$'`：`plugin-ui-model`（纯模型）、
+  `plugins` 配置往返 / 严格 schema、坏清单 / 缺件 / 开发构建 / `--no-ui` 不写。
+- `node --test tools/test/package.test.mjs`：`resources/plugins/**` 与 index 进 products/manifest；
+  allowlist 缺件 ⇒ exit 1。
+- 变异代表：`node tools/mutate-check.mjs --match 'plugin-index'`（把禁用决策改坏 ⇒ `plugin-index` 红）。
+- 交互按钮没有 CTest 注入点；纯 spec 只证明"显示什么 / 返回码怎么映射"，点击需按 §8 手工 QA。
+
+## 8. 手工 QA 配方（临时 distRoot）
+
+```bash
+ROOT=$(mktemp -d /tmp/amayui-plugin-qa.XXXXXX)
+cp apps/emulator-lift/out/emulator-lift-gui "$ROOT/"
+mkdir -p "$ROOT/resources/plugins" "$ROOT/plugins" "$ROOT/game"
+# 入口 + settings.ts + lib/**：从打包产物或 scripts/plugins 复制；index 的 sha 按入口字节算
+# 造一个最小 amayui.json（game_dir/exe/appdata）与 plugins/index.json
+printf 'export {};\n' > "$ROOT/plugins/my-plugin.js"
+cd "$ROOT" && ./emulator-lift-gui --game-dir "$ROOT/game"
+```
+
+- 摘要应显示"随包 1 项（启用 1）· 用户 1 项（启用 0）"；设置… → 插件管理。
+- 随包项禁用 ⇒ 留在同一项、正文出现"已保存…本次启动即生效"、`amayui.json` 出现
+  `plugins.disabled`；用户项启用 ⇒ `plugins.user_enabled` 出现该 stem。
+- 把 `$ROOT` 置只读再切换 ⇒ 错误框、状态不变、游戏继续启动；`--no-ui` 不写。
+- 本机无 GPU / `SDL_VIDEODRIVER=dummy` 时，对话框之后的 GPU bring-up 会失败；这不影响对话框 QA。
+
+## 9. 未做 / 待复核
+
+- **交互点击未自动化**：没有 `--ui-answer` 后门；mac / win 各手点一次 §8（按钮顺序 / X 关闭 /
+  长正文换行 / 无父窗口焦点）。这是当前最大的人工验证缺口。
+- **win32 `/W4 /WX` 未验**：本轮只在 macOS clang 编过；换设备先
+  `cmake --preset windows-x64 && cmake --build --preset windows-x64`。
+- **发行包实机 QA**：用打包产物（含 `resources/plugins/**`）跑一次"启用随包插件"，确认内置
+  `settings` 查找与 manifest 校验在玩家布局下成立。
+- 逐项设置表单 / schema 摘要**不在**启动界面（按设计只做启停）；设置值仍在游戏内 HUD 设置页。
+- 插件很多时是串行逐项（3 按钮放不下分页）；靠"第 k/N 项"+ 回绕，或直接编辑 `amayui.json`。
+- 已知既有 flake：`plugin-runtime` 的 `plugin/config-host-pause` 在本机默认 QoS 下会因
+  `host_pause_ns < 500µs` 红（与本链无关，HEAD 也红）；换机器/后台 QoS 可复现差异。
+- 用户脚本的 settings schema 只在它被启用并装载后写入 `settings.schema`；禁用时旧域保留是既有行为。
+
+## 10. 文件地图
+
+| 面 | 文件 |
+|---|---|
+| 配置字段 / 严格 JSON | `apps/emulator-lift/src/aot/app_config.h`、`app_config_json.cpp` |
+| 清单解析 / 路径 / sha / 用户扫描 | `apps/emulator-lift/src/plugin/plugin_index.h`、`plugin_index.cpp` |
+| 内置 settings 根 / 装载 | `apps/emulator-lift/src/plugin/plugin_host.h`、`plugin_host.cpp` |
+| preflight 装配 / 自动装载 | `apps/emulator-lift/src/aot/aot_app.h`、`aot_app.cpp` |
+| 纯 UI 模型 / 对话框 spec | `apps/emulator-lift/src/aot/app_plugin.h` |
+| 启动配置界面 | `apps/emulator-lift/src/ui/config_ui.cpp` |
+| 发行 allowlist / 打包 | `release/plugins.json`、`tools/lib/package.mjs`、`tools/package.mjs` |
+| 守卫 | `apps/emulator-lift/tests/plugin_index.cpp`、`tests/gui_config.cpp`、`tools/test/package.test.mjs` |

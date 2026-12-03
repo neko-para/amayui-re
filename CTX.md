@@ -1,98 +1,86 @@
-# CTX — 交接快照（2026-12-01 23:40，macOS arm64 · 单树 main）
+# CTX — 交接快照（2026-12-03 22:50 · macOS arm64 · 单树 main）
 
 > 本文件只在"换设备 / 看交接"时重建；平时不维护。真源仍是 git + `docs/` + 需求树
 > （`pnpm tools requirements plan`）。
-> ★ 本版与 2026-11-21 那版不同：那一版记的是 SAVE05/Present 那条线；本版是 **AOT codegen（GPR / `%st` / 派发）**
-> 这一轮的结果，且插件宿主多了一条"显式退出"。
+> ★ 本版记录 **插件链（设置 schema / 预算 / 枚举 / 启停 / 启动配置界面）** 的收口状态。
 
 ## 0. 环境 / HEAD / 构建树
 
 | 项 | 值 |
 |---|---|
 | 设备 | macOS arm64（Darwin 25.3，Apple clang；**只有 `main` 一棵树**，没有 `dev`） |
-| HEAD | `abba75f`（+ 本 CTX 提交） |
-| 构建树 | `apps/emulator-lift/out`（**唯一**；RelWithDebInfo；`--preset macos-arm64`；shape `split8-O2-lto-abi`） |
+| HEAD | `5509d667` + 本轮文档/台账提交（见 §2） |
+| 构建树 | `apps/emulator-lift/out`（**唯一**；`--preset macos-arm64`） |
 | 默认档 | `LIFT_AOT_S7_CONTAGION_RELAX=ON` · `LIFT_AOT_GPR_LIVE_FLUSH=OFF` · `LIFT_AOT_GPR_SSA=OFF` · `LIFT_AOT_HOST_DEPTH_GUARD=OFF` |
 | 正在跑 | 无 |
 
-## 1. 门禁现状
+## 1. 本轮完成（插件链）
 
-- `pnpm test`：**202/202 pass**（默认只跑 `@env pure`）
-- `pnpm typecheck`：五条链绿
-- `node tools/requirements.mjs --validate`：**6/6**
-- `ctest --test-dir apps/emulator-lift/out`：本轮相关子集 **20/20**（`-R 'gpr|aot|ir-gen|s7'`）；
-  `plugin-headless` **Passed 154.56 s**（含新 case `plugin/exit-stops`）
-- **mac 上 4 条既有红**（与本轮无关，别当回归）：`input-injection` · `gpu-batch-barrier` · `plugin-runtime` ·
-  `plugin-appdata`（macOS `\file.txt` 绝对路径断言）；2 skip：`gpu-raster`、`frame-dump-failure`
-
-## 2. 本轮提交（全部）
+产品行为与落点见 **`docs/03-emulator/plugin-management.md`**（现行口径，含手工 QA 配方）；
+协议细节见 `docs/03-emulator/plugin-runtime.md` §4.6；发行布局见 `docs/03-emulator/release-packaging.md`。
 
 | 提交 | 内容 |
 |---|---|
-| `abba75f` | docs：region A 落地读数（load −16.01% / store 0）+ region 单更新 |
-| `ccf6a71` | **region A**：`--gpr-ssa`（单前驱直连边按 SSA 传值，只省 load） |
-| `e3ac56f` `5941454` | 开 🐞S3 插件"无法显式停机"并补设计裁决 |
-| `db92a98` | region A 收敛为只做 load 侧（Gate 0 改判） |
-| `5f88cfd` | docs：S7 评估 §9（传染解除）+ 单收口 |
-| `c8217aa` | **S7 传染解除**：删 `∀callee structured` 闭包（缺省 ON） |
-| `9d5eb21` | docs：region 内 SSA 实施契约 |
-| `4905783` `efa86c5` | call 边界收紧改判为阶段 1b；评估文档补派发构成/S7 传染 |
-| `746a17c` `6b96611` | **阶段 1**：`--gpr-live-flush`（GPR 块出口按 live_in 过滤）+ 基线读数入库 |
-| `27cadc2` | 阶段 1 实现提交 |
+| `0612cc96` | module 求值加独立预算（2 s / 1 亿条，RAII 恢复；失败点名 entry） |
+| `1a03a424` | `registerPlugin({settings})` 声明式 schema；宿主装载期归一并写 `settings.schema`；删 JS 写侧 |
+| `2b828d81` | 设置缺省只留 schema 一份（`settingDefault` + 静态契约） |
+| `1c50ac72` | `REQ-01M8S98…` 收口（缺省双真源） |
+| `3805b5d3` | 插件管理单记录 C1a 收口（后续 C1b/C2 已补齐） |
+| `ca7d8b89` | 发行插件清单 + 打包 + 用户脚本扫描 + `plugins` 启停 + GUI 自动装载 |
+| `5509d667` | 启动配置界面：插件列表 / 来源 / 状态 / 启停，切换本次启动生效 |
 
-## 3. 线状态
+## 2. 门禁现状（本机读数）
 
-### 3.1 AOT codegen（GPR `%st` / 派发）—— 三件已落地
+- `ctest -R '^plugin-index$'`：**Passed**
+- `ctest -R '^gui-config-preflight$'`：**Passed**（207 checks；含 `plugin-ui-model` + 4 条 `--no-ui` 子进程）
+- `ctest -R '^plugin-field-switch$'`：**Passed 20.77 s**（设置缺省静态契约 + 常驻段）
+- `ctest -R '^plugin-runtime$'`：**1545 checks / 1 failure** —— 唯一失败是**既有 flaky**
+  `plugin/config-host-pause`（本机默认 QoS 下 `host_pause_ns ≈ 300–430 µs < 500 µs`；HEAD 也红，
+  与本轮无关）。新用例 `module-load-budget` / `module-load-big-table` / `settings-*` 全绿。
+- `pnpm typecheck`：C1a 那轮 6 条链全过；C2 无 TS 改动（未跑）。
+- `node tools/requirements.mjs validate`：**6/6**。
+- `node --test tools/test/package.test.mjs`：**23 pass / 0 fail**；`node tools/package.mjs --plan`
+  = 477 products / 插件 1 条 / 插件文件 11。
+- 反证：module 预算、设置缺省、C1b 禁用决策、C2 的 `setPluginEnabled` 各做过一次"改坏 ⇒ 对应用例红 ⇒ 还原"。
 
-| 件 | 开关（缺省） | 读数（实测） |
-|---|---|---|
-| 阶段 1 selective flush | `--gpr-live-flush` / `LIFT_AOT_GPR_LIVE_FLUSH`（OFF） | `%st` store 188,029 → 184,018（**−4,011**）；`__text` −0.134% |
-| S7 传染解除 | `--s7-contagion-relax`（**ON**）/ `--no-contagion-relax` | 回派发器 22,207 → **7,672**；宿主 call 4,017 → **14,850**；`iter` **−36%**（3/3 同向）；`__text` **+3.73%** |
-| region A（load 侧） | `--gpr-ssa` / `LIFT_AOT_GPR_SSA`（OFF） | `%st` load 174,378 → **146,459（−27,919，−16.0%）**；store **0 变化**；`__text` −0.451% |
+## 3. 未做 / 待复核（换设备先看这里）
 
-- 关掉任一开关 ⇒ 8 份 `.ll` 与该档冻结基线**逐字节相同**；三个开关两两正交（2×2 矩阵见评估文档 §10）。
-- 语义指纹：REIGN slow-frame ④ `insns` 极差 0.000091%、FELLOW 6 窗 0.0013–0.0014%；六项逐位同（`exit`/`frames`/`stop`/arena/`table misses`）。
-- **未做（按价值排序）**：
-  1. **region B（join/phi）** —— store 侧收益全在这里（`[模型]` 上界 11,693 条）；A 的 pred/归一化/快照机器已就位。
-  2. **阶段 1b**：call 边界按 `dirty ∩ (live_in(callee 入口) ∪ live_in(resume))` 收紧（实测上界 **3,200 条 = 1.70%**，
-     ⛔ 不能用 ABI 假设：本二进制 `__thiscall` 2,910 个、ecx 读率 74.8%，ABI 版会静默毁 `this`）。
-  3. S7 self 侧（间接 call / 动态返回）：只剩 IAT-only 238 单元（`LIFT_S7_IAT=ON` 救 195，但那档是产品取舍）+
-     vtable 255（要 `C==M` 证明，需 vtable 解析）+ `.lst` COLLAPSED 109。
-- 需求单：`REQ-01M8RBYJ8JS54DCEJHEKD0M6E9`（阶段 1 + 1b）· `REQ-01M8RKV2A5ETS4W6896WPGK2E0`（传染解除，done）·
-  `REQ-01M8RK24WM5Y6DS3HPT0Q3QN2X`（region A done / B 待）· `REQ-01M8N2437D0YK0S3YMR0PCQCSP`（E2 残留分类）
+1. **C2 的独立变更复审没有单独成行**：本轮由实现者自测 + 父级抽检（读 diff / 跑具名用例 / 一次反证）
+   收口；若换设备后要继续，建议另派一个**非实现者**复审
+   `src/aot/app_plugin.h`、`src/ui/config_ui.cpp`、`src/aot/aot_app.{h,cpp}` 的 C2 diff。
+2. **交互点击未自动化**：启动配置界面没有 CTest 注入点（没有 `--ui-answer` 后门）。按
+   `docs/03-emulator/plugin-management.md` §8 在 mac / win 各手点一次：按钮顺序、X 关闭、长正文换行、
+   无父窗口焦点、只读介质写失败。这是当前最大的人工验证缺口。
+3. **发行包实机 QA 未做**：用打包产物（含 `resources/plugins/**` + `index.json`）跑一次"启用随包插件"，
+   确认内置 `settings` 根、manifest 校验、用户脚本目录在玩家布局下成立。
+4. **win32 `/W4 /WX` 未验**：本轮只在 macOS clang 编过；换设备先
+   `cmake --preset windows-x64 && cmake --build --preset windows-x64`。
+5. **既有 flake**：`plugin-runtime` 的 `plugin/config-host-pause` 在本机默认 QoS 下会红；不要当回归，
+   也不要为它改弱判据（预存问题，另开单）。
+6. **C1b 复审留下的 P2（非阻塞）**：`--plugin` 指向被禁用随包项时没有一行 warn；`plugins.*` 的 id 形状
+   判据在配置 / 扫描 / 清单三处各一份；用户目录同 stem ≥3 时 warning 指名不精确；用户目录不可读与空目录
+   不可区分。需要时再收。
+7. **启动界面只做启停**：逐项设置值仍在游戏内 HUD 设置页（`settings.schema`）；不要在本界面加逐项表单。
+8. 未 push。
 
-### 3.2 插件宿主：显式退出（本轮修的缺陷）
+## 4. 文档 / 台账落点
 
-- `t.exit(code, reason?)`（`RunCtx` + QuickJS + `plugin.d.ts`）；停因 `AotStop::PluginExit` / `plugin-exit`；
-  `exit(0)` ⇒ 正常结局 / 宿主 exit 0，`exit(n≠0)` ⇒ 非正常结局 / 宿主 exit 2。
-- `finish` 保持"只记录不置停"（R3），`quit` 原样。
-- 收益：FELLOW 6 窗 **180 s → 16.31 s**、save07 **100 s+ → 16.36 s**（此前空转到 `--time-limit`）。
-- ⚠ **本地件** `.tmp/aot-412290/reign-place.ts` 的 `t.finish` → `t.exit` 需**用户手改**（不入库）。
-
-### 3.3 读数口径：这台机器能测什么
-
-- 能：静态 IR / native（`llvm-objdump`）、`insns` / `iter` / `frames` / arena / `table misses`（都是计数器，逐次稳定）。
-- **不能**：墙钟 A/B（loadavg 1 m 中位 6.5、`≤3` 采样 0/56，配对差符号不稳 ⇒ 只作护栏）；
-  cycles / IPC / retired instructions（无 `perf`；`xctrace` SIGABRT；arm64 无 TSC）。
-- 硬指纹：**REIGN slow-frame ④ `insns`**（基线极差 0.00024%）；FELLOW 只有 6 窗 `insns`（极差 ≤1%），没有 slow-frame。
-
-## 4. 未验 / 坑（下一台机器先看这里）
-
-1. **win32 `/W4 /WX` 全部未验**（本机 macOS）：本轮新增的 S7 传染/`host_depth`/region A/plugin-exit 都只在 clang 下编过。
-   换到 win32 先 `cmake --preset windows-x64 && cmake --build --preset windows-x64`。
-2. **`mutate-check` 全量一次 4 分钟起**（每条 CTest 要 2 次构建 + 3 次 ctest）⇒ 日常只用 `--match '<一条>'`。
-3. **场景脚本不调 `exit` 就会空转到 `--time-limit`**（`finish` 不置停）；跑场景一律带 `--max-frames` 收口。
-4. `host_depth` 探针是 **opt-in**（`LIFT_AOT_HOST_DEPTH_GUARD=OFF`）：它的 CTest 只在 guard ON 档注册；
-   实测最大宿主栈深 1,984 B vs 缺省上限 1 MiB（**只由实现者量过一次**，未第二人复算）。
-5. `LIFT_S7_IAT`（缺省 OFF）能再救 195 个间接 call 单元，但它是**产品取舍**（A/B 不可判定），不是缺陷修复。
+- 插件产品行为：`docs/03-emulator/plugin-management.md`
+- 插件运行时协议：`docs/03-emulator/plugin-runtime.md` §4.6 / §4.18
+- 发行布局与打包：`docs/03-emulator/release-packaging.md`
+- 设置模型评估（历史快照）：`docs/03-emulator/settings-model.md` · `docs/03-emulator/plugin-schema.md`
+- 需求：`REQ-01M8S9QVY…`（插件管理，done）· `REQ-01M8S9QVBJ…`（module 预算，done）·
+  `REQ-01M8S98VP1…`（缺省双真源，done）· 父单 `REQ-01M8S8DVJ…`（发行产物，doing）
+- ★ 本轮**新增/改写的文档不再引用仓库临时目录**；仓库历史文档里仍有当时的临时读数路径，属于历史记录，
+  不要把它们当现行输入。
 
 ## 5. 交接后的第一条命令
 
 ```bash
 cd /Users/nekosu/Documents/Projects/amayui-re
-pnpm tools requirements plan          # 进度真源
-cd apps/emulator-lift && cmake --build --preset macos-arm64 && ctest --test-dir out -R 's7|gpr|aot|ir-gen'
+pnpm tools requirements plan
+ctest --test-dir apps/emulator-lift/out -R '^(plugin-index|gui-config-preflight|plugin-field-switch)$' --output-on-failure
 ```
 
-下一件该做的事：**region B（join/phi）** —— 机器已就位，契约见 `docs/03-emulator/aot-region-ssa-design.md`
-（A 级的 pred/归一化/快照三件都必须复用，不要重写）。
+下一件该做的事：按 `docs/03-emulator/plugin-management.md` §8 做两平台启动界面手工 QA；
+若 QA 发现按钮/写回问题，再回来改 `config_ui.cpp` / `app_plugin.h`（纯模型先加断言）。
