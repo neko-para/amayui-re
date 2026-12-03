@@ -170,7 +170,7 @@ AmayuiCN-v<X.Y>-macos-arm64/            ← 分发根（zip 解开后就是这�
 
 - 每次启动先弹**摘要框**：`[开始游戏]` `[设置…]` `[退出]`；正文含游戏目录 / AppData / 插件计数（随包 N 项 · 用户 K 项，各含启用数）。
 - `设置…` 进二级菜单：`[修改游戏目录]` `[插件管理]` `[返回]`。
-- **插件管理**是逐项串行问答（不建自绘窗口）：每项显示 `第 k/N 项` / id / 名称 / **来源**（随包 · 用户）/
+- **插件管理**是逐项串行问答（不建自绘窗口）：每项显示 `插件 k/N` / id / 名称 / **来源**（随包 · 用户）/
   **状态**（启用 · 禁用）/ 相对 distRoot 的路径；按钮 `[启用/禁用]` `[下一条]` `[返回]`。
   - **随包** = `resources/plugins/index.json` 清单（默认启用）；**用户** = `<distRoot>/plugins/*.ts|js|mts`
     （默认禁用；未启用时⛔ 不执行顶层代码）。用户项正文注明"启用后本次启动即装载（会执行顶层代码）"。
@@ -258,6 +258,70 @@ AmayuiCN-v<X.Y>-macos-arm64/            ← 分发根（zip 解开后就是这�
 6. **AGERC 与 `SYS4INI.BIN` 的版本口径**（§5）—— **已裁决（2026-12-03）**：v1 **不 bundle AGERC**（主菜单日文），版本检测 / 限版本分发留作后续项。
 7. **`CFBundleIdentifier` / 产品名**（`dev.amayui.cn.emulator` / `AmayuiCN`）与 win exe 文件名（`AGE-CN.exe`）—— **已裁决（2026-12-03）**：按这三个值落地；mac 主可执行名 = `AGE-CN`。定了就不再改。
 8. **`appdata` 缺省**（**已裁决 2026-12-02**）：发行版**必填**，⛔ 不支持 `install`；缺/无效 ⇒ **`<distRoot>/AppData`**（二进制旁边，缺目录就建、建不了 exit 2）。`system`（与真机存档互通）仍待实现，作为设置界面里的可选项。
+
+---
+
+## 8. 发行包实机 QA 读数（2026-12-04 / win32）
+
+> 口径：`E:\Projects\amayui-re` · win32 · `windows-x64`（RelWithDebInfo）· **`LIFT_AOT_CORE_DLL=ON`**（core DLL 形状）。
+> "玩家布局" = 把发行 zip 解包到 `%TEMP%` 下的一个新目录，`--game-dir` 指向**真实安装树**，`--appdata` = 包内
+> `AppData`，零点击跑固定墙钟。下面全是**那一次 QA 的读数**（命令 + 口径 + 日期），⛔ 不是关于发行包体积/耗时的断言。
+> ⛔ 这不是门禁：实机 QA 只作读数记录，没有对应 CTest。
+
+### 8.1 打包（一条命令 + 产物读数）
+
+| 项 | 读数 |
+|---|---|
+| 命令 | `node tools/package.mjs --build --platform win64 --write` |
+| 退出码 / 墙钟 | **0** / **12.87 s** |
+| zip | **47,165,203 B** |
+| 分发根 | **491 个文件 / 134,911,197 B** |
+
+### 8.2 包内形状（逐条核对，不是目测）
+
+- `resources/plugins/index.json`：**恰 1 条** `field-point-visible`，`sha256` = **入口字节**的 sha（与 `release/plugins.json`
+  的 allowlist 一致）。
+- 插件模块图：`resources/plugins/settings.ts` + `resources/plugins/lib/**` 的相对布局与开发树一致（入口 import 不悬空）。
+- `resources/manifest.json`：**477 条** = 453 BIN + 10 AGF + 2 字体 + 1 `AGE.EXE` + 11 插件；逐条 sha256 / size
+  与包内文件一致。
+- `emulator-lift-aot-core.dll` 在**包根**（与两个 exe 同级；它的 vcpkg 依赖也在包根，加载路径不依赖外部 PATH）。
+
+### 8.3 玩家布局运行（3 次，零点击）
+
+固定开关：`--no-ui --log-level info --time-limit 60 --skip-logo`。
+
+| # | 布局 | exit / 墙钟 |
+|---|---|---|
+| 1 | 启用随包插件 | **0** / **61.98 s** |
+| 2 | `disabled:["field-point-visible"]` | **0** / **62.35 s** |
+| 3 | 全新解包 + 禁用 | **0** / **61.73 s** |
+
+三次都：`[bundle] 477 件 / 107.0 MiB ⇒ 全部一致`、`pin checked=yes`；**没有** exit 2 / 缺件 / sha 不符。
+
+### 8.4 装载证据（原文）
+
+- stderr：`emulator-lift-gui: [plugin] 自动装载：随包 1 / 用户 0（disabled 0 / user_enabled 0）`
+  + `[plugin field-point-visible] info: ctx.at script=DRAWOBJ.BIN pos=0x3C handle=1`
+- stdout：`plugin: settings` / `plugin: field-point-visible`
+- `AppData/plugin-config.json` 出现 `settings.schema.field.point-visible`（owner = `field-point-visible`）。
+
+### 8.5 稀疏禁用与配置写入
+
+- 禁用后上面三条插件输出**全部消失**；**全新解包 + 全新 `AppData`** 时 `plugin-config.json` **不生成**
+  （排除"旧域保留"那条解释）。
+- ★ 全禁用时连"自动装载"那行 readout 也**静默**（只在真的装了东西时才打）⇒ 排查时⛔ 别误判成"清单没读到"。
+- `--no-ui` **不写** `amayui.json`：三次运行前后它的 sha256 逐字相同。
+
+### 8.6 零污染（QA 可读的前提）
+
+`dist/install` / `.appdata` / `saves` 在三次运行前后**文件数 + 字节数完全相同**；guest 的 `$$AGE.TMP` / `SAVE*`
+全落包内 `AppData`，没有写进安装树或用户存档目录。
+
+### 8.7 两条观察（只登记，不作结论）
+
+1. **发行二进制里烘进了构建机绝对路径**：`LIFT_ADV_OVERLAY_DIR` 在包里指向构建机的 `dist/adv-overlay`
+   ⇒ 只在**恰好有那个目录的机器**上命中；玩家机上不命中、也**不 exit**。本轮只登记这条事实（未改打包器）。
+2. **`--no-ui` 下窗口仍然开**（`window=visible`），只是不弹配置界面：`--no-ui` 省的是对话框，不是窗口 / 呈现。
 
 ---
 

@@ -82,18 +82,25 @@
 ```text
 摘要 [开始游戏 0·Return] [设置… 1] [退出 2·Esc]
   └─ 设置… [修改游戏目录 0·Return] [插件管理 1] [返回 2·Esc]
-       ├─ 修改游戏目录 → 目录选择器 → 回摘要
+       ├─ 修改游戏目录 → 目录选择器 → 有效目录回摘要；取消静默回设置菜单；无效目录错误框后回设置菜单
        └─ 插件管理 → 逐项 [启用/禁用 0] [下一条 1·Return] [返回 2·Esc]
             · 切换成功：立即写 amayui.json，留在同一项，正文显示"已保存…本次启动即生效"
             · 写失败：错误框，状态不前进，重画旧状态，**不 exit**
             · 没有插件：单按钮 [返回]
 ```
 
-- 每项正文：`第 k/N 项`、`id` / 文件名、来源（`随包（resources/plugins/…）` / `用户（plugins/…）`）、
+- 每项正文：`插件 k/N`、`id` / 文件名、来源（`随包（resources/plugins/…）` / `用户（plugins/…）`）、
   状态（启用 / 禁用）；用户项额外提示"启用后本次启动即装载（会执行顶层代码）"。
+- **跨来源同 id = 两个对象**：随包项与用户脚本同 stem 时**各列一条、各自启停**（表分别是 `plugins.disabled` /
+  `plugins.user_enabled`）；**同来源内**同 id 只留第一条。理由：`collectPluginPaths` / `scanUserPlugins` 按来源
+  独立匹配 ⇒ 合并显示会让脚本"装载却看不见、关不掉"。
 - 界面只负责**启停**；逐项设置值仍在游戏内 HUD 设置页（`settings.schema`）。
-- 语义只认 `buttonID`；SDL 失败或返回 id 不命中任何 spec 按钮 ⇒ 当作"返回 / 取消"
+- 「修改游戏目录」的落点：设置菜单里**取消** ⇒ 静默回设置菜单；**选到无效目录** ⇒ 错误框点名原因后回设置菜单
+  （⛔ 不退出）；只有**启动前那次**（还没有有效 `game_dir`）失败才 `exit 2`。
+- 语义只认 `buttonID`；SDL 失败或返回 id 不命中任何 spec 按钮 ⇒ 当作"取消"
   （照 `present_sdl.cpp` 的系统框口径）。
+- "取消"的落点分层：**摘要层**的 X 关闭 / Esc = **不启动、`exit 2`**（不写 `amayui.json`）；
+  只有**子层**（设置菜单 / 插件管理 / 错误框）的关闭才等于"回上一层"。
 - `--no-ui`：不弹、不写；配置里的启停仍参与本次自动装载。
 - 摘要在每次启动显示；插件计数为"随包 N 项（启用 M）· 用户 K 项（启用 J）"。
 
@@ -104,7 +111,7 @@
 | index 语法 / schema / id / entry 形状错 | preflight 错误框（`--no-ui` stderr）+ exit 2 |
 | index 缺件 / 不是常规文件 / sha 不符 | 同上；错误点名文件 + 期望/实际前缀 |
 | `resources/plugins/index.json` 缺失但 manifest 在场 | 包不完整 ⇒ 同上 |
-| 用户目录不可读 / 是文件 | 当空目录；不 exit（`scanUserPlugins` 一行 warn） |
+| 用户目录不可读 / 是文件 | 当空目录；不 exit；一行 warn（点名路径 + 原因；目录不存在仍静默） |
 | 用户脚本名非法（中文 / 超长 / 正则外） | 不进列表；不做成"启用后写出坏配置"的项 |
 | 写 `amayui.json` 失败（只读介质等） | 错误框 + 状态不前进 + 继续；`--no-ui` 不写 |
 | `--plugin` 指向被禁用的随包项 | 显式项仍装载（CLI 语义优先） |
@@ -118,7 +125,8 @@
 - `node --test tools/test/package.test.mjs`：`resources/plugins/**` 与 index 进 products/manifest；
   allowlist 缺件 ⇒ exit 1。
 - 变异代表：`node tools/mutate-check.mjs --match 'plugin-index'`（把禁用决策改坏 ⇒ `plugin-index` 红）。
-- 交互按钮没有 CTest 注入点；纯 spec 只证明"显示什么 / 返回码怎么映射"，点击需按 §8 手工 QA。
+- 交互按钮没有 CTest 注入点。`app_plugin.h` 的纯 spec 只证明**按钮 spec 的模型行为**（id / 标签 / 默认键 / 回绕）；
+  `lift-gui-config` 只链 `emulator-lift-app-config`、**不编 `config_ui.cpp`** ⇒ 对话框与点击路径**没有断言**，只能按 §8 手点。
 
 ## 8. 手工 QA 配方（临时 distRoot）
 
@@ -140,14 +148,21 @@ cd "$ROOT" && ./emulator-lift-gui --game-dir "$ROOT/game"
 
 ## 9. 未做 / 待复核
 
-- **交互点击未自动化**：没有 `--ui-answer` 后门；mac / win 各手点一次 §8（按钮顺序 / X 关闭 /
-  长正文换行 / 无父窗口焦点）。这是当前最大的人工验证缺口。
-- **win32 `/W4 /WX` 未验**：本轮只在 macOS clang 编过；换设备先
-  `cmake --preset windows-x64 && cmake --build --preset windows-x64`。
+- **交互点击 QA：用户 2026-12-04 裁决暂不做真机界面点击自动化**；没有 `--ui-answer` 后门，
+  按钮点击 / X 关闭 / 长正文换行 / 无父窗口焦点仍只能按 §8 手点。
+- **win32 `/W4 /WX`（2026-12-04 已验）**：`windows-x64` 预设（clang-cl，RelWithDebInfo）下
+  `/W4 /WX /permissive-` 真的在编译行上（`ninja -C apps/emulator-lift/out -t commands <obj>` 可逐条查），
+  `cmake --build --preset windows-x64` 构建 0 warning。
 - **发行包实机 QA**：用打包产物（含 `resources/plugins/**`）跑一次"启用随包插件"，确认内置
   `settings` 查找与 manifest 校验在玩家布局下成立。
+- **已知偏离 ①（写回无 fsync）**：`amayui.json` 写回只有 `fflush` + 同目录临时文件 `rename`，
+  **没有 fsync** ⇒ 断电窗口里 rename 可能先落盘、内容未落盘，留下 **0 字节 `amayui.json`**；
+  载入对空文件是硬错、**无自愈**（win32 的 `MoveFileExW(MOVEFILE_WRITE_THROUGH)` 只覆盖 rename 一步）。
+- **已知偏离 ②（用户目录不可读 / 不是目录）**：语义是**当空目录**、不 exit；warn 只到 stderr
+  （`emulator-lift-gui: [plugin] …`，点名路径 + 原因），对话框正文不体现 —— 玩家看到的仍只是"没有插件"；
+  `plugins/` 本身是文件时，无插件框还显示"（不存在）"。
 - 逐项设置表单 / schema 摘要**不在**启动界面（按设计只做启停）；设置值仍在游戏内 HUD 设置页。
-- 插件很多时是串行逐项（3 按钮放不下分页）；靠"第 k/N 项"+ 回绕，或直接编辑 `amayui.json`。
+- 插件很多时是串行逐项（3 按钮放不下分页）；靠 `插件 k/N` + 回绕，或直接编辑 `amayui.json`。
 - 已知既有 flake：`plugin-runtime` 的 `plugin/config-host-pause` 在本机默认 QoS 下会因
   `host_pause_ns < 500µs` 红（与本链无关，HEAD 也红）；换机器/后台 QoS 可复现差异。
 - 用户脚本的 settings schema 只在它被启用并装载后写入 `settings.schema`；禁用时旧域保留是既有行为。
