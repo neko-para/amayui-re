@@ -9,6 +9,7 @@
 // ★ `D3DXATTRIBUTERANGE` 的口径：本实现按**面序里连续同 attrib_id 的段**切范围（不重排面）。
 //   这与 D3DX 的"按材质分组（可能重排）"在**结果**上等价（DrawSubset 画出的面集合相同），
 //   但属性表数值可能与真机不同；本资产（1 材料）观察不到差异，记为待核。
+#include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -127,6 +128,125 @@ bool writeRanges(X86& cpu, std::uint32_t table, const std::vector<AttributeRange
 // VB / IB 对象 → 它的状态块 EA（0 = 不是本模块的对象）。
 std::uint32_t bufferState(X86& cpu, std::uint32_t object) {
     return (cpu.com && object && cpu.com->find(object)) ? cpu.com->userOf(object) : 0u;
+}
+
+// =====================================================================================
+// FVF → 交错属性布局（`D3DFVF_*`；SDK d3d9types.h / d3dx9mesh.h）
+//
+// ★ 为什么需要它：`CloneMeshFVF` 的"加 NORMAL"必须知道 NORMAL **插在哪**——D3D 的 FVF
+//   布局顺序固定为 POSITION(+blend) → NORMAL → PSIZE → DIFFUSE → SPECULAR → TEXCOORD0..n，
+//   所以"加 NORMAL"不是简单地在尾部追 12 字节，而是**中间插入**、其后属性整体后移 12。
+// ★ 类型/用途是 D3DDECLTYPE / D3DDECLUSAGE 的枚举值（写进 GetDeclaration）。
+// ★ 本模块只做**字节布局**：不解释混合权重 / 顶点色 / 纹理坐标的语义（流水线那侧的事）。
+// =====================================================================================
+constexpr std::uint32_t kDeclTypeFloat1 = 0;
+constexpr std::uint32_t kDeclTypeFloat2 = 1;
+constexpr std::uint32_t kDeclTypeFloat3 = 2;
+constexpr std::uint32_t kDeclTypeFloat4 = 3;
+constexpr std::uint32_t kDeclTypeD3dColor = 4;
+constexpr std::uint32_t kDeclUsagePosition = 0;
+constexpr std::uint32_t kDeclUsageBlendWeight = 1;
+constexpr std::uint32_t kDeclUsageNormal = 3;
+constexpr std::uint32_t kDeclUsagePSize = 4;
+constexpr std::uint32_t kDeclUsageTexCoord = 5;
+constexpr std::uint32_t kDeclUsagePositionT = 9;
+constexpr std::uint32_t kDeclUsageColor = 10;
+
+struct FvfAttr {
+    std::uint32_t offset = 0;
+    std::uint32_t bytes = 0;
+    std::uint32_t type = 0;         // D3DDECLTYPE
+    std::uint32_t usage = 0;        // D3DDECLUSAGE
+    std::uint32_t usage_index = 0;  // D3DDECLUSAGE 的 index
+};
+
+std::string hexFvf(std::uint32_t value) {
+    char buf[16];
+    std::snprintf(buf, sizeof(buf), "0x%X", value);
+    return std::string(buf);
+}
+
+const FvfAttr* findFvfAttr(const std::vector<FvfAttr>& layout, std::uint32_t usage,
+                           std::uint32_t usage_index) {
+    for (const FvfAttr& a : layout)
+        if (a.usage == usage && a.usage_index == usage_index) return &a;
+    return nullptr;
+}
+
+// `fvf` 的规范交错布局；算出的 stride 必须等于 `stride`（否则说明 FVF 与 mesh 的顶点步长
+// 互相矛盾 ⇒ 拒绝，⛔ 不按"差不多"的布局硬拷）。失败 ⇒ false + why（点名字段）。
+bool fvfLayout(std::uint32_t fvf, std::uint32_t stride, std::vector<FvfAttr>* out, std::string* why) {
+    out->clear();
+    std::uint32_t offset = 0;
+    auto add = [&](std::uint32_t bytes, std::uint32_t type, std::uint32_t usage,
+                   std::uint32_t usage_index) {
+        FvfAttr a;
+        a.offset = offset;
+        a.bytes = bytes;
+        a.type = type;
+        a.usage = usage;
+        a.usage_index = usage_index;
+        out->push_back(a);
+        offset += bytes;
+    };
+    const std::uint32_t position = fvf & kD3dFvfPositionMask;
+    switch (position) {
+        case kD3dFvfXyz:  // XYZ
+            add(12u, kDeclTypeFloat3, kDeclUsagePosition, 0u);
+            break;
+        case 0x004u:  // XYZRHW（预变换：4 个 float）
+            add(16u, kDeclTypeFloat4, kDeclUsagePositionT, 0u);
+            break;
+        case 0x006u:  // XYZB1（3 float + 1 个混合权重）
+            add(12u, kDeclTypeFloat3, kDeclUsagePosition, 0u);
+            add(4u, kDeclTypeFloat1, kDeclUsageBlendWeight, 0u);
+            break;
+        case 0x008u:  // XYZB2
+            add(12u, kDeclTypeFloat3, kDeclUsagePosition, 0u);
+            add(8u, kDeclTypeFloat2, kDeclUsageBlendWeight, 0u);
+            break;
+        case 0x00Au:  // XYZB3
+            add(12u, kDeclTypeFloat3, kDeclUsagePosition, 0u);
+            add(12u, kDeclTypeFloat3, kDeclUsageBlendWeight, 0u);
+            break;
+        case 0x00Cu:  // XYZB4
+            add(12u, kDeclTypeFloat3, kDeclUsagePosition, 0u);
+            add(16u, kDeclTypeFloat4, kDeclUsageBlendWeight, 0u);
+            break;
+        case 0x00Eu:  // XYZB5（5 个权重 ⇒ FLOAT4 + FLOAT1；declaration 里拆两项）
+            add(12u, kDeclTypeFloat3, kDeclUsagePosition, 0u);
+            add(16u, kDeclTypeFloat4, kDeclUsageBlendWeight, 0u);
+            add(4u, kDeclTypeFloat1, kDeclUsageBlendWeight, 1u);
+            break;
+        default:
+            if (why)
+                *why = "FVF " + hexFvf(fvf) + " 的位置分量无效（D3DFVF_POSITION_MASK=0x" +
+                       hexFvf(position).substr(2) + "）";
+            return false;
+    }
+    if ((fvf & kD3dFvfNormal) != 0) add(12u, kDeclTypeFloat3, kDeclUsageNormal, 0u);
+    if ((fvf & kD3dFvfPSize) != 0) add(4u, kDeclTypeFloat1, kDeclUsagePSize, 0u);
+    if ((fvf & kD3dFvfDiffuse) != 0) add(4u, kDeclTypeD3dColor, kDeclUsageColor, 0u);
+    if ((fvf & kD3dFvfSpecular) != 0) add(4u, kDeclTypeD3dColor, kDeclUsageColor, 1u);
+    const std::uint32_t tex_count = (fvf & kD3dFvfTexCountMask) >> 8u;
+    for (std::uint32_t i = 0; i < tex_count; ++i) {
+        // 每套纹理坐标的"大小码"占 16+2i 的两位。SDK 的编码不是直觉顺序：
+        //   D3DFVF_TEXCOORDSIZE1 = D3DFVF_TEXTUREFORMAT1(3) << …  ⇒ 码 3 = 1 float
+        //   D3DFVF_TEXCOORDSIZE2 = D3DFVF_TEXTUREFORMAT2(0)       ⇒ 码 0 = 2 floats（缺省）
+        //   D3DFVF_TEXCOORDSIZE3 = D3DFVF_TEXTUREFORMAT3(1) << …  ⇒ 码 1 = 3 floats
+        //   D3DFVF_TEXCOORDSIZE4 = D3DFVF_TEXTUREFORMAT4(2) << …  ⇒ 码 2 = 4 floats
+        // 依据：MS Learn《D3DFVF_TEXCOORDSIZEN》的 D3DFVF_TEXTUREFORMAT1..4 常量。
+        const std::uint32_t size_code = (fvf >> (16u + 2u * i)) & 0x3u;
+        const std::uint32_t floats = size_code == 0u ? 2u : size_code == 1u ? 3u : size_code == 2u ? 4u : 1u;
+        add(floats * 4u, kDeclTypeFloat1 + floats - 1u, kDeclUsageTexCoord, i);
+    }
+    if (offset != stride) {
+        if (why)
+            *why = "FVF " + hexFvf(fvf) + " 的布局算出 stride " + std::to_string(offset) + "，与 mesh 的 " +
+                   std::to_string(stride) + " 不符";
+        return false;
+    }
+    return true;
 }
 
 }  // namespace
@@ -394,6 +514,290 @@ std::uint32_t duplicateMeshState(X86& cpu, std::uint32_t src_state, std::uint32_
         return 0;
     }
     return state;
+}
+
+// =====================================================================================
+// `CloneMeshFVF` 的"加 NORMAL"加宽（源无 NORMAL、目标 = 源|D3DFVF_NORMAL）
+// =====================================================================================
+std::uint32_t cloneMeshAddNormal(X86& cpu, std::uint32_t src_state, std::uint32_t vertex_buffer_object,
+                                 std::uint32_t index_buffer_object, std::uint32_t options, std::string* why,
+                                 bool* oom) {
+    if (oom) *oom = false;
+    MeshInfo src;
+    if (!meshInfoOfState(cpu, src_state, &src, why)) return 0;
+    if ((src.fvf & kD3dFvfNormal) != 0) {
+        if (why)
+            *why = "加宽克隆要求源 FVF 没有 NORMAL（源 " + hexFvf(src.fvf) + "）；同布局克隆走 duplicateMeshState";
+        return 0;
+    }
+    const std::uint32_t dst_fvf = src.fvf | kD3dFvfNormal;
+    const std::uint32_t dst_stride = src.stride + 12u;
+    std::vector<FvfAttr> src_layout;
+    std::vector<FvfAttr> dst_layout;
+    if (!fvfLayout(src.fvf, src.stride, &src_layout, why)) return 0;
+    if (!fvfLayout(dst_fvf, dst_stride, &dst_layout, why)) return 0;
+
+    std::uint32_t vb_length = 0;
+    std::uint32_t vb_data = 0;
+    std::uint32_t ib_length = 0;
+    std::uint32_t ib_data = 0;
+    if (!meshVertexBufferData(cpu, src_state, &vb_length, &vb_data, why)) return 0;
+    if (!meshIndexBufferData(cpu, src_state, &ib_length, &ib_data, why)) return 0;
+    if (vb_length != src.num_vertices * src.stride) {
+        if (why)
+            *why = "源 VB 长度 " + std::to_string(vb_length) + " 与 num_vertices*stride（" +
+                   std::to_string(src.num_vertices * src.stride) + "）不符";
+        return 0;
+    }
+    const std::uint32_t index_bytes = (src.index_format == 101u) ? 2u : 4u;
+    const std::uint32_t want_ib = src.num_faces * 3u * index_bytes;
+    if (ib_length != want_ib) {
+        if (why)
+            *why = "源 IB 长度 " + std::to_string(ib_length) + " 与 num_faces*3*" + std::to_string(index_bytes) +
+                   "（" + std::to_string(want_ib) + "）不符";
+        return 0;
+    }
+
+    d3dx9x::Mesh mesh;
+    mesh.num_vertices = src.num_vertices;
+    mesh.num_faces = src.num_faces;
+    mesh.stride = dst_stride;
+    mesh.fvf = dst_fvf;
+    mesh.elements.resize(dst_layout.size());
+    for (std::size_t i = 0; i < dst_layout.size(); ++i) {
+        mesh.elements[i].offset = dst_layout[i].offset;
+        mesh.elements[i].type = dst_layout[i].type;
+        mesh.elements[i].usage = dst_layout[i].usage;
+        mesh.elements[i].usage_index = dst_layout[i].usage_index;
+    }
+    // 新缓冲全 0 ⇒ 新 NORMAL 初值 (0,0,0)（ComputeNormals 之前读到 0 是本线的显式判据）。
+    mesh.vertex_bytes.assign(static_cast<std::size_t>(src.num_vertices) * dst_stride, 0u);
+    for (std::uint32_t v = 0; v < src.num_vertices; ++v) {
+        for (const FvfAttr& attr : src_layout) {
+            const FvfAttr* dst_attr = findFvfAttr(dst_layout, attr.usage, attr.usage_index);
+            if (dst_attr == nullptr || dst_attr->bytes != attr.bytes) {
+                if (why)
+                    *why = "加宽克隆：源属性（usage " + std::to_string(attr.usage) + " index " +
+                           std::to_string(attr.usage_index) + "，" + std::to_string(attr.bytes) +
+                           " 字节）在目标 FVF " + hexFvf(dst_fvf) + " 里没有同尺寸的落点";
+                return 0;
+            }
+            const std::uint32_t from = vb_data + v * src.stride + attr.offset;
+            const std::uint32_t at = v * dst_stride + dst_attr->offset;
+            cpu.mem->readBytes(from, mesh.vertex_bytes.data() + at, attr.bytes);
+        }
+    }
+    mesh.indices.resize(static_cast<std::size_t>(src.num_faces) * 3u);
+    for (std::size_t i = 0; i < mesh.indices.size(); ++i) {
+        mesh.indices[i] = (index_bytes == 2u) ? cpu.mem->rd16(ib_data + static_cast<std::uint32_t>(i) * 2u)
+                                              : cpu.mem->rd32(ib_data + static_cast<std::uint32_t>(i) * 4u);
+    }
+    mesh.face_attrib.resize(src.num_faces);
+    const std::uint32_t attr = rd(cpu, src_state, kMsAttrBuffer);
+    if (attr == 0 || !cpu.mem->committed(attr, src.num_faces * 4u)) {
+        if (why) *why = "加宽克隆：源属性缓冲缺失";
+        return 0;
+    }
+    for (std::uint32_t i = 0; i < src.num_faces; ++i) mesh.face_attrib[i] = cpu.mem->rd32(attr + i * 4u);
+
+    const std::uint32_t state = createMeshState(cpu, src.device, vertex_buffer_object, index_buffer_object,
+                                                src.index_format, mesh, options, why, oom);
+    if (state == 0) return 0;
+    auto abandon = [&]() {
+        // 所有权口径与 `duplicateMeshState` 相同：失败时调用方自己 release VB/IB。
+        wr(cpu, state, kMsVertexBuffer, 0u);
+        wr(cpu, state, kMsIndexBuffer, 0u);
+        destroyMeshState(cpu, state);
+        return 0u;
+    };
+    if (!uploadMeshData(cpu, state, mesh, why)) return abandon();
+    // 属性范围表**原样**复制源的（`createMeshState` 按 face_attrib 重建；guest 若用
+    // `SetAttributeTable` 改过表，两张表可能不同 ⇒ 加宽的语义是"换顶点布局、其余不动"）。
+    std::vector<AttributeRange> src_ranges;
+    if (!readRanges(cpu, src_state, &src_ranges, why)) return abandon();
+    const std::uint32_t old_table = rd(cpu, state, kMsAttribTable);
+    std::uint32_t table = 0;
+    if (!src_ranges.empty()) {
+        table = cpu.heap->alloc(static_cast<std::uint32_t>(src_ranges.size()) * 0x14u, /*zero=*/true);
+        if (table == 0) {
+            if (why) *why = std::string("加宽克隆：复制属性范围表失败：") + cpu.heap->lastError();
+            if (oom) *oom = true;
+            return abandon();
+        }
+        if (!writeRanges(cpu, table, src_ranges)) {
+            if (why) *why = "加宽克隆：写属性范围表失败";
+            cpu.heap->free(table);
+            return abandon();
+        }
+    }
+    if (old_table) cpu.heap->free(old_table);
+    wr(cpu, state, kMsAttribTable, table);
+    wr(cpu, state, kMsAttribCount, static_cast<std::uint32_t>(src_ranges.size()));
+    return state;
+}
+
+// =====================================================================================
+// `D3DXComputeNormals`：逐面法线 → 按顶点号累加 → 归一化写回 NORMAL
+//
+// ★ 算法是本线的**最小实现**（真 DLL 未对拍，`residual-api/3d-gap.md` §6 #2 待核）：
+//   面法线 = `cross(p1-p0, p2-p0)`（LH + 默认 CW 前向），**先归一化面法线**再按顶点号累加
+//   ⇒ 每个相邻面等权（⛔ 不做面积加权 / adjacency / point reps）；**同一个顶点号**的角共用一条法线；
+//   累加向量最后再归一化（零向量 = 没有被任何面引用，保留 (0,0,0) + warn）。
+// ★ `pAdjacency != 0` 被忽略但**必须留痕**（warn），⛔ 不静默当成"用过了"。
+// =====================================================================================
+namespace {
+
+float readGuestFloat(X86& cpu, std::uint32_t ea) {
+    const std::uint32_t bits = cpu.mem->rd32(ea);
+    float f = 0.0f;
+    std::memcpy(&f, &bits, sizeof(f));
+    return f;
+}
+
+void writeGuestFloat(X86& cpu, std::uint32_t ea, float f) {
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, &f, sizeof(bits));
+    cpu.mem->wr32(ea, bits);
+}
+
+}  // namespace
+
+std::uint32_t computeNormals(X86& cpu, std::uint32_t state, std::uint32_t adjacency_ea, std::string* why) {
+    MeshInfo info;
+    if (!meshInfoOfState(cpu, state, &info, why)) return kInvalidCall;
+    if ((info.fvf & kD3dFvfNormal) == 0) {
+        if (why)
+            *why = "mesh 的 FVF " + hexFvf(info.fvf) + " 没有 D3DFVF_NORMAL（游戏先 CloneMeshFVF 加宽到 " +
+                   hexFvf(info.fvf | kD3dFvfNormal) + "；本 shim 不替你换布局）";
+        return kMeshInvalidData;
+    }
+    std::vector<FvfAttr> layout;
+    if (!fvfLayout(info.fvf, info.stride, &layout, why)) return kMeshInvalidData;
+    const FvfAttr* normal = findFvfAttr(layout, kDeclUsageNormal, 0u);
+    if (normal == nullptr || normal->bytes != 12u || normal->offset + 12u > info.stride) {
+        if (why) *why = "mesh 的 NORMAL 分量不可写（FVF " + hexFvf(info.fvf) + "，stride " +
+                        std::to_string(info.stride) + "）";
+        return kMeshInvalidData;
+    }
+    if (layout.empty() || layout.front().bytes < 12u) {
+        if (why) *why = "mesh 的 FVF " + hexFvf(info.fvf) + " 没有可读的 POSITION（前 3 个 float）";
+        return kMeshInvalidData;
+    }
+
+    std::uint32_t vb_length = 0;
+    std::uint32_t vb_data = 0;
+    std::uint32_t ib_length = 0;
+    std::uint32_t ib_data = 0;
+    if (!meshVertexBufferData(cpu, state, &vb_length, &vb_data, why)) return kMeshInvalidData;
+    if (!meshIndexBufferData(cpu, state, &ib_length, &ib_data, why)) return kMeshInvalidData;
+    if (vb_length != info.num_vertices * info.stride) {
+        if (why)
+            *why = "VB 长度 " + std::to_string(vb_length) + " 与 num_vertices*stride（" +
+                   std::to_string(info.num_vertices * info.stride) + "）不符（不可写）";
+        return kMeshInvalidData;
+    }
+    const std::uint32_t index_bytes = (info.index_format == 101u) ? 2u : 4u;
+    const std::uint32_t want_ib = info.num_faces * 3u * index_bytes;
+    if (ib_length != want_ib) {
+        if (why)
+            *why = "IB 长度 " + std::to_string(ib_length) + " 与 num_faces*3*" + std::to_string(index_bytes) +
+                   "（" + std::to_string(want_ib) + "）不符";
+        return kMeshInvalidData;
+    }
+    std::vector<std::uint32_t> indices(static_cast<std::size_t>(info.num_faces) * 3u);
+    for (std::size_t i = 0; i < indices.size(); ++i) {
+        indices[i] = (index_bytes == 2u) ? cpu.mem->rd16(ib_data + static_cast<std::uint32_t>(i) * 2u)
+                                         : cpu.mem->rd32(ib_data + static_cast<std::uint32_t>(i) * 4u);
+        if (indices[i] >= info.num_vertices) {
+            if (why)
+                *why = "索引 " + std::to_string(indices[i]) + "（面 " + std::to_string(i / 3u) + " 的第 " +
+                       std::to_string(i % 3u) + " 个角）越界（num_vertices=" +
+                       std::to_string(info.num_vertices) + "）";
+            return kMeshInvalidData;
+        }
+    }
+
+    struct Vec3 {
+        float x = 0.0f;
+        float y = 0.0f;
+        float z = 0.0f;
+    };
+    std::vector<Vec3> acc(info.num_vertices);
+    const std::uint32_t position_offset = layout.front().offset;  // FVF 的首项 = 位置（XYZ 在前 3 个 float）
+    for (std::uint32_t face = 0; face < info.num_faces; ++face) {
+        const std::uint32_t i0 = indices[face * 3u + 0u];
+        const std::uint32_t i1 = indices[face * 3u + 1u];
+        const std::uint32_t i2 = indices[face * 3u + 2u];
+        const std::uint32_t at0 = vb_data + i0 * info.stride + position_offset;
+        const std::uint32_t at1 = vb_data + i1 * info.stride + position_offset;
+        const std::uint32_t at2 = vb_data + i2 * info.stride + position_offset;
+        const float ax = readGuestFloat(cpu, at1 + 0u) - readGuestFloat(cpu, at0 + 0u);
+        const float ay = readGuestFloat(cpu, at1 + 4u) - readGuestFloat(cpu, at0 + 4u);
+        const float az = readGuestFloat(cpu, at1 + 8u) - readGuestFloat(cpu, at0 + 8u);
+        const float bx = readGuestFloat(cpu, at2 + 0u) - readGuestFloat(cpu, at0 + 0u);
+        const float by = readGuestFloat(cpu, at2 + 4u) - readGuestFloat(cpu, at0 + 4u);
+        const float bz = readGuestFloat(cpu, at2 + 8u) - readGuestFloat(cpu, at0 + 8u);
+        // ★ 本线的选择：cross(p1-p0, p2-p0)（LH + 默认 CW 前向；符号待核，见文件头的偏差说明）。
+        const float cx = ay * bz - az * by;
+        const float cy = az * bx - ax * bz;
+        const float cz = ax * by - ay * bx;
+        const float len2 = cx * cx + cy * cy + cz * cz;
+        if (!(len2 > 0.0f)) {  // 0 / NaN（共线 / 重合顶点）
+            if (why)
+                *why = "第 " + std::to_string(face) + " 面退化（法线叉乘为零 / 非有限：三个顶点共线或重合）";
+            return kMeshInvalidData;
+        }
+        // ★ **先把面法线归一化再加权** ⇒ 每个相邻面对顶点的贡献等权（⛔ 不是面积加权：
+        //   面积加权只差在"叉乘长度"，与真 DLL 是否一致未取证 —— `residual-api/3d-gap.md` §6 #2）。
+        const float face_inv = 1.0f / std::sqrt(len2);
+        const float nx = cx * face_inv;
+        const float ny = cy * face_inv;
+        const float nz = cz * face_inv;
+        acc[i0].x += nx;
+        acc[i0].y += ny;
+        acc[i0].z += nz;
+        acc[i1].x += nx;
+        acc[i1].y += ny;
+        acc[i1].z += nz;
+        acc[i2].x += nx;
+        acc[i2].y += ny;
+        acc[i2].z += nz;
+    }
+
+    std::uint32_t unreferenced = 0;
+    for (std::uint32_t v = 0; v < info.num_vertices; ++v) {
+        const Vec3& a = acc[v];
+        const float len2 = a.x * a.x + a.y * a.y + a.z * a.z;
+        float nx = 0.0f;
+        float ny = 0.0f;
+        float nz = 0.0f;
+        if (len2 > 0.0f) {
+            const float inv = 1.0f / std::sqrt(len2);
+            nx = a.x * inv;
+            ny = a.y * inv;
+            nz = a.z * inv;
+        } else {
+            // 没有被任何面引用的顶点：真 D3DX 的取值未取证 ⇒ 保留 (0,0,0) 并留痕（⛔ 不编一个方向）。
+            ++unreferenced;
+        }
+        const std::uint32_t at = vb_data + v * info.stride + normal->offset;
+        writeGuestFloat(cpu, at + 0u, nx);
+        writeGuestFloat(cpu, at + 4u, ny);
+        writeGuestFloat(cpu, at + 8u, nz);
+    }
+    if (unreferenced != 0) {
+        meshWarn("D3DXComputeNormals", "%u 个顶点没有被任何面引用 ⇒ NORMAL 保留 (0,0,0)（真 DLL 行为未取证）",
+                 unreferenced);
+    }
+    if (adjacency_ea != 0) {
+        // 真 D3DX 用 adjacency 做 point reps / 平滑分组；本线**不做**，只按顶点号等权平均。
+        meshWarn("D3DXComputeNormals",
+                 "pAdjacency=0x%08X 被忽略（本线不做 adjacency / point reps；NORMAL = 逐顶点等权平均的面法线）",
+                 adjacency_ea);
+    }
+    meshLog("D3DXComputeNormals", "mesh 0x%08X：%u 面 / %u 顶点 ⇒ NORMAL（FVF %s，偏移 %u）", state,
+            info.num_faces, info.num_vertices, hexFvf(info.fvf).c_str(), normal->offset);
+    return kOk;
 }
 
 // ---- 单字段查询 ----

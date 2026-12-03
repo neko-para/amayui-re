@@ -40,6 +40,19 @@
 //   ⑨（可选，`LIFT_D3DX_X_SAMPLE=<path>`）真实 `SAKURA1.X`：帧 `Line001` / 1 材料 / 纹理
 //      `sakura1.BMP` / 96 顶点 / 92 面 / FVF 0x112。★ 只有**这一段**可跳过：未设 env ⇒ 打印一行并走
 //      `finish()` 正常返回 0（合成段照跑、CTest 记 **Passed**）；设了 env 而样本断言失败 ⇒ 非 0。
+//   ⑩ `CloneMeshFVF` 的**加 NORMAL 加宽** + `D3DXComputeNormals`（P2）：
+//      合成**无 MeshNormals** 的 `.x`（FVF 0x102 = XYZ|TEX1、stride 20）⇒ guest 依次
+//      `GetFVF → CloneMeshFVF(options, 0x112)` → `D3DXComputeNormals(clone, 0)`；
+//      · 克隆：`GetFVF==0x112`、`GetNumBytesPerVertex==32`、源 mesh 仍是 0x102/20（⛔ 不改源）；
+//        `LockVertexBuffer` 逐字节：POSITION@0 / **NORMAL@12 全 0**（ComputeNormals 之前）/ TEXCOORD@24；
+//      · 法线：平面四边形（绕序 ⇒ 每个顶点 +Z）；折面片（两个**面积不同**的面共享顶点 ⇒
+//        平均法线 `normalize((0,0,1)+(0,-1,0))`，钉住"面法线先归一化 ⇒ 等权、⛔ 不是面积加权"）。
+//        ★ 符号是本线的选择：逐面 `cross(p1-p0, p2-p0)`、LH + 默认 CW 前向（真 DLL 未对拍，
+//        `residual-api/3d-gap.md` §6 #2 待核）—— 换叉乘顺序 / 换绕序 / 换成面积加权都会让这两条红；
+//      · 负控：不是"加 NORMAL"的异 FVF 克隆仍 loud trap（点名两个 FVF）；
+//        `D3DXComputeNormals` 直接作用在无 NORMAL 的 mesh ⇒ `D3DXERR_INVALIDDATA` + warn 点名；
+//        退化面（面索引重复）⇒ 同一失败码 + warn 点名面号；`pAdjacency != 0` ⇒ 只 warn 记偏差、
+//        结果仍是 S_OK（⛔ 不静默使用 adjacency）。
 //
 // ★ 所有 `ID3DXMesh` / `Id3DXAllocateHierarchy` 的调用都从 **guest 代码**发起（真机器码）；断言用
 //   测试自己写进去的数据，⛔ 不拿实现输出当期望值。
@@ -83,6 +96,7 @@ constexpr std::uint32_t kStubSlots = 0x1000u;
 constexpr std::uint32_t kProcDirect3DCreate9 = 0x7FF81000u;
 constexpr std::uint32_t kProcLoadMesh = 0x7FF81020u;
 constexpr std::uint32_t kProcFrameFind = 0x7FF81040u;
+constexpr std::uint32_t kProcComputeNormals = 0x7FF81060u;
 constexpr std::uint32_t kSentinel = 0xFFFFFFFFu;
 constexpr std::uint32_t kFixtureHeapBytes = 0x00100000u;
 constexpr std::uint32_t kDeadBeef = 0xDEADBEEFu;
@@ -138,6 +152,41 @@ const char* const kSiblingFrameName = "Sibling";
 constexpr std::uint32_t kExpectedFvf = 0x112u;  // D3DFVF_XYZ | D3DFVF_NORMAL | D3DFVF_TEX1
 constexpr std::uint32_t kExpectedStride = 12u + 12u + 8u;
 constexpr std::uint32_t kExpectedOptions = 0x220u;  // D3DXMESH_VB_MANAGED | D3DXMESH_IB_MANAGED
+
+// ⑩ 的夹具：**无 MeshNormals** 的 `.x` ⇒ 源 FVF = XYZ|TEX1 = 0x102、stride = 12 + 8 = 20；
+// 加宽后 = 源|NORMAL = 0x112、stride = 12 + 12 + 8 = 32（NORMAL 插在 POSITION 之后、TEXCOORD 之前）。
+constexpr std::uint32_t kNoNormalFvf = 0x102u;
+constexpr std::uint32_t kNoNormalStride = 12u + 8u;
+constexpr std::uint32_t kWidenedFvf = 0x112u;
+constexpr std::uint32_t kWidenedStride = 12u + 12u + 8u;
+constexpr std::uint32_t kWidenedNormalOffset = 12u;
+constexpr std::uint32_t kWidenedUvOffset = 24u;
+constexpr std::uint32_t kMeshInvalidData = 0x88760B59u;  // D3DXERR_INVALIDDATA
+
+// 平面四边形：v0(0,0) v1(1,0) v2(1,1) v3(0,1)，两面 {0,1,2} / {0,2,3}。
+// 按本线的 `cross(p1-p0, p2-p0)` 两个面法线都是 **+Z**（换顺序 / 换绕序 ⇒ 符号变）。
+constexpr float kQuadPositions[4][3] = {
+    {0.0f, 0.0f, 0.0f},
+    {1.0f, 0.0f, 0.0f},
+    {1.0f, 1.0f, 0.0f},
+    {0.0f, 1.0f, 0.0f},
+};
+constexpr std::uint32_t kQuadFaces[2][3] = {{0, 1, 2}, {0, 2, 3}};
+
+// 折面片：v0/v1 被两个面共享，两个面**不共面且面积不同** —— 共享顶点的期望值同时钉住
+// "两面平均"与"**等权**平均（先归一化面法线，⛔ 不是面积加权）"。
+// 面 {0,1,2}（XY 平面，面积 1/2）⇒ cross((1,0,0),(0,1,0)) = +Z（长度 1）；
+// 面 {0,1,3}（XZ 平面，v3=(0,0,2) ⇒ 面积 1）⇒ cross((1,0,0),(0,0,2)) = (0,-2,0) ⇒ 归一化后 -Y。
+// ⇒ 等权平均：v0/v1 = normalize((0,0,1)+(0,-1,0)) = (0, -1/√2, +1/√2)；v2 = +Z；v3 = -Y。
+// ⚠ 面积加权会得到 normalize((0,0,1)+(0,-2,0)) = (0,-2/√5,+1/√5) ⇒ 两条期望可区分。
+constexpr float kFoldPositions[4][3] = {
+    {0.0f, 0.0f, 0.0f},
+    {1.0f, 0.0f, 0.0f},
+    {0.0f, 1.0f, 0.0f},
+    {0.0f, 0.0f, 2.0f},
+};
+constexpr std::uint32_t kFoldFaces[2][3] = {{0, 1, 2}, {0, 1, 3}};
+constexpr float kInvSqrt2 = 0.70710678118f;
 
 // =====================================================================================
 // 最小 x86 汇编器（只覆盖本文件用到的指令；相对位移一律按实际 EA 算）
@@ -614,6 +663,56 @@ std::vector<std::uint8_t> makeBin(const std::vector<std::uint8_t>& stream) {
     return b.bytes;
 }
 
+// ⑩ 的夹具：**不带 MeshNormals** 的合成 `.x`（1 帧 / 1 mesh / 1 套纹理坐标 / 1 材料）。
+// ★ 解析器按"有无法线"给出 FVF = 0x102（XYZ|TEX1）⇒ 这正是游戏 `sub_47A250` 走
+//   `CloneMeshFVF(fvf|NORMAL)` + `D3DXComputeNormals` 的那条分支。
+std::vector<std::uint8_t> syntheticNoNormalMesh(const float positions[4][3],
+                                                const std::uint32_t faces[2][3], int face_count) {
+    Blob b;
+    writeTemplates(b);
+    objectBegin(b, "Frame", "Normless");
+    {
+        objectBegin(b, "FrameTransformMatrix", nullptr);
+        b.floatList(kTransform, 16);
+        objectEnd(b);
+        objectBegin(b, "Mesh", nullptr);
+        b.oneInt(4);
+        for (int i = 0; i < 4; ++i) writeInlineVector(b, positions[i]);
+        b.oneInt(static_cast<std::uint32_t>(face_count));
+        for (int i = 0; i < face_count; ++i) writeInlineMeshFace(b, faces[i]);
+        {
+            objectBegin(b, "MeshTextureCoords", nullptr);
+            b.oneInt(4);
+            for (int i = 0; i < 4; ++i) b.floatList(kUvs[i], 2);
+            objectEnd(b);
+            objectBegin(b, "MeshMaterialList", nullptr);
+            b.oneInt(1);  // nMaterials
+            b.oneInt(static_cast<std::uint32_t>(face_count));
+            std::vector<std::uint32_t> faces_attrib(static_cast<std::size_t>(face_count), 0u);
+            b.intList(faces_attrib.data(), faces_attrib.size());
+            {
+                objectBegin(b, "Material", nullptr);
+                writeInlineColorRGBA(b, kDiffuse);
+                b.oneFloat(kPower);
+                writeInlineColorRGB(b, kSpecular);
+                writeInlineColorRGB(b, kEmissive);
+                {
+                    // ★ 必须带纹理名：Harness 的 CreateMeshContainer 会从 pTextureFilename 拷串
+                    //   （游戏回调的形状）；缺失 ⇒ 指针为 0，guest 桩会读 0。
+                    objectBegin(b, "TextureFilename", nullptr);
+                    b.stringTok(kTextureName);
+                    objectEnd(b);
+                }
+                objectEnd(b);
+            }
+            objectEnd(b);
+        }
+        objectEnd(b);
+    }
+    objectEnd(b);
+    return b.bytes;
+}
+
 // =====================================================================================
 // stderr 捕获（**只**用于"响亮拒绝必须点名"这一条判据：拒绝路径对 guest 的唯一消息面就是日志）
 // =====================================================================================
@@ -684,6 +783,9 @@ struct Fixture {
         // ★ 改前 `D3DXFrameFind` 在生成件里是 `addUnimplemented`（也有可 fix 的 def）⇒ 同一行
         //   在实现前后都成立：改前调用它会停在 `stop_why=="unimplemented import"`。
         if (!fixStub("d3dx9_43", "D3DXFrameFind", kProcFrameFind)) return false;
+        // ★ 同上：`D3DXComputeNormals` 改前是生成件里的 `addUnimplemented`，P2 之后由
+        //   `registerD3DX9MeshShims` 注册 ⇒ 这一行在实现前后都成立。
+        if (!fixStub("d3dx9_43", "D3DXComputeNormals", kProcComputeNormals)) return false;
         return true;
     }
 
@@ -1003,6 +1105,17 @@ struct Harness {
         return f.runAsmRaw(a, out);
     }
 
+    // 从 guest 调 `D3DXComputeNormals(pMesh, pAdjacency)`（2 参 stdcall，返回 HRESULT）。
+    std::uint32_t callComputeNormals(std::uint32_t mesh, std::uint32_t adjacency,
+                                     lift::RunResult* out = nullptr) {
+        Asm a(f.code_ea);
+        a.pushImm(adjacency);  // 参数 2（可为 0）
+        a.pushImm(mesh);       // 参数 1
+        a.callRel(kProcComputeNormals);
+        a.ret();
+        return f.runAsmRaw(a, out);
+    }
+
     std::uint32_t outFrame() const { return f.m.mem().rd32(pp_frame); }
     std::uint32_t outAnim() const { return f.m.mem().rd32(pp_anim); }
     std::uint32_t frameMeshContainer() const { return f.m.mem().rd32(frame_ea + 0x44u); }
@@ -1040,6 +1153,14 @@ bool floatsEqual(const float* a, const float* b, int n) {
     for (int i = 0; i < n; ++i)
         if (!(std::fabs(a[i] - b[i]) <= 1e-6f)) return false;
     return true;
+}
+
+// guest 内存里的 float（按位读，⛔ 不拿宿主指针）。
+float readGuestFloat(lift::Machine& m, std::uint32_t ea) {
+    const std::uint32_t bits = m.mem().rd32(ea);
+    float f = 0.0f;
+    std::memcpy(&f, &bits, sizeof(f));
+    return f;
 }
 
 // =====================================================================================
@@ -1524,6 +1645,282 @@ void caseFrameFind() {
 }
 
 // =====================================================================================
+// 用例 ⑩：`CloneMeshFVF` 的"加 NORMAL"加宽 + `D3DXComputeNormals`
+//
+// ★ 判据（红了意味着什么）：
+//   ① 加宽克隆：源 0x102/20 → 目标 0x112/32，源 mesh 不变；POSITION / TEXCOORD 原样搬过去，
+//      新 NORMAL 全 0（ComputeNormals 之前）⇒ 属性错位 / 少拷 / 忘记清 0 都会红。
+//   ② 法线：平面四边形每个顶点 +Z；折面片的共享顶点是两面法线的**平均**再归一化
+//      （只算一个面 / 不归一化 / 求和后不除都会红）。
+//   ③ 失败面：不是"加 NORMAL"的异 FVF 克隆 ⇒ loud trap（点名两个 FVF）；无 NORMAL 的 mesh
+//      直接 ComputeNormals ⇒ D3DXERR_INVALIDDATA + warn 点名；退化面 ⇒ 同一失败码 + 点名面号。
+//   ④ `pAdjacency != 0` ⇒ 只 warn 记偏差、结果仍是 S_OK（⛔ 不静默使用 adjacency）。
+// ★ 本线法线符号的选择：逐面 `cross(p1-p0, p2-p0)`、LH + 默认 CW 前向。真 DLL 未对拍
+//   （`residual-api/3d-gap.md` §6 #2 待核）⇒ 期望值按本线写死，换叉乘顺序 / 换绕序都会红。
+// =====================================================================================
+std::uint32_t loadNoNormalMesh(Harness& h, const float positions[4][3], const std::uint32_t faces[2][3],
+                               int face_count) {
+    const std::vector<std::uint8_t> file = makeBin(syntheticNoNormalMesh(positions, faces, face_count));
+    const std::uint32_t x_ea = h.f.placeBytes(file);
+    if (x_ea == 0) return 0;
+    h.resetRecorders();
+    lift::RunResult r;
+    if (h.callLoad(x_ea, static_cast<std::uint32_t>(file.size()), kExpectedOptions, &r) != 0) return 0;
+    if (r.reason != lift::StopReason::UntilEa) return 0;
+    return h.meshObject();
+}
+
+// guest 的加宽克隆：`CloneMeshFVF(GetOptions(), GetFVF()|0x10, device, &out)`（游戏 `sub_47A250` 的形状）。
+std::uint32_t cloneAddNormalMesh(Harness& h, std::uint32_t src) {
+    const std::uint32_t out_ea = h.f.placeU32(kDeadBeef);
+    if (out_ea == 0) return 0;
+    if (h.f.method(src, 0x2Cu, {kExpectedOptions, kWidenedFvf, h.device, out_ea}) != 0) return 0;
+    return h.f.m.mem().rd32(out_ea);
+}
+
+// 加宽后顶点的三块：POSITION@0 / NORMAL@12 / TEXCOORD@24（NORMAL 按参数要求的值）。
+bool widenedVertexOk(Harness& h, std::uint32_t vb, const float positions[4][3]) {
+    for (int v = 0; v < 4; ++v) {
+        const std::uint32_t base = vb + static_cast<std::uint32_t>(v) * kWidenedStride;
+        for (int k = 0; k < 3; ++k)
+            if (!(std::fabs(readGuestFloat(h.f.m, base + static_cast<std::uint32_t>(k) * 4u) - positions[v][k]) <=
+                  1e-6f))
+                return false;
+        for (int k = 0; k < 3; ++k)
+            if (readGuestFloat(h.f.m, base + kWidenedNormalOffset + static_cast<std::uint32_t>(k) * 4u) != 0.0f)
+                return false;
+        for (int k = 0; k < 2; ++k)
+            if (!(std::fabs(readGuestFloat(h.f.m,
+                                           base + kWidenedUvOffset + static_cast<std::uint32_t>(k) * 4u) -
+                            kUvs[v][k]) <= 1e-6f))
+                return false;
+    }
+    return true;
+}
+
+// LockVertexBuffer 读 4 个顶点的 NORMAL 分量（边锁边读再 Unlock）。
+bool readNormals(Harness& h, std::uint32_t mesh, float out[4][3]) {
+    const std::uint32_t out_ea = h.f.placeU32(kDeadBeef);
+    if (out_ea == 0) return false;
+    if (h.f.method(mesh, 0x3Cu, {0u, out_ea}) != 0) return false;
+    const std::uint32_t vb = h.f.m.mem().rd32(out_ea);
+    if (vb == 0) return false;
+    for (int v = 0; v < 4; ++v) {
+        const std::uint32_t base =
+            vb + static_cast<std::uint32_t>(v) * kWidenedStride + kWidenedNormalOffset;
+        for (int k = 0; k < 3; ++k) out[v][k] = readGuestFloat(h.f.m, base + static_cast<std::uint32_t>(k) * 4u);
+    }
+    if (h.f.method(mesh, 0x40u, {}) != 0) return false;
+    return true;
+}
+
+void caseCloneAddNormal() {
+    lift_test::g_current_case = "d3dx9/mesh-hierarchy · clone-add-normal";
+    Harness h;
+    LIFT_CHECK(h.up());
+    if (h.device == 0 || h.alloc_obj == 0) return;
+
+    const std::uint32_t mesh = loadNoNormalMesh(h, kQuadPositions, kQuadFaces, 2);
+    LIFT_CHECK_NE_U32(mesh, 0u);
+    if (mesh == 0) return;
+
+    // 源：无 NORMAL 的规范布局（0x102 / 20）
+    LIFT_CHECK_EQ_U32(h.f.method(mesh, 0x18u, {}), kNoNormalFvf);     // GetFVF
+    LIFT_CHECK_EQ_U32(h.f.method(mesh, 0x20u, {}), kNoNormalStride);  // GetNumBytesPerVertex
+    LIFT_CHECK_EQ_U32(h.f.method(mesh, 0x10u, {}), 2u);               // GetNumFaces
+
+    // ★ guest 的加宽路径：`CloneMeshFVF(options, GetFVF()|NORMAL, device, &out)`
+    const std::uint32_t out_ea = h.f.placeU32(kDeadBeef);
+    LIFT_CHECK_NE_U32(out_ea, 0u);
+    LIFT_CHECK_EQ_U32(h.f.method(mesh, 0x2Cu, {kExpectedOptions, kWidenedFvf, h.device, out_ea}), 0u);
+    const std::uint32_t clone = h.f.m.mem().rd32(out_ea);
+    LIFT_CHECK_NE_U32(clone, 0u);
+    LIFT_CHECK_NE_U32(clone, mesh);
+    if (clone == 0 || clone == mesh) return;
+
+    // 目标 = 0x112 / 32；源**不变**（加宽是克隆，⛔ 不改源布局）
+    LIFT_CHECK_EQ_U32(h.f.method(clone, 0x18u, {}), kWidenedFvf);
+    LIFT_CHECK_EQ_U32(h.f.method(clone, 0x20u, {}), kWidenedStride);
+    LIFT_CHECK_EQ_U32(h.f.method(clone, 0x10u, {}), 2u);
+    LIFT_CHECK_EQ_U32(h.f.method(mesh, 0x18u, {}), kNoNormalFvf);
+    LIFT_CHECK_EQ_U32(h.f.method(mesh, 0x20u, {}), kNoNormalStride);
+
+    // 顶点字节：POSITION / TEXCOORD 原样，新 NORMAL 全 0（ComputeNormals 之前）
+    const std::uint32_t vb_out = h.f.placeU32(kDeadBeef);
+    LIFT_CHECK_NE_U32(vb_out, 0u);
+    LIFT_CHECK_EQ_U32(h.f.method(clone, 0x3Cu, {0u, vb_out}), 0u);
+    const std::uint32_t vb = h.f.m.mem().rd32(vb_out);
+    LIFT_CHECK_NE_U32(vb, 0u);
+    if (vb != 0) LIFT_CHECK(widenedVertexOk(h, vb, kQuadPositions));
+    LIFT_CHECK_EQ_U32(h.f.method(clone, 0x40u, {}), 0u);  // UnlockVertexBuffer
+
+    // 索引缓冲原样（加宽不改面序：0,1,2 / 0,2,3）
+    const std::uint32_t ib_out = h.f.placeU32(kDeadBeef);
+    LIFT_CHECK_NE_U32(ib_out, 0u);
+    LIFT_CHECK_EQ_U32(h.f.method(clone, 0x44u, {0u, ib_out}), 0u);
+    const std::uint32_t ib = h.f.m.mem().rd32(ib_out);
+    LIFT_CHECK_NE_U32(ib, 0u);
+    if (ib != 0) {
+        const std::uint32_t expect[6] = {0u, 1u, 2u, 0u, 2u, 3u};
+        for (int i = 0; i < 6; ++i)
+            LIFT_CHECK_EQ_U32(h.f.m.mem().rd16(ib + static_cast<std::uint32_t>(i) * 2u), expect[i]);
+    }
+    LIFT_CHECK_EQ_U32(h.f.method(clone, 0x48u, {}), 0u);  // UnlockIndexBuffer
+
+    // 属性表原样（连续同 id 的面 ⇒ 1 段）
+    const std::uint32_t attr_size = h.f.placeU32(kDeadBeef);
+    LIFT_CHECK_NE_U32(attr_size, 0u);
+    LIFT_CHECK_EQ_U32(h.f.method(clone, 0x4Cu, {0u, attr_size}), 0u);
+    LIFT_CHECK_EQ_U32(h.f.m.mem().rd32(attr_size), 1u);
+
+    // 负控：**不是**"加 NORMAL"的异 FVF（0x202 = XYZ|TEX2）仍 loud trap，点名两个 FVF。
+    const std::uint32_t bad_out = h.f.placeU32(kDeadBeef);
+    LIFT_CHECK_NE_U32(bad_out, 0u);
+    StderrCapture capture;
+    LIFT_CHECK(capture.begin());
+    lift::RunResult r;
+    const std::uint32_t hr =
+        h.f.methodRaw(mesh, 0x2Cu, {kExpectedOptions, 0x202u, h.device, bad_out}, &r);
+    const std::string log = capture.end();
+    LIFT_CHECK_EQ_U32(hr, 0x80004005u);  // E_FAIL（shim 的返回值）
+    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(r.reason), static_cast<std::uint32_t>(lift::StopReason::Trap));
+    LIFT_CHECK(!h.f.m.cpu().running);
+    LIFT_CHECK(std::string(h.f.m.cpu().stop_why ? h.f.m.cpu().stop_why : "") == "unimplemented D3DX9 call");
+    LIFT_CHECK(log.find("CloneMeshFVF") != std::string::npos);
+    LIFT_CHECK(log.find("0x102") != std::string::npos);
+    LIFT_CHECK(log.find("0x202") != std::string::npos);
+    LIFT_CHECK_EQ_U32(h.f.m.mem().rd32(bad_out), 0u);  // ⛔ 不返回半成品
+    // 停机后可继续跑 guest：源 mesh 仍然可用（trap 前没有改任何状态）
+    LIFT_CHECK_EQ_U32(h.f.method(mesh, 0x18u, {}), kNoNormalFvf);
+
+    LIFT_CHECK_EQ_U32(h.f.method(clone, 0x08u, {}), 0u);
+    LIFT_CHECK_EQ_U32(h.f.method(mesh, 0x08u, {}), 0u);
+}
+
+void caseComputeNormals() {
+    lift_test::g_current_case = "d3dx9/mesh-hierarchy · normals";
+    Harness h;
+    LIFT_CHECK(h.up());
+    if (h.device == 0 || h.alloc_obj == 0) return;
+
+    // ① 负控：没有 NORMAL 的 mesh 直接被算 ⇒ D3DXERR_INVALIDDATA + warn 点名（⛔ 不是静默 no-op）
+    const std::uint32_t plain = loadNoNormalMesh(h, kQuadPositions, kQuadFaces, 2);
+    LIFT_CHECK_NE_U32(plain, 0u);
+    if (plain == 0) return;
+    {
+        StderrCapture capture;
+        LIFT_CHECK(capture.begin());
+        lift::RunResult r;
+        const std::uint32_t hr = h.callComputeNormals(plain, 0u, &r);
+        const std::string log = capture.end();
+        LIFT_CHECK_EQ_U32(hr, kMeshInvalidData);
+        LIFT_CHECK(r.reason == lift::StopReason::UntilEa);  // 失败码而不是停机
+        LIFT_CHECK(h.f.m.cpu().running);
+        LIFT_CHECK(log.find("D3DXComputeNormals") != std::string::npos);
+        LIFT_CHECK(log.find("NORMAL") != std::string::npos);
+    }
+    LIFT_CHECK_EQ_U32(h.f.method(plain, 0x08u, {}), 0u);
+
+    // ② 平面四边形：加宽 → ComputeNormals ⇒ 每个顶点 (0, 0, 1)
+    {
+        const std::uint32_t src = loadNoNormalMesh(h, kQuadPositions, kQuadFaces, 2);
+        LIFT_CHECK_NE_U32(src, 0u);
+        if (src == 0) return;
+        const std::uint32_t clone = cloneAddNormalMesh(h, src);
+        LIFT_CHECK_NE_U32(clone, 0u);
+        if (clone == 0) return;
+        {
+            StderrCapture capture;
+            LIFT_CHECK(capture.begin());
+            lift::RunResult r;
+            const std::uint32_t hr = h.callComputeNormals(clone, 0u, &r);
+            const std::string log = capture.end();
+            LIFT_CHECK_EQ_U32(hr, 0u);
+            LIFT_CHECK(r.reason == lift::StopReason::UntilEa);
+            LIFT_CHECK(log.find("D3DXComputeNormals") == std::string::npos);  // 成功不 warn
+        }
+        float n[4][3] = {};
+        LIFT_CHECK(readNormals(h, clone, n));
+        for (int v = 0; v < 4; ++v) {
+            const float want[3] = {0.0f, 0.0f, 1.0f};  // 本线 cross(p1-p0,p2-p0) + 该绕序 ⇒ +Z
+            LIFT_CHECK(floatsEqual(n[v], want, 3));
+        }
+
+        // ③ `pAdjacency != 0` 被忽略：只 warn 记偏差、结果仍 S_OK，法线不变
+        const std::uint32_t adjacency = h.f.placeU32(0u);
+        LIFT_CHECK_NE_U32(adjacency, 0u);
+        {
+            StderrCapture capture;
+            LIFT_CHECK(capture.begin());
+            lift::RunResult r;
+            const std::uint32_t hr = h.callComputeNormals(clone, adjacency, &r);
+            const std::string log = capture.end();
+            LIFT_CHECK_EQ_U32(hr, 0u);
+            LIFT_CHECK(r.reason == lift::StopReason::UntilEa);
+            LIFT_CHECK(log.find("pAdjacency") != std::string::npos);
+            LIFT_CHECK(log.find("D3DXComputeNormals") != std::string::npos);
+        }
+        float again[4][3] = {};
+        LIFT_CHECK(readNormals(h, clone, again));
+        for (int v = 0; v < 4; ++v) {
+            const float want[3] = {0.0f, 0.0f, 1.0f};
+            LIFT_CHECK(floatsEqual(again[v], want, 3));
+        }
+
+        // ④ 退化面（面 0 的索引改成 0,0,1 ⇒ 零面积）⇒ 同一失败码 + 点名面号，且不停机
+        const std::uint32_t ib_out = h.f.placeU32(kDeadBeef);
+        LIFT_CHECK_NE_U32(ib_out, 0u);
+        LIFT_CHECK_EQ_U32(h.f.method(clone, 0x44u, {0u, ib_out}), 0u);
+        const std::uint32_t ib = h.f.m.mem().rd32(ib_out);
+        LIFT_CHECK_NE_U32(ib, 0u);
+        if (ib != 0) {
+            h.f.m.mem().wr16(ib + 0u, 0u);
+            h.f.m.mem().wr16(ib + 2u, 0u);
+            h.f.m.mem().wr16(ib + 4u, 1u);
+        }
+        LIFT_CHECK_EQ_U32(h.f.method(clone, 0x48u, {}), 0u);
+        {
+            StderrCapture capture;
+            LIFT_CHECK(capture.begin());
+            lift::RunResult r;
+            const std::uint32_t hr = h.callComputeNormals(clone, 0u, &r);
+            const std::string log = capture.end();
+            LIFT_CHECK_EQ_U32(hr, kMeshInvalidData);
+            LIFT_CHECK(r.reason == lift::StopReason::UntilEa);
+            LIFT_CHECK(h.f.m.cpu().running);
+            LIFT_CHECK(log.find("退化") != std::string::npos);
+            LIFT_CHECK(log.find("第 0 面") != std::string::npos);  // 点名面号（⛔ 不静默跳过）
+        }
+
+        LIFT_CHECK_EQ_U32(h.f.method(clone, 0x08u, {}), 0u);
+        LIFT_CHECK_EQ_U32(h.f.method(src, 0x08u, {}), 0u);
+    }
+
+    // ⑤ 平均法线：折面片 v0/v1 被两面共享 ⇒ normalize((0,0,1)+(0,-1,0)) = (0, -1/√2, +1/√2)
+    {
+        const std::uint32_t src = loadNoNormalMesh(h, kFoldPositions, kFoldFaces, 2);
+        LIFT_CHECK_NE_U32(src, 0u);
+        if (src == 0) return;
+        const std::uint32_t clone = cloneAddNormalMesh(h, src);
+        LIFT_CHECK_NE_U32(clone, 0u);
+        if (clone == 0) return;
+        const std::uint32_t hr = h.callComputeNormals(clone, 0u);
+        LIFT_CHECK_EQ_U32(hr, 0u);
+        float n[4][3] = {};
+        LIFT_CHECK(readNormals(h, clone, n));
+        const float shared[3] = {0.0f, -kInvSqrt2, kInvSqrt2};
+        const float face0[3] = {0.0f, 0.0f, 1.0f};
+        const float face1[3] = {0.0f, -1.0f, 0.0f};
+        LIFT_CHECK(floatsEqual(n[0], shared, 3));  // 两面共享
+        LIFT_CHECK(floatsEqual(n[1], shared, 3));  // 两面共享
+        LIFT_CHECK(floatsEqual(n[2], face0, 3));   // 只被面 0 引用
+        LIFT_CHECK(floatsEqual(n[3], face1, 3));   // 只被面 1 引用
+        LIFT_CHECK_EQ_U32(h.f.method(clone, 0x08u, {}), 0u);
+        LIFT_CHECK_EQ_U32(h.f.method(src, 0x08u, {}), 0u);
+    }
+}
+
+// =====================================================================================
 // 用例 ⑧（可选）：真实 SAKURA1.X
 // =====================================================================================
 bool readWholeFile(const char* path, std::vector<std::uint8_t>* out) {
@@ -1592,6 +1989,8 @@ int main() {
     caseQueryInterface();     // ⑤ QI：两个 IID 接受、随手 GUID 拒绝
     caseVtableSentinel();     // ⑥ +0x70 真实 / +0x74 哨兵
     caseFrameFind();          // ⑦ D3DXFrameFind：布局 / 次序 / 未命中 / loud 失败面
+    caseCloneAddNormal();     // ⑩-a CloneMeshFVF 的加 NORMAL 加宽：布局 / 新 NORMAL 置 0 / 异 FVF trap
+    caseComputeNormals();     // ⑩-b D3DXComputeNormals：面法线 / 平均 / adjacency 偏差 / 失败面
 
     const char* sample = std::getenv("LIFT_D3DX_X_SAMPLE");
     if (sample == nullptr || *sample == '\0') {

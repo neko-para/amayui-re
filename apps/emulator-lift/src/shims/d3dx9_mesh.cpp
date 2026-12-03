@@ -39,9 +39,9 @@
 //   0x58 GenerateAdjacency / 0x5C UpdateSemantics / 0x60 LockAttributeBuffer / 0x64 UnlockAttributeBuffer /
 //   0x68 Optimize / 0x6C OptimizeInplace / 0x70 SetAttributeTable。
 //   ★ 已实现：IUnknown + DrawSubset · GetNumFaces/GetNumVertices/GetFVF · GetDeclaration ·
-//     GetNumBytesPerVertex/GetOptions/GetDevice · CloneMeshFVF（**只同 FVF**，见下）· GetVertexBuffer/
-//     GetIndexBuffer · Lock/Unlock VB/IB · GetAttributeTable · Lock/Unlock AttributeBuffer ·
-//     SetAttributeTable。
+//     GetNumBytesPerVertex/GetOptions/GetDevice · CloneMeshFVF（**同 FVF + "加 NORMAL"加宽**，见下）·
+//     GetVertexBuffer/GetIndexBuffer · Lock/Unlock VB/IB · GetAttributeTable · Lock/Unlock
+//     AttributeBuffer · SetAttributeTable。
 //   ★ 未实现（显式 `nullptr` ⇒ `comUnsupported` 的 loud trap）：CloneMesh · ConvertPointRepsToAdjacency ·
 //     ConvertAdjacencyToPointReps · GenerateAdjacency · UpdateSemantics · Optimize · OptimizeInplace。
 //   ★ **vtable 上界**：按 SDK 槽序实现到 `+0x70 SetAttributeTable`（真实接口的最后槽，已实现）；
@@ -884,9 +884,12 @@ void shimMeshGetDevice(X86& cpu, ShimCall& call) {
     call.result = d3dx9::kOk;
 }
 
-// CloneMeshFVF：本线只实现"同 FVF 克隆"（复制数据 + 新 VB/IB）。
-// ★ 游戏只在 mesh **缺法线**时调它（`GetFVF() & D3DFVF_NORMAL == 0`）来补法线；那是"重排顶点语义"
-//   的一档，本线没实现 ⇒ loud trap（⛔ 不返回一个看起来成功、实际没换布局的 clone）。
+// CloneMeshFVF：本线实现两档 ——
+//   ① 同 FVF：复制数据 + 新 VB/IB（`duplicateMeshState`）；
+//   ② **加 NORMAL 加宽**：源无 `D3DFVF_NORMAL`、请求 FVF == 源|NORMAL ⇒ dst FVF = 源|NORMAL、
+//      dst stride = 源+12，逐顶点按属性顺序搬源字段、新 NORMAL 置 0（`cloneMeshAddNormal`）。
+//      ★ 这是游戏 `sub_47A250`（无 NORMAL 的 `.x`）在 `D3DXComputeNormals` **之前**的那一步。
+//   其它异 FVF（顶点语义重排）仍 loud trap（⛔ 不返回一个看起来成功、实际没换布局的 clone）。
 void shimMeshCloneMeshFVF(X86& cpu, ShimCall& call) {
     const char* method = "ID3DXMesh::CloneMeshFVF(+0x2C)";
     const std::uint32_t state = requireMesh(cpu, call, method);
@@ -911,9 +914,12 @@ void shimMeshCloneMeshFVF(X86& cpu, ShimCall& call) {
         call.result = d3dx9::kFail;
         return;
     }
-    if (fvf != info.fvf) {
+    const bool add_normal = fvf == (info.fvf | d3dx9::kD3dFvfNormal) &&
+                            (info.fvf & d3dx9::kD3dFvfNormal) == 0;
+    if (fvf != info.fvf && !add_normal) {
         meshTrap(cpu, method,
-                 "只实现同 FVF 克隆：源 FVF=0x%X、请求 0x%X（顶点语义重排 / 补法线未实现）", info.fvf, fvf);
+                 "只实现同 FVF 克隆与\"加 NORMAL\"加宽：源 FVF=0x%X、请求 0x%X（顶点语义重排未实现）",
+                 info.fvf, fvf);
         call.result = d3dx9::kFail;
         return;
     }
@@ -933,11 +939,24 @@ void shimMeshCloneMeshFVF(X86& cpu, ShimCall& call) {
         call.result = d3dx9::kFail;
         return;
     }
+    const std::uint32_t dst_fvf = add_normal ? fvf : info.fvf;
+    const std::uint32_t dst_stride = add_normal ? info.stride + 12u : info.stride;
+    std::uint32_t new_vb_length = vb_length;
+    if (add_normal) {
+        // 加宽后的 VB 必须按**dst** stride 建；源长度对不上说明状态块与数据区已不一致。
+        if (vb_length != info.num_vertices * info.stride) {
+            meshTrap(cpu, method, "源 VB 长度 %u 与 num_vertices*stride（%u）不符，无法加宽", vb_length,
+                     info.num_vertices * info.stride);
+            call.result = d3dx9::kFail;
+            return;
+        }
+        new_vb_length = info.num_vertices * dst_stride;
+    }
     std::uint32_t usage = 0;
     std::uint32_t pool = 0;
     bufferUsagePoolFor(options, /*vertex=*/true, &usage, &pool);
     const std::uint32_t vb =
-        d3d9::createVertexBufferObject(cpu, info.device, vb_length, usage, info.fvf, pool, &why);
+        d3d9::createVertexBufferObject(cpu, info.device, new_vb_length, usage, dst_fvf, pool, &why);
     if (vb == 0) {
         meshTrap(cpu, method, "建克隆 VB 失败：%s", why.c_str());
         call.result = d3dx9::kFail;
@@ -953,10 +972,11 @@ void shimMeshCloneMeshFVF(X86& cpu, ShimCall& call) {
         return;
     }
     bool oom = false;
-    const std::uint32_t new_state =
-        d3dx9::duplicateMeshState(cpu, state, vb, ib, options, &why, &oom);
+    const std::uint32_t new_state = add_normal
+                                        ? d3dx9::cloneMeshAddNormal(cpu, state, vb, ib, options, &why, &oom)
+                                        : d3dx9::duplicateMeshState(cpu, state, vb, ib, options, &why, &oom);
     if (new_state == 0) {
-        // duplicateMeshState 不拥有 vb/ib ⇒ 这里还回去。
+        // 两个克隆函数（duplicateMeshState / cloneMeshAddNormal）都不拥有 vb/ib ⇒ 这里还回去。
         if (cpu.com) cpu.com->release(cpu, ib);
         if (cpu.com) cpu.com->release(cpu, vb);
         if (oom) {
@@ -975,7 +995,12 @@ void shimMeshCloneMeshFVF(X86& cpu, ShimCall& call) {
         return;
     }
     cpu.mem->wr32(out_ea, clone);
-    meshLog(method, "同 FVF 克隆 ⇒ ID3DXMesh 0x%08X（状态块 0x%08X）", clone, new_state);
+    if (add_normal) {
+        meshLog(method, "加 NORMAL 加宽克隆 0x%X → 0x%X（stride %u → %u）⇒ ID3DXMesh 0x%08X（状态块 0x%08X）",
+                info.fvf, dst_fvf, info.stride, dst_stride, clone, new_state);
+    } else {
+        meshLog(method, "同 FVF 克隆 ⇒ ID3DXMesh 0x%08X（状态块 0x%08X）", clone, new_state);
+    }
     call.result = d3dx9::kOk;
 }
 
@@ -1190,6 +1215,38 @@ void shimD3DXFrameFind(X86& cpu, ShimCall& call) {
     }
     meshLog(method, "root=0x%08X name=0x%08X ⇒ 0x%08X%s", root, name_ea, found, found ? "" : "（未命中）");
     call.result = found;
+}
+
+// =====================================================================================
+// 六.5、导出 shim：D3DXComputeNormals（2 参 stdcall）
+//
+//   HRESULT D3DXComputeNormals(ID3DXMesh* pMesh, const DWORD* pAdjacency);
+//
+//   ★ `.lst` 唯一站点 `0x47A353`（`sub_47A250` 的 CreateMeshContainer：无 NORMAL 的 `.x` 先
+//     `CloneMeshFVF(fvf|NORMAL)`，再在这里补法线；该站点的 pAdjacency 恒 0）。
+//   ★ 参数：pMesh 必须非 0 / 是本模块建的 ID3DXMesh；pAdjacency **可为 0**（非 0 时本线忽略 + warn）。
+//   ★ 失败面：pMesh 为 0 ⇒ E_INVALIDARG；不是我们的对象 ⇒ loud trap；数据面失败（无 NORMAL /
+//     FVF 布局不符 / 索引越界 / 退化面）⇒ D3DXERR_INVALIDDATA + warn 点名（⛔ 不静默返回 S_OK）。
+// =====================================================================================
+void shimD3DXComputeNormals(X86& cpu, ShimCall& call) {
+    const char* method = "D3DXComputeNormals";
+    const std::uint32_t mesh = call.u32(0);
+    const std::uint32_t adjacency = call.u32(1);
+    if (mesh == 0) {
+        meshWarn(method, "pMesh 为 NULL ⇒ E_INVALIDARG（pAdjacency=0x%08X 可为 NULL）", adjacency);
+        call.result = d3dx9::kInvalidArg;
+        return;
+    }
+    if (!cpu.com || !cpu.com->find(mesh)) {
+        meshTrap(cpu, method, "pMesh=0x%08X 不是本模块建的 ID3DXMesh 对象", mesh);
+        call.result = d3dx9::kInvalidCall;
+        return;
+    }
+    const std::uint32_t state = cpu.com->userOf(mesh);
+    std::string why;
+    const std::uint32_t hr = d3dx9::computeNormals(cpu, state, adjacency, &why);
+    if (hr != d3dx9::kOk) meshWarn(method, "pMesh=0x%08X 失败（0x%08X）：%s", mesh, hr, why.c_str());
+    call.result = hr;
 }
 
 // =====================================================================================
@@ -1419,6 +1476,8 @@ void registerD3DX9MeshShims(ShimRegistry& shims) {
               &shimD3DXLoadMeshHierarchyFromXInMemory);
     // 2 参 stdcall：`ID3DXFrame* D3DXFrameFind(ID3DXFrame*, LPCSTR)`（`.lst` 0x479988 唯一站点）。
     shims.add("d3dx9_43", "D3DXFrameFind", Conv::Stdcall, 2, &shimD3DXFrameFind);
+    // 2 参 stdcall：`HRESULT D3DXComputeNormals(ID3DXMesh*, const DWORD* pAdjacency)`（`.lst` 0x47A353）。
+    shims.add("d3dx9_43", "D3DXComputeNormals", Conv::Stdcall, 2, &shimD3DXComputeNormals);
 }
 
 }  // namespace d3dx9

@@ -31,6 +31,18 @@ constexpr std::uint32_t kMeshInvalidData = 0x88760B59u;
 // E_OUTOFMEMORY（winerror.h）
 constexpr std::uint32_t kMeshOutOfMemory = 0x8007000Eu;
 
+// ---- D3DFVF_*（SDK d3d9types.h 的枚举值；本模块只按**字节布局**解释，不碰流水线）----
+// 位置分量：XYZ=3 float / XYZRHW=4 float / XYZB1..B5=3+N float；NORMAL/PSIZE/DIFFUSE/SPECULAR
+// 跟在位置之后，TEXCOORD0..n 在最后（低 16 位是位标志，纹理坐标套数在 8..11 位、每套的大小
+// 在 16+2i 的两位）。★ 这是"加 NORMAL"加宽唯一需要的布局知识：新 NORMAL 插在 POSITION 之后。
+constexpr std::uint32_t kD3dFvfPositionMask = 0x00Eu;
+constexpr std::uint32_t kD3dFvfXyz = 0x002u;
+constexpr std::uint32_t kD3dFvfNormal = 0x010u;
+constexpr std::uint32_t kD3dFvfPSize = 0x020u;
+constexpr std::uint32_t kD3dFvfDiffuse = 0x040u;
+constexpr std::uint32_t kD3dFvfSpecular = 0x080u;
+constexpr std::uint32_t kD3dFvfTexCountMask = 0xF00u;
+
 // guest 状态块（'MSH1'）。布局是本簇**私有**的簿记，guest 只通过方法拿到值。
 constexpr std::uint32_t kMeshMagicValue = 0x3148534Du;  // 'MSH1'
 constexpr std::uint32_t kMeshStateBytes = 72u;
@@ -108,6 +120,27 @@ bool uploadMeshData(X86& cpu, std::uint32_t state, const d3dx9x::Mesh& mesh, std
 std::uint32_t duplicateMeshState(X86& cpu, std::uint32_t src_state, std::uint32_t vertex_buffer_object,
                                  std::uint32_t index_buffer_object, std::uint32_t options, std::string* why,
                                  bool* oom = nullptr);
+
+// `CloneMeshFVF` 的**加 NORMAL 加宽**（源无 NORMAL、目标 = 源|D3DFVF_NORMAL）：
+// dst FVF = src.fvf | NORMAL、dst stride = src.stride + 12（NORMAL 插在 POSITION 之后）；
+// 逐顶点按 FVF 属性顺序把源字段拷到目标布局的同一 (usage, usage_index)，新 NORMAL 置 0；
+// 索引 / 逐面 material id 原样复制，属性范围表也从源**逐项**复制（⛔ 不按 face_attrib 重新分组：
+// 加宽的语义是"换顶点布局、其余不动"）。
+// 前置：源 FVF 无 NORMAL（否则 why 点名，⛔ 不静默把它当同布局克隆）；VB/IB 由调用方按
+// **dst** stride/长度建好（本函数不接管它们的引用；失败时由调用方 release）。
+// 失败 ⇒ 0 + why；`*oom` 同 `duplicateMeshState`。
+std::uint32_t cloneMeshAddNormal(X86& cpu, std::uint32_t src_state, std::uint32_t vertex_buffer_object,
+                                 std::uint32_t index_buffer_object, std::uint32_t options, std::string* why,
+                                 bool* oom = nullptr);
+
+// `D3DXComputeNormals(pMesh, pAdjacency)` 的数据面：读 VB/IB，逐面
+// `normalize(cross(p1-p0, p2-p0))`（★ 本线的选择：LH + 默认 CW 前向；先归一化**面**法线再加权
+// ⇒ 等权、⛔ 不按面积加权；真 DLL 未对拍 ⇒ `residual-api/3d-gap.md` §6 #2 待核），
+// 按**顶点号**累加后再归一化写回 NORMAL 分量。
+// `adjacency_ea != 0` ⇒ 本线**忽略**（warn 记偏差，⛔ 不静默使用 adjacency / point reps）。
+// 返回 HRESULT：成功 = kOk；状态 / 数据不可用 = kInvalidCall；
+// 无 NORMAL / FVF 布局与 stride 不符 / 索引越界 / 退化面 = kMeshInvalidData（`why` 点名）。
+std::uint32_t computeNormals(X86& cpu, std::uint32_t state, std::uint32_t adjacency_ea, std::string* why);
 
 // ---- 单字段查询（状态坏 ⇒ 0；调用方负责先 requireMesh）----
 std::uint32_t meshNumVertices(X86& cpu, std::uint32_t state);

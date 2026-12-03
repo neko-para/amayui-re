@@ -3320,6 +3320,24 @@ const MUTATIONS = [
       '命中 root/兄弟两条仍绿 ⇒ 只断言"找到了根"会假绿',
   },
 
+  // ── 3D P2 · `D3DXComputeNormals` 的**归一化**（`src/runtime/d3dx9_mesh.cpp`；守卫 = `tests/d3dx9_mesh.cpp`）──
+  //   故障形态：面法线累加照样做、NORMAL 照样写回、HRESULT 照样 S_OK，只是**不归一化**。
+  //   这是最像"能跑"的破坏：平面四边形仍是 +Z 方向（长度 2），折面片共享顶点是 (0,-1,1) ——
+  //   只断言"法线非 0 / 方向大致对"会假绿 ⇒ 判据必须是**逐 float 的单位向量**。
+  {
+    file: 'apps/emulator-lift/src/runtime/d3dx9_mesh.cpp',
+    from: '            const float inv = 1.0f / std::sqrt(len2);',
+    to: '            const float inv = 1.0f;  // 变异：不做归一化',
+    guard: 'ctest:d3dx9/mesh-hierarchy',
+    ctest: 'd3dx9/mesh-hierarchy',
+    buildDir: 'apps/emulator-lift/out',
+    buildTarget: 'lift-d3dx9-mesh',
+    what:
+      '`computeNormals` 不归一化（`1/sqrt(len2)` → 1）⇒ `d3dx9/mesh-hierarchy · normals` 的平面四边形顶点 ' +
+      'NORMAL 变成 (0,0,2)、折面片共享顶点变成 (0,-1,1)，逐 float 期望红；加宽克隆 / 失败面那几条仍绿 ⇒ ' +
+      '只断言"算出了非零法线"会假绿',
+  },
+
   // ── GPU 路线 P2 ② · Fade 的 `1-Alpha` 写成 `Alpha`（`src/runtime/d3d9_gpu.cpp` 的 **MSL** 块）──
   //   故障形态：alpha 归一化的插值方向反了（`c0.a*(1-Alpha)` → `c0.a*Alpha`）。
   //   ★ `from` 特意带上前一行 `tex1.sample(...)`：DXBC 块里有**同样三行**算术（两份源必须逐句一致），
