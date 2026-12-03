@@ -58,6 +58,13 @@ headless、不带 `--skip-logo`、`--max-frames 100000 --time-limit 150`：
 C0-6（回调撞 `hostThreadGate` / d3d9）也未被激活。待 win32 / 慢路径 / 强制延迟场景实测；
 ⛔ 不要为了 `synthetic>=1` 改判据或伪造回调。
 
+2026-12-03 追加自然片长 probe（`--max-frames 600` / `--present headless` / `--audio off`）：
+LOGO 影片真的播完（`completed=true`，259 帧，8.642 s，`samples=259`，`[dshow]` 首帧/末帧都有像素），
+`timeSetEvent` 仍 **0 次**，`synthetic=0`。原因与设计一致：EOS 的 `Delay = (m_tStart + m_SignalTime −
+clock)/10000`，本机 30 fps 影片最后一帧的 stop time 距当前 clock < 50 ms ⇒ `sub_4D5E50` 走
+`jge 0x4D5EBC` 的直接 `EC_COMPLETE` 分支，不 arm。**这是当前 host 的 normal play path 形状，
+不是实现漏了**；`timeSetEvent` 分支只在 EOS 提前 ≥50 ms 的场景（真机 dshow 的异步/缓冲）才会走。
+
 ## 4. 未做 / 待核
 
 - **TSO / guest 原子性仍未建模**：C1 静态可见面 0 但闭包不闭合（7 个间接点；`renderer+8` 是 C3 共享字）。

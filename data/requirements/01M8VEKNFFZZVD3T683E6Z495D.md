@@ -59,8 +59,10 @@ FELLOW/REIGN 的 `exit` / `stop` 名 / `table entries+misses` / `region` 三元�
 ## 未做 / 待核
 
 - **movie `synthetic: 定时器回调 ≥1` 未观测到**：macOS headless（无 `--skip-logo`、max-frames 100000、
-  time-limit 150）exit 0 / frames=1930 / `synthetic=0` / 无 `timeSetEvent`；即**本机快路径没有 arm
-  winmm 定时器**。⛔ 不能据此声称 movie EOS 回调已验证；待 win32 / 慢路径 / 强制延迟场景实测。
+  time-limit 150）exit 0 / frames=1930 / `synthetic=0` / 无 `timeSetEvent`；自然片长 probe 也真的播完
+  （completed=true，259 帧，8.642 s），`timeSetEvent` 仍 0 次。原因：30 fps 最后一帧的 `m_SignalTime`
+  距 clock < 50 ms ⇒ `sub_4D5E50` 走直接 `EC_COMPLETE`，不 arm。**本机 normal play path 不经过
+  定时器分支**；⛔ 不能据此声称 movie EOS 回调已验证；待 win32 / 异步 EOS 场景实测。
   C0-6（回调撞 `hostThreadGate` / d3d9）也因未 arm 而**未被激活**。
 - **guest 原子性 / TSO 仍未建模**：C2 只是硬闸（不许落进来），C1 静态可见面 0 但闭包不闭合
   （7 个间接点；`renderer+8` 是 C3 共享字面）。C3 `--winmm-atomic-audit` 属诊断档，未做。
