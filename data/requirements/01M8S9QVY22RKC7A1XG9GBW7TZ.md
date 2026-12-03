@@ -13,7 +13,7 @@
 启动界面只做启停，逐项设置值仍在游戏内 HUD 设置页。实现与手工 QA 配方见
 `repo:docs/03-emulator/plugin-management.md`。
 
-## 已裁决（2026-12-02 / 2026-12-03）
+## 已裁决（2026-12-02 / 2026-12-03 / 2026-12-04）
 
 - **schema 声明式化**：`registerPlugin({ name, start?, render?, settings? })` —— schema 在 module 顶层声明，
   宿主在装载期（`initFromFiles`，**不调 `start`**）就拿到。
@@ -24,6 +24,9 @@
 - **启动界面只做启停**，不画逐项设置表单；设置值仍由 `settings.schema` → 游戏内 HUD 设置页。
 - 配置状态在 `amayui.json` 的 `plugins.disabled`（随包稀疏禁用）/ `plugins.user_enabled`（用户显式启用）；
   严格 schema，未知 id warn + 忽略。
+- **跨来源同 id = 两个对象**（2026-12-04）：随包项与用户脚本同 stem 时**各列一条、各自启停**；
+  同来源内同 id 只留第一条（合并显示会让脚本"装载却看不见、关不掉"）。
+- **交互点击 QA 暂不做**（用户 2026-12-04 裁决）：不自动化真机界面点击；doc §8 的手点配方保留。
 
 ## 进度
 
@@ -37,19 +40,27 @@
 - ✅ **C2（2026-12-03）**：启动摘要 → `设置…` → `插件管理` 串行问答；每项显示 id / 来源 / 状态，
   `[启用/禁用] [下一条] [返回]`；切换立即原子写 `amayui.json`，成功才前进内存态，失败不 exit；
   `--no-ui` 不弹不写。守卫：`plugin-ui-model` + 4 条 `--no-ui` 子进程用例。
+- ✅ **C2 独立复审与修复（2026-12-04 · win32 · 非实现者复审）**：阻塞 0；落地 4 条该修 ——
+  ① 设置菜单「修改游戏目录」取消 / 选到无效目录 ⇒ **回设置菜单**（不 exit、不设致命 `err`；启动前那次仍 exit 2）；
+  ② 跨来源同 id 不再合并；③ 用户脚本目录「存在但不是目录 / 打不开」补一行 warn（目录不存在仍静默）；
+  ④ **win32 夹具缺口**：`gui-config-preflight` 的子进程把 exe 单独复制到 temp ⇒ 缺宿主 DLL（`0xC0000135`，23 条红）⇒ 复制 DLL。
+  计数：`gui-config-preflight` 211/0 · `plugin-index` 156/0 · `plugin-runtime` 1554/0 · `plugin-field-switch` 53/0。
 
 ## 判据
 
 - 装载期不调 `start` 也能拿到 schema；只声明 `settings` 合法；坏声明只丢条目不打死装载。
 - 随包只认清单、不扫目录；坏 index / 缺件 / sha 不符 preflight 弹错 + exit 2；开发构建不误报。
 - `plugins.disabled` 稀疏禁用生效；`plugins.user_enabled` 命中才装载；未知 id warn + 忽略。
-- 启动界面显示来源/状态/第 k/N 项；切换写盘并本次生效；写失败不改状态；`--no-ui` 文件字节不变。
+- 启动界面显示来源 / 状态 / `插件 k/N`；切换写盘并本次生效；写失败不改状态；`--no-ui` 文件字节不变。
+- 跨来源同 stem ⇒ 两行、各由自己的表控制；用户目录不可读 ⇒ 当空目录 + 一行 warn + 不 exit。
 
 ## 未做 / 待复核
 
-- **交互点击未自动化**：没有 `--ui-answer` 后门；mac / win 按 `docs/03-emulator/plugin-management.md` §8
-  各手点一次（按钮顺序 / X 关闭 / 无父窗口焦点）。这是当前最大的人工验证缺口。
-- win32 `/W4 /WX` 未验；发行包实机 QA（含 `resources/plugins/**`）未做。
-- 插件很多时串行逐项（3 按钮放不下分页）；靠"第 k/N 项"+ 回绕。
-- `plugin-runtime` 的 `plugin/config-host-pause` 在本机默认 QoS 下预存 flaky 红，与本单无关。
+- **win32 构建口径已验（2026-12-04）**：`windows-x64` 预设下 `/W4 /WX /permissive-` 真在编译行上，构建 0 warning。
+- **`config_ui.cpp` 不在 pure 测试里** ⇒ 对话框「按钮 id → 行为」映射与 F1 的**调用点**回归无守卫：
+  `REQ-01M8YJGF98XBZZRRRK1N4RJG39`。
+- **发行包实机 QA**：由父单 `REQ-01M8S8DVJKQJ788FXRYWHKJY2S` 子树负责。
+- 插件很多时串行逐项（3 按钮放不下分页）；靠「插件 k/N」+ 回绕。
+- `plugin-runtime` 的 `plugin/config-host-pause` 在本机默认 QoS 下偶发红（既有 flake；win32 实测 1554/0，不据此改判据）。
+- 写回只有 `fflush` + 同目录 `rename`、无 fsync（断电窗口可留 0 字节配置）—— 见 doc §9 已知偏离。
 - `system` appdata 档 / 插件版本号 / 构建期 schema.json / 用户清单文件：不在本单。
