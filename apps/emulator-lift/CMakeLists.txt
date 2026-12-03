@@ -953,6 +953,9 @@ if(LIFT_AOT_IR_CLANG AND EXISTS "${LIFT_AOT_AGE_EXE}" AND EXISTS "${LIFT_AOT_CLO
         src/aot/aot_dispatch.cpp
         src/aot/aot_feeder.cpp
         src/aot/aot_run.cpp
+        # ★ P4 · C-1：winmm 定时器的 AOT runner（只做 IR / shim 路由，⛔ 不写 guest 语义）。
+        #   它只属于 AOT target（测试 target 只链 runtime ⇒ 不能把 AOT 源拖进所有 pure 测试）。
+        src/aot/aot_winmm.cpp
         src/aot/call_diag.cpp
         src/aot/memcpy_diag.cpp
         ${LIFT_AOT_OBJS})
@@ -992,6 +995,7 @@ else()
         "emulator-lift-aot: missing clang / execution source (${LIFT_AOT_AGE_EXE}) / closure.txt => stub TU:"
         "the build continues, but the AOT exe will loudly report 'no generated artifacts' at startup and exit 1")
     target_sources(emulator-lift-aot PRIVATE src/aot/aot_dispatch.cpp src/aot/aot_feeder.cpp src/aot/aot_run.cpp
+        src/aot/aot_winmm.cpp
         src/aot/call_diag.cpp src/aot/memcpy_diag.cpp)
 endif()
 

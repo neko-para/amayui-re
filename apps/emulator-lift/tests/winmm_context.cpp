@@ -176,7 +176,7 @@ int main() {
     {
         const lift::GuestToken::Guard guard(lift::guestToken());
         std::string err;
-        const bool ok = ctx.prepare(source, layout, m.mem(), nullptr, &err);
+        const bool ok = ctx.prepare(source, layout, m.mem(), m.mem().host(source.fs_base), nullptr, &err);
         LIFT_CHECK(ok);
         if (!ok) {
             std::fprintf(stderr, "WinmmContext::prepare 失败：%s\n", err.c_str());
@@ -184,7 +184,7 @@ int main() {
         }
         // 幂等：第二次必须成功且不再提交页面 / 再发 id。
         const std::uint32_t tid_once = ctx.threadId();
-        LIFT_CHECK(ctx.prepare(source, layout, m.mem(), nullptr, &err));
+        LIFT_CHECK(ctx.prepare(source, layout, m.mem(), m.mem().host(source.fs_base), nullptr, &err));
         LIFT_CHECK_EQ_U32(ctx.threadId(), tid_once);
     }
     LIFT_CHECK(ctx.prepared());

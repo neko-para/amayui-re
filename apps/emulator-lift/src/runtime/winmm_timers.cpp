@@ -76,6 +76,12 @@ void WinmmTimerService::reset() {
     stopping_ = false;
     failed_ = false;
     failed_why_.clear();
+    // ★ 失败面的无锁快照必须与 `failed_` 一起清（否则第二轮 startIfNeeded 之前的块边界会读到
+    //   上一轮的失败）。
+    failed_fast_.store(false, std::memory_order_relaxed);
+    // ★ B-2：`everStarted()` 是**本轮**门（C-2 的 per-run 摘要）⇒ 与其它计数一起清。
+    //   `stop()` 仍不清它 —— "本轮 arm 过、已经停了"要为收口摘要保留。
+    ever_started_.store(false, std::memory_order_relaxed);
     thread_done_ = false;
     service_thread_id_ = std::thread::id{};
 }
@@ -118,6 +124,9 @@ bool WinmmTimerService::startIfNeeded(std::string* err) {
         return false;
     }
     started_ = true;
+    // ★ P4：本轮的"曾经起过"事实（`stop()` 不清、`reset()` 清）。与 `started_` 同处置位 ⇒
+    //   不会出现"started_ 为真但 ever_started_ 为假"。
+    ever_started_.store(true, std::memory_order_relaxed);
     return true;
 }
 
@@ -299,6 +308,8 @@ void WinmmTimerService::threadMain() {
         Entry* entry = findLocked(id);
         if (!ok) {
             failed_ = true;
+            // ★ P4 · C0-2：无锁失败面与锁内的 `failed_` 同处置位（块边界只读这个原子）。
+            failed_fast_.store(true, std::memory_order_relaxed);
             failed_why_ = run_err.empty() ? "winmm: runner.run 返回失败" : run_err;
             if (entry != nullptr) eraseLocked(id);
             stopping_ = true;  // 线程收工；`failed()` 由 AOT 在块边界读（P4）
@@ -378,6 +389,15 @@ bool WinmmTimerService::failed(std::string* why) const {
     std::lock_guard<std::mutex> lock(mu_);
     if (failed_ && why != nullptr) *why = failed_why_;
     return failed_;
+}
+
+bool WinmmTimerService::everStarted() const {
+    return ever_started_.load(std::memory_order_relaxed);
+}
+
+WinmmRunStats WinmmTimerService::dispatchTotals() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return stats_;
 }
 
 }  // namespace lift

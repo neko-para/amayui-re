@@ -38,6 +38,10 @@
 #include <cstdint>
 #include <vector>
 
+#include "runtime/guest_token.h"     // P4：killEvent 的 YieldGuard（持令牌阻塞 = 死锁）
+#include "runtime/host_thread_gate.h"  // P4：trace 互斥的 LoudStop（与 phase 1 同一出口）
+#include "runtime/lift_abi.h"        // P4：`liftAotShimTrace`（⛔ 不引用 aot_run.cpp 的匿名 shimTraceOn）
+#include "runtime/winmm_timers.h"    // P4：`cpu.winmm` 的服务面（setEvent / killEvent）
 #include "runtime/x86.h"
 #include "shims/register.h"
 #include "shims/time_zone.h"
@@ -245,10 +249,11 @@ void shimTimeEndPeriod(X86& cpu, ShimCall& call) {
     call.result = 0;  // TIMERR_NOERROR
 }
 
-// ---- 多媒体定时器（协作式；机制见 x86.h 的 GuestTimer / kTimerCallbackReturnEa）----
-// ★ 口径（D5 单线程）：没有 winmm 的定时器服务线程 ⇒ 到期的回调由 **dispatcher 在块边界**触发
-//   （按虚拟时钟判定）。回调收到文档规定的五个参数；`TIME_KILL_SYNCHRONOUS` 无意义（不存在异步）。
-//   与真机唯一的差别：回调**不会抢占一条 basic block**（真机才会）。
+// ---- 多媒体定时器 ----
+// ★ P4 · C-1 起**服务优先**（`cpu.winmm != nullptr` ⇒ `WinmmTimerService`：真服务线程 +
+//   第二 guest 上下文；AOT 产品臂就是这个档）。旧协作式 vector（D5 单线程：dispatcher 在块边界
+//   触发）**保留给 `Machine` 夹具**（`timer-ext` 等）⇒ `cpu.winmm == nullptr` 时逐字走原路。
+//   ⇒ 两档的差别 = 回调会不会抢占一条 basic block（服务档会，旧档等到块边界）。
 constexpr std::uint32_t kTimePeriodic = 0x0001u;
 constexpr std::uint32_t kTimeCallbackEventSet = 0x0010u;
 constexpr std::uint32_t kTimeCallbackEventPulse = 0x0020u;
@@ -286,6 +291,27 @@ void shimTimeSetEvent(X86& cpu, ShimCall& call) {
         call.result = 0;
         return;
     }
+    if (cpu.winmm != nullptr) {
+        // ---- P4 服务分支（AOT 产品臂）----
+        // ★ trace 互斥（防御）：服务会起**第二条线程**，跨线程 trace 的行序不可复现。
+        //   判据用 runtime 的全局 `liftAotShimTrace`（AOT 的 `LIFT_AOT_SHIM_TRACE` 在 run 开头抄进去）
+        //   ∪ `ShimRegistry` 的 trace（解释器 `--trace-shims`）—— ⛔ 不引用 aot_run.cpp 的匿名函数。
+        if (lift::liftAotShimTrace || (cpu.shims != nullptr && cpu.shims->trace())) {
+            hostGateLoudStop(cpu, api,
+                             "winmm 定时器服务会起第二条线程；跨线程 trace 不可复现"
+                             "（LIFT_AOT_SHIM_TRACE / --trace-shims）");
+            call.result = 0;
+            return;
+        }
+        // 服务自己会打失败诊断（未 configure / prepare 失败 / 服务已停）⇒ 这里只登记 / 返回 id。
+        call.result = cpu.winmm->setEvent(delay, resolution, proc, user, event);
+        if (call.result != 0) {
+            shimLog("winmm", api, "登记%s定时器 id=%u：%u ms（winmm 服务线程）",
+                    (event & kTimePeriodic) != 0 ? "周期" : "一次性", call.result, delay);
+        }
+        return;
+    }
+    // ---- 旧协作式路径（`Machine` 夹具；`cpu.winmm == nullptr`）----
     GuestTimer t;
     t.id = cpu.shim.next_timer_id++;
     t.due_100ns = cpu.clock->now100ns() + static_cast<std::uint64_t>(delay) * 10000ull;
@@ -304,6 +330,22 @@ void shimTimeSetEvent(X86& cpu, ShimCall& call) {
 void shimTimeKillEvent(X86& cpu, ShimCall& call) {
     const char* api = "timeKillEvent";
     const std::uint32_t id = call.u32(0);
+    if (cpu.winmm != nullptr) {
+        // ---- P4 服务分支（AOT 产品臂）----
+        // ★ 持令牌阻塞 = 死锁：`invokePrepared` 在 `fn` 期间持令牌，而同步 kill 要等回调跑完 /
+        //   Yield —— 与 `CriticalSectionTable::enter` 同一处置（`kernel32_sync.cpp:1366`）。
+        //   `YieldGuard` 在"本线程没持令牌"时是无操作；winmm 线程自 kill 也只是短暂让出。
+        GuestToken::YieldGuard yield(guestToken());
+        call.result = cpu.winmm->killEvent(id);
+        if (call.result == kMmsyserrError) {
+            // 12 = 服务已停 / 失败 / 等回调超时（设计 v2 §1.4 的文档化偏差）。服务已打完整诊断；
+            // 这里保留一行 shim 归因，避免"只看到 [winmm] 行、不知道是谁调的"。
+            shimLogWarn("winmm", api, "定时器 id=%u 删除失败（服务已停 / 失败 / 等回调超时）⇒ 返回 12",
+                        id);
+        }
+        return;
+    }
+    // ---- 旧协作式路径（`Machine` 夹具）----
     std::vector<GuestTimer>& timers = cpu.shim.timers;
     for (std::size_t i = 0; i < timers.size(); ++i) {
         if (timers[i].id != id) continue;

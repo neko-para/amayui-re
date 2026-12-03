@@ -15,6 +15,10 @@
 //      自己 ⇒ 不等"，返回 0 且不自锁（看门狗把死锁变成快红，⛔ 不是 CTest 超时）。
 //   ⑨ lifecycle：未 configure ⇒ `setEvent` 返回 0；prepare 失败 ⇒ 0 + `startRefusals()`（⛔ 不 hang）；
 //      `stop()` / `reset()` 幂等；`reset()` 清掉计数并允许下一轮重新起线程。
+//   ⑩ route-shim（P4 · C-1）：**真实** `timeSetEvent` / `timeKillEvent` 在 `cpu.winmm != nullptr` 时
+//      走服务分叉 —— 服务表收下（返回值 = 服务 id）、旧 `cpu.shim.timers` **恒空** 且
+//      `next_timer_id` 不动；未 configure / prepare 失败 ⇒ 0；`cpu.winmm == nullptr` 的对照组
+//      仍走旧 vector（`Machine` 路径逐字保留）。
 //
 // ★ 夹具 = `FakeRunner`（不执行 guest）：服务的合同**不需要**第二 `X86` / 栈 / TEB / TLS
 //   （那些是 `winmm-second-context` 的判据，P3）。⇒ 顶层无条件注册 ⇒ pure 档。
@@ -33,8 +37,12 @@
 #include <vector>
 
 #include "check.h"
+#include "fixture.h"
 #include "runtime/clock.h"
+#include "runtime/machine.h"
+#include "runtime/shims.h"
 #include "runtime/winmm_timers.h"
+#include "shims/register.h"
 
 namespace {
 
@@ -198,6 +206,23 @@ private:
     bool released_ = false;
     std::function<void(const lift::WinmmTimerFire&)> on_run_;
 };
+
+// route-shim 的调用夹具：在一份**拷贝**的 `X86` 上铺一帧并调真实 shim（⛔ 不跑 guest）。
+// ★ 用拷贝而不是 `m.cpu()`：既不污染 Machine 的主 cpu，也覆盖 `cpu.winmm` / `shim.timers` 的
+//   分叉判据（两者都是 `X86` 的字段）。
+std::uint32_t invokeTimeShim(lift::Machine& m, lift::X86& cpu, lift::ShimDef& def,
+                             std::initializer_list<std::uint32_t> args) {
+    cpu.esp() = m.layout().stack_top - 0x40u;
+    m.mem().wr32(cpu.esp(), lift_fixture::kSentinel);
+    std::uint32_t at = cpu.esp() + 4u;
+    for (const std::uint32_t v : args) {
+        m.mem().wr32(at, v);
+        at += 4u;
+    }
+    cpu.eip = def.stub_ea;
+    m.shims().invoke(cpu, def);
+    return cpu.eax();
+}
 
 }  // namespace
 
@@ -501,6 +526,98 @@ int main() {
         LIFT_CHECK_NE_U32(id2, 0u);
         LIFT_CHECK(id2 == 1u);  // reset 后 id 重新从 1 起（服务内发号）
         LIFT_CHECK(waitFor([&] { return svc.fires() >= 1; }, 2000));
+        svc.stop();
+        LIFT_CHECK(!svc.started());
+    }
+
+    // ---- ⑩ route-shim：真实 `timeSetEvent` / `timeKillEvent` 走 `cpu.winmm` 的服务分叉 ----
+    {
+        g_current_case = "winmm-timer-service/route-shim";
+        lift_fixture::Fixture f;
+        LIFT_CHECK(f.ok);
+        if (!f.ok) return finish("winmm-timer-service");
+        lift::Machine& m = f.m;
+        // `initBare` 不跑 `prepare` ⇒ 自己注册（与 `tests/winmm_context.cpp` 同一口径）。
+        lift::registerKernel32Shims(m.shims());
+        lift::registerBootstrapShims(m.shims());
+        LIFT_CHECK(f.use("winmm", "timeSetEvent") != 0);
+        LIFT_CHECK(f.use("winmm", "timeKillEvent") != 0);
+        lift::ShimDef* def_set = m.shims().findMutable("winmm", "timeSetEvent");
+        lift::ShimDef* def_kill = m.shims().findMutable("winmm", "timeKillEvent");
+        LIFT_CHECK(def_set != nullptr && def_kill != nullptr);
+        if (def_set == nullptr || def_kill == nullptr) return finish("winmm-timer-service");
+
+        lift::Clock clock;
+        FakeRunner runner;
+        lift::WinmmTimerService svc({.kill_wait_ms = 2000, .stop_join_ms = 2000});
+        std::string err;
+        LIFT_CHECK(svc.configure(&runner, &clock, &err));
+        lift::X86 cpu = m.cpu();
+        cpu.winmm = &svc;
+
+        // ① 未 configure 的服务 ⇒ 0（分叉必须把失败折成 0，⛔ 不返回 id 让回调永远不跑）。
+        {
+            lift::WinmmTimerService unconfigured;
+            lift::X86 c = cpu;
+            c.winmm = &unconfigured;
+            LIFT_CHECK_EQ_U32(invokeTimeShim(m, c, *def_set, {5, 1, kProcMain, kUser, 0}), 0u);
+            LIFT_CHECK(!unconfigured.started());
+        }
+        // ② prepare 失败 ⇒ 0 + startRefusals（⛔ 不 hang；失败那次**不消耗** id）。
+        runner.setPrepareOk(false);
+        HangWatchdog prepare_watchdog(3000, "timeSetEvent（prepare 失败）");
+        LIFT_CHECK_EQ_U32(invokeTimeShim(m, cpu, *def_set, {5, 1, kProcMain, kUser, 0}), 0u);
+        prepare_watchdog.disarm();
+        LIFT_CHECK(svc.startRefusals() == 1u);
+        LIFT_CHECK(!svc.started());
+        runner.setPrepareOk(true);
+
+        // ③ 周期项：服务表收下 ⇒ 返回值是服务 id（从 1 起）；旧 vector 必须**不动**。
+        const std::uint32_t periodic =
+            invokeTimeShim(m, cpu, *def_set, {10000, 7, kProcMain, kUser, kPeriodic});
+        LIFT_CHECK_NE_U32(periodic, 0u);
+        LIFT_CHECK_EQ_U32(periodic, 1u);  // prepare 失败那次没有消耗 id（服务内发号）
+        LIFT_CHECK(svc.started());
+        LIFT_CHECK(cpu.shim.timers.empty());       // ★ route-shim 的核心判据
+        LIFT_CHECK_EQ_U32(cpu.shim.next_timer_id, 1u);
+
+        // ④ kill：同 id ⇒ 0；再 kill ⇒ 11；未知 ⇒ 11。
+        LIFT_CHECK_EQ_U32(invokeTimeShim(m, cpu, *def_kill, {periodic}), 0u);
+        LIFT_CHECK_EQ_U32(invokeTimeShim(m, cpu, *def_kill, {periodic}), 11u);
+        LIFT_CHECK_EQ_U32(invokeTimeShim(m, cpu, *def_kill, {0xDEADBEEFu}), 11u);
+        LIFT_CHECK(svc.killTimeouts() == 0u);
+
+        // ⑤ 一次性项：到服务线程上触发一次 ⇒ FakeRunner 收到登记那一组参数。
+        const std::uint32_t oneshot =
+            invokeTimeShim(m, cpu, *def_set, {5, 3, kProcMain, kUser, 0});
+        LIFT_CHECK_NE_U32(oneshot, 0u);
+        LIFT_CHECK_EQ_U32(oneshot, 2u);
+        LIFT_CHECK(waitFor([&] { return svc.fires() >= 1; }, 2000));
+        const lift::WinmmTimerFire fire = runner.lastFire();
+        LIFT_CHECK_EQ_U32(fire.id, oneshot);
+        LIFT_CHECK_EQ_U32(fire.proc, kProcMain);
+        LIFT_CHECK_EQ_U32(fire.user, kUser);
+        LIFT_CHECK_EQ_U32(fire.resolution, 3u);
+        LIFT_CHECK(fire.oneshot);
+        LIFT_CHECK_EQ_U32(fire.period_ms, 0u);
+        LIFT_CHECK_EQ_U32(invokeTimeShim(m, cpu, *def_kill, {oneshot}), 11u);  // 一次性项已收尾
+        LIFT_CHECK(cpu.shim.timers.empty());
+        LIFT_CHECK_EQ_U32(cpu.shim.next_timer_id, 1u);
+
+        // ⑥ 对照组：`cpu.winmm == nullptr` ⇒ 旧协作式 vector（Machine 路径逐字保留）。
+        lift::X86 legacy = m.cpu();
+        legacy.winmm = nullptr;
+        const std::uint32_t legacy_id =
+            invokeTimeShim(m, legacy, *def_set, {5, 1, kProcMain, kUser, 0});
+        LIFT_CHECK_NE_U32(legacy_id, 0u);
+        LIFT_CHECK(legacy.shim.timers.size() == 1u);
+        if (legacy.shim.timers.size() == 1u) {
+            LIFT_CHECK_EQ_U32(legacy.shim.timers[0].id, legacy_id);
+        }
+        LIFT_CHECK_EQ_U32(legacy.shim.next_timer_id, legacy_id + 1u);
+        LIFT_CHECK_EQ_U32(invokeTimeShim(m, legacy, *def_kill, {legacy_id}), 0u);
+        LIFT_CHECK(legacy.shim.timers.empty());
+
         svc.stop();
         LIFT_CHECK(!svc.started());
     }

@@ -136,6 +136,29 @@ bool AotHost::init(std::string* err) {
         if (err != nullptr) *err = "AOT 装配不完整：cpu_.cs_table 为空（音频 feeder 需要宿主临界区表）";
         return false;
     }
+    // ---- ⑨ winmm 定时器服务（P4 · C-1；设计 v2 §1.4 / §1.6）----
+    // ★ 只装配、不启动：第一次 `timeSetEvent` 才 `startIfNeeded`（懒启动：REIGN / FELLOW 不 arm
+    //   ⇒ 不为它们白付 1 MiB 栈 + 3 页提交）。
+    // ★ 顺序：configure（服务要 runner / clock）→ 把服务指针接进**主 cpu** → bind（runner 要
+    //   ctx / main_cpu / mem / layout / shims / service）。
+    // ★ `cpu_.winmm` 必须在 `run()` 的 `captureMainCpu()` 之前设好：快照会带着它进第二上下文，
+    //   而 `audio_.begin()` 的 `audio_cpu_ = *cpu_` 也会带着它（feeder 里的 timeSetEvent 因此回
+    //   到同一张表）。
+    {
+        std::string winmm_err;
+        if (!winmm_.configure(&winmm_runner_, &clock_, &winmm_err)) {
+            if (err != nullptr) *err = "winmm 服务 configure 失败：" + winmm_err;
+            return false;
+        }
+    }
+    cpu_.winmm = &winmm_;
+    winmm_runner_.bind(winmm_ctx_, cpu_, mem_, layout_, shims_, winmm_);
+    // ★ 反向断言（设计 §1.7）：`timeSetEvent` 的服务分叉只看这一格；它被清掉就**静默**回到旧
+    //   协作式表（AOT 上恒空 ⇒ 定时器永远不触发）。这里让它当场响亮失败。
+    if (cpu_.winmm != &winmm_) {
+        if (err != nullptr) *err = "AOT 装配不完整：cpu_.winmm 未指向本宿主的定时器服务";
+        return false;
+    }
     // ★ guest fault 现场（`runtime/fault_state.h`）：解释器臂在 `Machine::init` 装自己的钩子，AOT 臂
     //   没有 Machine ⇒ 必须在这里装一次（`guestFault` 的 `g_hook` 是同一个槽位）。**只装钩子**；
     //   现场数据由 `run()` 在入口登记（⛔ 不是每块 / 每帧 ⇒ 执行循环零成本）。
@@ -228,6 +251,12 @@ bool AotHost::loadImage(const std::string& exe_path, std::string* err) {
 bool AotHost::prepare(std::string* err) {
     if (!image_loaded_) {
         if (err) *err = "还没有载入镜像";
+        return false;
+    }
+    // ★ P4：`timeSetEvent` 的服务分叉只看 `cpu_.winmm`。`init()` 已装好并断言过；这里再验一次，
+    //   因为 `prepare()` 是两个装配段之间唯一被外部按次序调用的点（防有人在中间清掉它）。
+    if (cpu_.winmm != &winmm_) {
+        if (err) *err = "AOT 装配不完整：cpu_.winmm 在 prepare 之前被清掉（winmm 服务接管失效）";
         return false;
     }
 

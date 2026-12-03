@@ -37,7 +37,7 @@ bool WinmmContext::fail(const char* what, std::string* err) {
 }
 
 bool WinmmContext::prepare(X86& source, const GuestLayout& layout, GuestMemory& mem,
-                           WinmmTimerService* service, std::string* err) {
+                           const void* teb_page, WinmmTimerService* service, std::string* err) {
     // 幂等：首次成功后不再重复提交页面 / 再发一个线程 id。
     // ★ service 允许从 nullptr 变成真的服务（P3 的测试传 nullptr，P4 才接服务）⇒ 这里只更新指针。
     if (prepared_) {
@@ -56,9 +56,16 @@ bool WinmmContext::prepare(X86& source, const GuestLayout& layout, GuestMemory& 
     if (source.mem == nullptr || source.mem != &mem) {
         return fail("winmm 上下文的 source.mem 与传入的 GuestMemory 不是同一份", err);
     }
-    if (source.fs_base == 0 || !mem.committed(source.fs_base, kPageSize)) {
-        return fail("winmm 上下文没有可拷贝的主 TEB（source.fs_base 为 0 或该页未提交；"
+    if (source.fs_base == 0) {
+        return fail("winmm 上下文的 source.fs_base 为 0（没有主 TEB 的地址；"
                     "initBare 夹具要先自己铺主 TEB）",
+                    err);
+    }
+    // ★ `teb_page != nullptr`（P4 · B-1）⇒ **只读快照**，不再碰主 TEB 的活内存。
+    //   `nullptr` 是旧口径（测试 / 旧夹具）：要求活页已提交才可整页拷。
+    if (teb_page == nullptr && !mem.committed(source.fs_base, kPageSize)) {
+        return fail("winmm 上下文没有可拷贝的主 TEB（source.fs_base 指向的页未提交；"
+                    "initBare 夹具要先自己铺主 TEB，或传 teb_page 快照）",
                     err);
     }
     if (layout.winmm_teb == 0 || layout.winmm_tls_array == 0 || layout.winmm_stack_top == 0 ||
@@ -188,8 +195,20 @@ bool WinmmContext::prepare(X86& source, const GuestLayout& layout, GuestMemory& 
     // ---- TEB：整页拷主 TEB → 改每线程字段 ----
     // ★ 位图**不搬**：TLS 槽位表是进程级的（`ProcessState::tls_bitmap_ea`）；winmm 的 TLS 数组
     //   只放**值**（设计 §2.5）。
-    for (std::uint32_t off = 0; off < kPageSize; off += 4u) {
-        mem.wr32(winmm_teb_ + off, mem.rd32(source.fs_base + off));
+    // ★ P4 · B-1：`teb_page != nullptr` ⇒ 从**调用方的 4 KiB 快照**读（不碰主 TEB 的活内存）。
+    //   AOT 的首次 arm 可能来自 audio feeder 线程，而 AOT 主循环不每块持令牌 ⇒ 读活页会与主线程
+    //   的 `fs:[…]` 写并发（UB）。`nullptr` = 旧口径（测试 / 旧夹具，单线程）。
+    {
+        const auto* teb_snapshot = static_cast<const std::uint8_t*>(teb_page);
+        for (std::uint32_t off = 0; off < kPageSize; off += 4u) {
+            std::uint32_t word = 0;
+            if (teb_snapshot != nullptr) {
+                std::memcpy(&word, teb_snapshot + off, sizeof(word));
+            } else {
+                word = mem.rd32(source.fs_base + off);
+            }
+            mem.wr32(winmm_teb_ + off, word);
+        }
     }
     mem.wr32(winmm_teb_ + kTebExceptionListOff, 0xFFFFFFFFu);  // 自己的 SEH 链末端
     mem.wr32(winmm_teb_ + kTebStackBaseOff, stack_top_);       // StackBase

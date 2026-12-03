@@ -380,6 +380,17 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
     //   的时序（摊表本身已 `std::call_once`，这里只是把 happens-before 提前）。⛔ 不写任何计数。
     ensureDispatchTable();
 
+    // ★ winmm（P4 · C-1；设计 v2 §1.6）：
+    //   ① 拍主 cpu 快照给 `WinmmContext` 的懒装配。**必须在 `audio_.begin()` 之前** —— begin()
+    //      之后 feeder 线程就可能跑 guest 并 arm 第一个定时器，那时再读 `cpu_` 就是数据竞争
+    //      （首次 arm 可能来自 feeder 线程；C0-1）。快照在 `AotHost::prepare()` / `loadAgercModule`
+    //      之后（run 的前置已经保证）。
+    //   ② 复位服务：`stop()` 会把 `stopping_` 置 sticky ⇒ 不复位的话第二轮 run 的第一个
+    //      `timeSetEvent` 静默拿 0。★ 也必须在 `begin()` **之前**：feeder 在 begin() 里就可能
+    //      登记第一个定时器，放在之后会把它刚登记的项清掉（静默丢一个定时器）。
+    winmm_runner_.captureMainCpu(cpu_);
+    winmm_.reset();
+
     // ★ **S2 生命周期 · begin**（与解释器 `machine.cpp:1056-1062` 同口径）：打开 SDL 设备 / dump 文件；
     //   失败**只降级，不阻止 boot**（与解释器一致：`begin` 失败只打一行 stderr）。
     //   ★ 位置 = 生成物检查**之后**：没有可执行的东西就不该占设备 / 建 WAV。
@@ -967,6 +978,18 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
             break;
         }
 
+        // ---- ⑤'' winmm 回调失败面（块边界；一次 relaxed atomic 读）----
+        //   ★ 不能每块写 `winmm_.failed(&why)`：它 lock mu_（与回调线程抢同一把锁，C0-2）。
+        //     `failedFast()` 是唯一的无锁判据；只有命中后才进冷路径（锁 + 字符串）。
+        //   ★ 停因归 `Unimplemented`（⛔ 不归 `Stopped`）：定时器回调跑不下去是我方执行能力缺口。
+        if (winmm_.failedFast()) {
+            std::string why;
+            (void)winmm_.failed(&why);
+            r.reason = AotStop::Unimplemented;
+            r.detail = "winmm 定时器线程失败：" + why;
+            break;
+        }
+
         // ---- ⑥ 分派：shim 桩 EA → `lift_shim`；否则派发表 → `lift_cc_<根>`；都不是 ⇒ 响亮停 ----
         //   ★ 桩 EA 的判据与解释器同一份来源：`ShimRegistry` 的桩页（AOT 没有块缓存）。
         //   ★ 形状是**一次无符号减法 + 一次比较**（S1）：
@@ -1211,6 +1234,41 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
     // ★ fault 现场到这里失效（`ea` 是栈上局部变量）⇒ 先摘掉，⛔ 不让收口之后的宿主侧 fault
     //   读到一份悬垂的块 EA / 过期的寄存器。
     clearGuestFaultSite();
+
+    // ---- winmm 收口（P4 · C-1；设计 v2 §1.6）：先放主线程的 guest CS，再在令牌外 join 服务线程 ----
+    // ★ 放在 `endWindow` / 收口读点之前：那些都不该在"第二条 guest 线程还在跑"时执行。
+    // ① 三段式 `releaseAll`（照 `audio.cpp:1451-1466`）：它会写 guest 可见的 CS 字段 ⇒ 必须在令牌里。
+    //    必须先放开主线程持有的锁：回调可能正阻塞在同一把锁上（`fptc` 的 `EnterCriticalSection`），
+    //    不放 ⇒ `stop()` 等 10 s ⇒ `std::_Exit(6)`。★ `cs_table` 在 `init()` 里已断言非空。
+    {
+        const bool held = guestToken().heldByCurrentThread();
+        if (!held) guestToken().acquire();
+        cpu_.cs_table->releaseAll(cpu_, cpu_.shim.thread_id);
+        if (!held) guestToken().release();
+    }
+    // ② `YieldGuard` 包 `stop()`：主线程若持令牌等 join，回调拿不到令牌就跑不完（死锁）。
+    //    10 s 上界超时由服务自己打印完整诊断 + `std::_Exit(6)`（设计接受的退出码）。
+    {
+        GuestToken::YieldGuard yield(guestToken());
+        winmm_.stop();
+    }
+    // ③ 服务接管后旧协作式表在 AOT 恒空（唯一 push 点在 `shimTimeSetEvent` 的服务分叉之后不可达）。
+    //    非空 / id 前移 = 有第二条路径在写 ⇒ 响亮收口（⛔ 不静默 warn）。
+    //    ★ 回退时 `cpu_.winmm == nullptr`（一行 `cpu_.winmm = nullptr`）⇒ 这一整块不判，旧边界照旧。
+    if (cpu_.winmm != nullptr) {
+        if (!cpu_.shim.timers.empty() || cpu_.shim.next_timer_id != 1) {
+            r.reason = AotStop::Unimplemented;
+            r.detail = "winmm 服务已接管，但旧协作式定时器表不是空表（timers=" +
+                       std::to_string(cpu_.shim.timers.size()) +
+                       "，next_timer_id=" + std::to_string(cpu_.shim.next_timer_id) +
+                       "）⇒ 有第二条路径在写";
+        }
+        // 反向断言：接线只能指向本宿主这一个服务（`nullptr` 是显式回退，不算错）。
+        if (cpu_.winmm != &winmm_) {
+            r.reason = AotStop::Unimplemented;
+            r.detail = "winmm 服务的接线在运行中被改到别的对象（cpu_.winmm != &winmm_）";
+        }
+    }
     // ★ A′：收口时 `cpu_` 已经是 lifted 侧的最终现场（`%st` 别名）⇒ 不需要回搬。
     // ★ 窗口 profile：配方只写了 `profile_begin` 而没写 `profile_end`（或 run 在窗口中途收口）
     //   ⇒ **照样打表 + 关闸门**（⛔ 不静默丢数据；与解释器"未闭合也打印"同口径）。

@@ -40,6 +40,7 @@
 #include <vector>
 
 #include "aot/aot_hook_ea.h"
+#include "aot/aot_winmm.h"  // P4：winmm 定时器 runner（只做 IR / shim 路由，⛔ 不写 guest 语义）
 #include "aot/frame_bucket.h"  // 按帧 shim 分桶（`--profile-slow-frames`；纯逻辑 + 有界状态机）
 #include "aot/window_prof.h"  // 窗口 profile 的桶与闭式（纯头；可被 pure CTest 直接驱动）
 #include "runtime/audio.h"
@@ -65,6 +66,7 @@
 #include "runtime/shims.h"
 #include "runtime/surface.h"
 #include "runtime/vfs.h"
+#include "runtime/winmm_context.h"  // P4：第二 guest 上下文（winmm 定时器服务）
 #include "runtime/x86.h"
 // ★ 宿主能力表 `ui::UiHostOps`（切片 3）：`frame_source_` 那一路上已经经 `engine_frames.h` 拿到
 //   `ui/script.h`，这里**显式**写一行 —— 成员类型是它，别把依赖留给传递 include。
@@ -309,6 +311,11 @@ double profileTicksToMs(std::uint64_t ticks, const AotProfile& p);
 class AotHost final : public HostServices, public ControlHostSide {
 public:
     AotHost() = default;
+    // ★ P4：函数体在**成员析构之前**跑 ⇒ 这是"显式先停 winmm 服务线程"的唯一位置。
+    //   `run()` 的收口也会 stop()（幂等）；这里兜住"run 提前返回 / 将来有人挪成员"的路径，
+    //   保证 `winmm_` 析构时没有 joinable 线程（否则 `std::thread` 析构 ⇒ `std::terminate`）。
+    //   ⚠ 超时仍会 `std::_Exit(6)`（设计接受的退出码；诊断由服务自己打）。
+    ~AotHost() { winmm_.stop(); }
     // 内含 4 GiB 虚拟预留（`GuestMemory`）与 shim 注册表（互斥量）/ 堆块表 ⇒ 不支持拷贝。
     AotHost(const AotHost&) = delete;
     AotHost& operator=(const AotHost&) = delete;
@@ -636,6 +643,14 @@ private:
     AotWindowProf win_;
     // ---- 按帧 shim 分桶（`--profile-slow-frames`；`on == false` 时一个取时都不做、一行都不打）----
     FrameBucketProf frame_prof_;
+
+    // ---- winmm 定时器服务（P4 · C-1；设计 v2 §1.3 / §1.6）----
+    // ★ 声明顺序 = 析构逆序：`winmm_` 最先析构（它的 `~` 会 stop()/join），`winmm_runner_` /
+    //   `winmm_ctx_` 在它之后才析构 ⇒ 服务线程 join 之前被引用的对象都还活着。
+    // ★ 它们必须排在 `mem_/shims_/layout_/cpu_` 之后（那些更早声明 ⇒ 更晚析构）。
+    WinmmContext winmm_ctx_;
+    AotWinmmRunner winmm_runner_;
+    WinmmTimerService winmm_;
 };
 
 }  // namespace aot

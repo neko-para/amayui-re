@@ -8,6 +8,8 @@
 //   `X86::winmm` 仍是 `nullptr`，`shims/kernel32_time.cpp` 仍走旧的协作式 `ShimState::timers`
 //   ⇒ 服务**没有任何产品调用者**，只有 `tests/winmm_timer.cpp` / `tests/winmm_stop_bound.cpp`。
 //   接服务是 P4（设计 §1.4）。⇒ 本文件的行为变化**不改变 AOT 的任何读数**。
+//   ⚠ **P4 · C-1 起上面这段已过期**：AOT 产品臂已接（`AotHost` 把 `cpu_.winmm` 指向本服务）；
+//     旧 vector 仍保留给 `Machine` 夹具。头注的完整重写在 P4 · C-3（设计 §2）。
 //
 // ★ 判据（红在哪；详见 tests/winmm_timer.cpp 文件头）：
 //   · 一次到期 = 一个回调；one-shot 只在**回调返回后**删记录（同步 kill 才找得到它）；
@@ -22,6 +24,7 @@
 //   · 服务线程**一次只跑一个回调**（真 winmm 允许多个 timer 并发 —— 本作只有一个，登记在 §9 未做）。
 #pragma once
 
+#include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <mutex>
@@ -128,6 +131,18 @@ public:
     bool started() const;
     bool failed(std::string* why) const; // 回调报错 / runner 返回 false
 
+    // ---- P4 取用面（C0-4）----
+    // **本轮**（自上一次 `reset()` 以来）至少成功起过一次服务线程。
+    // ★ 与 `started()` 的分工：`stop()` 会把 `started_` 清回 false，而本位**不清** —— 摘要 / 断言
+    //   要分得清"本轮从未 arm"与"本轮 arm 过、已经停了"（`stop()` 之后到 `reset()` 之前仍为 true）。
+    // ★ `reset()` **清**它：C-2 的 `winmm :` / `winmm-seh=` 是 **per-run** 门；不清就会把上一轮
+    //   "起过服务线程"带进本轮没 arm 的摘要（而此时读数已 reset，语义不一致）。与 p4-design §1.7 一致。
+    bool everStarted() const;
+    // 无锁失败面（主循环块边界每块读一次；⛔ 不要在这里 `lock_guard(mu_)` —— 那是 C0-2）。
+    bool failedFast() const { return failed_fast_.load(std::memory_order_relaxed); }
+    // 派发统计的只读快照（收口摘要用；会锁 `mu_` 一次，⛔ 不在热路径调用）。
+    WinmmRunStats dispatchTotals() const;
+
 private:
     enum class State : std::uint8_t { Pending, Running };
 
@@ -161,6 +176,11 @@ private:
     bool stopping_ = false;
     bool failed_ = false;
     std::string failed_why_;
+    // P4 取用面：失败面的**无锁**快照（与 `failed_` 同步置位、`reset()` 清）。
+    // ★ 读侧只允许 relaxed：它只回答"要不要进冷路径"，不承担任何 happens-before。
+    std::atomic<bool> failed_fast_{false};
+    // `everStarted()` 的存储：**本轮**门（`reset()` 清、`stop()` 不清）。读侧无锁。
+    std::atomic<bool> ever_started_{false};
 
     mutable std::mutex mu_;
     std::condition_variable cv_;

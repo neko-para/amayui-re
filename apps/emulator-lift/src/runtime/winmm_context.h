@@ -48,15 +48,21 @@ public:
 
     // 装配（幂等；**调用方线程 / 持令牌**）。
     //
+    // `teb_page`（可空）= 主 TEB 页的 **4 KiB 快照缓冲**（调用方拥有；`nullptr` ⇒ 从
+    //   `source.fs_base` 读**活内存**，给测试 / 旧夹具）。
+    //   ★ AOT 产品臂**必须**传快照：首次 arm 可能来自 audio feeder 线程，而 AOT 主循环不每块持令牌
+    //     ⇒ `prepare` 里读主 TEB 活内存会与主线程的 `fs:[…]` 写并发（C0-1 的 TEB 页残余）。
+    //   传了缓冲 ⇒ **只从缓冲读**，`source.fs_base` 指向的页不再被本函数读。
+    //
     // 硬前置（不满足 ⇒ 返回 false + `err`，并记住失败，⛔ 不重试）：
     //   · `source.proc != nullptr`（否则第二份 `va_cursor` / 线程 id 发号器各自 bump）；
     //   · `source.host != nullptr`（`RaiseException` / `RtlUnwind` 的前置仍要求宿主服务）；
     //   · `source.shims != nullptr`；
     //   · `source.mem == &mem`（`mem` 参数就是这份地址空间）；
-    //   · `source.fs_base != 0` 且 `mem.committed(source.fs_base, 0x1000)`
+    //   · `source.fs_base != 0`；`teb_page == nullptr` 时还要求 `mem.committed(source.fs_base, 0x1000)`
     //     （整页拷主 TEB 的**源**；`Machine::initBare` 没有主 TEB，纯夹具要先自己铺 —— P3-7）。
-    bool prepare(X86& source, const GuestLayout& layout, GuestMemory& mem, WinmmTimerService* service,
-                 std::string* err);
+    bool prepare(X86& source, const GuestLayout& layout, GuestMemory& mem, const void* teb_page,
+                 WinmmTimerService* service, std::string* err);
 
     // 每轮回调前清一次状态机 / 运行状态（⛔ 不清已提交的页 / TEB / 栈）。
     void resetRun();

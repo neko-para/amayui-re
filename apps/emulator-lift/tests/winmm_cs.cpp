@@ -100,7 +100,7 @@ int main() {
     {
         const lift::GuestToken::Guard guard(lift::guestToken());
         std::string err;
-        const bool ok = ctx.prepare(source, layout, m.mem(), nullptr, &err);
+        const bool ok = ctx.prepare(source, layout, m.mem(), nullptr, nullptr, &err);
         LIFT_CHECK(ok);
         if (!ok) {
             std::fprintf(stderr, "WinmmContext::prepare 失败：%s\n", err.c_str());

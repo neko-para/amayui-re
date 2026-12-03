@@ -5247,6 +5247,32 @@ const MUTATIONS = [
       '`stop()` 的有界等待改成无界 ⇒ 回调永久的子进程挂死；子进程的测试侧看门狗 5 s 后 ' +
       '`std::_Exit(7)` ⇒ `winmm-stop-bound` 父进程的"子进程退出码 == 6"断言红（拿到 7）',
   },
+  // ── winmm P4 · C-1：`timeSetEvent` 接服务（设计 v2 §1.4；2026-12-03）─────────────────────────
+  //   ★ 代表"服务分叉没生效 / 被改回旧 vector"这一类错：AOT 的 `cpu_.winmm` 已接服务，若分叉条件
+  //     失效，`timeSetEvent` 会**静默**回到旧协作式表 —— 它仍会被 `fireDueTimer` 在**主线程块边界**
+  //     触发（boundary 要到 P5 才删），但服务线程 / 第二 guest 上下文 / "TimerProc 在另一条线程"
+  //     这整套语义就没了，而且**没有任何报错**。
+  //   ★ 判据全在新加的路由用例上：返回值不是服务 id、旧 `cpu.shim.timers` 非空 / id 前移、
+  //     服务从未 arm（`svc.started()` / `fires()`）。
+  {
+    file: 'apps/emulator-lift/src/shims/kernel32_time.cpp',
+    from:
+      '    if (cpu.winmm != nullptr) {\n' +
+      '        // ---- P4 服务分支（AOT 产品臂）----\n' +
+      '        // ★ trace 互斥（防御）',
+    to:
+      '    if (false && cpu.winmm != nullptr) {  // [变异] service 分支改回旧 vector\n' +
+      '        // ---- P4 服务分支（AOT 产品臂）----\n' +
+      '        // ★ trace 互斥（防御）',
+    guard: 'ctest:winmm-timer-service',
+    ctest: 'winmm-timer-service',
+    buildDir: 'apps/emulator-lift/out',
+    buildTarget: 'lift-winmm-timer-service',
+    what:
+      '`timeSetEvent` 的服务分叉条件被短路（`cpu.winmm != nullptr` 恒假）⇒ 登记又回到旧协作式 ' +
+      '`cpu.shim.timers`、返回值是旧 id ⇒ `winmm-timer-service/route-shim` 的 ' +
+      '`cpu.shim.timers.empty()` / `next_timer_id == 1` / 服务 id / `svc.started()` 同时红',
+  },
   // ── winmm P2：`Clock` seqlock 快照（设计 v2 §2.7；2026-12-03）──────────────────────────────
   //   ★ 代表"暂停区间没被结算"这一类错：`unfreeze()` 不把 `paused_100ns_` 加上本次冻结区间
   //     ⇒ 冻结看起来生效、但解冻后 guest 时间**向前跳**了一整段暂停（存档时间戳 / 控制层 sample
