@@ -49,6 +49,12 @@
   A/B FELLOW −21.61% / REIGN −35.23%（phase 1，`docs/03-emulator/host-pump.md`）。
 - 设计/取证/复审：`docs/03-emulator/winmm/`；残留接口/3D 缺口：`docs/03-emulator/residual-api/`。
 
+## 最终指纹（2026-12-03 · macOS arm64）
+
+FELLOW/REIGN 的 `exit` / `stop` 名 / `table entries+misses` / `region` 三元组 / `token` 与 phase 1 基线相同；
+`frames` 102 / 567（设计 §7.1 允许变）；REIGN `synthetic 定时器回调=0`（未 arm）。命令/读数：
+`docs/03-emulator/winmm-thread.md` §2。
+
 ## 未做 / 待核
 
 - **movie `synthetic: 定时器回调 ≥1` 未观测到**：macOS headless（无 `--skip-logo`、max-frames 100000、
