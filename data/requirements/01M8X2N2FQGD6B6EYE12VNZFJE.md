@@ -2,8 +2,9 @@
 
 - id: REQ-01M8X2N2FQGD6B6EYE12VNZFJE
 - type: req
-- status: open
+- status: done
 - parent: REQ-01M8X2MMN5X9ABFBRR606X9P6M
+- verify: apps/emulator-lift/tests/d3dx9_mesh.cpp#d3dx9/mesh-hierarchy · clone-add-normal
 
 ## 一句话
 
