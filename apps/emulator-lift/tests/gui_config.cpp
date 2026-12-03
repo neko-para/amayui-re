@@ -8,13 +8,16 @@
 //   ④ `--no-ui --bogus` ⇒ exit 2 + `未知参数：--bogus`（GUI 没有另抄一份解析器）。
 //   ⑤ 有效 game_dir + `--no-ui --present headless --exe <不存在>` ⇒ **不因配置红**（exit 2 且
 //      stderr 不含配置文件 / 游戏目录 / 主字体错误）；`--no-ui` 下**不写** `amayui.json`。
-//   ⑥ C2 `plugin-ui-model`（纯段）：下一项 / 启停表不串表 + 幂等 / 坏 id 拒绝 / 去重 /
-//      摘要 / 设置 / 逐项 / 没有插件 四个对话框 spec 的按钮语义与正文关键字段。
+//   ⑥ C2 `plugin-ui-model`（纯段）：下一项 / 启停表不串表 + 幂等 / 坏 id 拒绝 /
+//      去重（同来源内才合并）/ 设置菜单改目录的落点 / 摘要 / 设置 / 逐项 / 没有插件 四个对话框
+//      spec 的按钮语义与正文关键字段。
 //   ⑦ C2 子进程：坏 index ⇒ exit 2（点名 index.json / schema，且在 ensureAppData 之前）；
 //      合法 index 缺入口 ⇒ exit 2 点名路径；index/manifest 都不在 ⇒ 不因插件红；
 //      `--no-ui` 前后 `amayui.json` 全文一致（一个字节都不写）。
 // ★ 子进程 = **复制到临时目录的 GUI exe**（distRoot = temp ⇒ appdata 缺省落在 temp、
 //   ⛔ 不往 `out/` 写 `amayui.json` / AppData）；cwd 也钉在 temp。
+// ★ win32：复制 exe 时必须**连宿主运行时 DLL 一起**复制（见 `copyHostRuntimeDlls`），否则子进程
+//   `0xC0000135 STATUS_DLL_NOT_FOUND`（原地跑 / 只加 PATH 也救不了）。
 // ★ 环境 `SDL_VIDEODRIVER=dummy`（CTest 属性）：case ⑤ 在没有 GPU 的机器上也能确定地走到
 //   JSON 之后、GPU 之前；有 GPU 的机器同样被 dummy 挡在 GPU 拒绝（判据只关心"不是配置错"）。
 #include <chrono>
@@ -71,6 +74,27 @@ std::string readText(const fs::path& path) {
     return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
 }
 
+// ★ win32 夹具：GUI exe 从 `out/` 复制到 temp 后，宿主运行时 DLL（`SDL3.dll` / `freetype.dll` …）
+//   仍留在 `out/` ⇒ 子进程 `0xC0000135 STATUS_DLL_NOT_FOUND`。把 exe 同目录的 `*.dll` 一并复制进
+//   temp root（`_WIN32` 以外没有 DLL ⇒ 自然 no-op：mac 是 `.dylib` + rpath，复制 exe 不需要它）。
+void copyHostRuntimeDlls(const fs::path& exe_src, const fs::path& dest) {
+#ifdef _WIN32
+    std::error_code ec;
+    fs::directory_iterator it(exe_src.parent_path(), ec);
+    if (ec) return;  // 复制失败会让下面的子进程用例红（⛔ 不静默降级断言）
+    for (const fs::directory_entry& de : it) {
+        std::error_code file_ec;
+        if (!de.is_regular_file(file_ec) || file_ec) continue;
+        if (de.path().extension() != ".dll") continue;
+        fs::copy_file(de.path(), dest / de.path().filename(),
+                      fs::copy_options::overwrite_existing, file_ec);
+    }
+#else
+    (void)exe_src;
+    (void)dest;
+#endif
+}
+
 // C2 的子进程用例各自要一棵干净的 distRoot（复制 GUI exe 进去；⛔ 不往 `out/` 写环境件）。
 fs::path makeDistRoot(const fs::path& exe_src, const std::string& tag) {
     std::error_code ec;
@@ -82,6 +106,7 @@ fs::path makeDistRoot(const fs::path& exe_src, const std::string& tag) {
     const fs::path exe = root / "emulator-lift-gui";
     fs::copy_file(exe_src, exe, fs::copy_options::overwrite_existing, ec);
     fs::permissions(exe, fs::status(exe_src, ec).permissions(), ec);
+    copyHostRuntimeDlls(exe_src, root);
     return root;
 }
 
@@ -231,6 +256,13 @@ int main(int argc, char** argv) {
         LIFT_CHECK(nextPluginIndex(0, 0) == 0);
         LIFT_CHECK(nextPluginIndex(7, 3) == 0);
 
+        // F1：设置菜单里"修改游戏目录"——取消 / 选到无效目录 ⇒ **留在设置菜单**（⛔ 不退出启动器）；
+        //     只有选到有效目录才回摘要。★ 调用点 `config_ui.cpp` 不编进本用例（`lift-gui-config`
+        //     只链 app-config）⇒ 这里钉的是**策略**，对话框实现仍只能按 doc §8 手点。
+        LIFT_CHECK(settingsDirStep(false, false) == SettingsDirStep::StayInSettings &&
+                   settingsDirStep(true, false) == SettingsDirStep::StayInSettings &&
+                   settingsDirStep(true, true) == SettingsDirStep::BackToSummary);
+
         // `setPluginEnabled`：随包只改 disabled、用户只改 user_enabled（⛔ 不串表）。
         AppPluginState state;
         AppPluginEntry bundled;
@@ -277,18 +309,25 @@ int main(int argc, char** argv) {
         LIFT_CHECK(state.disabled == disabled_before);
         LIFT_CHECK(state.user_enabled == user_before);
 
-        // `dedupePluginEntries`：同 id 只留第一个（保持输入顺序）。
+        // `dedupePluginEntries`：**同来源内**同 id 只留第一个（保持输入顺序）；跨来源同 id 是
+        // 两个对象（随包 + 用户脚本各自可启停）⇒ 各留一条，⛔ 不合并。
         AppPluginEntry first = bundled;
         first.name = "first";
         AppPluginEntry duplicate = bundled;
         duplicate.name = "duplicate";
         AppPluginEntry other = user;
         other.id = "zzz";
+        AppPluginEntry user_same_id = user;  // 与随包项同 id、不同来源
+        user_same_id.id = first.id;
+        user_same_id.name = "user-same-id";
         const std::vector<AppPluginEntry> deduped =
-            dedupePluginEntries({first, other, duplicate});
-        LIFT_CHECK(deduped.size() == 2);
-        LIFT_CHECK(deduped[0].id == "field-point-visible" && deduped[0].name == "first");
-        LIFT_CHECK(deduped[1].id == "zzz");
+            dedupePluginEntries({first, other, duplicate, user_same_id});
+        LIFT_CHECK(deduped.size() == 3);
+        LIFT_CHECK(deduped[0].id == "field-point-visible" && deduped[0].name == "first" &&
+                   deduped[0].source == AppPluginSource::Bundled);
+        LIFT_CHECK(deduped[1].id == "zzz" && deduped[1].source == AppPluginSource::User);
+        LIFT_CHECK(deduped[2].id == "field-point-visible" && deduped[2].name == "user-same-id" &&
+                   deduped[2].source == AppPluginSource::User);
 
         // `countEnabled`：按来源分别计数。
         const std::vector<AppPluginEntry> entries = {bundled, user};
@@ -319,7 +358,7 @@ int main(int argc, char** argv) {
         LIFT_CHECK(settings.body.find("--plugin") != std::string::npos);
         LIFT_CHECK(settings.body.find("随包 1 项（启用 1）") != std::string::npos);
 
-        // 随包项：第 k/N 项 / id / 名称 / 来源 / 状态；按钮默认键在"下一条"上（不在切换上）。
+        // 随包项：插件 k/N / id / 名称 / 来源 / 状态；按钮默认键在"下一条"上（不在切换上）。
         const AppDialog bundled_dialog = buildPluginDialog(entries, 0);
         checkDialogInvariants(bundled_dialog);
         LIFT_CHECK(bundled_dialog.buttons.size() == 3);
@@ -355,7 +394,9 @@ int main(int argc, char** argv) {
         checkDialogInvariants(no_plugin_missing);
         LIFT_CHECK(no_plugin_missing.buttons.size() == 1);
         LIFT_CHECK(hasButton(no_plugin_missing, kDialogPrimary, "返回", true, true));
-        LIFT_CHECK(no_plugin_missing.body.find("没有可管理的插件") != std::string::npos);
+        LIFT_CHECK(no_plugin_missing.body.find("没有可用的插件脚本") != std::string::npos);
+        LIFT_CHECK(no_plugin_missing.body.find("只认合法文件名的 .ts / .js / .mts") !=
+                   std::string::npos);
         LIFT_CHECK(no_plugin_missing.body.find("resources/plugins/index.json") != std::string::npos);
         LIFT_CHECK(no_plugin_missing.body.find("用户脚本目录：plugins/（不存在）") != std::string::npos);
 
@@ -382,6 +423,7 @@ int main(int argc, char** argv) {
     LIFT_CHECK(!ec);
     fs::permissions(exe, fs::status(exe_src, ec).permissions(), ec);
     LIFT_CHECK(!ec);
+    copyHostRuntimeDlls(exe_src, root);
 
     // 一个"含 AGE.EXE 的目录"（内容为空即可：判据只看文件在场）。
     const fs::path game = root / "game";
@@ -393,8 +435,17 @@ int main(int argc, char** argv) {
     writeText(schema99, R"({"schema":99})");
     const fs::path empty = root / "empty.json";
     writeText(empty, "{}");
+    // ★ 走**产品序列化器**写 `game_dir`：手拼 JSON 在 win32 上会被路径里的 `\` 变成非法转义
+    //   （`C:\Users\...` 里的 `\U`），子进程就停在"配置文件无效"、到不了 font 判据（F9 暴露）。
     const fs::path valid = root / "valid.json";
-    writeText(valid, std::string(R"({"schema":1,"game_dir":")") + pathToUtf8(game) + R"("})");
+    {
+        lift::aot::AppConfig valid_cfg;
+        valid_cfg.has_game_dir = true;
+        valid_cfg.game_dir = pathToUtf8(game);
+        std::string valid_text;
+        LIFT_CHECK(lift::aot::serializeAppConfigJsonText(valid_cfg, &valid_text));
+        writeText(valid, valid_text);
+    }
     const fs::path missing_font = root / "nope.ttf";
 
     // ---- ① 坏 schema ⇒ exit 2 + 点名 schema ----

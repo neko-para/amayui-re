@@ -2,7 +2,8 @@
 //
 // ★ 本头 **header-only、零第三方头、零 SDL**：`lift-gui-config`（pure CTest）直接 include 就能判，
 //   GUI / CLI 共用同一份 `AppPreflightInput` 也不需要把 `plugin/plugin_index.h` 拖进来。
-// ★ 本头只回答四件事：条目怎么显示 / 下一项怎么走 / 启停表怎么改 / 对话框里放什么。
+// ★ 本头只回答五件事：条目怎么显示 / 下一项怎么走 / 设置菜单改目录落在哪一步 / 启停表怎么改 /
+//   对话框里放什么。
 //   ⛔ 不读 `resources/plugins/index.json`、⛔ 不扫目录、⛔ 不执行脚本、⛔ 不碰文件系统。
 //
 // 判据（红了意味着什么）：
@@ -96,12 +97,24 @@ inline void removePluginId(std::vector<std::string>* ids, const std::string& id)
 
 /**
  * 下一项（回绕）：`n == 0` ⇒ 0（不越界）；`i + 1 < n` ⇒ i + 1；否则 0。
- * ★ 回绕而不是"最后一项变返回"：三按钮文案稳定，`第 k/N 项` 兜底；少一条分支。
+ * ★ 回绕而不是"最后一项变返回"：三按钮文案稳定，`插件 k/N` 兜底；少一条分支。
  */
 inline std::size_t nextPluginIndex(std::size_t i, std::size_t n) {
     if (n == 0) return 0;
     if (i + 1 < n) return i + 1;
     return 0;
+}
+
+/**
+ * 设置菜单里"修改游戏目录"之后的落点（F1 裁决）：
+ *   · 选到**有效**目录 ⇒ 回摘要（让玩家看到新的游戏目录）；
+ *   · 取消 / 选到无效目录 ⇒ **留在设置菜单**（⛔ 不退出启动器、⛔ 不设致命错误；
+ *     无效目录的错误框由调用方弹，取消则静默回菜单）。
+ * ★ 判据：取消一次改目录不该让启动器消失 —— 同层的 [返回] / [Esc] 都只回上一层。
+ */
+enum class SettingsDirStep { StayInSettings, BackToSummary };
+inline SettingsDirStep settingsDirStep(bool picked, bool valid) {
+    return (picked && valid) ? SettingsDirStep::BackToSummary : SettingsDirStep::StayInSettings;
 }
 
 /**
@@ -132,12 +145,20 @@ inline bool setPluginEnabled(const AppPluginEntry& entry, bool enabled, AppPlugi
     return true;
 }
 
-/** 同 id 只留第一个（保持输入顺序）；`scanUserPlugins` 的"同 stem 只留排序第一"同一口径。 */
+/**
+ * **同来源内**同 id 只留第一个（保持输入顺序）；跨来源同 id 是**两个对象**（随包项与用户脚本
+ * 各自可启停）。★ 跨来源不合并：`collectPluginPaths` / `scanUserPlugins` 按来源独立匹配 ⇒ 合成一条
+ * 不会少装载一个，只会让那个脚本**装载却看不见、关不掉**。
+ * `scanUserPlugins` 的"同 stem 只留排序第一"是**同一来源内**的同一口径。
+ */
 inline std::vector<AppPluginEntry> dedupePluginEntries(std::vector<AppPluginEntry> entries) {
     std::vector<AppPluginEntry> out;
     out.reserve(entries.size());
-    std::vector<std::string> seen;
+    std::vector<std::string> seen_bundled;
+    std::vector<std::string> seen_user;
     for (AppPluginEntry& entry : entries) {
+        std::vector<std::string>& seen =
+            entry.source == AppPluginSource::Bundled ? seen_bundled : seen_user;
         if (containsPluginId(seen, entry.id)) continue;
         seen.push_back(entry.id);
         out.push_back(std::move(entry));
@@ -161,7 +182,7 @@ inline std::size_t countSource(const std::vector<AppPluginEntry>& entries, AppPl
     return n;
 }
 
-// ---- 对话框 builders（文案见 `.tmp/reveq/.../analysis-c2.md` §UI 流程）-----------------------
+// ---- 对话框 builders（文案见 `docs/03-emulator/plugin-management.md` §5）---------------------
 
 inline std::string pluginCountsLine(const std::vector<AppPluginEntry>& entries) {
     return "插件：随包 " + std::to_string(countSource(entries, AppPluginSource::Bundled)) + " 项（启用 " +
@@ -205,18 +226,19 @@ inline AppDialog buildSettingsMenuDialog(const std::string& game_dir,
 /**
  * 没有可管理的插件：**1 按钮** [返回]（同时是 Return 与 Esc）。
  * `note` = `PluginCatalog::note`（开发构建的一行说明）；`user_dir_exists` 决定"不存在 / 为空"。
+ * ★ 文案只说"没有**可用的**插件脚本"：目录里可能全是非法文件名 / `.txt`（`scanUserPlugins` 静默丢）
+ *   ⇒ ⛔ 不承诺"放进去就能看到"（F5）。
  */
 inline AppDialog buildNoPluginDialog(const std::string& note, bool user_dir_exists) {
     AppDialog dialog;
     dialog.kind = AppDialogKind::Info;
     dialog.title = "AmayuiCN";
-    dialog.body = "没有可管理的插件\n"
+    dialog.body = "没有可用的插件脚本（只认合法文件名的 .ts / .js / .mts）\n"
                   "随包清单：resources/plugins/index.json（不存在 = 开发构建 / 空包）\n";
     if (!note.empty()) dialog.body += "  " + note + "\n";
     dialog.body += std::string("用户脚本目录：plugins/") +
                    (user_dir_exists ? "（为空）" : "（不存在）") +
-                   "\n把 .ts / .js / .mts 放进用户脚本目录后，重开本界面即可看到。\n"
-                   "插件的设置项在游戏内 HUD 设置页里调整；本界面只管启停。";
+                   "\n插件的设置项在游戏内 HUD 设置页里调整；本界面只管启停。";
     dialog.buttons = {AppDialogButton{kDialogPrimary, "返回", true, true}};
     return dialog;
 }

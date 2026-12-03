@@ -164,6 +164,7 @@ struct UserPluginScan {
 /**
  * 扫 `<distRoot>/plugins/`（**非递归**；只认 `.ts` / `.js` / `.mts`；跟着符号链接但只收常规文件）：
  * · 目录不存在 = 正常（开发机 / 没放脚本）⇒ 空结果、无 warning（`enabled_ids` 非空时仍 warn 缺件）；
+ * · 存在但**不是目录 / 打不开** ⇒ 仍当空目录（不 exit），但 `warnings` 里多一行点名该路径 + 原因；
  * · `discovered` 只收 stem 满足 `^[A-Za-z0-9._-]{1,64}$` 的文件（中文名 / 超长名会让下次载入硬错）；
  *   同 stem 只留排序第一份（其余进 `warnings`）；
  * · 只有 `enabled_ids` 里命中的才拼成路径进 `enabled`；未知 id 进 `warnings`；

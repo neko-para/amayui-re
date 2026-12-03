@@ -27,8 +27,6 @@ private:
     bool ensureAppData(const AppPreflightInput& in, std::string* out, AppError* err);
     bool chooseGameDir(const AppPreflightInput& in, const std::string& why, std::string* out);
     bool ensureSdlEvents();
-    // 返回按钮 id（0 开始 / 1 修改目录 / 2 退出）；弹不出来 ⇒ -1。
-    int showSummary(const std::string& game_dir, const std::string& appdata) const;
 
     std::string config_path_;
     bool config_found_ = false;

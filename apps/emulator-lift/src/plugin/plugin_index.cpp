@@ -486,11 +486,34 @@ UserPluginScan scanUserPlugins(const std::string& dist_root,
     };
     std::vector<Candidate> candidates;
     std::error_code ec;
-    const bool dir_exists = fs::is_directory(plugins_dir, ec) && !ec;
-    if (dir_exists) {
-        // 目录不存在 = 正常（开发机 / 没放脚本）⇒ 不列文件；enabled 表里的未知 id 仍会 warn。
+    const fs::file_status dir_status = fs::status(plugins_dir, ec);
+    // ★ win32 实测（clang-cl + MSVC STL）：`status()` 对**不存在**也会置 `ec`
+    //   （`ERROR_FILE_NOT_FOUND` → "The system cannot find the file specified."）⇒ 判"不存在"
+    //   必须看 `file_type::not_found` / `no_such_file_or_directory`，⛔ 不能只看 `ec`。
+    const bool dir_missing = dir_status.type() == fs::file_type::not_found ||
+                             ec == std::errc::no_such_file_or_directory;
+    const bool dir_exists = !dir_missing && !ec && fs::is_directory(dir_status);
+    if (!dir_exists) {
+        // ★ 目录**不存在** = 正常（开发机 / 没放脚本）⇒ 静默（`enabled_ids` 非空时仍 warn 缺件）；
+        //   "存在但不是目录 / 打不开"会被当成空目录 ⇒ 要有一行 warn（否则玩家把 `plugins/` 弄成
+        //   同名文件后，界面上只看到"没有插件"、stderr 也一个字没有）。⛔ 不 exit、语义仍是当空目录。
+        if (!dir_missing) {
+            if (ec) {
+                scan.warnings.push_back("用户脚本目录 `" + utf8FromPath(plugins_dir) +
+                                        "` 无法访问（" + ec.message() +
+                                        "）⇒ 当空目录处理，不装载用户脚本");
+            } else {
+                scan.warnings.push_back("用户脚本目录 `" + utf8FromPath(plugins_dir) +
+                                        "` 不是目录 ⇒ 当空目录处理，不装载用户脚本");
+            }
+        }
+    } else {
         fs::directory_iterator it(plugins_dir, ec);
-        if (ec) return scan;
+        if (ec) {
+            scan.warnings.push_back("用户脚本目录 `" + utf8FromPath(plugins_dir) + "` 打不开（" +
+                                    ec.message() + "）⇒ 当空目录处理，不装载用户脚本");
+            return scan;
+        }
         for (const fs::directory_entry& de : it) {
             std::error_code file_ec;
             if (!de.is_regular_file(file_ec) || file_ec) continue;  // 跟随符号链接，只收常规文件

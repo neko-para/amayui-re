@@ -257,19 +257,16 @@ bool GuiConfigHooks::chooseGameDir(const AppPreflightInput& in, const std::strin
     if (!state->done.load(std::memory_order_acquire) ||
         state->error.load(std::memory_order_acquire) || picked.empty()) {
         // ★ 超时 / 取消：只放弃等待；**不**碰 holder（晚到的回调会安全地释放 state）。
-        printStderr("emulator-lift-gui: 没有选择游戏目录（已取消）⇒ exit 2");
+        //   落点由调用方决定（启动前那一次 ⇒ exit 2；设置菜单里 ⇒ 回设置菜单，见 F1）。
+        printStderr("emulator-lift-gui: 没有选择游戏目录（已取消）");
         return false;
     }
     *out = picked;
     return true;
 }
 
-// ★ 兼容包装（`config_ui.h` 的私有声明保持不变；当前流程用带插件计数的
-//   `buildSummaryDialog` + 文件内 `showAppDialog`，不再经这里）。
-int GuiConfigHooks::showSummary(const std::string& game_dir, const std::string& appdata) const {
-    if (no_ui_) return 0;
-    return showAppDialog(buildSummaryDialog(game_dir, appdata, {}));
-}
+// ★ 兼容包装已删（F7）：`showSummary` 没有调用点，且它把 `{}` 传给 `buildSummaryDialog`
+//   ⇒ 一调用就显示"随包 0 项"（与真摘要框不一致）。摘要统一走 `buildSummaryDialog(...)` + `showAppDialog`。
 
 bool GuiConfigHooks::preflight(const AppPreflightInput& in, AppPreflightResult* out, AppError* err) {
     no_ui_ = in.gui.no_ui;
@@ -358,7 +355,7 @@ bool GuiConfigHooks::preflight(const AppPreflightInput& in, AppPreflightResult* 
         fs::is_directory(hostPathFromUtf8(joinHostPath(in.dist_root, "plugins")), plugin_dir_ec) &&
         !plugin_dir_ec;
 
-    // 插件循环（串行问答；每个插件一个原生框）。n == 0 ⇒ 单按钮"没有可管理的插件"。
+    // 插件循环（串行问答；每个插件一个原生框）。n == 0 ⇒ 单按钮"没有可用的插件脚本"。
     const auto run_plugin_manager = [&]() {
         if (plugins.empty()) {
             showAppDialog(buildNoPluginDialog(in.plugins_note, user_plugin_dir_exists));
@@ -402,10 +399,9 @@ bool GuiConfigHooks::preflight(const AppPreflightInput& in, AppPreflightResult* 
                 plugin_state = next_state;
                 plugins[index].enabled = want;
                 saved_index = index;
-                saved_note = want ? "已保存到 amayui.json：本次启动即生效。"
-                                  : (plugins[index].source == AppPluginSource::User
-                                         ? "已保存到 amayui.json：本次启动不装载它。"
-                                         : "已保存到 amayui.json：本次启动即生效。");
+                saved_note = (want || plugins[index].source != AppPluginSource::User)
+                                 ? "已保存到 amayui.json：本次启动即生效。"
+                                 : "已保存到 amayui.json：本次启动不装载它。";
                 continue;  // 留在同一项：切换必须可见
             }
             if (button == kDialogSecondary) {
@@ -428,19 +424,18 @@ bool GuiConfigHooks::preflight(const AppPreflightInput& in, AppPreflightResult* 
                     const int settings = showAppDialog(buildSettingsMenuDialog(game_dir, plugins));
                     if (settings == kDialogPrimary) {
                         std::string picked;
-                        if (!chooseGameDir(in, "修改游戏目录", &picked)) {
-                            if (err != nullptr) {
-                                *err = AppError{config_path_, "game_dir", "没有选择有效的游戏目录"};
+                        const bool picked_ok = chooseGameDir(in, "修改游戏目录", &picked);
+                        const bool picked_valid = picked_ok && validateGameDir(picked, &why);
+                        // ★ 取消 / 选到无效目录 ⇒ 留在设置菜单（F1：⛔ 不 exit、⛔ 不设致命 `err`；
+                        //   同层的 [返回] / [Esc] 都只回上一层，玩家只是放弃了这次修改）。
+                        if (settingsDirStep(picked_ok, picked_valid) ==
+                            SettingsDirStep::StayInSettings) {
+                            if (picked_ok) {
+                                // 选到的目录无效 ⇒ 错误框点名原因；取消则静默回菜单。
+                                report(AppError{picked, "game_dir",
+                                                why + "；期望：游戏安装目录（含 AGE.EXE）"});
                             }
-                            return false;
-                        }
-                        if (!validateGameDir(picked, &why)) {
-                            if (err != nullptr) {
-                                *err = AppError{picked, "game_dir",
-                                                why + "；期望：游戏安装目录（含 AGE.EXE）"};
-                            }
-                            report(err != nullptr ? *err : AppError{picked, "game_dir", why});
-                            return false;
+                            continue;
                         }
                         game_dir = picked;
                         game_dir_picked = true;
