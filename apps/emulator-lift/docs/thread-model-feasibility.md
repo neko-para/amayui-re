@@ -1,11 +1,16 @@
 # emulator-lift 真线程可行性评估（只读）
 
+> ★ **2026-12-03 当前口径（读本文前先看）**：音频 feeder + mixer **已经是真宿主线程**（2026-11-07 方案 C），
+> feeder 在自己的宿主线程上执行 guest `sub_4B6C30`。本文的"guest 单线程"只指
+> **主线程调度 + guest `CreateThread` 仍伪线程**，不是"没有真线程"。winmm 定时器线程化是另一条设计
+> （`docs/03-emulator/winmm/design.md`），尚未落地。
+
 - 范围：`apps/emulator-lift`——**把 guest 的 `CreateThread` 改成真线程**（start routine 真的在宿主线程上跑）需要什么、会漏什么、值不值得做。
 - 方式：只读代码 + 只读语料（`.lst`）+ 只读测试。⛔ 未改任何源码、未 `git add`、未 `git commit`、未运行游戏。
 - 证据标签：**【实测】** = 本次机械读出（代码行 / `.lst` 行）；**【静态推断】** = 由代码与 x86/ARM 语义推出、可再核；**【待核】** = 明确没核。
 - **行号 = 快照，不是锚**：`machine.cpp` / `machine.h` / `main.cpp` / `native_overrides.*` 在 2026-11-07 评估期间**被并发编辑**（`git diff --stat` 已达 +1300 行）⇒ 行号会漂。**稳定锚是符号名**（`fireDueTimer` / `startNestedGuestCall` / `traceInputsHash` / `opt.real_time` / `Machine::cpu_`）；文中行号只作跳转提示，遇到漂移请按符号找。（与本仓"锚 EA、不锚行号"同一条纪律。）
 - 本文不写引擎语义结论（那走 `AGENTS.md` §6 与 `data/spec/`），只写"线程模型这一层的缺口与代价"。
-- 承接：`SCOPE.md` §1（伪线程）· `README.md` §2.5（业务单线程）· `docs/audio-feasibility.md`（音频侧卡点）。
+- 承接：`SCOPE.md` §1（伪线程）· `README.md` §2.5（主线程 + 音频真 feeder；guest `CreateThread` 仍伪线程）· `docs/audio-feasibility.md`（音频侧卡点）。
 - **实施记录（2026-11-07）**：用户先裁决 **V1 = D** 并落地；随后实测 D 的 SE 延迟 ~600 ms /
   主线程 Present 期间断裂，用户澄清"完全 override"是要**真线程入口** ⇒ 已升级为 **C（真 feeder
   线程 + 独立 mixer）**：feeder 有自己的 `X86` / guest 栈 / 私有块缓存，引擎每槽 CS 映射到宿主

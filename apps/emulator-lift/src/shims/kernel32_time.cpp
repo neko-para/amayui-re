@@ -201,7 +201,8 @@ void shimGetLocalTime(X86& cpu, ShimCall& call) {
 //   `Concurrency::details::Security::InitializeCookie`（0x4EC82C），它拿 `GetThreadTimes` 的
 //   返回值去搅 cookie —— 不实现它就停在静态初始化里，永远到不了 `_WinMain@16`。
 // ★ 时间同源 = `cpu.clock` 的**墙钟**（和 GetSystemTimeAsFileTime 同一个 1970 墙钟 + 1601 偏移）：
-//   · lpCreationTime = **进程/线程创建时刻** = 墙钟当前值（guest 单线程 ⇒ 线程与进程同刻创建）；
+//   · lpCreationTime = **进程/线程创建时刻** = 墙钟当前值（伪线程与进程同刻创建；音频 feeder 是
+//     `AudioEngine` 启动的宿主真线程，不在这个近似里）；
 //   · lpExitTime     = 0（还没退出；真机上线程没结束时这个值是未定义的，这里取 0）；
 //   · lpKernelTime / lpUserTime = 0（偏差 8：本模拟器**不统计 guest 的 CPU 时间**）。
 //   ⇒ 逐位可复现（判据 A4 的前提），且四个输出都写满 8 字节（FILETIME）。

@@ -38,7 +38,7 @@ struct ReverseTable {
 };
 
 const ReverseTable& reverse() {
-    static const ReverseTable r;  // 只读、构造确定 ⇒ 多线程只读也安全（本线 guest 单线程）
+    static const ReverseTable r;  // 只读、构造确定 ⇒ 多线程只读也安全（guest 可跑在主线程 / 音频 feeder）
     return r;
 }
 

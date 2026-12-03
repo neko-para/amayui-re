@@ -546,7 +546,7 @@ M2b 再做 region + SDL 输入 + 光标 + `GetAsyncKeyState` 影子状态。
 5. **★ 现卡点 = 线程（需裁决）**：`sub_4B5CF0` 尾部 `0x004B5FE4 call CreateThread`（DirectSound 的混音线程，
    线程体 `sub_4B5AA0`，随后 `ResumeThread` / `SetThreadPriority`，**无 NULL 检查、无分支**）⇒ boot 停在
    `unimplemented @ eip=7FFE01CC`，`insns = 109,536,868`，**0 条 MessageBoxA**。
-   按 `SCOPE.md` §1 / `README.md` §2.5（guest 单线程，线程族 = 硬错误）这一族**不能顺手做** ⇒
+   按 `SCOPE.md` §1 / `README.md` §2.5（当时口径：guest 单线程，线程族 = 硬错误；音频 2026-11-07 已改真线程）这一族**不能顺手做** ⇒
    裁决单 `REQ-01M6MQQA737CB8BAENQK088GP4`（伪线程 vs 真线程两个方向 + 判据）。
 6. 再往后若撞到图像文件解码（`D3DXCreateTextureFromFileInMemory` 一族）或 effect 编译 ⇒ 单独评估（⛔ 不猜像素）。
 

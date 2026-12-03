@@ -82,10 +82,11 @@
 - 每个"等另一条流"的等待都有上界（v1 只有 warn）。
 - 守卫的档与 fixture 逐条写死（v1 的 "pure 夹具" 没有落点）。
 
-**硬前置（不在本设计内做，但必须先落文本）**：`SCOPE.md:25`（「guest 单线程 + 伪线程…音频是唯一例外」）
-与 `SCOPE.md:67-69`（「不做：线程体执行 / 定时器队列的线程语义」）与本裁决冲突 ⇒ 需要一条 SCOPE 修订
-（用户口径已给：承认 guest 层第二线程与并发）。`docs/03-emulator/contracts-win32.md:157` 把
-`timeSetEvent` 的回调语义排除在 L1 合同外，也要一起改口径（完整清单见 §10）。
+**硬前置（2026-12-03 部分已落）**：`SCOPE.md:25` 已从「guest 单线程 + 伪线程…音频是唯一例外」
+改成 **「主线程 + 音频真 feeder/mixer；guest `CreateThread` 仍是伪线程」**（音频真线程 2026-11-07 已落地）；
+但**这一行还没有承认 winmm 的第二条 guest 执行流** ⇒ winmm 线程落地时仍需再改 SCOPE（承认 guest 层第二线程与并发）。
+`SCOPE.md:67-69`（「不做：线程体执行 / 定时器队列的线程语义」）同理。`docs/03-emulator/contracts-win32.md:157`
+把 `timeSetEvent` 的回调语义排除在 L1 合同外，也要一起改口径（完整清单见 §10）。
 
 ---
 
@@ -908,7 +909,7 @@ guest 的 `ret` / guest 调 `RaiseException` 决定），还是**宿主侧独立
 | 4 | `消息泵接管宿主事件 + stop/quit 落点迁移（Present / Peek / Get）+ 泵的 wait_ms` | **消息泵的归属与阻塞语义**（Peek 不阻塞 / Get 阻塞 / Dispatch 不泵 / 关窗有人观察） | `REQ-01M7JHSDWT13XEZJHEET2BDH1C`（`shim 层 · 输入与窗口 / 配方`；正文点名"窗口 / 消息（user32 消息泵…）"） | `tests/message_pump.cpp#message-pump-stop/stop-after-pump` + `#/peek-nonblocking`（或扩 `present-window`） | `stop` 文本逐字不变；headless 无 sink 时零影响；Peek 泵 ≤1 ms |
 | 5 | `宿主 UI 入口的主线程硬闸（MessageBox / AGERC 对话框 / 光标 / 队列 / 窗口）` | **回调碰宿主 UI**（winmm 线程解引用 `cpu.windows` / 调 SDL / 弹系统框） | `REQ-01M7JHSDWT13XEZJHEET2BDH1C`（`shim 层 · 输入与窗口 / 配方`；正文 `## 收什么` 点名"窗口 / 消息 / 焦点 / 光标 / 关窗与确认框"） | `tests/winmm_gate.cpp#winmm-host-ui-gate/loud-stop` | fake sink 零调用；三类入口都 LoudStop |
 | 6 | `交叉线程 CS 真阻塞（guest CRITICAL_SECTION 跨两条执行流）` | **锁在同线程重入**（回调与主线程共用 `thread_id` ⇒ `m_RendererLock` 形同虚设） | `REQ-01M7JHSE82SRRH0QJ7G6GXRD0Y`（`共用 runtime · 并发`；`## 收什么` 点名"guest 令牌 / 容器"，`## 归组` 明写共用机制的锁归它） | `tests/winmm_cs.cpp#winmm-cs-block/blocks` + `tests/guest_token.cpp#guest-token-stress` | 阻塞顺序断言绿；`violations=0 / max-concurrent<=1` |
-| 7 | `诊断 / 文档口径随第二 guest 执行流同步（--trace-shims 互斥、SCOPE、contracts、README §2.5、external-docs #8）` | **文档与实现互相矛盾 / 诊断不可复现**（SCOPE 仍说"唯一例外是音频"；trace 逐字节不可复现） | `REQ-01M7JHSFB2SSBBNSJ82YDED8M1`（`工具 / 测试 / 文档口径`） | 文档守卫（`layering`/`docs` 里能钉的那条）+ `--trace-shims` 的用例（响亮停） | §10 清单逐条落地；README 不写状态；SCOPE 口径与实现一致 |
+| 7 | `诊断 / 文档口径随第二 guest 执行流同步（--trace-shims 互斥、SCOPE、contracts、README §2.5、external-docs #8）` | **文档与实现互相矛盾 / 诊断不可复现**（SCOPE 已改「音频真线程」，但 winmm 还不是它承认的第二条 guest 执行流；trace 逐字节不可复现） | `REQ-01M7JHSFB2SSBBNSJ82YDED8M1`（`工具 / 测试 / 文档口径`） | 文档守卫（`layering`/`docs` 里能钉的那条）+ `--trace-shims` 的用例（响亮停） | §10 清单逐条落地；README 不写状态；SCOPE 口径与实现一致 |
 
 **为什么不再要容器节点**：顶层容器 `REQ-01M7JHSCSEX4Q58YPY462RNJQW` 已经按"层 / 侧"分组，
 再套一层"跨组容器"会让同一件事在两个父下各有一份判据（正是 P1-11 的病根）。
@@ -997,7 +998,7 @@ guest 的 `ret` / guest 调 `RaiseException` 决定），还是**宿主侧独立
 
 | 文件:行 | 现在写什么 | 要改成什么 | 触发它的条目 |
 |---|---|---|---|
-| `apps/emulator-lift/SCOPE.md:25` | 「线程 / 定时器队列：guest 单线程 + 伪线程…**音频喂料线程是唯一例外**」 | 承认**第二条** guest 执行流（winmm 定时器回调）；说明它与音频一样是"宿主线程 + 私有 `X86`" | §1.1 / §2.5 |
+| `apps/emulator-lift/SCOPE.md:25` | 现行口径：「主线程 + 音频真 feeder/mixer；guest `CreateThread` 仍是伪线程」 | winmm 落地后要把这一行扩成**第二条 guest 执行流**（与音频一样是"宿主线程 + 私有 `X86`"） | §1.1 / §2.5 |
 | `apps/emulator-lift/SCOPE.md:67-69` | 「线程 / 定时器队列：**不做**线程体执行 / 定时器队列的线程语义」 | 改成"`timeSetEvent` 的回调在专用宿主线程上执行；`CreateThread` 的线程体仍不执行"；区分"回调线程"与"guest 线程体" | §1.2 / §3.4 |
 | `apps/emulator-lift/README.md` §2.5（`:107-148`） | 「业务单线程，只有服务线程」；「⛔ **不是通用多线程 VM**：只有音频 feeder/mixer 两条宿主线程」；「x86 TSO 没有做全局软模拟」 | 改成"三条宿主线程（音频 feeder / mixer / winmm 回调）"；补一句"winmm 回调的**可执行链受 §1.7 的四重限制**，TSO 仍未建模"；⛔ 不写任何读数 | §1.7 / §2.5 |
 | `docs/03-emulator/external-docs.md:59`（偏离 #8） | 「游戏 VM 必须确定性地单线程；只有音频是被明确拆出去的两条宿主线程」 | 改成"业务仍主线程；音频与 winmm 回调是两条**受约束**的宿主执行流"；补"TSO/原子性未建模" | §1.7 / §2.5 |

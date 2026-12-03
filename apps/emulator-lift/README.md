@@ -104,14 +104,14 @@
   `guest_<EA>` / `bb_<EA>` 因此在本线指**块缓存里的条目**，不是产物文件。
   将来若真要"把某段块离线导出"（对照用 / 把函数固化成夹具），那属于**调试工具**，⛔ 不是执行前提。
 
-### 2.5 线程模型：业务单线程，只有服务线程
+### 2.5 线程模型：主线程 + 音频真 feeder/mixer；guest `CreateThread` 仍是伪线程
 
 - 证据（`.lst`）：`CreateThread` ×2（DirectShow 异步读文件 → `StartAddress`/`sub_402330`；
   Sound → `sub_4B5AA0`）、`__beginthreadex` ×1（MF 回调 → `sub_47B200`）、`timeSetEvent` ×1（多媒体定时器）。
   `_WinMain` 的 `CreateSemaphoreA(..., 1, Name)` 是**单实例守卫**，不是线程；
   `CMemAllocator` 的信号量是 DirectShow 分配器；`Concurrency::...LoadLibraryAndCreateThread` 只有定义、无调用引用。
-- **游戏逻辑（VM / 脚本 / 场景 / 存档）在主线程**；音频线程会改音频状态（临界区），
-  视频线程只处理样本 / 缓冲。
+- **游戏逻辑（VM / 脚本 / 场景 / 存档）的调度在主线程**；音频 feeder 在自己的宿主线程上执行 guest 解码器
+  `sub_4B6C30`（会改音频状态，走临界区），mixer 只按设备游标读环；视频服务线程仍按伪线程消化。
 - ★ **实现口径（2026-11-07 音频方案 C；用户裁决）**：guest VM 的游戏逻辑仍在**主线程**；
   音频喂料线程 `CreateThread(sub_4B5AA0)` 被 `AudioEngine` 接管成**真宿主线程**：
   - **feeder 线程**有自己的 `X86`（GPR/x87/XMM/EIP/ESP/FS/thread_id）、专用 guest 栈、
@@ -141,7 +141,9 @@
   （`IAsyncReader`）分块读、宿主解 MPEG-1，`IMemInputPin::Receive` 逐帧送渲染器；`IMemAllocator` /
   `IMediaSample(2)` / `IReferenceClock` 都是宿主 COM 对象。`--log-cat video` 能看到 `[dshow]` 日志
   （接线 / 首帧 / `samples=` / `completed`）。⛔ 不做 MF/EVR/DXVA2、窗口影片族、影片音频。
-- ⛔ **不是通用多线程 VM**：只有音频 feeder/mixer 两条宿主线程；游戏 VM/脚本/存档仍主线程。
+- ⛔ **不是通用多线程 VM**：当前有 3 条宿主线程（主线程 / 音频 feeder / mixer）；winmm 定时器线程化后 +1
+  （设计 `docs/03-emulator/winmm/design.md`，尚未落地）。游戏 VM/脚本/存档的**调度**仍在主线程；
+  `CreateThread` 的 **guest 服务线程**仍是伪线程。
   x86 TSO 没有做全局软模拟 —— 音频的并发只依赖引擎自己的每槽 CS 协议 + 环形缓冲"读当前圈 /
   写刚放完圈"的不重叠；`Interlocked` 的在飞计数在 CS 内。arm64 上这条窄路径由宿主锁的
   acquire/release 提供顺序；若将来把更多 guest 代码放线程，才需要完整 TSO 层。

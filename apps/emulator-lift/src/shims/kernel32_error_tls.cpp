@@ -10,7 +10,9 @@
 //   · `FlsAlloc/FlsFree/FlsGetValue/FlsSetValue` → **与 TLS 同实现**（单纤程 guest；Fls 的
 //     差别只有"纤程切换时回调"与"分配是按线程的"，本模拟器都没有）。
 //   · `EncodePointer/DecodePointer/EncodeSystemPointer/DecodeSystemPointer` → **恒等**。
-//   · `Interlocked*`：guest 单线程 ⇒ 普通读改写即等价（原子性由"只有一条执行流"保证）。
+//   · `Interlocked*`：本线**不建模 guest 原子性 / TSO**，仍是普通读改写。今天 guest 代码已可跑在
+//     主线程 + 音频 feeder 上（winmm 线程化后还有第二 guest 线程）⇒ 这是**已知未建模边界**
+//     （设计 v2 §1.7），⛔ 不要再用"只有一条执行流"当它的依据。
 //     返回值语义按 Win32：Increment/Decrement 返回**新值**，Exchange / ExchangeAdd /
 //     CompareExchange 返回**旧值**。
 //

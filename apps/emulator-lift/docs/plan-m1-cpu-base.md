@@ -177,7 +177,7 @@
 `L3` → 第一次"要窗口 / 读文件 / 读注册表"。
 **M1 只要求 L2**；L3 是 M2 的起点（M2 才做窗口 / DDraw / GDI，`platform-effort.md` §4 第 2 步）。
 
-### D5 · 线程：guest 单线程
+### D5 · 线程：guest 调度单线程（历史计划；音频 2026-11-07 已改真线程）
 
 `../README.md` §2.5 已定；`SCOPE.md` 把音频判 silent、视频判 skip ⇒ 两条服务线程都不该被创建。
 M1 里 `CreateThread` / `CreateTimerQueueTimer` 一律**响亮失败**（`addUnimplemented`，SCOPE §1），

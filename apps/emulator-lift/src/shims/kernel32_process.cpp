@@ -1104,7 +1104,7 @@ void registerProcessShims(ShimRegistry& shims) {
     shims.add("kernel32", "FreeLibrary", Conv::Stdcall, 1, shimFreeLibrary);
     shims.add("kernel32", "DisableThreadLibraryCalls", Conv::Stdcall, 1, shimDisableThreadLibraryCalls);
 
-    // ---- 进程创建：guest 单线程 / 单进程（README §2.5）⇒ 显式缺口 ----
+    // ---- 进程创建：guest 调度以主线程为主 / 单进程（README §2.5）⇒ 显式缺口 ----
     shims.addUnimplemented("kernel32", "CreateProcessA",
                            "不属 M1（自替换 / 重启路径；3 处调用，执行源已是拆壳后 exe）⇒ 本线不实现，命中即 trap");
 }
