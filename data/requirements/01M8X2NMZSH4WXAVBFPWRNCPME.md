@@ -2,8 +2,9 @@
 
 - id: REQ-01M8X2NMZSH4WXAVBFPWRNCPME
 - type: req
-- status: open
+- status: done
 - parent: REQ-01M7JHSDWT13XEZJHEET2BDH1C
+- verify: apps/emulator-lift/tests/user32_window.cpp#dyn-getprocaddress
 
 ## 一句话
 
