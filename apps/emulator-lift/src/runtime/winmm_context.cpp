@@ -140,6 +140,9 @@ bool WinmmContext::prepare(X86& source, const GuestLayout& layout, GuestMemory& 
     winmm_cpu_.stop_why = nullptr;
     winmm_cpu_.stop_kind = HostStopKind::None;
     winmm_cpu_.host_stop_reason = nullptr;
+    // C2 原子硬闸的诊断面（P3 · C-3）：与 `stop_why` 同生命周期，⛔ 不把上一轮的 EA / API 带进来。
+    winmm_cpu_.atomic_stop_ea = 0;
+    winmm_cpu_.atomic_stop_api = nullptr;
     for (int i = 0; i < X86::kLastInsns; ++i) {
         winmm_cpu_.last_eip[i] = 0;
         winmm_cpu_.last_mnemonic[i] = nullptr;
@@ -219,6 +222,8 @@ void WinmmContext::resetRun() {
     winmm_cpu_.stop_why = nullptr;
     winmm_cpu_.stop_kind = HostStopKind::None;
     winmm_cpu_.host_stop_reason = nullptr;
+    winmm_cpu_.atomic_stop_ea = 0;
+    winmm_cpu_.atomic_stop_api = nullptr;
     winmm_cpu_.host_call_depth = HostCallDepth{};
     winmm_cpu_.cache = nullptr;  // 防有人在 prepare 之后把它接回去（P3-1）
     // esp 回到 prepare 的初值（在 winmm 栈内；beginFrame 会重新铺到 top-24）。

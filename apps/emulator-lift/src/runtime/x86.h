@@ -449,6 +449,15 @@ struct X86 {
     //   ⛔ 不进 guest 内存、不改任何执行语义（未安装时 `low == 0` ⇒ 逐 tick 的 `frame < low` 恒假）。
     HostCallDepth host_call_depth;
 
+    // ★ C2 原子硬闸的**诊断面**（winmm 设计 v2 §1.7；P3 的 C-3）。
+    //   唯一生产者 = `src/runtime/guest_atomic.h` 的 `guestAtomicGate`（只在"非主线程 / 非音频
+    //   feeder 的上下文执行了未建模的原子 RMW"这一条路径上写）。`stop_why` 保持静态字面量，
+    //   详细文本（EA / kind / API）放这里，供 P4 的宿主在 join 之后读。
+    //   ★ 加在**结构体末尾**：⛔ 不动前 40 B / `shim` / x87 / `fs_base` 等被钉住的偏移
+    //     （`lift_abi.cpp` 的 `static_assert` 只管 `shim` 之前；本字段在最后）。
+    std::uint32_t atomic_stop_ea = 0;
+    const char* atomic_stop_api = nullptr;
+
     // inline 缓存命中 / 未命中统计（bench 用）
 };
 

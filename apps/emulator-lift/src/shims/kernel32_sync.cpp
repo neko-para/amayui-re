@@ -73,6 +73,7 @@
 
 #include "runtime/audio.h"
 #include "runtime/critical_sections.h"
+#include "runtime/guest_atomic.h"  // C2 原子硬闸（P3 · C-3；3 个 SList 的 Interlocked*）
 #include "runtime/guest_token.h"
 #include "runtime/sync_guest.h"
 #include "runtime/x86.h"
@@ -959,6 +960,11 @@ void shimInterlockedPushEntrySList(X86& cpu, ShimCall& call) {
     const std::uint32_t head = call.u32(0);
     const std::uint32_t entry = call.u32(1);
     slistRequire(cpu, head, api);
+    // C2 原子硬闸（P3 · C-3）：目标 EA = 表头（RMW 的那个字）。主线程 / 音频 feeder 放行。
+    if (!guestAtomicGate(cpu, head, GuestAtomicKind::Interlocked, api)) {
+        call.result = 0;
+        return;
+    }
     requireCommitted(cpu, entry, kSlistEntrySize, api, "ListEntry");
     const std::uint32_t old = cpu.mem->rd32(head);      // 旧的首项（返回值）
     cpu.mem->wr32(entry, old);                          // entry->Next = 旧首项
@@ -972,6 +978,11 @@ void shimInterlockedPopEntrySList(X86& cpu, ShimCall& call) {
     const char* api = "InterlockedPopEntrySList";
     const std::uint32_t head = call.u32(0);
     slistRequire(cpu, head, api);
+    // C2 原子硬闸（P3 · C-3）：目标 EA = 表头。
+    if (!guestAtomicGate(cpu, head, GuestAtomicKind::Interlocked, api)) {
+        call.result = 0;
+        return;
+    }
     const std::uint32_t old = cpu.mem->rd32(head);
     if (old != 0) {
         requireCommitted(cpu, old, kSlistEntrySize, api, "首项的 Next");
@@ -987,6 +998,11 @@ void shimInterlockedFlushSList(X86& cpu, ShimCall& call) {
     const char* api = "InterlockedFlushSList";
     const std::uint32_t head = call.u32(0);
     slistRequire(cpu, head, api);
+    // C2 原子硬闸（P3 · C-3）：目标 EA = 表头。
+    if (!guestAtomicGate(cpu, head, GuestAtomicKind::Interlocked, api)) {
+        call.result = 0;
+        return;
+    }
     const std::uint32_t old = cpu.mem->rd32(head);
     cpu.mem->wr32(head, 0);
     cpu.mem->wr16(head + kSlistDepthOff, 0);

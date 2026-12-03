@@ -8,6 +8,7 @@
 #include <cstring>
 
 #include "runtime/exec.h"
+#include "runtime/guest_atomic.h"  // C2 原子硬闸（P3 · C-3；谓词 + 闸的唯一一份）
 #include "runtime/log.h"
 #include "runtime/x86.h"
 
@@ -334,6 +335,16 @@ bool doDiv(X86& cpu, const Insn& in, bool sign) {
 }  // namespace
 
 bool execInteger(X86& cpu, const Insn& in) {
+    // ★ C2 原子硬闸（winmm 设计 v2 §1.7；P3 的 C-3）：**入口**一次判定，覆盖本函数里所有
+    //   带 `lock` 前缀的 RMW（含 Bts/Btr/Btc、Neg/Not）与带内存操作数的 `xchg`。
+    //   为什么放在 switch 之前而不是各 case 里：漏一个 case 就是**静默**缺口（设计 §2.1.1）。
+    //   `return false` 与 `cpuFault` 同形：`Machine` 的 `!ok` 分支会停，⛔ 不继续执行块内剩余指令；
+    //   `lift_one`（AOT 的 deopt 路径）走 `execInsn` → 本函数，也吃同一道闸。
+    GuestAtomicKind atomic_kind;
+    if (guestAtomicKindOf(in, &atomic_kind) &&
+        !guestAtomicGate(cpu, in.ea, atomic_kind, nullptr)) {
+        return false;
+    }
     switch (in.op) {
         case Op::Nop:
         case Op::Pause:

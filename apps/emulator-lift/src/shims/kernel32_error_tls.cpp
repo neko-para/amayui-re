@@ -13,6 +13,9 @@
 //   · `Interlocked*`：本线**不建模 guest 原子性 / TSO**，仍是普通读改写。今天 guest 代码已可跑在
 //     主线程 + 音频 feeder 上（winmm 线程化后还有第二 guest 线程）⇒ 这是**已知未建模边界**
 //     （设计 v2 §1.7），⛔ 不要再用"只有一条执行流"当它的依据。
+//     ★ P3 · C-3：5 个 shim 在拿到目标 EA 后过 `guestAtomicGate` —— 主线程 / 音频 feeder 放行
+//       （行为逐位不变），其它执行流（winmm 第二上下文）**响亮停**（`stop_kind=Trap` +
+//       `atomic_stop_ea/api`）。`QueryDepthSList` 只读，不过闸。
 //     返回值语义按 Win32：Increment/Decrement 返回**新值**，Exchange / ExchangeAdd /
 //     CompareExchange 返回**旧值**。
 //
@@ -33,6 +36,7 @@
 #include <cstdint>
 #include <string>
 
+#include "runtime/guest_atomic.h"  // C2 原子硬闸（P3 · C-3）
 #include "runtime/x86.h"
 #include "shims/register.h"
 
@@ -197,6 +201,10 @@ std::uint32_t interlockedEa(X86& cpu, ShimCall& call, const char* api) {
 
 void shimInterlockedIncrement(X86& cpu, ShimCall& call) {
     const std::uint32_t ea = interlockedEa(cpu, call, "InterlockedIncrement");
+    if (!guestAtomicGate(cpu, ea, GuestAtomicKind::Interlocked, "InterlockedIncrement")) {
+        call.result = 0;  // 置停后调用方不再消费；零值只防"读一个未初始化结果"
+        return;
+    }
     const std::uint32_t v = cpu.mem->rd32(ea) + 1u;  // 新值 == 旧的 +1（按 32 位回绕）
     cpu.mem->wr32(ea, v);
     call.result = v;  // Win32：返回**新值**
@@ -204,6 +212,10 @@ void shimInterlockedIncrement(X86& cpu, ShimCall& call) {
 
 void shimInterlockedDecrement(X86& cpu, ShimCall& call) {
     const std::uint32_t ea = interlockedEa(cpu, call, "InterlockedDecrement");
+    if (!guestAtomicGate(cpu, ea, GuestAtomicKind::Interlocked, "InterlockedDecrement")) {
+        call.result = 0;
+        return;
+    }
     const std::uint32_t v = cpu.mem->rd32(ea) - 1u;
     cpu.mem->wr32(ea, v);
     call.result = v;  // Win32：返回**新值**
@@ -211,6 +223,10 @@ void shimInterlockedDecrement(X86& cpu, ShimCall& call) {
 
 void shimInterlockedExchange(X86& cpu, ShimCall& call) {
     const std::uint32_t ea = interlockedEa(cpu, call, "InterlockedExchange");
+    if (!guestAtomicGate(cpu, ea, GuestAtomicKind::Interlocked, "InterlockedExchange")) {
+        call.result = 0;
+        return;
+    }
     const std::uint32_t old = cpu.mem->rd32(ea);
     cpu.mem->wr32(ea, call.u32(1));
     call.result = old;  // Win32：返回**旧值**
@@ -218,6 +234,10 @@ void shimInterlockedExchange(X86& cpu, ShimCall& call) {
 
 void shimInterlockedExchangeAdd(X86& cpu, ShimCall& call) {
     const std::uint32_t ea = interlockedEa(cpu, call, "InterlockedExchangeAdd");
+    if (!guestAtomicGate(cpu, ea, GuestAtomicKind::Interlocked, "InterlockedExchangeAdd")) {
+        call.result = 0;
+        return;
+    }
     const std::uint32_t old = cpu.mem->rd32(ea);
     cpu.mem->wr32(ea, old + call.u32(1));
     call.result = old;  // Win32：返回**旧值**
@@ -225,6 +245,10 @@ void shimInterlockedExchangeAdd(X86& cpu, ShimCall& call) {
 
 void shimInterlockedCompareExchange(X86& cpu, ShimCall& call) {
     const std::uint32_t ea = interlockedEa(cpu, call, "InterlockedCompareExchange");
+    if (!guestAtomicGate(cpu, ea, GuestAtomicKind::Interlocked, "InterlockedCompareExchange")) {
+        call.result = 0;
+        return;
+    }
     const std::uint32_t exchange = call.u32(1);
     const std::uint32_t comparand = call.u32(2);
     const std::uint32_t old = cpu.mem->rd32(ea);

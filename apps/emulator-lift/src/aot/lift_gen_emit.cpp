@@ -76,6 +76,7 @@
 #include <vector>
 
 #include "runtime/exec.h"     // opIsControl / opIsX87（与解释器同一份判据）
+#include "runtime/guest_atomic.h"  // C2 原子硬闸的谓词（P3 · C-3；deopt 判据）
 #include "runtime/lift_abi.h"  // kLiftHalt（停机哨兵；`lift_one` 失败 ⇒ ret i32 kLiftHalt）
 #include "runtime/x87_layout.h"  // ★ 检查点 2：x87 状态在 %cpu 里的**生成代码契约**（唯一一份常量）
 
@@ -166,6 +167,18 @@ std::uint8_t condBits(Cond cc) {
 
 // 这条指令能不能 inline（非 nullptr = 走 `lift_one` 单指令宿主原语）。**唯一一份**。
 const char* unsupportedReasonOf(const Insn& in) {
+    // ★ C2 原子硬闸（winmm 设计 v2 §1.7；P3 的 C-3）：原子 RMW（`lock` 前缀 / 带内存操作数的
+    //   `xchg`）**一律 deopt 到 `lift_one`**（→ `execInsn` → `execInteger` 的入口闸）。
+    //   理由（设计 §2.6 / 任务 C-3）：主线程语义不变、AOT 不新增 IR 调用；代价 = 闭包里
+    //   所有原子站点改走解释器。数量以生成物为准（`atomic-scan.md` 的 20 `lock xadd` +
+    //   6 `xchg [mem]` 只是 `.lst` **展开行**的下界 —— `.lst` 的 COLLAPSED 函数里还有
+    //   `lock cmpxchg` / `lock xadd`，本 emitter 在生成物里实际标出的站点数远大于 26）。
+    //   ⛔ 不要改成在 `emitInsn` 里发射 gate 调用：那要新增 declare + 每站点宿主调用。
+    //   ★ 这条**必须**在本函数最前面：末尾的 `if (in.op == Op::Cmpxchg) return nullptr;` 是
+    //     "内联发射"（`emitInsn` → `emitCmpxchg`）⇒ 先返回 reason 才能让 deopt 优先。
+    GuestAtomicKind atomic_kind;
+    if (guestAtomicKindOf(in, &atomic_kind))
+        return "guest 原子指令（lock 前缀 / xchg 内存形）⇒ lift_one（C2 闸在 execInteger 入口）";
     // ★ 2026-11-15（本轮：`lift_one` 调用点 → 0）：`Op::Other` 与 `Invalid` **不再**走
     //   `lift_one` —— 解释器对它们**恒**走"响亮停"（`exec.cpp:209-210` 的 `unimplemented`），
     //   所以发射器只表达同一条停机面（`emitStop` → `@lift_stop`），不解释执行任何指令。

@@ -3968,6 +3968,26 @@ if(LIFT_BUILD_TESTS)
     add_executable(lift-winmm-cs-block tests/winmm_cs.cpp)
     target_link_libraries(lift-winmm-cs-block PRIVATE emulator-lift-runtime)
     add_test(NAME winmm-cs-block COMMAND lift-winmm-cs-block)
+
+    # ---- C2 guest 原子硬闸（winmm 设计 v2 §1.7；P3 的 C-3）----
+    # ★ 判据（红了意味着什么）：
+    #   · `winmm-no-atomic/gate`：`guestAtomicGate` 在 winmm 形态（`guest_thread_is_main=false`、
+    #     `audio_feeder=false`）⇒ `running=false` / `stop_kind=Trap` / `stop_why` 含「原子」/
+    #     `atomic_stop_ea` 与 `atomic_stop_api` 点名；主线程 / `audio_feeder` ⇒ 返回 true 且五个
+    #     读数逐位不变。谓词：`lock xadd` ⇒ LockPrefix、`xchg [mem]` ⇒ XchgMem、裸 `xadd` /
+    #     `lock bt` / 寄存器-寄存器 `xchg` ⇒ 不命中。
+    #   · `winmm-no-atomic/interlocked-increment`：真实 `InterlockedIncrement` shim 在 winmm 上下文
+    #     ⇒ 响亮停且 guest 内存仍是 0（闸在 RMW 之前）；主线程 ⇒ 返回 1、内存变 1。
+    #   · `winmm-no-atomic/lock-xadd`：`Machine` + `placeCode` 的 `lock xadd [mem], eax` 在
+    #     `guest_thread_is_main=false` 时停在指令上、data 仍 0；恢复主线程 ⇒ data==1 / eax==0。
+    #     ★ 这是**解释器**路径；AOT 侧靠 `unsupportedReasonOf` deopt 到 `lift_one`，
+    #       没有 AOT 内联臂的 pure 端到端（见 `tests/winmm_no_atomic.cpp` 头注）。
+    # ★ 顶层 `if(LIFT_BUILD_TESTS)`（`cmakeTestTier()` 透明 ⇒ **pure** 档）；零资产 / 零 GPU。
+    # ★ 变异（`tools/mutate-check.mjs`）：删 `guestAtomicGate` 的 `guest_thread_is_main` 判据
+    #   ⇒ 主线程正向对照全部变红。
+    add_executable(lift-winmm-no-atomic tests/winmm_no_atomic.cpp)
+    target_link_libraries(lift-winmm-no-atomic PRIVATE emulator-lift-runtime)
+    add_test(NAME winmm-no-atomic COMMAND lift-winmm-no-atomic)
 endif()
 
 # =====================================================================================

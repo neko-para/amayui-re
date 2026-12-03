@@ -5347,6 +5347,26 @@ const MUTATIONS = [
       '主线程持锁时 worker 的 `Enter` 立即返回 false（不再阻塞）⇒ `winmm-cs-block` 的 ' +
       '`returned_while_held` / `entered == false` 与 `worker_enter_ok` 当场红',
   },
+  // ── winmm P3 C-3：C2 guest 原子硬闸（设计 v2 §1.7；2026-12-03）────────────────────────────
+  //   ★ 代表"闸对主线程也开火 / 主线程语义被改变"这一类错 —— 这是本阶段最想防的失效形状：
+  //     加了闸却忘了豁免主线程，于是 `lock` 前缀一出现就把**正常的主线程执行**停掉。
+  //     它**不是**静默的（会响亮停），但它会伪造出"原子闸在工作"的绿：winmm 用例仍然停，
+  //     只是主线程正向对照也停了 —— 只有"返回 true 且五个读数不变"的断言会红。
+  //   ★ 判据 = `guestAtomicGate` 的第一行；改成只豁免 `audio_feeder`。
+  {
+    file: 'apps/emulator-lift/src/runtime/guest_atomic.h',
+    from: '    if (cpu.guest_thread_is_main || cpu.audio_feeder) return true;',
+    to: '    if (cpu.audio_feeder) return true;  // [变异] 删掉主线程判据',
+    guard: 'ctest:winmm-no-atomic',
+    ctest: 'winmm-no-atomic',
+    buildDir: 'apps/emulator-lift/out',
+    buildTarget: 'lift-winmm-no-atomic',
+    what:
+      '`guestAtomicGate` 删掉 `guest_thread_is_main` 判据（只留 `audio_feeder`）⇒ 主线程也响亮停：' +
+      '`winmm-no-atomic/gate` 的"主线程返回 true / 五个读数逐位不变"四条红；' +
+      '`interlocked-increment` 的主线程返回 1 / 内存变 1 / `running` 三条红；' +
+      '`lock-xadd` 的正向对照（`UntilEa` / data==1 / eax==0）三条红',
+  },
 ];
 
 let mutationRunSeq = 0;
