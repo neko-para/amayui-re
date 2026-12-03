@@ -328,6 +328,17 @@ function reachable(p, n, tree) {
 }
 
 // ─────────────────────────────────────────────────────────── CLI
+
+/**
+ * ★ 位置参数动作词：`pnpm tools requirements show <id>` 与 `--show <id>` 等价。
+ *
+ * 文档 / 技能里一直写的是 `pnpm tools requirements show <id>`，而旧版 `parseArgs()` 把**所有**位置参数
+ * 都丢进 `rest`、只认 `--show` / `--set` / `--add` ⇒ `show <id>` 静默退回 `plan`（exit 0）。
+ * 这里让"实际用法"成立：第一个裸词若是动作词就设 action，其余裸词进 `rest`（`show` / `set` 的 id）。
+ */
+const ACTIONS = ['plan', 'list', 'show', 'validate', 'describe', 'add', 'set', 'serve'];
+const ACTION_SET = new Set(ACTIONS);
+
 function parseArgs(argv) {
   const out = { action: null, write: false, json: false, rest: [], flags: {}, dir: DEFAULT_REQUIREMENTS_DIR };
   const takesValue = new Set(['id', 'title', 'type', 'status', 'parent', 'order', 'tags', 'verify', 'repro', 'severity', 'done-reason', 'dropped-reason', 'supersedes', 'blocked-by', 'unset', 'body', 'body_file', 'dir', 'port']);
@@ -345,11 +356,44 @@ function parseArgs(argv) {
       const key = a.slice(2);
       if (!takesValue.has(key)) throw new Error(`不认识的选项：${a}`);
       out.flags[key] = argv[++i];
-    } else out.rest.push(a);
+    } else if (out.action === null && ACTION_SET.has(a)) out.action = a;
+    else out.rest.push(a);
   }
   if (out.flags.dir) out.dir = path.resolve(out.flags.dir);
-  if (!out.action) out.action = 'plan';
+  if (!out.action) {
+    // ★ 第一次裸词不是动作词（如 `shwo <id>`）⇒ 响亮报错，⛔ 不再"静默退回 plan"
+    if (out.rest.length > 0) {
+      throw new Error(
+        `未知动作：${out.rest[0]}（合法动作：${ACTIONS.join(' / ')}；` +
+          '位置参数形式是 `show <id|前缀>` / `set <id|前缀> …` / `add …`）',
+      );
+    }
+    out.action = 'plan';
+  }
   return out;
+}
+
+/**
+ * 位置参数的边界：`show` / `set` 恰好一个 id；其余动作不接受位置参数（`add` 的字段一律走 flag）。
+ * ⛔ 不再静默忽略 —— 老行为"多写了位置参数也 exit 0"正是这个缺陷单要消灭的东西。
+ */
+function validatePositional(args) {
+  const { action, rest } = args;
+  if (action === 'show') {
+    if (rest.length === 0) throw new Error('show（--show）需要 <id 或唯一前缀>');
+    if (rest.length > 1) throw new Error(`show 只接受一个 <id 或唯一前缀>，多了：${rest.slice(1).join(' ')}`);
+    return;
+  }
+  if (action === 'set') {
+    if (rest.length === 0) throw new Error('set（--set）需要 <id 或唯一前缀>');
+    if (rest.length > 1) throw new Error(`set 只改一个节点，多了：${rest.slice(1).join(' ')}`);
+    return;
+  }
+  if (rest.length > 0) {
+    throw new Error(
+      `${action} 不接受位置参数：${rest.join(' ')}（位置参数只用于 \`show <id>\` / \`set <id> …\`）`,
+    );
+  }
 }
 
 /** `--live` / `--status` 的动作边界：别让"给 `--set` 的字段参数"在 `--list` 上静默失效。 */
@@ -419,6 +463,7 @@ const HELP = `tools/requirements.mjs — data/requirements/ 的查询与唯一�
                                        [--tags a,b] [--unset tags,blocked_by] [--body <md 文件>] [--write]
   pnpm tools requirements describe                    # 自描述：字段 / 不变量 / 预算 / 操作
 
+★ 位置参数形式 \`show <id|前缀>\` / \`set <id|前缀> …\` 与 \`--show\` / \`--set\` 等价（\`plan\` / \`list\` / \`validate\` / \`describe\` 不接受位置参数）。
 ★ 字段与不变量只有一份真源：本文件的 --describe（文档 data/requirements/README.md 只写口径与指向）。
 ★ --list 的筛选：--live = 活节点（${LIVE_STATUSES.join(' / ')}）；--status a,b = 任选状态（${STATUSES.join(' / ')}）。二者互斥。
 ★ 层次：parent 只写在子节点上；children 一律派生。预算：单节点 ≤ ${BUDGET.maxLinesPerNode} 行、**活节点** ≤ ${BUDGET.maxNodes}（收口的 done/dropped/superseded **不计**）。
@@ -430,6 +475,7 @@ export function main(argv = process.argv.slice(2)) {
     process.stdout.write(HELP);
     return 0;
   }
+  validatePositional(args);
   if (args.action === 'describe') {
     process.stdout.write(args.json ? `${JSON.stringify(describe(), null, 2)}\n` : describeText());
     return 0;
