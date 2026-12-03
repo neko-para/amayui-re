@@ -1,11 +1,8 @@
 // emulator-lift · winmm 的**第二 guest 上下文**（设计 v2 §1.2 / §1.5 / §2.5；P3 的 C-1）
 //
-// ★ 本阶段（P3 · C-1）的边界（⛔ 不要按"已经接进产品"读）：
-//   · `cpu_.winmm` **仍为空**（接服务是 P4）⇒ 本类没有产品调用者；
-//   · 只被 `tests/winmm_context.cpp`（CTest `winmm-second-context`，pure 档）实例化；
-//   · ⛔ 不接 shim / 不改 AOT / 不动 `kernel32_time.cpp` / `Machine::fireDueTimer`；
-//   · C-2（SEH 串线 / CS 阻塞）与 C-3（原子闸）由后续阶段做 —— 本文件只把
-//     `Seh` / `GuestCallStack` / `cs_table` 的**接缝**挂好（每上下文一台自己的 `Seh`）。
+// ★ 当前状态（P4/P5 之后）：本类由 `AotWinmmRunner` 在产品臂上实例化；`cpu_.winmm` 由
+//   `WinmmContext::prepare` 指向服务；`tests/winmm_context.cpp` 是 pure 档守卫。
+//   C-2（SEH 串线 / CS 阻塞）与 C-3（原子闸）已落地；Machine 的旧定时器路径已于 2026-12-03 删除。
 //
 // ★ 它造的是什么：一份第二 `X86`（共享 mem / heap / handles / clock / shims / vfs / com /
 //   cs_table / host / proc）+ 自己的 1 MiB guest 栈 / TEB / TLS 数组 / `Seh` / `GuestCallStack`。

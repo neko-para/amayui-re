@@ -27,7 +27,7 @@
 //      `code@+0x00` / `NumberParameters@+0x10` / `ExceptionInformation[0]@+0x14` 校验
 //      （0x4F00F8 / 0x4F0100 / 0x4F0109：`Info[0] ∈ {0x19930520,21,22}`）⇒ 宿主**不许**合成 0x1994000。
 //   2. **不在 shim 里跑 guest**：shim 只搬参数 + 把控制交给状态机（`kSehDispatchEa`），
-//      handler 帧在**块边界**铺（同 `Machine::fireDueTimer` 的形状；见 machine.cpp 的 `pumpSeh`）。
+//      handler 帧在**块边界**铺（见 machine.cpp 的 `pumpSeh`）；Machine 的旧定时器插入点已删除。
 //   3. **`RtlUnwind` 的 ESP 口径**：全 `.text` 只有 3 个调用点（0x4E7066 / 0x506071 / 0x5068E3），
 //      三处都要求"到 TargetIp 时 esp == `call` 之前 + 0x10"（= 形同被 `ret 16` 正常返回）。
 //      ⇒ 不猜"目标帧的 ESP"，也不改 EBP/其它寄存器（`_UnwindNestedFrames` 的续点 0x4E706B

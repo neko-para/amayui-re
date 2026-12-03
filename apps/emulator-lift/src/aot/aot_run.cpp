@@ -512,7 +512,7 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
     //   `watching()` 是一次 atomic load；只有真的武装了谓词才读 `steady_clock` / `frameCount`。
     std::uint64_t next_control_check = 0;
     // ★ P5：块边界**没有定时器块** —— P4 起 `timeSetEvent` / `timeKillEvent` 走 `WinmmTimerService`，
-    //   回调在第二 guest 上下文里跑；主循环不读 `cpu_.shim.timers`、不取宿主时钟判到期。
+    //   回调在第二 guest 上下文里跑；主循环**没有**定时器表、不取宿主时钟判到期。
     //   形状由 `tools/test/aot-boundary-shape.test.mjs` 钉住（事件泵 / 定时器块都是禁用词）。
     // ★ 桩页判据的**一次减法**：取注册表自己的 page/slots（与 `byStubEa` 同一个来源，⛔ 不取 layout_）。
     const std::uint32_t stub_page = shims_.stubPage();
@@ -928,7 +928,7 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
             //   ⛔ **不换**"执行完做什么"：下面的 `logPresentedFrames` / `!cpu_.running` 归类 /
             //      `kLiftHalt` / `ea = next` / `--max-frames` / `continue` 一行不动（design §1.5 的
             //      后置段就是那张表：帧读数、DDraw Flip 闸门、停机归类；P5 之后没有定时器泵）。
-            //   ★ 不需要 `timers.empty()` 闸门（B2′ 那条需要它）：P5 之后块边界**没有定时器块**，
+            //   ★ 不需要任何"旧表为空"闸门：P5 之后块边界**没有定时器块**，
             //     定时器回调由 winmm 服务的第二线程跑（`AotWinmmRunner`）；`timeGetTime` 自己不泵
             //     定时器（见 `shimTimeGetTime`），所以"本应在 shim 里跑的定时器回调"在本循环里不存在。
             //   ★ 计时采样照旧包住这一段 ⇒ 快路径的 `shim_ms` 应≈0、`calls` 次数不变。
@@ -1141,18 +1141,9 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
             }
         }
     }
-    // ③ 服务接管后旧协作式表在 AOT 恒空（唯一 push 点在 `shimTimeSetEvent` 的服务分叉之后不可达）。
-    //    非空 / id 前移 = 有第二条路径在写 ⇒ 响亮收口（⛔ 不静默 warn）。
-    //    ★ 回退时 `cpu_.winmm == nullptr`（一行 `cpu_.winmm = nullptr`）⇒ 这一整块不判，旧边界照旧。
+    // ③ 服务接管后**没有第二张表**（旧的协作式表已删除；`shimTimeSetEvent` 的 `cpu.winmm == nullptr`
+    //    分支是响亮停）。这里只保留反向接线断言：服务指针只能指向本宿主。
     if (cpu_.winmm != nullptr) {
-        if (!cpu_.shim.timers.empty() || cpu_.shim.next_timer_id != 1) {
-            r.reason = AotStop::Unimplemented;
-            r.detail = "winmm 服务已接管，但旧协作式定时器表不是空表（timers=" +
-                       std::to_string(cpu_.shim.timers.size()) +
-                       "，next_timer_id=" + std::to_string(cpu_.shim.next_timer_id) +
-                       "）⇒ 有第二条路径在写";
-        }
-        // 反向断言：接线只能指向本宿主这一个服务（`nullptr` 是显式回退，不算错）。
         if (cpu_.winmm != &winmm_) {
             r.reason = AotStop::Unimplemented;
             r.detail = "winmm 服务的接线在运行中被改到别的对象（cpu_.winmm != &winmm_）";

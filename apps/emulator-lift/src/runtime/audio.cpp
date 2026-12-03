@@ -1555,9 +1555,7 @@ bool AudioEngine::setupFeederContext(std::string* err) {
     audio_cpu_.audio = this;
     audio_cpu_.shim.thread_id = feeder_.thread_id;
     audio_cpu_.shim.last_error = 0;
-    audio_cpu_.shim.timers.clear();
     audio_cpu_.shim.callback = GuestCallbackState{};
-    audio_cpu_.shim.timer_firing = false;
     audio_cpu_.shim.frame_dump.clear();
     audio_cpu_.shim.max_frames = 0;
     audio_cpu_.insns = 0;

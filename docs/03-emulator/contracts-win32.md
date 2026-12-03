@@ -69,7 +69,7 @@
 
 | L1-MSG-07 | **宿主事件泵不在 Win32 合同内**（本线自定的泵点）：宿主事件只在 ①每次 Present 之后 ②`PeekMessageA` / `WaitMessage` 的空队列限频非阻塞泵（`wait_ms=0`） ③`GetMessageA` 的阻塞泵（`wait_ms=5`）上观察；`DispatchMessageA` 不泵；AOT 产品臂的块边界**不泵**。⇒ 关窗 / ESC 的响应上界 = 下一次 Present / 消息读点（长帧无上界，设计 v2 §4.2 接受） | `我们自定`（Win32 只规定 `PeekMessage` 不阻塞、`GetMessage` 阻塞；"宿主事件何时泵"是模拟器自己的事件循环） | `runtime/host_window.cpp`（`get` / `pumpHostEventsPeek`）· `shims/user32_window.cpp`（Peek / Get / Wait / Dispatch）· `aot/aot_run.cpp`（无块边界泵）· 口径全文 `docs/03-emulator/design-notes.md` L3-host-pump-01 | `message-pump / stop-after-pump`、`peek-nonblocking`；形状 `tools/test/aot-boundary-shape.test.mjs` |
 
-| L1-MSG-08 | `timeSetEvent` 的 `TimeProc` 在**专用宿主线程 + 私有 guest 上下文**（`X86`/栈/TEB/TLS/`Seh`）执行；`timeKillEvent` 对 `TIME_KILL_SYNCHRONOUS` 等回调返回（本线有 5 s 上界，超时返回 12）；未知 id 返回 11；`Machine` 夹具仍走旧的块边界协作式路径 | 文档 · `timeSetEvent` / `TIME_KILL_SYNCHRONOUS`（回调在 winmm 线程、kill 同步）；`我们自定`：5 s 上界 / 超时 12（真机无上界） | `runtime/winmm_timers.*` · `aot/aot_winmm.*` · `shims/kernel32_time.cpp` | `winmm-timer-service / oneshot`、`kill-synchronous`、`kill-timeout`；AOT 生命周期见 `winmm-timer-service / route-shim` |
+| L1-MSG-08 | `timeSetEvent` 的 `TimeProc` 在**专用宿主线程 + 私有 guest 上下文**（`X86`/栈/TEB/TLS/`Seh`）执行；`timeKillEvent` 对 `TIME_KILL_SYNCHRONOUS` 等回调返回（本线有 5 s 上界，超时返回 12）；未知 id 返回 11；**只有 AOT 服务一条路径**（没有 `WinmmTimerService` ⇒ 响亮停；`Machine` 夹具已无旧路径） | 文档 · `timeSetEvent` / `TIME_KILL_SYNCHRONOUS`（回调在 winmm 线程、kill 同步）；`我们自定`：5 s 上界 / 超时 12（真机无上界） | `runtime/winmm_timers.*` · `aot/aot_winmm.*` · `shims/kernel32_time.cpp` | `winmm-timer-service / oneshot`、`kill-synchronous`、`kill-timeout`；AOT 生命周期见 `winmm-timer-service / route-shim` |
 
 ## SEH —— 结构化异常派发（`RaiseException` / `RtlUnwind`）
 
@@ -158,7 +158,8 @@
 - **x86 语义**（指令 / 标志位 / x87）不是 Win32 合同，归 CTest `conformance` 与 spec 的 ISA 章。
 - **内核对象其余族**（version / imagehlp / shell32 / winmm 多媒体定时器的回调语义）：只有形态层，没到"对外承诺"的密度 ⇒ 未取证
   （registry 的唯一一条合同见 `L1-REG-01`，只锁**参数校验**，不锁 no-op 的取值口径）；
-  计时族本身的两条合同见上面的 `L1-TIME-01/02`（**不**包括 `timeSetEvent` 的协作式触发口径——那在 `tests/timer_ext.cpp`，是行为夹具不是 L1 合同）。
+  计时族本身的两条合同见上面的 `L1-TIME-01/02`（**不**包括 `timeSetEvent` 的服务触发口径——那在
+  `winmm-timer-service / route-shim`，是服务与路由的行为夹具不是 L1 合同）。
 - **guest 侧时区 API**（`SetTimeZoneInformation` / `GetTimeZoneInformation`）本线**没有导入也没有 shim**
   ⇒ `L1-TIME-02` 只承诺"`GetLocalTime` 按宿主时区"，不承诺 guest 能设置时区。
 - **`LoadImage` / 图标尺寸**：全仓没有 `LoadImage`（只有伪 `LoadIconA`/`LoadCursorA`）⇒ 给不出合同。

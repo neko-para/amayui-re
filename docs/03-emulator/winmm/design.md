@@ -104,9 +104,10 @@
 | `X86::proc`（v2 新指针） | 同上 | 非拥有 | 进程级标量视图；`nullptr` ⇒ 退回本 `X86` 自己的字段（仅夹具） |
 | `X86::guest_thread_is_main`（新 bool） | 同上 | — | 主线程专属对象（`WindowManager` / presenter / GPU / 字体）的硬闸 |
 
-**事实依据（现状，已核）**：
-- 定时器今天住在 guest 状态里：`runtime/x86.h:116` `GuestTimer`、`:181` `ShimState::timers`、
-  `:183` `timer_firing`、`:114` `kTimerCallbackReturnEa`。
+**事实依据（v1 设计时的现状；P6 已于 2026-12-03 删除旧路径）**：
+- 旧定时器住在 guest 状态里：`runtime/x86.h:116` `GuestTimer`、`:181` `ShimState::timers`、
+  `:183` `timer_firing`、`:114` `kTimerCallbackReturnEa`（`GuestTimer`/`timers`/`timer_firing` 已删；
+  `kTimerCallbackReturnEa` 只留 AOT runner）。
 - 触发点是块边界：`aot/aot_run.cpp:279` `AotHost::fireDueTimer`；主循环条件在 `:960`；
   节流变量在 `:952-980`（`next_timer_check` / `timer_due_hint` / `timer_now_hint`）、`earliestTimerDue`。
 - 回调返回点的现场保存 / 恢复在 `aot/aot_run.cpp:177-207`（`pumpSyntheticEas` ②）；
@@ -235,7 +236,7 @@ class WinmmTimerService {
 
 - `shimTimeSetEvent`：参数校验**逐字保留**（`proc==0 || delay==0 ⇒ 0`；未知位 ⇒ 0；
   `TIME_CALLBACK_EVENT_SET/PULSE` 不支持 ⇒ 0，`:279-287`）。之后：
-  - `cpu.winmm == nullptr` ⇒ 旧 vector 路径（**只给 Machine 夹具**，见 §3.4）；
+  - `cpu.winmm == nullptr` ⇒ **响亮停**（`shimAbort`；旧 vector 已随非 AOT 路径删除，见 §3.4）；
   - 否则 `cpu.winmm->setEvent(...)`。首次调用会 `startIfNeeded()`（在**调用方线程**上做上下文装配与
     栈/TEB/TLS 提交，这样内存账本的写发生在持令牌的 shim 里；线程本身随后启动）。
   - v2：`shim.timeSetEvent` 之前先跑 `--trace-shims` 互斥检查（`§2.8 #15`）：真线程将启动且 trace
@@ -641,7 +642,7 @@ eip = proc;
 | ⑤ 的残留首判（P2-1） | `aot_run.cpp:872`（`cpu_.eip == kTimerCallbackReturnEa`） | **删** | 主线程不再识别该 EA；留着是死代码 + 误导（而形状守卫只查标识符时抓不到"名存实亡"） |
 | ② 的残留分支（P2-1） | `aot_run.cpp:236-239`（`else if (cpu_.shim.timer_firing) seh_guest_boundary_ = …`） | **删** | AOT 恒不置 `timer_firing`（§3.4 的断言）；留着会把主线程的 SEH 边界接到一个永不发生的帧 |
 | `presenter_.pumpHostEvents()` + `next_present_check` | `aot_run.cpp:828-857` | **删**（搬 §4） | 宿主窗口/SDL 事件是**宿主事件**，不归 guest dispatch 驱动 |
-| `ShimState::timers/timer_*`（AOT 侧使用） | `x86.h:181-187` | **保留字段**给 Machine 夹具；AOT 不许再读写 | AOT 的 `cpu_.shim.timers` 必须恒空（debug 断言 + 收口断言） |
+| `ShimState::timers/timer_*` | `x86.h:181-187` | **已删除**（2026-12-03；非 AOT 路径不存在） | 字段 / `GuestTimer` / `TimerSavedRegs` / `Machine::fireDueTimer` 全删；`cpu.winmm == nullptr` 是响亮停 |
 | `AotHost::timerFires_` / `timer_null_warned_` | `aot_host.h:614/618` | **删**（读数改服务 `fires()`） | 读数不参与语义，但⛔ 不许丢 |
 
 **保留在块边界的其它项**（⛔ 不要顺手删）：
@@ -686,16 +687,16 @@ guest 的 `ret` / guest 调 `RaiseException` 决定），还是**宿主侧独立
 - 主循环**不再识别**它（§3.1 的两处残留一并删）：如果它出现在主线程 `eip` 上，就落到「EA 不在派发表」的
   响亮停（`aot_run.cpp:1135-1158`），这正是我们要的（⛔ 不静默）。
 
-### 3.4 旧协作式路径的处置
+### 3.4 旧协作式路径的处置（2026-12-03：**已删除**）
 
-- `kernel32_time.cpp` 的两条分叉：`cpu.winmm != nullptr` ⇒ 服务；否则 ⇒ 旧 vector。
-  **旧路径只服务 Machine 夹具**（`tests/timer_ext.cpp` 走 `lift::Machine`，`machine.cpp:2065` 的
-  `fireDueTimer` 仍在）。这是**有意的**双轨：解释器已退役，它只剩"验证臂"身份；但必须把
-  「AOT 产品臂不允许走旧路径」变成机械判据：
-  - `AotHost::prepare()` 后断言 `cpu_.winmm == &winmm_`；
-  - `AotHost::run()` 收口断言 `cpu_.shim.timers.empty()`（旧表在 AOT 恒空）；
-  - `cpu_.shim.next_timer_id` 在 AOT 恒为 1（服务发号后没人碰它）；
-  - 新守卫 `winmm-timer-service` 只测服务；`timer-ext` 的注释改成「Machine 夹具 / 旧协作式」。
+- 非 AOT 路径**已删除**：`kernel32_time.cpp` 只有 `cpu.winmm != nullptr ⇒ 服务`；`cpu.winmm == nullptr`
+  是**响亮停**（`shimAbort`，⛔ 不再登记任何旧表）。`Machine::fireDueTimer` / 主循环定时器块 /
+  `timer_firing` 恢复 / `GuestTimer` / `TimerSavedRegs` / `ShimState::timers` 全部删除；
+  `tests/timer_ext.cpp`（CTest `timer-ext`）与 `tools/mutate-check.mjs` 的对应条目一并删除。
+- 因此"旧表在 AOT 恒空 / `next_timer_id == 1`"这类判据不再存在；只保留接线断言
+  `cpu_.winmm == &winmm_`（`AotHost::run()` 收口）。
+- 守卫只剩 `winmm-timer-service`（服务语义 + route-shim）；产品臂证据由它承担，
+  ⛔ 没有"Machine 夹具兜底"（那是旧双轨口径，已作废）。
 
 ---
 
@@ -867,7 +868,7 @@ guest 的 `ret` / guest 调 `RaiseException` 决定），还是**宿主侧独立
 
 | 现有 | 影响 | 处置 |
 |---|---|---|
-| `timer-ext`（`tests/timer_ext.cpp`） | 走 `Machine`（旧协作式）⇒ 语义不变、仍绿；但它**不再是产品臂**的凭据 | 注释改口径 + `winmm-timer-service` 接替"产品臂"证据 |
+| `timer-ext`（`tests/timer_ext.cpp`） | **已删除**（非 AOT 路径不存在 ⇒ 它构造的插入点也不存在） | 删除该 CTest 与源文件；`winmm-timer-service` 接替"产品臂"证据 |
 | `kernel32-time`（`tests/kernel32_time.cpp`） | 不含 `timeSetEvent`（已核：只有 wall/uptime/时区用例）⇒ 不变 | — |
 | `region-layout` | 新布局字段 ⇒ 必须加断言 | §7.2 |
 | `host-window` / `user32-window` / `window-events` | `HostEventPump` 签名变了（测试里的 lambda 要加 `wait_ms` 形参）；`pumpHostEvents` 不再由边界调；夹具 headless 无 sink ⇒ 行为不变 | 回归 + 改注释；若有用例断言"边界的泵"需改 |
@@ -907,7 +908,7 @@ guest 的 `ret` / guest 调 `RaiseException` 决定），还是**宿主侧独立
 |---|---|---|---|---|---|
 | 1 | `winmm 定时器服务：one-shot / periodic / kill 同步 / id 生命周期` | **定时器服务的语义**（触发次数 / kill 同步 / id 发号与回收 / periodic 取消） | `REQ-01M7JHSDH16HCVEV4BA6NKSHN2`（`shim 层 · 音频侧`；正文第 11 行点名 `winmm`） | `apps/emulator-lift/tests/winmm_timer.cpp#winmm-timer-service/oneshot` + `#/periodic-kill` + `#/kill-synchronous` | 服务 CTest 全绿；movie 档 `synthetic: 定时器回调 ≥1` |
 | 2 | `第二 guest 执行流：每线程 TEB/TLS/Seh/GuestCallStack + 线程 id 唯一发号 + 进程级标量` | **共用状态的线程归属**（哪些必须 per-thread、哪些必须进程级唯一） | `REQ-01M7JHSE82SRRH0QJ7G6GXRD0Y`（`共用 runtime · 并发 / 内存 / 编码`；正文 `:22-23` 明写"共用机制的线程/锁/内存问题即使由音频触发也归这里"） | `tests/winmm_context.cpp#winmm-second-context/context` + `tests/region_layout.cpp#region-layout/winmm-stack` | 上下文 + 布局夹具绿；`violations=0 / max-concurrent<=1` |
-| 3 | `AOT 块边界只做 dispatch：删 fireDueTimer / 定时器块 / 宿主事件泵` | **块边界的形状**（边界上又长回宿主语义 ⇒ "看起来能跑"） | `REQ-01M7JHSEKXW8KAKB6K2RS645M7`（`lift 层 · 语义与覆盖`；**只收执行循环的形状**，⛔ 不收 `timeSetEvent` 语义——见该单 `## 不收`） | `tools/test/aot-boundary-shape.test.mjs#aot-boundary-shape/no-host-semantics` | 形状守卫绿（代码 token 扫描，§3.1 的禁用/白名单）；`timer-ext` 注释改口径 |
+| 3 | `AOT 块边界只做 dispatch：删 fireDueTimer / 定时器块 / 宿主事件泵` | **块边界的形状**（边界上又长回宿主语义 ⇒ "看起来能跑"） | `REQ-01M7JHSEKXW8KAKB6K2RS645M7`（`lift 层 · 语义与覆盖`；**只收执行循环的形状**，⛔ 不收 `timeSetEvent` 语义——见该单 `## 不收`） | `tools/test/aot-boundary-shape.test.mjs#aot-boundary-shape/no-host-semantics` | 形状守卫绿（代码 token 扫描，§3.1 的禁用/白名单）；`timer-ext` 已删除 |
 | 4 | `消息泵接管宿主事件 + stop/quit 落点迁移（Present / Peek / Get）+ 泵的 wait_ms` | **消息泵的归属与阻塞语义**（Peek 不阻塞 / Get 阻塞 / Dispatch 不泵 / 关窗有人观察） | `REQ-01M7JHSDWT13XEZJHEET2BDH1C`（`shim 层 · 输入与窗口 / 配方`；正文点名"窗口 / 消息（user32 消息泵…）"） | `tests/message_pump.cpp#message-pump-stop/stop-after-pump` + `#/peek-nonblocking`（或扩 `present-window`） | `stop` 文本逐字不变；headless 无 sink 时零影响；Peek 泵 ≤1 ms |
 | 5 | `宿主 UI 入口的主线程硬闸（MessageBox / AGERC 对话框 / 光标 / 队列 / 窗口）` | **回调碰宿主 UI**（winmm 线程解引用 `cpu.windows` / 调 SDL / 弹系统框） | `REQ-01M7JHSDWT13XEZJHEET2BDH1C`（`shim 层 · 输入与窗口 / 配方`；正文 `## 收什么` 点名"窗口 / 消息 / 焦点 / 光标 / 关窗与确认框"） | `tests/winmm_gate.cpp#winmm-host-ui-gate/loud-stop` | fake sink 零调用；三类入口都 LoudStop |
 | 6 | `交叉线程 CS 真阻塞（guest CRITICAL_SECTION 跨两条执行流）` | **锁在同线程重入**（回调与主线程共用 `thread_id` ⇒ `m_RendererLock` 形同虚设） | `REQ-01M7JHSE82SRRH0QJ7G6GXRD0Y`（`共用 runtime · 并发`；`## 收什么` 点名"guest 令牌 / 容器"，`## 归组` 明写共用机制的锁归它） | `tests/winmm_cs.cpp#winmm-cs-block/blocks` + `tests/guest_token.cpp#guest-token-stress` | 阻塞顺序断言绿；`violations=0 / max-concurrent<=1` |
@@ -925,7 +926,7 @@ guest 的 `ret` / guest 调 `RaiseException` 决定），还是**宿主侧独立
 ★ 锚点变更清单（`AGENTS.md` §14.4）：新增 CTest `winmm-timer-service` / `winmm-timer-kill-bound` /
 `winmm-stop-bound` / `winmm-second-context` / `winmm-cs-block` / `seh-second-context` /
 `winmm-host-ui-gate` / `winmm-no-atomic` / `message-pump-stop`（名字以 CMake 注册为准）；
-`region-layout` 新增子用例；**不改** `timer-ext` / `kernel32-time` 的 CTest 名。
+`region-layout` 新增子用例；`timer-ext` 已删除（非 AOT 路径），`kernel32-time` 的 CTest 名不变。
 新需求单 id 落地前，`verify:` 一律先用"文件#用例名"占位（不写 CTest 名，避免与注册名漂移）。
 
 ---

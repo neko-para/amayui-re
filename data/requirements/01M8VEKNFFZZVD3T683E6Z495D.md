@@ -26,7 +26,7 @@
 
 - 守卫：`apps/emulator-lift/tests/winmm_timer.cpp#winmm-timer-service/oneshot`（核心，143 checks）；
   `tools/test/aot-boundary-shape.test.mjs#aot-boundary-shape/no-host-semantics`（边界形状，5/5）；
-  `tests/winmm_context.cpp#winmm-second-context`（155 checks）；
+  `tests/winmm_context.cpp#winmm-second-context`（153 checks）；
   `tests/winmm_cs.cpp#winmm-cs-block`（28 checks）；
   `tests/seh_second_context.cpp#seh-second-context`（26 checks）；
   `tests/winmm_no_atomic.cpp#winmm-no-atomic`（68 checks）。
@@ -44,7 +44,8 @@
   UI 闸在 `!guest_thread_is_main` 时所有类 LoudStop。
 - **P4 接服务**：`timeSetEvent/timeKillEvent` 路由；AOT `AotWinmmRunner` / 快照 TEB / 生命周期 /
   三段式 `releaseAll` / `_Exit(6)` / 摘要 `winmm-seh` / `failedFast` 失败面。
-- **P5 boundary 拆除**：删 `fireDueTimer`/②/⑤/节流变量/旧计数；形状守卫翻面；`Machine` 旧路径不动。
+- **P5 boundary 拆除**：删 `fireDueTimer`/②/⑤/节流变量/旧计数；形状守卫翻面；
+  **P6 已删除 Machine 的旧定时器路径**（用户 2026-12-03：无 AOT 之外的产品路径；`timer-ext` 一并删）。
 - 消息泵 / UI 闸（phase 1）：`HostEventPump` wait_ms、Peek/Wait 限频、AOT 边界宿主泵删除；
   A/B FELLOW −21.61% / REIGN −35.23%（phase 1，`docs/03-emulator/host-pump.md`）。
 - 设计/取证/复审：`docs/03-emulator/winmm/`；残留接口/3D 缺口：`docs/03-emulator/residual-api/`。
@@ -67,7 +68,8 @@ FELLOW/REIGN 的 `exit` / `stop` 名 / `table entries+misses` / `region` 三元�
   静态检查显示引擎热路径无原子站点，但 P4/P6 的有交互窗口成本未测。
 - **暂停 / 控制层**：`Clock` 已有 `hostPaused`；`winmm_inflight` 的 `sample`/`screenshot` 限定
   （`kSampleInflightWaitMs=1000`）未接控制层。
-- **旧协作式路径**：`Machine::fireDueTimer` / `ShimState::timers` 保留给夹具；AOT 收口断言旧表恒空 / id=1。
+- **旧协作式路径已删除**：`Machine::fireDueTimer` / `GuestTimer` / `ShimState::timers` / `timer-ext` /
+  `kernel32_time` 旧 vector 全删；`cpu.winmm == nullptr` 是响亮停；`kTimerCallbackReturnEa` 只保留给 AOT runner。
 - **多 timer 并发 / TLS destructor / uResolution / 每线程消息队列 / `--trace-shims` 完整互斥**仍不做；
   `TIME_KILL_SYNCHRONOUS` 5 s 上界 / 超时 12 是本线文档化偏差。
 - 3D / 动态导入的缺失接口不在本单：见 `REQ-01M8X2MM…`（3D P0–P3）与 `REQ-01M8X2NMZ…`（7 个动态名）。

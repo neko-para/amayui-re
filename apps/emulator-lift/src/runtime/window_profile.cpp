@@ -27,7 +27,6 @@ const char* WindowProfiler::hostSlotName(int slot) {
         case HostAudio: return "audio";
         case HostEventPump: return "event-pump";
         case HostInput: return "input-script";
-        case HostTimer: return "timer";
         default: return "?";
     }
 }

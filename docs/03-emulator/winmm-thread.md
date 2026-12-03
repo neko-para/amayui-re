@@ -10,10 +10,10 @@
 | 服务 | `src/runtime/winmm_timers.{h,cpp}`：表 / id / one-shot / periodic / `TIME_KILL_SYNCHRONOUS`（≤5 s，超时 12）/ `stop()` 有界 `_Exit(6)` |
 | 第二 guest 上下文 | `src/runtime/winmm_context.{h,cpp}`：私有 `X86` / 1 MiB 栈 / TEB / TLS / `Seh` / `GuestCallStack`；`prepare` 只读主 cpu + 4 KiB TEB **快照** |
 | AOT runner | `src/aot/aot_winmm.{h,cpp}`：return_ea → `kContinuationEa` → SEH；桩 EA `lift_shim_id`；非桩 `lookup`；无 guest 语义 |
-| 接线 | `aot_host.*` / `aot_run.cpp`：首次 arm 懒启动；收口三段式 `releaseAll` + `YieldGuard` 包 `stop()`；旧表恒空 / id=1 断言 |
-| shim 路由 | `src/shims/kernel32_time.cpp`：`cpu.winmm` ⇒ 服务；`nullptr` ⇒ 旧 `ShimState::timers`（`Machine` 夹具） |
+| 接线 | `aot_host.*` / `aot_run.cpp`：首次 arm 懒启动；收口三段式 `releaseAll` + `YieldGuard` 包 `stop()`；`cpu_.winmm` 只许指向本宿主的服务 |
+| shim 路由 | `src/shims/kernel32_time.cpp`：`cpu.winmm` ⇒ 服务；`nullptr` ⇒ **响亮停**（非 AOT 路径已删除，旧 `ShimState::timers` 不再存在） |
 | 原子闸 | `src/runtime/guest_atomic.h`：解释器入口 + AOT deopt + Interlocked/SList；主线程 / `audio_feeder` 放行 |
-| boundary | AOT 已删 `fireDueTimer` / ② / ⑤ / 节流变量；`Machine` 旧路径保留 |
+| boundary | AOT 已删 `fireDueTimer` / ② / ⑤ / 节流变量（P5）；`Machine` 的旧协作式路径（`fireDueTimer` / `GuestTimer` / `ShimState::timers` / `TimerSavedRegs`）已于 2026-12-03 **一并删除** |
 
 线程身份：winmm 回调有 `thread_id`（`ProcessState::allocGuestThreadId`）、`fs_base=winmm TEB`、
 `guest_thread_is_main=false`；`hostThreadGate` 对非主 guest 上下文**所有类** LoudStop。
@@ -23,8 +23,8 @@
 
 | CTest | 读数 |
 |---|---|
-| `winmm-timer-service` | 143 checks（服务语义 / FakeRunner / route-shim / `_Exit(6)` 子进程） |
-| `winmm-second-context` | 155 checks（fs_base/esp/thread_id/TLS/共享内存/`violations=0`） |
+| `winmm-timer-service` | 133 checks（服务语义 / FakeRunner / route-shim / `_Exit(6)` 子进程） |
+| `winmm-second-context` | 153 checks（fs_base/esp/thread_id/TLS/共享内存/`violations=0`） |
 | `winmm-cs-block` | 28 checks（两条宿主线程的 CS 真阻塞） |
 | `seh-second-context` | 26 checks（winmm `Seh` 与主 `Machine::seh()` 隔离） |
 | `winmm-no-atomic` | 68 checks（gate / Interlocked / 解释器 `lock xadd`） |

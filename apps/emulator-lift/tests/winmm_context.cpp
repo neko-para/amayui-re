@@ -156,11 +156,8 @@ int main() {
     source.stop_kind = lift::HostStopKind::Trap;
     source.shim.last_error = 1234;
     source.shim.callback.active = true;
-    source.shim.timer_firing = true;
-    source.shim.timer_resume_ea = 0x44444444u;
     source.shim.frame_dump = "dump";
     source.shim.max_frames = 9;
-    source.shim.timers.push_back(lift::GuestTimer{});
     source.host_call_depth.low = 0x1000u;
     source.host_call_depth.base = 0x2000u;
     source.host_call_depth.limit_addr = 0x1500u;
@@ -228,8 +225,6 @@ int main() {
     LIFT_CHECK(ctx.cpu().host_stop_reason == nullptr);
     LIFT_CHECK_EQ_U32(ctx.cpu().shim.last_error, 0u);
     LIFT_CHECK(!ctx.cpu().shim.callback.active);
-    LIFT_CHECK(ctx.cpu().shim.timers.empty());
-    LIFT_CHECK(!ctx.cpu().shim.timer_firing);
     LIFT_CHECK(ctx.cpu().shim.frame_dump.empty());
     LIFT_CHECK_EQ_U32(ctx.cpu().shim.max_frames, 0u);
     LIFT_CHECK_EQ_U32(ctx.cpu().shim.thread_handle, 0xFFFFFFFEu);

@@ -5248,12 +5248,10 @@ const MUTATIONS = [
       '`std::_Exit(7)` ⇒ `winmm-stop-bound` 父进程的"子进程退出码 == 6"断言红（拿到 7）',
   },
   // ── winmm P4 · C-1：`timeSetEvent` 接服务（设计 v2 §1.4；2026-12-03）─────────────────────────
-  //   ★ 代表"服务分叉没生效 / 被改回旧 vector"这一类错：AOT 的 `cpu_.winmm` 已接服务，若分叉条件
-  //     失效，`timeSetEvent` 会**静默**回到旧协作式表 —— 它仍会被 `fireDueTimer` 在**主线程块边界**
-  //     触发（boundary 要到 P5 才删），但服务线程 / 第二 guest 上下文 / "TimerProc 在另一条线程"
-  //     这整套语义就没了，而且**没有任何报错**。
-  //   ★ 判据全在新加的路由用例上：返回值不是服务 id、旧 `cpu.shim.timers` 非空 / id 前移、
-  //     服务从未 arm（`svc.started()` / `fires()`）。
+  //   ★ 代表"服务分叉没生效"这一类错：AOT 的 `cpu_.winmm` 已接服务，若分叉条件失效，
+  //     `timeSetEvent` 会落到 `cpu.winmm == nullptr` 的**响亮停**（非 AOT 路径已于 2026-12-03
+  //     删除，没有旧 vector 可回退）⇒ `winmm-timer-service/route-shim` 子进程当场中止。
+  //   ★ 判据在路由用例上：服务 id / `svc.started()` 必须被观察到；短路后连观察点都到不了。
   {
     file: 'apps/emulator-lift/src/shims/kernel32_time.cpp',
     from:
@@ -5261,7 +5259,7 @@ const MUTATIONS = [
       '        // ---- P4 服务分支（AOT 产品臂）----\n' +
       '        // ★ trace 互斥（防御）',
     to:
-      '    if (false && cpu.winmm != nullptr) {  // [变异] service 分支改回旧 vector\n' +
+      '    if (false && cpu.winmm != nullptr) {  // [变异] service 分叉短路\n' +
       '        // ---- P4 服务分支（AOT 产品臂）----\n' +
       '        // ★ trace 互斥（防御）',
     guard: 'ctest:winmm-timer-service',
@@ -5269,9 +5267,9 @@ const MUTATIONS = [
     buildDir: 'apps/emulator-lift/out',
     buildTarget: 'lift-winmm-timer-service',
     what:
-      '`timeSetEvent` 的服务分叉条件被短路（`cpu.winmm != nullptr` 恒假）⇒ 登记又回到旧协作式 ' +
-      '`cpu.shim.timers`、返回值是旧 id ⇒ `winmm-timer-service/route-shim` 的 ' +
-      '`cpu.shim.timers.empty()` / `next_timer_id == 1` / 服务 id / `svc.started()` 同时红',
+      '`timeSetEvent` 的服务分叉条件被短路（`cpu.winmm != nullptr` 恒假）⇒ 落到"没有 ' +
+      'WinmmTimerService"的 `shimAbort`，`winmm-timer-service/route-shim` 子进程中止（CTest 非 0）；' +
+      '服务 id / `svc.started()` 都不可能被观察到',
   },
   // ── winmm P4 · C-2：一次性 `winmm :` 摘要行的门（设计 §1.7；2026-12-03）────────────────────
   //   ★ 代表"摘要读数越过 `everStarted()/failed/start_refused` 门"这一类错：`winmm :` 行若在

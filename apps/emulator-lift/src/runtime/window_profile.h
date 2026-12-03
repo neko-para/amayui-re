@@ -113,7 +113,7 @@ struct WindowReport {
     std::uint64_t shim_ns = 0;
     std::uint64_t native_ns = 0;
     std::uint64_t interp_ns = 0;
-    std::uint64_t host_ns[4] = {0, 0, 0, 0};
+    std::uint64_t host_ns[3] = {0, 0, 0};  // = HostSlotCount（enum 在本结构之后）
     std::uint64_t host_total_ns = 0;
     // unattributed = wall − (guest + shim + native + interp + host)
     std::int64_t unattributed_ns = 0;
@@ -159,8 +159,7 @@ public:
         HostAudio = 0,      // 音频设备推进 / 喂料泵
         HostEventPump = 1,  // presenter 的宿主事件泵（SDL 事件 → WM_*）
         HostInput = 2,      // 输入脚本 tick（注入本身）
-        HostTimer = 3,      // 到期定时器的宿主侧开销（guest 回调体算 guest）
-        HostSlotCount = 4,
+        HostSlotCount = 3,
     };
     static const char* hostSlotName(int slot);
 
@@ -248,7 +247,7 @@ private:
     std::uint64_t shim_ns_ = 0;
     std::uint64_t native_ns_ = 0;
     std::uint64_t interp_ns_ = 0;
-    std::uint64_t host_ns_[HostSlotCount] = {0, 0, 0, 0};
+    std::uint64_t host_ns_[3] = {0, 0, 0};  // = HostSlotCount
     std::uint64_t iterations_ = 0;
 
     // 一次 dispatcher 迭代：守卫用"迭代墙钟 − 已记段"补 interp

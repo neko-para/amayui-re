@@ -1174,14 +1174,14 @@ RunResult Machine::run(const RunOptions& opts) {
         //   的作用域末尾析构 ⇒ 先取回令牌，再走块解码 / 执行）。
         //   ★ 只在**真的要 tick** 时才让出：没有脚本、没到 marker 采样点时一分钱不花
         //     （否则每个块边界白付一对 mutex）。三个内层 `if` 的条件保持原样 ⇒ 行为逐字不变。
-        const bool harness_nested = guest_calls_.active() || cpu_.shim.timer_firing || seh_.busy();
+        const bool harness_nested = guest_calls_.active() || seh_.busy();
         const bool harness_marker =
             !harness_nested && (cpu_.eip == kMarkerLoopHeadEa || cpu_.eip == kMarkerPumpReturnEa) &&
             (input_script_.needsIdentitySamples() || log_markers_ || overlay_on_);
         const bool harness_script = !harness_nested && input_script_.active();
         if (harness_marker || harness_script) {
             GuestToken::YieldGuard harness_yield(guestToken());
-            if (!guest_calls_.active() && !cpu_.shim.timer_firing && !seh_.busy()) {
+            if (!guest_calls_.active() && !seh_.busy()) {
                 if (input_script_.needsIdentitySamples() &&
                     (cpu_.eip == kMarkerLoopHeadEa || cpu_.eip == kMarkerPumpReturnEa)) {
                     sampleMarker();
@@ -1195,10 +1195,10 @@ RunResult Machine::run(const RunOptions& opts) {
             // ★ 指令式输入时间线（`--input-script` 已退役；夹具仍从 `loadInputScriptText` 装载）：
             //   在**块边界**推进。不依赖窗口 sink / OS 焦点 /
             //   真实光标：它只写 `cpu_.windows` 的那一份状态并发同组 WM_*（见 runtime/input.h）。
-            //   ⛔ 嵌套 guest 调用（WndProc / 音频 fill）与定时器回调进行中不注入：那些帧的 eip 不是
+            //   ⛔ 嵌套 guest 调用（WndProc / 音频 fill）进行中不注入：那些帧的 eip 不是
             //   主循环的块边界，插进去会把"一帧内 down+up"这类节流语义搅乱。
             //   ⛔ SEH 派发期间更不许（handler 是 guest 代码，插进去会改坏它仍活着的栈/寄存器）。
-            if (input_script_.active() && !guest_calls_.active() && !cpu_.shim.timer_firing && !seh_.busy()) {
+            if (input_script_.active() && !guest_calls_.active() && !seh_.busy()) {
                 const auto t_input = window_prof_.active() ? std::chrono::steady_clock::now()
                                                            : std::chrono::steady_clock::time_point{};
                 tickInputScript(cpu_);
@@ -1264,7 +1264,7 @@ RunResult Machine::run(const RunOptions& opts) {
             }
             next_present_check = cpu_.insns + 4096u;
         }
-        // ★ 嵌套 guest 回调的续延点（guest_call.h）：先于定时器/块解码检查。
+        // ★ 嵌套 guest 回调的续延点（guest_call.h）：先于块解码检查。
         if (cpu_.eip == GuestCallStack::kContinuationEa) {
             std::string call_err;
             if (!guest_calls_.resume(cpu_, &call_err)) {
@@ -1285,33 +1285,9 @@ RunResult Machine::run(const RunOptions& opts) {
             }
             continue;
         }
-        // ★ winmm 定时器回调的返回点（协作式定时器；见 x86.h 的 kTimerCallbackReturnEa）
-        if (cpu_.eip == kTimerCallbackReturnEa) {
-            if (!cpu_.shim.timer_firing) {
-                r.reason = StopReason::Unimplemented;
-                r.detail = "定时器续延点被调到，但没有正在跑的定时器回调";
-                break;
-            }
-            cpu_.esp() = cpu_.shim.timer_saved_esp;
-            cpu_.eip = cpu_.shim.timer_resume_ea;
-            // ★ 整份通用寄存器都要还回去：真机上回调在另一个线程，被打断线程的寄存器组由 OS 保住。
-            //   只还 EIP/ESP 的话，回调随手改掉的 EAX/ECX/EDX 会漏进被插入点的后续指令
-            //   （实测形态：thiscall 的 this（ECX）在 `call` 与 callee 第一条指令之间被改坏）。
-            const TimerSavedRegs& sr = cpu_.shim.timer_saved_regs;
-            cpu_.eax() = sr.eax;
-            cpu_.ebx() = sr.ebx;
-            cpu_.ecx() = sr.ecx;
-            cpu_.edx() = sr.edx;
-            cpu_.esi() = sr.esi;
-            cpu_.edi() = sr.edi;
-            cpu_.ebp() = sr.ebp;
-            cpu_.eflags = sr.eflags;
-            cpu_.shim.timer_firing = false;
-            continue;
-        }
         // ★ SEH / C++ EH 的派发（`RaiseException` / `RtlUnwind`）：**只在块边界推进**。
-        //   shim 只搬参数 + 把 eip 交给 `kSehDispatchEa`；handler 帧在这里铺（同 `fireDueTimer` 的
-        //   形状：铺 guest 栈 → 调 guest 函数 → 回来收 disposition）。⛔ 不在 shim 里同步跑 guest。
+        //   shim 只搬参数 + 把 eip 交给 `kSehDispatchEa`；handler 帧在这里铺（铺 guest 栈 →
+        //   调 guest 函数 → 回来收 disposition）。⛔ 不在 shim 里同步跑 guest。
         //   顺序在 `until_ea` **之前**：handler 的合成返回点（`kSehHandlerReturnEa`）不是可解码地址，
         //   晚于它就会被当成 `decode-error`（那会把"异常没人接"误报成"解码失败"）。
         if (seh_.busy()) {
@@ -1364,23 +1340,6 @@ RunResult Machine::run(const RunOptions& opts) {
                              "[skip-logo] 钩子 @ %08X 命中，但对象指针 0x%08X 不可写（+0x%05X）⇒ 未应用\n",
                              kShowLogoInitEa, object, kShowLogoFieldOffset);
             }
-        }
-        // ★ 到期的 winmm 定时器在**块边界**触发（D5：没有定时器服务线程）。
-        //   ⛔ 不嵌套：一个回调没跑完就不再触发下一个（与真机的单线程回调串行一致）。
-        //   ⛔ 嵌套 guest 调用（音频 fill / native 回调）进行中也不触发：定时器只保 GPR，
-        //      在 fill 的 x87 活值中间插入回调会静默改坏 ST0..ST7。
-        if (!guest_calls_.active() && !cpu_.shim.timer_firing && !cpu_.shim.timers.empty() &&
-            !cpu_.shim.callback.active && !seh_.busy()) {
-            const auto t_timer = window_prof_.active() ? std::chrono::steady_clock::now()
-                                                       : std::chrono::steady_clock::time_point{};
-            const bool fired = fireDueTimer(r);
-            if (window_prof_.active())
-                window_prof_.addHost(WindowProfiler::HostTimer,
-                                     static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                                                    std::chrono::steady_clock::now() - t_timer)
-                                                                    .count()));
-            if (fired) continue;
-            if (r.reason != StopReason::None) break;
         }
 
         // ★ guest 函数级 native override：只在**函数入口**（block 入口）按 EA 拦截。
@@ -1933,12 +1892,10 @@ void Machine::printWindowReport(const WindowReport& r) const {
     std::fprintf(stdout,
                  "            （unattributed = wall − (guest+shim+native+interp+host)；正 = 有没归因的时间，"
                  "负 = 有重叠/重计 ⇒ 都不许吞掉）\n");
-    std::fprintf(stdout, "  host    : audio=%.1fms(%.1f%%) event-pump=%.1fms(%.1f%%) input-script=%.1fms(%.1f%%) "
-                         "timer=%.1fms(%.1f%%)\n",
+    std::fprintf(stdout, "  host    : audio=%.1fms(%.1f%%) event-pump=%.1fms(%.1f%%) input-script=%.1fms(%.1f%%)\n",
                  ms(r.host_ns[WindowProfiler::HostAudio]), pct(r.host_ns[WindowProfiler::HostAudio]),
                  ms(r.host_ns[WindowProfiler::HostEventPump]), pct(r.host_ns[WindowProfiler::HostEventPump]),
-                 ms(r.host_ns[WindowProfiler::HostInput]), pct(r.host_ns[WindowProfiler::HostInput]),
-                 ms(r.host_ns[WindowProfiler::HostTimer]), pct(r.host_ns[WindowProfiler::HostTimer]));
+                 ms(r.host_ns[WindowProfiler::HostInput]), pct(r.host_ns[WindowProfiler::HostInput]));
     if (!r.fns.empty()) {
         std::fprintf(stdout,
                      "guest fns :（self 互斥 ⇒ 求和 = guest；inclusive 是调用树 ⇒ ⛔ 不可相加；前 %zu）\n",
@@ -2086,72 +2043,11 @@ void Machine::printWindowReport(const WindowReport& r) const {
     std::fflush(stdout);
 }
 
-bool Machine::fireDueTimer(RunResult& r) {
-    const std::uint64_t now = clock_.now100ns();
-    std::vector<GuestTimer>& timers = cpu_.shim.timers;
-    std::size_t best = timers.size();
-    for (std::size_t i = 0; i < timers.size(); ++i) {
-        if (timers[i].due_100ns > now) continue;
-        // 确定性：同刻到期时取 id 最小的（⛔ 不依赖 vector 的插入顺序）
-        if (best == timers.size() || timers[i].due_100ns < timers[best].due_100ns ||
-            (timers[i].due_100ns == timers[best].due_100ns && timers[i].id < timers[best].id)) {
-            best = i;
-        }
-    }
-    if (best == timers.size()) return false;
-
-    const GuestTimer t = timers[best];
-    if (t.oneshot) {
-        timers.erase(timers.begin() + static_cast<std::ptrdiff_t>(best));
-    } else {
-        // 周期定时器先续约（回调里 timeKillEvent 仍能按 id 杀掉它）
-        timers[best].due_100ns += static_cast<std::uint64_t>(t.period_ms) * 10000ull;
-    }
-    if (t.callback == 0) {
-        std::fprintf(stderr, "[lift] 定时器 %u 的回调为 NULL ⇒ 丢弃\n", t.id);
-        return false;
-    }
-    // 回调帧：TimeProc(uID, uMsg, dwUser, dw1, dw2)（stdcall，5 个参数 = 20 字节 + 返回地址）
-    constexpr std::uint32_t kFrame = 4u + 5u * 4u;
-    const std::uint32_t base = cpu_.esp();
-    if (base < kFrame || !mem_.committed(base - kFrame, kFrame)) {
-        r.reason = StopReason::Unimplemented;
-        r.detail = "guest 栈不够铺定时器回调帧（esp=" + std::to_string(base) + "）";
-        return false;
-    }
-    cpu_.shim.timer_resume_ea = cpu_.eip;
-    cpu_.shim.timer_saved_esp = base;
-    cpu_.shim.timer_firing = true;
-    cpu_.shim.timer_firing_id = t.id;
-    // ★ 被打断的通用寄存器整份存下来（返回点在 kTimerCallbackReturnEa 那一段还回去）。
-    //   ⛔ 不改时钟语义：这里不碰 clock_，只是"协作式回调"的上下文保存。
-    {
-        TimerSavedRegs& sr = cpu_.shim.timer_saved_regs;
-        sr.eax = cpu_.eax();
-        sr.ebx = cpu_.ebx();
-        sr.ecx = cpu_.ecx();
-        sr.edx = cpu_.edx();
-        sr.esi = cpu_.esi();
-        sr.edi = cpu_.edi();
-        sr.ebp = cpu_.ebp();
-        sr.eflags = cpu_.eflags;
-    }
-    cpu_.esp() = base - kFrame;
-    mem_.wr32(base - 24u, kTimerCallbackReturnEa);
-    mem_.wr32(base - 20u, t.id);
-    mem_.wr32(base - 16u, 0u);  // uMsg（文档：保留，不用）
-    mem_.wr32(base - 12u, t.user);
-    mem_.wr32(base - 8u, 0u);   // dw1（保留）
-    mem_.wr32(base - 4u, 0u);   // dw2（保留）
-    cpu_.eip = t.callback;
-    return true;
-}
-
 // ★ SEH / C++ EH 派发（**块边界**；`RaiseException` / `RtlUnwind` 的宿主侧）。
 //   shim 只搬参数 + 把 eip 交给 `kSehDispatchEa`（`take_control`），真正的"铺 handler 帧 →
-//   跑 guest → 回来收 disposition"在这里 —— 与 `fireDueTimer` 同一个形状。
+//   跑 guest → 回来收 disposition"在这里。
 //   两条**响亮失败**在这里落地，⛔ 都不许静默：
-//     ① 展开要跨过宿主 guest 回调帧（WndProc / 音频 fill / winmm 定时器）：真机上异常会穿过宿主
+//     ① 展开要跨过宿主 guest 回调帧（WndProc / 音频 fill）：真机上异常会穿过宿主
 //        C++ 栈（未定义行为）⇒ 检出即停（`UnhandledException`，detail 点名是哪一种）。
 //     ② 状态机自己报的停（`fs:[0]` 链走到底 / 结构铺不下 / 嵌套异常 / handler 链打转）。
 bool Machine::pumpSeh(RunResult& r) {
@@ -2179,9 +2075,6 @@ bool Machine::pumpSeh(RunResult& r) {
                 cpu_.running = false;
                 return false;
             }
-        } else if (cpu_.shim.timer_firing) {
-            // `fireDueTimer` 的帧：`[timer_saved_esp-24] = kTimerCallbackReturnEa`，共 5 参 + 返回地址。
-            seh_guest_boundary_ = cpu_.shim.timer_saved_esp - 24u;
         }
     }
     std::string why;
@@ -2201,9 +2094,8 @@ bool Machine::pumpSeh(RunResult& r) {
                 char buf[256];
                 std::snprintf(buf, sizeof(buf),
                               "guest 异常要展开跨过宿主 guest 回调帧（落地 esp=0x%08X >= 回调帧返回槽 "
-                              "0x%08X；%s）⇒ 本线不支持（⛔ 不静默清栈继续跑）",
-                              s.esp, seh_guest_boundary_,
-                              guest_calls_.active() ? "GuestCallStack" : "winmm 定时器回调");
+                              "0x%08X；GuestCallStack）⇒ 本线不支持（⛔ 不静默清栈继续跑）",
+                              s.esp, seh_guest_boundary_);
                 r.reason = StopReason::UnhandledException;
                 r.detail = buf;
                 seh_.reset();

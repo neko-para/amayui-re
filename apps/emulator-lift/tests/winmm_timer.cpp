@@ -16,9 +16,9 @@
 //   ⑨ lifecycle：未 configure ⇒ `setEvent` 返回 0；prepare 失败 ⇒ 0 + `startRefusals()`（⛔ 不 hang）；
 //      `stop()` / `reset()` 幂等；`reset()` 清掉计数并允许下一轮重新起线程。
 //   ⑩ route-shim（P4 · C-1）：**真实** `timeSetEvent` / `timeKillEvent` 在 `cpu.winmm != nullptr` 时
-//      走服务分叉 —— 服务表收下（返回值 = 服务 id）、旧 `cpu.shim.timers` **恒空** 且
-//      `next_timer_id` 不动；未 configure / prepare 失败 ⇒ 0；`cpu.winmm == nullptr` 的对照组
-//      仍走旧 vector（`Machine` 路径逐字保留）。
+//      走服务分叉 —— 服务表收下（返回值 = 服务 id）；未 configure / prepare 失败 ⇒ 0。
+//      ⛔ `cpu.winmm == nullptr` 没有非 AOT 路径（2026-12-03 删除）：那条分支是响亮停，不在本用例里
+//      （会让进程 abort，不是可断言的返回码）。
 //
 // ★ 夹具 = `FakeRunner`（不执行 guest）：服务的合同**不需要**第二 `X86` / 栈 / TEB / TLS
 //   （那些是 `winmm-second-context` 的判据，P3）。⇒ 顶层无条件注册 ⇒ pure 档。
@@ -208,8 +208,8 @@ private:
 };
 
 // route-shim 的调用夹具：在一份**拷贝**的 `X86` 上铺一帧并调真实 shim（⛔ 不跑 guest）。
-// ★ 用拷贝而不是 `m.cpu()`：既不污染 Machine 的主 cpu，也覆盖 `cpu.winmm` / `shim.timers` 的
-//   分叉判据（两者都是 `X86` 的字段）。
+// ★ 用拷贝而不是 `m.cpu()`：既不污染 Machine 的主 cpu，也覆盖 `cpu.winmm` 的服务分叉判据
+//   （它是 `X86` 的字段）。
 std::uint32_t invokeTimeShim(lift::Machine& m, lift::X86& cpu, lift::ShimDef& def,
                              std::initializer_list<std::uint32_t> args) {
     cpu.esp() = m.layout().stack_top - 0x40u;
@@ -578,8 +578,6 @@ int main() {
         LIFT_CHECK_NE_U32(periodic, 0u);
         LIFT_CHECK_EQ_U32(periodic, 1u);  // prepare 失败那次没有消耗 id（服务内发号）
         LIFT_CHECK(svc.started());
-        LIFT_CHECK(cpu.shim.timers.empty());       // ★ route-shim 的核心判据
-        LIFT_CHECK_EQ_U32(cpu.shim.next_timer_id, 1u);
 
         // ④ kill：同 id ⇒ 0；再 kill ⇒ 11；未知 ⇒ 11。
         LIFT_CHECK_EQ_U32(invokeTimeShim(m, cpu, *def_kill, {periodic}), 0u);
@@ -601,22 +599,6 @@ int main() {
         LIFT_CHECK(fire.oneshot);
         LIFT_CHECK_EQ_U32(fire.period_ms, 0u);
         LIFT_CHECK_EQ_U32(invokeTimeShim(m, cpu, *def_kill, {oneshot}), 11u);  // 一次性项已收尾
-        LIFT_CHECK(cpu.shim.timers.empty());
-        LIFT_CHECK_EQ_U32(cpu.shim.next_timer_id, 1u);
-
-        // ⑥ 对照组：`cpu.winmm == nullptr` ⇒ 旧协作式 vector（Machine 路径逐字保留）。
-        lift::X86 legacy = m.cpu();
-        legacy.winmm = nullptr;
-        const std::uint32_t legacy_id =
-            invokeTimeShim(m, legacy, *def_set, {5, 1, kProcMain, kUser, 0});
-        LIFT_CHECK_NE_U32(legacy_id, 0u);
-        LIFT_CHECK(legacy.shim.timers.size() == 1u);
-        if (legacy.shim.timers.size() == 1u) {
-            LIFT_CHECK_EQ_U32(legacy.shim.timers[0].id, legacy_id);
-        }
-        LIFT_CHECK_EQ_U32(legacy.shim.next_timer_id, legacy_id + 1u);
-        LIFT_CHECK_EQ_U32(invokeTimeShim(m, legacy, *def_kill, {legacy_id}), 0u);
-        LIFT_CHECK(legacy.shim.timers.empty());
 
         svc.stop();
         LIFT_CHECK(!svc.started());

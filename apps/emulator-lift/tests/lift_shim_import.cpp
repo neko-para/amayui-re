@@ -342,7 +342,6 @@ void armState(Rig& rig, LiftRegs* regs) {
     cpu.running = true;
     cpu.stop_kind = lift::HostStopKind::None;
     cpu.stop_why = nullptr;
-    cpu.shim.timers.clear();
     cpu.esp() = kStackTop - 0x40u;
     rig.m.mem().wr32(cpu.esp(), kResumeEa);       // [esp] = 返回地址
     rig.m.mem().wr32(cpu.esp() + 4u, 0u);         // [esp+4] = stdcall 第 1 参（timeBeginPeriod）

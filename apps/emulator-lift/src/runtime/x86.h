@@ -108,45 +108,9 @@ struct GuestCallbackState {
     const char* api = nullptr;       // 诊断用（"EnumSystemLocalesA"）
 };
 
-// ★ winmm 多媒体定时器的**协作式**实现（**只服务 `Machine` 旧夹具**；AOT 产品臂已改 `WinmmTimerService` + 第二 `X86`）
-//
-// 机制：`timeSetEvent` 只把定时器登记进 `ShimState::timers`（到期时刻用**墙钟**算）。
-// dispatcher 在**块边界**检查"有没有到期的"；到期就把 guest 栈铺成回调帧、把 eip 指向回调：
-//     [esp]     = kTimerCallbackReturnEa（回调的返回地址）
-//     [esp+4..] = uID / uMsg(0) / dwUser / dw1(0) / dw2(0)     ← 文档的 TimeProc 五个参数
-// 回调 `ret 20` 回到 `kTimerCallbackReturnEa` ⇒ dispatcher 认出它、恢复被打断的 esp/eip，
-// 周期定时器重新排队。
-// ★ 这条路径的差别：回调在块边界触发、不抢占 basic block；⛔ AOT 产品臂不再走它（`timeSetEvent`
-//   在 AOT 上路由到 `WinmmTimerService`，回调在专用宿主线程 + 第二 `X86` 上执行）。
+// ★ AOT winmm runner 用：`WinmmContext::beginFrame` 把这次 guest 调用的返回地址写成它，
+//   `AotWinmmRunner::run` 认出它即回调返回。**主线程不再识别**（非 AOT 定时器路径已删除）。
 constexpr std::uint32_t kTimerCallbackReturnEa = 0x7FFEF004u;
-
-struct GuestTimer {
-    std::uint32_t id = 0;
-    std::uint64_t due_100ns = 0;     // 墙钟的到期时刻
-    std::uint32_t period_ms = 0;     // 0 = 一次性
-    std::uint32_t callback = 0;      // guest TimeProc
-    std::uint32_t user = 0;          // dwUser
-    std::uint32_t resolution = 0;
-    bool oneshot = true;
-};
-
-// 定时器回调**打断**的那份通用寄存器组。
-// ★ 为什么必须整份存：`Machine` 夹具仍是单线程协作式（在块边界插入），只保住 EIP/ESP；
-//   AOT 产品的回调在自己的 `X86` 里，不需要保存被打断线程的现场。
-//   不足以让插入点继续正确执行 —— 回调（MSVC stdcall：只保 ebx/esi/edi/ebp，eax/ecx/edx 随便改）
-//   会把插入点仍然活着的值改坏。实测形态：native override 刚把 `this` 写进 ECX 就交出控制权，
-//   定时器回调把它改掉 ⇒ `sub_48AC40` 拿到错的 this。
-// ⛔ 这不是时钟语义（到期判定仍是 `Clock` 那一份墙钟），只是上下文保存。
-struct TimerSavedRegs {
-    std::uint32_t eax = 0;
-    std::uint32_t ebx = 0;
-    std::uint32_t ecx = 0;
-    std::uint32_t edx = 0;
-    std::uint32_t esi = 0;
-    std::uint32_t edi = 0;
-    std::uint32_t ebp = 0;
-    std::uint32_t eflags = 0;
-};
 
 // shim 需要跨调用保存的**进程级**状态（⛔ 不要用 C++ 静态变量：一台机器一份）。
 // ★ 进程级标量（`va_cursor` / `va_limit` / 发号 / TLS 位图）在 P2 收归 `ProcessState`（见
@@ -193,14 +157,6 @@ struct ShimState {
     // ★ alertable 等待的语义缺口只提示一次（无 APC 队列 ⇒ 永不返回 WAIT_IO_COMPLETION）
     bool warned_alertable = false;
     GuestCallbackState callback;                   // guest 回调续延（EnumSystemLocalesA）
-    // ★ winmm 定时器（协作式；见上面的 GuestTimer / kTimerCallbackReturnEa）
-    std::vector<GuestTimer> timers;
-    std::uint32_t next_timer_id = 1;
-    bool timer_firing = false;                     // 正在跑某个定时器回调（不嵌套触发）
-    std::uint32_t timer_resume_ea = 0;             // 被打断的 eip
-    std::uint32_t timer_saved_esp = 0;             // 被打断的 esp
-    std::uint32_t timer_firing_id = 0;
-    TimerSavedRegs timer_saved_regs;               // 被打断的通用寄存器（见 TimerSavedRegs）
 };
 
 // ★ 停机**种类**（纯宿主状态，`X86` 上的一份提示）：`shim` 置 `running=false` 时顺手写下

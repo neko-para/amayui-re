@@ -114,14 +114,8 @@ bool WinmmContext::prepare(X86& source, const GuestLayout& layout, GuestMemory& 
     winmm_cpu_ = source;
 
     // 线程私有、但会被整份拷贝带过来的东西（照 audio.cpp:1552-1567 的逐项清单，再加 P2 的字段）。
-    // ⛔ 不清 = 第二线程继续用主线程的枚举续延 / 定时器表 / 错误码 / 诊断环。
+    // ⛔ 不清 = 第二线程继续用主线程的枚举续延 / 错误码 / 诊断环。
     winmm_cpu_.shim.callback = GuestCallbackState{};
-    winmm_cpu_.shim.timers.clear();
-    winmm_cpu_.shim.timer_firing = false;
-    winmm_cpu_.shim.timer_resume_ea = 0;
-    winmm_cpu_.shim.timer_saved_esp = 0;
-    winmm_cpu_.shim.timer_firing_id = 0;
-    winmm_cpu_.shim.timer_saved_regs = TimerSavedRegs{};
     winmm_cpu_.shim.last_error = 0;
     winmm_cpu_.shim.warned_alertable = false;
     winmm_cpu_.shim.unimplemented_calls = 0;

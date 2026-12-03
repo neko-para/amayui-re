@@ -26,17 +26,17 @@
 //      低 32 位在 EAX、高 32 位在 EDX。这是本 shim 层约定的 64 位返回形态。
 //   4. **`timeBeginPeriod` / `timeEndPeriod` 恒返回 TIMERR_NOERROR(0)** 且什么也不改：本模拟器
 //      的定时分辨率由**墙钟**决定，没有"系统定时器精度"这回事。影响：无（调用方只检查返回值）。
-//   5. **`timeSetEvent` / `timeKillEvent` 有两条路径**：
-//      · AOT 产品臂：`cpu.winmm != nullptr` ⇒ `WinmmTimerService` 的专用宿主线程 + 私有 `X86`；
-//        `TIME_KILL_SYNCHRONOUS` 等回调返回（5 s 上界，超时 12）；
-//      · `Machine` 夹具：`cpu.winmm == nullptr` ⇒ 旧协作式 `cpu.shim.timers`，回调仍在块边界触发。
+//   5. **`timeSetEvent` / `timeKillEvent` 只有 AOT 服务一条路径**：
+//      `cpu.winmm != nullptr` ⇒ `WinmmTimerService` 的专用宿主线程 + 私有 `X86`；
+//      `TIME_KILL_SYNCHRONOUS` 等回调返回（5 s 上界，超时 12）。
+//      ⛔ `cpu.winmm == nullptr` 没有非 AOT 路径：旧的 `Machine` 协作式 vector 已删除
+//      （2026-12-03）⇒ 响亮失败，⛔ 不登记进一张没人会触发的表。
 //      `TIME_CALLBACK_EVENT_SET/PULSE` 两种回调类型不支持 ⇒ 按文档的失败值返回 0。
 //   6. `GetSystemTimeAsFileTime` / `QueryPerformanceCounter` / `QueryPerformanceFrequency` /
 //      `GetSystemTime` / `GetLocalTime` 的**空指针**按参数非法处理（打印 + abort）；
 //      真机会崩在 guest 里，我们提前响亮失败。
 #include <cstddef>
 #include <cstdint>
-#include <vector>
 
 #include "runtime/guest_token.h"     // P4：killEvent 的 YieldGuard（持令牌阻塞 = 死锁）
 #include "runtime/host_thread_gate.h"  // P4：trace 互斥的 LoudStop（与 phase 1 同一出口）
@@ -250,10 +250,9 @@ void shimTimeEndPeriod(X86& cpu, ShimCall& call) {
 }
 
 // ---- 多媒体定时器 ----
-// ★ P4 · C-1 起**服务优先**（`cpu.winmm != nullptr` ⇒ `WinmmTimerService`：真服务线程 +
-//   第二 guest 上下文；AOT 产品臂就是这个档）。旧协作式 vector（D5 单线程：dispatcher 在块边界
-//   触发）**保留给 `Machine` 夹具**（`timer-ext` 等）⇒ `cpu.winmm == nullptr` 时逐字走原路。
-//   ⇒ 两档的差别 = 回调会不会抢占一条 basic block（服务档会，旧档等到块边界）。
+// ★ 只有一条产品路径：`cpu.winmm != nullptr` ⇒ `WinmmTimerService`（真服务线程 + 第二 guest
+//   上下文；AOT 产品臂就是这个档）。⛔ 没有 `Machine` 夹具的旧协作式 vector（2026-12-03 删除）
+//   ⇒ `cpu.winmm == nullptr` 是接线错误，**响亮停**（⛔ 不静默登记进一张没人会触发的表）。
 constexpr std::uint32_t kTimePeriodic = 0x0001u;
 constexpr std::uint32_t kTimeCallbackEventSet = 0x0010u;
 constexpr std::uint32_t kTimeCallbackEventPulse = 0x0020u;
@@ -311,20 +310,8 @@ void shimTimeSetEvent(X86& cpu, ShimCall& call) {
         }
         return;
     }
-    // ---- 旧协作式路径（`Machine` 夹具；`cpu.winmm == nullptr`）----
-    GuestTimer t;
-    t.id = cpu.shim.next_timer_id++;
-    t.due_100ns = cpu.clock->now100ns() + static_cast<std::uint64_t>(delay) * 10000ull;
-    t.oneshot = (event & kTimePeriodic) == 0;
-    t.period_ms = t.oneshot ? 0u : delay;
-    t.callback = proc;
-    t.user = user;
-    t.resolution = resolution;
-    cpu.shim.timers.push_back(t);
-    shimLog("winmm", api,
-            "登记%s定时器 id=%u：%u ms 后触发（协作式：dispatcher 在块边界按虚拟时钟触发回调）",
-            t.oneshot ? "一次性" : "周期", t.id, delay);
-    call.result = t.id;
+    // ---- 没有服务 ⇒ 非 AOT 路径已删除：⛔ 不登记进任何旧表，响亮停 ----
+    shimAbort("winmm", api, "没有 WinmmTimerService（非 AOT 路径已删除）");
 }
 
 void shimTimeKillEvent(X86& cpu, ShimCall& call) {
@@ -345,17 +332,8 @@ void shimTimeKillEvent(X86& cpu, ShimCall& call) {
         }
         return;
     }
-    // ---- 旧协作式路径（`Machine` 夹具）----
-    std::vector<GuestTimer>& timers = cpu.shim.timers;
-    for (std::size_t i = 0; i < timers.size(); ++i) {
-        if (timers[i].id != id) continue;
-        timers.erase(timers.begin() + static_cast<std::ptrdiff_t>(i));
-        call.result = kMmsyserrNoError;
-        return;
-    }
-    // 文档：未知 id ⇒ MMSYSERR_INVALPARAM（11）
-    shimLog("winmm", api, "定时器 id=%u 不存在（可能已经一次性触发过）⇒ 返回 11", id);
-    call.result = kMmsyserrInvalidParam;
+    // ---- 没有服务 ⇒ 非 AOT 路径已删除 ----
+    shimAbort("winmm", api, "没有 WinmmTimerService（非 AOT 路径已删除）；id=%u", id);
 }
 
 void shimTimeGetDevCaps(X86& cpu, ShimCall& call) {
@@ -398,7 +376,7 @@ void registerTimeShims(ShimRegistry& shims) {
     shims.add("winmm", "timeBeginPeriod", Conv::Stdcall, 1, shimTimeBeginPeriod);
     shims.add("winmm", "timeEndPeriod", Conv::Stdcall, 1, shimTimeEndPeriod);
 
-    // ---- 多媒体定时器（协作式：登记进 cpu.shim.timers，由 dispatcher 在块边界触发）----
+    // ---- 多媒体定时器（只有 AOT 服务一条路径；没有服务 ⇒ 响亮停）----
     shims.add("winmm", "timeSetEvent", Conv::Stdcall, 5, shimTimeSetEvent);
     shims.add("winmm", "timeKillEvent", Conv::Stdcall, 1, shimTimeKillEvent);
     shims.add("winmm", "timeGetDevCaps", Conv::Stdcall, 2, shimTimeGetDevCaps);

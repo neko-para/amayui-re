@@ -153,8 +153,8 @@ bool AotHost::init(std::string* err) {
     }
     cpu_.winmm = &winmm_;
     winmm_runner_.bind(winmm_ctx_, cpu_, mem_, layout_, shims_, winmm_);
-    // ★ 反向断言（设计 §1.7）：`timeSetEvent` 的服务分叉只看这一格；它被清掉就**静默**回到旧
-    //   协作式表（AOT 上恒空 ⇒ 定时器永远不触发）。这里让它当场响亮失败。
+    // ★ 反向断言（设计 §1.7）：`timeSetEvent` 的服务分叉只看这一格；它被清掉就**响亮失败**
+    //   （旧协作式表已于 2026-12-03 删除，`cpu.winmm == nullptr` 是 `shimAbort`，不是静默回落）。
     if (cpu_.winmm != &winmm_) {
         if (err != nullptr) *err = "AOT 装配不完整：cpu_.winmm 未指向本宿主的定时器服务";
         return false;

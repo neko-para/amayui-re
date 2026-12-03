@@ -291,15 +291,13 @@ add_library(emulator-lift-runtime STATIC
     # ★ M4 起步：DirectShow / AMultiMediaStream 形状层（CoCreateInstance 不再 loud trap）
     src/shims/quartz_video.cpp
     src/shims/kernel32_bootstrap.cpp
-    # ★ winmm 定时器服务（设计 v2 §1.3 / §1.4；P1）。表 / id 发号 / kill 同步 / 有界 stop +
-    #   `WinmmRunner` 接口。★ P1 **没有产品调用者**：`X86::winmm` 仍空、`kernel32_time.cpp` 仍走
-    #   旧协作式 `ShimState::timers` ⇒ 本 TU 目前只被 `tests/winmm_timer.cpp` /
-    #   `tests/winmm_stop_bound.cpp` 链（接服务是 P4）。
+    # ★ winmm 定时器服务（设计 v2 §1.3 / §1.4）。表 / id 发号 / kill 同步 / 有界 stop +
+    #   `WinmmRunner` 接口。★ 产品路径经 `X86::winmm` 接它（P4）；`kernel32_time.cpp` 的
+    #   `cpu.winmm == nullptr` 是响亮停 —— 非 AOT 的旧协作式表已删除（2026-12-03）。
     src/runtime/winmm_timers.cpp
     # ★ winmm 的第二 guest 上下文（设计 v2 §1.2 / §1.5 / §2.5；P3 的 C-1）。
     #   第二 `X86` + 自己的 1 MiB 栈 / TEB / TLS 数组 / `Seh` / `GuestCallStack`。
-    #   ★ P3 **没有产品调用者**：`cpu_.winmm` 仍空、`kernel32_time.cpp` 仍走旧协作式表
-    #   ⇒ 本 TU 目前只被 `tests/winmm_context.cpp`（CTest `winmm-second-context`）链。
+    #   ★ 产品路径经 `AotWinmmRunner` 使用它（P4）；非 AOT 定时器路径已删除。
     src/runtime/winmm_context.cpp)
 target_include_directories(emulator-lift-runtime PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(emulator-lift-runtime
@@ -2133,10 +2131,6 @@ add_test(NAME locale-ext COMMAND lift-locale-ext)
 add_executable(lift-process-ext tests/process_ext.cpp)
 target_link_libraries(lift-process-ext PRIVATE emulator-lift-runtime)
 add_test(NAME process-ext COMMAND lift-process-ext)
-
-add_executable(lift-timer-ext tests/timer_ext.cpp)
-target_link_libraries(lift-timer-ext PRIVATE emulator-lift-runtime)
-add_test(NAME timer-ext COMMAND lift-timer-ext)
 
 # ---- pure：**墙钟 vs uptime** 的拆分（BUG-30；判据见 tests/kernel32_time.cpp 文件头）----
 # ★ 修前的形状：GetLocalTime / GetSystemTime 把宿主 uptime 当 1970 epoch 展开（存档显示 1970/1/6）。

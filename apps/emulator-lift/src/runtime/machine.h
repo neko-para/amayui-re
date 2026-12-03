@@ -443,9 +443,6 @@ private:
     void evaluateExpectWindows();
     void failExpectWindow(const ExpectWindow& w, const char* kind, const char* why);
     std::uint64_t wallMs() const;
-    // winmm 定时器：找到期最早的一个并把控制权交给 guest 回调（协作式；见 x86.h 的 GuestTimer）。
-    // 返回 true = 已铺好回调帧（调用方应 continue）；false = 没有到期项或铺帧失败（后者设 r）。
-    bool fireDueTimer(RunResult& r);
     // ★ SEH 派发（块边界）：① 认领 shim 的交接（`kSehDispatchEa`）；② 若 handler 已返回或
     //   guest 弃帧就推进状态机，并同步影子栈（`WindowProfiler`）。
     //   返回 true = 本次迭代已经铺好 guest 帧（调用方 `continue`）；false = 照常往下，
@@ -490,7 +487,7 @@ private:
     // ★ SEH / C++ EH 的派发状态机（见 runtime/seh.h）。跨块迭代存活；每轮 `run()` 开头清空。
     Seh seh_;
     // ★ SEH 展开的**宿主 guest 回调边界**（0 = 没有）：某个 guest 回调帧的返回槽 EA
-    //   （`GuestCallStack::start` 在那里写 `kContinuationEa`；winmm 定时器回调是 `timer_saved_esp-24`）。
+    //   （`GuestCallStack::start` 在那里写 `kContinuationEa`）。
     //   判据：展开落地 `esp >= 这个槽` ⇒ 异常要"从回调里穿出去"——真机上那会穿过宿主 C++ 栈（UB）
     //   ⇒ 本线**响亮失败**（⛔ 不许静默把 `guest_calls_` 清掉继续跑）。
     //   ★ "在回调**里面** catch"（room-exit 的形状：throw 与 catch 同在 `sub_412290` 的帧里）
