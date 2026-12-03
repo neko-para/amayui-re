@@ -6,6 +6,7 @@
 #pragma once
 
 #include <string>
+#include <vector>
 
 namespace lift::aot {
 
@@ -43,6 +44,14 @@ struct AppConfig {
 
     bool has_font_face = false;
     std::string font_face;
+
+    // 插件开关（父级裁决 2026-12-03；严格 schema，见 `app_config_json.cpp`）：
+    //   · `plugins.disabled` = 随包插件的**稀疏禁用表**（缺省 / 空 = 全启用；新增随包插件自动启用）；
+    //   · `plugins.user_enabled` = 用户脚本（`<distRoot>/plugins/*.ts|js|mts`）的**显式启用表**
+    //     （缺省 / 空 = 全禁用）。
+    //   ★ 这两个表只影响 **GUI target 的自动装载**；CLI 仍只认 `--plugin`（显式优先）。
+    std::vector<std::string> plugins_disabled;
+    std::vector<std::string> plugins_user_enabled;
 };
 
 // 坏配置的**结构化**错误：文件 / 键 / 期望（三者都要能落到一行给人看）。

@@ -87,14 +87,20 @@ public:
     ~PluginHost() override;
 
     // ---- 装配（⛔ 不调 start）----
-    // ★ 一个 context 装载全部 entry：先内置 `settings` module（`LIFT_PLUGIN_DIR/settings.ts` 或
-    //   `<exeDir>/scripts/plugins/settings.ts`），再按 CLI 顺序装载 entry；entry 的 `import` 依赖由
-    //   JS 自己求值 / 去重。`--plugin` 重复（canonical realpath 相同）⇒ warn 一行 + skip。
+    // ★ 一个 context 装载全部 entry：先内置 `settings` module（候选顺序 = 显式 `setPluginRoot` →
+    //   `<exeDir>/scripts/plugins/settings.ts` → 编译期 `LIFT_PLUGIN_DIR/settings.ts`），再按 CLI
+    //   顺序装载 entry；entry 的 `import` 依赖由 JS 自己求值 / 去重。`--plugin` 重复（canonical
+    //   realpath 相同）⇒ warn 一行 + skip。
     // ★ **plugin 根**（2026-11-28）= 内置 settings 所在目录 ⇒ QJS 相对 import 的允许边界；
     //   `routes/` 里的路由入口因此可以 `../lib/…`，越出该根仍拒（外部 entry 用自己的目录兜底）。
     bool initFromFiles(const std::vector<std::string>& paths, const Params& params,
                        const ui::UiHostOps* host_ops, std::string* err,
                        const std::string& exe_dir = std::string());
+    // ★ 发行布局的 builtin `settings` 根：`<distRoot>/resources/plugins`（**只给目录**，函数自己拼
+    //   `/settings.ts`）。由 GUI target 在 `initFromFiles` **之前**设置；空 = 不加这个候选。
+    //   候选顺序 = 本根 → 旧 `<exeDir>/scripts/plugins` → `LIFT_PLUGIN_DIR`（开发回退）。
+    //   ★ ⛔ 不靠打包往 `.app/Contents/MacOS` 塞第二份 `settings.ts`。
+    void setPluginRoot(const std::string& root);
     // 测试 / 单入口便利：等价 `initFromFiles({path})`。
     bool initFromFile(const std::string& path, const Params& params, const ui::UiHostOps* host_ops,
                       std::string* err);
@@ -321,6 +327,8 @@ private:
     const ui::UiHostOps* host_ops_ = nullptr;
     Params params_;
     std::string origin_;
+    // ★ `setPluginRoot` 的显式 builtin settings 根（空 = 不加候选；见头注）。
+    std::string plugin_root_override_;
     // ★ 日志归属：插件入口文件名的 stem（拿不到路径 ⇒ `plugin`）。
     std::string name_ = "plugin";
 

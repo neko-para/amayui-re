@@ -36,6 +36,50 @@ bool readString(const Json& v, std::string* out, const std::string& file, const 
     return true;
 }
 
+/**
+ * 插件开关表元素的形状：`^[A-Za-z0-9._-]{1,64}$`（严格 schema 的一部分）。
+ * ★ 与运行期清单 id 的区别：配置侧允许 `.`（用户脚本文件名 stem 可以有 `foo.bar`），
+ *   清单侧 `id` 仍是 `^[A-Za-z0-9_-]{1,64}$`；两者⛔ 不要合并成一条更松的判据。
+ */
+bool isPluginConfigId(const std::string& text) {
+    if (text.empty() || text.size() > 64) return false;
+    for (const char c : text) {
+        const bool alpha = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+        const bool digit = c >= '0' && c <= '9';
+        if (!alpha && !digit && c != '.' && c != '_' && c != '-') return false;
+    }
+    return true;
+}
+
+bool readPluginIdArray(const Json& v, const std::string& file, const std::string& key, AppError* err,
+                       std::vector<std::string>* out) {
+    if (!v.is_array()) return fail(err, file, key, "期望字符串数组");
+    std::vector<std::string> parsed;
+    for (std::size_t i = 0; i < v.size(); ++i) {
+        const Json& item = v.at(i);
+        if (!item.is_string()) {
+            return fail(err, file, key,
+                        "第 " + std::to_string(i) + " 项期望字符串（收到 " + item.dump() + "）");
+        }
+        const std::string id = item.get<std::string>();
+        if (!isPluginConfigId(id)) {
+            return fail(err, file, key,
+                        "第 " + std::to_string(i) +
+                            " 项形状必须是 ^[A-Za-z0-9._-]{1,64}$（收到 `" + id + "`）");
+        }
+        bool duplicate = false;
+        for (const std::string& seen : parsed) {
+            if (seen == id) {
+                duplicate = true;
+                break;
+            }
+        }
+        if (!duplicate) parsed.push_back(id);
+    }
+    *out = std::move(parsed);
+    return true;
+}
+
 }  // namespace
 
 bool parseAppConfigJsonText(const std::string& text, const std::string& file, AppConfig* out,
@@ -167,6 +211,29 @@ bool parseAppConfigJsonText(const std::string& text, const std::string& file, Ap
             continue;
         }
 
+        if (key == "plugins") {
+            // ★ 严格 schema（父级裁决 2026-12-03）：只允许 `disabled` / `user_enabled` 两个子键，
+            //   值必须是字符串数组；未知子键硬错；`_` 前缀忽略。
+            if (!v.is_object()) {
+                return fail(err, file, key,
+                            "期望对象 {\"disabled\":[…],\"user_enabled\":[…]}");
+            }
+            for (auto sub = v.begin(); sub != v.end(); ++sub) {
+                const std::string sub_key = sub.key();
+                if (isIgnoredKey(sub_key)) continue;
+                if (sub_key != "disabled" && sub_key != "user_enabled") {
+                    return fail(err, file, "plugins." + sub_key, "未知键");
+                }
+                std::vector<std::string> ids;
+                if (!readPluginIdArray(sub.value(), file, "plugins." + sub_key, err, &ids)) {
+                    return false;
+                }
+                if (sub_key == "disabled") cfg.plugins_disabled = std::move(ids);
+                else cfg.plugins_user_enabled = std::move(ids);
+            }
+            continue;
+        }
+
         return fail(err, file, key, "未知键");
     }
 
@@ -180,7 +247,7 @@ bool serializeAppConfigJsonText(const AppConfig& cfg, std::string* out) {
     doc["_readme"] = Json::array(
         {"由 emulator-lift GUI 写回；严格 JSON（不支持注释）。",
          "（`_` 前缀键会被载入器忽略。）",
-         "键：schema=1 / game_dir / exe / bundle_dir / appdata{...} / present / audio{...} / font{...}",
+         "键：schema=1 / game_dir / exe / bundle_dir / appdata{...} / present / audio{...} / font{...} / plugins{disabled[],user_enabled[]}",
          "相对路径一律按 distRoot（win=exe 目录；mac=.app 的父目录）解析，⛔ 不按 cwd。"});
     doc["schema"] = 1;
     if (cfg.has_game_dir) doc["game_dir"] = cfg.game_dir;
@@ -202,6 +269,13 @@ bool serializeAppConfigJsonText(const AppConfig& cfg, std::string* out) {
         doc["audio"] = std::move(audio);
     }
     if (cfg.has_font_face) doc["font"] = Json{{"face", cfg.font_face}};
+    // 插件开关：**只写非空表**（空表不写键，保持模板干净；缺键 = 全启用 / 全禁用）。
+    if (!cfg.plugins_disabled.empty() || !cfg.plugins_user_enabled.empty()) {
+        Json plugins = Json::object();
+        if (!cfg.plugins_disabled.empty()) plugins["disabled"] = cfg.plugins_disabled;
+        if (!cfg.plugins_user_enabled.empty()) plugins["user_enabled"] = cfg.plugins_user_enabled;
+        doc["plugins"] = std::move(plugins);
+    }
     *out = doc.dump(2) + "\n";
     return true;
 }

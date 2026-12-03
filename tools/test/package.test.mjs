@@ -52,7 +52,12 @@ const AMAYUI = {
   present: 'window',
   audio: { mode: 'sdl', sound: true },
   font: { face: 'fonts/Amayui-CN_cnjp.ttf' },
+  plugins: { disabled: [], user_enabled: [] },
 };
+
+const PLUGIN_ENTRY_TEXT = 'export const demo = "随包插件夹具";\n';
+const PLUGIN_SETTINGS_TEXT = 'export function boolSetting() { return true; }\n';
+const PLUGIN_LIB_TEXT = 'export const helper = 1;\n';
 
 /** 合成一张 256×256 的 32bpp DIB `.ico`（本仓真实图标也是 DIB；没有 PNG 载荷） */
 function makeIco() {
@@ -152,6 +157,7 @@ function makeFixture() {
   const f = {
     root,
     build: path.join(root, 'build'),
+    app: path.join(root, 'app'),
     base: path.join(root, 'gameInstall'),
     agfDir: path.join(root, 'agf'),
     fonts: path.join(root, 'fonts'),
@@ -165,9 +171,21 @@ function makeFixture() {
     exe: path.join(root, 'build', 'emulator-lift-gui'),
     cli: path.join(root, 'build', 'emulator-lift-aot'),
   };
-  for (const d of [f.build, path.join(f.build, 'aot'), f.base, f.agfDir, f.fonts, f.ageDir, path.dirname(f.agerc), f.releaseDir]) {
+  for (const d of [f.build, path.join(f.build, 'aot'), f.app, f.base, f.agfDir, f.fonts, f.ageDir, path.dirname(f.agerc), f.releaseDir]) {
     fs.mkdirSync(d, { recursive: true });
   }
+
+  // 随包插件源树（entry 相对 f.app；打包后是 resources/plugins/**）
+  const pluginSrc = path.join(f.app, 'scripts', 'plugins');
+  fs.mkdirSync(path.join(pluginSrc, 'lib', 'nested'), { recursive: true });
+  fs.writeFileSync(path.join(pluginSrc, 'demo-plugin.ts'), PLUGIN_ENTRY_TEXT);
+  fs.writeFileSync(path.join(pluginSrc, 'settings.ts'), PLUGIN_SETTINGS_TEXT);
+  fs.writeFileSync(path.join(pluginSrc, 'lib', 'helper.ts'), PLUGIN_LIB_TEXT);
+  fs.writeFileSync(path.join(pluginSrc, 'lib', 'nested', 'deep.ts'), PLUGIN_LIB_TEXT);
+  fs.writeFileSync(
+    path.join(f.releaseDir, 'plugins.json'),
+    `${JSON.stringify({ schema: 1, plugins: [{ id: 'demo-plugin', name: 'Demo', entry: 'scripts/plugins/demo-plugin.ts' }] }, null, 2)}\n`,
+  );
 
   // 基线 + patch（用真提取器造条目，不手写 ops）
   const baseBin = mkScript(['i1f4', 'comment "hello"', 'i258 3 1']);
@@ -220,6 +238,7 @@ const argsFor = (f, { platform = 'macos-arm64', exe = true, extra = [] } = {}) =
   const a = [
     '--build', '--platform', platform,
     '--build-dir', f.build,
+    '--app-dir', f.app,
     '--out', f.out,
     '--icon', f.icon,
     '--patch', f.patch,
@@ -278,7 +297,7 @@ const build = (f, opts = {}) => {
 /** 纯模型上下文（plan / write 的直连用例用） */
 const ctxFor = (f, { platform = 'macos-arm64', probe = fakeProbe } = {}) =>
   loadContext({
-    platform, buildDir: f.build, out: f.out, icon: f.icon, patch: f.patch,
+    platform, buildDir: f.build, appDir: f.app, out: f.out, icon: f.icon, patch: f.patch,
     agfDir: f.agfDir, agerc: f.agerc, fonts: f.fonts, age: f.age, releaseDir: f.releaseDir,
     base: f.base, sign: false, external: false, probe,
   });
@@ -309,7 +328,7 @@ test('★ f：GUI target 缺失 ⇒ exit 1，problems 点名 GUI target，且不
     assert.equal(code, 1);
     assert.ok(outIsEmpty(f));
     const plan = planPackage(loadContext({
-      platform: 'macos-arm64', buildDir: f.build, out: f.out, icon: f.icon, patch: f.patch,
+      platform: 'macos-arm64', buildDir: f.build, appDir: f.app, out: f.out, icon: f.icon, patch: f.patch,
       agfDir: f.agfDir, agerc: f.agerc, fonts: f.fonts, age: f.age, releaseDir: f.releaseDir,
       base: f.base, sign: false, external: false, probe: fakeProbe,
     }));
@@ -323,7 +342,7 @@ test('★ f：GUI target 缺失 ⇒ exit 1，problems 点名 GUI target，且不
 test('★ g：本机没有 Windows 产物 ⇒ --platform win64 exit 1，problems 点名 emulator-lift-gui.exe', () => {
   withFixture((f) => {
     const plan = planPackage(loadContext({
-      platform: 'win64', buildDir: f.build, out: f.out, icon: f.icon, patch: f.patch,
+      platform: 'win64', buildDir: f.build, appDir: f.app, out: f.out, icon: f.icon, patch: f.patch,
       agfDir: f.agfDir, agerc: f.agerc, fonts: f.fonts, age: f.age, releaseDir: f.releaseDir,
       base: f.base, sign: false, external: false, probe: fakeProbe,
     }));
@@ -585,6 +604,49 @@ test('★ d：mac zip 的 AGE-CN 是 0755、其余 0644、version made by = Unix
   });
 });
 
+// ─────────────────────────────────────────────────────────── C1b：随包插件
+
+test('★ C1b：入口 + settings.ts + lib/** + index.json 进 products/manifest；index sha == 入口字节', () => {
+  withFixture((f) => {
+    assert.equal(build(f), 0, '含随包插件的绿路径必须 exit 0');
+    const root = distRoot(f);
+    const index = JSON.parse(fs.readFileSync(path.join(root, 'resources', 'plugins', 'index.json'), 'utf8'));
+    assert.equal(index.schema, 1);
+
+    const plan = planPackage(ctxFor(f));
+    assert.equal(plan.ok, true, plan.problems.join('; '));
+    const rels = new Set(plan.products.map((p) => p.rel));
+    assert.ok(rels.has('resources/plugins/index.json'), 'index.json 必须进 products');
+    assert.ok(rels.has('resources/plugins/settings.ts'), '共享 settings.ts 必须进 products');
+    assert.ok([...rels].some((r) => r.startsWith('resources/plugins/lib/')), 'lib/** 必须进 products');
+
+    // ★ 不断言"当前有几个插件"：清单里的**每一条**都必须被复制，且 sha 与入口字节一致。
+    for (const p of index.plugins) {
+      const buf = fs.readFileSync(path.join(root, ...p.entry.split('/')));
+      assert.equal(sha256buf(buf), p.sha256, `${p.id} 的 index sha256 必须等于入口字节`);
+      assert.ok(rels.has(p.entry), `${p.entry} 必须在 products 里`);
+    }
+
+    const man = JSON.parse(fs.readFileSync(path.join(root, 'resources', 'manifest.json'), 'utf8'));
+    assert.ok(man.files.some((x) => x.rel === 'resources/plugins/index.json'), 'manifest 必须列 index.json');
+    for (const p of index.plugins) {
+      assert.ok(man.files.some((x) => x.rel === p.entry), `manifest 必须列 ${p.entry}`);
+    }
+    assert.deepEqual(fs.readdirSync(path.join(root, 'resources', 'plugins', 'lib')).sort(), ['helper.ts', 'nested']);
+  });
+});
+
+test('★ C1b：allowlist 入口缺件 ⇒ 计划报错、exit 1、一个文件都不落', () => {
+  withFixture((f) => {
+    fs.rmSync(path.join(f.app, 'scripts', 'plugins', 'demo-plugin.ts'));
+    const plan = planPackage(ctxFor(f));
+    assert.equal(plan.ok, false);
+    assert.ok(plan.problems.some((p) => /entry 的源文件不在/.test(p)), plan.problems.join('; '));
+    assert.equal(build(f), 1);
+    assert.ok(outIsEmpty(f), '插件 allowlist 缺件时一个文件都不许落');
+  });
+});
+
 // ─────────────────────────────────────────────────────────── i：不碰别人的落点
 
 test('★ i：只写 --out 根，不碰 dist/install / dist/patch', () => {
@@ -668,7 +730,7 @@ test('icns：只从 .ico 的 DIB 生成有真源的尺寸（不放大到 512/102
 test('summarizePlan 不含 Buffer（--json 可序列化）', () => {
   withFixture((f) => {
     const plan = planPackage(loadContext({
-      platform: 'macos-arm64', buildDir: f.build, exe: f.exe, out: f.out, icon: f.icon, patch: f.patch,
+      platform: 'macos-arm64', buildDir: f.build, appDir: f.app, exe: f.exe, out: f.out, icon: f.icon, patch: f.patch,
       agfDir: f.agfDir, agerc: f.agerc, fonts: f.fonts, age: f.age, releaseDir: f.releaseDir,
       base: f.base, sign: false, external: false, probe: fakeProbe,
     }));

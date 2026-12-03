@@ -52,6 +52,9 @@ AmayuiCN-v<X.Y>-win64/
   resources/*.BIN                ← 汉化脚本（= patch.json 的 keys，release.mjs 已能产出）
   resources/*.AGF                ← 汉化 UI（= corpus/assets/ui-agf/*.AGF）
   resources/manifest.json        ← 清单：每条 {rel, sha256, size, 来源}（§5 的缺件判据）
+  resources/plugins/index.json   ← 随包插件清单（默认启用；**唯一**枚举面）
+  resources/plugins/<id>.ts      ← 插件入口 + settings.ts + lib/**（保持相对布局）
+  plugins/                       ← **用户**脚本目录（玩家自放；默认禁用；⛔ 不随包）
   安装说明.md  CHANGELOG.md
 ```
 
@@ -60,6 +63,18 @@ AmayuiCN-v<X.Y>-win64/
 `$1$SCINIT.BIN` / `MI040.AGF` 这类**根名**。⇒ 包内必须是 `resources/<name>.BIN|AGF`；
 放进 `resources/BIN/`、`resources/AGF/` 会让启动清单校验全绿、运行期读不到包内件而回落安装树 / ALF
 的日文原件（静默不生效）。`resources/age/AGE.EXE` 与 `resources/manifest.json` 保留子路径。
+
+★ **随包插件**（2026-12-03 父级裁决）：发行包**正常携带插件**。真源 = 仓库 `release/plugins.json`
+（allowlist，`entry` 相对 `apps/emulator-lift/`）；打包器把入口、共享 `settings.ts`、整个 `lib/**`
+复制成 `resources/plugins/**`，并生成 `resources/plugins/index.json`
+（`{schema:1,plugins:[{id,name?,entry,sha256}]}`；`sha256` = **入口字节**，模块图完整性仍由
+`resources/manifest.json` 逐文件覆盖）。插件文件全部作为 products 进 manifest。
+- ⛔ **随包插件不扫目录**：`resources/plugins/` 里未列入 index 的文件不会被装载；清单是唯一枚举面。
+- **用户脚本**放 `<distRoot>/plugins/*.ts|js|mts`（非递归）：默认禁用，只有 `amayui.json` 的
+  `plugins.user_enabled` 命中才装载；未启用时⛔ 不执行顶层代码。该目录不存在是正常。
+- 启停状态只在 `amayui.json` 的 `plugins.disabled` / `plugins.user_enabled`；只影响 **GUI target**
+  的自动装载，CLI target 仍只认显式 `--plugin`。
+- allowlist 缺件 / 坏 id / `entry` 越界 ⇒ `problems` + exit 1，**一个文件都不落**。
 
 * **玩家提供**：只有游戏安装目录（ALF / `SYS4INI.BIN` / 原版 `AGERC.DLL` / `AGE-EXTEND.TTF`）。⛔ 包里不复制游戏。
 * **必须随包**：#2 执行源 PE · #8 两份字体 · #12 八个 DLL · #11 翻译件。**不随包**：`*.pdb`（41 MB）、`*.map`（12 MB）、`*.lib`/`*.obj`/`*.ll`、`vcpkg_installed/`、`config.json` 以外的一切生成物。
@@ -124,6 +139,7 @@ AmayuiCN-v<X.Y>-macos-arm64/            ← 分发根（zip 解开后就是这�
 | `present` | `"window"` | 覆盖 `--present` 的缺省 headless |
 | `audio` | `{"mode":"sdl","sound":true}` | 覆盖缺省的 off / 静音 |
 | `font` | `{"face":"fonts/Amayui-CN_cnjp.ttf"}` | **主 face**（补 #8 的缺口） |
+| `plugins` | 空（全启用 / 全禁用） | `{"disabled":[…],"user_enabled":[…]}`；两个字符串数组，元素形状 `^[A-Za-z0-9._-]{1,64}$`。`disabled` = 随包插件稀疏禁用（缺省全启用），`user_enabled` = 用户脚本显式启用（缺省全禁用）；只影响 GUI 自动装载 |
 
 **`appdata` 两档（2026-12-02 裁决：发行版**必填**，⛔ 不支持 `install`）** —— `install`（不给 AppData、引擎自己回退写安装树）只留在 CLI/测试路径，**不进发行版**：
 

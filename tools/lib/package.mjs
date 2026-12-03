@@ -45,6 +45,8 @@ export const PRODUCT = 'AmayuiCN';
 /** 本地默认产物根（用户新口径；设计稿的 `dist/emulator/<ver>` 已被它覆盖） */
 export const DEFAULT_PACKAGE_OUT_DIR = path.join(REPO_ROOT, 'dist', 'release');
 export const DEFAULT_BUILD_DIR = path.join(REPO_ROOT, 'apps', 'emulator-lift', 'out');
+/** 插件 allowlist 里的 `entry` 相对**这个根**（`apps/emulator-lift/scripts/plugins/…`）。 */
+export const DEFAULT_APP_DIR = path.join(REPO_ROOT, 'apps', 'emulator-lift');
 export const DEFAULT_ICON = path.join(REPO_ROOT, 'apps', 'emulator-lift', 'assets', 'win', 'amayui.ico');
 export const DEFAULT_AGE = path.join(REPO_ROOT, 'corpus', 'assets', 'age', 'AGE.EXE__dumped.sectfix.EXE');
 
@@ -68,6 +70,11 @@ export const BIN_DEST = 'resources';
 export const AGF_DEST = 'resources';
 export const FONT_DEST = 'fonts';
 export const MANIFEST_DEST = 'resources/manifest.json';
+/** 随包插件：入口 + 共享 `settings.ts` + `lib/**` 都摊在 `resources/plugins/` 下。 */
+export const PLUGIN_DEST = 'resources/plugins';
+export const PLUGIN_INDEX_DEST = 'resources/plugins/index.json';
+const PLUGIN_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const PLUGIN_CONFIG_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
 
 /** 随包文本：真源在 `release/`，包内改名（不改现有补丁包的 `安装说明.md`） */
 export const PRODUCT_TEXTS = [
@@ -160,6 +167,7 @@ export function loadContext(opts = {}) {
     usageError,
     platform,
     buildDir: path.resolve(opts.buildDir ?? DEFAULT_BUILD_DIR),
+    appDir: path.resolve(opts.appDir ?? DEFAULT_APP_DIR),
     exeOverride: opts.exe ? path.resolve(opts.exe) : null,
     outDir: resolveOutDir(opts),
     iconPath: path.resolve(opts.icon ?? DEFAULT_ICON),
@@ -305,6 +313,171 @@ function readReleaseTexts(ctx) {
   return { texts, problems };
 }
 
+// ─────────────────────────────────────────────────────────── 随包插件（allowlist → resources/plugins）
+
+/**
+ * 读 `release/plugins.json`（发行 allowlist）并逐条校验：`id` / `entry` / 源文件缺件。
+ * ★ `entry` 是**仓库源路径**，相对 `ctx.appDir`（`apps/emulator-lift/`）；打包后映射到
+ *   `resources/plugins/<id>.<ext>`（保持 `settings.ts` / `lib/**` 的相对布局，入口 import 才成立）。
+ * ★ 缺件 / 坏 id / entry 越界 ⇒ `problems`（调用方 exit 1，**一个文件都不落**）。
+ * ⛔ 不读 `resources/plugins/` 目录：allowlist 是唯一枚举面。
+ */
+function readPluginAllowlist(ctx, problems) {
+  const file = path.join(ctx.releaseDir, 'plugins.json');
+  const rel = relToRepo(file);
+  if (!fs.existsSync(file)) {
+    problems.push(`插件 allowlist 不在：${rel}`);
+    return null;
+  }
+  let doc;
+  try {
+    doc = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch (err) {
+    problems.push(`${rel} 不是严格 JSON：${err.message}`);
+    return null;
+  }
+  if (doc === null || typeof doc !== 'object' || Array.isArray(doc)) {
+    problems.push(`${rel} 顶层必须是 JSON 对象（{…}）`);
+    return null;
+  }
+  if (doc.schema !== 1) problems.push(`${rel}：schema 必须是整数 1（收到 ${JSON.stringify(doc.schema)}）`);
+  if (!Array.isArray(doc.plugins)) {
+    problems.push(`${rel}：plugins 必须是数组（可以是空数组）`);
+    return null;
+  }
+  const allowedKeys = new Set(['id', 'name', 'entry']);
+  const entries = [];
+  const seen = new Set();
+  for (let i = 0; i < doc.plugins.length; i += 1) {
+    const item = doc.plugins[i];
+    const where = `${rel}：plugins[${i}]`;
+    if (item === null || typeof item !== 'object' || Array.isArray(item)) {
+      problems.push(`${where} 期望对象 {id,name?,entry}`);
+      continue;
+    }
+    for (const key of Object.keys(item)) {
+      if (key.startsWith('_') || allowedKeys.has(key)) continue;
+      problems.push(`${where}.${key} 未知字段（打包器对拼写硬错；运行期才忽略未知字段）`);
+    }
+    const id = item.id;
+    if (typeof id !== 'string' || !PLUGIN_ID_RE.test(id)) {
+      problems.push(`${where}.id 必须匹配 ^[A-Za-z0-9_-]{1,64}$（收到 ${JSON.stringify(id)}）`);
+      continue;
+    }
+    if (id === 'hud') {
+      problems.push(`${where}.id \`hud\` 是保留 id（不能随包）`);
+      continue;
+    }
+    if (seen.has(id)) {
+      problems.push(`${where}.id 重复：${id}`);
+      continue;
+    }
+    seen.add(id);
+    if (Object.hasOwn(item, 'name') && typeof item.name !== 'string') {
+      problems.push(`${where}.name 期望字符串`);
+    }
+    const entry = item.entry;
+    if (typeof entry !== 'string' || entry === '') {
+      problems.push(`${where}.entry 必须是非空字符串`);
+      continue;
+    }
+    if (entry.includes('\\')) {
+      problems.push(`${where}.entry 必须用 POSIX 分隔符（\`/\`），不许反斜杠：${entry}`);
+      continue;
+    }
+    if (path.posix.isAbsolute(entry) || /^[A-Za-z]:\//.test(entry)) {
+      problems.push(`${where}.entry 必须是相对路径（不许绝对 / 盘符）：${entry}`);
+      continue;
+    }
+    const sourcePrefix = 'scripts/plugins/';
+    if (!entry.startsWith(sourcePrefix)) {
+      problems.push(`${where}.entry 必须在 \`${sourcePrefix}\` 下：${entry}`);
+      continue;
+    }
+    const rest = entry.slice(sourcePrefix.length);
+    const ext = path.posix.extname(rest);
+    const stem = path.posix.basename(rest, ext);
+    if (rest.includes('/') || !['.ts', '.js', '.mts'].includes(ext) || stem !== id) {
+      problems.push(`${where}.entry 必须是 \`${sourcePrefix}<id>.ts|js|mts\`（stem == id，不递归）：${entry}`);
+      continue;
+    }
+    const src = path.join(ctx.appDir, ...entry.split('/'));
+    if (!fs.existsSync(src) || !fs.statSync(src).isFile()) {
+      problems.push(`${where}.entry 的源文件不在：${relToRepo(src)}`);
+      continue;
+    }
+    entries.push({ id, name: typeof item.name === 'string' ? item.name : '', entry, ext, src });
+  }
+  return { file, rel, entries };
+}
+
+/**
+ * 把 allowlist 的入口、共享 `settings.ts`、整个 `lib/**` 复制成 `resources/plugins/**` 的 products，
+ * 并生成 `resources/plugins/index.json`（`sha256` = 入口字节；模块图完整性由 manifest 覆盖）。
+ * ★ 全部作为 products 进 `resources/manifest.json`；`verifyManifest` 会逐条回读。
+ */
+function collectPluginProducts(ctx, allowlist, problems) {
+  if (!allowlist) return { products: [], entries: [] };
+  const byRel = new Map();
+  const add = (src, destRel) => {
+    if (byRel.has(destRel)) {
+      problems.push(`包内插件条目重名：${destRel}（${byRel.get(destRel).source} / ${relToRepo(src)}）`);
+      return;
+    }
+    const buf = fs.readFileSync(src);
+    byRel.set(destRel, { rel: destRel, buf, sha256: sha256buf(buf), source: sourceRel(src, destRel) });
+  };
+
+  const indexEntries = [];
+  for (const item of allowlist.entries) {
+    const destRel = `${PLUGIN_DEST}/${item.id}${item.ext}`;
+    add(item.src, destRel);
+    const rec = byRel.get(destRel);
+    if (!rec) continue;
+    indexEntries.push({
+      id: item.id,
+      ...(item.name ? { name: item.name } : {}),
+      entry: destRel,
+      sha256: rec.sha256,
+    });
+  }
+
+  // 共享 auto-dependency：入口 `import "./settings.ts"` 与 `import "./lib/…"` 必须成立。
+  const settingsSrc = path.join(ctx.appDir, 'scripts', 'plugins', 'settings.ts');
+  if (!fs.existsSync(settingsSrc) || !fs.statSync(settingsSrc).isFile()) {
+    problems.push(`插件共享 settings.ts 不在：${relToRepo(settingsSrc)}`);
+  } else {
+    add(settingsSrc, `${PLUGIN_DEST}/settings.ts`);
+  }
+  const libSrc = path.join(ctx.appDir, 'scripts', 'plugins', 'lib');
+  if (!fs.existsSync(libSrc) || !fs.statSync(libSrc).isDirectory()) {
+    problems.push(`插件共享 lib/ 目录不在：${relToRepo(libSrc)}`);
+  } else {
+    for (const rel of listTree(libSrc)) add(path.join(libSrc, ...rel.split('/')), `${PLUGIN_DEST}/lib/${rel}`);
+  }
+
+  const indexDoc = { schema: 1, plugins: indexEntries };
+  const indexBuf = Buffer.from(`${JSON.stringify(indexDoc, null, 2)}\n`, 'utf8');
+  if (byRel.has(PLUGIN_INDEX_DEST)) problems.push(`包内插件条目重名：${PLUGIN_INDEX_DEST}`);
+  else {
+    byRel.set(PLUGIN_INDEX_DEST, {
+      rel: PLUGIN_INDEX_DEST,
+      buf: indexBuf,
+      sha256: sha256buf(indexBuf),
+      source: sourceRel(allowlist.file, `${PLUGIN_INDEX_DEST}#allowlist`),
+    });
+  }
+
+  return { products: [...byRel.values()], entries: indexEntries };
+}
+
+/** `--describe` 的插件条数（走 allowlist 的**同一条校验**，取有效条目数；⛔ 不手写数字）。 */
+function pluginAllowlistCount(releaseDir) {
+  const problems = [];
+  const allowlist = readPluginAllowlist({ releaseDir, appDir: DEFAULT_APP_DIR }, problems);
+  return allowlist ? allowlist.entries.length : null;
+}
+
 /**
  * 校验随包 `amayui.json`：**镜像运行期严格载入器**
  * `apps/emulator-lift/src/aot/app_config_json.cpp:41-175`（P2-4，2026-12-03 复审）。
@@ -405,6 +578,34 @@ function checkAmayuiJson(text, productRels) {
         if (ignored(sub)) continue;
         if (sub !== 'face') problems.push(`${where(`font.${sub}`)} 未知键（载入器会硬错）`);
         else if (typeof v[sub] !== 'string') problems.push(`${where('font.face')} 期望字符串`);
+      }
+      continue;
+    }
+    if (key === 'plugins') {
+      // 镜像运行期严格载入器：只认 disabled / user_enabled；值必须是字符串数组，元素形状
+      // `^[A-Za-z0-9._-]{1,64}$`（`_` 前缀子键忽略）。
+      if (!isObject(v)) {
+        problems.push(`${where(key)} 期望对象 {"disabled":[…],"user_enabled":[…]}`);
+        continue;
+      }
+      for (const sub of Object.keys(v)) {
+        if (ignored(sub)) continue;
+        if (sub !== 'disabled' && sub !== 'user_enabled') {
+          problems.push(`${where(`plugins.${sub}`)} 未知键（载入器会硬错）`);
+          continue;
+        }
+        const arr = v[sub];
+        if (!Array.isArray(arr)) {
+          problems.push(`${where(`plugins.${sub}`)} 期望字符串数组`);
+          continue;
+        }
+        for (let i = 0; i < arr.length; i += 1) {
+          if (typeof arr[i] !== 'string' || !PLUGIN_CONFIG_ID_RE.test(arr[i])) {
+            problems.push(
+              `${where(`plugins.${sub}`)} 第 ${i} 项必须匹配 ^[A-Za-z0-9._-]{1,64}$（收到 ${JSON.stringify(arr[i])}）`,
+            );
+          }
+        }
       }
       continue;
     }
@@ -592,6 +793,13 @@ export function planPackage(ctx) {
       source: sourceRel(path.join(ctx.fontsDir, f.name), `corpus/assets/fonts/${f.name}`),
     });
   }
+  // ── 随包插件：allowlist → 入口 + settings.ts + lib/** + resources/plugins/index.json ──
+  //   ★ 全部作为 products 进 manifest（自动过 verifyManifest）；缺件 / 坏 id / entry 越界 ⇒
+  //     problems ⇒ exit 1，一个文件都不落。
+  const pluginAllowlist = readPluginAllowlist(ctx, problems);
+  const pluginProducts = collectPluginProducts(ctx, pluginAllowlist, problems);
+  products.push(...pluginProducts.products);
+
   const dup = products.map((p) => p.rel).filter((n, i, a) => a.indexOf(n) !== i);
   if (dup.length) problems.push(`包内条目重名：${[...new Set(dup)].join(', ')}`);
   if (changed.agerc) warnings.push(`AGERC.DLL 已算出但 **v1 不进包**（版本耦合，见 release-packaging.md §5）`);
@@ -725,6 +933,7 @@ export function planPackage(ctx) {
     outDir: ctx.outDir,
     versionDir: path.join(ctx.outDir, effectiveVersion ?? 'v0.0'),
     products,
+    plugins: pluginProducts.entries,
     texts,
     entries,
   };
@@ -1078,6 +1287,7 @@ export function summarizePlan(plan) {
     outDir: plan.outDir,
     versionDir: plan.versionDir,
     products: (plan.products ?? []).map((p) => ({ rel: p.rel, sha256: p.sha256, size: p.buf.length, source: p.source })),
+    plugins: (plan.plugins ?? []).map((p) => ({ id: p.id, name: p.name ?? '', entry: p.entry, sha256: p.sha256 })),
     texts: (plan.texts ?? []).map((t) => ({ dest: t.dest, source: t.source, sha256: t.sha256, size: t.buf.length })),
     entries: (plan.entries ?? []).map((e) => ({
       platform: e.platform,
@@ -1104,7 +1314,7 @@ export const DOMAIN = {
     'apps/emulator-lift/out/<GUI target>（只读：发行入口）· out/aot/lift_pin.h（只读：AGE.EXE 的 sha 锚）· out/<DLL>（只读：win 导入闭包）',
     'data/translations/patch.json + 基线（只读：BIN；逐支复核 resultSha）· corpus/assets/ui-agf/*.AGF（只读：AGF）',
     'corpus/assets/fonts/Amayui-CN_cnjp*.ttf · corpus/assets/age/AGE.EXE__dumped.sectfix.EXE（只读）',
-    'release/CHANGELOG.md · release/amayui.json · release/安装说明-模拟器.md（只读：随包文本 / 版本真源）',
+    'release/CHANGELOG.md · release/amayui.json · release/安装说明-模拟器.md（只读：随包文本 / 版本真源）· release/plugins.json（发行插件 allowlist）',
     'apps/emulator-lift/assets/win/amayui.ico（只读：图标；15 个条目全是 DIB，最大 256）',
     'dist/release/<ver>/<platform>/ 与 <ver>/<name>.zip（生成物；不入库）',
   ],
@@ -1132,11 +1342,12 @@ export const INVARIANTS = [
   { id: 12, text: 'v1 不 bundle AGERC.DLL / 游戏本体；VC 运行库不随包（只 warn）', enforcedBy: ['planPackage() 显式丢弃 AGERC', 'resolveWinDlls()'] },
   { id: 13, text: 'LSMinimumSystemVersion 固定 12.0；二进制实际 minos > 12.0 只 warn（提示用 CMAKE_OSX_DEPLOYMENT_TARGET=12.0 重建）', enforcedBy: ['LS_MINIMUM_SYSTEM_VERSION', 'probeMachO()', 'planPackage()'] },
   { id: 14, text: '.icns 从 .ico 的 DIB 生成：只写有真源的 256/128/64/32，⛔ 不放大到 512/1024', enforcedBy: ['buildIcns()'] },
+  { id: 15, text: '随包插件只认 release/plugins.json 的 allowlist；入口 + settings.ts + lib/** 作为 products 进 manifest，index.json 的 sha256 = 入口字节', enforcedBy: ['readPluginAllowlist() · collectPluginProducts()', 'tools/test/package.test.mjs'] },
 ];
 
 export function describe() {
   return {
-    file: '（无自有 JSON：只读 release/amayui.json 等产品文本；生成 resources/manifest.json）',
+    file: '（无自有 JSON：只读 release/amayui.json / release/plugins.json 等产品文本；生成 resources/manifest.json 与 resources/plugins/index.json）',
     purpose:
       '把 GUI 发行入口 + 同一批翻译件铺成 mac 非沙盒 .app / win zip，落 dist/release/<ver>/<platform>/ 与同名 zip；' +
       '包内资源由 patch.json + 基线、corpus 入库件、release/ 文本派生，⛔ 不读 dist/install、不构建。',
@@ -1144,23 +1355,24 @@ export function describe() {
     inputs: [
       'out/<GUI target>（mac: emulator-lift-gui；win: emulator-lift-gui.exe）· out/aot/lift_pin.h · out/<DLL>',
       'data/translations/patch.json + 基线 · corpus/assets/ui-agf/*.AGF · corpus/assets/fonts/Amayui-CN_cnjp*.ttf · corpus/assets/age/AGE.EXE__dumped.sectfix.EXE',
-      'release/CHANGELOG.md · release/amayui.json · release/安装说明-模拟器.md · apps/emulator-lift/assets/win/amayui.ico',
+      'release/CHANGELOG.md · release/amayui.json · release/安装说明-模拟器.md · release/plugins.json · apps/emulator-lift/scripts/plugins/{<entry>,settings.ts,lib/**} · apps/emulator-lift/assets/win/amayui.ico',
     ],
     outputs: [
       'dist/release/<ver>/<platform>/<AmayuiCN-<stem>-<platform>>/（分发根）',
       'dist/release/<ver>/<AmayuiCN-<stem>-<platform>>.zip',
       '包内 resources/manifest.json（派生；schema=1；files[].rel/sha256/size/source）',
+      '包内 resources/plugins/index.json（派生：{schema:1,plugins:[{id,name?,entry,sha256}]}）+ resources/plugins/**',
     ],
     layout: {
       macos: [
         'AmayuiCN.app/Contents/Info.plist',
         'AmayuiCN.app/Contents/MacOS/AGE-CN（0755）',
         'AmayuiCN.app/Contents/Resources/AppIcon.icns',
-        'amayui.json · fonts/ · resources/{age/AGE.EXE,*.BIN,*.AGF,manifest.json} · 安装说明.md · CHANGELOG.md',
+        'amayui.json · fonts/ · resources/{age/AGE.EXE,*.BIN,*.AGF,manifest.json,plugins/**} · 安装说明.md · CHANGELOG.md',
       ],
       win: [
         'AGE-CN.exe + 由 PE 导入闭包算出的 DLL',
-        'amayui.json · fonts/ · resources/{age/AGE.EXE,*.BIN,*.AGF,manifest.json} · 安装说明.md · CHANGELOG.md',
+        'amayui.json · fonts/ · resources/{age/AGE.EXE,*.BIN,*.AGF,manifest.json,plugins/**} · 安装说明.md · CHANGELOG.md',
       ],
     },
     manifest: {
@@ -1171,6 +1383,21 @@ export function describe() {
         'source = 仓库相对真源（⛔ 绝对路径 / 主机名 / 时间戳）',
         'BIN / AGF 摊平在 `resources/` 根（guest 根名 = 文件名；⛔ 不写 `resources/BIN|AGF` 子目录）',
         '不列 manifest.json 自己、不列 .app 内件；包含 BIN / AGF / resources/age/AGE.EXE / fonts/*.ttf；不包含 AGERC.DLL',
+      ],
+    },
+    plugins: {
+      allowlist: 'release/plugins.json（发行 allowlist；entry 相对 apps/emulator-lift/）',
+      count: pluginAllowlistCount(DEFAULT_RELEASE_DIR),
+      layout: [
+        'resources/plugins/index.json（派生；sha256 = 入口字节）',
+        'resources/plugins/<id>.ts|js|mts（入口）',
+        'resources/plugins/settings.ts + resources/plugins/lib/**（共享依赖；保持 lib/ 相对布局）',
+        '用户脚本 <distRoot>/plugins/*.ts|js|mts 不在包里（玩家自放；默认禁用，GUI 只在 user_enabled 时装）',
+      ],
+      rules: [
+        '随包插件 = index.json 清单（默认启用；⛔ 不扫 resources/plugins/ 目录）',
+        'allowlist 缺件 / 坏 id / entry 越界 ⇒ exit 1，一个文件都不落',
+        '全部插件文件作为 products 进 resources/manifest.json（自动过 verifyManifest）',
       ],
     },
     externalCommands: ['codesign', 'plutil', 'ditto', 'otool'],
@@ -1202,6 +1429,11 @@ export function describeText(d = describe()) {
     L.push(`### ${k}`);
     for (const x of rows) L.push(`* ${x}`);
   }
+  L.push('');
+  L.push('## 插件');
+  L.push(`插件清单 ${d.plugins.count ?? '（allowlist 不可读）'} 条（${d.plugins.allowlist}）`);
+  for (const x of d.plugins.layout) L.push(`* ${x}`);
+  for (const x of d.plugins.rules) L.push(`* ${x}`);
   L.push('');
   L.push('## manifest');
   L.push(`schema = ${d.manifest.schema}；字段：${d.manifest.fields.join(' · ')}`);

@@ -23,5 +23,10 @@
   },
   "font": {
     "face": "fonts/Amayui-CN_cnjp.ttf"
+  },
+  "plugins": {
+    "_readme": "插件开关：disabled=随包插件禁用表（缺省/空=全启用）；user_enabled=用户脚本显式启用表（缺省/空=全禁用，脚本放 <本文件目录>/plugins/*.ts|js|mts）。只影响 GUI 自动装载；CLI 仍只认 --plugin。",
+    "disabled": [],
+    "user_enabled": []
   }
 }

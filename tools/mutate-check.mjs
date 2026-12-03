@@ -5560,6 +5560,22 @@ const MUTATIONS = [
       '`settingsFor` 的 `on` 读点又嵌了一份字面缺省（去掉 `settingDefault`）⇒ schema default 与代码 fallback ' +
       '回到两份真源（页面 10 / 插件 5，静默）⇒ `field-switch/static-contract` 的带前缀禁令当场红',
   },
+  // ── 随包插件清单（C1b，2026-12-03 / REQ-01M8S9QVY22RKC7A1XG9GBW7TZ）──────────────
+  //   ★ 代表这一类错：`plugins.disabled` **不再生效**（稀疏禁用表被无视）⇒ 玩家在配置界面关掉的
+  //     随包插件照装。它是**静默**的：能启动、能跑，只是"我明明关了它"。
+  //   ★ 判据 = `plugin-index/enabled/...` 的"禁一项 ⇒ 只剩 alpha"；全启用 / 未知 id 不受影响。
+  {
+    file: 'apps/emulator-lift/src/plugin/plugin_index.cpp',
+    from: '        excluded.push_back(id);',
+    to: '        // [变异] 无视 disabled：不把禁用 id 加进排除表\n        (void)id;',
+    guard: 'ctest:plugin-index',
+    ctest: 'plugin-index',
+    buildDir: 'apps/emulator-lift/out',
+    buildTarget: 'lift-plugin-index',
+    what:
+      '`enabledBundledEntries` 不再把 `plugins.disabled` 命中的 id 加进排除表（无视禁用）⇒ ' +
+      '`plugin-index` 的"稀疏禁用：禁 beta ⇒ 只剩 alpha"当场红（实际仍是 alpha,beta）',
+  },
 ];
 
 let mutationRunSeq = 0;

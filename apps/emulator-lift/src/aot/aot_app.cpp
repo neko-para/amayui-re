@@ -27,6 +27,7 @@
 #include "aot/app_paths.h"
 #include "aot/aot_host.h"
 #include "plugin/plugin_host.h"      // C2a：QJS 插件（--plugin，可重复；一个 context + N 个自注册 module）
+#include "plugin/plugin_index.h"     // 随包清单 / 用户脚本目录 / plugins.disabled 的纯决策（GUI 自动装载）
 #include "plugin/plugin_search.h"    // S1：`--plugin <id|path>` 的**纯**解析器（id 只查两个白名单根）
 #include "runtime/bundle_manifest.h"  // 发行 bundle 清单（`<bundle>/manifest.json`）缺件硬错
 #include "runtime/capability.h"      // ★ 能力面（`caps=` 的**唯一真源**：与 hello 同一张表）
@@ -1055,6 +1056,20 @@ int runApp(int argc, char** argv, const AppOptions& options) {
         }
     }
 
+    // ★ C1b：**插件 catalog 可以在 preflight 之前读**（C2 要在配置界面里列出随包清单 / 用户脚本）。
+    //   这里只读 / 解析 / 核 sha；`app_config` 的启停过滤与用户目录拼路径留到 preflight 之后
+    //   （`collectPluginPaths`），保证"界面里改的开关同一次启动生效"。
+    //   ★ CLI target（`gui_target == false`）⛔ 不读清单、不扫目录（行为逐字不变）。
+    lift::plugin::PluginCatalog plugin_catalog;
+    if (gui_target) {
+        plugin_catalog = lift::plugin::loadPluginCatalog(dist_root);
+        if (plugin_catalog.failed()) {
+            std::fprintf(stderr, "emulator-lift-gui: 插件清单不可用（exit 2）：%s\n",
+                         lift::plugin::formatPluginIndexError(plugin_catalog.error).c_str());
+            return 2;
+        }
+    }
+
     // ---- env 层（只有 game_dir / exe 有 env；⛔ 不覆盖 CLI 显式值）----
     bool game_dir_env_set = false;
     if (!game_dir_set) {
@@ -1316,6 +1331,58 @@ int runApp(int argc, char** argv, const AppOptions& options) {
     }
     // ★ 跨 spec 去重 = **装载器**的事（`PluginHost::initFromFiles` 按 canonical realpath warn + skip）。
     //   ⛔ 不在 CLI 面 exit 2：用户显式重复同一份是"无操作"，不是启动错误。
+
+    // =====================================================================================
+    // ★ C1b：**GUI target 的自动装载**（父级裁决 2026-12-03）
+    //
+    //   来源与顺序：CLI 显式（上面已解析）→ 随包清单（默认启用，`plugins.disabled` 稀疏禁用）
+    //   → 用户脚本（`<distRoot>/plugins/*.ts|js|mts`，默认禁用，只有 `plugins.user_enabled` 命中才装）。
+    //   去重 = `initFromFiles` 按 canonical realpath（上面那条注释）。
+    //
+    //   · 随包清单 = `<distRoot>/resources/plugins/index.json`（**唯一**枚举面；⛔ 不扫
+    //     `resources/plugins/` 目录 —— 未列出的文件不会被执行）。
+    //   · 用户脚本只**列名**、不执行；`<distRoot>/plugins/` 不存在是正常（开发机 / 没放脚本）。
+    //   · 失败面：`resources/manifest.json` 在场 ⇒ 包必须完整；index 缺失 / 坏 / 缺件 / sha 不符
+    //     ⇒ `fprintf` + exit 2（⛔ 不静默降级）。manifest 与 index 都缺 ⇒ 开发构建，一行说明、跳过。
+    //   · **CLI target（`gui_target == false`）一个字节都不跑**：不读清单、不扫目录、行为逐字不变。
+    //   · 顺序位置：CLI `plugin_paths` 解析完成之后、`PluginHost` 创建之前；preflight 已在这一段之前
+    //     （C2 把界面改动写回 `app_config` 后，本段读到的就是**同一次启动**生效的状态）。
+    // =====================================================================================
+    if (gui_target) {
+        const bool dev_build = plugin_catalog.devBuild();
+        if (dev_build) {
+            // 开发构建（`out/` 下没有 resources/）：**随包**来源不自动装载；显式 `--plugin` 行为不变。
+            //   ★ 用户脚本来源与清单无关 ⇒ 仍走下面的 `collectPluginPaths`（设计 §1）。
+            std::fprintf(stderr, "emulator-lift-gui: [plugin] %s\n", plugin_catalog.note.c_str());
+            std::fflush(stderr);
+        }
+        if (dev_build || plugin_catalog.ok()) {
+            for (const std::string& warning : plugin_catalog.warnings) {
+                std::fprintf(stderr, "emulator-lift-gui: [plugin] 清单：%s\n", warning.c_str());
+            }
+            // ★ 过滤 + 拼路径（preflight 之后 ⇒ 读到的是**同一次启动**的 plugins.disabled /
+            //   plugins.user_enabled；CLI 显式项已在 `plugin_paths` 里、排在最前）。
+            const lift::plugin::PluginPathPlan plugin_plan = lift::plugin::collectPluginPaths(
+                plugin_catalog, dist_root, app_config.plugins_disabled,
+                app_config.plugins_user_enabled);
+            for (const std::string& warning : plugin_plan.warnings) {
+                std::fprintf(stderr, "emulator-lift-gui: [plugin] %s\n", warning.c_str());
+            }
+            for (const std::string& path : plugin_plan.paths) plugin_paths.push_back(path);
+
+            // 一次性 readout（缺省档也不吵）：只在真的自动装了东西时打一行。
+            if (!plugin_plan.bundle_ids.empty() || !plugin_plan.paths.empty()) {
+                std::fprintf(stderr,
+                             "emulator-lift-gui: [plugin] 自动装载：随包 %zu / 用户 %zu"
+                             "（disabled %zu / user_enabled %zu）\n",
+                             plugin_plan.bundle_ids.size(),
+                             plugin_plan.paths.size() - plugin_plan.bundle_ids.size(),
+                             app_config.plugins_disabled.size(),
+                             app_config.plugins_user_enabled.size());
+                std::fflush(stderr);
+            }
+        }
+    }
 
     // ---- `--sound`：**接受**（⛔ 不 exit 2、⛔ 不改档位），默认档**一个字都不打** ----
     //   ★ 解释性文字（档位 / 读数在哪看 / WAV 口径 / 跟踪单号）只在 `--help`（`kAotSoundHelp`，
@@ -1764,6 +1831,11 @@ int runApp(int argc, char** argv, const AppOptions& options) {
         }
         // ★ ④ 装载（**一个 context**：内置 settings 先求值，再按 CLI 顺序求值 entry）。
         //   任一失败 ⇒ 整体 exit 2（⛔ 不降级成"装了 N-1 个"）。
+        //   ★ 发行布局的 builtin `settings` 在 `<distRoot>/resources/plugins/settings.ts`（GUI target
+        //     显式给根；候选顺序 = 显式根 → 旧 `<exeDir>/scripts/plugins` → `LIFT_PLUGIN_DIR`）。
+        if (gui_target) {
+            plugin_host->setPluginRoot(joinHostPath(joinHostPath(dist_root, "resources"), "plugins"));
+        }
         std::string plugin_err;
         if (!plugin_host->initFromFiles(plugin_paths, plugin_params, host.uiHostOps(), &plugin_err,
                                         exeDirOf(args.empty() ? std::string() : args[0]))) {

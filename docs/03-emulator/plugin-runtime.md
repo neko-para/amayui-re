@@ -1702,6 +1702,30 @@ int global `0xb1b6` → `|0x10` → 写回（`BATTLE_HELP_GLOBAL_ID` / `BATTLE_H
 - **布局**：业务插件在根（`adv-jp-hover.ts` / `field-point-visible.ts`）；基建 `settings.ts`；
   纯库在 `lib/`（`boot-to-title` / `save` / `gates` / `scene/TITLE.ts`）；路由在 `routes/`
   （`load-save` / `quit-at-title` / `scenario-*`）。`--plugin` id 同时查根与 `routes/`，歧义 ⇒ exit 2。
+- **GUI 自动装载 vs CLI `--plugin`（C1b，2026-12-03）**：两者是**同一个** `PluginHost` / 一个 QJS
+  context 的两条来源，⛔ 不是两套运行时。
+  · **CLI target**（`emulator-lift-aot`）：仍然**只**认显式 `--plugin <id|path>`；⛔ 不读
+    `resources/plugins/index.json`、⛔ 不扫 `<distRoot>/plugins/` —— 行为逐字不变。
+  · **GUI target**（发行入口）：在 CLI 显式项之后追加两个来源 ——
+    ① **随包**：`<distRoot>/resources/plugins/index.json` 清单（**默认启用**；`amayui.json` 的
+    `plugins.disabled` 是稀疏禁用表；清单之外的 `resources/plugins/` 文件⛔ 不会被装载）；
+    ② **用户**：`<distRoot>/plugins/*.ts|js|mts`（非递归，默认**禁用**；只有
+    `plugins.user_enabled` 命中才装载，未启用时⛔ 不执行顶层代码）。
+    顺序 = CLI 显式 → 随包 → 用户；去重仍由 `PluginHost::initFromFiles` 按 canonical realpath。
+  · **builtin `settings` 的路径**（C1b 硬点）：GUI target 在 `initFromFiles` 之前调
+    `PluginHost::setPluginRoot(<distRoot>/resources/plugins)`；候选顺序 = 显式根 →
+    旧 `<exeDir>/scripts/plugins` → 编译期 `LIFT_PLUGIN_DIR`（开发回退）。⛔ 不靠打包往
+    `.app/Contents/MacOS` 里塞第二份 `settings.ts`（mac 的 exeDir 在 bundle 内）。
+  · **catalog 与过滤分两段**（给 C2 用）：`loadPluginCatalog(dist_root)` 只读 index + parse +
+    resolve（可在 preflight **之前**调用）；`collectPluginPaths(catalog, dist_root, disabled,
+    user_enabled)` 在 preflight **之后**做过滤 / 拼路径。`scanUserPlugins` 可单独调用，
+    `discovered` 只收 stem 满足 `^[A-Za-z0-9._-]{1,64}$` 的文件（同 stem 只留一个）。
+    ★ **开发构建**（`index` + `manifest` 都不在）只关掉**随包**来源；用户目录 + `user_enabled`
+    仍由 `collectPluginPaths` 扫描并装载（两个来源独立，设计 §1）。
+  · 失败面：`resources/manifest.json` 在场但 index 缺失 / 坏 / 缺件 / 入口 sha 不符 ⇒ **exit 2**；
+    两者都不在 ⇒ 开发构建，一行说明、不自动装载。用户目录不存在 = 正常（开发机 / 没放脚本）。
+  · 启停只影响 GUI 自动装载：CLI 的 `--plugin` **显式优先**（即便它指向被 `plugins.disabled`
+    点名的随包项，也照装）。
 
 ## §5 迁移切片 C0–C5
 
@@ -2081,8 +2105,8 @@ callback 链的可读性（进 `ctx.log`/设计文档）。
   ★ **2026-11-25 定位**：`--plugin-param` 是**夹具 / 诊断口**（形状错误仍 exit 2）；内建插件的具体参数
   走 `<--appdata>/plugin-config.json` 的 `ctx.config`（§4.5），优先级 **config > params > 默认**。
   ⇒ 同一条命令面下，改参数不需要重拼命令行；`--plugin-param` 只在没有 appdata / 做单点诊断时用。
-  ★ **未决**：发行打包（R10）；`--plugin hud` 在 headless 只是"允许跑"，不产生
-  任何 HUD（D-C2-5 的 warning 一次）。
+  ★ **C1b（2026-12-03）已补上发行侧**：随包清单 + GUI 自动装载（见 §4.18 最后一条）；
+  `--plugin hud` 在 headless 只是"允许跑"，不产生任何 HUD（D-C2-5 的 warning 一次）。
 - **影响面**：一个 loader 查三个可选全局；`quickjs.h` 仍只在 `script_quickjs.cpp`（编译约束，不是安全）；
   `src/plugin` 适配器。
 - **删除**：`--ui-control`/“功能 JS vs 驱动 JS 两套上下文/权限”的裁决项（用户明确否掉安全拆分）。

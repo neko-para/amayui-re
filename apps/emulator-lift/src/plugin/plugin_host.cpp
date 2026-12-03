@@ -97,14 +97,19 @@ bool hostPathWithinRoot(const std::string& path, const std::string& root) {
     return p[r.size()] == '/';
 }
 
-// 内置 `settings` module：`LIFT_PLUGIN_DIR/settings.ts`（开发）或 `<exeDir>/scripts/plugins/settings.ts`
-// （发行）。找不到 ⇒ 空串（调用方**整体失败**，⛔ 不静默跳过自动依赖）。
-std::string findBuiltinSettingsPath(const std::string& exe_dir) {
+// 内置 `settings` module：显式根（发行 `resources/plugins`）→ `<exeDir>/scripts/plugins`（旧发行）→
+// `LIFT_PLUGIN_DIR`（开发回退）。找不到 ⇒ 空串（调用方**整体失败**，⛔ 不静默跳过自动依赖）。
+std::string findBuiltinSettingsPath(const std::string& plugin_root, const std::string& exe_dir) {
     std::vector<std::string> candidates;
+    if (!plugin_root.empty()) {
+        std::string root = plugin_root;
+        while (!root.empty() && (root.back() == '/' || root.back() == '\\')) root.pop_back();
+        if (!root.empty()) candidates.push_back(root + "/settings.ts");
+    }
+    if (!exe_dir.empty()) candidates.push_back(exe_dir + "/scripts/plugins/settings.ts");
 #ifdef LIFT_PLUGIN_DIR
     candidates.push_back(std::string(LIFT_PLUGIN_DIR) + "/settings.ts");
 #endif
-    if (!exe_dir.empty()) candidates.push_back(exe_dir + "/scripts/plugins/settings.ts");
     std::error_code ec;
     for (const std::string& candidate : candidates) {
         if (!std::filesystem::is_regular_file(pathFromUtf8(candidate), ec)) continue;
@@ -354,6 +359,8 @@ void emitCallbackDiag(const lift::plugin::CallbackDiag& d, const char* raw_name,
 
 PluginHost::PluginHost() : executor_(queue_) {}
 
+void PluginHost::setPluginRoot(const std::string& root) { plugin_root_override_ = root; }
+
 // `unique_ptr<GuestEngineRead>` 的析构要完整类型 ⇒ 定义放这里（见头注）。
 PluginHost::~PluginHost() {
     // ★ 卸载 = Run 收口的一条路径 ⇒ 先撤本 owner 的 hook（未还原的写按 CAS 结算）。
@@ -369,17 +376,17 @@ bool PluginHost::initFromFiles(const std::vector<std::string>& paths, const Para
     host_ops_ = host_ops;
 
     // ---- ① 内置 `settings` module（最先求值；插件 `import "./settings.ts"` 时 JS 去重）----
-    const std::string settings_path = findBuiltinSettingsPath(exe_dir);
+    const std::string settings_path = findBuiltinSettingsPath(plugin_root_override_, exe_dir);
     if (settings_path.empty()) {
         if (err != nullptr) {
-            *err = "找不到内置 settings module（查 LIFT_PLUGIN_DIR/settings.ts 与 "
-                   "<exeDir>/scripts/plugins/settings.ts）";
+            *err = "找不到内置 settings module（候选：<distRoot>/resources/plugins/settings.ts、"
+                   "<exeDir>/scripts/plugins/settings.ts、LIFT_PLUGIN_DIR/settings.ts）";
         }
         return false;
     }
     std::vector<lift::ui::PluginSource> sources;
-    // ★ 2026-11-28（插件布局 v2）：**plugin 根** = 内置 settings 所在目录
-    //   （`LIFT_PLUGIN_DIR` 或 `<exeDir>/scripts/plugins`）。QJS 相对 import 的允许边界 = 这个根
+    // ★ 2026-11-28（插件布局 v2）：**plugin 根** = 内置 settings 所在目录（显式 `resources/plugins` /
+    //   `<exeDir>/scripts/plugins` / `LIFT_PLUGIN_DIR`）。QJS 相对 import 的允许边界 = 这个根
     //   ⇒ `routes/` 里的路由入口可以 `import "../lib/…"`；越出根本仍被拒。
     const std::string plugin_root = hostDirName(settings_path);
     {
@@ -447,7 +454,7 @@ bool PluginHost::initFromSource(const std::string& source, const std::string& or
                                 std::string* err) {
     params_ = params;
     host_ops_ = host_ops;
-    const std::string settings_path = findBuiltinSettingsPath({});
+    const std::string settings_path = findBuiltinSettingsPath(plugin_root_override_, {});
     if (settings_path.empty()) {
         if (err != nullptr) {
             *err = "找不到内置 settings module（查 LIFT_PLUGIN_DIR/settings.ts）";

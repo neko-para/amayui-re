@@ -91,6 +91,8 @@ int main(int argc, char** argv) {
         cfg.audio_mode = "sdl";
         cfg.has_sound = true;
         cfg.sound = true;
+        cfg.plugins_disabled = {"field-point-visible"};
+        cfg.plugins_user_enabled = {"my-plugin", "foo.bar"};
 
         std::string text;
         LIFT_CHECK(lift::aot::serializeAppConfigJsonText(cfg, &text));
@@ -107,12 +109,56 @@ int main(int argc, char** argv) {
         LIFT_CHECK(parsed.has_present && parsed.present == "window");
         LIFT_CHECK(parsed.has_audio && parsed.audio_mode == "sdl");
         LIFT_CHECK(parsed.has_sound && parsed.sound);
+        // 插件开关：非空表往返；空表**不写键**（模板干净）。
+        LIFT_CHECK(parsed.plugins_disabled == std::vector<std::string>{"field-point-visible"});
+        LIFT_CHECK(parsed.plugins_user_enabled ==
+                   std::vector<std::string>({"my-plugin", "foo.bar"}));
+        {
+            lift::aot::AppConfig empty;
+            std::string empty_text;
+            LIFT_CHECK(lift::aot::serializeAppConfigJsonText(empty, &empty_text));
+            LIFT_CHECK(empty_text.find("\"plugins\"") == std::string::npos);
+        }
 
         LIFT_CHECK(lift::aot::relativeToDistRootIfInside("/dist/root/", "/dist/root/AppData") ==
                    "AppData");
         // ⛔ 不断言当前平台的路径分隔符：期望值也走同一个 `lexicalHostPath`。
         LIFT_CHECK(lift::aot::relativeToDistRootIfInside("/dist/root", "/home/me/Saves") ==
                    lift::aot::lexicalHostPath("/home/me/Saves"));
+    }
+
+    // ---- `plugins` 严格 schema：坏元素 / 未知子键各一条硬错（键要能落到一行给人看）----
+    g_current_case = "plugins-strict-schema";
+    {
+        const auto parse = [](const std::string& text, lift::aot::AppConfig* out,
+                              lift::aot::AppError* err) {
+            return lift::aot::parseAppConfigJsonText(text, "plugins.json", out, err);
+        };
+        lift::aot::AppConfig cfg;
+        lift::aot::AppError err;
+        LIFT_CHECK(!parse(R"({"schema":1,"plugins":{"disabled":["bad id"]}})", &cfg, &err));
+        LIFT_CHECK(!err.empty());
+        LIFT_CHECK(err.key == "plugins.disabled");
+        LIFT_CHECK(err.message.find("^[A-Za-z0-9._-]{1,64}$") != std::string::npos);
+
+        err = lift::aot::AppError{};
+        LIFT_CHECK(!parse(R"({"schema":1,"plugins":{"oops":[]}})", &cfg, &err));
+        LIFT_CHECK(!err.empty());
+        LIFT_CHECK(err.key == "plugins.oops");
+
+        err = lift::aot::AppError{};
+        LIFT_CHECK(!parse(R"({"schema":1,"plugins":{"user_enabled":"my-plugin"}})", &cfg, &err));
+        LIFT_CHECK(!err.empty());
+        LIFT_CHECK(err.key == "plugins.user_enabled");
+
+        // 合法（空表 / `_readme` 子键）⇒ 通过；重复元素去重。
+        err = lift::aot::AppError{};
+        LIFT_CHECK(parse(
+            R"({"schema":1,"plugins":{"_readme":"说明","disabled":[],"user_enabled":["a","a"]}})",
+            &cfg, &err));
+        LIFT_CHECK(err.empty());
+        LIFT_CHECK(cfg.plugins_disabled.empty());
+        LIFT_CHECK(cfg.plugins_user_enabled == std::vector<std::string>{"a"});
     }
 
     const fs::path exe_src = fs::path(argv[1]);

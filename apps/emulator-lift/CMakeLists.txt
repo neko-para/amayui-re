@@ -3820,7 +3820,12 @@ target_sources(emulator-lift-runtime PRIVATE
     #   白名单根 + 它们的 `routes/`）。⛔ 不查 `lib/`、⛔ 不递归其它子目录：id 只认"入口在
     #   `scripts/plugins/` 根或 `scripts/plugins/routes/`"的文件。
     #   纯函数（roots 由调用方注入）⇒ pure CTest `plugin-resolve` 直接判，不需要 exe / GPU。
-    src/plugin/plugin_search.cpp)
+    src/plugin/plugin_search.cpp
+    # ★ C1b（2026-12-03）：随包插件清单 `resources/plugins/index.json` 的**纯**解析 / 路径解析 /
+    #   sha 校验 / `plugins.disabled` 过滤 / 用户目录列名。头 nlohmann-free，本 TU 是第三个
+    #   include `<nlohmann/json.hpp>` 的插件 TU（runtime 已链 nlohmann）；⛔ 不执行脚本。
+    #   pure CTest `plugin-index` 直接驱动（只碰宿主临时目录）。
+    src/plugin/plugin_index.cpp)
 
 # ★ S1：`--plugin <id>` 的**开发根**（编译期注入源码树，与 `LIFT_UI_SCRIPT_DIR` 同形）。
 #   id 查 `<exeDir>/scripts/plugins/<id>.js|.ts|.mts` 与 `<本目录>/<id>...`（发行 / 开发），
@@ -3854,6 +3859,16 @@ if(LIFT_BUILD_TESTS)
     add_executable(lift-plugin-resolve tests/plugin_resolve.cpp)
     target_link_libraries(lift-plugin-resolve PRIVATE emulator-lift-runtime)
     add_test(NAME plugin-resolve COMMAND lift-plugin-resolve)
+
+    # ---- `plugin-index`：随包清单 / 用户目录 / `plugins.disabled` 的**纯决策**（C1b，pure）--------
+    # ★ 判据（详 `tests/plugin_index.cpp` 文件头）：合法 / 空清单 · 坏 schema · 重复 id · `hud` ·
+    #   entry 越界（`..` / 绝对 / 反斜杠 / 不在 `resources/plugins/`）· 缺件 · sha 不符 ·
+    #   **未列出的文件不出现**（清单是唯一枚举面）· `enabledBundledEntries`（全启用 / 禁一项 /
+    #   未知 id / 重复）· 用户目录只列允许扩展名且不递归。
+    # ★ 只碰 `temp_directory_path()` 下的注入目录，零 exe / GPU / 资产 ⇒ 顶层注册 = pure 档。
+    add_executable(lift-plugin-index tests/plugin_index.cpp)
+    target_link_libraries(lift-plugin-index PRIVATE emulator-lift-runtime)
+    add_test(NAME plugin-index COMMAND lift-plugin-index)
 
     # ---- `plugin-appdata`：`ctx.appdata.stat` 的**只读 / appdata-only** 判据（pure）----------
     # ★ 判据（详 `tests/plugin_appdata.cpp` 文件头）：文件 / 目录 / 缺失 / `..` / 绝对路径 / NUL /

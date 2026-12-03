@@ -45,6 +45,7 @@ const HELP = `tools/package.mjs —— 发行打包：mac 非沙盒 .app / win z
 
 公共选项
   --build-dir <目录>   构建树（缺省 apps/emulator-lift/out；只读）
+  --app-dir <目录>     插件 allowlist 的 entry 源根（缺省 apps/emulator-lift；只读）
   --exe <路径>         显式发行入口（覆盖 GUI target 发现；指向 CLI target 时打响亮 warn）
                        ⛔ 默认**绝不**回退 CLI target
   --out <目录>         产物根（缺省 ${path.relative(REPO_ROOT, DEFAULT_PACKAGE_OUT_DIR).split(path.sep).join('/')}；只换根，版本/平台子目录规则不变）
@@ -69,6 +70,7 @@ function parseArgs(argv) {
     json: false,
     platform: null,
     buildDir: null,
+    appDir: null,
     exe: null,
     out: null,
     version: null,
@@ -88,6 +90,7 @@ function parseArgs(argv) {
   const takesValue = new Map([
     ['platform', 'platform'],
     ['build-dir', 'buildDir'],
+    ['app-dir', 'appDir'],
     ['exe', 'exe'],
     ['out', 'out'],
     ['version', 'version'],
@@ -144,7 +147,9 @@ function formatPlan(plan) {
   const bins = plan.products.filter((p) => /^resources\/[^/]+\.BIN$/i.test(p.rel)).length;
   const agfs = plan.products.filter((p) => /^resources\/[^/]+\.AGF$/i.test(p.rel)).length;
   const fonts = plan.products.filter((p) => p.rel.startsWith('fonts/')).length;
-  L.push(`包内条目   ${plan.products.length}（BIN ${bins} · AGF ${agfs} · 字体 ${fonts} · AGE ${plan.products.some((p) => p.rel === 'resources/age/AGE.EXE') ? 1 : 0}）`);
+  const pluginFiles = plan.products.filter((p) => p.rel.startsWith('resources/plugins/')).length;
+  L.push(`包内条目   ${plan.products.length}（BIN ${bins} · AGF ${agfs} · 字体 ${fonts} · AGE ${plan.products.some((p) => p.rel === 'resources/age/AGE.EXE') ? 1 : 0} · 插件文件 ${pluginFiles}）`);
+  L.push(`插件清单   ${plan.plugins?.length ?? 0} 条（resources/plugins/index.json；随包默认启用）`);
   L.push('           （AGERC.DLL 显式不进包）');
   for (const e of plan.entries) {
     L.push('');
@@ -191,6 +196,7 @@ function contextOf(args, inject) {
   return loadContext({
     platform: args.platform ?? undefined,
     buildDir: args.buildDir ?? undefined,
+    appDir: args.appDir ?? undefined,
     exe: args.exe ?? undefined,
     out: args.out ?? undefined,
     icon: args.icon ?? undefined,
