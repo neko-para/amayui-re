@@ -14,6 +14,8 @@
 
 两者共用 `collectChanged()`（BIN 逐支复核 `resultSha`）与 `distributionFonts()`；
 ⛔ 不存在第二份"包内文件清单"，`resources/manifest.json` 是**派生**的。
+zip 的读写由 `adm-zip` 承担（`tools/lib/zip.mjs` 只固定 mtime / version-made-by / external attrs / 条目序）；
+⛔ 不要再手写 central directory / local header —— 那是规范细节，不是本仓要维护的东西。
 
 ## 2. 落点（本地默认）
 
