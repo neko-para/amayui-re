@@ -8,6 +8,11 @@
 //   ④ `--no-ui --bogus` ⇒ exit 2 + `未知参数：--bogus`（GUI 没有另抄一份解析器）。
 //   ⑤ 有效 game_dir + `--no-ui --present headless --exe <不存在>` ⇒ **不因配置红**（exit 2 且
 //      stderr 不含配置文件 / 游戏目录 / 主字体错误）；`--no-ui` 下**不写** `amayui.json`。
+//   ⑥ C2 `plugin-ui-model`（纯段）：下一项 / 启停表不串表 + 幂等 / 坏 id 拒绝 / 去重 /
+//      摘要 / 设置 / 逐项 / 没有插件 四个对话框 spec 的按钮语义与正文关键字段。
+//   ⑦ C2 子进程：坏 index ⇒ exit 2（点名 index.json / schema，且在 ensureAppData 之前）；
+//      合法 index 缺入口 ⇒ exit 2 点名路径；index/manifest 都不在 ⇒ 不因插件红；
+//      `--no-ui` 前后 `amayui.json` 全文一致（一个字节都不写）。
 // ★ 子进程 = **复制到临时目录的 GUI exe**（distRoot = temp ⇒ appdata 缺省落在 temp、
 //   ⛔ 不往 `out/` 写 `amayui.json` / AppData）；cwd 也钉在 temp。
 // ★ 环境 `SDL_VIDEODRIVER=dummy`（CTest 属性）：case ⑤ 在没有 GPU 的机器上也能确定地走到
@@ -18,11 +23,13 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
 
 #include "aot/app_config.h"
 #include "aot/app_paths.h"
+#include "aot/app_plugin.h"
 #include "check.h"
 #include "support/subprocess.h"
 
@@ -57,6 +64,55 @@ void clearInheritedOverrides() {
 void writeText(const fs::path& path, const std::string& text) {
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
     out.write(text.data(), static_cast<std::streamsize>(text.size()));
+}
+
+std::string readText(const fs::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+// C2 的子进程用例各自要一棵干净的 distRoot（复制 GUI exe 进去；⛔ 不往 `out/` 写环境件）。
+fs::path makeDistRoot(const fs::path& exe_src, const std::string& tag) {
+    std::error_code ec;
+    const fs::path root = fs::temp_directory_path(ec) /
+                          ("lift-gui-plugin-" + tag + "-" +
+                           std::to_string(lift_test::processId()));
+    fs::remove_all(root, ec);
+    fs::create_directories(root, ec);
+    const fs::path exe = root / "emulator-lift-gui";
+    fs::copy_file(exe_src, exe, fs::copy_options::overwrite_existing, ec);
+    fs::permissions(exe, fs::status(exe_src, ec).permissions(), ec);
+    return root;
+}
+
+bool hasButton(const lift::aot::AppDialog& dialog, int id, const char* label, bool return_default,
+               bool escape_default) {
+    for (const lift::aot::AppDialogButton& button : dialog.buttons) {
+        if (button.id != id) continue;
+        return button.label == label && button.return_default == return_default &&
+               button.escape_default == escape_default;
+    }
+    return false;
+}
+
+// 对话框 spec 的公共不变式（1 或 3 个按钮；id 唯一；Return/Esc 各至多一个；1 按钮时同时是两者）。
+void checkDialogInvariants(const lift::aot::AppDialog& dialog) {
+    LIFT_CHECK(dialog.buttons.size() == 1 || dialog.buttons.size() == 3);
+    std::vector<int> ids;
+    int return_defaults = 0;
+    int escape_defaults = 0;
+    for (const lift::aot::AppDialogButton& button : dialog.buttons) {
+        for (const int id : ids) LIFT_CHECK(id != button.id);
+        ids.push_back(button.id);
+        LIFT_CHECK(button.id >= 0 && button.id <= 2);
+        if (button.return_default) ++return_defaults;
+        if (button.escape_default) ++escape_defaults;
+    }
+    LIFT_CHECK(return_defaults <= 1);
+    LIFT_CHECK(escape_defaults <= 1);
+    if (dialog.buttons.size() == 1) {
+        LIFT_CHECK(dialog.buttons[0].return_default && dialog.buttons[0].escape_default);
+    }
 }
 
 }  // namespace
@@ -161,6 +217,156 @@ int main(int argc, char** argv) {
         LIFT_CHECK(cfg.plugins_user_enabled == std::vector<std::string>{"a"});
     }
 
+    // ---- pure：C2 的插件管理模型（零 SDL / 零 I/O）----------------------------------------
+    //   ★ 判据：下一项回绕不越界 · 随包/用户**不串表** · 幂等 · 坏 id 被拒且 state 不变 ·
+    //     同 id 只留第一个 · 三个对话框 builder 的按钮语义 / 正文关键字段 · 启用计数。
+    g_current_case = "plugin-ui-model";
+    {
+        using namespace lift::aot;
+
+        // `nextPluginIndex`：回绕 + n == 0 不越界。
+        LIFT_CHECK(nextPluginIndex(0, 3) == 1);
+        LIFT_CHECK(nextPluginIndex(1, 3) == 2);
+        LIFT_CHECK(nextPluginIndex(2, 3) == 0);
+        LIFT_CHECK(nextPluginIndex(0, 0) == 0);
+        LIFT_CHECK(nextPluginIndex(7, 3) == 0);
+
+        // `setPluginEnabled`：随包只改 disabled、用户只改 user_enabled（⛔ 不串表）。
+        AppPluginState state;
+        AppPluginEntry bundled;
+        bundled.id = "field-point-visible";
+        bundled.name = "FIELD points";
+        bundled.rel_path = "resources/plugins/field-point-visible.ts";
+        bundled.path = "/dist/resources/plugins/field-point-visible.ts";
+        bundled.source = AppPluginSource::Bundled;
+        bundled.enabled = true;
+        LIFT_CHECK(setPluginEnabled(bundled, false, &state));
+        LIFT_CHECK(state.disabled == std::vector<std::string>{"field-point-visible"});
+        LIFT_CHECK(state.user_enabled.empty());
+        // 幂等：重复禁用不产生重复项。
+        LIFT_CHECK(setPluginEnabled(bundled, false, &state));
+        LIFT_CHECK(state.disabled == std::vector<std::string>{"field-point-visible"});
+        LIFT_CHECK(setPluginEnabled(bundled, true, &state));
+        LIFT_CHECK(state.disabled.empty());
+
+        AppPluginEntry user;
+        user.id = "my-plugin";
+        user.name = "my-plugin.js";
+        user.rel_path = "plugins/my-plugin.js";
+        user.path = "/dist/plugins/my-plugin.js";
+        user.source = AppPluginSource::User;
+        user.enabled = false;
+        LIFT_CHECK(setPluginEnabled(user, true, &state));
+        LIFT_CHECK(state.user_enabled == std::vector<std::string>{"my-plugin"});
+        LIFT_CHECK(state.disabled.empty());  // 不串表
+        LIFT_CHECK(setPluginEnabled(user, true, &state));
+        LIFT_CHECK(state.user_enabled == std::vector<std::string>{"my-plugin"});  // 幂等
+        LIFT_CHECK(setPluginEnabled(user, false, &state));
+        LIFT_CHECK(state.user_enabled.empty());
+
+        // 坏 id：不改 state + false（否则会写出"下次启动硬错"的配置）。
+        const std::vector<std::string> disabled_before = state.disabled;
+        const std::vector<std::string> user_before = state.user_enabled;
+        AppPluginEntry bad = user;
+        bad.id = "bad id";
+        LIFT_CHECK(!setPluginEnabled(bad, true, &state));
+        bad.id = "我的插件";
+        LIFT_CHECK(!setPluginEnabled(bad, true, &state));
+        bad.id = std::string(65, 'a');
+        LIFT_CHECK(!setPluginEnabled(bad, true, &state));
+        LIFT_CHECK(state.disabled == disabled_before);
+        LIFT_CHECK(state.user_enabled == user_before);
+
+        // `dedupePluginEntries`：同 id 只留第一个（保持输入顺序）。
+        AppPluginEntry first = bundled;
+        first.name = "first";
+        AppPluginEntry duplicate = bundled;
+        duplicate.name = "duplicate";
+        AppPluginEntry other = user;
+        other.id = "zzz";
+        const std::vector<AppPluginEntry> deduped =
+            dedupePluginEntries({first, other, duplicate});
+        LIFT_CHECK(deduped.size() == 2);
+        LIFT_CHECK(deduped[0].id == "field-point-visible" && deduped[0].name == "first");
+        LIFT_CHECK(deduped[1].id == "zzz");
+
+        // `countEnabled`：按来源分别计数。
+        const std::vector<AppPluginEntry> entries = {bundled, user};
+        LIFT_CHECK(countEnabled(entries, AppPluginSource::Bundled) == 1);
+        LIFT_CHECK(countEnabled(entries, AppPluginSource::User) == 0);
+        LIFT_CHECK(countSource(entries, AppPluginSource::Bundled) == 1);
+        LIFT_CHECK(countSource(entries, AppPluginSource::User) == 1);
+
+        // 摘要框：3 按钮 + 正文含目录 / AppData / 计数。
+        const AppDialog summary = buildSummaryDialog("/game/dir", "/dist/AppData", entries);
+        checkDialogInvariants(summary);
+        LIFT_CHECK(summary.buttons.size() == 3);
+        LIFT_CHECK(hasButton(summary, kDialogPrimary, "开始游戏", true, false));
+        LIFT_CHECK(hasButton(summary, kDialogSecondary, "设置…", false, false));
+        LIFT_CHECK(hasButton(summary, kDialogTertiary, "退出", false, true));
+        LIFT_CHECK(summary.body.find("/game/dir") != std::string::npos);
+        LIFT_CHECK(summary.body.find("/dist/AppData") != std::string::npos);
+        LIFT_CHECK(summary.body.find("随包 1 项（启用 1）") != std::string::npos);
+        LIFT_CHECK(summary.body.find("用户 1 项（启用 0）") != std::string::npos);
+        LIFT_CHECK(summary.body.find("HUD 设置页") != std::string::npos);
+
+        // 设置菜单：3 按钮 + `--plugin` 说明。
+        const AppDialog settings = buildSettingsMenuDialog("/game/dir", entries);
+        checkDialogInvariants(settings);
+        LIFT_CHECK(hasButton(settings, kDialogPrimary, "修改游戏目录", true, false));
+        LIFT_CHECK(hasButton(settings, kDialogSecondary, "插件管理", false, false));
+        LIFT_CHECK(hasButton(settings, kDialogTertiary, "返回", false, true));
+        LIFT_CHECK(settings.body.find("--plugin") != std::string::npos);
+        LIFT_CHECK(settings.body.find("随包 1 项（启用 1）") != std::string::npos);
+
+        // 随包项：第 k/N 项 / id / 名称 / 来源 / 状态；按钮默认键在"下一条"上（不在切换上）。
+        const AppDialog bundled_dialog = buildPluginDialog(entries, 0);
+        checkDialogInvariants(bundled_dialog);
+        LIFT_CHECK(bundled_dialog.buttons.size() == 3);
+        LIFT_CHECK(hasButton(bundled_dialog, kDialogPrimary, "禁用", false, false));
+        LIFT_CHECK(hasButton(bundled_dialog, kDialogSecondary, "下一条", true, false));
+        LIFT_CHECK(hasButton(bundled_dialog, kDialogTertiary, "返回", false, true));
+        LIFT_CHECK(bundled_dialog.body.find("插件 1/2") != std::string::npos);
+        LIFT_CHECK(bundled_dialog.body.find("id：field-point-visible") != std::string::npos);
+        LIFT_CHECK(bundled_dialog.body.find("名称：FIELD points") != std::string::npos);
+        LIFT_CHECK(bundled_dialog.body.find("来源：随包（resources/plugins/field-point-visible.ts）") !=
+                   std::string::npos);
+        LIFT_CHECK(bundled_dialog.body.find("状态：启用") != std::string::npos);
+        LIFT_CHECK(bundled_dialog.body.find("顶层代码") == std::string::npos);
+
+        // 用户项：相对路径 + 状态字 + "启用后本次启动即装载（会执行顶层代码）"警告。
+        const AppDialog user_dialog = buildPluginDialog(entries, 1);
+        checkDialogInvariants(user_dialog);
+        LIFT_CHECK(hasButton(user_dialog, kDialogPrimary, "启用", false, false));
+        LIFT_CHECK(user_dialog.body.find("插件 2/2") != std::string::npos);
+        LIFT_CHECK(user_dialog.body.find("来源：用户（plugins/my-plugin.js）") != std::string::npos);
+        LIFT_CHECK(user_dialog.body.find("状态：禁用") != std::string::npos);
+        LIFT_CHECK(user_dialog.body.find("启用后本次启动即装载（会执行顶层代码）") !=
+                   std::string::npos);
+        LIFT_CHECK(user_dialog.kind == AppDialogKind::Warning);
+
+        // 切换成功后的"已保存…"追加行。
+        const AppDialog saved_dialog = buildPluginDialog(entries, 1, "已保存到 amayui.json：本次启动即生效。");
+        LIFT_CHECK(saved_dialog.body.find("已保存到 amayui.json：本次启动即生效。") !=
+                   std::string::npos);
+
+        // 没有插件：1 按钮（同时是 Return 与 Esc），正文两路径 + 不存在 / 为空分支。
+        const AppDialog no_plugin_missing = buildNoPluginDialog("", false);
+        checkDialogInvariants(no_plugin_missing);
+        LIFT_CHECK(no_plugin_missing.buttons.size() == 1);
+        LIFT_CHECK(hasButton(no_plugin_missing, kDialogPrimary, "返回", true, true));
+        LIFT_CHECK(no_plugin_missing.body.find("没有可管理的插件") != std::string::npos);
+        LIFT_CHECK(no_plugin_missing.body.find("resources/plugins/index.json") != std::string::npos);
+        LIFT_CHECK(no_plugin_missing.body.find("用户脚本目录：plugins/（不存在）") != std::string::npos);
+
+        const AppDialog no_plugin_empty =
+            buildNoPluginDialog("没有发行插件清单（开发构建）⇒ 不自动装载", true);
+        checkDialogInvariants(no_plugin_empty);
+        LIFT_CHECK(no_plugin_empty.body.find("用户脚本目录：plugins/（为空）") != std::string::npos);
+        LIFT_CHECK(no_plugin_empty.body.find("开发构建") != std::string::npos);
+    }
+
+
     const fs::path exe_src = fs::path(argv[1]);
     LIFT_CHECK(fs::exists(exe_src));
 
@@ -262,6 +468,99 @@ int main(int argc, char** argv) {
         LIFT_CHECK(fs::is_directory(root / "AppData", ec));
         // `--no-ui` 一律不写配置（环境件不许落进构建树 / 发行根）。
         LIFT_CHECK(!fs::exists(root / "amayui.json", ec));
+    }
+
+    // ---- C2：启动界面插件段的**子进程失败面 / 不写**（交互框本身没有 CTest 缝）--------------
+    //   ① 坏 index ⇒ `--no-ui` exit 2 + 点名 index.json / schema，且不建 AppData（在 ensureAppData 前）
+    //   ② 合法 index 但缺入口 ⇒ exit 2 + 点名路径
+    //   ③ index/manifest 都不在（开发构建）⇒ 不因插件红，继续走到 --exe 缺失
+    //   ④ `--no-ui` 一个字节都不写 `amayui.json`
+    const std::string kEmptySha =
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";  // 空文件
+    const auto writeValidPluginIndex = [&](const fs::path& r) {
+        std::error_code fixture_ec;
+        fs::create_directories(r / "resources" / "plugins", fixture_ec);
+        writeText(r / "resources" / "manifest.json", "{}\n");
+        writeText(r / "resources" / "plugins" / "index.json",
+                  std::string(R"({"schema":1,"plugins":[{"id":"field-point-visible",)") +
+                      R"("name":"FIELD points","entry":"resources/plugins/field-point-visible.ts",)" +
+                      R"("sha256":")" + kEmptySha + R"("}]})");
+    };
+
+    g_current_case = "plugin-list-fatal-before-ui";
+    {
+        const fs::path r = makeDistRoot(exe_src, "fatal");
+        LIFT_CHECK(fs::is_regular_file(r / "emulator-lift-gui", ec));
+        fs::create_directories(r / "resources" / "plugins", ec);
+        LIFT_CHECK(!ec);
+        writeText(r / "resources" / "manifest.json", "{}\n");
+        writeText(r / "resources" / "plugins" / "index.json", R"({"schema":2})");
+        const ChildResult child = runChild(r / "emulator-lift-gui", {"--no-ui"}, childOptions(r));
+        LIFT_CHECK(child.started);
+        LIFT_CHECK(!child.timed_out);
+        LIFT_CHECK_EQ_U32(child.exit_code, 2u);
+        LIFT_CHECK(child.err.find("index.json") != std::string::npos);
+        LIFT_CHECK(child.err.find("schema") != std::string::npos);
+        // 致命错误在 `ensureAppData` 之前 ⇒ 连 AppData 目录都不建。
+        LIFT_CHECK(!fs::exists(r / "AppData", ec));
+        fs::remove_all(r, ec);
+    }
+
+    g_current_case = "plugin-list-missing-entry";
+    {
+        const fs::path r = makeDistRoot(exe_src, "missing-entry");
+        LIFT_CHECK(fs::is_regular_file(r / "emulator-lift-gui", ec));
+        writeValidPluginIndex(r);  // index 合法，但入口文件不写 ⇒ resolve 失败
+        const ChildResult child = runChild(r / "emulator-lift-gui", {"--no-ui"}, childOptions(r));
+        LIFT_CHECK(child.started);
+        LIFT_CHECK(!child.timed_out);
+        LIFT_CHECK_EQ_U32(child.exit_code, 2u);
+        LIFT_CHECK(child.err.find("field-point-visible.ts") != std::string::npos);
+        fs::remove_all(r, ec);
+    }
+
+    g_current_case = "plugin-list-absent-dev";
+    {
+        const fs::path r = makeDistRoot(exe_src, "absent-dev");
+        LIFT_CHECK(fs::is_regular_file(r / "emulator-lift-gui", ec));
+        fs::create_directories(r / "game", ec);
+        writeText(r / "game" / "AGE.EXE", "");
+        const ChildResult child = runChild(
+            r / "emulator-lift-gui",
+            {"--no-ui", "--present", "headless", "--game-dir", pathToUtf8(r / "game"), "--exe",
+             pathToUtf8(r / "does-not-exist.exe")},
+            childOptions(r));
+        LIFT_CHECK(child.started);
+        LIFT_CHECK(!child.timed_out);
+        LIFT_CHECK_EQ_U32(child.exit_code, 2u);
+        // 开发构建不因插件红：没有"插件清单不可用"这条致命错误（继续走到后面的启动失败面）。
+        LIFT_CHECK(child.err.find("插件清单不可用") == std::string::npos);
+        LIFT_CHECK(child.err.find("没有发行插件清单（开发构建）") != std::string::npos);
+        fs::remove_all(r, ec);
+    }
+
+    g_current_case = "plugins-no-ui-no-write";
+    {
+        const fs::path r = makeDistRoot(exe_src, "no-write");
+        LIFT_CHECK(fs::is_regular_file(r / "emulator-lift-gui", ec));
+        writeValidPluginIndex(r);
+        writeText(r / "resources" / "plugins" / "field-point-visible.ts", "");
+        fs::create_directories(r / "game", ec);
+        writeText(r / "game" / "AGE.EXE", "");
+        writeText(r / "amayui.json", R"({"schema":1,"plugins":{"disabled":["x"]}})");
+        const std::string before = readText(r / "amayui.json");
+        const ChildResult child = runChild(
+            r / "emulator-lift-gui",
+            {"--no-ui", "--game-dir", pathToUtf8(r / "game"), "--exe",
+             pathToUtf8(r / "does-not-exist.exe")},
+            childOptions(r));
+        LIFT_CHECK(child.started);
+        LIFT_CHECK(!child.timed_out);
+        LIFT_CHECK_EQ_U32(child.exit_code, 2u);
+        const std::string after = readText(r / "amayui.json");
+        LIFT_CHECK(before == after);
+        LIFT_CHECK(after.find("\"plugins\"") != std::string::npos);
+        fs::remove_all(r, ec);
     }
 
     fs::remove_all(root, ec);

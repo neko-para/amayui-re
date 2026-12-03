@@ -8,8 +8,10 @@
 #pragma once
 
 #include <string>
+#include <vector>
 
 #include "aot/app_config.h"
+#include "aot/app_plugin.h"
 
 namespace lift::aot {
 
@@ -34,11 +36,24 @@ struct AppPreflightInput {
     bool appdata_from_override = false;   // CLI --appdata
     // 载入的配置（写回时以此为基础）
     AppConfig config;
+    // ★ C2：插件清单 + 用户目录的**静态视图**（不装载、不执行）。由 `aot_app` 在 preflight 之前
+    //   用 C1b 的 `loadPluginCatalog` / `scanUserPlugins` 填好；UI 只显示 / 切换。
+    std::vector<AppPluginEntry> plugins;
+    // 非空 ⇒ 发行包不完整 / 清单坏 / 缺件 / sha 不符（已由 `formatPluginIndexError` 格式化）。
+    // preflight 只报错并失败（GUI 弹框 / `--no-ui` 只 stderr），⛔ 不再在 preflight 之前 exit。
+    std::string plugins_fatal;
+    // 可选一行（开发构建："没有发行插件清单 ⇒ 不自动装载"），给"没有插件"框用。
+    std::string plugins_note;
 };
 
 struct AppPreflightResult {
     std::string game_dir;
     std::string appdata_dir;
+    // ★ C2：最终启停表；preflight 顶部**无条件**从 `in.config` 抄入（`--no-ui` 也照此回传），
+    //   界面里每次成功切换再同步。`aot_app` 在 preflight 之后、`collectPluginPaths` 之前写回
+    //   `app_config` —— 这是"本次启动生效"的唯一接点。
+    std::vector<std::string> plugins_disabled;
+    std::vector<std::string> plugins_user_enabled;
 };
 
 // GUI 侧的配置/界面钩子。**只有** GUI target 会提供；CLI 传 nullptr。

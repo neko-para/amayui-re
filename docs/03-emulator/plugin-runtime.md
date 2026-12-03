@@ -1711,6 +1711,8 @@ int global `0xb1b6` → `|0x10` → 写回（`BATTLE_HELP_GLOBAL_ID` / `BATTLE_H
     `plugins.disabled` 是稀疏禁用表；清单之外的 `resources/plugins/` 文件⛔ 不会被装载）；
     ② **用户**：`<distRoot>/plugins/*.ts|js|mts`（非递归，默认**禁用**；只有
     `plugins.user_enabled` 命中才装载，未启用时⛔ 不执行顶层代码）。
+    ★ 用户脚本是**独立**的：不 `import "./settings.ts"` 也能自行 `registerPlugin({ settings })`
+    并读 `ctx.config`（内置 settings 只随包提供，位于 `resources/plugins/`）。
     顺序 = CLI 显式 → 随包 → 用户；去重仍由 `PluginHost::initFromFiles` 按 canonical realpath。
   · **builtin `settings` 的路径**（C1b 硬点）：GUI target 在 `initFromFiles` 之前调
     `PluginHost::setPluginRoot(<distRoot>/resources/plugins)`；候选顺序 = 显式根 →

@@ -11,6 +11,7 @@
 // ★ 为什么执行源要跟解释器臂同一套解析：读数（base / entry / 节表 / 导入数）必须与
 //   `emulator-lift` 报的是**同一份字节**，否则两边对不上时无法判断"是 lift 的问题还是喂了别的 exe"。
 // ★ `getenv` 在 MSVC 口径里是 deprecated 警告（不是问题）；与已退役解释器臂 `main.cpp` 同一条处置。
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -1056,17 +1057,56 @@ int runApp(int argc, char** argv, const AppOptions& options) {
         }
     }
 
-    // ★ C1b：**插件 catalog 可以在 preflight 之前读**（C2 要在配置界面里列出随包清单 / 用户脚本）。
+    // ★ C1b/C2：**插件 catalog 在 preflight 之前读**（C2 要在配置界面里列出随包清单 / 用户脚本）。
     //   这里只读 / 解析 / 核 sha；`app_config` 的启停过滤与用户目录拼路径留到 preflight 之后
     //   （`collectPluginPaths`），保证"界面里改的开关同一次启动生效"。
+    //   ★ 失败面（C2）：不再在这里 `return 2` —— 把 `formatPluginIndexError` 的结果存进
+    //     `in.plugins_fatal`，让 preflight 先弹框（`--no-ui` 只 stderr）再失败；否则玩家双击
+    //     发行包只能拿到 stderr 一行，而这是"最需要对话框"的错误。
     //   ★ CLI target（`gui_target == false`）⛔ 不读清单、不扫目录（行为逐字不变）。
     lift::plugin::PluginCatalog plugin_catalog;
+    std::vector<lift::aot::AppPluginEntry> plugin_ui_entries;
+    std::string plugin_ui_fatal;
+    std::string plugin_ui_note;
     if (gui_target) {
         plugin_catalog = lift::plugin::loadPluginCatalog(dist_root);
         if (plugin_catalog.failed()) {
-            std::fprintf(stderr, "emulator-lift-gui: 插件清单不可用（exit 2）：%s\n",
-                         lift::plugin::formatPluginIndexError(plugin_catalog.error).c_str());
-            return 2;
+            plugin_ui_fatal = lift::plugin::formatPluginIndexError(plugin_catalog.error);
+        } else {
+            // `Ok` 时 `entries` / `resolved` 同序（`loadPluginCatalog` 的合同）；`DevBuild` 两者都空。
+            plugin_ui_note = plugin_catalog.note;
+            for (std::size_t i = 0; i < plugin_catalog.entries.size(); ++i) {
+                const lift::plugin::PluginIndexEntry& entry = plugin_catalog.entries[i];
+                const lift::plugin::ResolvedPluginEntry& resolved = plugin_catalog.resolved[i];
+                lift::aot::AppPluginEntry ui_entry;
+                ui_entry.id = entry.id;
+                ui_entry.name = entry.name.empty() ? entry.id : entry.name;
+                ui_entry.rel_path = entry.entry;
+                ui_entry.path = resolved.path;
+                ui_entry.source = lift::aot::AppPluginSource::Bundled;
+                ui_entry.enabled =
+                    !lift::aot::containsPluginId(app_config.plugins_disabled, entry.id);
+                plugin_ui_entries.push_back(std::move(ui_entry));
+            }
+            // 用户来源只**列名**、不执行；`discovered` 已按配置形状过滤、同 stem 去重。
+            const lift::plugin::UserPluginScan user_scan =
+                lift::plugin::scanUserPlugins(dist_root, app_config.plugins_user_enabled);
+            for (const std::string& path : user_scan.discovered) {
+                const std::size_t slash = path.find_last_of("/\\");
+                const std::string file_name =
+                    slash == std::string::npos ? path : path.substr(slash + 1);
+                const std::size_t dot = file_name.find_last_of('.');
+                lift::aot::AppPluginEntry ui_entry;
+                ui_entry.id = dot == std::string::npos ? file_name : file_name.substr(0, dot);
+                ui_entry.name = file_name;
+                ui_entry.rel_path = lift::aot::relativeToDistRootIfInside(dist_root, path);
+                ui_entry.path = path;
+                ui_entry.source = lift::aot::AppPluginSource::User;
+                ui_entry.enabled =
+                    lift::aot::containsPluginId(app_config.plugins_user_enabled, ui_entry.id);
+                plugin_ui_entries.push_back(std::move(ui_entry));
+            }
+            plugin_ui_entries = lift::aot::dedupePluginEntries(std::move(plugin_ui_entries));
         }
     }
 
@@ -1143,11 +1183,19 @@ int runApp(int argc, char** argv, const AppOptions& options) {
         in.game_dir_from_override = game_dir_set || game_dir_env_set;
         in.appdata_from_override = appdata_set;
         in.config = app_config;
+        in.plugins = std::move(plugin_ui_entries);
+        in.plugins_fatal = std::move(plugin_ui_fatal);
+        in.plugins_note = std::move(plugin_ui_note);
         lift::aot::AppPreflightResult out;
         lift::aot::AppError pf_err;
         if (!options.hooks->preflight(in, &out, &pf_err)) return 2;
         game_dir = out.game_dir;
         appdata_dir = out.appdata_dir;
+        // ★ C2：界面里改完的启停表**立刻**写回 `app_config`（必须在本块之后、下面的
+        //   `collectPluginPaths` 之前）—— 这是"本次启动生效"的唯一接点。`--no-ui` 时 preflight
+        //   原样回传 `in.config` 的两张表，与不赋值完全等价。
+        app_config.plugins_disabled = out.plugins_disabled;
+        app_config.plugins_user_enabled = out.plugins_user_enabled;
     }
 
     // ★ GUI 的 game_dir 硬校验（父级裁决：在 GPU bring-up 之前；CLI 不打开这条）。
