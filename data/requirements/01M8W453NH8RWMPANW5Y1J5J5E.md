@@ -36,3 +36,4 @@
   mesh 对象不回收）；`ID3DXAllocateHierarchy` 回调的通用次序与失败回滚；`GetVertexBuffer/GetIndexBuffer`
   是否 AddRef（我们按"否"）；`D3DXATTRIBUTERANGE` 是否按材质重排面（我们按面序切段）。
 - 跨设备 / 异 FVF 克隆 / 空 mesh 未覆盖；非 win32 未验证。
+- mesh 所有权（回调成功后是否 Release loader 引用，现状 = 每次载入泄漏一份 mesh）已单独开单：`REQ-01M8WX0B6CB2XCFN3RX3GSHRF3`（等用户构造存档 + 复现命令，先取证再改）。
