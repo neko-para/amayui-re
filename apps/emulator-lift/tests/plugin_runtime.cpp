@@ -334,6 +334,27 @@ struct Fixture {
         return loadFile(fixturePath(file), params, host_ops, patch_index_dir);
     }
 
+    // ★ C1a 测试专用：**生产顺序**的 appdata/config 装配（`attachAppData` / `attachConfig` 在
+    //   `initFromFiles` **之前**）。⛔ 不改既有 `load()` 的语义（它保持"先 load 后 attach"）。
+    //   只服务 `plugin/settings-schema-owner-rewrite`（旧盘缺 owner ⇒ sync 必须重写一次）。
+    bool loadWithConfig(const std::string& file, const std::string& appdata_root,
+                        const std::map<std::string, std::string>& params = {}) {
+        host = std::make_unique<lift::plugin::PluginHost>();
+        host->setBudget(lift::plugin::Budget{500'000'000ull, 10'000'000u});
+        std::string err;
+        if (!host->attachAppData(appdata_root, "", &err)) {
+            load_error = err;
+            return false;
+        }
+        if (!host->attachConfig(&err)) {
+            load_error = err;
+            return false;
+        }
+        if (!host->initFromFile(fixturePath(file), params, nullptr, &load_error)) return false;
+        host->attachMemory(mem);
+        return true;
+    }
+
     // 内联源码（`initFromSource`；`origin` 只做错误定位、不做相对 import）。
     // ★ 给"判定不依赖 guest 指令"的用例（如 `ctx.exit` 的终态 / 写穿 stop 桥）。
     bool loadSource(const std::string& source, const std::string& origin = "inline.js") {
@@ -425,6 +446,15 @@ bool hasFacet(const lift::plugin::PluginHost& host, const char* name, bool* has_
         return true;
     }
     return false;
+}
+
+// 注册名 → facet 下标（`facets()` 的顺序 = module 求值顺序；找不到 ⇒ facets.size()）。
+std::size_t facetIndex(const lift::plugin::PluginHost& host, const std::string& name) {
+    const std::vector<lift::ui::PluginFacet> facets = host.facets();
+    for (std::size_t i = 0; i < facets.size(); ++i) {
+        if (facets[i].name == name) return i;
+    }
+    return facets.size();
 }
 
 // =====================================================================================
@@ -1320,6 +1350,263 @@ void caseModuleContract() {
         Fixture f;
         LIFT_CHECK(!f.load("does-not-exist.js"));
     }
+}
+
+// =====================================================================================
+// C1a · 声明式插件设置 schema（`registerPlugin({ settings })`）
+//
+// 判据（红了意味着什么）：
+//   · `plugin/settings-only`        ：只声明 settings 也合法；facet `has_settings` 且
+//                                     `!has_start && !has_render`；spec 的 domain/title/live/owner/entries 正确。
+//   · `plugin/settings-not-object`  ：`settings` 不是对象 ⇒ **装载失败**，err 点名插件与 `settings`。
+//   · `plugin/settings-without-start`：不调 start 也拿得到 spec；随后 startAll 失败且 err 含 boom。
+//   · `plugin/settings-normalize`   ：坏 spec 整条丢、坏条目只丢自己、NaN min 只丢字段，装载仍成功。
+//   · `plugin/settings-schema-owner-rewrite`：旧盘缺 owner ⇒ sync 重写一次；第二次 sync 不写。
+//   · `plugin/settings-no-appdata`  ：没有 appdata 时 sync 不崩、不写、不失败。
+// =====================================================================================
+
+const lift::ui::PluginSettingsEntry* settingsEntry(const lift::ui::PluginSettingsSpec& spec,
+                                                   const std::string& key) {
+    for (const lift::ui::PluginSettingsEntry& entry : spec.entries) {
+        if (entry.key == key) return &entry;
+    }
+    return nullptr;
+}
+
+const lift::plugin::ConfigValue* configMemberOf(const lift::plugin::ConfigValue& value,
+                                                const std::string& key) {
+    if (value.kind != lift::plugin::ConfigValueKind::Object) return nullptr;
+    for (const auto& member : value.members) {
+        if (member.first == key) return &member.second;
+    }
+    return nullptr;
+}
+
+void caseSettingsOnly() {
+    lift_test::g_current_case = "plugin/settings-only";
+    Fixture f;
+    LIFT_CHECK(f.mem_ok && f.win_ok);
+    const bool loaded = f.load("settings-only.js");
+    LIFT_CHECK(loaded);
+    if (!loaded) {
+        std::fprintf(stderr, "  load error: %s\n", f.load_error.c_str());
+        return;
+    }
+    const std::vector<lift::ui::PluginFacet> facets = f.host->facets();
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(facets.size()), 2);  // settings + settings-only
+    const std::size_t index = facetIndex(*f.host, "settings-only");
+    LIFT_CHECK(index < facets.size());
+    if (index >= facets.size()) return;
+    LIFT_CHECK(facets[index].has_settings);
+    LIFT_CHECK(!facets[index].has_start);
+    LIFT_CHECK(!facets[index].has_render);
+    // 内置 settings 注册项没有声明。
+    LIFT_CHECK(f.host->script() != nullptr && f.host->script()->settingsSpec(0) == nullptr);
+    const lift::ui::PluginSettingsSpec* spec = f.host->script()->settingsSpec(index);
+    LIFT_CHECK(spec != nullptr);
+    if (spec == nullptr) return;
+    LIFT_CHECK(spec->domain == "test.settings-only");
+    LIFT_CHECK(spec->owner == "settings-only");
+    LIFT_CHECK(spec->title == "Settings only");
+    LIFT_CHECK(spec->live == "run");
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(spec->entries.size()), 2);
+
+    const lift::ui::PluginSettingsEntry* alpha = settingsEntry(*spec, "alpha");
+    LIFT_CHECK(alpha != nullptr);
+    if (alpha != nullptr) {
+        LIFT_CHECK(alpha->type == lift::ui::PluginSettingType::Bool);
+        LIFT_CHECK(alpha->label == "alpha");
+        LIFT_CHECK(alpha->default_value.has_value());
+        if (alpha->default_value.has_value()) {
+            LIFT_CHECK(alpha->default_value->kind == lift::plugin::ConfigValueKind::Bool);
+            LIFT_CHECK(alpha->default_value->boolean);
+        }
+        LIFT_CHECK(!alpha->min.has_value() && !alpha->max.has_value() && !alpha->step.has_value());
+    }
+    const lift::ui::PluginSettingsEntry* beta = settingsEntry(*spec, "beta");
+    LIFT_CHECK(beta != nullptr);
+    if (beta != nullptr) {
+        LIFT_CHECK(beta->type == lift::ui::PluginSettingType::Number);
+        LIFT_CHECK(beta->label == "beta");
+        LIFT_CHECK(beta->default_value.has_value());
+        if (beta->default_value.has_value()) {
+            LIFT_CHECK(beta->default_value->kind == lift::plugin::ConfigValueKind::Number);
+            LIFT_CHECK(beta->default_value->number == 3.0);
+        }
+        LIFT_CHECK(beta->min.has_value() && *beta->min == 0.0);
+        LIFT_CHECK(beta->max.has_value() && *beta->max == 10.0);
+        LIFT_CHECK(beta->step.has_value() && *beta->step == 1.0);
+    }
+}
+
+void caseSettingsNotObject() {
+    lift_test::g_current_case = "plugin/settings-not-object";
+    Fixture f;
+    LIFT_CHECK(!f.load("settings-not-object.js"));
+    LIFT_CHECK(f.load_error.find("settings-not-object") != std::string::npos);
+    LIFT_CHECK(f.load_error.find("settings") != std::string::npos);
+}
+
+void caseSettingsWithoutStart() {
+    lift_test::g_current_case = "plugin/settings-without-start";
+    Fixture f;
+    LIFT_CHECK(f.mem_ok && f.win_ok);
+    const bool loaded = f.load("settings-start-throw.js");
+    LIFT_CHECK(loaded);
+    if (!loaded) {
+        std::fprintf(stderr, "  load error: %s\n", f.load_error.c_str());
+        return;
+    }
+    // ★ 没调 start 就已经拿到 schema。
+    LIFT_CHECK(!f.host->begun());
+    const std::size_t index = facetIndex(*f.host, "settings-start-throw");
+    LIFT_CHECK(index < f.host->facets().size());
+    if (index >= f.host->facets().size()) return;
+    LIFT_CHECK(f.host->facets()[index].has_settings);
+    LIFT_CHECK(f.host->facets()[index].has_start);
+    const lift::ui::PluginSettingsSpec* spec = f.host->script()->settingsSpec(index);
+    LIFT_CHECK(spec != nullptr);
+    if (spec == nullptr) return;
+    LIFT_CHECK(spec->domain == "test.settings-throw");
+    LIFT_CHECK(spec->owner == "settings-start-throw");
+    LIFT_CHECK(spec->title == "Throw on start");
+    LIFT_CHECK(spec->live == "run");
+    LIFT_CHECK(settingsEntry(*spec, "on") != nullptr);
+    // 之后的 startAll 仍然按合同失败（schema 与 start 成功与否无关）。
+    std::string err;
+    LIFT_CHECK(!f.host->startAll(&err));
+    LIFT_CHECK(err.find("boom") != std::string::npos);
+}
+
+void caseSettingsNormalize() {
+    lift_test::g_current_case = "plugin/settings-normalize";
+    Fixture f;
+    LIFT_CHECK(f.mem_ok && f.win_ok);
+    const bool loaded = f.load("settings-bad.js");
+    LIFT_CHECK(loaded);
+    if (!loaded) {
+        std::fprintf(stderr, "  load error: %s\n", f.load_error.c_str());
+        return;
+    }
+    const std::vector<lift::ui::PluginFacet> facets = f.host->facets();
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(facets.size()), 3);  // settings + 2 条声明
+    // 坏 spec 整条丢（has_settings=false），但仍带 warnings（只用于宿主打印）。
+    const std::size_t bad_index = facetIndex(*f.host, "settings-bad-spec");
+    LIFT_CHECK(bad_index < facets.size());
+    if (bad_index < facets.size()) {
+        LIFT_CHECK(!facets[bad_index].has_settings);
+        const lift::ui::PluginSettingsSpec* bad = f.host->script()->settingsSpec(bad_index);
+        LIFT_CHECK(bad != nullptr);
+        if (bad != nullptr) {
+            LIFT_CHECK(bad->domain.empty());
+            LIFT_CHECK(!bad->warnings.empty());
+        }
+    }
+    // 好 spec 只留合法条目。
+    const std::size_t index = facetIndex(*f.host, "settings-normalize");
+    LIFT_CHECK(index < facets.size());
+    if (index >= facets.size()) return;
+    LIFT_CHECK(facets[index].has_settings);
+    const lift::ui::PluginSettingsSpec* spec = f.host->script()->settingsSpec(index);
+    LIFT_CHECK(spec != nullptr);
+    if (spec == nullptr) return;
+    LIFT_CHECK(spec->title == "Normalize");
+    LIFT_CHECK(spec->live == "run");
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(spec->entries.size()), 2);  // good + nanMin
+    LIFT_CHECK(settingsEntry(*spec, "badType") == nullptr);
+    LIFT_CHECK(settingsEntry(*spec, "badLabel") == nullptr);
+    const lift::ui::PluginSettingsEntry* good = settingsEntry(*spec, "good");
+    LIFT_CHECK(good != nullptr);
+    if (good != nullptr) LIFT_CHECK(good->type == lift::ui::PluginSettingType::Bool);
+    // NaN min ⇒ 只丢 min 字段，条目保留。
+    const lift::ui::PluginSettingsEntry* nan_min = settingsEntry(*spec, "nanMin");
+    LIFT_CHECK(nan_min != nullptr);
+    if (nan_min != nullptr) {
+        LIFT_CHECK(nan_min->type == lift::ui::PluginSettingType::Number);
+        LIFT_CHECK(!nan_min->min.has_value());
+    }
+    LIFT_CHECK(!spec->warnings.empty());
+}
+
+void caseSettingsSchemaOwnerRewrite() {
+    lift_test::g_current_case = "plugin/settings-schema-owner-rewrite";
+    Fixture f;
+    LIFT_CHECK(f.mem_ok && f.win_ok);
+    if (!f.mem_ok || !f.win_ok) return;
+    ScopedTempDir appdata;
+    LIFT_CHECK(appdata.make("lift-plugin-settings-schema"));
+    if (appdata.path.empty()) return;
+    const fs::path file = appdata.path / "plugin-config.json";
+    // 旧盘：有 title/live/entries、**没有 owner**。
+    LIFT_CHECK(writeHostFile(
+        file,
+        R"({"version":1,"domains":{"settings.schema":{"test.settings-throw":{"title":"Throw on start","live":"run","entries":{"on":{"type":"bool","label":"on","default":false}}}}}})"));
+
+    // ★ 生产顺序：attachAppData / attachConfig 在 initFromFiles **之前**。
+    const bool loaded = f.loadWithConfig("settings-start-throw.js", hostPathText(appdata.path));
+    LIFT_CHECK(loaded);
+    if (!loaded) {
+        std::fprintf(stderr, "  load error: %s\n", f.load_error.c_str());
+        return;
+    }
+    {
+        const lift::plugin::ConfigValue before = f.host->all("settings.schema");
+        const lift::plugin::ConfigValue* domain = configMemberOf(before, "test.settings-throw");
+        LIFT_CHECK(domain != nullptr);
+        if (domain != nullptr) LIFT_CHECK(configMemberOf(*domain, "owner") == nullptr);
+    }
+
+    f.host->syncSettingsSchema();
+
+    const lift::plugin::ConfigValue after = f.host->all("settings.schema");
+    const lift::plugin::ConfigValue* domain = configMemberOf(after, "test.settings-throw");
+    LIFT_CHECK(domain != nullptr);
+    if (domain != nullptr) {
+        const lift::plugin::ConfigValue* owner = configMemberOf(*domain, "owner");
+        LIFT_CHECK(owner != nullptr);
+        if (owner != nullptr) {
+            LIFT_CHECK(owner->kind == lift::plugin::ConfigValueKind::String);
+            LIFT_CHECK(owner->text == "settings-start-throw");
+        }
+        // 旧盘的 title/live/entries 保留（重写不是丢数据）。
+        const lift::plugin::ConfigValue* title = configMemberOf(*domain, "title");
+        LIFT_CHECK(title != nullptr && title->text == "Throw on start");
+        const lift::plugin::ConfigValue* live = configMemberOf(*domain, "live");
+        LIFT_CHECK(live != nullptr && live->text == "run");
+        LIFT_CHECK(configMemberOf(*domain, "entries") != nullptr);
+    }
+
+    std::string on_disk;
+    LIFT_CHECK(readHostFile(hostPathText(file), &on_disk));
+    LIFT_CHECK(on_disk.find("\"owner\"") != std::string::npos);
+    LIFT_CHECK(on_disk.find("settings-start-throw") != std::string::npos);
+
+    // ★ 幂等：第二次 sync 不写（内容与 mtime 都不变）。
+    std::error_code ec;
+    const auto mtime = fs::last_write_time(file, ec);
+    LIFT_CHECK(!ec);
+    f.host->syncSettingsSchema();
+    std::string on_disk_again;
+    LIFT_CHECK(readHostFile(hostPathText(file), &on_disk_again));
+    LIFT_CHECK(on_disk_again == on_disk);
+    const auto mtime_again = fs::last_write_time(file, ec);
+    LIFT_CHECK(!ec);
+    LIFT_CHECK(mtime == mtime_again);
+}
+
+void caseSettingsNoAppData() {
+    lift_test::g_current_case = "plugin/settings-no-appdata";
+    Fixture f;
+    LIFT_CHECK(f.mem_ok && f.win_ok);
+    const bool loaded = f.load("settings-only.js");
+    LIFT_CHECK(loaded);
+    if (!loaded) return;
+    // 没有 attachAppData / attachConfig ⇒ available=false ⇒ 静默、不写、不失败。
+    f.host->syncSettingsSchema();
+    const lift::plugin::ConfigValue all = f.host->all("settings.schema");
+    LIFT_CHECK(all.kind == lift::plugin::ConfigValueKind::Object);
+    LIFT_CHECK(all.members.empty());
+    LIFT_CHECK(!f.host->failed());
 }
 
 // =====================================================================================
@@ -4793,6 +5080,13 @@ int main() {
         LIFT_SKIP("缺宿主字体 Amayui-CN_cnjp.ttf（LIFT_HOST_FONT_PATH / corpus/assets/fonts）");
     }
     caseModuleContract();
+    // ---- C1a：声明式插件设置 schema（`registerPlugin({ settings })`）----
+    caseSettingsOnly();
+    caseSettingsNotObject();
+    caseSettingsWithoutStart();
+    caseSettingsNormalize();
+    caseSettingsSchemaOwnerRewrite();
+    caseSettingsNoAppData();
     // ---- module 求值预算（REQ-01M8S9QVBJMZKH91JCPTYWWWJN）：顶层死循环 / 正常大表 ----
     caseModuleLoadBudget();
     caseModuleLoadBigTable();

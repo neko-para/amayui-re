@@ -1,6 +1,9 @@
 # 插件设置模型（schema 化）与配置界面的衔接 —— 设计评估（2026-12-02）
 
 > ★ 本文件是**设计评估**：结论与三档方案已定，待裁决项在 §⑤ 与 `release-packaging.md` §7。
+> ★ **2026-12-03 更新（C1a 已落地）**：schema 改为 module 顶层 `registerPlugin({ settings })`，宿主在装载期
+>   归一、`initFromFiles` 之后写 `settings.schema`；本文 Q1 / Q2 / Q3 / Q5 里"`registerSettings` 在 `start` 里"
+>   的描述是 **2026-12-02 的历史现状**，勿据此实现（现行见 ① 与 Q3 的 2026-12-03 落地段）。
 > 关联单 `REQ-01M8S8DVJKQJ788FXRYWHKJY2S`（发行产物）与其子单。
 > 口径：v1 = 宿主配置（`amayui.json`，schema 编进二进制）+ 原生界面只画**静态可知**的配置；
 > 插件标准配置是 v1.5 的**附加段**（可发现才显示）。⛔ 不把宿主静态 schema 与插件动态 schema 合并成一套。
@@ -9,7 +12,7 @@
 
 ## ① 现状模型一句话
 
-插件在 `start(ctx)` 调 `registerSettings(ctx, spec)`（`scripts/plugins/lib/settings.ts:344`）把自报 schema 归一后写进**保留配置域** `settings.schema`；经典回退 HUD 的二级页（`scripts/ui/settings-page.js:158` `drawPage`）每帧 `all()` 读它、只按 `type ∈ {bool,number}` 画控件；宿主只提供**值类型无关**的 KV 桥（`src/runtime/config.h:114` `ConfigBridge` ← `src/plugin/plugin_config.cpp:700` `set`），文件 = `<--appdata>/plugin-config.json`。
+插件在 **module 顶层** `registerPlugin({ settings })` 声明自报 schema；宿主在装载期（`initFromFiles`，⛔ **不调 `start`**）归一，并在 `initFromFiles` 之后、`startAll` 之前写进**保留配置域** `settings.schema`（`PluginHost::syncSettingsSchema`；C1a，2026-12-03）。经典回退 HUD 的二级页（`scripts/ui/settings-page.js:158` `drawPage`）每帧 `all()` 读它、只按 `type ∈ {bool,number}` 画控件；宿主只提供**值类型无关**的 KV 桥（`src/runtime/config.h:114` `ConfigBridge` ← `src/plugin/plugin_config.cpp:700` `set`），文件 = `<--appdata>/plugin-config.json`。★ 旧口径（2026-11-25—2026-12-02）= 插件在 `start(ctx)` 调 `registerSettings(ctx, spec)`；那个 JS 写侧已**删除**（C1a，归一只剩宿主一份）。
 
 ## ② 六个问题
 
@@ -45,6 +48,11 @@
 宿主在装载期就拿到、不调 `start`），则**墙 1 与墙 2 对 schema 消失**（schema 不再依赖 appdata，也不再等 `start`）；
 **墙 3 只影响"值"**（`plugin-config.json` 仍可能不存在）⇒ 唯一剩下的前置是 appdata 缺省档的裁决。
 
+★ **2026-12-03 落地（C1a）**：以上追加已实现 —— `registerPlugin({ settings })` 在 module 顶层收集 / 归一，
+`PluginHost::syncSettingsSchema()` 在 `initFromFiles` 之后、`startAll` 之前写 `settings.schema`；旧 JS 写侧
+`registerSettings` / `buildSchema` / `sameSchema` / `sameEntry` 已删除。⇒ **墙 1 / 墙 2 对 schema 已消失**；
+墙 3（install 档没有 appdata）仍只影响"值"，且 sync 在 `no_appdata` 时**静默**（不刷 warn、不失败）。
+
 ⇒ 结论：**v1 原生界面只能显示"静态可知的宿主配置"**（`amayui.json`，schema 编译进二进制，无循环）；插件 schema 只能是"可发现才显示的附加段"（读 appdata 下的 plugin-config.json，缺 → 显式写"无 appdata / 插件未运行 ⇒ 无插件设置"）。⛔ 不要为拿 schema 在启动期**调 `start`**（那要 RunCtx）。
 ★ 若采纳声明式 schema（`plugin-schema.md`），本条改成：**装载期 module 求值收 schema**（仍⛔ 不调 `start`），schema 不再读 appdata。
 
@@ -74,7 +82,7 @@
 
 ## ④ 与 `release-packaging.md` §4 的衔接
 
-- **schema 版本**：`amayui.json` 已有 `schema:1`（未知 ⇒ 硬错），保留；插件侧沿用信封 `version:1`，**加字段是加法**（两读侧都忽略不认识的字段）⇒ v1 不引入第二套版本号。真要断代，加在 `settings.schema` 的域上，但必须同时改 `sameEntry` 的 fields，否则旧盘永不重写。
+- **schema 版本**：`amayui.json` 已有 `schema:1`（未知 ⇒ 硬错），保留；插件侧沿用信封 `version:1`，**加字段是加法**（两读侧都忽略不认识的字段）⇒ v1 不引入第二套版本号。真要断代，加在 `settings.schema` 的域上；★ 旧口径"必须同时改 `sameEntry` 的 fields，否则旧盘永不重写"只作历史 —— C1a 起写侧比较器在宿主（`PluginHost` 的专用比较器），`sameEntry` / `buildSchema` 已删除。
 - **缺省档**：**§7-8 的 appdata 缺省必须先裁决**——install 档下 plugin-config.json 不存在（Q3-3）。缺省走 install ⇒ "插件标准配置 + 原生界面"在缺省配置下是**空功能**。建议：缺省 `custom`（包内便携），或明确"插件配置只在 custom/system 可用"并写在界面上。
 - **校验错误怎么给玩家**（分两类，别混）：启动关键键（`game_dir`/`exe`/`appdata`）⇒ 阻塞，逐字段"哪个键 + 期望什么"（§4 已有）；**插件标准配置 ⇒ 不阻塞启动**：坏值只显示 `<invalid>`、写失败显示"只读/无 appdata"、原生**不得静默改值或钳制**（与 `settings.ts:22` 同一口径）。玩家文案只讲"这一项无效 + 期望什么"，不暴露 domain/key 形状。
 

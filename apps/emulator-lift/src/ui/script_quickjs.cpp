@@ -86,6 +86,7 @@
 #include <cstdio>
 #include <limits>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <thread>
@@ -250,7 +251,7 @@ struct Impl {
     std::string module_error_at;                          // resolve 期拒绝的 `<file>:<line>:<col>`
 
     // ---- 插件（v2 最终：一个 context + N 个自注册 module）----
-    // ★ 每个 module 在顶层调 `registerPlugin({ name, start?, render? })`；收集顺序 = 求值顺序。
+    // ★ 每个 module 在顶层调 `registerPlugin({ name, start?, render?, settings? })`；收集顺序 = 求值顺序。
     //   `builtin` = 内置 `settings`（readout 照打；`callbacks()` 诊断只数用户插件）。
     struct PluginRegistration {
         std::string name;
@@ -259,6 +260,9 @@ struct Impl {
         bool has_start = false;
         bool has_render = false;
         bool builtin = false;
+        // `registerPlugin({ settings })` 的声明（装载期归一；空 = 没有 settings 成员）。
+        // ★ 被整条丢弃的 spec 仍留在这里（`domain` 为空）—— 只为把 `warnings` 带给宿主。
+        std::optional<lift::ui::PluginSettingsSpec> settings;
     };
     std::vector<PluginRegistration> plugins;
     std::string active_plugin;      // 正在执行的注册项（`log` / 错误归属；入口外为空）
@@ -4979,11 +4983,205 @@ bool installGlobalLog(Impl& impl, std::string* err) {
 }
 
 // =====================================================================================
+// C1a · `registerPlugin({ settings })` 的收集与归一（**唯一一份**；旧 JS `registerSettings` 已退役）
+//
+// 分级（design-review P0-4）：
+//   · `settings` 不是对象（且不是 undefined）⇒ **装载失败**（唯一的失败面；点名插件与 settings）。
+//   · spec 级 required（domain 非空 string / title string / entries 是 object 且非 array）失败
+//     ⇒ 丢整条 spec + warning；注册 / 装载仍成功（`spec.domain` 留空，只携带 warnings）。
+//   · entry 级 required（type ∈ {bool,number} / label string）失败 ⇒ 丢该条 + warning。
+//   · optional（owner / live / default / min / max / step）失败 ⇒ 丢该字段 + warning。
+// ★ 所有 warning 收进 spec：module 求值期 `log` 不可用（`call_host_persistent` 还没接），在这里调
+//   `log.warn` 会抛 TypeError 把"坏条目只 warn"升级成装载失败。宿主 sync 时用显式插件名打 stderr。
+// =====================================================================================
+bool jsToConfigValue(JSContext* ctx, JSValueConst value, std::size_t depth, std::size_t* nodes,
+                     HostPause* pause, lift::plugin::ConfigValue* out, std::string* why);
+
+bool readSettingsSpec(JSContext* ctx, JSValueConst plugin_obj, const std::string& name,
+                      std::optional<lift::ui::PluginSettingsSpec>* out) {
+    Value raw = qjs::getProperty(ctx, plugin_obj, "settings");
+    if (raw.isException()) return false;
+    if (raw.isUndefined()) return true;
+    if (!raw.isObject() || JS_IsArray(raw.raw())) {
+        JS_ThrowTypeError(ctx, "registerPlugin('%s'): `settings` 必须是对象", name.c_str());
+        return false;
+    }
+
+    // undefined / null = 没写（`present=false`）；false 返回 = 读值抛错或类型不符（异常已清）。
+    const auto readText = [&](JSValueConst obj, const char* key, bool* present,
+                              std::string* text) -> bool {
+        *present = false;
+        Value v = qjs::getProperty(ctx, obj, key);
+        if (v.isException()) {
+            qjs::clearException(ctx);
+            return false;
+        }
+        if (v.isUndefined() || v.isNull()) return true;
+        *present = true;
+        if (!v.isString()) return false;
+        if (!qjs::toString(ctx, v.raw(), text)) {
+            qjs::clearException(ctx);
+            return false;
+        }
+        return true;
+    };
+
+    lift::ui::PluginSettingsSpec spec;
+    bool present = false;
+    std::string domain;
+    if (!readText(raw.raw(), "domain", &present, &domain) || !present || domain.empty()) {
+        spec.warnings.push_back("`settings.domain` 必须是非空字符串 ⇒ 丢弃整条 settings 声明");
+        out->emplace(std::move(spec));
+        return true;
+    }
+    std::string title;
+    if (!readText(raw.raw(), "title", &present, &title) || !present) {
+        spec.warnings.push_back("`settings.title` 必须是字符串 ⇒ 丢弃整条 settings 声明");
+        out->emplace(std::move(spec));
+        return true;
+    }
+    Value entries_v = qjs::getProperty(ctx, raw.raw(), "entries");
+    if (entries_v.isException()) {
+        qjs::clearException(ctx);
+        spec.warnings.push_back("读取 `settings.entries` 失败 ⇒ 丢弃整条 settings 声明");
+        out->emplace(std::move(spec));
+        return true;
+    }
+    if (!entries_v.isObject() || JS_IsArray(entries_v.raw())) {
+        spec.warnings.push_back("`settings.entries` 必须是对象（不是数组）⇒ 丢弃整条 settings 声明");
+        out->emplace(std::move(spec));
+        return true;
+    }
+
+    // ---- spec 级 optional：owner / live（失败只丢该字段）----
+    bool owner_present = false;
+    std::string owner;
+    if (readText(raw.raw(), "owner", &owner_present, &owner)) {
+        // 空串 = 不写（页面回退旧的 <title>）。
+        if (owner_present && !owner.empty()) spec.owner = std::move(owner);
+    } else {
+        spec.warnings.push_back("`settings.owner` 必须是非空字符串 ⇒ 丢弃该字段");
+    }
+    bool live_present = false;
+    std::string live;
+    if (!readText(raw.raw(), "live", &live_present, &live)) {
+        spec.live = "restart";
+        spec.warnings.push_back(
+            "`settings.live` 必须是 \"frame\" / \"run\" / \"restart\" ⇒ 归一为 restart");
+    } else if (!live_present || live == "restart") {
+        spec.live = "restart";
+    } else if (live == "frame" || live == "run") {
+        spec.live = std::move(live);
+    } else {
+        spec.warnings.push_back("`settings.live` 只认 \"frame\" / \"run\" / \"restart\"（收到 \"" +
+                                live + "\"）⇒ 归一为 restart");
+        spec.live = "restart";
+    }
+
+    // ---- entries：逐条归一（坏条目只丢自己）----
+    JSPropertyEnum* table = nullptr;
+    std::uint32_t count = 0;
+    if (JS_GetOwnPropertyNames(ctx, &table, &count, entries_v.raw(),
+                               JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) < 0) {
+        qjs::clearException(ctx);
+        spec.warnings.push_back("读取 `settings.entries` 的属性失败 ⇒ 丢弃整条 settings 声明");
+        out->emplace(std::move(spec));
+        return true;
+    }
+    // optional 数字：缺失 / null = 不写；非有限数字 ⇒ 丢该字段 + warn。
+    const auto readFinite = [&](JSValueConst obj, const char* field, std::optional<double>* value,
+                                const std::string& key) {
+        Value v = qjs::getProperty(ctx, obj, field);
+        if (v.isException()) {
+            qjs::clearException(ctx);
+            spec.warnings.push_back("entries['" + key + "']." + field + " 读取失败 ⇒ 丢弃该字段");
+            return;
+        }
+        if (v.isUndefined() || v.isNull()) return;
+        double d = 0.0;
+        if (!v.isNumber() || !qjs::toDouble(ctx, v.raw(), &d) || !std::isfinite(d)) {
+            qjs::clearException(ctx);
+            spec.warnings.push_back("entries['" + key + "']." + field +
+                                    " 必须是有限数字 ⇒ 丢弃该字段");
+            return;
+        }
+        *value = d;
+    };
+    for (std::uint32_t i = 0; i < count; ++i) {
+        const char* raw_key = JS_AtomToCString(ctx, table[i].atom);
+        if (raw_key == nullptr) {
+            qjs::clearException(ctx);
+            spec.warnings.push_back("`settings.entries` 的 key 读取失败 ⇒ 丢弃该条目");
+            continue;
+        }
+        std::string key(raw_key);
+        JS_FreeCString(ctx, raw_key);
+        Value ev = qjs::getProperty(ctx, entries_v.raw(), key.c_str());
+        if (ev.isException()) {
+            qjs::clearException(ctx);
+            spec.warnings.push_back("entries['" + key + "'] 读取失败 ⇒ 丢弃该条目");
+            continue;
+        }
+        if (!ev.isObject() || JS_IsArray(ev.raw())) {
+            spec.warnings.push_back("entries['" + key + "'] 必须是对象 ⇒ 丢弃该条目");
+            continue;
+        }
+        lift::ui::PluginSettingsEntry entry;
+        entry.key = key;
+        bool type_present = false;
+        std::string type_text;
+        if (!readText(ev.raw(), "type", &type_present, &type_text) || !type_present ||
+            (type_text != "bool" && type_text != "number")) {
+            spec.warnings.push_back("entries['" + key +
+                                    "'].type 必须是 \"bool\" / \"number\" ⇒ 丢弃该条目");
+            continue;
+        }
+        entry.type = type_text == "bool" ? lift::ui::PluginSettingType::Bool
+                                         : lift::ui::PluginSettingType::Number;
+        bool label_present = false;
+        if (!readText(ev.raw(), "label", &label_present, &entry.label) || !label_present) {
+            spec.warnings.push_back("entries['" + key + "'].label 必须是字符串 ⇒ 丢弃该条目");
+            continue;
+        }
+        // ★ `default: null` 是**存在值**（`ConfigValue::null()`），不是缺失。
+        Value default_v = qjs::getProperty(ctx, ev.raw(), "default");
+        if (default_v.isException()) {
+            qjs::clearException(ctx);
+            spec.warnings.push_back("entries['" + key + "'].default 读取失败 ⇒ 丢弃该字段");
+        } else if (!default_v.isUndefined()) {
+            lift::plugin::ConfigValue converted;
+            std::size_t nodes = 0;
+            std::string why;
+            // ★ 复用**唯一**一份递归转换（⛔ 不复制第二份）：它已拒绝 function / symbol / bigint、
+            //   NaN / Infinity、深度 / 节点超限。
+            if (jsToConfigValue(ctx, default_v.raw(), 1, &nodes, nullptr, &converted, &why)) {
+                entry.default_value = std::move(converted);
+            } else {
+                qjs::clearException(ctx);
+                spec.warnings.push_back("entries['" + key + "'].default 非法（" + why +
+                                        "）⇒ 丢弃该字段");
+            }
+        }
+        readFinite(ev.raw(), "min", &entry.min, key);
+        readFinite(ev.raw(), "max", &entry.max, key);
+        readFinite(ev.raw(), "step", &entry.step, key);
+        spec.entries.push_back(std::move(entry));
+    }
+    JS_FreePropertyEnum(ctx, table, count);
+
+    spec.domain = std::move(domain);
+    spec.title = std::move(title);
+    out->emplace(std::move(spec));
+    return true;
+}
+
+// =====================================================================================
 // v2 最终 · 全局 `registerPlugin(obj)`（**只有一个 QJS context**；module 顶层调用）
 //
-//   registerPlugin({ name: "adv-jp-hover", start(ctx) {…}, render(rctx) {…} });
+//   registerPlugin({ name: "adv-jp-hover", start(ctx) {…}, render(rctx) {…}, settings: {…} });
 //
-// · `name` 必填非空 string（readout / 错误归属）；`start` / `render` 都可选，至少一个。
+// · `name` 必填非空 string（readout / 错误归属）；`start` / `render` / `settings` 都可选，
+//   至少一个。
 // · 收集顺序 = module 求值顺序。依赖 = 普通 ESM `import`（引擎按归一化名去重 / 求值）。
 // · `onTrigger` / `initialState` 仍是已删除的 v1 成员 ⇒ 响亮错误（⛔ 静默忽略）。
 // · 内置 `settings` module 求值期间置 `register_builtin` ⇒ 那些注册项只影响 `callbacks()` 诊断。
@@ -5027,6 +5225,9 @@ JSValue jsGlobalRegisterPlugin(JSContext* ctx, JSValueConst /*this_val*/, int ar
         reg.builtin = impl->register_builtin;
         if (!readMember("start", &reg.start, &reg.has_start)) return JS_EXCEPTION;
         if (!readMember("render", &reg.render, &reg.has_render)) return JS_EXCEPTION;
+        // ★ C1a：`settings` 在 module 顶层归一（**不调 start**）。非 object ⇒ 唯一的装载失败面；
+        //   坏 spec / 坏条目只丢自己 + 把 warning 收进 spec（这里**不能**调 log）。
+        if (!readSettingsSpec(ctx, argv[0], name, &reg.settings)) return JS_EXCEPTION;
         // v1 成员已删除：出现即装载失败（⛔ 装上但永不回调）。
         for (const char* legacy_key : {"onTrigger", "initialState"}) {
             Value legacy = qjs::getProperty(ctx, argv[0], legacy_key);
@@ -5036,9 +5237,10 @@ JSValue jsGlobalRegisterPlugin(JSContext* ctx, JSValueConst /*this_val*/, int ar
                                          legacy_key);
             }
         }
-        if (!reg.has_start && !reg.has_render) {
-            return JS_ThrowTypeError(ctx, "registerPlugin('%s'): 至少要提供 start 或 render 之一",
-                                     name.c_str());
+        // 只声明 settings 也合法（`settings` 成员在、哪怕整条被丢弃 —— 注册仍成功）。
+        if (!reg.has_start && !reg.has_render && !reg.settings.has_value()) {
+            return JS_ThrowTypeError(
+                ctx, "registerPlugin('%s'): 至少要提供 start / render / settings 之一", name.c_str());
         }
         impl->plugins.push_back(std::move(reg));
         return JS_UNDEFINED;
@@ -6304,9 +6506,22 @@ public:
         if (impl_ == nullptr) return out;
         out.reserve(impl_->plugins.size());
         for (const Impl::PluginRegistration& reg : impl_->plugins) {
-            out.push_back({reg.name, reg.has_start, reg.has_render, reg.builtin});
+            // ★ **具名**初始化：`PluginFacet` 的 bool 字段相邻，位置初始化在加字段后会静默换位。
+            const bool has_settings = reg.settings.has_value() && !reg.settings->domain.empty();
+            out.push_back(PluginFacet{.name = reg.name,
+                                      .has_start = reg.has_start,
+                                      .has_render = reg.has_render,
+                                      .builtin = reg.builtin,
+                                      .has_settings = has_settings});
         }
         return out;
+    }
+
+    // ★ 非拥有：指向 `impl_->plugins[index].settings`；`Impl::shutdown()` 清空后失效。
+    const PluginSettingsSpec* settingsSpec(std::size_t index) const override {
+        if (impl_ == nullptr || index >= impl_->plugins.size()) return nullptr;
+        const std::optional<PluginSettingsSpec>& settings = impl_->plugins[index].settings;
+        return settings.has_value() ? &*settings : nullptr;
     }
 
     bool startOne(PluginCallHost& host, const lift::plugin::Budget& budget, std::size_t index,

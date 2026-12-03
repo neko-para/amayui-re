@@ -199,7 +199,8 @@ if (canOpen(h) && hasSettings(h)) {
   东西可画"（`settings.schema` 至少一项；坏形状照 `drawPage` 的规则跳过）。桥可用但空表 ⇒ **不打开**，
   状态行 `settings: 没有注册设置` —— ⛔ 打开一张只有 `SETTINGS` + live + `BACK` 的空白页。
 - **读**：每帧每个可见项 `domain.get(key, default)`；`all()` **只**用于保留域 `settings.schema`
-  （插件在 `start` 里 `registerSettings` 写进去；见 `scripts/plugins/README.md`）。坏 schema 形状跳过。
+  （插件在 **module 顶层** `registerPlugin({ settings })` 声明，宿主装载期归一并在启动前写进去；
+  见 `scripts/plugins/README.md`）。坏 schema 形状跳过。
 - **小节标题**：schema 带 `owner`（插件名）⇒ `<owner> · <title>`；缺省保持旧 `<title>`（⛔ 不写
   domain id —— 老的域表看起来与以前一样）。`live` 非空时仍追加 `  [<live>]`。
 - **右键 = 返回**：`h.rightClick === true`（按下沿，由 `hud.js` 每帧算）⇒ 在交互段**最前面**照样

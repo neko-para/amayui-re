@@ -1771,6 +1771,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
                          plugin_err.c_str());
             return 2;
         }
+        plugin_host->syncSettingsSchema();
         // ★ Edit / EngineRead：`host.cpu().mem`（`init()` 之后才可读）。
         plugin_host->attachMemory(*host.cpu().mem);
         // ★ **回调边界**（2026-11-22）：插件 executor 与控制层输入队列走**同一条**帧线 ——

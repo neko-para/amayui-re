@@ -56,7 +56,7 @@
 //      "输入计划驱动"这条路不存在）。FIELD 的**自动化复现**仍归 `scenario-save10-field.ts`。
 //   ② ⛔ **不点鼠标**：一次都不碰输入写面（插件 API 的输入面只有它 ⇒ 不碰 = 不驱动输入）。
 //   ③ ⛔ **不写盘**：不写 `data/**`、不写存档、不写配置（config 只读；唯一的写是 `settings.schema`
-//      这个**机器写的保留域**，由 `registerSettings` 在 `start` 里做，见下）。
+//      这个**机器写的保留域**，现在由宿主在装载期按本文件顶层的 `settings` 声明写入，见下）。
 //   ⇒ 守卫 `apps/emulator-lift/tests/plugin_field_switch.cpp` 两段判据：
 //      **静态**（剥注释后）"代码里没有 input / loadSave / bootToTitle / chains / finish / quit"，
 //      且仍在用位置订阅 + `DRAWOBJ_ENTRY_*` / `fp:draw` + `forceFieldPointsVisible`；
@@ -79,9 +79,9 @@
 //     `eb5c1` 的持久值净变化 0。
 //   `on=0` ⇒ 一个 guest global 都不读、一个都不写（日志明写 `on=0`；静态门订阅也不装）。
 //
-// ★ **设置面（D1/D3）**：`start` 里 `registerSettings` 把 `on` / `diag` 写进保留域 `settings.schema`
-//   （设置页据此画控件）；这两项**每次 fire 重读**（页面 `set` 之后下一次位置订阅就生效）。
-//   `types` **不在 schema 里** ⇒ 只在 start 读一次并缓存。
+// ★ **设置面（D1/D3）**：module 顶层 `settings` 声明 `on` / `diag`（宿主装载期写进保留域
+//   `settings.schema`，设置页据此画控件）；这两项**每次 fire 重读**（页面 `set` 之后下一次位置
+//   订阅就生效）。`types` **不在 schema 里** ⇒ 只在 start 读一次并缓存。
 //
 // 用法（cwd = apps/emulator-lift；参数来源 **config > --plugin-param 扁平视图 > 默认**）：
 //   1) 在 **appdata 根**（与 `Local/` 同级，⛔ 不在 `SAVE/` 下）写 `plugin-config.json`：
@@ -103,7 +103,7 @@
 //   `DRAWOBJ.BIN` instr#44 `add (local-int 11) fa (local-int 1)` ⇒ 纹理槽 = `0xFA + 类型`；
 //   `SETMAPTEX.BIN` instr#78/#80 把 ALF 20797 / 20798 绑到 `0x119` / `0x11A`。
 
-import type { ConfigDomain, PluginModule, RunCtx, Tick } from "@amayui/lift-plugin";
+import type { ConfigDomain, PluginModule, RunCtx, SettingsSpec, Tick } from "@amayui/lift-plugin";
 
 import {
     FIELD_CELL_BITS_GLOBAL_ID,
@@ -120,7 +120,7 @@ import {
     hex,
     readIntGlobal,
 } from "./lib/guest-globals.ts";
-import { boolSetting, openConfigDomain, registerSettings } from "./settings.ts";
+import { boolSetting, openConfigDomain } from "./settings.ts";
 import {
     DRAWOBJ_ENTRY_HI,
     DRAWOBJ_ENTRY_LO,
@@ -138,6 +138,24 @@ interface Settings {
 
 /** 配置文件里的域（`<--appdata>/plugin-config.json`）。 */
 const CONFIG_DOMAIN = "field.point-visible";
+
+/**
+ * 设置 schema：**module 顶层**声明，宿主在装载期（⛔ 不调 `start`）归一后写进保留域
+ * `settings.schema`。设置页据此画 `on` / `diag` 两个控件。
+ *
+ * ★ 提成模块常量（而不是内联在 `plugin` 对象里）是为下一个单（`settings-default`）留读点：
+ *   `default` 与代码 fallback 的两份真源在那一单收敛；本单只搬声明、读值逻辑一行不动。
+ */
+const SETTINGS_SPEC: SettingsSpec = {
+    domain: CONFIG_DOMAIN,
+    owner: "field-point-visible",
+    title: "FIELD points",
+    live: "run",
+    entries: {
+        on: { type: "bool", label: "points visible", default: false },
+        diag: { type: "bool", label: "diag", default: false },
+    },
+};
 
 /**
  * 点位绘制脚本的宿主 marker 拼写（订阅的 `script` 侧是**精确 `==`**：带 `.BIN`、不折叠大小写）。
@@ -379,6 +397,7 @@ function applyAtDraw(ctx: RunCtx, tick: Tick, settings: Settings): void {
 
 const plugin = {
     name: "field-point-visible",
+    settings: SETTINGS_SPEC,
     start(ctx: RunCtx): void {
         // ★ 位置表的不变量：静态门必须落在 DRAWOBJ 的入口窗口里（否则那条订阅永远不会命中）。
         //   这条检查同时把 `DRAWOBJ_ENTRY_HI` 的消费方留在代码里（表本身是生成物，数值不动）。
@@ -388,18 +407,6 @@ const plugin = {
         }
         const settings = settingsFor(ctx);
         enabled = settings.on;
-        // ★ D1：schema 写进保留域 `settings.schema`（机器写；先 all() 比、相同不写）。
-        //   ⛔ 失败只落一行 warn（`registerSettings` 内部 catch）—— 绝不能因为写不了设置而打死 Run。
-        registerSettings(ctx, {
-            domain: CONFIG_DOMAIN,
-            owner: "field-point-visible",
-            title: "FIELD points",
-            live: "run",
-            entries: {
-                on: { type: "bool", label: "points visible", default: false },
-                diag: { type: "bool", label: "diag", default: false },
-            },
-        });
         drawAnnounced = false;
         drawFrames = 0;
         lastDrawState = "";

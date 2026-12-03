@@ -27,6 +27,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -240,13 +241,15 @@ public:
 // `PluginScript`：**一个 QJS context** 里装载的 N 个自注册 module
 //
 // ★ 用户口径（2026-11-28 最终）：所有 `--plugin` 共享**一个** context；模块在**顶层**调
-//   `registerPlugin({ name, start?, render? })` 注册自己；依赖 = 普通 ESM `import`（JS 负责
+//   `registerPlugin({ name, start?, render?, settings? })` 注册自己；依赖 = 普通 ESM `import`（JS 负责
 //   去重 / 求值顺序）；宿主不发明依赖声明 / 拓扑 / 循环检测。
 //   `registerPlugin` 的收集顺序 = module 求值顺序（内置 `settings` 最先）。
 // ★ 每个注册项：
 //   · `name` 必填（宿主只知道这个名字；readout / 错误归属用它）；
 //   · `start(ctx): void` 可选，**必须同步**返回 `undefined`（Promise / 其它返回值 ⇒ 整体失败）；
-//   · `render(rctx)` 可选；`start` / `render` 至少一个。
+//   · `render(rctx)` 可选；
+//   · `settings` 可选（声明式 schema；装载期归一，**不调 start** —— C1a）。
+//   `start` / `render` / `settings` 至少一个。
 // ★ 生命周期：装载完成后按注册顺序逐个 `startOne`（任一失败 ⇒ 调用方 exit 2）；`render` 按注册
 //   顺序逐个调、**每个单独 catch**（一个坏 module 只跳过自己）。`at` / `once` / `task` 的回调异常
 //   在最外层 log + 忽略（显式 `ctx.fail` / timeout 仍按合同）。
@@ -257,6 +260,43 @@ struct PluginFacet {
     bool has_render = false;
     // 内置 `settings` module 的注册（readout 照打；`callbacks()` 这类旧诊断只数用户插件）。
     bool builtin = false;
+    // 有**合法**的 settings 声明（`settingsSpec(i) != nullptr` 且 `domain` 非空）。
+    // ★ 追加在 `builtin` **之后**：⛔ 不要插进 bool 中间 —— `facets()` 的聚合位置初始化会静默换位
+    //   （`builtin` 的值落到这里、真 `builtin` 变 false）。
+    bool has_settings = false;
+};
+
+// =====================================================================================
+// 声明式插件设置 schema（C1a；`registerPlugin({ settings })`）
+//
+// ★ 形状 = 旧 `scripts/plugins/lib/settings.ts` 的 `SettingsSpec` / `SettingsEntrySpec`，但**归一只有
+//   这里一份**（旧 JS 写侧 `registerSettings` 已退役）。值类型只有 bool / number。
+// ★ 归一失败的分级（design-review P0-4）：spec 级 required 失败 ⇒ 整条声明丢弃（`domain` 留空，
+//   `warnings` 仍带原因）；entry 级 required 失败 ⇒ 丢该条目；optional 失败 ⇒ 丢该字段。装载不失败。
+// =====================================================================================
+enum class PluginSettingType : std::uint8_t { Bool = 0, Number = 1 };
+
+struct PluginSettingsEntry {
+    std::string key;
+    PluginSettingType type = PluginSettingType::Bool;
+    std::string label;
+    // ★ "缺失" ≠ "显式 null"：`nullopt` = 声明里没写；`ConfigValue::null()` = 写了 `default: null`。
+    std::optional<lift::plugin::ConfigValue> default_value;
+    std::optional<double> min;
+    std::optional<double> max;
+    std::optional<double> step;
+};
+
+struct PluginSettingsSpec {
+    // 非空 = 合法声明（写进保留域 `settings.schema.<domain>`）；空 = 整条被丢弃（只携带 warnings）。
+    std::string domain;
+    std::string owner;  // 空 = 不写 `owner`（设置页回退旧的 `<title>`）
+    std::string title;
+    std::string live;  // 归一后恒为 "frame" / "run" / "restart"
+    std::vector<PluginSettingsEntry> entries;
+    // 装载期归一的诊断。★ module 求值期 `log` 不可用（`call_host_persistent` 还没接）⇒ 不能在那里
+    //   打 warn；由 `PluginHost::syncSettingsSchema` 用**显式插件名**打到 stderr。
+    std::vector<std::string> warnings;
 };
 
 class PluginScript : public UiScript {
@@ -269,6 +309,12 @@ public:
 
     // 注册项（顺序 = module 求值顺序；`settings` 在最前）。readout / 测试的唯一读数面。
     virtual std::vector<PluginFacet> facets() const = 0;
+
+    // 第 `index` 个注册项的 settings 声明。**非拥有**：指向脚本内部的注册项，生命周期 = 本次装载
+    // 到 `shutdown()`（`Impl::shutdown()` 会清空注册项）之间；⛔ 不要缓存 / 不要放进 `PluginFacet`。
+    //   · `nullptr` = 没有 settings 成员；
+    //   · 非空且 `domain` 为空 = 声明被整条丢弃（`warnings` 里有原因；`has_settings == false`）。
+    virtual const PluginSettingsSpec* settingsSpec(std::size_t index) const = 0;
 
     // 调第 `index` 个注册项的 JS `start(ctx)`。false ⇒ `*err` 非空（整体装载失败）。
     virtual bool startOne(PluginCallHost& host, const lift::plugin::Budget& budget,

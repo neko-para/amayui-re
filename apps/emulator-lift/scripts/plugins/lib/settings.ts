@@ -20,8 +20,9 @@
 //   · **`null` = 没给**（与 2026-11 前逐字一致）：`<domain>.<key>: null` ⇒ 回退 `ctx.params` / 默认，
 //     ⛔ 不 throw（旧 API 就是这么读的；`null` 不是一种合法的设置值）。
 //   · 非法值一律 **throw**（文案带 `<domain>.<key>`）；⛔ 不做范围钳制 / ⛔ 不偷偷换默认值。
-//   · `registerSettings` 把插件自报的 schema 写进**保留域** `settings.schema`（D1）；它**永不抛错** ——
-//     宁可少一个设置项，也不能让 `start` 打死 Run。
+//   · 设置 schema 的**写侧已不在本文件**（C1a，2026-12-03）：插件在 module 顶层
+//     `registerPlugin({ settings })` 声明，宿主装载期归一后写进保留域 `settings.schema`。
+//     本文件只保留读侧（`openConfigDomain` / `boolSetting` / `intSetting` / …）与域名字面量。
 //
 // ⛔ 本文件不 import `scripts/ui/` 的任何东西（两个 JS 上下文互不 import）；⛔ 不用 `JSON` / `Date` /
 //   `RegExp`（沙箱没有）；⛔ 不写裸 `0x…` 字面量（`tools/test/script-map.test.mjs` 扫 `lib/`）。
@@ -89,12 +90,6 @@ function rangeText(min: number, max: number): string {
     return "[" + min + "," + max + "]";
 }
 
-/** 任意异常的文案（宿主 / JS 侧的 `Error` 都走这里）。 */
-function messageOf(e: unknown): string {
-    const anyE = e as { message?: unknown } | null | undefined;
-    if (anyE !== null && anyE !== undefined && typeof anyE.message === "string") return anyE.message;
-    return String(e);
-}
 
 /** `intSetting` 的选项。 */
 export interface IntSettingOptions {
@@ -302,154 +297,4 @@ export function slotSetting(
         return fallback !== undefined ? fallback : Number(ctx.params["slot"]);
     }
     return Number(text);
-}
-
-/** 一条设置项的 schema（设置页据此画控件）。 */
-export interface SettingsEntrySpec {
-    readonly type: "bool" | "number";
-    readonly label: string;
-    readonly default?: unknown;
-    readonly min?: number;
-    readonly max?: number;
-    readonly step?: number;
-}
-
-/** 插件自报的设置 schema（`registerSettings` 的入参）。 */
-export interface SettingsSpec {
-    readonly domain: string;
-    readonly title: string;
-    readonly owner?: string;
-    readonly live: "frame" | "run" | "restart";
-    readonly entries: Record<string, SettingsEntrySpec>;
-}
-
-/** 归一之后**将要写盘**的那个值（只留下认识的字段；顺序 = 插入序）。 */
-interface NormalizedSchema {
-    readonly title: string;
-    readonly live: string;
-    readonly entries: Record<string, unknown>;
-    readonly owner?: string;
-}
-
-/**
- * 把插件设置 schema 写进**保留域** `settings.schema`（D1）。
- *
- * 写入形状：`{ "<plugin-domain>": { title, live, entries: { <key>: { type, label, default?, min?, max?, step? } } } }`；
- * 有 `owner` 时多一个 `owner` 字段（= 插件名，设置页小节标题的归属前缀）。
- * ★ 先 `all()` 比一下：**相同就不写**（⛔ 不产生每 Run 一次的脏写）。
- * ★ **永不抛错**：任何 `set` 失败（超上限 / 只读 / 没有 appdata）只落一行 `log.warn(…)`。
- *
- * @param spec 插件自报的 schema。
- */
-export function registerSettings(ctx: RunCtx, spec: SettingsSpec): void {
-    try {
-        if (spec === null || typeof spec !== "object") return;
-        if (typeof spec.domain !== "string" || spec.domain === "") return;
-        const domain = openConfigDomain(ctx, SETTINGS_SCHEMA_DOMAIN);
-        // ★ 没有 appdata / 没有桥 ⇒ 设置页本来就不可用（页面只显示一行状态），这里静默跳过。
-        if (domain === null) return;
-        const next = buildSchema(spec);
-        if (next === null) return;
-        const all = domain.all();
-        const current = all !== null && typeof all === "object" ? all[spec.domain] : undefined;
-        if (sameSchema(current, next)) return;
-        const receipt = domain.set(spec.domain, next);
-        if (receipt === null || receipt === undefined || receipt.applied !== true) {
-            const code =
-                receipt !== null && receipt !== undefined && typeof receipt.code === "string"
-                    ? receipt.code
-                    : "not_applied";
-            logWarn(`settings.schema: ${spec.domain} 没写进去（${code}）`);
-        }
-    } catch (e) {
-        logWarn(`settings.schema: 注册 ${String(spec !== null && spec !== undefined ? spec.domain : "?")} 失败：${messageOf(e)}`);
-    }
-}
-
-/**
- * 把调用方给的 spec 归一成**将要写盘**的那个值（只留下认识的字段；顺序 = 插入序）。
- */
-function buildSchema(spec: SettingsSpec): NormalizedSchema | null {
-    if (typeof spec.title !== "string") return null;
-    if (spec.entries === null || typeof spec.entries !== "object") return null;
-    const live = spec.live === "frame" || spec.live === "run" ? spec.live : "restart";
-    const entries: Record<string, unknown> = {};
-    for (const key of Object.keys(spec.entries)) {
-        const entry = spec.entries[key];
-        if (entry === null || typeof entry !== "object") continue;
-        if (entry.type !== "bool" && entry.type !== "number") continue;
-        if (typeof entry.label !== "string") continue;
-        const item: Record<string, unknown> = { type: entry.type, label: entry.label };
-        if (entry.default !== undefined) item["default"] = entry.default;
-        if (typeof entry.min === "number") item["min"] = entry.min;
-        if (typeof entry.max === "number") item["max"] = entry.max;
-        if (typeof entry.step === "number") item["step"] = entry.step;
-        entries[key] = item;
-    }
-    const out: { title: string; live: string; entries: Record<string, unknown>; owner?: string } = {
-        title: spec.title,
-        live,
-        entries,
-    };
-    // ★ `owner` 可选：缺省 = **不写**（页面回退到旧的 `<title>`，⛔ 不写 domain id）。
-    if (typeof spec.owner === "string" && spec.owner !== "") out.owner = spec.owner;
-    return out;
-}
-
-/**
- * 两个 schema 节点是否**逐字段相同**（`title` / `live` / `entries` 的每个 key 与每个已知字段）。
- *
- * @param left 从 `all()` 读回来的当前值。
- * @param right 将要写的值。
- */
-function sameSchema(left: unknown, right: NormalizedSchema): boolean {
-    if (left === null || typeof left !== "object" || Array.isArray(left)) return false;
-    const obj = left as Record<string, unknown>;
-    if (obj["title"] !== right.title || obj["live"] !== right.live) return false;
-    // ★ `owner` 也参与比较：旧盘上没有 owner、新 spec 有 ⇒ 要重写一次（否则新归属永远不落盘）。
-    if (obj["owner"] !== right.owner) return false;
-    const rawEntries = obj["entries"];
-    if (rawEntries === null || typeof rawEntries !== "object" || Array.isArray(rawEntries)) return false;
-    const entries = rawEntries as Record<string, unknown>;
-    const leftKeys = Object.keys(entries);
-    const rightKeys = Object.keys(right.entries);
-    if (leftKeys.length !== rightKeys.length) return false;
-    for (const key of rightKeys) {
-        if (!sameEntry(entries[key], right.entries[key])) return false;
-    }
-    return true;
-}
-
-/**
- * @param left 当前节点。
- * @param right 将要写的节点。
- */
-function sameEntry(left: unknown, right: unknown): boolean {
-    if (left === null || typeof left !== "object" || Array.isArray(left)) return false;
-    const obj = left as Record<string, unknown>;
-    const fields = ["type", "label", "default", "min", "max", "step"];
-    for (const field of fields) {
-        const hasLeft = obj[field] !== undefined;
-        const hasRight = (right as Record<string, unknown>)[field] !== undefined;
-        if (hasLeft !== hasRight) return false;
-        if (hasLeft && obj[field] !== (right as Record<string, unknown>)[field]) return false;
-    }
-    return true;
-}
-
-/**
- * 唯一允许的日志失败面：注册失败写一行 warn，**⛔ 不再抛**。
- *
- * ★ v2：用**全局 `log`**（`log.warn`；与 `ctx.log` 同一份宿主实现 —— 一行一条 / 有界 / 去重）。
- *
- * @param message 文案。
- */
-function logWarn(message: string): void {
-    try {
-        log.warn(message);
-    } catch (e) {
-        // ⛔ 连日志都失败时也不许打死 Run（`log` 的失败不是本插件的失败）。
-        const ignored: unknown = e;
-        void ignored;
-    }
 }

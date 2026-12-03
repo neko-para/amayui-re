@@ -802,11 +802,11 @@ struct Context {
     不再有"哪种 config 不该存在"的收窄）—— 同一个 `ConfigBridge` / 同一套校验 ⇒ **无权限提升**，
     只是选错了门。⇒ 它挡的仍是"把对象存下来、离开 render / 回调再调"，⛔ 不是安全边界；
     要真收紧得换帧令牌 / 弱引用表。
-  · ⚠ **`--overlay` 预设模式（= `--plugin hud`）没有注册设置**：预设的 hud 不调
-    `registerSettings` ⇒ `settings.schema` 是**空表** ⇒ 即使 `--appdata` 可用，点 `settings…`
+  · ⚠ **`--overlay` 预设模式（= `--plugin hud`）没有设置声明**：预设的 hud 不在 `registerPlugin`
+    里写 `settings` ⇒ `settings.schema` 是**空表** ⇒ 即使 `--appdata` 可用，点 `settings…`
     也只留一行 `settings: 没有注册设置`（⛔ 不打开一张只有 `SETTINGS` + live + `BACK` 的空白页）；
     没有 `--appdata` 时更早一步停在 `settings: 没有 appdata`。要有设置面就显式
-    `--plugin field-point-visible --appdata <根>`（它自己 `registerSettings`）。
+    `--plugin field-point-visible --appdata <根>`（它自己在 module 顶层声明 `settings`）。
 - **`ctx.input.status(id)`**：`queued/applied/failed/unknown`；click 只保证入队，完成要查询。
 - **`ctx.finish(code, reason)`**：结束当前 Run（可映射历史 exit 5）；**`ctx.quit()`** 请求宿主停机；
   **`ctx.exit(code, reason?)`** 结束当前 Run **并**请求宿主在下一个块边界停机（停因 `plugin-exit`；
@@ -878,8 +878,16 @@ struct Context {
 
 ### 4.6 JS 单插件契约（顶层 registerPlugin，无 default export）
 
-> ★ 2026-11-28 最终形态：模块顶层调用 `registerPlugin({name, start?, render?})`；依赖用普通 ESM import；
+> ★ 2026-11-28 最终形态：模块顶层调用 `registerPlugin({name, start?, render?, settings?})`；依赖用普通 ESM import；
 > 一个 context 装载多个 module（§4.18）。以下 `start/onTrigger` 的 v1 细节只作历史。
+>
+> ★ **设置 schema（C1a，2026-12-03）**：`settings` 在 **module 顶层**声明
+> `{ domain, owner?, title, live: "frame"|"run"|"restart", entries }`，每条 entry =
+> `{ type:"bool"|"number", label, default?, min?, max?, step? }`。宿主在装载期（`initFromFiles`，
+> **⛔ 不调 `start`**）归一，并在 `initFromFiles` **之后**、`startAll` **之前**写进保留域
+> `settings.schema.<domain>`（`PluginHost::syncSettingsSchema`；没有 appdata 静默、只有写过才 flush、
+> 第二次不写）。坏声明只丢自己 + 一行 warning（spec 级 required 丢整条、entry 级 required 丢条目、
+> optional 丢字段）；唯一装载失败面 = `settings` 本身不是对象。旧 JS 写侧 `registerSettings` 已删除。
 
 **入口**：`--plugin <id|path>` 是**唯一**脚本装载点（D1）。`--overlay` 自 **S2** 起是
 「装载内置 `hud`（保留 id）+ 要求窗口」的**布尔预设**（⛔ 不是第三个装载器）；旧 `--ui`
@@ -1676,7 +1684,7 @@ int global `0xb1b6` → `|0x10` → 写回（`BATTLE_HELP_GLOBAL_ID` / `BATTLE_H
 ### 4.18 多插件：一个 context + 顶层注册（最终形态，2026-11-28）
 
 - **一个 QJS context** 装载全部 `--plugin` entry；没有多 context/多 host。
-- 每个 module 顶层调用宿主注入的 **`registerPlugin({ name, start?, render? })`**；不读 default export。
+- 每个 module 顶层调用宿主注入的 **`registerPlugin({ name, start?, render?, settings? })`**；不读 default export。
   `name` 只作日志/readout；host 不按 id 查对象。
 - **依赖 = 普通 ESM `import`**：QJS 自己按 module specifier 去重/求值；host **不做依赖图**。
   `settings` 是内置自动依赖：先预加载并注册一次，插件 `import "./settings.ts"` 自然去重。
@@ -2028,7 +2036,7 @@ C5 是单插件 Run/dispatch 线；三者可与 C2 并行/后置。v3 的 S1/S2 
 | 32 | **一读点最多一个**：按注册顺序；其余不自动保留（要保留放回返回数组）；不级联 | 同点触发多个；误以为其余自动保留 | `trigger-runner/named-set` + `plugin/concurrent-arm` |
 | 33 | **replace/empty/maxFires**：`Trigger[]` 替换旧集合；`[]`/`null`=done；同一对象重新 arm maxFires 续计，耗尽返回=fail；新对象才新预算 | 旧集合残留；空集合永远等；计数被静默重置 | `trigger-runner/named-set` + C3 parity |
 
-| 34 | **模块装载契约**：`@amayui/lift-plugin` 类型；插件 `export default PluginModule`；宿主只读 default，不读 globalThis/命名 | 装载入口分叉；类型与运行时不一致 | `plugin/module-default` + 形态守卫 |
+| 34 | ⚠ **已过时（历史口径）**：**模块装载契约** old = `@amayui/lift-plugin` 类型；插件 `export default PluginModule`；宿主只读 default，不读 globalThis/命名。★ 现行 = **顶层 `registerPlugin`，无 default export**（§4.6 / §4.18；本行只留作旧例，⛔ 不据此实现） | 装载入口分叉；类型与运行时不一致 | `plugin/module-default` + 形态守卫（现行判据见 §4.6；`plugin/module-*`） |
 | 35 | **initialState 先于 start**：宿主在 start 前建 `ctx.state`；无 ⇒ `{} as State`；两 Run 不共享 | start 读到 undefined；Run 间串状态 | `plugin/initial-state` |
 | 36 | **rearm 语义**：Once 再返回=fail；Reenter 需新外→内；AfterDelay 计时从头；AtReadPoint 下一读点；maxFires 续计 | 立刻重复触发/计时不重置/预算静默重置 | `trigger-runner/rearm` + C3 parity |
 

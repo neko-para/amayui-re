@@ -118,6 +118,16 @@ public:
     // 之前**调用；可多次 = 按 CLI 出现顺序浅合并）。不落盘：`flushIfDirty` 只写基座文件。
     bool applyConfigOverlay(const std::map<std::string, ConfigValue>& domains, std::string* err);
 
+    // ★ C1a：把 `registerPlugin({ settings })` 在 module 顶层声明的 schema 写进**保留域**
+    //   `settings.schema`（形状 = 设置页读侧的 `{owner?, title, live, entries}`）。
+    //   · 调用点：`initFromFiles` 成功之后、`startAll` 之前（**不调 start** 就能写）。
+    //   · **永不失败**（返回 void）：`no_appdata` 静默（install 档是常态）；`read_only` / 校验 /
+    //     flush 失败只打一行 stderr。
+    //   · 幂等：已相同的域不写；第二次调用不产生写盘。⛔ 不擦除不再声明的域（R4 既有行为）。
+    //   · 装载期归一的 warning（含被整条丢弃的 spec）在这里用**显式插件名**打到 stderr ——
+    //     module 求值期 `log` 还不可用。
+    void syncSettingsSchema();
+
     // `ctx.patch`：`--overlay-index <dir>`（**在 `initFromFiles` 之前**由 `aot_main` 调）。
     // 返回 false ⇒ manifest 缺失 / 坏（调用方 **warn + 继续**，⛔ 不是 exit 2）；
     // 逐脚本 JSON 的坏 / 缺是**首次查询**时才发现（同样降级，不崩）。

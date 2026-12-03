@@ -132,6 +132,133 @@ std::string oneLine(std::string text) {
     return text;
 }
 
+// =====================================================================================
+// C1a · 声明式 schema 的宿主写入（`registerPlugin({ settings })` → `settings.schema`）
+// =====================================================================================
+// 保留域。★ 与 `scripts/plugins/lib/settings.ts` 的 `SETTINGS_SCHEMA_DOMAIN`、
+//   `scripts/ui/settings-page.js` 的同一字面量逐字相同（跨上下文不能 import，三处都别改名）。
+constexpr const char* kSettingsSchemaDomain = "settings.schema";
+
+const ConfigValue* configMember(const ConfigValue& object, const std::string& key) {
+    if (!object.isObject()) return nullptr;
+    for (const auto& member : object.members) {
+        if (member.first == key) return &member.second;
+    }
+    return nullptr;
+}
+
+// 结构比较（对象**顺序无关**、数组逐项）。★ 只用于 `default` 的已知字段：旧 JS 对对象/数组是
+// **引用**比较（每次必重写），C++ 改结构比较是更幂等，不是回归。
+bool configValuesEqual(const ConfigValue& left, const ConfigValue& right) {
+    if (left.kind != right.kind) return false;
+    switch (left.kind) {
+        case ConfigValueKind::Null:
+            return true;
+        case ConfigValueKind::Bool:
+            return left.boolean == right.boolean;
+        case ConfigValueKind::Number:
+            return left.number == right.number;
+        case ConfigValueKind::String:
+            return left.text == right.text;
+        case ConfigValueKind::Array:
+            if (left.items.size() != right.items.size()) return false;
+            for (std::size_t i = 0; i < left.items.size(); ++i) {
+                if (!configValuesEqual(left.items[i], right.items[i])) return false;
+            }
+            return true;
+        case ConfigValueKind::Object:
+            if (left.members.size() != right.members.size()) return false;
+            for (const auto& member : left.members) {
+                const ConfigValue* other = configMember(right, member.first);
+                if (other == nullptr || !configValuesEqual(member.second, *other)) return false;
+            }
+            return true;
+    }
+    return false;
+}
+
+// 一个**已知字段**的"存在性 + 值"比较：**缺失 ≠ 显式 null**。
+bool sameKnownField(const ConfigValue& current, const ConfigValue& next, const char* field) {
+    const ConfigValue* left = configMember(current, field);
+    const ConfigValue* right = configMember(next, field);
+    if ((left == nullptr) != (right == nullptr)) return false;
+    if (left == nullptr) return true;
+    return configValuesEqual(*left, *right);
+}
+
+bool sameSettingsEntry(const ConfigValue& current, const ConfigValue& next) {
+    if (!current.isObject()) return false;
+    // 六个已知字段；未知字段忽略（与旧 `sameEntry` 的 fields 白名单一致）。
+    for (const char* field : {"type", "label", "default", "min", "max", "step"}) {
+        if (!sameKnownField(current, next, field)) return false;
+    }
+    return true;
+}
+
+// ★ 比较器 = "已知字段 + 存在性"，**不是**整棵值树全等（那会把旧盘的未知字段当不同 ⇒ 每次重写并
+//   丢掉未知字段，也会把"缺 owner"与"owner 空串"混同）。
+//   · 顶层只比 title / live / owner；未知顶层字段忽略；
+//   · `owner` **参与**比较（旧盘没有、新 spec 有 ⇒ 必须重写一次）；
+//   · entries 顺序无关；entry 只比六个已知字段；
+//   · entries 的 key 集合必须完全一致（多一个 key ⇒ 重写，与旧 `sameSchema` 的计数判据一致）。
+bool sameSettingsSchema(const ConfigValue* current, const ConfigValue& next) {
+    if (current == nullptr || !current->isObject()) return false;
+    if (!sameKnownField(*current, next, "title")) return false;
+    if (!sameKnownField(*current, next, "live")) return false;
+    if (!sameKnownField(*current, next, "owner")) return false;
+    const ConfigValue* left_entries = configMember(*current, "entries");
+    const ConfigValue* right_entries = configMember(next, "entries");
+    if (left_entries == nullptr || right_entries == nullptr) return false;
+    if (!left_entries->isObject() || !right_entries->isObject()) return false;
+    if (left_entries->members.size() != right_entries->members.size()) return false;
+    for (const auto& member : right_entries->members) {
+        const ConfigValue* left_entry = configMember(*left_entries, member.first);
+        if (left_entry == nullptr || !sameSettingsEntry(*left_entry, member.second)) return false;
+    }
+    return true;
+}
+
+// 归一后的 spec → `settings.schema.<domain>` 的值（写入形状与设置页读侧逐字对齐）。
+ConfigValue buildSettingsNode(const ui::PluginSettingsSpec& spec) {
+    ConfigValue node = ConfigValue::object();
+    if (!spec.owner.empty()) node.put("owner", ConfigValue::fromString(spec.owner));
+    node.put("title", ConfigValue::fromString(spec.title));
+    node.put("live", ConfigValue::fromString(spec.live));
+    ConfigValue entries = ConfigValue::object();
+    for (const ui::PluginSettingsEntry& entry : spec.entries) {
+        ConfigValue item = ConfigValue::object();
+        item.put("type",
+                 ConfigValue::fromString(entry.type == ui::PluginSettingType::Bool ? "bool"
+                                                                                  : "number"));
+        item.put("label", ConfigValue::fromString(entry.label));
+        if (entry.default_value.has_value()) item.put("default", *entry.default_value);
+        if (entry.min.has_value()) item.put("min", ConfigValue::fromNumber(*entry.min));
+        if (entry.max.has_value()) item.put("max", ConfigValue::fromNumber(*entry.max));
+        if (entry.step.has_value()) item.put("step", ConfigValue::fromNumber(*entry.step));
+        entries.put(entry.key, std::move(item));
+    }
+    node.put("entries", std::move(entries));
+    return node;
+}
+
+// 本地快照的"已写"更新：同一个域的后一个声明按**新值**比较（与 store 语义一致）。
+void setConfigMember(ConfigValue& object, const std::string& key, ConfigValue value) {
+    for (auto& member : object.members) {
+        if (member.first == key) {
+            member.second = std::move(value);
+            return;
+        }
+    }
+    object.members.emplace_back(key, std::move(value));
+}
+
+// 一行 stderr，带**显式插件名**（⛔ 不用 `PluginHost::log`：`activeName()` 入口外为空，会打成
+//   `[plugin plugin]`）。
+void warnSettings(const std::string& plugin, const std::string& text) {
+    std::fprintf(stderr, "[plugin %s] settings: %s\n", plugin.c_str(), oneLine(text).c_str());
+    std::fflush(stderr);
+}
+
 // `ctx.at` / `once` 的日志描述（`form` 决定读哪几个字段）。
 std::string describeInstrWhere(const lift::InstrHookWhere& where) {
     char hex[16];
@@ -371,6 +498,76 @@ bool PluginHost::attachConfig(std::string* err) { return cfg().attach(appdata_.p
 bool PluginHost::applyConfigOverlay(const std::map<std::string, ConfigValue>& domains,
                                     std::string* err) {
     return cfg().applyOverlay(domains, err);
+}
+
+// =====================================================================================
+// C1a · `syncSettingsSchema`：装载后把声明式 schema 写进保留域
+// =====================================================================================
+void PluginHost::syncSettingsSchema() {
+    if (script_ == nullptr) return;
+    const std::vector<ui::PluginFacet> facets = script_->facets();
+
+    // ---- ① 归一 warning **先**打（含被整条丢弃的 spec）----
+    // ★ 必须在 `available()` 早退**之前**：否则 install 档下坏声明永远无声。
+    for (std::size_t i = 0; i < facets.size(); ++i) {
+        const ui::PluginSettingsSpec* spec = script_->settingsSpec(i);
+        if (spec == nullptr) continue;
+        for (const std::string& warning : spec->warnings) {
+            warnSettings(facets[i].name, warning);
+        }
+    }
+
+    // ---- ② 没有 appdata ⇒ **静默**（install 档是常态；⛔ 不把默认档变成每插件一条 warn）----
+    if (!available()) return;
+
+    // 一次快照（`all()` 已合并 `--plugin-param` 覆盖层）。★ 已知边角（C1a 不修）：若覆盖层恰好写了
+    // `settings.schema`，比较看到的是覆盖值、`set` 写的是基座 ⇒ 每次 sync 可能重写一次。
+    ConfigValue snapshot = cfg().all(kSettingsSchemaDomain);
+    bool wrote = false;
+    for (std::size_t i = 0; i < facets.size(); ++i) {
+        const ui::PluginSettingsSpec* spec = script_->settingsSpec(i);
+        // nullptr = 没有声明；空 domain = 整条被丢弃（warning 已在 ① 打过）。
+        if (spec == nullptr || spec->domain.empty()) continue;
+        // 域形状只有 `PluginConfig::checkDomain` 一份真源（不在 QJS TU 里复刻正则）。
+        std::string why;
+        if (!checkDomain(spec->domain, &why)) {
+            warnSettings(facets[i].name,
+                         "丢弃设置域 `" + spec->domain + "`：" + (why.empty() ? "域 id 非法" : why));
+            continue;
+        }
+        const ConfigValue next = buildSettingsNode(*spec);
+        if (sameSettingsSchema(configMember(snapshot, spec->domain), next)) continue;
+
+        ConfigReceipt receipt;
+        std::string set_why;
+        if (!cfg().set(kSettingsSchemaDomain, spec->domain, next, &receipt, &set_why)) {
+            warnSettings(facets[i].name, "写 `" + std::string(kSettingsSchemaDomain) + "." +
+                                             spec->domain + "` 被拒：" +
+                                             (set_why.empty() ? "校验失败" : set_why));
+            continue;
+        }
+        if (!receipt.applied) {
+            const char* code = receipt.code != nullptr ? receipt.code : "not_applied";
+            // `no_appdata` 静默（上面的 `available()` 已挡住；这里再兜一次）。
+            if (std::strcmp(code, "no_appdata") != 0) {
+                warnSettings(facets[i].name, "`" + std::string(kSettingsSchemaDomain) + "." +
+                                                 spec->domain + "` 没写进去（" + code + "）");
+            }
+            continue;
+        }
+        // 已写进内存：更新本地快照（同域的后一个声明按新值比较），最后统一 flush 一次。
+        setConfigMember(snapshot, spec->domain, next);
+        wrote = true;
+    }
+    if (!wrote) return;
+
+    // ---- ③ 只有写过才 flush（settings-only 插件没有回调替它 flush）----
+    std::string flush_warn;
+    cfg().flushIfDirty(&flush_warn);
+    if (!flush_warn.empty()) {
+        std::fprintf(stderr, "[plugin] settings: %s\n", oneLine(flush_warn).c_str());
+        std::fflush(stderr);
+    }
 }
 
 bool PluginHost::attachPatchIndex(const std::string& dir, std::string* err) {

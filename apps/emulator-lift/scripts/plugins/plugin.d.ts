@@ -397,11 +397,37 @@ declare module "@amayui/lift-plugin" {
         readonly game: GameRead;
     }
 
+    /** 一条设置项的 schema（设置页据此画控件；值类型只有 bool / number）。 */
+    export interface SettingsEntrySpec {
+        readonly type: "bool" | "number";
+        readonly label: string;
+        readonly default?: unknown;
+        readonly min?: number;
+        readonly max?: number;
+        readonly step?: number;
+    }
+
+    /**
+     * 插件自报的设置 schema（`registerPlugin({ settings })` 的入参）。
+     *
+     * 宿主在 **module 顶层求值期**收集并归一（⛔ 不调 `start`），装载后写进保留域
+     * `settings.schema.<domain>`；坏声明只丢自己 + 一行 warning，不打死装载。
+     */
+    export interface SettingsSpec {
+        readonly domain: string;
+        readonly title: string;
+        readonly owner?: string;
+        readonly live: "frame" | "run" | "restart";
+        readonly entries: Record<string, SettingsEntrySpec>;
+    }
+
     export interface PluginModule {
         /** 宿主只知道这个名字（readout / 错误归属）。 */
         readonly name: string;
         start?(ctx: RunCtx): void;
         render?(ctx: RenderCtx): void;
+        /** 设置 schema：**module 顶层**声明（装载期就能拿到，与 `start` 是否成功无关）。 */
+        readonly settings?: SettingsSpec;
     }
 }
 
