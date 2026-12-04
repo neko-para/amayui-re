@@ -253,8 +253,10 @@ set_tests_properties(bundle-manifest-exit2 PROPERTIES
 # ★ **必须**显式依赖产品 exe（与 cli-aot-flags 同一条：否则变异自检只重建守卫 exe）。
 add_executable(lift-gui-config tests/gui_config.cpp)
 target_link_libraries(lift-gui-config PRIVATE emulator-lift-app-config lift-test-support)
-add_dependencies(lift-gui-config emulator-lift-gui)
-add_test(NAME gui-config-preflight COMMAND lift-gui-config $<TARGET_FILE:emulator-lift-gui>)
+# ★ 测试吃的是 CMake install tree（out/gui-stage），不是构建树里的裸 exe：
+#   子进程按系统从 install root 构造 AGE-CN / AGE-CN.exe 路径。
+add_dependencies(lift-gui-config emulator-lift-gui-stage)
+add_test(NAME gui-config-preflight COMMAND lift-gui-config "${CMAKE_BINARY_DIR}/gui-stage")
 set_tests_properties(gui-config-preflight PROPERTIES
     SKIP_RETURN_CODE 77
     ENVIRONMENT "SDL_VIDEODRIVER=dummy"

@@ -405,6 +405,66 @@ add_executable(emulator-lift-gui gui_main.cpp ../ui/config_ui.cpp ../ui/config_w
 # 只导入 runApp。SDL 显式给壳：配置窗口直接用 SDL3 + SDL_Renderer3。
 target_link_libraries(emulator-lift-gui PRIVATE
     emulator-lift-aot-core emulator-lift-app-config SDL3::SDL3 imgui::imgui)
+if(APPLE)
+    # ★ macOS 走 CMake 原生 bundle：Contents/MacOS/AGE-CN + Info.plist + Resources/AppIcon.icns
+    #   都由 CMake 生成 / 打包，不再由 package 脚本手工拼 .app。
+    # 版本真源 = release/CHANGELOG.md 第一节（与 package 的 zip 名同源）；CMake 只取
+    # CFBundleShortVersionString 的数字段，纯数字版进 CFBundleVersion。
+    file(READ "${PROJECT_SOURCE_DIR}/../../release/CHANGELOG.md" _lift_changelog)
+    set(_lift_bundle_match "")
+    string(REGEX MATCH "## v([0-9]+\\.[0-9]+)" _lift_bundle_match "${_lift_changelog}")
+    if(CMAKE_MATCH_1)
+        set(LIFT_BUNDLE_SHORT_VERSION "${CMAKE_MATCH_1}")
+    else()
+        set(LIFT_BUNDLE_SHORT_VERSION "${PROJECT_VERSION}")
+    endif()
+    string(REGEX REPLACE "[^0-9]" "" LIFT_BUNDLE_VERSION "${LIFT_BUNDLE_SHORT_VERSION}")
+    if(NOT LIFT_BUNDLE_VERSION)
+        set(LIFT_BUNDLE_VERSION "0")
+    endif()
+    set(LIFT_MAC_INFO_PLIST "${PROJECT_BINARY_DIR}/assets/mac/Info.plist")
+    configure_file("${PROJECT_SOURCE_DIR}/assets/mac/Info.plist.in"
+                   "${LIFT_MAC_INFO_PLIST}" @ONLY)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        "${PROJECT_SOURCE_DIR}/assets/mac/Info.plist.in"
+        "${PROJECT_SOURCE_DIR}/../../release/CHANGELOG.md")
+
+    find_program(LIFT_NODE_EXECUTABLE NAMES node)
+    if(NOT LIFT_NODE_EXECUTABLE)
+        message(FATAL_ERROR "mac GUI bundle: 需要 node 来生成 AppIcon.icns（CMake 找不到 node）")
+    endif()
+    set(LIFT_MAC_ICON_SRC "${PROJECT_SOURCE_DIR}/assets/win/amayui.ico")
+    set(LIFT_MAC_ICNS "${PROJECT_BINARY_DIR}/assets/mac/AppIcon.icns")
+    add_custom_command(
+        OUTPUT "${LIFT_MAC_ICNS}"
+        COMMAND "${LIFT_NODE_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/../../tools/make-icns.mjs"
+                "${LIFT_MAC_ICON_SRC}" "${LIFT_MAC_ICNS}"
+        DEPENDS "${LIFT_MAC_ICON_SRC}" "${PROJECT_SOURCE_DIR}/../../tools/make-icns.mjs"
+                "${PROJECT_SOURCE_DIR}/../../tools/lib/icns.mjs"
+        COMMENT "lift-aot: amayui.ico -> AppIcon.icns"
+        VERBATIM)
+    add_custom_target(emulator-lift-gui-resources DEPENDS "${LIFT_MAC_ICNS}")
+
+    set_target_properties(emulator-lift-gui PROPERTIES
+        OUTPUT_NAME "AGE-CN"
+        MACOSX_BUNDLE TRUE
+        MACOSX_BUNDLE_BUNDLE_NAME "AmayuiCN"
+        MACOSX_BUNDLE_ICON_FILE "AppIcon"
+        MACOSX_BUNDLE_INFO_PLIST "${LIFT_MAC_INFO_PLIST}"
+        # install 时由 CMake 把 build-tree 的绝对 rpath 改成 @loader_path；core 在同一个
+        # Contents/MacOS 目录，GUI 的 @rpath/libemulator-lift-aot-core.dylib 因此可解析。
+        INSTALL_RPATH "@loader_path")
+    set_target_properties(emulator-lift-aot-core PROPERTIES INSTALL_NAME_DIR "@rpath")
+    set_source_files_properties("${LIFT_MAC_ICNS}" PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
+    target_sources(emulator-lift-gui PRIVATE "${LIFT_MAC_ICNS}")
+    # 构建树里的 .app 也立即 ad-hoc 签名（install 会改 rpath，之后仍由 install(CODE) 重签）。
+    add_custom_command(TARGET emulator-lift-gui POST_BUILD
+        COMMAND /usr/bin/codesign --force --sign - "$<TARGET_BUNDLE_DIR:emulator-lift-gui>"
+        COMMENT "ad-hoc codesign $<TARGET_BUNDLE_DIR:emulator-lift-gui>"
+        VERBATIM)
+else()
+    set_target_properties(emulator-lift-gui PROPERTIES OUTPUT_NAME "AGE-CN")
+endif()
 # 开发构建（distRoot = out/）没有 fonts/ ⇒ 配置窗口用仓库主字体兜底；发行包仍优先
 # <distRoot>/fonts/Amayui-CN_cnjp.ttf。⛔ 不链 runtime（只借用同一个路径常量）。
 target_compile_definitions(emulator-lift-gui PRIVATE
@@ -426,6 +486,77 @@ if(WIN32)
 endif()
 
 lift_assert_aot_shape("${LIFT_AOT_OBJS}")
+
+# =====================================================================================
+# GUI install tree：CMake 负责“二进制 + core dylib/DLL + install rpath + ad-hoc 签名”。
+# package / gui-config-preflight 只认这个确定路径，⛔ 不再在构建树里找 GUI 入口。
+#   mac:  <prefix>/AmayuiCN.app/Contents/MacOS/{AGE-CN,libemulator-lift-aot-core.dylib}
+#   win:  <prefix>/{AGE-CN.exe,emulator-lift-aot-core.dll}
+#   linux:<prefix>/{AGE-CN,libemulator-lift-aot-core.so}
+# =====================================================================================
+if(APPLE)
+    # CMake 的 MACOSX_BUNDLE 产物是完整的 AGE-CN.app（Info.plist / 图标 /
+    # Contents/MacOS/AGE-CN 都由 CMake 放好）；install 只负责整包落 prefix，
+    # 之后 `install(CODE)` 把目录名改成发行名 AmayuiCN.app 并 ad-hoc 签名。
+    install(TARGETS emulator-lift-gui
+        BUNDLE DESTINATION "."
+        COMPONENT gui)
+    install(TARGETS emulator-lift-aot-core
+        LIBRARY DESTINATION "AGE-CN.app/Contents/MacOS"
+        COMPONENT gui)
+else()
+    install(TARGETS emulator-lift-gui
+        RUNTIME DESTINATION "."
+        COMPONENT gui)
+    install(TARGETS emulator-lift-aot-core
+        RUNTIME DESTINATION "."
+        LIBRARY DESTINATION "."
+        COMPONENT gui)
+endif()
+if(APPLE)
+    # ★ CMake 是签名的唯一 owner：install 已经改好 rpath，之后再 ad-hoc 签。
+    #   先签嵌套 dylib，再签 .app；不公证、不需要额外 flag。
+    install(CODE [[
+        # CMake 的 bundle 名由 target OUTPUT_NAME 决定（AGE-CN.app）；发行目录名固定
+        # AmayuiCN.app，因此在 install 阶段做一次纯 rename（不重写 bundle 内容）。
+        if(EXISTS "${CMAKE_INSTALL_PREFIX}/AGE-CN.app")
+            file(RENAME "${CMAKE_INSTALL_PREFIX}/AGE-CN.app" "${CMAKE_INSTALL_PREFIX}/AmayuiCN.app")
+        endif()
+        set(_app "${CMAKE_INSTALL_PREFIX}/AmayuiCN.app")
+        set(_dylib "${_app}/Contents/MacOS/libemulator-lift-aot-core.dylib")
+        if(EXISTS "${_dylib}")
+            execute_process(COMMAND /usr/bin/codesign --force --sign - "${_dylib}"
+                            RESULT_VARIABLE _dylib_sign_rc)
+            if(NOT _dylib_sign_rc EQUAL 0)
+                message(FATAL_ERROR "ad-hoc codesign failed for ${_dylib} (rc=${_dylib_sign_rc})")
+            endif()
+        endif()
+        execute_process(COMMAND /usr/bin/codesign --force --sign - "${_app}"
+                        RESULT_VARIABLE _app_sign_rc)
+        if(NOT _app_sign_rc EQUAL 0)
+            message(FATAL_ERROR "ad-hoc codesign failed for ${_app} (rc=${_app_sign_rc})")
+        endif()
+    ]] COMPONENT gui)
+endif()
+
+set(LIFT_GUI_STAGE "${PROJECT_BINARY_DIR}/gui-stage")
+set(LIFT_GUI_RESOURCE_DEP "")
+if(APPLE)
+    set(LIFT_GUI_RESOURCE_DEP emulator-lift-gui-resources)
+endif()
+add_custom_command(
+    OUTPUT "${LIFT_GUI_STAGE}/.stamp"
+    COMMAND ${CMAKE_COMMAND} -E rm -rf "${LIFT_GUI_STAGE}"
+    COMMAND ${CMAKE_COMMAND} --install "${PROJECT_BINARY_DIR}"
+            --prefix "${LIFT_GUI_STAGE}" --component gui
+    COMMAND ${CMAKE_COMMAND}
+            -DBUILD_DIR=${PROJECT_BINARY_DIR}
+            -DSTAGE_DIR=${LIFT_GUI_STAGE}
+            -P "${PROJECT_SOURCE_DIR}/cmake/stage_gui.cmake"
+    DEPENDS emulator-lift-gui emulator-lift-aot-core ${LIFT_GUI_RESOURCE_DEP}
+    COMMENT "stage GUI install tree (AGE-CN + core dylib/DLL, ad-hoc signed on mac) -> out/gui-stage"
+    VERBATIM)
+add_custom_target(emulator-lift-gui-stage DEPENDS "${LIFT_GUI_STAGE}/.stamp")
 
 # 顶层两条形状 CTest 与 AOT 测试要读这些值；目录局部变量只在子目录作用域可见 ⇒ 回传给 src/。
 foreach(_lift_v IN ITEMS LIFT_AOT_DIR LIFT_AOT_CLOSURE LIFT_AOT_INTRINSICS LIFT_AOT_AGE_EXE

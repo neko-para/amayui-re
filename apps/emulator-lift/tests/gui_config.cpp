@@ -16,10 +16,12 @@
 //   ⑧ C2 子进程：坏 index ⇒ exit 2（点名 index.json / schema，且在 ensureAppData 之前）；
 //      合法 index 缺入口 ⇒ exit 2 点名路径；index/manifest 都不在 ⇒ 不因插件红；
 //      `--no-ui` 前后 `amayui.json` 全文一致（一个字节都不写）。
-// ★ 子进程 = **复制到临时目录的 GUI exe**（distRoot = temp ⇒ appdata 缺省落在 temp、
+// ★ 子进程入口 = **CMake install tree**（`out/gui-stage`）：
+//     mac: `<root>/AmayuiCN.app/Contents/MacOS/AGE-CN`（同目录 core dylib）
+//     win: `<root>/AGE-CN.exe`（stage 里已带宿主运行时 DLL）
+//   测试把整棵 install root 复制进 temp（distRoot = temp ⇒ appdata 缺省落在 temp、
 //   ⛔ 不往 `out/` 写 `amayui.json` / AppData）；cwd 也钉在 temp。
-// ★ win32：复制 exe 时必须**连宿主运行时 DLL 一起**复制（见 `copyHostRuntimeDlls`），否则子进程
-//   `0xC0000135 STATUS_DLL_NOT_FOUND`（原地跑 / 只加 PATH 也救不了）。
+// ★ 不再复制构建树里的裸 exe，也不按平台猜 CLI 名。
 // ★ 环境 `SDL_VIDEODRIVER=dummy`（CTest 属性）：case ⑤ 在没有 GPU 的机器上也能确定地走到
 //   JSON 之后、GPU 之前；有 GPU 的机器同样被 dummy 挡在 GPU 拒绝（判据只关心"不是配置错"）。
 #include <chrono>
@@ -77,39 +79,42 @@ std::string readText(const fs::path& path) {
     return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
 }
 
-// ★ win32 夹具：GUI exe 从 `out/` 复制到 temp 后，宿主运行时 DLL（`SDL3.dll` / `freetype.dll` …）
-//   仍留在 `out/` ⇒ 子进程 `0xC0000135 STATUS_DLL_NOT_FOUND`。把 exe 同目录的 `*.dll` 一并复制进
-//   temp root（`_WIN32` 以外没有 DLL ⇒ 自然 no-op：mac 是 `.dylib` + rpath，复制 exe 不需要它）。
-void copyHostRuntimeDlls(const fs::path& exe_src, const fs::path& dest) {
-#ifdef _WIN32
-    std::error_code ec;
-    fs::directory_iterator it(exe_src.parent_path(), ec);
-    if (ec) return;  // 复制失败会让下面的子进程用例红（⛔ 不静默降级断言）
-    for (const fs::directory_entry& de : it) {
-        std::error_code file_ec;
-        if (!de.is_regular_file(file_ec) || file_ec) continue;
-        if (de.path().extension() != ".dll") continue;
-        fs::copy_file(de.path(), dest / de.path().filename(),
-                      fs::copy_options::overwrite_existing, file_ec);
-    }
+// CMake install tree 里 GUI 入口的**唯一**路径规则（平台在编译期决定）。
+fs::path guiExecutable(const fs::path& install_root) {
+#if defined(__APPLE__)
+    return install_root / "AmayuiCN.app" / "Contents" / "MacOS" / "AGE-CN";
+#elif defined(_WIN32)
+    return install_root / "AGE-CN.exe";
 #else
-    (void)exe_src;
-    (void)dest;
+    return install_root / "AGE-CN";
 #endif
 }
 
-// C2 的子进程用例各自要一棵干净的 distRoot（复制 GUI exe 进去；⛔ 不往 `out/` 写环境件）。
-fs::path makeDistRoot(const fs::path& exe_src, const std::string& tag) {
+/** 把 install root 的内容复制到临时 distRoot（`AmayuiCN.app/` 整棵 / win 的 exe+DLL）。 */
+void copyInstallTree(const fs::path& src, const fs::path& dst) {
+    std::error_code ec;
+    fs::create_directories(dst, ec);
+    if (ec) return;
+    for (const fs::directory_entry& de : fs::directory_iterator(src, ec)) {
+        if (ec) return;
+        fs::copy(de.path(), dst / de.path().filename(),
+                 fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
+        if (ec) return;
+    }
+    // mac `.app` 的启动前完整性检查要求兄弟目录 fonts/、resources/ 在场。
+    // 本用例只测 preflight，不测 bundle 内容；给空目录代表最小发行布局。
+    fs::create_directories(dst / "fonts", ec);
+    fs::create_directories(dst / "resources", ec);
+}
+
+// C2 的子进程用例各自要一棵干净的 distRoot（复制整棵 install tree；⛔ 不往 `out/` 写环境件）。
+fs::path makeDistRoot(const fs::path& install_root, const std::string& tag) {
     std::error_code ec;
     const fs::path root = fs::temp_directory_path(ec) /
                           ("lift-gui-plugin-" + tag + "-" +
                            std::to_string(lift_test::processId()));
     fs::remove_all(root, ec);
-    fs::create_directories(root, ec);
-    const fs::path exe = root / "emulator-lift-gui";
-    fs::copy_file(exe_src, exe, fs::copy_options::overwrite_existing, ec);
-    fs::permissions(exe, fs::status(exe_src, ec).permissions(), ec);
-    copyHostRuntimeDlls(exe_src, root);
+    copyInstallTree(install_root, root);
     return root;
 }
 
@@ -119,7 +124,7 @@ int main(int argc, char** argv) {
     using namespace lift_test;
 
     if (argc < 2) {
-        LIFT_SKIP("需要 CTest 传 <emulator-lift-gui>（见 CMakeLists 的 gui-config-preflight）");
+        LIFT_SKIP("需要 CTest 传 <GUI install root>（见 CMakeLists 的 gui-config-preflight）");
     }
     clearInheritedOverrides();
 
@@ -419,22 +424,17 @@ int main(int argc, char** argv) {
     }
 
 
-    const fs::path exe_src = fs::path(argv[1]);
-    LIFT_CHECK(fs::exists(exe_src));
+    const fs::path install_root = fs::path(argv[1]);
+    const fs::path exe_src = guiExecutable(install_root);
+    LIFT_CHECK(fs::is_regular_file(exe_src));
 
     std::error_code ec;
     const fs::path root = fs::temp_directory_path(ec) / ("lift-gui-config-" + std::to_string(processId()));
     fs::remove_all(root, ec);
-    fs::create_directories(root, ec);
-    LIFT_CHECK(!ec);
-
-    // 复制 exe ⇒ distRoot = temp（而不是 `out/`）；cwd 也钉在 temp。
-    const fs::path exe = root / "emulator-lift-gui";
-    fs::copy_file(exe_src, exe, fs::copy_options::overwrite_existing, ec);
-    LIFT_CHECK(!ec);
-    fs::permissions(exe, fs::status(exe_src, ec).permissions(), ec);
-    LIFT_CHECK(!ec);
-    copyHostRuntimeDlls(exe_src, root);
+    copyInstallTree(install_root, root);
+    LIFT_CHECK(fs::is_regular_file(guiExecutable(root)));
+    const fs::path exe = guiExecutable(root);
+    LIFT_CHECK(fs::exists(exe));
 
     // 一个"含 AGE.EXE 的目录"（内容为空即可：判据只看文件在场）。
     const fs::path game = root / "game";
@@ -571,13 +571,13 @@ int main(int argc, char** argv) {
 
     g_current_case = "plugin-list-fatal-before-ui";
     {
-        const fs::path r = makeDistRoot(exe_src, "fatal");
-        LIFT_CHECK(fs::is_regular_file(r / "emulator-lift-gui", ec));
+        const fs::path r = makeDistRoot(install_root, "fatal");
+        LIFT_CHECK(fs::is_regular_file(guiExecutable(r), ec));
         fs::create_directories(r / "resources" / "plugins", ec);
         LIFT_CHECK(!ec);
         writeText(r / "resources" / "manifest.json", "{}\n");
         writeText(r / "resources" / "plugins" / "index.json", R"({"schema":2})");
-        const ChildResult child = runChild(r / "emulator-lift-gui", {"--no-ui"}, childOptions(r));
+        const ChildResult child = runChild(guiExecutable(r), {"--no-ui"}, childOptions(r));
         LIFT_CHECK(child.started);
         LIFT_CHECK(!child.timed_out);
         LIFT_CHECK_EQ_U32(child.exit_code, 2u);
@@ -590,10 +590,10 @@ int main(int argc, char** argv) {
 
     g_current_case = "plugin-list-missing-entry";
     {
-        const fs::path r = makeDistRoot(exe_src, "missing-entry");
-        LIFT_CHECK(fs::is_regular_file(r / "emulator-lift-gui", ec));
+        const fs::path r = makeDistRoot(install_root, "missing-entry");
+        LIFT_CHECK(fs::is_regular_file(guiExecutable(r), ec));
         writeValidPluginIndex(r);  // index 合法，但入口文件不写 ⇒ resolve 失败
-        const ChildResult child = runChild(r / "emulator-lift-gui", {"--no-ui"}, childOptions(r));
+        const ChildResult child = runChild(guiExecutable(r), {"--no-ui"}, childOptions(r));
         LIFT_CHECK(child.started);
         LIFT_CHECK(!child.timed_out);
         LIFT_CHECK_EQ_U32(child.exit_code, 2u);
@@ -603,12 +603,12 @@ int main(int argc, char** argv) {
 
     g_current_case = "plugin-list-absent-dev";
     {
-        const fs::path r = makeDistRoot(exe_src, "absent-dev");
-        LIFT_CHECK(fs::is_regular_file(r / "emulator-lift-gui", ec));
+        const fs::path r = makeDistRoot(install_root, "absent-dev");
+        LIFT_CHECK(fs::is_regular_file(guiExecutable(r), ec));
         fs::create_directories(r / "game", ec);
         writeText(r / "game" / "AGE.EXE", "");
         const ChildResult child = runChild(
-            r / "emulator-lift-gui",
+            guiExecutable(r),
             {"--no-ui", "--present", "headless", "--game-dir", pathToUtf8(r / "game"), "--exe",
              pathToUtf8(r / "does-not-exist.exe")},
             childOptions(r));
@@ -623,8 +623,8 @@ int main(int argc, char** argv) {
 
     g_current_case = "plugins-no-ui-no-write";
     {
-        const fs::path r = makeDistRoot(exe_src, "no-write");
-        LIFT_CHECK(fs::is_regular_file(r / "emulator-lift-gui", ec));
+        const fs::path r = makeDistRoot(install_root, "no-write");
+        LIFT_CHECK(fs::is_regular_file(guiExecutable(r), ec));
         writeValidPluginIndex(r);
         writeText(r / "resources" / "plugins" / "field-point-visible.ts", "");
         fs::create_directories(r / "game", ec);
@@ -632,7 +632,7 @@ int main(int argc, char** argv) {
         writeText(r / "amayui.json", R"({"schema":1,"plugins":{"disabled":["x"]}})");
         const std::string before = readText(r / "amayui.json");
         const ChildResult child = runChild(
-            r / "emulator-lift-gui",
+            guiExecutable(r),
             {"--no-ui", "--game-dir", pathToUtf8(r / "game"), "--exe",
              pathToUtf8(r / "does-not-exist.exe")},
             childOptions(r));

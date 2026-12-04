@@ -131,13 +131,16 @@ AmayuiCN
 ## 8. 手工 QA 配方（临时 distRoot）
 
 ```bash
+# 先由 CMake 产出 install tree（mac 是已 ad-hoc 签名的 AmayuiCN.app）
+cmake --build apps/emulator-lift/out --target emulator-lift-gui-stage
 ROOT=$(mktemp -d /tmp/amayui-plugin-qa.XXXXXX)
-cp apps/emulator-lift/out/emulator-lift-gui "$ROOT/"
-mkdir -p "$ROOT/resources/plugins" "$ROOT/plugins" "$ROOT/game"
+mkdir -p "$ROOT/resources/plugins" "$ROOT/plugins" "$ROOT/game" "$ROOT/fonts"
 # 入口 + settings.ts + lib/**：从打包产物或 scripts/plugins 复制；index 的 sha 按入口字节算
 # 造一个最小 amayui.json（game_dir/exe/appdata）与 plugins/index.json
 printf 'export {};\n' > "$ROOT/plugins/my-plugin.js"
-cd "$ROOT" && ./emulator-lift-gui --game-dir "$ROOT/game"
+# mac（win 则用 out/gui-stage/AGE-CN.exe + 同目录 DLL）
+cp -R apps/emulator-lift/out/gui-stage/AmayuiCN.app "$ROOT/"
+cd "$ROOT" && ./AmayuiCN.app/Contents/MacOS/AGE-CN --game-dir "$ROOT/game"
 ```
 
 - 窗口应显示「启动」「设置」两个 tab；「启动」里计数为"随包 1 项（启用 1）· 用户 1 项（启用 0）"。
