@@ -162,7 +162,7 @@ bool ComRegistry::installPlannedSlot(X86& cpu, const std::string& iface, std::ui
         return false;
     }
     if (cpu.cache) {
-        cpu.cache->installShim(stub, def_id);
+        cacheInstallShim(cpu, stub, def_id);
     } else if (cpu.shims->byStubEa(stub) == nullptr) {
         // ⚠ **这个分支今天不可达**（复审 T2a P3-1）：`byStubEa` 就是扫 `defs_` 里
         //   `stub_ea == ea`，而 `stub` 正是 `addRuntime` 发出来的那个 `def->stub_ea`
@@ -171,7 +171,7 @@ bool ComRegistry::installPlannedSlot(X86& cpu, const std::string& iface, std::ui
         //   条件 —— 将来任何"发得出桩 EA、注册表却接不住"的注册形态都会落到这里；删掉就等于
         //   悄悄退化成"返回一个调不动的桩 EA"，而那正是要防的静默错误。
         comLog(iface.c_str(),
-               "没有 BlockCache 且宿主桩表里反查不到 stub 0x%08X ⇒ 拒绝（桩 EA 不可调用）", stub);
+               "没有块缓存（X86::cache == nullptr）且宿主桩表里反查不到 stub 0x%08X ⇒ 拒绝（桩 EA 不可调用）", stub);
         return false;
     }
     // ★ 方案 C：feeder 的私有 BlockCache 也要有这条 vtable stub（它会在自己的线程里 call 它）。

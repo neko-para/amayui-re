@@ -14,13 +14,10 @@
 
 #include "runtime/clock.h"
 #include "runtime/critical_sections.h"
-#include "runtime/decode.h"
-#include "runtime/exec.h"
 #include "runtime/guest_call.h"
 #include "runtime/guest_token.h"
 #include "runtime/image.h"
 #include "runtime/log.h"
-#include "runtime/machine.h"
 #include "runtime/memory.h"
 #include "runtime/shims.h"
 #include "runtime/sync_guest.h"
@@ -1474,11 +1471,21 @@ void AudioEngine::joinFeeder() {
 }
 
 void AudioEngine::installFeederShim(std::uint32_t stub_ea, std::uint32_t shim_id) {
-    std::lock_guard<std::mutex> lock(feeder_cache_mutex_);
-    if (audio_cache_) audio_cache_->installShim(stub_ea, shim_id);
+    // ★ S1a：私有块缓存归**解释器臂**（`lift-session` 的 `InterpFeederGuest`）。引擎只转发；
+    //   AOT 臂 `runner_.installShim == nullptr` ⇒ no-op（它按 `byStubEa` 路由桩 EA）。
+    if (runner_.installShim != nullptr) runner_.installShim(runner_.ctx, stub_ea, shim_id);
 }
 
 bool AudioEngine::setupFeederContext(std::string* err) {
+    // ★ S1a：guest 执行器**必须**由宿主注入（AOT = `AotHost`，解释器 = `Machine`）。
+    //   没有它 ⇒ 没有第二条喂料路线可退 ⇒ **响亮失败**（⛔ 不许"继续跑但没声"）。
+    if (runner_.run == nullptr) {
+        if (err) {
+            *err = "音频 feeder 没有 guest 执行器（runner_.run == nullptr）——"
+                   "AOT 宿主 / Machine 必须在 begin() 之前注入 FeederGuestRunner";
+        }
+        return false;
+    }
     // ★ 布局是**装配期**结构前提（`attach(..., const GuestLayout&)`）；这里只做校验与使用，
     //   ⛔ 不要再从 `cpu_->machine` 取地址（AOT 没有 Machine，但宿主有同一份 GuestLayout）。
     if (!feeder_layout_given_ || feeder_layout_invalid_ || feeder_teb_ == 0 || feeder_stack_top_ == 0 ||
@@ -1505,12 +1512,6 @@ bool AudioEngine::setupFeederContext(std::string* err) {
         if (err) *err = std::string("feeder 栈提交失败：") + mem_->lastError();
         return false;
     }
-    audio_decoder_ = std::make_unique<Decoder>();
-    if (!audio_decoder_->ok()) {
-        if (err) *err = std::string("feeder Decoder 初始化失败：") + audio_decoder_->lastError();
-        return false;
-    }
-    audio_cache_ = std::make_unique<BlockCache>(audio_decoder_.get(), mem_);
     // ★ 这份拷贝**继承 `X86::machine`（宿主侧 Machine 归属）**，是有意的：
     //   feeder 是同一台 Machine 的另一个 X86 视图（同一份 mem / com / 堆），若它执行到释放
     //   COM 对象的路径，回收必须落到同一个 SurfaceArena，而不是因为 `activeMachine()` 变空/易主
@@ -1525,12 +1526,12 @@ bool AudioEngine::setupFeederContext(std::string* err) {
     //   ⛔ 只在这一份私有副本上置位；`audio_cpu_` 的其它字段照旧（含 `audio = this`）。
     audio_cpu_.audio_feeder = true;
     // ★ feeder **没有 native override 派发**（能力已于 2026-12-04 整体删除）⇒ 执行来源只有
-    //   guest 指令：解释器 `runFeederGuest` 或 AOT 注入的 `FeederGuestRunner`（AGENTS.md §12.8）。
-    // ★ 私有块缓存只给解释器路径用（`runFeederGuest` 的 `audio_cache_->get`）。AOT 的 IR 执行器
-    //   **不碰 BlockCache**（`lift_shim_id` 用已解析 id、桩查询走 `byStubEa` 的无锁快路径）⇒
-    //   注入 runner 时把 `audio_cpu_.cache` 置空（与 AOT 主 cpu 同形），彻底避开
-    //   `BlockCache` 的非线程安全（`x86.h` 的 `unordered_map` 没有内部锁）。
-    audio_cpu_.cache = runner_.run != nullptr ? nullptr : audio_cache_.get();
+    //   guest 指令（注入的 `FeederGuestRunner`，AGENTS.md §12.8）。
+    // ★ S1a：引擎**不持有**块缓存。`audio_cpu_.cache` 恒置空（与 AOT 主 cpu 同形）；
+    //   解释器臂的 `InterpFeederGuest` 在自己的 `run()` 里把私有缓存接到 `cpu.cache`，
+    //   跑完摘掉 —— 这样 `BlockCache` 的 `unordered_map`（没有内部锁）永远不会被引擎碰。
+    audio_cpu_.cache = nullptr;
+    audio_cpu_.cache_hooks = nullptr;
     audio_cpu_.calls = &audio_calls_;
     audio_calls_.reset();
     audio_cpu_.audio = this;
@@ -1589,10 +1590,9 @@ bool AudioEngine::setupFeederContext(std::string* err) {
         mem_->wr32(feeder_teb + 0x24, feeder_.thread_id);                  // UniqueThread
         audio_cpu_.fs_base = feeder_teb;
     }
-    // 预装启动时已有的 shim 块；运行期新增的由 `installFeederShim` / 按需 range 检查补齐。
-    for (const ShimDef& d : cpu_->shims->snapshot()) {
-        if (d.stub_ea != 0) audio_cache_->installShim(d.stub_ea, d.id);
-    }
+    // ★ S1a：启动时已有的 shim 块由**执行器的私有缓存**在第一次落到桩 EA 时按需装
+    //   （解释器臂 `InterpFeederGuest::run` 的 lazy install；AOT 臂根本不用块缓存）。
+    //   ⛔ 引擎不再预装，也不再持有那份缓存。
     return true;
 }
 
@@ -1821,12 +1821,16 @@ void AudioEngine::feederEvent(const AudioNotifyEvent& ev) {
     const bool witness_pre_ok = mem_->committed(stream + kStreamWrittenLaps, 4);
     const std::uint32_t witness_pre = witness_pre_ok ? mem_->rd32(stream + kStreamWrittenLaps) : 0u;
     token.release();
-    // ★ 执行器接缝（audio.h 的 `FeederGuestRunner`）：缺省 = 本文件的解释器路径
-    //   `runFeederGuest`（解释器臂逐字不变）；AOT 宿主注入 IR 派发循环（同一份失败面：
-    //   返回 false + err ⇒ 下面置 `feeder_error_` 并停）。`entry/return` 常量只在**本文件**。
-    const bool ok = runner_.run != nullptr
-                        ? runner_.run(runner_.ctx, audio_cpu_, kSub4B6C30, kFeederReturnEa, &run_err)
-                        : runFeederGuest(&run_err);
+    // ★ 执行器接缝（audio.h 的 `FeederGuestRunner`）：**唯一来源 = 注入的 runner**
+    //   （AOT = `runAotFeederGuest`；解释器 = `lift-session` 的 `InterpFeederGuest`）。
+    //   返回 false + err ⇒ 下面置 `feeder_error_` 并停。`entry/return` 常量只在**本文件**。
+    //   `setupFeederContext` 已拒绝"没有 runner"的装配；这里再判一次是为了任何绕过它的路径
+    //   也**响亮**失败（⛔ 不是静默 no-op）。
+    const bool ok =
+        runner_.run != nullptr
+            ? runner_.run(runner_.ctx, audio_cpu_, kSub4B6C30, kFeederReturnEa, &run_err)
+            : false;
+    if (runner_.run == nullptr) run_err = "音频 feeder 没有 guest 执行器（runner_.run == nullptr）";
     // ★ 写见证的**后一次读**：执行器一返回就读（⛔ 不要等到 LeaveCS 之后 —— 那之间
     //   主线程可能已经跑过别的 guest 代码）。读不到（未提交页）⇒ 下面按"写了"处理、不计见证。
     const bool witness_post_ok = mem_->committed(stream + kStreamWrittenLaps, 4);
@@ -1922,90 +1926,6 @@ void AudioEngine::feederEvent(const AudioNotifyEvent& ev) {
         // ★ 写见证（design §1.2 事实 2）：`[+0x2468]` 前后变了 = 这一刀写了环 ⇒ witness++。
         noteFillWitness(ev.obj, ev.quarter, witness_pre_ok && witness_post_ok, witness_pre, witness_post,
                         guest_silence);
-    }
-}
-
-bool AudioEngine::runFeederGuest(std::string* err) {
-    const std::uint32_t page = audio_cpu_.shims ? audio_cpu_.shims->stubPage() : 0u;
-    const std::uint32_t slots = audio_cpu_.shims ? audio_cpu_.shims->stubSlots() : 0u;
-    for (;;) {
-        // ★ 这里**不持令牌**：feeder 的 guest 指令执行与主线程并行；共享容器的互斥在
-        //   `ShimRegistry::invoke`（每次 shim 调用）与 `guestEnterCriticalSectionAs`（CS 字段）里。
-        //   ⛔ 不要在这里加 `guestToken().check` —— 它会把"合法的并行 guest 执行"判成违规。
-        if (audio_cpu_.eip == kFeederReturnEa) return true;
-        if (!audio_cpu_.running) {
-            if (err) *err = audio_cpu_.stop_why ? audio_cpu_.stop_why : "guest 主动停止";
-            return false;
-        }
-        // ★ 诊断（只在 LIFT_SEH_TRACE）：观察 feeder 执行期间 `fs:[0]` 的变化。
-        //   判据：feeder 的 guest 代码里有 SEH prologue（`mov large fs:0, eax`）。**修复前**它写的是
-        //   **主线程的** TEB（同一条链头）⇒ 主线程的 C++ throw 会派发到 feeder 栈上的 record
-        //   （REQ-01M77MC1374HXC2JR7E0ZYSHQJ 的根因取证：一次 run 里 173,755 次改写）。
-        //   `setupFeederContext` 给 feeder 建了自己的 TEB 之后，这些改写落在 feeder 私有的页上
-        //   （`audio_cpu_.fs_base`）⇒ 主线程的链头不再被碰。真 Windows 每个线程一个 TEB。
-        {
-            static const bool seh_watch = std::getenv("LIFT_SEH_TRACE") != nullptr;
-            static std::uint32_t last_head = 0;
-            static bool seeded = false;
-            if (seh_watch && audio_cpu_.fs_base != 0 && mem_->committed(audio_cpu_.fs_base, 4u)) {
-                const std::uint32_t head = mem_->rd32(audio_cpu_.fs_base);
-                if (!seeded) {
-                    last_head = head;
-                    seeded = true;
-                } else if (head != last_head) {
-                    std::fprintf(stderr,
-                                 "[seh] feeder 的 fs:[0]：0x%08X -> 0x%08X（feeder eip=0x%08X，"
-                                 "fs_base=0x%08X）\n",
-                                 last_head, head, audio_cpu_.eip, audio_cpu_.fs_base);
-                    std::fflush(stderr);
-                    last_head = head;
-                }
-            }
-        }
-        // ★ feeder **没有 native override 派发**（函数级 / 段级都没有；能力已于 2026-12-04 整体删除）
-        //   ⇒ 执行来源只有 guest 指令。
-        // 运行期新增的 COM/DS vtable stub：第一次落到它时补进私有 cache。
-        if (page != 0 && audio_cpu_.eip >= page && audio_cpu_.eip < page + slots * 4u) {
-            bool missing = false;
-            {
-                std::lock_guard<std::mutex> lock(feeder_cache_mutex_);
-                missing = audio_cache_->peek(audio_cpu_.eip) == nullptr;
-            }
-            if (missing) {
-                const std::uint32_t id = audio_cpu_.shims->idForStub(audio_cpu_.eip);
-                if (id != 0) {
-                    std::lock_guard<std::mutex> lock(feeder_cache_mutex_);
-                    audio_cache_->installShim(audio_cpu_.eip, id);
-                }
-            }
-        }
-        Block* b = nullptr;
-        {
-            std::lock_guard<std::mutex> lock(feeder_cache_mutex_);
-            b = audio_cache_->get(audio_cpu_.eip);
-        }
-        if (b == nullptr) {
-            if (err) *err = audio_cache_->lastError();
-            return false;
-        }
-        if (b->is_shim) {
-            if (!audio_cpu_.shims->invokeById(audio_cpu_, b->shim_id)) {
-                if (err) *err = "shim 块指向不存在的 id";
-                return false;
-            }
-            continue;
-        }
-        for (const Insn& in : b->insns) {
-            const bool control = opIsControl(in.op);
-            audio_cpu_.eip = in.ea;
-            if (!control) audio_cpu_.eip = in.ea + in.length;
-            if (!execInsn(audio_cpu_, in)) {
-                if (err) *err = audio_cpu_.stop_why ? audio_cpu_.stop_why : "指令执行失败";
-                return false;
-            }
-            ++audio_cpu_.insns;
-            if (control) break;
-        }
     }
 }
 

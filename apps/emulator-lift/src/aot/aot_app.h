@@ -12,28 +12,16 @@
 
 #include "aot/app_config.h"
 #include "aot/app_plugin.h"
+#include "aot/export.h"
 
-// ★ A2（2026-12-04 裁决）：重 LTO 部分收在 `emulator-lift-aot-core` DLL 里（8 份 AOT IR + app +
-//   runtime 只链一次），`emulator-lift-aot` / `emulator-lift-gui` 变薄壳。
-//   **导出面只有 `runApp`**：壳只导入这一个符号（+ CRT / SDL），⛔ 不要顺手导出别的。
-//   · `LIFT_CORE_EXPORTS` 由**编译 `runApp` 定义**的那个 target（`emulator-lift-app`，见
-//     CMakeLists 的 A2 块）定义（PRIVATE）⇒ 定义处是 `dllexport`；
-//     ⚠ 不是"给 DLL target 加一个定义"就行：DLL 没有自己的 TU（只有 8 份生成物 + 静态库），
-//       `__declspec(dllexport)` 是**编译期**属性，必须落在编 `aot_app.cpp` 的那一档上。
-//   · `LIFT_CORE_IMPORT` 是 DLL target 的 INTERFACE 定义 ⇒ 两个壳自动拿到 `dllimport`
-//     （⛔ 不在壳里手写，那样一旦壳与 DLL 的 `LIFT_CORE_*` 定义漂了，链接期才报错）；
+// ★ A2（2026-12-04 裁决）+ S1a：重 LTO 部分收在 `emulator-lift-aot-core` DLL 里（8 份 AOT IR +
+//   entry + amayui-runtime 只链一次），`emulator-lift-aot` / `emulator-lift-gui` 变薄壳。
+//   **导出面 = `runApp` + 配置 API**（配置见 `aot/app_config.h`；宏在 `aot/export.h`）：
+//   壳只导入这些符号（+ CRT / SDL），⛔ 不要顺手导出别的。
+//   · `LIFT_CORE_EXPORTS` 由**编译 `entry`（`runApp` + 配置）的那个 target** 定义（PRIVATE）
+//     ⇒ 定义处是 `dllexport`；DLL 用 `WHOLE_ARCHIVE` 把 `entry` 的成员对象拉进来。
+//   · `LIFT_CORE_IMPORT` 是 DLL target 的 INTERFACE 定义 ⇒ 两个壳自动拿到 `dllimport`。
 //   · 其它平台 = `visibility("default")`（`-fvisibility=hidden` 时才需要；符号名不变）。
-#if defined(_WIN32)
-#if defined(LIFT_CORE_EXPORTS)
-#define LIFT_CORE_API __declspec(dllexport)
-#elif defined(LIFT_CORE_IMPORT)
-#define LIFT_CORE_API __declspec(dllimport)
-#else
-#define LIFT_CORE_API
-#endif
-#else
-#define LIFT_CORE_API __attribute__((visibility("default")))
-#endif
 
 namespace lift::aot {
 

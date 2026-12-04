@@ -188,7 +188,7 @@ set_tests_properties(lift/no-gpu-refuses-start PROPERTIES
 # 只改虚拟位置、TRUE；⑤ 全链不 clamp（负坐标 / 越界原样送进 warp）。
 # ★ 夹具 = 裸 Machine + 假 PresentSink（**不建窗口、不碰真光标**）⇒ 顶层无条件注册 = pure 档。
 add_executable(lift-cursor-warp tests/cursor_warp.cpp)
-target_link_libraries(lift-cursor-warp PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-cursor-warp PRIVATE lift-session)
 add_test(NAME cursor-warp COMMAND lift-cursor-warp)
 
 # ---- pure：`--scale <auto|数值>` 的窗口尺寸 / DPI / readout / 鼠标映射 ----
@@ -200,7 +200,7 @@ add_test(NAME cursor-warp COMMAND lift-cursor-warp)
 # ★ 夹具 = 纯头（`window_scale.h` / `cursor_map.h`）：不建窗口、不碰 GPU、不读资产
 #   ⇒ 顶层无条件注册 = pure 档（判据 = 注册位置，见 AGENTS.md §12.4）。
 add_executable(lift-window-scale tests/window_scale.cpp)
-target_link_libraries(lift-window-scale PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-window-scale PRIVATE lift-session)
 add_test(NAME window-scale COMMAND lift-window-scale)
 
 # ---- pure：**AOT 臂**的 `--cursor-warp` / `--sound` 参数面（CLI 级 + 真子进程）----
@@ -213,7 +213,7 @@ add_test(NAME window-scale COMMAND lift-window-scale)
 #   ⇒ 不需要 GPU、不需要 LFS / 游戏安装 ⇒ **没有** `LIFT_SKIP_IF_NO_GPU`。
 # ★ 顶层无条件注册 ⇒ pure 档（判据 = 注册位置，见 AGENTS.md §12.4）。
 add_executable(lift-cli-aot-flags tests/cli_aot_flags.cpp)
-target_link_libraries(lift-cli-aot-flags PRIVATE emulator-lift-runtime lift-test-support)
+target_link_libraries(lift-cli-aot-flags PRIVATE lift-session lift-test-support)
 # ★ **必须显式依赖产品 exe**（`REQ-01M7K04EY6D3GQNB5DRWP0DYJ8` 洞 7 的连带发现）：
 #   本用例**spawn** `emulator-lift-aot` 去读它的 `--help` / 退出码，而变异自检的
 #   `buildTarget: 'lift-cli-aot-flags'` 只重建守卫 exe ⇒ 产品 exe 会停在**变异前** ⇒ 那条变异**假绿**。
@@ -231,7 +231,7 @@ set_tests_properties(cli-aot-flags PROPERTIES SKIP_RETURN_CODE 77)
 #   这是分析里已知的代价 —— 不为了测试改错误优先级）。
 # ★ **必须**显式依赖产品 exe（与 cli-aot-flags 同一条：否则变异自检只重建守卫 exe）。
 add_executable(lift-bundle-manifest-cli tests/bundle_manifest_cli.cpp)
-target_link_libraries(lift-bundle-manifest-cli PRIVATE emulator-lift-runtime lift-test-support)
+target_link_libraries(lift-bundle-manifest-cli PRIVATE lift-session lift-test-support)
 add_dependencies(lift-bundle-manifest-cli emulator-lift-aot)
 add_test(NAME bundle-manifest-exit2 COMMAND lift-bundle-manifest-cli $<TARGET_FILE:emulator-lift-aot>)
 set_tests_properties(bundle-manifest-exit2 PROPERTIES SKIP_RETURN_CODE 77)
@@ -252,7 +252,7 @@ set_tests_properties(bundle-manifest-exit2 PROPERTIES
 # ★ 子进程 = 复制到 temp 的 GUI exe（distRoot = temp ⇒ ⛔ 不往 `out/` 写环境件）。
 # ★ **必须**显式依赖产品 exe（与 cli-aot-flags 同一条：否则变异自检只重建守卫 exe）。
 add_executable(lift-gui-config tests/gui_config.cpp)
-target_link_libraries(lift-gui-config PRIVATE emulator-lift-app-config lift-test-support)
+target_link_libraries(lift-gui-config PRIVATE lift-config lift-test-support)
 # ★ 测试吃的是 CMake install tree（out/gui-stage），不是构建树里的裸 exe：
 #   子进程按系统从 install root 构造 AGE-CN / AGE-CN.exe 路径。
 add_dependencies(lift-gui-config emulator-lift-gui-stage)
@@ -284,7 +284,7 @@ add_test(NAME support-child-proc COMMAND lift-support-child-proc)
 #   被 pin 的 PE）⇒ 这里钉的是映射，钉不到 `aot_main` 的接线；接线靠代码审阅 + 手工读数。
 # ★ 用例名 = `lift-guest-exit`：`tools/mutate-check.mjs` 的 `ctest:lift-guest-exit` 指向它。
 add_executable(lift-guest-exit tests/guest_exit.cpp)
-target_link_libraries(lift-guest-exit PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-guest-exit PRIVATE lift-session)
 add_test(NAME lift-guest-exit COMMAND lift-guest-exit)
 
 # ---- pure：SEH / C++ EH 的两个 OS 原语（`RaiseException` / `RtlUnwind` 的派发状态机）----
@@ -293,7 +293,7 @@ add_test(NAME lift-guest-exit COMMAND lift-guest-exit)
 # ★ **顶层无条件**注册 ⇒ pure 档（判据 = 注册位置，见 AGENTS.md §5）。
 # ★ 用例名 = `seh`：`tools/mutate-check.mjs` 的 `ctest:seh` 指向它。
 add_executable(lift-seh tests/seh.cpp)
-target_link_libraries(lift-seh PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-seh PRIVATE lift-session)
 add_test(NAME seh COMMAND lift-seh)
 
 # ---- pure：**控制层端点**（`--control-root`；S0 传输 + S1 闸门/时钟）----
@@ -309,7 +309,7 @@ add_test(NAME seh COMMAND lift-seh)
 # ★ `WORKING_DIRECTORY` 钉在构建树：用例用相对路径建 `control-endpoint-work/`，
 #   缺了它从源码树直接跑 exe 就会往 `apps/emulator-lift/` 里丢 untracked 目录（⛔ 不用 .gitignore 掩盖）。
 add_executable(lift-control-endpoint tests/control_endpoint.cpp)
-target_link_libraries(lift-control-endpoint PRIVATE emulator-lift-runtime
+target_link_libraries(lift-control-endpoint PRIVATE lift-session
     $<$<PLATFORM_ID:Windows>:ws2_32>)
 add_test(NAME lift-control-endpoint COMMAND lift-control-endpoint
          WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
@@ -322,7 +322,7 @@ add_test(NAME lift-control-endpoint COMMAND lift-control-endpoint
 # 红了意味着：`sample` 的某格开始随"采样时刻"漂（同一暂停点两次不一样），或位置公式被第二份实现接管。
 # ★ **顶层无条件**注册 ⇒ pure 档：只构造 GuestMemory + 临时目录里的 TITLE.BIN，⛔ 不碰 GPU / LFS。
 add_executable(lift-control-snapshot tests/control_snapshot.cpp)
-target_link_libraries(lift-control-snapshot PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-control-snapshot PRIVATE lift-session)
 add_test(NAME lift-control-snapshot COMMAND lift-control-snapshot)
 
 # ---- pure：`HostServices::ownsCpu` 的**归属**判据（"这份 X86 是谁的"）----# 判据见 tests/host_services_owns_cpu.cpp 的头注释：① 真 owner 的那份 cpu ⇒ true；
@@ -336,7 +336,7 @@ add_test(NAME lift-control-snapshot COMMAND lift-control-snapshot)
 # ★ 用例名 = `lift-host-services-owns-cpu`：`tools/mutate-check.mjs` 的
 #   `ctest:lift-host-services-owns-cpu` 指向它（变异 = `Machine::ownsCpu` 恒真）。
 add_executable(lift-host-services-owns-cpu tests/host_services_owns_cpu.cpp)
-target_link_libraries(lift-host-services-owns-cpu PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-host-services-owns-cpu PRIVATE lift-session)
 add_test(NAME lift-host-services-owns-cpu COMMAND lift-host-services-owns-cpu)
 set_tests_properties(lift-host-services-owns-cpu PROPERTIES SKIP_RETURN_CODE 77)
 
@@ -458,7 +458,7 @@ if(DEFINED ENV{LIFT_STRESS})
     #   ⇒ 是**稳定性读数**（确定性），不是"能到 L2 就算业务做对了"。
     # ★ 缺语料 ⇒ 测试自己 `LIFT_SKIP` 77（⛔ 不假绿）。
     add_executable(lift-boot-trace tests/boot_trace.cpp)
-    target_link_libraries(lift-boot-trace PRIVATE emulator-lift-runtime)
+    target_link_libraries(lift-boot-trace PRIVATE lift-session)
     add_test(NAME boot-trace COMMAND lift-boot-trace)
     set_tests_properties(boot-trace PROPERTIES
         ENVIRONMENT "LIFT_AGE_EXE=${AGE_SECTFIX_EXE};LIFT_AGE_LST=${AGE_LST}" SKIP_RETURN_CODE 77)
@@ -472,7 +472,7 @@ if(DEFINED ENV{LIFT_STRESS})
     # ★ 需求单 `REQ-01M70S2WR4S8MN2JDWJRJD6WFD` 的 verify 仍是 `dispatch_tax.cpp#dispatch-tax`
     #   （字面量在文件里），只是它现在只在开档时跑（档位变化由台账注记说明）。
     add_executable(lift-dispatch-tax tests/dispatch_tax.cpp)
-    target_link_libraries(lift-dispatch-tax PRIVATE emulator-lift-runtime)
+    target_link_libraries(lift-dispatch-tax PRIVATE lift-session)
     add_test(NAME dispatch-tax COMMAND lift-dispatch-tax)
 
     # ---- LIFT_STRESS：TITLE→Quit 退出路径的**端到端复现件**（2026-11-17）----
@@ -485,7 +485,7 @@ if(DEFINED ENV{LIFT_STRESS})
     # ★ 输入检查：configure 期已在上面把 `links/raw/AGE.EXE` 缺省判成 `FATAL_ERROR`（stress 档口径），
     #   ⛔ 不新增第二个全局输入变量。
     add_executable(lift-aot-quit-exit tests/aot_quit_exit.cpp)
-    target_link_libraries(lift-aot-quit-exit PRIVATE emulator-lift-runtime)
+    target_link_libraries(lift-aot-quit-exit PRIVATE lift-session)
     # ★ 读的是**产品 target 的产物**（`emulator-lift-aot`）⇒ 显式依赖：否则 `--target
     #   lift-aot-quit-exit` 只编守卫 exe、产品 exe 停在变异前 ⇒ 变异自检假绿。
     add_dependencies(lift-aot-quit-exit emulator-lift-aot)
@@ -528,7 +528,7 @@ if(DEFINED ENV{LIFT_STRESS})
     #    ⛔ 不要把它改成 SKIP 77（"没修好"不是"输入不在场"）、⛔ 不要放宽 6 个窗口 / 标签 / readout 的断言。
     # =====================================================================================
     add_executable(lift-aot-stress-fellow-switch tests/aot_stress_fellow_switch.cpp)
-    target_link_libraries(lift-aot-stress-fellow-switch PRIVATE emulator-lift-runtime lift-test-support)
+    target_link_libraries(lift-aot-stress-fellow-switch PRIVATE lift-session lift-test-support)
     add_dependencies(lift-aot-stress-fellow-switch emulator-lift-aot)
     add_test(NAME aot-stress-fellow-switch
         COMMAND lift-aot-stress-fellow-switch
@@ -555,7 +555,7 @@ endif()
 
 # ---- pure：自造机器码字节，不碰游戏 / LFS ----
 add_executable(lift-conformance tests/conformance.cpp tests/conformance_cases.cpp)
-target_link_libraries(lift-conformance PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-conformance PRIVATE lift-session)
 add_test(NAME conformance COMMAND lift-conformance)
 
 # ---- pure：A1 的第二遍 —— 同一批语义夹具在 LIFT_SAFE_MEMORY=1（逐页提交检查）下重跑 ----
@@ -587,15 +587,15 @@ set_tests_properties(conformance-rejects-hollow-case PROPERTIES
 #   命中计数保证"快路径真的被走到"（否则全绿也可能是快路径一直没生效）。
 # 规格：REQ-01M75XK0XRTSWCZ4G8A5W2GW8。
 add_executable(lift-rep-bulk tests/rep_bulk.cpp)
-target_link_libraries(lift-rep-bulk PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-rep-bulk PRIVATE lift-session)
 add_test(NAME rep-bulk COMMAND lift-rep-bulk)
 
 add_executable(lift-dispatch tests/dispatch.cpp)
-target_link_libraries(lift-dispatch PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-dispatch PRIVATE lift-session)
 add_test(NAME dispatch COMMAND lift-dispatch)
 
 add_executable(lift-input-tick tests/input_tick.cpp)
-target_link_libraries(lift-input-tick PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-input-tick PRIVATE lift-session)
 add_test(NAME input-tick COMMAND lift-input-tick)
 
 # ---- pure：脚本身份 marker 事件源（`TriggerKind::Marker`）----
@@ -603,7 +603,7 @@ add_test(NAME input-tick COMMAND lift-input-tick)
 #   另有一条真 `Machine::run` 的集成用例（自造字节放在 `0x4123F0` / `0x4123E5` 两个采样 EA），
 #   钉住"钩子真的在循环头采样"。⛔ 不需要游戏安装 / LFS。
 add_executable(lift-input-marker tests/input_marker.cpp)
-target_link_libraries(lift-input-marker PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-input-marker PRIVATE lift-session)
 add_test(NAME input-marker COMMAND lift-input-marker)
 
 # ---- pure：**脚本指令位置钩子**（S0：owner 生命周期 / patch 恢复 CAS / `--no-s7` 可见性）----
@@ -613,7 +613,7 @@ add_test(NAME input-marker COMMAND lift-input-marker)
 #   ④ `instrHookReleaseOwner(a)` 只删 a 的；⑤ `ctx.edit` 的持久写撤销 pending（持久写赢）。
 # ★ 顶层无条件注册 ⇒ **pure** 档（假 guest 内存 + 只填 `mem` 的 `X86`；零 AOT / 零安装 / 零 LFS）。
 add_executable(lift-instr-hook tests/instr_hook.cpp)
-target_link_libraries(lift-instr-hook PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-instr-hook PRIVATE lift-session)
 add_test(NAME instr-hook COMMAND lift-instr-hook)
 
 # ---- pure：时间线的 **0 点**（`--anchor-script <id>` = 首次**观察到**进入引擎脚本 <id>）----
@@ -622,7 +622,7 @@ add_test(NAME instr-hook COMMAND lift-instr-hook)
 #   红 = 0 点语义坏了（首样本不闩锁 / 重进又定基 / 闩锁前没抑制 / pending 期间被折算 /
 #   四单位只重定基了俩 / 没观察到时静默 exit 0 / 与交互图不互斥）。
 add_executable(lift-input-anchor tests/input_anchor.cpp)
-target_link_libraries(lift-input-anchor PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-input-anchor PRIVATE lift-session)
 add_test(NAME input-anchor COMMAND lift-input-anchor)
 
 # ---- 2026-11-27：`tests/input_plan.cpp` 的 20 个子用例（CTest 注册已整块删）----
@@ -645,7 +645,7 @@ add_test(NAME input-anchor COMMAND lift-input-anchor)
 # ★ 顶层无条件注册 ⇒ **pure** 档（不建 SDL 窗口、不需要游戏 / LFS）。
 # ⚠ "引擎会不会命中那个宝藏"不在这里（那是人工 SAVE05 的事）；本用例只判注入层的时序与所有权。
 add_executable(lift-input-inject-visible tests/input_inject_visible.cpp)
-target_link_libraries(lift-input-inject-visible PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-input-inject-visible PRIVATE lift-session)
 add_test(NAME input-inject-visible COMMAND lift-input-inject-visible)
 
 # ---- 2026-11-14：`interaction-graph`（`tests/interaction_graph.cpp`）已按测试模型删除 ----
@@ -658,12 +658,12 @@ add_test(NAME input-inject-visible COMMAND lift-input-inject-visible)
 #   `runtime/interaction_graph.*` / `recipe.*` / `recipe_json.*` 与 `--input-plan` 一起整体删除。
 
 add_executable(lift-memory-pages tests/memory_pages.cpp)
-target_link_libraries(lift-memory-pages PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-memory-pages PRIVATE lift-session)
 add_test(NAME memory-pages COMMAND lift-memory-pages)
 
 # ---- pure：PE 载入的坏输入（自造最小 PE；坏节 / 坏导入必须拒绝启动）----
 add_executable(lift-pe-loader tests/pe_loader.cpp)
-target_link_libraries(lift-pe-loader PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-pe-loader PRIVATE lift-session)
 add_test(NAME pe-loader COMMAND lift-pe-loader)
 
 # ---- pure：fault 归因（宿主 AV 不许被报成"上一次 guest 访存"）----
@@ -671,7 +671,7 @@ add_test(NAME pe-loader COMMAND lift-pe-loader)
 #   + 临时文件，平台差异在 tests/fault_report.cpp 内部用 `#ifdef` 处理）。
 #   ⛔ 不 LIFT_SKIP、⛔ 不因为平台差异把它降成 assets（REQ-01M6JFZFN15MBPG7Y89WNZACFW #1）。
 add_executable(lift-fault-report tests/fault_report.cpp)
-target_link_libraries(lift-fault-report PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-fault-report PRIVATE lift-session)
 add_test(NAME fault-report COMMAND lift-fault-report)
 
 # ---- pure：fault 报告的**追加现场**（host ctx / 脚本 / local-ptr 池）的格式化与采集保护 ----
@@ -679,29 +679,29 @@ add_test(NAME fault-report COMMAND lift-fault-report)
 #   （⛔ 不制造真 AV），另用 `GuestMemory` 的未提交页断言"每一次 guest 读都先 committed()、
 #   读失败不崩"。真 fault 的端到端面仍由上面的 `fault-report` 钉。
 add_executable(lift-fault-diag tests/fault_diag.cpp)
-target_link_libraries(lift-fault-diag PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-fault-diag PRIVATE lift-session)
 add_test(NAME fault-diag COMMAND lift-fault-diag)
 
 add_executable(lift-shim-abi tests/shim_abi.cpp)
-target_link_libraries(lift-shim-abi PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-shim-abi PRIVATE lift-session)
 add_test(NAME shim-abi COMMAND lift-shim-abi)
 
 # ---- pure：P0 嵌套 guest 回调栈 + headless 窗口 / 消息队列 ----
 add_executable(lift-guest-call tests/guest_call.cpp)
-target_link_libraries(lift-guest-call PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-guest-call PRIVATE lift-session)
 add_test(NAME guest-call COMMAND lift-guest-call)
 
 add_executable(lift-host-window tests/host_window.cpp)
-target_link_libraries(lift-host-window PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-host-window PRIVATE lift-session)
 add_test(NAME host-window COMMAND lift-host-window)
 
 add_executable(lift-user32-window tests/user32_window.cpp)
-target_link_libraries(lift-user32-window PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-user32-window PRIVATE lift-session)
 add_test(NAME user32-window COMMAND lift-user32-window)
 
 # ---- pure：GetMessageA + 宿主事件源（P3；假事件源，不建 SDL 窗口）----
 add_executable(lift-window-events tests/window_events.cpp)
-target_link_libraries(lift-window-events PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-window-events PRIVATE lift-session)
 add_test(NAME window-events COMMAND lift-window-events)
 
 # =====================================================================================
@@ -715,7 +715,7 @@ add_test(NAME window-events COMMAND lift-window-events)
 # ⛔ 不许给它 `SDL_VIDEODRIVER=dummy` 之类的环境：那会掩盖"注入其实靠 SDL 事件泵"的回归。
 # =====================================================================================
 add_executable(lift-input-injection tests/input_injection.cpp)
-target_link_libraries(lift-input-injection PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-input-injection PRIVATE lift-session)
 add_test(NAME input-injection COMMAND lift-input-injection)
 
 # =====================================================================================
@@ -727,7 +727,7 @@ add_test(NAME input-injection COMMAND lift-input-injection)
 # ★ 顶层无条件注册 ⇒ **pure** 档。
 # =====================================================================================
 add_executable(lift-input-expect tests/input_expect.cpp)
-target_link_libraries(lift-input-expect PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-input-expect PRIVATE lift-session)
 add_test(NAME input-expect COMMAND lift-input-expect)
 
 # =====================================================================================
@@ -738,7 +738,7 @@ add_test(NAME input-expect COMMAND lift-input-expect)
 #   ⛔ 不依赖游戏安装 / 窗口 / LFS。★ 顶层无条件注册 ⇒ **pure** 档。
 # =====================================================================================
 add_executable(lift-input-unfinished tests/input_unfinished.cpp)
-target_link_libraries(lift-input-unfinished PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-input-unfinished PRIVATE lift-session)
 add_test(NAME input-unfinished COMMAND lift-input-unfinished)
 
 # ---- 2026-11-14：`skip-logo`（`tests/skip_logo.cpp`）已按测试模型删除 ----
@@ -751,19 +751,19 @@ add_test(NAME input-unfinished COMMAND lift-input-unfinished)
 #   假 sink 覆盖系统框缝（`showSystemMessageBox`）；真闭窗链是**缺陷复现件**，不进测试
 #   （复现命令见 `docs/03-emulator/observations.md`；测试模型单 `REQ-01M7ATAB5A18W7XBCKFBEQS7HB`）。
 add_executable(lift-messagebox tests/messagebox.cpp)
-target_link_libraries(lift-messagebox PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-messagebox PRIVATE lift-session)
 add_test(NAME messagebox COMMAND lift-messagebox)
 
 # ---- pure：guest 后缓冲格式选择（六种 masks，不按 bpp 猜）----
 add_executable(lift-frame-blit tests/frame_blit.cpp)
-target_link_libraries(lift-frame-blit PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-frame-blit PRIVATE lift-session)
 add_test(NAME frame-blit COMMAND lift-frame-blit)
 
 # ---- SDL 窗口 / 呈现（需要窗口系统；无桌面 ⇒ SKIP 77）----
 # dummy + software：测窗口/纹理/上传/渲染/回读的机械正确性（明确打印“不是 GPU”）。
 # --gpu：默认 GPU 驱动列表；必须 SDL_GetGPURendererDevice()!=NULL 才算通过（不许 software 假绿）。
 add_executable(lift-present-window tests/present_window.cpp)
-target_link_libraries(lift-present-window PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-present-window PRIVATE lift-session)
 add_test(NAME present-window COMMAND lift-present-window)
 set_tests_properties(present-window PROPERTIES
     ENVIRONMENT "SDL_VIDEODRIVER=dummy" SKIP_RETURN_CODE 77)
@@ -778,7 +778,7 @@ set_tests_properties(present-window-gpu PROPERTIES SKIP_RETURN_CODE 77)
 #   dummy 视频下只测窗口/纹理/上传/回读的机械正确性；`--gpu` 那条测**直出**（无 GPU ⇒ SKIP 77）。
 #   ★ `overlay-gpu` 必须不带 SDL_VIDEODRIVER=dummy：直出要真的 claim 窗口。
 add_executable(lift-overlay tests/overlay.cpp)
-target_link_libraries(lift-overlay PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-overlay PRIVATE lift-session)
 add_test(NAME overlay COMMAND lift-overlay)
 set_tests_properties(overlay PROPERTIES
     ENVIRONMENT "SDL_VIDEODRIVER=dummy" SKIP_RETURN_CODE 77)
@@ -791,20 +791,20 @@ set_tests_properties(overlay-gpu PROPERTIES SKIP_RETURN_CODE 77)
 # ★ `ui-canvas`：纯函数 `uiCanvasOrigin`（B2 的唯一一份算术）—— 顶层无条件注册 ⇒ **pure** 档。
 #   红了 = 16:9 偏移非 0 / 非 16:9 的居中偏移丢了（HUD 会落到黑边里或贴边）。
 add_executable(lift-ui-canvas tests/ui_canvas.cpp)
-target_link_libraries(lift-ui-canvas PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-ui-canvas PRIVATE lift-session)
 add_test(NAME ui-canvas COMMAND lift-ui-canvas)
 
 # ★ `ui-text`：中文（`天結`）经宿主字体出字 + display list 栅格化 + 字体缺失 = 硬失败。
 #   顶层无条件注册 ⇒ pure 档；**缺字体文件 ⇒ SKIP 77**（与 `gdi-font` 同一档，⛔ 不假绿）。
 add_executable(lift-ui-text tests/ui_text.cpp)
-target_link_libraries(lift-ui-text PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-ui-text PRIVATE lift-session)
 add_test(NAME ui-text COMMAND lift-ui-text)
 set_tests_properties(ui-text PROPERTIES SKIP_RETURN_CODE 77)
 
 # ---- GPU 光栅化（唯一实现）：独立 SDL_GPUDevice + 离屏 target + 读回 ----
 # 两档都要求真的 GPU 设备：dummy 视频下建不出设备 ⇒ 返回 77（SKIP），⛔ 不是"跑绿"。
 add_executable(lift-gpu-raster tests/gpu_raster.cpp)
-target_link_libraries(lift-gpu-raster PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-gpu-raster PRIVATE lift-session)
 add_test(NAME gpu-raster COMMAND lift-gpu-raster)
 set_tests_properties(gpu-raster PROPERTIES
     ENVIRONMENT "SDL_VIDEODRIVER=dummy" SKIP_RETURN_CODE 77)
@@ -816,7 +816,7 @@ set_tests_properties(gpu-raster-gpu PROPERTIES SKIP_RETURN_CODE 77)
 # 窗口 claim 不成立（dummy 视频 / 无桌面）⇒ SKIP 77：⛔ 不拿 renderer 路径冒充直出。
 # ★ 顶层无条件注册（不需要游戏 / LFS）⇒ pure 档；缺窗口系统时按 SKIP 处理。
 add_executable(lift-gpu-direct-present tests/gpu_direct_present.cpp)
-target_link_libraries(lift-gpu-direct-present PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-gpu-direct-present PRIVATE lift-session)
 add_test(NAME gpu-direct-present COMMAND lift-gpu-direct-present)
 set_tests_properties(gpu-direct-present PROPERTIES SKIP_RETURN_CODE 77)
 
@@ -824,7 +824,7 @@ set_tests_properties(gpu-direct-present PROPERTIES SKIP_RETURN_CODE 77)
 # 判据：N 次 Draw 只 flush 1 次；Clear(TARGET) / Present / 换 target 各触发 flush + syncToGuest 1 次，
 # 且 syncFromGuest 在队列非空时被拒绝（⛔ 静默覆盖）。去掉 flush ⇒ 队列不清空 ⇒ 当场红。
 add_executable(lift-gpu-batch tests/gpu_batch.cpp)
-target_link_libraries(lift-gpu-batch PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-gpu-batch PRIVATE lift-session)
 # ★ **必须显式依赖产品 exe**（`REQ-01M7K2J7VXKJMK1BJ3H7YCVJFJ`）：`lift/no-gpu-refuses-start`
 #   （`tests/gpu_batch.cpp` 的子进程臂，见上方 `:650`）**spawn** `$<TARGET_FILE:emulator-lift-aot>`
 #   去读它的退出码与 stderr；而变异自检的 `buildTarget: 'lift-gpu-batch'` 只重建**守卫** exe
@@ -845,7 +845,7 @@ set_tests_properties(gpu-batch-barrier PROPERTIES
     ENVIRONMENT "SDL_VIDEODRIVER=dummy" SKIP_RETURN_CODE 77)
 
 add_executable(lift-mechanism tests/mechanism.cpp)
-target_link_libraries(lift-mechanism PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-mechanism PRIVATE lift-session)
 add_test(NAME mechanism COMMAND lift-mechanism)
 
 # ---- pure：`ShimRegistry` 的桩 EA 解析 —— **槽位索引 ≡ 线性扫描**（S1 性能修的等价合同）----
@@ -855,12 +855,12 @@ add_test(NAME mechanism COMMAND lift-mechanism)
 # 指针）；⑤ 夹具直写 stub_ea 后仍等于线性扫描（慢路径兜底）。
 # ★ 不需要游戏资产 / GPU ⇒ 顶层无条件注册 = pure 档。
 add_executable(lift-shim-stub-index tests/shim_stub_index.cpp)
-target_link_libraries(lift-shim-stub-index PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-shim-stub-index PRIVATE lift-session)
 add_test(NAME lift-shim-stub-index COMMAND lift-shim-stub-index)
 
 # ---- pure：P1 / B2 —— DirectDraw 2D 核心（动态导出 + COM 对象 + surface/Blt/Lock/Flip/枚举）----
 add_executable(lift-ddraw tests/ddraw.cpp)
-target_link_libraries(lift-ddraw PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-ddraw PRIVATE lift-session)
 add_test(NAME ddraw COMMAND lift-ddraw)
 
 # ---- pure：M2 —— DirectSound **silent 层**（SCOPE §1「音频 = 延后实现（silent）」）----
@@ -868,25 +868,25 @@ add_test(NAME ddraw COMMAND lift-ddraw)
 #       IDirectSound8 / IDirectSoundBuffer8 的取证槽；`Lock` 给**真 guest 内存**（引擎往里写 PCM）、
 #       `Unlock` / `Play` 记账，日志里能断言"累计 PCM 字节 / Play 了几次"（见 tests/dsound.cpp）。
 add_executable(lift-dsound tests/dsound.cpp)
-target_link_libraries(lift-dsound PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-dsound PRIVATE lift-session)
 add_test(NAME dsound COMMAND lift-dsound)
 
 # ---- pure：方案 D 的音频设备模型（逐缓冲格式 / 通知次序 / dump / 喂料身份；不碰 SDL 设备）----
 add_executable(lift-audio tests/audio.cpp)
-target_link_libraries(lift-audio PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-audio PRIVATE lift-session)
 add_test(NAME audio-device COMMAND lift-audio)
 
 # ---- pure 的机械部分总是跑；`LIFT_AGE_EXE` **无条件**注入（语料假定在场）----
 # ★ 2026-11-13：以前这条 injection 只在 `if(EXISTS …sectfix.EXE)` 里做（存在性闸）⇒ 去掉：
 #   资产部分由测试自己判（`LIFT_AGE_EXE` 指向的文件缺失 ⇒ 它自己红；变量缺失 ⇒ SKIP 77）。
 add_executable(lift-pe-resource tests/pe_resource.cpp)
-target_link_libraries(lift-pe-resource PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-pe-resource PRIVATE lift-session)
 add_test(NAME pe-resource COMMAND lift-pe-resource)
 set_tests_properties(pe-resource PROPERTIES
     ENVIRONMENT "LIFT_AGE_EXE=${AGE_SECTFIX_EXE}" SKIP_RETURN_CODE 77)
 
 add_executable(lift-agerc-module tests/agerc_module.cpp)
-target_link_libraries(lift-agerc-module PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-agerc-module PRIVATE lift-session)
 add_test(NAME agerc-module COMMAND lift-agerc-module)
 set_tests_properties(agerc-module PROPERTIES SKIP_RETURN_CODE 77)
 
@@ -899,7 +899,7 @@ set_tests_properties(agerc-module PROPERTIES SKIP_RETURN_CODE 77)
 #   `winmm-stack-gap`（与主栈 / feeder 栈各 ≥ 1 MiB）。变异 `winmm-layout`（把栈挪进主栈）
 #   在 `winmm-disjoint` 上红。
 add_executable(lift-region-layout tests/region_layout.cpp)
-target_link_libraries(lift-region-layout PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-region-layout PRIVATE lift-session)
 add_test(NAME region-layout COMMAND lift-region-layout)
 
 # ---- pure：`Clock` 的 seqlock 暂停快照（winmm 设计 v2 §2.7；P2）----
@@ -908,34 +908,34 @@ add_test(NAME region-layout COMMAND lift-region-layout)
 # ★ 只读 `Clock` 的公开读数、不真睡 ⇒ 顶层无条件注册 = pure 档。
 # ★ 变异 `clock-snapshot`：删掉 `unfreeze()` 的 `paused_100ns_` 累加 ⇒ 本用例红。
 add_executable(lift-clock-snapshot tests/clock_snapshot.cpp)
-target_link_libraries(lift-clock-snapshot PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-clock-snapshot PRIVATE lift-session)
 add_test(NAME clock-snapshot COMMAND lift-clock-snapshot)
 
 add_executable(lift-mnemonics tests/mnemonics.cpp)
-target_link_libraries(lift-mnemonics PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-mnemonics PRIVATE lift-session)
 add_test(NAME mnemonics COMMAND lift-mnemonics)
 
 # ---- pure：码页 / 字符串（wsprintfA varargs + CP932 表）----
 add_executable(lift-strfmt tests/strfmt.cpp)
-target_link_libraries(lift-strfmt PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-strfmt PRIVATE lift-session)
 add_test(NAME strfmt COMMAND lift-strfmt)
 
 # ---- pure：码页族（MultiByteToWideChar / WideCharToMultiByte 走真 CP932 表）----
 add_executable(lift-codepage tests/codepage.cpp)
-target_link_libraries(lift-codepage PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-codepage PRIVATE lift-session)
 add_test(NAME codepage COMMAND lift-codepage)
 
 add_executable(lift-log-policy tests/log_policy.cpp)
-target_link_libraries(lift-log-policy PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-log-policy PRIVATE lift-session)
 add_test(NAME log-policy COMMAND lift-log-policy)
 
 add_executable(lift-quartz-video tests/quartz_video.cpp)
-target_link_libraries(lift-quartz-video PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-quartz-video PRIVATE lift-session)
 add_test(NAME quartz-video COMMAND lift-quartz-video)
 
 # ---- pure：文件与路径族（S6；临时目录，不碰游戏）----
 add_executable(lift-file-io tests/file_io.cpp)
-target_link_libraries(lift-file-io PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-file-io PRIVATE lift-session)
 add_test(NAME file-io COMMAND lift-file-io)
 
 # ---- pure：**读侧 bundle 层 + 清单缺件**（`REQ-01M8S8T6ZQ8215ZQ0SASWH02SQ`）----
@@ -945,25 +945,25 @@ add_test(NAME file-io COMMAND lift-file-io)
 # 来源 = bundle，且 bundle-only 的删除 / 改名 / 建目录返回 install_tree（⛔ 不写 bundle）。
 # ★ 顶层无条件注册 ⇒ pure 档（判据 = 注册位置，AGENTS.md §12.4）；不 spawn 产品 exe、不需要 GPU。
 add_executable(lift-bundle-layer tests/bundle_layer.cpp)
-target_link_libraries(lift-bundle-layer PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-bundle-layer PRIVATE lift-session)
 add_test(NAME bundle-layer COMMAND lift-bundle-layer)
 
 # ---- pure：本轮从 stub 变真实现的四族（M1c）----
 # ★ 判据是 A5（七族内的导入不许是 stub）：每族一组行为夹具，见 tests/*_ext.cpp 的文件头。
 add_executable(lift-sync-ext tests/sync_ext.cpp)
-target_link_libraries(lift-sync-ext PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-sync-ext PRIVATE lift-session)
 add_test(NAME sync-ext COMMAND lift-sync-ext)
 
 add_executable(lift-file-path-ext tests/file_path_ext.cpp)
-target_link_libraries(lift-file-path-ext PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-file-path-ext PRIVATE lift-session)
 add_test(NAME file-path-ext COMMAND lift-file-path-ext)
 
 add_executable(lift-locale-ext tests/locale_ext.cpp)
-target_link_libraries(lift-locale-ext PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-locale-ext PRIVATE lift-session)
 add_test(NAME locale-ext COMMAND lift-locale-ext)
 
 add_executable(lift-process-ext tests/process_ext.cpp)
-target_link_libraries(lift-process-ext PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-process-ext PRIVATE lift-session)
 add_test(NAME process-ext COMMAND lift-process-ext)
 
 # ---- pure：**墙钟 vs uptime** 的拆分（BUG-30；判据见 tests/kernel32_time.cpp 文件头）----
@@ -971,26 +971,26 @@ add_test(NAME process-ext COMMAND lift-process-ext)
 #   这里同时钉两条：uptime 仍是单调 uptime（GetTickCount），墙钟 / 本地时间 / FILETIME 走真实 epoch；
 #   时区通过 `shims/time_zone.h` 的测试缝注入（⛔ 不依赖本机 TZ、不断言当前年份）。
 add_executable(lift-kernel32-time tests/kernel32_time.cpp)
-target_link_libraries(lift-kernel32-time PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-kernel32-time PRIVATE lift-session)
 add_test(NAME kernel32-time COMMAND lift-kernel32-time)
 
 # ---- pure：S6 前三族的**核心行为**（内存 / 错误码·TLS / 同步）----
 # ★ 补的是"最常走的那条路"没有可再校验观察的缺口（审计单 REQ-01M6JFZ73GTZE9F6967RRSH6CE）；
 #   判据见 tests/shims_core.cpp 的文件头（每条至少两个断言，含宿主可见状态）。
 add_executable(lift-shims-core tests/shims_core.cpp)
-target_link_libraries(lift-shims-core PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-shims-core PRIVATE lift-session)
 add_test(NAME shims-core COMMAND lift-shims-core)
 
 # ---- pure：advapi32 注册表 no-op 的**参数校验**（API 合同，REQ-01M7ATN3WPB14TVZJWZXTPQW3V）----
 # ★ 只锁"参数非法 ⇒ 87 / 合法路径逐字不变"；⛔ 不锁取值口径（注册表整体 no-op，SCOPE §1）。
 #   依据 = 本机实测（Win11 x64 / P/Invoke），见 tests/advapi32_registry.cpp 的文件头。
 add_executable(lift-advapi32-registry tests/advapi32_registry.cpp)
-target_link_libraries(lift-advapi32-registry PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-advapi32-registry PRIVATE lift-session)
 add_test(NAME advapi32-registry COMMAND lift-advapi32-registry)
 
 # ---- pure：吞吐基准（S8；只测解释器分发，不设性能门槛 ⇒ 数字进 tools/lift.mjs report）----
 add_executable(lift-bench tests/bench.cpp)
-target_link_libraries(lift-bench PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-bench PRIVATE lift-session)
 
 # =====================================================================================
 # 默认档：要 **LFS 语料**（执行源 / `.lst`，不在仓库里，见 `.gitignore`）的**接口合同**
@@ -1007,7 +1007,7 @@ target_link_libraries(lift-bench PRIVATE emulator-lift-runtime)
 
 # ---- 默认：执行源（拆壳件）的真实 PE 载入 ----
 add_executable(lift-loader tests/loader.cpp)
-target_link_libraries(lift-loader PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-loader PRIVATE lift-session)
 add_test(NAME loader COMMAND lift-loader)
 set_tests_properties(loader PROPERTIES
     ENVIRONMENT "LIFT_AGE_EXE=${AGE_SECTFIX_EXE};LIFT_AGE_LST=${AGE_LST}" SKIP_RETURN_CODE 77)
@@ -1017,20 +1017,20 @@ set_tests_properties(loader PROPERTIES
 # 该入口 2026-11-16 随解释器退役 ⇒ 今天无替代（⛔ 不新写工具）；复现命令见 `docs/03-emulator/observations.md`。
 
 add_executable(lift-decode-crosscheck tests/decode_crosscheck.cpp)
-target_link_libraries(lift-decode-crosscheck PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-decode-crosscheck PRIVATE lift-session)
 add_test(NAME decode-crosscheck COMMAND lift-decode-crosscheck)
 set_tests_properties(decode-crosscheck PROPERTIES
     ENVIRONMENT "LIFT_AGE_EXE=${AGE_SECTFIX_EXE};LIFT_AGE_LST=${AGE_LST}" SKIP_RETURN_CODE 77)
 
 add_executable(lift-corpus-mnemonics tests/corpus_mnemonics.cpp)
-target_link_libraries(lift-corpus-mnemonics PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-corpus-mnemonics PRIVATE lift-session)
 add_test(NAME corpus-mnemonics COMMAND lift-corpus-mnemonics)
 set_tests_properties(corpus-mnemonics PROPERTIES
     ENVIRONMENT "LIFT_AGE_EXE=${AGE_SECTFIX_EXE};LIFT_AGE_LST=${AGE_LST}" SKIP_RETURN_CODE 77)
 
 # ---- pure：对象表 / DC 状态 / SelectObject 旧值恢复 / GGO 格式算术 / 自洽（合成字形源）----
 add_executable(lift-gdi tests/gdi.cpp)
-target_link_libraries(lift-gdi PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-gdi PRIVATE lift-session)
 add_test(NAME gdi COMMAND lift-gdi)
 
 # ---- pure：GDI `lfWidth` 的横向缩放（纯函数；不读字体）----
@@ -1039,7 +1039,7 @@ add_test(NAME gdi COMMAND lift-gdi)
 # 覆盖率）同一比例缩放且比例 1 时逐字节不变。
 # ★ 顶层无条件注册 ⇒ pure 档；`tools/mutate-check.mjs` 的 `fontWidthScaleAdvance` 变异指向它。
 add_executable(lift-font-width-scale tests/font_width_scale.cpp)
-target_link_libraries(lift-font-width-scale PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-font-width-scale PRIVATE lift-session)
 add_test(NAME font-width-scale COMMAND lift-font-width-scale)
 
 # ---- assets：GDI `lfWidth` 的完整语义（真 Amayui CN：tmAve = OS/2 19、lfWidth=-20 ⇒ 31）----
@@ -1049,7 +1049,7 @@ add_test(NAME font-width-scale COMMAND lift-font-width-scale)
 # ★ 缺字体文件 ⇒ SKIP 77（与 `gdi-font` / `ui-text` 同一档）。
 # ★ `tools/mutate-check.mjs`：`tmAveCharWidth` 退回 'M' / `gdiGlyph` 忽略 lfWidth 两条变异的守卫。
 add_executable(lift-gdi-width tests/gdi_width.cpp)
-target_link_libraries(lift-gdi-width PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-gdi-width PRIVATE lift-session)
 add_test(NAME gdi-width COMMAND lift-gdi-width)
 set_tests_properties(gdi-width PROPERTIES SKIP_RETURN_CODE 77)
 
@@ -1067,7 +1067,7 @@ set_tests_properties(gdi-width PROPERTIES SKIP_RETURN_CODE 77)
 # ★ 同一个 exe 的 `--assets` 臂在下面的**默认档**块里另注册一条（`LZSS` 解压复用生产实现
 #   `lift::lzssDecode`；链接 `Freetype::Freetype` 是为了直接问 FT 的断言 —— runtime 是 PRIVATE 链接）。
 add_executable(lift-gdi-font-fallback tests/gdi_font_fallback.cpp)
-target_link_libraries(lift-gdi-font-fallback PRIVATE emulator-lift-runtime Freetype::Freetype)
+target_link_libraries(lift-gdi-font-fallback PRIVATE lift-session Freetype::Freetype)
 add_test(NAME gdi-font-fallback COMMAND lift-gdi-font-fallback)
 
 # ---- 默认档：真 Amayui CN（**宿主字体假定在场**；缺 ⇒ 测试自己 SKIP 77，⛔ 不缩水）----
@@ -1081,13 +1081,13 @@ add_test(NAME gdi-font-fallback COMMAND lift-gdi-font-fallback)
 #   （2026-11-14；⛔ 业务/策略正确性不作判据）⇒ 口径留在 `docs/03-emulator/fonts.md`，
 #   复现命令见 `docs/03-emulator/defects.md` BUG-08。
 add_executable(lift-gdi-font tests/gdi_font.cpp)
-target_link_libraries(lift-gdi-font PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-gdi-font PRIVATE lift-session)
 add_test(NAME gdi-font COMMAND lift-gdi-font)
 set_tests_properties(gdi-font PROPERTIES SKIP_RETURN_CODE 77)
 
 # ---- pure：D3D9 设备簇（自造 guest 代码经 vtable 调；不碰游戏 / LFS）----
 add_executable(lift-d3d9 tests/d3d9.cpp)
-target_link_libraries(lift-d3d9 PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-d3d9 PRIVATE lift-session)
 add_test(NAME d3d9 COMMAND lift-d3d9)
 
 # ---- 真 GPU 臂：点/线与 caps 的**像素见证**（CPU 光栅已删 ⇒ 必须装隐藏窗口的 SDL_GPU 后端）----
@@ -1101,7 +1101,7 @@ set_tests_properties(d3d9-gpu PROPERTIES
 # ★ 像素断言在下面的 `d3dx9-gpu` 真 GPU 臂（`REQ-01M7AAXNJY2PACYJHYVRV620Q5`：sprite 的 CPU
 #   逐像素合成已删 ⇒ 缺省臂里 sprite 是"记账 + 跳过"，一个像素都不写）。
 add_executable(lift-d3dx9 tests/d3dx9.cpp)
-target_link_libraries(lift-d3dx9 PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-d3dx9 PRIVATE lift-session)
 add_test(NAME d3dx9 COMMAND lift-d3dx9)
 
 # ---- 真 GPU 臂：sprite 的**像素断言**（隐藏窗口 + SDL_GPU；无 GPU 设备 ⇒ SKIP 77）----
@@ -1118,7 +1118,7 @@ set_tests_properties(d3dx9-gpu PROPERTIES
 # ★ 真实样本是**可选**的（`LIFT_D3DX_X_SAMPLE=<path>`；未设 ⇒ 用例自己 `LIFT_SKIP` 77）——
 #   `.tmp/d3dx-mesh/sakura1.x` 不进仓库，也不许成为这条用例的存在前提。
 add_executable(lift-d3dx9-x tests/d3dx9_x.cpp)
-target_link_libraries(lift-d3dx9-x PRIVATE emulator-lift-runtime ZLIB::ZLIB)
+target_link_libraries(lift-d3dx9-x PRIVATE lift-session ZLIB::ZLIB)
 add_test(NAME d3dx9/x-parse COMMAND lift-d3dx9-x)
 set_tests_properties(d3dx9/x-parse PROPERTIES SKIP_RETURN_CODE 77)
 
@@ -1129,13 +1129,13 @@ set_tests_properties(d3dx9/x-parse PROPERTIES SKIP_RETURN_CODE 77)
 # ★ 顶层无条件注册 ⇒ pure 档（判据 = 注册位置，`AGENTS.md` §12.4）。
 # ★ 真实样本是**可选**的（`LIFT_D3DX_X_SAMPLE=<path>`；未设 ⇒ 用例自己 `LIFT_SKIP` 77）。
 add_executable(lift-d3dx9-mesh tests/d3dx9_mesh.cpp)
-target_link_libraries(lift-d3dx9-mesh PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-d3dx9-mesh PRIVATE lift-session)
 add_test(NAME d3dx9/mesh-hierarchy COMMAND lift-d3dx9-mesh)
 set_tests_properties(d3dx9/mesh-hierarchy PROPERTIES SKIP_RETURN_CODE 77)
 
 # ---- pure：fixed-function 流水线（状态机 / 变换 / 绑定生命周期 / 拒绝类合同）----
 add_executable(lift-d3d9-pipeline tests/d3d9_pipeline.cpp)
-target_link_libraries(lift-d3d9-pipeline PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-d3d9-pipeline PRIVATE lift-session)
 add_test(NAME d3d9-pipeline COMMAND lift-d3d9-pipeline)
 
 # ---- 真 GPU 臂：保留的**像素断言**（纯色三角形 / 纹理采样 / 深度 / 混合 / 裁剪）----
@@ -1146,7 +1146,7 @@ set_tests_properties(d3d9-pipeline-gpu PROPERTIES
 
 # ---- pure：数学适配（行/列主序乘法顺序、LH 投影/视图、零向量归一化）----
 add_executable(lift-math tests/math.cpp)
-target_link_libraries(lift-math PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-math PRIVATE lift-session)
 add_test(NAME math COMMAND lift-math)
 
 # =====================================================================================
@@ -1160,16 +1160,16 @@ add_test(NAME math COMMAND lift-math)
 #   `tools/mutate-check.mjs` 的 `ctest:fpu-thread-flags` **每次必红**
 #   （⛔ 不是"堆 2 万轮碰运气"：那有 ~10% 假绿）。
 # ★ 顶层无条件注册 ⇒ **pure** 档（只调 `runtime/fpu_bridge.h`；不碰 guest / 游戏 / LFS）。
-# ★ 只需 `emulator-lift-runtime`：D49 后 x87 是 `double` 模型，vendored SoftFloat 已于
+# ★ 只需 `lift-session`：D49 后 x87 是 `double` 模型，vendored SoftFloat 已于
 #   2026-11-27 整条删除（本用例守的是 `fpu_bridge.cpp` 自己的 `thread_local`，与那个库无关）。
 # =====================================================================================
 add_executable(lift-fpu-thread tests/fpu_thread.cpp)
-target_link_libraries(lift-fpu-thread PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-fpu-thread PRIVATE lift-session)
 add_test(NAME fpu-thread-flags COMMAND lift-fpu-thread)
 
 # ---- pure：像素格式（掩码往返、16/32bpp load/store、颜色打包、min_filter 决策）----
 add_executable(lift-pixel-format tests/pixel_format.cpp)
-target_link_libraries(lift-pixel-format PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-pixel-format PRIVATE lift-session)
 add_test(NAME pixel-format COMMAND lift-pixel-format)
 
 # =====================================================================================
@@ -1181,7 +1181,7 @@ add_test(NAME pixel-format COMMAND lift-pixel-format)
 # ★ 顶层无条件注册 ⇒ pure 档。
 # =====================================================================================
 add_executable(lift-profile-window tests/profile_window.cpp)
-target_link_libraries(lift-profile-window PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-profile-window PRIVATE lift-session)
 add_test(NAME profile-window COMMAND lift-profile-window)
 
 # =====================================================================================
@@ -1197,7 +1197,7 @@ add_test(NAME profile-window COMMAND lift-profile-window)
 # ★ 顶层无条件注册 ⇒ pure 档（判据 = 注册位置，AGENTS.md §12.4）。
 # =====================================================================================
 add_executable(lift-aot-window-profile tests/aot_window_profile.cpp)
-target_link_libraries(lift-aot-window-profile PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-aot-window-profile PRIVATE lift-session)
 add_test(NAME aot-window-profile COMMAND lift-aot-window-profile)
 
 # =====================================================================================
@@ -1209,7 +1209,7 @@ add_test(NAME aot-window-profile COMMAND lift-aot-window-profile)
 # ★ 顶层无条件注册 ⇒ pure 档（判据 = 注册位置，AGENTS.md §12.4）；不碰 GPU / 资产 / 真进程。
 # =====================================================================================
 add_executable(lift-aot-window-report tests/window_prof.cpp)
-target_link_libraries(lift-aot-window-report PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-aot-window-report PRIVATE lift-session)
 add_test(NAME aot-window-report-text COMMAND lift-aot-window-report)
 add_test(NAME aot-window-state COMMAND lift-aot-window-report state)
 
@@ -1224,19 +1224,19 @@ add_test(NAME aot-window-state COMMAND lift-aot-window-report state)
 # ★ 顶层无条件注册 ⇒ pure 档（判据 = 注册位置，AGENTS.md §12.4）。
 # =====================================================================================
 add_executable(lift-aot-frame-bucket tests/aot_frame_bucket.cpp)
-target_link_libraries(lift-aot-frame-bucket PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-aot-frame-bucket PRIVATE lift-session)
 add_test(NAME aot-frame-bucket COMMAND lift-aot-frame-bucket)
 
 # ---- pure：影片解码器（自造字节 + fake 帧源；不碰游戏 / LFS）----
 # 判据见 tests/movie_decoder.cpp 文件头：坏输入不崩、时间推进单调/不重复、ended 只报一次、
 # Frame 指针在下一次 decode 前稳定、seek/rewind 后重新起解。
 add_executable(lift-movie-decoder tests/movie_decoder.cpp)
-target_link_libraries(lift-movie-decoder PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-movie-decoder PRIVATE lift-session)
 add_test(NAME movie-decoder COMMAND lift-movie-decoder)
 
 # ---- pure：影片音频的同步机制（前导 / 迟到丢弃 / underrun / 音量 / 重采样）----
 add_executable(lift-movie-audio tests/movie_audio.cpp)
-target_link_libraries(lift-movie-audio PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-movie-audio PRIVATE lift-session)
 add_test(NAME movie-audio COMMAND lift-movie-audio)
 
 # ---- MPEG-1 Layer I 解码（纯合成帧；`--assets` 臂读安装树里的 MVS125.MPG）----
@@ -1245,7 +1245,7 @@ add_test(NAME movie-audio COMMAND lift-movie-audio)
 # ④ 坏帧/截断/不支持的层 ⇒ false（⛔ 不静默造声）；⑤ 真实 MVS125.MPG（ALF 里）⇒ 44100 Hz、
 #    每帧 384、样本非零。缺安装树 ⇒ 测试自己 `LIFT_SKIP(77)`（⛔ 不假绿）。
 add_executable(lift-mpeg1-layer1 tests/mpeg1_layer1.cpp)
-target_link_libraries(lift-mpeg1-layer1 PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-mpeg1-layer1 PRIVATE lift-session)
 add_test(NAME mpeg1-layer1 COMMAND lift-mpeg1-layer1)
 # 真实资产的第二个注册（同一 exe 的 `--assets` 臂；先例 `gdi-font-fallback-assets`）。
 add_test(NAME mpeg1-layer1-assets COMMAND lift-mpeg1-layer1 --assets "${LIFT_STRESS_GAME_DIR}")
@@ -1256,7 +1256,7 @@ set_tests_properties(mpeg1-layer1-assets PROPERTIES SKIP_RETURN_CODE 77)
 # 控制顺序（先 Pause 后 Run；渲染器保持 Paused）、泵的 33/66 ms 与自底向上、分配器忙不阻塞、
 # 以及「会红」自检（坏接线 + 逐字段改坏都必红）。
 add_executable(lift-dshow-graph tests/dshow_graph.cpp)
-target_link_libraries(lift-dshow-graph PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-dshow-graph PRIVATE lift-session)
 add_test(NAME dshow-graph COMMAND lift-dshow-graph)
 
 # =====================================================================================
@@ -1269,7 +1269,7 @@ add_test(NAME dshow-graph COMMAND lift-dshow-graph)
 # ★ 顶层无条件注册 ⇒ **pure** 档（不碰游戏 / LFS / SDL）。
 # =====================================================================================
 add_executable(lift-guest-token tests/guest_token.cpp)
-target_link_libraries(lift-guest-token PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-guest-token PRIVATE lift-session)
 add_test(NAME guest-token-stress COMMAND lift-guest-token)
 
 # =====================================================================================
@@ -1285,7 +1285,7 @@ add_test(NAME guest-token-stress COMMAND lift-guest-token)
 #   `checkMainThread("window.find")` ⇒ ② 当场红）。
 # =====================================================================================
 add_executable(lift-wm-token tests/wm_token.cpp)
-target_link_libraries(lift-wm-token PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-wm-token PRIVATE lift-session)
 add_test(NAME window-manager-token COMMAND lift-wm-token)
 
 # =====================================================================================
@@ -1323,7 +1323,7 @@ add_test(NAME window-manager-token COMMAND lift-wm-token)
 #   "没跑"与"跑过了"在 ctest 输出里就长得一样（那正是分级要消灭的东西）。
 # =====================================================================================
 add_executable(lift-insn-cost tests/insn_cost.cpp)
-target_link_libraries(lift-insn-cost PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-insn-cost PRIVATE lift-session)
 add_test(NAME insn-cost COMMAND lift-insn-cost)
 
 # =====================================================================================
@@ -1336,7 +1336,7 @@ add_test(NAME insn-cost COMMAND lift-insn-cost)
 #   （把 LOD 恒取 0 ⇒ 第 ④ 条当场红）。
 # =====================================================================================
 add_executable(lift-d3d9-mip tests/d3d9_mip.cpp)
-target_link_libraries(lift-d3d9-mip PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-d3d9-mip PRIVATE lift-session)
 add_test(NAME d3d9-mip COMMAND lift-d3d9-mip)
 
 # =====================================================================================
@@ -1349,14 +1349,14 @@ add_test(NAME d3d9-mip COMMAND lift-d3d9-mip)
 #   ⛔ 它曾是 `register_import_gaps.cpp` 里「M3 · 3D 不做」的一条；按微软文档是 2D blit ⇒ 真实现。
 # =====================================================================================
 add_executable(lift-d3dx9-load-surface tests/d3dx9_load_surface.cpp)
-target_link_libraries(lift-d3dx9-load-surface PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-d3dx9-load-surface PRIVATE lift-session)
 add_test(NAME d3dx9-load-surface COMMAND lift-d3dx9-load-surface)
 
 # ---- pure：帧导出**每帧失败**不拖住 Present / 计数 / warn 只一次 / 成功路径照旧 ----
 # ★ 判据见 tests/frame_dump_failure.cpp 头注释。裸 GuestMemory + SurfaceArena（⛔ 不碰游戏）。
 # ★ 顶层无条件注册 ⇒ pure 档。
 add_executable(lift-frame-dump-failure tests/frame_dump_failure.cpp)
-target_link_libraries(lift-frame-dump-failure PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-frame-dump-failure PRIVATE lift-session)
 add_test(NAME frame-dump-failure COMMAND lift-frame-dump-failure)
 set_tests_properties(frame-dump-failure PROPERTIES SKIP_RETURN_CODE 77)
 
@@ -1366,7 +1366,7 @@ set_tests_properties(frame-dump-failure PROPERTIES SKIP_RETURN_CODE 77)
 # ★ Mock GpuRaster + 真 D3D9 设备夹具（⛔ 不碰 SDL / GPU / 游戏）。
 # ★ 顶层无条件注册 ⇒ pure 档（`AGENTS.md §12.4`）。
 add_executable(lift-present-readback tests/present_readback.cpp)
-target_link_libraries(lift-present-readback PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-present-readback PRIVATE lift-session)
 add_test(NAME present-readback COMMAND lift-present-readback)
 
 # =====================================================================================
@@ -1391,7 +1391,7 @@ add_test(NAME present-readback COMMAND lift-present-readback)
 #   这个 IR 是**目标无关**的（只做 i32 运算），triple 交给驱动。
 # =====================================================================================
 add_executable(lift-abi-probe tests/lift_abi_probe.cpp)
-target_link_libraries(lift-abi-probe PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-abi-probe PRIVATE lift-session)
 add_test(NAME lift-abi-probe COMMAND lift-abi-probe)
 
 find_program(LIFT_IR_CLANG NAMES clang clang.exe)
@@ -1419,7 +1419,7 @@ else()
     set(LIFT_IR_SRC "${CMAKE_CURRENT_SOURCE_DIR}/tests/ir/lift_stub.cpp")
 endif()
 add_executable(lift-ir-proto tests/lift_ir_proto.cpp ${LIFT_IR_SRC})
-target_link_libraries(lift-ir-proto PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-ir-proto PRIVATE lift-session)
 if(LIFT_IR_CLANG)
     target_compile_definitions(lift-ir-proto PRIVATE LIFT_IR_CLANG=1)
 endif()
@@ -1453,7 +1453,7 @@ else()
     set(LIFT_IR_SHIM_SRC "${CMAKE_CURRENT_SOURCE_DIR}/tests/ir/lift_stub.cpp")
 endif()
 add_executable(lift-ir-shim tests/lift_ir_shim.cpp ${LIFT_IR_SHIM_SRC})
-target_link_libraries(lift-ir-shim PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-ir-shim PRIVATE lift-session)
 if(LIFT_IR_CLANG)
     target_compile_definitions(lift-ir-shim PRIVATE LIFT_IR_CLANG=1)
 endif()
@@ -1506,7 +1506,7 @@ else()
     set(LIFT_GEN_DEFINE "")
 endif()
 add_executable(lift-ir-gen-proto tests/lift_ir_proto.cpp ${LIFT_GEN_SRC})
-target_link_libraries(lift-ir-gen-proto PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-ir-gen-proto PRIVATE lift-session)
 target_compile_definitions(lift-ir-gen-proto PRIVATE ${LIFT_GEN_DEFINE})
 # ★ 同一份测试体（`tests/lift_ir_proto.cpp`）在两条 target 下报**各自的**用例名：
 #   这条定义让 `finish()` 打出 `lift-ir-gen-proto`（缺省 = `lift-ir-proto`）。
@@ -1517,7 +1517,7 @@ add_test(NAME lift-ir-gen-proto COMMAND lift-ir-gen-proto $<TARGET_FILE:lift-ir-
 set_tests_properties(lift-ir-gen-proto PROPERTIES SKIP_RETURN_CODE 77)
 
 add_executable(lift-ir-gen-shim tests/lift_ir_shim.cpp ${LIFT_GEN_SRC})
-target_link_libraries(lift-ir-gen-shim PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-ir-gen-shim PRIVATE lift-session)
 target_compile_definitions(lift-ir-gen-shim PRIVATE ${LIFT_GEN_DEFINE})
 # ★ 同 `lift-ir-gen-proto`：共用源文件、用例名跟着 target 走（`lift-ir-gen-shim`）。
 target_compile_definitions(lift-ir-gen-shim PRIVATE LIFT_IR_CASE_GEN=1)
@@ -1573,7 +1573,7 @@ else()
     message(STATUS "lift-x87-diff: missing clang or execution source (${LIFT_GEN_AGE_EXE}) => generated output is not linked (test SKIPs 77)")
     add_executable(lift-x87-diff tests/x87_diff.cpp)
 endif()
-target_link_libraries(lift-x87-diff PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-x87-diff PRIVATE lift-session)
 add_test(NAME lift-x87-diff COMMAND lift-x87-diff)
 set_tests_properties(lift-x87-diff PROPERTIES SKIP_RETURN_CODE 77)
 
@@ -1620,7 +1620,7 @@ else()
         "lift-intrinsics: missing clang or execution source (${LIFT_GEN_AGE_EXE}) => pure gate/helper checks only (generated end-to-end prints SKIP)")
     add_executable(lift-intrinsics tests/lift_intrinsics.cpp)
 endif()
-target_link_libraries(lift-intrinsics PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-intrinsics PRIVATE lift-session)
 add_test(NAME lift-intrinsics COMMAND lift-intrinsics)
 
 # =====================================================================================
@@ -1679,10 +1679,10 @@ else()
     add_executable(lift-ops-diff tests/ops_diff.cpp)
     add_executable(lift-atomic-inline tests/atomic_inline.cpp)
 endif()
-target_link_libraries(lift-ops-diff PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-ops-diff PRIVATE lift-session)
 add_test(NAME lift-ops-diff COMMAND lift-ops-diff)
 set_tests_properties(lift-ops-diff PROPERTIES SKIP_RETURN_CODE 77)
-target_link_libraries(lift-atomic-inline PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-atomic-inline PRIVATE lift-session)
 add_test(NAME lift-atomic-inline COMMAND lift-atomic-inline)
 set_tests_properties(lift-atomic-inline PROPERTIES SKIP_RETURN_CODE 77)
 
@@ -1737,7 +1737,7 @@ else()
     add_executable(lift-s7-structured tests/s7_structured.cpp)
     target_compile_definitions(lift-s7-structured PRIVATE LIFT_S7_CALLER_EA=0 LIFT_S7_CALLEE_EA=0)
 endif()
-target_link_libraries(lift-s7-structured PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-s7-structured PRIVATE lift-session)
 add_test(NAME lift-s7-structured COMMAND lift-s7-structured)
 set_tests_properties(lift-s7-structured PROPERTIES SKIP_RETURN_CODE 77)
 
@@ -1804,7 +1804,7 @@ else()
     target_compile_definitions(lift-s7-indirect PRIVATE LIFT_S7_INDIRECT_CALLER_EA=0
         LIFT_S7_INDIRECT_CALLEE_EA=0)
 endif()
-target_link_libraries(lift-s7-indirect PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-s7-indirect PRIVATE lift-session)
 add_test(NAME lift-s7-indirect COMMAND lift-s7-indirect)
 set_tests_properties(lift-s7-indirect PROPERTIES SKIP_RETURN_CODE 77)
 
@@ -1824,8 +1824,8 @@ set_tests_properties(lift-s7-indirect PROPERTIES SKIP_RETURN_CODE 77)
 #   ⇒ 谁改了发射器，`--target lift-emit-edges` 一次增量重建就能自检（`buildTarget` 就是它）。
 # ★ 档位 = **pure**（`add_test` 在最外层，AGENTS.md §12.4）。
 # =====================================================================================
-add_executable(lift-emit-edges tests/emit_edges.cpp src/aot/lift_gen_emit.cpp)
-target_link_libraries(lift-emit-edges PRIVATE emulator-lift-runtime)
+add_executable(lift-emit-edges tests/emit_edges.cpp)
+target_link_libraries(lift-emit-edges PRIVATE lift-build)
 add_test(NAME lift-emit-edges COMMAND lift-emit-edges)
 
 # =====================================================================================
@@ -1843,8 +1843,8 @@ add_test(NAME lift-emit-edges COMMAND lift-emit-edges)
 # ★ 变异：`tools/mutate-check.mjs` 的 "gpr-live-flush：8/16 位 partial 写当整写" 与
 #   "gpr-live-flush：入口判据退回 all_entries（漏 D21 case）"。
 # =====================================================================================
-add_executable(lift-gpr-live-flush tests/lift_gpr_live_flush.cpp src/aot/lift_gen_emit.cpp)
-target_link_libraries(lift-gpr-live-flush PRIVATE emulator-lift-runtime)
+add_executable(lift-gpr-live-flush tests/lift_gpr_live_flush.cpp)
+target_link_libraries(lift-gpr-live-flush PRIVATE lift-build)
 add_test(NAME lift-gpr-live-flush COMMAND lift-gpr-live-flush)
 
 # =====================================================================================
@@ -1862,8 +1862,8 @@ add_test(NAME lift-gpr-live-flush COMMAND lift-gpr-live-flush)
 # ★ 变异：`tools/mutate-check.mjs` 的「region-SSA：多前驱被当单前驱」与
 #   「region-SSA：入口块也 seed（漏 D21/派发入口 deny）」。
 # =====================================================================================
-add_executable(lift-gpr-ssa-edge tests/lift_gpr_ssa_edge.cpp src/aot/lift_gen_emit.cpp)
-target_link_libraries(lift-gpr-ssa-edge PRIVATE emulator-lift-runtime)
+add_executable(lift-gpr-ssa-edge tests/lift_gpr_ssa_edge.cpp)
+target_link_libraries(lift-gpr-ssa-edge PRIVATE lift-build)
 add_test(NAME lift-gpr-ssa-edge COMMAND lift-gpr-ssa-edge)
 
 # =====================================================================================
@@ -1880,8 +1880,8 @@ add_test(NAME lift-gpr-ssa-edge COMMAND lift-gpr-ssa-edge)
 # ★ 变异：`tools/mutate-check.mjs` 的「region-B：free 的 seedable 去掉单前驱」与
 #   「region-B：esc 的块内观察点不按 ALL」。
 # =====================================================================================
-add_executable(lift-gpr-ssa-join tests/lift_gpr_ssa_join.cpp src/aot/lift_gen_emit.cpp)
-target_link_libraries(lift-gpr-ssa-join PRIVATE emulator-lift-runtime)
+add_executable(lift-gpr-ssa-join tests/lift_gpr_ssa_join.cpp)
+target_link_libraries(lift-gpr-ssa-join PRIVATE lift-build)
 add_test(NAME lift-gpr-ssa-join COMMAND lift-gpr-ssa-join)
 
 # =====================================================================================
@@ -1901,8 +1901,8 @@ add_test(NAME lift-gpr-ssa-join COMMAND lift-gpr-ssa-join)
 # ★ 变异条目：按父级 2026-12-02 裁决**不加**（`tools/mutate-check.mjs` 不动）；"夹具确实在断言
 #   phi 存在"的证据 = 把 `gpr_ssa_phi` 临时置 false 跑一次（见 `.tmp/region-b-phase2/impl-report.md`）。
 # =====================================================================================
-add_executable(lift-gpr-ssa-phi tests/lift_gpr_ssa_phi.cpp src/aot/lift_gen_emit.cpp)
-target_link_libraries(lift-gpr-ssa-phi PRIVATE emulator-lift-runtime)
+add_executable(lift-gpr-ssa-phi tests/lift_gpr_ssa_phi.cpp)
+target_link_libraries(lift-gpr-ssa-phi PRIVATE lift-build)
 add_test(NAME lift-gpr-ssa-phi COMMAND lift-gpr-ssa-phi)
 
 # =====================================================================================
@@ -1959,7 +1959,7 @@ set_tests_properties(lift-aot-ir-verify PROPERTIES SKIP_RETURN_CODE 77)
 # 变异：`tools/mutate-check.mjs` 的两条（idx off-by-one / 快路径前提短路）。
 # =====================================================================================
 add_executable(lift-shim-import tests/lift_shim_import.cpp src/aot/lift_gen_emit.cpp)
-target_link_libraries(lift-shim-import PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-shim-import PRIVATE lift-session)
 add_test(NAME lift-shim-import COMMAND lift-shim-import)
 
 # =====================================================================================
@@ -1976,7 +1976,7 @@ add_test(NAME lift-shim-import COMMAND lift-shim-import)
 # =====================================================================================
 add_executable(lift-shim-import-reg tests/lift_shim_import_reg.cpp src/aot/lift_struct.cpp
                                  src/aot/lift_gen_emit.cpp)
-target_link_libraries(lift-shim-import-reg PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-shim-import-reg PRIVATE lift-session)
 add_test(NAME lift-shim-import-reg COMMAND lift-shim-import-reg)
 
 # =====================================================================================
@@ -1994,7 +1994,7 @@ add_test(NAME lift-shim-import-reg COMMAND lift-shim-import-reg)
 set(LIFT_S7_IAT_DIR "${CMAKE_CURRENT_BINARY_DIR}/s7iat")
 set(LIFT_S7_IAT_ROOTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/ir/s7_iat_roots.txt")
 add_executable(lift-s7-iat tests/s7_iat.cpp src/aot/lift_struct.cpp src/aot/lift_gen_emit.cpp)
-target_link_libraries(lift-s7-iat PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-s7-iat PRIVATE lift-session)
 target_compile_definitions(lift-s7-iat PRIVATE LIFT_S7_IAT=1
     LIFT_S7_IAT_GEN=$<BOOL:${LIFT_S7_IAT}> _CRT_SECURE_NO_WARNINGS)
 if(LIFT_IR_CLANG AND EXISTS "${LIFT_GEN_AGE_EXE}")
@@ -2040,8 +2040,8 @@ add_test(NAME lift-s7-iat COMMAND lift-s7-iat)
 #   毫秒级；开关是**运行期**的（两档跑同一份 exe），所以这里不需要生成物 / 生成期读数。
 # ★ 档位 = **pure**（`add_test` 在最外层；AGENTS.md §12.4）。
 # =====================================================================================
-add_executable(lift-s7-noret tests/s7_noret.cpp src/aot/lift_struct.cpp src/aot/lift_gen_emit.cpp)
-target_link_libraries(lift-s7-noret PRIVATE emulator-lift-runtime)
+add_executable(lift-s7-noret tests/s7_noret.cpp)
+target_link_libraries(lift-s7-noret PRIVATE lift-build)
 add_test(NAME lift-s7-noret COMMAND lift-s7-noret)
 
 # =====================================================================================
@@ -2063,8 +2063,8 @@ add_test(NAME lift-s7-noret COMMAND lift-s7-noret)
 # =====================================================================================
 set(LIFT_S7_CONTAGION_DIR "${CMAKE_CURRENT_BINARY_DIR}/s7contagion")
 set(LIFT_S7_CONTAGION_ROOTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/ir/s7_contagion_roots.txt")
-add_executable(lift-s7-contagion tests/s7_contagion.cpp src/aot/lift_struct.cpp src/aot/lift_gen_emit.cpp)
-target_link_libraries(lift-s7-contagion PRIVATE emulator-lift-runtime)
+add_executable(lift-s7-contagion tests/s7_contagion.cpp)
+target_link_libraries(lift-s7-contagion PRIVATE lift-build)
 if(LIFT_IR_CLANG AND EXISTS "${LIFT_GEN_AGE_EXE}")
     # ★ 两趟生成用**同一个**捕获脚本（与 `lift-s7-indirect` / `lift-s7-iat` 同一份输入形状）；
     #   OFF 趟只多一个 `--no-contagion-relax`（`EXTRA`）⇒ "判据差分"与"产物"来自同一次执行。
@@ -2121,7 +2121,7 @@ add_test(NAME lift-s7-contagion COMMAND lift-s7-contagion)
 #   它自动是 `assets` 档（判据 = 注册位置，不是"资产在不在"）。
 if(LIFT_AOT_HOST_DEPTH_GUARD)
     add_executable(lift-host-depth tests/host_depth.cpp)
-    target_link_libraries(lift-host-depth PRIVATE emulator-lift-runtime)
+    target_link_libraries(lift-host-depth PRIVATE lift-session)
     target_compile_definitions(lift-host-depth PRIVATE LIFT_AOT_HOST_DEPTH_GUARD=1)
     add_test(NAME lift-aot-host-depth COMMAND ${CMAKE_COMMAND}
              -DFIXTURE=$<TARGET_FILE:lift-host-depth>
@@ -2177,7 +2177,7 @@ add_test(NAME lift-jmptab-dispatch
 #   （本仓 `cli-aot-flags` / `aot-audio-wiring` 的同形坑）。
 # =====================================================================================
 add_executable(lift-closure-imm32 tests/closure_imm32.cpp)
-target_link_libraries(lift-closure-imm32 PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-closure-imm32 PRIVATE lift-session)
 add_dependencies(lift-closure-imm32 emulator-lift-aot)
 add_test(NAME lift-closure-imm32
     COMMAND lift-closure-imm32
@@ -2201,7 +2201,7 @@ set_tests_properties(lift-closure-imm32 PROPERTIES SKIP_RETURN_CODE 77)
 #   `ctest --test-dir out -R audio-sdl-device --output-on-failure`。
 # =====================================================================================
 add_executable(lift-aot-audio-flags tests/aot_audio_flags.cpp)
-target_link_libraries(lift-aot-audio-flags PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-aot-audio-flags PRIVATE lift-session)
 add_test(NAME aot-audio-flags COMMAND lift-aot-audio-flags)
 
 # ---- `--sound` / `--audio` / `--audio-dump` 的**接线**（洞 4/5/6/7 的机械判据）-------------
@@ -2214,7 +2214,7 @@ add_test(NAME aot-audio-flags COMMAND lift-aot-audio-flags)
 # ★ 缺 GPU / 缺生成物 / 缺执行源 ⇒ `LIFT_SKIP(77)`（CMake 侧 `SKIP_RETURN_CODE 77`）；
 #   ⛔ 不挪到 `if()` 里当"只在有资产时才注册"——那会让"这台机器上它从不证明任何事"变成静默事实。
 add_executable(lift-aot-audio-wiring tests/aot_audio_wiring.cpp)
-target_link_libraries(lift-aot-audio-wiring PRIVATE emulator-lift-runtime lift-test-support)
+target_link_libraries(lift-aot-audio-wiring PRIVATE lift-session lift-test-support)
 # ★ 守卫**通过子进程**跑产品 exe ⇒ 必须声明这条依赖：否则 `cmake --build out --target
 #   lift-aot-audio-wiring`（变异自检 `buildTarget` 的用法）只重建守卫 exe、产品 exe 停在**变异前**
 #   ⇒ 变异施加了却读的是旧二进制 ⇒ 那条变异条目会**假绿**（本仓 `cli-aot-flags` 的同形坑）。
@@ -2236,7 +2236,7 @@ set_tests_properties(aot-audio-wiring PROPERTIES SKIP_RETURN_CODE 77)
 #   ★ C2b-2 追加一条 `plugin-render-window`：`--plugin`（有 render）+ 窗口档 ⇒ 插件被接进叠层
 #     host、display list 上屏。夹具路径由下面这行注入（与 `lift-plugin-runtime` 同一份目录）。
 add_executable(lift-aot-overlay tests/aot_overlay.cpp)
-target_link_libraries(lift-aot-overlay PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-aot-overlay PRIVATE lift-session)
 target_compile_definitions(lift-aot-overlay PRIVATE
     LIFT_PLUGIN_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/plugin_fixtures")
 add_dependencies(lift-aot-overlay emulator-lift-aot)
@@ -2255,7 +2255,7 @@ set_tests_properties(aot-overlay PROPERTIES SKIP_RETURN_CODE 77)
 # ★ 子进程 spawn 产品 exe ⇒ 必须 `add_dependencies`（否则 `--target lift-aot-token-summary` 只重建
 #   守卫 exe，产品 exe 停在变异前 ⇒ 变异自检假绿；同形坑见 `aot-audio-wiring` / `aot-overlay`）。
 add_executable(lift-aot-token-summary tests/aot_token_summary.cpp)
-target_link_libraries(lift-aot-token-summary PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-aot-token-summary PRIVATE lift-session)
 add_dependencies(lift-aot-token-summary emulator-lift-aot)
 add_test(NAME aot-token-summary
     COMMAND lift-aot-token-summary $<TARGET_FILE:emulator-lift-aot> "${LIFT_STRESS_GAME_DIR}"
@@ -2264,7 +2264,7 @@ set_tests_properties(aot-token-summary PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30
 
 if(DEFINED ENV{LIFT_AUDIO_SDL_DEVICE})
     add_executable(lift-audio-sdl-device tests/audio_sdl_device.cpp)
-    target_link_libraries(lift-audio-sdl-device PRIVATE emulator-lift-runtime)
+    target_link_libraries(lift-audio-sdl-device PRIVATE lift-session)
     add_test(NAME audio-sdl-device COMMAND lift-audio-sdl-device)
     set_tests_properties(audio-sdl-device PROPERTIES SKIP_RETURN_CODE 77)
 endif()
@@ -2281,7 +2281,7 @@ endif()
 #      `emulator-lift-aot` 时 undefined（2026-11-18 实测）。
 # =====================================================================================
 add_executable(lift-d3dx9-effect tests/d3dx9_effect.cpp)
-target_link_libraries(lift-d3dx9-effect PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-d3dx9-effect PRIVATE lift-session)
 add_test(NAME d3dx9-effect COMMAND lift-d3dx9-effect)
 set_tests_properties(d3dx9-effect PROPERTIES
     ENVIRONMENT "LIFT_AGE_EXE=${AGE_SECTFIX_EXE}" SKIP_RETURN_CODE 77)
@@ -2300,7 +2300,7 @@ endif() # LIFT_BUILD_TESTS
 #   `script_quickjs.cpp` 里对 `Function.prototype.constructor` 的清除 ⇒ 本用例当场红。
 if(LIFT_BUILD_TESTS)
     add_executable(lift-ui-script-quickjs tests/ui_script_quickjs.cpp)
-    target_link_libraries(lift-ui-script-quickjs PRIVATE emulator-lift-runtime)
+    target_link_libraries(lift-ui-script-quickjs PRIVATE lift-session)
     add_test(NAME ui-script-quickjs COMMAND lift-ui-script-quickjs)
 endif()
 
@@ -2329,7 +2329,7 @@ endif()
 # ★ 变异：`tools/mutate-check.mjs` 把 `y = round((720 - panelH) / 2)` 改成 0 ⇒ 本用例的居中几何断言当场红。
 if(LIFT_BUILD_TESTS)
     add_executable(lift-ui-hud-script tests/ui_hud_script.cpp)
-    target_link_libraries(lift-ui-hud-script PRIVATE emulator-lift-runtime)
+    target_link_libraries(lift-ui-hud-script PRIVATE lift-session)
     add_test(NAME ui-hud-script COMMAND lift-ui-hud-script)
     set_tests_properties(ui-hud-script PROPERTIES SKIP_RETURN_CODE 77)
 endif()
@@ -2350,7 +2350,7 @@ endif()
 
 if(LIFT_BUILD_TESTS)
     add_executable(lift-ui-frames tests/ui_frames.cpp)
-    target_link_libraries(lift-ui-frames PRIVATE emulator-lift-runtime)
+    target_link_libraries(lift-ui-frames PRIVATE lift-session)
     add_test(NAME ui-frames COMMAND lift-ui-frames)
 endif()
 
@@ -2366,7 +2366,7 @@ endif()
 # =====================================================================================
 if(LIFT_BUILD_TESTS)
     add_executable(lift-ui-script-modules tests/ui_script_modules.cpp)
-    target_link_libraries(lift-ui-script-modules PRIVATE emulator-lift-runtime)
+    target_link_libraries(lift-ui-script-modules PRIVATE lift-session)
     target_compile_definitions(lift-ui-script-modules PRIVATE
         LIFT_UI_MODULES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/ui_modules")
     add_test(NAME ui-script-modules COMMAND lift-ui-script-modules)
@@ -2389,7 +2389,7 @@ endif()
 # =====================================================================================
 if(LIFT_BUILD_TESTS)
     add_executable(lift-gen-ascii-output tests/lift_gen_ascii_output.cpp)
-    target_link_libraries(lift-gen-ascii-output PRIVATE emulator-lift-runtime)
+    target_link_libraries(lift-gen-ascii-output PRIVATE lift-session)
     add_dependencies(lift-gen-ascii-output emulator-lift-gen)
     add_test(NAME gen-ascii-output COMMAND lift-gen-ascii-output $<TARGET_FILE:emulator-lift-gen>)
 endif()
@@ -2407,7 +2407,7 @@ endif()
 # =====================================================================================
 if(LIFT_BUILD_TESTS)
     add_executable(lift-present-interval tests/present_interval.cpp)
-    target_link_libraries(lift-present-interval PRIVATE emulator-lift-runtime)
+    target_link_libraries(lift-present-interval PRIVATE lift-session)
     add_test(NAME present-interval COMMAND lift-present-interval)
 endif()
 
@@ -2428,7 +2428,7 @@ endif()
 
 if(LIFT_BUILD_TESTS)
     add_executable(lift-control-globals tests/control_globals.cpp)
-    target_link_libraries(lift-control-globals PRIVATE emulator-lift-runtime)
+    target_link_libraries(lift-control-globals PRIVATE lift-session)
     add_test(NAME lift-control-globals COMMAND lift-control-globals)
 endif()
 
@@ -2455,15 +2455,15 @@ endif()
 
 if(LIFT_BUILD_TESTS)
     add_executable(lift-ui-hit tests/ui_hit.cpp)
-    target_link_libraries(lift-ui-hit PRIVATE emulator-lift-runtime)
+    target_link_libraries(lift-ui-hit PRIVATE lift-session)
     add_test(NAME ui-hit COMMAND lift-ui-hit)
 
     add_executable(lift-ui-click-router tests/ui_click_router.cpp)
-    target_link_libraries(lift-ui-click-router PRIVATE emulator-lift-runtime)
+    target_link_libraries(lift-ui-click-router PRIVATE lift-session)
     add_test(NAME ui-click-router COMMAND lift-ui-click-router)
 
     add_executable(lift-ui-kit-script tests/ui_kit_script.cpp)
-    target_link_libraries(lift-ui-kit-script PRIVATE emulator-lift-runtime)
+    target_link_libraries(lift-ui-kit-script PRIVATE lift-session)
     add_test(NAME ui-kit-script COMMAND lift-ui-kit-script)
 endif()
 
@@ -2492,7 +2492,7 @@ endif()
 # =====================================================================================
 if(LIFT_BUILD_TESTS)
     add_executable(lift-d3dx9-sprite-blend tests/d3dx9_sprite_blend.cpp)
-    target_link_libraries(lift-d3dx9-sprite-blend PRIVATE emulator-lift-runtime)
+    target_link_libraries(lift-d3dx9-sprite-blend PRIVATE lift-session)
     add_test(NAME d3dx9-sprite-blend COMMAND lift-d3dx9-sprite-blend)
 endif()
 
@@ -2500,7 +2500,7 @@ endif()
 # H · 系统剪贴板（`REQ-01M7QF01A00F9946DX0GPH23JQ` 切片 3）
 # ★ 落点：`src/runtime/clipboard.{h,cpp}`。头是 **SDL-free** 声明（`aot_host.cpp` include 它，
 #   而 AOT 臂从不直接碰 SDL 类型）；唯一 include `<SDL3/SDL_clipboard.h>` 的 TU 是 `.cpp`。
-# ★ 为什么不新增依赖：`emulator-lift-runtime` 已经 `PUBLIC SDL3::SDL3` ⇒ 所有 pure CTest
+# ★ 为什么不新增依赖：`lift-session` 已经 `PUBLIC SDL3::SDL3` ⇒ 所有 pure CTest
 #   本来就在链 SDL；本文件不改变任何 target 的链接面。
 # ★ 没有默认档守卫能红（系统剪贴板不进 CTest）⇒ `tools/mutate-check.mjs` **不**为本文件加条目
 #   （做了也是假绿；理由写进 `.tmp/overlay-profile/slice3-report.md`）。
@@ -2534,7 +2534,7 @@ if(LIFT_BUILD_TESTS)
     # ★ `LIFT_SAVES_DIR`（只给 e2e）：`saves/` 是**只读**复现素材 ⇒ 测试把需要的存档**复制**进
     #   `.tmp/` 下的私有 `--appdata`（照 `apps/emulator-lift/tools/clean-appdata.sh`），⛔ 不就地写。
     add_executable(lift-plugin-runtime tests/plugin_runtime.cpp)
-    target_link_libraries(lift-plugin-runtime PRIVATE emulator-lift-runtime)
+    target_link_libraries(lift-plugin-runtime PRIVATE lift-session)
     target_compile_definitions(lift-plugin-runtime PRIVATE
         LIFT_PLUGIN_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/plugin_fixtures"
         LIFT_PLUGIN_LIB_DIR="${CMAKE_CURRENT_SOURCE_DIR}/scripts/plugins/lib")
@@ -2547,7 +2547,7 @@ if(LIFT_BUILD_TESTS)
     # ★ **顶层无条件注册 ⇒ pure 档**（`AGENTS.md` §12.4 判据 = 注册位置；`cmakeTestTier()` 把外层
     #   `if(LIFT_BUILD_TESTS)` 当透明）。只碰 `temp_directory_path()` 下的注入目录，零 exe / GPU / 资产。
     add_executable(lift-plugin-resolve tests/plugin_resolve.cpp)
-    target_link_libraries(lift-plugin-resolve PRIVATE emulator-lift-runtime)
+    target_link_libraries(lift-plugin-resolve PRIVATE lift-session)
     add_test(NAME plugin-resolve COMMAND lift-plugin-resolve)
 
     # ---- `plugin-index`：随包清单 / 用户目录 / `plugins.disabled` 的**纯决策**（C1b，pure）--------
@@ -2557,7 +2557,7 @@ if(LIFT_BUILD_TESTS)
     #   未知 id / 重复）· 用户目录只列允许扩展名且不递归。
     # ★ 只碰 `temp_directory_path()` 下的注入目录，零 exe / GPU / 资产 ⇒ 顶层注册 = pure 档。
     add_executable(lift-plugin-index tests/plugin_index.cpp)
-    target_link_libraries(lift-plugin-index PRIVATE emulator-lift-runtime)
+    target_link_libraries(lift-plugin-index PRIVATE lift-session)
     add_test(NAME plugin-index COMMAND lift-plugin-index)
 
     # ---- `plugin-appdata`：`ctx.appdata.stat` 的**只读 / appdata-only** 判据（pure）----------
@@ -2565,7 +2565,7 @@ if(LIFT_BUILD_TESTS)
     #   空串 / 无 appdata 七条 + 符号链接逃逸（能建就测，建不了在输出里说明并跳过那一条）。
     # ★ 只碰宿主临时目录（零游戏安装 / 零 GPU / 零真窗口）⇒ 顶层无条件注册 = pure 档。
     add_executable(lift-plugin-appdata tests/plugin_appdata.cpp)
-    target_link_libraries(lift-plugin-appdata PRIVATE emulator-lift-runtime)
+    target_link_libraries(lift-plugin-appdata PRIVATE lift-session)
     add_test(NAME plugin-appdata COMMAND lift-plugin-appdata)
     # 符号链接建不出来（无开发者模式 / 权限）⇒ 用例 `LIFT_SKIP`（77）⇒ CTest 记 skipped，⛔ 不静默绿。
     set_tests_properties(plugin-appdata PROPERTIES SKIP_RETURN_CODE 77)
@@ -2575,7 +2575,7 @@ if(LIFT_BUILD_TESTS)
     #   装载失败（exit 2 的判据面）/ 顶层形状 / 域值形状 / 保留名 / 上限 / 无 appdata /
     #   只读回执 / 回调末 flush / 同 appdata 二次装载读到。只碰宿主临时目录 ⇒ 顶层无条件注册。
     add_executable(lift-plugin-config tests/plugin_config.cpp)
-    target_link_libraries(lift-plugin-config PRIVATE emulator-lift-runtime)
+    target_link_libraries(lift-plugin-config PRIVATE lift-session)
     add_test(NAME plugin-config COMMAND lift-plugin-config)
     # 只读文件探针在"文件系统不把只读位当不可写"的环境（如 root）不可判定 ⇒ LIFT_SKIP（77）。
     set_tests_properties(plugin-config PROPERTIES SKIP_RETURN_CODE 77)
@@ -2587,13 +2587,13 @@ if(LIFT_BUILD_TESTS)
     # ★ 只用 `tests/plugin_fixtures/adv-index/` 的小索引 + 宿主临时目录 ⇒ **⛔ 不依赖 `dist/`**；
     #   顶层无条件注册 = pure 档（`AGENTS.md` §12.4）。
     add_executable(lift-plugin-patch-index tests/plugin_patch_index.cpp)
-    target_link_libraries(lift-plugin-patch-index PRIVATE emulator-lift-runtime)
+    target_link_libraries(lift-plugin-patch-index PRIVATE lift-session)
     target_compile_definitions(lift-plugin-patch-index PRIVATE
         LIFT_PLUGIN_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/plugin_fixtures")
     add_test(NAME plugin-patch-index COMMAND lift-plugin-patch-index)
 
     add_executable(lift-plugin-headless tests/plugin_e2e.cpp)
-    target_link_libraries(lift-plugin-headless PRIVATE emulator-lift-runtime lift-test-support)
+    target_link_libraries(lift-plugin-headless PRIVATE lift-session lift-test-support)
     add_dependencies(lift-plugin-headless emulator-lift-aot)
     target_compile_definitions(lift-plugin-headless PRIVATE
         LIFT_PLUGIN_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/plugin_fixtures"
@@ -2621,7 +2621,7 @@ if(LIFT_BUILD_TESTS)
     # ★ 子进程 spawn 产品 exe ⇒ 必须 `add_dependencies`（否则 `--target lift-plugin-field-switch` 只重建
     #   守卫 exe、产品 exe 停在变异前 ⇒ 变异自检假绿；同形坑见 `plugin-headless` / `aot-overlay`）。
     add_executable(lift-plugin-field-switch tests/plugin_field_switch.cpp)
-    target_link_libraries(lift-plugin-field-switch PRIVATE emulator-lift-runtime lift-test-support)
+    target_link_libraries(lift-plugin-field-switch PRIVATE lift-session lift-test-support)
     add_dependencies(lift-plugin-field-switch emulator-lift-aot)
     add_test(NAME plugin-field-switch
         COMMAND lift-plugin-field-switch $<TARGET_FILE:emulator-lift-aot> "${AGE_SECTFIX_EXE}"
@@ -2638,7 +2638,7 @@ if(LIFT_BUILD_TESTS)
     # ★ `SDL_VIDEODRIVER=dummy` 与 `overlay` 同一条：software 渲染器 + 窗口/纹理/上传/回读的
     #   机械正确性，不需要真桌面。⛔ 不带 dummy 的 GPU 直出档不在本条（那条是 `overlay-gpu`）。
     add_executable(lift-plugin-overlay tests/plugin_overlay.cpp)
-    target_link_libraries(lift-plugin-overlay PRIVATE emulator-lift-runtime)
+    target_link_libraries(lift-plugin-overlay PRIVATE lift-session)
     add_test(NAME plugin-overlay COMMAND lift-plugin-overlay)
     set_tests_properties(plugin-overlay PROPERTIES
         ENVIRONMENT "SDL_VIDEODRIVER=dummy" SKIP_RETURN_CODE 77)
@@ -2656,7 +2656,7 @@ endif()
 # ⛔ 这条不进 `tools/mutate-check.mjs`：清单条目由父级统一加。
 if(LIFT_BUILD_TESTS)
 add_executable(lift-arena-recycle tests/arena_recycle.cpp)
-target_link_libraries(lift-arena-recycle PRIVATE emulator-lift-runtime)
+target_link_libraries(lift-arena-recycle PRIVATE lift-session)
 add_test(NAME arena-recycle COMMAND lift-arena-recycle)
 endif()
 
@@ -2682,7 +2682,7 @@ endif()
 # =====================================================================================
 if(LIFT_BUILD_TESTS)
     add_executable(lift-ui-settings-page tests/ui_settings_page.cpp)
-    target_link_libraries(lift-ui-settings-page PRIVATE emulator-lift-runtime)
+    target_link_libraries(lift-ui-settings-page PRIVATE lift-session)
     add_test(NAME ui-settings-page COMMAND lift-ui-settings-page)
 endif()
 
@@ -2699,7 +2699,7 @@ endif()
 #   与 R2（static block）；⑥ enum / 参数属性 / 含值 namespace 必须报错（E2 边界）。
 # ★ **顶层无条件注册 ⇒ pure 档**（`AGENTS.md` §12.4：判据 = 注册位置；`cmakeTestTier()` 把外层
 #   `if(LIFT_BUILD_TESTS)` 当透明）。零资产：只读 `scripts/**` 文本，零窗口 / 字体 / 安装树 / LFS。
-# ★ 直接链 `lift-qjs`（⛔ 不链 `emulator-lift-runtime`）：这是**引擎内部**判据，只 include
+# ★ 直接链 `lift-qjs`（⛔ 不链 `lift-session`）：这是**引擎内部**判据，只 include
 #   `quickjs.h`；宿主 TU（`src/ui/script_quickjs.cpp`）仍是唯一的**产品** QJS 边界。
 # ★ 目录宏：测试自己遍历清单（`scripts/ui/*.js` 的 3 个 + `plugins/**` 的 14 个 `.ts` +
 #   `plugins/examples/*.ts` 的 9 个）。
@@ -2732,11 +2732,11 @@ endif()
 # =====================================================================================
 if(LIFT_BUILD_TESTS)
     add_executable(lift-message-pump tests/message_pump.cpp)
-    target_link_libraries(lift-message-pump PRIVATE emulator-lift-runtime)
+    target_link_libraries(lift-message-pump PRIVATE lift-session)
     add_test(NAME message-pump COMMAND lift-message-pump)
 
     add_executable(lift-winmm-host-ui-gate tests/winmm_gate.cpp)
-    target_link_libraries(lift-winmm-host-ui-gate PRIVATE emulator-lift-runtime)
+    target_link_libraries(lift-winmm-host-ui-gate PRIVATE lift-session)
     add_test(NAME winmm-host-ui-gate COMMAND lift-winmm-host-ui-gate)
 
     # ---- winmm 定时器服务（设计 v2 §1.3/§1.4/§7.2 的 P1；`REQ-01M8VEKNFFZZVD3T683E6Z495D`）----
@@ -2755,11 +2755,11 @@ if(LIFT_BUILD_TESTS)
     #   ② 把 kill 的等待上界改成"立即到期" ⇒ `kill-timeout` 的 `elapsed_ms` 下界红；
     #   ③ 把 `stop()` 的有界等待改成无界 ⇒ `winmm-stop-bound` 的子进程退出码 != 6（看门狗 7）。
     add_executable(lift-winmm-timer-service tests/winmm_timer.cpp)
-    target_link_libraries(lift-winmm-timer-service PRIVATE emulator-lift-runtime)
+    target_link_libraries(lift-winmm-timer-service PRIVATE lift-session)
     add_test(NAME winmm-timer-service COMMAND lift-winmm-timer-service)
 
     add_executable(lift-winmm-stop-bound tests/winmm_stop_bound.cpp)
-    target_link_libraries(lift-winmm-stop-bound PRIVATE emulator-lift-runtime lift-test-support)
+    target_link_libraries(lift-winmm-stop-bound PRIVATE lift-session lift-test-support)
     # ★ 把"本 exe 自己"作为 argv[1] 传进去：测试用 `runChild`（`tests/support/subprocess.h`）
     #   起子进程，⛔ 不用 `std::system`（win32 上 cmd.exe 的退出码透传 / 非 ASCII 路径都不可靠）。
     add_test(NAME winmm-stop-bound COMMAND lift-winmm-stop-bound "$<TARGET_FILE:lift-winmm-stop-bound>")
@@ -2779,7 +2779,7 @@ if(LIFT_BUILD_TESTS)
     # ★ 顶层 `if(LIFT_BUILD_TESTS)`（`cmakeTestTier()` 把该 if 当透明 ⇒ **pure** 档；
     #   `AGENTS.md` §12.4 的判据 = 注册位置）；零资产：只 spawn 一条宿主线程，不碰 GPU / 安装树。
     add_executable(lift-winmm-second-context tests/winmm_context.cpp)
-    target_link_libraries(lift-winmm-second-context PRIVATE emulator-lift-runtime)
+    target_link_libraries(lift-winmm-second-context PRIVATE lift-session)
     add_test(NAME winmm-second-context COMMAND lift-winmm-second-context)
 
     # ---- winmm 第二上下文的 SEH 归属（设计 v2 §1.2 #6 / §2.5；P3 的 C-2）----
@@ -2792,7 +2792,7 @@ if(LIFT_BUILD_TESTS)
     #     全 0。★ P3-6：断言计数前先在 winmm TEB 的 `fs:[0]` 铺合法 record 链（空链不计数）。
     # ★ 顶层 `if(LIFT_BUILD_TESTS)`（`cmakeTestTier()` 透明 ⇒ **pure** 档）；零资产。
     add_executable(lift-seh-second-context tests/seh_second_context.cpp)
-    target_link_libraries(lift-seh-second-context PRIVATE emulator-lift-runtime)
+    target_link_libraries(lift-seh-second-context PRIVATE lift-session)
     add_test(NAME seh-second-context COMMAND lift-seh-second-context)
 
     # ---- 跨宿主线程的 guest CRITICAL_SECTION 真阻塞（设计 v2 §2.4 / §7.2；P3 的 C-2）----
@@ -2803,7 +2803,7 @@ if(LIFT_BUILD_TESTS)
     #   `try_lock` ⇒ worker 在主线程 Leave 之前返回 false ⇒ 红（P3-9：换 guest thread_id 不会红）。
     # ★ 顶层 `if(LIFT_BUILD_TESTS)`（透明 ⇒ **pure** 档）；零资产，只 spawn 一条宿主线程。
     add_executable(lift-winmm-cs-block tests/winmm_cs.cpp)
-    target_link_libraries(lift-winmm-cs-block PRIVATE emulator-lift-runtime)
+    target_link_libraries(lift-winmm-cs-block PRIVATE lift-session)
     add_test(NAME winmm-cs-block COMMAND lift-winmm-cs-block)
 
     # ---- C2 guest 原子硬闸（winmm 设计 v2 §1.7；P3 的 C-3）----
@@ -2823,7 +2823,7 @@ if(LIFT_BUILD_TESTS)
     # ★ 变异（`tools/mutate-check.mjs`）：删 `guestAtomicGate` 的 `guest_thread_is_main` 判据
     #   ⇒ 主线程正向对照全部变红。
     add_executable(lift-winmm-no-atomic tests/winmm_no_atomic.cpp)
-    target_link_libraries(lift-winmm-no-atomic PRIVATE emulator-lift-runtime)
+    target_link_libraries(lift-winmm-no-atomic PRIVATE lift-session)
     add_test(NAME winmm-no-atomic COMMAND lift-winmm-no-atomic)
 endif()
 
@@ -2834,7 +2834,7 @@ endif()
 #   创建的 target（⛔ 不含 `third_party/quickjs-ng` 子目录里的 `lift-qjs`）。
 # ★ 判据 = 类型 EXECUTABLE + 名字前缀 `lift-` 或 `emulator-lift-`：
 #   测试可执行文件一律叫 `lift-*`，产品 / 构建期工具叫 `emulator-lift-*`
-#   （`emulator-lift-runtime` 是 STATIC，在上面单独调用；`lift-pl-mpeg` 是 STATIC，被类型过滤）。
+#   （`lift-session` 是 STATIC，在上面单独调用；`lift-pl-mpeg` 是 STATIC，被类型过滤）。
 # ★ 不放在 `if(LIFT_BUILD_TESTS)` 里：关掉测试时产品 target 照样要有这一档。
 # =====================================================================================
 get_property(_lift_dir_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)

@@ -99,15 +99,19 @@ function(_lift_target_link_has_flto out_var target)
     set(${out_var} "${_found}" PARENT_SCOPE)
 endfunction()
 
-# ---- AOT 构建形状断言（configure 期）--------------------------------------------------
+# ---- AOT 构建形状断言（configure 期；S1a 的新结构）--------------------------------------
 # argument = AOT 生成物 part obj 列表（LIFT_AOT_OBJS；调用点在同一 scope 能读到）。
-# ① IR obj 只在 core DLL；② app 仍是 STATIC；③ core 是 SHARED、链 app + runtime；
-# ④ core 的链接行恒带 -flto，而两个薄壳**不带**（壳里没有 IR）。
+# ① `entry` 仍是 STATIC（`runApp` / 配置 API 的 `dllexport` 靠 WHOLE_ARCHIVE 生效）；
+# ② DLL 是 SHARED、链 `$<LINK_LIBRARY:WHOLE_ARCHIVE,entry>` + `amayui-runtime`；
+# ③ DLL 的链接行恒带 `-flto`，而两个薄壳**不带**（壳里没有 IR）；
+# ④ 两个薄壳不链产品运行库 / entry / 解释器（⛔ 不许静态链进第二份代码 / 状态）；
+# ⑤ part obj 只在 DLL；
+# ⑥ `LIFT_CORE_EXPORTS` 只在 `entry`（DLL 没有自己的 TU，宏必须落在编符号的那一档）。
 function(lift_assert_aot_shape objs)
-    get_target_property(_lift_app_kind emulator-lift-app TYPE)
-    if(NOT _lift_app_kind STREQUAL "STATIC_LIBRARY")
+    get_target_property(_lift_entry_kind entry TYPE)
+    if(NOT _lift_entry_kind STREQUAL "STATIC_LIBRARY")
         message(FATAL_ERROR
-            "AOT shape: emulator-lift-app must stay STATIC (app-config / the test face link it); actual=${_lift_app_kind}")
+            "AOT shape: entry (runApp + config API) must stay STATIC; actual=${_lift_entry_kind}")
     endif()
     list(LENGTH objs _lift_obj_count)
 
@@ -116,16 +120,16 @@ function(lift_assert_aot_shape objs)
         message(FATAL_ERROR "AOT shape: emulator-lift-aot-core must be SHARED; actual=${_lift_core_kind}")
     endif()
     get_target_property(_lift_core_libs emulator-lift-aot-core LINK_LIBRARIES)
-    foreach(_need IN ITEMS emulator-lift-app emulator-lift-runtime)
-        # app 是 `$<LINK_LIBRARY:WHOLE_ARCHIVE,emulator-lift-app>` 形式 ⇒ 用子串判（不是 list 成员）。
+    foreach(_need IN ITEMS entry amayui-runtime)
+        # entry 是 `$<LINK_LIBRARY:WHOLE_ARCHIVE,entry>` 形式 ⇒ 用子串判（不是 list 成员）。
         string(FIND "${_lift_core_libs}" "${_need}" _need_at)
         if(_need_at EQUAL -1)
             message(FATAL_ERROR
-                "AOT shape: emulator-lift-aot-core must link ${_need} (one LTO covers IR + app + runtime);"
+                "AOT shape: emulator-lift-aot-core must link ${_need} (one LTO covers IR + entry + runtime);"
                 " actual LINK_LIBRARIES=`${_lift_core_libs}`")
         endif()
     endforeach()
-    # ④ LTO 是唯一形状（2026-12-04 起）⇒ core DLL 的链接行恒带 `-flto`，两个薄壳恒不带
+    # ③ LTO 是唯一形状（2026-12-04 起）⇒ core DLL 的链接行恒带 `-flto`，两个薄壳恒不带
     #    （壳里没有 IR）；这几条无条件成立，⛔ 不再看任何 LTO option。
     get_target_property(_lift_core_link_opts emulator-lift-aot-core LINK_OPTIONS)
     list(FIND _lift_core_link_opts "-flto" _lift_core_flto_at)
@@ -142,16 +146,21 @@ function(lift_assert_aot_shape objs)
                 " (there is no IR in the shell; `-flto` there = the same AOT batch LTO'd twice)")
         endif()
     endforeach()
+    # ④ 薄壳只许链 DLL（+ SDL / imgui 这类壳自己的依赖）；⛔ 产品运行库 / entry / 解释器一律不许。
     foreach(_shell IN ITEMS emulator-lift-aot emulator-lift-gui)
         get_target_property(_lift_shell_libs "${_shell}" LINK_LIBRARIES)
-        list(FIND _lift_shell_libs "emulator-lift-app" _lift_app_at)
-        if(NOT _lift_app_at EQUAL -1)
-            message(FATAL_ERROR
-                "AOT shape: thin shell ${_shell} must not link emulator-lift-app (that would statically"
-                " put a second copy of app/runtime next to the DLL); actual LINK_LIBRARIES=`${_lift_shell_libs}`")
-        endif()
+        foreach(_forbidden IN ITEMS
+                amayui-runtime entry core host win32-obj win32-shim aot ui plugin
+                lift-interp lift-session lift-build)
+            list(FIND _lift_shell_libs "${_forbidden}" _lift_bad_at)
+            if(NOT _lift_bad_at EQUAL -1)
+                message(FATAL_ERROR
+                    "AOT shape: thin shell ${_shell} must not link ${_forbidden} (that would statically"
+                    " put a second copy of the product next to the DLL); actual LINK_LIBRARIES=`${_lift_shell_libs}`")
+            endif()
+        endforeach()
     endforeach()
-    # part obj：只在 DLL；两个壳一份都不许有。
+    # ⑤ part obj：只在 DLL；两个壳一份都不许有。
     get_target_property(_lift_core_srcs emulator-lift-aot-core SOURCES)
     get_target_property(_lift_aot_srcs emulator-lift-aot SOURCES)
     get_target_property(_lift_gui_srcs emulator-lift-gui SOURCES)
@@ -168,6 +177,27 @@ function(lift_assert_aot_shape objs)
                 "AOT shape: generated part obj `${_obj}` must not be a source of the thin shells")
         endif()
     endforeach()
+    # ⑥ `LIFT_CORE_EXPORTS` 只在 entry（dllexport 是编译期属性；加错 target = 空导出表 / 静默）。
+    get_target_property(_lift_entry_defs entry COMPILE_DEFINITIONS)
+    if(NOT _lift_entry_defs)
+        set(_lift_entry_defs "")
+    endif()
+    list(FIND _lift_entry_defs "LIFT_CORE_EXPORTS" _lift_entry_exports_at)
+    if(_lift_entry_exports_at EQUAL -1)
+        message(FATAL_ERROR
+            "AOT shape: entry must define LIFT_CORE_EXPORTS (runApp + config API are dllexport there)")
+    endif()
+    foreach(_t IN ITEMS emulator-lift-aot-core amayui-runtime core host win32-obj win32-shim
+                      aot ui plugin emulator-lift-aot emulator-lift-gui)
+        get_target_property(_lift_defs "${_t}" COMPILE_DEFINITIONS)
+        if(_lift_defs)
+            list(FIND _lift_defs "LIFT_CORE_EXPORTS" _lift_exports_at)
+            if(NOT _lift_exports_at EQUAL -1)
+                message(FATAL_ERROR
+                    "AOT shape: LIFT_CORE_EXPORTS must only be defined by entry; `${_t}` also defines it")
+            endif()
+        endif()
+    endforeach()
     message(STATUS
-        "AOT shape: IR (${_lift_obj_count} part objs) + app + runtime -> emulator-lift-aot-core.dll; thin shells import runApp only")
+        "AOT shape: IR (${_lift_obj_count} part objs) + entry + amayui-runtime -> emulator-lift-aot-core.dll; thin shells import runApp + config only")
 endfunction()

@@ -471,7 +471,7 @@ std::uint32_t agercResolveExport(X86& cpu, const char* name) {
         return 0;
     }
     rt->reason = kUnimplementedExportReason;  // 真被调用时 dispatcher 会打出来
-    if (cpu.cache != nullptr) cpu.cache->installShim(rt->stub_ea, rt->id);
+    if (cpu.cache != nullptr) cacheInstallShim(cpu, rt->stub_ea, rt->id);
     shimLog(kAgerc, "GetProcAddress",
             "AGERC!%s ⇒ **运行期 unimplemented thunk 0x%08X**（真实导出，RVA 0x%08X；镜像被换基址"
             " 0x%08X→0x%08X 且 `.reloc` 未应用 ⇒ 不把未重定位的代码地址交给 guest；调用它会响亮失败）",

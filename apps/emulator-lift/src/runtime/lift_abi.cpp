@@ -104,7 +104,7 @@ extern "C" void lift_note_write(void* cpu, std::uint32_t ea, std::uint32_t n) {
     //   "下一次写在 store 之后开头补读"才拿得到新值（契约见 `runtime/memory.h`）。
     //   `cpu->eip` = 当前块 EA（lifted 代码不逐条更新 eip）⇒ 打出来就是 `lift_cc_<块EA>`。
     if (lift::watchOn()) lift::watchGuestWrite(static_cast<lift::X86*>(cpu)->eip, ea, n);
-    lift::noteGuestWrite(static_cast<lift::X86*>(cpu)->cache, ea, n);
+    lift::noteGuestWrite(*static_cast<lift::X86*>(cpu), ea, n);
 }
 
 // ★ `rep movs*` / `rep stos*` 的整段快路径（AOT 臂）：判 + 执行 + 计数 = `lift::repBulkTry`。
@@ -344,7 +344,7 @@ std::uint32_t liftShimCommon(std::uint32_t id_plus_one, std::uint32_t stub_ea, v
         id = id_plus_one - 1u;
         found = true;
     } else if (cpu.cache) {
-        if (const lift::Block* b = cpu.cache->peek(stub_ea); b && b->is_shim) {
+        if (const lift::Block* b = lift::cachePeek(cpu, stub_ea); b && b->is_shim) {
             id = b->shim_id;
             found = true;
         }

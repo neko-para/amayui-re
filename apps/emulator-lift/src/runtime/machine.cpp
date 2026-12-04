@@ -25,6 +25,7 @@
 #include "runtime/sha256.h"
 #include "runtime/token_phase0_report.h"  // Phase-0 四行的唯一实现（AOT 臂也调它）
 #include "runtime/watch.h"
+#include "session/audio_interp_feeder.h"
 #include "shims/register.h"
 
 namespace lift {
@@ -331,6 +332,7 @@ void Machine::wire() {
     cpu_.shims = &shims_;
     cpu_.vfs = &vfs_;
     cpu_.cache = &cache_;
+    cpu_.cache_hooks = blockCacheHooks();
     cpu_.lst = &lst_;
     cpu_.image = &image_;
     cpu_.calls = &guest_calls_;
@@ -354,6 +356,14 @@ void Machine::wire() {
     // ★ 四参 attach：feeder 的 TEB / 专用栈来自 `GuestLayout`（`image.h` 的唯一真源）。
     //   这是**结构前提**（不是运行时选项）；⛔ 不要再退回"按 `cpu_.machine != nullptr` 判能不能起 feeder"。
     audio_.attach(&cpu_, &mem_, &clock_, layout_);
+    // ★ S1a：解释器 feeder 的执行器在 `lift-session` 里（`Decoder` + 私有 `BlockCache` + `execInsn`），
+    //   由 `Machine` 注入引擎。产品（AOT）注入的是 `AotHost` 的 IR 派发循环。
+    //   ⛔ 不要把它编进产品：那会把 `BlockCache` / `execInsn` 拉回 DLL（架构 §1 / §2）。
+    if (!feeder_guest_) feeder_guest_ = std::make_unique<session::InterpFeederGuest>();
+    feeder_guest_->init(&mem_);
+    audio_.setFeederGuestRunner(FeederGuestRunner{&session::InterpFeederGuest::runThunk,
+                                                  feeder_guest_.get(),
+                                                  &session::InterpFeederGuest::installShimThunk});
     cpu_.audio = &audio_;
     cpu_.cs_table = &critical_sections_;
     cpu_.fpu.reset();

@@ -64,7 +64,7 @@ std::uint32_t readElem(X86& cpu, std::uint32_t ea, std::uint8_t size) {
 
 void writeElem(X86& cpu, std::uint32_t ea, std::uint8_t size, std::uint32_t v) {
     // 串操作也可能写到代码页（`rep movs` 到 .text）⇒ 与 `writeMem` 同一条 SMC 钩子。
-    noteGuestWrite(cpu.cache, ea, size);
+    noteGuestWrite(cpu, ea, size);
     switch (size) {
         case 1: cpu.mem->wr8(ea, static_cast<std::uint8_t>(v & 0xFFu)); break;
         case 2: cpu.mem->wr16(ea, static_cast<std::uint16_t>(v & 0xFFFFu)); break;
@@ -122,7 +122,7 @@ void repBulkExecute(X86& cpu, const Insn& in, std::uint8_t size, const RepBulkPl
     const std::uint32_t dst_lo = static_cast<std::uint32_t>(plan.dst_lo);
     const std::uint32_t src_lo = static_cast<std::uint32_t>(plan.src_lo);
 
-    noteGuestWrite(cpu.cache, dst_lo, n);  // ① 写之前记账（覆盖整段；见上）
+    noteGuestWrite(cpu, dst_lo, n);  // ① 写之前记账（覆盖整段；见上）
     std::uint8_t* const d = cpu.mem->host(dst_lo);
     if (in.op == Op::Movs) {
         const std::uint8_t* const s = cpu.mem->host(src_lo);

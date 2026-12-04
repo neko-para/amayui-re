@@ -882,7 +882,7 @@ void shimEnumSystemLocalesA(X86& cpu, ShimCall& call) {
         call.result = 0;  // 停机路径上的返回值不重要；⛔ 但别留未初始化
         return;
     }
-    if (cpu.cache) cpu.cache->installShim(cont_ea, cont->id);
+    if (cpu.cache) cacheInstallShim(cpu, cont_ea, cont->id);
 
     // locale 串放进**固定暂存页**（每条 16 字节对齐；8 位十六进制 + 结尾 0 = 9 字节）
     const std::uint32_t count = static_cast<std::uint32_t>(sizeof(kLocales) / sizeof(kLocales[0]));

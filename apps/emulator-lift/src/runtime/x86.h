@@ -51,9 +51,19 @@ class CriticalSectionTable;
 class Seh;
 class WinmmTimerService;
 
-// ★ SMC 钩子：`X86::writeMem` 在类定义之前，不能直接调 `BlockCache::noteWrite`（不完整类型）。
-//   `cache == nullptr` 时（测试里没装缓存）是 no-op。
-void noteGuestWrite(BlockCache* cache, std::uint32_t ea, std::size_t n);
+// ★ S1a：`BlockCache` 的实现搬到 `lift-interp`（`src/interp/block_cache.cpp`），产品闭包不带它。
+//   `X86` 只保留 `void* cache` + 一张**函数指针钩子表**（`cache_hooks`）：解释器把
+//   `&BlockCacheHooks` 接上；产品恒 `cache == nullptr` ⇒ 下面几个 helper 都是零成本空操作。
+//   ⛔ 不要把这些 helper 改成直接调 `BlockCache` 的成员：那会让 `core` 反向依赖 `lift-interp`。
+struct BlockCacheHooks {
+    Block* (*peek)(void* self, std::uint32_t ea);
+    Block* (*installShim)(void* self, std::uint32_t ea, std::uint32_t shim_id);
+    void (*noteWrite)(void* self, std::uint32_t ea, std::size_t n);
+};
+
+// 解释器那份钩子表的唯一实例（定义在 `src/interp/block_cache.cpp`）。
+// ⛔ 产品（DLL / 两个壳）不链接它；只有解释器夹具（`lift-session`）取它的地址。
+const BlockCacheHooks* blockCacheHooks();
 
 // x87 状态（8 寄存器栈 + 控制/状态字 + TOP + tag）
 //
@@ -204,7 +214,12 @@ struct X86 {
     Clock* clock = nullptr;
     ShimRegistry* shims = nullptr;
     Vfs* vfs = nullptr;
-    BlockCache* cache = nullptr;
+    // ★ S1a：块缓存的实现归 `lift-interp` ⇒ 这里只留不透明指针。
+    //   解释器（`Machine::wire`）把 `cache = &cache_`、`cache_hooks = blockCacheHooks()` 接上；
+    //   产品（AOT 主 CPU / feeder / winmm 第二上下文）恒为 nullptr ⇒ 零成本。
+    //   ⚠ `cache_hooks` 加在结构体**末尾**（见文件末尾）：中间插字段会移动 `audio_feeder` 等
+    //     被 `x87_layout.h` + `lift_abi.cpp` static_assert 钉住的偏移。
+    void* cache = nullptr;
     LstIndex* lst = nullptr;
     const PeImage* image = nullptr;
     ComRegistry* com = nullptr;
@@ -394,8 +409,32 @@ struct X86 {
     std::uint32_t atomic_stop_ea = 0;
     const char* atomic_stop_api = nullptr;
 
+    // ★ S1a：块缓存钩子表（`cache` 的类型擦除伙伴）。在**结构体末尾**：`audio_feeder` 等
+    //   偏移被 `x87_layout.h` 钉住，⛔ 不要把它挪进中间。
+    //   nullptr ⇒ `cache` 一定也是 nullptr（两者由同一个装配点一起设）；helper 只查 `cache`。
+    const BlockCacheHooks* cache_hooks = nullptr;
+
     // inline 缓存命中 / 未命中统计（bench 用）
 };
+
+// ---- 块缓存钩子的调用面（`cache == nullptr` ⇒ 全部零成本空操作）-------------------------
+// ★ 为什么是这三个：`core` / `win32-shim` / `win32-obj` 里只剩这三类用法
+//   （`peek` / `installShim` / SMC 的 `noteWrite`）；`get` 只在解释器的执行循环里用，
+//   那条路径直接拿 `BlockCache`（`machine.cpp` 的 `cache_`），不经 `X86`。
+inline Block* cachePeek(const X86& cpu, std::uint32_t ea) {
+    if (cpu.cache == nullptr) return nullptr;
+    return cpu.cache_hooks != nullptr ? cpu.cache_hooks->peek(cpu.cache, ea) : nullptr;
+}
+inline Block* cacheInstallShim(X86& cpu, std::uint32_t ea, std::uint32_t shim_id) {
+    if (cpu.cache == nullptr) return nullptr;
+    return cpu.cache_hooks != nullptr ? cpu.cache_hooks->installShim(cpu.cache, ea, shim_id) : nullptr;
+}
+// ★ SMC 钩子：`X86::writeMem` 在类定义之前，不能直接调 `BlockCache::noteWrite`。
+//   `cache == nullptr` 时（AOT / 没装缓存的夹具）是 no-op。
+inline void noteGuestWrite(X86& cpu, std::uint32_t ea, std::size_t n) {
+    if (cpu.cache == nullptr || cpu.cache_hooks == nullptr) return;
+    cpu.cache_hooks->noteWrite(cpu.cache, ea, n);
+}
 
 // ---- 块缓存（懒解码；`table[EA]` 的实体）----
 class BlockCache {

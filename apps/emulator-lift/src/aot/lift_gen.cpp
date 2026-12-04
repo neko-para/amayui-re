@@ -134,7 +134,7 @@
 #include "aot/lift_iat.h"
 #include "aot/lift_struct.h"
 #include "runtime/decode.h"
-#include "runtime/exec.h"
+#include "core/op_class.h"
 #include "runtime/host_encoding.h"
 #include "runtime/image.h"
 #include "runtime/memory.h"
