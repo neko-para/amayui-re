@@ -47,7 +47,8 @@
  *   本来就没有"单个用例名"这一个判别子。例外表里任何一条失去证据（字面量 / env / 表注册消失）
  *   都会让本守卫变红 —— 它不会"永远绿"。
  *
- * ★ 本文件只读 `apps/emulator-lift/CMakeLists.txt` 与它声明的源文件，不构建、不跑二进制。
+ * ★ 读取集合 = 顶层 `apps/emulator-lift/CMakeLists.txt` + `src/` 各级子目录的 `CMakeLists.txt`（递归）：
+ *   产品 target 定义在子目录，只在顶层读会漏掉它们、让守卫静默变弱。本文件不构建、不跑二进制。
  * 运行：`pnpm verify`
  */
 import { test } from 'node:test';
@@ -112,12 +113,19 @@ function tokenizeCmakeArgs(body) {
  *   `aot_dispatch.cpp`）。Map 会按 target 去重 ⇒ 声明数少了 3 条，于是"解析器不静默漏条"的完整性
  *   断言会误报。声明列表保留每一条 ⇒ 完整性判据照旧（解析到的声明数 == 文本里的 add_executable 数）。
  */
-function parseExecutableDeclarations(cmakeText) {
+function parseExecutableDeclarations(cmakeText, baseDir = APP_DIR) {
   const declarations = [];
   for (const m of cmakeText.matchAll(/\badd_executable\s*\(\s*([A-Za-z0-9_.-]+)\s+([^)]*)\)/g)) {
     declarations.push({
       target: m[1],
-      sources: tokenizeCmakeArgs(m[2]).filter((t) => !t.startsWith('$<') && !t.startsWith('${')),
+      // 源路径按**声明它的** CMakeLists 所在目录解析（产品 target 在 src/ 子目录里声明）。
+      sources: tokenizeCmakeArgs(m[2])
+        .filter((t) => !t.startsWith('$<') && !t.startsWith('${'))
+        .map((s) =>
+          path.isAbsolute(s)
+            ? s
+            : path.relative(APP_DIR, path.resolve(baseDir, s)).split(path.sep).join('/'),
+        ),
     });
   }
   return declarations;
@@ -392,14 +400,40 @@ const NAME_DIVERGENCES = new Map([
   ],
 ]);
 
-const cmakeText = stripCmakeComments(fs.readFileSync(CMAKE_ABS, 'utf8'));
-const executableDeclarations = parseExecutableDeclarations(cmakeText);
+/** 产品 target 定义在 `src/` 各级子目录的 CMakeLists.txt ⇒ 读取集合 = 顶层 + src 递归（不含 third_party）。 */
+function cmakeSources() {
+  const files = [CMAKE_ABS];
+  const walk = (dir) => {
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const abs = path.join(dir, ent.name);
+      if (ent.isDirectory()) walk(abs);
+      else if (ent.name === 'CMakeLists.txt') files.push(abs);
+    }
+  };
+  walk(path.join(APP_DIR, 'src'));
+  return files;
+}
+
+const cmakeFiles = cmakeSources().map((abs) => ({
+  dir: path.dirname(abs),
+  text: stripCmakeComments(fs.readFileSync(abs, 'utf8')),
+}));
+const cmakeText = cmakeFiles.map((f) => f.text).join('\n');
+const executableDeclarations = cmakeFiles.flatMap((f) =>
+  parseExecutableDeclarations(f.text, f.dir),
+);
 const executables = executableSources(executableDeclarations);
 const tests = parseTests(cmakeText, executables);
 
 test('CMakeLists 的每条 add_test / add_executable 都被解析到（解析器不静默漏条）', () => {
-  const rawAddTest = [...cmakeText.matchAll(/\badd_test\s*\(/g)].length;
-  const rawAddExecutable = [...cmakeText.matchAll(/\badd_executable\s*\(/g)].length;
+  const rawAddTest = cmakeFiles.reduce(
+    (n, f) => n + [...f.text.matchAll(/\badd_test\s*\(/g)].length,
+    0,
+  );
+  const rawAddExecutable = cmakeFiles.reduce(
+    (n, f) => n + [...f.text.matchAll(/\badd_executable\s*\(/g)].length,
+    0,
+  );
   assert.equal(tests.length, rawAddTest, `解析到 ${tests.length} 条 add_test，但文本里有 ${rawAddTest} 条`);
   assert.equal(
     executableDeclarations.length,
