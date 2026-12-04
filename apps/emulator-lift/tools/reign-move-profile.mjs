@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// apps/emulator-lift/scripts/reign-move-profile.mjs —— 控制层驱动「SAVE17 → REIGN → 配置&移动 → 选建筑 → 移動 → 放置」
+// apps/emulator-lift/tools/reign-move-profile.mjs —— 控制层驱动「SAVE17 → REIGN → 配置&移动 → 选建筑 → 移動 → 放置」
 //
 // ★ 为什么是**控制层**而不是 `routes/scenario-*.ts` 插件：
 //   点「移動」之后，guest 的引擎主循环（`sub_412290` 形状）会忙等约 95 万回合：每回合 1 次
@@ -20,7 +20,7 @@
 //          --present window --present-hidden --skip-logo --audio off --time-limit 120 \
 //          --control-root .tmp/reign-move/ctl --control-idle-timeout 1800 --control-orphan-timeout 1800 \
 //          --log-level warn --profile --profile-slow-frames 1000
-//   2) node apps/emulator-lift/scripts/reign-move-profile.mjs --control-root .tmp/reign-move/ctl
+//   2) node apps/emulator-lift/tools/reign-move-profile.mjs --control-root .tmp/reign-move/ctl
 //
 // 读数：stdout 的 timeline（每一步的帧号 / 脚本 / pos）+ 实例日志里的 `frame-ms:` 与
 //   `slow-frame:` 表。两个卡顿是**各一帧**（2026-11-29 实测：≈1.32 s / 281 M insns、
@@ -34,7 +34,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const EMU_CTL = fileURLToPath(new URL("../../../tools/emu-ctl.mjs", import.meta.url));
-const SCENE_TS = fileURLToPath(new URL("./plugins/lib/scene/REIGN.ts", import.meta.url));
+const SCENE_TS = fileURLToPath(new URL("../scripts/plugins/lib/scene/REIGN.ts", import.meta.url));
 
 function parseArgs(argv) {
     const out = { controlRoot: null, slot: 17, quit: true };
@@ -44,7 +44,7 @@ function parseArgs(argv) {
         else if (a === "--slot") out.slot = Number(argv[++i]);
         else if (a === "--no-quit") out.quit = false;
         else if (a === "--help" || a === "-h") {
-            console.log("用法: node apps/emulator-lift/scripts/reign-move-profile.mjs --control-root <dir> [--slot 17] [--no-quit]");
+            console.log("用法: node apps/emulator-lift/tools/reign-move-profile.mjs --control-root <dir> [--slot 17] [--no-quit]");
             process.exit(0);
         } else throw new Error(`未知参数: ${a}`);
     }

@@ -1,7 +1,7 @@
 // ir_census.mjs —— 静态 IR 普查：`%st` 访问 / 出口分类 / 逐 component / 边级 / live_in 模型。
 // 算什么：每个 `lift_cc_*` 的 `%st` store/load、出口 store 归属（宿主调用 / 终结符）、逐 component 计数、TARGET 组件逐边表、4 档 live_in 上界。
 // 判据用途：`docs/03-emulator/aot-gpr-ssa-evaluation.md` §2（静态 / IR 基线）· §7/§8；region B 的 Gate 0 分母（`store` 总数）也取自这里。
-// 怎么跑：`node apps/emulator-lift/scripts/analysis/ir_census.mjs [--parts DIR] [--json] [--out DIR]`；相对路径相对仓库根（⛔ 不依赖 cwd）。
+// 怎么跑：`node apps/emulator-lift/tools/analysis/ir_census.mjs [--parts DIR] [--json] [--out DIR]`；相对路径相对仓库根（⛔ 不依赖 cwd）。
 // 输出：缺省 = 与归档 python 逐字相同的 stdout；`--json` 只打 summary；`--out` 才落盘（确定性：无时间戳 / 无随机）。
 // 等价性：归档 `aot-gpr-analysis-2026-12/ir_census.py` 的逐位等价移植（同一输入 ⇒ 同一读数）；归档已于 2026-12-02 移除。只用 node stdlib。
 import fs from 'node:fs';
@@ -271,7 +271,7 @@ function parseArgs(argv) {
 
 function usage(msg) {
     process.stderr.write(`ir_census: ${msg}\n`);
-    process.stderr.write('用法: node apps/emulator-lift/scripts/analysis/ir_census.mjs '
+    process.stderr.write('用法: node apps/emulator-lift/tools/analysis/ir_census.mjs '
         + '[--parts DIR] [--json] [--out DIR]\n');
     process.exit(2);
 }
@@ -296,7 +296,7 @@ function listParts(dir) {
 function main(argv) {
     const opts = parseArgs(argv);
     if (opts.help) {
-        process.stdout.write('用法: node apps/emulator-lift/scripts/analysis/ir_census.mjs '
+        process.stdout.write('用法: node apps/emulator-lift/tools/analysis/ir_census.mjs '
             + '[--parts DIR] [--json] [--out DIR]\n'
             + '  --parts  8 份 .ll 所在目录（缺省 apps/emulator-lift/out/aot；相对仓库根）\n'
             + '  --json   只打 summary 的 JSON（机器读；默认打与 python 逐字相同的摘要 + edges/liveness）\n'

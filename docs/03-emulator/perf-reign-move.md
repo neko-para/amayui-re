@@ -51,7 +51,7 @@ Copy-Item "$root\saves\SAVE*.DAT","$root\saves\SAVE*.STH","$root\saves\SAVE.DAT"
   --log-level warn --profile --profile-slow-frames 1000 > ../../.tmp/reign-move/run.log 2>&1
 
 # 2) 另一终端（仓根）：驱动 ①–⑤，打印 timeline，最后 quit
-node apps/emulator-lift/scripts/reign-move-profile.mjs --control-root .tmp/reign-move/ctl
+node apps/emulator-lift/tools/reign-move-profile.mjs --control-root .tmp/reign-move/ctl
 ```
 
 - `--profile-slow-frames 1000` 是**刻意抬高**的阈值：默认 32 帧上限会被启动 / 读档帧占满，

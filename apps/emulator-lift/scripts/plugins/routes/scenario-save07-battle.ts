@@ -5,7 +5,7 @@
 // 也不重写"启动到 TITLE"那一段（那是 `boot-to-title.ts` 的 `bootToTitle`）；只写"载入完成之后"
 // 要做的事，然后用**一条 `ctx.task` 的顺序 `await`** 把三段串起来（v2 没有 `route` / 具名链）。
 //
-// 跑法（cwd = apps/emulator-lift；appdata 必须用 `scripts/clean-appdata.sh` 生成的那一份 ——
+// 跑法（cwd = apps/emulator-lift；appdata 必须用 `tools/clean-appdata.sh` 生成的那一份 ——
 // 它复制 `saves/SAVE07.*` 等，页基 = 0 ⇒ 槽 007 才点得中，见 `scripts/recipes/save07-battle.plan` 头）：
 //   out\emulator-lift-aot.exe --plugin scripts/plugins/routes/scenario-save07-battle.ts ^
 //     --game-dir ..\..\links\install --appdata <私有 appdata> ^

@@ -8,8 +8,8 @@
   （同一支脚本在 5 份清单上 1491 个 label 全对）。本文所有地址都是这条规则算出来的**清单地址**。
 - `script` 身份名怎么来的：`await script` / `await position` 的 `<SCRIPT>` 是**运行期**名字匹配
   （ASCII 大小写不敏感、两侧剥 `.bin`），判定在 `apps/emulator-lift/src/runtime/recipe.cpp` 的 `scriptNameMatches`。
-- 被装载的机制：配方在 TITLE 点 `1186 373` 之后用 `await script GAMESTART` 进来
-  （`scripts/recipes/se-eof.plan` / `sn0000.plan` 都是这条路径）。引擎侧"谁装载 GAMESTART"不在本文范围内。
+- 被装载的机制：历史配方在 TITLE 点 `1186 373` 之后用 `await script GAMESTART` 进来
+  （`scripts/recipes/se-eof.plan` / `sn0000.plan`，均已随 `.plan` 于 2026-11-27 退役）。引擎侧"谁装载 GAMESTART"不在本文范围内。
 - 结构（本文三条区间都靠它）：
   - 主**轮询体** `0x05D8`（清单行 84–91：`get-input-type` + 2×`eq/jcc` + `sleep 1` + `jmp 0x05D8`）。
   - 鼠标回调登记 `mouse-callback 32 label_00000664`（行 189）⇒ **回调体** `0x0664`（行 93–96）

@@ -1,7 +1,8 @@
 # SAVE05 移动卡顿基准（配方 + 读数）
 
 > 目的：把 SAVE05「移动」的可复现卡顿做成**可复跑、可判**的评测目标（guest 计算与 shim 两条线分开判）。
-> 配方 `apps/emulator-lift/scripts/recipes/save05-move.plan`；测量口径见 `measurement.md` 的 M-01（墙钟）、M-02（仪器）、
+> 配方 `apps/emulator-lift/scripts/recipes/save05-move.plan`（**已随 `--input-plan` 于 2026-11-27 退役，
+> 文件不在场**；下文保留历史读数）；测量口径见 `measurement.md` 的 M-01（墙钟）、M-02（仪器）、
 > M-12（窗口 profile）、M-13（按帧分桶）。
 > ⚠ 下面全是**当时的**读数（命令 + 日期 + 档），不是"现在有多快"的断言；换构建 / 换 `--present` 档先查口径。
 
@@ -28,7 +29,7 @@
 cd apps/emulator-lift
 # 每次跑前重建**私有** appdata（saves/ 只读 ⇒ 只复制进去；⛔ 不就地写）
 APP=../../.tmp/save05-bench/appdata-n1
-scripts/clean-appdata.sh "$APP"
+tools/clean-appdata.sh "$APP"
 ```
 
 ```bash
@@ -80,7 +81,7 @@ scripts/clean-appdata.sh "$APP"
 after 臂 = HEAD `911fe2b` 重建（22:02:29、`split8-O2-lto-abi`）。两臂之间**五个变量**：
 `793826b`(P) · `b48fdad`(C1) · `fbe4760`(A′) · `7f47235`(C6) · `ca0b877`(Phase A) ⇒ 只能判"合臂方向与量级"。
 
-命令（cwd `apps/emulator-lift`，每跑前 `scripts/clean-appdata.sh ../../.tmp/win32-perf/appdata-<臂><n>`）：
+命令（cwd `apps/emulator-lift`，每跑前 `tools/clean-appdata.sh ../../.tmp/win32-perf/appdata-<臂><n>`）：
 
 ```bash
 # before 臂：<repo>/.tmp/win32-perf/baseline/emulator-lift-aot.exe（exe + 8 个 DLL）

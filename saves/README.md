@@ -29,7 +29,7 @@
 | `SAVE14.DAT` | **ADV 三行场景** | 2026-11-29 用户构造：日文本身三行，用于背景顶部 padding / 固定三行高度验证 |
 | `SAVE15.DAT` | **ADV 外字（PUA）** | 2026-11-29 用户构造：`show-text 0 "「カミカミ  神だけに？」"`，PUA 应显示为破折号类效果；当前叠层忽略 PUA 导致粘连 |
 | `SAVE16.DAT` | **ADV SG0012 连续两条消息** | 2026-11-29 用户构造：`SG0012` 的「グアラクーナ城砦の迷宮…」与「城砦が次のポイント…」之间无 `wait-for-input`、有 `0x71` 清屏；叠层 page 分组把两条并成一组 |
-| `SAVE17.DAT` | **REIGN 建筑移动 / 放置** | 2026-11-29 用户提供：载入 REIGN；配置&移動 (1200,600) → 选建筑 (190,320) → 移動 (160,210，**动态菜单项**) → 放置 (240,360)。用于 profile 两处 ~1.5 s 卡顿（`docs/03-emulator/perf-reign-move.md`；驱动 `apps/emulator-lift/scripts/reign-move-profile.mjs`） |
+| `SAVE17.DAT` | **REIGN 建筑移动 / 放置** | 2026-11-29 用户提供：载入 REIGN；配置&移動 (1200,600) → 选建筑 (190,320) → 移動 (160,210，**动态菜单项**) → 放置 (240,360)。用于 profile 两处 ~1.5 s 卡顿（`docs/03-emulator/perf-reign-move.md`；驱动 `apps/emulator-lift/tools/reign-move-profile.mjs`） |
 | `SAVE99.DAT` | **未登记** | 用途待用户补 |
 | `SAVE.DAT` | **脚本键持久化池**（含读档界面的页号） | ★ **不是槽位索引**（里面没有“哪些槽存在”的清单，见 `docs/03-emulator/save-format.md` §角色）；缺它最多让页号回 0。读档界面进屏时 `SAVE.BIN` 用 `load-int (global-int 138e)` 从这里读回页号 |
 | `RT.DAT` | 引擎运行期数据 | 语义未取证；复制时原样带上 |
@@ -43,7 +43,7 @@
   ★ `set:UseAppDataFolder != 1`（存档在安装树）时固定路径必然 `not_found` ⇒ 会 fail：用
   `loadSave(..., { saveDir })` / 配置 `save.saveDir` 指到实际目录，或 `precheck:false` 逃生。
 - **插件配置不是存档**：`<--appdata>/plugin-config.json` 在 appdata **根**（与 `Local/` 同级），
-  ⛔ 不在 `SAVE/` 下、也不随 `saves/` 入库；`scripts/clean-appdata.sh` 会把它一起删掉。
+  ⛔ 不在 `SAVE/` 下、也不随 `saves/` 入库；`apps/emulator-lift/tools/clean-appdata.sh` 会把它一起删掉。
 
 ## `--appdata` 与目录结构（★ 复制错一层 = 读档界面点行没反应）
 
@@ -56,7 +56,7 @@
     SAVE.DAT  RT.DAT  SAVE00.DAT  SAVE00.STH  SAVE01.DAT  SAVE01.STH  …
 ```
 
-- **推荐**：用 `apps/emulator-lift/scripts/clean-appdata.sh <appdata-根>`（bash）一次建好并复制；
+- **推荐**：用 `apps/emulator-lift/tools/clean-appdata.sh <appdata-根>`（bash）一次建好并复制；
   它把 `saves/` 的 `SAVE*.DAT` / `SAVE*.STH` / `SAVE.DAT` / `RT.DAT` 放进上面那个 `SAVE/`，并删掉 `$$AGE.TMP` / `SAVE.BAK`。
 - Windows `pwsh` 等价：
 

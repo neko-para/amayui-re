@@ -1,6 +1,6 @@
 # `_recipe-map.md` —— 6 份配方 → 位置门：区间裁决台账（已裁决 / 候选 / 无效）+ 采样清单
 
-> **这是什么**：把 `scripts/recipes/*.plan` 的"`await script` 门 + `wait <ms>`"改写成
+> **这是什么**：把 `scripts/recipes/*.plan`（⛔ 已于 2026-11-27 整体退役）的"`await script` 门 + `wait <ms>`"改写成
 > `await position <SCRIPT> <lo> <hi>` 之前的**静态准备 + 裁决台账**。逐条给区间 + 依据 + `<待核>`。
 > ★ 2026-11-16 起：③-1（GAMESTART）/ ③-2 / ③-3（SN0000）**已有读数、已裁决**，明细在各脚本自己的
 > `GAMESTART.md` / `SN0000.md`；**③-4 / ③-5 / ③-6 / ③-7 也已裁决**（明细在 `FELLOW.md` / `SAVE.md`）。
@@ -159,7 +159,7 @@ TITLE 的读数证明：**只有"回调入口 → 读完鼠标按钮"这一段�
 | 9 | 每一步的负对照 | 取一个该屏**永不执行**的 `label`（例 TITLE `[0x388C,0x38A4)`）当门跑一次 | `fired=0` + `pending≠0` + exit 5 ⇒ 证明"门会红"不是靠 `--time-limit` |
 
 **⛔ 不要做的**：别为了"多看两屏"把 `wait` 去掉后连着跑（那样失败点会混在一起）；别用
-`--present headless` 的墙钟读 `wait` 版配方的结论（`scripts/recipes/README.md:74–80`：这些配方是 real-time 档）。
+`--present headless` 的墙钟读 `wait` 版配方的结论（`scripts/recipes/README.md`（已删除）:74–80：这些配方是 real-time 档）。
 
 ## 怎么查
 
@@ -178,7 +178,7 @@ rg -n 'scripts/recipes/<名>\.plan' data/ docs/ apps/ --glob '!apps/emulator-lif
 
 ## 改配方时的硬约束（给将来动手的人，⛔ 不是本轮要改的内容）
 
-- `scripts/recipes/README.md:14–28`：5 条 `click` 指令行是需求树的 `repro:` 锚（`click 1070 480` / `650 320` /
+- `scripts/recipes/README.md`（已删除）:14–28：5 条 `click` 指令行是需求树的 `repro:` 锚（`click 1070 480` / `650 320` /
   `1186 373` / `1180 640` / `830 592`）⇒ **一个空格都不许改**；`650 320` 在 `sn0000-save.plan` 与
   `sn0000-quit.plan` **两处**，两张单各锚自己那份 ⇒ 两处都不许动。
 - 门写成 `await position <SCRIPT> <lo> <hi> timeout <ms>`：`timeout` 只能在该行**末尾**；`wait` 不许带 `timeout`；

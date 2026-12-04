@@ -35,7 +35,7 @@
 
 ```bash
 cd apps/emulator-lift
-scripts/clean-appdata.sh ../../.tmp/fellow/appdata
+tools/clean-appdata.sh ../../.tmp/fellow/appdata
 ../../.tmp/fellow-profile/bin/emulator-lift-aot.exe --present window --present-hidden \
   --game-dir ../../links/install --appdata ../../.tmp/fellow/appdata \
   --skip-logo --audio off --time-limit 240 --input-plan scripts/recipes/fellow-switch.plan \

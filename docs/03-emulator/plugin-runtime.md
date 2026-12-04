@@ -2283,7 +2283,7 @@ callback 链的可读性（进 `ctx.log`/设计文档）。
 - `docs/03-emulator/overlay.md:54-70`（D7/D10）、`:124-162`（API）、`:233-279`（M2a/M3）、`:287-323`（测试/风险）
 - `docs/03-emulator/overlay-quickjs.md:45-112`（沙箱/预算/错误）、`:130-153`（load/Promise）
 - `docs/03-emulator/README.md:35-51`（什么进 test 的三问）
-- `apps/emulator-lift/scripts/recipes/README.md:14-28`（repro 锚/逐字不许改）
+- `docs/03-emulator/input-plan.md`（`.plan` 已退役；历史 repro 锚 / 逐字不许改的口径见该文与 git）
 - `docs/03-emulator/scripts/SAVE.md:52,112-121`、`FELLOW.md:50`、`SN0000.md:47`（前缀复制/槽位行）
 
 ### 8.3 需求台账

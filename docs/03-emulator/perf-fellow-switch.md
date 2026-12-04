@@ -30,14 +30,14 @@
 
 ## 2. 怎么跑（命令逐字）
 
-cwd = `apps/emulator-lift`；二进制 = §0 的冻结副本（⛔ 不是 `out/` 的新 exe —— 换了二进制就是另一张表）。每跑前 `scripts/clean-appdata.sh <dir>`（`saves/**` 只复制不就地写）；win32 上该脚本用 Git
+cwd = `apps/emulator-lift`；二进制 = §0 的冻结副本（⛔ 不是 `out/` 的新 exe —— 换了二进制就是另一张表）。每跑前 `tools/clean-appdata.sh <dir>`（`saves/**` 只复制不就地写）；win32 上该脚本用 Git
 bash（`C:\Program Files\Git\bin\bash.exe`）。
 
 ```bash
 cd apps/emulator-lift
 BIN=../../.tmp/fellow-profile/bin/emulator-lift-aot.exe
 APP=../../.tmp/fellow-profile/appdata-rerun
-scripts/clean-appdata.sh "$APP"
+tools/clean-appdata.sh "$APP"
 "$BIN" --present window --present-hidden --game-dir ../../links/install --appdata "$APP" \
   --skip-logo --audio off --time-limit 240 \
   --input-plan ../../.tmp/fellow-profile/save09-fellow-switch-nowin.plan \

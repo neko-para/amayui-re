@@ -50,8 +50,8 @@ node tools/emu-ctl.mjs sample --json            # ⇒ { script: "TITLE.BIN", pos
 # 2) 让 guest 走一段，再看一次（区间就是这么"两头夹"出来的）
 node tools/emu-ctl.mjs resume --for-ms 200 && node tools/emu-ctl.mjs sample --json
 
-# 3) 或者一次性跑一份配方，用 position 门当探针（门没等到 ⇒ exit 5，且会点名卡在哪一步）
-apps/emulator-lift/out/emulator-lift-aot --input-plan apps/emulator-lift/scripts/recipes/<x>.plan …
+# 3) 或按场景插件复现（`--plugin <id>`；可用路由见 apps/emulator-lift/scripts/plugins/README.md）。
+#    ⛔ `--input-plan` / `.plan` 已于 2026-11-27 退役（docs/03-emulator/input-plan.md），没有配方可跑。
 ```
 
 ## 怎么改

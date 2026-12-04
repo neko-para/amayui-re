@@ -21,12 +21,12 @@
 ### 跑法
 
 ```bash
-node apps/emulator-lift/scripts/analysis/ir_census.mjs
-node apps/emulator-lift/scripts/analysis/region_census.mjs
-node apps/emulator-lift/scripts/analysis/region_b_model.mjs
+node apps/emulator-lift/tools/analysis/ir_census.mjs
+node apps/emulator-lift/tools/analysis/region_census.mjs
+node apps/emulator-lift/tools/analysis/region_b_model.mjs
 
 # 统一 CLI：--parts / --json / --out（region_* 另有 --entry-mode）
-node apps/emulator-lift/scripts/analysis/region_b_model.mjs \
+node apps/emulator-lift/tools/analysis/region_b_model.mjs \
   --parts apps/emulator-lift/out/aot --json --out .tmp/region-b
 ```
 

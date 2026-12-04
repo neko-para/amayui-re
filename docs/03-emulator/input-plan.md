@@ -10,8 +10,8 @@
 > 与 JS 的 `ctx.finish(5)` 重复，而配方表达不了"当前选中角色 / 技能 / 取消路由"这类 VM 逻辑；
 > 留着旧入口只会让人在 JS 路径出问题时又绕回已废弃的那条。
 >
-> **复现改走哪**：`apps/emulator-lift/scripts/plugins/scenario-*.js`
-> （共用库 = `lib/boot-to-title.js` / `lib/save.js` / `lib/chains.js` / `lib/script-positions.js`）；
+> **复现改走哪**：`apps/emulator-lift/scripts/plugins/routes/scenario-*.ts`
+> （共用库 = `lib/boot-to-title.ts` / `lib/save.ts` / `lib/gates.ts` / `lib/script-positions.ts`）；
 > 只读控制面用 `emu-ctl pause/sample`，输入投递口径见
 > `docs/03-emulator/input-device.md` 与 `runtime/control_input.h` 的头注。
 > 脚本级位置区间的落点口径见 `AGENTS.md` §12.9。

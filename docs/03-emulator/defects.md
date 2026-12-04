@@ -5,8 +5,8 @@
 > ⛔ 不为每个缺陷加回一个用例；⛔ 不写"还剩几条"（会过时）。守卫门槛见 `README.md` §0.1。
 > 编号 `BUG-NN` 一经分配不再改；补记在后面追加。这里的**读数**是历史上的观察，不是当前状态。
 > ★ **2026-11-16 起 `--interaction-graph` / `--interaction-trace` / `--interaction-fail-dump` 已退役**
-> ⇒ 本文里的这些复现命令是**历史命令**；配方今天的入口 = AOT 臂 `--input-plan`
-> （`apps/emulator-lift/scripts/recipes/*.plan`，索引见那里的 `README.md`）。
+> ⇒ 本文里的这些复现命令是**历史命令**；配方与 `--input-plan` 也已于 2026-11-27 整体退役
+> （见 `input-plan.md`），`scripts/recipes/*.plan` **不在场**，下文出现的配方路径只作历史出处。
 
 ### BUG-01 · 第二次进 OPTION 必然停（纹理 arena 耗尽，一次往返净泄漏 18.08 MB）
 - **现象**：进 OPTION → 右键退回 TITLE → 再进 OPTION ⇒ 停在装载中，纹理缺失/黑块，stderr 一句 `surface 分配失败（5898240 字节）：guest 堆耗尽`。
@@ -1136,7 +1136,7 @@
     --present headless --skip-logo --audio off --time-limit 180 --log-level info \
     --plugin scripts/plugins/scenario-save10-field.js --plugin-param slot=10 --plugin-param expect=FIELD
   ```
-  （跑前 `scripts/clean-appdata.sh <appdata>`）⇒ **3/3 都走到 `finish(0)`**（r6/r7 的进程退出码直接读到 **0**；
+  （跑前 `tools/clean-appdata.sh <appdata>`）⇒ **3/3 都走到 `finish(0)`**（r6/r7 的进程退出码直接读到 **0**；
   r5 的退出码被 pwsh 的重定向句柄挡住没读到，但日志有同一行 survive、进程已退）；每次都有：
   `[dshow] IAsyncReader::Length ⇒ total=65540` ·
   `[warn] [video] movie: 音频头不是 MPEG-1 Layer II ⇒ 只播视频…` ·
@@ -1154,7 +1154,7 @@
     两种都落进同一条退路（"没有音频样本"，不是"静音补偿"）。
   - `plm_audio_has_header` 只认 MPEG-1 Layer II ⇒ 其它编码的音频仍然不会播。
   - 退路只在 `plm_has_headers` 为假时启用；**没有**区分"音频坏了"与"根本没有音频流"（后者本来就走正常路）。
-- **复现**：上面那条命令（`<n>` = 1/2/3；每次先 `scripts/clean-appdata.sh <appdata>`）；页机制见
+- **复现**：上面那条命令（`<n>` = 1/2/3；每次先 `tools/clean-appdata.sh <appdata>`）；页机制见
   `save-format.md` §加载界面的列表与翻页。
 
 ### BUG-40 · AOT 响亮停「派发表里没有的 EA」：`dropLeadersInsideBlocks` 把**确定 CFG 边**的 leader 当"块内重叠"丢掉（存档 018 → SC2060 点击；同类 3 个 EA）

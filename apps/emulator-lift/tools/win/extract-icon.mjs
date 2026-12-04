@@ -10,8 +10,8 @@
 // 输出 ICO 的字节布局严格按 ICONDIR / ICONDIRENTRY，⛔ 不重新编码图像。
 //
 // 用法：
-//   node apps/emulator-lift/scripts/win/extract-icon.mjs <exe> --list
-//   node apps/emulator-lift/scripts/win/extract-icon.mjs <exe> --out <file.ico> [--group <id>]
+//   node apps/emulator-lift/tools/win/extract-icon.mjs <exe> --list
+//   node apps/emulator-lift/tools/win/extract-icon.mjs <exe> --out <file.ico> [--group <id>]
 //
 // --list 打表（组 id / 成员 / 尺寸 / 每项字节数 / 是否附带语言版本）；--out 写文件并打同一张表。
 // 退出码：0 成功；2 参数错 / 打不开文件；3 没有可用图标资源（含"目录在、数据不在"的加壳 exe）；
@@ -27,8 +27,8 @@ const RESOURCE_DIRECTORY_INDEX = 2;
 const MAX_RESOURCE_DEPTH = 4;
 
 const USAGE = `usage:
-  node extract-icon.mjs <exe> --list
-  node extract-icon.mjs <exe> --out <file.ico> [--group <id>]`;
+  node apps/emulator-lift/tools/win/extract-icon.mjs <exe> --list
+  node apps/emulator-lift/tools/win/extract-icon.mjs <exe> --out <file.ico> [--group <id>]`;
 
 function fail(code, message) {
   process.stderr.write(`extract-icon: ${message}\n`);

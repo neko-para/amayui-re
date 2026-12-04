@@ -1,7 +1,7 @@
 // region_census.mjs —— 单入口 region 聚合普查：把 component 内的块聚成「单入口 region」后 `%st` 访问能吃多少。
 // 算什么：以 `entry` 为根的支配子树切极大合法 region（闭包 + 无外来 ENTRY），再按块算 store/load 可删量、region 边界交接量、load 两档模型与逐槽分解。
 // 判据用途：`docs/03-emulator/aot-region-ssa-design.md` §5（Gate 与桶）；store 侧上界（`st_removed` / GPR-only）是 `data/requirements/01M8RK24WM5Y6DS3HPT0Q3QN2X.md` 的 B 级分母。
-// 怎么跑：`node apps/emulator-lift/scripts/analysis/region_census.mjs [--parts DIR] [--json] [--out DIR] [--entry-mode M]`；相对路径相对仓库根（⛔ 不依赖 cwd）。
+// 怎么跑：`node apps/emulator-lift/tools/analysis/region_census.mjs [--parts DIR] [--json] [--out DIR] [--entry-mode M]`；相对路径相对仓库根（⛔ 不依赖 cwd）。
 // 等价性：归档 `region_census.py` 的逐位等价移植；`region_b_model.mjs` **复用本文件实现**（B 只是一层 `regionB` 过滤，两份读数不会各自漂）。
 import fs from 'node:fs';
 import path from 'node:path';
@@ -1107,7 +1107,7 @@ function range(n) { return [...Array(n).keys()]; }
 // ---------------------------------------------------------------------------
 function usage(msg, prog) {
     process.stderr.write(`${prog}: ${msg}\n`);
-    process.stderr.write(`用法: node apps/emulator-lift/scripts/analysis/${prog}.mjs `
+    process.stderr.write(`用法: node apps/emulator-lift/tools/analysis/${prog}.mjs `
         + '[--parts DIR] [--json] [--out DIR] [--entry-mode all|ret|call|callpush|root|ceiling]\n');
     process.exit(2);
 }
@@ -1149,7 +1149,7 @@ export function censusMain(argv, { regionB = false, prog = 'region_census' } = {
         else usage(`unknown arg ${JSON.stringify(a)}`, prog);
     }
     if (opts.help) {
-        process.stdout.write(`用法: node apps/emulator-lift/scripts/analysis/${prog}.mjs `
+        process.stdout.write(`用法: node apps/emulator-lift/tools/analysis/${prog}.mjs `
             + '[--parts DIR] [--json] [--out DIR] [--entry-mode M]\n'
             + '  --parts       8 份 .ll 所在目录（缺省 apps/emulator-lift/out/aot；相对仓库根）\n'
             + '  --json        只打 JSON（机器读；默认打人类可读报告，与 python 逐字相同）\n'

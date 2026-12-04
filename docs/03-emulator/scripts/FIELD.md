@@ -108,14 +108,14 @@ printf '{"version":1,"domains":{"field.point-visible":{"on":0}}}\n' \
 #      {"version":1,"domains":{"scenario.save10-field":{"slot":10,"expect":["FIELD.BIN"]}}}
 #      ⚠ 本轮**没有复跑**这条（本轮改的是开关，不是复现链）；读数口径见
 #      `docs/03-emulator/plugin-runtime.md` §C2c（同一个 lib/save.js 链：page → row → SBUNKI → FIELD.BIN）。
-bash scripts/clean-appdata.sh ../../.tmp/field-model/appdata
+bash tools/clean-appdata.sh ../../.tmp/field-model/appdata
 ./out/emulator-lift-aot.exe \
   --game-dir ../../links/install --appdata ../../.tmp/field-model/appdata \
   --present headless --skip-logo --audio off --time-limit 90 --log-level info \
   --plugin scenario-save10-field
 # 本表那一行 [0x579C,0x5860) 的 2026-11-25 读数（headless / window 各 1 次）当时就是用
 # 这条链读档后取到的 —— 与"谁点的鼠标"无关，区间判据只有 {script,pos}。
-# ③ 配方里的同一区间（历史读数）
+# ③ 配方里的同一区间（历史读数；⛔ 该 .plan 已于 2026-11-27 退役，下面命令跑不了）
 rg -n "await position FIELD" apps/emulator-lift/scripts/recipes/save07-battle.plan
 # 读数：51:await position FIELD 0x579C 0x5860 timeout 300000
 ```

@@ -10,7 +10,7 @@
 //   ⇒ 本文件 = `bootToTitle(t)` → `loadSave(t, 9, { expect })` → 本场景（一条 `ctx.task` 的顺序 `await`）。
 //
 // 用法（cwd = apps/emulator-lift；**今天的 `saves/`** 即可，不需要 `git archive` 还原 2026-11-21 那份）：
-//   scripts/clean-appdata.sh ../../.tmp/fellow-js/appdata-1
+//   tools/clean-appdata.sh ../../.tmp/fellow-js/appdata-1
 //   ./out/emulator-lift-aot.exe --game-dir ../../links/install --appdata ../../.tmp/fellow-js/appdata-1 \
 //     --present headless --skip-logo --audio off --time-limit 240 \
 //     --plugin scripts/plugins/routes/scenario-fellow-switch.ts

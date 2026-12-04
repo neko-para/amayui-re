@@ -2513,7 +2513,7 @@ if(LIFT_BUILD_TESTS)
     #   ★ 路由入口在 `scripts/plugins/routes/`（id = 文件名 stem）；纯库在 `lib/`。
     #   ⛔ 不复制文件、不另开 lib 子目录。
     # ★ `LIFT_SAVES_DIR`（只给 e2e）：`saves/` 是**只读**复现素材 ⇒ 测试把需要的存档**复制**进
-    #   `.tmp/` 下的私有 `--appdata`（照 `apps/emulator-lift/scripts/clean-appdata.sh`），⛔ 不就地写。
+    #   `.tmp/` 下的私有 `--appdata`（照 `apps/emulator-lift/tools/clean-appdata.sh`），⛔ 不就地写。
     add_executable(lift-plugin-runtime tests/plugin_runtime.cpp)
     target_link_libraries(lift-plugin-runtime PRIVATE emulator-lift-runtime)
     target_compile_definitions(lift-plugin-runtime PRIVATE

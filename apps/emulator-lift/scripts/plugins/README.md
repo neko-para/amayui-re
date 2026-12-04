@@ -8,7 +8,7 @@
 ```
 scripts/plugins/
 ├── plugin.d.ts / README.md      # 合同 + 本说明
-├── examples/                    # 类型示例（不参与构建）
+├── examples/                    # 类型示例 / 文档，不参与构建（⛔ 不是发行插件）
 ├── settings.ts                   # 基建插件：自注册 **且**可被 import（`export * from "./lib/settings.ts"`）
 ├── adv-jp-hover.ts               # 业务插件：ADV 日文原文 hover 叠层（用户面；--plugin adv-jp-hover）
 ├── field-point-visible.ts        # 业务插件：FIELD 点位常驻开关（用户面；--plugin field-point-visible）
@@ -18,7 +18,7 @@ scripts/plugins/
 │   ├── gates.ts · guest-globals.ts · script-positions.ts
 │   ├── settings.ts               #   插件侧**唯一**的取配置入口（config > params > 默认 + settings.schema）
 │   └── scene/TITLE.ts            #   TITLE 按钮坐标的**唯一**真源（1280×720；未取证不编）
-└── routes/                       # **路由插件**：要单独 `--plugin` 装载的入口（id = 文件名 stem）
+└── routes/                       # 单独 `--plugin` 的入口；含**测试驱动**（⛔ 不随发行）
     ├── load-save.ts              #   save 的参考入口（id = load-save）
     ├── quit-at-title.ts          #   TITLE → Quit 的 e2e 驱动器（CTest aot-quit-exit）
     ├── scenario-save07-battle.ts
@@ -58,6 +58,11 @@ scripts/plugins/
   `routes/scenario-save07-battle.ts`、`routes/scenario-save10-field.ts`、
   `routes/scenario-fellow-switch.ts`（`aot-stress-fellow-switch`）。它们只服务 CTest / 复现；
   不要在发行说明里把它们当插件卖点。
+  ★ **为什么留在 `routes/` 而不搬 `tests/`**：相对 import 的允许边界 = **plugin 根**
+  （`scripts/plugins/`），这些入口用的是 `../lib/…`；搬出该根后 `moduleNormalize` 会拒，
+  除非复制 `lib/` 或改 loader 的根边界 —— 那会破坏运行时的插件根语义。⇒ 位置不动，只在这里标注。
+- **`examples/` 不搬**：`LIFT_EXAMPLES_DIR` 与 `quickts` 直接指本目录；它们是"只看 `plugin.d.ts`
+  怎么写插件"的示例 / 文档，不参与构建，也**不是发行插件**。搬动需要同时改 CMake 注入与 CTest。
 - **一次性驱动 vs 常驻**：一次性驱动（`routes/scenario-*.ts`）跑完用 **`ctx.exit(0, reason)`** 收口
   （停因 `plugin-exit`、宿主 exit 0；门超时由 `lib/gates.ts` 用 `ctx.exit(5, …)` ⇒ 宿主 exit 2）。
   常驻开关（`field-point-visible.ts`）⛔ 不调 `finish` / `quit` / `exit`（进程按
@@ -123,7 +128,7 @@ quickjs-ng 的 quickts E1 补丁（纯类型擦除），补丁口径见
 ## 内建插件的配置域
 
 内建插件**不再靠 `--plugin-param` 传具体参数**（那是夹具 / 诊断口）。配置写
-`<--appdata>/plugin-config.json`（appdata 根，⛔ 不在 `SAVE/`；`scripts/clean-appdata.sh` 的
+`<--appdata>/plugin-config.json`（appdata 根，⛔ 不在 `SAVE/`；`tools/clean-appdata.sh` 的
 `rm -rf` 会把它一起删掉）：
 
 ```json

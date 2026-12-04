@@ -80,7 +80,8 @@ appdata = **一份专用副本**（从现有 appdata 复制；⛔ 不写用户�
 | LOAD 004..009 | ≈ 328 起 | `保存情報なし` |
 
 - **行距 ≈ 59.5 px（⛔ 不是 40）**：`click 300 220` 落在 002 与 003 之间、偏 **002** ⇒ 那是 `SAVE02`。⇒ 早期用 `220` 的那批探针（下面的 P0/P1）走的是 **SAVE02 的链**；用户那条用 **`click 300 269`**，加载后**只点 1 次**就转场。
-- 配方落成 tracked 件 `apps/emulator-lift/scripts/recipes/sc0000-wipe.plan`（⛔ 不再引用 `.tmp` 里的副本）。
+- 当时的配方落成 tracked 件 `apps/emulator-lift/scripts/recipes/sc0000-wipe.plan`；该 `.plan` 已随
+  2026-11-27 的 `--input-plan` 退役一起删除（见 `input-plan.md`），下面是历史读数。
 
 ### P0 / P1 · `--until` 探针（**SAVE02** 那条链，机制读数）
 

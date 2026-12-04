@@ -28,13 +28,13 @@ node .tmp/winmm-pump-gate/ab.mjs \
 ```
 
 - 顺序 = **A1 B1 · B2 A2 · A3 B3**（每对按 A/B/B/A 展开；FELLOW 与 REIGN 各自 3 对）。
-- 每次跑前 `scripts/clean-appdata.sh <本次私有 appdata>`；不就地写 `saves/`。
+- 每次跑前 `apps/emulator-lift/tools/clean-appdata.sh <本次私有 appdata>`；不就地写 `saves/`。
 - 计时档 = `--log-level warn`（默认）+ `--profile --profile-slow-frames 1000`；**指纹档**另跑
   `--log-level info`（见 §3）。
 - FELLOW：`--present window --present-hidden --skip-logo --audio off --time-limit 300
   --plugin scripts/plugins/routes/scenario-fellow-switch.ts`。
 - REIGN：`--present window --present-hidden --skip-logo --audio off --time-limit 180 --control-root <dir>
-  --profile --profile-slow-frames 1000` + `scripts/reign-move-profile.mjs`（两步，见 `perf-reign-move.md` §2）。
+  --profile --profile-slow-frames 1000` + `apps/emulator-lift/tools/reign-move-profile.mjs`（两步，见 `perf-reign-move.md` §2）。
 - 机器独占：A/B 期间没有第二个 emulator / 构建 / 变异自检；分析 agent 已停止。
 - 原始结果：`.tmp/winmm-pump-gate/ab-results.jsonl`（逐跑）· `.tmp/winmm-pump-gate/ab-summary.json`（中位与 Δ）·
   `.tmp/winmm-pump-gate/fellow-*.log` / `reign-*.log`（`.tmp/` 不入库；命令与二进制 sha 已写在上面）。

@@ -43,7 +43,7 @@ REIGN ④⑤ 的派发税再往下，只剩让 `00412290` / `004122E0` 进 `stru
    - **真不平衡** ⇒ 写出 `sub_4AC750` 的逐条栈账（入口 esp → 每个 call 的清理 → `retn` 处偏移），
      裁决"已知非 0"是否值得用运行期守卫放宽（同 X 的形状，但放宽到已知值）。
 3. 若 `004122E0` 解锁：跑 REIGN ④⑤ 同档 A/B（≥3 对交错，
-   `repo:apps/emulator-lift/scripts/reign-move-profile.mjs`），预期 −50~70 ms（派发 10.35 M → 3.95 M）。
+   `repo:apps/emulator-lift/tools/reign-move-profile.mjs`），预期 −50~70 ms（派发 10.35 M → 3.95 M）。
 4. 若仍不可结构化：本单 `done`，结论写"X 方向到此为止"，下一刀转块合并 / 派发密度。
 
 ## 判据

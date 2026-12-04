@@ -31,7 +31,7 @@
 //
 // ★ 为什么在 `LIFT_STRESS` 档：真跑（`saves/` + 真安装树 + 240 s 上限）⇒ 只能进"唯一允许跑真游戏"
 //   的那档（`AGENTS.md` §12.4）。
-// ★ `saves/` 是**只读**复现素材 ⇒ 复制进 `.tmp/` 下的私有 `--appdata`（照 `scripts/clean-appdata.sh`；
+// ★ `saves/` 是**只读**复现素材 ⇒ 复制进 `.tmp/` 下的私有 `--appdata`（照 `tools/clean-appdata.sh`；
 //   ⛔ 不就地写）。
 // ★ 缺输入（GPU / 字体 / 生成物 / 存档）⇒ `LIFT_SKIP(77)`（先例 `plugin_e2e`）。
 #include <chrono>

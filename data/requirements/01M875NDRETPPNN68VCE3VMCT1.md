@@ -30,7 +30,7 @@
 3. **删入口**：`--input-plan` 变成**未知参数**（`exit 2`），或至少打一行 deprecated 并拒绝；
    CMake 里 plan 驱动的 CTest 改成 JS 版。
 4. **删文件**：`.plan` 与 `recipe-driver-parity` 的逐条 replay 一起删（历史在 git，不用留档）；
-   `scripts/recipes/README.md` 改成"已废弃"指针。
+   `scripts/recipes/` **整体删除**（不再保留占位 README；退役说明由 `docs/03-emulator/input-plan.md` 承担）。
 5. **守卫**：一条 pure 检查"仓库里没有 `.plan` 被 CTest / 脚本消费"；一条 `--input-plan` ⇒ exit 2 的
    CLI 用例（照 `cli-aot-flags` 的 spawn 形状）。
 

@@ -80,7 +80,7 @@ SAVE11 点击后 2.5 s 窗口里 `_memcpy`（`0x004E74B0`，静态 CRT，`.lst` 
 
 ```bash
 cd apps/emulator-lift
-# 开 / 关 A/B（同一二进制；appdata 用 scripts/clean-appdata.sh 新建并复制 saves/）
+# 开 / 关 A/B（同一二进制；appdata 用 tools/clean-appdata.sh 新建并复制 saves/）
 out\emulator-lift-aot.exe --present window --present-hidden --game-dir ..\..\links\install ^
   --appdata ..\..\.tmp\intrinsics\appdata-<臂> --skip-logo --audio off --time-limit 400 ^
   --log-level warn --frame-log --profile --profile-slow-frames 150 --plugin ..\..\.tmp\field-bench\m11.js
