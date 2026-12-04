@@ -34,8 +34,8 @@
 #endif
 
 #include "check.h"
-#include "runtime/machine.h"
-#include "shims/register.h"
+#include "interp/machine.h"
+#include "win32-shim/register.h"
 
 // 父代理在 `shims/register.h` 里补 `void registerFileShims(ShimRegistry&)` 的声明；
 // 这里再声明一次，让本夹具**不依赖**那次改动（C++ 允许重复的相同声明）。

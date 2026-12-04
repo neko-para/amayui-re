@@ -29,16 +29,16 @@
 #include <utility>
 #include <vector>
 
-#include "aot/lift_gen_emit.h"
-#include "aot/lift_struct.h"
+#include "gen/lift_gen_emit.h"
+#include "gen/lift_struct.h"
 #include "check.h"
 #include "runtime/guest_token.h"
 #include "runtime/image.h"
 #include "runtime/insn.h"
 #include "runtime/lift_abi.h"
-#include "runtime/machine.h"
-#include "runtime/shims.h"
-#include "shims/register.h"
+#include "interp/machine.h"
+#include "core/shims.h"
+#include "win32-shim/register.h"
 
 namespace {
 

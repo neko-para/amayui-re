@@ -1,0 +1,20 @@
+// emulator-lift · PE 导入表的**显式缺口登记**（派生文件）
+//
+// ⛔ **不要手改**：本文件由 `pnpm tools lift sync --write` 生成。
+// 它登记的是**导入表里有、但既没有实现也没有 addUnimplemented 的条目** ——
+// 每条都会分到唯一桩地址，执行到就响亮失败并带上这里的 reason（SCOPE §3：⛔ 不许静默跳过）。
+//
+// 怎么改：实现它（在族文件里 add，删掉这里的行由 sync 负责）· 改理由（tools/lift.mjs 的
+// MODULE_REASONS）· 判据：`pnpm tools lift check`（红 = 本文件与导入表/注册表不一致）。
+#include "win32-shim/register.h"
+
+namespace lift {
+namespace {
+// 理由按**模块**分组（见 tools/lift.mjs 的 MODULE_REASONS）：这里不写引擎语义，只写批次归属。
+}  // namespace
+
+void registerImportGaps(ShimRegistry& shims) {
+    shims.addUnimplemented("d3d9", "Direct3DCreate9Ex", "M3 D3D9 簇（SCOPE §1：3D 不做 / 走 stub；不属 M1）");
+}
+
+}  // namespace lift

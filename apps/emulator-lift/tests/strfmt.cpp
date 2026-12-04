@@ -14,8 +14,8 @@
 
 #include "check.h"
 #include "runtime/cp932.h"
-#include "runtime/machine.h"
-#include "shims/register.h"
+#include "interp/machine.h"
+#include "win32-shim/register.h"
 
 namespace {
 

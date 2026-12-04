@@ -44,7 +44,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '.
 
 const HEADER = 'apps/emulator-lift/src/runtime/capability.h';
 const WS = 'apps/emulator-lift/src/runtime/control_ws.cpp';
-const AOT_APP = 'apps/emulator-lift/src/aot/aot_app.cpp';
+const AOT_APP = 'apps/emulator-lift/src/entry/run_app.cpp';
 const CONTROL_H = 'apps/emulator-lift/src/runtime/control.h';
 const EMU_CTL = 'tools/lib/emu-ctl.mjs';
 

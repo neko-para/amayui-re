@@ -59,9 +59,9 @@
 #include "check.h"
 #include "runtime/cp932.h"
 #include "runtime/font.h"
-#include "runtime/machine.h"
+#include "interp/machine.h"
 #include "runtime/lzss.h"
-#include "shims/register.h"
+#include "win32-shim/register.h"
 
 namespace fs = std::filesystem;
 

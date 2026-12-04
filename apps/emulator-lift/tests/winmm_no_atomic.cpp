@@ -31,9 +31,9 @@
 #include "fixture.h"
 #include "runtime/guest_atomic.h"
 #include "runtime/guest_token.h"
-#include "runtime/machine.h"
+#include "interp/machine.h"
 #include "runtime/winmm_context.h"
-#include "shims/register.h"
+#include "win32-shim/register.h"
 
 namespace {
 

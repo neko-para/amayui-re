@@ -80,7 +80,7 @@ set(LIFT_HOST_FONT_PATH "${PROJECT_SOURCE_DIR}/../../corpus/assets/fonts/Amayui-
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/options.cmake)
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/functions.cmake)
 
-# 产品 target 按目录定义：src/（core / runtime / vendor）+ src/aot/（AOT 臂与壳）。
+# 产品 target 按目录定义：src/（core / host / win32-obj / win32-shim / aot / entry / gui / interp / gen）+ src/aot/（AOT 执行臂）。
 # ★ add_subdirectory 的顺序就是目标顺序：target_link_libraries 引用尚未定义的 target 会静默
 #   变成 -l<name> ⇒ src/ 里 runtime 先于 aot，aot 里 app / runtime 先于 core DLL 与两个壳。
 # 测试大块 / enable_testing / 两条形状 CTest / compliance 留在本文件。
@@ -209,7 +209,7 @@ add_test(NAME window-scale COMMAND lift-window-scale)
 # **仍然**是 `未知参数`（钉住 ② 不是靠"接受任何参数"）；④ `--sound` 被**接受**并打**恰好一条**
 # 说明（含理由"没有音频管线" + 跟踪单占位 `TODO(REQ)`，⛔ 不是拒绝启动）；⑤ 对照组：不给
 # `--sound` 时那条说明不出现。
-# ★ 五条全部判在 **GPU bring-up 之前**（`aot_main.cpp` 的参数校验早于 `SdlWindow::init`）
+# ★ 五条全部判在 **GPU bring-up 之前**（`entry/main.cpp` 的参数校验早于 `SdlWindow::init`）
 #   ⇒ 不需要 GPU、不需要 LFS / 游戏安装 ⇒ **没有** `LIFT_SKIP_IF_NO_GPU`。
 # ★ 顶层无条件注册 ⇒ pure 档（判据 = 注册位置，见 AGENTS.md §12.4）。
 add_executable(lift-cli-aot-flags tests/cli_aot_flags.cpp)
@@ -273,7 +273,7 @@ add_test(NAME support-child-proc COMMAND lift-support-child-proc)
 # ★ 本用例**故意只 include `runtime/guest_exit.h`**（不 include `machine.h`）——它同时是
 #   "AOT 臂拿得到这条纯函数、不必把 `Machine` 拖进来"的编译期证据。
 # ⚠ **弱守卫**：AOT 的 e2e 进程退出码面结构性测不到（`exit-code` 的夹具是合成 PE，AOT 只跑
-#   被 pin 的 PE）⇒ 这里钉的是映射，钉不到 `aot_main` 的接线；接线靠代码审阅 + 手工读数。
+#   被 pin 的 PE）⇒ 这里钉的是映射，钉不到 `entry/main.cpp` 的接线；接线靠代码审阅 + 手工读数。
 # ★ 用例名 = `lift-guest-exit`：`tools/mutate-check.mjs` 的 `ctest:lift-guest-exit` 指向它。
 add_executable(lift-guest-exit tests/guest_exit.cpp)
 target_link_libraries(lift-guest-exit PRIVATE lift-session)
@@ -820,7 +820,7 @@ target_link_libraries(lift-gpu-batch PRIVATE lift-session)
 # ★ **必须显式依赖产品 exe**（`REQ-01M7K2J7VXKJMK1BJ3H7YCVJFJ`）：`lift/no-gpu-refuses-start`
 #   （`tests/gpu_batch.cpp` 的子进程臂，见上方 `:650`）**spawn** `$<TARGET_FILE:amayui-cli>`
 #   去读它的退出码与 stderr；而变异自检的 `buildTarget: 'lift-gpu-batch'` 只重建**守卫** exe
-#   ⇒ 落在 `src/aot/aot_main.cpp` 的那个变异会让产品 exe 停在**变异前** ⇒ 守卫跑的是旧二进制
+#   ⇒ 落在 `src/entry/main.cpp` 的那个变异会让产品 exe 停在**变异前** ⇒ 守卫跑的是旧二进制
 #   ⇒ 那条变异**假绿**（`cli-aot-flags` / `aot-audio-wiring` 的同形坑）。
 #   加这一行之后 `cmake --build out --target lift-gpu-batch` 会把产品 exe 一起重编重链。
 #   ⛔ 删了不会红，只会让「无 GPU 时不再拒绝启动」这条变异自检**静默**变成声称。
@@ -1950,7 +1950,7 @@ set_tests_properties(lift-aot-ir-verify PROPERTIES SKIP_RETURN_CODE 77)
 # 档位 = **pure**（`add_test` 在最外层；不读 PE / `.lst` / clang ⇒ 毫秒级，AGENTS.md §12.4）。
 # 变异：`tools/mutate-check.mjs` 的两条（idx off-by-one / 快路径前提短路）。
 # =====================================================================================
-add_executable(lift-shim-import tests/lift_shim_import.cpp src/aot/lift_gen_emit.cpp)
+add_executable(lift-shim-import tests/lift_shim_import.cpp src/gen/lift_gen_emit.cpp)
 target_link_libraries(lift-shim-import PRIVATE lift-session)
 add_test(NAME lift-shim-import COMMAND lift-shim-import)
 
@@ -1966,8 +1966,8 @@ add_test(NAME lift-shim-import COMMAND lift-shim-import)
 # 档位 = **pure**（顶层无条件 `add_test`；不读 PE / `.lst` / clang ⇒ 毫秒级，AGENTS.md §12.4）。
 # 变异：`tools/mutate-check.mjs` 的"A：must 格不按隐式写清位"。
 # =====================================================================================
-add_executable(lift-shim-import-reg tests/lift_shim_import_reg.cpp src/aot/lift_struct.cpp
-                                 src/aot/lift_gen_emit.cpp)
+add_executable(lift-shim-import-reg tests/lift_shim_import_reg.cpp src/gen/lift_struct.cpp
+                                 src/gen/lift_gen_emit.cpp)
 target_link_libraries(lift-shim-import-reg PRIVATE lift-session)
 add_test(NAME lift-shim-import-reg COMMAND lift-shim-import-reg)
 
@@ -1985,7 +1985,7 @@ add_test(NAME lift-shim-import-reg COMMAND lift-shim-import-reg)
 # =====================================================================================
 set(LIFT_S7_IAT_DIR "${CMAKE_CURRENT_BINARY_DIR}/s7iat")
 set(LIFT_S7_IAT_ROOTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/ir/s7_iat_roots.txt")
-add_executable(lift-s7-iat tests/s7_iat.cpp src/aot/lift_struct.cpp src/aot/lift_gen_emit.cpp)
+add_executable(lift-s7-iat tests/s7_iat.cpp src/gen/lift_struct.cpp src/gen/lift_gen_emit.cpp)
 target_link_libraries(lift-s7-iat PRIVATE lift-session)
 target_compile_definitions(lift-s7-iat PRIVATE LIFT_S7_IAT=1
     LIFT_S7_IAT_GEN=$<BOOL:${LIFT_S7_IAT}> _CRT_SECURE_NO_WARNINGS)
@@ -2159,7 +2159,7 @@ add_test(NAME lift-jmptab-dispatch
 #   ③ `0x004F80E0` 的旧手工根已从 `aot/closure.txt` 删掉（所以派发表里有它只可能来自扫描）；
 #   ④ 生成物里真有它：派发表 3 行 `LIFT_AOT_ENTRY(0x…u, …)` + `.ll` 的
 #      `define i32 @lift_cc_<EA>(`。
-# ★ 守卫与生成器**共用同一份**扫描实现（`src/aot/closure_scan.h`，inline）⇒ 它绿才说明
+# ★ 守卫与生成器**共用同一份**扫描实现（`src/gen/closure_scan.h`，inline）⇒ 它绿才说明
 #   生成器收得到；两处各写一套的话，守卫绿只是"另一份扫描绿"。
 # ★ 输入（PE / closure.txt / out/aot 生成物）假定在场；生成物不在场 ⇒ `LIFT_SKIP(77)`。
 # ★ 顶层无条件注册 ⇒ **pure** 档（`AGENTS.md` §12.4：判据 = 注册位置）。
@@ -2200,7 +2200,7 @@ add_test(NAME aot-audio-flags COMMAND lift-aot-audio-flags)
 # ★ 判据 = **引擎自己打的读数**（`audio     : … muted=0|1`）+ WAV 的结构，⛔ 不是 `kAotSoundNotice`
 #   那句文案（旧 `cli-aot-flags` 的 `sound-accepted-with-once-notice` 只断言自己的文案 ⇒ 自证式）。
 #   判据清单与"红了意味着什么"见 `tests/aot_audio_wiring.cpp` 的文件头；核心一条：
-#   **删掉 `aot_main` / `AotHost::configureAudio` 里 `--sound` 的接线 ⇒ 这条用例红**。
+#   **删掉 `entry/main.cpp` / `AotHost::configureAudio` 里 `--sound` 的接线 ⇒ 这条用例红**。
 # ★ 为什么是**真 run**（4 次 `--max-frames 5`，本机 CTest 读数 2.1 s）：那三段是接线，纯夹具只钉得住最后一段
 #   （`aot-audio-flags` 的 ③ 已钉 `AudioEngine` 自己）。
 # ★ 缺 GPU / 缺生成物 / 缺执行源 ⇒ `LIFT_SKIP(77)`（CMake 侧 `SKIP_RETURN_CODE 77`）；
@@ -2263,7 +2263,7 @@ endif()
 
 # =====================================================================================
 # GPU 路线 P0/P1 · D3DX effect（RT_RCDATA 字节 + `D3DXCreateEffectFromResourceA` + ID3DXEffect 9 槽）
-# ★ 实现 = `src/shims/d3dx9_effect.cpp`（读 RT_RCDATA 走 `X86::image` 的**既有** PeResources；
+# ★ 实现 = `src/win32-shim/d3dx9_effect.cpp`（读 RT_RCDATA 走 `X86::image` 的**既有** PeResources；
 #   ⛔ 不新写 PE 解析、⛔ 不从 guest 可写内存重解析）。取法与"为什么是确定的"见该文件头。
 # ★ CTest 顶层无条件注册 ⇒ pure 档（§12.4 判据 = 注册位置）。语料路径由 CMake 注入；缺了由用例
 #   自己判（caps 映射 / 自造 PE 的响亮停两条**不读语料**；4 份字节 / COM 面两条 SKIP 77）。
@@ -2301,7 +2301,7 @@ endif()
 # ★ 为什么脚本**外置**（用户 2026-11-18 裁决）：JS 是**用户可自行发挥的 feature**，
 #   `scripts/ui/ui.d.ts` 随发行分发 ⇒ ⛔ 不把 `hud.js` 编进 exe（否则用户改了也不生效）。
 #   解析顺序（2026-11-28 起 = 保留 id `hud` 的 `--plugin hud` 解析；`--overlay` 已删除）：
-#     ① `<exe 所在目录>/scripts/ui/hud.js`（发行布局；`aot_main` 从 argv[0] 取目录来解析）
+#     ① `<exe 所在目录>/scripts/ui/hud.js`（发行布局；`entry/main.cpp` 从 argv[0] 取目录来解析）
 #     ② `LIFT_UI_SCRIPT_DIR/hud.js`（**开发回退**，`src/CMakeLists.txt` 注入的源码树路径；S2 起由
 #        `src/plugin/plugin_search.cpp` 解析 —— `SdlWindow::loadUiScript` 那条开发回退只留给
 #        直接构造 `SdlWindowOptions` 的测试）

@@ -1,0 +1,9350 @@
+// emulator-lift · Shape A / T1a：guest 基本块 → LLVM IR 文本（`lift-gen` 的发射器）
+//
+// ★ 语义真源 = 解释器臂的 `src/runtime/exec*.cpp` + `x86.cpp`：
+//   · 寄存器写回/合并（8 位高半、16 位）照 `X86::writeReg`；
+//   · 有效地址照 `X86::eaOf`（disp + base + index*scale，32 位回绕）；
+//   · flags 照 `exec.cpp` 的 `setLogicFlags` / `setAddFlags` / `setSubFlags` 与 `exec_integer.cpp`
+//     的逐条实现（CF/PF/AF/ZF/SF/OF 的公式**逐位**一致；其它位原样保留）；
+//   · `push/pop` 照 `X86::push32/pop32`（**不**走 `writeMem` ⇒ **不**调 `lift_note_write`）；
+//   · 唯一的数据写通道照 `X86::writeMem`：`LIFT_AOT_NOTE_WRITE=ON` 时先 `lift_note_write(cpu, ea, n)`
+//     再写；**缺省（Release/RelWithDebInfo）不发** —— 见 `GenIrTarget::note_write` 的头注。
+//   ⛔ 一处都不"顺手优化"成另一套语义：与解释器逐位一致是 AOT 唯一的正确性判据。
+//
+// ★ 寄存器状态**留在 `%st`（LiftRegs）里**：`%st` 仍然是**唯一真源**，但**块内**用一份寄存器缓存
+//   （E2 / S2：`reg_cache_` / `reg_dirty_`）保活 —— 只在**块出口**与**宿主调用之前**写回 `%st`。
+//   · 语义不变：`%st` 只在"宿主可观察点"被读（宿主调用入口 / `ret` 回 trampoline / `br` 进下一个
+//     IR 块 / 原子闸的停机冷块），这些点之前一律 `flushRegs()`；缓存**跨块作废**（每个 `bb_<EA>`
+//     开头清空 —— 否则会用到不支配本块的值 ⇒ 非法 IR）。
+//   · 宿主调用会**整块回读** `LiftRegs`（`lift_shim` 等）⇒ 调用后缓存**整份失效**。
+//   · EFLAGS 走**同一个**缓存槽（下标 8 = `%st+32`），但**六位不再逐条整字物化**（S3）：
+//     六位各有一个三态槽（`Slot::FromBase` / `Value` / `Poison`），写者只**交付**（`deliverBit`）
+//     该算的位、按位**生产者**只发 mask 里的语句，唯一出口 `materialize(mask)` 把 lazy 位并进
+//     base 字。哪些位要算/要物化 = **块图上的 flags 活性**（`computeFlagsLiveness`，S3-c）：
+//     `need_out(B) = escape(B) ? ALL : ∪ need_in(succ)`、`need_in(B) = backScan(B, need_out)`，
+//     迭代到不动点；块尾只物化 `need_out`，写者的掩码 = `live & W`（死位 = 0 语句 + `killBit`）。
+//     设计真源 `.tmp/aot/s3design/plan.md` §1.4–§1.6；语义真源仍是解释器（⛔ 不是 SDM 的 undefined）。
+//   · 于是仍然不需要跨块 SSA / phi，控制流直接 `br`；这也是"语义等价、但**不**逐字节等于手写 golden"
+//     的原因（golden 是 SSA 形态，本生成器是内存形态）。⛔ 不改 golden 去迁就生成器。
+//
+// ★ 入口函数形状（父级已裁）：
+//   `define i32 @lift_cc_<EA>(ptr %st, ptr %mem, i32 %ea, ptr %cpu)`；
+//   `switch i32 %ea` 表外 ⇒ `bad:` = `llvm.trap` + `unreachable`（⛔ 不返回哨兵）。
+//   · 目标**不是**入口 EA 的 fallthrough / jcc rel32 / jmp rel32 ⇒ 宿主 `br`；
+//   · 目标是**入口 EA**：
+//       · 目标块在**本分量**里（`comp_.blocks`）且不是钩子 / intrinsic 根 / dropped
+//         ⇒ 仍然 `br label %bb_<目标 EA>`（**D1**，2026-11-24：派发回来只会 `switch` 到同一个块）；
+//       · 跨分量 + 可结构化（`structuredRoot`）的静态 `jmp` / **`jcc` 臂** ⇒ 尾巴调用
+//         `%r = tail call i32 @lift_cc_<owner>(...); ret i32 %r`（`jmp` 早就有；**D2** 把
+//         `jcc` 的两个臂并进来 —— 两者在 guest 语义上都是 `eip := 目标`，不压返回地址）；
+//       · 其余 ⇒ `ret i32 <目标 EA>`（交回 trampoline；钩子 EA / intrinsic 根 / dropped /
+//         不可结构化目标 / shim 桩都留在这条路上，⛔ 不许改成直连）；
+//   · `call` ⇒ 压返回 EA 到 guest 栈，然后 `ret i32 <被调方 EA>`（rel32 是常量；
+//     reg/mem 从操作数**先读**再压栈 —— 与 `exec_control.cpp` 的顺序一致）；
+//   · `ret`/`retn imm16` ⇒ 弹 EA、`esp += 4 [+ imm]`、`ret i32 <弹出的 EA>`；
+//   · `jmp reg/mem` ⇒ 读目标后 `ret i32 <目标>`（运行期才知道，必须回 trampoline）。
+//
+// ★ 2026-12-04（REQ-01M90KQJEGZ32MG7AAQG0BEDW3 的 A 部分）：**没有**"不 inline 的指令"这条
+//   默认路径了 —— 单指令宿主原语 `lift_one` 已拆除。发射器覆盖不到的形态 = **生成期硬失败**
+//   （`unsupportedReasonOf` 非空 ⇒ `FnEmit::fail()` ⇒ `lift-gen` exit 1），⛔ 不许退回解释器。
+//   · 曾经走它的五类 guest 原子 RMW（`lock xadd` / `lock cmpxchg` / `xchg [mem]` / `lock or` /
+//     `lock and`）现在是 **inline RMW + C2 闸**（`emitAtomicGate` → 函数尾
+//     `lift_stop(..., kLiftStopAtomic)`）；判据 = `runtime/guest_atomic.h` 的 `guestAtomicKindOf`。
+//   · 其余曾走它的形态（x87 环境 / 80 位内存 / `lods` / `Rcl` / 特殊移位计数 / 非 Mem 的 `lea` /
+//     XMM 操作数 / x87 寄存器操作数 / 64·80·128 位内存）当前语料 **0 站点** ⇒ 生成期硬失败。
+//   ⛔ **控制转移**（`jmp/jcc/call/ret`）不走这条路：那些由生成器自己 inline / 回 trampoline；
+//   它们掉进 unsupported 检查 ⇒ 仍然 `llvm.trap`（那是生成器内部不一致，⛔ 不许静默）。
+// ★ 计数（D2）：`lift_tick(cpu, n)` 在**块边界**发一次静态条数、在**任何宿主调用之前**把挂账的
+//   先 flush 掉 ⇒ 观测点看到的 `insns` 精确；`rep` 按 1 条算（与解释器同一口径）。
+#include "gen/lift_gen_emit.h"
+#include "gen/aot_hook_ea.h"  // 脚本 VM 的 3 个派发点（注入 `@lift_instr_hook` 的唯一判据）
+#include "gen/lift_iat.h"     // `absoluteSlotEa`（"纯绝对地址"的唯一判据；B2′ 与 IatModel 共用）
+
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <initializer_list>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "core/op_class.h"  // opIsControl / opIsX87（与解释器同一份判据）
+#include "runtime/guest_atomic.h"  // C2 原子闸的**唯一判据**（`guestAtomicKindOf` / `guestAtomicGate`）
+#include "runtime/lift_abi.h"  // kLiftHalt（停机哨兵）/ kLiftStopAtomic（原子闸的停机 kind）
+#include "runtime/x87_layout.h"  // ★ 检查点 2：x87 状态在 %cpu 里的**生成代码契约**（唯一一份常量）
+
+namespace lift {
+namespace aot {
+namespace {
+
+// ★ 2026-11-15：x87 / SSE / 段基址在 `%cpu` 里的偏移契约（唯一一份：`runtime/x87_layout.h`）。
+//   提到 TU 顶部：`eaOf`（fs:/gs:）与 MMX/SSE 的向量读写都要用，而它们的定义在 x87 那一段之前。
+namespace x87l = lift::x87layout;
+
+// EFLAGS 位（`regs.h` 的同一组常量；这里只用于生成常量掩码）
+constexpr std::uint32_t kCf = 0x00000001u;
+constexpr std::uint32_t kPf = 0x00000004u;
+constexpr std::uint32_t kAf = 0x00000010u;
+constexpr std::uint32_t kZf = 0x00000040u;
+constexpr std::uint32_t kSf = 0x00000080u;
+constexpr std::uint32_t kDf = 0x00000400u;
+constexpr std::uint32_t kOf = 0x00000800u;
+
+// 与 golden 同一张"比较集合"（`kDiffFlags` = 0x8D5）：CF|PF|AF|ZF|SF|OF。
+constexpr std::uint32_t kSixFlags = kCf | kPf | kAf | kZf | kSf | kOf;
+static_assert(kSixFlags == 0x8D5u, "六位比较集合必须与 tests 的 kDiffFlags 一致");
+
+// =====================================================================================
+// S3-a：flags 的**表示**（六位 i1 槽 + base 字）
+// =====================================================================================
+// ★ 设计真源 = `.tmp/aot/s3design/plan.md` §1.1 / §1.6(c) / §3.1；语义真源照旧是**解释器**
+//   （`exec.cpp` / `exec_integer.cpp`），⛔ 不是 Intel 手册（SDM 说"未定义"的那些位，
+//   解释器都写成了确定值 —— `div/idiv` 一位不写、逻辑运算 AF=0、`mul size==1` 写 ZF/SF）。
+//
+// 表示：
+//   · **base 字** = `reg_cache_[8]`（`%st+32` 的块内缓存）。它承载六位之外的**一切**
+//     （DF / IF / bit1 / bit3 / bit5 / …），是那些位**唯一**的真源；⛔ 不许在别处另存一份 flags 字。
+//   · **六个 i1 槽**（位序 = EFLAGS 位位置）各有一个三态：
+//       `FromBase` = 该位的当前值就在 base 里（读它 ⇒ 一次 `and`+`icmp`）；
+//       `Value`    = 该位有一个还没并进 base 的 i1 SSA 值；`Poison` = 写过但**是死的**。
+//   · **唯一出口** = `materialize(mask)`：把 mask 里有 `Value` 的位并进 base 字（结构性 overlay），
+//     mask 之外的位一律**原样来自 base**。
+//   ⛔ 物化里**不许**强置 bit1=1 / 清 bit3,5,15：解释器从不规范化（`x86.h:330-344` 是逐位读-改-写、
+//      `popfd` 只 `or 0x200`），把 bit1 强置成 1 就与解释器**逐位不同**（`popfd` 能把它清成 0）。
+enum FlagBit : std::uint8_t { kBitCf = 0, kBitPf = 1, kBitAf = 2, kBitZf = 3, kBitSf = 4, kBitOf = 5 };
+constexpr std::uint8_t kAllBits = 0x3Fu;
+// 位序与 `kCf..kOf` 一一对应（plan §1.1 的 static_assert 逐字落地）。
+constexpr std::uint32_t kBitWeight[6] = {kCf, kPf, kAf, kZf, kSf, kOf};
+static_assert((kBitWeight[0] | kBitWeight[1] | kBitWeight[2] | kBitWeight[3] | kBitWeight[4] |
+               kBitWeight[5]) == 0x8D5u,
+              "六位集合必须与 tests 的 kDiffFlags 一致");
+
+// §1.3 条件 → 需要的位（**唯一一份**；三个消费者共用：惰性读、融合判据、物化掩码）。
+// ⛔ 不许在第二个地方再写一遍条件语义（少算一位就是静默错）。
+std::uint8_t condBits(Cond cc) {
+    switch (cc) {
+        case Cond::O: return 1u << kBitOf;
+        case Cond::NO: return 1u << kBitOf;
+        case Cond::B: return 1u << kBitCf;
+        case Cond::AE: return 1u << kBitCf;
+        case Cond::E: return 1u << kBitZf;
+        case Cond::NE: return 1u << kBitZf;
+        case Cond::BE: return (1u << kBitCf) | (1u << kBitZf);
+        case Cond::A: return (1u << kBitCf) | (1u << kBitZf);
+        case Cond::S: return 1u << kBitSf;
+        case Cond::NS: return 1u << kBitSf;
+        case Cond::P: return 1u << kBitPf;
+        case Cond::NP: return 1u << kBitPf;
+        case Cond::L: return (1u << kBitSf) | (1u << kBitOf);
+        case Cond::GE: return (1u << kBitSf) | (1u << kBitOf);
+        case Cond::LE: return (1u << kBitZf) | (1u << kBitSf) | (1u << kBitOf);
+        case Cond::G: return (1u << kBitZf) | (1u << kBitSf) | (1u << kBitOf);
+        default: return 0;
+    }
+}
+
+// =====================================================================================
+// S3-c：§1.2 的逐位 R/W 表 + 屏障判定 + 块图上的 flags 活性（plan §1.4 / §1.6）
+// =====================================================================================
+// ★ 判据唯一性（plan §1.2 末尾那条星号）：`flagsRW()` 与"这条指令能不能 inline"必须**同一份**判据。
+//   ⇒ 本 TU 里只有一份：`unsupportedReasonOf`（能不能 inline）+ `flagsWriteMaskOf`（inline 的 W 表）+
+//   `flagsWriteMaskOf`（inline 的 W 表）+ `flagsRWOf`（R/W/屏障）—— 2026-12-04 起不再有
+//   `lift_one` 站点，也就没有按 op 分类的屏障 R/W（那条表随原语一起删除）。
+//   `flagsRWOf`（把两条路并成 R/W/屏障）。`FnEmit::unsupportedReason` / `FnEmit::flagsWriteMask` 都转发到这里，
+//   ⛔ 不许在第二个地方再写一遍表（少算一位 = 静默错，多算一位 = 白算）。
+// ★ 活性单位 = **块首 EA**（plan §1.5 坑③）：重叠块只来自"两个根互相重叠"⇒ 同一段字节会有
+//   两个块、两份独立的 need_in/need_out。⛔ 不按字节区间/区域索引。
+// ★ `escape`（plan §1.4 的表）：`ret` · 间接 `jmp/call` · 边目标 ∉ 任何块（自动覆盖 shim 桩 EA /
+//   三个合成 EA / dropped 派生 leader / unbuildable 入口）⇒ `need_out = kAllBits`。
+//   `hlt/int3/int` **不是**额外 escape：它们走 `emitStop`（`@lift_stop` + `ret kLiftHalt`）；
+//   原子 RMW 的 C2 闸是 `need_out` 之外的**块中途停机**（见观察面表）。
+
+// 这条指令能不能 inline。**唯一一份**。
+// ★ 2026-12-04（REQ-01M90KQJEGZ32MG7AAQG0BEDW3 的 A 部分）：本函数**不再**为任何形态返回
+//   "退回单指令宿主原语"的通道 —— 非 nullptr = **生成期硬失败**（`FnEmit::emitInsn` 入口
+//   `fail()` ⇒ `lift-gen` exit 1）。当前语料里只有 guest 原子 RMW 曾走那条路，它们已经改成
+//   inline 发射 + C2 闸（`emitAtomicGate` → `@lift_stop(..., kLiftStopAtomic)`）。
+//   ⛔ 不要给某个形态重新加"deopt 到解释器"的分支：AOT 臂的执行来源只有 IR + shim（AGENTS §12.8）。
+const char* unsupportedReasonOf(const Insn& in) {
+    // ★ 2026-11-15（本轮：`lift_one` 调用点 → 0）：`Op::Other` 与 `Invalid` **不走**
+    //   `lift_one` —— 解释器对它们**恒**走"响亮停"（`exec.cpp:209-210` 的 `unimplemented`），
+    //   所以发射器只表达同一条停机面（`emitStop` → `@lift_stop`），不解释执行任何指令。
+    if (in.op == Op::Invalid) return nullptr;
+    if (in.op == Op::Other) return nullptr;
+    // ★ 检查点 2（D49）：x87 **不再整族走 `lift_one`** —— 逐个 op 判定，覆盖表见下。
+    if (opIsX87(in.op)) {
+        switch (in.op) {
+            // ---- 仍走 lift_one：只有"环境 / 状态保存区"与 80 位内存格式这两类 ----
+            // 理由（逐条）：它们操作的是 **28 字节环境区 / 108 字节保存区 / 10 字节内存格式**，
+            // 不属于"寄存器栈 + 算术"；本语料 0 站点（300 帧直方图里没有它们），内联它们的
+            // IR 体积与风险都不划算。⛔ 不是"整族图省事"：其余 60 余条 x87 op 全部内联。
+            case Op::Fldenv:
+            case Op::Fnstenv:
+            case Op::Fnsave:
+            case Op::Frstor:
+                // ★ 2026-11-15（本轮）：**已内联**（`emitX87SaveEnv` / `emitX87RestoreEnv`）。
+                break;
+            case Op::Fld:
+            case Op::Fst:
+            case Op::Fstp:
+                // ★ 2026-11-15（本轮）：10 字节扩展精度**已内联**（`m80ToDouble` / `doubleToM80`）。
+                break;
+            case Op::Fild:
+            case Op::Fist:
+            case Op::Fistp:
+            case Op::Fisttp:
+                if (in.op0().kind == OpKind::Mem && in.op0().mem.size != 2 &&
+                    in.op0().mem.size != 4 && in.op0().mem.size != 8)
+                    return "x87 整数内存操作数的宽度不是 16/32/64 ⇒ lift_one";
+                break;
+            default: break;
+        }
+        return nullptr;  // 其余 x87：内联发射（超越函数族走 `@lift_x87_sem` helper）
+    }
+    if (in.op == Op::Packed) {
+        // ★ 2026-11-15（本轮：`lift_one` → 0）：MMX / SSE 整数打包**全部内联**。
+        //   语义真源 = `exec_fpu.cpp:470-920`（`execPacked` + `pkLoad/pkStore/pkShift/pkBinary`）。
+        //   本语料的形态（movd/movq/pand/psrlw/…）都在 `emitPacked` 的覆盖里；若出现覆盖外的
+        //   形态 ⇒ `emitPacked` **生成期硬错**（⛔ 不许悄悄退回 lift_one）。
+        return nullptr;
+    }
+    if (in.op == Op::Sse) {
+        // ★ 同上：`execSse`（`exec_fpu.cpp:1020-1259`）。本语料只有 movdqa / movsd 两种子语义。
+        return nullptr;
+    }
+    if (in.op == Op::Div || in.op == Op::Idiv) return nullptr;  // 内联（#DE 走 `lift_stop`）
+    if (in.op == Op::Hlt) return nullptr;                       // 停机面 → `lift_stop`
+    if (in.op == Op::Int3 || in.op == Op::Int) return nullptr;  // 停机面 → `lift_stop`
+    if (in.op == Op::Other) return nullptr;                     // 解释器也**恒**停 ⇒ `lift_stop`
+    if (in.op == Op::Movs || in.op == Op::Stos || in.op == Op::Lods || in.op == Op::Scas ||
+        in.op == Op::Cmps) {
+        // ★ 2026-11-15：`movs`/`stos`/`scas`/`cmps` 发**真实 IR 循环**（`emitString`）。
+        //   `lods` 本语料 0 站点（`.ll` 按 op 的静态站点里没有它）⇒ 保留 `lift_one` 路径。
+        if (in.op == Op::Lods) return "串操作：lods 本语料 0 站点（保留 lift_one 路径）";
+        return nullptr;
+    }
+    if (in.op == Op::Rcl) return "Rcl（要读旧 CF；本语料 0 站点）⇒ lift_one";
+    if (in.op == Op::Rcr) return nullptr;  // 内联（`doShift` 的 rcr 分支逐行照抄）
+    if (in.op == Op::Rol || in.op == Op::Ror) return nullptr;  // 立即数 + 寄存器计数都已内联
+    if (in.op == Op::Shld || in.op == Op::Shrd) return nullptr;  // `doShxd` 逐行照抄
+    if (in.op == Op::Imul) return nullptr;                        // `doImul` 逐行照抄
+    if (in.op == Op::Cmpxchg) return nullptr;                     // `exec_integer.cpp:414-427`
+    if (in.op == Op::Cpuid) return nullptr;                       // 虚构 CPU 常量表（同一份）
+    // ★ 2026-11-15：`shl/shr/sar` 的寄存器计数（CL）与内存目的操作数都已内联。
+    if (in.op == Op::Shl || in.op == Op::Shr || in.op == Op::Sar) {
+        if (in.op1().kind != OpKind::Imm && in.op1().kind != OpKind::Reg)
+            return "移位计数的操作数既不是立即数也不是寄存器 ⇒ lift_one";
+    }
+    if (in.op == Op::Setcc && in.op0().kind == OpKind::Mem) return nullptr;  // 条件写内存已内联
+    if (in.op == Op::Lea && in.op1().kind != OpKind::Mem) return "Lea 的第二操作数不是内存";
+    for (int i = 0; i < 3; ++i) {
+        const Operand& op = in.ops[i];
+        if (op.kind == OpKind::Xmm) return "XMM 操作数（只有 Packed/Sse 两族内联）";
+        // ★ P2（D10）：段寄存器 / x87 寄存器操作数。`LiftRegs` 里没有 `seg[]` / `st[]`
+        //   ⇒ 生成器的 `readRegValue` 会把它**静默读成 0**、`writeRegValue` 会**静默丢写**
+        //   （解释器 `x86.cpp:31/55` 是真读真写）。⛔ 不给它编语义：让它走 `lift_one`，
+        //   由解释器读/写真的 `cpu.seg[]` / `cpu.fpu`。
+        if (op.kind == OpKind::Reg) {
+            const RegClass cls = regSpec(op.reg).cls;
+            // ★ 2026-11-15：段寄存器操作数**已内联**（`cpu.seg[]` 在 `%cpu` 里，偏移见
+            //   `runtime/x87_layout.h` 的 kSeg；读/写在 `readRegValue` / `writeRegValue`，
+            //   与 `x86.cpp:31` / `:55` 逐位相同）。
+            if (cls == RegClass::X87) return "x87 寄存器操作数（LiftRegs 没有 st[]）⇒ lift_one";
+        }
+        if (op.kind == OpKind::Mem) {
+            // ★ 2026-11-15：`fs:` / `gs:` **已内联**（`eaOf` 读 `%cpu` 的 fs_base / gs_base，
+            //   与 `x86.cpp:68-75` 的 `X86::eaOf` 同一条加法）。
+            if (op.mem.size != 1 && op.mem.size != 2 && op.mem.size != 4)
+                return "64/80/128 位内存操作数（只有 Packed/Sse 会用，见各自的发射器）";
+        }
+    }
+    return nullptr;
+}
+
+// =====================================================================================
+// GPR 活性 / 回填过滤（`--gpr-live-flush` / `--gpr-live-stats`）
+// =====================================================================================
+// ★ 一条指令对 8 个 GPR 的**保守**读 / 写分类（⛔ 只服务"目标块的块入口值是否还活着"，
+//   不参与任何发射语义）：
+//   · `read`  = 这条指令**可能**读该槽的旧值 —— 含 8/16 位 partial 写（它必须保留其余位）；
+//   · `write` = 这条指令**确定**把整个 32 位寄存器覆写成与原值无关的值。
+//   ⛔ 不确定 ⇒ `read = 0xFF` / `write = 0`：漏算读会让 kill 偏大，而 kill 偏大 = **静默少写
+//     `%st`**（目标块读到上上个块的值）；多算读只少省几条 store（可测的收益损失，不是语义错）。
+// ★ Phase 0.5（REQ-01M8SA66SSZ2CJN5Y695D89ZCE）：`write` 同时是 region B 的 `def`（"确定产出
+//   了一个新值"）⇒ **只**把"无条件 32 位整写、无 partial、无保留位"的指令族放进来
+//   （push/pop 的 ESP、ALU/移位目的、mul/imul 的隐式与目的、cwde/bswap/bts 族/xchg/xadd/
+//   cpuid/leave/popad）。**不加**：条件写（cmovcc/setcc/cmpxchg/bsf/bsr）、8/16 位 partial
+//   （cbw/cwd、mul r/m16、lahf、fnstsw ax）、`#DE` 中途停机（div/idiv）、以及"写完之后又被
+//   `invalidateRegs()` 清掉缓存"（串操作）——理由逐条写在各自的 `case`。
+// ★ 宿主调用（`lift_one` / `lift_dyn` / `lift_cc_*` / shim / `lift_rep_bulk` / `lift_x87_sem` /
+//   `lift_stop`）会把 `%st` 整份交给宿主 ⇒ 一律"读全部"（见 `gprRWOf` 的三个入口）。
+struct GprRW {
+    std::uint8_t read = 0;
+    std::uint8_t write = 0;
+};
+
+void gprReadReg(GprRW* rw, lift::Reg reg) {
+    const lift::RegSpec spec = lift::regSpec(reg);
+    if (spec.cls == lift::RegClass::Gpr8 || spec.cls == lift::RegClass::Gpr16 ||
+        spec.cls == lift::RegClass::Gpr32)
+        rw->read = static_cast<std::uint8_t>(rw->read | (1u << spec.index));
+}
+
+void gprReadMem(GprRW* rw, const lift::MemOperand& m) {
+    if (m.base != lift::Reg::None) gprReadReg(rw, m.base);
+    if (m.index != lift::Reg::None) gprReadReg(rw, m.index);
+}
+
+void gprReadOperand(GprRW* rw, const lift::Operand& op) {
+    if (op.kind == OpKind::Reg) gprReadReg(rw, op.reg);
+    else if (op.kind == OpKind::Mem) gprReadMem(rw, op.mem);
+}
+
+// 目的操作数：32 位寄存器整写 ⇒ `write`；8/16 位 partial 写 ⇒ `read`（旧值必须保留）；
+// 内存目的 ⇒ 只读地址计算用的 base/index。段 / x87 / XMM 不影响 GPR。
+void gprWriteDest(GprRW* rw, const lift::Operand& op) {
+    if (op.kind == OpKind::Mem) {
+        gprReadMem(rw, op.mem);
+        return;
+    }
+    if (op.kind != OpKind::Reg) return;
+    const lift::RegSpec spec = lift::regSpec(op.reg);
+    if (spec.cls == lift::RegClass::Gpr32) {
+        // 16 位前缀在解码器里已经把 Reg 归一成 AX/…；这里再核一次操作数宽度（防御未来变化）。
+        if (op.size == 0 || op.size == 4)
+            rw->write = static_cast<std::uint8_t>(rw->write | (1u << spec.index));
+        else
+            rw->read = static_cast<std::uint8_t>(rw->read | (1u << spec.index));
+    } else if (spec.cls == lift::RegClass::Gpr8 || spec.cls == lift::RegClass::Gpr16) {
+        rw->read = static_cast<std::uint8_t>(rw->read | (1u << spec.index));
+    }
+}
+
+// 操作数宽度：`Operand::size == 0` = 解码器没填（缺省 32 位）。只服务下面"这条路是不是 32 位整写"。
+unsigned gprOperandSize(const Operand& op) { return op.size == 0 ? 4u : op.size; }
+unsigned gprBitsOf(unsigned size) { return size == 1 ? 8u : (size == 2 ? 16u : 32u); }
+
+// x87 的"宿主 helper"族（`emitX87HelperCall`）：调用前 `syncBeforeHostCall()` 把整个 `%st` 交出去
+// ⇒ 与 `lift_one` 同一个口径（读全部）。判据 = `emitX87` 的 helper 分支（唯一一份）。
+bool gprX87HelperOp(Op op) {
+    switch (op) {
+        case Op::Fsin:
+        case Op::Fcos:
+        case Op::Fsincos:
+        case Op::Fptan:
+        case Op::Fpatan:
+        case Op::Fyl2x:
+        case Op::Fyl2xp1:
+        case Op::F2xm1:
+        case Op::Fscale:
+        case Op::Fprem:
+        case Op::Fprem1:
+        case Op::Fxtract:
+        case Op::Fxam: return true;
+        default: return false;
+    }
+}
+
+GprRW gprRWOf(const Insn& in) {
+    GprRW rw;
+    constexpr std::uint8_t kAllGpr = 0xFFu;
+    // `lift_one` 站点 = 宿主调用：解释器整份回读 / 读 GPR ⇒ 读全部、不算任何写。
+    if (unsupportedReasonOf(in) != nullptr) {
+        rw.read = kAllGpr;
+        return rw;
+    }
+    if (gprX87HelperOp(in.op)) {
+        rw.read = kAllGpr;
+        return rw;
+    }
+    switch (in.op) {
+        // ---- 纯写目的（kill 的主要来源）----
+        case Op::Mov:
+        case Op::Movzx:
+        case Op::Movsx:
+        case Op::Lea:
+            gprReadOperand(&rw, in.op1());
+            gprWriteDest(&rw, in.op0());
+            return rw;
+        case Op::Pop:
+            rw.read = static_cast<std::uint8_t>(rw.read | (1u << lift::kEsp));
+            gprWriteDest(&rw, in.op0());
+            // `popValue` 的 `storeReg(4, esp+4)` ⇒ ESP 整写（无 partial / 无保留位）。
+            rw.write = static_cast<std::uint8_t>(rw.write | (1u << lift::kEsp));
+            return rw;
+        // ---- 读 / 读-改-写 / 条件写：旧值一定被读 ⇒ 绝不进 kill ----
+        case Op::Push:
+            rw.read = static_cast<std::uint8_t>(rw.read | (1u << lift::kEsp));
+            gprReadOperand(&rw, in.op0());
+            // `pushValue` 的 `storeReg(4, esp−4)` ⇒ ESP 整写（发射器不读 `operand16` ⇒ IR 恒 esp−4）。
+            rw.write = static_cast<std::uint8_t>(rw.write | (1u << lift::kEsp));
+            return rw;
+        case Op::Pushad:
+            // 8 次 `pushValue` ⇒ 只有 ESP 被写；8 个 GPR 都被读（保守 read=ALL 不动）。
+            rw.read = kAllGpr;
+            rw.write = static_cast<std::uint8_t>(1u << lift::kEsp);
+            return rw;
+        case Op::Popad:
+            // 8 次 `popValue`（ESP 加 8 次）+ `storeReg(i)`（i≠4）⇒ 8 个 GPR 全部整写。
+            rw.read = kAllGpr;
+            rw.write = kAllGpr;
+            return rw;
+        case Op::Pushfd:
+        case Op::Popfd:
+            // 两者都过 `pushValue`/`popValue` ⇒ ESP 整写（flags 不在这张位图里）。
+            rw.read = static_cast<std::uint8_t>(rw.read | (1u << lift::kEsp));
+            rw.write = static_cast<std::uint8_t>(rw.write | (1u << lift::kEsp));
+            return rw;
+        case Op::Xchg:
+        case Op::Xadd:
+            gprReadOperand(&rw, in.op0());
+            gprReadOperand(&rw, in.op1());
+            // 两个操作数都整写：`xchg` 交换；`xadd` 的 op0 = op0+op1、op1 = 旧 op0
+            // （`emitInsn` 的 `Xchg`/`Xadd`：两次 `writeDest`）⇒ 32 位时都是 def。
+            gprWriteDest(&rw, in.op0());
+            gprWriteDest(&rw, in.op1());
+            return rw;
+        case Op::Cmpxchg:
+            rw.read = static_cast<std::uint8_t>(rw.read | (1u << lift::kEax));
+            gprReadOperand(&rw, in.op0());
+            gprReadOperand(&rw, in.op1());
+            return rw;
+        case Op::Add:
+        case Op::Or:
+        case Op::And:
+        case Op::Sub:
+        case Op::Xor:
+        case Op::Adc:
+        case Op::Sbb:
+        case Op::Inc:
+        case Op::Dec:
+        case Op::Neg:
+        case Op::Not:
+            gprReadOperand(&rw, in.op0());
+            gprReadOperand(&rw, in.op1());
+            // `emitAlu` / `emitIncDec` / `Neg` / `Not` 都无条件 `writeDest(op0)`：
+            // 32 位目的 = 整写（RMW 也整写；partial 写由 `gprWriteDest` 记成 read）。
+            gprWriteDest(&rw, in.op0());
+            return rw;
+        case Op::Cmp:
+        case Op::Test:
+            // 只写 flags（`emitAlu` 的 Cmp/Test 分支没有 `writeDest`）⇒ 目的寄存器一个字节都不写。
+            gprReadOperand(&rw, in.op0());
+            gprReadOperand(&rw, in.op1());
+            return rw;
+        case Op::Shl:
+        case Op::Shr:
+        case Op::Sar:
+        case Op::Rol:
+        case Op::Ror:
+        case Op::Rcl:
+        case Op::Rcr:
+        case Op::Shld:
+        case Op::Shrd: {
+            gprReadOperand(&rw, in.op0());
+            gprReadOperand(&rw, in.op1());
+            gprReadOperand(&rw, in.op2());
+            // 目的整写的**唯一**例外是立即数计数 0（`emitShift` 的 `c==0 ⇒ return`；`shld/shrd`
+            // 还有 `c >= 位宽`，见 `emitShldShrd`）——那时发一条语句都不发，旧值穿过 ⇒ 不给 def。
+            // 寄存器计数（CL）走 `select(c_nz, 新, 旧)`，运行期无条件写 ⇒ 给 def。
+            bool writes_dest = true;
+            if (in.op1().kind == OpKind::Imm) {
+                const unsigned c = static_cast<unsigned>(in.op1().imm) & 0x1Fu;
+                if (in.op == Op::Shld || in.op == Op::Shrd) {
+                    // `emitShldShrd`：`c == 0 || c >= 位宽 ⇒ return`（两侧都不写）。
+                    writes_dest = (c != 0 && c < gprBitsOf(gprOperandSize(in.op0())));
+                } else {
+                    // `emitShift`：只有 `c == 0` 早退；`c >= 位宽` 仍然写（结果 0 / 符号位）。
+                    writes_dest = (c != 0);
+                }
+            }
+            if (writes_dest) gprWriteDest(&rw, in.op0());
+            return rw;
+        }
+        // ---- 乘除 / 符号扩展：隐式 eax/edx 一律算读（保守；`div` 的写**不**加，见下）----
+        case Op::Mul:
+        case Op::Imul: {
+            rw.read = static_cast<std::uint8_t>(rw.read | (1u << lift::kEax) | (1u << lift::kEdx));
+            gprReadOperand(&rw, in.op0());
+            gprReadOperand(&rw, in.op1());
+            gprReadOperand(&rw, in.op2());
+            if (in.op == Op::Imul && in.op1().kind != OpKind::None) {
+                // 2 / 3 操作数 `imul`：`writeDest(op0)`（不碰 EDX）⇒ 32 位目的整写。
+                gprWriteDest(&rw, in.op0());
+            } else if (gprOperandSize(in.op0()) == 4) {
+                // 1 操作数 `mul/imul r/m32`：`storeReg(0/2)` ⇒ EAX+EDX 整写。
+                // ⚠ 16/8 位形态是 `writeRegValue(AX/DX/AL/AH)` = **partial** ⇒ 只算 read（不动）。
+                rw.write =
+                    static_cast<std::uint8_t>(rw.write | (1u << lift::kEax) | (1u << lift::kEdx));
+            }
+            return rw;
+        }
+        case Op::Div:
+        case Op::Idiv:
+            // ★ `div/idiv` 是 inline 的，但它的 `#DE` 停在**块中间**发 `ret i32 kLiftHalt`
+            //   （块出口 flush **之前**，见 `emitDivIdiv`）⇒ 本块还没写过的槽会以"未 flush 的旧值"
+            //   到达那个出口。§2.4 的 IR 检查把 `ret` 当观察点 ⇒ 这里必须"读全部"，否则
+            //   `use ∪ (live_out \ def)` 会用**div 之后**的写把入口值错误地判死。
+            // ★ Phase 0.5：**不加 def** —— 成功路径的 `storeReg(0/2)` 是整写，但三条 `#DE`
+            //   出口（除零 / idiv 溢出 / 商溢出）一条都不写 EAX/EDX，而 `gprSiteOf` 没把 div
+            //   标成 host/stop（`obs_all` 不存在）⇒ 前驱的 store 仍要保留（`待核`）。
+            rw.read = kAllGpr;
+            return rw;
+        case Op::Cdq:
+            // `cdq` 读 eax、**整写** edx（无 partial）⇒ 唯一可 kill 的隐式整写（§7-5）。
+            rw.read = static_cast<std::uint8_t>(rw.read | (1u << lift::kEax));
+            rw.write = static_cast<std::uint8_t>(rw.write | (1u << lift::kEdx));
+            return rw;
+        case Op::Cwd:
+            // 写 DX（16 位 partial）⇒ 读 eax / edx。
+            rw.read = static_cast<std::uint8_t>(rw.read | (1u << lift::kEax) | (1u << lift::kEdx));
+            return rw;
+        case Op::Cwde:
+            // `cwde`：AX 符号扩展到 EAX ⇒ `storeReg(0, …)` 整写 EAX。
+            rw.read = static_cast<std::uint8_t>(rw.read | (1u << lift::kEax));
+            rw.write = static_cast<std::uint8_t>(rw.write | (1u << lift::kEax));
+            return rw;
+        case Op::Cbw:
+            // `cbw`：AL 符号扩展到 AX ⇒ `writeRegValue(AX)` = 16 位 **partial**（高 16 位保留）。
+            rw.read = static_cast<std::uint8_t>(rw.read | (1u << lift::kEax));
+            return rw;
+        case Op::Bswap:
+            // `bswap r32`：`writeRegValue(op0)` 整写（无 16 位形态；partial 由 `gprWriteDest` 兜住）。
+            gprReadOperand(&rw, in.op0());
+            gprWriteDest(&rw, in.op0());
+            return rw;
+        case Op::Bt:
+        case Op::Bts:
+        case Op::Btr:
+        case Op::Btc:
+            gprReadOperand(&rw, in.op0());
+            gprReadOperand(&rw, in.op1());
+            // `emitBitTest`：`bt` 只写 CF；`bts/btr/btc` 的**寄存器形** `writeDest(op0)` 整写
+            // （内存形只写内存，`gprWriteDest` 只算地址读）。
+            if (in.op != Op::Bt) gprWriteDest(&rw, in.op0());
+            return rw;
+        case Op::Bsf:
+        case Op::Bsr:
+            gprReadOperand(&rw, in.op0());
+            gprReadOperand(&rw, in.op1());
+            return rw;
+        case Op::Setcc:
+        case Op::Cmovcc:
+            gprReadOperand(&rw, in.op0());  // 条件写 / partial 写：旧值必须保留
+            gprReadOperand(&rw, in.op1());
+            return rw;
+        // ---- 控制流：call 会把当前 GPR 全暴露给被调方；jmp/jcc 只读目标操作数 ----
+        case Op::Call:
+            rw.read = kAllGpr;
+            return rw;
+        case Op::Jmp:
+        case Op::Jcc:
+            gprReadOperand(&rw, in.op0());
+            return rw;
+        case Op::Ret:
+            rw.read = static_cast<std::uint8_t>(rw.read | (1u << lift::kEsp));
+            return rw;
+        case Op::Leave:
+            // `leave`：`mov esp, ebp` + `pop ebp` ⇒ `storeReg(5, saved)` + `storeReg(4, ebp+4)`，
+            // 两个都是 32 位整写（无 partial）。
+            rw.read = static_cast<std::uint8_t>(rw.read | (1u << lift::kEsp) | (1u << lift::kEbp));
+            rw.write = static_cast<std::uint8_t>(rw.write | (1u << lift::kEsp) | (1u << lift::kEbp));
+            return rw;
+        case Op::Nop:
+        case Op::Pause:
+        case Op::Cld:
+        case Op::Std:
+            return rw;
+        case Op::Sahf:
+        case Op::Lahf:
+            rw.read = static_cast<std::uint8_t>(rw.read | (1u << lift::kEax));
+            return rw;
+        case Op::Cpuid:
+            // 读 leaf（eax）/ 子 leaf（ecx）；**四个输出全都整写**：`emitCpuid` 无条件
+            // `storeReg(0/3/1/2)`（每个 leaf 都写 0 或常量）⇒ EAX/EBX/ECX/EDX 都是 def。
+            rw.read = static_cast<std::uint8_t>(rw.read | (1u << lift::kEax) | (1u << lift::kEcx));
+            rw.write = static_cast<std::uint8_t>(rw.write | (1u << lift::kEax) | (1u << lift::kEbx) |
+                                                (1u << lift::kEcx) | (1u << lift::kEdx));
+            return rw;
+        // ---- 串操作：rep 可能一条都不执行 / 覆盖 esi/edi/ecx/eax ⇒ 读全部、**暂不算写** ----
+        // ★ Phase 0.5：`movs/stos/scas/cmps` 的 ECX/ESI/EDI 确实是无条件 32 位 `storeReg`，
+        //   **但**这些写发生在最后一次 `invalidateRegs()` **之前**（`rep movs/stos` 的合并点
+        //   `done` / `rep scas/cmps` 的 `exit` 之后缓存已清；非 rep 单元素路径也被 `gprSiteOf`
+        //   标成 invalidate）⇒ 加进 `write` 会同时进 `def` 与 `postdef`，而 `avail`/`postdef`
+        //   的语义是"**出口缓存里**有这个 SSA 名"——那一位是假的。按指令的位置模型表达不了
+        //   "先写、后被 kill"⇒ 本阶段**不加**（见 Phase 0.5 报告 §5 待核）。
+        case Op::Movs:
+        case Op::Stos:
+        case Op::Lods:
+        case Op::Scas:
+        case Op::Cmps:
+            rw.read = kAllGpr;
+            return rw;
+        case Op::Hlt:
+        case Op::Int3:
+        case Op::Int:
+        case Op::Other:
+        case Op::Invalid:
+            rw.read = kAllGpr;
+            return rw;
+        default:
+            break;
+    }
+    // x87 / Packed / Sse：寄存器操作数可能是 GPR（`movd` / `fnstsw ax` 等），内存操作数读 base/index。
+    //   ⇒ 逐操作数算读、不算写（这几族的 GPR 写很少，不值得冒险）。
+    for (int i = 0; i < 3; ++i) gprReadOperand(&rw, in.ops[i]);
+    if (opIsX87(in.op) || in.op == Op::Packed || in.op == Op::Sse) return rw;
+    // 一切没点名的 op ⇒ 读全部（"不确定就按全读"）。
+    rw.read = kAllGpr;
+    return rw;
+}
+
+// §1.2 的 W 表：**这条指令写哪些位**（0 = 不碰 flags；kAllBits = 整字覆写）。
+// ★ 只覆盖 **inline** 的 op（现在就是全部）：`unsupportedReasonOf()` 非空 = 生成期硬失败，
+//   ⛔ 不再有"不 inline 的一律 W=ALL"那条退路。
+std::uint8_t flagsWriteMaskOf(const Insn& in) {
+    // ★ 检查点 2（D49）：x87 的 W 表 —— 只有 `fcomi` 族碰 EFLAGS（写 ZF/PF/CF 并清 OF/SF/AF），
+    //   其余 x87 只动 x87 自己的状态字（那不是 EFLAGS）⇒ W = ∅。
+    //   ★ `fnstsw` 写的是 **GPR**（AX）或内存，不是 EFLAGS ⇒ 也是 ∅。
+    if (opIsX87(in.op)) {
+        switch (in.op) {
+            case Op::Fcomi:
+            case Op::Fcomip:
+            case Op::Fucomi:
+            case Op::Fucomip: return kAllBits;
+            default: return 0;
+        }
+    }
+    switch (in.op) {
+        // 第 1 行：一个 `setXxx` 都没有（`Not` / `Mov` / `Lea` / `Push` / `Pop` / …）
+        case Op::Nop:
+        case Op::Pause:
+        case Op::Mov:
+        case Op::Movzx:
+        case Op::Movsx:
+        case Op::Lea:
+        case Op::Xchg:
+        case Op::Push:
+        case Op::Pop:
+        case Op::Pushad:
+        case Op::Popad:
+        case Op::Cdq:
+        case Op::Cwd:
+        case Op::Cwde:
+        case Op::Cbw:
+        case Op::Bswap:
+        case Op::Leave:
+        case Op::Not:
+        // 第 2/6 行：`pushfd` 只**读**整字、`lahf` 只读五位 ⇒ 不是写者
+        case Op::Pushfd:
+        case Op::Lahf:
+        // 第 4 行：`cld/std` 只动 DF（六位一位都不改）★ 最容易写错的一行
+        case Op::Cld:
+        case Op::Std:
+        // 读者（第 18/19 行）
+        case Op::Jcc:
+        case Op::Setcc:
+        case Op::Cmovcc:
+        // 控制转移（第 20 行）
+        case Op::Call:
+        case Op::Ret:
+        case Op::Jmp:
+            return 0;
+        // ★ 2026-11-15（本轮：`lift_one` → 0）新增的 inline 族：
+        //   · `Div/Idiv`：`exec_integer.cpp:270-332` 的 `doDiv` 一位 flags 都不写；
+        //   · 串操作 `movs/stos`：`exec_string.cpp:236-254` 不碰 flags；
+        //   · `Cpuid`：`exec_integer.cpp:595-614` 只写 4 个 GPR；
+        //   · `Packed`：`exec_fpu.cpp:844-920` 全族不碰 EFLAGS（`emms` 只改 x87 tag）；
+        //   · `Sse` 的 movdqa/movsd：`exec_fpu.cpp:1026-1125` 不碰 flags；
+        //   · 停机类 `Hlt/Int3/Int/Other/Invalid`：停机面本身不写 flags
+        //     （`exec_control.cpp:62-72` / `exec.cpp:209-210`）—— 它们之后没有任何后继。
+        case Op::Div:
+        case Op::Idiv:
+        case Op::Movs:
+        case Op::Stos:
+        case Op::Cpuid:
+        case Op::Packed:
+        case Op::Hlt:
+        case Op::Int3:
+        case Op::Int:
+        case Op::Other:
+        case Op::Invalid:
+            return 0;
+        case Op::Sse:
+            // 只有 comiss/ucomiss 写 EFLAGS（`exec_fpu.cpp:1214-1254`：写 ZF/PF/CF + 清 OF/SF/AF）；
+            // 本语料的两个子语义（movdqa/movsd）一位都不写。
+            return (in.sse == SseOp::Comiss || in.sse == SseOp::Ucomiss) ? kAllBits : 0;
+        case Op::Scas:
+        case Op::Cmps:
+            // `exec_string.cpp:255-269` 的 setCmpFlags（= setSubFlags）⇒ 六位全写；
+            // `rep` 且计数为 0 时整条不执行 ⇒ 旧值穿过（由 `emitString` 的 select 门表达）。
+            return kAllBits;
+        case Op::Imul:
+            // `exec_integer.cpp:214-268` 的 doImul：只 setCf/setOf（1/2/3 操作数三种形态都一样）
+            return static_cast<std::uint8_t>((1u << kBitCf) | (1u << kBitOf));
+        case Op::Cmpxchg:
+            // `exec_integer.cpp:414-427`：setSubFlags（:420）⇒ 六位全写
+            return kAllBits;
+        case Op::Shld:
+        case Op::Shrd: {
+            // `exec_integer.cpp:157-183`：计数 0 或 ≥ 位宽 ⇒ 一位不写（:164）；
+            // 否则写 CF/OF/ZF/SF/PF（:176-180，⛔ 不写 AF）。立即数计数可在生成期定型。
+            const unsigned bits = (in.op0().size == 1 ? 8u : (in.op0().size == 2 ? 16u : 32u));
+            if (in.op1().kind == OpKind::Imm) {
+                const std::uint8_t c = static_cast<std::uint8_t>(
+                    static_cast<std::uint32_t>(in.op1().imm) & 0x1Fu);
+                if (c == 0 || c >= bits) return 0;
+            }
+            return static_cast<std::uint8_t>((1u << kBitCf) | (1u << kBitPf) | (1u << kBitZf) |
+                                             (1u << kBitSf) | (1u << kBitOf));
+        }
+        case Op::Rcr: {
+            // `exec_integer.cpp:131-142`：CF 无条件写（c≠0）；OF = (c==1) ? 新值 : 旧值 ⇒ 读-改-写。
+            if (in.op1().kind == OpKind::Imm) {
+                const std::uint8_t c = static_cast<std::uint8_t>(
+                    static_cast<std::uint32_t>(in.op1().imm) & 0x1Fu);
+                if (c == 0) return 0;
+                if (c != 1) return static_cast<std::uint8_t>(1u << kBitCf);
+            }
+            return static_cast<std::uint8_t>((1u << kBitCf) | (1u << kBitOf));
+        }
+        // 第 3 行：整字覆写
+        case Op::Popfd:
+        // 第 5 行：`sahf` 写五位 + bit1，OF 要读旧值
+        case Op::Sahf:
+        // 第 7 行：六位全写（逻辑运算连 AF 都写 0）
+        case Op::Add:
+        case Op::Adc:
+        case Op::Sub:
+        case Op::Sbb:
+        case Op::Cmp:
+        case Op::Test:
+        case Op::And:
+        case Op::Or:
+        case Op::Xor:
+        case Op::Neg:
+        case Op::Xadd:
+            return kAllBits;
+        // 第 9 行：`inc/dec` **不写 CF**（`exec_integer.cpp:502-508` 的 saved_cf）
+        case Op::Inc:
+        case Op::Dec:
+            return static_cast<std::uint8_t>(kAllBits & ~(1u << kBitCf));
+        // 第 10–13 行：移位。计数 0 ⇒ 一位都不改；`shr imm c>1` 的 OF 是读-改-写（不算 def）。
+        case Op::Shl:
+        case Op::Shr:
+        case Op::Sar: {
+            const bool imm = (in.op1().kind == OpKind::Imm);
+            if (imm) {
+                const std::uint8_t c = static_cast<std::uint8_t>(
+                    static_cast<std::uint32_t>(in.op1().imm) & 0x1Fu);
+                if (c == 0) return 0;
+                if (in.op == Op::Shr && c != 1)  // OF 保留（不写）
+                    return static_cast<std::uint8_t>((1u << kBitCf) | (1u << kBitPf) |
+                                                     (1u << kBitZf) | (1u << kBitSf));
+            }
+            // 寄存器计数（运行期）：OF 可能被写（c==1）⇒ 保守当写者
+            return static_cast<std::uint8_t>((1u << kBitCf) | (1u << kBitPf) | (1u << kBitZf) |
+                                             (1u << kBitSf) | (1u << kBitOf));
+        }
+        // 第 16 行：`rol/ror` 只写 CF/OF（AF 五个 op 都不写；ZF/SF/PF 只有 shl/shr/sar 写）
+        // ★ 2026-11-15：立即数计数可在生成期定型 —— `c==0` ⇒ 一位都不写（`:71` 的早退）；
+        //   `ror` 的 OF 是**读-改-写**（`:116`：只在 c==1 时替换）⇒ c!=1 时不进 W。
+        case Op::Rol:
+        case Op::Ror: {
+            if (in.op1().kind == OpKind::Imm) {
+                const std::uint8_t c = static_cast<std::uint8_t>(
+                    static_cast<std::uint32_t>(in.op1().imm) & 0x1Fu);
+                if (c == 0) return 0;
+                if (in.op == Op::Ror && c != 1) return static_cast<std::uint8_t>(1u << kBitCf);
+            }
+            return static_cast<std::uint8_t>((1u << kBitCf) | (1u << kBitOf));
+        }
+        // 第 14/15 行：`mul size==1` 写 ZF/SF（解释器显式写）；size 2/4 只写 CF/OF
+        case Op::Mul: {
+            const unsigned size = in.op0().size != 0 ? in.op0().size : 4u;
+            if (size == 1)
+                return static_cast<std::uint8_t>((1u << kBitCf) | (1u << kBitOf) |
+                                                 (1u << kBitZf) | (1u << kBitSf));
+            return static_cast<std::uint8_t>((1u << kBitCf) | (1u << kBitOf));
+        }
+        // 第 16/17 行
+        case Op::Bt:
+        case Op::Bts:
+        case Op::Btr:
+        case Op::Btc:
+            return 1u << kBitCf;
+        case Op::Bsf:
+        case Op::Bsr:
+            return 1u << kBitZf;
+        default:
+            // 屏障：2026-12-04 起没有 `lift_one` 站点 ⇒ 这里只剩"W 表漏了一行"的硬错语义。
+            // 剩下的 inline op 若走到这里，说明 W 表漏了一行 ⇒ 生成期硬错（⛔ 不默认"不碰"）。
+            return kAllBits;
+    }
+}
+
+// §1.2 的 R/W（+ 屏障 / 条件写）。三态与不变式见 plan §1.1 / §1.2a。
+struct FlagsRW {
+    std::uint8_t read = 0;   // 需要读的位（`barrier` 时 = 解释器**真读**的位，⛔ 不按活性收窄）
+    std::uint8_t write = 0;  // 会写的位
+    bool barrier = false;    // 走 `lift_one`（宿主调用；发射侧按位保留/重置槽，不再整字 reset）
+    // 写是运行期有条件的 ⇒ 旧值必须原样穿过：inline 写者把 read 收紧成 `write & live`，
+    // `lift_one` 站点则在宿主调用前把 `write & live` 的旧值物化（见 `backScanBlock` / `emitLiftOne`）。
+    bool conditional = false;
+};
+
+FlagsRW flagsRWOf(const Insn& in) {
+    FlagsRW rw;
+    rw.write = flagsWriteMaskOf(in);
+    switch (in.op) {
+        case Op::Pushfd: rw.read = kAllBits; break;                   // 整字读（push32(eflags)）
+        case Op::Sahf: rw.read = static_cast<std::uint8_t>(1u << kBitOf); break;  // 只有 OF 要旧值
+        case Op::Lahf:                                                // 读五位（不含 OF）
+            rw.read = static_cast<std::uint8_t>((1u << kBitCf) | (1u << kBitPf) |
+                                                (1u << kBitAf) | (1u << kBitZf) |
+                                                (1u << kBitSf));
+            break;
+        case Op::Adc:                                                 // CF 是输入（先读后写）
+        case Op::Sbb: rw.read = static_cast<std::uint8_t>(1u << kBitCf); break;
+        case Op::Jcc: {
+            // §2.4 情形 8：**退化 jcc**（target == fall）在 `emitJcc` 里一位都不读 ⇒ R = 0。
+            const bool degenerate = (genBranchTarget(in) == in.ea + in.length);
+            rw.read = degenerate ? 0 : condBits(in.cc);
+            break;
+        }
+        case Op::Setcc:
+        case Op::Cmovcc: rw.read = condBits(in.cc); break;
+        // ★ 检查点 2（D49）：x87 的 `fcmovcc` 族读 EFLAGS（`condHolds` 同一条判据，
+        //   `exec_fpu.cpp` 的 `fcmov()`）。⚠ 它们的条件在 `in.op` 里、`in.cc` 是 None ⇒
+        //   必须逐个 op 映射（⛔ 不能 `condBits(in.cc)`）。
+        case Op::Fcmovb:
+        case Op::Fcmovnb: rw.read = static_cast<std::uint8_t>(1u << kBitCf); break;
+        case Op::Fcmove:
+        case Op::Fcmovne: rw.read = static_cast<std::uint8_t>(1u << kBitZf); break;
+        case Op::Fcmovbe:
+        case Op::Fcmovnbe:
+            rw.read = static_cast<std::uint8_t>((1u << kBitCf) | (1u << kBitZf));
+            break;
+        case Op::Fcmovu:
+        case Op::Fcmovnu: rw.read = static_cast<std::uint8_t>(1u << kBitPf); break;
+        case Op::Shl:
+        case Op::Shr:
+        case Op::Sar:
+        case Op::Rol:
+        case Op::Ror:
+        case Op::Rcr:
+        case Op::Shld:
+        case Op::Shrd:
+            // 寄存器计数移位：整条指令的运行期条件写（计数 0 ⇒ 一位都不写）⇒ 旧值必须保留。
+            // `emitShiftReg` 用 `select(c_nz, 新值, 旧值)` 表达它 ⇒ 只有**活的位**才要读旧值。
+            if (in.op1().kind == OpKind::Reg) {
+                rw.read = rw.write;
+                rw.conditional = true;
+            }
+            break;
+        case Op::Scas:
+        case Op::Cmps:
+            // `rep` 前缀且 ECX==0 ⇒ 整条不执行、六位一位不动（`exec_string.cpp:279`）。
+            // 计数是运行期值 ⇒ 条件写；`emitString` 用 `select(executed, 新, 旧)` 表达。
+            rw.conditional = true;
+            break;
+        default: break;
+    }
+    // ★ 2026-11-15：`rcr` **读旧 CF**（它是输入，`exec_integer.cpp:131-142`）。立即数计数 0 ⇒
+    //   整条不执行（`:71` 的早退）⇒ 那一位不必读。
+    if (in.op == Op::Rcr) {
+        const bool skip = (in.op1().kind == OpKind::Imm &&
+                           (static_cast<std::uint32_t>(in.op1().imm) & 0x1Fu) == 0);
+        if (!skip) rw.read = static_cast<std::uint8_t>(rw.read | (1u << kBitCf));
+    }
+    return rw;
+}
+
+// §2.1 的可融合判据（**纯判据、不发 IR**；发射侧是 `directCond`，两处同一份条件语义）。
+bool fusableCond(Op op, Cond cc) {
+    if (op != Op::Cmp && op != Op::Test) return false;
+    const std::uint8_t need = condBits(cc);
+    if (need == 0) return false;
+    if ((need & (1u << kBitPf)) != 0) return false;  // PF 不是一条 icmp
+    if (op == Op::Cmp && (cc == Cond::O || cc == Cond::NO)) return false;  // cmp 的 OF 不可直读
+    return true;
+}
+
+// 一个块的 flags 活性（plan §1.6(a) 的 BlockFlags）。⛔ 不进头文件：只有本 TU 的两个消费者
+// （活性计算 / FnEmit）用它。
+struct BlockFlags {
+    std::uint8_t need_in = 0;
+    std::uint8_t need_out = 0;
+    bool escape = false;
+    std::vector<std::uint8_t> wr_mask;   // 与 insns 同长：这条写者该算哪些位
+    std::vector<std::uint8_t> mat_mask;  // 与 insns 同长：lift_one 调用前必须先物化的位（c2-lite）
+    std::vector<int> fuse_from;          // 与 insns 同长：-1 = 不融合；>=0 = 融合的生产者下标
+};
+
+struct BlockScan {
+    std::uint8_t live_in = 0;
+    std::vector<std::uint8_t> wr_mask;
+    // ★ c2-lite：`lift_one` 站点在宿主调用**之前**必须先并进 base 的位
+    //   = 解释器真读的位 ∪ 条件写可能原样穿过的活位。inline 站点恒 0（不用）。
+    std::vector<std::uint8_t> mat_mask;
+    std::vector<int> fuse_from;
+};
+
+// **一次后向扫描**同时产出 `wr_mask[]` / `mat_mask[]` / `fuse_from[]`（plan §1.4 + §2.1）。
+// ★ 融合候选先做一遍前向游标（它只依赖 W/op/cc，**与活性无关**），后向扫描再把它当成 R=0 的读者。
+BlockScan backScanBlock(const GenBlock& b, std::uint8_t need_out) {
+    const std::size_t n = b.insns.size();
+    BlockScan s;
+    s.wr_mask.assign(n, 0);
+    s.mat_mask.assign(n, 0);
+    s.fuse_from.assign(n, -1);
+    // ---- ① 融合候选（前向：最近一次写这些位的指令必须是 cmp/test 且可直读）----
+    int owner[6] = {-1, -1, -1, -1, -1, -1};
+    for (std::size_t i = 0; i < n; ++i) {
+        const Insn& in = b.insns[i];
+        const FlagsRW rw = flagsRWOf(in);
+        const bool reader = (in.op == Op::Jcc || in.op == Op::Setcc || in.op == Op::Cmovcc);
+        const bool degenerate = (in.op == Op::Jcc && genBranchTarget(in) == in.ea + in.length);
+        if (!rw.barrier && reader && !degenerate) {
+            const std::uint8_t need = condBits(in.cc);
+            int j = -1;
+            bool ok = (need != 0);
+            for (int bit = 0; ok && bit < 6; ++bit) {
+                if ((need & (1u << bit)) == 0) continue;
+                if (owner[bit] < 0) ok = false;
+                else if (j < 0) j = owner[bit];
+                else if (j != owner[bit]) ok = false;
+            }
+            if (ok && j >= 0 && fusableCond(b.insns[static_cast<std::size_t>(j)].op, in.cc))
+                s.fuse_from[i] = j;
+        }
+        for (int bit = 0; bit < 6; ++bit)
+            if ((rw.write & (1u << bit)) != 0) owner[bit] = static_cast<int>(i);
+    }
+    // ---- ② 后向扫描（live = 块尾的 need_out；R 在 W 之后并：RMW 先读后写）----
+    std::uint8_t live = need_out;
+    for (std::size_t i = n; i-- > 0;) {
+        const Insn& in = b.insns[i];
+        const FlagsRW rw = flagsRWOf(in);
+        std::uint8_t r = rw.read;
+        if (s.fuse_from[i] >= 0) r = 0;  // 融合读者**不**从 flags 槽读任何位（§2.5）
+        std::uint8_t keep = 0;
+        if (rw.barrier) {
+            // ★ c2-lite：`lift_one` 不是"整字屏障"了 —— `read` 是**解释器真读**的位（⛔ 不按活性
+            //   收紧：那些位可能决定非 flags 结果，例如 `setcc [mem]` 的条件、`rcr` 的 CF 输入）。
+            //   条件写（`cmps/scas` 的 rep 计数 0、`shld/shrd` 的计数 0）⇒ 写可能不发生，
+            //   于是**调用之后还活着**的那些 W 位必须原样穿过 ⇒ 它们的旧值要在调用前物化。
+            //   其余 W 位（无条件写）调用后一定被解释器覆盖，不必物化；~W 的活位留在槽里即可
+            //   （调用后只重置 W 位的槽，见 `emitLiftOne`）。
+            if (rw.conditional) keep = static_cast<std::uint8_t>(live & rw.write);
+            s.wr_mask[i] = static_cast<std::uint8_t>(r | keep);
+            s.mat_mask[i] = static_cast<std::uint8_t>(r | keep);
+        } else {
+            // 条件写的 inline 写者（`shl …, cl` 等）：只读"活着的旧值"（emitShiftReg 用它 select）。
+            if (rw.conditional) r = static_cast<std::uint8_t>(r & live);
+            s.wr_mask[i] = static_cast<std::uint8_t>(live & rw.write);
+        }
+        live = static_cast<std::uint8_t>((live & ~rw.write) | r | keep);
+    }
+    s.live_in = live;
+    return s;
+}
+
+// 块图上的 flags 活性（plan §1.4）：`needOut(B) = escape(B) ? ALL : ∪ needIn(succ)`、
+// `needIn(B) = backScan(B, needOut(B)).live_in`，迭代到不动点（单调增 ⇒ 必收敛）。
+bool computeFlagsLiveness(const std::vector<GenComponent>& comps,
+                          const std::set<std::uint32_t>& entries,
+                          std::map<std::uint32_t, BlockFlags>* out, GenEmitStats* stats,
+                          std::string* err) {
+    std::map<std::uint32_t, const GenBlock*> block_of;
+    std::map<std::uint32_t, const GenComponent*> comp_of;
+    for (const GenComponent& c : comps) {
+        for (const auto& kv : c.blocks) {
+            block_of[kv.first] = &kv.second;
+            comp_of[kv.first] = &c;
+        }
+    }
+    out->clear();
+    std::map<std::uint32_t, std::vector<std::uint32_t>> succs;
+    std::map<std::uint32_t, std::vector<std::uint32_t>> preds;
+    // ---- ① escape 分类 + 已解析的静态后继（唯一来源：`genBlockEdges` + 坑①的补边）----
+    for (const auto& kv : block_of) {
+        const std::uint32_t ea = kv.first;
+        const GenBlock& b = *kv.second;
+        const GenComponent& comp = *comp_of.at(ea);
+        BlockFlags f;
+        std::vector<std::uint32_t> ss;
+        bool esc = false;
+        auto resolve = [&](std::uint32_t t, bool dynamic) {
+            if (dynamic) {
+                esc = true;  // 间接 jmp/call：目标运行期才知道
+                ++stats->flags_escape_indirect;
+                return;
+            }
+            const bool local = comp.blocks.count(t) != 0;
+            const auto it = block_of.find(t);
+            // 跨分量的边：目标必须是**入口 EA**（trampoline 才派发得到）⇒ 用它的 need_in。
+            // 目标 ∉ 任何块（shim 桩 / 三个合成 EA / dropped 派生 leader / unbuildable 入口）
+            // 或"有块但不是入口"（派发不出去 = 既有缺陷面）⇒ escape，并逐条计数（⛔ 不静默）。
+            if (local || (it != block_of.end() && entries.count(t) != 0)) {
+                ss.push_back(t);
+                return;
+            }
+            esc = true;
+            ++stats->flags_escape_no_block;
+            ++stats->flags_edge_no_block;
+        };
+        if (!b.insns.empty()) {
+            const Insn& last = b.insns.back();
+            if (b.terminated && last.op == Op::Ret) {
+                // `ret`：目标运行期才知道（保守版 = plan §1.4 的默认实现；S3-d 才收紧）。
+                esc = true;
+                ++stats->flags_escape_ret;
+            } else {
+                // ★ 坑①：`call` 有**两条** flags 后继 —— `genBlockEdges` 只给 resume（因为分区把
+                //   call-resume 当软根）⇒ 被调方在这里自己补。⛔ 不改 `genBlockEdges`（分区依赖它）。
+                //   ★ 补边时必须**自己**判"目标能不能静态知道"：`genBlockEdges` 对 `call` 只发 resume，
+                //     **不发** `dynamic` 边（`dynamic` 只来自 `jmp reg/mem` 与 `ret`）⇒ `call reg/mem`
+                //     若照抄"没有 dynamic 边"就会漏掉 escape（被调方的 need_in 未知 ⇒ 必须 ALL）。
+                if (b.terminated && last.op == Op::Call) {
+                    if (last.op0().kind == OpKind::Imm) resolve(genBranchTarget(last), /*dynamic=*/false);
+                    else resolve(0, /*dynamic=*/true);  // 目标运行期才知道（reg/mem）⇒ escape
+                }
+                for (const GenEdge& e : genBlockEdges(b)) resolve(e.ea, e.dynamic);
+            }
+        }
+        f.escape = esc;
+        f.need_out = esc ? kAllBits : 0;
+        succs[ea] = std::move(ss);
+        for (std::uint32_t t : succs[ea]) preds[t].push_back(ea);
+        (*out)[ea] = std::move(f);
+    }
+    // ---- ② 不动点（worklist；初值 ⊥ = 0，escape 固定 ALL，单调增 ⇒ 有限步到顶）----
+    std::map<std::uint32_t, std::uint8_t> need_in;
+    for (const auto& kv : *out) need_in[kv.first] = 0;
+    std::vector<std::uint32_t> work;
+    work.reserve(out->size());
+    for (const auto& kv : *out) work.push_back(kv.first);
+    std::size_t cursor = 0;
+    std::size_t steps = 0;
+    // 护栏（6 位 × 每块最多 6 次变化 ⇒ 16×(块+边)+64K 绰绰有余）。撞到 = 生成器内部不一致。
+    std::size_t edge_count = 0;
+    for (const auto& kv : succs) edge_count += kv.second.size();
+    const std::size_t kMaxSteps = 16u * (out->size() + edge_count) + 65536u;
+    while (cursor < work.size()) {
+        if (++steps > kMaxSteps) {
+            *err = "flags 活性不动点不收敛（worklist 超过护栏）";
+            return false;
+        }
+        const std::uint32_t ea = work[cursor++];
+        BlockFlags& f = (*out)[ea];
+        std::uint8_t no = f.escape ? kAllBits : 0;
+        for (const std::uint32_t t : succs[ea]) no = static_cast<std::uint8_t>(no | need_in.at(t));
+        f.need_out = no;
+        const BlockScan sc = backScanBlock(*block_of.at(ea), no);
+        if (sc.live_in != need_in[ea]) {
+            need_in[ea] = sc.live_in;
+            for (const std::uint32_t p : preds[ea]) work.push_back(p);
+        }
+    }
+    // ---- ③ 定型：按最终的 need_out 再扫一遍，存 wr_mask / mat_mask / fuse_from；并记生成期读数 ----
+    for (auto& kv : *out) {
+        BlockFlags& f = kv.second;
+        const BlockScan sc = backScanBlock(*block_of.at(kv.first), f.need_out);
+        f.need_in = need_in.at(kv.first);
+        f.wr_mask = std::move(sc.wr_mask);
+        f.mat_mask = std::move(sc.mat_mask);
+        f.fuse_from = std::move(sc.fuse_from);
+        ++stats->flags_blocks;
+        if (f.escape) ++stats->flags_escape_blocks;
+        if (f.need_in == kAllBits) ++stats->flags_need_in_all;
+        if (f.need_out == kAllBits) ++stats->flags_need_out_all;
+        bool any_write = false;
+        for (const std::uint8_t m : f.wr_mask)
+            if (m != 0) any_write = true;
+        if (f.need_out == 0 && !any_write) ++stats->flags_zero_blocks;
+        for (int bit = 0; bit < 6; ++bit)
+            if ((f.need_out & (1u << bit)) != 0) ++stats->flags_tail_bits[bit];
+    }
+    return true;
+}
+
+// =====================================================================================
+// region B（join/phi）的**静态影子分析** —— 块内位置模型
+//
+// 口径 = `.tmp/regionb-review/review.md`（独立复审；⛔ **不按 analysis.md 的原公式**）：
+//   · `esc`（必须物化）= 反向 worklist 不动点。块内观察点 = **宿主调用 / 块中途停机**。
+//     屏障块对前驱的贡献是 `(ALL & ~predef) | (esc[w] & ~def[w])`；一个块有多个观察点时取
+//     **第一个**（`predef` 只含第一个观察点之前的整写 —— 取最后一个会把"第一个之后、最后一个
+//     之前"的整写吞进 `predef`，从而**静默**漏掉第一个观察点要看的旧值）。
+//     `stopped_mid` 也是块内观察点：它的**前驱**同样要被保护（`emitStop` 的 `syncBeforeHostCall`
+//     只 flush 当前缓存，声明的终结符根本不可达）。
+//   · `avail`（must 可用）= 正向 worklist ∩ 不动点。块中途的宿主调用 / 停机 ⇒ 出口只有
+//     `postdef`（观察点**之后**才写的槽）；块中途的 `invalidateRegs()` 合并点同样 kill
+//     （`rep/div/string/shld/cmpxchg/sse` 的缓存被清空 ⇒ 观察点之前的 def 不在出口缓存里）。
+//   · `pos` = 发射序（`comp_.blocks` 升序 = EA 升序）：前驱必须先发射，phi / seed 才拿得到值。
+//   ⛔ 三个都是**整块图**不动点，不是按 EA 序单趟扫（后向边会漏）。
+// =====================================================================================
+struct GprInsnSite {
+    bool host = false;        // 宿主调用：`syncBeforeHostCall()` 把 `%st` 交出去（读全部槽）
+    bool stop = false;        // 块中途 `emitStop`（`lift_stop` 前 `syncBeforeHostCall()`）
+    bool invalidate = false;  // 块中途 `invalidateRegs()`（缓存 + dirty 全清）
+};
+
+// =====================================================================================
+// ★★ **观察面表（唯一来源）** ★★
+//   规则：emitter 在一条指令里调了 `invalidateRegs()`（缓存被丢 ⇒ 内存必须是真值）、
+//   `lift_stop()`（dump `cpu.r` / `%st` 现场）或**宿主调用**（`syncBeforeHostCall()` 把 `%st`
+//   交出去）⇒ 这条指令就是块内观察点（`esc` 的 `obs_all` 语义：`ALL & ~predef` 必须物化）。
+//   ★ 表旁边逐条给出 emitter 的调用点（行号会漂，按分支描述；⛔ 不按 op 名猜）：
+//     · `guestAtomicKindOf` 命中的**原子形态** → `emitAtomicGate`：inline 闸 + 条件分支到函数尾
+//       `lift_stop(…, kLiftStopAtomic)`（块中途停机 ⇒ 观察点）
+//     · `gprX87HelperOp` → `emitX87HelperCall`：宿主 `@lift_x87_sem`（读整份 `%st`）
+//     · `Call` → 宿主 `call` / shim / `lift_dyn`（continuation 的 `emitCallReturnCheck` invalidate）
+//     · `Hlt/Int3/Int/Other/Invalid` → `emitStop`：`lift_stop`
+//     · `Div/Idiv` → `emitDivIdiv`：`invalidateRegs()`；三条 `#DE` → `lift_stop`
+//     · `Movs/Stos/Scas/Cmps` **+ rep** → `emitString`：`@lift_rep_bulk`（宿主）+ `invalidateRegs()`
+//         ★ 非 rep 的单元素路径 emitter **不** invalidate ⇒ 不算观察面（旧实现是过度保守）
+//     · 移位 / 循环移位 的 **mem 目的 + 寄存器计数** → `emitShiftReg`：`invalidateRegs()`
+//         ★ imm 计数走 `emitShift` 的 `writeDest`，**不** invalidate ⇒ 不算
+//     · `Shld/Shrd` 的 **mem 目的 + 寄存器计数** → `emitShldShrd`：`invalidateRegs()`
+//     · `Cmpxchg` 的 **mem 目的** → `emitCmpxchg`：`invalidateRegs()`
+//     · `Sse` 的 `Movdqa/Movaps` + mem → `emitSse`：对齐时 `invalidateRegs()`、不对齐 `sse_bad`
+//       → `lift_stop`
+//   ⛔ **新增 / 修改任何 `invalidateRegs()` / `lift_stop` / 宿主调用站点，必须同步改这张表**。
+//   `gprSiteOf` 只做「表 → `GprInsnSite`」的映射，⛔ 不再另写一份镜像。
+// =====================================================================================
+bool insnInvalidatesRegs(const Insn& in) {
+    switch (in.op) {
+        case Op::Div:
+        case Op::Idiv: return true;  // emitDivIdiv
+        case Op::Movs:
+        case Op::Stos:
+        case Op::Scas:
+        case Op::Cmps: return in.rep != 0;  // emitString：只有 rep 路径 invalidate
+        case Op::Shl:
+        case Op::Shr:
+        case Op::Sar:
+        case Op::Rol:
+        case Op::Ror:
+        case Op::Rcl:
+        case Op::Rcr:
+            // emitShift → emitShiftReg（只有寄存器计数）⇒ mem 目的 + 非 imm 计数
+            return in.op0().kind == OpKind::Mem && in.op1().kind != OpKind::Imm;
+        case Op::Shld:
+        case Op::Shrd:
+            return in.op0().kind == OpKind::Mem && in.op1().kind != OpKind::Imm;
+        case Op::Cmpxchg: return in.op0().kind == OpKind::Mem;
+        case Op::Sse:
+            return (in.sse == SseOp::Movdqa || in.sse == SseOp::Movaps) &&
+                   (in.op0().kind == OpKind::Mem || in.op1().kind == OpKind::Mem);
+        default: return false;
+    }
+}
+
+bool insnStopsMidBlock(const Insn& in) {
+    if (in.op == Op::Hlt || in.op == Op::Int3 || in.op == Op::Int || in.op == Op::Other ||
+        in.op == Op::Invalid)
+        return true;  // emitStop
+    if (in.op == Op::Div || in.op == Op::Idiv) return true;  // 三条 #DE → lift_stop
+    if (in.op == Op::Sse)  // sse_bad → lift_stop
+        return (in.sse == SseOp::Movdqa || in.sse == SseOp::Movaps) &&
+               (in.op0().kind == OpKind::Mem || in.op1().kind == OpKind::Mem);
+    // ★ 2026-12-04：原子 RMW 的 C2 闸是**块中途的条件停机**（gate 不成立 ⇒ 函数尾
+    //   `lift_stop(kLiftStopAtomic)`）⇒ 它是观察点。判据必须与发射侧同一份：`guestAtomicKindOf`。
+    if (guestAtomicKindOf(in, nullptr)) return true;
+    return false;
+}
+
+bool insnHostCall(const Insn& in) {
+    if (gprX87HelperOp(in.op)) return true;               // @lift_x87_sem
+    if (in.op == Op::Call) return true;                   // 宿主 call / shim / lift_dyn
+    if (in.rep != 0 && (in.op == Op::Movs || in.op == Op::Stos || in.op == Op::Scas ||
+                        in.op == Op::Cmps))
+        return true;  // @lift_rep_bulk（liftRegsToCpu 读整份 %st）
+    return false;
+}
+
+bool isObservationPoint(const Insn& in) {
+    return insnHostCall(in) || insnInvalidatesRegs(in) || insnStopsMidBlock(in);
+}
+
+GprInsnSite gprSiteOf(const Insn& in) {
+    GprInsnSite s;
+    // 观察面 ⇒ esc 的 `obs_all`（`%st` 必须是真值）。
+    s.host = isObservationPoint(in);
+    s.stop = insnStopsMidBlock(in);
+    // postdef / exit_cache 只需要知道"缓存被丢"；宿主调用已由 host 覆盖 obs_kill。
+    s.invalidate = insnInvalidatesRegs(in);
+    return s;
+}
+
+// 每块的块内位置模型 + 两个整图不动点的结果（`--gpr-ssa-join-stats` 的影子；未来 B 的发射共用）。
+struct GprBlockFlow {
+    std::uint8_t use = 0;     // 块内 upward-exposed 读（`gprRWOf` 的**过**近似读）
+    std::uint8_t def = 0;     // 块内**无条件 32 位整写**（`gprRWOf` 的 `write`；Phase 0.5 加严后
+                              // 仍是欠近似：div/串操作/条件写/partial 写都不在里面）
+    std::uint8_t predef = 0;  // 第一个"读全部"观察点（宿主调用/块中途停机）之前的整写
+    std::uint8_t postdef = 0; // 最后一个 avail-kill 点（宿主调用/停机/invalidateRegs）之后的整写
+    // ★ 复审 blocker（`def` 的位置语义）：块内**某次读发生在第一个 avail-kill 之后、且此前没有
+    //   完整 32 位整写** ⇒ 这次读要从 `%st` 读源值（seed 已经不在缓存里了）⇒ `def[t]` 再真也
+    //   **不能**证明源 store 可删。
+    //   例（probe3 Case E）：`cmpxchg [ecx],edx`（invalidate）; `add ebx,1`（先读旧 EBX）——
+    //   `def[Q]`/`postdef[Q]` 都含 EBX，旧 `def` 判据会放行；`needs_mem` 会 deny。
+    std::uint8_t needs_mem = 0;
+    std::uint8_t esc = 0;     // 必须物化（这些槽的块出口 store 删不得）
+    // ★ B Phase 1 的**净删除**判据（最大不动点）：这个槽的值在本块出口被抑制后，**沿 live_true
+    //   的 seed 链**能一路走到"后继自己整写"或"不再是 live"而**不需要在别处补一条 store**。
+    //   没有这条，被抑制的 store 会在下游 join/不可 seed 的出口**物化**（搬一条 store，净不减少），
+    //   甚至沿两条分支各物化一次（菱形 1→2）。
+    std::uint8_t free = 0;
+    std::uint8_t avail = 0;   // 块入口处"每个前驱的出口缓存都供得上"的槽（单前驱=seed / 多前驱=phi）
+    bool escape = false;      // 终结符把 `%st` 交给 region 外（ret/call/间接/非内部目标/停机面）
+    bool escape_term = false; // 终结符本身交出控制（ret/call/间接/停机/trap）⇒ `esc = ALL`
+    bool stopped_mid = false; // 块中途停机（`emitStop` 之后本块不再发指令）
+    bool obs_all = false;     // 有"读全部"的观察点（宿主调用 / 块中途停机）
+    bool obs_kill = false;    // 有 avail kill 点（宿主调用 / 停机 / invalidateRegs 合并点）
+    bool reach = false;       // 从本分量 `entries` 沿本地静态边可达
+    std::uint8_t live_true = 0;  // **真** live_in（不把入口块种成 ALL；只给 boundary 后继用）
+    std::vector<std::uint32_t> succs;           // **内部可直连**后继（与 `computeGprLiveness` 同源）
+    std::vector<std::uint32_t> boundary_succs;  // 静态本地、但不是内部可直连（入口/钩子/…）
+};
+struct GprJoinFlow {
+    std::map<std::uint32_t, GprBlockFlow> blocks;
+};
+
+// =====================================================================================
+// GPR 块级活性（`--gpr-live-flush` / `--gpr-live-stats`）：`live_in(B)` 的 bit i = 槽 i 的
+// **块入口值**在 B 里还活着（或沿后继闭包可能被观察）。⛔ 数据源 = `comp_.blocks` 的 `Insn`
+// + `gprRWOf`（⛔ 不从 `.ll` 文本反推；文本只当 §2.4 的独立校验器）。
+//
+// 边界（§4，全部 seed 成 ALL）：
+//   · 入口块（component 根 / call resume / D21 跳表 case）的 `live_in` **固定 0xFF** —— 它们可以
+//     被 dispatcher 从 `%st` 直接进入（§4-1/2/3）；★ 这里的 `entries` 参数必须是**派发入口集**
+//     （`components` 的 `entries` 并集，含 D21），⛔ 不是 `all_entries`（后者故意不含 D21）；
+//   · 任何"不可直连 / 不可过滤"的后继（跨分量 / 入口 / 钩子 / dropped / intrinsic 根 / shim 桩 /
+//     `ret` / 间接 `jmp`/`call` / 停机面）⇒ 该块 `live_out = 0xFF`（§4-4/5/6/7/9/10/11）。
+//   ⇒ 这两条合起来保证"被过滤的槽在目标块（及后继闭包）里一定先被整写"。
+bool gprInternalTarget(const GenComponent& comp, std::uint32_t t,
+                       const std::set<std::uint32_t>& entries,
+                       const std::set<std::uint32_t>& dropped, const GenStructure& structure) {
+    if (!structure.enabled) return false;                       // §4-11（--no-s7 ⇒ 没有内部直连）
+    if (comp.blocks.count(t) == 0) return false;                // §4-3 其它分量 / dispatcher
+    if (entries.count(t) != 0) return false;                    // §4-1/2 多入口 / switch case
+    if (dropped.count(t) != 0) return false;                    // §4-11 dropped
+    if (structure.hook_eas.count(t) != 0) return false;         // §4-4/11 宿主钩子（派发边界）
+    if (structure.intrinsic_roots.count(t) != 0) return false;  // §4-10 intrinsic 根
+    if (structure.shim_begin != structure.shim_end && t >= structure.shim_begin &&
+        t < structure.shim_end)
+        return false;                                           // §4-8 shim 桩 / 回调续延
+    return true;
+}
+
+bool computeGprLiveness(const std::vector<GenComponent>& comps,
+                        const std::set<std::uint32_t>& entries,
+                        const std::set<std::uint32_t>& dropped, const GenStructure& structure,
+                        std::map<std::uint32_t, std::uint8_t>* out, GprJoinFlow* join,
+                        bool allow_phi, std::string* err) {
+    std::map<std::uint32_t, const GenBlock*> block_of;
+    std::map<std::uint32_t, const GenComponent*> comp_of;
+    for (const GenComponent& c : comps) {
+        for (const auto& kv : c.blocks) {
+            block_of[kv.first] = &kv.second;
+            comp_of[kv.first] = &c;
+        }
+    }
+    out->clear();
+    std::map<std::uint32_t, std::uint8_t> use, def;
+    std::map<std::uint32_t, std::vector<std::uint32_t>> succs, preds;
+    std::map<std::uint32_t, bool> escape;
+    for (const auto& kv : block_of) {
+        const std::uint32_t ea = kv.first;
+        const GenBlock& b = *kv.second;
+        const GenComponent& comp = *comp_of.at(ea);
+        // ---- use / def（按**指令顺序**；partial 写是 read，然后才轮到 write）----
+        // ★ 同时算块内位置模型（region B 的 `esc`/`avail` 用；`--gpr-ssa-join-stats`）：
+        //   · `predef` = **第一个**"读全部"观察点之前的整写（多个观察点取第一个：取最后一个会把
+        //     "第一个之后、最后一个之前"的整写吞进来 ⇒ 静默漏掉第一个观察点要看的旧值）；
+        //   · `postdef` = **最后一个** avail-kill 点之后的整写（屏障/停机/invalidate 都清缓存）；
+        //   · `obs_all` / `obs_kill` 分别是这两类观察点的存在性。
+        std::uint8_t u = 0, d = 0, wrote = 0;
+        std::uint8_t predef = 0, postdef = 0;
+        std::uint8_t needs_mem = 0;
+        bool killed = false;
+        bool seen_obs_all = false, obs_all = false, obs_kill = false;
+        for (std::size_t ii = 0; ii < b.insns.size(); ++ii) {
+            const Insn& in = b.insns[ii];
+            const GprRW rw = gprRWOf(in);
+            // ★ 块出口 flush 发生在**终结指令之前** ⇒ 终结指令自己的观察点不算进本块的
+            //   `predef`/`postdef`（它不会改变"出口缓存里有什么"）。`use`/`def` 照旧吃它
+            //   （`call` 的 read=ALL 是 reader_ok 的输入）。
+            const bool is_term = b.terminated && (ii + 1 == b.insns.size());
+            const GprInsnSite site = is_term ? GprInsnSite{} : gprSiteOf(in);
+            // ★ 位置语义：先看这条指令的**读**（在它的 flush/invalidate 之前）。若缓存已经被
+            //   前面的 kill 清掉、且这个槽在此之前没有整写 ⇒ 这次读要从 `%st` 读源值。
+            if (killed) needs_mem = static_cast<std::uint8_t>(needs_mem | (rw.read & ~wrote & 0xFFu));
+            if (site.host && !seen_obs_all) {
+                predef = wrote;  // 第一个观察点之前已经整写过的槽
+                seen_obs_all = true;
+                obs_all = true;
+            }
+            if (site.host || site.invalidate) {
+                // avail kill：从这里之后缓存里只剩"之后才写"的槽（观察点自己这条指令的写算之后）。
+                postdef = 0;
+                obs_kill = true;
+                killed = true;  // 对**后续**指令的"读"而言，缓存已经没了
+            }
+            u = static_cast<std::uint8_t>(u | (rw.read & ~wrote));
+            wrote = static_cast<std::uint8_t>(wrote | rw.write);
+            d = static_cast<std::uint8_t>(d | rw.write);
+            postdef = static_cast<std::uint8_t>(postdef | rw.write);
+        }
+        use[ea] = u;
+        def[ea] = d;
+        // ---- 静态后继（唯一来源 = 发射器同一条判据：块最后一条指令 + 块图）----
+        // ★ `esc`（活性口径）= 任一后继不可过滤 / 终结符交出控制（与改动前逐字相同，S1 的合同不动）。
+        // ★ `escape_term` / `boundary_succs` 只服务 region B 的 `esc`（**逐 slot**，不是整块 0xFF）：
+        //   · 终结符本身交出控制（ret/call/间接/停机/trap）⇒ `esc = ALL`；
+        //   · 静态本地后继但不可直连（入口/钩子/intrinsic/dropped/shim）⇒ 用目标的**真** live_in
+        //     （复审 §1.2 的 `e = live_in[w]`），⛔ 不沿用 S1 的整条 0xFF；
+        //   · 目标不在任何块（跨分量 / shim 桩 / dropped）⇒ 状态未知 ⇒ 保守 ALL。
+        bool esc = false;
+        bool escape_term = false;
+        std::vector<std::uint32_t> ss;
+        std::vector<std::uint32_t> bss;
+        auto resolve = [&](std::uint32_t t, bool dynamic) {
+            if (dynamic) {
+                esc = true;  // 目标运行期才知道（间接 jmp/call / ret）
+                escape_term = true;
+                return;
+            }
+            if (!gprInternalTarget(comp, t, entries, dropped, structure)) {
+                esc = true;  // 不可直连 / 不可过滤 ⇒ 目标入口状态未知
+                if (block_of.count(t) != 0) bss.push_back(t);
+                else escape_term = true;
+                return;
+            }
+            ss.push_back(t);
+        };
+        if (b.insns.empty()) {
+            esc = true;
+            escape_term = true;
+        } else if (!b.terminated) {
+            resolve(b.insns.back().ea + b.insns.back().length, /*dynamic=*/false);
+        } else {
+            const Insn& last = b.insns.back();
+            switch (last.op) {
+                case Op::Call:
+                    // 被调方 / resume 都从 `%st` 进；宿主调用本身读全部 GPR。
+                    esc = true;
+                    escape_term = true;
+                    break;
+                case Op::Ret:
+                    esc = true;  // §4-6（目标运行期才知道）
+                    escape_term = true;
+                    break;
+                case Op::Jmp:
+                    if (last.op0().kind == OpKind::Imm) resolve(genBranchTarget(last), false);
+                    else {
+                        esc = true;  // §4-9 间接控制流
+                        escape_term = true;
+                    }
+                    break;
+                case Op::Jcc:
+                    resolve(genBranchTarget(last), false);
+                    resolve(last.ea + last.length, false);
+                    break;
+                default:
+                    esc = true;  // §4-10 停机面 / trap
+                    escape_term = true;
+                    break;
+            }
+        }
+        // `stopped_mid`：**非末条**出现停机类 ⇒ `emitStop` 提前 `ret`（与 `buildSsaGraph` 同一判据）。
+        bool stopped_mid = false;
+        for (std::size_t i = 0; i + 1 < b.insns.size(); ++i) {
+            const Op op = b.insns[i].op;
+            if (op == Op::Hlt || op == Op::Int3 || op == Op::Int || op == Op::Other ||
+                op == Op::Invalid) {
+                stopped_mid = true;
+                break;
+            }
+        }
+        escape[ea] = esc;
+        succs[ea] = std::move(ss);
+        if (join != nullptr) {
+            GprBlockFlow& jb = join->blocks[ea];
+            jb.use = u;
+            jb.def = d;
+            jb.predef = predef;
+            jb.postdef = postdef;
+            jb.needs_mem = needs_mem;
+            jb.escape = esc;
+            jb.escape_term = escape_term;
+            jb.stopped_mid = stopped_mid;
+            jb.obs_all = obs_all;
+            jb.obs_kill = obs_kill;
+            jb.succs = succs[ea];
+            jb.boundary_succs = std::move(bss);
+        }
+        for (const std::uint32_t t : succs[ea]) preds[t].push_back(ea);
+    }
+    // ---- 不动点（单调增 ⇒ 必收敛；入口块固定 ALL）----
+    std::map<std::uint32_t, std::uint8_t> live_in;
+    for (const auto& kv : block_of) live_in[kv.first] = 0;
+    for (const auto& kv : block_of)
+        if (entries.count(kv.first) != 0) live_in[kv.first] = 0xFFu;
+    std::vector<std::uint32_t> work;
+    work.reserve(block_of.size());
+    for (const auto& kv : block_of) work.push_back(kv.first);
+    std::size_t cursor = 0, steps = 0;
+    std::size_t edge_count = 0;
+    for (const auto& kv : succs) edge_count += kv.second.size();
+    const std::size_t kMaxSteps = 16u * (block_of.size() + edge_count) + 65536u;
+    while (cursor < work.size()) {
+        if (++steps > kMaxSteps) {
+            *err = "GPR 活性不动点不收敛（worklist 超过护栏）";
+            return false;
+        }
+        const std::uint32_t ea = work[cursor++];
+        std::uint8_t lo = 0;
+        if (escape[ea]) {
+            lo = 0xFFu;
+        } else {
+            for (const std::uint32_t t : succs[ea])
+                lo = static_cast<std::uint8_t>(lo | live_in.at(t));
+        }
+        const std::uint8_t li =
+            entries.count(ea) != 0
+                ? 0xFFu
+                : static_cast<std::uint8_t>(use[ea] | (lo & static_cast<std::uint8_t>(~def[ea])));
+        if (li != live_in[ea]) {
+            live_in[ea] = li;
+            for (const std::uint32_t p : preds[ea]) work.push_back(p);
+        }
+    }
+    // =================================================================================
+    // region B 的两个整图不动点（`--gpr-ssa-join-stats` 的影子；未来 B 的发射共用）
+    // ⛔ 不是按 EA 序单趟：后向边会漏。`avail` 是 must（从 ALL 往下 ∩），`esc` 是 must
+    //    （从 0 往上 ∪）；两者都单调 ⇒ 必收敛。
+    // =================================================================================
+    if (join != nullptr) {
+        // ---- 可达性：每个分量从自己的 `entries` 沿**本地**静态边 BFS（与 `buildSsaGraph` 同形）----
+        std::map<std::uint32_t, std::set<std::uint32_t>> local;
+        for (const auto& kv : block_of) {
+            const auto cit = comp_of.find(kv.first);
+            if (cit == comp_of.end()) continue;
+            for (const GenEdge& e : genBlockEdges(*kv.second)) {
+                if (e.dynamic) continue;
+                if (cit->second->blocks.count(e.ea) == 0) continue;
+                local[kv.first].insert(e.ea);
+            }
+        }
+        for (const GenComponent& c : comps) {
+            std::vector<std::uint32_t> stack;
+            for (const std::uint32_t e : c.entries)
+                if (c.blocks.count(e) != 0) {
+                    join->blocks[e].reach = true;
+                    stack.push_back(e);
+                }
+            while (!stack.empty()) {
+                const std::uint32_t v = stack.back();
+                stack.pop_back();
+                for (const std::uint32_t w : local[v])
+                    if (!join->blocks[w].reach) {
+                        join->blocks[w].reach = true;
+                        stack.push_back(w);
+                    }
+            }
+        }
+        auto internal_enterable = [&](std::uint32_t ea) {
+            const auto cit = comp_of.find(ea);
+            if (cit == comp_of.end()) return false;
+            const auto bit = join->blocks.find(ea);
+            if (bit == join->blocks.end() || !bit->second.reach) return false;
+            return gprInternalTarget(*cit->second, ea, entries, dropped, structure);
+        };
+        std::map<std::uint32_t, std::vector<std::uint32_t>> jpreds;
+        for (const auto& kv : join->blocks)
+            for (const std::uint32_t t : kv.second.succs) jpreds[t].push_back(kv.first);
+        // ★ B Phase 1 的 join 判据必须与发射器的 `preds_` **同一份**（= `genBlockEdges` 的
+        //   **全部**静态本地边，含入口/钩子/dropped 等不可直连目标；去重后按 distinct 块）。
+        //   ⛔ 不能用 `jpreds`（它只含"内部可直连"边）：边界目标的静态前驱数会被低估，
+        //   `free` 会放过一条"下游立刻在 join 处物化"的 store（净 0 / 菱形 +1）。
+        std::map<std::uint32_t, std::set<std::uint32_t>> static_preds;
+        for (const GenComponent& c : comps)
+            for (const auto& kv : c.blocks)
+                for (const GenEdge& e : genBlockEdges(kv.second)) {
+                    if (e.dynamic) continue;
+                    if (c.blocks.count(e.ea) == 0) continue;
+                    static_preds[e.ea].insert(kv.first);
+                }
+        auto singlePredOf = [&](std::uint32_t t, std::uint32_t p) {
+            const auto it2 = static_preds.find(t);
+            return it2 != static_preds.end() && it2->second.size() == 1 &&
+                   *it2->second.begin() == p;
+        };
+        const std::size_t kJoinCap =
+            64u * (join->blocks.size() + 1u) + 65536u;
+
+        // ---- 真 live_in（**不**把入口块种成 ALL）：给 boundary 后继用 ----
+        //   复审 §1.2 的 `e = live_in[w]`：入口 / 钩子 / intrinsic / dropped 这类"不能被 seed/phi
+        //   的目标"只按**它自己会不会先读**这个槽决定要不要保留上游 store（⛔ 不是整条 0xFF）。
+        {
+            std::vector<std::uint32_t> wl;
+            wl.reserve(block_of.size());
+            for (const auto& kv : block_of) wl.push_back(kv.first);
+            std::size_t cur = 0, steps2 = 0;
+            while (cur < wl.size()) {
+                if (++steps2 > kMaxSteps) {
+                    *err = "GPR join live_in(真) 不动点不收敛（超过护栏）";
+                    return false;
+                }
+                const std::uint32_t ea = wl[cur++];
+                std::uint8_t lo = 0;
+                if (escape[ea]) {
+                    lo = 0xFFu;
+                } else {
+                    for (const std::uint32_t t : succs[ea])
+                        lo = static_cast<std::uint8_t>(lo | join->blocks.at(t).live_true);
+                }
+                const std::uint8_t li =
+                    static_cast<std::uint8_t>(use[ea] | (lo & static_cast<std::uint8_t>(~def[ea])));
+                if (li != join->blocks[ea].live_true) {
+                    join->blocks[ea].live_true = li;
+                    for (const std::uint32_t p : preds[ea]) wl.push_back(p);
+                }
+            }
+        }
+
+        // ---- Phase 2 的**下近似**入口/出口缓存模型（只有 `allow_phi` 用）----
+        //   ⛔ 不能拿 `avail` 直接当"前驱出口缓存"来推 phi：`avail` 是**潜力**（多前驱块在 A-only
+        //   里既不 seed 也不发 phi，入口缓存实际是空；单前驱块也可能被 `cacheFreeCore` 的边界 deny
+        //   挡住）。真闭包实测（`bb_40E976 slot 4 from bb_40E936`）就是这条：静态说供得上、发射器
+        //   快照是空 ⇒ 硬错。这里按**发射器真正能保证**的集合做下近似：
+        //     entry(p) = 唯一前驱 q 可 seed 时的 exit(q)，否则 0
+        //     exit(p)  = stopped_mid ? 0 : obs_kill ? postdef : (entry(p) | def(p))
+        //   `use` **不能**进：`gprRWOf` 的 read 是保守过近似（例：2 操作数 `imul` 也把
+        //   EAX/EDX 记成读），发射器并不会因此 `loadReg`，`reg_cache_` 里没有名字（真闭包实测：
+        //   `bb_40F905` 的 `use` 含 EDX，但它的 IR 一个 EDX 字节都没读）。
+        //   ⇒ `exit_g(p) ⊆ 实际出口快照`（归纳：seed 只复制非空槽、`def` 都是发射器真的写进
+        //     `reg_cache_` 的槽），因此 "`avail[t]` 有 bit ⇒ 每个前驱的快照都有该名字"是结构保证，
+        //     发射期硬检查只是兜底。
+        //   ⛔ 多前驱块的 phi 值**不**计入 `exit_g`（那正是"潜力 vs 已决定"的分界；穿过 join 的
+        //     carry 由 `free` 的链条件自己表达，见下）。
+        std::map<std::uint32_t, std::uint8_t> entry_g, exit_g;
+        if (allow_phi) {
+            auto seedPredOf = [&](std::uint32_t p) -> std::uint32_t {
+                if (!internal_enterable(p)) return 0;
+                const auto pc = comp_of.find(p);
+                if (pc == comp_of.end() || pc->second->root == p) return 0;  // A 的 #1
+                const auto pit2 = static_preds.find(p);
+                if (pit2 == static_preds.end() || pit2->second.size() != 1) return 0;
+                const std::uint32_t q = *pit2->second.begin();
+                if (!(q < p)) return 0;                       // A 的 #13（发射序）
+                const auto qit = join->blocks.find(q);
+                if (qit == join->blocks.end() || qit->second.stopped_mid) return 0;  // A 的 #15
+                // ⛔ 不核前驱 q 的"可直连"身份：A 的 `cacheFreeCore` 只核**目标** p 的边界 deny，
+                //   前驱即使自己是 root / 入口，它的出口快照也已经拍过、可以拿来 seed。
+                return q;
+            };
+            for (auto& kv : join->blocks) {  // `std::map` 升序 ⇒ 前驱 q < p 的 exit_g 已算
+                const std::uint32_t ea = kv.first;
+                const GprBlockFlow& bf = kv.second;
+                const std::uint32_t q = seedPredOf(ea);
+                const std::uint8_t e =
+                    (q != 0 && exit_g.count(q) != 0) ? exit_g.at(q) : static_cast<std::uint8_t>(0u);
+                entry_g[ea] = e;
+                exit_g[ea] = bf.stopped_mid
+                                 ? 0u
+                                 : (bf.obs_kill
+                                        ? bf.postdef
+                                        : static_cast<std::uint8_t>(e | bf.def));
+            }
+        }
+
+        // ---- avail：块入口处"每个前驱的出口缓存都供得上这个槽" ----
+        for (auto& kv : join->blocks)
+            kv.second.avail = internal_enterable(kv.first) ? 0xFFu : 0u;
+        bool changed = true;
+        std::size_t it = 0;
+        while (changed) {
+            if (++it > kJoinCap) {
+                *err = "GPR join avail 不动点不收敛（超过护栏）";
+                return false;
+            }
+            changed = false;
+            for (auto& kv : join->blocks) {
+                const std::uint32_t ea = kv.first;
+                if (!internal_enterable(ea)) {
+                    if (kv.second.avail != 0) {
+                        kv.second.avail = 0;
+                        changed = true;
+                    }
+                    continue;
+                }
+                const auto pit = jpreds.find(ea);
+                std::uint8_t nv = 0xFFu;
+                if (pit == jpreds.end() || pit->second.empty()) {
+                    nv = 0;
+                } else if (allow_phi) {
+                    // Phase 2：单前驱 = A 的 seed（`entry_g` 已含发射序 / 边界 deny）；
+                    // 多前驱 = phi 的**潜力**（∩ 前驱的保证出口缓存 + 发射序 + all-clean deny）。
+                    if (pit->second.size() == 1) {
+                        nv = entry_g.at(ea);
+                    } else {
+                        for (const std::uint32_t p : pit->second)
+                            nv = static_cast<std::uint8_t>(nv & exit_g.at(p));
+                        for (const std::uint32_t p : pit->second)
+                            if (!(p < ea)) {
+                                nv = 0;
+                                break;
+                            }
+                        std::uint8_t phi_mask = 0;
+                        for (const std::uint32_t p : pit->second)
+                            phi_mask = static_cast<std::uint8_t>(phi_mask | join->blocks.at(p).def);
+                        nv = static_cast<std::uint8_t>(nv & phi_mask);
+                    }
+                } else {
+                    for (const std::uint32_t p : pit->second) {
+                        const GprBlockFlow& pf = join->blocks.at(p);
+                        // 块中途屏障 / 停机 ⇒ 出口只有 `postdef`（观察点之后才写的槽）；
+                        // 块中途 invalidateRegs ⇒ 同样只剩 `postdef`；前驱中途停机 ⇒ 这条边不可达。
+                        const std::uint8_t pv =
+                            pf.stopped_mid
+                                ? 0u
+                                : (pf.obs_kill ? pf.postdef
+                                               : static_cast<std::uint8_t>(pf.avail | pf.def));
+                        nv = static_cast<std::uint8_t>(nv & pv);
+                    }
+                    for (const std::uint32_t p : pit->second)
+                        if (!(p < ea)) {  // `pos`：前驱必须先发射（A 的 #13 的多前驱推广）
+                            nv = 0;
+                            break;
+                        }
+                    if (pit->second.size() > 1) {
+                        // all-clean join：所有前驱都没"确定写过"这个槽 ⇒ 按设计**不发 phi**
+                        // ⇒ 目标入口缓存为空。这里**静态 deny**（⛔ 不留成运行期硬错）。
+                        std::uint8_t phi_mask = 0;
+                        for (const std::uint32_t p : pit->second)
+                            phi_mask = static_cast<std::uint8_t>(phi_mask | join->blocks.at(p).def);
+                        nv = static_cast<std::uint8_t>(nv & phi_mask);
+                    }
+                }
+                if (nv != kv.second.avail) {
+                    kv.second.avail = nv;
+                    changed = true;
+                }
+            }
+        }
+
+        // ---- esc：这个槽的值**必须**在块出口之前物化到 `%st` ----
+        for (auto& kv : join->blocks) {
+            GprBlockFlow& bf = kv.second;
+            bf.esc = bf.stopped_mid ? 0u : (bf.escape_term ? 0xFFu : 0u);
+        }
+        changed = true;
+        it = 0;
+        while (changed) {
+            if (++it > kJoinCap) {
+                *err = "GPR join esc 不动点不收敛（超过护栏）";
+                return false;
+            }
+            changed = false;
+            for (auto& kv : join->blocks) {
+                GprBlockFlow& bf = kv.second;
+                if (bf.escape_term || bf.stopped_mid) continue;  // 固定点
+                std::uint8_t nv = 0;
+                for (const std::uint32_t w : bf.succs) {
+                    const GprBlockFlow& wf = join->blocks.at(w);
+                    // 后继出口要的（被它自己整写覆盖的部分不必由本块承担）
+                    std::uint8_t e = static_cast<std::uint8_t>(wf.esc & ~wf.def);
+                    // 块内观察点：第一个宿主调用/停机之前的旧值必须已经在 `%st` 里
+                    if (wf.obs_all) e = static_cast<std::uint8_t>(e | (0xFFu & ~wf.predef));
+                    nv = static_cast<std::uint8_t>(nv | e);
+                }
+                // 不可 seed/phi 的后继（入口 / 钩子 / intrinsic / dropped）：按它**自己**的
+                // 真 live_in 逐槽判断（复审 §1.2 的 `e = live_in[w]`）。
+                for (const std::uint32_t w : bf.boundary_succs) {
+                    const auto wit = join->blocks.find(w);
+                    if (wit == join->blocks.end()) {  // 目标不在块里（跨分量 / shim 桩）：保守 ALL
+                        nv = 0xFFu;
+                        break;
+                    }
+                    nv = static_cast<std::uint8_t>(nv | wit->second.live_true);
+                }
+                if (nv != bf.esc) {
+                    bf.esc = nv;
+                    changed = true;
+                }
+            }
+        }
+
+        // ---- free：B Phase 1 的净删除判据（**最大**不动点，从"esc 之外全允许"往下收） ----
+        //   对每个块 b 与槽 s：
+        //     free(b,s) = s ∉ esc[b]
+        //       ∧ **b 的每个出口目标都只有唯一静态前驱**（Phase 1：多前驱 = join ⇒ 不落 phi）
+        //       ∧ ∀ 后继 t（本块图的内部可直连边）:
+        //           s ∉ live_true[t]                     // 目标不需要这个值 ⇒ 可以就地丢
+        //           ∨ ( seedable(b,t)                    // 目标能从 b 的 seed 拿值（单前驱 + 发射序）
+        //               ∧ ( s ∈ def[t]                   // 目标自己整写 ⇒ 它本来就有 store
+        //                   ∨ ( s ∈ exit_cache(t)        // 目标出口缓存里**还有**这个值
+        //                       ∧ free(t,s) ) ) )        // 并且目标出口也能继续"只传不写"
+        //   ★ `exit_cache(t) = obs_kill ? postdef : (avail|def)`（与 `avail` 不动点同一口径）。
+        //     ⛔ 缺这一条就是复审 blocker：`t` 的块内 **`invalidateRegs`**（div / mem-shift /
+        //     shld / cmpxchg / SSE-align / 非 rep 串）不是 host、不进 `esc`；clean seed 的值既不在
+        //     `%st`、也不在 `t` 的出口快照 ⇒ `t` 的后继 load 读到旧值（静默错）。
+        //   ★ `def[t]` 单独就够：`t` 自己的 store 在 OFF 里存在于**某次 flush**（块出口，或屏障前的
+        //     `flushRegs`）；B 只抑制块出口 flush，不会删它 ⇒ 下游从 `%st` 读得到。
+        //   ★ Phase 2（`allow_phi`）：多前驱后继不再一票否决 —— 只要 `avail[t]` 有位（每个前驱出口
+        //     缓存都供得上 + 全部前驱已发射 + ≥1 前驱确定写过），join 入口的 phi 就接得住这个值。
+        //     `allow_phi=false` 时**保留** Phase 1 的 `allTargetsSinglePred` 前置与旧的 `seedable`：
+        //     `--no-gpr-ssa-phi` 必须与 Phase 1 逐字节相同（历史读数可复现）。
+        auto allTargetsSinglePred = [&](const GprBlockFlow& bf) {
+            for (const std::uint32_t t : bf.succs) {
+                const auto pit = static_preds.find(t);
+                if (pit != static_preds.end() && pit->second.size() > 1) return false;
+            }
+            for (const std::uint32_t t : bf.boundary_succs) {
+                const auto pit = static_preds.find(t);
+                if (pit != static_preds.end() && pit->second.size() > 1) return false;
+            }
+            return true;
+        };
+        auto freeBase = [&](const GprBlockFlow& bf) -> std::uint8_t {
+            if (bf.stopped_mid) return 0u;
+            if (!allow_phi) {
+                return allTargetsSinglePred(bf) ? static_cast<std::uint8_t>(~bf.esc & 0xFFu) : 0u;
+            }
+            return static_cast<std::uint8_t>(~bf.esc & 0xFFu);
+        };
+        // Phase 1 的链条件口径（`--no-gpr-ssa-phi` 必须逐字节复现 Phase 1；Phase 2 的
+        // phi 目标走上面的 `!obs_kill && free(t,s)`，不需要这里的出口缓存模型）。
+        auto exitCacheOf = [](const GprBlockFlow& tf) -> std::uint8_t {
+            if (tf.stopped_mid) return 0;
+            return tf.obs_kill ? tf.postdef : static_cast<std::uint8_t>(tf.avail | tf.def);
+        };
+        for (auto& kv : join->blocks) kv.second.free = freeBase(kv.second);
+        changed = true;
+        it = 0;
+        while (changed) {
+            if (++it > kJoinCap) {
+                *err = "GPR join free 不动点不收敛（超过护栏）";
+                return false;
+            }
+            changed = false;
+            for (auto& kv : join->blocks) {
+                GprBlockFlow& bf = kv.second;
+                const std::uint32_t b = kv.first;
+                std::uint8_t nv = freeBase(bf);
+                for (int s = 0; s < 8 && nv != 0; ++s) {
+                    const std::uint8_t sbit = static_cast<std::uint8_t>(1u << s);
+                    if ((nv & sbit) == 0) continue;
+                    for (const std::uint32_t t : bf.succs) {
+                        const GprBlockFlow& tf = join->blocks.at(t);
+                        if ((tf.live_true & sbit) == 0) continue;  // 目标不需要它
+                        const bool seedable = singlePredOf(t, b) && (b < t);
+                        // ★ Phase 2：多前驱目标由 `avail` 判（= 每个前驱出口都有 s + ∀p<t + ≥1 def）。
+                        const auto spi = static_preds.find(t);
+                        const bool phiable =
+                            allow_phi && spi != static_preds.end() && spi->second.size() > 1 &&
+                            (join->blocks.at(t).avail & sbit) != 0;
+                        if (!seedable && !phiable) {
+                            nv = static_cast<std::uint8_t>(nv & ~sbit);
+                            break;
+                        }
+                        // ★ 复审 blocker：`def[t]` 只说明"块内有过整写"，**不说明**这个整写发生在
+                        //   该槽的首次读之前。`needs_mem` = "某次读在第一个 kill 之后、且此前没有
+                        //   整写" ⇒ 这次读要从 `%st` 读源值 ⇒ 源 store 必须保留（无论 def 真假）。
+                        //   其余情况：有 def ⇒ 源值要么在 kill 前就被读（seed 满足）、要么被整写
+                        //   覆盖（t 的 store 在 OFF 里本来就有）；没有 def ⇒ 值必须靠 t 的出口缓存
+                        //   继续 carry（`exit_cache ∧ free`）。
+                        if ((tf.needs_mem & sbit) != 0) {
+                            nv = static_cast<std::uint8_t>(nv & ~sbit);
+                            break;
+                        }
+                        const bool has_def = (tf.def & sbit) != 0;
+                        bool ok_chain;
+                        if (has_def) {
+                            ok_chain = true;
+                        } else if (allow_phi) {
+                            // Phase 2：b 的抑制会把值**确定**送进 t（seed 或 phi）⇒ 只要 t 没有
+                            // avail-kill，值一定活到 t 的出口快照 ⇒ 链条件只剩"t 的出口也能继续
+                            // 不物化"（`free(t,s)`）。有 kill 的块不能这么假设。
+                            ok_chain = !tf.obs_kill && (tf.free & sbit) != 0;
+                        } else {
+                            ok_chain = (exitCacheOf(tf) & sbit) != 0 && (tf.free & sbit) != 0;
+                        }
+                        if (!ok_chain) {
+                            nv = static_cast<std::uint8_t>(nv & ~sbit);
+                            break;
+                        }
+                    }
+                }
+                if (nv != bf.free) {
+                    bf.free = nv;
+                    changed = true;
+                }
+            }
+        }
+    }
+    *out = std::move(live_in);
+    return true;
+}
+
+std::uint32_t maskOfSize(unsigned size) {
+    return size == 1 ? 0xFFu : (size == 2 ? 0xFFFFu : 0xFFFFFFFFu);
+}
+unsigned bitsOfSize(unsigned size) { return size == 1 ? 8u : (size == 2 ? 16u : 32u); }
+std::uint32_t signOfSize(unsigned size) {
+    return size == 1 ? 0x80u : (size == 2 ? 0x8000u : 0x80000000u);
+}
+
+std::string i32c(std::uint32_t v) { return std::to_string(static_cast<std::int32_t>(v)); }
+std::string i64c(std::uint64_t v) { return std::to_string(static_cast<std::int64_t>(v)); }
+std::string hexEa(std::uint32_t ea) {
+    char b[16];
+    std::snprintf(b, sizeof(b), "%X", ea);
+    return b;
+}
+
+// =====================================================================================
+// `--gpr-live-stats` 的读数（生成期确定性计数；⛔ 不进 `.ll` 头部，只进 stderr）
+// =====================================================================================
+struct GprLiveStats {
+    std::uint64_t blocks = 0;
+    std::uint64_t filter_edges = 0;  // 可过滤的内部边（jcc 按一次 flush 计 1 条）
+    std::uint64_t skippable_br = 0;
+    std::uint64_t skippable_jcc = 0;
+    std::uint64_t skippable_fall = 0;
+    std::uint64_t entry_blocked = 0;     // 目标 = 入口 / case ⇒ 整条 flush 不能过滤
+    std::uint64_t boundary_blocked = 0;  // ret / 宿主调用 / 间接 / 钩子 / dropped / intrinsic / shim
+    std::uint64_t st_stores = 0;         // 实际发射的 `%st` store 行（分母）
+    std::uint64_t skipped = 0;           // 实际跳过（只在 --gpr-live-flush 下非 0）
+    std::uint64_t skippable() const { return skippable_br + skippable_jcc + skippable_fall; }
+    void add(const GprLiveStats& o) {
+        blocks += o.blocks;
+        filter_edges += o.filter_edges;
+        skippable_br += o.skippable_br;
+        skippable_jcc += o.skippable_jcc;
+        skippable_fall += o.skippable_fall;
+        entry_blocked += o.entry_blocked;
+        boundary_blocked += o.boundary_blocked;
+        st_stores += o.st_stores;
+        skipped += o.skipped;
+    }
+};
+
+int popcount8(std::uint8_t v) {
+    int n = 0;
+    while (v != 0) {
+        v = static_cast<std::uint8_t>(v & static_cast<std::uint8_t>(v - 1));
+        ++n;
+    }
+    return n;
+}
+
+// =====================================================================================
+// `--gpr-ssa-stats` 的读数（生成期确定性计数；⛔ 不进 `.ll` 头部，只进 stderr）
+// 与发射共用**同一份** `cacheFree` / `flushFree`（契约 §2 的唯一判据）。
+// ★ `gpr_ssa=false` 时是**影子**（`would-skip-*` = 若不切断会省多少，IR 一个字节不改）；
+//   `gpr_ssa=true` 时同一批计数就是**实际**删除量（store 条 / seed 命中 load 条），
+//   ⇒ 契约 §4.2-3 的 `actual == stats` 由同一个计数器给出。
+// =====================================================================================
+struct GprSsaStats {
+    std::uint64_t free_edges = 0;    // `cacheFree(P→Q)` 为真的 distinct 本地边
+    std::uint64_t free_br = 0;       // 按前驱终结符分档：本地 `jmp` / 非终结 fall-through / jcc
+    std::uint64_t free_jcc = 0;
+    std::uint64_t free_fall = 0;
+    std::uint64_t seed_blocks = 0;   // 被 seed 的目标块数（每个 Q 至多 1 次；= free_edges）
+    std::uint64_t crossed_slots = 0; // 跨边携带的槽数（Σ 快照里的非空槽）
+    // ★ A 级 = **只做 load 侧**（父级裁决 2026-12-01）：`would-skip-loads` 是 A 的收益；
+    //   下面两个 `b_*` 是"如果做 store 侧（唯一后继 + 目标可 seed）会省多少"的**结构性证据**
+    //   （B 级 join/phi 的量级），⛔ 不是 A 的行为。
+    std::uint64_t would_skip_loads = 0;   // 因 seed 而消失的 entry load（只数 seed 带来的命中）
+    std::uint64_t b_store_would_skip = 0; // B 级：flush-skip 会省的 GPR 回填 store（slot 0..7）
+    std::uint64_t b_flush_free_blocks = 0;// B 级：`flushFree(P)` 的前驱块数
+    // denied 桶（每个"本地静态边"落在第一个失败的判据上；A 的 11 条 deny + 新增 5 条）
+    std::uint64_t deny_multi_pred = 0;
+    std::uint64_t deny_order = 0;
+    std::uint64_t deny_entry = 0;
+    std::uint64_t deny_hook = 0;
+    std::uint64_t deny_intrinsic = 0;
+    std::uint64_t deny_dropped = 0;
+    std::uint64_t deny_shim = 0;
+    std::uint64_t deny_stopped = 0;
+    std::uint64_t deny_unreachable = 0;
+    std::uint64_t deny_dynamic = 0;  // = 有 dynamic 出边的块数（它们没有任何本地静态边可 seed）
+    // flush 侧的诊断（store 收益去哪了）：有 succ 的块数 / 恰好 1 个 distinct 后继的块数，
+    //   以及这些 succ1 块的唯一后继被 deny 的原因分布。
+    std::uint64_t blocks_with_succ = 0;
+    std::uint64_t blocks_succ1 = 0;
+    std::uint64_t flush_deny_multi_pred = 0;
+    std::uint64_t flush_deny_order = 0;
+    std::uint64_t flush_deny_entry = 0;
+    std::uint64_t flush_deny_hook = 0;
+    std::uint64_t flush_deny_nonlocal = 0;  // 唯一本地后继，但该块还有 dynamic / 非本地静态出边
+    std::uint64_t flush_deny_other = 0;
+    std::uint64_t deny_no_s7 = 0;
+    std::uint64_t seed_lost_barrier = 0;           // seed 之后遇到宿主调用（syncBeforeHostCall）
+    std::uint64_t seed_lost_internal = 0;          // seed 之后块内 invalidateRegs（lift_one/rep/div/…）
+    std::uint64_t st_store_lines = 0;              // 本分量实际发射的 `%st` store 行（分母口径）
+    std::uint64_t denied() const {
+        return deny_multi_pred + deny_order + deny_entry + deny_hook + deny_intrinsic + deny_dropped +
+               deny_shim + deny_stopped + deny_unreachable + deny_no_s7;
+    }
+    bool any() const {
+        return free_edges != 0 || seed_blocks != 0 || b_flush_free_blocks != 0 ||
+               b_store_would_skip != 0 || would_skip_loads != 0 || denied() != 0;
+    }
+    void add(const GprSsaStats& o) {
+        free_edges += o.free_edges;
+        free_br += o.free_br;
+        free_jcc += o.free_jcc;
+        free_fall += o.free_fall;
+        seed_blocks += o.seed_blocks;
+        crossed_slots += o.crossed_slots;
+        would_skip_loads += o.would_skip_loads;
+        b_store_would_skip += o.b_store_would_skip;
+        b_flush_free_blocks += o.b_flush_free_blocks;
+        deny_multi_pred += o.deny_multi_pred;
+        deny_order += o.deny_order;
+        deny_entry += o.deny_entry;
+        deny_hook += o.deny_hook;
+        deny_intrinsic += o.deny_intrinsic;
+        deny_dropped += o.deny_dropped;
+        deny_shim += o.deny_shim;
+        deny_stopped += o.deny_stopped;
+        deny_unreachable += o.deny_unreachable;
+        deny_dynamic += o.deny_dynamic;
+        deny_no_s7 += o.deny_no_s7;
+        blocks_with_succ += o.blocks_with_succ;
+        blocks_succ1 += o.blocks_succ1;
+        flush_deny_multi_pred += o.flush_deny_multi_pred;
+        flush_deny_order += o.flush_deny_order;
+        flush_deny_entry += o.flush_deny_entry;
+        flush_deny_hook += o.flush_deny_hook;
+        flush_deny_nonlocal += o.flush_deny_nonlocal;
+        flush_deny_other += o.flush_deny_other;
+        seed_lost_barrier += o.seed_lost_barrier;
+        seed_lost_internal += o.seed_lost_internal;
+        st_store_lines += o.st_store_lines;
+    }
+};
+
+// =====================================================================================
+// `--gpr-ssa-join-stats` 的读数（region B 的**影子档**：一个字节 IR 都不改）
+//
+// 计数口径（Gate 0 在真闭包上读的就是这些数；每个槽 = 一次块出口 `%st` store）：
+//   exit-gpr-stores   所有块**出口 flush** 真的会写的 GPR 槽（dirty & slot 0..7）之和。
+//                     这是候选池的分母；块中途停机的块没有出口 flush ⇒ 不计。
+//   would-skip-total  B 会删掉的 store 数（按下方判据；**不扣** S1 已经删掉的）。
+//   would-skip-over-s1 B 的**增量**：`would-skip-total` 里扣掉"`--gpr-live-flush` 本来就会删"
+//                     的槽（= 这次 flush 的 mask 已把该槽置 0）⇒ **Gate 0 用这个**。
+//   single / join     按"目标块是否多前驱"分档（任一后继 preds>1 ⇒ join）。
+//   deny-boundary     P 的后继里有一个不是本分量内部可直连目标（入口 / 钩子 / shim /
+//                     intrinsic / dropped / 不可达 / 跨分量 / ret / call / 间接 / 停机面 /
+//                     `--no-s7`）⇒ **整块**没有候选（沿用 `blockExitGprMask` 的 0xFF 口径）。
+//   deny-esc          该槽在 `esc[P]` 里（值可能在 region 外 / 屏障 / 停机点被观察）⇒ 必须保留。
+//   deny-reload       某后继 w 先读该槽（`use[w]`），而 w 拿不到值：`avail[w]` 缺位，或
+//                     seed/phi 的发射序不成立（单前驱 P<w / 多前驱 ∀p<w）。
+//     deny-reload-avail 其中 `avail[w]` 缺位的（= 模型里"目标会 reload"的对应桶）。
+//     deny-reload-order 其中纯粹发射序不成立的（后向边）。
+//   already-s1        候选里"`--gpr-live-flush` 已经删掉"的槽（S1 OFF 时恒 0）。
+//   slot-*[8]         逐槽（slot 0..7）的 total / over-s1。
+// ⚠ 模型（`region_b_model.py`）的 13,585 / 2,481 / 8,761 是**另一份口径**（IR 级、按 region
+//   支配子树切分、没有建模屏障/停机/invalidate/边界 deny）⇒ 只作对照，⛔ 不当判据。
+// =====================================================================================
+struct GprJoinStats {
+    std::uint64_t exit_gpr_stores = 0;
+    std::uint64_t would_skip_total = 0;
+    std::uint64_t would_skip_over_s1 = 0;
+    std::uint64_t would_skip_single = 0;
+    std::uint64_t would_skip_join = 0;
+    std::uint64_t deny_boundary = 0;
+    std::uint64_t deny_esc = 0;
+    std::uint64_t deny_esc_exit = 0;  // 其中：本块终结符交出控制（ret/call/间接/停机）
+    std::uint64_t deny_esc_prop = 0;  // 其中：从后继 / 块内观察点回传的"必须物化"
+    std::uint64_t deny_reload = 0;
+    std::uint64_t deny_reload_avail = 0;
+    std::uint64_t deny_reload_order = 0;
+    std::uint64_t deny_no_s7 = 0;
+    // ★ B ON（`--gpr-ssa-join`）新增的桶：Phase 1 **只做单前驱**，目标多前驱的槽一律 deny
+    //   （Phase 1 不落 phi）；`seed-only-*` 是"脏值只来自前驱 seed"的槽在块出口的去向
+    //   （压制 = 值在下游死掉，不是删除；物化 = 兜底写回，净 store 不减少）。
+    std::uint64_t deny_join = 0;
+    std::uint64_t deny_carry = 0;  // `free` 不动点为假：删了会在下游物化（净 0 / 菱形 +1）
+    // ★ Phase 2（join / phi）发射档的实际读数：`phi_blocks` = 发过 phi 的目标块数；
+    //   `phi_slots` = 实际发射的 `phi i32` 指令条数（逐槽一条）。B OFF / phi OFF ⇒ 恒 0。
+    std::uint64_t phi_blocks = 0;
+    std::uint64_t phi_slots = 0;
+    std::uint64_t already_s1 = 0;
+    std::uint64_t s1_mask_mismatch = 0;  // S1 ON 时"静态复算 vs 真实 mask"不一致的槽（应恒 0）
+    std::uint64_t slot_total[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+    std::uint64_t slot_over_s1[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+    bool any() const {
+        return would_skip_total != 0 || exit_gpr_stores != 0 || deny_boundary != 0 ||
+               deny_esc != 0 || deny_reload != 0 || deny_no_s7 != 0 || already_s1 != 0 ||
+               phi_blocks != 0 || phi_slots != 0;
+    }
+    void add(const GprJoinStats& o) {
+        exit_gpr_stores += o.exit_gpr_stores;
+        would_skip_total += o.would_skip_total;
+        would_skip_over_s1 += o.would_skip_over_s1;
+        would_skip_single += o.would_skip_single;
+        would_skip_join += o.would_skip_join;
+        deny_boundary += o.deny_boundary;
+        deny_esc += o.deny_esc;
+        deny_esc_exit += o.deny_esc_exit;
+        deny_esc_prop += o.deny_esc_prop;
+        deny_reload += o.deny_reload;
+        deny_reload_avail += o.deny_reload_avail;
+        deny_reload_order += o.deny_reload_order;
+        deny_no_s7 += o.deny_no_s7;
+        deny_join += o.deny_join;
+        deny_carry += o.deny_carry;
+        phi_blocks += o.phi_blocks;
+        phi_slots += o.phi_slots;
+        already_s1 += o.already_s1;
+        s1_mask_mismatch += o.s1_mask_mismatch;
+        for (int i = 0; i < 8; ++i) {
+            slot_total[i] += o.slot_total[i];
+            slot_over_s1[i] += o.slot_over_s1[i];
+        }
+    }
+};
+
+// =====================================================================================
+// 一个入口函数的发射器
+// =====================================================================================
+class FnEmit {
+public:
+    // ★ `gpr_entries` = **派发入口集**（`components` 的 `entries` 并集，含 D21 跳表 case），
+    //   与 `entries`（= `all_entries`，决定"边目标要不要 `ret i32`"）**刻意不同**：
+    //   前者是 §4-2/§4-3 的"回填 must be 全量"判据，后者是边形状判据（见 `lift_gen.cpp:2216`）。
+    FnEmit(const GenComponent& comp, const std::set<std::uint32_t>& entries,
+           const std::set<std::uint32_t>& gpr_entries,
+           const std::set<std::uint32_t>& dropped_blocks,
+           const std::map<std::uint32_t, BlockFlags>& flags, const GenStructure& structure,
+           const std::map<std::uint32_t, std::uint32_t>& entry_owner, GenEmitStats* stats,
+           std::vector<GenUnsupported>* unsupported, const GenIrTarget& ir_target,
+           const std::map<std::uint32_t, std::uint8_t>* gpr_live, GprLiveStats* gpr_stats,
+           GprSsaStats* ssa_stats, const GprJoinFlow* join_flow, GprJoinStats* join_stats)
+        : comp_(comp), entries_(entries), gpr_entries_(gpr_entries), dropped_(dropped_blocks), flags_(flags),
+          structure_(structure), owner_(entry_owner), stats_(stats), unsupported_(unsupported),
+          ir_target_(ir_target), gpr_live_(gpr_live), gpr_stats_(gpr_stats) {
+        track_off_body_ = ir_target_.gpr_live_flush;
+        a_on_ = ir_target_.gpr_ssa;
+        b_on_ = ir_target_.gpr_ssa_join;
+        phi_on_ = ir_target_.gpr_ssa_join && ir_target_.gpr_ssa_phi;
+        ssa_stats_ = ssa_stats;
+        join_flow_ = join_flow;
+        join_stats_ = join_stats;
+    }
+
+    std::string run();
+    // ★ S3：生成期硬错（不是警告）。`emitModule` 见到 true ⇒ 返回 false ⇒ `lift-gen` 退出码 1。
+    bool failed() const { return failed_; }
+    const std::string& failWhy() const { return fail_why_; }
+    // `--gpr-live-stats`：把本分量的读数累加出去（只读，不改一个字节 IR）。
+    void collectGprLiveStats(GprLiveStats* out) const;
+
+private:
+    // ---- 基础 ----
+    std::string tmp() { return "%t" + std::to_string(tmp_++); }
+    // ★ `off_body_` = 同一份发射文本，但**被跳过的 store 行仍在**（只有 `--gpr-live-flush` 时维护）。
+    //   它是 §2.4 生成期硬检查的输入：检查器必须看到"目标块本来会写的那个 store"，否则
+    //   "目标块自己就是被跳过的 store 的落点"（自环 / 链式跳过）会被误判成"没人写"。
+    void add(const std::string& s) {
+        body_ += "  " + s + "\n";
+        if (track_off_body_) off_body_ += "  " + s + "\n";
+    }
+    void addOffOnly(const std::string& s) {
+        if (track_off_body_) off_body_ += "  " + s + "\n";
+    }
+    void put(const std::string& s) {
+        body_ += s;
+        if (track_off_body_) off_body_ += s;
+        // ★ A（父级裁决 ③）：内联子块（`x87p_*` / `s7_*` / `dv_*` / `st_*` / `cx*` / `sse*`…）的
+        //   `br` 是**所属 guest 块的出口** ⇒ 前驱/后继必须先把它们归一化到所属块。
+        //   归属**只用生成器自己的结构**（发射序 + 当前块号 `cur_block_ea_`），⛔ 不从 IR 文本反推。
+        {
+            std::size_t n = s.size();
+            while (n > 0 && (s[n - 1] == '\n')) --n;
+            if (n >= 2 && s[n - 1] == ':') {
+                std::size_t b = 0;
+                while (b < n && (s[b] == '\n' || s[b] == ' ')) ++b;
+                const std::string lab = s.substr(b, n - 1 - b);
+                const bool single_token =
+                    !lab.empty() && lab.find_first_of(" \t\n") == std::string::npos;
+                if (single_token) {
+                    // ★ 当前 IR label：块出口的 `br` 用它记"这条 guest 边的实际源 label"
+                    //   （B1：join 的 phi incoming 必须写**实际** IR 前驱，而不是 guest 块号）。
+                    cur_ir_label_ = lab;
+                    if (in_block_body_ && lab.compare(0, 3, "bb_") != 0)
+                        inline_owner_[lab] = cur_block_ea_;
+                }
+            }
+        }
+    }
+
+    std::string bin(const char* op, const char* ty, const std::string& a, const std::string& b) {
+        std::string r = tmp();
+        add(r + " = " + op + " " + ty + " " + a + ", " + b);
+        return r;
+    }
+    std::string bin1(const char* op, const std::string& a, const std::string& b) {
+        std::string r = tmp();
+        add(r + " = " + op + " i1 " + a + ", " + b);
+        return r;
+    }
+    std::string not1(const std::string& a) { return bin1("xor", a, "true"); }
+    std::string and1(const std::string& a, const std::string& b) { return bin1("and", a, b); }
+    std::string or1(const std::string& a, const std::string& b) { return bin1("or", a, b); }
+    std::string select1(const std::string& c, const char* ty, const std::string& a,
+                        const std::string& b) {
+        std::string r = tmp();
+        add(r + " = select i1 " + c + ", " + ty + " " + a + ", " + ty + " " + b);
+        return r;
+    }
+    // ★ A2：`and i32 %x, -1` 是**恒等** ⇒ 零语句（`maskVal` 已经对 size==4 早退；
+    //   这里兜住 `emitShift` / `emitShiftReg` 直接拿 `maskOfSize(4)` 的那些站点）。
+    //   语义零风险：`x & 0xFFFFFFFF == x`（i32 位精确）。
+    std::string andv(const std::string& a, std::uint32_t mask) {
+        if (mask == 0xFFFFFFFFu) return a;
+        return bin("and", "i32", a, i32c(mask));
+    }
+    std::string maskVal(const std::string& v, unsigned size) {
+        return size >= 4 ? v : andv(v, maskOfSize(size));
+    }
+    std::string orList(std::initializer_list<std::string> xs) {
+        std::string acc;
+        for (const std::string& x : xs) acc = acc.empty() ? x : bin("or", "i32", acc, x);
+        return acc;
+    }
+
+    // ---- 寄存器 / 内存 ----
+    std::string loadReg(int index);
+    // ★ A3：`%st + 4*index` 的 GEP —— **按需**发射、同一块内同槽复用（见 `FnEmit::stGep`）。
+    std::string stGep(int index);
+    void storeReg(int index, const std::string& v);
+    std::string readRegValue(Reg reg);
+    void writeRegValue(Reg reg, const std::string& v);
+    std::string eaOf(const MemOperand& m);
+    std::string loadMemValue(const MemOperand& m);
+    void storeMemValue(const MemOperand& m, const std::string& v);
+    // ★ 按**显式 EA**（而不是 `MemOperand`）读 / 写一个 guest 值。为什么需要第二组：
+    //   `bt/bts/btr/btc` 的内存形要在**运行时**按位偏移调整地址
+    //   （SDM：`EA + (BitOffset DIV 位宽) * 字节数`）—— 那个 delta 是 SSA 值，
+    //   塞不进 `MemOperand::disp`（编译期常量）。`loadMemValue/storeMemValue` 本身就是这一组
+    //   的薄包装 ⇒ 读写语义（align 1 / zext / `lift_note_write`）只有一份。
+    std::string loadMemAt(const std::string& ea, unsigned size);
+    void storeMemAt(const std::string& ea, unsigned size, const std::string& v);
+    std::string loadAt(const std::string& ea);
+    std::string memPtrFor(const std::string& ea);
+    std::string readValue(const Operand& op);
+    void writeDest(const Operand& op, const std::string& v);
+
+    // ---- 栈（照 X86::push32 / pop32；⛔ 不调 lift_note_write）----
+    void pushValue(const std::string& v);
+    std::string popValue();
+
+    // ---- flags（S3-a：六位 i1 槽 + base 字；唯一出口 materialize）----
+    // 读：`readBit`（FromBase ⇒ 从 base 位取；Value ⇒ 直接给 SSA）；写：`deliverBit` / `killBit`；
+    // 出口：`materialize(mask)`（把 mask 里的 lazy 位并进 base 字并 store 到缓存槽 8）。
+    std::string loadEflags();
+    void storeEflags(const std::string& v);
+    std::string readBit(int b);
+    void deliverBit(int b, std::string v);
+    void killBit(int b);
+    void beginFlagWrite(std::uint8_t w, std::uint8_t mask);
+    std::uint8_t valueMask() const;
+    void materialize(std::uint8_t mask, bool allow_poison = false);
+    void resetFlagsSlots();
+    std::string flagCond(const std::string& eflags, std::uint32_t bit);
+    std::string parity(const std::string& v);
+    // §1.7 的**按位生产者**（只算 mask 里的位；mask==0 ⇒ 一条语句都不发）
+    void deliverLogicBits(std::uint8_t mask, const std::string& result, unsigned size);
+    void deliverAddBits(std::uint8_t mask, const std::string& a, const std::string& b,
+                        const std::string& result, unsigned size, bool with_carry);
+    void deliverSubBits(std::uint8_t mask, const std::string& a, const std::string& b,
+                        const std::string& result, unsigned size, bool with_borrow);
+    // §1.3 + §1.2 的唯一读法（不融合时）：按条件码只读它需要的位
+    std::string condValue(Cond cc);
+    // §1.2 的 W 表（这条指令写哪些位；0 = 不碰 flags；kAllBits = 屏障/整字覆写）
+    std::uint8_t flagsWriteMask(const Insn& in) const;
+    // ★ S3-c：这条指令该**真的算**哪些位（= `BlockFlags::wr_mask[i]`；块内第 i 条）。
+    //   `mask ⊆ W`；`W \ mask` 的位是**死位** ⇒ `beginFlagWrite` 会 `killBit`（⛔ 不许留旧 Value）。
+    std::uint8_t wrMaskAt(int index) const;
+    // ★ c2-lite：`lift_one` 站点宿主调用前必须物化的位（= `BlockFlags::mat_mask[i]`；inline 恒 0）。
+    std::uint8_t matMaskAt(int index) const;
+    // S3-b：发射后记账（每位最后写者 + 最近一条 cmp/test 的 SSA 操作数）。
+    // `write_mask` = 这条指令**逻辑上的 W**（`flagsWriteMaskOf`；原子 RMW 的 flags 走同一张表）。
+    void recordFlagsWrites(const Insn& in, int index, std::uint8_t write_mask);
+    // S3-b：条件值（能融合 ⇒ 直接 icmp/常量；否则退化到逐位惰性读）。
+    // `kind` 只用于计数分桶：0 = jcc、1 = setcc、2 = cmovcc。
+    std::string condForReader(Cond cc, int kind);
+    // §2.2 的 16 种条件 → 直接 IR（空串 = 不可融合 ⇒ 调用方退化）
+    std::string directCond(Op op, Cond cc, const std::string& a, const std::string& b,
+                           const std::string& r, unsigned size);
+    // 按 size 的**符号扩展**（size==4 ⇒ 零语句；否则 shl+ashr 两条）
+    std::string signExt(const std::string& v, unsigned size);
+    // 生成期硬错（⛔ 不是警告）：emitModule 返回 false ⇒ `lift-gen` 退出码 1（构建红）
+    void fail(const std::string& why);
+
+    // ---- 控制流 ----
+    // ★ D1：目标 EA 是**本分量**里有块的 EA ⇒ 这条边可以**直连**（`br label %bb_<EA>`），
+    //   不必回 trampoline 再派发回来（那会多付一次 prologue + switch 树 + epilogue）。
+    //   三类**必须**继续派发（⛔ 一处都不许改成直连）：
+    //     ① 宿主语义钩子 EA（`mustDispatchAt`，`aot/aot_hook_ea.h`）—— 钩子跑在派发边界上，
+    //        直连等于让它静默失效；
+    //     ② intrinsic 根（`aot/intrinsics.txt`，今天只有 `_memcpy` @ 0x4E74B0）—— 闸门块
+    //        `lintr_entry_<root>` **只从 `switch` 的根 case 进**（`switchLabelFor`）；直连
+    //        `bb_<root>` 会跳过闸门、静默退化成"没有内建快路径"；
+    //     ③ `dropped_`（被丢弃的派生 leader）—— 它们**没有块**，直连会指向不存在的标签。
+    bool localBlockEdge(std::uint32_t ea) const;
+    // ★ D2：跨分量 `jcc` 的臂能否走**尾巴调用**——判据与静态 `jmp`（`emitTerminator`）**同一份**，
+    //   参数 / 返回值约定也同一份（`emitTailCallTo`）。`false` ⇒ 保持今天的 `ret i32 <EA>`（派发）。
+    bool tailCallEdge(std::uint32_t ea) const;
+    std::string labelFor(std::uint32_t ea);
+    // ★ 构建期库内建（v1：`_memcpy`）：`switch` 里**单元根 EA** 的 case 走这里（不是 `bb_<root>`）：
+    //   只给"从派发边界 fresh entry 进根"的那一次发闸门；单元内部的 `br` 仍去 `bb_<root>`，
+    //   所以 resume EA / 内部回边**永远看不到闸门**（它们不是一次 `_memcpy` 调用）。
+    std::string switchLabelFor(std::uint32_t ea) const;
+    void emitIntrinsicMemcpyEntry(std::uint32_t root);
+    void emitEdge(std::uint32_t ea);
+    // ---- S7（D53）：一对一结构翻译 ----
+    // ★ 判据（能否结构化 / 传递闭包）在 `aot/lift_struct.*`，这里**只消费结论**：
+    //   · `selfStructured()`：本单元根可一对一转译（它的 `ret` 返回给宿主调用者）；
+    //   · `structuredRoot(r)`：某个 callee 单元可结构化的前提；
+    //   · `mustDispatchAt(ea)`：宿主语义钩子 EA（skip-logo / recovery）**必须**留在派发边界
+    //     （见 `aot/aot_hook_ea.h`：S7 之后控制流不再逐函数回派发器 ⇒ 钩子会静默失效）。
+    bool selfStructured() const { return structure_.structured_roots.count(comp_.root) != 0; }
+    bool structuredRoot(std::uint32_t root) const {
+        return structure_.structured_roots.count(root) != 0;
+    }
+    bool inShimPage(std::uint32_t ea) const {
+        return ea >= structure_.shim_begin && ea < structure_.shim_end;
+    }
+    bool mustDispatchAt(std::uint32_t ea) const { return structure_.hook_eas.count(ea) != 0; }
+    std::uint32_t ownerOf(std::uint32_t ea) const;
+    // 宿主 `call` / `lift_dyn` 之后的**唯一** continuation 判据：
+    //   `%r == 本次 call 的 resume EA` ⇔ 目标正常返回（它 `ret` 弹的就是我们压的那一格）
+    //   ⇒ 在本宿主帧里 `br` 到 resume 块继续；否则它把控制权交给了别处 ⇒ 原样上抛 `ret i32 %r`
+    //   （单调回退：goal 语义仍是"下一个 guest EA"，与今天的 trampoline 口径逐位相同）。
+    void emitCallReturnCheck(const std::string& r, std::uint32_t resume);
+    // `tail call` 到目标单元 + `ret i32 %r`（跨函数 jmp 的落点；LLVM 会把它变成 jmp）。
+    void emitTailCallTo(std::uint32_t owner_root, std::uint32_t target);
+
+    // ---- 指令计数（D2）/ 单指令宿主原语（T1c）----
+    // flushTick：把**已经执行完**的条数一次 `lift_tick` 发出去（块边界 + 任何宿主调用之前）。
+    void flushTick();
+    // ---- 块内寄存器缓存（E2 / S2）----
+    // 口径：`%st` 仍是**唯一真源**，缓存只在**块内**有效。
+    //   · flushRegs()：把脏槽写回 `%st`（`reg_dirty_` 过滤 ⇒ 没写过就不发 store）；**不**清缓存
+    //     （写回后缓存里的值仍等于 `%st` 里的值 ⇒ 后续 load 仍可命中）。
+    //   · invalidateRegs()：整份作废（`lift_one` 之后 / 每个块开头 —— 前者的 `%st` 被整块回读，
+    //     后者是"块开头的状态来自调用方"）。
+    //   · syncBeforeHostCall()：`flushTick()` + `flushRegs()` —— **任何**宿主调用之前调它。
+    // ★ `gpr_flush_mask`（`--gpr-live-flush`）：bit i = 1 ⇒ 槽 i 的 dirty 值要写回。
+    //   缺省 0xFF = 今天的全量回填（EFLAGS 槽 8 不在掩码里，**恒写**）。被跳过的 dirty 槽也
+    //   清脏：调用点只有"块出口"，目标块的 live_in 已证明它先写后读，本块到此结束。
+    void flushRegs(std::uint8_t gpr_flush_mask = 0xFFu);
+    void invalidateRegs();
+    void syncBeforeHostCall();
+    // ---- GPR 回填过滤（`--gpr-live-flush`）----
+    // 目标块可过滤 ⇒ `*kill` = "在目标入口已死"的 GPR（bit i）；不可过滤 ⇒ false（调用方用 0xFF）。
+    // ⛔ §4 的 11 条否定清单（第一份实现；发射前逐条挡）。
+    bool gprKillOfEdge(std::uint32_t target, std::uint8_t* kill) const;
+    // 内部单目标边的 flush mask（不可过滤 ⇒ 0xFF；OFF ⇒ 0xFF）。
+    std::uint8_t gprFlushMaskForEdge(std::uint32_t target) const;
+    // `jcc` 两臂共用的 flush mask：**两臂都死**的槽才跳过（= live_in(t) | live_in(f)）。
+    std::uint8_t gprFlushMaskForJcc(std::uint32_t target, std::uint32_t fall) const;
+    // 块尾终结指令的 flush mask（只对 jcc / 单元内 jmp 收窄；其余 0xFF）。
+    std::uint8_t blockExitGprMask(const Insn& term) const;
+    // 块出口 flush：先按 mask 记账"真要跳过"的 (target, slots)（生成期硬检查的输入），再 flush。
+    void flushBlockExit(const std::vector<std::uint32_t>& targets, std::uint8_t mask);
+    // region B 的影子档（`--gpr-ssa-join-stats`）：在块出口 flush **之前**按 `join_flow_` 的
+    //   `esc`/`avail`/`pos` 复算"这些 dirty 槽删不删"，只记计数（⛔ 不改 mask、不改 IR）。
+    //   `mask` = S1 这次真正用的回填掩码（用来把"B 的增量"从"总收益"里扣出来）。
+    void countJoinShadow(std::uint32_t block_ea, const std::vector<std::uint32_t>& targets,
+                         std::uint8_t mask);
+    // region B 的**发射档**（`--gpr-ssa-join`，Phase 1）：同一个 flush 点算"哪些 dirty 槽的
+    //   store 要抑制"，并把这些槽的计数记进 `join_stats_`（B ON 时 `single` 桶 = 实际删除量）。
+    //   返回 bit 0..7 的抑制掩码；B OFF ⇒ 0（一个字节都不改）。
+    std::uint8_t joinExitSkipMask(std::uint32_t block_ea, const std::vector<std::uint32_t>& targets,
+                                  std::uint8_t mask);
+    // region B **Phase 2**（`--gpr-ssa-join` 且 phi 未关）：在 join 目标块的 `bb_<EA>:` 之后
+    //   **紧跟**（块内第一条指令）发逐槽 `phi i32`。incoming = `exit_cache_[p].cache[s]`、
+    //   label = `%bb_<p>`（`std::set<uint32_t>` 升序 ⇒ 确定性）；结果写进 `reg_cache_[s]` 并
+    //   **标 clean**（与 A 的 seed 同一理由：⛔ 不让被删的值在下游重新物化）。
+    //   ★ 发射集合 = `avail[Q] & live_true[Q]`（`avail` 现在是"每个前驱出口快照的**保证下界**"）：
+    //     多发的是死 phi（安全），但**不能**只看"直接前驱真的抑制过 store"——pass-through 中间块
+    //     没有 store 可抑制，会让 join 少一条 phi（B2 的静默丢值）。
+    //   ★ 硬错不降级：任何被需要的入值缺快照 / 缺实际源 label / 一条边多义 ⇒ `fail("GPRSSA-PHI: …")`
+    //     并点名 bb_Q / slot / bb_p。
+    //   ★ incoming 的 label = `edge_src_label_[p][Q]`（实际 IR 源 label；可能在内联续接块里）。
+    void emitJoinPhi(std::uint32_t block_ea);
+    // Phase 2 的 label 级硬校验（读已发射的 IR 文本；⛔ 不是按 owner 折叠的 `verifySsaPredsAgainstIr`）：
+    //   ① 只认 `%bb_<EA>` 形式的 incoming；② 每个 phi 块的 incoming label 集合必须**等于** `preds_`
+    //   （去重、无缺无多）；③ phi 行必须在 `bb_` 标签后连续出现（块内第一条）；④ 单前驱块不得有 phi。
+    void verifyJoinPhiAgainstIr();
+    // `--gpr-live-stats`：在**块出口**的 flush 之前记下还脏的 GPR 掩码。同一块可能 flush 多次
+    //   （`emitBlock` 块尾 + `emitJcc`/`emitEdge`），**只记第一次真正的出口**（`gpr_exit_recorded_`）：
+    //   第二次的 dirty 已空，覆盖会把"退化 jcc"的跳过记成 0（复审 B.5 undercount 的机制）。
+    void recordExitMaskIfStats();
+    // §4 的**第二份**否定清单（⛔ 不调用 gprKillOfEdge / localBlockEdge）：命中 = 本来就不许过滤。
+    bool gprBoundaryDenyIndependent(std::uint32_t target) const;
+    // §2.4 的生成期硬检查（读**已发射的 IR 文本**，与 `gprRWOf` 不共享代码）：
+    // 每条被跳过的 (edge, slot)，目标块沿后继闭包第一次访问必须是 store（或宿主屏障/`ret` 之前
+    // 必须已经 store）；否则 `exit 1` 并点名 EA/slot。
+    void verifyGprSkipsAgainstIr();
+    // ★ 2026-12-04：不 inline 的形态 = 生成期硬失败（`fail()` ⇒ lift-gen exit 1）。
+    //   `lift_one` 已拆除；⛔ 不要再加"退回解释器"的分支。
+    bool checkSupported(const Insn& in);
+    // ★ C2 原子闸：inline 的 guest 原子 RMW 前先判"主线程 / 音频 feeder"，否则跳到函数尾
+    //   `lift_stop(…, kLiftStopAtomic)`。判据与 `guestAtomicKindOf` 同一份（发射侧只用它定位站点）。
+    void emitAtomicGate(const Insn& in);
+
+    // ---- region 内 SSA 第一级（`--gpr-ssa` / `--gpr-ssa-stats`）----
+    // 判据只有一份（契约 §2 + 父级裁决 ③）：`buildSsaGraph()` 在 `run()` 的块循环之前算
+    //   preds/succs（distinct **guest 块**，唯一来源 = `genBlockEdges`；内联子块的边由
+    //   `generate` 时记的 `inline_owner_` 在 IR 对账里折回所属块）。
+    // ★ A 级 = **只做 load 侧**（父级裁决 ①）：`cacheFree` 决定目标块入口要不要恢复前驱快照；
+    //   flush / store 一条都不动。
+    void buildSsaGraph();
+    bool cacheFreeCore(std::uint32_t p, std::uint32_t q) const;
+    bool cacheFree(std::uint32_t p, std::uint32_t q) const { return a_on_ && cacheFreeCore(p, q); }
+    // ★ B 级证据（**不是** A 的行为）：如果按"唯一后继 + 目标可 seed"跳整条 flush 会省多少。
+    //   保留它只为把"为什么 A 拿不到 store"（39,461 / 24,710 / 13,745）算给报告。
+    bool flushSkipWouldBeFree(std::uint32_t p) const;
+    // stats 用：一条本地静态边被 deny 的**第一原因**（顺序与 `cacheFreeCore` 一致）；nullptr = 可 seed。
+    const char* cacheDenyReason(std::uint32_t p, std::uint32_t q) const;
+    // 块出口快照：`{reg_cache_[0..7]}`（slot 8 / `st_gep_` **不跨**）。
+    //   ★ B ON 只删 store 行、seed **标 clean**（§`joinExitSkipMask` 的注释）⇒ 快照只需要 SSA 名；
+    //     在 `flushRegs` **之后**拍（flush 不动 cache）与原 A 的落点逐字节一致。
+    void snapshotExit(std::uint32_t ea);
+    std::uint8_t dirtyGprMask() const;
+    // 父级裁决 ③：从**已发射的 IR 文本**数每个被 seed 的 `bb_<EA>` 的 distinct 前驱，
+    //   先把内联子块 label 折成**所属 guest 块**，再与 `preds_` 对账；不一致 ⇒ 生成期硬错。
+    void verifySsaPredsAgainstIr();
+
+    // ---- 指令 ----
+    void emitBlock(const GenBlock& block);
+    void emitInsn(const Insn& in);
+    void emitAlu(const Insn& in);
+    void emitIncDec(const Insn& in);
+    void emitShift(const Insn& in);
+    void emitShiftReg(const Insn& in);
+    void emitMul(const Insn& in);
+    void emitBitTest(const Insn& in);
+    void emitBitScan(const Insn& in);
+    // ---- 2026-11-15（本轮：`lift_one` 调用点 → 0）----
+    // 每条都照抄解释器的 handler（`文件:行` 写在定义处）；⛔ 不发明第二份语义。
+    void emitStop(const Insn& in, std::uint32_t kind);   // Hlt/Int3/Int/Other/Invalid → `lift_stop`
+    void emitImul(const Insn& in);                       // `exec_integer.cpp:214-268`
+    void emitDivIdiv(const Insn& in);                    // `exec_integer.cpp:270-332`（#DE）
+    void emitString(const Insn& in);                     // `exec_string.cpp:219-304`
+    void emitShldShrd(const Insn& in);                   // `exec_integer.cpp:157-183`
+    void emitCmpxchg(const Insn& in);                    // `exec_integer.cpp:414-427`
+    void emitCpuid(const Insn& in);                      // `exec_integer.cpp:595-614`
+    void emitPacked(const Insn& in);                     // `exec_fpu.cpp:470-920`
+    void emitSse(const Insn& in);                        // `exec_fpu.cpp:1020-1259`
+    // MMX/SSE 的向量读写（与 `pkLoad`/`pkStore` 同一份形态判据）：统一载成 `<16 x i8>`。
+    //   · `mm`（`RegClass::X87`）⇒ 固定物理槽的低 8 字节（⛔ 不过 `phys()`，见 `exec_fpu.cpp:518-522`）
+    //   · `xmm` ⇒ `%cpu + kXmm + 16*idx`
+    //   · `m32/m64/m128` ⇒ guest 内存（align 1）
+    std::string vecLoad(const Operand& op, int* bytes);
+    void vecStore(const Operand& op, const std::string& v, int bytes);
+    std::string cpuBytePtr(std::uint64_t off);
+    // 通用：把 `<16 x i8>` 按 lane 类型 bitcast / 还原
+    std::string bc(const std::string& v, const char* ty);
+    // x87 的 10 字节扩展格式（`fpu_bridge.cpp:27-50` 的 m80ToDouble）与其反向（`:52-...`）
+    std::string m80ToDouble(const std::string& p);
+    void doubleToM80(const std::string& v, const std::string& p);
+    // 环境 / 保存区（`exec_fpu.cpp:337-379`：doSaveEnv / doLoadEnv / doFnsave / doFrstor / doFninit）
+    void emitX87SaveEnv(const MemOperand& m, bool with_regs);
+    void emitX87RestoreEnv(const MemOperand& m, bool with_regs);
+
+    // ---- x87（D49：状态在 `%cpu` 里；偏移契约见 `runtime/x87_layout.h`）----
+    // ★ 语义真源 = `exec_fpu.cpp` 的 `execFpu`（解释器臂）。这里逐条照抄它的**状态机**：
+    //   8 个 double 槽 / TOP / tag word / 状态字 C0..C3 / 控制字（PC 无效，RC 只给 fist*/frndint）。
+    //   ⛔ 算术用普通 LLVM 浮点指令（`fadd double` / `fmul double` / `fptosi`…），⛔ 不调宿主 helper。
+    //   ★ 只有"超越函数 + fprem/fscale/fxtract/fxam"走宿主 helper `@lift_x87_sem(ptr, i32)`：
+    //     它们在本语料合计 <100 次/300 帧，且实现在 `exec_fpu.cpp` 里**同一份**（⛔ 不重写公式）。
+    std::string cpuGep(std::uint64_t off);
+    std::string x87LoadU16(std::uint64_t off);
+    void x87StoreU16(std::uint64_t off, const std::string& v);
+    std::string x87LoadTop();
+    void x87StoreTop(const std::string& v);
+    std::string x87Phys(int logical);
+    std::string x87SlotPtr(int logical);
+    std::string x87LoadSt(int logical);
+    void x87StoreSt(int logical, const std::string& v);
+    std::string x87TagBitsAt(int logical);  // i16：(tag >> (2·phys)) & 3
+    void x87WriteTagSlot(int logical, int known_zero);  // known_zero: -1 未知 / 0 valid / 1 zero
+    void x87SetTagEmpty(int logical);
+    void x87SetCC(const std::string& c0, const std::string& c1, const std::string& c2,
+                  const std::string& c3);
+    // status |= （异常位 | ES）—— ES（0x0080）= 状态字里任一异常位非零（任务 0 / D55）
+    void x87OrStatus(const std::string& bits, const std::string& why = std::string());
+    // ★ 任务 0：上溢 / 下溢的**同一份判据**（与 `fpu_bridge.cpp` 的
+    //   `x87RaiseOverflowUnderflow` 逐条对应）：
+    //     OE ⇐ `r` 是 ±inf 且 `a`、`b` 都有限（⇒ 运算上溢，不是 inf 传播 / 除零）
+    //     UE ⇐ `r` 是次正规（`|r| < DBL_MIN && r != 0`）
+    //   `not_zero_den` 非空时（`fdiv`/`fdivr`）⇒ OE 还要 `not_zero_den` 为真（除零是 ZE）。
+    //   PE **恒 0**（⛔ 不发射任何 PE 判据；见 `fpu_bridge.h` 文件头 §5）。
+    void x87RaiseFloatFlags(const std::string& a, const std::string& b, const std::string& r,
+                            const std::string& not_zero_den = std::string());
+    void x87SyncTop();                          // 状态字的 TOP 镜像（解释器 syncStatus 同一条）
+    void x87Push(const std::string& val, int known_zero);
+    void x87Pop();
+    void x87StoreConst(double v);  // 已知零性 ⇒ tag 位常量（省一条 fcmp）
+    std::string x87LoadMemF64(const MemOperand& m);
+    void x87StoreMemF64(const MemOperand& m, const std::string& v);
+    std::string x87LoadMemF32(const MemOperand& m);
+    void x87StoreMemF32(const MemOperand& m, const std::string& v);
+    std::string x87ToInt(const std::string& v, unsigned size);  // 按 RC 四档 + 越界钳制
+    void x87FistStore(const Insn& in);
+    void emitX87(const Insn& in);
+    void emitX87Arith(const Insn& in);
+    void emitX87Compare(const Insn& in, bool pop_after, bool quiet);
+    void emitX87CmpEflags(const Insn& in, bool pop_after, bool quiet);
+    void emitX87Fcmov(const Insn& in);
+    void emitX87HelperCall(const Insn& in);
+    std::string x87CondValue(const Insn& in);
+
+    void emitTerminator(const Insn& in);
+    void emitCall(const Insn& in);
+    void emitJcc(const Insn& in);
+    void emitRet(const Insn& in);
+    void emitTrap(const Insn& in, const char* reason);
+    const char* unsupportedReason(const Insn& in) const;
+    const GenComponent& comp_;
+    const std::set<std::uint32_t>& entries_;
+    // ★ §4-2/§4-3 的入口判据 = **派发入口集**（含 D21 跳表 case）；⛔ 不是 `entries_`。
+    const std::set<std::uint32_t>& gpr_entries_;
+    const std::set<std::uint32_t>& dropped_;  // 被丢弃的派生 leader（没有块 ⇒ 边发 `ret i32`）
+    const std::map<std::uint32_t, BlockFlags>& flags_;  // ★ S3-c：块首 EA → 活性（全部块，全局一份）
+    const GenStructure& structure_;                      // ★ S7：结构翻译的判据结论（全局一份）
+    const std::map<std::uint32_t, std::uint32_t>& owner_;  // ★ S7：入口 EA → 单元根
+    GenEmitStats* stats_;
+    std::vector<GenUnsupported>* unsupported_;
+    // ★ 本单：`define` 行的 `#0 {` 与 `emitPrologue` 的 `attributes #0 = {...}` 是**同一份**取值
+    //   （都由 `lift-gen --ir-target-*` 传进来）。`empty()` ⇒ 定义行与今天逐字节相同（⛔ 不发 `#0`）。
+    const GenIrTarget& ir_target_;
+    std::string body_;
+    // ★ §2.4 的检查输入：完整 store 集合的那份文本（只在 `--gpr-live-flush` 时维护）。
+    std::string off_body_;
+    bool track_off_body_ = false;
+    int tmp_ = 0;
+    std::set<std::uint32_t> exit_ea_;  // 需要单独 `ret` 块的入口 EA（jcc 的两个出口）
+    // ★ 块内寄存器缓存（E2 / S2）：下标 = `LiftRegs` 的 dword 下标（0..7 = GPR，8 = EFLAGS@+32）。
+    //   非空 = 该槽的**当前值**（一个 i32 SSA 值名，不一定已经在 `%st` 里）；`reg_dirty_` = 还没写回。
+    //   ★ EFLAGS 与 GPR 走**同一套**槽（索引 8）—— 这正是"只搬一次，而不是每条指令整份搬"的落点。
+    std::string reg_cache_[9];
+    bool reg_dirty_[9] = {false, false, false, false, false, false, false, false, false};
+    // ★ A3：`%st + 4*i` 的 GEP 值（**块内**缓存；空 = 还没发过）。
+    //   为什么块内有效就够：GEP 是纯计算（不读不写内存），唯一要求是**支配**使用点 ——
+    //   "首次使用时发射"保证同一块里后面的使用都在它之后；块入口 / `lift_one` 之后由
+    //   `invalidateRegs()` 清空（⛔ 不复用别的块里定义的值，那会是不支配的 SSA 使用）。
+    std::string st_gep_[9];
+    // ★ S3-a：六个 flags 位的三态槽（下标 = EFLAGS 位位置：0=CF 1=PF 2=AF 3=ZF 4=SF 5=OF）。
+    enum class Slot : std::uint8_t { FromBase, Value, Poison };
+    Slot slot_[6] = {Slot::FromBase, Slot::FromBase, Slot::FromBase,
+                     Slot::FromBase, Slot::FromBase, Slot::FromBase};
+    std::string slot_val_[6];  // 只有 `Slot::Value` 有意义
+    // ★ S3-b / S3-c：融合账。`bit_owner_[b]` = 本块内最后一条写过该位的指令下标（-1 = 本块内没有写者）；
+    //   `cmp_recs_[i]` = 第 i 条指令若是 cmp/test 时**当刻**的 SSA 操作数（⛔ 不用 `const Insn*` 重算：
+    //   寄存器可能已经被后面改过，融合要的是**生产者那一刻**的值）。
+    //   ★ 融合判据由后向扫描给出（`fuse_from[i]` = 生产者下标），前向发射处只做**一致性校验**
+    //   （`fuse_from` 说能融 ⇒ `bit_owner_`/`cmp_recs_` 必须对得上，否则生成期硬错）。
+    int bit_owner_[6] = {-1, -1, -1, -1, -1, -1};
+    struct CmpRec {
+        bool valid = false;
+        int index = -1;
+        Op op = Op::Invalid;
+        std::string a, b, r;
+        unsigned size = 4;
+    };
+    std::vector<CmpRec> cmp_recs_;  // 与 block.insns 同长（每块重新赋值）
+    // ★ S3-c：当前块的活性（块尾要物化哪些位 / 每条写者的掩码 / 融合候选）。
+    const BlockFlags* fb_ = nullptr;
+    std::uint8_t need_out_ = 0;
+    int cur_index_ = -1;  // 当前发射的指令在本块 `insns` 里的下标（-1 = 不在块内）
+    // `emitAlu` 在发射 cmp/test 时把操作数记在这里，`recordFlagsWrites` 再挂上指令下标。
+    struct CmpOps {
+        Op op = Op::Invalid;
+        std::string a, b, r;
+        unsigned size = 4;
+    };
+    CmpOps cmp_ops_;
+    // ★ 2026-11-15：条件写者的 `deliverBit` 门（非空 ⇒ `deliverBit(b, v)` 变成
+    //   `deliverBit(b, select(guard, v, 旧值))`）。用在"整条指令可能一条都不执行"的站点
+    //   （`rep scas/cmps` 的 ECX==0、`shld/shrd`/`rcr` 的计数 0）。空 = 不设门（绝大多数字段）。
+    std::string deliver_guard_;
+    // 生成期硬错（⛔ 不许静默）：`emitModule` 检查它并返回 false。
+    bool failed_ = false;
+    std::string fail_why_;
+    std::uint32_t cur_ea_ = 0;  // 当前发射的 guest 指令 EA（只用于错误信息）
+    // ★ 挂账的**已执行**条数（D2）：每发射完一条 guest 指令 +1，在块边界 / 宿主调用之前 flush。
+    //   `lift_one` 的那一条只在**成功**路径上算（失败 ⇒ 停机，与解释器"失败的这条不算执行过"同口径）。
+    int pending_ticks_ = 0;
+    // ★ `lift_one` 的两个出口：`lo_ok_<n>` 在块内继续，`lo_halt_<n>` 收集起来在**函数尾**统一发
+    //   （不能就地发：`ret` 之后的指令会被 LLVM 当成不可达块的新指令）。序号 = 发射顺序 ⇒ 确定性。
+    // ★ 2026-11-15：停机出口（label, EA, `@lift_stop` 的 kind；kind = 0xFFFFFFFF ⇒ 只发 `ret kLiftHalt`）。
+    struct HaltSite {
+        std::string label;
+        std::uint32_t ea;
+        std::uint32_t kind;
+    };
+    std::vector<HaltSite> halt_labels_;
+    int label_id_ = 0;
+    // ★ `emitTrap` 之后**必须**停止发射本块（P5：`unreachable` 后面再发指令 = 非法 IR）。
+    //   机械判据（而不是"今天到不了"的隐式不变量）。
+    bool trapped_ = false;
+    // ---- GPR 回填过滤（`--gpr-live-flush` / `--gpr-live-stats`）----
+    // 块首 EA → `live_in`（bit i = GPR i 在块入口活着）。nullptr = 两个开关都关 ⇒ 所有 mask = 0xFF。
+    const std::map<std::uint32_t, std::uint8_t>* gpr_live_ = nullptr;
+    GprLiveStats* gpr_stats_ = nullptr;
+    std::uint32_t cur_block_ea_ = 0;  // 当前发射块的块首 EA（只给 stats 记块出口 dirty 掩码）
+    // 块首 EA → 块出口时**还脏**的 GPR 掩码（stats 的分母面；**只记第一次真正的出口**）。
+    std::map<std::uint32_t, std::uint8_t> gpr_exit_mask_;
+    // 已记过出口掩码的块（`recordExitMaskIfStats` 的 once 判据）。⚠ 块出口 flush 会被调两次
+    //   （`emitBlock` 块尾 + `emitJcc`/`emitEdge`），第二次 dirty 已空 —— 不记 once 的话 stats 会把
+    //   "退化 jcc 的 undercount" 记成 0（复审 B.5 的机制 2）。
+    std::set<std::uint32_t> gpr_exit_recorded_;
+    // 在块**中途**停机的块（`emitStop` 时后面还有不可达后缀）：它的 `b.insns.back()` 不是真实出口，
+    //   stats 必须按"全量 flush"归类（复审 B.5 的机制 1：`stmxcsr` 后面的不可达 Jcc 被当成出口）。
+    std::set<std::uint32_t> gpr_stopped_mid_;
+    // 真要跳过的 (前驱块 EA, 目标块 EA, 槽集合)。§2.4 的生成期硬检查按它逐条验。
+    struct GprSkipped {
+        std::uint32_t pred = 0;
+        std::uint32_t target = 0;
+        std::uint8_t slots = 0;
+    };
+    std::vector<GprSkipped> gpr_skipped_;
+    // 本分量实际发射的 `%st` store 行数（= `--gpr-live-stats` 的分母；188,029 口径可复算）。
+    std::uint64_t st_store_lines_ = 0;
+    // ---- region 内 SSA 第一级（`--gpr-ssa` / `--gpr-ssa-stats`）----
+    bool a_on_ = false;                // `--gpr-ssa`（缺省 false）：**只做 load 侧 seed**
+    // ---- region B Phase 1（`--gpr-ssa-join`）：单前驱 store 删除 ----
+    //   ★ 硬依赖 A（CLI / emitBodies 都核）⇒ b_on_ 恒蕴含 a_on_。
+    bool b_on_ = false;
+    // ---- region B Phase 2（`--gpr-ssa-join` 且 `gpr_ssa_phi`）：join 处发 phi ----
+    //   ★ 独立计数器 `%pN`：⛔ 不占 `tmp_`（否则 Phase 1 的"摘掉 store 行后逐字节相同"失效）。
+    bool phi_on_ = false;
+    int phi_tmp_ = 0;
+    std::string phiTmp() { return "%p" + std::to_string(phi_tmp_++); }
+    // ★ B1：guest 边 `(pred 块, 目标块)` → 实际发出这条 `br` 的 IR label（可能是内联续接 label，
+    //   如 `x87p_cont_*` / `st_done_*` / `dv_done_*`）。phi 的 incoming 必须写它。
+    std::map<std::uint32_t, std::map<std::uint32_t, std::set<std::string>>> edge_src_label_;
+    std::string cur_ir_label_;  // `put()` 维护的当前 IR label（不含 `%`）
+    void noteGuestEdge(std::uint32_t target) {
+        if (cur_ir_label_.empty()) return;
+        edge_src_label_[cur_block_ea_][target].insert(cur_ir_label_);
+    }
+    std::set<std::uint32_t> ssa_phi_;  // 实际发过 phi 的目标块（label 级校验用）
+    GprSsaStats* ssa_stats_ = nullptr; // `--gpr-ssa-stats`（缺省 nullptr ⇒ 不记）
+    // ---- region B 的**影子档**（`--gpr-ssa-join-stats`）：只读分析结果 + 只记计数 ----
+    //   ⛔ `join_flow_` 只读；`join_stats_` 只写 stderr 的计数（不进 `.ll`）。
+    const GprJoinFlow* join_flow_ = nullptr;
+    GprJoinStats* join_stats_ = nullptr;
+    std::set<std::uint32_t> join_counted_;  // 每块只记一次（flushBlockExit 会被调多次）
+    // 边的唯一来源 = `genBlockEdges`（契约 §2.1）；distinct **块**，在 `run()` 的块循环前算一次。
+    std::map<std::uint32_t, std::set<std::uint32_t>> preds_, succs_;
+    std::set<std::uint32_t> dynamic_src_;   // 有 dynamic 出边（ret / 间接 jmp / call）
+    std::set<std::uint32_t> nonlocal_src_;  // 有「静态但不在 `comp_.blocks`」的出边
+    std::set<std::uint32_t> ssa_reach_;     // 从 `comp_.entries` 沿本地静态边可达
+    std::set<std::uint32_t> stopped_mid_;   // 块中途停机（非末条 `Hlt/Int3/Int/Other/Invalid`）
+    // 块出口的 GPR 0..7 快照。★ A 只做 load 侧、B 的 seed 标 clean ⇒ 只存 SSA 名，不存 dirty；
+    //   slot 8 / `st_gep_` **不跨**（目标块入口照 `need_in` 重新决定）。
+    struct ExitSnap {
+        std::string cache[8];
+    };
+    std::map<std::uint32_t, ExitSnap> exit_cache_;
+    // 内联子块 label → 所属 guest 块 EA（`put()` 在块体里记录；判据只用生成器结构）。
+    std::map<std::string, std::uint32_t> inline_owner_;
+    bool in_block_body_ = false;
+    // 被 seed 过的目标块（只给 IR pred 对账）。
+    std::set<std::uint32_t> ssa_seeded_;
+    // 本块入口由 seed 带来的槽（bit i）。stats 用它只数"seed 带来的命中"，⛔ 不把块内本来
+    //   就有的缓存命中算进 A 的收益。`storeReg` / 消费掉一个槽就清对应位。
+    std::uint8_t seeded_ = 0;
+    // 只给非终结块：flush 已提到 `emitBlock`（为了在 flush 之后拍快照），`emitEdge` 里的那次
+    //   必须直接 return，否则 flush 会发两遍（store 翻倍）。终结块不受影响。
+    bool suppress_exit_flush_ = false;
+};
+
+// ---------------------------------------------------------------------------------------
+// 基础：寄存器 / 内存
+// ---------------------------------------------------------------------------------------
+// ★ E2 / S2：这两个函数**走块内缓存**（语义与"每条指令直接读写 `%st`"逐位相同，见文件头注）。
+std::string FnEmit::stGep(int index) {
+    std::string& g = st_gep_[index];
+    if (g.empty()) {
+        g = tmp();
+        add(g + " = getelementptr i8, ptr %st, i64 " + std::to_string(4 * index));
+    }
+    return g;
+}
+
+std::string FnEmit::loadReg(int index) {
+    if (!reg_cache_[index].empty()) {
+        // ★ A：这个值可能是**上一条边 seed 进来的**（不是本块自己 load 的）⇒ 数进 A 的收益。
+        //   ⛔ 只数 seed 带来的命中；块内本来就有的缓存命中不算（契约 §5 第 1 条）。
+        if (ssa_stats_ != nullptr && index < 8 && (seeded_ & (1u << index)) != 0) {
+            ++ssa_stats_->would_skip_loads;
+            seeded_ = static_cast<std::uint8_t>(seeded_ & ~(1u << index));
+        }
+        return reg_cache_[index];  // 块内已有当前值 ⇒ 零 IR
+    }
+    const std::string g = stGep(index);  // ★ A3：同块同槽只发一条 GEP（原来每次访问都重发）
+    std::string v = tmp();
+    add(v + " = load i32, ptr " + g + ", align 4");
+    // ★ `--gpr-ssa-stats`（A OFF 的影子）：这条 load 在 A 下会被 seed 命中 ⇒ 只记不删。
+    if (ssa_stats_ != nullptr && index < 8 && (seeded_ & (1u << index)) != 0) {
+        ++ssa_stats_->would_skip_loads;
+        seeded_ = static_cast<std::uint8_t>(seeded_ & ~(1u << index));
+    }
+    reg_cache_[index] = v;
+    reg_dirty_[index] = false;  // 刚从 `%st` 读出来 ⇒ 干净
+    return v;
+}
+
+void FnEmit::storeReg(int index, const std::string& v) {
+    reg_cache_[index] = v;
+    reg_dirty_[index] = true;
+    // ★ A：整写覆盖了 seed 进来的旧值 ⇒ 这个槽不再有"seed 省一条 load"的收益。
+    if (index < 8) seeded_ = static_cast<std::uint8_t>(seeded_ & ~(1u << index));
+}
+
+// 把脏槽写回 `%st`。⛔ 只在"宿主可观察点"之前调：块出口（`ret` / `br`）与任何宿主调用之前。
+// ★ `gpr_flush_mask`：只写掩码里的 GPR（slot 8 = EFLAGS 恒写）。★ GEP **照旧先发**（即使这条
+//   store 被过滤）⇒ ON/OFF 的 IR 差异**只有** `%st` store 行，没有临时编号 / 其它形状变化。
+void FnEmit::flushRegs(std::uint8_t gpr_flush_mask) {
+    for (int i = 0; i < 9; ++i) {
+        if (!reg_dirty_[i]) continue;
+        const std::string g = stGep(i);  // ★ A3：与 `loadReg` 共用同一条 GEP（原来这里重发一条）
+        const bool skip = (i < 8) && ((gpr_flush_mask & (1u << i)) == 0);
+        const std::string st = "store i32 " + reg_cache_[i] + ", ptr " + g + ", align 4";
+        if (!skip) {
+            add(st);
+            ++st_store_lines_;
+        } else {
+            // 被跳过的 store 仍进 `off_body_`（生成期硬检查要看到它）；输出字节里没有它。
+            addOffOnly(st);
+            if (gpr_stats_ != nullptr) ++gpr_stats_->skipped;
+        }
+        // 被过滤的槽也清脏：调用点只有块出口（目标块的 live_in 已证明它先写后读）。
+        reg_dirty_[i] = false;
+    }
+}
+
+void FnEmit::invalidateRegs() {
+    // ★ A：块内作废（`lift_one` / rep / div / 对齐闸门…）⇒ seed 的链在这一点断开（契约 §2.4 的
+    //   自然止损）。块入口的作废在 `emitBlock` 里先把 `seeded_` 清 0 再调，所以不会误计。
+    if (seeded_ != 0) {
+        if (ssa_stats_ != nullptr) ++ssa_stats_->seed_lost_internal;
+        seeded_ = 0;
+    }
+    for (int i = 0; i < 9; ++i) {
+        reg_cache_[i].clear();
+        reg_dirty_[i] = false;
+        st_gep_[i].clear();  // ★ A3：GEP 缓存与寄存器缓存同寿命（块内）
+    }
+}
+
+void FnEmit::syncBeforeHostCall() {
+    // ★ A：宿主调用可能改写 `%st` ⇒ 从 seed 继承来的缓存值不再是权威（链在此断开）。
+    if (seeded_ != 0) {
+        if (ssa_stats_ != nullptr) ++ssa_stats_->seed_lost_barrier;
+        seeded_ = 0;
+    }
+    flushTick();
+    flushRegs();
+}
+
+// ---- `--gpr-live-flush`：§4 的 11 条否定清单（第一份实现）------------------------------
+// 目标块可过滤 ⇔ 它是**本分量内部、非入口、非钩子、非 dropped、非 intrinsic 根、非 shim 桩**的块。
+// 命中任一 ⇒ 返回 false（调用方把整条 flush 的 mask 退回 0xFF）。
+bool FnEmit::gprKillOfEdge(std::uint32_t target, std::uint8_t* kill) const {
+    if (gpr_live_ == nullptr) return false;
+    // §4-1 / §4-2 / §4-3：component 入口块、多入口（call resume / D21 跳表 case）、dispatcher 入口。
+    //   这三类都可以被派发器从 `%st` 直接进入 ⇒ 前驱的 store 是它的**唯一输入**，不许过滤。
+    if (!structure_.enabled) return false;  // §4-11：「--no-s7」⇒ 根本没有内部直连边
+    if (target == comp_.root) return false;
+    // ★ §4-2/§4-3 必须用**派发入口集**（含 D21 跳表 case / `comp_.entries`），⛔ 不是 `entries_`
+    //   （= `all_entries`，故意不含 D21）。用错会让"switch case 目标"的前驱回填被过滤。
+    if (gpr_entries_.count(target) != 0) return false;
+    if (comp_.blocks.count(target) == 0) return false;  // 别的分量 / 派发器 / 无块
+    // §4-4 / §4-11：宿主语义钩子（钩子跑在派发边界上，不是普通块入口）。
+    if (mustDispatchAt(target)) return false;
+    // §4-10 / §4-11：intrinsic 根（闸门块只从 switch 根 case 进）与被丢弃的派生 leader。
+    if (structure_.intrinsic_roots.count(target) != 0) return false;
+    if (dropped_.count(target) != 0) return false;
+    // §4-8：shim 桩页 / shim 回调续延。
+    if (inShimPage(target)) return false;
+    const auto it = gpr_live_->find(target);
+    if (it == gpr_live_->end()) return false;
+    // 块入口仍活着的槽 ⇒ 值不是死值；只有 `~live_in` 的槽可以跳过。
+    *kill = static_cast<std::uint8_t>(~it->second & 0xFFu);
+    return true;
+}
+
+std::uint8_t FnEmit::gprFlushMaskForEdge(std::uint32_t target) const {
+    if (!ir_target_.gpr_live_flush) return 0xFFu;
+    std::uint8_t kill = 0;
+    if (!gprKillOfEdge(target, &kill)) return 0xFFu;
+    return static_cast<std::uint8_t>(~kill & 0xFFu);
+}
+
+std::uint8_t FnEmit::gprFlushMaskForJcc(std::uint32_t target, std::uint32_t fall) const {
+    if (!ir_target_.gpr_live_flush) return 0xFFu;
+    std::uint8_t k1 = 0;
+    std::uint8_t k2 = 0;
+    // ★ 两臂**都能过滤**才过滤，且只跳过**两个目标都 kill** 的槽（交集）；任一臂不可过滤 ⇒ 0xFF。
+    if (!gprKillOfEdge(target, &k1) || !gprKillOfEdge(fall, &k2)) return 0xFFu;
+    return static_cast<std::uint8_t>(~(k1 & k2) & 0xFFu);
+}
+
+std::uint8_t FnEmit::blockExitGprMask(const Insn& term) const {
+    if (!ir_target_.gpr_live_flush) return 0xFFu;
+    if (term.op == Op::Jcc) {
+        // 退化 jcc（target == fall）由 `emitJcc` 走 `emitEdge`；这里的交集对同目标等价。
+        return gprFlushMaskForJcc(genBranchTarget(term), term.ea + term.length);
+    }
+    if (term.op == Op::Jmp && term.op0().kind == OpKind::Imm) {
+        const std::uint32_t target = genBranchTarget(term);
+        // 与 `emitTerminator` 的单元内 `br` 分支同一判据（`gprKillOfEdge` 会再核 entry 等）。
+        if (comp_.blocks.count(target) != 0 && !mustDispatchAt(target))
+            return gprFlushMaskForEdge(target);
+    }
+    // 宿主调用 / guest ret / 尾巴调用 / 派发 / 间接控制流 / 停机面：契约上的全量（§4-4/5/6/7/9/10）。
+    return 0xFFu;
+}
+
+void FnEmit::recordExitMaskIfStats() {
+    if (gpr_stats_ == nullptr) return;
+    // ★ 只记**第一次**真正的出口：块尾已经记过之后，`emitJcc`/`emitEdge` 会再 flush 一次（此时
+    //   dirty 已被清空）⇒ 覆盖会把真实跳过量记成 0（复审 B.5 的 undercount 机制）。
+    if (!gpr_exit_recorded_.insert(cur_block_ea_).second) return;
+    std::uint8_t dirty = 0;
+    for (int i = 0; i < 8; ++i)
+        if (reg_dirty_[i]) dirty = static_cast<std::uint8_t>(dirty | (1u << i));
+    gpr_exit_mask_[cur_block_ea_] = dirty;
+}
+
+void FnEmit::flushBlockExit(const std::vector<std::uint32_t>& targets, std::uint8_t mask) {
+    // ★ A：非终结块的 flush 已提到 `emitBlock`（为了在 flush **之后**拍出口快照）⇒ `emitEdge`
+    //   里的那次必须直接 return，否则同一条 flush 会发两遍（store 翻倍）。
+    if (suppress_exit_flush_) return;
+    // ★ region B 影子档：在 `flushRegs` **之前**读 dirty（它会把 dirty 清掉）。只记计数。
+    countJoinShadow(cur_block_ea_, targets, mask);
+    if (mask != 0xFFu) {
+        // 先算"真要跳过"的 dirty GPR（flushRegs 会清脏）⇒ §2.4 的生成期硬检查按它逐条验。
+        std::uint8_t skipped = 0;
+        for (int i = 0; i < 8; ++i)
+            if (reg_dirty_[i] && ((mask & (1u << i)) == 0))
+                skipped = static_cast<std::uint8_t>(skipped | (1u << i));
+        for (const std::uint32_t t : targets) {
+            if (skipped != 0) gpr_skipped_.push_back(GprSkipped{cur_block_ea_, t, skipped});
+        }
+    }
+    flushRegs(mask);
+}
+
+// region B 影子档：**在同一个 flush 点上**用静态分析复算"这些 dirty 槽删不删"。
+//   输入与将来真正实现完全相同（本块 EA / 出口 targets / 这次 flush 的 mask），
+//   只是这里**不**改 mask、不发 phi —— 所以 IR 一个字节都不变（硬自检 = sha256 逐份）。
+void FnEmit::countJoinShadow(std::uint32_t block_ea, const std::vector<std::uint32_t>& targets,
+                             std::uint8_t mask) {
+    if (b_on_) return;  // ★ B ON：同一个 flush 点的计数由 `joinExitSkipMask()` 按**实际**口径做
+    if (join_stats_ == nullptr || join_flow_ == nullptr) return;
+    if (!join_counted_.insert(block_ea).second) return;  // 每块只数**第一次真正的出口 flush**
+    const std::uint8_t dirty = dirtyGprMask();
+    if (dirty == 0) return;
+    GprJoinStats& st = *join_stats_;
+    st.exit_gpr_stores += static_cast<std::uint64_t>(popcount8(dirty));
+    // 边界口径（复审 §1.2）：**逐 slot** —— 不能被 seed/phi 的后继（入口 / 钩子 / intrinsic /
+    //   dropped）只按它**自己**的 `live_in` 决定要不要保留上游 store（`esc` 不动点里已折入），
+    //   ⛔ 不再沿用 S1 的"整条 flush 0xFF"。只有"目标根本不在块图里"（跨分量 / shim 桩 / nonlocal）
+    //   才是状态未知 ⇒ 保守 deny。
+    const bool no_s7 = !structure_.enabled;
+    bool unknown_target = false;
+    for (const std::uint32_t t : targets) {
+        if (join_flow_->blocks.find(t) == join_flow_->blocks.end()) {
+            unknown_target = true;
+            break;
+        }
+    }
+    if (!unknown_target && !targets.empty()) {
+        // 出口 flush 的 targets 必须覆盖本块**全部**静态本地后继（结构自检；否则有一条边没被保护）。
+        //   targets 为空 = ret / call / 停机面：由 `esc = ALL`（escape_term）覆盖，不做覆盖率检查。
+        const auto sit = succs_.find(block_ea);
+        if (sit != succs_.end()) {
+            for (const std::uint32_t w : sit->second) {
+                bool listed = false;
+                for (const std::uint32_t t : targets)
+                    if (t == w) {
+                        listed = true;
+                        break;
+                    }
+                if (!listed) {
+                    unknown_target = true;
+                    break;
+                }
+            }
+        }
+    }
+    const auto bit = join_flow_->blocks.find(block_ea);
+    if (bit == join_flow_->blocks.end()) unknown_target = true;
+    // ★ S1 的"本来就会删"= 与 `gprKillOfEdge` / `gprFlushMaskForEdge(Jcc)` **同一判据**的静态复算
+    //   （⛔ 不看 `mask`：`--gpr-live-flush` OFF 时 mask 恒 0xFF，但 B 的**增量**仍要扣掉 S1 的证据）。
+    //   单目标：目标 killable 且 `s ∉ live_in[target]`；jcc：**两臂都 killable 且两臂都 `s ∉ live_in`**。
+    bool s1_ok = gpr_live_ != nullptr && !targets.empty();
+    std::uint8_t s1_kill = 0xFFu;
+    if (s1_ok) {
+        for (const std::uint32_t t : targets) {
+            std::uint8_t k = 0;
+            if (!gprKillOfEdge(t, &k)) {
+                s1_ok = false;
+                break;
+            }
+            s1_kill = static_cast<std::uint8_t>(s1_kill & k);
+        }
+    }
+    for (int s = 0; s < 8; ++s) {
+        if ((dirty & (1u << s)) == 0) continue;
+        const bool s1_skipped = s1_ok && ((s1_kill & (1u << s)) != 0);
+        if (s1_skipped) ++st.already_s1;  // 这个槽 S1 本来就能删 ⇒ 不是 B 的增量
+        if (ir_target_.gpr_live_flush && (((mask & (1u << s)) == 0) != s1_skipped))
+            ++st.s1_mask_mismatch;  // S1 ON 时静态复算必须与真实 mask 逐位一致
+        const char* why = nullptr;
+        bool reload_avail = false;
+        bool reload_order = false;
+        if (no_s7) {
+            why = "no-s7";
+        } else if (unknown_target) {
+            why = "boundary";
+        } else if ((bit->second.esc & (1u << s)) != 0) {
+            why = "esc";
+            // 细分：本块自己的终结符把 `%st` 交出去（ret/call/间接/停机）vs 从后继/屏障回传。
+            if (bit->second.escape_term) ++st.deny_esc_exit;
+            else ++st.deny_esc_prop;
+        } else {
+            // `reader_ok(w, s)`：w 不先读 ⇒ 平凡可删；否则 w 必须拿得到值（avail + 发射序）。
+            for (const std::uint32_t t : targets) {
+                const auto wit = join_flow_->blocks.find(t);
+                if (wit == join_flow_->blocks.end()) {
+                    why = "boundary";
+                    break;
+                }
+                if ((wit->second.use & (1u << s)) == 0) continue;
+                if ((wit->second.avail & (1u << s)) == 0) {
+                    why = "reload";
+                    reload_avail = true;
+                    break;
+                }
+                // `pos`：单前驱 = P 已发射；多前驱 = **全部**前驱都已发射（否则 phi 写不出来）。
+                const auto pit = preds_.find(t);
+                bool order_ok = pit != preds_.end() && !pit->second.empty();
+                if (order_ok)
+                    for (const std::uint32_t p : pit->second)
+                        if (!(p < t)) {
+                            order_ok = false;
+                            break;
+                        }
+                if (!order_ok) {
+                    why = "reload";
+                    reload_order = true;
+                    break;
+                }
+            }
+        }
+        if (why == nullptr) {
+            ++st.would_skip_total;
+            ++st.slot_total[s];
+            if (!s1_skipped) {
+                ++st.would_skip_over_s1;
+                ++st.slot_over_s1[s];
+            }
+            bool join = false;
+            for (const std::uint32_t t : targets) {
+                const auto pit = preds_.find(t);
+                if (pit != preds_.end() && pit->second.size() > 1) {
+                    join = true;
+                    break;
+                }
+            }
+            if (join) ++st.would_skip_join;
+            else ++st.would_skip_single;
+        } else if (!s1_skipped) {
+            if (std::strcmp(why, "no-s7") == 0) ++st.deny_no_s7;
+            else if (std::strcmp(why, "boundary") == 0) ++st.deny_boundary;
+            else if (std::strcmp(why, "esc") == 0) ++st.deny_esc;
+            else {
+                ++st.deny_reload;
+                if (reload_avail) ++st.deny_reload_avail;
+                if (reload_order) ++st.deny_reload_order;
+            }
+        }
+    }
+}
+
+// =====================================================================================
+// region B **Phase 1**（`--gpr-ssa-join`）：块出口按 mask 抑制"单前驱 + 值在下游死掉"的 store。
+//   判据 = 与影子档**同一份** `esc` / `avail` / `preds_` / `free`（⛔ 不写第二套），只多两条
+//   Phase 1 约束：
+//     · 任一目标块的前驱数 > 1 ⇒ **join，一律 deny**（Phase 1 不落 phi）；
+//     · 读该槽的目标必须能 seed：`avail` 有位 + 发射序 + `cacheFreeCore`（与 A 同一份归一化/否定表）。
+//   返回抑制位；被抑制的槽的 `store` 行不会发（`flushRegs` 的 mask 已经把它们清掉）。
+//   ★ 计数口径：`single` 桶 = **OFF 里本来就有这条 store** 且这次真的删掉的槽（B 的 seed 标 clean，
+//     没有"seed 带进来的脏值"这种第二类候选 ⇒ 不存在 `seed-only-*` 桶）。
+// =====================================================================================
+std::uint8_t FnEmit::joinExitSkipMask(std::uint32_t block_ea,
+                                      const std::vector<std::uint32_t>& targets,
+                                      std::uint8_t mask) {
+    if (!b_on_ || join_stats_ == nullptr || join_flow_ == nullptr) return 0;
+    // 每块只做**第一次真正的出口**（第二次 flush 时 dirty 已空）。
+    if (!join_counted_.insert(block_ea).second) return 0;
+    const std::uint8_t dirty = dirtyGprMask();
+    GprJoinStats& st = *join_stats_;
+    st.exit_gpr_stores += static_cast<std::uint64_t>(popcount8(dirty));
+    if (dirty == 0) return 0;
+    // 边界口径与影子档完全相同（见 `countJoinShadow` 的头注）。
+    const bool no_s7 = !structure_.enabled;
+    bool unknown_target = false;
+    for (const std::uint32_t t : targets)
+        if (join_flow_->blocks.find(t) == join_flow_->blocks.end()) {
+            unknown_target = true;
+            break;
+        }
+    if (!unknown_target && !targets.empty()) {
+        const auto sit = succs_.find(block_ea);
+        if (sit != succs_.end()) {
+            for (const std::uint32_t w : sit->second) {
+                bool listed = false;
+                for (const std::uint32_t t : targets)
+                    if (t == w) {
+                        listed = true;
+                        break;
+                    }
+                if (!listed) {
+                    unknown_target = true;
+                    break;
+                }
+            }
+        }
+    }
+    const auto bit = join_flow_->blocks.find(block_ea);
+    if (bit == join_flow_->blocks.end()) unknown_target = true;
+    // S1 的静态复算（与影子档同一份；B ON 时通常 S1 OFF，但 both-ON 必须一致）。
+    bool s1_ok = gpr_live_ != nullptr && !targets.empty();
+    std::uint8_t s1_kill = 0xFFu;
+    if (s1_ok) {
+        for (const std::uint32_t t : targets) {
+            std::uint8_t k = 0;
+            if (!gprKillOfEdge(t, &k)) {
+                s1_ok = false;
+                break;
+            }
+            s1_kill = static_cast<std::uint8_t>(s1_kill & k);
+        }
+    }
+    std::uint8_t skip = 0;
+    for (int s = 0; s < 8; ++s) {
+        const std::uint8_t sbit = static_cast<std::uint8_t>(1u << s);
+        if ((dirty & sbit) == 0) continue;
+        const bool s1_skipped = s1_ok && ((s1_kill & sbit) != 0);
+        if (s1_skipped) ++st.already_s1;  // 这个槽 S1 本来就能删 ⇒ 不是 B 的增量
+        if (ir_target_.gpr_live_flush && (((mask & sbit) == 0) != s1_skipped))
+            ++st.s1_mask_mismatch;
+        const char* why = nullptr;
+        bool reload_avail = false;
+        bool reload_order = false;
+        if (no_s7) {
+            why = "no-s7";
+        } else if (unknown_target) {
+            why = "boundary";
+        } else if ((bit->second.esc & sbit) != 0) {
+            why = "esc";
+            if (bit->second.escape_term) ++st.deny_esc_exit;
+            else ++st.deny_esc_prop;
+        } else {
+            // ---- join 的两种语义（`allow_phi` 的分叉点之一；另一处是 `computeGprLiveness`）----
+            //   phi OFF（Phase 1）：join **提前 deny**（不落 phi ⇒ 多前驱目标没有值来源）。
+            //   phi ON（Phase 2）：join 不再一律 deny —— 判据全在 `free`（`phiable` 已要求
+            //   `avail`），这里只把失败**归因**到 join / carry 两个桶（⛔ 不再有第二份 join 判据）。
+            bool is_join = false;
+            for (const std::uint32_t t : targets) {
+                const auto pit = preds_.find(t);
+                if (pit != preds_.end() && pit->second.size() > 1) {
+                    is_join = true;
+                    break;
+                }
+            }
+            if (is_join && !phi_on_) {
+                why = "join";
+            } else if ((bit->second.free & sbit) == 0) {
+                // ★ 不作为纯删除：值虽然在本块出口"没人要"，但沿 live 的 seed/phi 链会在下游某个
+                //   不可 seed / 会物化的出口补一条 store（净 0），或者沿两条分支各补一条（净 +1）。
+                //   `free` 是整图最大不动点，见 `computeGprLiveness`。
+                why = is_join ? "join" : "carry";
+            }
+        }
+        if (why == nullptr) {
+            skip = static_cast<std::uint8_t>(skip | sbit);
+            ++st.would_skip_total;
+            ++st.slot_total[s];
+            if (!s1_skipped) {
+                ++st.would_skip_over_s1;
+                ++st.slot_over_s1[s];
+            }
+            if (phi_on_) {
+                bool is_join = false;
+                for (const std::uint32_t t : targets) {
+                    const auto pit = preds_.find(t);
+                    if (pit != preds_.end() && pit->second.size() > 1) {
+                        is_join = true;
+                        break;
+                    }
+                }
+                if (is_join) ++st.would_skip_join;
+                else ++st.would_skip_single;
+            } else {
+                ++st.would_skip_single;  // Phase 1：只有单前驱能走到这里
+            }
+        } else if (!s1_skipped) {
+            if (std::strcmp(why, "no-s7") == 0) ++st.deny_no_s7;
+            else if (std::strcmp(why, "boundary") == 0) ++st.deny_boundary;
+            else if (std::strcmp(why, "esc") == 0) ++st.deny_esc;
+            else if (std::strcmp(why, "join") == 0) ++st.deny_join;
+            else if (std::strcmp(why, "carry") == 0) ++st.deny_carry;
+            else {
+                ++st.deny_reload;
+                if (reload_avail) ++st.deny_reload_avail;
+                if (reload_order) ++st.deny_reload_order;
+            }
+        }
+    }
+    return skip;
+}
+
+// =====================================================================================
+// region B **Phase 2**（`--gpr-ssa-join` + `gpr_ssa_phi`）：join 目标块入口的逐槽 phi。
+//   · 发射集合 = `avail[Q] & live_true[Q]`（`avail` = 每个前驱出口快照的**保证下界**）。
+//     ⛔ 不能只看"直接前驱真的抑制过 store"：pass-through 中间块没有 store 可抑制，会让 join
+//     少一条 phi（B2 的静默丢值）。多发的是死 phi，安全。
+//   · incoming 的 label = `edge_src_label_[p][Q]` —— 这条 guest 边**实际**是从哪个 IR label
+//     发出的（可能是 `x87p_cont_*` / `st_done_*` / `dv_done_*` 等内联续接 label）。找不到 /
+//     一条边对应多个 label ⇒ `fail()`（⛔ 不猜 guest 块 `%bb_<p>`）。
+//   · 先**整块校验**每个被需要的入值与实际源 label，再发射 —— ⛔ 不许边发边发现缺失。
+// =====================================================================================
+void FnEmit::emitJoinPhi(std::uint32_t block_ea) {
+    if (!phi_on_ || join_flow_ == nullptr) return;
+    const auto pit = preds_.find(block_ea);
+    if (pit == preds_.end() || pit->second.size() <= 1) return;  // 单前驱由 A 的 seed 负责
+    const auto jit = join_flow_->blocks.find(block_ea);
+    if (jit == join_flow_->blocks.end()) {
+        fail("GPRSSA-PHI: bb_" + hexEa(block_ea) + " needs a phi but is missing from the join flow");
+        return;
+    }
+    const std::uint8_t want =
+        static_cast<std::uint8_t>(jit->second.avail & jit->second.live_true & 0xFFu);
+    if (want == 0) return;  // 入口根本不需要这些槽 ⇒ 不发明死 phi
+    // ---- ① 解析每条 guest 边的**实际 IR 源 label**（缺失 / 多义 ⇒ 硬错，⛔ 不猜）----
+    struct Incoming {
+        std::uint32_t pred = 0;
+        std::string label;
+    };
+    std::vector<Incoming> incoming;
+    incoming.reserve(pit->second.size());
+    for (const std::uint32_t p : pit->second) {
+        const auto hit = edge_src_label_.find(p);
+        if (hit == edge_src_label_.end() || hit->second.count(block_ea) == 0 ||
+            hit->second.at(block_ea).empty()) {
+            fail("GPRSSA-PHI: bb_" + hexEa(block_ea) + " has no recorded IR source label for the "
+                 "guest edge from bb_" + hexEa(p));
+            return;
+        }
+        const std::set<std::string>& labs = hit->second.at(block_ea);
+        if (labs.size() != 1) {
+            std::string all;
+            for (const std::string& l : labs) all += (all.empty() ? "" : ", ") + l;
+            fail("GPRSSA-PHI: bb_" + hexEa(block_ea) + " guest edge from bb_" + hexEa(p) +
+                 " has ambiguous IR source labels (" + all + ")");
+            return;
+        }
+        incoming.push_back(Incoming{p, *labs.begin()});
+    }
+    // ---- ② 先整块校验快照（⛔ 不许边发边发现缺失）----
+    for (int s = 0; s < 8; ++s) {
+        const std::uint8_t sbit = static_cast<std::uint8_t>(1u << s);
+        if ((want & sbit) == 0) continue;
+        for (const Incoming& inc : incoming) {
+            const auto cit = exit_cache_.find(inc.pred);
+            if (cit == exit_cache_.end() || cit->second.cache[s].empty()) {
+                fail("GPRSSA-PHI: bb_" + hexEa(block_ea) + " slot " + std::to_string(s) +
+                     " needs an incoming from bb_" + hexEa(inc.pred) +
+                     " but the exit snapshot has no value");
+                return;
+            }
+        }
+    }
+    // ---- ③ 发射：每个槽一条 phi，incoming 按前驱 EA 升序（`std::set` ⇒ 确定性）----
+    for (int s = 0; s < 8; ++s) {
+        const std::uint8_t sbit = static_cast<std::uint8_t>(1u << s);
+        if ((want & sbit) == 0) continue;
+        const std::string ph = phiTmp();  // ★ 先取名：一行里不能调两次
+        std::string line = ph + " = phi i32 ";
+        bool first = true;
+        for (const Incoming& inc : incoming) {
+            if (!first) line += ", ";
+            first = false;
+            line += "[ " + exit_cache_.at(inc.pred).cache[s] + ", %" + inc.label + " ]";
+        }
+        add(line);
+        reg_cache_[s] = ph;
+        // ★ clean（与 A 的 seed 同一理由）：dirty 会在目标块的中途屏障 / 出口 flush 把被删的
+        //   store**搬**到下游再写一次（新增 store 行），违反"store 只减不增"。
+        reg_dirty_[s] = false;
+        if (join_stats_ != nullptr) ++join_stats_->phi_slots;
+    }
+    ssa_phi_.insert(block_ea);
+    if (join_stats_ != nullptr) ++join_stats_->phi_blocks;
+}
+
+// label 级硬校验（读已发射的 IR 文本）。⛔ 不复用 `verifySsaPredsAgainstIr`：它把内联子块
+// **按 owner 折叠**，看不见"同一 guest 块给出两条 label 边"；phi 的 incoming 必须逐 label 等于
+// **已发射 IR 的实际前驱 label 集合**（可能是 `x87p_cont_*` 这类内联续接 label，B1）。
+void FnEmit::verifyJoinPhiAgainstIr() {
+    struct PhiBlock {
+        bool is_bb = false;
+        std::uint32_t ea = 0;
+        int phi_lines = 0;
+        std::vector<std::string> first_labels;  // 第一条 phi 的 incoming label（不含 `%`）
+        bool instr_seen = false;                // 块内已经发过非 phi 指令
+        bool phi_after_instr = false;
+    };
+    std::map<std::uint32_t, std::set<std::string>> ir_preds;  // 目标 guest 块 → 实际 IR 源 label
+    PhiBlock cur;
+    std::string cur_label;
+    auto parse_bb_label = [](const std::string& tok, std::uint32_t* ea) -> bool {
+        if (tok.compare(0, 3, "bb_") != 0 || tok.size() <= 3) return false;
+        for (std::size_t i = 3; i < tok.size(); ++i) {
+            const char c = tok[i];
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')))
+                return false;
+        }
+        *ea = static_cast<std::uint32_t>(std::strtoul(tok.c_str() + 3, nullptr, 16));
+        return true;
+    };
+    auto finish = [&]() -> bool {
+        if (cur.phi_lines == 0) return true;
+        if (!cur.is_bb) {
+            fail("GPRSSA-PHI: a phi was emitted outside a bb_ block");
+            return false;
+        }
+        if (cur.phi_after_instr) {
+            fail("GPRSSA-PHI: bb_" + hexEa(cur.ea) +
+                 " has a phi after the first instruction of the block");
+            return false;
+        }
+        const auto pit = preds_.find(cur.ea);
+        const std::size_t n = pit == preds_.end() ? 0u : pit->second.size();
+        if (n <= 1) {
+            fail("GPRSSA-PHI: bb_" + hexEa(cur.ea) + " has a phi but only " +
+                 std::to_string(n) + " preds_");
+            return false;
+        }
+        std::set<std::string> got(cur.first_labels.begin(), cur.first_labels.end());
+        if (got.size() != cur.first_labels.size()) {
+            fail("GPRSSA-PHI: bb_" + hexEa(cur.ea) +
+                 " has duplicate predecessor labels in a phi");
+            return false;
+        }
+        const auto iit = ir_preds.find(cur.ea);
+        const std::set<std::string> real =
+            iit == ir_preds.end() ? std::set<std::string>() : iit->second;
+        if (got != real) {
+            fail("GPRSSA-PHI: bb_" + hexEa(cur.ea) +
+                 " phi incoming labels do not match the actual IR predecessors (IR=" +
+                 std::to_string(real.size()) + ", phi=" + std::to_string(got.size()) + ")");
+            return false;
+        }
+        // 实际 IR 源 label 折回所属 guest 块后，必须与 `preds_` 一致（不允许"多一条内联边"）。
+        std::set<std::uint32_t> owners;
+        for (const std::string& lab : real) {
+            std::uint32_t ea = 0;
+            if (parse_bb_label(lab, &ea)) {
+                owners.insert(ea);
+                continue;
+            }
+            const auto oit = inline_owner_.find(lab);
+            if (oit == inline_owner_.end()) {
+                fail("GPRSSA-PHI: bb_" + hexEa(cur.ea) + " has actual IR predecessor label '" +
+                     lab + "' that is neither a guest block nor a known inline subblock");
+                return false;
+            }
+            owners.insert(oit->second);
+        }
+        if (pit != preds_.end() && owners != pit->second) {
+            fail("GPRSSA-PHI: bb_" + hexEa(cur.ea) +
+                 " actual IR predecessor owners do not match preds_ (IR=" +
+                 std::to_string(owners.size()) + ", preds_=" + std::to_string(pit->second.size()) +
+                 ")");
+            return false;
+        }
+        if (ssa_phi_.count(cur.ea) == 0) {
+            fail("GPRSSA-PHI: bb_" + hexEa(cur.ea) +
+                 " emits a phi but was not recorded as a phi target");
+            return false;
+        }
+        return true;
+    };
+    std::size_t pos = 0;
+    while (pos <= body_.size() && !failed_) {
+        std::size_t nl = body_.find('\n', pos);
+        if (nl == std::string::npos) nl = body_.size();
+        const std::string line = body_.substr(pos, nl - pos);
+        pos = nl + 1;
+        if (line.empty()) continue;
+        if (line[0] != ' ' && line[0] != '\t') {
+            if (line.back() == ':') {
+                if (!finish()) return;
+                cur = PhiBlock{};
+                cur_label = line.substr(0, line.size() - 1);
+                if (cur_label.compare(0, 3, "bb_") == 0) {
+                    cur.is_bb = true;
+                    cur.ea = static_cast<std::uint32_t>(
+                        std::strtoul(cur_label.c_str() + 3, nullptr, 16));
+                }
+            }
+            continue;
+        }
+        const std::size_t b = line.find_first_not_of(" \t");
+        if (b == std::string::npos) continue;
+        const std::string ins = line.substr(b);
+        // ---- 实际 IR 边：`br label %X` / `br i1 …, label %X, label %Y` ----
+        if (ins.compare(0, 2, "br") == 0) {
+            std::size_t q = 0;
+            while ((q = ins.find("label %", q)) != std::string::npos) {
+                q += 7;
+                std::size_t e = q;
+                while (e < ins.size() && ins[e] != ',' && ins[e] != ']' && ins[e] != ' ' &&
+                       ins[e] != '\t')
+                    ++e;
+                std::uint32_t dst = 0;
+                if (parse_bb_label(ins.substr(q, e - q), &dst)) ir_preds[dst].insert(cur_label);
+                q = e;
+            }
+        }
+        // ---- 只认**我们发的** join phi：LHS 是独立计数器 `%pN` ----
+        const bool is_phi = ins.size() > 2 && ins[0] == '%' && ins[1] == 'p' && ins[2] >= '0' &&
+                            ins[2] <= '9' && ins.find(" = phi i32 ", 2) != std::string::npos;
+        if (!is_phi) {
+            cur.instr_seen = true;
+            continue;
+        }
+        if (cur.instr_seen) cur.phi_after_instr = true;
+        ++cur.phi_lines;
+        std::vector<std::string> labels;
+        std::size_t q = 0;
+        while ((q = ins.find(", %", q)) != std::string::npos) {
+            q += 3;
+            std::size_t e = q;
+            while (e < ins.size() && ins[e] != ',' && ins[e] != ']' && ins[e] != ' ' &&
+                   ins[e] != '\t')
+                ++e;
+            labels.push_back(ins.substr(q, e - q));
+            q = e;
+        }
+        if (cur.phi_lines == 1) {
+            cur.first_labels = labels;
+        } else if (labels != cur.first_labels) {
+            fail("GPRSSA-PHI: bb_" + hexEa(cur.ea) +
+                 " phi lines disagree on their incoming label set");
+            return;
+        }
+    }
+    if (!finish()) return;
+    for (const std::uint32_t ea : ssa_phi_) {
+        bool found = false;
+        std::size_t p2 = 0;
+        while (p2 <= body_.size()) {
+            std::size_t nl = body_.find('\n', p2);
+            if (nl == std::string::npos) nl = body_.size();
+            const std::string line = body_.substr(p2, nl - p2);
+            if (line == "bb_" + hexEa(ea) + ":") {
+                const std::size_t next = nl + 1;
+                if (next < body_.size()) {
+                    std::size_t nl2 = body_.find('\n', next);
+                    if (nl2 == std::string::npos) nl2 = body_.size();
+                    const std::string l2 = body_.substr(next, nl2 - next);
+                    const std::size_t t2 = l2.find_first_not_of(" \t");
+                    if (t2 != std::string::npos && l2.compare(t2, 2, "%p") == 0 &&
+                        l2.find(" = phi i32 ", t2) != std::string::npos)
+                        found = true;
+                }
+                break;
+            }
+            p2 = nl + 1;
+        }
+        if (!found) {
+            fail("GPRSSA-PHI: bb_" + hexEa(ea) + " was recorded for phi but emits none");
+            return;
+        }
+    }
+}
+
+// =====================================================================================
+// region 内 SSA 第一级（`--gpr-ssa` / `--gpr-ssa-stats`）：判据 / 出口快照 / 归一化 pred 对账
+// 实施契约 = `docs/03-emulator/aot-region-ssa-design.md` §2（判据只此一份）+ 父级裁决 2026-12-01
+// （**A 级 = 只做 load 侧**：flush / store 一条不动；`flushFree` 已删除、归 B 级 join/phi）。
+// ★ `--gpr-ssa-stats` 是**影子**（一个字节 IR 都不改）；`--gpr-ssa` 用同一份 `cacheFree` 真 seed。
+// =====================================================================================
+void FnEmit::buildSsaGraph() {
+    preds_.clear();
+    succs_.clear();
+    dynamic_src_.clear();
+    nonlocal_src_.clear();
+    ssa_reach_.clear();
+    stopped_mid_.clear();
+    exit_cache_.clear();
+    // 边的**唯一**来源 = `genBlockEdges`（分区与发射共用；⛔ 不从 `.ll` 文本反推）。
+    // `jcc target == fall` ⇒ 两条相同的边，`std::set` 去重成 1 个 distinct 块。
+    for (const auto& kv : comp_.blocks) {
+        const std::uint32_t ea = kv.first;
+        const GenBlock& b = kv.second;
+        for (const GenEdge& e : genBlockEdges(b)) {
+            if (e.dynamic) {
+                dynamic_src_.insert(ea);
+                continue;
+            }
+            if (comp_.blocks.count(e.ea) == 0) {
+                nonlocal_src_.insert(ea);
+                continue;
+            }
+            succs_[ea].insert(e.ea);
+            preds_[e.ea].insert(ea);
+        }
+        // `stopped_mid(P)`：**非末条**出现停机类 ⇒ `emitStop` 提前 `ret`，声明的终结符不可达。
+        for (std::size_t i = 0; i + 1 < b.insns.size(); ++i) {
+            const Op op = b.insns[i].op;
+            if (op == Op::Hlt || op == Op::Int3 || op == Op::Int || op == Op::Other || op == Op::Invalid) {
+                stopped_mid_.insert(ea);
+                break;
+            }
+        }
+    }
+    // 可达性（只用来挡不可达块；根 = 本分量的 switch case 集）。
+    std::vector<std::uint32_t> work;
+    for (const std::uint32_t e : comp_.entries) {
+        if (comp_.blocks.count(e) != 0 && ssa_reach_.insert(e).second) work.push_back(e);
+    }
+    while (!work.empty()) {
+        const std::uint32_t u = work.back();
+        work.pop_back();
+        const auto it = succs_.find(u);
+        if (it == succs_.end()) continue;
+        for (const std::uint32_t v : it->second)
+            if (ssa_reach_.insert(v).second) work.push_back(v);
+    }
+    // stats 的边级读数（与将来发射共用同一份判据）。
+    if (ssa_stats_ != nullptr) {
+        ssa_stats_->deny_dynamic += dynamic_src_.size();
+        ssa_stats_->blocks_with_succ += succs_.size();
+        for (const auto& kv : succs_) {
+            if (kv.second.size() != 1) continue;
+            ++ssa_stats_->blocks_succ1;
+            const char* why = cacheDenyReason(kv.first, *kv.second.begin());
+            if (why == nullptr) {
+                // `flushFree` 还要求这条边是**唯一**出边（另一臂是 dynamic / 非本地时，P 的
+                // flush 仍要发）。
+                if (dynamic_src_.count(kv.first) != 0 || nonlocal_src_.count(kv.first) != 0)
+                    ++ssa_stats_->flush_deny_nonlocal;
+                continue;
+            }
+            if (std::strcmp(why, "multi-pred") == 0) ++ssa_stats_->flush_deny_multi_pred;
+            else if (std::strcmp(why, "order") == 0) ++ssa_stats_->flush_deny_order;
+            else if (std::strcmp(why, "entry") == 0) ++ssa_stats_->flush_deny_entry;
+            else if (std::strcmp(why, "hook") == 0) ++ssa_stats_->flush_deny_hook;
+            else ++ssa_stats_->flush_deny_other;
+        }
+        for (const auto& kv : succs_) {
+            const GenBlock& pb = comp_.blocks.at(kv.first);
+            const bool fall = !pb.terminated;
+            const bool jcc = pb.terminated && !pb.insns.empty() && pb.insns.back().op == Op::Jcc;
+            for (const std::uint32_t q : kv.second) {
+                const char* why = cacheDenyReason(kv.first, q);
+                if (why == nullptr) {
+                    ++ssa_stats_->free_edges;
+                    if (fall) ++ssa_stats_->free_fall;
+                    else if (jcc) ++ssa_stats_->free_jcc;
+                    else ++ssa_stats_->free_br;
+                } else if (std::strcmp(why, "multi-pred") == 0) {
+                    ++ssa_stats_->deny_multi_pred;
+                } else if (std::strcmp(why, "order") == 0) {
+                    ++ssa_stats_->deny_order;
+                } else if (std::strcmp(why, "entry") == 0) {
+                    ++ssa_stats_->deny_entry;
+                } else if (std::strcmp(why, "hook") == 0) {
+                    ++ssa_stats_->deny_hook;
+                } else if (std::strcmp(why, "intrinsic") == 0) {
+                    ++ssa_stats_->deny_intrinsic;
+                } else if (std::strcmp(why, "dropped") == 0) {
+                    ++ssa_stats_->deny_dropped;
+                } else if (std::strcmp(why, "shim") == 0) {
+                    ++ssa_stats_->deny_shim;
+                } else if (std::strcmp(why, "stopped") == 0) {
+                    ++ssa_stats_->deny_stopped;
+                } else if (std::strcmp(why, "unreachable") == 0) {
+                    ++ssa_stats_->deny_unreachable;
+                } else if (std::strcmp(why, "no-s7") == 0) {
+                    ++ssa_stats_->deny_no_s7;
+                }
+            }
+        }
+    }
+}
+
+bool FnEmit::cacheFreeCore(std::uint32_t p, std::uint32_t q) const {
+    // #11 `--no-s7`：没有内部直连边（那个开关的语义 = 回到逐块回 trampoline）。
+    if (!structure_.enabled) return false;
+    // #1 component 根：dispatcher 能从 `%st` 直接进根。
+    if (q == comp_.root) return false;
+    // #2/#3 派发入口集（★ 含 D21 跳表 case；⛔ 不是 `entries_` = all_entries）。
+    if (gpr_entries_.count(q) != 0) return false;
+    // #3 别的分量 / 无块（本地边上机械为假，保留同形判断）。
+    if (comp_.blocks.count(q) == 0) return false;
+    // #4 宿主语义钩子：必须由 dispatcher 进。
+    if (mustDispatchAt(q)) return false;
+    // #10 intrinsic 根（闸门块只从 switch 根 case 进）。
+    if (structure_.intrinsic_roots.count(q) != 0) return false;
+    // #9 被丢弃的派生 leader（没有块 ⇒ 交回 trampoline）。
+    if (dropped_.count(q) != 0) return false;
+    // #8 shim 桩页 / 回调续延。
+    if (inShimPage(q)) return false;
+    // #16 不可达块（A 拿不到快照的依据不成立；也避免 LLVM 支配判定拒）。
+    if (ssa_reach_.count(q) == 0) return false;
+    // #15 前驱中途停机：声明的终结符不可达 ⇒ 它的"出口"不是一个出口。
+    if (stopped_mid_.count(p) != 0) return false;
+    // #12 ★ 目标**恰好**一个前驱且就是 P（多前驱 Q 被 seed ⇒ 用单一前驱的值，另一条路径错）。
+    const auto it = preds_.find(q);
+    if (it == preds_.end() || it->second.size() != 1) return false;
+    if (*it->second.begin() != p) return false;
+    // #13 ★ 发射序：`comp_.blocks` 按 EA 升序发射（`run()`），快照必须**已经拍过**。
+    if (!(p < q)) return false;
+    return true;
+}
+
+bool FnEmit::flushSkipWouldBeFree(std::uint32_t p) const {
+    // ⚠ **B 级证据**，不是 A 的判据（A 只做 load 侧，flush 一条都不动）。留着它只为报告里的
+    //   "为什么 A 拿不到 store"：唯一后继 + 目标可 seed 的块只有 48 个（真闭包）。
+    if (dynamic_src_.count(p) != 0) return false;
+    if (nonlocal_src_.count(p) != 0) return false;
+    const auto it = succs_.find(p);
+    if (it == succs_.end() || it->second.size() != 1) return false;
+    return cacheFreeCore(p, *it->second.begin());
+}
+
+const char* FnEmit::cacheDenyReason(std::uint32_t p, std::uint32_t q) const {
+    if (!structure_.enabled) return "no-s7";
+    if (q == comp_.root) return "entry";
+    if (gpr_entries_.count(q) != 0) return "entry";
+    if (comp_.blocks.count(q) == 0) return "entry";
+    if (mustDispatchAt(q)) return "hook";
+    if (structure_.intrinsic_roots.count(q) != 0) return "intrinsic";
+    if (dropped_.count(q) != 0) return "dropped";
+    if (inShimPage(q)) return "shim";
+    if (ssa_reach_.count(q) == 0) return "unreachable";
+    if (stopped_mid_.count(p) != 0) return "stopped";
+    const auto it = preds_.find(q);
+    if (it == preds_.end() || it->second.size() != 1) return "multi-pred";
+    if (*it->second.begin() != p) return "multi-pred";
+    if (!(p < q)) return "order";
+    return nullptr;
+}
+
+void FnEmit::snapshotExit(std::uint32_t ea) {
+    ExitSnap& s = exit_cache_[ea];
+    for (int i = 0; i < 8; ++i) s.cache[i] = reg_cache_[i];
+}
+
+std::uint8_t FnEmit::dirtyGprMask() const {
+    std::uint8_t m = 0;
+    for (int i = 0; i < 8; ++i)
+        if (reg_dirty_[i]) m = static_cast<std::uint8_t>(m | (1u << i));
+    return m;
+}
+
+void FnEmit::verifySsaPredsAgainstIr() {
+    // ★ 父级裁决 ③：内联子块（`x87p_*` / `s7_*` / `dv_*` / `st_*` / `cx*` / `sse*`…）的 `br` 是
+    //   **所属 guest 块的出口** ⇒ 先折回所属块，再与 `preds_` 对账。只核**被 seed 的**目标块。
+    //   ⛔ 不把"内联子块的入口"当 seed 目标（保守：它们仍然从当前块的状态继续）。
+    if (ssa_seeded_.empty()) return;
+    std::map<std::uint32_t, std::set<std::uint32_t>> folded;  // 目标块 → 归一化后的前驱 guest 块
+    std::string cur_label;
+    auto noteTarget = [&](const std::string& target_label) {
+        if (target_label.compare(0, 3, "bb_") != 0) return;
+        const std::uint32_t q =
+            static_cast<std::uint32_t>(std::strtoul(target_label.c_str() + 3, nullptr, 16));
+        if (ssa_seeded_.count(q) == 0) return;
+        // 源 label 归一化：`bb_<EA>` 就是它自己；否则查发射期记下的**所属 guest 块**。
+        std::uint32_t owner = 0;
+        if (cur_label.compare(0, 3, "bb_") == 0) {
+            owner = static_cast<std::uint32_t>(std::strtoul(cur_label.c_str() + 3, nullptr, 16));
+        } else {
+            const auto it = inline_owner_.find(cur_label);
+            if (it == inline_owner_.end()) {
+                fail("GPRSSA: bb_" + hexEa(q) + " has predecessor label '" + cur_label +
+                     "' that is neither a guest block nor a known inline subblock");
+                return;
+            }
+            owner = it->second;
+        }
+        folded[q].insert(owner);
+    };
+    std::size_t p = 0;
+    while (p <= body_.size()) {
+        std::size_t nl = body_.find('\n', p);
+        if (nl == std::string::npos) nl = body_.size();
+        const std::string line = body_.substr(p, nl - p);
+        if (!line.empty() && line[0] != ' ' && line[0] != '}' && line.back() == ':')
+            cur_label = line.substr(0, line.size() - 1);
+        std::size_t pos = 0;
+        const std::string needle = "label %";
+        while ((pos = line.find(needle, pos)) != std::string::npos) {
+            pos += needle.size();
+            std::size_t e = pos;
+            while (e < line.size() && line[e] != ',' && line[e] != ']' && line[e] != ' ' && line[e] != '\t')
+                ++e;
+            noteTarget(line.substr(pos, e - pos));
+            if (failed_) return;
+            pos = e;
+        }
+        p = nl + 1;
+    }
+    for (const std::uint32_t q : ssa_seeded_) {
+        const auto pit = preds_.find(q);
+        const std::set<std::uint32_t> want = pit == preds_.end() ? std::set<std::uint32_t>() : pit->second;
+        const auto fit = folded.find(q);
+        const std::set<std::uint32_t> got = fit == folded.end() ? std::set<std::uint32_t>() : fit->second;
+        if (got != want) {
+            fail("GPRSSA: normalized IR predecessor mismatch for bb_" + hexEa(q) + " (IR=" +
+                 std::to_string(got.size()) + " guest_preds, " + std::to_string(want.size()) + " preds_)");
+            return;
+        }
+    }
+}
+
+// ---- §4 的**第二份**否定清单（⛔ 不调用 gprKillOfEdge / localBlockEdge）-------------------
+// 每条边界一个独立判断；任一条命中 ⇒ 这条边本来就不许过滤 ⇒ 生成期硬错（第一份实现漏了）。
+bool FnEmit::gprBoundaryDenyIndependent(std::uint32_t target) const {
+    // 1. component 入口块（`switch` 的根 case / `entry:` 进来的状态来自 `%st`）。
+    if (target == comp_.root) return true;
+    // 2. 多入口 / switch case 目标（含 call resume 与 D21 跳表加进来的 EA）。
+    //    ★ 同样用**派发入口集**（`gpr_entries_`）—— 两张清单的输入必须都是它，否则 D21 共模漏。
+    for (const std::uint32_t e : gpr_entries_)
+        if (e == target) return true;
+    // 3. dispatcher 入口 / 别的分量：本分量里没有这个块。
+    if (comp_.blocks.find(target) == comp_.blocks.end()) return true;
+    // 4. 宿主调用边界（`mustDispatchAt` 的同一张表：S7 之后钩子必须留在派发边界）。
+    for (const std::uint32_t h : structure_.hook_eas)
+        if (h == target) return true;
+    // 5. `ret i32 <const>` / `ret i32 %t` 的落点不在余下判断里 —— 它们不是"块目标"，由调用方
+    //    只在内部 `br` / `jcc` / 单元内 `jmp` 上记账（`emitEdge` / `blockExitGprMask`）。
+    // 6. 间接控制流：同上（`dynamic` 边永不进 `gpr_skipped_`）。
+    // 7. SEH 派发边界：`ret i32` 出口 + shim 调用，同上。
+    // 8. shim 回调续延 / shim 桩页。
+    if (structure_.shim_begin != structure_.shim_end && target >= structure_.shim_begin &&
+        target < structure_.shim_end)
+        return true;
+    // 9. 钩子 / dropped（`dropped_` 没有块，但保留一条独立判断，防止将来口径变化）。
+    for (const std::uint32_t d : dropped_)
+        if (d == target) return true;
+    // 10. `bb_exit_*` / `bad` / halt / intrinsic 根。
+    for (const auto& kv : structure_.intrinsic_roots)
+        if (kv.first == target) return true;
+    // 11. `--no-s7`：没有内部直连边，一切 mask 都该是 0xFF。
+    if (!structure_.enabled) return true;
+    return false;
+}
+
+// ---- §2.4 的生成期硬检查：读**已发射的 IR 文本**，独立验"被跳过的槽在目标闭包里先被写" ------
+// ⛔ 与 `gprRWOf` / `computeGprLiveness` 不共享任何代码：这里解析 `%st` 的 GEP / store / load /
+//   宿主调用 / 终结符。表漏一个 use 会以"IR 里先 load"的形式当场暴露 ⇒ `lift-gen` exit 1。
+void FnEmit::verifyGprSkipsAgainstIr() {
+    struct IrBlock {
+        std::uint8_t first_bad = 0;    // 块内对某槽的第一次访问是 load / 宿主屏障
+        std::uint8_t first_store = 0;  // 块内对某槽的第一次访问是整写
+        bool escape = false;           // 块出口把 %st 交给别人（ret / switch / trap / 无静态后继）
+        std::vector<std::string> succ;
+    };
+    std::map<std::string, IrBlock> blocks;
+    IrBlock* cur = nullptr;
+    std::map<std::string, int> gep;  // 本块内 temp → %st 槽（0..7；8 = EFLAGS，不参与）
+    auto mark = [&](std::uint8_t* dst, int slot) {
+        *dst = static_cast<std::uint8_t>(*dst | (1u << slot));
+    };
+    auto mark_bad_all_pending = [&]() {
+        if (cur == nullptr) return;
+        for (int s = 0; s < 8; ++s) {
+            const std::uint8_t bit = static_cast<std::uint8_t>(1u << s);
+            if ((cur->first_bad & bit) == 0 && (cur->first_store & bit) == 0)
+                cur->first_bad = static_cast<std::uint8_t>(cur->first_bad | bit);
+        }
+    };
+    auto is_host_call = [](const std::string& ins) {
+        const std::size_t c = ins.find("call ");
+        if (c == std::string::npos) return false;
+        const std::size_t at = ins.find('@', c);
+        if (at == std::string::npos) return false;
+        std::size_t end = at + 1;
+        while (end < ins.size() && ((ins[end] >= 'a' && ins[end] <= 'z') ||
+                                    (ins[end] >= 'A' && ins[end] <= 'Z') ||
+                                    (ins[end] >= '0' && ins[end] <= '9') || ins[end] == '_' ||
+                                    ins[end] == '.'))
+            ++end;
+        const std::string callee = ins.substr(at + 1, end - at - 1);
+        // `lift_tick` 只碰 `%cpu->insns`，不读 `%st`；`llvm.*` 是内建（不读 `%st`）。
+        if (callee == "lift_tick") return false;
+        if (callee.size() > 5 && callee.compare(0, 5, "llvm.") == 0) return false;
+        return true;
+    };
+    const std::string& ir = off_body_;  // ★ 完整 store 集合的那份（见 `off_body_` 的注释）
+    std::size_t pos = 0;
+    while (pos <= ir.size()) {
+        std::size_t nl = ir.find('\n', pos);
+        if (nl == std::string::npos) nl = ir.size();
+        const std::string line = ir.substr(pos, nl - pos);
+        pos = nl + 1;
+        if (line.empty()) continue;
+        if (line[0] != ' ' && line[0] != '\t') {
+            if (line.back() == ':') {
+                const std::string name = line.substr(0, line.size() - 1);
+                cur = &blocks[name];
+                gep.clear();
+            }
+            continue;
+        }
+        if (cur == nullptr) continue;
+        if (line.size() > 1 && line[1] == ';') continue;  // 缩进的注释行
+        std::size_t b = line.find_first_not_of(" \t");
+        if (b == std::string::npos) continue;
+        const std::string ins = line.substr(b);
+        // ---- GEP：%tN = getelementptr i8, ptr %st, i64 <off> ----
+        {
+            const std::string needle = " = getelementptr i8, ptr %st, i64 ";
+            const std::size_t at = ins.find(needle);
+            if (at != std::string::npos) {
+                const std::string name = ins.substr(0, at);
+                const std::string off_s = ins.substr(at + needle.size());
+                char* endp = nullptr;
+                const long long off = std::strtoll(off_s.c_str(), &endp, 10);
+                if (endp != off_s.c_str() && off >= 0 && off % 4 == 0 && off / 4 <= 8)
+                    gep[name] = static_cast<int>(off / 4);
+            }
+        }
+        // ---- 宿主调用 = 屏障（它读到 `%st` 的当前值 ⇒ 还没写过的槽就是前驱的值）----
+        if (is_host_call(ins)) mark_bad_all_pending();
+        // ---- store i32 <v>, ptr %tX, align 4 ----
+        if (ins.compare(0, 10, "store i32 ") == 0) {
+            const std::size_t at = ins.find(", ptr ");
+            if (at != std::string::npos && ins.find(", align 4", at) != std::string::npos) {
+                const std::size_t lo = at + 6;
+                const std::size_t hi = ins.find(',', lo);
+                const std::string name = ins.substr(lo, hi == std::string::npos ? hi : hi - lo);
+                const auto it = gep.find(name);
+                if (it != gep.end() && it->second < 8) mark(&cur->first_store, it->second);
+            }
+        }
+        // ---- %tY = load i32, ptr %tX, align 4 ----
+        {
+            const std::string needle = " = load i32, ptr ";
+            const std::size_t at = ins.find(needle);
+            if (at != std::string::npos && ins.find(", align 4", at) != std::string::npos) {
+                const std::size_t lo = at + needle.size();
+                const std::size_t hi = ins.find(',', lo);
+                const std::string name = ins.substr(lo, hi == std::string::npos ? hi : hi - lo);
+                const auto it = gep.find(name);
+                if (it != gep.end() && it->second < 8) mark(&cur->first_bad, it->second);
+            }
+        }
+        // ---- 终结符 / 后继 ----
+        auto add_succ = [&](const std::string& s) {
+            std::size_t k = s.find("label %");
+            while (k != std::string::npos) {
+                std::size_t lo = k + 7;
+                std::size_t hi = lo;
+                while (hi < s.size() && s[hi] != ',' && s[hi] != ' ' && s[hi] != ']') ++hi;
+                cur->succ.push_back(s.substr(lo, hi - lo));
+                k = s.find("label %", hi);
+            }
+        };
+        if (ins.compare(0, 9, "br label ") == 0) add_succ(ins);
+        else if (ins.compare(0, 6, "br i1 ") == 0) add_succ(ins);
+        else if (ins.compare(0, 4, "ret ") == 0) cur->escape = true;
+        else if (ins == "unreachable") cur->escape = true;
+        else if (ins.compare(0, 7, "switch ") == 0) cur->escape = true;
+    }
+    // ---- 不动点：bad(B) = 块内先读的槽 ∪ （块内没访问过的槽 ∩ 后继 bad / escape）----
+    // ★ 初值必须取"下界"：escape 块的正确值 = first_bad ∪ (块内没访问过的槽)，**不是**裸 0xFF。
+    //   （裸 0xFF 会被同一轮里先访问的后继读到 ⇒ 再降下来 ⇒ 非单调 ⇒ 假红。）
+    std::map<std::string, std::uint8_t> bad;
+    for (const auto& kv : blocks) {
+        const std::uint8_t no_access = static_cast<std::uint8_t>(
+            ~(kv.second.first_bad | kv.second.first_store) & 0xFFu);
+        bad[kv.first] = static_cast<std::uint8_t>(
+            kv.second.first_bad | (kv.second.escape ? no_access : 0u));
+    }
+    bool changed = true;
+    std::size_t rounds = 0;
+    while (changed) {
+        if (++rounds > 4 * blocks.size() + 64) break;  // 单调增 ⇒ 8 位至多 8 轮
+        changed = false;
+        for (const auto& kv : blocks) {
+            const IrBlock& ib = kv.second;
+            std::uint8_t inherited = 0;
+            if (ib.escape) {
+                inherited = 0xFFu;
+            } else {
+                for (const std::string& s : ib.succ) {
+                    const auto it = bad.find(s);
+                    inherited = static_cast<std::uint8_t>(
+                        inherited | (it == bad.end() ? 0xFFu : it->second));
+                }
+            }
+            const std::uint8_t no_access = static_cast<std::uint8_t>(
+                ~(ib.first_bad | ib.first_store) & 0xFFu);
+            const std::uint8_t cand =
+                static_cast<std::uint8_t>(ib.first_bad | (no_access & inherited));
+            if (cand != bad[kv.first]) {
+                bad[kv.first] = cand;
+                changed = true;
+            }
+        }
+    }
+    static const char* kSlotNames[8] = {"eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi"};
+    for (const GprSkipped& sk : gpr_skipped_) {
+        // 第二份 §4 否定清单（与 `gprKillOfEdge` 互不共享）：命中 ⇒ 第一份实现漏了一条边界。
+        if (gprBoundaryDenyIndependent(sk.target)) {
+            fail("GPRLIVE: edge " + hexEa(sk.pred) + " -> " + hexEa(sk.target) +
+                 " 落在 §4 的保守边界上（第二份否定清单命中；第一份实现不一致）");
+            return;
+        }
+        const std::string label = "bb_" + hexEa(sk.target);
+        const auto it = blocks.find(label);
+        if (it == blocks.end()) {
+            fail("GPRLIVE: edge " + hexEa(sk.pred) + " -> " + hexEa(sk.target) +
+                 " 的目标块在已发射的 IR 里不存在");
+            return;
+        }
+        for (int s = 0; s < 8; ++s) {
+            if ((sk.slots & (1u << s)) == 0) continue;
+            if ((bad[it->first] & (1u << s)) != 0) {
+                fail(std::string("GPRLIVE: edge ") + hexEa(sk.pred) + " -> " + hexEa(sk.target) +
+                     " slot=" + std::to_string(s) + " (" + kSlotNames[s] +
+                     ") 在目标块的后继闭包里先被读（live_in 不一致）");
+                return;
+            }
+        }
+    }
+}
+
+void FnEmit::collectGprLiveStats(GprLiveStats* out) const {
+    if (out == nullptr) return;
+    out->st_stores += st_store_lines_;
+    if (gpr_live_ == nullptr) return;
+    for (const auto& kv : comp_.blocks) {
+        const GenBlock& b = kv.second;
+        ++out->blocks;
+        if (b.insns.empty()) continue;
+        const Insn& last = b.insns.back();
+        std::uint8_t exit = 0;
+        const auto em = gpr_exit_mask_.find(b.ea);
+        if (em != gpr_exit_mask_.end()) exit = em->second;
+        // ★ 块中途停机的块：真实出口是那次 `emitStop`（全量 flush），不是不可达后缀的终结符。
+        //   ⇒ 按 §4 的边界归类（0 条跳过），与实际删除量一致（复审 B.5 overcount 的修复）。
+        if (gpr_stopped_mid_.count(b.ea) != 0) {
+            out->boundary_blocked += static_cast<std::uint64_t>(popcount8(exit));
+            continue;
+        }
+        // ★ 入口 / case 判据 = **派发入口集**（含 D21），与 `gprKillOfEdge` 同一份输入。
+        auto is_entry = [&](std::uint32_t t) { return gpr_entries_.count(t) != 0; };
+        if (!b.terminated) {
+            const std::uint32_t t = last.ea + last.length;
+            std::uint8_t kill = 0;
+            if (gprKillOfEdge(t, &kill)) {
+                out->skippable_fall += static_cast<std::uint64_t>(popcount8(exit & kill));
+                ++out->filter_edges;
+            } else if (is_entry(t)) {
+                out->entry_blocked += static_cast<std::uint64_t>(popcount8(exit));
+            } else {
+                out->boundary_blocked += static_cast<std::uint64_t>(popcount8(exit));
+            }
+            continue;
+        }
+        if (last.op == Op::Jcc) {
+            const std::uint32_t t = genBranchTarget(last);
+            const std::uint32_t f = last.ea + last.length;
+            std::uint8_t k1 = 0;
+            std::uint8_t k2 = 0;
+            if (gprKillOfEdge(t, &k1) && gprKillOfEdge(f, &k2)) {
+                out->skippable_jcc +=
+                    static_cast<std::uint64_t>(popcount8(static_cast<std::uint8_t>(exit & k1 & k2)));
+                ++out->filter_edges;
+            } else if (is_entry(t) || is_entry(f)) {
+                out->entry_blocked += static_cast<std::uint64_t>(popcount8(exit));
+            } else {
+                out->boundary_blocked += static_cast<std::uint64_t>(popcount8(exit));
+            }
+            continue;
+        }
+        if (last.op == Op::Jmp && last.op0().kind == OpKind::Imm) {
+            const std::uint32_t t = genBranchTarget(last);
+            std::uint8_t kill = 0;
+            if (comp_.blocks.count(t) != 0 && !mustDispatchAt(t) && gprKillOfEdge(t, &kill)) {
+                out->skippable_br += static_cast<std::uint64_t>(popcount8(exit & kill));
+                ++out->filter_edges;
+            } else if (is_entry(t)) {
+                out->entry_blocked += static_cast<std::uint64_t>(popcount8(exit));
+            } else {
+                out->boundary_blocked += static_cast<std::uint64_t>(popcount8(exit));
+            }
+            continue;
+        }
+        // ret / call / 间接 / 停机面 / trap：契约上的全量回填（§4-4/5/6/7/9/10）。
+        out->boundary_blocked += static_cast<std::uint64_t>(popcount8(exit));
+    }
+}
+
+std::string FnEmit::readRegValue(Reg reg) {
+    const RegSpec spec = regSpec(reg);
+    // ★ 2026-11-15：段寄存器**在 `%cpu` 里**（`X86::seg[6]`，u16；偏移契约 = `x87l::kSeg`）。
+    //   语义真源 `x86.cpp:31`：`case RegClass::Seg: return seg[spec.index];`（零扩展到 i32）。
+    //   ⛔ 不走 `loadReg`（那是 `%st` 的 8 GPR + eflags，里面没有 seg）。
+    if (spec.cls == RegClass::Seg) {
+        const std::string h = tmp();
+        add(h + " = load i16, ptr " + cpuGep(x87l::kSeg + x87l::kSegStride * spec.index) +
+            ", align 2");
+        const std::string z = tmp();
+        add(z + " = zext i16 " + h + " to i32");
+        return z;
+    }
+    const std::string full = loadReg(spec.index);
+    switch (spec.cls) {
+        case RegClass::Gpr32: return full;
+        case RegClass::Gpr16: return andv(full, 0xFFFFu);
+        case RegClass::Gpr8: {
+            if (spec.byte_off == 0) return andv(full, 0xFFu);
+            std::string hi = bin("lshr", "i32", full, "8");
+            return andv(hi, 0xFFu);
+        }
+        default: return "0";
+    }
+}
+
+// 照 `X86::writeReg`：32 位整写；16 位保留高 16；8 位低/高半各自只改自己的字节。
+void FnEmit::writeRegValue(Reg reg, const std::string& v) {
+    const RegSpec spec = regSpec(reg);
+    // ★ 2026-11-15：段寄存器写（`x86.cpp:55`：`seg[index] = value & 0xFFFF`）。
+    if (spec.cls == RegClass::Seg) {
+        const std::string t = tmp();
+        add(t + " = trunc i32 " + v + " to i16");
+        add("store i16 " + t + ", ptr " + cpuGep(x87l::kSeg + x87l::kSegStride * spec.index) +
+            ", align 2");
+        return;
+    }
+    switch (spec.cls) {
+        case RegClass::Gpr32: storeReg(spec.index, v); break;
+        case RegClass::Gpr16: {
+            const std::string cur = loadReg(spec.index);
+            storeReg(spec.index, bin("or", "i32", andv(cur, 0xFFFF0000u), andv(v, 0xFFFFu)));
+            break;
+        }
+        case RegClass::Gpr8: {
+            const unsigned shift = 8u * spec.byte_off;
+            const std::string cur = loadReg(spec.index);
+            std::string cleared = andv(cur, ~(0xFFu << shift));
+            std::string part = andv(v, 0xFFu);
+            if (shift != 0) part = bin("shl", "i32", part, i32c(shift));
+            storeReg(spec.index, bin("or", "i32", cleared, part));
+            break;
+        }
+        default: break;
+    }
+}
+
+// 照 `X86::eaOf`：disp 起头，+ base，+ index*scale（32 位回绕）。
+// ★ A2：**不带零项**（`add i32 0, %x` / `add i32 %x, 0` 是恒等 ⇒ 零语句）。
+//   求值顺序与旧式 `((disp + base) + index*scale)` 完全一致，只是把 disp==0 那一项省掉；
+//   全空（disp==0 且无 base/index）仍然是常量 `0`。⚠ 32 位回绕语义不变（加法仍逐条发）。
+std::string FnEmit::eaOf(const MemOperand& m) {
+    std::string ea;
+    if (m.disp != 0) ea = i32c(m.disp);
+    if (m.base != Reg::None) {
+        const std::string b = loadReg(regSpec(m.base).index);
+        ea = ea.empty() ? b : bin("add", "i32", ea, b);
+    }
+    if (m.index != Reg::None) {
+        std::string ix = loadReg(regSpec(m.index).index);
+        if (m.scale != 1) ix = bin("mul", "i32", ix, i32c(m.scale));
+        ea = ea.empty() ? ix : bin("add", "i32", ea, ix);
+    }
+    // ★ 2026-11-15：`fs:` / `gs:` 覆盖 —— 语义真源是 `x86.cpp:68-75` 的 `X86::eaOf`：
+    //   `if (m.seg_fs && fs_base) ea += fs_base;`（加 0 是恒等 ⇒ 这里无条件加，逐位相同）。
+    //   基址来自 `%cpu`（偏移契约在 `runtime/x87_layout.h`），⛔ 不是宿主段寄存器。
+    if (m.seg_fs || m.seg_gs) {
+        const std::string b = tmp();
+        add(b + " = load i32, ptr " + cpuGep(m.seg_fs ? x87l::kFsBase : x87l::kGsBase) +
+            ", align 4");
+        ea = ea.empty() ? b : bin("add", "i32", ea, b);
+    }
+    return ea.empty() ? std::string("0") : ea;
+}
+
+std::string FnEmit::loadMemAt(const std::string& ea, unsigned size) {
+    const std::string e64 = tmp();
+    add(e64 + " = zext i32 " + ea + " to i64");
+    const std::string p = tmp();
+    add(p + " = getelementptr i8, ptr %mem, i64 " + e64);
+    const std::string v = tmp();
+    // ★ 一律 align 1：guest 地址不保证对齐（夹具里 kBuf 就是故意非对齐的）；
+    //   `align 4` 在 LLVM 里是"我保证对齐"的承诺，违约是 UB。语义优先。
+    switch (size) {
+        case 1: {
+            add(v + " = load i8, ptr " + p + ", align 1");
+            const std::string z = tmp();
+            add(z + " = zext i8 " + v + " to i32");
+            return z;
+        }
+        case 2: {
+            add(v + " = load i16, ptr " + p + ", align 1");
+            const std::string z = tmp();
+            add(z + " = zext i16 " + v + " to i32");
+            return z;
+        }
+        default: add(v + " = load i32, ptr " + p + ", align 1"); return v;
+    }
+}
+
+std::string FnEmit::loadMemValue(const MemOperand& m) { return loadMemAt(eaOf(m), m.size); }
+
+// 照 `X86::writeMem`：先 `lift_note_write`（SMC 失效）再写。`push/pop` 不走这里。
+// ★ `ir_target_.note_write`（CMake `LIFT_AOT_NOTE_WRITE`，缺省 OFF）：
+//   OFF ⇒ 只发 store（纯 guest store **不是**宿主调用 ⇒ ⛔ 不发 `syncBeforeHostCall()`，也就
+//   不需要为它 `flushTick/flushRegs`）；ON ⇒ 与今天逐字节一致（SMC 记账 + 调用前的同步）。
+void FnEmit::storeMemAt(const std::string& ea, unsigned size, const std::string& v) {
+    if (ir_target_.note_write) {
+        // ★ 宿主调用之前先把挂账的条数发出去 + 把块内寄存器缓存写回 `%st`（E2 / S2）：
+        //   `lift_note_write` 也是宿主调用（口径：**任何**宿主调用之前 `%st` 都是同步的）。
+        //   本条自己**还没**执行完 ⇒ 不在这批 tick 里（pending 只含之前的指令）。
+        //   ★ 顺序：先 tick 再 flush —— 两者都在调用之前，互不依赖；`flushRegs()` **不**清缓存，
+        //     所以 `ea` 在调用方算得再早也不受影响（flush 只写回 `%st`，不改 SSA 值）。
+        syncBeforeHostCall();
+        add("call void @lift_note_write(ptr %cpu, i32 " + ea + ", i32 " + std::to_string(size) + ")");
+        stats_->used_note_write = true;
+    }
+    const std::string e64 = tmp();
+    add(e64 + " = zext i32 " + ea + " to i64");
+    const std::string p = tmp();
+    add(p + " = getelementptr i8, ptr %mem, i64 " + e64);
+    switch (size) {
+        case 1: {
+            const std::string t = tmp();
+            add(t + " = trunc i32 " + v + " to i8");
+            add("store i8 " + t + ", ptr " + p + ", align 1");
+            break;
+        }
+        case 2: {
+            const std::string t = tmp();
+            add(t + " = trunc i32 " + v + " to i16");
+            add("store i16 " + t + ", ptr " + p + ", align 1");
+            break;
+        }
+        default: add("store i32 " + v + ", ptr " + p + ", align 1"); break;
+    }
+}
+
+void FnEmit::storeMemValue(const MemOperand& m, const std::string& v) {
+    storeMemAt(eaOf(m), m.size, v);
+}
+
+// 从显式 EA 读一个 i32（`ret` 的返回地址 / `leave` 的保存 EBP 用）。
+std::string FnEmit::loadAt(const std::string& ea) {
+    const std::string e64 = tmp();
+    add(e64 + " = zext i32 " + ea + " to i64");
+    const std::string p = tmp();
+    add(p + " = getelementptr i8, ptr %mem, i64 " + e64);
+    const std::string v = tmp();
+    add(v + " = load i32, ptr " + p + ", align 1");
+    return v;
+}
+
+// 照 `rd(cpu, op) = readOp(op) & maskOf(op.size)`。
+std::string FnEmit::readValue(const Operand& op) {
+    const unsigned size = op.size != 0 ? op.size : 4u;
+    switch (op.kind) {
+        case OpKind::Reg: return maskVal(readRegValue(op.reg), size);
+        case OpKind::Imm: return i32c(static_cast<std::uint32_t>(op.imm) & maskOfSize(size));
+        case OpKind::Mem: return maskVal(loadMemValue(op.mem), size);
+        default: return "0";
+    }
+}
+
+// 照 `wr(cpu, op, v)`：先按 op.size 截断，再按 Reg（合并）/ Mem（writeMem）写。
+void FnEmit::writeDest(const Operand& op, const std::string& v) {
+    const unsigned size = op.size != 0 ? op.size : 4u;
+    const std::string x = maskVal(v, size);
+    switch (op.kind) {
+        case OpKind::Reg: writeRegValue(op.reg, x); break;
+        case OpKind::Mem: storeMemValue(op.mem, x); break;
+        default: break;
+    }
+}
+
+void FnEmit::pushValue(const std::string& v) {
+    const std::string esp = loadReg(4);
+    const std::string esp2 = bin("sub", "i32", esp, "4");
+    storeReg(4, esp2);
+    const std::string p_ea = memPtrFor(esp2);
+    add("store i32 " + v + ", ptr " + p_ea + ", align 1");
+}
+
+// `pushValue` 的地址计算抽出来（避免两条语句里各写一遍 zext/gep 的样板）。
+std::string FnEmit::memPtrFor(const std::string& ea) {
+    const std::string e64 = tmp();
+    add(e64 + " = zext i32 " + ea + " to i64");
+    const std::string p = tmp();
+    add(p + " = getelementptr i8, ptr %mem, i64 " + e64);
+    return p;
+}
+
+std::string FnEmit::popValue() {
+    const std::string esp = loadReg(4);
+    const std::string v = loadAt(esp);
+    const std::string esp2 = bin("add", "i32", esp, "4");
+    storeReg(4, esp2);
+    return v;
+}
+
+// ---------------------------------------------------------------------------------------
+// flags（S3-a：六位 i1 槽 + base 字；逐位照 exec.cpp / exec_integer.cpp）
+// ---------------------------------------------------------------------------------------
+std::string FnEmit::loadEflags() { return loadReg(8); }
+void FnEmit::storeEflags(const std::string& v) { storeReg(8, v); }
+
+std::string FnEmit::flagCond(const std::string& eflags, std::uint32_t bit) {
+    return bin("icmp ne", "i32", andv(eflags, bit), "0");
+}
+
+std::string FnEmit::parity(const std::string& v) {
+    const std::string low = andv(v, 0xFFu);
+    const std::string pc = tmp();
+    add(pc + " = call i32 @llvm.ctpop.i32(i32 " + low + ")");
+    stats_->used_ctpop = true;
+    const std::string odd = andv(pc, 1u);
+    return bin("icmp eq", "i32", odd, "0");
+}
+
+void FnEmit::fail(const std::string& why) {
+    if (failed_) return;
+    failed_ = true;
+    char b[24];
+    std::snprintf(b, sizeof(b), "0x%08X", cur_ea_);
+    fail_why_ = why + " @ " + b;
+}
+
+std::uint8_t FnEmit::valueMask() const {
+    std::uint8_t v = 0;
+    for (int b = 0; b < 6; ++b)
+        if (slot_[b] == Slot::Value) v = static_cast<std::uint8_t>(v | (1u << b));
+    return v;
+}
+
+// 读一位：Value ⇒ 直接给 SSA；FromBase ⇒ 从 base 的位取（今天的 `flagCond`）；
+// Poison ⇒ **生成期硬错**（"写了但没人读"与"有人读"同时成立 = 活性自相矛盾）。
+std::string FnEmit::readBit(int b) {
+    if (slot_[b] == Slot::Value) return slot_val_[b];
+    if (slot_[b] == Slot::FromBase)
+        return bin("icmp ne", "i32", andv(loadEflags(), kBitWeight[b]), "0");
+    fail("读了 Poison 位（flags 活性自相矛盾）");
+    return "false";
+}
+
+void FnEmit::deliverBit(int b, std::string v) {
+    // ★ 2026-11-15：条件写门（见 `deliver_guard_` 的声明）。先读旧值 —— deliver 会覆盖槽。
+    if (!deliver_guard_.empty()) v = select1(deliver_guard_, "i1", v, readBit(b));
+    slot_[b] = Slot::Value;
+    slot_val_[b] = std::move(v);
+    ++stats_->flags_deliver[b];
+}
+
+// ★ 写者死位必须 kill：否则槽里留着的旧 `Value` 会在下一次 `materialize` 里**复活**（静默错）。
+void FnEmit::killBit(int b) {
+    slot_[b] = Slot::Poison;
+    slot_val_[b].clear();
+    ++stats_->flags_kill;
+}
+
+// 统一三段式的第一段（`plan.md` §1.6(d)）：W 里**不**在 mask 里的位 = 死位 ⇒ kill。
+// S3-a/b 里 mask == W（全量物化）⇒ 这一段恒为空；S3-c 收紧掩码后它才起作用。
+void FnEmit::beginFlagWrite(std::uint8_t w, std::uint8_t mask) {
+    for (int b = 0; b < 6; ++b)
+        if ((w & (1u << b)) != 0 && (mask & (1u << b)) == 0) killBit(b);
+}
+
+void FnEmit::resetFlagsSlots() {
+    for (int b = 0; b < 6; ++b) {
+        slot_[b] = Slot::FromBase;
+        slot_val_[b].clear();
+    }
+}
+
+// ★ 唯一出口：把 mask 里有 lazy 值的位并进 base 字（**结构性 overlay**），其余位原样来自 base。
+//   `mask == 0` ⇒ 零 IR；mask 里的位都没有 lazy 值（全 FromBase）⇒ 也零 IR
+//   （那正是"这些位已经在 base 里"的等价说法 —— S3-a/b 的块尾物化因此不发任何指令）。
+//   ⛔ 不 flush：真正落盘由既有的 `flushRegs()` 负责（`materialize` 只改缓存 + 记脏）。
+void FnEmit::materialize(std::uint8_t mask, bool allow_poison) {
+    if (mask == 0) return;
+    ++stats_->flags_materialize_calls;
+    const std::uint8_t v = static_cast<std::uint8_t>(mask & valueMask());
+    for (int b = 0; b < 6; ++b) {
+        if ((mask & (1u << b)) != 0 && slot_[b] == Slot::Poison && !allow_poison) {
+            fail("要向 base 物化一个 Poison 位（块尾/读者处 flags 活性自相矛盾）");
+            return;
+        }
+    }
+    if (v == 0) return;  // 这些位已经都在 base 里 ⇒ 零 IR
+    ++stats_->flags_materialize_stores;
+    std::uint32_t clear = 0;
+    for (int b = 0; b < 6; ++b)
+        if ((v & (1u << b)) != 0) clear |= kBitWeight[b];
+    std::string word = andv(loadEflags(), ~clear);  // 只清"真的有 lazy 值"的位
+    for (int b = 0; b < 6; ++b)
+        if ((v & (1u << b)) != 0)
+            word = bin("or", "i32", word, select1(slot_val_[b], "i32", i32c(kBitWeight[b]), "0"));
+    storeEflags(word);
+    for (int b = 0; b < 6; ++b)
+        if ((mask & (1u << b)) != 0) {
+            slot_[b] = Slot::FromBase;  // 值已经并进 base
+            slot_val_[b].clear();
+        }
+}
+
+// §1.7 的按位生产者：**每一条只算 mask 里的位**（mask==0 ⇒ 一条语句都不发）。
+// 记号照 plan：`rm = maskVal(result,size)`、`sg = signOfSize(size)`。
+void FnEmit::deliverLogicBits(std::uint8_t mask, const std::string& result, unsigned size) {
+    if (mask == 0) return;  // 死写 = 零语句（S3-c）
+    const std::string r = maskVal(result, size);
+    if (mask & (1u << kBitZf)) deliverBit(kBitZf, bin("icmp eq", "i32", r, "0"));
+    if (mask & (1u << kBitSf))
+        deliverBit(kBitSf, bin("icmp ne", "i32", andv(r, signOfSize(size)), "0"));
+    if (mask & (1u << kBitPf)) deliverBit(kBitPf, parity(r));
+    // 逻辑运算：CF/OF/AF 解释器都写 0（`exec.cpp:40` 的 setLogicFlags 最后一行也写 AF）⇒ **常量 false**。
+    if (mask & (1u << kBitCf)) deliverBit(kBitCf, "false");
+    if (mask & (1u << kBitOf)) deliverBit(kBitOf, "false");
+    if (mask & (1u << kBitAf)) deliverBit(kBitAf, "false");
+}
+
+void FnEmit::deliverAddBits(std::uint8_t mask, const std::string& a, const std::string& b,
+                            const std::string& result, unsigned size, bool with_carry) {
+    if (mask == 0) return;  // 死写 = 零语句（S3-c）
+    const std::uint32_t smask = maskOfSize(size);
+    const std::uint32_t sign = signOfSize(size);
+    // 操作数已经按宽度截断（见 readValue）⇒ maskVal 在 size==4 时是**零语句**（⛔ 不发 and -1）
+    const std::string r = maskVal(result, size);
+    const std::string av = maskVal(a, size);
+    const std::string bv = maskVal(b, size);
+    if (mask & (1u << kBitCf)) {
+        if (!with_carry) {
+            // CF = (a+b) 溢出宽度 ⇔ r < a（无符号回绕）
+            deliverBit(kBitCf, bin("icmp ult", "i32", r, av));
+        } else {
+            // carry-in 只占 0.0003%（`adc`）：走 i64 的 full > mask 老路，与解释器逐位一致。
+            const std::string a64 = tmp();
+            add(a64 + " = zext i32 " + av + " to i64");
+            const std::string b64 = tmp();
+            add(b64 + " = zext i32 " + bv + " to i64");
+            std::string full = bin("add", "i64", a64, b64);
+            const std::string carry = select1(readBit(kBitCf), "i64", "1", "0");
+            full = bin("add", "i64", full, carry);
+            deliverBit(kBitCf, bin("icmp ugt", "i64", full, i64c(static_cast<std::uint64_t>(smask))));
+        }
+    }
+    if (mask & (1u << kBitZf)) deliverBit(kBitZf, bin("icmp eq", "i32", r, "0"));
+    if (mask & (1u << kBitSf))
+        deliverBit(kBitSf, bin("icmp ne", "i32", andv(r, sign), "0"));
+    if (mask & (1u << kBitPf)) deliverBit(kBitPf, parity(r));
+    if (mask & (1u << kBitAf)) {
+        const std::string ax = bin("xor", "i32", av, bv);
+        deliverBit(kBitAf, bin("icmp ne", "i32", andv(bin("xor", "i32", ax, r), kAf), "0"));
+    }
+    if (mask & (1u << kBitOf)) {
+        const std::string x1 = bin("xor", "i32", av, r);
+        const std::string x2 = bin("xor", "i32", bv, r);
+        deliverBit(kBitOf, bin("icmp ne", "i32", andv(bin("and", "i32", x1, x2), sign), "0"));
+    }
+}
+
+// setSubFlags：CF = av < bv + borrow（无符号）；AF = (av^bv^r)&0x10；OF = (a^b)&(a^r) 的符号位。
+void FnEmit::deliverSubBits(std::uint8_t mask, const std::string& a, const std::string& b,
+                            const std::string& result, unsigned size, bool with_borrow) {
+    if (mask == 0) return;  // 死写 = 零语句（S3-c）
+    const std::uint32_t smask = maskOfSize(size);
+    const std::uint32_t sign = signOfSize(size);
+    // 操作数已经按宽度截断（见 readValue）⇒ maskVal 在 size==4 时是**零语句**（⛔ 不发 and -1）
+    const std::string av = maskVal(a, size);
+    const std::string bv = maskVal(b, size);
+    const std::string r = maskVal(result, size);
+    if (mask & (1u << kBitCf)) {
+        if (!with_borrow) {
+            deliverBit(kBitCf, bin("icmp ult", "i32", av, bv));
+        } else {
+            const std::string av64 = tmp();
+            add(av64 + " = zext i32 " + av + " to i64");
+            const std::string bv64 = tmp();
+            add(bv64 + " = zext i32 " + bv + " to i64");
+            const std::string borrow = select1(readBit(kBitCf), "i64", "1", "0");
+            const std::string bp = bin("add", "i64", bv64, borrow);
+            deliverBit(kBitCf, bin("icmp ult", "i64", av64, bp));
+        }
+    }
+    if (mask & (1u << kBitZf)) deliverBit(kBitZf, bin("icmp eq", "i32", r, "0"));
+    if (mask & (1u << kBitSf))
+        deliverBit(kBitSf, bin("icmp ne", "i32", andv(r, sign), "0"));
+    if (mask & (1u << kBitPf)) deliverBit(kBitPf, parity(r));
+    if (mask & (1u << kBitAf)) {
+        const std::string x = bin("xor", "i32", bin("xor", "i32", av, bv), r);
+        deliverBit(kBitAf, bin("icmp ne", "i32", andv(x, kAf), "0"));
+    }
+    if (mask & (1u << kBitOf)) {
+        const std::string x1 = bin("xor", "i32", av, bv);
+        const std::string x2 = bin("xor", "i32", av, r);
+        deliverBit(kBitOf, bin("icmp ne", "i32", andv(bin("and", "i32", x1, x2), sign), "0"));
+    }
+}
+
+// 不融合时的读法：按 §1.3 只读**它需要的位**（⛔ 不再无条件读五位）。
+std::string FnEmit::condValue(Cond cc) {
+    switch (cc) {
+        case Cond::O: return readBit(kBitOf);
+        case Cond::NO: return not1(readBit(kBitOf));
+        case Cond::B: return readBit(kBitCf);
+        case Cond::AE: return not1(readBit(kBitCf));
+        case Cond::E: return readBit(kBitZf);
+        case Cond::NE: return not1(readBit(kBitZf));
+        case Cond::BE: return or1(readBit(kBitCf), readBit(kBitZf));
+        case Cond::A: return not1(or1(readBit(kBitCf), readBit(kBitZf)));
+        case Cond::S: return readBit(kBitSf);
+        case Cond::NS: return not1(readBit(kBitSf));
+        case Cond::P: return readBit(kBitPf);
+        case Cond::NP: return not1(readBit(kBitPf));
+        case Cond::L: return bin1("xor", readBit(kBitSf), readBit(kBitOf));
+        case Cond::GE: return not1(bin1("xor", readBit(kBitSf), readBit(kBitOf)));
+        case Cond::LE: return or1(readBit(kBitZf), bin1("xor", readBit(kBitSf), readBit(kBitOf)));
+        case Cond::G:
+            return and1(not1(readBit(kBitZf)),
+                        not1(bin1("xor", readBit(kBitSf), readBit(kBitOf))));
+        default: return "false";
+    }
+}
+
+// 按 size 的符号扩展：size==4 ⇒ 零语句（A/B 已经是 i32）；否则 shl+ashr（隐含按 size 掩码）。
+std::string FnEmit::signExt(const std::string& v, unsigned size) {
+    if (size >= 4) return v;
+    const unsigned sh = 32u - bitsOfSize(size);
+    const std::string l = bin("shl", "i32", v, i32c(sh));
+    return bin("ashr", "i32", l, i32c(sh));
+}
+
+// §2.2 的 16 种条件 → 直接 IR。返回**空串** = 不可融合（`o/no` 配 `cmp`、以及 `p/np`）。
+// ★ 整张表由 §1.3 的 `condBits` 驱动（每个条件只允许出现在这张表里一次）。
+std::string FnEmit::directCond(Op op, Cond cc, const std::string& a, const std::string& b,
+                               const std::string& r, unsigned size) {
+    const bool is_test = (op == Op::Test);
+    switch (cc) {
+        // `o/no`：`cmp` 的 OF 不是一条 icmp ⇒ 不融合；`test` 的 OF 恒 0（逻辑运算）⇒ 常量。
+        case Cond::O: return is_test ? std::string("false") : std::string();
+        case Cond::NO: return is_test ? std::string("true") : std::string();
+        // `b/ae`：`test` 的 CF 恒 0 ⇒ 常量（"test; jae 恒真"这类惯用法在这里变零语句）。
+        case Cond::B: return is_test ? std::string("false") : bin("icmp ult", "i32", a, b);
+        case Cond::AE: return is_test ? std::string("true") : bin("icmp uge", "i32", a, b);
+        case Cond::E: return is_test ? bin("icmp eq", "i32", r, "0") : bin("icmp eq", "i32", a, b);
+        case Cond::NE: return is_test ? bin("icmp ne", "i32", r, "0") : bin("icmp ne", "i32", a, b);
+        case Cond::BE: return is_test ? bin("icmp eq", "i32", r, "0") : bin("icmp ule", "i32", a, b);
+        case Cond::A: return is_test ? bin("icmp ne", "i32", r, "0") : bin("icmp ugt", "i32", a, b);
+        case Cond::S: return bin("icmp slt", "i32", signExt(r, size), "0");
+        case Cond::NS: return bin("icmp sge", "i32", signExt(r, size), "0");
+        case Cond::P: return std::string();  // PF 不是一条 icmp ⇒ 退化
+        case Cond::NP: return std::string();
+        case Cond::L:
+            return is_test ? bin("icmp slt", "i32", signExt(r, size), "0")
+                           : bin("icmp slt", "i32", signExt(a, size), signExt(b, size));
+        case Cond::GE:
+            return is_test ? bin("icmp sge", "i32", signExt(r, size), "0")
+                           : bin("icmp sge", "i32", signExt(a, size), signExt(b, size));
+        case Cond::LE:
+            return is_test ? bin("icmp sle", "i32", signExt(r, size), "0")
+                           : bin("icmp sle", "i32", signExt(a, size), signExt(b, size));
+        case Cond::G:
+            return is_test ? bin("icmp sgt", "i32", signExt(r, size), "0")
+                           : bin("icmp sgt", "i32", signExt(a, size), signExt(b, size));
+        default: return std::string();
+    }
+}
+
+// S3-b：能融合就发一条（最多三条）直接 IR；否则退化成逐位惰性读（语义不变）。
+// ★ S3-c：判断"能不能融合"的唯一来源是后向扫描给出的 `fuse_from[cur_index_]`（plan §2.1）；
+//   这里只做**前后两遍一致性校验**：`fuse_from` 说能融 ⇒ 需要的每一位的"最近写者"必须就是它、
+//   且那条 cmp/test 的当刻操作数在账上。对不上 ⇒ 生成期硬错（⛔ 不许静默退化成读一个 Poison 位）。
+//   反方向（后向说不能融、前向其实能）**不**报错：那只是少省几条语句，语义仍然正确 —— 记在
+//   `flags_fuse_missed` 读数里（应恒 0；非 0 说明两份判据漂了）。
+std::string FnEmit::condForReader(Cond cc, int kind) {
+    const std::uint8_t need = condBits(cc);
+    const int idx = cur_index_;
+    const int fused_from =
+        (fb_ != nullptr && idx >= 0 && static_cast<std::size_t>(idx) < fb_->fuse_from.size())
+            ? fb_->fuse_from[static_cast<std::size_t>(idx)]
+            : -1;
+    if (fused_from >= 0) {
+        bool match = static_cast<std::size_t>(fused_from) < cmp_recs_.size() &&
+                     cmp_recs_[static_cast<std::size_t>(fused_from)].valid &&
+                     cmp_recs_[static_cast<std::size_t>(fused_from)].index == fused_from;
+        for (int b = 0; match && b < 6; ++b) {
+            if ((need & (1u << b)) == 0) continue;
+            if (bit_owner_[b] != fused_from) match = false;
+        }
+        if (!match) {
+            fail("融合账前后两遍不一致（fuse_from 与最近写者 / cmp 记录对不上）");
+            return "false";
+        }
+        const CmpRec& rec = cmp_recs_[static_cast<std::size_t>(fused_from)];
+        const std::string c = directCond(rec.op, cc, rec.a, rec.b, rec.r, rec.size);
+        if (c.empty()) {
+            fail("融合账前后两遍不一致（被融合的生产者却给不出直接 IR）");
+            return "false";
+        }
+        ++stats_->flags_fused;
+        if (kind == 0) ++stats_->flags_fused_jcc;
+        else if (kind == 1) ++stats_->flags_fused_setcc;
+        else ++stats_->flags_fused_cmovcc;
+        return c;
+    }
+    // ---- 退化：分桶（读数，不是判据）----
+    if ((need & (1u << kBitPf)) != 0) {
+        ++stats_->flags_fallback_pf;
+    } else {
+        int owner = -2;  // -2 = 还没见到任何需要的位
+        bool cross = false, multi = false;
+        for (int b = 0; b < 6; ++b) {
+            if ((need & (1u << b)) == 0) continue;
+            const int o = bit_owner_[b];
+            if (o < 0) { cross = true; break; }
+            if (owner == -2) owner = o;
+            else if (owner != o) { multi = true; break; }
+        }
+        if (cross) ++stats_->flags_fallback_cross_block;
+        else if (multi) ++stats_->flags_fallback_multi;
+        else {
+            const bool owner_is_cmp =
+                owner >= 0 && static_cast<std::size_t>(owner) < cmp_recs_.size() &&
+                cmp_recs_[static_cast<std::size_t>(owner)].valid &&
+                cmp_recs_[static_cast<std::size_t>(owner)].index == owner;
+            if (owner_is_cmp) {
+                // 是 cmp/test 却没融：只在 o/no（cmp）与 p/np 上该发生（后者已在上面的桶里）。
+                ++stats_->flags_fallback_not_direct;
+                ++stats_->flags_fuse_missed;
+            } else {
+                ++stats_->flags_fallback_other_op;
+            }
+        }
+    }
+    return condValue(cc);
+}
+
+// §1.2 的 W 表（**唯一一份**在文件上半部分：`flagsWriteMaskOf`）。这里只转发。
+// ★ 只用于 **inline** 的 op（现在就是全部；⛔ 没有再走宿主原语的形态）。
+std::uint8_t FnEmit::flagsWriteMask(const Insn& in) const { return flagsWriteMaskOf(in); }
+
+// ★ S3-c：这条写者该**真的算**哪些位。`mask ⊆ W`；`W \ mask` 的位是死位 ⇒ `beginFlagWrite`
+//   把它们 `killBit`（⛔ 漏了它会留下旧 `Value`，下一次物化就把它复活 = 静默错）。
+//   表格缺失（块没进活性表）⇒ 保守回退到 W（并且 `emitBlock` 已经硬错过 —— 不会走到这里）。
+std::uint8_t FnEmit::wrMaskAt(int index) const {
+    if (fb_ != nullptr && index >= 0 && static_cast<std::size_t>(index) < fb_->wr_mask.size())
+        return fb_->wr_mask[static_cast<std::size_t>(index)];
+    return kAllBits;
+}
+
+// ★ c2-lite：`lift_one` 宿主调用前要先把哪些位并进 base。表缺失（不该发生）⇒ 保守回退到 ALL，
+//   让 `materialize` 的 Poison 自检把生成期不一致**响亮**打出来（⛔ 不静默少物化）。
+std::uint8_t FnEmit::matMaskAt(int index) const {
+    if (fb_ != nullptr && index >= 0 && static_cast<std::size_t>(index) < fb_->mat_mask.size())
+        return fb_->mat_mask[static_cast<std::size_t>(index)];
+    return kAllBits;
+}
+
+
+// S3-b / S3-c：发射后的账。`write_mask` = 这条指令**逻辑上的 W**（不按活性收窄）——
+// 融合判据（`fuse_from`）与"最近写者"两遍必须用同一份判据；收窄只影响"算/算不算"。
+// `cmp_recs_[index]` 记下 cmp/test **当刻**的 SSA 操作数（生产者的值），读者按 `fuse_from` 取用。
+void FnEmit::recordFlagsWrites(const Insn& in, int index, std::uint8_t write_mask) {
+    for (int b = 0; b < 6; ++b)
+        if ((write_mask & (1u << b)) != 0) bit_owner_[b] = index;
+    if (in.op == Op::Cmp || in.op == Op::Test) {
+        CmpRec r;
+        r.valid = true;
+        r.index = index;
+        r.op = in.op;
+        r.a = cmp_ops_.a;
+        r.b = cmp_ops_.b;
+        r.r = cmp_ops_.r;
+        r.size = cmp_ops_.size;
+        if (index >= 0 && static_cast<std::size_t>(index) < cmp_recs_.size())
+            cmp_recs_[static_cast<std::size_t>(index)] = std::move(r);
+    }
+}
+
+
+// ---------------------------------------------------------------------------------------
+// 控制流
+// ---------------------------------------------------------------------------------------
+// ★ D1（2026-11-24）：**同分量的块**也是一条可以直连的边。
+//   为什么这不是"另一个语义"：目标块就在**同一个 `define` 里**（同一个 `switch` 的 case），
+//   `ret i32 <EA>` 之后 trampoline 做的全部事情就是"查表 → 用同一个 `%st`/`%mem`/`%cpu` 和
+//   同一个 `ea` 调回**这个函数** → `switch` 到 `%bb_<EA>`"⇒ 直连与派发回来的 guest 可见状态
+//   逐位相同（寄存器 / flags / 内存都在 `%st`/`%mem` 里，块首由 `invalidateRegs()` 重新装载）。
+//   ⛔ 三类必须继续派发：见类内声明的注释（钩子 / intrinsic 根 / dropped）。
+//   ★ `--no-s7`（`structure_.enabled == false`）⇒ **整条 D1 关掉**：那个开关的语义是
+//     "回到 D55 之前的形状（每个块边界都回 trampoline）"，而 D1 恰好改的是"哪些边回 trampoline"。
+//     用法见 `lift_gen.cpp` 的 `Options::s7`：ops / x87 / intrinsics 那几条**逐块**差分夹具
+//     （`ops_diff.cpp` 的 `if (++dispatches > 1) break;`）就是按"一次宿主调用 = 一个块"写的
+//     ⇒ 不关掉 D1 它们会把一个 guest 循环整段跑在一次调用里（夹具的预算失效，不是语义差）。
+bool FnEmit::localBlockEdge(std::uint32_t ea) const {
+    if (!structure_.enabled) return false;
+    if (comp_.blocks.count(ea) == 0) return false;
+    if (mustDispatchAt(ea)) return false;
+    if (dropped_.count(ea) != 0) return false;
+    if (structure_.intrinsic_roots.count(ea) != 0) return false;
+    return true;
+}
+
+// ★ D2（2026-11-24）：跨分量 `jcc` 的臂 ⇒ 与静态 `jmp` **同一个**尾巴调用形态。
+//   判据逐条对应 `emitTerminator` 的 `Op::Jmp` 分支（那里是唯一一份既有约定）：
+//     单元内 ⇒ 不在这里（走 `br`）；钩子 ⇒ 派发；单元根不是入口 ⇒ 派发；
+//     跨函数 + 目标可结构化 ⇒ 尾巴调用；其余 ⇒ `ret i32`。
+//   ⇒ 参数顺序 / 返回值语义**一个字都不新发明**：`emitTailCallTo(owner, target)`。
+//   ★ 与 D1 同一个开关：`--no-s7` ⇒ 关（理由同上：那条开关 = 旧派发形状）。
+bool FnEmit::tailCallEdge(std::uint32_t ea) const {
+    if (!structure_.enabled) return false;
+    if (comp_.blocks.count(ea) != 0) return false;               // 单元内 ⇒ `br`（D1）
+    if (mustDispatchAt(ea)) return false;                        // 钩子 ⇒ 必须过一次派发
+    if (dropped_.count(ea) != 0) return false;                   // 没有块 ⇒ 只能派发
+    if (structure_.intrinsic_roots.count(ea) != 0) return false;  // intrinsic 根 ⇒ 必须派发
+    if (entries_.count(ea) == 0) return false;                   // 不是入口 EA ⇒ 表里没有它
+    if (inShimPage(ea)) return false;                            // shim 桩 ⇒ 不是 guest 单元
+    if (!selfStructured()) return false;                         // 与静态 `jmp` 同一判据
+    const std::uint32_t owner = ownerOf(ea);
+    return owner != 0 && structuredRoot(owner);
+}
+
+std::string FnEmit::labelFor(std::uint32_t ea) {
+    // ★ D1：同分量的块 ⇒ `%bb_<EA>` 直连（钩子 / intrinsic 根 / dropped 除外，理由见上）。
+    if (localBlockEdge(ea)) return "%bb_" + hexEa(ea);
+    // 入口 EA / 被丢弃的派生 leader（没有块）/ **宿主语义钩子 EA** ⇒ 统一的 `bb_exit_<EA>` 出口块
+    //   （`ret i32 <EA>`）。最后那一类见 `aot/aot_hook_ea.h`：S7 之后控制流不再逐函数回派发器，
+    //   钩子 EA 若不强制过一次派发就再也见不到 trampoline ⇒ 钩子静默失效。
+    if (entries_.count(ea) != 0 || dropped_.count(ea) != 0 || mustDispatchAt(ea)) {
+        exit_ea_.insert(ea);
+        return "%bb_exit_" + hexEa(ea);
+    }
+    return "%bb_" + hexEa(ea);
+}
+
+std::string FnEmit::switchLabelFor(std::uint32_t ea) const {
+    if (ea == comp_.root && structure_.intrinsic_roots.count(ea) != 0) {
+        return "%lintr_entry_" + hexEa(ea);
+    }
+    return "%bb_" + hexEa(ea);
+}
+
+// ★ 构建期库内建（v1：`_memcpy`）的入口块。**只从 `switch` 的根 case 进**（见 `switchLabelFor`）：
+//   一次 fresh `_memcpy` 调用在 guest 栈上一定是 `[esp]=返回地址 / [esp+4]=dst / [esp+8]=src /
+//   [esp+12]=n`（cdecl；反汇编已核）。闸门拒绝就 `br` 到原入口块 `bb_<root>` —— 那条路逐字节不变。
+//
+// ★ 为什么快路径自己写 `%st` 的 EAX / ESP 而不是调 `storeReg`：这是单元根入口，寄存器缓存是空的；
+//   直接 store 与 `flushRegs()` 的产物同形，而且 `ret` 之前不需要再 flush 别的槽。
+//
+// ★ `resume` 必须在 `do` **之后**才读 `mem32[esp]`：`_memcpy` 允许 `dst` 指向返回地址所在槽
+//   （原函数体也会先写再 `ret`）⇒ 先读会静默改变"返回到被写坏的地址"这个 guest 可见结果。
+void FnEmit::emitIntrinsicMemcpyEntry(std::uint32_t root) {
+    const auto it = structure_.intrinsic_roots.find(root);
+    if (it == structure_.intrinsic_roots.end()) return;
+    if (it->second != "memcpy") {
+        // 表解析已经拒绝未知内建名 ⇒ 这里只防"解析通过了、发射器不认识"的静默失效。
+        fail("intrinsic `" + it->second + "` @ " + hexEa(root) + " is not implemented by this emitter");
+        return;
+    }
+    put("lintr_entry_" + hexEa(root) + ":\n");
+    const std::string esp = loadReg(4);  // `%st + 16`（E2 的寄存器缓存：块内一次 GEP + 一次 load）
+    const std::string dst_ea = bin("add", "i32", esp, "4");
+    const std::string src_ea = bin("add", "i32", esp, "8");
+    const std::string n_ea = bin("add", "i32", esp, "12");
+    const std::string dst = loadAt(dst_ea);
+    const std::string src = loadAt(src_ea);
+    const std::string n = loadAt(n_ea);
+    const std::string ok = tmp();
+    add(ok + " = call i1 @lift_intrinsic_memcpy_gate(ptr %cpu, ptr %st, i32 " + dst + ", i32 " +
+        src + ", i32 " + n + ")");
+    add("br i1 " + ok + ", label %lintr_fast_" + hexEa(root) + ", label %bb_" + hexEa(root));
+    put("lintr_fast_" + hexEa(root) + ":\n");
+    add("call void @lift_intrinsic_memcpy_do(ptr %cpu, i32 " + dst + ", i32 " + src + ", i32 " + n +
+        ")");
+    // EAX = dst（cdecl 返回值）；ESP += 4（只弹返回地址）；EBX/ESI/EDI/EBP 未动（没执行 prologue）。
+    add("store i32 " + dst + ", ptr " + stGep(0) + ", align 4");
+    ++st_store_lines_;
+    const std::string resume = loadAt(esp);
+    const std::string esp2 = bin("add", "i32", esp, "4");
+    add("store i32 " + esp2 + ", ptr " + stGep(4) + ", align 4");
+    ++st_store_lines_;
+    add("ret i32 " + resume);
+    stats_->used_intrinsic_memcpy = true;
+    ++stats_->intrinsic_memcpy_sites;
+}
+
+void FnEmit::emitEdge(std::uint32_t ea) {
+    // ★ 块出口（E2 / S2）：`ret`/`br` 之后 `%st` 就是下一个执行者的输入 ⇒ 先写回缓存。
+    // ★ `--gpr-live-flush`：内部边只写 `live_in(目标)` 里的槽；其它出口仍全量（mask = 0xFF）。
+    recordExitMaskIfStats();
+    flushBlockExit({ea}, gprFlushMaskForEdge(ea));
+    // ★ D1：同分量的块 ⇒ 直连（派发回来只会 `switch` 到**同一个** `%bb_<EA>`）。
+    if (!localBlockEdge(ea) &&
+        (entries_.count(ea) != 0 || dropped_.count(ea) != 0 || mustDispatchAt(ea))) {
+        // 目标是入口 EA ⇒ 交回 trampoline（状态已经在 %st 里）。
+        // 目标是被丢弃的派生 leader ⇒ 同样交回 trampoline（它没有块；解释器会自己解那段字节）。
+        // 目标是宿主钩子 EA ⇒ 必须经过一次派发（trampoline 在那里跑钩子）。
+        add("ret i32 " + i32c(ea));
+        return;
+    }
+    // ★ B1：phi 的 incoming 用**实际** IR 源 label（可能就是当前内联续接 label）。
+    noteGuestEdge(ea);
+    add("br label %bb_" + hexEa(ea));
+}
+
+std::uint32_t FnEmit::ownerOf(std::uint32_t ea) const {
+    const auto it = owner_.find(ea);
+    return it == owner_.end() ? 0u : it->second;
+}
+
+// 宿主 `call` / `lift_dyn` 之后的 continuation（D53 的唯一判据，见类内声明的长注释）。
+void FnEmit::emitCallReturnCheck(const std::string& r, std::uint32_t resume) {
+    // 被调方在退出前把 GPR / EFLAGS 写回了 `%st`（`ret` 出口是 flags 的 escape 块 ⇒ ALL 位物化）
+    // ⇒ 本块的寄存器缓存整份作废；flags 槽回到 FromBase（下一块按自己的 need_in 取）。
+    invalidateRegs();
+    for (int b = 0; b < 6; ++b) {
+        slot_[b] = Slot::FromBase;
+        slot_val_[b].clear();
+    }
+    const std::string ok = tmp();
+    add(ok + " = icmp eq i32 " + r + ", " + i32c(resume));
+    const std::string id = std::to_string(label_id_++);
+    add("br i1 " + ok + ", label %s7_ok_" + id + ", label %s7_esc_" + id);
+    put("s7_esc_" + id + ":\n");
+    add("ret i32 " + r);  // 目标把控制权交给了别处（`lift_dyn` 尾调用 / 派发出口 / 停机）⇒ 上抛
+    put("s7_ok_" + id + ":\n");
+    if (comp_.blocks.count(resume) != 0 && !mustDispatchAt(resume)) {
+        // resume 块就在**本单元**里 ⇒ 直接进块（今天的 trampoline 会派发到同一个块）。
+        add("br label %bb_" + hexEa(resume));
+    } else {
+        // resume EA 在别的单元 / 或被丢弃 / 是钩子点 ⇒ 交回派发器（一次派发；语义与今天相同）。
+        add("ret i32 " + i32c(resume));
+    }
+}
+
+void FnEmit::emitTailCallTo(std::uint32_t owner_root, std::uint32_t target) {
+    // ★ `tail` 关键字是**要求**而不是提示：`ret i32 %r` 紧跟其后 ⇒ LLVM 必须把它落成 jmp
+    //   （否则宿主栈会随跨函数 `jmp` 增长）。真正的保证由构建期 objdump 守卫复核。
+    const std::string r = tmp();
+    add(r + " = tail call i32 @" + genFunctionName(owner_root) +
+        "(ptr %st, ptr %mem, i32 " + i32c(target) + ", ptr %cpu)");
+    add("ret i32 " + r);
+    ++stats_->s7_tail_calls;
+}
+
+void FnEmit::emitCall(const Insn& in) {
+    const std::uint32_t ret = in.ea + in.length;
+    const Operand& op = in.op0();
+    // ★ S7 / B2′：`call` 只有两大类 —— 静态目标（`Imm`）与间接（`reg` / `mem`）。
+    //   ★ 先读目标（`call [esp+x]` 依赖压栈前的 ESP；与 exec_control.cpp 同序），再压栈。
+    //     B2′ 的唯一例外：命中 PE 导入槽的**纯绝对** `call [slot]` 在**压栈之后**由宿主读槽
+    //     （`lift_shim_import`）⇒ 这里不发那次 load（省 3 条 IR 语句 + 一次访存）。
+    //     "压栈前读"与"压栈后读"的等价性只依赖"槽与 guest 栈**不相交**"：槽在镜像的节里，
+    //     栈区间由 `GuestLayout` 给出（当前 = `[0x0002F000,0x00130000)`，镜像从 `0x00400000` 起）
+    //     ⇒ 压栈写的是 `[esp-4]`，与槽不可能相交（设计单 §1.6；⛔ 不依赖某个具体的栈顶数值）。
+    if (op.kind != OpKind::Imm) {
+        if (!structure_.enabled) {
+            // `--no-s7`：回到 D55 之前的形状（目标 EA 交回 trampoline）
+            const std::string dyn = readValue(op);
+            pushValue(i32c(ret));
+            recordExitMaskIfStats();
+            flushRegs();
+            add("ret i32 " + dyn);
+            ++stats_->s7_call_dispatch;
+            return;
+        }
+        // ★ B2′（2026-11-29）：生成期识别 `call [IAT 槽]`（三条，缺一不可）：
+        //   ① `structure_.enable_shim_import`（`lift-gen --no-shim-import` 的正交回退面）；
+        //   ② 纯绝对 disp（`absoluteSlotEa` —— 与 `IatModel` **同一份**判据：无 base/index、无 fs/gs）；
+        //   ③ 命中 `import_slots`（只从 `PeImage::imports` 建，⛔ 不碰 shim 注册表）。
+        //   命中 ⇒ 发一条直呼；未命中 / vtable / 未证来源的 `call eax` ⇒ 原样走 `lift_dyn`。
+        //   ★ A（2026-11-30）：`call r` 的**寄存器来源**另有一条旁路 —— 站点命中
+        //     `structure_.import_call_sites` 时同样发直呼（`@lift_shim_reg`，多带 `regv`）。
+        //   ★ 这段**必须**在 `--no-s7` 早退之后（见上）：那条路要用 `dyn`，且 `--no-s7` 的生成物
+        //     必须逐字节不变。
+        std::uint32_t slot_ea = 0;
+        std::uint32_t import_index = 0;
+        bool import_hit = false;
+        // ★ A（2026-11-30）：寄存器来源。`mov r32,[槽]`（中间无写 r）之后的 `call r` 由
+        //   `analyzeStructure` 的 must 格记进 `structure_.import_call_sites`（键 = **站点 EA**）。
+        //   命中 ⇒ 用**同一个**发射块，但发 `@lift_shim_reg`（多带 `regv` 当回退目标）。
+        bool reg_hit = false;
+        if (structure_.enable_shim_import) {
+            if (absoluteSlotEa(op, &slot_ea)) {
+                const auto it = structure_.import_slots.find(slot_ea);
+                if (it != structure_.import_slots.end()) {
+                    import_index = it->second;
+                    import_hit = true;
+                }
+            } else if (op.kind == OpKind::Reg) {
+                const auto it = structure_.import_call_sites.find(in.ea);
+                if (it != structure_.import_call_sites.end()) {
+                    import_index = it->second.first;
+                    slot_ea = it->second.second;
+                    import_hit = true;
+                    reg_hit = true;
+                }
+            }
+        }
+        std::string dyn;
+        // ★ 寄存器来源要**值**（`regv` 既是闸门输入也是回退目标）；绝对槽直呼不读槽。
+        //   读必须在 `pushValue` 之前（与今天同序：`call [esp+x]` 依赖压栈前的 ESP）。
+        if (!import_hit || reg_hit) dyn = readValue(op);
+        pushValue(i32c(ret));
+        recordExitMaskIfStats();
+        flushRegs();  // 块出口（E2/S2）：`pushValue` 刚改过 ESP ⇒ 必须在宿主调用 / `ret` 之前写回 `%st`
+        // ★ 脚本 VM 的 3 个派发点：在宿主调用**之前**注入一次钩子（见 `aot_hook_ea.h`）。
+        //   ★ B2′：**两条分支都发**（直呼 / `lift_dyn`），位置与条件不变 ⇒ 钩子不会因为直呼而静默失效。
+        if (isScriptDispatchEa(in.ea)) {
+            add("call void @lift_instr_hook(ptr %cpu)");
+            stats_->used_instr_hook = true;
+            ++stats_->s7_instr_hook_sites;
+        }
+        if (import_hit) {
+            // ★ B2′ / A：一条直呼。参数里的 `import_index` 是 `PeImage::imports` 下标，`slot_ea` 是那个
+            //   IAT 槽（闸门要读它）。续接仍用**既有** `emitCallReturnCheck`（判据一个字没改）：
+            //   宿主返回 resume EA ⇒ 本帧继续；返回桩 EA / 槽值 / `regv` ⇒ `ret i32` 交回 trampoline 裁决。
+            //   ★ A 的寄存器来源：多发一个 `regv`（`dyn`）当**回退目标** —— 闸门只在
+            //     `regv == rd32(slot_ea) == def->stub_ea` 时直呼；否则宿主 `lift_shim_reg` 转 `lift_dyn`。
+            const std::string r = tmp();
+            // ★ direct-clock（2026-11-30）：A 站点表里 `ClockMs` 子集的站点再多一档 ——
+            //   helper 命中且 `clockMsShimFastAllowed` 时**执行既有快叶子**并返回 resume EA
+            //   （同一宿主帧继续）；否则返回 stub 交回 trampoline（原分支语义一行不丢）。
+            const bool clock_direct_hit =
+                reg_hit && structure_.clock_direct_sites.count(in.ea) != 0;
+            // ★ Peek direct（2026-11-30）：**绝对槽**站点里 `fastShimFor == PeekDirect` 的那个导入
+            //   （集合键 = `PeImage::imports` 下标）。helper 命中且 `peekShimFastAllowed` 时执行既有
+            //   叶子 `liftPeekShimFast` 并返回 resume EA（同一宿主帧继续）；否则返回 stub 交回
+            //   trampoline（原分支语义一行不丢）。`reg_hit` 与绝对槽互斥 ⇒ 只可能在 else 侧出现。
+            const bool peek_direct_hit =
+                !reg_hit && structure_.peek_direct_imports.count(import_index) != 0;
+            if (peek_direct_hit) {
+                add(r + " = call i32 @lift_peek_direct(i32 " + i32c(import_index) + ", i32 " +
+                    i32c(slot_ea) + ", ptr %st, ptr %cpu)");
+                stats_->used_lift_peek_direct = true;
+                ++stats_->s7_call_peek_direct;
+            } else if (clock_direct_hit) {
+                add(r + " = call i32 @lift_clock_ms_direct(i32 " + i32c(import_index) + ", i32 " +
+                    i32c(slot_ea) + ", i32 " + dyn + ", ptr %st, ptr %cpu)");
+                stats_->used_lift_clock_ms_direct = true;
+                ++stats_->s7_call_clock_direct;
+            } else if (reg_hit) {
+                add(r + " = call i32 @lift_shim_reg(i32 " + i32c(import_index) + ", i32 " +
+                    i32c(slot_ea) + ", i32 " + dyn + ", ptr %st, ptr %cpu)");
+                stats_->used_lift_shim_reg = true;
+                ++stats_->s7_call_import_reg;
+            } else {
+                add(r + " = call i32 @lift_shim_import(i32 " + i32c(import_index) + ", i32 " +
+                    i32c(slot_ea) + ", ptr %st, ptr %cpu)");
+                stats_->used_lift_shim_import = true;
+                ++stats_->s7_call_import;
+            }
+            emitCallReturnCheck(r, ret);
+            return;
+        }
+        // ★ D3（2026-11-24）：这里是**普通 `call`**，⛔ 不是 `tail call`。
+        //   理由（判据，不是风格）：`%r` 紧接着被 `emitCallReturnCheck` 的 `icmp` 使用 ⇒ 该点
+        //   **不在尾位置**；`tail` 标记会让 IR 的"这个调用点没有 caller 帧"读法的前提不成立
+        //   （D53 判据 4 与 D4 放宽的论证都建立在这件事上）。旧标记是错的，已撤回。
+        //   ⛔ 不要动 `lift_dyn` **内部**的 `return fn(...)`（那才是真尾调用，见 lift_abi.cpp）。
+        const std::string r = tmp();
+        add(r + " = call i32 @lift_dyn(ptr %cpu, ptr %st, i32 " + dyn + ")");
+        stats_->used_lift_dyn = true;
+        ++stats_->s7_call_lift_dyn;
+        // `lift_dyn` 内部的 `return fn(st, mem, ea, cpu)` 是真尾调用 ⇒ 目标正常 `ret` 时
+        // `%r` 就是 resume EA（判据与宿主 `call` 完全相同）；而**本调用点**有 caller 帧，
+        // 所以 `%r != resume` 的兜底 `ret i32 %r` 仍然是"原样上抛"。
+        emitCallReturnCheck(r, ret);
+        return;
+    }
+    pushValue(i32c(ret));
+    recordExitMaskIfStats();
+    flushRegs();  // 块出口（E2/S2）：`pushValue` 刚改过 ESP ⇒ 必须在宿主调用 / `ret` 之前写回 `%st`
+    const std::uint32_t target = genBranchTarget(in);
+    // ---- 静态目标 ----
+    // 宿主 `call` 的条件（D53 + 传递闭包）：caller 可结构化、目标不是 shim 桩、不是钩子点、
+    // 且目标的单元根也可结构化。⚠ 这些条件对"结构化 caller"是**由判据保证**的（`analyzeStructure`
+    // 已经要求所有静态 callee 都可结构化）；写成显式判断是为了让发射器的形状**自证**。
+    const std::uint32_t owner = ownerOf(target);
+    if (selfStructured() && !inShimPage(target) && !mustDispatchAt(target) && owner != 0 &&
+        structuredRoot(owner)) {
+        const std::string r = tmp();
+        add(r + " = call i32 @" + genFunctionName(owner) + "(ptr %st, ptr %mem, i32 " +
+            i32c(target) + ", ptr %cpu)");
+        ++stats_->s7_call_host;
+        emitCallReturnCheck(r, ret);
+        return;
+    }
+    // ---- 其余：保持今天的语义（`ret i32 <目标>` 交回 trampoline）----
+    if (inShimPage(target)) ++stats_->s7_call_shim;
+    else ++stats_->s7_call_dispatch;
+    add("ret i32 " + i32c(target));
+}
+
+void FnEmit::emitJcc(const Insn& in) {
+    const std::uint32_t target = genBranchTarget(in);
+    const std::uint32_t fall = in.ea + in.length;
+    if (target == fall) {
+        // 退化 jcc（§2.4 情形 8）：不读 flags，走既有的 emitEdge 分支。
+        emitEdge(target);
+        return;
+    }
+    // ★ S3-b：能融合 ⇒ 一条 icmp（不产生任何 flag 位）；否则逐位惰性读。
+    const std::string cond = condForReader(in.cc, /*kind=*/0);
+    // ★ 块出口（E2/S2）：两个后继块都以 `%st` 为输入。`--gpr-live-flush` 下只写
+    //   `live_in(两臂)` 并集的槽（= 只跳过**两臂都死**的槽）；任一臂不可过滤 ⇒ 全量。
+    //   块尾的 `blockExitGprMask` 已经按同一掩码写过一次 ⇒ 这里通常是空操作。
+    flushBlockExit({target, fall}, gprFlushMaskForJcc(target, fall));
+    // ★ D2（2026-11-24）：两个臂**各自**判"要不要走尾巴调用"——形态 / 参数 / 返回值与静态 `jmp`
+    //   完全相同（`emitTailCallTo`：`%r = tail call i32 @lift_cc_<owner>(%st, %mem, <目标 EA>, %cpu)`
+    //   + `ret i32 %r`），判据见 `tailCallEdge`。为什么可以：guest `jcc` 的"跳成功"与 `jmp` 是同
+    //   一件事（`eip := 目标`，不压返回地址）⇒ 尾巴调用后目标最终 `ret i32` 回到我们的 caller，
+    //   就是 trampoline 下一步要做的那件事；跳失败那一支（`fall`）同理。
+    //   ⚠ 每个走尾巴调用的臂要**自己一个块**（`br` 只能带 label）⇒ IR 体积 +1 块 / 臂。
+    const bool tail_hi = tailCallEdge(target);
+    const bool tail_lo = tailCallEdge(fall);
+    if (!tail_hi && !tail_lo) {
+        noteGuestEdge(target);
+        noteGuestEdge(fall);
+        add("br i1 " + cond + ", label " + labelFor(target) + ", label " + labelFor(fall));
+        return;
+    }
+    const std::string id = std::to_string(label_id_++);
+    if (!tail_hi) noteGuestEdge(target);  // 非尾巴调用的那一臂仍是 `%bb_<target>`
+    if (!tail_lo) noteGuestEdge(fall);
+    const std::string l_hi = tail_hi ? "%s7_jc_" + id + "_hi" : labelFor(target);
+    const std::string l_lo = tail_lo ? "%s7_jc_" + id + "_lo" : labelFor(fall);
+    add("br i1 " + cond + ", label " + l_hi + ", label " + l_lo);
+    // ⚠ 两个尾巴块都发在 `br` **之后**：`emitJcc` 是块的最后一条（`emitBlock` 调完就 `return`）
+    //   ⇒ 不会把后续指令发进这两个块（与 `emitCallReturnCheck` 的 `s7_ok_/s7_esc_` 同一手法）。
+    if (tail_hi) {
+        put("s7_jc_" + id + "_hi:\n");
+        emitTailCallTo(ownerOf(target), target);
+        ++stats_->s7_jcc_tail;
+    }
+    if (tail_lo) {
+        put("s7_jc_" + id + "_lo:\n");
+        emitTailCallTo(ownerOf(fall), fall);
+        ++stats_->s7_jcc_tail;
+    }
+}
+
+void FnEmit::emitRet(const Insn& in) {
+    // ★ S7：形状**一个字都没改** —— `ret i32 <弹出的 guest EA>` 在 LLVM 里就是**宿主 `ret`**。
+    //   区别只在"谁调用了这个函数"：可结构化单元用宿主 `call` 进来（caller 的 continuation 由
+    //   `emitCallReturnCheck` 按 `%r == resume` 判），非结构化单元仍由 trampoline 派发进来。
+    //   ⇒ "宿主 `ret` 与 guest 栈上那个返回 EA 一一对应"这件事由 call 站点的判据**当场核对**，
+    //   ⛔ 不靠静态假设（任何对不上都退化成"原样上抛给派发器"，语义等价）。
+    if (selfStructured()) ++stats_->s7_ret_host;
+    else ++stats_->s7_ret_dispatch;
+    const std::string ret = popValue();
+    if (in.op0().kind == OpKind::Imm) {
+        const std::uint32_t imm = static_cast<std::uint32_t>(in.op0().imm) & 0xFFFFu;
+        if (imm != 0) storeReg(4, bin("add", "i32", loadReg(4), i32c(imm)));
+    }
+    recordExitMaskIfStats();
+    flushRegs();  // 块出口（E2/S2）：弹出的返回地址 + `esp += 4 [+ imm]` 都要先写回 `%st`
+    add("ret i32 " + ret);
+}
+
+void FnEmit::emitTerminator(const Insn& in) {
+    switch (in.op) {
+        case Op::Call: emitCall(in); break;
+        case Op::Jcc: emitJcc(in); break;
+        case Op::Ret: emitRet(in); break;
+        case Op::Jmp: {
+            const Operand& op = in.op0();
+            if (op.kind != OpKind::Imm) {
+                // 间接 `jmp`：目标运行期才知道 ⇒ `lift_dyn` 尾调用（⛔ 不回宿主主循环）。
+                const std::string target = readValue(op);
+                if (!structure_.enabled) {
+                    // `--no-s7`：回到 D55 之前的形状（目标 EA 交回 trampoline）
+                    add("ret i32 " + target);
+                    ++stats_->s7_jmp_dispatch;
+                    break;
+                }
+                const std::string r = tmp();
+                add(r + " = tail call i32 @lift_dyn(ptr %cpu, ptr %st, i32 " + target + ")");
+                add("ret i32 " + r);
+                stats_->used_lift_dyn = true;
+                ++stats_->s7_jmp_lift_dyn;
+                ++stats_->s7_tail_calls;
+                break;
+            }
+            const std::uint32_t target = genBranchTarget(in);
+            if (comp_.blocks.count(target) != 0 && !mustDispatchAt(target)) {
+                // 单元内 ⇒ `br`（今天的形状；块入口标签唯一）
+                // ★ `--gpr-live-flush`：内部 `br` 只写 `live_in(target)` 里的槽。
+                flushBlockExit({target}, gprFlushMaskForEdge(target));
+                noteGuestEdge(target);
+                add("br label %bb_" + hexEa(target));
+                break;
+            }
+            if (mustDispatchAt(target)) {
+                // 钩子 EA：必须经过一次派发（trampoline 在那里跑钩子后再派发回来）
+                flushRegs();
+                add("ret i32 " + i32c(target));
+                ++stats_->s7_jmp_dispatch;
+                break;
+            }
+            const std::uint32_t owner = ownerOf(target);
+            if (selfStructured() && owner != 0 && structuredRoot(owner)) {
+                // 跨函数 `jmp` ⇒ **尾巴调用**（不新增 guest 栈帧，也不多一次派发）
+                emitTailCallTo(owner, target);
+                ++stats_->s7_jmp_tail;
+                break;
+            }
+            // 目标运行期才知道 / 不可结构化 ⇒ `ret i32 <目标>` 也是块出口（E2/S2：先写回缓存）。
+            flushRegs();
+            add("ret i32 " + i32c(target));
+            ++stats_->s7_jmp_dispatch;
+            break;
+        }
+        default: emitTrap(in, "控制流指令本轮不支持");
+    }
+}
+
+void FnEmit::emitTrap(const Insn& in, const char* reason) {
+    add("; unsupported @ " + hexEa(in.ea) + " (" + (in.mnemonic ? in.mnemonic : "?") + ") — " + reason);
+    add("call void @llvm.trap()");
+    add("unreachable");
+    ++stats_->traps_unsupported;
+    unsupported_->push_back(GenUnsupported{in.ea, opName(in.op), reason});
+    trapped_ = true;  // ⛔ 之后不许再发指令（P5：`unreachable` 后面跟指令 = 非法 IR）
+}
+
+// ---------------------------------------------------------------------------------------
+// 指令计数（D2）与**生成期支持性检查**（A 部分：单指令宿主原语 `lift_one` 已拆除）
+// ---------------------------------------------------------------------------------------
+void FnEmit::flushTick() {
+    if (pending_ticks_ <= 0) return;
+    add("call void @lift_tick(ptr %cpu, i32 " + std::to_string(pending_ticks_) + ")");
+    stats_->used_tick = true;
+    pending_ticks_ = 0;
+}
+
+// ★ 2026-12-04（REQ-01M90KQJEGZ32MG7AAQG0BEDW3 的 A 部分）：不 inline 的形态**不再**退到
+//   单指令宿主原语（`@lift_one` 已从生成物里消失）。`unsupportedReasonOf()` 非空 ⇒ 生成期硬失败：
+//   点名原因 + `lift-gen` exit 1（产物不落盘）。⛔ 不要把它降级成"发一条 llvm.trap 继续生成"：
+//   那会让"某个形态悄悄没有发射器"变成运行期才发现的坑。
+bool FnEmit::checkSupported(const Insn& in) {
+    const char* why = unsupportedReasonOf(in);
+    if (why == nullptr) return true;
+    fail(why);
+    trapped_ = true;  // 本块就地收尾；`emitBodies` 见到 `failed_` 即返回 false
+    return false;
+}
+
+// ★ C2 原子闸（inline）。判据 = `guestAtomicKindOf`（`runtime/guest_atomic.h`，**唯一一份**）：
+//   主线程 / 音频 feeder 放行；其余执行流（winmm 第二上下文）**在 RMW 之前**跳到函数尾的
+//   `lift_stop(…, kLiftStopAtomic)` 冷块。⛔ 不要改成宿主调用：那会新增 declare + 每站点 flush，
+//   而且把"命中原子形态"这件事从 IR 里抹掉（本单的 IR 断言就钉在这里）。
+//   形状：2×load i8（`%cpu` 的两个 bool）→ or → icmp eq 0 → br halt/ok；ok 块就是 RMW 本体。
+void FnEmit::emitAtomicGate(const Insn& in) {
+    const std::string main8 = tmp();
+    add(main8 + " = load i8, ptr " + cpuGep(x87l::kGuestThreadIsMain) + ", align 1");
+    const std::string feeder8 = tmp();
+    add(feeder8 + " = load i8, ptr " + cpuGep(x87l::kAudioFeeder) + ", align 1");
+    const std::string either = tmp();
+    add(either + " = or i8 " + main8 + ", " + feeder8);
+    const std::string bad = tmp();
+    add(bad + " = icmp eq i8 " + either + ", 0");
+    const std::string id = std::to_string(label_id_++);
+    const std::string ok_label = "ag_ok_" + id;
+    const std::string halt_label = "ag_halt_" + id;
+    add("; atomic @ " + hexEa(in.ea) + " (" + (in.mnemonic ? in.mnemonic : "?") + " / " + opName(in.op) +
+        ") — inline RMW + C2 闸（winmm 第二上下文 ⇒ 响亮停）");
+    add("br i1 " + bad + ", label %" + halt_label + ", label %" + ok_label);
+    put(ok_label + ":\n");
+    halt_labels_.push_back(HaltSite{halt_label, in.ea, static_cast<std::uint32_t>(::kLiftStopAtomic)});
+    stats_->atomic_gate_sites++;
+}
+
+// ---------------------------------------------------------------------------------------
+// 本轮不支持的判定（父级裁定 + 本单的 (L) 缺口，都是**响亮**路）
+// ---------------------------------------------------------------------------------------
+// 这条指令能不能 inline（**唯一一份**在文件上半部分：`unsupportedReasonOf`）。这里只转发。
+const char* FnEmit::unsupportedReason(const Insn& in) const { return unsupportedReasonOf(in); }
+
+// ---------------------------------------------------------------------------------------
+// 单条指令
+// ---------------------------------------------------------------------------------------
+void FnEmit::emitAlu(const Insn& in) {
+    const unsigned size = in.op0().size != 0 ? in.op0().size : 4u;
+    const std::string a = readValue(in.op0());
+    const std::string b = readValue(in.op1());
+    // ★ S3-a 的统一三段式：`w` = 这条写哪些位、`mask` = 其中**要真的算出来**的位（S3-c：按活性收窄）。
+    //   `w \ mask` 的位是死位 ⇒ `beginFlagWrite` 把它们 kill（⛔ 不许留旧 Value）。
+    //   `mask == 0` ⇒ 生产者一条语句都不发（"死写 = 0 语句"就是这里）。
+    const std::uint8_t w = flagsWriteMask(in);
+    const std::uint8_t mask = wrMaskAt(cur_index_);
+    switch (in.op) {
+        case Op::Add: {
+            const std::string r = bin("add", "i32", a, b);
+            beginFlagWrite(w, mask);
+            deliverAddBits(mask, a, b, r, size, /*with_carry=*/false);
+            writeDest(in.op0(), r);
+            return;
+        }
+        case Op::Adc: {
+            // CF 是**输入**（先读后写）：必须在 beginFlagWrite 之前读它。
+            const std::string cin = select1(readBit(kBitCf), "i32", "1", "0");
+            const std::string r = bin("add", "i32", bin("add", "i32", a, b), cin);
+            beginFlagWrite(w, mask);
+            deliverAddBits(mask, a, b, r, size, /*with_carry=*/true);
+            writeDest(in.op0(), r);
+            return;
+        }
+        case Op::Sub: {
+            const std::string r = bin("sub", "i32", a, b);
+            beginFlagWrite(w, mask);
+            deliverSubBits(mask, a, b, r, size, /*with_borrow=*/false);
+            writeDest(in.op0(), r);
+            return;
+        }
+        case Op::Sbb: {
+            const std::string borrow = select1(readBit(kBitCf), "i32", "1", "0");
+            const std::string r = bin("sub", "i32", bin("sub", "i32", a, b), borrow);
+            beginFlagWrite(w, mask);
+            deliverSubBits(mask, a, b, r, size, /*with_borrow=*/true);
+            writeDest(in.op0(), r);
+            return;
+        }
+        case Op::Cmp: {
+            const std::string r = bin("sub", "i32", a, b);
+            beginFlagWrite(w, mask);
+            deliverSubBits(mask, a, b, r, size, /*with_borrow=*/false);
+            // ★ S3-b：记下**当刻**的操作数（后续写寄存器不影响它；任何六位写者会作废这条记录）。
+            cmp_ops_ = CmpOps{in.op, a, b, r, size};
+            return;
+        }
+        case Op::Test: {
+            const std::string r = bin("and", "i32", a, b);
+            beginFlagWrite(w, mask);
+            deliverLogicBits(mask, r, size);
+            cmp_ops_ = CmpOps{in.op, a, b, r, size};
+            return;
+        }
+        case Op::And: {
+            const std::string r = bin("and", "i32", a, b);
+            beginFlagWrite(w, mask);
+            deliverLogicBits(mask, r, size);
+            writeDest(in.op0(), r);
+            return;
+        }
+        case Op::Or: {
+            const std::string r = bin("or", "i32", a, b);
+            beginFlagWrite(w, mask);
+            deliverLogicBits(mask, r, size);
+            writeDest(in.op0(), r);
+            return;
+        }
+        case Op::Xor: {
+            const std::string r = bin("xor", "i32", a, b);
+            beginFlagWrite(w, mask);
+            deliverLogicBits(mask, r, size);
+            writeDest(in.op0(), r);
+            return;
+        }
+        default: emitTrap(in, "算逻族未实现的 op");
+    }
+}
+
+void FnEmit::emitIncDec(const Insn& in) {
+    const unsigned size = in.op0().size != 0 ? in.op0().size : 4u;
+    const std::string a = readValue(in.op0());
+    const std::string r = in.op == Op::Inc ? bin("add", "i32", a, "1") : bin("sub", "i32", a, "1");
+    // ★ 第 9 行：`inc/dec` **不写 CF**（`exec_integer.cpp:502-508` 的 saved_cf）。
+    //   ⇒ CF 既不出现在 W 里、也不 kill：它必须保持原来的 FromBase/Value（这里 = base）。
+    const std::uint8_t w = flagsWriteMask(in);
+    const std::uint8_t mask = wrMaskAt(cur_index_);
+    beginFlagWrite(w, mask);
+    if (in.op == Op::Inc) deliverAddBits(mask, a, "1", r, size, /*with_carry=*/false);
+    else deliverSubBits(mask, a, "1", r, size, /*with_borrow=*/false);
+    writeDest(in.op0(), r);
+}
+
+// 移位：**立即数计数**（编译期展开，本函数）与**寄存器计数**（运行期，`emitShiftReg`）两条路。
+// 语义逐行照 `doShift`（`exec_integer.cpp:65-155`）。
+void FnEmit::emitShift(const Insn& in) {
+    const unsigned size = in.op0().size != 0 ? in.op0().size : 4u;
+    const unsigned bits = bitsOfSize(size);
+    const std::uint32_t mask = maskOfSize(size);
+    const std::uint32_t sign = signOfSize(size);
+    if (in.op1().kind != OpKind::Imm) {
+        emitShiftReg(in);
+        return;
+    }
+    const std::uint8_t c = static_cast<std::uint8_t>(static_cast<std::uint32_t>(in.op1().imm) & 0x1Fu);
+    if (c == 0) return;  // 计数 0：什么都不改（含 flags）
+    const std::string a = readValue(in.op0());
+    // ★ S3-c：按活性只算**要交付**的位（`fmask ⊆ W`）；`W \ fmask` 的位是死位 ⇒ `beginFlagWrite` kill。
+    //   `of` 的公式里有两条要用 `cf`（Shl / Rol）⇒ 那种情形即使不交付 CF 也要把它的值算出来。
+    const std::uint8_t w = flagsWriteMask(in);
+    const std::uint8_t fmask = wrMaskAt(cur_index_);
+    const bool need_cf = (fmask & (1u << kBitCf)) != 0;
+    const bool need_of = (fmask & (1u << kBitOf)) != 0;
+
+    std::string r;
+    std::string cf;      // 空 = 常量 false
+    std::string of;      // 空 = **保留** OF（Shr c>1）；非空 = 替换为这个 i1
+    switch (in.op) {
+        case Op::Shl:
+            if (c < bits) {
+                r = andv(bin("shl", "i32", a, i32c(c)), mask);
+                if (need_cf || need_of)
+                    cf = bin("icmp ne", "i32",
+                             andv(bin("lshr", "i32", a, i32c(bits - c)), 1u), "0");
+            } else {
+                r = "0";
+                if (c == bits && (need_cf || need_of))
+                    cf = bin("icmp ne", "i32", andv(a, 1u), "0");
+            }
+            // OF = MSB(result) != CF（`doShift:85` 无条件替换）
+            if (need_of) {
+                const std::string msb = bin("icmp ne", "i32", andv(r, sign), "0");
+                if (cf.empty()) of = msb;
+                else of = bin1("xor", msb, cf);
+            }
+            break;
+        case Op::Shr:
+            if (c < bits) {
+                r = andv(bin("lshr", "i32", a, i32c(c)), mask);
+                if (need_cf)
+                    cf = bin("icmp ne", "i32",
+                             andv(bin("lshr", "i32", a, i32c(c - 1)), 1u), "0");
+            } else {
+                r = "0";
+                if (c == bits && need_cf) cf = bin("icmp ne", "i32", andv(a, sign), "0");
+            }
+            // ★ `shr imm c>1`：OF 是**读-改-写**（`:95`）⇒ 不在 W 里，`of` 留空、不交付
+            //   ⇒ 物化不会碰它，base 的旧 OF 原样保留。
+            if (c == 1 && need_of) of = bin("icmp ne", "i32", andv(a, sign), "0");
+            break;
+        case Op::Sar: {
+            std::string sa = a;
+            if (size != 4) {
+                const std::string shifted = bin("shl", "i32", a, i32c(32u - bits));
+                sa = bin("ashr", "i32", shifted, i32c(32u - bits));
+            }
+            const unsigned sh = std::min<unsigned>(c, bits);
+            if (need_cf)
+                cf = bin("icmp ne", "i32", andv(bin("ashr", "i32", sa, i32c(sh - 1)), 1u), "0");
+            r = andv(bin("ashr", "i32", sa, i32c(sh)), mask);
+            if (need_of) of = "false";  // doShift 对 Sar 无条件 of = false
+            break;
+        }
+        case Op::Rol: {
+            // `exec_integer.cpp:105-111`：k = c % bits；r = (a<<k)|(a>>((bits-k)%bits))；
+            //   CF = r&1；OF = MSB(r) != CF（**无条件**替换 OF）。
+            const std::uint8_t k = static_cast<std::uint8_t>(c % bits);
+            const std::uint8_t l = static_cast<std::uint8_t>((bits - k) % bits);
+            r = andv(bin("or", "i32", bin("shl", "i32", a, i32c(k)),
+                        bin("lshr", "i32", a, i32c(l))),
+                     mask);
+            if (need_cf || need_of) cf = bin("icmp ne", "i32", andv(r, 1u), "0");
+            if (need_of) of = bin1("xor", bin("icmp ne", "i32", andv(r, sign), "0"), cf);
+            break;
+        }
+        case Op::Ror: {
+            // `exec_integer.cpp:112-118`：CF = MSB(r)；OF 是**读-改-写**（只在 c==1 时替换，
+            //   `:116`）—— c!=1 时 W 里没有 OF（`flagsWriteMaskOf` 已收窄），这里也不交付。
+            const std::uint8_t k = static_cast<std::uint8_t>(c % bits);
+            const std::uint8_t l = static_cast<std::uint8_t>((bits - k) % bits);
+            r = andv(bin("or", "i32", bin("lshr", "i32", a, i32c(k)),
+                        bin("shl", "i32", a, i32c(l))),
+                     mask);
+            if (need_cf || need_of) cf = bin("icmp ne", "i32", andv(r, sign), "0");
+            if (need_of && c == 1)
+                of = bin1("xor", bin("icmp ne", "i32", andv(a, sign), "0"), cf);
+            break;
+        }
+        case Op::Rcr: {
+            // `exec_integer.cpp:131-142`：k = c % (bits+1)；把 (CF,a) 当成 bits+1 位的数右旋 k 位。
+            const unsigned span = bits + 1;
+            const std::uint8_t k = static_cast<std::uint8_t>(c % span);
+            const std::string cfw = select1(readBit(kBitCf), "i64", i64c(1ull << bits), "0");
+            const std::string a64 = tmp();
+            add(a64 + " = zext i32 " + a + " to i64");
+            const std::string wv = bin("or", "i64", cfw, a64);
+            const std::string r64 = bin("or", "i64", bin("lshr", "i64", wv, i64c(k)),
+                                        bin("shl", "i64", wv, i64c(span - k)));
+            const std::string rsp = bin("and", "i64", r64, i64c((1ull << span) - 1ull));
+            const std::string r32 = tmp();
+            add(r32 + " = trunc i64 " + rsp + " to i32");
+            r = andv(r32, mask);
+            const std::string cfb = tmp();
+            add(cfb + " = lshr i64 " + rsp + ", " + std::to_string(bits));
+            cf = bin("icmp ne", "i64", bin("and", "i64", cfb, "1"), "0");
+            if (need_of && c == 1)
+                of = bin1("xor", bin("icmp ne", "i32", andv(a, sign), "0"),
+                          bin("icmp ne", "i32", andv(r, sign), "0"));
+            break;
+        }
+        default: emitTrap(in, "移位族未实现的 op"); return;
+    }
+
+    // ---- 写者（S3-a 三段式）：只交付 `fmask` 里那几位；`shr imm c>1` 的 OF 不写 ⇒ 保持 base 的旧值 ----
+    beginFlagWrite(w, fmask);
+    if ((fmask & (1u << kBitZf)) != 0) deliverBit(kBitZf, bin("icmp eq", "i32", r, "0"));
+    if ((fmask & (1u << kBitSf)) != 0)
+        deliverBit(kBitSf, bin("icmp ne", "i32", andv(r, sign), "0"));
+    if ((fmask & (1u << kBitPf)) != 0) deliverBit(kBitPf, parity(r));
+    if ((fmask & (1u << kBitCf)) != 0) deliverBit(kBitCf, cf.empty() ? std::string("false") : cf);
+    if ((fmask & (1u << kBitOf)) != 0) deliverBit(kBitOf, of);  // 常量 `false`（sar）⇒ 零语句
+    writeDest(in.op0(), r);
+}
+
+// ---------------------------------------------------------------------------------------
+// 寄存器计数移位 / 循环移位（`shl/shr/sar/rol/ror r/m, CL`）
+// ---------------------------------------------------------------------------------------
+// ★ 语义真源 = 解释器 `doShift`（`src/runtime/exec_integer.cpp:65-155`），⛔ 不是 SDM：
+//   · 计数 = `readReg(op1) & 0xFF` 再 `& 0x1F`（`shiftCount`，`:55-63`）—— 8/16/32 位操作数**一律 5 位**，
+//     所以"计数 > 31"永远是**先掩码**再看（8/16 位操作数也可能掩码后 ≥ 宽度）；
+//   · 计数 == 0 ⇒ 整条指令**什么都不改**（`:71` 的早退）：既不写 EFLAGS、也不写目的操作数；
+//   · 只有 `shl/shr/sar` 写 ZF/SF/PF（`:148-152`）；`rol/ror` **只**写 CF/OF；AF 五个 op 都不写；
+//   · `shl`/`rol` **无条件**替换 OF（`:85`/`:109`）；`sar` 无条件 `of = false`（`:102`）；
+//     `shr`/`ror` **只在计数 == 1** 时替换 OF，计数 > 1 时 OF 原样保留（`:95`/`:116`）；
+//   · 计数 ≥ 宽度时的 CF：`shl` 只有 c == bits 才是原 LSB、`shr` 只有 c == bits 才是原 MSB，其余为 0
+//     （`:78-94`）；`sar` 的 CF 取"最后移出的那一位"（`:100`，宽度被 `min(c,bits)` 夹住）。
+// ★ 为什么**无分支**（IR 里没有 `br`）：
+//   · 计数是运行期值 ⇒ 用 `select` 表达"计数 0 / 计数 ≥ 宽度 / 计数 == 1"这三种运行期条件；
+//     于是本函数**不必**拆基本块 ⇒ 不碰 `trapped_` / `label_id_` / `halt_labels_` 那套记账。
+//   · ⚠ LLVM 里 `i32` 的位移量 ≥ 32 或 < 0 是 **poison**：所有运行期位移量进 `shl/lshr/ashr` **之前**
+//     一律 `& 31`（`(bits-c)`、`(c-1)`、`(sh-1)`、`(bits-k)` 在各自条件不成立时本来是负数或正好 == 32）
+//     ⇒ 生成物里连 poison 都不存在，不依赖"select 只传播被选中那一支"这条规则。
+//   · 计数 == 0 时五个 op 都满足 `r == a`（恒等式：`a<<0`、`a>>0`、`asr(a,0)&mask`、
+//     `rol/ror` 的 k==0 ⇒ `a|a`）⇒ 目的操作数**不必**再 select 一次（写回同值 ⇒ 观察不到），
+//     只有 EFLAGS 需要 `select(计数 != 0, 新值, 旧值)`。
+//   · ⛔ 目的操作数是**内存**时这里根本不会被调用（`unsupportedReason` 让它走 `lift_one`）：
+//     计数 0 时解释器不写内存 ⇒ 生成器不能无条件发 `lift_note_write`。
+void FnEmit::emitShiftReg(const Insn& in) {
+    const bool is_rot = (in.op == Op::Rol || in.op == Op::Ror);
+    if (in.op1().kind != OpKind::Reg) {
+        emitTrap(in, "移位计数既不是立即数也不是寄存器");
+        return;
+    }
+    const unsigned size = in.op0().size != 0 ? in.op0().size : 4u;
+    const unsigned bits = bitsOfSize(size);
+    const std::uint32_t mask = maskOfSize(size);
+    const std::uint32_t sign = signOfSize(size);
+
+    const std::string a = readValue(in.op0());
+    // 照 `shiftCount`：`readReg(op1) & 0xFF` 再 `& 0x1F`。`readValue` 已按操作数宽度截断
+    // （CL 是 8 位 ⇒ 已经是 `& 0xFF`）⇒ 这里只补 `& 0x1F`。
+    const std::string c = andv(readValue(in.op1()), 0x1Fu);
+    const std::string c_nz = bin("icmp ne", "i32", c, "0");
+    // ★ S3-c：按活性收窄（`fmask ⊆ W`）。计数 0 的"整条不写"仍然用 `select(c_nz, 新, 旧)` 表达，
+    //   但**死位**根本不该算：`W \ fmask` 由 `beginFlagWrite` kill，连旧值都不读（§2.5 的口径）。
+    const std::uint8_t w = flagsWriteMask(in);
+    const std::uint8_t fmask = wrMaskAt(cur_index_);
+    const bool need_cf = (fmask & (1u << kBitCf)) != 0;
+    const bool need_of = (fmask & (1u << kBitOf)) != 0;
+    const std::string c_lt = bin("icmp ult", "i32", c, i32c(bits));   // c < bits
+    const std::string c_eq_bits = bin("icmp eq", "i32", c, i32c(bits));
+    std::string msb_a;  // 惰性（只有 Shr/Ror 的 OF 用它）
+    auto msbOfA = [&]() -> const std::string& {
+        if (msb_a.empty()) msb_a = bin("icmp ne", "i32", andv(a, sign), "0");
+        return msb_a;
+    };
+
+    std::string r;    // 结果（已按宽度截断）
+    std::string cf;   // i1；空 = 常量 false
+    std::string of;   // i1；空 = 常量 false（`sar`）；`shr`/`ror` 里 = **c == 1 时的新值**
+                      //   （c == 0 / c > 1 保留旧值 —— 由组装段的 `select(c_eq_one, 新, 旧)` 表达）
+    switch (in.op) {
+        case Op::Shl: {
+            // 计数 < 宽度：r = a << c、CF = a 的第 (bits-c) 位；否则 r = 0、CF 只在 c == bits 时是 a&1
+            r = select1(c_lt, "i32", andv(bin("shl", "i32", a, c), mask), "0");
+            if (need_cf || need_of) {  // `of` 的公式要用 cf 的值
+                const std::string sh = andv(bin("sub", "i32", i32c(bits), c), 31u);  // (bits - c) & 31
+                const std::string cf_lt =
+                    bin("icmp ne", "i32", andv(bin("lshr", "i32", a, sh), 1u), "0");
+                const std::string cf_ge =
+                    select1(c_eq_bits, "i1", bin("icmp ne", "i32", andv(a, 1u), "0"), "false");
+                cf = select1(c_lt, "i1", cf_lt, cf_ge);
+            }
+            // OF = MSB(r) != CF（`:88` 无条件替换）
+            if (need_of) of = bin1("xor", bin("icmp ne", "i32", andv(r, sign), "0"), cf);
+            break;
+        }
+        case Op::Shr: {
+            r = select1(c_lt, "i32", andv(bin("lshr", "i32", a, c), mask), "0");
+            if (need_cf) {
+                const std::string s1 = andv(bin("sub", "i32", c, "1"), 31u);  // (c - 1) & 31
+                const std::string cf_lt =
+                    bin("icmp ne", "i32", andv(bin("lshr", "i32", a, s1), 1u), "0");
+                const std::string cf_ge = select1(c_eq_bits, "i1", msbOfA(), "false");
+                cf = select1(c_lt, "i1", cf_lt, cf_ge);
+            }
+            // ★ 修（正确性）：OF 只在计数 == 1 时被替换（`exec_integer.cpp:95` 的
+            //   `of = c == 1 ? msbOf(a, size) : of`）。c > 1 与 c == 0 都**保留旧值** ——
+            //   旧实现 `and(c_eq_one, msb(a))` 在 c > 1 时给 false（与解释器不同）。
+            //   ⇒ 这里只算"c == 1 时的新值"，保留旧值的 select 在下面的组装段（`of_when1`）。
+            if (need_of) of = msbOfA();
+            break;
+        }
+        case Op::Sar: {
+            std::string sa = a;
+            if (size != 4) {
+                const std::string sh = bin("shl", "i32", a, i32c(32u - bits));
+                sa = bin("ashr", "i32", sh, i32c(32u - bits));
+            }
+            // `doShift` 里 `sh = (c > bits) ? bits : c` == min(c, bits)；`sh - 1` 再 & 31
+            // （计数 0 时它是 31：值不会被选中，但必须**已定义**）。
+            const std::string sh = select1(c_lt, "i32", c, i32c(bits));
+            if (need_cf) {
+                const std::string sh1 = andv(bin("sub", "i32", sh, "1"), 31u);
+                cf = bin("icmp ne", "i32", andv(bin("ashr", "i32", sa, sh1), 1u), "0");
+            }
+            r = andv(bin("ashr", "i32", sa, sh), mask);
+            // `of` 留空 = **不放进 six**，但掩码里含 kOf ⇒ OF 被清 0（`:102` 的 `of = false`）
+            break;
+        }
+        case Op::Rol:
+        case Op::Ror: {
+            // k = c % bits == c & (bits-1)（bits 是 2 的幂）；l = (bits - k) % bits == (bits-k) & (bits-1)
+            const std::string k = andv(c, bits - 1u);
+            const std::string l = andv(bin("sub", "i32", i32c(bits), k), bits - 1u);
+            const std::string rot = (in.op == Op::Rol)
+                                        ? orList({bin("shl", "i32", a, k), bin("lshr", "i32", a, l)})
+                                        : orList({bin("lshr", "i32", a, k), bin("shl", "i32", a, l)});
+            r = andv(rot, mask);
+            std::string msb_r;
+            if (need_cf || need_of) msb_r = bin("icmp ne", "i32", andv(r, sign), "0");
+            if (in.op == Op::Rol) {
+                if (need_cf || need_of) cf = bin("icmp ne", "i32", andv(r, 1u), "0");
+                if (need_of) of = bin1("xor", msb_r, cf);  // 无条件替换 OF（`:109`）
+            } else {
+                if (need_cf) cf = msb_r;                   // `cf = msbOf(r)`（`:115`）
+                // ★ 修（正确性）：只在计数 == 1 时被替换（`exec_integer.cpp:116` 的
+                //   `of = (c == 1) ? (msbOf(a) != msbOf(r)) : of`）。c > 1 与 c == 0 都**保留旧值** ——
+                //   旧实现 `and(c_eq_one, msb(a) ^ msb(r))` 在 c > 1 时给 false（与解释器不同）。
+                if (need_of) of = bin1("xor", msbOfA(), msb_r);
+            }
+            break;
+        }
+        case Op::Rcr: {
+            // `exec_integer.cpp:131-142`：k = c % (bits+1)（运行期）；(CF,a) 当 bits+1 位数右旋 k。
+            //   ★ CF 是**输入**（`flagsRWOf` 已把 CF 并进 R），OF 只在 c==1 时替换（`:140`）。
+            const unsigned span = bits + 1;
+            const std::string k32 = bin("urem", "i32", c, i32c(span));
+            const std::string cfw = select1(readBit(kBitCf), "i32", i32c(1u << bits), "0");
+            const std::string wv = bin("or", "i32", cfw, a);  // bits+1 位值（i32 够）
+            const std::string k64 = tmp();
+            add(k64 + " = zext i32 " + k32 + " to i64");
+            const std::string s64 = tmp();
+            add(s64 + " = sub i64 " + std::to_string(span) + ", " + k64);
+            const std::string w64 = tmp();
+            add(w64 + " = zext i32 " + wv + " to i64");
+            const std::string r64 = bin("or", "i64", bin("lshr", "i64", w64, k64),
+                                        bin("shl", "i64", w64, s64));
+            const std::string rsp = bin("and", "i64", r64, i64c((1ull << span) - 1ull));
+            const std::string r32 = tmp();
+            add(r32 + " = trunc i64 " + rsp + " to i32");
+            r = andv(r32, mask);
+            const std::string cfb = tmp();
+            add(cfb + " = lshr i64 " + rsp + ", " + std::to_string(bits));
+            cf = bin("icmp ne", "i64", bin("and", "i64", cfb, "1"), "0");
+            if (need_of)
+                of = bin1("xor", msbOfA(), bin("icmp ne", "i32", andv(r, sign), "0"));
+            break;
+        }
+        default: emitTrap(in, "移位族未实现的 op"); return;
+    }
+    // `c_nz == false` ⇒ 整条指令**一位都不写**（`:71` 的早退）。槽是 i1 ⇒ 用
+    // `select(c_nz, 新值, 旧值)` 表达"这一条到底写没写这一位"（旧值 = base/前一个生产者的那一位）。
+    const bool of_always = (in.op == Op::Shl || in.op == Op::Rol);   // of 表达式 + 无条件写
+    const bool of_never = (in.op == Op::Sar);                       // 常量 0 + 无条件写
+    const bool of_when1 =
+        (in.op == Op::Shr || in.op == Op::Ror || in.op == Op::Rcr);  // 只在计数 == 1 时替换
+    beginFlagWrite(w, fmask);
+    auto sel = [&](FlagBit b, const std::string& newbit) {
+        const std::string old = readBit(b);  // ★ 先读旧值（deliverBit 会覆盖槽）
+        deliverBit(b, select1(c_nz, "i1", newbit, old));
+    };
+    if (!is_rot) {
+        if ((fmask & (1u << kBitZf)) != 0) sel(kBitZf, bin("icmp eq", "i32", r, "0"));
+        if ((fmask & (1u << kBitSf)) != 0)
+            sel(kBitSf, bin("icmp ne", "i32", andv(r, sign), "0"));
+        if ((fmask & (1u << kBitPf)) != 0) sel(kBitPf, parity(r));
+    }
+    if ((fmask & (1u << kBitCf)) != 0) sel(kBitCf, cf.empty() ? std::string("false") : cf);
+    if ((fmask & (1u << kBitOf)) != 0) {
+        if (of_always || of_never) {
+            sel(kBitOf, of.empty() ? std::string("false") : of);
+        } else if (of_when1) {
+            // ★ 修（正确性）：`shr/ror r/m, cl` 的 OF 是**读-改-写**，不是"只在 c==1 写、其余写 false"。
+            //   解释器 `exec_integer.cpp:95`（shr）/ `:116`（ror）都写成
+            //       `of = (c == 1) ? 新值 : of;`
+            //   ⇒ **c == 0 ⇒ 旧值**、**c == 1 ⇒ 新值**、**c > 1 ⇒ 旧值**（逐位照抄，⛔ 不是 SDM 的
+            //   "undefined"）。旧实现 `select(c_nz, and(c_eq_one, 新值), 旧值)` 在 c > 1 时给 `false`，
+            //   与解释器不同；这里换成 `select(c_eq_one, 新值, 旧值)`（c == 0 也自然落旧值）。
+            //   ⚠ 覆盖限制（如实说明）：**按解释器 `:95/:116` 修，本语料无差分覆盖，理由：无读者**
+            //     —— 全语料 `sar/shr …, cl` 的 CF/OF 没有任何 guest 读者（`tests/lift_ir_proto.cpp`
+            //     §2b 的"可观察性边界"实测：640 处 `…, cl` 里没有一处这两位的值能活到出口），
+            //     所以 ⛔ 不为此造假 case；本修靠"逐行照抄解释器"保证。
+            //   `readBit` 必须在 `deliverBit` 之前（先取旧值，deliver 会覆盖槽）。
+            const std::string old = readBit(kBitOf);
+            const std::string c_eq_one = bin("icmp eq", "i32", c, "1");
+            deliverBit(kBitOf, select1(c_eq_one, "i1", of, old));
+        }
+    }
+    // 计数 == 0 时 `r == a` ⇒ 写回同值（地址/宽度合并规则照 `writeDest`/`writeRegValue`）。
+    // ★ 目的操作数是**内存**时，计数 0 解释器**根本不写**（`:71` 的早退）⇒ 必须条件写
+    //   （分支，⛔ 不能无条件 `lift_note_write` + store）。
+    if (in.op0().kind == OpKind::Mem) {
+        const std::string id = std::to_string(label_id_++);
+        const std::string yes = "sh_yes_" + id, skip = "sh_skip_" + id;
+        flushRegs();  // ★ 分支之前：脏寄存器先写回 `%st`（块内缓存跨分支不成立）
+        add("br i1 " + c_nz + ", label %" + yes + ", label %" + skip);
+        put(yes + ":\n");
+        storeMemValue(in.op0().mem, r);
+        add("br label %" + skip);
+        put(skip + ":\n");
+        invalidateRegs();  // ★ 合并点之后（同上）
+    } else {
+        writeDest(in.op0(), r);
+    }
+}
+
+// `mul r/m`：照 `doMul`（`exec_integer.cpp:188-215`）。
+// ★ S3-a：`W` 按第 14/15 行 —— `size==1` 写 {CF,OF,ZF,SF}（解释器**显式**写 ZF/SF），
+//   `size==2/4` 只写 {CF,OF} ⇒ AF/PF 一位都不碰（保持 base 的旧值）。
+void FnEmit::emitMul(const Insn& in) {
+    const unsigned size = in.op0().size != 0 ? in.op0().size : 4u;
+    const std::uint32_t mask = maskOfSize(size);
+    const std::string src = readValue(in.op0());
+    const std::string eax = loadReg(0);
+    const std::uint8_t w = flagsWriteMask(in);
+    const std::uint8_t m = wrMaskAt(cur_index_);
+    if (size == 4) {
+        const std::string a64 = tmp();
+        add(a64 + " = zext i32 " + eax + " to i64");
+        const std::string b64 = tmp();
+        add(b64 + " = zext i32 " + src + " to i64");
+        const std::string prod = bin("mul", "i64", a64, b64);
+        const std::string lo = tmp();
+        add(lo + " = trunc i64 " + prod + " to i32");
+        const std::string hi64 = bin("lshr", "i64", prod, "32");
+        const std::string hi = tmp();
+        add(hi + " = trunc i64 " + hi64 + " to i32");
+        storeReg(0, lo);
+        storeReg(2, hi);
+        beginFlagWrite(w, m);
+        if ((m & ((1u << kBitCf) | (1u << kBitOf))) != 0) {
+            const std::string nz = bin("icmp ne", "i32", hi, "0");
+            if ((m & (1u << kBitCf)) != 0) deliverBit(kBitCf, nz);
+            if ((m & (1u << kBitOf)) != 0) deliverBit(kBitOf, nz);
+        }
+        return;
+    }
+    const std::string al = andv(eax, mask);
+    const std::string bv = andv(src, mask);
+    const std::string prod = bin("mul", "i32", al, bv);
+    const std::string hi = andv(bin("lshr", "i32", prod, i32c(bitsOfSize(size))),
+                                size == 2 ? 0xFFFFu : 0xFFu);
+    if (size == 2) {
+        writeRegValue(Reg::AX, andv(prod, 0xFFFFu));
+        writeRegValue(Reg::DX, hi);
+    } else {
+        writeRegValue(Reg::AX, andv(prod, 0xFFFFu));
+    }
+    beginFlagWrite(w, m);
+    if ((m & ((1u << kBitCf) | (1u << kBitOf))) != 0) {
+        const std::string nz = bin("icmp ne", "i32", hi, "0");
+        if ((m & (1u << kBitCf)) != 0) deliverBit(kBitCf, nz);
+        if ((m & (1u << kBitOf)) != 0) deliverBit(kBitOf, nz);
+    }
+    if (size == 1) {
+        // ★ 照抄 `doMul` 的 size==1 分支：ZF = (r & 0xFFFF)==0、SF = msbOf(r, 2)（bit15）。
+        if ((m & (1u << kBitZf)) != 0)
+            deliverBit(kBitZf, bin("icmp eq", "i32", andv(prod, 0xFFFFu), "0"));
+        if ((m & (1u << kBitSf)) != 0)
+            deliverBit(kBitSf, bin("icmp ne", "i32", andv(prod, 0x8000u), "0"));
+    }
+}
+
+// `bt/bts/btr/btc`：只动 CF（+ 条件写目的操作数）。
+// ★ SDM：**寄存器形**才把位偏移截到操作数宽度的低位；**内存形**的位偏移是**地址**偏移 ——
+//   访问 `EA + (BitOffset DIV 位宽) * 字节数`，只有余数选位。语义真源 = 解释器
+//   `exec_integer.cpp` 的 `Op::Bt/Bts/Btr/Btc`（⛔ 两臂不许各写一份判据）。
+void FnEmit::emitBitTest(const Insn& in) {
+    const unsigned size = in.op0().size != 0 ? in.op0().size : 4u;
+    const unsigned bits = bitsOfSize(size);
+    const std::string idx = readValue(in.op1());
+    const std::string bit = andv(idx, bits - 1u);
+    // ★ 只有内存形才调整地址。`sdiv`（有符号截断除法）而不是 `udiv`：偏移是**有符号**的
+    //   （`bt eax, -1` 合法）；余数由 `& (bits-1)` 取，与解释器的 `off & (bits-1)` 同形。
+    const bool is_mem = in.op0().kind == OpKind::Mem;
+    std::string mem_ea;
+    if (is_mem) {
+        const std::string slot = bin("sdiv", "i32", idx, i32c(bits));
+        const std::string delta = bin("mul", "i32", slot, i32c(size));
+        mem_ea = bin("add", "i32", eaOf(in.op0().mem), delta);
+    }
+    const std::string v = is_mem ? maskVal(loadMemAt(mem_ea, size), size) : readValue(in.op0());
+    // ★ 第 16 行：`bt/bts/btr/btc` **只写 CF**（其余五位一位都不碰 ⇒ 保持 base 的旧值）。
+    const std::uint8_t w = flagsWriteMask(in);
+    const std::uint8_t m = wrMaskAt(cur_index_);
+    beginFlagWrite(w, m);
+    if ((m & (1u << kBitCf)) != 0)
+        deliverBit(kBitCf, bin("icmp ne", "i32", andv(bin("lshr", "i32", v, bit), 1u), "0"));
+    if (in.op == Op::Bt) return;
+    const std::string one = bin("shl", "i32", "1", bit);
+    std::string nv;
+    switch (in.op) {
+        case Op::Bts: nv = bin("or", "i32", v, one); break;
+        case Op::Btr: nv = bin("and", "i32", v, bin("xor", "i32", one, i32c(0xFFFFFFFFu))); break;
+        default: nv = bin("xor", "i32", v, one); break;
+    }
+    if (is_mem) storeMemAt(mem_ea, size, nv);
+    else writeDest(in.op0(), nv);
+}
+
+// `bsf/bsr`：只动 ZF；v==0 时不写目的寄存器（用 select 写回原值 ⇒ 观察不到差别）。
+void FnEmit::emitBitScan(const Insn& in) {
+    const unsigned size = in.op1().size != 0 ? in.op1().size : 4u;
+    const std::string v = readValue(in.op1());
+    // ★ 第 17 行：`bsf/bsr` **只写 ZF**。
+    const std::uint8_t w = flagsWriteMask(in);
+    const std::uint8_t m = wrMaskAt(cur_index_);
+    // `zf` 同时是**结果**要用的（`nz = !zf` 决定写不写目的寄存器）⇒ 无论如何都要算。
+    const std::string zf = bin("icmp eq", "i32", v, "0");
+    beginFlagWrite(w, m);
+    if ((m & (1u << kBitZf)) != 0) deliverBit(kBitZf, zf);
+    const std::string nz = not1(zf);
+    std::string idx;
+    if (in.op == Op::Bsf) {
+        idx = tmp();
+        add(idx + " = call i32 @llvm.cttz.i32(i32 " + v + ", i1 false)");
+        stats_->used_cttz = true;
+    } else {
+        const std::string lz = tmp();
+        add(lz + " = call i32 @llvm.ctlz.i32(i32 " + v + ", i1 false)");
+        stats_->used_ctlz = true;
+        idx = bin("sub", "i32", "31", lz);
+    }
+    const std::string cur = readRegValue(in.op0().reg);
+    writeDest(in.op0(), select1(nz, "i32", idx, cur));
+}
+
+// =====================================================================================
+// 2026-11-15 · 本轮：把 `lift_one` 的调用点降到 0（剩下的都是**真翻译**）
+// =====================================================================================
+// ★ 每条都照抄解释器的 handler（行号写在定义处），⛔ 不发明第二份语义。
+// ★ 停机面（`Hlt/Int3/Int/Other/Invalid` 与 `Div/Idiv` 的 `#DE`）发 `@lift_stop`：
+//   它不是"执行一条 guest 指令"，而是把解释器在同一个停机点上的两步
+//   （`running=false` + `stop_why=<同一句>`）表达出来（见 `lift_abi.h` 的 `LiftStopKind`）。
+void FnEmit::emitStop(const Insn& in, std::uint32_t kind) {
+    // ★ `--gpr-live-stats`：块**中途**停机（后面还有不可达后缀）时，`b.insns.back()` 不是真实
+    //   出口 ⇒ 记下来，让 stats 按"全量 flush"归类（复审 B.5 overcount 的机制：`stmxcsr` 后的
+    //   不可达 Jcc 曾被当成块出口记了 1 条从未发生的跳过）。
+    if (gpr_stats_ != nullptr) {
+        const auto bit = comp_.blocks.find(cur_block_ea_);
+        if (bit != comp_.blocks.end() &&
+            cur_index_ + 1 < static_cast<int>(bit->second.insns.size()))
+            gpr_stopped_mid_.insert(cur_block_ea_);
+    }
+    // 宿主调用之前同步 `%st`（`lift_stop` 会打印寄存器现场）。
+    recordExitMaskIfStats();
+    syncBeforeHostCall();
+    add("; lift_stop @ " + hexEa(in.ea) + " (" + (in.mnemonic ? in.mnemonic : "?") + " / " +
+        opName(in.op) + ") — 解释器在同一条停机面上（⛔ 不是解释执行一条指令）");
+    add("call void @lift_stop(ptr %cpu, i32 " + i32c(in.ea) + ", i32 " + std::to_string(kind) + ")");
+    add("ret i32 " + i32c(::kLiftHalt));
+    stats_->used_lift_stop = true;
+    ++stats_->lift_stop_sites;
+    trapped_ = true;  // `ret` 之后不许再发指令（否则是非法 IR）
+}
+
+// `imul`：逐行照 `exec_integer.cpp:214-268`（`doImul`）。
+//   · 1 操作数（`imul r/m`）：被乘数 = EAX/AX/AL，结果写 EDX:EAX / DX:AX / AX；
+//   · 2 操作数（`0F AF`）：r = r * r/m；
+//   · 3 操作数（`6B`/`69`）：r = **r/m** * imm（不是 r * imm —— `:244-248`）。
+//   CF/OF = **有符号结果放不进目的宽度**（`sext(trunc(prod)) != prod`）。
+void FnEmit::emitImul(const Insn& in) {
+    ++stats_->imul_sites;
+    const unsigned size = in.op0().size != 0 ? in.op0().size : 4u;
+    const unsigned bits = bitsOfSize(size);
+    const std::uint32_t mask = maskOfSize(size);
+    const bool has_dst = in.op1().kind != OpKind::None;
+    const bool has_imm = in.op2().kind != OpKind::None;
+    const std::uint8_t w = flagsWriteMask(in);
+    const std::uint8_t m = wrMaskAt(cur_index_);
+    auto sext64 = [&](const std::string& v) {
+        const std::string r = tmp();
+        add(r + " = sext i32 " + v + " to i64");
+        return r;
+    };
+    auto ovfOf = [&](const std::string& prod) {
+        const std::string lo = tmp();
+        add(lo + " = trunc i64 " + prod + " to i" + std::to_string(bits));
+        const std::string back = tmp();
+        add(back + " = sext i" + std::to_string(bits) + " " + lo + " to i64");
+        return bin("icmp ne", "i64", back, prod);
+    };
+    if (!has_dst) {
+        // 1 操作数形态：与 `mul` 同形，但按**有符号**算（`:217-242`）
+        const std::string src = readValue(in.op0());
+        const std::string eax = loadReg(0);
+        const std::string prod =
+            bin("mul", "i64", sext64(signExt(andv(eax, mask), size)), sext64(signExt(src, size)));
+        const std::string t32 = tmp();
+        add(t32 + " = trunc i64 " + prod + " to i32");
+        if (size == 4) {
+            const std::string hi = tmp();
+            add(hi + " = trunc i64 " + bin("lshr", "i64", prod, "32") + " to i32");
+            storeReg(0, t32);
+            storeReg(2, hi);
+        } else if (size == 2) {
+            writeRegValue(Reg::AX, andv(t32, 0xFFFFu));
+            writeRegValue(Reg::DX, andv(bin("lshr", "i32", t32, "16"), 0xFFFFu));
+        } else {
+            writeRegValue(Reg::AX, andv(t32, 0xFFFFu));
+        }
+        beginFlagWrite(w, m);
+        if ((m & ((1u << kBitCf) | (1u << kBitOf))) != 0) {
+            const std::string ovf = ovfOf(prod);
+            if ((m & (1u << kBitCf)) != 0) deliverBit(kBitCf, ovf);
+            if ((m & (1u << kBitOf)) != 0) deliverBit(kBitOf, ovf);
+        }
+        return;
+    }
+    // 2 / 3 操作数形态
+    const Operand& mul_op = has_imm ? in.op1() : in.op0();
+    const std::string a = sext64(signExt(readValue(mul_op), size));
+    std::string b32;
+    if (has_imm) {
+        // `:253-257`：立即数按 **32 位有符号**取；只有 size==1 再截成 int8。
+        b32 = i32c(static_cast<std::uint32_t>(in.op2().imm));
+        if (size == 1) b32 = signExt(b32, 1);
+    } else {
+        b32 = signExt(readValue(in.op1()), size);
+    }
+    const std::string prod = bin("mul", "i64", a, sext64(b32));
+    const std::string t32 = tmp();
+    add(t32 + " = trunc i64 " + prod + " to i32");
+    beginFlagWrite(w, m);
+    if ((m & ((1u << kBitCf) | (1u << kBitOf))) != 0) {
+        const std::string ovf = ovfOf(prod);
+        if ((m & (1u << kBitCf)) != 0) deliverBit(kBitCf, ovf);
+        if ((m & (1u << kBitOf)) != 0) deliverBit(kBitOf, ovf);
+    }
+    writeDest(in.op0(), t32);
+}
+
+// `div` / `idiv`：逐行照 `exec_integer.cpp:270-332`（`doDiv`）。
+//   ★ 三条 `#DE` 判据与解释器**同一条**：除零、`idiv` 的 `MIN/-1`、商放不进目的宽度。
+//     命中 ⇒ `lift_stop`（`cpuFault` 的同一停机面），商/余数一个字节都不写。
+//   ★ 除法**必须在守卫之后**的块里发（`udiv/sdiv` 除以 0 是 UB ⇒ LLVM 可以合法利用）。
+void FnEmit::emitDivIdiv(const Insn& in) {
+    ++stats_->div_sites;
+    const bool sign = (in.op == Op::Idiv);
+    const unsigned size = in.op0().size != 0 ? in.op0().size : 4u;
+    const std::uint32_t mask = maskOfSize(size);
+    const std::string src = readValue(in.op0());   // 已按 size 截断
+    const std::string eax = loadReg(0);
+    const std::string edx = loadReg(2);
+    const std::string id = std::to_string(label_id_++);
+    // ★ 两个停机出口（除零/special 与商溢出）各发一条 `lift_stop`（`exec_integer.cpp` 的 `cpuFault` 同一条面）
+    const std::string halt_zero = "lo_halt0_" + id;
+    const std::string halt_ovf = "lo_halt1_" + id;
+    const std::string ok = "dv_ok_" + id;
+    const std::string done = "dv_done_" + id;
+
+    // ---- 被除数 / 除数 / 三条 #DE 判据（全部是纯计算，不发除法）----
+    std::string zero_cond;     // i1：除数为 0（⇒ cpuFault "除零（#DE）"）
+    std::string special_cond;  // i1：`idiv` 的 MIN/-1（⇒ cpuFault "idiv 商溢出（#DE）"），其余恒 false
+    std::string dividend;  // 除法用的带宽度的值
+    std::string divisor;
+    const char* op_ty = nullptr;
+    if (size == 1) {
+        op_ty = "i32";
+        const std::string d = andv(eax, 0xFFFFu);
+        const std::string v = andv(src, 0xFFu);
+        if (sign) {
+            dividend = signExt(d, 2);   // int16 → i32
+            divisor = signExt(v, 1);    // int8 → i32
+        } else {
+            dividend = d;
+            divisor = v;
+        }
+        const std::string zero = bin("icmp eq", "i32", divisor, "0");
+        if (sign) {
+            const std::string lo = bin("icmp slt", "i32", dividend, "-32768");
+            const std::string hi = bin("icmp sgt", "i32", dividend, "32767");
+            zero_cond = zero;  // size==1 的 idiv 不会溢出 i32 ⇒ 没有 special
+            special_cond = "false";
+            (void)lo;
+            (void)hi;
+        } else {
+            zero_cond = zero;
+            special_cond = "false";
+        }
+    } else if (size == 2) {
+        op_ty = "i32";
+        const std::string d = bin("or", "i32", bin("shl", "i32", andv(edx, 0xFFFFu), "16"),
+                                  andv(eax, 0xFFFFu));
+        const std::string v = andv(src, 0xFFFFu);
+        dividend = d;
+        divisor = sign ? signExt(v, 2) : v;
+        const std::string zero = bin("icmp eq", "i32", divisor, "0");
+        if (sign) {
+            // `:290`：INT32_MIN / -1 必须在**除法之前**判（C++ 里那是 UB）
+            const std::string sp1 = bin("icmp eq", "i32", dividend, i32c(0x80000000u));
+            const std::string sp2 = bin("icmp eq", "i32", divisor, "-1");
+            zero_cond = zero;
+            special_cond = and1(sp1, sp2);
+        } else {
+            zero_cond = zero;
+            special_cond = "false";
+        }
+    } else {
+        op_ty = "i64";
+        const std::string e64 = tmp();
+        add(e64 + " = zext i32 " + edx + " to i64");
+        const std::string hi = bin("shl", "i64", e64, "32");
+        const std::string lo = tmp();
+        add(lo + " = zext i32 " + eax + " to i64");
+        dividend = bin("or", "i64", hi, lo);
+        const std::string z = tmp();
+        add(z + " = zext i32 " + src + " to i64");
+        if (sign) {
+            const std::string s = tmp();
+            add(s + " = sext i32 " + src + " to i64");
+            divisor = s;
+            const std::string zero = bin("icmp eq", "i64", divisor, "0");
+            const std::string sp1 = bin("icmp eq", "i64", dividend,
+                                        "-9223372036854775808");
+            const std::string sp2 = bin("icmp eq", "i64", divisor, "-1");
+            zero_cond = zero;
+            special_cond = and1(sp1, sp2);
+        } else {
+            divisor = z;
+            zero_cond = bin("icmp eq", "i64", divisor, "0");
+            special_cond = "false";
+        }
+    }
+    flushRegs();  // ★ 同上
+    const std::string halt_special = "lo_halt2_" + id;
+    const std::string sp = "dv_sp_" + id;
+    add("br i1 " + zero_cond + ", label %" + halt_zero + ", label %" + sp);
+    put(sp + ":\n");
+    add("br i1 " + special_cond + ", label %" + halt_special + ", label %" + ok);
+    put(ok + ":\n");
+            invalidateRegs();  // ★ 合并点之后（同上）
+    // ---- 除法（此块里除数 != 0、且不是 idiv 的 MIN/-1）----
+    std::string q;
+    std::string rem;
+    if (size == 4) {
+        q = bin(sign ? "sdiv" : "udiv", "i64", dividend, divisor);
+        rem = bin(sign ? "srem" : "urem", "i64", dividend, divisor);
+    } else {
+        q = bin(sign ? "sdiv" : "udiv", "i32", dividend, divisor);
+        rem = bin(sign ? "srem" : "urem", "i32", dividend, divisor);
+    }
+    // ---- 商的宽度判据（`:281/293/303/312/319/326`）----
+    std::string ovf;
+    if (size == 1) {
+        ovf = sign ? or1(bin("icmp slt", "i32", q, "-128"), bin("icmp sgt", "i32", q, "127"))
+                   : bin("icmp ugt", "i32", q, "255");
+    } else if (size == 2) {
+        ovf = sign ? or1(bin("icmp slt", "i32", q, "-32768"), bin("icmp sgt", "i32", q, "32767"))
+                   : bin("icmp ugt", "i32", q, "65535");
+    } else {
+        ovf = sign ? or1(bin("icmp slt", "i64", q, "-2147483648"),
+                         bin("icmp sgt", "i64", q, "2147483647"))
+                   : bin("icmp ugt", "i64", q, "4294967295");
+    }
+    add("br i1 " + ovf + ", label %" + halt_ovf + ", label %" + done);
+    put(done + ":\n");
+    // ---- 写回（`:282-328` 逐支照抄）----
+    const std::string q32 = (size == 4) ? [&] {
+        std::string t = tmp();
+        add(t + " = trunc i64 " + q + " to i32");
+        return t;
+    }() : q;
+    const std::string r32 = (size == 4) ? [&] {
+        std::string t = tmp();
+        add(t + " = trunc i64 " + rem + " to i32");
+        return t;
+    }() : rem;
+    if (size == 1) {
+        writeRegValue(Reg::AL, andv(q32, 0xFFu));
+        writeRegValue(Reg::AH, andv(r32, 0xFFu));
+    } else if (size == 2) {
+        writeRegValue(Reg::AX, andv(q32, 0xFFFFu));
+        writeRegValue(Reg::DX, andv(r32, 0xFFFFu));
+    } else {
+        storeReg(0, q32);
+        storeReg(2, r32);
+    }
+    (void)mask;
+    halt_labels_.push_back(HaltSite{halt_zero, in.ea, static_cast<std::uint32_t>(::kLiftStopDivZero)});
+    halt_labels_.push_back(HaltSite{halt_special, in.ea, static_cast<std::uint32_t>(::kLiftStopIdivOverflow)});
+    halt_labels_.push_back(HaltSite{halt_ovf, in.ea, sign ? static_cast<std::uint32_t>(::kLiftStopIdivOverflow) : static_cast<std::uint32_t>(::kLiftStopDivOverflow)});
+}
+
+// 串操作：逐行照 `exec_string.cpp:219-304`（`execString`）。
+//   · `movs`/`stos`（**带 `rep`**）：先在**解码那一层**认出"这是 `rep movs*` / `rep stos*`"
+//     （`in.rep != 0 && (in.op == Movs || in.op == Stos)`；`F3 A4/A5/AA/AB` 解码后就是这两个 op）
+//     ⇒ 发**一次** `@lift_rep_bulk(ptr %cpu, ptr %st, i32 <EA>, i32 <kind>, i32 <size>)`：
+//     `true` = 闸门放行、整段已搬完（跳过逐元素 IR）；`false` = 闸门拒绝 ⇒ 落回下面那对
+//     **真实 IR 循环**（DF 正向 / 反向各一份 ⇒ 正向那份本来指望 `LoopIdiomRecognize` 认成 memcpy）。
+//     ★ 判据不在发射器里：闸门**唯一真源** = `runtime/rep_bulk.h` 的 `repBulkPlan`，执行 = 同一个
+//       `repBulkExecute`（`exec_string.cpp`）⇒ 解释器臂与 AOT 臂共用一条判定 + 一份实现 + 一份计数。
+//       ⛔ 这里不许出现第二条"跨 4 GiB / committed / 方向×重叠"的判断（那是第二套闸门）。
+//   · `scas`/`cmps`：单循环 + 运行期步长（每元素写 EFLAGS，且 `repe/repne` 会提前结束）。
+//   ★ DF 的**唯一来源**是 `%st` 的 eflags 基字（`exec_string.cpp` 的 `advance` 读 `cpu.df()`）。
+//   ★ SMC 记账：`movs`/`stos` 的**逐元素臂**在循环之前发一次 `lift_note_write(lo, n)`（与解释器自己的
+//     `rep_bulk` 快路径同一口径 —— 它也是一次 `noteGuestWrite(lo, n)`，而
+//     `BlockCache::noteWrite` 内部按页循环 ⇒ 页集合与逐元素调用相同；`exec_string.cpp:81-138`）。
+//     ★ 这一处与 `storeMemAt` 走**同一道门**：`LIFT_AOT_NOTE_WRITE` 缺省 OFF ⇒ 一条都不发。
+//     ★ 快路径那支不发 `lift_note_write`：`repBulkExecute` 自己在**写之前**做一次
+//       `noteGuestWrite(lo, n)`（同一段、同一页集合）。AOT 臂 `cpu.cache == nullptr` ⇒ 两条都是 no-op。
+//   ★ 非 rep 的单元素形态走 `writeElem` 的**逐元素**钩子（`exec_string.cpp:41-49`）。
+void FnEmit::emitString(const Insn& in) {
+    ++stats_->string_sites;
+    const unsigned size = in.opsz != 0 ? in.opsz : 4u;
+    const std::uint32_t mask = maskOfSize(size);
+    const std::string ity = size == 1 ? "i8" : (size == 2 ? "i16" : "i32");
+    const bool rep = (in.rep != 0);
+    const bool repne = (in.rep == 0xF2);
+    const std::string id = std::to_string(label_id_++);
+    const std::string esi0 = loadReg(6);
+    const std::string edi0 = loadReg(7);
+
+    auto loadElem = [&](const std::string& ea) {
+        const std::string v = tmp();
+        add(v + " = load " + ity + ", ptr " + memPtrFor(ea) + ", align 1");
+        return v;
+    };
+    auto noteWriteAt = [&](const std::string& ea, const std::string& nbytes) {
+        // ★ 与 `storeMemAt` 同一道门（`LIFT_AOT_NOTE_WRITE`，缺省 OFF ⇒ 这里什么都不发）。
+        if (!ir_target_.note_write) return;
+        syncBeforeHostCall();
+        add("call void @lift_note_write(ptr %cpu, i32 " + ea + ", i32 " + nbytes + ")");
+        stats_->used_note_write = true;
+    };
+    auto eaxMasked = [&]() { return andv(loadReg(0), mask); };
+    auto stosValue = [&]() {
+        // ★ size==4 时 EAX 本身就是元素值（⛔ 不要发 `trunc i32 to i32`：非法 IR，实测 clang 红）
+        if (size >= 4) return eaxMasked();
+        const std::string v = tmp();
+        add(v + " = trunc i32 " + eaxMasked() + " to " + ity);
+        return v;
+    };
+
+    // ---------- 无 rep：单元素（`exec_string.cpp:275-278`）----------
+    if (!rep) {
+        const std::string dfb = bin("icmp ne", "i32", andv(loadEflags(), kDf), "0");
+        const std::string step = select1(dfb, "i32", i32c(0u - size), i32c(size));
+        if (in.op == Op::Movs || in.op == Op::Stos) {
+            const std::string v = (in.op == Op::Movs) ? loadElem(esi0) : stosValue();
+            noteWriteAt(edi0, std::to_string(size));  // ★ 先记账再写（与 `writeElem` 同序）
+            add("store " + ity + " " + v + ", ptr " + memPtrFor(edi0) + ", align 1");
+            if (in.op == Op::Movs) storeReg(6, bin("add", "i32", esi0, step));
+            storeReg(7, bin("add", "i32", edi0, step));
+            return;
+        }
+        if (in.op == Op::Scas) {
+            const std::string b16 = loadElem(edi0);
+            const std::string b = tmp();
+            add(b + (size >= 4 ? std::string(" = or i32 ") + b16 + ", 0" : std::string(" = zext ") + ity + " " + b16 + " to i32"));
+            const std::string a = eaxMasked();
+            const std::string r = bin("sub", "i32", a, b);
+            beginFlagWrite(flagsWriteMask(in), wrMaskAt(cur_index_));
+            deliverSubBits(wrMaskAt(cur_index_), a, b, r, size, /*with_borrow=*/false);
+            storeReg(7, bin("add", "i32", edi0, step));
+            return;
+        }
+        // Cmps
+        const std::string a16 = loadElem(esi0);
+        const std::string b16 = loadElem(edi0);
+        const std::string a = tmp();
+        add(a + (size >= 4 ? std::string(" = or i32 ") + a16 + ", 0" : std::string(" = zext ") + ity + " " + a16 + " to i32"));
+        const std::string b = tmp();
+        add(b + (size >= 4 ? std::string(" = or i32 ") + b16 + ", 0" : std::string(" = zext ") + ity + " " + b16 + " to i32"));
+        const std::string r = bin("sub", "i32", a, b);
+        beginFlagWrite(flagsWriteMask(in), wrMaskAt(cur_index_));
+        deliverSubBits(wrMaskAt(cur_index_), a, b, r, size, /*with_borrow=*/false);
+        storeReg(6, bin("add", "i32", esi0, step));
+        storeReg(7, bin("add", "i32", edi0, step));
+        return;
+    }
+
+    // ---------- rep ----------
+    const std::string ecx0 = loadReg(1);
+    const std::string lim = tmp();
+    add(lim + " = zext i32 " + ecx0 + " to i64");
+    const std::string n = bin("mul", "i32", ecx0, i32c(size));
+    const std::string dfb = bin("icmp ne", "i32", andv(loadEflags(), kDf), "0");
+
+    if (in.op == Op::Movs || in.op == Op::Stos) {
+        // ===================== ① 闸门快路径探针 =====================
+        // 判据全在 runtime：`@lift_rep_bulk` → `lift::repBulkTry` → `repBulkPlan` + `repBulkExecute`。
+        // 发射器只发**一次**调用，并把"放行了吗"当分支条件；拒绝 ⇒ 走下面那段逐元素 IR。
+        const std::string handled = tmp();
+        const std::string slow = "st_slow_" + id, done = "st_done_" + id;
+        syncBeforeHostCall();  // ★ 宿主调用前：挂账 tick 结算 + 脏寄存器物化（`%st` 才是最新）
+        add(handled + " = call i1 @lift_rep_bulk(ptr %cpu, ptr %st, i32 " + i32c(in.ea) + ", i32 " +
+            (in.op == Op::Stos ? "1" : "0") + ", i32 " + std::to_string(size) + ")");
+        stats_->used_rep_bulk = true;
+        ++stats_->rep_bulk_sites;
+        add("br i1 " + handled + ", label %" + done + ", label %" + slow);
+        put(slow + ":\n");
+        // ★ 拒绝路径**重新读**寄存器：宿主调用可能改了 8 GPR（放行时 ECX/ESI/EDI 都变了）⇒ 缓存作废。
+        //   ⚠ `esi0`/`edi0`/`ecx0`/`n`/`dfb` 是**调用之前**算出来的 SSA 值 —— 它们在 `slow` 与 `done`
+        //     两个块里都支配（`done` 的写回要用），而拒绝路径不写 guest 状态（`rep_bulk.h` 的契约）。
+        invalidateRegs();
+        // ---- ② 逐元素臂（闸门拒绝时唯一的路；与改动前逐字节相同）----
+        // SMC：整段一次（解释器 `rep_bulk` 快路径同一口径；见函数头注）
+        const std::string dn = bin("sub", "i32", edi0, n);
+        const std::string lo = select1(dfb, "i32", bin("add", "i32", dn, i32c(size)), edi0);
+        noteWriteAt(lo, n);
+        // ★ 循环不变量：`stos` 的值必须**提到两个循环之前**（在循环体里 loadReg 会在第一个体块里
+        //   定义、第二个体块里复用 ⇒ 不支配；实测 clang：Instruction does not dominate all uses）
+        const std::string stos_v = (in.op == Op::Stos) ? stosValue() : std::string();
+        const std::string pf = "st_pf_" + id, hf = "st_hf_" + id, bf = "st_bf_" + id;
+        const std::string xf = "st_xf_" + id, pb = "st_pb_" + id, hb = "st_hb_" + id;
+        const std::string bb = "st_bb_" + id, xb = "st_xb_" + id, after = "st_after_" + id;
+        flushRegs();  // ★ 分支之前：把脏寄存器写回 `%st`（块内缓存跨分支不成立）
+        add("br i1 " + dfb + ", label %" + pb + ", label %" + pf);
+        // ---- 正向循环（步长 = +size 常量 ⇒ `LoopIdiomRecognize` 可识别）----
+        put(pf + ":\n");
+        add("br label %" + hf);
+        put(hf + ":\n");
+        const std::string i_f = tmp();
+        const std::string i_fn = i_f + "_n";
+        const std::string d_f = tmp();
+        add(i_f + " = phi i64 [ 0, %" + pf + " ], [ " + i_fn + ", %" + bf + " ]");
+        add(d_f + " = icmp uge i64 " + i_f + ", " + lim);
+        add("br i1 " + d_f + ", label %" + xf + ", label %" + bf);
+        put(bf + ":\n");
+        {
+            const std::string off = bin("mul", "i64", i_f, std::to_string(size));
+            const std::string ib = tmp();
+            add(ib + " = trunc i64 " + off + " to i32");
+            const std::string de = bin("add", "i32", edi0, ib);
+            const std::string v =
+                (in.op == Op::Movs) ? loadElem(bin("add", "i32", esi0, ib)) : stos_v;
+            add("store " + ity + " " + v + ", ptr " + memPtrFor(de) + ", align 1");
+            add(i_fn + " = add i64 " + i_f + ", 1");
+            add("br label %" + hf);
+        }
+        put(xf + ":\n");
+        add("br label %" + after);
+        // ---- 反向循环（`DF=1`：地址递减）----
+        put(pb + ":\n");
+        add("br label %" + hb);
+        put(hb + ":\n");
+        const std::string i_b = tmp();
+        const std::string i_bn = i_b + "_n";
+        const std::string d_b = tmp();
+        add(i_b + " = phi i64 [ 0, %" + pb + " ], [ " + i_bn + ", %" + bb + " ]");
+        add(d_b + " = icmp uge i64 " + i_b + ", " + lim);
+        add("br i1 " + d_b + ", label %" + xb + ", label %" + bb);
+        put(bb + ":\n");
+        {
+            const std::string off = bin("mul", "i64", i_b, std::to_string(size));
+            const std::string ib = tmp();
+            add(ib + " = trunc i64 " + off + " to i32");
+            const std::string de = bin("sub", "i32", edi0, ib);
+            const std::string v =
+                (in.op == Op::Movs) ? loadElem(bin("sub", "i32", esi0, ib)) : stos_v;
+            add("store " + ity + " " + v + ", ptr " + memPtrFor(de) + ", align 1");
+            add(i_bn + " = add i64 " + i_b + ", 1");
+            add("br label %" + hb);
+        }
+        put(xb + ":\n");
+        add("br label %" + after);
+        put(after + ":\n");
+        invalidateRegs();  // ★ 合并点之后：分支/循环里 load 过的缓存值不许再用
+        // 收尾：ECX = 0；ESI/EDI 各走 `n`（32 位回绕）。两个方向都用 `dfb` 选 ⇒ 无 phi 合并。
+        storeReg(1, "0");
+        if (in.op == Op::Movs)
+            storeReg(6, select1(dfb, "i32", bin("sub", "i32", esi0, n), bin("add", "i32", esi0, n)));
+        storeReg(7, select1(dfb, "i32", bin("sub", "i32", edi0, n), bin("add", "i32", edi0, n)));
+        // ★ 慢路径在**自己的块里**把写回落盘：`done` 是合并点，那里必须让缓存为空（快路径没有这些值）。
+        flushRegs();
+        add("br label %" + done);
+        // ===================== ③ 合并点（两条路都到这里；寄存器已在 `%st` 里）=====================
+        put(done + ":\n");
+        invalidateRegs();
+        return;
+    }
+
+    // ---------- scas / cmps：单循环 + 运行期步长 + `repe/repne` 提前结束 ----------
+    // 判据（`exec_string.cpp:293-302`）等价于：`i < ecx0 && (i == 0 || (repne ? zf : !zf))`，
+    // `i` = 已完成的元素数；`i == 0` 那一支由 `inz` 门表达（初值 zf=false 不会被选中）。
+    const std::string pre = "st_pre_s" + id, head = "st_head_s" + id;
+    const std::string body = "st_body_s" + id, exit = "st_exit_s" + id;
+    const std::string step = select1(dfb, "i32", i32c(0u - size), i32c(size));
+    const std::string i_v = tmp();
+    const std::string a_v = tmp();
+    const std::string b_v = tmp();
+    const std::string z_v = tmp();
+    const std::string i_n = i_v + "_n", a_n = a_v + "_n", b_n = b_v + "_n", z_n = z_v + "_n";
+    flushRegs();  // ★ 循环之前（同上）
+    add("br label %" + pre);
+    put(pre + ":\n");
+    add("br label %" + head);
+    put(head + ":\n");
+    add(i_v + " = phi i64 [ 0, %" + pre + " ], [ " + i_n + ", %" + body + " ]");
+    add(a_v + " = phi i32 [ 0, %" + pre + " ], [ " + a_n + ", %" + body + " ]");
+    add(b_v + " = phi i32 [ 0, %" + pre + " ], [ " + b_n + ", %" + body + " ]");
+    add(z_v + " = phi i1 [ false, %" + pre + " ], [ " + z_n + ", %" + body + " ]");
+    const std::string done = tmp();
+    add(done + " = icmp uge i64 " + i_v + ", " + lim);
+    const std::string inz = tmp();
+    add(inz + " = icmp ne i64 " + i_v + ", 0");
+    const std::string brk = tmp();
+    add(brk + " = and i1 " + inz + ", " + (repne ? z_v : not1(z_v)));
+    const std::string stp = tmp();
+    add(stp + " = or i1 " + done + ", " + brk);
+    add("br i1 " + stp + ", label %" + exit + ", label %" + body);
+    put(body + ":\n");
+    {
+        if (in.op == Op::Scas) {
+            add(a_n + " = and i32 " + loadReg(0) + ", " + i32c(mask));
+            const std::string be = loadElem(edi0);
+            add(b_n + (size >= 4 ? std::string(" = or i32 ") + be + ", 0" : std::string(" = zext ") + ity + " " + be + " to i32"));
+        } else {
+            const std::string ae = loadElem(esi0);
+            const std::string be = loadElem(edi0);
+            add(a_n + (size >= 4 ? std::string(" = or i32 ") + ae + ", 0" : std::string(" = zext ") + ity + " " + ae + " to i32"));
+            add(b_n + (size >= 4 ? std::string(" = or i32 ") + be + ", 0" : std::string(" = zext ") + ity + " " + be + " to i32"));
+        }
+        const std::string rr = tmp();
+        add(rr + " = sub i32 " + a_n + ", " + b_n);
+        add(z_n + " = icmp eq i32 " + rr + ", 0");
+        add(i_n + " = add i64 " + i_v + ", 1");
+        add("br label %" + head);
+    }
+    put(exit + ":\n");
+    invalidateRegs();  // ★ 合并点之后（同上）
+    const std::string i32v = tmp();
+    add(i32v + " = trunc i64 " + i_v + " to i32");
+    const std::string off = bin("mul", "i32", i32v, step);
+    storeReg(1, bin("sub", "i32", ecx0, i32v));
+    if (in.op == Op::Cmps) storeReg(6, bin("add", "i32", esi0, off));
+    storeReg(7, bin("add", "i32", edi0, off));
+    // flags：`executed` 为假 ⇒ 六位一位不动（旧值穿过），与 `:279` 的早退同口径。
+    const std::string ex = tmp();
+    add(ex + " = icmp ne i64 " + i_v + ", 0");
+    const std::string rr = bin("sub", "i32", a_v, b_v);
+    beginFlagWrite(flagsWriteMask(in), wrMaskAt(cur_index_));
+    deliver_guard_ = ex;
+    deliverSubBits(wrMaskAt(cur_index_), a_v, b_v, rr, size, /*with_borrow=*/false);
+    deliver_guard_.clear();
+}
+
+// `shld` / `shrd`：逐行照 `exec_integer.cpp:157-183`（`doShxd`）。
+//   ★ 计数 0 或 ≥ 位宽 ⇒ **整条什么都不做**（`:164`）—— 目的操作数不写、六位一位不写。
+//   ★ `shld` 的 `wide = (dst<<bits)|src`、`shrd` 的 `wide = (src<<bits)|dst`（`:167-175`）。
+void FnEmit::emitShldShrd(const Insn& in) {
+    ++stats_->shxd_sites;
+    const unsigned size = in.op0().size != 0 ? in.op0().size : 4u;
+    const unsigned bits = bitsOfSize(size);
+    const std::uint32_t mask = maskOfSize(size);
+    const std::uint32_t sign = signOfSize(size);
+    const std::uint8_t w = flagsWriteMask(in);
+    const std::uint8_t m = wrMaskAt(cur_index_);
+    const std::string dstv = readValue(in.op0());
+    const std::string srcv = readValue(in.op1());
+    const bool imm_form = (in.op1().kind == OpKind::Imm);
+    std::string cond;  // 空 = 无条件（imm 且 0<c<bits）
+    if (imm_form) {
+        const std::uint8_t c0 = static_cast<std::uint8_t>(
+            static_cast<std::uint32_t>(in.op1().imm) & 0x1Fu);
+        if (c0 == 0 || c0 >= bits) return;  // `:164` 的早退：一条语句都不发
+    } else {
+        const std::string c0 = andv(readValue(in.op1()), 0x1Fu);
+        const std::string nz = bin("icmp ne", "i32", c0, "0");
+        const std::string lt = bin("icmp ult", "i32", c0, i32c(bits));
+        cond = and1(nz, lt);
+    }
+    // 计数（i64；imm 是常量、reg 是运行期值。poison 已用 `& 31` 挡掉）
+    std::string c64;
+    if (imm_form) {
+        c64 = i64c(static_cast<std::uint32_t>(in.op1().imm) & 0x1Fu);
+    } else {
+        const std::string c0 = andv(readValue(in.op1()), 0x1Fu);
+        c64 = tmp();
+        add(c64 + " = zext i32 " + c0 + " to i64");
+    }
+    const std::string c32 = imm_form ? i32c(static_cast<std::uint32_t>(in.op1().imm) & 0x1F)
+                                     : andv(readValue(in.op1()), 0x1Fu);
+    // ---- wide / 结果 ----
+    const std::string d64 = tmp();
+    add(d64 + " = zext i32 " + dstv + " to i64");
+    const std::string s64 = tmp();
+    add(s64 + " = zext i32 " + srcv + " to i64");
+    const std::string wide =
+        (in.op == Op::Shld)
+            ? bin("or", "i64", bin("shl", "i64", d64, i64c(bits)), s64)
+            : bin("or", "i64", bin("shl", "i64", s64, i64c(bits)), d64);
+    std::string r64;
+    if (in.op == Op::Shld)
+        r64 = bin("lshr", "i64", bin("shl", "i64", wide, c64), i64c(bits));
+    else
+        r64 = bin("lshr", "i64", wide, c64);
+    const std::string r32 = tmp();
+    add(r32 + " = trunc i64 " + r64 + " to i32");
+    const std::string rm = andv(r32, mask);
+    // ---- CF / OF ----
+    std::string cf;
+    if (in.op == Op::Shld) {
+        const std::string sh = andv(bin("sub", "i32", i32c(bits), c32), 31u);
+        cf = bin("icmp ne", "i32", andv(bin("lshr", "i32", dstv, sh), 1u), "0");
+    } else {
+        const std::string sh = andv(bin("sub", "i32", c32, "1"), 31u);
+        cf = bin("icmp ne", "i32", andv(bin("lshr", "i32", dstv, sh), 1u), "0");
+    }
+    // ---- 目的操作数（imm ⇒ 无条件；reg ⇒ 条件写。内存目的操作数用分支，⛔ 不无条件 store）----
+    if (cond.empty()) {
+        writeDest(in.op0(), rm);
+    } else if (in.op0().kind == OpKind::Mem) {
+        const std::string id = std::to_string(label_id_++);
+        const std::string yes = "sx_yes_" + id, skip = "sx_skip_" + id;
+        flushRegs();  // ★ 分支之前：脏寄存器先写回 `%st`（块内缓存跨分支不成立）
+        add("br i1 " + cond + ", label %" + yes + ", label %" + skip);
+        put(yes + ":\n");
+        storeMemValue(in.op0().mem, rm);
+        add("br label %" + skip);
+        put(skip + ":\n");
+        invalidateRegs();  // ★ 合并点之后（同上）
+    } else {
+        writeDest(in.op0(), select1(cond, "i32", rm, dstv));
+    }
+    // ---- flags（CF/OF/ZF/SF/PF；⛔ 不写 AF）----
+    beginFlagWrite(w, m);
+    deliver_guard_ = cond;  // 空 ⇒ 无条件
+    if ((m & (1u << kBitCf)) != 0) deliverBit(kBitCf, cf);
+    if ((m & (1u << kBitOf)) != 0)
+        deliverBit(kBitOf, bin1("xor", bin("icmp ne", "i32", andv(dstv, sign), "0"),
+                                bin("icmp ne", "i32", andv(rm, sign), "0")));
+    if ((m & (1u << kBitZf)) != 0) deliverBit(kBitZf, bin("icmp eq", "i32", rm, "0"));
+    if ((m & (1u << kBitSf)) != 0)
+        deliverBit(kBitSf, bin("icmp ne", "i32", andv(rm, sign), "0"));
+    if ((m & (1u << kBitPf)) != 0) deliverBit(kBitPf, parity(rm));
+    deliver_guard_.clear();
+}
+
+// `cmpxchg`：逐行照 `exec_integer.cpp:414-427`。
+//   · flags = `setSubFlags(ACC, DST)`（:420）⇒ 六位全写；
+//   · 相等 ⇒ DST := SRC；不等 ⇒ EAX 的低 `size` 字节 := DST。
+void FnEmit::emitCmpxchg(const Insn& in) {
+    ++stats_->cmpxchg_sites;
+    const unsigned size = in.op0().size != 0 ? in.op0().size : 4u;
+    const std::uint32_t mask = maskOfSize(size);
+    const std::string dstv = readValue(in.op0());
+    const std::string eax = loadReg(0);
+    const std::string acc = andv(eax, mask);
+    const std::string src = readValue(in.op1());
+    const std::string r = bin("sub", "i32", acc, dstv);
+    const std::uint8_t w = flagsWriteMask(in);
+    const std::uint8_t m = wrMaskAt(cur_index_);
+    beginFlagWrite(w, m);
+    deliverSubBits(m, acc, dstv, r, size, /*with_borrow=*/false);
+    const std::string eq = bin("icmp eq", "i32", acc, dstv);
+    const std::string neweax = bin("or", "i32", andv(eax, ~mask), andv(dstv, mask));
+    storeReg(0, select1(eq, "i32", eax, neweax));
+    if (in.op0().kind == OpKind::Mem) {
+        // 条件写内存：用分支（⛔ 不无条件 store —— 解释器只在相等时写）
+        const std::string id = std::to_string(label_id_++);
+        const std::string yes = "cx_yes_" + id, skip = "cx_skip_" + id;
+        flushRegs();  // ★ 分支之前：脏寄存器先写回 `%st`（块内缓存跨分支不成立）
+        add("br i1 " + eq + ", label %" + yes + ", label %" + skip);
+        put(yes + ":\n");
+        storeMemValue(in.op0().mem, src);
+        add("br label %" + skip);
+        put(skip + ":\n");
+        invalidateRegs();  // ★ 合并点之后（同上）
+    } else {
+        writeDest(in.op0(), select1(eq, "i32", src, dstv));
+    }
+}
+
+// `cpuid`：逐行照 `exec_integer.cpp:595-614`（虚构 CPU 的固定常量表）。
+void FnEmit::emitCpuid(const Insn& in) {
+    (void)in;
+    const std::string leaf = loadReg(0);
+    const std::string l0 = bin("icmp eq", "i32", leaf, "0");
+    const std::string l1 = bin("icmp eq", "i32", leaf, "1");
+    const std::string l2 = bin("icmp eq", "i32", leaf, i32c(0x80000000u));
+    auto pick = [&](const char* a, const char* b, const char* c, const char* d) {
+        const std::string s1 = select1(l2, "i32", c, d);
+        const std::string s2 = select1(l1, "i32", b, s1);
+        return select1(l0, "i32", a, s2);
+    };
+    storeReg(0, pick("1", "1778", i32c(0x80000004u).c_str(), "0"));
+    storeReg(3, pick(i32c(0x756E6547u).c_str(), "2048", "0", "0"));
+    storeReg(1, pick(i32c(0x6C65746Eu).c_str(), "0", "0", "0"));
+    storeReg(2, pick(i32c(0x49656E69u).c_str(), "1", "0", "0"));
+}
+
+// ---------------------------------------------------------------------------------------
+// MMX / SSE 的向量读写（`exec_fpu.cpp:511-575` 的 pkLoad / pkStore 同一份形态判据）
+// ---------------------------------------------------------------------------------------
+// ★ 统一载成 `<16 x i8>`：mm = 8 字节（高 8 字节**补 0**，与 `pkLoad` 的 `memset(v.b,0,…)` 同）、
+//   xmm = 16 字节、内存 = 4/8/16 字节（同样补 0 到 16）、GPR（只有 movd 的源）= 低 4 字节。
+// ★ 内存一律 `align 1`（guest 不保证对齐）。
+std::string FnEmit::cpuBytePtr(std::uint64_t off) { return cpuGep(off); }
+
+std::string FnEmit::bc(const std::string& v, const char* ty) {
+    const std::string r = tmp();
+    add(r + " = bitcast <16 x i8> " + v + " to " + ty);
+    return r;
+}
+
+// `<n x i8>` → `<16 x i8>`（高字节补 0；n ∈ {4,8}）
+static std::string widenMaskStr(int n) {
+    std::string s = "<16 x i32> <";
+    for (int i = 0; i < 16; ++i) {
+        if (i) s += ", ";
+        s += "i32 " + std::to_string(i < n ? i : n);
+    }
+    return s + ">";
+}
+
+// 取 `<16 x i8>` 的低 `n` 个字节（n < 16）
+static std::string lowMaskStr(int n) {
+    std::string s = "<" + std::to_string(n) + " x i32> <";
+    for (int i = 0; i < n; ++i) {
+        if (i) s += ", ";
+        s += "i32 " + std::to_string(i);
+    }
+    return s + ">";
+}
+
+std::string FnEmit::vecLoad(const Operand& op, int* bytes) {
+    if (op.kind == OpKind::Xmm) {
+        if (op.vec >= 8) {
+            fail("xmm 下标越界");
+            return "zeroinitializer";
+        }
+        const std::string v = tmp();
+        add(v + " = load <16 x i8>, ptr " +
+                cpuGep(x87l::kXmm + x87l::kXmmStride * static_cast<std::uint64_t>(op.vec)) +
+                ", align 1");
+        *bytes = 16;
+        return v;
+    }
+    if (op.kind == OpKind::Reg) {
+        const RegSpec sp = regSpec(op.reg);
+        if (sp.cls == RegClass::X87) {
+            // ★ MMX = **固定物理槽**的低 8 字节（⛔ 不过 `phys()`，理由见 `exec_fpu.cpp:518-522`）
+            const std::string h = tmp();
+            add(h + " = load <8 x i8>, ptr " +
+                cpuGep(x87l::kRegs + 8ull * static_cast<std::uint64_t>(sp.index)) + ", align 1");
+            *bytes = 8;
+            const std::string v = tmp();
+            add(v + " = shufflevector <8 x i8> " + h + ", <8 x i8> zeroinitializer, " +
+                widenMaskStr(8));
+            return v;
+        }
+        const std::string g = readRegValue(op.reg);
+        const std::string h = tmp();
+        add(h + " = bitcast i32 " + g + " to <4 x i8>");
+        *bytes = 4;
+        const std::string v = tmp();
+        add(v + " = shufflevector <4 x i8> " + h + ", <4 x i8> zeroinitializer, " +
+            widenMaskStr(4));
+        return v;
+    }
+    if (op.kind == OpKind::Mem) {
+        const int nb = op.mem.size;
+        if (nb != 4 && nb != 8 && nb != 16) {
+            fail("MMX/SSE 的内存操作数宽度不是 4/8/16");
+            return "zeroinitializer";
+        }
+        const std::string p = memPtrFor(eaOf(op.mem));
+        const std::string h = tmp();
+        add(h + " = load <" + std::to_string(nb) + " x i8>, ptr " + p + ", align 1");
+        *bytes = nb;
+        if (nb >= 16) return h;
+        const std::string v = tmp();
+        add(v + " = shufflevector <" + std::to_string(nb) + " x i8> " + h + ", <" +
+            std::to_string(nb) + " x i8> zeroinitializer, " + widenMaskStr(nb));
+        return v;
+    }
+    fail("MMX/SSE 的操作数形态不支持");
+    return "zeroinitializer";
+}
+
+void FnEmit::vecStore(const Operand& op, const std::string& v, int bytes) {
+    if (op.kind == OpKind::Xmm) {
+        if (op.vec >= 8) {
+            fail("xmm 下标越界");
+            return;
+        }
+        add("store <16 x i8> " + v + ", ptr " +
+            cpuGep(x87l::kXmm + x87l::kXmmStride * static_cast<std::uint64_t>(op.vec)) +
+            ", align 1");
+        return;
+    }
+    if (op.kind == OpKind::Reg && regSpec(op.reg).cls == RegClass::X87) {
+        const unsigned idx = static_cast<unsigned>(regSpec(op.reg).index);
+        const std::string h = tmp();
+        add(h + " = shufflevector <16 x i8> " + v + ", <16 x i8> zeroinitializer, " +
+            lowMaskStr(8));
+        add("store <8 x i8> " + h + ", ptr " + cpuGep(x87l::kRegs + 8ull * idx) + ", align 1");
+        return;
+    }
+    if (op.kind == OpKind::Mem) {
+        // ★ 与 `pkStore` 同口径：**不**发 `lift_note_write`（`exec_fpu.cpp:568-572` 直接 wr8）
+        const std::string p = memPtrFor(eaOf(op.mem));
+        if (bytes >= 16) {
+            add("store <16 x i8> " + v + ", ptr " + p + ", align 1");
+            return;
+        }
+        const std::string h = tmp();
+        add(h + " = shufflevector <16 x i8> " + v + ", <16 x i8> zeroinitializer, " +
+            lowMaskStr(bytes));
+        add("store <" + std::to_string(bytes) + " x i8> " + h + ", ptr " + p + ", align 1");
+        return;
+    }
+    fail("MMX/SSE 的目标操作数形态不支持");
+}
+
+// ---------------------------------------------------------------------------------------
+// MMX / SSE 整数打包（`Op::Packed`）：逐条照 `exec_fpu.cpp:844-920` 的 `execPacked`
+// ---------------------------------------------------------------------------------------
+void FnEmit::emitPacked(const Insn& in) {
+    ++stats_->packed_sites;
+    const Operand& dst = in.op0();
+    const Operand& src = in.op1();
+    // ---- EMMS（`:848-851`）：tag word = 全 empty，TOP 不动 ----
+    if (in.pk == PkOp::Ems) {
+        add("store i16 -1, ptr " + cpuGep(x87l::kTag) + ", align 2");
+        return;
+    }
+    auto vecTy = [](const char* base, int n) {
+        return std::string("<") + std::to_string(n) + " x " + base + ">";
+    };
+    // ★ LLVM 的**二元运算**只写一次类型（`add <8 x i16> %a, %b`）⇒ 常量操作数要**不带类型前缀**
+    //   （`<i16 0, i16 0, …>`）；`select` / `call` 的每个操作数各自带类型。
+    //   ⇒ `splat()` 给"值"（不带类型），`tv()` 给"类型 + 值"。两者一起用，⛔ 不要混。
+    auto splat = [&](const char* base, int n, const std::string& val) {
+        std::string s = "<";
+        for (int i = 0; i < n; ++i) {
+            if (i) s += ", ";
+            s += std::string(base) + " " + val;
+        }
+        return s + ">";
+    };
+    auto tv = [&](const char* base, int n, const std::string& x) {
+        return vecTy(base, n) + " " + x;
+    };
+    auto asLanes = [&](const std::string& v, const char* base, int n) {
+        // ⛔ `bitcast <16 x i8> ... to <16 x i8>` 是非法 IR（实测 clang：invalid cast opcode）
+        if (std::string(base) == "i8" && n == 16) return v;
+        const std::string r = tmp();
+        add(r + " = bitcast <16 x i8> " + v + " to " + vecTy(base, n));
+        return r;
+    };
+    auto toVec = [&](const std::string& v, const char* base, int n) {
+        if (std::string(base) == "i8" && n == 16) return v;  // 已经是 <16 x i8>
+        const std::string r = tmp();
+        add(r + " = bitcast " + vecTy(base, n) + " " + v + " to <16 x i8>");
+        return r;
+    };
+    auto vop = [&](const char* opn, const char* base, int n, const std::string& a,
+                   const std::string& b) {
+        const std::string r = tmp();
+        add(r + " = " + opn + " " + vecTy(base, n) + " " + a + ", " + b);
+        return r;
+    };
+    auto ext = [&](const std::string& v, const char* from, int nf, const char* to, int nt,
+                   bool sign) {
+        const std::string r = tmp();
+        add(r + " = " + (sign ? "sext" : "zext") + " " + vecTy(from, nf) + " " + v + " to " +
+            vecTy(to, nt));
+        return r;
+    };
+    auto truncv = [&](const std::string& v, const char* from, int nf, const char* to, int nt) {
+        const std::string r = tmp();
+        add(r + " = trunc " + vecTy(from, nf) + " " + v + " to " + vecTy(to, nt));
+        return r;
+    };
+    auto icmpv = [&](const char* pred, const char* base, int n, const std::string& a,
+                     const std::string& b) {
+        const std::string r = tmp();
+        add(r + " = icmp " + std::string(pred) + " " + vecTy(base, n) + " " + a + ", " + b);
+        return r;
+    };
+    // 操作数 → "类型 + 值"（`splat()` 已经带类型 ⇒ 原样用；SSA 值 ⇒ 补类型）
+    auto selv = [&](const std::string& c, const char* base, int n, const std::string& t,
+                    const std::string& f) {
+        const std::string r = tmp();
+        add(r + " = select " + vecTy("i1", n) + " " + c + ", " + tv(base, n, t) + ", " +
+            tv(base, n, f));
+        return r;
+    };
+    // 标量 i1 条件 + 向量操作数（LLVM 允许；shift 的 `over` 是标量比较）
+    auto selvS = [&](const std::string& c, const char* base, int n, const std::string& t,
+                     const std::string& f) {
+        const std::string r = tmp();
+        add(r + " = select i1 " + c + ", " + tv(base, n, t) + ", " + tv(base, n, f));
+        return r;
+    };
+    auto shuffle = [&](const std::string& a, const std::string& b, const char* base, int n,
+                       const std::vector<int>& idx) {
+        std::string mk = "<" + std::to_string(idx.size()) + " x i32> <";
+        for (std::size_t i = 0; i < idx.size(); ++i) {
+            if (i) mk += ", ";
+            mk += "i32 " + std::to_string(idx[i]);
+        }
+        mk += ">";
+        const std::string r = tmp();
+        add(r + " = shufflevector " + vecTy(base, n) + " " + a + ", " + vecTy(base, n) + " " + b +
+            ", " + mk);
+        return r;
+    };
+    auto clampTo = [&](bool sgn, const char* base, int n, const std::string& v,
+                       const std::string& lo, const std::string& hi) {
+        // ★ 顺序很重要：无符号形态要**先**把负数夹到 0（`pkClamp` 的 v<lo 分支），再夹上界；
+        //   反过来用无符号比较会把 -1 当成 65535 夹成 255（实测：`packuswb` 的差分当场红）。
+        std::string r0 = v;
+        if (!sgn) {
+            const std::string c0 = icmpv("slt", base, n, v, splat(base, n, "0"));
+            r0 = selv(c0, base, n, splat(base, n, "0"), v);
+        }
+        const std::string c1 = icmpv(sgn ? "sgt" : "ugt", base, n, r0, splat(base, n, hi));
+        const std::string r1 = selv(c1, base, n, splat(base, n, hi), r0);
+        if (!sgn) return r1;
+        const std::string c2 = icmpv("slt", base, n, r1, splat(base, n, "0"));
+        const std::string c3 = icmpv("slt", base, n, r1, splat(base, n, lo));
+        return selv(c3, base, n, splat(base, n, lo), r1);
+    };
+    auto sat = [&](const char* opn, const char* base, int n, const std::string& a,
+                   const std::string& b) {
+        const std::string r = tmp();
+        add(r + " = call " + vecTy(base, n) + " @llvm." + opn + ".v" + std::to_string(n) +
+            base + "(" + vecTy(base, n) + " " + a + ", " + vecTy(base, n) + " " + b + ")");
+        return r;
+    };
+
+    // ---- movd / movq（`:852-878`）----
+    if (in.pk == PkOp::Movd || in.pk == PkOp::Movq) {
+        const bool q = (in.pk == PkOp::Movq);
+        const int width = q ? 8 : 4;
+        int nb = 0;
+        const std::string v = vecLoad(src, &nb);
+        (void)nb;
+        std::string z = v;
+        if (width < 16) {
+            std::vector<int> mk;
+            for (int i = 0; i < 16; ++i) mk.push_back(i < width ? i : 16);
+            z = shuffle(v, "zeroinitializer", "i8", 16, mk);
+        }
+        if (dst.kind == OpKind::Xmm ||
+            (dst.kind == OpKind::Reg && regSpec(dst.reg).cls == RegClass::X87)) {
+            vecStore(dst, z, 16);
+            return;
+        }
+        if (dst.kind == OpKind::Reg) {
+            if (q) {
+                fail("32 位 guest 里没有 movq 到通用寄存器");
+                return;
+            }
+            const std::string l = tmp();
+            add(l + " = bitcast <16 x i8> " + z + " to <4 x i32>");
+            const std::string e = tmp();
+            add(e + " = extractelement <4 x i32> " + l + ", i32 0");
+            writeRegValue(dst.reg, e);
+            return;
+        }
+        if (dst.kind == OpKind::Mem) {
+            vecStore(dst, z, width);
+            return;
+        }
+        fail("movd/movq 的目标操作数形态不支持");
+        return;
+    }
+
+    if (!(dst.kind == OpKind::Xmm ||
+          (dst.kind == OpKind::Reg && regSpec(dst.reg).cls == RegClass::X87))) {
+        fail("MMX/SSE 的打包指令要求目标是 mm / xmm 寄存器");
+        return;
+    }
+    int an = 0;
+    const std::string a = vecLoad(dst, &an);
+    const int bytes = (an == 16) ? 16 : 8;
+
+    // ---- 移位族（`:888-908`）----
+    if (in.pk >= PkOp::Psllw && in.pk <= PkOp::Psrad) {
+        const bool arith = (in.pk == PkOp::Psraw || in.pk == PkOp::Psrad);
+        const bool left = (in.pk == PkOp::Psllw || in.pk == PkOp::Pslld || in.pk == PkOp::Psllq);
+        const bool qw = (in.pk == PkOp::Psllq || in.pk == PkOp::Psrlq);
+        const bool dw = (in.pk == PkOp::Pslld || in.pk == PkOp::Psrld || in.pk == PkOp::Psrad);
+        const char* base = qw ? "i64" : (dw ? "i32" : "i16");
+        const int n = qw ? 2 : (dw ? 4 : 8);
+        const unsigned maxsh = qw ? 63u : (dw ? 31u : 15u);
+        std::string c32;  // i32 计数
+        if (in.op1().kind == OpKind::Imm) {
+            c32 = i32c(static_cast<std::uint32_t>(in.op1().imm) & 0xFFu);
+        } else {
+            int bn = 0;
+            const std::string bv = vecLoad(src, &bn);
+            const std::string b64 = asLanes(bv, "i64", 2);
+            const std::string lo64 = tmp();
+            add(lo64 + " = extractelement <2 x i64> " + b64 + ", i32 0");
+            const std::string big = tmp();
+            add(big + " = icmp ugt i64 " + lo64 + ", 4294967295");
+            const std::string t = tmp();
+            add(t + " = trunc i64 " + lo64 + " to i32");
+            c32 = select1(big, "i32", "-1", t);
+        }
+        const std::string over = bin("icmp ugt", "i32", c32, i32c(maxsh));
+        const std::string sh32 = select1(over, "i32", i32c(maxsh), c32);
+        // 位移量：按 lane 类型的 splat（i16/i32/i64 —— LLVM 要求向量位移量是同型向量）
+        std::string shexpr;
+        if (qw) {
+            const std::string z = tmp();
+            add(z + " = zext i32 " + sh32 + " to i64");
+            const std::string o = tmp();
+            add(o + " = insertelement <2 x i64> poison, i64 " + z + ", i32 0");
+            shexpr = tmp();
+            add(shexpr + " = shufflevector <2 x i64> " + o + ", <2 x i64> poison, " +
+                "<2 x i32> <i32 0, i32 0>");
+        } else if (dw) {
+            const std::string o = tmp();
+            add(o + " = insertelement <4 x i32> poison, i32 " + sh32 + ", i32 0");
+            shexpr = tmp();
+            add(shexpr + " = shufflevector <4 x i32> " + o + ", <4 x i32> poison, " +
+                "<4 x i32> <i32 0, i32 0, i32 0, i32 0>");
+        } else {
+            const std::string t16 = tmp();
+            add(t16 + " = trunc i32 " + sh32 + " to i16");
+            const std::string o = tmp();
+            add(o + " = insertelement <8 x i16> poison, i16 " + t16 + ", i32 0");
+            shexpr = tmp();
+            add(shexpr + " = shufflevector <8 x i16> " + o + ", <8 x i16> poison, " +
+                "<8 x i32> <i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 0>");
+        }
+        const std::string av = asLanes(a, base, n);
+        std::string r;
+        if (arith) {
+            // 算术右移：计数 > 位宽-1 ⇒ 整 lane 填符号位 = ashr(x, max)（`:655-663`）
+            const std::string ra = tmp();
+            add(ra + " = ashr " + vecTy(base, n) + " " + av + ", " + shexpr);
+            r = ra;
+        } else if (left) {
+            const std::string sl = tmp();
+            add(sl + " = shl " + vecTy(base, n) + " " + av + ", " + shexpr);
+            r = selvS(over, base, n, splat(base, n, "0"), sl);
+        } else {
+            const std::string sl = tmp();
+            add(sl + " = lshr " + vecTy(base, n) + " " + av + ", " + shexpr);
+            r = selvS(over, base, n, splat(base, n, "0"), sl);
+        }
+        vecStore(dst, toVec(r, base, n), bytes);
+        return;
+    }
+
+    // ---- 二元族：源宽度必须是 64 / 128（`punpckl*` 允许 m32 —— `:914`）----
+    int bn = 0;
+    const std::string b = vecLoad(src, &bn);
+    {
+        const bool low_unpack = (in.pk == PkOp::Punpcklbw || in.pk == PkOp::Punpcklwd ||
+                                 in.pk == PkOp::Punpckldq);
+        if (bn != 8 && bn != 16 && !(low_unpack && bn == 4)) {
+            fail("MMX/SSE 的源宽度必须是 64 / 128 位（punpckl* 允许 m32）");
+            return;
+        }
+    }
+    // punpck：按 `pkUnpack`（`:577-589`）的 lane 置换
+    auto punpck = [&](int elem, bool high) -> std::string {
+        const char* base = elem == 1 ? "i8" : (elem == 2 ? "i16" : (elem == 4 ? "i32" : "i64"));
+        const int n = 16 / elem;
+        const int half = bytes / 2;
+        const int off = (high ? half : 0) / elem;
+        const int elems = half / elem;
+        std::vector<int> mk(static_cast<std::size_t>(n), 0);
+        for (int j = 0; j < 2 * elems; ++j) {
+            const int src_l = off + j / 2;
+            mk[static_cast<std::size_t>(j)] = (j % 2 == 0) ? src_l : (n + src_l);
+        }
+        return shuffle(asLanes(a, base, n), asLanes(b, base, n), base, n, mk);
+    };
+    // pack：按 `pkPack`（`:591-618`）的饱和 + 拼接
+    auto packBytes = [&](bool sgn) -> std::string {
+        const std::string av16 = asLanes(a, "i16", 8);
+        const std::string bv16 = asLanes(b, "i16", 8);
+        // ★ `packsswb` 钳到 [-128,127]；`packuswb` 钳到 **[0,255]**（`exec_fpu.cpp:596-607`）
+        const std::string lo = sgn ? "-128" : "0";
+        const std::string hi = sgn ? "127" : "255";
+        const std::string pa = clampTo(sgn, "i16", 8, av16, lo, hi);
+        const std::string pb = clampTo(sgn, "i16", 8, bv16, lo, hi);
+        const std::string ta = truncv(pa, "i16", 8, "i8", 8);
+        const std::string tb = truncv(pb, "i16", 8, "i8", 8);
+        const int nn = bytes / 2;
+        std::vector<int> mk(16, 0);
+        for (int j = 0; j < 2 * nn; ++j) mk[static_cast<std::size_t>(j)] = (j < nn) ? j : (8 + j - nn);
+        return shuffle(ta, tb, "i8", 8, mk);
+    };
+    auto packWords = [&]() -> std::string {
+        const std::string av32 = asLanes(a, "i32", 4);
+        const std::string bv32 = asLanes(b, "i32", 4);
+        const std::string pa = clampTo(true, "i32", 4, av32, "-32768", "32767");
+        const std::string pb = clampTo(true, "i32", 4, bv32, "-32768", "32767");
+        const std::string ta = truncv(pa, "i32", 4, "i16", 4);
+        const std::string tb = truncv(pb, "i32", 4, "i16", 4);
+        const int nn = bytes / 4;
+        std::vector<int> mk(8, 0);
+        for (int j = 0; j < 2 * nn; ++j) mk[static_cast<std::size_t>(j)] = (j < nn) ? j : (4 + j - nn);
+        return toVec(shuffle(ta, tb, "i16", 4, mk), "i16", 8);
+    };
+
+    std::string res;  // <16 x i8>
+    switch (in.pk) {
+        case PkOp::Pand: res = vop("and", "i8", 16, a, b); break;
+        case PkOp::Pandn: {
+            const std::string na = vop("xor", "i8", 16, a, splat("i8", 16, "-1"));
+            res = vop("and", "i8", 16, na, b);
+            break;
+        }
+        case PkOp::Por: res = vop("or", "i8", 16, a, b); break;
+        case PkOp::Pxor: res = vop("xor", "i8", 16, a, b); break;
+        case PkOp::PaddB: res = vop("add", "i8", 16, a, b); break;
+        case PkOp::PaddW:
+            res = toVec(vop("add", "i16", 8, asLanes(a, "i16", 8), asLanes(b, "i16", 8)), "i16", 8);
+            break;
+        case PkOp::PaddD:
+            res = toVec(vop("add", "i32", 4, asLanes(a, "i32", 4), asLanes(b, "i32", 4)), "i32", 4);
+            break;
+        case PkOp::PaddQ:
+            res = toVec(vop("add", "i64", 2, asLanes(a, "i64", 2), asLanes(b, "i64", 2)), "i64", 2);
+            break;
+        case PkOp::PsubB: res = vop("sub", "i8", 16, a, b); break;
+        case PkOp::PsubW:
+            res = toVec(vop("sub", "i16", 8, asLanes(a, "i16", 8), asLanes(b, "i16", 8)), "i16", 8);
+            break;
+        case PkOp::PsubD:
+            res = toVec(vop("sub", "i32", 4, asLanes(a, "i32", 4), asLanes(b, "i32", 4)), "i32", 4);
+            break;
+        case PkOp::PsubQ:
+            res = toVec(vop("sub", "i64", 2, asLanes(a, "i64", 2), asLanes(b, "i64", 2)), "i64", 2);
+            break;
+        case PkOp::PaddSb: res = sat("sadd.sat", "i8", 16, a, b); break;
+        case PkOp::PaddSw:
+            res = toVec(sat("sadd.sat", "i16", 8, asLanes(a, "i16", 8), asLanes(b, "i16", 8)),
+                        "i16", 8);
+            break;
+        case PkOp::PaddUsb: res = sat("uadd.sat", "i8", 16, a, b); break;
+        case PkOp::PaddUsw:
+            res = toVec(sat("uadd.sat", "i16", 8, asLanes(a, "i16", 8), asLanes(b, "i16", 8)),
+                        "i16", 8);
+            break;
+        case PkOp::PsubSb: res = sat("ssub.sat", "i8", 16, a, b); break;
+        case PkOp::PsubSw:
+            res = toVec(sat("ssub.sat", "i16", 8, asLanes(a, "i16", 8), asLanes(b, "i16", 8)),
+                        "i16", 8);
+            break;
+        case PkOp::PsubUsb: res = sat("usub.sat", "i8", 16, a, b); break;
+        case PkOp::PsubUsw:
+            res = toVec(sat("usub.sat", "i16", 8, asLanes(a, "i16", 8), asLanes(b, "i16", 8)),
+                        "i16", 8);
+            break;
+        case PkOp::PcmpeqB: {
+            const std::string c = icmpv("eq", "i8", 16, a, b);
+            const std::string s = tmp();
+            add(s + " = sext <16 x i1> " + c + " to <16 x i8>");
+            res = s;
+            break;
+        }
+        case PkOp::PcmpeqW: {
+            const std::string c = icmpv("eq", "i16", 8, asLanes(a, "i16", 8), asLanes(b, "i16", 8));
+            const std::string s = tmp();
+            add(s + " = sext <8 x i1> " + c + " to <8 x i16>");
+            res = toVec(s, "i16", 8);
+            break;
+        }
+        case PkOp::PcmpeqD: {
+            const std::string c = icmpv("eq", "i32", 4, asLanes(a, "i32", 4), asLanes(b, "i32", 4));
+            const std::string s = tmp();
+            add(s + " = sext <4 x i1> " + c + " to <4 x i32>");
+            res = toVec(s, "i32", 4);
+            break;
+        }
+        case PkOp::PcmpgtB: {
+            const std::string c = icmpv("sgt", "i8", 16, a, b);
+            const std::string s = tmp();
+            add(s + " = sext <16 x i1> " + c + " to <16 x i8>");
+            res = s;
+            break;
+        }
+        case PkOp::PcmpgtW: {
+            const std::string c = icmpv("sgt", "i16", 8, asLanes(a, "i16", 8), asLanes(b, "i16", 8));
+            const std::string s = tmp();
+            add(s + " = sext <8 x i1> " + c + " to <8 x i16>");
+            res = toVec(s, "i16", 8);
+            break;
+        }
+        case PkOp::PcmpgtD: {
+            const std::string c = icmpv("sgt", "i32", 4, asLanes(a, "i32", 4), asLanes(b, "i32", 4));
+            const std::string s = tmp();
+            add(s + " = sext <4 x i1> " + c + " to <4 x i32>");
+            res = toVec(s, "i32", 4);
+            break;
+        }
+        case PkOp::Punpcklbw: res = punpck(1, false); break;
+        case PkOp::Punpcklwd: res = toVec(punpck(2, false), "i16", 8); break;
+        case PkOp::Punpckldq: res = toVec(punpck(4, false), "i32", 4); break;
+        case PkOp::Punpcklqdq: res = toVec(punpck(8, false), "i64", 2); break;
+        case PkOp::Punpckhbw: res = punpck(1, true); break;
+        case PkOp::Punpckhwd: res = toVec(punpck(2, true), "i16", 8); break;
+        case PkOp::Punpckhdq: res = toVec(punpck(4, true), "i32", 4); break;
+        case PkOp::Punpckhqdq: res = toVec(punpck(8, true), "i64", 2); break;
+        case PkOp::Packsswb: res = packBytes(true); break;
+        case PkOp::Packuswb: res = packBytes(false); break;
+        case PkOp::Packssdw: res = packWords(); break;
+        case PkOp::Pmullw:
+            res = toVec(vop("mul", "i16", 8, asLanes(a, "i16", 8), asLanes(b, "i16", 8)), "i16", 8);
+            break;
+        case PkOp::Pmulhw: {
+            const std::string x = ext(asLanes(a, "i16", 8), "i16", 8, "i32", 8, true);
+            const std::string y = ext(asLanes(b, "i16", 8), "i16", 8, "i32", 8, true);
+            const std::string p = vop("mul", "i32", 8, x, y);
+            const std::string sh = tmp();
+            add(sh + " = lshr <8 x i32> " + p + ", " + splat("i32", 8, "16"));
+            res = toVec(truncv(sh, "i32", 8, "i16", 8), "i16", 8);
+            break;
+        }
+        case PkOp::Pmulhuw: {
+            const std::string x = ext(asLanes(a, "i16", 8), "i16", 8, "i32", 8, false);
+            const std::string y = ext(asLanes(b, "i16", 8), "i16", 8, "i32", 8, false);
+            const std::string p = vop("mul", "i32", 8, x, y);
+            const std::string sh = tmp();
+            add(sh + " = lshr <8 x i32> " + p + ", " + splat("i32", 8, "16"));
+            res = toVec(truncv(sh, "i32", 8, "i16", 8), "i16", 8);
+            break;
+        }
+        default: break;
+    }
+    if (res.empty()) {
+        fail(std::string("MMX/SSE 打包族没有内联实现：pk=") +
+             std::to_string(static_cast<int>(in.pk)));
+        return;
+    }
+    vecStore(dst, res, bytes);
+}
+
+// `Op::Sse`：本语料只有 movdqa / movsd（`exec_fpu.cpp:1020-1259`）
+void FnEmit::emitSse(const Insn& in) {
+    ++stats_->sse_sites;
+    const Operand& dst = in.op0();
+    const Operand& src = in.op1();
+    if (in.sse == SseOp::Movdqa || in.sse == SseOp::Movaps || in.sse == SseOp::Movups ||
+        in.sse == SseOp::Movdqu) {
+        const bool aligned = (in.sse == SseOp::Movdqa || in.sse == SseOp::Movaps);
+        const Operand& mop = (dst.kind == OpKind::Mem) ? dst : src;
+        if (aligned && mop.kind == OpKind::Mem) {
+            // `exec_fpu.cpp:1010-1016`：m128 未按 16 字节对齐 ⇒ **响亮停**（⛔ 不按 MOVUPS 处理）
+            const std::string ea = eaOf(mop.mem);
+            const std::string bad = bin("icmp ne", "i32", andv(ea, 15u), "0");
+            const std::string id = std::to_string(label_id_++);
+            const std::string ok = "sse_ok_" + id;
+            flushRegs();  // ★ 同上
+            add("br i1 " + bad + ", label %sse_bad_" + id + ", label %" + ok);
+            put("sse_bad_" + id + ":\n");
+            add("call void @lift_stop(ptr %cpu, i32 " + i32c(in.ea) + ", i32 " +
+                std::to_string(::kLiftStopSseAlign) + ")");
+            stats_->used_lift_stop = true;
+            add("ret i32 " + i32c(::kLiftHalt));
+            put(ok + ":\n");
+            invalidateRegs();  // ★ 合并点之后（同上）
+        }
+        if (dst.kind == OpKind::Xmm) {
+            int nb = 0;
+            const std::string v = vecLoad(src, &nb);
+            if (nb != 16) {
+                fail("SSE 搬移的源必须是 xmm / m128");
+                return;
+            }
+            vecStore(dst, v, 16);
+            return;
+        }
+        if (dst.kind == OpKind::Mem && dst.mem.size == 16 && src.kind == OpKind::Xmm) {
+            int nb = 0;
+            const std::string v = vecLoad(src, &nb);
+            vecStore(dst, v, 16);
+            return;
+        }
+        fail("SSE 搬移的操作数形态不支持");
+        return;
+    }
+    if (in.sse == SseOp::Movsd) {
+        // `exec_fpu.cpp:1092-1125`：reg-reg 只写低 64 位（高 64 位原样）；m64 源 ⇒ 高 64 位清 0；
+        //   m64 目标 ⇒ 只写 8 字节。⛔ 不碰 EFLAGS、⛔ 不发 `lift_note_write`（解释器也没发）。
+        if (dst.kind == OpKind::Xmm) {
+            if (dst.vec >= 8) {
+                fail("xmm 下标越界");
+                return;
+            }
+            const std::string dp =
+                cpuGep(x87l::kXmm + x87l::kXmmStride * static_cast<std::uint64_t>(dst.vec));
+            if (src.kind == OpKind::Xmm) {
+                if (src.vec >= 8) {
+                    fail("xmm 下标越界");
+                    return;
+                }
+                const std::string v = tmp();
+                add(v + " = load i64, ptr " +
+                    cpuGep(x87l::kXmm + x87l::kXmmStride * static_cast<std::uint64_t>(src.vec)) +
+                    ", align 1");
+                add("store i64 " + v + ", ptr " + dp + ", align 1");
+                return;
+            }
+            if (src.kind == OpKind::Mem && src.mem.size == 8) {
+                const std::string v = tmp();
+                add(v + " = load i64, ptr " + memPtrFor(eaOf(src.mem)) + ", align 1");
+                add("store i64 " + v + ", ptr " + dp + ", align 1");
+                add("store i64 0, ptr " +
+                    cpuGep(x87l::kXmm + 8u +
+                           x87l::kXmmStride * static_cast<std::uint64_t>(dst.vec)) +
+                    ", align 1");
+                return;
+            }
+            fail("movsd 的源操作数形态不支持");
+            return;
+        }
+        if (dst.kind == OpKind::Mem && dst.mem.size == 8 && src.kind == OpKind::Xmm) {
+            if (src.vec >= 8) {
+                fail("xmm 下标越界");
+                return;
+            }
+            const std::string v = tmp();
+            add(v + " = load i64, ptr " +
+                cpuGep(x87l::kXmm + x87l::kXmmStride * static_cast<std::uint64_t>(src.vec)) +
+                ", align 1");
+            add("store i64 " + v + ", ptr " + memPtrFor(eaOf(dst.mem)) + ", align 1");
+            return;
+        }
+        fail("movsd 的目标操作数形态不支持");
+        return;
+    }
+    fail(std::string("SSE 族没有内联实现：sse=") + std::to_string(static_cast<int>(in.sse)));
+}
+
+void FnEmit::emitInsn(const Insn& in) {
+    // ★ 2026-12-04：不 inline 的形态 ⇒ 生成期硬失败（⛔ 不再退回单指令宿主原语）。
+    if (!checkSupported(in)) return;
+    // ★ C2 原子闸：只对 `guestAtomicKindOf` 命中的**原子形态**发（非 lock 的 cmpxchg /
+    //   寄存器形 xchg 本来就不是原子形态，⛔ 不要给它们也加闸）。
+    if (guestAtomicKindOf(in, nullptr)) emitAtomicGate(in);
+    // ★ 检查点 2（D49）：x87 整族在这里分派（是否真的内联由 `unsupportedReasonOf` 先判过）。
+    if (opIsX87(in.op)) {
+        emitX87(in);
+        return;
+    }
+    switch (in.op) {
+        // ★ 2026-11-15（本轮：`lift_one` 调用点 → 0）：停机类与新增的 inline 族
+        case Op::Hlt: emitStop(in, ::kLiftStopHlt); return;
+        case Op::Int3: emitStop(in, ::kLiftStopInt3); return;
+        case Op::Int: emitStop(in, ::kLiftStopInt); return;
+        case Op::Other: emitStop(in, ::kLiftStopOther); return;
+        case Op::Invalid: emitStop(in, ::kLiftStopInvalid); return;
+        case Op::Imul: emitImul(in); return;
+        case Op::Div:
+        case Op::Idiv: emitDivIdiv(in); return;
+        case Op::Movs:
+        case Op::Stos:
+        case Op::Scas:
+        case Op::Cmps: emitString(in); return;
+        case Op::Shld:
+        case Op::Shrd: emitShldShrd(in); return;
+        case Op::Cmpxchg: emitCmpxchg(in); return;
+        case Op::Cpuid: emitCpuid(in); return;
+        case Op::Packed: emitPacked(in); return;
+        case Op::Sse: emitSse(in); return;
+        case Op::Nop:
+        case Op::Pause: return;
+        case Op::Mov: writeDest(in.op0(), readValue(in.op1())); return;
+        case Op::Movzx: writeDest(in.op0(), readValue(in.op1())); return;
+        case Op::Movsx: {
+            const unsigned size = in.op1().size != 0 ? in.op1().size : 4u;
+            std::string v = readValue(in.op1());
+            if (size == 1) {
+                const std::string t = tmp();
+                add(t + " = trunc i32 " + v + " to i8");
+                const std::string s = tmp();
+                add(s + " = sext i8 " + t + " to i32");
+                v = s;
+            } else if (size == 2) {
+                const std::string t = tmp();
+                add(t + " = trunc i32 " + v + " to i16");
+                const std::string s = tmp();
+                add(s + " = sext i16 " + t + " to i32");
+                v = s;
+            }
+            writeDest(in.op0(), v);
+            return;
+        }
+        case Op::Lea: writeDest(in.op0(), eaOf(in.op1().mem)); return;
+        case Op::Xchg: {
+            const std::string a = readValue(in.op0());
+            const std::string b = readValue(in.op1());
+            writeDest(in.op0(), b);
+            writeDest(in.op1(), a);
+            return;
+        }
+        case Op::Push: pushValue(readValue(in.op0())); return;
+        case Op::Pop: {
+            const std::string v = popValue();
+            writeDest(in.op0(), v);
+            return;
+        }
+        case Op::Pushad: {
+            const std::string esp0 = loadReg(4);
+            for (int i = 0; i < 8; ++i) pushValue(i == 4 ? esp0 : loadReg(i));
+            return;
+        }
+        case Op::Popad: {
+            for (int i = 7; i >= 0; --i) {
+                const std::string v = popValue();
+                if (i != 4) storeReg(i, v);
+            }
+            return;
+        }
+        case Op::Pushfd:
+            // ★ 第 2 行：整字**读** ⇒ 先把六位并进 base（S3-a 里恒为 no-op，S3-c 起才必需）。
+            materialize(kAllBits);
+            pushValue(loadEflags());
+            return;
+        case Op::Popfd: {
+            const std::string v = popValue();
+            // X86::popFlags：eflags = pop32() | FLAG_IF ⇒ **整字覆写**（DF 也一起变）。
+            storeEflags(bin("or", "i32", v, i32c(0x200u)));
+            resetFlagsSlots();  // 六位现在全部来自刚写进去的 base 字
+            return;
+        }
+        case Op::Xadd: {
+            const unsigned size = in.op0().size != 0 ? in.op0().size : 4u;
+            const std::string a = readValue(in.op0());
+            const std::string b = readValue(in.op1());
+            const std::string r = bin("add", "i32", a, b);
+            const std::uint8_t w = flagsWriteMask(in);  // 第 7 行：W = ALL
+            const std::uint8_t m = wrMaskAt(cur_index_);
+            beginFlagWrite(w, m);
+            deliverAddBits(m, a, b, r, size, /*with_carry=*/false);
+            writeDest(in.op0(), r);
+            writeDest(in.op1(), a);
+            return;
+        }
+        case Op::Add:
+        case Op::Or:
+        case Op::And:
+        case Op::Sub:
+        case Op::Xor:
+        case Op::Cmp:
+        case Op::Test:
+        case Op::Adc:
+        case Op::Sbb: emitAlu(in); return;
+        case Op::Inc:
+        case Op::Dec: emitIncDec(in); return;
+        case Op::Neg: {
+            const unsigned size = in.op0().size != 0 ? in.op0().size : 4u;
+            const std::string a = readValue(in.op0());
+            const std::string r = bin("sub", "i32", "0", a);
+            const std::uint8_t w = flagsWriteMask(in);  // 第 7 行：W = ALL
+            const std::uint8_t m = wrMaskAt(cur_index_);
+            beginFlagWrite(w, m);
+            deliverSubBits(m, "0", a, r, size, /*with_borrow=*/false);
+            writeDest(in.op0(), r);
+            return;
+        }
+        case Op::Not: {
+            writeDest(in.op0(), bin("xor", "i32", readValue(in.op0()), i32c(0xFFFFFFFFu)));
+            return;
+        }
+        case Op::Shl:
+        case Op::Shr:
+        case Op::Sar: emitShift(in); return;
+        // ★ 2026-11-15：循环移位（`rol/ror/rcr`）的**立即数**计数与寄存器计数都内联
+        //   （`emitShift` 内部按 `op1.kind` 分流；`emitShiftReg` 负责运行期无条件写）。
+        case Op::Rol:
+        case Op::Ror:
+        case Op::Rcr: emitShift(in); return;
+        case Op::Mul: emitMul(in); return;
+        case Op::Cdq: {
+            const std::string eax = loadReg(0);
+            const std::string neg = bin("icmp ne", "i32", andv(eax, 0x80000000u), "0");
+            storeReg(2, select1(neg, "i32", "-1", "0"));
+            return;
+        }
+        case Op::Cwd: {
+            const std::string ax = readRegValue(Reg::AX);
+            const std::string neg = bin("icmp ne", "i32", andv(ax, 0x8000u), "0");
+            writeRegValue(Reg::DX, select1(neg, "i32", i32c(0xFFFFu), "0"));
+            return;
+        }
+        case Op::Cwde: {
+            const std::string eax = loadReg(0);
+            const std::string neg = bin("icmp ne", "i32", andv(eax, 0x8000u), "0");
+            const std::string hi = select1(neg, "i32", i32c(0xFFFF0000u), "0");
+            storeReg(0, bin("or", "i32", hi, andv(eax, 0xFFFFu)));
+            return;
+        }
+        case Op::Cbw: {
+            const std::string eax = loadReg(0);
+            const std::string neg = bin("icmp ne", "i32", andv(eax, 0x80u), "0");
+            const std::string hi = select1(neg, "i32", i32c(0xFF00u), "0");
+            writeRegValue(Reg::AX, bin("or", "i32", hi, andv(eax, 0xFFu)));
+            return;
+        }
+        case Op::Bswap: {
+            const Reg reg = in.op0().reg;
+            const std::string v = loadReg(regSpec(reg).index);
+            const std::string b0 = bin("shl", "i32", andv(v, 0xFFu), "24");
+            const std::string b1 = bin("shl", "i32", andv(v, 0xFF00u), "8");
+            const std::string b2 = bin("lshr", "i32", andv(v, 0xFF0000u), "8");
+            const std::string b3 = bin("lshr", "i32", andv(v, 0xFF000000u), "24");
+            writeRegValue(reg, orList({b0, b1, b2, b3}));
+            return;
+        }
+        case Op::Bt:
+        case Op::Bts:
+        case Op::Btr:
+        case Op::Btc: emitBitTest(in); return;
+        case Op::Bsf:
+        case Op::Bsr: emitBitScan(in); return;
+        case Op::Sahf: {
+            const std::string ah = andv(bin("lshr", "i32", loadReg(0), "8"), 0xFFu);
+            // ★ 第 5 行：`sahf` 写 CF/PF/AF/ZF/SF（+ bit1=1），**只有 OF 要读旧值** ⇒ 先物化它。
+            //   整字公式 `(eflags & ~0xD5) | (ah & 0xD5) | 2` 是**唯一允许**的整字覆写之一
+            //   （另一个是 `popfd`）；⛔ 不许在别处手搓 flag 字。
+            materialize(static_cast<std::uint8_t>(1u << kBitOf));
+            const std::string eflags = loadEflags();
+            storeEflags(bin("or", "i32",
+                            bin("or", "i32", andv(eflags, ~0xD5u), andv(ah, 0xD5u)),
+                            "2"));
+            resetFlagsSlots();  // base 里的六位现在是权威值
+            return;
+        }
+        case Op::Lahf: {
+            // ★ 第 6 行：`lahf` 读 CF/PF/AF/ZF/SF（**不含 OF**）⇒ 先把这五位并进 base。
+            materialize(static_cast<std::uint8_t>((1u << kBitCf) | (1u << kBitPf) |
+                                                  (1u << kBitAf) | (1u << kBitZf) |
+                                                  (1u << kBitSf)));
+            const std::string v = bin("or", "i32", andv(loadEflags(), 0xD5u), "2");
+            writeRegValue(Reg::AH, v);
+            return;
+        }
+        // ★ 第 4 行：`cld/std` **只改 base 的 DF**，六位一位都不改 ⇒ 不抹 lazy 槽
+        //   （⛔ 写成"整字覆盖"会把 lazy 槽抹掉 = 静默错）。所以这里直接 `storeReg(8, …)`，
+        //   不走 `storeEflags`（那是整字覆写的名字）。
+        case Op::Cld: storeReg(8, andv(loadEflags(), ~kDf)); return;
+        case Op::Std: storeReg(8, bin("or", "i32", loadEflags(), i32c(kDf))); return;
+        case Op::Setcc: {
+            // ★ S3-b：`setcc` ⇒ `zext i1 cond to i32`（比 `select ... 1, 0` 少一条；clang 出 `cset`）。
+            const std::string cond = condForReader(in.cc, /*kind=*/1);
+            const std::string z = tmp();
+            add(z + " = zext i1 " + cond + " to i32");
+            writeDest(in.op0(), z);
+            return;
+        }
+        case Op::Cmovcc: {
+            const std::string cond = condForReader(in.cc, /*kind=*/2);
+            const std::string cur = readRegValue(in.op0().reg);
+            const std::string src = readValue(in.op1());
+            writeDest(in.op0(), select1(cond, "i32", src, cur));
+            return;
+        }
+        case Op::Leave: {
+            const std::string ebp = loadReg(5);
+            const std::string saved = loadAt(ebp);
+            storeReg(5, saved);
+            storeReg(4, bin("add", "i32", ebp, "4"));
+            return;
+        }
+        default: emitTrap(in, "T1a 未实现的 op");
+    }
+}
+
+// =====================================================================================
+// x87（检查点 2 / D49）：把 x87 抬进 IR
+// =====================================================================================
+// ★ 语义真源 = `exec_fpu.cpp` 的 `execFpu`（解释器臂）—— 下面每一条都照抄它的**状态机**：
+//   8 个 double 槽 / TOP / tag word / 状态字（C0..C3 + IE/ZE）/ 控制字（PC 无效、RC 只给 fist*/frndint）。
+// ★ **算术是普通 LLVM 浮点指令**（`fadd double` / `fmul double` / `fptosi`…）—— 这是 D49 的
+//   全部目的：x87 不再是"最难忠实翻译的一族"。⛔ 不调宿主 helper 做四则。
+// ★ 状态全部在 `%cpu`（X86）里，偏移见 `runtime/x87_layout.h`（唯一一份常量，`lift_abi.cpp`
+//   用 static_assert 钉住）。⛔ 不动 `LiftRegs` 的 ABI（它只有 8 GPR + eflags）。
+// ★ 只有"超越函数 + fprem/fscale/fxtract/fxam"走宿主 helper `@lift_x87_sem(ptr %cpu, i32 <Op>)`：
+//   本语料合计 <100 次/300 帧；helper 的实现就是解释器的 `execFpu`（同一份语义，⛔ 不重写公式）。
+// ★ `fldenv`/`fnstenv`/`fnsave`/`frstor` 与 `fld/fst(p) tbyte`（10 字节内存格式）仍走 `lift_one`：
+//   见 `unsupportedReasonOf` 里的逐条理由。
+namespace x87l = lift::x87layout;
+
+// `ST(i)` 的下标（与 `exec_fpu.cpp` 的 `stIndex` 同一份判据：非 Reg ⇒ 缺省值）。
+int x87StIndex(const Operand& op, int def) {
+    return (op.kind == OpKind::Reg) ? static_cast<int>(regSpec(op.reg).index) : def;
+}
+
+std::string FnEmit::cpuGep(std::uint64_t off) {
+    std::string p = tmp();
+    add(p + " = getelementptr i8, ptr %cpu, i64 " + std::to_string(static_cast<long long>(off)));
+    return p;
+}
+
+std::string FnEmit::x87LoadU16(std::uint64_t off) {
+    std::string v = tmp();
+    add(v + " = load i16, ptr " + cpuGep(off) + ", align 2");
+    return v;
+}
+
+void FnEmit::x87StoreU16(std::uint64_t off, const std::string& v) {
+    add("store i16 " + v + ", ptr " + cpuGep(off) + ", align 2");
+}
+
+std::string FnEmit::x87LoadTop() {
+    std::string v = tmp();
+    add(v + " = load i8, ptr " + cpuGep(x87l::kTop) + ", align 1");
+    std::string z = tmp();
+    add(z + " = zext i8 " + v + " to i32");
+    return z;
+}
+
+void FnEmit::x87StoreTop(const std::string& v) {
+    std::string t = tmp();
+    add(t + " = trunc i32 " + v + " to i8");
+    add("store i8 " + t + ", ptr " + cpuGep(x87l::kTop) + ", align 1");
+}
+
+// phys = (top + i) & 7（**每次现取 top**：x87 的 top 是内存里的状态，块内不做缓存 ——
+//   缓存会引入"哪条路径改了 top"的支配关系问题，本轮的判据优先于几十条 IR 的节省）。
+std::string FnEmit::x87Phys(int logical) {
+    const std::string top = x87LoadTop();
+    std::string s = top;
+    if (logical != 0) s = bin("add", "i32", top, std::to_string(logical));
+    return bin("and", "i32", s, "7");
+}
+
+std::string FnEmit::x87SlotPtr(int logical) {
+    const std::string phys = x87Phys(logical);
+    const std::string bytes = bin("shl", "i32", phys, "3");
+    std::string off = tmp();
+    add(off + " = zext i32 " + bytes + " to i64");
+    std::string boff = tmp();
+    add(boff + " = add i64 " + off + ", " + std::to_string(static_cast<long long>(x87l::kRegs)));
+    std::string p = tmp();
+    add(p + " = getelementptr i8, ptr %cpu, i64 " + boff);
+    return p;
+}
+
+std::string FnEmit::x87LoadSt(int logical) {
+    std::string v = tmp();
+    add(v + " = load double, ptr " + x87SlotPtr(logical) + ", align 8");
+    return v;
+}
+
+void FnEmit::x87StoreSt(int logical, const std::string& v) {
+    add("store double " + v + ", ptr " + x87SlotPtr(logical) + ", align 8");
+}
+
+// i16：(tag >> (2·phys(logical))) & 3（= 该槽的 tag 位；3 = empty）
+std::string FnEmit::x87TagBitsAt(int logical) {
+    const std::string tag = x87LoadU16(x87l::kTag);
+    const std::string sh = bin("mul", "i32", x87Phys(logical), "2");
+    std::string sh16 = tmp();
+    add(sh16 + " = trunc i32 " + sh + " to i16");
+    std::string lsr = tmp();
+    add(lsr + " = lshr i16 " + tag + ", " + sh16);
+    std::string low = tmp();
+    add(low + " = and i16 " + lsr + ", 3");
+    return low;
+}
+
+// tag[phys] := (val == 0.0) ? 01 (zero) : 00 (valid)
+//   `known_zero`：1 = 生成期已知是零、0 = 已知非零、-1 = 未知（现算一条 fcmp）。
+void FnEmit::x87WriteTagSlot(int logical, int known_zero) {
+    const std::string phys = x87Phys(logical);
+    const std::string sh = bin("mul", "i32", phys, "2");
+    std::string sh16 = tmp();
+    add(sh16 + " = trunc i32 " + sh + " to i16");
+    std::string bit;
+    if (known_zero == 1) {
+        bit = "1";
+    } else if (known_zero == 0) {
+        bit = "0";
+    } else {
+        const std::string v = x87LoadSt(logical);
+        const std::string z = tmp();
+        add(z + " = fcmp oeq double " + v + ", 0.0");
+        bit = tmp();
+        add(bit + " = select i1 " + z + ", i16 1, i16 0");
+    }
+    const std::string three = tmp();
+    add(three + " = shl i16 3, " + sh16);
+    const std::string clr = tmp();
+    add(clr + " = xor i16 " + three + ", -1");
+    const std::string tag = x87LoadU16(x87l::kTag);
+    const std::string cleared = tmp();
+    add(cleared + " = and i16 " + tag + ", " + clr);
+    if (bit == "0") {
+        x87StoreU16(x87l::kTag, cleared);
+        return;
+    }
+    const std::string shifted = tmp();
+    add(shifted + " = shl i16 " + bit + ", " + sh16);
+    const std::string nv = tmp();
+    add(nv + " = or i16 " + cleared + ", " + shifted);
+    x87StoreU16(x87l::kTag, nv);
+}
+
+// tag[phys] := 11（empty）；`ffree` 用
+void FnEmit::x87SetTagEmpty(int logical) {
+    const std::string phys = x87Phys(logical);
+    const std::string sh = bin("mul", "i32", phys, "2");
+    std::string sh16 = tmp();
+    add(sh16 + " = trunc i32 " + sh + " to i16");
+    const std::string three = tmp();
+    add(three + " = shl i16 3, " + sh16);
+    const std::string tag = x87LoadU16(x87l::kTag);
+    const std::string nv = tmp();
+    add(nv + " = or i16 " + tag + ", " + three);
+    x87StoreU16(x87l::kTag, nv);
+}
+
+// 状态字的 C0..C3（其余位原样）—— 照 `exec_fpu.cpp` 的 `setCC`。
+// 每个参数是 `"true"` / `"false"` / 一个 i1 SSA 值名。
+void FnEmit::x87SetCC(const std::string& c0, const std::string& c1, const std::string& c2,
+                      const std::string& c3) {
+    // 位值与位移：C0=0x0100 C1=0x0200 C2=0x0400 C3=0x4000
+    struct Term {
+        const std::string* v;
+        int bit;
+    };
+    const Term terms[4] = {{&c0, 0x0100}, {&c1, 0x0200}, {&c2, 0x0400}, {&c3, 0x4000}};
+    std::string acc;
+    for (const Term& t : terms) {
+        std::string piece;
+        if (*t.v == "false") continue;
+        if (*t.v == "true") {
+            piece = std::to_string(t.bit);
+            if (acc.empty()) { acc = piece; continue; }
+            acc = bin("or", "i16", acc, piece);
+            continue;
+        }
+        piece = tmp();
+        add(piece + " = select i1 " + *t.v + ", i16 " + std::to_string(t.bit) + ", i16 0");
+        acc = acc.empty() ? piece : bin("or", "i16", acc, piece);
+    }
+    const std::string st = x87LoadU16(x87l::kStatus);
+    const std::string cleared = tmp();
+    add(cleared + " = and i16 " + st + ", -18177");  // ~0x4700
+    const std::string nv = acc.empty() ? cleared : bin("or", "i16", cleared, acc);
+    x87StoreU16(x87l::kStatus, nv);
+}
+
+// status |= <bits>（i16 常量串）+ **ES**（任务 0 / D55）。
+// ★ ES（0x0080）= 状态字里任一异常位（0x003F：IE/DE/ZE/OE/UE/PE）非零 —— 与解释器
+//   `syncStatus` 的最后一步**同一条**判据（D49 之前的实现就是这样；真机的栈上溢 = IE + ES）。
+//   ⇒ 所有把异常位并进状态字的站点都必须走这里，⛔ 不许在图里直接 `or i16 st, 1`：
+//   那样生成代码的 ES 恒 0，而解释器的 ES 会被置 ⇒ 差分当场红（两臂逐位比较状态字）。
+void FnEmit::x87OrStatus(const std::string& bits, const std::string& why) {
+    // `bits` 是生成期常量（十进制串）；异常位 ⇒ 同时置 ES。
+    std::uint16_t v = 0;
+    try {
+        v = static_cast<std::uint16_t>(std::stoul(bits));
+    } catch (...) {
+        fail("x87OrStatus 的 bits 不是数字常量：" + bits);
+        return;
+    }
+    if ((v & 0x003Fu) != 0) v = static_cast<std::uint16_t>(v | 0x0080u);
+    (void)why;
+    const std::string st = x87LoadU16(x87l::kStatus);
+    const std::string nv = tmp();
+    add(nv + " = or i16 " + st + ", " + std::to_string(v));
+    x87StoreU16(x87l::kStatus, nv);
+}
+
+// ★ 任务 0：上溢 / 下溢（判据与 `fpu_bridge.cpp` 的 `x87RaiseOverflowUnderflow` **同一份**）。
+//   全部是 `double` 的位型判断（⛔ 不调宿主 helper、⛔ 不读 MXCSR）：
+//     abs_r == 0x7FF0000000000000            ⇒ r 是 ±inf
+//     abs_a/b >= 0x7FF0000000000000          ⇒ a/b 不是有限值（inf 或 NaN）
+//     abs_r <  0x0010000000000000 && abs_r!=0 ⇒ r 是次正规
+//   ⚠ 这里用整型位比较而不是 `fcmp`：NaN 的 abs 位型 > inf 的位型，所以 ">= 0x7FF0…" 一次
+//   就把 inf 与 NaN 都归到"不有限"，与 `std::isfinite` 的用法一致（NaN 操作数时 r 是 NaN，
+//   `abs_r == inf` 为假 ⇒ 不会误置 OE）。
+void FnEmit::x87RaiseFloatFlags(const std::string& a, const std::string& b, const std::string& r,
+                                const std::string& not_zero_den) {
+    auto absBits = [&](const std::string& d) {
+        const std::string bits = tmp();
+        add(bits + " = bitcast double " + d + " to i64");
+        const std::string v = tmp();
+        add(v + " = and i64 " + bits + ", 9223372036854775807");
+        return v;
+    };
+    const std::string abs_r = absBits(r);
+    const std::string inf_r = tmp();
+    add(inf_r + " = icmp eq i64 " + abs_r + ", 9218868437227405312");  // 0x7FF0000000000000
+    const std::string abs_a = absBits(a);
+    const std::string nonfinite_a = tmp();
+    add(nonfinite_a + " = icmp uge i64 " + abs_a + ", 9218868437227405312");
+    const std::string abs_b = absBits(b);
+    const std::string nonfinite_b = tmp();
+    add(nonfinite_b + " = icmp uge i64 " + abs_b + ", 9218868437227405312");
+    const std::string both_finite = tmp();
+    add(both_finite + " = and i1 " + not1(nonfinite_a) + ", " + not1(nonfinite_b));
+    std::string oe = tmp();
+    add(oe + " = and i1 " + inf_r + ", " + both_finite);
+    if (!not_zero_den.empty()) oe = and1(oe, not_zero_den);
+    const std::string subnormal = tmp();
+    add(subnormal + " = icmp ult i64 " + abs_r + ", 4503599627370496");  // 0x0010000000000000
+    const std::string nonzero = tmp();
+    add(nonzero + " = icmp ne i64 " + abs_r + ", 0");
+    const std::string ue = and1(subnormal, nonzero);
+    // 状态字位：OE = 0x0008、UE = 0x0010；都带 ES（0x0080）⇒ 0x88 / 0x90（见 `x87OrStatus`）。
+    const std::string oe_m = tmp();
+    add(oe_m + " = select i1 " + oe + ", i16 136, i16 0");
+    const std::string ue_m = tmp();
+    add(ue_m + " = select i1 " + ue + ", i16 144, i16 0");
+    const std::string mask = bin("or", "i16", oe_m, ue_m);
+    const std::string st = x87LoadU16(x87l::kStatus);
+    const std::string nv = tmp();
+    add(nv + " = or i16 " + st + ", " + mask);
+    x87StoreU16(x87l::kStatus, nv);
+}
+
+// 状态字的 TOP 镜像（`exec_fpu.cpp` 的 `syncStatus` 的最后一步；每次 top 变化都要做）。
+void FnEmit::x87SyncTop() {
+    const std::string top = x87LoadTop();
+    const std::string st = x87LoadU16(x87l::kStatus);
+    const std::string cleared = tmp();
+    add(cleared + " = and i16 " + st + ", -14337");  // ~0x3800
+    std::string t16 = tmp();
+    add(t16 + " = trunc i32 " + top + " to i16");
+    const std::string sh = tmp();
+    add(sh + " = shl i16 " + t16 + ", 11");
+    const std::string nv = tmp();
+    add(nv + " = or i16 " + cleared + ", " + sh);
+    x87StoreU16(x87l::kStatus, nv);
+}
+
+// 压栈：照 `exec_fpu.cpp` 的 `push()`（含栈上溢 = C1=1 + IE + 退回原状）。
+void FnEmit::x87Push(const std::string& val, int known_zero) {
+    const std::string top = x87LoadTop();
+    const std::string next = bin("and", "i32", bin("sub", "i32", top, "1"), "7");
+    // 判据 = `next` 槽的 tag 位是不是 11（empty）
+    const std::string tag = x87LoadU16(x87l::kTag);
+    const std::string sh = bin("mul", "i32", next, "2");
+    std::string sh16 = tmp();
+    add(sh16 + " = trunc i32 " + sh + " to i16");
+    const std::string lsr = tmp();
+    add(lsr + " = lshr i16 " + tag + ", " + sh16);
+    const std::string low = tmp();
+    add(low + " = and i16 " + lsr + ", 3");
+    const std::string is_empty = tmp();
+    add(is_empty + " = icmp eq i16 " + low + ", 3");
+    const std::string id = std::to_string(label_id_++);
+    add("br i1 " + is_empty + ", label %x87p_ok_" + id + ", label %x87p_ovf_" + id);
+    // ---- 上溢臂（冷）：C1=1、IE、TOP 镜像、不改栈 ----
+    put("x87p_ovf_" + id + ":\n");
+    x87SetCC("false", "true", "false", "false");
+    x87OrStatus("1", "栈上溢：IE（0x0001）+ ES（0x0080）");  // ⛔ 不是 bridge 的 16
+    x87SyncTop();
+    add("br label %x87p_cont_" + id);
+    // ---- 正常臂：top=next、写槽、tag=valid/zero、TOP 镜像 ----
+    put("x87p_ok_" + id + ":\n");
+    x87StoreTop(next);
+    {
+        const std::string bytes = bin("shl", "i32", next, "3");
+        std::string off = tmp();
+        add(off + " = zext i32 " + bytes + " to i64");
+        std::string boff = tmp();
+        add(boff + " = add i64 " + off + ", " + std::to_string(static_cast<long long>(x87l::kRegs)));
+        std::string p = tmp();
+        add(p + " = getelementptr i8, ptr %cpu, i64 " + boff);
+        add("store double " + val + ", ptr " + p + ", align 8");
+    }
+    // tag 位：用 `next`（此刻 top 已经是 next ⇒ `x87WriteTagSlot(0, …)` 等价；这里直接按 next 算，
+    //   省一次 load —— 但为了与 `x87WriteTagSlot` 的唯一实现保持一致，仍走它（top 已就位）。
+    x87WriteTagSlot(0, known_zero);
+    x87SyncTop();
+    add("br label %x87p_cont_" + id);
+    put("x87p_cont_" + id + ":\n");
+}
+
+// 弹栈：照 `exec_fpu.cpp` 的 `pop()`（空栈不检查 —— 解释器也不检查，两臂一致）。
+void FnEmit::x87Pop() {
+    const std::string top = x87LoadTop();
+    const std::string sh = bin("mul", "i32", top, "2");
+    std::string sh16 = tmp();
+    add(sh16 + " = trunc i32 " + sh + " to i16");
+    const std::string three = tmp();
+    add(three + " = shl i16 3, " + sh16);
+    const std::string tag = x87LoadU16(x87l::kTag);
+    const std::string nv = tmp();
+    add(nv + " = or i16 " + tag + ", " + three);
+    x87StoreU16(x87l::kTag, nv);
+    const std::string next = bin("and", "i32", bin("add", "i32", top, "1"), "7");
+    x87StoreTop(next);
+    x87SyncTop();
+}
+
+// 已知常数的压栈（tag 位在生成期就定了 ⇒ 省掉 fcmp）
+void FnEmit::x87StoreConst(double v) {
+    // LLVM IR 的十六进制浮点常量：直接给**位型**（⛔ 不用十进制字面量，免得二次舍入）
+    std::uint64_t bits = 0;
+    std::memcpy(&bits, &v, 8);
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "0x%016llX", static_cast<unsigned long long>(bits));
+    x87Push(buf, v == 0.0 ? 1 : 0);
+}
+
+std::string FnEmit::x87LoadMemF64(const MemOperand& m) {
+    const std::string ea = eaOf(m);
+    std::string e64 = tmp();
+    add(e64 + " = zext i32 " + ea + " to i64");
+    std::string p = tmp();
+    add(p + " = getelementptr i8, ptr %mem, i64 " + e64);
+    std::string v = tmp();
+    add(v + " = load double, ptr " + p + ", align 1");
+    return v;
+}
+
+void FnEmit::x87StoreMemF64(const MemOperand& m, const std::string& v) {
+    const std::string ea = eaOf(m);
+    std::string e64 = tmp();
+    add(e64 + " = zext i32 " + ea + " to i64");
+    std::string p = tmp();
+    add(p + " = getelementptr i8, ptr %mem, i64 " + e64);
+    add("store double " + v + ", ptr " + p + ", align 1");
+}
+
+std::string FnEmit::x87LoadMemF32(const MemOperand& m) {
+    const std::string ea = eaOf(m);
+    std::string e64 = tmp();
+    add(e64 + " = zext i32 " + ea + " to i64");
+    std::string p = tmp();
+    add(p + " = getelementptr i8, ptr %mem, i64 " + e64);
+    std::string f = tmp();
+    add(f + " = load float, ptr " + p + ", align 1");
+    std::string d = tmp();
+    add(d + " = fpext float " + f + " to double");  // m32 → double 是**精确**的
+    return d;
+}
+
+void FnEmit::x87StoreMemF32(const MemOperand& m, const std::string& v) {
+    const std::string ea = eaOf(m);
+    std::string e64 = tmp();
+    add(e64 + " = zext i32 " + ea + " to i64");
+    std::string p = tmp();
+    add(p + " = getelementptr i8, ptr %mem, i64 " + e64);
+    std::string f = tmp();
+    add(f + " = fptrunc double " + v + " to float");  // 就近偶数（x87 的 fst m32 同样按 RC；本模型固定就近）
+    add("store float " + f + ", ptr " + p + ", align 1");
+}
+
+// double → 整数：照 `fpu_bridge.cpp` 的 `toI32` / `toI64`
+//   · 按控制字的 RC 四档取整（`llvm.roundeven` / `floor` / `ceil` / `trunc`）
+//   · 越界 / NaN ⇒ 置 IE + 整数不定值（⛔ 不做裸 `fptosi`：越界是 poison）
+// `size` = 2 / 4 → i32 路径（与解释器一致：m16 也走 i32 再截低 16 位）；8 → i64
+std::string FnEmit::x87ToInt(const std::string& v, unsigned size) {
+    const bool wide = (size == 8);
+    const std::string cw = x87LoadU16(x87l::kControl);
+    const std::string rc = tmp();
+    add(rc + " = and i16 " + cw + ", 3072");  // RC 位 = bit10-11
+    const std::string is_near = tmp();
+    add(is_near + " = icmp eq i16 " + rc + ", 0");
+    const std::string is_down = tmp();
+    add(is_down + " = icmp eq i16 " + rc + ", 1024");
+    const std::string is_up = tmp();
+    add(is_up + " = icmp eq i16 " + rc + ", 2048");
+    const std::string rn = tmp();
+    // ★ `llvm.rint` = "按**当前舍入模式**取整"（宿主 MXCSR 是就近偶数，且我们从不改它）⇒ 就是
+    //   x87 的 RC=最近偶数那一档，而且**不引 libm 调用**（`llvm.roundeven` 在 MSVC 目标上会落到
+    //   链接期找不到的 `roundeven` —— 实测 lld-link: undefined symbol）。
+    add(rn + " = call double @llvm.rint.f64(double " + v + ")");
+    const std::string rd = tmp();
+    add(rd + " = call double @llvm.floor.f64(double " + v + ")");
+    const std::string ru = tmp();
+    add(ru + " = call double @llvm.ceil.f64(double " + v + ")");
+    const std::string rz = tmp();
+    add(rz + " = call double @llvm.trunc.f64(double " + v + ")");
+    const std::string s1 = select1(is_near, "double", rn, rz);
+    const std::string s2 = select1(is_down, "double", rd, s1);
+    const std::string r = select1(is_up, "double", ru, s2);
+    // 区间判据：`r >= lo && r < hi`（NaN 两项都是 false ⇒ 落"越界"，与解释器同）
+    const char* lo = wide ? "-9223372036854775808.0" : "-2147483648.0";
+    const char* hi = wide ? "9223372036854775808.0" : "2147483648.0";
+    const std::string ge = tmp();
+    add(ge + " = fcmp oge double " + r + ", " + lo);
+    const std::string lt = tmp();
+    add(lt + " = fcmp olt double " + r + ", " + hi);
+    const std::string in = tmp();
+    add(in + " = and i1 " + ge + ", " + lt);
+    const std::string safe = select1(in, "double", r, "0.0");
+    const std::string conv = tmp();
+    add(conv + " = fptosi double " + safe + " to " + (wide ? "i64" : "i32"));
+    const std::string bad = not1(in);
+    const std::string indef = wide ? "-9223372036854775808" : "-2147483648";
+    const std::string res = select1(bad, wide ? "i64" : "i32", indef, conv);
+    const std::string ie = tmp();
+    // 0x0001 | 0x0080：IE + ES（任务 0；ES = 任一异常位，见 `x87OrStatus`）
+    add(ie + " = select i1 " + bad + ", i16 129, i16 0");
+    const std::string st = x87LoadU16(x87l::kStatus);
+    const std::string nv = tmp();
+    add(nv + " = or i16 " + st + ", " + ie);
+    x87StoreU16(x87l::kStatus, nv);
+    return res;
+}
+
+// `fist` / `fistp`：按**当前 RC** 取整写内存（`fisttp` 的"恒朝零"在 `emitX87` 里单独一条路径）
+void FnEmit::x87FistStore(const Insn& in) {
+    const std::string v = x87LoadSt(0);
+    const unsigned size = in.op0().mem.size;
+    const std::string iv = x87ToInt(v, size);
+    // 写内存（只写 m.size 个字节，小端）
+    const std::string ea = eaOf(in.op0().mem);
+    std::string e64 = tmp();
+    add(e64 + " = zext i32 " + ea + " to i64");
+    std::string p = tmp();
+    add(p + " = getelementptr i8, ptr %mem, i64 " + e64);
+    if (size == 8) {
+        add("store i64 " + iv + ", ptr " + p + ", align 1");
+    } else if (size == 4) {
+        add("store i32 " + iv + ", ptr " + p + ", align 1");
+    } else {
+        const std::string t = tmp();
+        add(t + " = trunc i32 " + iv + " to i16");
+        add("store i16 " + t + ", ptr " + p + ", align 1");
+    }
+}
+
+// 比较的 C0/C2/C3（无序 = C3=C2=C0=1；相等 ⇒ C3；小于 ⇒ C0；大于 ⇒ 全 0）
+void FnEmit::emitX87Compare(const Insn& in, bool pop_after, bool quiet) {
+    std::string b;
+    if (in.op1().kind == OpKind::Reg) {
+        b = x87LoadSt(x87StIndex(in.op1(), 1));
+    } else if (in.op0().kind == OpKind::Reg) {
+        b = x87LoadSt(x87StIndex(in.op0(), 1));
+    } else if (in.op0().kind == OpKind::Mem) {
+        b = (in.op0().mem.size == 4) ? x87LoadMemF32(in.op0().mem) : x87LoadMemF64(in.op0().mem);
+    } else {
+        b = x87LoadSt(1);  // 隐式源 = ST(1)
+    }
+    const std::string a = x87LoadSt(0);
+    const std::string uno = tmp();
+    add(uno + " = fcmp uno double " + a + ", " + b);
+    const std::string eq = tmp();
+    add(eq + " = fcmp oeq double " + a + ", " + b);
+    const std::string lt = tmp();
+    add(lt + " = fcmp olt double " + a + ", " + b);
+    const std::string c0 = or1(uno, lt);
+    const std::string c3 = or1(uno, eq);
+    x87SetCC(c0, "false", uno, c3);
+    // IE：`fcom*`（quiet=false）任何 NaN 都置；`fucom*` 只在 **SNaN** 置（与 `x87Compare` 同）
+    if (!quiet) {
+        const std::string ie = tmp();
+        add(ie + " = select i1 " + uno + ", i16 129, i16 0");
+        const std::string st = x87LoadU16(x87l::kStatus);
+        const std::string nv = tmp();
+        add(nv + " = or i16 " + st + ", " + ie);
+        x87StoreU16(x87l::kStatus, nv);
+    } else {
+        // SNaN 判据（quiet 位 = double 尾数的 bit51）：只对 signaling NaN 置 IE
+        auto snanOf = [&](const std::string& d) {
+            const std::string bitsv = tmp();
+            add(bitsv + " = bitcast double " + d + " to i64");
+            const std::string absb = tmp();
+            add(absb + " = and i64 " + bitsv + ", 9223372036854775807");
+            const std::string isnan = tmp();
+            add(isnan + " = icmp ugt i64 " + absb + ", 9218868437227405312");  // > 0x7FF0…
+            const std::string q = tmp();
+            add(q + " = and i64 " + bitsv + ", 2251799813685248");  // 0x0008_0000_0000_0000
+            const std::string isq = tmp();
+            add(isq + " = icmp ne i64 " + q + ", 0");
+            const std::string sn = tmp();
+            add(sn + " = and i1 " + isnan + ", " + not1(isq));
+            return sn;
+        };
+        const std::string sn = or1(snanOf(a), snanOf(b));
+        const std::string ie = tmp();
+        add(ie + " = select i1 " + sn + ", i16 129, i16 0");
+        const std::string st = x87LoadU16(x87l::kStatus);
+        const std::string nv = tmp();
+        add(nv + " = or i16 " + st + ", " + ie);
+        x87StoreU16(x87l::kStatus, nv);
+    }
+    if (pop_after) x87Pop();
+}
+
+// `fcomi` / `fcomip` / `fucomi` / `fucomip`：结果进 **EFLAGS**
+void FnEmit::emitX87CmpEflags(const Insn& in, bool pop_after, bool quiet) {
+    const int i = (in.op1().kind == OpKind::Reg) ? x87StIndex(in.op1(), 0) : x87StIndex(in.op0(), 1);
+    const std::string b = x87LoadSt(i);
+    const std::string a = x87LoadSt(0);
+    const std::string uno = tmp();
+    add(uno + " = fcmp uno double " + a + ", " + b);
+    const std::string eq = tmp();
+    add(eq + " = fcmp oeq double " + a + ", " + b);
+    const std::string lt = tmp();
+    add(lt + " = fcmp olt double " + a + ", " + b);
+    const std::string zf = or1(uno, eq);
+    const std::string cf = or1(uno, lt);
+    // `exec_fpu.cpp`：OF/SF/AF 清 0，ZF/PF/CF 按比较结果
+    const std::uint8_t w = flagsWriteMask(in);
+    const std::uint8_t m = wrMaskAt(cur_index_);
+    beginFlagWrite(w, m);
+    if (m & (1u << kBitZf)) deliverBit(kBitZf, zf);
+    if (m & (1u << kBitPf)) deliverBit(kBitPf, uno);
+    if (m & (1u << kBitCf)) deliverBit(kBitCf, cf);
+    if (m & (1u << kBitOf)) deliverBit(kBitOf, "false");
+    if (m & (1u << kBitSf)) deliverBit(kBitSf, "false");
+    if (m & (1u << kBitAf)) deliverBit(kBitAf, "false");
+    // IE：只有 fcom* 对 QNaN 也置；fucom* 只对 SNaN（这里与 `emitX87Compare` 同口径）
+    (void)quiet;
+    if (!quiet) {
+        const std::string ie = tmp();
+        add(ie + " = select i1 " + uno + ", i16 129, i16 0");
+        const std::string st = x87LoadU16(x87l::kStatus);
+        const std::string nv = tmp();
+        add(nv + " = or i16 " + st + ", " + ie);
+        x87StoreU16(x87l::kStatus, nv);
+    }
+    if (pop_after) x87Pop();
+}
+
+std::string FnEmit::x87CondValue(const Insn& in) {
+    switch (in.op) {
+        case Op::Fcmovb: return readBit(kBitCf);
+        case Op::Fcmove: return readBit(kBitZf);
+        case Op::Fcmovbe: return or1(readBit(kBitCf), readBit(kBitZf));
+        case Op::Fcmovu: return readBit(kBitPf);
+        case Op::Fcmovnb: return not1(readBit(kBitCf));
+        case Op::Fcmovne: return not1(readBit(kBitZf));
+        case Op::Fcmovnbe: return and1(not1(readBit(kBitCf)), not1(readBit(kBitZf)));
+        case Op::Fcmovnu: return not1(readBit(kBitPf));
+        default: return "false";
+    }
+}
+
+void FnEmit::emitX87Fcmov(const Insn& in) {
+    const std::string cond = x87CondValue(in);
+    const int i = (in.op1().kind == OpKind::Reg) ? x87StIndex(in.op1(), 1) : x87StIndex(in.op0(), 1);
+    // 照 `exec_fpu.cpp`：**条件成立才写**（不成立时连 tag 都不动）⇒ 用分支，不用 select。
+    const std::string id = std::to_string(label_id_++);
+    add("br i1 " + cond + ", label %x87f_take_" + id + ", label %x87f_cont_" + id);
+    put("x87f_take_" + id + ":\n");
+    x87StoreSt(0, x87LoadSt(i));
+    x87WriteTagSlot(0, -1);
+    add("br label %x87f_cont_" + id);
+    put("x87f_cont_" + id + ":\n");
+}
+
+// 超越函数族：`@lift_x87_sem(ptr %cpu, i32 <Op>)` —— 实现在 `exec_fpu.cpp`（解释器同一份）
+void FnEmit::emitX87HelperCall(const Insn& in) {
+    syncBeforeHostCall();  // 宿主调用前的既有纪律（tick + 寄存器写回）
+    add("call void @lift_x87_sem(ptr %cpu, i32 " + std::to_string(static_cast<int>(in.op)) + ")");
+    stats_->used_x87_sem = true;
+    ++stats_->x87_helper_sites;
+}
+
+// 二元算术（非 p 形态）：照 `exec_fpu.cpp` 的 `arith()`
+void FnEmit::emitX87Arith(const Insn& in) {
+    std::string a;
+    std::string b;
+    int dst = 0;
+    if (in.op0().kind == OpKind::Mem) {
+        b = (in.op0().mem.size == 4) ? x87LoadMemF32(in.op0().mem) : x87LoadMemF64(in.op0().mem);
+        a = x87LoadSt(0);
+        dst = 0;
+    } else {
+        dst = static_cast<int>(regSpec(in.op0().reg).index);
+        a = x87LoadSt(dst);
+        if (in.op1().kind == OpKind::Reg) {
+            b = x87LoadSt(static_cast<int>(regSpec(in.op1().reg).index));
+        } else if (in.op1().kind == OpKind::Mem) {
+            b = (in.op1().mem.size == 4) ? x87LoadMemF32(in.op1().mem) : x87LoadMemF64(in.op1().mem);
+        } else {
+            b = x87LoadSt(0);
+        }
+    }
+    std::string r;
+    switch (in.op) {
+        case Op::Fadd: r = bin("fadd", "double", a, b); break;
+        case Op::Fsub: r = bin("fsub", "double", a, b); break;
+        case Op::Fsubr: r = bin("fsub", "double", b, a); break;
+        case Op::Fmul: r = bin("fmul", "double", a, b); break;
+        case Op::Fdiv: r = bin("fdiv", "double", a, b); break;
+        default: r = bin("fdiv", "double", b, a); break;  // Fdivr
+    }
+    if (in.op == Op::Fdiv || in.op == Op::Fdivr) {
+        // 照 `x87Div`：**除数为 0** 时 —— 分子是 0 或 NaN ⇒ IE；否则 ⇒ ZE。
+        const std::string den = (in.op == Op::Fdiv) ? b : a;
+        const std::string num = (in.op == Op::Fdiv) ? a : b;
+        const std::string dz = tmp();
+        add(dz + " = fcmp oeq double " + den + ", 0.0");
+        const std::string num_zero = tmp();
+        add(num_zero + " = fcmp oeq double " + num + ", 0.0");
+        const std::string num_nan = tmp();
+        add(num_nan + " = fcmp uno double " + num + ", " + num);
+        const std::string bad = or1(num_zero, num_nan);
+        const std::string ie_cond = and1(dz, bad);
+        const std::string ze_cond = and1(dz, not1(bad));
+        const std::string ie = tmp();
+        // 0x0001 | 0x0080：IE + ES（任务 0）
+        add(ie + " = select i1 " + ie_cond + ", i16 129, i16 0");
+        const std::string ze = tmp();
+        // 0x0004 | 0x0080：ZE + ES（任务 0）
+        add(ze + " = select i1 " + ze_cond + ", i16 132, i16 0");
+        const std::string st = x87LoadU16(x87l::kStatus);
+        const std::string with_ie = tmp();
+        add(with_ie + " = or i16 " + st + ", " + ie);
+        const std::string with_ze = tmp();
+        add(with_ze + " = or i16 " + with_ie + ", " + ze);
+        x87StoreU16(x87l::kStatus, with_ze);
+        // ★ 任务 0：OE / UE 与解释器**同一份判据**（`b == 0` 的 inf 是 ZE，⛔ 不是上溢）。
+        //   ⚠ 这里**不 return**：结果照旧要 `x87StoreSt` / `x87WriteTagSlot` 落盘。
+        x87RaiseFloatFlags(a, b, r, not1(dz));
+    } else {
+        x87RaiseFloatFlags(a, b, r);
+    }
+    x87StoreSt(dst, r);
+    x87WriteTagSlot(dst, -1);
+}
+
+// ---------------------------------------------------------------------------------------
+// x87 的 10 字节扩展精度内存格式（`fpu_bridge.cpp:27-50` / `:52-...`）
+// ---------------------------------------------------------------------------------------
+// ★ 为什么字面量全是十进制：`add()` 直接把字符串拼进 IR，i64 的十六进制字面量在 LLVM 文本里
+//   不认 `0x` 前缀；这里用常量表把每个魔数写成十进制并标注原值（`⛔ 不许改值`）。
+std::string FnEmit::m80ToDouble(const std::string& p) {
+    const std::string sig = tmp();
+    add(sig + " = load i64, ptr " + p + ", align 1");
+    const std::string p8 = tmp();
+    add(p8 + " = getelementptr i8, ptr " + p + ", i64 8");
+    const std::string se = tmp();
+    add(se + " = load i16, ptr " + p8 + ", align 1");
+    const std::string negb = tmp();
+    add(negb + " = and i16 " + se + ", -32768");  // 0x8000
+    const std::string neg = tmp();
+    add(neg + " = icmp ne i16 " + negb + ", 0");
+    const std::string e16 = tmp();
+    add(e16 + " = and i16 " + se + ", 32767");  // 0x7FFF
+    const std::string e32 = tmp();
+    add(e32 + " = zext i16 " + e16 + " to i32");
+    const std::string sgn64 = select1(neg, "i64", "-9223372036854775808", "0");  // 1<<63
+    // ---- NaN / Inf（`e == 0x7FFF`）----
+    const std::string e_all = tmp();
+    add(e_all + " = icmp eq i32 " + e32 + ", 32767");
+    const std::string sh1 = tmp();
+    add(sh1 + " = shl i64 " + sig + ", 1");
+    const std::string is_inf = tmp();
+    add(is_inf + " = icmp eq i64 " + sh1 + ", 0");
+    const std::string fs = tmp();
+    add(fs + " = lshr i64 " + sig + ", 11");
+    const std::string fm = tmp();
+    add(fm + " = and i64 " + fs + ", 4503599627370495");  // 0xFFFFFFFFFFFFF
+    const std::string fz = tmp();
+    add(fz + " = icmp eq i64 " + fm + ", 0");
+    const std::string fr = select1(fz, "i64", "2251799813685248", fm);  // 0x8000000000000
+    const std::string nb0 = tmp();
+    add(nb0 + " = or i64 " + fr + ", 9218868437227405312");  // 0x7FF0000000000000
+    const std::string nanb = tmp();
+    add(nanb + " = or i64 " + nb0 + ", " + sgn64);
+    const std::string infb = tmp();
+    add(infb + " = or i64 9218868437227405312, " + sgn64);
+    const std::string spb = select1(is_inf, "i64", infb, nanb);
+    // ---- 零（`e == 0 && sig == 0`）----
+    const std::string zs = tmp();
+    add(zs + " = icmp eq i64 " + sig + ", 0");
+    const std::string ze = tmp();
+    add(ze + " = icmp eq i32 " + e32 + ", 0");
+    const std::string is_zero = and1(zs, ze);
+    // ---- 有限（`biased = (e==0) ? 1 : e`；`v = sig · 2^(biased-16383-63)`）----
+    const std::string biased = select1(ze, "i32", "1", e32);
+    const std::string m = tmp();
+    add(m + " = uitofp i64 " + sig + " to double");
+    const std::string ex = bin("sub", "i32", biased, "16446");  // 16383 + 63
+    const std::string lv = tmp();
+    add(lv + " = call double @llvm.ldexp.f64(double " + m + ", i32 " + ex + ")");
+    stats_->used_ldexp = true;
+    const std::string nlv = tmp();
+    add(nlv + " = fneg double " + lv);
+    const std::string fin = select1(neg, "double", nlv, lv);
+    const std::string zv = tmp();
+    add(zv + " = bitcast i64 " + sgn64 + " to double");
+    const std::string sv = tmp();
+    add(sv + " = bitcast i64 " + spb + " to double");
+    const std::string nz = select1(is_zero, "double", zv, fin);
+    return select1(e_all, "double", sv, nz);
+}
+
+void FnEmit::doubleToM80(const std::string& v, const std::string& p) {
+    const std::string bits = tmp();
+    add(bits + " = bitcast double " + v + " to i64");
+    const std::string nb = tmp();
+    add(nb + " = lshr i64 " + bits + ", 63");
+    const std::string neg = tmp();
+    add(neg + " = icmp ne i64 " + nb + ", 0");
+    const std::string ex = tmp();
+    add(ex + " = lshr i64 " + bits + ", 52");
+    const std::string e64 = tmp();
+    add(e64 + " = and i64 " + ex + ", 2047");  // 0x7FF
+    const std::string e32 = tmp();
+    add(e32 + " = trunc i64 " + e64 + " to i32");
+    const std::string frac = tmp();
+    add(frac + " = and i64 " + bits + ", 4503599627370495");  // 0xFFFFFFFFFFFFF
+    // 正规：signif = 1<<63 | frac<<11；se = e + 15360（= 16383 - 1023）
+    const std::string fs = tmp();
+    add(fs + " = shl i64 " + frac + ", 11");
+    const std::string msb = tmp();
+    add(msb + " = or i64 9223372036854775808, " + fs);
+    const std::string se_n = bin("add", "i32", e32, "15360");
+    // 次正规（e==0 && frac!=0）：先规格化（`fpu_bridge.cpp:67-75` 的 while）
+    //   sh = clz64(frac) - 11 = 52 - floor(log2(frac))；signif = 1<<63 | ((frac<<sh) & mask)<<11
+    //   se = 16383 - 1022 - sh = 15361 - sh
+    const std::string lz = tmp();
+    add(lz + " = call i64 @llvm.ctlz.i64(i64 " + frac + ", i1 false)");
+    stats_->used_ctlz64 = true;
+    const std::string sh = tmp();
+    add(sh + " = sub i64 " + lz + ", 11");
+    const std::string sh32 = tmp();
+    add(sh32 + " = trunc i64 " + sh + " to i32");
+    const std::string fsh = tmp();
+    add(fsh + " = shl i64 " + frac + ", " + sh);
+    const std::string fshm = tmp();
+    add(fshm + " = and i64 " + fsh + ", 4503599627370495");
+    const std::string fsh11 = tmp();
+    add(fsh11 + " = shl i64 " + fshm + ", 11");
+    const std::string ms = tmp();
+    add(ms + " = or i64 9223372036854775808, " + fsh11);
+    const std::string se_s = bin("sub", "i32", "15361", sh32);
+    // Inf / NaN：se = 0x7FFF；signif = 1<<63 | (frac==0 ? 0 : frac<<11)
+    const std::string fz = tmp();
+    add(fz + " = icmp eq i64 " + frac + ", 0");
+    const std::string fsp = select1(fz, "i64", "0", fs);
+    const std::string msp = tmp();
+    add(msp + " = or i64 9223372036854775808, " + fsp);
+    // ---- 组装 ----
+    const std::string is_special = bin("icmp eq", "i32", e32, "2047");
+    const std::string is_sub = and1(bin("icmp eq", "i32", e32, "0"), not1(fz));
+    const std::string is_zero = and1(bin("icmp eq", "i32", e32, "0"), fz);
+    const std::string sig1 = select1(is_special, "i64", msp, msb);
+    const std::string sig2 = select1(is_zero, "i64", "0", sig1);
+    const std::string sig3 = select1(is_sub, "i64", ms, sig2);
+    const std::string se1 = select1(is_special, "i32", "32767", se_n);
+    const std::string se2 = select1(is_sub, "i32", se_s, se1);
+    const std::string se3 = select1(is_zero, "i32", "0", se2);
+    const std::string negb = select1(neg, "i32", "-32768", "0");  // 0x8000
+    const std::string sef = bin("or", "i32", se3, negb);
+    add("store i64 " + sig3 + ", ptr " + p + ", align 1");
+    const std::string p8 = tmp();
+    add(p8 + " = getelementptr i8, ptr " + p + ", i64 8");
+    const std::string se16 = tmp();
+    add(se16 + " = trunc i32 " + sef + " to i16");
+    add("store i16 " + se16 + ", ptr " + p8 + ", align 1");
+}
+
+// 保存环境 / 保存区（`exec_fpu.cpp:337-367`：doSaveEnv + doFnsave + doFninit）
+void FnEmit::emitX87SaveEnv(const MemOperand& m, bool with_regs) {
+    x87SyncTop();  // `syncStatus`：状态字的 TOP 镜像（`exec_fpu.cpp:1425` 先 sync 再 save）
+    const std::string p = memPtrFor(eaOf(m));
+    auto store_u16_as_u32 = [&](std::uint64_t off, const std::string& v16) {
+        const std::string z = tmp();
+        add(z + " = zext i16 " + v16 + " to i32");
+        const std::string q = tmp();
+        add(q + " = getelementptr i8, ptr " + p + ", i64 " + std::to_string((long long)off));
+        add("store i32 " + z + ", ptr " + q + ", align 1");
+    };
+    store_u16_as_u32(0, x87LoadU16(x87l::kControl));
+    store_u16_as_u32(4, x87LoadU16(x87l::kStatus));
+    store_u16_as_u32(8, x87LoadU16(x87l::kTag));
+    for (int i = 12; i <= 24; i += 4) {  // FIP / FCS+FOP / FDP / FDS：解释器一律写 0
+        const std::string q = tmp();
+        add(q + " = getelementptr i8, ptr " + p + ", i64 " + std::to_string(i));
+        add("store i32 0, ptr " + q + ", align 1");
+    }
+    if (!with_regs) return;
+    for (int i = 0; i < 8; ++i) {
+        const std::string q = tmp();
+        add(q + " = getelementptr i8, ptr " + p + ", i64 " + std::to_string(28 + 10 * i));
+        doubleToM80(x87LoadSt(i), q);
+    }
+    // `doFnsave` 之后 FPU 处于 init 状态（`exec_fpu.cpp:366` → `doFninit`：`X87State::reset()`）
+    x87StoreU16(x87l::kControl, "956");  // 0x037F
+    x87StoreU16(x87l::kStatus, "0");
+    x87StoreTop("0");
+    x87StoreU16(x87l::kTag, "-1");  // 0xFFFF
+    for (int i = 0; i < 8; ++i) {
+        const std::string q = tmp();
+        add(q + " = getelementptr i8, ptr %cpu, i64 " +
+            std::to_string(static_cast<long long>(x87l::kRegs + 8u * static_cast<unsigned>(i))));
+        add("store double 0.0, ptr " + q + ", align 8");
+    }
+}
+
+// 恢复环境 / 保存区（`exec_fpu.cpp:347-353` 的 doLoadEnv + `:369-379` 的 doFrstor）
+void FnEmit::emitX87RestoreEnv(const MemOperand& m, bool with_regs) {
+    const std::string p = memPtrFor(eaOf(m));
+    auto load_u16 = [&](std::uint64_t off) {
+        const std::string q = tmp();
+        add(q + " = getelementptr i8, ptr " + p + ", i64 " + std::to_string((long long)off));
+        const std::string v = tmp();
+        add(v + " = load i16, ptr " + q + ", align 1");
+        return v;
+    };
+    x87StoreU16(x87l::kControl, load_u16(0));
+    const std::string st = load_u16(4);
+    x87StoreU16(x87l::kStatus, st);
+    x87StoreU16(x87l::kTag, load_u16(8));
+    const std::string sh = tmp();
+    add(sh + " = lshr i16 " + st + ", 11");
+    const std::string t7 = tmp();
+    add(t7 + " = and i16 " + sh + ", 7");
+    const std::string top = tmp();
+    add(top + " = zext i16 " + t7 + " to i32");
+    x87StoreTop(top);  // ★ 必须在读寄存器**之前**（`phys(i)` 依赖 top）
+    if (!with_regs) return;
+    for (int i = 0; i < 8; ++i) {
+        const std::string q = tmp();
+        add(q + " = getelementptr i8, ptr " + p + ", i64 " + std::to_string(28 + 10 * i));
+        x87StoreSt(i, m80ToDouble(q));
+        // ★ `doFrstor`（`exec_fpu.cpp:369-379`）**不写 tag**：tag 来自环境区（上面已 store）。
+        //   ⛔ 不要在这里 `x87WriteTagSlot` —— 那会把环境里的 tag 覆盖成 valid。
+    }
+    x87StoreTop(top);  // `exec_fpu.cpp:378` 再算一次（值相同，照抄）
+}
+
+// `fld` / `fst(p)` 的 10 字节扩展精度内存形态（`exec_fpu.cpp:1266-1304` + `x87LoadMem(..,10)`）
+void FnEmit::emitX87(const Insn& in) {
+    ++stats_->x87_inline_sites;
+    switch (in.op) {
+        // ---- 压栈族 ----
+        case Op::Fld: {
+            if (in.op0().kind == OpKind::Reg) {
+                const int i = x87StIndex(in.op0(), 0);
+                x87Push(x87LoadSt(i), -1);
+            } else if (in.op0().mem.size == 4) {
+                x87Push(x87LoadMemF32(in.op0().mem), -1);
+            } else if (in.op0().mem.size == 10) {
+                // ★ 2026-11-15：10 字节扩展精度（`x87LoadMem(..,10)` → `m80ToDouble`）
+                const std::string ea = eaOf(in.op0().mem);
+                const std::string e64 = tmp();
+                add(e64 + " = zext i32 " + ea + " to i64");
+                const std::string p = tmp();
+                add(p + " = getelementptr i8, ptr %mem, i64 " + e64);
+                x87Push(m80ToDouble(p), -1);
+            } else {
+                x87Push(x87LoadMemF64(in.op0().mem), -1);
+            }
+            return;
+        }
+        case Op::Fild: {
+            const MemOperand& m = in.op0().mem;
+            const std::string ea = eaOf(m);
+            std::string e64 = tmp();
+            add(e64 + " = zext i32 " + ea + " to i64");
+            std::string p = tmp();
+            add(p + " = getelementptr i8, ptr %mem, i64 " + e64);
+            std::string v;
+            if (m.size == 2) {
+                const std::string l = tmp();
+                add(l + " = load i16, ptr " + p + ", align 1");
+                const std::string s = tmp();
+                add(s + " = sext i16 " + l + " to i32");
+                v = tmp();
+                add(v + " = sitofp i32 " + s + " to double");
+            } else if (m.size == 4) {
+                const std::string l = tmp();
+                add(l + " = load i32, ptr " + p + ", align 1");
+                v = tmp();
+                add(v + " = sitofp i32 " + l + " to double");
+            } else {
+                const std::string l = tmp();
+                add(l + " = load i64, ptr " + p + ", align 1");
+                v = tmp();
+                add(v + " = sitofp i64 " + l + " to double");
+            }
+            x87Push(v, -1);
+            return;
+        }
+        case Op::Fldz: x87StoreConst(0.0); return;
+        case Op::Fld1: x87StoreConst(1.0); return;
+        case Op::Fldpi: x87StoreConst(3.14159265358979323846); return;
+        case Op::Fldln2: x87StoreConst(0.69314718055994530942); return;
+        case Op::Fldlg2: x87StoreConst(0.30102999566398119521); return;
+        case Op::Fldl2e: x87StoreConst(1.44269504088896340736); return;
+        case Op::Fldl2t: x87StoreConst(3.32192809488736234787); return;
+        // ---- 落盘族 ----
+        case Op::Fst:
+        case Op::Fstp: {
+            const std::string v = x87LoadSt(0);
+            if (in.op0().kind == OpKind::Reg) {
+                const int i = x87StIndex(in.op0(), 0);
+                if (i != 0) {
+                    x87StoreSt(i, v);
+                    x87WriteTagSlot(i, -1);
+                }
+            } else if (in.op0().mem.size == 4) {
+                x87StoreMemF32(in.op0().mem, v);
+            } else if (in.op0().mem.size == 10) {
+                // ★ 2026-11-15：10 字节扩展精度（`x87StoreMem(..,10)` → `doubleToM80`）
+                const std::string ea = eaOf(in.op0().mem);
+                const std::string e64 = tmp();
+                add(e64 + " = zext i32 " + ea + " to i64");
+                const std::string p = tmp();
+                add(p + " = getelementptr i8, ptr %mem, i64 " + e64);
+                doubleToM80(v, p);
+            } else {
+                x87StoreMemF64(in.op0().mem, v);
+            }
+            if (in.op == Op::Fstp) x87Pop();
+            return;
+        }
+        case Op::Fist:
+        case Op::Fistp:
+        case Op::Fisttp: {
+            if (in.op == Op::Fisttp) {
+                // `fisttp` 恒朝零：临时把 RC 写成 3 是**不对**的（那是状态字的一部分）
+                // ⇒ 用 `llvm.trunc` 单独一条路径（与 `x87ToI32Trunc` 同语义）。
+                const std::string v = x87LoadSt(0);
+                const unsigned size = in.op0().mem.size;
+                const bool wide = (size == 8);
+                const std::string t0 = tmp();
+                add(t0 + " = call double @llvm.trunc.f64(double " + v + ")");
+                const char* lo = wide ? "-9223372036854775808.0" : "-2147483648.0";
+                const char* hi = wide ? "9223372036854775808.0" : "2147483648.0";
+                const std::string ge = tmp();
+                add(ge + " = fcmp oge double " + t0 + ", " + lo);
+                const std::string lt = tmp();
+                add(lt + " = fcmp olt double " + t0 + ", " + hi);
+                const std::string inr = tmp();
+                add(inr + " = and i1 " + ge + ", " + lt);
+                const std::string safe = select1(inr, "double", t0, "0.0");
+                const std::string conv = tmp();
+                add(conv + " = fptosi double " + safe + " to " + (wide ? "i64" : "i32"));
+                const std::string indef = wide ? "-9223372036854775808" : "-2147483648";
+                const std::string iv = select1(not1(inr), wide ? "i64" : "i32", indef, conv);
+                const std::string ie = tmp();
+                add(ie + " = select i1 " + not1(inr) + ", i16 129, i16 0");
+                const std::string st = x87LoadU16(x87l::kStatus);
+                const std::string nv = tmp();
+                add(nv + " = or i16 " + st + ", " + ie);
+                x87StoreU16(x87l::kStatus, nv);
+                // 写内存
+                const std::string ea = eaOf(in.op0().mem);
+                std::string e64 = tmp();
+                add(e64 + " = zext i32 " + ea + " to i64");
+                std::string p = tmp();
+                add(p + " = getelementptr i8, ptr %mem, i64 " + e64);
+                if (wide) {
+                    add("store i64 " + iv + ", ptr " + p + ", align 1");
+                } else if (size == 4) {
+                    add("store i32 " + iv + ", ptr " + p + ", align 1");
+                } else {
+                    const std::string tr = tmp();
+                    add(tr + " = trunc i32 " + iv + " to i16");
+                    add("store i16 " + tr + ", ptr " + p + ", align 1");
+                }
+                x87Pop();
+                return;
+            }
+            x87FistStore(in);
+            if (in.op == Op::Fistp) x87Pop();
+            return;
+        }
+        // ---- 四则 ----
+        case Op::Fadd:
+        case Op::Fsub:
+        case Op::Fsubr:
+        case Op::Fmul:
+        case Op::Fdiv:
+        case Op::Fdivr:
+            emitX87Arith(in);
+            return;
+        case Op::Faddp:
+        case Op::Fsubp:
+        case Op::Fsubrp:
+        case Op::Fmulp:
+        case Op::Fdivp:
+        case Op::Fdivrp: {
+            // `faddp st(i), st` ⇒ ST(i) = ST(i) op ST0，然后 pop（照 `exec_fpu.cpp` 的重写）
+            const int i = (in.op0().kind == OpKind::Reg) ? static_cast<int>(regSpec(in.op0().reg).index) : 1;
+            const std::string a = x87LoadSt(i);
+            const std::string b = x87LoadSt(0);
+            std::string r;
+            switch (in.op) {
+                case Op::Faddp: r = bin("fadd", "double", a, b); break;
+                case Op::Fsubp: r = bin("fsub", "double", a, b); break;
+                case Op::Fsubrp: r = bin("fsub", "double", b, a); break;
+                case Op::Fmulp: r = bin("fmul", "double", a, b); break;
+                case Op::Fdivp: r = bin("fdiv", "double", a, b); break;
+                default: r = bin("fdiv", "double", b, a); break;
+            }
+            // ★ 任务 0：OE / UE（解释器走 `x87Div`/`x87Add`… 的同一份判据）
+            x87RaiseFloatFlags(a, b, r);
+            x87StoreSt(i, r);
+            x87WriteTagSlot(i, -1);
+            x87Pop();
+            return;
+        }
+        case Op::Fiadd:
+        case Op::Fisub:
+        case Op::Fisubr:
+        case Op::Fimul:
+        case Op::Fidiv:
+        case Op::Fidivr: {
+            const MemOperand& m = in.op0().mem;
+            const std::string ea = eaOf(m);
+            std::string e64 = tmp();
+            add(e64 + " = zext i32 " + ea + " to i64");
+            std::string p = tmp();
+            add(p + " = getelementptr i8, ptr %mem, i64 " + e64);
+            std::string b;
+            if (m.size == 2) {
+                const std::string l = tmp();
+                add(l + " = load i16, ptr " + p + ", align 1");
+                const std::string s = tmp();
+                add(s + " = sext i16 " + l + " to i32");
+                b = tmp();
+                add(b + " = sitofp i32 " + s + " to double");
+            } else if (m.size == 4) {
+                const std::string l = tmp();
+                add(l + " = load i32, ptr " + p + ", align 1");
+                b = tmp();
+                add(b + " = sitofp i32 " + l + " to double");
+            } else {
+                const std::string l = tmp();
+                add(l + " = load i64, ptr " + p + ", align 1");
+                b = tmp();
+                add(b + " = sitofp i64 " + l + " to double");
+            }
+            const std::string a = x87LoadSt(0);
+            std::string r;
+            switch (in.op) {
+                case Op::Fiadd: r = bin("fadd", "double", a, b); break;
+                case Op::Fisub: r = bin("fsub", "double", a, b); break;
+                case Op::Fisubr: r = bin("fsub", "double", b, a); break;
+                case Op::Fimul: r = bin("fmul", "double", a, b); break;
+                case Op::Fidiv: r = bin("fdiv", "double", a, b); break;
+                default: r = bin("fdiv", "double", b, a); break;
+            }
+            // ★ 任务 0：OE / UE（与解释器 `integerArith` → `x87Div`/`x87Add`… 同一份判据）
+            x87RaiseFloatFlags(a, b, r);
+            x87StoreSt(0, r);
+            x87WriteTagSlot(0, -1);
+            return;
+        }
+        // ---- 比较 ----
+        case Op::Fcom: emitX87Compare(in, false, false); return;
+        case Op::Fcomp: emitX87Compare(in, true, false); return;
+        case Op::Fucom: emitX87Compare(in, false, true); return;
+        case Op::Fucomp: emitX87Compare(in, true, true); return;
+        case Op::Fcompp:
+            emitX87Compare(in, false, false);
+            x87Pop();
+            x87Pop();
+            return;
+        case Op::Fucompp:
+            emitX87Compare(in, false, true);
+            x87Pop();
+            x87Pop();
+            return;
+        case Op::Ftst: {
+            const std::string a = x87LoadSt(0);
+            const std::string uno = tmp();
+            add(uno + " = fcmp uno double " + a + ", 0.0");
+            const std::string eq = tmp();
+            add(eq + " = fcmp oeq double " + a + ", 0.0");
+            const std::string lt = tmp();
+            add(lt + " = fcmp olt double " + a + ", 0.0");
+            x87SetCC(or1(uno, lt), "false", uno, or1(uno, eq));
+            const std::string ie = tmp();
+            add(ie + " = select i1 " + uno + ", i16 1, i16 0");
+            const std::string st = x87LoadU16(x87l::kStatus);
+            const std::string nv = tmp();
+            add(nv + " = or i16 " + st + ", " + ie);
+            x87StoreU16(x87l::kStatus, nv);
+            return;
+        }
+        case Op::Fcomi: emitX87CmpEflags(in, false, false); return;
+        case Op::Fcomip: emitX87CmpEflags(in, true, false); return;
+        case Op::Fucomi: emitX87CmpEflags(in, false, true); return;
+        case Op::Fucomip: emitX87CmpEflags(in, true, true); return;
+        case Op::Fcmovb:
+        case Op::Fcmove:
+        case Op::Fcmovbe:
+        case Op::Fcmovu:
+        case Op::Fcmovnb:
+        case Op::Fcmovne:
+        case Op::Fcmovnbe:
+        case Op::Fcmovnu:
+            emitX87Fcmov(in);
+            return;
+        // ---- 控制 / 状态字 ----
+        case Op::Fnstsw: {
+            x87SyncTop();  // = `syncStatus` 的 TOP 部分（挂账异常位在这一层不存在）
+            const std::string sw = x87LoadU16(x87l::kStatus);
+            const std::string z = tmp();
+            add(z + " = zext i16 " + sw + " to i32");
+            if (in.op0().kind == OpKind::Reg) {
+                writeRegValue(in.op0().reg, z);
+            } else if (in.op0().kind == OpKind::Mem) {
+                const std::string ea = eaOf(in.op0().mem);
+                std::string e64 = tmp();
+                add(e64 + " = zext i32 " + ea + " to i64");
+                std::string p = tmp();
+                add(p + " = getelementptr i8, ptr %mem, i64 " + e64);
+                add("store i16 " + sw + ", ptr " + p + ", align 1");
+            } else {
+                writeRegValue(Reg::AX, z);
+            }
+            return;
+        }
+        case Op::Fldcw: {
+            const std::string ea = eaOf(in.op0().mem);
+            std::string e64 = tmp();
+            add(e64 + " = zext i32 " + ea + " to i64");
+            std::string p = tmp();
+            add(p + " = getelementptr i8, ptr %mem, i64 " + e64);
+            const std::string cw = tmp();
+            add(cw + " = load i16, ptr " + p + ", align 1");
+            x87StoreU16(x87l::kControl, cw);
+            return;
+        }
+        case Op::Fnstcw: {
+            const std::string cw = x87LoadU16(x87l::kControl);
+            const std::string ea = eaOf(in.op0().mem);
+            std::string e64 = tmp();
+            add(e64 + " = zext i32 " + ea + " to i64");
+            std::string p = tmp();
+            add(p + " = getelementptr i8, ptr %mem, i64 " + e64);
+            add("store i16 " + cw + ", ptr " + p + ", align 1");
+            return;
+        }
+        // ---- 栈操作 ----
+        case Op::Fxch: {
+            const int i = (in.op0().kind == OpKind::Reg) ? static_cast<int>(regSpec(in.op0().reg).index) : 1;
+            const std::string v0 = x87LoadSt(0);
+            const std::string v1 = x87LoadSt(i);
+            x87StoreSt(0, v1);
+            x87StoreSt(i, v0);
+            return;
+        }
+        case Op::Ffree: {
+            const int i = (in.op0().kind == OpKind::Reg) ? static_cast<int>(regSpec(in.op0().reg).index) : 0;
+            x87SetTagEmpty(i);
+            return;
+        }
+        case Op::Fdecstp:
+        case Op::Fincstp: {
+            const std::string top = x87LoadTop();
+            // `fdecstp` = (top + 7) & 7；`fincstp` = (top + 1) & 7（与 `exec_fpu.cpp` 同一条）
+            const char* d = (in.op == Op::Fdecstp) ? "7" : "1";
+            x87StoreTop(bin("add", "i32", top, d));
+            x87SyncTop();
+            return;
+        }
+        // ---- 状态字 / 控制字 ----
+        case Op::Fninit: {
+            // 照 `X87State::reset()`：8 个槽清零、控制字回 0x037F、状态字 0、top 0、tag 全 empty。
+            // ⚠ 解释器的 `reset()` 会 `memset(regs)` ⇒ 这里也必须清（否则 `fninit; fstp` 的载荷不同）。
+            for (int k = 0; k < 8; ++k) {
+                const std::string p = tmp();
+                add(p + " = getelementptr i8, ptr %cpu, i64 " +
+                    std::to_string(static_cast<long long>(x87l::kRegs + 8ull * static_cast<unsigned>(k))));
+                add("store double 0.0, ptr " + p + ", align 8");
+            }
+            x87StoreU16(x87l::kControl, "959");  // 0x037F
+            x87StoreU16(x87l::kStatus, "0");
+            x87StoreTop("0");
+            x87StoreU16(x87l::kTag, "-1");  // 0xFFFF
+            return;
+        }
+        case Op::Fclex: {
+            // 清 IE/DE/ZE/OE/UE/PE/SF/ES = 低 8 位（与 `exec_fpu.cpp` 同一条掩码）
+            const std::string st = x87LoadU16(x87l::kStatus);
+            const std::string nv = tmp();
+            add(nv + " = and i16 " + st + ", -256");  // ~0x00FF
+            x87StoreU16(x87l::kStatus, nv);
+            return;
+        }
+        // ---- 一元 ----
+        case Op::Fchs: {
+            const std::string v = x87LoadSt(0);
+            const std::string r = tmp();
+            add(r + " = fneg double " + v);
+            x87StoreSt(0, r);
+            x87WriteTagSlot(0, -1);
+            return;
+        }
+        case Op::Fabs: {
+            const std::string v = x87LoadSt(0);
+            const std::string r = tmp();
+            add(r + " = call double @llvm.fabs.f64(double " + v + ")");
+            x87StoreSt(0, r);
+            x87WriteTagSlot(0, -1);
+            return;
+        }
+        case Op::Fsqrt: {
+            const std::string v = x87LoadSt(0);
+            const std::string neg = tmp();
+            add(neg + " = fcmp olt double " + v + ", 0.0");
+            const std::string r = tmp();
+            add(r + " = call double @llvm.sqrt.f64(double " + v + ")");
+            const std::string ie = tmp();
+            add(ie + " = select i1 " + neg + ", i16 129, i16 0");
+            const std::string st = x87LoadU16(x87l::kStatus);
+            const std::string nv = tmp();
+            add(nv + " = or i16 " + st + ", " + ie);
+            x87StoreU16(x87l::kStatus, nv);
+            x87StoreSt(0, r);
+            x87WriteTagSlot(0, -1);
+            return;
+        }
+        case Op::Frndint: {
+            const std::string v = x87LoadSt(0);
+            const std::string r = x87ToInt(v, 8);  // 复用 RC 四档（返回 i64）
+            const std::string back = tmp();
+            add(back + " = sitofp i64 " + r + " to double");
+            x87StoreSt(0, back);
+            x87WriteTagSlot(0, -1);
+            return;
+        }
+        case Op::Fwait:
+        case Op::Fnop: return;
+        // ---- 超越函数族：宿主 helper（解释器的同一份实现）----
+        case Op::Fsin:
+        case Op::Fcos:
+        case Op::Fsincos:
+        case Op::Fptan:
+        case Op::Fpatan:
+        case Op::Fyl2x:
+        case Op::Fyl2xp1:
+        case Op::F2xm1:
+        case Op::Fscale:
+        case Op::Fprem:
+        case Op::Fprem1:
+        case Op::Fxtract:
+        case Op::Fxam: emitX87HelperCall(in); return;
+        // ---- 环境 / 保存区（2026-11-15：`lift_one` → 0，改成内联的 28B/108B 读写）----
+        //   `exec_fpu.cpp:1412-1433` 的四个 case 逐条照抄：`fnsave` 之后 FPU 处于 init 状态。
+        case Op::Fldenv:
+            if (in.op0().kind != OpKind::Mem) { emitTrap(in, "fldenv 只支持内存操作数"); return; }
+            emitX87RestoreEnv(in.op0().mem, /*with_regs=*/false);
+            return;
+        case Op::Fnstenv:
+            if (in.op0().kind != OpKind::Mem) { emitTrap(in, "fnstenv 只支持内存操作数"); return; }
+            emitX87SaveEnv(in.op0().mem, /*with_regs=*/false);
+            return;
+        case Op::Fsave:
+        case Op::Fnsave:
+            if (in.op0().kind != OpKind::Mem) { emitTrap(in, "fnsave 只支持内存操作数"); return; }
+            emitX87SaveEnv(in.op0().mem, /*with_regs=*/true);
+            return;
+        case Op::Frstor:
+            if (in.op0().kind != OpKind::Mem) { emitTrap(in, "frstor 只支持内存操作数"); return; }
+            emitX87RestoreEnv(in.op0().mem, /*with_regs=*/true);
+            return;
+        default:
+            // `unsupportedReasonOf` 应当把这些挡在 `lift_one` 路上（生成器内部不一致 ⇒ 响亮 trap）
+            emitTrap(in, "x87 族：覆盖判定漏了这条（生成器内部不一致）");
+            return;
+    }
+}
+
+void FnEmit::emitBlock(const GenBlock& block) {
+    // ★ G3 修的一个**既有**缺陷：`trapped_` 的语义是"**本块**里已经发过 `unreachable`，后面不许再发
+    //   指令"（P5：`unreachable` 之后跟指令 = 非法 IR）。但它原来是**跨块**留着的 ⇒ 只要某个块以
+    //   停机类指令（`hlt/int3/int` 的 `lift_one(terminating=true)`）收尾，同一函数里**后面每个块**
+    //   都会在 `if (trapped_) return;` 处提前返回 ⇒ 块没有终结指令 ⇒ clang 报
+    //   `expected instruction opcode`（G3 实测：`bb_50C5C6` 是 `int`，紧随其后的 `bb_50C694` 就断了）。
+    //   每个基本块是独立的 IR 块 ⇒ 这里按块复位。
+    trapped_ = false;
+    cur_block_ea_ = block.ea;
+    // ★ E2 / S2：块入口的寄存器状态**来自调用方**（`%st`），缓存必须空起步 ——
+    //   跨块复用一个"只在本块里定义过"的 SSA 值会用到不支配本块的值（非法 IR，且语义错）。
+    seeded_ = 0;  // 块入口的作废不是"seed 丢失"（`invalidateRegs` 只在有 pending seed 时记）
+    invalidateRegs();
+    // ★ A（`--gpr-ssa`，**只做 load 侧**）：目标 Q 的 **guest 级**前驱恰好一个 P 且
+    //   `cacheFree(P→Q)` ⇒ 用 P 的出口快照**恢复 0..7 的干净值**（不碰 flush：store 一条不变）。
+    //   slot 8 / `st_gep_` 不跨（上面 `invalidateRegs()` 已清；slot 8 由本块 `need_in` 重新决定）。
+    //   `--gpr-ssa-stats` 且 A OFF 时只推演"会省哪些 entry load"，一个字节 IR 都不改。
+    if (a_on_ || ssa_stats_ != nullptr) {
+        // ★ 判据只有一份：这里只挑一个**候选前驱**（最早的那个），"恰好一个前驱且就是它" 由
+        //   `cacheFreeCore` 自己核（⛔ 不要在这里再写一遍尺寸判断 —— 那会让判据出现第二份，
+        //   改判据时只改一处、守卫生效）。
+        const auto pit = preds_.find(block.ea);
+        if (pit != preds_.end() && !pit->second.empty()) {
+            const std::uint32_t pred = *pit->second.begin();
+            if (cacheFreeCore(pred, block.ea)) {
+                const auto cit = exit_cache_.find(pred);
+                const ExitSnap* snap = cit == exit_cache_.end() ? nullptr : &cit->second;
+                std::uint8_t present = 0;
+                for (int i = 0; i < 8; ++i)
+                    if (snap != nullptr && !snap->cache[i].empty()) present |= 1u << i;
+                if (a_on_) {
+                    // ★ 生成期硬错：说可 seed 但快照缺失 ⇒ ⛔ 不许静默退化成 `invalidateRegs()`
+                    //   （那会把"省 load"悄悄变成"多 load"而不报错，Gate 读数就不可信）。
+                    if (snap == nullptr) {
+                        fail("GPRSSA: cacheFree says edge from bb_" + hexEa(pred) + " can seed bb_" +
+                             hexEa(block.ea) + " but the exit snapshot is missing");
+                        return;
+                    }
+                    for (int i = 0; i < 8; ++i) {
+                        if (snap->cache[i].empty()) continue;
+                        reg_cache_[i] = snap->cache[i];
+                        // ★ A：P 已 flush ⇒ 值干净。
+                        // ★ B Phase 1：seed **标 clean**。为什么不是 dirty（复审 §1.6a 的建议）：
+                        //   本阶段的合同是"只删 store 行、⛔ 不新增任何行"。dirty 的 seed 会在
+                        //   (a) 目标块的中途 `syncBeforeHostCall()`（`lift_one`/x86 helper）与
+                        //   (b) 目标出口的 `free` 判据之外，把被删的 store **搬**到下游再写一次
+                        //   ⇒ IR 里出现**新增的 store 行**（实测 `--gpr-ssa-join` 首版：
+                        //   2,831 条"删"换来 1,236+ 条新增）。而 `free` 判据（含 `exit_cache`）已经
+                        //   保证：只有"值沿 seed 链走到 def 或死点、且中间块的出口缓存还留着它"的
+                        //   store 才会被删 ⇒ 不需要靠 dirty 兜底；需要被宿主调用 / `#DE` 停下来看的
+                        //   值，`esc` 的 `obs_all` 项会挡住上游删除。
+                        reg_dirty_[i] = false;
+                    }
+                    ssa_seeded_.insert(block.ea);
+                }
+                seeded_ = present;
+                if (ssa_stats_ != nullptr) {
+                    ++ssa_stats_->seed_blocks;
+                    ssa_stats_->crossed_slots += static_cast<std::uint64_t>(popcount8(present));
+                }
+            }
+        }
+    }
+    // ★ S3-c：块首按 `need_in` 逐位决定 `FromBase` / `Poison`（plan §1.6(b)）。
+    //   `FromBase` = 这位在块首就正确（前面某条边把它物化过）；`Poison` = 块内没人读它
+    //   ⇒ 写它的时候也不算（死写 = 0 语句）。⛔ 顺序：`need_in` 必须在块首就位。
+    const auto fit = flags_.find(block.ea);
+    if (fit == flags_.end()) {
+        // 活性表必须覆盖**每一个**块（`computeFlagsLiveness` 的来源与 `components` 同源）。
+        fail("flags 活性表里没有这个块（生成器内部不一致）");
+        return;
+    }
+    fb_ = &fit->second;
+    need_out_ = fit->second.need_out;
+    for (int b = 0; b < 6; ++b) {
+        slot_[b] = (fit->second.need_in & (1u << b)) != 0 ? Slot::FromBase : Slot::Poison;
+        slot_val_[b].clear();
+    }
+    // ★ S3-b：融合账也整份复位 —— 跨块的生产者**不能**当本块的"最近写者"。
+    for (int b = 0; b < 6; ++b) bit_owner_[b] = -1;
+    cmp_recs_.assign(block.insns.size(), CmpRec{});
+    cur_index_ = -1;
+    put("bb_" + hexEa(block.ea) + ":\n");
+    in_block_body_ = true;  // 之后 `put()` 记到的非 bb_ 标签 = 本块的内联子块
+    // ★ Phase 2：join 的逐槽 phi 必须是本块**第一条指令**（LLVM 的 phi 必须在 block 头部且连续）。
+    //   触发集合见 `emitJoinPhi`；phi OFF / 没有需要它的槽 ⇒ 一条 IR 都不发。
+    emitJoinPhi(block.ea);
+    if (failed_) return;
+    for (std::size_t i = 0; i < block.insns.size(); ++i) {
+        const int index = static_cast<int>(i);
+        const Insn& in = block.insns[i];
+        cur_ea_ = in.ea;
+        cur_index_ = index;
+        const bool last = (i + 1 == block.insns.size());
+        if (last && block.terminated) {
+            // ---- 控制流收尾 ----
+            // ★ 控制转移（`jmp/jcc/call/ret`）由生成器自己 inline / 回 trampoline。
+            //   停机类（`hlt/int3/int` 与 `Other`/`Invalid`）**不是**控制转移 ⇒ 交给 `emitStop`
+            //   （`@lift_stop` + `ret i32 kLiftHalt`，与解释器的停机面**逐字**相同）。
+            if (in.op == Op::Hlt || in.op == Op::Int3 || in.op == Op::Int ||
+                in.op == Op::Other || in.op == Op::Invalid) {
+                emitStop(in, in.op == Op::Hlt       ? ::kLiftStopHlt
+                             : in.op == Op::Int3    ? ::kLiftStopInt3
+                             : in.op == Op::Int      ? ::kLiftStopInt
+                             : in.op == Op::Other    ? ::kLiftStopOther
+                                                     : ::kLiftStopInvalid);
+                recordFlagsWrites(in, index, 0);
+                return;
+            }
+            if (const char* reason = unsupportedReason(in)) {
+                // ★ 2026-12-04：不 inline 的形态一律**生成期硬失败**（不再有解释器退路）。
+                //   控制转移落到这里本来就是"生成器内部不一致"——以前发 `llvm.trap`，
+                //   现在让它直接点名原因 + 退出码 1（产物不落盘）。
+                fail(reason);
+                trapped_ = true;
+                return;
+            }
+            ++pending_ticks_;  // 控制转移指令本身也是一条已执行指令
+            // 块边界 ⇒ 挂账的静态条数一次发出去 + 寄存器缓存写回 `%st`（E2 / S2）。
+            //   `emitTerminator` 自己还会再 flush 一次（比如 `call` 的 push、`ret` 的 esp 调整）。
+            // ★ S3-c：退出前把**后继真的要读**的位并进 base（`need_out`；escape 块 = ALL）。
+            //   ⚠ 必须在 `flushRegs()` 之前（`materialize` 只改缓存 + 记脏）。
+            materialize(need_out_);
+            // ★ `--gpr-live-flush`：与 `syncBeforeHostCall()` 同一份序列（flushTick + flushRegs），
+            //   但块出口的 GPR mask 按终结指令收窄（只对 jcc / 单元内 jmp；其余 = 0xFF = 今天）。
+            //   ⛔ 不改 `syncBeforeHostCall()` 本身：`lift_one` / note-write 等宿主调用前仍是全量。
+            const std::uint8_t exit_mask = blockExitGprMask(in);
+            std::vector<std::uint32_t> exit_targets;
+            if (in.op == Op::Jcc) {
+                exit_targets.push_back(genBranchTarget(in));
+                exit_targets.push_back(in.ea + in.length);
+            } else if (in.op == Op::Jmp && in.op0().kind == OpKind::Imm) {
+                exit_targets.push_back(genBranchTarget(in));
+            }
+            recordExitMaskIfStats();
+            flushTick();
+            if (ssa_stats_ != nullptr) {
+                // ★ B 级证据（不是 A 的行为）：这里若跳整条 flush 会省几条 store。
+                if (flushSkipWouldBeFree(block.ea)) {
+                    ++ssa_stats_->b_flush_free_blocks;
+                    ssa_stats_->b_store_would_skip +=
+                        static_cast<std::uint64_t>(popcount8(dirtyGprMask()));
+                }
+            }
+            // ★ region B Phase 1：在 flush **之前**（dirty 还在）算"哪些槽的 store 要抑制"，
+            //   并把结果交给快照 ⇒ 目标块 seed 进来的这些槽会被标 dirty（值不在 `%st` 里）。
+            //   B OFF ⇒ `joinExitSkipMask` 恒 0，`exit_mask` 一个位都不动 ⇒ 产物逐字节不变。
+            const std::uint8_t b_skip = joinExitSkipMask(block.ea, exit_targets, exit_mask);
+            const std::uint8_t final_mask = static_cast<std::uint8_t>(exit_mask & ~b_skip);
+            // ★ A：flush **照发**（store 一条不变）；B：final_mask 只是把 B 抑制的槽去掉。
+            flushBlockExit(exit_targets, final_mask);
+            if (a_on_ || ssa_stats_ != nullptr) snapshotExit(block.ea);
+            emitTerminator(in);
+            return;
+        }
+        emitInsn(in);
+        // ★ S3-b：逐位记账（`W` 表 + 最近一条 `cmp/test` 的 SSA 操作数）。
+        recordFlagsWrites(in, index, flagsWriteMask(in));
+        ++pending_ticks_;
+        if (trapped_) return;  // `emitInsn` 内部的 trap（生成器不一致）⇒ 该块就地收尾
+    }
+    // 没以控制流收尾 ⇒ 落空到下一个 leader（它一定在 blocks 里）。
+    const Insn& last = block.insns.back();
+    materialize(need_out_);  // 块出口：只物化后继要读的位（S3-c；escape 块才是 ALL）
+    flushTick();  // 块边界：把本块挂账的静态条数一次发出去（寄存器写回由 `emitEdge` 负责）
+    if (!a_on_ && ssa_stats_ == nullptr) {
+        emitEdge(last.ea + last.length);
+        return;
+    }
+    // ★ A / 影子 / B：非终结块的 flush 在 `emitEdge` 里。要拍快照就必须在 flush **之前**
+    //   （拿 dirty）⇒ 把 flush 提到这里（发射序与今天**逐字节相同**：record → flush → `br`），
+    //   `emitEdge` 里的 flush 由 `suppress_exit_flush_` 抑制。store 行一条不变（B 只允许少）。
+    const std::uint32_t next = last.ea + last.length;
+    recordExitMaskIfStats();
+    if (ssa_stats_ != nullptr && flushSkipWouldBeFree(block.ea)) {
+        ++ssa_stats_->b_flush_free_blocks;
+        ssa_stats_->b_store_would_skip += static_cast<std::uint64_t>(popcount8(dirtyGprMask()));
+    }
+    const std::uint8_t s1_mask = gprFlushMaskForEdge(next);
+    const std::uint8_t b_skip = joinExitSkipMask(block.ea, {next}, s1_mask);
+    const std::uint8_t final_mask = static_cast<std::uint8_t>(s1_mask & ~b_skip);
+    flushBlockExit({next}, final_mask);
+    snapshotExit(block.ea);
+    suppress_exit_flush_ = true;
+    emitEdge(next);
+    suppress_exit_flush_ = false;
+}
+
+std::string FnEmit::run() {
+    // ★ 三个开关都关 ⇒ **整段跳过**（连 preds/succs 都不算）⇒ 默认档逐字节不变是结构性的。
+    if (a_on_ || ssa_stats_ != nullptr || join_stats_ != nullptr || b_on_) buildSsaGraph();
+    std::vector<std::uint32_t> entries = comp_.entries;
+    std::sort(entries.begin(), entries.end());
+    entries.erase(std::unique(entries.begin(), entries.end()), entries.end());
+
+    // ★ 本单：`ir_target_` 非空 ⇒ 定义行挂 `#0 {`（属性组在 `emitPrologue` 里发；两组值同源）；
+    //   空 ⇒ 与今天**逐字节相同**（既有夹具 / `--check` / golden 走的就是这条路）。
+    put("define i32 @" + genFunctionName(comp_.root) + "(ptr %st, ptr %mem, i32 %ea, ptr %cpu)" +
+        (ir_target_.empty() ? "" : " #0") + " {\n");
+    put("entry:\n");
+    // ★ A3：这里**不再**预先发 9 条 `%p_sN = getelementptr i8, ptr %st, i64 K`。
+    //   那些 GEP 在旧实现里**一次都没被用过**（`loadReg` / `flushRegs` 各自另发），
+    //   每函数 9 行纯死语句。现在 GEP 由 `stGep(i)` 在**首次使用处**按需发射、块内复用。
+    put("  switch i32 %ea, label %bad [\n");
+    for (std::uint32_t ea : entries) {
+        // ★ 内建表里的**单元根**：case 走闸门块；其他 entry（含 resume EA）仍是 `bb_<EA>`。
+        put("    i32 " + i32c(ea) + ", label " + switchLabelFor(ea) + "\n");
+    }
+    put("  ]\n\n");
+
+    put("bad:\n");
+    add("call void @llvm.trap()");
+    add("unreachable");
+    ++stats_->traps_bad;
+
+    // ★ 内建入口块（v1：`_memcpy`）必须在 block 之前发：它 `br` 到 `bb_<root>`（原函数体）。
+    for (const auto& kv : structure_.intrinsic_roots) {
+        if (kv.first != comp_.root) continue;
+        put("\n");
+        emitIntrinsicMemcpyEntry(kv.first);
+    }
+    if (failed_) return body_;
+
+    for (const auto& kv : comp_.blocks) {
+        put("\n");
+        emitBlock(kv.second);
+        // ★ 2026-12-04：生成期硬失败（不 inline 的形态 / flags 活性自相矛盾）⇒ 不再继续发射。
+        if (failed_) return body_;
+    }
+    in_block_body_ = false;  // 函数尾的 `bb_exit_*` / 停机出口不是任何 guest 块的内联子块
+    for (std::uint32_t ea : exit_ea_) {
+        put("\nbb_exit_" + hexEa(ea) + ":\n");
+        add("ret i32 " + i32c(ea));
+    }
+    // ★ `lift_one` 的停机出口：`lift_one` 返回 false ⇒ `ret i32 kLiftHalt`
+    //   （trampoline 见到它就按 `cpu.stop_kind` / `stop_why` 报停机，⛔ 不许当成"跑完了"）。
+    //   统一在函数尾发：块中间发 `ret` 会让后面的指令变成新块的第一条。
+    for (const HaltSite& hs : halt_labels_) {
+        put("\n" + hs.label + ":\n");
+        if (hs.kind != 0xFFFFFFFFu) {
+            // ★ `#DE` 等停机面：先 `lift_stop`（置 running/stop_why），再回 trampoline
+            add("call void @lift_stop(ptr %cpu, i32 " + i32c(hs.ea) + ", i32 " + std::to_string(hs.kind) + ")");
+            stats_->used_lift_stop = true;
+            ++stats_->lift_stop_sites;
+        }
+        add("ret i32 " + i32c(::kLiftHalt));
+    }
+    put("}\n");
+    // ★ §2.4 的生成期硬检查（只在 `--gpr-live-flush` 且真的跳过过 store 时跑）：读**已发射的
+    //   IR 文本**复算"目标闭包里该槽第一次访问是不是 store"；不一致 ⇒ `failed_` ⇒ `lift-gen` exit 1。
+    // ★ 父级裁决 ③：内联子块 → 所属 guest 块归一化后的 pred 数必须与 `preds_` 一致。
+    if (!failed_ && a_on_) verifySsaPredsAgainstIr();
+    // ★ Phase 2 的 label 级硬校验（incoming 必须逐 label 等于 `preds_`、phi 必须在块首、
+    //   单前驱块不得有 phi）。⛔ 不复用上面那条（它按 owner 折叠）。
+    if (!failed_ && phi_on_) verifyJoinPhiAgainstIr();
+    // ★ S1 的生成期硬检查只对"S1 单独决定跳过"的槽成立（它要求目标块沿后继闭包第一次访问是
+    //   store）。B ON 时被跳过的槽是由 seed 接住的（目标块从缓存读，不一定有 store）⇒ 这个检查
+    //   在 both-ON 下会**假红**（设计契约 §2.4 的已知形状）。B 的等价检查是 `joinExitSkipMask`
+    //   的 `cacheFree` 逐目标核 + `tests/lift_gpr_ssa_join.cpp` 的槽集合断言。
+    if (!failed_ && ir_target_.gpr_live_flush && !b_on_ && !gpr_skipped_.empty())
+        verifyGprSkipsAgainstIr();
+    if (ssa_stats_ != nullptr) ssa_stats_->st_store_lines = st_store_lines_;
+    return body_;
+}
+
+}  // namespace
+
+// =====================================================================================
+// 块的后继边（分区与发射共用；唯一一份）
+// =====================================================================================
+std::string genFunctionName(std::uint32_t root) { return "lift_cc_" + hexEa(root); }
+
+std::uint32_t genBranchTarget(const lift::Insn& insn) {
+    if (insn.op0().kind != OpKind::Imm) return 0;
+    return static_cast<std::uint32_t>(static_cast<std::int64_t>(insn.ea) + insn.length +
+                                      static_cast<std::int64_t>(
+                                          static_cast<std::int32_t>(static_cast<std::uint32_t>(
+                                              insn.op0().imm))));
+}
+
+std::vector<GenEdge> genBlockEdges(const GenBlock& block) {
+    std::vector<GenEdge> out;
+    if (block.insns.empty()) return out;
+    const lift::Insn& last = block.insns.back();
+    if (!block.terminated) {
+        out.push_back(GenEdge{last.ea + last.length, false, false});
+        return out;
+    }
+    switch (last.op) {
+        case Op::Call:
+            out.push_back(GenEdge{last.ea + last.length, true, false});
+            break;
+        case Op::Jmp:
+            if (last.op0().kind == OpKind::Imm) out.push_back(GenEdge{genBranchTarget(last), false, false});
+            else out.push_back(GenEdge{0, false, true});
+            break;
+        case Op::Jcc:
+            out.push_back(GenEdge{genBranchTarget(last), false, false});
+            out.push_back(GenEdge{last.ea + last.length, false, false});
+            break;
+        case Op::Ret: out.push_back(GenEdge{0, false, true}); break;
+        default: break;  // Hlt/Int3/Int：没有静态后继（本轮也只会生成 trap）
+    }
+    return out;
+}
+
+namespace {
+
+// ★ 所有 body 发射的**唯一**入口（`emitModule` 与 `emitModuleSplit` 都只经这里）。
+//   ★★ 红线（design.md §3.2-3）：`entry_owner` 与 `block_flags` 都在这里按 **全集** 算一次。
+//   拆分的每一份**复用**这一份结论；按份重算会让跨份静态 `call` 静默退化成 `ret i32`
+//   （`ownerOf` 查不到目标 ⇒ 走派发），并改变 `call` 边的 flags 物化 —— 语义还"等价"，
+//   但产物形状与 `s7_*` 读数全变，而且**没有任何东西会喊**。
+bool emitBodies(const std::vector<GenComponent>& components,
+                const std::set<std::uint32_t>& entry_set,
+                const std::set<std::uint32_t>& dropped_blocks, const GenStructure& structure,
+                GenEmitStats* stats, std::vector<GenUnsupported>* unsupported,
+                std::vector<std::string>* chunks, const GenIrTarget& ir_target) {
+    // ★ S7：入口 EA → 单元根（调用目标的归属）。**用 components 自己的 entries**（含 D21 跳表加进来的），
+    //   与派发表同一份来源 ⇒ 不会出现"表里有、这里没有"。
+    std::map<std::uint32_t, std::uint32_t> entry_owner;
+    for (const GenComponent& c : components) {
+        for (const std::uint32_t ea : c.entries) entry_owner.emplace(ea, c.root);
+    }
+    // ★ S7：钩子 EA 必须在**派发边界**上（否则 `ret i32 <EA>` 会在 trampoline 里响亮停）。
+    //   `lift-gen` 已经按"这一份模块的入口集"过滤过（小根集模块里可能没有钩子点）；
+    //   这里再复核一次，防止将来有人绕过那条过滤 ⇒ 生成期硬错（⛔ 不静默降级成"钩子失效"）。
+    for (const std::uint32_t hook : structure.hook_eas) {
+        if (entry_owner.count(hook) == 0) {
+            std::fprintf(stderr,
+                         "emulator-lift-gen: host hook EA %08X is not in the entry set (S7 cannot stay on a dispatch boundary)\n",
+                         hook);
+            return false;
+        }
+    }
+    // ★ S3-c：**任何** FnEmit 构造之前跑一次块图上的 flags 活性（plan §1.6(b) 的第 1 步）。
+    //   失败 = 生成器内部不一致（不动点不收敛）⇒ 返回 false ⇒ `lift-gen` 退出码 1（构建红）。
+    std::map<std::uint32_t, BlockFlags> block_flags;
+    {
+        std::string liveness_err;
+        if (!computeFlagsLiveness(components, entry_set, &block_flags, stats, &liveness_err)) {
+            std::fprintf(stderr, "emulator-lift-gen: flags liveness computation failed: %s\n", liveness_err.c_str());
+            return false;
+        }
+    }
+    // ★ GPR 活性（`--gpr-live-flush` / `--gpr-live-stats`）：同一份块图、**全局算一次**（与
+    //   `entry_owner` / `block_flags` 同一红线：按份重算会让跨份边静默退化）。两个开关都关 ⇒
+    //   `gpr_live` 保持空、指针为 nullptr ⇒ 所有 mask = 0xFF ⇒ 产物与今天**逐字节相同**。
+    // ★ 入口判据 = **派发入口集**（`entry_owner` 的键 = `components` 的 `entries` 并集，含 D21 跳表
+    //   case）。⛔ 不能用 `entry_set`（= `all_entries`）：那是"边目标要不要 `ret i32`"的判据，
+    //   故意不含 D21（`lift_gen.cpp` 的 `addJumpTableEntries` 头注）⇒ 用它会让 switch case 目标的
+    //   前驱回填被过滤，违反 §4-2/§4-3（复审 verify-stage1 §A.3 / R1）。
+    std::set<std::uint32_t> gpr_entries = entry_set;
+    for (const GenComponent& c : components) gpr_entries.insert(c.entries.begin(), c.entries.end());
+    std::map<std::uint32_t, std::uint8_t> gpr_live;
+    // ★ 复审 (d)：`want_gpr` 必须覆盖 region B —— `S0B1`（A OFF / B ON）时 `gpr_live_` 不能是空指针。
+    //   ★ Phase 1：B **硬依赖 A**（CLI 已 exit 2；这里再兜一次，⛔ 不许绕过 API 拿到"没有 seed 的删
+    //   store"—— 那会静默丢值）。
+    if (ir_target.gpr_ssa_join && !ir_target.gpr_ssa) {
+        std::fprintf(stderr,
+                     "emulator-lift-gen: gpr_ssa_join requires gpr_ssa (region B Phase 1 needs region A "
+                     "exit snapshots)\n");
+        return false;
+    }
+    const bool want_join = ir_target.gpr_ssa_join_stats || ir_target.gpr_ssa_join;
+    const bool want_gpr = ir_target.gpr_live_flush || ir_target.gpr_live_stats || want_join;
+    GprJoinFlow join_flow;
+    if (want_gpr) {
+        std::string gpr_err;
+        if (!computeGprLiveness(components, gpr_entries, dropped_blocks, structure, &gpr_live,
+                                want_join ? &join_flow : nullptr,
+                                ir_target.gpr_ssa_join && ir_target.gpr_ssa_phi, &gpr_err)) {
+            std::fprintf(stderr, "emulator-lift-gen: GPR liveness computation failed: %s\n",
+                         gpr_err.c_str());
+            return false;
+        }
+    }
+    GprLiveStats gpr_total;
+    GprSsaStats ssa_total;
+    GprJoinStats join_total;
+    for (const GenComponent& comp : components) {
+        GprLiveStats gpr_comp;
+        GprSsaStats ssa_comp;
+        GprJoinStats join_comp;
+        FnEmit emit(comp, entry_set, gpr_entries, dropped_blocks, block_flags, structure,
+                    entry_owner, stats, unsupported, ir_target, want_gpr ? &gpr_live : nullptr,
+                    ir_target.gpr_live_stats ? &gpr_comp : nullptr,
+                    ir_target.gpr_ssa_stats ? &ssa_comp : nullptr,
+                    want_join ? &join_flow : nullptr, want_join ? &join_comp : nullptr);
+        std::string one = emit.run();
+        if (emit.failed()) {
+            // ★ S3-a：生成期硬错（"读了/要物化一个 Poison 位"= flags 活性自相矛盾）。
+            //   ⛔ 不降级成警告：产物一旦带着错的 flags 状态出去，就是**静默**错。
+            std::fprintf(stderr, "emulator-lift-gen: hard error during flags emission: %s (component root 0x%08X)\n",
+                         emit.failWhy().c_str(), comp.root);
+            return false;
+        }
+        // ★ 2026-12-04（A 部分）：`lift_one` 已拆除 ⇒ **后置条件**必须恒成立。这不是"读数"：
+        //   只要还有写者（将来有人把某条指令退回单指令宿主原语），生成器就 exit 1。
+        if (stats->lift_one_sites != 0) {
+            std::fprintf(stderr,
+                         "emulator-lift-gen: hard error: 单指令宿主原语站点 %llu != 0（必须为 0；"
+                         "该原语已拆除，⛔ 不许重新加写者；component root 0x%08X）\n",
+                         static_cast<unsigned long long>(stats->lift_one_sites), comp.root);
+            return false;
+        }
+        if (ir_target.gpr_live_stats) {
+            emit.collectGprLiveStats(&gpr_comp);
+            if (gpr_comp.skippable() != 0) {
+                std::fprintf(stderr,
+                             "lift-gen: [GPR 活性] root=%08X blocks=%llu filter-edges=%llu "
+                             "skippable=%llu (br=%llu jcc=%llu fall=%llu) · entry-blocked=%llu · "
+                             "boundary-blocked=%llu\n",
+                             comp.root, static_cast<unsigned long long>(gpr_comp.blocks),
+                             static_cast<unsigned long long>(gpr_comp.filter_edges),
+                             static_cast<unsigned long long>(gpr_comp.skippable()),
+                             static_cast<unsigned long long>(gpr_comp.skippable_br),
+                             static_cast<unsigned long long>(gpr_comp.skippable_jcc),
+                             static_cast<unsigned long long>(gpr_comp.skippable_fall),
+                             static_cast<unsigned long long>(gpr_comp.entry_blocked),
+                             static_cast<unsigned long long>(gpr_comp.boundary_blocked));
+            }
+            gpr_total.add(gpr_comp);
+        }
+        if (ir_target.gpr_ssa_stats) {
+            // 每分量一行（只打有活动的分量）；全量汇总在循环之后（Gate 0 读那一行）。
+            if (ssa_comp.any()) {
+                std::fprintf(stderr,
+                             "gpr-ssa: [component %08X] free-edges=%llu (br=%llu jcc=%llu fall=%llu) · "
+                             "seed-blocks=%llu · crossed-slots=%llu · would-skip-loads=%llu · denied=%llu\n",
+                             comp.root, static_cast<unsigned long long>(ssa_comp.free_edges),
+                             static_cast<unsigned long long>(ssa_comp.free_br),
+                             static_cast<unsigned long long>(ssa_comp.free_jcc),
+                             static_cast<unsigned long long>(ssa_comp.free_fall),
+                             static_cast<unsigned long long>(ssa_comp.seed_blocks),
+                             static_cast<unsigned long long>(ssa_comp.crossed_slots),
+                             static_cast<unsigned long long>(ssa_comp.would_skip_loads),
+                             static_cast<unsigned long long>(ssa_comp.denied()));
+            }
+            ssa_total.add(ssa_comp);
+        }
+        if (want_join) {
+            // ★ 只有显式 `--gpr-ssa-join-stats` 才打；`--gpr-ssa-join` 本身是**发射档**，
+            //   默认构建（CMake 传 `--gpr-ssa-join`）必须保持 stdout/stderr 安静。
+            //   每分量一行（只打有活动的分量）；Gate 0 读循环之后的全量汇总。
+            if (ir_target.gpr_ssa_join_stats && join_comp.any()) {
+                std::fprintf(stderr,
+                             "gpr-ssa-join: [component %08X] exit-gpr-stores=%llu · would-skip-total=%llu "
+                             "· over-s1=%llu · single=%llu join=%llu · denied: boundary=%llu esc=%llu "
+                             "reload=%llu no-s7=%llu\n",
+                             comp.root, static_cast<unsigned long long>(join_comp.exit_gpr_stores),
+                             static_cast<unsigned long long>(join_comp.would_skip_total),
+                             static_cast<unsigned long long>(join_comp.would_skip_over_s1),
+                             static_cast<unsigned long long>(join_comp.would_skip_single),
+                             static_cast<unsigned long long>(join_comp.would_skip_join),
+                             static_cast<unsigned long long>(join_comp.deny_boundary),
+                             static_cast<unsigned long long>(join_comp.deny_esc),
+                             static_cast<unsigned long long>(join_comp.deny_reload),
+                             static_cast<unsigned long long>(join_comp.deny_no_s7));
+            }
+            join_total.add(join_comp);
+        }
+        one += "\n";
+        chunks->push_back(std::move(one));
+    }
+    if (want_join && ir_target.gpr_ssa_join_stats) {
+        // ★ Gate 0 读这三行（`--gpr-ssa-join-stats`；影子档，⛔ 不进 `.ll`）。
+        //   ⛔ 不要在 `--gpr-ssa-join`（实际发射档）下无条件打：那是每次构建的噪声。
+        std::fprintf(stderr,
+                     "gpr-ssa-join: exit-gpr-stores=%llu · would-skip-total=%llu · "
+                     "would-skip-over-s1=%llu · single-pred=%llu join=%llu\n",
+                     static_cast<unsigned long long>(join_total.exit_gpr_stores),
+                     static_cast<unsigned long long>(join_total.would_skip_total),
+                     static_cast<unsigned long long>(join_total.would_skip_over_s1),
+                     static_cast<unsigned long long>(join_total.would_skip_single),
+                     static_cast<unsigned long long>(join_total.would_skip_join));
+        std::fprintf(stderr,
+                     "gpr-ssa-join: denied(over-s1): boundary=%llu esc=%llu (exit=%llu prop=%llu) "
+                     "reload=%llu (avail=%llu order=%llu) no-s7=%llu · already-s1=%llu · "
+                     "s1-mask-mismatch=%llu\n",
+                     static_cast<unsigned long long>(join_total.deny_boundary),
+                     static_cast<unsigned long long>(join_total.deny_esc),
+                     static_cast<unsigned long long>(join_total.deny_esc_exit),
+                     static_cast<unsigned long long>(join_total.deny_esc_prop),
+                     static_cast<unsigned long long>(join_total.deny_reload),
+                     static_cast<unsigned long long>(join_total.deny_reload_avail),
+                     static_cast<unsigned long long>(join_total.deny_reload_order),
+                     static_cast<unsigned long long>(join_total.deny_no_s7),
+                     static_cast<unsigned long long>(join_total.already_s1),
+                     static_cast<unsigned long long>(join_total.s1_mask_mismatch));
+        std::fprintf(stderr,
+                     "gpr-ssa-join: slots-total=[%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu] "
+                     "slots-over-s1=[%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu]\n",
+                     static_cast<unsigned long long>(join_total.slot_total[0]),
+                     static_cast<unsigned long long>(join_total.slot_total[1]),
+                     static_cast<unsigned long long>(join_total.slot_total[2]),
+                     static_cast<unsigned long long>(join_total.slot_total[3]),
+                     static_cast<unsigned long long>(join_total.slot_total[4]),
+                     static_cast<unsigned long long>(join_total.slot_total[5]),
+                     static_cast<unsigned long long>(join_total.slot_total[6]),
+                     static_cast<unsigned long long>(join_total.slot_total[7]),
+                     static_cast<unsigned long long>(join_total.slot_over_s1[0]),
+                     static_cast<unsigned long long>(join_total.slot_over_s1[1]),
+                     static_cast<unsigned long long>(join_total.slot_over_s1[2]),
+                     static_cast<unsigned long long>(join_total.slot_over_s1[3]),
+                     static_cast<unsigned long long>(join_total.slot_over_s1[4]),
+                     static_cast<unsigned long long>(join_total.slot_over_s1[5]),
+                     static_cast<unsigned long long>(join_total.slot_over_s1[6]),
+                     static_cast<unsigned long long>(join_total.slot_over_s1[7]));
+        if (ir_target.gpr_ssa_join) {
+            // ★ Phase 2 的实际读数（`--gpr-ssa-join`）：`deleted` = 抑制的 `%st` store 槽数；
+            //   `single` = 其中目标是单前驱的槽（Phase 1 的桶）；`phi-blocks / phi-slots` = join 处
+            //   实际发出的 `phi i32`（逐块 / 逐槽）；`deny-join` / `deny-carry` = `free` 失败归因。
+            //   phi OFF（`--no-gpr-ssa-phi`）⇒ `phi-*` 恒 0、其余三桶与 Phase 1 逐位相同。
+            std::fprintf(stderr,
+                         "gpr-ssa-join: [B phase1] deleted=%llu (single=%llu) · phi-blocks=%llu · "
+                         "phi-slots=%llu · deny-join=%llu · deny-carry=%llu\n",
+                         static_cast<unsigned long long>(join_total.would_skip_total),
+                         static_cast<unsigned long long>(join_total.would_skip_single),
+                         static_cast<unsigned long long>(join_total.phi_blocks),
+                         static_cast<unsigned long long>(join_total.phi_slots),
+                         static_cast<unsigned long long>(join_total.deny_join),
+                         static_cast<unsigned long long>(join_total.deny_carry));
+        }
+    }
+    if (ir_target.gpr_live_stats) {
+        const double pct = gpr_total.st_stores == 0
+                               ? 0.0
+                               : 100.0 * static_cast<double>(gpr_total.skippable()) /
+                                     static_cast<double>(gpr_total.st_stores);
+        std::fprintf(stderr,
+                     "gpr-live: blocks=%llu edges=%llu skippable=%llu (%.2f%% of %llu %%st stores) · "
+                     "entry-blocked=%llu · ret/boundary-blocked=%llu · by-edge br=%llu jcc=%llu "
+                     "fall=%llu · actual-skipped=%llu\n",
+                     static_cast<unsigned long long>(gpr_total.blocks),
+                     static_cast<unsigned long long>(gpr_total.filter_edges),
+                     static_cast<unsigned long long>(gpr_total.skippable()), pct,
+                     static_cast<unsigned long long>(gpr_total.st_stores),
+                     static_cast<unsigned long long>(gpr_total.entry_blocked),
+                     static_cast<unsigned long long>(gpr_total.boundary_blocked),
+                     static_cast<unsigned long long>(gpr_total.skippable_br),
+                     static_cast<unsigned long long>(gpr_total.skippable_jcc),
+                     static_cast<unsigned long long>(gpr_total.skippable_fall),
+                     static_cast<unsigned long long>(gpr_total.skipped));
+    }
+    if (ir_target.gpr_ssa_stats) {
+        // ★ Gate 0 读这三行（契约 §5 第 1 条的形状）。A OFF 时 `would-skip-*` 是影子；
+        //   A ON 时同一批计数器就是**实际**删除量（`actual == stats`）。
+        std::fprintf(stderr,
+                     "gpr-ssa: free-edges=%llu (br=%llu jcc=%llu fall=%llu) · seed-blocks=%llu · "
+                     "crossed-slots=%llu · would-skip-loads=%llu · st-stores=%llu\n",
+                     static_cast<unsigned long long>(ssa_total.free_edges),
+                     static_cast<unsigned long long>(ssa_total.free_br),
+                     static_cast<unsigned long long>(ssa_total.free_jcc),
+                     static_cast<unsigned long long>(ssa_total.free_fall),
+                     static_cast<unsigned long long>(ssa_total.seed_blocks),
+                     static_cast<unsigned long long>(ssa_total.crossed_slots),
+                     static_cast<unsigned long long>(ssa_total.would_skip_loads),
+                     static_cast<unsigned long long>(ssa_total.st_store_lines));
+        std::fprintf(stderr,
+                     "gpr-ssa: denied: multi-pred=%llu order=%llu entry=%llu hook=%llu intrinsic=%llu "
+                     "dropped=%llu shim=%llu stopped=%llu unreachable=%llu dynamic-blocks=%llu no-s7=%llu\n",
+                     static_cast<unsigned long long>(ssa_total.deny_multi_pred),
+                     static_cast<unsigned long long>(ssa_total.deny_order),
+                     static_cast<unsigned long long>(ssa_total.deny_entry),
+                     static_cast<unsigned long long>(ssa_total.deny_hook),
+                     static_cast<unsigned long long>(ssa_total.deny_intrinsic),
+                     static_cast<unsigned long long>(ssa_total.deny_dropped),
+                     static_cast<unsigned long long>(ssa_total.deny_shim),
+                     static_cast<unsigned long long>(ssa_total.deny_stopped),
+                     static_cast<unsigned long long>(ssa_total.deny_unreachable),
+                     static_cast<unsigned long long>(ssa_total.deny_dynamic),
+                     static_cast<unsigned long long>(ssa_total.deny_no_s7));
+        // ★ B 级证据（父级裁决 ②：store 侧归 B 级 join/phi；这行是"为什么 A 拿不到 store"）。
+        std::fprintf(stderr,
+                     "gpr-ssa: b-level: flush-free-blocks=%llu would-skip-stores=%llu · "
+                     "blocks-with-succ=%llu blocks-succ1=%llu flush-denied: "
+                     "multi-pred=%llu order=%llu entry=%llu hook=%llu nonlocal=%llu other=%llu\n",
+                     static_cast<unsigned long long>(ssa_total.b_flush_free_blocks),
+                     static_cast<unsigned long long>(ssa_total.b_store_would_skip),
+                     static_cast<unsigned long long>(ssa_total.blocks_with_succ),
+                     static_cast<unsigned long long>(ssa_total.blocks_succ1),
+                     static_cast<unsigned long long>(ssa_total.flush_deny_multi_pred),
+                     static_cast<unsigned long long>(ssa_total.flush_deny_order),
+                     static_cast<unsigned long long>(ssa_total.flush_deny_entry),
+                     static_cast<unsigned long long>(ssa_total.flush_deny_hook),
+                     static_cast<unsigned long long>(ssa_total.flush_deny_nonlocal),
+                     static_cast<unsigned long long>(ssa_total.flush_deny_other));
+        std::fprintf(stderr, "gpr-ssa: seed-lost: barrier=%llu internal-invalidate=%llu\n",
+                     static_cast<unsigned long long>(ssa_total.seed_lost_barrier),
+                     static_cast<unsigned long long>(ssa_total.seed_lost_internal));
+    }
+    return true;
+}
+
+// 模块头 + `declare` 清单（**全局读数**；拆分时每份重复这一段 ⇒ 每份都是独立可编译模块）。
+// ★ `stats` 是**全部** body 发射之后的累计值 ⇒ 头部读数与单份模块完全一致（同输入同字节）。
+std::string emitPrologue(const GenClosureStats& closure, const GenEmitStats* stats,
+                         const GenIrTarget& ir_target) {
+    std::string text;
+    text += "; emulator-lift · Shape A / T1c —— 由 `emulator-lift-gen` 生成，⛔ 不手改、不 commit。\n";
+    text += "; 契约：%st = void*（AOT 臂 = cpu_.r[0] 的别名；夹具 = 真 LiftRegs；r[0..7] + eflags@+32）；%mem = guest EA 0 的宿主基址；\n";
+    text += ";       %ea = resume EA；%cpu = X86*；返回值 = 下一个 guest EA。\n";
+    text += "; 不 inline 的指令 = 生成期硬失败（发射器不再有单指令宿主原语）；\n";
+    text += "; 指令计数 = 块边界 / 宿主调用前的 @lift_tick（D2 / D2b：只记条数，不推进虚拟时间）。\n";
+    // ★ 构建期库内建（`aot/intrinsics.txt`）：只写站点数，不写 EA 清单（清单是入库件的真源）。
+    //   ⛔ 站点为 0 时**一行都不加**：不带内建表的生成路径（golden / x87 / ops / s7）与今天逐字节相同。
+    if (stats->intrinsic_memcpy_sites != 0) {
+        text += "; 构建期库内建：单元根带闸门快路径 = " +
+                std::to_string(stats->intrinsic_memcpy_sites) +
+                "（闸门拒绝 ⇒ 回退原 lifted 函数体）\n";
+    }
+    // ★ S7（D53）：**覆盖率读数**（按 `.ll` 里实际发射的站点数；⛔ 不是估值）。
+    //   判据 = 单元根"可一对一结构翻译"（`aot/lift_struct.*` 的 fixpoint），
+    //   没转换的站点**保持今天的语义**（`ret i32` 回 trampoline）⇒ 部分完成是安全的。
+    text += "; S7 结构翻译（D53）：ret 站点 宿主ret=" + std::to_string(stats->s7_ret_host);
+    text += " 回派发器=" + std::to_string(stats->s7_ret_dispatch);
+    text += "；call 站点 宿主call=" + std::to_string(stats->s7_call_host);
+    text += " lift_dyn=" + std::to_string(stats->s7_call_lift_dyn);
+    text += " shim派发=" + std::to_string(stats->s7_call_shim);
+    text += " 其余派发=" + std::to_string(stats->s7_call_dispatch);
+    text += "；跨函数 jmp 尾巴调用=" + std::to_string(stats->s7_jmp_tail);
+    text += " lift_dyn=" + std::to_string(stats->s7_jmp_lift_dyn);
+    text += " 派发=" + std::to_string(stats->s7_jmp_dispatch);
+    text += "；跨函数 jcc 尾巴调用=" + std::to_string(stats->s7_jcc_tail);
+    text += "（D2：按**臂**计）";
+    text += "；tail call 站点合计=" + std::to_string(stats->s7_tail_calls) + "\n";
+    if (!ir_target.quiet) std::fprintf(stderr,
+                 "lift-gen: [S7 结构翻译] ret 站点 宿主ret=%llu 回派发器=%llu · call 站点 宿主call=%llu "
+                 "lift_dyn=%llu shim派发=%llu 其余派发=%llu · 跨函数 jmp 尾巴调用=%llu lift_dyn=%llu "
+                 "派发=%llu · 跨函数 jcc 尾巴调用（臂）=%llu · tail call 合计=%llu\n",
+                 static_cast<unsigned long long>(stats->s7_ret_host),
+                 static_cast<unsigned long long>(stats->s7_ret_dispatch),
+                 static_cast<unsigned long long>(stats->s7_call_host),
+                 static_cast<unsigned long long>(stats->s7_call_lift_dyn),
+                 static_cast<unsigned long long>(stats->s7_call_shim),
+                 static_cast<unsigned long long>(stats->s7_call_dispatch),
+                 static_cast<unsigned long long>(stats->s7_jmp_tail),
+                 static_cast<unsigned long long>(stats->s7_jmp_lift_dyn),
+                 static_cast<unsigned long long>(stats->s7_jmp_dispatch),
+                 static_cast<unsigned long long>(stats->s7_jcc_tail),
+                 static_cast<unsigned long long>(stats->s7_tail_calls));
+    // ★ B2′（2026-11-29）：`call [IAT 槽]` → `@lift_shim_import` 的站点数（按 `.ll` 里**实际发射**的
+    //   站点计；⛔ 不是估值）。★ 只在**非零**时加这一行 ⇒ `--no-s7` / `--no-shim-import` / 无导入
+    //   站点的夹具产物**逐字节不变**（与 `intrinsic_memcpy_sites` 同一手法）。
+    if (stats->s7_call_import != 0) {
+        text += "; B2′ 导入直呼（`call [IAT 槽]` → `@lift_shim_import`）：站点=" +
+                std::to_string(stats->s7_call_import) + "（不再读槽 / 不进 `lift_dyn`）\n";
+        if (!ir_target.quiet) std::fprintf(stderr,
+                     "lift-gen: [B2′ 导入直呼] `call [IAT 槽]` → `@lift_shim_import` 站点=%llu\n",
+                     static_cast<unsigned long long>(stats->s7_call_import));
+    }
+    // ★ A（2026-11-30）：寄存器来源导入直呼（`mov r32,[槽]` + `call r` → `@lift_shim_reg`）的站点数。
+    //   只在**非零**时加这一行 ⇒ `--no-shim-import` / `--no-s7` / 无站点的夹具产物**逐字节不变**。
+    if (stats->s7_call_import_reg != 0) {
+        text += "; A 导入直呼（`mov r32,[IAT 槽]` + `call r` → `@lift_shim_reg`）：站点=" +
+                std::to_string(stats->s7_call_import_reg) + "（闸门命中直呼 / 否则回退 `lift_dyn`）\n";
+        if (!ir_target.quiet) std::fprintf(
+                     stderr,
+                     "lift-gen: [A 导入直呼] `mov r32,[IAT 槽]` + `call r` → `@lift_shim_reg` 站点=%llu\n",
+                     static_cast<unsigned long long>(stats->s7_call_import_reg));
+    }
+    // ★ direct-clock（2026-11-30）：A 站点表里 `ClockMs` 子集 → `@lift_clock_ms_direct` 的站点数。
+    //   只在**非零**时加这一行 ⇒ `--no-clock-direct` / 无站点的夹具 / `--no-shim-import` /
+    //   `--no-s7` 的生成物**逐字节不变**。
+    if (stats->s7_call_clock_direct != 0) {
+        text += "; direct-clock（`ClockMs` 的 `call r` → `@lift_clock_ms_direct`）：站点=" +
+                std::to_string(stats->s7_call_clock_direct) +
+                "（命中执行快叶子并原地续接 / 否则返回 stub 走 trampoline）\n";
+        if (!ir_target.quiet) std::fprintf(
+                     stderr,
+                     "lift-gen: [Clock direct] `ClockMs` 的 `call r` → `@lift_clock_ms_direct` 站点=%llu\n",
+                     static_cast<unsigned long long>(stats->s7_call_clock_direct));
+    }
+    // ★ Peek direct（2026-11-30）：`PeekDirect` 的**绝对槽**站点 → `@lift_peek_direct` 的站点数。
+    //   只在**非零**时加这一行 ⇒ `--no-shim-direct` / 无站点的夹具 / `--no-shim-import` /
+    //   `--no-s7` 的生成物**逐字节不变**。
+    if (stats->s7_call_peek_direct != 0) {
+        text += "; shim-direct（`PeekDirect` 的绝对槽 → `@lift_peek_direct`）：站点=" +
+                std::to_string(stats->s7_call_peek_direct) +
+                "（命中执行快叶子并原地续接 / 否则返回 stub 走 trampoline）\n";
+        if (!ir_target.quiet) std::fprintf(
+                     stderr,
+                     "lift-gen: [Peek direct] `PeekDirect` 的绝对槽 → `@lift_peek_direct` 站点=%llu\n",
+                     static_cast<unsigned long long>(stats->s7_call_peek_direct));
+    }
+    // ★ D14：静态调用闭包的读数写进产物头部 —— 拿到一份 `.ll` 就能看出它收了多少软根、
+    //   丢了多少（⛔ 不让"生成了什么"只存在于 stderr 里）。数字全部由输入确定 ⇒ 同输入同字节。
+    text += "; 静态调用闭包（D14；--no-close-calls 关）= ";
+    text += closure.close_calls ? "on" : "off";
+    text += "：soft-roots=" + std::to_string(closure.soft_roots);
+    text += "；丢弃 越界=" + std::to_string(closure.soft_outside);
+    text += " 解不出=" + std::to_string(closure.soft_undecodable);
+    text += " 重叠=" + std::to_string(closure.soft_overlap);
+    text += "；shim 目标跳过=" + std::to_string(closure.shim_targets) + "\n";
+    // ★ D15：第二类软根（写内存 mov 的 imm32）的读数**独立一行**，三档丢弃同样各一个数
+    //   （⛔ 不与 D14 那行合并：两类软根的账要能分别读）。
+    text += "; 代码指针立即数（D15；--no-close-stores 关）= ";
+    text += closure.close_stores ? "on" : "off";
+    text += "：soft-roots=" + std::to_string(closure.store_soft_roots);
+    text += "；丢弃 越界=" + std::to_string(closure.store_outside);
+    text += " 解不出=" + std::to_string(closure.store_undecodable);
+    text += " 重叠=" + std::to_string(closure.store_overlap);
+    text += "；shim 目标跳过=" + std::to_string(closure.store_shim_targets);
+    text += "；写内存 mov 的 imm32 站点=" + std::to_string(closure.store_imm_sites);
+    text += "（imm 落在可执行节内=" + std::to_string(closure.store_imm_in_exec) + "）\n";
+    // ★ D17：第三类软根（非可执行节里静态初始化的代码指针 = `.data` 指针表）的读数**独立一行**，
+    //   三档丢弃同样各一个数（⛔ 不与 D14/D15 那两行合并：三类的账要能分别读）。
+    text += "; 静态代码指针（D17；--no-close-data 关）= ";
+    text += closure.close_data ? "on" : "off";
+    text += "：soft-roots=" + std::to_string(closure.data_soft_roots);
+    text += "；丢弃 越界=" + std::to_string(closure.data_outside);
+    text += " 解不出=" + std::to_string(closure.data_undecodable);
+    text += " 重叠=" + std::to_string(closure.data_overlap);
+    text += "（其中收之前就挡下=" + std::to_string(closure.data_overlap_pre) + "）";
+    text += "；shim 目标跳过=" + std::to_string(closure.data_shim_targets);
+    text += "；非可执行节的 4 字节对齐 dword 站点=" + std::to_string(closure.data_ptr_sites);
+    text += "（值落在可执行节内=" + std::to_string(closure.data_ptr_in_exec);
+    text += "，不同候选=" + std::to_string(closure.data_ptr_distinct);
+    text += "，已在入口集/已判过=" + std::to_string(closure.data_ptr_skipped) + "）\n";
+    // ★ G3：分区收敛的护栏读数（⛔ 不是软根）：入口 EA 里**没有块**、因而不可能成为 unit 根的那些
+    //   （落在别人块的字节区间内 / 解不出）⇒ 退出入口集，指向它们的边发 `ret i32`。
+    //   这一行是为了"⛔ 不静默"：不写它的话，覆盖面缩小这件事在产物里看不见。
+    text += "; 入口集收敛护栏（G3）：没有块的入口 EA=" + std::to_string(closure.unbuildable_entries);
+    text += "（⇒ 退出入口集、指向它的边发 ret i32）\n";
+    // ★ D21（第四类）：可执行节里的跳表 dword = 已建块首 EA、但不在入口集 ⇒ **只加 entries**
+    //   （switch case + 派发表行），⛔ 0 新块 / 0 新指令。这一行让"加了几条"在产物里看得见。
+    text += "; 跳表入口（D21）：added=" + std::to_string(closure.jump_table_added);
+    text += "（只加 entries；⛔ 0 新块 / 0 新指令）";
+    text += "；可执行节 4 字节对齐 dword 站点=" + std::to_string(closure.jump_table_sites);
+    text += "（值=已建块首=" + std::to_string(closure.jump_table_hits);
+    text += "，不同目标=" + std::to_string(closure.jump_table_distinct) + "）";
+    text += "；已在入口集=" + std::to_string(closure.jump_table_skipped);
+    text += "；孤儿提升=" + std::to_string(closure.jump_table_unclaimed) + "\n";
+    // ★ D26（第五类）：可执行节里"值指向**尚未解码**的代码"的 dword ⇒ **新增软根 = 新增块**
+    //   （与上一条 D21 相反：D21 只加 entry、0 新块）。候选面五档相加 = `不同候选`。
+    text += "; 可执行节跳表目标（D26；--no-close-jmptab 关）= ";
+    text += closure.close_jmptab ? "on" : "off";
+    text += "：soft-roots=" + std::to_string(closure.jumptab_soft_roots);
+    text += "（新增 unit 根 = **会新增块**；最终仍在入口集=" + std::to_string(closure.jumptab_live_roots) + "）";
+    text += "；丢弃 越界=" + std::to_string(closure.jumptab_outside);
+    text += " 解不出=" + std::to_string(closure.jumptab_undecodable);
+    text += " 重叠=" + std::to_string(closure.jumptab_overlap);
+    text += "；shim 目标跳过=" + std::to_string(closure.jumptab_shim_targets);
+    text += "；不动点轮数=" + std::to_string(closure.jumptab_rounds);
+    text += "；候选面：站点=" + std::to_string(closure.jumptab_sites);
+    text += "（值在可执行节内=" + std::to_string(closure.jumptab_in_exec);
+    text += "，不同候选=" + std::to_string(closure.jumptab_distinct);
+    text += "，已在入口集=" + std::to_string(closure.jumptab_in_entries);
+    text += "，已是块首=" + std::to_string(closure.jumptab_block_starts);
+    text += "，可解码=" + std::to_string(closure.jumptab_decodable);
+    text += "，解不出=" + std::to_string(closure.jumptab_undecodable_pre);
+    text += "，被重叠挡下=" + std::to_string(closure.jumptab_overlap_pre);
+    text += "，shim 桩=" + std::to_string(closure.jumptab_shim) + "）\n";
+    // ★ S3-a / S3-b：flags 的表示与融合读数（**全部确定性计数**，⛔ 不是运行期埋点）。
+    //   口径：`物化调用` = `materialize(mask != 0)` 的次数；`真的发 IR` = 其中有 lazy 位的
+    //   （`mask == 0` 或"六位全 FromBase"⇒ 零 IR，那正是"没有活位"的等价说法）。
+    //   `deliver 按位` = 逐位生产者真的算出来的次数；`kill` = 死位（S3-a/b 应恒 0）。
+    text += "; EFLAGS 表示（S3-a：六位 i1 槽 + base 字；唯一出口 materialize）：物化调用=";
+    text += std::to_string(stats->flags_materialize_calls);
+    text += "（真的发 IR=" + std::to_string(stats->flags_materialize_stores) + "）";
+    text += "；deliver 按位 cf=" + std::to_string(stats->flags_deliver[0]);
+    text += " pf=" + std::to_string(stats->flags_deliver[1]);
+    text += " af=" + std::to_string(stats->flags_deliver[2]);
+    text += " zf=" + std::to_string(stats->flags_deliver[3]);
+    text += " sf=" + std::to_string(stats->flags_deliver[4]);
+    text += " of=" + std::to_string(stats->flags_deliver[5]);
+    text += "；kill（死位）=" + std::to_string(stats->flags_kill) + "\n";
+    // ★ 融合（S3-b：只做 cmp/test；`o/no` 与 `p/np` 退化）。融合读者 = 本步的**收益指标**。
+    text += "; 条件融合（S3-b：只做 cmp/test）：融合读者=" + std::to_string(stats->flags_fused);
+    text += "（jcc=" + std::to_string(stats->flags_fused_jcc);
+    text += " setcc=" + std::to_string(stats->flags_fused_setcc);
+    text += " cmovcc=" + std::to_string(stats->flags_fused_cmovcc) + "）";
+    text += "；回退：P/NP=" + std::to_string(stats->flags_fallback_pf);
+    text += " 多生产者=" + std::to_string(stats->flags_fallback_multi);
+    text += " 非cmp/test=" + std::to_string(stats->flags_fallback_other_op);
+    text += " 跨块=" + std::to_string(stats->flags_fallback_cross_block);
+    text += " 无直读式=" + std::to_string(stats->flags_fallback_not_direct) + "\n";
+    // ★ S3-c：块图上的 flags 活性读数（plan §1.8 的"看门处"）。全部确定性计数，⛔ 不是运行期埋点。
+    //   判据：`零 flags 块` 应 ≈ 50%（e3flags 3,322/6,549）；`物化站点数` 应从"每条写者一次"降到
+    //   "每块尾一次（且只物化活位）"。⚠ c2-lite **之前** `lift_one` 一律 R=W=ALL，含它的块
+    //   need_in=ALL ⇒ 实测物化率高于 e3flags 的 0.081；c2-lite 之后差额只剩第 3 类（ALL）的站点。
+    text += "; EFLAGS 活性（S3-c：块图上按 need_in/need_out 物化；escape = ALL；原子闸是块中途停机）：块=";
+    text += std::to_string(stats->flags_blocks);
+    text += "；零 flags 块（need_out=∅ 且无活写）=" + std::to_string(stats->flags_zero_blocks);
+    text += "；need_in=ALL 的块=" + std::to_string(stats->flags_need_in_all);
+    text += "；need_out=ALL 的块=" + std::to_string(stats->flags_need_out_all);
+    text += "；escape=ALL 的块=" + std::to_string(stats->flags_escape_blocks);
+    text += "（ret=" + std::to_string(stats->flags_escape_ret);
+    text += " 间接jmp/call=" + std::to_string(stats->flags_escape_indirect);
+    text += " 无块/shim/合成/dropped=" + std::to_string(stats->flags_escape_no_block) + "）";
+    text += "；静态边落空=" + std::to_string(stats->flags_edge_no_block) + "\n";
+    text += ";   块尾物化位数按位：cf=" + std::to_string(stats->flags_tail_bits[0]);
+    text += " pf=" + std::to_string(stats->flags_tail_bits[1]);
+    text += " af=" + std::to_string(stats->flags_tail_bits[2]);
+    text += " zf=" + std::to_string(stats->flags_tail_bits[3]);
+    text += " sf=" + std::to_string(stats->flags_tail_bits[4]);
+    text += " of=" + std::to_string(stats->flags_tail_bits[5]);
+    text += "（合计=";
+    {
+        std::uint64_t total = 0;
+        for (int b = 0; b < 6; ++b) total += stats->flags_tail_bits[b];
+        text += std::to_string(total);
+    }
+    text += "）；单指令宿主原语站点（必须为 0）=" + std::to_string(stats->lift_one_sites);
+    text += "；C2 原子闸站点=" + std::to_string(stats->atomic_gate_sites);
+    text += "；融合漏判（应恒 0）=" + std::to_string(stats->flags_fuse_missed) + "\n";
+    // 同一条读数也打到 stderr（要求：⛔ 不静默；`.ll` 头部之外也要能看见）。
+    if (!ir_target.quiet) std::fprintf(stderr,
+                 "lift-gen: [EFLAGS 活性 S3-c] 块=%llu 零 flags 块=%llu need_in=ALL=%llu "
+                 "need_out=ALL=%llu escape=%llu（ret=%llu 间接=%llu 无块=%llu）静态边落空=%llu · "
+                 "物化站点=%llu（真的发 IR=%llu）· 块尾位数 cf/pf/af/zf/sf/of=%llu/%llu/%llu/%llu/%llu/%llu · "
+                 "屏障站点=%llu（必须 0）· 原子闸站点=%llu · 融合读者=%llu\n",
+                 static_cast<unsigned long long>(stats->flags_blocks),
+                 static_cast<unsigned long long>(stats->flags_zero_blocks),
+                 static_cast<unsigned long long>(stats->flags_need_in_all),
+                 static_cast<unsigned long long>(stats->flags_need_out_all),
+                 static_cast<unsigned long long>(stats->flags_escape_blocks),
+                 static_cast<unsigned long long>(stats->flags_escape_ret),
+                 static_cast<unsigned long long>(stats->flags_escape_indirect),
+                 static_cast<unsigned long long>(stats->flags_escape_no_block),
+                 static_cast<unsigned long long>(stats->flags_edge_no_block),
+                 static_cast<unsigned long long>(stats->flags_materialize_calls),
+                 static_cast<unsigned long long>(stats->flags_materialize_stores),
+                 static_cast<unsigned long long>(stats->flags_tail_bits[0]),
+                 static_cast<unsigned long long>(stats->flags_tail_bits[1]),
+                 static_cast<unsigned long long>(stats->flags_tail_bits[2]),
+                 static_cast<unsigned long long>(stats->flags_tail_bits[3]),
+                 static_cast<unsigned long long>(stats->flags_tail_bits[4]),
+                 static_cast<unsigned long long>(stats->flags_tail_bits[5]),
+                 static_cast<unsigned long long>(stats->lift_one_sites),
+                 static_cast<unsigned long long>(stats->atomic_gate_sites),
+                 static_cast<unsigned long long>(stats->flags_fused));
+    text += "\n";
+    // ★ 本单：**函数属性组**（`#0`）—— 注释头之后、`declare` 之前，**恰好一行**。
+    //   · 值**原样**拼进去（不转义）：`--ir-target-*` 从 configure 期的 clang 探针来，
+    //     与运行库 TU 的函数属性串**逐字相同**（mac 期望读数见 `.tmp/codegen/attrs-min.txt`）。
+    //   · ⛔ 只在 `ir_target` 两个值都非空时发：任一为空 ⇒ 产物与今天**逐字节相同**
+    //     （既有 C++ 测试 / `--check` / golden 夹具都直接调这些 API，不能因为"顺手对齐"变字节）。
+    //   · 为什么这行是 LTO 内联的**唯一**开关（不是 codegen 开关）：LLVM 的
+    //     `areInlineCompatible()` 比函数属性，一侧缺 ⇒ callee 的 feature 不是 caller 的子集 ⇒
+    //     `lift_tick` / `lift_note_write` 一条都内联不进 AOT（`.tmp/lto/report.md` §5.2/§5.3）。
+    if (!ir_target.empty()) {
+        text += "attributes #0 = { \"target-cpu\"=\"" + ir_target.cpu + "\" \"target-features\"=\"" +
+                ir_target.features + "\" }\n";
+    }
+    // ★ E2 / S1：给两个**逐指令**宿主原语加内存属性 —— 这是"clang 愿不愿把 `%st` 保活"的许可实验。
+    //   `argmemonly`：`lift_tick` 只碰 `cpu->insns`、`lift_note_write` 只碰 `cpu->cache`
+    //   （`aot_host.cpp:60` 把 cache 置 nullptr ⇒ AOT 里它连那一层都不碰）⇒ 两者**只访问指针参数
+    //   所指的内存**，属性成立（⚠ 证明来自它们的实现 + AOT 的装配，⛔ 不是"看起来像"）。
+    //   `willreturn`：两者都不循环（只有空指针 ⇒ `_Exit`，那是调用方编程错误路径）。
+    //   `nounwind`：两者都不抛（`lift_tick` 只在错误路径 `fprintf` + `_Exit`）。
+    //   ⛔ **`lift_one` 不加 `argmemonly`**：它经由 `cpu->mem` 读写 guest 内存 —— 那是"参数里**存的**
+    //      指针"指向的内存（两层），不是"参数所指的内存"；而 `noalias`（plan §2.1.1 的第 4 条）
+    //      一上，LLVM 就能证明 guest 内存与 `%st`/`%cpu` 不相交 ⇒ 带 `argmemonly` 的 `lift_one`
+    //      会被当成"不碰 guest 内存"⇒ **静默重排/删 store**。今天没加 `noalias` 才看不出问题
+    //      （见 §S1 的探针：`argmemonly` 单独上时 clang 连一条 `%st` 的 load 都消不掉）。
+    //   `willreturn` 对 `lift_one` 也不成立（`execInsn` 会 `_Exit` / 报停机）。
+    if (stats->used_note_write)
+        text += "declare void @lift_note_write(ptr, i32, i32) argmemonly nounwind willreturn\n";
+    // ★ 2026-11-22：`rep movs*` / `rep stos*` 的整段快路径（闸门 = `runtime/rep_bulk.h`）。
+    //   返回 `i1`：`true` = 闸门放行、整段已搬完（生成代码跳过逐元素 IR）；`false` = 拒绝 ⇒ 落回循环。
+    //   ⚠ 声明**无属性**（⛔ `argmemonly` / `readnone` / `nounwind`）：它经由 `cpu->mem` 读写 guest 内存
+    //   （"参数里**存的**指针"那一层），与 `lift_one` / `lift_x87_sem` 同一条理由；它还会推进
+    //   ECX/ESI/EDI 并把 `rep_bulk_hits/declines` 记进 `cpu`。给属性 = 允许 LLVM 重排/删掉访存。
+    if (stats->used_rep_bulk) text += "declare i1 @lift_rep_bulk(ptr, ptr, i32, i32, i32)\n";
+    // ★ 构建期库内建（v1：`_memcpy`）：闸门 + 执行两个宿主入口。
+    //   ⚠ 声明**无属性**：`do` 经由 `cpu->mem` 读写 guest 内存（"参数里**存的**指针"那层，与
+    //   `lift_one` / `lift_rep_bulk` 同一条理由）；`gate` 虽然只读，但给它 `readonly`/`argmemonly`
+    //   会让 LLVM 有许可把它跨 `do` 重排 —— 收益为零、风险是真的（⛔ 不要加）。
+    if (stats->used_intrinsic_memcpy) {
+        text += "declare i1 @lift_intrinsic_memcpy_gate(ptr, ptr, i32, i32, i32)\n";
+        text += "declare void @lift_intrinsic_memcpy_do(ptr, i32, i32, i32)\n";
+    }
+    if (stats->used_tick) text += "declare void @lift_tick(ptr, i32) argmemonly nounwind willreturn\n";
+    // ★ 2026-11-15（本轮：`lift_one` 调用点 → 0）：停机原语。**不加属性**（它写 `%cpu` 的
+    //   `running` / `stop_why`，而且它是"停机面"本身；`readnone`/`argmemonly` 都是假前提）。
+    if (stats->used_lift_stop) text += "declare void @lift_stop(ptr, i32, i32)\n";
+    // ★ MMX/SSE 的饱和加减（`llvm.sadd.sat` / `uadd.sat` / `ssub.sat` / `usub.sat`）：
+    //   语义与解释器 `pkClamp`（`exec_fpu.cpp:502-504`）的三个分支逐位相同；有 Packed 站点就全声明。
+    if (stats->packed_sites != 0) {
+        text += "declare <16 x i8> @llvm.sadd.sat.v16i8(<16 x i8>, <16 x i8>)\n";
+        text += "declare <8 x i16> @llvm.sadd.sat.v8i16(<8 x i16>, <8 x i16>)\n";
+        text += "declare <16 x i8> @llvm.uadd.sat.v16i8(<16 x i8>, <16 x i8>)\n";
+        text += "declare <8 x i16> @llvm.uadd.sat.v8i16(<8 x i16>, <8 x i16>)\n";
+        text += "declare <16 x i8> @llvm.ssub.sat.v16i8(<16 x i8>, <16 x i8>)\n";
+        text += "declare <8 x i16> @llvm.ssub.sat.v8i16(<8 x i16>, <8 x i16>)\n";
+        text += "declare <16 x i8> @llvm.usub.sat.v16i8(<16 x i8>, <16 x i8>)\n";
+        text += "declare <8 x i16> @llvm.usub.sat.v8i16(<8 x i16>, <8 x i16>)\n";
+    }
+    // ★ S7（D53）：`lift_dyn(cpu, st, ea)` = 查派发表 + 尾调用进目标（实现见 `runtime/lift_abi.cpp`）。
+    //   ⚠ 声明**无属性**（⛔ `argmemonly` / `noalias` / `readnone`）：它经由 `cpu->mem` 读写
+    //   guest 内存（"参数里**存的**指针"那一层），与 `lift_one` 同一条理由 —— 一上属性就是
+    //   静默数据损坏的许可。
+    if (stats->used_lift_dyn) text += "declare i32 @lift_dyn(ptr, ptr, i32)\n";
+    // ★ B2′（2026-11-29）：`lift_shim_import(import_index, slot_ea, st, cpu)` —— AOT 在 `call [IAT 槽]`
+    //   站点**直呼**的那条宿主调用（实现见 `runtime/lift_abi.cpp`；判定顺序见 `lift_abi.h`）。
+    //   ⚠ 声明**无属性**（⛔ `argmemonly` / `readnone` / `nounwind`）：它经由 `cpu->mem` 读写 guest
+    //   内存（"参数里**存的**指针"那一层），并且会改 `cpu` 的 EAX/ESP/EIP 与计数器 ⇒ 与
+    //   `lift_dyn` / `lift_one` 同一条理由，一上属性就是静默数据损坏的许可。
+    if (stats->used_lift_shim_import)
+        text += "declare i32 @lift_shim_import(i32, i32, ptr, ptr)\n";
+    // ★ A（2026-11-30）：`lift_shim_reg(import_index, slot_ea, regv, st, cpu)` —— 寄存器来源的
+    //   导入直呼（`mov r32,[槽]` + `call r`；实现见 `runtime/lift_abi.cpp`）。同样**无属性**：
+    //   它经由 `cpu->mem` 读槽，失败时会转 `lift_dyn`（读内存 + 改 cpu 状态）。
+    if (stats->used_lift_shim_reg)
+        text += "declare i32 @lift_shim_reg(i32, i32, i32, ptr, ptr)\n";
+    // ★ direct-clock（2026-11-30）：`lift_clock_ms_direct(import_index, slot_ea, regv, st, cpu)` ——
+    //   A 站点表里 `ClockMs` 子集的直呼（实现见 `runtime/lift_abi.cpp`）。同样**无属性**：
+    //   它经由 `cpu->mem` 读槽、写 `cpu` 的 EAX/ESP/EIP，失败时转 `lift_dyn`。
+    if (stats->used_lift_clock_ms_direct)
+        text += "declare i32 @lift_clock_ms_direct(i32, i32, i32, ptr, ptr)\n";
+    // ★ Peek direct（2026-11-30）：`lift_peek_direct(import_index, slot_ea, st, cpu)` —— 绝对槽
+    //   站点里 `PeekDirect` 子集的直呼（实现见 `runtime/lift_abi.cpp`）。同样**无属性**：
+    //   它经由 `cpu->mem` 读槽、写 `cpu` 的 EAX/ESP/EIP，并可能执行 shim 体。
+    if (stats->used_lift_peek_direct)
+        text += "declare i32 @lift_peek_direct(i32, i32, ptr, ptr)\n";
+    // ★ 脚本派发点的宿主钩子（`aot_hook_ea.h` 的 3 个 EA）：无属性（读写 `cpu->mem` 那一层）。
+    if (stats->used_instr_hook) text += "declare void @lift_instr_hook(ptr)\n";
+    // ★ 检查点 2（D49）：x87 的宿主 helper 与它用到的 LLVM 内建。
+    //   `@lift_x87_sem(ptr %cpu, i32 <Op>)` 的实现 = 解释器的 `execFpu`（`exec_fpu.cpp`，同一份语义）
+    //   ⇒ 语义只有一处；这里只声明。⚠ **不加任何属性**：它读写 `%cpu` 指向的状态（两层指针），
+    //   与 `lift_one` 同一条理由（`argmemonly` / `readnone` 会变成可被合法利用的假前提）。
+    if (stats->x87_helper_sites != 0) text += "declare void @lift_x87_sem(ptr, i32)\n";
+    if (stats->x87_inline_sites != 0) {
+        // 取整 / 开方 / 取绝对值：**只声明用得到的**会给发射器加一堆记账 ⇒ 有 x87 内联站点就全声明
+        // （未使用的 `declare` 是合法的，且 clang 不会为它生成任何代码）。
+        text += "declare double @llvm.rint.f64(double)\n";
+        text += "declare double @llvm.floor.f64(double)\n";
+        text += "declare double @llvm.ceil.f64(double)\n";
+        text += "declare double @llvm.trunc.f64(double)\n";
+        text += "declare double @llvm.sqrt.f64(double)\n";
+        text += "declare double @llvm.fabs.f64(double)\n";
+    }
+    text += "declare void @llvm.trap()\n";
+    if (stats->used_ldexp) text += "declare double @llvm.ldexp.f64(double, i32)\n";
+    if (stats->used_ctlz64) text += "declare i64 @llvm.ctlz.i64(i64, i1)\n";
+    if (stats->used_ctpop) text += "declare i32 @llvm.ctpop.i32(i32)\n";
+    if (stats->used_cttz) text += "declare i32 @llvm.cttz.i32(i32, i1)\n";
+    if (stats->used_ctlz) text += "declare i32 @llvm.ctlz.i32(i32, i1)\n";
+    text += "\n";
+    return text;
+}
+
+}  // namespace
+
+bool emitModule(const std::vector<GenComponent>& components,
+                const std::set<std::uint32_t>& entry_set,
+                const std::set<std::uint32_t>& dropped_blocks, const GenClosureStats& closure,
+                const GenStructure& structure, std::string* out, GenEmitStats* stats,
+                std::vector<GenUnsupported>* unsupported, const GenIrTarget& ir_target) {
+    if (out == nullptr || stats == nullptr || unsupported == nullptr) return false;
+    std::vector<std::string> chunks;
+    if (!emitBodies(components, entry_set, dropped_blocks, structure, stats, unsupported, &chunks,
+                    ir_target))
+        return false;
+    std::string text = emitPrologue(closure, stats, ir_target);
+    for (const std::string& c : chunks) text += c;
+    *out = std::move(text);
+    return true;
+}
+
+bool emitModuleSplit(const std::vector<GenComponent>& components,
+                     const std::set<std::uint32_t>& entry_set,
+                     const std::set<std::uint32_t>& dropped_blocks, const GenClosureStats& closure,
+                     const GenStructure& structure, std::size_t split, GenEmitStats* stats,
+                     std::vector<GenUnsupported>* unsupported, std::vector<std::string>* parts,
+                     std::vector<std::vector<std::uint32_t>>* part_roots,
+                     const GenIrTarget& ir_target) {
+    if (stats == nullptr || unsupported == nullptr || parts == nullptr || part_roots == nullptr)
+        return false;
+    if (split == 0) split = 1;
+    if (components.empty()) {
+        parts->assign(split, std::string());
+        part_roots->assign(split, std::vector<std::uint32_t>());
+        return true;
+    }
+    if (split > components.size()) split = components.size();
+    // ★ 全局分析一次（entry_owner / block_flags / body 全部在这里；⛔ 不按份重算）。
+    std::vector<std::string> chunks;
+    if (!emitBodies(components, entry_set, dropped_blocks, structure, stats, unsupported, &chunks,
+                    ir_target))
+        return false;
+    // ★ 分桶（确定性纯函数）：分量根 EA 升序、贪心填到 `Σbody/split`。
+    //   `components` 本身已按根升序 ⇒ 用下标顺序即可；这里仍显式排序，防上游顺序变动改变产物。
+    std::vector<std::size_t> order(components.size());
+    for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;
+    std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+        return components[a].root < components[b].root;
+    });
+    std::uint64_t total = 0;
+    for (const std::string& c : chunks) total += static_cast<std::uint64_t>(c.size());
+    const std::uint64_t target = (total + split - 1) / split;
+    std::vector<std::vector<std::size_t>> buckets(split);
+    std::size_t bi = 0;
+    std::uint64_t acc = 0;
+    for (const std::size_t idx : order) {
+        const std::uint64_t sz = static_cast<std::uint64_t>(chunks[idx].size());
+        if (!buckets[bi].empty() && acc + sz > target && bi + 1 < split) {
+            ++bi;
+            acc = 0;
+        }
+        buckets[bi].push_back(idx);
+        acc += sz;
+    }
+    const std::string prologue = emitPrologue(closure, stats, ir_target);
+    parts->clear();
+    part_roots->clear();
+    for (std::size_t b = 0; b < split; ++b) {
+        std::vector<std::size_t> idxs = buckets[b];
+        // 桶内按**原始分量顺序**拼接（与单份文件的字节顺序一致；`std::sort` 稳定化不需要）。
+        std::sort(idxs.begin(), idxs.end());
+        std::string body;
+        std::set<std::string> defined;
+        for (const std::size_t idx : idxs) {
+            body += chunks[idx];
+            defined.insert(genFunctionName(components[idx].root));
+        }
+        // ★ 跨份静态 `call` / `tail call` 的目标在本份里**只有声明**（定义在别的份里）：LLVM 要求
+        //   使用前可见 ⇒ 每份为自己的"外部 callee"补 `declare i32 @lift_cc_<root>(ptr, ptr, i32, ptr)`。
+        //   签名与定义**逐字相同**（`FnEmit::run` 的 `define` 那一行）；名字集合 = body 里出现过的
+        //   `@lift_cc_*` 减掉本份自己的定义（`std::set` ⇒ 升序 ⇒ 确定性）。
+        //   ⚠ 单份（`split == 1`）时差集恒空 ⇒ 产物与今天的 `.ll` **逐字节相同**。
+        std::set<std::string> referenced;
+        for (std::size_t pos = body.find("@lift_cc_"); pos != std::string::npos;
+             pos = body.find("@lift_cc_", pos + 1)) {
+            std::size_t end = pos + 9;  // skip "@lift_cc_"（9 字符）
+            while (end < body.size() &&
+                   std::isxdigit(static_cast<unsigned char>(body[end])) != 0) {
+                ++end;
+            }
+            referenced.insert(body.substr(pos + 1, end - pos - 1));  // 去掉 '@'
+        }
+        std::string extra;
+        for (const std::string& name : referenced) {
+            if (defined.count(name) != 0) continue;
+            extra += "declare i32 @" + name + "(ptr, ptr, i32, ptr)\n";
+        }
+        std::string text = prologue;
+        if (!extra.empty()) {
+            // 插在 prologue 末尾那个空行**之前**（declare 与 body 之间仍隔一空行）。
+            text = prologue.substr(0, prologue.size() - 1) + extra + "\n";
+        }
+        std::vector<std::uint32_t> roots;
+        roots.reserve(idxs.size());
+        for (const std::size_t idx : idxs) roots.push_back(components[idx].root);
+        text += body;
+        parts->push_back(std::move(text));
+        part_roots->push_back(std::move(roots));
+    }
+    return true;
+}
+
+}  // namespace aot
+}  // namespace lift

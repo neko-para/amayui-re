@@ -6,7 +6,7 @@
 
 #include "check.h"
 #include "runtime/host_window.h"
-#include "runtime/machine.h"
+#include "interp/machine.h"
 #include "runtime/vfs.h"
 
 namespace {

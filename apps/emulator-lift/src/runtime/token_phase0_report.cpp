@@ -17,7 +17,7 @@
 #include <string>
 
 #include "runtime/guest_token.h"
-#include "runtime/shims.h"
+#include "core/shims.h"
 
 namespace lift {
 

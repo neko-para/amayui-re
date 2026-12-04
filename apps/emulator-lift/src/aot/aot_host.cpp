@@ -44,7 +44,7 @@
 #include "runtime/input.h"         // S4：`controlOnResume` 的 `input::dropOsLevels`（暂停恢复收口）
 #include "runtime/script_globals.h"  // `global-get/set` 的 AGE 引擎层实现（控制层只转发）
 #include "runtime/token_phase0_report.h"  // tokenhold/holdhist/waithist/shimmax 的唯一打印点
-#include "shims/register.h"
+#include "win32-shim/register.h"
 
 namespace lift {
 namespace aot {

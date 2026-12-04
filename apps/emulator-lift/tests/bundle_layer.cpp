@@ -37,10 +37,10 @@
 
 #include "check.h"
 #include "runtime/bundle_manifest.h"
-#include "runtime/machine.h"
+#include "interp/machine.h"
 #include "runtime/sha256.h"
 #include "runtime/vfs.h"
-#include "shims/register.h"
+#include "win32-shim/register.h"
 
 namespace lift {
 void registerFileShims(ShimRegistry& shims);

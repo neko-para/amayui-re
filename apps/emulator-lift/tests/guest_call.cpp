@@ -10,7 +10,7 @@
 
 #include "check.h"
 #include "runtime/guest_call.h"
-#include "runtime/machine.h"
+#include "interp/machine.h"
 
 namespace {
 constexpr std::uint32_t kCode = 0x00401000u;

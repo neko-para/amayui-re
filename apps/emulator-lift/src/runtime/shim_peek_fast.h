@@ -44,7 +44,7 @@
 #include <cstdint>
 
 #include "runtime/memory.h"  // watchOn()（`LIFT_WATCH` 下 shim 名归属要回慢路）
-#include "runtime/shims.h"   // ShimDef / FastShim
+#include "core/shims.h"   // ShimDef / FastShim
 #include "runtime/x86.h"     // X86（windows 判据 / EAX / ESP / EIP）
 
 namespace lift {

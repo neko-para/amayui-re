@@ -30,10 +30,10 @@
 #include "check.h"
 #include "runtime/com.h"
 #include "runtime/d3d9.h"
-#include "runtime/machine.h"
+#include "interp/machine.h"
 #include "runtime/surface.h"
-#include "shims/d3dx9_surface.h"
-#include "shims/register.h"
+#include "win32-shim/d3dx9_surface.h"
+#include "win32-shim/register.h"
 
 namespace {
 

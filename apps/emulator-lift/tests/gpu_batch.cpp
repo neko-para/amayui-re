@@ -53,11 +53,11 @@
 #include "runtime/d3dx9_sprite.h"
 #include "runtime/gpu_raster.h"
 #include "runtime/host_encoding.h"
-#include "runtime/machine.h"
+#include "interp/machine.h"
 #include "runtime/present_sdl.h"
 #include "runtime/sha256.h"
 #include "runtime/surface.h"
-#include "shims/register.h"
+#include "win32-shim/register.h"
 #include "subprocess_skip.h"
 
 #include <SDL3/SDL.h>

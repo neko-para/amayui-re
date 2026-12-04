@@ -23,7 +23,7 @@
 #include <vector>
 
 #include "check.h"
-#include "runtime/machine.h"
+#include "interp/machine.h"
 #include "runtime/rep_bulk.h"
 
 namespace {

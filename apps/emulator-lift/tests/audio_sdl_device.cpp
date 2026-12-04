@@ -29,7 +29,7 @@
 #include <SDL3/SDL.h>
 
 #include "check.h"
-#include "runtime/machine.h"
+#include "interp/machine.h"
 
 namespace {
 

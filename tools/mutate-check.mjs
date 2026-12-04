@@ -1512,7 +1512,7 @@ const MUTATIONS = [
   // ── emulator-lift（★ 新命令类型：`buildDir` 指到它自己的 out/；判据在它自己的 CTest 里）──
 
   {
-    file: 'apps/emulator-lift/src/runtime/shims.cpp',
+    file: 'apps/emulator-lift/src/core/shims.cpp',
     // ★ 2026-11-10 重定向（REQ-01M70KGDXSKDVK7MCJYFABXERH）：`shims.cpp` 割出去之后局部变量
     //   从 `def` 改成了 `local`（`const ShimDef local = …` 的栈上拷贝）⇒ 原 `from` 在现源码里 0 次。
     //   ★ 2026-11-23（shim-fast #2）：栈上拷贝改成 `ShimCallDef` POD 视图、变量名回到 `def` ⇒
@@ -1560,7 +1560,7 @@ const MUTATIONS = [
     //   铺进 guest 栈的 EA 必须是**注册表发过号的桩 EA**（`ShimDef::stub_ea`，形状 = 桩页基 + 槽号*4）。
     //   写回字面量 `0x7FFEF000`（它在桩页 `[0x7FFE0000, 0x7FFE8000)` 之外）⇒ 解释器仍靠块缓存跑得通，
     //   而 AOT 臂没有块缓存、桩表又查不到它 ⇒ `locale_ext.cpp` 的 `enum-locales-no-cache` 当场红。
-    file: 'apps/emulator-lift/src/shims/kernel32_string.cpp',
+    file: 'apps/emulator-lift/src/win32-shim/kernel32_string.cpp',
     from: '    const std::uint32_t cont_ea = cont != nullptr ? cont->stub_ea : 0u;',
     to: '    const std::uint32_t cont_ea = kCallbackContinuationEa;  // 变异：字面量（桩页外）',
     guard: 'ctest:locale-ext',
@@ -1681,7 +1681,7 @@ const MUTATIONS = [
   //     `dyn-getprocaddress`（要求非 0）与 `dyn-messageboxw`（真调用）一起红。
   //   ★ 同一条守卫也覆盖 quartz 的两个类型库失败码（改成 S_OK 会红）—— 只登记这一条代表。
   {
-    file: 'apps/emulator-lift/src/shims/user32_window.cpp',
+    file: 'apps/emulator-lift/src/win32-shim/user32_window.cpp',
     from: '    s.add("user32", "MessageBoxW", Conv::Stdcall, 4, &shimMessageBoxW);',
     to: '    // 变异：MessageBoxW 未登记（动态导入静默回落 0 + 127）',
     guard: 'ctest:user32-window',
@@ -1753,7 +1753,7 @@ const MUTATIONS = [
     //   ⇒ 存档缩略图 `SAVE00.STH` 全黑。
     //   守卫：`apps/emulator-lift/tests/d3d9.cpp` 的 `d3d9/offscreen-surface-rt-data`
     //   （纹理 RT `Clear` ⇒ `GetRenderTargetData` ⇒ 锁离屏表面读到 Clear 色；绑不上就红）。
-    file: 'apps/emulator-lift/src/shims/d3d9.cpp',
+    file: 'apps/emulator-lift/src/win32-shim/d3d9.cpp',
     from:
       '    const std::uint32_t rt_index = call.u32(1);  // 第 2 实参 = DWORD RenderTargetIndex（⛔ 不是 surface）\n' +
       '    const std::uint32_t target = call.u32(2);    // 第 3 实参 = IDirect3DSurface9* pRenderTarget',
@@ -1996,7 +1996,7 @@ const MUTATIONS = [
     //   ★ 为什么挑这一条（而不是 `lift_rep_bulk` 里的 `kind` 映射）：判定是发射器唯一自己写的东西 ——
     //     闸门本身在 `rep_bulk.h`（已由上面那条 rep-bulk 条目钉住）。这条钉的是"AOT 居然**用了**
     //     那条闸门"，也就是本单的机制本身。
-    file: 'apps/emulator-lift/src/aot/lift_gen_emit.cpp',
+    file: 'apps/emulator-lift/src/gen/lift_gen_emit.cpp',
     from: '        add("br i1 " + handled + ", label %" + done + ", label %" + slow);',
     to: '        add("br i1 " + handled + ", label %" + slow + ", label %" + done);',
     guard: 'ctest:lift-ops-diff',
@@ -2010,7 +2010,7 @@ const MUTATIONS = [
 
 
   {
-    file: 'apps/emulator-lift/src/shims/kernel32_bootstrap.cpp',
+    file: 'apps/emulator-lift/src/win32-shim/kernel32_bootstrap.cpp',
     from: '            wide.push_back(u);\n            i += static_cast<std::size_t>(n);',
     to: '            (void)u;\n            wide.push_back(static_cast<char16_t>(p[i]));\n            ++i;',
     guard: 'ctest:codepage',
@@ -2065,7 +2065,7 @@ const MUTATIONS = [
 
 
   {
-    file: 'apps/emulator-lift/src/shims/kernel32_file.cpp',
+    file: 'apps/emulator-lift/src/win32-shim/kernel32_file.cpp',
     from: '    st->readable = want_read;  // ⛔ 不再有 "|| (!want_write)"：access=0 不授予读',
     to: '    st->readable = want_read || (!want_write);  // 变异：access=0 又按可读处理',
     guard: 'ctest:file-io',
@@ -2076,7 +2076,7 @@ const MUTATIONS = [
   },
 
   {
-    file: 'apps/emulator-lift/src/shims/kernel32_sync.cpp',
+    file: 'apps/emulator-lift/src/win32-shim/kernel32_sync.cpp',
     from: '    if ((e->access & mask) != 0) return true;',
     to: '    if (true) return true;  // 变异：访问位检查失效',
     guard: 'ctest:sync-ext',
@@ -2088,7 +2088,7 @@ const MUTATIONS = [
 
 
   {
-    file: 'apps/emulator-lift/src/shims/kernel32_sync.cpp',
+    file: 'apps/emulator-lift/src/win32-shim/kernel32_sync.cpp',
     from: '    shimAbort("kernel32", api,\n              "需要等待：hHandle=0x%08X 未 signaled，dwMilliseconds=%u（0x%08X）⇒ 本模拟器不阻塞；"\n              "请人工检查该调用场景并设计等待方案（SCOPE §1 等待条目）",\n              h, timeout, timeout);',
     to: '    return kWaitTimeout;  // 变异：退回 WAIT_TIMEOUT',
     guard: 'ctest:shims-core',
@@ -2174,7 +2174,7 @@ const MUTATIONS = [
   //     指到 `apps/emulator-lift/out`、`ctest` 名与 `apps/emulator-lift/CMakeLists.txt` 的
   //     `add_test(NAME …)` 逐字一致。
   {
-    file: 'apps/emulator-lift/src/shims/user32_window.cpp',
+    file: 'apps/emulator-lift/src/win32-shim/user32_window.cpp',
     from:
       '    const std::uint32_t vk = call.u32(0) & 0xFFu;\n' +
       '    call.result = cpu.windows->keyDown(vk) ? 0x8000u : 0u;',
@@ -2277,7 +2277,7 @@ const MUTATIONS = [
   //   ★ 这条必须由**经 shim** 的用例吃掉：pure 档与 assets「直接 `addMemoryFont`」两段都绕过
   //     shim，它们对这条变异**全绿** —— 那正是原缺陷形态复发不可见的原因。
   {
-    file: 'apps/emulator-lift/src/shims/gdi32_font.cpp',
+    file: 'apps/emulator-lift/src/win32-shim/gdi32_font.cpp',
     from:
       '    const std::vector<std::uint8_t> bytes = call.bytes(0, size);\n' +
       '    std::string family;\n' +
@@ -2399,7 +2399,7 @@ const MUTATIONS = [
   //     `/W4 /WX` 下 C4127（条件恒真）会让"变异体编译失败"，harness 记的是"无法判定"不是红。
   //   ★ `w` 在后面还要用（ok 日志），所以不需要 `(void)w;`；也不新增任何未用局部量。
   {
-    file: 'apps/emulator-lift/src/runtime/machine.cpp',
+    file: 'apps/emulator-lift/src/interp/machine.cpp',
     from: '        if (sampler_.changeCount() > w.changes_at_start) {',
     to:
       '        if (sampler_.sampleCount() >= w.samples_at_start) {  ' +
@@ -2530,7 +2530,7 @@ const MUTATIONS = [
   //   判据：`tests/d3dx9.cpp` 的 `d3dx9/texture-from-memory-png` —— 逐像素（四角/中心/两个非角点）
   //   + `locks==1` / `write_version==version` / 写区 == 整幅 一起红（⛔ 不断言版本号的具体值）。
   {
-    file: 'apps/emulator-lift/src/shims/d3dx9.cpp',
+    file: 'apps/emulator-lift/src/win32-shim/d3dx9.cpp',
     from: '        if (!uploadRgbaToTexture(cpu, state, decoded, &upload_why)) {',
     to:
       '        if (cpu.mem == nullptr && !uploadRgbaToTexture(cpu, state, decoded, &upload_why)) {  ' +
@@ -2648,7 +2648,7 @@ const MUTATIONS = [
     //   "变异施加在解释器上、守卫跑 AOT" ⇒ 变异存活（这条自检就假绿了）。
     //   ★ 2026-12-03：入口整段抽到 `aot_app.cpp`（`runApp`）；`aot_main.cpp` 只剩瘦 `main`，
     //     所以变异点跟着落到 `aot_app.cpp`（⛔ 不要指回 aot_main.cpp —— 那会变成"行不存在"）。
-    file: 'apps/emulator-lift/src/aot/aot_app.cpp',
+    file: 'apps/emulator-lift/src/entry/run_app.cpp',
     from: '        if (!ok || !sdl->rasterActive()) {',
     to: '        if (false) {',
     guard: 'ctest:lift/no-gpu-refuses-start',
@@ -2700,7 +2700,7 @@ const MUTATIONS = [
   //     · `cursor-warp/no-clamp`（期望 (-105,850)）
   //   两处都会红。★ `from` 是**落地后实际的代码字节**（4 空格缩进）。
   {
-    file: 'apps/emulator-lift/src/shims/user32_input.cpp',
+    file: 'apps/emulator-lift/src/win32-shim/user32_input.cpp',
     from: '    wm->cursorClientPos(hwnd, &cx, &cy);',
     to: '    wm->getCursorPos(&cx, &cy);  // 变异：忘了减 guest 窗口原点',
     guard: 'ctest:cursor-warp',
@@ -2725,7 +2725,7 @@ const MUTATIONS = [
   //     2026-11-28 `--overlay` 也删除 ⇒ 变异仍只删 `|| cursor_warp` 一项（⛔ 不动 `ui_input`）。
   {
     // ★ 2026-12-03：入口整段抽到 `aot_app.cpp`（`runApp`）⇒ 变异点跟着落到那里。
-    file: 'apps/emulator-lift/src/aot/aot_app.cpp',
+    file: 'apps/emulator-lift/src/entry/run_app.cpp',
     from:
       '    const bool present_window_flag = present_driver_set || present_vsync_set || present_hidden ||\n' +
       '                                     present_screenshot_set || cursor_warp || ui_input_set;',
@@ -2749,7 +2749,7 @@ const MUTATIONS = [
   //     期望 0x57 / LastError=0x57，变异后拿到 0 / 0 ⇒ 当场红。
   //   ★ `from` 是**落地后实际的代码字节**（两段一起换，才能让 NULL 既不写内存也不报 87）。
   {
-    file: 'apps/emulator-lift/src/shims/advapi32_registry.cpp',
+    file: 'apps/emulator-lift/src/win32-shim/advapi32_registry.cpp',
     from:
       '    const std::uint32_t out = call.u32(4);\n' +
       '    if (out == 0) {\n' +
@@ -2829,7 +2829,7 @@ const MUTATIONS = [
   //     ——"本轮自己的构建目录"—— 那棵树**早就不存在**了 ⇒ 这条只会永远记「不可判定（其它）」，
   //     一次也证明不了"守卫会红"。
   {
-    file: 'apps/emulator-lift/src/runtime/machine.h',
+    file: 'apps/emulator-lift/src/interp/machine.h',
     from: '    bool ownsCpu(const X86& cpu) const override { return &cpu_ == &cpu; }',
     to: '    bool ownsCpu(const X86& cpu) const override { (void)cpu; return true; }  // 变异：恒真（副本也能过）',
     guard: 'ctest:lift-host-services-owns-cpu',
@@ -2851,7 +2851,7 @@ const MUTATIONS = [
   // ★ 用例里**先登记两条无桩的 `add`** ⇒ 桩 id(2,3,4) ≠ 槽号(0,1,2) ⇒ "槽号当 id"必然不等价。
   // ★ `buildDir` = `apps/emulator-lift/out`（§12.3）。原先写 `out-perf1`（那棵树已不存在 ⇒ 永远「不可判定」）。
   {
-    file: 'apps/emulator-lift/src/runtime/shims.cpp',
+    file: 'apps/emulator-lift/src/core/shims.cpp',
     from: '    return d != nullptr ? d->id : 0u;',
     to: '    return d != nullptr ? static_cast<std::uint32_t>((ea - stubPage()) >> 2) : 0u;  // 变异：把槽号当 id',
     guard: 'ctest:lift-shim-stub-index',
@@ -2869,7 +2869,7 @@ const MUTATIONS = [
   //   "两个 bool 的 `or` + `icmp eq …, 0` + 函数尾 `lift_stop(…, i32 9)`" ⇒ 当场红。
   //   ⛔ 不要把它换成"删掉 kLiftStopAtomic 的 case"：IR 里仍然有 `lift_stop(…, 9)`，那条断言看不到。
   {
-    file: 'apps/emulator-lift/src/aot/lift_gen_emit.cpp',
+    file: 'apps/emulator-lift/src/gen/lift_gen_emit.cpp',
     from: '    add(either + " = or i8 " + main8 + ", " + feeder8);\n',
     to: '    add(either + " = and i8 " + main8 + ", " + feeder8);  // 变异：闸判据写反（主线程也被判成非主线程）\n',
     guard: 'ctest:lift-atomic-inline',
@@ -2890,7 +2890,7 @@ const MUTATIONS = [
   // ⚠ `buildDir` 写 `out`（§12.3：下一轮起唯一的树）。本轮（2026-11-15）实测用的是
   //   `out-d49`（同一份代码 + 同一条命令，红/绿都实测过），见 `.tmp/aot/decisions.md` D49 那条的追加。
   {
-    file: 'apps/emulator-lift/src/aot/lift_gen_emit.cpp',
+    file: 'apps/emulator-lift/src/gen/lift_gen_emit.cpp',
     from: '        case Op::Fsubr: r = bin("fsub", "double", b, a); break;\n',
     to: '        case Op::Fsubr: r = bin("fsub", "double", a, b); break;  // 变异：操作数顺序写反\n',
     guard: 'ctest:lift-x87-diff',
@@ -2945,7 +2945,7 @@ const MUTATIONS = [
   //     关系断言 / CTest `input-plan-read-points`）随 `--input-plan` 退役**已删**（守卫 ③ 一起删）。
   {
     // 守卫 ①：把"投递/推进"塞回 `Machine::run` 的块边界 `if`（= 用户点名的旧错误）。
-    file: 'apps/emulator-lift/src/runtime/machine.cpp',
+    file: 'apps/emulator-lift/src/interp/machine.cpp',
     from: '        if (harness_marker || harness_script) {\n',
     to:
       '        if (harness_marker || harness_script) {\n' +
@@ -2957,7 +2957,7 @@ const MUTATIONS = [
   },
   {
     // 守卫 ②：拿掉一个读点的投递入口 ⇒ "读输入态"谓词为真、"调了投递入口"为假（单边为真）。
-    file: 'apps/emulator-lift/src/shims/user32_window.cpp',
+    file: 'apps/emulator-lift/src/win32-shim/user32_window.cpp',
     from: '    input::deliverLevel(*cpu.windows, InputPoint::KeyLevel);\n',
     to: '    // 变异：GetAsyncKeyState 的投递入口被拿掉（读点不再 flush-before-read）\n',
     guard: 'tools/test/input-plan-shape.test.mjs',
@@ -3134,7 +3134,7 @@ const MUTATIONS = [
   //     `add_dependencies(lift-aot-audio-wiring emulator-lift-aot)`，
   //       否则 `--target <守卫>` 只重建守卫 exe、产品 exe 停在变异前 ⇒ **假绿**。
   {
-    file: 'apps/emulator-lift/src/aot/aot_app.cpp',
+    file: 'apps/emulator-lift/src/entry/run_app.cpp',
     from: '    if (!host.configureAudio(audio_parse.mode, audio_dump, sound, &err)) {',
     to: '    if (!host.configureAudio(audio_parse.mode, audio_dump, /*变异：--sound 接线删掉*/ false, &err)) {',
     guard: 'ctest:aot-audio-wiring',
@@ -3194,7 +3194,7 @@ const MUTATIONS = [
   //     （那里要求 `buildTarget` == `add_test(NAME <x> COMMAND <y>)` 推出的 `<y>` = `emulator-lift-gen`）。
   //     全量构建是本仓唯一"既重建工具又重建产物"的口径，代价只是这一条多编几秒。
   {
-    file: 'apps/emulator-lift/src/aot/lift_gen_emit.cpp',
+    file: 'apps/emulator-lift/src/gen/lift_gen_emit.cpp',
     from:
       '    put("define i32 @" + genFunctionName(comp_.root) + "(ptr %st, ptr %mem, i32 %ea, ptr %cpu)" +\n' +
       '        (ir_target_.empty() ? "" : " #0") + " {\\n");',
@@ -3218,7 +3218,7 @@ const MUTATIONS = [
   //     ② `GetCPInfo` 的 `CPINFO::LeadByte` 写到 +4（文档是 +6）⇒ 0x81–0x9F 的前导字节整段丢
   //        ⇒ `_mbstrlen` 按字节数数 ⇒ 对话框宽度按 6 个字符算。
   {
-    file: 'apps/emulator-lift/src/runtime/exec_integer.cpp',
+    file: 'apps/emulator-lift/src/interp/exec_integer.cpp',
     from:
       '                dst.mem.disp += static_cast<std::uint32_t>(slot * static_cast<std::int32_t>(size));',
     to: '                (void)slot;  // 变异：不修正 disp（= 旧的"截位"语义）',
@@ -3232,7 +3232,7 @@ const MUTATIONS = [
       '（每个都按 SDM 的"地址偏移"算好了期望位置，不是"某个数字"）',
   },
   {
-    file: 'apps/emulator-lift/src/aot/lift_gen_emit.cpp',
+    file: 'apps/emulator-lift/src/gen/lift_gen_emit.cpp',
     from: '        mem_ea = bin("add", "i32", eaOf(in.op0().mem), delta);',
     to:
       '        mem_ea = bin("add", "i32", eaOf(in.op0().mem), bin("mul", "i32", delta, i32c(0u)));  // 变异：delta=0（= 旧的"截位"语义）',
@@ -3248,7 +3248,7 @@ const MUTATIONS = [
       '块尾 `jae` 走另一条边 ⇒ 两臂的**下一条 EA** 不同）。★ 解释器臂不会红：语义真源是对的',
   },
 
-  // ── D26 未对齐 imm32 扫描（`src/aot/closure_scan.h`；守卫 = `tests/closure_imm32.cpp`）──
+  // ── D26 未对齐 imm32 扫描（`src/gen/closure_scan.h`；守卫 = `tests/closure_imm32.cpp`）──
   //   故障形态：把"任意偏移"退化成"4 字节对齐"（`++i` → `i += 4`）。这是**唯一的**静默失效点：
   //   扫描照跑、不报错，只是 `0x004F80E0` / `0x00513B90` / `0x0041389A` 三个入口不再进候选集
   //   ⇒ 派发表缺三行 ⇒ TITLE→Quit 又停在 `00513B90` / `0041389A`。
@@ -3256,7 +3256,7 @@ const MUTATIONS = [
   //   与 `closure-imm32/dispatch-table`（生成物必须含三行 `LIFT_AOT_ENTRY`）当场红。
   //   ★ `from` 是**落地后实际的代码字节**（8 空格缩进；`closure_scan.h` 里只出现一次）。
   {
-    file: 'apps/emulator-lift/src/aot/closure_scan.h',
+    file: 'apps/emulator-lift/src/gen/closure_scan.h',
     from: '        for (std::uint64_t i = 0; i + 5 <= n; ++i) {',
     to:
       '        for (std::uint64_t i = 0; i + 5 <= n; i += 4) {  // 变异：只扫 4 字节对齐',
@@ -3269,7 +3269,7 @@ const MUTATIONS = [
       '0x0041389A 的候选消失、派发表缺这三行 ⇒ `lift-closure-imm32` 当场红',
   },
 
-  // ── GPU 路线 P0 · effect 资源读取器（`src/shims/d3dx9_effect.cpp`；守卫 = `tests/d3dx9_effect.cpp`）──
+  // ── GPU 路线 P0 · effect 资源读取器（`src/win32-shim/d3dx9_effect.cpp`；守卫 = `tests/d3dx9_effect.cpp`）──
   //   故障形态：`findEntry` 的 id 偏一格（`id` → `id + 1`）。这是**最像"能跑"的**破坏：
   //   读取照样成功、目录树照样解析，只是取到的**是邻居的字节**（200 拿到 201 的 1077 B）。
   //   ⇒ 判据必须是**内容**（大小 + 首两字节 `//` + sha256），"读到了非空字节"永远发现不了它。
@@ -3278,12 +3278,12 @@ const MUTATIONS = [
   //   那个函数在 P2 不存在了 ⇒ 条目留着只会让 `--list` 的静态检查红（"from 片段已不存在"）。
   //   翻面后的两条在下（P2 的两条代表：**常量绑定** 与 **shader 算术**）。
 
-  // ── GPU 路线 P2 ① · effect 的**常量表**没绑上（`src/shims/d3dx9_effect.cpp`）──
+  // ── GPU 路线 P2 ① · effect 的**常量表**没绑上（`src/win32-shim/d3dx9_effect.cpp`）──
   //   故障形态：`effectDrawProgram` 把 `SetFloat("Alpha")` 的值丢成 0（`= value` → `= 0.0f`）。
   //   这是最像"能跑"的破坏：程序、纹理、UV、账本全对，只有 Alpha 恒 0 ⇒ 像素只是"颜色不对"。
   //   ⇒ 判据必须是**像素**（`fade-pixels` 的 Alpha=0.5/1 两档）与**常量表读数**（`effect-draw-recorded`）。
   {
-    file: 'apps/emulator-lift/src/shims/d3dx9_effect.cpp',
+    file: 'apps/emulator-lift/src/win32-shim/d3dx9_effect.cpp',
     from: '        out->constants[constant_count] = value;',
     to: '        out->constants[constant_count] = 0.0f;  // 变异：常量没绑上（Alpha 恒 0）',
     guard: 'ctest:d3dx9-effect',
@@ -3347,7 +3347,7 @@ const MUTATIONS = [
   //     所以**只有**"墙钟要真的是 epoch"那一半的断言会红（年份 / 月日逐位不符）。
   //   ⛔ 不选 `GetLocalTime` 的同一行：它还会经过时区，红了分不清是 uptime 混进来还是偏移错了。
   {
-    file: 'apps/emulator-lift/src/shims/kernel32_time.cpp',
+    file: 'apps/emulator-lift/src/win32-shim/kernel32_time.cpp',
     from:
       '    writeSystemTime(cpu, call.u32(0), civilFrom100ns(cpu.clock->wall100ns()), "GetSystemTime");',
     to:
@@ -3568,7 +3568,7 @@ const MUTATIONS = [
   //     `add_dependencies(... emulator-lift-gen)` ⇒ 产品 exe 会一起重建（否则变异落在产品 TU 里、
   //     守卫跑变异前的二进制 = 假绿；静态检查 `checkSpawnDependencies` 也钉着这一行）。
   {
-    file: 'apps/emulator-lift/src/aot/lift_gen.cpp',
+    file: 'apps/emulator-lift/src/gen/lift_gen.cpp',
     from: '        "emulator-lift-gen - Shape A / T1a: entry EA set + PE bytes -> LLVM IR (`.ll`)\\n"',
     to: '        "emulator-lift-gen —— Shape A / T1a：入口 EA 集合 + PE 字节 → LLVM IR（`.ll`）\\n"',
     guard: 'ctest:gen-ascii-output',
@@ -4263,7 +4263,7 @@ const MUTATIONS = [
   //   红的是"函数体里 logVisible 必须在 snprintf 之前"那一条：默认 warn 下 Info 不可见，
   //   没有门 ⇒ 每次 `SetRenderState` 又白做一次前缀 snprintf（读数见 `.tmp/shim-fast/report.md`）。
   {
-    file: 'apps/emulator-lift/src/shims/d3d9.cpp',
+    file: 'apps/emulator-lift/src/win32-shim/d3d9.cpp',
     from: '    if (!logVisible(LogLevel::Info, LogD3d9)) return;\n',
     to: '',
     guard: 'tools/test/shim-fast-shape.test.mjs',
@@ -4277,7 +4277,7 @@ const MUTATIONS = [
   //     （关档的同一段断言照旧绿）⇒ 红得很干净，不会把"缓存被关掉"误判成"守卫在测缓存"。
   //   ★ 为什么是合法 C++：这条自检证明的是"命中少搬一字节会被点名"，⛔ 不是"文件被写坏就报错"。
   {
-    file: 'apps/emulator-lift/src/shims/kernel32_file.cpp',
+    file: 'apps/emulator-lift/src/win32-shim/kernel32_file.cpp',
     from: '        const std::size_t got = static_cast<std::size_t>(left < n ? left : n);\n',
     to:
       '        std::size_t got = static_cast<std::size_t>(left < n ? left : n);\n' +
@@ -4322,7 +4322,7 @@ const MUTATIONS = [
   //     顶层无条件注册 ⇒ pure 档；不读 PE / `.lst` / clang ⇒ 毫秒级）。
   //   ★ 读数侧：`.tmp/emit-edges/report.md`（1,897 处同分量出口 ⇒ 0；`iter` 与 `lift` 的 A/B）。
   {
-    file: 'apps/emulator-lift/src/aot/lift_gen_emit.cpp',
+    file: 'apps/emulator-lift/src/gen/lift_gen_emit.cpp',
     from: '    if (localBlockEdge(ea)) return "%bb_" + hexEa(ea);\n',
     to: '',
     guard: 'ctest:lift-emit-edges',
@@ -4342,7 +4342,7 @@ const MUTATIONS = [
   //     守卫 = `ctest:lift-s7-indirect` 的判据①（读生成那一趟的 `[S7 criteria]` / `[S7 downgrade]`），
   //     它同时打断 host-call 读数的 +1,395（读数见 `.tmp/s7-indirect/report.md`）。
   {
-    file: 'apps/emulator-lift/src/aot/lift_struct.cpp',
+    file: 'apps/emulator-lift/src/gen/lift_struct.cpp',
     from:
       '                if (in.op == Op::Call && in.op0().kind != OpKind::Imm) {\n' +
       '#if LIFT_S7_RELAX_INDIRECT\n',
@@ -4365,7 +4365,7 @@ const MUTATIONS = [
   //     那一格 + 每个宿主 call 后都有 `%r == resume` 兜底）⇒ 差分会全绿，红只能来自判据。
   //     守卫 = `lift-s7-iat` 的 case 1（stdcall-1 记账）与 case 3（表写 Cdecl/0 ⇒ 期望 dynamic-return）。
   {
-    file: 'apps/emulator-lift/src/aot/lift_struct.cpp',
+    file: 'apps/emulator-lift/src/gen/lift_struct.cpp',
     from: 's.esp = espAdd(s.esp, static_cast<std::int32_t>(row->cleanup));',
     to: 's.esp = espAdd(s.esp, 0);  // 变异：不查表，一律当 cdecl',
     guard: 'ctest:lift-s7-iat',
@@ -4383,7 +4383,7 @@ const MUTATIONS = [
   //     与 OFF 档同形，"放宽生效"的判据整体失效。**运行期语义不变**（判据只决定谁进 structured
   //     ⇒ 派发密度），差分 / 五项指纹 / 端到端全绿；红只能来自 `lift-s7-noret` 的 ON 档断言。
   {
-    file: 'apps/emulator-lift/src/aot/lift_struct.cpp',
+    file: 'apps/emulator-lift/src/gen/lift_struct.cpp',
     from:
       '                if (ur != unit_ret.end() && !ur->second.has_ret) continue;  // 无 guest ret ⇒ 不要求 callee\n',
     to:
@@ -4875,7 +4875,7 @@ const MUTATIONS = [
   //     真实模块里往往**不立刻崩**（前几个导入都是 stdcall 0 参的时钟族）⇒ 只能靠形状 / 差分抓。
   //   ★ 红点 = `lift-shim-import` 的组 1：IR 文本断言 `i32 7` 不成立（并打出实际印出的 idx）。
   {
-    file: 'apps/emulator-lift/src/aot/lift_gen_emit.cpp',
+    file: 'apps/emulator-lift/src/gen/lift_gen_emit.cpp',
     // ★ A（2026-11-30）：`from` 必须带 `@lift_shim_import` 这个**唯一片段** —— 新机制加了
     //   同形的 `@lift_shim_reg(... i32c(import_index) ...)` 分支后，裸 `i32c(import_index)`
     //   在文件里出现 2 次；静态检查要求恰好 1 次（否则该变异只改新分支、旧守卫不红）。
@@ -4894,7 +4894,7 @@ const MUTATIONS = [
   //     但**形状**已经错了 ⇒ 只能靠 IR 文本抓。
   //   ★ 红点 = `lift-shim-import-reg/ir-hit`：断言 `call i32 @lift_shim_reg(i32 7, …)`。
   {
-    file: 'apps/emulator-lift/src/aot/lift_gen_emit.cpp',
+    file: 'apps/emulator-lift/src/gen/lift_gen_emit.cpp',
     from: 'call i32 @lift_shim_reg(i32 " + i32c(import_index)',
     to: 'call i32 @lift_shim_reg(i32 " + i32c(import_index + 1u)',
     guard: 'ctest:lift-shim-import-reg',
@@ -4960,7 +4960,7 @@ const MUTATIONS = [
   //     ⇒ 行为正确、只是没有收益，**任何差分 / 指纹都看不见**。
   //   ★ 红点只能是文本：`lift-shim-import-reg/ir-kill` 断言"该 EA 必须发 @lift_dyn"。
   {
-    file: 'apps/emulator-lift/src/aot/lift_struct.cpp',
+    file: 'apps/emulator-lift/src/gen/lift_struct.cpp',
     from: '        mustClearIndex(g, s.index);',
     to: '        (void)g; /* mutant: 寄存器写不再清位 */',
     guard: 'ctest:lift-shim-import-reg',
@@ -5042,7 +5042,7 @@ const MUTATIONS = [
   //     `@lift_peek_direct`；变异后该站点发 `@lift_shim_import` ⇒ 红）与 `peek-direct-ir-off`
   //     （清空集合后必须逐字节等于 B2′-only；变异后仍发 direct ⇒ 红）。
   {
-    file: 'apps/emulator-lift/src/aot/lift_gen_emit.cpp',
+    file: 'apps/emulator-lift/src/gen/lift_gen_emit.cpp',
     from: '!reg_hit && structure_.peek_direct_imports.count(import_index) != 0',
     to:
       '!reg_hit /* 变异：Peek direct 的站点选择被跳过 ⇒ 所有绝对槽都发 @lift_peek_direct */',
@@ -5061,7 +5061,7 @@ const MUTATIONS = [
   //   ★ 为什么运行期指纹抓不住：只在走过该路径、且目标块真的读旧高位时才分叉；冷路径整帧全绿。
   //     能红的只有 IR 形状：`lift-gpr-live-flush` 的 "B：partial 写（mov al,1）必须仍回填 EAX"。
   {
-    file: 'apps/emulator-lift/src/aot/lift_gen_emit.cpp',
+    file: 'apps/emulator-lift/src/gen/lift_gen_emit.cpp',
     from:
       '    } else if (spec.cls == lift::RegClass::Gpr8 || spec.cls == lift::RegClass::Gpr16) {\n' +
       '        rw->read = static_cast<std::uint8_t>(rw->read | (1u << spec.index));',
@@ -5085,7 +5085,7 @@ const MUTATIONS = [
   //     目标从 trampoline 直接进来时读到旧寄存器。真闭包上有 2 条这样的边（43AC00→43AC69、
   //     4D7871→4D7880）；能红的只有 IR 形状：`lift-gpr-live-flush` 的 H 用例。
   {
-    file: 'apps/emulator-lift/src/aot/lift_gen_emit.cpp',
+    file: 'apps/emulator-lift/src/gen/lift_gen_emit.cpp',
     from:
       '    std::set<std::uint32_t> gpr_entries = entry_set;\n' +
       '    for (const GenComponent& c : components) gpr_entries.insert(c.entries.begin(), c.entries.end());',
@@ -5106,7 +5106,7 @@ const MUTATIONS = [
   //     （只用**一条**前驱的值；另一条路径本来就该从 `%st` 读）。运行期只在走到另一条路径时错；
   //     能红的只有 IR 形状：`lift-gpr-ssa-edge` 的 #2（Q=0x401100 的 entry load 必须仍在）。
   {
-    file: 'apps/emulator-lift/src/aot/lift_gen_emit.cpp',
+    file: 'apps/emulator-lift/src/gen/lift_gen_emit.cpp',
     from:
       '    if (it == preds_.end() || it->second.size() != 1) return false;\n' +
       '    if (*it->second.begin() != p) return false;',
@@ -5126,7 +5126,7 @@ const MUTATIONS = [
   //     被 seed；dispatcher 从 `%st` 直接进该块时读到的是前驱的值。能红的只有 IR 形状：
   //     `lift-gpr-ssa-edge` 的 #3（H 形状：`comp.entries` 含 Q、`emitModule` 的 entries 不含）。
   {
-    file: 'apps/emulator-lift/src/aot/lift_gen_emit.cpp',
+    file: 'apps/emulator-lift/src/gen/lift_gen_emit.cpp',
     from: '    if (gpr_entries_.count(q) != 0) return false;',
     to:
       '    if (gpr_entries_.count(q) != 0 && false) return false;  // 变异：入口块也 seed（漏 D21）',
@@ -5149,7 +5149,7 @@ const MUTATIONS = [
   //   （任务的原始说法是"avail 的 join 取 ∩ 改 ∪"；本实现用 `free` 的 `live_true ∧ seedable`
   //     表达同一件事 ⇒ 放宽 `live_true` 那一半就是等价放宽。）
   {
-    file: 'apps/emulator-lift/src/aot/lift_gen_emit.cpp',
+    file: 'apps/emulator-lift/src/gen/lift_gen_emit.cpp',
     from: '                        if ((tf.live_true & sbit) == 0) continue;  // 目标不需要它',
     to: '                        continue;  // 变异：不检查目标是否需要这个值（join 活性放宽）',
     guard: 'ctest:lift-gpr-ssa-join',
@@ -5167,7 +5167,7 @@ const MUTATIONS = [
   //     停机（`syncBeforeHostCall` 读整份 `%st`）⇒ 上游 store 被删，宿主调用读到旧值（**静默**）。
   //     能红的只有 IR 槽集合：`lift-gpr-ssa-join` 的 #3（后继 `fsin`）与 #4（`stopped_mid`）。
   {
-    file: 'apps/emulator-lift/src/aot/lift_gen_emit.cpp',
+    file: 'apps/emulator-lift/src/gen/lift_gen_emit.cpp',
     from: '                    if (wf.obs_all) e = static_cast<std::uint8_t>(e | (0xFFu & ~wf.predef));',
     to: '                    // 变异：块内观察点不按 ALL（漏掉中途宿主调用/停机要看的旧值）',
     guard: 'ctest:lift-gpr-ssa-join',
@@ -5189,7 +5189,7 @@ const MUTATIONS = [
   //       · 合成 `s7-contagion/on`：F（`0x91000000`）必须 structured + 到 H 的站点 host-call=1；
   //       · 真闭包 witness：`witness W(on)` 归零（OFF 档那 81 个"传染单元发出的宿主 call"站点消失）。
   {
-    file: 'apps/emulator-lift/src/aot/lift_struct.cpp',
+    file: 'apps/emulator-lift/src/gen/lift_struct.cpp',
     from: '    if (!contagion_relax) {\n',
     to: '    if (true) {  // 变异：开关恒假 ⇒ 闭包永远跑（ON 档等于 OFF 档）\n',
     guard: 'ctest:lift-s7-contagion',
@@ -5227,7 +5227,7 @@ const MUTATIONS = [
       '`winmm-host-ui-gate` 的 loud-stop / loud-stop-modal / loud-stop-cursor / loud-stop-dialog 同时红',
   },
   {
-    file: 'apps/emulator-lift/src/shims/user32_window.cpp',
+    file: 'apps/emulator-lift/src/win32-shim/user32_window.cpp',
     from:
       '        // ★ 关窗 / ESC 的**观察点之一**：泵之后、返回之前（设计 §4.1 第 3 条）。\n' +
       '        noteHostStopIfRequested(cpu);\n',
@@ -5325,7 +5325,7 @@ const MUTATIONS = [
   //     删除，没有旧 vector 可回退）⇒ `winmm-timer-service/route-shim` 子进程当场中止。
   //   ★ 判据在路由用例上：服务 id / `svc.started()` 必须被观察到；短路后连观察点都到不了。
   {
-    file: 'apps/emulator-lift/src/shims/kernel32_time.cpp',
+    file: 'apps/emulator-lift/src/win32-shim/kernel32_time.cpp',
     from:
       '    if (cpu.winmm != nullptr) {\n' +
       '        // ---- P4 服务分支（AOT 产品臂）----\n' +
@@ -5449,7 +5449,7 @@ const MUTATIONS = [
   //     同一 guest id 仍会阻塞 ⇒ 那条不会让"阻塞"断言红。能红的是"不阻塞"：把 `blocking`
   //     分支退化成 `try_lock`（拿不到立即 false）⇒ worker 在主线程 Leave 之前就返回 false。
   {
-    file: 'apps/emulator-lift/src/shims/kernel32_sync.cpp',
+    file: 'apps/emulator-lift/src/win32-shim/kernel32_sync.cpp',
     from:
       '        GuestToken::YieldGuard yield(guestToken());\n' + '        m->lock();',
     to:
@@ -5492,7 +5492,7 @@ const MUTATIONS = [
   //     而 HRESULT 只有那一个调用点看得见（没有画面 / 指纹症状）。
   //   ★ 判据 = 本单新用例 `d3d9/device-lost-minimal` 的第一条断言（0x0C ⇒ `D3D_OK`）。
   {
-    file: 'apps/emulator-lift/src/shims/d3d9.cpp',
+    file: 'apps/emulator-lift/src/win32-shim/d3d9.cpp',
     from:
       '    //   guest 的 `DEVICELOST → Sleep(100) → 重试` 循环因此永远不会发生（`3d-gap.md` §6 #8）。\n' +
       '    call.result = d3d9::kOk;',
@@ -5518,7 +5518,7 @@ const MUTATIONS = [
   //   ★ 判据 = `d3d9/create-render-target` 的 `SetRenderTarget(0, out) ⇒ S_OK` 那一条（随后
   //     Clear/GetRenderTargetData/LockRect 的像素断言都不会跑到）。
   {
-    file: 'apps/emulator-lift/src/shims/d3d9.cpp',
+    file: 'apps/emulator-lift/src/win32-shim/d3d9.cpp',
     from: '                                 d3d9::kPoolDefault, &why, &out_of_memory, /*standalone=*/true);',
     to: '                                 d3d9::kPoolDefault, &why, &out_of_memory, /*standalone=*/false);',
     guard: 'ctest:d3d9',

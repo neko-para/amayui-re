@@ -41,7 +41,7 @@
 #include "runtime/com.h"
 #include "runtime/dshow/dshow.h"
 #include "runtime/guest_call.h"
-#include "runtime/machine.h"
+#include "interp/machine.h"
 #include "runtime/x86.h"
 
 namespace {

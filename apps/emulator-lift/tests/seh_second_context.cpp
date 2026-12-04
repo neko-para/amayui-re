@@ -28,10 +28,10 @@
 
 #include "check.h"
 #include "fixture.h"
-#include "runtime/machine.h"
+#include "interp/machine.h"
 #include "runtime/seh.h"
 #include "runtime/winmm_context.h"
-#include "shims/register.h"
+#include "win32-shim/register.h"
 
 namespace {
 

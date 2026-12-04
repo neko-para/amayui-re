@@ -16,7 +16,7 @@
  *   "把推进塞回循环"的词**保留**（真正要防的回潮形态）。
  *
  * ## 两条判据（红了意味着什么）
- * ① **执行循环里不许出现投递层**：`src/runtime/machine.cpp` / `src/aot/aot_run.cpp` 里
+ * ① **执行循环里不许出现投递层**：`src/interp/machine.cpp` / `src/aot/aot_run.cpp` 里
  *    `input::` / `deliver(` / `atPoint(` / `TriggerRunner` / `onTrigger(` / `IntentExecutor` 命中 = 0。
  *    ★ 2026-11-27：旧 `InputPlan` 的三条词（`InputPlan` / `input_plan` / `note(`）随类删除退场
  *      —— 它们在本仓已不存在，留着只会变成"永远不可能命中"的假守卫。防的是**形态**：任何把
@@ -26,7 +26,7 @@
  *      `if (harness_marker || harness_script) { … }` 的块内。任何新位置（尤其 `aot_run.cpp`
  *      与循环体别处）都红 ⇒ 判据是"新路不碰循环"，而不是"今天把旧路删掉"。
  *
- * ② **读点闭环（按谓词，不按名单）**：对 `src/shims/` 里**所有**已注册 shim（`s.add` /
+ * ② **读点闭环（按谓词，不按名单）**：对 `src/win32-shim/` 里**所有**已注册 shim（`s.add` /
  *    `s.addStub`，即有实现的那些）逐个提取函数体，判两个**互相独立**的谓词：
  *      A) "读 guest 可见输入态或消息队列" ⟺ "函数体里调了 `input::deliverLevel/deliverQueue/deliverWrite`"
  *      B) "真的从文件读字节（`std::fread(`）" ⟺ "函数体里调了 `input::deliverFileRead`"
@@ -43,9 +43,9 @@ import path from 'node:path';
 import test from 'node:test';
 
 const ROOT = new URL('../../', import.meta.url);
-const MACHINE_CPP = new URL('apps/emulator-lift/src/runtime/machine.cpp', ROOT);
+const MACHINE_CPP = new URL('apps/emulator-lift/src/interp/machine.cpp', ROOT);
 const AOT_RUN_CPP = new URL('apps/emulator-lift/src/aot/aot_run.cpp', ROOT);
-const SHIMS_DIR = new URL('apps/emulator-lift/src/shims/', ROOT);
+const SHIMS_DIR = new URL('apps/emulator-lift/src/win32-shim/', ROOT);
 
 function read(url) {
   return fs.readFileSync(url, 'utf8');
@@ -101,7 +101,7 @@ const LOOP_FORBIDDEN = [
 
 test('① 执行循环里 0 命中投递层标识符（旧 harness 闸门按"位置"豁免，不是按词豁免）', () => {
   for (const [label, url] of [
-    ['src/runtime/machine.cpp', MACHINE_CPP],
+    ['src/interp/machine.cpp', MACHINE_CPP],
     ['src/aot/aot_run.cpp', AOT_RUN_CPP],
   ]) {
     const hits = hitLines(linesOf(url), LOOP_FORBIDDEN);
@@ -195,7 +195,7 @@ test('② 读点闭环：按谓词枚举所有已注册 shim，"读输入/队列
     let m;
     while ((m = REG_RE.exec(text)) !== null) {
       const body = functionBody(text, m[3]);
-      if (body === null) noBody.push(`src/shims/${name}: ${m[2]} → ${m[3]}（找不到函数体）`);
+      if (body === null) noBody.push(`src/win32-shim/${name}: ${m[2]} → ${m[3]}（找不到函数体）`);
       registered.push({ file: name, module: m[1], api: m[2], fn: m[3], body: body ?? '' });
     }
   }
@@ -212,7 +212,7 @@ test('② 读点闭环：按谓词枚举所有已注册 shim，"读输入/队列
     const deliversInput = INPUT_DELIVERY.some((t) => r.body.includes(t));
     if (readsInput !== deliversInput) {
       mismatches.push(
-        `src/shims/${r.file}: ${r.module}!${r.api} — 谓词"读 guest 可见输入态/消息队列"=` +
+        `src/win32-shim/${r.file}: ${r.module}!${r.api} — 谓词"读 guest 可见输入态/消息队列"=` +
           `${readsInput}，函数体里调了投递入口=${deliversInput}`,
       );
     }
@@ -220,7 +220,7 @@ test('② 读点闭环：按谓词枚举所有已注册 shim，"读输入/队列
     const deliversFile = r.body.includes(FILE_DELIVERY);
     if (readsFile !== deliversFile) {
       mismatches.push(
-        `src/shims/${r.file}: ${r.module}!${r.api} — 谓词"真的从文件读字节"=${readsFile}，` +
+        `src/win32-shim/${r.file}: ${r.module}!${r.api} — 谓词"真的从文件读字节"=${readsFile}，` +
           `函数体里调了 deliverFileRead=${deliversFile}`,
       );
     }

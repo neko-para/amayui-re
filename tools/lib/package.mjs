@@ -502,7 +502,7 @@ function pluginAllowlistCount(releaseDir) {
 
 /**
  * 校验随包 `amayui.json`：**镜像运行期严格载入器**
- * `apps/emulator-lift/src/aot/app_config_json.cpp:41-175`（P2-4，2026-12-03 复审）。
+ * `apps/emulator-lift/src/entry/app_config_json.cpp:41-175`（P2-4，2026-12-03 复审）。
  *
  * 为什么不能只查"我们关心的几个键"：载入器对**未知键 / 值域**是硬错（GUI 启动即 exit 2），
  * 而打包侧若只做宽松检查，就可能把一份 GUI 当场拒绝的模板盖进包 —— 玩家双击无效、包本身却全绿。

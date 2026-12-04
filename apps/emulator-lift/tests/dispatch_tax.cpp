@@ -94,7 +94,7 @@
 
 #include "check.h"
 #include "runtime/guest_token.h"
-#include "runtime/machine.h"
+#include "interp/machine.h"
 #include "stress_skip_report.h"
 
 namespace {

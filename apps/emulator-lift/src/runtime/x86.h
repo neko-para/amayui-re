@@ -29,7 +29,7 @@
 #include "runtime/memory.h"
 #include "runtime/process_state.h"  // 进程级标量（第二 guest 上下文共享；P2 接缝）
 #include "runtime/regs.h"
-#include "runtime/shims.h"
+#include "core/shims.h"
 
 namespace lift {
 

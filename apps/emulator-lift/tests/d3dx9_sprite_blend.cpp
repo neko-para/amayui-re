@@ -44,8 +44,8 @@
 #include "runtime/d3d9_pipeline.h"
 #include "runtime/d3dx9_sprite.h"
 #include "runtime/gpu_raster.h"
-#include "runtime/machine.h"
-#include "shims/register.h"
+#include "interp/machine.h"
+#include "win32-shim/register.h"
 
 namespace {
 

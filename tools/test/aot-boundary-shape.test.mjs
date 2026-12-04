@@ -41,7 +41,7 @@ import test from 'node:test';
 
 const ROOT = new URL('../../', import.meta.url);
 const AOT_RUN = new URL('apps/emulator-lift/src/aot/aot_run.cpp', ROOT);
-const AOT_APP = new URL('apps/emulator-lift/src/aot/aot_app.cpp', ROOT);
+const AOT_APP = new URL('apps/emulator-lift/src/entry/run_app.cpp', ROOT);
 
 function read(url) {
   return fs.readFileSync(url, 'utf8');

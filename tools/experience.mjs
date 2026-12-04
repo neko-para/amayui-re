@@ -4,7 +4,7 @@
  *
  * ## 它解决什么
  * 用户本人在跑游戏体验时，agent 的 `kill` / `pkill` 会把他打断。⇒ 用户启动时加 `--user-run`
- * （`apps/emulator-lift/src/aot/aot_main.cpp`），它写一个**机器级**锁文件
+ * （`apps/emulator-lift/src/entry/main.cpp`），它写一个**机器级**锁文件
  * `<os temp>/amayui-re-experience.json`（两个工作树共用同一份，AGENTS §14.5）。
  * ★ 用户口径 2026-11-27：体验构建**永远**走 `out-user/` ⇒ 构建 / 测试**不需要**让路；
  *   本工具**只**用于"杀进程前认人"（AGENTS §17 的 kill 纪律）。

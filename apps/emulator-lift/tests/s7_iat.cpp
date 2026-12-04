@@ -31,9 +31,9 @@
 #include <string>
 #include <vector>
 
-#include "aot/lift_gen_emit.h"
-#include "aot/lift_iat.h"
-#include "aot/lift_struct.h"
+#include "gen/lift_gen_emit.h"
+#include "gen/lift_iat.h"
+#include "gen/lift_struct.h"
 #include "check.h"
 #include "runtime/insn.h"
 

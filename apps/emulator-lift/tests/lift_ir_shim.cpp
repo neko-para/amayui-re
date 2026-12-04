@@ -70,9 +70,9 @@
 #include "fixture.h"
 #include "runtime/image.h"
 #include "runtime/lift_abi.h"
-#include "runtime/machine.h"
+#include "interp/machine.h"
 #include "runtime/x86.h"
-#include "shims/register.h"
+#include "win32-shim/register.h"
 
 // `.ll` 导出的两个入口（缺 clang 时由替身 TU / 本文件的替身定义提供 ⇒ 链接永不断）
 extern "C" std::uint32_t lift_cc_436D00(void*, std::uint8_t*, std::uint32_t, void*);

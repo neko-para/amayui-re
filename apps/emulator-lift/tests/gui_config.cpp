@@ -41,12 +41,12 @@
 #include <unistd.h>
 #endif
 
-#include "aot/app_config.h"
-#include "aot/app_paths.h"
-#include "aot/app_plugin.h"
-#include "aot/app_preflight.h"
+#include "entry/app_config.h"
+#include "entry/app_paths.h"
+#include "entry/app_plugin.h"
+#include "entry/app_preflight.h"
 #include "check.h"
-#include "ui/config_window.h"
+#include "gui/config_window.h"
 
 namespace {
 

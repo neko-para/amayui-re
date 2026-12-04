@@ -83,11 +83,11 @@
 #include "runtime/d3dx9_sprite.h"  // HRESULT 常量（kOk / kInvalidCall / kNoInterface / kFail）
 #include "runtime/exec.h"
 #include "runtime/image.h"
-#include "runtime/machine.h"
+#include "interp/machine.h"
 #include "runtime/pe_resource.h"
 #include "runtime/sha256.h"
-#include "shims/d3dx9_effect.h"
-#include "shims/register.h"
+#include "win32-shim/d3dx9_effect.h"
+#include "win32-shim/register.h"
 
 namespace {
 

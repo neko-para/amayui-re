@@ -28,7 +28,7 @@
 
 #include "check.h"
 #include "corpus/lst_index.h"
-#include "runtime/machine.h"
+#include "interp/machine.h"
 #include "runtime/sha256.h"
 #include "runtime/vfs.h"
 

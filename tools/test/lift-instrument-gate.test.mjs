@@ -28,10 +28,10 @@ const read = (rel) => fs.readFileSync(new URL(rel, ROOT), 'utf8');
 const HEADER = 'apps/emulator-lift/src/runtime/lift_instrument.h';
 const CMAKE = 'apps/emulator-lift/CMakeLists.txt';
 const AOT_RUN = 'apps/emulator-lift/src/aot/aot_run.cpp';
-const AOT_APP = 'apps/emulator-lift/src/aot/aot_app.cpp';
+const AOT_APP = 'apps/emulator-lift/src/entry/run_app.cpp';
 const AOT_HOST_CPP = 'apps/emulator-lift/src/aot/aot_host.cpp';
 const LIFT_ABI = 'apps/emulator-lift/src/runtime/lift_abi.cpp';
-const SHIMS_H = 'apps/emulator-lift/src/runtime/shims.h';
+const SHIMS_H = 'apps/emulator-lift/src/core/shims.h';
 
 /** [from, at) 里最后一次 `#if LIFT_INSTRUMENT` 是否晚于最后一次 `#endif`（= needle 在门内）。 */
 function assertPreprocessorGated(text, needle, label) {
@@ -157,9 +157,9 @@ test('热路径计数在门内；called / fallback / clockDirectSlow 恒开', ()
 
 test('lift-gen 不认 LIFT_INSTRUMENT / 不加新 flag', () => {
   for (const rel of [
-    'apps/emulator-lift/src/aot/lift_gen.cpp',
-    'apps/emulator-lift/src/aot/lift_gen_emit.cpp',
-    'apps/emulator-lift/src/aot/lift_gen_emit.h',
+    'apps/emulator-lift/src/gen/lift_gen.cpp',
+    'apps/emulator-lift/src/gen/lift_gen_emit.cpp',
+    'apps/emulator-lift/src/gen/lift_gen_emit.h',
   ]) {
     const text = read(rel);
     assert.ok(!text.includes('LIFT_INSTRUMENT'), `${rel} 不许出现 LIFT_INSTRUMENT（ON/OFF 的 .ll 必须逐字节相同）`);

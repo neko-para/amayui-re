@@ -24,7 +24,7 @@
 
 #include <cstdint>
 
-#include "runtime/shims.h"  // ShimDef / FastShim（唯一一份"允许全内联"的名单）
+#include "core/shims.h"  // ShimDef / FastShim（唯一一份"允许全内联"的名单）
 #include "runtime/x86.h"    // X86（cpu.clock 判据 / EAX / ESP / EIP）
 
 namespace lift {

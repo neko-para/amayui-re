@@ -26,7 +26,7 @@
 #include "runtime/image.h"
 #include "runtime/lift_abi.h"
 #include "runtime/lift_intrinsics.h"
-#include "runtime/machine.h"
+#include "interp/machine.h"
 #include "runtime/memory.h"
 #include "runtime/x86.h"
 

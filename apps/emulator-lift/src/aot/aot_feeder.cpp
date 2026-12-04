@@ -10,7 +10,7 @@
 #include "runtime/fault_state.h"  // guest fault 现场（这条线程的登记 / 清除）
 #include "runtime/lift_abi.h"
 #include "runtime/memory.h"
-#include "runtime/shims.h"
+#include "core/shims.h"
 #include "runtime/x86.h"
 
 namespace lift {

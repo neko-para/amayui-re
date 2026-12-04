@@ -20,7 +20,7 @@
 #include "check.h"
 #include "fixture.h"
 #include "runtime/com.h"
-#include "shims/register.h"
+#include "win32-shim/register.h"
 
 namespace {
 

@@ -31,10 +31,10 @@
 
 #include "check.h"
 #include "fixture.h"
-#include "runtime/machine.h"
+#include "interp/machine.h"
 #include "runtime/message_box.h"
 #include "runtime/present.h"
-#include "shims/register.h"
+#include "win32-shim/register.h"
 
 namespace {
 

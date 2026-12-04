@@ -172,7 +172,7 @@ test('e) CTest 条目：恢复后重建构建目录；重建失败 ⇒ journal �
   try {
     const before = 'case Op::Add: return a + b;\n';
     const mutated = 'case Op::Add: return a + b + 1u;\n';
-    const file = put(root, 'apps/emulator-lift/src/runtime/exec_integer.cpp', mutated);
+    const file = put(root, 'apps/emulator-lift/src/interp/exec_integer.cpp', mutated);
     writeMutationJournal(journalPath, [
       { file, before, mutated, guard: 'ctest:conformance', ctest: 'conformance', buildDir: 'apps/emulator-lift/out' },
     ]);

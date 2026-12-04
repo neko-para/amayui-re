@@ -49,11 +49,11 @@
 #include "runtime/d3d9.h"
 #include "runtime/gpu_raster.h"
 #include "runtime/guest_token.h"
-#include "runtime/machine.h"
+#include "interp/machine.h"
 #include "runtime/memory.h"
 #include "runtime/present.h"
 #include "runtime/surface.h"
-#include "shims/register.h"
+#include "win32-shim/register.h"
 
 namespace {
 

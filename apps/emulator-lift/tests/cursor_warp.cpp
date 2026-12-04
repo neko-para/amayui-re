@@ -57,10 +57,10 @@
 #include "runtime/cursor_map.h"
 #include "runtime/host_window.h"
 #include "runtime/input.h"
-#include "runtime/machine.h"
+#include "interp/machine.h"
 #include "runtime/present.h"
 #include "runtime/warp_echo.h"
-#include "shims/register.h"
+#include "win32-shim/register.h"
 
 namespace {
 

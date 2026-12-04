@@ -45,7 +45,7 @@
 #include <unordered_map>
 #include <vector>
 
-#include "runtime/shims.h"
+#include "core/shims.h"
 
 namespace lift {
 

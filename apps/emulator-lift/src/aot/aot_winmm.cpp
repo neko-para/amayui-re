@@ -14,7 +14,7 @@
 #include "runtime/lift_abi.h"        // `lift_shim_id` / `liftRegsView` / `kLiftHalt` / `liftDynLookup`
 #include "runtime/memory.h"          // `GuestMemory::host` / `rd32`
 #include "runtime/seh.h"             // `SehStep` / `kSehDispatchEa`
-#include "runtime/shims.h"           // `ShimRegistry::byStubEa` / `stubPage`
+#include "core/shims.h"           // `ShimRegistry::byStubEa` / `stubPage`
 #include "runtime/winmm_context.h"   // `WinmmContext::prepare/resetRun/beginFrame/endFrame/...`
 
 namespace lift {

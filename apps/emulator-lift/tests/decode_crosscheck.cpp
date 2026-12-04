@@ -13,7 +13,7 @@
 #include "check.h"
 #include "corpus/lst_index.h"
 #include "runtime/decode.h"
-#include "runtime/machine.h"
+#include "interp/machine.h"
 #include "runtime/sha256.h"
 
 namespace {

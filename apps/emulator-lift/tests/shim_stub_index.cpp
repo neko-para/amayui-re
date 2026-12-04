@@ -18,7 +18,7 @@
 #include <string>
 
 #include "check.h"
-#include "runtime/shims.h"
+#include "core/shims.h"
 
 namespace {
 

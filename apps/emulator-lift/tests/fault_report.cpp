@@ -28,7 +28,7 @@
 #include "runtime/fault_state.h"  // AOT fault 现场（eip / 块 EA / 8 GPR + eflags / 32 字栈）
 #include "runtime/lift_abi.h"     // LiftRegs
 #include "runtime/memory.h"
-#include "runtime/shims.h"       // ShimRegistry::invoke（`LIFT_WATCH` 的 shim 名接线）
+#include "core/shims.h"       // ShimRegistry::invoke（`LIFT_WATCH` 的 shim 名接线）
 #include "runtime/x86.h"         // X86（fault 现场的 cpu）
 
 #if defined(_WIN32)

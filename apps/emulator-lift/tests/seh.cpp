@@ -45,10 +45,10 @@
 
 #include "check.h"
 #include "fixture.h"
-#include "runtime/machine.h"
+#include "interp/machine.h"
 #include "runtime/memory.h"
 #include "runtime/window_profile.h"
-#include "shims/register.h"
+#include "win32-shim/register.h"
 
 namespace {
 

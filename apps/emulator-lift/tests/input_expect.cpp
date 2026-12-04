@@ -34,8 +34,8 @@
 #endif
 
 #include "check.h"
-#include "runtime/machine.h"
-#include "runtime/shims.h"
+#include "interp/machine.h"
+#include "core/shims.h"
 
 namespace {
 

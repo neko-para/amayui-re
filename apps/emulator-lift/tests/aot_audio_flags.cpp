@@ -29,7 +29,7 @@
 #include "check.h"
 #include "runtime/audio_policy.h"
 #include "runtime/log.h"
-#include "runtime/machine.h"
+#include "interp/machine.h"
 
 namespace {
 

@@ -16,7 +16,7 @@
 #include "check.h"
 #include "runtime/font.h"
 #include "runtime/host_window.h"
-#include "runtime/machine.h"
+#include "interp/machine.h"
 #include "runtime/memory.h"
 #include "runtime/present_sdl.h"
 #include "runtime/surface.h"

@@ -28,8 +28,8 @@
 #include "runtime/com.h"
 #include "runtime/handles.h"
 #include "runtime/log.h"
-#include "runtime/machine.h"
-#include "shims/register.h"
+#include "interp/machine.h"
+#include "win32-shim/register.h"
 
 namespace {
 

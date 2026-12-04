@@ -9,7 +9,7 @@
 
 #include "runtime/x86.h"
 #include "runtime/present.h"
-#include "runtime/shims.h"
+#include "core/shims.h"
 
 namespace lift {
 namespace {

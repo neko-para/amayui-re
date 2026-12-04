@@ -63,10 +63,10 @@
 #include "runtime/d3d9.h"
 #include "runtime/d3d9_pipeline.h"  // 混合状态常量（kRsSrcBlend / kBlendSrcAlpha …）
 #include "runtime/d3dx9_sprite.h"
-#include "runtime/machine.h"
+#include "interp/machine.h"
 #include "runtime/png_decode.h"
 #include "runtime/surface.h"
-#include "shims/register.h"
+#include "win32-shim/register.h"
 
 namespace {
 

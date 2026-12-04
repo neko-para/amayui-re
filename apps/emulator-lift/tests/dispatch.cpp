@@ -24,7 +24,7 @@
 
 #include "check.h"
 #include "fixture.h"
-#include "runtime/machine.h"
+#include "interp/machine.h"
 
 namespace {
 

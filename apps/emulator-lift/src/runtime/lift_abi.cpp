@@ -22,7 +22,7 @@
 #include "runtime/shim_clock_fast.h"
 #include "runtime/shim_fast.h"
 #include "runtime/shim_peek_fast.h"
-#include "runtime/shims.h"
+#include "core/shims.h"
 #include "runtime/x86.h"
 #include "runtime/x87_layout.h"
 

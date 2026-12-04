@@ -39,10 +39,10 @@
 #include "check.h"
 #include "fixture.h"
 #include "runtime/clock.h"
-#include "runtime/machine.h"
-#include "runtime/shims.h"
+#include "interp/machine.h"
+#include "core/shims.h"
 #include "runtime/winmm_timers.h"
-#include "shims/register.h"
+#include "win32-shim/register.h"
 
 namespace {
 

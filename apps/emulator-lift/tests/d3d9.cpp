@@ -36,9 +36,9 @@
 #include "runtime/d3d9.h"
 #include "runtime/d3d9_pipeline.h"
 #include "runtime/ddraw_surface.h"
-#include "runtime/machine.h"
+#include "interp/machine.h"
 #include "runtime/surface.h"
-#include "shims/register.h"
+#include "win32-shim/register.h"
 
 namespace {
 

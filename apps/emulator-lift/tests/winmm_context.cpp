@@ -33,10 +33,10 @@
 #include "check.h"
 #include "fixture.h"
 #include "runtime/host_depth.h"
-#include "runtime/machine.h"
+#include "interp/machine.h"
 #include "runtime/winmm_context.h"
 #include "runtime/winmm_timers.h"
-#include "shims/register.h"
+#include "win32-shim/register.h"
 
 namespace {
 

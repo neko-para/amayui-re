@@ -29,7 +29,7 @@
 #include "check.h"
 #include "runtime/ddraw_surface.h"
 #include "runtime/host_services.h"
-#include "runtime/machine.h"
+#include "interp/machine.h"
 #include "runtime/x86.h"
 
 namespace {

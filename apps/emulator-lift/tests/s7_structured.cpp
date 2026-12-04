@@ -27,7 +27,7 @@
 #include "check.h"
 #include "runtime/decode.h"
 #include "runtime/image.h"
-#include "runtime/machine.h"
+#include "interp/machine.h"
 
 namespace {
 

@@ -40,7 +40,7 @@
 #include <utility>
 #include <vector>
 
-#include "aot/aot_hook_ea.h"
+#include "gen/aot_hook_ea.h"
 #include "aot/aot_winmm.h"  // P4：winmm 定时器 runner（只做 IR / shim 路由，⛔ 不写 guest 语义）
 #include "aot/frame_bucket.h"  // 按帧 shim 分桶（`--profile-slow-frames`；纯逻辑 + 有界状态机）
 #include "aot/window_prof.h"  // 窗口 profile 的桶与闭式（纯头；可被 pure CTest 直接驱动）
@@ -64,7 +64,7 @@
 #include "runtime/present.h"
 #include "runtime/process_state.h"
 #include "runtime/seh.h"
-#include "runtime/shims.h"
+#include "core/shims.h"
 #include "runtime/surface.h"
 #include "runtime/vfs.h"
 #include "runtime/winmm_context.h"  // P4：第二 guest 上下文（winmm 定时器服务）

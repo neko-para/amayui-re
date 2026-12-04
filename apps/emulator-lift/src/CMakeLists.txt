@@ -6,7 +6,7 @@
 #          └ amayui-runtime（STATIC 聚合）
 #               └ aot → plugin → win32-shim → win32-obj → ui → host → core
 # 测试面（不属产品）：lift-build（构建期）、lift-interp（解释器）、lift-session（Machine + feeder）。
-# `aot/CMakeLists.txt` 只负责 AOT 生成（lift-build / gen / closure / part obj）；产品 target 在本文件。
+# `gen/CMakeLists.txt` 只负责 AOT 生成（lift-build / gen / closure / part obj）；产品 target 在本文件。
 # 产品二进制落 out/ 根；测试 exe 由顶层测试块改到 out/tests（这里先定下产品侧的落点）。
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")
@@ -40,7 +40,7 @@ set(LIFT_CORE_SOURCES
     # vfs / host_encoding：`image.cpp`（PE 载入）依赖它们 ⇒ 归 core（否则 core 反向依赖 host）。
     runtime/vfs.cpp
     runtime/host_encoding.cpp
-    runtime/shims.cpp
+    core/shims.cpp
     runtime/heap.cpp
     runtime/handles.cpp
     runtime/com.cpp
@@ -113,7 +113,7 @@ target_link_libraries(host PRIVATE
     Boost::asio
     Boost::beast)
 # 宿主字体路径由顶层注入（源码不硬写相对路径；CLI 的 --font 是调试覆盖）。
-# `ui/raster.cpp` 与 `entry/aot_app.cpp` 也要这个值 ⇒ PUBLIC。
+# `ui/raster.cpp` 与 `entry/run_app.cpp` 也要这个值 ⇒ PUBLIC。
 target_compile_definitions(host PUBLIC LIFT_HOST_FONT_PATH="${LIFT_HOST_FONT_PATH}")
 target_compile_features(host PUBLIC cxx_std_20)
 lift_enable_warnings(host)
@@ -191,47 +191,47 @@ target_compile_features(win32-obj PUBLIC cxx_std_20)
 lift_enable_warnings(win32-obj)
 
 # =====================================================================================
-# `win32-shim`：guest Win32 / D3D9 / DDraw / DSound / DShow / winmm 的接口层（`shims/**`）。
+# `win32-shim`：guest Win32 / D3D9 / DDraw / DSound / DShow / winmm 的接口层（`win32-shim/**`）。
 # 用户裁决的边界名；只做参数搬运与 guest 语义。
 # =====================================================================================
 add_library(win32-shim STATIC
-    shims/register.cpp
-    shims/register_import_gaps.cpp
-    shims/kernel32_sync.cpp
-    shims/kernel32_mem.cpp
-    shims/kernel32_error_tls.cpp
-    shims/kernel32_process.cpp
-    shims/kernel32_file.cpp
-    shims/kernel32_time.cpp
-    shims/kernel32_string.cpp
-    shims/kernel32_agerc.cpp
-    shims/kernel32_version.cpp
-    shims/kernel32_bootstrap.cpp
-    shims/user32_menu.cpp
-    shims/user32_window.cpp
-    shims/user32_input.cpp
-    shims/user32_resource.cpp
-    shims/gdi32_boot.cpp
-    shims/gdi32_object.cpp
-    shims/gdi32_font.cpp
-    shims/gdi32_region.cpp
-    shims/ddraw.cpp
-    shims/d3d9.cpp
-    shims/d3dx9.cpp
-    shims/d3dx9_effect.cpp
-    shims/d3dx9_mesh.cpp
-    shims/dynamic_exports.cpp
-    shims/shell32.cpp
-    shims/shlwapi.cpp
-    shims/imagehlp.cpp
-    shims/advapi32_registry.cpp
-    shims/winmm_audio.cpp
+    win32-shim/register.cpp
+    win32-shim/register_import_gaps.cpp
+    win32-shim/kernel32_sync.cpp
+    win32-shim/kernel32_mem.cpp
+    win32-shim/kernel32_error_tls.cpp
+    win32-shim/kernel32_process.cpp
+    win32-shim/kernel32_file.cpp
+    win32-shim/kernel32_time.cpp
+    win32-shim/kernel32_string.cpp
+    win32-shim/kernel32_agerc.cpp
+    win32-shim/kernel32_version.cpp
+    win32-shim/kernel32_bootstrap.cpp
+    win32-shim/user32_menu.cpp
+    win32-shim/user32_window.cpp
+    win32-shim/user32_input.cpp
+    win32-shim/user32_resource.cpp
+    win32-shim/gdi32_boot.cpp
+    win32-shim/gdi32_object.cpp
+    win32-shim/gdi32_font.cpp
+    win32-shim/gdi32_region.cpp
+    win32-shim/ddraw.cpp
+    win32-shim/d3d9.cpp
+    win32-shim/d3dx9.cpp
+    win32-shim/d3dx9_effect.cpp
+    win32-shim/d3dx9_mesh.cpp
+    win32-shim/dynamic_exports.cpp
+    win32-shim/shell32.cpp
+    win32-shim/shlwapi.cpp
+    win32-shim/imagehlp.cpp
+    win32-shim/advapi32_registry.cpp
+    win32-shim/winmm_audio.cpp
     # DirectSound silent 层：假句柄 + 动态导出 + 真 guest 内存的 Lock（⛔ 不静默 no-op）。
-    shims/dsound.cpp
-    shims/winmm_joystick.cpp
-    shims/mf_video.cpp
+    win32-shim/dsound.cpp
+    win32-shim/winmm_joystick.cpp
+    win32-shim/mf_video.cpp
     # DirectShow / AMultiMediaStream 形状层。
-    shims/quartz_video.cpp)
+    win32-shim/quartz_video.cpp)
 target_include_directories(win32-shim PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(win32-shim PUBLIC core win32-obj host)
 target_compile_features(win32-shim PUBLIC cxx_std_20)
@@ -308,15 +308,15 @@ endif()
 # =====================================================================================
 # `lift-build` / `emulator-lift-gen` / `emulator-lift-closure` / part obj（构建期，不属产品）。
 # =====================================================================================
-add_subdirectory(aot)
+add_subdirectory(gen)
 
 # =====================================================================================
 # `entry`：`runApp` + 配置 API（`app_config*`）。**`LIFT_CORE_EXPORTS` 只在这一档**。
 # =====================================================================================
 add_library(entry STATIC
-    aot/aot_app.cpp
-    aot/app_config.cpp
-    aot/app_config_json.cpp)
+    entry/run_app.cpp
+    entry/app_config.cpp
+    entry/app_config_json.cpp)
 target_include_directories(entry PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(entry PUBLIC aot)
 target_link_libraries(entry PRIVATE nlohmann_json::nlohmann_json)
@@ -356,7 +356,7 @@ set(LIFT_AOT_PRODUCT_SOURCES aot/aot_dispatch.cpp aot/call_diag.cpp)
 if(LIFT_AOT_OBJS)
     add_library(amayui-core SHARED ${LIFT_AOT_OBJS} ${LIFT_AOT_PRODUCT_SOURCES})
     # ★ 2026-12-04（A 部分实测）：`EXTERNAL_OBJECT` 的 `.obj` 不会自动进 Ninja 图（见
-    #   `src/aot/CMakeLists.txt` 的 `emulator-lift-aot-objs`）⇒ 必须显式 order-only 依赖，
+    #   `src/gen/CMakeLists.txt` 的 `emulator-lift-aot-objs`）⇒ 必须显式 order-only 依赖，
     #   否则改 `.ll` 后 core 静默链旧对象（undefined symbol / 旧语义）。
     if(TARGET emulator-lift-aot-objs)
         add_dependencies(amayui-core emulator-lift-aot-objs)
@@ -371,7 +371,7 @@ if(LIFT_AOT_OBJS)
 else()
     # 替身（缺 clang / 执行源 / closure.txt）：仍产出 DLL，运行期由 runApp 响亮报告并 exit 1。
     file(WRITE "${LIFT_AOT_DIR}/lift_aot_stub.cpp"
-         "// generated stub: no AOT IR in this tree (see src/aot/CMakeLists.txt stub branch)\n")
+         "// generated stub: no AOT IR in this tree (see src/gen/CMakeLists.txt stub branch)\n")
     add_library(amayui-core SHARED "${LIFT_AOT_DIR}/lift_aot_stub.cpp"
                 ${LIFT_AOT_PRODUCT_SOURCES})
 endif()
@@ -385,7 +385,7 @@ target_link_libraries(amayui-core PRIVATE
     amayui-runtime)
 # `LIFT_CORE_IMPORT` 是 DLL 的 INTERFACE 定义 ⇒ 两个壳自动拿到 `dllimport`。
 target_compile_definitions(amayui-core INTERFACE LIFT_CORE_IMPORT)
-# 壳要 include aot/aot_app.h / ui/config_ui.h ⇒ 由 DLL 的 PUBLIC 头目录提供。
+# 壳要 include entry/run_app.h / gui/config_ui.h ⇒ 由 DLL 的 PUBLIC 头目录提供。
 target_include_directories(amayui-core INTERFACE ${PROJECT_SOURCE_DIR}/src)
 if(MSVC)
     target_link_options(amayui-core PRIVATE
@@ -412,7 +412,7 @@ message(STATUS
 # =====================================================================================
 # 薄壳 `amayui-cli`（S1b 起 target / 产物名 = `amayui-cli`）：只导入 core DLL 的 runApp。
 # =====================================================================================
-add_executable(amayui-cli aot/aot_main.cpp)
+add_executable(amayui-cli entry/main.cpp)
 if(MSVC)
     # clang-cl 也走这一支：/MAP / /STACK 交给 lld-link。
     target_link_options(amayui-cli PRIVATE "/MAP:${PROJECT_BINARY_DIR}/amayui-cli.map")
@@ -467,7 +467,7 @@ endif()
 # 与 `entry` 编同一份 `app_config*`（不同二进制，不共享 target）；GUI 壳走 DLL 的导出面。
 # ⛔ 产品路径不要链它（产品用 `entry`）。
 # =====================================================================================
-add_library(lift-config STATIC aot/app_config.cpp aot/app_config_json.cpp)
+add_library(lift-config STATIC entry/app_config.cpp entry/app_config_json.cpp)
 target_include_directories(lift-config PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(lift-config PUBLIC core)
 target_link_libraries(lift-config PRIVATE nlohmann_json::nlohmann_json)
@@ -487,8 +487,8 @@ find_package(imgui CONFIG REQUIRED)
 #   都从这一组变量取（⛔ 不在三处各写一个字面量）。
 set(LIFT_GUI_OUTPUT_NAME "amayui")
 set(LIFT_GUI_APP_NAME "${LIFT_GUI_OUTPUT_NAME}.app")
-add_executable(amayui aot/gui_main.cpp ui/config_ui.cpp ui/config_window.cpp)
-# ★ 壳的 `aot/app_paths.h` 在头内 inline 调 `utf8ToWide` / `wideToUtf8`（宿主编码原语）。
+add_executable(amayui entry/gui_main.cpp gui/config_ui.cpp gui/config_window.cpp)
+# ★ 壳的 `entry/app_paths.h` 在头内 inline 调 `utf8ToWide` / `wideToUtf8`（宿主编码原语）。
 #   旧的 `emulator-lift-app-config` 静态链把 `host_encoding.o` 带进壳；S1a 取消那个中间层之后，
 #   壳必须自己编这一份 TU（⛔ 不从 DLL 导出内部符号 —— 那会扩大导出面；壳与 DLL 是两个二进制，
 #   各一份不构成 ODR 问题）。
@@ -575,16 +575,16 @@ endif()
 # ★ 测试链这两档 ⇒ 复用产品那份 `core`（同一 exe 只一份），⛔ 不另编一份 core。
 # =====================================================================================
 add_library(lift-interp STATIC
-    runtime/exec.cpp
-    runtime/exec_integer.cpp
-    runtime/exec_control.cpp
+    interp/exec.cpp
+    interp/exec_integer.cpp
+    interp/exec_control.cpp
     interp/block_cache.cpp)
 target_include_directories(lift-interp PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_compile_features(lift-interp PUBLIC cxx_std_20)
 lift_enable_warnings(lift-interp)
 
 add_library(lift-session STATIC
-    runtime/machine.cpp
+    interp/machine.cpp
     session/audio_interp_feeder.cpp)
 target_include_directories(lift-session PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(lift-session PUBLIC amayui-runtime lift-interp)

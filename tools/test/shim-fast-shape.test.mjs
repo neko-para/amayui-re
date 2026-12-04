@@ -69,14 +69,14 @@ function assertGateBeforeSnprintf(file, signature, label) {
 }
 
 test('log 前缀门：可见性判定在 snprintf 之前', () => {
-  assertGateBeforeSnprintf('apps/emulator-lift/src/shims/d3d9.cpp', 'void d3d9Log(', 'shims/d3d9.cpp d3d9Log');
-  assertGateBeforeSnprintf('apps/emulator-lift/src/shims/d3dx9.cpp', 'void d3dxLog(', 'shims/d3dx9.cpp d3dxLog');
-  assertGateBeforeSnprintf('apps/emulator-lift/src/shims/register.h', 'inline void shimVPrintAt(',
+  assertGateBeforeSnprintf('apps/emulator-lift/src/win32-shim/d3d9.cpp', 'void d3d9Log(', 'shims/d3d9.cpp d3d9Log');
+  assertGateBeforeSnprintf('apps/emulator-lift/src/win32-shim/d3dx9.cpp', 'void d3dxLog(', 'shims/d3dx9.cpp d3dxLog');
+  assertGateBeforeSnprintf('apps/emulator-lift/src/win32-shim/register.h', 'inline void shimVPrintAt(',
     'shims/register.h shimVPrintAt');
 });
 
 test('shim 热路径不再拷贝 ShimDef 的两个 std::string', () => {
-  const body = bodyOf(codeOf('apps/emulator-lift/src/runtime/shims.cpp'), 'void ShimRegistry::prepareLocked(');
+  const body = bodyOf(codeOf('apps/emulator-lift/src/core/shims.cpp'), 'void ShimRegistry::prepareLocked(');
   assert.ok(!body.includes('*out = src'), 'prepareLocked 又变回整份 ShimDef 拷贝（每个 def 两个 std::string）');
   for (const field of [
     'out->module = src.module.c_str()',
@@ -90,14 +90,14 @@ test('shim 热路径不再拷贝 ShimDef 的两个 std::string', () => {
   ]) {
     assert.ok(body.includes(field), `prepareLocked 少了 POD 字段赋值：${field}`);
   }
-  const header = codeOf('apps/emulator-lift/src/runtime/shims.h');
+  const header = codeOf('apps/emulator-lift/src/core/shims.h');
   assert.match(header, /std::deque<ShimDef>\s+defs_;/, 'defs_ 必须是 std::deque<ShimDef>（ShimCallDef 的字符串指针要稳定）');
   assert.ok(!/std::vector<ShimDef>\s+defs_;/.test(header),
     'defs_ 不能退回 std::vector：push_back 扩容会让 ShimCallDef 里缓存的字符串指针悬垂');
 });
 
 test('SetRenderState / SetSamplerState 只解析 state EA（不再填整份 DeviceInfo）', () => {
-  const src = codeOf('apps/emulator-lift/src/shims/d3d9.cpp');
+  const src = codeOf('apps/emulator-lift/src/win32-shim/d3d9.cpp');
   for (const fn of ['void shimSetRenderState(', 'void shimSetSamplerState(']) {
     const body = bodyOf(src, fn);
     assert.ok(body.includes('requireDeviceState('), `${fn} 没有走 requireDeviceState（热路径又填整份 DeviceInfo）`);
@@ -106,7 +106,7 @@ test('SetRenderState / SetSamplerState 只解析 state EA（不再填整份 Devi
 });
 
 test('D3DX math 整块搬 64 B（不再逐 float rd32/wr32）', () => {
-  const src = codeOf('apps/emulator-lift/src/shims/d3dx9.cpp');
+  const src = codeOf('apps/emulator-lift/src/win32-shim/d3dx9.cpp');
   const mul = bodyOf(src, 'void shimD3DXMatrixMultiply(');
   assert.ok(mul.includes('readMat(cpu, a_ea'), 'D3DXMatrixMultiply 没有整块读 a（64 B）');
   assert.ok(mul.includes('readMat(cpu, b_ea'), 'D3DXMatrixMultiply 没有整块读 b（64 B）');

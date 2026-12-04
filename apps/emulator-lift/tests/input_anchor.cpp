@@ -47,7 +47,7 @@
 #include "check.h"
 #include "runtime/engine_marker.h"
 #include "runtime/input_script.h"
-#include "runtime/machine.h"
+#include "interp/machine.h"
 #include "runtime/memory.h"
 
 namespace {

@@ -19,7 +19,7 @@
 #include "runtime/image.h"
 #include "runtime/log.h"
 #include "runtime/memory.h"
-#include "runtime/shims.h"
+#include "core/shims.h"
 #include "runtime/sync_guest.h"
 
 namespace lift {

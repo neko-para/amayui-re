@@ -37,7 +37,7 @@
 #include "runtime/guest_token.h"
 #include "runtime/heap.h"
 #include "runtime/memory.h"
-#include "runtime/shims.h"
+#include "core/shims.h"
 #include "runtime/surface.h"
 #include "runtime/x86.h"
 
