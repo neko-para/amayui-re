@@ -4,8 +4,7 @@
 - type: req
 - status: done
 - parent: REQ-01M6H6G6DSRG1ZRD810Z0HTH8V
-- verify: apps/emulator-lift/tests/native_override.cpp#native-override
-- done_reason: profile 选中 sub_436A80（boot 首帧 29.31% 指令权重）；按 .c/.lst 实现 LZSS（N=4096/F=18/r0=4078/length=low_nibble+3，thiscall 12B）并加入 --native-overrides。真实 boot 首帧 25.35s → 12.68s（2.00×，已有 5 项 + sub_436A80；仅 LZSS 14.32s）；首帧像素哈希 0xEBF024FEBE998B05 不变，4 帧 hash CPU 逐帧一致，25 hits/0 fallbacks；native-override 114 checks、ctest 49/49。默认仍关，显式启用。
+- done_reason: profile 选中 sub_436A80（boot 首帧 29.31% 指令权重）；按 .c/.lst 实现 LZSS（N=4096/F=18/r0=4078/length=low_nibble+3，thiscall 12B）并加入 --native-overrides。真实 boot 首帧 25.35s → 12.68s（2.00×，已有 5 项 + sub_436A80；仅 LZSS 14.32s）；首帧像素哈希 0xEBF024FEBE998B05 不变，4 帧 hash CPU 逐帧一致，25 hits/0 fallbacks；native-override 114 checks、ctest 49/49。默认仍关，显式启用。 ★ 2026-12-04（用户裁决）：native override 能力已整体删除 —— `src/runtime/native_*` 与 `tests/native_override*.cpp` / `tests/voice_poll.cpp` 随实现删除；原 `verify` 守卫随实现删除，不是缺陷复现。本节点记录的是曾经交付过的能力（历史读数保留在正文 / git 历史）。
 - tags: [emulator-lift native-override boot lzss]
 
 ## 目标

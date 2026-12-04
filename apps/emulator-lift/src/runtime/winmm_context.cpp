@@ -163,11 +163,8 @@ bool WinmmContext::prepare(X86& source, const GuestLayout& layout, GuestMemory& 
     // ★ P3-1：`BlockCache` 的 `blocks_ / shim_blocks_` 是裸 `unordered_map`（x86.h:492-493）⇒
     //   第二线程查它就是数据竞争。与 AOT 档的 `audio_cpu_.cache` 同一处置（audio.cpp:1548-1552）。
     winmm_cpu_.cache = nullptr;
-    // 主线程独占的对象（WindowManager / presenter / GPU / 字体）与段级 override 诊断面：第二上下文不碰。
+    // 主线程独占的对象（WindowManager / presenter / GPU / 字体）：第二上下文不碰。
     winmm_cpu_.windows = nullptr;
-    winmm_cpu_.native_overrides = nullptr;
-    winmm_cpu_.native_blocks = nullptr;
-    winmm_cpu_.current_override = nullptr;
     // `audio_feeder` 是 feeder 私有副本的诊断位：winmm 既不是主线程也不是音频 feeder。
     winmm_cpu_.audio_feeder = false;
     winmm_cpu_.guest_thread_is_main = false;

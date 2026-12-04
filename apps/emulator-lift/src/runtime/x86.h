@@ -46,9 +46,6 @@ class WindowManager;
 class FontEngine;
 class AudioEngine;
 class CriticalSectionTable;
-class NativeOverrideTable;
-class NativeBlockTable;
-struct NativeOverride;
 // ★ P2 接缝（winmm 设计 v2 §2.8 #1）：第二 guest 上下文的每线程 SEH 状态机与定时器服务。
 //   这里只前置声明 —— `x86.h` 不拖 `seh.h` / `winmm_timers.h` 的整条 include 链。
 class Seh;
@@ -222,23 +219,6 @@ struct X86 {
     // ★ 方案 C：guest CRITICAL_SECTION 的宿主递归锁（真线程 feeder 与主线程共用）。
     //   nullptr ⇒ 旧的单线程账本口径（纯档夹具 / 未装配）。
     CriticalSectionTable* cs_table = nullptr;
-    // ★ 方案 C：feeder 的私有 dispatcher 也要跑 `--native-overrides`（_memcpy/_memset 在
-    //   Ogg 解码里是热路径）；指向 Machine 的只读表，AudioEngine 在启动线程时**拷贝**一份。
-    const NativeOverrideTable* native_overrides = nullptr;
-    // ★ 段级 override 的**快照来源**（= `Machine::block_overrides_`；`Machine::wire()` 装配）。
-    //   ★ 只作快照来源：`AudioEngine::setupFeederContext()` 按 `feeder_ok` 过滤后**拷进私有表**
-    //     （`audio.h` 的 `audio_block_overrides_`），feeder 的 dispatch 只查私有副本。
-    //   ⛔ **不许**在 dispatcher 里解引用它跑段级项：`NativeBlockOverride` 的
-    //     `hits / declines / fallbacks / disabled` 全是非原子裸字段 ⇒ 两条执行流共享 = 数据竞争；
-    //     更糟的是 feeder 的一次 `Declined` 会把 `disabled = true`，**永久停用主线程**那一项
-    //     （反之亦然）。见 `audio.cpp` 的 `runFeederGuest` 与 `.tmp/audio-token/feeder-seg-analysis.md` §1.1。
-    const NativeBlockTable* native_blocks = nullptr;
-    // ★ 宿主诊断（**不进 guest 状态**）：`NativeOverrideTable::invoke()` 在调 native 实现期间指向
-    //   "正在执行的那一项"，返回后复位 nullptr。为什么需要这条通道：`NativeFn` 的签名是
-    //   `(cpu, mem, result)`，条件式 override（例如 `sub_4BBAB0` 的 stateless 查询短路）没有别的位置
-    //   能把自己的 `fast_hits` / `declines[]` 记到**自己那一项**上（`hits` / `fallbacks` 仍由 invoke 记）。
-    //   ⛔ 只许写诊断计数，不许借它改语义；也⛔ 不要把它写进 guest 内存。
-    NativeOverride* current_override = nullptr;
     // ★ 宿主侧归属：这台 cpu 属于哪台 Machine（`Machine::wire()` 装配时设置，`machineOf()` 读）。
     //   为什么不能只靠 `activeMachine()`：那是"**最后 init 的那台**"的进程级全局，会被别的 Machine
     //   合法改写（连 `~Machine` 也会把它清成 nullptr）⇒ 销毁路径拿它当"该不该回收"的判据时，

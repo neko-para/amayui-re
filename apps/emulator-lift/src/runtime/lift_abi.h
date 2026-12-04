@@ -1,7 +1,7 @@
 // emulator-lift · Shape A 原型阶段 A 的 IR ↔ runtime ABI（**唯一一份** C 链接面）
 //
-// ★ 为什么需要它：`.ll` 不能 `declare` C++ 修饰名（`shims.h` / `native_overrides.h` 都在
-//   `namespace lift` 里）⇒ 契约面必须是 `extern "C"` 的薄层，语义一行不写、只转发
+// ★ 为什么需要它：`.ll` 不能 `declare` C++ 修饰名（`shims.h` 也在 `namespace lift` 里）
+//   ⇒ 契约面必须是 `extern "C"` 的薄层，语义一行不写、只转发
 //   （`runtime-contract.md` §0-1 与 §7.0）。
 // ★ 字段集合闭合（复审 §5.2）：lifted 代码**只许**碰 8 GPR + EFLAGS。`X86` 里还有
 //   `mem` / `shims` / `running` / `stop_kind` / 服务指针 —— 在 `.ll` 里一个下标算错就是

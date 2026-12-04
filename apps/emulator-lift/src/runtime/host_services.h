@@ -10,8 +10,8 @@
 //   `handles` / `lst` **不在这里**：它们已经在 `X86` 上（`cpu.handles` / `cpu.lst`）。
 //
 // ⛔ 这个接口里**不许**加"我是解释器还是 AOT"这类布尔：`hasNestedGuestExecutor()` 是唯一
-//   与执行模型的接缝（"有没有一个 run 循环会认领 native override 铺的 guest 调用帧"），
-//   它由 `native_image_upload.cpp` 的**响亮停机**分支消费 —— 不是给 shim 分叉用的。
+//   与执行模型的接缝（"有没有一个 run 循环会认领嵌套 guest 调用铺的帧"）—— 不是给 shim 分叉用的。
+//   （原先的消费者 `native_image_upload.cpp` 已随 native override 整体删除；判据本身保留。）
 //   （`ownsCpu()` 也**不是**那类布尔：它问的是"这份 `X86` 是谁的"，两条臂同样要按它拒掉
 //     别人的副本。）
 #pragma once
@@ -53,7 +53,7 @@ public:
     // `--close-confirm`（AGERC `_ShowDialog@12` 的关窗策略；标量，不是对象）。
     virtual CloseConfirmPolicy closeConfirmPolicy() const = 0;
 
-    // ★ 这台宿主能不能执行"从 native override 里铺的嵌套 guest 调用"？
+    // ★ 这台宿主能不能执行"宿主铺的嵌套 guest 调用"？
     //   判据 = 有没有一个解释器 run 循环会在块边界认领 `GuestCallStack` 铺的帧。
     //   `Machine` ⇒ true。AOT 宿主 ⇒ false（铺了帧就再也回不来 ⇒ 调用点**响亮停机**，
     //   ⛔ 不静默落回解释器 —— 那正是"静默跑错"的形状）。

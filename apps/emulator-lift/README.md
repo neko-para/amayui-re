@@ -210,7 +210,7 @@ apps/emulator-lift/
                                         --present-screenshot-frame --overlay --cursor-warp
   src/runtime/log.h                   ← 日志分级 / 分类 / 模式（默认 warn；Error 永远显示）
   src/runtime/host_encoding.{h,cpp}   ← 进程入口编码契约：UTF-8 argv（GetCommandLineW）/ 控制台码页
-  src/runtime/native_overrides.{h,cpp}← guest 函数级 native override（试点；默认关）
+  src/runtime/lzss.{h,cpp}            ← S4IC / LZSS 解压纯函数（测试侧读 S4 目录复用这一份）
   src/runtime/present.{h,cpp}         ← 唯一记录点（hash / frameCount / BMP）+ 可选 PresentSink
   src/runtime/present_sdl.{h,cpp}     ← 真实 SDL 窗口 + GPU API 呈现（pimpl；头文件不暴露 SDL 类型）
   src/runtime/message_box.{h,cpp}     ← ★ MessageBox / AGERC「終了」的纯映射：uType/选择子→ModalSpec + 策略（系统框在 present 缝）
@@ -235,7 +235,7 @@ apps/emulator-lift/
   src/shims/kernel32_*.cpp            ← 七族（一文件一族）+ bootstrap（启动路径补的）+ register.cpp
   tests/*.cpp                         ← conformance(A1) / dispatch / shim-abi / mnemonics /
                                         loader / decode-crosscheck(A3) / corpus-mnemonics(A2) /
-                                        native-override / present-sink / frame-blit / present-window
+                                        present-sink / frame-blit / present-window
 ```
 
 ## 4. 构建（vcpkg **跨目录复用**）
@@ -283,7 +283,7 @@ apps/emulator-lift/
 
 ★ **⛔ 不要把它理解成"资产在不在"**：资产（安装树 / LFS 语料 / 宿主字体）是**输入，假定在场**。
 需要语料 / 安装根的**接口合同**（`loader` / `gdi-font` / `gdi-font-fallback-assets` /
-`native-override-assets` / `decode-crosscheck` / `corpus-mnemonics` ……）一律在**默认档**
+`decode-crosscheck` / `corpus-mnemonics` ……）一律在**默认档**
 （顶层无条件注册）；缺输入时由它们自己判（红 / SKIP 77），configure 的盘点行会把 `MISSING` 写全路径。
 
 `boot-trace`（`tests/boot_trace.cpp`）真启模拟器跑真 boot（真镜像 + `.lst`），默认
@@ -483,7 +483,12 @@ root script 的 `0x130` 因而读到 0、不执行 `call-script 5262`（LOGO）�
 它们测的是注入通道 / 自动 hold / 效果级判据 / 时间锚这些**机器内性质**，不是命令行。
 
 
-## 4.2d 顺序配方（`--input-plan`，AOT 臂）
+## 4.2d 顺序配方（`--input-plan`，AOT 臂）—— **已退役（2026-11-27）**
+
+> ★ `--input-plan` / `--input-plan-trace` 与 `.plan` 配方已整体退役（用户裁决
+> `REQ-01M875NDRETPPNN68VCE3VMCT1`）；给了就是未知参数（`exit 2`）。下面保留的是退役前的口径，
+> **不再有可跑的配方文件**。现行顺序驱动 = JS 插件路由（`scripts/plugins/routes/`）+ 控制层
+> `click` / `move`；退役理由与替代路径见 `docs/03-emulator/input-plan.md`。
 
 **要换掉的是什么**：`--input-script`（已退役）是**定时器时间线** —— `at frame N` 到点就发动作，发完不管有没有生效。
 它已经骗过人：点击被静默漏掉时下游照样跑，于是基于假数据做了两轮优化。这里换的是**顺序配方**：
@@ -503,6 +508,7 @@ root script 的 `0x130` 因而读到 0、不执行 `call-script 5262`（LOGO）�
 （固定时长、到点就走）；`timeout` 只能写在 `await …` 那一行的末尾。
 
 ```bash
+# 历史示例（已不可跑：`--input-plan` 不是参数了）
 ./out/emulator-lift-aot --game-dir <安装> --appdata <每次全新空目录> --skip-logo --audio off \
   --present window --present-hidden \
   --input-plan scripts/recipes/sn0000-save.plan \
@@ -551,8 +557,8 @@ click 1070 480                     # ⛔ 不带 timeout（没有可等待的东�
 - 不知道 `script` 该写哪个名字时，用诊断 `LIFT_LOG_MARKERS`（见 §4.3.1）先看身份；
   "这一屏的输入回调就绪了没有"用 `await position`（区间要取证：`docs/03-emulator/observations.md`
   的 `OBS-20261116-05`，`TITLE` 的输入段是 `[0x0460, 0x0520)`）。
-- 现成的配方在 `apps/emulator-lift/scripts/recipes/*.plan`（**索引 = `scripts/recipes/README.md`**：
-  每张干什么 / 被谁使用 / 怎么跑）。⛔ 仓根**不再有** `graphs/`；`scripts/interaction/` 已删
+- 配方与 `scripts/recipes/` 已随 `--input-plan` 整体退役（2026-11-27）；历史正文见
+  `docs/03-emulator/input-plan.md`。⛔ 仓根**没有** `graphs/`；`scripts/interaction/` 已删
   （三张 `room-*` 是旧语法，随 `--interaction-graph` 一并退役）。
 
 
@@ -767,6 +773,9 @@ sprite 合批与那条直方图的算法。⛔ 不把逐帧数字写进 README�
 
 ## 4.3 热点 profile 与 native override（函数级 + 段级）—— **解释器侧，已随解释器退役**（2026-11-16）
 
+★ 整套 native override 机制已于 **2026-12-04** 按用户裁决**整体删除**（`src/runtime/native_*` 全部不存在，
+`--native-overrides` 是未知参数）。下面各条只是历史口径。
+
 ★ 本节描述的 `--profile-top` / `--native-overrides` / `--lst` 只存在于**已删除**的解释器 CLI 上；
 AOT 臂现在是**未知参数 ⇒ exit 2**（`--lst` 还在 `aot-arm-shape` 的禁词表里，⛔ 不要装回去）。
 保留本节只为：**旧读数（`docs/03-emulator/observations.md`）里的命令还能读懂**。
@@ -828,13 +837,13 @@ partial / instrument / unaccounted / coverage / lift_dyn / verdict`）。
   该判据依赖时钟相位与 GPU 驱动，**不能稳定复现**。画面回归改由各 override 自己的
   函数级两臂差分 + 既有 GPU 用例承担。
 - **「数值容忍档」**（`sub_4E0B40` 起）：判据不是"逐字节等价"，而是**两臂（解释器臂当 oracle）逐值比
-  `max|Δ| ≤ 1e-6 × peak`**，实测偏差与全部已知边界登记在实现处（`native_mdct.h` +
-  `docs/03-emulator/design-notes.md` 的 `L3-mdct-01`）。⇒ 它**不满足**下面"准入五条"里的真字节等价档，
+  `max|Δ| ≤ 1e-6 × peak`**，实测偏差与全部已知边界登记在 `docs/03-emulator/design-notes.md`
+  的 `L3-mdct-01`（实现 `native_mdct.*` 已随机制删除）。⇒ 它**不满足**下面"准入五条"里的真字节等价档，
   是用户明确接受的例外（音频）。
 - **函数级 override 只记 1 条指令 + 1 个 tick**（`machine.cpp` 的 dispatcher）⇒ 跳过 N 条 guest 指令
   就少走 `(N−1) × 100 ns` 虚拟时间，**相位偏移是登记的已知边界，不是缺陷**；因此"帧级 / 逐像素 A/B"
   **不是**准入门。准入的五条（契约可核 · 准入零写 · 纯核 + 分支覆盖 · 有一档函数级真字节等价 ·
-  已知偏差登记且可隔离）见 `src/runtime/native_overrides.h` 的契约段。
+  已知偏差登记且可隔离）见已删除的 `native_overrides.h` 契约段（历史口径）。
 - `sub_48B090` 的 8/24/32bpp 与 alpha 路径已按 `.lst` 核；4/1bpp 源、16bpp 目标与色键≠0
   仍**显式回退解释器**。锁走 `d3d9::lockRect`/`unlockRect`，失败不留半状态。
   **指令数补账**没有做补偿（明确不在当前范围）；Windows 侧曾观察到异常、macOS 未复现，
@@ -913,13 +922,12 @@ id 查 `scripts/plugins/` 的**根与 `routes/`**（`<exeDir>/scripts/plugins/<i
 ### 4.3.1 一帧的墙钟去哪了（逐帧诊断）
 
 `--profile` 回答两类热点：**guest**（块级 + 按 `.lst` 函数入口聚合）与**宿主 shim 实现自身**的墙钟
-（`=== profile: shims`）。shim 表只包 `ShimRegistry::invoke` 里的 `fn`，**不含** dispatcher 弹参 /
-native override / 事件泵；它与 guest 块表**不可相加**（两表各自的口径见下）。要看"这一帧为什么慢"，
+（`=== profile: shims`）。shim 表只包 `ShimRegistry::invoke` 里的 `fn`，**不含** dispatcher 弹参 / 事件泵；它与 guest 块表**不可相加**（两表各自的口径见下）。要看"这一帧为什么慢"，
 用逐帧墙钟拆分（默认关；`--present window` 自动走宿主墙钟）：
 
 ```bash
 LIFT_FRAME_TRACE=1 ./out/emulator-lift ... --max-frames 80 \
-  --present window --native-overrides all --profile
+  --present window --profile
 ```
 
 每次 `Present` 打五行：
@@ -934,7 +942,7 @@ LIFT_FRAME_TRACE=1 ./out/emulator-lift ... --max-frames 80 \
 
 - `wall` = 两次 Present 之间的宿主墙钟；`guest` = `--profile` 的块执行时间之和；
   `shim` = shim 实现自身的时间（**含** Present / D3DXSprite / 固定功能流水线的顶点装配与批提交）；
-  `other` = `wall - guest - shim`（dispatcher / native override / 事件泵等）。
+  `other` = `wall - guest - shim`（dispatcher / 事件泵等）。
 - `shim :` 每项带 **`×调用次数`**：同样的墙钟可能是"一次很慢"或"很多次很快"，
   这两者的下一步完全不同（前者查实现，后者查 guest 调用点）。
 - `pres :` 是 `com!IDirect3DDevice9::Present` 的拆解（四段之和 ≈ 上面那一项）：
@@ -1021,9 +1029,9 @@ node --test --test-isolation=none tools/test/input-plan-shape.test.mjs   # 形�
   后者的 arm 发生在 `profile_begin` 被消费的那一刻（否则窗口照开照收、表全是 0）。
   `--profile` 的**表格内容**由 `tests/profile_window.cpp` 从 API 断言（窗口/块/边表）；**文本格式本身没有守卫**
   （纯诊断输出；原先解析它的 `tests/profile_shims.cpp` 已随 `5e4fca3 refactor: clean tests` 删除）。
-- **闭式**：`wall = guest + shim + native + interp + host + unattributed`。各项互斥，量都来自
+- **闭式**：`wall = guest + shim + interp + host + unattributed`。各项互斥，量都来自
   dispatcher 的同一条时间轴：`guest` = 块执行；`shim` = `ShimRegistry::invoke` 整段；
-  `native` = 函数级/段级 override；`host` = 音频泵 / 事件泵 / 脚本 tick / 定时器；
+  `host` = 音频泵 / 事件泵 / 脚本 tick / 定时器；
   `interp` = 一次迭代里**剩下的全部**（缓存查找 / 令牌 / 时钟 / 记账）；`unattributed = wall − 其余`。
   ⛔ 不吞掉差额：正 = 有没归因的时间，负 = 有重叠/重计。
 - **`gpu :` 那一行是 Present 的内部拆解（readback / hash / stats / sink），⊂ `shim` 的 Present 行**，
@@ -1048,9 +1056,9 @@ node --test --test-isolation=none tools/test/input-plan-shape.test.mjs   # 形�
 ```bash
 # 默认 = SDL3 真设备但**静音**（--sound 才出声）；--audio=off 回到旧 silent；
 # 离线 PCM（确定性）用 --audio off --audio-dump <path>（原 --audio=virtual 档已于 2026-11-22 移除）
-emulator-lift --game-dir <install> --skip-logo --native-overrides all --present window
-emulator-lift --game-dir <install> --skip-logo --native-overrides all --present window --sound
-emulator-lift --game-dir <install> --skip-logo --native-overrides all --present headless \
+emulator-lift --game-dir <install> --skip-logo --present window
+emulator-lift --game-dir <install> --skip-logo --present window --sound
+emulator-lift --game-dir <install> --skip-logo --present headless \
               --audio off --sound --audio-dump .tmp/title.wav --max-insns 400000000
 ```
 
@@ -1060,7 +1068,7 @@ emulator-lift --game-dir <install> --skip-logo --native-overrides all --present 
   混音 + SDL3 输出"；⛔ 宿主不重写解码器、不伪造 `sub_4B6C30` 的语义。
 - **谁执行喂料**：`CreateThread(0x4B5AA0)` 登记后，`ResumeThread` 启动**真宿主 feeder 线程**。
   它有自己的 `X86` / 专用 guest 栈 / 私有 `BlockCache` + `Decoder`，在自己的线程里调
-  `sub_4B6C30`；`--native-overrides` 的 `_memcpy/_memset` 也在 feeder 私有一份。
+  `sub_4B6C30`。
 - **谁混音**：独立 `mixer` 线程按设备游标读 guest 环并推 `SDL_PutAudioStreamData`。主线程卡在
   Present / 长 shim 不再导致音频断裂。
 - **同步边界**：**令牌**（`runtime/guest_token.h`）—— 任一时刻最多一个宿主线程持有令牌；
@@ -1118,12 +1126,11 @@ emulator-lift --game-dir <install> --skip-logo --native-overrides all --present 
 `--profile` / `--report`）只打三段 —— `=== run 结论 ===`（`stop` / `detail` / `insns` / `present-tail`）、
 `=== 异常 ===`（干净时**整段不出现**：非零 skipped / underrun / violation /
 未支持具名位（**只算 non-benign**；bit11 `MIPFILTER` 是**已知近似** —— 引擎设三线性、GPU sampler 按
-最近级画 ⇒ 默认**不算**异常，位照旧记，`read :` 里带 `mipfilter≈nearest`）/ 非预期停的最近 3 条 +
-native-override 的**真异常**条目（`fallbacks!=0` / `declines!=0`；`hits==0` 是"这一趟没走到"的正常情况））、
+最近级画 ⇒ 默认**不算**异常，位照旧记，`read :` 里带 `mipfilter≈nearest`）/ 非预期停的最近 3 条）、
 `=== 读数摘要 ===`（`read :` 一行 +
 `token` / `arena` / `recovery` 等机器可读行）；基座缺口只留 `gap       : N 条（--report 看明细）`。
 `--profile` / `--report` / `--log-level info`（含 `--verbose`、`LIFT_LOG=info`）才是下面列的**逐项读数**
-与启动回声（`instr` / `trace-in` / `blocks` / `audio       :` 全表 / 节表 / native-override per-entry …）。
+与启动回声（`instr` / `trace-in` / `blocks` / `audio       :` 全表 / 节表 …）。
 守卫：CTest `stdout-quiet`（默认档行数 + 无缺口明细 / 无 per-entry，`--report` / `--profile` 两臂成对）。
 
 - `instr     : profile=<on/off> frame-trace=<on/off> window-prof=<on/off> expect=<n|off>`：**仪器口径标签**
@@ -1180,5 +1187,5 @@ D3DX 建纹理失败的 reason 里带 `w×h / D3DFORMAT / 像素字节`，与 `s
 | 可切换呈现后端（headless 隐藏窗口 ↔ 可见窗口；光栅化恒为 GPU） | 本文件 §4.2 + `src/runtime/present_sdl.h` |
 | 覆盖清单格式 | 同文件 §5.7 |
 | 实现计划（切片 / 判据 / 决策点） | M1 `docs/plan-m1-cpu-base.md` · M2 `docs/plan-m2-2d-text.md`（索引 `docs/README.md`） |
-| 热点 profile / native override 的开关与 ABI | 本文件 §4.3 + `src/runtime/native_overrides.h` |
+| 热点 profile 的开关与口径 | 本文件 §4.3 + `src/runtime/window_profile.h` |
 | 需求与进度 | `REQ-01M6GJMENJ8XEK4ZPTA768YBPW` · `pnpm tools requirements plan` |

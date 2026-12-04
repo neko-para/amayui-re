@@ -1,11 +1,10 @@
 // emulator-lift · guest 字节的**方向保持**分块拷贝 / 图样填充（纯宿主 helper，没有 guest 语义）
 //
-// ★ 为什么单独一份（而不是各留一份）：有两处要"按方向分块"搬 guest 字节 ——
-//   ① `native_crt.cpp` 的 `_memcpy` / `_memcpy_0` 重叠支（对应 guest `0x4E74F4` 的前向支与
-//      `0x4E7670` 的后向支：`std; rep movsd; cld`）；
-//   ② `exec_string.cpp` 的 `rep movs*` 快路径（REQ-01M75XK0XRTSWCZ4G8A5W2GW8）。
-//   两处的**等价性论证是同一个**（下面这段），分成两份实现的话，哪天真漂出不同的分块下界，
-//   两臂差分只会说"某处不一样"，不会说"哪份错了"。
+// ★ 为什么单独一份：`exec_string.cpp` 的 `rep movs*` 快路径要"按方向分块"搬 guest 字节
+//   （REQ-01M75XK0XRTSWCZ4G8A5W2GW8）。分块下界与方向条件取自 guest `_memcpy` 自己的两条支
+//   （对应 `0x4E74F4` 的前向支与 `0x4E7670` 的后向支：`std; rep movsd; cld`）。
+//   ★ 原先的第二处消费者（`native_crt.cpp` 的 `_memcpy` / `_memcpy_0` 重叠支）已随
+//   native override 整体删除（2026-12-04）—— 等价性论证仍只此一份。
 //
 // ★ 等价性（唯一一条前提，任何调用方都必须先满足）：块内被写到的源字节，要么在**本块内**
 //   （本块已整体读过），要么在**已经处理过**的那一侧。满足它就与"逐字节搬"逐位等价：
@@ -24,8 +23,8 @@
 
 namespace lift {
 
-// ★ 分块下界：与 guest 自己的分界同值（**dword 计数 8** = 32 B）。来处与"为什么它不参与语义"
-//   见 `native_overrides.h` 的 `_memcpy` 契约段（`0x4E7502 / 0x4E7506` 与 `0x4E7686 / 0x4E7689`）。
+// ★ 分块下界：与 guest `_memcpy` 自己的分界同值（**dword 计数 8** = 32 B；锚点
+//   `0x4E7502 / 0x4E7506` 与 `0x4E7686 / 0x4E7689`）。
 //   ⛔ 它只影响速度、不影响结果：小于它逐字节，大于它 4 B 一轮 —— 两者见文件头的等价性。
 inline constexpr std::uint32_t kCopyChunkMin = 32;
 

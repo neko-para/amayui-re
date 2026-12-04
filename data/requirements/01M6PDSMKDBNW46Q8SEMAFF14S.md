@@ -4,8 +4,7 @@
 - type: req
 - status: done
 - parent: REQ-01M6H6G6DSRG1ZRD810Z0HTH8V
-- verify: apps/emulator-lift/tests/native_override.cpp#native-override
-- done_reason: 2026-11-07：本单一共 5 个 >1s 热点全部落地（48B090 / 436A80 / 429020 / 48AE90 函数级 + 414AC0 段级）。真实 boot（max-frames=1 + skip-logo，fresh appdata）：关 33.26 s / guest-block 24,149 ms → all 7.39 s / 3,416 ms；首帧 hash 0xD64F5548CAFE92E9、像素哈希 0x3FD4EB9B0441484C、BMP SHA256 两边逐位相同；启用 all 后 guest 墙钟表无 >1s 函数（最大 226.9 ms）。ctest 58/58 全绿。
+- done_reason: 2026-11-07：本单一共 5 个 >1s 热点全部落地（48B090 / 436A80 / 429020 / 48AE90 函数级 + 414AC0 段级）。真实 boot（max-frames=1 + skip-logo，fresh appdata）：关 33.26 s / guest-block 24,149 ms → all 7.39 s / 3,416 ms；首帧 hash 0xD64F5548CAFE92E9、像素哈希 0x3FD4EB9B0441484C、BMP SHA256 两边逐位相同；启用 all 后 guest 墙钟表无 >1s 函数（最大 226.9 ms）。ctest 58/58 全绿。 ★ 2026-12-04（用户裁决）：native override 能力已整体删除 —— `src/runtime/native_*` 与 `tests/native_override*.cpp` / `tests/voice_poll.cpp` 随实现删除；原 `verify` 守卫随实现删除，不是缺陷复现。本节点记录的是曾经交付过的能力（历史读数保留在正文 / git 历史）。
 - tags: [emulator-lift native-override boot profile]
 
 ## 目标

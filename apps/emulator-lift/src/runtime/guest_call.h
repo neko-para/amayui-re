@@ -70,7 +70,7 @@ private:
         //   它返回时先把结果交回父帧的同一份续延，而不是恢复 guest 的调用点。
         bool nested = false;
         // ★ thiscall 的 `this`（ECX）**是帧的一部分**，不是"铺完帧顺手写一下"：
-        //   铺帧之后本类立刻把控制权交回 dispatcher（native 实现返回 false ⇒ suspended），
+        //   铺帧之后本类立刻把控制权交回 dispatcher（调用方返回 false ⇒ suspended），
         //   下一个 block 边界上可能插入一个 **winmm 定时器回调**（真机上它跑在另一个线程）。
         //   只写一次 ECX 就会被那个回调改坏 ⇒ 这里把"callee 该看到的 ECX"记在帧上，
         //   `start()` 在交控制权之前写进去；`resume()` 再把**调用方**的 ECX 还给续延。

@@ -389,6 +389,9 @@ filled=21–23（虚拟时钟下泵会落后；dump 出现 2 s 环）
 
 ## 5b. 段级 native override 在 feeder 里的读数口径（`bov` vs `ov`）
 
+★ **2026-12-04：native override 能力已整体删除**（`src/runtime/native_*` 全部不存在；`--native-overrides`
+是未知参数；`ov` / `bov` 读数也已删）。本节与全文的 `--native-overrides` 命令、读数都是**历史口径**。
+
 ★ 段级 override（`NativeBlockTable`）的语义、闸门与真字节判据**不在这里**：见
 `src/runtime/native_pcm.cpp` 的头注（PCM 段 `0x48D767 → 0x48D89A`，REQ-01M75W6BB3PY3MF42ZTS23KTBS）
 与 `src/runtime/native_overrides.h`。这一节只写**怎么读**。
@@ -438,7 +441,7 @@ feeder 的 dispatch 只查这一份。`feeder_ok` 是**编译期 opt-in**（`kKn
 ```bash
 # ⚠ **历史命令（2026-11-16 起跑不了）**：`--interaction-graph` 已退役；而这条 A/B 同时要
 #   `--native-overrides`（解释器专有）与真音频（AOT 臂只实现 `--audio off`）⇒ 今天没有等价跑法。
-#   读数保留作历史；配方本体已搬到 scripts/recipes/se-eof.plan。
+#   读数保留作历史；配方本体已随 `.plan` 整体退役（历史见 git 的 `scripts/recipes/`）。
 # 段级臂（`--raster gpu` 已删：光栅只有 GPU 一条实现，去掉该 flag 即等价）
 LIFT_AUDIO_TRACE=1 ./out/emulator-lift --verbose --appdata <fresh> --game-dir ../../links/install \
   --present window --present-hidden --native-overrides all --skip-logo --audio sdl \

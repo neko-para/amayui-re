@@ -60,7 +60,7 @@
 #include "runtime/cp932.h"
 #include "runtime/font.h"
 #include "runtime/machine.h"
-#include "runtime/native_overrides.h"
+#include "runtime/lzss.h"
 #include "shims/register.h"
 
 namespace fs = std::filesystem;

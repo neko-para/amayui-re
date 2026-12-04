@@ -1,7 +1,7 @@
 // emulator-lift · `rep movs*` / `rep stos*` 的宿主快路径：**两臂差分** + 闸门（pure 档）
 //
 // 规格：REQ-01M75XK0XRTSWCZ4G8A5W2GW8（已裁决：做；落点 `exec_string.cpp`；开关在 `X86` 上）。
-// 与既有 `native_override.cpp` 的 `memcpy-ovl/*` 同形：**参考臂 = 今天的逐元素臂**
+// 参考臂 = 今天的逐元素臂（原 `native_override.cpp` 的 `memcpy-ovl/*` 已随该测试删除）：
 // （`X86::rep_bulk = false`），不另写一份语义。
 //
 // 四条判据（缺一条就不算证明）：
@@ -414,7 +414,7 @@ void runGates() {
         // 已提交（缓冲区内）：放行 —— 否则上面三条可能只是"safe mode 下永远退回"的恒真判据
         LIFT_CHECK(gateOf(g, Op::Stos, 64u, 0, kBufEa, 4, 0xF3, false) == RepBulkWhy::Ok);
         c.mem->setSafeMode(false);
-        // ⚠ 与 `nativeMemcpy` 同口径：非 safe mode 下**不查** committed（同一地址 ⇒ 放行）
+        // ⚠ 与 guest `_memcpy` 同口径：非 safe mode 下**不查** committed（同一地址 ⇒ 放行）
         LIFT_CHECK(gateOf(g, Op::Stos, 64u, 0, kUncommittedEa, 4, 0xF3, false) == RepBulkWhy::Ok);
     }
 

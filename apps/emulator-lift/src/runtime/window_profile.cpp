@@ -40,7 +40,6 @@ void WindowProfiler::begin(const std::string& label, std::uint64_t frame, std::u
     begin_guest_ms_ = guest_ms;
     guest_ns_ = 0;
     shim_ns_ = 0;
-    native_ns_ = 0;
     interp_ns_ = 0;
     for (std::uint64_t& v : host_ns_) v = 0;
     iterations_ = 0;
@@ -51,7 +50,6 @@ void WindowProfiler::begin(const std::string& label, std::uint64_t frame, std::u
     block_insns_delta_.clear();
     last_block_ea_ = 0;
     last_block_insns_ = nullptr;
-    override_insns_ = 0;
     stack_.clear();
     incl_ns_.clear();
     top_calls_.clear();
@@ -144,13 +142,12 @@ bool WindowProfiler::takeReport(const std::function<std::uint32_t(std::uint32_t)
     r.wall_ns = nsBetween(begin_wall_, end_wall_);
     r.guest_ns = guest_ns_;
     r.shim_ns = shim_ns_;
-    r.native_ns = native_ns_;
     r.interp_ns = interp_ns_;
     for (int i = 0; i < HostSlotCount; ++i) {
         r.host_ns[i] = host_ns_[i];
         r.host_total_ns += host_ns_[i];
     }
-    const std::uint64_t sum = r.guest_ns + r.shim_ns + r.native_ns + r.interp_ns + r.host_total_ns;
+    const std::uint64_t sum = r.guest_ns + r.shim_ns + r.interp_ns + r.host_total_ns;
     r.unattributed_ns = static_cast<std::int64_t>(r.wall_ns) - static_cast<std::int64_t>(sum);
     r.begin_frame = begin_frame_;
     r.end_frame = end_frame_;
@@ -183,7 +180,7 @@ bool WindowProfiler::takeReport(const std::function<std::uint32_t(std::uint32_t)
             if (ct != calls_by_fn_.end()) row.calls = ct->second;
             r.fns.push_back(row);
         }
-        // 有 inclusive 但没有 self 的（例如整段被 override 掉）也补一行 —— ⛔ 不丢证据。
+        // 有 inclusive 但没有 self 的（例如整段没有块计时）也补一行 —— ⛔ 不丢证据。
         for (const auto& kv : incl_ns_) {
             if (self.find(kv.first) != self.end()) continue;
             WindowFnRow row;
@@ -241,14 +238,11 @@ bool WindowProfiler::takeReport(const std::function<std::uint32_t(std::uint32_t)
     }
 
     // ---- 块级指令数的闭合（REQ-01M6XVZ8AXJNG492WA2QAMTA35）----
-    //   window_insns = Σ block_insns + override_insns + insns_unattributed
-    //   ★ `override_insns` 是**显式计数的一类来源**（函数级 / 段级 native override 补进 cpu_.insns 的
-    //     条数），所以"差"不是"约等于"：差 = override + 剩下的未归因。
+    //   window_insns = Σ block_insns + insns_unattributed
     {
         r.window_insns = end_insns_ >= begin_insns_ ? end_insns_ - begin_insns_ : 0ull;
-        r.override_insns = override_insns_;
         r.insns_diff = static_cast<std::int64_t>(r.window_insns) - static_cast<std::int64_t>(r.block_insns);
-        r.insns_unattributed = r.insns_diff - static_cast<std::int64_t>(r.override_insns);
+        r.insns_unattributed = r.insns_diff;
     }
 
     // ---- 父子边表 ----
@@ -305,7 +299,6 @@ bool WindowProfiler::takeReport(const std::function<std::uint32_t(std::uint32_t)
     block_insns_delta_.clear();
     last_block_ea_ = 0;
     last_block_insns_ = nullptr;
-    override_insns_ = 0;
     shim_ns_at_begin_.clear();
     shim_calls_at_begin_.clear();
     shim_rows_.clear();
@@ -333,12 +326,6 @@ void WindowProfiler::addShim(std::uint64_t ns) {
     iter_attributed_ns_ += ns;
 }
 
-void WindowProfiler::addNative(std::uint64_t ns) {
-    if (!active_) return;
-    native_ns_ += ns;
-    iter_attributed_ns_ += ns;
-}
-
 void WindowProfiler::addHost(int slot, std::uint64_t ns) {
     if (!active_) return;
     if (slot < 0 || slot >= HostSlotCount) return;
@@ -359,11 +346,6 @@ void WindowProfiler::addBlockInsns(std::uint32_t ea, std::uint64_t n) {
     it->second += n;
     last_block_ea_ = ea;
     last_block_insns_ = &it->second;
-}
-
-void WindowProfiler::addOverrideInsns(std::uint64_t n) {
-    if (!active_ || n == 0) return;
-    override_insns_ += n;
 }
 
 void WindowProfiler::iterationBegin(SteadyClock::time_point now) {

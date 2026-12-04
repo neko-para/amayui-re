@@ -561,10 +561,8 @@ private:
     bool mix_stop_ = false;
     X86 audio_cpu_;
     GuestCallStack audio_calls_;
-    // ★ feeder **不再有 native override 表**（2026-12-04，方案 A）：AOT 产品臂没有 `Machine`，
-    //   这张表在 AOT 恒空；解释器臂的 feeder 也不再把 `Machine` 的表拷进来 ⇒ 执行来源只剩
-    //   guest 指令（解释器 `runFeederGuest` 或 AOT 注入的 `FeederGuestRunner`）。⛔ 不要把
-    //   `NativeOverrideTable` / `NativeBlockTable` 成员加回来（那会重新把 native 实现拖进 AOT 链接）。
+    // ★ feeder **没有 native override 表**（能力已于 2026-12-04 整体删除）：执行来源只剩
+    //   guest 指令（解释器 `runFeederGuest` 或 AOT 注入的 `FeederGuestRunner`）。
     std::unique_ptr<Decoder> audio_decoder_;
     std::unique_ptr<BlockCache> audio_cache_;
     // 只保护私有 cache 的装/取；⛔ 不要用设备模型的 mutex_（主线程混音会长时间持有它）。

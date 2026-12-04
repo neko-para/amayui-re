@@ -24,7 +24,7 @@
 #include <vector>
 
 #include "check.h"
-#include "runtime/native_overrides.h"
+#include "runtime/lzss.h"
 #include "runtime/video/mpeg1_layer1.h"
 
 namespace {

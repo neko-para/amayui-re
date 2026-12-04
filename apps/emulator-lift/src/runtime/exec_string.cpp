@@ -208,7 +208,7 @@ RepBulkPlan repBulkPlan(const X86& cpu, const Insn& in, std::uint8_t size) {
     plan.src_lo = slo;
 
     // ③ safe mode 的 committed 预判 —— **在写之前**。未提交 ⇒ guest 会 fault，替它搬等于把
-    //    fault 掩盖成"部分拷贝"。⚠ 与 `nativeMemcpy` 同口径：非 safe mode 下不查。
+    //    fault 掩盖成"部分拷贝"。⚠ 与 guest `_memcpy` 同口径：非 safe mode 下不查。
     if (cpu.mem != nullptr && cpu.mem->safeMode()) {
         if (!cpu.mem->committed(static_cast<std::uint32_t>(dlo), static_cast<std::size_t>(n))) {
             plan.why = RepBulkWhy::Uncommitted;

@@ -4,8 +4,7 @@
 - type: req
 - status: done
 - parent: REQ-01M6H6G6DSRG1ZRD810Z0HTH8V
-- verify: apps/emulator-lift/tests/native_override.cpp#native-override
-- done_reason: 已实现并收口：落点 apps/emulator-lift/src/runtime/native_overrides.{h,cpp}（纯核 + 准入层 + kKnown[] 注册）；G1 apps/emulator-lift/tests/native_override.cpp（pure）· G2 apps/emulator-lift/tests/native_override_assets.cpp（assets）。守卫全绿：ctest 65/65 · native-override 1192 checks / 0 fail · native-override-assets 340 checks / 0 fail。变异自检（手工施加后恢复）：sar 4→3 ⇒ 16 failures · ÷17→÷16 ⇒ 1 · max→+ ⇒ 4。像素：OPTION 装载帧及其后 3 帧，--native-overrides all 与 all,-sub_46D9F0 逐字节相同；摘要 hits=276 fallbacks=0。性能（装载帧）：wall 1179.1 → 940.8 ms（−20.2%）· guest 632.7 → 466.4 ms · 指令数 27,780,805 → 19,635,425（−8.15M）· 本函数 179.8 ms → 0。已知偏差：①装载帧之后帧序 ±N 帧相位差（虚拟时钟不补偿，README §4.3，内容等价、非像素语义差）；②无机械化 G3（窗口+点击天然 flaky，目前手工 A/B）。更正：原文把 w<=0 / h<=0 列为 Declined 不成立 —— .lst 0x46DA75 / 0x46DCC5 只跳整行、不写字节、EAX 仍可判 ⇒ 实现按接手，正文已 append 更正。
+- done_reason: 已实现并收口：落点 apps/emulator-lift/src/runtime/native_overrides.{h,cpp}（纯核 + 准入层 + kKnown[] 注册）；G1 apps/emulator-lift/tests/native_override.cpp（pure）· G2 apps/emulator-lift/tests/native_override_assets.cpp（assets）。守卫全绿：ctest 65/65 · native-override 1192 checks / 0 fail · native-override-assets 340 checks / 0 fail。变异自检（手工施加后恢复）：sar 4→3 ⇒ 16 failures · ÷17→÷16 ⇒ 1 · max→+ ⇒ 4。像素：OPTION 装载帧及其后 3 帧，--native-overrides all 与 all,-sub_46D9F0 逐字节相同；摘要 hits=276 fallbacks=0。性能（装载帧）：wall 1179.1 → 940.8 ms（−20.2%）· guest 632.7 → 466.4 ms · 指令数 27,780,805 → 19,635,425（−8.15M）· 本函数 179.8 ms → 0。已知偏差：①装载帧之后帧序 ±N 帧相位差（虚拟时钟不补偿，README §4.3，内容等价、非像素语义差）；②无机械化 G3（窗口+点击天然 flaky，目前手工 A/B）。更正：原文把 w<=0 / h<=0 列为 Declined 不成立 —— .lst 0x46DA75 / 0x46DCC5 只跳整行、不写字节、EAX 仍可判 ⇒ 实现按接手，正文已 append 更正。 ★ 2026-12-04（用户裁决）：native override 能力已整体删除 —— `src/runtime/native_*` 与 `tests/native_override*.cpp` / `tests/voice_poll.cpp` 随实现删除；原 `verify` 守卫随实现删除，不是缺陷复现。本节点记录的是曾经交付过的能力（历史读数保留在正文 / git 历史）。
 - tags: [emulator-lift, native-override, text-render, performance]
 
 ## 一句话
@@ -65,12 +64,12 @@
 
 ## 落点（实现时再动；⛔ 本单不改代码、不跑构建）
 
-- `repo:apps/emulator-lift/src/runtime/native_overrides.cpp`（纯核 + `native*` 包装）
-- `repo:apps/emulator-lift/tests/native_override.cpp`（G1 / G3 夹具）· `repo:apps/emulator-lift/tests/native_override_assets.cpp`（G2）
+- `apps/emulator-lift/src/runtime/native_overrides.{h,cpp}`（纯核 + `native*` 包装；**已随机制整体删除**）
+- `apps/emulator-lift/tests/native_override.cpp`（G1 / G3 夹具）· `apps/emulator-lift/tests/native_override_assets.cpp`（G2）（**两个文件均已删除**）
 
 ## 实现记录（2026-11-08）
 
-- **落点**：`repo:apps/emulator-lift/src/runtime/native_overrides.h` + `repo:apps/emulator-lift/src/runtime/native_overrides.cpp`（纯核 + 准入层 + `kKnown[]` 注册）；G1 `repo:apps/emulator-lift/tests/native_override.cpp`（pure 档）· G2 `repo:apps/emulator-lift/tests/native_override_assets.cpp`（assets 档）。★ 上文「尚未实现」「落点（实现时再动）」的口径由本段取代（原文保留）。
+- **落点**：`apps/emulator-lift/src/runtime/native_overrides.h` + `.cpp`（纯核 + 准入层 + `kKnown[]` 注册；**已随机制整体删除**）；G1 `apps/emulator-lift/tests/native_override.cpp`（pure 档）· G2 `apps/emulator-lift/tests/native_override_assets.cpp`（assets 档）（**两个文件均已删除**）。★ 上文「尚未实现」「落点（实现时再动）」的口径由本段取代（原文保留）。
 - **守卫 + 变异**：`ctest --test-dir apps/emulator-lift/out` **65/65**；`native-override` **1192 checks / 0 fail**、`native-override-assets` **340 checks / 0 fail**。变异自检（手工施加后恢复）：`sar 4→3` ⇒ **16 failures** · `÷17→÷16` ⇒ **1** · `max→+` ⇒ **4**。
 - **像素**：OPTION 装载帧及其后 3 帧，`--native-overrides all` 与 `all,-sub_46D9F0` **逐字节相同**；摘要 `hits=276 fallbacks=0`。
 - **性能**（装载帧）：wall **1179.1 → 940.8 ms（−20.2%）** · guest **632.7 → 466.4 ms** · 指令数 **27,780,805 → 19,635,425（−8.15M）** · 本函数 **179.8 ms → 0**。

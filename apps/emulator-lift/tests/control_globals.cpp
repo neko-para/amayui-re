@@ -29,7 +29,6 @@
 #include "runtime/control_global.h"
 #include "runtime/engine_marker.h"
 #include "runtime/memory.h"
-#include "runtime/native_overrides.h"  // `sortKeyOf`（DEC 的既有消费者；一份公式两处共用）
 #include "runtime/script_globals.h"
 #include "runtime/value_codec.h"
 
@@ -95,8 +94,8 @@ void caseIntCodec() {
     for (std::uint32_t v : values) {
         const std::uint32_t enc = lift::encodeInt(v, kKey);
         LIFT_CHECK_EQ_U32(lift::decodeInt(enc, kKey), v);
-        // ★ 既有实现（`native_overrides.cpp::sortKeyOf`）= DEC：两处必须是同一份公式。
-        LIFT_CHECK_EQ_U32(lift::sortKeyOf(kKey, v), lift::decodeInt(v, kKey));
+        // ★ `decodeInt` 是唯一公式（原 `native_overrides.cpp::sortKeyOf` 只是它的转发；
+        //   native override 已整体删除）。
     }
     // ★ "不是明文写"的机制面：key 非 0 时码字必须与明文不同；换 key ⇒ 码字 / 解码都变。
     LIFT_CHECK_NE_U32(lift::encodeInt(0x10u, kKey), 0x10u);

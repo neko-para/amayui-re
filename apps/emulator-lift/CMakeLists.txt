@@ -285,19 +285,6 @@ add_executable(lift-guest-exit tests/guest_exit.cpp)
 target_link_libraries(lift-guest-exit PRIVATE emulator-lift-runtime)
 add_test(NAME lift-guest-exit COMMAND lift-guest-exit)
 
-# ---- pure：guest 函数级 native override（差分 / 回退 / ABI）----
-add_executable(lift-native-override tests/native_override.cpp)
-target_link_libraries(lift-native-override PRIVATE emulator-lift-runtime)
-add_test(NAME native-override COMMAND lift-native-override)
-
-# ---- pure：`sub_4BBAB0`（Voice::Tick）的 stateless 快路径判据 ----
-# 判据见 tests/voice_poll.cpp 的头注释（红了意味着什么 / k = 60 怎么来的）。
-# ★ **顶层无条件**注册 ⇒ pure 档（判据 = 注册位置，见 AGENTS.md §5）。
-# ★ 用例名 = `lift-voice-poll`：`tools/mutate-check.mjs` 的 `ctest:lift-voice-poll` 指向它。
-add_executable(lift-voice-poll tests/voice_poll.cpp)
-target_link_libraries(lift-voice-poll PRIVATE emulator-lift-runtime)
-add_test(NAME lift-voice-poll COMMAND lift-voice-poll)
-
 # ---- pure：SEH / C++ EH 的两个 OS 原语（`RaiseException` / `RtlUnwind` 的派发状态机）----
 # 判据见 tests/seh.cpp 的头注释（A 参数逐位/时机、B "未处理必须响亮"、C RtlUnwind 端点与 esp 口径、
 # D 影子栈展开丢帧）。红了意味着：`room-exit` 那条 C++ throw 的退出路径又断了，或者异常变成静默 no-op。
@@ -467,10 +454,10 @@ set_tests_properties(gdi-font-fallback-assets PROPERTIES
 # ★ **2026-11-16 退役了 6 条**（用户裁决：AOT 速度已远超解释器，"测试目标已不存在"）：
 #   `feeder-seg-e2e` / `movie-logo` / `stress-boot` / `stress-title-steady` / `stress-adv-audio` /
 #   `stress-gpu-coverage`（+ 6 个独占源文件），登记单 `REQ-01M7HQ57XV66FZQA5ECGHWD71N`。
-#   ⇒ 那 6 条都是"带 `--native-overrides` 的解释器压力/效率读数"，AOT 结构上没有 override。
+#   ⇒ 那 6 条都是"带 `--native-overrides` 的解释器压力/效率读数"；该机制已在 2026-12-04 整体删除。
 #   ⚠ **空窗期**：端到端压力档在 AOT 侧还没建（新档见 `REQ-01M7HQJEEENYDJ91FB5DAC4K23`）⇒
 #     这一段里端到端速度只能人手跑（`emulator-lift-aot --control-root` 的暂停 / 采样读数，
-#     或 JS 插件场景 `scripts/plugins/scenario-*.ts`），⛔ 不许把"没有读数"说成"没有退化"。
+#     或 JS 插件场景 `scripts/plugins/routes/scenario-*.ts`），⛔ 不许把"没有读数"说成"没有退化"。
 # =====================================================================================
 if(DEFINED ENV{LIFT_STRESS})
     # ---- LIFT_STRESS：boot trace（A4）的**读数 + 阈值**面（2026-11-14 从默认档移入）----
@@ -1018,8 +1005,7 @@ target_link_libraries(lift-bench PRIVATE emulator-lift-runtime)
 # =====================================================================================
 # 默认档：要 **LFS 语料**（执行源 / `.lst`，不在仓库里，见 `.gitignore`）的**接口合同**
 # ★ 2026-11-13 用户裁决：档位按**用途**，⛔ 不按"语料在不在" —— 下面这些都是接口合同，
-#   一律**顶层无条件注册**：`loader` / `native-override-assets` /
-#   `decode-crosscheck` / `corpus-mnemonics`。
+#   一律**顶层无条件注册**：`loader` / `decode-crosscheck` / `corpus-mnemonics`。
 # ★ 缺语料时**不缩水**：这些用例自己判（`LIFT_SKIP` 77 / 红），configure 期的盘点行会把
 #   MISSING 与全路径写出来。⛔ 不要再用 `if(EXISTS …)` 决定它们注册与否（那就又回到老路）。
 # ★ 语料路径（`AGE_SECTFIX_EXE` / `AGE_LST`）已在测试区开头定义一次，这里只引用。
@@ -1039,15 +1025,6 @@ set_tests_properties(loader PROPERTIES
 # ---- 2026-11-14：`base-coverage`（`tests/base_coverage.cpp`，A5 导入覆盖普查）已按测试模型删除 ----
 # 判据是"跑到 L2 + 动态缺口为空"的业务结论；缺口**普查**原由 `emulator-lift --report` 承担，
 # 该入口 2026-11-16 随解释器退役 ⇒ 今天无替代（⛔ 不新写工具）；复现命令见 `docs/03-emulator/observations.md`。
-
-# ---- 默认：**真 guest 字节**的 native override 差分（解释器 vs override；缺资产 ⇒ SKIP 77）----
-# 判据见 tests/native_override_assets.cpp 文件头：同一份夹具，真字节跑解释器 vs native 实现，
-# 比较内存 / EAX / ESP / 标号寄存器 / EIP（48AE90 还比整张纹理逐字节 + 锁记账）。
-add_executable(lift-native-override-assets tests/native_override_assets.cpp)
-target_link_libraries(lift-native-override-assets PRIVATE emulator-lift-runtime)
-add_test(NAME native-override-assets COMMAND lift-native-override-assets)
-set_tests_properties(native-override-assets PROPERTIES
-    ENVIRONMENT "LIFT_AGE_EXE=${AGE_SECTFIX_EXE}" SKIP_RETURN_CODE 77)
 
 add_executable(lift-decode-crosscheck tests/decode_crosscheck.cpp)
 target_link_libraries(lift-decode-crosscheck PRIVATE emulator-lift-runtime)
@@ -2851,11 +2828,9 @@ if(NOT LIFT_ALL_TESTS)
     endif()
     if(_lift_trusted_json)
         set(_lift_repo_root "${CMAKE_SOURCE_DIR}/../..")
-        foreach(_lift_group IN ITEMS legacy-native legacy-ir-golden)
+        foreach(_lift_group IN ITEMS legacy-ir-golden)
             # 组 → CTest 名字（映射只在这里；两边必须与 tools/trusted.mjs 的组名一致）
-            if(_lift_group STREQUAL "legacy-native")
-                set(_lift_group_tests native-override native-override-assets)
-            elseif(_lift_group STREQUAL "legacy-ir-golden")
+            if(_lift_group STREQUAL "legacy-ir-golden")
                 set(_lift_group_tests lift-ir-proto lift-ir-shim)
             else()
                 continue()

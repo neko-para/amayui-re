@@ -6,9 +6,10 @@
 //   key 是**每个引擎实例一份、运行期生成**的（`Engine+0x5EC8C`；唯一写点 EA `0x417359`）⇒
 //   这两个函数只吃调用方从 guest 读到的 key，⛔ 没有"默认 key = 0"这条路径。
 //
-// ★ 为什么单独一份头：`native_overrides.cpp` 的 `sortKeyOf()`（插入排序段的键 `K(k)`）逐字就是 DEC；
-//   控制层 / QJS 侧的 script global 读写也要 DEC/ENC。⇒ **两处共用这一份**（`sortKeyOf` 已改为转发
-//   `decodeInt`），⛔ 不再各写一份公式（那会分叉语义、且只有一处会被变异测到）。
+// ★ 公式只有这一份：控制层 / QJS 侧的 script global 读写都用 DEC/ENC，⛔ 不再各写一份
+//   （那会分叉语义、且只有一处会被变异测到）。
+// ★ 原先 `native_overrides.cpp` 的 `sortKeyOf()`（插入排序段的键 `K(k)`）也转发到这里；
+//   native override 能力已于 2026-12-04 整体删除，该文件不存在了。
 //
 // ★ 纯 `constexpr` / 零 include 依赖（只 `<cstdint>`）⇒ pure CTest 可直接驱动。
 #pragma once

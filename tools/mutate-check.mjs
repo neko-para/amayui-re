@@ -2009,15 +2009,6 @@ const MUTATIONS = [
   },
 
 
-  // ★ 下面五条代表 `sub_42F560` 的**插入排序扫描段**（`0x42F5E0..0x42F6EB` ∪ 落位块
-  //   `{0x42F783..0x42F793}`）的五类**静默错**。判据都在
-  //   `apps/emulator-lift/tests/native_override_assets.cpp` 的 `sortseg/*`（真字节两臂：解释器 = 同一 EA
-  //   的 oracle ⇒ 逐字节比 `A[]` + `cpu.insns` 精确相等 + `g_j`/`seed`/`ESP`/`EBP`/`ESI`），
-  //   pure 档的四条闸门在 `tests/native_override.cpp` 的 `sortseg/*`。
-  //   ★ 全部只让 **native 臂**分叉（解释器臂跑的是同一份真字节）⇒ 不依赖任何"当前数字"。
-  //   ★ ⛔ 不要加"`j > p` → `j >= p`"：多写的那一次紧接着被 `A[p+1] = i` 覆盖、G6 又保证无别名
-  //     ⇒ **结构上不可观察**（设计稿已立墓碑）。
-
   {
     file: 'apps/emulator-lift/src/shims/kernel32_bootstrap.cpp',
     from: '            wide.push_back(u);\n            i += static_cast<std::size_t>(n);',

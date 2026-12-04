@@ -1,10 +1,9 @@
 // emulator-lift · `rep movs*` / `rep stos*` 的**宿主侧快路径**：闸门（本文件是它的唯一真源）
 //
-// ★ 它**不是** native override。override 在**块 / 函数入口、解码之前**拦（`machine.cpp:1320`），
-//   本快路径在 `execInsn` 之后、`execString` 里面 —— 优先级照旧：
-//       override > 本快路径 > 逐元素臂（`exec_string.cpp` 的宿主 `while`）
-//   ⇒ override 吃掉的流量（`_memcpy` / `_memcpy_0` 那 13.6 万次调用）不会在这里再付一遍；
-//   本快路径的增量收益 = override 结构上碰不到的那些内联 `rep movs*` / `rep stos*` 站点。
+// ★ 它**不是** guest 语义的一部分：本快路径在 `execInsn` 之后、`execString` 里面 —— 优先级：
+//       本快路径 > 逐元素臂（`exec_string.cpp` 的宿主 `while`）
+//   （2026-12-04 之前还有一层"函数级 native override"在块入口先拦；那套机制已整体删除，
+//    所以旧读数里被 override 吃掉的 `_memcpy` / `_memcpy_0` 流量今天都会走这里。）
 //   规格与裁决：REQ-01M75XK0XRTSWCZ4G8A5W2GW8（"rep movs/stos 解释器快路径"）；
 //   评估（落点 / 成本 / 299 站点 / 方向×重叠的风险）：`.tmp/audio-perf/rep.md`。
 //

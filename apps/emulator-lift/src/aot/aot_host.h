@@ -20,7 +20,8 @@
 // ★ `cpu_.machine == nullptr`：AOT **有意**没有 Machine。`machineOf()` 因此是 nullptr ——
 //   这是**有意**的状态，⛔ 不要去伪造一台空 Machine 来填空。
 //   `hasNestedGuestExecutor()` **必须**为 false（AOT 没有认领 `GuestCallStack` 铺的帧的解释器循环；
-//   铺了帧就回不来 ⇒ `native_image_upload.cpp` 的调用点会**响亮停机**，那正是想要的形状）。
+//   铺了帧就回不来 ⇒ 调用点必须**响亮停机** —— 原 `native_image_upload.cpp` 就是按这条形状写的，
+//   该能力已整体删除；这里保留判据本身）。
 //
 // ★ 执行模型（T2 §1.4 的五件 guest 语义，其余解释器实现细节一律不复刻）：
 //   `ea → 派发表 → lift_cc_<根>(regs, mem, ea, cpu)`；shim 桩 EA → `lift_shim`；两者都不是 ⇒ 响亮停。
@@ -504,7 +505,7 @@ public:
     // （与 `Machine` 未配置时同值）。
     CloseConfirmPolicy closeConfirmPolicy() const override { return CloseConfirmPolicy::Ask; }
     // ★ AOT **没有**嵌套 guest 执行器（没有解释器 run 循环会认领 `GuestCallStack` 铺的帧）⇒ false。
-    //   消费点 `native_image_upload.cpp` 会因此**响亮停机**（⛔ 不静默落回解释器）。
+    //   消费点必须**响亮停机**（⛔ 不静默落回解释器）—— 原 `native_image_upload.cpp` 已随机制删除。
     bool hasNestedGuestExecutor() const override { return false; }
     // 归属判据 = "这台 cpu 就是本宿主装配的那一份"（与 `Machine::ownsCpu` 同形）。
     bool ownsCpu(const X86& cpu) const override { return &cpu == &cpu_; }

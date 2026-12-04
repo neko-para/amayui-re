@@ -66,7 +66,7 @@ Machine* machineOf(const X86& cpu) {
 }
 
 namespace {
-// ★ 宿主置停的**三分类**（shim 路径与 native override 路径**共用**，⛔ 不各写一份）：
+// ★ 宿主置停的**三分类**（shim 路径与其它宿主置停点**共用**，⛔ 不各写一份）：
 //   ① `ResourceExhausted` ⇒ 我方 arena / guest 堆不够；
 //   ② `Trap` ⇒ 已注册的槽 / 形态没实现（含"缺少执行能力"那类硬缺口）；
 //   ③ 其余（`HostStopKind::None`）⇒ 实现里**主动停**（`ExitProcess` / `--max-frames` /
@@ -356,9 +356,6 @@ void Machine::wire() {
     audio_.attach(&cpu_, &mem_, &clock_, layout_);
     cpu_.audio = &audio_;
     cpu_.cs_table = &critical_sections_;
-    cpu_.native_overrides = &overrides_;
-    // ★ 段级 override 的快照来源（⛔ 不是 feeder 的 dispatch 表 —— 见 x86.h 该字段的注释）。
-    cpu_.native_blocks = &block_overrides_;
     cpu_.fpu.reset();
 }
 
@@ -1090,9 +1087,9 @@ RunResult Machine::run(const RunOptions& opts) {
     const auto wall_start = std::chrono::steady_clock::now();
     std::uint64_t next_time_check = 0;
     std::uint64_t next_present_check = 0;
-    // ★ native override 的入口判据：**上一条执行的是 `call`**，且目标就是当前 eip。
-    //   只按 EA 拦会把 `jmp`/尾调用也当成函数入口（那时栈上没有本次调用的返回地址，
-    //   抬栈 + 弹返回地址 = 静默改坏控制流）。所以 call 目标只对**下一次** dispatcher 迭代有效。
+    // ★ 影子调用栈的入口判据：**上一条执行的是 `call`**，且目标就是当前 eip。
+    //   只按 EA 认函数入口会把 `jmp`/尾调用也算进去（那时栈上没有本次调用的返回地址）。
+    //   所以 call 目标只对**下一次** dispatcher 迭代有效。
     std::uint32_t next_call_target = 0;
     // ★ 块计时闸门（REQ-01M7CAJHYHWCVF3XQ7NM3X428Y）：默认档（没有 `--profile`、没有窗口 profiler）
     //   块循环里**一次 `steady_clock::now()` 都不调**。两个 `now()`（块首 / 块尾）都收进这个闸门，
@@ -1240,7 +1237,7 @@ RunResult Machine::run(const RunOptions& opts) {
             }
         }
         // ★ 显示后端：块边界也要 pump（否则两次 Present 之间窗口假死）。无 sink ⇒ 零成本。
-        //   ⛔ 嵌套 guest 调用进行中不 pump：音频 fill（或任何 native 嵌套调用）正在跑 guest
+        //   ⛔ 嵌套 guest 调用进行中不 pump：音频 fill（或任何嵌套 guest 调用）正在跑 guest
         //   代码，这时再铺一个 WndProc 帧会改坏它仍活着的 x87/XMM 上下文（真机上它们是两个线程）。
         // ★★ **本泵只服务退役解释器夹具（`Machine` + `tests/*`）**：AOT 产品臂的同一格
         //   **已删**（设计 v2 §3.1 / §4.1；`tools/test/aot-boundary-shape.test.mjs` 钉住）。
@@ -1342,116 +1339,10 @@ RunResult Machine::run(const RunOptions& opts) {
             }
         }
 
-        // ★ guest 函数级 native override：只在**函数入口**（block 入口）按 EA 拦截。
-        //   成功 ⇒ 按 ABI 设好 EAX/ESP/EIP 并直接回 dispatcher；失败 ⇒ 落回解释器执行原字节。
-        //   ⛔ 不 patch guest 字节（SMC / 代码页保护都不用管）。
-        //   ⛔ 只认"上一条是 call 且目标 = 当前 eip"：jmp / 尾调用 / 定时器和回调的合成帧
-        //      都不是 call 帧，必须回退解释器（否则会弹掉一个不存在的返回地址）。
         // ★ guest 影子调用栈（inclusive）：上一个 block 以 `call` 结束 ⇒ 这一帧从这里开始计时。
         //   ⛔ 只在 profiler 窗口内记账（窗口外 no-op）；窗口结束由 `closeAllFrames` 收口。
-        //   压帧发生在 override 之前：函数级 override **不会执行 ret**，由那条分支显式弹帧。
         if (window_prof_.active() && call_target != 0 && cpu_.eip == call_target) {
             window_prof_.pushCall(fnKeyOf(call_target), pending_call_ret_);
-        }
-        if (!overrides_.empty() && call_target != 0 && cpu_.eip == call_target) {
-            if (NativeOverride* ov = overrides_.find(cpu_.eip)) {
-                const char* why = nullptr;
-                const std::uint64_t before = ov->fallbacks;
-                // ★ 指令数基线：override 自己可能补 `cpu_.insns`（例如 native_voice 的时钟补偿）
-                //   ⇒ 只按**实际增量**记，⛔ 不硬编码 "+1"（那会把补偿漏成闭合差）。
-                const std::uint64_t insns_before_override = cpu_.insns;
-                bool suspended = false;
-                const auto t_native = window_prof_.active() ? std::chrono::steady_clock::now()
-                                                            : std::chrono::steady_clock::time_point{};
-                const bool took = overrides_.invoke(*ov, cpu_, mem_, &why, &suspended);
-                if (window_prof_.active())
-                    window_prof_.addNative(
-                        static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                                       std::chrono::steady_clock::now() - t_native)
-                                                       .count()));
-                if (took) {
-                    // override 替代了整个函数体（没有 ret 指令）⇒ 这里显式弹帧。
-                    if (window_prof_.active()) window_prof_.popNoReturn(fnKeyOf(ov->ea));
-                    if (suspended) {
-                        window_prof_.addOverrideInsns(cpu_.insns - insns_before_override);
-                        continue;
-                    }
-                    if (opts.trace_blocks) std::fprintf(stdout, "[native] %08X %s\n", ov->ea, ov->name.c_str());
-                    cpu_.noteInsn(ov->ea, "[native]");
-                    ++cpu_.insns;
-                    // ★ 补账：这条 `++cpu_.insns`（+ override 自己的补偿）**不在任何块里**。
-                    window_prof_.addOverrideInsns(cpu_.insns - insns_before_override);
-                    continue;
-                }
-                // ★ **停机收口**（复审 T2a P1-2）：fn 可以在返回 false 的同时置停
-                //   （`native_image_upload.cpp` 的"这台宿主没有嵌套执行器"分支就是唯一一例）。
-                //   `NativeOverrideTable::invoke()` 已把"停机"与"回退解释器"分开（置停时不改写
-                //   `why`、不计 `fallbacks`），这里必须**按停机处理**：否则会继续解释一个 basic block，
-                //   `while (cpu_.running)` 才静默退出、`r.reason` 仍是 `None`
-                //   ⇒ `RunResult::ok() == true`（exit 0），而 stderr 在喊"响亮停机" = 假响亮。
-                //   ★ 与 shim 路径（`stop_kind` 那一段）同一套三分类、同一份 `stop_why`。
-                if (!cpu_.running) {
-                    r.reason = hostStopReason(cpu_);
-                    char ea_text[16];
-                    std::snprintf(ea_text, sizeof(ea_text), "%08X", ov->ea);
-                    r.detail = cpu_.stop_why
-                                   ? std::string(cpu_.stop_why) + "（native " + ov->name + " @ " + ea_text + "）"
-                                   : std::string("native override 主动结束运行：") + ov->name + " @ " + ea_text;
-                    window_prof_.addOverrideInsns(cpu_.insns - insns_before_override);
-                    break;
-                }
-                if (ov->fallbacks != before && ov->fallbacks == 1 && why) {
-                    std::fprintf(stderr, "[native] %s @ %08X 回退解释器：%s\n", ov->name.c_str(), ov->ea, why);
-                }
-                // ★ 回退路径也按**实际增量**补账：fn 可能已经改过 `cpu_.insns` 才回退
-                //   （块随后从新基线开始 ⇒ 不补就会在闭合式里少一截）。
-                window_prof_.addOverrideInsns(cpu_.insns - insns_before_override);
-            }
-        }
-
-        // ★ 段级 override（**函数中段**的固定 EA）：在每个 block 入口按 EIP 查表 —— 与上面的
-        //   函数级不同，这里**没有** call 帧语义：fn 自己写 EIP（段出口）/ 寄存器 / EFLAGS。
-        //   ★ 只补 `cpu_.insns` 的账（时钟是墙钟，不随指令数前进）。
-        if (!block_overrides_.empty()) {
-            if (NativeBlockOverride* bo = block_overrides_.find(cpu_.eip)) {
-                const std::uint32_t entry = cpu_.eip;
-                std::uint64_t replaced = 0;
-                const auto t_blockov = window_prof_.active() ? std::chrono::steady_clock::now()
-                                                             : std::chrono::steady_clock::time_point{};
-                const BlockOverrideOutcome outcome = bo->fn(cpu_, mem_, &replaced);
-                if (window_prof_.active())
-                    window_prof_.addNative(
-                        static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                                       std::chrono::steady_clock::now() - t_blockov)
-                                                       .count()));
-                if (outcome == BlockOverrideOutcome::Replaced) {
-                    if (opts.trace_blocks)
-                        std::fprintf(stdout, "[native-block] %08X %s\n", entry, bo->name.c_str());
-                    cpu_.noteInsn(entry, "[native-block]");
-                    ++bo->hits;
-                    const std::uint64_t n = replaced != 0 ? replaced : 1ull;
-                    cpu_.insns += n;
-                    // ★ 补账：段级 override 替代的指令数**不在任何块里**（闭合式里单独一类）。
-                    window_prof_.addOverrideInsns(n);
-                    continue;
-                }
-                if (outcome == BlockOverrideOutcome::Declined) {
-                    // 前置条件不匹配 ⇒ 一次就够：段级项的前提是静态的（同一 EA / 同一段代码），
-                    // 继续每迭代重试只是把成本加回热路径。首次打印一行，之后不再尝试。
-                    if (!bo->disabled) {
-                        ++bo->declines;
-                        bo->disabled = true;
-                        std::fprintf(stderr,
-                                     "[native] 段级 %s @ %08X 前置条件不匹配 ⇒ 本次运行停用该项（回退解释器）\n",
-                                     bo->name.c_str(), entry);
-                    }
-                } else {
-                    if (bo->fallbacks == 0)
-                        std::fprintf(stderr, "[native] 段级 %s @ %08X 执行失败 ⇒ 回退解释器\n",
-                                     bo->name.c_str(), entry);
-                    ++bo->fallbacks;
-                }
-            }
         }
 
         // ★ 音频 feeder 的**失败面**（解释器臂与 AOT 同一条）：块边界一次只读原子判据。
@@ -1573,7 +1464,7 @@ RunResult Machine::run(const RunOptions& opts) {
                     r.reason = StopReason::Unimplemented;
                     r.detail = std::string("未实现的导入 ") + def->module + "!" + def->name;
                 } else {
-                    // ★ 三分类见 `hostStopReason`（native override 路径用的是**同一个**函数）。
+                    // ★ 三分类见 `hostStopReason`（shim 与运行时其它置停点共用**同一个**函数）。
                     r.reason = hostStopReason(cpu_);
                     // ★ `stop_why` 非空时**优先用它**：否则"资源耗尽"与"未实现"在运行摘要里
                     //   都长成"shim 主动结束运行"，误诊只是从 stderr 挪到了 stdout。
@@ -1647,7 +1538,7 @@ RunResult Machine::run(const RunOptions& opts) {
                 break;
             }
         }
-        // ★ 区间 profiler 的 `guest` 桶 = **块执行**墙钟（与 shim / native / host 互斥）。
+        // ★ 区间 profiler 的 `guest` 桶 = **块执行**墙钟（与 shim / host 互斥）。
         //   `b->ns` 复用同一份计时（就是 `--profile` 与逐帧 trace 用的那一份，⛔ 不造第二套）。
         //   ★ 闸门**就是** `b->ns` 的累加条件（`opts.profile || window_prof_.armed()`，同一份判据）
         //     ⇒ 闸门里累加不需要再判一次；⛔ 两处判据一旦分叉，某一侧就会静默拿到恒 0 / 白付时钟。
@@ -1660,8 +1551,7 @@ RunResult Machine::run(const RunOptions& opts) {
                     .count());
             b->ns += block_ns;
             window_prof_.addGuest(block_ns);
-            // ★ 块级指令数（同一窗口口径；窗口外 no-op）。差值的另一类来源 —— native override
-            //   直接补进 `cpu_.insns` 的条数 —— 在下面两个 override 分支里单独记（`addOverrideInsns`）。
+            // ★ 块级指令数（同一窗口口径；窗口外 no-op）。
             window_prof_.addBlockInsns(b->ea, cpu_.insns - insns_before_block);
         }
         if (left_block) continue;
@@ -1873,8 +1763,7 @@ void Machine::printWindowReport(const WindowReport& r) const {
         return static_cast<double>(ns) * 100.0 / static_cast<double>(r.wall_ns);
     };
     auto ms = [](std::uint64_t ns) { return static_cast<double>(ns) / 1e6; };
-    const std::uint64_t sum =
-        r.guest_ns + r.shim_ns + r.native_ns + r.interp_ns + r.host_total_ns;
+    const std::uint64_t sum = r.guest_ns + r.shim_ns + r.interp_ns + r.host_total_ns;
 
     std::fprintf(stdout, "\n=== profile window: %s ===\n", r.label.c_str());
     std::fprintf(stdout,
@@ -1885,12 +1774,12 @@ void Machine::printWindowReport(const WindowReport& r) const {
                  (unsigned long long)r.iterations);
     // ★ 闭式：这一行就是判据（sum + unattributed == wall）。
     std::fprintf(stdout,
-                 "buckets   : wall=%.1fms guest=%.1fms shim=%.1fms native=%.1fms interp=%.1fms host=%.1fms "
+                 "buckets   : wall=%.1fms guest=%.1fms shim=%.1fms interp=%.1fms host=%.1fms "
                  "sum=%.1fms unattributed=%.1fms\n",
-                 wall_ms, ms(r.guest_ns), ms(r.shim_ns), ms(r.native_ns), ms(r.interp_ns), ms(r.host_total_ns),
+                 wall_ms, ms(r.guest_ns), ms(r.shim_ns), ms(r.interp_ns), ms(r.host_total_ns),
                  ms(sum), static_cast<double>(r.unattributed_ns) / 1e6);
     std::fprintf(stdout,
-                 "            （unattributed = wall − (guest+shim+native+interp+host)；正 = 有没归因的时间，"
+                 "            （unattributed = wall − (guest+shim+interp+host)；正 = 有没归因的时间，"
                  "负 = 有重叠/重计 ⇒ 都不许吞掉）\n");
     std::fprintf(stdout, "  host    : audio=%.1fms(%.1f%%) event-pump=%.1fms(%.1f%%) input-script=%.1fms(%.1f%%)\n",
                  ms(r.host_ns[WindowProfiler::HostAudio]), pct(r.host_ns[WindowProfiler::HostAudio]),
@@ -1970,17 +1859,14 @@ void Machine::printWindowReport(const WindowReport& r) const {
                          total_self_ms == 0.0 ? 0.0 : shown_self_ms * 100.0 / total_self_ms);
         }
         // ★ **块级 insns 的闭合行**（本单的硬判据）：块级之和 vs 窗口 insns，差多少就报多少。
-        //   `window` 是窗口两端的 `cpu_.insns` 差；`override` 是**显式计数的另一类来源**
-        //   （函数级 / 段级 native override 直接补进 cpu_.insns 的条数，不在任何块里）；
-        //   `unattributed` = diff − override ⇒ ⛔ 非 0 必须能指出是哪一类，不许"约等于"。
+        //   `window` 是窗口两端的 `cpu_.insns` 差；`unattributed` = window − block
+        //   ⇒ ⛔ 非 0 必须报出来，不许"约等于"。
         std::fprintf(stdout,
-                     "insnsBlk  : block=%llu window=%llu diff=%lld override=%llu unattributed=%lld\n"
+                     "insnsBlk  : block=%llu window=%llu diff=%lld unattributed=%lld\n"
                      "            （块级 insns 合计 = 上表每行 `insns` 之和（含未列出的行）；window = 窗口 "
-                     "`insns` 的 end−begin；diff = window − block；override = 函数级/段级 native override "
-                     "补进 cpu_.insns 的条数；unattributed = diff − override）\n",
+                     "`insns` 的 end−begin；diff = window − block；unattributed = diff）\n",
                      (unsigned long long)r.block_insns, (unsigned long long)r.window_insns,
-                     (long long)r.insns_diff, (unsigned long long)r.override_insns,
-                     (long long)r.insns_unattributed);
+                     (long long)r.insns_diff, (long long)r.insns_unattributed);
         const std::size_t edge_top = windowPrintTop("LIFT_WINDOW_EDGE_TOP", 12, 256);
         // ★ 一条边都没有时也**必须**打汇总行（否则"边表空"与"这一段没打开"在日志里长得一样）。
         if (!r.edges.empty() || r.edge_no_parent > 0 || r.edge_overflow > 0) {
@@ -2134,23 +2020,6 @@ TraceInputs Machine::traceInputs() const {    TraceInputs t;
     t.overlay_host = vfs_.overlayHostPath();
     t.agerc_path = agerc_path_;
     t.agerc_sha256 = agerc_image_.sha256;
-    // ★ override 集也是**输入**：同一份 exe / 同一串参数，换一组 override 就是另一条执行路径。
-    for (std::size_t i = 0; i < overrides_.size(); ++i) {
-        const NativeOverride* e = overrides_.at(i);
-        char buf[128];
-        std::snprintf(buf, sizeof(buf), "%s@%08X/%s/%u", e->name.c_str(), e->ea, guestConvName(e->conv),
-                      e->arg_bytes);
-        if (!t.native_overrides.empty()) t.native_overrides += ';';
-        t.native_overrides += buf;
-    }
-    // ★ 段级项也是输入：同一个名字意味着"中段固定 EA 被替换"，与函数级不是一回事（`blk:` 前缀）。
-    for (std::size_t i = 0; i < block_overrides_.size(); ++i) {
-        const NativeBlockOverride* e = block_overrides_.at(i);
-        char buf[160];
-        std::snprintf(buf, sizeof(buf), "blk:%s@%08X..%08X", e->name.c_str(), e->entry_ea, e->resume_ea);
-        if (!t.native_overrides.empty()) t.native_overrides += ';';
-        t.native_overrides += buf;
-    }
     t.clock_start_100ns = clock_.epoch100ns();
     t.skip_logo = skip_logo_;
     t.accept_recovery_dialog = accept_recovery_dialog_;
@@ -2170,8 +2039,6 @@ void Machine::dumpTraceInputs(std::FILE* out) const {
                  t.overlay_host.c_str());
     std::fprintf(out, "trace-input agerc    = %s (sha256=%s)\n", t.agerc_path.c_str(),
                  t.agerc_sha256.empty() ? "-" : t.agerc_sha256.c_str());
-    std::fprintf(out, "trace-input override = %s\n",
-                 t.native_overrides.empty() ? "(none)" : t.native_overrides.c_str());
     std::fprintf(out, "trace-input clock    = wall (start=%llu x100ns)\n",
                  (unsigned long long)t.clock_start_100ns);
     if (t.skip_logo) std::fprintf(out, "trace-input skip-logo= 1（写引擎 show-logo 标志；不改 root script）\n");
@@ -2203,7 +2070,6 @@ std::uint64_t Machine::traceInputsHash() const {
     mix(t.overlay_host.data(), t.overlay_host.size());
     mix(t.agerc_path.data(), t.agerc_path.size());
     mix(t.agerc_sha256.data(), t.agerc_sha256.size());
-    mix(t.native_overrides.data(), t.native_overrides.size());
     mix(&t.clock_start_100ns, sizeof(t.clock_start_100ns));
     // ★ 只有真的开了 `--skip-logo` 才混入：默认路径的 trace hash 与旧基线保持不变
     //   （开关一变就是另一条执行路径，必须能看出差异）。
@@ -2283,29 +2149,6 @@ void Machine::dumpRunSummary(const RunResult& r, std::FILE* out, SummaryMode mod
                      (unsigned long long)r.present_tail.last_frame,
                      (unsigned long long)r.present_tail.insns_at_last_present,
                      (unsigned long long)r.present_tail.tail_insns, r.present_tail.tail_wall_ms);
-    }
-
-    // ---- native-override 账：**汇总行永远打**；per-entry 只在 Verbose 或该条异常时打 ----
-    //   ★ 启动清单（`main.cpp`）与这里都按同一口径折叠：默认档不再把身份三元组逐字打两遍。
-    //   ★ 异常判据 = "回退过（fallbacks!=0）/ 有条件分支被拒（declines）"；这两类必须留 ——
-    //     它们是"override 没接上"的唯一线索。
-    //   ★ `hits==0` **不是**异常：native override 无命中是完全正常的情况（这一趟没走到它）。
-    std::uint64_t ovr_hits = 0;
-    std::uint64_t ovr_fallbacks = 0;
-    for (std::size_t i = 0; i < overrides_.size(); ++i) {
-        const NativeOverride* e = overrides_.at(i);
-        ovr_hits += e->hits;
-        ovr_fallbacks += e->fallbacks;
-    }
-    for (std::size_t i = 0; i < block_overrides_.size(); ++i) {
-        const NativeBlockOverride* e = block_overrides_.at(i);
-        ovr_hits += e->hits;
-        ovr_fallbacks += e->fallbacks;
-    }
-    const bool has_overrides = !overrides_.empty() || !block_overrides_.empty();
-    if (has_overrides) {
-        std::fprintf(out, "native-ovr: entries=%zu blocks=%zu hits=%llu fallbacks=%llu\n", overrides_.size(),
-                     block_overrides_.size(), (unsigned long long)ovr_hits, (unsigned long long)ovr_fallbacks);
     }
 
     // ---- ② 异常段（干净时整段不出现；⛔ 只读已有计数器，不新增状态）----
@@ -2424,83 +2267,6 @@ void Machine::dumpRunSummary(const RunResult& r, std::FILE* out, SummaryMode mod
             }
         }
     }
-    // native-override 的**异常条目**（fallbacks!=0 / declines）：默认档也必须留。
-    //   ★ 默认档只留汇总 / 异常条目（原 `stdout-quiet` 的变异点；该 CTest 2026-11-16 随解释器退役）。
-    if (has_overrides) {
-        // ★ 变异点：改成 `true` ⇒ 默认档又逐条打全表（今天没有 CTest 守这一条）。
-        const bool show_all_overrides = verbose;
-        // ★ 默认档的异常条目**一行点名**（不是删掉）：`fallbacks!=0` / 条件分支被拒（declines）——
-        //   这两类必须留，但不必各占一行。⛔ `hits==0` 不是异常（无命中是正常情况）。
-        std::vector<std::string> anomaly_rows;
-        auto noteAnomalyRow = [&anomaly_rows](const NativeOverride* e, std::uint64_t declines) {
-            std::string row = e->name + " hits=" + std::to_string(e->hits);
-            if (e->fallbacks != 0) row += " fallbacks=" + std::to_string(e->fallbacks);
-            if (declines != 0) {
-                row += " declines=" + std::to_string(declines);
-                if (e->fast_hits != 0) row += " fast_hits=" + std::to_string(e->fast_hits);
-            }
-            anomaly_rows.push_back(std::move(row));
-        };
-        for (std::size_t i = 0; i < overrides_.size(); ++i) {
-            const NativeOverride* e = overrides_.at(i);
-            // ★ 异常判据：回退过 / **条件分支被拒**（declines）。
-            //   ⛔ `hits == 0` 不是异常 —— native override 无命中是完全正常的情况（这一趟没走到它）；
-            //      把它算进来会把每条本轮没走到的 override 都误报成"异常"。
-            //   ⛔ `fast_hits != 0` 也不是异常 —— 那是条件式 override 走通的正常计数
-            //   （把它算进来会让 `sub_4BBAB0` 这类每帧都在跑的项永远出现在异常清单里）。
-            std::uint64_t declines = 0;
-            for (std::size_t k = 0; k < NativeOverride::kDeclineSlots; ++k) declines += e->declines[k];
-            const bool anomaly = e->fallbacks != 0 || declines != 0;
-            if (!show_all_overrides) {
-                if (anomaly) noteAnomalyRow(e, declines);
-                continue;
-            }
-            const bool any = e->fast_hits != 0 || declines != 0;
-            std::fprintf(out, "  %-12s @ %08X %s(%uB) hits=%llu fallbacks=%llu\n", e->name.c_str(), e->ea,
-                         guestConvName(e->conv), e->arg_bytes, (unsigned long long)e->hits,
-                         (unsigned long long)e->fallbacks);
-            // ★ 条件式 override 的台账（`fast_hits` / `declines[]`，见 native_overrides.h）：
-            //   桶下标 → 原因名由该 override 自己的域解释（例如 `sub_4BBAB0` 的 `VoicePollWhy`）。
-            //   只在有数时多打一行：无条件项的这两项恒 0，不给日志加噪声。
-            if (any) {
-                std::fprintf(out, "    fast_hits=%llu declines=[", (unsigned long long)e->fast_hits);
-                bool first = true;
-                for (std::size_t k = 0; k < NativeOverride::kDeclineSlots; ++k) {
-                    if (e->declines[k] == 0) continue;
-                    std::fprintf(out, "%s#%zu=%llu", first ? "" : " ", k, (unsigned long long)e->declines[k]);
-                    first = false;
-                }
-                std::fprintf(out, "]\n");
-            }
-        }
-        for (std::size_t i = 0; i < block_overrides_.size(); ++i) {
-            const NativeBlockOverride* e = block_overrides_.at(i);
-            // ⛔ `hits == 0` 不是异常（同函数级口径：无命中是正常情况）。
-            const bool anomaly = e->fallbacks != 0 || e->declines != 0;
-            if (!show_all_overrides) {
-                if (!anomaly) continue;
-                std::string row = e->name + "(段级) hits=" + std::to_string(e->hits);
-                if (e->fallbacks != 0) row += " fallbacks=" + std::to_string(e->fallbacks);
-                if (e->declines != 0) row += " declines=" + std::to_string(e->declines);
-                if (e->disabled) row += "（已停用）";
-                anomaly_rows.push_back(std::move(row));
-                continue;
-            }
-            std::fprintf(out, "  %-12s @ %08X..%08X 段级 hits=%llu declines=%llu fallbacks=%llu%s\n",
-                         e->name.c_str(), e->entry_ea, e->resume_ea, (unsigned long long)e->hits,
-                         (unsigned long long)e->declines, (unsigned long long)e->fallbacks,
-                         e->disabled ? "（已停用）" : "");
-        }
-        if (!anomaly_rows.empty()) {
-            openAnomaly();
-            std::fprintf(out, "native-ovr: 异常 %zu 项：", anomaly_rows.size());
-            for (std::size_t i = 0; i < anomaly_rows.size(); ++i) {
-                std::fprintf(out, "%s%s", i == 0 ? "" : " / ", anomaly_rows[i].c_str());
-            }
-            std::fprintf(out, "（回退过 / 条件分支被拒；全表见 --profile）\n");
-        }
-    }
-
     // ---- ③ 读数摘要（一把关键数字，1 行；默认档第一眼要看的就是这一行）----
     std::fprintf(out, "=== 读数摘要 ===\n");
     // ★ 仪器口径标签（M-02）：一行、字段顺序固定、机器可读。读的是**本轮真实生效**的位
@@ -2531,8 +2297,7 @@ void Machine::dumpRunSummary(const RunResult& r, std::FILE* out, SummaryMode mod
                      "read      : blocks=%zu(cached %zu hits %zu misses %zu) rep-bulk=%llu/%llu "
                      "tokenwait=%llu/%.1fms heap=%u/%uKiB allocs=%u arena=%u/%u shims=%zu/%zu "
                      "audio=fills %llu/fill_max %.2fms/underruns %llu/muted %d "
-                     "gpu=draws %llu/tri %llu/skipped %llu "
-                     "native-ovr=hits %llu/fallbacks %llu%s\n",
+                     "gpu=draws %llu/tri %llu/skipped %llu%s\n",
                      cache_.blockCount(), cache_.insnCount(), cache_.hits(), cache_.misses(),
                      (unsigned long long)cpu_.rep_bulk_hits, (unsigned long long)cpu_.rep_bulk_declines,
                      (unsigned long long)waits, wait_ms, heap_.bytesInUse(), heap_.peak(), heap_.allocCount(),
@@ -2540,8 +2305,7 @@ void Machine::dumpRunSummary(const RunResult& r, std::FILE* out, SummaryMode mod
                      shims_.calledUnimplemented().size(), (unsigned long long)audio.fills, audio.fill_max_ms,
                      (unsigned long long)audio.underruns, audio.muted ? 1 : 0,
                      (unsigned long long)cov.draw_calls, (unsigned long long)d3d9::gpuTriangleCount(),
-                     (unsigned long long)cov.skipped_draws,
-                     (unsigned long long)ovr_hits, (unsigned long long)ovr_fallbacks, mip_mark);
+                     (unsigned long long)cov.skipped_draws, mip_mark);
     }
     // ★ `shims     : imported … / called-unimplemented …` 按字面被 `tests/save_graph.cpp` 消费
     //   （辅助判据：被调到但没实现的导入必须 0）⇒ 两档都打。
@@ -2772,9 +2536,9 @@ void Machine::dumpProfile(std::FILE* out, std::size_t top) const {
     std::fprintf(out, "\n=== profile: guest blocks（weight = hits × 块内指令数）===\n");
     std::fprintf(out, "total weight = %llu（块 %zu 个；按 weight 降序，前 %zu）\n",
                  (unsigned long long)total, rows.size(), top);
-    // ★ 对账：正常（无 override / 无 SMC 清块）时 total weight 应等于 cpu_.insns。
-    //   不等 ⇒ 有块被 SMC 丢掉 / 有 override 绕过了块 / 执行到一半停了 —— 不要把 profile 当精确账本。
-    std::fprintf(out, "insns=%llu，差=%lld（override / SMC 清块 / 最后一个块只执行一部分时不为 0 是正常的）\n",
+    // ★ 对账：正常（无 SMC 清块）时 total weight 应等于 cpu_.insns。
+    //   不等 ⇒ 有块被 SMC 丢掉 / 执行到一半停了 —— 不要把 profile 当精确账本。
+    std::fprintf(out, "insns=%llu，差=%lld（SMC 清块 / 最后一个块只执行一部分时不为 0 是正常的）\n",
                  (unsigned long long)cpu_.insns,
                  (long long)cpu_.insns - (long long)total);
     for (std::size_t i = 0; i < rows.size() && i < top; ++i) {
@@ -2826,7 +2590,7 @@ void Machine::dumpProfile(std::FILE* out, std::size_t top) const {
                      f.fn ? f.fn->name.c_str() : "(no .lst)",
                      (f.fn && !f.fn->signature.empty()) ? "  " : "", f.fn ? f.fn->signature.c_str() : "");
     }
-    // ★ 墙钟表：只统计划 guest 块的执行时间（shim / native override 不在内）。
+    // ★ 墙钟表：只统计划 guest 块的执行时间（shim 不在内）。
     std::vector<FuncRow> by_time = funcs;
     std::sort(by_time.begin(), by_time.end(), [](const FuncRow& a, const FuncRow& b) {
         if (a.ns != b.ns) return a.ns > b.ns;
@@ -2844,7 +2608,7 @@ void Machine::dumpProfile(std::FILE* out, std::size_t top) const {
     // ★ 宿主 shim 表（`--profile` 现在也会打开 shim 计时，见 run() 的 setTiming）。
     //   口径：只统计 **shim 实现自身**（`ShimRegistry::invoke` 只包 `local.fn`；★ 计时起点在
     //   `GuestToken::Guard` **之后**，见 shims.cpp 与 REQ-01M6XVZG4T9WY8SQ1WS7P8RNW9），
-    //   不含 dispatcher 弹参、native override、事件泵、**也不含等令牌**（后者单开一栏，见下）；
+    //   不含 dispatcher 弹参、事件泵、**也不含等令牌**（后者单开一栏，见下）；
     //   与 guest 块表**不可相加**（两段墙钟不重叠，但也不覆盖同一段时间）。只列 `ns > 0` 的项：
     //   没被调用过的 shim 恒 0，没有解释价值。
     {
@@ -2921,146 +2685,10 @@ void Machine::dumpProfile(std::FILE* out, std::size_t top) const {
                      fonts_.memoryFontCount());
     }
 
-    // ★ override 的函数体**不会**进块 profile（被宿主实现整段替代）⇒ 显式说明，否则 profile 会误导
-    //   "这个热点已经不在"。
-    if (!overrides_.empty() || !block_overrides_.empty()) {
-        std::fprintf(out, "\n注意：以下函数/代码段被 native override 替代，其函数体不计入上面的块 profile：\n");
-        for (std::size_t i = 0; i < overrides_.size(); ++i) {
-            const NativeOverride* e = overrides_.at(i);
-            std::fprintf(out, "  %-12s @ %08X hits=%llu\n", e->name.c_str(), e->ea,
-                         (unsigned long long)e->hits);
-        }
-        for (std::size_t i = 0; i < block_overrides_.size(); ++i) {
-            const NativeBlockOverride* e = block_overrides_.at(i);
-            std::fprintf(out, "  %-12s @ %08X..%08X（段级）hits=%llu%s\n", e->name.c_str(), e->entry_ea,
-                         e->resume_ea, (unsigned long long)e->hits, e->disabled ? "（已停用）" : "");
-        }
-    }
 }
 
 bool Machine::configureAudio(AudioMode mode, const std::string& dump_path, bool sound, std::string* err) {
     return audio_.configure(mode, dump_path, sound, err);
-}
-
-bool Machine::configureNativeOverrides(const std::string& list, std::string* err) {
-    overrides_.clear();
-    block_overrides_.clear();
-    if (list.empty()) return true;
-    if (!lst_.loaded()) {
-        if (err) *err = "--native-overrides 需要 --lst（函数级按名字解析 EA、段级按 `.lst` 锚校验；⛔ 不硬编码 EA）";
-        return false;
-    }
-    auto knownNames = []() {
-        std::string s;
-        for (std::size_t i = 0; i < knownNativeCount(); ++i) {
-            if (!s.empty()) s += ", ";
-            s += knownNativeAt(i).name;
-            if (knownNativeAt(i).debug) s += "(debug)";
-        }
-        for (std::size_t i = 0; i < knownBlockNativeCount(); ++i) {
-            if (!s.empty()) s += ", ";
-            s += knownBlockNativeAt(i).name;
-            s += "(段级)";
-            if (knownBlockNativeAt(i).debug) s += "(debug)";
-        }
-        return s;
-    };
-    auto trim = [](std::string s) {
-        while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.erase(s.begin());
-        while (!s.empty() && (s.back() == ' ' || s.back() == '\t')) s.pop_back();
-        return s;
-    };
-    std::vector<std::string> tokens;
-    {
-        std::size_t start = 0;
-        while (start <= list.size()) {
-            const std::size_t comma = list.find(',', start);
-            tokens.push_back(trim(list.substr(start, comma == std::string::npos ? std::string::npos : comma - start)));
-            if (comma == std::string::npos) break;
-            start = comma + 1;
-        }
-    }
-
-    // `-name` = 排除。排除项**优先于**启用项（与出现顺序无关）：
-    // `all,-sub_48B090` 与 `-sub_48B090,all` 都表示“all 但不含 sub_48B090”。
-    // ⛔ `-` 后面必须跟一个已知名字；拼错就报错，不静默忽略。函数级 / 段级同名都在同一个命名空间里。
-    auto knownAny = [](const std::string& n) {
-        return findKnownNative(n) != nullptr || findKnownBlockNative(n) != nullptr;
-    };
-    std::vector<std::string> disabled;
-    for (const std::string& token : tokens) {
-        if (token.empty() || token.front() != '-') continue;
-        const std::string name = trim(token.substr(1));
-        if (name.empty()) {
-            if (err) *err = "`-` 后面需要一个 native override 名字";
-            return false;
-        }
-        if (!knownAny(name)) {
-            if (err) *err = "未知的 native override 排除项：" + name + "（已知：" + knownNames() + "）";
-            return false;
-        }
-        disabled.push_back(name);
-    }
-    auto isDisabled = [&](const std::string& name) {
-        return std::find(disabled.begin(), disabled.end(), name) != disabled.end();
-    };
-    // 段级项：先做锚校验（entry 必须是 `.lst` 里的那条指令、且属于声明的函数），再入表。
-    // ★ 校验失败**一定打一行**（即使 `all` 里只是跳过）—— 否则"优化没生效"在日志里看不出来。
-    auto addBlock = [&](const KnownBlockNative& k, bool required) -> bool {
-        if (isDisabled(k.name)) return true;
-        std::string why;
-        if (!verifyKnownBlockAnchor(lst_, k, &why)) {
-            std::fprintf(stderr, "[native] %s\n", why.c_str());
-            if (required) {
-                if (err) *err = why;
-                return false;
-            }
-            return true;
-        }
-        if (block_overrides_.find(k.entry_ea) != nullptr) return true;
-        // ★ `feeder_ok` 是**编译期 opt-in**（`KnownBlockNative`）：只决定"启动真 feeder 时要不要把这一项
-        //   拷进 `audio_block_overrides_`"，与 `--native-overrides` 装不装主表无关（`all` 仍然包含它）。
-        return block_overrides_.add(k.entry_ea, k.resume_ea, k.name, k.fn, err, k.feeder_ok);
-    };
-    auto addName = [&](const std::string& name, bool required) -> bool {
-        if (isDisabled(name)) return true;
-        if (const KnownBlockNative* kb = findKnownBlockNative(name)) return addBlock(*kb, required);
-        const KnownNative* k = findKnownNative(name);
-        if (!k) {
-            if (required && err) *err = "未知的 native override：" + name + "（已知：" + knownNames() + "）";
-            return !required;
-        }
-        const LstFunction* f = lst_.findFunction(name);
-        if (!f) {
-            if (required && err) *err = "在 .lst 里找不到函数入口：" + name;
-            return !required;
-        }
-        // 别名（两个名字指向同一个 EA）只加一次：`all` 不该因为别名而硬失败。
-        if (overrides_.find(f->ea) != nullptr) return true;
-        return overrides_.add(f->ea, name, k->conv, k->arg_bytes, k->fn, err);
-    };
-
-    for (const std::string& token : tokens) {
-        if (token.empty() || token.front() == '-') continue;
-        if (token == "all") {
-            // ★ `all` = 只开**已验证**项；debug 项必须显式点名；排除项优先。函数级 + 段级都在 `all` 里。
-            for (std::size_t i = 0; i < knownNativeCount(); ++i) {
-                if (knownNativeAt(i).debug) continue;
-                if (!addName(knownNativeAt(i).name, false)) return false;
-            }
-            for (std::size_t i = 0; i < knownBlockNativeCount(); ++i) {
-                if (knownBlockNativeAt(i).debug) continue;
-                if (!addName(knownBlockNativeAt(i).name, false)) return false;
-            }
-        } else if (!addName(token, true)) {
-            return false;
-        }
-    }
-    if (overrides_.empty() && block_overrides_.empty()) {
-        if (err) *err = "没有解析到任何 native override（检查名字 / .lst）";
-        return false;
-    }
-    return true;
 }
 
 GpuRaster* Machine::gpuRaster() {

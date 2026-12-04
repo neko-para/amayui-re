@@ -1524,12 +1524,8 @@ bool AudioEngine::setupFeederContext(std::string* err) {
     //   构建期工具 `emulator-lift-gen` 不需要的那一半 runtime（见 CMake 的 `lift-core` 拆分）。
     //   ⛔ 只在这一份私有副本上置位；`audio_cpu_` 的其它字段照旧（含 `audio = this`）。
     audio_cpu_.audio_feeder = true;
-    // ★ 方案 A（2026-12-04）：feeder **不再拷贝 / 派发 native override**。AOT 产品臂没有
-    //   `Machine`（`cpu_->native_overrides` 恒 nullptr），这份拷贝在 AOT 永远只是空表的复制开销；
-    //   而它正是 `audio.cpp` 把 `NativeOverrideTable` / `NativeBlockTable`（连同 `kKnown[]` 持有的
-    //   15 个 native TU 实现）拖进 AOT 链接的唯一引用边。⇒ 执行来源只有 guest 指令：
-    //   解释器 `runFeederGuest` 或 AOT 注入的 `FeederGuestRunner`（AGENTS.md §12.8）。
-    //   ⛔ 不要把 `cpu_->native_overrides` / `cpu_->native_blocks` 的拷贝加回来。
+    // ★ feeder **没有 native override 派发**（能力已于 2026-12-04 整体删除）⇒ 执行来源只有
+    //   guest 指令：解释器 `runFeederGuest` 或 AOT 注入的 `FeederGuestRunner`（AGENTS.md §12.8）。
     // ★ 私有块缓存只给解释器路径用（`runFeederGuest` 的 `audio_cache_->get`）。AOT 的 IR 执行器
     //   **不碰 BlockCache**（`lift_shim_id` 用已解析 id、桩查询走 `byStubEa` 的无锁快路径）⇒
     //   注入 runner 时把 `audio_cpu_.cache` 置空（与 AOT 主 cpu 同形），彻底避开
@@ -1966,10 +1962,8 @@ bool AudioEngine::runFeederGuest(std::string* err) {
                 }
             }
         }
-        // ★ 方案 A（2026-12-04）：feeder **没有 native override 派发**（函数级 / 段级都没有）。
-        //   AOT 的表恒空，解释器臂也不再从 `Machine` 拷贝 ⇒ 执行来源只有 guest 指令。⛔ 不要把
-        //   `NativeOverrideTable::find/invoke` 或 `NativeBlockTable` 分支加回来（那是 AOT 链接闭包里
-        //   唯一会把 15 个 native TU 实现拖进来的边）。
+        // ★ feeder **没有 native override 派发**（函数级 / 段级都没有；能力已于 2026-12-04 整体删除）
+        //   ⇒ 执行来源只有 guest 指令。
         // 运行期新增的 COM/DS vtable stub：第一次落到它时补进私有 cache。
         if (page != 0 && audio_cpu_.eip >= page && audio_cpu_.eip < page + slots * 4u) {
             bool missing = false;

@@ -37,7 +37,6 @@
 #include "runtime/input_script.h"
 #include "runtime/memory.h"
 #include "runtime/message_box.h"
-#include "runtime/native_overrides.h"
 #include "runtime/process_state.h"
 #include "runtime/seh.h"
 #include "runtime/shims.h"
@@ -115,8 +114,7 @@ struct TraceInputs {
     std::string overlay_host;   // VFS overlay 的宿主侧（= 真正在跑的拆壳件）
     std::string agerc_path;     // `--agerc` / 自动发现的原始路径（空 = 没有 AGERC 镜像）
     std::string agerc_sha256;   // AGERC 镜像的 sha256（空 = 没有镜像）
-    std::string native_overrides;  // 解析后的 override 集（name@EA/conv/argB；空 = 全关）
-    bool skip_logo = false;        // `--skip-logo`（写引擎 show-logo 标志；不是输入路径变更）
+    bool skip_logo = false;     // `--skip-logo`（写引擎 show-logo 标志；不是输入路径变更）
     // ★ `--accept-recovery-dialog`：**默认绕过**「前回正常終了しませんでした」判定；传它 =
     //   恢复引擎真实判定路径（会走到 `MessageBoxA`）。与 `skip_logo` 同理：一开就是另一条执行路径。
     bool accept_recovery_dialog = false;
@@ -238,22 +236,12 @@ public:
 
     RunResult run(const RunOptions& opts);
 
-    // ★ guest 函数级 native override（试点）：按名字从 `.lst` 解析 EA（`_memcpy` / `_memset` / …），
-    //   列表用逗号分隔；`all` = 已验证项；`-名字` = 排除（排除优先，如 `all,-sub_48B090`）。
-    //   失败 ⇒ false + err（⛔ 不静默跳过）；必须在 `loadLst()` 之后调用。默认空 = 全关。
-    bool configureNativeOverrides(const std::string& list, std::string* err);
-    NativeOverrideTable& overrides() { return overrides_; }
-    const NativeOverrideTable& overrides() const { return overrides_; }
     // ★ 音频设备模型 + 喂料线程（判据见 `runtime/audio_policy.h` / `docs/03-emulator/audio.md`）。
     //   `mode=Off` = 没有音频输出；`Sdl` = 真设备（默认 CLI）。`--audio-dump` 是独立的输出位置。
     //   ★ `sound=false`（缺省）= 静音：全流程照跑，只在最终交付点把缓冲置 0（`--sound` 才出声）。
     bool configureAudio(AudioMode mode, const std::string& dump_path, bool sound, std::string* err);
     AudioEngine& audio() { return audio_; }
     const AudioEngine& audio() const { return audio_; }
-    // ★ 段级 override（函数中段；固定 EA）—— 与函数级分开两张表，语义不同：
-    //   函数级 = "call 目标 + 返回地址 + 只写 EAX"；段级 = "block 入口 + 跳到出口 + 可写任意寄存器"。
-    NativeBlockTable& blockOverrides() { return block_overrides_; }
-    const NativeBlockTable& blockOverrides() const { return block_overrides_; }
 
     // ★ `--skip-logo`：**不跳过 boot**，只在 T_Command 构造完成、指针发布前把引擎自己的
     //   show-logo 标志（T_Command + 0x5EB5C）写 0；根脚本的 0x130 因而走"不 call-script LOGO"分支。
@@ -281,8 +269,7 @@ public:
     CloseConfirmPolicy closeConfirmPolicy() const override { return close_confirm_; }
 
     // ★ `HostServices::hasNestedGuestExecutor()`：解释器有 run 循环 ⇒ 认领 `GuestCallStack` 铺的帧。
-    //   ⛔ 不要把它当成"跨臂分叉开关"：唯一消费者是 native override 的嵌套调用
-    //     （`native_image_upload.cpp` 的响亮停机分支），见 `runtime/host_services.h`。
+    //   见 `runtime/host_services.h`。
     bool hasNestedGuestExecutor() const override { return true; }
 
     // ★ `HostServices::ownsCpu()`：**本机**就是这台 cpu 的装配者（归属判据，见
@@ -460,8 +447,6 @@ private:
     HandleTable handles_;
     GuestCallStack guest_calls_;
     CriticalSectionTable critical_sections_;
-    NativeOverrideTable overrides_;
-    NativeBlockTable block_overrides_;
     InputScript input_script_;
     // ★ marker 采样器 + 最近一次样本（时间线要身份 / 图里有 `script` 条件 / `LIFT_LOG_MARKERS`
     //   任一成立时才会被 run 钩子调用）。

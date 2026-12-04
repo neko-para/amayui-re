@@ -832,7 +832,7 @@ void shimEnumSystemLocalesA(X86& cpu, ShimCall& call) {
     //   ★ 唯一不变量（与臂无关）：铺进 guest 栈的 EA 必须能被 dispatcher 路由回本 shim ——
     //     `cpu.cache != nullptr`（解释器：块缓存能装任意 EA）**或** `byStubEa(cont_ea)` 命中
     //     （AOT：没有块缓存，只有桩表）。判据放在**任何 guest 可见动作之前**（写暂存页 / 铺回调帧
-    //     都在下面），停法与 `RaiseException` / `native_image_upload` 同一套：置停 + `stop_kind =
+    //     都在下面），停法与 `RaiseException` 同一套：置停 + `stop_kind =
     //     Trap` + 说明真因，由 `Machine::run` 的 shim 路径收口成 `RunResult`（`Trap` ⇒ 非 0 退出）。
     ShimDef* cont = cpu.shims ? cpu.shims->findMutable("lift", kCallbackContinuationName) : nullptr;
     if (!cont) {

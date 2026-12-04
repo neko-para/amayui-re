@@ -111,22 +111,8 @@ add_library(emulator-lift-runtime STATIC
     runtime/token_phase0_report.cpp
     runtime/handles.cpp
     runtime/heap.cpp
-    # native override：机制在 native_overrides.cpp，各热点实现按域拆在 native_*.cpp。
-    runtime/native_overrides.cpp
-    runtime/native_crt.cpp
-    runtime/native_lzss.cpp
-    runtime/native_image_upload.cpp
-    runtime/native_texture_fill.cpp
-    runtime/native_glyph.cpp
-    runtime/native_map.cpp
-    runtime/native_movie.cpp
-    runtime/native_block.cpp
-    runtime/native_pcm.cpp
-    runtime/native_affine.cpp
-    runtime/native_voice.cpp
-    runtime/native_mdct.cpp
-    runtime/native_huffman.cpp
-    runtime/native_crc32.cpp
+    # S4IC / LZSS 解压的纯函数（测试侧的 S4 目录读取复用这一份生产实现）。
+    runtime/lzss.cpp
     runtime/window_profile.cpp
     # SEH / C++ EH 的两个 OS 原语（RaiseException / RtlUnwind 的派发状态机）。
     runtime/seh.cpp

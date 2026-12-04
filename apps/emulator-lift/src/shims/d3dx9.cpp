@@ -895,7 +895,7 @@ const std::vector<ComMethod>& textureMethods() {
 // ★ 历史（`REQ-01M738VYG0DP3TNJKYDSA49J7H`）：本 shim 原先只从 PNG 的 IHDR 取宽高、像素不解码
 //   ⇒ 建出来的是一块全 0 的 arena（三张 2048² 图集页 `texserial=21/22/23` 因此永远不可见；
 //   根因定案见 `.tmp/d3d9/a4-creator.md`）。现在 PNG / BMP / DDS 都解成 8-bit RGBA，
-//   再**走既有的 `d3d9::lockRect` / `unlockRect`** 写进纹理 arena —— 与 native upload 同一份
+//   再**走既有的 `d3d9::lockRect` / `unlockRect`** 写进纹理 arena —— 与 guest 的 upload 同一份
 //   语义（版本号 / 脏区 / GPU 上传缓存都挂在那条路上，⛔ 不另造像素写路径）。
 // ★ 支持的容器：PNG（libpng 简化 API，一律 A8R8G8B8）/ BMP（未压缩 BI_RGB 16/24/32bpp）/
 //   DDS（未压缩 DDPF_RGB 16/24/32bpp，用 R/G/B/A masks 抽通道）。其它格式（含 DDS 的 DXT1/3/5
@@ -1267,8 +1267,8 @@ bool decodeDds(const std::uint8_t* b, std::size_t n, const ImageInfo& info, Deco
 // 解码结果 → 纹理 arena：**只经** `d3d9::lockRect` / `unlockRect`（版本号 / 脏区 / GPU 上传缓存
 // 全挂在那条路上）。返回 false 时纹理**已解锁**，调用方负责回收状态块（⛔ 不留半张）。
 //
-// ★ 为什么不用 `esp - 8` 放 `D3DLOCKED_RECT`（native_image_upload.cpp:144 的写法）：那是
-//   "native override 在函数入口整体替掉 guest 函数、它的序言从不执行"这条特定理由；本 shim 是
+// ★ 为什么不用 `esp - 8` 放 `D3DLOCKED_RECT`（原 `native_image_upload.cpp` 的写法；该机制已删）：那是
+//   "宿主实现在函数入口整体替掉 guest 函数、它的序言从不执行"这条特定理由；本 shim 是
 //   **导出调用**（guest 自己 `call` 进来的），没有那条前提 ⇒ 放 guest 堆上，用完立刻 free。
 // ---------------------------------------------------------------------------------------
 // ★ 接受**两种** 32bpp 目标格式：A8R8G8B8（alpha 有定义）与 X8R8G8B8（顶字节是 X，采样不看）；
@@ -1465,7 +1465,7 @@ void shimD3DXCreateTextureFromFileInMemory(X86& cpu, ShimCall& call) {
         call.result = d3d9::kFail;
         return;
     }
-    // ── 上传：**走既有的 lock/unlock 路径**（与 native upload 同一份语义）───────────────────
+    // ── 上传：**走既有的 lock/unlock 路径**（与 guest upload 同一份语义）───────────────────
     // ★ PNG / BMP / DDS 全部走这一条；失败 ⇒ 回收状态块 + arena（`destroyTextureState`），返回 E_FAIL。
     //   这是"不留半张纹理"的唯一保证：此时 COM 对象还没建，只欠这一个清理动作。
     {

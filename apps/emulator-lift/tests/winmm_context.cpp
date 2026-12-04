@@ -197,9 +197,6 @@ int main() {
     LIFT_CHECK(ctx.cpu().calls == &ctx.calls());
     LIFT_CHECK(ctx.cpu().windows == nullptr);
     LIFT_CHECK(ctx.cpu().cache == nullptr);  // P3-1
-    LIFT_CHECK(ctx.cpu().native_overrides == nullptr);
-    LIFT_CHECK(ctx.cpu().native_blocks == nullptr);
-    LIFT_CHECK(ctx.cpu().current_override == nullptr);
     LIFT_CHECK(!ctx.cpu().audio_feeder);
     LIFT_CHECK(!ctx.cpu().guest_thread_is_main);
     LIFT_CHECK(ctx.cpu().winmm == nullptr);  // P3：服务不接线

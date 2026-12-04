@@ -293,8 +293,9 @@ ctest --test-dir out --output-on-failure
 
 - **执行源被 pin**：`lift-gen` 把所读 PE 的 `sha256` + `entry` 写进生成物；AOT 启动前核对，不一致 `exit 2`。
   `--exe` / 环境变量只是诊断口径，⛔ 不能换成另一份 PE。
-- ⛔ **AOT 臂没有 native override 这套东西了**（2026-11-16 起）：`--native-overrides` / `--lst` 现在是**未知参数**
-  （`exit 2`）。理由与边界见 §12.8 第 1 条。⇒ 判据永远在"只有 IR 与 shim"的形状上取，没有"两档"可选。
+- ⛔ **native override 整套机制已从本仓删除**（2026-12-04；AOT 臂 2026-11-16 先删，解释器侧同批清掉）：
+  `--native-overrides` / `--lst` 是**未知参数**（`exit 2`）。理由与边界见 §12.8 第 1 条。
+  ⇒ 判据永远在"只有 IR / 解释器与 shim"的形状上取，没有"两档"可选。
 - **profile 只是归因**，⛔ 不进任何判据；它的读数（`dispatch-top:` 的 `ms` 列等）是"派发份额"，**不是**该 EA 的实测成本。
 - 生成物与解释器**共用同一个 `X86` 语义真源**；⛔ 不许为某个 EA 开特判路径。
 - `out/` 里的 `lift_aot.ll` 是生成物（可重生成）；`aot/closure.txt` 是入库件（坏闭包会在构建期硬闸红）。

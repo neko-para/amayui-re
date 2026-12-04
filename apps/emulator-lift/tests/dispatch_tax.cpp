@@ -619,7 +619,7 @@ int main() {
         // ① `skipped=0` 且无 `skipped top:` ⇒ 通过。行形态照抄真摘要（`read :` / `gpu :` /
         //    `unsupported :` / `sprite:`），只把数字换成这一组要的值。
         const std::string clean =
-            "read      : frame=600 gpu=draws 36639/tri 1656958/skipped 0 native-ovr=hits 0/fallbacks 0\n"
+            "read      : frame=600 gpu=draws 36639/tri 1656958/skipped 0\n"
             "gpu       : draws=36639 gpu=36639 recorded=36172 queued=36172 empty=467 fragments=4970874 "
             "skipped=0\n"
             "unsupported : 0x00000800（bits 11）\n"
@@ -635,7 +635,7 @@ int main() {
         const std::string r2 = "            skipped top: [1×] 源矩形部分越界 ;";
         const std::string r3 = "            skipped top: [1×] GPU 后端失败 ;";
         const std::string dirty =
-            "read      : frame=600 gpu=draws 36639/tri 1656958/skipped 3 native-ovr=hits 0/fallbacks 0\n"
+            "read      : frame=600 gpu=draws 36639/tri 1656958/skipped 3\n"
             "⚠ gpu       : skipped=3 gpu_failures=0\n" + r1 + "\n" + r2 + "\n" + r3 + "\n" +
             "gpu       : draws=36639 gpu=36636 recorded=36172 queued=36172 empty=467 fragments=4970874 "
             "skipped=3\n"
@@ -662,7 +662,7 @@ int main() {
 
         // ③ `skipped=1` 但 `skipped top:` 缺失 ⇒ 失败，且消息明确说"原因缺失"（⛔ 不许静默通过）。
         const std::string missing =
-            "read      : frame=600 gpu=draws 36639/tri 1656958/skipped 1 native-ovr=hits 0/fallbacks 0\n"
+            "read      : frame=600 gpu=draws 36639/tri 1656958/skipped 1\n"
             "⚠ gpu       : skipped=1 gpu_failures=0\n"
             "gpu       : draws=36639 gpu=36638 recorded=36172 queued=36172 empty=467 fragments=4970874 "
             "skipped=1\n"

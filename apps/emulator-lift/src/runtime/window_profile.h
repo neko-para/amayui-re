@@ -5,7 +5,7 @@
 //   需要一段**由脚本定界**的墙钟，并且分项相加要能闭合到这段墙钟。
 //
 // ★ 闭式（唯一判据）：
-//       wall = guest + shim + native + interp + host + unattributed
+//       wall = guest + shim + interp + host + unattributed
 //   各项**互斥**（都在 dispatcher 的同一条时间轴上切段），`unattributed = wall - 其余之和`。
 //   差额恒等于"没被任何一段覆盖"的时间 ⇒ 允许微小的正/负值（打印出来，⛔ 不吞掉）。
 //
@@ -14,7 +14,6 @@
 //   - `shim`    = `ShimRegistry::invoke` 的整段墙钟（**含** Present / 像素循环 / GPU submit）。
 //                 shim 里不会再跑 guest 块（嵌套 guest 回调走 `GuestCallStack`，回 dispatcher 执行），
 //                 所以与 `guest` 不重叠。`gpu` 那一栏是 Present 的**内部拆解**（⊂ shim，不重复计入）。
-//   - `native`  = 函数级 / 段级 native override 的宿主实现（替代了 guest 指令，所以不算 guest）。
 //   - `host`    = 音频泵 / 事件泵 / 输入脚本 tick / 定时器（宿主侧、且不是"解释器"）。
 //   - `interp`  = 一次 dispatcher 迭代里**剩下的全部**（块缓存查找 / 时钟 / 令牌 / profile 记账 …）。
 //                 由 RAII 迭代守卫按"迭代墙钟 − 上面已记的段"算出 ⇒ 覆盖"解释器自身"。
@@ -40,10 +39,8 @@
 //     `calls == 0` 的行 = 窗口内**没有进入计数**（尾调用 `jmp` 进入 / 窗口起点已经在它内部）⇒
 //     那不是"调用 0 次"，是"进入次数不可见"；打印时**必须显式标记**（`!BLIND`）。
 //   - 块级**指令数**（`WindowBlockRow::insns`，2026-11-10 追加）：每行 = 该块在窗口内**执行过的指令数**
-//     （不是时间；口径 = `cpu_.insns` 在块内的差值）。窗口内 `cpu_.insns` 还有一类增量**不在任何块里**
-//     —— 函数级 / 段级 native override 用 `cpu_.insns += n` 补的"被替代指令数"（含 `native_voice` 的
-//     时钟补偿）⇒ 用 `override_insns` 单独计数。闭合式（汇总行逐字打印）：
-//         window_insns（end−begin） = Σ block_insns + override_insns + insns_unattributed
+//     （不是时间；口径 = `cpu_.insns` 在块内的差值）。闭合式（汇总行逐字打印）：
+//         window_insns（end−begin） = Σ block_insns + insns_unattributed
 //     其中 `insns_unattributed` 允许非 0 但**必须打印**（⛔ 不许用"约等于"把差说过去）。
 //   - 父子边表（`edges`）= 影子栈的 (parent fn_key → child fn_key) 墙钟与次数。
 //     父 = 压帧**之前**的栈顶帧；栈空时没有父（顶层进入 / 窗口起点在函数内部）⇒ 记 `edge_no_parent`，
@@ -94,7 +91,7 @@ struct WindowBlockRow {
     //   （块里每执行成功一条就 `++cpu_.insns`；块中途 break 掉的剩余指令不算）。
     //   ⛔ 与 `--profile` 摘要里的 `hits × insns.size()` **不是**同一份读数：后者在 `until_ea` /
     //      `--max-insns` / 指令执行失败时会多算（那些路径没有执行完整块）。
-    //   ⇒ 块级 `insns` 之和 + override 补账 必须**精确**等于窗口的 `insns end−begin`（见汇总行）。
+    //   ⇒ 块级 `insns` 之和必须**精确**等于窗口的 `insns end−begin`（见汇总行）。
     std::uint64_t insns = 0;
 };
 
@@ -111,11 +108,10 @@ struct WindowReport {
     std::uint64_t wall_ns = 0;
     std::uint64_t guest_ns = 0;
     std::uint64_t shim_ns = 0;
-    std::uint64_t native_ns = 0;
     std::uint64_t interp_ns = 0;
     std::uint64_t host_ns[3] = {0, 0, 0};  // = HostSlotCount（enum 在本结构之后）
     std::uint64_t host_total_ns = 0;
-    // unattributed = wall − (guest + shim + native + interp + host)
+    // unattributed = wall − (guest + shim + interp + host)
     std::int64_t unattributed_ns = 0;
     std::uint64_t begin_frame = 0;
     std::uint64_t end_frame = 0;
@@ -129,12 +125,11 @@ struct WindowReport {
     std::uint64_t block_rows = 0;        // 窗口内不同块 EA 的行数（未截断）
     std::uint64_t block_self_ns = 0;     // 这些行的 self 合计（应与 guest 桶相等）
     // ---- 块级指令数的闭合（REQ-01M6XVZ8AXJNG492WA2QAMTA35）----
-    //   window_insns = Σ block_insns + override_insns + insns_unattributed
+    //   window_insns = Σ block_insns + insns_unattributed
     std::uint64_t block_insns = 0;        // 块行 `insns` 合计
     std::uint64_t window_insns = 0;       // end_insns − begin_insns（窗口边界上的 cpu_.insns 差）
-    std::uint64_t override_insns = 0;     // 窗口内 native override 补进 cpu_.insns 的条数（⛔ 不在任何块里）
     std::int64_t insns_diff = 0;          // window_insns − block_insns
-    std::int64_t insns_unattributed = 0;  // insns_diff − override_insns（⛔ 非 0 必须报出来，不许吞）
+    std::int64_t insns_unattributed = 0;  // = insns_diff（⛔ 非 0 必须报出来，不许吞）
     std::uint64_t edge_rows = 0;         // 不同 (parent, child) 对数（未截断）
     std::uint64_t edge_parents = 0;      // 不同父的个数（未截断）
     std::uint64_t edge_no_parent = 0;    // 没有父帧的进入次数（顶层进入 / 窗口起点已在函数内部）
@@ -187,13 +182,10 @@ public:
     // ---- 段记账（窗口外一律 no-op）----
     void addGuest(std::uint64_t ns);
     void addShim(std::uint64_t ns);
-    void addNative(std::uint64_t ns);
     void addHost(int slot, std::uint64_t ns);
     // ---- 块级指令数（窗口外一律 no-op）----
     //   `addBlockInsns` 由 dispatcher 在**每个块执行完之后**调一次（n = 该块实际执行的指令数）。
     void addBlockInsns(std::uint32_t ea, std::uint64_t n);
-    //   `addOverrideInsns` = native override 直接补进 `cpu_.insns` 的条数（不在任何块里）。
-    void addOverrideInsns(std::uint64_t n);
     // dispatcher 迭代边界：`iterationEnd` 把"没被上面任何一段覆盖的墙钟"记进 interp。
     void iterationBegin(SteadyClock::time_point now);
     void iterationEnd(SteadyClock::time_point now);
@@ -205,7 +197,7 @@ public:
     //     点之下"（`dropFramesBelowEsp`）。没有它，`inclusive` 会**静默偏大**。
     void pushCall(std::uint32_t fn_key, std::uint32_t ret_ea, std::uint32_t frame_esp = 0);
     void popRet(std::uint32_t eip);
-    void popNoReturn(std::uint32_t fn_key);  // native override / shim 调用：没有 ret 指令
+    void popNoReturn(std::uint32_t fn_key);  // shim 调用：没有 ret 指令
     // 当前影子栈深度（守卫 / 诊断用：展开前后必须回得到同一个值）。
     std::size_t depth() const { return stack_.size(); }
     // ★ 展开（不经 `ret` 的跳转）落地：丢掉"进入时 esp 落在新 esp **之下**"的帧（= 被跳过的内层帧），
@@ -245,7 +237,6 @@ private:
 
     std::uint64_t guest_ns_ = 0;
     std::uint64_t shim_ns_ = 0;
-    std::uint64_t native_ns_ = 0;
     std::uint64_t interp_ns_ = 0;
     std::uint64_t host_ns_[3] = {0, 0, 0};  // = HostSlotCount
     std::uint64_t iterations_ = 0;
@@ -265,7 +256,6 @@ private:
     std::unordered_map<std::uint32_t, std::uint64_t> block_insns_delta_;
     std::uint32_t last_block_ea_ = 0;
     std::uint64_t* last_block_insns_ = nullptr;
-    std::uint64_t override_insns_ = 0;
     std::vector<std::uint64_t> shim_ns_at_begin_;
     std::vector<std::uint64_t> shim_calls_at_begin_;
     std::vector<WindowShimRow> shim_rows_;
