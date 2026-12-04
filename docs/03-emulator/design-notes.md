@@ -478,3 +478,33 @@
 - **暂时不成立（本轮范围外）**：winmm 的第二 guest 线程 / `WinmmTimerService` 尚未落地 ⇒ 闸门的
   "winmm 那一臂"生产可达性 = 0；它交付的是判据 + 未来线程的前置。窗口档真出现 `[host-gate]` 不是噪声，
   是 feeder（或测试上下文）真的调到了 A 类入口。
+
+### L3-shim-01 · shim 静默项：**该实现的子集 / 只补记录 / 保持现状**（2026-12-04）
+
+- **取舍**：审计 24 S + 7 T 后按"guest 是否真调用 + 改动的风险"分三档：
+  · **实现（6）**：`IDirect3DVertexBuffer9/IndexBuffer9::GetDesc` 的 Usage/Pool、DDraw `GetSurfaceDesc` 的
+    色键、`GetSystemInfo.dwActiveProcessorMask=1`、`GetLogicalDrives` 的 C:/E: mask、
+    `SHGetSpecialFolderPathA` 的 `fCreate`、`mmioAscend/mmioClose` 的坏句柄错误码。都是字段/返回值层面的
+    确定性修复。
+  · **只补记录（impact 的 22 条 + 时区换算失败 1 条）**：`GetQueueStatus` / `GetForegroundWindow` /
+    `WaitMessage` / `RegisterWindowMessageA`、`CreateFile` 的 `DELETE_ON_CLOSE`/`TEMPORARY`/`OVERLAPPED`、
+    有限 `Sleep`、默认 LCID、`FlsAlloc` 回调、`HeapCreate/Validate`、`CopyFileA` 属性、`GetThreadPriority`、
+    `GetTempFileNameA`、`CreateDevice/Reset` 深度参数、TSS `RESULTARG` / SS `MAXMIPLEVEL`（新位 45/46）、
+    RS `LOCALVIEWER/NORMALIZENORMALS`、`TestCooperativeLevel`、quartz 形状层兜底。
+  · **保持现状（7）**：`IsValidLocale` / `HeapDestroy` / `HeapLock·Unlock` / `VirtualQuery` /
+    `GetThreadTimes` / `GetStartupInfo` / `PostThreadMessageA` —— 前六个 `.lst` 0 引用或只通向硬 trap；
+    最后一个已有 Info，且真队列会把 `WM_QUIT(0x12)` 投进主循环。
+- **备选**：① 无条件模拟 Windows 真相（真线程消息队列 / 前台窗口 / 真 `Sleep` / `DELETE_ON_CLOSE` /
+  D24S8 / TEMP 寄存器 / Fls 回调 / locale 默认 ja-JP）。**没选**：`GetQueueStatus` 的位只门控
+  `AMUnblock` 排空 + 重投（`0x4CFA52`），真队列会把 `WM_QUIT` 送进主循环；`GetForegroundWindow` 非 0 会经
+  `WM_TIMER(id=2)` 每 10 s 触发 `WM_ACTIVATEAPP` → 光标居中 / 窗口重定位 / `set:CreateObject`；`Sleep` 的
+  26 个可解析站点里 18 个是 `Sleep(0)`（真机也是让出）；`CreateFile` 32 个调用点的 flags 只有
+  `{0, 0x80, 0x08000020}`，没有 `DELETE_ON_CLOSE` / `OVERLAPPED` 调用者；`CreateDevice` 唯一调用点恒 `1/75`，
+  float32 深度对 guest 不可见；四条 d3d9 状态 `.lst` 0 站点、本 run 0 次。⇒ 实现这些只会引入未测量的副作用，
+  不能改善用户可见结果。
+- **重写必须保持不变**：① 线程消息队列 / 激活消息族 / 真 `Sleep` / D24S8 的**未授权实现**不要装回去
+  （要装先拿 guest 调用点证据 + SCOPE 裁决）；② 上面 B 档各条**必须**保留至少一个 Info/Debug 调用点
+  （SCOPE §3.3），⛔ 不发"看起来成功但没有任何记录"的路径；③ 6 条已实现项的返回值/字段逐值可断言；
+  ④ 新增的 unsupported 位只追加、不复用既有号（45/46 的注释已写明为什么不能复用 12/13/41）。
+  ★ SCOPE 候选条款（线程消息队列 / 激活消息族 / 单线程墙钟 / 深度恒 float32 / locale 默认 en-US）
+  留给用户裁定；⛔ 本轮未改 `SCOPE.md`。
