@@ -822,18 +822,19 @@ ctest --test-dir out --output-on-failure
 - **形状**：`emulator-lift-aot-core`（`SHARED`）= 8 份 `lift_aot.part*.obj`（IR，bitcode）+ `emulator-lift-app`
   （`runApp` 与装配，以 `$<LINK_LIBRARY:WHOLE_ARCHIVE,…>` 链，见下）+ `emulator-lift-runtime`（含 `lift_abi.cpp`）。
   **唯一导出符号 = `lift::aot::runApp`**（`src/aot/aot_app.h:111`；导出/导入宏 `LIFT_CORE_API` 在同文件 `:27-35`，
-  `LIFT_CORE_EXPORTS` 加在**编 `aot_app.cpp` 的** `emulator-lift-app` 上）。落点：`apps/emulator-lift/CMakeLists.txt:386-414`
-  （option 与默认档）、`:1075-1154`（DLL 块）、`:1451-1482`（GUI 壳分档）。
+  `LIFT_CORE_EXPORTS` 加在**编 `aot_app.cpp` 的** `emulator-lift-app` 上）。落点：`apps/emulator-lift/CMakeLists.txt:386-397`
+  （形状注释 / 唯一形状）、`:1051-1127`（DLL 块）、`:1410-1440`（GUI 壳）。
   ★ `WHOLE_ARCHIVE` 不是"多拉点代码"，是**导出面的必要条件**：`runApp` 的 `__declspec(dllexport)` 落成
   `aot_app.cpp.obj` 里的 `.drectve /EXPORT:`，静态库成员只有在**被符号引用**时才被拉进来、才轮得到处理它 ⇒ 普通静态
   链接下 DLL 的 export table 是空的（实测：DLL 870,400 B / `.text` 613,318 B / `lift_cc_*` 0 个，壳报
   `undefined symbol runApp`）。
 - **两个壳只留 main / 钩子**：`emulator-lift-aot` = `src/aot/aot_main.cpp`（+RC）；`emulator-lift-gui` =
   `src/aot/gui_main.cpp` + `src/ui/config_ui.cpp`（+RC、app-config、SDL3）。两个壳都**只导入** `runApp`（+ CRT / GUI 另有 SDL3）。
-- **默认档**：`LIFT_AOT_CORE_DLL` 在 **WIN32 默认 ON**；**APPLE / Linux 默认 OFF**（configure 打一行 STATUS 说明
-  未验原因）；非 WIN32 显式打开 ⇒ `message(WARNING … UNVERIFIED …)` 但不拦。
-- **回退开关**：`-DLIFT_AOT_CORE_DLL=OFF`（一行）⇒ **完全回到两 exe 形状**（每个 exe 自己带 8 份 part obj、各跑各的 LTO）。
-  ⛔ 它不是第二套语义（IR / 运行期行为一字不变）。
+- **唯一形状**（2026-12-04 裁决）：`LIFT_AOT_CORE_DLL` 这个 option **已删除** —— core DLL 是唯一形状
+  （WIN32 / APPLE / Linux 走同一套；Linux 仍未验证，见 §13.7）。configure 不再打"默认档 / 平台未验"行，
+  ⛔ 也不再接受 `-DLIFT_AOT_CORE_DLL=ON/OFF`。
+- **回退**：`-DLIFT_AOT_CORE_DLL=OFF` 的旧回退路径（两个 exe 各自带 8 份 part obj、各跑各的 LTO）
+  **2026-12-04 起已移除**；要回退只能回滚源码。⛔ 它从来不是第二套语义（IR / 运行期行为一字不变）。
 - **名字**：`emulator-lift-aot-core`（产品执行源）≠ `emulator-lift-core`（构建期 `emulator-lift-gen` 的 STATIC 闭包）。
 
 ### 13.2 读数：形状（命令 + 口径同 §13 头）
@@ -869,15 +870,16 @@ PDB / MAP 也从"两份 ≈45 MB PDB + 2×13 MB MAP"变一份。
 
 ⇒ 判据成立：**改壳秒级，IR / runtime 改动才付 LTO**。
 
-### 13.4 硬闸：形状本身被 configure 期断言（两个方向都断言）
+### 13.4 硬闸：形状本身被 configure 期断言（2026-12-04 起只断言 core DLL 这一种）
 
-`CMakeLists.txt:1507-1557` 的 `_lift_target_link_has_flto` 递归 INTERFACE（`LINK_OPTIONS` / `INTERFACE_LINK_OPTIONS` +
+`CMakeLists.txt:1460-1510` 的 `_lift_target_link_has_flto` 递归 INTERFACE（`LINK_OPTIONS` / `INTERFACE_LINK_OPTIONS` +
 `INTERFACE_LINK_LIBRARIES`，含 `$<LINK_ONLY:…>`）——判据是"**消费者真的会继承到什么**"，不是"依赖自己写了什么"。
 
-- **ON 档**（`:1566-1625`）：DLL 链接行**必须**带 `-flto`（`:1581-1588`）；两个壳**不许**带（`:1589-1596`）；
-  壳**不许**链 `emulator-lift-app`（`:1598-1606`）；8 份 part obj 必须**只在** DLL 的 source 里（`:1607-1623`）；
-  `emulator-lift-app` 必须仍 `STATIC`（`:1559-1563`）。
-- **OFF 档**（`:1627-1648`）：两个 exe 都必须带 `-flto`，且每个 part obj 都必须在**两个** exe 的 source 里。
+- **core DLL 档**（`:1519-1577`）：DLL 链接行**必须**带 `-flto`（`:1533-1540`）；两个壳**不许**带（`:1541-1549`）；
+  壳**不许**链 `emulator-lift-app`（`:1550-1558`）；8 份 part obj 必须**只在** DLL 的 source 里（`:1559-1575`）；
+  `emulator-lift-app` 必须仍 `STATIC`（`:1512-1516`）。
+- **旧 OFF 档**（`:1627-1648`，2026-12-04 已随 option 删除）：两个 exe 都必须带 `-flto`，且每个 part obj 都必须在
+  **两个** exe 的 source 里。★ 这是当时记录的断言，现在已经不存在（历史保留）。
 - **反证**（实测）：删掉 DLL 分支的 `target_link_options(… -flto)` ⇒ `cmake --preset windows-x64` **exit 1**：
   `CMake Error at CMakeLists.txt:1585 (message): LIFT_AOT_CORE_DLL=ON with LIFT_AOT_LTO=ON: the AOT core DLL link
   line must carry -flto (… actual LINK_OPTIONS=/MAP:…; /STACK:33554432)`；还原后文件 sha256 逐字节相同、configure exit 0。
@@ -894,7 +896,7 @@ runtime 被 DLL **PRIVATE** 链，8 份 part obj 也在 DLL ⇒ 同一个 LTO �
 ⇒ ⛔ **不许**把 runtime（或单把 `lift_abi.cpp`）拆成"exe 一份 + DLL 一份"，⛔ 也不许让壳链 runtime：
 壳一旦带 runtime，`lift_abi.cpp` 就有了第二个副本，而壳里**没有 IR** ⇒ §12 的"`lift_tick` 全内联"判据直接失效；
 并且 `-DLIFT_AOT_LTO_RUNTIME=ON` 会给壳经 app-config → `emulator-lift-core` 继承 INTERFACE `-flto`，
-正好撞 `:1592` 的"壳不许带 `-flto`"硬闸（**有意的**：该档本来不是默认，本轮未实测，见 §13.7）。
+正好撞 `:1546` 的"壳不许带 `-flto`"硬闸（**有意的**：该档本来不是默认，本轮未实测，见 §13.7）。
 
 - 直接后果：GUI 壳的 DPI bootstrap 保留了一份**同一段平台调用**（`src/aot/gui_main.cpp:36`，10 行，含与原实现
   一致的 `ACCESS_DENIED` 处置）。理由就是上面那条：壳不能链 runtime。⛔ 它不是第二套语义、不加新判据；
@@ -927,8 +929,8 @@ ctest --test-dir out -R 'lift-aot-split-manifest'
   ⚠ 同一次 `--plan` 仍 `exit 1`、`problems = ["win64：缺 DLL mswsock.dll …"]` —— **不是 A2 引起的**（两条证据：
   旧形状的 GUI exe 同样导入 `MSWSOCK.dll`；`tools/lib/package.mjs` 的 `SYSTEM_DLLS` 有 `ws2_32`、没有 `mswsock`）。
   ⛔ 本轮未改 `tools/lib/package.mjs`。
-- **mac 未验**：`.app/Contents/Frameworks` + `@rpath` + `package.mjs` 的 dylib 闭包**本轮未验**（`LIFT_AOT_CORE_DLL`
-  在 APPLE 默认 OFF；连 configure 都没在那两个平台跑）⇒ **属另一单**。非 WIN32 的 SHARED 分支
+- **mac 未验**：`.app/Contents/Frameworks` + `@rpath` + `package.mjs` 的 dylib 闭包**本轮未验**（当时 `LIFT_AOT_CORE_DLL`
+  在 APPLE 默认 OFF；连 configure 都没在那两个平台跑 —— 该 option 2026-12-04 已删除，core DLL 现为唯一形状）⇒ **属另一单**。非 WIN32 的 SHARED 分支
   （`visibility("default")` / `-map` 语法）只按现有两个壳的写法抄了，**未构建**。
 - **Linux 未验**：同 §12.7（`LIFT_AOT_LTO` 在 Linux 仍默认 OFF）。
 
@@ -936,7 +938,7 @@ ctest --test-dir out -R 'lift-aot-split-manifest'
 
 ```powershell
 cd apps/emulator-lift
-cmake --preset windows-x64 -DLIFT_AOT_CORE_DLL=ON    # STATUS: "IR (8 part objs) + app + runtime -> emulator-lift-aot-core.dll; thin shells import runApp only"
+cmake --preset windows-x64                           # STATUS: "IR (8 part objs) + app + runtime -> emulator-lift-aot-core.dll; thin shells import runApp only"
 cmake --build --preset windows-x64                    # 增量；改壳只重编 + 重链那个壳
 
 # 形状读数
@@ -945,9 +947,7 @@ llvm-readobj --coff-exports out/emulator-lift-aot-core.dll | Select-String runAp
 Select-String -Path out/emulator-lift-aot-core.map -Pattern 'lift_cc_' | Measure-Object   # DLL 侧
 Select-String -Path out/emulator-lift-aot.map      -Pattern 'lift_cc_' | Measure-Object   # 壳侧应为 0
 
-# 回退（两 exe 形状）
-cmake --preset windows-x64 -DLIFT_AOT_CORE_DLL=OFF
-cmake --build --preset windows-x64
+# 回退：-DLIFT_AOT_CORE_DLL=OFF 的两 exe 旧形状 **2026-12-04 起已移除**（option 删了）；要回退只能回滚源码。
 ```
 
 ⚠ 判读口径两条：① "有没有内联"仍按**函数体地址 / 指令序列**数（§12.8 的规矩），⛔ 不按"符号还在不在"；

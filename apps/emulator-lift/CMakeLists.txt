@@ -384,37 +384,20 @@ lift_enable_warnings(emulator-lift-core)
 # =====================================================================================
 # =====================================================================================
 # ★ A2（2026-12-04 裁决）：把 AOT 生成 IR 的**重 LTO** 收进一个 **core DLL**，两个产品 exe 变薄壳。
-#   · ON（WIN32 默认）⇒ 8 个 `lift_aot.part*.obj` + `emulator-lift-app` + `emulator-lift-runtime`
+#   ★ 2026-12-04 起这是**唯一形状**：非 DLL 的 OFF 模式已删除（没有 `LIFT_AOT_CORE_DLL` 这个选项，
+#     `-DLIFT_AOT_CORE_DLL=OFF` 也不再是回退手段 —— 要回到两 exe 形状只能回滚源码）。
+#   · 8 个 `lift_aot.part*.obj` + `emulator-lift-app` + `emulator-lift-runtime`
 #     全部链进 `emulator-lift-aot-core`（SHARED，导出 `lift::aot::runApp`）；`emulator-lift-aot` /
 #     `emulator-lift-gui` 只**导入**这一个符号 ⇒ 同一批 IR **只 LTO 一遍**，改壳不重跑 LTO。
-#   · OFF ⇒ **完全回到今天的两 exe 形状**（part obj 回两个 exe、两条各跑自己的 LTO，改壳仍要
-#     全量重链）。★ 这是回退开关，⛔ 不是第二套语义（IR / 运行期行为一字不变）。
-#   · APPLE / Linux 默认 OFF：mac 的 `.app/Contents/Frameworks` + `@rpath` + `package.mjs` 的
-#     dylib 闭包本轮不验（另开单）；Linux 未验证。显式 `-DLIFT_AOT_CORE_DLL=ON` 属未验证路径。
+#   · IR / 运行期行为与旧的 OFF 形状**一字不变**（旧形状只是把同一批 part obj + app + runtime
+#     分别链进两个 exe）⇒ 这不是第二套语义。
 #   ★ 名字注意：`emulator-lift-aot-core`（本 target，**产品执行源**）≠ 上面的
 #     `emulator-lift-core`（构建期 `emulator-lift-gen` 的 STATIC 闭包）。两者不是同一个东西。
 # =====================================================================================
-if(WIN32)
-    set(_LIFT_AOT_CORE_DLL_DEFAULT ON)
-else()
-    set(_LIFT_AOT_CORE_DLL_DEFAULT OFF)
-endif()
-option(LIFT_AOT_CORE_DLL
-       "WIN32: link AOT IR + app + runtime into emulator-lift-aot-core.dll (thin shells; OFF = two full-LTO exes)"
-       ${_LIFT_AOT_CORE_DLL_DEFAULT})
-if(NOT WIN32 AND LIFT_AOT_CORE_DLL)
-    message(WARNING
-        "LIFT_AOT_CORE_DLL=ON is UNVERIFIED on this platform (mac .app/Contents/Frameworks + @rpath + package.mjs dylib closure are not covered); continuing because you asked for it explicitly.")
-elseif(NOT WIN32)
-    message(STATUS
-        "emulator-lift: LIFT_AOT_CORE_DLL defaults OFF on this platform (mac .app Frameworks / @rpath + packaging dylib closure unverified) -> two full-LTO exes (today's shape)")
-endif()
-message(STATUS
-    "LIFT_AOT_CORE_DLL: ${LIFT_AOT_CORE_DLL} (ON = one core DLL + thin shells; OFF = two full-LTO exes)")
 
 # ★ 共享 AOT app 库：CLI / GUI **同一份 core**（`runApp` + AOT 运行时装配）。
-#   生成物 `.obj` ⛔ 不进静态库（避免归档 bitcode / EXTERNAL_OBJECT 的边角）⇒ DLL 的 source
-#   直接列它们（`LIFT_AOT_CORE_DLL=ON`），OFF 时仍由两个 exe 各自 target_sources。
+#   生成物 `.obj` ⛔ 不进静态库（避免归档 bitcode / EXTERNAL_OBJECT 的边角）⇒ core DLL 的 source
+#   直接列它们（core DLL 是唯一形状）。
 add_library(emulator-lift-app STATIC
     src/aot/aot_app.cpp
     src/aot/aot_host.cpp)
@@ -426,11 +409,7 @@ target_link_libraries(emulator-lift-app PUBLIC emulator-lift-runtime)
 lift_enable_warnings(emulator-lift-app)
 
 add_executable(emulator-lift-aot src/aot/aot_main.cpp)
-if(NOT LIFT_AOT_CORE_DLL)
-    # OFF 档 = 今天：app（含 runtime）静态链进 exe。
-    target_link_libraries(emulator-lift-aot PRIVATE emulator-lift-app)
-endif()
-# ON 档的链接边在下面的 AOT core DLL 块里加（`PRIVATE emulator-lift-aot-core`；⛔ 不再链 app）。
+# 链接边在下面的 AOT core DLL 块里加（`PRIVATE emulator-lift-aot-core`；⛔ 不链 app）。
 if(MSVC)
     # clang-cl 也走这一支（MSVC=TRUE）：`/MAP` 交给 lld-link。
     target_link_options(emulator-lift-aot PRIVATE "/MAP:${CMAKE_CURRENT_BINARY_DIR}/emulator-lift-aot.map")
@@ -1016,11 +995,7 @@ if(LIFT_AOT_IR_CLANG AND EXISTS "${LIFT_AOT_AGE_EXE}" AND EXISTS "${LIFT_AOT_CLO
         src/aot/aot_winmm.cpp
         src/aot/call_diag.cpp
         src/aot/memcpy_diag.cpp)
-    # 生成物 `.obj` 的落点：ON ⇒ **只在** core DLL（见下面的 AOT core DLL 块；两个壳一份都不带）；
-    #   OFF ⇒ 今天的两 exe 形状（CLI / GUI 各一份链接输入；ninja 只编一次）。
-    if(NOT LIFT_AOT_CORE_DLL)
-        target_sources(emulator-lift-aot PRIVATE ${LIFT_AOT_OBJS})
-    endif()
+    # 生成物 `.obj` 的落点：**只在** core DLL（见下面的 AOT core DLL 块；两个壳一份都不带）。
     # ★ `aot_dispatch.cpp` `#include "lift_table.inc"` / `lift_pin.h`（生成物）⇒ app 库的**所有**对象
     #   都必须等"生成物"这一步完成，否则并行构建可能在生成之前就编译它（clean build 才显形的那种红）。
     #   ⚠ 不能再用逐文件的 `OBJECT_DEPENDS`：`aot_dispatch.cpp` 现在属于静态库，CMake 会给
@@ -1088,69 +1063,67 @@ endif()
 #   ★ 资源 / 图标：两个 exe 各自的 `.rc`（`lift_apply_win_resources`）**原样保留**；DLL 不挂 RC
 #     （⛔ 不改单 PE，CLI 的 VERSIONINFO 与 GUI 的图标都留在各自的壳上）。
 # =====================================================================================
-if(LIFT_AOT_CORE_DLL)
-    if(LIFT_AOT_OBJS)
-        add_library(emulator-lift-aot-core SHARED ${LIFT_AOT_OBJS})
-    else()
-        # 替身（缺 clang / 执行源 / closure.txt）：仍产出 DLL，运行期由 `runApp` 响亮报告
-        # "没有生成物"并 exit 1（与今天 stub 分支的处置同一套；⛔ 不静默跑成空壳）。
-        file(WRITE "${LIFT_AOT_DIR}/lift_aot_stub.cpp"
-             "// generated stub: no AOT IR in this tree (see CMakeLists.txt stub branch)\n")
-        add_library(emulator-lift-aot-core SHARED "${LIFT_AOT_DIR}/lift_aot_stub.cpp")
-    endif()
-    # ★ 只有 EXTERNAL_OBJECT / 无 C++ TU 的 SHARED 库：链接语言必须显式给（否则 CMake 判不出）。
-    set_target_properties(emulator-lift-aot-core PROPERTIES LINKER_LANGUAGE CXX)
-    target_link_libraries(emulator-lift-aot-core PRIVATE
-        # ★ WHOLE_ARCHIVE 不是"多拉点代码"，是**导出面的必要条件**：`runApp` 的定义在
-        #   `emulator-lift-app`（STATIC）的成员 `aot_app.cpp.obj` 里，而
-        #   `__declspec(dllexport)` 落成该对象里的 `.drectve /EXPORT:` 指令；静态库成员只有在
-        #   **被符号引用**时才会被链接器拉进来、才轮得到处理它的 `.drectve` ⇒ 普通静态链接下
-        #   DLL 的 export table 是空的（实测：`emulator-lift-aot-core.dll` 870,400 B /
-        #   `.text` 613,318 B / `lift_cc_*` 0 个；壳报 `undefined symbol runApp`）。
-        #   WHOLE_ARCHIVE 把 app 的成员全部当输入对象 ⇒ 导出指令被处理。
-        #   ⚠ 这些成员本来就是 runApp 的全部依赖（`aot_host` / `aot_dispatch` / `aot_run` / …），
-        #     不会多出第二份语义；`/opt:ref` 仍会丢掉未被引用的段。
-        "$<LINK_LIBRARY:WHOLE_ARCHIVE,emulator-lift-app>"
-        emulator-lift-runtime)
-    # 定义处 dllexport；消费者（两个壳）经 INTERFACE 自动拿 dllimport。
-    # ⚠ `runApp` 的**定义**在 `src/aot/aot_app.cpp` ⇒ 那个 TU 属于 `emulator-lift-app`（STATIC）。
-    #   `__declspec(dllexport)` 是编译期属性：**编 aot_app.cpp 的那个 target** 必须看到
-    #   `LIFT_CORE_EXPORTS`（DLL target 自己没有 TU，给它加定义不起作用）。app 在这个形状里
-    #   **只**被 DLL 链接（壳不再链它）⇒ 不会把 dllexport 带进别的模块；OFF 档一行都不加。
-    target_compile_definitions(emulator-lift-app PRIVATE LIFT_CORE_EXPORTS)
-    target_compile_definitions(emulator-lift-aot-core INTERFACE LIFT_CORE_IMPORT)
-    # 壳的源码要 include `aot/aot_app.h` / `ui/config_ui.h`（都在 `src/` 下）。DLL 建立之前，
-    # 这个 include dir 是从 `emulator-lift-app`（PUBLIC runtime ⇒ PUBLIC src）来的；ON 档壳不再
-    # 链 app ⇒ 由 DLL 的 PUBLIC 头目录提供（与 `emulator-lift-core` / runtime 同一口径）。
-    target_include_directories(emulator-lift-aot-core INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-    if(MSVC)
-        # clang-cl 也走这一支：`/MAP` / `/STACK` 交给 lld-link。/debug 沿用 RelWithDebInfo
-        # （PDB 与 MAP 都落在 preset 的 binaryDir = `out/`）。
-        target_link_options(emulator-lift-aot-core PRIVATE
-            "/MAP:${CMAKE_CURRENT_BINARY_DIR}/emulator-lift-aot-core.map"
-            # ★ 与薄 exe 同一条理由（S7/D53）：lifted 代码在**调用线程**的栈上跑，32 MB 只是
-            #   地址预留（按需提交）。线程栈来自主 exe 的 PE 头 ⇒ 壳的 `/STACK` 不能删；
-            #   这里保留同一档是为了 DLL 自身入口 / 将来宿主嵌入时口径一致（⛔ 不是语义改动）。
-            "/STACK:33554432")
-    elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
-        # 驱动语法差异与两个壳同口径（Apple ld64 只认小写 `-map`）。
-        if(APPLE)
-            target_link_options(emulator-lift-aot-core PRIVATE
-                "-Wl,-map,${CMAKE_CURRENT_BINARY_DIR}/emulator-lift-aot-core.map")
-        else()
-            target_link_options(emulator-lift-aot-core PRIVATE
-                "-Wl,-Map,${CMAKE_CURRENT_BINARY_DIR}/emulator-lift-aot-core.map")
-        endif()
-    endif()
-    # 薄壳：只导入 `runApp`（import lib 由 CMake 生成）。⛔ 不再链 `emulator-lift-app`
-    # （否则 app + runtime 又被静态链进 exe = 两份代码 / 两份状态）。
-    target_link_libraries(emulator-lift-aot PRIVATE emulator-lift-aot-core)
-    # ★ vcpkg 的 applocal：`SHARED` target 由 toolchain（`add_library` 包装）自动加 POST_BUILD
-    #   `vcpkg z-applocal --target-binary=$<TARGET_FILE:...>`，与两个 exe 同一份写法 ⇒ DLL 的
-    #   vcpkg 依赖（SDL3 / freetype / Zydis / …）也落在 DLL 旁边（否则薄壳首次启动
-    #   `0xC0000135`）。⛔ 不另写第二条 z-applocal（会跑两遍）；核对方式：
-    #   `ninja -t commands emulator-lift-aot-core` 里必须有那一行（实测见 impl-report）。
+if(LIFT_AOT_OBJS)
+    add_library(emulator-lift-aot-core SHARED ${LIFT_AOT_OBJS})
+else()
+    # 替身（缺 clang / 执行源 / closure.txt）：仍产出 DLL，运行期由 `runApp` 响亮报告
+    # "没有生成物"并 exit 1（与今天 stub 分支的处置同一套；⛔ 不静默跑成空壳）。
+    file(WRITE "${LIFT_AOT_DIR}/lift_aot_stub.cpp"
+         "// generated stub: no AOT IR in this tree (see CMakeLists.txt stub branch)\n")
+    add_library(emulator-lift-aot-core SHARED "${LIFT_AOT_DIR}/lift_aot_stub.cpp")
 endif()
+# ★ 只有 EXTERNAL_OBJECT / 无 C++ TU 的 SHARED 库：链接语言必须显式给（否则 CMake 判不出）。
+set_target_properties(emulator-lift-aot-core PROPERTIES LINKER_LANGUAGE CXX)
+target_link_libraries(emulator-lift-aot-core PRIVATE
+    # ★ WHOLE_ARCHIVE 不是"多拉点代码"，是**导出面的必要条件**：`runApp` 的定义在
+    #   `emulator-lift-app`（STATIC）的成员 `aot_app.cpp.obj` 里，而
+    #   `__declspec(dllexport)` 落成该对象里的 `.drectve /EXPORT:` 指令；静态库成员只有在
+    #   **被符号引用**时才会被链接器拉进来、才轮得到处理它的 `.drectve` ⇒ 普通静态链接下
+    #   DLL 的 export table 是空的（实测：`emulator-lift-aot-core.dll` 870,400 B /
+    #   `.text` 613,318 B / `lift_cc_*` 0 个；壳报 `undefined symbol runApp`）。
+    #   WHOLE_ARCHIVE 把 app 的成员全部当输入对象 ⇒ 导出指令被处理。
+    #   ⚠ 这些成员本来就是 runApp 的全部依赖（`aot_host` / `aot_dispatch` / `aot_run` / …），
+    #     不会多出第二份语义；`/opt:ref` 仍会丢掉未被引用的段。
+    "$<LINK_LIBRARY:WHOLE_ARCHIVE,emulator-lift-app>"
+    emulator-lift-runtime)
+# 定义处 dllexport；消费者（两个壳）经 INTERFACE 自动拿 dllimport。
+# ⚠ `runApp` 的**定义**在 `src/aot/aot_app.cpp` ⇒ 那个 TU 属于 `emulator-lift-app`（STATIC）。
+#   `__declspec(dllexport)` 是编译期属性：**编 aot_app.cpp 的那个 target** 必须看到
+#   `LIFT_CORE_EXPORTS`（DLL target 自己没有 TU，给它加定义不起作用）。app 在这个形状里
+#   **只**被 DLL 链接（壳不再链它）⇒ 不会把 dllexport 带进别的模块。
+target_compile_definitions(emulator-lift-app PRIVATE LIFT_CORE_EXPORTS)
+target_compile_definitions(emulator-lift-aot-core INTERFACE LIFT_CORE_IMPORT)
+# 壳的源码要 include `aot/aot_app.h` / `ui/config_ui.h`（都在 `src/` 下）。DLL 建立之前，
+# 这个 include dir 是从 `emulator-lift-app`（PUBLIC runtime ⇒ PUBLIC src）来的；壳不再
+# 链 app ⇒ 由 DLL 的 PUBLIC 头目录提供（与 `emulator-lift-core` / runtime 同一口径）。
+target_include_directories(emulator-lift-aot-core INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(MSVC)
+    # clang-cl 也走这一支：`/MAP` / `/STACK` 交给 lld-link。/debug 沿用 RelWithDebInfo
+    # （PDB 与 MAP 都落在 preset 的 binaryDir = `out/`）。
+    target_link_options(emulator-lift-aot-core PRIVATE
+        "/MAP:${CMAKE_CURRENT_BINARY_DIR}/emulator-lift-aot-core.map"
+        # ★ 与薄 exe 同一条理由（S7/D53）：lifted 代码在**调用线程**的栈上跑，32 MB 只是
+        #   地址预留（按需提交）。线程栈来自主 exe 的 PE 头 ⇒ 壳的 `/STACK` 不能删；
+        #   这里保留同一档是为了 DLL 自身入口 / 将来宿主嵌入时口径一致（⛔ 不是语义改动）。
+        "/STACK:33554432")
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    # 驱动语法差异与两个壳同口径（Apple ld64 只认小写 `-map`）。
+    if(APPLE)
+        target_link_options(emulator-lift-aot-core PRIVATE
+            "-Wl,-map,${CMAKE_CURRENT_BINARY_DIR}/emulator-lift-aot-core.map")
+    else()
+        target_link_options(emulator-lift-aot-core PRIVATE
+            "-Wl,-Map,${CMAKE_CURRENT_BINARY_DIR}/emulator-lift-aot-core.map")
+    endif()
+endif()
+# 薄壳：只导入 `runApp`（import lib 由 CMake 生成）。⛔ 不再链 `emulator-lift-app`
+# （否则 app + runtime 又被静态链进 exe = 两份代码 / 两份状态）。
+target_link_libraries(emulator-lift-aot PRIVATE emulator-lift-aot-core)
+# ★ vcpkg 的 applocal：`SHARED` target 由 toolchain（`add_library` 包装）自动加 POST_BUILD
+#   `vcpkg z-applocal --target-binary=$<TARGET_FILE:...>`，与两个 exe 同一份写法 ⇒ DLL 的
+#   vcpkg 依赖（SDL3 / freetype / Zydis / …）也落在 DLL 旁边（否则薄壳首次启动
+#   `0xC0000135`）。⛔ 不另写第二条 z-applocal（会跑两遍）；核对方式：
+#   `ninja -t commands emulator-lift-aot-core` 里必须有那一行（实测见 impl-report）。
 
 
 # =====================================================================================
@@ -1202,15 +1175,9 @@ if(LIFT_AOT_LTO)
         # 运行库里出现 bitcode ⇒ 每个链它的 target 的链接行都要 `-flto`。
         target_link_options(emulator-lift-runtime INTERFACE -flto)
     endif()
-    # ★ `-flto` 只能出现在**有 IR 的那一侧**：
-    #   · ON（`LIFT_AOT_CORE_DLL`）⇒ core DLL 带它（8 份 part + `lift_abi.cpp` 都在里面）；
-    #   · OFF ⇒ 今天的两 exe 形状（CLI 与 GUI 各自的链接行都带）。
-    #   ⛔ 不要两边都加：壳里没有 IR，带上就是又回到"同一批 IR 各 LTO 一遍"。
-    if(LIFT_AOT_CORE_DLL)
-        target_link_options(emulator-lift-aot-core PRIVATE -flto)
-    else()
-        target_link_options(emulator-lift-aot PRIVATE -flto)
-    endif()
+    # ★ `-flto` 只能出现在**有 IR 的那一侧**：core DLL 带它（8 份 part + `lift_abi.cpp` 都在里面）；
+    #   壳里没有 IR，⛔ 不许带（带上就是又回到"同一批 IR 各 LTO 一遍"；下面 configure 期硬闸断言）。
+    target_link_options(emulator-lift-aot-core PRIVATE -flto)
     message(STATUS
         "LIFT_AOT_LTO: ON (ABI=${LIFT_AOT_LTO_ABI} RUNTIME=${LIFT_AOT_LTO_RUNTIME}; shape=${LIFT_AOT_SHAPE})")
 endif()
@@ -1442,26 +1409,18 @@ lift_enable_warnings(emulator-lift-app-config)
 # =====================================================================================
 # GUI target = **发行入口**（配置界面 + `require_game_dir`）
 # ★ 必须定义在 `if(LIFT_BUILD_TESTS)` **之前**（那个块把产物目录改成 `out/tests/`）。
-# ★ `LIFT_AOT_CORE_DLL=ON` ⇒ 壳只导入 `runApp`（⛔ 不链 app / runtime）；`config_ui.cpp` 仍编进壳
-#   （改 UI 不重跑 LTO）。OFF ⇒ 今天：生成物 `.obj` 作为本 exe 自己的 source + 全量 LTO。
+# ★ core DLL 是唯一形状 ⇒ 壳只导入 `runApp`（⛔ 不链 app / runtime）；`config_ui.cpp` 仍编进壳
+#   （改 UI 不重跑 LTO）。
 # ★ ⛔ 不加 `WIN32` 位：控制台子系统是 stderr / `--help` 可见的前提（图标由 RC 提供）。
 # ★ mac 上 SDL 是静态库 ⇒ GUI 不引入新 dylib（判据：`otool -L out/emulator-lift-gui`）。
 # =====================================================================================
-if(LIFT_AOT_CORE_DLL)
-    add_executable(emulator-lift-gui
-        src/aot/gui_main.cpp
-        src/ui/config_ui.cpp)
-    # 只导入 `runApp`。★ SDL 显式给壳：`config_ui.cpp` 直接用 SDL 原生对话框，而 DLL 的
-    # `SDL3::SDL3` 是 PRIVATE（不会把 include dir 传给壳）。
-    target_link_libraries(emulator-lift-gui PRIVATE
-        emulator-lift-aot-core emulator-lift-app-config SDL3::SDL3)
-else()
-    add_executable(emulator-lift-gui
-        src/aot/gui_main.cpp
-        src/ui/config_ui.cpp
-        ${LIFT_AOT_OBJS})
-    target_link_libraries(emulator-lift-gui PRIVATE emulator-lift-app emulator-lift-app-config)
-endif()
+add_executable(emulator-lift-gui
+    src/aot/gui_main.cpp
+    src/ui/config_ui.cpp)
+# 只导入 `runApp`。★ SDL 显式给壳：`config_ui.cpp` 直接用 SDL 原生对话框，而 DLL 的
+# `SDL3::SDL3` 是 PRIVATE（不会把 include dir 传给壳）。
+target_link_libraries(emulator-lift-gui PRIVATE
+    emulator-lift-aot-core emulator-lift-app-config SDL3::SDL3)
 if(MSVC)
     # 与 CLI 同一组（`/MAP` 名不同；clang-cl 也走这一支）。
     target_link_options(emulator-lift-gui PRIVATE
@@ -1474,11 +1433,6 @@ elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
         target_link_options(emulator-lift-gui PRIVATE "-Wl,-Map,${CMAKE_CURRENT_BINARY_DIR}/emulator-lift-gui.map")
     endif()
 endif()
-# ★ `-flto` 只在 OFF 档的 GUI 链接行上（那时 8 份 `.obj` 在本 exe 里；ON 档它们在 DLL 里，
-#   壳带 `-flto` 就是又回到重复 LTO —— 下面 configure 期硬闸会断言它不在）。
-if(LIFT_AOT_LTO AND NOT LIFT_AOT_CORE_DLL)
-    target_link_options(emulator-lift-gui PRIVATE -flto)
-endif()
 lift_enable_warnings(emulator-lift-gui)
 if(WIN32)
     # 玩家看到的图标属于 GUI（发行入口）⇒ 用 GUI 自己那份 RC（`AGE-CN.exe`）。
@@ -1490,13 +1444,13 @@ endif()
 #
 #   **搬移**而不是删除既有口径：IR 编译 flags 的硬闸（必须恰好 `-c -O2` / `-c -O2 -flto`；
 #   拒 `-O0/-O1/-Os/-Oz/-flto=thin/llc`）仍在生成块里，一条都没放宽；这里补的是**新形状的
-#   链接面**，两档都断言，⛔ 不留"只在开发机上对"的形状。
+#   链接面**，⛔ 不留"只在开发机上对"的形状。★ 2026-12-04 起只有 core DLL 这一种形状
+#   （非 DLL 的 OFF 分支已删除）⇒ 只断言这一种。
 #
-#   ① ON：`emulator-lift-aot-core` 必须是 SHARED、链 app + runtime、链接行带 `-flto`（LTO 档）；
+#   ① `emulator-lift-aot-core` 必须是 SHARED、链 app + runtime、链接行带 `-flto`（LTO 档）；
 #      8 份 part obj **只**在它里面，两个壳的 source 里一份都没有；两个壳**不链** `-flto`
 #      （含 INTERFACE 传递 —— 壳里没有 IR，带上就是又回到"同一批 IR 各 LTO 一遍"）。
-#   ② OFF：完全回到今天 —— 两个 exe 各自带 8 份 part obj，LTO 档各带 `-flto`。
-#   ③ 两档：`emulator-lift-app` 仍是 STATIC（§12.8 的测试面 / app-config 都按这个形状链）。
+#   ② `emulator-lift-app` 仍是 STATIC（§12.8 的测试面 / app-config 都按这个形状链）。
 # =====================================================================================
 # `out_var` ← `target` 的**有效**链接选项里有没有 `-flto`。
 #   ★ 判据是"消费者真的会继承到什么"：自己的 `LINK_OPTIONS` / `INTERFACE_LINK_OPTIONS` +
@@ -1562,92 +1516,65 @@ if(NOT _lift_app_kind STREQUAL "STATIC_LIBRARY")
 endif()
 list(LENGTH LIFT_AOT_OBJS _lift_obj_count)
 
-if(LIFT_AOT_CORE_DLL)
-    get_target_property(_lift_core_kind emulator-lift-aot-core TYPE)
-    if(NOT _lift_core_kind STREQUAL "SHARED_LIBRARY")
-        message(FATAL_ERROR "AOT shape: emulator-lift-aot-core must be SHARED; actual=${_lift_core_kind}")
+get_target_property(_lift_core_kind emulator-lift-aot-core TYPE)
+if(NOT _lift_core_kind STREQUAL "SHARED_LIBRARY")
+    message(FATAL_ERROR "AOT shape: emulator-lift-aot-core must be SHARED; actual=${_lift_core_kind}")
+endif()
+get_target_property(_lift_core_libs emulator-lift-aot-core LINK_LIBRARIES)
+foreach(_need IN ITEMS emulator-lift-app emulator-lift-runtime)
+    # app 是 `$<LINK_LIBRARY:WHOLE_ARCHIVE,emulator-lift-app>` 形式 ⇒ 用子串判（不是 list 成员）。
+    string(FIND "${_lift_core_libs}" "${_need}" _need_at)
+    if(_need_at EQUAL -1)
+        message(FATAL_ERROR
+            "AOT shape: emulator-lift-aot-core must link ${_need} (one LTO covers IR + app + runtime);"
+            " actual LINK_LIBRARIES=`${_lift_core_libs}`")
     endif()
-    get_target_property(_lift_core_libs emulator-lift-aot-core LINK_LIBRARIES)
-    foreach(_need IN ITEMS emulator-lift-app emulator-lift-runtime)
-        # app 是 `$<LINK_LIBRARY:WHOLE_ARCHIVE,emulator-lift-app>` 形式 ⇒ 用子串判（不是 list 成员）。
-        string(FIND "${_lift_core_libs}" "${_need}" _need_at)
-        if(_need_at EQUAL -1)
-            message(FATAL_ERROR
-                "AOT shape: emulator-lift-aot-core must link ${_need} (one LTO covers IR + app + runtime);"
-                " actual LINK_LIBRARIES=`${_lift_core_libs}`")
-        endif()
-    endforeach()
-    if(LIFT_AOT_LTO)
-        get_target_property(_lift_core_link_opts emulator-lift-aot-core LINK_OPTIONS)
-        list(FIND _lift_core_link_opts "-flto" _lift_core_flto_at)
-        if(_lift_core_flto_at EQUAL -1)
-            message(FATAL_ERROR
-                "LIFT_AOT_CORE_DLL=ON with LIFT_AOT_LTO=ON: the AOT core DLL link line must carry `-flto`"
-                " (the 8 part objs + lift_abi.cpp are bitcode); actual LINK_OPTIONS=`${_lift_core_link_opts}`")
-        endif()
-        foreach(_shell IN ITEMS emulator-lift-aot emulator-lift-gui)
-            _lift_target_link_has_flto(_lift_shell_flto "${_shell}")
-            if(_lift_shell_flto)
-                message(FATAL_ERROR
-                    "LIFT_AOT_CORE_DLL=ON: thin shell ${_shell} must NOT link with `-flto`"
-                    " (there is no IR in the shell; `-flto` there = the same AOT batch LTO'd twice)")
-            endif()
-        endforeach()
+endforeach()
+if(LIFT_AOT_LTO)
+    get_target_property(_lift_core_link_opts emulator-lift-aot-core LINK_OPTIONS)
+    list(FIND _lift_core_link_opts "-flto" _lift_core_flto_at)
+    if(_lift_core_flto_at EQUAL -1)
+        message(FATAL_ERROR
+            "AOT shape: with LIFT_AOT_LTO=ON, the AOT core DLL link line must carry `-flto`"
+            " (the 8 part objs + lift_abi.cpp are bitcode); actual LINK_OPTIONS=`${_lift_core_link_opts}`")
     endif()
     foreach(_shell IN ITEMS emulator-lift-aot emulator-lift-gui)
-        get_target_property(_lift_shell_libs "${_shell}" LINK_LIBRARIES)
-        list(FIND _lift_shell_libs "emulator-lift-app" _lift_app_at)
-        if(NOT _lift_app_at EQUAL -1)
+        _lift_target_link_has_flto(_lift_shell_flto "${_shell}")
+        if(_lift_shell_flto)
             message(FATAL_ERROR
-                "AOT shape: thin shell ${_shell} must not link emulator-lift-app (that would statically"
-                " put a second copy of app/runtime next to the DLL); actual LINK_LIBRARIES=`${_lift_shell_libs}`")
+                "AOT shape: thin shell ${_shell} must NOT link with `-flto`"
+                " (there is no IR in the shell; `-flto` there = the same AOT batch LTO'd twice)")
         endif()
     endforeach()
-    # 8 份 part obj：只在 DLL；两个壳一份都不许有。
-    get_target_property(_lift_core_srcs emulator-lift-aot-core SOURCES)
-    get_target_property(_lift_aot_srcs emulator-lift-aot SOURCES)
-    get_target_property(_lift_gui_srcs emulator-lift-gui SOURCES)
-    foreach(_obj IN LISTS LIFT_AOT_OBJS)
-        list(FIND _lift_core_srcs "${_obj}" _in_core)
-        list(FIND _lift_aot_srcs "${_obj}" _in_aot)
-        list(FIND _lift_gui_srcs "${_obj}" _in_gui)
-        if(_in_core EQUAL -1)
-            message(FATAL_ERROR
-                "AOT shape: generated part obj `${_obj}` is not a source of emulator-lift-aot-core")
-        endif()
-        if(NOT _in_aot EQUAL -1 OR NOT _in_gui EQUAL -1)
-            message(FATAL_ERROR
-                "AOT shape: generated part obj `${_obj}` must not be a source of the thin shells")
-        endif()
-    endforeach()
-    message(STATUS
-        "AOT shape: IR (${_lift_obj_count} part objs) + app + runtime -> emulator-lift-aot-core.dll; thin shells import runApp only")
-else()
-    if(LIFT_AOT_LTO)
-        foreach(_exe IN ITEMS emulator-lift-aot emulator-lift-gui)
-            get_target_property(_lift_exe_opts "${_exe}" LINK_OPTIONS)
-            list(FIND _lift_exe_opts "-flto" _lift_exe_flto_at)
-            if(_lift_exe_flto_at EQUAL -1)
-                message(FATAL_ERROR
-                    "LIFT_AOT_CORE_DLL=OFF with LIFT_AOT_LTO=ON: ${_exe}.exe must link with `-flto`"
-                    " (today's shape: each exe carries the 8 bitcode part objs); actual LINK_OPTIONS=`${_lift_exe_opts}`")
-            endif()
-        endforeach()
-    endif()
-    get_target_property(_lift_aot_srcs emulator-lift-aot SOURCES)
-    get_target_property(_lift_gui_srcs emulator-lift-gui SOURCES)
-    foreach(_obj IN LISTS LIFT_AOT_OBJS)
-        list(FIND _lift_aot_srcs "${_obj}" _in_aot)
-        list(FIND _lift_gui_srcs "${_obj}" _in_gui)
-        if(_in_aot EQUAL -1 OR _in_gui EQUAL -1)
-            message(FATAL_ERROR
-                "LIFT_AOT_CORE_DLL=OFF: today's shape puts every generated part obj in BOTH exes;"
-                " `${_obj}` is missing from one of them")
-        endif()
-    endforeach()
-    message(STATUS
-        "AOT shape: two full-LTO exes (LIFT_AOT_CORE_DLL=OFF = today's shape; ${_lift_obj_count} part objs each)")
 endif()
+foreach(_shell IN ITEMS emulator-lift-aot emulator-lift-gui)
+    get_target_property(_lift_shell_libs "${_shell}" LINK_LIBRARIES)
+    list(FIND _lift_shell_libs "emulator-lift-app" _lift_app_at)
+    if(NOT _lift_app_at EQUAL -1)
+        message(FATAL_ERROR
+            "AOT shape: thin shell ${_shell} must not link emulator-lift-app (that would statically"
+            " put a second copy of app/runtime next to the DLL); actual LINK_LIBRARIES=`${_lift_shell_libs}`")
+    endif()
+endforeach()
+# 8 份 part obj：只在 DLL；两个壳一份都不许有。
+get_target_property(_lift_core_srcs emulator-lift-aot-core SOURCES)
+get_target_property(_lift_aot_srcs emulator-lift-aot SOURCES)
+get_target_property(_lift_gui_srcs emulator-lift-gui SOURCES)
+foreach(_obj IN LISTS LIFT_AOT_OBJS)
+    list(FIND _lift_core_srcs "${_obj}" _in_core)
+    list(FIND _lift_aot_srcs "${_obj}" _in_aot)
+    list(FIND _lift_gui_srcs "${_obj}" _in_gui)
+    if(_in_core EQUAL -1)
+        message(FATAL_ERROR
+            "AOT shape: generated part obj `${_obj}` is not a source of emulator-lift-aot-core")
+    endif()
+    if(NOT _in_aot EQUAL -1 OR NOT _in_gui EQUAL -1)
+        message(FATAL_ERROR
+            "AOT shape: generated part obj `${_obj}` must not be a source of the thin shells")
+    endif()
+endforeach()
+message(STATUS
+    "AOT shape: IR (${_lift_obj_count} part objs) + app + runtime -> emulator-lift-aot-core.dll; thin shells import runApp only")
 
 enable_testing()
 
@@ -1813,15 +1740,13 @@ target_link_libraries(lift-bundle-manifest-cli PRIVATE emulator-lift-runtime lif
 add_dependencies(lift-bundle-manifest-cli emulator-lift-aot)
 add_test(NAME bundle-manifest-exit2 COMMAND lift-bundle-manifest-cli $<TARGET_FILE:emulator-lift-aot>)
 set_tests_properties(bundle-manifest-exit2 PROPERTIES SKIP_RETURN_CODE 77)
-if(LIFT_AOT_CORE_DLL)
-    # ★ A2 的形状代价（不是把用例改弱）：本用例把产品 exe **单独**复制到 temp dist 再起
-    #   （判据面必须如此：distRoot = temp），而薄壳的 `emulator-lift-aot-core.dll` 不在 temp 里
-    #   ⇒ 子进程 `0xC0000135`（实测）。把产品目录加进该用例的 PATH：DLL 与它的 vcpkg 依赖都在
-    #   `out/`（两个 exe 的 z-applocal 落点）。⛔ 不改用例、不动任何断言 / 期望退出码。
-    #   （`gui-config-preflight` 不需要这条：它自己会把 `out/` 的同级 `.dll` 全复制进 temp。）
-    set_tests_properties(bundle-manifest-exit2 PROPERTIES
-        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${CMAKE_CURRENT_BINARY_DIR}")
-endif()
+# ★ A2 的形状代价（不是把用例改弱）：本用例把产品 exe **单独**复制到 temp dist 再起
+#   （判据面必须如此：distRoot = temp），而薄壳的 `emulator-lift-aot-core.dll` 不在 temp 里
+#   ⇒ 子进程 `0xC0000135`（实测）。把产品目录加进该用例的 PATH：DLL 与它的 vcpkg 依赖都在
+#   `out/`（两个 exe 的 z-applocal 落点）。⛔ 不改用例、不动任何断言 / 期望退出码。
+#   （`gui-config-preflight` 不需要这条：它自己会把 `out/` 的同级 `.dll` 全复制进 temp。）
+set_tests_properties(bundle-manifest-exit2 PROPERTIES
+    ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${CMAKE_CURRENT_BINARY_DIR}")
 
 # ---- pure：**GUI target 的非交互预检**（`--no-ui`；配置 / game_dir / 字体 / 未知参数）----
 # 判据见 tests/gui_config.cpp 的头注释：① 坏 schema ⇒ exit 2 点名 schema；② 缺 game_dir ⇒

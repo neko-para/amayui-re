@@ -106,8 +106,9 @@ struct AppOptions {
 };
 
 // 进程入口：`main()` 只做 `return lift::aot::runApp(argc, argv);` 或（GUI）带 options。
-// ★ `LIFT_AOT_CORE_DLL=ON`（WIN32 默认）时它由 `emulator-lift-aot-core.dll` 定义 / 导出，
-//   两个壳只**导入**这一个符号；`OFF` 时它仍在 `emulator-lift-app`（STATIC）里，形状与今天相同。
+// ★ core DLL 是**唯一形状**（2026-12-04 裁决）：它由 `emulator-lift-aot-core`
+//   （SHARED，产物 `emulator-lift-aot-core.dll` / `.dylib` / `.so`）定义 / 导出，两个壳只**导入**
+//   这一个符号；⛔ 没有"链进 exe 的 OFF 形状"了（`LIFT_AOT_CORE_DLL` 选项已删除）。
 LIFT_CORE_API int runApp(int argc, char** argv, const AppOptions& options = {});
 
 }  // namespace lift::aot

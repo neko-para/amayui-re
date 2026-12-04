@@ -21,6 +21,10 @@ A2 形状（`LIFT_AOT_CORE_DLL=ON`：AOT IR + app + runtime 收进 `emulator-lif
 
 ## 2026-12-04 追加：mac 开发树 ON 可用（打包仍未做）
 
+> ★ 2026-12-04 后续裁决：`LIFT_AOT_CORE_DLL` 这个 option **已删除** ⇒ core DLL 是**唯一形状**。
+> 下面"重配必须显式带 ON""回退开关 OFF 仍可用"两句是当时状态，现已失效（configure 直接跑、
+> 两种形状的写法都不再有）；本单剩下的 mac 打包判据不变。
+
 - 实测（macOS arm64 · Ninja · RelWithDebInfo · clang）：`cmake --preset macos-arm64 -DLIFT_AOT_CORE_DLL=ON`
   ⇒ configure 只打 CMakeLists:406 的"平台未验证"warning；构建出 `libemulator-lift-aot-core.dylib`（22.4 MB）+
   薄壳 `emulator-lift-aot`（35 KB）/ `emulator-lift-gui`（266 KB）。
