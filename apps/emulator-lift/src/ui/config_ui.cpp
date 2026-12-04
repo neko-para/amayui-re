@@ -1,17 +1,15 @@
-// emulator-lift · GUI 配置界面（v1 = SDL 原生对话框；不引第三方 GUI、不建自绘窗口）
+// emulator-lift · GUI 配置界面（v2：一个 Dear ImGui 窗口 + 启动 / 设置两个 tab）
 //
 // ★ 流程（全部在 `runApp` 的 guest init 之前）：
-//   ① 载入/严格校验 `<distRoot>/amayui.json`（或 `--config <path>`）；坏 ⇒ 弹一次 message box + exit 2。
-//   ② appdata 缺省：`<distRoot>/AppData`（缺目录就建；建不了 ⇒ exit 2）。custom 路径不可用 ⇒ 回落。
-//   ③ game_dir 缺失/无效 ⇒ message box + `SDL_ShowOpenFolderDialog`（校验含 AGE.EXE；取消/仍无效 ⇒ exit 2）。
-//   ④ 每次启动显示摘要框（游戏目录 / AppData / 插件计数 / [开始游戏] [设置…] [退出]）；
-//      `设置…` 的二级菜单 = [修改游戏目录] [插件管理] [返回]，插件管理逐项串行问答
-//      （C2：只列清单 / 用户目录 + 启停，不做逐项设置表单）。
-//   ⑤ 值变化或首次 ⇒ 原子写回 `amayui.json`；插件每次切换**立即**写（成功才前进内存态）。
-//      只读介质上"未改"⇒ 跳过写；插件写失败 ⇒ 错误框 + 保持旧状态 + 继续（不 exit）。
-//   `--no-ui`：跳过 ②③④⑤ 的界面部分，只做 appdata 缺省 + 校验，错误只打 stderr。
-// ★ `ensureProcessDpiAware()` 由 `gui_main` 在任何 SDL 调用之前调；本文件只额外启 EVENTS 子系统
-//   来驱动原生对话框的回调（⛔ 不 `SDL_Init(VIDEO)`、⛔ 不建窗口）。
+//   ① 载入/严格校验 `<distRoot>/amayui.json`（或 `--config <path>`）；坏 ⇒ 错误窗口 + exit 2。
+//   ② appdata 缺省：`<distRoot>/AppData`（缺目录就建；建不了 ⇒ 错误窗口 + exit 2）。custom 路径不可用 ⇒ 回落。
+//   ③ game_dir 缺失/无效 ⇒ **同一个窗口**里给「选择目录…」（系统目录选择器）；取消不退出窗口。
+//   ④ 单一窗口：「启动」tab = 游戏目录 / AppData / 插件计数 + [开始游戏] [退出]；
+//      「设置」tab = 目录（显示 + 修改…）/ AppData（只读）/ 插件列表（随包·用户 + 启用复选框）。
+//      插件每次切换**立即**原子写 `amayui.json`（成功才前进内存态；失败只在窗口内报错，不退出）。
+//   ⑤ 关闭窗口 = 取消启动（exit 2，与旧语义一致）；「开始游戏」= 写回配置并继续启动。
+//   `--no-ui`：跳过 ③④⑤ 的界面部分，只做 appdata 缺省 + 校验，错误只打 stderr（逐字节同旧行为）。
+// ★ 窗口由 `ui/config_window.cpp` 建 / 销毁，返回时一定已关闭 ⇒ 在 `SdlWindow` / `AotHost` 之前。
 #include "ui/config_ui.h"
 
 #include <atomic>
@@ -22,15 +20,26 @@
 #include <mutex>
 #include <string>
 #include <system_error>
+#include <vector>
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_dialog.h>
-#include <SDL3/SDL_messagebox.h>
 
 #include "aot/app_paths.h"
 #include "aot/app_plugin.h"
 
 namespace lift::aot {
+
+// 异步目录选择器的共享状态：SDL3 的 dialog 回调可能在**另一个线程**调用 ⇒ 完成 / 错误用
+// `std::atomic`，路径用 `std::mutex`。★ 生命周期：`userdata` 是一个**堆上的
+// `shared_ptr<GuiFolderPickState>` holder**；回调拿到它、读完 / 写完后释放 holder。
+// 主线程超时返回时 holder 里的引用仍让 state 活着，晚到的回调安全；主线程**从不** delete holder。
+struct GuiFolderPickState {
+    std::atomic<bool> done{false};
+    std::atomic<bool> error{false};
+    std::mutex mutex;
+    std::string path;
+};
 
 namespace {
 
@@ -39,6 +48,22 @@ namespace fs = std::filesystem;
 void printStderr(const std::string& text) {
     std::fprintf(stderr, "%s\n", text.c_str());
     std::fflush(stderr);
+}
+
+void SDLCALL onFolderPicked(void* userdata, const char* const* filelist, int /*filter*/) {
+    // holder 在回调返回时析构；主线程可能已超时返回（state 由 holder 里的 shared_ptr 保活）。
+    const std::unique_ptr<std::shared_ptr<GuiFolderPickState>> holder(
+        static_cast<std::shared_ptr<GuiFolderPickState>*>(userdata));
+    if (!holder || !*holder) return;
+    GuiFolderPickState& state = **holder;
+    if (filelist == nullptr) {
+        state.error.store(true, std::memory_order_release);
+    } else if (filelist[0] != nullptr) {
+        const std::lock_guard<std::mutex> lock(state.mutex);
+        state.path = filelist[0];
+    }
+    // release：路径先写完 / 错误先置位，再让主线程看到 done=true。
+    state.done.store(true, std::memory_order_release);
 }
 
 bool ensureDirectory(const std::string& dir, std::string* why) {
@@ -59,109 +84,108 @@ bool ensureDirectory(const std::string& dir, std::string* why) {
     return true;
 }
 
-// ---- 原生对话框 ----------------------------------------------------------------
-// ★ SDL3 的 dialog 回调可能在**另一个线程**调用（`SDL_dialog.h` 的 contract）⇒ 主线程等待与
-//   回调共享的状态必须有同步：完成 / 错误用 `std::atomic`，路径用 `std::mutex`。
-// ★ 生命周期：`userdata` 是一个**堆上的 `shared_ptr<PickState>` holder**。回调拿到它、读完 / 写完后
-//   释放 holder（`unique_ptr` 析构）——如果主线程已超时返回，holder 里的引用仍让 state 活着，
-//   晚到的回调安全；主线程**从不** delete holder（超时也不销毁 state）。
-struct PickState {
-    std::atomic<bool> done{false};
-    std::atomic<bool> error{false};
-    std::mutex mutex;
-    std::string path;
-};
-
-void SDLCALL onFolderPicked(void* userdata, const char* const* filelist, int /*filter*/) {
-    // holder 在回调返回时析构；主线程可能已走（超时），state 由 holder 里的 shared_ptr 保活。
-    const std::unique_ptr<std::shared_ptr<PickState>> holder(
-        static_cast<std::shared_ptr<PickState>*>(userdata));
-    if (!holder || !*holder) return;
-    PickState& state = **holder;
-    if (filelist == nullptr) {
-        state.error.store(true, std::memory_order_release);
-    } else if (filelist[0] != nullptr) {
-        const std::lock_guard<std::mutex> lock(state.mutex);
-        state.path = filelist[0];
-    }
-    // release：路径先写完 / 错误先置位，再让主线程看到 done=true。
-    state.done.store(true, std::memory_order_release);
-}
-
-// ---- `AppDialog` spec → SDL message box（C2）----------------------------------------------
-// ★ 唯一判据是 `buttonID`：macOS 的 NSAlert 默认把首按钮放最右、Windows 的 TaskDialog 从左往右
-//   ⇒ ⛔ 不按位置 / 下标判语义（两个平台会把"退出"落到"开始游戏"）。
-// ★ SDL 失败 / 返回的 id 对不上任何 spec 按钮（X 关闭 / 平台未定义）⇒ `kDialogDismissed`
-//   （与 `present_sdl.cpp` 的 `showSystemMessageBox` 同一口径；⛔ 不回落"第一个按钮"）。
-int showAppDialog(const AppDialog& dialog) {
-    if (dialog.buttons.empty()) return kDialogDismissed;
-    std::vector<SDL_MessageBoxButtonData> buttons;
-    buttons.reserve(dialog.buttons.size());
-    for (const AppDialogButton& button : dialog.buttons) {
-        SDL_MessageBoxButtonData data{};
-        if (button.return_default) data.flags |= SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT;
-        if (button.escape_default) data.flags |= SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT;
-        data.buttonID = button.id;
-        data.text = button.label.c_str();
-        buttons.push_back(data);
-    }
-    Uint32 flags = SDL_MESSAGEBOX_INFORMATION;
-    switch (dialog.kind) {
-        case AppDialogKind::Warning: flags = SDL_MESSAGEBOX_WARNING; break;
-        case AppDialogKind::Error: flags = SDL_MESSAGEBOX_ERROR; break;
-        case AppDialogKind::Info: break;
-    }
-    SDL_MessageBoxData data{};
-    data.flags = flags;
-    data.window = nullptr;
-    data.title = dialog.title.empty() ? "AmayuiCN" : dialog.title.c_str();
-    data.message = dialog.body.c_str();
-    data.numbuttons = static_cast<int>(buttons.size());
-    data.buttons = buttons.data();
-    data.colorScheme = nullptr;
-    int button_id = -1;
-    if (!SDL_ShowMessageBox(&data, &button_id)) return kDialogDismissed;
-    for (const AppDialogButton& button : dialog.buttons) {
-        if (button.id == button_id) return button.id;
-    }
-    return kDialogDismissed;
-}
-
-// 单按钮 [确定]（错误框；不是消费语义的按钮）。
-AppDialog acknowledgeDialog(AppDialogKind kind, const std::string& body) {
-    AppDialog dialog;
-    dialog.kind = kind;
-    dialog.title = "AmayuiCN";
-    dialog.body = body;
-    dialog.buttons = {AppDialogButton{kDialogPrimary, "确定", true, true}};
-    return dialog;
-}
-
 }  // namespace
 
+GuiConfigHooks::~GuiConfigHooks() = default;
+
 void GuiConfigHooks::report(const AppError& err) const {
-    const std::string text = formatAppError(err);
-    printStderr(text);
-    if (no_ui_) return;  // `--no-ui`：只 stderr，⛔ 不弹窗、不等待输入
-    const SDL_MessageBoxButtonData button{SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 0, "确定"};
-    const SDL_MessageBoxData data{SDL_MESSAGEBOX_ERROR, nullptr, "AmayuiCN", text.c_str(), 1, &button,
-                                  nullptr};
-    int button_id = -1;
-    SDL_ShowMessageBox(&data, &button_id);
+    printStderr(formatAppError(err));
 }
 
-bool GuiConfigHooks::ensureSdlEvents() {
-    if (sdl_events_ready_) return true;
-    if ((SDL_WasInit(SDL_INIT_EVENTS) & SDL_INIT_EVENTS) != 0) {
-        sdl_events_ready_ = true;
-        return true;
+void GuiConfigHooks::showFatalWindow(const std::string& dist_root, const std::string& font_face,
+                                     const std::string& text) const {
+    ConfigWindowInput in;
+    in.dist_root = dist_root;
+    in.font_face = font_face;
+    in.fatal_error = text;
+    ConfigWindowState state;
+    if (!runConfigWindow(in, &state, nullptr)) {
+        printStderr("emulator-lift-gui: 配置窗口不可用（只能看上一条 stderr）");
     }
-    if (!SDL_InitSubSystem(SDL_INIT_EVENTS)) {
-        printStderr(std::string("emulator-lift-gui: 无法初始化 SDL 事件子系统（原生对话框需要）：") +
-                    SDL_GetError());
+}
+
+bool GuiConfigHooks::writePluginState(const AppPluginState& state, std::string* why) {
+    AppConfig next = stored_;
+    next.plugins_disabled = state.disabled;
+    next.plugins_user_enabled = state.user_enabled;
+    AppError werr;
+    if (!writeAppConfig(config_path_, next, &werr)) {
+        if (why != nullptr) *why = werr.message.empty() ? "未知原因" : werr.message;
+        printStderr("emulator-lift-gui: 插件开关写回失败（" + config_path_ + "）：" + werr.message);
         return false;
     }
-    sdl_events_ready_ = true;
+    stored_ = next;
+    config_found_ = true;
+    return true;
+}
+
+bool GuiConfigHooks::commitStart(const std::string& game_dir, bool game_dir_picked,
+                                 std::string* why) {
+    if (active_input_ == nullptr) {
+        if (why != nullptr) *why = "内部错误：写回上下文缺失";
+        return false;
+    }
+    ConfigWritebackRequest req;
+    req.stored = stored_;
+    req.config_found = config_found_;
+    req.dist_root = active_input_->dist_root;
+    req.game_dir = game_dir;
+    req.game_dir_picked = game_dir_picked;
+    req.game_dir_from_override = active_input_->game_dir_from_override;
+    req.appdata_dir = active_appdata_;
+    req.appdata_from_override = active_input_->appdata_from_override;
+    const ConfigWritebackDecision decision = planConfigWriteback(req);
+    if (decision.write) {
+        AppError werr;
+        if (!writeAppConfig(config_path_, decision.config, &werr)) {
+            if (why != nullptr) *why = werr.message.empty() ? "未知原因" : werr.message;
+            printStderr("emulator-lift-gui: 配置写回失败（" + config_path_ + "）：" + werr.message);
+            return false;
+        }
+        stored_ = decision.config;
+        config_found_ = true;
+    }
+    return true;
+}
+
+void GuiConfigHooks::setNativeWindow(SDL_Window* window) { native_window_ = window; }
+
+void GuiConfigHooks::beginChooseGameDir(const std::string& initial) {
+    if (folder_pick_) return;  // 已经有一个选择器在等
+    auto state = std::make_shared<GuiFolderPickState>();
+    folder_pick_ = state;
+    folder_pick_deadline_ = std::chrono::steady_clock::now() + std::chrono::minutes(5);
+    // ★ holder 故意由回调拥有 / 释放（主线程**不** delete）：超时后回调仍可能晚到。
+    // ★ 传本窗口作父窗口：macOS 走 `beginSheetModalForWindow`（非阻塞 sheet，主事件循环继续跑），
+    //   Windows 把文件对话框挂到本窗口上。⛔ 不传 nullptr（macOS 会走 `runModal`，冻住主循环）。
+    auto* holder = new std::shared_ptr<GuiFolderPickState>(state);
+    SDL_ShowOpenFolderDialog(onFolderPicked, holder, native_window_,
+                             initial.empty() ? nullptr : initial.c_str(), false);
+}
+
+bool GuiConfigHooks::pollChooseGameDir(std::string* picked) {
+    if (!folder_pick_) return true;  // 没有在等（调用方只在 begin 之后轮询）
+    if (!folder_pick_->done.load(std::memory_order_acquire)) {
+        if (std::chrono::steady_clock::now() >= folder_pick_deadline_) {
+            // ★ 超时：只放弃等待；**不**碰 holder（晚到的回调会安全地释放 state）。
+            printStderr("emulator-lift-gui: 没有选择游戏目录（等待超时）");
+            folder_pick_.reset();
+            return true;
+        }
+        return false;
+    }
+    std::string path;
+    {
+        const std::lock_guard<std::mutex> lock(folder_pick_->mutex);
+        path = folder_pick_->path;
+    }
+    const bool error = folder_pick_->error.load(std::memory_order_acquire);
+    folder_pick_.reset();
+    if (error || path.empty()) {
+        printStderr("emulator-lift-gui: 没有选择游戏目录（已取消）");
+        return true;
+    }
+    if (picked != nullptr) *picked = path;
     return true;
 }
 
@@ -178,13 +202,13 @@ bool GuiConfigHooks::loadConfig(const AppGuiOptions& gui, const std::string& /*e
 
     if (!exists) {
         if (gui.config_set) {
-            if (err != nullptr) {
-                *err = AppError{config_path_, "", "显式 --config 指定的配置文件不存在"};
-            }
-            report(err != nullptr ? *err : AppError{config_path_, "", "配置文件不存在"});
+            const AppError e{config_path_, "", "显式 --config 指定的配置文件不存在"};
+            if (err != nullptr) *err = e;
+            report(e);
+            if (!no_ui_) showFatalWindow(dist_root, std::string(), formatAppError(e));
             return false;
         }
-        // 默认配置不存在 = **首启**，不是错误（GUI 总是弹界面 / 首启写出来）。
+        // 默认配置不存在 = **首启**，不是错误（GUI 总是开窗口 / 首启写出来）。
         std::printf("gui: config=%s (missing)\n", config_path_.c_str());
         std::fflush(stdout);
         *config = AppConfig{};
@@ -195,6 +219,7 @@ bool GuiConfigHooks::loadConfig(const AppGuiOptions& gui, const std::string& /*e
     if (!lift::aot::loadAppConfig(config_path_, &stored_, &load_err)) {
         if (err != nullptr) *err = load_err;
         report(load_err);
+        if (!no_ui_) showFatalWindow(dist_root, std::string(), formatAppError(load_err));
         return false;
     }
     config_found_ = true;
@@ -223,53 +248,9 @@ bool GuiConfigHooks::ensureAppData(const AppPreflightInput& in, std::string* out
     return true;
 }
 
-bool GuiConfigHooks::chooseGameDir(const AppPreflightInput& in, const std::string& why,
-                                   std::string* out) {
-    // 交互：先说明为什么需要选，再开系统目录选择器（同步等回调；不建第二事件循环）。
-    const std::string message =
-        why + "\n\n请选择游戏安装目录（目录里必须有 AGE.EXE）。\n"
-        "也可以在 amayui.json 里填 game_dir，或用 --game-dir 指定。";
-    if (!no_ui_) {
-        const SDL_MessageBoxButtonData button{SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 0, "选择目录"};
-        const SDL_MessageBoxData data{SDL_MESSAGEBOX_WARNING, nullptr, "AmayuiCN", message.c_str(), 1,
-                                      &button, nullptr};
-        int button_id = -1;
-        SDL_ShowMessageBox(&data, &button_id);
-    }
-    if (!ensureSdlEvents()) return false;
-    // ★ holder 故意由回调拥有 / 释放（主线程**不** delete）：超时后回调仍可能晚到。
-    auto state = std::make_shared<PickState>();
-    auto* holder = new std::shared_ptr<PickState>(state);
-    const std::string initial =
-        in.config.has_game_dir ? resolveAgainstDistRoot(in.dist_root, in.config.game_dir) : std::string();
-    SDL_ShowOpenFolderDialog(onFolderPicked, holder, nullptr,
-                             initial.empty() ? nullptr : initial.c_str(), false);
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::minutes(5);
-    while (!state->done.load(std::memory_order_acquire) &&
-           std::chrono::steady_clock::now() < deadline) {
-        SDL_WaitEventTimeout(nullptr, 50);
-    }
-    std::string picked;
-    {
-        const std::lock_guard<std::mutex> lock(state->mutex);
-        picked = state->path;
-    }
-    if (!state->done.load(std::memory_order_acquire) ||
-        state->error.load(std::memory_order_acquire) || picked.empty()) {
-        // ★ 超时 / 取消：只放弃等待；**不**碰 holder（晚到的回调会安全地释放 state）。
-        //   落点由调用方决定（启动前那一次 ⇒ exit 2；设置菜单里 ⇒ 回设置菜单，见 F1）。
-        printStderr("emulator-lift-gui: 没有选择游戏目录（已取消）");
-        return false;
-    }
-    *out = picked;
-    return true;
-}
-
-// ★ 兼容包装已删（F7）：`showSummary` 没有调用点，且它把 `{}` 传给 `buildSummaryDialog`
-//   ⇒ 一调用就显示"随包 0 项"（与真摘要框不一致）。摘要统一走 `buildSummaryDialog(...)` + `showAppDialog`。
-
 bool GuiConfigHooks::preflight(const AppPreflightInput& in, AppPreflightResult* out, AppError* err) {
     no_ui_ = in.gui.no_ui;
+    const std::string config_face = in.config.has_font_face ? in.config.font_face : std::string();
 
     // ★ C2：最终启停表的**无条件**初值。`--no-ui` 不弹不写，但状态照旧由 out 回传；
     //   少了这一句，"忘赋值"会变成"空表 = 随包全启用 / 用户全禁用"的静默反向。
@@ -278,12 +259,12 @@ bool GuiConfigHooks::preflight(const AppPreflightInput& in, AppPreflightResult* 
         out->plugins_user_enabled = in.config.plugins_user_enabled;
     }
 
-    // ---- 插件清单致命错误（C2）：**在 ensureAppData 之前**报，GUI 弹框 / `--no-ui` 只 stderr ----
-    //   ★ 不在 `aot_app` 里直接 exit：玩家双击发行包时 stderr 无人接收，这是最需要对话框的错误。
+    // ---- 插件清单致命错误（C2）：**在 ensureAppData 之前**报，GUI 开错误窗口 / `--no-ui` 只 stderr ----
+    //   ★ 不在 `aot_app` 里直接 exit：玩家双击发行包时 stderr 无人接收，这是最需要窗口的错误。
     if (!in.plugins_fatal.empty()) {
         const std::string text = "插件清单不可用（exit 2）：" + in.plugins_fatal;
         printStderr("emulator-lift-gui: " + text);
-        if (!no_ui_) showAppDialog(acknowledgeDialog(AppDialogKind::Error, text));
+        if (!no_ui_) showFatalWindow(in.dist_root, config_face, text);
         if (err != nullptr) *err = AppError{std::string(), "plugins", in.plugins_fatal};
         return false;
     }
@@ -296,12 +277,12 @@ bool GuiConfigHooks::preflight(const AppPreflightInput& in, AppPreflightResult* 
             std::error_code ec;
             const std::string candidate = joinHostPath(in.dist_root, name);
             if (!fs::is_directory(hostPathFromUtf8(candidate), ec)) {
-                if (err != nullptr) {
-                    *err = AppError{in.dist_root, name,
-                                    std::string("包不完整：缺兄弟目录 ") + name +
-                                        "/（.app 必须与 fonts/ resources/ 一起分发）"};
-                }
-                report(err != nullptr ? *err : AppError{in.dist_root, name, "包不完整"});
+                const AppError e{in.dist_root, name,
+                                 std::string("包不完整：缺兄弟目录 ") + name +
+                                     "/（.app 必须与 fonts/ resources/ 一起分发）"};
+                if (err != nullptr) *err = e;
+                report(e);
+                if (!no_ui_) showFatalWindow(in.dist_root, config_face, formatAppError(e));
                 return false;
             }
         }
@@ -309,42 +290,33 @@ bool GuiConfigHooks::preflight(const AppPreflightInput& in, AppPreflightResult* 
 
     // ---- appdata：custom 不可用 / 缺键 ⇒ `<distRoot>/AppData`（缺目录就建，建不了 exit 2）----
     std::string appdata;
-    if (!ensureAppData(in, &appdata, err)) {
-        report(err != nullptr ? *err : AppError{in.dist_root, "appdata", "AppData 目录不可用"});
+    AppError appdata_err;
+    if (!ensureAppData(in, &appdata, &appdata_err)) {
+        if (err != nullptr) *err = appdata_err;
+        report(appdata_err);
+        if (!no_ui_) showFatalWindow(in.dist_root, config_face, formatAppError(appdata_err));
         return false;
     }
 
-    // ---- game_dir：缺失 / 无效 ⇒ 交互选择；`--no-ui` ⇒ 只 stderr exit 2 ----
+    // ---- game_dir：缺失 / 无效 ⇒ 窗口里选；`--no-ui` ⇒ 只 stderr exit 2 ----
     std::string game_dir;
     std::string why;
-    bool game_dir_picked = false;
-    if (validateGameDir(in.game_dir, &why)) {
+    const bool game_dir_valid = validateGameDir(in.game_dir, &why);
+    if (game_dir_valid) {
         game_dir = in.game_dir;
+    } else if (no_ui_) {
+        if (err != nullptr) {
+            *err = AppError{config_path_, "game_dir",
+                            why + "；期望：游戏安装目录（含 AGE.EXE）"};
+        }
+        printStderr(std::string("emulator-lift-gui: 游戏目录不可用：") + why +
+                    "\n  需要：游戏安装目录（含 AGE.EXE）。\n  ⇒ 用 --game-dir <path>，或按"
+                    " 安装说明.md 填 <distRoot>/amayui.json");
+        return false;
     } else {
-        if (no_ui_) {
-            if (err != nullptr) {
-                *err = AppError{config_path_, "game_dir",
-                                why + "；期望：游戏安装目录（含 AGE.EXE）"};
-            }
-            printStderr(std::string("emulator-lift-gui: 游戏目录不可用：") + why +
-                        "\n  需要：游戏安装目录（含 AGE.EXE）。\n  ⇒ 用 --game-dir <path>，或按"
-                        " 安装说明.md 填 <distRoot>/amayui.json");
-            return false;
-        }
-        if (!chooseGameDir(in, why, &game_dir)) {
-            if (err != nullptr) {
-                *err = AppError{config_path_, "game_dir", "没有选择有效的游戏目录"};
-            }
-            return false;
-        }
-        if (!validateGameDir(game_dir, &why)) {
-            if (err != nullptr) {
-                *err = AppError{game_dir, "game_dir", why + "；期望：游戏安装目录（含 AGE.EXE）"};
-            }
-            report(err != nullptr ? *err : AppError{game_dir, "game_dir", why});
-            return false;
-        }
-        game_dir_picked = true;
+        // ★ 有效与否由窗口模型持续判定；这里只把初始值交过去（无效 ⇒ 窗口里「开始游戏」禁用）。
+        game_dir = in.game_dir;
+        printStderr("emulator-lift-gui: 游戏目录不可用（" + why + "）⇒ 在配置窗口里选择");
     }
 
     // ---- C2：插件状态 = 配置里的两张表；成功切换立即写回并同步这里 / `stored_` ----
@@ -355,165 +327,54 @@ bool GuiConfigHooks::preflight(const AppPreflightInput& in, AppPreflightResult* 
         fs::is_directory(hostPathFromUtf8(joinHostPath(in.dist_root, "plugins")), plugin_dir_ec) &&
         !plugin_dir_ec;
 
-    // 插件循环（串行问答；每个插件一个原生框）。n == 0 ⇒ 单按钮"没有可用的插件脚本"。
-    const auto run_plugin_manager = [&]() {
-        if (plugins.empty()) {
-            showAppDialog(buildNoPluginDialog(in.plugins_note, user_plugin_dir_exists));
-            return;
-        }
-        std::size_t index = 0;
-        std::size_t saved_index = static_cast<std::size_t>(-1);
-        std::string saved_note;
-        for (;;) {
-            const std::string note = (saved_index == index) ? saved_note : std::string();
-            const int button = showAppDialog(buildPluginDialog(plugins, index, note));
-            if (button == kDialogPrimary) {
-                const bool want = !plugins[index].enabled;
-                AppPluginState next_state = plugin_state;
-                if (!setPluginEnabled(plugins[index], want, &next_state)) {
-                    showAppDialog(acknowledgeDialog(
-                        AppDialogKind::Error,
-                        "无法切换插件开关：id 形状非法（不会写入 amayui.json）：" +
-                            plugins[index].id));
-                    saved_index = static_cast<std::size_t>(-1);
-                    continue;
-                }
-                // ★ 立即原子写：基座 = `stored_`（不是 `next` 的旧快照），成功才前进内存态。
-                AppConfig next = stored_;
-                next.plugins_disabled = next_state.disabled;
-                next.plugins_user_enabled = next_state.user_enabled;
-                AppError werr;
-                if (!writeAppConfig(config_path_, next, &werr)) {
-                    // ⛔ 不改 stored_ / state / entry；⛔ 不 exit（插件开关写不进去只该少一个偏好）。
-                    showAppDialog(acknowledgeDialog(
-                        AppDialogKind::Error,
-                        "无法写入配置文件：" + config_path_ + "\n  - " +
-                            (werr.message.empty() ? std::string("未知原因") : werr.message) +
-                            "\n⇒ 插件开关没有保存：本次启动仍按原来的状态。\n"
-                            "发行包放在只读介质上时，请把整个目录复制到可写位置。"));
-                    saved_index = static_cast<std::size_t>(-1);
-                    continue;  // 重画旧状态
-                }
-                stored_ = next;
-                config_found_ = true;
-                plugin_state = next_state;
-                plugins[index].enabled = want;
-                saved_index = index;
-                saved_note = (want || plugins[index].source != AppPluginSource::User)
-                                 ? "已保存到 amayui.json：本次启动即生效。"
-                                 : "已保存到 amayui.json：本次启动不装载它。";
-                continue;  // 留在同一项：切换必须可见
-            }
-            if (button == kDialogSecondary) {
-                index = nextPluginIndex(index, plugins.size());
-                saved_index = static_cast<std::size_t>(-1);
-                continue;
-            }
-            break;  // Esc / X / 弹不出来 ⇒ 回设置菜单
-        }
-    };
-
-    // ---- 每次启动显示摘要框（首启 / 事后改设置都走这里）----
+    // ---- 单一窗口：启动 / 设置（全部在 guest init 之前）----
     if (!no_ui_) {
-        for (;;) {
-            const int summary = showAppDialog(buildSummaryDialog(game_dir, appdata, plugins));
-            if (summary == kDialogPrimary) break;
-            if (summary == kDialogSecondary) {
-                // 设置二级菜单：改目录 / 插件管理 / 返回。
-                for (;;) {
-                    const int settings = showAppDialog(buildSettingsMenuDialog(game_dir, plugins));
-                    if (settings == kDialogPrimary) {
-                        std::string picked;
-                        const bool picked_ok = chooseGameDir(in, "修改游戏目录", &picked);
-                        const bool picked_valid = picked_ok && validateGameDir(picked, &why);
-                        // ★ 取消 / 选到无效目录 ⇒ 留在设置菜单（F1：⛔ 不 exit、⛔ 不设致命 `err`；
-                        //   同层的 [返回] / [Esc] 都只回上一层，玩家只是放弃了这次修改）。
-                        if (settingsDirStep(picked_ok, picked_valid) ==
-                            SettingsDirStep::StayInSettings) {
-                            if (picked_ok) {
-                                // 选到的目录无效 ⇒ 错误框点名原因；取消则静默回菜单。
-                                report(AppError{picked, "game_dir",
-                                                why + "；期望：游戏安装目录（含 AGE.EXE）"});
-                            }
-                            continue;
-                        }
-                        game_dir = picked;
-                        game_dir_picked = true;
-                        break;  // 目录改完回摘要（让玩家看到新的游戏目录）
-                    }
-                    if (settings == kDialogSecondary) {
-                        run_plugin_manager();
-                        continue;  // 插件管理结束 ⇒ 回设置菜单（可能还要改目录 / 再复查）
-                    }
-                    break;  // 返回 / Esc / X
-                }
-                continue;  // 回摘要
-            }
-            // 退出（含 message box 弹不出来）：玩家主动取消 ⇒ exit 2（与"取消选择"同档）。
+        ConfigWindowInput win_in;
+        win_in.dist_root = in.dist_root;
+        win_in.font_face = config_face;
+        win_in.game_dir = game_dir;
+        win_in.game_dir_error = game_dir_valid ? std::string() : why;
+        win_in.appdata_dir = appdata;
+        win_in.config_path = config_path_;
+        win_in.plugins = plugins;
+        win_in.plugin_state = plugin_state;
+        win_in.plugins_note = in.plugins_note;
+        win_in.user_plugin_dir_exists = user_plugin_dir_exists;
+
+        ConfigWindowState win_state;
+        // ★ 窗口循环期间 host 的 commitStart 要读生效的 appdata / CLI 覆盖来源。
+        active_input_ = &in;
+        active_appdata_ = appdata;
+        const bool window_ok = runConfigWindow(win_in, &win_state, this);
+        active_input_ = nullptr;
+        if (!window_ok) {
+            const AppError e{config_path_, "ui", "无法显示配置窗口（界面不可用）"};
+            if (err != nullptr) *err = e;
+            report(e);
+            return false;
+        }
+        if (win_state.outcome != ConfigWindowOutcome::Start) {
+            // 关闭窗口 / 「退出」= 取消启动（保持旧 exit 2 语义）。
             if (err != nullptr) *err = AppError{config_path_, "", "用户取消了启动"};
             printStderr("emulator-lift-gui: 用户取消了启动 ⇒ exit 2");
             return false;
         }
+        // ★ 不能只信窗口里的 bool：开始前再用启动路径的**同一条**硬校验判一次。
+        std::string final_why;
+        if (!win_state.game_dir_valid || !validateGameDir(win_state.game_dir, &final_why)) {
+            const AppError e{win_state.game_dir, "game_dir",
+                             (final_why.empty() ? why : final_why) +
+                                 "；期望：游戏安装目录（含 AGE.EXE）"};
+            if (err != nullptr) *err = e;
+            report(e);
+            return false;
+        }
+        game_dir = win_state.game_dir;
+        plugin_state = win_state.plugin_state;
     }
 
-    // ---- 写回：只在 **首次 / 值真的变了** 时写；只读介质上"未改"绝不碰文件 ----
-    //   `--no-ui` 一律不写（CI / 脚本；⛔ 不往构建树 / 发行根写环境件）。
-    if (!no_ui_) {
-        AppConfig next = stored_;
-        bool changed = !config_found_;
-        // ⛔ CLI/env 的覆盖**不写进文件**（那不是"用户的配置"，只是这一趟的参数）。
-        const bool write_game_dir = game_dir_picked || !in.game_dir_from_override;
-        if (write_game_dir) {
-            if (!next.has_game_dir || next.game_dir != game_dir) changed = true;
-            next.has_game_dir = true;
-            next.game_dir = game_dir;
-        }
-        // ---- appdata：配置里的路径不可用 / 缺键 ⇒ 把**生效的 fallback** 写回 ----
-        //   ★ 在 distRoot 之下时写**相对**路径（`AppData`），整棵发行目录搬走后存档不分裂；
-        //     distRoot 之外（玩家自选目录）才写绝对路径。⛔ 不写 CLI `--appdata`。
-        const std::string configured_appdata =
-            (in.config.appdata_mode == AppDataMode::Custom && in.config.has_appdata_path)
-                ? resolveAgainstDistRoot(in.dist_root, in.config.appdata_path)
-                : std::string();
-        const bool appdata_matches_config =
-            !configured_appdata.empty() &&
-            lexicalHostPath(configured_appdata) == lexicalHostPath(appdata);
-        if (!in.appdata_from_override && !appdata_matches_config) {
-            next.appdata_mode = AppDataMode::Custom;
-            next.has_appdata_path = true;
-            next.appdata_path = relativeToDistRootIfInside(in.dist_root, appdata);
-            changed = true;
-        }
-        // ---- 首启 / 部分配置：补上发行布局的文档缺省（与 `release/amayui.json` 一致）----
-        //   ★ 关键是 `exe`：缺了它 GUI 会回落到 cwd 相对的开发候选 ⇒ 玩家机必然 exit 2。
-        if (!next.has_exe) {
-            next.has_exe = true;
-            next.exe = "resources/age/AGE.EXE";
-            changed = true;
-        }
-        if (!next.has_present) {
-            next.has_present = true;
-            next.present = "window";
-            changed = true;
-        }
-        if (!next.has_audio) {
-            next.has_audio = true;
-            next.audio_mode = "sdl";
-            next.has_sound = true;
-            next.sound = true;
-            changed = true;
-        }
-        if (game_dir_picked && config_found_) changed = true;
-        if (changed) {
-            AppError werr;
-            if (!writeAppConfig(config_path_, next, &werr)) {
-                if (err != nullptr) *err = werr;
-                report(werr);
-                return false;
-            }
-            stored_ = next;
-        }
-    }
+    // ★ 写回已经在窗口里点「开始游戏」时由 `commitStart` 做掉（失败 ⇒ 窗口内 banner、
+    //   ⛔ 不 exit）；`--no-ui` 一律不写（CI / 脚本；⛔ 不往构建树 / 发行根写环境件）。
 
     if (out != nullptr) {
         out->game_dir = game_dir;

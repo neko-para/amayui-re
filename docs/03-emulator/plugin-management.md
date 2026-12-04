@@ -72,48 +72,48 @@
 - CLI target：**不读清单、不扫用户目录**；行为与加插件管理之前一致，只用 `--plugin`。
 - 内置 `settings` module 的查找顺序：显式 `resources/plugins` → 旧 `<exeDir>/scripts/plugins`
   → 开发回退 `LIFT_PLUGIN_DIR`；发行包在玩家机上只靠第一条。
-- 清单 / 缺件 / sha 的错误在 preflight 里报（GUI 弹错误框；`--no-ui` 只 stderr），然后 exit 2；
+- 清单 / 缺件 / sha 的错误在 preflight 里报（GUI 错误窗口；`--no-ui` 只 stderr），然后 exit 2；
   `manifest.json` 在场而 index 缺失 / 坏 = 包不完整，⛔ 不静默降级。
 
 ## 5. 启动配置界面（C2）
 
-流程（全部是 SDL 原生消息框，⛔ 不自绘窗口、不引第三方 GUI）：
+**一个 SDL 窗口 + 两个 tab**（Dear ImGui；⛔ 不再用摘要 / 设置 / 插件管理一串原生消息框）：
 
 ```text
-摘要 [开始游戏 0·Return] [设置… 1] [退出 2·Esc]
-  └─ 设置… [修改游戏目录 0·Return] [插件管理 1] [返回 2·Esc]
-       ├─ 修改游戏目录 → 目录选择器 → 有效目录回摘要；取消静默回设置菜单；无效目录错误框后回设置菜单
-       └─ 插件管理 → 逐项 [启用/禁用 0] [下一条 1·Return] [返回 2·Esc]
-            · 切换成功：立即写 amayui.json，留在同一项，正文显示"已保存…本次启动即生效"
-            · 写失败：错误框，状态不前进，重画旧状态，**不 exit**
-            · 没有插件：单按钮 [返回]
+AmayuiCN
+├─ [启动] 游戏目录 / AppData / 插件计数
+│          [开始游戏] [退出]
+└─ [设置] 游戏目录（显示 + [修改…] → 系统目录选择器）
+           AppData（只读）
+           插件列表（随包 / 用户分组 + 启用复选框）
 ```
 
-- 每项正文：`插件 k/N`、`id` / 文件名、来源（`随包（resources/plugins/…）` / `用户（plugins/…）`）、
-  状态（启用 / 禁用）；用户项额外提示"启用后本次启动即装载（会执行顶层代码）"。
+- 「启动」tab 只读展示生效值；`game_dir` 无效时「开始游戏」禁用，并给「选择游戏目录…」。
+- 「设置」tab 的插件列表：每个插件一行复选框；切换**立即**原子写 `amayui.json`，成功才前进内存态；
+  写失败只在窗口内 banner 报错，**不退出窗口**、不显示未保存的状态。
 - **跨来源同 id = 两个对象**：随包项与用户脚本同 stem 时**各列一条、各自启停**（表分别是 `plugins.disabled` /
   `plugins.user_enabled`）；**同来源内**同 id 只留第一条。理由：`collectPluginPaths` / `scanUserPlugins` 按来源
   独立匹配 ⇒ 合并显示会让脚本"装载却看不见、关不掉"。
 - 界面只负责**启停**；逐项设置值仍在游戏内 HUD 设置页（`settings.schema`）。
-- 「修改游戏目录」的落点：设置菜单里**取消** ⇒ 静默回设置菜单；**选到无效目录** ⇒ 错误框点名原因后回设置菜单
-  （⛔ 不退出）；只有**启动前那次**（还没有有效 `game_dir`）失败才 `exit 2`。
-- 语义只认 `buttonID`；SDL 失败或返回 id 不命中任何 spec 按钮 ⇒ 当作"取消"
-  （照 `present_sdl.cpp` 的系统框口径）。
-- "取消"的落点分层：**摘要层**的 X 关闭 / Esc = **不启动、`exit 2`**（不写 `amayui.json`）；
-  只有**子层**（设置菜单 / 插件管理 / 错误框）的关闭才等于"回上一层"。
-- `--no-ui`：不弹、不写；配置里的启停仍参与本次自动装载。
-- 摘要在每次启动显示；插件计数为"随包 N 项（启用 M）· 用户 K 项（启用 J）"。
+- 「修改游戏目录」：系统目录选择器返回有效目录 ⇒ 更新窗口里的值（启动时写回）；取消 / 无效目录 ⇒
+  **留在同一窗口**显示原因。只有**启动前那次**（还没有有效 `game_dir`）取消才 `exit 2`。
+- **关闭窗口 /「退出」** = 取消启动、`exit 2`，不写 `amayui.json`；**「开始游戏」** = 写回配置（成功才继续）。
+- 致命错误（配置坏 / AppData 建不了 / 插件清单坏 / mac 包不完整）⇒ 一个**只读错误窗口**（正文 +「退出」）；
+  ⛔ 不再按层弹 message box。
+- `--no-ui`：不建窗口、不等待输入、不写；配置里的启停仍参与本次自动装载。
+- 字体：config `font.face` > `<distRoot>/fonts/Amayui-CN_cnjp.ttf` > 开发构建的仓库主字体 > ImGui 内置字体
+  （缺中文时窗口内黄色提示）。
 
 ## 6. 失败面
 
 | 失败 | 行为 |
 |---|---|
-| index 语法 / schema / id / entry 形状错 | preflight 错误框（`--no-ui` stderr）+ exit 2 |
+| index 语法 / schema / id / entry 形状错 | preflight 错误窗口（`--no-ui` stderr）+ exit 2 |
 | index 缺件 / 不是常规文件 / sha 不符 | 同上；错误点名文件 + 期望/实际前缀 |
 | `resources/plugins/index.json` 缺失但 manifest 在场 | 包不完整 ⇒ 同上 |
 | 用户目录不可读 / 是文件 | 当空目录；不 exit；一行 warn（点名路径 + 原因；目录不存在仍静默） |
 | 用户脚本名非法（中文 / 超长 / 正则外） | 不进列表；不做成"启用后写出坏配置"的项 |
-| 写 `amayui.json` 失败（只读介质等） | 错误框 + 状态不前进 + 继续；`--no-ui` 不写 |
+| 写 `amayui.json` 失败（只读介质等） | 窗口内 banner + 状态不前进 + 继续；`--no-ui` 不写 |
 | `--plugin` 指向被禁用的随包项 | 显式项仍装载（CLI 语义优先） |
 
 ## 7. 守卫（改这些地方时跑）
@@ -125,8 +125,8 @@
 - `node --test tools/test/package.test.mjs`：`resources/plugins/**` 与 index 进 products/manifest；
   allowlist 缺件 ⇒ exit 1。
 - 变异代表：`node tools/mutate-check.mjs --match 'plugin-index'`（把禁用决策改坏 ⇒ `plugin-index` 红）。
-- 交互按钮没有 CTest 注入点。`app_plugin.h` 的纯 spec 只证明**按钮 spec 的模型行为**（id / 标签 / 默认键 / 回绕）；
-  `lift-gui-config` 只链 `emulator-lift-app-config`、**不编 `config_ui.cpp`** ⇒ 对话框与点击路径**没有断言**，只能按 §8 手点。
+- 交互点击没有 CTest 注入点。`app_plugin.h` / `ui/config_window.h` 的纯模型证明启停 / 写回决策；
+  `lift-gui-config` **不编 `config_window.cpp`**（ImGui / SDL 窗口）⇒ 真窗口点击仍只能按 §8 手点。
 
 ## 8. 手工 QA 配方（临时 distRoot）
 
@@ -140,11 +140,11 @@ printf 'export {};\n' > "$ROOT/plugins/my-plugin.js"
 cd "$ROOT" && ./emulator-lift-gui --game-dir "$ROOT/game"
 ```
 
-- 摘要应显示"随包 1 项（启用 1）· 用户 1 项（启用 0）"；设置… → 插件管理。
-- 随包项禁用 ⇒ 留在同一项、正文出现"已保存…本次启动即生效"、`amayui.json` 出现
-  `plugins.disabled`；用户项启用 ⇒ `plugins.user_enabled` 出现该 stem。
-- 把 `$ROOT` 置只读再切换 ⇒ 错误框、状态不变、游戏继续启动；`--no-ui` 不写。
-- 本机无 GPU / `SDL_VIDEODRIVER=dummy` 时，对话框之后的 GPU bring-up 会失败；这不影响对话框 QA。
+- 窗口应显示「启动」「设置」两个 tab；「启动」里计数为"随包 1 项（启用 1）· 用户 1 项（启用 0）"。
+- 切到「设置」：随包项取消勾选 ⇒ `amayui.json` 出现 `plugins.disabled`，窗口内出现"已保存…本次启动即生效"；
+  用户项勾选 ⇒ `plugins.user_enabled` 出现该 stem。
+- 把 `$ROOT` 置只读再切换 ⇒ 窗口内红色 banner、状态不变、窗口不退出；`--no-ui` 不写。
+- 本机无 GPU / `SDL_VIDEODRIVER=dummy` 时，配置窗口之后的 GPU bring-up 会失败；这不影响窗口 QA。
 
 ## 9. 未做 / 待复核
 
@@ -159,10 +159,10 @@ cd "$ROOT" && ./emulator-lift-gui --game-dir "$ROOT/game"
   **没有 fsync** ⇒ 断电窗口里 rename 可能先落盘、内容未落盘，留下 **0 字节 `amayui.json`**；
   载入对空文件是硬错、**无自愈**（win32 的 `MoveFileExW(MOVEFILE_WRITE_THROUGH)` 只覆盖 rename 一步）。
 - **已知偏离 ②（用户目录不可读 / 不是目录）**：语义是**当空目录**、不 exit；warn 只到 stderr
-  （`emulator-lift-gui: [plugin] …`，点名路径 + 原因），对话框正文不体现 —— 玩家看到的仍只是"没有插件"；
+  （`emulator-lift-gui: [plugin] …`，点名路径 + 原因），窗口正文不体现 —— 玩家看到的仍只是"没有插件"；
   `plugins/` 本身是文件时，无插件框还显示"（不存在）"。
-- 逐项设置表单 / schema 摘要**不在**启动界面（按设计只做启停）；设置值仍在游戏内 HUD 设置页。
-- 插件很多时是串行逐项（3 按钮放不下分页）；靠 `插件 k/N` + 回绕，或直接编辑 `amayui.json`。
+- 逐项设置表单 / schema 摘要**不在**启动窗口（按设计只做启停）；设置值仍在游戏内 HUD 设置页。
+- 插件很多时在「设置」tab 内滚动列表；不再有"插件 k/N"分页。
 - 已知既有 flake：`plugin-runtime` 的 `plugin/config-host-pause` 在本机默认 QoS 下会因
   `host_pause_ns < 500µs` 红（与本链无关，HEAD 也红）；换机器/后台 QoS 可复现差异。
 - 用户脚本的 settings schema 只在它被启用并装载后写入 `settings.schema`；禁用时旧域保留是既有行为。
@@ -175,7 +175,9 @@ cd "$ROOT" && ./emulator-lift-gui --game-dir "$ROOT/game"
 | 清单解析 / 路径 / sha / 用户扫描 | `apps/emulator-lift/src/plugin/plugin_index.h`、`plugin_index.cpp` |
 | 内置 settings 根 / 装载 | `apps/emulator-lift/src/plugin/plugin_host.h`、`plugin_host.cpp` |
 | preflight 装配 / 自动装载 | `apps/emulator-lift/src/aot/aot_app.h`、`aot_app.cpp` |
-| 纯 UI 模型 / 对话框 spec | `apps/emulator-lift/src/aot/app_plugin.h` |
-| 启动配置界面 | `apps/emulator-lift/src/ui/config_ui.cpp` |
+| 插件模型（启停 / 计数 / 去重） | `apps/emulator-lift/src/aot/app_plugin.h` |
+| 窗口纯模型（tab / 写回决策） | `apps/emulator-lift/src/ui/config_window.h` |
+| 启动配置窗口（ImGui + SDL） | `apps/emulator-lift/src/ui/config_window.cpp` |
+| preflight 钩子 / 写盘 | `apps/emulator-lift/src/ui/config_ui.cpp` |
 | 发行 allowlist / 打包 | `release/plugins.json`、`tools/lib/package.mjs`、`tools/package.mjs` |
 | 守卫 | `apps/emulator-lift/tests/plugin_index.cpp`、`tests/gui_config.cpp`、`tools/test/package.test.mjs` |

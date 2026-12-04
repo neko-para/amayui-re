@@ -119,6 +119,11 @@ AmayuiCN-v<X.Y>-macos-arm64/            ← 分发根（zip 解开后就是这�
 
 ## 4. 便携配置 + 设置界面（新增能力，必做）
 
+> ★ **2026-12-04 现行口径**：启动配置界面已改为**一个 SDL 窗口 +「启动」「设置」两个 tab**
+> （Dear ImGui，`src/ui/config_window.*`）；插件在设置页是复选框列表，不再逐项弹 message box。
+> 本节下面的“三段式 / 原生对话框 / 逐项问答”是**历史选型快照**，只保留决策依据；现行行为以
+> [`plugin-management.md`](plugin-management.md) §5 为准。
+
 **位置**：`<distRoot>/amayui.json`（win = exe 目录；mac = `.app` 的父目录，见 §3 的 `distRoot()`）—— **两平台同一个相对位置**，
 且**在 bundle 外面** ⇒ 不碰 `.app` 封条、不需要 `~/Library/Application Support` 的副本（分发形态本来就是"一个目录"，用户 2026-12-02 口径）。
 ★ **两个 target**（用户 2026-12-02 裁决，见 `entry-binary.md` §⑥）：`emulator-lift-aot`（CLI，开发 / CTest）**永不读配置、永不弹窗**；

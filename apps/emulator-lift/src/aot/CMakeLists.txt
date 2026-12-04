@@ -414,13 +414,21 @@ target_include_directories(emulator-lift-app-config PUBLIC ${PROJECT_SOURCE_DIR}
 lift_enable_warnings(emulator-lift-app-config)
 
 # =====================================================================================
-# GUI target = 发行入口（配置界面 + require_game_dir）。壳只导入 runApp；
-# config_ui.cpp 仍编进壳（改 UI 不重跑 LTO）。⛔ 不加 WIN32 位（控制台是 stderr / --help 的前提）。
+# GUI target = 发行入口（配置窗口 + require_game_dir）。壳只导入 runApp；
+# config_ui.cpp / config_window.cpp 仍编进壳（改 UI 不重跑 LTO）。⛔ 不加 WIN32 位
+# （控制台是 stderr / --help 的前提）。
 # =====================================================================================
-add_executable(emulator-lift-gui gui_main.cpp ../ui/config_ui.cpp)
-# 只导入 runApp。SDL 显式给壳：config_ui.cpp 直接用 SDL 原生对话框。
+# Dear ImGui 1.93（vcpkg port；features: sdl3-binding + sdl3-renderer-binding + freetype）。
+# ★ 只给 GUI 壳：CLI / core / 生成物 / 测试都不链它（ImGui 只是配置窗口的渲染面）。
+find_package(imgui CONFIG REQUIRED)
+add_executable(emulator-lift-gui gui_main.cpp ../ui/config_ui.cpp ../ui/config_window.cpp)
+# 只导入 runApp。SDL 显式给壳：配置窗口直接用 SDL3 + SDL_Renderer3。
 target_link_libraries(emulator-lift-gui PRIVATE
-    emulator-lift-aot-core emulator-lift-app-config SDL3::SDL3)
+    emulator-lift-aot-core emulator-lift-app-config SDL3::SDL3 imgui::imgui)
+# 开发构建（distRoot = out/）没有 fonts/ ⇒ 配置窗口用仓库主字体兜底；发行包仍优先
+# <distRoot>/fonts/Amayui-CN_cnjp.ttf。⛔ 不链 runtime（只借用同一个路径常量）。
+target_compile_definitions(emulator-lift-gui PRIVATE
+    LIFT_GUI_FONT_PATH="${LIFT_HOST_FONT_PATH}")
 if(MSVC)
     target_link_options(emulator-lift-gui PRIVATE
         "/MAP:${PROJECT_BINARY_DIR}/emulator-lift-gui.map" "/STACK:33554432")

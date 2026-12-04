@@ -2,7 +2,7 @@
 //
 // ★ 形状（父级裁决 2026-12-02）：`aot_main.cpp` 只剩 `main()`；本头的 `runApp()` 是
 //   "解析 → 分层 → 装配 → run → 退出码"的整段。GUI target 调同一个 `runApp()`，只是传
-//   `require_game_dir=true` + `hooks`（配置载入 / 缺省 / 原生对话框 / 写回只在 hooks 里）。
+//   `require_game_dir=true` + `hooks`（配置载入 / 缺省 / 单窗口配置界面 / 写回只在 hooks 里）。
 // ★ **CLI target 不读配置、不弹窗、不做 appdata 缺省**：那些只经 `AppOptions::hooks` 生效；
 //   `hooks == nullptr` ⇒ 行为与今天的 CLI 逐字节相同。
 #pragma once

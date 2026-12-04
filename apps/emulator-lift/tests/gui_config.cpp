@@ -8,10 +8,12 @@
 //   ④ `--no-ui --bogus` ⇒ exit 2 + `未知参数：--bogus`（GUI 没有另抄一份解析器）。
 //   ⑤ 有效 game_dir + `--no-ui --present headless --exe <不存在>` ⇒ **不因配置红**（exit 2 且
 //      stderr 不含配置文件 / 游戏目录 / 主字体错误）；`--no-ui` 下**不写** `amayui.json`。
-//   ⑥ C2 `plugin-ui-model`（纯段）：下一项 / 启停表不串表 + 幂等 / 坏 id 拒绝 /
-//      去重（同来源内才合并）/ 设置菜单改目录的落点 / 摘要 / 设置 / 逐项 / 没有插件 四个对话框
-//      spec 的按钮语义与正文关键字段。
-//   ⑦ C2 子进程：坏 index ⇒ exit 2（点名 index.json / schema，且在 ensureAppData 之前）；
+//   ⑥ C2 `plugin-ui-model`（纯段）：新窗口模型的启停计划（随包 / 用户不串表、坏 id 被拒、
+//      写失败前不提交状态）+ 计数行。★ 旧的原生 message box spec 已删 —— 窗口是单一 ImGui 窗口，
+//      CTest 里 ⛔ 不开真窗口（`config_window.cpp` 不编进本用例）。
+//   ⑦ 写回决策（纯段）：首启写发行布局缺省；未改不写；CLI/env 覆盖不写进文件；玩家选过的目录
+//      强制落盘；appdata 在 distRoot 之下写相对、之外写绝对。
+//   ⑧ C2 子进程：坏 index ⇒ exit 2（点名 index.json / schema，且在 ensureAppData 之前）；
 //      合法 index 缺入口 ⇒ exit 2 点名路径；index/manifest 都不在 ⇒ 不因插件红；
 //      `--no-ui` 前后 `amayui.json` 全文一致（一个字节都不写）。
 // ★ 子进程 = **复制到临时目录的 GUI exe**（distRoot = temp ⇒ appdata 缺省落在 temp、
@@ -35,6 +37,7 @@
 #include "aot/app_plugin.h"
 #include "check.h"
 #include "support/subprocess.h"
+#include "ui/config_window.h"
 
 namespace {
 
@@ -108,36 +111,6 @@ fs::path makeDistRoot(const fs::path& exe_src, const std::string& tag) {
     fs::permissions(exe, fs::status(exe_src, ec).permissions(), ec);
     copyHostRuntimeDlls(exe_src, root);
     return root;
-}
-
-bool hasButton(const lift::aot::AppDialog& dialog, int id, const char* label, bool return_default,
-               bool escape_default) {
-    for (const lift::aot::AppDialogButton& button : dialog.buttons) {
-        if (button.id != id) continue;
-        return button.label == label && button.return_default == return_default &&
-               button.escape_default == escape_default;
-    }
-    return false;
-}
-
-// 对话框 spec 的公共不变式（1 或 3 个按钮；id 唯一；Return/Esc 各至多一个；1 按钮时同时是两者）。
-void checkDialogInvariants(const lift::aot::AppDialog& dialog) {
-    LIFT_CHECK(dialog.buttons.size() == 1 || dialog.buttons.size() == 3);
-    std::vector<int> ids;
-    int return_defaults = 0;
-    int escape_defaults = 0;
-    for (const lift::aot::AppDialogButton& button : dialog.buttons) {
-        for (const int id : ids) LIFT_CHECK(id != button.id);
-        ids.push_back(button.id);
-        LIFT_CHECK(button.id >= 0 && button.id <= 2);
-        if (button.return_default) ++return_defaults;
-        if (button.escape_default) ++escape_defaults;
-    }
-    LIFT_CHECK(return_defaults <= 1);
-    LIFT_CHECK(escape_defaults <= 1);
-    if (dialog.buttons.size() == 1) {
-        LIFT_CHECK(dialog.buttons[0].return_default && dialog.buttons[0].escape_default);
-    }
 }
 
 }  // namespace
@@ -243,28 +216,12 @@ int main(int argc, char** argv) {
     }
 
     // ---- pure：C2 的插件管理模型（零 SDL / 零 I/O）----------------------------------------
-    //   ★ 判据：下一项回绕不越界 · 随包/用户**不串表** · 幂等 · 坏 id 被拒且 state 不变 ·
-    //     同 id 只留第一个 · 三个对话框 builder 的按钮语义 / 正文关键字段 · 启用计数。
+    //   ★ 判据：随包/用户**不串表** · 幂等 · 坏 id 被拒且 state 不变 · 同来源去重 ·
+    //     窗口的启停计划（plan 只算不改；写盘成功后才 commit）· 计数行。
     g_current_case = "plugin-ui-model";
     {
         using namespace lift::aot;
 
-        // `nextPluginIndex`：回绕 + n == 0 不越界。
-        LIFT_CHECK(nextPluginIndex(0, 3) == 1);
-        LIFT_CHECK(nextPluginIndex(1, 3) == 2);
-        LIFT_CHECK(nextPluginIndex(2, 3) == 0);
-        LIFT_CHECK(nextPluginIndex(0, 0) == 0);
-        LIFT_CHECK(nextPluginIndex(7, 3) == 0);
-
-        // F1：设置菜单里"修改游戏目录"——取消 / 选到无效目录 ⇒ **留在设置菜单**（⛔ 不退出启动器）；
-        //     只有选到有效目录才回摘要。★ 调用点 `config_ui.cpp` 不编进本用例（`lift-gui-config`
-        //     只链 app-config）⇒ 这里钉的是**策略**，对话框实现仍只能按 doc §8 手点。
-        LIFT_CHECK(settingsDirStep(false, false) == SettingsDirStep::StayInSettings &&
-                   settingsDirStep(true, false) == SettingsDirStep::StayInSettings &&
-                   settingsDirStep(true, true) == SettingsDirStep::BackToSummary);
-
-        // `setPluginEnabled`：随包只改 disabled、用户只改 user_enabled（⛔ 不串表）。
-        AppPluginState state;
         AppPluginEntry bundled;
         bundled.id = "field-point-visible";
         bundled.name = "FIELD points";
@@ -272,14 +229,6 @@ int main(int argc, char** argv) {
         bundled.path = "/dist/resources/plugins/field-point-visible.ts";
         bundled.source = AppPluginSource::Bundled;
         bundled.enabled = true;
-        LIFT_CHECK(setPluginEnabled(bundled, false, &state));
-        LIFT_CHECK(state.disabled == std::vector<std::string>{"field-point-visible"});
-        LIFT_CHECK(state.user_enabled.empty());
-        // 幂等：重复禁用不产生重复项。
-        LIFT_CHECK(setPluginEnabled(bundled, false, &state));
-        LIFT_CHECK(state.disabled == std::vector<std::string>{"field-point-visible"});
-        LIFT_CHECK(setPluginEnabled(bundled, true, &state));
-        LIFT_CHECK(state.disabled.empty());
 
         AppPluginEntry user;
         user.id = "my-plugin";
@@ -288,26 +237,94 @@ int main(int argc, char** argv) {
         user.path = "/dist/plugins/my-plugin.js";
         user.source = AppPluginSource::User;
         user.enabled = false;
-        LIFT_CHECK(setPluginEnabled(user, true, &state));
-        LIFT_CHECK(state.user_enabled == std::vector<std::string>{"my-plugin"});
-        LIFT_CHECK(state.disabled.empty());  // 不串表
-        LIFT_CHECK(setPluginEnabled(user, true, &state));
-        LIFT_CHECK(state.user_enabled == std::vector<std::string>{"my-plugin"});  // 幂等
-        LIFT_CHECK(setPluginEnabled(user, false, &state));
-        LIFT_CHECK(state.user_enabled.empty());
 
-        // 坏 id：不改 state + false（否则会写出"下次启动硬错"的配置）。
-        const std::vector<std::string> disabled_before = state.disabled;
-        const std::vector<std::string> user_before = state.user_enabled;
-        AppPluginEntry bad = user;
-        bad.id = "bad id";
-        LIFT_CHECK(!setPluginEnabled(bad, true, &state));
-        bad.id = "我的插件";
-        LIFT_CHECK(!setPluginEnabled(bad, true, &state));
-        bad.id = std::string(65, 'a');
-        LIFT_CHECK(!setPluginEnabled(bad, true, &state));
-        LIFT_CHECK(state.disabled == disabled_before);
-        LIFT_CHECK(state.user_enabled == user_before);
+        // `setPluginEnabled`：随包只改 disabled、用户只改 user_enabled（⛔ 不串表）+ 幂等。
+        {
+            AppPluginState state;
+            LIFT_CHECK(setPluginEnabled(bundled, false, &state));
+            LIFT_CHECK(state.disabled == std::vector<std::string>{"field-point-visible"});
+            LIFT_CHECK(state.user_enabled.empty());
+            LIFT_CHECK(setPluginEnabled(bundled, false, &state));  // 幂等
+            LIFT_CHECK(state.disabled == std::vector<std::string>{"field-point-visible"});
+            LIFT_CHECK(setPluginEnabled(bundled, true, &state));
+            LIFT_CHECK(state.disabled.empty());
+
+            LIFT_CHECK(setPluginEnabled(user, true, &state));
+            LIFT_CHECK(state.user_enabled == std::vector<std::string>{"my-plugin"});
+            LIFT_CHECK(state.disabled.empty());  // 不串表
+            LIFT_CHECK(setPluginEnabled(user, true, &state));  // 幂等
+            LIFT_CHECK(state.user_enabled == std::vector<std::string>{"my-plugin"});
+            LIFT_CHECK(setPluginEnabled(user, false, &state));
+            LIFT_CHECK(state.user_enabled.empty());
+        }
+
+        // 窗口模型：`planPluginToggle` 只算不提交；`commitPluginToggle` 是唯一提交点。
+        {
+            ConfigWindowState window;
+            window.plugins = {bundled, user};
+            window.plugin_state = AppPluginState{};
+
+            const PluginTogglePlan disable_bundled = planPluginToggle(window, 0);
+            LIFT_CHECK(disable_bundled.ok());
+            LIFT_CHECK(disable_bundled.status == PluginToggleStatus::Ok);
+            LIFT_CHECK(!disable_bundled.enabled);
+            LIFT_CHECK(disable_bundled.next_state.disabled ==
+                       std::vector<std::string>{"field-point-visible"});
+            LIFT_CHECK(disable_bundled.next_state.user_enabled.empty());
+            // ★ plan 不碰窗口状态 —— 写盘失败时界面不能先变成"已禁用"。
+            LIFT_CHECK(window.plugin_state.disabled.empty());
+            LIFT_CHECK(window.plugins[0].enabled);
+            commitPluginToggle(&window, disable_bundled);
+            LIFT_CHECK(!window.plugins[0].enabled);
+            LIFT_CHECK(window.plugin_state.disabled ==
+                       std::vector<std::string>{"field-point-visible"});
+
+            const PluginTogglePlan enable_bundled = planPluginToggle(window, 0);
+            LIFT_CHECK(enable_bundled.ok() && enable_bundled.enabled);
+            commitPluginToggle(&window, enable_bundled);
+            LIFT_CHECK(window.plugins[0].enabled);
+            LIFT_CHECK(window.plugin_state.disabled.empty());
+
+            const PluginTogglePlan enable_user = planPluginToggle(window, 1);
+            LIFT_CHECK(enable_user.ok() && enable_user.enabled);
+            LIFT_CHECK(enable_user.next_state.user_enabled ==
+                       std::vector<std::string>{"my-plugin"});
+            LIFT_CHECK(enable_user.next_state.disabled.empty());  // 不串表
+            commitPluginToggle(&window, enable_user);
+            LIFT_CHECK(window.plugins[1].enabled);
+            LIFT_CHECK(window.plugin_state.user_enabled ==
+                       std::vector<std::string>{"my-plugin"});
+
+            // 越界 ⇒ OutOfRange；commit 不给越界 plan 改任何东西。
+            const PluginTogglePlan out_of_range = planPluginToggle(window, 9);
+            LIFT_CHECK(!out_of_range.ok());
+            LIFT_CHECK(out_of_range.status == PluginToggleStatus::OutOfRange);
+            commitPluginToggle(&window, out_of_range);
+            LIFT_CHECK(window.plugins[1].enabled);
+        }
+
+        // 坏 id：plan 报 InvalidId；commit 不提交；窗口状态保持旧值（防写出"下次启动硬错"的配置）。
+        {
+            ConfigWindowState window;
+            window.plugins = {bundled};
+            window.plugin_state = AppPluginState{};
+            AppPluginEntry bad = user;
+            bad.id = "bad id";
+            window.plugins.push_back(bad);
+            const PluginTogglePlan plan = planPluginToggle(window, 1);
+            LIFT_CHECK(!plan.ok());
+            LIFT_CHECK(plan.status == PluginToggleStatus::InvalidId);
+            commitPluginToggle(&window, plan);
+            LIFT_CHECK(window.plugin_state.disabled.empty());
+            LIFT_CHECK(window.plugin_state.user_enabled.empty());
+            LIFT_CHECK(!window.plugins[1].enabled);
+            bad.id = "我的插件";
+            window.plugins[1] = bad;
+            LIFT_CHECK(planPluginToggle(window, 1).status == PluginToggleStatus::InvalidId);
+            bad.id = std::string(65, 'a');
+            window.plugins[1] = bad;
+            LIFT_CHECK(planPluginToggle(window, 1).status == PluginToggleStatus::InvalidId);
+        }
 
         // `dedupePluginEntries`：**同来源内**同 id 只留第一个（保持输入顺序）；跨来源同 id 是
         // 两个对象（随包 + 用户脚本各自可启停）⇒ 各留一条，⛔ 不合并。
@@ -329,82 +346,76 @@ int main(int argc, char** argv) {
         LIFT_CHECK(deduped[2].id == "field-point-visible" && deduped[2].name == "user-same-id" &&
                    deduped[2].source == AppPluginSource::User);
 
-        // `countEnabled`：按来源分别计数。
+        // `countEnabled` / `countSource` / `pluginCountsLine`：两个 tab 共用的一行计数。
         const std::vector<AppPluginEntry> entries = {bundled, user};
         LIFT_CHECK(countEnabled(entries, AppPluginSource::Bundled) == 1);
         LIFT_CHECK(countEnabled(entries, AppPluginSource::User) == 0);
         LIFT_CHECK(countSource(entries, AppPluginSource::Bundled) == 1);
         LIFT_CHECK(countSource(entries, AppPluginSource::User) == 1);
+        const std::string counts = pluginCountsLine(entries);
+        LIFT_CHECK(counts.find("随包 1 项（启用 1）") != std::string::npos);
+        LIFT_CHECK(counts.find("用户 1 项（启用 0）") != std::string::npos);
+    }
 
-        // 摘要框：3 按钮 + 正文含目录 / AppData / 计数。
-        const AppDialog summary = buildSummaryDialog("/game/dir", "/dist/AppData", entries);
-        checkDialogInvariants(summary);
-        LIFT_CHECK(summary.buttons.size() == 3);
-        LIFT_CHECK(hasButton(summary, kDialogPrimary, "开始游戏", true, false));
-        LIFT_CHECK(hasButton(summary, kDialogSecondary, "设置…", false, false));
-        LIFT_CHECK(hasButton(summary, kDialogTertiary, "退出", false, true));
-        LIFT_CHECK(summary.body.find("/game/dir") != std::string::npos);
-        LIFT_CHECK(summary.body.find("/dist/AppData") != std::string::npos);
-        LIFT_CHECK(summary.body.find("随包 1 项（启用 1）") != std::string::npos);
-        LIFT_CHECK(summary.body.find("用户 1 项（启用 0）") != std::string::npos);
-        LIFT_CHECK(summary.body.find("HUD 设置页") != std::string::npos);
+    // ---- pure：窗口的写回决策（首启 / 未改 / CLI 覆盖 / 选过目录 / appdata 相对 vs 绝对）------
+    g_current_case = "writeback-decision";
+    {
+        using namespace lift::aot;
 
-        // 设置菜单：3 按钮 + `--plugin` 说明。
-        const AppDialog settings = buildSettingsMenuDialog("/game/dir", entries);
-        checkDialogInvariants(settings);
-        LIFT_CHECK(hasButton(settings, kDialogPrimary, "修改游戏目录", true, false));
-        LIFT_CHECK(hasButton(settings, kDialogSecondary, "插件管理", false, false));
-        LIFT_CHECK(hasButton(settings, kDialogTertiary, "返回", false, true));
-        LIFT_CHECK(settings.body.find("--plugin") != std::string::npos);
-        LIFT_CHECK(settings.body.find("随包 1 项（启用 1）") != std::string::npos);
+        ConfigWritebackRequest first_run;
+        first_run.stored = AppConfig{};
+        first_run.config_found = false;
+        first_run.dist_root = "/dist/root/";
+        first_run.game_dir = "/dist/root/game";
+        first_run.appdata_dir = "/dist/root/AppData";
+        const ConfigWritebackDecision written = planConfigWriteback(first_run);
+        LIFT_CHECK(written.write);
+        LIFT_CHECK(written.config.has_game_dir && written.config.game_dir == "/dist/root/game");
+        LIFT_CHECK(written.config.appdata_mode == AppDataMode::Custom);
+        LIFT_CHECK(written.config.has_appdata_path && written.config.appdata_path == "AppData");
+        // ★ 首启写出的 JSON 必须带 `exe`（否则玩家机回落到 cwd 相对候选）。
+        LIFT_CHECK(written.config.has_exe && written.config.exe == "resources/age/AGE.EXE");
+        LIFT_CHECK(written.config.has_present && written.config.present == "window");
+        LIFT_CHECK(written.config.has_audio && written.config.audio_mode == "sdl" &&
+                   written.config.has_sound && written.config.sound);
 
-        // 随包项：插件 k/N / id / 名称 / 来源 / 状态；按钮默认键在"下一条"上（不在切换上）。
-        const AppDialog bundled_dialog = buildPluginDialog(entries, 0);
-        checkDialogInvariants(bundled_dialog);
-        LIFT_CHECK(bundled_dialog.buttons.size() == 3);
-        LIFT_CHECK(hasButton(bundled_dialog, kDialogPrimary, "禁用", false, false));
-        LIFT_CHECK(hasButton(bundled_dialog, kDialogSecondary, "下一条", true, false));
-        LIFT_CHECK(hasButton(bundled_dialog, kDialogTertiary, "返回", false, true));
-        LIFT_CHECK(bundled_dialog.body.find("插件 1/2") != std::string::npos);
-        LIFT_CHECK(bundled_dialog.body.find("id：field-point-visible") != std::string::npos);
-        LIFT_CHECK(bundled_dialog.body.find("名称：FIELD points") != std::string::npos);
-        LIFT_CHECK(bundled_dialog.body.find("来源：随包（resources/plugins/field-point-visible.ts）") !=
-                   std::string::npos);
-        LIFT_CHECK(bundled_dialog.body.find("状态：启用") != std::string::npos);
-        LIFT_CHECK(bundled_dialog.body.find("顶层代码") == std::string::npos);
+        // 什么都没改（只读介质）⇒ 一个字节都不写。
+        ConfigWritebackRequest unchanged;
+        unchanged.stored = written.config;
+        unchanged.config_found = true;
+        unchanged.dist_root = first_run.dist_root;
+        unchanged.game_dir = first_run.game_dir;
+        unchanged.appdata_dir = first_run.appdata_dir;
+        LIFT_CHECK(!planConfigWriteback(unchanged).write);
 
-        // 用户项：相对路径 + 状态字 + "启用后本次启动即装载（会执行顶层代码）"警告。
-        const AppDialog user_dialog = buildPluginDialog(entries, 1);
-        checkDialogInvariants(user_dialog);
-        LIFT_CHECK(hasButton(user_dialog, kDialogPrimary, "启用", false, false));
-        LIFT_CHECK(user_dialog.body.find("插件 2/2") != std::string::npos);
-        LIFT_CHECK(user_dialog.body.find("来源：用户（plugins/my-plugin.js）") != std::string::npos);
-        LIFT_CHECK(user_dialog.body.find("状态：禁用") != std::string::npos);
-        LIFT_CHECK(user_dialog.body.find("启用后本次启动即装载（会执行顶层代码）") !=
-                   std::string::npos);
-        LIFT_CHECK(user_dialog.kind == AppDialogKind::Warning);
+        // CLI `--game-dir` / env 覆盖：⛔ 不写进文件（那不是用户的配置）。
+        ConfigWritebackRequest game_override = unchanged;
+        game_override.game_dir = "/elsewhere/game";
+        game_override.game_dir_from_override = true;
+        const ConfigWritebackDecision game_override_decision = planConfigWriteback(game_override);
+        LIFT_CHECK(!game_override_decision.write);
+        LIFT_CHECK(game_override_decision.config.game_dir == first_run.game_dir);
 
-        // 切换成功后的"已保存…"追加行。
-        const AppDialog saved_dialog = buildPluginDialog(entries, 1, "已保存到 amayui.json：本次启动即生效。");
-        LIFT_CHECK(saved_dialog.body.find("已保存到 amayui.json：本次启动即生效。") !=
-                   std::string::npos);
+        // 玩家在窗口里主动选过目录 ⇒ 即便值相同也强制落盘（旧口径）。
+        ConfigWritebackRequest picked = unchanged;
+        picked.game_dir_picked = true;
+        LIFT_CHECK(planConfigWriteback(picked).write);
 
-        // 没有插件：1 按钮（同时是 Return 与 Esc），正文两路径 + 不存在 / 为空分支。
-        const AppDialog no_plugin_missing = buildNoPluginDialog("", false);
-        checkDialogInvariants(no_plugin_missing);
-        LIFT_CHECK(no_plugin_missing.buttons.size() == 1);
-        LIFT_CHECK(hasButton(no_plugin_missing, kDialogPrimary, "返回", true, true));
-        LIFT_CHECK(no_plugin_missing.body.find("没有可用的插件脚本") != std::string::npos);
-        LIFT_CHECK(no_plugin_missing.body.find("只认合法文件名的 .ts / .js / .mts") !=
-                   std::string::npos);
-        LIFT_CHECK(no_plugin_missing.body.find("resources/plugins/index.json") != std::string::npos);
-        LIFT_CHECK(no_plugin_missing.body.find("用户脚本目录：plugins/（不存在）") != std::string::npos);
+        // appdata 在 distRoot 之外（玩家自选目录）⇒ 写绝对路径。
+        ConfigWritebackRequest outside = unchanged;
+        outside.appdata_dir = "/home/me/Saves";
+        const ConfigWritebackDecision outside_decision = planConfigWriteback(outside);
+        LIFT_CHECK(outside_decision.write);
+        LIFT_CHECK(outside_decision.config.appdata_path == lexicalHostPath("/home/me/Saves"));
 
-        const AppDialog no_plugin_empty =
-            buildNoPluginDialog("没有发行插件清单（开发构建）⇒ 不自动装载", true);
-        checkDialogInvariants(no_plugin_empty);
-        LIFT_CHECK(no_plugin_empty.body.find("用户脚本目录：plugins/（为空）") != std::string::npos);
-        LIFT_CHECK(no_plugin_empty.body.find("开发构建") != std::string::npos);
+        // CLI `--appdata` 覆盖：⛔ 不写 appdata（其它项不动 ⇒ 整次不写）。
+        ConfigWritebackRequest appdata_override = unchanged;
+        appdata_override.appdata_dir = "/tmp/other";
+        appdata_override.appdata_from_override = true;
+        const ConfigWritebackDecision appdata_override_decision =
+            planConfigWriteback(appdata_override);
+        LIFT_CHECK(!appdata_override_decision.write);
+        LIFT_CHECK(appdata_override_decision.config.appdata_path == "AppData");
     }
 
 
@@ -447,6 +458,26 @@ int main(int argc, char** argv) {
         writeText(valid, valid_text);
     }
     const fs::path missing_font = root / "nope.ttf";
+
+    // ---- pure：窗口初始状态（有效目录 / 缺目录；不建窗口、不需要 GPU）------------------------
+    g_current_case = "window-model-initial";
+    {
+        using namespace lift::aot;
+        ConfigWindowInput good;
+        good.game_dir = pathToUtf8(game);
+        const ConfigWindowState valid_state = initialConfigWindowState(good);
+        LIFT_CHECK(valid_state.game_dir_valid);
+        LIFT_CHECK(valid_state.banner_error.empty());
+        LIFT_CHECK(valid_state.outcome == ConfigWindowOutcome::Quit);
+        LIFT_CHECK(valid_state.game_dir == good.game_dir);
+
+        ConfigWindowInput missing;
+        missing.game_dir = pathToUtf8(root / "does-not-exist");
+        const ConfigWindowState missing_state = initialConfigWindowState(missing);
+        LIFT_CHECK(!missing_state.game_dir_valid);
+        LIFT_CHECK(!missing_state.banner_error.empty());
+        LIFT_CHECK(missing_state.banner_error.find("AGE.EXE") != std::string::npos);
+    }
 
     // ---- ① 坏 schema ⇒ exit 2 + 点名 schema ----
     g_current_case = "schema-mismatch";
