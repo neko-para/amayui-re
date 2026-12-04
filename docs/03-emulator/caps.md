@@ -134,6 +134,11 @@ extra       = implemented \ required                                  // 声明�
   `gpu_invw_ok` 整批拒（bit 21 收窄成"顶点 `w` 不可表示"），202 的透视 `Proj` 批**真入队、真画**；
   口径 / 判据 / 读数见 `gpu-perspective.md`。★ 但 **202 的真 run 可达性仍未观测**：`--until 0x00418340`
   在现有配方（TITLE→GAMESTART→ADV→FELLOW→SAVE）上不命中 ⇒ "雪真的出现"仍缺真 run 证据（§7 第 5 条）。
+  ★ **2026-12-04 更正**：`--until 0x00418340` 的 0 命中**不能**当"没执行"的证据（AOT 把 guest 的 `call` 编成直接
+  `lift_cc_<callee>`，`--until` 只判派发块边界）⇒ **读数保留、推理作废**（0 命中说明不了执行与否）。202 的真实状态改由两条独立判据定：
+  ① 数据面 —— 941 份脚本的 189 个 `4fdb` 写点**没有一处写 2**（`gpu-perspective.md` §9 的更正块）；
+  ② 运行面 —— 2026-12-04 的 run 里 `i326` 的 opcode 钩子 = 0、`D3DXCreateEffect*` = 0 次（同 run 正控非 0）。
+  ⇒ 现有语料里 202 **不可达**；⛔ 不写成"雪景不存在"（**真机对照未做**）。⛔ 不要用 `--until <函数入口>` 当可达性判据。
 - 设备 `Create/SetVertexShader` / `Create/SetPixelShader` 未实现 ⇒ 被调用即 `comUnsupported` 响停（§2.1）：
   **已声明的能力边界**，⛔ 不是偏离、⛔ 不进等式。
 
@@ -151,6 +156,12 @@ extra       = implemented \ required                                  // 声明�
    **没有 202 创建记录** ⇒ run 级可达性未观测。⚠ `0x00418340` 是 `Set3DEffectSnow` 的**函数入口**，
    但**不是派发块入口**（`out/aot/lift_table.inc` 里没有）⇒ 直接 `--until 0x00418340` 永远不命中（BUG-31）。
    可达性配方归 **N1**（`REQ-01M7NNNMPFB1GDB52J662Y1CMZ`），⛔ 不要用"没命中"当"不可达"。
+   ★ **2026-12-04 更正**：上面"`out/aot/lift_table.inc` 里没有"**已不准** —— 当前生成物**有**
+   `LIFT_AOT_ENTRY(0x00418340u, lift_cc_418340)`；但"`--until` 永远不命中"**仍成立**，理由要换成
+   **表项存在 ≠ 会被派发**（AOT 把 guest 的 `call` 编成直接 `lift_cc_<callee>`，`--until` 只判派发块边界）。
+   ⇒ "没命中 ⇒ 没执行"这条推理作废；202 的可达性改按别的判据：opcode 钩子 `i326`（现有 run = 0）+
+   `LIFT_AOT_SHIM_TRACE=1` 里 `D3DXCreateEffectFromResource*` 的资源号 `202`，再加数据面
+   （189 个 `4fdb` 写点**没有一处写 2** ⇒ **现有语料里不可达**；⛔ 不写成"雪景不存在"，**真机对照未做**）。
 
 ## 8. 读数（2026-11-18 / win32 / RelWithDebInfo / `windows-x64`）
 
