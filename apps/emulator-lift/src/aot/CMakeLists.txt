@@ -520,6 +520,10 @@ if(APPLE)
         # CMake 的 bundle 名由 target OUTPUT_NAME 决定（AGE-CN.app）；发行目录名固定
         # AmayuiCN.app，因此在 install 阶段做一次纯 rename（不重写 bundle 内容）。
         if(EXISTS "${CMAKE_INSTALL_PREFIX}/AGE-CN.app")
+            # 重复 install 到同一 prefix 时，先删旧发行目录，避免 rename 撞已存在目录。
+            if(EXISTS "${CMAKE_INSTALL_PREFIX}/AmayuiCN.app")
+                file(REMOVE_RECURSE "${CMAKE_INSTALL_PREFIX}/AmayuiCN.app")
+            endif()
             file(RENAME "${CMAKE_INSTALL_PREFIX}/AGE-CN.app" "${CMAKE_INSTALL_PREFIX}/AmayuiCN.app")
         endif()
         set(_app "${CMAKE_INSTALL_PREFIX}/AmayuiCN.app")
@@ -554,6 +558,8 @@ add_custom_command(
             -DSTAGE_DIR=${LIFT_GUI_STAGE}
             -P "${PROJECT_SOURCE_DIR}/cmake/stage_gui.cmake"
     DEPENDS emulator-lift-gui emulator-lift-aot-core ${LIFT_GUI_RESOURCE_DEP}
+            "${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt"
+            "${CMAKE_BINARY_DIR}/cmake_install.cmake"
     COMMENT "stage GUI install tree (AGE-CN + core dylib/DLL, ad-hoc signed on mac) -> out/gui-stage"
     VERBATIM)
 add_custom_target(emulator-lift-gui-stage DEPENDS "${LIFT_GUI_STAGE}/.stamp")
