@@ -230,6 +230,27 @@ void vwarn(const char* what, const char* fmt, ...) {
 }
 
 // ---------------------------------------------------------------------------------------
+// 形状层兜底的**按方法名**一次性日志
+//
+// ★ 修的是什么：`firstTime(st, role*8+1)` 只让"同一状态块 + 同一角色"的**第一条**方法进日志，
+//   后面被兜底吞掉的方法连名字都看不到（影响评估 §2.10）。这里改成键 = 状态块 EA + 接口名 +
+//   方法名：每个状态块上的每条兜底方法各出声一次，⛔ 不按帧刷屏。
+// ★ 只做**日志去重**：⛔ 不改任何返回值 / 出参（形状层的返回码一个字都不动）。
+//   st=0（对象没有共享状态）时退化成"接口名 + 方法名"一把键，照样只出声一次。
+bool firstTimeShapeFallback(std::uint32_t st, const char* iface, const std::string& name) {
+    static std::unordered_map<std::string, bool>* seen =
+        new std::unordered_map<std::string, bool>();
+    char key[320];
+    std::snprintf(key, sizeof(key), "%08X/%s/%s", st, iface ? iface : "?", name.c_str());
+    return seen->emplace(key, true).second;
+}
+
+void logShapeFallback(std::uint32_t st, const char* iface, const std::string& name) {
+    if (!firstTimeShapeFallback(st, iface, name)) return;
+    vlog(iface, "%s: 形状层兜底 ⇒ S_OK（返回值/出参不变；本线不实现它的语义）", name.c_str());
+}
+
+// ---------------------------------------------------------------------------------------
 // `dshow::Graph` 的宿主侧表（key = (X86* 身份, 共享状态块 EA)）
 // ★ 为什么要带机器身份：本表的 static 生命周期长于单台 Machine；两轮测试 / 两次装配时
 //   guest 堆会把同一个 EA 再发一次 ⇒ 只按 EA 会拿到**上一台机器**的 Graph（`X86&` 悬垂）。
@@ -882,6 +903,7 @@ void videoDispatch(X86& cpu, ShimCall& call) {
         if (name == "ShouldOperationContinue") { call.result = kSOk; return; }
         // RemoveFilter / Connect* / Reconnect / Disconnect / SetDefaultSyncSource /
         // RenderFile / SetLogFile / Abort ⇒ S_OK（DShow 路径无调用点）
+        logShapeFallback(st, iface.c_str(), name);
         call.result = kSOk;
         return;
     }
@@ -920,6 +942,7 @@ void videoDispatch(X86& cpu, ShimCall& call) {
             return;
         }
         if (name == "RenderFile") { call.result = kSOk; return; }
+        logShapeFallback(st, iface.c_str(), name);
         call.result = kSOk;
         return;
     }
@@ -945,6 +968,7 @@ void videoDispatch(X86& cpu, ShimCall& call) {
             return;
         }
         if (name == "GetNotifyFlags") { writeU32(cpu, call.u32(1), 0); call.result = kSOk; return; }
+        logShapeFallback(st, iface.c_str(), name);
         call.result = kSOk;
         return;
     }
@@ -976,6 +1000,7 @@ void videoDispatch(X86& cpu, ShimCall& call) {
         if (n == "GetPositions") { writeU64(cpu, call.u32(1), 0); writeU64(cpu, call.u32(2), 0); call.result = kSOk; return; }
         // IsFormatSupported / QueryPreferredFormat / GetTimeFormat / IsUsingTimeFormat / SetTimeFormat /
         // SetPositions / SetRate ⇒ S_OK
+        logShapeFallback(st, iface.c_str(), name);
         call.result = kSOk;
         return;
     }
@@ -1018,6 +1043,7 @@ void videoDispatch(X86& cpu, ShimCall& call) {
         if (n == "get_Rate") { writeDouble(cpu, call.u32(1), 1.0); call.result = kSOk; return; }
         if (n == "CanSeekForward" || n == "CanSeekBackward") { writeU32(cpu, call.u32(1), 0); call.result = kSOk; return; }
         // put_* ⇒ S_OK
+        logShapeFallback(st, iface.c_str(), name);
         call.result = kSOk;
         return;
     }
@@ -1042,6 +1068,7 @@ void videoDispatch(X86& cpu, ShimCall& call) {
             return;
         }
         if (name == "IsCursorHidden") { writeU32(cpu, call.u32(1), 0); call.result = kSOk; return; }
+        logShapeFallback(st, iface.c_str(), name);
         call.result = kSOk;
         return;
     }
@@ -1063,6 +1090,7 @@ void videoDispatch(X86& cpu, ShimCall& call) {
             return;
         }
         if (name == "get_Volume" || name == "get_Balance") { writeU32(cpu, call.u32(1), 0); call.result = kSOk; return; }
+        logShapeFallback(st, iface.c_str(), name);
         call.result = kSOk;
         return;
     }
@@ -1078,10 +1106,13 @@ void videoDispatch(X86& cpu, ShimCall& call) {
             call.result = kSOk;
             return;
         }
+        logShapeFallback(st, iface.c_str(), name);
         call.result = kSOk;
         return;
     }
 
+    // 未知角色（iface 不在方法表里）：仍按方法名留一条，⛔ 不静默返回 S_OK。
+    logShapeFallback(st, iface.empty() ? "quartz" : iface.c_str(), name);
     call.result = kSOk;
 }
 
@@ -1173,6 +1204,9 @@ void streamDispatch(X86& cpu, ShimCall& call) {
     if (name == "GetEndOfStreamEventHandle") { writeU32(cpu, call.u32(1), 0); call.result = kSOk; return; }
     if (name == "GetState") { writeU32(cpu, call.u32(1), 0); call.result = kSOk; return; }
     if (name == "GetTime" || name == "GetDuration") { writeU64(cpu, call.u32(1), 0); call.result = kSOk; return; }
+    // 形状层兜底：SetState / Seek / Initialize / OpenFile / OpenMoniker / Render 等未列举的槽。
+    // ★ 按方法名各留一条 Info（⛔ 不再"同一状态块同一角色只看得到第一条方法"）；返回值仍是 S_OK。
+    logShapeFallback(st, "IAMMultiMediaStream", name);
     call.result = kSOk;
 }
 
@@ -1235,7 +1269,29 @@ void streamChildDispatch(X86& cpu, ShimCall& call) {
     }
     if (name == "GetState") { writeU32(cpu, call.u32(1), 0); call.result = kSOk; return; }
     if (name == "GetTime" || name == "GetDuration") { writeU64(cpu, call.u32(1), 0); call.result = kSOk; return; }
-    if (name == "GetEndOfStreamEventHandle") { writeU32(cpu, call.u32(1), 0); call.result = kSOk; return; }
+    if (name == "GetEndOfStreamEventHandle") {
+        writeU32(cpu, call.u32(1), 0);
+        // ★ 这里**保持** S_OK + NULL（⛔ 不改 E_NOTIMPL：会改变 guest 分支）。代价必须可回查：
+        //   guest 若拿这个 NULL 去 `WaitForSingleObject`，会撞等待硬错误（SCOPE §1，loud 不是静默）。
+        if (firstTimeShapeFallback(st, "IMultiMediaStream", name)) {
+            vlog("IMultiMediaStream",
+                 "GetEndOfStreamEventHandle: 返回 S_OK + NULL；若 guest 拿它去 WaitForSingleObject "
+                 "会撞等待硬错误（本线没有真正的结束事件）");
+        }
+        call.result = kSOk;
+        return;
+    }
+    if (name == "SetState" || name == "Seek") {
+        // ★ 流状态 / 定位不建模：形状层立即 S_OK，⛔ 不冒充"真的切了状态 / 定位了"。
+        //   按方法名各一条 Info（每个状态块一次），让"guest 调过哪一条"可回查。
+        if (firstTimeShapeFallback(st, "IMultiMediaStream", name)) {
+            vlog("IMultiMediaStream", "%s: 形状层兜底 ⇒ S_OK（本线不建模流状态 / 定位）", name.c_str());
+        }
+        call.result = kSOk;
+        return;
+    }
+    // 其余未列举的槽：同样按方法名留一条（⛔ 不改返回值）。
+    logShapeFallback(st, "IMultiMediaStream", name);
     call.result = kSOk;
 }
 

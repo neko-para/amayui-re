@@ -439,6 +439,13 @@ void shimTestCooperativeLevel(X86& cpu, ShimCall& call) {
     // ★ 恒 `D3D_OK`：本线 `present` 恒 `S_OK`，没有 `D3DERR_DEVICELOST` 状态机 ⇒ 设备**不会真丢**。
     //   偏差（⛔ 不是"与 D3D9 等价"）：真机独占全屏丢焦点时会答 `D3DERR_DEVICELOST`，本线没有那条路；
     //   guest 的 `DEVICELOST → Sleep(100) → 重试` 循环因此永远不会发生（`3d-gap.md` §6 #8）。
+    //   ★ 首调用 Info（⛔ 不是每帧）：让"重试循环是死路"这件事在日志里可回查；⛔ 不造丢失状态机。
+    static bool logged = false;
+    if (!logged) {
+        logged = true;
+        d3d9Log("TestCooperativeLevel",
+                "恒 D3D_OK；本线无 DEVICELOST 状态机（Reset 恒 S_OK ⇒ guest 的 50 次重试是死路）");
+    }
     call.result = d3d9::kOk;
 }
 

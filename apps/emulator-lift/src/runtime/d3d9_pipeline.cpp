@@ -18,7 +18,9 @@
 //     取**最近级**（不做三线性）—— 但"1:1 / 放大 ⇒ level 0"这条必须成立（判据在守卫里）。
 //     决策见 `samplerUsesLinear` + `mipLevelForLod`（⛔ 不是"参数传了却不用"）。
 //   · 采样器 MIPFILTER：`NONE` ⇒ 只 level 0；非 NONE ⇒ 允许选 mip 级（LINEAR 三线性按**最近级**近似）。
-//   · 采样器 MAXMIPLEVEL / LODBIAS：仍记录、不影响像素（本线不做 LOD 偏置/上限，⛔ 不静默改像素）。
+//   · 采样器 MAXMIPLEVEL：值 != 0 时记具名位 46（本线不做 LOD 上限、像素不变；⛔ 不是静默项）。
+//   · 采样器 LODBIAS：只记录、不影响像素（本线不做 LOD 偏置，⛔ 不静默改像素）。
+//   · 纹理级 RESULTARG：值 != 0（TEMP）时记具名位 45，结果仍写 CURRENT（本线没有 TEMP 寄存器）。
 //   · 多重采样 / 抗锯齿 / 线框 / patch / 顶点混合：不支持 ⇒ 记录 + 一行日志。
 //   · 顶点声明（D3DVERTEXELEMENT9）：`DrawPrimitive` / `DrawIndexedPrimitive` 支持**一份**受支持形状
 //     —— POSITION(FLOAT3) + TEXCOORD0(FLOAT2) [+ COLOR0(D3DCOLOR)]，元素可以落在**两条流**上
@@ -277,6 +279,22 @@ enum UnsupportedBit : std::uint32_t {
     //     `SetTexture`）⇒ 两条可以独立发生（实测：203 的 blur 只绑 Tex0 ⇒ 33 不触发）。
     //   ★ P1 的临时位（`kUnEffectShaderNotExecuted`，"只记状态不执行"）**已删**。
     kUnEffectProgramNotExecuted = 44,
+    // ---- 45 / 46：两张**纹理级 / 采样器**状态（`D3DTSS_RESULTARG` / `D3DSAMP_MAXMIPLEVEL`）----
+    //   ★ 语义：只在**非默认值**时置位 —— 45 = RESULTARG != CURRENT(0)（本线没有 TEMP 寄存器，
+    //     结果仍写 CURRENT）；46 = MAXMIPLEVEL != 0（本线不做 mip 上限）。
+    //     `.lst` 0 站点、本 run 0 次（影响评估 §2.6）⇒ 只补记录、⛔ 不实现语义。
+    //   ★ 为什么不复用既有位（每条都点名）：
+    //     · 13 `kUnTextureOp` 是 **D3DTOP**（color/alpha op 的值）的判据；RESULTARG 是"把结果写到
+    //       哪个寄存器"（CURRENT/TEMP），两者可独立发生 ⇒ 共用一位会让"op 不支持"与"目标寄存器
+    //       不支持"在账上 / 守卫里分不开（两条断言互成恒真）。
+    //     · 12 `kUnSamplerState` 是"其它 sampler state"的**兜底**（BORDER / 未列举的类型）；把具名的
+    //       MAXMIPLEVEL 塞进去，日志 / 位图就只能说"某个其它采样器状态"，失去"是哪一条"。
+    //     · 41 `kUnRenderStateStored` 是**合法 D3DRS** 的 B 档判据（守卫断言 B 档有 41）；45/46 是
+    //       texture-stage / sampler state，不是 D3DRS ⇒ 复用会让"B 档只存"的断言被别的 API 置位。
+    //   ★ 位图容量：`kPlUnsupported` 后固定 8 × 32 = 256 位（`kPlVertexDeclGen = kPlUnsupported + 32u`）
+    //     ⇒ 45/46 不越界、不改变任何既有位号；`PipelineInfo::unsupported[8]` 同宽，无序列化格式。
+    kUnTextureStageResultArg = 45,  // D3DTSS_RESULTARG != CURRENT(0)（本线无 TEMP 寄存器）
+    kUnSamplerMaxMipLevel = 46,     // D3DSAMP_MAXMIPLEVEL != 0（本线不做 mip 上限）
 };
 
 // ★ 合法 D3DRS 的**唯一**判据（`REQ-01M7A3M73R3XYMM7J4KNQ1VNV7`）：
@@ -706,6 +724,8 @@ const char* unsupportedBitName(std::uint32_t bit) {
     if (bit == kUnDepthClearZ) return "Clear(ZBUFFER) 的 z 越界";
     if (bit == kUnSpriteRtFeedbackLoop) return "sprite 反馈环";
     if (bit == kUnEffectProgramNotExecuted) return "effect draw 被拒（程序不在实现集 ⇒ pipelineTrap；本位只剩其它 effect 拒批）";
+    if (bit == kUnTextureStageResultArg) return "D3DTSS_RESULTARG（TEMP 寄存器）";
+    if (bit == kUnSamplerMaxMipLevel) return "D3DSAMP_MAXMIPLEVEL（mip 上限）";
     return "未分配";
 }
 
@@ -744,6 +764,14 @@ void initDefaults(X86& cpu, std::uint32_t pe, int width, int height) {
     setRs(cpu, pe, kRsColorVertex, 1u);
     setRs(cpu, pe, kRsLocalViewer, 0u);
     setRs(cpu, pe, kRsNormalizeNormals, 0u);
+    // ★ 一次性说明（⛔ 不是静默项）：默认值按 SDK 写 0，但本线的光照数学**恒按两者 TRUE** 做
+    //   （`applyLighting` 的 `vdir` 是"顶点 → 眼"= LOCALVIEWER=TRUE；法线进光照方程前**总是**
+    //   归一化 = NORMALIZENORMALS=TRUE）⇒ 这是**已声明的近似**，⛔ 不记 bit41（41 是"合法但本线
+    //   不实现"的 B 档判据，会把已声明近似误报成缺口，且默认 0 会让每次 Set 都响）。
+    //   每个设备建 / Reset 各打一次（Info 级）；guest 显式设 0 的说明在 `setRenderState`。
+    pipeLog("unsupported",
+            "D3DRS_LOCALVIEWER / NORMALIZENORMALS：默认 0，但光照数学恒按 TRUE（已声明近似）；"
+            "⛔ 不是静默项、不改数学");
     setRs(cpu, pe, kRsDiffuseMaterialSource, 0u);   // D3DMCS_MATERIAL
     setRs(cpu, pe, kRsSpecularMaterialSource, 0u);
     setRs(cpu, pe, kRsAmbientMaterialSource, 0u);
@@ -2319,6 +2347,21 @@ std::uint32_t setRenderState(X86& cpu, std::uint32_t dev, std::uint32_t state, s
         case kRsDitherEnable:
             if (value != 0u) recordUnsupported(cpu, pe, kUnDither, "D3DRS_DITHERENABLE", value);
             break;
+        // ★ LOCALVIEWER(142) / NORMALIZENORMALS(143)：**只存**（tier 不动）。显式设 0 时留一条说明，
+        //   设 1 与光照数学一致 ⇒ 不必出声。⛔ 不记 bit41（那是"合法但本线不实现"的 B 档判据，
+        //   会把已声明的近似误报成缺口）；⛔ 不改 `applyLighting` 的数学（理由见 initDefaults）。
+        case kRsLocalViewer:
+        case kRsNormalizeNormals:
+            if (value == 0u) {
+                static std::bitset<256> explained;
+                if (!explained.test(state)) {
+                    explained.set(state);
+                    pipeLog("SetRenderState",
+                            "State=%u(%s)=0：本线光照数学恒按 TRUE（已声明近似）；⛔ 不记 bit41、不改数学",
+                            state, state == kRsLocalViewer ? "LOCALVIEWER" : "NORMALIZENORMALS");
+                }
+            }
+            break;
         // ---- C 档（值敏感）：惰性值 0 放行；有效值 ⇒ 记账 + INVALIDCALL，⛔ **不写**状态块 ----
         //   ★ 不能"记账但仍 setRs"（那还是静默通过）；`log_key=state` 让 5 个状态各自在日志里可辨识。
         case kRsSlopeScaleDepthBias:
@@ -2432,6 +2475,12 @@ std::uint32_t setSamplerState(X86& cpu, std::uint32_t dev, std::uint32_t stage, 
             }
             break;
         case kSampMaxMipLevel:
+            // ★ 值 != 0 ⇒ 具名位 46：本线不做 mip 上限（采样仍按 LOD 选级），⛔ 不是静默吞掉。
+            //   值 0 是默认（= 不限制）⇒ 照旧存下、不记账（避免默认状态也刷一条）。
+            if (value != 0u)
+                recordUnsupported(cpu, pe, kUnSamplerMaxMipLevel, "D3DSAMP_MAXMIPLEVEL（本线不做 mip 上限）",
+                                  value);
+            break;
         case kSampMaxAnisotropy:
             break;
         default:
@@ -2483,6 +2532,13 @@ std::uint32_t setTextureStageState(X86& cpu, std::uint32_t dev, std::uint32_t st
     }
     if (type == kTssTexCoordIndex && (value & 0x10000u) != 0u) {
         recordUnsupported(cpu, pe, kUnTexCoordIndex, "D3DTSS_TEXCOORDINDEX 的相机空间生成标志", value);
+    }
+    // ★ D3DTSS_RESULTARG：0 = CURRENT（默认，本线就是"结果写 CURRENT"）⇒ 不记账；
+    //   非 0 = TEMP 寄存器 ⇒ 本线没有那个寄存器（结果仍写 CURRENT），记具名位 45。
+    //   ⛔ 不实现 TEMP 语义、⛔ 不改返回值：值照旧存下（GetTextureStageState 读得到）。
+    if (type == kTssResultArg && value != 0u) {
+        recordUnsupported(cpu, pe, kUnTextureStageResultArg,
+                          "D3DTSS_RESULTARG 非 CURRENT（TEMP；本线无 TEMP 寄存器，结果仍写 CURRENT）", value);
     }
     plSet(cpu, pe, kPlTexStages + (stage * kPlTexStageTypes + type) * 4u, value);
     return kOk;

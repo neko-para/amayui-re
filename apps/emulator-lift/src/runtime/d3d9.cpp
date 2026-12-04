@@ -330,6 +330,20 @@ bool readPresentParams(X86& cpu, std::uint32_t ea, PresentParams* out, std::stri
     return true;
 }
 
+// ★ 深度请求的**可回查记录**（影响评估 §2.5；SCOPE 候选"3D 深度恒 float32"）：本线深度**恒 32bpp float**
+//   （`createForDevice` 无条件建 float 表面，guest 拿不到深度值 ⇒ 对 guest 不可见）。
+//   这里只补"请求值 + 不自洽组合"的记录，⛔ 不实现 D24S8、⛔ 不失败（当前唯一调用点恒 1/75）。
+//   判据由单取自影响评估：`enable==0 && format!=0` 或 `enable!=0 && format!=75(D24S8)`。
+void warnDepthRequestMismatch(const char* what, const PresentParams& present) {
+    const bool mismatch = (!present.auto_depth_stencil && present.auto_depth_stencil_format != 0u) ||
+                          (present.auto_depth_stencil && present.auto_depth_stencil_format != 75u);
+    if (!mismatch) return;
+    d3d9Warn(what,
+             "深度请求不自洽：EnableAutoDepthStencil=%d、AutoDepthStencilFormat=%u ⇒ 本线深度恒 float32；"
+             "请求的格式/开关被记录但不切换实现",
+             present.auto_depth_stencil ? 1 : 0, present.auto_depth_stencil_format);
+}
+
 // ---------------------------------------------------------------------------------------
 // 设备状态
 // ---------------------------------------------------------------------------------------
@@ -419,11 +433,14 @@ std::uint32_t createDeviceState(X86& cpu, const CreateRequest& req, std::string*
         cpu.heap->free(state);
         return 0;
     }
+    warnDepthRequestMismatch("CreateDevice", req.present);
     d3d9Log("CreateDevice",
             "后缓冲 %dx%d D3DFORMAT=%u（%ubpp，pitch=%u）· device_type=%u · behavior=0x%X · hFocusWindow=0x%08X "
-            "· windowed=%d · 像素块 0x%08X · 状态块 0x%08X",
+            "· windowed=%d · EnableAutoDepthStencil=%d · AutoDepthStencilFormat=%u "
+            "· 像素块 0x%08X · 状态块 0x%08X",
             width, height, format, bpp, gs ? gs->pitch : 0u, req.device_type, req.behavior_flags,
-            req.hfocus_window, req.present.windowed ? 1 : 0, arena, state);
+            req.hfocus_window, req.present.windowed ? 1 : 0, req.present.auto_depth_stencil ? 1 : 0,
+            req.present.auto_depth_stencil_format, arena, state);
     return state;
 }
 
@@ -628,10 +645,12 @@ std::uint32_t resetDeviceState(X86& cpu, std::uint32_t state, const PresentParam
     cpu.mem->wr32(state + kDvHwnd, present.device_window);
     cpu.mem->wr32(state + kDvWindowed, present.windowed ? 1u : 0u);
     cpu.mem->wr32(state + kDvAutoDepthFormat, present.auto_depth_stencil_format);
+    warnDepthRequestMismatch("Reset", present);
     d3d9Log("Reset",
             "后缓冲 %dx%d D3DFORMAT=%u（%ubpp，pitch=%u）· 新 arena 0x%08X（旧 0x%08X）· 新流水线 0x%08X"
-            "（旧 0x%08X）· 状态 / 深度已重置",
-            width, height, format, bpp, gs->pitch, new_arena, old_arena, new_pipeline, old_pipeline);
+            "（旧 0x%08X）· EnableAutoDepthStencil=%d · AutoDepthStencilFormat=%u · 状态 / 深度已重置",
+            width, height, format, bpp, gs->pitch, new_arena, old_arena, new_pipeline, old_pipeline,
+            present.auto_depth_stencil ? 1 : 0, present.auto_depth_stencil_format);
     return kOk;
 }
 

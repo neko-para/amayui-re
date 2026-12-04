@@ -203,7 +203,7 @@ constexpr std::uint32_t kSampMagFilter = 5;
 constexpr std::uint32_t kSampMinFilter = 6;
 constexpr std::uint32_t kSampMipFilter = 7;
 constexpr std::uint32_t kSampMipLodBias = 8;
-constexpr std::uint32_t kSampMaxMipLevel = 9;
+constexpr std::uint32_t kSampMaxMipLevel = 9;  // 值 != 0 ⇒ 记 bit46（本线不做 mip 上限）
 constexpr std::uint32_t kSampMaxAnisotropy = 10;
 
 // D3DTEXTUREADDRESS
@@ -230,7 +230,7 @@ constexpr std::uint32_t kTssTexCoordIndex = 11;
 constexpr std::uint32_t kTssTextureTransformFlags = 24;
 constexpr std::uint32_t kTssColorArg0 = 26;
 constexpr std::uint32_t kTssAlphaArg0 = 27;
-constexpr std::uint32_t kTssResultArg = 28;
+constexpr std::uint32_t kTssResultArg = 28;  // 值 != 0(TEMP) ⇒ 记 bit45（结果仍写 CURRENT）
 constexpr std::uint32_t kTssConstant = 32;
 
 // D3DTEXTUREOP
@@ -383,7 +383,7 @@ bool unsupportedBitOfRun(std::uint32_t bit);
 // ★ 为什么单独一条：D3D9 的深度清除值 ∈ [0,1]；越界（含 NaN / ±inf）在本线是**显式拒绝 + 记账**，
 //   ⛔ 既不 clamp 也不静默丢弃。判据写成 `z >= 0 && z <= 1`（NaN 天然为假）⇒ 一条覆盖全部越界形态。
 // ★ 为什么它在这里而不是 `d3d9.cpp`：位图（`enum UnsupportedBit`）是 `d3d9_pipeline.cpp` 的私有物，
-//   Clear 的 shim 不该知道 0..42 的全部取值 ⇒ 只暴露"判域 + 记这一位"两个窄入口。
+//   Clear 的 shim 不该知道 0..46 的全部取值 ⇒ 只暴露"判域 + 记这一位"两个窄入口。
 bool depthClearZInRange(float z);
 // 越界 ⇒ 记账（具名位 42 = "Clear(ZBUFFER) 的 z 越界"）+ 默认级别可见的 `pipeWarn` 一行；
 //   `pipeline_state` 为 0 / 不是本模块的状态块 ⇒ 没有位图可写，仍然出声（⛔ 不静默）。
@@ -658,7 +658,7 @@ struct SamplerStateSnapshot {
     std::uint32_t mag_filter = 0;      // D3DSAMP_MAGFILTER
     std::uint32_t min_filter = 0;      // D3DSAMP_MINFILTER
     std::uint32_t mip_filter = 0;      // D3DSAMP_MIPFILTER
-    std::uint32_t max_mip_level = 0;   // D3DSAMP_MAXMIPLEVEL
+    std::uint32_t max_mip_level = 0;   // D3DSAMP_MAXMIPLEVEL（值 != 0 ⇒ 只记 bit46；本线不做 mip 上限）
     std::uint32_t mip_lod_bias = 0;    // D3DSAMP_MIPMAPLODBIAS 的**位模式**（float 原样保存 / 恢复）
     std::uint32_t max_anisotropy = 0;  // D3DSAMP_MAXANISOTROPY
 };
