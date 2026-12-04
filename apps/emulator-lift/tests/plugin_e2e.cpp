@@ -57,13 +57,13 @@ int main(int argc, char** argv) {
     using namespace lift_test;
 
     if (argc < 4) {
-        LIFT_SKIP("需要 CTest 传 <emulator-lift-aot> <AGE.EXE__dumped.sectfix.EXE> <安装树>（见 CMakeLists）");
+        LIFT_SKIP("需要 CTest 传 <amayui-cli> <AGE.EXE__dumped.sectfix.EXE> <安装树>（见 CMakeLists）");
     }
     const fs::path exe = fs::path(argv[1]);
     const fs::path age_exe = fs::path(argv[2]);
     const fs::path game_dir = fs::path(argv[3]);
     const fs::path fixture = fs::path(LIFT_PLUGIN_FIXTURES_DIR) / "headless.js";
-    if (!fs::exists(exe)) LIFT_SKIP("emulator-lift-aot 不在场");
+    if (!fs::exists(exe)) LIFT_SKIP("amayui-cli 不在场");
     if (!fs::exists(age_exe)) LIFT_SKIP("执行源（corpus/assets/age/AGE.EXE__dumped.sectfix.EXE）不在场");
     if (!fs::exists(game_dir)) LIFT_SKIP("安装树（--game-dir）不在场");
     if (!fs::exists(fixture)) LIFT_SKIP("夹具 tests/plugin_fixtures/headless.js 不在场");

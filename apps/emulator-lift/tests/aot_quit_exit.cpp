@@ -18,7 +18,7 @@
 //      摘要为 `stop      : stopped`，派发表 `misses=0`。
 //      ⛔ **不含** `达到 --time-limit`：那条是"用时间上限把 exit 0 蒙出来"的圆场（时间上限也
 //      exit 0）⇒ 它出现就说明 guest 的 Quit 根本没被走到，本用例必须红。
-//   ② **没有响亮错**：stdout / stderr 里都**没有** `emulator-lift-aot: ⛔` · `派发表里没有的 EA` ·
+//   ② **没有响亮错**：stdout / stderr 里都**没有** `amayui-cli: ⛔` · `派发表里没有的 EA` ·
 //      `decode-error`。红了意味着退出路径又停在派发表外（典型：D26 的未对齐 imm32 扫描退化成对齐扫描）。
 //   ③ **反向对照：真失败仍然响亮**：同一个可执行体 + `--exe <links/raw/AGE.EXE>`
 //      （sha256 与构建期 pin 不一致）⇒ **exit 2** 且 stderr 有 `pin 核对失败` / `不一致`。
@@ -72,10 +72,10 @@ bool contains(const std::string& hay, const std::string& needle) {
     return hay.find(needle) != std::string::npos;
 }
 
-// ★ **产品响亮错的规范前缀**（`src/aot/aot_main.cpp:1489`：`emulator-lift-aot: ⛔ 停在一个派发表里
+// ★ **产品响亮错的规范前缀**（`src/aot/aot_main.cpp:1489`：`amayui-cli: ⛔ 停在一个派发表里
 //   没有的 EA：…`）。本用例判"有没有响亮错"一律用这个前缀，⛔ 不用裸 `⛔`（见 ①+② 那段的注释）：
 //   `⛔` 在正常读数的解释性文案里也有（`lift_dyn` 行 / `[warn] [present]` 行），裸判 = 假红。
-constexpr const char* kLoudErrorPrefix = "emulator-lift-aot: ⛔";
+constexpr const char* kLoudErrorPrefix = "amayui-cli: ⛔";
 
 #if !defined(_WIN32)
 std::string shq(const std::string& s) {
@@ -152,7 +152,7 @@ int main(int argc, char** argv) {
     using namespace lift_test;
 
     if (argc < 6) {
-        LIFT_SKIP("需要 CTest 传 <emulator-lift-aot> <links/raw> <links/raw/AGE.EXE> "
+        LIFT_SKIP("需要 CTest 传 <amayui-cli> <links/raw> <links/raw/AGE.EXE> "
                   "<corpus/assets/age/AGE.EXE__dumped.sectfix.EXE> <插件入口 quit-at-title.ts>（见 CMakeLists）");
     }
     const fs::path aot_exe = argv[1];
@@ -162,7 +162,7 @@ int main(int argc, char** argv) {
     const fs::path plugin = argv[5];
 
     std::error_code ec;
-    if (!fs::exists(aot_exe, ec)) LIFT_SKIP("emulator-lift-aot 不在场");
+    if (!fs::exists(aot_exe, ec)) LIFT_SKIP("amayui-cli 不在场");
     if (!fs::is_directory(game_dir, ec)) LIFT_SKIP("links/raw 不在场（原版安装树）");
     if (!fs::exists(wrong_pe, ec)) LIFT_SKIP("links/raw/AGE.EXE 不在场（反向对照需要一份 sha 不同的 PE）");
     if (!fs::exists(right_pe, ec)) LIFT_SKIP("执行源（corpus/assets/age/AGE.EXE__dumped.sectfix.EXE）不在场");
@@ -215,8 +215,8 @@ int main(int argc, char** argv) {
         } else {
             ++g_checks;
         }
-        // ★ 判据是**产品响亮错的规范前缀** `emulator-lift-aot: ⛔`（`src/aot/aot_main.cpp:1489` 是
-        //   本臂唯一一处响亮错：`emulator-lift-aot: ⛔ 停在一个派发表里没有的 EA：…`），⛔ 不是裸 `⛔`。
+        // ★ 判据是**产品响亮错的规范前缀** `amayui-cli: ⛔`（`src/aot/aot_main.cpp:1489` 是
+        //   本臂唯一一处响亮错：`amayui-cli: ⛔ 停在一个派发表里没有的 EA：…`），⛔ 不是裸 `⛔`。
         //   为什么收窄（2026-11-24 父级裁决）：`⛔` 在**解释性文案**里也出现 —— 正常读数
         //   `lift_dyn : … （⛔ 不进闭式…）` 与 `[warn] [present] 最后帧 hash 不可用 … （⛔ 不是旧值…）`
         //   ⇒ 裸判会把"跑绿了"判成红（本用例在 `f58c2b7` 上就是这么红的：exit 0 / 173 帧 / 正常结局）。

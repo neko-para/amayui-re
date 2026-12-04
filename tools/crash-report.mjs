@@ -6,13 +6,13 @@
  * 用户正常体验时的 host fault 是**随机**的，给不出复现步骤（`REQ-01M7SAHRTGZ760B35CQXASXT0R`）。
  * `--user-run` 会在 host fault 时把 SIGSEGV / SIGBUS 交回系统（`runtime/memory.h`），于是 macOS 写：
  *
- *     ~/Library/Logs/DiagnosticReports/emulator-lift-aot-YYYY-MM-DD-HHMMSS.ips
+ *     ~/Library/Logs/DiagnosticReports/amayui-cli-YYYY-MM-DD-HHMMSS.ips
  *
  * 本工具把"哪一份是最新的 / 它说了什么 / 怎么拿过来"变成一条命令（⛔ 不做进产品构建、⛔ 不改模拟语义）。
  *
  * ## 用法
  * ```bash
- * node tools/crash-report.mjs list                 # 最新一份的摘要（缺省 app = emulator-lift-aot）
+ * node tools/crash-report.mjs list                 # 最新一份的摘要（缺省 app = amayui-cli）
  * node tools/crash-report.mjs list --all           # 列出目录里所有匹配的 .ips（新的在前）
  * node tools/crash-report.mjs copy                 # 复制最新一份到 .tmp/crash-reports/（gitignored）
  * node tools/crash-report.mjs list --app lift-fault-report --binary out/tests/lift-fault-report
@@ -26,7 +26,7 @@
  *    （`imageOffset` 相对 `usedImages[].base`；运行期地址 = base + imageOffset）。
  * ③ `.ips` 里通常**已经有** `symbol` / `sourceFile:line`（系统用二进制里的符号表解析）；本工具只把它们
  *    摊平打印，并**额外**尝试 `atos -o <binary> -arch <arch> -l <base> <addr…>` 做交叉核对
- *    （binary 缺省 `apps/emulator-lift/out-user/emulator-lift-aot`；不存在就只打印命令，不失败）。
+ *    （binary 缺省 `apps/emulator-lift/out-user/amayui-cli`；不存在就只打印命令，不失败）。
  * ④ 找不到匹配的 `.ips` ⇒ 退出码 0 + 说明（那是"还没有崩溃"，不是工具坏了）；文件读不懂 ⇒ 退出码 2。
  */
 import { spawnSync } from 'node:child_process';
@@ -37,10 +37,10 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-export const DEFAULT_APP = 'emulator-lift-aot';
+export const DEFAULT_APP = 'amayui-cli';
 export const DEFAULT_DIR = path.join(os.homedir(), 'Library', 'Logs', 'DiagnosticReports');
 export const DEFAULT_OUT = path.join(REPO_ROOT, '.tmp', 'crash-reports');
-export const DEFAULT_BINARY = path.join(REPO_ROOT, 'apps', 'emulator-lift', 'out-user', 'emulator-lift-aot');
+export const DEFAULT_BINARY = path.join(REPO_ROOT, 'apps', 'emulator-lift', 'out-user', 'amayui-cli');
 
 export const DOMAIN = {
   id: 'crash-report',

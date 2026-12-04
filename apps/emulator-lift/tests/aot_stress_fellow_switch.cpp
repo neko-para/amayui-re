@@ -2,7 +2,7 @@
 //
 // 判据（红了意味着什么）：真库驱动 `scripts/plugins/routes/scenario-fellow-switch.ts`（v2 起路由入口在
 // `routes/`，库在 `lib/`；`--present headless --skip-logo --audio off --time-limit 240 --profile`）交给
-// `emulator-lift-aot --plugin` ⇒ 宿主进程必须
+// `amayui-cli --plugin` ⇒ 宿主进程必须
 //   ① **exit 0**；
 //   ② 摘要的停机行是 **`stop      : plugin-exit`**（驱动的终点 `t.exit(0, …)`）——⛔ 不是
 //      `time-limit` / `max-frames`（"场景跑完了"必须真的停进程；只看退出码会把"跑满上限"读成绿）；
@@ -74,7 +74,7 @@ int main(int argc, char** argv) {
     using namespace lift_test;
 
     if (argc < 6) {
-        LIFT_SKIP("需要 CTest 传 <emulator-lift-aot> <执行源> <安装树> <saves/> <scenario-fellow-switch.ts>"
+        LIFT_SKIP("需要 CTest 传 <amayui-cli> <执行源> <安装树> <saves/> <scenario-fellow-switch.ts>"
                   "（见 CMakeLists）");
     }
     const fs::path aot_exe = argv[1];
@@ -84,7 +84,7 @@ int main(int argc, char** argv) {
     const fs::path plugin_js = argv[5];
 
     std::error_code ec;
-    if (!fs::exists(aot_exe, ec)) LIFT_SKIP("emulator-lift-aot 不在场");
+    if (!fs::exists(aot_exe, ec)) LIFT_SKIP("amayui-cli 不在场");
     if (!fs::exists(age_exe, ec)) LIFT_SKIP("执行源（corpus/assets/age/AGE.EXE__dumped.sectfix.EXE）不在场");
     if (!fs::exists(game_dir, ec)) LIFT_SKIP("安装树（--game-dir）不在场");
     if (!fs::exists(plugin_js, ec)) LIFT_SKIP("驱动 scripts/plugins/routes/scenario-fellow-switch.ts 不在场");
@@ -182,9 +182,9 @@ int main(int argc, char** argv) {
     //   本跑带 `--no-clipboard`；profile_end 仍产出文本 / 6 个窗口，但不得出现宿主写剪贴板的那行。
     LIFT_CHECK(!contains(r.err, "结论文本已写入剪贴板"));
     // ---- ⑤ 没有响亮错 ----
-    // ⚠ 判据是 `emulator-lift-aot: ⛔` 这个**前缀**（`aot_main` 响亮错的唯一拼法），⛔ 不是裸 `⛔`：
+    // ⚠ 判据是 `amayui-cli: ⛔` 这个**前缀**（`aot_main` 响亮错的唯一拼法），⛔ 不是裸 `⛔`：
     //    正常读数里 `⛔` 也在**解释性文案**里出现（如 `lift_dyn` 行的 `⛔ 不进闭式`）⇒ 裸判会假红。
-    LIFT_CHECK(!contains(r.err, "emulator-lift-aot: ⛔"));
+    LIFT_CHECK(!contains(r.err, "amayui-cli: ⛔"));
     LIFT_CHECK(!contains(r.err, "派发表里没有的 EA"));
     LIFT_CHECK(!contains(r.err, "decode-error"));
 

@@ -17,8 +17,8 @@
 //      合法 index 缺入口 ⇒ exit 2 点名路径；index/manifest 都不在 ⇒ 不因插件红；
 //      `--no-ui` 前后 `amayui.json` 全文一致（一个字节都不写）。
 // ★ 子进程入口 = **CMake install tree**（`out/gui-stage`）：
-//     mac: `<root>/AmayuiCN.app/Contents/MacOS/AGE-CN`（同目录 core dylib）
-//     win: `<root>/AGE-CN.exe`（stage 里已带宿主运行时 DLL）
+//     mac: `<root>/amayui.app/Contents/MacOS/amayui`（同目录 core dylib）
+//     win: `<root>/amayui.exe`（stage 里已带宿主运行时 DLL）
 //   测试把整棵 install root 复制进 temp（distRoot = temp ⇒ appdata 缺省落在 temp、
 //   ⛔ 不往 `out/` 写 `amayui.json` / AppData）；cwd 也钉在 temp。
 // ★ 不再复制构建树里的裸 exe，也不按平台猜 CLI 名。
@@ -82,15 +82,15 @@ std::string readText(const fs::path& path) {
 // CMake install tree 里 GUI 入口的**唯一**路径规则（平台在编译期决定）。
 fs::path guiExecutable(const fs::path& install_root) {
 #if defined(__APPLE__)
-    return install_root / "AmayuiCN.app" / "Contents" / "MacOS" / "AGE-CN";
+    return install_root / "amayui.app" / "Contents" / "MacOS" / "amayui";
 #elif defined(_WIN32)
-    return install_root / "AGE-CN.exe";
+    return install_root / "amayui.exe";
 #else
-    return install_root / "AGE-CN";
+    return install_root / "amayui";
 #endif
 }
 
-/** 把 install root 的内容复制到临时 distRoot（`AmayuiCN.app/` 整棵 / win 的 exe+DLL）。 */
+/** 把 install root 的内容复制到临时 distRoot（`amayui.app/` 整棵 / win 的 exe+DLL）。 */
 void copyInstallTree(const fs::path& src, const fs::path& dst) {
     std::error_code ec;
     fs::create_directories(dst, ec);

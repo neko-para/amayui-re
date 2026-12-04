@@ -182,7 +182,7 @@ int main(int argc, char** argv) {
     using namespace lift_test;
 
     if (argc < 4) {
-        LIFT_SKIP("需要 CTest 传 <emulator-lift-aot> <game-dir> <corpus/assets/age/AGE.EXE__dumped.sectfix.EXE>"
+        LIFT_SKIP("需要 CTest 传 <amayui-cli> <game-dir> <corpus/assets/age/AGE.EXE__dumped.sectfix.EXE>"
                   "（见 CMakeLists）");
     }
     const fs::path aot_exe = argv[1];
@@ -190,7 +190,7 @@ int main(int argc, char** argv) {
     const fs::path exec_pe = argv[3];
 
     std::error_code ec;
-    if (!fs::exists(aot_exe, ec)) LIFT_SKIP("emulator-lift-aot 不在场");
+    if (!fs::exists(aot_exe, ec)) LIFT_SKIP("amayui-cli 不在场");
     if (!fs::is_directory(game_dir, ec)) LIFT_SKIP("安装树（--game-dir）不在场");
     if (!fs::exists(exec_pe, ec)) LIFT_SKIP("执行源（corpus/assets/age/AGE.EXE__dumped.sectfix.EXE）不在场");
 

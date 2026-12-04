@@ -51,9 +51,9 @@ export const DEFAULT_APP_DIR = path.join(REPO_ROOT, 'apps', 'emulator-lift');
 export const DEFAULT_AGE = path.join(REPO_ROOT, 'corpus', 'assets', 'age', 'AGE.EXE__dumped.sectfix.EXE');
 
 export const PLATFORMS = ['macos-arm64', 'win64'];
-export const APP_NAME = 'AmayuiCN.app';
-export const MAC_EXEC_NAME = 'AGE-CN';
-export const WIN_EXEC_NAME = 'AGE-CN.exe';
+export const APP_NAME = 'amayui.app';
+export const MAC_EXEC_NAME = 'amayui';
+export const WIN_EXEC_NAME = 'amayui.exe';
 /** zip 里的 POSIX 模式**来自固定表**，⛔ 不来自 `fs.stat().mode`（umask / 平台会让字节漂） */
 export const MAC_EXEC_MODE = 0o755;
 export const FILE_MODE = 0o644;
@@ -87,11 +87,11 @@ export const PRODUCT_TEXTS = [
 ];
 
 /**
- * 发行入口 = **CMake install tree** 里的确定路径（`emulator-lift-gui-stage` 的产物）。
+ * 发行入口 = **CMake install tree** 里的确定路径（`amayui-stage` 的产物）。
  * ⛔ 不在构建树里找 GUI 二进制、⛔ 没有 `--exe` 逃生口：缺入口就是 exit 1。
- * mac 的 core dylib 与 `AGE-CN` 同在 `Contents/MacOS/`，随 `.app` 一起复制进 zip。
+ * mac 的 core dylib 与 `amayui` 同在 `Contents/MacOS/`，随 `.app` 一起复制进 zip。
  */
-export const CORE_DYLIB_NAME = 'libemulator-lift-aot-core.dylib';
+export const CORE_DYLIB_NAME = 'libamayui-core.dylib';
 export const MAC_APP_MACOS_REL = `${APP_NAME}/Contents/MacOS`;
 export const MAC_CORE_DYLIB_REL = `${MAC_APP_MACOS_REL}/${CORE_DYLIB_NAME}`;
 
@@ -184,7 +184,7 @@ export function loadContext(opts = {}) {
     usageError = `本机平台（${process.platform}/${process.arch}）不是已知发行目标；请显式 --platform ${PLATFORMS.join(' / ')}`;
   }
   const buildDir = path.resolve(opts.buildDir ?? DEFAULT_BUILD_DIR);
-  // ★ 发行入口的**唯一**来源：CMake install tree（`emulator-lift-gui-stage` ⇒
+  // ★ 发行入口的**唯一**来源：CMake install tree（`amayui-stage` ⇒
   //   `cmake --install <build> --prefix <build>/gui-stage --component gui`）。
   //   `--build-dir` 仍保留：`aot/lift_pin.h`、win RC、vcpkg DLL 闭包都从构建树读。
   const installRoot = path.resolve(opts.installRoot ?? path.join(buildDir, 'gui-stage'));
@@ -798,7 +798,7 @@ export function planPackage(ctx) {
 
   // ── 平台入口 + `.app` / win 闭包 ──
   // ★ 入口**只有一条路**：`<installRoot>/<平台确定相对路径>`。⛔ 不看 `out/tests/`、
-  //   ⛔ 不回退构建树里的 `emulator-lift-gui`、⛔ 不接受任意 `--exe`。
+  //   ⛔ 不回退构建树里的 `amayui`、⛔ 不接受任意 `--exe`。
   const entries = [];
   for (const platform of platforms) {
     const entryRel = installEntryRel(platform);
@@ -807,7 +807,7 @@ export function planPackage(ctx) {
     if (!hasEntry) {
       problems.push(
         `${platform}：缺发行入口 ${relToRepo(exePath)}（install tree 里没有 ${entryRel}）—— ` +
-          '先跑 `cmake --build <build> --target emulator-lift-gui-stage`（它执行 `cmake --install --component gui`）；' +
+          '先跑 `cmake --build <build> --target amayui-stage`（它执行 `cmake --install --component gui`）；' +
           '⛔ 不在构建树里找 GUI 二进制、⛔ 没有 --exe 逃生口',
       );
     }
@@ -824,8 +824,8 @@ export function planPackage(ctx) {
         if (platform === 'macos-arm64') {
           if (probe.format !== 'macho') problems.push(`${platform}：入口不是 Mach-O（探针报 ${probe.format}）`);
           if (probe.arch && probe.arch !== 'arm64') problems.push(`${platform} 包要求 arm64，实际 ${probe.arch}`);
-          // 核心 dylib 是 `.app` 内依赖（`@rpath/libemulator-lift-aot-core.dylib`），
-          // 必须与 `AGE-CN` 同在 `Contents/MacOS/`，并随 `.app` 进 zip。
+          // 核心 dylib 是 `.app` 内依赖（`@rpath/libamayui-core.dylib`），
+          // 必须与 `amayui` 同在 `Contents/MacOS/`，并随 `.app` 进 zip。
           const coreDylib = path.join(ctx.installRoot, ...MAC_CORE_DYLIB_REL.split('/'));
           if (!fs.existsSync(coreDylib)) {
             problems.push(`${platform}：install tree 缺 ${MAC_CORE_DYLIB_REL}（核心 dylib 必须与入口同目录、随 .app 进包）`);
@@ -860,7 +860,7 @@ export function planPackage(ctx) {
 
     if (platform === 'macos-arm64') {
       // ★ 整棵复制 CMake install tree 的 `.app`：它已含 Info.plist / Resources/AppIcon.icns /
-      //   Contents/MacOS/libemulator-lift-aot-core.dylib；package 只核对存在性，
+      //   Contents/MacOS/libamayui-core.dylib；package 只核对存在性，
       //   复制完成后再对整个 .app 做一次 ad-hoc 签名。
       const appSource = path.join(ctx.installRoot, APP_NAME);
       const infoPlist = path.join(appSource, 'Contents', 'Info.plist');
@@ -1040,8 +1040,8 @@ function readEntryExe(entry, problems) {
 }
 
 /**
- * 原样复制 CMake install tree 里的完整 `AmayuiCN.app` 树：`Contents/MacOS/AGE-CN` +
- * 同目录 `libemulator-lift-aot-core.dylib` + `Contents/Info.plist` + `Contents/Resources/AppIcon.icns`
+ * 原样复制 CMake install tree 里的完整 `amayui.app` 树：`Contents/MacOS/amayui` +
+ * 同目录 `libamayui-core.dylib` + `Contents/Info.plist` + `Contents/Resources/AppIcon.icns`
  * + `Contents/_CodeSignature`（package 复制完成后统一生成）。
  * 模式来自固定表（主可执行 0755、其余 0644），⛔ 不用 `fs.stat().mode`。
  */
@@ -1328,7 +1328,7 @@ export const DOMAIN = {
   title: '发行打包（mac 非沙盒 .app / win zip → dist/release）',
   tool: 'tools/package.mjs',
   data: [
-    'apps/emulator-lift/out/gui-stage/（只读：CMake install tree 的完整 `.app` —— mac AmayuiCN.app/{Contents/MacOS/{AGE-CN,libemulator-lift-aot-core.dylib},Contents/Info.plist,Contents/Resources/AppIcon.icns}，签名由 package 最终执行；win AGE-CN.exe）',
+    'apps/emulator-lift/out/gui-stage/（只读：CMake install tree 的完整 `.app` —— mac amayui.app/{Contents/MacOS/{amayui,libamayui-core.dylib},Contents/Info.plist,Contents/Resources/AppIcon.icns}，签名由 package 最终执行；win amayui.exe）',
     'apps/emulator-lift/out/aot/lift_pin.h（只读：AGE.EXE 的 sha 锚）· out/<DLL>（只读：win 导入闭包）· out/assets/win/emulator.rc（只读：win RC 交叉核对）',
     'data/translations/patch.json + 基线（只读：BIN；逐支复核 resultSha）· corpus/assets/ui-agf/*.AGF（只读：AGF）',
     'corpus/assets/fonts/Amayui-CN_cnjp*.ttf · corpus/assets/age/AGE.EXE__dumped.sectfix.EXE（只读）',
@@ -1364,7 +1364,7 @@ export const INVARIANTS = [
       'mac ad-hoc 签名由 package 对最终 `.app` 做**一次** `codesign --force --deep --sign -`；' +
       'CMake install tree 不签名。package ⛔ 不重写 bundle 内任何文件（Info.plist / AppIcon.icns / core dylib 全来自 install tree），' +
       '只整棵复制 `.app` 并打 zip',
-    enforcedBy: ['CMake emulator-lift-gui-stage', 'writeEntry() 的整棵复制路径'],
+    enforcedBy: ['CMake amayui-stage', 'writeEntry() 的整棵复制路径'],
   },
   { id: 9, text: '确定性：同输入 ⇒ 同 zip 字节（固定时间戳 / 条目序 / 模式表；无 generatedAt）', enforcedBy: ['tools/lib/zip.mjs', 'tools/test/package.test.mjs'] },
   { id: 10, text: '默认落点 dist/release/；⛔ 不碰 dist/install / dist/patch / out/ / 真源', enforcedBy: ['DEFAULT_PACKAGE_OUT_DIR'] },
@@ -1382,7 +1382,7 @@ export function describe() {
       'release/ 文本派生，⛔ 不读 dist/install、不构建。',
     operations: OPERATIONS,
     inputs: [
-      'out/gui-stage/（CMake install tree）：mac AmayuiCN.app/（含 Contents/MacOS/{AGE-CN,libemulator-lift-aot-core.dylib}、Info.plist、Resources/AppIcon.icns；package 负责最终签名）；win AGE-CN.exe',
+      'out/gui-stage/（CMake install tree）：mac amayui.app/（含 Contents/MacOS/{amayui,libamayui-core.dylib}、Info.plist、Resources/AppIcon.icns；package 负责最终签名）；win amayui.exe',
       'out/aot/lift_pin.h · out/<DLL>（win 导入闭包）· out/assets/win/emulator.rc（win RC 交叉核对）',
       'data/translations/patch.json + 基线 · corpus/assets/ui-agf/*.AGF · corpus/assets/fonts/Amayui-CN_cnjp*.ttf · corpus/assets/age/AGE.EXE__dumped.sectfix.EXE',
       'release/CHANGELOG.md · release/amayui.json · release/安装说明-模拟器.md · release/plugins.json · apps/emulator-lift/scripts/plugins/{<entry>,settings.ts,lib/**}',
@@ -1395,15 +1395,15 @@ export function describe() {
     ],
     layout: {
       macos: [
-        'AmayuiCN.app/（整棵复制自 CMake install tree）',
-        'AmayuiCN.app/Contents/Info.plist',
-        'AmayuiCN.app/Contents/MacOS/AGE-CN（0755；install tree 原件）',
-        'AmayuiCN.app/Contents/MacOS/libemulator-lift-aot-core.dylib（随 .app 进 zip；最终签名由 package 负责）',
-        'AmayuiCN.app/Contents/Resources/AppIcon.icns',
+        'amayui.app/（整棵复制自 CMake install tree）',
+        'amayui.app/Contents/Info.plist',
+        'amayui.app/Contents/MacOS/amayui（0755；install tree 原件）',
+        'amayui.app/Contents/MacOS/libamayui-core.dylib（随 .app 进 zip；最终签名由 package 负责）',
+        'amayui.app/Contents/Resources/AppIcon.icns',
         'amayui.json · fonts/ · resources/{age/AGE.EXE,*.BIN,*.AGF,manifest.json,plugins/**} · 安装说明.md · CHANGELOG.md',
       ],
       win: [
-        'AGE-CN.exe + 由 PE 导入闭包算出的 DLL',
+        'amayui.exe + 由 PE 导入闭包算出的 DLL',
         'amayui.json · fonts/ · resources/{age/AGE.EXE,*.BIN,*.AGF,manifest.json,plugins/**} · 安装说明.md · CHANGELOG.md',
       ],
     },

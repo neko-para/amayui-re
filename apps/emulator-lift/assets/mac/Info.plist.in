@@ -5,11 +5,11 @@
 	<key>CFBundleIdentifier</key>
 	<string>dev.amayui.cn.emulator</string>
 	<key>CFBundleName</key>
-	<string>AmayuiCN</string>
+	<string>amayui</string>
 	<key>CFBundleDisplayName</key>
 	<string>AmayuiCN</string>
 	<key>CFBundleExecutable</key>
-	<string>AGE-CN</string>
+	<string>amayui</string>
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
 	<key>CFBundlePackageType</key>

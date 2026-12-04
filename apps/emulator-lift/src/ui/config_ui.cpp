@@ -100,7 +100,7 @@ void GuiConfigHooks::showFatalWindow(const std::string& dist_root, const std::st
     in.fatal_error = text;
     ConfigWindowState state;
     if (!runConfigWindow(in, &state, nullptr)) {
-        printStderr("emulator-lift-gui: 配置窗口不可用（只能看上一条 stderr）");
+        printStderr("amayui: 配置窗口不可用（只能看上一条 stderr）");
     }
 }
 
@@ -111,7 +111,7 @@ bool GuiConfigHooks::writePluginState(const AppPluginState& state, std::string* 
     AppError werr;
     if (!writeAppConfig(config_path_, next, &werr)) {
         if (why != nullptr) *why = werr.message.empty() ? "未知原因" : werr.message;
-        printStderr("emulator-lift-gui: 插件开关写回失败（" + config_path_ + "）：" + werr.message);
+        printStderr("amayui: 插件开关写回失败（" + config_path_ + "）：" + werr.message);
         return false;
     }
     stored_ = next;
@@ -139,7 +139,7 @@ bool GuiConfigHooks::commitStart(const std::string& game_dir, bool game_dir_pick
         AppError werr;
         if (!writeAppConfig(config_path_, decision.config, &werr)) {
             if (why != nullptr) *why = werr.message.empty() ? "未知原因" : werr.message;
-            printStderr("emulator-lift-gui: 配置写回失败（" + config_path_ + "）：" + werr.message);
+            printStderr("amayui: 配置写回失败（" + config_path_ + "）：" + werr.message);
             return false;
         }
         stored_ = decision.config;
@@ -168,7 +168,7 @@ bool GuiConfigHooks::pollChooseGameDir(std::string* picked) {
     if (!folder_pick_->done.load(std::memory_order_acquire)) {
         if (std::chrono::steady_clock::now() >= folder_pick_deadline_) {
             // ★ 超时：只放弃等待；**不**碰 holder（晚到的回调会安全地释放 state）。
-            printStderr("emulator-lift-gui: 没有选择游戏目录（等待超时）");
+            printStderr("amayui: 没有选择游戏目录（等待超时）");
             folder_pick_.reset();
             return true;
         }
@@ -182,7 +182,7 @@ bool GuiConfigHooks::pollChooseGameDir(std::string* picked) {
     const bool error = folder_pick_->error.load(std::memory_order_acquire);
     folder_pick_.reset();
     if (error || path.empty()) {
-        printStderr("emulator-lift-gui: 没有选择游戏目录（已取消）");
+        printStderr("amayui: 没有选择游戏目录（已取消）");
         return true;
     }
     if (picked != nullptr) *picked = path;
@@ -237,7 +237,7 @@ bool GuiConfigHooks::ensureAppData(const AppPreflightInput& in, std::string* out
             return true;
         }
         // custom 路径不可用 ⇒ 回落 `<distRoot>/AppData`（父级裁决；⛔ 不 exit）。
-        printStderr("emulator-lift-gui: AppData 目录不可用（" + why + "）⇒ 回落 <distRoot>/AppData");
+        printStderr("amayui: AppData 目录不可用（" + why + "）⇒ 回落 <distRoot>/AppData");
     }
     const std::string fallback = joinHostPath(in.dist_root, "AppData");
     if (!ensureDirectory(fallback, &why)) {
@@ -263,7 +263,7 @@ bool GuiConfigHooks::preflight(const AppPreflightInput& in, AppPreflightResult* 
     //   ★ 不在 `aot_app` 里直接 exit：玩家双击发行包时 stderr 无人接收，这是最需要窗口的错误。
     if (!in.plugins_fatal.empty()) {
         const std::string text = "插件清单不可用（exit 2）：" + in.plugins_fatal;
-        printStderr("emulator-lift-gui: " + text);
+        printStderr("amayui: " + text);
         if (!no_ui_) showFatalWindow(in.dist_root, config_face, text);
         if (err != nullptr) *err = AppError{std::string(), "plugins", in.plugins_fatal};
         return false;
@@ -309,14 +309,14 @@ bool GuiConfigHooks::preflight(const AppPreflightInput& in, AppPreflightResult* 
             *err = AppError{config_path_, "game_dir",
                             why + "；期望：游戏安装目录（含 AGE.EXE）"};
         }
-        printStderr(std::string("emulator-lift-gui: 游戏目录不可用：") + why +
+        printStderr(std::string("amayui: 游戏目录不可用：") + why +
                     "\n  需要：游戏安装目录（含 AGE.EXE）。\n  ⇒ 用 --game-dir <path>，或按"
                     " 安装说明.md 填 <distRoot>/amayui.json");
         return false;
     } else {
         // ★ 有效与否由窗口模型持续判定；这里只把初始值交过去（无效 ⇒ 窗口里「开始游戏」禁用）。
         game_dir = in.game_dir;
-        printStderr("emulator-lift-gui: 游戏目录不可用（" + why + "）⇒ 在配置窗口里选择");
+        printStderr("amayui: 游戏目录不可用（" + why + "）⇒ 在配置窗口里选择");
     }
 
     // ---- C2：插件状态 = 配置里的两张表；成功切换立即写回并同步这里 / `stored_` ----
@@ -356,7 +356,7 @@ bool GuiConfigHooks::preflight(const AppPreflightInput& in, AppPreflightResult* 
         if (win_state.outcome != ConfigWindowOutcome::Start) {
             // 关闭窗口 / 「退出」= 取消启动（保持旧 exit 2 语义）。
             if (err != nullptr) *err = AppError{config_path_, "", "用户取消了启动"};
-            printStderr("emulator-lift-gui: 用户取消了启动 ⇒ exit 2");
+            printStderr("amayui: 用户取消了启动 ⇒ exit 2");
             return false;
         }
         // ★ 不能只信窗口里的 bool：开始前再用启动路径的**同一条**硬校验判一次。

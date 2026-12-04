@@ -406,7 +406,7 @@ bool PluginHost::initFromFiles(const std::vector<std::string>& paths, const Para
         if (!canonicalHostPath(raw, &canonical)) canonical = raw;
         if (!seen.insert(canonical).second) {
             std::fprintf(stderr,
-                         "emulator-lift-aot: --plugin 重复（canonical realpath 相同：`%s`）⇒ warn + 跳过\n",
+                         "amayui-cli: --plugin 重复（canonical realpath 相同：`%s`）⇒ warn + 跳过\n",
                          canonical.c_str());
             std::fflush(stderr);
             continue;

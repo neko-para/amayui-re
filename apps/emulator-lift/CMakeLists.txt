@@ -121,7 +121,7 @@ add_test(NAME lift-aot-ir-target-attrs
 
 # =====================================================================================
 # 测试（`LIFT_BUILD_TESTS`，默认 ON；`-DLIFT_BUILD_TESTS=OFF` ⇒ 只构建产品二进制）
-# ★ 开关只包**测试 target 与 `add_test`**：产品二进制 `emulator-lift-aot`（+ 构建期工具
+# ★ 开关只包**测试 target 与 `add_test`**：产品二进制 `amayui-cli`（+ 构建期工具
 #   `emulator-lift-gen` / `-closure`）与依赖库 `lift-pl-mpeg` 在 `src/`（OFF 时照样能编）。
 # ★ 测试可执行文件统一落到 `${CMAKE_BINARY_DIR}/tests`（= `out/tests/`）；产品仍在 `${CMAKE_BINARY_DIR}`。
 #   multi-config 生成器要为每个配置各设一次（Ninja 是单配置，用不带后缀那个）。
@@ -172,12 +172,12 @@ lift_enable_warnings(lift-test-support)
 # ① 无 GPU ⇒ **拒绝启动**（非 0 退出 + stderr 明确指路）。用 `SDL_VIDEODRIVER=dummy` 强制
 #    "建不出 GPU device"（⛔ 不靠真拔显卡）；后端在**执行源定位之前**建 ⇒ 这条不需要游戏资产。
 # ★ 判据落在进程边界（退出码 + stderr 文案）上 ⇒ 由 `tests/gpu_batch.cpp` 起真子进程收输出；
-#   子进程实参 = `$<TARGET_FILE:emulator-lift-aot>`（2026-11-16 从解释器臂换到 AOT 臂：两臂的
+#   子进程实参 = `$<TARGET_FILE:amayui-cli>`（2026-11-16 从解释器臂换到 AOT 臂：两臂的
 #   拒绝点与文案同源，实测同为 9 checks / 0 failures；⛔ 判据一条不变）。
 # ★ 原 `lift/raster-flag-gone`（"`--raster` 必须继续不存在"）**已摘注册**：那条判的是**设计冻结**
 #   （flag 已从代码里消失、没有静默失败路径；有人加回来 `git diff` 看得见）⇒ 按测试模型不配守卫。
 add_test(NAME lift/no-gpu-refuses-start
-    COMMAND lift-gpu-batch --no-gpu-refuses-start $<TARGET_FILE:emulator-lift-aot>)
+    COMMAND lift-gpu-batch --no-gpu-refuses-start $<TARGET_FILE:amayui-cli>)
 set_tests_properties(lift/no-gpu-refuses-start PROPERTIES
     ENVIRONMENT "SDL_VIDEODRIVER=dummy"
     TIMEOUT 120)
@@ -215,13 +215,13 @@ add_test(NAME window-scale COMMAND lift-window-scale)
 add_executable(lift-cli-aot-flags tests/cli_aot_flags.cpp)
 target_link_libraries(lift-cli-aot-flags PRIVATE lift-session lift-test-support)
 # ★ **必须显式依赖产品 exe**（`REQ-01M7K04EY6D3GQNB5DRWP0DYJ8` 洞 7 的连带发现）：
-#   本用例**spawn** `emulator-lift-aot` 去读它的 `--help` / 退出码，而变异自检的
+#   本用例**spawn** `amayui-cli` 去读它的 `--help` / 退出码，而变异自检的
 #   `buildTarget: 'lift-cli-aot-flags'` 只重建守卫 exe ⇒ 产品 exe 会停在**变异前** ⇒ 那条变异**假绿**。
 #   加这一行之后 `cmake --build --target lift-cli-aot-flags` 会把产品 exe 一起重编重链。
 #   ⚠ **任何 spawn 产品 exe 的 CTest 都要有这一行**（对照：`lift-aot-audio-wiring` 同形）。
 #   ⛔ 不要把它当"顺手加的依赖"删掉 —— 删了不会红，只会让变异自检**静默**变成声称。
-add_dependencies(lift-cli-aot-flags emulator-lift-aot)
-add_test(NAME cli-aot-flags COMMAND lift-cli-aot-flags $<TARGET_FILE:emulator-lift-aot>)
+add_dependencies(lift-cli-aot-flags amayui-cli)
+add_test(NAME cli-aot-flags COMMAND lift-cli-aot-flags $<TARGET_FILE:amayui-cli>)
 set_tests_properties(cli-aot-flags PROPERTIES SKIP_RETURN_CODE 77)
 
 # ---- pure：**bundle 清单缺件 ⇒ exit 2**（CLI 级 + 真子进程；`REQ-01M8S8T6ZQ8215ZQ0SASWH02SQ`）----
@@ -232,11 +232,11 @@ set_tests_properties(cli-aot-flags PROPERTIES SKIP_RETURN_CODE 77)
 # ★ **必须**显式依赖产品 exe（与 cli-aot-flags 同一条：否则变异自检只重建守卫 exe）。
 add_executable(lift-bundle-manifest-cli tests/bundle_manifest_cli.cpp)
 target_link_libraries(lift-bundle-manifest-cli PRIVATE lift-session lift-test-support)
-add_dependencies(lift-bundle-manifest-cli emulator-lift-aot)
-add_test(NAME bundle-manifest-exit2 COMMAND lift-bundle-manifest-cli $<TARGET_FILE:emulator-lift-aot>)
+add_dependencies(lift-bundle-manifest-cli amayui-cli)
+add_test(NAME bundle-manifest-exit2 COMMAND lift-bundle-manifest-cli $<TARGET_FILE:amayui-cli>)
 set_tests_properties(bundle-manifest-exit2 PROPERTIES SKIP_RETURN_CODE 77)
 # ★ A2 的形状代价（不是把用例改弱）：本用例把产品 exe **单独**复制到 temp dist 再起
-#   （判据面必须如此：distRoot = temp），而薄壳的 `emulator-lift-aot-core.dll` 不在 temp 里
+#   （判据面必须如此：distRoot = temp），而薄壳的 `amayui-core.dll` 不在 temp 里
 #   ⇒ 子进程 `0xC0000135`（实测）。把产品目录加进该用例的 PATH：DLL 与它的 vcpkg 依赖都在
 #   `out/`（两个 exe 的 z-applocal 落点）。⛔ 不改用例、不动任何断言 / 期望退出码。
 #   （`gui-config-preflight` 不需要这条：它自己会把 `out/` 的同级 `.dll` 全复制进 temp。）
@@ -254,8 +254,8 @@ set_tests_properties(bundle-manifest-exit2 PROPERTIES
 add_executable(lift-gui-config tests/gui_config.cpp)
 target_link_libraries(lift-gui-config PRIVATE lift-config lift-test-support)
 # ★ 测试吃的是 CMake install tree（out/gui-stage），不是构建树里的裸 exe：
-#   子进程按系统从 install root 构造 AGE-CN / AGE-CN.exe 路径。
-add_dependencies(lift-gui-config emulator-lift-gui-stage)
+#   子进程按系统从 install root 构造 amayui / amayui.exe 路径。
+add_dependencies(lift-gui-config amayui-stage)
 add_test(NAME gui-config-preflight COMMAND lift-gui-config "${CMAKE_BINARY_DIR}/gui-stage")
 set_tests_properties(gui-config-preflight PROPERTIES
     SKIP_RETURN_CODE 77
@@ -446,7 +446,7 @@ set_tests_properties(gdi-font-fallback-assets PROPERTIES
 #   `stress-gpu-coverage`（+ 6 个独占源文件），登记单 `REQ-01M7HQ57XV66FZQA5ECGHWD71N`。
 #   ⇒ 那 6 条都是"带 `--native-overrides` 的解释器压力/效率读数"；该机制已在 2026-12-04 整体删除。
 #   ⚠ **空窗期**：端到端压力档在 AOT 侧还没建（新档见 `REQ-01M7HQJEEENYDJ91FB5DAC4K23`）⇒
-#     这一段里端到端速度只能人手跑（`emulator-lift-aot --control-root` 的暂停 / 采样读数，
+#     这一段里端到端速度只能人手跑（`amayui-cli --control-root` 的暂停 / 采样读数，
 #     或 JS 插件场景 `scripts/plugins/routes/scenario-*.ts`），⛔ 不许把"没有读数"说成"没有退化"。
 # =====================================================================================
 if(DEFINED ENV{LIFT_STRESS})
@@ -486,9 +486,9 @@ if(DEFINED ENV{LIFT_STRESS})
     #   ⛔ 不新增第二个全局输入变量。
     add_executable(lift-aot-quit-exit tests/aot_quit_exit.cpp)
     target_link_libraries(lift-aot-quit-exit PRIVATE lift-session)
-    # ★ 读的是**产品 target 的产物**（`emulator-lift-aot`）⇒ 显式依赖：否则 `--target
+    # ★ 读的是**产品 target 的产物**（`amayui-cli`）⇒ 显式依赖：否则 `--target
     #   lift-aot-quit-exit` 只编守卫 exe、产品 exe 停在变异前 ⇒ 变异自检假绿。
-    add_dependencies(lift-aot-quit-exit emulator-lift-aot)
+    add_dependencies(lift-aot-quit-exit amayui-cli)
     # ★ 2026-11-27（用户裁决：`--input-plan` 整体退役）：本用例的**驱动器**从 `.plan` 换成
     #   JS 插件 `scripts/plugins/routes/quit-at-title.ts`（`bootToTitle` 门 + TITLE 上一条 `ctx.input.click`）。
     #   第 5 个参数 = 插件入口的**绝对路径**（2026-11-28 插件布局 v2：相对 import 的允许边界 =
@@ -498,7 +498,7 @@ if(DEFINED ENV{LIFT_STRESS})
     #   + misses=0，且**不含** `达到 --time-limit`（防"用时间上限蒙出 exit 0"）。
     add_test(NAME aot-quit-exit
         COMMAND lift-aot-quit-exit
-                "$<TARGET_FILE:emulator-lift-aot>" "${_LIFT_STRESS_RAW_GAME_DIR}"
+                "$<TARGET_FILE:amayui-cli>" "${_LIFT_STRESS_RAW_GAME_DIR}"
                 "${_LIFT_STRESS_RAW_GAME_DIR}/AGE.EXE" "${AGE_SECTFIX_EXE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/scripts/plugins/routes/quit-at-title.ts")
     set_tests_properties(aot-quit-exit PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 420)
@@ -529,10 +529,10 @@ if(DEFINED ENV{LIFT_STRESS})
     # =====================================================================================
     add_executable(lift-aot-stress-fellow-switch tests/aot_stress_fellow_switch.cpp)
     target_link_libraries(lift-aot-stress-fellow-switch PRIVATE lift-session lift-test-support)
-    add_dependencies(lift-aot-stress-fellow-switch emulator-lift-aot)
+    add_dependencies(lift-aot-stress-fellow-switch amayui-cli)
     add_test(NAME aot-stress-fellow-switch
         COMMAND lift-aot-stress-fellow-switch
-                "$<TARGET_FILE:emulator-lift-aot>" "${AGE_SECTFIX_EXE}"
+                "$<TARGET_FILE:amayui-cli>" "${AGE_SECTFIX_EXE}"
                 "${LIFT_STRESS_GAME_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/../../saves"
                 "${CMAKE_CURRENT_SOURCE_DIR}/scripts/plugins/routes/scenario-fellow-switch.ts")
     # ★ 2026-11-24 曾登记 `DISABLED TRUE`（两张既有缺口挡路）；2026-11-25 两张单都收口 ⇒ **已删除**。
@@ -826,13 +826,13 @@ set_tests_properties(gpu-direct-present PROPERTIES SKIP_RETURN_CODE 77)
 add_executable(lift-gpu-batch tests/gpu_batch.cpp)
 target_link_libraries(lift-gpu-batch PRIVATE lift-session)
 # ★ **必须显式依赖产品 exe**（`REQ-01M7K2J7VXKJMK1BJ3H7YCVJFJ`）：`lift/no-gpu-refuses-start`
-#   （`tests/gpu_batch.cpp` 的子进程臂，见上方 `:650`）**spawn** `$<TARGET_FILE:emulator-lift-aot>`
+#   （`tests/gpu_batch.cpp` 的子进程臂，见上方 `:650`）**spawn** `$<TARGET_FILE:amayui-cli>`
 #   去读它的退出码与 stderr；而变异自检的 `buildTarget: 'lift-gpu-batch'` 只重建**守卫** exe
 #   ⇒ 落在 `src/aot/aot_main.cpp` 的那个变异会让产品 exe 停在**变异前** ⇒ 守卫跑的是旧二进制
 #   ⇒ 那条变异**假绿**（`cli-aot-flags` / `aot-audio-wiring` 的同形坑）。
 #   加这一行之后 `cmake --build out --target lift-gpu-batch` 会把产品 exe 一起重编重链。
 #   ⛔ 删了不会红，只会让「无 GPU 时不再拒绝启动」这条变异自检**静默**变成声称。
-add_dependencies(lift-gpu-batch emulator-lift-aot)
+add_dependencies(lift-gpu-batch amayui-cli)
 # ★ 顶层无条件注册 ⇒ pure 档（`AGENTS.md` §5：判据是注册位置）。
 #   这条同时承载后缓冲 LockRect 的屏障用例（`caseBackBufferLockBarrier`）—— 只注册 `--gpu` 那条的话，
 #   在无 GPU 机器上它会 SKIP 77 ⇒ "删屏障"的变异静默逃逸。
@@ -1562,7 +1562,7 @@ if(LIFT_IR_CLANG AND EXISTS "${LIFT_GEN_AGE_EXE}")
         PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
     add_executable(lift-x87-diff tests/x87_diff.cpp src/aot/aot_dispatch.cpp src/aot/call_diag.cpp
                    "${LIFT_X87_DIR}/lift_aot.obj")
-    # ★ `aot_dispatch.cpp` 靠这个宏决定"表里有没有内容"（与 `emulator-lift-aot` 同一判据）
+    # ★ `aot_dispatch.cpp` 靠这个宏决定"表里有没有内容"（与 `amayui-cli` 同一判据）
     target_compile_definitions(lift-x87-diff PRIVATE LIFT_AOT_HAS_GENERATED=1 LIFT_X87_DIFF=1
         LIFT_X87_PE_PATH="${LIFT_GEN_AGE_EXE}" _CRT_SECURE_NO_WARNINGS)
     target_include_directories(lift-x87-diff PRIVATE "${LIFT_X87_DIR}")
@@ -2171,14 +2171,14 @@ add_test(NAME lift-jmptab-dispatch
 #   生成器收得到；两处各写一套的话，守卫绿只是"另一份扫描绿"。
 # ★ 输入（PE / closure.txt / out/aot 生成物）假定在场；生成物不在场 ⇒ `LIFT_SKIP(77)`。
 # ★ 顶层无条件注册 ⇒ **pure** 档（`AGENTS.md` §12.4：判据 = 注册位置）。
-# ★ `add_dependencies(… emulator-lift-aot)`：它读的是**产品 target 的生成物**
+# ★ `add_dependencies(… amayui-cli)`：它读的是**产品 target 的生成物**
 #   （`lift_table.inc` / `lift_aot*.ll`）。没有这一行时 `cmake --build out --target
 #   lift-closure-imm32` 只编守卫 exe ⇒ 读到的可能是变异前的旧表 ⇒ 变异自检**假绿**
 #   （本仓 `cli-aot-flags` / `aot-audio-wiring` 的同形坑）。
 # =====================================================================================
 add_executable(lift-closure-imm32 tests/closure_imm32.cpp)
 target_link_libraries(lift-closure-imm32 PRIVATE lift-session)
-add_dependencies(lift-closure-imm32 emulator-lift-aot)
+add_dependencies(lift-closure-imm32 amayui-cli)
 add_test(NAME lift-closure-imm32
     COMMAND lift-closure-imm32
             "${LIFT_AOT_AGE_EXE}" "${LIFT_AOT_CLOSURE}"
@@ -2218,9 +2218,9 @@ target_link_libraries(lift-aot-audio-wiring PRIVATE lift-session lift-test-suppo
 # ★ 守卫**通过子进程**跑产品 exe ⇒ 必须声明这条依赖：否则 `cmake --build out --target
 #   lift-aot-audio-wiring`（变异自检 `buildTarget` 的用法）只重建守卫 exe、产品 exe 停在**变异前**
 #   ⇒ 变异施加了却读的是旧二进制 ⇒ 那条变异条目会**假绿**（本仓 `cli-aot-flags` 的同形坑）。
-add_dependencies(lift-aot-audio-wiring emulator-lift-aot)
+add_dependencies(lift-aot-audio-wiring amayui-cli)
 add_test(NAME aot-audio-wiring
-    COMMAND lift-aot-audio-wiring $<TARGET_FILE:emulator-lift-aot> "${AGE_SECTFIX_EXE}")
+    COMMAND lift-aot-audio-wiring $<TARGET_FILE:amayui-cli> "${AGE_SECTFIX_EXE}")
 set_tests_properties(aot-audio-wiring PROPERTIES SKIP_RETURN_CODE 77)
 
 # ---- M0：AOT HUD 的端到端（真子进程 + 窗口截图 + guest 帧对照）---------------------------
@@ -2239,9 +2239,9 @@ add_executable(lift-aot-overlay tests/aot_overlay.cpp)
 target_link_libraries(lift-aot-overlay PRIVATE lift-session)
 target_compile_definitions(lift-aot-overlay PRIVATE
     LIFT_PLUGIN_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/plugin_fixtures")
-add_dependencies(lift-aot-overlay emulator-lift-aot)
+add_dependencies(lift-aot-overlay amayui-cli)
 add_test(NAME aot-overlay
-    COMMAND lift-aot-overlay $<TARGET_FILE:emulator-lift-aot> "${AGE_SECTFIX_EXE}" "${LIFT_STRESS_GAME_DIR}")
+    COMMAND lift-aot-overlay $<TARGET_FILE:amayui-cli> "${AGE_SECTFIX_EXE}" "${LIFT_STRESS_GAME_DIR}")
 set_tests_properties(aot-overlay PROPERTIES SKIP_RETURN_CODE 77)
 
 # ---- AOT 令牌摘要（`REQ-01M7JFEA7J8AWQHPXTW6GB41H0` 的判据 3）：**真 run** 的接线守卫 ----------
@@ -2256,9 +2256,9 @@ set_tests_properties(aot-overlay PROPERTIES SKIP_RETURN_CODE 77)
 #   守卫 exe，产品 exe 停在变异前 ⇒ 变异自检假绿；同形坑见 `aot-audio-wiring` / `aot-overlay`）。
 add_executable(lift-aot-token-summary tests/aot_token_summary.cpp)
 target_link_libraries(lift-aot-token-summary PRIVATE lift-session)
-add_dependencies(lift-aot-token-summary emulator-lift-aot)
+add_dependencies(lift-aot-token-summary amayui-cli)
 add_test(NAME aot-token-summary
-    COMMAND lift-aot-token-summary $<TARGET_FILE:emulator-lift-aot> "${LIFT_STRESS_GAME_DIR}"
+    COMMAND lift-aot-token-summary $<TARGET_FILE:amayui-cli> "${LIFT_STRESS_GAME_DIR}"
             "${AGE_SECTFIX_EXE}")
 set_tests_properties(aot-token-summary PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
 
@@ -2278,7 +2278,7 @@ endif()
 # ★ 变异清单条目见 `tools/mutate-check.mjs` 的 `--match 'd3dx9_effect'`（资源读取器 id 改坏 ⇒ 红）。
 # ★ 实现已**无条件**加进 runtime（`src/CMakeLists.txt`）；这里只注册 CTest。
 #   ⛔ 不要把 effect 源放回 `if(LIFT_BUILD_TESTS)`：tests OFF 的体验版会在链接
-#      `emulator-lift-aot` 时 undefined（2026-11-18 实测）。
+#      `amayui-cli` 时 undefined（2026-11-18 实测）。
 # =====================================================================================
 add_executable(lift-d3dx9-effect tests/d3dx9_effect.cpp)
 target_link_libraries(lift-d3dx9-effect PRIVATE lift-session)
@@ -2594,13 +2594,13 @@ if(LIFT_BUILD_TESTS)
 
     add_executable(lift-plugin-headless tests/plugin_e2e.cpp)
     target_link_libraries(lift-plugin-headless PRIVATE lift-session lift-test-support)
-    add_dependencies(lift-plugin-headless emulator-lift-aot)
+    add_dependencies(lift-plugin-headless amayui-cli)
     target_compile_definitions(lift-plugin-headless PRIVATE
         LIFT_PLUGIN_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/plugin_fixtures"
         LIFT_PLUGIN_LIB_DIR="${CMAKE_CURRENT_SOURCE_DIR}/scripts/plugins/lib"
         LIFT_SAVES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../../saves")
     add_test(NAME plugin-headless
-        COMMAND lift-plugin-headless $<TARGET_FILE:emulator-lift-aot> "${AGE_SECTFIX_EXE}"
+        COMMAND lift-plugin-headless $<TARGET_FILE:amayui-cli> "${AGE_SECTFIX_EXE}"
                 "${LIFT_STRESS_GAME_DIR}")
     set_tests_properties(plugin-headless PROPERTIES SKIP_RETURN_CODE 77)
 
@@ -2622,9 +2622,9 @@ if(LIFT_BUILD_TESTS)
     #   守卫 exe、产品 exe 停在变异前 ⇒ 变异自检假绿；同形坑见 `plugin-headless` / `aot-overlay`）。
     add_executable(lift-plugin-field-switch tests/plugin_field_switch.cpp)
     target_link_libraries(lift-plugin-field-switch PRIVATE lift-session lift-test-support)
-    add_dependencies(lift-plugin-field-switch emulator-lift-aot)
+    add_dependencies(lift-plugin-field-switch amayui-cli)
     add_test(NAME plugin-field-switch
-        COMMAND lift-plugin-field-switch $<TARGET_FILE:emulator-lift-aot> "${AGE_SECTFIX_EXE}"
+        COMMAND lift-plugin-field-switch $<TARGET_FILE:amayui-cli> "${AGE_SECTFIX_EXE}"
                 "${LIFT_STRESS_GAME_DIR}")
     set_tests_properties(plugin-field-switch PROPERTIES SKIP_RETURN_CODE 77)
 
@@ -2832,15 +2832,15 @@ endif()
 # ★ 为什么在文件末尾统一扫一遍：target 分散在本文件多处（测试还有末尾多个独立
 #   `if(LIFT_BUILD_TESTS)` 块）⇒ 逐处手写调用一定会漏；`BUILDSYSTEM_TARGETS` 只列**本目录**
 #   创建的 target（⛔ 不含 `third_party/quickjs-ng` 子目录里的 `lift-qjs`）。
-# ★ 判据 = 类型 EXECUTABLE + 名字前缀 `lift-` 或 `emulator-lift-`：
-#   测试可执行文件一律叫 `lift-*`，产品 / 构建期工具叫 `emulator-lift-*`
+# ★ 判据 = 类型 EXECUTABLE + 名字是 `amayui`（裸名，GUI）/ `amayui-*` / `lift-*` / `emulator-lift-*`。
+#   注意 `amayui` 没有连字符：正则必须是 `amayui(-|$)`，只写 `amayui-` 会让 GUI 静默丢 /W4 /WX。
 #   （`lift-session` 是 STATIC，在上面单独调用；`lift-pl-mpeg` 是 STATIC，被类型过滤）。
 # ★ 不放在 `if(LIFT_BUILD_TESTS)` 里：关掉测试时产品 target 照样要有这一档。
 # =====================================================================================
 get_property(_lift_dir_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
 foreach(_lift_t IN LISTS _lift_dir_targets)
     get_target_property(_lift_t_type ${_lift_t} TYPE)
-    if(_lift_t_type STREQUAL "EXECUTABLE" AND _lift_t MATCHES "^(lift|emulator-lift)-")
+    if(_lift_t_type STREQUAL "EXECUTABLE" AND _lift_t MATCHES "^(lift|emulator-lift|amayui)(-|$)")
         lift_enable_warnings(${_lift_t})
     endif()
 endforeach()

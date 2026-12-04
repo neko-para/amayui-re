@@ -6,12 +6,12 @@
  *   a 缺件 ⇒ exit 1 且一个文件都不落 · b 确定性（zip / manifest 同字节）· c manifest sha/size 与文件一致
  *   d mac exec 位 0755 + Unix made-by · e 默认落点 dist/release
  *   f install tree 缺入口不回退（构建树 / out/tests 里的 GUI 二进制都不算）
- *   g win64 缺 install tree 入口 ⇒ 名点 AGE-CN.exe · h `all` 原子 · i 不碰别人的落点
+ *   g win64 缺 install tree 入口 ⇒ 名点 amayui.exe · h `all` 原子 · i 不碰别人的落点
  *
  * ★ 夹具全部合成：假 Mach-O / PE（mac 探针注入、win 走真 PE 解析；不跑 otool）、
  *   真 patch（extractEntry/savePatch 造的 1 支脚本）、哑 AGF/字体/AGE/AGERC、真 256×256 DIB 图标。
- * ★ 发行入口的夹具放在 **installRoot**（mac: AmayuiCN.app/Contents/MacOS/{AGE-CN,core dylib}；
- *   win: AGE-CN.exe），⛔ 不再往 buildDir 放 emulator-lift-gui / 不再用 --exe。
+ * ★ 发行入口的夹具放在 **installRoot**（mac: amayui.app/Contents/MacOS/{amayui,core dylib}；
+ *   win: amayui.exe），⛔ 不从 buildDir 找入口 / 不再用 --exe。
  * ★ 不断言真实包体积 / 件数；只断言"由真源算出来"的集合与固定模式表。
  */
 import { test } from 'node:test';
@@ -165,7 +165,7 @@ const INSTALL_PLIST = [
   '<plist version="1.0">',
   '<dict>',
   '\t<key>CFBundleExecutable</key>',
-  '\t<string>AGE-CN</string>',
+  '\t<string>amayui</string>',
   '\t<key>CFBundleIconFile</key>',
   '\t<string>AppIcon</string>',
   '\t<key>LSMinimumSystemVersion</key>',
@@ -184,7 +184,7 @@ const INSTALL_SIGNATURE = 'cmake-install-signature\n';
  * `_CodeSignature`。package 必须整棵复制（⛔ 不重写任一文件、⛔ 不重签）。
  */
 function writeInstallApp(f) {
-  const contents = path.join(f.install, 'AmayuiCN.app', 'Contents');
+  const contents = path.join(f.install, 'amayui.app', 'Contents');
   fs.mkdirSync(path.join(contents, 'Resources'), { recursive: true });
   fs.mkdirSync(path.join(contents, '_CodeSignature'), { recursive: true });
   fs.writeFileSync(f.macExe, MACHO64);
@@ -202,10 +202,10 @@ function makeFixture() {
     build: path.join(root, 'build'),
     // ★ 发行入口只从这里读（CMake install tree）。夹具不把它放在 buildDir 里。
     install: path.join(root, 'gui-stage'),
-    appMacOS: path.join(root, 'gui-stage', 'AmayuiCN.app', 'Contents', 'MacOS'),
-    macExe: path.join(root, 'gui-stage', 'AmayuiCN.app', 'Contents', 'MacOS', 'AGE-CN'),
-    coreDylib: path.join(root, 'gui-stage', 'AmayuiCN.app', 'Contents', 'MacOS', 'libemulator-lift-aot-core.dylib'),
-    winExe: path.join(root, 'gui-stage', 'AGE-CN.exe'),
+    appMacOS: path.join(root, 'gui-stage', 'amayui.app', 'Contents', 'MacOS'),
+    macExe: path.join(root, 'gui-stage', 'amayui.app', 'Contents', 'MacOS', 'amayui'),
+    coreDylib: path.join(root, 'gui-stage', 'amayui.app', 'Contents', 'MacOS', 'libamayui-core.dylib'),
+    winExe: path.join(root, 'gui-stage', 'amayui.exe'),
     app: path.join(root, 'app'),
     base: path.join(root, 'gameInstall'),
     agfDir: path.join(root, 'agf'),
@@ -221,7 +221,7 @@ function makeFixture() {
     f.build,
     path.join(f.build, 'aot'),
     f.appMacOS,
-    path.join(f.install, 'AmayuiCN.app', 'Contents', 'Resources'),
+    path.join(f.install, 'amayui.app', 'Contents', 'Resources'),
     f.app,
     f.base,
     f.agfDir,
@@ -377,28 +377,28 @@ test('★ f：install tree 缺入口 ⇒ exit 1，problems 点名确定路径，
   withFixture((f) => {
     fs.rmSync(f.macExe);
     // 构建树里放"看起来像入口"的诱饵 —— 打包器⛔ 不许看它们
-    fs.writeFileSync(path.join(f.build, 'emulator-lift-gui'), MACHO64);
+    fs.writeFileSync(path.join(f.build, 'amayui'), MACHO64);
     fs.mkdirSync(path.join(f.build, 'tests'), { recursive: true });
-    fs.writeFileSync(path.join(f.build, 'tests', 'emulator-lift-gui'), MACHO64);
-    fs.writeFileSync(path.join(f.build, 'emulator-lift-aot'), MACHO64);
+    fs.writeFileSync(path.join(f.build, 'tests', 'amayui'), MACHO64);
+    fs.writeFileSync(path.join(f.build, 'amayui-cli'), MACHO64);
 
     assert.equal(build(f), 1);
     assert.ok(outIsEmpty(f));
     const plan = planPackage(ctxFor(f));
     assert.ok(plan.problems.some((p) => /缺发行入口/.test(p)), plan.problems.join('; '));
-    assert.ok(plan.problems.some((p) => /AGE-CN/.test(p)), plan.problems.join('; '));
+    assert.ok(plan.problems.some((p) => /amayui/.test(p)), plan.problems.join('; '));
     assert.equal(plan.entries.length, 1);
     assert.equal(plan.entries[0].exePath, f.macExe, '只认 install tree 的确定路径');
-    assert.ok(!fs.existsSync(path.join(f.install, 'AGE-CN')), '不回退 install root 根目录');
+    assert.ok(!fs.existsSync(path.join(f.install, 'amayui')), '不回退 install root 根目录');
   });
 });
 
 test('★ installRoot 是唯一入口：--exe / --sign / --no-sign 都已删除', () => {
   withFixture((f) => {
     // 入口在场时，plan 的入口仍只来自 installRoot（不是 buildDir 的诱饵）
-    fs.writeFileSync(path.join(f.build, 'emulator-lift-gui'), MACHO64);
+    fs.writeFileSync(path.join(f.build, 'amayui'), MACHO64);
     fs.mkdirSync(path.join(f.build, 'tests'), { recursive: true });
-    fs.writeFileSync(path.join(f.build, 'tests', 'emulator-lift-gui'), MACHO64);
+    fs.writeFileSync(path.join(f.build, 'tests', 'amayui'), MACHO64);
     const ctx = ctxFor(f);
     assert.equal(ctx.installRoot, path.resolve(f.install));
     assert.ok(!('exeOverride' in ctx), '模型不再有 exeOverride');
@@ -418,11 +418,11 @@ test('★ installRoot 是唯一入口：--exe / --sign / --no-sign 都已删除'
   });
 });
 
-test('★ g：install tree 没有 Windows 入口 ⇒ --platform win64 exit 1，problems 点名 AGE-CN.exe', () => {
+test('★ g：install tree 没有 Windows 入口 ⇒ --platform win64 exit 1，problems 点名 amayui.exe', () => {
   withFixture((f) => {
     const plan = planPackage(ctxFor(f, { platform: 'win64' }));
     assert.equal(plan.ok, false);
-    assert.ok(plan.problems.some((p) => /AGE-CN\.exe/.test(p)), plan.problems.join('; '));
+    assert.ok(plan.problems.some((p) => /amayui\.exe/.test(p)), plan.problems.join('; '));
     assert.equal(build(f, { platform: 'win64' }), 1);
     assert.ok(outIsEmpty(f));
   });
@@ -449,7 +449,7 @@ test('★ g2：win64 高基址 PE32+ 的导入闭包非空（DLL 真的进 zip�
     );
     assert.equal(code, 0);
     const zip = readZipEntries(fs.readFileSync(zipPath(f, 'win64')));
-    assert.ok(zip.some((e) => e.name === `${distName('win64')}/AGE-CN.exe`), 'win zip 必须有 AGE-CN.exe');
+    assert.ok(zip.some((e) => e.name === `${distName('win64')}/amayui.exe`), 'win zip 必须有 amayui.exe');
     assert.ok(zip.some((e) => e.name === `${distName('win64')}/SDL3.dll`), '★ 导入闭包里的 DLL 必须真的进 zip');
   });
 });
@@ -488,13 +488,13 @@ test('★ mac：plan 之后 core dylib / Info.plist 消失 ⇒ 写入口硬红�
     fs.rmSync(f.coreDylib);
     const noCore = writePackage(ctx, plan);
     assert.equal(noCore.ok, false);
-    assert.ok(noCore.problems.some((p) => /libemulator-lift-aot-core\.dylib/.test(p)), noCore.problems.join('; '));
+    assert.ok(noCore.problems.some((p) => /libamayui-core\.dylib/.test(p)), noCore.problems.join('; '));
     assert.ok(outIsEmpty(f));
 
     writeInstallApp(f);
     const plan2 = planPackage(ctx);
     assert.equal(plan2.ok, true, plan2.problems.join('; '));
-    fs.rmSync(path.join(f.install, 'AmayuiCN.app', 'Contents', 'Info.plist'));
+    fs.rmSync(path.join(f.install, 'amayui.app', 'Contents', 'Info.plist'));
     const noPlist = writePackage(ctx, plan2);
     assert.equal(noPlist.ok, false);
     assert.ok(noPlist.problems.some((p) => /Info\.plist/.test(p)), noPlist.problems.join('; '));
@@ -597,17 +597,17 @@ test('★ P2-7：minos > 12.0 只 warn（Info.plist 由 CMake install 产出）'
 // ─────────────────────────────────────────────────────────── e：默认落点 / 唯一入口函数
 
 test('★ installEntryRel / installEntryPath：三平台确定路径（唯一入口函数）', () => {
-  assert.equal(installEntryRel('macos-arm64'), 'AmayuiCN.app/Contents/MacOS/AGE-CN');
-  assert.equal(installEntryRel('win64'), 'AGE-CN.exe');
+  assert.equal(installEntryRel('macos-arm64'), 'amayui.app/Contents/MacOS/amayui');
+  assert.equal(installEntryRel('win64'), 'amayui.exe');
   // linux 不产包，但路径规则一致（任务契约）
-  assert.equal(installEntryRel('linux-x64'), 'AGE-CN');
+  assert.equal(installEntryRel('linux-x64'), 'amayui');
   const root = path.join(os.tmpdir(), 'gui-stage');
   assert.equal(
     installEntryPath(root, 'macos-arm64'),
-    path.join(root, 'AmayuiCN.app', 'Contents', 'MacOS', 'AGE-CN'),
+    path.join(root, 'amayui.app', 'Contents', 'MacOS', 'amayui'),
   );
-  assert.equal(installEntryPath(root, 'win64'), path.join(root, 'AGE-CN.exe'));
-  assert.equal(installEntryPath(root, 'linux-x64'), path.join(root, 'AGE-CN'));
+  assert.equal(installEntryPath(root, 'win64'), path.join(root, 'amayui.exe'));
+  assert.equal(installEntryPath(root, 'linux-x64'), path.join(root, 'amayui'));
 });
 
 test('★ e：默认落点 = dist/release（--out 只换根）', () => {
@@ -660,7 +660,7 @@ test('★ c：manifest 的每条 rel/sha256/size 与暂存树一致；集合恰�
     assert.ok(!got.includes('AGERC.DLL'), 'AGERC.DLL 不 v1 bundle');
     assert.ok(!got.includes('resources/manifest.json'), 'manifest 不列自己');
     assert.ok(!got.some((r) => r.includes('.app/')), 'manifest 不列 .app 内件');
-    assert.ok(!got.some((r) => r === 'AGE-CN'), 'manifest 不列 mac 可执行');
+    assert.ok(!got.some((r) => r === 'amayui'), 'manifest 不列 mac 可执行');
     assert.deepEqual(got, [...got].sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b))), 'files[] 按 rel 字节序');
     assert.ok(got.length >= want.length);
 
@@ -681,9 +681,9 @@ test('★ d：mac zip 整棵复制 install tree 的 .app（Info.plist / AppIcon 
   withFixture((f) => {
     assert.equal(build(f), 0);
     const entries = readZipEntries(fs.readFileSync(zipPath(f)));
-    const execRel = `${distName()}/AmayuiCN.app/Contents/MacOS/AGE-CN`;
+    const execRel = `${distName()}/amayui.app/Contents/MacOS/amayui`;
     const exec = entries.find((e) => e.name === execRel);
-    assert.ok(exec, 'zip 里必须有 Contents/MacOS/AGE-CN');
+    assert.ok(exec, 'zip 里必须有 Contents/MacOS/amayui');
     // ★ 字面量判据（P1-1）：期望值**不许**从 MAC_EXEC_MODE / FILE_MODE 抄（常量自指 ⇒ 改坏常量仍绿）
     assert.equal(exec.mode, 0o755, '主可执行必须是 0755');
     assert.equal(exec.madeByOs, 3, 'version made by 的 OS 必须是 Unix（3）');
@@ -695,11 +695,11 @@ test('★ d：mac zip 整棵复制 install tree 的 .app（Info.plist / AppIcon 
 
     // ★ 整棵复制：install tree 里的这些文件必须**逐字节**进 zip（package ⛔ 不重写、⛔ 不重签）
     const copied = [
-      'AmayuiCN.app/Contents/Info.plist',
-      'AmayuiCN.app/Contents/Resources/AppIcon.icns',
-      'AmayuiCN.app/Contents/Resources/install-tree.txt',
-      'AmayuiCN.app/Contents/MacOS/libemulator-lift-aot-core.dylib',
-      'AmayuiCN.app/Contents/_CodeSignature/CodeResources',
+      'amayui.app/Contents/Info.plist',
+      'amayui.app/Contents/Resources/AppIcon.icns',
+      'amayui.app/Contents/Resources/install-tree.txt',
+      'amayui.app/Contents/MacOS/libamayui-core.dylib',
+      'amayui.app/Contents/_CodeSignature/CodeResources',
     ];
     for (const rel of copied) {
       const got = entries.find((e) => e.name === `${distName()}/${rel}`);
@@ -710,25 +710,25 @@ test('★ d：mac zip 整棵复制 install tree 的 .app（Info.plist / AppIcon 
       );
     }
     // ★ 签名与 Info.plist 都是 CMake install 的那一份：package 不再生成 plist / 图标
-    const plist = entries.find((e) => e.name === `${distName()}/AmayuiCN.app/Contents/Info.plist`);
+    const plist = entries.find((e) => e.name === `${distName()}/amayui.app/Contents/Info.plist`);
     assert.ok(plist.data.toString('utf8').includes('install-tree'), 'Info.plist 必须来自 install tree（不是 package 生成）');
   });
 });
 
 test('★ mac 完整 app 树：缺 core dylib / Info.plist ⇒ 红；@rpath 该 dylib 合法，其它非系统 dylib 仍红', () => {
   withFixture((f) => {
-    const coreDep = () => ({ ...fakeProbe(), deps: ['@rpath/libemulator-lift-aot-core.dylib', '/usr/lib/libSystem.B.dylib'] });
+    const coreDep = () => ({ ...fakeProbe(), deps: ['@rpath/libamayui-core.dylib', '/usr/lib/libSystem.B.dylib'] });
     assert.equal(planPackage(ctxFor(f, { probe: coreDep })).ok, true, '同目录 core dylib 存在时 @rpath 依赖合法');
 
     // 缺 core dylib ⇒ 红
     fs.rmSync(f.coreDylib);
     const noCore = planPackage(ctxFor(f, { probe: coreDep }));
     assert.equal(noCore.ok, false);
-    assert.ok(noCore.problems.some((p) => /libemulator-lift-aot-core\.dylib/.test(p)), noCore.problems.join('; '));
+    assert.ok(noCore.problems.some((p) => /libamayui-core\.dylib/.test(p)), noCore.problems.join('; '));
     writeInstallApp(f); // 复原
 
     // 缺 Info.plist（install tree 不完整）⇒ 红
-    fs.rmSync(path.join(f.install, 'AmayuiCN.app', 'Contents', 'Info.plist'));
+    fs.rmSync(path.join(f.install, 'amayui.app', 'Contents', 'Info.plist'));
     const noPlist = planPackage(ctxFor(f));
     assert.equal(noPlist.ok, false);
     assert.ok(noPlist.problems.some((p) => /Info\.plist/.test(p)), noPlist.problems.join('; '));
@@ -753,7 +753,7 @@ test('★ 签名归 package：defer 到最终 .app 且只调一次 codesign --de
     // external:false 是纯测试注入：不跑 codesign，夹具的 _CodeSignature 原样保留。
     assert.equal(build(f), 0);
     const entries = readZipEntries(fs.readFileSync(zipPath(f)));
-    const sig = entries.find((e) => e.name === `${distName()}/AmayuiCN.app/Contents/_CodeSignature/CodeResources`);
+    const sig = entries.find((e) => e.name === `${distName()}/amayui.app/Contents/_CodeSignature/CodeResources`);
     assert.ok(sig);
     assert.equal(sig.data.toString('utf8'), INSTALL_SIGNATURE);
   });
