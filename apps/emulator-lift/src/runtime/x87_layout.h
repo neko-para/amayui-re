@@ -56,5 +56,13 @@ constexpr std::uint64_t kMxcsr = 264;   // `offsetof(X86, mxcsr)`（u32）
 constexpr std::uint64_t kSeg = 40;
 constexpr std::uint64_t kSegStride = 2;
 
+// ---- 2026-12-04（A 部分：拆 `lift_one`）：C2 原子闸的两个 bool ----
+// ★ 为什么进这一份契约：inline 的 guest 原子 RMW 在**发射点**就要判"主线程 / 音频 feeder"，
+//   否则 winmm 第二上下文会按单线程语义执行（`guest_atomic.h:81-103` 的唯一判据）。
+//   生成代码只拿到 `ptr %cpu` ⇒ 这两个偏移必须与 `lift_abi.cpp` 的 `static_assert` 对齐。
+// ★ 语义真源：`x86.h:255-258` / `:297-306`（字段），`guest_atomic.h:91-103`（闸）。
+constexpr std::uint64_t kGuestThreadIsMain = 640;  // `offsetof(X86, guest_thread_is_main)`（bool，1 B）
+constexpr std::uint64_t kAudioFeeder = 1720;       // `offsetof(X86, audio_feeder)`（bool，1 B）
+
 }  // namespace x87layout
 }  // namespace lift

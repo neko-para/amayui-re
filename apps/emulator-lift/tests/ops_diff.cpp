@@ -21,6 +21,10 @@
 //   而块尾的 `jae` 会把它**融合**进分支（S3-c 活性分析 ⇒ CF 不进 `%st`）⇒ 可观测的语义差是
 //   **下一条 EA**（`OpsCase::compare_next_ea`），⛔ 不是 flags 字。
 //   停机面：`int`（`Int`）· `xlat`（`Op::Other`）
+// ★ 2026-12-04（A 部分：拆 `lift_one`）：guest 原子 RMW（`lock xadd` / `lock cmpxchg` /
+//   `xchg [mem]` / `lock or` / `lock and`）。以前它们 deopt 到 `lift_one`（两臂天然相等 = 假等），
+//   现在是 inline 发射 + C2 闸 ⇒ 本差分成了真判据；四个新站点用 `compare_flags` 连 EFLAGS 六位
+//   一起比（闸的"停"由 `lift-atomic-inline` 的 IR 断言覆盖）。
 // ★ 2026-11-22 追加：`rep movs*` / `rep stos*` 的**闸门快路径**（AOT 发 `@lift_rep_bulk`）。
 //   这五个用例的对照臂是**逐元素解释器臂**（`OpsCase::rep_slow_arm ⇒ X86::rep_bulk = false`），
 //   并且在 **lifted 臂**上断言 `rep_bulk_hits` / `rep_bulk_declines` 的增量：
@@ -88,6 +92,10 @@ struct OpsCase {
     // 那是另一层契约）。`bt` 这类"只写一位标志、而这位又被块尾分支融合"的站点靠它才可观测：
     // 位取值错 ⇒ 走另一条边 ⇒ 两臂返回的 EA 不同。
     bool compare_next_ea = false;
+    // ★ 2026-12-04（A 部分：拆 `lift_one`）：把六位 EFLAGS 也纳入比较。缺省**不比**（AOT 的
+    //   S3-c 活性分析故意只写"后继会读"的位，死位允许不同）；原子 RMW 的五个站点都是
+    //   `need_out = ALL` 的 escape 块（`ret` / 后继链到 `ret`）⇒ 六位必须逐位相同。
+    bool compare_flags = false;
     // ★ 2026-11-22（`rep movs*` / `rep stos*` 的 AOT 快路径）：
     //   `df` = 起始 DF（`eflags |= 0x400`）；`rep_slow_arm` = **把解释器臂的快路径关掉**
     //   （`X86::rep_bulk = false`）⇒ 解释器臂退化成 **逐元素臂**，也就是 AOT 快路径的对照物。
@@ -169,6 +177,15 @@ constexpr OpsCase kCases[] = {
     // ---- 停机面：`int` 与 `Op::Other`（`exec_control.cpp:70-72` / `exec.cpp:210`）----
     {.ea = 0x0040B659, .op = "int", .stops = true},
     {.ea = 0x00418E10, .op = "xlat", .stops = true},
+    // ---- ★ guest 原子 RMW（2026-12-04：inline 发射 + C2 闸，⛔ 不再走 `lift_one`）----
+    //   判据：两臂逐位相同（内存 / GPR / **EFLAGS 六位**）；`xchg` 的块尾是 `jz`，
+    //   用 `compare_next_ea` 钉住"位取值错 ⇒ 走另一条边"。
+    //   ★ 主线程（`guest_thread_is_main` 缺省 true）⇒ 闸放行；winmm 第二上下文的**停**由
+    //     `lift-atomic-inline` 的 IR 断言钉住（本用例是语义差分，不是闸的端到端）。
+    {.ea = 0x00480038, .op = "lock xadd", .compare_flags = true},
+    {.ea = 0x004EC6BB, .op = "xchg", .compare_next_ea = true, .compare_flags = true},
+    {.ea = 0x004EAC6C, .op = "lock", .compare_flags = true},
+    {.ea = 0x004FA92A, .op = "lock", .compare_flags = true},
     // ---- ★ `bt/bts` 的**内存形**（SDM：位偏移是地址偏移，⛔ 不是低 5 位）----
     //   站点 = 客侧 CRT 的 `_strcspn`（32 字节位图；`0x6E` 与 `0x2E` 低 5 位相同，正是 `_setlocale`
     //   被切错的地方）。两臂以前都无条件截位 ⇒ 这一族能把 AOT 发射器单独钉住（解释器由
@@ -447,7 +464,7 @@ int main(int argc, char** argv) {
         }
         StateSnap lsnap = snap(li);
         lsnap.eip = lifted_next_ea;  // 生成代码的出口 EA = 上一块的返回值
-        compare(tag_buf, lsnap, snap(ia), c.stops, c.compare_next_ea);
+        compare(tag_buf, lsnap, snap(ia), c.stops || c.compare_flags, c.compare_next_ea);
         ++covered;
         g_current_case = "(none)";
     }

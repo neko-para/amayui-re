@@ -1106,7 +1106,7 @@ void runFusionDiffCases() {
 //     ① `div/idiv` 在解释器里**一位 flags 都不写**（`exec_integer.cpp:270-332` 的 `doDiv` 里
 //        没有任何 `setXxx`）⇒ 紧邻它前后的写者值必须原样穿过这条屏障。写错 = 把 div 当
 //        "六位未定义 ⇒ 清 0"（SDM 口径），而那在 300 帧的六项不变量里**看不见**。
-//     ② `lift_one` 屏障的**唯一出口**（`materialize(kAllBits)` → `flushRegs`）必须真的把字写回
+//     ② `div/idiv` 屏障的**唯一出口**（`materialize(kAllBits)` → `flushRegs`）必须真的把字写回
 //        `%st`：漏了它 ⇒ 屏障之后从 `%st` 回读的是旧值（A 的 `xor edx,edx` 就在屏障前面）。
 //     ③ escape（末条 `retn`）⇒ `need_out = ALL` ⇒ 出口六位必须与解释器逐位相同。
 //        B 的入口六位**全 1**（0xAD7）且 idiv 一位不写 ⇒ "少物化一位 / 多清一位"都会红。

@@ -12,10 +12,10 @@
 //
 // ★ 寄存器状态**留在 `%st`（LiftRegs）里**：`%st` 仍然是**唯一真源**，但**块内**用一份寄存器缓存
 //   （E2 / S2：`reg_cache_` / `reg_dirty_`）保活 —— 只在**块出口**与**宿主调用之前**写回 `%st`。
-//   · 语义不变：`%st` 只在"宿主可观察点"被读（`lift_one` 入口 / `ret` 回 trampoline / `br` 进下一个
-//     IR 块），这些点之前一律 `flushRegs()`；缓存**跨块作废**（每个 `bb_<EA>` 开头清空 —— 否则会用
-//     到不支配本块的值 ⇒ 非法 IR）。
-//   · `lift_one` 会**整块回读** `LiftRegs`（`lift_abi.cpp:107`）⇒ 调用后缓存**整份失效**。
+//   · 语义不变：`%st` 只在"宿主可观察点"被读（宿主调用入口 / `ret` 回 trampoline / `br` 进下一个
+//     IR 块 / 原子闸的停机冷块），这些点之前一律 `flushRegs()`；缓存**跨块作废**（每个 `bb_<EA>`
+//     开头清空 —— 否则会用到不支配本块的值 ⇒ 非法 IR）。
+//   · 宿主调用会**整块回读** `LiftRegs`（`lift_shim` 等）⇒ 调用后缓存**整份失效**。
 //   · EFLAGS 走**同一个**缓存槽（下标 8 = `%st+32`），但**六位不再逐条整字物化**（S3）：
 //     六位各有一个三态槽（`Slot::FromBase` / `Value` / `Poison`），写者只**交付**（`deliverBit`）
 //     该算的位、按位**生产者**只发 mask 里的语句，唯一出口 `materialize(mask)` 把 lazy 位并进
@@ -43,23 +43,17 @@
 //   · `ret`/`retn imm16` ⇒ 弹 EA、`esp += 4 [+ imm]`、`ret i32 <弹出的 EA>`；
 //   · `jmp reg/mem` ⇒ 读目标后 `ret i32 <目标>`（运行期才知道，必须回 trampoline）。
 //
-// ★ 本轮**不 inline** 的指令：**单指令宿主原语** `lift_one(cpu, st, ea)` —— 一条指令一次宿主
-//   调用，语义交给既有的解释器（`Decoder::decode` + `execInsn`，与 dispatcher 同一对），
-//   生成器**不编第二份语义**。
-//   这条默认路径覆盖：x87 全族 / `fs:`·`gs:` / 串操作 / `Div`·`Idiv` / `Rcl`·`Rcr`（要读旧 CF）/
-//   立即数计数的 `Rol`·`Ror` / 寄存器计数但**目的操作数是内存**的移位 /
-//   `Imul` / `Shld` / `Cmpxchg` / `Cpuid` / `Int`·`Int3`·`Hlt` / `Other` / `Invalid` / MMX / SSE /
-//   段寄存器操作数（P2）…… 正确性由解释器保证（D10-P2 / D11 / D12）。
-//   ★ 寄存器计数（CL）的 `shl/shr/sar/rol/ror` **不在**这条路径上：2026-11-15 起由
-//     `emitShiftReg` 无分支 inline 发射（见那里的注释与 `exec_integer.cpp:65-155`）。
+// ★ 2026-12-04（REQ-01M90KQJEGZ32MG7AAQG0BEDW3 的 A 部分）：**没有**"不 inline 的指令"这条
+//   默认路径了 —— 单指令宿主原语 `lift_one` 已拆除。发射器覆盖不到的形态 = **生成期硬失败**
+//   （`unsupportedReasonOf` 非空 ⇒ `FnEmit::fail()` ⇒ `lift-gen` exit 1），⛔ 不许退回解释器。
+//   · 曾经走它的五类 guest 原子 RMW（`lock xadd` / `lock cmpxchg` / `xchg [mem]` / `lock or` /
+//     `lock and`）现在是 **inline RMW + C2 闸**（`emitAtomicGate` → 函数尾
+//     `lift_stop(..., kLiftStopAtomic)`）；判据 = `runtime/guest_atomic.h` 的 `guestAtomicKindOf`。
+//   · 其余曾走它的形态（x87 环境 / 80 位内存 / `lods` / `Rcl` / 特殊移位计数 / 非 Mem 的 `lea` /
+//     XMM 操作数 / x87 寄存器操作数 / 64·80·128 位内存）当前语料 **0 站点** ⇒ 生成期硬失败。
 //   ⛔ **控制转移**（`jmp/jcc/call/ret`）不走这条路：那些由生成器自己 inline / 回 trampoline；
-//   它们掉进默认路径 ⇒ 仍然 `llvm.trap`（那是生成器内部不一致，⛔ 不许静默）。
-//   ★ **c2-lite（2026-11-15）**：`lift_one` 的 flags R/W **按 op 分类**（唯一一份：
-//     `liftOneFlagsRWOf`）—— 第 1 类 R=∅W=∅（`mov`/`movs`/`stos`/`lods`/`push`/`pop`/`div`/`idiv`/
-//     `cld`/`std`/`nop`…）不再把含它的块拖成 need_in=ALL；第 2 类只碰解释器里逐行给出的子集
-//     （`cmpxchg`/`cmps`/`scas`/`setcc`/`cmovcc`/`shld`/`shrd`）；其余（x87 全族 / Packed / Sse /
-//     `imul` / 循环移位 / `cpuid` / …）仍是 R=W=ALL 的屏障。语义真源照旧是解释器，⛔ 不是 SDM。
-//   ★ 计数（D2）：`lift_tick(cpu, n)` 在**块边界**发一次静态条数、在**任何宿主调用之前**把挂账的
+//   它们掉进 unsupported 检查 ⇒ 仍然 `llvm.trap`（那是生成器内部不一致，⛔ 不许静默）。
+// ★ 计数（D2）：`lift_tick(cpu, n)` 在**块边界**发一次静态条数、在**任何宿主调用之前**把挂账的
 //   先 flush 掉 ⇒ 观测点看到的 `insns` 精确；`rep` 按 1 条算（与解释器同一口径）。
 #include "aot/lift_gen_emit.h"
 #include "aot/aot_hook_ea.h"  // 脚本 VM 的 3 个派发点（注入 `@lift_instr_hook` 的唯一判据）
@@ -76,8 +70,8 @@
 #include <vector>
 
 #include "runtime/exec.h"     // opIsControl / opIsX87（与解释器同一份判据）
-#include "runtime/guest_atomic.h"  // C2 原子硬闸的谓词（P3 · C-3；deopt 判据）
-#include "runtime/lift_abi.h"  // kLiftHalt（停机哨兵；`lift_one` 失败 ⇒ ret i32 kLiftHalt）
+#include "runtime/guest_atomic.h"  // C2 原子闸的**唯一判据**（`guestAtomicKindOf` / `guestAtomicGate`）
+#include "runtime/lift_abi.h"  // kLiftHalt（停机哨兵）/ kLiftStopAtomic（原子闸的停机 kind）
 #include "runtime/x87_layout.h"  // ★ 检查点 2：x87 状态在 %cpu 里的**生成代码契约**（唯一一份常量）
 
 namespace lift {
@@ -155,31 +149,25 @@ std::uint8_t condBits(Cond cc) {
 // =====================================================================================
 // ★ 判据唯一性（plan §1.2 末尾那条星号）：`flagsRW()` 与"这条指令能不能 inline"必须**同一份**判据。
 //   ⇒ 本 TU 里只有一份：`unsupportedReasonOf`（能不能 inline）+ `flagsWriteMaskOf`（inline 的 W 表）+
-//   `liftOneFlagsRWOf`（**不 inline** 的 `lift_one` 站点的 R/W 三类，c2-lite）+
+//   `flagsWriteMaskOf`（inline 的 W 表）+ `flagsRWOf`（R/W/屏障）—— 2026-12-04 起不再有
+//   `lift_one` 站点，也就没有按 op 分类的屏障 R/W（那条表随原语一起删除）。
 //   `flagsRWOf`（把两条路并成 R/W/屏障）。`FnEmit::unsupportedReason` / `FnEmit::flagsWriteMask` 都转发到这里，
 //   ⛔ 不许在第二个地方再写一遍表（少算一位 = 静默错，多算一位 = 白算）。
 // ★ 活性单位 = **块首 EA**（plan §1.5 坑③）：重叠块只来自"两个根互相重叠"⇒ 同一段字节会有
 //   两个块、两份独立的 need_in/need_out。⛔ 不按字节区间/区域索引。
 // ★ `escape`（plan §1.4 的表）：`ret` · 间接 `jmp/call` · 边目标 ∉ 任何块（自动覆盖 shim 桩 EA /
 //   三个合成 EA / dropped 派生 leader / unbuildable 入口）⇒ `need_out = kAllBits`。
-//   `hlt/int3/int` **不是**额外 escape：它们走 `lift_one(terminating=true)`；`lift_one` 的 flags
-//   R/W **按 op 分类**（c2-lite，`liftOneFlagsRWOf`）—— 只有第 3 类（ALL）的站点才让块 need_in = ALL。
+//   `hlt/int3/int` **不是**额外 escape：它们走 `emitStop`（`@lift_stop` + `ret kLiftHalt`）；
+//   原子 RMW 的 C2 闸是 `need_out` 之外的**块中途停机**（见观察面表）。
 
-// 这条指令能不能 inline（非 nullptr = 走 `lift_one` 单指令宿主原语）。**唯一一份**。
+// 这条指令能不能 inline。**唯一一份**。
+// ★ 2026-12-04（REQ-01M90KQJEGZ32MG7AAQG0BEDW3 的 A 部分）：本函数**不再**为任何形态返回
+//   "退回单指令宿主原语"的通道 —— 非 nullptr = **生成期硬失败**（`FnEmit::emitInsn` 入口
+//   `fail()` ⇒ `lift-gen` exit 1）。当前语料里只有 guest 原子 RMW 曾走那条路，它们已经改成
+//   inline 发射 + C2 闸（`emitAtomicGate` → `@lift_stop(..., kLiftStopAtomic)`）。
+//   ⛔ 不要给某个形态重新加"deopt 到解释器"的分支：AOT 臂的执行来源只有 IR + shim（AGENTS §12.8）。
 const char* unsupportedReasonOf(const Insn& in) {
-    // ★ C2 原子硬闸（winmm 设计 v2 §1.7；P3 的 C-3）：原子 RMW（`lock` 前缀 / 带内存操作数的
-    //   `xchg`）**一律 deopt 到 `lift_one`**（→ `execInsn` → `execInteger` 的入口闸）。
-    //   理由（设计 §2.6 / 任务 C-3）：主线程语义不变、AOT 不新增 IR 调用；代价 = 闭包里
-    //   所有原子站点改走解释器。数量以生成物为准（`atomic-scan.md` 的 20 `lock xadd` +
-    //   6 `xchg [mem]` 只是 `.lst` **展开行**的下界 —— `.lst` 的 COLLAPSED 函数里还有
-    //   `lock cmpxchg` / `lock xadd`，本 emitter 在生成物里实际标出的站点数远大于 26）。
-    //   ⛔ 不要改成在 `emitInsn` 里发射 gate 调用：那要新增 declare + 每站点宿主调用。
-    //   ★ 这条**必须**在本函数最前面：末尾的 `if (in.op == Op::Cmpxchg) return nullptr;` 是
-    //     "内联发射"（`emitInsn` → `emitCmpxchg`）⇒ 先返回 reason 才能让 deopt 优先。
-    GuestAtomicKind atomic_kind;
-    if (guestAtomicKindOf(in, &atomic_kind))
-        return "guest 原子指令（lock 前缀 / xchg 内存形）⇒ lift_one（C2 闸在 execInteger 入口）";
-    // ★ 2026-11-15（本轮：`lift_one` 调用点 → 0）：`Op::Other` 与 `Invalid` **不再**走
+    // ★ 2026-11-15（本轮：`lift_one` 调用点 → 0）：`Op::Other` 与 `Invalid` **不走**
     //   `lift_one` —— 解释器对它们**恒**走"响亮停"（`exec.cpp:209-210` 的 `unimplemented`），
     //   所以发射器只表达同一条停机面（`emitStop` → `@lift_stop`），不解释执行任何指令。
     if (in.op == Op::Invalid) return nullptr;
@@ -613,8 +601,8 @@ GprRW gprRWOf(const Insn& in) {
 }
 
 // §1.2 的 W 表：**这条指令写哪些位**（0 = 不碰 flags；kAllBits = 整字覆写）。
-// ★ 只覆盖 **inline** 的 op；`unsupportedReasonOf()` 非空的走 `liftOneFlagsRWOf`（c2-lite），
-//   ⛔ 不再"不 inline 的一律 W=ALL"（`mov`/`div` 这类 W=∅ 的收窄就是 c2-lite 的收益面）。
+// ★ 只覆盖 **inline** 的 op（现在就是全部）：`unsupportedReasonOf()` 非空 = 生成期硬失败，
+//   ⛔ 不再有"不 inline 的一律 W=ALL"那条退路。
 std::uint8_t flagsWriteMaskOf(const Insn& in) {
     // ★ 检查点 2（D49）：x87 的 W 表 —— 只有 `fcomi` 族碰 EFLAGS（写 ZF/PF/CF 并清 OF/SF/AF），
     //   其余 x87 只动 x87 自己的状态字（那不是 EFLAGS）⇒ W = ∅。
@@ -790,7 +778,7 @@ std::uint8_t flagsWriteMaskOf(const Insn& in) {
         case Op::Bsr:
             return 1u << kBitZf;
         default:
-            // 屏障：`unsupportedReasonOf()` 非空的都走 `lift_one`（整份回读 ⇒ 六位 = 解释器写的值）。
+            // 屏障：2026-12-04 起没有 `lift_one` 站点 ⇒ 这里只剩"W 表漏了一行"的硬错语义。
             // 剩下的 inline op 若走到这里，说明 W 表漏了一行 ⇒ 生成期硬错（⛔ 不默认"不碰"）。
             return kAllBits;
     }
@@ -806,109 +794,8 @@ struct FlagsRW {
     bool conditional = false;
 };
 
-// =====================================================================================
-// c2-lite：`lift_one` 站点的 flags R/W 分类（**唯一一份**；三类）
-// =====================================================================================
-// 判据一句话：**该 op 在解释器里是否读 / 写这六位**（⛔ 不按 SDM；真源 = `src/runtime/exec*.cpp`）。
-//   · 第 1 类 R=∅ W=∅：handler 里根本没有六位访问 ⇒ 这些站点不再把整块 flags 活性拖成 ALL。
-//   · 第 2 类：只碰一个**已知子集**（只读 / 只写 / 读写都可能有，但集合由解释器逐行给出）。
-//   · 第 3 类（`default`）：一律 R=W=ALL。⛔ 判断不了就归这里，**不猜**。
-// 每条的分类依据都在行尾写 `文件:行`（⛔ 不写"SDM 说…"）。
-// ★ 为什么 x87 / Packed / Sse 全族只能 ALL（不能一刀切 ∅/∅）：x87 的
-//   `Fcomi/Fcomip/Fucomi/Fucomip` **写**六位、`Fcmov*` **读**六位（`exec_fpu.cpp:271-321`），
-//   SSE 的 `comiss/ucomiss` 也写六位（`exec_fpu.cpp:1244-1249`）⇒ 同一族里读写者混在一起。
-// ★ `Div/Idiv` 的 `#DE` 停机通道不改变"R=∅ W=∅"这条判据：解释器 `doDiv` 只写寄存器/内存、
-//   一条 `setXxx` 都没有（`exec_integer.cpp:270-332`），D41 的 M4 变异体专门钉过 div 后的六位。
-// ★ 第 2 类的 `conditional`：`cmps/scas` 的 `rep` 计数为 0 时整条不执行（`exec_string.cpp:275-279`），
-//   `shld/shrd` 的计数为 0 或 ≥ 位宽时一位都不写（`exec_integer.cpp:164`）⇒ 旧值必须穿过。
-FlagsRW liftOneFlagsRWOf(const Insn& in) {
-    FlagsRW rw;
-    rw.barrier = true;
-    switch (in.op) {
-        // ---- 第 1 类：R=∅ / W=∅ ----------------------------------------------------
-        // 所有 handler 都只在寄存器 / 内存之间搬数据（`wr`/`rd`/`push32`/`pop32`），
-        // 没有 `setCf/…`、也没有 `cf()/zf()` 之类的六位读。
-        case Op::Nop:
-        case Op::Pause:
-            return rw;  // `exec_integer.cpp:338-340`：直接 return true
-        case Op::Mov:
-            return rw;  // `exec_integer.cpp:342-344`：wr(rd())，不碰 flags
-        case Op::Movzx:
-        case Op::Movsx:
-            return rw;  // `exec_integer.cpp:346-355`
-        case Op::Lea:
-            return rw;  // `exec_integer.cpp:356-360`
-        case Op::Xchg:
-            return rw;  // `exec_integer.cpp:361-367`
-        case Op::Push:
-            return rw;  // `exec_integer.cpp:368-370` → `x86.cpp:139-142` push32
-        case Op::Pop:
-            return rw;  // `exec_integer.cpp:372-374` → `x86.cpp:144-147` pop32
-        case Op::Pushad:
-        case Op::Popad:
-            return rw;  // `exec_integer.cpp:376-396`
-        case Op::Cdq:
-        case Op::Cwd:
-        case Op::Cwde:
-        case Op::Cbw:
-            return rw;  // `exec_integer.cpp:544-555`
-        case Op::Bswap:
-            return rw;  // `exec_integer.cpp:556-561`
-        case Op::Leave:
-            return rw;  // `exec_integer.cpp:660-664`
-        case Op::Not:
-            return rw;  // `exec_integer.cpp:520-524`（not 不写 flags）
-        case Op::Cld:
-        case Op::Std:
-            return rw;  // `exec_integer.cpp:633-648`：只写 EFLAGS.DF（DF 不在六位里）
-        case Op::Div:
-        case Op::Idiv:
-            // `exec_integer.cpp:270-332`（doDiv）：只有 writeReg / cpuFault，⛔ 无 set*Flags
-            return rw;
-        case Op::Movs:
-        case Op::Stos:
-        case Op::Lods:
-            // `exec_string.cpp:236-254`；rep 快路径同口径（`exec_string.cpp:84`：EFLAGS 一位不动）
-            return rw;
-        // ---- 第 2 类：只碰一个已知子集 ---------------------------------------------
-        case Op::Setcc:  // `exec_integer.cpp:650-654`：condHolds 读这些位，自己不写
-            rw.read = condBits(in.cc);
-            return rw;
-        case Op::Cmovcc:  // `exec_integer.cpp:656-659`：condHolds 读这些位，只写目的寄存器
-            rw.read = condBits(in.cc);
-            return rw;
-        case Op::Cmpxchg:
-            // `exec_integer.cpp:414-427`：`setSubFlags(...)`（:420）⇒ 六位全写；不读 flags
-            rw.write = kAllBits;
-            return rw;
-        case Op::Cmps:
-        case Op::Scas:
-            // `exec_string.cpp:255-269`：setCmpFlags（:258/:265）⇒ 六位全写；不读 flags。
-            // `rep` 前缀（0xF3/0xF2）且 ECX==0 ⇒ 整条不执行、六位一位不动（:275-279）。
-            rw.write = kAllBits;
-            rw.conditional = (in.rep != 0);
-            return rw;
-        case Op::Shld:
-        case Op::Shrd:
-            // `exec_integer.cpp:157-183`（doShxd）：计数 0 或 ≥位宽 ⇒ 一位不写（:164）；
-            // 否则写 CF/OF/ZF/SF/PF（:176-180，⛔ 不写 AF）。计数是运行期值（:55-63）⇒ conditional。
-            rw.write = static_cast<std::uint8_t>((1u << kBitCf) | (1u << kBitPf) | (1u << kBitZf) |
-                                                 (1u << kBitSf) | (1u << kBitOf));
-            rw.conditional = true;
-            return rw;
-        // ---- 第 3 类：ALL（保守缺省）------------------------------------------------
-        // x87 全族 / Packed / Sse / `Imul` / 循环移位（rol/ror/rcl/rcr 的立即数变体）/
-        // `Cpuid` / `Other` / `Hlt` / `Int`/`Int3` / 以及一切没在这里点名的 op。
-        default:
-            rw.read = kAllBits;
-            rw.write = kAllBits;
-            return rw;
-    }
-}
-
 FlagsRW flagsRWOf(const Insn& in) {
     FlagsRW rw;
-    if (unsupportedReasonOf(in) != nullptr) return liftOneFlagsRWOf(in);
     rw.write = flagsWriteMaskOf(in);
     switch (in.op) {
         case Op::Pushfd: rw.read = kAllBits; break;                   // 整字读（push32(eflags)）
@@ -1211,7 +1098,8 @@ struct GprInsnSite {
 //   `lift_stop()`（dump `cpu.r` / `%st` 现场）或**宿主调用**（`syncBeforeHostCall()` 把 `%st`
 //   交出去）⇒ 这条指令就是块内观察点（`esc` 的 `obs_all` 语义：`ALL & ~predef` 必须物化）。
 //   ★ 表旁边逐条给出 emitter 的调用点（行号会漂，按分支描述；⛔ 不按 op 名猜）：
-//     · `unsupportedReasonOf` → `emitLiftOne`：`syncBeforeHostCall()` + `invalidateRegs()`（失败 lift_stop）
+//     · `guestAtomicKindOf` 命中的**原子形态** → `emitAtomicGate`：inline 闸 + 条件分支到函数尾
+//       `lift_stop(…, kLiftStopAtomic)`（块中途停机 ⇒ 观察点）
 //     · `gprX87HelperOp` → `emitX87HelperCall`：宿主 `@lift_x87_sem`（读整份 `%st`）
 //     · `Call` → 宿主 `call` / shim / `lift_dyn`（continuation 的 `emitCallReturnCheck` invalidate）
 //     · `Hlt/Int3/Int/Other/Invalid` → `emitStop`：`lift_stop`
@@ -1228,7 +1116,6 @@ struct GprInsnSite {
 //   `gprSiteOf` 只做「表 → `GprInsnSite`」的映射，⛔ 不再另写一份镜像。
 // =====================================================================================
 bool insnInvalidatesRegs(const Insn& in) {
-    if (unsupportedReasonOf(in) != nullptr) return true;  // emitLiftOne（invalidateRegs）
     switch (in.op) {
         case Op::Div:
         case Op::Idiv: return true;  // emitDivIdiv
@@ -1264,12 +1151,13 @@ bool insnStopsMidBlock(const Insn& in) {
     if (in.op == Op::Sse)  // sse_bad → lift_stop
         return (in.sse == SseOp::Movdqa || in.sse == SseOp::Movaps) &&
                (in.op0().kind == OpKind::Mem || in.op1().kind == OpKind::Mem);
-    if (unsupportedReasonOf(in) != nullptr) return true;  // lift_one 失败 → lift_stop
+    // ★ 2026-12-04：原子 RMW 的 C2 闸是**块中途的条件停机**（gate 不成立 ⇒ 函数尾
+    //   `lift_stop(kLiftStopAtomic)`）⇒ 它是观察点。判据必须与发射侧同一份：`guestAtomicKindOf`。
+    if (guestAtomicKindOf(in, nullptr)) return true;
     return false;
 }
 
 bool insnHostCall(const Insn& in) {
-    if (unsupportedReasonOf(in) != nullptr) return true;  // emitLiftOne
     if (gprX87HelperOp(in.op)) return true;               // @lift_x87_sem
     if (in.op == Op::Call) return true;                   // 宿主 call / shim / lift_dyn
     if (in.rep != 0 && (in.op == Op::Movs || in.op == Op::Stos || in.op == Op::Scas ||
@@ -2292,7 +2180,7 @@ private:
     // ★ c2-lite：`lift_one` 站点宿主调用前必须物化的位（= `BlockFlags::mat_mask[i]`；inline 恒 0）。
     std::uint8_t matMaskAt(int index) const;
     // S3-b：发射后记账（每位最后写者 + 最近一条 cmp/test 的 SSA 操作数）。
-    // `write_mask` = 这条指令**逻辑上的 W**（`lift_one` 用 `liftOneFlagsRWOf` 的收窄结果，⛔ 不再一律 ALL）。
+    // `write_mask` = 这条指令**逻辑上的 W**（`flagsWriteMaskOf`；原子 RMW 的 flags 走同一张表）。
     void recordFlagsWrites(const Insn& in, int index, std::uint8_t write_mask);
     // S3-b：条件值（能融合 ⇒ 直接 icmp/常量；否则退化到逐位惰性读）。
     // `kind` 只用于计数分桶：0 = jcc、1 = setcc、2 = cmovcc。
@@ -2412,7 +2300,12 @@ private:
     // 每条被跳过的 (edge, slot)，目标块沿后继闭包第一次访问必须是 store（或宿主屏障/`ret` 之前
     // 必须已经 store）；否则 `exit 1` 并点名 EA/slot。
     void verifyGprSkipsAgainstIr();
-    void emitLiftOne(const Insn& in, bool terminating);
+    // ★ 2026-12-04：不 inline 的形态 = 生成期硬失败（`fail()` ⇒ lift-gen exit 1）。
+    //   `lift_one` 已拆除；⛔ 不要再加"退回解释器"的分支。
+    bool checkSupported(const Insn& in);
+    // ★ C2 原子闸：inline 的 guest 原子 RMW 前先判"主线程 / 音频 feeder"，否则跳到函数尾
+    //   `lift_stop(…, kLiftStopAtomic)`。判据与 `guestAtomicKindOf` 同一份（发射侧只用它定位站点）。
+    void emitAtomicGate(const Insn& in);
 
     // ---- region 内 SSA 第一级（`--gpr-ssa` / `--gpr-ssa-stats`）----
     // 判据只有一份（契约 §2 + 父级裁决 ③）：`buildSsaGraph()` 在 `run()` 的块循环之前算
@@ -2528,7 +2421,6 @@ private:
     void emitRet(const Insn& in);
     void emitTrap(const Insn& in, const char* reason);
     const char* unsupportedReason(const Insn& in) const;
-
     const GenComponent& comp_;
     const std::set<std::uint32_t>& entries_;
     // ★ §4-2/§4-3 的入口判据 = **派发入口集**（含 D21 跳表 case）；⛔ 不是 `entries_`。
@@ -4475,7 +4367,7 @@ std::string FnEmit::condForReader(Cond cc, int kind) {
 }
 
 // §1.2 的 W 表（**唯一一份**在文件上半部分：`flagsWriteMaskOf`）。这里只转发。
-// ★ 只用于 **inline** 的 op；不 inline 的（`lift_one`）走 `liftOneFlagsRWOf`（c2-lite），⛔ 不再一律 W=ALL。
+// ★ 只用于 **inline** 的 op（现在就是全部；⛔ 没有再走宿主原语的形态）。
 std::uint8_t FnEmit::flagsWriteMask(const Insn& in) const { return flagsWriteMaskOf(in); }
 
 // ★ S3-c：这条写者该**真的算**哪些位。`mask ⊆ W`；`W \ mask` 的位是死位 ⇒ `beginFlagWrite`
@@ -4498,8 +4390,6 @@ std::uint8_t FnEmit::matMaskAt(int index) const {
 
 // S3-b / S3-c：发射后的账。`write_mask` = 这条指令**逻辑上的 W**（不按活性收窄）——
 // 融合判据（`fuse_from`）与"最近写者"两遍必须用同一份判据；收窄只影响"算/算不算"。
-// `lift_one` 站点传 `liftOneFlagsRWOf(in).write`（c2-lite：`mov`/`div` 这类 W=∅ 的**不覆盖**任何位，
-// 于是它前面的 cmp 仍然可以把条件融合给后面的 jcc；⛔ 旧实现一律 ALL 会把这条融合掐死）。
 // `cmp_recs_[index]` 记下 cmp/test **当刻**的 SSA 操作数（生产者的值），读者按 `fuse_from` 取用。
 void FnEmit::recordFlagsWrites(const Insn& in, int index, std::uint8_t write_mask) {
     for (int b = 0; b < 6; ++b)
@@ -4966,7 +4856,7 @@ void FnEmit::emitTrap(const Insn& in, const char* reason) {
 }
 
 // ---------------------------------------------------------------------------------------
-// 指令计数（D2）与单指令宿主原语（T1c）
+// 指令计数（D2）与**生成期支持性检查**（A 部分：单指令宿主原语 `lift_one` 已拆除）
 // ---------------------------------------------------------------------------------------
 void FnEmit::flushTick() {
     if (pending_ticks_ <= 0) return;
@@ -4975,56 +4865,41 @@ void FnEmit::flushTick() {
     pending_ticks_ = 0;
 }
 
-// 一条**不 inline** 的指令 ⇒ 一次 `lift_one`，成功继续、失败回 trampoline 报停机。
-//   形状（父级裁决）：
-//     %ok = call i1 @lift_one(ptr %cpu, ptr %st, i32 <EA>)
-//     br i1 %ok, label %lo_ok_N, label %lo_halt_N
-//   lo_ok_N:   …后续指令…
-//   lo_halt_N: ret i32 kLiftHalt      ← 收集到函数尾（见 run()）
-void FnEmit::emitLiftOne(const Insn& in, bool terminating) {
-    // ★ 宿主调用前 flush（D2 + E2/S2）：`lift_one` 执行之后才算这一条，所以先只结算之前的。
-    //   寄存器缓存必须**先写回 `%st`**：`lift_one` 第一步就是 `liftRegsToCpu(*st, cpu)`（读 `%st`）。
-    // ★ c2-lite：不再是"整字屏障" —— 调用前只把 `mat_mask`（= 解释器真读的位 ∪ 条件写可能穿过的
-    //   活位）并进 base。⛔ 不能照抄 `materialize(kAllBits)`：收窄后 `W` 之外的位可能是 Poison
-    //   （死写），那会撞 materialize 的自检；W=∅ 的 op 也不该为不读的位付物化。
-    //   ⚠ 顺序：materialize 在 `syncBeforeHostCall()`（= flushTick + flushRegs）**之前**。
-    const FlagsRW rw = flagsRWOf(in);
-    materialize(matMaskAt(cur_index_));
-    syncBeforeHostCall();
+// ★ 2026-12-04（REQ-01M90KQJEGZ32MG7AAQG0BEDW3 的 A 部分）：不 inline 的形态**不再**退到
+//   单指令宿主原语（`@lift_one` 已从生成物里消失）。`unsupportedReasonOf()` 非空 ⇒ 生成期硬失败：
+//   点名原因 + `lift-gen` exit 1（产物不落盘）。⛔ 不要把它降级成"发一条 llvm.trap 继续生成"：
+//   那会让"某个形态悄悄没有发射器"变成运行期才发现的坑。
+bool FnEmit::checkSupported(const Insn& in) {
+    const char* why = unsupportedReasonOf(in);
+    if (why == nullptr) return true;
+    fail(why);
+    trapped_ = true;  // 本块就地收尾；`emitBodies` 见到 `failed_` 即返回 false
+    return false;
+}
+
+// ★ C2 原子闸（inline）。判据 = `guestAtomicKindOf`（`runtime/guest_atomic.h`，**唯一一份**）：
+//   主线程 / 音频 feeder 放行；其余执行流（winmm 第二上下文）**在 RMW 之前**跳到函数尾的
+//   `lift_stop(…, kLiftStopAtomic)` 冷块。⛔ 不要改成宿主调用：那会新增 declare + 每站点 flush，
+//   而且把"命中原子形态"这件事从 IR 里抹掉（本单的 IR 断言就钉在这里）。
+//   形状：2×load i8（`%cpu` 的两个 bool）→ or → icmp eq 0 → br halt/ok；ok 块就是 RMW 本体。
+void FnEmit::emitAtomicGate(const Insn& in) {
+    const std::string main8 = tmp();
+    add(main8 + " = load i8, ptr " + cpuGep(x87l::kGuestThreadIsMain) + ", align 1");
+    const std::string feeder8 = tmp();
+    add(feeder8 + " = load i8, ptr " + cpuGep(x87l::kAudioFeeder) + ", align 1");
+    const std::string either = tmp();
+    add(either + " = or i8 " + main8 + ", " + feeder8);
+    const std::string bad = tmp();
+    add(bad + " = icmp eq i8 " + either + ", 0");
     const std::string id = std::to_string(label_id_++);
-    const std::string ok_label = "lo_ok_" + id;
-    const std::string halt_label = "lo_halt_" + id;
-    add("; lift_one @ " + hexEa(in.ea) + " (" + (in.mnemonic ? in.mnemonic : "?") + " / " + opName(in.op) +
-        ") — 单指令宿主原语：语义在解释器里，⛔ 这里不编");
-    const std::string ok = tmp();
-    add(ok + " = call i1 @lift_one(ptr %cpu, ptr %st, i32 " + i32c(in.ea) + ")");
-    stats_->used_lift_one = true;
-    ++stats_->lift_one_sites;
-    ++stats_->lift_one_by_op[opName(in.op)];
-    // ★ E2 / S2：`lift_one` 的第三步是**整块回读** `liftCpuToRegs(cpu, *st)`（`lift_abi.cpp:139`，
-    //   `lift_abi.h:130` 明写"不按'这条只写 eax'精简"）⇒ 缓存里的值全部作废，必须重读 `%st`。
-    invalidateRegs();
-    // ★ c2-lite：回读之后，只有解释器**写过**的位（`rw.write`）是 `%st` 里的权威值 ⇒ 槽置 FromBase。
-    //   ⛔ 不能整份 reset：`mov`/`div` 这类 W=∅ 的 op 之后，块内还没物化的 lazy 值必须**原样保留**
-    //   （S3-c 的 div case 就是"`xor` 的值穿过 div"：整份 reset 会把它丢掉 ⇒ 出口六位静默变旧值）。
-    for (int b = 0; b < 6; ++b) {
-        if ((rw.write & (1u << b)) != 0) {
-            slot_[b] = Slot::FromBase;  // 解释器写过的位：%st 回读即权威
-            slot_val_[b].clear();
-        }
-    }
-    add("br i1 " + ok + ", label %" + ok_label + ", label %" + halt_label);
+    const std::string ok_label = "ag_ok_" + id;
+    const std::string halt_label = "ag_halt_" + id;
+    add("; atomic @ " + hexEa(in.ea) + " (" + (in.mnemonic ? in.mnemonic : "?") + " / " + opName(in.op) +
+        ") — inline RMW + C2 闸（winmm 第二上下文 ⇒ 响亮停）");
+    add("br i1 " + bad + ", label %" + halt_label + ", label %" + ok_label);
     put(ok_label + ":\n");
-    pending_ticks_ = 1;  // 这一条已经执行（成功路径）；失败路径直接停机 ⇒ 不计数
-    halt_labels_.push_back(HaltSite{halt_label, in.ea, 0xFFFFFFFFu});  // `lift_one` 的失败路径：只发 ret
-    if (terminating) {
-        // `Hlt/Int3/Int` 在解释器里**恒**返回 false（`exec_control.cpp:62-72`：置停 / trapInt）
-        // ⇒ 成功路径不可达。真到这里说明解释器口径变了 ⇒ 响亮 trap（⛔ 不静默落空）。
-        add("; ⚠ 停机类指令（hlt/int3/int）lift_one 返回 true = 解释器口径变了（生成器内部不一致）");
-        add("call void @llvm.trap()");
-        add("unreachable");
-        trapped_ = true;
-    }
+    halt_labels_.push_back(HaltSite{halt_label, in.ea, static_cast<std::uint32_t>(::kLiftStopAtomic)});
+    stats_->atomic_gate_sites++;
 }
 
 // ---------------------------------------------------------------------------------------
@@ -6898,6 +6773,11 @@ void FnEmit::emitSse(const Insn& in) {
 }
 
 void FnEmit::emitInsn(const Insn& in) {
+    // ★ 2026-12-04：不 inline 的形态 ⇒ 生成期硬失败（⛔ 不再退回单指令宿主原语）。
+    if (!checkSupported(in)) return;
+    // ★ C2 原子闸：只对 `guestAtomicKindOf` 命中的**原子形态**发（非 lock 的 cmpxchg /
+    //   寄存器形 xchg 本来就不是原子形态，⛔ 不要给它们也加闸）。
+    if (guestAtomicKindOf(in, nullptr)) emitAtomicGate(in);
     // ★ 检查点 2（D49）：x87 整族在这里分派（是否真的内联由 `unsupportedReasonOf` 先判过）。
     if (opIsX87(in.op)) {
         emitX87(in);
@@ -8523,10 +8403,11 @@ void FnEmit::emitBlock(const GenBlock& block) {
                 return;
             }
             if (const char* reason = unsupportedReason(in)) {
-                // 控制转移走不到自己的 inline 路径 ⇒ 生成器内部不一致 ⇒ 仍然**响亮 trap**
-                // （父级裁决：⛔ 不许让控制流借 `lift_one` 绕过去 —— 那会丢掉 eip 的变化）。
-                flushTick();
-                emitTrap(in, reason);
+                // ★ 2026-12-04：不 inline 的形态一律**生成期硬失败**（不再有解释器退路）。
+                //   控制转移落到这里本来就是"生成器内部不一致"——以前发 `llvm.trap`，
+                //   现在让它直接点名原因 + 退出码 1（产物不落盘）。
+                fail(reason);
+                trapped_ = true;
                 return;
             }
             ++pending_ticks_;  // 控制转移指令本身也是一条已执行指令
@@ -8566,16 +8447,6 @@ void FnEmit::emitBlock(const GenBlock& block) {
             if (a_on_ || ssa_stats_ != nullptr) snapshotExit(block.ea);
             emitTerminator(in);
             return;
-        }
-        if (const char* reason = unsupportedReason(in)) {
-            // ★ T1c 的**默认路径**：不 inline 的 op ⇒ 单指令宿主原语（语义只有解释器那一份）。
-            (void)reason;
-            emitLiftOne(in, /*terminating=*/false);
-            // ★ c2-lite：按 op 的 W 记账（`mov`/`div` 这类 W=∅ 的站点**不**作废旧写者账；
-            //   于是它前面的 cmp 仍可把条件融合给后面的 jcc）。⛔ 不再一律 ALL。
-            recordFlagsWrites(in, index, flagsRWOf(in).write);
-            if (trapped_) return;
-            continue;
         }
         emitInsn(in);
         // ★ S3-b：逐位记账（`W` 表 + 最近一条 `cmp/test` 的 SSA 操作数）。
@@ -8648,6 +8519,8 @@ std::string FnEmit::run() {
     for (const auto& kv : comp_.blocks) {
         put("\n");
         emitBlock(kv.second);
+        // ★ 2026-12-04：生成期硬失败（不 inline 的形态 / flags 活性自相矛盾）⇒ 不再继续发射。
+        if (failed_) return body_;
     }
     in_block_body_ = false;  // 函数尾的 `bb_exit_*` / 停机出口不是任何 guest 块的内联子块
     for (std::uint32_t ea : exit_ea_) {
@@ -8815,6 +8688,15 @@ bool emitBodies(const std::vector<GenComponent>& components,
             //   ⛔ 不降级成警告：产物一旦带着错的 flags 状态出去，就是**静默**错。
             std::fprintf(stderr, "emulator-lift-gen: hard error during flags emission: %s (component root 0x%08X)\n",
                          emit.failWhy().c_str(), comp.root);
+            return false;
+        }
+        // ★ 2026-12-04（A 部分）：`lift_one` 已拆除 ⇒ **后置条件**必须恒成立。这不是"读数"：
+        //   只要还有写者（将来有人把某条指令退回单指令宿主原语），生成器就 exit 1。
+        if (stats->lift_one_sites != 0) {
+            std::fprintf(stderr,
+                         "emulator-lift-gen: hard error: 单指令宿主原语站点 %llu != 0（必须为 0；"
+                         "该原语已拆除，⛔ 不许重新加写者；component root 0x%08X）\n",
+                         static_cast<unsigned long long>(stats->lift_one_sites), comp.root);
             return false;
         }
         if (ir_target.gpr_live_stats) {
@@ -9014,7 +8896,7 @@ std::string emitPrologue(const GenClosureStats& closure, const GenEmitStats* sta
     text += "; emulator-lift · Shape A / T1c —— 由 `emulator-lift-gen` 生成，⛔ 不手改、不 commit。\n";
     text += "; 契约：%st = void*（AOT 臂 = cpu_.r[0] 的别名；夹具 = 真 LiftRegs；r[0..7] + eflags@+32）；%mem = guest EA 0 的宿主基址；\n";
     text += ";       %ea = resume EA；%cpu = X86*；返回值 = 下一个 guest EA。\n";
-    text += "; 不 inline 的指令 = 一次 @lift_one（语义在解释器里）；\n";
+    text += "; 不 inline 的指令 = 生成期硬失败（发射器不再有单指令宿主原语）；\n";
     text += "; 指令计数 = 块边界 / 宿主调用前的 @lift_tick（D2 / D2b：只记条数，不推进虚拟时间）。\n";
     // ★ 构建期库内建（`aot/intrinsics.txt`）：只写站点数，不写 EA 清单（清单是入库件的真源）。
     //   ⛔ 站点为 0 时**一行都不加**：不带内建表的生成路径（golden / x87 / ops / s7）与今天逐字节相同。
@@ -9193,7 +9075,7 @@ std::string emitPrologue(const GenClosureStats& closure, const GenEmitStats* sta
     //   判据：`零 flags 块` 应 ≈ 50%（e3flags 3,322/6,549）；`物化站点数` 应从"每条写者一次"降到
     //   "每块尾一次（且只物化活位）"。⚠ c2-lite **之前** `lift_one` 一律 R=W=ALL，含它的块
     //   need_in=ALL ⇒ 实测物化率高于 e3flags 的 0.081；c2-lite 之后差额只剩第 3 类（ALL）的站点。
-    text += "; EFLAGS 活性（S3-c：块图上按 need_in/need_out 物化；escape = ALL；lift_one 按 op 的 R/W）：块=";
+    text += "; EFLAGS 活性（S3-c：块图上按 need_in/need_out 物化；escape = ALL；原子闸是块中途停机）：块=";
     text += std::to_string(stats->flags_blocks);
     text += "；零 flags 块（need_out=∅ 且无活写）=" + std::to_string(stats->flags_zero_blocks);
     text += "；need_in=ALL 的块=" + std::to_string(stats->flags_need_in_all);
@@ -9215,14 +9097,15 @@ std::string emitPrologue(const GenClosureStats& closure, const GenEmitStats* sta
         for (int b = 0; b < 6; ++b) total += stats->flags_tail_bits[b];
         text += std::to_string(total);
     }
-    text += "）；屏障（lift_one）站点=" + std::to_string(stats->lift_one_sites);
+    text += "）；单指令宿主原语站点（必须为 0）=" + std::to_string(stats->lift_one_sites);
+    text += "；C2 原子闸站点=" + std::to_string(stats->atomic_gate_sites);
     text += "；融合漏判（应恒 0）=" + std::to_string(stats->flags_fuse_missed) + "\n";
     // 同一条读数也打到 stderr（要求：⛔ 不静默；`.ll` 头部之外也要能看见）。
     if (!ir_target.quiet) std::fprintf(stderr,
                  "lift-gen: [EFLAGS 活性 S3-c] 块=%llu 零 flags 块=%llu need_in=ALL=%llu "
                  "need_out=ALL=%llu escape=%llu（ret=%llu 间接=%llu 无块=%llu）静态边落空=%llu · "
                  "物化站点=%llu（真的发 IR=%llu）· 块尾位数 cf/pf/af/zf/sf/of=%llu/%llu/%llu/%llu/%llu/%llu · "
-                 "屏障站点=%llu · 融合读者=%llu\n",
+                 "屏障站点=%llu（必须 0）· 原子闸站点=%llu · 融合读者=%llu\n",
                  static_cast<unsigned long long>(stats->flags_blocks),
                  static_cast<unsigned long long>(stats->flags_zero_blocks),
                  static_cast<unsigned long long>(stats->flags_need_in_all),
@@ -9241,6 +9124,7 @@ std::string emitPrologue(const GenClosureStats& closure, const GenEmitStats* sta
                  static_cast<unsigned long long>(stats->flags_tail_bits[4]),
                  static_cast<unsigned long long>(stats->flags_tail_bits[5]),
                  static_cast<unsigned long long>(stats->lift_one_sites),
+                 static_cast<unsigned long long>(stats->atomic_gate_sites),
                  static_cast<unsigned long long>(stats->flags_fused));
     text += "\n";
     // ★ 本单：**函数属性组**（`#0`）—— 注释头之后、`declare` 之前，**恰好一行**。
@@ -9284,7 +9168,6 @@ std::string emitPrologue(const GenClosureStats& closure, const GenEmitStats* sta
         text += "declare void @lift_intrinsic_memcpy_do(ptr, i32, i32, i32)\n";
     }
     if (stats->used_tick) text += "declare void @lift_tick(ptr, i32) argmemonly nounwind willreturn\n";
-    if (stats->used_lift_one) text += "declare i1 @lift_one(ptr, ptr, i32)\n";
     // ★ 2026-11-15（本轮：`lift_one` 调用点 → 0）：停机原语。**不加属性**（它写 `%cpu` 的
     //   `running` / `stop_why`，而且它是"停机面"本身；`readnone`/`argmemonly` 都是假前提）。
     if (stats->used_lift_stop) text += "declare void @lift_stop(ptr, i32, i32)\n";

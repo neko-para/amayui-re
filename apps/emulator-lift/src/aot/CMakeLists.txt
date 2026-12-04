@@ -216,6 +216,12 @@ if(LIFT_AOT_IR_CLANG AND EXISTS "${LIFT_AOT_AGE_EXE}" AND EXISTS "${LIFT_AOT_CLO
             COMMENT "lift-aot: ${_ll} -> ${_obj} (clang ${LIFT_AOT_CLANG_FLAGS}; no llc)")
         set_source_files_properties("${_obj}" PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
     endforeach()
+    # ★ 2026-12-04（A 部分实测）：`EXTERNAL_OBJECT TRUE` 让 CMake 把这些 `.obj` 当"预编译外部
+    #   对象"⇒ Ninja 图里**没有** clang 规则（`ninja -t query aot/lift_aot.partNN.obj` 只看到链接
+    #   边）。后果：`.ll` 重新生成后 core 仍然链**旧** `.obj` ⇒ `undefined symbol lift_cc_*`
+    #   （或更糟：链进旧语义）。⇒ 用一个显式 custom target 把 8 条 clang 规则挂进图，
+    #   `emulator-lift-aot-core` 依赖它（见 `src/CMakeLists.txt` 的 core 定义处）。
+    add_custom_target(emulator-lift-aot-objs DEPENDS ${LIFT_AOT_OBJS})
     list(LENGTH LIFT_AOT_OBJS LIFT_AOT_OBJ_COUNT)
     if(LIFT_AOT_SPLIT GREATER 1 AND NOT LIFT_AOT_OBJ_COUNT EQUAL LIFT_AOT_SPLIT)
         # obj 数 != 份数 ⇒ 链接期缺符号 / 多一份孤儿（⛔ 不许静默）。

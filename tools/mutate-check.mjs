@@ -2863,40 +2863,25 @@ const MUTATIONS = [
       '⇒ `lift-shim-stub-index` 的逐槽等价当场红：`stub-index-every-slot` / `-after-growth` / ' +
       '`-direct-write` 里 `idForStub(ea)` 与 oracle 的 `def.id` 不相等',
   },
-  // ---- `lift_one` 的 EA → Insn 解码缓存（2026-11-15）：**逐字节校验**是它唯一的正确性主张 ----
-  // ★ 为什么这条值得一条变异：AOT 臂的 `lift_note_write` 是 **no-op**（`cpu.cache == nullptr`）
-  //   ⇒ "guest 写代码页"没有任何钩子。解码缓存的逐字节比较是**这条缺口在解码层面唯一的自愈机制**；
-  //   把它删掉（只按 EA 命中）⇒ guest 改了字节之后仍然执行**旧的** Insn（静默跑旧指令：不崩、
-  //   不黑屏、`git diff` 也看不见）。
-  // ★ 变异形态必须是"**没有**逐字节比较"而不是 `if (false)`：本工程 `/W4 /WX`，编译期恒假的条件
-  //   （C4127 / `-Wunused-variable`）会让工具记「不可判定（构建失败）」而不是「守卫红了」。
-  //   这里把 `same` 换成一个**运行时**恒真、编译器证明不了的量（`mem.committed(ea,1)` —— 进到这里
-  //   之前已经要求过 `committed(ea, 15)`），并顺手删掉 `live`（否则它变成未使用变量）。
-  // ★ 守卫：`apps/emulator-lift/tests/decode_cache.cpp`（CTest `lift-decode-cache`）的
-  //   `smc-invalidate` 组 —— 改字节后仍命中 ⇒ `cache.invalidated` 停在 0，且返回的 Insn 是改前
-  //   那一条（长度 5 / op=Mov / imm=0x12345678），而重新解码给的是长度 1 / op=Nop。
-  // ★ `buildDir` = `apps/emulator-lift/out`（§12.3）。原先写 `out-liftone1`（那棵树已不存在 ⇒ 永远「不可判定」）。
+  // ---- C2 原子闸（2026-12-04，REQ-01M90KQJEGZ32MG7AAQG0BEDW3 的 A 部分）----
+  // ★ 为什么这条值得一条变异：把闸的 `or` 写成 `and` ⇒ 主线程（`guest_thread_is_main=1`、
+  //   `audio_feeder=0`）也被判成"非主线程"⇒ **第一个原子 RMW 就响**；而 IR 断言钉的是
+  //   "两个 bool 的 `or` + `icmp eq …, 0` + 函数尾 `lift_stop(…, i32 9)`" ⇒ 当场红。
+  //   ⛔ 不要把它换成"删掉 kLiftStopAtomic 的 case"：IR 里仍然有 `lift_stop(…, 9)`，那条断言看不到。
   {
-    file: 'apps/emulator-lift/src/runtime/decode_cache.cpp',
-    from:
-      '        const std::uint8_t* live = mem.host(ea);\n' +
-      '        bool same = true;\n' +
-      '        for (std::uint8_t i = 0; i < e.len; ++i) {\n' +
-      '            if (live[i] != e.bytes[i]) {\n' +
-      '                same = false;\n' +
-      '                break;\n' +
-      '            }\n' +
-      '        }\n',
-    to: '        bool same = mem.committed(ea, 1u);  // 变异：逐字节校验被删掉（只按 EA 命中 ⇒ 陈旧答案）\n',
-    guard: 'ctest:lift-decode-cache',
-    ctest: 'lift-decode-cache',
+    file: 'apps/emulator-lift/src/aot/lift_gen_emit.cpp',
+    from: '    add(either + " = or i8 " + main8 + ", " + feeder8);\n',
+    to: '    add(either + " = and i8 " + main8 + ", " + feeder8);  // 变异：闸判据写反（主线程也被判成非主线程）\n',
+    guard: 'ctest:lift-atomic-inline',
+    ctest: 'lift-atomic-inline',
     buildDir: 'apps/emulator-lift/out',
-    buildTarget: 'lift-decode-cache',
+    buildTarget: 'lift-atomic-inline',
     what:
-      '解码缓存命中时不再逐字节校验（只按 EA 命中）⇒ `lift-decode-cache` 的 `smc-invalidate` 红：' +
-      '改字节后仍返回改前那条 Insn（长度 5 / op=Mov / imm=0x12345678），`invalidated` 停在 0 —— ' +
-      '正是"AOT 臂没有 SMC 钩子"会退化成的那种静默跑旧代码',
-  },  // ★ 代表 "x87 抬进 IR 之后**语义写错**"这一类错（检查点 2 / D49 的守卫 `lift-x87-diff`）。
+      'C2 原子闸的判据从 `main || feeder` 写成 `main && feeder` ⇒ 主线程（main=1/feeder=0）也被判成' +
+      'winmm 第二上下文 ⇒ 第一个原子 RMW 就 `lift_stop(kLiftStopAtomic)`；`lift-atomic-inline` 的 IR ' +
+      '断言点名 `or i8` 缺失（生成物里变成 `and i8`）',
+  },
+  // ★ 代表 "x87 抬进 IR 之后**语义写错**"这一类错（检查点 2 / D49 的守卫 `lift-x87-diff`）。
   //   形态选 `fsubr` 的**操作数顺序**：它是"反向减法"（`ST(0) = mem/reg − ST(0)`），写反了
   //   仍然是一条合法的 `fsub`、仍然跑完不崩、300 帧的六项语义指纹也照旧**全绿**（实测：本轮
   //   把 `fsub`/`fsubr` 写反过，`tri` 只差 0.004%）—— 只有逐位差分能抓住它。

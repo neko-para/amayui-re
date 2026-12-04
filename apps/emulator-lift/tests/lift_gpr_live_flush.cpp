@@ -17,7 +17,7 @@
 //                           OFF={EAX} · ON={EAX}（**必须仍写**；这就是变异条目的断言）
 //   C push/pop 隐式 esp/ebp B 先 `push ebp`（读 esp + ebp）⇒ 一个都不许省
 //                           OFF={ESP,EBP} · ON={ESP,EBP}
-//   D lift_one 目标         B 首条是 `rcl eax,1`（不 inline ⇒ 宿主读全部 GPR）
+//   D 宿主调用目标         B 首条是 `fsin`（x87 超越函数 ⇒ 宿主调用，块内观察点）
 //                           OFF={EAX,EBX,ECX} · ON={EAX,EBX,ECX}
 //   E jcc 两臂              P jcc → B/C；B kill EAX、C kill EBX ⇒ 两臂交集为空
 //                           OFF={EAX,EBX} · ON={EAX,EBX}
@@ -126,16 +126,7 @@ Insn mkPushReg(std::uint32_t ea, Reg r) {
     return in;
 }
 
-Insn mkRclImm(std::uint32_t ea, Reg r, std::uint32_t imm) {
-    Insn in = mkInsn(ea, 3, Op::Rcl);
-    in.ops[0].kind = OpKind::Reg;
-    in.ops[0].reg = r;
-    in.ops[0].size = 4;
-    in.ops[1].kind = OpKind::Imm;
-    in.ops[1].size = 1;
-    in.ops[1].imm = imm;
-    return in;
-}
+Insn mkFsin(std::uint32_t ea) { return mkInsn(ea, 2, Op::Fsin); }  // x87 超越函数 ⇒ 宿主调用
 
 Insn mkJmpImm(std::uint32_t ea, std::uint32_t target) {
     Insn in = mkInsn(ea, 5, Op::Jmp);
@@ -382,8 +373,12 @@ int main() {
     }
 
     // -------------------------------------------------------------------------------------
-    // D：`lift_one` 目标（宿主原语会整份读 GPR）。B 首条 `rcl eax,1`（不 inline）
-    //    ⇒ live_in(B) = ALL ⇒ P 的 EAX/EBX/ECX 全部仍写。
+    // D：**宿主调用**目标（宿主原语会整份读 GPR）。B 首条 `fsin`（x87 超越函数 ⇒ `@lift_x87_sem`
+    //    + `syncBeforeHostCall()`）⇒ live_in(B) = ALL ⇒ P 的 EAX/EBX/ECX 全部仍写。
+    //   ★ 2026-12-04：原来用 `rcl eax,1`（`lift_one`），但 `lift_one` 已拆除、`Rcl` 改成生成期
+    //     硬失败 ⇒ 换成仍然存在的宿主调用观察点。**等价性**：本用例只要求"块内观察点把 `%st`
+    //     整份读走"（`isObservationPoint` 的 host 分支）⇒ `fsin` 与 `rcl` 在该判据上同形；形状
+    //     （P 写三槽 / B 首条观察点）与断言（ON=OFF=0x0B = EAX+EBX+ECX 三条 store）不变。
     // -------------------------------------------------------------------------------------
     {
         GenComponent c;
@@ -393,7 +388,7 @@ int main() {
                  {mkMovImm(kP, Reg::EAX, 1), mkMovImm(kP + 5, Reg::EBX, 2),
                   mkMovImm(kP + 10, Reg::ECX, 3), mkJmpImm(kP + 15, kB)},
                  true);
-        addBlock(&c, kB, {mkRclImm(kB, Reg::EAX, 1), mkRet(kB + 3)}, true);
+        addBlock(&c, kB, {mkFsin(kB), mkRet(kB + 2)}, true);
         ok &= runCase("D", {c}, {kP}, kP, 0x0Bu, 0x0Bu);
     }
 

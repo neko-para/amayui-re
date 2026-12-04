@@ -374,7 +374,7 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
     if (opts.profile) {
         beginProfile();
     } else {
-        // ★ 关档必须是**真的**关：摘掉 `lift_one` 的采样钩子（上一轮开过也一样）。
+        // ★ 关档必须是**真的**关：清空上一轮可能开过的采样账。
         stopProfile();
     }
     // ★ 窗口 profile：**按轮重置**。窗口只由配方的 `profile_begin` 开（⛔ 不跨 run、⛔ 不自动开），
@@ -1073,7 +1073,7 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
             if (win_sample) win_.noteLift(win_b, windowNowNs());
         }
         if (next == ::kLiftHalt) {
-            // 生成物里的停机出口：`lift_one` 的 false / `lift_stop`（T1c 的口径）。
+            // 生成物里的停机出口：`lift_stop` 置停后的 `ret i32 kLiftHalt`（T1c 的口径）。
             // 解释器把这一类归成 `Unimplemented` + `detail = cpu.stop_why`（T2 §2.2）。
             r.reason = cpu_.running ? AotStop::Unimplemented : hostStopReason(cpu_);
             std::string why = cpu_.stop_why != nullptr ? cpu_.stop_why : "（stop_why 为空）";

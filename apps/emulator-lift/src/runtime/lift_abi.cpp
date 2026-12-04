@@ -13,8 +13,8 @@
 #include <string>
 
 #include "runtime/decode.h"
-#include "runtime/decode_cache.h"
 #include "runtime/exec.h"
+#include "runtime/guest_atomic.h"
 #include "runtime/guest_token.h"
 #include "runtime/host_services.h"
 #include "runtime/lift_instrument.h"
@@ -28,44 +28,12 @@
 
 namespace lift {
 namespace {
-// ★ `lift_one` 的解码缓存：**每线程一份**（缓存不是线程安全的；`lift_one` 今天只在 AOT 主线程上
-//   被 lifted 代码调用 —— 音频 feeder 走的是解释器块缓存，不经过这里）。见 `decode_cache.h` 头注。
-thread_local DecodeCache g_liftOneDecodeCache;
-
-// ★ A′ 的**唯一**别名判据（`lift_shim*` 与 `lift_one` 共用）：`%st` 是不是就是 `cpu_.r[0]`。
+// ★ A′ 的**唯一**别名判据（`lift_shim*` 与 `lift_rep_bulk` 共用）：`%st` 是不是就是 `cpu_.r[0]`。
 //   true ⇒ 两处整块搬运是自拷贝，**跳过**；false ⇒ 调用方是生成物夹具 / 音频 feeder（真
 //   `LiftRegs`）⇒ 搬运路径逐字不变。判据只是两个 `void*` 的比较（⛔ 不解引用、⛔ 不产生
 //   指向 `X86` 的 `LiftRegs*`）。
 bool regsAliasCpu(const void* st, X86& cpu) { return st == liftRegsView(cpu); }
 }  // namespace
-// 可写入口只给 `lift_one`（下面）；对外只有头文件里的只读 `liftOneDecodeCache()`（读数用）。
-DecodeCache& liftOneDecodeCacheMutable() { return g_liftOneDecodeCache; }
-const DecodeCache& liftOneDecodeCache() { return g_liftOneDecodeCache; }
-}  // namespace lift
-
-// ---------------------------------------------------------------------------------------
-// 采样式内部 profile 的**唯一接缝**（AOT 的 `--profile`；契约见 `lift_abi.h`）
-// ★ 默认 `nullptr`：`lift_one` 里只有一次指针判空（关档零成本）。
-//   ★ **每线程一份**（`thread_local`）：`lift_one` 可能在两条宿主线程上被调（AOT 主线程 +
-//     音频 feeder 的 IR 执行器）。feeder 的副本恒空 ⇒ 不采样、不写主线程的 `AotProfile`。
-//   ★ 解释器臂（`emulator-lift`）永远不设它；这里的计数器也只在钩子非空时才被推进。
-// ---------------------------------------------------------------------------------------
-namespace lift {
-thread_local LiftOneProfileHook liftOneProfileHook = nullptr;
-namespace {
-thread_local std::uint64_t g_liftOneProfileCount = 0;
-}
-bool liftOneProfileSampleDue() {
-    // 只在 `liftOneProfileHook != nullptr` 时被调用（调用点用 `&&` 短路）。
-    if (++g_liftOneProfileCount < kLiftOneProfileStride) return false;
-    g_liftOneProfileCount = 0;
-    return true;
-}
-std::uint64_t liftOneProfileNowNs() {
-    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                          std::chrono::steady_clock::now().time_since_epoch())
-                                          .count());
-}
 }  // namespace lift
 
 // `.ll` 里硬编码的偏移假设（`tests/ir/lift_436D00.ll` 只用 LiftRegs，不用 X86；
@@ -121,6 +89,12 @@ static_assert(lift::x87layout::kSeg == offsetof(lift::X86, seg),
               "seg 偏移漂了：同步 runtime/x87_layout.h 的 kSeg");
 static_assert(lift::x87layout::kSegStride == sizeof(lift::X86::seg[0]),
               "seg 槽宽度漂了：同步 runtime/x87_layout.h 的 kSegStride");
+// ★ 2026-12-04（REQ-01M90KQJEGZ32MG7AAQG0BEDW3）：C2 原子闸的**两个 bool** 也是生成代码契约。
+//   生成代码直接 load `%cpu + <常量>` 判"主线程 / 音频 feeder"⇒ 常量与真实字段必须逐位对齐。
+static_assert(lift::x87layout::kGuestThreadIsMain == offsetof(lift::X86, guest_thread_is_main),
+              "guest_thread_is_main 偏移漂了：同步 runtime/x87_layout.h 的 kGuestThreadIsMain");
+static_assert(lift::x87layout::kAudioFeeder == offsetof(lift::X86, audio_feeder),
+              "audio_feeder 偏移漂了：同步 runtime/x87_layout.h 的 kAudioFeeder");
 
 extern "C" void lift_note_write(void* cpu, std::uint32_t ea, std::uint32_t n) {
     if (!cpu) return;  // 与 noteGuestWrite 的 cache==nullptr 同口径（no-op）
@@ -227,118 +201,6 @@ extern "C" void lift_tick(void* cpu_ptr, std::uint32_t n) {
 }
 
 // ---------------------------------------------------------------------------------------
-// ② lift_one —— 单指令执行（语义全部在 Decoder + execInsn，这里只做搬运与 eip 保护）
-// ---------------------------------------------------------------------------------------
-extern "C" bool lift_one(void* cpu_ptr, void* st, std::uint32_t ea) {
-    if (!cpu_ptr || !st) {
-        std::fprintf(stderr, "[lift_one] 调用方传了空指针（cpu=%p st=%p ea=%08X）\n", cpu_ptr,
-                     static_cast<void*>(st), ea);
-        std::fflush(stderr);
-        std::_Exit(4);
-    }
-    lift::X86& cpu = *static_cast<lift::X86*>(cpu_ptr);
-    // ★ 宿主必须先装配好"解码 + 执行"这两份服务：`HostServices`（D4）提供 `decoder()`，
-    //   `cpu.mem` 提供 guest 字节。缺任何一份都**响亮停**（⛔ 不返回 true 假装执行过）。
-    lift::HostServices* host = lift::hostOf(cpu);
-    if (host == nullptr || cpu.mem == nullptr) {
-        std::fprintf(stderr,
-                     "[lift_one] 宿主没装配解码器 / guest 内存（cpu.host=%p cpu.mem=%p）@ %08X ⇒ 响亮停\n",
-                     static_cast<void*>(host), static_cast<void*>(cpu.mem), ea);
-        std::fflush(stderr);
-        cpu.running = false;
-        cpu.stop_why = "lift_one: 宿主没有 decoder / guest 内存（hostOf 为 null）";
-        return false;
-    }
-    lift::Decoder& decoder = host->decoder();
-
-    // ★ 采样式内部 profile（AOT `--profile`）的**入口**：关档成本 = 一次指针判空（`&&` 短路）。
-    //   ⛔ 不在这里做任何语义：只把 t0 留在手上，出口处按"采样到了吗"决定要不要报。
-    const lift::LiftOneProfileHook prof_hook = lift::liftOneProfileHook;
-    const bool prof_sample = prof_hook != nullptr && lift::liftOneProfileSampleDue();
-    // ★ 四桶归因（A 换入 / B 解码 / C 执行 / D 回读）：**只在采样到的这一次**取时（见 `profMark`），
-    //   关档时这两个变量都不被读、`profMark` 的循环体是 `if (!prof_sample) return;` ⇒ 一次可预测分支。
-    std::uint64_t prof_entry_ns = 0;
-    std::uint64_t prof_mark_ns = 0;
-    std::uint64_t prof_phase_ns[4] = {0, 0, 0, 0};
-    const char* prof_op = "?";
-    if (prof_sample) {
-        prof_entry_ns = lift::liftOneProfileNowNs();
-        prof_mark_ns = prof_entry_ns;
-    }
-    // 收一段的边界：把"上一段到现在"记进 `prof_phase_ns[i]`。⛔ 不参与语义（只在采样时执行）。
-    const auto profMark = [&](int i) {
-        if (!prof_sample) return;
-        const std::uint64_t t = lift::liftOneProfileNowNs();
-        prof_phase_ns[i] = t - prof_mark_ns;
-        prof_mark_ns = t;
-    };
-
-    // ① 状态进 X86（与 `lift_shim` 的第 ① 步同口径；lifted 侧的状态在 `*st` 里）。
-    //   ★ A′：AOT 臂 `st` 就是 `cpu.r[0]` 的别名 ⇒ 这步是自拷贝，**跳过**（非别名路径逐字不变）。
-    if (!lift::regsAliasCpu(st, cpu)) lift::liftRegsToCpu(*static_cast<const LiftRegs*>(st), cpu);
-    // ② eip：**单条执行**不许打乱生成器的块内推进 ⇒ 执行前设成这一条的 EA、执行后复原。
-    const std::uint32_t saved_eip = cpu.eip;
-    cpu.eip = ea;
-    profMark(0);  // A 换入
-
-    lift::Insn in;
-    std::string why;
-    bool ok = false;
-    // ★ 解码走 **EA → Insn 缓存**（自带逐字节校验；见 `decode_cache.h`）：语义与
-    //   `decoder.decode(*cpu.mem, ea, &in, &why)` **逐字相同**（同 EA 同字节 ⇒ 同一 Insn），
-    //   差别只在"要不要再解一次"。实测解码占 `lift_one` 的 79% ⇒ 这是这个入口的主开销。
-    if (!lift::decodeCached(lift::liftOneDecodeCacheMutable(), decoder, *cpu.mem, ea, &in, &why)) {
-        profMark(1);  // B 解码（失败路径也要收口，否则后面几桶会跨到失败分支上）
-        // 生成器是从同一份 PE 解出来的，所以走到这里说明"生成物与字节真源不一致"——
-        // 仍然只是**响亮停**（不是宿主 bug）：真机到此也会取指失败。
-        std::fprintf(stderr, "[lift_one] 解码失败 @ %08X：%s ⇒ 响亮停\n", ea, why.c_str());
-        std::fflush(stderr);
-        cpu.running = false;
-        cpu.stop_why = "lift_one: 解码失败（生成物与 PE 字节不一致）";
-        profMark(2);  // C 执行（这条路径上是"响亮停的那两行"；⛔ 读数不参与判据）
-    } else {
-        profMark(1);  // B 解码（成功路径）
-        // 诊断面与解释器 dispatcher 同一份（`machine.cpp:1715`）：停机现场能看见"从哪来"。
-        cpu.noteInsn(in.ea, in.mnemonic);
-        // ★ `opName` 只给采样钩子用 ⇒ **只在采样时取**（关档时是一次 `if`；以前是每条指令都调一次
-        //   跨 TU 的大 switch —— 那是纯浪费，改它不改任何语义）。
-        if (prof_sample) prof_op = lift::opName(in.op);
-        ok = lift::execInsn(cpu, in);
-        profMark(2);  // C 执行（含 `execInsn` 失败路径的收口）
-        if (!ok) {
-            // ★ 五类 + `#DE`：`execInsn` 自己已经把 `running=false` / `stop_why` 置好
-            //   （`exec_control.cpp` 的 Hlt/Int3/Int、`exec_integer.cpp` 的 `cpuFault`、
-            //   `exec.cpp` 的 `unimplemented`）。这里只补一行**点名 EA + op**，并把"它没置停"
-            //   这种内部不一致也收回到停机（⛔ 不许让调用方以为还能继续跑）。
-            if (cpu.running) {
-                cpu.running = false;
-                cpu.stop_why = "lift_one: execInsn 返回 false 但没有置停";
-            }
-            std::fprintf(stderr, "[lift_one] 单指令停机 @ %08X (%s, op=%s) ⇒ %s\n", ea,
-                         in.mnemonic != nullptr ? in.mnemonic : "?", lift::opName(in.op),
-                         cpu.stop_why != nullptr ? cpu.stop_why : "(未登记理由)");
-            std::fflush(stderr);
-        }
-    }
-    cpu.eip = saved_eip;
-    // ③ 整块回读（⛔ 不按"这条只写 eax"精简：execInsn 可能改任何 GPR / EFLAGS）。
-    //   ★ A′：别名时是自拷贝 ⇒ 跳过（`execInsn` 可能改内存，块内的整份失效照旧在生成器里做）。
-    if (!lift::regsAliasCpu(st, cpu)) lift::liftCpuToRegs(cpu, *static_cast<LiftRegs*>(st));
-    profMark(3);  // D 回读
-    // ★ 采样式 profile 的**出口**：只把 (EA, 总 ns, op, 四段 ns) 交给宿主。
-    //   ⛔ 不改返回值、不改任何状态；总 ns = 四段之和（同一次取时链）。
-    if (prof_sample) {
-        lift::LiftOneProfileSample sample;
-        sample.ea = ea;
-        sample.ns = prof_mark_ns - prof_entry_ns;
-        sample.op = prof_op;
-        for (int i = 0; i < 4; ++i) sample.phase_ns[i] = prof_phase_ns[i];
-        prof_hook(sample);
-    }
-    return ok;
-}
-
-// ---------------------------------------------------------------------------------------
 // ②b lift_stop —— 生成代码的**停机原语**（本轮：`lift_one` 调用点 → 0）
 // ---------------------------------------------------------------------------------------
 // ★ 它**不执行**任何 guest 指令：只把解释器在同一个停机点上做的两件事照做 ——
@@ -371,6 +233,20 @@ extern "C" void lift_stop(void* cpu_ptr, std::uint32_t ea, std::uint32_t kind) {
         case kLiftStopSseAlign:
             why = "MOVAPS/MOVDQA 的 m128 操作数未按 16 字节对齐（SDM：对齐违例 #GP）";
             break;
+        case kLiftStopAtomic:
+            // ★ C2 闸的语义**唯一一份**在 `runtime/guest_atomic.h`（本 case 不另写判据）：
+            //   · 主线程 / 音频 feeder ⇒ 放行（生成代码的正常路径**不会**跳到这里）；
+            //   · 其它执行流（winmm 第二上下文）⇒ 置停 + 静态 stop_why + 一行 stderr。
+            //   ⇒ 走到这里而闸放行 = 生成代码与布局契约不一致（宿主自身 bug）⇒ 响亮退出。
+            if (lift::guestAtomicGate(cpu, ea, lift::GuestAtomicKind::LockPrefix, nullptr)) {
+                std::fprintf(stderr,
+                             "[lift_stop] kLiftStopAtomic 但 C2 闸放行（主线程 / feeder）@ %08X ⇒ "
+                             "宿主自身 bug\n",
+                             ea);
+                std::fflush(stderr);
+                std::_Exit(4);
+            }
+            return;
         default:
             std::fprintf(stderr, "[lift_stop] 未知 kind=%u @ %08X ⇒ 宿主自身 bug\n", kind, ea);
             std::fflush(stderr);
@@ -386,7 +262,7 @@ extern "C" void lift_stop(void* cpu_ptr, std::uint32_t ea, std::uint32_t kind) {
 }
 
 // ---------------------------------------------------------------------------------------
-// ③ 段基址（`fs:` / `gs:` 的 EA 计算；本轮生成器走 `lift_one`，不用这两条 —— 见头注）
+// ③ 段基址（诊断接口；生成器已把 `fs:`/`gs:` inline —— `eaOf` 直接读 `%cpu` 的 fs_base/gs_base）
 // ---------------------------------------------------------------------------------------
 extern "C" std::uint32_t lift_fs_base(void* cpu_ptr) {
     if (!cpu_ptr) {

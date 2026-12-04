@@ -4746,18 +4746,6 @@ int main(int argc, char** argv) {
         promoted.size(), static_cast<unsigned long long>(stats.traps_unsupported + stats.traps_bad),
         static_cast<unsigned long long>(stats.traps_unsupported),
         static_cast<unsigned long long>(stats.traps_bad));
-    if (!quiet()) std::printf("lift-gen: lift_one call sites %llu (%zu ops; single-instruction host primitives, not traps)\n",
-                static_cast<unsigned long long>(stats.lift_one_sites), stats.lift_one_by_op.size());
-    if (!quiet()) {
-        std::printf("lift-gen: lift_one totals:");
-        bool first = true;
-        for (const auto& kv : stats.lift_one_by_op) {
-            std::printf("%s%s=%llu", first ? "" : " ", kv.first.c_str(),
-                        static_cast<unsigned long long>(kv.second));
-            first = false;
-        }
-        std::printf("\n");
-    }
     if (!quiet()) std::printf("lift-gen: dropped derived leaders %zu (%zu undecodable + %zu inside already-emitted block bytes)\n",
                 drops.dropped.size(), drops.undecodable.size(), drops.inside_block.size());
     // ★ D14：静态调用闭包的账 —— 与上面"派生 leader"**分开报**（越界 / 解不出 / 重叠各一个数）。
