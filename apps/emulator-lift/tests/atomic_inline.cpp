@@ -30,6 +30,9 @@
 
 namespace {
 
+// 注册名与源内用例名必须逐字一致（`tools/test/cmake-test-entry.test.mjs` 的守卫）。
+const char* g_current_case = "lift-atomic-inline";
+
 int g_checks = 0;
 int g_fails = 0;
 
@@ -37,7 +40,7 @@ void check(bool ok, const std::string& what) {
     ++g_checks;
     if (ok) return;
     ++g_fails;
-    std::fprintf(stderr, "FAIL [lift-atomic-inline] %s\n", what.c_str());
+    std::fprintf(stderr, "FAIL [%s] %s\n", g_current_case, what.c_str());
 }
 
 bool contains(const std::string& hay, const std::string& needle) {

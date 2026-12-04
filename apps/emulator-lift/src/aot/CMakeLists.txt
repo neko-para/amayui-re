@@ -1,18 +1,50 @@
-# AOT 生成层：构建期工具（gen / closure）+ 闭包/IR 生成 + part obj。
-# ⛔ 这里不定义产品 target（app / core DLL / 两个壳 / GUI）；那些在 src/CMakeLists.txt。
+# AOT 生成层：构建期库（lift-build）+ 构建期工具（gen / closure）+ 闭包/IR 生成 + part obj。
+# ⛔ 这里不定义产品 target（core / DLL / 两个壳 / GUI）；那些在 src/CMakeLists.txt。
 # `aot` 目录保留 AOT 运行时源（aot_run / aot_dispatch / aot_feeder / aot_winmm）与生成物。
 
 # =====================================================================================
-# `emulator-lift-gen`：构建期 host tool（入口 EA 集 + PE 字节 -> `.ll`）。
-# 只链 core（它的默认档闭包）；LIFT_S7_IAT=ON 那档需要 registerAotShims ⇒ 才多链 runtime。
+# `lift-build`：**构建期自己的**一份 core + gen TU（S1a）。
+# ★ 与产品 `core` 是**两份源码编进两个不同二进制**（故意的）：gen / closure 不链产品 target。
+#   同一个 exe 里仍只许一份（ODR）⇒ 生成器类测试只链 `lift-build`，⛔ 不同时链 `amayui-runtime`。
+# ★ 不含两个 `main`（`lift_gen.cpp` / `closure_build.cpp` 由各自的 exe 加）。
+# ★ `lift_struct` / `lift_s7_iat` 的开关由 configure 决定（与 gen 的语义面一致）：
+#   `LIFT_S7_RELAX_INDIRECT` / `LIFT_S7_IAT`。`lift-s7-iat` 测试要"机制打开"的档 ⇒ 它仍自己编
+#   这两份源码（见顶层 CMakeLists 的说明），因为它要的宏值与 configure 值不同。
 # =====================================================================================
-add_executable(emulator-lift-gen lift_gen.cpp lift_gen_emit.cpp lift_struct.cpp lift_iat.cpp)
-target_link_libraries(emulator-lift-gen PRIVATE emulator-lift-core)
+# `LIFT_CORE_SOURCES` 是 `src/` 下的相对路径；在子目录里 `add_library` 会相对**本目录**
+# 解析 ⇒ 先转成绝对路径（否则找不到 `runtime/memory.cpp`）。
+set(_LIFT_BUILD_CORE_SOURCES "")
+foreach(_s IN LISTS LIFT_CORE_SOURCES)
+    list(APPEND _LIFT_BUILD_CORE_SOURCES "${PROJECT_SOURCE_DIR}/src/${_s}")
+endforeach()
+add_library(lift-build STATIC
+    ${_LIFT_BUILD_CORE_SOURCES}
+    lift_gen_emit.cpp
+    lift_struct.cpp
+    lift_iat.cpp)
+target_include_directories(lift-build PUBLIC ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(lift-build PRIVATE Zydis::Zydis SDL3::SDL3)
+if(WIN32)
+    target_link_libraries(lift-build PRIVATE shell32)
+endif()
+target_compile_features(lift-build PUBLIC cxx_std_20)
+target_compile_definitions(lift-build PRIVATE
+    LIFT_S7_RELAX_INDIRECT=$<BOOL:${LIFT_S7_RELAX_INDIRECT}>
+    LIFT_S7_IAT=$<BOOL:${LIFT_S7_IAT}>)
+lift_enable_warnings(lift-build)
+
+# =====================================================================================
+# `emulator-lift-gen`：构建期 host tool（入口 EA 集 + PE 字节 -> `.ll`）。
+# 默认档只链 `lift-build`；`LIFT_S7_IAT=ON` 那档需要 `registerAotShims` ⇒ 才多链 `win32-shim`
+# （架构 §2 末的**已知例外**：该档闭包扩大是显式的）。
+# =====================================================================================
+add_executable(emulator-lift-gen lift_gen.cpp)
+target_link_libraries(emulator-lift-gen PRIVATE lift-build)
 target_compile_definitions(emulator-lift-gen PRIVATE
     LIFT_S7_RELAX_INDIRECT=$<BOOL:${LIFT_S7_RELAX_INDIRECT}>
     LIFT_S7_IAT=$<BOOL:${LIFT_S7_IAT}>)
 if(LIFT_S7_IAT)
-    target_link_libraries(emulator-lift-gen PRIVATE emulator-lift-runtime)
+    target_link_libraries(emulator-lift-gen PRIVATE win32-shim)
 endif()
 message(STATUS "LIFT_S7_RELAX_INDIRECT: ${LIFT_S7_RELAX_INDIRECT} (S7 criterion 4: indirect call relaxed; OFF = old criterion)")
 message(STATUS "LIFT_S7_IAT: ${LIFT_S7_IAT} (S7 indirect-call cleanup bytes from the IAT slot; OFF = today's kUnknown)")
@@ -21,10 +53,13 @@ lift_enable_warnings(emulator-lift-gen)
 # =====================================================================================
 # `emulator-lift-closure`：构建期 host tool（census + PE -> 入库件 `aot/closure.txt`）。
 # 与 gen 分开：closure 是改入库件的写路径，gen 是每次构建都跑的读路径。
-# 带 lift_gen_emit.cpp 是因为 genBranchTarget 只有一份实现。
+# `lift_gen_emit.cpp` 在 `lift-build` 里（`genBranchTarget` 只有一份实现）。
 # =====================================================================================
-add_executable(emulator-lift-closure closure_build.cpp lift_gen_emit.cpp)
-target_link_libraries(emulator-lift-closure PRIVATE emulator-lift-runtime)
+add_executable(emulator-lift-closure closure_build.cpp)
+target_link_libraries(emulator-lift-closure PRIVATE lift-build)
+target_compile_definitions(emulator-lift-closure PRIVATE
+    LIFT_S7_RELAX_INDIRECT=$<BOOL:${LIFT_S7_RELAX_INDIRECT}>
+    LIFT_S7_IAT=$<BOOL:${LIFT_S7_IAT}>)
 lift_enable_warnings(emulator-lift-closure)
 
 # =====================================================================================
@@ -45,6 +80,8 @@ set(LIFT_AOT_CLANG_FLAGS -c -O2 -flto)
 # IR 的 target 函数属性：缺省空 = 不发属性（产物逐字节不变）；由下面的探针填，⛔ 不写死 CPU 名。
 set(LIFT_AOT_IR_TARGET_CPU "")
 set(LIFT_AOT_IR_TARGET_FEATURES "")
+set(LIFT_AOT_SPLIT_ACTUAL 1)
+set(LIFT_AOT_SHAPE "stub")
 if(LIFT_AOT_IR_CLANG AND EXISTS "${LIFT_AOT_AGE_EXE}" AND EXISTS "${LIFT_AOT_CLOSURE}")
     set(LIFT_AOT_TARGET_FLAGS "")
     if(WIN32)
@@ -228,21 +265,9 @@ if(LIFT_AOT_IR_CLANG AND EXISTS "${LIFT_AOT_AGE_EXE}" AND EXISTS "${LIFT_AOT_CLO
         message(FATAL_ERROR
             "AOT shape is self-contradictory: LIFT_AOT_SPLIT=${LIFT_AOT_SPLIT} but obj count=${LIFT_AOT_OBJ_COUNT}")
     endif()
-    target_sources(emulator-lift-app PRIVATE
-        aot_dispatch.cpp
-        aot_feeder.cpp
-        aot_run.cpp
-        # winmm 定时器的 AOT runner（只做 IR / shim 路由）；只属于 AOT app 库。
-        aot_winmm.cpp
-        call_diag.cpp
-        memcpy_diag.cpp)
-    # 生成物 `.obj` 只在 core DLL。app 库的所有对象都必须等生成物完成（clean build 的并行坑），
-    # 但逐文件 OBJECT_DEPENDS 会与 CMake 补的"自定义命令 -> 静态库"顺序边成环 ⇒ 用 order-only 边。
+    # 生成物 `.obj` 只在 DLL（DLL 由 src/CMakeLists.txt 定义；这里只提供 order-only 目标）。
     add_custom_target(emulator-lift-aot-generated
         DEPENDS ${LIFT_AOT_GEN_OUTS} "${LIFT_AOT_DIR}/lift_pin.h" "${LIFT_AOT_DIR}/lift_table.inc")
-    add_dependencies(emulator-lift-app emulator-lift-aot-generated)
-    target_include_directories(emulator-lift-app PRIVATE "${LIFT_AOT_DIR}")
-    # LIFT_AOT_HAS_GENERATED = "生成物在场"的唯一判据；LIFT_AOT_SHAPE 进二进制 + 启动横幅。
     # LTO 是唯一形状 ⇒ shape 恒带 `-lto-abi`（`-abi` = lift_abi.cpp 恒编 bitcode）；
     # `LIFT_AOT_LTO_RUNTIME=ON` 再带 `-rt`。⛔ 不再有 `-parts` / 无 LTO 的档位。
     if(LIFT_AOT_SPLIT GREATER 1)
@@ -253,28 +278,21 @@ if(LIFT_AOT_IR_CLANG AND EXISTS "${LIFT_AOT_AGE_EXE}" AND EXISTS "${LIFT_AOT_CLO
     if(LIFT_AOT_LTO_RUNTIME)
         set(LIFT_AOT_SHAPE "${LIFT_AOT_SHAPE}-rt")
     endif()
-    target_compile_definitions(emulator-lift-app PRIVATE
-        LIFT_AOT_HAS_GENERATED=1
-        LIFT_AOT_SHAPE="${LIFT_AOT_SHAPE}"
-        LIFT_AOT_SPLIT=${LIFT_AOT_SPLIT})
+    set(LIFT_AOT_SPLIT_ACTUAL ${LIFT_AOT_SPLIT})
     message(STATUS "emulator-lift-aot: execution sources = ${LIFT_AOT_OBJS} (shape=${LIFT_AOT_SHAPE}; clang = ${LIFT_AOT_IR_CLANG})")
 else()
     message(STATUS
         "emulator-lift-aot: missing clang / execution source (${LIFT_AOT_AGE_EXE}) / closure.txt => stub TU:"
         "the build continues, but the AOT exe will loudly report 'no generated artifacts' at startup and exit 1")
-    target_sources(emulator-lift-app PRIVATE aot_dispatch.cpp aot_feeder.cpp aot_run.cpp
-        aot_winmm.cpp
-        call_diag.cpp memcpy_diag.cpp)
     # 没有生成物 ⇒ shape 不能声称 `-O2/-lto`（那是"有产物"的形状）⇒ 用 `stub`，
     # 启动 readout 原样打印；`LIFT_AOT_HAS_GENERATED` 不定义 ⇒ 运行期走"没有生成物"的响亮 exit 1。
-    target_compile_definitions(emulator-lift-app PRIVATE
-        LIFT_AOT_SHAPE="stub"
-        LIFT_AOT_SPLIT=1)
+    set(LIFT_AOT_SHAPE "stub")
+    set(LIFT_AOT_SPLIT_ACTUAL 1)
 endif()
 
 # 顶层两条形状 CTest 与 AOT 测试要读这些值；目录局部变量只在子目录作用域可见 ⇒ 回传给 src/。
 foreach(_lift_v IN ITEMS LIFT_AOT_DIR LIFT_AOT_CLOSURE LIFT_AOT_INTRINSICS LIFT_AOT_AGE_EXE
                            LIFT_AOT_IR_TARGET_CPU LIFT_AOT_IR_TARGET_FEATURES LIFT_AOT_OBJS
-                           LIFT_AOT_SHAPE)
+                           LIFT_AOT_SHAPE LIFT_AOT_SPLIT_ACTUAL)
     set(${_lift_v} "${${_lift_v}}" PARENT_SCOPE)
 endforeach()

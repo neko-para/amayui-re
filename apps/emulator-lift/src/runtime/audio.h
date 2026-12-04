@@ -5,7 +5,7 @@
 //     `ResumeThread` 启动**真宿主 feeder 线程**；线程体里的 12 段 native + 1 段 guest
 //     （`0x4B5B03 call sub_4B6C30`）由 feeder 在自己的 guest 上下文里跑。
 //   - feeder 有自己的 guest 栈 / TEB / 寄存器现场；`sub_4B6C30` 由宿主注入的 guest 执行器跑
-//     （解释器臂 = 本文件的 `runFeederGuest`；AOT 臂 = `FeederGuestRunner`）。lead = 100 ms。
+//     （AOT 臂 = `runAotFeederGuest`；解释器臂 = `lift-session` 的 `InterpFeederGuest`）。lead = 100 ms。
 //   - `--audio` **只决定输出位置**（sdl 设备 / 无输出 / `--audio-dump` 的 WAV）。⛔ 没有主线程泵
 //     （D 泵）这条第二路线，也没有 600 ms 的 D 档 lead（2026-11-27 用户裁决）。
 //   - 设备模型（游标 / 4 个位置通知 / 状态机 / 混音）在宿主；PCM 仍由 guest 解码器产生。
@@ -41,22 +41,23 @@ namespace lift {
 
 class GuestMemory;
 class Clock;
-class Decoder;
-class BlockCache;
 struct GuestLayout;
 enum class LogLevel : int;
 
-// ★ AOT 臂的 feeder guest 执行器（**引擎只转发**；⛔ `audio.cpp` 不 include 任何 aot 头）。
-//   · 缺省 `nullptr` ⇒ 引擎走本文件的解释器路径 `runFeederGuest()`（解释器臂逐字不变）；
-//   · AOT 宿主管 `ctx` 指向自己，`run` 用 **AOT 派发循环**执行 guest（`AGENTS.md` §12.8：
-//     AOT 的执行来源只有 IR + shim，⛔ 不走解释器）。
+// ★ 音频 feeder 的 guest 执行器（**引擎只转发**；⛔ `audio.cpp` 不 include 任何 aot / interp 头）。
+//   · `run` 由宿主注入：AOT = `runAotFeederGuest`；解释器 = `lift-session` 的
+//     `InterpFeederGuest`（`src/session/audio_interp_feeder.cpp`）。
+//   · `installShim` 可选：解释器臂用它把运行期新增的 COM vtable 桩预先装进**私有**块缓存；
+//     AOT 臂不填（它没有块缓存，桩 EA → id 走 `byStubEa` 的无锁快路径）。
 //   · `entry_ea` / `return_ea` **由引擎传入**（`kSub4B6C30` / `kFeederReturnEa` 的唯一来源在
 //     `audio.cpp`）⇒ ⛔ 不要在宿主侧另写 `0x7FFEF00C`。
-//   · 返回 false + `*err` ⇒ 调用方置 `feeder_error_`（与解释器路径同一条失败面，不是静默）。
+//   · 返回 false + `*err` ⇒ 调用方置 `feeder_error_`（失败面不是静默）。
 struct FeederGuestRunner {
     bool (*run)(void* ctx, X86& cpu, std::uint32_t entry_ea, std::uint32_t return_ea,
                 std::string* err) = nullptr;
     void* ctx = nullptr;
+    // 解释器专用（AOT = nullptr）。`stub_ea` 由 `ShimRegistry::addRuntime` / `bind` 发号。
+    void (*installShim)(void* ctx, std::uint32_t stub_ea, std::uint32_t shim_id) = nullptr;
 };
 
 // ★ `AudioMode` / `audioModeName` / `parseAudioMode`（S1 参数面）只有一份：
@@ -215,7 +216,7 @@ public:
     //   `feederErrorText()` 走独立小锁（文字由 feeder 线程写、主线程读）。
     bool feederFailed() const { return feeder_error_.load(); }
     std::string feederErrorText() const;
-    // ★ 注入 guest 执行器（缺省 nullptr = 走本文件的解释器 `runFeederGuest`）。只能在 begin 之前调。
+    // ★ 注入 guest 执行器（`Machine` = 解释器臂；`AotHost` = AOT 臂）。只能在 begin 之前调。
     void setFeederGuestRunner(const FeederGuestRunner& runner) { runner_ = runner; }
 
     // ---- 设备 / 缓冲（由 dsound shim 调）----
@@ -536,7 +537,7 @@ private:
     std::condition_variable feeder_cv_;
     std::mutex pending_mutex_;
     // ★ S1：**正在跑**的那一刀 fill 属于哪个 obj（0 = 没有）。只有 `feederEvent` 在
-    //   `runFeederGuest` 之前置、跑完清 0 并 `pending_cv_.notify_all()`。
+    //   feeder 执行之前置、跑完清 0 并 `pending_cv_.notify_all()`。
     //   置它的那一步与"代次校验"在**同一把 `mutex_`** 下 ⇒ 与 `stop()` 的
     //   `++generation` + "要不要等"不会交错（关掉"校验过了但还没置标志"的窗口）。
     //   ⛔ 不要改成无锁的 check-then-set：那会留下一小段主线程看不见在跑 fill 的窗口。
@@ -552,7 +553,7 @@ private:
     //   ⛔ 不要裸读/裸写这个 `std::string`（那是数据竞争）；锁序上它与 audio 的锁无关。
     std::string feeder_error_text_;
     mutable std::mutex feeder_err_mutex_;
-    // ★ 注入的 guest 执行器（缺省 nullptr = 解释器 `runFeederGuest`；AOT 宿主管这个指针）。
+    // ★ 注入的 guest 执行器（`Machine` / `AotHost` 各自注入；⛔ 引擎不再有解释器路径）。
     FeederGuestRunner runner_;
     // 独立 mixer 线程：主线程卡在 Present/长 shim 时仍持续把 guest 环送设备。
     std::thread mix_thread_;
@@ -562,11 +563,7 @@ private:
     X86 audio_cpu_;
     GuestCallStack audio_calls_;
     // ★ feeder **没有 native override 表**（能力已于 2026-12-04 整体删除）：执行来源只剩
-    //   guest 指令（解释器 `runFeederGuest` 或 AOT 注入的 `FeederGuestRunner`）。
-    std::unique_ptr<Decoder> audio_decoder_;
-    std::unique_ptr<BlockCache> audio_cache_;
-    // 只保护私有 cache 的装/取；⛔ 不要用设备模型的 mutex_（主线程混音会长时间持有它）。
-    std::mutex feeder_cache_mutex_;
+    //   guest 指令（`FeederGuestRunner`；引擎不持有任何块缓存）。
     // ★ feeder 的布局（**拷贝**，不存指针）：`attach(..., const GuestLayout&)` 写入。
     //   `feeder_layout_given_ == false` = 三参过渡重载 ⇒ `resumeFeeder()` 显式 Warn + 不建线程；
     //   `feeder_layout_invalid_ == true` = 宿主给了布局但值不可用（0）⇒ `begin()` **响亮失败**。
@@ -582,7 +579,6 @@ private:
     void startFeederThread();
     void feederThreadMain();
     void feederEvent(const AudioNotifyEvent& ev);
-    bool runFeederGuest(std::string* err);
     bool setupFeederContext(std::string* err);
     // 混音一步（调用方持有 mutex_）：推进设备游标 / 生成 / 投递通知。由 mixer 线程
     // （`mixLoop`）或夹具的 `mixOnceForTest()` 调。

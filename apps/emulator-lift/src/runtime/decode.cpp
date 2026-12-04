@@ -11,7 +11,7 @@
 
 #include <Zydis/Zydis.h>
 
-#include "runtime/exec.h"
+#include "core/op_class.h"
 
 namespace lift {
 namespace {

@@ -8,6 +8,8 @@
 #include <string>
 #include <vector>
 
+#include "aot/export.h"
+
 namespace lift::aot {
 
 enum class AppDataMode {
@@ -65,19 +67,19 @@ struct AppError {
 
 // 严格 JSON 载入（语法错 / 未知键 / schema 不符 ⇒ false + err）。
 // ★ 默认配置文件**不存在**不是错误：调用方先判存在性；这里读不到文件 ⇒ false + err。
-bool loadAppConfig(const std::string& path, AppConfig* out, AppError* err);
+LIFT_CORE_API bool loadAppConfig(const std::string& path, AppConfig* out, AppError* err);
 
 // 原子写回（`<path>.tmp` + rename）。失败 ⇒ false + err（只读介质 ⇒ 明确报错，⛔ 不静默降级）。
-bool writeAppConfig(const std::string& path, const AppConfig& cfg, AppError* err);
+LIFT_CORE_API bool writeAppConfig(const std::string& path, const AppConfig& cfg, AppError* err);
 
 // 把 `AppError` 渲染成多行、玩家能看懂的一段（"哪个文件、哪个键、期望什么"）。
-std::string formatAppError(const AppError& err);
+LIFT_CORE_API std::string formatAppError(const AppError& err);
 
 // ---- 以下两个由 `app_config_json.cpp` 实现（唯一 include nlohmann 的 TU；`app_config.cpp` 调用） ----
 // 严格 JSON 文本 → AppConfig。`file` 只用于错误消息。
-bool parseAppConfigJsonText(const std::string& text, const std::string& file, AppConfig* out,
+LIFT_CORE_API bool parseAppConfigJsonText(const std::string& text, const std::string& file, AppConfig* out,
                             AppError* err);
 // AppConfig → 稳定顺序的 JSON 文本（写回用；带 `_readme` 说明，忽略键在载入时被丢弃）。
-bool serializeAppConfigJsonText(const AppConfig& cfg, std::string* out);
+LIFT_CORE_API bool serializeAppConfigJsonText(const AppConfig& cfg, std::string* out);
 
 }  // namespace lift::aot

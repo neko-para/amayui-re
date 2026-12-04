@@ -69,7 +69,7 @@
 #include <utility>
 #include <vector>
 
-#include "runtime/exec.h"     // opIsControl / opIsX87（与解释器同一份判据）
+#include "core/op_class.h"  // opIsControl / opIsX87（与解释器同一份判据）
 #include "runtime/guest_atomic.h"  // C2 原子闸的**唯一判据**（`guestAtomicKindOf` / `guestAtomicGate`）
 #include "runtime/lift_abi.h"  // kLiftHalt（停机哨兵）/ kLiftStopAtomic（原子闸的停机 kind）
 #include "runtime/x87_layout.h"  // ★ 检查点 2：x87 状态在 %cpu 里的**生成代码契约**（唯一一份常量）

@@ -199,6 +199,12 @@ struct InstrumentationState {
     std::uint64_t expect_windows = 0;  // 本轮真的开了几个观测窗（0 = 没有一个匹配的动作）
 };
 
+// ★ S1a：解释器臂的音频 feeder 执行器（定义在 `lift-session` 的 `src/session/`）。
+//   前向声明：`Machine` 只持有一个 `unique_ptr`；⛔ `machine.h` 不 include 它的实现头。
+namespace session {
+class InterpFeederGuest;
+}
+
 // ★ `Machine` **就是**一份 `HostServices`（`runtime/host_services.h`）：shim 依赖的是接口，
 //   不依赖解释模型 ⇒ AOT 臂不构造 Machine 也能跑同一批 shim（父级裁决 D4）。
 //   `wire()` 把 `cpu_.host` 指向 this；`~Machine` 开头摘掉（⛔ 别让悬垂指针看起来像装配好了）。
@@ -555,6 +561,11 @@ private:
     bool overlay_have_prev_frame_ = false;
     UiReadings overlay_status_;
     std::deque<UiFrameSample> overlay_worst_;  // 最近 3 s 的每帧样本（push 时丢旧）
+
+    // ★ S1a：解释器臂的音频 feeder 执行器（它持有 `Decoder` + **feeder 私有** `BlockCache`）。
+    //   声明在最后 ⇒ 先于 `audio_` / `mem_` / `cpu_` 析构；`audio_` 只持它的裸指针（runner.ctx），
+    //   而 `~AudioEngine` 不会再解引用它（feeder 线程在 `end()` 里已 join）。
+    std::unique_ptr<session::InterpFeederGuest> feeder_guest_;
 };
 
 // 纯档夹具用：`Machine` 的全局实例指针（fault 诊断要拿到寄存器与 `.lst`）

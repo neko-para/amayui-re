@@ -8,6 +8,7 @@
 
 #include <cstdint>
 
+#include "core/op_class.h"
 #include "runtime/insn.h"
 
 namespace lift {
@@ -30,12 +31,9 @@ bool execSse(X86& cpu, const Insn& in);       // SSE 标量单精度 + 128 位�
 //   ⛔ 它不是"第二个 lift_one"：不解码、不过 dispatcher、不碰 eip；只有编译期已知的 op 码。
 bool execX87NoOperand(X86& cpu, Op op);
 
-// 控制流指令（块在这里收尾）
-bool opIsControl(Op op);
-// x87 家族（`Op::Fld .. Op::F2xm1` 的连续区间）
-bool opIsX87(Op op);
-// 是否已实现（`Op::Other` 与 M1b 的族返回 false）
-bool opImplemented(Op op);
+// 控制流指令 / x87 家族 / 是否已实现：声明在 `core/op_class.h`（上面已 include）。
+// ★ 它们的**实现**在 `core/op_class.cpp`（不属于本 TU）；⛔ 不要搬回 `exec.cpp`
+//   （那会让构建期 / 产品为了一个纯函数把解释器调度器拖进闭包）。
 
 // 响亮失败：打印诊断并返回 false
 bool unimplemented(X86& cpu, const Insn& in, const char* why);

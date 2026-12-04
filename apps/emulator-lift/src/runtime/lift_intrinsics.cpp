@@ -135,7 +135,7 @@ extern "C" void lift_intrinsic_memcpy_do(void* cpu_ptr, std::uint32_t dst, std::
 
     // ★ SMC 记账（写之前；与 `repBulkExecute` / 逐元素臂同一份语义）。AOT 臂 `cache == nullptr`
     //   ⇒ no-op；夹具（真 BlockCache）会真正记账。
-    lift::noteGuestWrite(cpu.cache, dst, n);
+    lift::noteGuestWrite(cpu, dst, n);
 
     // ★ 诊断面 `g_access`：先记整段（fault 归因），完成后记最后一次写（与逐元素臂一致）。
     lift::g_access = {dst, static_cast<std::uint8_t>(n > 255u ? 255u : n), 1};
