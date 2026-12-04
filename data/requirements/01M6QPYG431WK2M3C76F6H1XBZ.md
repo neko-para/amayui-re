@@ -28,7 +28,7 @@
 ## 影响
 
 - 解除"准备视频"这一步的硬停，让脚本能继续跑；标题 / 后续场景是否真的到达仍取决于输入与影片 opcode 所在的路线。
-- 落点：`repo:apps/emulator-lift/src/shims/quartz_video.cpp`、
+- 落点：`repo:apps/emulator-lift/src/win32-shim/quartz_video.cpp`、
   `repo:apps/emulator-lift/tests/quartz_video.cpp`、`repo:apps/emulator-lift/SCOPE.md`。
 
 ## 验证

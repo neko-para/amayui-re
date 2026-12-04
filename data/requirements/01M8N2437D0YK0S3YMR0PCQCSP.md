@@ -17,7 +17,7 @@
 
 ## 现状
 
-- S7 判据 4（`apps/emulator-lift/src/aot/lift_struct.h:23-25`）：含间接 `call reg/mem` 的函数一律不可结构化
+- S7 判据 4（`apps/emulator-lift/src/gen/lift_struct.h:23-25`）：含间接 `call reg/mem` 的函数一律不可结构化
   —— 尾调用让 caller 的宿主帧在那一跳里消失，它自己的 `ret` 就不能落宿主 `ret`。
 - COUNTLINK 帧：**13.4 次派发/回合 × 954,209 ≈ 12.8 M 次/帧**；按 11.3 ns/次 ≈ **144 ms**（含函数进入/switch 约 165 ms）。
 - 当前单帧 ~1.20 s；E2 是唯一还能进 ~1.0 s 的大头。

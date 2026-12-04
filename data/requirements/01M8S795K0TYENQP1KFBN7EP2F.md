@@ -5,7 +5,7 @@
 - status: done
 - parent: REQ-01M7JHSCSEX4Q58YPY462RNJQW
 - verify: apps/emulator-lift/tests/lift_gen_ascii_output.cpp#gen-ascii-output
-- repro: apps/emulator-lift/src/aot/lift_gen.cpp#usage
+- repro: apps/emulator-lift/src/gen/lift_gen.cpp#usage
 - severity: S3
 - tags: [emulator-lift, tooling]
 
@@ -23,7 +23,7 @@
 
 ## 归因（已证明）
 
-- `apps/emulator-lift/src/aot/lift_gen.cpp#usage()` 的 usage 串里有：
+- `apps/emulator-lift/src/gen/lift_gen.cpp#usage()` 的 usage 串里有：
   `` "  --s7-contagion-relax  explicit ON (the default): drop the `∀callee structured` call-graph closure\n" ``
   以及 `③ fixpoint` 里的 `③`。
 - 由提交 **`c8217aa`**（2026-12-01，S7 传染解除）引入；`git merge-base --is-ancestor c8217aa HEAD` ⇒ exit 0。

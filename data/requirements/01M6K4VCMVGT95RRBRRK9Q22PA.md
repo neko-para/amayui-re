@@ -5,7 +5,7 @@
 - status: done
 - parent: REQ-01M6H6FW5JGQGHACXHPWZD4Y3E
 - verify: apps/emulator-lift/tests/codepage.cpp#mb-to-wide-932
-- repro: apps/emulator-lift/src/shims/kernel32_bootstrap.cpp#shimMultiByteToWideChar
+- repro: apps/emulator-lift/src/win32-shim/kernel32_bootstrap.cpp#shimMultiByteToWideChar
 - severity: S2
 - tags: [emulator-lift, m1, s6]
 

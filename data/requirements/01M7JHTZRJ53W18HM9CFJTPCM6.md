@@ -11,7 +11,7 @@
 ## 现象
 
 AOT 臂的 **SMC（自修改代码）失效是静默缺口**：生成的 IR 在 guest 数据写之前调 `lift_note_write`
-（`repo:apps/emulator-lift/src/aot/lift_gen_emit.cpp` 的 `storeMemAt`；`LIFT_AOT_NOTE_WRITE=ON`），
+（`repo:apps/emulator-lift/src/gen/lift_gen_emit.cpp` 的 `storeMemAt`；`LIFT_AOT_NOTE_WRITE=ON`），
 而它的实现最终落到 `cpu->cache` 的失效路径，而 AOT 的 `cpu_.cache == nullptr`
 （`repo:apps/emulator-lift/src/aot/aot_host.cpp` 的 `cpu_.cache = nullptr` 注释）。
 

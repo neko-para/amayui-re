@@ -22,7 +22,7 @@
 
 ## 判据（实现）
 
-- 位置：`apps/emulator-lift/src/aot/lift_gen_emit.cpp` 的 `flushRegs`/`emitEdge`/`emitJcc`/`emitRet`，以及新增的 GPR `live_in` 分析（与 `computeFlagsLiveness` 同形，但 8 个 GPR）。
+- 位置：`apps/emulator-lift/src/gen/lift_gen_emit.cpp` 的 `flushRegs`/`emitEdge`/`emitJcc`/`emitRet`，以及新增的 GPR `live_in` 分析（与 `computeFlagsLiveness` 同形，但 8 个 GPR）。
 - 规则：只在**目标块不是 switch case 的内部 `br`**（单前驱或多前驱都先做保守版）上，`flushRegs(mask)` 只写目标 `live_in` 的槽；`jcc` 取两个后继 `live_in` 的并集；宿主调用前 / `ret i32` / entry 块仍写全部 dirty（先不改契约）。
 - `live_in` 必须**保守**：把任何“可能读”都算 use（含 8/16 位 partial、隐式 esp/ebp、push/pop/call/ret、字符串/串操作、cpuid、shld/shrd 等）；不能确定 ⇒ 算 live。
 - 开关：`LIFT_AOT_GPR_LIVE_FLUSH` 或 `lift-gen --gpr-live-flush`，缺省 **OFF**；OFF 时 8 份 `.ll` 与现状逐字节相同。

@@ -11,7 +11,7 @@
 
 ## 一句话
 
-`apps/emulator-lift/src/aot/lift_struct.cpp` 的 `transferEsp` 有**三处** esp 偏差：`push ebp` 没做
+`apps/emulator-lift/src/gen/lift_struct.cpp` 的 `transferEsp` 有**三处** esp 偏差：`push ebp` 没做
 `esp-=4`、`pop ebp` 没做 `esp+=4`、`leave` 没做 `pop ebp` 的 `+4`（后两者被"目的操作数是 EBP"的分支
 截走，只把 `ebp` 置 `kUnknown`）。它们在同一段标准帧里**成对抵消**，所以判据"看起来对"。
 按 Intel 三条一起补，实测**发射物逐字节等价**（8 份 `.ll` 与 base 只差 header 两处计数器，

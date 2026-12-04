@@ -13,7 +13,7 @@ REIGN ④⑤ 的派发税再往下，只剩让 `00412290` / `004122E0` 进 `stru
 ## 已知（2026-12-01）
 
 - 字面 E2（把 `lift_dyn` 的 `return fn(...)` 改成普通调用）**不成立**：调用点本来就是普通
-  `call @lift_dyn`（`repo:apps/emulator-lift/src/aot/lift_gen_emit.cpp`），`%r` 紧接着被 `icmp`
+  `call @lift_dyn`（`repo:apps/emulator-lift/src/gen/lift_gen_emit.cpp`），`%r` 紧接着被 `icmp`
   使用；消失的是 `lift_dyn` 自己的帧。改它 S7 判定一字不变、派发收益 0，还把最坏宿主栈从
   80 B/层抬到 128–160 B/层（`/STACK:33554432`）。
 - X（运行期 ESP 守卫：`%r == resume` **且** `%st.esp == 调用前 esp + C`）实现并实测后回滚
@@ -35,7 +35,7 @@ REIGN ④⑤ 的派发税再往下，只剩让 `00412290` / `004122E0` 进 `stru
 ## 要做（产出 = 结论）
 
 1. 对 `004AC750` 链上每个静态 callee 逐条对账：调用点 EA → 目标函数 → 它所有 `ret` 站点的
-   `retn imm16`，与 `ret_cleanup` 的建模（`repo:apps/emulator-lift/src/aot/lift_struct.cpp`，
+   `retn imm16`，与 `ret_cleanup` 的建模（`repo:apps/emulator-lift/src/gen/lift_struct.cpp`，
    D54 方法学）比对，列出**第一个**对不上的边。
 2. 判定：
    - **模型错** ⇒ 修 `ret_cleanup`（会改 esp 数据流 ⇒ 影响全部 structured 判定；必须 IR 差分 +

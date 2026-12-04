@@ -30,8 +30,8 @@
 **SCOPE §1 永久 no-op（`addStub` 登记）**：`GetMenu`（窗口状态真值，没有菜单 = 0）/ `GetSubMenu`（NULL）/ `GetSystemMenu`（非空假句柄）/ `RemoveMenu` / `DestroyMenu` / `DrawMenuBar`（TRUE）
 **其它 no-op**：`UnhookWindowsHookEx`（本线没有 `SetWindowsHookEx` 导入 ⇒ 没有可解的钩子）
 
-落点：`repo:apps/emulator-lift/src/shims/user32_input.cpp`（新文件）· `repo:apps/emulator-lift/src/shims/user32_menu.cpp` · `repo:apps/emulator-lift/src/runtime/host_window.h` / `repo:apps/emulator-lift/src/runtime/host_window.cpp`（**追加式**：光标 / 捕获 / `peekAt`）· `repo:apps/emulator-lift/src/shims/register.cpp` · `repo:apps/emulator-lift/CMakeLists.txt`。
-派生文件 `repo:apps/emulator-lift/src/shims/register_import_gaps.cpp` 与 `repo:data/lift/overrides.json` 只经 `node tools/lift.mjs sync --write` 重生成（12 条 user32 缺口随之消失）。
+落点：`repo:apps/emulator-lift/src/win32-shim/user32_input.cpp`（新文件）· `repo:apps/emulator-lift/src/win32-shim/user32_menu.cpp` · `repo:apps/emulator-lift/src/runtime/host_window.h` / `repo:apps/emulator-lift/src/runtime/host_window.cpp`（**追加式**：光标 / 捕获 / `peekAt`）· `repo:apps/emulator-lift/src/win32-shim/register.cpp` · `repo:apps/emulator-lift/CMakeLists.txt`。
+派生文件 `repo:apps/emulator-lift/src/win32-shim/register_import_gaps.cpp` 与 `repo:data/lift/overrides.json` 只经 `node tools/lift.mjs sync --write` 重生成（12 条 user32 缺口随之消失）。
 
 ## 判据（守卫 + 变异）
 夹具：`repo:apps/emulator-lift/tests/user32_window.cpp`（CTest `user32-window`，**没有新建测试二进制**）。

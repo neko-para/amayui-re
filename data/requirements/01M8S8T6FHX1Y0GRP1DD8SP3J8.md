@@ -5,7 +5,7 @@
 - status: done
 - parent: REQ-01M8S8DVJKQJ788FXRYWHKJY2S
 - verify: apps/emulator-lift/tests/gui_config.cpp#missing-game-dir-before-gpu
-- repro: apps/emulator-lift/src/shims/kernel32_file.cpp#requireVfs
+- repro: apps/emulator-lift/src/win32-shim/kernel32_file.cpp#requireVfs
 - severity: S2
 - tags: [emulator-lift, release, cli]
 
@@ -17,9 +17,9 @@
 
 ## 复现（win32，2026-12-02）
 
-- `apps/emulator-lift/src/aot/aot_main.cpp:1177-1182`：`--game-dir` 空 ⇒ `AMAYUI_GAME_DIR` ⇒ `AMAYUI_INSTALL` ⇒ 探测硬编码
+- `apps/emulator-lift/src/entry/main.cpp:1177-1182`：`--game-dir` 空 ⇒ `AMAYUI_GAME_DIR` ⇒ `AMAYUI_INSTALL` ⇒ 探测硬编码
   `E:\Games\Eushully\天結`（`fileExists(... + "\\AGE.EXE")`）。
-- `apps/emulator-lift/src/shims/kernel32_file.cpp:744-748`：`if (!cpu.vfs->ready()) shimAbort(... "VFS 没有根（--game-dir 未设置）")`。
+- `apps/emulator-lift/src/win32-shim/kernel32_file.cpp:744-748`：`if (!cpu.vfs->ready()) shimAbort(... "VFS 没有根（--game-dir 未设置）")`。
 - 触发点：`docs/03-emulator/release-packaging.md` §1 #1 —— 玩家机上 `game_dir` 为空 ⇒ 第一次 `CreateFileA` 即 abort。
 - 判据：在**没有** `E:\Games\Eushully\天結` 的机器上（或临时改掉该路径）双击/直接跑 ⇒ 进程异常终止且没有任何可见提示。
 

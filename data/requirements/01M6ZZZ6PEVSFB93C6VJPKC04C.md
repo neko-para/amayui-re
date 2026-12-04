@@ -5,13 +5,13 @@
 - status: done
 - parent: REQ-01M6XVYA68DQWWMQPY795WPN0Q
 - verify: apps/emulator-lift/tests/d3dx9.cpp#d3dx9/surface-keeps-parent-alive
-- repro: apps/emulator-lift/src/shims/d3dx9_surface.h#createD3dxSurfaceObject
+- repro: apps/emulator-lift/src/win32-shim/d3dx9_surface.h#createD3dxSurfaceObject
 - severity: S3
 - tags: [emulator-lift, d3dx9, lifetime, m2]
 
 ## 判据（存在性 + 观测）
 
-- 现象链（代码证据）：`repo:apps/emulator-lift/src/shims/d3dx9_surface.h` 的 `createD3dxSurfaceObject(cpu, user, owner)`
+- 现象链（代码证据）：`repo:apps/emulator-lift/src/win32-shim/d3dx9_surface.h` 的 `createD3dxSurfaceObject(cpu, user, owner)`
   建出的 surface 对象 `on_zero = nullptr`（surface **不拥有**像素块与 `'TEX1'` 状态块），`user` 只是**裸 EA**；
   像素块 + 状态块的唯一回收入口是**纹理对象** refcount 到 0 时的 `destroyTextureState`。
 - ⇒ 若 guest 释放纹理、但**仍持有该 surface**（`GetSurfaceLevel` 拿到的那个），再用它做

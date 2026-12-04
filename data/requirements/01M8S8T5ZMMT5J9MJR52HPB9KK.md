@@ -18,7 +18,7 @@
 ## 复现（win32，2026-12-02）
 
 - 证据：`apps/emulator-lift/CMakeLists.txt:984-986`（`LIFT_HOST_FONT_PATH`）· `:1409`（粗体按 `-Bold.ttf` 规则派生）·
-  `apps/emulator-lift/src/ui/raster.cpp:129/139`（错误串）· `apps/emulator-lift/src/aot/aot_main.cpp:259-275`（`defaultStdFontPath` 是**另一条链**）。
+  `apps/emulator-lift/src/ui/raster.cpp:129/139`（错误串）· `apps/emulator-lift/src/entry/main.cpp:259-275`（`defaultStdFontPath` 是**另一条链**）。
 - 判据：把 exe 拷到别的目录（或改 `LIFT_HOST_FONT_PATH` 指向不存在的文件）⇒ UI 文本全空、无退出码。
 
 ## 修法（2026-12-03 已实施）

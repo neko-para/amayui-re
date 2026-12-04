@@ -28,7 +28,7 @@
   `X1R5G5B5`/`R5G6B5`）——本单判据是像素内容，不是格式逐值一致。
 - 失败面与 PNG ③ 同口径：坏 BMP / 截断 / `bfOffBits` 越界 / 压缩 DDS / 尺寸超限 / 上传失败 ⇒ `E_FAIL`、
   `out=0`、**不留半张纹理**、不 trap（可继续），`d3dxWarn` 点名原因。
-- 实现：`apps/emulator-lift/src/shims/d3dx9.cpp:890-1514`（`parseImageHeader` / `decodeBmp` / `decodeDds` /
+- 实现：`apps/emulator-lift/src/win32-shim/d3dx9.cpp:890-1514`（`parseImageHeader` / `decodeBmp` / `decodeDds` /
   通用 `uploadRgbaToTexture` / shim 本体）。
 
 ## 判据 / 读数（2026-12-04 · macOS arm64 · `LIFT_AOT_CORE_DLL=ON` + `LIFT_AOT_LTO=ON`）

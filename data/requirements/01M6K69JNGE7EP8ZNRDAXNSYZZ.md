@@ -5,7 +5,7 @@
 - status: done
 - parent: REQ-01M6H6FW5JGQGHACXHPWZD4Y3E
 - verify: apps/emulator-lift/tests/locale_ext.cpp#get-string-type-w-ctype1
-- repro: apps/emulator-lift/src/shims/kernel32_bootstrap.cpp#shimGetStringTypeW
+- repro: apps/emulator-lift/src/win32-shim/kernel32_bootstrap.cpp#shimGetStringTypeW
 - severity: S2
 - tags: [emulator-lift, m1, s6]
 

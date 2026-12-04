@@ -5,7 +5,7 @@
 - status: done
 - parent: REQ-01M6H6FW5JGQGHACXHPWZD4Y3E
 - verify: apps/emulator-lift/tests/file_io.cpp#std-handles-triple
-- repro: apps/emulator-lift/src/shims/kernel32_bootstrap.cpp#shimSetStdHandle
+- repro: apps/emulator-lift/src/win32-shim/kernel32_bootstrap.cpp#shimSetStdHandle
 - severity: S3
 - tags: [emulator-lift, m1, s6]
 

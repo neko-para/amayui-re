@@ -13,7 +13,7 @@ S7 的传递闭包对**没有 guest `ret`** 的单元做了一次多余的传染
 
 ## 判据（实现）
 
-- 位置：`apps/emulator-lift/src/aot/lift_struct.cpp` 的 ③ fixpoint（`:917-937`），复用 `unit_ret[root].has_ret`。
+- 位置：`apps/emulator-lift/src/gen/lift_struct.cpp` 的 ③ fixpoint（`:917-937`），复用 `unit_ret[root].has_ret`。
 - 规则：`if (noret_relax && !unit_ret[root].has_ret) continue;`（跳过 callee 传染；`self_reason` 仍无条件生效；`mustDispatchAt`/`inShimPage`/`ret_cleanup` 未动）。
 - 开关：`lift-gen` **缺省 ON**；`--no-noret-relax` = 旧形状（8 份 `.ll` 逐字节相同）；`--noret-relax` 仍接受（显式开）。
 - 代码提交：`040caca`（规则 + 守卫 + 变异）· `00af1a4`（缺省 ON）。

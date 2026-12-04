@@ -15,7 +15,7 @@
 
 ## 证据（2026-12-02 / win32）
 
-- 口径落点：`apps/emulator-lift/src/aot/lift_gen_emit.cpp#gprRWOf`（`write` 位图只在"确定整写"时置位）。
+- 口径落点：`apps/emulator-lift/src/gen/lift_gen_emit.cpp#gprRWOf`（`write` 位图只在"确定整写"时置位）。
 - Phase 0 实测（`--gpr-ssa-join-stats`，真闭包）：`total 9,923 / over-s1 5,912 / 单前驱 1,727 / join 8,196`；
   同一套分析里 **S1 的 4,011 复算逐位吻合**（`s1-mask-mismatch=0`）⇒ 差不是实现 bug，是**模型与实现的 def 定义不同**。
 - 出处：`REQ-01M8RK24WM5Y6DS3HPT0Q3QN2X`「B 级 · Phase 0 实测」。

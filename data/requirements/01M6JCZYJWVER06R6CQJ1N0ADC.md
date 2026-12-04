@@ -5,7 +5,7 @@
 - status: done
 - parent: REQ-01M6H6FW5JGQGHACXHPWZD4Y3E
 - verify: apps/emulator-lift/tests/file_io.cpp#create-always-last-error
-- repro: apps/emulator-lift/src/shims/kernel32_file.cpp#createFile
+- repro: apps/emulator-lift/src/win32-shim/kernel32_file.cpp#createFile
 - severity: S2
 - tags: [emulator-lift, m1, s6]
 
@@ -15,7 +15,7 @@
 这是"首次运行 / 已有存档"的经典判据，guest 会用 `GetLastError()` 区分分支。
 
 ## 现状（2026-11-04 S6 审计）
-- `apps/emulator-lift/src/shims/kernel32_file.cpp` 的 `createFile()` 在**成功路径**完全不碰
+- `apps/emulator-lift/src/win32-shim/kernel32_file.cpp` 的 `createFile()` 在**成功路径**完全不碰
   `cpu.shim.last_error`；所以第二次 `CREATE_ALWAYS` 打开同一文件时，`GetLastError()` 是上一次遗留值，不是 183。
 - 文档（CreateFileA `dwCreationDisposition` 表）：
   - `CREATE_ALWAYS`：文件存在 ⇒ "the function succeeds, and **last-error code is set to ERROR_ALREADY_EXISTS (183)**"；

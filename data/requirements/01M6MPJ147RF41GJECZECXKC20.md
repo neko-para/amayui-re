@@ -30,7 +30,7 @@ guest 内存里的 A 版路径是 **CP932 字节**、`Vfs` 的 guest 路径文�
 `天結` 两侧是两套字节（CP932 `93 56 8C 8B` / UTF-8 `E5 A4 A9 E7 B5 90`）⇒ 根前缀按字节比不中 ⇒
 `Games` 被当成 `--game-dir` 下第一段 ⇒ `[notdir]`。同一原因让日志把 CP932 写进 UTF-8 的 stderr
 （`天結` 显示成 `?V??`）。
-- 文件族（`repo:apps/emulator-lift/src/shims/kernel32_file.cpp`）入口就 `cp932ToWide` + `utf16ToUtf8`，
+- 文件族（`repo:apps/emulator-lift/src/win32-shim/kernel32_file.cpp`）入口就 `cp932ToWide` + `utf16ToUtf8`，
   所以 `CreateFileA` / `FindFirstFileA` / `GetFullPathNameA` 一直是对的；
 - 结构问题：**guest 根这一档**原本只是 `splitGuestImpl` 内部顺带做的前缀剥离，没写成 `resolve` 的
   显式一档，也没有"根先于 appdata"的注释与判据。

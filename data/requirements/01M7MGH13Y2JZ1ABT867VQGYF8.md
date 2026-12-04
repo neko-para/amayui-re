@@ -15,7 +15,7 @@
 
 ## 修法（本轮，根治）
 
-- 新 `apps/emulator-lift/src/aot/closure_scan.h`：`scanInstructionImmediates()` 扫**可执行节里任意偏移**的
+- 新 `apps/emulator-lift/src/gen/closure_scan.h`：`scanInstructionImmediates()` 扫**可执行节里任意偏移**的
   `68 imm32`（push）/ `B8..BF imm32`（mov r32）/ `C7 /0 imm32`，候选**并入** D26 的 `jumptab_seeds_`，
   与对齐 dword 的候选**并集**后走 `offerSoftRoot` 同一套收/丢判据（⛔ 不新增 SoftKind、⛔ 不给某个 EA 开特判）。
 - 生成器与守卫（`tests/closure_imm32.cpp`）**共用同一份扫描实现** ⇒ "守卫绿"才等于"生成器收得到"。

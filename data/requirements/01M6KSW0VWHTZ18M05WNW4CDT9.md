@@ -19,13 +19,13 @@
 - `repo:apps/emulator-lift/src/runtime/region.h` · `repo:apps/emulator-lift/src/runtime/region.cpp`
   —— `GdiRegion`：矩形表（互不重叠、右/下不含、能合并已合并）+ 椭圆 / 多边形光栅化 + AND/OR/XOR/DIFF/COPY +
   `RGNDATA` 写出与解析。**纯计算**，不碰 guest 内存 / 句柄 / 日志。
-- `repo:apps/emulator-lift/src/shims/gdi32_region.cpp` —— 七条 shim（句柄、Win32 返回值、日志）。
-- `repo:apps/emulator-lift/src/shims/user32_window.cpp` —— `GetUpdateRgn` / `ValidateRgn`；`InvalidateRect` /
+- `repo:apps/emulator-lift/src/win32-shim/gdi32_region.cpp` —— 七条 shim（句柄、Win32 返回值、日志）。
+- `repo:apps/emulator-lift/src/win32-shim/user32_window.cpp` —— `GetUpdateRgn` / `ValidateRgn`；`InvalidateRect` /
   `ValidateRect` 改成维护真无效区。
 - `repo:apps/emulator-lift/src/runtime/host_window.h` —— `HostWindow::update_region`（客户区坐标）+ 四个
   `WindowManager` 方法；`dirty` 保留为 `!update_region.empty()` 的**布尔镜像**。
 - `HandleKind::GdiRegion` + `DeleteObject` 认 region（`repo:apps/emulator-lift/src/runtime/handles.h` ·
-  `repo:apps/emulator-lift/src/shims/gdi32_object.cpp`）。
+  `repo:apps/emulator-lift/src/win32-shim/gdi32_object.cpp`）。
 - 派生文件由 `node tools/lift.mjs --sync --write` 重生（`register_import_gaps.cpp` 少了这 7 条）。
 
 ## 判据（每条都有会红的守卫）

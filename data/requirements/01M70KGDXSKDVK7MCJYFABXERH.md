@@ -18,8 +18,8 @@
 
 | 条目所在文件 | `from` 片段 | 现在还找得到吗 |
 |---|---|---|
-| `apps/emulator-lift/src/runtime/shims.cpp`（`ctest:shim-abi`，stdcall 弹参） | `call.stdcall_bytes = (def.conv == Conv::Stdcall) ? … argc) * 4u : 0u;` | **0 次** |
-| `apps/emulator-lift/src/shims/user32_menu.cpp`（`ctest:shim-abi`，`SetMenu` no-op 返回） | `菜单整体 no-op ⇒ 返回 TRUE（SCOPE §1…` | **0 次** |
+| `apps/emulator-lift/src/core/shims.cpp`（`ctest:shim-abi`，stdcall 弹参） | `call.stdcall_bytes = (def.conv == Conv::Stdcall) ? … argc) * 4u : 0u;` | **0 次** |
+| `apps/emulator-lift/src/win32-shim/user32_menu.cpp`（`ctest:shim-abi`，`SetMenu` no-op 返回） | `菜单整体 no-op ⇒ 返回 TRUE（SCOPE §1…` | **0 次** |
 | `apps/emulator-lift/src/runtime/image.cpp`（`ctest:pe-loader`，节 raw 越界） | `if (copy && raw_end > img.bytes.size()) {` | **0 次** |
 | `apps/emulator-lift/src/runtime/vfs.cpp`（`ctest:file-io`，macOS creation 退回 ctime） | `out->create_100ns = toWindows100ns(nsOf(st.st_birthtimespec));` | 1 次（这条仍有效） |
 
