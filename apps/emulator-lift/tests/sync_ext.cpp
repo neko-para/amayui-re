@@ -12,15 +12,18 @@
 //   ⑤ `*Ex` / `SleepEx` 的返回值与 `bAlertable` 的语义缺口（永不 WAIT_IO_COMPLETION）；
 //      虚拟时钟按 ms 前进；
 //   ⑥ `SwitchToThread` 返回 0（无其它就绪线程）、`GetThreadPriority` 对当前线程返回 0。
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "check.h"
 #include "fixture.h"
+#include "runtime/guest_token.h"
 #include "runtime/machine.h"
 #include "shims/register.h"
 
@@ -284,16 +287,39 @@ int main() {
         const std::uint64_t before = f.m.clock().now100ns();
         LIFT_CHECK_EQ_U32(f.call(sleep, {25u, 1u}), 0u);
         const std::uint64_t after = f.m.clock().now100ns();
-        // ★ 时钟唯一档 = 墙钟（2026-11-27 起）：`SleepEx` **不推进 guest 时间**
-        //   （旧虚拟时钟的"精确 +25 ms"已随虚拟时钟整档删除；它只 `yield` 一次）。
-        //   这里钉住的是"不伪造时间"：读数差必须**小于**请求的 25 ms（真实执行是 µs 级）。
+        // ★ 时钟唯一档 = 墙钟（2026-11-27 起）：`SleepEx(25)` 是**真睡 25 ms**，墙钟自然前进；
+        //   ⛔ 不再"只 yield 立即返回"（那会让引擎的定时器 / 影片等待变成全速忙轮询）。
+        //   调度粒度允许 1 ms 误差 ⇒ 钉住"至少 24 ms"，不钉上界（负载下可以更长）。
         const std::int64_t delta = static_cast<std::int64_t>(after - before);
-        LIFT_CHECK(delta >= 0);
-        LIFT_CHECK(delta < 25 * 10000);
+        LIFT_CHECK(delta >= 24 * 10000);
 
         LIFT_CHECK_EQ_U32(f.call(close, {a}), 1u);
         LIFT_CHECK_EQ_U32(f.call(close, {b}), 1u);
         LIFT_CHECK(f.ok);
+    }
+
+    // ⑥b Sleep 阻塞前必须让出令牌（否则音频 feeder / mixer 会被挡整个 Sleep 时长）
+    {
+        g_current_case = "sleep-yields-token";
+        Fixture f;
+        lift::registerSyncShims(f.m.shims());
+        LIFT_CHECK(f.ok);
+        const std::uint32_t sleep = f.use("Sleep");
+        auto& token = lift::guestToken();
+        token.acquire();  // 模拟 ShimRegistry::invoke 的持有
+        std::atomic<bool> ready{false};
+        std::atomic<bool> got{false};
+        std::thread other([&] {
+            ready.store(true, std::memory_order_release);
+            token.acquire();  // Sleep 的 YieldGuard 期间应能拿到
+            got.store(true, std::memory_order_release);
+            token.release();
+        });
+        while (!ready.load(std::memory_order_acquire)) std::this_thread::yield();
+        LIFT_CHECK_EQ_U32(f.call(sleep, {50u}), 0u);
+        token.release();
+        other.join();
+        LIFT_CHECK(got.load(std::memory_order_acquire));
     }
 
     // ⑦ SwitchToThread / GetThreadPriority

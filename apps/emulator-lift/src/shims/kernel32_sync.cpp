@@ -37,8 +37,11 @@
 //      `bWaitAll=TRUE` 且全部 signaled ⇒ 返回 `WAIT_OBJECT_0` 并逐个消费。
 //   5. **`PulseEvent` 不做"唤醒等待者再复位"**：先把 signaled 置真、**立刻**置假（单线程无等待者
 //      ⇒ 这次脉冲等于丢失，与真机对空列表的行为一致）。
-//   6. **`Sleep(INFINITE)` / `SleepEx(INFINITE)`** 立即返回（按 1 秒记）并打印一行（真机永不返回；
-//      guest 业务单线程，真挂死会让整跑没有收口）。
+//   6. **`Sleep` / `SleepEx` 的有限毫秒 = 真睡**（`sleep_for`），阻塞前用 `YieldGuard` 让出令牌
+//      （音频 feeder / mixer 照常跑）；`Sleep(0)` 仍只 `yield`（= 让出时间片，与真机同义）。
+//      `Sleep(INFINITE)` / `SleepEx(INFINITE)` 按 1 秒真睡后返回（真机永不返回；guest 业务单线程，
+//      真挂死会让整跑没有收口）。⛔ 旧实现"有限毫秒也只 yield"会让引擎的定时器 / 影片等待变成
+//      全速忙轮询（`PeekMessageA + Sleep(1)` / `0x408F6D` 的下一事件计算）—— 那是错的。
 //   7. **alertable 等待（`*Ex` / `SleepEx`）永不返回 `WAIT_IO_COMPLETION`(0xC0)**：本模拟器没有
 //      APC 队列、没有 I/O 完成回调、没有第二个线程 ⇒ 唯一可能的返回值是 `WAIT_OBJECT_0` /
 //      `WAIT_TIMEOUT` / `WAIT_FAILED`。`bAlertable` 被接受但只有"提示一次"的效果（文档口径：
@@ -911,30 +914,34 @@ void shimSignalObjectAndWait(X86& cpu, ShimCall& call) {
     call.result = waitOne(cpu, hw, timeout, "SignalObjectAndWait");
 }
 
-// ---- Sleep / SleepEx（墙钟：**不推进 guest 时间**，只让出一次 CPU）----
+// ---- Sleep / SleepEx（墙钟：**不推进 guest 时间**；有限毫秒 = 真睡）----
 //   ★ 唯一档 = 墙钟 ⇒ 没有"把 guest 时间推 ms 毫秒"这回事（旧虚拟时钟的语义已删除）。
-//     真正的等 = 宿主墙钟自己往前走；这里只 `yield` 一次，避免单线程 guest 死循环占满 CPU。
-//   ★ Sleep 期间不持令牌（yield 不碰令牌）：音频 feeder / mixer 线程照常跑。
+//     真正的等 = 宿主墙钟自己往前走：`Sleep(n>0)` 用 `sleep_for(n)`，`Sleep(0)` 只 `yield`。
+//   ★ **阻塞前必须让出令牌**（guest_token.h 的规则：任何阻塞宿主等待都先 Yield）：否则音频
+//     feeder / mixer 会被令牌挡住整个 Sleep 时长（audible underrun）。`YieldGuard` 在析构时取回；
+//     Sleep 不访问任何 guest 容器 ⇒ 取回后不需要 revalidate。
 void sleepHostMs(std::uint32_t ms) {
-    (void)ms;
-    std::this_thread::yield();
+    if (ms == 0) {
+        std::this_thread::yield();  // 真机 Sleep(0) = 让出剩余时间片，不是定时等待
+        return;
+    }
+    GuestToken::YieldGuard yield(guestToken());
+    std::this_thread::sleep_for(std::chrono::milliseconds(ms));
 }
 
 void shimSleepEx(X86& cpu, ShimCall& call) {
     std::uint32_t ms = call.u32(0);
     noteAlertable(cpu, "SleepEx", call.u32(1) != 0);
     if (ms == kInfinite) {
-        // 偏差 6：真机永不返回；这里按 1 秒后返回并留一行（没有虚拟时钟可推）。
-        shimLog("kernel32", "SleepEx", "SleepEx(INFINITE) 按 1 秒后返回（单线程 guest）");
+        // 偏差 6：真机永不返回；这里真睡 1 秒后返回并留一行。
+        shimLog("kernel32", "SleepEx", "SleepEx(INFINITE) 真睡 1 秒后返回（单线程 guest）");
         ms = 1000;
-    } else {
-        // 偏差 6（SCOPE 候选"有限 Sleep 只 yield"）：有限毫秒**只 yield、不睡**，单线程墙钟
-        // 不推进 guest 时间。首调用记录一次（Sleep(0) 是热路径，⛔ 不逐调用刷屏）。
+    } else if (ms != 0) {
+        // 有限非零 = 真睡（阻塞前让出令牌）。首调用记录一次（Sleep(0) 是热路径，⛔ 不逐调用刷屏）。
         static bool noted_finite = false;
         if (!noted_finite) {
             noted_finite = true;
-            shimLog("kernel32", "SleepEx",
-                    "SleepEx(%u)：只 yield、不睡（单线程墙钟；有限毫秒不推进 guest 时间）", ms);
+            shimLog("kernel32", "SleepEx", "SleepEx(%u)：真睡 %u ms（阻塞前让出令牌）", ms, ms);
         }
     }
     sleepHostMs(ms);
@@ -1338,17 +1345,15 @@ void shimSleep(X86& cpu, ShimCall& call) {
     (void)cpu;
     std::uint32_t ms = call.u32(0);
     if (ms == kInfinite) {
-        // 偏差 6：真机永不返回；这里按 1 秒后返回并留一行（没有虚拟时钟可推）。
-        shimLog("kernel32", "Sleep", "Sleep(INFINITE) 按 1 秒后返回（单线程 guest）");
+        // 偏差 6：真机永不返回；这里真睡 1 秒后返回并留一行。
+        shimLog("kernel32", "Sleep", "Sleep(INFINITE) 真睡 1 秒后返回（单线程 guest）");
         ms = 1000;
-    } else {
-        // 偏差 6（SCOPE 候选"有限 Sleep 只 yield"）：有限毫秒**只 yield、不睡**，单线程墙钟
-        // 不推进 guest 时间。首调用记录一次（Sleep(0) 是热路径，⛔ 不逐调用刷屏）。
+    } else if (ms != 0) {
+        // 有限非零 = 真睡（阻塞前让出令牌）。首调用记录一次（Sleep(0) 是热路径，⛔ 不逐调用刷屏）。
         static bool noted_finite = false;
         if (!noted_finite) {
             noted_finite = true;
-            shimLog("kernel32", "Sleep",
-                    "Sleep(%u)：只 yield、不睡（单线程墙钟；有限毫秒不推进 guest 时间）", ms);
+            shimLog("kernel32", "Sleep", "Sleep(%u)：真睡 %u ms（阻塞前让出令牌）", ms, ms);
         }
     }
     sleepHostMs(ms);
