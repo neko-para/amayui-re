@@ -6,8 +6,12 @@
 
 ## 0. 裁决
 
-> ★ **2026-12-03 用户更正（分类回填）**：`CreateProcessA` 是**显式放弃**的（壳自身解压 / 自替换启动路径；
+> ★ **2026-12-03 用户更正（分类回填）**：`CreateProcessA` 是**显式放弃**的（**自替换 / 重启启动路径**；
 > `SCOPE.md:29`、`kernel32_process.cpp:1108`、`REQ-01M6K68YRBG3GB9ETF2P478VS1` 的 `done_reason`）。
+> ★ **2026-12-04 口径收窄**：dump 的 entry 已是 `0x4EDBDE`（真 OEP）；packed 原件 entry `0x401000` 的
+> 壳在 dump 里已被解包代码覆盖（`0x401000` 现为 memcmp，19 个正常调用方）；`IsDebuggerPresent` /
+> `CreateProcessA` 都不在壳里（前者在引擎 `sub_415640` + CRT，后者在 WinMain 的自替换路径）。
+> ⇒ 不再写“壳自身解压”；壳只在 `dist/install/AGE.EXE`（packed 原件）。
 > 本文 §0/§3 把它列成 "P0 残留缺口" 是**分类错误**：它是 SCOPE 显式 hard trap。
 > 同一结论适用于全部 7 条 unimplemented：`CreateProcessA` / 线程队列 3 条 / `ExitThread` /
 > `FreeLibraryAndExitThread` / `Direct3DCreate9Ex` —— **导入轴没有"意外漏实现"**。
