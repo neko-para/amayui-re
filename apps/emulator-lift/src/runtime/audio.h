@@ -35,7 +35,6 @@
 
 #include "runtime/audio_policy.h"
 #include "runtime/guest_call.h"
-#include "runtime/native_overrides.h"
 #include "runtime/x86.h"
 
 namespace lift {
@@ -562,16 +561,10 @@ private:
     bool mix_stop_ = false;
     X86 audio_cpu_;
     GuestCallStack audio_calls_;
-    NativeOverrideTable audio_overrides_;
-    // ★ 段级 override 的**私有副本**（`Machine::block_overrides_` 里 `feeder_ok == true` 的那些项）：
-    //   `setupFeederContext()` 在 `audio_cpu_ = *cpu_` 之后 filter + add 一份。
-    //   ★ 为什么必须是副本：`hits / declines / fallbacks / disabled` 全是**非原子**裸字段；
-    //     共享主表 = 数据竞争，且 feeder 的一次 `Declined` 会 `disabled = true` **永久停用主线程**
-    //     那一项（反之亦然）。⛔ dispatch 不许解引用 `audio_cpu_.native_blocks`（那是快照来源）。
-    //   ★ 两个执行流各自停用（副本是启动时快照）：主线程的 `disabled` 不会传给 feeder，反之亦然。
-    //   ★ 计数只在 feeder 线程上写、也在同一条线程（fill 收尾）上读 ⇒ 天然无竞争；
-    //     ⛔ 不要让主线程读它（`LIFT_AUDIO_TRACE` 的 `bov=` 就住在 fill 收尾那一行）。
-    NativeBlockTable audio_block_overrides_;
+    // ★ feeder **不再有 native override 表**（2026-12-04，方案 A）：AOT 产品臂没有 `Machine`，
+    //   这张表在 AOT 恒空；解释器臂的 feeder 也不再把 `Machine` 的表拷进来 ⇒ 执行来源只剩
+    //   guest 指令（解释器 `runFeederGuest` 或 AOT 注入的 `FeederGuestRunner`）。⛔ 不要把
+    //   `NativeOverrideTable` / `NativeBlockTable` 成员加回来（那会重新把 native 实现拖进 AOT 链接）。
     std::unique_ptr<Decoder> audio_decoder_;
     std::unique_ptr<BlockCache> audio_cache_;
     // 只保护私有 cache 的装/取；⛔ 不要用设备模型的 mutex_（主线程混音会长时间持有它）。

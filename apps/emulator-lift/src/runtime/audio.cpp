@@ -22,7 +22,6 @@
 #include "runtime/log.h"
 #include "runtime/machine.h"
 #include "runtime/memory.h"
-#include "runtime/native_overrides.h"
 #include "runtime/shims.h"
 #include "runtime/sync_guest.h"
 
@@ -1525,26 +1524,12 @@ bool AudioEngine::setupFeederContext(std::string* err) {
     //   构建期工具 `emulator-lift-gen` 不需要的那一半 runtime（见 CMake 的 `lift-core` 拆分）。
     //   ⛔ 只在这一份私有副本上置位；`audio_cpu_` 的其它字段照旧（含 `audio = this`）。
     audio_cpu_.audio_feeder = true;
-    if (cpu_->native_overrides) audio_overrides_ = *cpu_->native_overrides;
-    // ★ 段级 override 的私有副本：**只装 `feeder_ok == true`** 的项（filter + add，不是整表 `operator=`）。
-    //   整表拷会把 `sub_414AC0`（boot 期主线程装载器的中段）也带进 feeder —— feeder 永远走不到它，
-    //   真走到了只会 Declined + 永久停用 + 一行 stderr 噪声。
-    //   ⛔ 必须在 `audio_cpu_ = *cpu_` **之后**：那段拷贝会一并继承快照来源指针 `native_blocks`。
-    //   ★ 这里只**读** Machine 的表（add 的源），写的是 `audio_block_overrides_`（本对象私有）。
-    audio_block_overrides_.clear();
-    if (cpu_->native_blocks != nullptr) {
-        for (std::size_t i = 0; i < cpu_->native_blocks->size(); ++i) {
-            const NativeBlockOverride* b = cpu_->native_blocks->at(i);
-            if (b == nullptr || !b->feeder_ok) continue;
-            std::string block_err;
-            if (!audio_block_overrides_.add(b->entry_ea, b->resume_ea, b->name, b->fn, &block_err,
-                                            /*feeder_ok=*/true)) {
-                // 不致命（penalty = 性能退化，不是正确性）：但要**响亮**，否则 `bov=0` 没人解释得了。
-                logAt(LogLevel::Warn, "feeder 段级 override 拷贝失败（%s）⇒ 这一项在 feeder 里走解释器",
-                      block_err.c_str());
-            }
-        }
-    }
+    // ★ 方案 A（2026-12-04）：feeder **不再拷贝 / 派发 native override**。AOT 产品臂没有
+    //   `Machine`（`cpu_->native_overrides` 恒 nullptr），这份拷贝在 AOT 永远只是空表的复制开销；
+    //   而它正是 `audio.cpp` 把 `NativeOverrideTable` / `NativeBlockTable`（连同 `kKnown[]` 持有的
+    //   15 个 native TU 实现）拖进 AOT 链接的唯一引用边。⇒ 执行来源只有 guest 指令：
+    //   解释器 `runFeederGuest` 或 AOT 注入的 `FeederGuestRunner`（AGENTS.md §12.8）。
+    //   ⛔ 不要把 `cpu_->native_overrides` / `cpu_->native_blocks` 的拷贝加回来。
     // ★ 私有块缓存只给解释器路径用（`runFeederGuest` 的 `audio_cache_->get`）。AOT 的 IR 执行器
     //   **不碰 BlockCache**（`lift_shim_id` 用已解析 id、桩查询走 `byStubEa` 的无锁快路径）⇒
     //   注入 runner 时把 `audio_cpu_.cache` 置空（与 AOT 主 cpu 同形），彻底避开
@@ -1890,29 +1875,8 @@ void AudioEngine::feederEvent(const AudioNotifyEvent& ev) {
         const double pre_ms = std::chrono::duration<double, std::milli>(fill_start - t_token).count();
         const double guest_ms = std::chrono::duration<double, std::milli>(t_guest_done - fill_start).count();
         const double shimtok_ms = static_cast<double>(guest_shimtok_ns) / 1.0e6;
-        std::uint64_t ov_hits = 0;
-        for (std::size_t i = 0; i < audio_overrides_.size(); ++i) {
-            if (const NativeOverride* ov = audio_overrides_.at(i)) ov_hits += ov->hits;
-        }
-        // ★ 段级 override 的**独立计数器**（`bov= / bovd= / bovf=`）：`audio_block_overrides_` 的
-        //   私有副本汇总，⛔ 不是主表（`native-ovr:` 只汇总主表；`ov=` 也只是函数级私有表的 hits）。
-        //   ★ 为什么两个读数必须分开（`docs/audio-implementation.md` 的"两个假绿陷阱"）：
-        //     ① `ov=` 会**下降** —— PCM 段把每样本一次的 `__ftol2_sse` 函数级命中吃掉了
-        //        ⇒ 盯 `ov=` 会得出"没生效"的反向结论；
-        //     ② 段级在 feeder 里没有别的读数通道 ⇒ `bov=0` 就是"没生效"（或 `feeder_ok` filter 漏了）。
-        //   ★ 计数在 feeder 线程上写、也在同一条线程（fill 收尾）上读 ⇒ 无竞争。
-        //   ★ 量级：每刀 fill 只跑一个 quarter 的一段解码 ⇒ 实测 `bov` **每刀约 48–55**
-        //     （ch=2；随 ch / 每 quarter 的解码包数变）⇒ ⛔ 不是"每样本一次"，也⛔ 不是"每刀 = ch"。
-        std::uint64_t bov_hits = 0;
-        std::uint64_t bov_declines = 0;
-        std::uint64_t bov_fallbacks = 0;
-        for (std::size_t i = 0; i < audio_block_overrides_.size(); ++i) {
-            if (const NativeBlockOverride* bo = audio_block_overrides_.at(i)) {
-                bov_hits += bo->hits;
-                bov_declines += bo->declines;
-                bov_fallbacks += bo->fallbacks;
-            }
-        }
+        // ★ 方案 A（2026-12-04）：`ov=` / `bov=` / `bovd=` / `bovf=` 四个读数已删除 —— feeder 没有
+        //   native override 表（AOT 恒空，解释器臂也不再拷贝），恒 0 的假读数没有诊断价值。
         // ★ 只读诊断：`[stream+0x2450/0x2458/0x2470]` 是 B1 的判据；**读不到就打 `?`**（⛔ 不打 0）。
         char f2450[16];
         char f2458[16];
@@ -1931,12 +1895,9 @@ void AudioEngine::feederEvent(const AudioNotifyEvent& ev) {
         }
         std::fprintf(stderr,
                      "[audio] feeder fill slot=%u quarter=%u obj=0x%08X bytes=%s 2450=%s 2458=%s 2470=%s "
-                     "late_q=%s wait=%.2f pre=%.2f guest=%.2f shimtok=%.2f shimblk=%llu total=%.2f ms ov=%llu "
-                     "bov=%llu bovd=%llu bovf=%llu%s\n",
+                     "late_q=%s wait=%.2f pre=%.2f guest=%.2f shimtok=%.2f shimblk=%llu total=%.2f ms%s\n",
                      slot, ev.quarter, ev.obj, bytes_txt, f2450, f2458, f2470, late_txt, wait_ms, pre_ms, guest_ms,
                      shimtok_ms, static_cast<unsigned long long>(guest_shimtok_n), total_ms,
-                     static_cast<unsigned long long>(ov_hits), static_cast<unsigned long long>(bov_hits),
-                     static_cast<unsigned long long>(bov_declines), static_cast<unsigned long long>(bov_fallbacks),
                      ok ? "" : " (FAILED)");
     }
     if (mem_->committed(inf_ea, 4)) {
@@ -1971,7 +1932,6 @@ void AudioEngine::feederEvent(const AudioNotifyEvent& ev) {
 bool AudioEngine::runFeederGuest(std::string* err) {
     const std::uint32_t page = audio_cpu_.shims ? audio_cpu_.shims->stubPage() : 0u;
     const std::uint32_t slots = audio_cpu_.shims ? audio_cpu_.shims->stubSlots() : 0u;
-    std::uint32_t next_call_target = 0;
     for (;;) {
         // ★ 这里**不持令牌**：feeder 的 guest 指令执行与主线程并行；共享容器的互斥在
         //   `ShimRegistry::invoke`（每次 shim 调用）与 `guestEnterCriticalSectionAs`（CS 字段）里。
@@ -2006,67 +1966,10 @@ bool AudioEngine::runFeederGuest(std::string* err) {
                 }
             }
         }
-        // 函数级 native override（feeder 有私有副本；_memcpy/_memset 是 Ogg 解码的热路径）。
-        if (next_call_target != 0 && audio_cpu_.eip == next_call_target) {
-            next_call_target = 0;
-            if (NativeOverride* ov = audio_overrides_.find(audio_cpu_.eip)) {
-                const char* why = nullptr;
-                bool suspended = false;
-                if (audio_overrides_.invoke(*ov, audio_cpu_, *mem_, &why, &suspended)) {
-                    if (suspended) {
-                        if (err) *err = "feeder 里的 native override 试图再铺 guest 帧（不支持）";
-                        return false;
-                    }
-                    continue;
-                }
-            }
-        }
-        // ★ 段级 native override（**函数中段**的固定 EA）：feeder 的**私有副本**。
-        //   插在函数级之后、`audio_cache_->get()` 之前（与主线程 dispatcher 同序：段级在块取之前）。
-        //   ⛔ 不解引用 `audio_cpu_.native_blocks` —— 那指向 Machine 的表（快照来源），
-        //      `hits / declines / fallbacks / disabled` 都是非原子裸字段：共享 = 数据竞争，且
-        //      feeder 的一次 `Declined` 会 `disabled = true` **永久停用主线程**那一项。
-        //   ⛔ 不碰时钟：唯一档 = 墙钟，`now100ns()` 不随指令数走（没有"tick 时钟"这回事）。
-        //   ⛔ 不碰 `window_prof_`（主线程独占的非原子容器）、⛔ 不加 `noteInsn` / trace 打印
-        //      （feeder 的块执行路径本来就不做；那是热路径，不是语义差）。
-        //   ★ `audio_cpu_.insns += n` 保留：feeder 侧它今天没有读者（只对齐语义），读数看 `guest=`。
-        //
-        //   ★ `next_call_target` 的坑：命中段级的那一轮它**必须是 0**。段入口不是 call 目标
-        //      （`0x48D767` 是 fall-through + 回边进来的）。`Replaced` 之后 `continue` 不会再消费它；
-        //      若将来给"被 call 的段"做 override，`call_target` 会先在上面那个函数级 `if` 里被清 0
-        //      （那一支是无条件清），所以形状仍然成立 —— 但别把这段挪到那个 `if` 之前。
-        if (!audio_block_overrides_.empty()) {
-            if (NativeBlockOverride* blk = audio_block_overrides_.find(audio_cpu_.eip)) {
-                const std::uint32_t entry = audio_cpu_.eip;
-                std::uint64_t replaced = 0;
-                const BlockOverrideOutcome outcome = blk->fn(audio_cpu_, *mem_, &replaced);
-                if (outcome == BlockOverrideOutcome::Replaced) {
-                    ++blk->hits;
-                    // `replaced == 0` 视为"没报"⇒ 记 1 条（照抄主线程 dispatcher 的兜底；
-                    // PCM 段保证 replaced >= 15*n，见 native_pcm.cpp）。
-                    audio_cpu_.insns += (replaced != 0 ? replaced : 1ull);
-                    continue;
-                }
-                if (outcome == BlockOverrideOutcome::Declined) {
-                    // 与主线程同口径：**第一次** Declined ⇒ 计入 declines + 永久停用该项（私有副本上），
-                    // 打一行 stderr 后本次落回解释器。之后 `find` 不再返回它。
-                    if (!blk->disabled) {
-                        ++blk->declines;
-                        blk->disabled = true;
-                        std::fprintf(stderr,
-                                     "[audio] feeder 段级 %s @ %08X 前置条件不匹配 ⇒ 本次运行停用该项"
-                                     "（回退解释器，主线程那一项不受影响）\n",
-                                     blk->name.c_str(), entry);
-                    }
-                } else {
-                    // Failed：不 disable（下一次块入口还会重试；保正确性），stderr 只一行。
-                    if (blk->fallbacks == 0)
-                        std::fprintf(stderr, "[audio] feeder 段级 %s @ %08X 执行失败 ⇒ 回退解释器\n",
-                                     blk->name.c_str(), entry);
-                    ++blk->fallbacks;
-                }
-            }
-        }
+        // ★ 方案 A（2026-12-04）：feeder **没有 native override 派发**（函数级 / 段级都没有）。
+        //   AOT 的表恒空，解释器臂也不再从 `Machine` 拷贝 ⇒ 执行来源只有 guest 指令。⛔ 不要把
+        //   `NativeOverrideTable::find/invoke` 或 `NativeBlockTable` 分支加回来（那是 AOT 链接闭包里
+        //   唯一会把 15 个 native TU 实现拖进来的边）。
         // 运行期新增的 COM/DS vtable stub：第一次落到它时补进私有 cache。
         if (page != 0 && audio_cpu_.eip >= page && audio_cpu_.eip < page + slots * 4u) {
             bool missing = false;
@@ -2107,10 +2010,7 @@ bool AudioEngine::runFeederGuest(std::string* err) {
                 return false;
             }
             ++audio_cpu_.insns;
-            if (control) {
-                next_call_target = (in.op == Op::Call) ? audio_cpu_.eip : 0;
-                break;
-            }
+            if (control) break;
         }
     }
 }
