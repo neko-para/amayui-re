@@ -35,8 +35,8 @@ guest 内存里的 A 版路径是 **CP932 字节**、`Vfs` 的 guest 路径文�
 - 结构问题：**guest 根这一档**原本只是 `splitGuestImpl` 内部顺带做的前缀剥离，没写成 `resolve` 的
   显式一档，也没有"根先于 appdata"的注释与判据。
 ## 修法
-1. **一条编码规则，解析入口与日志共用**：`guestPathForLog`（`repo:apps/emulator-lift/src/runtime/vfs.h` /
-   `repo:apps/emulator-lift/src/runtime/vfs.cpp`）——合法 UTF-8 原样返回，否则按 CP932 解码；
+1. **一条编码规则，解析入口与日志共用**：`guestPathForLog`（`repo:apps/emulator-lift/src/core/vfs.h` /
+   `repo:apps/emulator-lift/src/core/vfs.cpp`）——合法 UTF-8 原样返回，否则按 CP932 解码；
    `resolve` / `find` / `splitGuestImpl` 入口都先过它 ⇒ Vfs 内部只有一套字节（⛔ 不猜第三个码页）。
 2. **`resolve` 把 guest 根前缀写成显式一档**，顺序 **overlay → guest 根（最具体）→ `--appdata` → 相对路径**。
    前缀剥离只有一份实现 `stripGuestRootPrefix`（`isAbsoluteText` / `splitGuestImpl` / `resolve` 共用），

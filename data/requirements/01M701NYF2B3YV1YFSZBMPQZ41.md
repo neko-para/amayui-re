@@ -5,7 +5,7 @@
 - status: done
 - parent: REQ-01M6XVYA68DQWWMQPY795WPN0Q
 - verify: apps/emulator-lift/tests/d3d9_pipeline.cpp#d3d9p/stale-texture-binding-in-draw
-- repro: apps/emulator-lift/src/runtime/d3d9_pipeline.cpp#kPlVertexDecl
+- repro: apps/emulator-lift/src/win32-obj/d3d9_pipeline.cpp#kPlVertexDecl
 - severity: S3
 - done_reason: 四段全部落地：Get* 借出 +1（GetDevice×4/GetVertexDeclaration/getTexture/Surface::GetDevice）、VB/IB/VD 补 on_zero、kPlStreams/kPlIndices 存 (EA, 代际)、sprite 批次加 serial、Set* 三处持绑定引用、kPlTextureGens 与 Draw 前的代际校验。13 条守卫逐个实测会红（verify 锚 = 像素判据 d3d9p/stale-texture-binding-in-draw）；两轮独立复审覆盖段 1-4。裁决：serial/代际只落宿主私有块（EA 从不交给 guest）⇒ 不违反「不写进 guest 可见内存」。残差 5 条已另开单（同根残余）。
 - tags: [emulator-lift, d3d9, lifetime, m2]
@@ -17,7 +17,7 @@
 
 | # | 位置 | 现象 | 为什么不是"本单顺手修" |
 |---|---|---|---|
-| 1 | `repo:apps/emulator-lift/src/runtime/d3d9_pipeline.cpp` 的 `GetVertexDeclaration`（`kPlVertexDecl`） | 把缓存的对象 EA 原样交回 guest；该 EA 可能已被释放并复用 ⇒ guest 拿到的是**别人的对象** | 要先裁决"Get* 是否加引用 / 是否用代际校验"，属 D3D9 语义选择 |
+| 1 | `repo:apps/emulator-lift/src/win32-obj/d3d9_pipeline.cpp` 的 `GetVertexDeclaration`（`kPlVertexDecl`） | 把缓存的对象 EA 原样交回 guest；该 EA 可能已被释放并复用 ⇒ guest 拿到的是**别人的对象** | 要先裁决"Get* 是否加引用 / 是否用代际校验"，属 D3D9 语义选择 |
 | 2 | `GetDevice`（`kTx` / `kVb` / `kIb` / `kVd` 四处缓存） | 同上；真机 `GetDevice` 会 **AddRef** | 会让公开 refcount 变化，牵动既有用例期望 |
 | 3 | `D3DXSPRITE_DO_NOT_ADDREF_TEXTURE=1` 的批次 | 批次条目未钉住纹理 ⇒ `End`/`Flush` 可能采样到**别人**的像素 | 要修需在批次条目里存代际（**落在 guest 内存里**）或永远 addRef（改 guest 可见 refcount） |
 | 4 | `kPlStreams` / `kPlIndices` | 存的是**状态块 EA**，`vertexBufferInfoOfState` 只看 magic ⇒ 状态块复用会"假匹配" | 不是 COM 对象表的事，属 D3D9 资源生命周期 |

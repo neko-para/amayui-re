@@ -13,7 +13,7 @@
 PE 载入对**坏节 / 坏导入静默跳过**：`mapPeImage` 在 `raw_offset + copy` 越界时直接不拷贝（半载入仍返回 true）；导入表解析对 `rvaToOffset` 失败 / 坏 thunk 只 `continue/break` ⇒ A5 的"缺口 = 0"可能假绿（缺口被解析器吃掉，IAT 保留 PE 原值）。
 
 ## 证据
-- `apps/emulator-lift/src/runtime/image.cpp` 的 `mapPeImage`：`if (copy && s.raw_offset + copy <= img.bytes.size())` 之外没有 else；越界静默跳过整节。
+- `apps/emulator-lift/src/core/image.cpp` 的 `mapPeImage`：`if (copy && s.raw_offset + copy <= img.bytes.size())` 之外没有 else；越界静默跳过整节。
 - 同文件导入表循环：`if (!rvaToOffset(img, thunk_rva, &thunk_off)) continue;`；`readAscii` 失败 / thunk 越界只 `break`。
 - A5 的静态缺口来自 `importedButUnimplemented()`；解析器少读的导入不会出现在这个集合里。
 

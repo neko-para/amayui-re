@@ -15,7 +15,7 @@
 
 ## 现状
 
-- 语法里已有 `click X Y [left|right|middle] [hold N]`，`hold` 是**帧**数（`repo:apps/emulator-lift/src/runtime/input_script.h` 的注释区）。
+- 语法里已有 `click X Y [left|right|middle] [hold N]`，`hold` 是**帧**数（`repo:apps/emulator-lift/src/win32-obj/input_script.h` 的注释区）。
 - **缺的是证据**：没有任何守卫断言"guest 真的采到了按下"；缺省 `hold` 够不够覆盖采样周期也**没有定论**（帧率与 20 Hz 采样不是同一把尺子）。
 
 ## 判据

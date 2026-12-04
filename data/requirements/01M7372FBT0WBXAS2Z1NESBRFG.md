@@ -5,7 +5,7 @@
 - status: done
 - parent: REQ-01M6H6G6DSRG1ZRD810Z0HTH8V
 - verify: apps/emulator-lift/tests/d3d9_pipeline.cpp#d3d9p/set-render-target-viewport
-- repro: apps/emulator-lift/src/runtime/d3d9_pipeline.cpp#setRenderTarget
+- repro: apps/emulator-lift/src/win32-obj/d3d9_pipeline.cpp#setRenderTarget
 - severity: S2
 - tags: [emulator-lift d3d9 render-target]
 

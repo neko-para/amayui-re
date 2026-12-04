@@ -19,7 +19,7 @@ GDI 对象表（DC / 字体）走现有 `HandleTable`，字形一律来自宿主
   `CreateICA` / `GetStockObject` / `SelectObject` / `DeleteObject` / `DeleteDC` / `GetCurrentObject` /
   `SetBkMode` / `SetTextColor`。DC 有"当前字体（值 + 句柄）/ 文字色 / 背景模式 / 目标表面 / 屏幕 DC 记账"；
   `SelectObject` 返回旧对象、再选回去能恢复；`DeleteObject` 对仍被选中的对象返回 FALSE 且**不释放**。
-- **字体 / 度量 / 字形 / 文本**（`src/shims/gdi32_font.cpp` + `src/runtime/font.cpp`）：
+- **字体 / 度量 / 字形 / 文本**（`src/shims/gdi32_font.cpp` + `src/host/font.cpp`）：
   `CreateFontIndirectA` / `GetTextMetricsA` / `GetGlyphOutlineA` / `GetTextExtentPoint32A` / `TextOutA` /
   `EnumFontFamiliesExA`（guest 回调走 `GuestCallStack`，宿主字体一条）/ `AddFontMemResourceEx` /
   `RemoveFontMemResourceEx`。
@@ -30,7 +30,7 @@ GDI 对象表（DC / 字体）走现有 `HandleTable`，字形一律来自宿主
 - **GGO 格式算术**：`GGO_BITMAP` 1bpp、行 `((w+31)>>5)<<2`；`GGO_GRAY4/8` 每像素 1 字节、
   行 `(w+3)&~3`、值域 0..16 / 0..64；`cbBuffer == 0` 返回所需字节数（同时照常写 `GLYPHMETRICS`）。
 - **与 P1 的接缝**：`fontAttachDcSurface(hdc, surface_ea, SurfaceArena*)` / `fontDetachDc(hdc)`
-  在 `src/runtime/font.h`；P1 的 `GetDC`/`ReleaseDC` 调它，`TextOutA` 就写进那块 guest surface。
+  在 `src/host/font.h`；P1 的 `GetDC`/`ReleaseDC` 调它，`TextOutA` 就写进那块 guest surface。
 
 ## 偏差
 

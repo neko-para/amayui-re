@@ -14,7 +14,7 @@
 查「读档标题乱码」时发现三处**合同/字段缺条**。它们**不解释**那个缺陷（已证引擎从不读 `tmCharSet`），
 但会让"实现与期望无从对齐"，属于独立的一类失效：**合同缺一条 ⇒ 实现没有可对齐的目标，错也静默**。
 
-1. `src/runtime/font.h:92-105` 的 `HostTextMetrics` **没有 `charset` 字段**
+1. `src/host/font.h:92-105` 的 `HostTextMetrics` **没有 `charset` 字段**
    ⇒ `src/shims/gdi32_font.cpp:80` 只能把 `tmCharSet` 恒写 `0`（ANSI_CHARSET）。
    任何将来读 `tmCharSet` 的代码都会**静默拿到 0**，而真机上它应等于 `LOGFONTA.lfCharSet`。
 2. `docs/03-emulator/contracts-win32.md:53` 的 `L1-GDI-01` **缺**「`GetTextMetricsA` 必须返回真实 `tmCharSet`」这一条。

@@ -29,9 +29,9 @@
 
 ## 根因
 
-`src/runtime/d3dx9_sprite.cpp` 的 `compositeBatch` 只从 `Begin` 的 flags 取一个 bool 写 `gs_state.blend`，
-`src_blend` / `dst_blend` / `blend_op` / alpha 段**一个都没赋** ⇒ 落到 `src/runtime/gpu_raster.h` 的缺省
-`SrcAlpha / InvSrcAlpha`；`rg "kRsSrcBlend|kRsDestBlend" src/runtime/d3dx9_sprite.cpp` = **0 命中**
+`src/win32-obj/d3dx9_sprite.cpp` 的 `compositeBatch` 只从 `Begin` 的 flags 取一个 bool 写 `gs_state.blend`，
+`src_blend` / `dst_blend` / `blend_op` / alpha 段**一个都没赋** ⇒ 落到 `src/host/gpu_raster.h` 的缺省
+`SrcAlpha / InvSrcAlpha`；`rg "kRsSrcBlend|kRsDestBlend" src/win32-obj/d3dx9_sprite.cpp` = **0 命中**
 （fixed-function 路会读那两个状态）。
 
 ## 修法（2026-11-19 落地，dev `d947cab`）

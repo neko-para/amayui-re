@@ -23,9 +23,9 @@
 
 - `exec_string.cpp:149` `repBulkPlan`（**闸门唯一真源**）· `:99` `repBulkExecute`；调用点在 `ecx==0` 早退之后、`while` 之前，
   非 Ok 即退回同一个逐元素臂。
-- `src/runtime/rep_bulk.h`（新）：`RepBulkWhy/RepBulkPlan/repBulkPlan`；★ 头注说明为何把"判定"暴露给夹具
+- `src/aot/rep_bulk.h`（新）：`RepBulkWhy/RepBulkPlan/repBulkPlan`；★ 头注说明为何把"判定"暴露给夹具
   （跨 4 GiB / committed 这两条在 guest 可见状态上**观察不到**——放过去就是 fault，夹具自己先崩）。
-- `src/runtime/guest_copy.h`（新）：两条方向循环 + `fillPatternBytes`，**从 `native_crt.cpp` 纯搬运**；`nativeMemcpy` 本体一字未改。
+- `src/aot/guest_copy.h`（新）：两条方向循环 + `fillPatternBytes`，**从 `native_crt.cpp` 纯搬运**；`nativeMemcpy` 本体一字未改。
 - `X86::rep_bulk`（默认 true、**同进程可切**）+ `rep_bulk_hits/declines`；摘要新增 `rep-bulk : hits=… declines=… (bulk=on|off)`。
 
 ## 八道闸门（判据全在 `repBulkPlan`）

@@ -29,9 +29,9 @@ SDL3 已带 Metal 后端，缺的只是平台 shader 与格式选择，不需要
 
 ## 落点
 
-- `repo:apps/emulator-lift/src/runtime/d3d9_gpu.cpp`：按平台选 shader 格式；MSL 顶点/片段入口；
+- `repo:apps/emulator-lift/src/win32-obj/d3d9_gpu.cpp`：按平台选 shader 格式；MSL 顶点/片段入口；
   公共 sampler 创建。
-- `repo:apps/emulator-lift/src/runtime/present_sdl.cpp`：`SdlWindow::rasterDrawTextured` 必须转发给
+- `repo:apps/emulator-lift/src/win32-obj/present_sdl.cpp`：`SdlWindow::rasterDrawTextured` 必须转发给
   GPU 后端，不许再固定返回“不支持”。
 - `repo:apps/emulator-lift/tests/gpu_raster.cpp`：纹理路径守卫；无 GPU 设备时 SKIP 77。
 - `repo:apps/emulator-lift/README.md`：平台口径（Windows=DXBC / macOS=MSL）。

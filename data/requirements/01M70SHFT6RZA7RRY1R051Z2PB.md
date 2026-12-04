@@ -5,7 +5,7 @@
 - status: done
 - parent: REQ-01M6XVYA68DQWWMQPY795WPN0Q
 - verify: apps/emulator-lift/tests/d3dx9.cpp#d3dx9/sprite-early-exit-stale-texture
-- repro: apps/emulator-lift/src/runtime/d3dx9_sprite.cpp#compositeBatch
+- repro: apps/emulator-lift/src/win32-obj/d3dx9_sprite.cpp#compositeBatch
 - severity: S3
 - done_reason: #1 sprite 早退分支：releaseEntry 现在所有出口共用 (serial, 仍是纹理) 身份校验（7 个出口都传 index），不符 ⇒ 不释放 + spriteWarn；守卫 d3dx9/sprite-early-exit-stale-texture（含正向对照），变异实测红。#2 pipeWarn：配额 key 改成 (调用点, 类别)，每类拒绝次数进摘要 pipe-warn 行；守卫 d3d9p/pipe-warn-categories，变异实测红。#3/#4/#5 父级裁决"不做"：设备 EA 纳入对象表会改设备生命周期契约且真机同样检测不到（UB）/ stage 0-7 与整笔拒绝是有意的安全选择，改成只拒该 stage 属另一条语义单 / OOM 夹具上沿要红只能断言当前取值（AGENTS §10 禁）。
 - tags: [emulator-lift, d3d9, d3dx9, lifetime]
@@ -17,8 +17,8 @@
 
 | # | 位置 | 现象 | 为什么本轮没修 |
 |---|---|---|---|
-| 1 | `repo:apps/emulator-lift/src/runtime/d3dx9_sprite.cpp` 的 `compositeBatch` **早退分支** | 4 个早退（屏外 / 退化 / 空纹理 …）在**身份校验之前**就对该条目的纹理裸 `releaseEntry` ⇒ 越界释放后同 EA 的新纹理被减到 0 | 与 `releaseQueuedTextures` 同根，但那条只护"丢弃队列"，早退分支是**不同出口**；要改需把 serial 校验提到所有出口之前 |
-| 2 | `repo:apps/emulator-lift/src/runtime/d3d9_pipeline.cpp` 的 `pipeWarn` 限流 | 配额 key 只有**调用点名** ⇒ `DrawPrimitive` 的 VB 陈旧告警可以吃光配额，纹理那条**默认级别看不见**；且拒绝计数**不进** `dumpRunSummary` | "响亮"只兑现一半：要么按 `(调用点, 类别)` 分桶计数，要么把计数落进摘要 |
+| 1 | `repo:apps/emulator-lift/src/win32-obj/d3dx9_sprite.cpp` 的 `compositeBatch` **早退分支** | 4 个早退（屏外 / 退化 / 空纹理 …）在**身份校验之前**就对该条目的纹理裸 `releaseEntry` ⇒ 越界释放后同 EA 的新纹理被减到 0 | 与 `releaseQueuedTextures` 同根，但那条只护"丢弃队列"，早退分支是**不同出口**；要改需把 serial 校验提到所有出口之前 |
+| 2 | `repo:apps/emulator-lift/src/win32-obj/d3d9_pipeline.cpp` 的 `pipeWarn` 限流 | 配额 key 只有**调用点名** ⇒ `DrawPrimitive` 的 VB 陈旧告警可以吃光配额，纹理那条**默认级别看不见**；且拒绝计数**不进** `dumpRunSummary` | "响亮"只兑现一半：要么按 `(调用点, 类别)` 分桶计数，要么把计数落进摘要 |
 | 3 | `GetDevice` 五处（纹理 / VB / IB / VD / surface） | 只对**裸 device EA** addRef、**无代际** ⇒ 设备已释放且 EA 被复用 ⇒ 把新占有者当设备 +1 | 要加"设备代际"得先裁"设备 EA 是否也进对象表";本批只做资源侧 |
 | 4 | Draw 的 stage 覆盖 | 只覆盖 stage 0–7（`kMaxTextureStages`），8–15 不参与 Draw；且"任一 stage 陈旧 ⇒ **整笔**拒绝"比真机**严** | 偏严一侧是**有意**的安全选择；要不要改成"只拒那一个 stage"是语义裁决 |
 | 5 | `repo:apps/emulator-lift/tests/d3dx9.cpp` 的 OOM 夹具 | 只钉**下沿**（`16u * kBatchEntryBytes` 的算式已消掉漂移，但把常量改大仍全绿：OOM 只是更早发生） | 要让它红只能把载荷钉成字面量 ⇒ `AGENTS.md` §10 禁止"断言当前取值"；**接受**这个缺口，理由写在这里 |

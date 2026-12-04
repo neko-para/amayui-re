@@ -7,7 +7,7 @@
 - tags: [cp932, encoding, platform]
 
 ## 一句话
-`apps/emulator-lift` 的 CP932 ⇄ UTF-16 现在走**自带派生表**（`src/runtime/cp932_table.h` + `tools/lift-cp932-gen.mjs`）。license 不再是约束（纯开源非商业项目），所以要裁决：能不能换成**平台原生编码接口**（Windows `MultiByteToWideChar` / `WideCharToMultiByte(932)`；macOS/glibc 系统 `iconv("CP932")`），从而不再维护 1909 行表。
+`apps/emulator-lift` 的 CP932 ⇄ UTF-16 现在走**自带派生表**（`src/core/cp932_table.h` + `tools/lift-cp932-gen.mjs`）。license 不再是约束（纯开源非商业项目），所以要裁决：能不能换成**平台原生编码接口**（Windows `MultiByteToWideChar` / `WideCharToMultiByte(932)`；macOS/glibc 系统 `iconv("CP932")`），从而不再维护 1909 行表。
 
 ## 已有评估（2026-11-09，读数可重跑）
 全文与命令：`repo:docs/03-emulator/encoding-backend.md`。结论摘要：

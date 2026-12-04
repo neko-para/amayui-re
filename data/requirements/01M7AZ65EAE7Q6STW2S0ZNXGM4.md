@@ -16,17 +16,17 @@
 
 ## 判据（备选：先承认没实现，只求不再说谎）
 
-1. `src/runtime/d3d9.h:217-219` 的 `kCapsLineClaim` 从 `0x0000000E` → `0x00000006`（去掉 `ALPHACMP(0x08)`），注释改成"ALPHACMP 不声明：alpha test 未实现（整批拒绝）"；
+1. `src/win32-obj/d3d9.h:217-219` 的 `kCapsLineClaim` 从 `0x0000000E` → `0x00000006`（去掉 `ALPHACMP(0x08)`），注释改成"ALPHACMP 不声明：alpha test 未实现（整批拒绝）"；
 2. `d3d9/caps-claims` ④ 从 `caps_bit ⇔ suppressed` 改成显式断言"caps 里**没有** ALPHACMP，且带 alpha test 的批返回 `D3DERR_INVALIDCALL`"；
-3. `src/runtime/d3d9_pipeline.cpp:3735-3750` 的 `noteLinePointCapsOnce()` 那句"LineCaps 的声明现在与行为对齐"必须同步改（它今天已经是假话）。
+3. `src/win32-obj/d3d9_pipeline.cpp:3735-3750` 的 `noteLinePointCapsOnce()` 那句"LineCaps 的声明现在与行为对齐"必须同步改（它今天已经是假话）。
 
 ## 现状证据
 
-- **整批拒绝**（`src/runtime/d3d9_pipeline.cpp:3821-3824`）：`if (ctx.alpha_test) { *why = "GPU 不支持 alpha test（ALPHATESTENABLE=1）"; return deny(kUnGpuAlphaTest); }`（bit30）。它排在准入的**所有后续检查之前**（后于 target 格式、先于 shade / color-write / 纹理级）⇒ **任何**带 `ALPHATESTENABLE=1` 的 Draw 都整批拒（不只是点/线）。
+- **整批拒绝**（`src/win32-obj/d3d9_pipeline.cpp:3821-3824`）：`if (ctx.alpha_test) { *why = "GPU 不支持 alpha test（ALPHATESTENABLE=1）"; return deny(kUnGpuAlphaTest); }`（bit30）。它排在准入的**所有后续检查之前**（后于 target 格式、先于 shade / color-write / 纹理级）⇒ **任何**带 `ALPHATESTENABLE=1` 的 Draw 都整批拒（不只是点/线）。
 - **拒批后的处置**：`submitPrimitives` 在准入处 `++draw_calls; noteGpuSkip(...); return false`（`:4018-4025`）⇒ Draw 返回 `D3DERR_INVALIDCALL`、`skipped_draws +1`、具名位 bit30 进 `unsupported :`。
-- **以前 CPU 会画什么**（`git show HEAD:apps/emulator-lift/src/runtime/d3d9_pipeline.cpp` 的 `:1581-1597`，随 CPU 光栅一起删掉）：8 个比较函数 + `ALPHAREF` 全都实现过，而且是**逐片元**的（只丢被比较掉的片元，其余照画）。
-- **caps 今天声明了什么**（`src/runtime/d3d9.h:217-219`）：`kCapsLineClaim = 0x0000000Eu` = bit1 `ZTEST` | bit2 `BLEND` | bit3 `ALPHACMP(0x08)`。
-- **仓库已经裁决过**（`src/runtime/d3d9.h:211-215`）："caps 是**声明**，不是实现集；本线只能**响亮拒绝**的能力必须清位 —— caps 没有'拒绝'动作 ⇒ **不能表达就清 0**" ⇒ 今天 `ALPHACMP` 还在，**直接违反已裁决口径**；这不是"语义未定、等产品裁决"，是**已经裁决过、只是没执行**。
+- **以前 CPU 会画什么**（`git show HEAD:apps/emulator-lift/src/win32-obj/d3d9_pipeline.cpp` 的 `:1581-1597`，随 CPU 光栅一起删掉）：8 个比较函数 + `ALPHAREF` 全都实现过，而且是**逐片元**的（只丢被比较掉的片元，其余照画）。
+- **caps 今天声明了什么**（`src/win32-obj/d3d9.h:217-219`）：`kCapsLineClaim = 0x0000000Eu` = bit1 `ZTEST` | bit2 `BLEND` | bit3 `ALPHACMP(0x08)`。
+- **仓库已经裁决过**（`src/win32-obj/d3d9.h:211-215`）："caps 是**声明**，不是实现集；本线只能**响亮拒绝**的能力必须清位 —— caps 没有'拒绝'动作 ⇒ **不能表达就清 0**" ⇒ 今天 `ALPHACMP` 还在，**直接违反已裁决口径**；这不是"语义未定、等产品裁决"，是**已经裁决过、只是没执行**。
 - `tests/d3d9.cpp:2688-2692` 的注释自称"语义未定 …… 本单**不猜**"，与上述裁决**冲突**；而且 ④ 的双向蕴含今天把假话**锁死**（caps 一撤位就红）。
 
 ## 为什么不是"设计"

@@ -50,7 +50,7 @@
 ## 退役顺序
 
 1. ✅ 修 🐞S2（`return r.ok() ? 0 : 2` → 失败优先 + `exitCodeForGuestExit(shim.exit_code)`；映射搬到纯头
-   `src/runtime/guest_exit.h`，AOT 仍未 include `machine.h`）。
+   `src/core/guest_exit.h`，AOT 仍未 include `machine.h`）。
 2. ✅ **已做**：`lift/no-gpu-refuses-start` 换成 AOT 臂（判据一条未改；9 checks/0 failures；变异施加点同步换到
    `aot_main.cpp`，否则变异打解释器/守卫跑 AOT ⇒ 假绿）。✅ 修 🐞`REQ-01M7HP2YRZG222E0NE2H6MW6NK`
    （`guest_exit.h` 纯头 + `lift-guest-exit` 纯档守卫；AOT 的 e2e 结构性测不到，如实记）。

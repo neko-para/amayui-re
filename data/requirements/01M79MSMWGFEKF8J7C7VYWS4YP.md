@@ -11,7 +11,7 @@
 把「纹理当渲染目标」做进 GPU 光栅：`gpuEligible` 放行 `color_surface != 0`，把目标纹理的 arena 绑成 pass 的 color target，并把结果读回 guest arena。这是 2026-11-13 裁决（GPU 唯一光栅、CPU 光栅整体退休）的**硬前置**：没有它，`0x4A778B` 的缩略图路径只能靠已删除的 CPU 光栅。
 
 ## 现状（2026-11-13，只读核实）
-- 准入仍显式拒绝：`repo:apps/emulator-lift/src/runtime/d3d9_pipeline.cpp` 的 `gpuEligible` 对 `color_surface != 0` 回「GPU 只支持默认后缓冲」。
+- 准入仍显式拒绝：`repo:apps/emulator-lift/src/win32-obj/d3d9_pipeline.cpp` 的 `gpuEligible` 对 `color_surface != 0` 回「GPU 只支持默认后缓冲」。
 - 下游已就位：`ctx.color_base` 已解纹理 arena；每批 `rasterPrepare(ctx.color_base)` 已调；SDL_GPU 后端已按基址换 target 并重建同尺寸 depth；`getRenderTargetData` 已带 sync 屏障；shim 侧按 D3D8 读参的缺陷已修（`repo:apps/emulator-lift/src/win32-shim/d3d9.cpp`）。
 - `save-graph` 今天只在 `--raster cpu` 兜底下走到 STH，payload 仍全 0 ⇒ CPU 光栅并没有兜住它。
 

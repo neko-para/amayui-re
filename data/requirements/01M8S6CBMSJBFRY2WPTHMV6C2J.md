@@ -37,7 +37,7 @@ win32 上 `node tools/experience.mjs status` **恒报 ACTIVE**：锁文件不存
 ## 影响面 / 未做
 
 - 代码只动 `tools/lib/experience.mjs#scanProcessesForUserRun`（+ 测试）。
-- 不改：锁文件判活（`classifyLock` / `pidAlive` / `readLock`）· `guard()` 语义与返回码 · C++ 侧 `src/runtime/experience_lock.h`。
+- 不改：锁文件判活（`classifyLock` / `pidAlive` / `readLock`）· `guard()` 语义与返回码 · C++ 侧 `src/entry/experience_lock.h`。
 - 未做：`--user-run` 进程的真实命令行文本（win32 分支只取 `ProcessId`，不带 `command`）—— 这会让"命中的是谁"无法从读数判断；
   本次只有"排除子进程"能证明自匹配，⛔ 不顺手改扫描输出格式（要改另开单）。
 - 已知残留：若**调用者自己的父 shell 命令行**里含 `--user-run` 字面量（例如 agent 的 echo），仍会保守地报 ACTIVE。

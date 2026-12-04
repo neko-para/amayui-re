@@ -5,7 +5,7 @@
 - status: done
 - parent: REQ-01M7JHSDH16HCVEV4BA6NKSHN2
 - verify: apps/emulator-lift/tests/audio.cpp#audio-device/feeder-teb-is-own
-- repro: apps/emulator-lift/src/runtime/audio.cpp#kThreadLeadBytes
+- repro: apps/emulator-lift/src/host/audio.cpp#kThreadLeadBytes
 - severity: S1
 - tags: [emulator-lift, audio, feeder]
 

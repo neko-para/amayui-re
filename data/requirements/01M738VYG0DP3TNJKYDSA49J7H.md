@@ -20,7 +20,7 @@
   （现在能编过是因为 freetype 的传递依赖，那是幽灵依赖）。
 
 ## 修法
-1. `find_package(PNG REQUIRED)` + `PNG::PNG` 链接；解码落新文件（如 `src/runtime/png_decode.cpp`），
+1. `find_package(PNG REQUIRED)` + `PNG::PNG` 链接；解码落新文件（如 `src/win32-obj/png_decode.cpp`），
    用 libpng 的 `png_image` 简化 API 解成 **RGBA8**。
 2. 像素写进纹理 arena **走既有路径**（`d3d9::lockRect` / `unlockRect`，与 native upload 同一份语义）；
    ⛔ 不要另造一条像素写路径（否则版本/脏区/GPU 上传缓存全部要重做一遍）。

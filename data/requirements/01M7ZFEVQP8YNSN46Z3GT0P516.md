@@ -12,7 +12,7 @@ D3D9 半像素（`BUG-38` / 提交 `a46a929`）收口时**同族的三处残余*
 
 ## 现状（代码事实）
 
-- `repo:apps/emulator-lift/src/runtime/d3d9_pipeline.cpp` 的 `expand_point`：取 `floor(sv.x)` / `floor(sv.y)` 当该像素的左上角；D3D9 口径应是 `floor(c+0.5)`（像素中心在整数坐标 ⇒ 点坐标 c 覆盖像素 `c±0.5`）。
+- `repo:apps/emulator-lift/src/win32-obj/d3d9_pipeline.cpp` 的 `expand_point`：取 `floor(sv.x)` / `floor(sv.y)` 当该像素的左上角；D3D9 口径应是 `floor(c+0.5)`（像素中心在整数坐标 ⇒ 点坐标 c 覆盖像素 `c±0.5`）。
 - 同一处的 `expand_line`：端点对齐 `floor(c)+0.5`（像素中心格）—— 与 `expand_point` 用的是**两套**口径。
 - `clipScreen`（同一文件；现在是 `[vp, vp+size]`）：D3D9 的像素覆盖范围是 `[vp−0.5, vp+size−0.5]` ⇒ 我们的左 / 上各紧半像素。
 - 影响面**未取证**：只影响落在像素边界附近（小数部分 ≈ 0.5）的点 / 线，以及贴着视口左 / 上边的图元。轴对齐 1 px 的覆盖不变 ⇒ 现有 `d3d9-gpu` / `gpu-batch-*` 全绿**不构成"没问题"的证据**。

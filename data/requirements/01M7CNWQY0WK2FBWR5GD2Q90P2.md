@@ -26,7 +26,7 @@
 
 ## 落点
 
-`repo:apps/emulator-lift/src/runtime/lift_abi.h` · `repo:apps/emulator-lift/src/runtime/lift_abi.cpp` ·
+`repo:apps/emulator-lift/src/aot/lift_abi.h` · `repo:apps/emulator-lift/src/aot/lift_abi.cpp` ·
 `repo:apps/emulator-lift/tests/ir/lift_436D00.ll` · `repo:apps/emulator-lift/tests/lift_abi_probe.cpp` ·
 `repo:apps/emulator-lift/tests/lift_ir_proto.cpp` · `repo:apps/emulator-lift/CMakeLists.txt`（新增两条 pure CTest）。
 

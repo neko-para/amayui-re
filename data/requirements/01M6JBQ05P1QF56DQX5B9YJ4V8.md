@@ -5,7 +5,7 @@
 - status: done
 - parent: REQ-01M6J7A2EXR03SSTZYAGM69TY0
 - verify: apps/emulator-lift/CMakeLists.txt#memory-pages
-- repro: apps/emulator-lift/src/runtime/memory.h#static constexpr std::uint32_t kPage = 0x1000u;
+- repro: apps/emulator-lift/src/core/memory.h#static constexpr std::uint32_t kPage = 0x1000u;
 - severity: S2
 - tags: [emulator-lift, m1, platform]
 
@@ -18,7 +18,7 @@ Apple Silicon macOS（host 页 = 16 KiB）上 `GuestMemory` 按 **4 KiB** 偏移
 - `sysctl -n hw.pagesize` = **16384**；独立 C 程序复现（4 GiB `mmap(PROT_NONE)`）：
   `mprotect(base+0x1000, 0x1000, RW)` = `EINVAL`，`mprotect(base+0x4000, 0x1000, RW)` = `0`
   ⇒ **只有起始地址**要对齐到 host 页，length 不必。
-- 源码锚：`apps/emulator-lift/src/runtime/memory.h` 的 `kPage = 0x1000`；`memory.cpp` 的 `platformCommit`
+- 源码锚：`apps/emulator-lift/src/core/memory.h` 的 `kPage = 0x1000`；`memory.cpp` 的 `platformCommit`
   直接用 `p * kPage` 作偏移。
 
 ## 影响

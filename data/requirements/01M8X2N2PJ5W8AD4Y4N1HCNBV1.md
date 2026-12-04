@@ -25,8 +25,8 @@
 - `src/shims/d3d9.cpp`：方法表加 `0x70`；`shimCreateRenderTarget` 校验 `pSharedHandle==0` / MSAA==0 /
   格式 32bpp（21/22，与 `checkDeviceFormat` 的 RT 规则同源）/ `Lockable` 允许；`createTextureState(levels=1,
   usage=RENDERTARGET, format, pool)` → `createD3dxSurfaceObject(..., on_zero=destroyTextureState)`；写 `ppSurface`。
-- `src/runtime/d3d9.cpp`：`createTextureState` 增加“独立表面”标记；`CreateOffscreenPlainSurface` 也标上。
-- `src/runtime/d3d9_pipeline.cpp`：`setRenderTarget` 的 ownerless 判据改成
+- `src/win32-obj/d3d9.cpp`：`createTextureState` 增加“独立表面”标记；`CreateOffscreenPlainSurface` 也标上。
+- `src/win32-obj/d3d9_pipeline.cpp`：`setRenderTarget` 的 ownerless 判据改成
   `owner==0 && is_texture_surface && !standalone` 才拒；standalone ⇒ 放行（靠 surface 自己的 AddRef 保住状态/像素）。
 
 ## 未做

@@ -4,7 +4,7 @@
 - type: bug
 - status: dropped
 - parent: REQ-01M6H6G6DSRG1ZRD810Z0HTH8V
-- repro: apps/emulator-lift/src/runtime/d3dx9_sprite.cpp#compositeBatch
+- repro: apps/emulator-lift/src/win32-obj/d3dx9_sprite.cpp#compositeBatch
 - severity: S2
 - dropped_reason: 实测不触发：1013/1013 次 Begin 全传 0x10 (D3DXSPRITE_ALPHABLEND)，无一次缺 0x10 ⇒ 混合分支已覆盖全部调用。初稿判据写成 Flags & 1 是笔误（0x1=DONOTSAVESTATE、ALPHABLEND=0x10），已在正文更正并留 .lst 佐证。不修、不加守卫（无触发面；为当前 flags 取值设断言属脆守卫）。
 - tags: [emulator-lift d3dx9 sprite blend]

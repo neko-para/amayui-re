@@ -29,5 +29,5 @@
 
 ## 落点（已交付）
 
-- `src/runtime/config.h` · `src/plugin/plugin_config.{h,cpp}` · `PluginHost::attachConfig` · `ui/plugin.h` · `script_quickjs.cpp` · `plugin.d.ts` · `plugin-runtime.md` §4.5/§4.6/§4.9/§6/D1 · `scripts/plugins/README.md` 域表 · `saves/README.md`。
+- `src/ui/config.h` · `src/plugin/plugin_config.{h,cpp}` · `PluginHost::attachConfig` · `ui/plugin.h` · `script_quickjs.cpp` · `plugin.d.ts` · `plugin-runtime.md` §4.5/§4.6/§4.9/§6/D1 · `scripts/plugins/README.md` 域表 · `saves/README.md`。
 - 守卫：CTest `plugin-config`（`config/roundtrip|unknown-preserved|domain-autocreate|bad-json-exit2|bad-top-level|bad-domain-value|proto-key|limits|limits-on-load|limits-key-name|invalid-utf8|missing-root|document-size|flush-on-callback|cross-instance-read|read-only-receipt|no-appdata`）· 进程级 `plugin/bad-config-exit2` · `plugin-runtime#control-script/config-roundtrip` · `plugin/config-host-pause` · 变异 `proto-key` / `unknown-preserved` / `flush-on-callback` 各实测红。

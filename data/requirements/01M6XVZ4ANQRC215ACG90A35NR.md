@@ -22,7 +22,7 @@
 
 ## 本单的合同
 
-1. `TriggerKind::Marker`：与既有 `TriggerKind`（`repo:apps/emulator-lift/src/runtime/input_script.h`）并列，触发条件 = **身份值变化（边沿）**，不是电平。
+1. `TriggerKind::Marker`：与既有 `TriggerKind`（`repo:apps/emulator-lift/src/win32-obj/input_script.h`）并列，触发条件 = **身份值变化（边沿）**，不是电平。
 2. 载荷 = **名字**（`id → CStr(read32(索引+0x414) + 80×id)`；越界 / 负数 ⇒ `"ERROR"`）。
 3. 边沿 = `(cur, id)` 的**值变化**；同一 `(cur, id)` 重复出现**不重复发**。
 4. 超时：等到指定名字而超时 ⇒ **响亮失败**（非 0 退出 + 说出"等的是哪个名字、等到的是什么"）。⛔ 不许静默继续。

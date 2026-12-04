@@ -5,7 +5,7 @@
 - status: done
 - parent: REQ-01M7JZM1QQ728KX1C0G2F232T1
 - verify: apps/emulator-lift/tests/audio.cpp#audio-device/epoch-relative-cursor
-- repro: apps/emulator-lift/src/runtime/audio.cpp#generateTo
+- repro: apps/emulator-lift/src/host/audio.cpp#generateTo
 - severity: S2
 - tags: [emulator-lift, audio, bug]
 

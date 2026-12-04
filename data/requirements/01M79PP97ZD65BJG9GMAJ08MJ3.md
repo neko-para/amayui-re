@@ -13,7 +13,7 @@
 而 `tests/d3d9.cpp` 的 `d3d9/line-textured-loud-reject` 证明带纹理的线 = `D3DERR_INVALIDCALL`。
 
 ★ **纠正索引单**：`Caps`/`Caps2` 恒 0 **不是缺口**（`Caps` 只有 READ_SCANLINE 一位；`Caps2` 那几位本线都没有）⇒ 0 是真话，⛔ 不要"补"。
-真正的假声明集中在 `src/runtime/d3d9.cpp` 的 `fillCaps`（LineCaps=0x1F / RasterCaps 注释写 ZTEST 实为 ZFOG / ShadeCaps.FOGGOURAUD /
+真正的假声明集中在 `src/win32-obj/d3d9.cpp` 的 `fillCaps`（LineCaps=0x1F / RasterCaps 注释写 ZTEST 实为 ZFOG / ShadeCaps.FOGGOURAUD /
 TextureCaps.MIPCUBEMAP / StencilCaps=0x1FF / MaxUserClipPlanes=6 / MaxVertexBlendMatrices=4 / MaxPointSize=64 / MaxAnisotropy=4 /
 MaxVolumeExtent=256 / CursorCaps / PresentationIntervals.ONE 等，逐位见 `.tmp/d3d9-left/brief.md` §1）。
 

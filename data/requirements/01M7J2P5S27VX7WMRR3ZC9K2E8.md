@@ -27,7 +27,7 @@ M0 只能"停住 → 看 → 继续"。M1 补上**投递一条输入**：`click`
    那条门仍在等、`pending` 计数不变。⇒ 判据 = "click 生效" 与 "配方步进没被跳过" 两件事同时成立。
 3. **暂停态之外的入队要响亮**：未暂停时 `click` ⇒ `error.code:"not_paused"`（⛔ 静默丢掉）。
 4. **`key` 本轮不做**（用户裁决 2026-11-16："click 够用即可"）：`capabilities` 里不列它 ⇒ `unknown_op`；
-   将来要做时走 `input::key`（`src/runtime/input.h:58`），⛔ 不自己拼 WM_KEYDOWN 消息。
+   将来要做时走 `input::key`（`src/win32-obj/input.h:58`），⛔ 不自己拼 WM_KEYDOWN 消息。
 5. **队列深度有界**：暂停态连投 100 条不能把内存/日志打成无界（给上界 + 超界 `bad_request`）。
 
 ## 已裁决
@@ -38,7 +38,7 @@ M0 只能"停住 → 看 → 继续"。M1 补上**投递一条输入**：`click`
 
 ## 落点（预计）
 
-`src/runtime/control_ws.cpp` 的 `click` 分支（入队）+ `InputPlan` 的立即队列（读点先消费，**不推进**配方里的 `next_`）
+`src/win32-obj/control_ws.cpp` 的 `click` 分支（入队）+ `InputPlan` 的立即队列（读点先消费，**不推进**配方里的 `next_`）
 + `cursor_map.h` 的 `referenceToClientPixel`（1280×720 参考坐标 → guest 客户端坐标，**唯一**除法点）。
 
 ## 未做

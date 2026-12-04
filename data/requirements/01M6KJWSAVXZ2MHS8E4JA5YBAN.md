@@ -13,7 +13,7 @@
 `BlockCache` 的 SMC（自修改代码）失效走 `dropBlocks()`，而它是 `blocks_.clear()` —— shim 块与 guest 指令块同住这张表 ⇒ guest 每写一次**已解码的代码页**，`installShim()` 装进去的 shim 块就一起没了；随后 `call 桩地址` 在缓存里找不到那条记录，解码器转去**解码桩页字节**：桩页未提交 ⇒ `decode-error`（看着像"解码器不认识这条指令"，归因误导），桩页有字节 ⇒ 静默把数据当代码跑。
 
 ## 根因（哪一行）
-`repo:apps/emulator-lift/src/runtime/x86.cpp` 里的 `BlockCache::dropBlocks()`：
+`repo:apps/emulator-lift/src/core/x86.cpp` 里的 `BlockCache::dropBlocks()`：
 
 ```cpp
 blocks_.clear();   // ← shim 块也在这张表里，一起丢
@@ -22,7 +22,7 @@ blocks_.clear();   // ← shim 块也在这张表里，一起丢
 `installShim()` 只往 `blocks_` 塞一条 `is_shim = true` 的记录，`dropBlocks()` 从不区分两类块。
 
 ## 修法（为什么最省且不掩盖问题）
-shim 块**单独一张表** `shim_blocks_`（`repo:apps/emulator-lift/src/runtime/x86.h`）：
+shim 块**单独一张表** `shim_blocks_`（`repo:apps/emulator-lift/src/core/x86.h`）：
 - `get()` 先查 `shim_blocks_`、再查 `blocks_`；`peek()` 两张都查；`blockCount()` 仍是两类之和。
 - `dropBlocks()` 只清 `blocks_`（guest 指令块 + 代码页位图）⇒ 失效对 shim 是**无操作**，没有"失效后把整张 shim 表重装一遍"的 O(n) 兜底。
 - `clear()` 是**显式全清**（夹具换机器码用，`file_io.cpp` 原有语义），两张表都清 —— 语义不变。

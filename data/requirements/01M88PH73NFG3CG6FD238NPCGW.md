@@ -20,7 +20,7 @@
 
 ## 落点（已交付）
 
-- `src/runtime/appdata.h` · `src/plugin/plugin_appdata.{h,cpp}` · `PluginHost::attachAppData` · `aot_main` 接线 · `ui/plugin.h` · `script_quickjs.cpp` · `plugin.d.ts` · `plugin-runtime.md` §4.5/§4.6/§4.9/§6。
+- `src/ui/appdata.h` · `src/plugin/plugin_appdata.{h,cpp}` · `PluginHost::attachAppData` · `aot_main` 接线 · `ui/plugin.h` · `script_quickjs.cpp` · `plugin.d.ts` · `plugin-runtime.md` §4.5/§4.6/§4.9/§6。
 - 守卫：CTest `plugin-appdata`（`appdata/stat-file|stat-missing|stat-dir|stat-escape|stat-absolute|stat-no-appdata|stat-empty|stat-nul|stat-invalid-utf8|stat-symlink-escape|attach-*`）；`plugin/api-surface` 把 `appdata` 加进 REQUIRED；`render-surface` 不变。
 
 ## 裁决

@@ -5,7 +5,7 @@
 - status: done
 - parent: REQ-01M6H6G6DSRG1ZRD810Z0HTH8V
 - verify: apps/emulator-lift/tests/gpu_batch.cpp#gpu-batch/lines-points
-- repro: apps/emulator-lift/src/runtime/d3d9_pipeline.cpp#submitPrimitives
+- repro: apps/emulator-lift/src/win32-obj/d3d9_pipeline.cpp#submitPrimitives
 - severity: S3
 - tags: [emulator-lift d3d9 raster]
 

@@ -4,7 +4,7 @@
 - type: bug
 - status: open
 - parent: REQ-01M7JHSEKXW8KAKB6K2RS645M7
-- repro: apps/emulator-lift/src/runtime/lift_abi.cpp#lift_note_write
+- repro: apps/emulator-lift/src/aot/lift_abi.cpp#lift_note_write
 - severity: S2
 - tags: [emulator-lift, aot, smc]
 

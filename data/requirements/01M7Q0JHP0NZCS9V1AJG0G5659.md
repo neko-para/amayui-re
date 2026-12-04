@@ -32,12 +32,12 @@
 
 - `third_party/quickjs-ng`（**v0.18.0** / `d7215b0a…` / MIT / 原样 vendor + README + 本仓 CMake；0.10.1 的 win32 构建断与升级口径见 REQ-01M7QPHEF3WJ5W0RKAKFTKMFC1）。
 - `src/ui/script.h` / `script_quickjs.{h,cpp}` / `quickjs_value.h`（RAII 值包装；公开头零 qjs 类型）。
-- `src/ui/present_ui.{h,cpp}`；删 `hud.{h,cpp}` / `overlay.{h,cpp}`；`src/runtime/ui_readings.h`。
+- `src/ui/present_ui.{h,cpp}`；删 `hud.{h,cpp}` / `overlay.{h,cpp}`；`src/host/ui_readings.h`。
 - `scripts/ui/{hud.js,ui.d.ts,README.md}`：**外置**默认 HUD（⛔ 不编进 exe）；解析
   `<exe_dir>/scripts/ui/hud.js` → `LIFT_UI_SCRIPT_DIR/hud.js` → 硬错。
 - `src/runtime/engine_frames.{h,cpp}` + `game.local_frames()` + HUD 栈顶行；`present.h` /
   `present_sdl.{h,cpp}` / `machine.{h,cpp}` / `aot_host.{h,cpp}` / `aot_main.cpp` 接线。
-- `src/runtime/d3d9_gpu.cpp`：GPU 直出混合绘制管线（`SDL_DrawGPUPrimitives` + SRC_ALPHA /
+- `src/win32-obj/d3d9_gpu.cpp`：GPU 直出混合绘制管线（`SDL_DrawGPUPrimitives` + SRC_ALPHA /
   ONE_MINUS_SRC_ALPHA）+ `directReadback` 同公式。
 - 守卫：`ui-script-quickjs` / `ui-hud-script` / `ui-frames` / `overlay` / `overlay-gpu` /
   `aot-overlay`；变异 3 条（砂箱、HUD 行、`top`）。

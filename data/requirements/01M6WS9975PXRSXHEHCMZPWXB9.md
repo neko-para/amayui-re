@@ -11,7 +11,7 @@
 
 | 线 | 时间锚 | 动作与编号 | 落点 |
 |---|---|---|---|
-| emulator-lift | `at frame N` / `at guest_ms T`（`after` / `wait`） | `mouse_move X Y` / `click` / `key_down VK`（**Win32 VK**） | `repo:apps/emulator-lift/src/runtime/input_script.h` |
+| emulator-lift | `at frame N` / `at guest_ms T`（`after` / `wait`） | `mouse_move X Y` / `click` / `key_down VK`（**Win32 VK**） | `repo:apps/emulator-lift/src/win32-obj/input_script.h` |
 | emulator-cxx | 行首**仿真毫秒**，无帧触发 | `move x y` / `down N` / `up N`（鼠标按钮 N）/ `key N down\|up`（输入位 N）；N = **引擎编号 0..31** | `repo:apps/emulator-cxx/src/input_script.h` |
 | emulator-new | 同上 | 同上（`parseInputScript` / `ScriptedInputHost`） | `repo:apps/emulator-new/src/platform/node/input.ts` |
 
@@ -26,7 +26,7 @@
 ## 若将来统一：谁是真源
 
 - **语义真源 = spec 的输入归约**：`repo:data/spec/chapters/60-ops-input.md`（平台原始状态 → 映射表 → 32 位输入字 + 光标 + 按钮位图 + 触点）。⛔ 不把任一实现的解析器当规范。
-- **语法真源 = `repo:apps/emulator-lift/src/runtime/input_script.cpp`**（唯一在维护的线）。统一时由它定义语法；cxx/new 的“引擎编号”写法只能作为**兼容读入面**，⛔ 不反向定义语法。
+- **语法真源 = `repo:apps/emulator-lift/src/win32-obj/input_script.cpp`**（唯一在维护的线）。统一时由它定义语法；cxx/new 的“引擎编号”写法只能作为**兼容读入面**，⛔ 不反向定义语法。
 - 因此统一的形状是 **时间锚用帧 + 动作用平台级（VK）**，而不是把 lift 改成引擎位号。
 
 ## 判据（若开做）

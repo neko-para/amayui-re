@@ -27,7 +27,7 @@
 
 1. `selectedAnywhere()`（`src/shims/gdi32_object.cpp`）—— 遍历**全部句柄**找"有没有任何 DC 选中它"，
    每次迭代还付一次跨 TU 的 `HandleTable::get()`（`LIFT_AOT_LTO_RUNTIME` 缺省 OFF）；
-2. `releasePayload()` 的"还有没有别的活句柄指着同一个 payload"扫描（`src/runtime/handles.cpp`）；
+2. `releasePayload()` 的"还有没有别的活句柄指着同一个 payload"扫描（`src/core/handles.cpp`）；
 3. `close()` 的线性扫描（`handles.cpp`；没有用 `get()` 的下标反算）。
 
 实测增长：OPTION 列表每重绘一次约 **+43 槽/帧**，每次滚条点击批量 **~2047 次** `DeleteObject`

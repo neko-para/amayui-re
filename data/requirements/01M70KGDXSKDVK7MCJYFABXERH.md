@@ -20,8 +20,8 @@
 |---|---|---|
 | `apps/emulator-lift/src/core/shims.cpp`（`ctest:shim-abi`，stdcall 弹参） | `call.stdcall_bytes = (def.conv == Conv::Stdcall) ? … argc) * 4u : 0u;` | **0 次** |
 | `apps/emulator-lift/src/win32-shim/user32_menu.cpp`（`ctest:shim-abi`，`SetMenu` no-op 返回） | `菜单整体 no-op ⇒ 返回 TRUE（SCOPE §1…` | **0 次** |
-| `apps/emulator-lift/src/runtime/image.cpp`（`ctest:pe-loader`，节 raw 越界） | `if (copy && raw_end > img.bytes.size()) {` | **0 次** |
-| `apps/emulator-lift/src/runtime/vfs.cpp`（`ctest:file-io`，macOS creation 退回 ctime） | `out->create_100ns = toWindows100ns(nsOf(st.st_birthtimespec));` | 1 次（这条仍有效） |
+| `apps/emulator-lift/src/core/image.cpp`（`ctest:pe-loader`，节 raw 越界） | `if (copy && raw_end > img.bytes.size()) {` | **0 次** |
+| `apps/emulator-lift/src/core/vfs.cpp`（`ctest:file-io`，macOS creation 退回 ctime） | `out->create_100ns = toWindows100ns(nsOf(st.st_birthtimespec));` | 1 次（这条仍有效） |
 
   另两条（`vfs.cpp` 的 `find-data-times` 三条时间同一、`vfs.cpp` 的 `.lift-tmp` 清理）由实现者报告为同类陈旧 —— 复核时按同样方法逐条验。
 - ⇒ 判据：**全量 `node tools/mutate-check.mjs` 必须 exit 0**（每条要么真红、要么被显式裁决为"该变异已无对象"并说明去了哪）。

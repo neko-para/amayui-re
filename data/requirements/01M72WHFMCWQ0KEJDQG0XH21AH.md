@@ -5,7 +5,7 @@
 - status: done
 - parent: REQ-01M6XVYA68DQWWMQPY795WPN0Q
 - verify: apps/emulator-lift/tests/input_unfinished.cpp#unfinished-quit-negative-control
-- repro: apps/emulator-lift/src/runtime/input_script.cpp#finish_pending
+- repro: apps/emulator-lift/src/win32-obj/input_script.cpp#finish_pending
 - tags: [emulator-lift, input-script, diagnostics]
 
 ## 一句话

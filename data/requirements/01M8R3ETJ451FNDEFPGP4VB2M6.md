@@ -4,7 +4,7 @@
 - type: bug
 - status: dropped
 - parent: REQ-01M7JHSEZVMYB4XHEN32V7V6HJ
-- repro: apps/emulator-lift/src/runtime/memory.cpp#captureHostFaultCtx
+- repro: apps/emulator-lift/src/core/memory.cpp#captureHostFaultCtx
 - dropped_reason: 与 REQ-01M7SAHRTGZ760B35CQXASXT0R 重复：崩溃是 GuestToken 令牌外 GuestHeap::alloc 与音频 feeder 并发写坏 free_offsets_；no-ret 已独立排除，证据并入该单。
 - tags: [emulator-lift, aot, crash, s7]
 

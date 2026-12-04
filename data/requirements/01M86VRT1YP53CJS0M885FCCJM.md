@@ -34,7 +34,7 @@ plugin : … run=failed reason=onTrigger: callback budget exceeded: scenario:set
 ```
 
 - 2026-11-24 / win32 / dev `f58c2b7`，`aot-stress-fellow-switch` 的 run 1（240 s 窗口）。
-- 预算 = `src/runtime/budget.h` 的 `kCallbackDeadlineNs`（2 ms CPU）。`module_load` / 建对象 / 收集
+- 预算 = `src/host/budget.h` 的 `kCallbackDeadlineNs`（2 ms CPU）。`module_load` / 建对象 / 收集
   **都不在**预算窗里（读数分开打），但宿主 `profile.end`（报告 + 剪贴板）仍在 `js_cpu_us` 里。
 - 没有 CLI 口子能放宽它（`aot_main` 没有 `--plugin-budget` 一类开关）。
 

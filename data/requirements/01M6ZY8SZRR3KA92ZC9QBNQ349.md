@@ -5,13 +5,13 @@
 - status: done
 - parent: REQ-01M6XVYA68DQWWMQPY795WPN0Q
 - verify: apps/emulator-lift/tests/ddraw.cpp#ddraw/release-owner-not-active
-- repro: apps/emulator-lift/src/runtime/ddraw_surface.cpp#destroySurfaceState
+- repro: apps/emulator-lift/src/win32-obj/ddraw_surface.cpp#destroySurfaceState
 - severity: S3
 - tags: [emulator-lift, ddraw, leak, m2]
 
 ## 判据（存在性 + 观测）
 
-- 位置：`repo:apps/emulator-lift/src/runtime/ddraw_surface.cpp` 的 `destroySurfaceState`（`repro` 的锚就是这个名字）。
+- 位置：`repo:apps/emulator-lift/src/win32-obj/ddraw_surface.cpp` 的 `destroySurfaceState`（`repro` 的锚就是这个名字）。
 - 形状与 `REQ-01M6X4MSCMMFEXYXCSK6V61QR2`（d3d9 纹理那条，已收口）同族：先 `wr32(state + kSfMagic, 0)`、释放状态块，
   **之后**才用 `activeMachine()` 当"该不该回收 arena"的判据：
   `if (Machine* m = activeMachine(); m && &m->cpu() == &cpu) { if (arena_ea != 0) m->surfaces().destroy(arena_ea); }`
@@ -25,7 +25,7 @@
 
 ## 修法边界（给将来的 agent）
 
-- 与 d3d9 那条同一修法：用**宿主侧归属**（`repo:apps/emulator-lift/src/runtime/x86.h` 的 `X86::machine` +
+- 与 d3d9 那条同一修法：用**宿主侧归属**（`repo:apps/emulator-lift/src/core/x86.h` 的 `X86::machine` +
   `machineOf()`）取 owner，**先取 owner 再清 magic**；⛔ 不许把"判据不成立"变成静默丢资源。
 - 链摘除 / `kDevPrimary` 归零是 guest 可见语义，照旧要发生；只有 arena 回收要换成 owner 判据。
 - 守卫：`repo:apps/emulator-lift/tests/ddraw.cpp` 造"Machine A 建 surface → Machine B 抢 `g_active` →

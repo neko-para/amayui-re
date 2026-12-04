@@ -24,9 +24,9 @@
 
 ## 现状证据（三条换算，逐字）
 
-1. **屏幕映射用视口**（`src/runtime/d3d9_pipeline.cpp:1321-1322`，`toScreen`）：`out->x = (v.x*invw*0.5 + 0.5)*viewport_w + viewport_x`、`out->y = (-v.y*invw*0.5 + 0.5)*viewport_h + viewport_y`。
-2. **后端把屏幕像素换回 NDC 时用 target 尺寸**（`src/runtime/d3d9_gpu.cpp:858-859`，注释自己写"尺寸取**这一帧**的 target"）：`dst->x = v.x/width_*2 - 1`、`dst->y = 1 - v.y/height_*2`。
-3. **SDL_GPU 再按视口做 NDC→窗口**（`src/runtime/d3d9_gpu.cpp:964-971`，`SDL_SetGPUViewport`）；scissor 同段被重置成整幅 target（`:972-978`）⇒ **不会**被裁剪救回来。
+1. **屏幕映射用视口**（`src/win32-obj/d3d9_pipeline.cpp:1321-1322`，`toScreen`）：`out->x = (v.x*invw*0.5 + 0.5)*viewport_w + viewport_x`、`out->y = (-v.y*invw*0.5 + 0.5)*viewport_h + viewport_y`。
+2. **后端把屏幕像素换回 NDC 时用 target 尺寸**（`src/win32-obj/d3d9_gpu.cpp:858-859`，注释自己写"尺寸取**这一帧**的 target"）：`dst->x = v.x/width_*2 - 1`、`dst->y = 1 - v.y/height_*2`。
+3. **SDL_GPU 再按视口做 NDC→窗口**（`src/win32-obj/d3d9_gpu.cpp:964-971`，`SDL_SetGPUViewport`）；scissor 同段被重置成整幅 target（`:972-978`）⇒ **不会**被裁剪救回来。
 
 **算一遍**（`sx,sy` = `toScreen` 的输出）：`x_win = sx*(vw/W) + vx`、`y_win = sy*(vh/H) + vy`。
 
@@ -35,14 +35,14 @@
 
 ## 一行修法
 
-`src/runtime/d3d9_gpu.cpp:855-869` 的循环里（`d.state` 带本批视口）改成用**视口矩形**（与第 3 步互逆）：`dst->x = (v.x - vx)/vw*2 - 1`、`dst->y = 1 - (v.y - vy)/vh*2`（`vw/vh` 为 0 时回落 `width_/height_`）。
+`src/win32-obj/d3d9_gpu.cpp:855-869` 的循环里（`d.state` 带本批视口）改成用**视口矩形**（与第 3 步互逆）：`dst->x = (v.x - vx)/vw*2 - 1`、`dst->y = 1 - (v.y - vy)/vh*2`（`vw/vh` 为 0 时回落 `width_/height_`）。
 自检：`x_win = ((dst->x+1)/2)*vw + vx = v.x` ⇒ 任意视口恒等。
 ⚠ 诊断 `d3d9_gpu.cpp:741-742` 的 `v0_ndc=` 是同一份换算，改实现时一并改；否则读数会与真实提交不一致（读数会骗人）。
 
 ## 为什么不是"设计"
 
 1. **D3D9 的视口只施加一次**：`SetViewport` 定义的就是 clip→screen 那一次；仓库自己的 `toScreen` 就这么写，GPU 后端又有一次 NDC→window ⇒ 中间"屏幕像素→NDC"必须是它的**逆**。用 target 尺寸只是 `vw==W` 时恰好成立的近似 —— 把"两次施加"说成设计，等于把**条件成立**当成**定义**。
-2. **仓库自己把它写成"现象"**：`src/runtime/d3d9_pipeline.cpp:4503-4504` 逐字"`vp` 与 `tgt` 不等 ⇒ `toScreen` 的视口映射会被 GPU 的 NDC→viewport 再乘一次"——语气是异常，不是"我们故意乘两次"。
+2. **仓库自己把它写成"现象"**：`src/win32-obj/d3d9_pipeline.cpp:4503-4504` 逐字"`vp` 与 `tgt` 不等 ⇒ `toScreen` 的视口映射会被 GPU 的 NDC→viewport 再乘一次"——语气是异常，不是"我们故意乘两次"。
 3. **"设计"这个说法出现在删断言的同一次改动里**：`tests/d3d9_pipeline.cpp:1300-1302` 改写成"两者只有在 viewport == target 时才互逆 …… 那个几何会被位移，**不适合锁像素**"，并据此删掉 12 条像素断言（`13 → 1`）。同一事实在前者叫"会被再乘一次"，在后者叫"不适合锁像素"——后者是前者的后果，不是独立的设计理由。
 4. **用户可见**：真 D3D9 里非全幅视口很常见（分屏 / RT 子矩形 / letterbox 内画）；错位 = 图层与角色位置整体偏，且**不会**被任何现存断言抓到。
 

@@ -5,13 +5,13 @@
 - status: done
 - parent: REQ-01M6XVYA68DQWWMQPY795WPN0Q
 - verify: apps/emulator-lift/tests/d3d9.cpp#d3d9/arena-reclaim-under-other-machine
-- repro: apps/emulator-lift/src/runtime/d3d9.cpp#destroyTextureState
+- repro: apps/emulator-lift/src/win32-obj/d3d9.cpp#destroyTextureState
 - severity: S3
 - tags: [emulator-lift, d3d9, leak, m2]
 
 ## 判据（存在性 + 观测）
 
-- 位置：`repo:apps/emulator-lift/src/runtime/d3d9.cpp` 的 `d3d9::destroyTextureState`（`repro` 的锚就是这个名字）。
+- 位置：`repo:apps/emulator-lift/src/win32-obj/d3d9.cpp` 的 `d3d9::destroyTextureState`（`repro` 的锚就是这个名字）。
 - 判据：当"取 arena 的 Machine 判据"**不成立**时，纹理状态块的 magic 已经被清掉 ⇒ 像素块**永不回收**，
   而且此后再走同一条销毁路径也进不到回收分支（magic 已是 0）。
 - 可观测后果：运行摘要的 `arena` 行的 `in_use` / `surfaces` 都停在高位（该回收的那一笔没发生），

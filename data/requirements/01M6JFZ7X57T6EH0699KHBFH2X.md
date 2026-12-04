@@ -5,7 +5,7 @@
 - status: done
 - parent: REQ-01M6H6FW5JGQGHACXHPWZD4Y3E
 - verify: apps/emulator-lift/tests/mnemonics.cpp#lst-classify
-- repro: apps/emulator-lift/src/runtime/mnemonics.cpp#LstKind::DataOrPseudo
+- repro: apps/emulator-lift/src/core/mnemonics.cpp#LstKind::DataOrPseudo
 - severity: S2
 - tags: [emulator-lift, m1, a2]
 

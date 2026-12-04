@@ -5,7 +5,7 @@
 - status: done
 - parent: REQ-01M6H6G6DSRG1ZRD810Z0HTH8V
 - verify: apps/emulator-lift/tests/gdi_font_fallback.cpp#shim/fallback-glyph
-- repro: apps/emulator-lift/src/runtime/cp932_table.h#0xf050e010
+- repro: apps/emulator-lift/src/core/cp932_table.h#0xf050e010
 - severity: S2
 - tags: [emulator-lift, font, gdi, glyph]
 
@@ -18,9 +18,9 @@
 ## 已核事实（2026-11-13）
 
 - 该字符码位是 **U+E010**（读 UTF-8 视图逐码位确认，不是显示丢失）。
-- `repo:apps/emulator-lift/src/runtime/cp932_table.h` 有 `0xf050e010` ⇒ 我们的 CP932 表把字节对 **0xF050 ↔ U+E010** 双向映射。
+- `repo:apps/emulator-lift/src/core/cp932_table.h` 有 `0xf050e010` ⇒ 我们的 CP932 表把字节对 **0xF050 ↔ U+E010** 双向映射。
 - 解析 `repo:corpus/assets/fonts/Amayui-CN_cnjp.ttf` 的 cmap：**U+E010 / U+F050 都是 glyph 0**，**U+2661（♡）是 glyph 1815**。
-- shim 的字形入口 `FontEngine::glyph(cp, …)`（`repo:apps/emulator-lift/src/runtime/font.cpp`）直接 `FT_Load_Char(face, cp, …)`。
+- shim 的字形入口 `FontEngine::glyph(cp, …)`（`repo:apps/emulator-lift/src/host/font.cpp`）直接 `FT_Load_Char(face, cp, …)`。
   ★ **实测更正**：`FT_Load_Char` 在 cmap 缺该码位时**不失败** —— `FT_Get_Char_Index` 返回 0、`FT_Load_Char` 仍返回 0
   并加载 glyph 0（`.notdef`，探针读数 bitmap=7×22、advance 832/26.6）。⇒ 我们今天会把 `.notdef` 当成功缓存并画出去。
 

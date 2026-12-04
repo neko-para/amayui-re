@@ -29,7 +29,7 @@
 ## 现象与根因（读数）
 
 - 失败臂 `release` 的 `reason=keylevel`：按下→抬起只跨 **6** 个读点（含 2 个 KeyLevel 读点）—— 闸门①明明满足，但那 6 个读点全在**同一个** guest 回调里；回调体比 `3f1` / `3f2` 的电平，这一趟没看到按下。
-- 根因：`repo:apps/emulator-lift/src/runtime/pointer_core.cpp` 的 `PointerCore::releaseDue` = KeyLevel 读点个数 + 500 ms 墙钟兜底，对"读点属于哪个回调"**零约束**。
+- 根因：`repo:apps/emulator-lift/src/win32-obj/pointer_core.cpp` 的 `PointerCore::releaseDue` = KeyLevel 读点个数 + 500 ms 墙钟兜底，对"读点属于哪个回调"**零约束**。
 
 ## 修法（提交 `4f8aa5c` + `f7ec239` / 2026-11-22）
 
@@ -47,7 +47,7 @@
 
 ## 未做（两条，都还在）
 
-- 键盘 `key_down` / `key_up`（`repo:apps/emulator-lift/src/runtime/input_script.cpp`）没有回调边界。
+- 键盘 `key_down` / `key_up`（`repo:apps/emulator-lift/src/win32-obj/input_script.cpp`）没有回调边界。
 - 按下侧的 `kPressFallbackMs=250` 墙钟兜底仍可绕过结构条件（本次未动）。
 
 ## 复现（能照抄）

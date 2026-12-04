@@ -41,7 +41,7 @@
 
 ## 证据
 - 代码：`apps/emulator-lift/src/win32-shim/kernel32_mem.cpp`（`shimVirtualAlloc` / `shimVirtualFree`）、
-  `src/runtime/memory.h`（`VaRange` / `VaRangeTable`）。
+  `src/core/memory.h`（`VaRange` / `VaRangeTable`）。
 - 夹具：`tests/shims_core.cpp`（`virtual-commit-hint-needs-reserve` / `virtual-release-any-order` /
   `virtual-decommit-zero-size` / `virtual-alloc-commit-release`）。
 - 审计报告 `.tmp/m1a-audit/D-s6core.md`（D 组 2 条 high）—— 该报告的判据 2 已按上面改正。

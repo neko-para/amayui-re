@@ -5,7 +5,7 @@
 - status: done
 - parent: REQ-01M7HC1WJ9X0QCQ51Q9F01988W
 - verify: apps/emulator-lift/tests/control_snapshot.cpp#screenshot-freezes-frame
-- repro: apps/emulator-lift/src/runtime/present.cpp#dumpLastFrame
+- repro: apps/emulator-lift/src/host/present.cpp#dumpLastFrame
 - severity: S2
 - tags: [emulator-lift, control-plane, present]
 

@@ -38,7 +38,7 @@
 
 ## 已实现（2026-11-10）
 
-- 新 `repo:apps/emulator-lift/src/runtime/seh.h` / `seh.cpp`：`RaiseException` / `RtlUnwind` 的**派发状态机** —— 在 guest 栈上铺
+- 新 `repo:apps/emulator-lift/src/core/seh.h` / `seh.cpp`：`RaiseException` / `RtlUnwind` 的**派发状态机** —— 在 guest 栈上铺
   `EXCEPTION_RECORD`(0x50) / `CONTEXT`(x86) / `DISPATCHER_CONTEXT`(0x40 全 0) 并留**宿主深拷贝**，沿 `fs:[0]` 逐帧调 `handler(pExcRec,pRN,pCtx,pDC)`，
   读 EAX：0 ⇒ 推进 record、1 ⇒ 整份装载 CONTEXT、2 ⇒ continue-search + 日志；走到 `0xFFFFFFFF` ⇒ `StopReason::UnhandledException`（**响亮**，⛔ 不 no-op）。
   `RtlUnwind` 置 `ExceptionFlags|=2`、收口 `fs:[0]=TargetFrame`、`TargetIp≠0` 时按"`call` 前 + 0x10"跳走并不返回。

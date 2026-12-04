@@ -23,9 +23,9 @@ GPU 直出 + 窗口模式下，每个 Present 都做一次**整幅 GPU→guest �
 
 ## 构成（读代码）
 
-- `src/runtime/d3d9.cpp` 的 `present()`：`gpu_dirty` 时 `gpu->rasterSyncToGuest(...)`；
+- `src/win32-obj/d3d9.cpp` 的 `present()`：`gpu_dirty` 时 `gpu->rasterSyncToGuest(...)`；
   `!dirty` 的帧由 sink `directUploadGuest` 把 guest 上传到 target ⇒ 「直出 + guest 镜像」结构上**每帧恰好一次整幅搬运**。
-- `src/runtime/d3d9_gpu.cpp` 的 `rasterSyncToGuest` → `rasterFlush` + `downloadInto`：
+- `src/win32-obj/d3d9_gpu.cpp` 的 `rasterSyncToGuest` → `rasterFlush` + `downloadInto`：
   `SDL_DownloadFromGPUTexture` + **每帧一次阻塞 `SDL_WaitForGPUFences`** + **每帧新建/释放一张 3.5 MiB transfer buffer**
   + 逐行 memcpy + 逐像素清 X 字节。
 - `hash`：`HeadlessPresenter::present` 是所有档的唯一汇点，guest 像素哈希在 sink 之前**无条件**算
