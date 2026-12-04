@@ -137,9 +137,11 @@ rg -n 'decoder\(' apps/emulator-lift/src/runtime/lift_abi.cpp    # 无命中
 - mac bundle：`amayui.app`，`Contents/MacOS/amayui` + `libamayui-core.dylib`；
   `CFBundleDisplayName` 可保留 `AmayuiCN`（玩家可见名），但 `CFBundleExecutable` = `amayui`。
 - install tree：**目录名保持 `<build>/gui-stage/`**（package / preflight 的缺省值）。
+  `cmake/stage_gui.cmake` 的 `file(GLOB *.dll)` 必须**跳过旧 target 名的产物**并在 stage 落盘后
+  硬闸一次（`emulator-lift-*` / `AGE-CN*` / `libemulator-lift-aot-core.dylib` 出现就 FATAL）；
+  否则旧 `out/` 里残留的 DLL 会**静默**进发行包（改名后最危险的一类旧件）。
   若坚持改目录名，`tools/lib/package.mjs` / `tools/package.mjs` / `CMakeLists.txt` /
-  `src/CMakeLists.txt` / `cmake/stage_gui.cmake` 必须同一提交全改，并加"stage 里的
-  `amayui.exe` + `amayui-core.dll` 的 mtime 不早于本次 build"的断言（防旧件静默通过）。
+  `src/CMakeLists.txt` / `cmake/stage_gui.cmake` 必须同一提交全改。
 - 用户可见前缀：`amayui-cli:` / `amayui:`（`emulator-lift-gui:` 也改成 `amayui:`）；
   `usage()` 首行、`tests/cli_aot_flags.cpp` 的 `--help` 断言同步。
 - **GUI 壳自编一个 TU**：`app_paths.h` 的头内 inline 调 `utf8ToWide` / `wideToUtf8`，而导出它们会扩大
@@ -174,14 +176,16 @@ rg -n 'decoder\(' apps/emulator-lift/src/runtime/lift_abi.cpp    # 无命中
 | S0a | 原子五类改 inline + C2 闸（`kLiftStopAtomic` + `lift_stop`）+ 其余 `unsupportedReasonOf` 分支改生成期 `fail()` | 新 `lift-atomic-inline` **改前红→改后绿**（无 `call i1 @lift_one`；五类站点有 inline RMW + `@lift_stop(..., i32 9)` 冷块；闸的条件来自 `cpu` 两个 bool）；`lift-ops-diff` / `winmm-no-atomic` 只作回归（不是红→绿） |
 | S0b | 删 `lift_one` / `decode_cache` / `--profile` 的 `liftone:`+`decode-cache:`；删 `.ll` 头注释与 `declare` | `rg -c 'call i1 @lift_one' out/aot -g '*.ll'` = 0 且无 `declare i1 @lift_one`；`lift-decode-cache` CTest 与 mutate 条目已删；默认档 AOT e2e 指纹（`exit` / `frames` / `stop @ EA` / arena / `table misses`）不变 |
 | S1a | 只重排库 / 闭包（**保留旧 target 名与 `--config`/`--no-ui`**）：建 `core` / `host` / `win32-obj` / `win32-shim` / `aot` / `entry` / `lift-build` / `lift-interp` / `lift-session`；删 `core` / `app` / `app-config` 旧结构；`BlockCache` 出 `x86.cpp`、`op_class` 出 `exec.cpp`；音频 feeder 出产品 | configure 通过（重写后的 `lift_assert_aot_shape`）；具名 target 构建；`lift-gui-config` 纯模型；`amayui-core` 的 PDB 里无 `lift_one`/`decodeCached`/`BlockCache`/`runFeederGuest`/`machine.cpp.obj` |
-| S1b | 改名 `amayui` / `amayui-cli` / `amayui-core`；删 `--config`/`--no-ui`；RC / Info.plist / install / package / preflight **同一提交** | `llvm-readobj --coff-exports amayui-core.dll` = `runApp` + 配置 API；`gui-config-preflight` 的新形态；`pnpm tools requirements validate` |
+| S1b-1 | 改名 `amayui` / `amayui-cli` / `amayui-core`；RC / Info.plist / install / package / 用户可见前缀；**保留** `--config`/`--no-ui` | `llvm-readobj --coff-exports amayui-core.dll` = `runApp` + 配置 API；`gui-config-preflight` / `cli-aot-flags` / `bundle-manifest-exit2` / `package.test.mjs`；stage 里旧名 0 条 |
+| S1b-2 | 删 `--config` / `--no-ui`；GUI 最小参数面；preflight 改纯模型 / 新见证；需求锚点同改 | `lift-gui-config` 纯模型；`pnpm tools requirements validate`（3 条 `gui_config` 锚已改）；`amayui --help` 不含开发开关 |
 | S2 | 目录搬迁到 §3；include / CMake 路径 / 工具白名单 / 需求锚点**同一提交** | `pnpm tools requirements validate`；`node tools/mutate-check.mjs --list`；`node --test tools/test/core-shape.test.mjs`；`overrides.json` 的 `impl` 全部存在；`rg` 旧 include 归零 |
 | S3 | 文档 / README / 工具 / 需求正文收口 | `pnpm tools requirements validate`；改动面 CTest（具名，不跑全量） |
 
-**S1a 与 S1b 必须分开**：拆库（语义面）与改名（路径 / 发行面）混在一起，红了分不清是哪类。
-**S1b 的 same-commit 清单**：10 条 `$<TARGET_FILE:emulator-lift-aot>`、11 条 `add_dependencies`、
+**S1a / S1b-1 / S1b-2 必须分开**：拆库（语义面）· 改名（路径 / 发行面）· 删开发参数（preflight / 锚点）
+是三类风险，混在一起红了分不清是哪类。
+**S1b-1 的 same-commit 清单**：10 条 `$<TARGET_FILE:emulator-lift-aot>`、11 条 `add_dependencies`、
 4 条 gen 命令、`tests/gui_config.cpp:83-91`、`tests/bundle_manifest_cli.cpp:157`、`CMakeLists.txt:2839-2845`
-的告警正则（`^(lift|emulator-lift|amayui)-`）。
+的告警正则（`^(lift|emulator-lift|amayui)(-|$)`，⛔ 不能只写 `amayui-`，裸 `amayui` 会漏）。
 
 ## 9. 怎么查（口径，不写数字）
 
