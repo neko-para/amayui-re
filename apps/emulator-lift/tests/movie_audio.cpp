@@ -13,7 +13,7 @@
 #include <vector>
 
 #include "check.h"
-#include "runtime/dshow/audio_render.h"
+#include "win32-obj/dshow/audio_render.h"
 
 namespace {
 

@@ -74,12 +74,12 @@
 #include <thread>
 #include <vector>
 
-#include "runtime/audio.h"
-#include "runtime/critical_sections.h"
-#include "runtime/guest_atomic.h"  // C2 原子硬闸（P3 · C-3；3 个 SList 的 Interlocked*）
-#include "runtime/guest_token.h"
-#include "runtime/sync_guest.h"
-#include "runtime/x86.h"
+#include "host/audio.h"
+#include "core/critical_sections.h"
+#include "core/guest_atomic.h"  // C2 原子硬闸（P3 · C-3；3 个 SList 的 Interlocked*）
+#include "core/guest_token.h"
+#include "host/sync_guest.h"
+#include "core/x86.h"
 #include "win32-shim/register.h"
 
 namespace lift {

@@ -32,18 +32,18 @@
 
 #include "gen/lift_gen_emit.h"
 #include "check.h"
-#include "runtime/image.h"
-#include "runtime/guest_token.h"  // M2′ 的令牌不变量（`shim.invoke` 检查点）
-#include "runtime/insn.h"
-#include "runtime/control_input.h"    // M4：控制层在快路径上仍要走读点
-#include "runtime/host_window.h"      // M4：消息队列 / 读点观察者
-#include "runtime/lift_abi.h"
+#include "core/image.h"
+#include "core/guest_token.h"  // M2′ 的令牌不变量（`shim.invoke` 检查点）
+#include "core/insn.h"
+#include "win32-obj/control_input.h"    // M4：控制层在快路径上仍要走读点
+#include "win32-obj/host_window.h"      // M4：消息队列 / 读点观察者
+#include "aot/lift_abi.h"
 #include "interp/machine.h"
-#include "runtime/read_point.h"       // M4：插件观察者的令牌用例
-#include "runtime/shim_clock_fast.h"  // M2′：trampoline shim 分支的判据 + 执行叶子
-#include "runtime/shim_peek_fast.h"   // M4：PeekMessageA 直呼快路径（判据 + 执行叶子）
+#include "core/read_point.h"       // M4：插件观察者的令牌用例
+#include "aot/shim_clock_fast.h"  // M2′：trampoline shim 分支的判据 + 执行叶子
+#include "aot/shim_peek_fast.h"   // M4：PeekMessageA 直呼快路径（判据 + 执行叶子）
 #include "core/shims.h"
-#include "runtime/x86.h"
+#include "core/x86.h"
 #include "win32-shim/register.h"
 
 namespace {

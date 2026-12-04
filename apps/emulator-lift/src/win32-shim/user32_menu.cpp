@@ -30,14 +30,14 @@
 #include <cstdint>
 #include <string>
 
-#include "runtime/audio.h"
-#include "runtime/cp932.h"
-#include "runtime/host_services.h"
-#include "runtime/host_thread_gate.h"
-#include "runtime/host_window.h"
-#include "runtime/message_box.h"
-#include "runtime/present.h"
-#include "runtime/x86.h"
+#include "host/audio.h"
+#include "core/cp932.h"
+#include "core/host_services.h"
+#include "win32-obj/host_thread_gate.h"
+#include "win32-obj/host_window.h"
+#include "host/message_box.h"
+#include "host/present.h"
+#include "core/x86.h"
 #include "win32-shim/register.h"
 
 namespace lift {

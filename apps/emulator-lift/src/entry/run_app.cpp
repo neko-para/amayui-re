@@ -30,23 +30,23 @@
 #include "plugin/plugin_host.h"      // C2a：QJS 插件（--plugin，可重复；一个 context + N 个自注册 module）
 #include "plugin/plugin_index.h"     // 随包清单 / 用户脚本目录 / plugins.disabled 的纯决策（GUI 自动装载）
 #include "plugin/plugin_search.h"    // S1：`--plugin <id|path>` 的**纯**解析器（id 只查两个白名单根）
-#include "runtime/bundle_manifest.h"  // 发行 bundle 清单（`<bundle>/manifest.json`）缺件硬错
-#include "runtime/capability.h"      // ★ 能力面（`caps=` 的**唯一真源**：与 hello 同一张表）
-#include "runtime/control.h"          // 控制层端点（`--control-root`；PIMPL，⛔ 不含 beast / nlohmann）
-#include "runtime/experience_lock.h"  // `--user-run`：机器级体验锁（header-only；⛔ 不加 CMake 源文件）
-#include "runtime/guest_exit.h"       // guest 退出码 → 宿主退出码（与解释器臂**同一份**映射；纯头）
-#include "runtime/font.h"             // `--baseline-lift` / `--baseline-lift-by-size`（任何 FontEngine 之前）
-#include "runtime/host_cursor.h"      // `--cursor-warp` 的平台闸门（与解释器臂同一条判据）
-#include "runtime/host_encoding.h"
-#include "runtime/control_input.h"     // 控制层 `click` / `move` 的立即队列（guest 读点上施加）
-#include "runtime/log.h"              // `--log-level`（缺省 warn；AOT 臂过去没有这个开关）
-#include "runtime/lift_instrument.h"  // `LIFT_INSTRUMENT=OFF` 档的 `--profile` 响亮拒绝 / 读数口径
-#include "runtime/lift_intrinsics.h"  // `--no-intrinsics` + `kMemcpyFastMaxBytes`（启动 readout）
-#include "runtime/memory.h"           // guest fault 的文本钩子（LIFT_FAULT_DUMP 等）
-#include "runtime/present_flags.h"    // `--cursor-warp` / `--sound` 的**唯一**一份判据 + 文案
-#include "runtime/present_sdl.h"
-#include "runtime/vfs.h"  // openHostFileUtf8（Windows 的 UTF-8 路径）
-#include "runtime/window_scale.h"  // `--scale <auto|数值>` 的**唯一**一份口径（尺寸 / DPI / readout 文案）
+#include "host/bundle_manifest.h"  // 发行 bundle 清单（`<bundle>/manifest.json`）缺件硬错
+#include "win32-obj/capability.h"      // ★ 能力面（`caps=` 的**唯一真源**：与 hello 同一张表）
+#include "win32-obj/control.h"          // 控制层端点（`--control-root`；PIMPL，⛔ 不含 beast / nlohmann）
+#include "entry/experience_lock.h"  // `--user-run`：机器级体验锁（header-only；⛔ 不加 CMake 源文件）
+#include "core/guest_exit.h"       // guest 退出码 → 宿主退出码（与解释器臂**同一份**映射；纯头）
+#include "host/font.h"             // `--baseline-lift` / `--baseline-lift-by-size`（任何 FontEngine 之前）
+#include "host/host_cursor.h"      // `--cursor-warp` 的平台闸门（与解释器臂同一条判据）
+#include "core/host_encoding.h"
+#include "win32-obj/control_input.h"     // 控制层 `click` / `move` 的立即队列（guest 读点上施加）
+#include "core/log.h"              // `--log-level`（缺省 warn；AOT 臂过去没有这个开关）
+#include "core/lift_instrument.h"  // `LIFT_INSTRUMENT=OFF` 档的 `--profile` 响亮拒绝 / 读数口径
+#include "aot/lift_intrinsics.h"  // `--no-intrinsics` + `kMemcpyFastMaxBytes`（启动 readout）
+#include "core/memory.h"           // guest fault 的文本钩子（LIFT_FAULT_DUMP 等）
+#include "entry/present_flags.h"    // `--cursor-warp` / `--sound` 的**唯一**一份判据 + 文案
+#include "win32-obj/present_sdl.h"
+#include "core/vfs.h"  // openHostFileUtf8（Windows 的 UTF-8 路径）
+#include "host/window_scale.h"  // `--scale <auto|数值>` 的**唯一**一份口径（尺寸 / DPI / readout 文案）
 
 namespace {
 // ★ 路径纯函数只有一份（`aot/app_paths.h`）：本文件与 GUI / 配置载入共用同一套口径。

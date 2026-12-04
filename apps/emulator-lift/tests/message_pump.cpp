@@ -33,10 +33,10 @@
 
 #include "check.h"
 #include "fixture.h"
-#include "runtime/host_stop.h"
-#include "runtime/host_window.h"
+#include "win32-obj/host_stop.h"
+#include "win32-obj/host_window.h"
 #include "interp/machine.h"
-#include "runtime/present.h"
+#include "host/present.h"
 #include "win32-shim/register.h"
 
 namespace {

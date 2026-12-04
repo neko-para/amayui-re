@@ -16,7 +16,7 @@
 #include <vector>
 
 #include "check.h"
-#include "runtime/font.h"
+#include "host/font.h"
 
 namespace {
 

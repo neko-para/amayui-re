@@ -27,10 +27,10 @@
 #include <string>
 
 #include "check.h"
-#include "runtime/ddraw_surface.h"
-#include "runtime/host_services.h"
+#include "win32-obj/ddraw_surface.h"
+#include "core/host_services.h"
 #include "interp/machine.h"
-#include "runtime/x86.h"
+#include "core/x86.h"
 
 namespace {
 

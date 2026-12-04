@@ -9,7 +9,7 @@
 #include <vector>
 
 #include "check.h"
-#include "runtime/guest_call.h"
+#include "core/guest_call.h"
 #include "interp/machine.h"
 
 namespace {

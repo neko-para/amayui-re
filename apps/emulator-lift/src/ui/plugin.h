@@ -31,15 +31,15 @@
 #include <string>
 #include <vector>
 
-#include "runtime/appdata.h"         // AppDataStat（ctx.appdata.stat 的结果对象；语言无关）
-#include "runtime/budget.h"          // Budget（每次 Run 回调的 CPU + op 上限；只有一个真源）
-#include "runtime/config.h"          // ConfigValue / ConfigReceipt（ctx.config 的值与回执；语言无关）
-#include "runtime/instr_hook.h"      // InstrHookStatus / InstrPatchKind（Tick/at 的语言无关值）
-#include "runtime/input_device.h"    // MouseButton
-#include "runtime/input_point.h"     // InputPoint
-#include "runtime/intent.h"          // Receipt（Input 的回执；与 Edit 共用同一份形状）
-#include "runtime/patch_view.h"      // PatchLookup / PatchGroup（ctx.patch 的语言无关值；无 nlohmann / 无 JS）
-#include "runtime/script_globals.h"  // GlobalKind / GlobalValue（EngineRead / EditSink 的词汇）
+#include "ui/appdata.h"         // AppDataStat（ctx.appdata.stat 的结果对象；语言无关）
+#include "host/budget.h"          // Budget（每次 Run 回调的 CPU + op 上限；只有一个真源）
+#include "ui/config.h"          // ConfigValue / ConfigReceipt（ctx.config 的值与回执；语言无关）
+#include "host/instr_hook.h"      // InstrHookStatus / InstrPatchKind（Tick/at 的语言无关值）
+#include "win32-obj/input_device.h"    // MouseButton
+#include "core/input_point.h"     // InputPoint
+#include "ui/intent.h"          // Receipt（Input 的回执；与 Edit 共用同一份形状）
+#include "ui/patch_view.h"      // PatchLookup / PatchGroup（ctx.patch 的语言无关值；无 nlohmann / 无 JS）
+#include "ui/script_globals.h"  // GlobalKind / GlobalValue（EngineRead / EditSink 的词汇）
 #include "ui/script.h"               // UiScript / UiFrameReadings（render 的**唯一**出口）
 
 namespace lift {

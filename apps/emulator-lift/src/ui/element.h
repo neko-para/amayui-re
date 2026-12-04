@@ -14,7 +14,7 @@
 #include <utility>
 #include <vector>
 
-#include "runtime/font_face.h"  // FontFace（host / std 两个主 face；零依赖的极小头）
+#include "host/font_face.h"  // FontFace（host / std 两个主 face；零依赖的极小头）
 
 namespace lift::ui {
 

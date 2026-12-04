@@ -55,7 +55,7 @@
 
 #include "gen/lift_gen_emit.h"
 #include "check.h"
-#include "runtime/insn.h"
+#include "core/insn.h"
 
 namespace {
 

@@ -12,12 +12,12 @@
 #include <cstdlib>
 #include <cstring>
 
-#include "runtime/exec.h"
-#include "runtime/guest_token.h"
-#include "runtime/image.h"
-#include "runtime/memory.h"
-#include "runtime/sha256.h"
-#include "runtime/x86.h"
+#include "core/exec.h"
+#include "core/guest_token.h"
+#include "core/image.h"
+#include "core/memory.h"
+#include "core/sha256.h"
+#include "core/x86.h"
 
 namespace lift {
 

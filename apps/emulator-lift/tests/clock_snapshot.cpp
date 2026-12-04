@@ -21,7 +21,7 @@
 #include <cstdio>
 
 #include "check.h"
-#include "runtime/clock.h"
+#include "core/clock.h"
 
 namespace {
 

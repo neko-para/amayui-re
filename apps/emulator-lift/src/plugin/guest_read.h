@@ -11,8 +11,8 @@
 // ★ **无暂停**（合同 §4.4 507–509）：本类不认识 `RunnerControl` / `state_seq` / 序列化。
 #pragma once
 
-#include "runtime/engine_read.h"
-#include "runtime/instr_hook.h"  // InstrLocalView / InstrLocalKind（Tick.local 的读数形状）
+#include "ui/engine_read.h"
+#include "host/instr_hook.h"  // InstrLocalView / InstrLocalKind（Tick.local 的读数形状）
 
 namespace lift {
 

@@ -13,7 +13,7 @@
 #include <vector>
 
 #include "check.h"
-#include "runtime/host_window.h"
+#include "win32-obj/host_window.h"
 #include "interp/machine.h"
 #include "win32-shim/register.h"
 

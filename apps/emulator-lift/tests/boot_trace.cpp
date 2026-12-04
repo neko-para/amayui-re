@@ -27,10 +27,10 @@
 #endif
 
 #include "check.h"
-#include "corpus/lst_index.h"
+#include "core/lst_index.h"
 #include "interp/machine.h"
-#include "runtime/sha256.h"
-#include "runtime/vfs.h"
+#include "core/sha256.h"
+#include "core/vfs.h"
 
 namespace {
 

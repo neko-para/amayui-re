@@ -4,7 +4,7 @@
  *
  * ## 它解决什么
  * 用户正常体验时的 host fault 是**随机**的，给不出复现步骤（`REQ-01M7SAHRTGZ760B35CQXASXT0R`）。
- * `--user-run` 会在 host fault 时把 SIGSEGV / SIGBUS 交回系统（`runtime/memory.h`），于是 macOS 写：
+ * `--user-run` 会在 host fault 时把 SIGSEGV / SIGBUS 交回系统（`core/memory.h`），于是 macOS 写：
  *
  *     ~/Library/Logs/DiagnosticReports/amayui-cli-YYYY-MM-DD-HHMMSS.ips
  *

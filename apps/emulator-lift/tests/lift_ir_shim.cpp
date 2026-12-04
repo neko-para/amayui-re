@@ -68,10 +68,10 @@
 
 #include "check.h"
 #include "fixture.h"
-#include "runtime/image.h"
-#include "runtime/lift_abi.h"
+#include "core/image.h"
+#include "aot/lift_abi.h"
 #include "interp/machine.h"
-#include "runtime/x86.h"
+#include "core/x86.h"
 #include "win32-shim/register.h"
 
 // `.ll` 导出的两个入口（缺 clang 时由替身 TU / 本文件的替身定义提供 ⇒ 链接永不断）

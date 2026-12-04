@@ -76,9 +76,9 @@
 #endif
 
 #include "check.h"
-#include "runtime/com.h"
-#include "runtime/d3d9.h"
-#include "runtime/d3dx9_mesh.h"
+#include "core/com.h"
+#include "win32-obj/d3d9.h"
+#include "win32-obj/d3dx9_mesh.h"
 #include "interp/machine.h"
 #include "win32-shim/register.h"
 

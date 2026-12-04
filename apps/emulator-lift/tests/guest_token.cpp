@@ -34,12 +34,12 @@
 #include <thread>
 
 #include "check.h"
-#include "runtime/guest_token.h"
-#include "runtime/heap.h"
-#include "runtime/memory.h"
+#include "core/guest_token.h"
+#include "core/heap.h"
+#include "core/memory.h"
 #include "core/shims.h"
-#include "runtime/surface.h"
-#include "runtime/x86.h"
+#include "core/surface.h"
+#include "core/x86.h"
 
 namespace {
 // shim 边界用例的实现：真的碰 GuestHeap（alloc + free）。

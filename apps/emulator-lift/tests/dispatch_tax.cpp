@@ -93,7 +93,7 @@
 #endif
 
 #include "check.h"
-#include "runtime/guest_token.h"
+#include "core/guest_token.h"
 #include "interp/machine.h"
 #include "stress_skip_report.h"
 

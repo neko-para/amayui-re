@@ -7,10 +7,10 @@
 #include <cstdio>
 #include <cstring>
 
-#include "runtime/exec.h"
-#include "runtime/guest_atomic.h"  // C2 原子硬闸（P3 · C-3；谓词 + 闸的唯一一份）
-#include "runtime/log.h"
-#include "runtime/x86.h"
+#include "core/exec.h"
+#include "core/guest_atomic.h"  // C2 原子硬闸（P3 · C-3；谓词 + 闸的唯一一份）
+#include "core/log.h"
+#include "core/x86.h"
 
 namespace lift {
 namespace {

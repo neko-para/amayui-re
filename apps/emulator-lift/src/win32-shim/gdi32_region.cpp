@@ -17,8 +17,8 @@
 #include <string>
 #include <vector>
 
-#include "runtime/region.h"
-#include "runtime/x86.h"
+#include "core/region.h"
+#include "core/x86.h"
 #include "win32-shim/register.h"
 
 namespace lift {

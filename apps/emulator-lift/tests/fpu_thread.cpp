@@ -35,7 +35,7 @@
 #include <thread>
 
 #include "check.h"
-#include "runtime/fpu_bridge.h"
+#include "aot/fpu_bridge.h"
 
 namespace {
 

@@ -27,8 +27,8 @@
 
 #include "check.h"
 #include "fixture.h"
-#include "runtime/cp932.h"
-#include "runtime/lift_abi.h"  // `::lift_shim` = AOT 臂唯一的 shim 入口（②' 用同一条）
+#include "core/cp932.h"
+#include "aot/lift_abi.h"  // `::lift_shim` = AOT 臂唯一的 shim 入口（②' 用同一条）
 #include "interp/machine.h"
 #include "win32-shim/register.h"
 

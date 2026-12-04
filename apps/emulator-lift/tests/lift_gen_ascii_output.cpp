@@ -27,7 +27,7 @@
 #include <vector>
 
 #include "check.h"
-#include "runtime/host_encoding.h"
+#include "core/host_encoding.h"
 
 #if defined(_WIN32)
 #ifndef NOMINMAX

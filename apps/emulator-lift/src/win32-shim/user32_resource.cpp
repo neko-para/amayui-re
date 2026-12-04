@@ -25,9 +25,9 @@
 #include <utility>
 #include <vector>
 
-#include "runtime/image.h"
-#include "runtime/pe_resource.h"
-#include "runtime/x86.h"
+#include "core/image.h"
+#include "core/pe_resource.h"
+#include "core/x86.h"
 #include "win32-shim/register.h"
 
 namespace lift {

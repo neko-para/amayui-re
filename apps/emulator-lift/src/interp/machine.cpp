@@ -16,15 +16,15 @@
 #include <utility>
 #include <vector>
 
-#include "runtime/d3d9_pipeline.h"
-#include "runtime/exec.h"
-#include "runtime/guest_token.h"
-#include "runtime/log.h"
-#include "runtime/message_box.h"
-#include "runtime/present.h"
-#include "runtime/sha256.h"
-#include "runtime/token_phase0_report.h"  // Phase-0 四行的唯一实现（AOT 臂也调它）
-#include "runtime/watch.h"
+#include "win32-obj/d3d9_pipeline.h"
+#include "core/exec.h"
+#include "core/guest_token.h"
+#include "core/log.h"
+#include "host/message_box.h"
+#include "host/present.h"
+#include "core/sha256.h"
+#include "host/token_phase0_report.h"  // Phase-0 四行的唯一实现（AOT 臂也调它）
+#include "core/watch.h"
 #include "session/audio_interp_feeder.h"
 #include "win32-shim/register.h"
 

@@ -109,10 +109,10 @@
 #endif
 #endif
 
-#include "runtime/cp932.h"
-#include "runtime/input.h"
-#include "runtime/vfs.h"   // HostDirEntry / kAttr* / Vfs 的完整定义（x86.h 只前置声明 Vfs）
-#include "runtime/x86.h"
+#include "core/cp932.h"
+#include "win32-obj/input.h"
+#include "core/vfs.h"   // HostDirEntry / kAttr* / Vfs 的完整定义（x86.h 只前置声明 Vfs）
+#include "core/x86.h"
 #include "win32-shim/kernel32_file.h"
 #include "win32-shim/register.h"
 

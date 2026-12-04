@@ -42,11 +42,11 @@
 
 #include "check.h"
 #include "fixture.h"
-#include "runtime/host_thread_gate.h"
-#include "runtime/host_window.h"
+#include "win32-obj/host_thread_gate.h"
+#include "win32-obj/host_window.h"
 #include "interp/machine.h"
-#include "runtime/message_box.h"
-#include "runtime/present.h"
+#include "host/message_box.h"
+#include "host/present.h"
 #include "win32-shim/register.h"
 
 namespace {

@@ -14,7 +14,7 @@
 #include <cstdint>
 
 #include "check.h"
-#include "runtime/math.h"
+#include "win32-obj/math.h"
 
 namespace {
 

@@ -3,9 +3,9 @@
 
 #include <cstdint>
 
-#include "runtime/memory.h"       // `Tick.local` 的按需读（committed / rd32）
-#include "runtime/script_globals.h"
-#include "runtime/value_codec.h"  // 语义值 = DEC(raw, key)
+#include "core/memory.h"       // `Tick.local` 的按需读（committed / rd32）
+#include "ui/script_globals.h"
+#include "host/value_codec.h"  // 语义值 = DEC(raw, key)
 
 namespace lift::plugin {
 

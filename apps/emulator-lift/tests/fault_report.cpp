@@ -25,11 +25,11 @@
 
 #include "check.h"
 #include "cmdline.h"
-#include "runtime/fault_state.h"  // AOT fault 现场（eip / 块 EA / 8 GPR + eflags / 32 字栈）
-#include "runtime/lift_abi.h"     // LiftRegs
-#include "runtime/memory.h"
+#include "core/fault_state.h"  // AOT fault 现场（eip / 块 EA / 8 GPR + eflags / 32 字栈）
+#include "aot/lift_abi.h"     // LiftRegs
+#include "core/memory.h"
 #include "core/shims.h"       // ShimRegistry::invoke（`LIFT_WATCH` 的 shim 名接线）
-#include "runtime/x86.h"         // X86（fault 现场的 cpu）
+#include "core/x86.h"         // X86（fault 现场的 cpu）
 
 #if defined(_WIN32)
 #include <cwchar>  // std::swprintf（check.h 已经带 <windows.h>：NOMINMAX / WIN32_LEAN_AND_MEAN）

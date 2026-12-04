@@ -16,7 +16,7 @@
 #include <string>
 #include <vector>
 
-#include "runtime/image.h"
+#include "core/image.h"
 
 namespace lift {
 namespace aot {

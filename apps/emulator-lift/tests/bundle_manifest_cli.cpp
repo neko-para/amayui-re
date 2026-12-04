@@ -25,7 +25,7 @@
 #include <vector>
 
 #include "check.h"
-#include "runtime/sha256.h"
+#include "core/sha256.h"
 #include "support/subprocess.h"
 #include "subprocess_skip.h"
 

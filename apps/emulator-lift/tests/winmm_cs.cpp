@@ -31,8 +31,8 @@
 #include "check.h"
 #include "fixture.h"
 #include "interp/machine.h"
-#include "runtime/sync_guest.h"
-#include "runtime/winmm_context.h"
+#include "host/sync_guest.h"
+#include "win32-obj/winmm_context.h"
 #include "win32-shim/register.h"
 
 namespace {

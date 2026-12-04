@@ -56,7 +56,7 @@
 // ★ 计数（D2）：`lift_tick(cpu, n)` 在**块边界**发一次静态条数、在**任何宿主调用之前**把挂账的
 //   先 flush 掉 ⇒ 观测点看到的 `insns` 精确；`rep` 按 1 条算（与解释器同一口径）。
 #include "gen/lift_gen_emit.h"
-#include "gen/aot_hook_ea.h"  // 脚本 VM 的 3 个派发点（注入 `@lift_instr_hook` 的唯一判据）
+#include "core/aot_hook_ea.h"  // 脚本 VM 的 3 个派发点（注入 `@lift_instr_hook` 的唯一判据）
 #include "gen/lift_iat.h"     // `absoluteSlotEa`（"纯绝对地址"的唯一判据；B2′ 与 IatModel 共用）
 
 #include <algorithm>
@@ -70,9 +70,9 @@
 #include <vector>
 
 #include "core/op_class.h"  // opIsControl / opIsX87（与解释器同一份判据）
-#include "runtime/guest_atomic.h"  // C2 原子闸的**唯一判据**（`guestAtomicKindOf` / `guestAtomicGate`）
-#include "runtime/lift_abi.h"  // kLiftHalt（停机哨兵）/ kLiftStopAtomic（原子闸的停机 kind）
-#include "runtime/x87_layout.h"  // ★ 检查点 2：x87 状态在 %cpu 里的**生成代码契约**（唯一一份常量）
+#include "core/guest_atomic.h"  // C2 原子闸的**唯一判据**（`guestAtomicKindOf` / `guestAtomicGate`）
+#include "aot/lift_abi.h"  // kLiftHalt（停机哨兵）/ kLiftStopAtomic（原子闸的停机 kind）
+#include "core/x87_layout.h"  // ★ 检查点 2：x87 状态在 %cpu 里的**生成代码契约**（唯一一份常量）
 
 namespace lift {
 namespace aot {

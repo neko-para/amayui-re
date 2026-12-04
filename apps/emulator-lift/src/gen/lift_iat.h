@@ -28,7 +28,7 @@
 #include <cstdint>
 #include <map>
 
-#include "runtime/insn.h"
+#include "core/insn.h"
 #include "core/shims.h"
 
 namespace lift {

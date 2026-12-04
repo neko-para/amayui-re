@@ -29,8 +29,8 @@
 #include "check.h"
 #include "fixture.h"
 #include "interp/machine.h"
-#include "runtime/seh.h"
-#include "runtime/winmm_context.h"
+#include "core/seh.h"
+#include "win32-obj/winmm_context.h"
 #include "win32-shim/register.h"
 
 namespace {

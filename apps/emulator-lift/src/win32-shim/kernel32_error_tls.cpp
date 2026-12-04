@@ -36,8 +36,8 @@
 #include <cstdint>
 #include <string>
 
-#include "runtime/guest_atomic.h"  // C2 原子硬闸（P3 · C-3）
-#include "runtime/x86.h"
+#include "core/guest_atomic.h"  // C2 原子硬闸（P3 · C-3）
+#include "core/x86.h"
 #include "win32-shim/register.h"
 
 namespace lift {

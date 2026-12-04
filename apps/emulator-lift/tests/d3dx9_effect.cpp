@@ -74,18 +74,18 @@
 
 #include "check.h"
 #include "fixture.h"
-#include "runtime/d3d9.h"
-#include "runtime/d3d9_effect_gpu.h"
-#include "runtime/d3d9_pipeline.h"
-#include "runtime/gpu_raster.h"
-#include "runtime/math.h"  // `perspectiveFovLH`（用例里要"真的透视矩阵"，⛔ 不手抄 16 个数）
-#include "runtime/present_sdl.h"
-#include "runtime/d3dx9_sprite.h"  // HRESULT 常量（kOk / kInvalidCall / kNoInterface / kFail）
-#include "runtime/exec.h"
-#include "runtime/image.h"
+#include "win32-obj/d3d9.h"
+#include "win32-obj/d3d9_effect_gpu.h"
+#include "win32-obj/d3d9_pipeline.h"
+#include "host/gpu_raster.h"
+#include "win32-obj/math.h"  // `perspectiveFovLH`（用例里要"真的透视矩阵"，⛔ 不手抄 16 个数）
+#include "win32-obj/present_sdl.h"
+#include "win32-obj/d3dx9_sprite.h"  // HRESULT 常量（kOk / kInvalidCall / kNoInterface / kFail）
+#include "core/exec.h"
+#include "core/image.h"
 #include "interp/machine.h"
-#include "runtime/pe_resource.h"
-#include "runtime/sha256.h"
+#include "core/pe_resource.h"
+#include "core/sha256.h"
 #include "win32-shim/d3dx9_effect.h"
 #include "win32-shim/register.h"
 

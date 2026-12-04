@@ -11,18 +11,18 @@
 #include <string>
 #include <vector>
 
-#include "runtime/clock.h"  // GetAsyncKeyState 的采样计数要 guest 时钟（noteInputSample）
-#include "runtime/cp932.h"
-#include "runtime/guest_call.h"
-#include "runtime/host_services.h"
-#include "runtime/host_stop.h"
-#include "runtime/host_thread_gate.h"
-#include "runtime/host_window.h"
-#include "runtime/input.h"
-#include "runtime/message_box.h"
-#include "runtime/present.h"
-#include "runtime/region.h"
-#include "runtime/x86.h"
+#include "core/clock.h"  // GetAsyncKeyState 的采样计数要 guest 时钟（noteInputSample）
+#include "core/cp932.h"
+#include "core/guest_call.h"
+#include "core/host_services.h"
+#include "win32-obj/host_stop.h"
+#include "win32-obj/host_thread_gate.h"
+#include "win32-obj/host_window.h"
+#include "win32-obj/input.h"
+#include "host/message_box.h"
+#include "host/present.h"
+#include "core/region.h"
+#include "core/x86.h"
 #include "win32-shim/register.h"
 
 namespace lift {

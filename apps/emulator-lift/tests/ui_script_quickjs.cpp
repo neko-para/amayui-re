@@ -50,8 +50,8 @@
 #include <vector>
 
 #include "check.h"
-#include "runtime/config.h"
-#include "runtime/font.h"
+#include "ui/config.h"
+#include "host/font.h"
 #include "ui/canvas.h"
 #include "ui/element.h"
 #include "ui/hit.h"

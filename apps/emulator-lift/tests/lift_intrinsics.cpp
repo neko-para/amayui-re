@@ -23,12 +23,12 @@
 #include <vector>
 
 #include "check.h"
-#include "runtime/image.h"
-#include "runtime/lift_abi.h"
-#include "runtime/lift_intrinsics.h"
+#include "core/image.h"
+#include "aot/lift_abi.h"
+#include "aot/lift_intrinsics.h"
 #include "interp/machine.h"
-#include "runtime/memory.h"
-#include "runtime/x86.h"
+#include "core/memory.h"
+#include "core/x86.h"
 
 #if defined(LIFT_INTRINSICS_GEN)
 // 生成物的**派发表**（`lift-gen --table`）：`EA → lift_cc_<root>`。本夹具自己实现一个最小

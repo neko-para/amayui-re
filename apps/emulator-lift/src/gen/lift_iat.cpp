@@ -8,7 +8,7 @@
 #include <string>
 #include <string_view>
 
-#include "runtime/image.h"
+#include "core/image.h"
 
 namespace lift {
 namespace aot {

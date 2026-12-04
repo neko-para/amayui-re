@@ -24,7 +24,7 @@
 #include <vector>
 
 #include "check.h"
-#include "runtime/video/movie_decoder.h"
+#include "host/video/movie_decoder.h"
 
 namespace {
 

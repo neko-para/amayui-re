@@ -23,8 +23,8 @@
 #include "check.h"
 #include "plugin/plugin_host.h"
 #include "plugin/plugin_index.h"
-#include "runtime/host_encoding.h"
-#include "runtime/sha256.h"
+#include "core/host_encoding.h"
+#include "core/sha256.h"
 
 namespace {
 

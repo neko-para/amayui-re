@@ -12,7 +12,7 @@
 #   这两份源码（见顶层 CMakeLists 的说明），因为它要的宏值与 configure 值不同。
 # =====================================================================================
 # `LIFT_CORE_SOURCES` 是 `src/` 下的相对路径；在子目录里 `add_library` 会相对**本目录**
-# 解析 ⇒ 先转成绝对路径（否则找不到 `runtime/memory.cpp`）。
+# 解析 ⇒ 先转成绝对路径（否则找不到 `core/memory.cpp`）。
 set(_LIFT_BUILD_CORE_SOURCES "")
 foreach(_s IN LISTS LIFT_CORE_SOURCES)
     list(APPEND _LIFT_BUILD_CORE_SOURCES "${PROJECT_SOURCE_DIR}/src/${_s}")

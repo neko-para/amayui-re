@@ -29,7 +29,7 @@
 #include <zlib.h>
 
 #include "check.h"
-#include "runtime/d3dx9_x.h"
+#include "win32-obj/d3dx9_x.h"
 
 namespace {
 

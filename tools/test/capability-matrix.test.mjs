@@ -5,7 +5,7 @@
  * ## 红了意味着什么
  * `docs/03-emulator/plugin-runtime.md` §4.9 的合同是"control 的 9 项不变"：
  * `pause / resume / sample / screenshot / move / click / global-get / global-set / quit`，
- * 顺序 = `hello.capabilities` 的数组顺序 = `ControlOp` 的值序。真源 = `src/runtime/capability.h`。
+ * 顺序 = `hello.capabilities` 的数组顺序 = `ControlOp` 的值序。真源 = `src/win32-obj/capability.h`。
  *
  * 本轮（C0）之前三处**各有一份**：
  *   - `hello.capabilities`（`control_ws.cpp` 的 `helloJson`）—— 9 项，有 CTest 守着；
@@ -22,7 +22,7 @@
  *    （⛔ 不再有 `json::array({"pause", …})` 那种字面量清单，⛔ 不再有手写 `case ControlOp::`）；
  *    两个枚举的值序有 `static_assert` 绑着。
  * C. `caps=` 用**同一张表**的 CSV：`controlCapabilitiesCsv()` 生成、printf 用 `%s`。
- * D. `control.h:13-21` 的注释**指向** `runtime/capability.h`（⛔ 不再手抄清单）。
+ * D. `control.h:13-21` 的注释**指向** `win32-obj/capability.h`（⛔ 不再手抄清单）。
  * E. `Wait` 不是服务端 op：`ControlOp` 里没有它，它只在 `tools/lib/emu-ctl.mjs` 的客户端糖里。
  *
  * ## 为什么不断言 `--help`
@@ -42,10 +42,10 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
-const HEADER = 'apps/emulator-lift/src/runtime/capability.h';
-const WS = 'apps/emulator-lift/src/runtime/control_ws.cpp';
+const HEADER = 'apps/emulator-lift/src/win32-obj/capability.h';
+const WS = 'apps/emulator-lift/src/win32-obj/control_ws.cpp';
 const AOT_APP = 'apps/emulator-lift/src/entry/run_app.cpp';
-const CONTROL_H = 'apps/emulator-lift/src/runtime/control.h';
+const CONTROL_H = 'apps/emulator-lift/src/win32-obj/control.h';
 const EMU_CTL = 'tools/lib/emu-ctl.mjs';
 
 /** 合同（`plugin-runtime.md` §4.9）：**顺序即合同**，与 `ControlOp` 值序逐项对齐。 */
@@ -172,7 +172,7 @@ test('B) hello.capabilities 从表生成（⛔ 不再有字面量清单）', () 
   assert.match(
     hello,
     /for\s*\([^)]*:\s*plugin::kControlCapabilities\s*\)/,
-    '`hello.capabilities` 必须遍历 `runtime/capability.h` 的 `kControlCapabilities` 生成（C0 的同源要求）',
+    '`hello.capabilities` 必须遍历 `win32-obj/capability.h` 的 `kControlCapabilities` 生成（C0 的同源要求）',
   );
   assert.match(hello, /push_back\s*\(\s*row\.name\s*\)/, '`hello.capabilities` 的每一项必须取表中的 `row.name`');
   assert.doesNotMatch(
@@ -204,7 +204,7 @@ test('B3) 两个枚举的值序有 static_assert 绑着（leaf 头的唯一机�
     `${WS}: 找不到把 \`ControlOp::Quit\` 与 \`ControlCapability::Quit\` 绑在一起的 \`static_assert\` ⇒ ` +
       '两个枚举可以各自漂而没有任何编译期症状（`capability.h` 是 leaf 头，看不见 `ControlOp`）',
   );
-  assert.match(ws, /#include\s+"runtime\/capability\.h"/, `${WS}: 必须 include 能力表（否则上面的断言对象不存在）`);
+  assert.match(ws, /#include\s+"win32-obj\/capability\.h"/, `${WS}: 必须 include 能力表（否则上面的断言对象不存在）`);
 });
 
 /* ───────────────────────── C. caps= 与 hello 同源 ───────────────────────── */
@@ -217,7 +217,7 @@ test('C) `caps=` 走同一张表的 CSV（8 项漂成 6 项那次就是这么来
   assert.match(csv, /row\.name/, 'CSV 的每一项必须取表里的 `name`（顺序因此由表决定）');
 
   const app = src(AOT_APP);
-  assert.match(app, /#include\s+"runtime\/capability\.h"/, `${AOT_APP}（runApp）: 必须 include 能力表`);
+  assert.match(app, /#include\s+"win32-obj\/capability\.h"/, `${AOT_APP}（runApp）: 必须 include 能力表`);
   assert.match(app, /controlCapabilitiesCsv\s*\(\s*\)/,
     `${AOT_APP}（runApp）: \`caps=\` 必须由 \`lift::plugin::controlCapabilitiesCsv()\` 生成（⛔ 第二份清单）`);
   assert.match(app, /caps=%s/, '`caps=` readout 必须把 CSV 当 `%s` 实参打（⛔ 不许再写字面量清单）');
@@ -229,7 +229,7 @@ test('C) `caps=` 走同一张表的 CSV（8 项漂成 6 项那次就是这么来
 test('D) control.h 的能力面注释指向表（真源只有一份）', () => {
   const controlH = src(CONTROL_H);
   const head = controlH.split('#pragma once')[0];
-  assert.match(head, /runtime\/capability\.h/, '`control.h` 头注释必须指向 `runtime/capability.h`（真源只有一份）');
+  assert.match(head, /win32-obj\/capability\.h/, '`control.h` 头注释必须指向 `win32-obj/capability.h`（真源只有一份）');
 });
 
 /* ───────────────────────── E. Wait 只在客户端 ───────────────────────── */

@@ -41,15 +41,15 @@
 
 #include "check.h"
 #include "plugin/plugin_host.h"      // 真 PluginHost（覆盖 setFont 转发）
-#include "runtime/config.h"          // D2：`flushConfig` 的计数替身（ConfigBridge）
-#include "runtime/font.h"            // FontEngine::fontFileAvailable（窄 SKIP）
-#include "runtime/host_window.h"     // WindowManager（唯一输入设备面）
-#include "runtime/input_device.h"    // MouseButton / InputSource
-#include "runtime/intent_executor.h" // PluginHost 的 executor（六步 pump）
-#include "runtime/memory.h"          // GuestMemory
-#include "runtime/present_sdl.h"     // SdlWindow（叠层 host）
-#include "runtime/surface.h"         // SurfaceArena / GuestSurface
-#include "runtime/instr_hook.h"
+#include "ui/config.h"          // D2：`flushConfig` 的计数替身（ConfigBridge）
+#include "host/font.h"            // FontEngine::fontFileAvailable（窄 SKIP）
+#include "win32-obj/host_window.h"     // WindowManager（唯一输入设备面）
+#include "win32-obj/input_device.h"    // MouseButton / InputSource
+#include "ui/intent_executor.h" // PluginHost 的 executor（六步 pump）
+#include "core/memory.h"          // GuestMemory
+#include "win32-obj/present_sdl.h"     // SdlWindow（叠层 host）
+#include "core/surface.h"         // SurfaceArena / GuestSurface
+#include "host/instr_hook.h"
 #include "ui/script.h"               // UiScript（adopt 的形参类型）
 
 namespace {

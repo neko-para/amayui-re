@@ -25,12 +25,12 @@ import test from 'node:test';
 const ROOT = new URL('../../', import.meta.url);
 const read = (rel) => fs.readFileSync(new URL(rel, ROOT), 'utf8');
 
-const HEADER = 'apps/emulator-lift/src/runtime/lift_instrument.h';
+const HEADER = 'apps/emulator-lift/src/core/lift_instrument.h';
 const CMAKE = 'apps/emulator-lift/CMakeLists.txt';
 const AOT_RUN = 'apps/emulator-lift/src/aot/aot_run.cpp';
 const AOT_APP = 'apps/emulator-lift/src/entry/run_app.cpp';
 const AOT_HOST_CPP = 'apps/emulator-lift/src/aot/aot_host.cpp';
-const LIFT_ABI = 'apps/emulator-lift/src/runtime/lift_abi.cpp';
+const LIFT_ABI = 'apps/emulator-lift/src/aot/lift_abi.cpp';
 const SHIMS_H = 'apps/emulator-lift/src/core/shims.h';
 
 /** [from, at) 里最后一次 `#if LIFT_INSTRUMENT` 是否晚于最后一次 `#endif`（= needle 在门内）。 */

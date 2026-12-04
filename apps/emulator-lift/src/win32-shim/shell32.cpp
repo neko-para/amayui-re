@@ -10,8 +10,8 @@
 #include <cstring>
 #include <string>
 
-#include "runtime/x86.h"
-#include "runtime/vfs.h"
+#include "core/x86.h"
+#include "core/vfs.h"
 #include "win32-shim/register.h"
 
 namespace lift {

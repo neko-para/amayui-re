@@ -44,8 +44,8 @@
 #include <algorithm>
 #include <cstdint>
 
-#include "runtime/image.h"
-#include "runtime/x86.h"
+#include "core/image.h"
+#include "core/x86.h"
 #include "win32-shim/register.h"
 
 namespace lift {

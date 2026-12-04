@@ -33,7 +33,7 @@
 
 #include "check.h"
 #include "interp/machine.h"
-#include "runtime/sync_guest.h"
+#include "host/sync_guest.h"
 
 namespace {
 

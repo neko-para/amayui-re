@@ -11,8 +11,8 @@
 #include <cstring>
 
 #include "check.h"
-#include "runtime/d3d9_pipeline.h"
-#include "runtime/pixel_format.h"
+#include "win32-obj/d3d9_pipeline.h"
+#include "host/pixel_format.h"
 
 namespace {
 

@@ -37,13 +37,13 @@
 #include <string>
 #include <vector>
 
-#include "runtime/audio.h"
-#include "runtime/image.h"
-#include "runtime/host_services.h"
-#include "runtime/host_thread_gate.h"
-#include "runtime/message_box.h"
-#include "runtime/present.h"
-#include "runtime/x86.h"
+#include "host/audio.h"
+#include "core/image.h"
+#include "core/host_services.h"
+#include "win32-obj/host_thread_gate.h"
+#include "host/message_box.h"
+#include "host/present.h"
+#include "core/x86.h"
 #include "win32-shim/register.h"
 
 namespace lift {

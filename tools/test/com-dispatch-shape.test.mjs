@@ -28,8 +28,8 @@ import fs from 'node:fs';
 import test from 'node:test';
 
 const ROOT = new URL('../../', import.meta.url);
-const COM_CPP = 'apps/emulator-lift/src/runtime/com.cpp';
-const COM_H = 'apps/emulator-lift/src/runtime/com.h';
+const COM_CPP = 'apps/emulator-lift/src/core/com.cpp';
+const COM_H = 'apps/emulator-lift/src/core/com.h';
 
 function read(rel) {
   return fs.readFileSync(new URL(rel, ROOT), 'utf8');

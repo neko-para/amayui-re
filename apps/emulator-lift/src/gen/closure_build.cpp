@@ -59,11 +59,11 @@
 
 #include "gen/lift_aot_text.h"
 #include "gen/lift_gen_emit.h"  // `genBranchTarget`：`jmp/jcc/call rel32` 目标只有这一份判据
-#include "runtime/decode.h"
+#include "core/decode.h"
 #include "core/op_class.h"
-#include "runtime/host_encoding.h"
-#include "runtime/image.h"
-#include "runtime/memory.h"
+#include "core/host_encoding.h"
+#include "core/image.h"
+#include "core/memory.h"
 
 namespace {
 

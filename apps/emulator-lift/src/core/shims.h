@@ -18,8 +18,8 @@
 #include <string>
 #include <vector>
 
-#include "runtime/lift_instrument.h"  // `LIFT_INSTRUMENT`（`call_count` 的编译期门）
-#include "runtime/shim_fast.h"  // `FastShim` / `fastShimFor`（唯一一份"允许全内联"的名单）
+#include "core/lift_instrument.h"  // `LIFT_INSTRUMENT`（`call_count` 的编译期门）
+#include "core/shim_fast.h"  // `FastShim` / `fastShimFor`（唯一一份"允许全内联"的名单）
 
 namespace lift {
 

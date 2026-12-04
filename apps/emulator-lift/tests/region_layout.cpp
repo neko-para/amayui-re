@@ -28,7 +28,7 @@
 #include <vector>
 
 #include "check.h"
-#include "runtime/image.h"
+#include "core/image.h"
 
 namespace {
 

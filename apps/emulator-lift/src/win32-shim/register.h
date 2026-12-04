@@ -13,7 +13,7 @@
 #include <cstdio>
 #include <cstdlib>
 
-#include "runtime/host_encoding.h"
+#include "core/host_encoding.h"
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -25,8 +25,8 @@
 #include <windows.h>
 #endif
 
-#include "runtime/handles.h"
-#include "runtime/log.h"
+#include "core/handles.h"
+#include "core/log.h"
 #include "core/shims.h"
 
 namespace lift {

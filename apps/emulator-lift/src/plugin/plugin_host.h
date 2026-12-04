@@ -46,10 +46,10 @@
 #include "plugin/plugin_appdata.h"
 #include "plugin/plugin_config.h"
 #include "plugin/plugin_patch_index.h"
-#include "runtime/edit_sink.h"
-#include "runtime/intent_executor.h"
-#include "runtime/intent_queue.h"
-#include "runtime/read_point.h"
+#include "ui/edit_sink.h"
+#include "ui/intent_executor.h"
+#include "ui/intent_queue.h"
+#include "core/read_point.h"
 #include "ui/plugin.h"
 
 namespace lift {

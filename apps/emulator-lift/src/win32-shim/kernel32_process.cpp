@@ -70,11 +70,11 @@
 #include <string>
 #include <string_view>
 
-#include "runtime/cp932.h"
-#include "runtime/image.h"
-#include "runtime/sha256.h"
-#include "runtime/vfs.h"
-#include "runtime/x86.h"
+#include "core/cp932.h"
+#include "core/image.h"
+#include "core/sha256.h"
+#include "core/vfs.h"
+#include "core/x86.h"
 #include "win32-shim/register.h"
 
 // ★ AGERC 的导出问答（真实 PE export directory 是唯一真源）—— 实现与签名真源：

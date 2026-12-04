@@ -3,7 +3,7 @@
 #include <filesystem>
 #include <system_error>
 
-#include "runtime/host_encoding.h"
+#include "core/host_encoding.h"
 
 namespace lift::plugin {
 namespace {

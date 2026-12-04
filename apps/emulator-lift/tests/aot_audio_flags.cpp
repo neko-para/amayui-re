@@ -27,8 +27,8 @@
 #include <string>
 
 #include "check.h"
-#include "runtime/audio_policy.h"
-#include "runtime/log.h"
+#include "host/audio_policy.h"
+#include "core/log.h"
 #include "interp/machine.h"
 
 namespace {

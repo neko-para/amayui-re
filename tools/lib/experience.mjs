@@ -24,7 +24,7 @@ import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 
-/** 锁文件名（`apps/emulator-lift/src/runtime/experience_lock.h` 的 `kLockFileName` 必须是同一个字面量）。 */
+/** 锁文件名（`apps/emulator-lift/src/entry/experience_lock.h` 的 `kLockFileName` 必须是同一个字面量）。 */
 export const LOCK_FILE_NAME = 'amayui-re-experience.json';
 
 /** 锁路径：`<os temp>/amayui-re-experience.json`（与 C++ 的 `std::filesystem::temp_directory_path()` 同一个目录）。 */

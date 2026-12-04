@@ -27,7 +27,7 @@
 #include <vector>
 
 #include "gen/lift_aot_text.h"  // ExecRange / execRangeOf
-#include "runtime/image.h"
+#include "core/image.h"
 
 namespace lift {
 namespace aot {

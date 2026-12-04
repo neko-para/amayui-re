@@ -6,9 +6,9 @@
 //   那会把整个解释器调度器拖进产品 / `lift-gen` 的闭包（架构 §2）。
 // ★ 返回值：`false` = **停止执行**（已经打印了诊断）。控制流指令**不算**停止 ——
 //   它们只改 `eip` 并让 dispatcher 重新取块（README §2.2）。
-#include "runtime/exec.h"
+#include "core/exec.h"
 
-#include "runtime/x86.h"
+#include "core/x86.h"
 
 namespace lift {
 

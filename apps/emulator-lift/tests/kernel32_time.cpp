@@ -18,7 +18,7 @@
 
 #include "check.h"
 #include "fixture.h"
-#include "runtime/clock.h"
+#include "core/clock.h"
 #include "win32-shim/register.h"
 #include "win32-shim/time_zone.h"
 

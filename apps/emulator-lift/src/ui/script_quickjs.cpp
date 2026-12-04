@@ -93,12 +93,12 @@
 #include <utility>
 #include <vector>
 
-#include "runtime/budget.h"          // Budget（插件回调的预算形状；⛔ 不复述 2 ms / 100k）
-#include "runtime/instr_hook.h"      // 指令点 → JS 的反向 sink（纯值 / 函数指针，无 JS 类型）
-#include "runtime/vfs.h"             // openHostFileUtf8（module 文件读取走 UTF-8 宿主路径）
+#include "host/budget.h"          // Budget（插件回调的预算形状；⛔ 不复述 2 ms / 100k）
+#include "host/instr_hook.h"      // 指令点 → JS 的反向 sink（纯值 / 函数指针，无 JS 类型）
+#include "core/vfs.h"             // openHostFileUtf8（module 文件读取走 UTF-8 宿主路径）
 #include "ui/plugin.h"               // PluginScript / PluginCallHost（语言无关接口）
 
-#include "runtime/font.h"
+#include "host/font.h"
 #include "ui/element.h"
 #include "ui/raster.h"
 

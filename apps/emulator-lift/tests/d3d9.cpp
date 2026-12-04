@@ -33,11 +33,11 @@
 
 #include "check.h"
 #include "gpu_arm.h"
-#include "runtime/d3d9.h"
-#include "runtime/d3d9_pipeline.h"
-#include "runtime/ddraw_surface.h"
+#include "win32-obj/d3d9.h"
+#include "win32-obj/d3d9_pipeline.h"
+#include "win32-obj/ddraw_surface.h"
 #include "interp/machine.h"
-#include "runtime/surface.h"
+#include "core/surface.h"
 #include "win32-shim/register.h"
 
 namespace {

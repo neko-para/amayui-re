@@ -26,7 +26,7 @@
 #endif
 
 #include "entry/run_app.h"
-#include "runtime/log.h"
+#include "core/log.h"
 #include "gui/config_ui.h"
 
 namespace {

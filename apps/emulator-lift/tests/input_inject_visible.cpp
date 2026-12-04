@@ -25,10 +25,10 @@
 #include <cstdio>
 
 #include "check.h"
-#include "runtime/host_window.h"
-#include "runtime/input.h"
-#include "runtime/intent_executor.h"  // ⑥：插件侧唯一 pump（`PointerCore` 的闸门全靠它供给帧线）
-#include "runtime/intent_queue.h"
+#include "win32-obj/host_window.h"
+#include "win32-obj/input.h"
+#include "ui/intent_executor.h"  // ⑥：插件侧唯一 pump（`PointerCore` 的闸门全靠它供给帧线）
+#include "ui/intent_queue.h"
 
 namespace {
 

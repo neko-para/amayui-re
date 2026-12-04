@@ -60,18 +60,18 @@
 #include <utility>
 #include <vector>
 
-#include "runtime/com.h"
-#include "runtime/d3d9.h"
-#include "runtime/d3d9_pipeline.h"
-#include "runtime/d3dx9_mesh.h"
-#include "runtime/d3dx9_sprite.h"  // kOk / kInvalidArg / kInvalidCall / kFail（同一套 HRESULT，⛔ 不重定义）
-#include "runtime/d3dx9_x.h"
-#include "runtime/exec.h"
-#include "runtime/guest_call.h"
-#include "runtime/heap.h"
-#include "runtime/log.h"
-#include "runtime/memory.h"
-#include "runtime/x86.h"
+#include "core/com.h"
+#include "win32-obj/d3d9.h"
+#include "win32-obj/d3d9_pipeline.h"
+#include "win32-obj/d3dx9_mesh.h"
+#include "win32-obj/d3dx9_sprite.h"  // kOk / kInvalidArg / kInvalidCall / kFail（同一套 HRESULT，⛔ 不重定义）
+#include "win32-obj/d3dx9_x.h"
+#include "core/exec.h"
+#include "core/guest_call.h"
+#include "core/heap.h"
+#include "core/log.h"
+#include "core/memory.h"
+#include "core/x86.h"
 #include "win32-shim/d3d9_buffers.h"
 #include "win32-shim/register.h"
 

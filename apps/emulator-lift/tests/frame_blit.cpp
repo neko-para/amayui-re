@@ -3,7 +3,7 @@
 // 判据：六种 D3D9 后缓冲格式（X8R8G8B8 / A8R8G8B8 / R5G6B5 / X1R5G5B5 / A1R5G5B5 / A4R4G4B4）
 // 必须按 masks 命中；未知 mask 必须 Unsupported（⛔ 不按 bpp 猜颜色）。
 #include "check.h"
-#include "runtime/frame_blit.h"
+#include "host/frame_blit.h"
 
 int main() {
     using lift::SurfaceFormat;

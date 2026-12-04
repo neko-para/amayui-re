@@ -5,9 +5,9 @@
 #include <string>
 
 #include "check.h"
-#include "runtime/host_window.h"
+#include "win32-obj/host_window.h"
 #include "interp/machine.h"
-#include "runtime/vfs.h"
+#include "core/vfs.h"
 
 namespace {
 // 夹具时钟缝：墙钟 = 注入的单调读数（`Clock::setRawNowForTest`），用例不必真睡 16 ms。

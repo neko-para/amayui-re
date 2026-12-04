@@ -30,7 +30,7 @@
 
 #include "check.h"
 #include "plugin/plugin_appdata.h"
-#include "runtime/host_encoding.h"
+#include "core/host_encoding.h"
 
 namespace {
 

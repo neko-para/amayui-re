@@ -35,15 +35,15 @@
 #include "aot/aot_feeder.h"       // feeder 的 IR 执行器（音频真线程用）
 #include "aot/call_diag.h"        // 临时诊断：`LIFT_CALL_DIAG=1`（缺省零输出）
 #include "aot/memcpy_diag.h"      // 临时诊断：`LIFT_MEMCPY_DIAG=1`（缺省零输出）
-#include "runtime/lift_instrument.h"  // `LIFT_INSTRUMENT`：`dispatch :` / 窗口 profile 的 OFF 档口径
-#include "runtime/lift_intrinsics.h"  // 构建期库内建的收口计数（一次性输出）
-#include "runtime/clipboard.h"     // 剪贴板（切片 3：overlay 的 PROFILE 桥在 profile_end 里写）
-#include "runtime/control.h"       // 控制层 Present 闸门 / Context（轻头：⛔ 无 beast / nlohmann）
-#include "runtime/fault_state.h"   // guest fault 现场（AOT 没有 Machine ⇒ 本臂自己登记；见该头注）
-#include "runtime/guest_token.h"   // Phase-0（`arm()` 在 `AotHost::run`；这里只读）
-#include "runtime/input.h"         // S4：`controlOnResume` 的 `input::dropOsLevels`（暂停恢复收口）
-#include "runtime/script_globals.h"  // `global-get/set` 的 AGE 引擎层实现（控制层只转发）
-#include "runtime/token_phase0_report.h"  // tokenhold/holdhist/waithist/shimmax 的唯一打印点
+#include "core/lift_instrument.h"  // `LIFT_INSTRUMENT`：`dispatch :` / 窗口 profile 的 OFF 档口径
+#include "aot/lift_intrinsics.h"  // 构建期库内建的收口计数（一次性输出）
+#include "host/clipboard.h"     // 剪贴板（切片 3：overlay 的 PROFILE 桥在 profile_end 里写）
+#include "win32-obj/control.h"       // 控制层 Present 闸门 / Context（轻头：⛔ 无 beast / nlohmann）
+#include "core/fault_state.h"   // guest fault 现场（AOT 没有 Machine ⇒ 本臂自己登记；见该头注）
+#include "core/guest_token.h"   // Phase-0（`arm()` 在 `AotHost::run`；这里只读）
+#include "win32-obj/input.h"         // S4：`controlOnResume` 的 `input::dropOsLevels`（暂停恢复收口）
+#include "ui/script_globals.h"  // `global-get/set` 的 AGE 引擎层实现（控制层只转发）
+#include "host/token_phase0_report.h"  // tokenhold/holdhist/waithist/shimmax 的唯一打印点
 #include "win32-shim/register.h"
 
 namespace lift {

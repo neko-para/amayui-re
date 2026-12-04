@@ -40,14 +40,14 @@
 #include <cstdint>
 #include <string>
 
-#include "runtime/audio.h"
-#include "runtime/clock.h"
-#include "runtime/host_thread_gate.h"
-#include "runtime/host_window.h"
-#include "runtime/input.h"
-#include "runtime/host_services.h"
-#include "runtime/present.h"
-#include "runtime/x86.h"
+#include "host/audio.h"
+#include "core/clock.h"
+#include "win32-obj/host_thread_gate.h"
+#include "win32-obj/host_window.h"
+#include "win32-obj/input.h"
+#include "core/host_services.h"
+#include "host/present.h"
+#include "core/x86.h"
 #include "win32-shim/register.h"
 
 namespace lift {

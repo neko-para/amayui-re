@@ -26,7 +26,7 @@
 #include <windows.h>
 #endif
 
-#include "runtime/host_encoding.h"
+#include "core/host_encoding.h"
 
 namespace lift::plugin {
 

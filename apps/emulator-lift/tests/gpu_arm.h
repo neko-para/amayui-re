@@ -20,8 +20,8 @@
 
 #include "check.h"
 #include "interp/machine.h"
-#include "runtime/present_sdl.h"
-#include "runtime/surface.h"
+#include "win32-obj/present_sdl.h"
+#include "core/surface.h"
 
 namespace lift_test {
 

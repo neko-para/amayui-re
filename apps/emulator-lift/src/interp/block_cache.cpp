@@ -5,15 +5,15 @@
 //   产品的 `core` 只经 `runtime/x86.h` 的 `BlockCacheHooks` 函数指针使用它。
 //   ⛔ 不要把它挪回 `core`：那会让 `core` 反向依赖 `lift-interp`（架构 §2）。
 // ★ 语义逐字节不变：本文件是从 `x86.cpp` 原样搬过来的，唯一的改动是**位置**。
-#include "runtime/x86.h"
+#include "core/x86.h"
 
 #include <cstdio>
 #include <cstring>
 #include <memory>
 #include <string>
 
-#include "runtime/decode.h"
-#include "runtime/memory.h"
+#include "core/decode.h"
+#include "core/memory.h"
 
 namespace lift {
 

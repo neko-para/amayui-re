@@ -12,17 +12,17 @@
 #include <string>
 #include <vector>
 
-#include "runtime/com.h"
-#include "runtime/d3d9.h"
-#include "runtime/d3dx9_sprite.h"  // HRESULT 常量（kOk / kInvalidCall / …）与同一套 D3DX 口径
-#include "runtime/exec.h"
-#include "runtime/heap.h"
-#include "runtime/image.h"
-#include "runtime/log.h"
-#include "runtime/memory.h"
-#include "runtime/pe_resource.h"
-#include "runtime/sha256.h"
-#include "runtime/x86.h"
+#include "core/com.h"
+#include "win32-obj/d3d9.h"
+#include "win32-obj/d3dx9_sprite.h"  // HRESULT 常量（kOk / kInvalidCall / …）与同一套 D3DX 口径
+#include "core/exec.h"
+#include "core/heap.h"
+#include "core/image.h"
+#include "core/log.h"
+#include "core/memory.h"
+#include "core/pe_resource.h"
+#include "core/sha256.h"
+#include "core/x86.h"
 #include "win32-shim/register.h"
 
 namespace lift {

@@ -14,13 +14,13 @@
 #include <vector>
 
 #include "check.h"
-#include "runtime/font.h"
-#include "runtime/host_window.h"
+#include "host/font.h"
+#include "win32-obj/host_window.h"
 #include "interp/machine.h"
-#include "runtime/memory.h"
-#include "runtime/present_sdl.h"
-#include "runtime/surface.h"
-#include "runtime/vfs.h"  // openHostFileUtf8（Windows 的 UTF-8 脚本路径）
+#include "core/memory.h"
+#include "win32-obj/present_sdl.h"
+#include "core/surface.h"
+#include "core/vfs.h"  // openHostFileUtf8（Windows 的 UTF-8 脚本路径）
 #include "ui/canvas.h"
 #include "ui/element.h"
 #include "ui/script.h"

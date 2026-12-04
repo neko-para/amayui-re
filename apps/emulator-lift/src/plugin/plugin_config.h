@@ -20,7 +20,7 @@
 #include <memory>
 #include <string>
 
-#include "runtime/config.h"
+#include "ui/config.h"
 
 namespace lift::plugin {
 

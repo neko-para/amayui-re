@@ -30,8 +30,8 @@
 #include <thread>
 
 #include "check.h"
-#include "runtime/clock.h"
-#include "runtime/winmm_timers.h"
+#include "core/clock.h"
+#include "win32-obj/winmm_timers.h"
 #include "support/subprocess.h"
 
 namespace {

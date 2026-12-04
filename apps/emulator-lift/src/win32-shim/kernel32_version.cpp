@@ -29,10 +29,10 @@
 #include <string>
 #include <vector>
 
-#include "runtime/cp932.h"
-#include "runtime/pe_resource.h"
-#include "runtime/vfs.h"
-#include "runtime/x86.h"
+#include "core/cp932.h"
+#include "core/pe_resource.h"
+#include "core/vfs.h"
+#include "core/x86.h"
 #include "win32-shim/register.h"
 
 namespace lift {

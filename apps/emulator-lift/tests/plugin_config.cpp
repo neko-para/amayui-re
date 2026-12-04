@@ -56,8 +56,8 @@
 
 #include "check.h"
 #include "plugin/plugin_config.h"
-#include "runtime/config.h"
-#include "runtime/host_encoding.h"
+#include "ui/config.h"
+#include "core/host_encoding.h"
 
 namespace {
 

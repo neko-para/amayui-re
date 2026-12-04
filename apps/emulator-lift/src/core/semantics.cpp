@@ -5,11 +5,11 @@
 //   留在 `exec.cpp` 会让任何用户都把解释器调度器（`execInsn`）拖进链接闭包。
 // ★ PF 的唯一一份判据仍在这里（SDM：低 8 位的 popcount 为**偶** ⇒ PF=1）。
 //   ⛔ 另两处（`exec_integer.cpp` / `exec_string.cpp`）**不再**各写一份。
-#include "runtime/exec.h"
+#include "core/exec.h"
 
 #include <cstdint>
 
-#include "runtime/x86.h"
+#include "core/x86.h"
 
 namespace lift {
 

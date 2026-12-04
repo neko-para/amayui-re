@@ -24,8 +24,8 @@
 #include <vector>
 
 #include "check.h"
-#include "runtime/lzss.h"
-#include "runtime/video/mpeg1_layer1.h"
+#include "core/lzss.h"
+#include "host/video/mpeg1_layer1.h"
 
 namespace {
 

@@ -40,35 +40,35 @@
 #include <utility>
 #include <vector>
 
-#include "gen/aot_hook_ea.h"
+#include "core/aot_hook_ea.h"
 #include "aot/aot_winmm.h"  // P4：winmm 定时器 runner（只做 IR / shim 路由，⛔ 不写 guest 语义）
 #include "aot/frame_bucket.h"  // 按帧 shim 分桶（`--profile-slow-frames`；纯逻辑 + 有界状态机）
 #include "aot/window_prof.h"  // 窗口 profile 的桶与闭式（纯头；可被 pure CTest 直接驱动）
-#include "runtime/audio.h"
-#include "runtime/clock.h"
-#include "runtime/com.h"
-#include "runtime/control_snapshot.h"  // 控制层快照的值类型 + `ControlHostSide`（⛔ 无 beast）
-#include "runtime/critical_sections.h"  // guest CRITICAL_SECTION ↔ 宿主递归锁（feeder 的硬前提）
-#include "runtime/decode.h"
-#include "runtime/engine_frames.h"  // 帧列表读数源（`game.local_frames()`；纯读 guest）
-#include "runtime/engine_marker.h"  // 控制层 `sample` 的脚本身份采样器
-#include "runtime/font.h"
-#include "runtime/guest_call.h"
-#include "runtime/handles.h"
-#include "runtime/heap.h"
-#include "runtime/host_services.h"
-#include "runtime/host_window.h"
-#include "runtime/image.h"
-#include "runtime/lift_abi.h"
-#include "runtime/memory.h"
-#include "runtime/present.h"
-#include "runtime/process_state.h"
-#include "runtime/seh.h"
+#include "host/audio.h"
+#include "core/clock.h"
+#include "core/com.h"
+#include "win32-obj/control_snapshot.h"  // 控制层快照的值类型 + `ControlHostSide`（⛔ 无 beast）
+#include "core/critical_sections.h"  // guest CRITICAL_SECTION ↔ 宿主递归锁（feeder 的硬前提）
+#include "core/decode.h"
+#include "ui/engine_frames.h"  // 帧列表读数源（`game.local_frames()`；纯读 guest）
+#include "core/engine_marker.h"  // 控制层 `sample` 的脚本身份采样器
+#include "host/font.h"
+#include "core/guest_call.h"
+#include "core/handles.h"
+#include "core/heap.h"
+#include "core/host_services.h"
+#include "win32-obj/host_window.h"
+#include "core/image.h"
+#include "aot/lift_abi.h"
+#include "core/memory.h"
+#include "host/present.h"
+#include "core/process_state.h"
+#include "core/seh.h"
 #include "core/shims.h"
-#include "runtime/surface.h"
-#include "runtime/vfs.h"
-#include "runtime/winmm_context.h"  // P4：第二 guest 上下文（winmm 定时器服务）
-#include "runtime/x86.h"
+#include "core/surface.h"
+#include "core/vfs.h"
+#include "win32-obj/winmm_context.h"  // P4：第二 guest 上下文（winmm 定时器服务）
+#include "core/x86.h"
 // ★ 宿主能力表 `ui::UiHostOps`（切片 3）：`frame_source_` 那一路上已经经 `engine_frames.h` 拿到
 //   `ui/script.h`，这里**显式**写一行 —— 成员类型是它，别把依赖留给传递 include。
 #include "ui/script.h"

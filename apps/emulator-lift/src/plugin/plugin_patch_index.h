@@ -33,7 +33,7 @@
 #include <memory>
 #include <string>
 
-#include "runtime/patch_view.h"
+#include "ui/patch_view.h"
 
 namespace lift::plugin {
 

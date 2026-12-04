@@ -794,7 +794,7 @@ export function corpusReport({ lstPath = LST_FILE } = {}) {
 //
 // ★ 为什么自己写 BMP 解析：本仓不引图像库（`npm i` 一个解码器只为读 4×4 的帧不值得，
 //   而且它会把"写出侧是什么字节"变成第三方库的实现细节）。写出口径是
-//   `apps/emulator-lift/src/runtime/surface.cpp` 的 `dumpBmp`：BI_RGB · 24/32bpp ·
+//   `apps/emulator-lift/src/core/surface.cpp` 的 `dumpBmp`：BI_RGB · 24/32bpp ·
 //   行按 4 字节对齐 · 自底向上；读入必须能字节级吃回这份输出（并顺手支持自顶向下
 //   `biHeight < 0` 与 16bpp 565 —— 后者是 DDraw 的常见 present 格式）。
 // ★ 为什么逐通道取绝对值、不换算成感知差：要回答的是"两次运行从哪一帧开始不一样"，

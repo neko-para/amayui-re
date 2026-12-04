@@ -35,7 +35,7 @@
 #include "gen/lift_iat.h"
 #include "gen/lift_struct.h"
 #include "check.h"
-#include "runtime/insn.h"
+#include "core/insn.h"
 
 // ★ 本夹具钉的是"机制打开时"的语义 ⇒ 必须带上开关（⛔ 不要删这条 #error：
 //   没有它，这个 exe 在 OFF 配置下会静默测"旧行为"，而旧行为本来就绿 ⇒ 假绿）。

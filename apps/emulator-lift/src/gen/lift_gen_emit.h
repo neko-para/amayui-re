@@ -21,7 +21,7 @@
 #include <utility>
 #include <vector>
 
-#include "runtime/insn.h"
+#include "core/insn.h"
 
 namespace lift {
 namespace aot {

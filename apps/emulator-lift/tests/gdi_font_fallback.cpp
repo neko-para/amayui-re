@@ -57,10 +57,10 @@
 #include FT_FREETYPE_H
 
 #include "check.h"
-#include "runtime/cp932.h"
-#include "runtime/font.h"
+#include "core/cp932.h"
+#include "host/font.h"
 #include "interp/machine.h"
-#include "runtime/lzss.h"
+#include "core/lzss.h"
 #include "win32-shim/register.h"
 
 namespace fs = std::filesystem;

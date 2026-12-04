@@ -17,7 +17,7 @@
 #include <string>
 #include <vector>
 
-#include "runtime/rep_bulk.h"
+#include "aot/rep_bulk.h"
 
 namespace lift {
 namespace memcpy_diag {

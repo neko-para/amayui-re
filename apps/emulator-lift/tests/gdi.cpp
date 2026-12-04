@@ -27,7 +27,7 @@
 #include <vector>
 
 #include "check.h"
-#include "runtime/font.h"
+#include "host/font.h"
 #include "interp/machine.h"
 #include "win32-shim/register.h"
 

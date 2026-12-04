@@ -13,12 +13,12 @@
 #include <string>
 #include <vector>
 
-#include "runtime/cp932.h"
-#include "runtime/host_services.h"
-#include "runtime/seh.h"
-#include "runtime/vfs.h"
-#include "runtime/sha256.h"
-#include "runtime/x86.h"
+#include "core/cp932.h"
+#include "core/host_services.h"
+#include "core/seh.h"
+#include "core/vfs.h"
+#include "core/sha256.h"
+#include "core/x86.h"
 #include "win32-shim/register.h"
 
 namespace lift {

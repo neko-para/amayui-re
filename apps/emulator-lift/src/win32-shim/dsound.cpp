@@ -33,13 +33,13 @@
 #include <string>
 #include <vector>
 
-#include "runtime/audio.h"
-#include "runtime/com.h"
-#include "runtime/log.h"
-#include "runtime/exec.h"
-#include "runtime/heap.h"
-#include "runtime/memory.h"
-#include "runtime/x86.h"
+#include "host/audio.h"
+#include "core/com.h"
+#include "core/log.h"
+#include "core/exec.h"
+#include "core/heap.h"
+#include "core/memory.h"
+#include "core/x86.h"
 #include "win32-shim/register.h"
 
 namespace lift {

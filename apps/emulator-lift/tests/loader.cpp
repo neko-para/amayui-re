@@ -13,9 +13,9 @@
 #include <vector>
 
 #include "check.h"
-#include "corpus/lst_index.h"
+#include "core/lst_index.h"
 #include "interp/machine.h"
-#include "runtime/sha256.h"
+#include "core/sha256.h"
 
 // ★ AGERC 的真实导出表问答（实现与签名真源 = `src/shims/kernel32_agerc.cpp`）。
 //   声明**故意**写在这里而不是某个头文件：头文件不在本缺陷单

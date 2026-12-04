@@ -9,13 +9,13 @@
 #include <string>
 
 #include "aot/aot_dispatch.h"        // `lookup` / `DispatchStats`（非桩 EA 的派发 + 统计）
-#include "runtime/fault_state.h"     // guest fault 现场（这条线程的登记 / 清除）
-#include "runtime/guest_call.h"      // `GuestCallStack::kContinuationEa`
-#include "runtime/lift_abi.h"        // `lift_shim_id` / `liftRegsView` / `kLiftHalt` / `liftDynLookup`
-#include "runtime/memory.h"          // `GuestMemory::host` / `rd32`
-#include "runtime/seh.h"             // `SehStep` / `kSehDispatchEa`
+#include "core/fault_state.h"     // guest fault 现场（这条线程的登记 / 清除）
+#include "core/guest_call.h"      // `GuestCallStack::kContinuationEa`
+#include "aot/lift_abi.h"        // `lift_shim_id` / `liftRegsView` / `kLiftHalt` / `liftDynLookup`
+#include "core/memory.h"          // `GuestMemory::host` / `rd32`
+#include "core/seh.h"             // `SehStep` / `kSehDispatchEa`
 #include "core/shims.h"           // `ShimRegistry::byStubEa` / `stubPage`
-#include "runtime/winmm_context.h"   // `WinmmContext::prepare/resetRun/beginFrame/endFrame/...`
+#include "win32-obj/winmm_context.h"   // `WinmmContext::prepare/resetRun/beginFrame/endFrame/...`
 
 namespace lift {
 namespace aot {

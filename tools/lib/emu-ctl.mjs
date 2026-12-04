@@ -5,7 +5,7 @@
  *   （`tools/test/emu-ctl.test.mjs`）。传输（Node 内置 `WebSocket`）只在 `tools/emu-ctl.mjs` 里。
  * ★ 本文件**不 import node:net / node:fs**：它只处理"字符串 / 对象 → 判定"。
  *   端点文件的**读取**由 CLI 做，读到的文本交给这里的 `parseCtlFile()`。
- * ★ 协议真源是服务端代码（`apps/emulator-lift/src/runtime/control_ws.cpp`），不是设计文档：
+ * ★ 协议真源是服务端代码（`apps/emulator-lift/src/win32-obj/control_ws.cpp`），不是设计文档：
  *   · 请求字段是**顶层的** `for_ms` / `for_frames` / `path`（⛔ 不是 `{"args":{…}}`）；
  *   · 每条 `res` 带 `nonce` 与 `id`；`bye` 带 `{event,reason,requested_by,nonce}`；
  *   · 端点文件 `ctl.<pid>.<nonce8>.json` 带 `{schema,url,pid,port,nonce,token,session,…}`。

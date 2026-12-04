@@ -17,7 +17,7 @@
 
 #include <nlohmann/json.hpp>
 
-#include "runtime/host_encoding.h"
+#include "core/host_encoding.h"
 
 namespace lift::plugin {
 

@@ -15,8 +15,8 @@
 #include <unordered_map>
 #include <vector>
 
-#include "runtime/memory.h"
-#include "runtime/x86.h"
+#include "core/memory.h"
+#include "core/x86.h"
 #include "win32-shim/kernel32_file.h"
 #include "win32-shim/register.h"
 

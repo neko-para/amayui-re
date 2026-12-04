@@ -49,9 +49,9 @@
 #include "check.h"
 #include "cmdline.h"
 #include "fixture.h"
-#include "runtime/lift_abi.h"
+#include "aot/lift_abi.h"
 #include "interp/machine.h"
-#include "runtime/x86.h"
+#include "core/x86.h"
 
 #if defined(_WIN32)
 #ifndef NOMINMAX

@@ -29,10 +29,10 @@
 
 #include "check.h"
 #include "fixture.h"
-#include "runtime/guest_atomic.h"
-#include "runtime/guest_token.h"
+#include "core/guest_atomic.h"
+#include "core/guest_token.h"
 #include "interp/machine.h"
-#include "runtime/winmm_context.h"
+#include "win32-obj/winmm_context.h"
 #include "win32-shim/register.h"
 
 namespace {

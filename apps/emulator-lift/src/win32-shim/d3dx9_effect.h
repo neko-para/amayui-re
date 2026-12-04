@@ -87,7 +87,7 @@
 #include <string>
 #include <vector>
 
-#include "runtime/d3d9.h"  // `d3d9::EffectDrawProgram` / `EffectProgram`（跨层的中性名字）
+#include "win32-obj/d3d9.h"  // `d3d9::EffectDrawProgram` / `EffectProgram`（跨层的中性名字）
 
 namespace lift {
 

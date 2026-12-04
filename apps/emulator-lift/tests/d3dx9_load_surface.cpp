@@ -28,10 +28,10 @@
 #include <vector>
 
 #include "check.h"
-#include "runtime/com.h"
-#include "runtime/d3d9.h"
+#include "core/com.h"
+#include "win32-obj/d3d9.h"
 #include "interp/machine.h"
-#include "runtime/surface.h"
+#include "core/surface.h"
 #include "win32-shim/d3dx9_surface.h"
 #include "win32-shim/register.h"
 

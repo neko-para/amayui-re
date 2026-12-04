@@ -7,11 +7,11 @@
 #include <cstdio>
 
 #include "aot/aot_dispatch.h"
-#include "runtime/fault_state.h"  // guest fault 现场（这条线程的登记 / 清除）
-#include "runtime/lift_abi.h"
-#include "runtime/memory.h"
+#include "core/fault_state.h"  // guest fault 现场（这条线程的登记 / 清除）
+#include "aot/lift_abi.h"
+#include "core/memory.h"
 #include "core/shims.h"
-#include "runtime/x86.h"
+#include "core/x86.h"
 
 namespace lift {
 namespace aot {

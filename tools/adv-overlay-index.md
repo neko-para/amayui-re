@@ -5,7 +5,7 @@
 
 ## 它是什么
 
-运行时插件只拿得到 `(script, pos)`（`Tick.now`，pos 口径见 `apps/emulator-lift/src/runtime/instr_hook.h:21`）。
+运行时插件只拿得到 `(script, pos)`（`Tick.now`，pos 口径见 `apps/emulator-lift/src/host/instr_hook.h:21`）。
 这份索引把 `(script, pos)` 反查回**这一页的日文原文 + 振假名**：
 
 ```

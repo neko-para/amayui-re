@@ -24,7 +24,7 @@
 
 #include "check.h"
 #include "interp/machine.h"
-#include "runtime/rep_bulk.h"
+#include "aot/rep_bulk.h"
 
 namespace {
 

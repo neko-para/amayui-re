@@ -36,10 +36,10 @@
 #endif
 
 #include "check.h"
-#include "runtime/bundle_manifest.h"
+#include "host/bundle_manifest.h"
 #include "interp/machine.h"
-#include "runtime/sha256.h"
-#include "runtime/vfs.h"
+#include "core/sha256.h"
+#include "core/vfs.h"
 #include "win32-shim/register.h"
 
 namespace lift {

@@ -25,9 +25,9 @@
 #endif
 
 #include "check.h"
-#include "runtime/com.h"
-#include "runtime/handles.h"
-#include "runtime/log.h"
+#include "core/com.h"
+#include "core/handles.h"
+#include "core/log.h"
 #include "interp/machine.h"
 #include "win32-shim/register.h"
 

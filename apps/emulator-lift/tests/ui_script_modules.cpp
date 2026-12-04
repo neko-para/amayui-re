@@ -32,7 +32,7 @@
 #include <string>
 
 #include "check.h"
-#include "runtime/vfs.h"  // openHostFileUtf8（Windows 的 UTF-8 路径）
+#include "core/vfs.h"  // openHostFileUtf8（Windows 的 UTF-8 路径）
 #include "ui/element.h"
 #include "ui/script.h"
 

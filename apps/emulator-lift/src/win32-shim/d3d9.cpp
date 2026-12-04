@@ -30,13 +30,13 @@
 #include <string>
 #include <vector>
 
-#include "runtime/com.h"
-#include "runtime/log.h"
-#include "runtime/d3d9.h"
-#include "runtime/d3d9_pipeline.h"
-#include "runtime/exec.h"
-#include "runtime/memory.h"
-#include "runtime/x86.h"
+#include "core/com.h"
+#include "core/log.h"
+#include "win32-obj/d3d9.h"
+#include "win32-obj/d3d9_pipeline.h"
+#include "core/exec.h"
+#include "core/memory.h"
+#include "core/x86.h"
 #include "win32-shim/d3d9_buffers.h"   // ★ 本文件**导出**的 VB/IB 对象工厂（定义在文件尾；见那个头）
 #include "win32-shim/d3dx9_effect.h"  // P4 启动守卫（caps ⇒ 实现集的硬等式）
 #include "win32-shim/d3dx9_surface.h"

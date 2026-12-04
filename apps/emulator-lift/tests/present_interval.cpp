@@ -21,7 +21,7 @@
 #include <initializer_list>
 
 #include "check.h"
-#include "runtime/d3d9.h"
+#include "win32-obj/d3d9.h"
 
 int main() {
     using namespace lift_test;

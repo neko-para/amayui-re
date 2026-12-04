@@ -25,7 +25,7 @@
 //     if lpData is NULL"（没说返回什么）⇒ ⛔ 不要引"文档要求返回 87"当依据。
 #include <cstdint>
 
-#include "runtime/x86.h"
+#include "core/x86.h"
 #include "win32-shim/register.h"
 
 namespace lift {

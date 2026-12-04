@@ -15,11 +15,11 @@
 #include <string>
 
 #include "check.h"
-#include "runtime/engine_marker.h"  // kEngineSingletonGlobal（合成 Engine 单例的 EA）
-#include "runtime/fault_diag.h"
-#include "runtime/memory.h"
-#include "runtime/regs.h"  // GprIndex（kEsi / kEdx）
-#include "runtime/x86.h"
+#include "core/engine_marker.h"  // kEngineSingletonGlobal（合成 Engine 单例的 EA）
+#include "core/fault_diag.h"
+#include "core/memory.h"
+#include "core/regs.h"  // GprIndex（kEsi / kEdx）
+#include "core/x86.h"
 
 namespace {
 

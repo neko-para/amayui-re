@@ -31,7 +31,7 @@
 #include "gen/closure_scan.h"
 #include "gen/lift_aot_text.h"
 #include "check.h"
-#include "runtime/image.h"
+#include "core/image.h"
 
 namespace {
 

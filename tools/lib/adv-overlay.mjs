@@ -27,7 +27,7 @@
  * | 指令边界 / argc / 助记符 | `packages/age-format/src/asm/instruction-set.json`（经 `OPCODE_TABLE`） | `instructionForToken()` + `instructionByteLength()` |
  * | 行序空间 / 头 4 行 / label 定义 | `tools/lib/patch.mjs` 的 `rowsOf()` | 直接调用 |
  * | patch 顺序语义 | `tools/lib/patch.mjs` 的 `replay()` | **CLI** 调用；本文件只吃重放后的文本（测试里也会用 replay 造样本） |
- * | pos 原点 `0x3C` | `apps/emulator-lift/src/runtime/engine_marker.h` 的 `kScriptHeaderLen`（v4 = `0x20 + 0x1C`） | `SCRIPT_HEADER_LEN` |
+ * | pos 原点 `0x3C` | `apps/emulator-lift/src/core/engine_marker.h` 的 `kScriptHeaderLen`（v4 = `0x20 + 0x1C`） | `SCRIPT_HEADER_LEN` |
  * | 页边界 opcode `0x72` | 指令表（`wait-for-input`）；调研 `research.md` §C.4.3 的 453/453 页数校验 | `WAIT_FOR_INPUT_OPCODE` |
  * | 页边界 opcode `0x71` | spec `62-adv-text.md` 的「文本层：矩形、原点、清空与画布」（清空画布 / 复位文本游标）；全量分布见 `.tmp/plugin-adv-overlay/adv-index-split-report.md` | `REQUEST_TEXT_OPCODE` |
  *

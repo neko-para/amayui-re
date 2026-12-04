@@ -52,9 +52,9 @@
 #include <vector>
 
 #include "check.h"
-#include "runtime/config.h"
-#include "runtime/font.h"
-#include "runtime/vfs.h"  // openHostFileUtf8（Windows 的 UTF-8 路径）
+#include "ui/config.h"
+#include "host/font.h"
+#include "core/vfs.h"  // openHostFileUtf8（Windows 的 UTF-8 路径）
 #include "ui/element.h"
 #include "ui/script.h"
 

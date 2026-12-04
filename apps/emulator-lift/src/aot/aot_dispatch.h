@@ -27,7 +27,7 @@
 #include <cstdint>
 #include <cstdio>
 
-#include "runtime/lift_abi.h"
+#include "aot/lift_abi.h"
 
 namespace lift {
 namespace aot {

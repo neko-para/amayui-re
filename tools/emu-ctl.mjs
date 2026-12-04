@@ -10,7 +10,7 @@
  *     逐个 `127.0.0.1:<port>` 连一次并校验 `hello.nonce` / `hello.pid`（`list` 的 1.5 s 预算）；
  *   · **传输** = Node **内置 `WebSocket`**（Node ≥ 21；⛔ 零新依赖、⛔ 不 spawn 子进程 —— §5.1）；
  *   · **命令** = 连接后**先读 `hello`** 才发；每条 `res` 校验 `nonce == hello.nonce`（不一致 ⇒ 退出码 2）。
- * ★ 协议真源是服务端代码 `apps/emulator-lift/src/runtime/control_ws.cpp`：
+ * ★ 协议真源是服务端代码 `apps/emulator-lift/src/win32-obj/control_ws.cpp`：
  *   请求的谓词/路径字段是**顶层** `for_ms` / `for_frames` / `path`（⛔ 不是 `{"args":{…}}`）。
  * ★ `click` 已解锁（顶层 `{op,x,y,button}`；参考坐标 1280×720；只接受暂停态）；⛔ `key` 仍是 M1 未实现
  *   （传了明确回"未实现" + 退出码 2）；

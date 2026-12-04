@@ -43,13 +43,13 @@
 #include <unordered_map>
 #include <vector>
 
-#include "runtime/clock.h"
-#include "runtime/com.h"
-#include "runtime/dshow/dshow.h"
-#include "runtime/exec.h"
-#include "runtime/heap.h"
-#include "runtime/memory.h"
-#include "runtime/x86.h"
+#include "core/clock.h"
+#include "core/com.h"
+#include "win32-obj/dshow/dshow.h"
+#include "core/exec.h"
+#include "core/heap.h"
+#include "core/memory.h"
+#include "core/x86.h"
 #include "win32-shim/register.h"
 
 namespace lift {

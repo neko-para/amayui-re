@@ -16,9 +16,9 @@
 
 #include <nlohmann/json.hpp>
 
-#include "runtime/host_encoding.h"
-#include "runtime/sha256.h"
-#include "runtime/vfs.h"  // openHostFileUtf8（Windows 的 UTF-8 路径）
+#include "core/host_encoding.h"
+#include "core/sha256.h"
+#include "core/vfs.h"  // openHostFileUtf8（Windows 的 UTF-8 路径）
 
 namespace lift::plugin {
 

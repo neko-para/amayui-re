@@ -19,13 +19,13 @@
 #include <string>
 
 #include "check.h"
-#include "runtime/control_snapshot.h"
-#include "runtime/engine_marker.h"
-#include "runtime/memory.h"
-#include "runtime/present.h"  // `dumpLastFrame` + `classifyStaleEvent`（判据 5 / 13 的机制面）
-#include "runtime/sha256.h"
-#include "runtime/surface.h"
-#include "runtime/vfs.h"
+#include "win32-obj/control_snapshot.h"
+#include "core/engine_marker.h"
+#include "core/memory.h"
+#include "host/present.h"  // `dumpLastFrame` + `classifyStaleEvent`（判据 5 / 13 的机制面）
+#include "core/sha256.h"
+#include "core/surface.h"
+#include "core/vfs.h"
 
 namespace {
 

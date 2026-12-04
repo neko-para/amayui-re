@@ -68,13 +68,13 @@
 #endif
 
 #include "check.h"
-#include "runtime/clock.h"
-#include "runtime/control.h"
-#include "runtime/control_snapshot.h"
-#include "runtime/engine_marker.h"
-#include "runtime/host_window.h"
-#include "runtime/memory.h"
-#include "runtime/vfs.h"
+#include "core/clock.h"
+#include "win32-obj/control.h"
+#include "win32-obj/control_snapshot.h"
+#include "core/engine_marker.h"
+#include "win32-obj/host_window.h"
+#include "core/memory.h"
+#include "core/vfs.h"
 
 namespace {
 

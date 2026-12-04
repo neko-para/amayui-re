@@ -26,11 +26,11 @@
 #include <vector>
 
 #include "check.h"
-#include "runtime/control_global.h"
-#include "runtime/engine_marker.h"
-#include "runtime/memory.h"
-#include "runtime/script_globals.h"
-#include "runtime/value_codec.h"
+#include "win32-obj/control_global.h"
+#include "core/engine_marker.h"
+#include "core/memory.h"
+#include "ui/script_globals.h"
+#include "host/value_codec.h"
 
 namespace {
 

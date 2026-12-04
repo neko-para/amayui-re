@@ -7,7 +7,7 @@
 // ★ `opName` 的声明一直在 `runtime/insn.h`（与 `Op` 同头），这里不重复。
 #pragma once
 
-#include "runtime/insn.h"
+#include "core/insn.h"
 
 namespace lift {
 

@@ -36,15 +36,15 @@
 #include "aot/aot_dispatch.h"
 #include "aot/call_diag.h"    // 临时诊断：`LIFT_CALL_DIAG=1`（缺省零输出 / 每派发一次表查找判定）
 #include "aot/memcpy_diag.h"  // 临时诊断：`LIFT_MEMCPY_DIAG=1`（缺省零输出 / 每派发一次 bool）
-#include "runtime/lift_instrument.h"  // `LIFT_INSTRUMENT`：每派发 / 每 shim 仪器的编译期门
-#include "runtime/lift_intrinsics.h"  // `--no-intrinsics`（只关闸门；A/B 与诊断）
-#include "runtime/shim_clock_fast.h"  // M2′：trampoline shim 分支的 ClockMs 快路径（判据 + 执行叶子）
-#include "runtime/shim_peek_fast.h"  // M4：trampoline shim 分支的 PeekMessageA 直呼快路径
-#include "runtime/log.h"       // `--log-level`（缺省 warn）：闸 `probe` 这类启动细节
-#include "runtime/control.h"  // Control（PIMPL 门面：⛔ 不含 beast / nlohmann / guest 头）
-#include "runtime/fault_state.h"  // guest fault 现场（AOT 没有 Machine；只登记 / 清除，零周期输出）
-#include "runtime/guest_token.h"  // Phase-0 的 `arm()`（与解释器 `Machine::run` 同一个单例）
-#include "runtime/host_stop.h"  // `kPresenterWindowClosedWhy` / 收口对 `host_stop_reason` 的识别
+#include "core/lift_instrument.h"  // `LIFT_INSTRUMENT`：每派发 / 每 shim 仪器的编译期门
+#include "aot/lift_intrinsics.h"  // `--no-intrinsics`（只关闸门；A/B 与诊断）
+#include "aot/shim_clock_fast.h"  // M2′：trampoline shim 分支的 ClockMs 快路径（判据 + 执行叶子）
+#include "aot/shim_peek_fast.h"  // M4：trampoline shim 分支的 PeekMessageA 直呼快路径
+#include "core/log.h"       // `--log-level`（缺省 warn）：闸 `probe` 这类启动细节
+#include "win32-obj/control.h"  // Control（PIMPL 门面：⛔ 不含 beast / nlohmann / guest 头）
+#include "core/fault_state.h"  // guest fault 现场（AOT 没有 Machine；只登记 / 清除，零周期输出）
+#include "core/guest_token.h"  // Phase-0 的 `arm()`（与解释器 `Machine::run` 同一个单例）
+#include "win32-obj/host_stop.h"  // `kPresenterWindowClosedWhy` / 收口对 `host_stop_reason` 的识别
 #include "win32-shim/kernel32_file.h"  // `vfsTimingFrameBoundary`（`LIFT_VFS_TIMING=1` 的帧边界；缺省 no-op）
 
 namespace lift {

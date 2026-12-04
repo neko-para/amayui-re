@@ -8,7 +8,7 @@
 #include <cstring>
 
 #include "check.h"
-#include "runtime/log.h"
+#include "core/log.h"
 
 int main() {
     using namespace lift_test;

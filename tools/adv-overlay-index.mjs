@@ -6,7 +6,7 @@
  * 也可独立跑：`node tools/adv-overlay-index.mjs gen --write`
  *
  * ## 它解决的那件事
- * 运行时只有 `(script, pos)`（`Tick.now`，见 `apps/emulator-lift/src/runtime/instr_hook.h:21`），
+ * 运行时只有 `(script, pos)`（`Tick.now`，见 `apps/emulator-lift/src/host/instr_hook.h:21`），
  * 而"这一屏的日文原文"在 patch 里是**基线行序**（`ops[].i`）。`i` 是 diff 的行内容锚、**不是语义对应**
  * （译文合并 / 拆行会错位，实证见 `.tmp/plugin-adv-overlay/research.md` §C.4.2）⇒ 本工具按**页**对齐：
  *
@@ -120,7 +120,7 @@ const HELP = `tools/adv-overlay-index.mjs —— ADV 日文 / 页 / 站点反查
 真源
   行序 / patch 语义  tools/lib/patch.mjs（rowsOf / replay）
   指令边界 / argc    packages/age-format 的指令表（instructionByteLength）
-  pos 原点 0x3C      apps/emulator-lift/src/runtime/engine_marker.h（kScriptHeaderLen）
+  pos 原点 0x3C      apps/emulator-lift/src/core/engine_marker.h（kScriptHeaderLen）
   切页（0x72 / 0x71） wait-for-input + 文本层请求（research.md §C.4.3 的 453/453 页数校验；0x71 见 describe）
 
 ★ 先决条件：dist/views/data/ 在场；缺了就 pnpm tools patch view --kind data（一次几秒）。
@@ -680,11 +680,11 @@ export function describe() {
     sources: {
       rowsAndReplay: 'tools/lib/patch.mjs（rowsOf / replay）',
       instructionTable: 'packages/age-format/src/asm/instruction-set.json（经 OPCODE_TABLE / instructionByteLength）',
-      posOrigin: 'apps/emulator-lift/src/runtime/engine_marker.h 的 kScriptHeaderLen = 0x3C',
+      posOrigin: 'apps/emulator-lift/src/core/engine_marker.h 的 kScriptHeaderLen = 0x3C',
       pageBoundary:
         'opcode 0x72 wait-for-input（research.md §C.4.3 的 453/453 页数校验；尾随 0x6f 归本页见 invariant 7）' +
         ' + opcode 0x71 文本层请求（清空 / 复位文本游标；spec 62-adv-text.md，切在它之前；读数见 .tmp/plugin-adv-overlay/adv-index-split-report.md）',
-      runtimeConsumer: 'apps/emulator-lift/src/runtime/instr_hook.h:21（pos = 0x3C + (pc − 体基址)）',
+      runtimeConsumer: 'apps/emulator-lift/src/host/instr_hook.h:21（pos = 0x3C + (pc − 体基址)）',
       fontMetadata:
         '0x75 / 0x197 / 0x76 / 0x77 的操作数（spec 60-ops-forward / 60-ops-scalar）；颜色只存 raw / (global-int X)，不折算 RGB',
       advTextArea:

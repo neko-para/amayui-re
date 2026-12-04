@@ -23,7 +23,7 @@
 
 #include "check.h"
 #include "fixture.h"
-#include "runtime/guest_token.h"
+#include "core/guest_token.h"
 #include "interp/machine.h"
 #include "win32-shim/register.h"
 

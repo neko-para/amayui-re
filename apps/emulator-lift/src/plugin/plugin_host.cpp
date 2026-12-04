@@ -13,10 +13,10 @@
 #include <vector>
 
 #include "plugin/guest_read.h"     // GuestEngineRead（ctx.read.global.get 的生产实现）
-#include "runtime/budget.h"        // Budget（回调预算的唯一真源）
-#include "runtime/host_window.h"   // WindowManager（onReadPoint / releaseOwner）
-#include "runtime/memory.h"        // GuestMemory（attachMemory 的形参）
-#include "runtime/vfs.h"           // openHostFileUtf8（UTF-8 宿主路径）
+#include "host/budget.h"        // Budget（回调预算的唯一真源）
+#include "win32-obj/host_window.h"   // WindowManager（onReadPoint / releaseOwner）
+#include "core/memory.h"        // GuestMemory（attachMemory 的形参）
+#include "core/vfs.h"           // openHostFileUtf8（UTF-8 宿主路径）
 #include "ui/script.h"             // UiHostOps（ctx.profile.* 的既有桥）
 
 namespace lift::plugin {

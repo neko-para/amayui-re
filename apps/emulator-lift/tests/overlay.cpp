@@ -55,16 +55,16 @@
 #include <vector>
 
 #include "check.h"
-#include "runtime/cursor_map.h"
-#include "runtime/font.h"
-#include "runtime/host_encoding.h"
-#include "runtime/host_window.h"  // S9：router 的装/卸判据（WindowManager::uiInputRouter）
-#include "runtime/memory.h"
-#include "runtime/overlay_key.h"  // D4：F9 的按下沿计数（纯函数；本条不依赖窗口）
-#include "runtime/present_sdl.h"
-#include "runtime/surface.h"
-#include "runtime/ui_readings.h"
-#include "runtime/vfs.h"  // openHostFileUtf8（Windows 的 UTF-8 脚本路径）
+#include "host/cursor_map.h"
+#include "host/font.h"
+#include "core/host_encoding.h"
+#include "win32-obj/host_window.h"  // S9：router 的装/卸判据（WindowManager::uiInputRouter）
+#include "core/memory.h"
+#include "win32-obj/overlay_key.h"  // D4：F9 的按下沿计数（纯函数；本条不依赖窗口）
+#include "win32-obj/present_sdl.h"
+#include "core/surface.h"
+#include "host/ui_readings.h"
+#include "core/vfs.h"  // openHostFileUtf8（Windows 的 UTF-8 脚本路径）
 #include "ui/canvas.h"
 #include "ui/element.h"
 #include "ui/hit.h"

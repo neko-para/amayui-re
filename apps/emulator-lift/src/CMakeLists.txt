@@ -25,35 +25,35 @@ add_subdirectory("${PROJECT_SOURCE_DIR}/third_party/quickjs-ng"
 #   `lift_x87_sem` 要调它们）；`Machine` 归 `lift-session`；音频 feeder 归 `lift-session`。
 # =====================================================================================
 set(LIFT_CORE_SOURCES
-    runtime/memory.cpp
+    core/memory.cpp
     # fault 追加现场的线程级种子：写种子的是 memory.cpp（平台 handler，在本 target）
     # ⇒ 种子定义必须也在这里，否则 gen 链接 undefined。
-    runtime/fault_diag_seed.cpp
-    runtime/sha256.cpp
-    runtime/image.cpp
-    runtime/mnemonics.cpp
-    runtime/decode.cpp
-    runtime/x86.cpp
+    core/fault_diag_seed.cpp
+    core/sha256.cpp
+    core/image.cpp
+    core/mnemonics.cpp
+    core/decode.cpp
+    core/x86.cpp
     # 单令牌（guest 执行互斥）：主线程按块取、音频 feeder 每块取。
-    runtime/guest_token.cpp
-    runtime/cp932.cpp
+    core/guest_token.cpp
+    core/cp932.cpp
     # vfs / host_encoding：`image.cpp`（PE 载入）依赖它们 ⇒ 归 core（否则 core 反向依赖 host）。
-    runtime/vfs.cpp
-    runtime/host_encoding.cpp
+    core/vfs.cpp
+    core/host_encoding.cpp
     core/shims.cpp
-    runtime/heap.cpp
-    runtime/handles.cpp
-    runtime/com.cpp
-    runtime/surface.cpp
-    runtime/region.cpp
-    runtime/seh.cpp
-    runtime/guest_call.cpp
-    runtime/fault_state.cpp
-    runtime/fault_diag.cpp
-    runtime/engine_marker.cpp
-    runtime/pe_resource.cpp
-    runtime/lzss.cpp
-    corpus/lst_index.cpp
+    core/heap.cpp
+    core/handles.cpp
+    core/com.cpp
+    core/surface.cpp
+    core/region.cpp
+    core/seh.cpp
+    core/guest_call.cpp
+    core/fault_state.cpp
+    core/fault_diag.cpp
+    core/engine_marker.cpp
+    core/pe_resource.cpp
+    core/lzss.cpp
+    core/lst_index.cpp
     # S1a 拆出的三个 core TU（op_class 出 exec.cpp / 纯语义 helper / 诊断）
     core/op_class.cpp
     core/semantics.cpp
@@ -86,23 +86,23 @@ endif()
 # ⛔ 只经 `core` 的访存 / 时钟 / 日志原语；地址空间 / guest 对象模型都在下层或上层。
 # =====================================================================================
 add_library(host STATIC
-    runtime/audio.cpp
-    runtime/video/movie_decoder.cpp
-    runtime/video/mpeg1_layer1.cpp
-    runtime/budget.cpp
-    runtime/present.cpp
-    runtime/screen_sample.cpp
-    runtime/frame_blit.cpp
-    runtime/cursor_map.cpp
-    runtime/window_scale.cpp
-    runtime/host_cursor.cpp
-    runtime/font.cpp
-    runtime/message_box.cpp
-    runtime/clipboard.cpp
-    runtime/bundle_manifest.cpp
-    runtime/token_phase0_report.cpp
-    runtime/instr_hook.cpp
-    runtime/pixel_format.cpp)
+    host/audio.cpp
+    host/video/movie_decoder.cpp
+    host/video/mpeg1_layer1.cpp
+    host/budget.cpp
+    host/present.cpp
+    host/screen_sample.cpp
+    host/frame_blit.cpp
+    host/cursor_map.cpp
+    host/window_scale.cpp
+    host/host_cursor.cpp
+    host/font.cpp
+    host/message_box.cpp
+    host/clipboard.cpp
+    host/bundle_manifest.cpp
+    host/token_phase0_report.cpp
+    host/instr_hook.cpp
+    host/pixel_format.cpp)
 target_include_directories(host PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(host PUBLIC core SDL3::SDL3)
 target_link_libraries(host PRIVATE
@@ -123,11 +123,11 @@ lift_enable_warnings(host)
 # 也放 intent / edit sink（脚本接口的词汇；plugin 与 ui 共用，放在 ui 里避免 ui→plugin 反向边）。
 # =====================================================================================
 add_library(ui STATIC
-    runtime/intent_queue.cpp
-    runtime/intent_executor.cpp
-    runtime/edit_sink.cpp
-    runtime/engine_frames.cpp
-    runtime/script_globals.cpp
+    ui/intent_queue.cpp
+    ui/intent_executor.cpp
+    ui/edit_sink.cpp
+    ui/engine_frames.cpp
+    ui/script_globals.cpp
     ui/raster.cpp
     ui/present_ui.cpp
     ui/hit.cpp
@@ -145,32 +145,32 @@ lift_enable_warnings(ui)
 #   `input*` / `control_input` / `pointer_core` / `control_ws` / `control_snapshot`。
 # =====================================================================================
 add_library(win32-obj STATIC
-    runtime/host_window.cpp
-    runtime/winmm_context.cpp
-    runtime/winmm_timers.cpp
-    runtime/input.cpp
-    runtime/input_device.cpp
-    runtime/input_script.cpp
-    runtime/control_input.cpp
-    runtime/pointer_core.cpp
-    runtime/control_snapshot.cpp
-    runtime/control_ws.cpp
-    runtime/d3d9.cpp
-    runtime/d3d9_pipeline.cpp
-    runtime/d3d9_gpu.cpp
-    runtime/d3dx9_sprite.cpp
-    runtime/d3dx9_x.cpp
-    runtime/d3dx9_mesh.cpp
-    runtime/ddraw_surface.cpp
-    runtime/math.cpp
-    runtime/png_decode.cpp
-    runtime/present_sdl.cpp
-    runtime/dshow/audio_render.cpp
-    runtime/dshow/graph.cpp
-    runtime/dshow/media_type.cpp
-    runtime/dshow/objects.cpp
-    runtime/dshow/guest_invoke.cpp
-    runtime/dshow/decoder_feed.cpp)
+    win32-obj/host_window.cpp
+    win32-obj/winmm_context.cpp
+    win32-obj/winmm_timers.cpp
+    win32-obj/input.cpp
+    win32-obj/input_device.cpp
+    win32-obj/input_script.cpp
+    win32-obj/control_input.cpp
+    win32-obj/pointer_core.cpp
+    win32-obj/control_snapshot.cpp
+    win32-obj/control_ws.cpp
+    win32-obj/d3d9.cpp
+    win32-obj/d3d9_pipeline.cpp
+    win32-obj/d3d9_gpu.cpp
+    win32-obj/d3dx9_sprite.cpp
+    win32-obj/d3dx9_x.cpp
+    win32-obj/d3dx9_mesh.cpp
+    win32-obj/ddraw_surface.cpp
+    win32-obj/math.cpp
+    win32-obj/png_decode.cpp
+    win32-obj/present_sdl.cpp
+    win32-obj/dshow/audio_render.cpp
+    win32-obj/dshow/graph.cpp
+    win32-obj/dshow/media_type.cpp
+    win32-obj/dshow/objects.cpp
+    win32-obj/dshow/guest_invoke.cpp
+    win32-obj/dshow/decoder_feed.cpp)
 target_include_directories(win32-obj PUBLIC ${PROJECT_SOURCE_DIR}/src)
 # present_sdl.cpp 调 ui 的合成入口（presentUi / hit）⇒ 单向下行边；ui 不反向 include 本 target。
 target_link_libraries(win32-obj PUBLIC host ui glm::glm core)
@@ -267,15 +267,15 @@ add_library(aot STATIC
     aot/aot_host.cpp
     aot/aot_feeder.cpp
     aot/aot_winmm.cpp
-    runtime/lift_abi.cpp
-    runtime/lift_intrinsics.cpp
-    runtime/exec_fpu.cpp
-    runtime/exec_string.cpp
-    runtime/fpu_bridge.cpp
+    aot/lift_abi.cpp
+    aot/lift_intrinsics.cpp
+    aot/exec_fpu.cpp
+    aot/exec_string.cpp
+    aot/fpu_bridge.cpp
     aot/memcpy_diag.cpp
     aot/window_prof.cpp
     aot/frame_bucket.cpp
-    runtime/window_profile.cpp)
+    aot/window_profile.cpp)
 target_include_directories(aot PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(aot PUBLIC plugin win32-shim win32-obj ui host core)
 if(LIFT_AOT_HOST_DEPTH_GUARD)
@@ -293,7 +293,7 @@ if(WIN32)
 else()
     set(_LIFT_AOT_ABI_COMPILE_OPTS "-flto")
 endif()
-set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/runtime/lift_abi.cpp"
+set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/aot/lift_abi.cpp"
     PROPERTIES COMPILE_OPTIONS "${_LIFT_AOT_ABI_COMPILE_OPTS}")
 # 运行库里始终有 lift_abi bitcode ⇒ 每个链它的 target 的链接行都要 -flto。
 target_link_options(aot INTERFACE -flto)
@@ -492,7 +492,7 @@ add_executable(amayui entry/gui_main.cpp gui/config_ui.cpp gui/config_window.cpp
 #   旧的 `emulator-lift-app-config` 静态链把 `host_encoding.o` 带进壳；S1a 取消那个中间层之后，
 #   壳必须自己编这一份 TU（⛔ 不从 DLL 导出内部符号 —— 那会扩大导出面；壳与 DLL 是两个二进制，
 #   各一份不构成 ODR 问题）。
-target_sources(amayui PRIVATE runtime/host_encoding.cpp)
+target_sources(amayui PRIVATE core/host_encoding.cpp)
 if(WIN32)
     # host_encoding.cpp 的 argvUtf8 用 CommandLineToArgvW（shell32）。
     target_link_libraries(amayui PRIVATE shell32)

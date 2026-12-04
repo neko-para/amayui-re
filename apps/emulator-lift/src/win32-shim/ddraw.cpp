@@ -39,14 +39,14 @@
 #include <string>
 #include <vector>
 
-#include "runtime/com.h"
-#include "runtime/log.h"
-#include "runtime/ddraw_surface.h"
-#include "runtime/exec.h"
-#include "runtime/guest_call.h"
+#include "core/com.h"
+#include "core/log.h"
+#include "win32-obj/ddraw_surface.h"
+#include "core/exec.h"
+#include "core/guest_call.h"
 #include "interp/machine.h"
-#include "runtime/memory.h"
-#include "runtime/x86.h"
+#include "core/memory.h"
+#include "core/x86.h"
 #include "win32-shim/register.h"
 
 namespace lift {

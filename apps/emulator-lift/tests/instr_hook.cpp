@@ -50,13 +50,13 @@
 #include <string>
 
 #include "check.h"
-#include "runtime/edit_sink.h"       // ★ tick.edit 的唯一实现（持久写那条判据）
-#include "runtime/engine_marker.h"   // Engine 单例 / 帧记录 / 名字表（与实现同一份偏移）
-#include "runtime/instr_hook.h"
-#include "runtime/memory.h"
-#include "runtime/script_globals.h"  // GlobalValue（edit 的实参）
-#include "runtime/value_codec.h"     // encodeInt（⛔ 不写死编码后的数）
-#include "runtime/x86.h"
+#include "ui/edit_sink.h"       // ★ tick.edit 的唯一实现（持久写那条判据）
+#include "core/engine_marker.h"   // Engine 单例 / 帧记录 / 名字表（与实现同一份偏移）
+#include "host/instr_hook.h"
+#include "core/memory.h"
+#include "ui/script_globals.h"  // GlobalValue（edit 的实参）
+#include "host/value_codec.h"     // encodeInt（⛔ 不写死编码后的数）
+#include "core/x86.h"
 
 namespace {
 

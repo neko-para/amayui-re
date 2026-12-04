@@ -139,16 +139,16 @@
 
 #include "check.h"
 #include "plugin/plugin_host.h"
-#include "runtime/budget.h"         // callbackDiag / pluginThreadCpuNs（2 ms 判据的读数）
-#include "runtime/engine_marker.h"  // kEngineSingletonGlobal（假 Engine 的发布点）
-#include "runtime/font.h"           // FontEngine（C2b：`ctx.draw.measure` 的来路）
-#include "runtime/host_encoding.h"  // 临时 appdata 的 UTF-8 宿主路径（ctx.appdata 的测试）
-#include "runtime/host_window.h"
-#include "runtime/instr_hook.h"     // S0：Run 收口之后 `instrHookList()` 必须为空
-#include "runtime/memory.h"
-#include "runtime/script_globals.h"
-#include "runtime/value_codec.h"  // encodeInt（ENC 往返的断言；⛔ 不写死编码后的数）
-#include "runtime/x86.h"          // S2a：`instrHookProbe(X86&)` 的假 CPU（只填 mem）
+#include "host/budget.h"         // callbackDiag / pluginThreadCpuNs（2 ms 判据的读数）
+#include "core/engine_marker.h"  // kEngineSingletonGlobal（假 Engine 的发布点）
+#include "host/font.h"           // FontEngine（C2b：`ctx.draw.measure` 的来路）
+#include "core/host_encoding.h"  // 临时 appdata 的 UTF-8 宿主路径（ctx.appdata 的测试）
+#include "win32-obj/host_window.h"
+#include "host/instr_hook.h"     // S0：Run 收口之后 `instrHookList()` 必须为空
+#include "core/memory.h"
+#include "ui/script_globals.h"
+#include "host/value_codec.h"  // encodeInt（ENC 往返的断言；⛔ 不写死编码后的数）
+#include "core/x86.h"          // S2a：`instrHookProbe(X86&)` 的假 CPU（只填 mem）
 #include "ui/raster.h"            // measureText / UiBuilder / Element（C2b 的交叉读数）
 #include "ui/script.h"            // UiHostOps（C2b 复审 F2：判 profile 桥有没有被调到）
 

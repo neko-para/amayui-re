@@ -6,14 +6,14 @@
 //   `exec.cpp` 会把 `execInsn` 拖进产品闭包。
 // ⛔ 没实现的操作码不许 no-op：`unimplemented()` 打印 EA + 助记符 + 寄存器 + guest 返回栈，
 //   然后返回 false（plan §6 S3 的"响亮失败"）。
-#include "runtime/exec.h"
+#include "core/exec.h"
 
 #include <cstdio>
 #include <string>
 
-#include "corpus/lst_index.h"
-#include "runtime/host_services.h"
-#include "runtime/x86.h"
+#include "core/lst_index.h"
+#include "core/host_services.h"
+#include "core/x86.h"
 
 namespace lift {
 

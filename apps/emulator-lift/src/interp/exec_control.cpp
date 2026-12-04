@@ -5,8 +5,8 @@
 // ★ `ret` 弹返回地址；`ret N` 还要再抬 esp（stdcall 被调方弹参）。
 #include <cstdio>
 
-#include "runtime/exec.h"
-#include "runtime/x86.h"
+#include "core/exec.h"
+#include "core/x86.h"
 
 namespace lift {
 namespace {

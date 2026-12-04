@@ -11,8 +11,8 @@
 #include <string>
 
 #include "check.h"
-#include "corpus/lst_index.h"
-#include "runtime/decode.h"
+#include "core/lst_index.h"
+#include "core/decode.h"
 
 int main() {
     using namespace lift_test;

@@ -19,7 +19,7 @@
 #include <initializer_list>
 
 #include "check.h"
-#include "runtime/guest_exit.h"
+#include "core/guest_exit.h"
 
 int main() {
     using namespace lift_test;

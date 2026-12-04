@@ -23,7 +23,7 @@
 #include <vector>
 
 #include "check.h"
-#include "runtime/font.h"
+#include "host/font.h"
 #include "ui/canvas.h"
 #include "ui/element.h"
 #include "ui/raster.h"

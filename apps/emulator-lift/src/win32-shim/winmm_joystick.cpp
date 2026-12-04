@@ -7,7 +7,7 @@
 // ★ 每一条都打一行 `[shim]`（SCOPE §3），登记为 `addStub`。
 #include <cstdint>
 
-#include "runtime/x86.h"
+#include "core/x86.h"
 #include "win32-shim/register.h"
 
 namespace lift {

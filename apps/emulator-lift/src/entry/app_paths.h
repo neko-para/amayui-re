@@ -12,8 +12,8 @@
 #include <system_error>
 #include <vector>
 
-#include "runtime/host_encoding.h"  // utf8ToWide / wideToUtf8（Windows 的 UTF-8 路径）
-#include "runtime/vfs.h"            // openHostFileUtf8（Windows 窄 fopen 按 ANSI 码页解释路径）
+#include "core/host_encoding.h"  // utf8ToWide / wideToUtf8（Windows 的 UTF-8 路径）
+#include "core/vfs.h"            // openHostFileUtf8（Windows 窄 fopen 按 ANSI 码页解释路径）
 
 namespace lift::aot {
 

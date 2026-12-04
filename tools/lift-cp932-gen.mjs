@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * tools/lift-cp932-gen.mjs — 生成 `apps/emulator-lift/src/runtime/cp932_table.h`（CP932 表）
+ * tools/lift-cp932-gen.mjs — 生成 `apps/emulator-lift/src/core/cp932_table.h`（CP932 表）
  *
  * 为什么自带表（plan §7.1 的两个选项之一）：
  *   · **确定性**：本线要求"同一份存档名在 Windows / macOS 上编出同一串字节"（plan §7.1 末段）。
@@ -20,7 +20,7 @@ import process from 'node:process';
 
 import { REPO_ROOT } from './lib/paths.mjs';
 
-const OUT = 'apps/emulator-lift/src/runtime/cp932_table.h';
+const OUT = 'apps/emulator-lift/src/core/cp932_table.h';
 const DEC = new TextDecoder('shift_jis', { fatal: true });
 
 /** 与 tools/lib/cp932.mjs 的 CP932_SINGLE 完全一致（Windows CP932 与 WHATWG 的 8 个单字节差异） */
@@ -117,7 +117,7 @@ export const DOMAIN = {
   id: 'lift-cp932',
   title: 'emulator-lift · **CP932 码表派生**（`cp932_table.h`；唯一写入口）',
   data: [
-    '`apps/emulator-lift/src/runtime/cp932_table.h`（**派生、入库**：单字节 256 + 双字节 9604 对）',
+    '`apps/emulator-lift/src/core/cp932_table.h`（**派生、入库**：单字节 256 + 双字节 9604 对）',
   ],
   access: '只读宿主 Node 的 TextDecoder（shift_jis）+ 8 个 CP932 修正；`--write` 才落盘（写后回读复验）',
   tool: 'tools/lift-cp932-gen.mjs',

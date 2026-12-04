@@ -8,8 +8,8 @@
 #include <vector>
 
 #include "check.h"
-#include "runtime/frame_blit.h"
-#include "runtime/present_sdl.h"
+#include "host/frame_blit.h"
+#include "win32-obj/present_sdl.h"
 
 #include <SDL3/SDL.h>
 

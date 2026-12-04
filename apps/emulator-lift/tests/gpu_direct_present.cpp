@@ -14,10 +14,10 @@
 #include <vector>
 
 #include "check.h"
-#include "runtime/gpu_raster.h"
-#include "runtime/memory.h"
-#include "runtime/present_sdl.h"
-#include "runtime/surface.h"
+#include "host/gpu_raster.h"
+#include "core/memory.h"
+#include "win32-obj/present_sdl.h"
+#include "core/surface.h"
 
 #include <SDL3/SDL.h>
 

@@ -60,12 +60,12 @@
 
 #include "check.h"
 #include "gpu_arm.h"
-#include "runtime/d3d9.h"
-#include "runtime/d3d9_pipeline.h"  // 混合状态常量（kRsSrcBlend / kBlendSrcAlpha …）
-#include "runtime/d3dx9_sprite.h"
+#include "win32-obj/d3d9.h"
+#include "win32-obj/d3d9_pipeline.h"  // 混合状态常量（kRsSrcBlend / kBlendSrcAlpha …）
+#include "win32-obj/d3dx9_sprite.h"
 #include "interp/machine.h"
-#include "runtime/png_decode.h"
-#include "runtime/surface.h"
+#include "win32-obj/png_decode.h"
+#include "core/surface.h"
 #include "win32-shim/register.h"
 
 namespace {

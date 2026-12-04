@@ -27,11 +27,11 @@
 #include <string>
 #include <vector>
 
-#include "runtime/cp932.h"
-#include "runtime/font.h"
-#include "runtime/guest_call.h"
-#include "runtime/host_thread_gate.h"
-#include "runtime/x86.h"
+#include "core/cp932.h"
+#include "host/font.h"
+#include "core/guest_call.h"
+#include "win32-obj/host_thread_gate.h"
+#include "core/x86.h"
 #include "win32-shim/register.h"
 
 namespace lift {

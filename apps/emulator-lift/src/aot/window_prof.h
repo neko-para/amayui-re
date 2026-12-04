@@ -39,7 +39,7 @@
 #include <utility>
 #include <vector>
 
-#include "runtime/present.h"  // `PresentBreakdown`（present 子桶的唯一来源）
+#include "host/present.h"  // `PresentBreakdown`（present 子桶的唯一来源）
 
 namespace lift::aot {
 

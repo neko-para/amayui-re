@@ -19,9 +19,9 @@
 
 #include "check.h"
 #include "fixture.h"
-#include "runtime/image.h"
+#include "core/image.h"
 #include "interp/machine.h"
-#include "runtime/pe_resource.h"
+#include "core/pe_resource.h"
 #include "win32-shim/register.h"
 
 namespace {

@@ -45,10 +45,10 @@
 #endif
 
 #include "check.h"
-#include "runtime/engine_marker.h"
-#include "runtime/input_script.h"
+#include "core/engine_marker.h"
+#include "win32-obj/input_script.h"
 #include "interp/machine.h"
-#include "runtime/memory.h"
+#include "core/memory.h"
 
 namespace {
 

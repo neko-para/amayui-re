@@ -20,7 +20,7 @@
 #include "aot/aot_dispatch.h"
 
 #include "aot/call_diag.h"  // 临时诊断（`LIFT_CALL_DIAG=1`）：S7 宿主调用路径的 per-function 计数
-#include "runtime/instr_hook.h"  // ★ S0：注入面可见性（`instrHookSetInjectionSites`）
+#include "host/instr_hook.h"  // ★ S0：注入面可见性（`instrHookSetInjectionSites`）
 
 #include <mutex>
 

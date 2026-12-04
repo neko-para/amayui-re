@@ -127,19 +127,19 @@
 #include <utility>
 #include <vector>
 
-#include "gen/aot_hook_ea.h"
+#include "core/aot_hook_ea.h"
 #include "gen/closure_scan.h"
 #include "gen/lift_aot_text.h"
 #include "gen/lift_gen_emit.h"
 #include "gen/lift_iat.h"
 #include "gen/lift_struct.h"
-#include "runtime/decode.h"
+#include "core/decode.h"
 #include "core/op_class.h"
-#include "runtime/host_encoding.h"
-#include "runtime/image.h"
-#include "runtime/memory.h"
-#include "runtime/sha256.h"  // `--split` 清单里每份的 sha256（与 PE pin 同一份实现）
-#include "runtime/shim_fast.h"  // direct-clock：`fastShimFor(module,name) == ClockMs`（唯一名单）
+#include "core/host_encoding.h"
+#include "core/image.h"
+#include "core/memory.h"
+#include "core/sha256.h"  // `--split` 清单里每份的 sha256（与 PE pin 同一份实现）
+#include "core/shim_fast.h"  // direct-clock：`fastShimFor(module,name) == ClockMs`（唯一名单）
 #include "win32-shim/register.h"
 
 // ★ S7-IAT（REQ-01M86NMT0YJ9V78XS2DZZV364Q）：`call *<IAT 槽>` 的清理字节建模开关，

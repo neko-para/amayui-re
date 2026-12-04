@@ -18,7 +18,7 @@
 #include <SDL3/SDL.h>
 
 #include "check.h"
-#include "runtime/present_sdl.h"
+#include "win32-obj/present_sdl.h"
 
 namespace lift_test {
 

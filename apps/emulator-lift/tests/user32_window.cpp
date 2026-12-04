@@ -16,9 +16,9 @@
 #endif
 
 #include "check.h"
-#include "runtime/cp932.h"
+#include "core/cp932.h"
 #include "interp/machine.h"
-#include "runtime/region.h"
+#include "core/region.h"
 #include "win32-shim/register.h"
 
 namespace {

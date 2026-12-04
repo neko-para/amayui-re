@@ -38,11 +38,11 @@
 #include <cstddef>
 #include <cstdint>
 
-#include "runtime/guest_token.h"     // P4：killEvent 的 YieldGuard（持令牌阻塞 = 死锁）
-#include "runtime/host_thread_gate.h"  // P4：trace 互斥的 LoudStop（与 phase 1 同一出口）
-#include "runtime/lift_abi.h"        // P4：`liftAotShimTrace`（⛔ 不引用 aot_run.cpp 的匿名 shimTraceOn）
-#include "runtime/winmm_timers.h"    // P4：`cpu.winmm` 的服务面（setEvent / killEvent）
-#include "runtime/x86.h"
+#include "core/guest_token.h"     // P4：killEvent 的 YieldGuard（持令牌阻塞 = 死锁）
+#include "win32-obj/host_thread_gate.h"  // P4：trace 互斥的 LoudStop（与 phase 1 同一出口）
+#include "aot/lift_abi.h"        // P4：`liftAotShimTrace`（⛔ 不引用 aot_run.cpp 的匿名 shimTraceOn）
+#include "win32-obj/winmm_timers.h"    // P4：`cpu.winmm` 的服务面（setEvent / killEvent）
+#include "core/x86.h"
 #include "win32-shim/register.h"
 #include "win32-shim/time_zone.h"
 

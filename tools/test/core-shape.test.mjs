@@ -7,7 +7,7 @@
  * C1c 追加 `intent*` / `edit_sink*` / `engine_read.h` 七个文件）。
  *
  * ## 判据（红了意味着什么）
- * ① **白名单逐文件读**（⛔ 不是扫目录）：`src/runtime/` 是**共用**目录（套件 / shim 的邻居），
+ * ① **白名单逐文件读**（⛔ 不是扫目录）：`src/` 下各层（core / host / ui / win32-obj）是**共用**目录（套件 / shim 的邻居），
  *    扫目录会把配方执行器自己的文件也算成"核心" ⇒ 只能显式列。另有一条**地板**：
  *    白名单里每个文件都必须存在且非空 —— 否则改名 / 搬走之后本守卫会**静默变绿**（扫空集合）。
  * ② **核心不许出现 plan 状态机的标识符**：`class InputPlan` / `InputPlan::` /
@@ -51,31 +51,31 @@ const ROOT = new URL('../../', import.meta.url);
 const CORE_FILES = [
   // ── C1a：`InputPlan : PointerCore` 抽出来的共享实现 —— C1b/C1c 的核心直接继承它，
   //    所以它同样"不许长出配方状态机"（文件集合漏了这 3 个 = 守卫缺口，见头注 ②）。
-  'apps/emulator-lift/src/runtime/input_point.h',
-  'apps/emulator-lift/src/runtime/pointer_core.h',
-  'apps/emulator-lift/src/runtime/pointer_core.cpp',
-  'apps/emulator-lift/src/runtime/budget.h',
-  'apps/emulator-lift/src/runtime/budget.cpp',
+  'apps/emulator-lift/src/core/input_point.h',
+  'apps/emulator-lift/src/win32-obj/pointer_core.h',
+  'apps/emulator-lift/src/win32-obj/pointer_core.cpp',
+  'apps/emulator-lift/src/host/budget.h',
+  'apps/emulator-lift/src/host/budget.cpp',
   // ── C1c：Intent（插件侧 Input）+ EditSink（Edit）+ EngineRead（只读）+ executor（唯一 pump）──
-  'apps/emulator-lift/src/runtime/intent.h',
-  'apps/emulator-lift/src/runtime/intent_queue.h',
-  'apps/emulator-lift/src/runtime/intent_queue.cpp',
-  'apps/emulator-lift/src/runtime/intent_executor.h',
-  'apps/emulator-lift/src/runtime/intent_executor.cpp',
-  'apps/emulator-lift/src/runtime/engine_read.h',
-  'apps/emulator-lift/src/runtime/edit_sink.h',
-  'apps/emulator-lift/src/runtime/edit_sink.cpp',
+  'apps/emulator-lift/src/ui/intent.h',
+  'apps/emulator-lift/src/ui/intent_queue.h',
+  'apps/emulator-lift/src/ui/intent_queue.cpp',
+  'apps/emulator-lift/src/ui/intent_executor.h',
+  'apps/emulator-lift/src/ui/intent_executor.cpp',
+  'apps/emulator-lift/src/ui/engine_read.h',
+  'apps/emulator-lift/src/ui/edit_sink.h',
+  'apps/emulator-lift/src/ui/edit_sink.cpp',
   // ── C2a：读点观察者（核心面；`input.h` 四个投递口的第二个接收者）+ 插件适配层 ──
   //   ★ `src/plugin/**` 为什么在这个白名单里：它是 **guest 写 / 输入施加**的**第二入口**面 ——
   //     一旦它自己直接 `input::*` 或 `writeGlobal`（而不是只经 `IntentQueue` / `EditSink`），
   //     就又多了一条施加路径，而且**没有运行期症状**（合同 §6 行 11 / 22）。
   //   ★ 这些文件逐文件列出（⛔ 不扫目录）：`src/plugin/` 将来会长出 C2b/C2c 的东西，
   //     扫目录会把它们一并算成"核心"。
-  'apps/emulator-lift/src/runtime/read_point.h',
+  'apps/emulator-lift/src/core/read_point.h',
   // ★ 2026-11-25：`ctx.appdata` / `ctx.config` 的**值类型头**（语言无关；插件宿主 I/O 的词汇）。
   //   它们不是 `src/plugin/**`，但同属"插件能碰到的第二入口面" ⇒ 显式登记（⑥ 的覆盖检查也点名）。
-  'apps/emulator-lift/src/runtime/appdata.h',
-  'apps/emulator-lift/src/runtime/config.h',
+  'apps/emulator-lift/src/ui/appdata.h',
+  'apps/emulator-lift/src/ui/config.h',
   'apps/emulator-lift/src/plugin/plugin_host.h',
   'apps/emulator-lift/src/plugin/plugin_host.cpp',
   // ★ 2026-11-25：`ctx.appdata` 的宿主实现（只读 stat；appdata-only）。它是**第二入口**面的近邻
@@ -88,10 +88,10 @@ const CORE_FILES = [
   'apps/emulator-lift/src/plugin/plugin_config.cpp',
   // ★ 2026-11-28（B 片）：`ctx.patch` 的 ADV 日文反查索引（manifest 白名单 + 逐脚本懒加载）与
   //   它的**语言无关值头**。索引是宿主 I/O（第二个 include nlohmann 的插件 TU）⇒ 同样逐文件登记；
-  //   `runtime/patch_view.h` 是值类型头（⛔ 无 nlohmann / ⛔ 无 JS），与 `runtime/config.h` 同一条。
+  //   `ui/patch_view.h` 是值类型头（⛔ 无 nlohmann / ⛔ 无 JS），与 `ui/config.h` 同一条。
   'apps/emulator-lift/src/plugin/plugin_patch_index.h',
   'apps/emulator-lift/src/plugin/plugin_patch_index.cpp',
-  'apps/emulator-lift/src/runtime/patch_view.h',
+  'apps/emulator-lift/src/ui/patch_view.h',
   'apps/emulator-lift/src/plugin/guest_read.h',
   'apps/emulator-lift/src/plugin/guest_read.cpp',
   // ★ S1（2026-11-25）：`--plugin <id|path>` 的纯解析器（id 语法 + 两处非递归根）。它不碰 guest /
@@ -368,19 +368,19 @@ test('⑤ `quickjs.h` 的 include 图只有一条：`ui/quickjs_value.h` → `ui
   );
   // ★ 反向自检：判据不是"walk 没读到文件"—— 至少要有几十个源文件，且必须包含那两条边的两端。
   assert.ok(files.length > 50, `walk 只读到 ${files.length} 个源文件（路径/扩展名写错了？）`);
-  assert.ok(hit('#include "runtime/input.h"').length > 0, '反向自检：连 `runtime/input.h` 都读不到 ⇒ walk 坏了');
+  assert.ok(hit('#include "core/x86.h"').length > 0, '反向自检：连 `core/x86.h` 都读不到 ⇒ walk 坏了');
 });
 
 test('⑦ `instr_hook` 的**代码**里 0 命中 `quickjs`（反向 sink 必须是无 JS 类型的函数指针）', () => {
-  // ★ S2a：`src/runtime/instr_hook.{h,cpp}` 是"指令点 → ui 层 JS"的**反向通道**的 runtime 半。
+  // ★ S2a：`src/host/instr_hook.{h,cpp}` 是"指令点 → ui 层 JS"的**反向通道**的宿主半。
   //   它**不认识 JS**：sink 的签名全是 `void*` + 函数指针（`InstrHit` 是纯值）。
   //   红了 = 有人把它写成"include quickjs 直接跑 JS" ⇒ 第二个 QJS TU + runtime 依赖 ui 层，
   //   同时 `ui/quickjs_value.h` 的唯一消费者不再唯一（⑤ 也会跟着红，但 ⑤ 的失败文案会误导）。
   // ★ 为什么**必须单独加**（不能只塞进 `CORE_FILES`）：`instr_hook.*` 不在那个白名单里
   //   （它不属于 C1b/C1c 的核心集合），而 `PLUGIN_FORBIDDEN` 只对 `src/plugin/**` 生效。
   const rels = [
-    'apps/emulator-lift/src/runtime/instr_hook.h',
-    'apps/emulator-lift/src/runtime/instr_hook.cpp',
+    'apps/emulator-lift/src/host/instr_hook.h',
+    'apps/emulator-lift/src/host/instr_hook.cpp',
   ];
   const reported = [];
   for (const rel of rels) {
@@ -391,8 +391,8 @@ test('⑦ `instr_hook` 的**代码**里 0 命中 `quickjs`（反向 sink 必须�
   assert.deepEqual(
     reported,
     [],
-    '`instr_hook` 是 runtime 面：⛔ 不许出现 `quickjs`（sink 只能是函数指针 + 纯值；' +
-      '第二个 QJS TU / runtime→ui 依赖都从这里开始）：\n  ' +
+    '`instr_hook` 是宿主面：⛔ 不许出现 `quickjs`（sink 只能是函数指针 + 纯值；' +
+      '第二个 QJS TU / host→ui 依赖都从这里开始）：\n  ' +
       reported.join('\n  '),
   );
   // ★ 反向自检：判据不是恒真 —— 注入一条必须被点名；且**注释**里的同名词不许命中
@@ -541,16 +541,16 @@ test('⑥ 覆盖检查：`src/plugin/` 下**每个** .cpp/.h 都在白名单里�
   const probe = [...onDisk, 'apps/emulator-lift/src/plugin/not-listed.cpp'].filter((rel) => !listed.has(rel));
   assert.deepEqual(probe, ['apps/emulator-lift/src/plugin/not-listed.cpp'], '覆盖判据恒真（注入的未登记文件没被点名）');
   // ★ 2026-11-25（复审 minor 10）：`src/plugin/` 之外的**插件值类型头**也逐文件点名
-  //   （⛔ 不扫整个 `src/runtime/`：那里有 shim / 解码等本单之外的邻居）。
+  //   （⛔ 不扫整个 `src/`：那里有 shim / 解码等本单之外的邻居）。
   const EXTRA_CORE_FILES = [
-    'apps/emulator-lift/src/runtime/appdata.h',
-    'apps/emulator-lift/src/runtime/config.h',
+    'apps/emulator-lift/src/ui/appdata.h',
+    'apps/emulator-lift/src/ui/config.h',
   ];
   const missingExtra = EXTRA_CORE_FILES.filter((rel) => !listed.has(rel));
   assert.deepEqual(
     missingExtra,
     [],
-    '`src/runtime/{appdata,config}.h` 没进 `CORE_FILES` ⇒ ②/④ 的禁用词扫不到它们：\n  ' +
+    '`src/ui/{appdata,config}.h` 没进 `CORE_FILES` ⇒ ②/④ 的禁用词扫不到它们：\n  ' +
       missingExtra.join('\n  '),
   );
 });

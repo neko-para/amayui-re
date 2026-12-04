@@ -11,8 +11,8 @@
 #include <cstdint>
 #include <string>
 
-#include "runtime/font.h"
-#include "runtime/x86.h"
+#include "host/font.h"
+#include "core/x86.h"
 #include "win32-shim/register.h"
 
 namespace lift {

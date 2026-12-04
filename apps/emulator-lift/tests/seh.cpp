@@ -46,8 +46,8 @@
 #include "check.h"
 #include "fixture.h"
 #include "interp/machine.h"
-#include "runtime/memory.h"
-#include "runtime/window_profile.h"
+#include "core/memory.h"
+#include "aot/window_profile.h"
 #include "win32-shim/register.h"
 
 namespace {

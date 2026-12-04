@@ -12,7 +12,7 @@
 #include <system_error>
 
 #include "entry/app_paths.h"
-#include "runtime/vfs.h"
+#include "core/vfs.h"
 
 #ifdef _WIN32
 #ifndef NOMINMAX

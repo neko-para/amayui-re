@@ -29,8 +29,8 @@
 #include <mutex>
 #include <string>
 
-#include "runtime/winmm_timers.h"
-#include "runtime/x86.h"
+#include "win32-obj/winmm_timers.h"
+#include "core/x86.h"
 
 namespace lift {
 

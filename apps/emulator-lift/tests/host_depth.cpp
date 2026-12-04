@@ -24,9 +24,9 @@
 #include <string>
 
 #include "check.h"
-#include "runtime/host_depth.h"
-#include "runtime/lift_abi.h"
-#include "runtime/x86.h"
+#include "core/host_depth.h"
+#include "aot/lift_abi.h"
+#include "core/x86.h"
 
 namespace {
 

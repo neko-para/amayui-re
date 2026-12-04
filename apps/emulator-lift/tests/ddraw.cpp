@@ -22,7 +22,7 @@
 #include <vector>
 
 #include "check.h"
-#include "runtime/ddraw_surface.h"
+#include "win32-obj/ddraw_surface.h"
 #include "interp/machine.h"
 #include "win32-shim/register.h"
 

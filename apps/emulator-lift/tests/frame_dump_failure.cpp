@@ -34,11 +34,11 @@
 
 #include "check.h"
 
-#include "runtime/guest_token.h"
-#include "runtime/host_encoding.h"
-#include "runtime/memory.h"
-#include "runtime/present.h"
-#include "runtime/surface.h"
+#include "core/guest_token.h"
+#include "core/host_encoding.h"
+#include "core/memory.h"
+#include "host/present.h"
+#include "core/surface.h"
 
 namespace {
 

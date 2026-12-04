@@ -15,7 +15,7 @@
 
 #include <string>
 
-#include "runtime/appdata.h"
+#include "ui/appdata.h"
 
 namespace lift::plugin {
 
