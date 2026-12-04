@@ -5,7 +5,7 @@ project(emulator-lift
     DESCRIPTION "Run AGE.EXE's real machine code on a guest-state x86 interpreter (SDL3 host)"
     LANGUAGES C CXX)
 
-# ★ **发布 / 体验档：不编译 AOT 的每派发 / 每 shim 仪器**（设计 `.tmp/lift-eff/shim-boundary-design.md` §3）。
+# ★ **发布 / 体验档：不编译 AOT 的每派发 / 每 shim 仪器**。
 #   · ON  = dev / 验收（三个 preset 都是 RelWithDebInfo ⇒ 默认 ON ⇒ 现有 CTest 一条不改）
 #   · OFF = Release / 体验构建（`-DLIFT_INSTRUMENT=OFF`）
 #   ⛔ 缺省值**不按 `LIFT_BUILD_TESTS` 推**：那会让"只构建产品"的树与"要跑测"的树行为不同。
@@ -108,7 +108,7 @@ add_test(NAME lift-aot-split-manifest
 #   行都以 ` #0 {` 结尾。
 #   为什么这是判据（⛔ 不是风格检查）：LLVM 的 LTO 内联器 `areInlineCompatible()` 比的是**函数属性**
 #   —— 一侧缺属性 ⇒ `lift_tick` / `lift_note_write` 一条都不内联，而**没有任何东西会喊**
-#   （构建成功、产物正常、运行结果一样，只是没有收益）。`.tmp/lto/report.md` §5.2/§5.3。
+#   （构建成功、产物正常、运行结果一样，只是没有收益）。
 #   ★ 期望值就是"生成命令用的那两个变量"（同一份），⛔ 不从 `.ll` 里反读（那是自证）。
 #   ★ `LIFT_AOT_SPLIT=1` 也在这同一处注册：份数由 `LIFT_AOT_SPLIT` 决定，产物名口径与
 #     `--verify-split` 一致（N=1 ⇒ `lift_aot.ll`；N>1 ⇒ `lift_aot.partNN.ll`）。
