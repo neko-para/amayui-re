@@ -51,7 +51,16 @@ void shimHeapQueryInformation(X86&, ShimCall& call) {
     shimLog("kernel32", "HeapQueryInformation", "没有实现任何堆信息类（M1a 不需要）");
 }
 
-void shimHeapValidate(X86&, ShimCall& call) { call.result = 1; }  // 我们的堆只有一份、且操作即时校验
+void shimHeapValidate(X86&, ShimCall& call) {
+    // 偏差：堆只有一份（`GuestHeap`）且操作即时校验 ⇒ 本 API **未校验**任何东西，恒 TRUE。
+    // 首调用记录一次（未导入、仅动态可达；将来真被解析到时这条是唯一记录面）。
+    static bool noted = false;
+    if (!noted) {
+        noted = true;
+        shimLog("kernel32", "HeapValidate", "恒 TRUE：未校验（单一 guest 堆，操作即时校验）");
+    }
+    call.result = 1;
+}
 void shimHeapCompact(X86&, ShimCall& call) { call.result = 0; }   // 没有可压缩的（无 LFH）
 void shimHeapLock(X86&, ShimCall& call) { call.result = 1; }
 void shimHeapUnlock(X86&, ShimCall& call) { call.result = 1; }
@@ -788,8 +797,26 @@ void shimLCMapStringW(X86& cpu, ShimCall& call) {
 
 void shimIsValidLocale(X86&, ShimCall& call) { call.result = 1; }
 // ★ `GetLocaleInfoA` 已搬到 `kernel32_string.cpp`（与 W 共用一张 locale 表；2026-11-04）。
-void shimGetUserDefaultLCID(X86&, ShimCall& call) { call.result = 0x0409; }
-void shimGetSystemDefaultLCID(X86&, ShimCall& call) { call.result = 0x0409; }
+// ★ 偏差（SCOPE 候选"locale 默认 en-US"）：默认 LCID 恒 0x0409，不改（guest 可见、无证据说它错）。
+//   引擎自己常用 0x0411(ja-JP) 查表；locale 表覆盖（51 种 LCType）是独立功能单。
+void shimGetUserDefaultLCID(X86&, ShimCall& call) {
+    static bool noted = false;
+    if (!noted) {
+        noted = true;
+        shimLog("kernel32", "GetUserDefaultLCID",
+                "默认 en-US(0x0409)：引擎自己常用 0x0411 查表；locale 表覆盖另开单");
+    }
+    call.result = 0x0409;
+}
+void shimGetSystemDefaultLCID(X86&, ShimCall& call) {
+    static bool noted = false;
+    if (!noted) {
+        noted = true;
+        shimLog("kernel32", "GetSystemDefaultLCID",
+                "默认 en-US(0x0409)：引擎自己常用 0x0411 查表；locale 表覆盖另开单");
+    }
+    call.result = 0x0409;
+}
 void shimGetThreadLocale(X86&, ShimCall& call) { call.result = 0x0409; }
 void shimSetThreadLocale(X86&, ShimCall& call) { call.result = 1; }
 void shimGetUserDefaultUILanguage(X86&, ShimCall& call) { call.result = 0x0409; }

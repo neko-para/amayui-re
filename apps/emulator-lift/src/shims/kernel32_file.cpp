@@ -30,8 +30,10 @@
 //      ⛔ 仍**不实现真共享锁**，也**不建模** `FILE_SHARE_DELETE` 与 `DELETE` 访问位
 //      （`0x00010000`；本模拟器只有一个进程、没有别的进程能删/锁文件）—— 请求了 DELETE 会留日志。
 //   3. **`dwFlagsAndAttributes` 基本忽略**：`FILE_FLAG_BACKUP_SEMANTICS`（开目录）/
-//      `FILE_FLAG_DELETE_ON_CLOSE` / `FILE_ATTRIBUTE_TEMPORARY` / `FILE_FLAG_OVERLAPPED` 都不建模；
-//      请求了 `FILE_FLAG_BACKUP_SEMANTICS` 就留一行日志。**目录仍然打不开**（真机不带这个标志也打不开）。
+//      `FILE_FLAG_DELETE_ON_CLOSE` / `FILE_ATTRIBUTE_TEMPORARY` / `FILE_FLAG_OVERLAPPED` **都不建模**
+//      （不实现删除 / 临时 / 重叠 I/O 语义）；四个位**各自在打开点留一行记录**
+//      （`BACKUP_SEMANTICS` / `TEMPORARY` / `OVERLAPPED` = Debug，`DELETE_ON_CLOSE` = Info，
+//      见 `createFile`）。**目录仍然打不开**（真机不带这个标志也打不开）。
 //   4. **`lpSecurityAttributes` / `hTemplateFile` 忽略**：本模拟器没有安全描述符与文件模板。
 //   5. **`SetFileAttributesA` 只模拟 READONLY**（宿主权限位）；HIDDEN / SYSTEM / ARCHIVE 等属性位
 //      只回读成"文件恒有 ARCHIVE"，⛔ 不落盘。请求了别的位会留一行日志。
@@ -219,6 +221,10 @@ constexpr std::uint32_t kFileCurrent = 1u;
 constexpr std::uint32_t kFileEnd = 2u;
 
 constexpr std::uint32_t kFileFlagBackupSemantics = 0x02000000u;
+// 偏差 3：以下三位在本线都不建模，只在 `createFile` 打开点各留一行记录。
+constexpr std::uint32_t kFileFlagDeleteOnClose = 0x04000000u;   // FILE_FLAG_DELETE_ON_CLOSE
+constexpr std::uint32_t kFileAttributeTemporary = 0x00000100u;  // FILE_ATTRIBUTE_TEMPORARY
+constexpr std::uint32_t kFileFlagOverlapped = 0x40000000u;      // FILE_FLAG_OVERLAPPED
 
 // WIN32_FIND_DATAA（x86，0x140 字节）的字段偏移
 constexpr std::uint32_t kFindDataSize = 0x140u;
@@ -1030,6 +1036,26 @@ void createFile(X86& cpu, ShimCall& call, bool wide) {
         shimLogDebug("kernel32", api,
                 "dwFlagsAndAttributes=0x%08X 里的 FILE_FLAG_BACKUP_SEMANTICS 不建模：目录仍然打不开",
                 flags);
+    }
+    // 偏差 3：另外三个 FILE_FLAG_* / FILE_ATTRIBUTE_* 也不建模，但**打开点各留一行记录**
+    // （静态普查：全代码 0 个调用者传这三位；将来真有人传时这条是唯一的记录面）。
+    if ((flags & kFileFlagDeleteOnClose) != 0) {
+        shimLog("kernel32", api,
+                "dwFlagsAndAttributes=0x%08X 含 FILE_FLAG_DELETE_ON_CLOSE(0x%08X)：不实现删除语义"
+                "（见文件头偏差 3）",
+                flags, kFileFlagDeleteOnClose);
+    }
+    if ((flags & kFileAttributeTemporary) != 0) {
+        shimLogDebug("kernel32", api,
+                "dwFlagsAndAttributes=0x%08X 含 FILE_ATTRIBUTE_TEMPORARY(0x%08X)：只是缓存提示，"
+                "不建模（偏差 3）",
+                flags, kFileAttributeTemporary);
+    }
+    if ((flags & kFileFlagOverlapped) != 0) {
+        shimLogDebug("kernel32", api,
+                "dwFlagsAndAttributes=0x%08X 含 FILE_FLAG_OVERLAPPED(0x%08X)：本线单线程同步 I/O，"
+                "不建模（偏差 3）",
+                flags, kFileFlagOverlapped);
     }
 
     // dwDesiredAccess 的完整解码：GENERIC_* 与具体的 FILE_*_DATA 位都要认。
@@ -1996,6 +2022,11 @@ void shimCopyFileA(X86& cpu, ShimCall& call) {
     }
     // ★ C6 失效点：目标路径出现（AppData 目标不经影子解析；影子目标上面的 copy-up 分支也会 +1 代）。
     cpu.vfs->invalidatePathCache();
+    // 偏差 7：本线用宿主 `copy_file` ⇒ 只复制内容；属性 / 时间戳不复制（真机 `CopyFile` 会复制
+    // 属性）。成功路径留一行 Debug，便于核对"存档时间戳被读"类问题。
+    shimLogDebug("kernel32", api,
+            "已复制 \"%s\" → \"%s\"：只复制内容；属性 / 时间戳不复制（见文件头偏差 7）",
+            src_guest.c_str(), dst_guest.c_str());
     call.result = 1;
 }
 
@@ -2379,6 +2410,12 @@ void shimGetTempFileNameA(X86& cpu, ShimCall& call) {
                     shadow_guest.c_str(), shadow_host.c_str());
         }
         writeTempName(name);
+        // 偏差 8：uUnique==0 的序号是**本线有意偏差** —— 确定性从 0 起找空号（真机从系统时间起）。
+        // 成功路径留一行 Info（序号 + guest 全路径），否则这条 SCOPE 点名的偏差在运行时不可见。
+        const std::string guest_path = guest_dir + (guest_dir.empty() ? "" : "\\") + name;
+        shimLog("kernel32", api,
+                "uUnique=0 ⇒ 序号 %u、全路径 \"%s\"（本线确定性从 0 起；真机从系统时间起）",
+                i, guest_path.c_str());
         call.result = i;
         return;
     }

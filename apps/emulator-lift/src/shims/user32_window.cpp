@@ -576,6 +576,17 @@ void shimGetAsyncKeyState(X86& cpu, ShimCall& call) {
 
 void shimGetForegroundWindow(X86& cpu, ShimCall& call) {
     (void)cpu;
+    // ★ 保持返回 0（SCOPE 候选"激活消息族不合成"）。引擎唯一站点是 `WM_TIMER(id=2)` 里
+    //   `cmp eax, esi`：非 0 会每 10 s 合成一次 `WM_ACTIVATEAPP(TRUE)`，把光标居中 / 窗口重定位 /
+    //   `set:CreateObject` 拉进未测量的引擎路径。⛔ 不要改成返回主窗口。
+    //   引擎 `.data` 的 `0x551B3C = 1`（"启动即 active"）是本线**声明的不变量**，不靠本 API 维持。
+    static bool noted = false;
+    if (!noted) {
+        noted = true;
+        shimLog("user32", "GetForegroundWindow",
+                "后台窗口不建模（恒 0）：不合成 WM_ACTIVATE / WM_ACTIVATEAPP / WM_SETFOCUS；"
+                "引擎启动即认为 active（0x551B3C=1 是声明的不变量）");
+    }
     call.result = 0;  // P0 没有“前台”概念；engine 只拿它做比较
 }
 
@@ -921,6 +932,13 @@ void shimWaitMessage(X86& cpu, ShimCall& call) {
     // ★ 空队列的**限频非阻塞**宿主泵（设计 v2 §4.1；Wait 也读消息队列，职责与 Peek 同形）。
     if (cpu.windows->pumpHostEventsPeek(cpu)) noteHostStopIfRequested(cpu);
     // ⛔ 不推时钟（那需要虚拟时钟）：墙钟只由真实时间/`Sleep` 推进；本 shim 不阻塞宿主。
+    // ★ 偏差记录：WaitMessage 不阻塞；真正的等待发生在随后的 `GetMessageA`（宿主消息泵）。
+    static bool noted = false;
+    if (!noted) {
+        noted = true;
+        shimLog("user32", "WaitMessage",
+                "不阻塞（只 pumpTimers + 限频宿主泵）；真等待在随后的 GetMessageA 宿主泵");
+    }
     call.result = 1;
 }
 
@@ -939,6 +957,16 @@ void shimGetQueueStatus(X86& cpu, ShimCall& call) {
     // ★ 投递层（S1）：这是**队列读点**（见 `runtime/input.h` 的四类）。今天返回值恒 0（P0
     //   保守"没有队列状态"）；下面那次 `queueSize()` 读**不改变返回值**，只让"本函数读消息队列"
     //   在源码上成立（守卫 ② 按谓词判，不按名单 —— 否则它会被判成"没接线的队列读者"）。
+    // ★ 偏差记录（SCOPE 候选"线程消息队列不建模"）：本线没有线程消息队列，恒 0 只门控 guest 的
+    //   `AMUnblock` 排空 + 重投分支（`0x4CFA52 jz`）；`MsgWaitForMultipleObjects` 的返回值来自
+    //   自己的 `edi`（`0x4CFA9C mov eax, edi`），**不受 QS 位影响**。⛔ 不实现真队列。
+    static bool noted = false;
+    if (!noted) {
+        noted = true;
+        shimLog("user32", "GetQueueStatus",
+                "线程消息队列不建模（恒 0）：返回 0 只门控 guest 的 drain/repost 分支，"
+                "不影响 MsgWaitForMultipleObjects 返回值");
+    }
     if (cpu.windows != nullptr) {
         input::deliverQueue(*cpu.windows, InputPoint::QueueStatus);
         const std::size_t pending = cpu.windows->queueSize();
@@ -982,6 +1010,10 @@ void shimRegisterWindowMessageA(X86& cpu, ShimCall& call) {
         h *= 16777619u;
     }
     call.result = 0xC000u + (h & 0x0FFFu);
+    // ★ 每次调用都记（不首调用）：12 位哈希碰撞只有"名字 → id"并排时才能发现 ⇒ 逐条 Debug。
+    //   ⛔ 不改返回值（确定性优先；真机返回值是系统分配的 atom）。
+    shimLogDebug("user32", "RegisterWindowMessageA", "\"%s\" ⇒ 0x%04X（0xC000 + FNV-1a 低 12 位）",
+                 name.c_str(), call.result);
 }
 
 // =====================================================================================

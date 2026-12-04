@@ -927,6 +927,15 @@ void shimSleepEx(X86& cpu, ShimCall& call) {
         // 偏差 6：真机永不返回；这里按 1 秒后返回并留一行（没有虚拟时钟可推）。
         shimLog("kernel32", "SleepEx", "SleepEx(INFINITE) 按 1 秒后返回（单线程 guest）");
         ms = 1000;
+    } else {
+        // 偏差 6（SCOPE 候选"有限 Sleep 只 yield"）：有限毫秒**只 yield、不睡**，单线程墙钟
+        // 不推进 guest 时间。首调用记录一次（Sleep(0) 是热路径，⛔ 不逐调用刷屏）。
+        static bool noted_finite = false;
+        if (!noted_finite) {
+            noted_finite = true;
+            shimLog("kernel32", "SleepEx",
+                    "SleepEx(%u)：只 yield、不睡（单线程墙钟；有限毫秒不推进 guest 时间）", ms);
+        }
     }
     sleepHostMs(ms);
     call.result = 0;  // 时间到 ⇒ 0（永不 WAIT_IO_COMPLETION，偏差 7）
@@ -1170,6 +1179,15 @@ void shimGetThreadPriority(X86& cpu, ShimCall& call) {
         call.result = kThreadPriorityErrorReturn;
         return;
     }
+    // 偏差：单线程 ⇒ 恒 THREAD_PRIORITY_NORMAL；优先级**未建模**（SetThreadPriority 也只记账，
+    // 读写都无副作用）。首调用记录一次（本 API 不在热路径上，但也不必逐调用）。
+    static bool noted = false;
+    if (!noted) {
+        noted = true;
+        shimLog("kernel32", "GetThreadPriority",
+                "返回 THREAD_PRIORITY_NORMAL(%u)：线程优先级未建模（SetThreadPriority 只记账）",
+                kThreadPriorityNormal);
+    }
     call.result = kThreadPriorityNormal;  // 单线程 ⇒ 恒 THREAD_PRIORITY_NORMAL
 }
 
@@ -1323,6 +1341,15 @@ void shimSleep(X86& cpu, ShimCall& call) {
         // 偏差 6：真机永不返回；这里按 1 秒后返回并留一行（没有虚拟时钟可推）。
         shimLog("kernel32", "Sleep", "Sleep(INFINITE) 按 1 秒后返回（单线程 guest）");
         ms = 1000;
+    } else {
+        // 偏差 6（SCOPE 候选"有限 Sleep 只 yield"）：有限毫秒**只 yield、不睡**，单线程墙钟
+        // 不推进 guest 时间。首调用记录一次（Sleep(0) 是热路径，⛔ 不逐调用刷屏）。
+        static bool noted_finite = false;
+        if (!noted_finite) {
+            noted_finite = true;
+            shimLog("kernel32", "Sleep",
+                    "Sleep(%u)：只 yield、不睡（单线程墙钟；有限毫秒不推进 guest 时间）", ms);
+        }
     }
     sleepHostMs(ms);
     call.result = 0;

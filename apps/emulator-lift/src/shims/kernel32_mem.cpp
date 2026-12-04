@@ -116,7 +116,10 @@ void shimGetProcessHeap(X86& cpu, ShimCall& call) { call.result = cpu.shim.heap_
 
 void shimHeapCreate(X86& cpu, ShimCall& call) {
     (void)call;
-    // 偏差 1：本模拟器只有一个 guest 堆 ⇒ 返回同一个句柄
+    // 偏差 1：本模拟器只有一个 guest 堆 ⇒ 返回同一个句柄（不建新堆、也不建私有堆）。
+    // 每次调用留一行 Info（不是热路径；调用者能看到"你要的堆不存在、拿到的是进程堆"）。
+    shimLog("kernel32", "HeapCreate", "单一 guest 堆 ⇒ 返回进程堆句柄 0x%08X",
+            cpu.shim.heap_handle);
     call.result = cpu.shim.heap_handle;
 }
 

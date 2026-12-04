@@ -163,7 +163,17 @@ void shimTlsSetValue(X86& cpu, ShimCall& call) {
 }
 
 // ---- Fls*：与 TLS 同实现（文件头偏差 4）----
-void shimFlsAlloc(X86& cpu, ShimCall& call) { shimTlsAlloc(cpu, call); }
+void shimFlsAlloc(X86& cpu, ShimCall& call) {
+    // 偏差 4：转 TlsAlloc（同一份槽表）；arg0 的**回调参数被丢弃** —— 本线没有每线程 teardown，
+    // 回调永远不会执行。首调用记录一次（Fls 在靴期经 GetProcAddress 可达，无 IAT）。
+    static bool noted = false;
+    if (!noted) {
+        noted = true;
+        shimLog("kernel32", "FlsAlloc",
+                "转 TlsAlloc（同一份槽表）；回调不执行（无每线程 teardown）");
+    }
+    shimTlsAlloc(cpu, call);
+}
 
 void shimFlsFree(X86& cpu, ShimCall& call) { shimTlsFree(cpu, call); }
 
