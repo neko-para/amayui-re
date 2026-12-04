@@ -113,7 +113,7 @@ AmayuiCN-v<X.Y>-macos-arm64/            ← 分发根（zip 解开后就是这�
 
 * **架构**：`macos-arm64` preset = `VCPKG_TARGET_TRIPLET=arm64-osx`（`CMakePresets.json`），并用**同名 overlay triplet** `apps/emulator-lift/triplets/arm64-osx.cmake` 设 `VCPKG_OSX_DEPLOYMENT_TARGET=12.0`（stock triplet 不设 ⇒ 依赖会是宿主默认 minos）。IR 与宿主架构无关、上一轮已在 arm64 原生跑过（shape `split8-O2-lto-abi`）⇒ **不做 Rosetta**，`Info.plist` 不写 `LSArchitecturePriority`。
   **universal 结论：不做**。代价 = 两个 triplet（`arm64-osx` + 无现成 preset 的 `x64-osx`）× 两棵树构建 × 每个二进制与**每个 dylib** 都要 `lipo` 后才能签一次；而收益只覆盖 Intel Mac。要支持就**另发一个 x64 `.app`**（同一条流水线，只换 triplet），代价线性且可控。
-* **Info.plist 必需键**：`CFBundleIdentifier`（`dev.amayui.cn.emulator`）· `CFBundleName`=`AmayuiCN` · `CFBundleExecutable`=`AGE-CN` · `CFBundlePackageType`=`APPL` · **`CFBundleIconFile`=`AppIcon`**（不带扩展）· `CFBundleShortVersionString`=（CHANGELOG 版本节）· `CFBundleVersion`=（纯数字构建号）· **`LSMinimumSystemVersion`=`12.0`**（arm64 本身要 11+，12 是保守下限）· **`NSHighResolutionCapable`=true** · **`NSSupportsAutomaticGraphicsSwitching`=true**。
+* **Info.plist 必需键**：`CFBundleIdentifier`（`dev.amayui.cn.emulator`）· `CFBundleName`=`AmayuiCN` · `CFBundleExecutable`=`AGE-CN` · `CFBundlePackageType`=`APPL` · **`CFBundleIconFile`=`AppIcon`**（不带扩展）· `CFBundleShortVersionString`=（dev 固定 `0.0.0`；release 显式给 `-DLIFT_BUNDLE_SHORT_VERSION=X.Y`）· `CFBundleVersion`=（由它派生的纯数字）· **`LSMinimumSystemVersion`=`12.0`**（arm64 本身要 11+，12 是保守下限）· **`NSHighResolutionCapable`=true** · **`NSSupportsAutomaticGraphicsSwitching`=true**。
 * **非沙盒**：无 entitlements、无 `com.apple.security.app-sandbox`。入口有一条 **app 内** dylib 依赖
   `@rpath/libemulator-lift-aot-core.dylib`（CMake install 产在 `Contents/MacOS/` 同目录，随 `.app` 进 zip）。
   package 的探针只允许这一条非 `/usr/lib` / `/System/Library` 依赖；**其它**非系统 dylib 仍当场报错
