@@ -58,9 +58,9 @@ const HELP = `tools/package.mjs —— 发行打包：mac 非沙盒 .app / win z
 
 ★ 发行入口只从 --install-root 的确定路径读（mac AmayuiCN.app/Contents/MacOS/AGE-CN；win AGE-CN.exe）；
   ⛔ 不在构建树里找 GUI 二进制、⛔ 没有 --exe 逃生口。
-★ mac 的 ad-hoc 签名由 CMake install 负责；package 不调 codesign、不重签，只复制 .app 并打 zip。
+★ mac 的 ad-hoc 签名由 package 对最终 ".app" 做一次 codesign --force --deep --sign -；CMake install tree 本身不签名。
 ★ 缺件 / 坏件 ⇒ 退出码 1 且**一个文件都不落**；先算完所有问题再写暂存，失败整棵撤掉。
-★ 外部命令只有 ditto / otool（只读）；失败会报出来。
+★ 外部命令只有 codesign / ditto / otool；失败会报出来。
 `;
 
 function parseArgs(argv) {
@@ -148,7 +148,7 @@ function formatPlan(plan) {
     L.push(`  分发根   <版本>/${e.platform}/${e.distName}/`);
     L.push(`  zip      <版本>/${e.zipName}`);
     if (e.platform === 'macos-arm64') {
-      L.push(`  .app     整棵复制 ${relToRepo(e.appSource)}（含 Info.plist / AppIcon.icns / core dylib；签名由 CMake install 负责）`);
+      L.push(`  .app     整棵复制 ${relToRepo(e.appSource)}（含 Info.plist / AppIcon.icns / core dylib；最终签名由 package 负责）`);
       L.push(`  入口     ${e.entryRel}（install root 下） · 探针 ${e.probe?.arch ?? '?'} · minos ${e.probe?.minOs ?? '?'}（Info.plist 由 CMake install 产出）`);
     } else {
       L.push(`  入口     ${e.entryRel}（install root 下） · 探针 ${e.probe?.arch ?? '?'}`);

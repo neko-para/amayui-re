@@ -13,7 +13,8 @@
  *
  * ## 外部命令（只读；失败必须报出来）
  * `ditto`（mac zip 解压复验）· `otool`（Mach-O 探针）。
- * ★ mac 的 ad-hoc 签名由 **CMake install** 负责（先签 core dylib，再签 `.app`）；本模型 ⛔ 不调 codesign、不重签。
+ * ★ mac 的 ad-hoc 签名由**本 package 脚本**在最终分发树复制完成后对 `.app` 做一次
+ *   `codesign --force --deep --sign -`（CMake install tree 本身不签名）。
  * 纯测试用 `probe` + `external:false` 注入，不跑任何外部命令。
  */
 import fs from 'node:fs';
@@ -859,8 +860,8 @@ export function planPackage(ctx) {
 
     if (platform === 'macos-arm64') {
       // ★ 整棵复制 CMake install tree 的 `.app`：它已含 Info.plist / Resources/AppIcon.icns /
-      //   Contents/MacOS/libemulator-lift-aot-core.dylib，并且已由 CMake install 做过 ad-hoc 签名。
-      //   package ⛔ 不重写 bundle 内任何文件、⛔ 不调 codesign —— 只核对存在性后原样进 zip。
+      //   Contents/MacOS/libemulator-lift-aot-core.dylib；package 只核对存在性，
+      //   复制完成后再对整个 .app 做一次 ad-hoc 签名。
       const appSource = path.join(ctx.installRoot, APP_NAME);
       const infoPlist = path.join(appSource, 'Contents', 'Info.plist');
       if (hasEntry && !fs.existsSync(infoPlist)) {
@@ -1041,7 +1042,7 @@ function readEntryExe(entry, problems) {
 /**
  * 原样复制 CMake install tree 里的完整 `AmayuiCN.app` 树：`Contents/MacOS/AGE-CN` +
  * 同目录 `libemulator-lift-aot-core.dylib` + `Contents/Info.plist` + `Contents/Resources/AppIcon.icns`
- * + `Contents/_CodeSignature`（CMake install 已签好）。
+ * + `Contents/_CodeSignature`（package 复制完成后统一生成）。
  * 模式来自固定表（主可执行 0755、其余 0644），⛔ 不用 `fs.stat().mode`。
  */
 function copyInstalledApp(entry, appDest, problems) {
@@ -1072,7 +1073,7 @@ function writeEntry(ctx, plan, entry, stage) {
   if (entry.platform === 'macos-arm64') {
     // 先确认 plan 之后入口没消失（P2-2），再**整棵复制** install tree 的 .app。
     // bundle 内的一切（Info.plist / AppIcon.icns / core dylib / _CodeSignature）都来自 install tree，
-    // ⛔ 这里不再写任何 bundle 内文件（写了就会破坏 CMake install 的封条）。
+    // ⛔ 这里不再写任何 bundle 内文件；签名在复制完成之后统一做一次。
     if (readEntryExe(entry, problems)) {
       const appDest = path.join(distRoot, APP_NAME);
       if (copyInstalledApp(entry, appDest, problems)) {
@@ -1095,7 +1096,17 @@ function writeEntry(ctx, plan, entry, stage) {
 
   if (problems.length) return { problems, distRoot };
 
-  // zip（bundle 内容已由 CMake install 签好，package 不再改动它）
+  // mac：对最终 .app 做一次 ad-hoc 签名（--deep 覆盖 core dylib）；CMake install tree 不签名。
+  if (entry.platform === 'macos-arm64' && ctx.external && problems.length === 0) {
+    const app = path.join(distRoot, APP_NAME);
+    const signed = runCapture(distRoot, 'codesign', ['--force', '--deep', '--sign', '-', app]);
+    if (signed.error || signed.code !== 0) {
+      problems.push(`codesign 失败：${signed.error ?? `退出 ${signed.code}`}`);
+    }
+  }
+  if (problems.length) return { problems, distRoot };
+
+  // zip（此时 .app 已是最终签名态）
   const rels = listTree(distRoot);
   const unix = entry.platform === 'macos-arm64';
   const zipEntries = rels.map((rel) => {
@@ -1129,7 +1140,7 @@ function writeEntry(ctx, plan, entry, stage) {
     }
   }
 
-  // mac：解压后再验一次（只读；`ditto` 是允许的外部命令）。签名校验归 CMake install，这里不调 codesign。
+  // mac：解压后再验一次（只读；`ditto` 是允许的外部命令）。
   if (unix && ctx.external && problems.length === 0) {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'amayui-pkg-'));
     try {
@@ -1317,7 +1328,7 @@ export const DOMAIN = {
   title: '发行打包（mac 非沙盒 .app / win zip → dist/release）',
   tool: 'tools/package.mjs',
   data: [
-    'apps/emulator-lift/out/gui-stage/（只读：CMake install tree 的完整、已 ad-hoc 签名 `.app` —— mac AmayuiCN.app/{Contents/MacOS/{AGE-CN,libemulator-lift-aot-core.dylib},Contents/Info.plist,Contents/Resources/AppIcon.icns}；win AGE-CN.exe）',
+    'apps/emulator-lift/out/gui-stage/（只读：CMake install tree 的完整 `.app` —— mac AmayuiCN.app/{Contents/MacOS/{AGE-CN,libemulator-lift-aot-core.dylib},Contents/Info.plist,Contents/Resources/AppIcon.icns}，签名由 package 最终执行；win AGE-CN.exe）',
     'apps/emulator-lift/out/aot/lift_pin.h（只读：AGE.EXE 的 sha 锚）· out/<DLL>（只读：win 导入闭包）· out/assets/win/emulator.rc（只读：win RC 交叉核对）',
     'data/translations/patch.json + 基线（只读：BIN；逐支复核 resultSha）· corpus/assets/ui-agf/*.AGF（只读：AGF）',
     'corpus/assets/fonts/Amayui-CN_cnjp*.ttf · corpus/assets/age/AGE.EXE__dumped.sectfix.EXE（只读）',
@@ -1350,8 +1361,8 @@ export const INVARIANTS = [
   {
     id: 8,
     text:
-      'mac ad-hoc 签名由 **CMake install** 负责（先签 `Contents/MacOS/libemulator-lift-aot-core.dylib`，再签 `AmayuiCN.app`）；' +
-      'package ⛔ 不调 codesign、⛔ 不重签、⛔ 不重写 bundle 内任何文件（Info.plist / AppIcon.icns / core dylib 全来自 install tree），' +
+      'mac ad-hoc 签名由 package 对最终 `.app` 做**一次** `codesign --force --deep --sign -`；' +
+      'CMake install tree 不签名。package ⛔ 不重写 bundle 内任何文件（Info.plist / AppIcon.icns / core dylib 全来自 install tree），' +
       '只整棵复制 `.app` 并打 zip',
     enforcedBy: ['CMake emulator-lift-gui-stage', 'writeEntry() 的整棵复制路径'],
   },
@@ -1371,7 +1382,7 @@ export function describe() {
       'release/ 文本派生，⛔ 不读 dist/install、不构建。',
     operations: OPERATIONS,
     inputs: [
-      'out/gui-stage/（CMake install tree）：mac AmayuiCN.app/（含 Contents/MacOS/{AGE-CN,libemulator-lift-aot-core.dylib}、Info.plist、Resources/AppIcon.icns，已 ad-hoc 签名）；win AGE-CN.exe',
+      'out/gui-stage/（CMake install tree）：mac AmayuiCN.app/（含 Contents/MacOS/{AGE-CN,libemulator-lift-aot-core.dylib}、Info.plist、Resources/AppIcon.icns；package 负责最终签名）；win AGE-CN.exe',
       'out/aot/lift_pin.h · out/<DLL>（win 导入闭包）· out/assets/win/emulator.rc（win RC 交叉核对）',
       'data/translations/patch.json + 基线 · corpus/assets/ui-agf/*.AGF · corpus/assets/fonts/Amayui-CN_cnjp*.ttf · corpus/assets/age/AGE.EXE__dumped.sectfix.EXE',
       'release/CHANGELOG.md · release/amayui.json · release/安装说明-模拟器.md · release/plugins.json · apps/emulator-lift/scripts/plugins/{<entry>,settings.ts,lib/**}',
@@ -1387,7 +1398,7 @@ export function describe() {
         'AmayuiCN.app/（整棵复制自 CMake install tree）',
         'AmayuiCN.app/Contents/Info.plist',
         'AmayuiCN.app/Contents/MacOS/AGE-CN（0755；install tree 原件）',
-        'AmayuiCN.app/Contents/MacOS/libemulator-lift-aot-core.dylib（随 .app 进 zip；签名由 CMake install 负责）',
+        'AmayuiCN.app/Contents/MacOS/libemulator-lift-aot-core.dylib（随 .app 进 zip；最终签名由 package 负责）',
         'AmayuiCN.app/Contents/Resources/AppIcon.icns',
         'amayui.json · fonts/ · resources/{age/AGE.EXE,*.BIN,*.AGF,manifest.json,plugins/**} · 安装说明.md · CHANGELOG.md',
       ],
@@ -1421,7 +1432,7 @@ export function describe() {
         '全部插件文件作为 products 进 resources/manifest.json（自动过 verifyManifest）',
       ],
     },
-    externalCommands: ['ditto', 'otool'],
+    externalCommands: ['codesign', 'ditto', 'otool'],
     invariants: INVARIANTS,
     writePath: '唯一写入口 = `build --write`（先写 <out>/<ver>/.stage-*，回读复验后 rename；失败整棵撤掉）。',
     howTo: [

@@ -742,15 +742,15 @@ test('★ mac 完整 app 树：缺 core dylib / Info.plist ⇒ 红；@rpath 该 
   });
 });
 
-test('★ 签名归 CMake install：package 的 describe 不再有 codesign；不重签由整棵复制保证', () => {
+test('★ 签名归 package：defer 到最终 .app 且只调一次 codesign --deep', () => {
   const d = describe();
-  assert.ok(!d.externalCommands.includes('codesign'), 'package 不调 codesign');
+  assert.ok(d.externalCommands.includes('codesign'), 'package 必须在最终 app 上做 ad-hoc 签名');
   assert.ok(
-    d.invariants.some((i) => /CMake install/.test(i.text) && /不重签/.test(i.text)),
-    '不变量必须写明签名归 CMake install、package 不重签',
+    d.invariants.some((i) => /codesign --force --deep --sign -/.test(i.text) && /一次/.test(i.text)),
+    '不变量必须写明 package 对最终 .app 做一次 --deep 签名',
   );
   withFixture((f) => {
-    // 夹具的 _CodeSignature 逐字节进 zip ⇒ package 没有重签 / 改 bundle
+    // external:false 是纯测试注入：不跑 codesign，夹具的 _CodeSignature 原样保留。
     assert.equal(build(f), 0);
     const entries = readZipEntries(fs.readFileSync(zipPath(f)));
     const sig = entries.find((e) => e.name === `${distName()}/AmayuiCN.app/Contents/_CodeSignature/CodeResources`);

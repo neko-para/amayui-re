@@ -91,8 +91,8 @@ AmayuiCN-v<X.Y>-win64/
 运行件**（`AGE-CN` + core dylib + `Info.plist` / 图标 / 签名），资源（`fonts/` `resources/` `amayui.json`）
 放在 **`.app` 旁边的分发根**，与 win 完全同构。mac 由 CMake 的 `MACOSX_BUNDLE` 构建
 `AGE-CN.app`（CMake 放 `Contents/MacOS/AGE-CN`、`Info.plist`、`Resources/AppIcon.icns`）；
-install 阶段把 bundle 目录改名为 `AmayuiCN.app`、装 core dylib 并 ad-hoc 签名。
-package 只读取 CMake install tree、整棵复制已签名的 `.app` 再打 zip，不重写 bundle 内任何文件。
+install 阶段把 bundle 目录改名为 `AmayuiCN.app`、装 core dylib；ad-hoc 签名由 package 对最终 `.app` 做一次。
+package 只读取 CMake install tree、整棵复制 `.app`、对最终 bundle 做一次 ad-hoc 签名再打 zip，不重写 bundle 内任何文件。
 
 ```
 AmayuiCN-v<X.Y>-macos-arm64/            ← 分发根（zip 解开后就是这个目录）
@@ -118,11 +118,11 @@ AmayuiCN-v<X.Y>-macos-arm64/            ← 分发根（zip 解开后就是这�
   `@rpath/libemulator-lift-aot-core.dylib`（CMake install 产在 `Contents/MacOS/` 同目录，随 `.app` 进 zip）。
   package 的探针只允许这一条非 `/usr/lib` / `/System/Library` 依赖；**其它**非系统 dylib 仍当场报错
   （本链不维护通用 dylib 闭包）。
-* **签名 = CMake install 负责的 ad-hoc、不公证**：`cmake --install`（`emulator-lift-gui-stage` 的
-  `--component gui`）先签 `Contents/MacOS/libemulator-lift-aot-core.dylib`，再签 `AmayuiCN.app`，
-  可用 `codesign --verify --deep --strict` 只读复核。`--deep` 只用在**验证**侧；`codesign -dv --verbose=2`
-  只应看到 `Signature=adhoc`。package **只整棵复制已签好的 `.app` 并打 zip**，⛔ 不调 codesign、⛔ 不重签、
-  ⛔ 不重写 bundle 内任何文件（写了封条就失效）。
+* **签名 = package 对最终 `.app` 做一次 ad-hoc、不公证**：package 整棵复制 CMake install tree 的
+  `AmayuiCN.app` 后执行 `codesign --force --deep --sign - AmayuiCN.app`（`--deep` 覆盖 `Contents/MacOS/`
+  的 core dylib），然后打 zip；**不在 Ninja 构建/install 阶段签名**。可用
+  `codesign --verify --deep --strict` 只读复核，`codesign -dv --verbose=2` 只应看到 `Signature=adhoc`。
+  ⛔ 不重写 bundle 内任何文件（Info.plist / 图标 / core dylib 全来自 install tree）。
 * **Gatekeeper**：未公证 ⇒ 首次启动被拦。安装说明写：① `xattr -dr com.apple.quarantine /Applications/AmayuiCN.app`（从 zip 解出来的必然带隔离标记）；② 若仍被拦：**系统设置 → 隐私与安全性 → "仍要打开"**（macOS 15 起 Apple 移除了 ⌃点按→"打开"的绕过，老系统仍可用）。提示原文是「"AmayuiCN" 无法打开，因为 Apple 无法检查其是否包含恶意软件」——说明里**逐字**给出这句，让玩家认得出。
 * **`.icns` 怎么来**：源图 = 仓库里的 `apps/emulator-lift/assets/win/amayui.ico`（与 RC 同一张）。实测该 `.ico` 的 15 个条目**全是 DIB/BMP、没有 PNG 载荷**，最大只有 256×256 ⇒ 不能"读 PNG 块"。生成逻辑在纯 node 的 `tools/lib/icns.mjs`：解 256 的 DIB（BGRA、自下而上）→ 编码 PNG → 下采样 128/64/32 → 写 `ic08`256 / `ic13`256 / `ic07`128 / `ic12`64 / `ic11`32；**只写有真源的尺寸，不放大到 512/1024**。`AppIcon.icns` 由 **CMake install** 产出到 `.app` 里（`tools/make-icns.mjs` 可单独复核），package 只整棵复制、⛔ 不再生成。
 * **资源目录同构**：资源根见上面的 `distRoot()` 规则（win = exe 目录；mac = `.app` 的父目录）。⇒ 两平台的 `fonts/` `resources/` `amayui.json` **逐项同构**，`exeDirOf(argv[0])`（`aot_main.cpp:60-65`）仍是 win 的直接来源；mac 只多一步"从 `Contents/MacOS` 上溯三层"。⛔ 不把数据塞进 `Contents/Resources/`（会让两平台分叉）。
@@ -256,11 +256,11 @@ AmayuiCN-v<X.Y>-macos-arm64/            ← 分发根（zip 解开后就是这�
 
 | | `tools/release.mjs`（现有） | 新的 `tools/package.mjs` |
 |---|---|---|
-| 输入 | `data/translations/patch.json` 的 keys + 基线（`gameInstall`）+ 入库 AGF/AGERC/字体（`tools/release.md:19-29`） | `apps/emulator-lift/out/gui-stage` 的 **CMake install tree**（mac 完整已签 `.app` / win `AGE-CN.exe`）+ `out/` 的 DLL 闭包 / `lift_pin.h` / RC + 同一批翻译件 |
+| 输入 | `data/translations/patch.json` 的 keys + 基线（`gameInstall`）+ 入库 AGF/AGERC/字体（`tools/release.md:19-29`） | `apps/emulator-lift/out/gui-stage` 的 **CMake install tree**（mac 完整 `.app` / win `AGE-CN.exe`）+ `out/` 的 DLL 闭包 / `lift_pin.h` / RC + 同一批翻译件 |
 | 输出 | `dist/install/`（测试树）与 `dist/patch/<ver>.zip`（**补丁包**，`release/README.md:22`） | `dist/release/<ver>/<platform>/AmayuiCN-…` 与 `dist/release/<ver>/AmayuiCN-…-<platform>.zip`（**发行包**） |
-| 不变量 | 与 `patch.json` 键集一致、`resultSha` 逐支复核、CHANGELOG 版本节 ⇒ zip 名（`tools/release.md:98-100`） | 二进制/DLL 闭包完整、无 `*.pdb`/`*.lib`、mac `.app` 原样复制自 install tree（签名由 CMake install 负责，package 不重签）、`manifest.json` 的 sha 与文件一致 |
+| 不变量 | 与 `patch.json` 键集一致、`resultSha` 逐支复核、CHANGELOG 版本节 ⇒ zip 名（`tools/release.md:98-100`） | 二进制/DLL 闭包完整、无 `*.pdb`/`*.lib`、mac `.app` 原样复制自 install tree（package 对最终 app 签一次）、`manifest.json` 的 sha 与文件一致 |
 
-**为什么不在 `release.mjs` 里加一个 `--binary` 档**：① 它的模型（`tools/lib/release.mjs`）以"变更集"为中心，硬不变量是**译文完整性**；二进制包关心的是**链接闭包**（`build.ninja:1875` 的 `LINK_LIBRARIES` 派生 DLL 名单）与**已签 bundle 的原样打包**，两套判据混在一个 `describe` 里会互相污染；② 输出形态不同（补丁包无目录树、`.app` 是有结构的 bundle）；③ `pnpm tools` 的域是"一个域一件事"（`release` = 翻译补丁）。
+**为什么不在 `release.mjs` 里加一个 `--binary` 档**：① 它的模型（`tools/lib/release.mjs`）以"变更集"为中心，硬不变量是**译文完整性**；二进制包关心的是**链接闭包**（`build.ninja:1875` 的 `LINK_LIBRARIES` 派生 DLL 名单）与**bundle 原样复制 + package 最终签名**，两套判据混在一个 `describe` 里会互相污染；② 输出形态不同（补丁包无目录树、`.app` 是有结构的 bundle）；③ `pnpm tools` 的域是"一个域一件事"（`release` = 翻译补丁）。
 **共用**：`tools/lib/zip.mjs`（确定性 zip：固定时间戳/条目序/无 `generatedAt`）、`release/CHANGELOG.md` 的版本解析（`changelogVersion`）、以及"缺件就退出码 1 且一个文件都不落"的写法。⚠ `dist/` 下分目录（`dist/patch/` vs `dist/release/`），互不覆盖；`package.mjs` **只读** `out/`（含 `out/gui-stage`），⛔ 不构建。
 
 ---
@@ -282,7 +282,7 @@ AmayuiCN-v<X.Y>-macos-arm64/            ← 分发根（zip 解开后就是这�
 
 > ★ **这一节是过去时的读数快照**：记录 2026-12-04 那一次 win32 QA。当时发行入口是
 > `out/emulator-lift-gui.exe`、mac 签名由 package 自己做；**现行口径已改为 CMake install tree
-> （`out/gui-stage`）+ CMake install 负责 mac ad-hoc 签名**（见 §2/§3）。下面的命令与读数只用于
+> （`out/gui-stage`）+ package 负责 mac ad-hoc 签名**（见 §2/§3）。下面的命令与读数只用于
 > 复核那一次运行，⛔ 不是当前打包口径、⛔ 不是门禁。
 
 > 口径：`E:\Projects\amayui-re` · win32 · `windows-x64`（RelWithDebInfo）· **`LIFT_AOT_CORE_DLL=ON`**（core DLL 形状）。

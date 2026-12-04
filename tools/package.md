@@ -9,8 +9,8 @@
 | | `tools/release.mjs` | `tools/package.mjs` |
 |---|---|---|
 | 产物 | **翻译补丁包** `dist/patch/<ver>.zip` · **测试安装树** `dist/install/` | **可执行发行包**：mac `.app` / win zip |
-| 核心不变量 | 译文完整性（patch 键集 + `resultSha`） | 链接闭包 + 包形状 + 已签 `.app` 原样复制（签名归 CMake install）+ `resources/manifest.json` |
-| 输入 | patch.json + 基线 + 入库 AGF/字体/文本 | **同一批翻译件** + CMake install tree `out/gui-stage` 的完整发行入口（mac 已签 `.app` / win `AGE-CN.exe`） |
+| 核心不变量 | 译文完整性（patch 键集 + `resultSha`） | 链接闭包 + 包形状 + `.app` 整棵复制后由 package 签名一次 + `resources/manifest.json` |
+| 输入 | patch.json + 基线 + 入库 AGF/字体/文本 | **同一批翻译件** + CMake install tree `out/gui-stage` 的完整发行入口（mac `.app` 由 package 最终签名 / win `AGE-CN.exe`） |
 
 两者共用 `collectChanged()`（BIN 逐支复核 `resultSha`）与 `distributionFonts()`；
 ⛔ 不存在第二份"包内文件清单"，`resources/manifest.json` 是**派生**的。
@@ -52,14 +52,14 @@ dist/release/
    （`cmake --install --component gui`）产出。缺了就是 exit 1；⛔ 不看构建树里的 `emulator-lift-gui`、⛔ 不看 `out/tests/`。
 2. **图标 / Info.plist 不再由 package 生成**。CMake install tree 的 `AmayuiCN.app` 已经带
    `Contents/Info.plist`、`Contents/Resources/AppIcon.icns` 与 `Contents/_CodeSignature`；package 整棵复制，
-   ⛔ 不写、⛔ 不重签（写了就会破坏封条）。`tools/lib/icns.mjs` 仍供 `tools/make-icns.mjs` 与单测使用。
+   ⛔ 不写 bundle 内文件；签名在复制完成后统一做一次（见第 4 条）。`tools/lib/icns.mjs` 仍供 `tools/make-icns.mjs` 与单测使用。
 3. **zip 里的执行位**。mac 主可执行 `Contents/MacOS/AGE-CN` 必须是 **0755**，
    其余（core dylib / Info.plist / 图标 / `_CodeSignature`）0644；
    模式来自固定表（`MAC_EXEC_MODE` / `FILE_MODE`），⛔ 不用 `fs.stat().mode`（umask / 平台会让字节漂）。
    `buildZip(entries, {unix:true})` 只在 mac 包用；win zip 与现有 `release pack` 保持 `unix:false`，字节行为不变。
-4. **签名归 CMake install**：`cmake --install` 先签 `Contents/MacOS/libemulator-lift-aot-core.dylib`，
-   再签 `AmayuiCN.app`（ad-hoc、不公证）；可用 `codesign --verify --deep --strict` 只读复核。
-   package ⛔ **不调 codesign、不重签**，只整棵复制已签好的 `.app` 再打 zip；资源 / 配置 / 字体都在 `.app`
+4. **签名归 package**：CMake install 不签名；package 在整棵复制 `.app` 后对最终 bundle 执行一次
+   `codesign --force --deep --sign -`（ad-hoc、不公证）；可用 `codesign --verify --deep --strict`
+   只读复核。资源 / 配置 / 字体都在 `.app`
    **外面**，所以玩家改 `amayui.json` 不碰封条。
 5. **`LSMinimumSystemVersion` 由 CMake install 的 Info.plist 固定 `12.0`**。package 不再写 plist，
    只读入口的 `LC_BUILD_VERSION.minos`：`> 12.0` 只 **warn**（提示用 `CMAKE_OSX_DEPLOYMENT_TARGET=12.0` 重建）。
@@ -115,7 +115,7 @@ node --test tools/test/package.test.mjs
 node -e 'const fs=require("fs");import("./tools/lib/zip.mjs").then(({readZipEntries})=>{const z=readZipEntries(fs.readFileSync(process.argv[1]));for(const e of z)console.log(e.mode.toString(8),e.name)})' \
   dist/release/<版本>/AmayuiCN-<stem>-macos-arm64.zip
 
-# 签名（只读复核；ad-hoc 签名由 CMake install 完成，package 不重签）
+# 签名（package 已对最终 .app 做一次 ad-hoc 签名；这里只读复核）
 codesign --verify --deep --strict --verbose=2 \
   "dist/release/<版本>/macos-arm64/AmayuiCN-<stem>-macos-arm64/AmayuiCN.app"
 
@@ -128,6 +128,6 @@ node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1])).fil
 
 * **只读 `out/`（含 `out/gui-stage` install tree）**：不构建、不调用 `cmake` / `ninja` / `ctest` / `release pack`。
 * 外部命令只有 `ditto` / `otool`（mac，只读）；失败会作为 problem 报出来，不当 warning 吞掉。
-  ⛔ package 不调 `codesign`：mac ad-hoc 签名由 CMake install 负责。
+  package 只对最终 `.app` 调一次 `codesign --force --deep --sign -`；不在 CMake 构建/install 阶段签名。
 * 不引第三方依赖；zip 是纯 node。
 * 测试按 `AGENTS.md` §18：改这个系统才跑 `node --test tools/test/package.test.mjs`；⛔ 不为了"感觉稳"跑全量。
