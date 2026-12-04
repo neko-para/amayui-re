@@ -113,6 +113,7 @@ rg -n 'decoder\(' apps/emulator-lift/src/runtime/lift_abi.cpp    # 无命中
 | `emulator-lift-closure` | EXECUTABLE | `emulator-lift-closure`（同上） | 构建 / 工具 | 写 `aot/closure.txt` |
 | `lift-interp` | STATIC | `execInsn` / `exec_integer` / `exec_control` / `block_cache`（不含 core） | `lift-session` / 测试 | 与 `lift-build` 各自一份 |
 | `lift-session` | STATIC | `Machine` + 解释器 `FeederGuestRunner` + 诊断适配 | 测试 | 链 `amayui-runtime` + `lift-interp` |
+| `lift-config` | STATIC（**只给测试**） | `app_config*` 的值类型 / 严格 JSON | `lift-gui-config` | 产品侧配置在 `entry`（`LIFT_CORE_API` 导出）；⛔ 不是第二个产品配置层 |
 | `amayui-stage` | custom | `<build>/gui-stage`（**目录名保持 `gui-stage`**） | package / preflight | 原 `emulator-lift-gui-stage` |
 | `amayui-resources` | custom | mac 图标资源 | `amayui` | 原 `emulator-lift-gui-resources` |
 
@@ -122,7 +123,10 @@ rg -n 'decoder\(' apps/emulator-lift/src/runtime/lift_abi.cpp    # 无命中
 **测试 target / CTest 名**：保持 `lift-*` 与现有 CTest 名不变（需求锚点有 300+ 条以
 `apps/emulator-lift/…` 为前缀；⛔ 不为改名去动它们）。
 
-- 10 个生成器类测试改链 `lift-build`（删掉 `add_executable` 里的生成器源），⛔ 不同时链 `amayui-runtime`。
+- 7 个生成器类测试改链 `lift-build`（删掉 `add_executable` 里的生成器源），⛔ 不同时链 `amayui-runtime`。
+  3 个**测试侧例外**（只为不产生两份 core；不影响产品闭包）：`lift-shim-import` / `lift-shim-import-reg`
+  要构造 `Machine` ⇒ 直接编生成器 TU + 链 `lift-session`；`lift-s7-iat` 要编译期 `LIFT_S7_IAT=1`
+  ⇒ 直接编 `lift_struct.cpp` + `lift_gen_emit.cpp`。⛔ 不要为这三条再造第二份 `lift-build`。
 - 4 个 dispatch 测试（`lift-x87-diff` / `lift-ops-diff` / `lift-s7-structured` / `lift-s7-indirect`）
   仍各自编 `aot_dispatch.cpp` + `call_diag.cpp` + 自己的 `lift_table.inc`；`amayui-runtime` **不收**这两个 TU，
   产品侧把它们直接列进 `amayui-core` 的源（与 part obj 同一链接），否则会重复定义。
@@ -138,6 +142,9 @@ rg -n 'decoder\(' apps/emulator-lift/src/runtime/lift_abi.cpp    # 无命中
   `amayui.exe` + `amayui-core.dll` 的 mtime 不早于本次 build"的断言（防旧件静默通过）。
 - 用户可见前缀：`amayui-cli:` / `amayui:`（`emulator-lift-gui:` 也改成 `amayui:`）；
   `usage()` 首行、`tests/cli_aot_flags.cpp` 的 `--help` 断言同步。
+- **GUI 壳自编一个 TU**：`app_paths.h` 的头内 inline 调 `utf8ToWide` / `wideToUtf8`，而导出它们会扩大
+  `amayui-core` 的导出面 ⇒ 允许 `host_encoding.cpp` 编进壳（壳与 DLL 是两个二进制，无 ODR）。
+  这是"薄壳只 import DLL"的唯一例外；⛔ 不要把它扩大成"壳可以静态链 runtime"。
 - **改名必须同改的发行面**：`tools/lib/package.mjs`（`PRODUCT` / `APP_NAME` / `MAC_EXEC_NAME` /
   `WIN_EXEC_NAME` / `CORE_DYLIB_NAME` / `installEntryRel` / `gui-stage` 文案）、
   `tools/test/package.test.mjs`、`cmake/stage_gui.cmake:16`（bundle 名从变量取，⛔ 写字面量）、
@@ -210,3 +217,6 @@ ctest --test-dir out -R '<本改动相关用例>' --output-on-failure
   `--appdata` / `--game-dir`；`--config` / `--no-ui` 与调试开关从产品入口移除（走 CLI 或测试夹具）。
   `runApp` 在 product_mode 下对未知参数 `exit 2`。
 - **测试面**：`lift-session` 的解释器只服务测试 / 分析；它的存在不构成"产品还有第三条执行路径"。
+- **静态库环（已知）**：`ui → win32-obj`（`intent_executor` → `WindowManager`）与
+  `win32-obj → ui`（`present_sdl` → 合成入口）互为依赖。win32（MSVC / lld-link 多趟）已验证；
+  GNU ld / ld64 若报未定义，用 `$<LINK_GROUP:RESCAN,...>` 显式解，⛔ 不要靠调源顺序掩盖。
