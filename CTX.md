@@ -56,12 +56,12 @@
 
 ## 3. 未做 / 待复核（换设备先看这里）
 
-1. **叶子仍不可见**（mesh 修好后）：唯一 leaf 纹理 `0x00BA05C0` 是 BMP 64×64 **stub**（`shims/d3dx9.cpp:1244` 只建不写、
-   `d3d9.cpp:1370-1371` 像素块全零）+ `MODULATE(TEXTURE,DIFFUSE)` + `SRCALPHA/ONE` ⇒ 叠加 0 色。
-   **未开单**；修法方向 = 补 BMP/DDS 上传（`shims/d3dx9.cpp` / `d3d9.cpp`），判据 = 同 route 帧 hash 变化 + 截图可见。
-2. **雪景需求单口径未回写**：`REQ-01M7NNNMPFB1GDB52J662Y1CMZ` 的正文仍写着"雪=地图数据驱动（SETL2DMOC）"，
-   需按 §1 的更正改写（或直接 dropped）。**真机对照未做**：需要用户在真机同一点确认有没有雪/落叶，
-   才能判定"用户预期"错在数据还是我们缺路径。
+1. **叶子仍不可见**（mesh 已修）：唯一 leaf 纹理 `0x00BA05C0` 是 BMP 64×64 **静默 stub**（只建不写、像素全零）
+   + `MODULATE(TEXTURE,DIFFUSE)` + `SRCALPHA/ONE` ⇒ 叠加 0 色。已开单 `REQ-01M8ZF6KDCFQK0K8JQ0SDE7NP1`
+   （补 BMP 16/24/32bpp + DDS 未压缩解码，走既有 lock/unlock 上传；判据 = 像素非全 0 + 同 route 帧 hash 变化 + 截图可见）。
+2. **雪景需求单已 dropped**：`REQ-01M7NNNMPFB1GDB52J662Y1CMZ` —— **用户 2026-12-04 确认真机同一点是落叶**，
+   而 `4fdb` 全库无写点 = 2 ⇒ 雪（202）现有语料不可达；正文与 dropped_reason 已按取证更正。
+   落叶 mesh 那个缺陷已开单 `REQ-01M8ZF6VJQK5KE3PJQBVXA58SF`（done，对应提交 `0b287b2`）。
 3. **mac 上的 A2 形状**（`REQ-01M8YJGESTN…`，open）：`.app/Contents/Frameworks` + `@rpath` + `package.mjs` dylib 闭包；
    win32 默认 ON，mac/Linux 默认 OFF。
 4. **`config_ui.cpp` 进 pure 测试**（`REQ-01M8YJGF98X…`，open）：对话框 id→行为映射与 F1 调用点回归目前无守卫。

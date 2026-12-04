@@ -2,47 +2,32 @@
 
 - id: REQ-01M7NNNMPFB1GDB52J662Y1CMZ
 - type: req
-- status: open
+- status: dropped
 - parent: REQ-01M7MNPGETP2CQJ3ACMCGEHKF5
+- dropped_reason: 用户 2026-12-04 确认真机同一点是落叶（weather 3 / i328 / Set3DEffectLeaf），不是雪；4fdb 全库无写点=2 ⇒ 202 雪分支现有语料不可达，'走到 202 的配方'这个目标不存在。落叶可见性另见 REQ-01M8ZF6KDCFQK0K8JQ0SDE7NP1 / REQ-01M8ZF6VJQK5KE3PJQBVXA58SF。
 - tags: [emulator-lift, d3d9, recipe]
 
-## 一句话
+## 一句话（原）
 
 找到一条能**真正走到 202（Snow）**的 run 配方（加载雪地图存档 + 推进），并用**派发块入口**的 `--until`
 证明雪批已入队、位 21 0 次。
 
-## 现状（2026-12-04 更新：**雪档已具备**）
+## 结论（2026-12-04 · 用户确认 ⇒ 本单 drop）
 
-- ★ **用户已提供雪景存档**：`SAVE18` —— 在 appdata 里
-  （`<repo>/.appdata/Local/Eushully/天結いキャッスルマイスター/SAVE/SAVE18.DAT`，1,300,932 B；**不在** `saves/`）。
-  载入后落在 `SC2060.BIN`（ADV 文本脚本，`show-text` 714 / `wait-for-input` 610、无 `mouse-callback`）；
-  点击推进会播放/推进雪景场景。
-- **无头入口已落地**：`repo:apps/emulator-lift/scripts/plugins/routes/scenario-save18-sc2060.ts`
-  （`bootToTitle` → `loadSave(18)` → `SC2060` 8 拍点击 → 存活到 `SURVIVE_MS` 即 exit 0）。
-  实测（2026-12-04 · win32 · `LIFT_AOT_CORE_DLL=ON`）：`plugin-exit @ 00498B60`、exit 0、frames=119、
-  `table misses=0`。
-- 2026-11-18 的旧结论（"当时四张存档到不了 202"）只对**当时那四张**成立；本档是新的输入面。
-- ★ 2026-12-04 首次真跑到这条路径时暴露了一个 AOT 崩点（`EA 00479050`，派发表缺目标），已修：
-  `REQ-01M8YJG6PJ2CQFGMPVVFP6ZXBS` —— 现在同一 route 能活过点击。
-- 静态取证（2026-11-18，仍有效）：202 唯一创建点 `0x418340`（`Set3DEffectSnow`）；唯一脚本上游 = opcode
-  `0x326`（handler `0x426E10`），`i326` 全库只出现一次（`SETWEATHER.BIN:39`）且被 `global-int 4fdb == 2` 门控；
-  雪是**地图数据驱动**（`SETL2DMOC` 的 `i341` / `i345`），不是剧情脚本驱动。
-
-## 下一步（雪档已在手）
-
-1. 用现成 route 起 run（命令形态见 route 文件头 / `docs/03-emulator/scripts/` 同形配方）。
-2. `--until 0x418340`（首次创建 202）；再 `--until 0x004B56D0`（`Snow::Render` / `SetMatrix("Proj")`）。
-3. 记录位 21 / `skipped_draws` / 截图；落 tracked recipe。
-4. 若 202 仍未创建：按 `SETL2DMOC` 的 `i341` 天气列与当前地图 id 对齐（agent 可绕的那部分）。
-
-## 判据
-
-- 一条 recipe 跑到 202 的 draw（停止点 / 计数证据）；位 21 `kUnGpuVertexW` **0 次**、`skipped_draws` 不增。
-- 雪在截图里可见；若不可见，给具名原因（被谁拒 / 哪一帧 / 什么条件没满足），⛔ 不写"应该能看到"。
-- 读数进 `repo:docs/03-emulator/gpu-perspective.md`；不进默认门禁。
+- **用户确认真机同一点是「落叶」表现，不是雪** ⇒ "这份存档是雪景"这个前提不成立。
+- 语料侧：`global-int 4fdb`（天气型）全库 189 个写点**全是立即数（0×184 / 1×3 / 3×2）**，**没有一处写 2**；
+  202 的唯一入口是 `SETWEATHER.BIN` 的 `4fdb==2` 分支（`i326` → `0x426E10` → `0x418340`，`push 0CAh`=202）
+  ⇒ **雪（202）在现有语料里不可达**，"走到 202 的配方"不存在。
+- 存档 018 实际走 **weather 3 = Leaf**：`i328` @`0x432300` → `0x4183F0` `Set3DEffectLeaf`；
+  `i329` 的 `.x` loader 把 mesh 载进 `Scene+0xC614+4i`。
+- 既有"雪=地图数据驱动（`SETL2DMOC` 的 `i341/i345`）"**已被推翻**：`i341`=L2D 模型（handler `0x427BA0`）、
+  `i345`=L2D 纹理（`0x427CF0`）；旧证据里的 `4fdb` 是**字面量纹理 id `0x4FDB`**。
+- 判据方法更正：AOT 臂把 guest `call` 编成直接 `lift_cc_<callee>` ⇒ `--until <函数入口 EA>` 恒不命中
+  （负控 `0x415640` / 正控 `0x4EDBDE`）；本单原先的 `--until 0x418340` 0 命中证据作废（`gpu-perspective.md` §9 已标注）。
+- 落叶可见性另有单：`REQ-01M8ZF6KDCFQK0K8JQ0SDE7NP1`（BMP 纹理静默 stub）+ `REQ-01M8ZF6VJQK5KE3PJQBVXA58SF`
+  （`ID3DXMesh::DrawSubset` 句柄错用，已修）。
 
 ## 未做
 
-- ⛔ 不实现 202 / B 的代码；⛔ 不改 caps / 守卫。
-- 若需要特定地图，写清前置；不把"需要更多点击"当失败。
-- route 的 8 拍点击节奏是**实测**（前 7 拍被"跳过文字"吞掉）；换存档 / 换脚本要重新取证，⛔ 不要当通用常量。
+- 要验证"雪链本身能画"，只能做**取证实验**（`SETWEATHER` 生效前把 `4fdb` 置 2），不是产品配方；本单不做。
+- 真机上雪是否在别的地图出现：没有输入面可判 ⇒ 不进本单。
