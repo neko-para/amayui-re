@@ -79,9 +79,9 @@ rg -n 'decoder\(' apps/emulator-lift/src/runtime/lift_abi.cpp    # 无命中
 
 | 目录 | 放什么 | 谁编它 |
 |---|---|---|
-| `src/gen/` | `lift_gen*` / `lift_struct*` / `lift_iat*` / `closure_*` / `lift_aot_text.h` / `corpus/lst_index*` | `lift-build` |
+| `src/gen/` | `lift_gen*` / `lift_struct*` / `lift_iat*` / `closure_*` / `lift_aot_text.h` | `lift-build` |
 | `src/interp/` | `execInsn` 调度器（`exec.cpp` 的执行段）、`exec_integer`、`exec_control`、`machine`、`block_cache` | `lift-interp` / `lift-session`（不属产品） |
-| `src/core/` | `x86`、`memory`、`guest_token`、`seh`、`sha256`、`image`、`mnemonics`、`cp932`、`fault_diag_seed`、`op_class`、`heap` / `handles` / `com` / `surface` / `region` / `critical_sections`、`shims.{h,cpp}` 框架、`decode` + `dumpAtEa`/`dumpRecentInsns`（诊断） | 产品与 `lift-build` 各一份 |
+| `src/core/` | `x86`、`memory`、`guest_token`、`seh`、`sha256`、`image`、`mnemonics`、`cp932`、`fault_diag_seed`、`op_class`、`aot_hook_ea.h`、`lst_index`、`heap` / `handles` / `com` / `surface` / `region` / `critical_sections`、`shims.{h,cpp}` 框架、`decode` + `dumpAtEa`/`dumpRecentInsns`（诊断） | 产品与 `lift-build` 各一份 |
 | `src/host/` | `audio`、`video/**`、`input*`、`present*`、`cursor_map` / `window_scale` / `host_cursor`、`vfs`、`host_encoding`、`font` 栅格、`message_box`、`clock.h` / `log.h` | `host` |
 | `src/win32-obj/` | `d3d9*` / `d3dx9*`、`ddraw_surface`、`dshow/**`、`winmm_context` / `winmm_timers`、`host_window`、GDI 字体对象 | `win32-obj` |
 | `src/win32-shim/` | `shims/**`、`register*`、`dynamic_exports`、`time_zone.h` | `win32-shim` |
