@@ -8853,8 +8853,10 @@ bool emitBodies(const std::vector<GenComponent>& components,
             ssa_total.add(ssa_comp);
         }
         if (want_join) {
-            // 每分量一行（只打有活动的分量）；Gate 0 读循环之后的全量汇总。
-            if (join_comp.any()) {
+            // ★ 只有显式 `--gpr-ssa-join-stats` 才打；`--gpr-ssa-join` 本身是**发射档**，
+            //   默认构建（CMake 传 `--gpr-ssa-join`）必须保持 stdout/stderr 安静。
+            //   每分量一行（只打有活动的分量）；Gate 0 读循环之后的全量汇总。
+            if (ir_target.gpr_ssa_join_stats && join_comp.any()) {
                 std::fprintf(stderr,
                              "gpr-ssa-join: [component %08X] exit-gpr-stores=%llu · would-skip-total=%llu "
                              "· over-s1=%llu · single=%llu join=%llu · denied: boundary=%llu esc=%llu "
@@ -8874,8 +8876,9 @@ bool emitBodies(const std::vector<GenComponent>& components,
         one += "\n";
         chunks->push_back(std::move(one));
     }
-    if (want_join) {
+    if (want_join && ir_target.gpr_ssa_join_stats) {
         // ★ Gate 0 读这三行（`--gpr-ssa-join-stats`；影子档，⛔ 不进 `.ll`）。
+        //   ⛔ 不要在 `--gpr-ssa-join`（实际发射档）下无条件打：那是每次构建的噪声。
         std::fprintf(stderr,
                      "gpr-ssa-join: exit-gpr-stores=%llu · would-skip-total=%llu · "
                      "would-skip-over-s1=%llu · single-pred=%llu join=%llu\n",

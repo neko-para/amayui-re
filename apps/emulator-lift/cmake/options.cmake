@@ -29,17 +29,36 @@ option(LIFT_SHIM_DIRECT "Emit @lift_peek_direct for PeekDirect absolute IAT slot
        ON)
 
 # 块出口 %st 回填按目标块 GPR live_in 过滤；OFF = 逐字节不变的 IR。
+# ★ 保持 OFF：它的 dropped / doing 裁决另案，不随 SSA / JOIN 翻默认（⛔ 不要顺手打开）。
 option(LIFT_AOT_GPR_LIVE_FLUSH
-       "Filter internal br/jcc %st write-back by target GPR live_in (default OFF = byte-identical IR)" OFF)
+       "Filter internal br/jcc %st write-back by target GPR live_in (default OFF until its own ticket decision)" OFF)
+
+# 下面两个 option 的**默认值**单独记成变量：`tests/lift_gpr_defaults.cpp` 断言的是"没有 cache 项时
+# option() 用的值 = ON"（显式基线要两个都 OFF —— JOIN 硬依赖 SSA，见下面的 FATAL_ERROR）。
+# `*_FROM_CACHE` 记的是"调用 option() **之前** cache 里有没有这一项"：没有 ⇒ 本次用的是默认值，
+# 守卫可以进一步断言实际值也是 ON（防"默认值被硬改"）；有 ⇒ 可能是显式 opt-out，只提示不判红。
+set(_LIFT_AOT_GPR_SSA_DEFAULT ON)
+set(_LIFT_AOT_GPR_SSA_JOIN_DEFAULT ON)
+if(DEFINED CACHE{LIFT_AOT_GPR_SSA})
+    set(_LIFT_AOT_GPR_SSA_FROM_CACHE ON)
+else()
+    set(_LIFT_AOT_GPR_SSA_FROM_CACHE OFF)
+endif()
+if(DEFINED CACHE{LIFT_AOT_GPR_SSA_JOIN})
+    set(_LIFT_AOT_GPR_SSA_JOIN_FROM_CACHE ON)
+else()
+    set(_LIFT_AOT_GPR_SSA_JOIN_FROM_CACHE OFF)
+endif()
 
 # region 内 SSA 第一级：单前驱直连边不切断（值以 SSA 直传）。
 option(LIFT_AOT_GPR_SSA
-       "region-SSA level 1: keep single-predecessor direct edges intact (default OFF = byte-identical IR)" OFF)
+       "region-SSA level 1: keep single-predecessor direct edges intact (default ON; OFF = byte-identical baseline)"
+       ${_LIFT_AOT_GPR_SSA_DEFAULT})
 
 # region B Phase 1：删单前驱块出口的 %st store；硬依赖 LIFT_AOT_GPR_SSA（下面直接拒）。
 option(LIFT_AOT_GPR_SSA_JOIN
-       "region-SSA Phase 1: delete single-predecessor block-exit %st stores (default OFF; requires LIFT_AOT_GPR_SSA)"
-       OFF)
+       "region-SSA Phase 1: delete single-predecessor block-exit %st stores (default ON; requires LIFT_AOT_GPR_SSA)"
+       ${_LIFT_AOT_GPR_SSA_JOIN_DEFAULT})
 if(LIFT_AOT_GPR_SSA_JOIN AND NOT LIFT_AOT_GPR_SSA)
     message(FATAL_ERROR
             "LIFT_AOT_GPR_SSA_JOIN=ON requires LIFT_AOT_GPR_SSA=ON (region B Phase 1 seeds target blocks "

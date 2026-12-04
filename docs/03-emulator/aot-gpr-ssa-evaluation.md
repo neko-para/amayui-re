@@ -8,7 +8,7 @@
 > ⛔ **以下都是读数，不是断言。** 每个数字都追到一条可重跑的命令（§6）；标 `[模型]` 的是"按该判据过滤会少发多少"，
 > **不是已实现收益**。`.tmp/` 是 gitignored 临时区：脚本 / 日志 / 冻结二进制都不是入库件。
 
-> ★ 本文引用的分析脚本在 `apps/emulator-lift/scripts/analysis/*.mjs`（`ir_census.mjs` / `region_census.mjs`；跑法见同目录 README.md）。
+> ★ 本文引用的分析脚本在 `apps/emulator-lift/tools/analysis/*.mjs`（`ir_census.mjs` / `region_census.mjs`；跑法见 apps/emulator-lift/tools/analysis/README.md）。
 > 2026-12-01 那批 python 一次性脚本的归档已于 2026-12-02 移除；下文出现的 `.tmp/…` 是当时的工作路径（已不存在）。
 > ⚠ `native_census.py`（native 尺寸那几行读数）**没有移植**，归档移除后不可重跑 ⇒ 那些读数是 **2026-12-01 / mac arm64** 的历史记录。
 
@@ -55,7 +55,7 @@
 
 ```bash
 cd /Users/nekosu/Documents/Projects/amayui-re
-node apps/emulator-lift/scripts/analysis/ir_census.mjs   # 摘要 → stdout；明细 → summary.json / components.json / edges-*.csv
+node apps/emulator-lift/tools/analysis/ir_census.mjs   # 摘要 → stdout；明细 → summary.json / components.json / edges-*.csv
 ```
 
 | 量 | 读数 |
@@ -118,7 +118,7 @@ node apps/emulator-lift/scripts/analysis/ir_census.mjs   # 摘要 → stdout；�
 cd /Users/nekosu/Documents/Projects/amayui-re/apps/emulator-lift/out
 /opt/homebrew/opt/llvm/bin/llvm-size -m emulator-lift-aot | grep 'Section __text'
 /opt/homebrew/opt/llvm/bin/llvm-objdump -d --no-show-raw-insn emulator-lift-aot > /Users/nekosu/Documents/Projects/amayui-re/.tmp/aot-gpr-ssa/native.txt
-node apps/emulator-lift/scripts/analysis/ir_census.mjs  # native_census.py 已随归档移除（见文首注）
+node apps/emulator-lift/tools/analysis/ir_census.mjs  # native_census.py 已随归档移除（见文首注）
 ```
 
 | 量 | 读数 |
@@ -232,9 +232,9 @@ cmake --build --preset macos-arm64 && ctest --test-dir out          # S 里同�
 
 # ② 静态 / IR 普查（≈20 s：IR 扫描 5 s + objdump 8 s + native 解析 4 s）
 cd /Users/nekosu/Documents/Projects/amayui-re
-node apps/emulator-lift/scripts/analysis/ir_census.mjs
+node apps/emulator-lift/tools/analysis/ir_census.mjs
 ( cd apps/emulator-lift/out && /opt/homebrew/opt/llvm/bin/llvm-objdump -d --no-show-raw-insn emulator-lift-aot > /Users/nekosu/Documents/Projects/amayui-re/.tmp/aot-gpr-ssa/native.txt )
-node apps/emulator-lift/scripts/analysis/ir_census.mjs  # native_census.py 已随归档移除（见文首注）
+node apps/emulator-lift/tools/analysis/ir_census.mjs  # native_census.py 已随归档移除（见文首注）
 
 # ③ 动态：命令与抓数脚本全在 D §8（run-reign-t.sh / run-fellow-t.sh / collect.py），本文件不复述
 ```
@@ -300,7 +300,8 @@ node apps/emulator-lift/scripts/analysis/ir_census.mjs  # native_census.py 已�
 
 ## 10. region A 落地后的读数（2026-12-01）
 
-> 口径同 §2（`split8-O2-lto-abi` / mac arm64）。`--gpr-ssa`（缺省 OFF）；实施契约见
+> 口径同 §2（`split8-O2-lto-abi` / mac arm64）。`--gpr-ssa`（2026-12-04 起 CMake 默认 ON；CLI 裸跑仍缺省
+> false；做基线用 `-DLIFT_AOT_GPR_SSA=OFF -DLIFT_AOT_GPR_SSA_JOIN=OFF`，JOIN 硬依赖 SSA）；实施契约见
 > `docs/03-emulator/aot-region-ssa-design.md`。
 > 复现：`cmake --preset macos-arm64 -DLIFT_AOT_GPR_SSA=ON && cmake --build --preset macos-arm64`，再用
 > `ir_census.py` / `native_census.py` 数；OFF 档跑同两条。**同一源码快照**的 ON/OFF 二进制各存一份再比。

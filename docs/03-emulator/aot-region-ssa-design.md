@@ -12,7 +12,7 @@
 > `rg -n '^void FnEmit::emitBlock' …` → `:6616`；另两条**非定义行**：`rg -n 'flushBlockExit\(\{target, fall\}' …` → `:3054` ·
 > `rg -n 'flushBlockExit\(\{ea\}' …` → `:2840`。落盘时这 5 条全部命中（任务正文给的 6 个符号行号在 HEAD 上也都对得上）。
 
-> ★ 本文引用的分析脚本在 `apps/emulator-lift/scripts/analysis/*.mjs`（`region_census.mjs` / `ir_census.mjs`；跑法见同目录 README.md）。
+> ★ 本文引用的分析脚本在 `apps/emulator-lift/tools/analysis/*.mjs`（`region_census.mjs` / `ir_census.mjs`；跑法见 apps/emulator-lift/tools/analysis/README.md）。
 > 2026-12-01 那批 python 一次性脚本的归档已于 2026-12-02 移除；下文出现的 `.tmp/…` 是当时的工作路径（已不存在）。
 
 ## 1. 目标与形状
@@ -21,7 +21,7 @@
 
 边 P→Q 满足判据时**不切断** P 的 GPR 缓存：Q 直接用 P 出口的 SSA 值，P 出口不写 `%st`、Q 入口不读 `%st`。
 范围 = **块内指令流的第一级**：无 phi、无 join、不跨 component，`%st` 仍是 region 边界。
-开关 opt-in、**缺省 OFF**；OFF（`S0A0`）与今天**逐字节相同**。
+开关由 CMake **默认 ON**（2026-12-04 起；`-DLIFT_AOT_GPR_SSA=OFF -DLIFT_AOT_GPR_SSA_JOIN=OFF` 可回基线，JOIN 硬依赖 SSA）；OFF（`S0A0`）与今天**逐字节相同**。
 
 ### 1.2 为什么不是「不清缓存」
 
@@ -38,7 +38,7 @@
 
 ### 1.3 开关与 OFF 的形状
 
-- 与阶段 1 的 `--gpr-live-flush` / `LIFT_AOT_GPR_LIVE_FLUSH` **同一形状**：opt-in、缺省 OFF（判据代码里这个成员叫 `a_on_`）。统计档 `--gpr-ssa-stats`（`gpr_ssa_stats`）：**只 CLI、CMake 不传**。
+- 与阶段 1 的 `--gpr-live-flush` / `LIFT_AOT_GPR_LIVE_FLUSH` **同一形状**（判据代码里这个成员叫 `a_on_`），但默认值不同：A/B 的 `LIFT_AOT_GPR_SSA` / `LIFT_AOT_GPR_SSA_JOIN` 自 2026-12-04 起 CMake 默认 **ON**；`LIFT_AOT_GPR_LIVE_FLUSH` **仍缺省 OFF**（其 dropped / doing 裁决另案）。统计档 `--gpr-ssa-stats`（`gpr_ssa_stats`）：**只 CLI、CMake 不传**。
 - 两开关都关 ⇒ preds/succs 那段**整段跳过**（纯 C++，⛔ 不 `tmp/add/put`）⇒ `S0A0` 逐字节不变是**结构性**的（连计算都不发生），不是靠"没把 IR 写出去"。
 
 ## 2. 判据（只此一份）
@@ -224,7 +224,7 @@ A 的结构性前提 = **guest 块图对"非入口 Q"是完整的**：`x87p_*` /
    「total ≤ 13,585」不再是断言（模型值只作量级参考）；判据改为逐桶守恒 + `already-s1 == 实测 S1`。
    历史：def 加严前该池只有 9,832 / 5,821，差的主因是 `gprRWOf.write` 的欠近似（`REQ-01M8SA66SSZ2CJN5Y695D89ZCE`，已收口）。
 
-   ★ **Phase 1（单前驱发射）已落地（2026-12-02，`--gpr-ssa-join` 缺省 OFF、硬依赖 `--gpr-ssa`）**：净删 **1,745** 条 store（`added 0`）· `deny-join 12,700` · `deny-carry 1,159`；`ctest` **156/156**。
+   ★ **Phase 1（单前驱发射）已落地（2026-12-02 落地；当时 `--gpr-ssa-join` 缺省 OFF，2026-12-04 起 CMake 默认 ON；硬依赖 `--gpr-ssa`）**：净删 **1,745** 条 store（`added 0`）· `deny-join 12,700` · `deny-carry 1,159`；`ctest` **156/156**。
    ⚠ **影子档的 `single` 不是净删除**：它是"源侧可抑制"，差额是"目标侧仍 live、出口缓存留不住"的槽 —— 不落 phi / 只删不增时只能搬 store（净 0）。⛔ 不要拿它当 Gate。
 
    ★ **观察面必须从 emitter 派生（Phase 1 三轮复审的教训）**：`gprSiteOf` 手写镜像 emitter 会持续漏站点，每漏一处都是**静默错**

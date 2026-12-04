@@ -14,7 +14,7 @@
 
 ## A 级（已落地，2026-12-01）
 
-`--gpr-ssa` / `LIFT_AOT_GPR_SSA`（缺省 OFF）。判据 `cacheFree(P→Q)`：Q 的**归一化后 guest 级**前驱恰好一个 P
+`--gpr-ssa` / `LIFT_AOT_GPR_SSA`（2026-12-04 起 CMake 默认 ON；CLI 裸跑仍 false）。判据 `cacheFree(P→Q)`：Q 的**归一化后 guest 级**前驱恰好一个 P
 + 不是派发入口 + 11 条 deny + 发射序 + 可达 ⇒ Q 入口不读 `%st`（用 P 出口快照的 SSA 值）；**P 的块出口 flush 照发** ⇒ store 一条不变。
 `%st` load 174,378 → **146,459（−16.01%）**；store 0；`__text` −0.451%；指纹六项逐位同。
 守卫：CTest `lift-gpr-ssa-edge`（11 夹具）。
@@ -33,7 +33,7 @@
 
 ## Phase 1（单前驱 store 删除）· 已落地
 
-`--gpr-ssa-join`（缺省 OFF，硬依赖 A）。净删除 **1,745**（`removed 1745 / added 0`）；`deny-join 12,700` ·
+`--gpr-ssa-join`（2026-12-04 起 CMake 默认 ON；CLI 裸跑仍 false，硬依赖 A）。净删除 **1,745**（`removed 1745 / added 0`）；`deny-join 12,700` ·
 `deny-carry 1,159`；`__text`（无 LTO 代理）−0.1329%。
 - ⚠ 影子档 `single`（2,769）≠ 净删除：差额是"目标侧仍 live、出口缓存留不住"的槽。⛔ 不要拿 `single` 当 Gate。
 - 三轮复审的静默错（div/`invalidateRegs` ⇒ `free` 链含 `exit_cache` · `cmpxchg`/`shl [mem],cl` ⇒ `needs_mem` ·

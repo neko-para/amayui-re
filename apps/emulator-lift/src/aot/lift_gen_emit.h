@@ -347,7 +347,8 @@ struct GenIrTarget {
     //   头部注释里 ⇒ quiet 下不丢信息；⛔ 判据 / 产物字节一个都不动。缺省 false = 输出逐字不变。
     bool quiet = false;
     // =================================================================================
-    // ★ `--gpr-live-flush`（`lift-gen`，**缺省 false**；CMake `LIFT_AOT_GPR_LIVE_FLUSH`，缺省 OFF）：
+    // ★ `--gpr-live-flush`（`lift-gen`，**CLI 缺省 false**；CMake `LIFT_AOT_GPR_LIVE_FLUSH`，**缺省 OFF**）：
+    //   ⛔ **保持 OFF**：它的 dropped / doing 裁决另案，不随 SSA / JOIN 翻默认。
     //   内部 `br` / `jcc` / 单元内 `jmp` 的块出口 `%st` 回填按**目标块的 GPR live_in** 过滤。
     //   live_in(B) 的 bit i = GPR i 的旧值在 B 的入口还活着（从 `comp_.blocks` 的 `Insn` 走
     //   use/def 不动点算；⛔ 不从 `.ll` 文本反推）。**不在** live_in 里的槽 ⇒ 前驱的 store 是死值。
@@ -361,7 +362,8 @@ struct GenIrTarget {
     //   可省 store 条数 / 按边类型分档 / 边界挡下的条数）。**不改一个字节 IR**（不打开回填过滤）。
     bool gpr_live_stats = false;
     // =================================================================================
-    // ★ `--gpr-ssa`（`lift-gen`，**缺省 false**；CMake `LIFT_AOT_GPR_SSA`，缺省 OFF）：
+    // ★ `--gpr-ssa`（`lift-gen`，**CLI 缺省 false**；CMake `LIFT_AOT_GPR_SSA`，**CMake 默认 ON**，2026-12-04 起）：
+    //   CMake 的默认口径靠**它传 `--gpr-ssa`** 实现；CLI 裸跑（不传这个 flag）仍是 false。
     //   **region 内 SSA 第一级 —— 只做 load 侧**（父级裁决 2026-12-01；契约 =
     //   `docs/03-emulator/aot-region-ssa-design.md`）。边 P→Q 的 Q 有**恰好一个 guest 级前驱** P
     //   （内联子块的 `br` 先折回所属 guest 块）且不是派发入口 / 钩子 / dropped / shim / 不可达、
@@ -381,8 +383,8 @@ struct GenIrTarget {
     //   `.tmp/regionb-review/review.md` 的修法（⛔ 不是 `analysis.md` 的原公式）。
     //   ★ 本阶段**只统计、不发射**：不发 phi、不改任何 store / mask ⇒ 8 份 `.ll` 必须逐字节不变。
     bool gpr_ssa_join_stats = false;
-    // ★ `--gpr-ssa-join`（`lift-gen`，**缺省 false**；CMake `LIFT_AOT_GPR_SSA_JOIN`，缺省 OFF；
-    //   **硬依赖 `gpr_ssa`** —— 未给 `--gpr-ssa` ⇒ `lift-gen` exit 2）：
+    // ★ `--gpr-ssa-join`（`lift-gen`，**CLI 缺省 false**；CMake `LIFT_AOT_GPR_SSA_JOIN`，**CMake 默认 ON**，
+    //   2026-12-04 起；**硬依赖 `gpr_ssa`** —— 未给 `--gpr-ssa` ⇒ `lift-gen` exit 2）：
     //   **region B 的 Phase 1 = 单前驱 store 删除（不需要 phi）**。
     //   · 判据：块出口 flush 时，某 dirty 槽 s 的目标块**全部**只有唯一一个归一化 guest 级前驱
     //     （= 本块；复用 `cacheFreeCore` 的同一份 `preds_` 归一化）、`esc[P]` 没有 s、且读 s 的目标

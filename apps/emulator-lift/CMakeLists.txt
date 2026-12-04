@@ -1902,6 +1902,45 @@ add_executable(lift-gpr-ssa-phi tests/lift_gpr_ssa_phi.cpp src/aot/lift_gen_emit
 target_link_libraries(lift-gpr-ssa-phi PRIVATE emulator-lift-runtime)
 add_test(NAME lift-gpr-ssa-phi COMMAND lift-gpr-ssa-phi)
 
+# =====================================================================================
+# ★ 默认口径守卫（2026-12-04）：`LIFT_AOT_GPR_SSA` / `LIFT_AOT_GPR_SSA_JOIN` 的**声明默认值**必须是 ON。
+# 判据（红了意味着什么，详见 `tests/lift_gpr_defaults.cpp` 头注）：
+#   `cmake/options.cmake` 里"没有 cache 项时 option() 用的值"被改成非 ON ⇒ 默认构建形状悄悄退回
+#   S0A0，所有默认档读数 / 形状判据失去前提。
+# ★ 为什么断言的是**声明默认值**而不是当前 cache 值：显式 `-D...=OFF` 是合法基线档（A/B 口径）
+#   ⇒ 断言当前值会让合法 opt-out 常红。默认值由 `_LIFT_AOT_GPR_*_DEFAULT` 与 option() 共用；
+#   而"本次 cache 里原本没有该项"（`_LIFT_AOT_GPR_*_FROM_CACHE=OFF`）时还会断言实际值也是 ON ——
+#   抓"option() 的直接默认参数被硬改成 OFF、却没同步 `_DEFAULT`"的漂移。改默认值当场红。
+# ★ 档位 = **pure**（顶层无条件 `add_test`；毫秒级、零资产、不读 PE / `.lst` / clang）。
+# =====================================================================================
+add_executable(lift-gpr-defaults tests/lift_gpr_defaults.cpp)
+target_compile_definitions(lift-gpr-defaults PRIVATE
+    LIFT_TEST_GPR_SSA_DEFAULT=$<BOOL:${_LIFT_AOT_GPR_SSA_DEFAULT}>
+    LIFT_TEST_GPR_SSA_JOIN_DEFAULT=$<BOOL:${_LIFT_AOT_GPR_SSA_JOIN_DEFAULT}>
+    LIFT_TEST_GPR_SSA_ACTUAL=$<BOOL:${LIFT_AOT_GPR_SSA}>
+    LIFT_TEST_GPR_SSA_JOIN_ACTUAL=$<BOOL:${LIFT_AOT_GPR_SSA_JOIN}>
+    LIFT_TEST_GPR_SSA_FROM_CACHE=$<BOOL:${_LIFT_AOT_GPR_SSA_FROM_CACHE}>
+    LIFT_TEST_GPR_SSA_JOIN_FROM_CACHE=$<BOOL:${_LIFT_AOT_GPR_SSA_JOIN_FROM_CACHE}>)
+add_test(NAME lift-gpr-defaults COMMAND lift-gpr-defaults)
+
+# =====================================================================================
+# ★ 可选：LLVM `opt -passes=verify` 逐份验生成物（2026-12-04）
+# 判据（红了意味着什么，详见 `tests/lift_aot_ir_verify.cpp` 头注）：`out/aot/` 里的
+# `lift_aot*.ll` 在 LLVM verifier 下不合法（支配 / 类型 / 前向引用 / phi 形状）。
+# ★ `opt` 由 `find_program(NAMES opt)` 找，⛔ 不硬编码 Homebrew 路径；找不到 ⇒ 测试体 LIFT_SKIP(77)，
+#   配置照常成功。没有生成物 ⇒ 同样 skip。
+# ★ 档位 = **pure**（顶层无条件 `add_test`；不读 PE / `.lst` / 真游戏）。
+# =====================================================================================
+find_program(LIFT_LLVM_OPT NAMES opt)
+if(NOT LIFT_LLVM_OPT)
+    set(LIFT_LLVM_OPT "")
+endif()
+add_executable(lift-aot-ir-verify tests/lift_aot_ir_verify.cpp)
+target_compile_definitions(lift-aot-ir-verify PRIVATE
+    LIFT_LLVM_OPT="${LIFT_LLVM_OPT}"
+    LIFT_AOT_DIR="${LIFT_AOT_DIR}")
+add_test(NAME lift-aot-ir-verify COMMAND lift-aot-ir-verify)
+set_tests_properties(lift-aot-ir-verify PROPERTIES SKIP_RETURN_CODE 77)
 
 # =====================================================================================
 # ★ B2′ + C 守卫（2026-11-29）：`call [IAT 槽]` 生成期直呼 + `timeGetTime` 全内联

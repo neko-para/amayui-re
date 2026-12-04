@@ -328,7 +328,8 @@ struct Options {
     bool gpr_live_flush = false;
     // ★ `--gpr-live-stats`（缺省 false）：只算并打印 GPR 活性统计，**不改一个字节 IR**（Gate 0 的入口）。
     bool gpr_live_stats = false;
-    // ★ `--gpr-ssa`（CMake `LIFT_AOT_GPR_SSA`，**缺省 false**）：region 内 SSA 第一级 —— 单前驱直连边
+    // ★ `--gpr-ssa`（CMake `LIFT_AOT_GPR_SSA`，**CMake 默认 ON**，2026-12-04 起；CLI 裸跑缺省 false）：
+    //   region 内 SSA 第一级 —— 单前驱直连边
     //   不切断（详细判据见 `GenIrTarget::gpr_ssa` 的头注与 `docs/03-emulator/aot-region-ssa-design.md`）。
     //   false ⇒ 生成物与今天**逐字节相同**（preds/succs 段整段不跑）。
     bool gpr_ssa = false;
@@ -338,7 +339,8 @@ struct Options {
     //   只算并打印"块出口 `%st` store 能删多少"（含 `esc`/`avail`/发射序三个静态分析），
     //   不发 phi、不改任何 store / mask（8 份 `.ll` 必须逐字节不变）。
     bool gpr_ssa_join_stats = false;
-    // ★ `--gpr-ssa-join`（CMake `LIFT_AOT_GPR_SSA_JOIN`，**缺省 false**）：region B 的 Phase 1 ——
+    // ★ `--gpr-ssa-join`（CMake `LIFT_AOT_GPR_SSA_JOIN`，**CMake 默认 ON**，2026-12-04 起；
+    //   CLI 裸跑缺省 false）：region B 的 Phase 1 ——
     //   **单前驱 store 删除**（不需要 phi）。**硬依赖 `--gpr-ssa`**（未给 ⇒ exit 2；理由见
     //   `GenIrTarget::gpr_ssa_join` 的头注）。false ⇒ 生成物与今天逐字节相同。
     bool gpr_ssa_join = false;
@@ -387,7 +389,8 @@ void usage() {
         "                        changes no byte of the emitted IR\n"
         "  --gpr-ssa             region-SSA level 1 (**load side only**): a single-predecessor target block\n"
         "                        seeds its GPR cache from the predecessor's exit snapshot (no `%%st` load);\n"
-        "                        flush/store are untouched. CMake LIFT_AOT_GPR_SSA; default OFF = byte-identical\n"
+        "                        flush/store are untouched. CMake LIFT_AOT_GPR_SSA (CMake default ON;\n"
+        "                        this bare CLI flag itself still defaults off = byte-identical)\n"
         "  --gpr-ssa-stats       only compute + print region-SSA shadow counters (free edges / seed blocks /\n"
         "                        would-skip store-load / deny buckets); changes no byte of the emitted IR\n"
         "  --gpr-ssa-join-stats  region-B (join/phi) **Phase-0 shadow**: only compute + print how many\n"
@@ -395,8 +398,9 @@ void usage() {
         "                        incl. would-skip-over-s1; emits no phi, changes no store/mask (byte-identical)\n"
         "  --gpr-ssa-join        region-B **Phase 1 + Phase 2**: delete block-exit %%st stores and emit\n"
         "                        per-slot `phi i32` at join targets (label-level incoming); Phase 2 is on\n"
-        "                        by default. **Requires --gpr-ssa** (exit 2 otherwise). CMake LIFT_AOT_GPR_SSA_JOIN;\n"
-        "                        default OFF = byte-identical IR\n"
+        "                        by default. **Requires --gpr-ssa** (exit 2 otherwise). CMake\n"
+        "                        LIFT_AOT_GPR_SSA_JOIN (CMake default ON; this bare CLI flag itself still\n"
+        "                        defaults off = byte-identical IR)\n"
         "  --no-gpr-ssa-phi      region-B rollback: with --gpr-ssa-join, do **Phase 1 only** (join stays\n"
         "                        denied, no phi is emitted; reproduces the Phase 1 readings byte-for-byte)\n"
         "  --no-close-calls      disable the static call closure (D14 defaults on; control mode = expand --roots only)\n"
