@@ -26,8 +26,20 @@ AOT 臂的 guest 指令执行**只有两个来源**：
 rg -c 'call i1 @lift_one' apps/emulator-lift/out/aot -g '*.ll'   # 0（且无 declare i1 @lift_one）
 llvm-pdbutil dump -modules apps/emulator-lift/out/amayui-core.pdb |
   Select-String 'lift_one|decodeCached|BlockCache|runFeederGuest|machine.cpp.obj'   # 无命中
-rg -n 'decoder\(' apps/emulator-lift/src/runtime/lift_abi.cpp    # 无命中
+rg -n 'decoder\(' apps/emulator-lift/src/aot/lift_abi.cpp    # 无命中
 ```
+
+### 1.1 站点归属（拆 `lift_one` 时的逐类判据）
+
+| 站点族 | 归属 |
+|---|---|
+| `lock xadd` / `lock cmpxchg` / `xchg [mem]` / `lock or` / `lock and` | **inline RMW + C2 闸**（`emitAtomicGate`）：闸只对 `guestAtomicKindOf` 命中的形态发射，winmm 第二上下文 ⇒ `lift_stop(..., kLiftStopAtomic)` |
+| x87 超越函数 | `lift_x87_sem`（既有辅助函数） |
+| 其余 `unsupportedReasonOf()` 分支（x87 env / tbyte、`lods`、`rcl`、非 Imm/Reg 的移位计数、非 Mem 的 `lea`、XMM 操作数、x87 寄存器操作数、64/80/128 位内存操作数） | **生成期 `fail()`**（当前语料 0 站点；⛔ 不退回运行时解释） |
+| `Invalid` / `Other` | `lift_stop`（既有响亮停） |
+
+> 归属表按**当前语料**给；换一份执行源后，若某个"0 站点"族出现，生成期会响亮失败并点名 EA。
+> 站点数与按 op 的分布用 `rg -o '; lift_one @ ...'` / `.ll` 头读数现查（⛔ 不把数字写死进本文）。
 
 ## 2. 分层（单向；依赖只能向下）
 
@@ -150,7 +162,7 @@ rg -n 'decoder\(' apps/emulator-lift/src/runtime/lift_abi.cpp    # 无命中
 - **改名必须同改的发行面**：`tools/lib/package.mjs`（`PRODUCT` / `APP_NAME` / `MAC_EXEC_NAME` /
   `WIN_EXEC_NAME` / `CORE_DYLIB_NAME` / `installEntryRel` / `gui-stage` 文案）、
   `tools/test/package.test.mjs`、`cmake/stage_gui.cmake:16`（bundle 名从变量取，⛔ 写字面量）、
-  `assets/mac/Info.plist.in`、`assets/win/emulator.rc.in`、`src/runtime/bundle_manifest.h` 的 `product`、
+  `assets/mac/Info.plist.in`、`assets/win/emulator.rc.in`、`src/host/bundle_manifest.h` 的 `product`、
   `tests/bundle_manifest_cli.cpp:157`、`release/安装说明-模拟器.md`、`release/amayui.json`。
 - `release/CHANGELOG.md` / `release/安装说明.md` 跟改名同步；规格真源仍是 `release/README.md` §4。
 

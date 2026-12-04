@@ -81,7 +81,7 @@
 - 执行单位 = **basic block**；`jmp` / `call` / `ret` 只改 `eip` 并回 dispatcher；C 函数不跨函数 `goto`。
 - **函数** = 入口块 + 内部块 + 外部入口块（chunk）的**聚合**，只用于报告与覆盖；
   它**不是**执行单位。
-- 数据见 doc §5.7；块表 / 调度表的接口见 `src/runtime/x86.h`。
+- 数据见 doc §5.7；块表 / 调度表的接口见 `src/core/x86.h`。
 
 ### 2.3 宿主：SDL3，不直接调 AppKit
 
@@ -184,7 +184,7 @@
   （把异常让给下一位 handler —— ASAN 的 shadow 惰性提交、调试器的第一机会异常都要靠它）。**默认关**：
   不设该环境变量时行为不变（host 诊断 + `_Exit(4)`，守卫 `tests/fault_report.cpp` 的
   `host-av-attributed-to-host`）。跑 ASAN 版二进制时必须开它，否则 ASAN 起不来 ——
-  成因与该分支的边界写在 `src/runtime/memory.cpp` 的 `vectoredHandler` 注释里。
+  成因与该分支的边界写在 `src/core/memory.cpp` 的 `vectoredHandler` 注释里。
 
 ## 3. 目录（落点）
 
@@ -434,7 +434,7 @@ root script 的 `0x130` 因而读到 0、不执行 `call-script 5262`（LOGO）�
   `at frame/insn/marker`；⛔ 不复活 `--input-script`。理由 / 断面 / 依赖清单见
   `docs/03-emulator/input-plan.md` §7 与 `.tmp/graphfix/report-idescript.md`。
 - **仍然成立的装配口径**（配方与夹具共用，⛔ 不要另写一套）：
-  - `src/runtime/input.cpp` 是 SDL 真实事件与注入的**唯一汇合点**：两者都只改 `WindowManager` 的
+  - `src/win32-obj/input.cpp` 是 SDL 真实事件与注入的**唯一汇合点**：两者都只改 `WindowManager` 的
     同一份状态（影子键电平 / 鼠标按钮位图 / 虚拟光标）并 post **同一组** `WM_*`；guest 的全部读点
     （`GetAsyncKeyState` / `GetCursorPos` / `PeekMessageA` / WndProc）读同一份状态。
   - 坐标是 **guest 客户区坐标**（1280×720 参考系）；`client → screen` 只经过
@@ -464,7 +464,7 @@ root script 的 `0x130` 因而读到 0、不执行 `call-script 5262`（LOGO）�
 `await <门>` → 动作 → 再等下一个门；失败**响亮**。
 
 ★ **两处真源，本节都不复述**（两份 schema 必漂）：
-- **行写法 / 闭集合 / 两臂能力面** = `src/runtime/recipe.h`
+- **行写法 / 闭集合 / 两臂能力面** = `src/runtime/recipe.h`（**2026-11-27 已随顺序配方退役，文件不再存在**；本节只留历史口径）
   （`await script [timeout <ms>]` / `await position … [timeout <ms>]` / `wait <ms>` /
   `click <x> <y> [left|right]` / `profile_begin|end <label>` / `quit`）；
 - **模型与判据** = `docs/03-emulator/interaction-model.md`。
@@ -790,7 +790,7 @@ partial / instrument / unaccounted / coverage / lift_dyn / verdict`）。
 - 拦截点 = **dispatcher 的 block 入口**（不 patch guest 字节）；命中后按 ABI 设 `EAX / ESP / EIP`，
   失败（例如 safe mode 下参数越界）就**回退解释器**；摘要里能看每一项的 hits / fallbacks。
 - 候选必须由 `--profile` 选出，⛔ 不先猜。`--profile` 的权重是"块命中 × 块内指令数"；
-  函数归属是**近似**（chunk 会归到相邻函数，见 `src/corpus/lst_index.h`）。
+  函数归属是**近似**（chunk 会归到相邻函数，见 `src/core/lst_index.h`）。
 - **选择策略**：`--native-overrides all` 开 `KnownNative::debug == false` 的**稳定**项；
   `debug == true` 的项必须显式点名（日志带 `[debug]` 与警告）。`-名字` 表示**排除**，
   排除项优先于启用项，且与出现顺序无关：`all,-sub_48B090` 与 `-sub_48B090,all` 等价。
@@ -1150,11 +1150,11 @@ D3DX 建纹理失败的 reason 里带 `w×h / D3DFORMAT / 像素字节`，与 `s
 |---|---|
 | **执行源是哪个文件**（为什么是 `age-sectfix` 而不是 `age-original` / 游戏目录里的 exe） | 本文件 §2.1 + `docs/plan-m1-cpu-base.md` §4 D1 |
 | 源选择 / 32→64 / 缺 C 的量化 | `docs/03-emulator/platform-effort.md` §5.6 |
-| 块寻址 / chunk / 跳转表 | 同文件 §5.7 + `src/runtime/x86.h` |
+| 块寻址 / chunk / 跳转表 | 同文件 §5.7 + `src/core/x86.h` |
 | 宿主层 / 不依赖 AppKit 的口径 | 同文件 §5.5 |
 | 可接受偏差（菜单 / 视频 / Live2D / 3D；音频已实现，见 §4.4） | `SCOPE.md` + 同文件 §4.1 |
-| 可切换呈现后端（headless 隐藏窗口 ↔ 可见窗口；光栅化恒为 GPU） | 本文件 §4.2 + `src/runtime/present_sdl.h` |
+| 可切换呈现后端（headless 隐藏窗口 ↔ 可见窗口；光栅化恒为 GPU） | 本文件 §4.2 + `src/win32-obj/present_sdl.h` |
 | 覆盖清单格式 | 同文件 §5.7 |
 | 实现计划（切片 / 判据 / 决策点） | M1 `docs/plan-m1-cpu-base.md` · M2 `docs/plan-m2-2d-text.md`（索引 `docs/README.md`） |
-| 热点 profile 的开关与口径 | 本文件 §4.3 + `src/runtime/window_profile.h` |
+| 热点 profile 的开关与口径 | 本文件 §4.3 + `src/aot/window_profile.h` |
 | 需求与进度 | `REQ-01M6GJMENJ8XEK4ZPTA768YBPW` · `pnpm tools requirements plan` |
