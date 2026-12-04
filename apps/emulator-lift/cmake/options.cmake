@@ -10,22 +10,11 @@ option(LIFT_S7_IAT "S7: resolve `call *[IAT slot]` cleanup bytes from the shim r
 set(LIFT_AOT_SPLIT 8 CACHE STRING
     "How many pieces to split the AOT IR into: 1 = single-file path (today's shape); N>1 = greedy buckets over component-root EA ascending (N = 8 is the decided value)")
 
-# LTO 只在 mac（Apple clang + ld64）与 win32（clang-cl + lld-link）实测过；Linux 默认 OFF。
-if(APPLE OR WIN32)
-    set(_LIFT_AOT_LTO_DEFAULT ON)
-else()
-    set(_LIFT_AOT_LTO_DEFAULT OFF)
-endif()
-option(LIFT_AOT_LTO "AOT IR + final link use -flto (APPLE / WIN32 default ON; Linux default OFF = unverified)"
-       ${_LIFT_AOT_LTO_DEFAULT})
-# `lift_abi.cpp` 也编 bitcode ⇒ lift_tick / lift_note_write / lift_dyn 才有机会被内联进 lifted 代码。
-option(LIFT_AOT_LTO_ABI "Under LTO, also compile src/runtime/lift_abi.cpp as bitcode (tick/note/dyn can be inlined)" ON)
-# 整个 runtime 编 bitcode；实测只让 runtime 变大、无收益 ⇒ 默认 OFF。
-option(LIFT_AOT_LTO_RUNTIME "Under LTO, compile the whole emulator-lift-runtime (incl. shims) as bitcode" OFF)
-if(NOT APPLE AND NOT WIN32 AND NOT LIFT_AOT_LTO)
-    message(STATUS
-        "emulator-lift-aot: LTO defaults to OFF on Linux (unverified); enable it with -DLIFT_AOT_LTO=ON (unverified)")
-endif()
+# LTO 固定开启（mac / win32 / linux 都是 `-c -O2 -flto`；不再有 `LIFT_AOT_LTO` / `LIFT_AOT_LTO_ABI`）。
+# `LIFT_AOT_LTO_RUNTIME` 是唯一保留的 LTO 子开关：它只决定**整个** runtime（含 shims）是否也编 bitcode，
+# 默认 OFF（实测只让产物变大、无收益）。`lift_abi.cpp` 恒编 bitcode（见 `src/CMakeLists.txt`）。
+option(LIFT_AOT_LTO_RUNTIME
+       "Under LTO (always on), compile the whole emulator-lift-runtime (incl. shims) as bitcode" OFF)
 
 # AOT guest store 前是否发 lift_note_write：AOT 的 cpu.cache 为空 ⇒ 默认档那是纯税，只有诊断才开。
 option(LIFT_AOT_NOTE_WRITE

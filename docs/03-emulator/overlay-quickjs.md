@@ -186,8 +186,8 @@ class UiScript {   // init / update(dt,frame) / render(UiBuilder&) / on_click / 
   ★ **默认 HUD 的 JS 是外置文件**（不编进 exe）：发行时 `scripts/ui/` 与 exe 一起放。
 - **版本 pin**：`src/ui/quickjs_value.h` 对 `QJS_VERSION_MAJOR/MINOR/PATCH == 0/18/0` 做 `static_assert`；
   升级要同时改 `third_party/quickjs-ng/README.md`。
-- **LTO**：`lift-qjs` 是独立 target，未加 `-flto`（与 `LIFT_AOT_LTO` 的 runtime / AOT 目标分开；
-  "vendored C 一起 LTO"是原始设想，本切片**未验证 / 未启用**）。
+- **LTO**：`lift-qjs` 是独立 target，未加 `-flto`（与 AOT 的 LTO 形状分开：`lift_abi.cpp` 恒编
+  bitcode、core DLL 链接 `-flto`；"vendored C 一起 LTO"是原始设想，本切片**未验证 / 未启用**）。
 - **体积 / 首帧开销未实测**；⛔ 不把估计写进判据。
 
 ## 待核

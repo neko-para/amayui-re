@@ -102,7 +102,7 @@ endfunction()
 # ---- AOT 构建形状断言（configure 期）--------------------------------------------------
 # argument = AOT 生成物 part obj 列表（LIFT_AOT_OBJS；调用点在同一 scope 能读到）。
 # ① IR obj 只在 core DLL；② app 仍是 STATIC；③ core 是 SHARED、链 app + runtime；
-# ④ LTO 档 core 的链接行带 -flto，而两个薄壳**不带**（壳里没有 IR）。
+# ④ core 的链接行恒带 -flto，而两个薄壳**不带**（壳里没有 IR）。
 function(lift_assert_aot_shape objs)
     get_target_property(_lift_app_kind emulator-lift-app TYPE)
     if(NOT _lift_app_kind STREQUAL "STATIC_LIBRARY")
@@ -125,23 +125,23 @@ function(lift_assert_aot_shape objs)
                 " actual LINK_LIBRARIES=`${_lift_core_libs}`")
         endif()
     endforeach()
-    if(LIFT_AOT_LTO)
-        get_target_property(_lift_core_link_opts emulator-lift-aot-core LINK_OPTIONS)
-        list(FIND _lift_core_link_opts "-flto" _lift_core_flto_at)
-        if(_lift_core_flto_at EQUAL -1)
-            message(FATAL_ERROR
-                "AOT shape: with LIFT_AOT_LTO=ON, the AOT core DLL link line must carry `-flto`"
-                " (the part objs + lift_abi.cpp are bitcode); actual LINK_OPTIONS=`${_lift_core_link_opts}`")
-        endif()
-        foreach(_shell IN ITEMS emulator-lift-aot emulator-lift-gui)
-            _lift_target_link_has_flto(_lift_shell_flto "${_shell}")
-            if(_lift_shell_flto)
-                message(FATAL_ERROR
-                    "AOT shape: thin shell ${_shell} must NOT link with `-flto`"
-                    " (there is no IR in the shell; `-flto` there = the same AOT batch LTO'd twice)")
-            endif()
-        endforeach()
+    # ④ LTO 是唯一形状（2026-12-04 起）⇒ core DLL 的链接行恒带 `-flto`，两个薄壳恒不带
+    #    （壳里没有 IR）；这几条无条件成立，⛔ 不再看任何 LTO option。
+    get_target_property(_lift_core_link_opts emulator-lift-aot-core LINK_OPTIONS)
+    list(FIND _lift_core_link_opts "-flto" _lift_core_flto_at)
+    if(_lift_core_flto_at EQUAL -1)
+        message(FATAL_ERROR
+            "AOT shape: the AOT core DLL link line must carry `-flto`"
+            " (the part objs + lift_abi.cpp are bitcode); actual LINK_OPTIONS=`${_lift_core_link_opts}`")
     endif()
+    foreach(_shell IN ITEMS emulator-lift-aot emulator-lift-gui)
+        _lift_target_link_has_flto(_lift_shell_flto "${_shell}")
+        if(_lift_shell_flto)
+            message(FATAL_ERROR
+                "AOT shape: thin shell ${_shell} must NOT link with `-flto`"
+                " (there is no IR in the shell; `-flto` there = the same AOT batch LTO'd twice)")
+        endif()
+    endforeach()
     foreach(_shell IN ITEMS emulator-lift-aot emulator-lift-gui)
         get_target_property(_lift_shell_libs "${_shell}" LINK_LIBRARIES)
         list(FIND _lift_shell_libs "emulator-lift-app" _lift_app_at)

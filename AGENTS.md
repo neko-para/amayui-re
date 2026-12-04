@@ -319,33 +319,37 @@ ctest --test-dir out --output-on-failure
 ### 12.8 三条落地口径（2026-11 定，都有实测出处）
 
 1. **AOT 臂的执行来源只有两个：IR 与 shim。** ⛔ 不许有第三个语义实现（宿主的"某 EA 用 C++ 重实现"就是第三个）。
-   那套 `--native-overrides` 已从 AOT 臂**整条删除**；`tools/test/aot-arm-shape.test.mjs` 把它的 33 个标识符
+   那套 native override（函数级 + 段级）已在 **2026-12-04 从本仓整套删除**（AOT 臂 2026-11-16 先删，
+   解释器侧的 `Machine` / `X86` / 测试同批清掉）；`tools/test/aot-arm-shape.test.mjs` 把它的 33 个标识符
    列为**禁用词**（要装回去必须显式改那张表）。要换某个 EA 的实现 ⇒ 那是**构建期**决定（改闭包 / 改发射的 IR），
    产物可以重新 pin、可以 diff、可以审。
-   ★ 副作用（重要）：解释器侧的 native override 是**解释器**的提速手段，**不是 AOT 的缺口**。
-   看到"某 EA 需嵌套 guest 执行器 / 需段级入口"这类旧结论，先查它在不在派发表里。
+   ★ 解释器侧也没有 native override 了；看到"某 EA 需嵌套 guest 执行器 / 需段级入口"这类旧结论，
+   先查它在不在派发表里，⛔ 不要再按"加一条宿主重实现"处理。
 2. **shim 回调的续延 = 一次普通 shim 调用。** 它的 EA **必须来自桩页分配**（`addRuntime` / `ShimRegistry::bind` 发号），
    ⛔ **不许写字面量**。判据不是"这条臂能跑"，而是"**每一条臂的识别集合里都有它**"——
    解释器多一条 `BlockCache` 路径（能装**任意** EA），所以"只有解释器认得"的字面量会静默地只在 AOT 上炸。
    出处：`defects.md#BUG-25`（1 处，字面量在桩页外）；对照：合成 EA `0x7FFEF004/008/010/014` 也是字面量，
    但**两臂各有一段 pump** 才没出事。
 3. **构建形状与输出默认档都是判据面，都要被断言。**
-   - IR 拆 8 份（clang 段 120.7 s → 21.6 s）**默认形状 = `split8 -c -O2` + mac / win32 上 `-flto`**
-     （`LIFT_AOT_LTO` 在 APPLE 与 WIN32 上默认 **ON**，shape 带 `-lto-abi` = `split8-O2-lto-abi`，启动打一行；
-     Linux 默认 **OFF**——LTO 只在 mac（Apple clang 17 + ld64）与 win32（clang-cl + lld-link 22.1.2）实测过，
-     Linux 未验证，要试显式 `-DLIFT_AOT_LTO=ON`）。configure 期 `FATAL_ERROR` 钉住：OFF 档必须恰好 `-c -O2`
-     （出现 `-flto/-flto=thin` 即失败）；ON 档必须恰好 `-c -O2 -flto`；两档都拒
+   - IR 拆 8 份（clang 段 120.7 s → 21.6 s）**默认形状 = `split8 -c -O2 -flto`**。
+     ★ **2026-12-04 起 LTO 是唯一形状**：mac / win32 / linux 都是 `-c -O2 -flto`，不再有
+     `LIFT_AOT_LTO` / `LIFT_AOT_LTO_ABI` 两个 option，`lift_abi.cpp` 恒编 bitcode；shape 恒带
+     `-lto-abi`（= `split8-O2-lto-abi`），启动打一行。`LIFT_AOT_LTO_RUNTIME` 是**唯一保留的
+     LTO 子开关**、默认 **OFF**（整个 runtime 含 shims 编 bitcode；实测只变大、无收益）。
+     Linux 与 mac / win32 同形状，⛔ 不再有"未验证默认 OFF"分支 / 告警。
+     configure 期 `FATAL_ERROR` 钉住：`LIFT_AOT_CLANG_FLAGS` 必须恰好 `-c -O2 -flto`，且拒
      `-O0/-O1/-Os/-Oz/-flto=thin/llc`。分片清单自洽由 CTest `lift-aot-split-manifest` 判。
      ★ **win32 有一个结构性障碍**：RelWithDebInfo 的 MSVC 默认 flags 带 `/Ob1`（"只内联标了 `inline` 的函数"），
      clang-cl 把它落成函数级 **`noinline`** ⇒ `lift_tick` / `lift_note_write` / `lift_dyn` 的 IR 定义带 `noinline`，
      LTO **结构上**内联不了它们（实测：不解这一档时 `lift_tick` 调用 104,750 → 105,617，一条没少、窗口反而 +2.75%）。
-     ⇒ `LIFT_AOT_LTO_ABI` 那条**只对 `lift_abi.cpp`** 追加 `/Ob2`（仅 WIN32；clang 不认 `/Ob` 系列）。
-     ⛔ 不要改成全局去 `/Ob1`，也不要按平台收窄链接行的 `-flto`（lld-link 自动 LTO，只打一条 unknown-argument warning）。
+     ⇒ 原 `LIFT_AOT_LTO_ABI` 那条**只对 `lift_abi.cpp`** 追加 `/Ob2`（仅 WIN32；clang 不认 `/Ob` 系列）。
+     **该行为现在恒开、不再是 option**；⛔ 不要改成全局去 `/Ob1`，也不要按平台收窄链接行的 `-flto`
+     （lld-link 自动 LTO，只打一条 unknown-argument warning）。
      依据（2026-11-17 / mac arm64）：属性对齐后 `_lift_tick` 站点 **−86.4%**、`_lift_note_write`
      **−100%**、FELLOW init 墙钟 **−12.61%**（5/5 对全负）——`docs/03-emulator/aot-lto-evaluation.md` §10。
      依据（2026-11-18 / win32）：`/Ob2` 后 `lift_tick` 调用 **104,750 → 0**、`lift_note_write` **39,075 → 0**、
      `__text` **−3.70%**、窗口墙钟 **−9.25%**（逐对中位，5/5 同向）、ctest 107/107 —— 同文档 §12。
-     回退 = `-DLIFT_AOT_LTO=OFF`（一行，⛔ 不用回滚源码）；回退拆分 = `-DLIFT_AOT_SPLIT=1`。
+     回退 = **回滚到前一提交**（LTO 已无开关，⛔ 不要假装 "关一个 option" 就是回退）；回退拆分 = `-DLIFT_AOT_SPLIT=1`。
    - 闭包五条判据在**生成那一趟**里做（`--closure-gate`），⛔ 不再单独跑一次 `--check`（那是同一份分析的重复）。
    - **默认档不许有周期性输出**（每帧 / 每 N 次派发 / 每次 shim）。周期性输出一律 opt-in（如 `--frame-log`）；
      ★ **一次性**输出（停机原因 / 启动 readout / pin 核对 / 缺口清单）⛔ **不许**收——出问题时那是唯一的消息面。

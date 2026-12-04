@@ -96,7 +96,7 @@ endif()
 
 # =====================================================================================
 # AOT 生成：`lift-gen --closure-gate`（构建期硬闸）-> 分片 `.ll` + pin + 派发表
-# -> 每份 `clang -c -O2 [-flto]` -> part obj。缺 clang / 执行源 / closure.txt 时走替身 TU：
+# -> 每份 `clang -c -O2 -flto` -> part obj。缺 clang / 执行源 / closure.txt 时走替身 TU：
 # configure / build 永不断，AOT 启动时响亮报告"没有生成物"并 exit 1。
 # =====================================================================================
 set(LIFT_AOT_DIR "${PROJECT_BINARY_DIR}/aot")
@@ -106,11 +106,9 @@ set(LIFT_AOT_INTRINSICS "${PROJECT_SOURCE_DIR}/aot/intrinsics.txt")
 set(LIFT_AOT_AGE_EXE "${PROJECT_SOURCE_DIR}/../../corpus/assets/age/AGE.EXE__dumped.sectfix.EXE")
 find_program(LIFT_AOT_IR_CLANG NAMES clang clang.exe)
 
-# IR 的编译参数唯一落点（configure 期断言盯的就是这里；非 LTO 档一字不动）。
-set(LIFT_AOT_CLANG_FLAGS -c -O2)
-if(LIFT_AOT_LTO)
-    set(LIFT_AOT_CLANG_FLAGS -c -O2 -flto)
-endif()
+# LTO 是**唯一形状**（2026-12-04 起）：IR 的编译参数固定 `-c -O2 -flto`。这是唯一落点，
+# configure 期的断言盯着它（⛔ 不再有 OFF 档 / `-c -O2` 的 if/else）。
+set(LIFT_AOT_CLANG_FLAGS -c -O2 -flto)
 # IR 的 target 函数属性：缺省空 = 不发属性（产物逐字节不变）；由下面的探针填，⛔ 不写死 CPU 名。
 set(LIFT_AOT_IR_TARGET_CPU "")
 set(LIFT_AOT_IR_TARGET_FEATURES "")
@@ -125,33 +123,25 @@ if(LIFT_AOT_IR_CLANG AND EXISTS "${LIFT_AOT_AGE_EXE}" AND EXISTS "${LIFT_AOT_CLO
     endif()
 
     # ---- configure 期断言：只断言"不相容"，不断言墙钟 / 字节数 ----------------------------
-    # 降 -O2 / 换 LTO 是唯一能让拆分构建"看起来更快"的自欺路径 ⇒ 必须当场失败。
+    # LTO 是唯一形状 ⇒ 降 -O2 / 去掉 -flto / 换 thin LTO 都会让"唯一形状"名不副实 ⇒ 必须当场失败。
     if(LIFT_AOT_SINGLE_TU AND LIFT_AOT_SPLIT GREATER 1)
         message(FATAL_ERROR "LIFT_AOT_SINGLE_TU is mutually exclusive with LIFT_AOT_SPLIT=${LIFT_AOT_SPLIT}")
     endif()
     if(LIFT_AOT_SPLIT GREATER 100)
         message(FATAL_ERROR "LIFT_AOT_SPLIT=${LIFT_AOT_SPLIT} is out of range (<= 100)")
     endif()
-    if(LIFT_AOT_SPLIT GREATER 1)
-        if(LIFT_AOT_LTO)
-            set(_LIFT_AOT_EXPECT "-c;-O2;-flto")
-            set(_LIFT_AOT_BAD -O0 -O1 -Os -Oz -flto=thin llc)
-        else()
-            set(_LIFT_AOT_EXPECT "-c;-O2")
-            set(_LIFT_AOT_BAD -O0 -O1 -Os -Oz -flto -flto=thin llc)
-        endif()
-        if(NOT "${LIFT_AOT_CLANG_FLAGS}" STREQUAL "${_LIFT_AOT_EXPECT}")
-            message(FATAL_ERROR
-                "with LIFT_AOT_SPLIT=${LIFT_AOT_SPLIT} the AOT IR flags must still be `${_LIFT_AOT_EXPECT}`,"
-                "actual = `${LIFT_AOT_CLANG_FLAGS}` (no -O1/-O0 downgrades; no LTO in the OFF profile)")
-        endif()
-        foreach(_bad IN ITEMS ${_LIFT_AOT_BAD})
-            if("${LIFT_AOT_CLANG_FLAGS}" MATCHES "(^|;)${_bad}(;|$)")
-                message(FATAL_ERROR
-                    "with LIFT_AOT_SPLIT=${LIFT_AOT_SPLIT} the AOT IR flags contain `${_bad}` (forbidden)")
-            endif()
-        endforeach()
+    set(_LIFT_AOT_EXPECT "-c;-O2;-flto")
+    set(_LIFT_AOT_BAD -O0 -O1 -Os -Oz -flto=thin llc)
+    if(NOT "${LIFT_AOT_CLANG_FLAGS}" STREQUAL "${_LIFT_AOT_EXPECT}")
+        message(FATAL_ERROR
+            "the AOT IR flags must be exactly `${_LIFT_AOT_EXPECT}`, actual = `${LIFT_AOT_CLANG_FLAGS}`"
+            " (LTO is the only shape: no -O0/-O1/-Os/-Oz, no -flto=thin, no llc)")
     endif()
+    foreach(_bad IN ITEMS ${_LIFT_AOT_BAD})
+        if("${LIFT_AOT_CLANG_FLAGS}" MATCHES "(^|;)${_bad}(;|$)")
+            message(FATAL_ERROR "the AOT IR flags contain `${_bad}` (forbidden)")
+        endif()
+    endforeach()
 
     # ---- configure 期探针：IR 的 target 函数属性 ------------------------------------------
     # 用同一份 clang / 同一组 target flags 编一个极小 C 文件，读前端写进函数属性的那串。
@@ -314,21 +304,15 @@ if(LIFT_AOT_IR_CLANG AND EXISTS "${LIFT_AOT_AGE_EXE}" AND EXISTS "${LIFT_AOT_CLO
     add_dependencies(emulator-lift-app emulator-lift-aot-generated)
     target_include_directories(emulator-lift-app PRIVATE "${LIFT_AOT_DIR}")
     # LIFT_AOT_HAS_GENERATED = "生成物在场"的唯一判据；LIFT_AOT_SHAPE 进二进制 + 启动横幅。
+    # LTO 是唯一形状 ⇒ shape 恒带 `-lto-abi`（`-abi` = lift_abi.cpp 恒编 bitcode）；
+    # `LIFT_AOT_LTO_RUNTIME=ON` 再带 `-rt`。⛔ 不再有 `-parts` / 无 LTO 的档位。
     if(LIFT_AOT_SPLIT GREATER 1)
-        set(LIFT_AOT_SHAPE "split${LIFT_AOT_SPLIT}-O2")
+        set(LIFT_AOT_SHAPE "split${LIFT_AOT_SPLIT}-O2-lto-abi")
     else()
-        set(LIFT_AOT_SHAPE "single-O2")
+        set(LIFT_AOT_SHAPE "single-O2-lto-abi")
     endif()
-    if(LIFT_AOT_LTO)
-        set(LIFT_AOT_SHAPE "${LIFT_AOT_SHAPE}-lto")
-        if(LIFT_AOT_LTO_ABI)
-            set(LIFT_AOT_SHAPE "${LIFT_AOT_SHAPE}-abi")
-        else()
-            set(LIFT_AOT_SHAPE "${LIFT_AOT_SHAPE}-parts")
-        endif()
-        if(LIFT_AOT_LTO_RUNTIME)
-            set(LIFT_AOT_SHAPE "${LIFT_AOT_SHAPE}-rt")
-        endif()
+    if(LIFT_AOT_LTO_RUNTIME)
+        set(LIFT_AOT_SHAPE "${LIFT_AOT_SHAPE}-rt")
     endif()
     target_compile_definitions(emulator-lift-app PRIVATE
         LIFT_AOT_HAS_GENERATED=1
@@ -342,9 +326,10 @@ else()
     target_sources(emulator-lift-app PRIVATE aot_dispatch.cpp aot_feeder.cpp aot_run.cpp
         aot_winmm.cpp
         call_diag.cpp memcpy_diag.cpp)
-    # stub = 没有生成物（运行期响亮 exit 1）；形状值只需可读、不需要可判。
+    # 没有生成物 ⇒ shape 不能声称 `-O2/-lto`（那是"有产物"的形状）⇒ 用 `stub`，
+    # 启动 readout 原样打印；`LIFT_AOT_HAS_GENERATED` 不定义 ⇒ 运行期走"没有生成物"的响亮 exit 1。
     target_compile_definitions(emulator-lift-app PRIVATE
-        LIFT_AOT_SHAPE="single-O2"
+        LIFT_AOT_SHAPE="stub"
         LIFT_AOT_SPLIT=1)
 endif()
 
@@ -391,17 +376,12 @@ endif()
 # 薄壳：只导入 runApp。⛔ 不链 app（否则 app + runtime 又被静态链进 exe = 两份代码 / 两份状态）。
 target_link_libraries(emulator-lift-aot PRIVATE emulator-lift-aot-core)
 
-# LTO 档的链接面：core DLL 带 -flto（8 份 part + lift_abi.cpp 都在里面）；壳里没有 IR，⛔ 不带。
-if(LIFT_AOT_LTO)
-    if(NOT APPLE AND NOT WIN32)
-        message(WARNING
-            "LIFT_AOT_LTO=ON is UNVERIFIED on Linux (ld.lld): linking will very likely fail."
-            "the default profile only enables it on mac / win32; continuing because you asked for it explicitly.")
-    endif()
-    target_link_options(emulator-lift-aot-core PRIVATE -flto)
-    message(STATUS
-        "LIFT_AOT_LTO: ON (ABI=${LIFT_AOT_LTO_ABI} RUNTIME=${LIFT_AOT_LTO_RUNTIME}; shape=${LIFT_AOT_SHAPE})")
-endif()
+# LTO 是唯一形状的链接面（2026-12-04 起）：core DLL 恒带 -flto（8 份 part + lift_abi.cpp 都是
+# bitcode）；壳里没有 IR，⛔ 不带（由 `lift_assert_aot_shape` 断言）。Linux 与 mac / win32 同形状，
+# ⛔ 不再有"未验证"告警。
+target_link_options(emulator-lift-aot-core PRIVATE -flto)
+message(STATUS
+    "emulator-lift-aot: LIFT_AOT_LTO_RUNTIME=${LIFT_AOT_LTO_RUNTIME} (shape=${LIFT_AOT_SHAPE})")
 
 # =====================================================================================
 # 配置载入（GUI 与 pure CTest 用；CLI ⛔ 不链 —— CLI 不读配置）。

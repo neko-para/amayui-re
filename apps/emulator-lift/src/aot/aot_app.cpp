@@ -1957,23 +1957,28 @@ int runApp(int argc, char** argv, const AppOptions& options) {
                      "   （构建仍然成功，但**不能执行**）。⛔ 不静默跑成空壳：只打 bring-up 读数后 exit 1。\n"
                      "   修：装上 clang（`clang --version`）并确认执行源在场后重新 configure / build。\n\n");
         std::printf("emulator-lift-aot: Shape A —— bring-up 读数（**没有生成物，未执行任何 guest 指令**）\n");
+        // stub 档的 shape 也进启动 readout：它不谎报 `-O2/-lto`（那是"有生成物"的形状）。
+        std::printf("emulator-lift-aot: AOT 形状 LIFT_AOT_SHAPE=\"%s\"（split=%d；没有生成物）\n",
+                    LIFT_AOT_SHAPE, static_cast<int>(LIFT_AOT_SPLIT));
         host.printReadout(stdout, run_opts.region_log, readout_detail);
         std::fflush(stdout);
         return 1;
     }
 
     // ---- ④' AOT **形状**进二进制 + 启动第一屏一行（设计 §4.1-4）----
-    //   `LIFT_AOT_SHAPE` 由 CMake 从 `LIFT_AOT_SPLIT` + `-O2`（+ LTO 档的 `-lto` / `-abi` …）派生：
-    //   OFF 档是 `single-O2` / `splitN-O2`；LTO 档带 `-lto` 后缀（默认 mac = `split8-O2-lto-abi`）。
-    //   ⇒ 横幅的 `-O2` 之后按 shape 里有没有 `-lto` 派生 ` · LTO`（⛔ 不写死，否则 LTO 档会变半句假话）。
+    //   2026-12-04 起 LTO 是**唯一形状**：生成物档的 shape 由 CMake 固定成
+    //   `splitN-O2-lto-abi[-rt]`（N=1 是 `single-O2-lto-abi[-rt]`）⇒ `-O2` / `-lto` 恒在；
+    //   缺 clang / 执行源 / closure.txt 时是 `stub`（没有生成物，上面 ④ 已经 exit 1）。
+    //   ⇒ 横幅按 shape 自己的子串回显 `-O2` / `LTO`，⛔ 不写死（stub 档不谎报这两项）。
     //   将来真有 dev 档，它的值必须带 `-NOT-A-JUDGE` ⇒ 这里同时打警示，让人**无法**在 dev 档上得出性能结论。
     {
         const char* shape = LIFT_AOT_SHAPE;
+        const bool o2 = std::strstr(shape, "-O2") != nullptr;
         const bool lto = std::strstr(shape, "-lto") != nullptr;
         // ★ 形状是**构建形状回显**（开发者读数）⇒ 只给 `--log-level info`。默认档不打。
         if (readout_detail) {
-            std::printf("emulator-lift-aot: AOT 形状 LIFT_AOT_SHAPE=\"%s\"（split=%d · -O2%s）\n", shape,
-                        static_cast<int>(LIFT_AOT_SPLIT), lto ? " · LTO" : "");
+            std::printf("emulator-lift-aot: AOT 形状 LIFT_AOT_SHAPE=\"%s\"（split=%d%s%s）\n", shape,
+                        static_cast<int>(LIFT_AOT_SPLIT), o2 ? " · -O2" : "", lto ? " · LTO" : "");
         }
         // ⚠ 非判据档是**警告**（在这上面得出的性能结论无效）⇒ 任何档都打。
         if (std::strstr(shape, "-NOT-A-JUDGE") != nullptr) {

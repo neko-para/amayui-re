@@ -499,9 +499,9 @@ std::uint32_t liftShimCommon(std::uint32_t id_plus_one, std::uint32_t stub_ea, v
 // =========================================================================================
 // `lift_now_ms` = `Clock::nowMs()` 的同一次读数（⛔ 不在这里复制时钟公式；`shimTimeGetTime`
 // 走的是同一个 `Clock::nowMs()`，两条路只在"谁调用它"上不同）。
-//   ★ 为什么必须是**本 TU** 的叶子：`LIFT_AOT_LTO_ABI=ON` 只把 `lift_abi.cpp` 编成 bitcode
-//     （`CMakeLists.txt` 的 LTO_ABI 那条）⇒ 只有本 TU 的叶子才可能被内联；
-//     `shims/*.cpp` 不在 LTO 单元（`LIFT_AOT_LTO_RUNTIME=OFF`）。
+//   ★ 为什么必须是**本 TU** 的叶子：LTO 是唯一形状（2026-12-04 起），`lift_abi.cpp` **恒**编 bitcode
+//     （`src/CMakeLists.txt` 的 source file properties）⇒ 只有本 TU 的叶子才可能被内联；
+//     `shims/*.cpp` 只有 `LIFT_AOT_LTO_RUNTIME=ON`（默认 OFF）时才进 LTO 单元。
 //   ★ 匿名 namespace 的 static（不是 `extern "C"`）：ABI 面不扩大。
 std::uint32_t lift_now_ms(lift::X86& cpu) { return cpu.clock->nowMs(); }
 

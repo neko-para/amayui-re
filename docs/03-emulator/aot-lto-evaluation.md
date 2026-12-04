@@ -1,6 +1,11 @@
-# AOT LTO 评估（A / B0 / B1 / B2 / C，opt-in 实验）
+# AOT LTO 评估（A / B0 / B1 / B2 / C，opt-in 实验 → 2026-12-04 起唯一形状）
 
-> ⚠ **本节结论已被 §10 取代（2026-11-17）**：LTO 现在是 mac 的默认形状（`-DLIFT_AOT_LTO=OFF` 回退）；下面的读数保留为历史快照。
+> ★ **2026-12-04 迁移注**：LTO 已是**唯一形状**（mac / win32 / linux 都是 `-c -O2 -flto`）。
+> `LIFT_AOT_LTO` / `LIFT_AOT_LTO_ABI` 两个 option 已删除，`lift_abi.cpp` 恒编 bitcode；
+> 只剩 `LIFT_AOT_LTO_RUNTIME`（默认 OFF）。当前口径见 `AGENTS.md` §12.8 第 3 条。
+> ⚠ **本文 §0–§13 是历史快照**：文中的 "OFF 档 / opt-in / `-DLIFT_AOT_LTO=...` / Linux 未验证 /
+> `-lto-parts`" 等表述只描述当时的实验，⛔ **不是当前口径**；§10（2026-11-17 mac）、§12（2026-11-18 win32）
+> 与 §13（2026-12-04 A2）里的 LTO 读数 / 配方按快照读，不改写。
 
 - 仓库 `/Users/nekosu/Documents/Projects/amayui-re`（macOS arm64，一仓一树）· 起点 `9468226`（工作树初始干净）
 - 机器：12 核 / 36 GB · Apple clang 17.0.0（`/usr/bin/clang` 与 `/usr/bin/c++` 同一份）

@@ -275,30 +275,24 @@ if(LIFT_AOT_HOST_DEPTH_GUARD)
     target_compile_definitions(emulator-lift-runtime PRIVATE LIFT_AOT_HOST_DEPTH_GUARD=1)
 endif()
 
-# ---- LTO 档：运行库一侧的接线 ---------------------------------------------------------
-# lift_abi.cpp 的符号（lift_tick / lift_note_write / lift_dyn）要进 LTO，那个 TU 必须是 bitcode。
-# source file properties 只对**本目录**定义的 target 生效 ⇒ 这一半放在这里（runtime 定义处）。
+# ---- LTO 是唯一形状（2026-12-04 起）：运行库一侧的接线 --------------------------------
+# `lift_abi.cpp` 的符号（lift_tick / lift_note_write / lift_dyn）恒编 bitcode —— 只有同一趟 LTO
+# 里的叶子才可能被内联。source file properties 只对**本目录**定义的 target 生效 ⇒ 这一半放在这里。
 # win32 另加 /Ob2：RelWithDebInfo 的 /Ob1 会被 clang-cl 落成函数级 noinline，LTO 结构上内联不了。
-if(LIFT_AOT_LTO)
-    if(LIFT_AOT_LTO_ABI)
-        if(WIN32)
-            set(_LIFT_AOT_ABI_COMPILE_OPTS "-flto;/Ob2")
-        else()
-            set(_LIFT_AOT_ABI_COMPILE_OPTS "-flto")
-        endif()
-        set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/runtime/lift_abi.cpp"
-            PROPERTIES COMPILE_OPTIONS "${_LIFT_AOT_ABI_COMPILE_OPTS}")
-    endif()
-    if(LIFT_AOT_LTO_RUNTIME)
-        target_compile_options(emulator-lift-runtime PRIVATE -flto)
-        target_compile_options(emulator-lift-core PRIVATE -flto)
-        # core 里出现 bitcode ⇒ 直接链 core 的 target（默认档的 gen）也要 -flto。
-        target_link_options(emulator-lift-core INTERFACE -flto)
-    endif()
-    if(LIFT_AOT_LTO_ABI OR LIFT_AOT_LTO_RUNTIME)
-        # 运行库里出现 bitcode ⇒ 每个链它的 target 的链接行都要 -flto。
-        target_link_options(emulator-lift-runtime INTERFACE -flto)
-    endif()
+if(WIN32)
+    set(_LIFT_AOT_ABI_COMPILE_OPTS "-flto;/Ob2")
+else()
+    set(_LIFT_AOT_ABI_COMPILE_OPTS "-flto")
+endif()
+set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/runtime/lift_abi.cpp"
+    PROPERTIES COMPILE_OPTIONS "${_LIFT_AOT_ABI_COMPILE_OPTS}")
+# 运行库里始终有 lift_abi bitcode ⇒ 每个链它的 target 的链接行都要 -flto。
+target_link_options(emulator-lift-runtime INTERFACE -flto)
+if(LIFT_AOT_LTO_RUNTIME)
+    # 只把 runtime（含 shims）编 bitcode；core 保持普通对象。
+    # ★ 不把 `-flto` 挂到 core：GUI 壳经 app-config → core 继承它，会撞"薄壳不许 -flto"的形状断言；
+    #   core 不是本选项的语义面（选项名是 runtime），普通对象仍可被 core DLL 的 LTO 链接闭包消费。
+    target_compile_options(emulator-lift-runtime PRIVATE -flto)
 endif()
 
 add_subdirectory(aot)

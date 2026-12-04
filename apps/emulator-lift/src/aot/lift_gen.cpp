@@ -3607,7 +3607,7 @@ int verifyAotSplit(const std::string& arg, std::size_t split) {
         // ★ 判据 5：每个 `bb_exit_<EA>` 都必须可派发（理由见 `checkExitTargetsDispatchable`）。
         const std::string exit_bad = exitTargetsFailure(text);
         if (!exit_bad.empty()) return fail(exit_bad);
-        std::printf("lift-gen --verify-split: OK (single-O2; defines=%zu)\n", defs.size());
+        std::printf("lift-gen --verify-split: OK (single-file; defines=%zu)\n", defs.size());
         return 0;
     }
 
