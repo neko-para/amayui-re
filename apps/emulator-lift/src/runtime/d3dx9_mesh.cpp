@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "runtime/com.h"
+#include "runtime/d3d9.h"  // 设备对象 EA → 设备状态块 EA（`deviceStateOf`）；pipeline 接口要的是后者
 #include "runtime/d3d9_pipeline.h"
 #include "runtime/d3dx9_mesh.h"
 #include "runtime/d3dx9_sprite.h"  // kOk / kInvalidArg / kInvalidCall / kFail（同一套 HRESULT，⛔ 不重定义）
@@ -995,16 +996,40 @@ std::uint32_t meshDrawSubset(X86& cpu, std::uint32_t state, std::uint32_t attrib
         meshLog("DrawSubset", "attribId=%u 没有属性范围 ⇒ 什么也不画（S_OK）", attrib_id);
         return kOk;
     }
+    // ★ 两个**句柄不是同一个东西**，别混用（这就是修前 540 次 DrawSubset 失败的全部原因）：
+    //   · `MeshInfo::device`（状态块 `kMsDevice`）= **IDirect3DDevice9 对象 EA** —— `GetDevice`
+    //     （`meshDevice` → shims 的 `GetDevice`）必须原样回答它，`CloneMeshFVF` / `CreateVertexBuffer`
+    //     那几条也拿它建 VB/IB；所以这一格**不能**改存状态块。
+    //   · `d3d9::setFVF` / `setStreamSource` / `setIndices` / `drawIndexedPrimitive` 的 `dev` =
+    //     **设备状态块 EA**（`'D9D1'`；`+56` 才是流水线状态块 EA，见 `d3d9_pipeline.h` 的方法段）。
+    //   两者差一次 `userOf` 解析。修前直接把对象 EA 当状态块传 ⇒ `pipelineOf` 读的是
+    //   `对象 + 56`（不是 `状态块 + 56`）⇒ magic 检查必然失败；实测该格读成
+    //   `0x7FFE1860`（shim 桩页里的地址）、`magic = 0x00000000 ≠ 'DL01'`，而
+    //   `deviceStateOf(对象)` 给出的状态块 `+56` 才是那条 magic 正确的流水线块。
+    //   ⇒ 每次 DrawSubset 解析一次：热路径用 `deviceStateOf`（不填整份 DeviceInfo），
+    //     失败才走 `deviceInfo` 取诊断串（它必然也失败 ⇒ 逐字一致）。
+    std::uint32_t dev_state = 0;
+    if (!d3d9::deviceStateOf(cpu, info.device, &dev_state)) {
+        d3d9::DeviceInfo diag;
+        std::string dev_why;
+        (void)d3d9::deviceInfo(cpu, info.device, &diag, &dev_why);
+        char buf[320];
+        std::snprintf(buf, sizeof(buf),
+                      "ID3DXMesh::DrawSubset：mesh 记录的设备对象 0x%08X 不是可用的 IDirect3DDevice9（%s）",
+                      info.device, dev_why.c_str());
+        if (why) *why = buf;
+        return kInvalidCall;
+    }
     constexpr std::uint32_t kPrimTriangleList = 4u;  // D3DPT_TRIANGLELIST
-    std::uint32_t hr = d3d9::setFVF(cpu, info.device, info.fvf, why);
+    std::uint32_t hr = d3d9::setFVF(cpu, dev_state, info.fvf, why);
     if (hr != kOk) return hr;
-    hr = d3d9::setStreamSource(cpu, info.device, 0u, info.vertex_buffer, 0u, info.stride, why);
+    hr = d3d9::setStreamSource(cpu, dev_state, 0u, info.vertex_buffer, 0u, info.stride, why);
     if (hr != kOk) return hr;
-    hr = d3d9::setIndices(cpu, info.device, info.index_buffer, why);
+    hr = d3d9::setIndices(cpu, dev_state, info.index_buffer, why);
     if (hr != kOk) return hr;
     for (const AttributeRange& r : ranges) {
         if (r.attrib_id != attrib_id || r.face_count == 0) continue;
-        hr = d3d9::drawIndexedPrimitive(cpu, info.device, kPrimTriangleList, /*base_vertex=*/0,
+        hr = d3d9::drawIndexedPrimitive(cpu, dev_state, kPrimTriangleList, /*base_vertex=*/0,
                                         /*min_index=*/0u, info.num_vertices, r.face_start * 3u,
                                         r.face_count, why);
         if (hr != kOk) return hr;
