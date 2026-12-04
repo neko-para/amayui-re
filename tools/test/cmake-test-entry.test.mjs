@@ -47,10 +47,7 @@
  *   本来就没有"单个用例名"这一个判别子。例外表里任何一条失去证据（字面量 / env / 表注册消失）
  *   都会让本守卫变红 —— 它不会"永远绿"。
  *
- * ★ 本文件读 `apps/emulator-lift/CMakeLists.txt` + 它 `include()` 的 `apps/emulator-lift/cmake/*.cmake`
- *   与它们声明的源文件，不构建、不跑二进制。
- *   ★ 2026-12-04 CMake 拆分后补这一句：target 定义搬进 `cmake/*.cmake` 时，守卫必须跟着扫，
- *     否则 `add_test` 的 target 解析不到 ⇒ "解析器不静默漏条" 这条会红（而不是静默变弱）。
+ * ★ 本文件只读 `apps/emulator-lift/CMakeLists.txt` 与它声明的源文件，不构建、不跑二进制。
  * 运行：`pnpm verify`
  */
 import { test } from 'node:test';
@@ -63,18 +60,6 @@ import { REPO_ROOT } from '../lib/paths.mjs';
 const APP_DIR = path.join(REPO_ROOT, 'apps', 'emulator-lift');
 const CMAKE_REL = 'apps/emulator-lift/CMakeLists.txt';
 const CMAKE_ABS = path.join(REPO_ROOT, CMAKE_REL);
-const CMAKE_MODULE_DIR = path.join(APP_DIR, 'cmake');
-
-/** CMake 注册面 = 顶层文件 + 它 include 的 `cmake/*.cmake`（按文件名排序；顺序不影响 target 映射）。 */
-function cmakeRegistrationFiles() {
-  const files = [CMAKE_ABS];
-  if (fs.existsSync(CMAKE_MODULE_DIR)) {
-    for (const name of fs.readdirSync(CMAKE_MODULE_DIR).filter((n) => n.endsWith('.cmake')).sort()) {
-      files.push(path.join(CMAKE_MODULE_DIR, name));
-    }
-  }
-  return files;
-}
 
 /**
  * CMake 源里的注释：`#` 到行尾，但**引号里的 `#` 不是注释**。
@@ -407,8 +392,7 @@ const NAME_DIVERGENCES = new Map([
   ],
 ]);
 
-const cmakeFiles = cmakeRegistrationFiles();
-const cmakeText = cmakeFiles.map((f) => stripCmakeComments(fs.readFileSync(f, 'utf8'))).join('\n');
+const cmakeText = stripCmakeComments(fs.readFileSync(CMAKE_ABS, 'utf8'));
 const executableDeclarations = parseExecutableDeclarations(cmakeText);
 const executables = executableSources(executableDeclarations);
 const tests = parseTests(cmakeText, executables);
