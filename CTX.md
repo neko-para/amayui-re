@@ -1,86 +1,99 @@
-# CTX — 交接快照（2026-12-03 22:50 · macOS arm64 · 单树 main）
+# CTX — 交接快照（2026-12-04 10:45 · win32 x64 · 双工作树）
 
 > 本文件只在"换设备 / 看交接"时重建；平时不维护。真源仍是 git + `docs/` + 需求树
 > （`pnpm tools requirements plan`）。
-> ★ 本版记录 **插件链（设置 schema / 预算 / 枚举 / 启停 / 启动配置界面）** 的收口状态。
+> ★ 本版记录 **插件链收口 + A2 core DLL + 两个用户报的缺陷 + 雪景取证** 的现状；
+> 上一版（2026-12-03 22:50 · macOS）已被本版整体替换。
 
 ## 0. 环境 / HEAD / 构建树
 
 | 项 | 值 |
 |---|---|
-| 设备 | macOS arm64（Darwin 25.3，Apple clang；**只有 `main` 一棵树**，没有 `dev`） |
-| HEAD | `5509d667` + 本轮文档/台账提交（见 §2） |
-| 构建树 | `apps/emulator-lift/out`（**唯一**；`--preset macos-arm64`） |
-| 默认档 | `LIFT_AOT_S7_CONTAGION_RELAX=ON` · `LIFT_AOT_GPR_LIVE_FLUSH=OFF` · `LIFT_AOT_GPR_SSA=OFF` · `LIFT_AOT_HOST_DEPTH_GUARD=OFF` |
+| 设备 | **win32 x64**（clang-cl + lld-link 22.1.2 · Ninja · vcpkg · RelWithDebInfo） |
+| 工作树 | `E:\Projects\amayui-re` = `main`（真相 + 代码车道）· `E:\Projects\amayui-re-dev` = `dev`（已 ff 到 `main`，工作树干净） |
+| HEAD | `5c36b2e` + 本轮收尾提交（见 §1 最后一节） |
+| 构建树 | `apps/emulator-lift/out`（**唯一**；`--preset windows-x64`）；`out-user/` 是用户体感产物，⛔ agent 不碰 |
+| 关键档 | `LIFT_AOT_CORE_DLL=ON`（win32 默认）· `LIFT_AOT_LTO=ON` + `LTO_ABI=ON` · `LIFT_AOT_SPLIT=8` · `S7_CONTAGION_RELAX=ON` · `GPR_LIVE_FLUSH/SSA=OFF` |
+| 产物形状 | `emulator-lift-aot-core.dll` 16,989,184 B（`.text` ≈ 单份 IR，**只导出 `runApp`**）+ `emulator-lift-aot.exe` 330,240 B + `emulator-lift-gui.exe` 1,138,688 B |
 | 正在跑 | 无 |
 
-## 1. 本轮完成（插件链）
-
-产品行为与落点见 **`docs/03-emulator/plugin-management.md`**（现行口径，含手工 QA 配方）；
-协议细节见 `docs/03-emulator/plugin-runtime.md` §4.6；发行布局见 `docs/03-emulator/release-packaging.md`。
+## 1. 本轮完成（插件链 → DLL → 两个缺陷 → 雪景取证）
 
 | 提交 | 内容 |
 |---|---|
-| `0612cc96` | module 求值加独立预算（2 s / 1 亿条，RAII 恢复；失败点名 entry） |
-| `1a03a424` | `registerPlugin({settings})` 声明式 schema；宿主装载期归一并写 `settings.schema`；删 JS 写侧 |
-| `2b828d81` | 设置缺省只留 schema 一份（`settingDefault` + 静态契约） |
-| `1c50ac72` | `REQ-01M8S98…` 收口（缺省双真源） |
-| `3805b5d3` | 插件管理单记录 C1a 收口（后续 C1b/C2 已补齐） |
-| `ca7d8b89` | 发行插件清单 + 打包 + 用户脚本扫描 + `plugins` 启停 + GUI 自动装载 |
-| `5509d667` | 启动配置界面：插件列表 / 来源 / 状态 / 启停，切换本次启动生效 |
+| `c200f9a` | C2 复审落地：子层取消回设置菜单 / 跨来源同 id 两行 / 用户目录 warn / win32 夹具缺 DLL |
+| `f455659` | 插件与打包文档对齐（插件 k/N、摘要层 X=exit 2、已知偏离）+ 发行包 win64 实机 QA 读数 |
+| `9073bad` | **A2**：AOT IR 收进 core DLL，两个 exe 变薄壳（win32 默认 ON；改壳重链 1.4 s，touch runtime 99 s） |
+| `e99e3a6` | `SYSTEM_DLLS` 补 `mswsock`（win64 plan 恒红，旧形状也红） |
+| `716258b` | **崩点**：不再丢「确定 CFG 边」的块边界 leader（`bb_exit` 3 个目标）+ `--verify-split` 判据 5 |
+| `a12ef7c` | **关窗**：宿主只投递、不再看门狗抢停（引擎「終了」确认框恢复） |
+| `5c36b2e` | 需求树：两个缺陷收口 + mac DLL 形状 / `config_ui` pure 测试开单 |
+| 本轮收尾提交 | `ID3DXMesh::DrawSubset` 状态块句柄修复（见 §2 读数）+ `gpu-perspective`/`caps` 两处口径更正 + 本 CTX |
 
-## 2. 门禁现状（本机读数）
+雪景取证（2026-12-04，**结论不是"实现没画雪"**）：
+- 存档 018 → SC2060 的这段，脚本把 `global-int 4fdb`（天气型）写成 **3** ⇒ 走 **Leaf** 分支
+  （`i328` @`0x432300` → `0x4183F0` `Set3DEffectLeaf`；`i329` 的 `.x` loader → `Scene+0xC614+4i`）；
+  **雪 = `4fdb==2` → `i326` → `0x426E10` → `0x418340` → effect 202**（`.rsrc` 里 899 B 的 `technique Snow {…}` 是硬证据）。
+- **全库 941 份脚本的 189 个 `4fdb` 写点全是立即数（0×184 / 1×3 / 3×2），没有一处写 2** ⇒ 雪在现有语料里**不可达**；
+  "雪是地图数据驱动（`SETL2DMOC` 的 `i341/i345`）"**已被推翻**：`i341`=L2D 模型（`0x427BA0`）、`i345`=L2D 纹理（`0x427CF0`），
+  旧证据里的 `4fdb` 是**字面量纹理 id `0x4FDB`**。
+- 判据方法更正：AOT 臂把 guest `call` 编成直接 `lift_cc_<callee>` ⇒ **`--until <函数入口 EA>` 恒不命中**
+  （负控 `--until 0x415640` 30 s 0 命中、正控 `0x4EDBDE` 命中）⇒ 旧「`--until 0x418340` 0 命中」证据作废，
+  `gpu-perspective.md` §9 / `caps.md` 已就地加更正块（保留旧读数）。替代判据：opcode 钩子计数 / `LIFT_AOT_SHIM_TRACE=1`。
+- 顺带审出一个真缺陷并已修：`ID3DXMesh::DrawSubset` 把 `IDirect3DDevice9` 对象 EA 当"设备状态块"传给管线 ⇒ **540/540 失败**
+  （`0x8876086C`，magic 读成 0）；修 `deviceStateOf` 解析后 **失败 540→0、leaf 真画 0→540 个 primitive**。
 
-- `ctest -R '^plugin-index$'`：**Passed**
-- `ctest -R '^gui-config-preflight$'`：**Passed**（207 checks；含 `plugin-ui-model` + 4 条 `--no-ui` 子进程）
-- `ctest -R '^plugin-field-switch$'`：**Passed 20.77 s**（设置缺省静态契约 + 常驻段）
-- `ctest -R '^plugin-runtime$'`：**1545 checks / 1 failure** —— 唯一失败是**既有 flaky**
-  `plugin/config-host-pause`（本机默认 QoS 下 `host_pause_ns ≈ 300–430 µs < 500 µs`；HEAD 也红，
-  与本轮无关）。新用例 `module-load-budget` / `module-load-big-table` / `settings-*` 全绿。
-- `pnpm typecheck`：C1a 那轮 6 条链全过；C2 无 TS 改动（未跑）。
-- `node tools/requirements.mjs validate`：**6/6**。
-- `node --test tools/test/package.test.mjs`：**23 pass / 0 fail**；`node tools/package.mjs --plan`
-  = 477 products / 插件 1 条 / 插件文件 11。
-- 反证：module 预算、设置缺省、C1b 禁用决策、C2 的 `setPluginEnabled` 各做过一次"改坏 ⇒ 对应用例红 ⇒ 还原"。
+## 2. 门禁现状（本机读数，2026-12-04）
+
+- `gui-config-preflight` **211/0** · `plugin-index` **156/0** · `plugin-runtime` **1554/0** · `plugin-field-switch` **53/0**
+- `present-window` **305/0** · `message-pump` **54/0** · `lift-aot-split-manifest` **1/1**
+- A2 形状那一轮：8 条 spawn 两个 exe 的具名用例 **9/9 passed**；`--help` 与旧形状 **逐字节相同**（CLI 6,711 B / GUI 6,917 B）
+- `node tools/package.mjs --plan --platform win64` = **exit 0 / problems 0**（3 条 warning 均先前既有）
+- 发行包实机 QA：`--build --platform win64 --write` exit 0（zip 47,165,203 B）；三次玩家布局 `--no-ui` 全 exit 0，
+  `[bundle] 477 件 / 107.0 MiB ⇒ 全部一致`、`pin checked=yes`；随包插件装载 / 稀疏禁用 / `--no-ui` 不写配置 都有原文证据
+- 构建：`/W4 /WX /permissive-` 在编译行上、**0 warning**；configure 期形状硬闸（DLL 带 `-flto`、壳不许带）实测会红
+- `node tools/requirements.mjs validate` = **6/6**；`git status` 干净；**未 push**
 
 ## 3. 未做 / 待复核（换设备先看这里）
 
-1. **C2 的独立变更复审没有单独成行**：本轮由实现者自测 + 父级抽检（读 diff / 跑具名用例 / 一次反证）
-   收口；若换设备后要继续，建议另派一个**非实现者**复审
-   `src/aot/app_plugin.h`、`src/ui/config_ui.cpp`、`src/aot/aot_app.{h,cpp}` 的 C2 diff。
-2. **交互点击未自动化**：启动配置界面没有 CTest 注入点（没有 `--ui-answer` 后门）。按
-   `docs/03-emulator/plugin-management.md` §8 在 mac / win 各手点一次：按钮顺序、X 关闭、长正文换行、
-   无父窗口焦点、只读介质写失败。这是当前最大的人工验证缺口。
-3. **发行包实机 QA 未做**：用打包产物（含 `resources/plugins/**` + `index.json`）跑一次"启用随包插件"，
-   确认内置 `settings` 根、manifest 校验、用户脚本目录在玩家布局下成立。
-4. **win32 `/W4 /WX` 未验**：本轮只在 macOS clang 编过；换设备先
-   `cmake --preset windows-x64 && cmake --build --preset windows-x64`。
-5. **既有 flake**：`plugin-runtime` 的 `plugin/config-host-pause` 在本机默认 QoS 下会红；不要当回归，
-   也不要为它改弱判据（预存问题，另开单）。
-6. **C1b 复审留下的 P2（非阻塞）**：`--plugin` 指向被禁用随包项时没有一行 warn；`plugins.*` 的 id 形状
-   判据在配置 / 扫描 / 清单三处各一份；用户目录同 stem ≥3 时 warning 指名不精确；用户目录不可读与空目录
-   不可区分。需要时再收。
-7. **启动界面只做启停**：逐项设置值仍在游戏内 HUD 设置页（`settings.schema`）；不要在本界面加逐项表单。
-8. 未 push。
+1. **叶子仍不可见**（mesh 修好后）：唯一 leaf 纹理 `0x00BA05C0` 是 BMP 64×64 **stub**（`shims/d3dx9.cpp:1244` 只建不写、
+   `d3d9.cpp:1370-1371` 像素块全零）+ `MODULATE(TEXTURE,DIFFUSE)` + `SRCALPHA/ONE` ⇒ 叠加 0 色。
+   **未开单**；修法方向 = 补 BMP/DDS 上传（`shims/d3dx9.cpp` / `d3d9.cpp`），判据 = 同 route 帧 hash 变化 + 截图可见。
+2. **雪景需求单口径未回写**：`REQ-01M7NNNMPFB1GDB52J662Y1CMZ` 的正文仍写着"雪=地图数据驱动（SETL2DMOC）"，
+   需按 §1 的更正改写（或直接 dropped）。**真机对照未做**：需要用户在真机同一点确认有没有雪/落叶，
+   才能判定"用户预期"错在数据还是我们缺路径。
+3. **mac 上的 A2 形状**（`REQ-01M8YJGESTN…`，open）：`.app/Contents/Frameworks` + `@rpath` + `package.mjs` dylib 闭包；
+   win32 默认 ON，mac/Linux 默认 OFF。
+4. **`config_ui.cpp` 进 pure 测试**（`REQ-01M8YJGF98X…`，open）：对话框 id→行为映射与 F1 调用点回归目前无守卫。
+5. `defWindowProcHost(WM_CLOSE)` 仍只 `return 0`（Win32 合同应 `DestroyWindow`）——未开单。
+6. pause（控制层）期间点 X 的落点**未取证**（`present.h` 与 `present_sdl.cpp` 注释互相矛盾）。
+7. C1b 残余 P2：`plugins.*` id 形状判据在配置/扫描/清单三处各一份；用户目录同 stem ≥3 时 warning 指名不精确。
+8. `defects.md` BUG-31 的阳性对照 `--until 0x4B06D0` 与"直接 call 不进派发"有表面张力，需下一轮取证（未动）。
+9. **未 push**；`CTX.md` 已按本版整体替换。
 
 ## 4. 文档 / 台账落点
 
-- 插件产品行为：`docs/03-emulator/plugin-management.md`
-- 插件运行时协议：`docs/03-emulator/plugin-runtime.md` §4.6 / §4.18
-- 发行布局与打包：`docs/03-emulator/release-packaging.md`
-- 设置模型评估（历史快照）：`docs/03-emulator/settings-model.md` · `docs/03-emulator/plugin-schema.md`
-- 需求：`REQ-01M8S9QVY…`（插件管理，done）· `REQ-01M8S9QVBJ…`（module 预算，done）·
-  `REQ-01M8S98VP1…`（缺省双真源，done）· 父单 `REQ-01M8S8DVJ…`（发行产物，doing）
-- ★ 本轮**新增/改写的文档不再引用仓库临时目录**；仓库历史文档里仍有当时的临时读数路径，属于历史记录，
-  不要把它们当现行输入。
+- 插件链：`docs/03-emulator/plugin-management.md` · 插件运行时：`plugin-runtime.md` §4.6
+- 发行布局与实机 QA：`docs/03-emulator/release-packaging.md` §8
+- A2 形状与读数：`docs/03-emulator/aot-lto-evaluation.md` §13
+- 派发表缺目标类缺陷：`docs/03-emulator/defects.md` BUG-40
+- 关窗口径：`docs/03-emulator/host-pump.md` §6
+- 雪/天气/引擎口径更正：`docs/03-emulator/gpu-perspective.md` §9（两处 2026-12-04 更正块）· `caps.md` 同日更正块
+- 需求：`REQ-01M8S9QVY…`（插件，done）· `REQ-01M8YJG6PJ…`（bb_exit 崩点，done）· `REQ-01M8YJGC8A…`（关窗，done）·
+  `REQ-01M8YJGESTN…`（mac A2，open）· `REQ-01M8YJGF98X…`（config_ui pure，open）· `REQ-01M7NNNMPFB…`（雪景，口径待改写）
 
 ## 5. 交接后的第一条命令
 
-```bash
-cd /Users/nekosu/Documents/Projects/amayui-re
+```powershell
+cd E:\Projects\amayui-re
 pnpm tools requirements plan
-ctest --test-dir apps/emulator-lift/out -R '^(plugin-index|gui-config-preflight|plugin-field-switch)$' --output-on-failure
+cd apps\emulator-lift
+cmake --preset windows-x64
+cmake --build --preset windows-x64
+ctest --test-dir out -R '^(present-window|message-pump|plugin-index|gui-config-preflight|lift-aot-split-manifest)$' --output-on-failure
 ```
 
-下一件该做的事：按 `docs/03-emulator/plugin-management.md` §8 做两平台启动界面手工 QA；
-若 QA 发现按钮/写回问题，再回来改 `config_ui.cpp` / `app_plugin.h`（纯模型先加断言）。
+下一件该做的事（按优先级）：
+① 叶子可见性 —— 补 BMP/DDS 上传，判据 = 同 route 帧 hash 变化 + 截图可见（§3-1）；
+② 请用户在真机上确认同一点是"落叶"还是"雪"，据此决定雪景单是改口径还是 dropped（§3-2）；
+③ mac 上的 A2 形状（§3-3）。
