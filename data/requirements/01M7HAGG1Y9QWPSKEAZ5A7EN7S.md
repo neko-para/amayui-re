@@ -4,7 +4,7 @@
 - type: bug
 - status: done
 - parent: REQ-01M6H6G6DSRG1ZRD810Z0HTH8V
-- repro: apps/emulator-lift/CMakeLists.txt#-Wl,-map,
+- repro: apps/emulator-lift/cmake/shells.cmake#-Wl,-map,
 - severity: S2
 - tags: [emulator-lift, cmake, build, platform]
 
