@@ -190,52 +190,21 @@
 
 ```text
 apps/emulator-lift/
-  CMakeLists.txt                      ← 目标 + CTest（**分级靠注册位置**，见 AGENTS.md §5）
-  CMakePresets.json / vcpkg.json      ← windows-x64 / linux-x64 / macos-arm64；依赖 sdl3 + zydis + freetype + glm
-  README.md / SCOPE.md / docs/        ← 口径 / 用户拍板的偏差 / 计划长文
-  src/aot/aot_main.cpp                ← **AOT 臂**的 CLI（唯一产品入口）：--game-dir --appdata --agerc --skip-logo
-                                        --max-insns --max-frames --dump-frame --time-limit --input-plan
-                                        --present headless|window|auto --control-root/--control-port/…
-  （已删）src/main.cpp                 ← 解释器 CLI：**2026-11-16 随解释器退役**，下面这些开关今天不再存在：
-                                        --exe --lst --report --bench --smoke --profile-top --native-overrides
-                                        --overlay --present-screenshot --trace-shims --trace-blocks
-                                        --accept-recovery-dialog --close-confirm ask|exit|title|cancel
-                                        --until shim|ea --trace-shims --trace-blocks
-                                        --max-insns --max-frames --dump-frame --time-limit
-                                        --safe-memory --report --bench --smoke
-                                        --log-level --log-cat --verbose
-                                        --profile --profile-top --native-overrides
-                                        --present headless|window|auto --present-driver
-                                        --present-vsync --present-hidden --present-screenshot
-                                        --present-screenshot-frame --overlay --cursor-warp
-  src/runtime/log.h                   ← 日志分级 / 分类 / 模式（默认 warn；Error 永远显示）
-  src/runtime/host_encoding.{h,cpp}   ← 进程入口编码契约：UTF-8 argv（GetCommandLineW）/ 控制台码页
-  src/runtime/lzss.{h,cpp}            ← S4IC / LZSS 解压纯函数（测试侧读 S4 目录复用这一份）
-  src/runtime/present.{h,cpp}         ← 唯一记录点（hash / frameCount / BMP）+ 可选 PresentSink
-  src/runtime/present_sdl.{h,cpp}     ← 真实 SDL 窗口 + GPU API 呈现（pimpl；头文件不暴露 SDL 类型）
-  src/runtime/message_box.{h,cpp}     ← ★ MessageBox / AGERC「終了」的纯映射：uType/选择子→ModalSpec + 策略（系统框在 present 缝）
-  src/runtime/input.{h,cpp}           ← ★ 输入应用层：SDL 真实事件与（机器内）注入的**唯一**汇合点
-  src/runtime/input_script.{h,cpp}    ← ★ 指令式输入时间线（at frame / click / key ...；**CLI 已退役**，只剩机器内落地面 + 夹具）
-  src/runtime/frame_blit.{h,cpp}      ← guest 后缓冲 masks → 宿主纹理格式（六种；纯函数）
-  src/runtime/memory.{h,cpp}          ← 4 GiB 预留 + 按需提交 + 提交位图 + 区域表 + fault 诊断
-  src/runtime/image.{h,cpp}           ← PE 节表/导入表/入口 + 映射 + 栈(1 MiB+guard) + TEB/PEB
-  src/runtime/sha256.{h,cpp}          ← SHA-256（校验"执行的字节 = 语料描述的字节"）
-  src/runtime/{regs.h,insn.h}         ← 寄存器标识 + 自有 Insn（Op / 操作数 / 块）
-  src/runtime/decode.{h,cpp}          ← Zydis 包装 → Insn + 块解码 + 0x9B/`F3 C3` 前缀合并
-  src/runtime/mnemonics.cpp           ← IDA↔规范名映射表（判据 A2 的唯一真源）+ .lst 行分类
-  src/runtime/math.{h,cpp}             ← D3DX 行主序/行向量 ↔ GLM 的唯一适配点
-  src/runtime/pixel_format.{h,cpp}     ← 掩码换算 / load/store / D3DCOLOR 打包的唯一实现
-  src/runtime/x86.{h,cpp}             ← 寄存器/操作数/栈 helper（8/16 位合并）+ 块缓存
-  src/runtime/machine.{h,cpp}         ← 装配 + dispatcher + fault hook + 最近指令环形缓冲
-  src/runtime/exec.cpp                ← 语义分发 + 标志位公共部分 + 响亮失败
-  src/runtime/exec_{integer,control,string,fpu}.cpp  ← 按族分文件的语义（S3 / S4）
-  src/runtime/fpu_bridge.{h,cpp}      ← x87 的实数模型（D49：`double`；解释器与生成代码共用）
-  src/runtime/{heap.cpp,handles.cpp,shims.cpp,clock.h}  ← guest 堆 / 句柄表 / shim ABI / 墙钟
-  src/corpus/lst_index.{h,cpp}        ← `.lst` 只读索引（EA→文本 + **下一行 EA**，A3 的边界来源）
-  src/shims/kernel32_*.cpp            ← 七族（一文件一族）+ bootstrap（启动路径补的）+ register.cpp
-  tests/*.cpp                         ← conformance(A1) / dispatch / shim-abi / mnemonics /
-                                        loader / decode-crosscheck(A3) / corpus-mnemonics(A2) /
-                                        present-sink / frame-blit / present-window
+  CMakeLists.txt                  ← 目标 + CTest（**分级靠注册位置**，见 AGENTS.md §12.4）
+  CMakePresets.json / vcpkg.json  ← windows-x64 / linux-x64 / macos-arm64
+  src/gen/                        ← 构建期：闭包发现 / IR 发射 / S7 / IAT（lift-gen / lift-closure）
+  src/interp/                     ← 解释器语义 + Machine + 块缓存（只给测试 / session）
+  src/core/                       ← X86 / guest 内存 / 编码 / 对象原语 / shim 框架 / 诊断 decode
+  src/host/                       ← 宿主平台：audio / video / present / 光标 / 字体栅格
+  src/win32-obj/                  ← guest 可见对象模型：D3D9 / DDraw / DShow / winmm / 窗口
+  src/win32-shim/                 ← guest Win32 API 接口层（shims/** + register）
+  src/aot/                        ← AOT 执行：aot_* / lift_abi / exec_fpu / exec_string
+  src/entry/                      ← 产品入口：main / gui_main / runApp / 配置 / preflight
+  src/gui/                        ← GUI 启动器（配置窗口）
+  src/ui/                         ← 游戏内 UI（display list / 光栅 / 合成 / 命中 / 脚本）
+  src/plugin/                     ← 单插件运行时适配层
+  src/session/                    ← 解释器音频 feeder（测试 / session 面）
+  tests/                          ← CTest 用例（CTest 名保持 lift-*）
 ```
 
 ## 4. 构建（vcpkg **跨目录复用**）
@@ -323,11 +292,11 @@ D3D9 `Present` 可以把**后缓冲的 guest 像素**写成 BMP（`SurfaceArena:
 
 ```bash
 # 第一帧
-./out/emulator-lift-aot --game-dir <install> --appdata <tmp> \
+./out/amayui-cli --game-dir <install> --appdata <tmp> \
   --max-frames 1 --dump-frame ../../.tmp/frame-{frame}.bmp
 
 # 覆盖同一文件，拿第 N 帧（重跑时每次覆盖；最后留下的是第 N 帧）
-./out/emulator-lift-aot ... --max-frames 100 --dump-frame ../../.tmp/frame-last.bmp
+./out/amayui-cli ... --max-frames 100 --dump-frame ../../.tmp/frame-last.bmp
 ```
 
 - `{frame}` 会替换成 **4 位帧号**；不含占位符时同一路径被覆盖。
@@ -387,9 +356,9 @@ root script 的 `0x130` 因而读到 0、不执行 `call-script 5262`（LOGO）�
 
 ```bash
 # 看得见的窗口（真 SDL 窗口）
-./out/emulator-lift-aot ... --max-frames 300 --present window
+./out/amayui-cli ... --max-frames 300 --present window
 # 无人值守 / CTest：隐藏窗口 + 宿主回读截图
-./out/emulator-lift-aot ... --max-frames 1 --present window --present-hidden \
+./out/amayui-cli ... --max-frames 1 --present window --present-hidden \
   --present-screenshot ../../.tmp/window-{frame}.bmp
 ```
 
@@ -446,7 +415,7 @@ root script 的 `0x130` 因而读到 0、不执行 `call-script 5262`（LOGO）�
   headless 没有事件源时，空队列 `GetMessageA` 仍按旧语义 abort。看画面用 `--present window` / `--max-frames`；
   `--bench + window` 的 MIPS 含 SDL 上传/呈现开销，不是解释器绝对吞吐。
 - `--present-screenshot-frame N`：只回读第 N 个 Present（0/缺省 = 每帧都写）。配合 `--max-frames N`
-  就是"定帧截图"（只产出一张，不写 N 份 BMP）：`./out/emulator-lift-aot --game-dir <安装> --skip-logo
+  就是"定帧截图"（只产出一张，不写 N 份 BMP）：`./out/amayui-cli --game-dir <安装> --skip-logo
   --present window --present-hidden --max-frames 155 --present-screenshot out.bmp
   --present-screenshot-frame 155`。
 
@@ -509,7 +478,7 @@ root script 的 `0x130` 因而读到 0、不执行 `call-script 5262`（LOGO）�
 
 ```bash
 # 历史示例（已不可跑：`--input-plan` 不是参数了）
-./out/emulator-lift-aot --game-dir <安装> --appdata <每次全新空目录> --skip-logo --audio off \
+./out/amayui-cli --game-dir <安装> --appdata <每次全新空目录> --skip-logo --audio off \
   --present window --present-hidden \
   --input-plan scripts/recipes/sn0000-save.plan \
   [--max-frames 8000] [--time-limit 900]
@@ -755,9 +724,9 @@ gpu       : draws=N gpu=N recorded=N queued=N empty=N fragments=N skipped=N
 
 ```bash
 # 离屏 GPU 光栅（不建可见窗口；headless 也走 GPU）
-./out/emulator-lift-aot ... --max-frames 4 --dump-frame ...
+./out/amayui-cli ... --max-frames 4 --dump-frame ...
 # 可见窗口 + GPU 光栅（缺省就是这条）；日志里 present=direct/<mode> 是直出的正证据
-./out/emulator-lift-aot ... --max-frames 300 --present window --present-hidden
+./out/amayui-cli ... --max-frames 300 --present window --present-hidden
 ```
 
 评估口径：GPU blend / 采样舍入与 D3D9 参考允许**每通道 ≤1 LSB**，不拿单一 hash 当唯一判据；
@@ -793,7 +762,7 @@ AGENTS §12.5 说清"profile 只是归因、⛔ 不进判据"。
 #   profile_begin fellow-init
 #   await position FELLOW 0x1684 0x16A4 timeout 60000
 #   profile_end   fellow-init
-./out/emulator-lift-aot --present headless --skip-logo --game-dir links/install \
+./out/amayui-cli --present headless --skip-logo --game-dir links/install \
   --appdata .tmp/app --input-plan .tmp/fellow.plan
 ```
 

@@ -234,21 +234,26 @@ CTest 条目每条要 **2 次增量构建**（变异前 + 还原后各一次）+
 ## 12. 一 · lift 线（`apps/emulator-lift`）
 
 `apps/emulator-lift` 是 C++/CMake 的 x86-32 guest-state 模拟器，执行 `AGE.EXE` 的**原机器码**。
-★ **唯一产品臂 = AOT 臂 `emulator-lift-aot`**（构建期把 guest 代码抬升成 LLVM IR 再链进去）；
+★ **唯一产品臂 = AOT 臂 `amayui-cli`**（源 target 旧名 `emulator-lift-aot`；GUI 产品是 `amayui`，共享 DLL 是 `amayui-core`。构建期把 guest 代码抬升成 LLVM IR 再链进去）；
 构建期工具 `emulator-lift-gen` / `emulator-lift-closure`。
 ★ **解释器 `emulator-lift` 已于 2026-11-16 退役**（用户裁决）：target 与其 6 条 CLI 级 CTest 一起删除，
-`emulator-lift-runtime` 与 `Machine` 仍保留（`tests/*` 都用它）。退役的代价（AOT 侧没有端到端断言的几个面）
+`amayui-runtime`（产品静态运行期库）与 `lift-interp` / `lift-session`（解释器，测试面）仍保留（`tests/*` 都用它）。退役的代价（AOT 侧没有端到端断言的几个面）
 登记在需求单 `REQ-01M7HQ57XV66FZQA5ECGHWD71N` 的 `## 未做` 与派生单里，⛔ 不要把"没有断言"当成"没有缺口"。
 
 
 ### 12.1 落点
 
-- `src/runtime/` 内核（`X86` / `Insn` / `exec*` / `decode*` / shim 与内存）
-- `src/shims/` Win32 / D3D9 / DDraw / DSound / winmm 的 shim（判据 = **微软文档 + 公开规范**，⛔ 不靠观察）
-- `src/aot/` AOT 臂：`lift_gen*`（闭包发现 + IR 发射）、`aot_run` / `aot_host` / `aot_dispatch`
-- `src/corpus/` 语料索引（只读视图）
+- `src/core/` 执行核心与对象原语（`X86` / `Insn` / `exec*` 的纯 helper / `decode*` / 内存 / 句柄 / shim 框架；`decode` 只作诊断）
+- `src/interp/` 解释器语义与 `Machine`（只给测试 / `lift-session`，⛔ 不进产品）
+- `src/host/` 宿主平台（audio / video / present / 光标 / 字体栅格）
+- `src/win32-obj/` guest 可见对象模型（D3D9 / DDraw / DShow / winmm / 窗口）
+- `src/win32-shim/` guest Win32 API 接口层（判据 = **微软文档 + 公开规范**，⛔ 不靠观察）
+- `src/aot/` AOT 执行（`lift_abi` / `aot_run` / `aot_host` / `aot_dispatch`）；生成器在 `src/gen/`
+- `src/entry/` 产品入口 / 配置（`main` / `gui_main` / `runApp` / 配置 / preflight）；GUI 启动器在 `src/gui/`
+- `src/ui/` 游戏内 UI；`src/plugin/` 插件运行时；`src/session/` 解释器 feeder
+- `src/core/lst_index.{h,cpp}` 语料索引（只读视图）
 - `aot/closure.txt` **入库件**（闭包根，3,277 行 + 为什么）；生成物（`.ll` / `.obj` / 派发表 / pin）落 `out/`，⛔ 不入库
-- `docs/` 下每个 `.md` 只写**口径 / 实测 / 偏差**；引擎语义结论走 §6
+- `docs/` 下每个 `.md` 只写**口径 / 实测 / 偏差**；引擎语义结论走 §6；结构裁决见 `docs/03-emulator/architecture.md`
 
 ### 12.2 构建 / 测试 / 验收
 
@@ -596,7 +601,7 @@ git config --get core.hooksPath                     # 应打印 .githooks ——
   构建 / 跑测 / 变异自检**不会影响体验** ⇒ ⛔ **不要**拿"用户正在体验"去阻塞构建或测试。
   锁的唯一用途 = **agent 动手杀进程之前先认人**。
 
-- **用户侧**：跑游戏时加 `--user-run`（`apps/emulator-lift/src/aot/aot_main.cpp`，纯开关）。
+- **用户侧**：跑游戏时加 `--user-run`（`apps/emulator-lift/src/entry/main.cpp`，纯开关）。
   它写一个**机器级**锁 `<os temp>/amayui-re-experience.json`（`{"pid","started_at","exe","cwd","game_dir","appdata","argv"}`），
   并打一行 `[experience] 用户正在体验（pid=…，lock=…）⇒ 杀进程前先看这里（--user-run）`；
   进程退出（正常 / 异常）由 RAII + `std::atexit` 删锁（删之前核对 pid，被别的实例覆盖时不删别人的）。

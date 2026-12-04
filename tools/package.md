@@ -10,7 +10,7 @@
 |---|---|---|
 | 产物 | **翻译补丁包** `dist/patch/<ver>.zip` · **测试安装树** `dist/install/` | **可执行发行包**：mac `.app` / win zip |
 | 核心不变量 | 译文完整性（patch 键集 + `resultSha`） | 链接闭包 + 包形状 + `.app` 整棵复制后由 package 签名一次 + `resources/manifest.json` |
-| 输入 | patch.json + 基线 + 入库 AGF/字体/文本 | **同一批翻译件** + CMake install tree `out/gui-stage` 的完整发行入口（mac `.app` 由 package 最终签名 / win `AGE-CN.exe`） |
+| 输入 | patch.json + 基线 + 入库 AGF/字体/文本 | **同一批翻译件** + CMake install tree `out/gui-stage` 的完整发行入口（mac `.app` 由 package 最终签名 / win `amayui.exe`） |
 
 两者共用 `collectChanged()`（BIN 逐支复核 `resultSha`）与 `distributionFonts()`；
 ⛔ 不存在第二份"包内文件清单"，`resources/manifest.json` 是**派生**的。
@@ -26,8 +26,8 @@ dist/release/
     ├── AmayuiCN-<stem>-win64.zip
     ├── macos-arm64/
     │   └── AmayuiCN-<stem>-macos-arm64/         ← 分发根（zip 解开后的唯一顶层目录）
-    │       ├── AmayuiCN.app/                    ← 整棵复制自 CMake install tree
-    │       │   └── Contents/{Info.plist, MacOS/{AGE-CN,libemulator-lift-aot-core.dylib},
+    │       ├── amayui.app/                    ← 整棵复制自 CMake install tree
+    │       │   └── Contents/{Info.plist, MacOS/{amayui,libamayui-core.dylib},
     │       │                  Resources/AppIcon.icns, _CodeSignature/…}
     │       ├── amayui.json
     │       ├── fonts/
@@ -36,7 +36,7 @@ dist/release/
     │       └── CHANGELOG.md
     └── win64/
         └── AmayuiCN-<stem>-win64/
-            ├── AGE-CN.exe + 由 PE 导入闭包算出的 DLL
+            ├── amayui.exe + 由 PE 导入闭包算出的 DLL
             └── …（与 mac 同构）
 ```
 
@@ -47,13 +47,13 @@ dist/release/
 ## 3. 坑（实现时踩过的，改之前先读）
 
 1. **入口只认 install tree，⛔ 没有 `--exe` 逃生口**。唯一函数是
-   `installEntryPath(installRoot, platform)`：mac `AmayuiCN.app/Contents/MacOS/AGE-CN`、win `AGE-CN.exe`。
+   `installEntryPath(installRoot, platform)`：mac `amayui.app/Contents/MacOS/amayui`、win `amayui.exe`。
    `--install-root` 缺省 `<build-dir>/gui-stage`，由 CMake target `emulator-lift-gui-stage`
    （`cmake --install --component gui`）产出。缺了就是 exit 1；⛔ 不看构建树里的 `emulator-lift-gui`、⛔ 不看 `out/tests/`。
-2. **图标 / Info.plist 不再由 package 生成**。CMake install tree 的 `AmayuiCN.app` 已经带
+2. **图标 / Info.plist 不再由 package 生成**。CMake install tree 的 `amayui.app` 已经带
    `Contents/Info.plist`、`Contents/Resources/AppIcon.icns` 与 `Contents/_CodeSignature`；package 整棵复制，
    ⛔ 不写 bundle 内文件；签名在复制完成后统一做一次（见第 4 条）。`tools/lib/icns.mjs` 仍供 `tools/make-icns.mjs` 与单测使用。
-3. **zip 里的执行位**。mac 主可执行 `Contents/MacOS/AGE-CN` 必须是 **0755**，
+3. **zip 里的执行位**。mac 主可执行 `Contents/MacOS/amayui` 必须是 **0755**，
    其余（core dylib / Info.plist / 图标 / `_CodeSignature`）0644；
    模式来自固定表（`MAC_EXEC_MODE` / `FILE_MODE`），⛔ 不用 `fs.stat().mode`（umask / 平台会让字节漂）。
    `buildZip(entries, {unix:true})` 只在 mac 包用；win zip 与现有 `release pack` 保持 `unix:false`，字节行为不变。
@@ -73,7 +73,7 @@ dist/release/
    `resultSha` —— ⛔ **不从 `dist/install` 读**（那是下游生成树，可能过期 / 被手改）。
 8. **LFS 指针会被当坏件**：AGE / AGF / 字体先查 magic；命中 `version https://git-lfs.github.com/spec/...` 就红，
    提示 `git lfs pull`。
-9. **win64 需要 install tree 里的 `AGE-CN.exe`**：没有 ⇒ `--platform win64` / `all` 整体 exit 1、不产半包。
+9. **win64 需要 install tree 里的 `amayui.exe`**：没有 ⇒ `--platform win64` / `all` 整体 exit 1、不产半包。
    `all` 是**原子**的；缺一件两平台都不落。win 的 DLL 集合由 PE 导入闭包算（⛔ 不维护第二份名单），
    DLL 仍从 `--build-dir` 收（vcpkg 依赖在那边）；
    系统 DLL 名单按"OS 自带"口径（含 `dxva2` / `evr` 等），VC 运行库按**前缀族**
@@ -117,7 +117,7 @@ node -e 'const fs=require("fs");import("./tools/lib/zip.mjs").then(({readZipEntr
 
 # 签名（package 已对最终 .app 做一次 ad-hoc 签名；这里只读复核）
 codesign --verify --deep --strict --verbose=2 \
-  "dist/release/<版本>/macos-arm64/AmayuiCN-<stem>-macos-arm64/AmayuiCN.app"
+  "dist/release/<版本>/macos-arm64/AmayuiCN-<stem>-macos-arm64/amayui.app"
 
 # 包内清单
 node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1])).files.length)' \

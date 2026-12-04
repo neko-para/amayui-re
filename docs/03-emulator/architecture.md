@@ -81,14 +81,14 @@ rg -n 'decoder\(' apps/emulator-lift/src/runtime/lift_abi.cpp    # 无命中
 |---|---|---|
 | `src/gen/` | `lift_gen*` / `lift_struct*` / `lift_iat*` / `closure_*` / `lift_aot_text.h` | `lift-build` |
 | `src/interp/` | `execInsn` 调度器（`exec.cpp` 的执行段）、`exec_integer`、`exec_control`、`machine`、`block_cache` | `lift-interp` / `lift-session`（不属产品） |
-| `src/core/` | `x86`、`memory`、`guest_token`、`seh`、`sha256`、`image`、`mnemonics`、`cp932`、`fault_diag_seed`、`op_class`、`aot_hook_ea.h`、`lst_index`、`heap` / `handles` / `com` / `surface` / `region` / `critical_sections`、`shims.{h,cpp}` 框架、`decode` + `dumpAtEa`/`dumpRecentInsns`（诊断） | 产品与 `lift-build` 各一份 |
-| `src/host/` | `audio`、`video/**`、`input*`、`present*`、`cursor_map` / `window_scale` / `host_cursor`、`vfs`、`host_encoding`、`font` 栅格、`message_box`、`clock.h` / `log.h` | `host` |
-| `src/win32-obj/` | `d3d9*` / `d3dx9*`、`ddraw_surface`、`dshow/**`、`winmm_context` / `winmm_timers`、`host_window`、GDI 字体对象 | `win32-obj` |
+| `src/core/` | `x86`、`memory`、`guest_token`、`seh`、`sha256`、`image`、`mnemonics`、`cp932`、`vfs`、`host_encoding`、`clock.h` / `log.h`、`fault_diag_seed`、`op_class`、`aot_hook_ea.h`、`lst_index`、`heap` / `handles` / `com` / `surface` / `region` / `critical_sections`、`shims.{h,cpp}` 框架、`decode` + `dumpAtEa`/`dumpRecentInsns`（诊断） | 产品与 `lift-build` 各一份 |
+| `src/host/` | `audio`、`video/**`、`present*`、`cursor_map` / `window_scale` / `host_cursor`、`font` 栅格、`message_box`、`clipboard`、`bundle_manifest`、`instr_hook` / `budget`、`frame_blit`、`screen_sample` | `host` |
+| `src/win32-obj/` | `d3d9*` / `d3dx9*`、`ddraw_surface`、`dshow/**`、`winmm_context` / `winmm_timers`、`host_window`、`input*`、`control_*` / `pointer_core`、`present_sdl`、`math`、`png_decode`、GDI 字体对象 | `win32-obj` |
 | `src/win32-shim/` | `shims/**`、`register*`、`dynamic_exports`、`time_zone.h` | `win32-shim` |
 | `src/aot/` | `aot_run` / `aot_host` / `aot_feeder` / `aot_winmm`、`lift_abi` / `lift_intrinsics`、`exec_fpu` / `exec_string` / `fpu_bridge`、`call_diag` / `memcpy_diag` / `frame_bucket` / `window_prof` | `aot` |
 | `src/entry/` | `run_app.*`、`app_config*`、`app_paths.h`、`app_plugin.h`、`export.h`；`main.cpp` 只给 `amayui-cli`、`gui_main.cpp` 只给 `amayui` | `entry`（两个 main 除外） |
 | `src/gui/` | GUI 启动器（`config_ui` / `config_window`） | `amayui` 壳 |
-| `src/ui/` | 游戏内 UI（display list / 光栅 / Present 合成 / 命中 / 脚本接口 / 插件面） | `ui` |
+| `src/ui/` | 游戏内 UI（display list / 光栅 / Present 合成 / 命中 / 脚本接口 / 插件面）+ UI 侧配置模型（`appdata` / `config` / `patch_view` / `intent` / `engine_*`） | `ui` |
 | `src/plugin/` | 单插件运行时适配层（QJS） | `plugin` |
 | `src/session/` | `Machine` 装配 + 解释器 feeder（`FeederGuestRunner` 实现）+ 诊断适配 | `lift-session` |
 
@@ -224,3 +224,13 @@ ctest --test-dir out -R '<本改动相关用例>' --output-on-failure
 - **静态库环（已知）**：`ui → win32-obj`（`intent_executor` → `WindowManager`）与
   `win32-obj → ui`（`present_sdl` → 合成入口）互为依赖。win32（MSVC / lld-link 多趟）已验证；
   GNU ld / ld64 若报未定义，用 `$<LINK_GROUP:RESCAN,...>` 显式解，⛔ 不要靠调源顺序掩盖。
+- **S2 之后仍在的越层边（登记，未修）**：
+  - `core → host`：`core/com.cpp` include `host/audio.h`（调 `AudioEngine::installFeederShim`）；
+    这是**链接期**依赖，不是头文件风格问题。要消掉需把 feeder-shim 注册改成函数指针 / 接口。
+  - `core → aot`（仅头）：`core/fault_state.h` include `aot/lift_abi.h`；`gen` 与 `win32-shim` 也 include 它。
+    最小修法是把 `lift_abi.h` 放到 `core/`（定义仍留 `aot/lift_abi.cpp`），待下一轮收。
+  - `core/host_services.h → host/message_box.h`（`ModalSpec` / close 策略是 host 类型）。
+  - `ui → win32-obj`：`intent_*` / `plugin.h` include `win32-obj/{input,pointer_core,host_window}.h`；
+    CMake 的 `win32-obj → ui` 是另一条边（见上条静态库环）。
+  - `host/gpu_raster.h` / `host/ui_readings.h` 的实现在 `win32-obj/d3d9_gpu.cpp`（头在 host、实现在上层）。
+  - `lift-interp` / `lift-session` include `aot/` / `win32-*`：测试面，随 `lift-session` 链 `amayui-runtime`。

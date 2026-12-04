@@ -1,5 +1,10 @@
 # `emulator-lift-aot` 可分发产物 —— 设计（2026-12-02）
 
+> ⚠ **2026-12-05 结构 / 命名变更**：产品名已改为 GUI `amayui` / CLI `amayui-cli` / 共享 DLL `amayui-core`；
+> 目录与 target 归属见 `repo:docs/03-emulator/architecture.md` §3/§4。本文正文里的 `emulator-lift-aot` / `AGE-CN` /
+> `AmayuiCN.app` / `libemulator-lift-aot-core` / `src/runtime` / `aot_main.cpp` 是 **2026-12-02 的历史读数**，
+> 路径按 architecture.md 的映射读；⛔ 不要按本文的旧路径直接构建。
+
 > ★ 本文件是**设计**：口径已定，待裁决项集中在 §7（要用户点头的才列在那里）。
 > 关联需求单 `REQ-01M8S8DVJKQJ788FXRYWHKJY2S`（发行产物总单）。实现完成后本文件仍是真源；⛔ 不要把它改成进度表。
 > 口径：win32 = **zip 解压即用**（无 msi/安装器）· macOS = **非沙盒 `.app`**（**按宿主架构原生编译**，无 Rosetta）
