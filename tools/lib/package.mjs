@@ -11,8 +11,9 @@
  * 先写**暂存树** → 回读复验 → 全平台都绿才 `rename` 到 `dist/release/<ver>/`。失败整棵撤掉。
  * ⛔ 不构建、不调用 cmake/ninja/ctest/release pack；只读 `out/`。
  *
- * ## 外部命令（只有四个；失败必须报出来）
- * `codesign`（mac 签名 / 自检）· `plutil`（plist 语法）· `ditto`（mac zip 解压复验）· `otool`（Mach-O 探针）。
+ * ## 外部命令（只读；失败必须报出来）
+ * `ditto`（mac zip 解压复验）· `otool`（Mach-O 探针）。
+ * ★ mac 的 ad-hoc 签名由 **CMake install** 负责（先签 core dylib，再签 `.app`）；本模型 ⛔ 不调 codesign、不重签。
  * 纯测试用 `probe` + `external:false` 注入，不跑任何外部命令。
  */
 import fs from 'node:fs';
@@ -21,7 +22,6 @@ import path from 'node:path';
 
 import { runCapture } from './exec.mjs';
 import { sha256buf } from './fsx.mjs';
-import { buildIcns } from './icns.mjs';
 import { peImageBase, peMap } from './ledger.mjs';
 import { loadManifest } from './manifest.mjs';
 import { DEFAULT_MANIFEST, REPO_ROOT } from './paths.mjs';
@@ -47,7 +47,6 @@ export const DEFAULT_PACKAGE_OUT_DIR = path.join(REPO_ROOT, 'dist', 'release');
 export const DEFAULT_BUILD_DIR = path.join(REPO_ROOT, 'apps', 'emulator-lift', 'out');
 /** 插件 allowlist 里的 `entry` 相对**这个根**（`apps/emulator-lift/scripts/plugins/…`）。 */
 export const DEFAULT_APP_DIR = path.join(REPO_ROOT, 'apps', 'emulator-lift');
-export const DEFAULT_ICON = path.join(REPO_ROOT, 'apps', 'emulator-lift', 'assets', 'win', 'amayui.ico');
 export const DEFAULT_AGE = path.join(REPO_ROOT, 'corpus', 'assets', 'age', 'AGE.EXE__dumped.sectfix.EXE');
 
 export const PLATFORMS = ['macos-arm64', 'win64'];
@@ -57,7 +56,10 @@ export const WIN_EXEC_NAME = 'AGE-CN.exe';
 /** zip 里的 POSIX 模式**来自固定表**，⛔ 不来自 `fs.stat().mode`（umask / 平台会让字节漂） */
 export const MAC_EXEC_MODE = 0o755;
 export const FILE_MODE = 0o644;
-/** 父级裁决（2026-12-03）：macOS 最低支持版本**固定 12.0**；二进制实际 minos 只作 warning */
+/**
+ * CMake install 产出的 Info.plist 固定 12.0；package 不再写 plist，只用这个下限核对二进制 minos
+ * （> 12.0 只 warn，提示用 `CMAKE_OSX_DEPLOYMENT_TARGET=12.0` 重建）。
+ */
 export const LS_MINIMUM_SYSTEM_VERSION = '12.0';
 
 export const AGE_DEST = 'resources/age/AGE.EXE';
@@ -83,9 +85,26 @@ export const PRODUCT_TEXTS = [
   { src: 'CHANGELOG.md', dest: 'CHANGELOG.md' },
 ];
 
-/** 发行入口（GUI target）名；缺 ⇒ 红，⛔ 不回退 CLI target */
-const GUI_TARGET = 'emulator-lift-gui';
-const CLI_TARGET = 'emulator-lift-aot';
+/**
+ * 发行入口 = **CMake install tree** 里的确定路径（`emulator-lift-gui-stage` 的产物）。
+ * ⛔ 不在构建树里找 GUI 二进制、⛔ 没有 `--exe` 逃生口：缺入口就是 exit 1。
+ * mac 的 core dylib 与 `AGE-CN` 同在 `Contents/MacOS/`，随 `.app` 一起复制进 zip。
+ */
+export const CORE_DYLIB_NAME = 'libemulator-lift-aot-core.dylib';
+export const MAC_APP_MACOS_REL = `${APP_NAME}/Contents/MacOS`;
+export const MAC_CORE_DYLIB_REL = `${MAC_APP_MACOS_REL}/${CORE_DYLIB_NAME}`;
+
+/** install root 下的入口相对路径（POSIX 分隔）；linux 不产包，但路径规则保持一致 */
+export function installEntryRel(platform) {
+  if (platform === 'macos-arm64') return `${MAC_APP_MACOS_REL}/${MAC_EXEC_NAME}`;
+  if (platform === 'win64') return WIN_EXEC_NAME;
+  return MAC_EXEC_NAME;
+}
+
+/** 按平台拼出的**唯一**发行入口绝对路径 */
+export function installEntryPath(installRoot, platform) {
+  return path.join(installRoot, ...installEntryRel(platform).split('/'));
+}
 
 const SYSTEM_DLLS = new Set([
   'kernel32', 'kernelbase', 'user32', 'gdi32', 'gdiplus', 'advapi32', 'ole32', 'oleaut32', 'shell32', 'shlwapi',
@@ -149,7 +168,7 @@ export function resolvePlatform(platform) {
 // ─────────────────────────────────────────────────────────── 上下文
 
 /**
- * 把所有根收敛成一份上下文（测试可以注入 `probe` / `external:false`，不依赖 otool / codesign）。
+ * 把所有根收敛成一份上下文（测试可以注入 `probe` / `external:false`，不依赖 otool / ditto）。
  * @param {object} [opts]
  */
 export function loadContext(opts = {}) {
@@ -163,14 +182,18 @@ export function loadContext(opts = {}) {
   if (!platform && !usageError) {
     usageError = `本机平台（${process.platform}/${process.arch}）不是已知发行目标；请显式 --platform ${PLATFORMS.join(' / ')}`;
   }
+  const buildDir = path.resolve(opts.buildDir ?? DEFAULT_BUILD_DIR);
+  // ★ 发行入口的**唯一**来源：CMake install tree（`emulator-lift-gui-stage` ⇒
+  //   `cmake --install <build> --prefix <build>/gui-stage --component gui`）。
+  //   `--build-dir` 仍保留：`aot/lift_pin.h`、win RC、vcpkg DLL 闭包都从构建树读。
+  const installRoot = path.resolve(opts.installRoot ?? path.join(buildDir, 'gui-stage'));
   return {
     usageError,
     platform,
-    buildDir: path.resolve(opts.buildDir ?? DEFAULT_BUILD_DIR),
+    buildDir,
+    installRoot,
     appDir: path.resolve(opts.appDir ?? DEFAULT_APP_DIR),
-    exeOverride: opts.exe ? path.resolve(opts.exe) : null,
     outDir: resolveOutDir(opts),
-    iconPath: path.resolve(opts.icon ?? DEFAULT_ICON),
     patchPath: path.resolve(opts.patch ?? DEFAULT_PATCH),
     subsPath: path.resolve(opts.subs ?? DEFAULT_SUBS),
     baseDir: opts.base ? path.resolve(opts.base) : null,
@@ -182,8 +205,6 @@ export function loadContext(opts = {}) {
     releaseDir: path.resolve(opts.releaseDir ?? DEFAULT_RELEASE_DIR),
     blocks: opts.blocks ?? null,
     versionOverride: opts.version ? String(opts.version) : null,
-    sign: opts.sign !== false,
-    signExplicit: opts.signExplicit === true,
     external: opts.external !== false,
     probe: opts.probe ?? defaultProbe,
   };
@@ -193,8 +214,8 @@ export function loadContext(opts = {}) {
 
 /**
  * Mach-O 探针：`otool -l` 取 `LC_BUILD_VERSION.minos`，`otool -L` 取依赖。
- * ★ 父级裁决（2026-12-03）：`LSMinimumSystemVersion` **固定 12.0**；这里读 minos 只用于 warning
- *   （`> 12.0` ⇒ 提示用 `CMAKE_OSX_DEPLOYMENT_TARGET=12.0` 重建），⛔ 不把实际值写进 plist。
+ * ★ `LSMinimumSystemVersion` 由 CMake install 的 Info.plist 固定 12.0；这里读 minos 只用于 warning
+ *   （`> 12.0` ⇒ 提示用 `CMAKE_OSX_DEPLOYMENT_TARGET=12.0` 重建）。package ⛔ 不写 plist。
  * @returns {{format:string, arch:string, minOs:string|null, deps:string[], problems:string[]}}
  */
 export function probeMachO(file) {
@@ -626,44 +647,6 @@ function checkAmayuiJson(text, productRels) {
   return { problems, doc };
 }
 
-const xmlEscape = (s) =>
-  String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-
-/** Info.plist：键顺序固定、LF、无时间戳 ⇒ 同输入同字节 */
-export function buildInfoPlist({ version }) {
-  const short = String(version).replace(/^v/, '');
-  const bundleVersion = short.replace(/[^0-9]/g, '');
-  const rows = [
-    ['CFBundleIdentifier', 'string', 'dev.amayui.cn.emulator'],
-    ['CFBundleName', 'string', PRODUCT],
-    ['CFBundleDisplayName', 'string', PRODUCT],
-    ['CFBundleExecutable', 'string', MAC_EXEC_NAME],
-    ['CFBundleIconFile', 'string', 'AppIcon'],
-    ['CFBundlePackageType', 'string', 'APPL'],
-    ['CFBundleShortVersionString', 'string', short],
-    ['CFBundleVersion', 'string', bundleVersion],
-    ['CFBundleInfoDictionaryVersion', 'string', '6.0'],
-    ['CFBundleDevelopmentRegion', 'string', 'zh_CN'],
-    ['LSMinimumSystemVersion', 'string', LS_MINIMUM_SYSTEM_VERSION],
-    ['LSApplicationCategoryType', 'string', 'public.app-category.games'],
-    ['NSHighResolutionCapable', 'true', true],
-    ['NSSupportsAutomaticGraphicsSwitching', 'true', true],
-  ];
-  const L = [
-    '<?xml version="1.0" encoding="UTF-8"?>',
-    '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
-    '<plist version="1.0">',
-    '<dict>',
-  ];
-  for (const [key, kind, value] of rows) {
-    L.push(`\t<key>${xmlEscape(key)}</key>`);
-    if (kind === 'true') L.push('\t<true/>');
-    else L.push(`\t<${kind}>${xmlEscape(value)}</${kind}>`);
-  }
-  L.push('</dict>', '</plist>', '');
-  return { buf: Buffer.from(L.join('\n'), 'utf8'), bundleVersion, short };
-}
-
 /** 把产品条目排成 manifest 的 files[]（按 rel 的**字节序**） */
 function manifestFiles(products) {
   return products
@@ -813,32 +796,23 @@ export function planPackage(ctx) {
   else if (!textProblems.length) problems.push('缺少 amayui.json（产品文本）');
 
   // ── 平台入口 + `.app` / win 闭包 ──
+  // ★ 入口**只有一条路**：`<installRoot>/<平台确定相对路径>`。⛔ 不看 `out/tests/`、
+  //   ⛔ 不回退构建树里的 `emulator-lift-gui`、⛔ 不接受任意 `--exe`。
   const entries = [];
   for (const platform of platforms) {
-    const exeName = platform === 'win64' ? `${GUI_TARGET}.exe` : GUI_TARGET;
-    const expected = path.join(ctx.buildDir, exeName);
-    const inTests = path.join(ctx.buildDir, 'tests', exeName);
-    let exePath = ctx.exeOverride ?? expected;
-    if (!ctx.exeOverride && !fs.existsSync(expected)) {
-      if (fs.existsSync(inTests)) {
-        problems.push(`${platform}：GUI target 落在 ${relToRepo(inTests)} —— 它必须在 CMake 的 tests 块**之前**定义（${exeName} 不该在 out/tests）`);
-      } else {
-        problems.push(
-          `${platform}：缺 GUI target ${relToRepo(expected)}（当前构建树里没有 ${exeName}）—— ` +
-            `先构建 GUI target，或显式 --exe <GUI 入口>；⛔ 不静默回退 ${CLI_TARGET}`,
-        );
-      }
-    } else if (ctx.exeOverride && !fs.existsSync(exePath)) {
-      problems.push(`${platform}：--exe 指向的文件不在：${exePath}`);
-    }
-    if (exePath && fs.existsSync(exePath)) {
-      if (path.basename(exePath) === `${CLI_TARGET}${platform === 'win64' ? '.exe' : ''}` || path.basename(exePath) === CLI_TARGET) {
-        warnings.push(`★ --exe 指向 CLI target（${path.basename(exePath)}）：这只是 GUI 落地前的烟测，⛔ 不可分发`);
-      }
+    const entryRel = installEntryRel(platform);
+    const exePath = installEntryPath(ctx.installRoot, platform);
+    const hasEntry = fs.existsSync(exePath);
+    if (!hasEntry) {
+      problems.push(
+        `${platform}：缺发行入口 ${relToRepo(exePath)}（install tree 里没有 ${entryRel}）—— ` +
+          '先跑 `cmake --build <build> --target emulator-lift-gui-stage`（它执行 `cmake --install --component gui`）；' +
+          '⛔ 不在构建树里找 GUI 二进制、⛔ 没有 --exe 逃生口',
+      );
     }
 
     let probe = null;
-    if (exePath && fs.existsSync(exePath)) {
+    if (hasEntry) {
       try {
         probe = ctx.probe(exePath);
       } catch (err) {
@@ -849,10 +823,19 @@ export function planPackage(ctx) {
         if (platform === 'macos-arm64') {
           if (probe.format !== 'macho') problems.push(`${platform}：入口不是 Mach-O（探针报 ${probe.format}）`);
           if (probe.arch && probe.arch !== 'arm64') problems.push(`${platform} 包要求 arm64，实际 ${probe.arch}`);
+          // 核心 dylib 是 `.app` 内依赖（`@rpath/libemulator-lift-aot-core.dylib`），
+          // 必须与 `AGE-CN` 同在 `Contents/MacOS/`，并随 `.app` 进 zip。
+          const coreDylib = path.join(ctx.installRoot, ...MAC_CORE_DYLIB_REL.split('/'));
+          if (!fs.existsSync(coreDylib)) {
+            problems.push(`${platform}：install tree 缺 ${MAC_CORE_DYLIB_REL}（核心 dylib 必须与入口同目录、随 .app 进包）`);
+          }
           for (const dep of probe.deps ?? []) {
-            if (!dep.startsWith('/usr/lib/') && !dep.startsWith('/System/Library/')) {
-              problems.push(`${platform}：非系统依赖 ${dep} —— 本链不随包 dylib，先修构建或补闭包`);
-            }
+            if (dep.startsWith('/usr/lib/') || dep.startsWith('/System/Library/')) continue;
+            if (dep === `@rpath/${CORE_DYLIB_NAME}`) continue; // 合法 app 内依赖；存在性已在上一条确认
+            problems.push(
+              `${platform}：非系统依赖 ${dep} —— 只允许 @rpath/${CORE_DYLIB_NAME}（必须随 .app 进包）；` +
+                '其它非系统 dylib 不在本链的闭包里，先修构建',
+            );
           }
         } else if (platform === 'win64') {
           if (probe.format !== 'pe') problems.push(`${platform}：入口不是 PE（探针报 ${probe.format}）`);
@@ -864,6 +847,8 @@ export function planPackage(ctx) {
     const distName = `${PRODUCT}-${versionStem}-${platform}`;
     const base = {
       platform,
+      entryRel,
+      installRoot: ctx.installRoot,
       distName,
       zipName: `${distName}.zip`,
       versionDir: path.join(ctx.outDir, effectiveVersion ?? 'v0.0'),
@@ -873,29 +858,25 @@ export function planPackage(ctx) {
     const manifest = buildManifest({ version: effectiveVersion ?? 'v0.0', platform, products });
 
     if (platform === 'macos-arm64') {
-      let icon = null;
-      if (!fs.existsSync(ctx.iconPath)) {
-        problems.push(`图标源不在：${relToRepo(ctx.iconPath)}`);
-      } else {
-        const ico = fs.readFileSync(ctx.iconPath);
-        if (!has(ico, [0x00, 0x00, 0x01, 0x00])) problems.push(`图标不是 .ico（magic 不符）：${relToRepo(ctx.iconPath)}`);
-        const built = buildIcns(ico);
-        problems.push(...built.problems.map((p) => `图标：${p}`));
-        if (built.buf) icon = built;
+      // ★ 整棵复制 CMake install tree 的 `.app`：它已含 Info.plist / Resources/AppIcon.icns /
+      //   Contents/MacOS/libemulator-lift-aot-core.dylib，并且已由 CMake install 做过 ad-hoc 签名。
+      //   package ⛔ 不重写 bundle 内任何文件、⛔ 不调 codesign —— 只核对存在性后原样进 zip。
+      const appSource = path.join(ctx.installRoot, APP_NAME);
+      const infoPlist = path.join(appSource, 'Contents', 'Info.plist');
+      if (hasEntry && !fs.existsSync(infoPlist)) {
+        problems.push(`${platform}：install tree 的 ${APP_NAME} 缺 Contents/Info.plist（完整 .app 由 CMake install 产出）`);
       }
-      // ★ 裁决（2026-12-03）：plist 固定写 12.0；二进制实际 minos **只作 warning**。
+      // ★ Info.plist 由 CMake install 产出（固定 12.0）；这里只核对二进制 minos，> 12.0 只 warn。
       const minOs = probe?.minOs ?? null;
-      if (!minOs) {
-        warnings.push(`${platform}：读不到 Mach-O 的 LC_BUILD_VERSION.minos，无法核对最低系统版本（plist 仍固定 ${LS_MINIMUM_SYSTEM_VERSION}）`);
-      } else if (compareVersions(minOs, LS_MINIMUM_SYSTEM_VERSION) > 0) {
+      if (hasEntry && !minOs) {
+        warnings.push(`${platform}：读不到 Mach-O 的 LC_BUILD_VERSION.minos，无法核对最低系统版本（Info.plist 由 CMake install 产出）`);
+      } else if (minOs && compareVersions(minOs, LS_MINIMUM_SYSTEM_VERSION) > 0) {
         warnings.push(
-          `${platform}：二进制 minos ${minOs} > ${LS_MINIMUM_SYSTEM_VERSION}（plist 仍写 ${LS_MINIMUM_SYSTEM_VERSION}）—— ` +
-            '需用 `CMAKE_OSX_DEPLOYMENT_TARGET=12.0` 重建，否则 12.0 机器上会 dyld 拒绝加载',
+          `${platform}：二进制 minos ${minOs} > ${LS_MINIMUM_SYSTEM_VERSION} —— 12.0 机器上会 dyld 拒绝加载；` +
+            '需用 `CMAKE_OSX_DEPLOYMENT_TARGET=12.0` 重建（Info.plist 由 CMake install 产出）',
         );
       }
-      const plist = buildInfoPlist({ version: effectiveVersion ?? 'v0.0' });
-      if (!plist.bundleVersion) problems.push(`${platform}：CFBundleVersion 算不出纯数字（版本 ${effectiveVersion}）`);
-      entries.push({ ...base, manifest, manifestBuf: manifestBufOf(manifest), exePath, probe, icon, plist });
+      entries.push({ ...base, manifest, manifestBuf: manifestBufOf(manifest), exePath, probe, appSource });
     } else {
       const dlls = [];
       if (probe && !Array.isArray(probe.imports)) {
@@ -919,13 +900,13 @@ export function planPackage(ctx) {
     }
   }
 
-  if (!ctx.sign) warnings.push('★ --no-sign：未做 ad-hoc 签名，产物**不可分发**（只给测试）');
   return {
     ok: problems.length === 0,
     problems,
     warnings,
     usage: false,
     platform: ctx.platform,
+    installRoot: ctx.installRoot,
     version: versionInfo
       ? { ...versionInfo, version: effectiveVersion ?? versionInfo.version, stem: versionStem }
       : null,
@@ -1057,16 +1038,52 @@ function readEntryExe(entry, problems) {
   }
 }
 
+/**
+ * 原样复制 CMake install tree 里的完整 `AmayuiCN.app` 树：`Contents/MacOS/AGE-CN` +
+ * 同目录 `libemulator-lift-aot-core.dylib` + `Contents/Info.plist` + `Contents/Resources/AppIcon.icns`
+ * + `Contents/_CodeSignature`（CMake install 已签好）。
+ * 模式来自固定表（主可执行 0755、其余 0644），⛔ 不用 `fs.stat().mode`。
+ */
+function copyInstalledApp(entry, appDest, problems) {
+  if (!entry.appSource || !fs.existsSync(entry.appSource)) {
+    problems.push(
+      `${entry.platform}：install tree 里没有 ${APP_NAME}（${entry.appSource ? relToRepo(entry.appSource) : '路径未给出'}）`,
+    );
+    return false;
+  }
+  try {
+    for (const rel of listTree(entry.appSource)) {
+      const buf = fs.readFileSync(path.join(entry.appSource, ...rel.split('/')));
+      const mode = rel === `Contents/MacOS/${MAC_EXEC_NAME}` ? MAC_EXEC_MODE : FILE_MODE;
+      writeFileAt(appDest, rel, buf, mode);
+    }
+  } catch (err) {
+    problems.push(`${entry.platform}：复制 install tree 的 ${APP_NAME} 失败：${err.code ?? err.message}`);
+    return false;
+  }
+  return true;
+}
+
 function writeEntry(ctx, plan, entry, stage) {
   const problems = [];
   const distRoot = path.join(stage, entry.platform, entry.distName);
   fs.mkdirSync(distRoot, { recursive: true });
 
   if (entry.platform === 'macos-arm64') {
-    const exeBuf = readEntryExe(entry, problems);
-    if (exeBuf) writeFileAt(distRoot, `${APP_NAME}/Contents/MacOS/${MAC_EXEC_NAME}`, exeBuf, MAC_EXEC_MODE);
-    if (entry.icon) writeFileAt(distRoot, `${APP_NAME}/Contents/Resources/AppIcon.icns`, entry.icon.buf, FILE_MODE);
-    writeFileAt(distRoot, `${APP_NAME}/Contents/Info.plist`, entry.plist.buf, FILE_MODE);
+    // 先确认 plan 之后入口没消失（P2-2），再**整棵复制** install tree 的 .app。
+    // bundle 内的一切（Info.plist / AppIcon.icns / core dylib / _CodeSignature）都来自 install tree，
+    // ⛔ 这里不再写任何 bundle 内文件（写了就会破坏 CMake install 的封条）。
+    if (readEntryExe(entry, problems)) {
+      const appDest = path.join(distRoot, APP_NAME);
+      if (copyInstalledApp(entry, appDest, problems)) {
+        // plan 保证过这两件在场；写之前消失 ⇒ 硬红（与主可执行同一条口径）
+        for (const rel of ['Contents/Info.plist', `Contents/MacOS/${CORE_DYLIB_NAME}`]) {
+          if (!fs.existsSync(path.join(appDest, ...rel.split('/')))) {
+            problems.push(`${entry.platform}：install tree 的 ${APP_NAME} 在 plan 之后缺 ${rel}`);
+          }
+        }
+      }
+    }
   } else {
     const exeBuf = readEntryExe(entry, problems);
     if (exeBuf) writeFileAt(distRoot, WIN_EXEC_NAME, exeBuf, FILE_MODE);
@@ -1076,24 +1093,9 @@ function writeEntry(ctx, plan, entry, stage) {
   writeProductsAndTexts(plan, entry, distRoot);
   problems.push(...verifyManifest(plan, entry, distRoot));
 
-  // ★ 顺序：bundle 内容全部写完 → 签名 → 自检 → 再打 zip；签名后**不再改 bundle**。
-  if (entry.platform === 'macos-arm64' && ctx.sign) {
-    if (!ctx.external) {
-      problems.push('签名被跳过：external:false 只给纯测试（真实打包必须 codesign）');
-    } else {
-      const app = path.join(distRoot, APP_NAME);
-      const plist = path.join(app, 'Contents', 'Info.plist');
-      const lint = runCapture(distRoot, 'plutil', ['-lint', plist]);
-      if (lint.error || lint.code !== 0) problems.push(`plutil -lint 失败：${lint.error ?? lint.out.trim()}`);
-      const sign = runCapture(distRoot, 'codesign', ['--force', '--sign', '-', '--timestamp=none', app]);
-      if (sign.error || sign.code !== 0) problems.push(`codesign 失败：${sign.error ?? `退出 ${sign.code}`}`);
-      const verify = runCapture(distRoot, 'codesign', ['--verify', '--deep', '--strict', '--verbose=2', app]);
-      if (verify.error || verify.code !== 0) problems.push(`codesign --verify 失败：${verify.error ?? `退出 ${verify.code}`}`);
-    }
-  }
   if (problems.length) return { problems, distRoot };
 
-  // zip
+  // zip（bundle 内容已由 CMake install 签好，package 不再改动它）
   const rels = listTree(distRoot);
   const unix = entry.platform === 'macos-arm64';
   const zipEntries = rels.map((rel) => {
@@ -1127,18 +1129,19 @@ function writeEntry(ctx, plan, entry, stage) {
     }
   }
 
-  // mac：解压后再验一次（可选但值得；`ditto` 是允许的外部命令）
-  if (unix && ctx.external && ctx.sign && problems.length === 0) {
+  // mac：解压后再验一次（只读；`ditto` 是允许的外部命令）。签名校验归 CMake install，这里不调 codesign。
+  if (unix && ctx.external && problems.length === 0) {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'amayui-pkg-'));
     try {
       const dx = runCapture(tmp, 'ditto', ['-x', '-k', zipPath, tmp]);
       if (dx.error || dx.code !== 0) problems.push(`ditto 解压复验失败：${dx.error ?? `退出 ${dx.code}`}`);
       else {
         const app = path.join(tmp, entry.distName, APP_NAME);
-        const v = runCapture(tmp, 'codesign', ['--verify', '--deep', '--strict', '--verbose=2', app]);
-        if (v.error || v.code !== 0) problems.push(`解压后 codesign --verify 失败：${v.error ?? `退出 ${v.code}`}`);
         const exe = path.join(app, 'Contents', 'MacOS', MAC_EXEC_NAME);
         if ((fs.statSync(exe).mode & 0o777) !== MAC_EXEC_MODE) problems.push(`解压后 ${MAC_EXEC_NAME} 不是 0755`);
+        const core = path.join(app, 'Contents', 'MacOS', CORE_DYLIB_NAME);
+        if (!fs.existsSync(core)) problems.push(`解压后缺 ${CORE_DYLIB_NAME}（核心 dylib 必须随 .app 进 zip）`);
+        if (!fs.existsSync(path.join(app, 'Contents', 'Info.plist'))) problems.push('解压后缺 Contents/Info.plist（完整 .app 来自 CMake install）');
       }
     } catch (err) {
       problems.push(`解压复验出错：${err.message}`);
@@ -1284,6 +1287,7 @@ export function summarizePlan(plan) {
     ok: plan.ok,
     platform: plan.platform,
     version: plan.version ? { version: plan.version.version, mark: plan.version.mark, dev: plan.version.dev, stem: plan.version.stem } : null,
+    installRoot: plan.installRoot,
     outDir: plan.outDir,
     versionDir: plan.versionDir,
     products: (plan.products ?? []).map((p) => ({ rel: p.rel, sha256: p.sha256, size: p.buf.length, source: p.source })),
@@ -1291,12 +1295,14 @@ export function summarizePlan(plan) {
     texts: (plan.texts ?? []).map((t) => ({ dest: t.dest, source: t.source, sha256: t.sha256, size: t.buf.length })),
     entries: (plan.entries ?? []).map((e) => ({
       platform: e.platform,
+      entryRel: e.entryRel,
+      installRoot: e.installRoot,
       distName: e.distName,
       zip: e.zipPath,
       platformDir: e.platformDir,
       manifest: e.manifest,
       app: e.platform === 'macos-arm64'
-        ? { minOs: e.probe?.minOs ?? null, iconTypes: e.icon?.types ?? [], bundleVersion: e.plist?.bundleVersion ?? null }
+        ? { source: e.appSource, minOs: e.probe?.minOs ?? null }
         : { dlls: e.dlls.map((d) => d.name) },
     })),
     problems: plan.problems,
@@ -1311,11 +1317,11 @@ export const DOMAIN = {
   title: '发行打包（mac 非沙盒 .app / win zip → dist/release）',
   tool: 'tools/package.mjs',
   data: [
-    'apps/emulator-lift/out/<GUI target>（只读：发行入口）· out/aot/lift_pin.h（只读：AGE.EXE 的 sha 锚）· out/<DLL>（只读：win 导入闭包）',
+    'apps/emulator-lift/out/gui-stage/（只读：CMake install tree 的完整、已 ad-hoc 签名 `.app` —— mac AmayuiCN.app/{Contents/MacOS/{AGE-CN,libemulator-lift-aot-core.dylib},Contents/Info.plist,Contents/Resources/AppIcon.icns}；win AGE-CN.exe）',
+    'apps/emulator-lift/out/aot/lift_pin.h（只读：AGE.EXE 的 sha 锚）· out/<DLL>（只读：win 导入闭包）· out/assets/win/emulator.rc（只读：win RC 交叉核对）',
     'data/translations/patch.json + 基线（只读：BIN；逐支复核 resultSha）· corpus/assets/ui-agf/*.AGF（只读：AGF）',
     'corpus/assets/fonts/Amayui-CN_cnjp*.ttf · corpus/assets/age/AGE.EXE__dumped.sectfix.EXE（只读）',
     'release/CHANGELOG.md · release/amayui.json · release/安装说明-模拟器.md（只读：随包文本 / 版本真源）· release/plugins.json（发行插件 allowlist）',
-    'apps/emulator-lift/assets/win/amayui.ico（只读：图标；15 个条目全是 DIB，最大 256）',
     'dist/release/<ver>/<platform>/ 与 <ver>/<name>.zip（生成物；不入库）',
   ],
   access: 'rw（唯一写入口是 build --write；缺省 dry-run；先算完所有问题再写暂存，失败一个文件都不落）',
@@ -1328,34 +1334,47 @@ export const OPERATIONS = [
 ];
 
 export const INVARIANTS = [
-  { id: 1, text: '发行入口 = GUI target；缺 ⇒ 红；`--exe` 是显式逃生口，默认**绝不**回退 CLI target', enforcedBy: ['planPackage()'] },
+  {
+    id: 1,
+    text:
+      '发行入口 = CMake install tree（`--install-root`，缺省 `<build-dir>/gui-stage`）里的**确定相对路径**；缺 ⇒ 红；' +
+      '⛔ 不在构建树里找 GUI 二进制、⛔ 没有 `--exe` 逃生口',
+    enforcedBy: ['installEntryRel() / installEntryPath()', 'planPackage()'],
+  },
   { id: 2, text: '输入只读（out/ · corpus/ · data/translations/patch.json · release/）；不构建', enforcedBy: ['planPackage() / writePackage()'] },
   { id: 3, text: '缺件 / 坏件 ⇒ 退出码 1 且**一个文件都不落**（先算完所有问题，再写暂存；失败整棵撤掉）', enforcedBy: ['writePackage() 的暂存 + 回滚', 'tools/test/package.test.mjs'] },
-  { id: 4, text: '版本单一真源 = release/CHANGELOG.md 第一节 ⇒ 版本目录 / zip 名 / CFBundleShortVersionString', enforcedBy: ['changelogVersion()'] },
+  { id: 4, text: '版本单一真源 = release/CHANGELOG.md 第一节 ⇒ 版本目录 / zip 名 / manifest.version（.app 的 Info.plist 版本由 CMake install 产出，package 不改写）', enforcedBy: ['changelogVersion()'] },
   { id: 5, text: '包内字节真源 = BIN（patch.json + 基线，resultSha 复核）· AGF 入库件 · 字体 / AGE corpus · 文本 release/；**无第二份清单**', enforcedBy: ['collectChanged() · distributionFonts()'] },
   { id: 6, text: 'resources/manifest.json 的 rel/sha256/size 与包内文件逐条一致；source 指回仓库相对真源；无时间戳 / 主机名', enforcedBy: ['verifyManifest()', 'tools/test/package.test.mjs'] },
   { id: 7, text: 'mac 主可执行在 zip 内 mode = 0755，其余 0644；模式来自固定表，不来自 umask', enforcedBy: ['MAC_EXEC_MODE', 'buildZip({unix:true})', 'readZipEntries()'] },
-  { id: 8, text: 'ad-hoc 签名在 bundle 内容写完**之后**；codesign --verify --deep --strict 必过；签后不再改 bundle', enforcedBy: ['writeEntry() 的顺序'] },
+  {
+    id: 8,
+    text:
+      'mac ad-hoc 签名由 **CMake install** 负责（先签 `Contents/MacOS/libemulator-lift-aot-core.dylib`，再签 `AmayuiCN.app`）；' +
+      'package ⛔ 不调 codesign、⛔ 不重签、⛔ 不重写 bundle 内任何文件（Info.plist / AppIcon.icns / core dylib 全来自 install tree），' +
+      '只整棵复制 `.app` 并打 zip',
+    enforcedBy: ['CMake emulator-lift-gui-stage', 'writeEntry() 的整棵复制路径'],
+  },
   { id: 9, text: '确定性：同输入 ⇒ 同 zip 字节（固定时间戳 / 条目序 / 模式表；无 generatedAt）', enforcedBy: ['tools/lib/zip.mjs', 'tools/test/package.test.mjs'] },
   { id: 10, text: '默认落点 dist/release/；⛔ 不碰 dist/install / dist/patch / out/ / 真源', enforcedBy: ['DEFAULT_PACKAGE_OUT_DIR'] },
   { id: 11, text: '平台不混用：mac 只收 Mach-O arm64，win 只收 PE32+ x64；`all` 原子；缺 win 产物不产半包', enforcedBy: ['planPackage() 的探针 / 平台循环'] },
   { id: 12, text: 'v1 不 bundle AGERC.DLL / 游戏本体；VC 运行库不随包（只 warn）', enforcedBy: ['planPackage() 显式丢弃 AGERC', 'resolveWinDlls()'] },
-  { id: 13, text: 'LSMinimumSystemVersion 固定 12.0；二进制实际 minos > 12.0 只 warn（提示用 CMAKE_OSX_DEPLOYMENT_TARGET=12.0 重建）', enforcedBy: ['LS_MINIMUM_SYSTEM_VERSION', 'probeMachO()', 'planPackage()'] },
-  { id: 14, text: '.icns 从 .ico 的 DIB 生成：只写有真源的 256/128/64/32，⛔ 不放大到 512/1024', enforcedBy: ['buildIcns()'] },
-  { id: 15, text: '随包插件只认 release/plugins.json 的 allowlist；入口 + settings.ts + lib/** 作为 products 进 manifest，index.json 的 sha256 = 入口字节', enforcedBy: ['readPluginAllowlist() · collectPluginProducts()', 'tools/test/package.test.mjs'] },
+  { id: 13, text: '随包插件只认 release/plugins.json 的 allowlist；入口 + settings.ts + lib/** 作为 products 进 manifest，index.json 的 sha256 = 入口字节', enforcedBy: ['readPluginAllowlist() · collectPluginProducts()', 'tools/test/package.test.mjs'] },
 ];
 
 export function describe() {
   return {
     file: '（无自有 JSON：只读 release/amayui.json / release/plugins.json 等产品文本；生成 resources/manifest.json 与 resources/plugins/index.json）',
     purpose:
-      '把 GUI 发行入口 + 同一批翻译件铺成 mac 非沙盒 .app / win zip，落 dist/release/<ver>/<platform>/ 与同名 zip；' +
-      '包内资源由 patch.json + 基线、corpus 入库件、release/ 文本派生，⛔ 不读 dist/install、不构建。',
+      '把 CMake install tree 的 GUI 发行入口 + 同一批翻译件铺成 mac 非沙盒 .app / win zip，' +
+      '落 dist/release/<ver>/<platform>/ 与同名 zip；包内资源由 patch.json + 基线、corpus 入库件、' +
+      'release/ 文本派生，⛔ 不读 dist/install、不构建。',
     operations: OPERATIONS,
     inputs: [
-      'out/<GUI target>（mac: emulator-lift-gui；win: emulator-lift-gui.exe）· out/aot/lift_pin.h · out/<DLL>',
+      'out/gui-stage/（CMake install tree）：mac AmayuiCN.app/（含 Contents/MacOS/{AGE-CN,libemulator-lift-aot-core.dylib}、Info.plist、Resources/AppIcon.icns，已 ad-hoc 签名）；win AGE-CN.exe',
+      'out/aot/lift_pin.h · out/<DLL>（win 导入闭包）· out/assets/win/emulator.rc（win RC 交叉核对）',
       'data/translations/patch.json + 基线 · corpus/assets/ui-agf/*.AGF · corpus/assets/fonts/Amayui-CN_cnjp*.ttf · corpus/assets/age/AGE.EXE__dumped.sectfix.EXE',
-      'release/CHANGELOG.md · release/amayui.json · release/安装说明-模拟器.md · release/plugins.json · apps/emulator-lift/scripts/plugins/{<entry>,settings.ts,lib/**} · apps/emulator-lift/assets/win/amayui.ico',
+      'release/CHANGELOG.md · release/amayui.json · release/安装说明-模拟器.md · release/plugins.json · apps/emulator-lift/scripts/plugins/{<entry>,settings.ts,lib/**}',
     ],
     outputs: [
       'dist/release/<ver>/<platform>/<AmayuiCN-<stem>-<platform>>/（分发根）',
@@ -1365,8 +1384,10 @@ export function describe() {
     ],
     layout: {
       macos: [
+        'AmayuiCN.app/（整棵复制自 CMake install tree）',
         'AmayuiCN.app/Contents/Info.plist',
-        'AmayuiCN.app/Contents/MacOS/AGE-CN（0755）',
+        'AmayuiCN.app/Contents/MacOS/AGE-CN（0755；install tree 原件）',
+        'AmayuiCN.app/Contents/MacOS/libemulator-lift-aot-core.dylib（随 .app 进 zip；签名由 CMake install 负责）',
         'AmayuiCN.app/Contents/Resources/AppIcon.icns',
         'amayui.json · fonts/ · resources/{age/AGE.EXE,*.BIN,*.AGF,manifest.json,plugins/**} · 安装说明.md · CHANGELOG.md',
       ],
@@ -1400,7 +1421,7 @@ export function describe() {
         '全部插件文件作为 products 进 resources/manifest.json（自动过 verifyManifest）',
       ],
     },
-    externalCommands: ['codesign', 'plutil', 'ditto', 'otool'],
+    externalCommands: ['ditto', 'otool'],
     invariants: INVARIANTS,
     writePath: '唯一写入口 = `build --write`（先写 <out>/<ver>/.stage-*，回读复验后 rename；失败整棵撤掉）。',
     howTo: [

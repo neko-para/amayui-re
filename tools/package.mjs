@@ -44,14 +44,11 @@ const HELP = `tools/package.mjs —— 发行打包：mac 非沙盒 .app / win z
   --platform macos-arm64|win64|all   缺省 = 宿主；all 是**原子**的（缺一件 ⇒ 两平台都不落）
 
 公共选项
-  --build-dir <目录>   构建树（缺省 apps/emulator-lift/out；只读）
+  --build-dir <目录>   构建树（缺省 apps/emulator-lift/out；只读：lift_pin.h / win RC / vcpkg DLL 闭包）
+  --install-root <目录>  CMake install tree（缺省 <build-dir>/gui-stage；只读：**唯一**发行入口）
   --app-dir <目录>     插件 allowlist 的 entry 源根（缺省 apps/emulator-lift；只读）
-  --exe <路径>         显式发行入口（覆盖 GUI target 发现；指向 CLI target 时打响亮 warn）
-                       ⛔ 默认**绝不**回退 CLI target
   --out <目录>         产物根（缺省 ${path.relative(REPO_ROOT, DEFAULT_PACKAGE_OUT_DIR).split(path.sep).join('/')}；只换根，版本/平台子目录规则不变）
   --version <vX.Y>     覆盖 CHANGELOG 版本（诊断 / 夹具；与 CHANGELOG 不一致时 warn）
-  --icon <file.ico>    图标源（缺省 apps/emulator-lift/assets/win/amayui.ico）
-  --sign / --no-sign   mac 缺省签名；--no-sign 只给测试（打印「不可分发」）；win 上 --sign 报错
   --write              真的落盘（缺省 dry-run）
   --json               机器可读（计划 / 结果，含 problems / warnings）
 
@@ -59,8 +56,11 @@ const HELP = `tools/package.mjs —— 发行打包：mac 非沙盒 .app / win z
   --base <目录> --patch <文件> --subs <文件> --manifest <文件>
   --agf-dir <目录> --fonts <目录> --age <文件> --agerc <文件> --release-dir <目录>
 
+★ 发行入口只从 --install-root 的确定路径读（mac AmayuiCN.app/Contents/MacOS/AGE-CN；win AGE-CN.exe）；
+  ⛔ 不在构建树里找 GUI 二进制、⛔ 没有 --exe 逃生口。
+★ mac 的 ad-hoc 签名由 CMake install 负责；package 不调 codesign、不重签，只复制 .app 并打 zip。
 ★ 缺件 / 坏件 ⇒ 退出码 1 且**一个文件都不落**；先算完所有问题再写暂存，失败整棵撤掉。
-★ 外部命令只有 codesign / plutil / ditto / otool；失败会报出来。
+★ 外部命令只有 ditto / otool（只读）；失败会报出来。
 `;
 
 function parseArgs(argv) {
@@ -70,11 +70,10 @@ function parseArgs(argv) {
     json: false,
     platform: null,
     buildDir: null,
+    installRoot: null,
     appDir: null,
-    exe: null,
     out: null,
     version: null,
-    icon: null,
     base: null,
     patch: null,
     subs: null,
@@ -84,17 +83,14 @@ function parseArgs(argv) {
     age: null,
     agerc: null,
     releaseDir: null,
-    sign: true,
-    signExplicit: false,
   };
   const takesValue = new Map([
     ['platform', 'platform'],
     ['build-dir', 'buildDir'],
+    ['install-root', 'installRoot'],
     ['app-dir', 'appDir'],
-    ['exe', 'exe'],
     ['out', 'out'],
     ['version', 'version'],
-    ['icon', 'icon'],
     ['base', 'base'],
     ['patch', 'patch'],
     ['subs', 'subs'],
@@ -113,13 +109,7 @@ function parseArgs(argv) {
       out.action = next;
     } else if (a === '--write') out.write = true;
     else if (a === '--json') out.json = true;
-    else if (a === '--sign') {
-      out.sign = true;
-      out.signExplicit = true;
-    } else if (a === '--no-sign') {
-      out.sign = false;
-      out.signExplicit = true;
-    } else if (a.startsWith('--')) {
+    else if (a.startsWith('--')) {
       const k = a.slice(2);
       if (!takesValue.has(k)) throw new Error(`不认识的选项：${a}`);
       const v = argv[++i];
@@ -142,6 +132,7 @@ function formatPlan(plan) {
   if (plan.version) L.push(`版本       ${plan.version.version}（${plan.version.mark}） ⇒ ${plan.versionStem}`);
   else L.push('版本       （算不出来）');
   L.push(`平台       ${plan.platform}`);
+  L.push(`install    ${relToRepo(plan.installRoot)}（唯一发行入口）`);
   L.push(`落点       ${relToRepo(plan.outDir)}/<版本>/<平台>/ + <版本>/<name>.zip`);
   // ★ BIN/AGF 摊平在 `resources/` 根（P0-2），按扩展名数；⛔ 不再按 `resources/BIN|AGF/` 前缀。
   const bins = plan.products.filter((p) => /^resources\/[^/]+\.BIN$/i.test(p.rel)).length;
@@ -157,10 +148,10 @@ function formatPlan(plan) {
     L.push(`  分发根   <版本>/${e.platform}/${e.distName}/`);
     L.push(`  zip      <版本>/${e.zipName}`);
     if (e.platform === 'macos-arm64') {
-      L.push(`  .app     ${e.plist.bundleVersion ? `CFBundleVersion=${e.plist.bundleVersion}` : '（Info.plist 未生成）'} · 图标 ${e.icon?.types.join('/') ?? '（缺）'}`);
-      L.push(`  入口     ${e.exePath ? relToRepo(e.exePath) : '（缺）'} · 探针 ${e.probe?.arch ?? '?'} · minos ${e.probe?.minOs ?? '?'}（plist 固定 12.0）`);
+      L.push(`  .app     整棵复制 ${relToRepo(e.appSource)}（含 Info.plist / AppIcon.icns / core dylib；签名由 CMake install 负责）`);
+      L.push(`  入口     ${e.entryRel}（install root 下） · 探针 ${e.probe?.arch ?? '?'} · minos ${e.probe?.minOs ?? '?'}（Info.plist 由 CMake install 产出）`);
     } else {
-      L.push(`  入口     ${e.exePath ? relToRepo(e.exePath) : '（缺）'} · 探针 ${e.probe?.arch ?? '?'}`);
+      L.push(`  入口     ${e.entryRel}（install root 下） · 探针 ${e.probe?.arch ?? '?'}`);
       L.push(`  DLL      ${e.dlls.length ? e.dlls.map((d) => d.name).join(' ') : '（闭包未算出 / 缺 Windows 产物）'}`);
     }
     L.push(`  manifest ${e.manifest.files.length} 条（rel 字节序）`);
@@ -196,10 +187,9 @@ function contextOf(args, inject) {
   return loadContext({
     platform: args.platform ?? undefined,
     buildDir: args.buildDir ?? undefined,
+    installRoot: args.installRoot ?? undefined,
     appDir: args.appDir ?? undefined,
-    exe: args.exe ?? undefined,
     out: args.out ?? undefined,
-    icon: args.icon ?? undefined,
     patch: args.patch ?? undefined,
     subs: args.subs ?? undefined,
     base: args.base ?? undefined,
@@ -210,8 +200,6 @@ function contextOf(args, inject) {
     agerc: args.agerc ?? undefined,
     releaseDir: args.releaseDir ?? undefined,
     version: args.version ?? undefined,
-    sign: args.sign,
-    signExplicit: args.signExplicit,
     external: inject.external,
     probe: inject.probe,
   });
@@ -239,10 +227,6 @@ export function main(argv = process.argv.slice(2), inject = {}) {
   const ctx = contextOf(args, inject);
   if (ctx.usageError) {
     process.stderr.write(`用法错误：${ctx.usageError}\n`);
-    return 2;
-  }
-  if (args.signExplicit && args.sign && ['win64', 'all'].includes(ctx.platform)) {
-    process.stderr.write('用法错误：win64 包不支持 --sign（win 没有 ad-hoc 签名这一档；mac 缺省才签）\n');
     return 2;
   }
 

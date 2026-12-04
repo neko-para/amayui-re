@@ -44,7 +44,7 @@
 
 ```
 AmayuiCN-v<X.Y>-win64/
-  AGE-CN.exe                     ← **GUI target**（§4；打包时改名，⛔ 不在源码里）；CLI target 不进包
+  AGE-CN.exe                     ← 从 CMake install tree `out/gui-stage/AGE-CN.exe` 读（构建期 `OUTPUT_NAME AGE-CN`）；CLI target 不进包
   SDL3.dll Zydis.dll freetype.dll libpng16.dll z.dll bz2.dll brotlicommon.dll brotlidec.dll
   amayui.json                    ← 便携配置（§4），带注释字段 = 空模板
   fonts/Amayui-CN_cnjp.ttf  fonts/Amayui-CN_cnjp-Bold.ttf
@@ -87,14 +87,19 @@ AmayuiCN-v<X.Y>-win64/
 
 ## 3. mac `.app` 草案
 
-★ **分发形态也是 zip，玩家看到的仍然是一个目录**（用户 2026-12-02 口径）：`.app` 只装**最小静态件**，
-资源（`fonts/` `resources/` `amayui.json`）放在 **`.app` 旁边的分发根**，与 win 完全同构。
+★ **分发形态也是 zip，玩家看到的仍然是一个目录**（用户 2026-12-02 口径）：`.app` 只装**入口与它自己的
+运行件**（`AGE-CN` + core dylib + `Info.plist` / 图标 / 签名），资源（`fonts/` `resources/` `amayui.json`）
+放在 **`.app` 旁边的分发根**，与 win 完全同构。mac 由 CMake 的 `MACOSX_BUNDLE` 构建
+`AGE-CN.app`（CMake 放 `Contents/MacOS/AGE-CN`、`Info.plist`、`Resources/AppIcon.icns`）；
+install 阶段把 bundle 目录改名为 `AmayuiCN.app`、装 core dylib 并 ad-hoc 签名。
+package 只读取 CMake install tree、整棵复制已签名的 `.app` 再打 zip，不重写 bundle 内任何文件。
 
 ```
 AmayuiCN-v<X.Y>-macos-arm64/            ← 分发根（zip 解开后就是这个目录）
-  AmayuiCN.app/Contents/                ← 只装最小静态件
+  AmayuiCN.app/Contents/                ← 整棵复制自 CMake install tree
     Info.plist
-    MacOS/AGE-CN                        ← **GUI target**（**按宿主架构原生编译**：Apple Silicon = arm64；当前静态依赖，无 dylib）
+    MacOS/AGE-CN                        ← **GUI target**（按宿主架构原生编译：Apple Silicon = arm64）
+    MacOS/libemulator-lift-aot-core.dylib ← 入口的 `@rpath` 依赖，随 `.app` 进包
     Resources/AppIcon.icns              ← 唯一放在 Resources 的东西（图标）
   amayui.json                           ← 与 win 同名同格式（可写；**不在 bundle 内** ⇒ 不碰封条）
   fonts/…  resources/…                  ← 与 win 逐项同构
@@ -109,10 +114,17 @@ AmayuiCN-v<X.Y>-macos-arm64/            ← 分发根（zip 解开后就是这�
 * **架构**：`macos-arm64` preset = `VCPKG_TARGET_TRIPLET=arm64-osx`（`CMakePresets.json`），并用**同名 overlay triplet** `apps/emulator-lift/triplets/arm64-osx.cmake` 设 `VCPKG_OSX_DEPLOYMENT_TARGET=12.0`（stock triplet 不设 ⇒ 依赖会是宿主默认 minos）。IR 与宿主架构无关、上一轮已在 arm64 原生跑过（shape `split8-O2-lto-abi`）⇒ **不做 Rosetta**，`Info.plist` 不写 `LSArchitecturePriority`。
   **universal 结论：不做**。代价 = 两个 triplet（`arm64-osx` + 无现成 preset 的 `x64-osx`）× 两棵树构建 × 每个二进制与**每个 dylib** 都要 `lipo` 后才能签一次；而收益只覆盖 Intel Mac。要支持就**另发一个 x64 `.app`**（同一条流水线，只换 triplet），代价线性且可控。
 * **Info.plist 必需键**：`CFBundleIdentifier`（`dev.amayui.cn.emulator`）· `CFBundleName`=`AmayuiCN` · `CFBundleExecutable`=`AGE-CN` · `CFBundlePackageType`=`APPL` · **`CFBundleIconFile`=`AppIcon`**（不带扩展）· `CFBundleShortVersionString`=（CHANGELOG 版本节）· `CFBundleVersion`=（纯数字构建号）· **`LSMinimumSystemVersion`=`12.0`**（arm64 本身要 11+，12 是保守下限）· **`NSHighResolutionCapable`=true** · **`NSSupportsAutomaticGraphicsSwitching`=true**。
-* **非沙盒**：无 entitlements、无 `com.apple.security.app-sandbox`。当前 mac 构建是**静态依赖**（`otool -L` 只有 `/usr/lib` 与 `/System/Library`，没有 dylib）⇒ 包里只有 `Contents/MacOS/AGE-CN`。若将来 `otool -L` 出现非系统依赖，打包器**当场报错**（本链不复制 dylib）；要随包就得先把闭包与 `@executable_path` / `install_name_tool` 那条路补上。
-* **签名 = ad-hoc、不公证**：bundle 内容全部写完 →（若 `Contents/MacOS` 里有嵌套 Mach-O，逐个先签）→ `codesign --force --sign - --timestamp=none AmayuiCN.app` → `codesign --verify --deep --strict` 自检 → 再打 zip。`--deep` 只用在**验证**侧（签名侧已弃用）；`codesign -dv --verbose=2` 只应看到 `Signature=adhoc`。改 bundle 内任何东西都要**重签整包**（ad-hoc 成本≈0）。
+* **非沙盒**：无 entitlements、无 `com.apple.security.app-sandbox`。入口有一条 **app 内** dylib 依赖
+  `@rpath/libemulator-lift-aot-core.dylib`（CMake install 产在 `Contents/MacOS/` 同目录，随 `.app` 进 zip）。
+  package 的探针只允许这一条非 `/usr/lib` / `/System/Library` 依赖；**其它**非系统 dylib 仍当场报错
+  （本链不维护通用 dylib 闭包）。
+* **签名 = CMake install 负责的 ad-hoc、不公证**：`cmake --install`（`emulator-lift-gui-stage` 的
+  `--component gui`）先签 `Contents/MacOS/libemulator-lift-aot-core.dylib`，再签 `AmayuiCN.app`，
+  可用 `codesign --verify --deep --strict` 只读复核。`--deep` 只用在**验证**侧；`codesign -dv --verbose=2`
+  只应看到 `Signature=adhoc`。package **只整棵复制已签好的 `.app` 并打 zip**，⛔ 不调 codesign、⛔ 不重签、
+  ⛔ 不重写 bundle 内任何文件（写了封条就失效）。
 * **Gatekeeper**：未公证 ⇒ 首次启动被拦。安装说明写：① `xattr -dr com.apple.quarantine /Applications/AmayuiCN.app`（从 zip 解出来的必然带隔离标记）；② 若仍被拦：**系统设置 → 隐私与安全性 → "仍要打开"**（macOS 15 起 Apple 移除了 ⌃点按→"打开"的绕过，老系统仍可用）。提示原文是「"AmayuiCN" 无法打开，因为 Apple 无法检查其是否包含恶意软件」——说明里**逐字**给出这句，让玩家认得出。
-* **`.icns` 怎么来**：源图 = 仓库里的 `apps/emulator-lift/assets/win/amayui.ico`（与 RC 同一张）。实测该 `.ico` 的 15 个条目**全是 DIB/BMP、没有 PNG 载荷**，最大只有 256×256 ⇒ 不能"读 PNG 块"。打包链用纯 node 的 `tools/lib/icns.mjs`：解 256 的 DIB（BGRA、自下而上）→ 编码 PNG → 下采样 128/64/32 → 写 `ic08`256 / `ic13`256 / `ic07`128 / `ic12`64 / `ic11`32；**只写有真源的尺寸，不放大到 512/1024**。将来拿到 1024×1024 透明源图再加 `ic09`/`ic10`/`ic14`（同一函数）。
+* **`.icns` 怎么来**：源图 = 仓库里的 `apps/emulator-lift/assets/win/amayui.ico`（与 RC 同一张）。实测该 `.ico` 的 15 个条目**全是 DIB/BMP、没有 PNG 载荷**，最大只有 256×256 ⇒ 不能"读 PNG 块"。生成逻辑在纯 node 的 `tools/lib/icns.mjs`：解 256 的 DIB（BGRA、自下而上）→ 编码 PNG → 下采样 128/64/32 → 写 `ic08`256 / `ic13`256 / `ic07`128 / `ic12`64 / `ic11`32；**只写有真源的尺寸，不放大到 512/1024**。`AppIcon.icns` 由 **CMake install** 产出到 `.app` 里（`tools/make-icns.mjs` 可单独复核），package 只整棵复制、⛔ 不再生成。
 * **资源目录同构**：资源根见上面的 `distRoot()` 规则（win = exe 目录；mac = `.app` 的父目录）。⇒ 两平台的 `fonts/` `resources/` `amayui.json` **逐项同构**，`exeDirOf(argv[0])`（`aot_main.cpp:60-65`）仍是 win 的直接来源；mac 只多一步"从 `Contents/MacOS` 上溯三层"。⛔ 不把数据塞进 `Contents/Resources/`（会让两平台分叉）。
 
 ---
@@ -244,12 +256,12 @@ AmayuiCN-v<X.Y>-macos-arm64/            ← 分发根（zip 解开后就是这�
 
 | | `tools/release.mjs`（现有） | 新的 `tools/package.mjs` |
 |---|---|---|
-| 输入 | `data/translations/patch.json` 的 keys + 基线（`gameInstall`）+ 入库 AGF/AGERC/字体（`tools/release.md:19-29`） | `apps/emulator-lift/out/` 的**二进制与 DLL 闭包** + 同一批翻译件 + 图标/plist |
+| 输入 | `data/translations/patch.json` 的 keys + 基线（`gameInstall`）+ 入库 AGF/AGERC/字体（`tools/release.md:19-29`） | `apps/emulator-lift/out/gui-stage` 的 **CMake install tree**（mac 完整已签 `.app` / win `AGE-CN.exe`）+ `out/` 的 DLL 闭包 / `lift_pin.h` / RC + 同一批翻译件 |
 | 输出 | `dist/install/`（测试树）与 `dist/patch/<ver>.zip`（**补丁包**，`release/README.md:22`） | `dist/release/<ver>/<platform>/AmayuiCN-…` 与 `dist/release/<ver>/AmayuiCN-…-<platform>.zip`（**发行包**） |
-| 不变量 | 与 `patch.json` 键集一致、`resultSha` 逐支复核、CHANGELOG 版本节 ⇒ zip 名（`tools/release.md:98-100`） | 二进制/DLL 闭包完整、无 `*.pdb`/`*.lib`、RC/VERSIONINFO/plist 的版本三处同源、`manifest.json` 的 sha 与文件一致 |
+| 不变量 | 与 `patch.json` 键集一致、`resultSha` 逐支复核、CHANGELOG 版本节 ⇒ zip 名（`tools/release.md:98-100`） | 二进制/DLL 闭包完整、无 `*.pdb`/`*.lib`、mac `.app` 原样复制自 install tree（签名由 CMake install 负责，package 不重签）、`manifest.json` 的 sha 与文件一致 |
 
-**为什么不在 `release.mjs` 里加一个 `--binary` 档**：① 它的模型（`tools/lib/release.mjs`）以"变更集"为中心，硬不变量是**译文完整性**；二进制包关心的是**链接闭包**（`build.ninja:1875` 的 `LINK_LIBRARIES` 派生 DLL 名单）与**产物签名**，两套判据混在一个 `describe` 里会互相污染；② 输出形态不同（补丁包无目录树、`.app` 是有结构的 bundle）；③ `pnpm tools` 的域是"一个域一件事"（`release` = 翻译补丁）。
-**共用**：`tools/lib/zip.mjs`（确定性 zip：固定时间戳/条目序/无 `generatedAt`）、`release/CHANGELOG.md` 的版本解析（`changelogVersion`）、以及"缺件就退出码 1 且一个文件都不落"的写法。⚠ `dist/` 下分目录（`dist/patch/` vs `dist/release/`），互不覆盖；`package.mjs` **只读** `out/`，⛔ 不构建。
+**为什么不在 `release.mjs` 里加一个 `--binary` 档**：① 它的模型（`tools/lib/release.mjs`）以"变更集"为中心，硬不变量是**译文完整性**；二进制包关心的是**链接闭包**（`build.ninja:1875` 的 `LINK_LIBRARIES` 派生 DLL 名单）与**已签 bundle 的原样打包**，两套判据混在一个 `describe` 里会互相污染；② 输出形态不同（补丁包无目录树、`.app` 是有结构的 bundle）；③ `pnpm tools` 的域是"一个域一件事"（`release` = 翻译补丁）。
+**共用**：`tools/lib/zip.mjs`（确定性 zip：固定时间戳/条目序/无 `generatedAt`）、`release/CHANGELOG.md` 的版本解析（`changelogVersion`）、以及"缺件就退出码 1 且一个文件都不落"的写法。⚠ `dist/` 下分目录（`dist/patch/` vs `dist/release/`），互不覆盖；`package.mjs` **只读** `out/`（含 `out/gui-stage`），⛔ 不构建。
 
 ---
 
@@ -266,7 +278,12 @@ AmayuiCN-v<X.Y>-macos-arm64/            ← 分发根（zip 解开后就是这�
 
 ---
 
-## 8. 发行包实机 QA 读数（2026-12-04 / win32）
+## 8. 发行包实机 QA 读数（2026-12-04 / win32）—— **历史快照（过去时）**
+
+> ★ **这一节是过去时的读数快照**：记录 2026-12-04 那一次 win32 QA。当时发行入口是
+> `out/emulator-lift-gui.exe`、mac 签名由 package 自己做；**现行口径已改为 CMake install tree
+> （`out/gui-stage`）+ CMake install 负责 mac ad-hoc 签名**（见 §2/§3）。下面的命令与读数只用于
+> 复核那一次运行，⛔ 不是当前打包口径、⛔ 不是门禁。
 
 > 口径：`E:\Projects\amayui-re` · win32 · `windows-x64`（RelWithDebInfo）· **`LIFT_AOT_CORE_DLL=ON`**（core DLL 形状）。
 > "玩家布局" = 把发行 zip 解包到 `%TEMP%` 下的一个新目录，`--game-dir` 指向**真实安装树**，`--appdata` = 包内

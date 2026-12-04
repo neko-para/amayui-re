@@ -4,11 +4,14 @@
  *
  * 覆盖 analysis §6.3 的 a–i：
  *   a 缺件 ⇒ exit 1 且一个文件都不落 · b 确定性（zip / manifest 同字节）· c manifest sha/size 与文件一致
- *   d mac exec 位 0755 + Unix made-by · e 默认落点 dist/release · f GUI target 缺失不回退
- *   g win64 本机不可产 ⇒ 名点 emulator-lift-gui.exe · h `all` 原子 · i 不碰别人的落点
+ *   d mac exec 位 0755 + Unix made-by · e 默认落点 dist/release
+ *   f install tree 缺入口不回退（构建树 / out/tests 里的 GUI 二进制都不算）
+ *   g win64 缺 install tree 入口 ⇒ 名点 AGE-CN.exe · h `all` 原子 · i 不碰别人的落点
  *
- * ★ 夹具全部合成：假 Mach-O（探针注入，不跑 otool）、真 patch（extractEntry/savePatch 造的 1 支脚本）、
- *   哑 AGF/字体/AGE/AGERC、真 256×256 DIB 图标（用来跑通纯 node 的 icns 链）。
+ * ★ 夹具全部合成：假 Mach-O / PE（mac 探针注入、win 走真 PE 解析；不跑 otool）、
+ *   真 patch（extractEntry/savePatch 造的 1 支脚本）、哑 AGF/字体/AGE/AGERC、真 256×256 DIB 图标。
+ * ★ 发行入口的夹具放在 **installRoot**（mac: AmayuiCN.app/Contents/MacOS/{AGE-CN,core dylib}；
+ *   win: AGE-CN.exe），⛔ 不再往 buildDir 放 emulator-lift-gui / 不再用 --exe。
  * ★ 不断言真实包体积 / 件数；只断言"由真源算出来"的集合与固定模式表。
  */
 import { test } from 'node:test';
@@ -25,6 +28,9 @@ import { REPO_ROOT } from '../lib/paths.mjs';
 import {
   DEFAULT_PACKAGE_OUT_DIR,
   defaultProbe,
+  describe,
+  installEntryPath,
+  installEntryRel,
   loadContext,
   planPackage,
   resolveOutDir,
@@ -152,11 +158,54 @@ function makePe32Plus({ imageBase = 0x140000000, imports = [] } = {}) {
 /** 假探针：不跑 otool；minOs 用父级裁决的 12.0 */
 const fakeProbe = () => ({ format: 'macho', arch: 'arm64', minOs: '12.0', deps: [], imports: [], problems: [] });
 
+/** 完整 install tree `.app` 夹具：Info.plist / AppIcon.icns / _CodeSignature 都由 CMake install 产出 */
+const INSTALL_PLIST = [
+  '<?xml version="1.0" encoding="UTF-8"?>',
+  '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
+  '<plist version="1.0">',
+  '<dict>',
+  '\t<key>CFBundleExecutable</key>',
+  '\t<string>AGE-CN</string>',
+  '\t<key>CFBundleIconFile</key>',
+  '\t<string>AppIcon</string>',
+  '\t<key>LSMinimumSystemVersion</key>',
+  '\t<string>12.0</string>',
+  '\t<key>AmayuiFixtureMarker</key>',
+  '\t<string>install-tree</string>',
+  '</dict>',
+  '</plist>',
+  '',
+].join('\n');
+const INSTALL_ICNS = Buffer.concat([Buffer.from('icns', 'latin1'), Buffer.from('cmake-install-tree-icon\n', 'latin1')]);
+const INSTALL_SIGNATURE = 'cmake-install-signature\n';
+
+/**
+ * 把 CMake install tree 的**完整已签 app** 铺进夹具：入口 + core dylib + Info.plist + 图标 +
+ * `_CodeSignature`。package 必须整棵复制（⛔ 不重写任一文件、⛔ 不重签）。
+ */
+function writeInstallApp(f) {
+  const contents = path.join(f.install, 'AmayuiCN.app', 'Contents');
+  fs.mkdirSync(path.join(contents, 'Resources'), { recursive: true });
+  fs.mkdirSync(path.join(contents, '_CodeSignature'), { recursive: true });
+  fs.writeFileSync(f.macExe, MACHO64);
+  fs.writeFileSync(f.coreDylib, MACHO64);
+  fs.writeFileSync(path.join(contents, 'Info.plist'), INSTALL_PLIST);
+  fs.writeFileSync(path.join(contents, 'Resources', 'AppIcon.icns'), INSTALL_ICNS);
+  fs.writeFileSync(path.join(contents, '_CodeSignature', 'CodeResources'), INSTALL_SIGNATURE);
+  fs.writeFileSync(path.join(contents, 'Resources', 'install-tree.txt'), 'CMake install tree\n');
+}
+
 function makeFixture() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'package-test-'));
   const f = {
     root,
     build: path.join(root, 'build'),
+    // ★ 发行入口只从这里读（CMake install tree）。夹具不把它放在 buildDir 里。
+    install: path.join(root, 'gui-stage'),
+    appMacOS: path.join(root, 'gui-stage', 'AmayuiCN.app', 'Contents', 'MacOS'),
+    macExe: path.join(root, 'gui-stage', 'AmayuiCN.app', 'Contents', 'MacOS', 'AGE-CN'),
+    coreDylib: path.join(root, 'gui-stage', 'AmayuiCN.app', 'Contents', 'MacOS', 'libemulator-lift-aot-core.dylib'),
+    winExe: path.join(root, 'gui-stage', 'AGE-CN.exe'),
     app: path.join(root, 'app'),
     base: path.join(root, 'gameInstall'),
     agfDir: path.join(root, 'agf'),
@@ -165,13 +214,22 @@ function makeFixture() {
     age: path.join(root, 'age', 'AGE.EXE'),
     agerc: path.join(root, 'agerc', 'AGERC.DLL'),
     releaseDir: path.join(root, 'release'),
-    icon: path.join(root, 'amayui.ico'),
     patch: path.join(root, 'patch.json'),
     out: path.join(root, 'dist', 'release'),
-    exe: path.join(root, 'build', 'emulator-lift-gui'),
-    cli: path.join(root, 'build', 'emulator-lift-aot'),
   };
-  for (const d of [f.build, path.join(f.build, 'aot'), f.app, f.base, f.agfDir, f.fonts, f.ageDir, path.dirname(f.agerc), f.releaseDir]) {
+  for (const d of [
+    f.build,
+    path.join(f.build, 'aot'),
+    f.appMacOS,
+    path.join(f.install, 'AmayuiCN.app', 'Contents', 'Resources'),
+    f.app,
+    f.base,
+    f.agfDir,
+    f.fonts,
+    f.ageDir,
+    path.dirname(f.agerc),
+    f.releaseDir,
+  ]) {
     fs.mkdirSync(d, { recursive: true });
   }
 
@@ -211,16 +269,15 @@ function makeFixture() {
   fs.writeFileSync(f.age, ageBuf);
   fs.writeFileSync(path.join(f.build, 'aot', 'lift_pin.h'), `#define LIFT_AOT_PIN_SHA256 "${sha256buf(ageBuf)}"\n`);
 
-  // 发行入口（假 Mach-O；探针注入）与"绝不回退"的 CLI target
-  fs.writeFileSync(f.exe, MACHO64);
-  fs.writeFileSync(f.cli, MACHO64);
+  // 发行入口 = install tree 里**完整且已签**的 `.app`（假 Mach-O；探针注入）。
+  // 额外放 `_CodeSignature` / `install-tree.txt`，用来证明 package 复制的是整棵树、且不重签。
+  writeInstallApp(f);
 
   // 产品文本
   fs.writeFileSync(path.join(f.releaseDir, 'CHANGELOG.md'), CHANGELOG);
   fs.writeFileSync(path.join(f.releaseDir, 'amayui.json'), `${JSON.stringify(AMAYUI, null, 2)}\n`);
   fs.writeFileSync(path.join(f.releaseDir, '安装说明-模拟器.md'), '# 模拟器安装说明\n\n1. 解压\n2. 双击\n');
   fs.writeFileSync(path.join(f.releaseDir, '安装说明.md'), '# 补丁包安装说明（**不该**进模拟器包）\n');
-  fs.writeFileSync(f.icon, makeIco());
   fs.writeFileSync(f.agerc, Buffer.from('AGERC'));
   return f;
 }
@@ -234,25 +291,21 @@ const withFixture = (fn) => {
   }
 };
 
-const argsFor = (f, { platform = 'macos-arm64', exe = true, extra = [] } = {}) => {
-  const a = [
-    '--build', '--platform', platform,
-    '--build-dir', f.build,
-    '--app-dir', f.app,
-    '--out', f.out,
-    '--icon', f.icon,
-    '--patch', f.patch,
-    '--agf-dir', f.agfDir,
-    '--agerc', f.agerc,
-    '--fonts', f.fonts,
-    '--age', f.age,
-    '--release-dir', f.releaseDir,
-    '--base', f.base,
-    '--no-sign',
-  ];
-  if (exe) a.push('--exe', f.exe);
-  return [...a, ...extra];
-};
+const argsFor = (f, { platform = 'macos-arm64', extra = [] } = {}) => [
+  '--build', '--platform', platform,
+  '--build-dir', f.build,
+  '--install-root', f.install,
+  '--app-dir', f.app,
+  '--out', f.out,
+  '--patch', f.patch,
+  '--agf-dir', f.agfDir,
+  '--agerc', f.agerc,
+  '--fonts', f.fonts,
+  '--age', f.age,
+  '--release-dir', f.releaseDir,
+  '--base', f.base,
+  ...extra,
+];
 
 const run = (fn) => {
   const out = process.stdout.write.bind(process.stdout);
@@ -288,7 +341,7 @@ const versionDir = (f) => path.join(f.out, 'v9.9');
 const distRoot = (f, platform = 'macos-arm64') => path.join(versionDir(f), platform, distName(platform));
 const zipPath = (f, platform = 'macos-arm64') => path.join(versionDir(f), `${distName(platform)}.zip`);
 
-/** 跑一次 build --write（夹具注入 probe / external:false ⇒ 不跑 otool/codesign） */
+/** 跑一次 build --write（夹具注入 probe / external:false ⇒ 不跑 otool / ditto） */
 const build = (f, opts = {}) => {
   const args = [...argsFor(f, opts), '--write'];
   return run(() => packageMain(args, { probe: fakeProbe, external: false }));
@@ -297,9 +350,9 @@ const build = (f, opts = {}) => {
 /** 纯模型上下文（plan / write 的直连用例用） */
 const ctxFor = (f, { platform = 'macos-arm64', probe = fakeProbe } = {}) =>
   loadContext({
-    platform, buildDir: f.build, appDir: f.app, out: f.out, icon: f.icon, patch: f.patch,
-    agfDir: f.agfDir, agerc: f.agerc, fonts: f.fonts, age: f.age, releaseDir: f.releaseDir,
-    base: f.base, sign: false, external: false, probe,
+    platform, buildDir: f.build, installRoot: f.install, appDir: f.app, out: f.out,
+    patch: f.patch, agfDir: f.agfDir, agerc: f.agerc, fonts: f.fonts,
+    age: f.age, releaseDir: f.releaseDir, base: f.base, external: false, probe,
   });
 
 // ─────────────────────────────────────────────────────────── a / f / g / h：红灯且一个文件都不落
@@ -320,35 +373,57 @@ test('★ a：缺 AGE / AGF / 字体 / 版本节 ⇒ exit 1 且一个文件都�
   }
 });
 
-test('★ f：GUI target 缺失 ⇒ exit 1，problems 点名 GUI target，且不回退 CLI target', () => {
+test('★ f：install tree 缺入口 ⇒ exit 1，problems 点名确定路径，且不回退构建树', () => {
   withFixture((f) => {
-    fs.rmSync(f.exe);
-    // build 里仍有 emulator-lift-aot（假 Mach-O）—— 但默认发现只看 GUI target
-    const code = run(() => packageMain(argsFor(f, { exe: false }), { probe: fakeProbe, external: false }));
-    assert.equal(code, 1);
+    fs.rmSync(f.macExe);
+    // 构建树里放"看起来像入口"的诱饵 —— 打包器⛔ 不许看它们
+    fs.writeFileSync(path.join(f.build, 'emulator-lift-gui'), MACHO64);
+    fs.mkdirSync(path.join(f.build, 'tests'), { recursive: true });
+    fs.writeFileSync(path.join(f.build, 'tests', 'emulator-lift-gui'), MACHO64);
+    fs.writeFileSync(path.join(f.build, 'emulator-lift-aot'), MACHO64);
+
+    assert.equal(build(f), 1);
     assert.ok(outIsEmpty(f));
-    const plan = planPackage(loadContext({
-      platform: 'macos-arm64', buildDir: f.build, appDir: f.app, out: f.out, icon: f.icon, patch: f.patch,
-      agfDir: f.agfDir, agerc: f.agerc, fonts: f.fonts, age: f.age, releaseDir: f.releaseDir,
-      base: f.base, sign: false, external: false, probe: fakeProbe,
-    }));
-    assert.ok(plan.problems.some((p) => /GUI target/.test(p)), plan.problems.join('; '));
-    assert.ok(!plan.warnings.some((p) => /指向 CLI target/.test(p)), '没有 --exe 时不许把 CLI target 当入口');
+    const plan = planPackage(ctxFor(f));
+    assert.ok(plan.problems.some((p) => /缺发行入口/.test(p)), plan.problems.join('; '));
+    assert.ok(plan.problems.some((p) => /AGE-CN/.test(p)), plan.problems.join('; '));
     assert.equal(plan.entries.length, 1);
-    assert.equal(plan.entries[0].exePath, path.join(f.build, 'emulator-lift-gui'), '默认只发现 GUI target');
+    assert.equal(plan.entries[0].exePath, f.macExe, '只认 install tree 的确定路径');
+    assert.ok(!fs.existsSync(path.join(f.install, 'AGE-CN')), '不回退 install root 根目录');
   });
 });
 
-test('★ g：本机没有 Windows 产物 ⇒ --platform win64 exit 1，problems 点名 emulator-lift-gui.exe', () => {
+test('★ installRoot 是唯一入口：--exe / --sign / --no-sign 都已删除', () => {
   withFixture((f) => {
-    const plan = planPackage(loadContext({
-      platform: 'win64', buildDir: f.build, appDir: f.app, out: f.out, icon: f.icon, patch: f.patch,
-      agfDir: f.agfDir, agerc: f.agerc, fonts: f.fonts, age: f.age, releaseDir: f.releaseDir,
-      base: f.base, sign: false, external: false, probe: fakeProbe,
-    }));
+    // 入口在场时，plan 的入口仍只来自 installRoot（不是 buildDir 的诱饵）
+    fs.writeFileSync(path.join(f.build, 'emulator-lift-gui'), MACHO64);
+    fs.mkdirSync(path.join(f.build, 'tests'), { recursive: true });
+    fs.writeFileSync(path.join(f.build, 'tests', 'emulator-lift-gui'), MACHO64);
+    const ctx = ctxFor(f);
+    assert.equal(ctx.installRoot, path.resolve(f.install));
+    assert.ok(!('exeOverride' in ctx), '模型不再有 exeOverride');
+    const plan = planPackage(ctx);
+    assert.equal(plan.ok, true, plan.problems.join('; '));
+    assert.equal(plan.entries[0].exePath, f.macExe);
+    assert.equal(plan.entries[0].installRoot, path.resolve(f.install));
+
+    // 缺省 install root = <build-dir>/gui-stage
+    const dflt = loadContext({ platform: 'macos-arm64', buildDir: f.build, external: false, probe: fakeProbe });
+    assert.equal(dflt.installRoot, path.join(path.resolve(f.build), 'gui-stage'));
+
+    // 旧逃生口 / 签名开关全部是未知选项 ⇒ 用法错误（exit 2）
+    for (const bad of [['--exe', f.macExe], ['--sign'], ['--no-sign']]) {
+      assert.equal(run(() => packageMain([...argsFor(f), ...bad], { probe: fakeProbe, external: false })), 2, `${bad.join(' ')} 必须被拒`);
+    }
+  });
+});
+
+test('★ g：install tree 没有 Windows 入口 ⇒ --platform win64 exit 1，problems 点名 AGE-CN.exe', () => {
+  withFixture((f) => {
+    const plan = planPackage(ctxFor(f, { platform: 'win64' }));
     assert.equal(plan.ok, false);
-    assert.ok(plan.problems.some((p) => /emulator-lift-gui\.exe/.test(p)), plan.problems.join('; '));
-    assert.equal(build(f, { platform: 'win64', exe: false }), 1);
+    assert.ok(plan.problems.some((p) => /AGE-CN\.exe/.test(p)), plan.problems.join('; '));
+    assert.equal(build(f, { platform: 'win64' }), 1);
     assert.ok(outIsEmpty(f));
   });
 });
@@ -359,16 +434,18 @@ test('★ g：本机没有 Windows 产物 ⇒ --platform win64 exit 1，problems
  */
 test('★ g2：win64 高基址 PE32+ 的导入闭包非空（DLL 真的进 zip）', () => {
   withFixture((f) => {
-    fs.writeFileSync(path.join(f.build, 'emulator-lift-gui.exe'), makePe32Plus({ imports: ['SDL3.dll'] }));
+    // 入口在 install tree；DLL 闭包仍从 buildDir 收（vcpkg 依赖在那边）。
+    fs.writeFileSync(f.winExe, makePe32Plus({ imports: ['SDL3.dll'] }));
     fs.writeFileSync(path.join(f.build, 'SDL3.dll'), makePe32Plus({ imports: [] }));
 
     // 先直接看模型：导入探针必须走真 PE 解析（不注入 fakeProbe）
     const plan = planPackage(ctxFor(f, { platform: 'win64', probe: defaultProbe }));
     assert.equal(plan.ok, true, plan.problems.join('; '));
+    assert.equal(plan.entries[0].exePath, f.winExe, 'win 入口必须来自 install tree');
     assert.deepEqual(plan.entries[0].dlls.map((d) => d.name), ['SDL3.dll'], '高基址 PE 的导入闭包必须非空');
 
     const code = run(() =>
-      packageMain([...argsFor(f, { platform: 'win64', exe: false }), '--write'], { probe: defaultProbe, external: false }),
+      packageMain([...argsFor(f, { platform: 'win64' }), '--write'], { probe: defaultProbe, external: false }),
     );
     assert.equal(code, 0);
     const zip = readZipEntries(fs.readFileSync(zipPath(f, 'win64')));
@@ -379,7 +456,7 @@ test('★ g2：win64 高基址 PE32+ 的导入闭包非空（DLL 真的进 zip�
 
 test('★ h：--platform all 是原子的（mac 齐、win 缺 ⇒ 两平台都不落）', () => {
   withFixture((f) => {
-    assert.equal(build(f, { platform: 'all', exe: false }), 1);
+    assert.equal(build(f, { platform: 'all' }), 1);
     assert.equal(fs.existsSync(versionDir(f)), false, 'all 失败 ⇒ 版本目录都不许出现');
     assert.equal(fs.existsSync(zipPath(f, 'macos-arm64')), false);
     assert.equal(fs.existsSync(zipPath(f, 'win64')), false);
@@ -394,11 +471,34 @@ test('★ P2-2：plan 之后主可执行消失 ⇒ 写入口硬红，且一个�
     const ctx = ctxFor(f);
     const plan = planPackage(ctx);
     assert.equal(plan.ok, true, plan.problems.join('; '));
-    fs.rmSync(f.exe); // plan 保证过它在场；写之前被删掉
+    fs.rmSync(f.macExe); // plan 保证过它在场；写之前被删掉
     const res = writePackage(ctx, plan);
     assert.equal(res.ok, false, '主可执行不在 ⇒ 不许静默产出无主可执行的包');
     assert.ok(res.problems.some((p) => /主可执行/.test(p)), res.problems.join('; '));
     assert.ok(outIsEmpty(f), '失败时一个文件都不落');
+  });
+});
+
+test('★ mac：plan 之后 core dylib / Info.plist 消失 ⇒ 写入口硬红，且一个文件都不落', () => {
+  withFixture((f) => {
+    const ctx = ctxFor(f);
+    const plan = planPackage(ctx);
+    assert.equal(plan.ok, true, plan.problems.join('; '));
+
+    fs.rmSync(f.coreDylib);
+    const noCore = writePackage(ctx, plan);
+    assert.equal(noCore.ok, false);
+    assert.ok(noCore.problems.some((p) => /libemulator-lift-aot-core\.dylib/.test(p)), noCore.problems.join('; '));
+    assert.ok(outIsEmpty(f));
+
+    writeInstallApp(f);
+    const plan2 = planPackage(ctx);
+    assert.equal(plan2.ok, true, plan2.problems.join('; '));
+    fs.rmSync(path.join(f.install, 'AmayuiCN.app', 'Contents', 'Info.plist'));
+    const noPlist = writePackage(ctx, plan2);
+    assert.equal(noPlist.ok, false);
+    assert.ok(noPlist.problems.some((p) => /Info\.plist/.test(p)), noPlist.problems.join('; '));
+    assert.ok(outIsEmpty(f));
   });
 });
 
@@ -475,7 +575,7 @@ test('★ P2-4：amayui.json 镜像运行期严格载入器（未知键 / system
 test('★ P2-3：系统 DLL / VC 运行库前缀不判"缺 DLL"', () => {
   withFixture((f) => {
     fs.writeFileSync(
-      path.join(f.build, 'emulator-lift-gui.exe'),
+      f.winExe,
       makePe32Plus({ imports: ['dxva2.dll', 'evr.dll', 'msvcp140_atomic_wait.dll', 'vcruntime140_1.dll', 'SDL3.dll'] }),
     );
     fs.writeFileSync(path.join(f.build, 'SDL3.dll'), makePe32Plus({ imports: [] }));
@@ -486,17 +586,29 @@ test('★ P2-3：系统 DLL / VC 运行库前缀不判"缺 DLL"', () => {
   });
 });
 
-test('★ P2-7：minos > 12.0 只 warn；--no-sign 打"不可分发"', () => {
+test('★ P2-7：minos > 12.0 只 warn（Info.plist 由 CMake install 产出）', () => {
   withFixture((f) => {
     const plan = planPackage(ctxFor(f, { probe: () => ({ ...fakeProbe(), minOs: '26.0' }) }));
     assert.equal(plan.ok, true, plan.problems.join('; '));
-    assert.ok(plan.warnings.some((w) => /minos 26\.0/.test(w)), 'minos > 12.0 必须 warning（不写进 plist）');
-    const unsigned = planPackage(ctxFor(f));
-    assert.ok(unsigned.warnings.some((w) => /不可分发/.test(w)), '--no-sign 必须打不可分发警告');
+    assert.ok(plan.warnings.some((w) => /minos 26\.0/.test(w)), 'minos > 12.0 必须 warning');
   });
 });
 
-// ─────────────────────────────────────────────────────────── e：默认落点
+// ─────────────────────────────────────────────────────────── e：默认落点 / 唯一入口函数
+
+test('★ installEntryRel / installEntryPath：三平台确定路径（唯一入口函数）', () => {
+  assert.equal(installEntryRel('macos-arm64'), 'AmayuiCN.app/Contents/MacOS/AGE-CN');
+  assert.equal(installEntryRel('win64'), 'AGE-CN.exe');
+  // linux 不产包，但路径规则一致（任务契约）
+  assert.equal(installEntryRel('linux-x64'), 'AGE-CN');
+  const root = path.join(os.tmpdir(), 'gui-stage');
+  assert.equal(
+    installEntryPath(root, 'macos-arm64'),
+    path.join(root, 'AmayuiCN.app', 'Contents', 'MacOS', 'AGE-CN'),
+  );
+  assert.equal(installEntryPath(root, 'win64'), path.join(root, 'AGE-CN.exe'));
+  assert.equal(installEntryPath(root, 'linux-x64'), path.join(root, 'AGE-CN'));
+});
 
 test('★ e：默认落点 = dist/release（--out 只换根）', () => {
   assert.equal(DEFAULT_PACKAGE_OUT_DIR, path.join(REPO_ROOT, 'dist', 'release'));
@@ -507,7 +619,7 @@ test('★ e：默认落点 = dist/release（--out 只换根）', () => {
 
 // ─────────────────────────────────────────────────────────── b / c / d：绿路径
 
-test('★ b：同输入两次 --no-sign ⇒ zip 与 manifest 字节完全相同', () => {
+test('★ b：同输入两次 build ⇒ zip 与 manifest 字节完全相同', () => {
   withFixture((f) => {
     assert.equal(build(f), 0, '绿路径必须 exit 0');
     const zip1 = fs.readFileSync(zipPath(f));
@@ -565,11 +677,10 @@ test('★ c：manifest 的每条 rel/sha256/size 与暂存树一致；集合恰�
   });
 });
 
-test('★ d：mac zip 的 AGE-CN 是 0755、其余 0644、version made by = Unix；plist 固定 12.0', () => {
+test('★ d：mac zip 整棵复制 install tree 的 .app（Info.plist / AppIcon / core dylib / _CodeSignature 原样）', () => {
   withFixture((f) => {
     assert.equal(build(f), 0);
-    const zip = fs.readFileSync(zipPath(f));
-    const entries = readZipEntries(zip);
+    const entries = readZipEntries(fs.readFileSync(zipPath(f)));
     const execRel = `${distName()}/AmayuiCN.app/Contents/MacOS/AGE-CN`;
     const exec = entries.find((e) => e.name === execRel);
     assert.ok(exec, 'zip 里必须有 Contents/MacOS/AGE-CN');
@@ -581,26 +692,70 @@ test('★ d：mac zip 的 AGE-CN 是 0755、其余 0644、version made by = Unix
       if (e.name === execRel) continue;
       assert.equal(e.mode, 0o644, `${e.name} 应当是 0644`);
     }
+
+    // ★ 整棵复制：install tree 里的这些文件必须**逐字节**进 zip（package ⛔ 不重写、⛔ 不重签）
+    const copied = [
+      'AmayuiCN.app/Contents/Info.plist',
+      'AmayuiCN.app/Contents/Resources/AppIcon.icns',
+      'AmayuiCN.app/Contents/Resources/install-tree.txt',
+      'AmayuiCN.app/Contents/MacOS/libemulator-lift-aot-core.dylib',
+      'AmayuiCN.app/Contents/_CodeSignature/CodeResources',
+    ];
+    for (const rel of copied) {
+      const got = entries.find((e) => e.name === `${distName()}/${rel}`);
+      assert.ok(got, `zip 必须含 ${rel}`);
+      assert.ok(
+        got.data.equals(fs.readFileSync(path.join(f.install, ...rel.split('/')))),
+        `${rel} 必须与 install tree 逐字节相同`,
+      );
+    }
+    // ★ 签名与 Info.plist 都是 CMake install 的那一份：package 不再生成 plist / 图标
     const plist = entries.find((e) => e.name === `${distName()}/AmayuiCN.app/Contents/Info.plist`);
-    assert.ok(plist);
-    const text = plist.data.toString('utf8');
-    assert.match(text, /<key>CFBundleExecutable<\/key>\s*<string>AGE-CN<\/string>/);
-    assert.match(text, /<key>CFBundleIdentifier<\/key>\s*<string>dev\.amayui\.cn\.emulator<\/string>/);
-    // ★ 字面量 '12.0'（不是 LS_MINIMUM_SYSTEM_VERSION）
-    assert.ok(text.includes('<key>LSMinimumSystemVersion</key>\n\t<string>12.0</string>'), 'LSMinimumSystemVersion 必须是字面量 12.0');
-    // ★ 版本：短版本去掉前导 v（夹具 CHANGELOG = v9.9）；CFBundleVersion 必须是纯数字
-    const short = /<key>CFBundleShortVersionString<\/key>\s*<string>([^<]*)<\/string>/.exec(text);
-    assert.ok(short, 'plist 必须有 CFBundleShortVersionString');
-    assert.equal(short[1], '9.9', 'CFBundleShortVersionString 不许带前导 v');
-    assert.ok(!short[1].startsWith('v'), 'CFBundleShortVersionString 不许带前导 v');
-    const buildNo = /<key>CFBundleVersion<\/key>\s*<string>([^<]*)<\/string>/.exec(text);
-    assert.ok(buildNo, 'plist 必须有 CFBundleVersion');
-    assert.match(buildNo[1], /^\d+$/, 'CFBundleVersion 必须纯数字');
-    assert.ok(!text.includes('LSArchitecturePriority'), '不写 LSArchitecturePriority');
-    assert.ok(!text.includes('app-sandbox'), '非沙盒：不写 sandbox');
-    const icns = entries.find((e) => e.name === `${distName()}/AmayuiCN.app/Contents/Resources/AppIcon.icns`);
-    assert.ok(icns);
-    assert.equal(icns.data.subarray(0, 4).toString('latin1'), 'icns');
+    assert.ok(plist.data.toString('utf8').includes('install-tree'), 'Info.plist 必须来自 install tree（不是 package 生成）');
+  });
+});
+
+test('★ mac 完整 app 树：缺 core dylib / Info.plist ⇒ 红；@rpath 该 dylib 合法，其它非系统 dylib 仍红', () => {
+  withFixture((f) => {
+    const coreDep = () => ({ ...fakeProbe(), deps: ['@rpath/libemulator-lift-aot-core.dylib', '/usr/lib/libSystem.B.dylib'] });
+    assert.equal(planPackage(ctxFor(f, { probe: coreDep })).ok, true, '同目录 core dylib 存在时 @rpath 依赖合法');
+
+    // 缺 core dylib ⇒ 红
+    fs.rmSync(f.coreDylib);
+    const noCore = planPackage(ctxFor(f, { probe: coreDep }));
+    assert.equal(noCore.ok, false);
+    assert.ok(noCore.problems.some((p) => /libemulator-lift-aot-core\.dylib/.test(p)), noCore.problems.join('; '));
+    writeInstallApp(f); // 复原
+
+    // 缺 Info.plist（install tree 不完整）⇒ 红
+    fs.rmSync(path.join(f.install, 'AmayuiCN.app', 'Contents', 'Info.plist'));
+    const noPlist = planPackage(ctxFor(f));
+    assert.equal(noPlist.ok, false);
+    assert.ok(noPlist.problems.some((p) => /Info\.plist/.test(p)), noPlist.problems.join('; '));
+    writeInstallApp(f);
+
+    // 其它非系统 dylib 仍红
+    const badDep = () => ({ ...fakeProbe(), deps: ['/opt/homebrew/lib/libfoo.dylib'] });
+    const bad = planPackage(ctxFor(f, { probe: badDep }));
+    assert.equal(bad.ok, false);
+    assert.ok(bad.problems.some((p) => /非系统依赖 \/opt\/homebrew\/lib\/libfoo\.dylib/.test(p)), bad.problems.join('; '));
+  });
+});
+
+test('★ 签名归 CMake install：package 的 describe 不再有 codesign；不重签由整棵复制保证', () => {
+  const d = describe();
+  assert.ok(!d.externalCommands.includes('codesign'), 'package 不调 codesign');
+  assert.ok(
+    d.invariants.some((i) => /CMake install/.test(i.text) && /不重签/.test(i.text)),
+    '不变量必须写明签名归 CMake install、package 不重签',
+  );
+  withFixture((f) => {
+    // 夹具的 _CodeSignature 逐字节进 zip ⇒ package 没有重签 / 改 bundle
+    assert.equal(build(f), 0);
+    const entries = readZipEntries(fs.readFileSync(zipPath(f)));
+    const sig = entries.find((e) => e.name === `${distName()}/AmayuiCN.app/Contents/_CodeSignature/CodeResources`);
+    assert.ok(sig);
+    assert.equal(sig.data.toString('utf8'), INSTALL_SIGNATURE);
   });
 });
 
@@ -675,12 +830,12 @@ test('★ i：只写 --out 根，不碰 dist/install / dist/patch', () => {
 
 test('--json：plan 输出 problems / warnings（失败也机器可读）', () => {
   withFixture((f) => {
-    fs.rmSync(f.exe);
-    const { code, out } = capture(() => packageMain([...argsFor(f, { exe: false }).filter((a) => a !== '--build'), '--plan', '--json'], { probe: fakeProbe, external: false }));
+    fs.rmSync(f.macExe);
+    const { code, out } = capture(() => packageMain([...argsFor(f).filter((a) => a !== '--build'), '--plan', '--json'], { probe: fakeProbe, external: false }));
     assert.equal(code, 1);
     const j = JSON.parse(out);
     assert.equal(j.ok, false);
-    assert.ok(Array.isArray(j.problems) && j.problems.some((p) => /GUI target/.test(p)));
+    assert.ok(Array.isArray(j.problems) && j.problems.some((p) => /缺发行入口/.test(p)));
     assert.ok(Array.isArray(j.warnings));
     assert.equal(j.platform, 'macos-arm64');
   });
@@ -730,9 +885,9 @@ test('icns：只从 .ico 的 DIB 生成有真源的尺寸（不放大到 512/102
 test('summarizePlan 不含 Buffer（--json 可序列化）', () => {
   withFixture((f) => {
     const plan = planPackage(loadContext({
-      platform: 'macos-arm64', buildDir: f.build, appDir: f.app, exe: f.exe, out: f.out, icon: f.icon, patch: f.patch,
+      platform: 'macos-arm64', buildDir: f.build, installRoot: f.install, appDir: f.app, out: f.out, patch: f.patch,
       agfDir: f.agfDir, agerc: f.agerc, fonts: f.fonts, age: f.age, releaseDir: f.releaseDir,
-      base: f.base, sign: false, external: false, probe: fakeProbe,
+      base: f.base, external: false, probe: fakeProbe,
     }));
     assert.equal(plan.ok, true, plan.problems.join('; '));
     const s = summarizePlan(plan);
