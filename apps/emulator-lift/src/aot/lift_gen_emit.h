@@ -223,18 +223,20 @@ struct GenEmitStats {
     std::uint64_t flags_need_in_all = 0;           // need_in == kAllBits 的块数（含屏障的块 + 其前驱）
     std::uint64_t flags_need_out_all = 0;          // need_out == kAllBits 的块数
     std::uint64_t flags_tail_bits[6] = {0, 0, 0, 0, 0, 0};  // 块尾 `need_out` 的按位分布（cf..of）
-    // ★ T1c：单指令宿主原语 `lift_one` 的调用点（= 不再 inline 的那些指令，静态站点数）
+    // ★ T1c：单指令宿主原语的站点数 —— **必须恒 0**（`lift_one` 已拆除）。保留字段是为了让
+    //   "生成期后置条件"有一个可取数的对象：`emitBodies` 收尾若 >0 ⇒ 生成器 exit 1。
+    //   ⛔ 不要重新给它加写者（A 部分已经把五类原子 RMW 改成 inline + C2 闸）。
     std::uint64_t lift_one_sites = 0;
-    std::map<std::string, std::uint64_t> lift_one_by_op;  // 按 op 分组（读数用；std::map ⇒ 确定性）
+    // ★ 2026-12-04：C2 原子闸的站点数（inline 的 `lock` / `xchg [mem]` 各一个闸）。
+    //   只作读数（确定性计数）；判据在 `tests/atomic_inline.cpp` 的 IR 断言。
+    std::uint64_t atomic_gate_sites = 0;
     // ★ 检查点 2 / D49：x87 抬进 IR 的读数（**生成期确定性计数**，⛔ 不是运行期埋点）
     //   `x87_inline_sites` = 发射成普通 LLVM 浮点指令 / 状态机的站点数；
     //   `x87_helper_sites` = 走 `@lift_x87_sem`（超越函数 + fprem/fscale/fxtract/fxam）的站点数。
-    //   两者之和 + `lift_one_by_op` 里的 x87 桶 = x87 全族的站点数（覆盖表的分母）。
     std::uint64_t x87_inline_sites = 0;
     std::uint64_t x87_helper_sites = 0;
     bool used_x87_sem = false;
     bool used_tick = false;       // 发过 `@lift_tick`
-    bool used_lift_one = false;   // 发过 `@lift_one`
     bool used_note_write = false;
     bool used_ctpop = false;
     bool used_cttz = false;

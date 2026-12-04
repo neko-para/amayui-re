@@ -62,3 +62,11 @@
 #   解释器的语义由 `conformance` 的 `bt-mem-*` 用例按 SDM 定死，这里钉"发射器与它一致"。
 0x004F7C8D
 0x004F7CA8
+# ---- 2026-12-04（A 部分：拆 `lift_one`）：guest 原子 RMW 的 **inline** 站点 ----
+#   五类形态各一个真实站点；`lock cmpxchg` 的 0x004EACA0 已在上面的根集里。
+#   这些根以前走 `lift_one`（C2 deopt），现在是 inline RMW + 闸（CTest `lift-atomic-inline`
+#   在生成物 IR 上钉住闸的形状；`lift-ops-diff` 在这里做两臂逐位差分）。
+0x00480038   # lock xadd [eax], ecx
+0x004EC6BB   # xchg eax, [esi]（隐式 lock）
+0x004EAC6C   # lock or [eax], ecx
+0x004FA92A   # lock and [esi], eax

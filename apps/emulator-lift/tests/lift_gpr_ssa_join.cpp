@@ -36,8 +36,9 @@
 //   ⑲ **invalidate + 先读后写**（`cmpxchg [ecx],edx; add ebx,1`）⇒ 零变化（位置语义 blocker）
 //   ⑳ 对照：同 invalidate 但 **先整写** EBX ⇒ P 的 store 可删（不能一律 deny）
 //   ㉑ **SSE 对齐 base + 后置 def**（`movdqa xmm0,[ebx]`）⇒ 零变化（观察面表：Sse）
-//   ㉒ **观察面核对表**：div / lift_one / x87-helper / rep×4 / shl-mem-cl / shld-mem-cl /
+//   ㉒ **观察面核对表**：div / atomic-gate / x87-helper / rep×4 / shl-mem-cl / shld-mem-cl /
 //      cmpxchg-mem / sse / hlt / call 各一个最小形状 ⇒ P 的 store 必须保留
+//      （★ 2026-12-04：`lift_one(rcl)` 换成 `xchg [mem]` 的 C2 闸 —— 两者都是"块中途停机"观察点）
 //
 // ★ 档位 = **pure**（顶层无条件 `add_test`，AGENTS.md §12.4）：合成输入、毫秒级。
 // ★ 变异：`tools/mutate-check.mjs` 的两条
@@ -148,15 +149,18 @@ Insn mkRet(std::uint32_t ea) { return mkInsn(ea, 1, Op::Ret); }
 // x87 超越函数 ⇒ `emitX87HelperCall`：块**中途**的宿主调用（`syncBeforeHostCall`）。
 Insn mkFsin(std::uint32_t ea) { return mkInsn(ea, 2, Op::Fsin); }
 
-// `rcl` 在 `unsupportedReasonOf` 里 ⇒ `emitLiftOne`：`syncBeforeHostCall` + `invalidateRegs`。
-Insn mkRcl1(std::uint32_t ea, Reg r) {
-    Insn in = mkInsn(ea, 3, Op::Rcl);
-    in.ops[0].kind = OpKind::Reg;
-    in.ops[0].reg = r;
+// ★ 2026-12-04：`xchg [mem], reg` 的 **C2 原子闸**（`emitAtomicGate` ⇒ 块中途
+//   `lift_stop(kLiftStopAtomic)`）—— 替换原来的 `rcl`（`lift_one`）观察点：
+//   `lift_one` 与 `Rcl` 都已拆除，而"块中途停机观察点"这个形状仍然存在（闸的就是它）。
+Insn mkXchgMem(std::uint32_t ea, Reg base) {
+    Insn in = mkInsn(ea, 2, Op::Xchg);
+    in.ops[0].kind = OpKind::Mem;
     in.ops[0].size = 4;
-    in.ops[1].kind = OpKind::Imm;
-    in.ops[1].size = 1;
-    in.ops[1].imm = 1;
+    in.ops[0].mem.base = base;
+    in.ops[0].mem.size = 4;
+    in.ops[1].kind = OpKind::Reg;
+    in.ops[1].reg = base;
+    in.ops[1].size = 4;
     return in;
 }
 
@@ -718,6 +722,11 @@ int main() {
     //   (b) `postdef`：P 在屏障**之前**整写 EAX（`predef` 含它）⇒ 屏障看见的是新值、旧 store 死 ⇒
     //       X 的 EAX store 可以删（正向删除）。
     //   红了 = (a) 删了 X 的 store（屏障读旧值）/(b) 没删（白丢收益）。
+    //   ★ 2026-12-04：原来 (b) 的屏障用 `rcl`（`lift_one`：宿主调用 + `invalidateRegs`）。`lift_one`
+    //     已拆除、`Rcl` 改成生成期硬失败 ⇒ 换成 `rep stos`（`emitString`：`syncBeforeHostCall()` +
+    //     `@lift_rep_bulk` + `invalidateRegs()`）。**等价性**：本用例要的是"屏障既把 `%st` 交出去、
+    //     又把块内寄存器缓存作废"（Q 因此必须重新 load EAX，期望 `{Q,2,2,2}`）；`rep` 与 `lift_one`
+    //     在这两条判据上同形，`fsin` 只满足前者（不 invalidate）⇒ 用 `rep` 才保持原断言形状。
     // =====================================================================================
     {
         const std::uint32_t X = 0x406000u, P = 0x406100u, Q = 0x406200u;
@@ -736,7 +745,7 @@ int main() {
             c.root = X;
             c.entries = {X};
             addBlock(&c, X, {mkMovImm(X, Reg::EAX, 1), mkJmpImm(X + 5, P)}, true);
-            addBlock(&c, P, {mkMovImm(P, Reg::EAX, 2), mkRcl1(P + 5, Reg::EAX), mkJmpImm(P + 8, Q)}, true);
+            addBlock(&c, P, {mkMovImm(P, Reg::EAX, 2), mkRepStos(P + 5), mkJmpImm(P + 7, Q)}, true);
             addBlock(&c, Q, {mkAddImm(Q, Reg::EAX, 1), mkRet(Q + 6)}, true);
             std::vector<Expect> ex = {{X, 1, 0, 0}, {P, -1, -1, -1}, {Q, 2, 2, 2}};
             ok &= runBi("#6b postdef", {c}, {X}, s7, ex, true);
@@ -998,7 +1007,7 @@ int main() {
         };
         const std::vector<ObsCase> cases = {
             {"#22a div", mkDivReg(0, Reg::ECX), false},
-            {"#22b lift_one(rcl)", mkRcl1(0, Reg::EBX), false},
+            {"#22b atomic-gate(xchg[mem])", mkXchgMem(0, Reg::EBX), false},
             {"#22c x87-helper(fsin)", mkFsin(0), false},
             {"#22d rep-stos", mkRepOp(0, Op::Stos), false},
             {"#22e rep-movs", mkRepOp(0, Op::Movs), false},

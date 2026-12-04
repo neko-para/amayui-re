@@ -296,18 +296,6 @@ add_executable(lift-seh tests/seh.cpp)
 target_link_libraries(lift-seh PRIVATE emulator-lift-runtime)
 add_test(NAME seh COMMAND lift-seh)
 
-# ---- pure：**EA → Insn 解码缓存**的等价判据（`lift_one` 的 B 桶就是它）----
-# 判据见 tests/decode_cache.cpp 的头注释：命中 / 未命中 / 字节被改后重解 / 页尾窗口不完整，
-# 四种情形都必须与"每次都重新解码"给出**逐字段相同**的 Insn（含 op / 长度 / 操作数）。
-# 红了意味着：缓存在**自我修改的代码**上给出了陈旧答案（静默跑旧指令；AOT 臂的
-# `lift_note_write` 是 no-op ⇒ 逐字节校验是这条缺口唯一的自愈机制）。
-# ★ **顶层无条件**注册 ⇒ pure 档（判据 = 注册位置，见 AGENTS.md §5）：只构造 GuestMemory + Decoder，
-#   不载 PE、不读 LFS、不碰游戏安装。
-# ★ 用例名 = `lift-decode-cache`：`tools/mutate-check.mjs` 的 `ctest:lift-decode-cache` 指向它。
-add_executable(lift-decode-cache tests/decode_cache.cpp)
-target_link_libraries(lift-decode-cache PRIVATE emulator-lift-runtime)
-add_test(NAME lift-decode-cache COMMAND lift-decode-cache)
-
 # ---- pure：**控制层端点**（`--control-root`；S0 传输 + S1 闸门/时钟）----
 # 判据见 tests/control_endpoint.cpp 的头注释：监听失败点名端口 / 只绑 loopback /
 # 错 token 与带 Origin 被拒 / hello 与 `ctl.<pid>.<nonce8>.json` 逐字段一致 /
@@ -1677,13 +1665,26 @@ if(LIFT_IR_CLANG AND EXISTS "${LIFT_GEN_AGE_EXE}")
     target_include_directories(lift-ops-diff PRIVATE "${LIFT_OPS_DIR}")
     set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/src/aot/aot_dispatch.cpp"
         PROPERTIES OBJECT_DEPENDS "${LIFT_OPS_DIR}/lift_table.inc")
+    # ★ 2026-12-04（A 部分）：guest 原子 RMW 的 **inline + C2 闸** 的纯 IR 断言。
+    #   只读同一份 `opsdiff/lift_aot.ll`（不链生成物、不依赖 opt）⇒ 构建成本≈一次 `lift-gen`。
+    #   `add_custom_target` 只是把"生成 .ll"变成该 target 的显式依赖（否则 `cmake --build --target
+    #   lift-atomic-inline` 不会重生成 IR，变异条目就会读到上一次的产物 = 假绿）。
+    add_custom_target(lift-atomic-inline-ir DEPENDS "${LIFT_OPS_DIR}/lift_aot.ll")
+    add_executable(lift-atomic-inline tests/atomic_inline.cpp)
+    target_compile_definitions(lift-atomic-inline PRIVATE
+        LIFT_ATOMIC_INLINE_LL="${LIFT_OPS_DIR}/lift_aot.ll")
+    add_dependencies(lift-atomic-inline lift-atomic-inline-ir)
 else()
     message(STATUS "lift-ops-diff: missing clang or execution source (${LIFT_GEN_AGE_EXE}) => generated output is not linked (test SKIPs 77)")
     add_executable(lift-ops-diff tests/ops_diff.cpp)
+    add_executable(lift-atomic-inline tests/atomic_inline.cpp)
 endif()
 target_link_libraries(lift-ops-diff PRIVATE emulator-lift-runtime)
 add_test(NAME lift-ops-diff COMMAND lift-ops-diff)
 set_tests_properties(lift-ops-diff PROPERTIES SKIP_RETURN_CODE 77)
+target_link_libraries(lift-atomic-inline PRIVATE emulator-lift-runtime)
+add_test(NAME lift-atomic-inline COMMAND lift-atomic-inline)
+set_tests_properties(lift-atomic-inline PROPERTIES SKIP_RETURN_CODE 77)
 
 
 # =====================================================================================

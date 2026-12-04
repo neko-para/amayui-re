@@ -11,7 +11,7 @@
 // ★ lifted 代码的宿主调用只有这几个（每个都只转发，语义一行不写）：
 //   · `lift_note_write`（SMC 失效）→ `lift::noteGuestWrite`（`x86.h:46` / `x86.cpp:263`），
 //     与解释器 `X86::writeMem` 同一份语义；
-//   · `lift_tick` / `lift_one` / `lift_fs_base`（T1c，见下）：计数、单指令执行、段基址；
+//   · `lift_tick` / `lift_fs_base`（T1c，见下）：计数、段基址；
 //   · `lift_shim`（阶段 B）：走进一个导入桩。
 #pragma once
 
@@ -105,64 +105,10 @@ extern "C" void lift_intrinsic_memcpy_do(void* cpu, std::uint32_t dst, std::uint
 //     ⛔ 不要把这个判空加回来：它在 10 万级 tick 站点上是一条热路径 `cbz`。
 extern "C" void lift_tick(void* cpu, std::uint32_t n);
 
-// ② 单指令宿主原语：把**这一条** guest 指令交给既有执行器（`Decoder` + `execInsn`）执行一次。
-//   § 为什么要它（D10 P1/P2 / D11 / D12）：生成器只 inline 实现了 ~30 个 op；剩下的（x87 1022 /
-//     `fs:` 475 / 串操作 85 / Div 53 / 循环移位 58 / Imul 169 …）手写第二份语义是**静默偏差**的
-//     高发区（P1 的移位 PF 就是同类事故的现成例子）。⇒ 一条指令一次宿主调用，**语义只有一份**。
-//   § 为什么有 `st` 这个参数（与 `lift_shim` 的 `%st` 同一条理由，**不能省**）：
-//     lifted 代码把 guest 状态放在 `%st` 里（AOT 臂 = `cpu_.r[0]` 的别名；夹具 / feeder = 真
-//     `LiftRegs`），而 `execInsn` 吃的是 `X86`。只给 `cpu` 就会**在过期的寄存器上执行、再把结果
-//     丢掉**（静默错）⇒ 这里做与 `lift_shim` 完全一样的三件事：① `st → cpu`；② 执行；③ `cpu → st`。
-//     ★ A′ 之后 `st` 是 `void*`；别名时那两步是自拷贝 ⇒ 跳过（判据见 `liftRegsView`）。
-//   § 边界（本轮**必须**遵守）：
-//     · ⛔ 只用于**非控制转移**指令（`jmp/jcc/call/ret` 由生成器自己 inline / 回 trampoline）。
-//       生成器显式判定；控制转移掉进这里是生成器 bug（那边仍然是 `llvm.trap`）。
-//     · 执行前 `saved = cpu.eip; cpu.eip = ea;`，执行后 `cpu.eip = saved` ⇒ "单条执行"不会打乱
-//       生成器的块内推进（`execInsn` 对控制转移会改 eip —— 那正是要挡在外面的东西）。
-//     · **不**改 `insns`（计数只由 `lift_tick` 负责，⛔ 不许双重计数）。
-//     · `execInsn` 返回 false（`Hlt/Int3/Int/Other/Invalid` 与 `Div/Idiv` 的 #DE … 它自己拒绝的）
-//       ⇒ 它已经把 `running=false` / `stop_why` 置好，这里再补一行点名 EA + op 的诊断并返回
-//       false（生成器收到 false ⇒ `ret i32 kLiftHalt`，trampoline 报 stop_kind/stop_why）。
-//     · 宿主没装配（`hostOf(cpu) == nullptr` 或 `cpu.mem == nullptr`）⇒ **响亮停**并返回 false
-//       （⛔ 不许静默返回 true —— 那会把"没执行"变成"执行成功"）。
-extern "C" bool lift_one(void* cpu, void* st, std::uint32_t ea);
-
-// ★ **采样式内部 profile 的唯一接缝**（AOT 的 `--profile`）：`lift_one` 是**生成物直接 call**
-//   的（`lift_gen_emit.cpp` 的 `call i1 @lift_one`），宿主一次都看不见 ⇒ 单次耗时的采样只能在这里。
-//   ★ 三条硬约束（父级裁决 (A)）：
-//     ① **关档零成本**：热路径上只有**一次指针判空**（`&&` 短路 ⇒ 计数器 / 取时都不执行）；
-//     ② 默认 `nullptr`，解释器臂（`emulator-lift`）**永不设置它** ⇒ 解释器行为逐字不变；
-//     ③ **不改 `lift_one` 的语义**：只在它那四段之间插取时（+ 出口一次），⛔ 不提前、不延后、
-//        不改它读写什么（它是 S3 设计里的"整字屏障"）；取时本身只在**采样到的**那一次执行。
-//   ★ 采样率 = 每 `kLiftOneProfileStride` 次调用一次；计数器在 `lift_abi.cpp`（宿主不去数）。
-namespace lift {
-// ★ 一次采样的**四段归因**（只给 `--profile` 的读数用；⛔ 不进任何判据、⛔ 不改语义）：
-//   [0] A 换入 = `liftRegsToCpu` + `saved_eip` / `cpu.eip = ea`
-//   [1] B 解码 = `Insn` / `std::string why` 构造 + `Decoder::decode`（含解码缓存查找）
-//   [2] C 执行 = `noteInsn` + `opName`（采样时才取）+ `execInsn`
-//   [3] D 回读 = `liftCpuToRegs` + `cpu.eip` 复原
-//   ★ 四段之和 == `ns`（每段都是相邻两次取时之差）⇒ 一段没算漏、也没重复算。
-//   ⚠ 每段都含一次 `liftOneProfileNowNs()`（实测 ~20 ns/次，见 `freq: 取时开销`）⇒
-//     短段的读数有那个量级的地板，⛔ 不要把 5 ns 的差当成结论。
-struct LiftOneProfileSample {
-    std::uint32_t ea = 0;
-    std::uint64_t ns = 0;          // 整条 `lift_one`（= 四段之和）
-    const char* op = "?";          // `opName(in.op)`；解码失败时是 "?"
-    std::uint64_t phase_ns[4] = {};  // A / B / C / D
-};
-using LiftOneProfileHook = void (*)(const LiftOneProfileSample&);
-// ★ `thread_local`：`lift_one` 可能在**两条宿主线程**上被调（AOT 主线程 + 音频 feeder 的 IR
-//   执行器）。采样钩子与它的计数器都必须**每线程一份**：
-//   · 主线程（`AotHost::beginProfile` 设置）照常采样，读数只反映主线程的 lifted 代码；
-//   · feeder 线程的副本恒为 nullptr ⇒ 不采样、不写主线程的 `AotProfile`（否则是数据竞争）。
-//   ⛔ 不要改回全局：那会让"窗口 profile 与音频同开"变成 UB 级隐患。
-extern thread_local LiftOneProfileHook liftOneProfileHook;
-inline constexpr std::uint64_t kLiftOneProfileStride = 1024;
-// 只在钩子非空时被调用（关档不执行）：这一次调用是否该采样 / 采样用的单调时钟（ns）。
-// ★ 计数器也每线程一份（见上）：feeder 的 `lift_one` 调用不推进主线程的采样相位。
-bool liftOneProfileSampleDue();
-std::uint64_t liftOneProfileNowNs();
-}  // namespace lift
+// ② 单指令宿主原语 `lift_one` —— **已删除**（REQ-01M90KQJEGZ32MG7AAQG0BEDW3 的 A 部分）。
+//   五类 guest 原子 RMW 改成 inline 发射 + C2 闸（`kLiftStopAtomic`）；其余曾走它的形态
+//   改成生成期硬失败（发射器 `fail()` ⇒ lift-gen exit 1）。执行路径不再解码 / 解释执行。
+//   `decode_cache` 模块随之删除（它只服务这个入口）；`HostServices::decoder()` 只留作诊断。
 
 // ②b 停机原语（2026-11-15，本轮：`lift_one` 调用点 → 0）。
 //   § 为什么需要它：`Hlt` / `Int3` / `Int` / `Op::Other`（助记符认识但没实现）在解释器里
@@ -187,6 +133,10 @@ enum LiftStopKind : std::uint32_t {
     kLiftStopIdivOverflow = 7,   // `exec_integer.cpp:281/290/293/300/303` → cpuFault("idiv 商溢出（#DE）")
     // MOVAPS/MOVDQA 的 m128 未按 16 字节对齐（`exec_fpu.cpp:1010-1016` → unimplemented）
     kLiftStopSseAlign = 8,
+    // guest 原子 RMW（`lock xadd` / `lock cmpxchg` / `xchg [mem]` / `lock or` / `lock and`）：
+    // 生成代码已经 inline 了 RMW，但 C2 闸判"这不是主线程 / 音频 feeder"⇒ 停在 RMW **之前**。
+    // 语义**唯一一份**在 `runtime/guest_atomic.h`（`lift_stop` 的这个 case 直接调它）。
+    kLiftStopAtomic = 9,
 };
 extern "C" void lift_stop(void* cpu, std::uint32_t ea, std::uint32_t kind);
 

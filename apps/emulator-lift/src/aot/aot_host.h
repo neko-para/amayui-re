@@ -237,21 +237,18 @@ struct AotRunResult {
 // ★ 三条硬口径（父级任务书）：
 //   ① **默认关闭**：没有 `--profile` 时行为 / 产物 / 输出**逐字不变**（新增的只有 `--help` 那一行）。
 //   ② **采样，不逐次**：三个固定 stride（下面常量），⛔ 不在热路径上对每一次调用计时。
-//      为什么必须采样：`lift_one` 单次 70–150 ns，而两次 `steady_clock::now()` 本身就是 ~40 ns
-//      ⇒ 逐次计时是与被测对象同量级的仪器。1/1024 把它压到 ~0.1%。
+//      为什么必须采样：单次派发 / shim 调用的量级与两次 `steady_clock::now()`（~40 ns）同量级
+//      ⇒ 逐次计时是与被测对象同量级的仪器。1/4096 把它压到 ~0.02%。
 //   ③ **不改任何语义**：只读计数器；`frames` / `stop` / `misses` / arena / 末帧 hash / `insns`
 //      在开/关两档必须逐位一致（父级验证 3 就是拿这两档对账）。
 //
 // ★ 读数的四个落点（都在 stdout 里、都有固定前缀，`Select-String` 能抓）：
-//   `frame-ms:`（每帧一行，Present 时打）/ `dispatch-top:`（top-20）/
-//   `liftone:`（op 汇总 + top-20 (op,EA)）/ `shim:`（top-15）/ `freq:`（机器频率校准）。
+//   `frame-ms:`（每帧一行，Present 时打）/ `dispatch-top:`（top-20）/ `shim:`（top-15）/ `freq:`。
+//   ★ 2026-12-04：`liftone:` / `liftone-phase:` / `decode-cache:` 三组随 `lift_one` 拆除一起删除。
 // =====================================================================================
 struct AotProfile {
     // ---- 采样率（固定间隔；**会打进输出头**，⛔ 不把数字抄进散文）----
     static constexpr std::uint64_t kDispatchStride = 4096;  // 每 N 次派发采样一次（自计时间隔法）
-    // ★ `lift_one` 的 stride **只有一份**：`lift::kLiftOneProfileStride`（`runtime/lift_abi.h`）——
-    //   计数器在 `lift_abi.cpp` 里（`lift_one` 是生成物直接 call 的，宿主看不见），这里只引用它。
-    static constexpr std::uint64_t kLiftOneStride = lift::kLiftOneProfileStride;
     // ★ shim 的 stride 是**每个 shim 各自**的调用序号（用 `ShimDef::call_count`），不是全体调用数。
     //   为什么不用 1/1024：全体 1/1024 下，调用数只有几百的 shim（`D3D9::Present` = 300 次）拿到
     //   0–1 个样本 ⇒ "总量"会整块失真（实测 on1 恰好 1 个样本、3.8 ms/次 ⇒ 折算 1.15 s，
@@ -267,7 +264,7 @@ struct AotProfile {
     double ghz = 0.0;           // 实测 TSC 频率（GHz）；0 = 不可用
     double calib_ms = 0.0;      // 校准忙循环的墙钟长度（ms）
     std::uint64_t calib_ticks = 0;  // 校准忙循环里走过的 ticks
-    // 仪器自身的一次取时开销（ns；实测，不猜）—— 读数时必须知道它是不是与 `lift_one` 同量级。
+    // 仪器自身的一次取时开销（ns；实测，不猜）—— 读数时必须知道它是不是与被测区间同量级。
     double clock_read_ns = 0.0;
     // 本轮 `run()` 的墙钟长度（ms；`run()` 收口时写）—— 只给"占墙钟 x%"用。
     double wall_ms = 0.0;
@@ -281,19 +278,6 @@ struct AotProfile {
     std::uint64_t dispatch_total = 0;    // 采样区间累计（ticks；`tsc_ok == false` 时是 ns）
     // ea → {样本数, ticks}
     std::map<std::uint32_t, std::pair<std::uint64_t, std::uint64_t>> dispatch_by_ea;
-    // ---- ③ lift_one 归因（按 EA 聚合；一个 EA 只对应一条静态指令 ⇒ op 由样本带入）----
-    struct LiftOneStat {
-        std::uint64_t n = 0;    // 样本数
-        std::uint64_t ns = 0;   // 采样到的单次耗时之和
-        std::string op;         // 该 EA 的 op 名（`opName(in.op)`；首次样本记下）
-    };
-    std::uint64_t liftone_samples = 0;
-    std::map<std::uint32_t, LiftOneStat> liftone_by_ea;
-    // ★ 四桶归因（A 换入 / B 解码 / C 执行 / D 回读）：**按 op** 累计（样本数与 `liftone_samples` 同一个集合）。
-    //   ⛔ 只用于归因（"慢在哪一段"），不进任何判据；每段含一次取时（~20 ns 地板，见 `clock_read_ns`）。
-    static constexpr int kLiftOnePhaseCount = 4;
-    std::map<std::string, std::array<std::uint64_t, kLiftOnePhaseCount>> liftone_phase_by_op;
-    std::array<std::uint64_t, kLiftOnePhaseCount> liftone_phase_total{};
     // ---- ④ shim 归因（**总量**，不是最慢一次 ⇒ 与解释器 `shimmax` 不同）----
     struct ShimStat {
         std::uint64_t n = 0;      // 样本数
@@ -411,10 +395,8 @@ public:
     // ---- 采样式内部 profile（`--profile`）----
     // `run()` 开头调一次：清空上一轮的账 + 跑机器频率校准（忙循环，只在开档时）。
     void beginProfile();
-    // 关档时调一次：摘掉 `lift_one` 的采样钩子（⛔ 不给"上一轮开过"留一条还在计时的缝）。
+    // 关档时调一次：清空上一轮的账（⛔ 不给"上一轮开过"留一条还在计时的缝）。
     void stopProfile();
-    // `lift_one` 采样钩子的落点（转发见 `aot_host.cpp` 的 `aotLiftOneProfileHook`）。
-    void noteProfileLiftOne(const lift::LiftOneProfileSample& s);
     // 表块（`prof_.on == false` 时**一行都不打** ⇒ 关档逐字不变）。
     void printProfile(std::FILE* out) const;
     AotProfile& profile() { return prof_; }

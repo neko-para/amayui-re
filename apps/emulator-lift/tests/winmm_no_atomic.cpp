@@ -11,10 +11,11 @@
 //      ⇒ 停在 `lock xadd`、data 仍 0；恢复主线程 ⇒ 正常跑到哨兵、data==1、eax==0。
 //   ④ `guestToken().violations() == 0`。
 //
-// ★ 覆盖边界（⛔ 不要把这里说成"测了 AOT 的 lock"）：③ 是**解释器**路径。AOT 侧本阶段的
-//   做法是 `unsupportedReasonOf` 把原子指令 **deopt 到 `lift_one`**（→ `execInsn` →
-//   `execInteger` 的同一道闸）⇒ 本文件没有 AOT 内联臂的 pure 端到端；AOT 的现有覆盖只有
-//   `lift-ops-diff` 的 `lock cmpxchg @ 0x004EACA0`（主线程，证明"语义不变"）。
+// ★ 覆盖边界：③ 是**解释器**路径。AOT 侧自 2026-12-04 起把原子 RMW **inline 发射**并在站点前发
+//   C2 闸（`@lift_stop(..., i32 9)` / `kLiftStopAtomic`）；`tests/atomic_inline.cpp`（CTest
+//   `lift-atomic-inline`）检查生成物 IR 的形状（闸的条件来自 `cpu` 的两个 bool、冷块调
+//   `lift_stop`）。⚠ 那条是 **IR 断言**，不是端到端：AOT 的 winmm 第二上下文仍没有跑合成的
+//   `lock xadd`（`lift-ops-diff` 的 `lock cmpxchg @ 0x004EACA0` 是主线程、证明"语义不变"）。
 //
 // ★ 夹具：`Fixture`（`Machine` + `initBare` + `prepareStack`）+ 自己铺主 TEB / TLS 页
 //   （`initBare` 不建；照 `tests/winmm_context.cpp` 的 `setupMainTeb`）+ `WinmmContext::prepare`。

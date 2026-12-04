@@ -241,8 +241,7 @@ target_link_libraries(emulator-lift-runtime PRIVATE
 # 产品二进制也要链它们（lifted 代码 call 的是这两个 C 入口）；不是测试专用。
 target_sources(emulator-lift-runtime PRIVATE
     runtime/lift_abi.cpp
-    runtime/lift_intrinsics.cpp
-    runtime/decode_cache.cpp)
+    runtime/lift_intrinsics.cpp)
 
 # ---- UI 脚本内核适配器（唯一 include quickjs.h 的产品 TU）-----------------------------
 target_sources(emulator-lift-runtime PRIVATE ui/script_quickjs.cpp)
@@ -374,6 +373,12 @@ endif()
 # =====================================================================================
 if(LIFT_AOT_OBJS)
     add_library(emulator-lift-aot-core SHARED ${LIFT_AOT_OBJS})
+    # ★ 2026-12-04（A 部分实测）：`EXTERNAL_OBJECT` 的 `.obj` 不会自动进 Ninja 图（见
+    #   `src/aot/CMakeLists.txt` 的 `emulator-lift-aot-objs`）⇒ 必须显式 order-only 依赖，
+    #   否则改 `.ll` 后 core 静默链旧对象（undefined symbol / 旧语义）。
+    if(TARGET emulator-lift-aot-objs)
+        add_dependencies(emulator-lift-aot-core emulator-lift-aot-objs)
+    endif()
 else()
     # 替身（缺 clang / 执行源 / closure.txt）：仍产出 DLL，运行期由 runApp 响亮报告并 exit 1。
     file(WRITE "${LIFT_AOT_DIR}/lift_aot_stub.cpp"
