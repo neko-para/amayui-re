@@ -457,11 +457,6 @@ if(APPLE)
     set_target_properties(emulator-lift-aot-core PROPERTIES INSTALL_NAME_DIR "@rpath")
     set_source_files_properties("${LIFT_MAC_ICNS}" PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
     target_sources(emulator-lift-gui PRIVATE "${LIFT_MAC_ICNS}")
-    # 构建树里的 .app 也立即 ad-hoc 签名（install 会改 rpath，之后仍由 install(CODE) 重签）。
-    add_custom_command(TARGET emulator-lift-gui POST_BUILD
-        COMMAND /usr/bin/codesign --force --sign - "$<TARGET_BUNDLE_DIR:emulator-lift-gui>"
-        COMMENT "ad-hoc codesign $<TARGET_BUNDLE_DIR:emulator-lift-gui>"
-        VERBATIM)
 else()
     set_target_properties(emulator-lift-gui PROPERTIES OUTPUT_NAME "AGE-CN")
 endif()
@@ -488,7 +483,7 @@ endif()
 lift_assert_aot_shape("${LIFT_AOT_OBJS}")
 
 # =====================================================================================
-# GUI install tree：CMake 负责“二进制 + core dylib/DLL + install rpath + ad-hoc 签名”。
+# GUI install tree：CMake 负责“二进制 + core dylib/DLL + install rpath”；签名归 package。
 # package / gui-config-preflight 只认这个确定路径，⛔ 不再在构建树里找 GUI 入口。
 #   mac:  <prefix>/AmayuiCN.app/Contents/MacOS/{AGE-CN,libemulator-lift-aot-core.dylib}
 #   win:  <prefix>/{AGE-CN.exe,emulator-lift-aot-core.dll}
@@ -497,7 +492,7 @@ lift_assert_aot_shape("${LIFT_AOT_OBJS}")
 if(APPLE)
     # CMake 的 MACOSX_BUNDLE 产物是完整的 AGE-CN.app（Info.plist / 图标 /
     # Contents/MacOS/AGE-CN 都由 CMake 放好）；install 只负责整包落 prefix，
-    # 之后 `install(CODE)` 把目录名改成发行名 AmayuiCN.app 并 ad-hoc 签名。
+    # 之后 `install(CODE)` 把目录名改成发行名 AmayuiCN.app；ad-hoc 签名由 package 做。
     install(TARGETS emulator-lift-gui
         BUNDLE DESTINATION "."
         COMPONENT gui)
@@ -514,32 +509,20 @@ else()
         COMPONENT gui)
 endif()
 if(APPLE)
-    # ★ CMake 是签名的唯一 owner：install 已经改好 rpath，之后再 ad-hoc 签。
-    #   先签嵌套 dylib，再签 .app；不公证、不需要额外 flag。
+    # CMake 只做 bundle 目录改名；ad-hoc 签名由外部 package 脚本在最终分发包上执行一次
+    # （Ninja 构建树不负责签名；package 用 codesign --force --deep --sign -）。
     install(CODE [[
         # CMake 的 bundle 名由 target OUTPUT_NAME 决定（AGE-CN.app）；发行目录名固定
         # AmayuiCN.app，因此在 install 阶段做一次纯 rename（不重写 bundle 内容）。
         if(EXISTS "${CMAKE_INSTALL_PREFIX}/AGE-CN.app")
-            # 重复 install 到同一 prefix 时，先删旧发行目录，避免 rename 撞已存在目录。
             if(EXISTS "${CMAKE_INSTALL_PREFIX}/AmayuiCN.app")
                 file(REMOVE_RECURSE "${CMAKE_INSTALL_PREFIX}/AmayuiCN.app")
             endif()
             file(RENAME "${CMAKE_INSTALL_PREFIX}/AGE-CN.app" "${CMAKE_INSTALL_PREFIX}/AmayuiCN.app")
         endif()
-        set(_app "${CMAKE_INSTALL_PREFIX}/AmayuiCN.app")
-        set(_dylib "${_app}/Contents/MacOS/libemulator-lift-aot-core.dylib")
-        if(EXISTS "${_dylib}")
-            execute_process(COMMAND /usr/bin/codesign --force --sign - "${_dylib}"
-                            RESULT_VARIABLE _dylib_sign_rc)
-            if(NOT _dylib_sign_rc EQUAL 0)
-                message(FATAL_ERROR "ad-hoc codesign failed for ${_dylib} (rc=${_dylib_sign_rc})")
-            endif()
-        endif()
-        execute_process(COMMAND /usr/bin/codesign --force --sign - "${_app}"
-                        RESULT_VARIABLE _app_sign_rc)
-        if(NOT _app_sign_rc EQUAL 0)
-            message(FATAL_ERROR "ad-hoc codesign failed for ${_app} (rc=${_app_sign_rc})")
-        endif()
+        # 构建树可能残留旧签名的 _CodeSignature；install tree 必须无签名，
+        # 由 package 对最终 .app 统一签一次。
+        file(REMOVE_RECURSE "${CMAKE_INSTALL_PREFIX}/AmayuiCN.app/Contents/_CodeSignature")
     ]] COMPONENT gui)
 endif()
 
@@ -560,7 +543,7 @@ add_custom_command(
     DEPENDS emulator-lift-gui emulator-lift-aot-core ${LIFT_GUI_RESOURCE_DEP}
             "${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt"
             "${CMAKE_BINARY_DIR}/cmake_install.cmake"
-    COMMENT "stage GUI install tree (AGE-CN + core dylib/DLL, ad-hoc signed on mac) -> out/gui-stage"
+    COMMENT "stage GUI install tree (AGE-CN + core dylib/DLL) -> out/gui-stage"
     VERBATIM)
 add_custom_target(emulator-lift-gui-stage DEPENDS "${LIFT_GUI_STAGE}/.stamp")
 

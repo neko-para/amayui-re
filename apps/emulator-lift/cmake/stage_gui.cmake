@@ -11,6 +11,9 @@ if(NOT DEFINED BUILD_DIR OR NOT DEFINED STAGE_DIR)
 endif()
 
 file(MAKE_DIRECTORY "${STAGE_DIR}")
+# 构建树的 .app 可能带着旧签名的 _CodeSignature；stage 是“未签名 install tree”，
+# 签名由 package 对最终 .app 做一次。
+file(REMOVE_RECURSE "${STAGE_DIR}/AmayuiCN.app/Contents/_CodeSignature")
 file(GLOB _lift_stage_dlls "${BUILD_DIR}/*.dll")
 foreach(_dll IN LISTS _lift_stage_dlls)
     file(COPY "${_dll}" DESTINATION "${STAGE_DIR}")

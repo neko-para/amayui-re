@@ -131,7 +131,7 @@ AmayuiCN
 ## 8. 手工 QA 配方（临时 distRoot）
 
 ```bash
-# 先由 CMake 产出 install tree（mac 是已 ad-hoc 签名的 AmayuiCN.app）
+# 先由 CMake 产出 install tree（mac 是未签名的 AmayuiCN.app；package 最终签名）
 cmake --build apps/emulator-lift/out --target emulator-lift-gui-stage
 ROOT=$(mktemp -d /tmp/amayui-plugin-qa.XXXXXX)
 mkdir -p "$ROOT/resources/plugins" "$ROOT/plugins" "$ROOT/game" "$ROOT/fonts"
