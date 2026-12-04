@@ -108,7 +108,7 @@ int main(int argc, char** argv) {
     using namespace lift_test;
 
     if (argc < 2) {
-        LIFT_SKIP("需要 CTest 传 <emulator-lift-aot.exe>（见 CMakeLists 的 cli-aot-flags）");
+        LIFT_SKIP("需要 CTest 传 <amayui-cli.exe>（见 CMakeLists 的 cli-aot-flags）");
     }
     const fs::path exe = fs::path(argv[1]);
     LIFT_CHECK(fs::exists(exe));

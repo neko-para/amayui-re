@@ -253,13 +253,13 @@ bool runConfigWindow(const ConfigWindowInput& in, ConfigWindowState* state, Conf
     res.had_video = (SDL_WasInit(SDL_INIT_VIDEO) & SDL_INIT_VIDEO) != 0;
     res.had_events = (SDL_WasInit(SDL_INIT_EVENTS) & SDL_INIT_EVENTS) != 0;
     if (!res.had_video && !SDL_InitSubSystem(SDL_INIT_VIDEO)) {
-        printStderr(std::string("emulator-lift-gui: SDL_Init(VIDEO) 失败（无法显示配置窗口）：") +
+        printStderr(std::string("amayui: SDL_Init(VIDEO) 失败（无法显示配置窗口）：") +
                     SDL_GetError());
         return false;
     }
     if (!res.had_events && (SDL_WasInit(SDL_INIT_EVENTS) & SDL_INIT_EVENTS) == 0 &&
         !SDL_InitSubSystem(SDL_INIT_EVENTS)) {
-        printStderr(std::string("emulator-lift-gui: SDL_Init(EVENTS) 失败（无法显示配置窗口）：") +
+        printStderr(std::string("amayui: SDL_Init(EVENTS) 失败（无法显示配置窗口）：") +
                     SDL_GetError());
         return false;
     }
@@ -273,7 +273,7 @@ bool runConfigWindow(const ConfigWindowInput& in, ConfigWindowState* state, Conf
     if (!SDL_CreateWindowAndRenderer("AmayuiCN", window_w, window_h, window_flags, &res.window,
                                      &res.renderer) ||
         res.window == nullptr || res.renderer == nullptr) {
-        printStderr(std::string("emulator-lift-gui: 创建配置窗口失败：") + SDL_GetError());
+        printStderr(std::string("amayui: 创建配置窗口失败：") + SDL_GetError());
         return false;
     }
     SDL_SetWindowPosition(res.window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
@@ -282,7 +282,7 @@ bool runConfigWindow(const ConfigWindowInput& in, ConfigWindowState* state, Conf
 
     IMGUI_CHECKVERSION();
     if (ImGui::CreateContext() == nullptr) {
-        printStderr("emulator-lift-gui: ImGui::CreateContext 失败（内存不足）");
+        printStderr("amayui: ImGui::CreateContext 失败（内存不足）");
         return false;
     }
     res.imgui_context = true;
@@ -310,12 +310,12 @@ bool runConfigWindow(const ConfigWindowInput& in, ConfigWindowState* state, Conf
     if (!window_font.warning.empty()) state->banner_warning = window_font.warning;
 
     if (!ImGui_ImplSDL3_InitForSDLRenderer(res.window, res.renderer)) {
-        printStderr("emulator-lift-gui: ImGui SDL3 后端初始化失败");
+        printStderr("amayui: ImGui SDL3 后端初始化失败");
         return false;
     }
     res.sdl3_backend = true;
     if (!ImGui_ImplSDLRenderer3_Init(res.renderer)) {
-        printStderr("emulator-lift-gui: ImGui SDL_Renderer3 后端初始化失败");
+        printStderr("amayui: ImGui SDL_Renderer3 后端初始化失败");
         return false;
     }
     res.renderer_backend = true;

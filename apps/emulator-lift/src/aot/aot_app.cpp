@@ -1,4 +1,4 @@
-// emulator-lift-aot · 入口 / CLI（Shape A）
+// amayui-cli · 入口 / CLI（Shape A）
 //
 // ★ 本文件是**新的** main：⛔ 不 include `machine.h`、⛔ 不实例化 `Machine`、⛔ 不调用
 //   `Machine::run` / `BlockCache::get`。它只做四件事：
@@ -99,7 +99,7 @@ const char* const kGuiHelp =
 
 void usage(bool gui) {
     std::printf(
-        "emulator-lift-aot —— 执行构建期 lift 出来的 AGE.EXE 代码\n"
+        "amayui-cli —— 执行构建期 lift 出来的 AGE.EXE 代码\n"
         "  --exe <path>            执行源 PE（缺省：env LIFT_AGE_EXE / AMAYUI_AGE_EXE → 仓库内入库件；\n"
         "                          须与构建期 pin 一致）\n"
         "  --game-dir <path>       guest 文件系统根（缺省 env AMAYUI_GAME_DIR / AMAYUI_INSTALL）\n"
@@ -299,7 +299,7 @@ bool textIsUnderDir(const std::string& root, const std::string& path) {
 }
 
 // 资源根：词法规范化 + （若 argv[0] 是相对路径）按 cwd 变成绝对。
-// ★ 为什么允许这一步吃 cwd：只有 `argv[0]` 本身是相对路径（`./dist/AGE-CN`）时才会发生，
+// ★ 为什么允许这一步吃 cwd：只有 `argv[0]` 本身是相对路径（`./dist/amayui`）时才会发生，
 //   而那种调用的 cwd 本来就是"从哪跑"的显式输入；配置 / `--bundle-dir` 的相对值仍只按
 //   distRoot 解析（⛔ 不另开"相对谁"的第二套规则）。
 std::string absoluteHostText(const std::string& path) {
@@ -317,7 +317,7 @@ BundleStartup resolveBundleStartup(const std::string& cli_value, bool cli_set,
                                    const std::string& dist_root) {
     BundleStartup out;
     // 词法规范化（`./dist/` ⇒ `dist/`；⛔ 不 realpath、⛔ 不查 cwd）。
-    // ★ 必须两边都规范化再做前缀判定：相对 argv[0]（`./dist/emulator-lift-aot`）的 distRoot
+    // ★ 必须两边都规范化再做前缀判定：相对 argv[0]（`./dist/amayui-cli`）的 distRoot
     //   自带 `./`，而 `lexicalHostPath` 会把 join 出来的路径里的 `./` 去掉 ⇒ 不规范化会误判"不在之下"。
     const std::string root = absoluteHostText(dist_root);
     const bool explicit_set = cli_set || !config_value.empty();
@@ -386,7 +386,7 @@ void printBundleFailure(const lift::BundleManifestReport& rep) {
         }
     }
     const std::size_t passed = rep.entries >= rep.problems.size() ? rep.entries - rep.problems.size() : 0;
-    std::fprintf(stderr, "emulator-lift-aot: bundle 清单校验失败：%s\n", rep.path.c_str());
+    std::fprintf(stderr, "amayui-cli: bundle 清单校验失败：%s\n", rep.path.c_str());
     std::fprintf(stderr, "  件数 %zu：通过 %zu / 缺件 %zu / 大小不符 %zu / sha256 不符 %zu",
                  rep.entries, passed, missing, size, sha);
     if (unreadable != 0) std::fprintf(stderr, " / 读不出 %zu", unreadable);
@@ -407,7 +407,7 @@ void printBundleFailure(const lift::BundleManifestReport& rep) {
 }
 
 void printBundleFatal(const lift::BundleManifestReport& rep) {
-    std::fprintf(stderr, "emulator-lift-aot: bundle 清单不可用：%s\n", rep.path.c_str());
+    std::fprintf(stderr, "amayui-cli: bundle 清单不可用：%s\n", rep.path.c_str());
     std::fprintf(stderr, "  %s\n", rep.fatal.c_str());
     std::fprintf(stderr, "  ⇒ 拒绝启动（exit 2）\n");
 }
@@ -564,7 +564,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
         const std::string& a = args[i];
         auto needValue = [&](const char* flag, std::string* dst) {
             if (i + 1 >= args.size()) {
-                std::fprintf(stderr, "emulator-lift-aot: %s 需要一个值\n", flag);
+                std::fprintf(stderr, "amayui-cli: %s 需要一个值\n", flag);
                 return false;
             }
             *dst = args[++i];
@@ -599,7 +599,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
             }
             if (!digits_only) {
                 std::fprintf(stderr,
-                             "emulator-lift-aot: --vfs-cache-mb 需要非负整数（MiB，0 = 关）：`%s`\n",
+                             "amayui-cli: --vfs-cache-mb 需要非负整数（MiB，0 = 关）：`%s`\n",
                              v.c_str());
                 return 2;
             }
@@ -610,7 +610,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
             std::string v;
             if (!needValue("--vfs-dir-index", &v)) return 2;
             if (v != "0" && v != "1") {
-                std::fprintf(stderr, "emulator-lift-aot: --vfs-dir-index 需要 0 或 1：`%s`\n", v.c_str());
+                std::fprintf(stderr, "amayui-cli: --vfs-dir-index 需要 0 或 1：`%s`\n", v.c_str());
                 return 2;
             }
             vfs_dir_index = (v == "1");
@@ -626,7 +626,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
             char* endp = nullptr;
             const unsigned long long n = std::strtoull(v.c_str(), &endp, 10);
             if (endp == v.c_str() || *endp != '\0') {
-                std::fprintf(stderr, "emulator-lift-aot: --max-frames 需要非负整数：`%s`\n", v.c_str());
+                std::fprintf(stderr, "amayui-cli: --max-frames 需要非负整数：`%s`\n", v.c_str());
                 return 2;
             }
             run_opts.max_frames = static_cast<std::uint32_t>(n);
@@ -636,7 +636,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
             char* endp = nullptr;
             const unsigned long long n = std::strtoull(v.c_str(), &endp, 10);
             if (endp == v.c_str() || *endp != '\0') {
-                std::fprintf(stderr, "emulator-lift-aot: --max-insns 需要非负整数：`%s`\n", v.c_str());
+                std::fprintf(stderr, "amayui-cli: --max-insns 需要非负整数：`%s`\n", v.c_str());
                 return 2;
             }
             run_opts.max_insns = n;
@@ -644,7 +644,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
             std::string v;
             if (!needValue("--until", &v)) return 2;
             if (!parseU32Hex(v, &run_opts.until_ea)) {
-                std::fprintf(stderr, "emulator-lift-aot: --until 需要一个 hex EA：`%s`\n", v.c_str());
+                std::fprintf(stderr, "amayui-cli: --until 需要一个 hex EA：`%s`\n", v.c_str());
                 return 2;
             }
         } else if (a == "--time-limit") {
@@ -653,7 +653,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
             char* endp = nullptr;
             const double d = std::strtod(v.c_str(), &endp);
             if (endp == v.c_str() || *endp != '\0' || d < 0.0) {
-                std::fprintf(stderr, "emulator-lift-aot: --time-limit 需要非负数：`%s`\n", v.c_str());
+                std::fprintf(stderr, "amayui-cli: --time-limit 需要非负数：`%s`\n", v.c_str());
                 return 2;
             }
             run_opts.time_limit_sec = d;
@@ -664,7 +664,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
             if (!needValue("--audio-dump", &audio_dump)) return 2;
             // ★ 空串不是"没有 dump"：argv 里给了 `""` 时静默当成没给会把"我要落盘"变成静默失效。
             if (audio_dump.empty()) {
-                std::fprintf(stderr, "emulator-lift-aot: --audio-dump 需要一个非空路径\n");
+                std::fprintf(stderr, "amayui-cli: --audio-dump 需要一个非空路径\n");
                 return 2;
             }
         } else if (a == "--sound") {
@@ -688,7 +688,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
             const unsigned long long n = digits_only ? std::strtoull(v.c_str(), &endp, 10) : 0ull;
             if (!digits_only || endp == v.c_str() || *endp != '\0' || n > 64ull) {
                 std::fprintf(stderr,
-                             "emulator-lift-aot: --baseline-lift 需要 0..64 的整数：`%s`\n",
+                             "amayui-cli: --baseline-lift 需要 0..64 的整数：`%s`\n",
                              v.c_str());
                 return 2;
             }
@@ -700,7 +700,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
             if (!needValue("--baseline-lift-by-size", &v)) return 2;
             if (v != "0" && v != "1") {
                 std::fprintf(stderr,
-                             "emulator-lift-aot: --baseline-lift-by-size 只收 0 / 1：`%s`\n",
+                             "amayui-cli: --baseline-lift-by-size 只收 0 / 1：`%s`\n",
                              v.c_str());
                 return 2;
             }
@@ -716,7 +716,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
             if (!needValue(a.c_str(), &v)) return 2;
             if (!isAbsoluteHostPath(v)) {
                 std::fprintf(stderr,
-                             "emulator-lift-aot: %s 需要**绝对路径**（收到 `%s`）⇒ exit 2"
+                             "amayui-cli: %s 需要**绝对路径**（收到 `%s`）⇒ exit 2"
                              "（--std-font 是主参数，--jp-font 是它的别名；⛔ 不猜路径 / 不解析相对路径；"
                              "不给这个参数 = 走缺省查找）\n",
                              a.c_str(), v.c_str());
@@ -724,7 +724,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
             }
             if (std_font_set && v != std_font) {
                 std::fprintf(stderr,
-                             "emulator-lift-aot: %s 与 %s 给了两份不同的路径（`%s` / `%s`）⇒ exit 2"
+                             "amayui-cli: %s 与 %s 给了两份不同的路径（`%s` / `%s`）⇒ exit 2"
                              "（--std-font 与 --jp-font 是同一个参数，⛔ 不静默取一个）\n",
                              std_font_flag.c_str(), a.c_str(), std_font.c_str(), v.c_str());
                 return 2;
@@ -741,7 +741,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
             if (!needValue("--font-face", &v)) return 2;
             if (!isAbsoluteHostPath(v)) {
                 std::fprintf(stderr,
-                             "emulator-lift-aot: --font-face 需要**绝对路径**（收到 `%s`）⇒ exit 2"
+                             "amayui-cli: --font-face 需要**绝对路径**（收到 `%s`）⇒ exit 2"
                              "（⛔ 不猜路径 / 不解析相对路径）\n",
                              v.c_str());
                 return 2;
@@ -763,7 +763,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
             if (!needValue("--log-level", &level)) return 2;
             if (!lift::logSetLevel(level.c_str())) {
                 std::fprintf(stderr,
-                             "emulator-lift-aot: --log-level 的值非法：`%s`"
+                             "amayui-cli: --log-level 的值非法：`%s`"
                              "（只能是 quiet / error / warn / info / debug / trace）\n",
                              level.c_str());
                 return 2;
@@ -787,7 +787,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
             const unsigned long long n = digits_only ? std::strtoull(v.c_str(), &endp, 10) : 0ull;
             if (!digits_only || endp == v.c_str() || *endp != '\0') {
                 std::fprintf(stderr,
-                             "emulator-lift-aot: --profile-slow-frames 需要非负整数（毫秒，0 = 关）：`%s`\n",
+                             "amayui-cli: --profile-slow-frames 需要非负整数（毫秒，0 = 关）：`%s`\n",
                              v.c_str());
                 return 2;
             }
@@ -838,7 +838,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
             char* endp = nullptr;
             const unsigned long long n = std::strtoull(v.c_str(), &endp, 10);
             if (endp == v.c_str() || *endp != '\0' || n > 65535ull) {
-                std::fprintf(stderr, "emulator-lift-aot: --control-port 需要 0..65535：`%s`\n", v.c_str());
+                std::fprintf(stderr, "amayui-cli: --control-port 需要 0..65535：`%s`\n", v.c_str());
                 return 2;
             }
             control_port = static_cast<std::uint32_t>(n);
@@ -849,7 +849,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
             char* endp = nullptr;
             const double d = std::strtod(v.c_str(), &endp);
             if (endp == v.c_str() || *endp != '\0' || d < 0.0) {
-                std::fprintf(stderr, "emulator-lift-aot: --control-idle-timeout 需要非负数：`%s`\n", v.c_str());
+                std::fprintf(stderr, "amayui-cli: --control-idle-timeout 需要非负数：`%s`\n", v.c_str());
                 return 2;
             }
             control_idle_s = d;
@@ -860,7 +860,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
             char* endp = nullptr;
             const double d = std::strtod(v.c_str(), &endp);
             if (endp == v.c_str() || *endp != '\0' || d < 0.0) {
-                std::fprintf(stderr, "emulator-lift-aot: --control-orphan-timeout 需要非负数：`%s`\n",
+                std::fprintf(stderr, "amayui-cli: --control-orphan-timeout 需要非负数：`%s`\n",
                              v.c_str());
                 return 2;
             }
@@ -872,7 +872,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
             char* endp = nullptr;
             const double d = std::strtod(v.c_str(), &endp);
             if (endp == v.c_str() || *endp != '\0' || !(d > 0.0)) {
-                std::fprintf(stderr, "emulator-lift-aot: --control-predicate-timeout 需要正数：`%s`\n",
+                std::fprintf(stderr, "amayui-cli: --control-predicate-timeout 需要正数：`%s`\n",
                              v.c_str());
                 return 2;
             }
@@ -887,7 +887,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
             char* endp = nullptr;
             const unsigned long long n = std::strtoull(v.c_str(), &endp, 10);
             if (endp == v.c_str() || *endp != '\0' || n > 0xFFFFFFFFull) {
-                std::fprintf(stderr, "emulator-lift-aot: --present-vsync 需要 0 / 1：`%s`\n", v.c_str());
+                std::fprintf(stderr, "amayui-cli: --present-vsync 需要 0 / 1：`%s`\n", v.c_str());
                 return 2;
             }
             present_vsync = static_cast<std::uint32_t>(n);
@@ -906,7 +906,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
             // ★ S1 复审：显式空串 ⇒ **exit 2**（⛔ 不静默当成"没有插件"）。
             if (v.empty()) {
                 std::fprintf(stderr,
-                             "emulator-lift-aot: --plugin 需要 id 或路径（收到空串）⇒ exit 2"
+                             "amayui-cli: --plugin 需要 id 或路径（收到空串）⇒ exit 2"
                              "（空串不是 id：id 只匹配 ^[A-Za-z0-9_-]{1,64}$；路径见 --help）\n");
                 return 2;
             }
@@ -920,7 +920,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
             std::map<std::string, lift::plugin::ConfigValue> domains;
             std::string why;
             if (!lift::plugin::PluginConfig::parseOverlay(v, &domains, &plugin_params, &why)) {
-                std::fprintf(stderr, "emulator-lift-aot: --plugin-param 的值非法（exit 2）：%s\n",
+                std::fprintf(stderr, "amayui-cli: --plugin-param 的值非法（exit 2）：%s\n",
                              why.c_str());
                 return 2;
             }
@@ -938,7 +938,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
             }
             const lift::UiInputModeParse parsed = lift::parseUiInputMode(v.c_str());
             if (!parsed.ok) {
-                std::fprintf(stderr, "emulator-lift-aot: --ui-input 的值非法：`%s`（%s）\n", v.c_str(),
+                std::fprintf(stderr, "amayui-cli: --ui-input 的值非法：`%s`（%s）\n", v.c_str(),
                              parsed.error != nullptr ? parsed.error : lift::kUiInputModeValues);
                 return 2;
             }
@@ -958,7 +958,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
             const unsigned long long n = std::strtoull(v.c_str(), &endp, 10);
             if (endp == v.c_str() || *endp != '\0') {
                 std::fprintf(stderr,
-                             "emulator-lift-aot: --present-screenshot-frame 需要非负整数：`%s`\n", v.c_str());
+                             "amayui-cli: --present-screenshot-frame 需要非负整数：`%s`\n", v.c_str());
                 return 2;
             }
             present_screenshot_frame = n;
@@ -969,7 +969,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
             if (!needValue("--scale", &v)) return 2;
             const lift::ScaleParse parsed = lift::parseScaleSpec(v.c_str());
             if (!parsed.ok) {
-                std::fprintf(stderr, "emulator-lift-aot: --scale 的值非法：`%s`（%s）\n", v.c_str(),
+                std::fprintf(stderr, "amayui-cli: --scale 的值非法：`%s`（%s）\n", v.c_str(),
                              parsed.error != nullptr ? parsed.error : "只能是 auto 或正数");
                 return 2;
             }
@@ -982,7 +982,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
             if (!needValue("--scale-filter", &v)) return 2;
             const lift::ScaleFilterParse parsed = lift::parseScaleFilterSpec(v.c_str());
             if (!parsed.ok) {
-                std::fprintf(stderr, "emulator-lift-aot: --scale-filter 的值非法：`%s`（%s）\n", v.c_str(),
+                std::fprintf(stderr, "amayui-cli: --scale-filter 的值非法：`%s`（%s）\n", v.c_str(),
                              parsed.error != nullptr ? parsed.error : "只能是 nearest 或 linear");
                 return 2;
             }
@@ -992,7 +992,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
             //   （`cli-aot-flags` 的判据不变）。`--no-ui` 不取值；`--config` 取值（CLI 之下的
             //   缺省来源，⛔ 不覆盖显式 `--game-dir` / `--exe`）。
             if (!gui_target) {
-                std::fprintf(stderr, "emulator-lift-aot: 未知参数：%s\n", a.c_str());
+                std::fprintf(stderr, "amayui-cli: 未知参数：%s\n", a.c_str());
                 usage(false);
                 return 2;
             }
@@ -1007,7 +1007,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
             //   （见循环后的那一段）；否则 `--user-run --help` 根本证明不了锁的存在。
             help_requested = true;
         } else {
-            std::fprintf(stderr, "emulator-lift-aot: 未知参数：%s\n", a.c_str());
+            std::fprintf(stderr, "amayui-cli: 未知参数：%s\n", a.c_str());
             usage(gui_target);
             return 2;
         }
@@ -1028,7 +1028,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
                               appdata_dir, args);
         // ★ 用户正常体验**无法预知何时崩**（随机 host fault，给不出复现步骤）⇒ 这里自动把 host fault
         //   交回系统：打印完现场（与缺省档逐字相同）后恢复 SIG_DFL 并 return，让 OS 用原始 fault PC
-        //   写 `~/Library/Logs/DiagnosticReports/emulator-lift-aot-*.ips`（口径见 runtime/memory.h）。
+        //   写 `~/Library/Logs/DiagnosticReports/amayui-cli-*.ips`（口径见 runtime/memory.h）。
         //   ⛔ 只影响 host fault；guest fault 的 `_Exit(3)` 不变。⛔ 非 `--user-run` 仍是 `_Exit(4)`
         //   （测试 / 自动化口径不变）；`LIFT_HOST_FAULT_CRASH=0` 可显式压掉这次自动开启。
         lift::setHostFaultCrashReport(true);
@@ -1203,7 +1203,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
         std::string why;
         if (!validateGameDir(game_dir, &why)) {
             std::fprintf(stderr,
-                         "emulator-lift-gui: 没找到可用的游戏目录（%s）\n"
+                         "amayui: 没找到可用的游戏目录（%s）\n"
                          "  需要：游戏安装目录（含 AGE.EXE）。\n"
                          "  ⇒ 用 --game-dir <path>，或按 安装说明.md 填 %s\n",
                          why.c_str(), joinHostPath(dist_root, "amayui.json").c_str());
@@ -1225,7 +1225,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
     //   ⛔ 不放宽成"认不出就当 off"：非法值仍 exit 2，并**点名合法值域**（人照它改）。
     const lift::AudioModeParse audio_parse = lift::parseAudioMode(audio_mode.c_str());
     if (!audio_parse.ok) {
-        std::fprintf(stderr, "emulator-lift-aot: --audio 的值非法：`%s`（%s）\n", audio_mode.c_str(),
+        std::fprintf(stderr, "amayui-cli: --audio 的值非法：`%s`（%s）\n", audio_mode.c_str(),
                      audio_parse.error != nullptr ? audio_parse.error : "值域 = off / sdl");
         return 2;
     }
@@ -1238,13 +1238,13 @@ int runApp(int argc, char** argv, const AppOptions& options) {
     if constexpr (!lift::kInstrument) {
         if (run_opts.profile || profile_slow_frames_set) {
             std::fprintf(stderr,
-                         "emulator-lift-aot: --profile / --profile-slow-frames 需要 LIFT_INSTRUMENT=ON 的"
+                         "amayui-cli: --profile / --profile-slow-frames 需要 LIFT_INSTRUMENT=ON 的"
                          "构建（当前二进制是 LIFT_INSTRUMENT=OFF：每派发 / 每 shim 仪器没有编译进来）\n");
             return 2;
         }
         if (run_opts.frame_log) {
             std::fprintf(stderr,
-                         "emulator-lift-aot: --frame-log 需要 LIFT_INSTRUMENT=ON 的构建（当前二进制是 "
+                         "amayui-cli: --frame-log 需要 LIFT_INSTRUMENT=ON 的构建（当前二进制是 "
                          "LIFT_INSTRUMENT=OFF：逐帧帧体没有编译进来）\n");
             return 2;
         }
@@ -1257,7 +1257,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
     //   ★ 值 0 也算"给了"：显式关（与不给等价）仍必须带 `--profile`，判据只有一条。
     if (profile_slow_frames_set && !run_opts.profile) {
         std::fprintf(stderr,
-                     "emulator-lift-aot: --profile-slow-frames 需要同时给 --profile"
+                     "amayui-cli: --profile-slow-frames 需要同时给 --profile"
                      "（它的 wall_ms 就是 --profile 的 `frame-ms` 帧间差；0 = 关）\n");
         return 2;
     }
@@ -1269,7 +1269,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
                              control_orphan_set || control_predicate_set;
     if (control_any && control_root.empty()) {
         std::fprintf(stderr,
-                     "emulator-lift-aot: --control-port / --control-idle-timeout / --control-orphan-timeout / "
+                     "amayui-cli: --control-port / --control-idle-timeout / --control-orphan-timeout / "
                      "--control-predicate-timeout 需要同时给 --control-root <dir>\n");
         return 2;
     }
@@ -1282,7 +1282,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
     if (!plugin_specs.empty()) {
         if (control_any) {
             std::fprintf(stderr,
-                         "emulator-lift-aot: --plugin 与 --control-root 互斥（控制层的 click/move 也走"
+                         "amayui-cli: --plugin 与 --control-root 互斥（控制层的 click/move 也走"
                          "输入写预算；C4 统一控制面之后再放开）⇒ exit 2\n");
             return 2;
         }
@@ -1292,7 +1292,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
         //   ⛔ 不静默忽略（那会让"我明明传了参数、插件却没收到"变成无症状的错）。
         //   ★ 判据是**给了几个 flag**（⛔ 不是 `plugin_params.empty()`：`{}` 是合法覆盖、但没有消费者）。
         std::fprintf(stderr,
-                     "emulator-lift-aot: --plugin-param 需要同时给 --plugin <id|path>"
+                     "amayui-cli: --plugin-param 需要同时给 --plugin <id|path>"
                      "（收到 %zu 个参数但没有插件）⇒ exit 2\n",
                      plugin_param_count);
         return 2;
@@ -1324,7 +1324,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
                 lift::plugin::resolvePluginSpec(spec, roots);
             if (resolved.status == lift::plugin::PluginResolveResult::Status::Ambiguous) {
                 std::fprintf(stderr,
-                             "emulator-lift-aot: --plugin id `%s` 命中 %zu 处（exit 2，⛔ 不静默取第一个）：\n",
+                             "amayui-cli: --plugin id `%s` 命中 %zu 处（exit 2，⛔ 不静默取第一个）：\n",
                              resolved.id.c_str(), resolved.hits.size());
                 for (const std::string& hit : resolved.hits) std::fprintf(stderr, "  %s\n", hit.c_str());
                 std::fputs("  ⇒ 用路径形式指定唯一一份（含 `.` / `/` / `\\` 的写法一律按路径）\n", stderr);
@@ -1333,7 +1333,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
             if (resolved.status == lift::plugin::PluginResolveResult::Status::ReservedShadowed) {
                 // ★ S2：⛔ 不静默让用户文件被内置件遮住（哪怕保留根里那份真的存在）。
                 std::fprintf(stderr,
-                             "emulator-lift-aot: `hud` 是**保留 id**，但用户插件根里存在 hud.js"
+                             "amayui-cli: `hud` 是**保留 id**，但用户插件根里存在 hud.js"
                              "（exit 2；⛔ 不静默被内置件遮住）：\n");
                 for (const std::string& hit : resolved.hits) std::fprintf(stderr, "  %s\n", hit.c_str());
                 std::fputs("  ⇒ 给那份文件改名，或用**路径形式**指定你要装载的那一份\n", stderr);
@@ -1342,7 +1342,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
             if (resolved.status == lift::plugin::PluginResolveResult::Status::NotFound) {
                 if (resolved.id == lift::plugin::kReservedHudId) {
                     std::fprintf(stderr,
-                                 "emulator-lift-aot: 找不到保留 id `hud`（exit 2；`--plugin hud` 的"
+                                 "amayui-cli: 找不到保留 id `hud`（exit 2；`--plugin hud` 的"
                                  "唯一解析入口）。搜索过：\n");
                     for (const std::string& candidate : resolved.searched) {
                         std::fprintf(stderr, "  %s\n", candidate.c_str());
@@ -1352,7 +1352,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
                     return 2;
                 }
                 std::fprintf(stderr,
-                             "emulator-lift-aot: --plugin 找不到 id `%s`（exit 2）。搜索过"
+                             "amayui-cli: --plugin 找不到 id `%s`（exit 2）。搜索过"
                              "（只查白名单根与它们的 routes/；⛔ 不查 lib/、不递归其它子目录）：\n",
                              resolved.id.c_str());
                 for (const std::string& candidate : resolved.searched) {
@@ -1370,7 +1370,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
                 //   列出全部候选（那才是可操作的信息）。
                 //   （保留 id `hud` 也走这一行，与普通 id 同形；用户口径 2026-11-25）。
                 if (readout_detail) {
-                    std::fprintf(stderr, "emulator-lift-aot: --plugin id=%s ⇒ %s\n", resolved.id.c_str(),
+                    std::fprintf(stderr, "amayui-cli: --plugin id=%s ⇒ %s\n", resolved.id.c_str(),
                                  resolved.path.c_str());
                 }
             }
@@ -1401,12 +1401,12 @@ int runApp(int argc, char** argv, const AppOptions& options) {
         if (dev_build) {
             // 开发构建（`out/` 下没有 resources/）：**随包**来源不自动装载；显式 `--plugin` 行为不变。
             //   ★ 用户脚本来源与清单无关 ⇒ 仍走下面的 `collectPluginPaths`（设计 §1）。
-            std::fprintf(stderr, "emulator-lift-gui: [plugin] %s\n", plugin_catalog.note.c_str());
+            std::fprintf(stderr, "amayui: [plugin] %s\n", plugin_catalog.note.c_str());
             std::fflush(stderr);
         }
         if (dev_build || plugin_catalog.ok()) {
             for (const std::string& warning : plugin_catalog.warnings) {
-                std::fprintf(stderr, "emulator-lift-gui: [plugin] 清单：%s\n", warning.c_str());
+                std::fprintf(stderr, "amayui: [plugin] 清单：%s\n", warning.c_str());
             }
             // ★ 过滤 + 拼路径（preflight 之后 ⇒ 读到的是**同一次启动**的 plugins.disabled /
             //   plugins.user_enabled；CLI 显式项已在 `plugin_paths` 里、排在最前）。
@@ -1414,14 +1414,14 @@ int runApp(int argc, char** argv, const AppOptions& options) {
                 plugin_catalog, dist_root, app_config.plugins_disabled,
                 app_config.plugins_user_enabled);
             for (const std::string& warning : plugin_plan.warnings) {
-                std::fprintf(stderr, "emulator-lift-gui: [plugin] %s\n", warning.c_str());
+                std::fprintf(stderr, "amayui: [plugin] %s\n", warning.c_str());
             }
             for (const std::string& path : plugin_plan.paths) plugin_paths.push_back(path);
 
             // 一次性 readout（缺省档也不吵）：只在真的自动装了东西时打一行。
             if (!plugin_plan.bundle_ids.empty() || !plugin_plan.paths.empty()) {
                 std::fprintf(stderr,
-                             "emulator-lift-gui: [plugin] 自动装载：随包 %zu / 用户 %zu"
+                             "amayui: [plugin] 自动装载：随包 %zu / 用户 %zu"
                              "（disabled %zu / user_enabled %zu）\n",
                              plugin_plan.bundle_ids.size(),
                              plugin_plan.paths.size() - plugin_plan.bundle_ids.size(),
@@ -1444,7 +1444,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
     {
         char dump_err[256] = {};
         if (!lift::initFaultDumpFromEnv(dump_err, sizeof(dump_err))) {
-            std::fprintf(stderr, "emulator-lift-aot: %s\n", dump_err);
+            std::fprintf(stderr, "amayui-cli: %s\n", dump_err);
             return 2;
         }
     }
@@ -1455,7 +1455,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
     {
         char watch_err[256] = {};
         if (!lift::initFaultWatchFromEnv(watch_err, sizeof(watch_err))) {
-            std::fprintf(stderr, "emulator-lift-aot: %s\n", watch_err);
+            std::fprintf(stderr, "amayui-cli: %s\n", watch_err);
             return 2;
         }
     }
@@ -1464,12 +1464,12 @@ int runApp(int argc, char** argv, const AppOptions& options) {
     // ★ `--cursor-warp` 是**平台**能力：Linux / 其它平台没有实现 ⇒ 启动即拒绝（exit 2）。
     //   判据与文案与解释器臂**同一处**（`runtime/present_flags.h`），⛔ 不在这里另写一句。
     if (cursor_warp && !lift::hostCursorPlatformSupported()) {
-        std::fprintf(stderr, lift::kCursorWarpUnsupportedFormat, "emulator-lift-aot",
+        std::fprintf(stderr, lift::kCursorWarpUnsupportedFormat, "amayui-cli",
                      lift::hostCursorPlatformName());
         return 2;
     }
     if (present_mode != "headless" && present_mode != "window" && present_mode != "auto") {
-        std::fprintf(stderr, "emulator-lift-aot: --present 只能是 headless / window / auto（收到 %s）\n",
+        std::fprintf(stderr, "amayui-cli: --present 只能是 headless / window / auto（收到 %s）\n",
                      present_mode.c_str());
         return 2;
     }
@@ -1485,7 +1485,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
     }
     if (present_mode != "headless" && present_driver.find("software") != std::string::npos) {
         std::fprintf(stderr,
-                     "emulator-lift-aot: ⚠ --present-driver 含 software ⇒ 这是**软件渲染**，不是 GPU 路径"
+                     "amayui-cli: ⚠ --present-driver 含 software ⇒ 这是**软件渲染**，不是 GPU 路径"
                      "（只用于测试 / 诊断）\n");
     }
 
@@ -1508,7 +1508,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
             resolveHostFontFace(font_face, config_font_face, dist_root, compiled_default, &font_tried,
                                 &font_why);
         if (resolved_face.empty()) {
-            std::fprintf(stderr, "emulator-lift-aot: 找不到可用的主字体（%s）。试过：\n",
+            std::fprintf(stderr, "amayui-cli: 找不到可用的主字体（%s）。试过：\n",
                          font_why.c_str());
             for (const std::string& candidate : font_tried) {
                 std::fprintf(stderr, "  - %s\n", candidate.c_str());
@@ -1545,7 +1545,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
     std::unique_ptr<lift::SdlWindow> display;
     {
         lift::SdlWindowOptions wopt;
-        wopt.title = "emulator-lift-aot";
+        wopt.title = "amayui-cli";
         wopt.driver_list = present_driver;
         wopt.vsync = present_vsync != 0;
         // headless / --present-hidden ⇒ 隐藏窗口（`--present headless` 不出现可见窗口）。
@@ -1572,7 +1572,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
         if (!ok && present_mode == "auto") {
             // `--present auto`：可见窗口打不开（无桌面）⇒ 退到隐藏的离屏窗口（GPU 仍必须成立）。
             std::fprintf(stderr,
-                         "emulator-lift-aot: --present auto：可见窗口打不开（%s）⇒ 改用隐藏的离屏窗口\n",
+                         "amayui-cli: --present auto：可见窗口打不开（%s）⇒ 改用隐藏的离屏窗口\n",
                          werr.c_str());
             if (!present_screenshot.empty()) {
                 std::fprintf(stderr, "  ⚠ --present-screenshot 不会产出（没有可见窗口可抓）\n");
@@ -1595,7 +1595,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
             //   ⛔ 不改 exit 2、不改判据（`lift/no-gpu-refuses-start` 仍靠"拒绝启动" + 原因里的 GPU 文案）。
             if (!ok) {
                 std::fprintf(stderr,
-                             "emulator-lift-aot: 拒绝启动 —— 窗口/字体初始化失败\n"
+                             "amayui-cli: 拒绝启动 —— 窗口/字体初始化失败\n"
                              "  原因：%s\n"
                              "  请检查：\n"
                              "    · 插件的 render（`--plugin hud` 等）需要宿主字体（`LIFT_HOST_FONT_PATH`，缺 ⇒ 硬错、\n"
@@ -1607,7 +1607,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
                 return 2;
             }
             std::fprintf(stderr,
-                         "emulator-lift-aot: 拒绝启动 —— 没有可用的 GPU 光栅化后端\n"
+                         "amayui-cli: 拒绝启动 —— 没有可用的 GPU 光栅化后端\n"
                          "  原因：GPU device 建出来了，但光栅化后端未激活（`rasterActive()==false`）\n"
                          "  本线只有 GPU 一个光栅实现（CPU 光栅已退休）；没有 GPU 就不启动。\n"
                          "  请检查：\n"
@@ -1628,7 +1628,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
     {
         std::string resolved;
         if (!resolveExePath(exe_path, exe_origin, &resolved, &tried)) {
-            std::fprintf(stderr, "emulator-lift-aot: 找不到执行源（拆壳件的字节）。找过：\n");
+            std::fprintf(stderr, "amayui-cli: 找不到执行源（拆壳件的字节）。找过：\n");
             for (const std::string& t : tried) std::fprintf(stderr, "  - %s\n", t.c_str());
             if (gui_target) {
                 // ★ 发行入口的错误面：⛔ 不提 cwd / git lfs（玩家机上没有开发树）。
@@ -1657,7 +1657,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
 
     // ---- ① 平台 + guest 地址空间 + 宿主服务装配 ----
     if (!host.init(&err)) {
-        std::fprintf(stderr, "emulator-lift-aot: 宿主装配失败：%s\n", err.c_str());
+        std::fprintf(stderr, "amayui-cli: 宿主装配失败：%s\n", err.c_str());
         return 1;
     }
     // ---- ①' S1/S2：CLI 的音频三参数落到音频引擎（`init` 里的缺省是 `configure(off,"",false)`）----
@@ -1665,7 +1665,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
     //   ★ 缺省档（不给 `--audio` / `--audio-dump` / `--sound`）⇒ 这里是 `configure(off,"",false)`，
     //     与 `init()` 里那次逐位相同 ⇒ 默认档输出逐字不变。
     if (!host.configureAudio(audio_parse.mode, audio_dump, sound, &err)) {
-        std::fprintf(stderr, "emulator-lift-aot: 音频后端 configure 失败：%s\n", err.c_str());
+        std::fprintf(stderr, "amayui-cli: 音频后端 configure 失败：%s\n", err.c_str());
         return 1;
     }
     // ★ GPU 光栅化后端：**必须在第一条 guest 指令之前**接到宿主服务上（口径已退役解释器臂的
@@ -1700,7 +1700,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
             bundle_dir_arg, bundle_dir_set, config_bundle_dir,
             /*app_bundle_required=*/options.hooks != nullptr && app_bundle, bundle_dist_root);
         if (!bs.error.empty()) {
-            std::fprintf(stderr, "emulator-lift-aot: %s\n  ⇒ 拒绝启动（exit 2）\n", bs.error.c_str());
+            std::fprintf(stderr, "amayui-cli: %s\n  ⇒ 拒绝启动（exit 2）\n", bs.error.c_str());
             return 2;
         }
         if (!bs.dir.empty()) {
@@ -1722,16 +1722,16 @@ int runApp(int argc, char** argv, const AppOptions& options) {
     if (!host.loadImage(exe_path, &err)) {
         if (host.pinMismatch()) {
             // ★ D1：打印两个哈希 + exit 2（⛔ 不降级、不警告后继续）。
-            std::fprintf(stderr, "emulator-lift-aot: exe pin 核对失败\n%s\n", err.c_str());
+            std::fprintf(stderr, "amayui-cli: exe pin 核对失败\n%s\n", err.c_str());
             return 2;
         }
-        std::fprintf(stderr, "emulator-lift-aot: 载入 PE 失败（%s）：%s\n", exe_path.c_str(), err.c_str());
+        std::fprintf(stderr, "amayui-cli: 载入 PE 失败（%s）：%s\n", exe_path.c_str(), err.c_str());
         return 1;
     }
 
     // ---- ③ 装配 guest 进程结构 + shim + cpu 初始寄存器 ----
     if (!host.prepare(&err)) {
-        std::fprintf(stderr, "emulator-lift-aot: 平台 bring-up 失败：%s\n", err.c_str());
+        std::fprintf(stderr, "amayui-cli: 平台 bring-up 失败：%s\n", err.c_str());
         return 1;
     }
 
@@ -1781,7 +1781,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
         {
             std::string appdata_err;
             if (!plugin_host->attachAppData(appdata_dir, game_dir, &appdata_err)) {
-                std::fprintf(stderr, "emulator-lift-aot: [plugin] ctx.appdata 不可用：%s\n",
+                std::fprintf(stderr, "amayui-cli: [plugin] ctx.appdata 不可用：%s\n",
                              appdata_err.c_str());
             }
         }
@@ -1791,7 +1791,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
         {
             std::string config_err;
             if (!plugin_host->attachConfig(&config_err)) {
-                std::fprintf(stderr, "emulator-lift-aot: --plugin 配置装载失败（exit 2）：%s\n",
+                std::fprintf(stderr, "amayui-cli: --plugin 配置装载失败（exit 2）：%s\n",
                              config_err.c_str());
                 return 2;
             }
@@ -1801,7 +1801,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
         for (const auto& overlay : plugin_param_overlays) {
             std::string overlay_err;
             if (!plugin_host->applyConfigOverlay(overlay, &overlay_err)) {
-                std::fprintf(stderr, "emulator-lift-aot: --plugin-param 覆盖失败（exit 2）：%s\n",
+                std::fprintf(stderr, "amayui-cli: --plugin-param 覆盖失败（exit 2）：%s\n",
                              overlay_err.c_str());
                 return 2;
             }
@@ -1816,7 +1816,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
         {
             patch_dir = overlay_index_dir;
             if (!patch_dir.empty()) {
-                std::fprintf(stderr, "emulator-lift-aot: --overlay-index ⇒ %s\n", patch_dir.c_str());
+                std::fprintf(stderr, "amayui-cli: --overlay-index ⇒ %s\n", patch_dir.c_str());
                 std::fflush(stderr);
             } else {
                 struct OverlayIndexCandidate {
@@ -1849,14 +1849,14 @@ int runApp(int argc, char** argv, const AppOptions& options) {
                 }
                 if (patch_dir.empty()) {
                     std::fprintf(stderr,
-                                 "emulator-lift-aot: [plugin] ctx.patch 不可用：没给 --overlay-index，"
+                                 "amayui-cli: [plugin] ctx.patch 不可用：没给 --overlay-index，"
                                  "按 exe 目录 / 编译期根也没找到 manifest.json（available=false）\n");
                     for (const OverlayIndexCandidate& candidate : candidates) {
                         std::fprintf(stderr, "  [missing] %s（%s）\n", candidate.dir.c_str(),
                                      candidate.origin.c_str());
                     }
                 } else {
-                    std::fprintf(stderr, "emulator-lift-aot: --overlay-index ⇒ %s\n", patch_dir.c_str());
+                    std::fprintf(stderr, "amayui-cli: --overlay-index ⇒ %s\n", patch_dir.c_str());
                 }
                 std::fflush(stderr);
             }
@@ -1864,14 +1864,14 @@ int runApp(int argc, char** argv, const AppOptions& options) {
         if (!patch_dir.empty()) {
             std::string patch_err;
             if (!plugin_host->attachPatchIndex(patch_dir, &patch_err)) {
-                std::fprintf(stderr, "emulator-lift-aot: [plugin] ctx.patch 不可用：%s\n",
+                std::fprintf(stderr, "amayui-cli: [plugin] ctx.patch 不可用：%s\n",
                              patch_err.c_str());
                 std::fflush(stderr);
             } else {
                 // 部分可用（manifest 有 mismatch）也要说出来：那是"有些脚本查不到"的唯一消息面。
                 const std::string patch_note = plugin_host->patchReason();
                 if (!patch_note.empty()) {
-                    std::fprintf(stderr, "emulator-lift-aot: [plugin] ctx.patch：%s\n",
+                    std::fprintf(stderr, "amayui-cli: [plugin] ctx.patch：%s\n",
                                  patch_note.c_str());
                     std::fflush(stderr);
                 }
@@ -1887,7 +1887,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
         std::string plugin_err;
         if (!plugin_host->initFromFiles(plugin_paths, plugin_params, host.uiHostOps(), &plugin_err,
                                         exeDirOf(args.empty() ? std::string() : args[0]))) {
-            std::fprintf(stderr, "emulator-lift-aot: --plugin 装载失败（exit 2）：%s\n",
+            std::fprintf(stderr, "amayui-cli: --plugin 装载失败（exit 2）：%s\n",
                          plugin_err.c_str());
             return 2;
         }
@@ -1908,7 +1908,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
         }
         // ★ ⑥ 按注册顺序逐个 `start(ctx)`（**加载期**；任一失败 ⇒ exit 2，⛔ 不强行启动）。
         if (!plugin_host->startAll(&plugin_err)) {
-            std::fprintf(stderr, "emulator-lift-aot: --plugin start 失败（exit 2）：%s\n",
+            std::fprintf(stderr, "amayui-cli: --plugin start 失败（exit 2）：%s\n",
                          plugin_err.c_str());
             return 2;
         }
@@ -1935,13 +1935,13 @@ int runApp(int argc, char** argv, const AppOptions& options) {
         if (host.vfs().resolve("AGERC.DLL", &agerc_host, &verr, true, true)) {
             if (!host.loadAgercModule(agerc_host, &err)) {
                 std::fprintf(stderr,
-                             "emulator-lift-aot: ⚠ AGERC.DLL 装载失败 ⇒ 继续（降级为\"没有 AGERC 镜像\"）\n"
+                             "amayui-cli: ⚠ AGERC.DLL 装载失败 ⇒ 继续（降级为\"没有 AGERC 镜像\"）\n"
                              "  %s\n  ⇒ LoadLibrary(\"AGERC.DLL\") 会返回 0 + 错误 126\n",
                              err.c_str());
             }
         } else {
             std::fprintf(stderr,
-                         "emulator-lift-aot: ⚠ --game-dir 下没有可解析的 AGERC.DLL（%s）⇒ "
+                         "amayui-cli: ⚠ --game-dir 下没有可解析的 AGERC.DLL（%s）⇒ "
                          "LoadLibrary(\"AGERC.DLL\") 会返回 0 + 错误 126\n",
                          verr.c_str());
         }
@@ -1951,14 +1951,14 @@ int runApp(int argc, char** argv, const AppOptions& options) {
     if (!lift::aot::generatedPresent()) {
         std::fprintf(stderr,
                      "\n"
-                     "⛔ emulator-lift-aot: **没有生成物**\n"
+                     "⛔ amayui-cli: **没有生成物**\n"
                      "   构建期缺 `clang` / 执行源（corpus/assets/age/AGE.EXE__dumped.sectfix.EXE）/\n"
                      "   `aot/closure.txt` 的任一项 ⇒ 这个 exe 里**没有任何 lifted 函数**，派发表为空\n"
                      "   （构建仍然成功，但**不能执行**）。⛔ 不静默跑成空壳：只打 bring-up 读数后 exit 1。\n"
                      "   修：装上 clang（`clang --version`）并确认执行源在场后重新 configure / build。\n\n");
-        std::printf("emulator-lift-aot: Shape A —— bring-up 读数（**没有生成物，未执行任何 guest 指令**）\n");
+        std::printf("amayui-cli: Shape A —— bring-up 读数（**没有生成物，未执行任何 guest 指令**）\n");
         // stub 档的 shape 也进启动 readout：它不谎报 `-O2/-lto`（那是"有生成物"的形状）。
-        std::printf("emulator-lift-aot: AOT 形状 LIFT_AOT_SHAPE=\"%s\"（split=%d；没有生成物）\n",
+        std::printf("amayui-cli: AOT 形状 LIFT_AOT_SHAPE=\"%s\"（split=%d；没有生成物）\n",
                     LIFT_AOT_SHAPE, static_cast<int>(LIFT_AOT_SPLIT));
         host.printReadout(stdout, run_opts.region_log, readout_detail);
         std::fflush(stdout);
@@ -1977,7 +1977,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
         const bool lto = std::strstr(shape, "-lto") != nullptr;
         // ★ 形状是**构建形状回显**（开发者读数）⇒ 只给 `--log-level info`。默认档不打。
         if (readout_detail) {
-            std::printf("emulator-lift-aot: AOT 形状 LIFT_AOT_SHAPE=\"%s\"（split=%d%s%s）\n", shape,
+            std::printf("amayui-cli: AOT 形状 LIFT_AOT_SHAPE=\"%s\"（split=%d%s%s）\n", shape,
                         static_cast<int>(LIFT_AOT_SPLIT), o2 ? " · -O2" : "", lto ? " · LTO" : "");
         }
         // ⚠ 非判据档是**警告**（在这上面得出的性能结论无效）⇒ 任何档都打。
@@ -2034,7 +2034,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
             lift::FontEngine* const font = sdl_display->ensureOverlayFont(&font_err);
             if (font == nullptr) {
                 std::fprintf(stderr,
-                             "emulator-lift-aot: --plugin 的 render 需要宿主字体（exit 2）：%s\n",
+                             "amayui-cli: --plugin 的 render 需要宿主字体（exit 2）：%s\n",
                              font_err.c_str());
                 return 2;
             }
@@ -2042,7 +2042,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
             plugin_host->setFont(font);
             std::string adopt_err;
             if (!sdl_display->adoptOverlayScript(*render_script, &adopt_err)) {
-                std::fprintf(stderr, "emulator-lift-aot: --plugin 的 render 接不进叠层（exit 2）：%s\n",
+                std::fprintf(stderr, "amayui-cli: --plugin 的 render 接不进叠层（exit 2）：%s\n",
                              adopt_err.c_str());
                 return 2;
             }
@@ -2078,7 +2078,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
     //   · `present` = sink 的 `describe()`，其中 `window=visible|hidden` 是"这轮看得见吗"的机械判据
     //     （取自 `SDL_GetWindowFlags`；headless 也建隐藏窗口 ⇒ 这一行**两个档位都打**）。
     if (readout_detail) {
-        std::printf("emulator-lift-aot: Shape A —— bring-up 完成，开始执行（派发表 %zu 项）\n",
+        std::printf("amayui-cli: Shape A —— bring-up 完成，开始执行（派发表 %zu 项）\n",
                     lift::aot::tableSize());
         std::printf("raster    : %s%s\n",
                     host.gpuRaster() != nullptr ? host.gpuRaster()->rasterName() : "(nullptr)",
@@ -2173,7 +2173,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
         copts.present = sdl_display->windowHidden() ? "hidden" : "visible";
         std::string ctl_err;
         if (!control.start(copts, &ctl_err)) {
-            std::fprintf(stderr, "emulator-lift-aot: 控制端点启动失败（exit 2）：%s\n", ctl_err.c_str());
+            std::fprintf(stderr, "amayui-cli: 控制端点启动失败（exit 2）：%s\n", ctl_err.c_str());
             return 2;
         }
         control_started = true;
@@ -2329,7 +2329,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
     }
     if (r.reason == lift::aot::AotStop::DecodeError) {
         // ★ "EA 不在表里 / 不是 shim" 这一类**必须**在 stderr 上也响亮一次（stdout 的摘要可能被管道吞）。
-        std::fprintf(stderr, "emulator-lift-aot: ⛔ 停在一个派发表里没有的 EA：%s\n", r.detail.c_str());
+        std::fprintf(stderr, "amayui-cli: ⛔ 停在一个派发表里没有的 EA：%s\n", r.detail.c_str());
     }
     std::fflush(stdout);
     std::fflush(stderr);

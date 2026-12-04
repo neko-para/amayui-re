@@ -146,7 +146,7 @@ if(LIFT_AOT_IR_CLANG AND EXISTS "${LIFT_AOT_AGE_EXE}" AND EXISTS "${LIFT_AOT_CLO
             "areInlineCompatible reports incompatibility and lift_tick / lift_note_write silently never inline."
             "probe output: `${LIFT_AOT_DIR}/ir_target_probe.ll` (clang=${LIFT_AOT_IR_CLANG})")
     endif()
-    message(STATUS "emulator-lift-aot: IR target attributes = cpu `${LIFT_AOT_IR_TARGET_CPU}` / features `${LIFT_AOT_IR_TARGET_FEATURES}` (configure-time probe)")
+    message(STATUS "amayui-core: IR target attributes = cpu `${LIFT_AOT_IR_TARGET_CPU}` / features `${LIFT_AOT_IR_TARGET_FEATURES}` (configure-time probe)")
 
     # ---- 生成物：一条 custom command 写全部 .ll（N=1 一份）+ 分片清单 + pin + 派发表 --------
     set(LIFT_AOT_IR_OUTPUTS "")
@@ -257,7 +257,7 @@ if(LIFT_AOT_IR_CLANG AND EXISTS "${LIFT_AOT_AGE_EXE}" AND EXISTS "${LIFT_AOT_CLO
     #   对象"⇒ Ninja 图里**没有** clang 规则（`ninja -t query aot/lift_aot.partNN.obj` 只看到链接
     #   边）。后果：`.ll` 重新生成后 core 仍然链**旧** `.obj` ⇒ `undefined symbol lift_cc_*`
     #   （或更糟：链进旧语义）。⇒ 用一个显式 custom target 把 8 条 clang 规则挂进图，
-    #   `emulator-lift-aot-core` 依赖它（见 `src/CMakeLists.txt` 的 core 定义处）。
+    #   `amayui-core` 依赖它（见 `src/CMakeLists.txt` 的 core 定义处）。
     add_custom_target(emulator-lift-aot-objs DEPENDS ${LIFT_AOT_OBJS})
     list(LENGTH LIFT_AOT_OBJS LIFT_AOT_OBJ_COUNT)
     if(LIFT_AOT_SPLIT GREATER 1 AND NOT LIFT_AOT_OBJ_COUNT EQUAL LIFT_AOT_SPLIT)
@@ -279,10 +279,10 @@ if(LIFT_AOT_IR_CLANG AND EXISTS "${LIFT_AOT_AGE_EXE}" AND EXISTS "${LIFT_AOT_CLO
         set(LIFT_AOT_SHAPE "${LIFT_AOT_SHAPE}-rt")
     endif()
     set(LIFT_AOT_SPLIT_ACTUAL ${LIFT_AOT_SPLIT})
-    message(STATUS "emulator-lift-aot: execution sources = ${LIFT_AOT_OBJS} (shape=${LIFT_AOT_SHAPE}; clang = ${LIFT_AOT_IR_CLANG})")
+    message(STATUS "amayui-core: execution sources = ${LIFT_AOT_OBJS} (shape=${LIFT_AOT_SHAPE}; clang = ${LIFT_AOT_IR_CLANG})")
 else()
     message(STATUS
-        "emulator-lift-aot: missing clang / execution source (${LIFT_AOT_AGE_EXE}) / closure.txt => stub TU:"
+        "amayui-core: missing clang / execution source (${LIFT_AOT_AGE_EXE}) / closure.txt => stub TU:"
         "the build continues, but the AOT exe will loudly report 'no generated artifacts' at startup and exit 1")
     # 没有生成物 ⇒ shape 不能声称 `-O2/-lto`（那是"有产物"的形状）⇒ 用 `stub`，
     # 启动 readout 原样打印；`LIFT_AOT_HAS_GENERATED` 不定义 ⇒ 运行期走"没有生成物"的响亮 exit 1。

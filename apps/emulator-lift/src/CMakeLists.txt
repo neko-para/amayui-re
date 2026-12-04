@@ -1,7 +1,7 @@
-# 产品库与产品 target（S1a：只重排库 / 闭包；**target 名与产物名不变**）。
+# 产品库与产品 target（S1b：target / 产物名 = `amayui` / `amayui-cli` / `amayui-core`）。
 # 分层（架构 §2，依赖只向下）：
-#   emulator-lift-aot / emulator-lift-gui（两个壳，只导入 DLL）
-#     └ emulator-lift-aot-core（SHARED，唯一 LTO 落点；导出 runApp + 配置 API）
+#   amayui-cli / amayui（两个壳，只导入 DLL）
+#     └ amayui-core（SHARED，唯一 LTO 落点；导出 runApp + 配置 API）
 #          ├ WHOLE_ARCHIVE entry（runApp + app_config*；LIFT_CORE_EXPORTS 只在这一档）
 #          └ amayui-runtime（STATIC 聚合）
 #               └ aot → plugin → win32-shim → win32-obj → ui → host → core
@@ -348,87 +348,87 @@ target_compile_features(amayui-runtime PUBLIC cxx_std_20)
 lift_enable_warnings(amayui-runtime)
 
 # =====================================================================================
-# `emulator-lift-aot-core`（SHARED）：唯一一份 AOT LTO 的落点（S1a 产物名不变）。
+# `amayui-core`（SHARED）：唯一一份 AOT LTO 的落点（S1b 起 target / 产物名 = `amayui-core`）。
 # 组成 = part obj（IR）+ aot_dispatch + call_diag + WHOLE_ARCHIVE entry + amayui-runtime。
 # 导出面 = `entry` 的 `runApp` + 配置 API；两个壳从 import lib 只导入这些符号。
 # =====================================================================================
 set(LIFT_AOT_PRODUCT_SOURCES aot/aot_dispatch.cpp aot/call_diag.cpp)
 if(LIFT_AOT_OBJS)
-    add_library(emulator-lift-aot-core SHARED ${LIFT_AOT_OBJS} ${LIFT_AOT_PRODUCT_SOURCES})
+    add_library(amayui-core SHARED ${LIFT_AOT_OBJS} ${LIFT_AOT_PRODUCT_SOURCES})
     # ★ 2026-12-04（A 部分实测）：`EXTERNAL_OBJECT` 的 `.obj` 不会自动进 Ninja 图（见
     #   `src/aot/CMakeLists.txt` 的 `emulator-lift-aot-objs`）⇒ 必须显式 order-only 依赖，
     #   否则改 `.ll` 后 core 静默链旧对象（undefined symbol / 旧语义）。
     if(TARGET emulator-lift-aot-objs)
-        add_dependencies(emulator-lift-aot-core emulator-lift-aot-objs)
+        add_dependencies(amayui-core emulator-lift-aot-objs)
     endif()
     if(TARGET emulator-lift-aot-generated)
-        add_dependencies(emulator-lift-aot-core emulator-lift-aot-generated)
+        add_dependencies(amayui-core emulator-lift-aot-generated)
     endif()
     # `aot_dispatch.cpp` `#include "lift_table.inc"`（生成物）⇒ 文件级依赖（clean build 的并行坑）。
     set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/aot/aot_dispatch.cpp"
         PROPERTIES OBJECT_DEPENDS "${LIFT_AOT_DIR}/lift_table.inc")
-    target_compile_definitions(emulator-lift-aot-core PRIVATE LIFT_AOT_HAS_GENERATED=1)
+    target_compile_definitions(amayui-core PRIVATE LIFT_AOT_HAS_GENERATED=1)
 else()
     # 替身（缺 clang / 执行源 / closure.txt）：仍产出 DLL，运行期由 runApp 响亮报告并 exit 1。
     file(WRITE "${LIFT_AOT_DIR}/lift_aot_stub.cpp"
          "// generated stub: no AOT IR in this tree (see src/aot/CMakeLists.txt stub branch)\n")
-    add_library(emulator-lift-aot-core SHARED "${LIFT_AOT_DIR}/lift_aot_stub.cpp"
+    add_library(amayui-core SHARED "${LIFT_AOT_DIR}/lift_aot_stub.cpp"
                 ${LIFT_AOT_PRODUCT_SOURCES})
 endif()
 # 只有 EXTERNAL_OBJECT / 无 C++ TU 的 SHARED 库：链接语言必须显式给。
-set_target_properties(emulator-lift-aot-core PROPERTIES LINKER_LANGUAGE CXX)
-target_include_directories(emulator-lift-aot-core PRIVATE "${LIFT_AOT_DIR}")
-target_link_libraries(emulator-lift-aot-core PRIVATE
+set_target_properties(amayui-core PROPERTIES LINKER_LANGUAGE CXX)
+target_include_directories(amayui-core PRIVATE "${LIFT_AOT_DIR}")
+target_link_libraries(amayui-core PRIVATE
     # WHOLE_ARCHIVE 是导出面的必要条件：runApp / 配置 API 的定义在 entry 的成员对象里，其
     # dllexport 指令只有在成员被链接器拉进来时才被处理（否则 DLL 的 export table 是空的）。
     "$<LINK_LIBRARY:WHOLE_ARCHIVE,entry>"
     amayui-runtime)
 # `LIFT_CORE_IMPORT` 是 DLL 的 INTERFACE 定义 ⇒ 两个壳自动拿到 `dllimport`。
-target_compile_definitions(emulator-lift-aot-core INTERFACE LIFT_CORE_IMPORT)
+target_compile_definitions(amayui-core INTERFACE LIFT_CORE_IMPORT)
 # 壳要 include aot/aot_app.h / ui/config_ui.h ⇒ 由 DLL 的 PUBLIC 头目录提供。
-target_include_directories(emulator-lift-aot-core INTERFACE ${PROJECT_SOURCE_DIR}/src)
+target_include_directories(amayui-core INTERFACE ${PROJECT_SOURCE_DIR}/src)
 if(MSVC)
-    target_link_options(emulator-lift-aot-core PRIVATE
-        "/MAP:${PROJECT_BINARY_DIR}/emulator-lift-aot-core.map"
+    target_link_options(amayui-core PRIVATE
+        "/MAP:${PROJECT_BINARY_DIR}/amayui-core.map"
         # 与薄 exe 同一档：线程栈来自主 exe 的 PE 头，这里保留是为了 DLL 自身入口口径一致。
         "/STACK:33554432")
 elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     # 驱动语法差异与两个壳同口径（Apple ld64 只认小写 -map）。
     if(APPLE)
-        target_link_options(emulator-lift-aot-core PRIVATE
-            "-Wl,-map,${PROJECT_BINARY_DIR}/emulator-lift-aot-core.map")
+        target_link_options(amayui-core PRIVATE
+            "-Wl,-map,${PROJECT_BINARY_DIR}/amayui-core.map")
     else()
-        target_link_options(emulator-lift-aot-core PRIVATE
-            "-Wl,-Map,${PROJECT_BINARY_DIR}/emulator-lift-aot-core.map")
+        target_link_options(amayui-core PRIVATE
+            "-Wl,-Map,${PROJECT_BINARY_DIR}/amayui-core.map")
     endif()
 endif()
 # LTO 是唯一形状的链接面（2026-12-04 起）：core DLL 恒带 -flto（8 份 part + lift_abi.cpp 都是
 # bitcode）；壳里没有 IR，⛔ 不带（由 `lift_assert_aot_shape` 断言）。Linux 与 mac / win32 同形状。
-target_link_options(emulator-lift-aot-core PRIVATE -flto)
-lift_enable_warnings(emulator-lift-aot-core)
+target_link_options(amayui-core PRIVATE -flto)
+lift_enable_warnings(amayui-core)
 message(STATUS
-    "emulator-lift-aot: LIFT_AOT_LTO_RUNTIME=${LIFT_AOT_LTO_RUNTIME} (shape=${LIFT_AOT_SHAPE})")
+    "amayui-core: LIFT_AOT_LTO_RUNTIME=${LIFT_AOT_LTO_RUNTIME} (shape=${LIFT_AOT_SHAPE})")
 
 # =====================================================================================
-# 薄壳 `emulator-lift-aot`（S1a **保留旧名 / 旧产物名**）：只导入 core DLL 的 runApp。
+# 薄壳 `amayui-cli`（S1b 起 target / 产物名 = `amayui-cli`）：只导入 core DLL 的 runApp。
 # =====================================================================================
-add_executable(emulator-lift-aot aot/aot_main.cpp)
+add_executable(amayui-cli aot/aot_main.cpp)
 if(MSVC)
     # clang-cl 也走这一支：/MAP / /STACK 交给 lld-link。
-    target_link_options(emulator-lift-aot PRIVATE "/MAP:${PROJECT_BINARY_DIR}/emulator-lift-aot.map")
+    target_link_options(amayui-cli PRIVATE "/MAP:${PROJECT_BINARY_DIR}/amayui-cli.map")
     # 宿主栈请求 32 MB（只预留、按需提交）：S7 之后每个 guest call = 一个宿主 call。
-    target_link_options(emulator-lift-aot PRIVATE "/STACK:33554432")
+    target_link_options(amayui-cli PRIVATE "/STACK:33554432")
 elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     # 链接器驱动语法差异：Apple ld64 只认小写 -map，GNU ld / ld.lld 只认大写 -Map。
     if(APPLE)
-        target_link_options(emulator-lift-aot PRIVATE "-Wl,-map,${PROJECT_BINARY_DIR}/emulator-lift-aot.map")
+        target_link_options(amayui-cli PRIVATE "-Wl,-map,${PROJECT_BINARY_DIR}/amayui-cli.map")
     else()
-        target_link_options(emulator-lift-aot PRIVATE "-Wl,-Map,${PROJECT_BINARY_DIR}/emulator-lift-aot.map")
+        target_link_options(amayui-cli PRIVATE "-Wl,-Map,${PROJECT_BINARY_DIR}/amayui-cli.map")
     endif()
 endif()
 # 薄壳：只导入 runApp。⛔ 不链 amayui-runtime / entry（否则静态链进第二份代码 / 两份状态）。
-target_link_libraries(emulator-lift-aot PRIVATE emulator-lift-aot-core)
-lift_enable_warnings(emulator-lift-aot)
+target_link_libraries(amayui-cli PRIVATE amayui-core)
+lift_enable_warnings(amayui-cli)
 
 # ---- Win32 资源：真机图标 + VERSIONINFO（模板 + ico 拷进构建目录，按 target 各一份 .rc）----
 if(WIN32)
@@ -436,8 +436,8 @@ if(WIN32)
     set(LIFT_WIN_RC_TEMPLATE "${LIFT_WIN_ASSET_DIR}/emulator.rc.in")
     set(LIFT_WIN_ICO_SRC "${LIFT_WIN_ASSET_DIR}/amayui.ico")
     set(LIFT_WIN_RC_DIR "${PROJECT_BINARY_DIR}/assets/win")
-    set(LIFT_WIN_RC_AOT "${LIFT_WIN_RC_DIR}/emulator-lift-aot.rc")
-    set(LIFT_WIN_RC_GUI "${LIFT_WIN_RC_DIR}/AGE-CN.rc")
+    set(LIFT_WIN_RC_AOT "${LIFT_WIN_RC_DIR}/amayui-cli.rc")
+    set(LIFT_WIN_RC_GUI "${LIFT_WIN_RC_DIR}/amayui.rc")
     set(LIFT_WIN_ICO "${LIFT_WIN_RC_DIR}/amayui.ico")
 
     if(NOT EXISTS "${LIFT_WIN_ICO_SRC}")
@@ -448,18 +448,18 @@ if(WIN32)
     set(LIFT_VERSION_QUAD "${PROJECT_VERSION_MAJOR},${PROJECT_VERSION_MINOR},${PROJECT_VERSION_PATCH},0")
     set(LIFT_VERSION_STRING "${PROJECT_VERSION}")
 
-    set(LIFT_RC_INTERNAL_NAME "emulator-lift-aot")
-    set(LIFT_RC_ORIGINAL_FILENAME "emulator-lift-aot.exe")
+    set(LIFT_RC_INTERNAL_NAME "amayui-cli")
+    set(LIFT_RC_ORIGINAL_FILENAME "amayui-cli.exe")
     configure_file("${LIFT_WIN_RC_TEMPLATE}" "${LIFT_WIN_RC_AOT}" @ONLY)
-    set(LIFT_RC_INTERNAL_NAME "AGE-CN")
-    set(LIFT_RC_ORIGINAL_FILENAME "AGE-CN.exe")
+    set(LIFT_RC_INTERNAL_NAME "amayui")
+    set(LIFT_RC_ORIGINAL_FILENAME "amayui.exe")
     configure_file("${LIFT_WIN_RC_TEMPLATE}" "${LIFT_WIN_RC_GUI}" @ONLY)
     # `.rc` 的 ICON 按 RC 编译器自己的工作目录解析 ⇒ ico 拷到 .rc 同目录。
     configure_file("${LIFT_WIN_ICO_SRC}" "${LIFT_WIN_ICO}" COPYONLY)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
         "${LIFT_WIN_RC_TEMPLATE}" "${LIFT_WIN_ICO_SRC}")
 
-    lift_apply_win_resources(emulator-lift-aot "${LIFT_WIN_RC_AOT}" "${LIFT_WIN_ICO}")
+    lift_apply_win_resources(amayui-cli "${LIFT_WIN_RC_AOT}" "${LIFT_WIN_ICO}")
 endif()
 
 # =====================================================================================
@@ -482,22 +482,27 @@ lift_enable_warnings(lift-config)
 # Dear ImGui 1.93（vcpkg port；features: sdl3-binding + sdl3-renderer-binding + freetype）。
 # ★ 只给 GUI 壳：CLI / core / 生成物 / 测试都不链它（ImGui 只是配置窗口的渲染面）。
 find_package(imgui CONFIG REQUIRED)
-add_executable(emulator-lift-gui aot/gui_main.cpp ui/config_ui.cpp ui/config_window.cpp)
+# ★ 产物名（S1b）：GUI 壳 = `amayui.exe` / `amayui.app`（`Contents/MacOS/amayui`）。
+#   bundle 目录名由 OUTPUT_NAME 决定；install 路径与 stage_gui 的 `_CodeSignature` 清理
+#   都从这一组变量取（⛔ 不在三处各写一个字面量）。
+set(LIFT_GUI_OUTPUT_NAME "amayui")
+set(LIFT_GUI_APP_NAME "${LIFT_GUI_OUTPUT_NAME}.app")
+add_executable(amayui aot/gui_main.cpp ui/config_ui.cpp ui/config_window.cpp)
 # ★ 壳的 `aot/app_paths.h` 在头内 inline 调 `utf8ToWide` / `wideToUtf8`（宿主编码原语）。
 #   旧的 `emulator-lift-app-config` 静态链把 `host_encoding.o` 带进壳；S1a 取消那个中间层之后，
 #   壳必须自己编这一份 TU（⛔ 不从 DLL 导出内部符号 —— 那会扩大导出面；壳与 DLL 是两个二进制，
 #   各一份不构成 ODR 问题）。
-target_sources(emulator-lift-gui PRIVATE runtime/host_encoding.cpp)
+target_sources(amayui PRIVATE runtime/host_encoding.cpp)
 if(WIN32)
     # host_encoding.cpp 的 argvUtf8 用 CommandLineToArgvW（shell32）。
-    target_link_libraries(emulator-lift-gui PRIVATE shell32)
+    target_link_libraries(amayui PRIVATE shell32)
 endif()
 # 只导入 runApp + 配置 API。SDL 显式给壳：配置窗口直接用 SDL3 + SDL_Renderer3。
-target_link_libraries(emulator-lift-gui PRIVATE
-    emulator-lift-aot-core SDL3::SDL3 imgui::imgui)
+target_link_libraries(amayui PRIVATE
+    amayui-core SDL3::SDL3 imgui::imgui)
 if(APPLE)
-    # ★ macOS 走 CMake 原生 bundle：Contents/MacOS/AGE-CN + Info.plist + Resources/AppIcon.icns
-    #   都由 CMake 生成 / 打包，不再由 package 脚本手工拼 .app。
+    # ★ macOS 走 CMake 原生 bundle：`amayui.app/Contents/MacOS/amayui` + Info.plist +
+    #   Resources/AppIcon.icns 都由 CMake 生成 / 打包，不再由 package 脚本手工拼 .app。
     # dev 构建不读 release/CHANGELOG（版本号不参与开发路径）；固定一个可测试的 dev 版本。
     # release zip 要版本号时显式 -DLIFT_BUNDLE_SHORT_VERSION=X.Y。
     set(LIFT_BUNDLE_SHORT_VERSION "0.0.0" CACHE STRING
@@ -524,43 +529,43 @@ if(APPLE)
                 "${LIFT_MAC_ICON_SRC}" "${LIFT_MAC_ICNS}"
         DEPENDS "${LIFT_MAC_ICON_SRC}" "${PROJECT_SOURCE_DIR}/../../tools/make-icns.mjs"
                 "${PROJECT_SOURCE_DIR}/../../tools/lib/icns.mjs"
-        COMMENT "lift-aot: amayui.ico -> AppIcon.icns"
+        COMMENT "amayui: amayui.ico -> AppIcon.icns"
         VERBATIM)
-    add_custom_target(emulator-lift-gui-resources DEPENDS "${LIFT_MAC_ICNS}")
+    add_custom_target(amayui-resources DEPENDS "${LIFT_MAC_ICNS}")
 
-    set_target_properties(emulator-lift-gui PROPERTIES
-        OUTPUT_NAME "AGE-CN"
+    set_target_properties(amayui PROPERTIES
+        OUTPUT_NAME "${LIFT_GUI_OUTPUT_NAME}"
         MACOSX_BUNDLE TRUE
-        MACOSX_BUNDLE_BUNDLE_NAME "AmayuiCN"
+        MACOSX_BUNDLE_BUNDLE_NAME "amayui"
         MACOSX_BUNDLE_ICON_FILE "AppIcon"
         MACOSX_BUNDLE_INFO_PLIST "${LIFT_MAC_INFO_PLIST}"
         # install 时由 CMake 把 build-tree 的绝对 rpath 改成 @loader_path；core 在同一个
-        # Contents/MacOS 目录，GUI 的 @rpath/libemulator-lift-aot-core.dylib 因此可解析。
+        # Contents/MacOS 目录，GUI 的 @rpath/libamayui-core.dylib 因此可解析。
         INSTALL_RPATH "@loader_path")
-    set_target_properties(emulator-lift-aot-core PROPERTIES INSTALL_NAME_DIR "@rpath")
+    set_target_properties(amayui-core PROPERTIES INSTALL_NAME_DIR "@rpath")
     set_source_files_properties("${LIFT_MAC_ICNS}" PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
-    target_sources(emulator-lift-gui PRIVATE "${LIFT_MAC_ICNS}")
+    target_sources(amayui PRIVATE "${LIFT_MAC_ICNS}")
 else()
-    set_target_properties(emulator-lift-gui PROPERTIES OUTPUT_NAME "AGE-CN")
+    set_target_properties(amayui PROPERTIES OUTPUT_NAME "${LIFT_GUI_OUTPUT_NAME}")
 endif()
 # 开发构建（distRoot = out/）没有 fonts/ ⇒ 配置窗口用仓库主字体兜底；发行包仍优先
 # <distRoot>/fonts/Amayui-CN_cnjp.ttf。⛔ 不链 runtime（只借用同一个路径常量）。
-target_compile_definitions(emulator-lift-gui PRIVATE
+target_compile_definitions(amayui PRIVATE
     LIFT_GUI_FONT_PATH="${LIFT_HOST_FONT_PATH}")
 if(MSVC)
-    target_link_options(emulator-lift-gui PRIVATE
-        "/MAP:${PROJECT_BINARY_DIR}/emulator-lift-gui.map" "/STACK:33554432")
+    target_link_options(amayui PRIVATE
+        "/MAP:${PROJECT_BINARY_DIR}/amayui.map" "/STACK:33554432")
 elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     if(APPLE)
-        target_link_options(emulator-lift-gui PRIVATE "-Wl,-map,${PROJECT_BINARY_DIR}/emulator-lift-gui.map")
+        target_link_options(amayui PRIVATE "-Wl,-map,${PROJECT_BINARY_DIR}/amayui.map")
     else()
-        target_link_options(emulator-lift-gui PRIVATE "-Wl,-Map,${PROJECT_BINARY_DIR}/emulator-lift-gui.map")
+        target_link_options(amayui PRIVATE "-Wl,-Map,${PROJECT_BINARY_DIR}/amayui.map")
     endif()
 endif()
-lift_enable_warnings(emulator-lift-gui)
+lift_enable_warnings(amayui)
 if(WIN32)
-    # 玩家看到的图标属于 GUI（发行入口）⇒ 用 GUI 自己那份 RC（AGE-CN.exe）。
-    lift_apply_win_resources(emulator-lift-gui "${LIFT_WIN_RC_GUI}" "${LIFT_WIN_ICO}")
+    # 玩家看到的图标属于 GUI（发行入口）⇒ 用 GUI 自己那份 RC（amayui.exe）。
+    lift_apply_win_resources(amayui "${LIFT_WIN_RC_GUI}" "${LIFT_WIN_ICO}")
 endif()
 
 # =====================================================================================
@@ -591,51 +596,42 @@ lift_assert_aot_shape("${LIFT_AOT_OBJS}")
 # =====================================================================================
 # GUI install tree：CMake 负责“二进制 + core dylib/DLL + install rpath”；签名归 package。
 # package / gui-config-preflight 只认这个确定路径，⛔ 不再在构建树里找 GUI 入口。
-#   mac:  <prefix>/AmayuiCN.app/Contents/MacOS/{AGE-CN,libemulator-lift-aot-core.dylib}
-#   win:  <prefix>/{AGE-CN.exe,emulator-lift-aot-core.dll}
-#   linux:<prefix>/{AGE-CN,libemulator-lift-aot-core.so}
+#   mac:  <prefix>/amayui.app/Contents/MacOS/{amayui,libamayui-core.dylib}
+#   win:  <prefix>/{amayui.exe,amayui-core.dll}
+#   linux:<prefix>/{amayui,libamayui-core.so}
 # =====================================================================================
 if(APPLE)
-    # CMake 的 MACOSX_BUNDLE 产物是完整的 AGE-CN.app（Info.plist / 图标 /
-    # Contents/MacOS/AGE-CN 都由 CMake 放好）；install 只负责整包落 prefix，
-    # 之后 `install(CODE)` 把目录名改成发行名 AmayuiCN.app；ad-hoc 签名由 package 做。
-    install(TARGETS emulator-lift-gui
+    # CMake 的 MACOSX_BUNDLE 产物就是完整的 `amayui.app`（Info.plist / 图标 /
+    # Contents/MacOS/amayui 都由 CMake 放好）；install 只负责整包落 prefix；
+    # ad-hoc 签名由 package 做。
+    install(TARGETS amayui
         BUNDLE DESTINATION "."
         COMPONENT gui)
-    install(TARGETS emulator-lift-aot-core
-        LIBRARY DESTINATION "AGE-CN.app/Contents/MacOS"
+    install(TARGETS amayui-core
+        LIBRARY DESTINATION "${LIFT_GUI_APP_NAME}/Contents/MacOS"
         COMPONENT gui)
 else()
-    install(TARGETS emulator-lift-gui
+    install(TARGETS amayui
         RUNTIME DESTINATION "."
         COMPONENT gui)
-    install(TARGETS emulator-lift-aot-core
+    install(TARGETS amayui-core
         RUNTIME DESTINATION "."
         LIBRARY DESTINATION "."
         COMPONENT gui)
 endif()
 if(APPLE)
-    # CMake 只做 bundle 目录改名；ad-hoc 签名由外部 package 脚本在最终分发包上执行一次
-    # （Ninja 构建树不负责签名；package 用 codesign --force --deep --sign -）。
-    install(CODE [[
-        # CMake 的 bundle 名由 target OUTPUT_NAME 决定（AGE-CN.app）；发行目录名固定
-        # AmayuiCN.app，因此在 install 阶段做一次纯 rename（不重写 bundle 内容）。
-        if(EXISTS "${CMAKE_INSTALL_PREFIX}/AGE-CN.app")
-            if(EXISTS "${CMAKE_INSTALL_PREFIX}/AmayuiCN.app")
-                file(REMOVE_RECURSE "${CMAKE_INSTALL_PREFIX}/AmayuiCN.app")
-            endif()
-            file(RENAME "${CMAKE_INSTALL_PREFIX}/AGE-CN.app" "${CMAKE_INSTALL_PREFIX}/AmayuiCN.app")
-        endif()
-        # 构建树可能残留旧签名的 _CodeSignature；install tree 必须无签名，
-        # 由 package 对最终 .app 统一签一次。
-        file(REMOVE_RECURSE "${CMAKE_INSTALL_PREFIX}/AmayuiCN.app/Contents/_CodeSignature")
-    ]] COMPONENT gui)
+    # bundle 目录名已由 OUTPUT_NAME = `${LIFT_GUI_OUTPUT_NAME}` 决定（`amayui.app`），
+    # ⛔ 不再做 AGE-CN.app → AmayuiCN.app 的 rename。这里只清掉构建树可能残留的
+    # `_CodeSignature`：install tree 必须无签名，由 package 对最终 .app 统一签一次。
+    install(CODE "
+        file(REMOVE_RECURSE \"\${CMAKE_INSTALL_PREFIX}/${LIFT_GUI_APP_NAME}/Contents/_CodeSignature\")
+    " COMPONENT gui)
 endif()
 
 set(LIFT_GUI_STAGE "${PROJECT_BINARY_DIR}/gui-stage")
 set(LIFT_GUI_RESOURCE_DEP "")
 if(APPLE)
-    set(LIFT_GUI_RESOURCE_DEP emulator-lift-gui-resources)
+    set(LIFT_GUI_RESOURCE_DEP amayui-resources)
 endif()
 add_custom_command(
     OUTPUT "${LIFT_GUI_STAGE}/.stamp"
@@ -645,13 +641,14 @@ add_custom_command(
     COMMAND ${CMAKE_COMMAND}
             -DBUILD_DIR=${PROJECT_BINARY_DIR}
             -DSTAGE_DIR=${LIFT_GUI_STAGE}
+            -DGUI_APP_NAME=${LIFT_GUI_APP_NAME}
             -P "${PROJECT_SOURCE_DIR}/cmake/stage_gui.cmake"
-    DEPENDS emulator-lift-gui emulator-lift-aot-core ${LIFT_GUI_RESOURCE_DEP}
+    DEPENDS amayui amayui-core ${LIFT_GUI_RESOURCE_DEP}
             "${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt"
             "${CMAKE_BINARY_DIR}/cmake_install.cmake"
-    COMMENT "stage GUI install tree (AGE-CN + core dylib/DLL) -> out/gui-stage"
+    COMMENT "stage GUI install tree (amayui + core dylib/DLL) -> out/gui-stage"
     VERBATIM)
-add_custom_target(emulator-lift-gui-stage DEPENDS "${LIFT_GUI_STAGE}/.stamp")
+add_custom_target(amayui-stage DEPENDS "${LIFT_GUI_STAGE}/.stamp")
 
 
 # 顶层两条形状 CTest 与两个测试读这些值；目录局部变量只在子目录作用域可见 ⇒ 逐级回传。

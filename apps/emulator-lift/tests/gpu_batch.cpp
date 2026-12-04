@@ -3520,7 +3520,7 @@ int main(int argc, char** argv) {
     // ★ 基建合同（"守卫的守卫"）：命令行拼装必须与 CRT / 系统解析互逆。挂在**同一二进制**里 ⇒
     //   两条注册（`gpu-batch-order` / `gpu-batch-barrier`）都会先跑它，⛔ 不新增 CTest。
     caseChildProcArgvQuoting();
-    // ★ 启动期守卫（pure）：CMake 把 `$<TARGET_FILE:emulator-lift-aot>` 传成 argv[2]
+    // ★ 启动期守卫（pure）：CMake 把 `$<TARGET_FILE:amayui-cli>` 传成 argv[2]
     //   （2026-11-16 起本用例跑 AOT 臂；两臂的拒绝点与文案同源）。
     if (argc > 2 && std::string(argv[1]) == "--no-gpu-refuses-start") {
         caseNoGpuRefusesStart(std::filesystem::path(argv[2]));

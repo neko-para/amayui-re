@@ -9,7 +9,7 @@
 //   ⛔ 不要只给 alt 图标 ID —— Windows 取 shell 图标时按 ID 1 找。
 //
 // ★ 每个 win32 产品 target 一份（同一模板、不同 `InternalName` / `OriginalFilename`）：
-//   CLI = `emulator-lift-aot` / `emulator-lift-aot.exe`；发行入口 GUI = `AGE-CN` / `AGE-CN.exe`。
+//   CLI = `amayui-cli` / `amayui-cli.exe`；发行入口 GUI = `amayui` / `amayui.exe`。
 //   由 CMakeLists.txt 的 WIN32 段 configure_file 两次（见 `LIFT_RC_INTERNAL_NAME` / `_ORIGINAL_FILENAME`）。
 
 #pragma code_page(65001)

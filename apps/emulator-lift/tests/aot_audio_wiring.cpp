@@ -112,11 +112,11 @@ int main(int argc, char** argv) {
     using namespace lift_test;
 
     if (argc < 3) {
-        LIFT_SKIP("需要 CTest 传 <emulator-lift-aot.exe> <AGE.EXE__dumped.sectfix.EXE>（见 CMakeLists）");
+        LIFT_SKIP("需要 CTest 传 <amayui-cli.exe> <AGE.EXE__dumped.sectfix.EXE>（见 CMakeLists）");
     }
     const fs::path exe = fs::path(argv[1]);
     const fs::path age_exe = fs::path(argv[2]);
-    if (!fs::exists(exe)) LIFT_SKIP("emulator-lift-aot.exe 不在场");
+    if (!fs::exists(exe)) LIFT_SKIP("amayui-cli.exe 不在场");
     // 缺 LFS 资产 ⇒ **skip**（不是"跑绿"）：没有执行源就没有 run，也就没有接线可判。
     if (!fs::exists(age_exe)) LIFT_SKIP("执行源（corpus/assets/age/AGE.EXE__dumped.sectfix.EXE）不在场");
 

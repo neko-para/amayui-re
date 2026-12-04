@@ -56,7 +56,7 @@ const HELP = `tools/package.mjs —— 发行打包：mac 非沙盒 .app / win z
   --base <目录> --patch <文件> --subs <文件> --manifest <文件>
   --agf-dir <目录> --fonts <目录> --age <文件> --agerc <文件> --release-dir <目录>
 
-★ 发行入口只从 --install-root 的确定路径读（mac AmayuiCN.app/Contents/MacOS/AGE-CN；win AGE-CN.exe）；
+★ 发行入口只从 --install-root 的确定路径读（mac amayui.app/Contents/MacOS/amayui；win amayui.exe）；
   ⛔ 不在构建树里找 GUI 二进制、⛔ 没有 --exe 逃生口。
 ★ mac 的 ad-hoc 签名由 package 对最终 ".app" 做一次 codesign --force --deep --sign -；CMake install tree 本身不签名。
 ★ 缺件 / 坏件 ⇒ 退出码 1 且**一个文件都不落**；先算完所有问题再写暂存，失败整棵撤掉。

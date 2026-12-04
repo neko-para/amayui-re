@@ -2,7 +2,7 @@
 /**
  * tools/make-icns.mjs —— 把仓库里的多尺寸 `.ico` 确定性转成 macOS `.icns`
  *
- * 用途：CMake 构建/安装阶段给 `AmayuiCN.app/Contents/Resources/AppIcon.icns` 供源；
+ * 用途：CMake 构建/安装阶段给 `amayui.app/Contents/Resources/AppIcon.icns` 供源；
  * ⛔ 不参与发行包模型（package 只读 CMake install tree，不再现场生成图标）。
  *
  * 用法：node tools/make-icns.mjs <input.ico> <output.icns>

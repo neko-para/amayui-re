@@ -115,30 +115,30 @@ function(lift_assert_aot_shape objs)
     endif()
     list(LENGTH objs _lift_obj_count)
 
-    get_target_property(_lift_core_kind emulator-lift-aot-core TYPE)
+    get_target_property(_lift_core_kind amayui-core TYPE)
     if(NOT _lift_core_kind STREQUAL "SHARED_LIBRARY")
-        message(FATAL_ERROR "AOT shape: emulator-lift-aot-core must be SHARED; actual=${_lift_core_kind}")
+        message(FATAL_ERROR "AOT shape: amayui-core must be SHARED; actual=${_lift_core_kind}")
     endif()
-    get_target_property(_lift_core_libs emulator-lift-aot-core LINK_LIBRARIES)
+    get_target_property(_lift_core_libs amayui-core LINK_LIBRARIES)
     foreach(_need IN ITEMS entry amayui-runtime)
         # entry 是 `$<LINK_LIBRARY:WHOLE_ARCHIVE,entry>` 形式 ⇒ 用子串判（不是 list 成员）。
         string(FIND "${_lift_core_libs}" "${_need}" _need_at)
         if(_need_at EQUAL -1)
             message(FATAL_ERROR
-                "AOT shape: emulator-lift-aot-core must link ${_need} (one LTO covers IR + entry + runtime);"
+                "AOT shape: amayui-core must link ${_need} (one LTO covers IR + entry + runtime);"
                 " actual LINK_LIBRARIES=`${_lift_core_libs}`")
         endif()
     endforeach()
     # ③ LTO 是唯一形状（2026-12-04 起）⇒ core DLL 的链接行恒带 `-flto`，两个薄壳恒不带
     #    （壳里没有 IR）；这几条无条件成立，⛔ 不再看任何 LTO option。
-    get_target_property(_lift_core_link_opts emulator-lift-aot-core LINK_OPTIONS)
+    get_target_property(_lift_core_link_opts amayui-core LINK_OPTIONS)
     list(FIND _lift_core_link_opts "-flto" _lift_core_flto_at)
     if(_lift_core_flto_at EQUAL -1)
         message(FATAL_ERROR
             "AOT shape: the AOT core DLL link line must carry `-flto`"
             " (the part objs + lift_abi.cpp are bitcode); actual LINK_OPTIONS=`${_lift_core_link_opts}`")
     endif()
-    foreach(_shell IN ITEMS emulator-lift-aot emulator-lift-gui)
+    foreach(_shell IN ITEMS amayui-cli amayui)
         _lift_target_link_has_flto(_lift_shell_flto "${_shell}")
         if(_lift_shell_flto)
             message(FATAL_ERROR
@@ -147,7 +147,7 @@ function(lift_assert_aot_shape objs)
         endif()
     endforeach()
     # ④ 薄壳只许链 DLL（+ SDL / imgui 这类壳自己的依赖）；⛔ 产品运行库 / entry / 解释器一律不许。
-    foreach(_shell IN ITEMS emulator-lift-aot emulator-lift-gui)
+    foreach(_shell IN ITEMS amayui-cli amayui)
         get_target_property(_lift_shell_libs "${_shell}" LINK_LIBRARIES)
         foreach(_forbidden IN ITEMS
                 amayui-runtime entry core host win32-obj win32-shim aot ui plugin
@@ -161,16 +161,16 @@ function(lift_assert_aot_shape objs)
         endforeach()
     endforeach()
     # ⑤ part obj：只在 DLL；两个壳一份都不许有。
-    get_target_property(_lift_core_srcs emulator-lift-aot-core SOURCES)
-    get_target_property(_lift_aot_srcs emulator-lift-aot SOURCES)
-    get_target_property(_lift_gui_srcs emulator-lift-gui SOURCES)
+    get_target_property(_lift_core_srcs amayui-core SOURCES)
+    get_target_property(_lift_aot_srcs amayui-cli SOURCES)
+    get_target_property(_lift_gui_srcs amayui SOURCES)
     foreach(_obj IN LISTS objs)
         list(FIND _lift_core_srcs "${_obj}" _in_core)
         list(FIND _lift_aot_srcs "${_obj}" _in_aot)
         list(FIND _lift_gui_srcs "${_obj}" _in_gui)
         if(_in_core EQUAL -1)
             message(FATAL_ERROR
-                "AOT shape: generated part obj `${_obj}` is not a source of emulator-lift-aot-core")
+                "AOT shape: generated part obj `${_obj}` is not a source of amayui-core")
         endif()
         if(NOT _in_aot EQUAL -1 OR NOT _in_gui EQUAL -1)
             message(FATAL_ERROR
@@ -187,8 +187,8 @@ function(lift_assert_aot_shape objs)
         message(FATAL_ERROR
             "AOT shape: entry must define LIFT_CORE_EXPORTS (runApp + config API are dllexport there)")
     endif()
-    foreach(_t IN ITEMS emulator-lift-aot-core amayui-runtime core host win32-obj win32-shim
-                      aot ui plugin emulator-lift-aot emulator-lift-gui)
+    foreach(_t IN ITEMS amayui-core amayui-runtime core host win32-obj win32-shim
+                      aot ui plugin amayui-cli amayui)
         get_target_property(_lift_defs "${_t}" COMPILE_DEFINITIONS)
         if(_lift_defs)
             list(FIND _lift_defs "LIFT_CORE_EXPORTS" _lift_exports_at)
@@ -199,5 +199,5 @@ function(lift_assert_aot_shape objs)
         endif()
     endforeach()
     message(STATUS
-        "AOT shape: IR (${_lift_obj_count} part objs) + entry + amayui-runtime -> emulator-lift-aot-core.dll; thin shells import runApp + config only")
+        "AOT shape: IR (${_lift_obj_count} part objs) + entry + amayui-runtime -> amayui-core.dll; thin shells import runApp + config only")
 endfunction()

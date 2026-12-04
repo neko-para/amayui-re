@@ -102,7 +102,7 @@ int main(int argc, char** argv) {
     using namespace lift_test;
 
     if (argc < 2) {
-        LIFT_SKIP("需要 CTest 传 <emulator-lift-aot>（见 CMakeLists 的 bundle-manifest-exit2）");
+        LIFT_SKIP("需要 CTest 传 <amayui-cli>（见 CMakeLists 的 bundle-manifest-exit2）");
     }
     const fs::path exe_src = fs::path(argv[1]);
     LIFT_CHECK(fs::exists(exe_src));
@@ -154,7 +154,7 @@ int main(int argc, char** argv) {
     LIFT_CHECK(writeBytes(resources / "age" / "FAKE.EXE", pe.data(), pe.size()));
 
     // 产品 exe 复制到 dist ⇒ distRoot = dist（不是 out/）。
-    const fs::path copied_exe = dist / "emulator-lift-aot";
+    const fs::path copied_exe = dist / "amayui-cli";
     fs::copy_file(exe_src, copied_exe, fs::copy_options::overwrite_existing, ec);
     LIFT_CHECK(!ec);
     fs::permissions(copied_exe, fs::status(exe_src, ec).permissions(), ec);
