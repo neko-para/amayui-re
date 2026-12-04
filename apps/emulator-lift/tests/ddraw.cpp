@@ -438,6 +438,59 @@ void caseCreateSurface() {
 }
 
 // ---------------------------------------------------------------------------------------
+// ②b GetSurfaceDesc 回填 SetColorKey 存下的色键（DDSD_CKSRCBLT / DDSD_CKDESTBLT + DDCOLORKEY）
+//   修前：flags 只含 Caps/Height/Width/Pitch/PixelFormat，四个 DDCOLORKEY 槽不写 ⇒ 调用方
+//   看到"没有色键"。
+// ---------------------------------------------------------------------------------------
+void caseGetSurfaceDescColorKey() {
+    lift_test::g_current_case = "ddraw/get-surface-desc-colorkey";
+    Fixture f;
+    LIFT_CHECK(f.boot());
+    LIFT_CHECK(f.createDirectDraw());
+    if (f.device == 0) return;
+    std::uint32_t surf = 0;
+    LIFT_CHECK_EQ_U32(f.createSurface(4, 4, 0x00000040u /* OFFSCREENPLAIN */, &surf), 0u);
+    if (surf == 0) return;
+
+    // 未设色键：flags 不含两个 CK 位
+    const std::uint32_t desc = f.newDesc();
+    LIFT_CHECK_EQ_U32(f.method(surf, 88u, {desc}), 0u);  // GetSurfaceDesc
+    std::uint32_t flags = f.m.mem().rd32(desc + lift::ddraw::kOffFlags);
+    LIFT_CHECK_EQ_U32(flags & lift::ddraw::kDdsdCkSrcBlt, 0u);
+    LIFT_CHECK_EQ_U32(flags & lift::ddraw::kDdsdCkDestBlt, 0u);
+
+    // DDCOLORKEY = low/high 两个 DWORD；先只设源色键
+    auto putKey = [&f](std::uint32_t low, std::uint32_t high) {
+        std::vector<std::uint8_t> k(8, 0);
+        for (int i = 0; i < 4; ++i) {
+            k[static_cast<std::size_t>(i)] = static_cast<std::uint8_t>((low >> (8 * i)) & 0xFFu);
+            k[4 + static_cast<std::size_t>(i)] = static_cast<std::uint8_t>((high >> (8 * i)) & 0xFFu);
+        }
+        return f.placeBytes(k);
+    };
+    const std::uint32_t key_ea = putKey(kGreen, kGreen);
+    LIFT_CHECK_EQ_U32(f.method(surf, 116u, {lift::ddraw::kCkSrcBlt, key_ea}), 0u);  // SetColorKey
+    LIFT_CHECK_EQ_U32(f.method(surf, 88u, {desc}), 0u);
+    flags = f.m.mem().rd32(desc + lift::ddraw::kOffFlags);
+    LIFT_CHECK_NE_U32(flags & lift::ddraw::kDdsdCkSrcBlt, 0u);   // 源位被置
+    LIFT_CHECK_EQ_U32(flags & lift::ddraw::kDdsdCkDestBlt, 0u);  // 目标位不该被置
+    LIFT_CHECK_MEM_U32(f.m.mem(), desc + lift::ddraw::kOffCkSrcBlt, kGreen);
+    LIFT_CHECK_MEM_U32(f.m.mem(), desc + lift::ddraw::kOffCkSrcBlt + 4u, kGreen);
+
+    // 再同时设源 / 目标：两个 DDSD 位与两个 DDCOLORKEY 都要逐值回填
+    const std::uint32_t both_key = putKey(kBlue, kGreen);
+    LIFT_CHECK_EQ_U32(f.method(surf, 116u, {lift::ddraw::kCkSrcBlt | lift::ddraw::kCkDestBlt, both_key}), 0u);
+    LIFT_CHECK_EQ_U32(f.method(surf, 88u, {desc}), 0u);
+    flags = f.m.mem().rd32(desc + lift::ddraw::kOffFlags);
+    LIFT_CHECK_NE_U32(flags & lift::ddraw::kDdsdCkSrcBlt, 0u);
+    LIFT_CHECK_NE_U32(flags & lift::ddraw::kDdsdCkDestBlt, 0u);
+    LIFT_CHECK_MEM_U32(f.m.mem(), desc + lift::ddraw::kOffCkSrcBlt, kBlue);
+    LIFT_CHECK_MEM_U32(f.m.mem(), desc + lift::ddraw::kOffCkSrcBlt + 4u, kGreen);
+    LIFT_CHECK_MEM_U32(f.m.mem(), desc + lift::ddraw::kOffCkDestBlt, kBlue);
+    LIFT_CHECK_MEM_U32(f.m.mem(), desc + lift::ddraw::kOffCkDestBlt + 4u, kGreen);
+}
+
+// ---------------------------------------------------------------------------------------
 // ③ SetColorKey + Blt：键色不拷贝
 // ---------------------------------------------------------------------------------------
 void caseBltColorKey() {
@@ -924,6 +977,7 @@ int main() {
     try {
         caseCreateAndQueryInterface();
         caseCreateSurface();
+        caseGetSurfaceDescColorKey();
         caseBltColorKey();
         caseBltFastClip();
         caseLockUnlock();

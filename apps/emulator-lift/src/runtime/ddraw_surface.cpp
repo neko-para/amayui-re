@@ -474,9 +474,22 @@ bool fillSurfaceDesc(X86& cpu, std::uint32_t desc_ea, const SurfaceInfo& s, bool
     if (!committedOut(cpu, desc_ea, kDescBytes, "lpDDSurfaceDesc", why)) return false;
     std::uint32_t flags = kDdsdCaps | kDdsdHeight | kDdsdWidth | kDdsdPitch | kDdsdPixelFormat;
     if (include_surface) flags |= kDdsdLpSurface;
+    // 色键：`SetColorKey` 已经把 flags / low / high 存进 SurfaceInfo ⇒ GetSurfaceDesc 按文档
+    // 回填 `ddckCKSrcBlt` / `ddckCKDestBlt` 与对应 DDSD 位（⛔ 不是"没设过"）。
+    if ((s.ck_flags & kCkSrcBlt) != 0) flags |= kDdsdCkSrcBlt;
+    if ((s.ck_flags & kCkDestBlt) != 0) flags |= kDdsdCkDestBlt;
     writeCommonDesc(cpu, desc_ea, s.width, s.height, s.pitch, s.format, flags);
     cpu.mem->wr32(desc_ea + kOffLpSurface, include_surface ? s.lock_ptr : 0u);
     cpu.mem->wr32(desc_ea + kOffCaps, s.caps);
+    // DDCOLORKEY = 两个 DWORD（low / high）；只有对应 DDSD 位被置时才回填。
+    if ((s.ck_flags & kCkSrcBlt) != 0) {
+        cpu.mem->wr32(desc_ea + kOffCkSrcBlt, s.ck_low);
+        cpu.mem->wr32(desc_ea + kOffCkSrcBlt + 4u, s.ck_high);
+    }
+    if ((s.ck_flags & kCkDestBlt) != 0) {
+        cpu.mem->wr32(desc_ea + kOffCkDestBlt, s.ck_low);
+        cpu.mem->wr32(desc_ea + kOffCkDestBlt + 4u, s.ck_high);
+    }
     return true;
 }
 

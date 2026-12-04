@@ -1958,8 +1958,10 @@ void shimVertexBufferGetDesc(X86& cpu, ShimCall& call) {
     const std::uint32_t out_ea = call.u32(1);
     std::uint32_t length = 0;
     std::uint32_t fvf = 0;
+    std::uint32_t usage = 0;
+    std::uint32_t pool = 0;
     std::string why;
-    if (!d3d9::vertexBufferInfoOfState(cpu, user, &length, nullptr, &fvf, &why)) {
+    if (!d3d9::vertexBufferInfoOfState(cpu, user, &length, nullptr, &fvf, &why, &usage, &pool)) {
         call.result = d3d9::kInvalidCall;
         return;
     }
@@ -1970,6 +1972,8 @@ void shimVertexBufferGetDesc(X86& cpu, ShimCall& call) {
     cpu.mem->fillBytes(out_ea, 0, 24);
     cpu.mem->wr32(out_ea + 0, 100u);  // D3DFMT_VERTEXDATA
     cpu.mem->wr32(out_ea + 4, 6u);    // D3DRTYPE_VERTEXBUFFER
+    cpu.mem->wr32(out_ea + 8, usage); // D3DUSAGE（创建时的值）
+    cpu.mem->wr32(out_ea + 12, pool); // D3DPOOL（创建时的值）
     cpu.mem->wr32(out_ea + 16, length);
     cpu.mem->wr32(out_ea + 20, fvf);
     call.result = d3d9::kOk;
@@ -1981,8 +1985,10 @@ void shimIndexBufferGetDesc(X86& cpu, ShimCall& call) {
     const std::uint32_t out_ea = call.u32(1);
     std::uint32_t length = 0;
     std::uint32_t format = 0;
+    std::uint32_t usage = 0;
+    std::uint32_t pool = 0;
     std::string why;
-    if (!d3d9::indexBufferInfoOfState(cpu, user, &length, nullptr, &format, &why)) {
+    if (!d3d9::indexBufferInfoOfState(cpu, user, &length, nullptr, &format, &why, &usage, &pool)) {
         call.result = d3d9::kInvalidCall;
         return;
     }
@@ -1992,7 +1998,9 @@ void shimIndexBufferGetDesc(X86& cpu, ShimCall& call) {
     }
     cpu.mem->fillBytes(out_ea, 0, 20);
     cpu.mem->wr32(out_ea + 0, format);
-    cpu.mem->wr32(out_ea + 4, 7u);  // D3DRTYPE_INDEXBUFFER
+    cpu.mem->wr32(out_ea + 4, 7u);    // D3DRTYPE_INDEXBUFFER
+    cpu.mem->wr32(out_ea + 8, usage); // D3DUSAGE（创建时的值）
+    cpu.mem->wr32(out_ea + 12, pool); // D3DPOOL（创建时的值）
     cpu.mem->wr32(out_ea + 16, length);
     call.result = d3d9::kOk;
 }

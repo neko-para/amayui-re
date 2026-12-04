@@ -82,6 +82,8 @@ constexpr std::uint32_t kErrFileExists = 80u;
 constexpr std::uint32_t kErrInvalidParameter = 87u;
 constexpr std::uint32_t kErrNegativeSeek = 131u;
 constexpr std::uint32_t kErrAlreadyExists = 183u;
+// winmm 的 MMIO 错误码（`mmsystem.h`：MMIOERR_BASE(256) + 16）
+constexpr std::uint32_t kMmioErrInvalidFileHandle = 272u;
 
 // 标准句柄三元组（GetFileType / GetConsoleMode / SetStdHandle）
 constexpr std::uint32_t kFileTypeDisk = 1u;     // FILE_TYPE_DISK
@@ -235,6 +237,8 @@ struct Fixture {
         // ★ 标准句柄三元组（GetStdHandle / SetStdHandle / GetFileType / GetConsoleMode）在
         //   bootstrap 那一族里注册（REQ-01M6K69K9HM3ETCDNMJWPHGXJC 的新用例要用）
         lift::registerBootstrapShims(m.shims());
+        // mmio：沿 guest 文件句柄的同一个 `FILE*` 读（winmm_audio.cpp）；用例见 `mmio-...`
+        lift::registerWinmmAudioShims(m.shims());
 
         const char* const names[] = {
             "CreateFileA",     "ReadFile",          "WriteFile",        "SetFilePointer",
@@ -250,6 +254,18 @@ struct Fixture {
             if (!def) {
                 ok = false;
                 err = std::string("shim 没注册：kernel32!") + name;
+                return;
+            }
+            def->stub_ea = ea;
+            stubs.push_back(Stub{name, ea, def->id});
+            ea += 4u;
+        }
+        // winmm 的 mmio 组（同一张桩表；`call()` 只按名字取地址）
+        for (const char* name : {"mmioOpenA", "mmioRead", "mmioClose", "mmioAscend"}) {
+            lift::ShimDef* def = m.shims().findMutable("winmm", name);
+            if (!def) {
+                ok = false;
+                err = std::string("shim 没注册：winmm!") + name;
                 return;
             }
             def->stub_ea = ea;
@@ -381,6 +397,43 @@ int main() {
                     "CreateFileA(\"sub\\\\a.txt\", GENERIC_WRITE, CREATE_ALWAYS) ⇒ 句柄 0x%08X；"
                     "WriteFile 写 5 字节；CloseHandle 后宿主文件恰好是 \"hello\"\n",
                     h);
+    }
+
+    // ---------------- ①b mmio：坏 HMMIO 的真实错误码 + 有效路径不回归 ----------------
+    //   `mmioAscend` / `mmioClose` 坏句柄 ⇒ MMIOERR_INVALIDFILEHANDLE(272)（修前为 0 = 成功）；
+    //   `mmioRead` 坏句柄仍是 0 字节（文档失败值），只是补一条 Debug。
+    {
+        g_current_case = "mmio-bad-handle-and-valid";
+        const std::uint32_t p_file = f.cstr("mmio.bin");
+        const std::uint32_t h =
+            f.call("CreateFileA", {p_file, kGenericWrite, 0u, 0u, kCreateAlways, 0x80u, 0u});
+        LIFT_CHECK_NE_U32(h, kInvalidHandleValue);
+        const std::uint32_t payload = f.cstr("RIFF");
+        const std::uint32_t written = f.zeroBuf(4);
+        LIFT_CHECK_EQ_U32(f.call("WriteFile", {h, payload, 4u, written, 0u}), 1u);
+        LIFT_CHECK_EQ_U32(f.call("SetFilePointer", {h, 0u, 0u, kFileBegin}), 0u);
+
+        // MMIOINFO：76 字节，adwInfo[0]（+48）= guest 文件句柄（mmioOpenA 的约定）
+        const std::uint32_t info = f.zeroBuf(76);
+        f.m.mem().wr32(info + 48u, h);
+        const std::uint32_t hmmio = f.call("mmioOpenA", {0u, info, 0u});
+        LIFT_CHECK_NE_U32(hmmio, 0u);
+        const std::uint32_t buf = f.zeroBuf(8);
+        LIFT_CHECK_EQ_U32(f.call("mmioRead", {hmmio, buf, 4u}), 4u);
+        LIFT_CHECK(f.m.mem().readCString(buf) == "RIFF");
+        LIFT_CHECK_EQ_U32(f.call("mmioClose", {hmmio, 0u}), 0u);  // 有效句柄照旧成功
+
+        const std::uint32_t lpck = f.zeroBuf(20);
+        const std::uint32_t bad = 0xDEADBEEFu;
+        LIFT_CHECK_EQ_U32(f.call("mmioAscend", {bad, lpck, 0u}), kMmioErrInvalidFileHandle);
+        LIFT_CHECK_EQ_U32(f.call("mmioClose", {bad, 0u}), kMmioErrInvalidFileHandle);
+        LIFT_CHECK_EQ_U32(f.call("mmioRead", {bad, buf, 4u}), 0u);  // 文档失败值仍是 0 字节
+        // 已 close 的句柄对 mmioRead 也只是 0 字节（⛔ 不是 272 —— mmioRead 的失败值就是 0）
+        LIFT_CHECK_EQ_U32(f.call("mmioRead", {hmmio, buf, 4u}), 0u);
+        LIFT_CHECK_EQ_U32(f.call("CloseHandle", {h}), 1u);
+        std::printf("[case] mmio-bad-handle-and-valid: 有效 HMMIO 读 4 字节 + close=0；"
+                    "坏句柄 ascend/close=%u、read=0\n",
+                    kMmioErrInvalidFileHandle);
     }
 
     // ---------------- ② 大小写不敏感 + ReadFile + GetFileSize + SetFilePointer ----------------

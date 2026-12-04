@@ -42,7 +42,7 @@ void shimSHGetSpecialFolderPathA(X86& cpu, ShimCall& call) {
     (void)call.u32(0);  // hwnd
     const std::uint32_t path_ea = call.u32(1);
     const std::uint32_t csidl = call.u32(2);
-    (void)call.u32(3);  // fCreate（目录由 VFS 的写入路径负责创建）
+    const std::uint32_t f_create = call.u32(3);  // BOOL：不存在就创建
     const char* guest = guestSpecialPath(csidl);
     if (!guest) {
         cpu.shim.last_error = 5;
@@ -57,12 +57,26 @@ void shimSHGetSpecialFolderPathA(X86& cpu, ShimCall& call) {
         call.result = 0;
         return;
     }
+    // fCreate != 0：与 `SHGetFolderPathA` 的 `CSIDL_FLAG_CREATE` 同一口径（复用 VFS 的
+    // 建目录 helper；guest 看到的仍是 Windows 形状路径）。
+    if (f_create != 0) {
+        std::string why;
+        const std::string dir = std::string(guest) + "\\";
+        if (!cpu.vfs->makeSureDirectoryPathExists(dir, &why)) {
+            cpu.shim.last_error = 5;
+            shimLog("shell32", "SHGetSpecialFolderPathA", "fCreate=1 建目录 \"%s\" 失败：%s", guest,
+                    why.c_str());
+            call.result = 0;
+            return;
+        }
+    }
     if (path_ea) {
         const std::size_t n = std::strlen(guest);
         cpu.mem->writeBytes(path_ea, guest, n + 1);
     }
     shimLog("shell32", "SHGetSpecialFolderPathA",
-            "CSIDL=0x%08X ⇒ guest \"%s\"（宿主映射到 --appdata；不创建目录）", csidl, guest);
+            "CSIDL=0x%08X ⇒ guest \"%s\"（宿主映射到 --appdata%s）", csidl, guest,
+            f_create != 0 ? "；已按 fCreate 建脚手架" : "；不创建目录");
     call.result = 1;
 }
 

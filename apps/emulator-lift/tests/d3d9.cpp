@@ -730,6 +730,65 @@ void caseVertexStreamBinding() {
 }
 
 // ---------------------------------------------------------------------------------------
+// ⑦a GetDesc 回填创建时的 Usage / Pool（D3DVERTEXBUFFER_DESC 24 B / D3DINDEXBUFFER_DESC 20 B）
+//   修前：fillBytes 后只写 Format/Type/Size/FVF ⇒ +8/+12 恒 0（= 无 USAGE / D3DPOOL_DEFAULT）。
+// ---------------------------------------------------------------------------------------
+void caseVertexIndexBufferGetDesc() {
+    lift_test::g_current_case = "d3d9/vertex-index-buffer-get-desc";
+    Fixture f;
+    LIFT_CHECK(f.boot());
+    const std::uint32_t obj = f.createDirect3D();
+    LIFT_CHECK_NE_U32(obj, 0u);
+    if (obj == 0) return;
+    Fixture::Device dev;
+    LIFT_CHECK(f.createDevice(obj, 1u, 0x44u, 1280, 720, lift::d3d9::kFmtX8R8G8B8, &dev));
+    if (dev.object == 0) return;
+
+    // 非默认组合：Usage=WRITEONLY(8) / Pool=MANAGED(1)，FVF=XYZ|TEX1(0x112)
+    const std::uint32_t vb_len = 24u;
+    const std::uint32_t vb_usage = 0x00000008u;  // D3DUSAGE_WRITEONLY
+    const std::uint32_t vb_fvf = 0x00000112u;
+    const std::uint32_t vb_pool = 1u;            // D3DPOOL_MANAGED
+    const std::uint32_t vb_out = f.placeU32(0xDEADBEEFu);
+    LIFT_CHECK_EQ_U32(f.method(dev.object, 0x68u, {vb_len, vb_usage, vb_fvf, vb_pool, vb_out, 0u}), 0u);
+    const std::uint32_t vb = f.m.mem().rd32(vb_out);
+    LIFT_CHECK_NE_U32(vb, 0u);
+    LIFT_CHECK_NE_U32(vb, 0xDEADBEEFu);
+    if (vb == 0 || vb == 0xDEADBEEFu) return;
+
+    const std::uint32_t vb_desc = f.placeBytes(std::vector<std::uint8_t>(24u, 0u));
+    LIFT_CHECK_EQ_U32(f.method(vb, 0x34u, {vb_desc}), 0u);
+    LIFT_CHECK_MEM_U32(f.m.mem(), vb_desc + 0u, 100u);          // D3DFMT_VERTEXDATA
+    LIFT_CHECK_MEM_U32(f.m.mem(), vb_desc + 4u, 6u);            // D3DRTYPE_VERTEXBUFFER
+    LIFT_CHECK_MEM_U32(f.m.mem(), vb_desc + 8u, vb_usage);      // 修前恒 0
+    LIFT_CHECK_MEM_U32(f.m.mem(), vb_desc + 12u, vb_pool);      // 修前恒 0
+    LIFT_CHECK_MEM_U32(f.m.mem(), vb_desc + 16u, vb_len);
+    LIFT_CHECK_MEM_U32(f.m.mem(), vb_desc + 20u, vb_fvf);
+    LIFT_CHECK_EQ_U32(f.method(vb, 0x08u, {}), 0u);
+
+    // 索引缓冲：Usage=DYNAMIC(0x200) / Pool=MANAGED(1) / Format=INDEX16(101)
+    const std::uint32_t ib_len = 12u;
+    const std::uint32_t ib_usage = 0x00000200u;  // D3DUSAGE_DYNAMIC
+    const std::uint32_t ib_format = 101u;        // D3DFMT_INDEX16
+    const std::uint32_t ib_pool = 1u;            // D3DPOOL_MANAGED
+    const std::uint32_t ib_out = f.placeU32(0xDEADBEEFu);
+    LIFT_CHECK_EQ_U32(f.method(dev.object, 0x6Cu, {ib_len, ib_usage, ib_format, ib_pool, ib_out, 0u}), 0u);
+    const std::uint32_t ib = f.m.mem().rd32(ib_out);
+    LIFT_CHECK_NE_U32(ib, 0u);
+    LIFT_CHECK_NE_U32(ib, 0xDEADBEEFu);
+    if (ib == 0 || ib == 0xDEADBEEFu) return;
+
+    const std::uint32_t ib_desc = f.placeBytes(std::vector<std::uint8_t>(20u, 0u));
+    LIFT_CHECK_EQ_U32(f.method(ib, 0x34u, {ib_desc}), 0u);
+    LIFT_CHECK_MEM_U32(f.m.mem(), ib_desc + 0u, ib_format);
+    LIFT_CHECK_MEM_U32(f.m.mem(), ib_desc + 4u, 7u);            // D3DRTYPE_INDEXBUFFER
+    LIFT_CHECK_MEM_U32(f.m.mem(), ib_desc + 8u, ib_usage);      // 修前恒 0
+    LIFT_CHECK_MEM_U32(f.m.mem(), ib_desc + 12u, ib_pool);      // 修前恒 0
+    LIFT_CHECK_MEM_U32(f.m.mem(), ib_desc + 16u, ib_len);
+    LIFT_CHECK_EQ_U32(f.method(ib, 0x08u, {}), 0u);
+}
+
+// ---------------------------------------------------------------------------------------
 // ⑦b CreateVertexDeclaration / IDirect3DVertexDeclaration9（Live2D 在 `sub_4C1BE5` 用）
 //   声明 = 元素 0: Stream=0 Offset=0 Type=FLOAT3(2) Usage=POSITION(0)
 //          元素 1: Stream=1 Offset=0 Type=FLOAT2(1) Usage=TEXCOORD(5)
@@ -3216,6 +3275,7 @@ int main(int argc, char** argv) {
         casePresent();
         caseFrameDump();
         caseVertexStreamBinding();
+        caseVertexIndexBufferGetDesc();
         caseVertexDeclaration();
         caseGetBackBufferAndRenderTarget();
         caseDeviceLostMinimal();

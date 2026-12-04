@@ -2863,7 +2863,8 @@ std::uint32_t createVertexBufferState(X86& cpu, std::uint32_t device_object, std
 }
 
 bool vertexBufferInfoOfState(X86& cpu, std::uint32_t state, std::uint32_t* length, std::uint32_t* data_ea,
-                             std::uint32_t* fvf, std::string* why) {
+                             std::uint32_t* fvf, std::string* why, std::uint32_t* usage,
+                             std::uint32_t* pool) {
     if (state == 0 || !cpu.mem->committed(state, kVbHeader)) {
         if (why) *why = "D3D9 流水线：顶点缓冲状态块未提交";
         return false;
@@ -2875,6 +2876,8 @@ bool vertexBufferInfoOfState(X86& cpu, std::uint32_t state, std::uint32_t* lengt
     if (length) *length = cpu.mem->rd32(state + kVbLength);
     if (data_ea) *data_ea = state + kVbHeader;
     if (fvf) *fvf = cpu.mem->rd32(state + kVbFvf);
+    if (usage) *usage = cpu.mem->rd32(state + kVbUsage);
+    if (pool) *pool = cpu.mem->rd32(state + kVbPool);
     return true;
 }
 
@@ -2971,7 +2974,8 @@ std::uint32_t createIndexBufferState(X86& cpu, std::uint32_t device_object, std:
 }
 
 bool indexBufferInfoOfState(X86& cpu, std::uint32_t state, std::uint32_t* length, std::uint32_t* data_ea,
-                            std::uint32_t* format, std::string* why) {
+                            std::uint32_t* format, std::string* why, std::uint32_t* usage,
+                            std::uint32_t* pool) {
     if (state == 0 || !cpu.mem->committed(state, kIbHeader)) {
         if (why) *why = "D3D9 流水线：索引缓冲状态块未提交";
         return false;
@@ -2983,6 +2987,8 @@ bool indexBufferInfoOfState(X86& cpu, std::uint32_t state, std::uint32_t* length
     if (length) *length = cpu.mem->rd32(state + kIbLength);
     if (data_ea) *data_ea = state + kIbHeader;
     if (format) *format = cpu.mem->rd32(state + kIbFormat);
+    if (usage) *usage = cpu.mem->rd32(state + kIbUsage);
+    if (pool) *pool = cpu.mem->rd32(state + kIbPool);
     return true;
 }
 

@@ -2433,10 +2433,32 @@ void shimGetDriveTypeA(X86& cpu, ShimCall& call) {
     call.result = 3u;  // DRIVE_FIXED
 }
 
+// guest 路径的首盘符 ⇒ GetLogicalDrives 的位（'A' ⇒ bit0）。不是盘符形态 ⇒ 0。
+std::uint32_t guestDriveBit(const char* guest_path) {
+    if (!guest_path || guest_path[0] == 0) return 0;
+    unsigned char c = static_cast<unsigned char>(guest_path[0]);
+    if (c >= 'a' && c <= 'z') c = static_cast<unsigned char>(c - 'a' + 'A');
+    if (c < 'A' || c > 'Z') return 0;
+    return 1u << static_cast<unsigned>(c - 'A');
+}
+
 void shimGetLogicalDrives(X86& cpu, ShimCall& call) {
-    (void)cpu;
-    // 只有根盘（bit0 = A:）
-    call.result = 1u;
+    // 盘符表按 guest 自己用到的两个根推导（⛔ 不是宿主盘）：
+    //   · AppData 的 guest 文本固定 `C:\Users\Amayui\...`（`runtime/vfs.h` 的唯一真源）
+    //   · 游戏根缺省 `E:\Games\Eushully\天結`（guest 文本；`--game-dir` 只改宿主落点）
+    std::uint32_t mask = guestDriveBit(lift::guestAppDataText());
+    if (cpu.vfs) mask |= guestDriveBit(cpu.vfs->guestRoot().c_str());
+    // 两个根都拿不到盘符（异常装配）⇒ 本安装实际只有 C: / E:（bit2 / bit4）。
+    if (mask == 0) mask = (1u << 2) | (1u << 4);
+    // 首调用留一条可回查记录（默认 warn 下不打印，`--log-level info` / `--log-cat file` 可查）。
+    static bool logged = false;
+    if (!logged) {
+        logged = true;
+        shimLogAt(LogLevel::Info, LogFile, "kernel32", "GetLogicalDrives",
+                  "盘符 mask=0x%X（AppData=C:，游戏根=%s）", mask,
+                  cpu.vfs ? cpu.vfs->guestRoot().c_str() : "(无 vfs)");
+    }
+    call.result = mask;
 }
 
 // ---------------------------------------------------------------------------------------

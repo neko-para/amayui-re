@@ -7,7 +7,7 @@
 //     · mixer（`mixerOpen` / `mixerClose` / `mixerSetControlDetails`）→ 成功 + 非空假句柄；
 //     · mmio（`mmioOpenA` / `mmioRead` / `mmioClose` / `mmioAscend` / `mmioDescend`）→ **不是 no-op**：
 //       它沿 guest 文件句柄的同一个 `FILE*` 解析 RIFF / fmt / data（`sub_4BBEF0` 的 WAV 头）；
-//       没有有效 `lpmmioinfo.adwInfo[0]` 时返回真实失败（NULL / 0 字节 / 265）。
+//       没有有效 `lpmmioinfo.adwInfo[0]` 时返回真实失败（NULL / 0 字节 / 265 / 272）。
 // ★ 每一条都打一行 `[shim]`（SCOPE §3：⛔ 不许静默 no-op），登记为 `addStub`。
 // ★ 摇杆（`joy*`）不属于音频，仍留在派生缺口里（M2 输入）。
 #include <cstdint>
@@ -74,7 +74,9 @@ void shimMixerSetControlDetails(X86&, ShimCall& call) {
 // ★ `mmioClose` **不关闭** `FILE*`：关闭点是 guest 的 `CloseHandle`。
 // ★ 只支持 `MMIO_FINDRIFF` / `MMIO_FINDLIST` / `MMIO_FINDCHUNK` 与父 chunk 内扫描；
 //   其余 flags / 压缩流返回 `MMIOERR_CHUNKNOTFOUND`（真实失败，⛔ 不假装成功）。
-constexpr std::uint32_t kMmioErrChunkNotFound = 265u;
+// MMIO 错误码（Windows SDK `mmsystem.h`：`MMIOERR_BASE = 256`，各错误 = BASE + n）。
+constexpr std::uint32_t kMmioErrChunkNotFound = 265u;      // MMIOERR_CHUNKNOTFOUND = BASE + 9
+constexpr std::uint32_t kMmioErrInvalidFileHandle = 272u;  // MMIOERR_INVALIDFILEHANDLE = BASE + 16
 constexpr std::uint32_t kMmioFindChunk = 0x10u;
 constexpr std::uint32_t kMmioFindRiff = 0x20u;
 constexpr std::uint32_t kMmioFindList = 0x40u;
@@ -150,6 +152,8 @@ void shimMmioRead(X86& cpu, ShimCall& call) {
     const std::uint32_t n = call.u32(2);
     const auto it = mmioMap().find(h);
     if (it == mmioMap().end() || !it->second.fp) {
+        shimLogAt(LogLevel::Debug, LogWinmm, "winmm", "mmioRead",
+                  "hmmio=0x%08X 不是 mmioOpenA 发出的有效句柄 ⇒ 返回 0 字节（文档失败值）", h);
         call.result = 0;
         return;
     }
@@ -255,8 +259,18 @@ void shimMmioAscend(X86& cpu, ShimCall& call) {
     const std::uint32_t h = call.u32(0);
     const std::uint32_t lpck = call.u32(1);
     const auto it = mmioMap().find(h);
-    if (it == mmioMap().end() || !it->second.fp || !lpck || !cpu.mem->committed(lpck, 20)) {
-        call.result = 0;
+    if (it == mmioMap().end() || !it->second.fp) {
+        shimLogAt(LogLevel::Debug, LogWinmm, "winmm", "mmioAscend",
+                  "hmmio=0x%08X 不是 mmioOpenA 发出的有效句柄 ⇒ %u", h,
+                  kMmioErrInvalidFileHandle);
+        call.result = kMmioErrInvalidFileHandle;
+        return;
+    }
+    if (!lpck || !cpu.mem->committed(lpck, 20)) {
+        shimLogAt(LogLevel::Debug, LogWinmm, "winmm", "mmioAscend",
+                  "hmmio=0x%08X 的 lpck=0x%08X 为 NULL / 未提交 ⇒ %u", h, lpck,
+                  kMmioErrChunkNotFound);
+        call.result = kMmioErrChunkNotFound;
         return;
     }
     std::uint32_t data_off = 0, size = 0;
@@ -268,7 +282,13 @@ void shimMmioAscend(X86& cpu, ShimCall& call) {
 
 void shimMmioClose(X86&, ShimCall& call) {
     const std::uint32_t h = call.u32(0);
-    mmioMap().erase(h);
+    if (mmioMap().erase(h) == 0) {
+        shimLogAt(LogLevel::Debug, LogWinmm, "winmm", "mmioClose",
+                  "hmmio=0x%08X 不是 mmioOpenA 发出的有效句柄 ⇒ %u", h,
+                  kMmioErrInvalidFileHandle);
+        call.result = kMmioErrInvalidFileHandle;
+        return;
+    }
     call.result = 0;
 }
 

@@ -531,8 +531,11 @@ std::uint32_t validateDevice(X86& cpu, std::uint32_t dev, std::uint32_t passes_e
 std::uint32_t createVertexBufferState(X86& cpu, std::uint32_t device_object, std::uint32_t length,
                                       std::uint32_t usage, std::uint32_t fvf, std::uint32_t pool,
                                       std::string* why);
+// `usage` / `pool` 是创建时写进状态块的值（`GetDesc` 要原样回给 guest；默认参数只给
+// 只关心长度 / 数据的既有调用点用）。
 bool vertexBufferInfoOfState(X86& cpu, std::uint32_t state, std::uint32_t* length, std::uint32_t* data_ea,
-                             std::uint32_t* fvf, std::string* why);
+                             std::uint32_t* fvf, std::string* why, std::uint32_t* usage = nullptr,
+                             std::uint32_t* pool = nullptr);
 std::uint32_t vertexBufferDevice(X86& cpu, std::uint32_t state);  // 0 = 状态块无效
 void destroyVertexBufferState(X86& cpu, std::uint32_t state);
 std::uint32_t vertexBufferLock(X86& cpu, std::uint32_t state, std::uint32_t offset, std::uint32_t size,
@@ -544,7 +547,8 @@ std::uint32_t createIndexBufferState(X86& cpu, std::uint32_t device_object, std:
                                      std::uint32_t usage, std::uint32_t format, std::uint32_t pool,
                                      std::string* why);
 bool indexBufferInfoOfState(X86& cpu, std::uint32_t state, std::uint32_t* length, std::uint32_t* data_ea,
-                            std::uint32_t* format, std::string* why);
+                            std::uint32_t* format, std::string* why, std::uint32_t* usage = nullptr,
+                            std::uint32_t* pool = nullptr);
 std::uint32_t indexBufferDevice(X86& cpu, std::uint32_t state);  // 0 = 状态块无效
 void destroyIndexBufferState(X86& cpu, std::uint32_t state);
 std::uint32_t indexBufferLock(X86& cpu, std::uint32_t state, std::uint32_t offset, std::uint32_t size,

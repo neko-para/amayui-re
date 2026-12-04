@@ -24,8 +24,8 @@
 //      loader 填。影响：guest 若检查 `STARTF_USESTDHANDLES` 会看到未设置（CRT 不需要它）。
 //   4. **`GetVersionExA` 不写 `dwOSVersionInfoSize`**（保持调用方给的值），且 `szCSDVersion` 全 0；
 //      `dwOSVersionInfoSize < 0x14` 时按 Windows 返回 FALSE + `ERROR_INSUFFICIENT_BUFFER(122)`。
-//   5. **`GetSystemInfo` 的 `dwActiveProcessorMask` 留 0**（按本批口径"其余 0"）。真机是 1。
-//      影响：读这个掩码的代码会看到"没有处理器"——CRT / 引擎都不读它；若将来有代码读，改这一处。
+//   5. **`GetSystemInfo` 的 `dwActiveProcessorMask` = 1**（与 `dwNumberOfProcessors = 1` 同一口径：
+//      本线单执行上下文）。⚠ 2026-12-04 前这里留 0，与"1 个处理器"自相矛盾（审计 S6）。
 //   6. **`TerminateProcess` 不区分目标进程**：任何句柄都让 guest 停下（本模拟器只有一个进程）。
 //   7. **`FreeLibrary` 恒 TRUE、`DisableThreadLibraryCalls` 恒 TRUE**：本模拟器没有真模块加载，
 //      这两个调用没有可撤销的状态（不是"没做却假装"——它们是幂等的无害操作）。
@@ -824,7 +824,8 @@ void shimGetSystemInfo(X86& cpu, ShimCall& call) {
     cpu.mem->wr32(ea + 0x04, 0x1000u);      // dwPageSize
     cpu.mem->wr32(ea + 0x08, 0x00010000u);  // lpMinimumApplicationAddress
     cpu.mem->wr32(ea + 0x0C, 0x7FFEFFFFu);  // lpMaximumApplicationAddress
-    // +0x10 dwActiveProcessorMask：按本批口径留 0（偏差 5）
+    // +0x10 dwActiveProcessorMask：本线只有一个执行上下文（与下面的 dwNumberOfProcessors=1 一致）
+    cpu.mem->wr32(ea + 0x10, 1u);
     cpu.mem->wr32(ea + 0x14, 1u);           // dwNumberOfProcessors
     cpu.mem->wr32(ea + 0x18, 586u);         // dwProcessorType = PROCESSOR_INTEL_PENTIUM
     cpu.mem->wr32(ea + 0x1C, 0x00010000u);  // dwAllocationGranularity
