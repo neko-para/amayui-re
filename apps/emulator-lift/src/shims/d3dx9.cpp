@@ -888,21 +888,31 @@ const std::vector<ComMethod>& textureMethods() {
 }
 
 // ---------------------------------------------------------------------------------------
-// D3DXCreateTextureFromFileInMemory：读文件头建纹理 + **解 PNG 像素并上传**
+// D3DXCreateTextureFromFileInMemory：读文件头 + **解码像素并上传**（PNG / BMP / DDS）
 //
 // ★ 这条导出是 TITLE 的 Live2D 图集页入口（`.lst` 0x478398，调用点 `sub_478370`；
 //   参数 = pDevice / pSrcData / SrcDataSize / ppTexture）。它**没有尺寸参数**：宽高来自图像头。
 // ★ 历史（`REQ-01M738VYG0DP3TNJKYDSA49J7H`）：本 shim 原先只从 PNG 的 IHDR 取宽高、像素不解码
 //   ⇒ 建出来的是一块全 0 的 arena（三张 2048² 图集页 `texserial=21/22/23` 因此永远不可见；
-//   根因定案见 `.tmp/d3d9/a4-creator.md`）。现在 PNG 走 libpng 简化 API 解成 8-bit RGBA，
+//   根因定案见 `.tmp/d3d9/a4-creator.md`）。现在 PNG / BMP / DDS 都解成 8-bit RGBA，
 //   再**走既有的 `d3d9::lockRect` / `unlockRect`** 写进纹理 arena —— 与 native upload 同一份
 //   语义（版本号 / 脏区 / GPU 上传缓存都挂在那条路上，⛔ 不另造像素写路径）。
-// ★ 支持的容器：PNG（**真解码**，一律 A8R8G8B8）/ BMP / DDS（仅未压缩 16/24/32bpp，仍**只读头**）。
-//   其它格式返回 E_FAIL（调用方本来就会处理 HRESULT 失败），并且 Warn 里点名首 8 字节 —— ⛔ 不猜尺寸。
-// ★ 失败面：坏 PNG / 截断 / 尺寸超上限 / 上传失败 ⇒ `E_FAIL`（**可继续**，调用方 `0x47839D` 有失败分支），
+// ★ 支持的容器：PNG（libpng 简化 API，一律 A8R8G8B8）/ BMP（未压缩 BI_RGB 16/24/32bpp）/
+//   DDS（未压缩 DDPF_RGB 16/24/32bpp，用 R/G/B/A masks 抽通道）。其它格式（含 DDS 的 DXT1/3/5
+//   等压缩 fourCC、1/4/8bpp 调色板 BMP）返回 E_FAIL（调用方本来就会处理 HRESULT 失败），
+//   并且 Warn 里点名原因 —— ⛔ 不猜尺寸 / 通道序，⛔ 不静默。
+// ★ 格式归一（**显式偏差**）：BMP/DDS 解出来的纹理一律 A8R8G8B8 或 X8R8G8B8（按源 alpha 规则选），
+//   即使源是 16bpp（RGB555 / 565）也**归一成 32bpp 纹理格式**，为的是让像素只走一条 32bpp 上传路。
+//   D3DX 真机会把 16bpp 源保留成 X1R5G5B5/R5G6B5；本单判据是像素内容而不是格式逐值一致。
+//   · BMP 32bpp：任一像素 alpha != 0 ⇒ A8R8G8B8；否则 X8R8G8B8（alpha 写成 255）。
+//     依据 = Wine/ReactOS 的 d3dx9 同步补丁（ReactOS 7a64c4dcc939 `surface.c`：
+//     `if (buffer[i*4+3]) info->Format = D3DFMT_A8R8G8B8;`）。这条同时是"叶子 BMP 的 alpha
+//     字节全 0 时仍然可见"的关键。
+//   · BMP 16/24bpp、DDS 无 A mask ⇒ X8R8G8B8；DDS 有 A mask ⇒ A8R8G8B8。
+// ★ 失败面：坏图 / 截断 / 尺寸超上限 / 上传失败 ⇒ `E_FAIL`（**可继续**，调用方 `0x47839D` 有失败分支），
 //   ⛔ 不 trap；且**不留半张纹理**（解码在 createTextureState 之前，上传失败则回收状态块 + arena ——
-//   两条失败面都有用例：`d3dx9/texture-from-memory-png` 的 ③ 与 `d3dx9/texture-upload-rollback`）。
-//   BMP / DDS 的像素仍是清零的 arena（**故意的 stub**，见需求单的"未做"）。
+//   失败面有用例：`d3dx9/texture-from-memory-png` ③ / `d3dx9/texture-from-memory-bad` /
+//   `d3dx9/texture-upload-rollback`）。
 // ---------------------------------------------------------------------------------------
 enum class ImageContainer { kPng, kBmp, kDds };
 
@@ -912,6 +922,17 @@ struct ImageInfo {
     std::uint32_t format = 0;
     const char* kind = "?";
     ImageContainer container = ImageContainer::kPng;
+    // ---- BMP（未压缩 BI_RGB）----
+    std::uint32_t bmp_bpp = 0;        // 16 / 24 / 32
+    std::uint32_t bmp_off_bits = 0;   // bfOffBits = 像素起点
+    bool bmp_bottom_up = true;        // height > 0 ⇒ 自下而上（行序要翻正）
+    // ---- DDS（未压缩 DDPF_RGB）----
+    std::uint32_t dds_bitcount = 0;   // 16 / 24 / 32（位/像素）
+    std::uint32_t dds_pitch = 0;      // header 的 dwPitchOrLinearSize（0 = 没给 / 不可用）
+    std::uint32_t dds_rmask = 0;
+    std::uint32_t dds_gmask = 0;
+    std::uint32_t dds_bmask = 0;
+    std::uint32_t dds_amask = 0;
 };
 
 std::uint32_t rdBe32(const std::uint8_t* p) {
@@ -947,33 +968,51 @@ bool parseImageHeader(const std::uint8_t* b, std::size_t n, ImageInfo* out, std:
         out->format = d3d9::kFmtA8R8G8B8;
         return true;
     }
-    if (n >= 34 && b[0] == 'B' && b[1] == 'M') {
+    // BMP：BITMAPFILEHEADER 14 B + BITMAPINFOHEADER 40 B（biSize >= 40 才收）。
+    //   只支持未压缩 BI_RGB（compression=0）；1/4/8bpp 调色板与 RLE/bitfields 都不在本单。
+    if (n >= 54 && b[0] == 'B' && b[1] == 'M') {
+        const std::uint32_t info_size = rdLe32(b + 14);
+        if (info_size < 40) {
+            if (why) *why = "BMP：BITMAPINFOHEADER 的 biSize < 40";
+            return false;
+        }
+        const std::int32_t wi = static_cast<std::int32_t>(rdLe32(b + 18));
+        const std::int32_t hi = static_cast<std::int32_t>(rdLe32(b + 22));
         const std::uint16_t bpp = rdLe16(b + 28);
         const std::uint32_t compression = rdLe32(b + 30);
-        std::int32_t h = static_cast<std::int32_t>(rdLe32(b + 22));
-        if (h < 0) h = -h;
-        const std::uint32_t w = rdLe32(b + 18);
-        if (w == 0 || h == 0) {
-            if (why) *why = "BMP：宽/高为 0";
+        if (wi <= 0 || hi == 0) {
+            if (why) *why = "BMP：宽/高为 0（或宽为负）";
+            return false;
+        }
+        // height < 0 ⇒ 自上而下；用 int64 取绝对值，避免 INT32_MIN 溢出。
+        const std::uint32_t w = static_cast<std::uint32_t>(wi);
+        const std::uint32_t h = static_cast<std::uint32_t>(hi < 0 ? -static_cast<std::int64_t>(hi)
+                                                                  : static_cast<std::int64_t>(hi));
+        if (w > d3d9::kMaxTextureWidth || h > d3d9::kMaxTextureHeight) {
+            char buf[128];
+            std::snprintf(buf, sizeof(buf), "BMP：%ux%u 超过纹理上限 %ux%u", w, h, d3d9::kMaxTextureWidth,
+                          d3d9::kMaxTextureHeight);
+            if (why) *why = buf;
             return false;
         }
         if (compression != 0) {
             if (why) *why = "BMP：只支持 BI_RGB（compression=0）";
             return false;
         }
-        std::uint32_t fmt = 0;
-        if (bpp == 32) fmt = d3d9::kFmtX8R8G8B8;       // BI_RGB 的 alpha 字节通常无定义
-        else if (bpp == 24) fmt = d3d9::kFmtX8R8G8B8;  // D3DX 会补成 32bpp
-        else if (bpp == 16) fmt = d3d9::kFmtR5G6B5;
-        else {
+        if (bpp != 16 && bpp != 24 && bpp != 32) {
             if (why) *why = "BMP：只支持 16/24/32bpp";
             return false;
         }
+        // 16bpp BI_RGB = RGB555（不是 565），解码时扩到 8 位。
+        // 格式归一：一律 32bpp 纹理（X8R8G8B8；32bpp 源若任一 alpha != 0 则由解码器改判 A8R8G8B8）。
         out->kind = "BMP";
         out->container = ImageContainer::kBmp;
         out->width = w;
-        out->height = static_cast<std::uint32_t>(h);
-        out->format = fmt;
+        out->height = h;
+        out->format = d3d9::kFmtX8R8G8B8;
+        out->bmp_bpp = bpp;
+        out->bmp_off_bits = rdLe32(b + 10);
+        out->bmp_bottom_up = hi > 0;
         return true;
     }
     if (n >= 128 && std::memcmp(b, "DDS ", 4) == 0) {
@@ -983,10 +1022,14 @@ bool parseImageHeader(const std::uint8_t* b, std::size_t n, ImageInfo* out, std:
         }
         const std::uint32_t h = rdLe32(b + 12);
         const std::uint32_t w = rdLe32(b + 16);
+        const std::uint32_t pitch = rdLe32(b + 20);
         const std::uint32_t pf_size = rdLe32(b + 76);
         const std::uint32_t pf_flags = rdLe32(b + 80);
         const std::uint32_t fourcc = rdLe32(b + 84);
         const std::uint32_t bitcount = rdLe32(b + 88);
+        const std::uint32_t rmask = rdLe32(b + 92);
+        const std::uint32_t gmask = rdLe32(b + 96);
+        const std::uint32_t bmask = rdLe32(b + 100);
         const std::uint32_t amask = rdLe32(b + 104);
         if (pf_size != 32) {
             if (why) *why = "DDS：pixel format size != 32";
@@ -1002,11 +1045,7 @@ bool parseImageHeader(const std::uint8_t* b, std::size_t n, ImageInfo* out, std:
             if (why) *why = "DDS：pixel format 不是 RGB";
             return false;
         }
-        std::uint32_t fmt = 0;
-        if (bitcount == 32) fmt = amask ? d3d9::kFmtA8R8G8B8 : d3d9::kFmtX8R8G8B8;
-        else if (bitcount == 24) fmt = d3d9::kFmtX8R8G8B8;
-        else if (bitcount == 16) fmt = d3d9::kFmtR5G6B5;
-        else {
+        if (bitcount != 16 && bitcount != 24 && bitcount != 32) {
             char buf[96];
             std::snprintf(buf, sizeof(buf), "DDS：%u bpp 本线不支持", bitcount);
             if (why) *why = buf;
@@ -1016,11 +1055,30 @@ bool parseImageHeader(const std::uint8_t* b, std::size_t n, ImageInfo* out, std:
             if (why) *why = "DDS：宽/高为 0";
             return false;
         }
+        if (w > d3d9::kMaxTextureWidth || h > d3d9::kMaxTextureHeight) {
+            char buf[128];
+            std::snprintf(buf, sizeof(buf), "DDS：%ux%u 超过纹理上限 %ux%u", w, h, d3d9::kMaxTextureWidth,
+                          d3d9::kMaxTextureHeight);
+            if (why) *why = buf;
+            return false;
+        }
+        // 通道序**只**来自 masks（⛔ 不按"32bpp 一定是 BGRA"猜）。RGB 三个 mask 全 0 时无法定序、
+        // 也不该把整张图静默解成全黑 ⇒ 直接拒。A mask 决定格式：有 A ⇒ A8R8G8B8，无 A ⇒ X8R8G8B8。
+        if ((rmask | gmask | bmask) == 0) {
+            if (why) *why = "DDS：R/G/B masks 全 0（无法确定通道序）";
+            return false;
+        }
         out->kind = "DDS";
         out->container = ImageContainer::kDds;
         out->width = w;
         out->height = h;
-        out->format = fmt;
+        out->format = amask != 0 ? d3d9::kFmtA8R8G8B8 : d3d9::kFmtX8R8G8B8;
+        out->dds_bitcount = bitcount;
+        out->dds_pitch = pitch;
+        out->dds_rmask = rmask;
+        out->dds_gmask = gmask;
+        out->dds_bmask = bmask;
+        out->dds_amask = amask;
         return true;
     }
     if (why) {
@@ -1034,6 +1092,178 @@ bool parseImageHeader(const std::uint8_t* b, std::size_t n, ImageInfo* out, std:
 }
 
 // ---------------------------------------------------------------------------------------
+// BMP / DDS 解码：输出**8-bit RGBA、top-down**（像素内 R,G,B,A），再交给下面**唯一**的 32bpp
+// lock/unlock 上传路。⛔ 不在这里写 guest 内存 / 不碰纹理状态块。
+// ★ 通道扩展公式（与 `apps/emulator-cxx/src/core/save_bmp.cpp` 的 `channel_of` 同口径，只作口径参考）：
+//   · 位宽 >= 8：取该通道的**高位** 8 位；
+//   · 位宽 < 8：`v * 255 / (2^bits - 1)`（5 位全 31 ⇒ 255；6 位全 63 ⇒ 255；1 位 alpha ⇒ 0/255）。
+//   ⚠ 这是 floor 取整，与"位复制"(v<<3|v>>2) 在中间值上差 1 —— 测试按**同一个公式**算期望。
+// ---------------------------------------------------------------------------------------
+struct DecodedImage {
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    std::uint32_t format = 0;
+    std::vector<std::uint8_t> rgba;  // size == width*height*4，top-down，R,G,B,A
+};
+
+std::uint8_t channelFromMask(std::uint32_t pixel, std::uint32_t mask) {
+    if (mask == 0) return 0;
+    std::uint32_t shift = 0;
+    while (shift < 32u && ((mask >> shift) & 1u) == 0u) ++shift;
+    std::uint32_t bits = 0;
+    for (std::uint32_t m = mask >> shift; m != 0u; m >>= 1) bits += m & 1u;
+    if (bits == 0u) return 0;
+    const std::uint32_t value = (pixel & mask) >> shift;
+    if (bits >= 8u) return static_cast<std::uint8_t>(value >> (bits - 8u));
+    return static_cast<std::uint8_t>(value * 255u / ((1u << bits) - 1u));
+}
+
+// BMP：未压缩 BI_RGB 16/24/32bpp。
+//   行跨距 = ((width*bpp + 31)/32)*4（4 字节对齐，行尾 padding 丢弃）。
+//   行序：height > 0 ⇒ 文件自下而上（这里翻正成 top-down）；height < 0 ⇒ 已自上而下（abs(height)）。
+//   16bpp BI_RGB = **RGB555**（不是 565）：r=bit10..14 / g=bit5..9 / b=bit0..4，alpha=255。
+//   24bpp = B,G,R；32bpp = B,G,R,A（A 来自文件）。
+//   32bpp 格式判据（D3DX 公开行为）：任一像素 alpha != 0 ⇒ A8R8G8B8；否则 X8R8G8B8（A 写成 255）。
+bool decodeBmp(const std::uint8_t* b, std::size_t n, const ImageInfo& info, DecodedImage* out,
+               std::string* why) {
+    auto bad = [why](std::string text) {
+        if (why != nullptr) *why = std::move(text);
+        return false;
+    };
+    const std::uint32_t w = info.width;
+    const std::uint32_t h = info.height;
+    const std::uint32_t bpp = info.bmp_bpp;
+    // uint64 防乘溢出；w/h 已被 parseImageHeader 限在 kMaxTexture* 内。
+    const std::uint64_t stride = ((static_cast<std::uint64_t>(w) * bpp + 31u) / 32u) * 4u;
+    const std::uint64_t end = static_cast<std::uint64_t>(info.bmp_off_bits) + stride * h;
+    if (static_cast<std::uint64_t>(info.bmp_off_bits) > n) {
+        char buf[160];
+        std::snprintf(buf, sizeof(buf), "BMP：bfOffBits=%u 越界（SrcDataSize=%zu）", info.bmp_off_bits, n);
+        return bad(buf);
+    }
+    if (end > n) {
+        char buf[192];
+        std::snprintf(buf, sizeof(buf), "BMP：像素数据截断（需要 %llu B，SrcDataSize=%zu，bfOffBits=%u，stride=%llu）",
+                      static_cast<unsigned long long>(end), n, info.bmp_off_bits,
+                      static_cast<unsigned long long>(stride));
+        return bad(buf);
+    }
+    out->width = w;
+    out->height = h;
+    out->rgba.assign(static_cast<std::size_t>(w) * h * 4u, 0u);
+    bool any_alpha = false;
+    const std::uint8_t* const base = b + info.bmp_off_bits;
+    for (std::uint32_t y = 0; y < h; ++y) {
+        const std::uint32_t source_row = info.bmp_bottom_up ? (h - 1u - y) : y;
+        const std::uint8_t* const line = base + static_cast<std::size_t>(source_row) * stride;
+        std::uint8_t* const dst = out->rgba.data() + static_cast<std::size_t>(y) * w * 4u;
+        for (std::uint32_t x = 0; x < w; ++x) {
+            std::uint32_t r = 0;
+            std::uint32_t g = 0;
+            std::uint32_t bl = 0;
+            std::uint32_t a = 255;
+            if (bpp == 32) {
+                bl = line[static_cast<std::size_t>(x) * 4u + 0u];
+                g = line[static_cast<std::size_t>(x) * 4u + 1u];
+                r = line[static_cast<std::size_t>(x) * 4u + 2u];
+                a = line[static_cast<std::size_t>(x) * 4u + 3u];
+                any_alpha = any_alpha || a != 0u;
+            } else if (bpp == 24) {
+                bl = line[static_cast<std::size_t>(x) * 3u + 0u];
+                g = line[static_cast<std::size_t>(x) * 3u + 1u];
+                r = line[static_cast<std::size_t>(x) * 3u + 2u];
+            } else {  // 16bpp BI_RGB = RGB555
+                const std::uint32_t v = static_cast<std::uint32_t>(line[static_cast<std::size_t>(x) * 2u + 0u]) |
+                                        (static_cast<std::uint32_t>(line[static_cast<std::size_t>(x) * 2u + 1u])
+                                         << 8);
+                r = channelFromMask(v, 0x7C00u);
+                g = channelFromMask(v, 0x03E0u);
+                bl = channelFromMask(v, 0x001Fu);
+            }
+            dst[static_cast<std::size_t>(x) * 4u + 0u] = static_cast<std::uint8_t>(r);
+            dst[static_cast<std::size_t>(x) * 4u + 1u] = static_cast<std::uint8_t>(g);
+            dst[static_cast<std::size_t>(x) * 4u + 2u] = static_cast<std::uint8_t>(bl);
+            dst[static_cast<std::size_t>(x) * 4u + 3u] = static_cast<std::uint8_t>(a);
+        }
+    }
+    if (bpp == 32) {
+        if (any_alpha) {
+            out->format = d3d9::kFmtA8R8G8B8;
+        } else {
+            // D3DX 的公开行为：32bpp BMP 的 alpha 字节全 0 ⇒ 当作不透明（X8R8G8B8）。
+            // ★ 这条同时是"叶子 BMP 的 alpha 全 0 时仍然可见"的关键：X 采样不看 A，但把 A 写成
+            //   255 让纹理内容保持有定义（⛔ 不是复制一份 32bpp 写像素路径，只是同一块 RGBA 缓冲）。
+            out->format = d3d9::kFmtX8R8G8B8;
+            for (std::size_t i = 3u; i < out->rgba.size(); i += 4u) out->rgba[i] = 255u;
+        }
+    } else {
+        out->format = d3d9::kFmtX8R8G8B8;  // 16/24bpp 源归一成 32bpp 纹理（显式偏差，见文件头）
+    }
+    return true;
+}
+
+// DDS：未压缩 DDPF_RGB 16/24/32bpp，用 R/G/B/A masks 抽通道；行序 top-down。
+//   pitch：header 的 dwPitchOrLinearSize >= tight row bytes **且** pitch*height 在 SrcDataSize 内 ⇒ 用它；
+//          否则用 tight。tight = ceil(width*bitcount/8)；**24bpp 的 tight 再按 4 字节对齐**
+//          （16bpp 不额外对齐：奇宽文件按紧凑行读；真实文件一般由 header pitch 覆盖）。
+//   A mask != 0 ⇒ A8R8G8B8（alpha 取 mask 值，1 位 alpha 扩成 0/255）；A mask == 0 ⇒ X8R8G8B8、alpha=255。
+bool decodeDds(const std::uint8_t* b, std::size_t n, const ImageInfo& info, DecodedImage* out,
+               std::string* why) {
+    auto bad = [why](std::string text) {
+        if (why != nullptr) *why = std::move(text);
+        return false;
+    };
+    const std::uint32_t w = info.width;
+    const std::uint32_t h = info.height;
+    const std::uint32_t bits = info.dds_bitcount;
+    constexpr std::uint64_t kHeaderBytes = 128u;  // "DDS " magic 4 B + 124 B header
+    const std::uint64_t tight_raw = (static_cast<std::uint64_t>(w) * bits + 7u) / 8u;
+    const std::uint64_t tight = bits == 24u ? ((tight_raw + 3u) / 4u) * 4u : tight_raw;
+    std::uint64_t pitch = tight;
+    if (static_cast<std::uint64_t>(info.dds_pitch) >= tight &&
+        kHeaderBytes + static_cast<std::uint64_t>(info.dds_pitch) * h <= n) {
+        pitch = info.dds_pitch;
+    }
+    const std::uint64_t end = kHeaderBytes + pitch * h;
+    if (end > n) {
+        char buf[192];
+        std::snprintf(buf, sizeof(buf),
+                      "DDS：像素数据截断（需要 %llu B，SrcDataSize=%zu，pitch=%llu，tight=%llu）",
+                      static_cast<unsigned long long>(end), n, static_cast<unsigned long long>(pitch),
+                      static_cast<unsigned long long>(tight));
+        return bad(buf);
+    }
+    out->width = w;
+    out->height = h;
+    out->format = info.dds_amask != 0u ? d3d9::kFmtA8R8G8B8 : d3d9::kFmtX8R8G8B8;
+    out->rgba.assign(static_cast<std::size_t>(w) * h * 4u, 0u);
+    const std::uint8_t* const base = b + kHeaderBytes;
+    for (std::uint32_t y = 0; y < h; ++y) {
+        const std::uint8_t* const line = base + static_cast<std::size_t>(y) * pitch;
+        std::uint8_t* const dst = out->rgba.data() + static_cast<std::size_t>(y) * w * 4u;
+        for (std::uint32_t x = 0; x < w; ++x) {
+            std::uint32_t v = 0;
+            if (bits == 16u) {
+                v = static_cast<std::uint32_t>(line[static_cast<std::size_t>(x) * 2u + 0u]) |
+                    (static_cast<std::uint32_t>(line[static_cast<std::size_t>(x) * 2u + 1u]) << 8);
+            } else if (bits == 24u) {
+                v = static_cast<std::uint32_t>(line[static_cast<std::size_t>(x) * 3u + 0u]) |
+                    (static_cast<std::uint32_t>(line[static_cast<std::size_t>(x) * 3u + 1u]) << 8) |
+                    (static_cast<std::uint32_t>(line[static_cast<std::size_t>(x) * 3u + 2u]) << 16);
+            } else {
+                v = rdLe32(line + static_cast<std::size_t>(x) * 4u);
+            }
+            dst[static_cast<std::size_t>(x) * 4u + 0u] = channelFromMask(v, info.dds_rmask);
+            dst[static_cast<std::size_t>(x) * 4u + 1u] = channelFromMask(v, info.dds_gmask);
+            dst[static_cast<std::size_t>(x) * 4u + 2u] = channelFromMask(v, info.dds_bmask);
+            dst[static_cast<std::size_t>(x) * 4u + 3u] =
+                info.dds_amask != 0u ? channelFromMask(v, info.dds_amask) : 255u;
+        }
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------------------------------
 // 解码结果 → 纹理 arena：**只经** `d3d9::lockRect` / `unlockRect`（版本号 / 脏区 / GPU 上传缓存
 // 全挂在那条路上）。返回 false 时纹理**已解锁**，调用方负责回收状态块（⛔ 不留半张）。
 //
@@ -1041,15 +1271,21 @@ bool parseImageHeader(const std::uint8_t* b, std::size_t n, ImageInfo* out, std:
 //   "native override 在函数入口整体替掉 guest 函数、它的序言从不执行"这条特定理由；本 shim 是
 //   **导出调用**（guest 自己 `call` 进来的），没有那条前提 ⇒ 放 guest 堆上，用完立刻 free。
 // ---------------------------------------------------------------------------------------
-bool uploadRgbaToTexture(X86& cpu, std::uint32_t state, const png::RgbaImage& image, std::string* why) {
+// ★ 接受**两种** 32bpp 目标格式：A8R8G8B8（alpha 有定义）与 X8R8G8B8（顶字节是 X，采样不看）；
+//   两者都写满 4 字节（X8 的 A 也写 255），像素布局相同（内存序 B,G,R,A）⇒ 仍是**同一条** upload 路。
+bool uploadRgbaToTexture(X86& cpu, std::uint32_t state, const std::uint8_t* rgba, std::uint32_t width,
+                         std::uint32_t height, std::string* why) {
     auto bad = [why](std::string text) {
         if (why != nullptr) *why = std::move(text);
         return false;
     };
+    if (rgba == nullptr || width == 0 || height == 0) return bad("解码结果为空");
     d3d9::TextureInfo tex;
     if (!d3d9::textureInfoOfState(cpu, state, &tex, why)) return false;
-    if (tex.format != d3d9::kFmtA8R8G8B8 || tex.bpp != 32u) return bad("目标纹理不是 A8R8G8B8/32bpp");
-    if (tex.width != image.width || tex.height != image.height) {
+    if ((tex.format != d3d9::kFmtA8R8G8B8 && tex.format != d3d9::kFmtX8R8G8B8) || tex.bpp != 32u) {
+        return bad("目标纹理不是 A8R8G8B8 / X8R8G8B8 32bpp");
+    }
+    if (tex.width != width || tex.height != height) {
         return bad("目标纹理尺寸与解码结果不一致");
     }
     if (tex.locked) return bad("目标纹理已处于锁定态");
@@ -1064,8 +1300,8 @@ bool uploadRgbaToTexture(X86& cpu, std::uint32_t state, const png::RgbaImage& im
     } else {
         const std::uint32_t pitch = cpu.mem->rd32(locked_rect_ea + 0u);
         const std::uint32_t bits = cpu.mem->rd32(locked_rect_ea + 4u);
-        const std::uint64_t need = static_cast<std::uint64_t>(pitch) * image.height;
-        if (pitch < 4u * image.width) {
+        const std::uint64_t need = static_cast<std::uint64_t>(pitch) * height;
+        if (pitch < 4u * width) {
             why_text = "Lock 的 Pitch 小于 4*width（目标布局不是 32bpp top-down）";
             ok = false;
         } else if (bits == 0 || static_cast<std::uint64_t>(bits) + need > GuestMemory::kSpace ||
@@ -1073,14 +1309,13 @@ bool uploadRgbaToTexture(X86& cpu, std::uint32_t state, const png::RgbaImage& im
             why_text = "Lock 返回的像素区间不可写（pBits 越界 / 未提交）";
             ok = false;
         } else {
-            // 逐行按 Lock 的 Pitch 写（⛔ 不按 width 推行距）；行序 top-down（PNG 与 D3D 一致）。
+            // 逐行按 Lock 的 Pitch 写（⛔ 不按 width 推行距）；行序 top-down（PNG/BMP/DDS 都是 top-down）。
             std::uint8_t* const dst = cpu.mem->host(bits);
-            for (std::uint32_t y = 0; y < image.height; ++y) {
-                const std::uint8_t* const src =
-                    image.rgba.data() + static_cast<std::size_t>(y) * image.width * 4u;
+            for (std::uint32_t y = 0; y < height; ++y) {
+                const std::uint8_t* const src = rgba + static_cast<std::size_t>(y) * width * 4u;
                 std::uint8_t* const row = dst + static_cast<std::size_t>(y) * pitch;
-                for (std::uint32_t x = 0; x < image.width; ++x) {
-                    // PNG 的 R,G,B,A ⇒ guest 的 A8R8G8B8（**内存序 B,G,R,A**，最低字节 = 蓝）。
+                for (std::uint32_t x = 0; x < width; ++x) {
+                    // 解码结果的 R,G,B,A ⇒ guest 的 A8R8G8B8（**内存序 B,G,R,A**，最低字节 = 蓝）。
                     row[x * 4u + 0u] = src[x * 4u + 2u];
                     row[x * 4u + 1u] = src[x * 4u + 1u];
                     row[x * 4u + 2u] = src[x * 4u + 0u];
@@ -1153,27 +1388,27 @@ void shimD3DXCreateTextureFromFileInMemory(X86& cpu, ShimCall& call) {
         call.result = d3d9::kFail;
         return;
     }
-    // ── PNG：**在 createTextureState 之前**解码 ───────────────────────────────────────────────
+    // ── 像素解码：**在 createTextureState 之前**做 ───────────────────────────────────────────
     // ★ 顺序的唯一理由 = 失败面：解码失败 ⇒ 什么都不建（⛔ 不留一张"建好但像素全 0"的纹理）；
     //   上传失败 ⇒ 只需 `destroyTextureState`（arena + 状态块一起回，见下面）。
-    // ★ 输入 = **guest 内存里的文件字节**：libpng 简化 API 不拷输入（只存指针，直到
-    //   `png_image_finish_read` 返回都可能读它）。这里直接把 guest 平坦映射交给它，依据：
-    //   ① `GuestMemory::host(ea) = base_ + ea`，`base_` 进程内不变；② 解码是同步的、期间不跑
-    //   guest 代码、不分配 guest 内存；③ 下面先做整段 `committed` 检查。⛔ 不用 `FILE*`。
-    png::RgbaImage decoded;
+    // ★ 输入 = **guest 内存里的文件字节**：三个解码器都是同步读、期间不跑 guest 代码、不分配
+    //   guest 内存；PNG 的 libpng 简化 API 不拷输入（只存指针），非 PNG 直接读平坦映射 ⇒
+    //   下面先做**整段** `committed` 检查（不是仅前 128 B）。跨未提交页的读会被判成 guest fault，
+    //   而 `g_access` 会带着**上一次**访存的地址，归因会张冠李戴（见 memory.h 的 head 注释）。
+    if (static_cast<std::uint64_t>(src_ea) + static_cast<std::uint64_t>(src_size) > GuestMemory::kSpace ||
+        !cpu.mem->committed(src_ea, src_size)) {
+        d3dxWarn("D3DXCreateTextureFromFileInMemory",
+                 "%s 的 SrcDataSize=%u 字节不全在已提交内存里（pSrcData=0x%08X）⇒ E_FAIL", info.kind,
+                 src_size, src_ea);
+        call.result = d3d9::kFail;
+        return;
+    }
+    png::RgbaImage png_image;    // PNG 解码结果（R,G,B,A / top-down）
+    DecodedImage decoded;        // BMP / DDS 解码结果（R,G,B,A / top-down）
+    const std::uint8_t* pixels = nullptr;
     if (info.container == ImageContainer::kPng) {
-        // ★ 整段检查（不是仅前 128 B）：跨未提交页的读会被判成 guest fault，而 `g_access` 会带着
-        //   **上一次**访存的地址，归因会张冠李戴（见 memory.h 的 head 注释）。
-        if (static_cast<std::uint64_t>(src_ea) + static_cast<std::uint64_t>(src_size) > GuestMemory::kSpace ||
-            !cpu.mem->committed(src_ea, src_size)) {
-            d3dxWarn("D3DXCreateTextureFromFileInMemory",
-                     "PNG 的 SrcDataSize=%u 字节不全在已提交内存里（pSrcData=0x%08X）⇒ E_FAIL", src_size,
-                     src_ea);
-            call.result = d3d9::kFail;
-            return;
-        }
         std::string decode_why;
-        if (!png::decodeRgba8(cpu.mem->host(src_ea), src_size, d3d9::kMaxTextureWidth, &decoded,
+        if (!png::decodeRgba8(cpu.mem->host(src_ea), src_size, d3d9::kMaxTextureWidth, &png_image,
                               &decode_why)) {
             // ★ 坏 PNG / 截断 / 超上限 = **可继续**的失败（真机 D3DX 同样返回 E_FAIL；调用方
             //   `0x47839D` 有失败分支）⇒ ⛔ 不 trap、⛔ 不建纹理。
@@ -1182,14 +1417,32 @@ void shimD3DXCreateTextureFromFileInMemory(X86& cpu, ShimCall& call) {
             call.result = d3d9::kFail;
             return;
         }
-        if (decoded.width != info.width || decoded.height != info.height) {
+        if (png_image.width != info.width || png_image.height != info.height) {
             // 两份读数来自**同一份 IHDR**，不一致说明解析路径有问题 ⇒ 以解码结果为准（那是像素的真实尺寸）。
             d3dxWarn("D3DXCreateTextureFromFileInMemory",
                      "PNG 头宽高 %ux%u 与解码结果 %ux%u 不一致 ⇒ 按解码结果建纹理", info.width, info.height,
-                     decoded.width, decoded.height);
-            info.width = decoded.width;
-            info.height = decoded.height;
+                     png_image.width, png_image.height);
+            info.width = png_image.width;
+            info.height = png_image.height;
         }
+        pixels = png_image.rgba.data();
+    } else {
+        std::string decode_why;
+        const bool ok = info.container == ImageContainer::kBmp
+                            ? decodeBmp(cpu.mem->host(src_ea), src_size, info, &decoded, &decode_why)
+                            : decodeDds(cpu.mem->host(src_ea), src_size, info, &decoded, &decode_why);
+        if (!ok) {
+            // ★ 与 PNG 同口径：失败可继续、⛔ 不 trap、⛔ 不建纹理；Warn 点名原因与 SrcDataSize。
+            d3dxWarn("D3DXCreateTextureFromFileInMemory", "%s（SrcDataSize=%u）⇒ E_FAIL", decode_why.c_str(),
+                     src_size);
+            call.result = d3d9::kFail;
+            return;
+        }
+        // 以解码结果为准：尺寸，以及 32bpp BMP 的 alpha 判据（A8R8G8B8 vs X8R8G8B8）。
+        info.width = decoded.width;
+        info.height = decoded.height;
+        info.format = decoded.format;
+        pixels = decoded.rgba.data();
     }
     std::string make_why;
     bool out_of_memory = false;
@@ -1213,15 +1466,15 @@ void shimD3DXCreateTextureFromFileInMemory(X86& cpu, ShimCall& call) {
         return;
     }
     // ── 上传：**走既有的 lock/unlock 路径**（与 native upload 同一份语义）───────────────────
-    // ★ 失败 ⇒ 回收状态块 + arena（`destroyTextureState`），返回 E_FAIL。
+    // ★ PNG / BMP / DDS 全部走这一条；失败 ⇒ 回收状态块 + arena（`destroyTextureState`），返回 E_FAIL。
     //   这是"不留半张纹理"的唯一保证：此时 COM 对象还没建，只欠这一个清理动作。
-    if (info.container == ImageContainer::kPng) {
+    {
         std::string upload_why;
-        if (!uploadRgbaToTexture(cpu, state, decoded, &upload_why)) {
+        if (!uploadRgbaToTexture(cpu, state, pixels, info.width, info.height, &upload_why)) {
             d3d9::destroyTextureState(cpu, state);
             d3dxWarn("D3DXCreateTextureFromFileInMemory",
-                     "PNG %ux%u 像素上传失败：%s ⇒ E_FAIL（状态块 / 像素块已回收）", decoded.width,
-                     decoded.height, upload_why.c_str());
+                     "%s %ux%u 像素上传失败：%s ⇒ E_FAIL（状态块 / 像素块已回收）", info.kind, info.width,
+                     info.height, upload_why.c_str());
             call.result = d3d9::kFail;
             return;
         }
@@ -1238,10 +1491,9 @@ void shimD3DXCreateTextureFromFileInMemory(X86& cpu, ShimCall& call) {
     }
     cpu.mem->wr32(out_ea, obj);
     d3dxLog("D3DXCreateTextureFromFileInMemory",
-            "%s %ux%u（SrcDataSize=%u）⇒ S_OK，IDirect3DTexture9 对象 0x%08X（%s）", info.kind, info.width,
-            info.height, src_size, obj,
-            info.container == ImageContainer::kPng ? "像素已解码，经 LockRect/UnlockRect 上传"
-                                                   : "BMP/DDS 仍是 stub：只建不写");
+            "%s %ux%u（SrcDataSize=%u）⇒ S_OK，IDirect3DTexture9 对象 0x%08X"
+            "（像素已解码并经 LockRect/UnlockRect 上传，D3DFORMAT=%u）",
+            info.kind, info.width, info.height, src_size, obj, info.format);
     call.result = d3d9::kOk;
 }
 
@@ -1721,7 +1973,8 @@ void registerD3DX9Shims(ShimRegistry& shims) {
     shims.add("d3dx9_43", "D3DXCreateSprite", Conv::Stdcall, 2, &shimD3DXCreateSprite);
     // ---- 纹理簇（M2；boot 越过 sprite 后的下一条 unimplemented）----
     shims.add("d3dx9_43", "D3DXCreateTexture", Conv::Stdcall, 8, &shimD3DXCreateTexture);
-    // TITLE Live2D 纹理（`.lst` 0x478398）走这条；先做 header 级 stub，后续再解码像素。
+    // TITLE Live2D 纹理（`.lst` 0x478398）走这条；PNG / BMP / DDS 均**真解码并上传**
+    // （`REQ-01M738VYG0DP3TNJKYDSA49J7H` / `REQ-01M8ZF6KDCFQK0K8JQ0SDE7NP1`）。
     shims.add("d3dx9_43", "D3DXCreateTextureFromFileInMemory", Conv::Stdcall, 4,
               &shimD3DXCreateTextureFromFileInMemory);
     // 2D surface 拷贝（8 参）。★ 它原先被误登记在「M3 · 3D 不做」的缺口表里（`register_import_gaps.cpp`）；
