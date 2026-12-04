@@ -2,8 +2,10 @@
 
 - id: REQ-01M90KQJEGZ32MG7AAQG0BEDW3
 - type: req
-- status: doing
+- status: done
 - parent: REQ-01M7JHSCSEX4Q58YPY462RNJQW
+- verify: apps/emulator-lift/tests/atomic_inline.cpp#lift-atomic-inline
+- done_reason: 2026-12-05：A 由 lift-atomic-inline 收口（改前红/改后绿；rg @lift_one out/aot = 0；产品 PDB/map 无 lift_one/decodeCached/BlockCache/runFeederGuest/machine/execInsn）。B 的结构裁决与实测见 docs/03-emulator/architecture.md（S0→S3 全走完；产品 target = amayui/amayui-cli/amayui-core，接口层 = win32-shim；core/app/app-config 三个共链中间层已拆）。具名 CTest 10/10、package 28/28、aot-quit-exit 通过；decode 只作诊断。SMC 缺口登记在 REQ-01M7JHTZRJ53W18HM9CFJTPCM6。
 - tags: [emulator-lift, architecture, aot, lift-one, refactor]
 
 ## 一句话
