@@ -2,8 +2,8 @@
 #
 # `cmake --install --component gui` 只负责 project targets（`amayui` + core dylib/DLL）与
 # install rpath / ad-hoc 签名；Windows 的 vcpkg DLL（SDL3 / freetype 等）不是 CMake target，
-# 这里把 build 目录里的 *.dll 复制进 stage，保证 gui-config-preflight 的临时 distRoot
-# 可以直接跑。package 仍按自己的 PE 导入闭包收 DLL（不依赖这份 copy）。
+# 这里把 build 目录里的 *.dll 复制进 stage，让 stage 是一棵**自带宿主 DLL**的可运行
+# install tree（手工试跑 / 打包前抽查用）。package 仍按自己的 PE 导入闭包收 DLL（不依赖这份 copy）。
 #
 # mac 上不需要额外 DLL；`.stamp` 是 custom command 的完成标记。
 if(NOT DEFINED BUILD_DIR OR NOT DEFINED STAGE_DIR OR NOT DEFINED GUI_APP_NAME)

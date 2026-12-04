@@ -3,7 +3,7 @@
 // ★ 只被 `gui_main.cpp` 使用；CLI target ⛔ 不链接 / 不 include 本头。
 // ★ 全部界面动作都在 `runApp` 的 guest init（`SdlWindow` / `AotHost`）之前完成 ⇒ 天然满足
 //   "窗口必须在 guest 初始化之前关掉"（`config_window.cpp` 在返回前销毁窗口）。
-// ★ `--no-ui`：只 stderr，⛔ 不建窗口、不等待输入（与旧行为逐字节一致）。
+// ★ 产品 GUI 没有 `--no-ui`：需要配置界面时**总是**弹它（没有"只打 stderr"的档）。
 #pragma once
 
 #include <chrono>
@@ -24,8 +24,8 @@ public:
     GuiConfigHooks() = default;
     ~GuiConfigHooks() override;
 
-    bool loadConfig(const AppGuiOptions& gui, const std::string& exe_dir,
-                    const std::string& dist_root, AppConfig* config, AppError* err) override;
+    bool loadConfig(const std::string& exe_dir, const std::string& dist_root,
+                    AppConfig* config, AppError* err) override;
     bool preflight(const AppPreflightInput& in, AppPreflightResult* out, AppError* err) override;
 
     // ---- ConfigWindowHost：窗口里的"立即写盘"与系统目录选择器 ----
@@ -45,7 +45,6 @@ private:
     std::string config_path_;
     bool config_found_ = false;
     AppConfig stored_;
-    bool no_ui_ = false;
     // 窗口循环期间的有效输入（`preflight` 的栈对象；只在 `runConfigWindow` 内有效）。
     const AppPreflightInput* active_input_ = nullptr;
     std::string active_appdata_;

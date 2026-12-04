@@ -239,28 +239,20 @@ set_tests_properties(bundle-manifest-exit2 PROPERTIES SKIP_RETURN_CODE 77)
 #   （判据面必须如此：distRoot = temp），而薄壳的 `amayui-core.dll` 不在 temp 里
 #   ⇒ 子进程 `0xC0000135`（实测）。把产品目录加进该用例的 PATH：DLL 与它的 vcpkg 依赖都在
 #   `out/`（两个 exe 的 z-applocal 落点）。⛔ 不改用例、不动任何断言 / 期望退出码。
-#   （`gui-config-preflight` 不需要这条：它自己会把 `out/` 的同级 `.dll` 全复制进 temp。）
+#   （`gui-config-preflight` 不 spawn 子进程 ⇒ 不需要这条 PATH。）
 set_tests_properties(bundle-manifest-exit2 PROPERTIES
     ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${CMAKE_CURRENT_BINARY_DIR}")
 
-# ---- pure：**GUI target 的非交互预检**（`--no-ui`；配置 / game_dir / 字体 / 未知参数）----
-# 判据见 tests/gui_config.cpp 的头注释：① 坏 schema ⇒ exit 2 点名 schema；② 缺 game_dir ⇒
-# exit 2 + game_dir / AGE.EXE 且**不到 GPU**；③ 显式 --font-face 不存在 ⇒ exit 2 + 路径；
-# ④ 未知参数仍走 core；⑤ 有效 game_dir 不因配置红 + `--no-ui` 不写 amayui.json。
-# ★ 全部在 GPU bring-up 之前 ⇒ 不需要 GPU；环境钉 `SDL_VIDEODRIVER=dummy` 让 case ⑤ 在
-#   任何机器上都确定地停在"不是配置错"这一档。
-# ★ 子进程 = 复制到 temp 的 GUI exe（distRoot = temp ⇒ ⛔ 不往 `out/` 写环境件）。
-# ★ **必须**显式依赖产品 exe（与 cli-aot-flags 同一条：否则变异自检只重建守卫 exe）。
+# ---- pure：**GUI 配置的纯模型**（不 spawn GUI 子进程；不需要 install tree / GPU / SDL_VIDEODRIVER）----
+# 判据见 tests/gui_config.cpp 的头注释：写回模板 / 写回决策 / 插件启停模型（`plugin-ui-model`）/
+# preflight 纯判定（`missing-game-dir-before-gpu`）/ 主字体解析（`explicit-font-missing`）/ 坏 schema。
+# ★ 产品 GUI 是产品不是开发工具（S1b-2）：没有 `--config` / `--no-ui`，也没有非交互入口
+#   ⇒ 本用例**只编 `tests/gui_config.cpp` + `lift-config`**（+ 纯头模型），
+#   ⛔ 不 `add_dependencies(amayui-stage)`、不传 install root、不钉 `SDL_VIDEODRIVER`。
 add_executable(lift-gui-config tests/gui_config.cpp)
-target_link_libraries(lift-gui-config PRIVATE lift-config lift-test-support)
-# ★ 测试吃的是 CMake install tree（out/gui-stage），不是构建树里的裸 exe：
-#   子进程按系统从 install root 构造 amayui / amayui.exe 路径。
-add_dependencies(lift-gui-config amayui-stage)
-add_test(NAME gui-config-preflight COMMAND lift-gui-config "${CMAKE_BINARY_DIR}/gui-stage")
-set_tests_properties(gui-config-preflight PROPERTIES
-    SKIP_RETURN_CODE 77
-    ENVIRONMENT "SDL_VIDEODRIVER=dummy"
-    TIMEOUT 120)
+target_link_libraries(lift-gui-config PRIVATE lift-config)
+add_test(NAME gui-config-preflight COMMAND lift-gui-config)
+set_tests_properties(gui-config-preflight PROPERTIES TIMEOUT 120)
 
 # ---- pure：跨平台子进程 helper 的自检（argv / 捕获 / 退出码 / 超时 / cwd）------------------
 # ★ 判据见 `tests/support/probe_child.cpp`；这个二进制**自己既是测试又是子进程**

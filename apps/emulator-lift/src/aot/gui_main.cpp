@@ -2,6 +2,9 @@
 //
 // ★ 与 CLI target 共用 `lift::aot::runApp`（同一份 core）：`--help` / 未知参数 / `--user-run` 锁 /
 //   退出码映射都在 core 里，⛔ 本文件不复制解析器。
+// ★ 产品 GUI 的参数面（父级裁决 2026-12-05）：`argv` 原样交给 `runApp`，但它在 product 模式
+//   只认 `--user-run` / `--appdata` / `--game-dir`（+ `--help`）；其余一律 `未知参数` + exit 2。
+//   ⛔ 本文件不自己过滤 / 白名单 —— 解析器只有一份（在 core 里）。
 // ★ 与 CLI 的**唯一**差异：`require_game_dir=true`（缺/无效游戏目录 ⇒ exit 2）+ `hooks`
 //   （配置载入 / appdata 缺省 / 原生配置界面 / 写回）。CLI target 两者都不给 ⇒ 行为逐字节不变。
 // ★ 发行入口 ⛔ 不猜游戏目录：`dev_game_dir_probe` 留空（CLI 的 `E:\Games\Eushully\天結` 探测

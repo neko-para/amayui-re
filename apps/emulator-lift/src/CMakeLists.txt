@@ -595,7 +595,7 @@ lift_assert_aot_shape("${LIFT_AOT_OBJS}")
 
 # =====================================================================================
 # GUI install tree：CMake 负责“二进制 + core dylib/DLL + install rpath”；签名归 package。
-# package / gui-config-preflight 只认这个确定路径，⛔ 不再在构建树里找 GUI 入口。
+# package 只认这个确定路径，⛔ 不再在构建树里找 GUI 入口。
 #   mac:  <prefix>/amayui.app/Contents/MacOS/{amayui,libamayui-core.dylib}
 #   win:  <prefix>/{amayui.exe,amayui-core.dll}
 #   linux:<prefix>/{amayui,libamayui-core.so}

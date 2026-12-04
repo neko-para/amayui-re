@@ -25,19 +25,13 @@
 
 namespace lift::aot {
 
-// GUI-only 的解析结果（`--config` / `--no-ui` 只在 GUI target 接受；CLI 上仍是未知参数 exit 2）。
-struct AppGuiOptions {
-    bool no_ui = false;
-    bool config_set = false;
-    std::string config_path;
-};
-
 // `runApp` 在**分层之后、GPU bring-up 之前**交给 GUI 的输入/输出。
+// ★ 产品 GUI 的参数面只有 `--user-run` / `--appdata` / `--game-dir`（其余参数 `未知参数` + exit 2）；
+//   配置路径**固定** `<distRoot>/amayui.json`。⛔ 这里没有 `--config` / `--no-ui` 的解析结果。
 struct AppPreflightInput {
     std::string exe_dir;    // `argv[0]` 的目录（含结尾分隔符；可能为空）
     std::string dist_root;  // 发行根（win = exe 目录；mac `.app/Contents/MacOS` ⇒ `.app` 的父目录）
     bool app_bundle = false;
-    AppGuiOptions gui;
     // 分层后的生效值（CLI > env > config > 内置；GUI 缺省已填入 present=window / audio=sdl+sound）
     std::string game_dir;
     std::string appdata_dir;
@@ -50,7 +44,7 @@ struct AppPreflightInput {
     //   用 C1b 的 `loadPluginCatalog` / `scanUserPlugins` 填好；UI 只显示 / 切换。
     std::vector<AppPluginEntry> plugins;
     // 非空 ⇒ 发行包不完整 / 清单坏 / 缺件 / sha 不符（已由 `formatPluginIndexError` 格式化）。
-    // preflight 只报错并失败（GUI 弹框 / `--no-ui` 只 stderr），⛔ 不再在 preflight 之前 exit。
+    // preflight 只报错并失败（GUI 弹错误窗口），⛔ 不再在 preflight 之前 exit。
     std::string plugins_fatal;
     // 可选一行（开发构建："没有发行插件清单 ⇒ 不自动装载"），给"没有插件"框用。
     std::string plugins_note;
@@ -59,9 +53,8 @@ struct AppPreflightInput {
 struct AppPreflightResult {
     std::string game_dir;
     std::string appdata_dir;
-    // ★ C2：最终启停表；preflight 顶部**无条件**从 `in.config` 抄入（`--no-ui` 也照此回传），
-    //   界面里每次成功切换再同步。`aot_app` 在 preflight 之后、`collectPluginPaths` 之前写回
-    //   `app_config` —— 这是"本次启动生效"的唯一接点。
+    // ★ C2：最终启停表；preflight 顶部**无条件**从 `in.config` 抄入，界面里每次成功切换再同步。
+    //   `aot_app` 在 preflight 之后、`collectPluginPaths` 之前写回 `app_config` —— 这是"本次启动生效"的唯一接点。
     std::vector<std::string> plugins_disabled;
     std::vector<std::string> plugins_user_enabled;
 };
@@ -73,9 +66,10 @@ public:
     virtual bool gui() const { return true; }
 
     // 在 `--help` 之后、env / seed 分层之前调用：发现/载入配置（严格校验）。
+    // 配置路径**固定** `<distRoot>/amayui.json`（产品 GUI 没有 `--config`）。
     // 失败 ⇒ 返回 false（hooks 自己打印 / 弹窗）；`runApp` 直接 exit 2。
-    virtual bool loadConfig(const AppGuiOptions& gui, const std::string& exe_dir,
-                            const std::string& dist_root, AppConfig* config, AppError* err) = 0;
+    virtual bool loadConfig(const std::string& exe_dir, const std::string& dist_root,
+                            AppConfig* config, AppError* err) = 0;
 
     // 在分层之后、字体/GPU/`AotHost` 之前调用：appdata 缺省、game_dir 选择、包完整性、写回。
     // 失败 ⇒ 返回 false；`runApp` 直接 exit 2。

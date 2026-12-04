@@ -1,71 +1,68 @@
-// emulator-lift · GUI target 的**非交互**预检（CTest `gui-config-preflight`，pure 档）
+// emulator-lift · GUI 配置的**纯模型**预检（CTest `gui-config-preflight`，pure 档）
 //
-// 判据（红了意味着什么）—— 全部在 GPU bring-up 之前，不需要 GPU / 游戏资产：
-//   ① `--no-ui --config <temp:{"schema":99}>` ⇒ exit 2，stderr 点名文件 + `schema`。
-//   ② `--no-ui --config <temp:{}>` ⇒ exit 2，stderr 含 `game_dir` / `AGE.EXE`，且**不出现**
-//      "没有可用的 GPU"（证明拒绝点在 GPU 之前，而不是先跑到 GPU 才报配置）。
-//   ③ `--no-ui --font-face <temp>/nope.ttf`（game_dir 有效）⇒ exit 2，stderr 含该路径。
-//   ④ `--no-ui --bogus` ⇒ exit 2 + `未知参数：--bogus`（GUI 没有另抄一份解析器）。
-//   ⑤ 有效 game_dir + `--no-ui --present headless --exe <不存在>` ⇒ **不因配置红**（exit 2 且
-//      stderr 不含配置文件 / 游戏目录 / 主字体错误）；`--no-ui` 下**不写** `amayui.json`。
-//   ⑥ C2 `plugin-ui-model`（纯段）：新窗口模型的启停计划（随包 / 用户不串表、坏 id 被拒、
-//      写失败前不提交状态）+ 计数行。★ 旧的原生 message box spec 已删 —— 窗口是单一 ImGui 窗口，
-//      CTest 里 ⛔ 不开真窗口（`config_window.cpp` 不编进本用例）。
-//   ⑦ 写回决策（纯段）：首启写发行布局缺省；未改不写；CLI/env 覆盖不写进文件；玩家选过的目录
-//      强制落盘；appdata 在 distRoot 之下写相对、之外写绝对。
-//   ⑧ C2 子进程：坏 index ⇒ exit 2（点名 index.json / schema，且在 ensureAppData 之前）；
-//      合法 index 缺入口 ⇒ exit 2 点名路径；index/manifest 都不在 ⇒ 不因插件红；
-//      `--no-ui` 前后 `amayui.json` 全文一致（一个字节都不写）。
-// ★ 子进程入口 = **CMake install tree**（`out/gui-stage`）：
-//     mac: `<root>/amayui.app/Contents/MacOS/amayui`（同目录 core dylib）
-//     win: `<root>/amayui.exe`（stage 里已带宿主运行时 DLL）
-//   测试把整棵 install root 复制进 temp（distRoot = temp ⇒ appdata 缺省落在 temp、
-//   ⛔ 不往 `out/` 写 `amayui.json` / AppData）；cwd 也钉在 temp。
-// ★ 不再复制构建树里的裸 exe，也不按平台猜 CLI 名。
-// ★ 环境 `SDL_VIDEODRIVER=dummy`（CTest 属性）：case ⑤ 在没有 GPU 的机器上也能确定地走到
-//   JSON 之后、GPU 之前；有 GPU 的机器同样被 dummy 挡在 GPU 拒绝（判据只关心"不是配置错"）。
-#include <chrono>
+// ★ 产品 GUI 是**产品**，不是开发工具（S1b-2，2026-12-05）：参数面只有 `--user-run` /
+//   `--appdata` / `--game-dir`；配置路径**固定** `<distRoot>/amayui.json`（没有 `--config`，
+//   也没有 `--no-ui`）。⇒ 本用例**不再 spawn GUI 子进程**：不需要 install tree、不需要 GPU、
+//   不需要 `SDL_VIDEODRIVER=dummy`。只编 `tests/gui_config.cpp` + `lift-config`（+ 纯头模型）。
+//
+// 判据（红了意味着什么）：
+//   ① `writeback-roundtrip`：写回模板能被 `loadAppConfig` 无错载入（含 plugins 表、
+//      appdata 的"distRoot 之下写相对 / 之外写绝对"）。
+//   ② `plugins-strict-schema`：`plugins` 坏元素 / 未知子键各一条硬错（键要能落到一行给人看）。
+//   ③ `plugin-ui-model`（需求锚点）：窗口模型的启停计划（随包 / 用户不串表、坏 id 被拒、
+//      写失败前不提交状态）+ 计数行。
+//   ④ `writeback-decision`：首启写发行布局缺省；未改不写；CLI/env 覆盖不写进文件；
+//      玩家选过的目录强制落盘；appdata 相对 vs 绝对。
+//   ⑤ `window-model-initial`：窗口初始状态（有效目录 / 缺目录；不建窗口、不需要 GPU）。
+//   ⑥ `schema-mismatch`：坏 schema 的**载入判据**（`parseAppConfigJsonText` 报 schema + 文件名）。
+//   ⑦ `missing-game-dir-before-gpu`（需求锚点）：preflight 纯判定 `checkAppPreflight` 给
+//      "无 game_dir" ⇒ 返回 `game_dir` 错误、点名 `game_dir` / `AGE.EXE`，且**不含 GPU 文案**
+//      （拒绝点在 GPU 之前）。
+//   ⑧ `explicit-font-missing`（需求锚点）：`resolveHostFontFace`（`runApp` 用的同一条）给
+//      "game_dir 有效 + 显式 `--font-face` 不存在" ⇒ 返回失败、点名该路径。
+//   ⑨ `valid-game-dir-not-config-red`：有效 game_dir + 发行布局字体在场 ⇒ preflight 纯判定通过、
+//      字体解析成功（不因配置红）。
+//
+// ★ **降级说明**（写进 S1b-2 的交付报告）：原 ①–⑤ 是 GUI 子进程（真退出码 / 真 stderr 文案）；
+//   删 `--config` / `--no-ui` 后产品 GUI 没有非交互入口 ⇒ 这些面改成**同一判据的纯模型**：
+//   退出码映射与"窗口真的弹出来"不再由本用例见证（那是 `runApp` 的代码面，靠代码审阅）。
+// ★ 插件子进程段（坏 index / 缺 entry / index 不在 / `--no-ui` 不写配置）已删：
+//   `loadPluginCatalog` / `formatPluginIndexError` 的纯决策由 CTest `plugin-index` 覆盖。
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
 #include <filesystem>
 #include <fstream>
-#include <iterator>
 #include <string>
 #include <vector>
+
+#if defined(_WIN32)
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 
 #include "aot/app_config.h"
 #include "aot/app_paths.h"
 #include "aot/app_plugin.h"
+#include "aot/app_preflight.h"
 #include "check.h"
-#include "support/subprocess.h"
 #include "ui/config_window.h"
 
 namespace {
 
 namespace fs = std::filesystem;
 
-lift_test::ChildOptions childOptions(const fs::path& cwd) {
-    lift_test::ChildOptions opts;
-    opts.cwd = cwd;
-    opts.timeout = std::chrono::milliseconds(30000);
-    return opts;
+/** `fs::path` → UTF-8 字节（本用例不再链 `lift-test-support`，所以自带一份）。 */
+std::string pathToUtf8(const fs::path& p) {
+    const std::u8string u = p.u8string();
+    return std::string(reinterpret_cast<const char*>(u.data()), u.size());
 }
 
-// ★ 清掉**父进程继承**的覆盖：开发机上常设 `AMAYUI_GAME_DIR` / `AMAYUI_INSTALL` / `LIFT_AGE_EXE`，
-//   它们会绕过本用例的"缺 game_dir" / "显式 font-face" 判据（本机绿、带 env 红）。
-//   空串 = "未设"（产品的 `envOr` 也把空当未设）。
-void clearInheritedOverrides() {
-#ifdef _WIN32
-    _putenv_s("AMAYUI_GAME_DIR", "");
-    _putenv_s("AMAYUI_INSTALL", "");
-    _putenv_s("LIFT_AGE_EXE", "");
-    _putenv_s("AMAYUI_AGE_EXE", "");
+std::uint64_t processId() {
+#if defined(_WIN32)
+    return static_cast<std::uint64_t>(::_getpid());
 #else
-    (void)unsetenv("AMAYUI_GAME_DIR");
-    (void)unsetenv("AMAYUI_INSTALL");
-    (void)unsetenv("LIFT_AGE_EXE");
-    (void)unsetenv("AMAYUI_AGE_EXE");
+    return static_cast<std::uint64_t>(::getpid());
 #endif
 }
 
@@ -74,59 +71,32 @@ void writeText(const fs::path& path, const std::string& text) {
     out.write(text.data(), static_cast<std::streamsize>(text.size()));
 }
 
-std::string readText(const fs::path& path) {
-    std::ifstream in(path, std::ios::binary);
-    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
-}
-
-// CMake install tree 里 GUI 入口的**唯一**路径规则（平台在编译期决定）。
-fs::path guiExecutable(const fs::path& install_root) {
-#if defined(__APPLE__)
-    return install_root / "amayui.app" / "Contents" / "MacOS" / "amayui";
-#elif defined(_WIN32)
-    return install_root / "amayui.exe";
-#else
-    return install_root / "amayui";
-#endif
-}
-
-/** 把 install root 的内容复制到临时 distRoot（`amayui.app/` 整棵 / win 的 exe+DLL）。 */
-void copyInstallTree(const fs::path& src, const fs::path& dst) {
+/** 一个"含 AGE.EXE 的目录"（内容为空即可：判据只看文件在场）。 */
+void makeGameDir(const fs::path& dir) {
     std::error_code ec;
-    fs::create_directories(dst, ec);
-    if (ec) return;
-    for (const fs::directory_entry& de : fs::directory_iterator(src, ec)) {
-        if (ec) return;
-        fs::copy(de.path(), dst / de.path().filename(),
-                 fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
-        if (ec) return;
-    }
-    // mac `.app` 的启动前完整性检查要求兄弟目录 fonts/、resources/ 在场。
-    // 本用例只测 preflight，不测 bundle 内容；给空目录代表最小发行布局。
-    fs::create_directories(dst / "fonts", ec);
-    fs::create_directories(dst / "resources", ec);
-}
-
-// C2 的子进程用例各自要一棵干净的 distRoot（复制整棵 install tree；⛔ 不往 `out/` 写环境件）。
-fs::path makeDistRoot(const fs::path& install_root, const std::string& tag) {
-    std::error_code ec;
-    const fs::path root = fs::temp_directory_path(ec) /
-                          ("lift-gui-plugin-" + tag + "-" +
-                           std::to_string(lift_test::processId()));
-    fs::remove_all(root, ec);
-    copyInstallTree(install_root, root);
-    return root;
+    fs::create_directories(dir, ec);
+    writeText(dir / "AGE.EXE", "");
 }
 
 }  // namespace
 
-int main(int argc, char** argv) {
+int main() {
     using namespace lift_test;
 
-    if (argc < 2) {
-        LIFT_SKIP("需要 CTest 传 <GUI install root>（见 CMakeLists 的 gui-config-preflight）");
-    }
-    clearInheritedOverrides();
+    std::error_code ec;
+    const fs::path root =
+        fs::temp_directory_path(ec) / ("lift-gui-config-" + std::to_string(processId()));
+    fs::remove_all(root, ec);
+    fs::create_directories(root, ec);
+    LIFT_CHECK(!ec);
+
+    // 夹具：有效游戏目录 + 发行布局主字体（`<distRoot>/fonts/Amayui-CN_cnjp.ttf`）。
+    const fs::path game = root / "game";
+    makeGameDir(game);
+    const fs::path fonts = root / "fonts";
+    fs::create_directories(fonts, ec);
+    LIFT_CHECK(!ec);
+    writeText(fonts / "Amayui-CN_cnjp.ttf", "");
 
     // ---- pure：写回模板（首启 default）必须能被 `loadAppConfig` 无错载入 ----
     //   ★ 覆盖 P1：首启写出的 JSON 带 `exe`（否则玩家机回落到 cwd 相对候选）。
@@ -423,42 +393,6 @@ int main(int argc, char** argv) {
         LIFT_CHECK(appdata_override_decision.config.appdata_path == "AppData");
     }
 
-
-    const fs::path install_root = fs::path(argv[1]);
-    const fs::path exe_src = guiExecutable(install_root);
-    LIFT_CHECK(fs::is_regular_file(exe_src));
-
-    std::error_code ec;
-    const fs::path root = fs::temp_directory_path(ec) / ("lift-gui-config-" + std::to_string(processId()));
-    fs::remove_all(root, ec);
-    copyInstallTree(install_root, root);
-    LIFT_CHECK(fs::is_regular_file(guiExecutable(root)));
-    const fs::path exe = guiExecutable(root);
-    LIFT_CHECK(fs::exists(exe));
-
-    // 一个"含 AGE.EXE 的目录"（内容为空即可：判据只看文件在场）。
-    const fs::path game = root / "game";
-    fs::create_directories(game, ec);
-    LIFT_CHECK(!ec);
-    writeText(game / "AGE.EXE", "");
-
-    const fs::path schema99 = root / "schema99.json";
-    writeText(schema99, R"({"schema":99})");
-    const fs::path empty = root / "empty.json";
-    writeText(empty, "{}");
-    // ★ 走**产品序列化器**写 `game_dir`：手拼 JSON 在 win32 上会被路径里的 `\` 变成非法转义
-    //   （`C:\Users\...` 里的 `\U`），子进程就停在"配置文件无效"、到不了 font 判据（F9 暴露）。
-    const fs::path valid = root / "valid.json";
-    {
-        lift::aot::AppConfig valid_cfg;
-        valid_cfg.has_game_dir = true;
-        valid_cfg.game_dir = pathToUtf8(game);
-        std::string valid_text;
-        LIFT_CHECK(lift::aot::serializeAppConfigJsonText(valid_cfg, &valid_text));
-        writeText(valid, valid_text);
-    }
-    const fs::path missing_font = root / "nope.ttf";
-
     // ---- pure：窗口初始状态（有效目录 / 缺目录；不建窗口、不需要 GPU）------------------------
     g_current_case = "window-model-initial";
     {
@@ -479,170 +413,108 @@ int main(int argc, char** argv) {
         LIFT_CHECK(missing_state.banner_error.find("AGE.EXE") != std::string::npos);
     }
 
-    // ---- ① 坏 schema ⇒ exit 2 + 点名 schema ----
+    // ---- ① 坏 schema 的载入判据（原 `--no-ui --config schema99.json` 子进程段的纯模型）----
     g_current_case = "schema-mismatch";
     {
-        const ChildResult r =
-            runChild(exe, {"--no-ui", "--config", pathToUtf8(schema99)}, childOptions(root));
-        LIFT_CHECK(r.started);
-        LIFT_CHECK(!r.timed_out);
-        LIFT_CHECK_EQ_U32(r.exit_code, 2u);
-        LIFT_CHECK(r.err.find("schema") != std::string::npos);
-        LIFT_CHECK(r.err.find("schema99.json") != std::string::npos);
+        lift::aot::AppConfig cfg;
+        lift::aot::AppError err;
+        LIFT_CHECK(!lift::aot::parseAppConfigJsonText(R"({"schema":99})", "schema99.json", &cfg,
+                                                      &err));
+        LIFT_CHECK(!err.empty());
+        LIFT_CHECK(err.key == "schema");
+        LIFT_CHECK(err.file == "schema99.json");
+        const std::string text = lift::aot::formatAppError(err);
+        LIFT_CHECK(text.find("schema") != std::string::npos);
+        LIFT_CHECK(text.find("schema99.json") != std::string::npos);
     }
 
-    // ---- ② 缺 game_dir ⇒ exit 2 + game_dir / AGE.EXE，且**不**到 GPU ----
+    // ---- ② 缺 game_dir ⇒ preflight 纯判定返回 `game_dir` 错误（拒绝点在 GPU 之前）----
+    //   ★ 原子进程段断言"exit 2 + stderr 不含 GPU 文案"；产品 GUI 现在**没有**非交互入口
+    //     （删 `--no-ui`）⇒ 见证改成 `checkAppPreflight` 的同一条判据：它只读路径 / 文件，
+    //     连 GPU 的名字都不认识 ⇒ "不含 GPU 文案"是结构性的。
     g_current_case = "missing-game-dir-before-gpu";
     {
-        const ChildResult r = runChild(exe, {"--no-ui", "--config", pathToUtf8(empty)}, childOptions(root));
-        LIFT_CHECK(r.started);
-        LIFT_CHECK(!r.timed_out);
-        LIFT_CHECK_EQ_U32(r.exit_code, 2u);
-        LIFT_CHECK(r.err.find("game_dir") != std::string::npos);
-        LIFT_CHECK(r.err.find("AGE.EXE") != std::string::npos);
-        // 证明拒绝点在 GPU bring-up 之前（否则这条会在没有 GPU 的机器上变成"GPU 拒绝"）。
-        LIFT_CHECK(r.err.find("没有可用的 GPU") == std::string::npos);
-        LIFT_CHECK(r.err.find("GPU 光栅化后端") == std::string::npos);
+        using namespace lift::aot;
+        AppPreflightInput in;
+        in.dist_root = pathToUtf8(root);
+        in.game_dir = std::string();  // 无 game_dir
+        in.config = AppConfig{};
+        const AppPreflightCheck check = checkAppPreflight(in);
+        LIFT_CHECK(!check.ok());
+        LIFT_CHECK(check.key == "game_dir");
+        LIFT_CHECK(check.error.key == "game_dir");
+        LIFT_CHECK(check.error.message.find("game_dir") != std::string::npos);
+        LIFT_CHECK(check.error.message.find("AGE.EXE") != std::string::npos);
+        // 证明这条判据不可能是"GPU 拒绝"：纯模型里没有 GPU 文案（也没有 GPU 依赖）。
+        LIFT_CHECK(check.error.message.find("GPU") == std::string::npos);
+        LIFT_CHECK(check.error.message.find("光栅") == std::string::npos);
+
+        // 同一判据对"目录在、但里面没有 AGE.EXE"也报 game_dir。
+        const fs::path no_exe = root / "no-exe";
+        fs::create_directories(no_exe, ec);
+        LIFT_CHECK(!ec);
+        in.game_dir = pathToUtf8(no_exe);
+        const AppPreflightCheck check_no_exe = checkAppPreflight(in);
+        LIFT_CHECK(!check_no_exe.ok());
+        LIFT_CHECK(check_no_exe.key == "game_dir");
+        LIFT_CHECK(check_no_exe.error.message.find("AGE.EXE") != std::string::npos);
     }
 
-    // ---- ③ 显式 --font-face 不存在 ⇒ exit 2 + 路径 ----
+    // ---- ③ 显式字体路径不存在 ⇒ 主字体解析失败并点名该路径 ----
+    //   ★ 与 `runApp` 的字体校验是**同一条** `resolveHostFontFace`（`aot/app_paths.h`）。
+    //   ★ 两条显式入口都判：`--font-face`（CLI 仍有；GUI 已删）与 config `font.face`
+    //     （产品 GUI 可达的那条，相对 distRoot）。
     g_current_case = "explicit-font-missing";
     {
-        const ChildResult r = runChild(
-            exe, {"--no-ui", "--config", pathToUtf8(valid), "--font-face", pathToUtf8(missing_font)},
-            childOptions(root));
-        LIFT_CHECK(r.started);
-        LIFT_CHECK(!r.timed_out);
-        LIFT_CHECK_EQ_U32(r.exit_code, 2u);
-        LIFT_CHECK(r.err.find("--font-face") != std::string::npos);
-        LIFT_CHECK(r.err.find(pathToUtf8(missing_font)) != std::string::npos);
-        // ★ 入口真的跑过：载入成功时 GUI 必须打一行 `gui: config=<path>`（非交互分支的唯一 stdout 面）。
-        LIFT_CHECK(r.out.find("gui: config=") != std::string::npos);
-        LIFT_CHECK(r.out.find(pathToUtf8(valid)) != std::string::npos);
+        using namespace lift::aot;
+        // 夹具前提：game_dir 有效（这个用例判的是字体，不是目录）。
+        std::string game_why;
+        LIFT_CHECK(validateGameDir(pathToUtf8(game), &game_why));
+
+        const std::string missing_font = pathToUtf8(root / "nope.ttf");
+        std::vector<std::string> tried;
+        std::string why;
+        const std::string resolved =
+            resolveHostFontFace(missing_font, std::string(), pathToUtf8(root), std::string(),
+                                &tried, &why);
+        LIFT_CHECK(resolved.empty());
+        LIFT_CHECK(why.find("--font-face") != std::string::npos);
+        LIFT_CHECK(why.find(missing_font) != std::string::npos);
+        LIFT_CHECK(why.find("GPU") == std::string::npos);
+
+        // 产品 GUI 可达的那条：config `font.face`（相对 distRoot）指向不存在的文件。
+        std::vector<std::string> tried_cfg;
+        std::string why_cfg;
+        const std::string resolved_cfg =
+            resolveHostFontFace(std::string(), "fonts/missing-face.ttf", pathToUtf8(root),
+                                std::string(), &tried_cfg, &why_cfg);
+        LIFT_CHECK(resolved_cfg.empty());
+        LIFT_CHECK(why_cfg.find("font.face") != std::string::npos);
+        LIFT_CHECK(why_cfg.find("missing-face.ttf") != std::string::npos);
+        LIFT_CHECK(why_cfg.find("GPU") == std::string::npos);
     }
 
-    // ---- ④ 未知参数仍走同一份 core ----
-    g_current_case = "unknown-arg-core";
-    {
-        const ChildResult r = runChild(exe, {"--no-ui", "--bogus"}, childOptions(root));
-        LIFT_CHECK(r.started);
-        LIFT_CHECK(!r.timed_out);
-        LIFT_CHECK_EQ_U32(r.exit_code, 2u);
-        LIFT_CHECK(r.err.find("未知参数：--bogus") != std::string::npos);
-    }
-
-    // ---- ⑤ 有效 game_dir ⇒ 不因配置红；--no-ui 不写 amayui.json ----
+    // ---- ④ 有效 game_dir + 发行布局字体在场 ⇒ 不因配置红 ----
     g_current_case = "valid-game-dir-not-config-red";
     {
-        // `--exe` 指向不存在的文件：无论 GPU 在不在，都会在配置检查之后、执行源定位处 exit 2。
-        const ChildResult r = runChild(
-            exe,
-            {"--no-ui", "--present", "headless", "--game-dir", pathToUtf8(game), "--exe",
-             pathToUtf8(root / "does-not-exist.exe")},
-            childOptions(root));
-        LIFT_CHECK(r.started);
-        LIFT_CHECK(!r.timed_out);
-        LIFT_CHECK_EQ_U32(r.exit_code, 2u);
-        LIFT_CHECK(r.err.find("配置文件无效") == std::string::npos);
-        LIFT_CHECK(r.err.find("游戏目录不可用") == std::string::npos);
-        LIFT_CHECK(r.err.find("找不到可用的主字体") == std::string::npos);
-        // appdata 缺省真的落到了 `<distRoot>/AppData`（而不是碰 out/）。
-        LIFT_CHECK(fs::is_directory(root / "AppData", ec));
-        // `--no-ui` 一律不写配置（环境件不许落进构建树 / 发行根）。
-        LIFT_CHECK(!fs::exists(root / "amayui.json", ec));
-    }
+        using namespace lift::aot;
+        AppPreflightInput in;
+        in.dist_root = pathToUtf8(root);
+        in.game_dir = pathToUtf8(game);
+        in.config = AppConfig{};
+        const AppPreflightCheck check = checkAppPreflight(in);
+        LIFT_CHECK(check.ok());
+        LIFT_CHECK(check.error.empty());
 
-    // ---- C2：启动界面插件段的**子进程失败面 / 不写**（交互框本身没有 CTest 缝）--------------
-    //   ① 坏 index ⇒ `--no-ui` exit 2 + 点名 index.json / schema，且不建 AppData（在 ensureAppData 前）
-    //   ② 合法 index 但缺入口 ⇒ exit 2 + 点名路径
-    //   ③ index/manifest 都不在（开发构建）⇒ 不因插件红，继续走到 --exe 缺失
-    //   ④ `--no-ui` 一个字节都不写 `amayui.json`
-    const std::string kEmptySha =
-        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";  // 空文件
-    const auto writeValidPluginIndex = [&](const fs::path& r) {
-        std::error_code fixture_ec;
-        fs::create_directories(r / "resources" / "plugins", fixture_ec);
-        writeText(r / "resources" / "manifest.json", "{}\n");
-        writeText(r / "resources" / "plugins" / "index.json",
-                  std::string(R"({"schema":1,"plugins":[{"id":"field-point-visible",)") +
-                      R"("name":"FIELD points","entry":"resources/plugins/field-point-visible.ts",)" +
-                      R"("sha256":")" + kEmptySha + R"("}]})");
-    };
-
-    g_current_case = "plugin-list-fatal-before-ui";
-    {
-        const fs::path r = makeDistRoot(install_root, "fatal");
-        LIFT_CHECK(fs::is_regular_file(guiExecutable(r), ec));
-        fs::create_directories(r / "resources" / "plugins", ec);
-        LIFT_CHECK(!ec);
-        writeText(r / "resources" / "manifest.json", "{}\n");
-        writeText(r / "resources" / "plugins" / "index.json", R"({"schema":2})");
-        const ChildResult child = runChild(guiExecutable(r), {"--no-ui"}, childOptions(r));
-        LIFT_CHECK(child.started);
-        LIFT_CHECK(!child.timed_out);
-        LIFT_CHECK_EQ_U32(child.exit_code, 2u);
-        LIFT_CHECK(child.err.find("index.json") != std::string::npos);
-        LIFT_CHECK(child.err.find("schema") != std::string::npos);
-        // 致命错误在 `ensureAppData` 之前 ⇒ 连 AppData 目录都不建。
-        LIFT_CHECK(!fs::exists(r / "AppData", ec));
-        fs::remove_all(r, ec);
-    }
-
-    g_current_case = "plugin-list-missing-entry";
-    {
-        const fs::path r = makeDistRoot(install_root, "missing-entry");
-        LIFT_CHECK(fs::is_regular_file(guiExecutable(r), ec));
-        writeValidPluginIndex(r);  // index 合法，但入口文件不写 ⇒ resolve 失败
-        const ChildResult child = runChild(guiExecutable(r), {"--no-ui"}, childOptions(r));
-        LIFT_CHECK(child.started);
-        LIFT_CHECK(!child.timed_out);
-        LIFT_CHECK_EQ_U32(child.exit_code, 2u);
-        LIFT_CHECK(child.err.find("field-point-visible.ts") != std::string::npos);
-        fs::remove_all(r, ec);
-    }
-
-    g_current_case = "plugin-list-absent-dev";
-    {
-        const fs::path r = makeDistRoot(install_root, "absent-dev");
-        LIFT_CHECK(fs::is_regular_file(guiExecutable(r), ec));
-        fs::create_directories(r / "game", ec);
-        writeText(r / "game" / "AGE.EXE", "");
-        const ChildResult child = runChild(
-            guiExecutable(r),
-            {"--no-ui", "--present", "headless", "--game-dir", pathToUtf8(r / "game"), "--exe",
-             pathToUtf8(r / "does-not-exist.exe")},
-            childOptions(r));
-        LIFT_CHECK(child.started);
-        LIFT_CHECK(!child.timed_out);
-        LIFT_CHECK_EQ_U32(child.exit_code, 2u);
-        // 开发构建不因插件红：没有"插件清单不可用"这条致命错误（继续走到后面的启动失败面）。
-        LIFT_CHECK(child.err.find("插件清单不可用") == std::string::npos);
-        LIFT_CHECK(child.err.find("没有发行插件清单（开发构建）") != std::string::npos);
-        fs::remove_all(r, ec);
-    }
-
-    g_current_case = "plugins-no-ui-no-write";
-    {
-        const fs::path r = makeDistRoot(install_root, "no-write");
-        LIFT_CHECK(fs::is_regular_file(guiExecutable(r), ec));
-        writeValidPluginIndex(r);
-        writeText(r / "resources" / "plugins" / "field-point-visible.ts", "");
-        fs::create_directories(r / "game", ec);
-        writeText(r / "game" / "AGE.EXE", "");
-        writeText(r / "amayui.json", R"({"schema":1,"plugins":{"disabled":["x"]}})");
-        const std::string before = readText(r / "amayui.json");
-        const ChildResult child = runChild(
-            guiExecutable(r),
-            {"--no-ui", "--game-dir", pathToUtf8(r / "game"), "--exe",
-             pathToUtf8(r / "does-not-exist.exe")},
-            childOptions(r));
-        LIFT_CHECK(child.started);
-        LIFT_CHECK(!child.timed_out);
-        LIFT_CHECK_EQ_U32(child.exit_code, 2u);
-        const std::string after = readText(r / "amayui.json");
-        LIFT_CHECK(before == after);
-        LIFT_CHECK(after.find("\"plugins\"") != std::string::npos);
-        fs::remove_all(r, ec);
+        // 同一解析器：缺省按 `<distRoot>/fonts/Amayui-CN_cnjp.ttf` 找到主字体。
+        std::vector<std::string> tried;
+        std::string why;
+        const std::string font =
+            resolveHostFontFace(std::string(), std::string(), pathToUtf8(root), std::string(),
+                                &tried, &why);
+        LIFT_CHECK(!font.empty());
+        LIFT_CHECK(font.find("Amayui-CN_cnjp.ttf") != std::string::npos);
+        LIFT_CHECK(why.empty());
     }
 
     fs::remove_all(root, ec);

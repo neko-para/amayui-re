@@ -1,14 +1,14 @@
 // emulator-lift · GUI 配置界面（v2：一个 Dear ImGui 窗口 + 启动 / 设置两个 tab）
 //
 // ★ 流程（全部在 `runApp` 的 guest init 之前）：
-//   ① 载入/严格校验 `<distRoot>/amayui.json`（或 `--config <path>`）；坏 ⇒ 错误窗口 + exit 2。
+//   ① 载入/严格校验 `<distRoot>/amayui.json`（**固定路径**；产品 GUI 没有 `--config`）；坏 ⇒ 错误窗口 + exit 2。
 //   ② appdata 缺省：`<distRoot>/AppData`（缺目录就建；建不了 ⇒ 错误窗口 + exit 2）。custom 路径不可用 ⇒ 回落。
 //   ③ game_dir 缺失/无效 ⇒ **同一个窗口**里给「选择目录…」（系统目录选择器）；取消不退出窗口。
 //   ④ 单一窗口：「启动」tab = 游戏目录 / AppData / 插件计数 + [开始游戏] [退出]；
 //      「设置」tab = 目录（显示 + 修改…）/ AppData（只读）/ 插件列表（随包·用户 + 启用复选框）。
 //      插件每次切换**立即**原子写 `amayui.json`（成功才前进内存态；失败只在窗口内报错，不退出）。
 //   ⑤ 关闭窗口 = 取消启动（exit 2，与旧语义一致）；「开始游戏」= 写回配置并继续启动。
-//   `--no-ui`：跳过 ③④⑤ 的界面部分，只做 appdata 缺省 + 校验，错误只打 stderr（逐字节同旧行为）。
+// ★ 产品 GUI **总是**需要配置界面时弹它（没有 `--no-ui` 的 stderr-only 档）。
 // ★ 窗口由 `ui/config_window.cpp` 建 / 销毁，返回时一定已关闭 ⇒ 在 `SdlWindow` / `AotHost` 之前。
 #include "ui/config_ui.h"
 
@@ -27,6 +27,7 @@
 
 #include "aot/app_paths.h"
 #include "aot/app_plugin.h"
+#include "aot/app_preflight.h"
 
 namespace lift::aot {
 
@@ -189,25 +190,17 @@ bool GuiConfigHooks::pollChooseGameDir(std::string* picked) {
     return true;
 }
 
-bool GuiConfigHooks::loadConfig(const AppGuiOptions& gui, const std::string& /*exe_dir*/,
-                                const std::string& dist_root, AppConfig* config, AppError* err) {
-    no_ui_ = gui.no_ui;
+bool GuiConfigHooks::loadConfig(const std::string& /*exe_dir*/, const std::string& dist_root,
+                                AppConfig* config, AppError* err) {
     stored_ = AppConfig{};
     config_found_ = false;
 
-    // `--config` 的路径按 **cwd**（与其它 CLI 参数一致）；默认配置按 distRoot。
-    config_path_ = gui.config_set ? gui.config_path : joinHostPath(dist_root, "amayui.json");
+    // ★ 配置路径**固定** `<distRoot>/amayui.json`（产品裁决 2026-12-05：删 `--config`）。
+    config_path_ = joinHostPath(dist_root, "amayui.json");
     std::error_code ec;
     const bool exists = !config_path_.empty() && fs::is_regular_file(hostPathFromUtf8(config_path_), ec);
 
     if (!exists) {
-        if (gui.config_set) {
-            const AppError e{config_path_, "", "显式 --config 指定的配置文件不存在"};
-            if (err != nullptr) *err = e;
-            report(e);
-            if (!no_ui_) showFatalWindow(dist_root, std::string(), formatAppError(e));
-            return false;
-        }
         // 默认配置不存在 = **首启**，不是错误（GUI 总是开窗口 / 首启写出来）。
         std::printf("gui: config=%s (missing)\n", config_path_.c_str());
         std::fflush(stdout);
@@ -219,7 +212,7 @@ bool GuiConfigHooks::loadConfig(const AppGuiOptions& gui, const std::string& /*e
     if (!lift::aot::loadAppConfig(config_path_, &stored_, &load_err)) {
         if (err != nullptr) *err = load_err;
         report(load_err);
-        if (!no_ui_) showFatalWindow(dist_root, std::string(), formatAppError(load_err));
+        showFatalWindow(dist_root, std::string(), formatAppError(load_err));
         return false;
     }
     config_found_ = true;
@@ -249,43 +242,36 @@ bool GuiConfigHooks::ensureAppData(const AppPreflightInput& in, std::string* out
 }
 
 bool GuiConfigHooks::preflight(const AppPreflightInput& in, AppPreflightResult* out, AppError* err) {
-    no_ui_ = in.gui.no_ui;
     const std::string config_face = in.config.has_font_face ? in.config.font_face : std::string();
 
-    // ★ C2：最终启停表的**无条件**初值。`--no-ui` 不弹不写，但状态照旧由 out 回传；
+    // ★ C2：最终启停表的**无条件**初值（界面里每次成功切换再同步；早退路径也照旧回传）。
     //   少了这一句，"忘赋值"会变成"空表 = 随包全启用 / 用户全禁用"的静默反向。
     if (out != nullptr) {
         out->plugins_disabled = in.config.plugins_disabled;
         out->plugins_user_enabled = in.config.plugins_user_enabled;
     }
 
-    // ---- 插件清单致命错误（C2）：**在 ensureAppData 之前**报，GUI 开错误窗口 / `--no-ui` 只 stderr ----
+    // ★ 纯判定只有一份（`aot/app_preflight.h`）：测试与产品问同一条。
+    //   顺序 = 插件清单 → 包完整性 → game_dir；前三者都在 appdata / 窗口之前。
+    const AppPreflightCheck check = checkAppPreflight(in);
+
+    // ---- 插件清单致命错误（C2）：**在 ensureAppData 之前**报，GUI 开错误窗口 ----
     //   ★ 不在 `aot_app` 里直接 exit：玩家双击发行包时 stderr 无人接收，这是最需要窗口的错误。
-    if (!in.plugins_fatal.empty()) {
+    if (check.key == "plugins") {
         const std::string text = "插件清单不可用（exit 2）：" + in.plugins_fatal;
         printStderr("amayui: " + text);
-        if (!no_ui_) showFatalWindow(in.dist_root, config_face, text);
-        if (err != nullptr) *err = AppError{std::string(), "plugins", in.plugins_fatal};
+        showFatalWindow(in.dist_root, config_face, text);
+        if (err != nullptr) *err = check.error;
         return false;
     }
 
     // ---- mac `.app` 包完整性：兄弟目录（fonts/、resources/）缺失 ⇒ 响亮报错 ----
     //   ⛔ 不猜 `~/Library`、⛔ 不静默用空资源跑。
-    if (in.app_bundle) {
-        const char* required[] = {"fonts", "resources"};
-        for (const char* name : required) {
-            std::error_code ec;
-            const std::string candidate = joinHostPath(in.dist_root, name);
-            if (!fs::is_directory(hostPathFromUtf8(candidate), ec)) {
-                const AppError e{in.dist_root, name,
-                                 std::string("包不完整：缺兄弟目录 ") + name +
-                                     "/（.app 必须与 fonts/ resources/ 一起分发）"};
-                if (err != nullptr) *err = e;
-                report(e);
-                if (!no_ui_) showFatalWindow(in.dist_root, config_face, formatAppError(e));
-                return false;
-            }
-        }
+    if (!check.ok() && check.key != "game_dir") {
+        report(check.error);
+        showFatalWindow(in.dist_root, config_face, formatAppError(check.error));
+        if (err != nullptr) *err = check.error;
+        return false;
     }
 
     // ---- appdata：custom 不可用 / 缺键 ⇒ `<distRoot>/AppData`（缺目录就建，建不了 exit 2）----
@@ -294,29 +280,17 @@ bool GuiConfigHooks::preflight(const AppPreflightInput& in, AppPreflightResult* 
     if (!ensureAppData(in, &appdata, &appdata_err)) {
         if (err != nullptr) *err = appdata_err;
         report(appdata_err);
-        if (!no_ui_) showFatalWindow(in.dist_root, config_face, formatAppError(appdata_err));
+        showFatalWindow(in.dist_root, config_face, formatAppError(appdata_err));
         return false;
     }
 
-    // ---- game_dir：缺失 / 无效 ⇒ 窗口里选；`--no-ui` ⇒ 只 stderr exit 2 ----
-    std::string game_dir;
-    std::string why;
-    const bool game_dir_valid = validateGameDir(in.game_dir, &why);
-    if (game_dir_valid) {
-        game_dir = in.game_dir;
-    } else if (no_ui_) {
-        if (err != nullptr) {
-            *err = AppError{config_path_, "game_dir",
-                            why + "；期望：游戏安装目录（含 AGE.EXE）"};
-        }
-        printStderr(std::string("amayui: 游戏目录不可用：") + why +
-                    "\n  需要：游戏安装目录（含 AGE.EXE）。\n  ⇒ 用 --game-dir <path>，或按"
-                    " 安装说明.md 填 <distRoot>/amayui.json");
-        return false;
-    } else {
-        // ★ 有效与否由窗口模型持续判定；这里只把初始值交过去（无效 ⇒ 窗口里「开始游戏」禁用）。
-        game_dir = in.game_dir;
-        printStderr("amayui: 游戏目录不可用（" + why + "）⇒ 在配置窗口里选择");
+    // ---- game_dir：缺失 / 无效 ⇒ 窗口里选（判据来自 `checkAppPreflight` 的同一条）----
+    //   ★ 产品 GUI 没有"只打 stderr exit 2"的档：这里不 exit，把无效值交给窗口，
+    //     由窗口持续判定「开始游戏」是否可用。
+    std::string game_dir = in.game_dir;
+    const bool game_dir_valid = check.ok();
+    if (!game_dir_valid && check.key == "game_dir") {
+        printStderr("amayui: 游戏目录不可用（" + check.error.message + "）⇒ 在配置窗口里选择");
     }
 
     // ---- C2：插件状态 = 配置里的两张表；成功切换立即写回并同步这里 / `stored_` ----
@@ -328,12 +302,12 @@ bool GuiConfigHooks::preflight(const AppPreflightInput& in, AppPreflightResult* 
         !plugin_dir_ec;
 
     // ---- 单一窗口：启动 / 设置（全部在 guest init 之前）----
-    if (!no_ui_) {
+    {
         ConfigWindowInput win_in;
         win_in.dist_root = in.dist_root;
         win_in.font_face = config_face;
         win_in.game_dir = game_dir;
-        win_in.game_dir_error = game_dir_valid ? std::string() : why;
+        win_in.game_dir_error = game_dir_valid ? std::string() : check.error.message;
         win_in.appdata_dir = appdata;
         win_in.config_path = config_path_;
         win_in.plugins = plugins;
@@ -363,7 +337,7 @@ bool GuiConfigHooks::preflight(const AppPreflightInput& in, AppPreflightResult* 
         std::string final_why;
         if (!win_state.game_dir_valid || !validateGameDir(win_state.game_dir, &final_why)) {
             const AppError e{win_state.game_dir, "game_dir",
-                             (final_why.empty() ? why : final_why) +
+                             (final_why.empty() ? check.error.message : final_why) +
                                  "；期望：游戏安装目录（含 AGE.EXE）"};
             if (err != nullptr) *err = e;
             report(e);
@@ -373,8 +347,8 @@ bool GuiConfigHooks::preflight(const AppPreflightInput& in, AppPreflightResult* 
         plugin_state = win_state.plugin_state;
     }
 
-    // ★ 写回已经在窗口里点「开始游戏」时由 `commitStart` 做掉（失败 ⇒ 窗口内 banner、
-    //   ⛔ 不 exit）；`--no-ui` 一律不写（CI / 脚本；⛔ 不往构建树 / 发行根写环境件）。
+    // ★ 写回已经在窗口里点「开始游戏」时由 `commitStart` 做掉（失败 ⇒ 窗口内 banner、⛔ 不 exit）。
+    //   没有界面这一步 = 没有写回（⛔ 不往构建树 / 发行根写环境件）。
 
     if (out != nullptr) {
         out->game_dir = game_dir;

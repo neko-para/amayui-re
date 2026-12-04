@@ -115,7 +115,7 @@ bool writeAppConfig(const std::string& path, const AppConfig& cfg, AppError* err
         if (err != nullptr) *err = AppError{path, "", "内部错误：配置序列化失败"};
         return false;
     }
-    // 父目录必须在场（配置就在 distRoot；`--config` 显式给了不存在的目录 ⇒ 报错，⛔ 不替人建）。
+    // 父目录必须在场（配置就在 distRoot；目录不存在 ⇒ 报错，⛔ 不替人建）。
     const std::string tmp = path + ".tmp";
     std::string why;
     if (!writeTextFile(tmp, text, &why)) {
@@ -142,7 +142,7 @@ std::string formatAppError(const AppError& err) {
         out += "\n  - " + err.message;
     }
     out +=
-        "\n  ⇒ 修好这一项，或用 --config <path> / --game-dir <path> 覆盖；"
+        "\n  ⇒ 修好这一项，或用 --game-dir <path> 覆盖；"
         "⛔ 不回退到别的目录、不猜路径";
     return out;
 }

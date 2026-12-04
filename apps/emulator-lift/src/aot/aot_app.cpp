@@ -91,13 +91,21 @@ std::uint64_t presentFrameCount(void* ctx) {
     return host != nullptr ? host->presenter().frameCount() : 0;
 }
 
-// ★ GUI target 的 `--help` **只追加**两行（CLI 的 `--help` 逐字节不变：`--config` / `--no-ui`
-//   在 CLI 上是未知参数 exit 2）。⛔ 不要在这里追加第三条 —— 判据是 `cmp` 改动前的产物。
-const char* const kGuiHelp =
-    "  --config <path>        显式配置文件（GUI；缺省 = <distRoot>/amayui.json；⛔ 不是 CLI 参数）\n"
-    "  --no-ui                不弹配置界面（GUI；CI / 脚本；缺关键键 ⇒ exit 2）\n";
+// ★ GUI 是**产品**，不是开发工具（父级裁决 2026-12-05）：参数面只有三个
+//   （`--user-run` / `--appdata` / `--game-dir`）+ `--help`；`--config` / `--no-ui` / `--present` /
+//   `--audio` / `--plugin` / `--control-root` / 调试开关**一律** `未知参数` + exit 2。
+//   ★ CLI 的 `--help` 逐字节不变 ⇒ 这里只替换 GUI 分支的实际输出，CLI 的 printf 参数少一个空串。
+const char* const kGuiUsage =
+    "amayui —— 天結いキャッスルマイスター（产品 GUI；诊断 / 调试请用 amayui-cli）\n"
+    "  --user-run              标记「用户本人正在体验」：写机器级体验锁；杀进程前先看这里。\n"
+    "  --appdata <path>        AppData 的宿主目录（缺省 = <distRoot>/AppData）\n"
+    "  --game-dir <path>       游戏安装目录（含 AGE.EXE；缺省按 <distRoot>/amayui.json）\n";
 
 void usage(bool gui) {
+    if (gui) {
+        std::printf("%s", kGuiUsage);
+        return;
+    }
     std::printf(
         "amayui-cli —— 执行构建期 lift 出来的 AGE.EXE 代码\n"
         "  --exe <path>            执行源 PE（缺省：env LIFT_AGE_EXE / AMAYUI_AGE_EXE → 仓库内入库件；\n"
@@ -170,12 +178,11 @@ void usage(bool gui) {
         "                           缺省按 LIFT_STD_FONT_PATH → 系统 YuGothM.ttc → msyh.ttc 查找；\n"
         "                           都没有 ⇒ 不配置（Std 退回宿主 face）；⛔ 不猜路径 / 不解析相对路径\n"
         "\n"
-        "%s"
         "★ env（缺省不设 = 不做）：\n"
         "  LIFT_FAULT_DUMP=<spec>   guest fault 时 dump 内存（spec 见 docs/03-emulator/measurement.md）\n"
         "  LIFT_WATCH=<spec>        观察 guest / shim 写入（spec 见 docs/03-emulator/measurement.md）\n"
         "  --help                   这份说明\n",
-        lift::kAotSoundHelp, lift::kCursorWarpHelp, gui ? kGuiHelp : "");
+        lift::kAotSoundHelp, lift::kCursorWarpHelp);
 }
 
 // ★ 执行源定位**照抄**已退役解释器臂的四处顺序（--exe → env → 仓库内入库件 → 拒绝启动）。
@@ -475,8 +482,6 @@ int runApp(int argc, char** argv, const AppOptions& options) {
     bool sound_set = false;
     // ★ 主 face（宿主 Amayui CN）的运行期覆盖：CLI `--font-face` > config `font.face` > …
     std::string font_face;
-    // ★ GUI-only 的解析结果（`--config` / `--no-ui`；CLI 上仍是未知参数）。
-    lift::aot::AppGuiOptions gui_opts;
     const bool gui_target = options.hooks != nullptr && options.hooks->gui();
     std::string audio_mode = "off";  // ★ 本臂缺省 off（不开设备 / 不跑混音：与改动前逐位相同）
     // ★ S1：`--audio-dump <path>`（缺省空 = 不写 WAV）。它**不是档位**：给了它而档位是 off ⇒
@@ -564,12 +569,36 @@ int runApp(int argc, char** argv, const AppOptions& options) {
         const std::string& a = args[i];
         auto needValue = [&](const char* flag, std::string* dst) {
             if (i + 1 >= args.size()) {
-                std::fprintf(stderr, "amayui-cli: %s 需要一个值\n", flag);
+                std::fprintf(stderr, "%s: %s 需要一个值\n", gui_target ? "amayui" : "amayui-cli",
+                             flag);
                 return false;
             }
             *dst = args[++i];
             return true;
         };
+        // ★ 产品 GUI 的**最小参数面**（父级裁决 2026-12-05）：只认 `--user-run` /
+        //   `--appdata <dir>` / `--game-dir <dir>`（+ `--help`）。其余一切（`--config` /
+        //   `--no-ui` / `--present` / `--audio` / `--plugin` / `--control-root` / 调试开关）
+        //   一律 `未知参数` + exit 2 —— GUI 是产品，不是另一个 CLI。
+        //   ⛔ 不要在这里"顺手放行"某个 CLI 开关：产品面只有这三个。
+        if (gui_target) {
+            if (a == "--game-dir") {
+                if (!needValue("--game-dir", &game_dir)) return 2;
+                game_dir_set = true;
+            } else if (a == "--appdata") {
+                if (!needValue("--appdata", &appdata_dir)) return 2;
+                appdata_set = true;
+            } else if (a == "--user-run") {
+                user_run = true;
+            } else if (a == "--help" || a == "-h") {
+                help_requested = true;
+            } else {
+                std::fprintf(stderr, "amayui: 未知参数：%s\n", a.c_str());
+                usage(true);
+                return 2;
+            }
+            continue;
+        }
         if (a == "--exe") {
             if (!needValue("--exe", &exe_path)) return 2;
             exe_set = true;
@@ -987,28 +1016,13 @@ int runApp(int argc, char** argv, const AppOptions& options) {
                 return 2;
             }
             scale_spec.filter = parsed.filter;
-        } else if (a == "--config" || a == "--no-ui") {
-            // ★ GUI-only（父级裁决 2026-12-02）：CLI target 上仍是**未知参数 exit 2**
-            //   （`cli-aot-flags` 的判据不变）。`--no-ui` 不取值；`--config` 取值（CLI 之下的
-            //   缺省来源，⛔ 不覆盖显式 `--game-dir` / `--exe`）。
-            if (!gui_target) {
-                std::fprintf(stderr, "amayui-cli: 未知参数：%s\n", a.c_str());
-                usage(false);
-                return 2;
-            }
-            if (a == "--no-ui") {
-                gui_opts.no_ui = true;
-            } else {
-                if (!needValue("--config", &gui_opts.config_path)) return 2;
-                gui_opts.config_set = true;
-            }
         } else if (a == "--help" || a == "-h") {
             // ★ 只记下来、**不在这里 return**：`--user-run` 的锁要在"解析之后、打 usage 之前"写
             //   （见循环后的那一段）；否则 `--user-run --help` 根本证明不了锁的存在。
             help_requested = true;
         } else {
             std::fprintf(stderr, "amayui-cli: 未知参数：%s\n", a.c_str());
-            usage(gui_target);
+            usage(false);
             return 2;
         }
     }
@@ -1052,7 +1066,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
     lift::aot::AppConfig app_config;
     if (gui_target) {
         lift::aot::AppError cfg_err;
-        if (!options.hooks->loadConfig(gui_opts, exe_dir, dist_root, &app_config, &cfg_err)) {
+        if (!options.hooks->loadConfig(exe_dir, dist_root, &app_config, &cfg_err)) {
             return 2;
         }
     }
@@ -1061,7 +1075,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
     //   这里只读 / 解析 / 核 sha；`app_config` 的启停过滤与用户目录拼路径留到 preflight 之后
     //   （`collectPluginPaths`），保证"界面里改的开关同一次启动生效"。
     //   ★ 失败面（C2）：不再在这里 `return 2` —— 把 `formatPluginIndexError` 的结果存进
-    //     `in.plugins_fatal`，让 preflight 先弹框（`--no-ui` 只 stderr）再失败；否则玩家双击
+    //     `in.plugins_fatal`，让 preflight 先弹框再失败；否则玩家双击
     //     发行包只能拿到 stderr 一行，而这是"最需要对话框"的错误。
     //   ★ CLI target（`gui_target == false`）⛔ 不读清单、不扫目录（行为逐字不变）。
     lift::plugin::PluginCatalog plugin_catalog;
@@ -1171,13 +1185,12 @@ int runApp(int argc, char** argv, const AppOptions& options) {
 
     // ★ GUI preflight（全部在字体 / GPU / `AotHost` 之前）：
     //   appdata 缺省（`<distRoot>/AppData`，缺目录就建、建不了 ⇒ exit 2）、game_dir 选择、
-    //   mac `.app` 包完整性、写回 `amayui.json`。`--no-ui` ⇒ 只 stderr，不弹窗、不等待输入。
+    //   mac `.app` 包完整性、写回 `amayui.json`。产品 GUI 没有 `--no-ui`：需要配置界面就弹。
     if (gui_target) {
         lift::aot::AppPreflightInput in;
         in.exe_dir = exe_dir;
         in.dist_root = dist_root;
         in.app_bundle = app_bundle;
-        in.gui = gui_opts;
         in.game_dir = game_dir;
         in.appdata_dir = appdata_dir;
         in.game_dir_from_override = game_dir_set || game_dir_env_set;
@@ -1192,8 +1205,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
         game_dir = out.game_dir;
         appdata_dir = out.appdata_dir;
         // ★ C2：界面里改完的启停表**立刻**写回 `app_config`（必须在本块之后、下面的
-        //   `collectPluginPaths` 之前）—— 这是"本次启动生效"的唯一接点。`--no-ui` 时 preflight
-        //   原样回传 `in.config` 的两张表，与不赋值完全等价。
+        //   `collectPluginPaths` 之前）—— 这是"本次启动生效"的唯一接点。
         app_config.plugins_disabled = out.plugins_disabled;
         app_config.plugins_user_enabled = out.plugins_user_enabled;
     }
