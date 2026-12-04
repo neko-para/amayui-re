@@ -77,7 +77,9 @@ inline bool unixToSystemTime(std::int64_t unix_seconds, SYSTEMTIME* out) {
 }  // namespace detail
 
 // 宿主时区：给定 UTC 秒，返回该时刻的本地偏移秒（含 DST）。失败 ⇒ 0（= 按 UTC，⛔ 不猜）。
-inline std::int32_t hostUtcOffsetSeconds(std::int64_t unix_seconds_utc) {
+// `ok`（可空）：成功 = true；失败 = false 且返回 0（调用方据此留一条"按 UTC"的记录）。
+inline std::int32_t hostUtcOffsetSeconds(std::int64_t unix_seconds_utc, bool* ok = nullptr) {
+    if (ok) *ok = false;
 #ifdef _WIN32
     SYSTEMTIME utc{};
     if (!detail::unixToSystemTime(unix_seconds_utc, &utc)) return 0;
@@ -86,19 +88,24 @@ inline std::int32_t hostUtcOffsetSeconds(std::int64_t unix_seconds_utc) {
     if (::SystemTimeToTzSpecificLocalTime(nullptr, &utc, &local) == 0) return 0;
     const std::int64_t delta =
         detail::systemTimeToUnixSeconds(local) - detail::systemTimeToUnixSeconds(utc);
+    if (ok) *ok = true;
     return static_cast<std::int32_t>(delta);
 #else
     const std::time_t t = static_cast<std::time_t>(unix_seconds_utc);
     std::tm tm{};
     if (::localtime_r(&t, &tm) == nullptr) return 0;
+    if (ok) *ok = true;
     return static_cast<std::int32_t>(tm.tm_gmtoff);
 #endif
 }
 
 // 读数入口：测试注入优先，否则问宿主。`kernel32_time.cpp` 只经过这一个函数。
-inline std::int32_t utcOffsetSecondsFor(std::int64_t unix_seconds_utc) {
-    if (detail::testFn() != nullptr) return detail::testFn()(unix_seconds_utc);
-    return hostUtcOffsetSeconds(unix_seconds_utc);
+inline std::int32_t utcOffsetSecondsFor(std::int64_t unix_seconds_utc, bool* ok = nullptr) {
+    if (detail::testFn() != nullptr) {
+        if (ok) *ok = true;  // 注入的测试函数没有失败概念
+        return detail::testFn()(unix_seconds_utc);
+    }
+    return hostUtcOffsetSeconds(unix_seconds_utc, ok);
 }
 
 // ★ 测试缝：nullptr = 恢复宿主时区。

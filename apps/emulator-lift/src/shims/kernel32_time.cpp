@@ -111,8 +111,19 @@ CivilTime civilFrom100ns(std::uint64_t t) {
 // ★ DST 由 `time_zone.h` 按**这个时刻**判定（⛔ 不是按"现在是不是夏令时"）。
 CivilTime localCivilFromWall100ns(std::uint64_t wall_100ns) {
     const std::int64_t wall = static_cast<std::int64_t>(wall_100ns);
+    bool offset_ok = false;
     const std::int32_t offset_sec =
-        time_zone::utcOffsetSecondsFor(wall / static_cast<std::int64_t>(kTicksPerSec));
+        time_zone::utcOffsetSecondsFor(wall / static_cast<std::int64_t>(kTicksPerSec), &offset_ok);
+    if (!offset_ok) {
+        // 偏差 1 的失败面：宿主时区换算失败 ⇒ 按 UTC（偏移 0）。首调用留一条可回查记录，
+        // ⛔ 不静默给出"看起来正常"的本地时间。
+        static bool noted = false;
+        if (!noted) {
+            noted = true;
+            shimLogDebug("kernel32", "GetLocalTime",
+                         "宿主时区换算失败 ⇒ 按 UTC（偏移 0；本地时间可能差一个时区）");
+        }
+    }
     const std::int64_t local = wall + static_cast<std::int64_t>(offset_sec) * 10000000LL;
     // 宿主时区偏移可能是负的 ⇒ 本地时间落到 1970 之前；夹到 epoch，
     // ⛔ 不把它按无符号回绕展开成 58xxx 年。
