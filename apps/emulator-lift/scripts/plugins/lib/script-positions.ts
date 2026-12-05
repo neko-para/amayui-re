@@ -190,7 +190,7 @@ export const DRAWOBJ_GATE_EQ = 0x03a0;
 //   （这正是 `.plan` 当年 `mouse_down` → 门 → 门 → `mouse_up` 想要的那个形状）。
 // · 主轮询体 `[0x1FF4,0x2048)` **不在本表**：`.plan` 用它当"按下已经跨过一整帧"的中间门，
 //   而插件这条路上没有"按下 / 抬起"两个可分开的接口（`ctx.input.down/up` 不施加 ——
-//   `src/runtime/intent_executor.cpp` 的 `MouseDown`/`MouseUp` 是 C1 的不施加档）
+//   `src/ui/intent_executor.cpp` 的 `MouseDown`/`MouseUp` 是 C1 的不施加档）
 //   ⇒ 中间门没有消费方 ⇒ 按本文件头的收录判据不导出。
 // ===========================================================================
 
