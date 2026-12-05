@@ -145,6 +145,54 @@
   （`0 < 1` ⇒ `FF3030`；截图里游戏面板那一格就是红的）、`0x220` 的 `5` 不红。
   ⚠ 这是**该存档**的读数：`held` 随库存变 ⇒ 路由**只打印、不硬断言**；硬断言的是 item / row / 每槽必要数。
 
+## alchemy-helper（常驻 HUD）
+
+- **是什么**：发行插件 `apps/emulator-lift/scripts/plugins/alchemy-helper.ts`（`--plugin alchemy-helper`）。
+  hover 到 ALCHEMY 的配方时，在右侧 `(840,260) 380×180` 画一层调试面板：标题 / `item <id> row <n> type <t>` /
+  `素材名 | 必要 | 所持` 三列表格 / `rawId · name` / `expect held≥need`；`所持 < 必要` 的数字用 `#FF3030`
+  （与引擎自己的材料面板同色，见上节）。文字 `font: "host"`（Amayui CN）；列宽 / 6 字截断 / 右对齐与
+  原路由的表格一致。
+- **hover 触发**：订阅 `ctx.at({script:"ALCHEMY.BIN"})`，每次命中只读 1–2 个 global
+  （`0x546e03` 物品 → 为 0 再 `0x703e2e` 施設）。真正的解析 = `lib/alchemy.ts` 的
+  `resolveAlchemyHover`（反查配方行 + 读材料 + 物品名），放在 `ctx.task` 的 200 ms 轮询里
+  ⇒ ⛔ handler 里不扫 999 行成品表。
+- **锁定**：面板一旦显示，**hover 离开配方（`0x546e03` 回 0）不清**。只有两种情况会动它：
+  ① hover 到**别的** id ⇒ 重新解析并**刷新**面板（`kind:id` 变化才扫表；同一 id 不重复扫）；
+  ② **离开 ALCHEMY**：连续 3×200 ms 没有本脚本的任何 `at` 命中 ⇒ 判"已离开本屏" ⇒ 清面板并打
+  `alchemy-helper: left ALCHEMY ⇒ hide`。判据是"脚本还在不在执行"，⛔ 不是"id 是否回 0"
+  （id 回 0 只是离开列表行）。
+- **为什么必须锁定**：真机右上角的材料面板**只在 hover 时显示**，鼠标**不能移过去操作** ——
+  移过去就离开列表行、面板跟着消失。⇒ 插件面板必须**独立于游戏 hover**（自己持有读数、自己画），
+  鼠标才能移开去看 / 去点；后续要做交互式 HUD（切页签、点击、对比）也才有立足点。
+- **用法**（cwd = `apps/emulator-lift`；插件**不自驱读档 / 不点鼠标**，玩家自己读档进 ALCHEMY）：
+
+  ```bash
+  ./out/amayui-cli.exe --game-dir ../../links/install --appdata <私有 appdata> \
+    --present window --skip-logo --audio off --plugin alchemy-helper
+  ```
+
+  自动化复现 = 两个插件叠加（驱动到"ALCHEMY + hover 首配方"，再依次留：首行 4 s / 第 2 行 4 s /
+  移开 3 s / 「戻る」双击 + 兜底「装備変更」各 4 s）：
+
+  ```bash
+  ./out/amayui-cli.exe --game-dir ../../links/install --appdata <私有 appdata> \
+    --present headless --skip-logo --audio off --time-limit 180 \
+    --plugin alchemy-helper --plugin scenario-save17-alchemy
+  ```
+
+  读数（2026-12-05 / win32，两插件叠加；helper 的全部 `show/lock` / `hide` 行）：
+  - ① `[plugin alchemy-helper] info: alchemy-helper: show/lock item 0x33 row=6 type=1 materials=0x26f need=1 held=0, 0x220 need=1 held=5`
+    （首行锁定）；② 驱动 hover 列表第 2 行 `(370,245)` 后 ⇒ 第二条
+    `show/lock item 0xe7 row=502 type=1 materials=0x26f need=1 held=0, 0x1a6 need=1 held=1`
+    （**换物品刷新正对照**）；③ `moved away 3s` 之后**没有** hide（锁定）；
+  - ④ 右下「戻る」`(1204,650)` 双击（两次 click 排队、各落一个读点）**没有**换屏（4 s 内 4258 次 ALCHEMY 命中）；
+    改用左侧「装備変更」`(90,388)` 兜底点 ⇒ `alchemy-helper: left ALCHEMY ⇒ hide`（**离开正对照**；
+    窗口帧 `f-0436` 起是装备界面）。「戻る」不响应是**驱动 / 坐标缺口**，不是 helper 逻辑问题。
+  - 窗口档 `.tmp/alchemy/helper-hover.png`（首行 hover）/ `helper-refresh.png`（第 2 行 hover）/
+    `helper-locked.png`（移开 3 s 后面板仍在）/ `helper-left.png`（兜底离开后的装备界面，面板已消失）。
+- **面板位置的唯一真源** = `apps/emulator-lift/scripts/plugins/lib/scene/ALCHEMY.ts` 的
+  `ALCHEMY_DEBUG_LAYER`；⛔ 不在插件里另抄坐标，⛔ 不读配置域。
+
 ## 待核
 
 - **材料面板入口候选 `pos 0xD0F4`**（`label_0000d0f4`，`:2877`）：静态唯一入口（`:3220` 的主路径 +

@@ -1,9 +1,14 @@
-// scripts/plugins/routes/scenario-save17-alchemy.ts —— **复现**
-//   「载入存档 17 → REIGN 点固定 UI 底排按钮 7（STUDIO）→ ALCHEMY → hover 首配方 (370,205)
-//    → 读物品 id + 反查配方行 + 读材料 → 在右侧画调试 layer → hover 离开 → 收起」
-// ★ 测试驱动，**不是发行插件**（分类见 README「目录里哪些是发行内容」）；只服务 CTest / 手工复现。
+// scripts/plugins/routes/scenario-save17-alchemy.ts —— **复现驱动**（⛔ 不是发行插件）
 //
-// 形状照 `routes/scenario-save10-field.ts` / `routes/gamedata-query.ts`：一条 `ctx.task` 的顺序 `await`。
+// 干什么：`载入存档 17 → REIGN 固定 UI 底排按钮 7（STUDIO）→ ALCHEMY → hover 首配方 → 日志断言`
+//   然后给 `alchemy-helper` 的锁定语义留两段**可观察的停留**（窗口档 / 日志档都能看）。
+//
+// ★ **面板不在这里**（2026-12-05 拆分）：HUD 归**常驻发行插件** `../alchemy-helper.ts`
+//   （`--plugin alchemy-helper`）。本路由只负责"到 ALCHEMY + hover 首配方"，并打印断言读数；
+//   `render` / 面板状态 / `lookup` / 材料名字 / 颜色全部在 helper 里 —— ⛔ 本文件不再有这些。
+//   两个插件一起跑：`--plugin alchemy-helper --plugin scenario-save17-alchemy`。
+//
+// 形状照 `routes/scenario-save10-field.ts`：一条 `ctx.task` 的顺序 `await`。
 // 三段组合：`bootToTitle(t)` → `loadSave(t, 17, { expect: ["REIGN.BIN"] }, titleTick)` → 本场景。
 //
 // 坐标 / 全局 id 的**唯一真源**（本文件不写裸 `0x…` 位置 / global 字面量 ——
@@ -11,26 +16,18 @@
 //   · 坐标 = `../lib/scene/ALCHEMY.ts`（1280×720 参考系）；
 //   · global id / 配方表基址 = `../lib/guest-globals.ts`
 //     （`ALCHEMY_ITEM_ID_GLOBAL_ID` = 物品、`ALCHEMY_FACILITY_ID_GLOBAL_ID` = 施設、
-//      `ALCHEMY_RECIPE_*` = 配方表；反查 / 读材料的机械步骤也在那两个函数里）。
+//      `ALCHEMY_RECIPE_*` = 配方表；反查 / 读材料的机械步骤也在那两个函数里）；
+//   · 配方类型名 `1` / `2` = `../lib/alchemy.ts`（该文件同时是 hover 解析的共享逻辑）。
 //
 // ★ 十六进制口径（AGE 脚本里的数值一律按 hex 印在视图里）：首配方的物品 id = 脚本里的 **`0x33`**
 //   = **51 十进制**（`0x18e40 + 0x33 = 0x18e73` ⇒ 池里的 `城砦拡建圖紙Ⅰ`）。⛔ 十进制 33（`0x21`）
 //   是**另一个**物品（`封錬解呪書`）。⇒ 代码里判等只写 `51`（= `0x33`），日志里用 `hex()` 打 `0x33`。
 //
-// ★ **两个 id 槽是两套 id 空间**（2026-12-05 更正；`ALCHEMY.BIN.txt:3156-3174`）：
+// ★ **两个 id 槽是两套 id 空间**（`ALCHEMY.BIN.txt:3156-3174`）：
 //   · `global 0x546e03` = **物品 id**（tab 0 且 `6ba756[row]!=2` 时 = `6bab3e[row]`；tab 1/2 的列表元素）；
 //   · `global 0x703e2e` = **施設 id**（tab 0 且 `6ba756[row]==2` 时 = `6bab3e[row]`）。
 //   两条查的是**同一张**成品表 `6bab3e[row]`，但 id 空间不同（数值会撞：`0x33` 两边都有）。
-//   ⇒ 本路由**先读物品 id，为 0 再读施設 id**，并在日志里点名来源；反查行时用 type 筛 id 空间。
-//   ⚠ 只适用于 **tab 0**：tab≠0 时 `546e03` 被写成**列表元素**（tab 0 时是物品 id；`ALCHEMY.BIN.txt:3174`）。
-//
-// ★ 配方表（ALINIT 灌入，行 1-based、row 0 恒空、有空洞）：`6ba756` 类型 / `6bab3e` 成品 /
-//   `6c0ce6` 材料 id / `6c1c86` 必要数（4 槽/行，实际最多 3）。已核真值：
-//   item `0x33` ⇒ row 6、type 1、材料 `0x26f×1`（植物の乾皮）+ `0x220×1`（茶の魔術糸）。
-// ★ 「当前持有」= `8cebb[材料 id]`（global 持有池，item id 索引；证据 `ALCHEMY.BIN.txt:2943-2956`，
-//   见 `lib/guest-globals.ts` 的 `ALCHEMY_STOCK_GLOBAL_ID`）。面板那列实际是 `8cebb − 10b2b`，
-//   而 `10b2b` 是**local** 且全脚本恒 0（`:2160` 只 `fill-zero`）⇒ 插件只读 `8cebb`（读不到 local）。
-//   ⚠ `held` **不作断言**（随存档变），只打印 / 画表面板。
+//   ⇒ 本路由只 hover 首配方（物品行）⇒ 只轮询**物品 id**；施設槽只在超时诊断里读一次。
 //
 // 时序（**复现的一部分**，别省）：
 //   ① REIGN：等 `REIGN_READ_INPUT_LO/HI`（回调体尾的读输入段）→ move(1125,680) → 下一拍 click。
@@ -41,29 +38,45 @@
 //      （y 在 205/206 之间来回、每 200 ms 一次，≤25 轮 / 5 s）。★ hover 命中只在"鼠标位置变化"的
 //      回调里重算（`ALCHEMY.BIN.txt:204-207`）；且进屏后 ~1 s 内命中测试会返回 -1、而"位置不再变"
 //      就永远不重算 ⇒ 不能只 wiggle 一次（2026-12-05 实测：单次 wiggle 会停在 -1）。
-//   ③ 每次 wiggle 后轮询两个 id 槽直到 ≠ 0 —— 这是**值门**（本轮没有位置门：面板显示 / 隐藏都没有
-//      专属位置块，裁决见 `ALCHEMY.md` §位置区间）。
-//   ④ 读到 id ⇒ 反查 row ⇒ 读材料 ⇒ **断言**（item/row/materials 与已核真值逐项相符，否则 `exit(5)`）
-//      ⇒ 存模块级 `panel`（`render` 读）→ 3 s（窗口档看得见）→ move 到 `ALCHEMY_HOVER_AWAY`
-//      → 轮询两个槽都回 0（≤3 s）→ 清 `panel` → `ctx.exit(0)`。
+//   ③ 每次 wiggle 后读**物品 id**，直到 = `0x33`（≤5 s）；读到 ⇒ 反查 row ⇒ 读材料 ⇒ **断言**
+//      （item / row / 材料必要数 与已核真值逐项相符，否则 `exit(5)`）。
+//   ④ **给 helper 的正对照**（本路由的验收面，日志逐字可判；⛔ 只驱动输入，不碰 helper 逻辑）：
+//      a) `delay 4 s` —— helper 应显示并锁定（日志 `driver: hold 4s（helper 应显示）`）；
+//      b) hover 列表**第 2 行** `(370,245)`（行高 `0x23`、行起点 `0xC0` ⇒ 第 2 行中心 ~245）+ `delay 4 s`
+//         —— helper 应打**第二条** `show/lock` 且 id 不同于首行（换物品刷新正对照）；
+//         第 2 行若空 / 同 id ⇒ 再试第 3 行 `(370,280)`；仍不行 ⇒ **如实记录**"该行没有配方"，不硬失败；
+//      c) move 到列表外 `(640,650)` + `delay 3 s` —— helper **不应消失**（锁定语义）；
+//      d) 双击式点右下「戻る」`(1204,650)`：move → 下一拍**两次 click 一起排队**（相邻读点各落一条），
+//         等 4 s + 末尾 200 ms 活口判据；若仍在跑（= 没换屏）⇒ 用左侧「装備変更」`(90,388)` 兜底离开
+//         → 再等 4 s + 200 ms。★ 判据取**窗口末尾 200 ms**，不取 4 s 累计（点击到真正换屏之间还有
+//         1–2 s 的尾巴；2026-12-05 实测窗口帧 `f-0360` 已换屏、但累计命中仍 +162）。
+//         ★ 为什么不"click → delay 400 ms → 再 click"：若第一次真的换屏，`awaitWhere(ALCHEMY)` 的
+//         Tick 不会来（2026-12-05 实测：`gate timeout (driver:back-click2)` / exit 2）⇒ 两次 click 只能
+//         在**同一拍排队**（输入队列保证各落一个读点）。
+//         换屏成功 ⇒ helper 应打 `left ALCHEMY ⇒ hide`；两段都不换屏 ⇒ **如实记录**，
+//         不硬失败（这是驱动 / 坐标的能力缺口，不是 helper 逻辑问题）。
+//   ⑤ `t.exit(0, "driver: done")`。
 //
 // 用法（cwd = apps/emulator-lift；存档 017 在**第 1 页**（槽/10 = 1），翻页由 `save.ts` 自己判断）：
 //   .\out\amayui-cli.exe --game-dir ..\..\links\install --appdata <私有 appdata> --present headless `
-//     --skip-logo --audio off --time-limit 180 --plugin scenario-save17-alchemy
+//     --skip-logo --audio off --time-limit 180 `
+//     --plugin alchemy-helper --plugin scenario-save17-alchemy
 //   ⚠ `--appdata` 必须是**副本**（`saves/` 是用户自维护素材；⛔ 不就地写、⛔ 不改存档）。
 //
-// 判据（headless）：exit 0；stderr 有
-//   `alchemy: item=0x33 (dec 51) row=6 type=1 materials=0x26f need=1 held=0, 0x220 need=1 held=5`
-//   与 `alchemy: hidden`；stdout `stop : plugin-exit`；⛔ 没有 `run=failed` / `gate timeout`。
-//   ⚠ `held` 是**存档状态相关**（不硬断言，只打印）；item / row / 每槽 need 才是硬断言。
-//   ⚠ headless **不调** `render` ⇒ 日志是 headless 判据；`--present window` 才能看到表格面板。
+// 判据（headless）：exit 0；stderr 里 helper 应依次出现
+//   ① `show/lock item 0x33 …`（首行锁定）；② 第二条 `show/lock <other id>`（换行刷新正对照）；
+//   ③ `moved away 3s` 之后**没有** hide（锁定）；④ 离开尝试若真换屏 ⇒ `left ALCHEMY ⇒ hide`
+//   （「戻る」两拍双击；没换屏再兜底点左侧「装備変更」）。
+//   本文件的行：`driver: hover 第 2 行 …` / `driver: click back ×2 …` / `driver: click 装備変更 …`。
+//   点不到 / 没换屏 ⇒ 如实记录、不硬失败。stdout `stop : plugin-exit`；⛔ 没有 `run=failed` / `gate timeout`。
+//   ⚠ `held` 是**存档状态相关**（helper 打印 / 画表，不在这里断言）；item / row / 每槽必要数才是硬断言。
 
-import type { GamedataEntry } from "../lib/gamedata.ts";
+import type { PluginModule, RunCtx } from "@amayui/lift-plugin";
+
 import type { AlchemyMaterial } from "../lib/guest-globals.ts";
-import type { PluginModule, RenderCtx, RunCtx } from "@amayui/lift-plugin";
 
+import { ALCHEMY_RECIPE_TYPE_ITEM } from "../lib/alchemy.ts";
 import { bootToTitle } from "../lib/boot-to-title.ts";
-import { lookup } from "../lib/gamedata.ts";
 import { awaitWhere } from "../lib/gates.ts";
 import {
     ALCHEMY_FACILITY_ID_GLOBAL_ID,
@@ -77,7 +90,6 @@ import {
 import { loadSave } from "../lib/save.ts";
 import { REIGN_READ_INPUT_HI, REIGN_READ_INPUT_LO } from "../lib/script-positions.ts";
 import {
-    ALCHEMY_DEBUG_LAYER,
     ALCHEMY_FIRST_RECIPE,
     ALCHEMY_HOVER_AWAY,
     ALCHEMY_WORKSHOP_POINT,
@@ -95,8 +107,7 @@ const EXPECT: string[] = ["REIGN.BIN"];
 // 门超时（载入 / 进屏实测 ~10 s 级；与 `scenario-save10-field.ts` 同档）。
 const GATE_TIMEOUT_MS = 60000;
 
-// 读 id 的轮询上限（值门；见文件头 ③）。
-const ITEM_WAIT_MS = 5000;
+// 读 id 的轮询上限（值门；见文件头 ③）：`HOVER_ROUNDS × HOVER_STEP_MS = 25×200 = 5000`。
 
 // 每次 wiggle 之间 / 之后的墙钟：ALCHEMY 进屏后 ~1 s 内列表才可命中（实测：早于此的
 // 命中测试返回 -1，且"位置不变就不再重算" ⇒ 必须继续动鼠标，见文件头 ②）。
@@ -104,82 +115,37 @@ const ITEM_WAIT_MS = 5000;
 const HOVER_STEP_MS = 200;
 const HOVER_ROUNDS = 25;
 
-// 面板留多久（窗口档抓屏；headless 只是多走这段墙钟）。
-const PANEL_HOLD_MS = 3000;
+// ④ 给 helper 的停留（窗口档抓屏 / 日志档看 helper 的 show-lock-refresh-hide 行）。
+const HOLD_MS = 4000;
+const AWAY_MS = 3000;
+// 离开尝试：点完等这么久判"换没换屏"；兜底再等同样久。
+const BACK_WAIT_MS = 4000;
 
-// hover 离开后等面板收起的上限（值门；见文件头 ④）。
-// ★ 15×200 = 3000 = HIDE_WAIT_MS（同上，两个上界一致）。
-const HIDE_WAIT_MS = 3000;
-const HIDE_STEP_MS = 200;
-const HIDE_ROUNDS = 15;
+// 列表第 2 / 3 行的 hover 目标 y（**驱动侧的扫描目标**，⛔ 不当成 scene 的已取证坐标）：
+// 行高 = `0x23`（35）、行起点 = `0xC0`（192）⇒ 第 2 行中心 ≈ 192+35+17 = 244、第 3 行 ≈ 192+70+17 = 279。
+const SECOND_ROW_Y = 245;
+const THIRD_ROW_Y = 280;
+
+// 「戻る」按钮的**尝试坐标**（ALCHEMY 右下角；1280×720 参考系）。⚠ 这是本驱动的尝试值，
+//   不是 `lib/scene/ALCHEMY.ts` 的已取证点（那里只登记有来源的坐标）⇒ 点不到不硬失败。
+const ALCHEMY_BACK_BUTTON = { x: 1204, y: 650 } as const;
+
+// 左侧「装備変更」（**兜底离开点**：窗口截图实测该按钮会换屏，2026-12-05 实验里它触发了
+//   `left ALCHEMY ⇒ hide`）。⚠ 同样是驱动侧实测点，不是 `lib/scene/ALCHEMY.ts` 的静态普查坐标。
+const ALCHEMY_SIDEBAR_LEAVE = { x: 90, y: 388 } as const;
 
 // ---- 已核真值（**验收断言**；⛔ 不是"猜的期望值"）------------------------------------------
 // 首配方期望的物品 id：脚本里的 `0x33` = **51 十进制**（不是十进制 33 —— 见文件头）。
 const EXPECTED_ITEM_ID = 51;
 // 该 item 的配方行（`ALINIT.BIN.txt:69-70`：`6ba75c=1`、`6bab44=0x33` ⇒ row 6）。
 const EXPECTED_ROW = 6;
-// 配方类型：`1` = 物品配方（`6ba756[row]`）。
-const RECIPE_TYPE_ITEM = 1;
-// 配方类型：`2` = 施設配方。
-const RECIPE_TYPE_FACILITY = 2;
 // 该行的材料（`ALINIT.BIN.txt:76-79`）：`0x26f`（= 623 十进制，植物の乾皮）×1、
-// `0x220`（= 544 十进制，茶の魔術糸）×1。⛔ 代码里写十进制，日志 / 面板里印 hex。
+// `0x220`（= 544 十进制，茶の魔術糸）×1。⛔ 代码里写十进制，日志里印 hex。
 const EXPECTED_MATERIAL_IDS: readonly number[] = [623, 544];
 
-// ---- 调试 layer 几何（1280×720 参考系；坐标真源 = scene/ALCHEMY.ts）----------------------
-const LAYER = ALCHEMY_DEBUG_LAYER;
-const LAYER_PAD = 10;
-const LAYER_LINE = 18;
-const TITLE_SIZE = 14;
-const BODY_SIZE = 13;
-const LAYER_BG = "#000000CC";
-const LAYER_FG = "#F0F0F0";
-// 「所持 < 必要」时的红（引擎同款：`ALCHEMY.BIN.txt:2949-2950` 的 `i076`/`i077` = `ff3030`）。
-const HELD_RED = "#FF3030";
-
-// ---- 表格列（按右侧材料面板的格式：名 / 必要 / 所持；380 宽内）----------------------------
-// 名左对齐（`+8`）、两个数字列**右对齐**（右边缘 `+250` / `+320`；`measure` 算宽度，不靠空格对齐）。
-const COL_NAME_DX = 8;
-const COL_NEED_DX = 250;
-const COL_HELD_DX = 320;
-// 名字最多 6 个字符：380 宽放不下长名（例 `茶の魔術糸` 6 字已接近「必要」列）。
-const NAME_MAX_CHARS = 6;
-
-/** 材料的一行显示数据（id / 必要数 / 当前持有 / 池里的名字）。 */
-interface MaterialView {
-    readonly itemId: number;
-    readonly count: number;
-    /** `8cebb[itemId]`（当前持有；见 `guest-globals.ts` 的 `ALCHEMY_STOCK_GLOBAL_ID`）。 */
-    readonly held: number;
-    /** `lookup("item", id)` 没命中 ⇒ `(none)`。 */
-    readonly name: string;
-}
-
-/** 面板状态（task 填、render 每帧读）。`null` = 不画（还没读到 / 已收起）。 */
-interface PanelState {
-    /** 脚本写进 global 的成品 id（十进制；本例 = 51 = `0x33`）。 */
-    readonly itemId: number;
-    /** 实际承载 id 的 global（物品 / 施設 两个槽之一；见文件头）。 */
-    readonly sourceId: number;
-    /** 配方类型（`1` 物品 / `2` 施設）。 */
-    readonly recipeType: number;
-    /** 反查到的配方行（1-based）。 */
-    readonly row: number;
-    /** `lookup` 返回的池下标；没命中 ⇒ 0。 */
-    readonly rawId: number;
-    /** 池里的引擎文本；没命中 ⇒ `(none)`。 */
-    readonly name: string;
-    /** 材料（按槽序）。 */
-    readonly materials: readonly MaterialView[];
-    /** 全部断言通过（item / row / type / materials）。 */
-    readonly ok: boolean;
-}
-
-let panel: PanelState | null = null;
-
 /**
- * 把材料数组折成日志 / 断言用的文本：`0x26f need=1 held=0, 0x220 need=1 held=5`。
- * ★ `need` = 必要数（脚本 `6c1c86`）、`held` = 当前持有（脚本 `8cebb[itemId]`）。
+ * 把材料数组折成**断言日志**用的文本：`0x26f need=1 held=0, 0x220 need=1 held=5`。
+ * ★ `need` = 必要数（脚本 `6c1c86`）、`held` = 当前持有（脚本 `8cebb[itemId]`；只打印，不断言）。
  * @param materials 材料槽。
  */
 function materialsText(
@@ -188,48 +154,56 @@ function materialsText(
     return materials.map((m) => `${hex(m.itemId)} need=${m.count} held=${m.held}`).join(", ");
 }
 
-/**
- * 名字最多 `NAME_MAX_CHARS` 个字符（⛔ 不溢出「必要」列；380 宽放不下长名）。
- * 用 `Array.from` 按码点切，⛔ 不用 `slice` 切代理对。
- */
-function clipName(name: string): string {
-    const chars = Array.from(name);
-    if (chars.length <= NAME_MAX_CHARS) return name;
-    return chars.slice(0, NAME_MAX_CHARS).join("");
+/** 一行 hover 的读数（两个 id 槽；`0` = 该槽没写 = 这一行不是对应的配方类型）。 */
+interface HoveredRow {
+    readonly itemId: number;
+    readonly facilityId: number;
 }
 
 /**
- * 读一行材料（含每槽「当前持有」`8cebb[itemId]`）；**读失败 ⇒ 响亮失败**并返回 `null`。
+ * 把鼠标移到列表某一行的 `y`，并**持续 wiggle**（y 在 `y` / `y+1` 之间来回，每 200 ms 一次，
+ * ≤`HOVER_ROUNDS` 轮）直到读到一个 id 或轮次用尽。
  *
- * ★ 为什么必须在这里 catch：宿主口径是"task 里抛到最外层 = `log error` + 忽略，不杀 Run"
- *   （`src/ui/script_quickjs.cpp` 的 `settleTasks`）⇒ 不 catch 的话"`8cebb` 读不到"只会让任务
- *   静默死掉、最后变成 gate / time-limit，而不是一条点名的失败。⛔ 仍然不吞成 0（`guest-globals`
- *   的 `readIntGlobal` 照旧抛，这里只负责把它变成退出码）。
+ * ★ 为什么必须动：hover 命中只在"鼠标位置变化"的回调里重算（文件头 ②、`ALCHEMY.BIN.txt:204-207`）；
+ *   停在同一点不会重算。
+ *
+ * @param t RunCtx（任务里用 `ctx.once` 拿下一拍提交 move）。
+ * @param y 目标行的 y（1280×720；第 1 行 = `ALCHEMY_FIRST_RECIPE.y`）。
+ * @param tag 门名前缀（`driver:row2` 等；失败文案里能看出是哪一行）。
  */
-function readMaterialsOrExit(t: RunCtx, row: number): AlchemyMaterial[] | null {
-    try {
-        return readAlchemyMaterials(t, row);
-    } catch (err) {
-        log.warn(
-            `alchemy: 读材料 / 当前持有失败（row=${row}；持有池 = guest-globals 的 ` +
-                `ALCHEMY_STOCK_GLOBAL_ID）：${String(err)}`,
-        );
-        t.exit(5, "alchemy: material read failed");
-        return null;
+async function hoverListRow(t: RunCtx, y: number, tag: string): Promise<HoveredRow> {
+    let tick = await awaitWhere(t, { script: "ALCHEMY.BIN" }, `${tag}:move`, GATE_TIMEOUT_MS, "driver");
+    tick.input.move(ALCHEMY_FIRST_RECIPE.x, y);
+    let itemId = 0;
+    let facilityId = 0;
+    for (let round = 0; round < HOVER_ROUNDS; round += 1) {
+        await t.delay(HOVER_STEP_MS);
+        itemId = readAlchemyItemId(t);
+        facilityId = readAlchemyFacilityId(t);
+        if (itemId !== 0 || facilityId !== 0) break;
+        tick = await awaitWhere(t, { script: "ALCHEMY.BIN" }, `${tag}:${round}`, GATE_TIMEOUT_MS, "driver");
+        tick.input.move(ALCHEMY_FIRST_RECIPE.x, y + (round % 2));
     }
+    return { itemId, facilityId };
 }
 
 const plugin = {
     name: "scenario-save17-alchemy",
     start(ctx: RunCtx): void {
-        // ★ 每次 Run 开头清掉上一次的面板（模块级状态；⛔ 不让旧结果留在窗口上）。
-        panel = null;
+        // ★ 只用来判「点完 back 这 400 ms 里 ALCHEMY 还有没有在跑」：handler 只 `++`（⛔ 不读 global、
+        //   不扫表）。判据 = 一次 click 之后命中计数是否**还在涨** ⇒ 没换屏才补第二次 click；
+        //   若第一次就换屏（计数停住），绝不拿 `awaitWhere(ALCHEMY)` 去等一个不会来的 Tick（那会 exit 5）。
+        let alchemyHits = 0;
+        ctx.at({ script: "ALCHEMY.BIN" }, (_tick, next) => {
+            alchemyHits += 1;
+            next();
+        });
 
         ctx.task(async (t) => {
             const titleTick = await bootToTitle(t);
             await loadSave(t, SLOT, { expect: EXPECT }, titleTick);
             log.info(
-                `alchemy: REIGN.BIN reached (slot ${SLOT}) ⇒ 点固定 UI 底排按钮 7（STUDIO，` +
+                `driver: REIGN.BIN reached (slot ${SLOT}) ⇒ 点固定 UI 底排按钮 7（STUDIO，` +
                     `${ALCHEMY_WORKSHOP_POINT.x},${ALCHEMY_WORKSHOP_POINT.y}；不是地图格）`,
             );
 
@@ -245,121 +219,70 @@ const plugin = {
                 ALCHEMY_WORKSHOP_POINT.y < studioRect.y + studioRect.h;
             if (!inStudio) {
                 log.warn(
-                    `alchemy: 点的坐标 (${ALCHEMY_WORKSHOP_POINT.x},${ALCHEMY_WORKSHOP_POINT.y}) 不在 ` +
+                    `driver: 点的坐标 (${ALCHEMY_WORKSHOP_POINT.x},${ALCHEMY_WORKSHOP_POINT.y}) 不在 ` +
                         `按钮 index=${studio.index} 的 rect (${studioRect.x},${studioRect.y}) ` +
                         `${studioRect.w}×${studioRect.h} 里（` +
                         `x∈[${studioRect.x},${studioRect.x + studioRect.w})、` +
                         `y∈[${studioRect.y},${studioRect.y + studioRect.h})）`,
                 );
-                t.exit(5, "alchemy: workshop point outside studio button");
+                t.exit(5, "driver: workshop point outside studio button");
                 return;
             }
-            log.info(
-                `alchemy: 按钮 index=${studio.index} rect=(${studioRect.x},${studioRect.y}) ` +
-                    `${studioRect.w}×${studioRect.h} 含点 (${ALCHEMY_WORKSHOP_POINT.x},${ALCHEMY_WORKSHOP_POINT.y})`,
-            );
 
             // ① REIGN：在**读输入段**提交 move，下一拍提交 click（输入排队、一读点最多落地一条）。
             let tick = await awaitWhere(
                 t,
                 { script: "REIGN.BIN", lo: REIGN_READ_INPUT_LO, hi: REIGN_READ_INPUT_HI },
-                "alchemy:reign-read",
+                "driver:reign-read",
                 GATE_TIMEOUT_MS,
-                "alchemy",
+                "driver",
             );
             tick.input.move(ALCHEMY_WORKSHOP_POINT.x, ALCHEMY_WORKSHOP_POINT.y);
-            tick = await awaitWhere(t, { script: "REIGN.BIN" }, "alchemy:reign-next", GATE_TIMEOUT_MS, "alchemy");
+            tick = await awaitWhere(t, { script: "REIGN.BIN" }, "driver:reign-next", GATE_TIMEOUT_MS, "driver");
             tick.input.click(ALCHEMY_WORKSHOP_POINT.x, ALCHEMY_WORKSHOP_POINT.y);
-            log.info("alchemy: click submitted（按钮 7 = STUDIO）⇒ 等 ALCHEMY.BIN");
+            log.info("driver: click submitted（按钮 7 = STUDIO）⇒ 等 ALCHEMY.BIN");
 
             // ② 换屏链（REIGN → SYSTEM4 → STUDIO → ALCHEMY）走完 = 当前脚本变成 ALCHEMY.BIN。
-            tick = await awaitWhere(t, { script: "ALCHEMY.BIN" }, "alchemy:alchemy", GATE_TIMEOUT_MS, "alchemy");
-            log.info(`alchemy: ALCHEMY.BIN reached (pos=0x${tick.now.pos.toString(16)})`);
+            tick = await awaitWhere(t, { script: "ALCHEMY.BIN" }, "driver:alchemy", GATE_TIMEOUT_MS, "driver");
+            log.info(`driver: ALCHEMY.BIN reached (pos=0x${tick.now.pos.toString(16)})`);
 
             // ② hover 首配方：位置**必须真的变**（脚本在位置没变时整段跳过命中判定），
-            //    而进屏后 ~1 s 内命中测试还会返回 -1（列表尚未可命中）⇒ **持续**在行内 wiggle
+            //    而进屏后 ~1 s 内命中测试还会返回 -1（列表尚未可命中）⇒ 在行内**持续** wiggle
             //    （y 在 205/206 之间来回，始终落在同一行），直到读到 id 或轮次用尽。
-            tick.input.move(ALCHEMY_FIRST_RECIPE.x, ALCHEMY_FIRST_RECIPE.y);
-            let itemId = 0;
-            let facilityId = 0;
-            let waited = 0;
-            let round = 0;
-            for (;;) {
-                await t.delay(HOVER_STEP_MS);
-                waited += HOVER_STEP_MS;
-                itemId = readAlchemyItemId(t);
-                facilityId = readAlchemyFacilityId(t);
-                if (itemId !== 0 || facilityId !== 0 || waited >= ITEM_WAIT_MS || round >= HOVER_ROUNDS) break;
-                round += 1;
-                tick = await awaitWhere(
-                    t,
-                    { script: "ALCHEMY.BIN" },
-                    `alchemy:hover-${round}`,
-                    GATE_TIMEOUT_MS,
-                    "alchemy",
-                );
-                const wiggleY = ALCHEMY_FIRST_RECIPE.y + (round % 2);
-                tick.input.move(ALCHEMY_FIRST_RECIPE.x, wiggleY);
-            }
+            const first = await hoverListRow(t, ALCHEMY_FIRST_RECIPE.y, "driver:hover1");
+            const itemId = first.itemId;
 
-            // ③ 值门：两个 id 槽直到 ≠ 0（≤5 s）。
-            if (itemId === 0 && facilityId === 0) {
-                // ⛔ 不拿"读不到"当通过：值门超时 = 响亮收口（贴 pos / 读数，方便排查）。
-                const last = await awaitWhere(t, { script: "ALCHEMY.BIN" }, "alchemy:diag", GATE_TIMEOUT_MS, "alchemy");
+            // ③ 值门：**物品 id** 直到 = 首配方的 `0x33`（≤5 s）；超时 = 响亮收口（贴读数）。
+            if (itemId !== EXPECTED_ITEM_ID) {
                 log.warn(
-                    `alchemy: 轮询 ${waited} ms 读不到成品 id（script=${last.now.script} ` +
-                        `pos=0x${last.now.pos.toString(16)}；${hex(ALCHEMY_ITEM_ID_GLOBAL_ID)} / ` +
-                        `${hex(ALCHEMY_FACILITY_ID_GLOBAL_ID)} 都是 ${hex(0)}）`,
+                    `driver: 没读到首配方的物品 id（期望 ${hex(EXPECTED_ITEM_ID)}；读 ` +
+                        `${hex(ALCHEMY_ITEM_ID_GLOBAL_ID)}=${hex(itemId)}、` +
+                        `${hex(ALCHEMY_FACILITY_ID_GLOBAL_ID)}=${hex(first.facilityId)}）`,
                 );
-                t.exit(5, "alchemy: item id not found");
+                t.exit(5, "driver: item id not found");
                 return;
             }
 
-            // ④ 取 id → 反查配方行 → 读材料：**先物品、为 0 再施設**（见文件头）。
-            const sourceIsItem = itemId !== 0;
-            const sourceId = sourceIsItem ? ALCHEMY_ITEM_ID_GLOBAL_ID : ALCHEMY_FACILITY_ID_GLOBAL_ID;
-            const recipeId = sourceIsItem ? itemId : facilityId;
-            const recipeType = sourceIsItem ? RECIPE_TYPE_ITEM : RECIPE_TYPE_FACILITY;
-            log.info(
-                `alchemy: 成品 id 来源 = ${hex(sourceId)} (${sourceIsItem ? "物品 id" : "施設 id"})` +
-                    ` = ${hex(recipeId)}（另一槽 ${hex(sourceIsItem ? ALCHEMY_FACILITY_ID_GLOBAL_ID : ALCHEMY_ITEM_ID_GLOBAL_ID)}` +
-                    ` = ${hex(sourceIsItem ? facilityId : itemId)}）`,
-            );
-
-            const row = findAlchemyRecipeRow(t, recipeId, recipeType);
-            if (row === 0) {
-                log.warn(
-                    `alchemy: 反查配方行失败（id=${hex(recipeId)} type=${recipeType}；` +
-                        `扫成品表 1..999 无命中 ⇒ 先确认 tab 0 与 id 空间）`,
-                );
-                t.exit(5, "alchemy: recipe row not found");
+            // ④ 反查配方行 → 读材料：**读失败响亮收口**（宿主对 task 未捕获异常只 log+忽略，
+            //    ⛔ 不 catch 会静默死任务、最后变成 time-limit；仍然不把失败吞成 0）。
+            let row = 0;
+            let materials: AlchemyMaterial[] = [];
+            try {
+                row = findAlchemyRecipeRow(t, itemId, ALCHEMY_RECIPE_TYPE_ITEM);
+                if (row !== 0) materials = readAlchemyMaterials(t, row);
+            } catch (err) {
+                log.warn(`driver: 读配方 / 材料失败（item=${hex(itemId)}）：${String(err)}`);
+                t.exit(5, "driver: recipe read failed");
                 return;
             }
-            const materials = readMaterialsOrExit(t, row);
-            if (materials === null) return;
-            const kind = sourceIsItem ? "item" : "building";
-            const entry: GamedataEntry | undefined = lookup(t, kind, recipeId);
-            const name = entry !== undefined ? entry.name : "(none)";
-            const rawId = entry !== undefined ? entry.rawId : 0;
-
-            // 面板用的材料视图（名字走物品名表；材料恒为物品 id；`held` 来自持有池）。
-            const materialViews: MaterialView[] = materials.map((m) => {
-                const matEntry: GamedataEntry | undefined = lookup(t, "item", m.itemId);
-                return {
-                    itemId: m.itemId,
-                    count: m.count,
-                    held: m.held,
-                    name: matEntry !== undefined ? matEntry.name : "(none)",
-                };
-            });
 
             // ★ 主日志行（headless 判据，格式逐字固定）。
             log.info(
-                `alchemy: item=${hex(recipeId)} (dec ${recipeId}) row=${row} type=${recipeType} ` +
+                `driver: item=${hex(itemId)} (dec ${itemId}) row=${row} type=${ALCHEMY_RECIPE_TYPE_ITEM} ` +
                     `materials=${materialsText(materials)}`,
             );
 
-            // ⑤ 断言：item == 0x33、row == 6、材料含 0x26f×1 / 0x220×1（type 必须是物品配方）。
+            // ⑤ 断言：item == 0x33、row == 6、材料含 0x26f×1 / 0x220×1。
             const mat0 = materials[0];
             const mat1 = materials[1];
             const materialOk =
@@ -370,130 +293,138 @@ const plugin = {
                 mat0.count === 1 &&
                 mat1.itemId === EXPECTED_MATERIAL_IDS[1] &&
                 mat1.count === 1;
-            const ok =
-                sourceIsItem &&
-                recipeType === RECIPE_TYPE_ITEM &&
-                recipeId === EXPECTED_ITEM_ID &&
-                row === EXPECTED_ROW &&
-                materialOk;
+            const ok = itemId === EXPECTED_ITEM_ID && row === EXPECTED_ROW && materialOk;
             if (!ok) {
                 log.warn(
-                    `alchemy: 与已核真值不符（期望 item=${hex(EXPECTED_ITEM_ID)} type=${RECIPE_TYPE_ITEM} ` +
-                        `row=${EXPECTED_ROW} materials=` +
+                    `driver: 与已核真值不符（期望 item=${hex(EXPECTED_ITEM_ID)} type=` +
+                        `${ALCHEMY_RECIPE_TYPE_ITEM} row=${EXPECTED_ROW} materials=` +
                         `${EXPECTED_MATERIAL_IDS.map((id) => `${hex(id)}×1`).join(",")}；读到 ` +
-                        `item=${hex(recipeId)} type=${recipeType} row=${row} materials=${materialsText(materials)}）`,
+                        `item=${hex(itemId)} row=${row} materials=${materialsText(materials)}）`,
                 );
-                t.exit(5, "alchemy: recipe mismatch");
+                t.exit(5, "driver: recipe mismatch");
                 return;
             }
-            if (entry === undefined) {
-                log.warn(`alchemy: lookup(${kind}, ${recipeId}) 没命中（池里没有这条记录）`);
-                t.exit(5, "alchemy: id lookup missed");
-                return;
+
+            // ⑥ 给 helper 的正对照（**本路由的验收面**；面板 / 刷新 / 清屏全是 helper 的事）。
+            //    a) 停 4 s：helper 应在这段时间里显示并锁定（hover 已命中首配方）。
+            log.info("driver: hold 4s（helper 应显示）");
+            await t.delay(HOLD_MS);
+
+            //    b) **换物品刷新**正对照：hover 列表第 2 行 ⇒ helper 应打**第二条** show/lock 且 id 不同。
+            //       第 2 行空 / 同 id ⇒ 再试第 3 行；仍不行 ⇒ 如实记录"该行没有配方"（⛔ 不硬失败）。
+            log.info(
+                `driver: hover 第 2 行 (${ALCHEMY_FIRST_RECIPE.x},${SECOND_ROW_Y}) ⇒ ` +
+                    `期望 helper 刷新（id ≠ ${hex(itemId)}）`,
+            );
+            let second = await hoverListRow(t, SECOND_ROW_Y, "driver:row2");
+            log.info(`driver: 第 2 行读数 item=${hex(second.itemId)} facility=${hex(second.facilityId)}`);
+            let refreshed = second.facilityId !== 0 || (second.itemId !== 0 && second.itemId !== itemId);
+            if (refreshed) {
+                await t.delay(HOLD_MS);
+            } else {
+                log.info(
+                    `driver: 第 2 行没有新配方（item=${hex(second.itemId)} facility=${hex(second.facilityId)}）` +
+                        ` ⇒ 试第 3 行 (${ALCHEMY_FIRST_RECIPE.x},${THIRD_ROW_Y})`,
+                );
+                second = await hoverListRow(t, THIRD_ROW_Y, "driver:row3");
+                log.info(`driver: 第 3 行读数 item=${hex(second.itemId)} facility=${hex(second.facilityId)}`);
+                refreshed = second.facilityId !== 0 || (second.itemId !== 0 && second.itemId !== itemId);
+                if (refreshed) {
+                    await t.delay(HOLD_MS);
+                } else {
+                    log.info("driver: 第 2/3 行都没有可 hover 的配方（如实记录，不硬失败）");
+                }
             }
-            panel = { itemId: recipeId, sourceId, recipeType, row, rawId, name, materials: materialViews, ok };
+            if (refreshed) {
+                log.info("driver: 换行刷新正对照就绪（helper 应已打第二条 show/lock）");
+            }
 
-            // 窗口档：面板留 3 s 给人看 / 给抓屏。
-            await t.delay(PANEL_HOLD_MS);
-
-            // ⑥ 收起：hover 离开（移到列表之外）⇒ 脚本对行未命中 ⇒ 清选择 ⇒ 面板不画。
-            //    同样要保证"位置真的变了"：离开点再 ±1 px 重试几轮（≤3 s）。
-            tick = await awaitWhere(t, { script: "ALCHEMY.BIN" }, "alchemy:away", GATE_TIMEOUT_MS, "alchemy");
+            //    c) 移到列表外：id 回 0，但 helper **不应消失**（锁定语义）。
+            tick = await awaitWhere(t, { script: "ALCHEMY.BIN" }, "driver:away", GATE_TIMEOUT_MS, "driver");
             tick.input.move(ALCHEMY_HOVER_AWAY.x, ALCHEMY_HOVER_AWAY.y);
-            let itemAfter = readAlchemyItemId(t);
-            let facilityAfter = readAlchemyFacilityId(t);
-            let hideWaited = 0;
-            let hideRound = 0;
-            while ((itemAfter !== 0 || facilityAfter !== 0) && hideWaited < HIDE_WAIT_MS) {
-                await t.delay(HIDE_STEP_MS);
-                hideWaited += HIDE_STEP_MS;
-                itemAfter = readAlchemyItemId(t);
-                facilityAfter = readAlchemyFacilityId(t);
-                if ((itemAfter === 0 && facilityAfter === 0) || hideRound >= HIDE_ROUNDS) break;
-                hideRound += 1;
+            await t.delay(AWAY_MS);
+            log.info("driver: moved away 3s（helper 应仍锁定）");
+
+            //    d) **离开 ALCHEMY**正对照：
+            //       ① 先按任务书点右下「戻る」(1204,650)：move → 下一拍 **两次 click 一起排队**
+            //          （相邻读点各落一条 = 双击；⚠ 不能"等 400 ms 再取 Tick 补第二次" —— 若第一次
+            //          真的换屏，`awaitWhere(ALCHEMY)` 的 Tick 不会来，会 gate timeout / exit 2；
+            //          2026-12-05 实验实测过这条死路）→ 等 4 s；
+            //       ② 若这 4 s 里仍有 ALCHEMY 命中（= 戻る 没换屏）⇒ 用左侧「装備変更」(90,388)
+            //          做**兜底离开**（实测会换屏）→ 再等 4 s；
+            //       ③ 两段都只驱动输入，hide 行由 helper 自己打；仍不换屏 ⇒ 如实记录，不硬失败。
+            tick = await awaitWhere(t, { script: "ALCHEMY.BIN" }, "driver:back-move", GATE_TIMEOUT_MS, "driver");
+            tick.input.move(ALCHEMY_BACK_BUTTON.x, ALCHEMY_BACK_BUTTON.y);
+            tick = await awaitWhere(t, { script: "ALCHEMY.BIN" }, "driver:back-click", GATE_TIMEOUT_MS, "driver");
+            const hitsBeforeBack = alchemyHits;
+            tick.input.click(ALCHEMY_BACK_BUTTON.x, ALCHEMY_BACK_BUTTON.y);
+            tick.input.click(ALCHEMY_BACK_BUTTON.x, ALCHEMY_BACK_BUTTON.y);
+            log.info(
+                `driver: click back ×2 queued @ (${ALCHEMY_BACK_BUTTON.x},${ALCHEMY_BACK_BUTTON.y})` +
+                    `（双击式：两次 click 各落一个读点；下一步等 ${BACK_WAIT_MS / 1000}s）`,
+            );
+            await t.delay(BACK_WAIT_MS);
+            // ★ 换没换屏看**末尾 200 ms** 的命中，不看 4 s 累计：点下去到真正换屏之间可能还有 1–2 s 的
+            //   ALCHEMY 执行（2026-12-05 实测：兜底点击后总命中 +162，但窗口帧 f-0360 已经换屏）。
+            let hitsEnd = alchemyHits;
+            await t.delay(200);
+            let stillRunning = alchemyHits !== hitsEnd;
+            if (!stillRunning) {
+                log.info(
+                    `driver: 戻る 换屏成功（末尾 200 ms 没有 ALCHEMY 命中）⇒ helper 应已 hide`,
+                );
+            } else {
+                log.info(
+                    `driver: 戻る 没换屏（${BACK_WAIT_MS} ms 内 ${alchemyHits - hitsBeforeBack} 次 ` +
+                        `ALCHEMY 命中、末尾 200 ms 仍在跑）⇒ 兜底点左侧「装備変更」` +
+                        `(${ALCHEMY_SIDEBAR_LEAVE.x},${ALCHEMY_SIDEBAR_LEAVE.y})`,
+                );
                 tick = await awaitWhere(
                     t,
                     { script: "ALCHEMY.BIN" },
-                    `alchemy:away-${hideRound}`,
+                    "driver:sidebar-move",
                     GATE_TIMEOUT_MS,
-                    "alchemy",
+                    "driver",
                 );
-                tick.input.move(ALCHEMY_HOVER_AWAY.x + (hideRound % 2), ALCHEMY_HOVER_AWAY.y);
-            }
-            panel = null;
-            if (itemAfter !== 0 || facilityAfter !== 0) {
-                // ⛔ 没隐藏 = 失败（⛔ 不 warn 完 exit 0）。
-                log.warn(
-                    `alchemy: hide timeout（仍显示）` +
-                        `${hex(ALCHEMY_ITEM_ID_GLOBAL_ID)}=${hex(itemAfter)} / ` +
-                        `${hex(ALCHEMY_FACILITY_ID_GLOBAL_ID)}=${hex(facilityAfter)}`,
+                tick.input.move(ALCHEMY_SIDEBAR_LEAVE.x, ALCHEMY_SIDEBAR_LEAVE.y);
+                tick = await awaitWhere(
+                    t,
+                    { script: "ALCHEMY.BIN" },
+                    "driver:sidebar-click",
+                    GATE_TIMEOUT_MS,
+                    "driver",
                 );
-                t.exit(5, "alchemy: hide timeout");
-                return;
+                const hitsBeforeSidebar = alchemyHits;
+                tick.input.click(ALCHEMY_SIDEBAR_LEAVE.x, ALCHEMY_SIDEBAR_LEAVE.y);
+                log.info(
+                    `driver: click 装備変更 @ (${ALCHEMY_SIDEBAR_LEAVE.x},${ALCHEMY_SIDEBAR_LEAVE.y})` +
+                        `（兜底离开；等 ${BACK_WAIT_MS / 1000}s）`,
+                );
+                await t.delay(BACK_WAIT_MS);
+                hitsEnd = alchemyHits;
+                await t.delay(200);
+                stillRunning = alchemyHits !== hitsEnd;
+                if (!stillRunning) {
+                    log.info(
+                        `driver: 兜底换屏成功（末尾 200 ms 没有 ALCHEMY 命中；` +
+                            `${BACK_WAIT_MS} ms 内 ${alchemyHits - hitsBeforeSidebar} 次 = 换屏前的尾巴）` +
+                            "⇒ helper 应已 hide",
+                    );
+                } else {
+                    log.info(
+                        `driver: 兜底也没换屏（末尾 200 ms 仍有 ALCHEMY 命中）` +
+                            "⇒ 如实记录、不硬失败（hide 行仍由 helper 自己判）",
+                    );
+                }
             }
+            const itemAfter = readAlchemyItemId(t);
             log.info(
-                `alchemy: hidden (${hex(ALCHEMY_ITEM_ID_GLOBAL_ID)}=${hex(itemAfter)} / ` +
-                    `${hex(ALCHEMY_FACILITY_ID_GLOBAL_ID)}=${hex(facilityAfter)})`,
+                `driver: 离开尝试结束，物品槽=${hex(itemAfter)}` +
+                    `${itemAfter === 0 ? "（已清）" : "（仍在 ALCHEMY、hover 仍在？）"}` +
+                    "；helper 的 hide 行由它自己判",
             );
-
-            t.exit(0, "alchemy: done");
+            t.exit(0, "driver: done");
         });
-    },
-    render(rctx: RenderCtx): void {
-        const state = panel;
-        if (state === null) return;
-        rctx.draw.rect(LAYER.x, LAYER.y, LAYER.w, LAYER.h, { fill: LAYER_BG });
-
-        // ★ 表格格式 = **右侧材料面板的列**（素材名 / 必要 / 所持）。
-        //   名左对齐 `+8`；两个数字列**右对齐**（`measure` 算宽度 ⇒ 不靠空格对）。
-        const body = { font: "host", size: BODY_SIZE, fill: LAYER_FG } as const;
-        /** 右对齐画一段文本（`rightX` = 右边缘；`fill` 选颜色）。 */
-        const drawRight = (rightX: number, y: number, text: string, fill: string): void => {
-            const style = { font: "host", size: BODY_SIZE, fill } as const;
-            const width = rctx.draw.measure(text, style).width;
-            rctx.draw.text(rightX - width, y, text, style);
-        };
-
-        let y = LAYER.y + LAYER_PAD;
-        // ① 标题（hover 点）
-        rctx.draw.text(
-            LAYER.x + LAYER_PAD,
-            y,
-            `ALCHEMY hover · 首配方 (${ALCHEMY_FIRST_RECIPE.x},${ALCHEMY_FIRST_RECIPE.y})`,
-            { font: "host", size: TITLE_SIZE, fill: LAYER_FG },
-        );
-        y += LAYER_LINE;
-        // ② 成品：id / 行 / 类型
-        rctx.draw.text(
-            LAYER.x + LAYER_PAD,
-            y,
-            `item ${hex(state.itemId)} (${state.itemId})  row ${state.row}  type ${state.recipeType}`,
-            body,
-        );
-        y += LAYER_LINE;
-        // ③ 表头（与右侧面板同列）
-        rctx.draw.text(LAYER.x + COL_NAME_DX, y, "素材名", body);
-        drawRight(LAYER.x + COL_NEED_DX, y, "必要", LAYER_FG);
-        drawRight(LAYER.x + COL_HELD_DX, y, "所持", LAYER_FG);
-        y += LAYER_LINE;
-        // ④ 材料行：名 / 必要 / 所持（名字截到 6 字，⛔ 不溢出列；所持不足 ⇒ 红，与引擎一致）
-        for (const m of state.materials) {
-            rctx.draw.text(LAYER.x + COL_NAME_DX, y, clipName(m.name), body);
-            drawRight(LAYER.x + COL_NEED_DX, y, String(m.count), LAYER_FG);
-            drawRight(LAYER.x + COL_HELD_DX, y, String(m.held), m.held < m.count ? HELD_RED : LAYER_FG);
-            y += LAYER_LINE;
-        }
-        // ⑤ 成品池读数（名字是池里的引擎文本；字形由宿主主 face 决定）
-        rctx.draw.text(LAYER.x + LAYER_PAD, y, `rawId ${hex(state.rawId)}  name ${state.name}`, body);
-        y += LAYER_LINE;
-        // ⑥ 已核真值（⚠ 面板用 `√` / `×`（U+221A / U+00D7）：宿主主 face 没有 `✔`（U+2714）⇒ 会画成豆腐块）
-        rctx.draw.text(
-            LAYER.x + LAYER_PAD,
-            y,
-            `expect ${hex(EXPECTED_ITEM_ID)} + ` +
-                `${EXPECTED_MATERIAL_IDS.map((id) => `${hex(id)}×1`).join(" + ")} ${state.ok ? "√" : "×"}`,
-            body,
-        );
     },
 } satisfies PluginModule;
 

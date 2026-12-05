@@ -11,8 +11,10 @@ scripts/plugins/
 ├── examples/                    # 类型示例 / 文档，不参与构建（⛔ 不是发行插件）
 ├── settings.ts                   # 基建插件：自注册 **且**可被 import（`export * from "./lib/settings.ts"`）
 ├── adv-jp-hover.ts               # 业务插件：ADV 日文原文 hover 叠层（用户面；--plugin adv-jp-hover）
+├── alchemy-helper.ts             # 业务插件：ALCHEMY 配方 hover 常驻 HUD（用户面；--plugin alchemy-helper）
 ├── field-point-visible.ts        # 业务插件：FIELD 点位常驻开关（用户面；--plugin field-point-visible）
 ├── lib/                          # **只被 import**：永远不是 --plugin 的 id 目标
+│   ├── alchemy.ts                #   纯共享逻辑：hover 配方解析（物品/施設 id 槽 → 配方行 → 材料+名字；⛔ 不是插件）
 │   ├── boot-to-title.ts          #   纯工具：启动到 TITLE 的门（⛔ 不是插件）
 │   ├── save.ts                   #   loadSave / validateLoadSave / SAVE_DIR_REL / 前置检查（没有 default 导出）
 │   ├── gates.ts · guest-globals.ts · script-positions.ts
@@ -26,7 +28,7 @@ scripts/plugins/
     ├── quit-at-title.ts          #   TITLE → Quit 的 e2e 驱动器（CTest aot-quit-exit）
     ├── scenario-save07-battle.ts
     ├── scenario-save10-field.ts
-    ├── scenario-save17-alchemy.ts  #   测试驱动：SAVE17 → REIGN 固定 UI 按钮 7（STUDIO）→ ALCHEMY hover 首配方 → 读物品 id + 材料 + 调试 layer
+    ├── scenario-save17-alchemy.ts  #   测试驱动：SAVE17 → REIGN 固定 UI 按钮 7（STUDIO）→ ALCHEMY hover 首配方 + 第 2 行刷新 + 移开锁定 + 离开（面板归 alchemy-helper）
     ├── scenario-fellow-switch.ts
     └── gamedata-query.ts         #   测试驱动：读档后按 id 查询（窗口档 font:"host" 画面板；⛔ 不是发行内容）
 ```
@@ -55,15 +57,21 @@ scripts/plugins/
 
 ### 目录里哪些是"发行内容"
 
-- **用户面 / 发行插件**：`field-point-visible.ts`（FIELD 静态门；`--plugin field-point-visible`）与
+- **用户面 / 发行插件**：`field-point-visible.ts`（FIELD 静态门；`--plugin field-point-visible`）、
   `adv-jp-hover.ts`（ADV 日文原文 hover 叠层；`--plugin adv-jp-hover` + `--std-font`；`--overlay-index`
-  可选，缺省按 exe 目录自动找 `dist/adv-overlay`，见下节）。另有 `routes/load-save.ts` 是**载入存档的
+  可选，缺省按 exe 目录自动找 `dist/adv-overlay`，见下节）与
+  `alchemy-helper.ts`（ALCHEMY 配方 hover 常驻 HUD；`--plugin alchemy-helper`；**常驻 HUD，⛔ 不自驱读档** ——
+  hover 到配方才出现并锁定、hover 到别的物品刷新、离开 ALCHEMY（3×200 ms 无本脚本 at 命中）才消失；
+  口径见 `docs/03-emulator/scripts/ALCHEMY.md` §alchemy-helper）。另有 `routes/load-save.ts` 是**载入存档的
   参考入口**（也常被测试驱动）。
 - **测试驱动（⛔ 不是发行内容）**：`routes/quit-at-title.ts`（`aot-quit-exit`）、
   `routes/scenario-save07-battle.ts`、`routes/scenario-save10-field.ts`、
   `routes/scenario-fellow-switch.ts`（`aot-stress-fellow-switch`）、
-  `routes/scenario-save17-alchemy.ts`（SAVE17 → REIGN 固定 UI 按钮 7（STUDIO）→ ALCHEMY hover 首配方
-  → 读物品 id + 反查配方行 + 材料 → 画调试 layer → hover 离开收起；headless 判据 = 日志，窗口档才画面板）、
+  `routes/scenario-save17-alchemy.ts`（**只负责"到 ALCHEMY + 驱动输入"**：SAVE17 → REIGN 固定 UI 按钮 7
+  （STUDIO）→ ALCHEMY hover 首配方 → 读 item / 配方行 / 材料并断言；然后 hover 第 2 行（刷新正对照）→
+  移到列表外（锁定）→ 「戻る」双击 + 左侧「装備変更」兜底（离开正对照）；**⛔ 不画面板** ——
+  面板 / render / lookup / 材料名字全归 `alchemy-helper.ts`。两个插件一起跑：
+  `--plugin alchemy-helper --plugin scenario-save17-alchemy`）、
   `routes/gamedata-query.ts`（运行期按 **id** 查游戏数据；读档到 FIELD 后逐条查、日志一行一条；
   窗口档用 `font: "host"` 画结果面板，4 s 后 `ctx.exit(0)` 收口）。
   它们只服务 CTest / 复现；
@@ -75,7 +83,7 @@ scripts/plugins/
   怎么写插件"的示例 / 文档，不参与构建，也**不是发行插件**。搬动需要同时改 CMake 注入与 CTest。
 - **一次性驱动 vs 常驻**：一次性驱动（`routes/scenario-*.ts`）跑完用 **`ctx.exit(0, reason)`** 收口
   （停因 `plugin-exit`、宿主 exit 0；门超时由 `lib/gates.ts` 用 `ctx.exit(5, …)` ⇒ 宿主 exit 2）。
-  常驻开关（`field-point-visible.ts`）⛔ 不调 `finish` / `quit` / `exit`（进程按
+  常驻插件（`field-point-visible.ts` / `alchemy-helper.ts`）⛔ 不调 `finish` / `quit` / `exit`（进程按
   `--time-limit` / 关窗结束）—— 用 `exit` 等于让宿主提前退出，e2e 仍可能是绿的。
 - 分类靠本说明与文件头注释，**不靠目录位置**；`routes/` 只是"要单独 `--plugin` 的入口"的落点
   （v1 曾把入口放在 plugin 根 —— 那时 import 边界是入口目录，入口进子目录就会被拒；v2 把边界放宽到

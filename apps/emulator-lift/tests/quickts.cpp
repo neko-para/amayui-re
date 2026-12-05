@@ -28,10 +28,11 @@
 //   ⑦ ts-flag-load-bearing（S1 复审 I1 的阳性对照）：带类型注解的片段 flags 0 必须报错、
 //      TYPESCRIPT 必须求值成功（default = 42）；另一个两腿都能编的片段（`f<a>(b)`）两腿
 //      字节码必须**不同** ⇒ `s->ts=false` 的变异会当场打红，而不是只靠 examples 用例兜底。
-//   ⑧ ts-plugins-compile（2026-11-28 T1）：`scripts/plugins/**` 的 **14 个发行 `.ts`** 用
+//   ⑧ ts-plugins-compile（2026-11-28 T1）：`scripts/plugins/**` 的 **20 个发行 `.ts`** 用
 //      `MODULE|COMPILE_ONLY|TYPESCRIPT` + 同形 module loader 编译；失败即红。
 //      ★ 2026-11-28（插件布局 v2）：路由入口搬进 `plugins/routes/`、TITLE 坐标抽到
-//        `plugins/lib/scene/TITLE.ts` ⇒ 清单跟着走（仍是 14 个：根 2 + routes 5 + lib 6 + scene 1）。
+//        `plugins/lib/scene/TITLE.ts` ⇒ 清单跟着走（当时 14 个：根 2 + routes 5 + lib 6 + scene 1）。
+//      ★ 2026-12-05：gamedata（16）→ ALCHEMY 场景（18）→ alchemy-helper（20）；逐次计数见 ⑧ 的注释。
 //
 // ★ 顶层无条件注册（`if(LIFT_BUILD_TESTS)` 之外还有一层透明条件）⇒ **pure** 档
 //   （AGENTS.md §12.4：判据 = 注册位置）。零资产：只读 `scripts/**` 里的文本，无窗口 / 无字体 /
@@ -422,12 +423,14 @@ void caseTsExamplesCompile() {
 }
 
 // ---------------------------------------------------------------------------------------
-// ⑧ 清单里的 18 个 `.ts`（非 example；`settings` / `REIGN` / `save18` 仍未收录）：`MODULE|COMPILE_ONLY|TYPESCRIPT` 必须编过（带同形 module loader）。
+// ⑧ 清单里的 20 个 `.ts`（非 example；`settings` / `REIGN` / `save18` 仍未收录）：`MODULE|COMPILE_ONLY|TYPESCRIPT` 必须编过（带同形 module loader）。
 //   ★ 2026-11-28（T1）：插件从 `.js` 迁到 `.ts` ⇒ ① 的清单不再覆盖它们；这里补上"引擎能读"的判据。
 //   ★ 2026-11-28（插件布局 v2）：路由入口在 `plugins/routes/`、TITLE 坐标在 `plugins/lib/scene/`。
 //   ★ 2026-12-05（gamedata 查询）：新增 `lib/gamedata.ts` / `routes/gamedata-query.ts` ⇒ 计数 14 → 16。
 //   ★ 2026-12-05（ALCHEMY 场景）：新增 `lib/scene/ALCHEMY.ts` / `routes/scenario-save17-alchemy.ts`
 //     ⇒ 计数 16 → 18。
+//   ★ 2026-12-05（alchemy-helper 常驻 HUD）：新增 `plugins/alchemy-helper.ts` / `plugins/lib/alchemy.ts`
+//     ⇒ 计数 18 → 20（helper 是发行插件、`lib/alchemy.ts` 是它的纯共享逻辑）。
 //   ★ 为什么带 loader：`routes/load-save.ts` / `routes/scenario-*.ts` 有**运行期** import
 //     （`../lib/x.ts`），`JS_Eval(MODULE|COMPILE_ONLY)` 会 `js_resolve_module()` ⇒ 没有 loader 就只报
 //     "could not load module"，测到的不是语法。loader 与 ① 同一个（root = `<scripts>/`，按被导入名的
@@ -436,7 +439,8 @@ void caseTsExamplesCompile() {
 //     （发行插件本来就有运行期 import，见文件头 ③ 的说明）。
 // ---------------------------------------------------------------------------------------
 constexpr const char* kPluginTs[] = {
-    "plugins/adv-jp-hover.ts",             "plugins/field-point-visible.ts",
+    "plugins/adv-jp-hover.ts",             "plugins/alchemy-helper.ts",
+    "plugins/field-point-visible.ts",      "plugins/lib/alchemy.ts",
     "plugins/lib/boot-to-title.ts",        "plugins/lib/gamedata.ts",
     "plugins/lib/gates.ts",                "plugins/lib/guest-globals.ts",
     "plugins/lib/save.ts",                 "plugins/lib/script-positions.ts",
@@ -469,7 +473,7 @@ void caseTsPluginsCompile() {
             ++compiled;
         }
     }
-    LIFT_CHECK_EQ_I64(compiled, 18);
+    LIFT_CHECK_EQ_I64(compiled, 20);
 }
 
 // ---------------------------------------------------------------------------------------
