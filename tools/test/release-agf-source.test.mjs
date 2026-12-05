@@ -25,12 +25,12 @@ test('★ 缺省 AGF 目录 = 入库件（不是就地烧出来的那份）', ()
   assert.equal(ctx.agfDir, DEFAULT_AGF_DIR, '缺省必须是入库件目录');
   assert.equal(DEFAULT_AGF_DIR, path.join(process.cwd(), 'corpus', 'assets', 'ui-agf'));
   assert.notEqual(DEFAULT_AGF_DIR, DEFAULT_BAKED_DIR, '入库件与 dist/ui-bake 是两个不同的目录');
-  // 库里确实有 10 张（集合与配方一致，见下一条）
+  // 库里确实有 11 张（v1.14 的 10 张 + 2026-12-05 新烘的 SO027；集合与配方一致，见下一条）
   const have = fs.readdirSync(DEFAULT_AGF_DIR).filter((f) => f.endsWith('.AGF')).sort();
   assert.deepEqual(
     have,
-    ['SO001.AGF', 'SO002.AGF', 'SO009A.AGF', 'SO009B.AGF', 'SO017.AGF', 'SO020.AGF', 'SO021.AGF', 'SO025.AGF', 'SO030.AGF', 'SO039.AGF'],
-    'v1.14 发布包里的 10 张 UI 图就是入库集',
+    ['SO001.AGF', 'SO002.AGF', 'SO009A.AGF', 'SO009B.AGF', 'SO017.AGF', 'SO020.AGF', 'SO021.AGF', 'SO025.AGF', 'SO027.AGF', 'SO030.AGF', 'SO039.AGF'],
+    'v1.14 的 10 张（SO017 于 2026-12-03 重烘）+ 2026-12-05 新烘的 SO027 就是入库集',
   );
 });
 

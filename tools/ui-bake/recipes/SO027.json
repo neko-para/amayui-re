@@ -1,0 +1,72 @@
+{
+  "schemaVersion": 1,
+  "block": "SO027",
+  "source": {
+    "kind": "alf",
+    "entry": 0,
+    "agf": "SO027.AGF"
+  },
+  "note": "1280×768 的粉色箭头徽章（左侧 Q 版角色 + 右侧圆形气泡「ヘタレ／認定」）中文化。只改气泡里的两行字：clean 用 eraseText 把旧字**连白描边一起**填成气泡的平色 #F09EC1（黑环与横幅逐像素不动 —— 实测旧字白边离黑环最近只有 ~0.7px，椭圆平填盖住白边就会吃环）；膨胀外扩 1px，但只补**离 #F09EC1 ≤64** 的像素（旧字最外圈 AA 距离 27–48；环/横幅的深色 AA 距离 >100 ⇒ 保住）。文字两层（白描边 3px ⇒ 外露约 1.5px、黑字 14px 常规字重 + 1px 黑描边、行高 16px、字距 0、两行「废柴／认定」、无阴影），并用 `clipBox` 裁到原字 bbox（403..435, 187..220）——新字白边 AA 比旧字多出的 1px（y=221）会被裁掉。★ 14px 下 text-stroke 的最外 1–2px 是半透明白，压在黑环 AA 上会成“白晕” ⇒ `clip:\"avoid-dark\"` 让文字层不画在底图深色像素上（黑环逐像素保留）。**不要用 alphaThreshold**：3px 细描边二值化会把白边碎成 20 个 1–3px 的游离白点（实测）。判据：与 corpus/assets/ui-images/SO027-1.png 逐像素相同。",
+  "clean": [
+    {
+      "op": "eraseText",
+      "box": {
+        "x0": 398,
+        "y0": 183,
+        "x1": 440,
+        "y1": 226
+      },
+      "color": "#F09EC1",
+      "whiteMin": 210,
+      "grow": 1,
+      "_note": "白边(≥210) ∪ 被白边围住的字芯；再从原始 mask 外扩 1px，但只补**离 #F09EC1 ≤64** 的像素（旧字最外圈 AA 距离 27–48；环/横幅的深色 AA 距离 >100 ⇒ 保住）。"
+    },
+    {
+      "op": "pixels",
+      "at": [
+        { "x": 405, "y": 189, "color": "#F09EC1" },
+        { "x": 404, "y": 220, "color": "#CACACA" }
+      ],
+      "_note": "1px 人工修补：(405,189) 是环内缘灰 AA，比新“废”的平顶多出 1px ⇒ 填回底色；(404,220) 原图是环内缘的灰 AA（(202,202,202)，被旧字白边压着），eraseText 会把它当旧字 AA 填粉 ⇒ 恢复成灰色。"
+    }
+  ],
+  "text": {
+    "effect": "E5",
+    "fontSize": 14,
+    "letterSpacing": 0,
+    "layers": [
+      {
+        "text": "废柴\n认定",
+        "pos": {
+          "x": 402,
+          "y": 189
+        },
+        "lineHeight": 16,
+        "width": 33,
+        "role": "outline",
+        "z": 1,
+        "css": "white-space:pre; font-weight:400; -webkit-text-stroke:3px #FEFEFE; color:#FEFEFE;",
+        "_note": "白描边：stroke 3px 居中 ⇒ 外露约 1.5px；无 text-shadow（原图无阴影）。"
+      },
+      {
+        "text": "废柴\n认定",
+        "pos": {
+          "x": 402,
+          "y": 189
+        },
+        "lineHeight": 16,
+        "width": 33,
+        "role": "fill",
+        "z": 2,
+        "css": "white-space:pre; font-weight:400; color:#000; -webkit-text-stroke:1px #000;"
+      }
+    ],
+    "clip": "avoid-dark",
+    "clipBox": {
+      "x0": 403,
+      "y0": 187,
+      "x1": 435,
+      "y1": 220
+    }
+  }
+}
