@@ -116,6 +116,35 @@
 见 `## 输入点`）。**本路由已把这三项写成断言**：item / row / 材料（`0x26F`×1 + `0x220`×1）任一不符
 ⇒ `exit(5)`（⛔ 不是"读到什么算什么"）。
 
+## 「必要 / 所持」的来源
+
+材料面板 `label_0000d0f4` 每个材料槽画三样东西：**名字**（物品名表 `18E40 + matId`）、**必要**、**所持**。
+后两者不是宿主算的 —— **引擎每帧都线性查这三张数组**（没有缓存、没有反查表）：
+
+| 量 | 怎么读 | 证据（`dist/views/data/ALCHEMY.BIN.txt`） |
+|---|---|---|
+| 循环 | `k = 0 .. 2`（`407` = 槽号；`lt … 3`） | `:2891` `lt (local-int 11add) (local-int 407) 3` |
+| 材料 id | `6C0CE6[row*4 + k]`（`row = b7f1`） | `:2893` `lookup-array-2d (local-ptr 2) (global-int 6c0ce6) (local-int b7f1) 4 (local-int 407)` |
+| 必要 | `6C1C86[row*4 + k]` | `:2941` 同形读、`:2942` `i205 55 103 …` 画 |
+| 所持 | `8CEBB[matId] − 10B2B[matId]` | `:2943` 读 `8cebb`、`:2944` 读 `10b2b`、`:2945` `sub`、`:2956` `i205 55 141 …` 画 |
+| 不够 ⇒ 红 | `所持 < 必要` ⇒ 数字改 `FF3030` | `:2946-2948` 再读必要数 + `lt`；`:2949-2950` `i076`/`i077` `ff3030` |
+
+- `lookup-array`（opcode `0x61`）语义 = **取址**：`地址 = base + 4×下标` ⇒ `8CEBB[matId]` 就是
+  global 池下标 **`0x8CEBB + matId`**（与名字表 `18E40 + itemId` 同一口径）。
+  `lookup-array-2d`（`0x12C`）= `base + 4×(row×行宽 + col)`，行宽 `4`。
+- **`8CEBB` = 持有池**（item id 索引、宽 `0xFA0` = 4000 格）：`FIELD.BIN.txt:12202` 有
+  `memcpy (global-int 8cebb) (global-int ab299) fa0`（同宽）。写侧 `ADDSTOCK.BIN.txt:6-8` 是
+  **读 + 封顶检查**（`add` 出候选值、`gr … 63` 判上限），**真写点**在 `:57-58`
+  （`mov (local-ptr 1) 63` = 封顶写回）与 `:65-67`（`add (local-ptr 1) (local-ptr 0) (global-int 546e04)`
+  = 累加写回）——`lookup-array` 返回**地址** ⇒ 对指针赋值即写池。
+- **`10B2B` 恒 0**：`:2160` 只有 `fill-zero (local-int 10b2b) fa0`，**全脚本没有一处写它**
+  （20 处引用 = 1 处 `fill-zero` + 19 处 `lookup-array` 读）⇒ 本脚本里「所持」就等于 `8CEBB[matId]`。
+  它是 **local**（不是 global）⇒ **插件读不到它**，⛔ 不要假装减过 `10B2B`。
+- run 读数（2026-12-05 / SAVE17 / `scenario-save17-alchemy` / headless + window）：材料 `0x26F`
+  **held = 0**、`0x220` **held = 5**，必要数都是 `1` ⇒ **`held < need` 的 `0x26F` 那格标红**
+  （`0 < 1` ⇒ `FF3030`；截图里游戏面板那一格就是红的）、`0x220` 的 `5` 不红。
+  ⚠ 这是**该存档**的读数：`held` 随库存变 ⇒ 路由**只打印、不硬断言**；硬断言的是 item / row / 每槽必要数。
+
 ## 待核
 
 - **材料面板入口候选 `pos 0xD0F4`**（`label_0000d0f4`，`:2877`）：静态唯一入口（`:3220` 的主路径 +

@@ -333,16 +333,39 @@ export const ALCHEMY_RECIPE_MATERIAL_GLOBAL_ID: number = 0x6c0ce6;
 /** 配方**材料必要数**表（int global 数组；与材料 id 表同形、同下标）。 */
 export const ALCHEMY_RECIPE_COUNT_GLOBAL_ID: number = 0x6c1c86;
 
+/**
+ * **持有数**池（int global 数组，**按 item id 索引**）：`8cebb[itemId]` = 该物品当前持有个数。
+ *
+ * 读侧（材料面板 `label_0000d0f4` @ `pos 0xD0F4` 的「所持」列；`dist/views/data/ALCHEMY.BIN.txt`）：
+ *   · `:2943` / `:2953` `lookup-array (local-ptr 3) (global-int 8cebb) (local-int b7ed)`（`b7ed` = 材料 id）；
+ *   · `:2944` / `:2954` 再读 `lookup-array (local-ptr 1) (local-int 10b2b) (local-int b7ed)` 并 `sub`
+ *     ⇒ `:2956` `i205 … 141 …` 把差画成「所持」；
+ *   · `:2947` `lt … (local-ptr 0)`（差 < 必要数）⇒ `:2949-2950` 把颜色改成 `ff3030`（红）。
+ * 写侧（`ADDSTOCK.BIN.txt`）：`:6-8` 是**读 + 封顶检查**（`add` 出候选值、`gr … 63` 判上限），
+ *   **真写点**在 `:57-58`（`mov (local-ptr 1) 63`，封顶写回）与 `:65-67`（`add (local-ptr 1)
+ *   (local-ptr 0) (global-int 546e04)`，累加写回）——`lookup-array` 返回**地址** ⇒ 对指针赋值即写池。
+ *   ⇒ 池宽 `0xFA0`（= 4000 格；`FIELD.BIN.txt:12202` 的 `memcpy (global-int 8cebb) … fa0` 同宽）。
+ *
+ * ⚠ 面板的「所持」是 `8cebb[matId] − 10b2b[matId]`，但 **`10b2b` 在本脚本里恒 0**：
+ *   `ALCHEMY.BIN.txt:2160` 只有 `fill-zero (local-int 10b2b) fa0`，全脚本没有一处写它。
+ *   ⇒ 插件读 `8cebb[matId]` 就是面板那个数（⚠ `10b2b` 是 **local**，插件读不到 ⇒ ⛔ 不要假装减过它）。
+ */
+export const ALCHEMY_STOCK_GLOBAL_ID: number = 0x8cebb;
+
 /** 配方行号下界（**1-based**；row 0 恒空，见上面的表布局）。 */
 export const ALCHEMY_RECIPE_ROW_MIN: number = 1;
 
 /** 配方行号上界（`0x3e7` = 999；表容量 1000 行）。 */
 export const ALCHEMY_RECIPE_ROW_MAX: number = 0x3e7;
 
-/** 一行配方的一个材料槽：`itemId` = 物品 id、`count` = 必要数。 */
+/**
+ * 一行配方的一个材料槽：`itemId` = 物品 id、`count` = 必要数（脚本 `6c1c86`）、
+ * `held` = 当前持有（脚本 `8cebb[itemId]`；见 `ALCHEMY_STOCK_GLOBAL_ID`）。
+ */
 export interface AlchemyMaterial {
     readonly itemId: number;
     readonly count: number;
+    readonly held: number;
 }
 
 /**
@@ -390,11 +413,13 @@ export function findAlchemyRecipeRow(ctx: RunCtx, itemId: number, wantType: numb
 }
 
 /**
- * 读一行配方的材料（槽宽 4；**读到 id == 0 停** —— 0 = 该槽空，不是"物品 0"）。
+ * 读一行配方的材料（槽宽 4；**读到 id <= 0 停** —— 0 = 该槽空，不是"物品 0"）。
  *
  * ★ 数据层实际最多 3 个材料（**六份 ALINIT 并集**的 458 条有效行里 slot3 0 次使用；单份
  *   `ALINIT.BIN.txt` 是 346 行、slot 346/323/219/0 ⇒ 单存档可能只加载一部分），但表宽是 4 ⇒ 上界写 4。
  *   `d0f4` 是逐槽判 `0` 后跳过（`ALCHEMY.BIN.txt:2894`），对"前缀连续"的数据与 break 等价。
+ * ★ **每个材料顺带读「持有」** `8cebb[itemId]`（见 `ALCHEMY_STOCK_GLOBAL_ID` 的注释）：
+ *   面板那列是 `8cebb − 10b2b`，但 `10b2b` 恒 0 ⇒ 只读 `8cebb`。读失败照旧向上抛（⛔ 不吞成 0）。
  *
  * @param ctx RunCtx（需要 `ctx.read.global.get`）。
  * @param row 配方行号（1-based；越界 ⇒ TypeError，⛔ 不夹取）。
@@ -409,9 +434,11 @@ export function readAlchemyMaterials(ctx: RunCtx, row: number): AlchemyMaterial[
     const materials: AlchemyMaterial[] = [];
     for (let k = 0; k < 4; k += 1) {
         const itemId = readIntGlobal(ctx, ALCHEMY_RECIPE_MATERIAL_GLOBAL_ID + row * 4 + k);
-        if (itemId === 0) break;
+        // 0 = 空槽（⛔ 不是"物品 0"）；负数没有观察，但它不能当池下标 ⇒ 同样停。
+        if (itemId <= 0) break;
         const count = readIntGlobal(ctx, ALCHEMY_RECIPE_COUNT_GLOBAL_ID + row * 4 + k);
-        materials.push({ itemId, count });
+        const held = readIntGlobal(ctx, ALCHEMY_STOCK_GLOBAL_ID + itemId);
+        materials.push({ itemId, count, held });
     }
     return materials;
 }
