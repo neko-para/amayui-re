@@ -274,3 +274,62 @@ export function forceFieldPointsVisible(
     }
     return changed;
 }
+
+// ===========================================================================
+// ALCHEMY 的物品 id（int global；hover 配方列表行时由脚本写入）
+// ===========================================================================
+//
+// 证据（`dist/views/data/ALCHEMY.BIN.txt`）：
+//   · `:3156` `eq (11add) (11ad3) 0` ⇒ tab 0 才走下面两条；
+//   · `:3159` `lookup-array (ptr3) (global-int 6ba756) (local-int b7f1)`（列表行 → 类型）；
+//   · `:3160` `eq … (local-ptr 3) 2`；`:3161` `jcc` 分叉：
+//       - `== 2` ⇒ `:3162` `lookup-array (ptr2) (global-int 6bab3e) (b7f1)` ⇒ `:3163`
+//         `mov (global-int 703e2e) (local-ptr 2)`（`f02c` 的**右侧配方树**分支，`:3276` 是它的值门）；
+//       - `!= 2` ⇒ `:3167` 同一次读表 ⇒ `:3168` `mov (global-int 546e03) (local-ptr 2)`
+//         （`f02c` 的**底部文本 tooltip** 分支）。
+//     ⇒ **两条分支查同一张 id 表**；`703e2e` 是"type==2"那一支的落点，不是唯一的 id 落点。
+//   · `:3276` `jcc (global-int 703e2e) ffffffff label_0000f9ec` —— `== 0` ⇒ 跳过整段绘制（= 隐藏）；
+//     `:3277` 才是那条 `draw-texture 708 …`（配方树框 (886,292) 316×165）。
+//   · `:3174` 在 **tab != 0** 时把 `546e03` 写成**行 id**（`b7f6`）⇒ 只有 tab 0 时它才是物品 id。
+//
+// 首配方（`(370,205)`）的期望值 = 脚本里的 **`0x33`**（= 51 十进制；`0x18e40 + 0x33 = 0x18e73`
+//   ⇒ 池里的 `城砦拡建圖紙Ⅰ`）。⛔ 十进制 33（`0x21`）是**另一个**物品（`封錬解呪書`）。
+// ★ 2026-12-05 实测（SAVE17 → REIGN → ALCHEMY → hover (370,205)）：该行 `b7f1=6`、
+//   `6ba756[6]=1`（不是 2）⇒ 走 `:3168`，**`703e2e` 保持 0、`546e03=0x33`**。
+//   ⇒ 消费方要取"这一行的物品 id"就得两条都读（见 `readAlchemyHoverItem`）。
+//
+// ⚠ 这两个都是"当前选中"，不是"画面正在显示"：`label_0000efb0`（`:3226`）每次进 hover 分派都先清它们。
+//   ⇒ 隐藏只能**按值判**（`== 0`），没有专属位置块（裁决见 `docs/03-emulator/scripts/ALCHEMY.md` §位置区间）。
+
+/** ALCHEMY 的**配方树**物品 id（int global；只由 `6ba756[row]==2` 的行写；`0` = 不画配方树）。 */
+export const ALCHEMY_PRODUCT_ITEM_GLOBAL_ID: number = 0x703e2e;
+
+/**
+ * ALCHEMY 的**另一条分支**的物品 id（int global；`6ba756[row]!=2` 的行写它，tab 0 时才是物品 id）。
+ *
+ * 与 `ALCHEMY_PRODUCT_ITEM_GLOBAL_ID` 查的是同一张表 `6bab3e[row]`；见上面的分叉证据。
+ */
+export const ALCHEMY_HOVER_ITEM_GLOBAL_ID: number = 0x546e03;
+
+/**
+ * 读 ALCHEMY 的配方树物品 id（`0` = 没有选中 / 配方树不画）。
+ *
+ * 读失败在 API 里没有错误通道 ⇒ 宿主抛 TypeError（见文件头）⇒ 本函数**不吞**。
+ *
+ * @param ctx RunCtx（需要 `ctx.read.global.get`）。
+ */
+export function readAlchemyProductItem(ctx: RunCtx): number {
+    return readIntGlobal(ctx, ALCHEMY_PRODUCT_ITEM_GLOBAL_ID);
+}
+
+/**
+ * 读 ALCHEMY 另一条分支的物品 id（`0` = 没有选中）。
+ *
+ * ★ 只在 **tab 0** 时它才是物品 id：`ALCHEMY.BIN.txt:3174` 在 tab != 0 时把行 id 写进同一槽
+ *   ⇒ 其它 tab 上别拿它当 id。读失败同样不吞（见文件头）。
+ *
+ * @param ctx RunCtx（需要 `ctx.read.global.get`）。
+ */
+export function readAlchemyHoverItem(ctx: RunCtx): number {
+    return readIntGlobal(ctx, ALCHEMY_HOVER_ITEM_GLOBAL_ID);
+}

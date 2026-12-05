@@ -422,10 +422,12 @@ void caseTsExamplesCompile() {
 }
 
 // ---------------------------------------------------------------------------------------
-// ⑧ 发行插件 `.ts`（16 个）：`MODULE|COMPILE_ONLY|TYPESCRIPT` 必须编过（带同形 module loader）。
+// ⑧ 清单里的 18 个 `.ts`（非 example；`settings` / `REIGN` / `save18` 仍未收录）：`MODULE|COMPILE_ONLY|TYPESCRIPT` 必须编过（带同形 module loader）。
 //   ★ 2026-11-28（T1）：插件从 `.js` 迁到 `.ts` ⇒ ① 的清单不再覆盖它们；这里补上"引擎能读"的判据。
 //   ★ 2026-11-28（插件布局 v2）：路由入口在 `plugins/routes/`、TITLE 坐标在 `plugins/lib/scene/`。
 //   ★ 2026-12-05（gamedata 查询）：新增 `lib/gamedata.ts` / `routes/gamedata-query.ts` ⇒ 计数 14 → 16。
+//   ★ 2026-12-05（ALCHEMY 场景）：新增 `lib/scene/ALCHEMY.ts` / `routes/scenario-save17-alchemy.ts`
+//     ⇒ 计数 16 → 18。
 //   ★ 为什么带 loader：`routes/load-save.ts` / `routes/scenario-*.ts` 有**运行期** import
 //     （`../lib/x.ts`），`JS_Eval(MODULE|COMPILE_ONLY)` 会 `js_resolve_module()` ⇒ 没有 loader 就只报
 //     "could not load module"，测到的不是语法。loader 与 ① 同一个（root = `<scripts>/`，按被导入名的
@@ -438,10 +440,13 @@ constexpr const char* kPluginTs[] = {
     "plugins/lib/boot-to-title.ts",        "plugins/lib/gamedata.ts",
     "plugins/lib/gates.ts",                "plugins/lib/guest-globals.ts",
     "plugins/lib/save.ts",                 "plugins/lib/script-positions.ts",
-    "plugins/lib/settings.ts",             "plugins/lib/scene/TITLE.ts",
-    "plugins/routes/gamedata-query.ts",    "plugins/routes/load-save.ts",
-    "plugins/routes/quit-at-title.ts",     "plugins/routes/scenario-fellow-switch.ts",
-    "plugins/routes/scenario-save07-battle.ts", "plugins/routes/scenario-save10-field.ts",
+    "plugins/lib/settings.ts",             "plugins/lib/scene/ALCHEMY.ts",
+    "plugins/lib/scene/TITLE.ts",          "plugins/routes/gamedata-query.ts",
+    "plugins/routes/load-save.ts",         "plugins/routes/quit-at-title.ts",
+    "plugins/routes/scenario-fellow-switch.ts",
+    "plugins/routes/scenario-save07-battle.ts",
+    "plugins/routes/scenario-save10-field.ts",
+    "plugins/routes/scenario-save17-alchemy.ts",
 };
 
 void caseTsPluginsCompile() {
@@ -464,7 +469,7 @@ void caseTsPluginsCompile() {
             ++compiled;
         }
     }
-    LIFT_CHECK_EQ_I64(compiled, 16);
+    LIFT_CHECK_EQ_I64(compiled, 18);
 }
 
 // ---------------------------------------------------------------------------------------
