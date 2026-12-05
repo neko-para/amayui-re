@@ -28,6 +28,17 @@ export const ALCHEMY_FIRST_RECIPE = { x: 370, y: 205 } as const;
 /** 调试 layer 的框（右侧；`render` 只画在窗口档；**不是** ALCHEMY 自己的面板）。 */
 export const ALCHEMY_DEBUG_LAYER = { x: 840, y: 260, w: 380, h: 180 } as const;
 
+/**
+ * `alchemy-helper` 的 **INFO 按钮**矩形（1280×720；画在调试 layer **下方**，不压面板文字 /
+ * ALCHEMY 自己的列表与右侧两个块）。
+ *
+ * 来源 = 用户口径的固定位置（面板 `(840,260,380,180)` 的下沿 `440` 之下留 8 px）：
+ *   `x = 840`（与面板左沿对齐）、`y = 448`、`140×28`。中心 = `(910,462)`。
+ * ★ 点击判据在**插件自己**手里：ALCHEMY 的输入回调读出光标 / 按钮位（`lib/guest-input.ts`），
+ *   落在本矩形内且左键 `0 → 1` ⇒ 提交 `tick.scriptlet` 加载 INFO。⛔ 不是 ALCHEMY 的 hittest。
+ */
+export const ALCHEMY_HELPER_INFO_BUTTON = { x: 840, y: 448, w: 140, h: 28 } as const;
+
 /** hover 离开点（移走后脚本对列表行做未命中 ⇒ 面板收起）。 */
 export const ALCHEMY_HOVER_AWAY = { x: 640, y: 650 } as const;
 

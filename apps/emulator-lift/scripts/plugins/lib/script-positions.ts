@@ -267,3 +267,11 @@ export const ALCHEMY_SCRIPTLET_JMP_POS = 0x0d50;
 // POC 的最终判据：INFOIT 退出后必须落在 `0xD24`；仅"脚本名还是 ALCHEMY"不够
 // （尾条 resume raw 坏了会从 `0x3C` 重跑、脚本名照样是 ALCHEMY ⇒ 假绿）。
 export const ALCHEMY_SCRIPTLET_RESUME_POS = 0x0d24;
+
+// ALCHEMY 输入回调的**读点之后第一条指令**（`pos 0xE14`；`ALCHEMY.BIN.txt:204`）。
+// ★ 为什么不是 `read-mouse-button` 那一条（`pos 0xE08`）：`lift_instr_hook` 在**指令执行前**
+//   触发 ⇒ 在 0xE08 上 `3f1` 还是上一次的值；0xE14 是 `read-mouse-pos`（0xDF4）/
+//   `read-mouse-button`（0xE08）之后的第一条 ⇒ 这一拍读到的 `3ed/3ee/3f1` 才是当前值。
+// 回调的两条分支（`3fd != 0` 的 `mov 3f1=1` + `jmp` 0xE14，与 `3fd == 0` 的读段）都汇到这里
+// ⇒ 一个点覆盖整段输入读；消费方 = `alchemy-helper.ts`（INFO 按钮的边沿检测）。
+export const ALCHEMY_INPUT_READ_POS = 0x0e14;

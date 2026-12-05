@@ -79,6 +79,10 @@ scripts/plugins/
   `routes/scenario-save17-alchemy-scriptlet.ts`（**scriptlet POC**：SAVE17 → REIGN 按钮 7 → ALCHEMY
   主轮询体 jmp 上 `tick.scriptlet` 提交 `movGlobal` + `callScript INFOIT` ⇒ INFOIT → 点戻る → 回 ALCHEMY；
   只验证帧返回，⛔ 不保证输入恢复；详见 `docs/03-emulator/scripts/ALCHEMY.md` §scriptlet POC）、
+  `routes/scenario-save17-alchemy-helper-info.ts`（**alchemy-helper 的 INFO 按钮**：SAVE17 → REIGN 按钮 7
+  → ALCHEMY hover 首配方（面板出现）→ 点面板下方「情报」按钮 ⇒ helper 在 `jmp` 上 `callScript INFO`
+  ⇒ INFO → 点戻る → 回 ALCHEMY `0xD24`；只验证"加载 INFO + 帧返回"，INFO 覆盖 `mouse-callback` 后
+  的输入恢复是下一步；详见 `docs/03-emulator/scripts/ALCHEMY.md` §alchemy-helper · INFO 按钮）、
   `routes/scenario-title-room-info.ts`（TITLE → ROOM → INFO → INFOIT → INFO → ROOM 一次跑完，
   每步 = move → 等 200 ms → click（静态屏补 frame kick），逐步打 `driver: … reached`；
   最后一跳是"INFO 的 exit 回父帧 ROOM"的 run 正对照；⛔ 不改坐标、只验证）。

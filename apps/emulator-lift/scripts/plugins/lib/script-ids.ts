@@ -17,3 +17,15 @@
 
 /** `INFOIT.BIN` 的 unified file id（本安装 `SYS4INI` 文件表下标 = `0x51F1`；随安装变）。 */
 export const INFOIT_SCRIPT_ID: number = 0x000051F1;
+
+/**
+ * `INFO.BIN` 的 unified file id（本安装 `SYS4INI` 文件表下标 = **`0x35`**；随安装变）。
+ *
+ * 用于 `alchemy-helper` 的 INFO 按钮：`tick.scriptlet([{op:"callScript", id: INFO_SCRIPT_ID}])`
+ * —— INFO 按普查是**自包含**的（直接 `call-script INFO` 不需要预置 global，见
+ * `docs/03-emulator/scripts/INFO.md` 的 §身份 / §返回语义）。
+ * ⚠ 这是**文件表下标**，⛔ 不是 guest global（那是 `INFO_INFOIT_ROW_GLOBAL_ID`）。
+ * 核对（只读；应打印 `INFO.BIN`）：
+ *   node -e "import('file:///E:/Projects/amayui-re/packages/age-format/src/alf.mts').then(m=>{const i=m.readAlf('dist/install/SYS4INI.BIN');console.log(i.entries[0x35]?.filename)})"
+ */
+export const INFO_SCRIPT_ID: number = 0x00000035;

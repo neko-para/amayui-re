@@ -20,13 +20,26 @@
 //     命中 ⇒ 判定离开本屏 ⇒ 清面板。⚠ 判据是"脚本还在执行"，不是"id 回 0"（id 回 0 是离开列表行）。
 //   · **常驻**：⛔ 不调 `finish` / `quit` / `exit`；进程按 `--time-limit` / 关窗结束。
 //
+// ★ **INFO 按钮（2026-12-05 加）**：面板显示时在它下方画 `情报` 按钮（`ALCHEMY_HELPER_INFO_BUTTON`），
+//   在 ALCHEMY **输入回调的读点之后**读三格 guest local（`lib/guest-input.ts`：光标 x/y + 按钮位图），
+//   左键 `0 → 1` 且点落在按钮矩形内 ⇒ 记 `pendingInfo`；下一次走到主轮询体尾的 `jmp`（0xD50）时
+//   用 `tick.scriptlet([{op:"callScript", id: INFO_SCRIPT_ID}])` **在 ALCHEMY 内部**换出 INFO 子帧
+//   （不退出 ALCHEMY）。INFO 的 `exit` 回到 scriptlet 尾条 `jmp` 的原目标 `0xD24`。
+//   ⚠ INFO 是**自包含**的（直接 `call-script INFO`，⛔ 不需要预置 global；`docs/.../INFO.md`）。
+//   ⚠ INFO 会把引擎级 `mouse-callback` 覆盖成自己的 ⇒ **返回后 ALCHEMY 的 hover / 点击不再更新**
+//     （本步只保证"能加载 INFO + 帧返回"）；输入恢复（`call 0x146C`）是下一步。
+//   ⚠ 锚必须是 `read-mouse-button` **之后**的第一条（`ALCHEMY_INPUT_READ_POS = 0xE14`）：
+//     `lift_instr_hook` 在**指令执行前**触发，锚在读指令本身上读到的是上一拍的值。
+//
 // 为什么用 `at({script})` 而不是位置 / 值门：ALCHEMY 的「显示 / 隐藏」没有专属位置块
 //   （`docs/03-emulator/scripts/ALCHEMY.md` §位置区间：只能按值判），而"是否还在本屏"最直接的
 //   可观察量就是"本脚本的指令还在不在执行" ⇒ 一条脚本级订阅同时给出 hover 变化与离开本屏。
 //
-// ⛔ 不做的事：不读档（不 import `lib/save.ts` / `lib/boot-to-title.ts`）、不点鼠标、不写 guest、
-//   不写盘、不读配置域（面板位置 / 尺寸的唯一真源 = `lib/scene/ALCHEMY.ts`）。
-//   "到 ALCHEMY + hover 首配方"的自动化复现归 `routes/scenario-save17-alchemy.ts`（测试驱动）。
+// ⛔ 不做的事：不读档（不 import `lib/save.ts` / `lib/boot-to-title.ts`）、不点鼠标、不写盘、
+//   不读配置域（面板位置 / 尺寸的唯一真源 = `lib/scene/ALCHEMY.ts`）。
+//   guest 写只有一条：INFO 按钮触发的 `tick.scriptlet`（`callScript INFO`，见上）。
+//   "到 ALCHEMY + hover 首配方 + 点 INFO 按钮"的自动化复现归
+//   `routes/scenario-save17-alchemy-helper-info.ts`（测试驱动）。
 //
 // 用法（cwd = apps/emulator-lift；玩家自己读档进 ALCHEMY，插件不驱动输入）：
 //   .\out\amayui-cli.exe --game-dir ..\..\links\install --appdata <私有 appdata> `
@@ -41,7 +54,15 @@ import type { AlchemyHoverInfo } from "./lib/alchemy.ts";
 
 import { resolveAlchemyHover } from "./lib/alchemy.ts";
 import { hex, readAlchemyFacilityId, readAlchemyItemId } from "./lib/guest-globals.ts";
-import { ALCHEMY_DEBUG_LAYER } from "./lib/scene/ALCHEMY.ts";
+import {
+    ALCHEMY_MOUSE_BUTTON_LOCAL_ID,
+    ALCHEMY_MOUSE_X_LOCAL_ID,
+    ALCHEMY_MOUSE_Y_LOCAL_ID,
+    GUEST_MOUSE_LEFT_BIT,
+} from "./lib/guest-input.ts";
+import { ALCHEMY_INPUT_READ_POS, ALCHEMY_SCRIPTLET_JMP_POS } from "./lib/script-positions.ts";
+import { INFO_SCRIPT_ID } from "./lib/script-ids.ts";
+import { ALCHEMY_DEBUG_LAYER, ALCHEMY_HELPER_INFO_BUTTON } from "./lib/scene/ALCHEMY.ts";
 
 // ---- 订阅 / 轮询（数字是**本插件的时间口径**，不是脚本读数）-------------------------------
 /** 本屏的 marker 文件名（宿主精确相等；带 `.BIN`）。 */
@@ -62,6 +83,15 @@ const LAYER_FG = "#F0F0F0";
 /** 「所持 < 必要」时的红（引擎同款：`ALCHEMY.BIN.txt:2949-2950` 的 `i076`/`i077` = `ff3030`）。 */
 const HELD_RED = "#FF3030";
 
+// ---- INFO 按钮（画在面板下方；矩形真源 = scene/ALCHEMY.ts）---------------------------------
+const INFO_BTN_BG = "#101820E6";
+/** 「已按下、等下一次 `jmp` 提交」的高亮（很短，仅作可观察的反馈）。 */
+const INFO_BTN_BG_ARMED = "#FFD040";
+const INFO_BTN_FG = "#F0F0F0";
+const INFO_BTN_FG_ARMED = "#101010";
+const INFO_BTN_PAD_X = 10;
+const INFO_BTN_PAD_Y = 7;
+
 // ---- 表格列（按右侧材料面板的格式：名 / 必要 / 所持；380 宽内）----------------------------
 // 名左对齐（`+8`）、两个数字列**右对齐**（右边缘 `+250` / `+320`；`measure` 算宽度，不靠空格对齐）。
 const COL_NAME_DX = 8;
@@ -75,6 +105,26 @@ const NAME_MAX_CHARS = 6;
  * ★ **模块级**：`start` 里清空；`render` 与 task 之间只靠它传。
  */
 let panel: AlchemyHoverInfo | null = null;
+
+/**
+ * 「INFO 按钮已按下、等下一次 `jmp` 提交 scriptlet」。
+ * ★ **模块级**：`at` handler（输入读点）置位、另一个 `at` handler（主轮询体尾 `jmp`）消费；
+ *   `render` 用它把按钮画成"已按下"的高亮；`start` 清空。
+ */
+let pendingInfo = false;
+
+/** 上一拍的左键位（**边沿检测**用；`0` = 未按、`1` = 按下）。★ 模块级，`start` 清空。 */
+let lastInfoDown = 0;
+
+/**
+ * 点是否落在 INFO 按钮矩形内（半开区间 `[x, x+w) × [y, y+h)`；与 `cursor_map` 的 1280×720 同系）。
+ * @param x 光标 x（guest 参考系）。
+ * @param y 光标 y（guest 参考系）。
+ */
+function insideInfoButton(x: number, y: number): boolean {
+    const b = ALCHEMY_HELPER_INFO_BUTTON;
+    return x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h;
+}
 
 /**
  * 把材料数组折成日志用的文本：`0x26f need=1 held=0, 0x220 need=1 held=5`。
@@ -100,8 +150,10 @@ function clipName(name: string): string {
 const plugin = {
     name: "alchemy-helper",
     start(ctx: RunCtx): void {
-        // ★ 每次 Run 开头清掉上一次的面板（模块级状态；⛔ 不让旧结果留在窗口上）。
+        // ★ 每次 Run 开头清掉上一次的面板 / 按钮状态（模块级；⛔ 不让旧结果留在窗口上）。
         panel = null;
+        pendingInfo = false;
+        lastInfoDown = 0;
         // 订阅侧只看"id 槽有没有变"（handler 里只读 1–2 个 global，⛔ 不扫 999 行配方表）。
         let seen = 0;
         let pendingId = 0;
@@ -130,6 +182,45 @@ const plugin = {
             if (announce !== null) {
                 log.info(announce);
                 announce = null;
+            }
+            next();
+        });
+
+        // ★ **INFO 按钮 · 输入读点**（同步回调；只读 3 格 local + 边沿检测，⛔ 不写 guest）。
+        //   锚 = `read-mouse-button` 之后的第一条（`ALCHEMY_INPUT_READ_POS`）：`lift_instr_hook` 在
+        //   **指令执行前**触发 ⇒ 锚在读指令本身上读到的是上一拍的值（见 `../lib/guest-input.ts`）。
+        ctx.at({ script: ALCHEMY_SCRIPT, pos: ALCHEMY_INPUT_READ_POS }, (tick, next) => {
+            const x = tick.local.int(ALCHEMY_MOUSE_X_LOCAL_ID) ?? 0;
+            const y = tick.local.int(ALCHEMY_MOUSE_Y_LOCAL_ID) ?? 0;
+            const buttons = tick.local.int(ALCHEMY_MOUSE_BUTTON_LOCAL_ID) ?? 0;
+            const down = buttons & GUEST_MOUSE_LEFT_BIT;
+            // 边沿：左键 `0 → 1`（按下）且点落在按钮矩形内 ⇒ 记待提交。
+            if (down !== 0 && lastInfoDown === 0 && insideInfoButton(x, y)) {
+                pendingInfo = true;
+                log.info(`alchemy-helper: INFO button down @ (${x},${y})`);
+            }
+            lastInfoDown = down;
+            next();
+        });
+
+        // ★ **INFO 按钮 · 提交**：主轮询体尾的 `jmp`（`0xD50`，每轮都执行）。这一拍才是 `0x8C jmp`
+        //   ⇒ 只有这里能用 `tick.scriptlet`。提交的是**一条** `callScript INFO`（INFO 自包含）。
+        //   scriptlet 期的 `pos` 无效 ⇒ 宿主不会把 scratch 里的指令派发回来（`alchemy-helper` 不会
+        //   在 INFO 帧里命中任何 `at`）。
+        ctx.at({ script: ALCHEMY_SCRIPT, pos: ALCHEMY_SCRIPTLET_JMP_POS }, (tick, next) => {
+            if (pendingInfo) {
+                const result = tick.scriptlet([{ op: "callScript", id: INFO_SCRIPT_ID }]);
+                pendingInfo = false;
+                log.info(
+                    `alchemy-helper: INFO button ⇒ accepted=${result.accepted} ` +
+                        `applied=${result.applied} code=${result.code ?? "none"}`,
+                );
+                if (!result.applied) {
+                    log.warn(
+                        `alchemy-helper: INFO scriptlet 未施加（accepted=${result.accepted} ` +
+                            `code=${result.code ?? "none"}）⇒ 本拍不加载 INFO`,
+                    );
+                }
             }
             next();
         });
@@ -235,6 +326,17 @@ const plugin = {
             `expect held≥need ${short === 0 ? "√" : "×"}（不足 ${short} 槽）`,
             body,
         );
+
+        // ⑦ **INFO 按钮**（1280×720；面板非空才画；矩形真源 = `ALCHEMY_HELPER_INFO_BUTTON`）。
+        //    点击判据不在这里 —— 它由输入读点的 `at` 读 local + 边沿决定（见 `start`）。
+        const btn = ALCHEMY_HELPER_INFO_BUTTON;
+        const armed = pendingInfo;
+        rctx.draw.rect(btn.x, btn.y, btn.w, btn.h, { fill: armed ? INFO_BTN_BG_ARMED : INFO_BTN_BG });
+        rctx.draw.text(btn.x + INFO_BTN_PAD_X, btn.y + INFO_BTN_PAD_Y, "情报", {
+            font: "host",
+            size: BODY_SIZE,
+            fill: armed ? INFO_BTN_FG_ARMED : INFO_BTN_FG,
+        });
     },
 } satisfies PluginModule;
 
