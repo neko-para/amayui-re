@@ -276,60 +276,142 @@ export function forceFieldPointsVisible(
 }
 
 // ===========================================================================
-// ALCHEMY 的物品 id（int global；hover 配方列表行时由脚本写入）
+// ALCHEMY：右侧面板的两个 id 槽 + 配方表（int global）
 // ===========================================================================
 //
-// 证据（`dist/views/data/ALCHEMY.BIN.txt`）：
-//   · `:3156` `eq (11add) (11ad3) 0` ⇒ tab 0 才走下面两条；
-//   · `:3159` `lookup-array (ptr3) (global-int 6ba756) (local-int b7f1)`（列表行 → 类型）；
-//   · `:3160` `eq … (local-ptr 3) 2`；`:3161` `jcc` 分叉：
-//       - `== 2` ⇒ `:3162` `lookup-array (ptr2) (global-int 6bab3e) (b7f1)` ⇒ `:3163`
-//         `mov (global-int 703e2e) (local-ptr 2)`（`f02c` 的**右侧配方树**分支，`:3276` 是它的值门）；
-//       - `!= 2` ⇒ `:3167` 同一次读表 ⇒ `:3168` `mov (global-int 546e03) (local-ptr 2)`
-//         （`f02c` 的**底部文本 tooltip** 分支）。
-//     ⇒ **两条分支查同一张 id 表**；`703e2e` 是"type==2"那一支的落点，不是唯一的 id 落点。
-//   · `:3276` `jcc (global-int 703e2e) ffffffff label_0000f9ec` —— `== 0` ⇒ 跳过整段绘制（= 隐藏）；
-//     `:3277` 才是那条 `draw-texture 708 …`（配方树框 (886,292) 316×165）。
-//   · `:3174` 在 **tab != 0** 时把 `546e03` 写成**行 id**（`b7f6`）⇒ 只有 tab 0 时它才是物品 id。
+// ★ 2026-12-05 更正（用户两条口径 + 两份只读普查；裁决与读数见 `docs/03-emulator/scripts/ALCHEMY.md`）：
+//   ① **`0x703e2e` 是施設 id，不是物品 id**。`ALCHEMY.BIN.txt:3161` 的 `jcc` 只在
+//      `6ba756[row] == 2`（施設配方行）时落到 `:3163` `mov (global-int 703e2e) …`；消费它的是
+//      **施設 footprint 预览** `label_0000f02c` @ `pos 0xF02C`（值门 `:3276`：`== 0` ⇒ 整段不画）。
+//      名字表是 `0x1F5BA`（`DRAWPLANTTIP.BIN.txt:35` 用它查名）—— **不是**物品名表 `0x18E40`。
+//   ② **`0x546e03` 是物品 id**：tab 0 且 `6ba756[row] != 2` 时 = `6bab3e[row]`（`:3167-3168`）；
+//      tab≠0 时 = 列表元素（tab 0 时是物品 id；tab≠0 时是列表元素）。消费者 = `f02c` 的
+//      **物品 tooltip** 分支（`:3241`）与 **tab≠0 的 `d0f4` 分支**（`:3033`/`:3054`/`:3060`）。
+//      ⚠ tab 0 的**材料面板 `d0f4` 读的是 `b7f1`**（`:2893`/`:2941`），⛔ 不读本槽。
+//   ③ 右侧是**两个**绘制：材料面板 `d0f4`（配方材料）≠ 施設预览 `f02c`（占地 footprint，不是配方树）。
+//   · `:3156-3174` 的分叉（tab 0）：`6ba756[row]`（类型表）→ `==2` 写 `703e2e`、否则写 `546e03`；
+//     两条查的是**同一张**成品表 `6bab3e[row]`。`:3174` 在 tab≠0 时把 `546e03` 写成**列表元素**
+//     （`b7f6`；tab 0 时本槽是 `6bab3e[b7f1]` = 物品 id）。
+//   · `label_0000efb0`（`:3226`）每次进 hover 分派都先清这两个槽 ⇒ 「显示 / 隐藏」只能**按值判**
+//     （`== 0`），没有专属位置块。
 //
-// 首配方（`(370,205)`）的期望值 = 脚本里的 **`0x33`**（= 51 十进制；`0x18e40 + 0x33 = 0x18e73`
-//   ⇒ 池里的 `城砦拡建圖紙Ⅰ`）。⛔ 十进制 33（`0x21`）是**另一个**物品（`封錬解呪書`）。
-// ★ 2026-12-05 实测（SAVE17 → REIGN → ALCHEMY → hover (370,205)）：该行 `b7f1=6`、
-//   `6ba756[6]=1`（不是 2）⇒ 走 `:3168`，**`703e2e` 保持 0、`546e03=0x33`**。
-//   ⇒ 消费方要取"这一行的物品 id"就得两条都读（见 `readAlchemyHoverItem`）。
+// 首配方（hover `(370,205)`）的 run 读数（2026-12-05，SAVE17 → REIGN → ALCHEMY）：`b7f1=6`、
+//   `6ba756[6]=1` ⇒ 走 `:3168`：**`703e2e` 保持 0、`546e03=0x33`**（= 城砦拡建圖紙Ⅰ）。
+//   ⇒ 消费方**先读物品 id，为 0 再读施設 id**（`readAlchemyItemId` / `readAlchemyFacilityId`）。
 //
-// ⚠ 这两个都是"当前选中"，不是"画面正在显示"：`label_0000efb0`（`:3226`）每次进 hover 分派都先清它们。
-//   ⇒ 隐藏只能**按值判**（`== 0`），没有专属位置块（裁决见 `docs/03-emulator/scripts/ALCHEMY.md` §位置区间）。
+// ⚠ 旧名（2026-12-05 前）`ALCHEMY_PRODUCT_ITEM_GLOBAL_ID` / `ALCHEMY_HOVER_ITEM_GLOBAL_ID` 已**作废**：
+//   它们把 `703e2e` 叫成"配方树物品 id"、把 `546e03` 叫成"另一条分支"，正是上面①纠正的混用。
+//
+// ---- 配方表（ALINIT 启动期灌入；行 **1-based**、row 0 恒空、有效行有空洞）--------------------
+//
+// 逐数证据（`dist/views/data/ALINIT.BIN.txt`；提取步骤见 `ALCHEMY.md` §配方提取）：
+//   · `:69` `6ba75c = 1`（row 6 = `6ba756 + 6`）、`:70` `6bab44 = 0x33`；
+//   · `:76` `6c0cfe = 0x26f`、`:77` `6c1c9e = 1`、`:78` `6c0cff = 0x220`、`:79` `6c1c9f = 1`；
+//   · 读侧：`ALCHEMY.BIN.txt:3159` 类型表、`:3162` 成品表、`:2893` / `:2941` 材料 id / 必要数；
+//   · 行 1 落在 `+1`（`ALINIT.BIN.txt:6-7`）⇒ **row 0 永远不写**；材料槽宽 4，实际最多 3 个。
 
-/** ALCHEMY 的**配方树**物品 id（int global；只由 `6ba756[row]==2` 的行写；`0` = 不画配方树）。 */
-export const ALCHEMY_PRODUCT_ITEM_GLOBAL_ID: number = 0x703e2e;
+/** ALCHEMY 的**施設 id**（int global；`0` = 不画施設预览）。 */
+export const ALCHEMY_FACILITY_ID_GLOBAL_ID: number = 0x703e2e;
 
 /**
- * ALCHEMY 的**另一条分支**的物品 id（int global；`6ba756[row]!=2` 的行写它，tab 0 时才是物品 id）。
+ * ALCHEMY 的**物品 id**（int global；`0` = 不画物品 tooltip）。
  *
- * 与 `ALCHEMY_PRODUCT_ITEM_GLOBAL_ID` 查的是同一张表 `6bab3e[row]`；见上面的分叉证据。
+ * ⚠ tab 0 的**材料面板 `d0f4` 读的是 `b7f1`**（`:2893`/`:2941`），⛔ 不是本槽；本槽的消费者 =
+ *   `f02c` 的物品 tooltip（`:3241`）+ tab≠0 的 `d0f4` 分支（`:3033`/`:3054`/`:3060`）。
  */
-export const ALCHEMY_HOVER_ITEM_GLOBAL_ID: number = 0x546e03;
+export const ALCHEMY_ITEM_ID_GLOBAL_ID: number = 0x546e03;
 
-/**
- * 读 ALCHEMY 的配方树物品 id（`0` = 没有选中 / 配方树不画）。
- *
- * 读失败在 API 里没有错误通道 ⇒ 宿主抛 TypeError（见文件头）⇒ 本函数**不吞**。
- *
- * @param ctx RunCtx（需要 `ctx.read.global.get`）。
- */
-export function readAlchemyProductItem(ctx: RunCtx): number {
-    return readIntGlobal(ctx, ALCHEMY_PRODUCT_ITEM_GLOBAL_ID);
+/** 配方**类型**表（int global 数组；`1` = 物品配方、`2` = 施設配方）。 */
+export const ALCHEMY_RECIPE_TYPE_GLOBAL_ID: number = 0x6ba756;
+
+/** 配方**成品 id** 表（int global 数组；按 `ALCHEMY_RECIPE_TYPE_GLOBAL_ID[row]` 解释成物品 / 施設 id）。 */
+export const ALCHEMY_RECIPE_PRODUCT_GLOBAL_ID: number = 0x6bab3e;
+
+/** 配方**材料 id** 表（int global 数组；`4` 槽/行 ⇒ `base + row*4 + k`）。 */
+export const ALCHEMY_RECIPE_MATERIAL_GLOBAL_ID: number = 0x6c0ce6;
+
+/** 配方**材料必要数**表（int global 数组；与材料 id 表同形、同下标）。 */
+export const ALCHEMY_RECIPE_COUNT_GLOBAL_ID: number = 0x6c1c86;
+
+/** 配方行号下界（**1-based**；row 0 恒空，见上面的表布局）。 */
+export const ALCHEMY_RECIPE_ROW_MIN: number = 1;
+
+/** 配方行号上界（`0x3e7` = 999；表容量 1000 行）。 */
+export const ALCHEMY_RECIPE_ROW_MAX: number = 0x3e7;
+
+/** 一行配方的一个材料槽：`itemId` = 物品 id、`count` = 必要数。 */
+export interface AlchemyMaterial {
+    readonly itemId: number;
+    readonly count: number;
 }
 
 /**
- * 读 ALCHEMY 另一条分支的物品 id（`0` = 没有选中）。
+ * 读 ALCHEMY 的**物品 id**（`0` = 当前 hover 不是物品配方 / 没有 hover）。
  *
- * ★ 只在 **tab 0** 时它才是物品 id：`ALCHEMY.BIN.txt:3174` 在 tab != 0 时把行 id 写进同一槽
- *   ⇒ 其它 tab 上别拿它当 id。读失败同样不吞（见文件头）。
+ * ★ tab 0 的 type-1 行（以及 tab 1/2 的列表元素）上它才是物品 id；tab 0 的 type-2 行里它恒为 0
+ *   （那一行走 `ALCHEMY_FACILITY_ID_GLOBAL_ID`）。读失败不吞（见文件头）。
  *
  * @param ctx RunCtx（需要 `ctx.read.global.get`）。
  */
-export function readAlchemyHoverItem(ctx: RunCtx): number {
-    return readIntGlobal(ctx, ALCHEMY_HOVER_ITEM_GLOBAL_ID);
+export function readAlchemyItemId(ctx: RunCtx): number {
+    return readIntGlobal(ctx, ALCHEMY_ITEM_ID_GLOBAL_ID);
+}
+
+/**
+ * 读 ALCHEMY 的**施設 id**（`0` = 当前 hover 不是施設配方 / 没有 hover）。
+ *
+ * ★ 它索引的是施設名表 `0x1F5BA` / 占地表 `0x704665`·`0x704539`，⛔ 不是物品 id（两套 id 空间数值会撞）。
+ *
+ * @param ctx RunCtx（需要 `ctx.read.global.get`）。
+ */
+export function readAlchemyFacilityId(ctx: RunCtx): number {
+    return readIntGlobal(ctx, ALCHEMY_FACILITY_ID_GLOBAL_ID);
+}
+
+/**
+ * 反查配方行：线性扫 `ALCHEMY_RECIPE_PRODUCT_GLOBAL_ID[1..0x3E7]`，同时用类型表筛 id 空间。
+ *
+ * ★ 为什么必须线性扫：表里**没有反查表**，而且同一 id 可能同时是物品与施設的成品
+ *   （例 `0x33` 命中 row 6 / type 1 与 row 110 / type 2）⇒ `wantType` 是 id 空间的一部分。
+ * ★ 行号是 **1-based**、有效行有空洞 ⇒ 返回 `0` 表示"没找到"（不是"第 0 行"）。
+ *
+ * @param ctx RunCtx（需要 `ctx.read.global.get`）。
+ * @param itemId 成品 id（物品或施設，按 `wantType` 解释）。
+ * @param wantType `1` = 物品配方、`2` = 施設配方（`ALCHEMY_RECIPE_TYPE_GLOBAL_ID[row]` 的取值）。
+ * @returns 命中行号（1..0x3E7）；`0` = 没找到。
+ */
+export function findAlchemyRecipeRow(ctx: RunCtx, itemId: number, wantType: number): number {
+    if (!Number.isInteger(itemId) || itemId <= 0) return 0;
+    for (let row = ALCHEMY_RECIPE_ROW_MIN; row <= ALCHEMY_RECIPE_ROW_MAX; row += 1) {
+        if (readIntGlobal(ctx, ALCHEMY_RECIPE_TYPE_GLOBAL_ID + row) !== wantType) continue;
+        if (readIntGlobal(ctx, ALCHEMY_RECIPE_PRODUCT_GLOBAL_ID + row) === itemId) return row;
+    }
+    return 0;
+}
+
+/**
+ * 读一行配方的材料（槽宽 4；**读到 id == 0 停** —— 0 = 该槽空，不是"物品 0"）。
+ *
+ * ★ 数据层实际最多 3 个材料（**六份 ALINIT 并集**的 458 条有效行里 slot3 0 次使用；单份
+ *   `ALINIT.BIN.txt` 是 346 行、slot 346/323/219/0 ⇒ 单存档可能只加载一部分），但表宽是 4 ⇒ 上界写 4。
+ *   `d0f4` 是逐槽判 `0` 后跳过（`ALCHEMY.BIN.txt:2894`），对"前缀连续"的数据与 break 等价。
+ *
+ * @param ctx RunCtx（需要 `ctx.read.global.get`）。
+ * @param row 配方行号（1-based；越界 ⇒ TypeError，⛔ 不夹取）。
+ * @returns 材料槽数组（可能为空）。
+ */
+export function readAlchemyMaterials(ctx: RunCtx, row: number): AlchemyMaterial[] {
+    if (!Number.isInteger(row) || row < ALCHEMY_RECIPE_ROW_MIN || row > ALCHEMY_RECIPE_ROW_MAX) {
+        throw new TypeError(
+            `readAlchemyMaterials: row 越界（${String(row)}；合法 ${ALCHEMY_RECIPE_ROW_MIN}..${ALCHEMY_RECIPE_ROW_MAX}）`,
+        );
+    }
+    const materials: AlchemyMaterial[] = [];
+    for (let k = 0; k < 4; k += 1) {
+        const itemId = readIntGlobal(ctx, ALCHEMY_RECIPE_MATERIAL_GLOBAL_ID + row * 4 + k);
+        if (itemId === 0) break;
+        const count = readIntGlobal(ctx, ALCHEMY_RECIPE_COUNT_GLOBAL_ID + row * 4 + k);
+        materials.push({ itemId, count });
+    }
+    return materials;
 }

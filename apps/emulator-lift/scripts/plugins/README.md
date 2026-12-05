@@ -19,13 +19,14 @@ scripts/plugins/
 │   ├── gamedata.ts               #   游戏数据查询库：按 id 读全局字符串池（类别基址 / 上界的唯一真源；⛔ 不做字符映射）
 │   ├── settings.ts               #   插件侧**唯一**的取配置入口（config > params > 默认 + settings.schema）
 │   ├── scene/TITLE.ts            #   TITLE 按钮坐标的**唯一**真源（1280×720；未取证不编）
-│   └── scene/ALCHEMY.ts          #   ALCHEMY 坐标的**唯一**真源（1280×720；工坊格 / 首配方 / 调试 layer 框）
+│   ├── scene/REIGN.ts            #   REIGN 坐标的**唯一**真源（1280×720；配置&移動 + 固定 UI 底排 6/7/8）
+│   └── scene/ALCHEMY.ts          #   ALCHEMY 坐标的**唯一**真源（1280×720；STUDIO 按钮 / 首配方 / 调试 layer 框）
 └── routes/                       # 单独 `--plugin` 的入口；含**测试驱动**（⛔ 不随发行）
     ├── load-save.ts              #   save 的参考入口（id = load-save）
     ├── quit-at-title.ts          #   TITLE → Quit 的 e2e 驱动器（CTest aot-quit-exit）
     ├── scenario-save07-battle.ts
     ├── scenario-save10-field.ts
-    ├── scenario-save17-alchemy.ts  #   测试驱动：SAVE17 → REIGN 工坊格 → ALCHEMY hover 首配方 → 读成品 id + 调试 layer
+    ├── scenario-save17-alchemy.ts  #   测试驱动：SAVE17 → REIGN 固定 UI 按钮 7（STUDIO）→ ALCHEMY hover 首配方 → 读物品 id + 材料 + 调试 layer
     ├── scenario-fellow-switch.ts
     └── gamedata-query.ts         #   测试驱动：读档后按 id 查询（窗口档 font:"host" 画面板；⛔ 不是发行内容）
 ```
@@ -61,8 +62,8 @@ scripts/plugins/
 - **测试驱动（⛔ 不是发行内容）**：`routes/quit-at-title.ts`（`aot-quit-exit`）、
   `routes/scenario-save07-battle.ts`、`routes/scenario-save10-field.ts`、
   `routes/scenario-fellow-switch.ts`（`aot-stress-fellow-switch`）、
-  `routes/scenario-save17-alchemy.ts`（SAVE17 → REIGN 工坊格 → ALCHEMY hover 首配方 → 读成品物品 id
-  → 画调试 layer → hover 离开收起；headless 判据 = 日志，窗口档才画面板）、
+  `routes/scenario-save17-alchemy.ts`（SAVE17 → REIGN 固定 UI 按钮 7（STUDIO）→ ALCHEMY hover 首配方
+  → 读物品 id + 反查配方行 + 材料 → 画调试 layer → hover 离开收起；headless 判据 = 日志，窗口档才画面板）、
   `routes/gamedata-query.ts`（运行期按 **id** 查游戏数据；读档到 FIELD 后逐条查、日志一行一条；
   窗口档用 `font: "host"` 画结果面板，4 s 后 `ctx.exit(0)` 收口）。
   它们只服务 CTest / 复现；
