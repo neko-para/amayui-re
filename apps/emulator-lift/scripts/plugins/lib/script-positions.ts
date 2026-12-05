@@ -225,3 +225,28 @@ export const SELACT_MAIN_LOOP_HI = 0x08c0;
 // 战斗主循环（`poll-input` + `wait`）：等主循环 = 等"加载完、战斗在跑"。
 export const BTL_MAIN_LOOP_LO = 0x4a84;
 export const BTL_MAIN_LOOP_HI = 0x4ae4;
+
+// ===========================================================================
+// ROOM.BIN（doc: `docs/03-emulator/scripts/INFO.md` §输入点；清单行 166-168）
+// ===========================================================================
+
+// 回调体 `label_00000a08` 的读输入段（`read-mouse-pos` + `read-mouse-button`）= 吃 click 的窗口。
+// 2026-12-05 run 读数：进屏后 4 s 时脚本还停在回调登记行（pos=2500），这一步之前点会落进 `poll-input` 被丢掉。
+export const ROOM_READ_INPUT_LO = 0x0a8c;
+export const ROOM_READ_INPUT_HI = 0x0aac;
+
+// ===========================================================================
+// INFO.BIN（doc: `docs/03-emulator/scripts/INFO.md` §位置区间）
+// ===========================================================================
+
+// 回调体的读输入段（`i2fc` → `read-mouse-button`）= 吃 click 的窗口；`INFO.md` §位置区间 A 的同一区间。
+export const INFO_READ_INPUT_LO = 0x0684;
+export const INFO_READ_INPUT_HI = 0x070c;
+
+// ===========================================================================
+// INFOIT.BIN（doc: `docs/03-emulator/scripts/INFOIT.md` §位置区间）
+// ===========================================================================
+
+// 回调体的读输入段（`i2fc` → `read-mouse-button`）= 吃 click 的窗口；`INFOIT.md` §位置区间 A 的同一区间。
+export const INFOIT_READ_INPUT_LO = 0x0670;
+export const INFOIT_READ_INPUT_HI = 0x06f8;

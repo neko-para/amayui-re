@@ -5,8 +5,10 @@
 > ★ `label_%08x` = 指令网格地址，**不是**字节偏移；算法见 `README.md`（首条指令 @ `0x3C`，
 > `pos = 0x3C + Σ(4 + 8×操作数个数)`）。本文全部地址由 `tools/script-positions.mjs` 的 `gridOf()`
 > 对 `dist/install/INFO.BIN` 现算（命令见 §身份 的「怎么复现」）。
-> ★ **证据等级**：本文的区间**全部是静态候选**（只读反汇编 + 网格算术），**没有一次 run 读数**；
-> 转正判据见 `README.md`「怎么改」与本文 §待核。取证日期 2026-12-05 / win32 / HEAD `bcfad67f`。
+> ★ **证据等级**：§位置区间 的**区间**仍是静态候选；但 2026-12-05 的 run（`scenario-title-room-info`）
+> 已跑通 **TITLE → ROOM → INFO → INFOIT → INFO → ROOM** 整条链（每一步的读输入窗口门都命中、
+> `INFOIT` 回 `INFO`、`INFO` 回**父帧 ROOM**）—— 读数见 §运行读数。⚠ 只覆盖这条链的入口 / 返回；
+> §位置区间 A–D 各自的门命中 / 负对照仍未逐条跑。
 
 ## 身份
 
@@ -41,10 +43,11 @@
   # （这行是**静态网格**读数，不是 run）
   ```
 
-## 位置区间（候选表：未过 run，转正前只能是候选）
+## 位置区间（候选表：run 只覆盖入口 / 返回，负对照未跑）
 
-> ⚠ **本表全部是静态候选（未过 run 判据）**：只证明"这一段代码做这件事"，**没有**
-> "门命中 / 动作被消费 / 负对照不命中"三条 run 读数。⛔ 转正前不要把它写成"已验证的门"。
+> ⚠ **本表的"区间"仍是静态候选**：2026-12-05 的 run（§运行读数）验证了读输入窗口（A）与行分派 /
+> 返回（D / 退出）的**门命中 + 动作被消费**；但**负对照**（点框外 / 只 resume 不动鼠标 / 不先 move
+> 直接点）仍未逐条跑 ⇒ ⛔ 不要把它写成"全部已转正"。
 
 | 区间 `[lo,hi)` | 是什么 | 静态证据（`INFO.BIN.txt`） | 复现命令 | 状态 |
 |---|---|---|---|---|
@@ -87,6 +90,49 @@ node tools/emu-ctl.mjs sample --json                            # 期望 script=
 **转正判据**：① 门命中（`sample` / `ctx.at` 计数 > 0）；② 动作被消费（`sample` 的 script 变
 `INFOIT.BIN` / 父帧脚本，或 `global 708001 == 3`）；③ 负对照不命中（只 `resume` 不动鼠标 /
 点 `(850,340)` 之外的空白 / 不先 move 直接点）。
+
+## 运行读数（2026-12-05 / win32 / headless）
+
+> ★ **第一次 run 读数**（判据 = 整条链每步命中"下一步的读输入窗口"，最后一步回 `ROOM.BIN`）。
+> 命令（cwd = `apps/emulator-lift`；私有 appdata，⛔ 不写 `saves/`）：
+>
+> ```powershell
+> .\out\amayui-cli.exe --game-dir ..\..\links\install --appdata ..\..\.tmp\info\appdata `
+>   --present headless --skip-logo --audio off --time-limit 180 --plugin scenario-title-room-info `
+>   2> ..\..\.tmp\info\run.stderr.txt 1> ..\..\.tmp\info\run.stdout.txt
+> # 读数（2026-12-05）：exit 0；stdout `stop      : plugin-exit @ …（正常结局） — plugin: exit (code 0)`
+> ```
+>
+> 驱动 = `apps/emulator-lift/scripts/plugins/routes/scenario-title-room-info.ts`；每步 = 在**读输入窗口**
+> 上 `move` → 等 200 ms → 在同一窗口上 `click`（区间真源 = `tools/script-positions.json` 的
+> `ROOM_READ_INPUT_*` / `INFO_READ_INPUT_*` / `INFOIT_READ_INPUT_*`；视图行旁证见 §位置区间）。
+>
+> | 步 | `driver:` 读数（stderr） | `pos`（十进制 = 视图 label） |
+> |---|---|---|
+> | TITLE（boot） | `TITLE.BIN reached（boot:title 门）` | — |
+> | TITLE → ROOM | `ROOM.BIN reached（读输入窗口；pos=2700）` | 2700 = `0xA8C`（`read-mouse-pos`） |
+> | ROOM → INFO | `INFO.BIN reached（读输入窗口；pos=1668）` | 1668 = `0x684`（`i2fc`） |
+> | INFO → INFOIT | `INFOIT.BIN reached（读输入窗口；pos=1648）` | 1648 = `0x670`（`i2fc`） |
+> | INFOIT → INFO | `INFO.BIN reached（returned from INFOIT；pos=1668）` | 1668 = `0x684` |
+> | INFO → **父帧** | `ROOM.BIN reached（returned from INFO；pos=2700）` | 2700 = `0xA8C` |
+>
+> ⇒ **父帧 = ROOM 的正对照成立**：同一份 `INFO.BIN` 从 ROOM 进来、`exit` 回 **ROOM**（`INFOIT` 的
+> `exit` 回 INFO）。窗口档（`--present window --present-hidden` + 控制层 click / screenshot）抓帧：
+> `.tmp/info/info.png`（INFO）/ `infoit.png`（INFOIT）/ `back-room.png`（返回后的 ROOM）；三张截图里
+> 第 4 行「道具」与右下「戻る」的位置与 §输入点 的矩形一致（`(850,340)` / `(1240,681)`）。
+>
+> ★ **两条踩坑（已写进驱动，⛔ 不要重犯）**：
+> ① **进屏后不能马上点**：ROOM / INFO 的 `mouse-callback` 在暗转（`i24e 10001` + `wait` + `poll-input`）
+>    与建表**之后**才登记（`ROOM.BIN.txt:132`、`INFO.BIN.txt:72`）。实测在 `ROOM.BIN` 的 `pos=0x3C`
+>    与 `pos=0x9C4`（= 回调登记行）上点，30 s 都等不到 `INFO.BIN`（输入落进 `poll-input` 被丢掉）。
+> ② **静态屏的"按下不放开"**：宿主 click 的抬起闸门除了"2 个按键电平读点 / 500 ms"之外，还要
+>    **按下之后跨过 +2 个 Present 帧**（`PointerCore::kCallbackFramesBeforeRelease`；帧线 =
+>    `presenter.frameCount()`）。**ROOM** 按下不改变画面 ⇒ 不重画 ⇒ Present 帧不前进 ⇒ **抬起永不放行**。
+>    实测：`local 6`（按钮电平）从按下起跨 8 个回调一直是 1；`emu-ctl sample` 的 `screen.frame` 在
+>    ROOM 稳态停在 525、控制层立即队列深度从 2 涨到 5（队首 click 永不落地）。
+>    驱动用 **frame kick**（移到屏外空点 `(640,400)` 再移回目标：hover 下标变化 ⇒ 重画 ×2 ⇒ 抬起在
+>    移回之后落地）解决；**INFO 的行 / INFOIT 的戻る 按下就触发重画** ⇒ 松开自己落地、驱动跳过 kick；
+>    TITLE 是动画屏（每帧 Present）⇒ 不需要 kick。
 
 ## 输入点
 
@@ -181,5 +227,7 @@ node tools/emu-ctl.mjs sample --json                            # 期望 script=
    `INFO.BIN.txt:6`、`INFOIT.BIN.txt:6`、`ROOM.BIN.txt:58`）。
 5. **`708002` 的 0 / −1 语义**：码里可证"命中项 == 0 ⇒ 0，否则 −1"，但"0 / −1 对应用户看到的哪个落点"
    没有 run 读数，也没找到其它读者（除 `INFO.BIN:376`）。
-6. **本文所有区间都是静态候选**：§位置区间 的 A–D 都还没跑过该节的复现序列（INFO/INFOIT 的 run 配方
-   见 `INFOIT.md` 与 `.tmp/info/info-nav.md` §4.3）⇒ 转正前只能是候选。
+6. **本文区间仍是静态候选**：2026-12-05 的 run（§运行读数）只验证了**整条链的读输入窗口门**、
+   INFO 第 4 行的行分派（`INFOIT` 子帧）与**返回帧链**（`INFOIT`→`INFO`→`ROOM`）；§位置区间 的
+   A（读输入门）/ B（hittest）/ C（戻る正门）/ D（行分派）各自的**负对照**（只 resume 不动鼠标 /
+   点框外 / 不先 move 直接点）仍未逐条跑。

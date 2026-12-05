@@ -423,7 +423,7 @@ void caseTsExamplesCompile() {
 }
 
 // ---------------------------------------------------------------------------------------
-// ⑧ 清单里的 20 个 `.ts`（非 example；`settings` / `REIGN` / `save18` 仍未收录）：`MODULE|COMPILE_ONLY|TYPESCRIPT` 必须编过（带同形 module loader）。
+// ⑧ 清单里的 21 个 `.ts`（非 example；`settings` / `REIGN` / `save18` 仍未收录）：`MODULE|COMPILE_ONLY|TYPESCRIPT` 必须编过（带同形 module loader）。
 //   ★ 2026-11-28（T1）：插件从 `.js` 迁到 `.ts` ⇒ ① 的清单不再覆盖它们；这里补上"引擎能读"的判据。
 //   ★ 2026-11-28（插件布局 v2）：路由入口在 `plugins/routes/`、TITLE 坐标在 `plugins/lib/scene/`。
 //   ★ 2026-12-05（gamedata 查询）：新增 `lib/gamedata.ts` / `routes/gamedata-query.ts` ⇒ 计数 14 → 16。
@@ -431,6 +431,8 @@ void caseTsExamplesCompile() {
 //     ⇒ 计数 16 → 18。
 //   ★ 2026-12-05（alchemy-helper 常驻 HUD）：新增 `plugins/alchemy-helper.ts` / `plugins/lib/alchemy.ts`
 //     ⇒ 计数 18 → 20（helper 是发行插件、`lib/alchemy.ts` 是它的纯共享逻辑）。
+//   ★ 2026-12-05（INFO/INFOIT 返回帧链 run 驱动）：新增 `routes/scenario-title-room-info.ts`
+//     ⇒ 计数 20 → 21（它 import 的 `lib/scene/INFO.ts` 由 loader 随依赖图一起编，不进清单计数）。
 //   ★ 为什么带 loader：`routes/load-save.ts` / `routes/scenario-*.ts` 有**运行期** import
 //     （`../lib/x.ts`），`JS_Eval(MODULE|COMPILE_ONLY)` 会 `js_resolve_module()` ⇒ 没有 loader 就只报
 //     "could not load module"，测到的不是语法。loader 与 ① 同一个（root = `<scripts>/`，按被导入名的
@@ -451,6 +453,7 @@ constexpr const char* kPluginTs[] = {
     "plugins/routes/scenario-save07-battle.ts",
     "plugins/routes/scenario-save10-field.ts",
     "plugins/routes/scenario-save17-alchemy.ts",
+    "plugins/routes/scenario-title-room-info.ts",
 };
 
 void caseTsPluginsCompile() {
@@ -473,7 +476,7 @@ void caseTsPluginsCompile() {
             ++compiled;
         }
     }
-    LIFT_CHECK_EQ_I64(compiled, 20);
+    LIFT_CHECK_EQ_I64(compiled, 21);
 }
 
 // ---------------------------------------------------------------------------------------

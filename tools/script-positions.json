@@ -334,6 +334,57 @@
     {
       "kind": "position",
       "name": "BTL_MAIN_LOOP_HI"
+    },
+    {
+      "kind": "section",
+      "script": "ROOM.BIN",
+      "banner": [
+        "// ===========================================================================",
+        "// ROOM.BIN（doc: `docs/03-emulator/scripts/INFO.md` §输入点；清单行 166-168）",
+        "// ==========================================================================="
+      ]
+    },
+    {
+      "kind": "position",
+      "name": "ROOM_READ_INPUT_LO"
+    },
+    {
+      "kind": "position",
+      "name": "ROOM_READ_INPUT_HI"
+    },
+    {
+      "kind": "section",
+      "script": "INFO.BIN",
+      "banner": [
+        "// ===========================================================================",
+        "// INFO.BIN（doc: `docs/03-emulator/scripts/INFO.md` §位置区间）",
+        "// ==========================================================================="
+      ]
+    },
+    {
+      "kind": "position",
+      "name": "INFO_READ_INPUT_LO"
+    },
+    {
+      "kind": "position",
+      "name": "INFO_READ_INPUT_HI"
+    },
+    {
+      "kind": "section",
+      "script": "INFOIT.BIN",
+      "banner": [
+        "// ===========================================================================",
+        "// INFOIT.BIN（doc: `docs/03-emulator/scripts/INFOIT.md` §位置区间）",
+        "// ==========================================================================="
+      ]
+    },
+    {
+      "kind": "position",
+      "name": "INFOIT_READ_INPUT_LO"
+    },
+    {
+      "kind": "position",
+      "name": "INFOIT_READ_INPUT_HI"
     }
   ],
   "positions": [
@@ -1134,6 +1185,106 @@
         "eq (local-int fff) (local-int fc9) 1"
       ],
       "pos": 19172
+    },
+    {
+      "name": "ROOM_READ_INPUT_LO",
+      "script": "ROOM.BIN",
+      "baselineIndex": 122,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "read-mouse-pos (local-int 101) (local-int 102)",
+        "read-mouse-button (local-int 6)",
+        "ne (local-int 12a) (local-int 10e) (local-int 101)"
+      ],
+      "pos": 2700,
+      "note": [
+        "// 回调体 `label_00000a08` 的读输入段（`read-mouse-pos` + `read-mouse-button`）= 吃 click 的窗口。",
+        "// 2026-12-05 run 读数：进屏后 4 s 时脚本还停在回调登记行（pos=2500），这一步之前点会落进 `poll-input` 被丢掉。"
+      ]
+    },
+    {
+      "name": "ROOM_READ_INPUT_HI",
+      "script": "ROOM.BIN",
+      "baselineIndex": 122,
+      "at": 1,
+      "to": "end",
+      "window": [
+        "read-mouse-pos (local-int 101) (local-int 102)",
+        "read-mouse-button (local-int 6)",
+        "ne (local-int 12a) (local-int 10e) (local-int 101)"
+      ],
+      "pos": 2732
+    },
+    {
+      "name": "INFO_READ_INPUT_LO",
+      "script": "INFO.BIN",
+      "baselineIndex": 76,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "i2fc (local-int 109) (local-int 101) (local-int 102) (local-int 10a) (local-int 10b)",
+        "jcc (local-int 109) ffffffff label_?",
+        "mov (local-int 6) 1",
+        "jmp label_?",
+        "read-mouse-pos (local-int 101) (local-int 102)",
+        "read-mouse-button (local-int 6)"
+      ],
+      "pos": 1668,
+      "note": [
+        "// 回调体的读输入段（`i2fc` → `read-mouse-button`）= 吃 click 的窗口；`INFO.md` §位置区间 A 的同一区间。"
+      ]
+    },
+    {
+      "name": "INFO_READ_INPUT_HI",
+      "script": "INFO.BIN",
+      "baselineIndex": 76,
+      "at": 5,
+      "to": "end",
+      "window": [
+        "i2fc (local-int 109) (local-int 101) (local-int 102) (local-int 10a) (local-int 10b)",
+        "jcc (local-int 109) ffffffff label_?",
+        "mov (local-int 6) 1",
+        "jmp label_?",
+        "read-mouse-pos (local-int 101) (local-int 102)",
+        "read-mouse-button (local-int 6)"
+      ],
+      "pos": 1804
+    },
+    {
+      "name": "INFOIT_READ_INPUT_LO",
+      "script": "INFOIT.BIN",
+      "baselineIndex": 81,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "i2fc (local-int 7e5) (local-int 7d5) (local-int 7d6) (local-int 7e6) (local-int 7e7)",
+        "jcc (local-int 7e5) ffffffff label_?",
+        "mov (local-int 7d9) 1",
+        "jmp label_?",
+        "read-mouse-pos (local-int 7d5) (local-int 7d6)",
+        "read-mouse-button (local-int 7d9)"
+      ],
+      "pos": 1648,
+      "note": [
+        "// 回调体的读输入段（`i2fc` → `read-mouse-button`）= 吃 click 的窗口；`INFOIT.md` §位置区间 A 的同一区间。"
+      ]
+    },
+    {
+      "name": "INFOIT_READ_INPUT_HI",
+      "script": "INFOIT.BIN",
+      "baselineIndex": 81,
+      "at": 5,
+      "to": "end",
+      "window": [
+        "i2fc (local-int 7e5) (local-int 7d5) (local-int 7d6) (local-int 7e6) (local-int 7e7)",
+        "jcc (local-int 7e5) ffffffff label_?",
+        "mov (local-int 7d9) 1",
+        "jmp label_?",
+        "read-mouse-pos (local-int 7d5) (local-int 7d6)",
+        "read-mouse-button (local-int 7d9)"
+      ],
+      "pos": 1784
     }
   ]
 }

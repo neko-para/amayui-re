@@ -30,6 +30,7 @@ scripts/plugins/
     ├── scenario-save07-battle.ts
     ├── scenario-save10-field.ts
     ├── scenario-save17-alchemy.ts  #   测试驱动：SAVE17 → REIGN 固定 UI 按钮 7（STUDIO）→ ALCHEMY hover 首配方 + 第 2 行刷新 + 移开锁定 + 点「戻る」回 REIGN（面板归 alchemy-helper）
+    ├── scenario-title-room-info.ts #   测试驱动：TITLE → ROOM → INFO → INFOIT → INFO → ROOM（逐步门 + 返回帧链正对照；只打 `driver:` 读数）
     ├── scenario-fellow-switch.ts
     └── gamedata-query.ts         #   测试驱动：读档后按 id 查询（窗口档 font:"host" 画面板；⛔ 不是发行内容）
 ```
@@ -74,7 +75,10 @@ scripts/plugins/
   面板 / render / lookup / 材料名字全归 `alchemy-helper.ts`。两个插件一起跑：
   `--plugin alchemy-helper --plugin scenario-save17-alchemy`）、
   `routes/gamedata-query.ts`（运行期按 **id** 查游戏数据；读档到 FIELD 后逐条查、日志一行一条；
-  窗口档用 `font: "host"` 画结果面板，4 s 后 `ctx.exit(0)` 收口）。
+  窗口档用 `font: "host"` 画结果面板，4 s 后 `ctx.exit(0)` 收口）、
+  `routes/scenario-title-room-info.ts`（TITLE → ROOM → INFO → INFOIT → INFO → ROOM 一次跑完，
+  每步 = move → 等 200 ms → click（静态屏补 frame kick），逐步打 `driver: … reached`；
+  最后一跳是"INFO 的 exit 回父帧 ROOM"的 run 正对照；⛔ 不改坐标、只验证）。
   它们只服务 CTest / 复现；
   不要在发行说明里把它们当插件卖点。
   ★ **为什么留在 `routes/` 而不搬 `tests/`**：相对 import 的允许边界 = **plugin 根**

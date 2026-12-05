@@ -6,8 +6,10 @@
 > ★ `label_%08x` = 指令网格地址，**不是**字节偏移；算法见 `README.md`（首条指令 @ `0x3C`，
 > `pos = 0x3C + Σ(4 + 8×操作数个数)`）。本文全部地址由 `tools/script-positions.mjs` 的 `gridOf()`
 > 对 `dist/install/INFOIT.BIN` 现算（命令见 §身份 的「怎么复现」）。
-> ★ **证据等级**：本文的区间**全部是静态候选**（只读反汇编 + 网格算术），**没有一次 run 读数**；
-> 转正判据见 `README.md`「怎么改」与本文 §待核。取证日期 2026-12-05 / win32 / HEAD `bcfad67f`。
+> ★ **证据等级**：§位置区间 的**区间**仍是静态候选；但 2026-12-05 的 run（`scenario-title-room-info`）
+> 已跑通 **INFO → INFOIT → INFO**：`INFO` 的第 4 行（道具）`call-script` 起 `INFOIT` 子帧、
+> `INFOIT` 的戻る `exit` 回父帧 `INFO`、`INFO` 再 `exit` 回**父帧 ROOM** —— 读数见 §运行读数。
+> ⚠ 只覆盖这条链的入口 / 返回；§位置区间 A–F 各自的门命中 / 负对照仍未逐条跑。
 
 ## 身份
 
@@ -36,10 +38,11 @@
   rg -n 'mov \(global-int 0\)' dist/views/data/INFOIT.BIN.txt      # 读数：0 命中
   ```
 
-## 位置区间（候选表：未过 run，转正前只能是候选）
+## 位置区间（候选表：run 只覆盖入口 / 返回，负对照未跑）
 
-> ⚠ **本表全部是静态候选（未过 run 判据）**：只证明"这一段代码做这件事"，**没有**
-> "门命中 / 动作被消费 / 负对照不命中"三条 run 读数。⛔ 转正前不要把它写成"已验证的门"。
+> ⚠ **本表的"区间"仍是静态候选**：2026-12-05 的 run（§运行读数）验证了读输入窗口（A）与子帧退出
+> （F）的**门命中 + 动作被消费**；但**负对照**（点框外 / 只 resume 不动鼠标 / 点当前 tab 的滚动清 0）
+> 仍未逐条跑 ⇒ ⛔ 不要把它写成"全部已转正"。
 
 | 区间 `[lo,hi)` | 是什么 | 静态证据（`INFOIT.BIN.txt`） | 复现命令 | 状态 |
 |---|---|---|---|---|
@@ -81,6 +84,37 @@ node tools/emu-ctl.mjs sample --json     # 期望 script=INFO.BIN
 **转正判据**：① 门命中；② 动作被消费（切 tab 后 `local 0xA44C` 变化**且** `local 0xA444 == 0`；
 点行后 `local 0xB3F6` 变化；点戻る后 `script` 变 `INFO.BIN`）；③ 负对照不命中（点框外
 `(640,700)` ⇒ `a44c` 不变；只 `resume` 不动鼠标 ⇒ 什么都不发生）。
+
+## 运行读数（2026-12-05 / win32 / headless）
+
+> ★ **第一次 run 读数**（判据 = 子帧的读输入窗口门 + `exit` 回父帧）。命令（cwd = `apps/emulator-lift`；
+> 私有 appdata，⛔ 不写 `saves/`）：
+>
+> ```powershell
+> .\out\amayui-cli.exe --game-dir ..\..\links\install --appdata ..\..\.tmp\info\appdata `
+>   --present headless --skip-logo --audio off --time-limit 180 --plugin scenario-title-room-info `
+>   2> ..\..\.tmp\info\run.stderr.txt 1> ..\..\.tmp\info\run.stdout.txt
+> # 读数（2026-12-05）：exit 0；stdout `stop      : plugin-exit @ …（正常结局） — plugin: exit (code 0)`
+> ```
+>
+> 驱动 = `routes/scenario-title-room-info.ts`；`INFOIT` 的读输入窗口 = `[0x670,0x6F8)`（`i2fc` →
+> `read-mouse-button`，视图 `:95-102`；常量 = `INFOIT_READ_INPUT_LO/HI`）。
+>
+> | 步 | `driver:` 读数（stderr） | `pos`（十进制 = 视图 label） |
+> |---|---|---|
+> | INFO → INFOIT | `INFOIT.BIN reached（读输入窗口；pos=1648）` | 1648 = `0x670`（`i2fc`） |
+> | INFOIT → INFO | `INFO.BIN reached（returned from INFOIT；pos=1668）` | 1668 = `0x684`（`i2fc`） |
+> | INFO → ROOM（父帧） | `ROOM.BIN reached（returned from INFO；pos=2700）` | 2700 = `0xA8C` |
+>
+> ⇒ **`INFOIT` 的 `exit` 回父帧 `INFO`**（`INFO` 用 `708002` 恢复光标）；`INFO` 的 `exit` 回它自己的
+> 父帧 **ROOM** —— 与 §身份 / `INFO.md` §返回语义 的帧链口径一致。窗口档抓帧：`.tmp/info/infoit.png`
+> （8 tab + 18 行列表；右下「戻る」在 `(1240,681)`）。
+>
+> ★ **frame kick（宿主侧静态屏问题）**：click 的抬起闸门还要"按下后 +2 个 Present 帧"；**ROOM** 的
+> 按下不改变画面 ⇒ 帧不前进 ⇒ 抬起不放行（症状 = `local 6` 一直是 1、脚本停在 ROOM），需要移出 /
+> 移回制造两次重画。**INFO 的第 4 行与 INFOIT 的戻る在本次 run 里按下就触发重画** ⇒ 松开自己落地
+> （stderr 有 `松开已自己落地（已换到 …）⇒ 跳过 frame kick`），驱动自动跳过 kick。机制属**宿主侧**，
+> 不是本脚本的门错；读数见 `.tmp/info/info-run.md`。
 
 ## 输入点
 
@@ -179,4 +213,6 @@ node tools/emu-ctl.mjs sample --json     # 期望 script=INFO.BIN
 7. **`global 0xf800c`**（"要不要整体重画"标志）：在 `INFOIT` 内**没有置 1 的写点** ⇒ 谁置位待核。
 8. **`7dd == 2` 的重入分支**（`:83-84` ⇒ `label_0000033C`，其中 `0x2288` 会把 `a44c` 清 0）：
    本文件内**没有写 `7dd = 2` 的点** ⇒ 死代码还是引擎侧写入，待核。
-9. **本文所有区间都是静态候选**：§位置区间 的 A–F 都还没跑过该节的复现序列 ⇒ 转正前只能是候选。
+9. **本文区间仍是静态候选**：2026-12-05 的 run（§运行读数）只验证了**子帧进入 / 返回**（读输入窗口门
+   + `exit` 回 `INFO`）；§位置区间 A–F 各自的**负对照**（点框外 / 只 resume 不动鼠标 / 点当前 tab
+   的滚动清 0）仍未逐条跑。
