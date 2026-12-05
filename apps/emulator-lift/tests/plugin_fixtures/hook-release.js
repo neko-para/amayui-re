@@ -10,7 +10,7 @@ const plugin = {
     name: "hook-release",
     start(ctx) {
         const handle = ctx.at({ script: SCRIPT, pos: POS }, (tick) => {
-            tick.patch({ ptrLocal: 0 }, 1);
+            tick.patch({ localPtrInt: 0 }, 1);
         });
         if (typeof handle !== "number" || handle <= 0) throw new Error("ctx.at failed（no_injection？）");
         log.info("hook-release: installed handle=" + handle);

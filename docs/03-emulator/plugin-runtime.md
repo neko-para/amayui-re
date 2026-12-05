@@ -857,11 +857,14 @@ struct Context {
     ⇒ **净变化 0** 只在这个窗口没人写过时成立；窗口里出现持久写（`ctx.edit.global.set` / 控制层
     `global-set`）时由**写方主动撤销** pending（"持久写赢过瞬时覆盖"，`instrHookCancelPendingAt`）。
     ⛔ 不进存档；⛔ 与持久写不是一回事。`target` 三选一：
-    `{ptrLocal: N}`（`local-ptr N` **指向**的 dword）· `{localInt: N}` · `{globalId: id}`。
+    `{localPtrInt: N}`（`local-ptr N` **指向**的 dword，按 **int** 语义写：ENC(value)；名字 =
+    **local + 解引用 + int**，⛔ 不是指针槽本身）· `{localInt: N}`（int local 槽本身）·
+    `{globalInt: id}`（全局池槽本身）。
+    ★ 没有"改指针槽 / 改裸 raw dword"的目标（用不上，也容易把后续读取指到别处）。
   · 实现 = `src/runtime/instr_hook.cpp`；入口 = AOT 在 VM 的 3 个派发点（`aot/aot_hook_ea.h` 的
     `kScriptDispatchEas`）注入的 `call void @lift_instr_hook(ptr)`。⛔ **不要**改回"在 `lift_dyn` 里用
     `[esp]` 回溯判定"：那会让每次间接跳转（≈54.8k/帧）都付判定成本，而且"我是谁"靠猜。
-  · 判据（实测 2026-11-26 / 存档 012 / `DRAWOBJ 0x03A0`）：`ctx.hook.at` + `.patch({ptrLocal:2}, 1)`
+  · 判据（实测 2026-11-26 / 存档 012 / `DRAWOBJ 0x03A0`）：`ctx.hook.at` + `.patch({localPtrInt:2}, 1)`
     ⇒ 静态纹理出现、右上动效不受影响、`SAVE12.DAT` hash 前后相同；`clear()` / Run 收口也会把未还原的那次写回。
   · 生命周期（S0）：hook 归 **Run 序号（owner）**；`fail` / `finish` / `quit` / 预算超限 / `[]` 的 done /
     install 拒绝 / 卸载 / `~PluginHost` **每条收口路径**都 `instrHookReleaseOwner`（⛔ 不是 `clear()`：
@@ -1588,12 +1591,21 @@ int global `0xb1b6` → `|0x10` → 写回（`BATTLE_HELP_GLOBAL_ID` / `BATTLE_H
   `at` 订阅算 `hasPendingWork`（Run 不会在还有订阅时收口）；`ctx.hook.clear()` 仍全清（v1 语义）。
 - **`Tick`（S2c-2b 起完整）** = `{ id, now, local, edit, input, patch, log }`（`now = {script,pos,opcode?}`）：
   `local.int(i)` / `local.ptr(i)` / `local.ptrDword(i)` —— `int`/`ptrDword` 是 **DEC 语义值**，`ptr` 是地址原样；
+  （★ 读 API 的 `ptrDword` 命名是另一件事：它的语义 = 写目标 `localPtrInt` 的同一语义；
+  写目标只叫 `localPtrInt` = **local + 解引用 + int**，没有 raw / 指针槽目标。）
   越界 / 未提交 / ptr 0 / **没有 codec key** ⇒ `undefined`（⛔ 不编 0）。
   · `tick.edit.global.set` = **立即持久写**（与 v1 `ctx.edit` 同一个宿主方法/回执；走 `writeGlobal` ⇒ 自动撤销同址 pending）；
+  · `tick.edit.local.set(index, value)` = **持久写当前帧的 int local**（`instrHookEditLocal`；⛔ 不走
+    `EditSink`）：立即写进 guest、**不登记恢复** ⇒ 下一拍 / 以后读到的仍是新值（与 `tick.patch` 的
+    **one-shot** 相反）。只作用于**产生这个 Tick 的那次入口**的那一帧（跨入口 ⇒ `stale_tick`；
+    窗口外 ⇒ 回执 `not_hit`）；失败码 `bad_target`（下标 ≥ 本帧 `int_count` / 地址不可写）/ `no_key`；
+    写成功会**撤销同址 pending**（`instrHookCancelPendingAt`）⇒ 持久写赢过本拍覆盖（与 `writeGlobal` 同口径）。
   · `tick.input.*` = **入队、下一读点落地**（与 v1 `ctx.input` 同一个宿主方法）；
   · `tick.patch(target, value)` = **本拍瞬时覆盖**：handler 里只登记，**`on_hits` 返回之后**才写（handler 看到打补丁前的值）；
     失败码 `bad_target` / `no_key` / `too_many_slots` / `not_hit` / `once_tick`。
-  · 写门 = `editAttached()` / `inputAttached()`（装配，**不含** `in_callback_`；⛔ 不打开 `in_callback_`）⇒
+  · 写门 = `editAttached()` / `inputAttached()`（装配，**不含** `in_callback_`；⛔ 不打开 `in_callback_`）
+    —— ⚠ 只覆盖 `tick.edit.global.set` / `tick.input.*`；`tick.edit.local.set` 走 `instr_hook` 的 probe
+    窗口（**不查** `editAttached()`）。但三者都不打开 `in_callback_` ⇒
     tick handler 里 `ctx.fail` / `finish` / `quit` / `trigger` / `hook.*` / `profile` / `config` **仍 TypeError**。
 - **`Pending` 多槽（S2c-2b）**：`tick.patch` 与 v1 `patch` 共用一张**槽表**（上限 8 槽，超出计 `skips`）；
   逐槽 CAS（`current == written` 才写回 raw，否则 `restore_conflicts`）；**同址合并**保留**最初** raw、`written` 取最后一次；
@@ -1605,6 +1617,7 @@ int global `0xb1b6` → `|0x10` → 写回（`BATTLE_HELP_GLOBAL_ID` / `BATTLE_H
 - **门禁**：`plugin/at-chain-order` / `at-next-truncates` / `at-off` / `at-handler-error` / `tick-now` /
   `tick-local` / `tick-stale` / `at-multi-same-pos` / `at-keeps-run`；`at-where-{range,script,opcode,mixed}` /
   `at-tick-id-attribution`；`tick-edit` / `tick-input` / `tick-patch-cas` / `tick-patch-limit` /
+  `tick-patch-local-ptr-int` /
   `tick-stale-write` / `tick-once-tick-writable`；`instr-hook/pending-{multi-slot,same-addr,remove-isolation,slot-limit}`；
   变异十余条（`--list` 为准）。
 - **仍未做（S3/S4）**：`Tick.now.carrier`（待核）、多 Run / 逻辑 timer；examples 迁 v2、`ctx.now` 退出 RunCtx、

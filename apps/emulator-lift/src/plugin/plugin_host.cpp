@@ -720,6 +720,16 @@ bool PluginHost::editGlobalSet(lift::GlobalKind kind, std::uint32_t id, const li
     return receipt.accepted;
 }
 
+bool PluginHost::editLocalSet(std::uint32_t index, std::uint32_t value, const char** code) {
+    // ★ **直接**走 `instr_hook`：local 写需要"当前帧"（`probe_frame`），而 `EditSink` 只持
+    //   `GuestMemory`（它服务跨帧的全局 / 控制点写）。窗口 / 地址算术 / 回执词表只有一份。
+    const char* why = nullptr;
+    const bool ok = lift::instrHookEditLocal(index, value, &why);
+    if (code != nullptr) *code = why;
+    // ★ 不 log 成功 / 失败（tick 每拍都可能调用）；失败由 JS 回执 `code` 带走。
+    return ok;
+}
+
 std::uint32_t PluginHost::instrHookAddWhere(const lift::InstrHookWhere& where, lift::InstrHookKind kind,
                                             const char** err) {
     const char* why = nullptr;

@@ -38,6 +38,8 @@
 //   · `tick-patch`      ：tick 里 `patch({localInt:0},5)` ⇒ 该条指令读到 5；下一拍恢复；CAS 冲突读数。
 //   · `tick-patch-limit`：9 个不同地址 + 1 个越界 ⇒ 前 8 条生效、第 9 条 `too_many_slots` + `skips=1`、
 //     越界 target ⇒ `bad_target`。
+//   · `ptr-targets`     ：`{localPtrInt:N}` = 解引用 + int 语义（写 ENC）；旧名 `{ptrLocal}` ⇒ TypeError
+//     （文案点名 localPtrInt）；指针 0 / index 越界 ⇒ 回执 `bad_target`。
 //   · `once-tick-writable`：`once` resolve 的 `.then` 里 `tick.local` / `tick.edit` 可用（同一入口 drain）。
 //   · `once-tick-patch` ：同一个 `.then` 里 `tick.patch` ⇒ 回执 `code:"once_tick"`（⛔ 不是 no_such_hook）、
 //     guest 零变化；`tick.local` / `tick.edit` 仍可用。
@@ -112,6 +114,12 @@ let patchPreLocal = null;   // handler 里 patch 之后读到的 local.int(0)（
 let patchStat = null;       // 第二次 onTrigger 读到的 restores / restore_conflicts
 let patchReceipts = [];     // `tick-patch-limit`：10 条订阅的回执
 let patchSubs = [];         // 它们的句柄（第 9 条 = too_many_slots 的读数）
+// ---- ptr 目标：`{localPtrInt:N}` = 解引用 + int 语义（ENC）；旧名 `{ptrLocal}` 必须 TypeError ----
+let ptrLegacyTypeError = 0; // 旧名 `{ptrLocal}` ⇒ TypeError（⛔ 不静默当 localPtrInt）
+let ptrLegacyMessage = 0;   // 错误文案点名了新名字（localPtrInt）
+let localPtrIntRec = null;  // `{localPtrInt:0}` 的回执（写 ENC）
+let ptrNullRec = null;      // `{localPtrInt:1}`：local-ptr 1 == 0 ⇒ bad_target
+let ptrOobRec = null;       // `{localPtrInt:3}`：index == ptr_count ⇒ bad_target
 let onceLocal = UNDEF;      // `once-tick-writable`：continuation 读到的 local.int(0)
 let onceEdit = 0;           // 它的 tick.edit 回执 accepted&&applied
 let onceErr = 0;
@@ -571,9 +579,9 @@ const plugin = {
             return;
         }
         if (mode === "tick-patch-limit") {
-            // 9 条各自 patch 一个**不同**地址（localInt 0..7 + ptrLocal 0），第 10 条越界。
+            // 9 条各自 patch 一个**不同**地址（localInt 0..7 + localPtrInt 0），第 10 条越界。
             for (let i = 0; i < 9; i += 1) {
-                const target = i < 8 ? { localInt: i } : { ptrLocal: 0 };
+                const target = i < 8 ? { localInt: i } : { localPtrInt: 0 };
                 const value = 0x500 + i;
                 const id = ctx.at({ script: SCRIPT, pos: POS }, (tick, next) => {
                     const r = tick.patch(target, value);
@@ -597,6 +605,32 @@ const plugin = {
             if (typeof bad !== "number") throw new Error("tick-patch-limit: bad at failed");
             patchSubs.push(bad);
             log.info( "at-chain: installed mode=tick-patch-limit");
+            scheduleDump(ctx);
+            return;
+        }
+        if (mode === "ptr-targets") {
+            // ★ `{localPtrInt:N}` = patch `local-ptr N` **指向**的 dword（按 int 语义写 ENC），
+            //   ⛔ 不是指针槽本身。地址安排由 C++ 侧摆（installInstrLocalValues）：
+            //   ptr0 → kInstrLocalTarget（初值语义 9）、ptr1 = 0（指针 0）。
+            hNow = ctx.at({ script: SCRIPT, pos: POS }, (tick) => {
+                const receipt = (r) => ({
+                    accepted: r.accepted,
+                    applied: r.applied,
+                    code: r.code === undefined ? "" : String(r.code),
+                });
+                try {
+                    tick.patch({ ptrLocal: 2 }, 1);  // 旧名已删 ⇒ TypeError
+                } catch (e) {
+                    ptrLegacyTypeError = e && e.name === "TypeError" ? 1 : 0;
+                    const message = String(e && e.message ? e.message : e);
+                    ptrLegacyMessage = message.indexOf("localPtrInt") >= 0 ? 1 : 0;
+                }
+                localPtrIntRec = receipt(tick.patch({ localPtrInt: 0 }, 11));  // int：写 ENC(11)
+                ptrNullRec = receipt(tick.patch({ localPtrInt: 1 }, 1));       // 指针 0 ⇒ bad_target
+                ptrOobRec = receipt(tick.patch({ localPtrInt: 3 }, 1));        // 越界 ⇒ bad_target
+            });
+            if (typeof hNow !== "number") throw new Error("ptr-targets: at failed");
+            log.info( "at-chain: installed mode=ptr-targets");
             scheduleDump(ctx);
             return;
         }
@@ -953,6 +987,18 @@ const plugin = {
             put(ctx, OUT_C, badTarget);
             put(ctx, OUT_N, patchReceipts.length);
             for (const id of patchSubs) ctx.off(id);
+            return true;
+        }
+        if (mode === "ptr-targets") {
+            const okRec = (r) => (r && r.accepted && r.applied ? 1 : 0);
+            const codeIs = (r, code) => (r && r.code === code ? 1 : 0);
+            put(ctx, OUT_A, ptrLegacyTypeError);  // 旧名 ⇒ TypeError
+            put(ctx, OUT_B, ptrLegacyMessage);    // 文案点名 localPtrInt
+            put(ctx, OUT_C, okRec(localPtrIntRec));  // {localPtrInt:0} 回执 applied
+            put(ctx, OUT_N, codeIs(ptrNullRec, "bad_target"));  // 指针 0
+            put(ctx, OUT_F0, codeIs(ptrOobRec, "bad_target"));  // 越界
+            put(ctx, OUT_F1, localPtrIntRec && localPtrIntRec.code === "" ? 1 : 0);
+            // ★ 不在这里 `ctx.off(hNow)`：C++ 用例还要"下一拍派发 ⇒ 恢复"这条腿（收口由 Run 结束负责）。
             return true;
         }
         if (mode === "once-tick-writable") {

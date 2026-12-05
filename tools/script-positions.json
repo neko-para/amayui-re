@@ -375,6 +375,11 @@
       "banner": [
         "// ===========================================================================",
         "// INFOIT.BIN（doc: `docs/03-emulator/scripts/INFOIT.md` §位置区间）",
+        "//",
+        "// ★ 2026-12-06 新增五个锚，服务 `alchemy-helper` 的「材料行 → 跳到该材料的 tab/行」：",
+        "//   `INFOIT_SCRIPTLET_JMP_POS` = 主循环尾的 `jmp label_000005ac`（scriptlet 的唯一入口；每轮都走），",
+        "//   然后是三个**绘制函数入口** + 一个**页几何函数入口** —— 全部按 `callGuest` 直接调（它们各自以 `ret` 结束）。",
+        "//   ⛔ 它们的相邻关系是**静态网格**读数（视图 `:86` / `:627` / `:1302` / `:1508` / `:1553`），不是 run 读数。",
         "// ==========================================================================="
       ]
     },
@@ -385,6 +390,30 @@
     {
       "kind": "position",
       "name": "INFOIT_READ_INPUT_HI"
+    },
+    {
+      "kind": "position",
+      "name": "INFOIT_SCRIPTLET_JMP_POS"
+    },
+    {
+      "kind": "position",
+      "name": "INFOIT_GEOMETRY_POS"
+    },
+    {
+      "kind": "position",
+      "name": "INFOIT_DRAW_TAB_POS"
+    },
+    {
+      "kind": "position",
+      "name": "INFOIT_DRAW_SCROLL_POS"
+    },
+    {
+      "kind": "position",
+      "name": "INFOIT_DRAW_HILITE_POS"
+    },
+    {
+      "kind": "position",
+      "name": "INFOIT_SCROLL_STEP_POS"
     },
     {
       "kind": "section",
@@ -1081,7 +1110,7 @@
       "note": [
         "// **静态门的第一条读**（`eq (local-int c) (local-ptr 2) 1` @`0x03A0`）：它读的 dword =",
         "// `eb5c1[map*50 + slot]`（视图里 `lookup-array-2d … 32 …` 的 `32` 是**十六进制** = 50）。",
-        "// `ctx.at({ script: \"DRAWOBJ.BIN\", pos: DRAWOBJ_GATE_EQ }, …)` 里每拍 `tick.patch({ ptrLocal: 2 }, 1)` 在这一条",
+        "// `ctx.at({ script: \"DRAWOBJ.BIN\", pos: DRAWOBJ_GATE_EQ }, …)` 里每拍 `tick.patch({ localPtrInt: 2 }, 1)` 在这一条",
         "// **临时**把 `local-ptr 2` 指向的 dword 改成 1（handler 之后、指令执行之前写；下一拍按 CAS 恢复）⇒ 静态门通过、净变化 0。",
         "// 门的另外三腿：`511080[type]==3`、`flags&6==2`、`25c00[map*100 + row]` 的 bit `col`（实测为 1）。"
       ]
@@ -1310,6 +1339,136 @@
         "read-mouse-button (local-int 7d9)"
       ],
       "pos": 1784
+    },
+    {
+      "name": "INFOIT_SCRIPTLET_JMP_POS",
+      "script": "INFOIT.BIN",
+      "baselineIndex": 72,
+      "at": 4,
+      "to": "start",
+      "window": [
+        "jcc (local-int b3f7) label_? ffffffff",
+        "eq (local-int b3f7) (local-int 7dd) 2",
+        "jcc (local-int b3f7) label_? ffffffff",
+        "sleep 0",
+        "jmp label_?"
+      ],
+      "pos": 1580,
+      "note": [
+        "// INFOIT **主轮询体**尾的 `jmp label_000005ac`（视图 `:86`；`pos 0x62C`）—— scriptlet POC 的入口点。",
+        "// 它是 `0x8C jmp` + 操作数 type 0（raw）⇒ 宿主可以把它改写成\"跳到 scratch 页\"，payload 尾条再",
+        "// `jmp` 回**原目标** `label_000005ac`（主轮询体入口）⇒ 本脚本的循环照旧。",
+        "// ★ 每轮轮询都执行（`get-input-type` / `eq,jcc` ×2 / `sleep 0` 之后）⇒ `ctx.at` 在 INFOIT 在屏期间",
+        "//   任何一拍注册都能命中；消费方 = `alchemy-helper.ts` 的材料跳转状态机（phase 3 / 4 各用一次）。",
+        "// ⚠ `sleep 0` ⇒ 这个循环转得**很快**：handler 只在 `jumpPhase` 的两拍里做事，其余拍只 `next()`。"
+      ]
+    },
+    {
+      "name": "INFOIT_GEOMETRY_POS",
+      "script": "INFOIT.BIN",
+      "baselineIndex": 442,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "mov (local-int a444) 0",
+        "lookup-array (local-ptr 2) (local-int a43c) (local-int a44c)",
+        "lte (local-int b3f7) (local-ptr 2) 12",
+        "jcc (local-int b3f7) ffffffff label_?"
+      ],
+      "pos": 9460,
+      "note": [
+        "// `label_000024F4`（视图 `:627`；`pos 0x24F4`）= **页几何 + 热区重排**函数入口：",
+        "// 第一条就 `mov (local-int a444) 0`（**切 tab / 进屏都清滚动**），随后按 `a43c[a44c]` 重算",
+        "// `a446`（本页行数）/ `a448`（最大首行）/ `a447`（thumb 长）/ `3f6`（thumb y）与 29 项热区",
+        "// （含把选中 tab 的命中带拔高）。函数以 `ret` 结束（视图 `:732`）⇒ 可直接 `call`。",
+        "// ★ 消费方 = `alchemy-helper.ts` 的材料跳转 phase 3：`edit.local.set(a44c, T)` 之后 `callGuest` 它，",
+        "//   让页几何按新 tab 重算（⛔ 不写 `movLocal`：那是单拍 one-shot，几何不会留到下一步）。"
+      ]
+    },
+    {
+      "name": "INFOIT_DRAW_TAB_POS",
+      "script": "INFOIT.BIN",
+      "baselineIndex": 965,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "add (local-int b3f7) 1d4c0 7d0",
+        "detach-texture (local-int b3f7) c8",
+        "add (local-int b3f7) 1d4c0 8fc",
+        "detach-texture (local-int b3f7) c8"
+      ],
+      "pos": 25984,
+      "note": [
+        "// `label_00006580`（视图 `:1302`；`pos 0x6580`）= **右侧总绘**（tab 条 + 列表行 + 计数行 + 详情）函数入口。",
+        "// 输入只有 `a44c`（画 tab 条）/ `a444`+`a446`（画行）/ `a44e`（详情）⇒ 换 tab 后重画一次即可。",
+        "// ★ 消费方 = `0x1B14`（page-step 例程）在 `:498` 内部 `call` 它；`alchemy-helper.ts` **不直接调**。"
+      ]
+    },
+    {
+      "name": "INFOIT_DRAW_SCROLL_POS",
+      "script": "INFOIT.BIN",
+      "baselineIndex": 1129,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "add (local-int b3f7) 1d4c0 b54",
+        "detach-texture (local-int b3f7) 14",
+        "jcc (local-int a448) ffffffff label_?",
+        "add (local-int b3f7) 1d4c0 b54"
+      ],
+      "pos": 30560,
+      "note": [
+        "// `label_00007760`（视图 `:1508`；`pos 0x7760`）= **滚动条**函数入口。",
+        "// `a448 == 0`（单页）⇒ 整段直接 `ret`（不画）；否则按 `a447`（thumb 长）/ `3f6`（thumb y，由 `a444` 算）画。",
+        "// ★ 消费方 = `0x1B14` 在 `:499` 内部 `call` 它（写 `a444`/`3f6` 之后）；`alchemy-helper.ts` **不直接调**。"
+      ]
+    },
+    {
+      "name": "INFOIT_DRAW_HILITE_POS",
+      "script": "INFOIT.BIN",
+      "baselineIndex": 1166,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "call label_?",
+        "mov (local-int a44e) (local-int b3f6)",
+        "gre (local-int b3f7) (local-int 7e0) 0",
+        "lt (local-int b3f8) (local-int 7e0) (local-int 0)"
+      ],
+      "pos": 31740,
+      "note": [
+        "// `label_00007BFC`（视图 `:1553`；`pos 0x7BFC`）= **选中条 / 悬停态 / 详情刷新**函数入口：",
+        "// 先把 `b3f6`（已选物品 id）搬进 `a44e`，再判悬停项、必要时 `call 0x2CFC` 重画左面板，",
+        "// 并清 `e7852` 的\"新着\"标（`:1615-1618`）。",
+        "// ★ 消费方 = `0x1B14` 在 `:500` 内部 `call` 它；`alchemy-helper.ts` **不直接调**。"
+      ]
+    },
+    {
+      "name": "INFOIT_SCROLL_STEP_POS",
+      "script": "INFOIT.BIN",
+      "baselineIndex": 326,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "eq (local-int b3f7) (local-int a448) 0",
+        "gre (local-int b3f8) (local-int a449) 0",
+        "or (local-int b3f9) (local-int b3f7) (local-int b3f8)",
+        "jcc (local-int b3f9) ffffffff label_?",
+        "ret",
+        "gr (local-int b3f7) (local-int 7ea) 0"
+      ],
+      "pos": 6932,
+      "note": [
+        "// `label_00001b14`（视图 `:467`；`pos 0x1B14`）= INFOIT **自己的 page-step 例程** —— 引擎怎么滚一页，",
+        "// 插件就怎么滚一页（⛔ 不要在 JS 里再抄一遍 thumb 公式）。调用形状（调用者 = 滚轮 `:214` / 摇杆 `:452`、`:464`）：",
+        "//   ① `7ea`（= `INFOIT_SCROLL_STEP_LOCAL_ID`）放**方向**：`<= 0` ⇒ `+1`、`> 0` ⇒ `−1`（`:475-481` 用 `gr` 取 `7ea > 0`、`jcc` 在条件为 0 时跳到 `7eb = 1` 那支；⚠ 与直觉相反，实测见 `docs/03-emulator/scripts/INFOIT.md` §材料跳转）；",
+        "//   ② `call 0x1B14` ⇒ 它把 `a444 += 方向`（夹在 `[0, a448]` 里）、**重算 `3f6`（thumb 顶 y）**、",
+        "//      再 `call 0x6580 / 0x7760 / 0x7BFC` 重画三个块，最后 `ret`（`:492-502`）。",
+        "// ★ 所以\"滚到第 first 行\"= `edit.local.set(a444, first−1)` + `edit.local.set(7ea, 0)` + `callGuest 这里`：",
+        "//   一行 JS 公式都不抄，`3f6` 由引擎自己算 ⇒ thumb 与列表永远同源。",
+        "// ⚠ 单页（`a448 == 0`）/ 拖动中（`a449 >= 0`）它会**提前返回**（`:468-472`）⇒ 单页时不要走这条路",
+        "//   （`0x24F4` 那时已经把 `a444 = 0`、`3f6 = 0x7A` 设好了）。"
+      ]
     },
     {
       "name": "ALCHEMY_SCRIPTLET_JMP_POS",

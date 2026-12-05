@@ -74,7 +74,7 @@ struct Entry {
     std::uint32_t opcode = 0;     // Opcode
     // ③ 改（缺省关：`at` 只装触发，⛔ 不写）
     bool patch = false;
-    InstrPatchKind kind = InstrPatchKind::PtrDword;
+    InstrPatchKind kind = InstrPatchKind::LocalPtrInt;
     std::uint32_t index = 0;
     std::uint32_t value = 0;
     std::uint32_t max_hits = 0;
@@ -412,7 +412,8 @@ void recomputeGates() {
 bool targetAddressIn(GuestMemory& mem, const Frame& f, InstrPatchKind kind, std::uint32_t index,
                      std::uint32_t* addr) {
     switch (kind) {
-        case InstrPatchKind::PtrDword: {
+        // ★ `LocalPtrInt`：读 `local-ptr index` 的槽值（指针），patch 它**指向**的 dword（⛔ 不是槽本身）。
+        case InstrPatchKind::LocalPtrInt: {
             if (index >= f.ptr_count) return false;
             std::uint32_t p = 0;
             if (!read32(mem, f.ptr_base + 4 * index, &p) || p == 0) return false;
@@ -430,7 +431,7 @@ bool targetAddressIn(GuestMemory& mem, const Frame& f, InstrPatchKind kind, std:
             if (!read32(mem, f.engine + kGlobalIntBase, &base) || base == 0) return false;
             if (!read32(mem, f.engine + kGlobalIntCount, &count)) return false;
             // ★ S2c-2 复审 F7：`count` 是**槽数**，合法 id = 0..count-1 ⇒ 判 `>=`（与 LocalInt /
-            //   PtrDword 同口径）。修前是 `>`：`{globalId: count}` 通过校验，随后写到池外一格。
+            //   LocalPtrInt 同口径）。修前是 `>`：`{globalInt: count}` 通过校验，随后写到池外一格。
             if (index >= count) return false;
             *addr = base + 4 * index;
             return true;
@@ -490,8 +491,8 @@ void notifyReleased(std::uint32_t handle) {
 
 const char* instrPatchKindName(InstrPatchKind kind) {
     switch (kind) {
-        case InstrPatchKind::PtrDword:
-            return "ptrDword";
+        case InstrPatchKind::LocalPtrInt:
+            return "localPtrInt";
         case InstrPatchKind::LocalInt:
             return "localInt";
         case InstrPatchKind::GlobalInt:
@@ -585,7 +586,8 @@ bool instrHookSetPatch(std::uint32_t handle, bool enabled, InstrPatchKind kind, 
         if (err != nullptr) *err = nullptr;
         return true;
     }
-    if (kind == InstrPatchKind::PtrDword && index > 63) return fail("bad_target");
+    // ★ 指针 local 的下标上界（真正"槽在不在"仍由 `targetAddressIn` 按现场帧判）。
+    if (kind == InstrPatchKind::LocalPtrInt && index > 63) return fail("bad_target");
     if (kind == InstrPatchKind::ScriptArg && (index == 0 || index > 63)) return fail("bad_target");
     e->patch = true;
     e->kind = kind;
@@ -613,7 +615,7 @@ bool instrHookSetTickPatch(std::uint32_t handle, InstrPatchKind kind, std::uint3
     State& st = state();
     if (!st.dispatching || st.probe_frame == nullptr || st.probe_mem == nullptr) return fail("not_hit");
     if (e->hit_serial != st.probe_serial) return fail("not_hit");  // 本拍没命中（不是这个 Tick 的拍）
-    // ★ scriptlet：`ScriptArg` 写的是**裸 raw**（type 0 的立即值不过 ENC），不需要本帧 key。
+    // ★ scriptlet：`ScriptArg` 写的是**裸 raw**（type 0 的立即操作数不过 ENC），不需要本帧 key。
     const bool raw_patch = kind == InstrPatchKind::ScriptArg;
     if (!raw_patch && !st.probe_frame->has_key) return fail("no_key");
     std::uint32_t addr = 0;
@@ -666,6 +668,31 @@ bool instrHookSetTickPatch(std::uint32_t handle, InstrPatchKind kind, std::uint3
     return true;
 }
 
+bool instrHookEditLocal(std::uint32_t index, std::uint32_t value, const char** err) {
+    auto fail = [err](const char* why) {
+        if (err != nullptr) *err = why;
+        return false;
+    };
+    // ★ 窗口与 `instrHookSetTickPatch` 同一份：只在 `on_hits` 里有效（"当前帧"只在那时存在）。
+    State& st = state();
+    if (!st.dispatching || st.probe_frame == nullptr || st.probe_mem == nullptr) return fail("not_hit");
+    const Frame& f = *st.probe_frame;
+    // ★ 判据顺序 = 先目标、后 key、最后写（与头文件列的回执词表同序）。越界 ⇒ 连 key 都不看，
+    //   因为"这个槽不存在"比"编不了码"更根本。
+    if (index >= f.int_count) return fail("bad_target");
+    if (!f.has_key) return fail("no_key");
+    const std::uint32_t addr = f.int_base + 4 * index;
+    // ★ **持久写**：`encodeInt` → `write32`，**不** `recordPending`（下一拍不恢复）。
+    if (!write32(*st.probe_mem, addr, encodeInt(value, f.key))) return fail("bad_target");
+    // ★ 与 `writeGlobal` 同一条口径（S0 缺陷 2 的另一半）：**持久写赢过瞬时覆盖** ⇒ 把同一地址
+    //   上已挂的 pending 撤销（`on_hits` 之前 entry 循环里的持久 patch 可能已经写过这一格）。
+    //   不撤销的后果不是值错（CAS 也会拒绝写回），而是下一拍白记一次 `restore_conflicts`
+    //   （= 把"持久写赢"记成"冲突"，假读数）。
+    instrHookCancelPendingAt(addr);
+    if (err != nullptr) *err = nullptr;
+    return true;
+}
+
 bool instrHookScriptletBuild(const ScriptletOp* ops, std::size_t count, std::uint32_t resume_raw,
                              std::uint8_t* out, std::size_t cap, std::size_t* len, const char** err) {
     auto fail = [err](const char* why) {
@@ -690,6 +717,19 @@ bool instrHookScriptletBuild(const ScriptletOp* ops, std::size_t count, std::uin
             case ScriptletOpKind::MovGlobal:
                 // `mov (global-int id) value` = 0x55 / type 3 / raw id / type 0 / raw value
                 if (!emit(0x55u) || !emit(3u) || !emit(op.id) || !emit(0u) || !emit(op.value)) {
+                    return fail("out_full");
+                }
+                break;
+            case ScriptletOpKind::MovLocal:
+                // `mov (local-int id) value` = 0x55 / type **9** / raw id / type 0 / raw value
+                // ★ 与 MovGlobal 同构，**只有 operand 1 的 type 不同**（9 = local-int、3 = global-int）。
+                //   ★ 为什么是 9 而不是 1：type 1 是 **float** 立即数（`age-format` 的 `getTypeLabel`
+                //   / `getType` 表）；语料里 `mov (local-int …)` 的 operand 1 type 逐字节就是 9
+                //   （ALCHEMY.BIN 0x64 = `55 09 … 35 1A 01 00 00 … 06`；INFOIT.BIN 0x24E0 =
+                //   `55 09 … 4C A4 … 0`）。编成 1 会被引擎当 float ⇒ local 一个字节都不写（静默不生效）。
+                //   `id` 的帧内上界（`id < int_count`）不在这里判 —— 编码器拿不到帧，
+                //   由 `instrHookScriptlet` 在写 guest 之前按现场帧校验。
+                if (!emit(0x55u) || !emit(9u) || !emit(op.id) || !emit(0u) || !emit(op.value)) {
                     return fail("out_full");
                 }
                 break;
@@ -759,6 +799,14 @@ bool instrHookScriptlet(std::uint32_t handle, const ScriptletOp* ops, std::size_
         if (target >= kScriptletArenaEa && target < kScriptletArenaEa + kScriptletArenaBytes) {
             return fail("bad_target");
         }
+    }
+    // ★ `movLocal` 的 **帧相关**校验（编码器拿不到帧）：`id` 是当前帧的 int local **槽号** ⇒
+    //   必须 `< 帧的 int_count`（与 `InstrPatchKind::LocalInt` / `targetAddressIn` 同一个口径）。
+    //   ⛔ 在写 guest / 占槽之前 —— 越界 ⇒ `bad_target`，不写一个字节、不消耗 slot（否则会写进
+    //   相邻 local / 池外，静默坏）。
+    for (std::size_t i = 0; i < count; ++i) {
+        if (ops[i].kind != ScriptletOpKind::MovLocal) continue;
+        if (ops[i].id >= f.int_count) return fail("bad_target");
     }
     std::uint32_t slot = 0;
     if (!scriptletAllocate(mem, &slot)) return fail("no_slot");

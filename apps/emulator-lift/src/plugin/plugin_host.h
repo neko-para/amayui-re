@@ -173,6 +173,9 @@ public:
 
     bool editGlobalSet(lift::GlobalKind kind, std::uint32_t id, const lift::GlobalValue& value,
                        const char** code) override;
+    // ★ `tick.edit.local.set`：直接转发 `runtime/instr_hook.h` 的 `instrHookEditLocal`
+    //   （⛔ 不经 `EditSink` —— 那个只持 `mem`，拿不到"当前帧"）。窗口 / 回执词表见头文件。
+    bool editLocalSet(std::uint32_t index, std::uint32_t value, const char** code) override;
     // ---- 脚本指令点订阅（`ctx.at` / `once` / `waitAny` / `Tick.patch` / `ctx.off`）----
     std::uint32_t instrHookAddWhere(const lift::InstrHookWhere& where, lift::InstrHookKind kind,
                                     const char** err) override;

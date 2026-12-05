@@ -33,7 +33,7 @@
 //     （= 每进一次 DRAWOBJ），语义与 v1 `afterPosition(..., mode:"reenter")` 等价，而且**不依赖读点**
 //     （v1 靠 `0x64/0x2C4` 的 `peekMsg` 读点才 fire；v2 是脚本派发点，更精确）。
 //   · 静态门 = `ctx.at({script:"DRAWOBJ.BIN", pos: DRAWOBJ_GATE_EQ}, (tick) => { if (enabled)
-//     tick.patch({ptrLocal:2}, 1); })`：每拍瞬时覆盖（handler 之后、指令执行之前写；下一拍 CAS 恢复）。
+//     tick.patch({localPtrInt:2}, 1); })`：每拍瞬时覆盖（handler 之后、指令执行之前写；下一拍 CAS 恢复）。
 //     v1 的 `ctx.hook.at` + `handle.patch` 是"装一次、每命中都覆盖"；v2 是"每命中重新 patch 一次"——
 //     语义等价（都只在 `DRAWOBJ 0x03A0` 那一拍覆盖、净变化 0），代价是每次多一次 JS 调用。
 //   · `on` / `diag` 仍然**每次 fire 重读**（`./lib/settings.ts` 的 `ctx.config` 门 = Run 侧入口；
@@ -280,7 +280,7 @@ let gateSub: number | undefined;
  * `eb5c1[map*50 + slot]`（"这个点位触发过"）。未触发的点位读到 0 ⇒ 静态门不过 ⇒ 走动效分支，
  * 而 `flags` 的 bit2=0 又把动效 alpha 清零 ⇒ **画面里什么都看不到**。
  *
- * 本插件在那条指令上装一条订阅：每条命中拍都把 `{ptrLocal: 2} → 1` 作**本拍瞬时覆盖**——指令执行前
+ * 本插件在那条指令上装一条订阅：每条命中拍都把 `{localPtrInt: 2} → 1` 作**本拍瞬时覆盖**——指令执行前
  * 写、执行完立刻恢复 ⇒ 静态门通过（画出 `0xFA+type` 的静态纹理），`eb5c1` 的持久值**净变化 0**。
  * ⛔ 不用 `ctx.edit.global.set` 写 `eb5c1`：那是**改存档真值**（用户裁决 2026-11-26）。
  *
@@ -293,7 +293,7 @@ function syncGate(ctx: RunCtx, on: boolean): void {
         const id = ctx.at({ script: DRAWOBJ_SCRIPT, pos: DRAWOBJ_GATE_EQ }, (tick, next) => {
             // ★ `enabled` = 本拍 `fp:draw` 从配置读到的开关（同一次 DRAWOBJ 入口先跑 0x003C，再跑
             //   0x03A0）⇒ 这里与 v1 的"装/撤 hook"等价，但不需要重建订阅表。
-            if (enabled) tick.patch({ ptrLocal: 2 }, 1);
+            if (enabled) tick.patch({ localPtrInt: 2 }, 1);
             next();
         });
         if (id === undefined) {
@@ -303,7 +303,7 @@ function syncGate(ctx: RunCtx, on: boolean): void {
         gateSub = id;
         log.info(
             `field-points: 静态门订阅已装（${DRAWOBJ_SCRIPT} pos=0x${DRAWOBJ_GATE_EQ.toString(16)} ` +
-                "ptrLocal=2 value=1；每拍本拍覆盖）",
+                "localPtrInt=2 value=1；每拍本拍覆盖）",
         );
         return;
     }

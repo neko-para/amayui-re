@@ -2085,6 +2085,8 @@ bool runSideAllowed(Impl* impl, lift::ui::PluginCallHost* host) {
 //   函数体在下面（`ctx` 的成员构造之后），顺序与 d.ts 的成员顺序一致。
 // ★ S2c-2：Tick 的写面（门 = `editAttached()` / `inputAttached()` + tick 未 stale）。
 JSValue jsTickEditGlobalSet(JSContext*, JSValueConst, int, JSValueConst*);
+// ★ 持久 local 写（`tick.edit.local.set`）：只当前帧、**不登记恢复**（与 `tick.patch` 相反）。
+JSValue jsTickEditLocalSet(JSContext*, JSValueConst, int, JSValueConst*);
 JSValue jsTickInputClick(JSContext*, JSValueConst, int, JSValueConst*);
 JSValue jsTickInputMove(JSContext*, JSValueConst, int, JSValueConst*);
 JSValue jsTickInputDown(JSContext*, JSValueConst, int, JSValueConst*);
@@ -2253,16 +2255,21 @@ Value makeUiObject(Impl& impl) {
 
 // ★ S2c-2：`edit` / `input` 两个 API 对象**只挂在 Tick 上**（guest 写的唯一入口）：
 //   门 = `*Attached()` + `tickRefOf` 未 stale。⛔ 不复制第二套校验 / 回执。
+// ★ `edit` 现在有两个成员：`global.set`（跨帧 script global，经 `EditSink`）与
+//   `local.set`（本帧 int local，经 `instr_hook`；**持久、不还原**、只当前帧）。
 Value makeEditApi(Impl& impl) {
     JSContext* ctx = impl.ctx;
     Value edit = qjs::newObject(ctx);
     Value global = qjs::newObject(ctx);
-    if (edit.isException() || global.isException()) {
+    Value local = qjs::newObject(ctx);
+    if (edit.isException() || global.isException() || local.isException()) {
         qjs::clearException(ctx);
         return Value::exception(ctx);
     }
     if (!setFunction(ctx, global.raw(), "set", jsTickEditGlobalSet, 3, nullptr) ||
-        !qjs::setProperty(ctx, edit.raw(), "global", std::move(global))) {
+        !setFunction(ctx, local.raw(), "set", jsTickEditLocalSet, 2, nullptr) ||
+        !qjs::setProperty(ctx, edit.raw(), "global", std::move(global)) ||
+        !qjs::setProperty(ctx, edit.raw(), "local", std::move(local))) {
         qjs::clearException(ctx);
         return Value::exception(ctx);
     }
@@ -3060,6 +3067,56 @@ JSValue jsTickEditGlobalSet(JSContext* ctx, JSValueConst this_val, int argc, JSV
     return editGlobalSetTrampoline(ctx, this_val, argc, argv);
 }
 
+// ★ `tick.edit.local.set(index, value)` —— 写**当前 tick 那一拍**当前帧的 int local：
+//   **持久、不还原、只当前帧**（与 `tick.patch` 的 one-shot 相反）。门 = stale Tick + 宿主来路；
+//   `index` / `value` 是结构错 ⇒ TypeError；宿主侧失败 ⇒ 回执 `{accepted:false,applied:false,code}`
+//   （`not_hit` / `bad_target` / `no_key`，由 `instr_hook` 给词）。
+JSValue editLocalSetTrampoline(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
+    try {
+        lift::ui::PluginCallHost* host = callHost(ctx);
+        Impl* impl = implOf(ctx);
+        const char* api = "tick.edit.local.set";
+        if (tickStaleError(ctx, this_val, impl, api)) return JS_EXCEPTION;
+        if (host == nullptr) {
+            return JS_ThrowTypeError(ctx, "%s: 不在插件上下文里（没有宿主来路）", api);
+        }
+        if (argc < 2) return JS_ThrowTypeError(ctx, "%s(index, value)", api);
+        // ★ 与 `tick.local.*` / `where` 同一套严格整数口径（有限、整数、⛔ 不截断小数）。
+        std::string why;
+        std::uint32_t index = 0;
+        Value index_v(ctx, JS_DupValue(ctx, argv[0]));
+        if (!readAtWhereU32(ctx, index_v, "index", 0.0, 4294967295.0, &index, &why)) {
+            return JS_ThrowTypeError(ctx, "%s: %s", api, why.c_str());
+        }
+        // value 走 `int/uint` global 同一个数值口径（`ToUint32`：-1 → 0xFFFFFFFF），
+        // 但**先判是数字** ⇒ 字符串不会被隐式转换。
+        if (!JS_IsNumber(argv[1])) {
+            return JS_ThrowTypeError(ctx, "%s: value 必须是数字", api);
+        }
+        std::uint32_t value = 0;
+        if (!qjs::toUint32(ctx, argv[1], &value)) {
+            qjs::clearException(ctx);
+            return JS_ThrowTypeError(ctx, "%s: value 必须是数字", api);
+        }
+        const char* code = nullptr;
+        const bool ok = host->editLocalSet(index, value, &code);
+        // 持久写是**立即**的：accepted = applied（⛔ 不是"排队成功"）；回执形状与 global 同。
+        Value out = makeReceiptObject(ctx, ok, false, ok, code, 0, 0);
+        if (out.isException()) {
+            qjs::clearException(ctx);
+            return JS_ThrowTypeError(ctx, "%s: 回执对象写入失败", api);
+        }
+        return out.take();
+    } catch (...) {
+        return JS_ThrowTypeError(ctx, "%s: 宿主异常（C++ exception at script boundary）",
+                                 "tick.edit.local.set");
+    }
+}
+
+JSValue jsTickEditLocalSet(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
+    return editLocalSetTrampoline(ctx, this_val, argc, argv);
+}
+
 // =====================================================================================
 
 // =====================================================================================
@@ -3684,37 +3741,38 @@ JSValue jsCtxOff(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValueCon
     }
 }
 
-// `{ptrLocal|localInt|globalId}` 三选一（`handle.patch` 与 `tick.patch` **同一份**解析）。
-// 返回 targets（0 / 1）；>1 由调用方报 TypeError。
+// `{localInt|globalInt|localPtrInt}` 三选一（`handle.patch` 与 `tick.patch` **同一份**解析）。
+// ★ `localPtrInt` = patch `local-ptr n` **指向**的 dword（按 int 语义写：ENC），⛔ 不是指针槽本身；
+//   `localInt` / `globalInt` 才是槽本身。
 int readPatchTargetArg(JSContext* ctx, JSValueConst value, lift::InstrPatchKind* kind,
                        std::uint32_t* index, std::string* why) {
-    std::int32_t ptr_local = -1;
+    std::int32_t local_ptr_int = -1;
     std::int32_t local_int = -1;
-    std::int32_t global_id = -1;
+    std::int32_t global_int = -1;
     // ★ scriptlet：`{scriptArg:n}` = 第 n 个操作数（1..N）的裸 raw。POC 不把它放进 `plugin.d.ts`
     //   的 `InstrHookTarget`（JS 面的正式入口是 `tick.scriptlet`），但解析器支持它（内部 / 夹具）。
     std::int32_t script_arg = -1;
-    if (!readInt32(ctx, value, "ptrLocal", false, -1, &ptr_local, why) ||
+    if (!readInt32(ctx, value, "localPtrInt", false, -1, &local_ptr_int, why) ||
         !readInt32(ctx, value, "localInt", false, -1, &local_int, why) ||
-        !readInt32(ctx, value, "globalId", false, -1, &global_id, why) ||
+        !readInt32(ctx, value, "globalInt", false, -1, &global_int, why) ||
         !readInt32(ctx, value, "scriptArg", false, -1, &script_arg, why)) {
         return -1;
     }
     int targets = 0;
-    if (ptr_local >= 0) targets += 1;
+    if (local_ptr_int >= 0) targets += 1;
     if (local_int >= 0) targets += 1;
-    if (global_id >= 0) targets += 1;
+    if (global_int >= 0) targets += 1;
     if (script_arg >= 0) targets += 1;
     if (targets == 1) {
-        if (ptr_local >= 0) {
-            *kind = lift::InstrPatchKind::PtrDword;
-            *index = static_cast<std::uint32_t>(ptr_local);
+        if (local_ptr_int >= 0) {
+            *kind = lift::InstrPatchKind::LocalPtrInt;
+            *index = static_cast<std::uint32_t>(local_ptr_int);
         } else if (local_int >= 0) {
             *kind = lift::InstrPatchKind::LocalInt;
             *index = static_cast<std::uint32_t>(local_int);
-        } else if (global_id >= 0) {
+        } else if (global_int >= 0) {
             *kind = lift::InstrPatchKind::GlobalInt;
-            *index = static_cast<std::uint32_t>(global_id);
+            *index = static_cast<std::uint32_t>(global_int);
         } else {
             *kind = lift::InstrPatchKind::ScriptArg;
             *index = static_cast<std::uint32_t>(script_arg);
@@ -3744,7 +3802,7 @@ JSValue jsTickPatch(JSContext* ctx, JSValueConst this_val, int argc, JSValueCons
         const int targets = readPatchTargetArg(ctx, argv[0], &kind, &index, &why);
         if (targets < 0) return JS_ThrowTypeError(ctx, "tick.patch: %s", why.c_str());
         if (targets != 1) {
-            return JS_ThrowTypeError(ctx, "tick.patch: 要给 ptrLocal / localInt / globalId 之一");
+            return JS_ThrowTypeError(ctx, "tick.patch: 要给 localPtrInt / localInt / globalInt 之一");
         }
         if (argc < 2) return JS_ThrowTypeError(ctx, "tick.patch(target, value)");
         double value_d = 0.0;
@@ -3776,8 +3834,8 @@ JSValue jsTickPatch(JSContext* ctx, JSValueConst this_val, int argc, JSValueCons
 }
 
 // `tick.scriptlet(ops)`（POC）：把一段**白名单指令流**写到 arena，入口 = 本拍命中的 `0x8C jmp`。
-//   ops 元素 = `{op:"movGlobal", id, value}` / `{op:"callScript", id}` / `{op:"callGuest", pos}`；
-//   最多 16 条（`kScriptletMaxOps`）。
+//   ops 元素 = `{op:"movGlobal", id, value}` / `{op:"movLocal", id, value}` /
+//   `{op:"callScript", id}` / `{op:"callGuest", pos}`；最多 16 条（`kScriptletMaxOps`）。
 //   ★ 结构错（不是数组 / 未知 op / 未知字段 / 非整数）⇒ **TypeError**（不产生回执）；
 //     入口不是 `0x8C`（或操作数 type≠0 / 编码失败 / 目标越界 / 槽满）⇒ 回执 `{accepted:false,applied:false,code}`。
 //   ★ `ctx.once` 的 Tick ⇒ 回执 `once_tick`（临时条目已结算，没有落地的地方）。
@@ -3837,13 +3895,17 @@ JSValue jsTickScriptlet(JSContext* ctx, JSValueConst this_val, int argc, JSValue
                 !qjs::toString(ctx, op_v.raw(), &op_name)) {
                 qjs::clearException(ctx);
                 return JS_ThrowTypeError(
-                    ctx, "%s: ops[%u].op 必须是 \"movGlobal\" / \"callScript\" / \"callGuest\"", api, i);
+                    ctx,
+                    "%s: ops[%u].op 必须是 \"movGlobal\" / \"movLocal\" / \"callScript\" / \"callGuest\"",
+                    api, i);
             }
-            // ★ 严格字段集：`movGlobal` 只认 op/id/value，`callScript` 只认 op/id，`callGuest` 只认 op/pos。
-            //   （"其它字段"= 结构错 ⇒ TypeError；⛔ 不静默忽略，否则拼错的 id 会变成 0。）
+            // ★ 严格字段集：`movGlobal` / `movLocal` 只认 op/id/value，`callScript` 只认 op/id，
+            //   `callGuest` 只认 op/pos。（"其它字段"= 结构错 ⇒ TypeError；⛔ 不静默忽略，
+            //   否则拼错的 id 会变成 0。）
             const char* fields_of =
-                op_name == "movGlobal" ? "op/id/value"
-                                       : (op_name == "callGuest" ? "op/pos" : "op/id");
+                (op_name == "movGlobal" || op_name == "movLocal")
+                    ? "op/id/value"
+                    : (op_name == "callGuest" ? "op/pos" : "op/id");
             JSPropertyEnum* table = nullptr;
             std::uint32_t nfields = 0;
             if (JS_GetOwnPropertyNames(ctx, &table, &nfields, item.raw(),
@@ -3863,7 +3925,7 @@ JSValue jsTickScriptlet(JSContext* ctx, JSValueConst this_val, int argc, JSValue
                 JS_FreeCString(ctx, raw_key);
                 const bool allowed =
                     key == "op" || (key == "id" && op_name != "callGuest") ||
-                    (key == "value" && op_name == "movGlobal") ||
+                    (key == "value" && (op_name == "movGlobal" || op_name == "movLocal")) ||
                     (key == "pos" && op_name == "callGuest");
                 if (!allowed) {
                     bad_field = key;
@@ -3893,8 +3955,13 @@ JSValue jsTickScriptlet(JSContext* ctx, JSValueConst this_val, int argc, JSValue
                 return true;
             };
             lift::ScriptletOp parsed;
-            if (op_name == "movGlobal") {
-                parsed.kind = lift::ScriptletOpKind::MovGlobal;
+            if (op_name == "movGlobal" || op_name == "movLocal") {
+                // `mov (global-int id) value` / `mov (local-int id) value` —— 两者同构（20 B），
+                // 只有编码里的 operand 1 type 不同（3 = global-int / 9 = local-int）。`movLocal` 的
+                // `id` 是**当前帧的 int local 槽号**（帧内上界由宿主 `instrHookScriptlet` 判 ⇒
+                // 越界回执 `bad_target`）。
+                parsed.kind = op_name == "movGlobal" ? lift::ScriptletOpKind::MovGlobal
+                                                     : lift::ScriptletOpKind::MovLocal;
                 if (!read_u32("id", &parsed.id) || !read_u32("value", &parsed.value)) {
                     return JS_ThrowTypeError(
                         ctx, "%s: ops[%u].id / .value 必须是 0..2^32-1 的整数", api, i);
@@ -3912,7 +3979,9 @@ JSValue jsTickScriptlet(JSContext* ctx, JSValueConst this_val, int argc, JSValue
                 }
             } else {
                 return JS_ThrowTypeError(
-                    ctx, "%s: ops[%u].op 只认 \"movGlobal\" / \"callScript\" / \"callGuest\"", api, i);
+                    ctx,
+                    "%s: ops[%u].op 只认 \"movGlobal\" / \"movLocal\" / \"callScript\" / \"callGuest\"",
+                    api, i);
             }
             ops.push_back(parsed);
         }
@@ -4080,17 +4149,19 @@ bool makeTickObject(Impl& impl, const lift::InstrHit& hit, bool once, Value* out
     if (ok) ok = setFunction(ctx, local.raw(), "ptrDword", jsTickLocalPtrDword, 1, nullptr);
     // ---- S2c-2：写面（`edit` / `input` / `patch`）----
     //   `edit` / `input` 是 guest 写的**唯一**入口（RunCtx 没有）。★ 子对象也必须带 `__tick`：
-    //   trampoline 的 `this_val` 是 `edit.global` / `input` 本身（不是 tick 对象）。
+    //   trampoline 的 `this_val` 是 `edit.global` / `edit.local` / `input` 本身（不是 tick 对象）。
     Value edit = makeEditApi(impl);
     Value input = makeInputApi(impl);
     if (ok && !edit.isException() && !input.isException()) {
         Value edit_global = qjs::getProperty(ctx, edit.raw(), "global");
-        if (edit_global.isException() || !edit_global.isObject()) {
+        Value edit_local = qjs::getProperty(ctx, edit.raw(), "local");
+        if (edit_global.isException() || !edit_global.isObject() || edit_local.isException() ||
+            !edit_local.isObject()) {
             qjs::clearException(ctx);
             ok = false;
         } else {
             ok = markTickObject(ctx, edit.raw(), serial) && markTickObject(ctx, edit_global.raw(), serial) &&
-                 markTickObject(ctx, input.raw(), serial);
+                 markTickObject(ctx, edit_local.raw(), serial) && markTickObject(ctx, input.raw(), serial);
         }
     } else {
         if (edit.isException()) qjs::clearException(ctx);

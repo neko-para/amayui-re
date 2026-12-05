@@ -3513,6 +3513,58 @@ void caseTickPatchLimit() {
     LIFT_CHECK(!f.host->failed());
 }
 
+// `plugin/tick-patch-local-ptr-int`：`{localPtrInt:N}` = patch `local-ptr N` **指向**的 dword
+//   （int 语义：写 ENC）；旧名 `{ptrLocal}` ⇒ TypeError（文案点名 `localPtrInt`）；
+//   指针 0 / index 越界 ⇒ 回执 `bad_target`。红 = 解引用退化 / 旧名被静默接受 / 坏目标写了字节。
+void caseTickPatchLocalPtrInt() {
+    lift_test::g_current_case = "plugin/tick-patch-local-ptr-int";
+    Fixture f;
+    if (!loadAtChain(f, "ptr-targets")) return;
+    LIFT_CHECK(installInstrFrame(f.mem));
+    LIFT_CHECK(installInstrLocalValues(f.mem));  // ptr0 → kInstrLocalTarget（语义 9）、ptr1 = 0
+    f.pump();
+    dumpFail(f);
+    LIFT_CHECK(!f.host->failed());
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.host->instrHookList().size()), 1);
+
+    dispatchInstr(f, kInstrPos);  // handler 设 one-shot；probe 在 handler 之后应用好的那一个
+    dumpFail(f);
+    LIFT_CHECK(!f.host->failed());
+    // ★ `{localPtrInt:0}`：写 ENC(11)（读回 DEC == 11）—— 地址是 ptr0 **指向**的 dword，不是 ptr 槽。
+    LIFT_CHECK_EQ_U32(f.mem.rd32(kInstrLocalTarget), lift::encodeInt(11u, kFxKey));
+    LIFT_CHECK_EQ_U32(lift::decodeInt(f.mem.rd32(kInstrLocalTarget), kFxKey), 11u);
+    LIFT_CHECK_EQ_U32(f.mem.rd32(kInstrPtrBase), kInstrLocalTarget);  // 指针槽本身没被改
+
+    f.pump();  // phase 0：回执读数
+    dumpFail(f);
+    LIFT_CHECK(!f.host->failed());
+    LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutA), 1u);  // 旧名 {ptrLocal} ⇒ TypeError
+    LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutB), 1u);  // 文案点名 localPtrInt
+    LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutC), 1u);  // {localPtrInt:0} applied
+    LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutN), 1u);  // 指针 0 ⇒ bad_target
+    LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutF0), 1u); // index 越界 ⇒ bad_target
+    LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutF1), 1u); // {localPtrInt:0} 没有 code
+
+    // 下一条指令派发 ⇒ 恢复**最初** raw（语义 9 的 ENC）。
+    dispatchInstr(f, kInstrPos + 8u);
+    dumpFail(f);
+    LIFT_CHECK(!f.host->failed());
+    LIFT_CHECK_EQ_U32(f.mem.rd32(kInstrLocalTarget), lift::encodeInt(9u, kFxKey));
+    {
+        const std::vector<lift::InstrHookStatus> rows = f.host->instrHookList();
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(rows.size()), 1);
+        if (rows.size() == 1) {
+            LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(rows[0].restores), 1);
+            LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(rows[0].restore_conflicts), 0);
+            LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(rows[0].skips), 0);
+        }
+    }
+    f.pump();
+    dumpFail(f);
+    LIFT_CHECK(!f.host->failed());
+}
+
+
 // `plugin/tick-once-tick-writable`：`once` resolve 的 `.then` 里 `tick.local` / `tick.edit` 可用
 //   （continuation 在同一入口的 drain 里 ⇒ Tick 还没 stale）。
 void caseTickOnceTickWritable() {
@@ -5196,6 +5248,7 @@ int main() {
     caseTickStaleWrite();
     caseTickPatchCas();
     caseTickPatchLimit();
+    caseTickPatchLocalPtrInt();
     caseTickOnceTickWritable();
     // ---- S2c-2 复审收口（F2 once 的 Tick 不许 patch / F1 where 的 null 字段）----
     caseTickPatchOnceTick();

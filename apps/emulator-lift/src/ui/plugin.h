@@ -140,6 +140,18 @@ public:
     // ---- Edit（立即）----
     virtual bool editGlobalSet(lift::GlobalKind kind, std::uint32_t id, const lift::GlobalValue& value,
                               const char** code) = 0;
+    // ---- Edit · **当前帧 local**（持久写；⛔ 不登记恢复）----
+    // 语义 = `tick.edit.local.set(index, value)`：写**这一拍**当前帧的 int local，立即生效、**不还原**。
+    // 与 `Tick.patch`（one-shot、下一拍恢复）是**两件事**（用户口径：⛔ 不给 `tick.patch` 加持久模式）。
+    // ★ 窗口 = `instrHookProbe` 的 `on_hits`（"当前帧"只在那时存在）⇒ 窗口外 `not_hit`。
+    // 失败 ⇒ false + `*code`：`not_wired` / `not_hit` / `bad_target` / `no_key`。
+    // ★ 默认实现 = "没接线"（`not_wired`）：⛔ 不静默成功 —— 那会让插件以为写进去了。
+    virtual bool editLocalSet(std::uint32_t index, std::uint32_t value, const char** code) {
+        (void)index;
+        (void)value;
+        if (code != nullptr) *code = "not_wired";
+        return false;
+    }
 
     // ---- Input（串行；下一读点 / 一读点一条）----
     virtual lift::plugin::Receipt inputClick(int x, int y, lift::MouseButton button) = 0;

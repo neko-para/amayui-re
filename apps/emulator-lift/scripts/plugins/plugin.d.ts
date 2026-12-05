@@ -74,6 +74,15 @@ declare module "@amayui/lift-plugin" {
         readonly global: {
             set<K extends GlobalKind>(kind: K, id: number, value: GlobalValue<K>): Receipt;
         };
+        /**
+         * 当前 tick 那一拍**当前帧**的 int local。★ **持久**：立即写进 guest、**不登记恢复**，
+         * 下一拍（乃至以后）读到的仍是新值（与 `tick.patch` 的 one-shot 相反）。
+         * 只作用于**产生这个 Tick 的那次入口**的那一帧（`stale_tick` 与窗口外 ⇒ 回执 `not_hit`）。
+         * 失败回执：`bad_target`（下标 ≥ 本帧 int_count / 地址不可写）、`no_key`（本帧没有 ENC key）。
+         */
+        readonly local: {
+            set(index: number, value: number): Receipt;
+        };
     }
 
     /** Input：串行、下一读点/按预算；一读点最多一条 guest 写。 */
@@ -112,27 +121,37 @@ declare module "@amayui/lift-plugin" {
         readonly pos: number;
         readonly opcode?: number;
     }
-    /** `Tick.local`：活读 guest local；越界 / 指针 0 / 没有 key ⇒ undefined。 */
+    /** `Tick.local`：活读 guest local；越界 / 指针 0 / 没有 key ⇒ undefined。
+     *  ★ 读 API 的 `ptrDword` 是 **DEC 语义值**（= 写目标 `localPtrInt` 的同一语义）；读 API 的命名是
+     *    另一件事（本轮只改 patch 目标的名字）。 */
     export interface TickLocal {
         int(index: number): number | undefined;
         ptr(index: number): number | undefined;
         ptrDword(index: number): number | undefined;
     }
-    /** `tick.patch` 的目标（三选一）。 */
+    /**
+     * `tick.patch` 的目标（三选一）。
+     * ★ `localPtrInt` 里的 `n` = **指针 local 的下标**（如 `local-ptr 2`），patch 的是**它指向的那个
+     *   dword**（按 **int** 语义：写时 ENC、读回 DEC），⛔ 不是指针槽本身；`localInt` / `globalInt`
+     *   才是 patch 槽本身。
+     */
     export type InstrHookTarget =
         | { readonly localInt: number }
-        | { readonly ptrLocal: number }
-        | { readonly globalId: number };
+        | { readonly localPtrInt: number }
+        | { readonly globalInt: number };
     /**
-     * `tick.scriptlet(ops)` 的一条操作（**白名单只有三种**；⛔ `exit` / `exit-script` / `abort`
+     * `tick.scriptlet(ops)` 的一条操作（**白名单只有四种**；⛔ `exit` / `exit-script` / `abort`
      * 在 API 上不可表达）。字段集是**严格**的：多一个字段 ⇒ TypeError。
-     *   · `{op:"movGlobal", id, value}` = `mov (global-int id) value`（20 B）
+     *   · `{op:"movGlobal", id, value}` = `mov (global-int id) value`（20 B；operand 1 type = 3）
+     *   · `{op:"movLocal",  id, value}` = `mov (local-int id) value`（20 B；operand 1 type = 9，
+     *     `id` = **当前帧的 int local 槽号**，必须 `< 帧的 int_count`，否则回执 `bad_target`）
      *   · `{op:"callScript", id}`          = `call-script id`（12 B）
      *   · `{op:"callGuest", pos}`          = `call pos`（12 B；`pos` 与 `ctx.at` 同坐标，目标必须
      *     在当前脚本体 `[body, body+16 MiB)` 内且不落在 scriptlet arena）
      */
     export type ScriptletOp =
         | { readonly op: "movGlobal"; readonly id: number; readonly value: number }
+        | { readonly op: "movLocal"; readonly id: number; readonly value: number }
         | { readonly op: "callScript"; readonly id: number }
         | { readonly op: "callGuest"; readonly pos: number };
     /** 指令点回调 / `once` resolve 的 Tick。 */
@@ -153,8 +172,8 @@ declare module "@amayui/lift-plugin" {
          * 结构错（不是数组 / 未知 op / 未知字段 / 非 0..2^32-1 整数 / 超过 16 条）⇒ **TypeError**
          * （不产生回执）。宿主侧失败 ⇒ 回执 `{accepted:false,applied:false,code}`：
          *   `bad_entry`（本拍不是 0x8C / type≠0）、`no_slot`（8 层全占）、`bad_op` /
-         *   `too_many_ops`、`bad_target`（`callGuest` 的 `pos` 越界 / 落在 arena）；`ctx.once` 的
-         *   Tick ⇒ `once_tick`。
+         *   `too_many_ops`、`bad_target`（`callGuest` 的 `pos` 越界 / 落在 arena；
+         *   `movLocal` 的 `id ≥ 当前帧 int_count`）；`ctx.once` 的 Tick ⇒ `once_tick`。
          * `applied=true` 仅当 payload 写完**且**入口覆盖被接受。
          * 只在 `ctx.at` 的 Tick 上可用；scriptlet 内部派发对外不可见（不派发给任何插件）。
          */

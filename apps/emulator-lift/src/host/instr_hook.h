@@ -30,13 +30,18 @@ namespace lift {
 
 struct X86;
 
-/** 覆盖目标（`value` 一律是**语义值**；写回时按引擎 key 做 ENC）。 */
+/** 覆盖目标。
+ *  ★ `LocalPtrInt` 的 `index` = **指针 local 下标**（如 `local-ptr 2`）⇒ patch 它**指向**的那个 dword
+ *    （⛔ **不是**指针槽本身；`{localInt}` / `{globalInt}` 才是 patch 槽本身）。
+ *  ★ `value` 对 `LocalPtrInt` / `LocalInt` / `GlobalInt` 是**语义值**（写回时按引擎 key 做 ENC）；
+ *    对 `ScriptArg` 是**裸 raw**（⛔ 不过 ENC —— 操作数 type 必须 0，见 `targetAddressIn`）。
+ */
 enum class InstrPatchKind : std::uint8_t {
-    PtrDword = 0,   // `index` = 指针 local 下标（如 `local-ptr 2`）⇒ 改它**指向**的 dword
-    LocalInt = 1,   // `index` = int local 下标（`local-int N`）
-    GlobalInt = 2,  // `index` = 全局池 id（与 `ctx.edit.global.set` 同一个 id 空间）
+    LocalPtrInt = 0,  // `index` = 指针 local 下标 ⇒ 改 `local-ptr index` **指向**的 dword（int 语义：ENC/DEC）
+    LocalInt = 1,     // `index` = int local 下标（`local-int N`）
+    GlobalInt = 2,    // `index` = 全局池 id（`global-int N`；与 `ctx.edit.global.set` 同一个 id 空间）
     // ★ scriptlet（POC）：`index` = **操作数序号 1..N**（第 1 个操作数 raw 在 `PC+8`）。
-    //   `value` 是**裸 raw**（⛔ 不过 ENC —— 操作数 type 必须 0，见 `targetAddressIn`）。
+    //   `value` 是**裸 raw**（⛔ 不过 ENC）。
     ScriptArg = 3,
 };
 
@@ -118,7 +123,7 @@ struct InstrHookStatus {
     std::uint32_t hi = 0;
     std::uint32_t opcode = 0;
     bool patch = false;                   // 这条 hook 现在**是否**装了覆盖
-    InstrPatchKind kind = InstrPatchKind::PtrDword;
+    InstrPatchKind kind = InstrPatchKind::LocalPtrInt;
     std::uint32_t index = 0;
     std::uint32_t value = 0;
     std::uint32_t max_hits = 0;           // 0 = 不限
@@ -207,7 +212,8 @@ std::uint32_t instrHookAddEx(std::uint64_t owner, const InstrHookWhere& where, I
                              const char** err);
 
 /**
- * ③ 改：给句柄装 / 换 / 撤覆盖。`value` = 语义值；`maxHits` = 0 表示不限（只在前 N 次命中写）。
+ * ③ 改：给句柄装 / 换 / 撤覆盖。`value` = **语义值**（`LocalPtrInt` / `LocalInt` / `GlobalInt`）或
+ * **裸 raw**（`ScriptArg`）；`maxHits` = 0 表示不限（只在前 N 次命中写）。
  * 传 `enabled=false` ⇒ 撤掉覆盖（hook 仍在，继续计数）。失败 ⇒ false + `*err`（`no_such_hook` / `bad_target`）。
  */
 bool instrHookSetPatch(std::uint32_t handle, bool enabled, InstrPatchKind kind, std::uint32_t index,
@@ -282,6 +288,31 @@ bool instrHookSetTickPatch(std::uint32_t handle, InstrPatchKind kind, std::uint3
 /** 本拍 pending 槽的上限（同址合并后仍按"不同地址"计；超出 ⇒ 该 entry `skips += 1`）。 */
 inline constexpr std::size_t kMaxPatchSlots = 8;
 
+/**
+ * ★ **持久写**：`tick.edit.local.set(index, value)` —— 写**当前 tick 那一拍**当前帧的 int local，
+ * **立即生效、不登记恢复**（与 `instrHookSetTickPatch` 的 one-shot 正好相反：
+ * 那条只活一条脚本指令、下一拍按 CAS 恢复；这条是真正的 guest 状态修改）。
+ *
+ * 窗口与 `instrHookSetTickPatch` **同一个**：只在 `instrHookProbe` 的 `on_hits` 里有效
+ * （`state().dispatching && probe_frame && probe_mem`）；窗口外调用 ⇒ `not_hit`
+ * —— 因为"当前帧"只在那一拍存在（⛔ 不缓存帧 / 不猜帧）。
+ *
+ * 判据（与 `InstrPatchKind::LocalInt` 同一份地址算术）：
+ *   · `index < frame.int_count`；否则 `bad_target`（⛔ 不 clamp、⛔ 不写相邻槽）；
+ *   · `frame.has_key`；否则 `no_key`（不能把语义值编成 dword）；
+ *   · 地址 = `frame.int_base + 4 * index`；写入 `encodeInt(value, frame.key)`。
+ *   · 写失败（地址不可写）⇒ `bad_target`。
+ *
+ * ★ **不进 `pendings`**：本函数写完就结束，下一拍 probe 的"恢复上一拍临时写"不会碰它。
+ *   反方向也要对：若同一地址上**已经**挂着一个 pending（`on_hits` 之前 entry 循环里的持久 patch
+ *   写的），本函数按与 `writeGlobal` 相同的口径把它**撤销**（`instrHookCancelPendingAt`）——
+ *   "持久写赢过瞬时覆盖"，⛔ 不把这次写记成下一拍的 `restore_conflicts`。
+ *   ⇒ 越界 / 无 key 时**一个字节都不写**（回执 `bad_target` / `no_key`，guest 保持原值）。
+ * ★ 没有 `handle` 参数：它不绑定某条订阅，只作用于**本拍现场**；"这一拍是不是我"由调用方
+ *   （QJS 侧的 stale Tick 门）保证。
+ */
+bool instrHookEditLocal(std::uint32_t index, std::uint32_t value, const char** err);
+
 // =====================================================================================
 // scriptlet（jmp 版 POC）：把一段指令流写到**远离脚本体的 guest 页**，入口 = 当前命中的
 // `0x8C jmp`（把它的 raw 改成"跳到该页"），出口 = payload 尾条的 `jmp <原 raw>`（引擎自己把
@@ -298,7 +329,7 @@ inline constexpr std::size_t kMaxPatchSlots = 8;
 //   return），离开 arena（回到脚本体）时弹出。`instrHookClear` / `instrHookReleaseOwner` 释放全部。
 // =====================================================================================
 enum class ScriptletOpKind : std::uint8_t {
-    MovGlobal = 0,   // `mov (global-int id) value` —— 20 B（opcode 0x55）
+    MovGlobal = 0,   // `mov (global-int id) value` —— 20 B（opcode 0x55、operand 1 type = **3**）
     CallScript = 1,  // `call-script id` —— 12 B（opcode 0x03）
     // ★ `call pos`（opcode 0x8F）—— 12 B。`pos` 与 `jmp` 的 raw 同一坐标：
     //   raw = (pos − 0x3C) >>> 2，目标 = **当前脚本体**（scriptlet 不换帧）内 `body + 4·raw`。
@@ -307,13 +338,21 @@ enum class ScriptletOpKind : std::uint8_t {
     //   ⛔ 目标必须在当前脚本体 `[body, body+0x01000000)` 内、且不落在 scriptlet arena
     //   （见 `instrHookScriptlet` 的校验）；未知 / 越界 ⇒ `bad_op` / `bad_target`。
     CallGuest = 2,
+    // ★ `mov (local-int id) value` —— 20 B（opcode 0x55），与 `MovGlobal` **同构**：只有 operand 1
+    //   的 type 不同（**9** = local-int、3 = global-int），`raw` 也同位置。`id` = 当前帧的
+    //   **int local 槽号** ⇒ 判据 `id < 帧的 int_count`，**由 `instrHookScriptlet` 按现场帧校验**
+    //   （编码器是纯函数、拿不到帧 ⇒ 不查）；越界 ⇒ `bad_target`。
+    //   ★ type 是 **9**（不是 1）：`age-format` 的 `getTypeLabel` 把 1 记作 **float**、9 记作 local-int，
+    //   语料也逐字节如此（INFOIT.BIN 0x24E0 = `55 09 … 4C A4 … 0`，即 `mov (local-int a44c) 0`）。
+    //   ★ 用途：在 INFOIT 帧里一次性写 `0xA44C`（tab）/ `0xA444`（滚动首行）这类当前帧 local。
+    MovLocal = 3,
 };
 
-/** 一条 scriptlet 操作（白名单只有上面三种；⛔ `0x2 exit` / `0x9` / `0x1` 在 API 上不可表达）。 */
+/** 一条 scriptlet 操作（白名单只有上面四种；⛔ `0x2 exit` / `0x9` / `0x1` 在 API 上不可表达）。 */
 struct ScriptletOp {
     ScriptletOpKind kind = ScriptletOpKind::MovGlobal;
-    std::uint32_t id = 0;     // MovGlobal / CallScript
-    std::uint32_t value = 0;  // MovGlobal
+    std::uint32_t id = 0;     // MovGlobal / MovLocal（local 槽号）/ CallScript（脚本 id）
+    std::uint32_t value = 0;  // MovGlobal / MovLocal
     std::uint32_t pos = 0;    // CallGuest（脚本内位置；与 `jmp` 的 raw 同坐标）
 };
 
@@ -328,7 +367,8 @@ inline constexpr std::uint32_t kScriptletMaxOps = 16u;          // 一条 script
  * `ops[0..count)` + 尾条 `jmp resume_raw` 写进 `out`（大端/小端一律 u32 小端）。
  * 失败 ⇒ false + `*err`：`too_many_ops` / `bad_op` / `bad_target` / `out_full` / `null_out`。
  * ★ `bad_target` = `callGuest` 的 `pos` 不在脚本位置空间（`pos < 0x3C` / 超出 16 MiB / 未 4 字节对齐）；
- *   **body 相关**的目标校验（落在 arena）在 `instrHookScriptlet` 里做（编码器拿不到 body）。
+ *   **body / 帧相关**的目标校验（`callGuest` 落在 arena、`movLocal` 的 `id ≥ int_count`）在
+ *   `instrHookScriptlet` 里做（编码器拿不到 body / 帧）。
  * ⛔ 调用方（`instrHookScriptlet`）必须在写 guest 之前先过这里 —— 编码错位是静默的。
  */
 bool instrHookScriptletBuild(const ScriptletOp* ops, std::size_t count, std::uint32_t resume_raw,
@@ -340,7 +380,8 @@ bool instrHookScriptletBuild(const ScriptletOp* ops, std::size_t count, std::uin
  * `[PC+8]` 已登记 one-shot 覆盖（probe 在 handler 之后应用）、active 栈已压入一层。
  * 失败 ⇒ false + `*err`（静态字面量）：
  *   `no_such_hook` / `not_hit` / `once_tick` / `bad_entry`（不是 0x8C / type≠0 / 地址不可读 /
- *   body 不可换算）/ `bad_op` / `too_many_ops` / `no_slot`（8 层全占）/ `bad_target`（patch 注册失败）。
+ *   body 不可换算）/ `bad_op` / `too_many_ops` / `no_slot`（8 层全占）/
+ *   `bad_target`（`callGuest` 目标越界 / `movLocal` 的 `id ≥ 当前帧 int_count` / patch 注册失败）。
  */
 bool instrHookScriptlet(std::uint32_t handle, const ScriptletOp* ops, std::size_t count,
                         const char** err);
