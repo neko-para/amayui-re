@@ -16,6 +16,7 @@ scripts/plugins/
 │   ├── boot-to-title.ts          #   纯工具：启动到 TITLE 的门（⛔ 不是插件）
 │   ├── save.ts                   #   loadSave / validateLoadSave / SAVE_DIR_REL / 前置检查（没有 default 导出）
 │   ├── gates.ts · guest-globals.ts · script-positions.ts
+│   ├── gamedata.ts               #   游戏数据查询库：按 id 读全局字符串池（类别基址 / 上界的唯一真源；⛔ 不做字符映射）
 │   ├── settings.ts               #   插件侧**唯一**的取配置入口（config > params > 默认 + settings.schema）
 │   └── scene/TITLE.ts            #   TITLE 按钮坐标的**唯一**真源（1280×720；未取证不编）
 └── routes/                       # 单独 `--plugin` 的入口；含**测试驱动**（⛔ 不随发行）
@@ -23,7 +24,8 @@ scripts/plugins/
     ├── quit-at-title.ts          #   TITLE → Quit 的 e2e 驱动器（CTest aot-quit-exit）
     ├── scenario-save07-battle.ts
     ├── scenario-save10-field.ts
-    └── scenario-fellow-switch.ts
+    ├── scenario-fellow-switch.ts
+    └── gamedata-query.ts         #   测试驱动：读档后按 id 查询（窗口档 font:"host" 画面板；⛔ 不是发行内容）
 ```
 
 - **`--plugin <id>` 先查 plugin 根、再查 `routes/`**（`<exeDir>/scripts/plugins/<id>.js|.ts|.mts`
@@ -56,7 +58,10 @@ scripts/plugins/
   参考入口**（也常被测试驱动）。
 - **测试驱动（⛔ 不是发行内容）**：`routes/quit-at-title.ts`（`aot-quit-exit`）、
   `routes/scenario-save07-battle.ts`、`routes/scenario-save10-field.ts`、
-  `routes/scenario-fellow-switch.ts`（`aot-stress-fellow-switch`）。它们只服务 CTest / 复现；
+  `routes/scenario-fellow-switch.ts`（`aot-stress-fellow-switch`）、
+  `routes/gamedata-query.ts`（运行期按 **id** 查游戏数据；读档到 FIELD 后逐条查、日志一行一条；
+  窗口档用 `font: "host"` 画结果面板，4 s 后 `ctx.exit(0)` 收口）。
+  它们只服务 CTest / 复现；
   不要在发行说明里把它们当插件卖点。
   ★ **为什么留在 `routes/` 而不搬 `tests/`**：相对 import 的允许边界 = **plugin 根**
   （`scripts/plugins/`），这些入口用的是 `../lib/…`；搬出该根后 `moduleNormalize` 会拒，
@@ -98,6 +103,10 @@ quickjs-ng 的 quickts E1 补丁（纯类型擦除），补丁口径见
   `constructor(public x: T)`、含值的 `namespace`、JSX / `.tsx`、装饰器、`import =` / `export =`、
   legacy `<T>x`、`accessor` 字段、`a?.<T>()`（optional-chain 调用上的类型实参）。
   `erasableSyntaxOnly` 只查"可擦"，放行的写法仍可能运行期报错（如 `a?.<T>()`）。
+- ★ **沙箱没有 `RegExp`**（宿主 `JS_NewContextRaw` 没有装它 ⇒ 用了会报 `RegExp are not supported`）：
+  插件里 ⛔ 不要写**正则字面量** / `new RegExp` —— 这**只在运行期装载**时才炸，
+  `quickts` 是 `COMPILE_ONLY` + 完整 context，**挡不住**这类"沙箱缺内建"。
+  需要切分 / 匹配就手写 `indexOf` / `slice` / 逐字符判（先例：`lib/save.ts`、`field-point-visible.ts`）。
 - **门禁命令**：
 
   ```bash
@@ -162,7 +171,7 @@ quickjs-ng 的 quickts E1 补丁（纯类型擦除），补丁口径见
 `--plugin-param` 的扁平视图 / 默认；⛔ 不 throw、⛔ 不当"值非法"（`null` 不是一种合法的设置值）。
 
 ★ **取配置只有一条路**（2026-11-25）：`./lib/settings.ts` 的 `openConfigDomain` / `slotSetting` /
-`scriptListSetting` / `textSetting` / `intSetting` / `boolSetting`。⛔ 入口里再抄一份
+`scriptListSetting` / `textListSetting` / `textSetting` / `intSetting` / `boolSetting`。⛔ 入口里再抄一份
 `configDomainOrNull` / `hasConfig` / 自己解析值 —— 四份语义分叉过一次（`precheck` 收 `"true"`、
 `on` 只收数字），改一处另一处静默过期。布尔是**并集语义**：`boolean` / `0|1` /
 `"0" "1" "true" "false"`；其它值（含整数 `2`）一律 throw。
@@ -170,12 +179,18 @@ quickjs-ng 的 quickts E1 补丁（纯类型擦除），补丁口径见
 | 域 id | key | owner（文件） |
 |---|---|---|
 | `save` | `slot` (number)、`expect` (string[] 或逗号串)、可选 `saveDir` (string，相对 appdata 根)、`timeoutMs` (number)、`precheck` (boolean，缺省 true；false = 跳过存档文件前置检查) | `routes/load-save.ts`（库 = `lib/save.ts`） |
+| `gamedata` | `queries`（`string[]` 或逗号串；元素 = `"<kind>:<id>"`，`kind ∈ item/building/unit/skill`，≤20 条） | `routes/gamedata-query.ts`（库 = `lib/gamedata.ts`；**测试驱动**） |
 | `field.point-visible` | `on` (bool / `0|1` / `"true"|"false"`，缺省 false)、`types` (hex 串 `"1f,20"` 或数组)、`diag` (bool，缺省 false)；旧配置里的 `static` / `poll` **无害忽略** | `field-point-visible.ts`（plugin 根） |
 | `adv` | `bg`/`fg`/`rubyFg`（色）、`size`/`rubySize`（字号覆盖）、`hover`（`0`/`1`）、`rect`（`{x,y,w,h}` 覆盖）、`bgPad`（0..24）、`bgInsetLeft`（0..24，缺省 15）、`wrapMargin`（0..256）、`bgWidth`（`"area"` 缺省 / `"bbox"`）、`bgLines`（1..3，缺省 3）、`pua`（`"dash"` 缺省 / `"strip"`）；细节见 `adv-jp-hover.ts` 一节 | `adv-jp-hover.ts`（plugin 根） |
 | `settings.schema` | **保留域（机器写，⛔ 人不用手改）**：key = 插件域 id；值 = `{owner?, title, live, entries}`（`owner` = 插件名，可缺省） | 写 = **宿主**（`PluginHost::syncSettingsSchema`，声明来自 `registerPlugin({settings})`）；读 = `scripts/ui/settings-page.js` |
 
 - ★ **scenario 路由**（`routes/scenario-*.ts`）**硬编码**槽位 / 落点：⛔ 不读配置域、⛔ 不吃
   `--plugin-param`（scenario 类型一般不需要参数）。要换变体就**复制路由或改常量**。
+- ★ `routes/gamedata-query.ts` 是**例外**：它是"查询驱动"，查询串本来就要每次换 ⇒ 走配置域
+  `save.slot` + `gamedata.queries`（`lib/settings.ts` 的 `slotSetting` / `textListSetting`）。
+  它只按 **id** 查、**不做字符映射**：`name` 是池里的引擎文本，窗口档用 `font: "host"`（Amayui CN）
+  画出来就是玩家看到的字形；headless 不调 `render`，所以日志是 headless 判据。
+  口径 / 命令 / 局限见 `docs/03-emulator/gamedata-query.md`。
 - ★ `field-point-visible.ts` 是**常驻开关**（用户裁决 2026-11-25：目标 = **无条件显示所有采集 / 挖掘点**，
   不是"在 FIELD 里无条件显示 `?`/`!`"）：它常驻 arm **一条** `afterPosition(…, { mode: "reenter" })`
   （判据 = **已知脚本位置**）：

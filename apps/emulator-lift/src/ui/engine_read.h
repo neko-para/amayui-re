@@ -29,8 +29,11 @@ class EngineRead {
 public:
     virtual ~EngineRead() = default;
 
-    // 读一个 script global（`Int` / `Uint` / `Float`；`String` 本实现未实现 ⇒ `TypeMismatch`）。
-    // 成功 ⇒ true 且 `*err = None`；失败 ⇒ false 且 `*err` 是 `globalErrorName()` 认的那三个之一。
+    // 读一个 script global（`Int` / `Uint` / `Float` / `String`；四种都已实现）。
+    // 成功 ⇒ true 且 `*err = None`；失败 ⇒ false 且 `*err` 是 `globalErrorName()` 认的那四个之一
+    // （`id_out_of_range` / `type_mismatch` / `encode_failed` / `bad_record`）。
+    // ★ `String` 的文本走 `GlobalValue::text`（CP932→UTF-8 已在引擎层做完）；`u32` / `f64` / `raw` 恒 0。
+    // ★ `String` 的**写**仍不开（`writeGlobal` 在寻址前拒）；读没有额外暂停要求。
     virtual bool globalGet(GlobalKind kind, std::uint32_t id, GlobalValue* out, GlobalError* err) = 0;
 };
 

@@ -4774,6 +4774,10 @@ JSValue jsCtxReadGlobalGet(JSContext* ctx, JSValueConst /*this_val*/, int argc, 
                                      code != nullptr ? code : "unknown");
         }
         if (kind == lift::GlobalKind::Float) return qjs::newDouble(ctx, value.f64).take();
+        // string：文本已在引擎层解成 UTF-8（`readGlobal` 的 text 字段）。⛔ 不在这里包 `HostPause`：
+        // EngineRead 的合同是"同步、无暂停、便宜"（`guest_read.h` / `plugin-runtime.md` §4.4），
+        // 且 op_limit 不因暂停而免（真上限靠调用方分块，见 design-review §3）。
+        if (kind == lift::GlobalKind::String) return qjs::newString(ctx, value.text).take();
         return qjs::newInt64(ctx, static_cast<std::int64_t>(value.u32)).take();
     } catch (...) {
         return JS_ThrowTypeError(ctx, "ctx.read.global.get: 宿主异常（C++ exception at script boundary）");

@@ -4,8 +4,9 @@
  *
  * 红了意味着什么（三件都是"变了就是 bug、而且变了**是静默的**）：
  *   ① `apps/emulator-lift/scripts/plugins/` 的三个目录（根 / `lib/` / `routes/`；`lib/scene/` 也扫）里
- *      出现了 `0x…` 字面量 —— 除了两张常量表
- *      （`lib/script-positions.ts` = 脚本内位置；`lib/guest-globals.ts` = guest global 的 id / 位）。
+ *      出现了 `0x…` 字面量 —— 除了三张常量表
+ *      （`lib/script-positions.ts` = 脚本内位置；`lib/guest-globals.ts` = guest global 的 id / 位；
+ *      `lib/gamedata.ts` = 游戏数据类别的基址）。
  *      危害不是"难读"：同一段区间被写死在两处之后，改一处读数另一处**照样跑**，只是门不命中 /
  *      点不进窗口 ⇒ 表现成"偶发 gate timeout"，没人能看出是哪份数字过期了。
  *   ② 常量表里的导出**重名**（ES module 同文件重名是语法错，但复制粘贴时很容易造成"以为用了新的、
@@ -39,7 +40,11 @@ const SCENE_DIR = path.join(LIB_DIR, 'scene');
 const ROUTES_DIR = path.join(PLUGIN_DIR, 'routes');
 
 /** 唯一允许出现 `0x…` 的文件（各自是**一张表的真源**；都在 `lib/` 下）。 */
-const HEX_ALLOWED = new Set(['script-positions.ts', 'guest-globals.ts']);
+const HEX_ALLOWED = new Set([
+    'script-positions.ts', // 脚本内位置（`pos`）
+    'guest-globals.ts', // guest global 的 id / 位
+    'gamedata.ts', // ★ 游戏数据类别**基址的唯一真源**（item/building/unit/skill 的 base；上界是十进制）
+]);
 
 /** 必须 import 常量表的消费方（③）；`dir` 区分根上的入口 / `lib/` 的库 / `routes/` 的路由。 */
 const CONSUMERS = [
@@ -145,7 +150,7 @@ test('script-map/scanner-strips-comments：注释里的 0x 不算，代码里的
     assert.ok(!code.includes('0x999'), '行尾注释没被剥掉');
 });
 
-test('script-map/no-bare-hex：plugins 根 + lib/ + lib/scene/ + routes/ 里除两张常量表外不许出现 `0x…` 字面量（剥注释后）', () => {
+test('script-map/no-bare-hex：plugins 根 + lib/ + lib/scene/ + routes/ 里除常量表外不许出现 `0x…` 字面量（剥注释后）', () => {
     const files = pluginFiles();
     // 地板：四个目录都真的扫到了（路径错 / 后缀变 / 漏扫一个目录 ⇒ 不许空扫描变绿）。
     assert.ok(files.length >= 10, `只扫到 ${files.length} 个 .ts（${PLUGIN_DIR}）—— 路径 / 后缀变了？`);

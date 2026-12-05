@@ -53,7 +53,16 @@ declare module "@amayui/lift-plugin" {
         readonly presented?: boolean;
     }
 
-    /** EngineRead：同步、无暂停、便宜（RunCtx 只有 global.get；RenderCtx 没有 read）。 */
+    /**
+     * EngineRead：同步、无暂停、便宜（RunCtx 只有 global.get；RenderCtx 没有 read）。
+     *
+     * ★ `kind: "string"` **已实现**：池里的文本是 **CP932 码位**，返回**已解码的 UTF-8 字符串**
+     *   （宿主 `cp932ToWide` → `utf16ToUtf8`）；字形由字体决定，⛔ 不是"显示用简体"
+     *   （玩家看到的简体字形 = 用宿主主 face 画：插件侧 `draw.text(..., { font: "host" })` = Amayui CN）。
+     * ★ 失败 ⇒ **TypeError**，消息里带 `code=<原因>`（如 `bad_record` = 记录头 / size / ptr 不合法、
+     *   `id_out_of_range` = 池下标越界）；⛔ 不返回 `0` / 空串冒充成功。
+     * ★ `id` = **池下标**（不是某类别的 id；类别 id 的换算见 `lib/gamedata.ts` 的 `KIND_INFO`）。
+     */
     export interface ReadApi {
         readonly global: {
             get<K extends GlobalKind>(kind: K, id: number): GlobalValue<K>;

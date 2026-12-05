@@ -328,3 +328,58 @@ export function slotSetting(
     }
     return Number(text);
 }
+
+/**
+ * 文本列表设置（`gamedata.queries`）：**与 `scriptListSetting` 只差"不补 `.BIN`"**。
+ *
+ * · config 侧：`string[]`（逐项 `trim`、丢空），也接受**逗号串**（与 `normalizeScriptList` 同形 ——
+ *   `--plugin-param` 的数组会被宿主压成逗号串，两种写法都要能用）；
+ * · params 侧：逗号串（`trim`、丢空）；
+ * · 都没有 ⇒ **`null`**（= 没给，默认值留给调用方）；给了但全空 ⇒ **`[]`**。
+ *
+ * ⛔ 不做后缀补全：查询串里的 `.` / `,` 都是内容（如 `skill@防御`），补 `.BIN` 会全部静默 miss。
+ *
+ * @param ctx RunCtx。
+ * @param domain 域对象（不可用 = null）。
+ * @param key 配置键。
+ * @param domainId 报错用的域 id。
+ */
+export function textListSetting(
+    ctx: RunCtx,
+    domain: ConfigDomain | null,
+    key: string,
+    domainId?: string,
+): string[] | null {
+    const label = describe(domainId, key);
+    const raw = configValue(domain, key);
+    if (raw !== undefined) {
+        if (Array.isArray(raw)) {
+            const out: string[] = [];
+            for (const item of raw) {
+                if (typeof item !== "string") {
+                    throw new Error(`config ${label} 的元素必须是非空字符串（收到 ${String(item)}）`);
+                }
+                const text = item.trim();
+                if (text.length !== 0) out.push(text);
+            }
+            return out;
+        }
+        if (typeof raw === "string") {
+            const out: string[] = [];
+            for (const part of raw.split(",")) {
+                const text = part.trim();
+                if (text.length !== 0) out.push(text);
+            }
+            return out;
+        }
+        throw new Error(`config ${label} 必须是 string[] 或逗号串（收到 ${typeof raw}）`);
+    }
+    const text = paramOrUndefined(ctx.params, key);
+    if (text === undefined) return null;
+    const out: string[] = [];
+    for (const part of text.split(",")) {
+        const item = part.trim();
+        if (item.length !== 0) out.push(item);
+    }
+    return out;
+}
