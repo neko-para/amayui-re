@@ -3776,9 +3776,10 @@ JSValue jsTickPatch(JSContext* ctx, JSValueConst this_val, int argc, JSValueCons
 }
 
 // `tick.scriptlet(ops)`（POC）：把一段**白名单指令流**写到 arena，入口 = 本拍命中的 `0x8C jmp`。
-//   ops 元素 = `{op:"movGlobal", id, value}` / `{op:"callScript", id}`；最多 8 条。
+//   ops 元素 = `{op:"movGlobal", id, value}` / `{op:"callScript", id}` / `{op:"callGuest", pos}`；
+//   最多 16 条（`kScriptletMaxOps`）。
 //   ★ 结构错（不是数组 / 未知 op / 未知字段 / 非整数）⇒ **TypeError**（不产生回执）；
-//     入口不是 `0x8C`（或操作数 type≠0 / 编码失败 / 槽满）⇒ 回执 `{accepted:false,applied:false,code}`。
+//     入口不是 `0x8C`（或操作数 type≠0 / 编码失败 / 目标越界 / 槽满）⇒ 回执 `{accepted:false,applied:false,code}`。
 //   ★ `ctx.once` 的 Tick ⇒ 回执 `once_tick`（临时条目已结算，没有落地的地方）。
 JSValue jsTickScriptlet(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
     const char* api = "tick.scriptlet";
@@ -3836,10 +3837,13 @@ JSValue jsTickScriptlet(JSContext* ctx, JSValueConst this_val, int argc, JSValue
                 !qjs::toString(ctx, op_v.raw(), &op_name)) {
                 qjs::clearException(ctx);
                 return JS_ThrowTypeError(
-                    ctx, "%s: ops[%u].op 必须是 \"movGlobal\" / \"callScript\"", api, i);
+                    ctx, "%s: ops[%u].op 必须是 \"movGlobal\" / \"callScript\" / \"callGuest\"", api, i);
             }
-            // ★ 严格字段集：`movGlobal` 只认 op/id/value，`callScript` 只认 op/id。
+            // ★ 严格字段集：`movGlobal` 只认 op/id/value，`callScript` 只认 op/id，`callGuest` 只认 op/pos。
             //   （"其它字段"= 结构错 ⇒ TypeError；⛔ 不静默忽略，否则拼错的 id 会变成 0。）
+            const char* fields_of =
+                op_name == "movGlobal" ? "op/id/value"
+                                       : (op_name == "callGuest" ? "op/pos" : "op/id");
             JSPropertyEnum* table = nullptr;
             std::uint32_t nfields = 0;
             if (JS_GetOwnPropertyNames(ctx, &table, &nfields, item.raw(),
@@ -3858,7 +3862,9 @@ JSValue jsTickScriptlet(JSContext* ctx, JSValueConst this_val, int argc, JSValue
                 std::string key(raw_key);
                 JS_FreeCString(ctx, raw_key);
                 const bool allowed =
-                    key == "op" || key == "id" || (key == "value" && op_name == "movGlobal");
+                    key == "op" || (key == "id" && op_name != "callGuest") ||
+                    (key == "value" && op_name == "movGlobal") ||
+                    (key == "pos" && op_name == "callGuest");
                 if (!allowed) {
                     bad_field = key;
                     break;
@@ -3867,8 +3873,7 @@ JSValue jsTickScriptlet(JSContext* ctx, JSValueConst this_val, int argc, JSValue
             JS_FreePropertyEnum(ctx, table, nfields);
             if (!bad_field.empty()) {
                 return JS_ThrowTypeError(ctx, "%s: ops[%u] 不认识的字段 \"%s\"（%s 只认 %s）", api, i,
-                                         bad_field.c_str(), op_name.c_str(),
-                                         op_name == "movGlobal" ? "op/id/value" : "op/id");
+                                         bad_field.c_str(), op_name.c_str(), fields_of);
             }
             const auto read_u32 = [&](const char* name, std::uint32_t* out) {
                 Value v = qjs::getProperty(ctx, item.raw(), name);
@@ -3899,9 +3904,15 @@ JSValue jsTickScriptlet(JSContext* ctx, JSValueConst this_val, int argc, JSValue
                 if (!read_u32("id", &parsed.id)) {
                     return JS_ThrowTypeError(ctx, "%s: ops[%u].id 必须是 0..2^32-1 的整数", api, i);
                 }
+            } else if (op_name == "callGuest") {
+                // `call pos`：`pos` 与 `ctx.at` 的 `pos` 同坐标（0x3C + 字节偏移）。
+                parsed.kind = lift::ScriptletOpKind::CallGuest;
+                if (!read_u32("pos", &parsed.pos)) {
+                    return JS_ThrowTypeError(ctx, "%s: ops[%u].pos 必须是 0..2^32-1 的整数", api, i);
+                }
             } else {
                 return JS_ThrowTypeError(
-                    ctx, "%s: ops[%u].op 只认 \"movGlobal\" / \"callScript\"", api, i);
+                    ctx, "%s: ops[%u].op 只认 \"movGlobal\" / \"callScript\" / \"callGuest\"", api, i);
             }
             ops.push_back(parsed);
         }

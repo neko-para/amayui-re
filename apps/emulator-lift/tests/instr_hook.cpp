@@ -1259,14 +1259,112 @@ void caseScriptletBuild() {
         0x8Cu, 0u, kResumeRaw,                 // 尾条 jmp <原 raw>
     };
     for (int i = 0; i < 11; ++i) LIFT_CHECK_EQ_U32(le32(buf + 4 * i), kExpected[i]);
-    // 白名单是结构性的：>8 条 / 未知 op 都被编码器拒（⛔ 不静默写半条）。
-    L::ScriptletOp many[9] = {};
-    LIFT_CHECK(!L::instrHookScriptletBuild(many, 9, 0u, buf, sizeof buf, &len, &err));
+    // 白名单是结构性的：>16 条 / 未知 op 都被编码器拒（⛔ 不静默写半条）。
+    L::ScriptletOp many[static_cast<std::size_t>(L::kScriptletMaxOps) + 1] = {};
+    LIFT_CHECK(!L::instrHookScriptletBuild(
+        many, static_cast<std::size_t>(L::kScriptletMaxOps) + 1, 0u, buf, sizeof buf, &len, &err));
     LIFT_CHECK(err != nullptr && std::strcmp(err, "too_many_ops") == 0);
     L::ScriptletOp bad = ops[0];
     bad.kind = static_cast<L::ScriptletOpKind>(7);
     LIFT_CHECK(!L::instrHookScriptletBuild(&bad, 1, 0u, buf, sizeof buf, &len, &err));
     LIFT_CHECK(err != nullptr && std::strcmp(err, "bad_op") == 0);
+}
+
+// `callGuest`（= AGE `call`，opcode 0x8F）：编码 / 越界 / 栈平衡（编码层）。
+// ★ 两个位置都钉：`0x2814` 是任务书给的字面量（实测在 ALCHEMY.BIN 里是 `call-script 5111`），
+//   `0x283C` 才是 `sub 3f7 1` 的**下一条** `call label_0000146c`（消费方用这个）。
+constexpr std::uint32_t kCallGuestTaskPos = 0x2814u;
+constexpr std::uint32_t kCallGuestRealPos = 0x283Cu;
+
+void caseScriptletCallGuest() {
+    lift_test::g_current_case = "instr-hook/scriptlet-call-guest";
+    L::ScriptletOp op;
+    op.kind = L::ScriptletOpKind::CallGuest;
+    op.pos = kCallGuestTaskPos;
+    std::uint8_t buf[64] = {};
+    std::size_t len = 0;
+    const char* err = nullptr;
+    // ① 12 B：`0x8F / 0 / (pos − 0x3C) >>> 2`（任务书给的字面量）。
+    LIFT_CHECK(L::instrHookScriptletBuild(&op, 1, kResumeRaw, buf, sizeof buf, &len, &err));
+    LIFT_CHECK(err == nullptr);
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(len), 24);  // 12 B call + 12 B 尾条 jmp
+    LIFT_CHECK_EQ_U32(le32(buf + 0), 0x8Fu);
+    LIFT_CHECK_EQ_U32(le32(buf + 4), 0u);
+    LIFT_CHECK_EQ_U32(le32(buf + 8), (kCallGuestTaskPos - L::kScriptHeaderLen) >> 2);
+    LIFT_CHECK_EQ_U32(le32(buf + 8), 0x09F6u);
+    // ② 真实目标（`call label_0000146c` @ ALCHEMY.BIN `0x283C`）：raw = 0xA00。
+    op.pos = kCallGuestRealPos;
+    LIFT_CHECK(L::instrHookScriptletBuild(&op, 1, kResumeRaw, buf, sizeof buf, &len, &err));
+    LIFT_CHECK_EQ_U32(le32(buf + 0), 0x8Fu);
+    LIFT_CHECK_EQ_U32(le32(buf + 4), 0u);
+    LIFT_CHECK_EQ_U32(le32(buf + 8), 0x0A00u);
+    LIFT_CHECK_EQ_U32(le32(buf + 12), 0x8Cu);  // 尾条 jmp 从 +12 开始
+    LIFT_CHECK_EQ_U32(le32(buf + 16), 0u);
+    LIFT_CHECK_EQ_U32(le32(buf + 20), kResumeRaw);
+    // ③ ★ 栈平衡（编码层）：`call` 只有 1 个操作数 ⇒ 压入的返回位置 = 本 op 的位置 + 3 个 dword；
+    //   尾条 jmp 正好从 payload +12（= 3 dword）开始 ⇒ 被调块最后那条 `ret` 弹回的**就是尾条 jmp**。
+    //   （0x6058 = `ret` 由语料保证；编码层只需这条位置等式，真机语义由 60-ops-frame 的 0x8f/0x5 规定。）
+    const std::uint32_t call_dwords = 12u / 4u;
+    LIFT_CHECK_EQ_U32(call_dwords, 1u + 2u * 1u);
+    const std::uint32_t call_pos = (L::kScriptletArenaEa - kBody) >> 2;
+    const std::uint32_t trailer_pos = (L::kScriptletArenaEa + 12u - kBody) >> 2;
+    LIFT_CHECK_EQ_U32(trailer_pos, call_pos + call_dwords);
+    // ④ 越界 / 未对齐 ⇒ `bad_target`（⛔ 不写半条、⛔ 不静默截断）。
+    const std::uint32_t bad_pos[] = {
+        L::kScriptHeaderLen - 1u,                       // 0x3B：位置空间之外
+        L::kScriptHeaderLen + 0x01000000u,              // 恰好 16 MiB（脚本体上界，开区间）
+        0xFFFFFFFFu,                                    // 大数（raw 会被截断）
+        kCallGuestRealPos + 1u,                         // 未 4 字节对齐
+    };
+    for (std::size_t i = 0; i < sizeof bad_pos / sizeof bad_pos[0]; ++i) {
+        op.pos = bad_pos[i];
+        LIFT_CHECK(!L::instrHookScriptletBuild(&op, 1, kResumeRaw, buf, sizeof buf, &len, &err));
+        LIFT_CHECK(err != nullptr && std::strcmp(err, "bad_target") == 0);
+    }
+}
+
+// `callGuest` 的 **body 相关**校验：目标落在 scriptlet arena ⇒ `bad_target`，且入口一个字节都不写。
+void caseScriptletCallGuestTarget() {
+    lift_test::g_current_case = "instr-hook/scriptlet-call-guest-target";
+    L::instrHookClear();
+    L::instrHookSetInjectionSites(1u);
+    L::GuestMemory mem;
+    LIFT_CHECK(makeFakeEngine(mem));
+    L::X86 cpu;
+    cpu.mem = &mem;
+    // 自造一个"脚本体紧邻 arena"的帧 ⇒ 让 arena 检查可达（正常 body 离 arena 很远）。
+    constexpr std::uint32_t kArenaBody = L::kScriptletArenaEa - 0x1000u;
+    LIFT_CHECK(mem.commitZeroed(kArenaBody, 0x1000u, L::RegionKind::Other, "instr-hook-arena-body"));
+    LIFT_CHECK(put32(mem, kFrameEa + kFrameBodyOff, kArenaBody));
+    LIFT_CHECK(putJmp(mem, kArenaBody, kResumeRaw));
+    LIFT_CHECK(put32(mem, kFrameEa + kFramePcOff, kArenaBody));
+
+    bool added = false;
+    const std::uint32_t h = addHook(0x93u, L::kScriptHeaderLen, &added);
+    LIFT_CHECK(added);
+    LIFT_CHECK(h != 0);
+    L::ScriptletOp op;
+    op.kind = L::ScriptletOpKind::CallGuest;
+    op.pos = L::kScriptHeaderLen + 0x1000u;  // body + 0x1000 = arena 起点
+    ScriptletCall call;
+    call.ops = &op;
+    call.count = 1;
+    L::InstrHookSink sink;
+    sink.user = &call;
+    sink.on_hits = &scriptletSinkOnHits;
+    L::instrHookAddSink(sink);
+
+    L::instrHookProbe(cpu);
+    LIFT_CHECK(call.called);
+    LIFT_CHECK(!call.ok);
+    LIFT_CHECK(call.err != nullptr && std::strcmp(call.err, "bad_target") == 0);
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(L::instrHookScriptletActiveDepth()), 0);
+    LIFT_CHECK_EQ_U32(mem.rd32(kArenaBody), 0x8Cu);        // 入口 jmp 没被改写
+    LIFT_CHECK_EQ_U32(mem.rd32(kArenaBody + 8), kResumeRaw);
+
+    L::instrHookRemoveSink(&call);
+    L::instrHookReleaseOwner(0x93u);
+    LIFT_CHECK(L::instrHookList().empty());
 }
 
 void caseScriptletEntry() {
@@ -1408,6 +1506,8 @@ int main() {
     caseGlobalIntLastId();
     // ---- scriptlet（jmp 版 POC：编码 / 入口覆盖 / active 栈 / ScriptArg 裸 raw）----
     caseScriptletBuild();
+    caseScriptletCallGuest();
+    caseScriptletCallGuestTarget();
     caseScriptletEntry();
     caseScriptArgPatch();
     return lift_test::finish("instr-hook");

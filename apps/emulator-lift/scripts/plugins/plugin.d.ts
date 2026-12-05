@@ -124,14 +124,17 @@ declare module "@amayui/lift-plugin" {
         | { readonly ptrLocal: number }
         | { readonly globalId: number };
     /**
-     * `tick.scriptlet(ops)` 的一条操作（**白名单只有两种**；⛔ `exit` / `exit-script` / `abort`
+     * `tick.scriptlet(ops)` 的一条操作（**白名单只有三种**；⛔ `exit` / `exit-script` / `abort`
      * 在 API 上不可表达）。字段集是**严格**的：多一个字段 ⇒ TypeError。
      *   · `{op:"movGlobal", id, value}` = `mov (global-int id) value`（20 B）
      *   · `{op:"callScript", id}`          = `call-script id`（12 B）
+     *   · `{op:"callGuest", pos}`          = `call pos`（12 B；`pos` 与 `ctx.at` 同坐标，目标必须
+     *     在当前脚本体 `[body, body+16 MiB)` 内且不落在 scriptlet arena）
      */
     export type ScriptletOp =
         | { readonly op: "movGlobal"; readonly id: number; readonly value: number }
-        | { readonly op: "callScript"; readonly id: number };
+        | { readonly op: "callScript"; readonly id: number }
+        | { readonly op: "callGuest"; readonly pos: number };
     /** 指令点回调 / `once` resolve 的 Tick。 */
     export interface Tick {
         /** 链里第一条订阅的句柄（要自己的 id 就在 `at` 时存返回值）。 */
@@ -147,10 +150,11 @@ declare module "@amayui/lift-plugin" {
          * `ops` 编码 + 尾条 `jmp <原 raw>` 写到 guest 的 scratch 页，把这条 jmp 的 raw 改成
          * "跳到该页"；payload 执行完由尾条 jmp 回到原目标。⛔ 不改 BIN、不复制 dispatcher。
          *
-         * 结构错（不是数组 / 未知 op / 未知字段 / 非 0..2^32-1 整数 / 超过 8 条）⇒ **TypeError**
+         * 结构错（不是数组 / 未知 op / 未知字段 / 非 0..2^32-1 整数 / 超过 16 条）⇒ **TypeError**
          * （不产生回执）。宿主侧失败 ⇒ 回执 `{accepted:false,applied:false,code}`：
          *   `bad_entry`（本拍不是 0x8C / type≠0）、`no_slot`（8 层全占）、`bad_op` /
-         *   `too_many_ops`、`bad_target`；`ctx.once` 的 Tick ⇒ `once_tick`。
+         *   `too_many_ops`、`bad_target`（`callGuest` 的 `pos` 越界 / 落在 arena）；`ctx.once` 的
+         *   Tick ⇒ `once_tick`。
          * `applied=true` 仅当 payload 写完**且**入口覆盖被接受。
          * 只在 `ctx.at` 的 Tick 上可用；scriptlet 内部派发对外不可见（不派发给任何插件）。
          */

@@ -2,26 +2,31 @@
 //
 // 干什么：`载入存档 17 → REIGN 固定 UI 按钮 7（STUDIO）→ ALCHEMY → hover 首配方（alchemy-helper
 //   面板出现）→ 点 helper 面板下方的「情报」按钮 → INFO.BIN（由 helper 的 `tick.scriptlet` 在
-//   ALCHEMY **内部**加载，不退出 ALCHEMY）→ 点 INFO 戻る → 回 ALCHEMY（resume pos = 0xD24）`。
+//   ALCHEMY **内部**加载，不退出 ALCHEMY）→ 点 INFO 戻る → callGuest → 回 ALCHEMY `0xD24`
+//   → **输入恢复**（hover 再次读到物品 id / helper 再打一条 `show/lock`）`。
 //
 // ★ **一次 run 同时覆盖两个插件**：`--plugin alchemy-helper --plugin scenario-save17-alchemy-helper-info`。
 //   · INFO 的加载**不在本文件里**：`alchemy-helper.ts` 在 ALCHEMY 的输入读点读 local（光标 / 按钮位），
 //     边沿 `0 → 1` 且落在按钮矩形 ⇒ 记 `pendingInfo`，下一次主轮询体尾 `jmp`（0xD50）用
-//     `tick.scriptlet([{op:"callScript", id: INFO_SCRIPT_ID}])` 提交。本文件只负责把鼠标**点上去**。
+//     `tick.scriptlet([callScript INFO, callGuest 0x283C])` 提交。本文件只负责把鼠标**点上去**。
+//   · `callGuest 0x283C` = FELLOW 清理块里 `sub 3f7 1` 的**下一条** `call 0x146C`：重登记
+//     joy / mouse callback → 7 个 draw → `jmp 0x6058`（= `ret`）⇒ 回 payload +12 的尾条 jmp
+//     ⇒ 回 `0xD24`。⛔ 跳过 `sub 3f7 1`（FELLOW 专用：会把当前 tab 减一）。
 //   · 本驱动的日志判据：`alchemy-helper: INFO button ⇒ accepted=true applied=true`（helper 打）、
-//     `driver: INFO.BIN reached`、`driver: 回到 ALCHEMY（resume pos=0xD24）`。
+//     `driver: INFO.BIN reached`、`driver: INFO 退出 ⇒ callGuest 命中 ALCHEMY register 块`、
+//     `driver: ALCHEMY hover 已恢复（item=…）⇒ 输入回调重登记生效`。
 //
 // ★ **时序**（与 `routes/scenario-save17-alchemy.ts` / `-scriptlet.ts` 同一套）：
 //   · 进 ALCHEMY 后等 1 s：回调登记 + 列表可命中；再 `move(370,205)`（位置变化才会重算 hover）。
 //   · helper 面板锁定后再移开去点按钮（面板**不跟 hover 走** —— 这正是它存在的理由，见插件头）。
 //   · INFO 是**静态屏**：点戻る后按下不重画 ⇒ 抬起闸门不放行（`INFO.md` §运行读数 ②）⇒ 复制
 //     `scenario-title-room-info.ts` 的 **frame kick**（移出 → 移回）让 Present 帧 +2。
-//   · ★ **必须回 `0xD24`**：先取 INFO 退出后的**第一条** ALCHEMY 指令并断言（⛔ 只等脚本名会把
-//     "从 0x3C 重跑"当成功），再过 `[0xD24,0xD28)` 窗口门（`ALCHEMY_SCRIPTLET_RESUME_POS`）。
+//   · ★ **不再在 `0xD24` 当场 exit**：本步要验"输入恢复"，所以让 `get-input-type` 真的执行
+//     （callback 若没恢复 ⇒ 引擎弹 `Depth が不正です`，外部判据 = stderr 0 条）；回到 `0xD24`
+//     后再等 1 s、把鼠标移回首配方 wiggle，读到非 0 物品 id（= hover 重算，只有 ALCHEMY 的
+//     mouse callback 在跑才可能）才 `exit(0)`。
 //
-// ⚠ **本步的边界（2026-12-05 用户口径）**：INFO 的 `mouse-callback` 是**引擎级一格**，它会把
-//   ALCHEMY 的回调覆盖成自己的 ⇒ 回到 ALCHEMY 后 hover / 点击**不再更新**（helper 面板按既有规则
-//   3×200 ms 无命中 ⇒ 隐藏），输入恢复（`call 0x146C`）是**下一步**。本文件只验证"加载 INFO + 帧返回"。
+// ⚠ **本步只验"重登记"**：`callGuest` 跳过了 `sub 3f7 1`，所以 tab 不变；7 个 draw 按当前状态重绘。
 //
 // 用法（cwd = apps/emulator-lift；`--appdata` 必须是**副本**，⛔ 不写 `saves/`）：
 //   .\out\amayui-cli.exe --game-dir ..\..\links\install --appdata ..\..\.tmp\alchemy\appdata `
@@ -30,9 +35,11 @@
 //
 // 判据（headless）：exit 0；stderr 依次出现
 //   ① `alchemy-helper: INFO button ⇒ accepted=true applied=true code=none`（helper 的 scriptlet 回执）；
-//   ② `driver: INFO.BIN reached`；③ `driver: 回到 ALCHEMY（resume pos=0xD24）`；⛔ 无 `gate timeout`。
+//   ② `driver: INFO.BIN reached`；③ `driver: INFO 退出 ⇒ callGuest 命中 ALCHEMY register 块`；
+//   ④ `driver: ALCHEMY hover 已恢复（item=0x…）`；⑤ **第二条** `alchemy-helper: show/lock …`；
+//   ⛔ 无 `gate timeout`、⛔ 无 `Depth が不正です` / `MessageBoxA`。
 //   scriptlet `applied=false` 不会由本文件兜底（helper 是发行插件、⛔ 不 exit）⇒ 本文件的 INFO 门会
-//   超时 `exit(5)`（文案点名 `driver:info`），两者合起来仍是响亮收口。
+//   超时 `exit(5)`（文案点名 `driver:info`）；输入没恢复同样 `exit(5)`（`driver:info-restored`）。
 
 import type { PluginModule, RunCtx } from "@amayui/lift-plugin";
 
@@ -41,6 +48,7 @@ import { awaitPosition, awaitWhere, waitFirst } from "../lib/gates.ts";
 import { hex, readAlchemyFacilityId, readAlchemyItemId } from "../lib/guest-globals.ts";
 import {
     ALCHEMY_INPUT_READ_POS,
+    ALCHEMY_REGISTER_POS,
     ALCHEMY_SCRIPTLET_RESUME_POS,
     INFO_READ_INPUT_HI,
     INFO_READ_INPUT_LO,
@@ -180,36 +188,37 @@ const plugin = {
             );
             log.info(`driver: INFO.BIN reached (pos=0x${tick.now.pos.toString(16)})`);
 
-            // ★ **返回探针（同步）**：INFO 是顶层时 ALCHEMY 不会执行 ⇒ 返回后的**第一条** ALCHEMY 指令
-            //   就是 scriptlet 尾条 `jmp` 的落点。断言必须是 `0xD24`（从 `0x3C` 重跑 ⇒ 当场 `exit(5)`）。
-            //   ⚠ **必须在 `get-input-type` 执行前收口**：INFO 把引擎级 `mouse-callback` 覆盖成自己的，
-            //   若让 0xD24 的 `get-input-type` 真的跑，引擎会检测到 `ALCHEMY.BIN != INFO.BIN`
-            //   并弹 "Depth が不正です" 的 MessageBox —— 窗口档是**系统模态**，会挂住整局。
-            //   实测：同步 handler 里 `t.exit` ⇒ 这条指令不执行、无 MessageBox（见 `ALCHEMY.md`）。
+            // ★ **返回探针（同步）**：INFO 的 `exit` 回到 scriptlet 的**下一条 op**（`callGuest`），
+            //   它的目标 `0x283C` 是 INFO 退出后**第一条被派发的 ALCHEMY 指令**（scratch 里的
+            //   `callGuest` 自己对外不可见）。断言它 == `ALCHEMY_REGISTER_POS`：
+            //   · 若不是 ⇒ 尾条 / callGuest 的编码坏了（`exit(5)`）；
+            //   · 是 `0x283C` 也就证明**跳过了** `sub 3f7 1`（`0x2820`）。
+            //   ⚠ 不再像上一版那样在 `0xD24` 当场 `exit`：本步要让它**真的执行** `get-input-type`，
+            //   由 `call 0x146C` 恢复的 callback 来证明输入已回来（无 callback 恢复 ⇒ 引擎会弹
+            //   `Depth が不正です`；外部判据 = stderr 里 0 条）。
             let returnSeen = false;
             ctx.at({ script: "ALCHEMY.BIN" }, (atTick, next) => {
                 if (!returnSeen) {
                     returnSeen = true;
-                    if (atTick.now.pos !== ALCHEMY_SCRIPTLET_RESUME_POS) {
+                    if (atTick.now.pos !== ALCHEMY_REGISTER_POS) {
                         log.warn(
                             `driver: INFO 退出后第一条 ALCHEMY 指令 pos=0x${atTick.now.pos.toString(16)} ` +
-                                `≠ resume pos=0x${ALCHEMY_SCRIPTLET_RESUME_POS.toString(16)}` +
-                                "（尾条 resume raw 坏了 ⇒ 从脚本头重跑）⇒ exit(5)",
+                                `≠ callGuest 目标 pos=0x${ALCHEMY_REGISTER_POS.toString(16)}` +
+                                "（callGuest / 尾条编码坏了）⇒ exit(5)",
                         );
-                        t.exit(5, "driver: info did not resume");
+                        t.exit(5, "driver: info did not reach callGuest");
                     } else {
                         log.info(
-                            `driver: 回到 ALCHEMY（resume pos=0x` +
-                                `${ALCHEMY_SCRIPTLET_RESUME_POS.toString(16).toUpperCase()}）`,
+                            `driver: INFO 退出 ⇒ callGuest 命中 ALCHEMY register 块（pos=0x` +
+                                `${ALCHEMY_REGISTER_POS.toString(16).toUpperCase()}，已跳过 sub 3f7 1）`,
                         );
-                        t.exit(0, "driver: info button roundtrip");
                     }
                 }
                 next();
             });
 
-            // **最终门 = resume 窗口** `[0xD24,0xD28)`。注册在 click 之前 ⇒ 与上面的同步探针
-            // 在**同一拍**命中（两个 hook 都派发）。超时由 `awaitPosition` ⇒ `exit(5)`。
+            // **输入恢复门 = resume 窗口** `[0xD24,0xD28)`：callGuest 的块尾 `jmp 0x6058`（= `ret`）
+            // 先弹回 payload +12 的尾条 jmp，再由它回到 `0xD24`；超时 ⇒ `awaitPosition` 的 `exit(5)`。
             const resumeGate = awaitPosition(
                 t,
                 "ALCHEMY.BIN",
@@ -245,8 +254,6 @@ const plugin = {
                 GATE_TIMEOUT_MS,
                 "driver",
             );
-            // ★ 返回由上面注册的**同步探针**收口：它在第一条 ALCHEMY 指令（0xD24）上 `exit`，
-            //   **赶在** `get-input-type` 执行之前（否则引擎会因 INFO 覆盖的 callback 弹 depth 错框）。
             tick.input.click(INFO_BACK.x, INFO_BACK.y);
             log.info(
                 `driver: click INFO 戻る @ (${INFO_BACK.x},${INFO_BACK.y})` +
@@ -283,12 +290,39 @@ const plugin = {
                 log.info("driver: 松开已自己落地（已换到 ALCHEMY）⇒ 跳过 frame kick");
             }
 
-            // 原帧判别 / 最终门都由上面的**同步返回探针**完成（同一条 0xD24，且在
-            // `get-input-type` 执行前收口）；这里不再重复注册。
-
-            // 正常路径上进程已在同步探针里 `exit(0)`；这里只在"点击没生效"时等 resume 门超时
-            // （`exit(5)`，文案点名 `driver:info-resume`），保持 task 存活到收口。
+            // ⑦ **输入恢复的判据**：等回到 `0xD24`，再等 1 s，然后把鼠标移回首配方并 wiggle。
+            //    hover 只有"位置变化"才重算，而重算只在 ALCHEMY 的 mouse callback 里发生 ⇒
+            //    这里读到非 0 物品 id 就说明 `call 0x146C` 的**重登记生效**（否则 id 永远是 0）。
             await resumeGate;
+            await t.delay(ENTRY_SETTLE_MS);
+            let restoredId = 0;
+            for (let round = 0; round < HOVER_ROUNDS; round += 1) {
+                tick = await awaitWhere(
+                    t,
+                    { script: "ALCHEMY.BIN" },
+                    `driver:info-restored:${round}`,
+                    GATE_TIMEOUT_MS,
+                    "driver",
+                );
+                tick.input.move(ALCHEMY_FIRST_RECIPE.x, ALCHEMY_FIRST_RECIPE.y + (round % 2));
+                await t.delay(HOVER_STEP_MS);
+                restoredId = readAlchemyItemId(t);
+                if (restoredId !== 0) break;
+            }
+            if (restoredId === 0) {
+                log.warn(
+                    `driver: INFO 返回后 hover (${ALCHEMY_FIRST_RECIPE.x},${ALCHEMY_FIRST_RECIPE.y}) ` +
+                        `${HOVER_ROUNDS} 轮仍读不到物品 id ⇒ 输入回调没恢复 ⇒ exit(5)`,
+                );
+                t.exit(5, "driver: info input not restored");
+                return;
+            }
+            // 再等 helper 的 200 ms 解析 / 下一拍 `at` ⇒ 外部判据里应出现第二条 `show/lock`。
+            await t.delay(PANEL_SETTLE_MS);
+            log.info(
+                `driver: ALCHEMY hover 已恢复（item=${hex(restoredId)}）⇒ 输入回调重登记生效`,
+            );
+            t.exit(0, "driver: INFO roundtrip + input restored");
         });
     },
 } satisfies PluginModule;

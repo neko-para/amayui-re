@@ -220,9 +220,11 @@
 ## alchemy-helper · INFO 按钮
 
 > 目的：在 **ALCHEMY 内部**点 helper 面板下方的「情报」按钮加载 `INFO.BIN`，**不退出 ALCHEMY**；
-> INFO 的 `exit` 回到 scriptlet 尾条 `jmp` 的原目标 `0xD24`。
-> ★ 本步只验证"**能加载 INFO + 帧返回**"：INFO 会把引擎级 `mouse-callback` 覆盖成自己的，
-> 返回后 ALCHEMY 的 hover / 点击**不再更新**；输入恢复（`call 0x146C`）是**下一步**。
+> INFO 的 `exit` 回到 scriptlet 的下一条 op `callGuest 0x283C`（= ALCHEMY 自己的
+> `call label_0000146c` + 7 个 draw + `jmp 0x6058`），再回主轮询体 `0xD24` ⇒ **输入回调已恢复**。
+> ★ 本步的判据 = "INFO 往返 + 输入恢复"：`call 0x146C` 重登记 joy / mouse callback，
+> 返回后 hover 能再次读到物品 id（helper 再打一条 `show/lock`），且**不弹**
+> `Depth が不正です`（那条只在 callback 没恢复时由 `get-input-type` 触发）。
 
 - **输入读点锚 = `ALCHEMY_INPUT_READ_POS`（`pos 0xE14`）**（真源 = `tools/script-positions.json`，
   经 `gen --write` 生成；消费方 `alchemy-helper.ts`）。窗口 = `ALCHEMY.BIN.txt:204-206` 的
@@ -243,25 +245,34 @@
   1. 在读点 `0xE14` 读三格 local；**左键由 `0` 变 `1`**（`buttons & 1`）且 `(x,y)` 落在按钮矩形内
      ⇒ `pendingInfo = true`（`lastInfoDown` 记上一拍，模块级，`start` 清空）。
   2. 主轮询体尾的 `jmp`（`ALCHEMY_SCRIPTLET_JMP_POS = 0xD50`，每轮都走）上，若 `pendingInfo`
-     ⇒ `tick.scriptlet([{op:"callScript", id: INFO_SCRIPT_ID}])`，日志
-     `alchemy-helper: INFO button ⇒ accepted=… applied=… code=…`，然后清 `pendingInfo`。
+     ⇒ `tick.scriptlet([{op:"callScript", id: INFO_SCRIPT_ID}, {op:"callGuest", pos: ALCHEMY_REGISTER_POS}])`，
+     日志 `alchemy-helper: INFO button ⇒ accepted=… applied=… code=…`，然后清 `pendingInfo`。
      `applied=false` 只 warn（发行插件 ⛔ 不 exit）。
-- **scriptlet ops 只有一条 `callScript`**：INFO 按普查是**自包含**的（直接 `call-script INFO`，
-  ⛔ 不需要预置 global；见 §身份 / §返回语义）。
+- **scriptlet ops = 两条**：`callScript INFO`（INFO 自包含，⛔ 不需要预置 global；见 §返回语义）
+  + `callGuest 0x283C`（`ALCHEMY_REGISTER_POS`；真源 = `tools/script-positions.json`，经 `gen --write`
+  生成）。`callGuest` = AGE 的 `call`（opcode `0x8F`），把"下一条指令的位置"压进当前帧的返回栈、
+  跳到当前脚本体内的目标；`op` 形状 = `{op:"callGuest", pos}`（`pos` 与 `ctx.at` 同坐标）。
+  - ⛔ **不调 `sub (local-int 3f7) 0 1`**：它是 FELLOW 支的专用语义（把当前 tab 减一），
+    本按钮从任意 tab 都能点 ⇒ 调了会把 tab 改错。
   - `INFO_SCRIPT_ID = 0x00000035`（`lib/script-ids.ts`；本安装 `SYS4INI` 的 ALF 文件表下标）。
     核对命令（应打印 `INFO.BIN`）：
     `node -e "import('file:///E:/Projects/amayui-re/packages/age-format/src/alf.mts').then(m=>{const i=m.readAlf('dist/install/SYS4INI.BIN');console.log(i.entries[0x35]?.filename)})"`
   - ⚠ 它是 **unified file id、随安装变**，⛔ 不是 guest global。
-- **返回 = `0xD24`**（`ALCHEMY_SCRIPTLET_RESUME_POS`）：宿主把 ops 写进 scratch `0x39000000`，
-  patch 这条 `jmp`，并在末尾自动 `jmp` 回它的**原目标**（`label_00000d24`）。
-- **★ INFO 覆盖 `mouse-callback`（本步的边界）**：`mouse-callback`（0xCC）是**引擎级一格**，
-  INFO 入口把它登记成自己的；INFO `exit` 后 ALCHEMY 回到主轮询体，`get-input-type`（0xCD）会检查
-  "当前帧脚本名 == callback 登记时的脚本名" ⇒ 不相等时引擎弹
-  `Depth が不正です ALCHEMY.BIN != INFO.BIN`（`MessageBoxA`，窗口档是**系统模态**，会挂住整局）。
-  ⇒ 驱动在**返回后的第一条 ALCHEMY 指令**上**同步** `ctx.at` 收口（`exit` 赶在 `get-input-type`
-  执行之前），并断言该 `pos == 0xD24`；同一条 tick 上另有一个 `awaitPosition(…, [0xD24,0xD28))`
-  作最终门。**帧返回成立，但输入没恢复** —— 恢复要 `call 0x146C`（重登记 joy / mouse callback），
-  那是下一步，本步 ⛔ 不做。
+- **返回 = `callGuest` → `0xD24`**：宿主把 ops 写进 scratch `0x39000000`，patch 这条 `jmp`，
+  末尾自动 `jmp` 回它的**原目标**（`label_00000d24`）。`callScript INFO` 的返回位置 = 下一条 op
+  （`callGuest`）；`callGuest` 的返回位置 = 下一条（尾条 jmp）⇒ 执行链是
+  `INFO` → `callGuest 0x283C`（`call 0x146C` + 7 draw）→ `jmp 0x6058`（`ret`）→ 尾条 jmp → `0xD24`。
+- **★ 为什么必须 `callGuest` 0x283C（INFO 覆盖 `mouse-callback`）**：`mouse-callback`（0xCC）是
+  **引擎级一格**，INFO 入口把它登记成自己的；INFO `exit` 后若直接回主轮询体，`get-input-type`（0xCD）
+  会检查"当前帧脚本名 == callback 登记时的脚本名" ⇒ 不相等时引擎弹
+  `Depth が不正です ALCHEMY.BIN != INFO.BIN`（`MessageBoxA`；窗口档是**系统模态**，会挂住整局）。
+  `call 0x146C` 重登记 joy / mouse callback（`0x0CC8`）⇒ 回到 `0xD24` 时 `get-input-type` 看到的是
+  ALCHEMY 自己的 callback。
+  - **对照读数（旧版，不调 `callGuest`）**：驱动在 `0xD24` 当场 `exit` ⇒ headless 0 条 MessageBox，
+    但输入**没恢复**（hover / 点击不再更新，helper 面板 3×200 ms 后隐藏）。
+  - **本版**：不在 `0xD24` exit，让 `get-input-type` 真的执行；返回后再等 1 s、移回首配方 wiggle，
+    读到非 0 物品 id（= ALCHEMY 的 mouse callback 在跑）才 `exit(0)`。外部判据 = stderr 里
+    **0 条** `Depth が不正です` / `MessageBoxA`，且有**第二条** `show/lock`。
 - **复现（2026-12-05 / win32 / RelWithDebInfo / headless）**（cwd = `apps/emulator-lift`；
   `--appdata` 必须是副本，⛔ 不写 `saves/`）：
 
@@ -270,23 +281,67 @@
     --skip-logo --audio off --time-limit 180 --plugin alchemy-helper --plugin scenario-save17-alchemy-helper-info
   ```
 
-  读数：exit 0；stderr 依次
+  读数（2026-12-05 / win32 / RelWithDebInfo / 本次实现后）：**exit 0**，17 s；stderr 79 行，依次
   `alchemy-helper: show/lock item 0x33 row=6 …` →
   `alchemy-helper: INFO button down @ (910,462)` →
   `alchemy-helper: INFO button ⇒ accepted=true applied=true code=none` →
-  `driver: INFO.BIN reached (pos=0x684)` → `driver: 回到 ALCHEMY（resume pos=0xD24）`；
-  ⛔ 无 `gate timeout`、⛔ 无 `MessageBoxA` / `Depth が不正です`。
-  - ⚠ 对照读数：若**不**在第一条 ALCHEMY 指令上同步收口（只在异步 task 里等 `awaitPosition`），
-    窗口档会在 `get-input-type` 里弹 depth 模态框并挂住；headless 一次 run 会打 **4 条**
-    `user32!MessageBoxA … Depth が不正です ALCHEMY.BIN != INFO.BIN`（同步收口后 **0 条**）。
-  - 窗口档（同命令 + `--present window --present-screenshot "…\shots\f-{frame}.bmp"`）：exit 0、
-    187 帧；INFO 段 = `f-0127..f-0180`（54 帧逐像素相同的静态屏），抓屏
-    `.tmp/scriptlet/info-full.png` = 完整 INFO 界面（标题 / 背景 / 8 行目录 / 右下戻る，**不是黑底**）；
-    ALCHEMY 段（点击前）`f-0115` = helper 面板 +「情报」按钮，另存
-    `.tmp/scriptlet/helper-button.png`。
+  `driver: INFO.BIN reached (pos=0x684)` →
+  `alchemy-helper: left ALCHEMY ⇒ hide`（INFO 静态屏 3 s 无 ALCHEMY 命中）→
+  `driver: click INFO 戻る @ (1240,681)` →
+  `driver: INFO 退出 ⇒ callGuest 命中 ALCHEMY register 块（pos=0x283C，已跳过 sub 3f7 1）` →
+  `alchemy-helper: show/lock item 0x33 row=6 …`（**第二条**：返回后 hover 重算）→
+  `driver: ALCHEMY hover 已恢复（item=0x33）⇒ 输入回调重登记生效` → `plugin-exit (code 0)`；
+  ⛔ 无 `gate timeout`、⛔ 无 `MessageBoxA` / `Depth が不正です`、⛔ 无 `warn`。
+  - ⚠ 对照读数（**旧版**：ops 只有 `callScript`、且不在 `0xD24` 提前 exit）：窗口档会在
+    `get-input-type` 里弹 depth 模态框并挂住；headless 一次 run 打 **4 条**
+    `user32!MessageBoxA … Depth が不正です ALCHEMY.BIN != INFO.BIN`。本版靠 `call 0x146C`
+    重登记 ⇒ **0 条**。
+  - 窗口档（同命令 + `--present window --present-screenshot "…\shots-callguest\f-{frame}.bmp"`）：
+    exit 0、244 帧。INFO 段 = `f-0139..f-0197`（59 帧同一画面）；返回后的 ALCHEMY =
+    `f-0231..f-0244`（helper 面板 +「情报」按钮 + 右侧材料面板**重新出现**），且与点击前的
+    `f-0120..f-0133` **逐像素相同**（BMP MD5 同为 `D52545B1…`）⇒ 跳过 `sub 3f7 1` 后屏状态没变。
+    抓屏 `.tmp/scriptlet/after-info.png`（取自 `f-0242`；⛔ 无 `Depth` 模态）。
 - **实现落点**：`alchemy-helper.ts`（两个 `at` + `render` 按钮）、`lib/guest-input.ts`（3 个 local +
   左键位）、`lib/script-ids.ts`（INFO id）、`lib/scene/ALCHEMY.ts`（按钮矩形）、
-  `tools/script-positions.json`（读点锚）、`routes/scenario-save17-alchemy-helper-info.ts`（驱动）。
+  `tools/script-positions.json`（读点锚 + `ALCHEMY_REGISTER_POS`）、
+  `routes/scenario-save17-alchemy-helper-info.ts`（驱动）、
+  宿主 `src/host/instr_hook.{h,cpp}`（`ScriptletOpKind::CallGuest` / 编码 / 校验）、
+  `src/ui/script_quickjs.cpp`（`callGuest` 解析）、`scripts/plugins/plugin.d.ts`（类型）、
+  `tests/instr_hook.cpp`（两个单测）。
+
+### FELLOW 清理块与 `callGuest` 栈平衡
+
+`label_00002794` 是 ALCHEMY 列表的 `3f7 == 3` 支（`ALCHEMY.BIN.txt:657-674`）。helper 的 INFO 按钮
+`callGuest` 直接落在 `sub (local-int 3f7) 0 1` 的**下一条** `call label_0000146c`（`pos 0x283C`）。
+
+| pos | 指令 | 作用 |
+|---|---|---|
+| 0x2794 | `eq (local-int 11add) (local-int 3f7) 3` | 块入口 |
+| 0x27B0 | `jcc (local-int 11add) ffffffff label_000028a8` | 不是 tab 3 ⇒ 跳走 |
+| 0x27CC | `play-sound-effect 39a5 1` | — |
+| 0x27E0 | `i0b5 1` | — |
+| 0x27EC | `detach-texture 190 640` | — |
+| 0x2800 | `mov (global-int 93465) 3` | — |
+| 0x2814 | `call-script 5111` | ⚠ **不是** `call 0x146C`（任务书字面量 `0x2814` 实测是这条） |
+| 0x2820 | `sub (local-int 3f7) 0 1` | FELLOW 专用：tab 3 → 2；**跳过** |
+| **0x283C** | `call label_0000146c` | 重登记 joy / mouse callback（`0x0CC8`） |
+| 0x2848..0x2890 | 7 × `call`（`0x8e20 / 7518 / 9338 / 98e4 / a7b0 / d0f4 / 9f28`） | 重绘 |
+| 0x289C | `jmp label_00006058` | `0x6058` = `ret`（块尾） |
+
+- **为什么跳过 `sub 3f7 1`**：`3f7` 是当前 hover / tab 下标；这条只在 FELLOW（tab 3）支里把 3 减成 2
+  （离开 FELLOW 页）。helper 的 INFO 按钮从任意 tab 都能点 ⇒ 调它会改错当前 tab（save17 进屏是 tab 0）
+  ⇒ 从 `0x283C` 起执行，tab 不动，只做"重登记 + 重绘"。
+- **`callGuest` 栈平衡**：`call`（`0x8F`）只压**一个**"下一条指令的位置"（= 本 op 位置 + 3 个 dword：
+  1 个操作数 ⇒ 4 + 8 = 12 B）。payload 布局 = `[callScript 12 B][callGuest 12 B][尾条 jmp 12 B]`
+  ⇒ 被调块最后那条 `ret`（`0x6058`）弹回的位置**正好是 payload +12 的尾条 jmp**；尾条再 `jmp`
+  回 `0xD24`。⇒ **净栈深 0**（本块内自己的 `call` / `ret` 也成对）。
+- **宿主校验 / 编码**（`instrHookScriptletBuild` + `instrHookScriptlet`）：`pos ≥ 0x3C`、
+  `pos − 0x3C < 16 MiB`、4 字节对齐；目标 `body + (pos − 0x3C)` 必须在**当前脚本体**
+  `[body, body+0x01000000)` 内、且**不落** scriptlet arena（`0x39000000..0x39002000`）。
+  编码 = `8F 00 00 00 · 00 00 00 00 · ((pos − 0x3C) >>> 2)`（与 `jmp` 的 raw 同坐标，type 0）。
+  越界 / 未对齐 ⇒ `bad_target`（⛔ 不写半条、⛔ 不静默截断）。
+  单测：`instr-hook/scriptlet-call-guest`（12 B 字节 / 越界 / 栈平衡）+
+  `instr-hook/scriptlet-call-guest-target`（目标落 arena ⇒ `bad_target`、入口一字节不写）。
 
 ## scriptlet POC（jmp）
 
@@ -302,7 +357,7 @@
   `jcc (global-int 16dc) …` 的**条件支** —— `16dc == 0` 时走 `0x0FC`、**跳过 `0x0F0`**。
   2026-12-05 诊断 run 读数：`ALCHEMY first pos=0x3C global16dc=0x0`，随后
   `0x48 → 0xFC → 0x110 → … → 0x188`，整段**没有** `0x0F0` ⇒ 挂在那里会静默空等。
-- **ops**（固定 API，≤8 条）：
+- **ops**（固定 API，≤16 条）：
   `[{op:"movGlobal", id: INFO_INFOIT_ROW_GLOBAL_ID, value: 3}, {op:"callScript", id: INFOIT_SCRIPT_ID}]`
   - `INFO_INFOIT_ROW_GLOBAL_ID` = guest global `0x708001`（`lib/guest-globals.ts`；`3` = INFO 第 4 行「道具」）；
   - `INFOIT_SCRIPT_ID` = **unified file id** `0x51F1`（`lib/script-ids.ts`；本安装 `SYS4INI` 文件表下标）。

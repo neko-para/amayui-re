@@ -406,6 +406,10 @@
     {
       "kind": "position",
       "name": "ALCHEMY_INPUT_READ_POS"
+    },
+    {
+      "kind": "position",
+      "name": "ALCHEMY_REGISTER_POS"
     }
   ],
   "positions": [
@@ -1366,6 +1370,37 @@
         "//   `read-mouse-button`（0xE08）之后的第一条 ⇒ 这一拍读到的 `3ed/3ee/3f1` 才是当前值。",
         "// 回调的两条分支（`3fd != 0` 的 `mov 3f1=1` + `jmp` 0xE14，与 `3fd == 0` 的读段）都汇到这里",
         "// ⇒ 一个点覆盖整段输入读；消费方 = `alchemy-helper.ts`（INFO 按钮的边沿检测）。"
+      ]
+    },
+    {
+      "name": "ALCHEMY_REGISTER_POS",
+      "script": "ALCHEMY.BIN",
+      "baselineIndex": 498,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "call label_?",
+        "call label_?",
+        "call label_?",
+        "call label_?",
+        "call label_?",
+        "call label_?",
+        "call label_?",
+        "call label_?"
+      ],
+      "pos": 10300,
+      "note": [
+        "// ALCHEMY.BIN 的 FELLOW 清理块（`label_00002794` 的 `3f7 == 3` 支）里，`sub (local-int 3f7) 0 1`",
+        "// 的**下一条**：`call label_0000146c`（重登记 joy / mouse callback）→ 7 个 draw →",
+        "// `jmp label_00006058`（`0x6058` = `ret`）。消费方 = `alchemy-helper.ts` 的 INFO ops 第 2 条",
+        "// `callGuest`：INFO 返回后**跳过** `sub 3f7 1`（它把当前 tab 减一，是 FELLOW 专用语义），",
+        "// 直接走 ALCHEMY 自己的重登记 + 重绘；块尾 `jmp 0x6058` 的 `ret` 弹回 scriptlet 尾条 jmp",
+        "//（payload +12 = call 压入的返回位置）。",
+        "// ⚠ 任务书写的 `0x2814` 实测是 `call-script 5111`（`sub` 之前一条）；真正的 `call 0x146C` 是",
+        "//   `0x283C`（直接读 `dist/install/ALCHEMY.BIN` 的 `0x283C` = `8F 00 00 00 00 00 00 00 0C 05 00 00`，",
+        "//   raw 0x50C × 4 + 0x3C = 0x146C）。",
+        "// ⚠ `window` 取该 call 起 **8 条**（call + 7 draw）：任务书说的 3 条版在 ALCHEMY.BIN 里命中",
+        "//   33 次（`call label_?` 连排不唯一）⇒ 按工具的「窗口不够唯一就加宽」取到 8 条（唯一 1 次）。"
       ]
     }
   ]

@@ -23,13 +23,17 @@
 // ★ **INFO 按钮（2026-12-05 加）**：面板显示时在它下方画 `情报` 按钮（`ALCHEMY_HELPER_INFO_BUTTON`），
 //   在 ALCHEMY **输入回调的读点之后**读三格 guest local（`lib/guest-input.ts`：光标 x/y + 按钮位图），
 //   左键 `0 → 1` 且点落在按钮矩形内 ⇒ 记 `pendingInfo`；下一次走到主轮询体尾的 `jmp`（0xD50）时
-//   用 `tick.scriptlet([{op:"callScript", id: INFO_SCRIPT_ID}])` **在 ALCHEMY 内部**换出 INFO 子帧
-//   （不退出 ALCHEMY）。INFO 的 `exit` 回到 scriptlet 尾条 `jmp` 的原目标 `0xD24`。
-//   ⚠ INFO 是**自包含**的（直接 `call-script INFO`，⛔ 不需要预置 global；`docs/.../INFO.md`）。
-//   ⚠ INFO 会把引擎级 `mouse-callback` 覆盖成自己的 ⇒ **返回后 ALCHEMY 的 hover / 点击不再更新**
-//     （本步只保证"能加载 INFO + 帧返回"）；输入恢复（`call 0x146C`）是下一步。
+//   用 `tick.scriptlet([callScript INFO, callGuest 0x283C])` **在 ALCHEMY 内部**换出 INFO 子帧
+//   （不退出 ALCHEMY）。INFO 的 `exit` 回到 scriptlet 的下一条 op，即 `callGuest`：
+//     · `0x283C` = FELLOW 清理块里 `sub (local-int 3f7) 0 1` 的**下一条** `call label_0000146c`
+//       （重登记 joy / mouse callback）→ 7 个 draw → `jmp label_00006058`（`0x6058` = `ret`）；
+//     · ⛔ **跳过** `sub 3f7 1`：它把当前 tab 减一，是 FELLOW 支的专用语义（本按钮从任意 tab 都能点）；
+//     · 块尾的 `ret` 弹回 `callGuest` 压入的返回位置 = payload +12（宿主自动加的尾条 `jmp`），
+//       再由尾条 `jmp` 回 ALCHEMY 主轮询体入口 `0xD24` ⇒ **输入回调已恢复**，hover / 点击继续更新。
 //   ⚠ 锚必须是 `read-mouse-button` **之后**的第一条（`ALCHEMY_INPUT_READ_POS = 0xE14`）：
 //     `lift_instr_hook` 在**指令执行前**触发，锚在读指令本身上读到的是上一拍的值。
+//   ⚠ 本步**只做重登记**：清理块里那 7 个 draw 按当前状态重绘（不做 FELLOW 的换 tab）。
+//   ⚠ INFO 是**自包含**的（直接 `call-script INFO`，⛔ 不需要预置 global；`docs/.../INFO.md`）。
 //
 // 为什么用 `at({script})` 而不是位置 / 值门：ALCHEMY 的「显示 / 隐藏」没有专属位置块
 //   （`docs/03-emulator/scripts/ALCHEMY.md` §位置区间：只能按值判），而"是否还在本屏"最直接的
@@ -37,7 +41,7 @@
 //
 // ⛔ 不做的事：不读档（不 import `lib/save.ts` / `lib/boot-to-title.ts`）、不点鼠标、不写盘、
 //   不读配置域（面板位置 / 尺寸的唯一真源 = `lib/scene/ALCHEMY.ts`）。
-//   guest 写只有一条：INFO 按钮触发的 `tick.scriptlet`（`callScript INFO`，见上）。
+//   guest 写只有一条：INFO 按钮触发的 `tick.scriptlet`（`callScript INFO` + `callGuest 0x283C`，见上）。
 //   "到 ALCHEMY + hover 首配方 + 点 INFO 按钮"的自动化复现归
 //   `routes/scenario-save17-alchemy-helper-info.ts`（测试驱动）。
 //
@@ -60,7 +64,7 @@ import {
     ALCHEMY_MOUSE_Y_LOCAL_ID,
     GUEST_MOUSE_LEFT_BIT,
 } from "./lib/guest-input.ts";
-import { ALCHEMY_INPUT_READ_POS, ALCHEMY_SCRIPTLET_JMP_POS } from "./lib/script-positions.ts";
+import { ALCHEMY_INPUT_READ_POS, ALCHEMY_REGISTER_POS, ALCHEMY_SCRIPTLET_JMP_POS } from "./lib/script-positions.ts";
 import { INFO_SCRIPT_ID } from "./lib/script-ids.ts";
 import { ALCHEMY_DEBUG_LAYER, ALCHEMY_HELPER_INFO_BUTTON } from "./lib/scene/ALCHEMY.ts";
 
@@ -204,12 +208,18 @@ const plugin = {
         });
 
         // ★ **INFO 按钮 · 提交**：主轮询体尾的 `jmp`（`0xD50`，每轮都执行）。这一拍才是 `0x8C jmp`
-        //   ⇒ 只有这里能用 `tick.scriptlet`。提交的是**一条** `callScript INFO`（INFO 自包含）。
+        //   ⇒ 只有这里能用 `tick.scriptlet`。提交 = `callScript INFO` + `callGuest 0x283C`：
+        //   INFO 退出后**先**走 ALCHEMY 自己的 `call label_0000146c`（重登记 joy / mouse callback）
+        //   + 7 个 draw，再由块尾 `jmp 0x6058`（`ret`）回到 payload +12 的尾条 jmp ⇒ 回 `0xD24`。
+        //   ⛔ 不调 `sub 3f7 1`（FELLOW 专用：会把当前 tab 减一）。
         //   scriptlet 期的 `pos` 无效 ⇒ 宿主不会把 scratch 里的指令派发回来（`alchemy-helper` 不会
         //   在 INFO 帧里命中任何 `at`）。
         ctx.at({ script: ALCHEMY_SCRIPT, pos: ALCHEMY_SCRIPTLET_JMP_POS }, (tick, next) => {
             if (pendingInfo) {
-                const result = tick.scriptlet([{ op: "callScript", id: INFO_SCRIPT_ID }]);
+                const result = tick.scriptlet([
+                    { op: "callScript", id: INFO_SCRIPT_ID },
+                    { op: "callGuest", pos: ALCHEMY_REGISTER_POS },
+                ]);
                 pendingInfo = false;
                 log.info(
                     `alchemy-helper: INFO button ⇒ accepted=${result.accepted} ` +

@@ -23,7 +23,7 @@
 //
 // ★ scriptlet 的宿主语义（另一 agent 实现，本文件只按固定 API 调用）：
 //   · `tick.scriptlet(ops)` **只允许在 `ctx.at` 的 Tick 上**、当前命中指令必须是 `jmp`（0x8C）；
-//   · `ops` = `[{op:"movGlobal", id, value}, {op:"callScript", id}]`（≤8 条）；宿主写 scratch
+//   · `ops` = `[{op:"movGlobal", id, value}, {op:"callScript", id}]`（≤16 条）；宿主写 scratch
 //     （0x39000000）并 patch 当前 jmp，末尾自动 `jmp` 回原目标；
 //   · 返回 `{accepted, applied, code?}`；`applied=false` ⇒ 本驱动 `exit(5)`（响亮收口）。
 //   ⚠ `INFOIT_SCRIPT_ID` 是 **unified file id**（`lib/script-ids.ts`；本安装 SYS4INI 文件表下标），

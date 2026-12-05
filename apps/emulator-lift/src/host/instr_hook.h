@@ -300,25 +300,35 @@ inline constexpr std::size_t kMaxPatchSlots = 8;
 enum class ScriptletOpKind : std::uint8_t {
     MovGlobal = 0,   // `mov (global-int id) value` —— 20 B（opcode 0x55）
     CallScript = 1,  // `call-script id` —— 12 B（opcode 0x03）
+    // ★ `call pos`（opcode 0x8F）—— 12 B。`pos` 与 `jmp` 的 raw 同一坐标：
+    //   raw = (pos − 0x3C) >>> 2，目标 = **当前脚本体**（scriptlet 不换帧）内 `body + 4·raw`。
+    //   调用把"下一条指令的位置"（= 本 op 的位置 + 3 个 dword）压进当前帧的返回栈；
+    //   被调块以 `ret`（0x5）结束 ⇒ 回到 payload 里紧随本 op 的那条（通常是宿主自动加的尾条 `jmp`）。
+    //   ⛔ 目标必须在当前脚本体 `[body, body+0x01000000)` 内、且不落在 scriptlet arena
+    //   （见 `instrHookScriptlet` 的校验）；未知 / 越界 ⇒ `bad_op` / `bad_target`。
+    CallGuest = 2,
 };
 
-/** 一条 scriptlet 操作（只放白名单里的两个 op；⛔ `0x2 exit` / `0x9` / `0x1` 在 API 上不可表达）。 */
+/** 一条 scriptlet 操作（白名单只有上面三种；⛔ `0x2 exit` / `0x9` / `0x1` 在 API 上不可表达）。 */
 struct ScriptletOp {
     ScriptletOpKind kind = ScriptletOpKind::MovGlobal;
-    std::uint32_t id = 0;
-    std::uint32_t value = 0;
+    std::uint32_t id = 0;     // MovGlobal / CallScript
+    std::uint32_t value = 0;  // MovGlobal
+    std::uint32_t pos = 0;    // CallGuest（脚本内位置；与 `jmp` 的 raw 同坐标）
 };
 
 inline constexpr std::uint32_t kScriptletArenaEa = 0x39000000u;
 inline constexpr std::uint32_t kScriptletArenaBytes = 0x2000u;  // commit 粒度（2 页）
 inline constexpr std::uint32_t kScriptletSlotBytes = 0x200u;    // 单槽 0x200 B（44 B 例的 4 倍余量）
 inline constexpr std::uint32_t kScriptletSlotCount = 8u;        // 8 槽 = 0x1000（commit 的一半）
-inline constexpr std::uint32_t kScriptletMaxOps = 8u;           // 一条 scriptlet 最多 8 条 op
+inline constexpr std::uint32_t kScriptletMaxOps = 16u;          // 一条 scriptlet 最多 16 条 op
 
 /**
  * ★ 纯编码器（**不碰 guest 内存**；`instrHookScriptlet` 与单测共用这一份）。
  * `ops[0..count)` + 尾条 `jmp resume_raw` 写进 `out`（大端/小端一律 u32 小端）。
- * 失败 ⇒ false + `*err`：`too_many_ops` / `bad_op` / `out_full` / `null_out`。
+ * 失败 ⇒ false + `*err`：`too_many_ops` / `bad_op` / `bad_target` / `out_full` / `null_out`。
+ * ★ `bad_target` = `callGuest` 的 `pos` 不在脚本位置空间（`pos < 0x3C` / 超出 16 MiB / 未 4 字节对齐）；
+ *   **body 相关**的目标校验（落在 arena）在 `instrHookScriptlet` 里做（编码器拿不到 body）。
  * ⛔ 调用方（`instrHookScriptlet`）必须在写 guest 之前先过这里 —— 编码错位是静默的。
  */
 bool instrHookScriptletBuild(const ScriptletOp* ops, std::size_t count, std::uint32_t resume_raw,

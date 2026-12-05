@@ -20,7 +20,7 @@ constexpr std::uint32_t kFrameBodyBaseOffset = 0x00000000u;
 constexpr std::uint32_t kFramePcOffset = 0x00000004u;
 constexpr std::uint32_t kFrameArgOffset = 0x0000003Cu;
 constexpr std::uint32_t kFrameCount = 40u;
-constexpr std::uint32_t kScriptHeaderLen = 0x0000003Cu;
+constexpr std::uint32_t kLocalScriptHeaderLen = 0x0000003Cu;  // 同 `lift::kScriptHeaderLen`（本文件别名，避免同名歧义）
 constexpr std::uint32_t kMaxScriptBodyBytes = 0x01000000u;
 
 constexpr std::uint32_t kLocalIntCount = 0x00000008u;
@@ -326,7 +326,7 @@ bool sampleFrame(X86& cpu, Frame* out) {
     // ★ scriptlet：这里**不再**拒 `pc` 落在脚本体之外 —— scratch 里的 pc 也要能结算 active 栈
     //   （`pos` 只在 body 内有效时才填；调用方先 settle，再按这一条判"这一拍要不要派发"）。
     if (f.body != 0 && f.pc >= f.body && (f.pc - f.body) <= kMaxScriptBodyBytes) {
-        f.pos = kScriptHeaderLen + (f.pc - f.body);
+        f.pos = kLocalScriptHeaderLen + (f.pc - f.body);
     } else {
         f.pos = 0;  // 0 不是合法 pos（`pos_zero` 在注册时被拒）⇒ 不会被 `{script,pos}` 命中
     }
@@ -697,6 +697,17 @@ bool instrHookScriptletBuild(const ScriptletOp* ops, std::size_t count, std::uin
                 // `call-script id` = 0x03 / type 0 / raw id
                 if (!emit(0x03u) || !emit(0u) || !emit(op.id)) return fail("out_full");
                 break;
+            case ScriptletOpKind::CallGuest: {
+                // `call pos` = 0x8F / type 0 / raw = (pos − 0x3C) >>> 2（与 `jmp` 的 raw 同坐标）。
+                // ★ 这里只做"位置空间"的校验（编码器拿不到 body）：pos ≥ 0x3C、偏移 < 16 MiB、
+                //   4 字节对齐（位置是 dword 下标；不对齐会被 `>>> 2` 静默截断）。
+                //   body / arena 相关的目标校验在 `instrHookScriptlet` 里（写 guest 之前）。
+                if (op.pos < kLocalScriptHeaderLen) return fail("bad_target");
+                const std::uint32_t offset = op.pos - kLocalScriptHeaderLen;
+                if (offset >= kMaxScriptBodyBytes || (offset & 3u) != 0) return fail("bad_target");
+                if (!emit(0x8Fu) || !emit(0u) || !emit(offset >> 2)) return fail("out_full");
+                break;
+            }
             default:
                 return fail("bad_op");
         }
@@ -737,6 +748,17 @@ bool instrHookScriptlet(std::uint32_t handle, const ScriptletOp* ops, std::size_
     std::size_t len = 0;
     if (!instrHookScriptletBuild(ops, count, resume_raw, payload, sizeof payload, &len, err)) {
         return false;
+    }
+    // ★ `callGuest` 的 **body 相关**校验（编码器拿不到 body）：目标必须在**当前脚本体**
+    //   `[body, body+0x01000000)` 内、且不能落在 scriptlet arena。位置空间（pos ≥ 0x3C / 16 MiB /
+    //   对齐）已由 build 保证。⛔ 仍在写 guest / 占槽之前 ⇒ 失败不消耗 slot、不写一个字节。
+    for (std::size_t i = 0; i < count; ++i) {
+        if (ops[i].kind != ScriptletOpKind::CallGuest) continue;
+        const std::uint32_t target = f.body + (ops[i].pos - kLocalScriptHeaderLen);
+        if (target < f.body) return fail("bad_target");  // u32 回绕（body + offset 越界）
+        if (target >= kScriptletArenaEa && target < kScriptletArenaEa + kScriptletArenaBytes) {
+            return fail("bad_target");
+        }
     }
     std::uint32_t slot = 0;
     if (!scriptletAllocate(mem, &slot)) return fail("no_slot");
