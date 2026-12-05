@@ -250,3 +250,20 @@ export const INFO_READ_INPUT_HI = 0x070c;
 // 回调体的读输入段（`i2fc` → `read-mouse-button`）= 吃 click 的窗口；`INFOIT.md` §位置区间 A 的同一区间。
 export const INFOIT_READ_INPUT_LO = 0x0670;
 export const INFOIT_READ_INPUT_HI = 0x06f8;
+
+// ===========================================================================
+// ALCHEMY.BIN（doc: `docs/03-emulator/scripts/ALCHEMY.md`）
+// ===========================================================================
+
+// ALCHEMY **主轮询体**尾的 `jmp label_00000d24`（`pos 0xD50`）—— scriptlet POC 的入口点。
+// 它每轮轮询都执行（`get-input-type` / `sleep 1` 之后），所以 `ctx.at` 在进屏后任何一拍注册都能命中。
+// ⚠ 入口初始化段的 `pos 0x0F0`（`jmp label_00000188`）**不能**用：它是 `jcc (global-int 16dc)`
+//   的条件支（16dc==0 走 `0x0FC`，跳过 0x0F0；save17 实测 16dc=0 ⇒ 0x0F0 从不执行）。
+// 宿主 scriptlet 的 ops：`movGlobal 0x708001=3` + `callScript 0x51F1`（INFOIT）；
+// INFOIT 退出后宿主自动 `jmp` 回本 jmp 的原目标（`label_00000d24`，继续轮询）。
+export const ALCHEMY_SCRIPTLET_JMP_POS = 0x0d50;
+
+// ALCHEMY 主轮询体入口 `label_00000d24`（`pos 0xD24`）—— scriptlet 尾条 `jmp` 的**原目标**。
+// POC 的最终判据：INFOIT 退出后必须落在 `0xD24`；仅"脚本名还是 ALCHEMY"不够
+// （尾条 resume raw 坏了会从 `0x3C` 重跑、脚本名照样是 ALCHEMY ⇒ 假绿）。
+export const ALCHEMY_SCRIPTLET_RESUME_POS = 0x0d24;

@@ -76,6 +76,9 @@ scripts/plugins/
   `--plugin alchemy-helper --plugin scenario-save17-alchemy`）、
   `routes/gamedata-query.ts`（运行期按 **id** 查游戏数据；读档到 FIELD 后逐条查、日志一行一条；
   窗口档用 `font: "host"` 画结果面板，4 s 后 `ctx.exit(0)` 收口）、
+  `routes/scenario-save17-alchemy-scriptlet.ts`（**scriptlet POC**：SAVE17 → REIGN 按钮 7 → ALCHEMY
+  主轮询体 jmp 上 `tick.scriptlet` 提交 `movGlobal` + `callScript INFOIT` ⇒ INFOIT → 点戻る → 回 ALCHEMY；
+  只验证帧返回，⛔ 不保证输入恢复；详见 `docs/03-emulator/scripts/ALCHEMY.md` §scriptlet POC）、
   `routes/scenario-title-room-info.ts`（TITLE → ROOM → INFO → INFOIT → INFO → ROOM 一次跑完，
   每步 = move → 等 200 ms → click（静态屏补 frame kick），逐步打 `driver: … reached`；
   最后一跳是"INFO 的 exit 回父帧 ROOM"的 run 正对照；⛔ 不改坐标、只验证）。

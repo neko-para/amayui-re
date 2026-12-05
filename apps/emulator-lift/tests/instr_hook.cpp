@@ -40,6 +40,10 @@
 //      红了 = 闸门恒 true/false 或 opcode 编 0。
 //   ⑮ `instr-hook/global-int-last-id`（S2c-2 复审 F7）：GlobalInt 的下标边界 = `index < count`
 //      （`count` 是槽数）⇒ `index == count` 不许写。红了 = off-by-one 把覆盖写到池外一格。
+//   ⑳ `instr-hook/scriptlet-build` / `scriptlet-entry` / `script-arg-raw`（scriptlet POC）：
+//      `movGlobal`+`callScript`+尾条 jmp = 44 B 的逐字节编码；入口 `[pc+8]` 改成 `(slot−body)>>2`
+//      且下一拍恢复原 raw；进入 scratch 不派发、离开后 active 层弹出；`ScriptArg` 写**裸 raw**
+//      （⛔ 不 encodeInt）且操作数 type≠0 时不写。红了 = scriptlet 的编码/入口/隔离/恢复有一处失真。
 //
 // ★ 夹具形状：一块假 `GuestMemory`（假 Engine / 帧记录 / 名字表 / int 池 / ptr local）+
 //   一个只填了 `mem` 的 `X86` + 直接调 `instrHookProbe` —— ⛔ 不需要 AOT、不需要游戏安装 / LFS。
@@ -1199,6 +1203,180 @@ void caseGlobalIntLastId() {
     LIFT_CHECK(L::instrHookList().empty());
 }
 
+// =====================================================================================
+// ⑳ scriptlet（POC）：编码 / 入口 jmp 覆盖 / ScriptArg 裸 raw / active 栈
+//
+//   红 = ① `scriptletBuild` 的 44 B 例错位（一条错，后面全错，而且不报错）；
+//        ② 入口 `[pc+8]` 没被改成 `(slot−body)>>2` / 恢复时没回原 raw；
+//        ③ `ScriptArg` 被当成语义值做了 ENC（type 0 的 raw 不该过编码）；
+//        ④ 进入 scratch 仍派发插件 / 离开后 active 层不弹（槽泄漏 + scriptlet 内部对外可见）。
+// =====================================================================================
+constexpr std::uint32_t kPosJmp = 0x0200u;
+constexpr std::uint32_t kJmpPc = kBody + (kPosJmp - L::kScriptHeaderLen);
+constexpr std::uint32_t kResumeRaw = 0x53u;
+
+std::uint32_t le32(const std::uint8_t* p) {
+    return static_cast<std::uint32_t>(p[0]) | (static_cast<std::uint32_t>(p[1]) << 8) |
+           (static_cast<std::uint32_t>(p[2]) << 16) | (static_cast<std::uint32_t>(p[3]) << 24);
+}
+
+bool putJmp(L::GuestMemory& mem, std::uint32_t pc, std::uint32_t raw) {
+    return put32(mem, pc, 0x8Cu) && put32(mem, pc + 4, 0u) && put32(mem, pc + 8, raw);
+}
+
+struct ScriptletCall {
+    const L::ScriptletOp* ops = nullptr;
+    std::size_t count = 0;
+    bool called = false;
+    bool ok = false;
+    const char* err = nullptr;
+};
+
+void scriptletSinkOnHits(void* user, const L::InstrHit* hits, std::size_t count) {
+    auto* call = static_cast<ScriptletCall*>(user);
+    if (call == nullptr || count == 0) return;
+    call->called = true;
+    call->ok = L::instrHookScriptlet(hits[0].handle, call->ops, call->count, &call->err);
+}
+
+void caseScriptletBuild() {
+    lift_test::g_current_case = "instr-hook/scriptlet-build";
+    L::ScriptletOp ops[2];
+    ops[0].kind = L::ScriptletOpKind::MovGlobal;
+    ops[0].id = 0x708001u;
+    ops[0].value = 3u;
+    ops[1].kind = L::ScriptletOpKind::CallScript;
+    ops[1].id = 0x51F1u;
+    std::uint8_t buf[64] = {};
+    std::size_t len = 0;
+    const char* err = nullptr;
+    LIFT_CHECK(L::instrHookScriptletBuild(ops, 2, kResumeRaw, buf, sizeof buf, &len, &err));
+    LIFT_CHECK(err == nullptr);
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(len), 44);
+    static const std::uint32_t kExpected[11] = {
+        0x55u, 3u, 0x708001u, 0u, 3u,          // mov (global-int 0x708001) 3
+        0x03u, 0u, 0x51F1u,                    // call-script 0x51F1
+        0x8Cu, 0u, kResumeRaw,                 // 尾条 jmp <原 raw>
+    };
+    for (int i = 0; i < 11; ++i) LIFT_CHECK_EQ_U32(le32(buf + 4 * i), kExpected[i]);
+    // 白名单是结构性的：>8 条 / 未知 op 都被编码器拒（⛔ 不静默写半条）。
+    L::ScriptletOp many[9] = {};
+    LIFT_CHECK(!L::instrHookScriptletBuild(many, 9, 0u, buf, sizeof buf, &len, &err));
+    LIFT_CHECK(err != nullptr && std::strcmp(err, "too_many_ops") == 0);
+    L::ScriptletOp bad = ops[0];
+    bad.kind = static_cast<L::ScriptletOpKind>(7);
+    LIFT_CHECK(!L::instrHookScriptletBuild(&bad, 1, 0u, buf, sizeof buf, &len, &err));
+    LIFT_CHECK(err != nullptr && std::strcmp(err, "bad_op") == 0);
+}
+
+void caseScriptletEntry() {
+    lift_test::g_current_case = "instr-hook/scriptlet-entry";
+    L::instrHookClear();
+    L::instrHookSetInjectionSites(1u);
+    L::GuestMemory mem;
+    LIFT_CHECK(makeFakeEngine(mem));
+    LIFT_CHECK(putJmp(mem, kJmpPc, kResumeRaw));
+    L::X86 cpu;
+    cpu.mem = &mem;
+
+    bool added = false;
+    const std::uint32_t h = addHook(0x91u, kPosJmp, &added);
+    LIFT_CHECK(added);
+    L::ScriptletOp ops[2];
+    ops[0].kind = L::ScriptletOpKind::MovGlobal;
+    ops[0].id = 0x708001u;
+    ops[0].value = 3u;
+    ops[1].kind = L::ScriptletOpKind::CallScript;
+    ops[1].id = 0x51F1u;
+    ScriptletCall call;
+    call.ops = ops;
+    call.count = 2;
+    L::InstrHookSink sink;
+    sink.user = &call;
+    sink.on_hits = &scriptletSinkOnHits;
+    L::instrHookAddSink(sink);
+
+    // ① 入口那一拍：payload 写进 slot 0、`[pc+8]` 改成 delta。
+    dispatchAt(mem, cpu, kPosJmp);
+    LIFT_CHECK(call.called);
+    LIFT_CHECK(call.ok);
+    LIFT_CHECK(call.err == nullptr);
+    static const std::uint32_t kExpected[11] = {
+        0x55u, 3u, 0x708001u, 0u, 3u, 0x03u, 0u, 0x51F1u, 0x8Cu, 0u, kResumeRaw};
+    for (int i = 0; i < 11; ++i) {
+        LIFT_CHECK_EQ_U32(mem.rd32(L::kScriptletArenaEa + 4u * static_cast<std::uint32_t>(i)),
+                          kExpected[i]);
+    }
+    LIFT_CHECK_EQ_U32(mem.rd32(kJmpPc + 8),
+                      (L::kScriptletArenaEa - kBody) >> 2);  // delta = (slot − body)/4
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(L::instrHookScriptletActiveDepth()), 1);
+
+    // ② 进入 scratch：不派发任何 handler；入口 raw 在派发前已恢复。
+    call.called = false;
+    dispatchAt(mem, cpu, L::kScriptHeaderLen + (L::kScriptletArenaEa - kBody));
+    LIFT_CHECK(!call.called);
+    LIFT_CHECK_EQ_U32(mem.rd32(kJmpPc + 8), kResumeRaw);
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(L::instrHookScriptletActiveDepth()), 1);
+
+    // ③ 离开 scratch（同一帧回到 body）⇒ active 栈弹出。
+    dispatchAt(mem, cpu, kPosB);
+    LIFT_CHECK(!call.called);
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(L::instrHookScriptletActiveDepth()), 0);
+
+    // ④ 入口 type ≠ 0 ⇒ 回执 bad_entry，payload / 入口一个字节都不写。
+    LIFT_CHECK(put32(mem, kJmpPc + 4, 5u));
+    call.called = false;
+    call.ok = false;
+    call.err = nullptr;
+    dispatchAt(mem, cpu, kPosJmp);
+    LIFT_CHECK(call.called);
+    LIFT_CHECK(!call.ok);
+    LIFT_CHECK(call.err != nullptr && std::strcmp(call.err, "bad_entry") == 0);
+    LIFT_CHECK_EQ_U32(mem.rd32(kJmpPc + 8), kResumeRaw);
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(L::instrHookScriptletActiveDepth()), 0);
+    LIFT_CHECK(put32(mem, kJmpPc + 4, 0u));
+
+    L::instrHookRemoveSink(&call);
+    L::instrHookReleaseOwner(0x91u);
+    LIFT_CHECK(L::instrHookList().empty());
+}
+
+void caseScriptArgPatch() {
+    lift_test::g_current_case = "instr-hook/script-arg-raw";
+    L::instrHookClear();
+    L::instrHookSetInjectionSites(1u);
+    L::GuestMemory mem;
+    LIFT_CHECK(makeFakeEngine(mem));
+    LIFT_CHECK(putJmp(mem, kJmpPc, kResumeRaw));
+    L::X86 cpu;
+    cpu.mem = &mem;
+
+    bool added = false;
+    const std::uint32_t h = addHook(0x92u, kPosJmp, &added);
+    LIFT_CHECK(added);
+    const char* err = nullptr;
+    // ★ 故意用与 ENC 可区分的一个值：如果实现走 encodeInt，下面这一条会红。
+    LIFT_CHECK(L::instrHookSetPatch(h, true, L::InstrPatchKind::ScriptArg, 1u, 0xDEADBEEFu, 0u, &err));
+    dispatchAt(mem, cpu, kPosJmp);
+    LIFT_CHECK_EQ_U32(mem.rd32(kJmpPc + 8), 0xDEADBEEFu);  // 裸 raw（⛔ 不 encode）
+    // 下一拍派发 ⇒ CAS 恢复入口原 raw。
+    dispatchAt(mem, cpu, kPosB);
+    LIFT_CHECK_EQ_U32(mem.rd32(kJmpPc + 8), kResumeRaw);
+
+    // 操作数 type ≠ 0 ⇒ 目标不成立 ⇒ skips += 1、一个字节都不写。
+    LIFT_CHECK(put32(mem, kJmpPc + 4, 5u));
+    LIFT_CHECK(L::instrHookSetPatch(h, true, L::InstrPatchKind::ScriptArg, 1u, 0x11111111u, 0u, &err));
+    dispatchAt(mem, cpu, kPosJmp);
+    LIFT_CHECK_EQ_U32(mem.rd32(kJmpPc + 8), kResumeRaw);
+    L::InstrHookStatus st;
+    LIFT_CHECK(L::instrHookStats(h, &st));
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(st.skips), 1);
+    LIFT_CHECK(put32(mem, kJmpPc + 4, 0u));
+
+    L::instrHookReleaseOwner(0x92u);
+    LIFT_CHECK(L::instrHookList().empty());
+}
+
 }  // namespace
 
 int main() {
@@ -1228,5 +1406,9 @@ int main() {
     casePendingSlotLimit();
     // ---- S2c-2 复审收口（GlobalInt 下标边界 / opcode 0 的"编 0"判据见 add-ex-opcode-gate ⑤）----
     caseGlobalIntLastId();
+    // ---- scriptlet（jmp 版 POC：编码 / 入口覆盖 / active 栈 / ScriptArg 裸 raw）----
+    caseScriptletBuild();
+    caseScriptletEntry();
+    caseScriptArgPatch();
     return lift_test::finish("instr-hook");
 }

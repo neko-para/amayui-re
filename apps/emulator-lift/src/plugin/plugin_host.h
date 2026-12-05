@@ -178,6 +178,8 @@ public:
                                     const char** err) override;
     bool instrHookSetTickPatch(std::uint32_t handle, lift::InstrPatchKind kind, std::uint32_t index,
                                std::uint32_t value, const char** err) override;
+    bool instrHookScriptlet(std::uint32_t handle, const std::vector<lift::ScriptletOp>& ops,
+                            const char** err) override;
     bool instrHookRemove(std::uint32_t handle) override;
     // ★ 测试 / 诊断便利口（⛔ 不在 `PluginCallHost` 接口里；JS 面没有对应成员）。
     std::vector<lift::InstrHookStatus> instrHookList();

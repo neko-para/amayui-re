@@ -35,6 +35,9 @@ enum class InstrPatchKind : std::uint8_t {
     PtrDword = 0,   // `index` = 指针 local 下标（如 `local-ptr 2`）⇒ 改它**指向**的 dword
     LocalInt = 1,   // `index` = int local 下标（`local-int N`）
     GlobalInt = 2,  // `index` = 全局池 id（与 `ctx.edit.global.set` 同一个 id 空间）
+    // ★ scriptlet（POC）：`index` = **操作数序号 1..N**（第 1 个操作数 raw 在 `PC+8`）。
+    //   `value` 是**裸 raw**（⛔ 不过 ENC —— 操作数 type 必须 0，见 `targetAddressIn`）。
+    ScriptArg = 3,
 };
 
 const char* instrPatchKindName(InstrPatchKind kind);
@@ -278,6 +281,62 @@ bool instrHookSetTickPatch(std::uint32_t handle, InstrPatchKind kind, std::uint3
 
 /** 本拍 pending 槽的上限（同址合并后仍按"不同地址"计；超出 ⇒ 该 entry `skips += 1`）。 */
 inline constexpr std::size_t kMaxPatchSlots = 8;
+
+// =====================================================================================
+// scriptlet（jmp 版 POC）：把一段指令流写到**远离脚本体的 guest 页**，入口 = 当前命中的
+// `0x8C jmp`（把它的 raw 改成"跳到该页"），出口 = payload 尾条的 `jmp <原 raw>`（引擎自己把
+// PC 设回去）。⛔ 不改 BIN、不复制 VM 派发器、不新增 EA —— payload 只是数据。
+//
+// 坐标与不变量（全部照 `data/spec/chapters/60-ops-frame.md` 的现行语义）：
+//   · 指令 = `[u32 opcode][u32 type][u32 raw]×argc`，小端；type 0 的 raw **不过 ENC**；
+//   · `jmp` 的 raw = `(target − body) >>> 2`（body = 帧 +0x00，见 `Frame::body`）；
+//   · 入口帧 / locals / globals 全部沿用**当前帧**（scriptlet 不换帧）。
+//
+// ★ arena：`0x39000000`（`GuestLayout` 的 arena 与 AGERC 之间的空洞），8 槽 × 0x200 B；
+//   首次使用时 `commitZeroed(0x39000000, 0x2000, RegionKind::Other, "scriptlet")`。
+// ★ active 栈是**进程级**的（与 hook 表同一份状态）：scriptlet 内部派发对外不可见（probe 直接
+//   return），离开 arena（回到脚本体）时弹出。`instrHookClear` / `instrHookReleaseOwner` 释放全部。
+// =====================================================================================
+enum class ScriptletOpKind : std::uint8_t {
+    MovGlobal = 0,   // `mov (global-int id) value` —— 20 B（opcode 0x55）
+    CallScript = 1,  // `call-script id` —— 12 B（opcode 0x03）
+};
+
+/** 一条 scriptlet 操作（只放白名单里的两个 op；⛔ `0x2 exit` / `0x9` / `0x1` 在 API 上不可表达）。 */
+struct ScriptletOp {
+    ScriptletOpKind kind = ScriptletOpKind::MovGlobal;
+    std::uint32_t id = 0;
+    std::uint32_t value = 0;
+};
+
+inline constexpr std::uint32_t kScriptletArenaEa = 0x39000000u;
+inline constexpr std::uint32_t kScriptletArenaBytes = 0x2000u;  // commit 粒度（2 页）
+inline constexpr std::uint32_t kScriptletSlotBytes = 0x200u;    // 单槽 0x200 B（44 B 例的 4 倍余量）
+inline constexpr std::uint32_t kScriptletSlotCount = 8u;        // 8 槽 = 0x1000（commit 的一半）
+inline constexpr std::uint32_t kScriptletMaxOps = 8u;           // 一条 scriptlet 最多 8 条 op
+
+/**
+ * ★ 纯编码器（**不碰 guest 内存**；`instrHookScriptlet` 与单测共用这一份）。
+ * `ops[0..count)` + 尾条 `jmp resume_raw` 写进 `out`（大端/小端一律 u32 小端）。
+ * 失败 ⇒ false + `*err`：`too_many_ops` / `bad_op` / `out_full` / `null_out`。
+ * ⛔ 调用方（`instrHookScriptlet`）必须在写 guest 之前先过这里 —— 编码错位是静默的。
+ */
+bool instrHookScriptletBuild(const ScriptletOp* ops, std::size_t count, std::uint32_t resume_raw,
+                             std::uint8_t* out, std::size_t cap, std::size_t* len, const char** err);
+
+/**
+ * ★ 从当前命中点起一段 scriptlet（**只在 `instrHookProbe` 的 `on_hits` 里调用**，与
+ * `instrHookSetTickPatch` 同一个窗口）。成功 ⇒ payload 已写进 arena 槽、当前 `jmp` 的
+ * `[PC+8]` 已登记 one-shot 覆盖（probe 在 handler 之后应用）、active 栈已压入一层。
+ * 失败 ⇒ false + `*err`（静态字面量）：
+ *   `no_such_hook` / `not_hit` / `once_tick` / `bad_entry`（不是 0x8C / type≠0 / 地址不可读 /
+ *   body 不可换算）/ `bad_op` / `too_many_ops` / `no_slot`（8 层全占）/ `bad_target`（patch 注册失败）。
+ */
+bool instrHookScriptlet(std::uint32_t handle, const ScriptletOp* ops, std::size_t count,
+                        const char** err);
+
+/** active 栈的深度（诊断 / 单测用；⛔ 不是性能判据）。 */
+std::size_t instrHookScriptletActiveDepth();
 
 /**
  * 派发点探针（**唯一调用方** = AOT 注入的 `lift_instr_hook`）。

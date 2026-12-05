@@ -3691,15 +3691,20 @@ int readPatchTargetArg(JSContext* ctx, JSValueConst value, lift::InstrPatchKind*
     std::int32_t ptr_local = -1;
     std::int32_t local_int = -1;
     std::int32_t global_id = -1;
+    // ★ scriptlet：`{scriptArg:n}` = 第 n 个操作数（1..N）的裸 raw。POC 不把它放进 `plugin.d.ts`
+    //   的 `InstrHookTarget`（JS 面的正式入口是 `tick.scriptlet`），但解析器支持它（内部 / 夹具）。
+    std::int32_t script_arg = -1;
     if (!readInt32(ctx, value, "ptrLocal", false, -1, &ptr_local, why) ||
         !readInt32(ctx, value, "localInt", false, -1, &local_int, why) ||
-        !readInt32(ctx, value, "globalId", false, -1, &global_id, why)) {
+        !readInt32(ctx, value, "globalId", false, -1, &global_id, why) ||
+        !readInt32(ctx, value, "scriptArg", false, -1, &script_arg, why)) {
         return -1;
     }
     int targets = 0;
     if (ptr_local >= 0) targets += 1;
     if (local_int >= 0) targets += 1;
     if (global_id >= 0) targets += 1;
+    if (script_arg >= 0) targets += 1;
     if (targets == 1) {
         if (ptr_local >= 0) {
             *kind = lift::InstrPatchKind::PtrDword;
@@ -3707,9 +3712,12 @@ int readPatchTargetArg(JSContext* ctx, JSValueConst value, lift::InstrPatchKind*
         } else if (local_int >= 0) {
             *kind = lift::InstrPatchKind::LocalInt;
             *index = static_cast<std::uint32_t>(local_int);
-        } else {
+        } else if (global_id >= 0) {
             *kind = lift::InstrPatchKind::GlobalInt;
             *index = static_cast<std::uint32_t>(global_id);
+        } else {
+            *kind = lift::InstrPatchKind::ScriptArg;
+            *index = static_cast<std::uint32_t>(script_arg);
         }
     }
     return targets;
@@ -3764,6 +3772,150 @@ JSValue jsTickPatch(JSContext* ctx, JSValueConst this_val, int argc, JSValueCons
         return out.take();
     } catch (...) {
         return JS_ThrowTypeError(ctx, "tick.patch: 宿主异常（C++ exception at script boundary）");
+    }
+}
+
+// `tick.scriptlet(ops)`（POC）：把一段**白名单指令流**写到 arena，入口 = 本拍命中的 `0x8C jmp`。
+//   ops 元素 = `{op:"movGlobal", id, value}` / `{op:"callScript", id}`；最多 8 条。
+//   ★ 结构错（不是数组 / 未知 op / 未知字段 / 非整数）⇒ **TypeError**（不产生回执）；
+//     入口不是 `0x8C`（或操作数 type≠0 / 编码失败 / 槽满）⇒ 回执 `{accepted:false,applied:false,code}`。
+//   ★ `ctx.once` 的 Tick ⇒ 回执 `once_tick`（临时条目已结算，没有落地的地方）。
+JSValue jsTickScriptlet(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
+    const char* api = "tick.scriptlet";
+    try {
+        Impl* impl = implOf(ctx);
+        TickRef* tick = impl != nullptr ? tickRefOf(ctx, this_val, impl) : nullptr;
+        if (tick == nullptr) {
+            return JS_ThrowPlainError(
+                ctx, "%s: 这个 Tick 已过期（stale_tick：Tick 只在产生它的那次入口内有效）", api);
+        }
+        lift::ui::PluginCallHost* host = callHost(ctx);
+        if (host == nullptr) return JS_ThrowTypeError(ctx, "%s: 不在插件上下文里（没有宿主来路）", api);
+        if (tick->once) {
+            Value out = makeReceiptObject(ctx, false, false, false, "once_tick", 0, 0);
+            if (out.isException()) {
+                qjs::clearException(ctx);
+                return JS_ThrowTypeError(ctx, "%s: 回执对象写入失败", api);
+            }
+            return out.take();
+        }
+        if (argc < 1 || !JS_IsArray(argv[0])) {
+            return JS_ThrowTypeError(ctx, "%s(ops): ops 必须是数组（最多 %u 条）", api,
+                                     lift::kScriptletMaxOps);
+        }
+        std::uint32_t count = 0;
+        {
+            Value len_v = qjs::getProperty(ctx, argv[0], "length");
+            if (len_v.isException()) {
+                qjs::clearException(ctx);
+                return JS_ThrowTypeError(ctx, "%s: ops.length 读取失败", api);
+            }
+            if (!qjs::toUint32(ctx, len_v.raw(), &count)) {
+                qjs::clearException(ctx);
+                return JS_ThrowTypeError(ctx, "%s: ops.length 必须是数字", api);
+            }
+        }
+        if (count > lift::kScriptletMaxOps) {
+            return JS_ThrowTypeError(ctx, "%s: 最多 %u 条 op（收到 %u）", api,
+                                     lift::kScriptletMaxOps, count);
+        }
+        std::vector<lift::ScriptletOp> ops;
+        ops.reserve(count);
+        for (std::uint32_t i = 0; i < count; ++i) {
+            Value item(ctx, JS_GetPropertyUint32(ctx, argv[0], i));
+            if (item.isException()) {
+                qjs::clearException(ctx);
+                return JS_ThrowTypeError(ctx, "%s: ops[%u] 读取失败", api, i);
+            }
+            if (!item.isObject() || JS_IsArray(item.raw())) {
+                return JS_ThrowTypeError(ctx, "%s: ops[%u] 必须是对象", api, i);
+            }
+            Value op_v = qjs::getProperty(ctx, item.raw(), "op");
+            std::string op_name;
+            if (op_v.isException() || !op_v.isString() ||
+                !qjs::toString(ctx, op_v.raw(), &op_name)) {
+                qjs::clearException(ctx);
+                return JS_ThrowTypeError(
+                    ctx, "%s: ops[%u].op 必须是 \"movGlobal\" / \"callScript\"", api, i);
+            }
+            // ★ 严格字段集：`movGlobal` 只认 op/id/value，`callScript` 只认 op/id。
+            //   （"其它字段"= 结构错 ⇒ TypeError；⛔ 不静默忽略，否则拼错的 id 会变成 0。）
+            JSPropertyEnum* table = nullptr;
+            std::uint32_t nfields = 0;
+            if (JS_GetOwnPropertyNames(ctx, &table, &nfields, item.raw(),
+                                       JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) < 0) {
+                qjs::clearException(ctx);
+                return JS_ThrowTypeError(ctx, "%s: ops[%u] 的属性读取失败", api, i);
+            }
+            std::string bad_field;
+            for (std::uint32_t f = 0; f < nfields; ++f) {
+                const char* raw_key = JS_AtomToCString(ctx, table[f].atom);
+                if (raw_key == nullptr) {
+                    qjs::clearException(ctx);
+                    bad_field = "?";
+                    break;
+                }
+                std::string key(raw_key);
+                JS_FreeCString(ctx, raw_key);
+                const bool allowed =
+                    key == "op" || key == "id" || (key == "value" && op_name == "movGlobal");
+                if (!allowed) {
+                    bad_field = key;
+                    break;
+                }
+            }
+            JS_FreePropertyEnum(ctx, table, nfields);
+            if (!bad_field.empty()) {
+                return JS_ThrowTypeError(ctx, "%s: ops[%u] 不认识的字段 \"%s\"（%s 只认 %s）", api, i,
+                                         bad_field.c_str(), op_name.c_str(),
+                                         op_name == "movGlobal" ? "op/id/value" : "op/id");
+            }
+            const auto read_u32 = [&](const char* name, std::uint32_t* out) {
+                Value v = qjs::getProperty(ctx, item.raw(), name);
+                if (v.isException()) {
+                    qjs::clearException(ctx);
+                    return false;
+                }
+                if (v.isUndefined() || !v.isNumber()) return false;
+                double d = 0.0;
+                if (!qjs::toDouble(ctx, v.raw(), &d) || !std::isfinite(d)) {
+                    qjs::clearException(ctx);
+                    return false;
+                }
+                // 与 `tick.local.*` 同一口径：0..2^32-1 的整数，⛔ 不截断小数。
+                if (d < 0.0 || d > 4294967295.0 || d != std::floor(d)) return false;
+                *out = static_cast<std::uint32_t>(d);
+                return true;
+            };
+            lift::ScriptletOp parsed;
+            if (op_name == "movGlobal") {
+                parsed.kind = lift::ScriptletOpKind::MovGlobal;
+                if (!read_u32("id", &parsed.id) || !read_u32("value", &parsed.value)) {
+                    return JS_ThrowTypeError(
+                        ctx, "%s: ops[%u].id / .value 必须是 0..2^32-1 的整数", api, i);
+                }
+            } else if (op_name == "callScript") {
+                parsed.kind = lift::ScriptletOpKind::CallScript;
+                if (!read_u32("id", &parsed.id)) {
+                    return JS_ThrowTypeError(ctx, "%s: ops[%u].id 必须是 0..2^32-1 的整数", api, i);
+                }
+            } else {
+                return JS_ThrowTypeError(
+                    ctx, "%s: ops[%u].op 只认 \"movGlobal\" / \"callScript\"", api, i);
+            }
+            ops.push_back(parsed);
+        }
+        const std::uint32_t handle = impl->tick_writer != 0 ? impl->tick_writer : tick->handle;
+        const char* code = nullptr;
+        const bool ok = host->instrHookScriptlet(handle, ops, &code);
+        Value out = makeReceiptObject(ctx, ok, false, ok, code, 0, 0);
+        if (out.isException()) {
+            qjs::clearException(ctx);
+            return JS_ThrowTypeError(ctx, "%s: 回执对象写入失败", api);
+        }
+        return out.take();
+    } catch (...) {
+        return JS_ThrowTypeError(ctx, "%s: 宿主异常（C++ exception at script boundary）", api);
     }
 }
 
@@ -3941,6 +4093,7 @@ bool makeTickObject(Impl& impl, const lift::InstrHit& hit, bool once, Value* out
     if (ok) ok = defineReadOnly(ctx, obj.raw(), "edit", std::move(edit));
     if (ok) ok = defineReadOnly(ctx, obj.raw(), "input", std::move(input));
     if (ok) ok = setFunction(ctx, obj.raw(), "patch", jsTickPatch, 2, nullptr);
+    if (ok) ok = setFunction(ctx, obj.raw(), "scriptlet", jsTickScriptlet, 1, nullptr);
     if (!ok) {
         qjs::clearException(ctx);
         impl.ticks.erase(serial);

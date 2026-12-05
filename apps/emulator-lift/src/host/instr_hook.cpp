@@ -39,6 +39,9 @@ struct Frame {
     std::uint32_t id = 0;
     std::uint32_t pos = 0;
     std::uint32_t pc = 0;  // ★ S2a：命中分发要在 PC 上读 opcode（`InstrHit::opcode`）
+    // ★ scriptlet：`帧 +0x00` 的脚本体基址。入口那条 jmp 的 raw 要换算成 `(slot − body) >>> 2`；
+    //   ⛔ 不用 `pc − pos + 0x3C` 反推（`pos` 只在 `body` 有效时才填）。
+    std::uint32_t body = 0;
     // ★ S2c：opcode 的读闸门（`{opcode}` 订阅存在 / 命中后要 materialize）与读到的值。
     std::uint32_t opcode = 0;
     bool opcode_ok = false;
@@ -112,6 +115,16 @@ struct PendingSlot {
     std::uint32_t written = 0;  // 我**最后一次**写进去的编码值（恢复前比对它 = CAS）
 };
 
+// ★ scriptlet（POC）：一层正在执行的 scratch。`frame_cur` = 创建它的**帧序号**（`engine+0x5D880`）：
+//   离开 arena 时只有"创建者帧自己"的层才算结束；`call-script` 切到子帧（`cur` 变了）时必须
+//   保留父层 —— 否则 INFOIT 一跑，ALCHEMY 那层就被提前释放（尾条 jmp 还在，但槽可被别人复用）。
+struct ScriptletActive {
+    std::uint32_t slot = 0;
+    std::uint32_t start = 0;
+    std::uint32_t end = 0;
+    std::uint32_t frame_cur = 0;
+};
+
 struct State {
     std::vector<Entry> entries;
     std::vector<PendingSlot> pendings;  // ★ S2c-2：多槽（上限 `kMaxPatchSlots`）
@@ -135,6 +148,8 @@ struct State {
     std::uint64_t probe_serial = 0;
     Frame* probe_frame = nullptr;
     GuestMemory* probe_mem = nullptr;
+    // ★ scriptlet（POC）：active 栈（后进先出；见 `ScriptletActive`）。
+    std::vector<ScriptletActive> scriptlets;
 };
 
 State& state() {
@@ -231,6 +246,68 @@ bool recordPending(std::uint32_t entry_id, std::uint32_t addr, std::uint32_t raw
     return true;
 }
 
+// ---------------------------------------------------------------------------------------
+// scriptlet（POC）：arena / active 栈
+// ---------------------------------------------------------------------------------------
+
+/** 释放**全部** active 槽（幂等；不清内存 —— 槽里的字节再也不执行）。 */
+void scriptletReleaseAll() { state().scriptlets.clear(); }
+
+/**
+ * 派发前的 active 栈结算（★ 在**匹配插件之前**调）。
+ * 返回 true = 这一拍在 scriptlet 内部（或 arena 里的孤儿 pc）⇒ probe **直接 return**，不派发任何
+ * 插件 handler。
+ *
+ * 规则：
+ *   · pc 在本层 `[start, end)` ⇒ 命中栈顶（嵌套返回父 scratch 时父层保留）；
+ *   · pc 在 arena 内但不在栈顶 ⇒ 弹出/释放，**循环**直到空或落在某层；
+ *   · pc 不在 arena ⇒ 只有**创建者帧自己**（`cur == frame_cur`）的层算"已离开 scratch" ⇒ 弹出；
+ *     `call-script` 切到子帧时父层保留（INFOIT 跑完回到 ALCHEMY 的尾条 jmp）。
+ */
+bool scriptletSettle(std::uint32_t pc, std::uint32_t cur) {
+    State& st = state();
+    if (st.scriptlets.empty()) return false;
+    const bool in_arena =
+        pc >= kScriptletArenaEa && pc < kScriptletArenaEa + kScriptletArenaBytes;
+    if (!in_arena) {
+        while (!st.scriptlets.empty() && st.scriptlets.back().frame_cur == cur) {
+            st.scriptlets.pop_back();
+        }
+        return false;
+    }
+    while (!st.scriptlets.empty()) {
+        const ScriptletActive& top = st.scriptlets.back();
+        if (pc >= top.start && pc < top.end) return true;
+        st.scriptlets.pop_back();
+    }
+    // arena 里但没有 active 层能解释它：照样不派发（它不是脚本体的指令）。
+    return true;
+}
+
+/** 找一个空闲槽（首次使用先提交 arena 的两页）。失败 = 8 层全占 / 提交失败。 */
+bool scriptletAllocate(GuestMemory& mem, std::uint32_t* slot) {
+    if (!mem.committed(kScriptletArenaEa, kScriptletArenaBytes)) {
+        if (!mem.commitZeroed(kScriptletArenaEa, kScriptletArenaBytes, RegionKind::Other,
+                              "scriptlet")) {
+            return false;
+        }
+    }
+    bool used[kScriptletSlotCount] = {};
+    for (const ScriptletActive& a : state().scriptlets) {
+        if (a.slot < kScriptletArenaEa) continue;
+        const std::uint32_t off = a.slot - kScriptletArenaEa;
+        if ((off % kScriptletSlotBytes) != 0) continue;
+        const std::uint32_t index = off / kScriptletSlotBytes;
+        if (index < kScriptletSlotCount) used[index] = true;
+    }
+    for (std::uint32_t i = 0; i < kScriptletSlotCount; ++i) {
+        if (used[i]) continue;
+        *slot = kScriptletArenaEa + i * kScriptletSlotBytes;
+        return true;
+    }
+    return false;
+}
+
 bool sampleFrame(X86& cpu, Frame* out) {
     if (cpu.mem == nullptr) return false;
     GuestMemory& mem = *cpu.mem;
@@ -238,19 +315,21 @@ bool sampleFrame(X86& cpu, Frame* out) {
     if (!read32(mem, kEngineSingletonGlobal, &f.engine) || f.engine == 0) return false;
     if (!read32(mem, f.engine + kEngineCurOffset, &f.cur) || f.cur >= kFrameCount) return false;
     const std::uint32_t frame = f.engine + kFrameBase + kFrameStride * f.cur;
-    std::uint32_t body = 0;
-    std::uint32_t pc = 0;
-    if (!read32(mem, frame + kFrameBodyBaseOffset, &body)) return false;
-    if (!read32(mem, frame + kFramePcOffset, &pc)) return false;
-    if (body == 0 || pc < body || (pc - body) > kMaxScriptBodyBytes) return false;
-    f.pos = kScriptHeaderLen + (pc - body);
-    f.pc = pc;  // ★ S2a：命中分发要靠它读 opcode（`InstrHit::opcode`）
+    if (!read32(mem, frame + kFrameBodyBaseOffset, &f.body)) return false;
+    if (!read32(mem, frame + kFramePcOffset, &f.pc)) return false;
     if (!read32(mem, frame + kFrameArgOffset, &f.id)) return false;
     if (!read32(mem, frame + kLocalIntCount, &f.int_count)) return false;
     if (!read32(mem, frame + kLocalIntBase, &f.int_base)) return false;
     if (!read32(mem, frame + kLocalPtrCount, &f.ptr_count)) return false;
     if (!read32(mem, frame + kLocalPtrBase, &f.ptr_base)) return false;
     f.has_key = read32(mem, f.engine + kCodecKeyOffset, &f.key);
+    // ★ scriptlet：这里**不再**拒 `pc` 落在脚本体之外 —— scratch 里的 pc 也要能结算 active 栈
+    //   （`pos` 只在 body 内有效时才填；调用方先 settle，再按这一条判"这一拍要不要派发"）。
+    if (f.body != 0 && f.pc >= f.body && (f.pc - f.body) <= kMaxScriptBodyBytes) {
+        f.pos = kScriptHeaderLen + (f.pc - f.body);
+    } else {
+        f.pos = 0;  // 0 不是合法 pos（`pos_zero` 在注册时被拒）⇒ 不会被 `{script,pos}` 命中
+    }
     *out = f;
     return true;
 }
@@ -356,6 +435,16 @@ bool targetAddressIn(GuestMemory& mem, const Frame& f, InstrPatchKind kind, std:
             *addr = base + 4 * index;
             return true;
         }
+        case InstrPatchKind::ScriptArg: {
+            // ★ scriptlet：`index` = 操作数序号 **1..N**（第 1 个 raw 在 `PC+8`、type 在 `PC+4`）。
+            //   只接受 type 0（立即值）—— 其余 type 的 raw 不是"值"（3/9 是池下标，0xC 是指针槽）。
+            if (index == 0 || index > 63) return false;
+            const std::uint32_t type_ea = f.pc + 8 * index - 4;
+            std::uint32_t type = 0;
+            if (!read32(mem, type_ea, &type) || type != 0) return false;
+            *addr = f.pc + 8 * index;
+            return true;
+        }
     }
     return false;
 }
@@ -407,6 +496,8 @@ const char* instrPatchKindName(InstrPatchKind kind) {
             return "localInt";
         case InstrPatchKind::GlobalInt:
             return "globalInt";
+        case InstrPatchKind::ScriptArg:
+            return "scriptArg";
     }
     return "?";
 }
@@ -495,6 +586,7 @@ bool instrHookSetPatch(std::uint32_t handle, bool enabled, InstrPatchKind kind, 
         return true;
     }
     if (kind == InstrPatchKind::PtrDword && index > 63) return fail("bad_target");
+    if (kind == InstrPatchKind::ScriptArg && (index == 0 || index > 63)) return fail("bad_target");
     e->patch = true;
     e->kind = kind;
     e->index = index;
@@ -521,7 +613,9 @@ bool instrHookSetTickPatch(std::uint32_t handle, InstrPatchKind kind, std::uint3
     State& st = state();
     if (!st.dispatching || st.probe_frame == nullptr || st.probe_mem == nullptr) return fail("not_hit");
     if (e->hit_serial != st.probe_serial) return fail("not_hit");  // 本拍没命中（不是这个 Tick 的拍）
-    if (!st.probe_frame->has_key) return fail("no_key");
+    // ★ scriptlet：`ScriptArg` 写的是**裸 raw**（type 0 的立即值不过 ENC），不需要本帧 key。
+    const bool raw_patch = kind == InstrPatchKind::ScriptArg;
+    if (!raw_patch && !st.probe_frame->has_key) return fail("no_key");
     std::uint32_t addr = 0;
     if (!targetAddressIn(*st.probe_mem, *st.probe_frame, kind, index, &addr)) return fail("bad_target");
     std::uint32_t raw = 0;
@@ -572,6 +666,93 @@ bool instrHookSetTickPatch(std::uint32_t handle, InstrPatchKind kind, std::uint3
     return true;
 }
 
+bool instrHookScriptletBuild(const ScriptletOp* ops, std::size_t count, std::uint32_t resume_raw,
+                             std::uint8_t* out, std::size_t cap, std::size_t* len, const char** err) {
+    auto fail = [err](const char* why) {
+        if (err != nullptr) *err = why;
+        return false;
+    };
+    if (out == nullptr) return fail("null_out");
+    if (count > kScriptletMaxOps) return fail("too_many_ops");
+    if (count != 0 && ops == nullptr) return fail("null_ops");
+    std::size_t used = 0;
+    const auto emit = [&](std::uint32_t value) {
+        if (used + 4 > cap) return false;
+        out[used++] = static_cast<std::uint8_t>(value & 0xFFu);
+        out[used++] = static_cast<std::uint8_t>((value >> 8) & 0xFFu);
+        out[used++] = static_cast<std::uint8_t>((value >> 16) & 0xFFu);
+        out[used++] = static_cast<std::uint8_t>((value >> 24) & 0xFFu);
+        return true;
+    };
+    for (std::size_t i = 0; i < count; ++i) {
+        const ScriptletOp& op = ops[i];
+        switch (op.kind) {
+            case ScriptletOpKind::MovGlobal:
+                // `mov (global-int id) value` = 0x55 / type 3 / raw id / type 0 / raw value
+                if (!emit(0x55u) || !emit(3u) || !emit(op.id) || !emit(0u) || !emit(op.value)) {
+                    return fail("out_full");
+                }
+                break;
+            case ScriptletOpKind::CallScript:
+                // `call-script id` = 0x03 / type 0 / raw id
+                if (!emit(0x03u) || !emit(0u) || !emit(op.id)) return fail("out_full");
+                break;
+            default:
+                return fail("bad_op");
+        }
+    }
+    // 尾条：`jmp <入口那条 jmp 的原 raw>` —— 引擎自己把 PC 设回去（len 清 0，推进块加 0）。
+    if (!emit(0x8Cu) || !emit(0u) || !emit(resume_raw)) return fail("out_full");
+    if (len != nullptr) *len = used;
+    if (err != nullptr) *err = nullptr;
+    return true;
+}
+
+bool instrHookScriptlet(std::uint32_t handle, const ScriptletOp* ops, std::size_t count,
+                        const char** err) {
+    auto fail = [err](const char* why) {
+        if (err != nullptr) *err = why;
+        return false;
+    };
+    Entry* e = findEntry(handle);
+    if (e == nullptr) return fail("no_such_hook");
+    if (e->hook_kind == InstrHookKind::Once) return fail("once_tick");
+    State& st = state();
+    if (!st.dispatching || st.probe_frame == nullptr || st.probe_mem == nullptr) return fail("not_hit");
+    if (e->hit_serial != st.probe_serial) return fail("not_hit");
+    Frame& f = *st.probe_frame;
+    GuestMemory& mem = *st.probe_mem;
+
+    // 入口必须是 `0x8C jmp`，且操作数 1 的 type == 0（v1 只认这一种容器）。
+    std::uint32_t opcode = 0;
+    std::uint32_t type = 0;
+    std::uint32_t resume_raw = 0;
+    if (!read32(mem, f.pc, &opcode) || opcode != 0x8Cu) return fail("bad_entry");
+    if (!read32(mem, f.pc + 4, &type) || type != 0) return fail("bad_entry");
+    if (!read32(mem, f.pc + 8, &resume_raw)) return fail("bad_entry");
+    if (f.body == 0 || f.pc < f.body) return fail("bad_entry");
+
+    // 先编码（⛔ 不先占槽：编码失败不该消耗 slot）。
+    std::uint8_t payload[kScriptletSlotBytes];
+    std::size_t len = 0;
+    if (!instrHookScriptletBuild(ops, count, resume_raw, payload, sizeof payload, &len, err)) {
+        return false;
+    }
+    std::uint32_t slot = 0;
+    if (!scriptletAllocate(mem, &slot)) return fail("no_slot");
+    const std::uint32_t delta = (slot - f.body) >> 2;
+    if (slot <= f.body || ((slot - f.body) & 3u) != 0) return fail("bad_entry");
+    mem.writeBytes(slot, payload, len);
+    // 用现有 one-shot patch 把入口 jmp 的 raw 改成 delta（probe 在 handler 之后应用）。
+    if (!instrHookSetTickPatch(handle, InstrPatchKind::ScriptArg, 1u, delta, err)) return false;
+    st.scriptlets.push_back(
+        ScriptletActive{slot, slot, slot + static_cast<std::uint32_t>(len), f.cur});
+    if (err != nullptr) *err = nullptr;
+    return true;
+}
+
+std::size_t instrHookScriptletActiveDepth() { return state().scriptlets.size(); }
+
 bool instrHookSetCapture(std::uint32_t handle, const std::vector<std::uint32_t>& ints,
                          const std::vector<std::uint32_t>& ptrs) {
     Entry* e = findEntry(handle);
@@ -617,7 +798,11 @@ bool instrHookRemove(std::uint32_t handle) {
     for (auto it = st.entries.begin(); it != st.entries.end(); ++it) {
         if (it->id == handle) {
             st.entries.erase(it);
-            if (st.entries.empty()) g_active.store(false, std::memory_order_relaxed);
+            if (st.entries.empty()) {
+                g_active.store(false, std::memory_order_relaxed);
+                // ★ scriptlet：没有 hook 了 ⇒ active 栈也一起收（否则槽永远占着）。
+                scriptletReleaseAll();
+            }
             recomputeGates();
             // ★ S2a：**摘完再通知** —— sink 会跑 JS，JS 在 S2c 之后可能改表 ⇒ 不能让它在
             //   遍历 / 谓词里被调（见 `notifyReleased` 的调用纪律）。
@@ -630,6 +815,8 @@ bool instrHookRemove(std::uint32_t handle) {
 
 void instrHookReleaseOwner(std::uint64_t owner) {
     State& st = state();
+    // ★ scriptlet：Run 收口 = 释放全部 active 槽（幂等；槽里的字节再也不执行）。
+    scriptletReleaseAll();
     // ① 先收集本 owner 的 id（撤表之前；之后 `findEntry` 就查不到了）。
     std::vector<std::uint32_t> released;
     for (const Entry& e : st.entries) {
@@ -664,6 +851,7 @@ void instrHookReleaseOwner(std::uint64_t owner) {
 
 void instrHookClear() {
     restorePendingLocked();
+    scriptletReleaseAll();
     State& st = state();
     // ★ S2a：同上 —— 先存 id、再 `clear`、最后逐条通知（sink 会跑 JS，⛔ 不在清表过程中调）。
     std::vector<std::uint32_t> released;
@@ -730,6 +918,12 @@ void instrHookProbe(X86& cpu) {
 
     Frame f;
     if (!sampleFrame(cpu, &f)) return;
+    // ★ scriptlet：active 栈在**匹配插件之前**结算 —— 命中 scratch 直接 return（scriptlet 内部
+    //   对外不可见）；pc 回到脚本体 ⇒ 弹出创建者帧的那一层（子帧执行时保留父层）。
+    if (scriptletSettle(f.pc, f.cur)) return;
+    // pos 只在脚本体里有效（0 = 非法）。scratch 的 pc 已经在上面被 scriptlet 吃掉；
+    // 走到这里还越界 ⇒ 不是任何脚本指令，⛔ 不派发（尤其不让 `{script}` 形态误命中）。
+    if (f.body == 0 || f.pc < f.body || (f.pc - f.body) > kMaxScriptBodyBytes) return;
     // 本拍序号：`hit_serial == probe_serial` ⇒ "这条 entry 本拍命中"（`tick.patch` 的判据）。
     st.probe_serial += 1;
 
@@ -776,7 +970,13 @@ void instrHookProbe(X86& cpu) {
             continue;
         }
         std::uint32_t raw = 0;
-        if (!read32(*cpu.mem, addr, &raw) || !f.has_key) {
+        if (!read32(*cpu.mem, addr, &raw)) {
+            e.skips += 1;
+            continue;
+        }
+        // ★ scriptlet：`ScriptArg` 写**裸 raw**（type 0 的立即值不过 ENC），不需要 key。
+        const bool raw_patch = e.kind == InstrPatchKind::ScriptArg;
+        if (!raw_patch && !f.has_key) {
             e.skips += 1;
             continue;
         }
@@ -795,7 +995,7 @@ void instrHookProbe(X86& cpu) {
             continue;
         }
         // ★ S0：`written` 必须留下来 —— 恢复时用它做 CAS 比对（`restorePendingLocked`）。
-        const std::uint32_t written = encodeInt(e.value, f.key);
+        const std::uint32_t written = raw_patch ? e.value : encodeInt(e.value, f.key);
         if (!write32(*cpu.mem, addr, written)) {
             e.skips += 1;
             continue;
@@ -876,11 +1076,16 @@ void instrHookProbe(X86& cpu) {
             continue;
         }
         std::uint32_t raw = 0;
-        if (!read32(*cpu.mem, addr, &raw) || !f.has_key) {
+        if (!read32(*cpu.mem, addr, &raw)) {
             e->skips += 1;
             continue;
         }
-        const std::uint32_t written = encodeInt(e->tick_value, f.key);
+        const bool raw_patch = e->tick_kind == InstrPatchKind::ScriptArg;
+        if (!raw_patch && !f.has_key) {
+            e->skips += 1;
+            continue;
+        }
+        const std::uint32_t written = raw_patch ? e->tick_value : encodeInt(e->tick_value, f.key);
         if (!write32(*cpu.mem, addr, written)) {
             e->skips += 1;
             continue;

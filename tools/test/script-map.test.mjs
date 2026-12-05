@@ -44,6 +44,7 @@ const HEX_ALLOWED = new Set([
     'script-positions.ts', // 脚本内位置（`pos`）
     'guest-globals.ts', // guest global 的 id / 位
     'gamedata.ts', // ★ 游戏数据类别**基址的唯一真源**（item/building/unit/skill 的 base；上界是十进制）
+    'script-ids.ts', // ★ **unified file id** 的唯一真源（ALF 文件表下标；⛔ 不是 guest global）
 ]);
 
 /** 必须 import 常量表的消费方（③）；`dir` 区分根上的入口 / `lib/` 的库 / `routes/` 的路由。 */

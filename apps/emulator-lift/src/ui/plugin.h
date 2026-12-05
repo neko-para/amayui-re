@@ -168,6 +168,11 @@ public:
     virtual bool instrHookSetTickPatch(std::uint32_t handle, lift::InstrPatchKind kind,
                                        std::uint32_t index, std::uint32_t value,
                                        const char** err) = 0;
+    // ★ scriptlet（POC）：`Tick.scriptlet(ops)` 的宿主侧。窗口 / 归属与 `Tick.patch` 同一份
+    //   （只在 `on_hits` 里、只作用于本拍命中的条目）；失败 ⇒ false + `*err`（`bad_entry` /
+    //   `once_tick` / `bad_op` / `too_many_ops` / `no_slot` / `bad_target` …）。
+    virtual bool instrHookScriptlet(std::uint32_t handle, const std::vector<lift::ScriptletOp>& ops,
+                                    const char** err) = 0;
     virtual bool instrHookRemove(std::uint32_t handle) = 0;
 
     // ---- AppData（同步只读宿主 I/O；**只 RunCtx**）----

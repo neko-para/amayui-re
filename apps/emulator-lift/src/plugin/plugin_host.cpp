@@ -752,8 +752,15 @@ bool PluginHost::instrHookSetTickPatch(std::uint32_t handle, lift::InstrPatchKin
     return ok;
 }
 
-bool PluginHost::instrHookRemove(std::uint32_t handle) { return lift::instrHookRemove(handle); }
+bool PluginHost::instrHookScriptlet(std::uint32_t handle, const std::vector<lift::ScriptletOp>& ops,
+                                    const char** err) {
+    const char* why = nullptr;
+    const bool ok = lift::instrHookScriptlet(handle, ops.data(), ops.size(), &why);
+    if (err != nullptr) *err = why;
+    return ok;
+}
 
+bool PluginHost::instrHookRemove(std::uint32_t handle) { return lift::instrHookRemove(handle); }
 std::vector<lift::InstrHookStatus> PluginHost::instrHookList() { return lift::instrHookList(); }
 
 void PluginHost::instrHookClear() { lift::instrHookClear(); }

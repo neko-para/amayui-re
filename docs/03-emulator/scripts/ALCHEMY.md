@@ -217,6 +217,60 @@
 - **面板位置的唯一真源** = `apps/emulator-lift/scripts/plugins/lib/scene/ALCHEMY.ts` 的
   `ALCHEMY_DEBUG_LAYER`；⛔ 不在插件里另抄坐标，⛔ 不读配置域。
 
+## scriptlet POC（jmp）
+
+> 目的：验证宿主的 `tick.scriptlet(ops)` 能**在一条 `jmp` 上换出子帧、再原帧返回**。
+> 本 POC **只验证帧返回**，⛔ 不保证 ALCHEMY 的输入恢复（理由见本节末两条）。
+
+- **入口 pos = `0xD50`**（`ALCHEMY.BIN.txt:185`，**主轮询体**尾的 `jmp label_00000d24`）。
+  它每轮轮询都执行（`get-input-type` / `sleep 1` 之后）⇒ `ctx.at` 在进屏后任何一拍注册都能命中；
+  尾部 `jmp` 回 `0xD24` ⇒ INFOIT 退出后 ALCHEMY 继续轮询。
+  真源 = `tools/script-positions.json` 的 `ALCHEMY_SCRIPTLET_JMP_POS`（消费方
+  `routes/scenario-save17-alchemy-scriptlet.ts`；经 `gen --write` 生成）。
+  ⚠ **入口初始化段的 `pos 0x0F0`（`jmp label_00000188`，raw `0x53`）不能用**：它是
+  `jcc (global-int 16dc) …` 的**条件支** —— `16dc == 0` 时走 `0x0FC`、**跳过 `0x0F0`**。
+  2026-12-05 诊断 run 读数：`ALCHEMY first pos=0x3C global16dc=0x0`，随后
+  `0x48 → 0xFC → 0x110 → … → 0x188`，整段**没有** `0x0F0` ⇒ 挂在那里会静默空等。
+- **ops**（固定 API，≤8 条）：
+  `[{op:"movGlobal", id: INFO_INFOIT_ROW_GLOBAL_ID, value: 3}, {op:"callScript", id: INFOIT_SCRIPT_ID}]`
+  - `INFO_INFOIT_ROW_GLOBAL_ID` = guest global `0x708001`（`lib/guest-globals.ts`；`3` = INFO 第 4 行「道具」）；
+  - `INFOIT_SCRIPT_ID` = **unified file id** `0x51F1`（`lib/script-ids.ts`；本安装 `SYS4INI` 文件表下标）。
+    ⚠ 它是**文件表下标、随安装变**，⛔ 不是 guest global。
+- **宿主行为**（固定合同）：当前命中指令必须是 `jmp`（`0x8C`）；宿主把 ops 写进 **scratch
+  `0x39000000`**，patch 当前 `jmp`，并在末尾自动 `jmp` 回该 `jmp` 的**原目标**（这里是 `0xD24`）。
+  回执 = `{accepted, applied, code?}`；驱动在 `applied=false` 时**响亮收口**（`exit(5)`）。
+- **返回路径**：`callScript INFOIT` ⇒ `INFOIT.BIN` 子帧；点 INFOIT 的戻る ⇒ `exit` 回
+  **ALCHEMY** 的 scriptlet 原帧，再从 `0xD24` 继续轮询。
+  ⚠ **返回后仍需 `call 0x146C`**（登记 `joy-callback` / `mouse-callback 32`，位置 `0x0CC8`）：
+  入口 jmp `0xD50` 在它之后，所以正常路径上回调**已经登记过**；但 POC 在"回到 ALCHEMY"当拍就
+  `exit 0`，**没有复验** hover / 点击 ⇒ **不把"帧返回"当成"输入恢复"**。
+- **最终判据 = 回 `0xD24`（⛔ 不是"脚本名还是 ALCHEMY"）**：真源 = `tools/script-positions.json`
+  的 `ALCHEMY_SCRIPTLET_RESUME_POS`（`label_00000d24` 起 3 条，`pos 0xD24`）。驱动**先**取
+  INFOIT 退出后的**第一条** ALCHEMY 指令 pos 并断言 `== 0xD24`（重跑的第一条是脚本头 ⇒ 当场
+  `exit(5)`），**再**用 `awaitPosition(…, [0xD24, 0xD28), "driver:scriptlet-resume", …)` 过窗口门；
+  超时 ⇒ `exit(5)`。
+  为什么不能只等 `{script:"ALCHEMY.BIN"}`：尾条 `resume_raw` 坏了（变异 M1：改成 0）会从脚本头
+  **重跑整本**、脚本名照样是 ALCHEMY ⇒ 那种门会**假绿**（2026-12-05 复审实测：M1 下旧驱动仍 exit 0，
+  日志 `回到 ALCHEMY (pos=0x3c)`）。⚠ 只等 `[0xD24,0xD28)` 窗口也不够——重跑结束后**仍会再走到
+  `0xD24`** ⇒ 所以"第一条指令"的断言是必须的那一半。
+- **`pos` 在 scratch 期间无效 ⇒ `ctx.at` 不命中**：scriptlet 执行时当前指令已被 patch 到 scratch，
+  已经离开脚本体的 `pos` 空间；同一条 `0xD50` 在那一趟**不会**再命中（INFOIT 是子帧、ALCHEMY 帧
+  挂起）⇒ ⛔ 不要在 scriptlet 的同一点上叠订阅、也不要用它等"下一拍"。
+- 复现（2026-12-05 / win32 / RelWithDebInfo / `out/amayui-core.dll` 21:09 / `--present headless`；
+  cwd = `apps/emulator-lift`；`--appdata` 必须是副本）：
+  ```powershell
+  .\out\amayui-cli.exe --game-dir ..\..\links\install --appdata ..\..\.tmp\alchemy\appdata --present headless `
+    --skip-logo --audio off --time-limit 180 --plugin scenario-save17-alchemy-scriptlet
+  ```
+  读数：exit 0；stderr `driver: scriptlet accepted=true applied=true code=none`、
+  `driver: INFOIT.BIN reached (pos=0x3c)`、`driver: 回到 ALCHEMY（resume pos=0xD24）`；
+  ⛔ 无 `gate timeout`。
+  窗口档（同命令 `--present window --present-screenshot "…\shots\f-{frame}.bmp"`）：exit 0、102 帧；
+  INFOIT 段 = `f-0096..f-0102`，抓屏 `.tmp/scriptlet/infoit.png`。
+  ⚠ 该帧只有 INFOIT 自己的文字层（黑底、戻る 未画）：直接 `callScript INFOIT` **没有经过 INFO 的
+  背景 / 按钮初始化**，所以**画面不完整**；能点的只是 `(1240,681)` 的命中框（点后确实回到 ALCHEMY）。
+  这正是"POC 只验证帧返回"的边界，⛔ 不要拿它当"INFOIT 单独调用可正常显示"的证据。
+
 ## 待核
 
 - **材料面板入口候选 `pos 0xD0F4`**（`label_0000d0f4`，`:2877`）：静态唯一入口（`:3220` 的主路径 +
