@@ -1,6 +1,6 @@
 ---
 name: amayui-age-script
-description: 在本仓分析《天結いキャッスルマイスター》的 **AGE 脚本**（`dist/views/data/<NAME>.BIN.txt`）时用这条工作流：把「哪个脚本 / 哪段位置 / 哪段吃输入 / 数据从哪张 global 表来」逐层取证，并把结论落到 `docs/03-emulator/scripts/<NAME>.md` + `apps/emulator-lift/scripts/plugins/lib/scene/<NAME>.ts` + `lib/guest-globals.ts`。当用户要求：读某个 `.BIN` 脚本 / 找某个界面的按钮或 hittest / 找某个点击的分派与换屏 / 找某块 UI 的数据来源（global 数组）/ 给插件定位可用的位置门或全局槽 / 把脚本分析写成文档时使用。★ 铁律：**脚本里的数值一律十六进制**；`pos` = `label_%08x` 的指令网格地址；结论必须带「文件:行 / label / 复现命令」，没有读数的区间只能进 `## 待核`。真源：`docs/03-emulator/scripts/README.md`、`data/spec/chapters/60-ops-*.md`、`pnpm tools script-positions describe`。
+description: 在本仓分析《天結いキャッスルマイスター》的 **AGE 脚本**（`dist/views/data/<NAME>.BIN.txt`）时用这条工作流：把「哪个脚本 / 哪段位置 / 哪段吃输入 / 数据从哪张 global 表来」逐层取证，并把结论落到 `docs/03-emulator/scripts/<NAME>.md` + `apps/emulator-lift/scripts/plugins/lib/scene/<NAME>.ts` + `lib/guest-globals.ts`。**用途不限于"读脚本"**：只要你要**走通一条操作路径**（从 A 屏点到 B 屏、hover 触发、返回/退回、tab 跳转、面板/列表定位），或要**记录可点击位置 / 位置门 / 驱动 route**，也必须用它；先取证再写插件。当用户要求：读某个 `.BIN` 脚本 / 找某个界面的按钮或 hittest / 找某个点击的分派与换屏 / 找某块 UI 的数据来源（global 数组）/ 给插件定位可用的位置门或全局槽 / 研究"从某处点到某处"的路径 / 给 hover/返回/tab 做跳转 / 把脚本分析写成文档时使用。★ 铁律：**脚本里的数值一律十六进制**；`pos` = `label_%08x` 的指令网格地址；结论必须带「文件:行 / label / 复现命令」，没有读数的区间只能进 `## 待核`。真源：`docs/03-emulator/scripts/README.md`、`data/spec/chapters/60-ops-*.md`、`pnpm tools script-positions describe`。
 ---
 
 # Amayui AGE 脚本分析（**位置 / 输入 / 数据**三层取证）
@@ -24,8 +24,13 @@ description: 在本仓分析《天結いキャッスルマイスター》的 **A
 | 这个脚本是谁 / 谁调它 | `## 身份`（ALF 条目 + 加载链） | `SYS4INI` 的 entries 下标（**随安装变**，只写脚本名） |
 | 哪段是屏 / 哪段是轮询 / 哪段吃输入 | `## 位置区间` | 逐条 `label_0x…` + 网格算术 + 复现命令 |
 | 哪个按钮 / 哪个 hittest | `## 输入点` | 框表 + 基准平面 + 项数；`0x12e` 的 8 操作数 |
-| 这块 UI 的数据从哪来 | `## 数据来源`（新节，写在 `## 输入点` 后） | 逐表：基址 / 行宽 / 下标 / 写入者 |
+| **从 A 屏怎么点到 B 屏 / hover 怎么触发 / 返回去哪** | `## 输入点` + **驱动 route** | 每个 click 前有门；hover 有"位置变化"条件；返回是"目的地变量"还是"帧栈" |
+| 这块 UI 的数据从哪来 | `## 数据来源`（写在 `## 输入点` 后） | 逐表：基址 / 行宽 / 下标 / 写入者 |
 | 哪些还没证 | `## 待核` | 没有 run 读数的一律在这里 |
+
+★ **操作路径 = 一等公民**：本技能不只用来"读脚本"，**更是**用来把"从哪点到哪、记录哪些可点击位置"取证落地。
+产出三件：① `<NAME>.md` 的 `## 输入点`（坐标 + 门 + 负对照）；② `lib/scene/<NAME>.ts`（坐标真源）；
+③ `routes/<driver>.ts`（可复跑的点击链）。**没有门/负对照的点击坐标只能进 `## 待核`**。
 
 ## 2. 三层工作流（顺序不可颠倒）
 

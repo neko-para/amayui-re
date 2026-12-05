@@ -15,6 +15,8 @@
 //     材料面板 `d0f4` `(830,46) 411×200`（配方材料）与施設 footprint 预览 `f02c` `(886,292) 316×165`
 //     （**不是配方树**）。见 `ALCHEMY.md` §输入点。
 //   · `hoverAway` = hover 离开点（**本路由选点**：列表外；引擎没有 leave 边沿，未命中才清选择）。
+//   · `backButton` = 右下「戻る」的命中点（ALCHEMY 唯一一条 `i12e` 的第 4 项；点击 ⇒ 脚本 `exit`
+//     ⇒ 父脚本 STUDIO ⇒ 换屏回 REIGN。推导与 run 读数见常量注释 + `ALCHEMY.md` §输入点）。
 // ⛔ 本文件不写位置 / global 的数字字面量（真源在 `../script-positions.ts` / `../guest-globals.ts`）。
 
 /** REIGN 固定 UI 底排**按钮 7（STUDIO）**：点它 ⇒ `global 0 = 7` ⇒ STUDIO ⇒ ALCHEMY。**不是地图格。** */
@@ -28,6 +30,22 @@ export const ALCHEMY_DEBUG_LAYER = { x: 840, y: 260, w: 380, h: 180 } as const;
 
 /** hover 离开点（移走后脚本对列表行做未命中 ⇒ 面板收起）。 */
 export const ALCHEMY_HOVER_AWAY = { x: 640, y: 650 } as const;
+
+/**
+ * 右下「戻る」按钮的**命中点**（2026-12-05 取证；静态表 + run 读数）。
+ *
+ * 来源 = ALCHEMY 的**唯一**一条 `i12e`（`ALCHEMY.BIN.txt` 的 `label_0000d70`，第 210 行）的第 **4** 项：
+ *   · 框表第 4 项（slot `0x15`）= `[0, 0x47, 0, 0x2d]`；基准平面 `bx[4]=0x479`、`by[4]=0x24c`
+ *     ⇒ 命中矩形 `x ∈ [0x479, 0x479+0x47]`、`y ∈ [0x24c, 0x24c+0x2d]` = **`[1145,1216] × [588,633]`**；
+ *   · 同一按钮的绘制是 `label_000098e4` 的 `draw-texture 2c8 … 0x477 0x24a 0x4b 0x31`
+ *     （= `1143..1218 × 586..635`）⇒ 命中矩形是它内缩 2 px，逐边吻合。
+ * ⇒ 中心 `(1180,610)`。★ 旧驱动试的 `(1204,650)` 落在按钮**下沿之外 15–17 px** ⇒ 负对照（点不到）。
+ *
+ * 点击分支 = `label_00002534` → `label_000028a8`（`3f7==4`）：`a3141` 与 `708ad8` **不同时为 0**
+ * ⇒ `3f4=1`（主轮询体退出）⇒ 脚本 `exit` ⇒ 回 `STUDIO.BIN`（父脚本）⇒ 换屏；两者都为 0 时只响一声
+ * 提示音（run 读数见 `docs/03-emulator/scripts/ALCHEMY.md` §输入点）。
+ */
+export const ALCHEMY_BACK_BUTTON = { x: 1180, y: 610 } as const;
 
 /**
  * ALCHEMY 的**材料面板**（`label_0000d0f4` @ `pos 0xD0F4`；tab 0 的矩形，画 3 个材料槽）。

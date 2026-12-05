@@ -442,3 +442,50 @@ export function readAlchemyMaterials(ctx: RunCtx, row: number): AlchemyMaterial[
     }
     return materials;
 }
+
+// ===========================================================================
+// INFO / INFOIT（情报页）：进入 / 返回链上的 4 个 global
+// ===========================================================================
+//
+// ★ 2026-12-05 只读普查（`docs/03-emulator/scripts/INFO.md` / `INFOIT.md`）：
+//   · **INFO 不是 `SYSTEM4` 的屏号表成员**（`SYSTEM4.BIN.txt:426-467` 只有 `2/3/4/6/7/8` + `1`=ADV）
+//     ⇒ 进 INFO 只有**脚本调用**，没有"写某个屏号换过去"这条路。
+//   · 进来之后**没有任何"返回目的地"变量**：返回 = 帧链（`exit` ⇒ 父帧），脚本侧没有 push/pop 第二槽。
+//     ⇒ 本段只收"谁写 / 谁读"能静态点名的 4 个；⛔ 不要指望用它们指定返回目的地。
+//   · 与 INFOIT 的 tab / 滚动无关（那些是 guest **local**：当前 tab / 列表首行 / 页行数 / thumb；
+//     插件只能 `tick.local.int` 读）⇒ ⛔ 不要塞进本文件。
+
+/**
+ * 「FELLOW / MENU 的菜单覆盖层是否打开」（int global）。FELLOW 的 hittest **项数**由它决定：
+ * `0` ⇒ 66 项（`FELLOW.BIN.txt:192` 的 `mov (local-int 0) 42` + `:193` 的 `jcc f8075` 跳过加项），
+ * `!= 0` ⇒ 80 项（`:194` / `:200-201` 的 `50f=[8 1 2 3 4 7 5 6]` + `add (local-int 0) 48 8`）。
+ * 写：`MENU.BIN` 打开时置 1（`MENU.BIN.txt:26`）、关闭时清 0（`:199`）。读：FELLOW 的 hittest。
+ * ⚠ 要在"菜单开着"时点 `INFO_ENTRY_FROM_FELLOW` 才能命中「情报」（否则 66 项表里没有这一项）。
+ */
+export const FELLOW_MENU_OPEN_GLOBAL_ID: number = 0xf8075;
+
+/**
+ * 「左菜单选中的菜单码 / 去路」（int global；`1` = 情报、`2` = 存檔 …）。
+ * 写：FELLOW 命中框后 `mov (global-int f801a) (local-int 51a)`（`FELLOW.BIN.txt:1368`，`51a` = 菜单码），
+ * 并 `mov (local-int 3f4) 1`（`:1369`）退出 FELLOW。
+ * 读：`MENU.BIN` 的 `menu-dispatch (global-int f801a)`（`MENU.BIN.txt:52`）——它按 menu-bind 表重分派
+ * （`1` ⇒ 调起 `INFO.BIN`，`MENU.BIN.txt:59`）；MENU 各项随后把它清 0（`:60`）。
+ * ⚠ 这是**去路**，不是返回目的地；`-1` = 关菜单（`FELLOW.BIN.txt:688` 等）。
+ */
+export const FELLOW_MENU_ITEM_GLOBAL_ID: number = 0xf801a;
+
+/**
+ * 「INFO → INFOIT 的**行号 − 1**」（int global；`0..7` = INFO 的 8 行，`3` = `INFOIT.BIN`）。
+ * 写：`INFO.BIN` 在分派前 `sub (global-int 708001) (local-int 106) 1`（`INFO.BIN.txt:327`；
+ * `106` = 命中行号，`0` = 戻る）⇒ 再由 `:346-348` 的 `eq … 3` `call-script` 起 `INFOIT.BIN` 子帧。
+ * 读：8 个 `INFOxx.BIN` 子脚本（如 `INFOIT.BIN.txt:1346` 的 `lookup-array (global-int 70800c) (global-int 708001)`）。
+ */
+export const INFO_INFOIT_ROW_GLOBAL_ID: number = 0x708001;
+
+/**
+ * 「回 INFO 时的光标行」（int global）：`INFOIT` 退出前按"命中项是否 0"写
+ * `0`（`INFOIT.BIN.txt:1663`，停在戻る）或 `-1`（`:1667`，其它），然后 `exit` 回 `INFO`；
+ * `INFO` 回归后用 `mov (local-int 106) (global-int 708002)` 恢复光标（`INFO.BIN.txt:376`）。
+ * ⚠ 只影响"回 INFO 后停在哪一行"，不换屏、不是返回目的地（返回 = 帧链）。
+ */
+export const INFO_CURSOR_RESTORE_GLOBAL_ID: number = 0x708002;

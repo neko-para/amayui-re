@@ -75,7 +75,29 @@
   - 物品 tooltip（`f02c` 的 `546e03 != 0` 分支，`:3241-3273`）文本层 `(262,485) 492×92`。
   ⇒ 调试 layer `(840,260)~(1220,440)` 落在**施設预览**的区域里；item `0x33` 那行走 tooltip 支，
   所以该框里不会画 ALCHEMY 自己的东西（layer 是插件的覆盖层，不是它的面板）。
-- 坐标真源 = `apps/emulator-lift/scripts/plugins/lib/scene/ALCHEMY.ts`（1280×720；⛔ 不在消费方另抄一份）。
+- **右下「戻る」= 本屏自己的按钮（⛔ 不是公共 UI / 父脚本）**：ALCHEMY 的**唯一**一条 `i12e`
+  （`label_0000d70`，`:210`）的**第 4 项**（0 基下标 = **4**）：
+  - 命中矩形：框表第 4 项（slot `0x15`）= `[0, 0x47, 0, 0x2d]`、基准 `bx[4]=0x479` / `by[4]=0x24c`
+    ⇒ **`x ∈ [1145,1216]`、`y ∈ [588,633]`**（中心 **`(1180,610)`**）；绘制是 `label_000098e4` 的
+    `draw-texture 2c8 … 0x477 0x24a 0x4b 0x31`（= `1143..1218 × 586..635`）
+    ⇒ **热区 = 可见贴图向内缩 2 px**（不是"贴图外另有一块热区"）。
+  - 点击分派：`label_00002534` → `label_000028a8`（`3f7 == 4`）⇒ `3f4 = 1`（主轮询体 `:183` 退出）
+    ⇒ 脚本 `exit` ⇒ 回到父脚本 `STUDIO.BIN`（它 `:60` 的 `call-script` 返回）⇒ 换屏回 **`REIGN`**。
+    两个全局 `a3141` / `708ad8` **不同时为 0** 才走这条（都为 0 只响一声提示音）；SAVE17 的 run 读数是
+    `a3141 = 0x1`、`708ad8 = 0x0`。
+  - **hover 不是可选项**：分派读的是 `3f7`（当前 hover 下标），而它只在"鼠标位置变化"的回调里重算
+    （`:204-210`）⇒ 点之前必须先 move 到按钮上。**按下时长不用管**：`input.click` 由 executor 拆成
+    "臂上 → ≥1 个 CursorPos 读点后按下 → ≥2 个 KeyLevel 读点（+2 个 guest 回调）后抬起"。
+    ⛔ `down` / `up` 在插件层**不施加**（`intent_executor.cpp:85-89`）：实测永远停在 `queued`，还会堵住队列。
+  - run 读数（2026-12-05 / SAVE17 / headless / `scenario-save17-alchemy` §输入点 d）：
+    `(1180,610)` move + 200 ms 后 `local 3f7 = 0x4` ⇒ click 一次 ⇒ `driver: 换屏成功`
+    （`REIGN` 有命中；4 s 内 46,370 次 ALCHEMY 命中 = `exit` 前的清理尾巴，末尾 200 ms 为 0）+
+    helper `left ALCHEMY ⇒ hide`；窗口档最后一帧 = REIGN（`.tmp/alchemy/back.png`）。
+    **负对照**：旧点 `(1204,650)` 在按钮**下沿之外 15–17 px** ⇒ `3f7 = 0xffffffff`（`i12e` 未命中），
+    `move→click ×2` / `等 200 ms 再点` / `400 ms 后再补一下` 全不换屏（4 s 内 12,205–13,432 次命中）；
+    照 INFOIT 热区猜的 `(1225,660)` 也是 `-1`、不换屏（exit 2）⇒ **本屏不复用 INFOIT 的按钮几何**。
+- 坐标真源 = `apps/emulator-lift/scripts/plugins/lib/scene/ALCHEMY.ts`（1280×720；⛔ 不在消费方另抄一份；
+  「戻る」= `ALCHEMY_BACK_BUTTON` `(1180,610)`，推导就在那个常量的注释里）。
 
 ## 配方提取
 
@@ -172,7 +194,7 @@
   ```
 
   自动化复现 = 两个插件叠加（驱动到"ALCHEMY + hover 首配方"，再依次留：首行 4 s / 第 2 行 4 s /
-  移开 3 s / 「戻る」双击 + 兜底「装備変更」各 4 s）：
+  移开 3 s / 点「戻る」回 REIGN）：
 
   ```bash
   ./out/amayui-cli.exe --game-dir ../../links/install --appdata <私有 appdata> \
@@ -185,11 +207,13 @@
     （首行锁定）；② 驱动 hover 列表第 2 行 `(370,245)` 后 ⇒ 第二条
     `show/lock item 0xe7 row=502 type=1 materials=0x26f need=1 held=0, 0x1a6 need=1 held=1`
     （**换物品刷新正对照**）；③ `moved away 3s` 之后**没有** hide（锁定）；
-  - ④ 右下「戻る」`(1204,650)` 双击（两次 click 排队、各落一个读点）**没有**换屏（4 s 内 4258 次 ALCHEMY 命中）；
-    改用左侧「装備変更」`(90,388)` 兜底点 ⇒ `alchemy-helper: left ALCHEMY ⇒ hide`（**离开正对照**；
-    窗口帧 `f-0436` 起是装备界面）。「戻る」不响应是**驱动 / 坐标缺口**，不是 helper 逻辑问题。
+  - ④ 右下「戻る」`(1180,610)`（**本屏自己的按钮**；命中矩形 `[1145,1216]×[588,633]`，见 `## 输入点`）
+    move + 200 ms → click **一次** ⇒ `driver: 换屏成功` + `alchemy-helper: left ALCHEMY ⇒ hide`
+    （**离开正对照**；窗口档最后一帧是 REIGN，`.tmp/alchemy/back.png`）。
+  - ⚠ 旧读数 `(1204,650)` 是**坐标错**（在按钮下沿之外，`i12e` 返回 -1、点击只响一声），
+    不是 helper / 公共 UI 的问题；A–D 的负对照与 E/F 的正读数见 `## 输入点`。
   - 窗口档 `.tmp/alchemy/helper-hover.png`（首行 hover）/ `helper-refresh.png`（第 2 行 hover）/
-    `helper-locked.png`（移开 3 s 后面板仍在）/ `helper-left.png`（兜底离开后的装备界面，面板已消失）。
+    `helper-locked.png`（移开 3 s 后面板仍在）/ `helper-left.png`（旧版兜底「装備変更」离开后的装备界面）。
 - **面板位置的唯一真源** = `apps/emulator-lift/scripts/plugins/lib/scene/ALCHEMY.ts` 的
   `ALCHEMY_DEBUG_LAYER`；⛔ 不在插件里另抄坐标，⛔ 不读配置域。
 
@@ -208,7 +232,9 @@
   那次诊断读的可能是**列表位置**而不是 `b7f1`（列表顺序 ≠ 行 id，见 `1B84` 的排序键重建）。要复核。
 - **`3f5` / `3f7`**（本次命中 / 当前 hover 下标）与 **`b7f1` / `b7f6`**（配方行 id）的语义细节：
   三步取行（绘制 / 高亮 / 点击分派）同式互证；`i12e`（opcode `0x12E`）的语义真源在
-  `data/spec/chapters/60-ops-input.md:399`，坐标到功能的映射只到"页内第 0 行"这一层。
+  `data/spec/chapters/60-ops-input.md:399`。**已过 run 判据的下标**：`3f7 = 4` = 右下「戻る」
+  （move 后 `3f7` 由 `-1` 变 `4`，点击 ⇒ 换屏，见 `## 输入点`）；`3f7 ∈ [0x13, count)` = 主列表
+  （页内第 0 行）。其余下标（0–3 的 tab / 5–6 / 7–8 翻页 / 9–0x12 图标条）只有静态高亮位置，**未经点击验证**。
 - **`704665` / `704539`（施設占地 W / H）没有 run 读数**：两者**没有任何脚本写**（引擎侧算），
   本屏只证它们是 `f02c` 的菱形格行列数（`:3278-3310` 的三条旁证：`DRAWPLANT` / `SELPLANT` / `INFOPL`）。
 - **`546e03` 在 tab≠0 时是列表元素**：`:3174` 写的是 `b7f6`（列表元素；tab 0 的那条分支写

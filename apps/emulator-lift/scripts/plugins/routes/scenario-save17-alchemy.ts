@@ -46,15 +46,13 @@
 //         —— helper 应打**第二条** `show/lock` 且 id 不同于首行（换物品刷新正对照）；
 //         第 2 行若空 / 同 id ⇒ 再试第 3 行 `(370,280)`；仍不行 ⇒ **如实记录**"该行没有配方"，不硬失败；
 //      c) move 到列表外 `(640,650)` + `delay 3 s` —— helper **不应消失**（锁定语义）；
-//      d) 双击式点右下「戻る」`(1204,650)`：move → 下一拍**两次 click 一起排队**（相邻读点各落一条），
-//         等 4 s + 末尾 200 ms 活口判据；若仍在跑（= 没换屏）⇒ 用左侧「装備変更」`(90,388)` 兜底离开
-//         → 再等 4 s + 200 ms。★ 判据取**窗口末尾 200 ms**，不取 4 s 累计（点击到真正换屏之间还有
-//         1–2 s 的尾巴；2026-12-05 实测窗口帧 `f-0360` 已换屏、但累计命中仍 +162）。
-//         ★ 为什么不"click → delay 400 ms → 再 click"：若第一次真的换屏，`awaitWhere(ALCHEMY)` 的
-//         Tick 不会来（2026-12-05 实测：`gate timeout (driver:back-click2)` / exit 2）⇒ 两次 click 只能
-//         在**同一拍排队**（输入队列保证各落一个读点）。
-//         换屏成功 ⇒ helper 应打 `left ALCHEMY ⇒ hide`；两段都不换屏 ⇒ **如实记录**，
-//         不硬失败（这是驱动 / 坐标的能力缺口，不是 helper 逻辑问题）。
+//      d) 点右下「戻る」`(1180,610)` = **本屏自己的按钮**（ALCHEMY 唯一一条 `i12e` 的第 4 项；
+//         命中矩形 `[1145,1216] × [588,633]`）。move 到按钮 → 等 2 拍（hover 重算）→ click **一次**
+//         → 等 4 s + 末尾 200 ms 判据。换屏链：`3f4=1` ⇒ 脚本 `exit` ⇒ 父脚本 STUDIO ⇒ REIGN。
+//         ★ 判据取**窗口末尾 200 ms**，不取 4 s 累计（点击到真正换屏之间还有 1–2 s 的退出清理）。
+//         ⛔ 不用 `down`/`up`（`intent_executor` 不施加，见 `.tmp/alchemy/back-button.md`）。
+//         ⛔ `(1204,650)` 是**负对照**（在按钮下沿之外 15–17 px；`i12e` 返回 -1、点击只响一声）。
+//         仍不换屏 ⇒ `exit(5)` **响亮收口**（不再用「装備変更」兜底：真命中点已实测能换屏）。
 //   ⑤ `t.exit(0, "driver: done")`。
 //
 // 用法（cwd = apps/emulator-lift；存档 017 在**第 1 页**（槽/10 = 1），翻页由 `save.ts` 自己判断）：
@@ -65,10 +63,10 @@
 //
 // 判据（headless）：exit 0；stderr 里 helper 应依次出现
 //   ① `show/lock item 0x33 …`（首行锁定）；② 第二条 `show/lock <other id>`（换行刷新正对照）；
-//   ③ `moved away 3s` 之后**没有** hide（锁定）；④ 离开尝试若真换屏 ⇒ `left ALCHEMY ⇒ hide`
-//   （「戻る」两拍双击；没换屏再兜底点左侧「装備変更」）。
-//   本文件的行：`driver: hover 第 2 行 …` / `driver: click back ×2 …` / `driver: click 装備変更 …`。
-//   点不到 / 没换屏 ⇒ 如实记录、不硬失败。stdout `stop : plugin-exit`；⛔ 没有 `run=failed` / `gate timeout`。
+//   ③ `moved away 3s` 之后**没有** hide（锁定）；④ 点「戻る」`(1180,610)` 换屏 ⇒
+//   `driver: 换屏成功` + `left ALCHEMY ⇒ hide`。
+//   本文件的行：`driver: hover 第 2 行 …` / `driver: click 戻る …` / `driver: 换屏成功 …`。
+//   没换屏 ⇒ `exit(5)`（宿主 exit 2，停因 `plugin-exit`，文案点名 `back button did not leave ALCHEMY`）。
 //   ⚠ `held` 是**存档状态相关**（helper 打印 / 画表，不在这里断言）；item / row / 每槽必要数才是硬断言。
 
 import type { PluginModule, RunCtx } from "@amayui/lift-plugin";
@@ -90,6 +88,7 @@ import {
 import { loadSave } from "../lib/save.ts";
 import { REIGN_READ_INPUT_HI, REIGN_READ_INPUT_LO } from "../lib/script-positions.ts";
 import {
+    ALCHEMY_BACK_BUTTON,
     ALCHEMY_FIRST_RECIPE,
     ALCHEMY_HOVER_AWAY,
     ALCHEMY_WORKSHOP_POINT,
@@ -118,21 +117,19 @@ const HOVER_ROUNDS = 25;
 // ④ 给 helper 的停留（窗口档抓屏 / 日志档看 helper 的 show-lock-refresh-hide 行）。
 const HOLD_MS = 4000;
 const AWAY_MS = 3000;
-// 离开尝试：点完等这么久判"换没换屏"；兜底再等同样久。
+// 离开：点完等这么久判"换没换屏"（退出清理有 1–2 s 的尾巴，判据取末尾 200 ms）。
 const BACK_WAIT_MS = 4000;
+// 「戻る」点之前等 hover 重算的余量（位置变化才跑 `i12e`；2 拍 ≈ 2 帧）。
+const BACK_HOVER_SETTLE_MS = 200;
 
 // 列表第 2 / 3 行的 hover 目标 y（**驱动侧的扫描目标**，⛔ 不当成 scene 的已取证坐标）：
 // 行高 = `0x23`（35）、行起点 = `0xC0`（192）⇒ 第 2 行中心 ≈ 192+35+17 = 244、第 3 行 ≈ 192+70+17 = 279。
 const SECOND_ROW_Y = 245;
 const THIRD_ROW_Y = 280;
 
-// 「戻る」按钮的**尝试坐标**（ALCHEMY 右下角；1280×720 参考系）。⚠ 这是本驱动的尝试值，
-//   不是 `lib/scene/ALCHEMY.ts` 的已取证点（那里只登记有来源的坐标）⇒ 点不到不硬失败。
-const ALCHEMY_BACK_BUTTON = { x: 1204, y: 650 } as const;
-
-// 左侧「装備変更」（**兜底离开点**：窗口截图实测该按钮会换屏，2026-12-05 实验里它触发了
-//   `left ALCHEMY ⇒ hide`）。⚠ 同样是驱动侧实测点，不是 `lib/scene/ALCHEMY.ts` 的静态普查坐标。
-const ALCHEMY_SIDEBAR_LEAVE = { x: 90, y: 388 } as const;
+// 「戻る」按钮的命中点 = **`lib/scene/ALCHEMY.ts` 的 `ALCHEMY_BACK_BUTTON`**（那里有框表 + 绘制读数）。
+// ★ 负对照（不写进代码）：旧驱动试的 `(1204,650)` 在按钮下沿之外，`i12e` 返回 -1、点击只响一声。
+//   读数见 `docs/03-emulator/scripts/ALCHEMY.md` §输入点。
 
 // ---- 已核真值（**验收断言**；⛔ 不是"猜的期望值"）------------------------------------------
 // 首配方期望的物品 id：脚本里的 `0x33` = **51 十进制**（不是十进制 33 —— 见文件头）。
@@ -345,78 +342,63 @@ const plugin = {
             await t.delay(AWAY_MS);
             log.info("driver: moved away 3s（helper 应仍锁定）");
 
-            //    d) **离开 ALCHEMY**正对照：
-            //       ① 先按任务书点右下「戻る」(1204,650)：move → 下一拍 **两次 click 一起排队**
-            //          （相邻读点各落一条 = 双击；⚠ 不能"等 400 ms 再取 Tick 补第二次" —— 若第一次
-            //          真的换屏，`awaitWhere(ALCHEMY)` 的 Tick 不会来，会 gate timeout / exit 2；
-            //          2026-12-05 实验实测过这条死路）→ 等 4 s；
-            //       ② 若这 4 s 里仍有 ALCHEMY 命中（= 戻る 没换屏）⇒ 用左侧「装備変更」(90,388)
-            //          做**兜底离开**（实测会换屏）→ 再等 4 s；
-            //       ③ 两段都只驱动输入，hide 行由 helper 自己打；仍不换屏 ⇒ 如实记录，不硬失败。
+            //    d) **离开 ALCHEMY**：点右下「戻る」（**本屏自己的按钮**，不是公共 UI）。
+            //
+            //       ★ 处理点（静态）：ALCHEMY 唯一的一条 `i12e`（`label_0000d70`，`ALCHEMY.BIN.txt:210`）
+            //         的**第 4 项**；点击分派 `label_00002534` → `label_000028a8`（`3f7==4`）
+            //         ⇒ `3f4=1`（主轮询体退出）⇒ 脚本 `exit` ⇒ 父脚本 `STUDIO.BIN` ⇒ 换屏回 REIGN。
+            //         命中矩形 `[1145,1216] × [588,633]`（框表 `[0,0x47,0,0x2d]` + 基准 `(0x479,0x24c)`）。
+            //       ★ 旧点 `(1204,650)` 的教训（2026-12-05 A–D 实测）：它在按钮**下沿之外**，
+            //         `i12e` 返回 -1（`local 3f7 = 0xffffffff`）⇒ 点击只响一声提示音，不换屏。
+            //         加"再点一次 / 按住 / 先等 2 拍"都没用（都是同一个 -1）⇒ **是坐标错，不是时序**。
+            //       ★ 序列（E/F 实测，两者都能换屏）：`move 到按钮 → 等 2 拍 → click 一次`。
+            //         · hover 不是可选项：点击分派读的是 `3f7`（hover 下标），而它只在"鼠标位置变化"
+            //           的回调里重算（`ALCHEMY.BIN.txt:204-210`）⇒ 必须先 move 到按钮；
+            //         · 按下时长不用管：`input.click` 由 executor 拆成"臂上 → ≥1 个 CursorPos 读点后按下
+            //           → ≥2 个 KeyLevel 读点（+2 个 guest 回调）后抬起"（`pointer_core.h:115-141`）；
+            //         · ⛔ 不用 `down`/`up`：`intent_executor.cpp:85-89` **不施加**它们（停队首、不丢），
+            //           实测状态永远停在 `queued`（D 实验）⇒ 还会把后面的 click 一起堵住。
+            let reignHits = 0;
+            let studioHits = 0;
+            t.at({ script: "REIGN.BIN" }, (_tk, next) => {
+                reignHits += 1;
+                next();
+            });
+            t.at({ script: "STUDIO.BIN" }, (_tk, next) => {
+                studioHits += 1;
+                next();
+            });
             tick = await awaitWhere(t, { script: "ALCHEMY.BIN" }, "driver:back-move", GATE_TIMEOUT_MS, "driver");
             tick.input.move(ALCHEMY_BACK_BUTTON.x, ALCHEMY_BACK_BUTTON.y);
+            // 位置变化 → 下一次鼠标回调里 `i12e` 重算；留 2 拍余量（A/B 实测：点前不等也能换屏，
+            // 这一步只是把"命中已重算"的余量留足）。
+            await t.delay(BACK_HOVER_SETTLE_MS);
             tick = await awaitWhere(t, { script: "ALCHEMY.BIN" }, "driver:back-click", GATE_TIMEOUT_MS, "driver");
             const hitsBeforeBack = alchemyHits;
             tick.input.click(ALCHEMY_BACK_BUTTON.x, ALCHEMY_BACK_BUTTON.y);
-            tick.input.click(ALCHEMY_BACK_BUTTON.x, ALCHEMY_BACK_BUTTON.y);
             log.info(
-                `driver: click back ×2 queued @ (${ALCHEMY_BACK_BUTTON.x},${ALCHEMY_BACK_BUTTON.y})` +
-                    `（双击式：两次 click 各落一个读点；下一步等 ${BACK_WAIT_MS / 1000}s）`,
+                `driver: click 戻る @ (${ALCHEMY_BACK_BUTTON.x},${ALCHEMY_BACK_BUTTON.y})` +
+                    `（move → 等 ${BACK_HOVER_SETTLE_MS} ms → click 一次；下一步等 ${BACK_WAIT_MS / 1000}s）`,
             );
             await t.delay(BACK_WAIT_MS);
-            // ★ 换没换屏看**末尾 200 ms** 的命中，不看 4 s 累计：点下去到真正换屏之间可能还有 1–2 s 的
-            //   ALCHEMY 执行（2026-12-05 实测：兜底点击后总命中 +162，但窗口帧 f-0360 已经换屏）。
-            let hitsEnd = alchemyHits;
+            // ★ 换没换屏看**末尾 200 ms** 的命中，不看 4 s 累计：点下去到真正换屏之间还有 1–2 s 的
+            //   退出清理（2026-12-05 实测：E/F 的 4 s 内 ALCHEMY 命中 +46600 级，全部是 `exit` 前的清理）。
+            const hitsEnd = alchemyHits;
             await t.delay(200);
-            let stillRunning = alchemyHits !== hitsEnd;
-            if (!stillRunning) {
-                log.info(
-                    `driver: 戻る 换屏成功（末尾 200 ms 没有 ALCHEMY 命中）⇒ helper 应已 hide`,
-                );
-            } else {
-                log.info(
+            if (alchemyHits !== hitsEnd) {
+                log.warn(
                     `driver: 戻る 没换屏（${BACK_WAIT_MS} ms 内 ${alchemyHits - hitsBeforeBack} 次 ` +
-                        `ALCHEMY 命中、末尾 200 ms 仍在跑）⇒ 兜底点左侧「装備変更」` +
-                        `(${ALCHEMY_SIDEBAR_LEAVE.x},${ALCHEMY_SIDEBAR_LEAVE.y})`,
+                        `ALCHEMY 命中、末尾 200 ms 仍在跑；REIGN=${reignHits} STUDIO=${studioHits}）` +
+                        " ⇒ 命中点 / 序列退化，响亮收口",
                 );
-                tick = await awaitWhere(
-                    t,
-                    { script: "ALCHEMY.BIN" },
-                    "driver:sidebar-move",
-                    GATE_TIMEOUT_MS,
-                    "driver",
-                );
-                tick.input.move(ALCHEMY_SIDEBAR_LEAVE.x, ALCHEMY_SIDEBAR_LEAVE.y);
-                tick = await awaitWhere(
-                    t,
-                    { script: "ALCHEMY.BIN" },
-                    "driver:sidebar-click",
-                    GATE_TIMEOUT_MS,
-                    "driver",
-                );
-                const hitsBeforeSidebar = alchemyHits;
-                tick.input.click(ALCHEMY_SIDEBAR_LEAVE.x, ALCHEMY_SIDEBAR_LEAVE.y);
-                log.info(
-                    `driver: click 装備変更 @ (${ALCHEMY_SIDEBAR_LEAVE.x},${ALCHEMY_SIDEBAR_LEAVE.y})` +
-                        `（兜底离开；等 ${BACK_WAIT_MS / 1000}s）`,
-                );
-                await t.delay(BACK_WAIT_MS);
-                hitsEnd = alchemyHits;
-                await t.delay(200);
-                stillRunning = alchemyHits !== hitsEnd;
-                if (!stillRunning) {
-                    log.info(
-                        `driver: 兜底换屏成功（末尾 200 ms 没有 ALCHEMY 命中；` +
-                            `${BACK_WAIT_MS} ms 内 ${alchemyHits - hitsBeforeSidebar} 次 = 换屏前的尾巴）` +
-                            "⇒ helper 应已 hide",
-                    );
-                } else {
-                    log.info(
-                        `driver: 兜底也没换屏（末尾 200 ms 仍有 ALCHEMY 命中）` +
-                            "⇒ 如实记录、不硬失败（hide 行仍由 helper 自己判）",
-                    );
-                }
+                t.exit(5, "driver: back button did not leave ALCHEMY");
+                return;
             }
+            log.info(
+                `driver: 换屏成功（末尾 200 ms 没有 ALCHEMY 命中；${BACK_WAIT_MS} ms 内 ` +
+                    `${alchemyHits - hitsBeforeBack} 次 = 退出清理的尾巴；REIGN=${reignHits} ` +
+                    `STUDIO=${studioHits}）⇒ helper 应已 hide`,
+            );
             const itemAfter = readAlchemyItemId(t);
             log.info(
                 `driver: 离开尝试结束，物品槽=${hex(itemAfter)}` +

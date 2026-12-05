@@ -22,13 +22,14 @@ scripts/plugins/
 │   ├── settings.ts               #   插件侧**唯一**的取配置入口（config > params > 默认 + settings.schema）
 │   ├── scene/TITLE.ts            #   TITLE 按钮坐标的**唯一**真源（1280×720；未取证不编）
 │   ├── scene/REIGN.ts            #   REIGN 坐标的**唯一**真源（1280×720；配置&移動 + 固定 UI 底排 6/7/8）
-│   └── scene/ALCHEMY.ts          #   ALCHEMY 坐标的**唯一**真源（1280×720；STUDIO 按钮 / 首配方 / 调试 layer 框）
+│   ├── scene/ALCHEMY.ts          #   ALCHEMY 坐标的**唯一**真源（1280×720；STUDIO 按钮 / 首配方 / 调试 layer 框）
+│   └── scene/INFO.ts             #   INFO / INFOIT 坐标的**唯一**真源（1280×720；FELLOW/ROOM/TITLE 入口 / 道具行 / 戻る / 8 tab）
 └── routes/                       # 单独 `--plugin` 的入口；含**测试驱动**（⛔ 不随发行）
     ├── load-save.ts              #   save 的参考入口（id = load-save）
     ├── quit-at-title.ts          #   TITLE → Quit 的 e2e 驱动器（CTest aot-quit-exit）
     ├── scenario-save07-battle.ts
     ├── scenario-save10-field.ts
-    ├── scenario-save17-alchemy.ts  #   测试驱动：SAVE17 → REIGN 固定 UI 按钮 7（STUDIO）→ ALCHEMY hover 首配方 + 第 2 行刷新 + 移开锁定 + 离开（面板归 alchemy-helper）
+    ├── scenario-save17-alchemy.ts  #   测试驱动：SAVE17 → REIGN 固定 UI 按钮 7（STUDIO）→ ALCHEMY hover 首配方 + 第 2 行刷新 + 移开锁定 + 点「戻る」回 REIGN（面板归 alchemy-helper）
     ├── scenario-fellow-switch.ts
     └── gamedata-query.ts         #   测试驱动：读档后按 id 查询（窗口档 font:"host" 画面板；⛔ 不是发行内容）
 ```
@@ -69,7 +70,7 @@ scripts/plugins/
   `routes/scenario-fellow-switch.ts`（`aot-stress-fellow-switch`）、
   `routes/scenario-save17-alchemy.ts`（**只负责"到 ALCHEMY + 驱动输入"**：SAVE17 → REIGN 固定 UI 按钮 7
   （STUDIO）→ ALCHEMY hover 首配方 → 读 item / 配方行 / 材料并断言；然后 hover 第 2 行（刷新正对照）→
-  移到列表外（锁定）→ 「戻る」双击 + 左侧「装備変更」兜底（离开正对照）；**⛔ 不画面板** ——
+  移到列表外（锁定）→ 「戻る」`(1180,610)` 一次（本屏自己的按钮，换屏回 REIGN = 离开正对照）；**⛔ 不画面板** ——
   面板 / render / lookup / 材料名字全归 `alchemy-helper.ts`。两个插件一起跑：
   `--plugin alchemy-helper --plugin scenario-save17-alchemy`）、
   `routes/gamedata-query.ts`（运行期按 **id** 查游戏数据；读档到 FIELD 后逐条查、日志一行一条；
