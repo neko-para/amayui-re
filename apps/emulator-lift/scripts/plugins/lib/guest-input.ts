@@ -31,3 +31,22 @@ export const ALCHEMY_MOUSE_BUTTON_LOCAL_ID: number = 0x3f1;
  * 的归属，位号恒为 0/1）。ALCHEMY 的点击分派也按 `and … 1` 读它（`:242`）。
  */
 export const GUEST_MOUSE_LEFT_BIT: number = 0x1;
+
+/**
+ * ALCHEMY 的**模式 local**（`0 = 製作`；`1 = 分解`、`2 = 強化`）。
+ *
+ * 模式 local（唯一写点 `ALCHEMY.BIN.txt:642`）；0=製作。全脚本只有这一处写（`0x26CC` 块里的
+ * `mov (local-int 11ad3) (local-int 3f7)`）⇒ 取值集合恰为 `{0,1,2}`。
+ * ⛔ **不是**输入槽（虽然同在本文件的 local 空间）：不要拿它去 `ctx.read.global.get`；
+ * 也不要用 `3f7` / `3f5` / `3f6` 判模式 —— 那三个是**鼠标 hover 下标**，每次移动都被改写。
+ */
+export const ALCHEMY_MODE_LOCAL_ID: number = 0x11ad3;
+
+/** ALCHEMY 模式 local 的取值：`0` = **製作**（有配方表 / 成品+材料两套 id 的那一页）。 */
+export const ALCHEMY_MODE_CRAFT: number = 0;
+
+/** ALCHEMY 模式 local 的取值：`1` = **分解**。 */
+export const ALCHEMY_MODE_DISMANTLE: number = 1;
+
+/** ALCHEMY 模式 local 的取值：`2` = **強化**。 */
+export const ALCHEMY_MODE_ENHANCE: number = 2;

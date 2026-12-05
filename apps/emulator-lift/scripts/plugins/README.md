@@ -84,6 +84,10 @@ scripts/plugins/
   `callScript INFO` + `callGuest 0x283C`（ALCHEMY 自己的 `call 0x146C` + 7 draw，跳过 FELLOW 专用的
   `sub 3f7 1`）⇒ INFO → 点戻る → 回 ALCHEMY `0xD24` → hover 再次出现（**输入回调恢复**）；
   详见 `docs/03-emulator/scripts/ALCHEMY.md` §alchemy-helper · INFO 按钮）、
+  `routes/scenario-save17-alchemy-modes.ts`（**ALCHEMY 三模式的 HUD gate**：SAVE17 → REIGN 按钮 7
+  → ALCHEMY hover 首配方（HUD 出现）→ 点「分解」中心 ⇒ `local 11ad3 = 1`、helper 打
+  `mode=0x1 ≠ 製作 ⇒ hide` → 点「製作」中心 ⇒ `11ad3 = 0` → 再 hover ⇒ 第二条 `show/lock`；
+  详见 `docs/03-emulator/scripts/ALCHEMY.md` §模式按钮）、
   `routes/scenario-title-room-info.ts`（TITLE → ROOM → INFO → INFOIT → INFO → ROOM 一次跑完，
   每步 = move → 等 200 ms → click（静态屏补 frame kick），逐步打 `driver: … reached`；
   最后一跳是"INFO 的 exit 回父帧 ROOM"的 run 正对照；⛔ 不改坐标、只验证）。

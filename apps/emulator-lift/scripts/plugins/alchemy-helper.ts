@@ -20,6 +20,15 @@
 //     命中 ⇒ 判定离开本屏 ⇒ 清面板。⚠ 判据是"脚本还在执行"，不是"id 回 0"（id 回 0 是离开列表行）。
 //   · **常驻**：⛔ 不调 `finish` / `quit` / `exit`；进程按 `--time-limit` / 关窗结束。
 //
+// ★ **模式门（2026-12-06 加）**：只在本屏的**製作**模式（`local 11ad3 === 0`）显示。
+//   · `11ad3` 是当前模式（唯一写点 `ALCHEMY.BIN.txt:642`；`0 = 製作`、`1 = 分解`、`2 = 強化`）；
+//     `3f7/3f5/3f6` 是鼠标 hover 下标，**每次移动都变** ⇒ ⛔ 不能当模式判据。
+//   · 每次 `{script:"ALCHEMY.BIN"}` 命中先读它：非製作 ⇒ **当拍**清 `panel` / 锁定 / pending /
+//     `craftMode` 并打一行 `mode=0x… ≠ 製作 ⇒ hide`，**不再解析 hover、不再画 HUD**。
+//   · 切回製作**不恢复旧面板**：列表 / 页码已被 `0x26CC` 重建、旧 row / 材料不再对应 ⇒
+//     重新 hover 一行才显示（`lastKey` 已清 ⇒ 同一 id 也会重新解析）。
+//   · `render` 只在 `craftMode && panel` 时画；模式切换当拍就生效，不等 3×200 ms 的离开判据。
+//
 // ★ **INFO 按钮（2026-12-05 加）**：面板显示时在它下方画 `情报` 按钮（`ALCHEMY_HELPER_INFO_BUTTON`），
 //   在 ALCHEMY **输入回调的读点之后**读三格 guest local（`lib/guest-input.ts`：光标 x/y + 按钮位图），
 //   左键 `0 → 1` 且点落在按钮矩形内 ⇒ 记 `pendingInfo`；下一次走到主轮询体尾的 `jmp`（0xD50）时
@@ -59,6 +68,8 @@ import type { AlchemyHoverInfo } from "./lib/alchemy.ts";
 import { resolveAlchemyHover } from "./lib/alchemy.ts";
 import { hex, readAlchemyFacilityId, readAlchemyItemId } from "./lib/guest-globals.ts";
 import {
+    ALCHEMY_MODE_CRAFT,
+    ALCHEMY_MODE_LOCAL_ID,
     ALCHEMY_MOUSE_BUTTON_LOCAL_ID,
     ALCHEMY_MOUSE_X_LOCAL_ID,
     ALCHEMY_MOUSE_Y_LOCAL_ID,
@@ -111,6 +122,13 @@ const NAME_MAX_CHARS = 6;
 let panel: AlchemyHoverInfo | null = null;
 
 /**
+ * 本拍是否在 ALCHEMY 的**製作模式**（`local 11ad3 === 0`）。
+ * ★ **模块级**：`{script:"ALCHEMY.BIN"}` handler 每次命中刷新；`render` 只它 + `panel` 都满足才画。
+ *   ⇔ 切到分解 / 強化当拍就置 `false`（面板同时清空），`render` 下一帧立即不画。
+ */
+let craftMode = false;
+
+/**
  * 「INFO 按钮已按下、等下一次 `jmp` 提交 scriptlet」。
  * ★ **模块级**：`at` handler（输入读点）置位、另一个 `at` handler（主轮询体尾 `jmp`）消费；
  *   `render` 用它把按钮画成"已按下"的高亮；`start` 清空。
@@ -156,6 +174,7 @@ const plugin = {
     start(ctx: RunCtx): void {
         // ★ 每次 Run 开头清掉上一次的面板 / 按钮状态（模块级；⛔ 不让旧结果留在窗口上）。
         panel = null;
+        craftMode = false;
         pendingInfo = false;
         lastInfoDown = 0;
         // 订阅侧只看"id 槽有没有变"（handler 里只读 1–2 个 global，⛔ 不扫 999 行配方表）。
@@ -169,9 +188,29 @@ const plugin = {
         // （handler 只多一个字符串判空，guest 读仍是 1–2 个）。⚠ `hide` 行只能在 task 里打
         // （那时已经**没有** ALCHEMY 指令了），它出现时前缀是 `[plugin plugin]`。
         let announce: string | null = null;
-        // ★ **同步回调**：只读 global + 记 pending，⛔ 不能 await / 不能扫表。
-        ctx.at({ script: ALCHEMY_SCRIPT }, (_tick, next) => {
+        // ★ **同步回调**：只读 local / global + 记 pending，⛔ 不能 await / 不能扫表。
+        //   **模式门在最前**：`local 11ad3` 是当前模式（唯一写点 `ALCHEMY.BIN.txt:642`；
+        //   0 = 製作、1 = 分解、2 = 強化）。非製作 ⇒ **同拍**把 HUD 状态清干净并**不再解析 hover**
+        //   （分解 / 強化的列表 id 与製作不是同一套，旧面板的 row / 材料也不再对应）。
+        //   ⚠ 不要用 `3f7/3f5/3f6` 判模式：它们是 hover 下标，每次鼠标移动都会被改写。
+        ctx.at({ script: ALCHEMY_SCRIPT }, (tick, next) => {
             seen += 1;
+            const mode = tick.local.int(ALCHEMY_MODE_LOCAL_ID) ?? -1;
+            if (mode !== ALCHEMY_MODE_CRAFT) {
+                if (panel !== null) {
+                    log.info(`alchemy-helper: mode=${hex(mode)} ≠ 製作 ⇒ hide`);
+                }
+                panel = null;
+                lastKey = "";
+                pendingId = 0;
+                pendingKind = 0;
+                pendingInfo = false;
+                announce = null;
+                craftMode = false;
+                next();
+                return;
+            }
+            craftMode = true;
             const itemId = readAlchemyItemId(ctx);
             if (itemId !== 0) {
                 pendingId = itemId;
@@ -194,10 +233,17 @@ const plugin = {
         //   锚 = `read-mouse-button` 之后的第一条（`ALCHEMY_INPUT_READ_POS`）：`lift_instr_hook` 在
         //   **指令执行前**触发 ⇒ 锚在读指令本身上读到的是上一拍的值（见 `../lib/guest-input.ts`）。
         ctx.at({ script: ALCHEMY_SCRIPT, pos: ALCHEMY_INPUT_READ_POS }, (tick, next) => {
-            const x = tick.local.int(ALCHEMY_MOUSE_X_LOCAL_ID) ?? 0;
-            const y = tick.local.int(ALCHEMY_MOUSE_Y_LOCAL_ID) ?? 0;
             const buttons = tick.local.int(ALCHEMY_MOUSE_BUTTON_LOCAL_ID) ?? 0;
             const down = buttons & GUEST_MOUSE_LEFT_BIT;
+            // ★ 非製作模式：面板不画 ⇒ 按钮也不接受边沿（只维护边沿基线，⛔ 不置 pendingInfo）。
+            const mode = tick.local.int(ALCHEMY_MODE_LOCAL_ID) ?? -1;
+            if (mode !== ALCHEMY_MODE_CRAFT) {
+                lastInfoDown = down;
+                next();
+                return;
+            }
+            const x = tick.local.int(ALCHEMY_MOUSE_X_LOCAL_ID) ?? 0;
+            const y = tick.local.int(ALCHEMY_MOUSE_Y_LOCAL_ID) ?? 0;
             // 边沿：左键 `0 → 1`（按下）且点落在按钮矩形内 ⇒ 记待提交。
             if (down !== 0 && lastInfoDown === 0 && insideInfoButton(x, y)) {
                 pendingInfo = true;
@@ -274,6 +320,8 @@ const plugin = {
         });
     },
     render(rctx: RenderCtx): void {
+        // ★ **模式门**：只有製作模式且面板非空才画（分解 / 強化 当拍已把两者清掉）。
+        if (!craftMode) return;
         const state = panel;
         if (state === null) return;
         // ★ 只在 ALCHEMY 上画：清屏判据有 3×200 ms 的窗口，⛔ 不让面板短暂盖到别的屏上。

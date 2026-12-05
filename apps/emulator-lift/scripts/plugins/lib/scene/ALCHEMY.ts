@@ -59,6 +59,44 @@ export const ALCHEMY_HOVER_AWAY = { x: 640, y: 650 } as const;
 export const ALCHEMY_BACK_BUTTON = { x: 1180, y: 610 } as const;
 
 /**
+ * **模式按钮**（製作 / 分解 / 強化）的命中框 + 中心（1280×720；半开区间 `[x, x+w) × [y, y+h)`）。
+ *
+ * 来源 = ALCHEMY 的**唯一**一条 `i12e`（`label_0000d70`，`ALCHEMY.BIN.txt:210`，`pos 0xEBC`）的
+ * **第 0 / 1 / 2 项**（`3f7 = 0/1/2`；`3f7 = 3` 是上方的「装備変更」，**不是**模式 —— 见
+ * `ALCHEMY_EQUIP_BUTTON`）：
+ *   · 框表 `local 5 + 4n`（`:72-114`）第 0/1/2 项 = `[0, 0x79, 0, 0x33]`；
+ *   · 横基准 `bx[0..2] = 0x30`、纵基准 `by = 0x1CC / 0x208 / 0x244`（`:115-124`）；
+ *   · 补偿四元组 `local 1..4` 无写者 ⇒ 恒 0 ⇒ 命中矩形 = `[bx, bx+槽宽] × [by, by+槽高]`（闭区间）。
+ * ⇒ 闭区间 `[0x30,0xA9] × [0x1CC,0x1FF]`（製作）/ `× [0x208,0x23B]`（分解）/ `× [0x244,0x277]`（強化）；
+ * 半开写法 = `w = 0x7A`、`h = 0x34`（⛔ 写**像素数**，与 `REIGN_BOTTOM_BUTTONS` 同口径）。
+ * 热区比贴图**内缩 2 px**（贴图 dst `(0x2E, 0x1CA+i*0x3C)`、尺寸 `0x7D×0x36`，`:2271`）。
+ *
+ * ⚠ 切换模式 = 写 `local 11ad3`（`0x26CC`）；**不要**用 `3f7` 当模式读 —— 它每次鼠标移动都变。
+ * HUD 的显示门 = `ALCHEMY_MODE_LOCAL_ID === ALCHEMY_MODE_CRAFT`（`alchemy-helper.ts`）。
+ */
+export const ALCHEMY_MODE_BUTTONS = {
+    /** 第 0 项：製作一覧（`11ad3 = 0`）。 */
+    craft: { rect: { x: 48, y: 460, w: 122, h: 52 }, center: { x: 109, y: 486 } },
+    /** 第 1 项：分解一覧（`11ad3 = 1`）。 */
+    dismantle: { rect: { x: 48, y: 520, w: 122, h: 52 }, center: { x: 109, y: 546 } },
+    /** 第 2 项：強化一覧（`11ad3 = 2`）。 */
+    enhance: { rect: { x: 48, y: 580, w: 122, h: 52 }, center: { x: 109, y: 606 } },
+} as const;
+
+/**
+ * **装備変更**按钮（三个模式按钮的正上方；`3f7 = 3`，**不是模式项**）。
+ *
+ * 同一条 `i12e` 的第 3 项：框表 `[0, 0x87, 0, 0x3B]` + 基准 `(0x29, 0x16C)`
+ * ⇒ 闭区间 `[0x29,0xB0] × [0x16C,0x1A7]`、半开 `w = 0x88`、`h = 0x3C`；中心 `(0x6D,0x18A)`。
+ * 点它走 `0x2794` 块：写 `global 93465 = 3` → `call-script FELLOW`（**不改 `11ad3`**）。
+ * ⛔ 不要把它混进 `ALCHEMY_MODE_BUTTONS`（它不切模式；从 FELLOW 回来仍是原模式）。
+ */
+export const ALCHEMY_EQUIP_BUTTON = {
+    rect: { x: 41, y: 364, w: 136, h: 60 },
+    center: { x: 109, y: 394 },
+} as const;
+
+/**
  * ALCHEMY 的**材料面板**（`label_0000d0f4` @ `pos 0xD0F4`；tab 0 的矩形，画 3 个材料槽）。
  * ★ 用途 = **文档 / 后续消费者的坐标真源**（当前无运行期消费：本路由的 layer 是独立覆盖层，
  *   不读也不画 ALCHEMY 自己的面板）。

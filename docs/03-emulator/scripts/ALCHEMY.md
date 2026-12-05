@@ -99,6 +99,92 @@
 - 坐标真源 = `apps/emulator-lift/scripts/plugins/lib/scene/ALCHEMY.ts`（1280×720；⛔ 不在消费方另抄一份；
   「戻る」= `ALCHEMY_BACK_BUTTON` `(1180,610)`，推导就在那个常量的注释里）。
 
+## 模式按钮（製作 / 分解 / 強化）
+
+> 目的：给 HUD（`alchemy-helper`）一条**稳的模式判据** —— 只在「製作」显示。三个按钮走同一个
+> handler `0x26CC`，只改 guest local **`11ad3`**；它才是模式。
+
+### 命中框与中心（`i12e` @ `pos 0xEBC`，`:210` 的第 0/1/2 项）
+
+ALCHEMY 全屏只有**一条** `i12e`（`label_0000d70`）。框表 `local 5 + 4n`（`:72-114`）第 0/1/2 项 =
+`[0, 0x79, 0, 0x33]`；横基准 `bx[0..2] = 0x30`、纵基准 `by = 0x1CC / 0x208 / 0x244`（`:115-124`）；
+补偿四元组（`local 1..4`）无写者 ⇒ 恒 0 ⇒ **闭区间**命中框：
+
+| 项 | 按钮 | 命中矩形（闭区间，1280×720） | 中心 | 半开写法 `w×h` |
+|---|---|---|---|---|
+| `0` | **製作一覧** | `x∈[0x30,0xA9]`、`y∈[0x1CC,0x1FF]` | `(0x6D,0x1E6)` = (109,486) | `0x7A×0x34` |
+| `1` | **分解一覧** | 同 x、`y∈[0x208,0x23B]` | `(0x6D,0x222)` = (109,546) | `0x7A×0x34` |
+| `2` | **強化一覧** | 同 x、`y∈[0x244,0x277]` | `(0x6D,0x25E)` = (109,606) | `0x7A×0x34` |
+| `3` | **装備変更**（正上方，**不是模式**） | `x∈[0x29,0xB0]`、`y∈[0x16C,0x1A7]` | `(0x6D,0x18A)` = (109,394) | `0x88×0x3C` |
+
+- 热区 = 贴图**内缩 2 px**（三个模式按钮的贴图是 `draw-texture (19A+i) … 0x2E (0x1CA+i*0x3C) 0x7D 0x36`，
+  `:2263-2271`）—— 与「戻る」同一条做法。
+- `3f7 = 3` 走 `0x2794` 块（写 `global 93465 = 3` → `call-script FELLOW`），**不改 `11ad3`**；
+  从 FELLOW 回来仍是原模式。⛔ 不要把它混进模式表。
+- 坐标真源 = `apps/emulator-lift/scripts/plugins/lib/scene/ALCHEMY.ts` 的 `ALCHEMY_MODE_BUTTONS` /
+  `ALCHEMY_EQUIP_BUTTON`（消费方 `routes/scenario-save17-alchemy-modes.ts`）。
+
+### 模式值 = guest local `11ad3`
+
+- **唯一写点**：`0x26CC` 块的 `mov (local-int 11ad3) (local-int 3f7)`（`:642`）⇒ 取值集合恰为 `{0,1,2}`。
+  `0` = **製作**（有配方表 / 成品+材料两套 id 的那一页）、`1` = 分解、`2` = 強化。
+  `0` 的三条静态旁证：`0x9338` 用 `11ad3` 选标题 / 条带 / 按钮贴图（`:2243-2287`）、`0xD0F4` 在
+  `11ad3 == 0` 走 3 槽配方材料、`!= 0` 走 6 槽另一套面板（`:2879-3072`）、hover 分派在
+  `11ad3 == 0` 时走配方表（`:3156-3174`）。
+- ⛔ **不能用 `3f7` / `3f5` / `3f6` 判模式**：它们是**鼠标 hover 下标**，每次移动都被改写
+  （`:204-218`；`0x146C` 只把 `3f7` 复制进 `3f5/3f6`）。点击的同一拍 `3f7` 是刚 move 出来的按钮下标，
+  下一拍鼠标一动就变 —— 拿它当模式会在鼠标移到列表时"退回製作"。
+- 可读段：模式跨回调持久（ALCHEMY 运行期间任何一拍都在同一个 local 帧里）；插件消费方读点 =
+  任意 `{script:"ALCHEMY.BIN"}` 命中（`alchemy-helper.ts` 的脚本级订阅）。
+- 常量真源 = `lib/guest-input.ts` 的 `ALCHEMY_MODE_LOCAL_ID` / `ALCHEMY_MODE_CRAFT` /
+  `ALCHEMY_MODE_DISMANTLE` / `ALCHEMY_MODE_ENHANCE`。
+
+### 切换后的收尾（`0x26CC`，`:641-655`）
+
+`11ad3 = 3f7` → `11ad4 = 11ad3` → `call 605C`（按 `11ad4` 选语音/编号）→ `b7e0 = 0`（页码回第 0 页）
+→ `call 6B0C`（按 `11ad3` 重建列表）→ `call 8E20`（清 `b7f1` / `546e03` / `703e2e`、`fill-zero` 若干 local）
+→ 7 个 draw（`7518 / 9338 / 98E4 / A7B0 / D0F4`）→ `jmp 6058`（= `ret`）。
+
+- **不 call `0x146C`**（回调不需要重登记：切换发生在回调内部）、**不 call-script 任何脚本**、
+  **不写 `global 93465`**。对照：装備変更（`0x2794`）才写 `93465`、`call-script FELLOW`、`call 0x146C`。
+- 副作用：`0x8E20` 已把 `546e03 / 703e2e` 清 0 ⇒ **旧的 hover id 不会残留**；但也意味着
+  "用 `546e03 != 0` 当显示门"在切模式这一拍会假隐藏/假显示 ⇒ 模式判据只能用 `11ad3`。
+
+### HUD gate（`alchemy-helper`）
+
+- 每次 `{script:"ALCHEMY.BIN"}` 命中先读 `tick.local.int(11ad3)`：
+  `!== 0` ⇒ **同一拍**清 `panel` / `lastKey` / `pendingId` / `pendingKind` / `pendingInfo` / `craftMode`，
+  打一行 `alchemy-helper: mode=0x… ≠ 製作 ⇒ hide`，**不再解析 hover、不再画 HUD**。
+- `render` 只在 `craftMode && panel` 时画（INFO 按钮跟着面板一起消失；非製作也不接受 INFO 边沿）。
+- 切回製作**不恢复旧面板**：列表 / 页码已被 `0x26CC` 重建、旧 row / 材料不再对应 ⇒ 重新 hover 一行
+  才显示（`lastKey` 已清 ⇒ 同一 id 也会重新解析）。
+- 离开 ALCHEMY（装備変更 / 戻る）继续走原有 3×200 ms 规则，与模式门无关。
+
+### 复现（2026-12-06 / win32 / RelWithDebInfo / headless）
+
+```powershell
+.\out\amayui-cli.exe --game-dir ..\..\links\install --appdata ..\..\.tmp\alchemy\appdata --present headless `
+  --skip-logo --audio off --time-limit 180 `
+  --plugin alchemy-helper --plugin scenario-save17-alchemy-modes
+```
+
+读数（2026-12-06 / win32 / RelWithDebInfo / headless；本次实现后）：**exit 0**，stderr 76 行，
+依次（只摘判据行）：
+
+- `alchemy-helper: show/lock item 0x33 row=6 type=1 …`（hover 首配方）；
+- `driver: mode=0x0（製作）`（进屏模式；`11ad3` 初值 = 0 的首次 run 证）；
+- `driver: click 分解 @ (109,546)` → `alchemy-helper: mode=0x1 ≠ 製作 ⇒ hide`
+  → `driver: mode=0x1（分解）`；
+- `driver: click 製作 @ (109,486)` → `driver: mode=0x0（製作）`；
+- 再 hover ⇒ **第二条** `alchemy-helper: show/lock item 0x33 row=6 …`
+  → `driver: mode=0x0（製作）+ hover item=0x33` → `plugin-exit (code 0)`；
+- ⛔ 无 `gate timeout`、⛔ 无 `warn`、⛔ 无 `MessageBoxA` / `Depth が不正です`。
+
+窗口档（同命令 `--present window --present-screenshot "…\frames\f-{frame}.bmp"`）：exit 0、181 帧；
+`f-0140` = 分解模式（`11ad3 = 1`，右侧 6 槽面板、**HUD 与「情报」按钮消失**）⇒
+`.tmp/alchemy-modes/mode-dismantle.png`；`f-0181` = 切回製作 + 再 hover（**HUD 重新出现**）⇒
+`.tmp/alchemy-modes/mode-craft.png`。
+
 ## 配方提取
 
 > 数据层 = ALINIT 启动期灌入的一组**并列数组（SOA）**；`ALINIT.BIN` 是这些 global 的唯一写者。
