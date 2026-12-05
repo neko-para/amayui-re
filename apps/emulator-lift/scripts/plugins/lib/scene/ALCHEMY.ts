@@ -29,15 +29,42 @@ export const ALCHEMY_FIRST_RECIPE = { x: 370, y: 205 } as const;
 export const ALCHEMY_DEBUG_LAYER = { x: 840, y: 260, w: 380, h: 180 } as const;
 
 /**
- * `alchemy-helper` 的 **INFO 按钮**矩形（1280×720；画在调试 layer **下方**，不压面板文字 /
- * ALCHEMY 自己的列表与右侧两个块）。
+ * `alchemy-helper` 的**旧 INFO 按钮**矩形（1280×720；面板下方 `140×28`，中心 `(910,462)`）。
  *
- * 来源 = 用户口径的固定位置（面板 `(840,260,380,180)` 的下沿 `440` 之下留 8 px）：
- *   `x = 840`（与面板左沿对齐）、`y = 448`、`140×28`。中心 = `(910,462)`。
- * ★ 点击判据在**插件自己**手里：ALCHEMY 的输入回调读出光标 / 按钮位（`lib/guest-input.ts`），
- *   落在本矩形内且左键 `0 → 1` ⇒ 提交 `tick.scriptlet` 加载 INFO。⛔ 不是 ALCHEMY 的 hittest。
+ * ⚠ **已从 HUD 移除**（2026-12-06：HUD 改成"每个材料一行 + 一行的 `[资料]` 按钮"，
+ * 见 `ALCHEMY_HELPER_MATERIAL_BUTTONS`）：`alchemy-helper.ts` **不再画它、也不再接受它的点击**。
+ * 保留常量只为两件事：① `tools/test/script-map.test.mjs` / `tsc` 里旧驱动
+ * `routes/scenario-save17-alchemy-helper-info.ts` 仍 import 它（该驱动因此**已失效**：按钮不存在，
+ * 它会停在 `driver:info` 的 `gate timeout`）；② 记录那个坐标曾经的含义。
+ * ⛔ 不要在新的消费方里用它。
  */
 export const ALCHEMY_HELPER_INFO_BUTTON = { x: 840, y: 448, w: 140, h: 28 } as const;
+
+/**
+ * `alchemy-helper` 材料行 HUD 的**标题**位置（1280×720；面板 `ALCHEMY_DEBUG_LAYER` 内左上）。
+ * ★ 只画标题（可选）与"每材料一行"；⛔ 不再画 need / held / rawId / expect（用户口径 2026-12-06）。
+ */
+export const ALCHEMY_HELPER_TITLE = { x: 850, y: 272 } as const;
+
+/** 材料行之间的**行距**（标题下沿 → 第一行 → 第二行 …；也是每行按钮的 `y` 步长）。 */
+export const ALCHEMY_HELPER_MATERIAL_LINE = 30;
+
+/**
+ * 材料行的 **`[资料]` 按钮矩形表**（1280×720；**下标 = 材料槽序**，与 `panel.materials[i]` 一一对应）。
+ *
+ * 来源 = 用户口径：面板 `(840,260,380,180)` 内、每行右端一个 `72×24` 的小按钮
+ * （`x = 1120` 起 ⇒ 右沿 1192，距面板右沿 1220 留 28 px）；`y` 步长 = `ALCHEMY_HELPER_MATERIAL_LINE`。
+ * ★ **为什么是 3 个**：数据层**最多 3 个材料**（`lib/guest-globals.ts` 的 `readAlchemyMaterials`：
+ *   6 份 `ALINIT` 并集的 458 条有效行里 slot3 **0 次**使用）⇒ 3 个矩形覆盖全部材料；只有 2 个会让
+ *   第 3 个材料**没有按钮**（= "每个材料一行都能点"这条要求破洞）。
+ * ★ 点击判据在**插件自己**手里：ALCHEMY 的输入回调读出光标 / 按钮位（`lib/guest-input.ts`），
+ *   落在第 `i` 个矩形内且左键 `0 → 1` ⇒ 把 `panel.materials[i].itemId` 记成待跳材料。⛔ 不是 ALCHEMY 的 hittest。
+ */
+export const ALCHEMY_HELPER_MATERIAL_BUTTONS = [
+    { x: 1120, y: 300, w: 72, h: 24 },
+    { x: 1120, y: 330, w: 72, h: 24 },
+    { x: 1120, y: 360, w: 72, h: 24 },
+] as const;
 
 /** hover 离开点（移走后脚本对列表行做未命中 ⇒ 面板收起）。 */
 export const ALCHEMY_HOVER_AWAY = { x: 640, y: 650 } as const;

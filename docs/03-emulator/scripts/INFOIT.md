@@ -10,6 +10,9 @@
 > 已跑通 **INFO → INFOIT → INFO**：`INFO` 的第 4 行（道具）`call-script` 起 `INFOIT` 子帧、
 > `INFOIT` 的戻る `exit` 回父帧 `INFO`、`INFO` 再 `exit` 回**父帧 ROOM** —— 读数见 §运行读数。
 > ⚠ 只覆盖这条链的入口 / 返回；§位置区间 A–F 各自的门命中 / 负对照仍未逐条跑。
+> ★ **2026-12-06 又一条 run**（`scenario-save17-alchemy-material-jump`）：ALCHEMY → INFO → INFOIT，
+> 用 `tick.edit.local.set` 写 tab / 滚动首行 + `callGuest` 重算 / 重画 ⇒ **tab 1 / row 160 / first 160**
+> 与全局表判据对账一致，窗口档截图是**完整背景 + 資材 tab**。见 §材料跳转。
 
 ## 身份
 
@@ -190,6 +193,152 @@ node tools/emu-ctl.mjs sample --json     # 期望 script=INFO.BIN
 - 列表内容也能直读：`itemId = local 0x273C + 0xFA0 * tab + row`（`row < local 0xA43C[tab]`）；
   ⚠ `0xFA0` 是**行宽**，不是元素大小。
 
+## 材料跳转：`alchemy-helper` 的「每材料一行 + `[资料]`」
+
+> 目的：ALCHEMY 的 HUD 每个材料一行（`<材料名>` + 行尾 `[资料]`），点它 ⇒ 打开 **INFO**（背景 / 纹理 /
+> 计数都由 INFO 装好）→ 自动点 INFO 第 4 行（アイテム）→ **INFOIT** → 定位到该材料的 **tab / 行**。
+> ★ 为什么**不能**直接 `callScript INFOIT`：INFOIT 自己**不画**全屏背景 / 顶条 / 常态戻る，
+> 它的 60 个 `c0` 贴图依赖 INFO 的 `set-texture`，两张 `create-texture` 画布**未初始化**（宿主里呈黑）
+> ⇒ 直接跳只有"黑底 + 文字列表"（`.tmp/infoit/render.md` §1.4 / §2、`.tmp/scriptlet/infoit.png` 与
+> `.tmp/info/infoit.png` 两张截图对照）。**必须走 INFO。**
+>
+> 实现 = `apps/emulator-lift/scripts/plugins/alchemy-helper.ts` 的四相状态机（不用 `ctx.task`）；
+> 驱动 = `routes/scenario-save17-alchemy-material-jump.ts`。
+
+### 1. tab / 行的定位（都是 guest **local**）
+
+| 量 | 槽 | 常量真源 | 读 / 写 |
+|---|---|---|---|
+| 每 tab 项数 | `0xA43C[T]` | `INFOIT_TAB_COUNT_LOCAL_BASE` | `tick.local.int(BASE + T)` |
+| 列表表体（元素 = **物品 id**） | `0x273C + 0xFA0*T + R` | `INFOIT_LIST_LOCAL_BASE` / `INFOIT_LIST_STRIDE` | `tick.local.int(…)` |
+| 当前 tab | `0xA44C` | `INFOIT_TAB_LOCAL_ID` | 读 `tick.local.int`；写 **`tick.edit.local.set`** |
+| 滚动首行 | `0xA444` | `INFOIT_SCROLL_LOCAL_ID` | 同上 |
+| 每页行数上界 | `0x12` | `INFOIT_PAGE_ROWS` | 只用于算首行 |
+
+- 定位算法（INFOIT 在屏时，一次 O(0x2E3)）：`for T in 0..7 for R < A43C[T]: 若 273C+FA0*T+R == id ⇒ (T,R)`。
+  ⚠ 列表由 `0x2288` 建**一次**（进屏时）⇒ **切 tab 不需要重打表**，只是换 `0x273C + 0xFA0*T` 那一行。
+- **独立判据**（不复用上面那次扫描）：引擎自己的分类链
+  `tabOf(id) = 6ff5ac[55a685[id]]`（先判 `55b625[id] != 0`；`INFOIT.BIN.txt:602-618`，
+  三张 global 在运行期可读，见 `lib/guest-globals.ts` 的 `INFOIT_*_GLOBAL_ID`）。
+  **两者对得上**才说明扫到的 tab 是引擎认定的那个 tab（run 读数：`0x26F` → 两条路都给 tab 1）。
+- 首行：`first = max(0, min(R, count − page))`、`page = count ≤ 0x12 ? count : 0x12`。
+  ⚠ `0x12` 是**十六进制 = 18**（`:630-634` / `:645-647` 的立即数；`0x24F4` 自己算
+  `a448 = count − 0x12`）⇒ 写 `count − 12` 会超出引擎的最大首行（thumb y / 页内行数错位）。
+
+### 2. 写 tab / 首行 = `tick.edit.local.set`（**持久**），⛔ 不是 `movLocal`
+
+| 手段 | 语义 | 能不能用来跳 tab/行 |
+|---|---|---|
+| `tick.edit.local.set(index, value)` | 立即写**这一拍当前帧**的 int local，**不登记恢复**；下一拍读到的仍是新值（`plugin.d.ts` 的 `EditApi.local`、`instr_hook.h` 的 `instrHookEditLocal`） | ✅ **用这个**（写一次就够） |
+| scriptlet `{op:"movLocal", id, value}` | 一次 scriptlet 里的**一条 `mov` 指令**；宿主在下一拍按 CAS **恢复**（one-shot） | ❌ 要让 tab/首行对**后续**绘制 / 点击分派继续生效，就得**每帧重写**，既慢又会和引擎自己的 `a444` 写点打架 |
+| `tick.patch({localInt:id}, v)` | 更窄：只对**本条指令的 handler** 生效 | ❌ 同样是一次性的 |
+| 点击 tab / 拖滚动条 | 引擎自己的分派（`:558` 写 `a44c`、`:628` 清 `a444`） | ⚠ 点 tab 会**把滚动清 0**，行只在前 18 行可点 ⇒ "精确到行"做不到 |
+
+- 回执：`{accepted, applied, code?}`；失败码 `bad_target`（下标 ≥ 本帧 `int_count`）/ `no_key` /
+  `not_hit`（不在 `instrHookProbe` 的窗口里）。插件把 `applied` / `code` 打进日志（`setTab=ok` / `setScroll=ok`）。
+- **顺序**：先 `edit.local.set`（立即生效）→ 再 `tick.scriptlet`（handler 返回后才执行）⇒ 被调的
+  函数看到的一定是新值。
+
+### 3. 写完之后：**复用引擎自己的 page-step `0x1B14`**（⛔ 不在 JS 里抄 thumb 公式）
+
+| 顺序 | `pos` | 常量 | 干什么 |
+|---|---|---|---|
+| ① 写 tab 之后 | `0x24F4` | `INFOIT_GEOMETRY_POS` | 页几何：**第一条就 `a444 = 0`**，再按 `a43c[a44c]` 重算 `a446`（本页行数）/ `a448`（最大首行）/ `a447`（thumb 长）/ `3f6`（thumb y）与 29 项热区（含选中 tab 拔高）。以 `ret` 结束（`:732`） |
+| ② 滚到第 `first` 行 | `0x1B14` | `INFOIT_SCROLL_STEP_POS` | **INFOIT 自己的 page-step 例程**（`:467-502`，调用者 = 滚轮 `:214` / 摇杆 `:452`/`:464`）：读 `7EA` 方向 ⇒ `a444 += 方向`（夹在 `[0, a448]`）⇒ **自己重算 `3f6`**（`:494-497`，与 `0x24F4` 同一公式）⇒ `call 0x6580` / `0x7760` / `0x7BFC` 重画（`:498-500`）⇒ `i0b5 2` ⇒ `ret` |
+
+- ★ **② 是 2026-12-06 的最终形态**：`3f6`（thumb 顶 y）只由引擎写（`0x24F4` 与 `0x1B14` 各一处），
+  **⛔ 插件不抄那个公式**（抄了迟早和引擎分叉；实测确实分叉过：只写 `a444` 不重算 `3f6` 时列表滚到
+  row 160 而 thumb 停在轨道顶部）。⇒ 插件只用 `edit.local.set` 写**两个**量：
+  `a444 = first − 1` 与 `7EA = 0`，然后 `callGuest 0x1B14` 让引擎自己走一步。
+  - ⚠ **`7EA` 的极性反直觉**（实测两次 run）：`7EA <= 0` ⇒ `a444 += 1`；`7EA > 0` ⇒ `a444 −= 1`
+    （`:475-481` 用 `gr` 取 `7ea > 0`、`jcc` 在条件为 **0** 时跳到 `7eb = 1` 那支）。
+    读数：写 `1` ⇒ `a444` 159→**158**；写 `0` ⇒ 159→**160**。⇒ 要"进一行"写 **0**。
+  - `first = 0` 时写 `a444 = −1` 也成立（`+1` 后落到 0；`:484-490` 的越界闸门放行）。
+  - **单页**（`a448 == 0`）该例程会**提前返回**（`:468-472`）⇒ 那时 `0x24F4` 已经设好 `a444 = 0`、
+    `3f6 = 0x7A`，插件**不要**走 step（写 `−1` 会留下负的首行）。
+  - 回执：`edit.local.set` 的 `applied`/`code` + `scriptlet` 的 `applied`/`code` 都进日志
+    （`setScroll=ok stepRoute=0x1b14 step=ok setStep=ok`）。
+
+- 四个函数在视图里都是 `call label_XXXX` 的目标（各自以 `ret` 结束）⇒ scriptlet 用
+  `{op:"callGuest", pos}` 直接 `call` 它们（`CallGuest` = 指令 `0x8F`，返回位置 = payload 里的下一条）。
+- **入口 = `INFOIT_SCRIPTLET_JMP_POS`（`0x62C`）**：主轮询体尾的 `jmp label_000005ac`（`0x8C` + type 0）
+  ⇒ 只有这种指令能被宿主改写成"跳到 scratch 页"；尾条 `jmp` 回原目标 ⇒ 主循环照旧。
+- 实测顺序 = phase 3（扫表 + 写 tab + `0x24F4`）→ phase 4（写首行 + 三个绘制），两拍分开：
+  `0x24F4` 会把 `a444` 清 0，**必须**在它**之后**才写首行。
+
+### 4. INFO 第 4 行那一步的两个坑（2026-12-06 实测踩过）
+
+1. **⛔ 不能在"INFO 进场"就排队 move/click**：那时 INFO 的 `mouse-callback` 还没登记，注入的
+   move/click 会被引擎自己的读点提前消费完 ⇒ INFOIT 永远不出现（实测症状：`INFO.BIN reached`
+   之后什么都没有）。**门 = `INFO_READ_INPUT_LO`（`0x684`，回调体读输入段的第一条 `i2fc`）**。
+2. **⛔ 不能在材料按钮的"按下"那一拍就 `callScript INFO`**：`input.click` 的**抬起**有宿主闸门
+   （按下后 +2 个 guest 回调 / 500 ms 兜底）；提前换脚本 ⇒ 那条待抬起落进 **INFO 的回调**，
+   而 INFO 的行分派恰好发生在**抬起**（`0x9F4` → `0x10F4` → `sub 708001 = 106−1` → `call-script`）
+   ⇒ INFOIT 会**提前**打开（tab 0），本插件自己的 click 反而落空。
+   **闸门 = 连续 2 个输入读点都 `down==0`**（`jumpUpReads >= 2`）：只等一次不够 ——
+   `mouse-callback 32` 是按时间闸的周期泵（`0xcd`），读点不依赖 `WM_LBUTTONUP` 已被 guest 派发。
+   若 `INFOIT` 仍在 `jumpPhase` 没到定位阶段（`INFOIT_SCAN/SCROLL/DONE/MISS`）时出现 ⇒ helper 打
+   `warn("INFOIT 早于 INFO 点击出现（stray up?）⇒ 放弃本次跳转")` 并清 pending，**不写 tab/scroll**。
+3. move 与 click 要隔 **4 个 INFO 回调**（`mouse-callback 32` = 50 ms ⇒ ≈200 ms）：guest 看到的坐标
+   要等引擎下一次 `GetCursorPos`，INFO 的 hover 只在**位置变化**那一拍算（`i12e` 的命中下标 `103/104/106`）。
+
+### 5. 锚（`tools/script-positions.json` → `lib/script-positions.ts`）
+
+| 常量 | `pos` | 锚（基线指令窗口） |
+|---|---|---|
+| `INFOIT_SCRIPTLET_JMP_POS` | `0x062c` | `:86` 的 `jmp label_000005ac`（窗口 `jcc / eq / jcc / sleep 0 / jmp`） |
+| `INFOIT_GEOMETRY_POS` | `0x24f4` | `:627` `mov (local-int a444) 0` 起（含 `a43c[a44c]` 与 `lte … 12`） |
+| `INFOIT_SCROLL_STEP_POS` | `0x1b14` | `:467` `eq (local-int b3f7) (local-int a448) 0` 起（6 条：含 `gre a449` / `or` / `jcc` / `ret` / `gr 7ea`） |
+| `INFOIT_DRAW_TAB_POS` | `0x6580` | `:1302` `add (local-int b3f7) 1d4c0 7d0` 起（★ 现在由 `0x1B14` 在 `:498` 内部调，插件不再直接 `callGuest`） |
+| `INFOIT_DRAW_SCROLL_POS` | `0x7760` | `:1508` `add (local-int b3f7) 1d4c0 b54` 起（同上，`:499`） |
+| `INFOIT_DRAW_HILITE_POS` | `0x7bfc` | `:1553` `call label_000082c8` 起（同上，`:500`） |
+
+- 复现（静态，一次算出全部 `pos`）：
+  ```powershell
+  node tools/script-positions.mjs explain INFOIT_GEOMETRY_POS
+  node tools/script-positions.mjs check     # 读数：66 个常量 / 66 个锚各命中 1 次
+  ```
+- ⚠ 这些锚是**静态网格**读数（视图行号 + 唯一窗口），**不是** run 读数；run 只证明"调它们之后
+  画面 / local 对上了"（§6）。
+
+### 6. 运行读数（2026-12-06 / win32 / RelWithDebInfo / `out/`）
+
+```powershell
+cd apps/emulator-lift
+.\out\amayui-cli.exe --game-dir ..\..\links\install --appdata ..\..\.tmp\alchemy\appdata `
+  --present headless --skip-logo --audio off --time-limit 240 `
+  --plugin alchemy-helper --plugin scenario-save17-alchemy-material-jump `
+  2> ..\..\.tmp\infoit\jump.stderr.txt 1> ..\..\.tmp\infoit\jump.stdout.txt
+```
+
+- **exit 0**；stdout `stop: plugin-exit @ … （正常结局） — plugin: exit (code 0)`；stderr 78 行、
+  **0 条** `gate timeout` / `warn:` / `error:`。
+- helper 的读数（stderr，逐字；2026-12-06 闸门改成"连续 2 个 `down==0` 读点"后重跑）：
+  `alchemy-helper: material jump item=0x26f material=0 @ (1156,312) drawn=2（等连续 2 个 down==0 读点后再提交脚本）` →
+  `alchemy-helper: material jump item=0x26f jumpUpReads=2 ⇒ callScript INFO accepted=true applied=true code=none` →
+  `INFO 第 4 行 move @ (850,340)` → `INFO 第 4 行 click @ (850,340)（第 5 个回调）` →
+  `material jump item=0x26f tab=1 row=160 count=276 setTab=ok geometry=ok` →
+  `material jump done tab=1 row=160 first=160 setScroll=ok stepRoute=0x1b14 step=ok setStep=ok max=258 len=47 thumbYBefore=122`。
+- 驱动的对账读数：
+  `driver: material jump verified tab=1 row=160 first=160 visible=1 count=276 item=0x26f thumbY=400`
+  （**全局表判据** `6ff5ac[55a685[0x26f]]` 也 = 1；`count=276` = `0x114`，与 `.tmp/infoit/locate.md` §3.3 的 H1 一致；
+  `thumbY=0x190` = 引擎自己在 `0x1B14` 里算出来的那个值）。
+- **thumb 位置的三种形态**（同一窗口档，只差"谁写 `3f6`"）：
+  - 只写 `a444`（最早那一版）：列表在 row 160，**thumb 贴在轨道顶部**（`.tmp/infoit/thumb-crop-old.png`，`3f6 = 0x7A`）；
+  - JS 里抄公式写 `3f6 = 400`：thumb 到 62%（`.tmp/infoit/thumb-crop.png`），但与引擎分叉的风险；
+  - **本版**：写 `a444 = 159` + `7EA = 0` → `callGuest 0x1B14` ⇒ 引擎自己算出 `3f6 = 400` 并重画
+    （`jump.png` / `thumb-crop.png` 与"抄公式"那版**逐像素相同**，sha256 一致）。
+- 窗口档（同命令 `--present window --present-screenshot ..\..\.tmp\infoit\jump.bmp`）：exit 0、
+  同一组读数；抓屏 `.tmp/infoit/jump.png`（1280×720）里可见 **完整背景**（木纹 + "Information" 顶条
+  + 笔记本框 + 左面板）+ **資材 tab 高亮** + 列表从 **161 植物的干皮** 起（ROW 160）+ 右下戻る
+  + 底 `達成率 191/739 25%` ⇒ **不是黑底**；右侧 thumb 在轨道 **y≈400**（≈62%，与 `160/258` 一致；
+  `.tmp/infoit/thumb-crop.png` 是同一列的 3× 放大裁剪）。
+- **2026-12-06 闸门修正后重跑**（headless + window 各一次；window 档真实光标停在 HUD 按钮
+  ref `(1156,312)` ⇒ screen `(1197,477)`、全程不动）：两次 `exit 0`、读数与上面逐字相同
+  （`jumpUpReads=2`）、**0 条** `warn:` / `gate timeout`；window 抓屏
+  `.tmp/infoit/fix-race-window.bmp` 转 PNG 后与 `jump.png` **sha256 相同**（`093F41B1…5C50E1`）。
+  驱动同时断言 thumb 不贴顶：`first > 0 ⇒ local 0x3F6 > 0x7A`（不重抄公式，只判"引擎重算过"）。
+
 ## 待核
 
 1. **tab 标题文本**：脚本内 0 个 `draw-string` 落在 tab 循环里；标题是 atlas 图
@@ -201,6 +350,9 @@ node tools/emu-ctl.mjs sample --json     # 期望 script=INFO.BIN
 3. **跳列表位置的精确映射**（点 thumb / 拖槽的静态推导）**未跑**；`InputApi` **没有 wheel**
    （只有 `click/move/down/up`）⇒ 滚轮不是可选路径；要跳页只能点 thumb / 拖槽
    （`0x1DDC` 的 `:519-535`，含 `a447` 整除的截断 ⇒ 未实测）。
+   ★ **2026-12-06 补**：`alchemy-helper` 的材料跳转**不走**这条路 —— 它用 `tick.edit.local.set`
+   直接写 `a444`（持久），所以"拖动映射 / thumb 命中"仍未验证，也**不再需要**验证。
+   仍未验证的：点 tab 之后 `a444` 被清 0 这件事在**同一屏**里的可观察读数（没有单独的负对照 run）。
 4. **滚动条第 9 / 10 项的静态框完全相同**：`i=9` 与 `i=10` 的框表都是 `[0,0x1B,0,0x1F0]`、
    基准都是 `(0x4C4,0x7A)`（`:16`/`:17`、`:36`/`:37` 的第 9/10 项）⇒ `i12e` 先命中 9，
    而"点 thumb"分支判的是 `7e0 == 0xA`（`:516-517`）⇒ **thumb 分支静态不可达**；

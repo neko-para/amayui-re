@@ -489,3 +489,24 @@ export const INFO_INFOIT_ROW_GLOBAL_ID: number = 0x708001;
  * ⚠ 只影响"回 INFO 后停在哪一行"，不换屏、不是返回目的地（返回 = 帧链）。
  */
 export const INFO_CURSOR_RESTORE_GLOBAL_ID: number = 0x708002;
+
+// ---- INFOIT 的**建表输入**（三张 int global 数组；2026-12-06 加，只读）--------------------
+//
+// 用途：给"某个物品 id → INFOIT 的 tab"提供**引擎自己的**算法（不用 INFOIT 的 local 列表），
+// 供复现驱动当**独立判据**（`routes/scenario-save17-alchemy-material-jump.ts`）。
+// 建表链（`INFOIT.BIN.txt:602-618`，`label_00002288` @ `pos 0x2288`）：
+//   `55b625[id] == 0` ⇒ 跳过（唯一过滤器）→ `55a685[id]` = 分类码 `C` → `6ff5ac[C]` = **tab**。
+// ★ 这三张表全语料**没有 `mov` 写点**（`rg '6ff5ac'` 只有读）⇒ 启动期 / 原生填，读一次即可。
+// ⚠ `E7852`（"新着"镜像）**不参与**分类：建表循环里 `load-int` 的值没有分支 ⇒ ⛔ 不要拿它当过滤。
+
+/** 「该 id 是不是物品」（int global，**按物品 id 索引**）：`0` = 空槽 / 非物品（建表唯一过滤器）。 */
+export const INFOIT_ITEM_FLAG_GLOBAL_ID: number = 0x55b625;
+
+/** 「物品 id → **分类码 `C`**」（int global，按物品 id 索引；`0..0x1a` = 27 个二级分类）。 */
+export const INFOIT_ITEM_CATEGORY_GLOBAL_ID: number = 0x55a685;
+
+/**
+ * 「分类码 `C` → **tab `T`**」（int global，按分类码索引；`T` = `0..7`）。
+ * ⇒ `tabOf(id) = 6ff5ac[55a685[id]]`（先判 `55b625[id] != 0`）。消费方 = 材料跳转驱动的独立判据。
+ */
+export const INFOIT_CATEGORY_TAB_GLOBAL_ID: number = 0x6ff5ac;

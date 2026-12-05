@@ -256,10 +256,11 @@ ALCHEMY 全屏只有**一条** `i12e`（`label_0000d70`）。框表 `local 5 + 4
 ## alchemy-helper（常驻 HUD）
 
 - **是什么**：发行插件 `apps/emulator-lift/scripts/plugins/alchemy-helper.ts`（`--plugin alchemy-helper`）。
-  hover 到 ALCHEMY 的配方时，在右侧 `(840,260) 380×180` 画一层调试面板：标题 / `item <id> row <n> type <t>` /
-  `素材名 | 必要 | 所持` 三列表格 / `rawId · name` / `expect held≥need`；`所持 < 必要` 的数字用 `#FF3030`
-  （与引擎自己的材料面板同色，见上节）。文字 `font: "host"`（Amayui CN）；列宽 / 6 字截断 / 右对齐与
-  原路由的表格一致。
+  hover 到 ALCHEMY 的配方时，在右侧 `(840,260) 380×180` 画一层 HUD。
+  ★ **2026-12-06 起 HUD 只有"每个材料一行"**（用户口径）：标题（可选）+ 每行 `<材料名>`（空 ⇒ `(none)`，
+  截到 20 字符）+ 行尾 `[资料]` 按钮。⛔ 不再画 need / held / rawId / `expect` / `item <id> row <n>`
+  —— 那些读数照样进日志（`show/lock … materials=0x26f need=1 held=0, …`），只是不上屏。
+  文字 `font: "host"`（Amayui CN）。
 - **hover 触发**：订阅 `ctx.at({script:"ALCHEMY.BIN"})`，每次命中只读 1–2 个 global
   （`0x546e03` 物品 → 为 0 再 `0x703e2e` 施設）。真正的解析 = `lib/alchemy.ts` 的
   `resolveAlchemyHover`（反查配方行 + 读材料 + 物品名），放在 `ctx.task` 的 200 ms 轮询里
@@ -303,7 +304,50 @@ ALCHEMY 全屏只有**一条** `i12e`（`label_0000d70`）。框表 `local 5 + 4
 - **面板位置的唯一真源** = `apps/emulator-lift/scripts/plugins/lib/scene/ALCHEMY.ts` 的
   `ALCHEMY_DEBUG_LAYER`；⛔ 不在插件里另抄坐标，⛔ 不读配置域。
 
-## alchemy-helper · INFO 按钮
+### 材料行 `[资料]` 按钮（2026-12-06）
+
+> 每个材料一行、行尾一个 `[资料]`；点它 = "打开情报 → アイテム 页 → 这个材料所在的 tab/行"。
+> 全链（INFO → INFOIT → 写 tab/首行 → 重画）与判据在 `INFOIT.md` §材料跳转，这里只记 **ALCHEMY 侧**。
+
+- **矩形**：`ALCHEMY_HELPER_MATERIAL_BUTTONS`（3 个 `72×24`，`x = 1120`、`y = 300/330/360`；面板
+  `(840,260,380,180)` 内、行距 `ALCHEMY_HELPER_MATERIAL_LINE = 30`）。**下标 = 材料槽序**，
+  与 `panel.materials[i]` 一一对应。★ 为什么 3 个：数据层**最多 3 个材料**（`readAlchemyMaterials`：
+  6 份 `ALINIT` 并集的 458 条有效行里 slot3 **0 次**使用）⇒ 2 个会让第 3 个材料没有按钮。
+- **命中**：在 `ALCHEMY_INPUT_READ_POS`（`0xE14`，见下节）读光标 x/y + 按钮位；左键 `0 → 1` 且落在
+  第 `i` 个矩形 ⇒ `pendingJumpMaterial = panel.materials[i].itemId`，日志
+  `alchemy-helper: material jump item=0x… material=0 <x,y>`。
+  ⛔ 命中判定**不依赖 `render`**（headless 不跑 `render`；`render` 只记 `drawnMaterials` 供日志）。
+- **提交闸门 = 连续 2 个输入读点都 `down==0`**（`jumpUpReads >= 2`）：材料按钮按下命中后从头数
+  "左键已抬起"的输入读点，连续两个才算数，之后下一次 `0xD50` 的 `jmp` 上才发 scriptlet。
+  理由（两次实测踩过）：
+  ① `input.click` 的**抬起**有宿主闸门（+2 guest 回调 / 500 ms 兜底），提前换脚本会让那条待抬起
+  落进 **INFO** 的回调，而 INFO 的行分派正好发生在**抬起** ⇒ INFOIT **提前**打开（tab 0）、本插件的
+  click 落空；
+  ② 只"见过一次 `down==0`"不够 —— `mouse-callback 32` 是**按时间闸的周期泵**（`0xcd`），读点不依赖
+  `WM_LBUTTONUP` 已被 guest 派发 ⇒ 宿主已经消费 SDL up、guest 队列里那条 up 还没派发时就能读到 0；
+  多等一个读点（≈ 一个 32-tick 泵周期）让它先在 ALCHEMY 里派发掉。
+- **用户手测 symptom（2026-12-06）**：真实鼠标点 HUD 的 `[资料]` 后**只打开了 INFOIT、没有定位到
+  tab/row**。实测同签名 = INFOIT 在 helper 的 INFO 点击**之前**出现（`diag.stderr.txt`：INFO 只走 2 个
+  读点、`INFO 第 4 行 click` 从未发生，INFOIT 却是 **tab 0**）⇒ 滞留的 up 被 INFO 当成"点了第 4 行"。
+  现在 `INFOIT` 若在 `jumpPhase` 还没到 `INFOIT_SCAN / SCROLL / DONE / MISS` 时出现 ⇒
+  `log.warn("alchemy-helper: INFOIT 早于 INFO 点击出现（stray up?）⇒ 放弃本次跳转")`、`jumpPhase = IDLE`、
+  清 pending，**不再尝试写 tab/scroll**（⛔ 不是静默卡住）。详见 `INFOIT.md` §材料跳转 的"两个坑"。
+- **复现**：`--plugin alchemy-helper --plugin scenario-save17-alchemy-material-jump`
+  （读数：`material jump done tab=1 row=160 first=160 setScroll=ok stepRoute=0x1b14 step=ok …`；
+  `driver: material jump verified … thumbY=400`）。
+  ★ 跳转的收尾：`a44c`（tab，`edit.local.set`）→ `a444 = first−1` + `7EA = 0`（`edit.local.set`）→
+  **`callGuest 0x1B14`**（INFOIT 自己的 page-step：`a444 += 1` 夹到 `[0,a448]` → **自己重算 `3f6`** →
+  重画列表 / 滚动条 / 选中条）。⛔ 插件**不抄** thumb 公式 —— 抄过一次，结果是"列表滚到 row 160、
+  thumb 停在顶部"；`7EA` 的极性（`0` ⇒ +1、`1` ⇒ −1）也以实测为准。细节见 `INFOIT.md` §材料跳转 §3。
+
+## alchemy-helper · INFO 按钮（**已移除，2026-12-06**）
+
+> ⚠ **本节是历史**：HUD 改成"每个材料一行 + `[资料]`"之后，面板下方那个单个「情报」按钮
+> （`ALCHEMY_HELPER_INFO_BUTTON` `(840,448,140,28)`）**不再画、也不再接受点击**；
+> 它对应的驱动 `routes/scenario-save17-alchemy-helper-info.ts` 会停在 `driver:info` 的 `gate timeout`。
+> 现状见 §材料行 `[资料]` 按钮 + `INFOIT.md` §材料跳转。下面的内容保留，因为它解释了
+> **INSTALL/INFO 往返、`callGuest 0x283C` 栈平衡、为什么必须重登记 mouse-callback** ——
+> 材料跳转的 scriptlet 用的是**同一对 ops**。
 
 > 目的：在 **ALCHEMY 内部**点 helper 面板下方的「情报」按钮加载 `INFO.BIN`，**不退出 ALCHEMY**；
 > INFO 的 `exit` 回到 scriptlet 的下一条 op `callGuest 0x283C`（= ALCHEMY 自己的

@@ -46,6 +46,7 @@ const HEX_ALLOWED = new Set([
     'gamedata.ts', // ★ 游戏数据类别**基址的唯一真源**（item/building/unit/skill 的 base；上界是十进制）
     'script-ids.ts', // ★ **unified file id** 的唯一真源（ALF 文件表下标；⛔ 不是 guest global）
     'guest-input.ts', // ★ **guest local** 输入槽号 / 按钮位的唯一真源（⛔ 与 global 池不是同一空间）
+    'infoit-locals.ts', // ★ **INFOIT 的 guest local**（tab / 滚动首行 / 每 tab 项数 / 列表表体）的唯一真源
 ]);
 
 /** 必须 import 常量表的消费方（③）；`dir` 区分根上的入口 / `lib/` 的库 / `routes/` 的路由。 */

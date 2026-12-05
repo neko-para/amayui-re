@@ -423,7 +423,7 @@ void caseTsExamplesCompile() {
 }
 
 // ---------------------------------------------------------------------------------------
-// ⑧ 清单里的 25 个 `.ts`（非 example；`settings` / `REIGN` / `save18` 仍未收录）：`MODULE|COMPILE_ONLY|TYPESCRIPT` 必须编过（带同形 module loader）。
+// ⑧ 清单里的 27 个 `.ts`（非 example；`settings` / `REIGN` / `save18` 仍未收录）：`MODULE|COMPILE_ONLY|TYPESCRIPT` 必须编过（带同形 module loader）。
 //   ★ 2026-11-28（T1）：插件从 `.js` 迁到 `.ts` ⇒ ① 的清单不再覆盖它们；这里补上"引擎能读"的判据。
 //   ★ 2026-11-28（插件布局 v2）：路由入口在 `plugins/routes/`、TITLE 坐标在 `plugins/lib/scene/`。
 //   ★ 2026-12-05（gamedata 查询）：新增 `lib/gamedata.ts` / `routes/gamedata-query.ts` ⇒ 计数 14 → 16。
@@ -441,6 +441,9 @@ void caseTsExamplesCompile() {
 //   ★ 2026-12-06（ALCHEMY 三模式 · HUD gate）：新增 `routes/scenario-save17-alchemy-modes.ts`
 //     ⇒ 计数 24 → 25（`lib/guest-input.ts` 加模式 local 常量、`lib/scene/ALCHEMY.ts` 加按钮表，
 //     两者都已在清单里，不重复计数）。
+//   ★ 2026-12-06（ALCHEMY 材料行 → INFOIT tab/行跳转）：新增 `lib/infoit-locals.ts`（INFOIT 的 guest
+//     local 槽号唯一真源）与 `routes/scenario-save17-alchemy-material-jump.ts` ⇒ 计数 25 → 27。
+//     ★ `alchemy-helper.ts` 与 `lib/scene/ALCHEMY.ts` 是改而不是新增，清单不重复计数。
 //   ★ 为什么带 loader：`routes/load-save.ts` / `routes/scenario-*.ts` 有**运行期** import
 //     （`../lib/x.ts`），`JS_Eval(MODULE|COMPILE_ONLY)` 会 `js_resolve_module()` ⇒ 没有 loader 就只报
 //     "could not load module"，测到的不是语法。loader 与 ① 同一个（root = `<scripts>/`，按被导入名的
@@ -453,15 +456,16 @@ constexpr const char* kPluginTs[] = {
     "plugins/field-point-visible.ts",      "plugins/lib/alchemy.ts",
     "plugins/lib/boot-to-title.ts",        "plugins/lib/gamedata.ts",
     "plugins/lib/gates.ts",                "plugins/lib/guest-globals.ts",
-    "plugins/lib/save.ts",                 "plugins/lib/script-ids.ts",
-    "plugins/lib/script-positions.ts",     "plugins/lib/settings.ts",
-    "plugins/lib/scene/ALCHEMY.ts",        "plugins/lib/scene/TITLE.ts",
-    "plugins/routes/gamedata-query.ts",
+    "plugins/lib/infoit-locals.ts",        "plugins/lib/save.ts",
+    "plugins/lib/script-ids.ts",           "plugins/lib/script-positions.ts",
+    "plugins/lib/settings.ts",             "plugins/lib/scene/ALCHEMY.ts",
+    "plugins/lib/scene/TITLE.ts",          "plugins/routes/gamedata-query.ts",
     "plugins/routes/load-save.ts",         "plugins/routes/quit-at-title.ts",
     "plugins/routes/scenario-fellow-switch.ts",
     "plugins/routes/scenario-save07-battle.ts",
     "plugins/routes/scenario-save10-field.ts",
     "plugins/routes/scenario-save17-alchemy-helper-info.ts",
+    "plugins/routes/scenario-save17-alchemy-material-jump.ts",
     "plugins/routes/scenario-save17-alchemy-modes.ts",
     "plugins/routes/scenario-save17-alchemy-scriptlet.ts",
     "plugins/routes/scenario-save17-alchemy.ts",
@@ -488,7 +492,7 @@ void caseTsPluginsCompile() {
             ++compiled;
         }
     }
-    LIFT_CHECK_EQ_I64(compiled, 25);
+    LIFT_CHECK_EQ_I64(compiled, 27);
 }
 
 // ---------------------------------------------------------------------------------------
