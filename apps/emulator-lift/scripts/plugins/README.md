@@ -20,6 +20,9 @@ scripts/plugins/
 │   ├── gates.ts · guest-globals.ts · script-positions.ts
 │   ├── gamedata.ts               #   游戏数据查询库：按 id 读全局字符串池（类别基址 / 上界的唯一真源；⛔ 不做字符映射）
 │   ├── infoit-locals.ts          #   ★ INFOIT 的 **guest local** 槽号唯一真源（tab / 滚动首行 / 每 tab 项数 / 列表表体；⛔ 不是 global）
+│   ├── map-units.generated.ts    #   单位 ↔ 地图（**静态候选**）生成物（`tools/map-units.mjs --write`；⛔ 别手改）
+│   ├── map-units.ts              #   查询包装：`candidateMapsForUnit` / `unitsForMap` / `mapName`（⛔ 不复制数据）
+│   ├── scriptlet-plans.ts        #   ★ **构建期预编译的 scriptlet 字节镜像**（`LOAD_STAGE_PLAN` = `mov b222` + `call-script SETSTAGE`；宿主 `tick.scriptletImage`）
 │   ├── settings.ts               #   插件侧**唯一**的取配置入口（config > params > 默认 + settings.schema）
 │   ├── scene/TITLE.ts            #   TITLE 按钮坐标的**唯一**真源（1280×720；未取证不编）
 │   ├── scene/REIGN.ts            #   REIGN 坐标的**唯一**真源（1280×720；配置&移動 + 固定 UI 底排 6/7/8）
@@ -33,6 +36,7 @@ scripts/plugins/
     ├── scenario-save17-alchemy.ts  #   测试驱动：SAVE17 → REIGN 固定 UI 按钮 7（STUDIO）→ ALCHEMY hover 首配方 + 第 2 行刷新 + 移开锁定 + 点「戻る」回 REIGN（面板归 alchemy-helper）
     ├── scenario-save17-alchemy-material-jump.ts # 测试驱动：SAVE17 → ALCHEMY → 点第一个材料的 `[资料]` → INFO → INFOIT → 对账 tab/滚动首行（见下）
     ├── scenario-title-room-info.ts #   测试驱动：TITLE → ROOM → INFO → INFOIT → INFO → ROOM（逐步门 + 返回帧链正对照；只打 `driver:` 读数）
+    ├── scenario-save19-map-unit-query.ts # 测试驱动：SAVE19 → ALLMAP → 逐张候选图 `scriptletImage(SETSTAGE)` → SELSTAGE 过滤链判该单位是否出现（详见下）
     ├── scenario-fellow-switch.ts
     └── gamedata-query.ts         #   测试驱动：读档后按 id 查询（窗口档 font:"host" 画面板；⛔ 不是发行内容）
 ```
@@ -102,7 +106,14 @@ scripts/plugins/
   详见 `docs/03-emulator/scripts/ALCHEMY.md` §模式按钮）、
   `routes/scenario-title-room-info.ts`（TITLE → ROOM → INFO → INFOIT → INFO → ROOM 一次跑完，
   每步 = move → 等 200 ms → click（静态屏补 frame kick），逐步打 `driver: … reached`；
-  最后一跳是"INFO 的 exit 回父帧 ROOM"的 run 正对照；⛔ 不改坐标、只验证）。
+  最后一跳是"INFO 的 exit 回父帧 ROOM"的 run 正对照；⛔ 不改坐标、只验证）、
+  `routes/scenario-save19-map-unit-query.ts`（**单位 → 当前会出现它的地图**：SAVE19 → ALLMAP
+  主轮询体的 `jmp`（`ALLMAP_SCRIPTLET_JMP_POS`）上逐张候选图提交
+  `tick.scriptletImage(LOAD_STAGE_PLAN, {paramOffset, paramValue: mapNo})`（**构建期预编译的字节镜像**：
+  `mov (global-int b222) <map>` + `call-script SETSTAGE`）→ 下一次同点命中 = 子 `SETSTAGE` 已返回 →
+  按 `SELSTAGE label_000036D0` 的 A–G 条判该图 `visible` / `reason`（读数逐槽打日志）→ 还原 `b222`；
+  候选表 = `lib/map-units.ts` 的静态索引（⛔ 不是运行期扫 STINIT）。口径见
+  `docs/03-emulator/map-units.md`）。
   它们只服务 CTest / 复现；
   不要在发行说明里把它们当插件卖点。
   ★ **为什么留在 `routes/` 而不搬 `tests/`**：相对 import 的允许边界 = **plugin 根**

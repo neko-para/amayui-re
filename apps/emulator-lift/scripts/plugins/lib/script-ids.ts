@@ -29,3 +29,26 @@ export const INFOIT_SCRIPT_ID: number = 0x000051F1;
  *   node -e "import('file:///E:/Projects/amayui-re/packages/age-format/src/alf.mts').then(m=>{const i=m.readAlf('dist/install/SYS4INI.BIN');console.log(i.entries[0x35]?.filename)})"
  */
 export const INFO_SCRIPT_ID: number = 0x00000035;
+
+/**
+ * `SETSTAGE.BIN` 的 unified file id（本安装 `SYS4INI` 文件表下标 = **`0x510A`**；随安装变）。
+ *
+ * 消费方 = `./scriptlet-plans.ts` 的 `LOAD_STAGE_PLAN`（`call-script 0x510A`）：把 `0xB222`
+ * 设成目标地图号之后调它，`SETSTAGE` 会清空并重填「每图驻留」表（`14Dxx` / `14DD40..` 单位槽，
+ * 见 `dist/views/data/SETSTAGE.BIN.txt`）。
+ * 核对（只读；应打印 `SETSTAGE.BIN`）：
+ *   node -e "import('file:///E:/Projects/amayui-re/packages/age-format/src/alf.mts').then(m=>{const i=m.readAlf('dist/install/SYS4INI.BIN');console.log(i.entries[0x510a]?.filename)})"
+ */
+export const SETSTAGE_SCRIPT_ID: number = 0x0000510a;
+
+/**
+ * `STINIT.BIN` 的 unified file id（本安装 `SYS4INI` 文件表下标 = **`0x522A`**；随安装变）。
+ *
+ * 它是**单位槽的写者**（每个地图块 `eq (local-int 0) (global-int b222) <mapNo>` + 块体里的
+ * `mov (global-int 14DD41..14DD5D) <unitId>`）；由 `SETSTAGE` 的 `708A56` 动态脚本表调起。
+ * ★ 本轮的地图查询**不直接** `call-script` 它（否则会绕开 `SETSTAGE` 的清表 / 派生表）⇒
+ *   本常量只用于「单位槽是谁写的」这条口径的引用，运行期没有调用点。
+ * 核对（只读；应打印 `STINIT.BIN`）：
+ *   node -e "import('file:///E:/Projects/amayui-re/packages/age-format/src/alf.mts').then(m=>{const i=m.readAlf('dist/install/SYS4INI.BIN');console.log(i.entries[0x522a]?.filename)})"
+ */
+export const STINIT_SCRIPT_ID: number = 0x0000522a;

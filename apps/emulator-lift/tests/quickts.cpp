@@ -444,6 +444,9 @@ void caseTsExamplesCompile() {
 //   ★ 2026-12-06（ALCHEMY 材料行 → INFOIT tab/行跳转）：新增 `lib/infoit-locals.ts`（INFOIT 的 guest
 //     local 槽号唯一真源）与 `routes/scenario-save17-alchemy-material-jump.ts` ⇒ 计数 25 → 27。
 //     ★ `alchemy-helper.ts` 与 `lib/scene/ALCHEMY.ts` 是改而不是新增，清单不重复计数。
+//   ★ 2026-12-06（静态候选 + 预编译脚本段 → 动态单位地图查询）：新增
+//     `lib/map-units.generated.ts` / `lib/map-units.ts` / `lib/scriptlet-plans.ts` /
+//     `routes/scenario-save19-map-unit-query.ts` ⇒ 计数 27 → 31。
 //   ★ 为什么带 loader：`routes/load-save.ts` / `routes/scenario-*.ts` 有**运行期** import
 //     （`../lib/x.ts`），`JS_Eval(MODULE|COMPILE_ONLY)` 会 `js_resolve_module()` ⇒ 没有 loader 就只报
 //     "could not load module"，测到的不是语法。loader 与 ① 同一个（root = `<scripts>/`，按被导入名的
@@ -456,9 +459,10 @@ constexpr const char* kPluginTs[] = {
     "plugins/field-point-visible.ts",      "plugins/lib/alchemy.ts",
     "plugins/lib/boot-to-title.ts",        "plugins/lib/gamedata.ts",
     "plugins/lib/gates.ts",                "plugins/lib/guest-globals.ts",
+    "plugins/lib/map-units.generated.ts",  "plugins/lib/map-units.ts",
     "plugins/lib/infoit-locals.ts",        "plugins/lib/save.ts",
     "plugins/lib/script-ids.ts",           "plugins/lib/script-positions.ts",
-    "plugins/lib/settings.ts",             "plugins/lib/scene/ALCHEMY.ts",
+    "plugins/lib/scriptlet-plans.ts",      "plugins/lib/settings.ts",             "plugins/lib/scene/ALCHEMY.ts",
     "plugins/lib/scene/TITLE.ts",          "plugins/routes/gamedata-query.ts",
     "plugins/routes/load-save.ts",         "plugins/routes/quit-at-title.ts",
     "plugins/routes/scenario-fellow-switch.ts",
@@ -469,6 +473,7 @@ constexpr const char* kPluginTs[] = {
     "plugins/routes/scenario-save17-alchemy-modes.ts",
     "plugins/routes/scenario-save17-alchemy-scriptlet.ts",
     "plugins/routes/scenario-save17-alchemy.ts",
+    "plugins/routes/scenario-save19-map-unit-query.ts",
     "plugins/routes/scenario-title-room-info.ts",
 };
 
@@ -492,7 +497,7 @@ void caseTsPluginsCompile() {
             ++compiled;
         }
     }
-    LIFT_CHECK_EQ_I64(compiled, 27);
+    LIFT_CHECK_EQ_I64(compiled, 31);
 }
 
 // ---------------------------------------------------------------------------------------

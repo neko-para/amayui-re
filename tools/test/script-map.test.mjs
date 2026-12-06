@@ -47,6 +47,7 @@ const HEX_ALLOWED = new Set([
     'script-ids.ts', // ★ **unified file id** 的唯一真源（ALF 文件表下标；⛔ 不是 guest global）
     'guest-input.ts', // ★ **guest local** 输入槽号 / 按钮位的唯一真源（⛔ 与 global 池不是同一空间）
     'infoit-locals.ts', // ★ **INFOIT 的 guest local**（tab / 滚动首行 / 每 tab 项数 / 列表表体）的唯一真源
+    'scriptlet-plans.ts', // ★ **构建期预编译的 scriptlet 字节镜像**（`LOAD_STAGE_PLAN` 等；0x… 是**数据字节**，不是位置 / global）
 ]);
 
 /** 必须 import 常量表的消费方（③）；`dir` 区分根上的入口 / `lib/` 的库 / `routes/` 的路由。 */
