@@ -361,6 +361,25 @@ inline constexpr std::uint32_t kScriptletArenaBytes = 0x2000u;  // commit 粒度
 inline constexpr std::uint32_t kScriptletSlotBytes = 0x200u;    // 单槽 0x200 B（44 B 例的 4 倍余量）
 inline constexpr std::uint32_t kScriptletSlotCount = 8u;        // 8 槽 = 0x1000（commit 的一半）
 inline constexpr std::uint32_t kScriptletMaxOps = 16u;          // 一条 scriptlet 最多 16 条 op
+// ★ `tick.scriptletImage`：镜像 + 宿主自动追加的尾条 `jmp <入口原 raw>` 必须落进**一个**槽。
+//   尾条 = 3 个 dword（`8C / 0 / raw`）= 12 B ⇒ 镜像本体的上界 = 0x200 − 12 = 0x1F4（500）。
+inline constexpr std::uint32_t kScriptletTrailerBytes = 12u;
+inline constexpr std::uint32_t kScriptletImageMaxBytes = kScriptletSlotBytes - kScriptletTrailerBytes;
+
+/**
+ * ★ `tick.scriptletImage(bytes, opts?)` 的可选 param（**构建期**把立即数留空、运行期填）。
+ * `offset` = `bytes` 内的**字节偏移**，必须 4 字节对齐且 `offset + 4 <= bytes.length`；
+ * `value` = **裸 u32**（⛔ 不过 ENC —— 目标是 type 0 的立即操作数，如
+ * `mov (global-int b222) <mapId>`，见 `InstrPatchKind::ScriptArg` 的同一口径）。
+ * ★ `present` = 调用方给了 `paramOffset`（`paramValue` 缺省 0）；
+ *   `malformed` = 给了 `paramValue` 却没给 `paramOffset`（回执 `bad_param`，⛔ 不猜 0 偏移）。
+ */
+struct ScriptletImageParam {
+    bool present = false;
+    bool malformed = false;
+    std::uint32_t offset = 0;
+    std::uint32_t value = 0;
+};
 
 /**
  * ★ 纯编码器（**不碰 guest 内存**；`instrHookScriptlet` 与单测共用这一份）。
@@ -385,6 +404,26 @@ bool instrHookScriptletBuild(const ScriptletOp* ops, std::size_t count, std::uin
  */
 bool instrHookScriptlet(std::uint32_t handle, const ScriptletOp* ops, std::size_t count,
                         const char** err);
+
+/**
+ * ★ 从当前命中点起一段**构建期已编码**的镜像（`tick.scriptletImage` 的宿主侧）。
+ *
+ * 与 `instrHookScriptlet` **共用**入口容器 / arena 槽 / active 栈 / one-shot 入口 patch / 恢复
+ * （同一份安装尾段，⛔ 不是第二套执行器）；差别只是"字节早已编好"：拷贝 + 可选写 param + 尾条。
+ *
+ * 输入：`bytes[0..len)` = 指令流（u32 小端，**不含**尾条 `jmp`）；`len` 必须是 4 的倍数且
+ * `≤ kScriptletImageMaxBytes`（0x1F4 = 500 —— 留 12 B 给宿主追加的尾条）。
+ * 宿主在槽里追加 `8C / 0 / 入口原 raw`（12 B）当出口（引擎自己把 PC 设回去）。
+ * `param` 见 `ScriptletImageParam`：拷贝后把**裸 u32** 写进 `bytes` 内的 4 字节对齐偏移。
+ *
+ * 失败 ⇒ false + `*err`（静态字面量）：
+ *   `no_such_hook` / `not_hit` / `once_tick` / `bad_entry`（同 `instrHookScriptlet`）/
+ *   `bad_bytes`（`len` 非 4 倍数 / 超过槽 − 尾条）/ `bad_param`（param 越界 / 未对齐 /
+ *   只有 `paramValue`）/ `no_slot`（8 层全占）/ `bad_target`（入口 patch 注册失败等）。
+ * ★ 失败时**不占槽、不压 active、不改入口**（`bad_bytes` / `bad_param` 连 payload 都不写）。
+ */
+bool instrHookScriptletImage(std::uint32_t handle, const std::uint8_t* bytes, std::size_t len,
+                             const ScriptletImageParam& param, const char** err);
 
 /** active 栈的深度（诊断 / 单测用；⛔ 不是性能判据）。 */
 std::size_t instrHookScriptletActiveDepth();

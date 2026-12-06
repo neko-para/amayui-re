@@ -127,6 +127,10 @@ let onceErr = 0;
 let oncePatchCode = "";
 let oncePatchAccepted = 0;
 let oncePatchApplied = 0;
+// ---- `scriptlet-image`：构建期镜像 vs 运行期 ops（同一 jmp / 同一 Tick 形状）----
+let imgHit = 0;       // 命中次数（1 = image 路径，2 = ops 对照）
+let imgRec = null;    // `tick.scriptletImage(PLAN, {paramOffset,paramValue})` 的回执
+let opsRec = null;    // `tick.scriptlet([movGlobal, callScript])` 的回执（对照）
 
 function note(value) {
     return value === undefined ? UNDEF : value;
@@ -676,6 +680,41 @@ const plugin = {
             scheduleDump(ctx);
             return;
         }
+        if (mode === "scriptlet-image") {
+            // ★ 构建期镜像（**不含**尾条 jmp；宿主补 `8C/0/入口原 raw`）：
+            //   `mov (global-int 0xB222) 0`（20 B）+ `call-script 0x510A`（12 B）。
+            //   ★ u32 一律**小端**：`0xB222` ⇒ `22 b2 00 00`（写成 `b2 22` 就是 0x000022B2 ——
+            //     2026-12-06 TS 侧真 VM blocker 的根因）。
+            //   第 5 个 u32（字节偏移 16）= 立即数，由 `paramValue` 在拷贝后覆盖（裸 u32、⛔ 不 ENC）。
+            const PLAN = [
+                0x55, 0x00, 0x00, 0x00,
+                0x03, 0x00, 0x00, 0x00,
+                0x22, 0xb2, 0x00, 0x00,
+                0x00, 0x00, 0x00, 0x00,
+                0x00, 0x00, 0x00, 0x00,
+                0x03, 0x00, 0x00, 0x00,
+                0x00, 0x00, 0x00, 0x00,
+                0x0a, 0x51, 0x00, 0x00,
+            ];
+            h1 = ctx.at({ script: SCRIPT, pos: POS }, (tick) => {
+                imgHit += 1;
+                if (imgHit === 1) {
+                    imgRec = tick.scriptletImage(PLAN, { paramOffset: 16, paramValue: 12 });
+                } else {
+                    // 对照：同一 jmp、同一 Tick 类型的**运行期 ops** 路径（宿主自己编码）。
+                    opsRec = tick.scriptlet([
+                        { op: "movGlobal", id: 0xb222, value: 12 },
+                        { op: "callScript", id: 0x510a },
+                    ]);
+                }
+            });
+            if (typeof h1 !== "number" || h1 <= 0) {
+                throw new Error("scriptlet-image: at failed");
+            }
+            log.info("at-chain: installed mode=scriptlet-image");
+            scheduleDump(ctx);
+            return;
+        }
         throw new Error("at-chain: unknown mode: " + String(mode));
     },
     dump(ctx) {
@@ -1018,6 +1057,17 @@ const plugin = {
             put(ctx, OUT_F2, oncePatchCode === "" ? 1 : 0);          // 0 = 回执带了 code（不是抛、不是空）
             put(ctx, OUT_F3, onceErr);                               // 0 = 没有异常
             return true;
+        }
+        if (mode === "scriptlet-image") {
+            // ★ 第 1 拍（imgHit = 1）报 image 回执；第 2 拍（imgHit = 2）报 ops 对照的回执。
+            const r = imgHit >= 2 ? opsRec : imgRec;
+            put(ctx, OUT_A, r && r.accepted === true ? 1 : 0);
+            put(ctx, OUT_B, r && r.applied === true ? 1 : 0);
+            put(ctx, OUT_C, r && r.code === undefined ? 0 : 1);
+            put(ctx, OUT_N, imgHit);
+            put(ctx, OUT_F0, r && typeof r === "object" ? 1 : 0);  // 回执是对象（⛔ 不是 null/异常）
+            // 两次都报完才收口（C++ 还要"下一拍 ⇒ 入口恢复 / active 弹出"那条腿，由 Run 结束负责）。
+            return imgHit >= 2;
         }
         ctx.fail("mode", "unexpected onTrigger for " + String(mode));
         return true;

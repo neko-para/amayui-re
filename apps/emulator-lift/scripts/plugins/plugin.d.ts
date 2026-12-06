@@ -154,6 +154,13 @@ declare module "@amayui/lift-plugin" {
         | { readonly op: "movLocal"; readonly id: number; readonly value: number }
         | { readonly op: "callScript"; readonly id: number }
         | { readonly op: "callGuest"; readonly pos: number };
+    /** `tick.scriptletImage(bytes, opts?)` 的 `opts`：镜像内 4 字节对齐的裸 u32 回填。 */
+    export interface ScriptletImageOptions {
+        /** bytes 内字节偏移（4 对齐）；不给 ⇒ 不写参数。 */
+        readonly paramOffset?: number;
+        /** 裸 u32（⛔ 不 ENC）；典型用途 = `mov (global-int b222) <mapId>` 的立即数。 */
+        readonly paramValue?: number;
+    }
     /** 指令点回调 / `once` resolve 的 Tick。 */
     export interface Tick {
         /** 链里第一条订阅的句柄（要自己的 id 就在 `at` 时存返回值）。 */
@@ -178,6 +185,12 @@ declare module "@amayui/lift-plugin" {
          * 只在 `ctx.at` 的 Tick 上可用；scriptlet 内部派发对外不可见（不派发给任何插件）。
          */
         scriptlet(ops: readonly ScriptletOp[]): Receipt;
+        /**
+         * ★ **构建期预编译镜像**：`bytes` = 已编码字节（4 的倍数，≤ 500；不含尾条 jmp）。
+         * 宿主拷进 scratch 页、可选回填 `paramOffset/paramValue`（裸 u32），并追加
+         * `jmp <入口原 raw>`；入口仍是本拍的 `0x8C jmp`。⛔ 不做运行时 ops 编码。
+         */
+        scriptletImage(bytes: readonly number[], opts?: ScriptletImageOptions): Receipt;
     }
 
     /** `ctx.profile.begin/end`：宿主 profile 桥（RunCtx 的 `end` 返回 void）。 */

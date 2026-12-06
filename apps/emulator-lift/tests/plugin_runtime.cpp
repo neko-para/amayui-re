@@ -4011,6 +4011,93 @@ void caseTickPatchOnceTick() {
     LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutF3), 0u); // 没有异常
 }
 
+// =====================================================================================
+// ★ `plugin/scriptlet-image`（2026-12-06 TS 侧真 VM blocker）：**经 JS 层真派发**的
+//   `tick.scriptletImage(bytes, {paramOffset, paramValue})`，并与同一 jmp 的
+//   `tick.scriptlet([movGlobal, callScript])` **逐字节对照**。
+//
+//   判据（红了意味着什么）：
+//   ① 回执 `accepted && applied`、无 `code`（JS→host 的参数字节真的到了宿主）；
+//   ② 宿主槽里的 32 B 镜像**逐 u32**等于 JS 传的字节，其中偏移 16 = `paramValue`（**裸 u32**）；
+//      宿主追加的尾条 = `8C/0/入口原 raw`；
+//   ③ 入口 `[pc+8]` = `(slot − body) >> 2`；下一拍（进 scratch / 回 body）恢复原 raw、active 弹出；
+//   ④ 第 2 拍走 ops 路径 ⇒ 同一 jmp、同一 Tick 形状，槽内容与 ① 的 image **逐字节相同**。
+//   红了 = image 的 payload/param/len 在 JS→host 之间丢了（或只对 image 失败的 active/入口）。
+// ★ 本夹具没有脚本 VM：`dispatchInstr` 只调 `instrHookProbe`（与 AOT 注入的 `lift_instr_hook`
+//   同一条）；"guest 变了"在这里 = 入口 jmp 的 raw 变了 + 槽里是可执行的镜像字节（引擎下一步
+//   读到它们就会执行）。真正的"mov 落地"由 TS 侧真 VM 跑，但那一步的**前提**就是这 4 条。
+// =====================================================================================
+void caseScriptletImageJs() {
+    lift_test::g_current_case = "plugin/scriptlet-image";
+    Fixture f;
+    if (!loadAtChain(f, "scriptlet-image")) return;
+    LIFT_CHECK(installInstrFrame(f.mem));
+    // 被劫持的入口：`0x8C jmp` / type 0 / raw 0x53（与 `tests/instr_hook.cpp` 的假入口同形）。
+    LIFT_CHECK(put32(f.mem, kInstrPc, 0x8Cu));
+    LIFT_CHECK(put32(f.mem, kInstrPc + 4u, 0u));
+    LIFT_CHECK(put32(f.mem, kInstrPc + 8u, 0x53u));
+    f.pump();  // start：装 at 订阅
+    dumpFail(f);
+    LIFT_CHECK(!f.host->failed());
+
+    constexpr std::uint32_t kSlot = lift::kScriptletArenaEa;  // 首个空闲槽（无 active 时）
+    const std::uint32_t delta = (kSlot - kInstrBody) >> 2;
+    // 32 B 镜像（与 fixture 的 PLAN 逐字节同源）：`mov (global-int 0xB222) <param>` + `call-script 0x510A`。
+    static const std::uint32_t kExpected[8] = {
+        0x55u, 3u, 0xB222u, 0u, 12u,  // `paramValue` 写进偏移 16 的 value dword
+        0x03u, 0u, 0x510Au,
+    };
+    const auto check_payload = [&](const char* path) {
+        const std::uint32_t entry = f.mem.rd32(kInstrPc + 8u);
+        LIFT_CHECK_EQ_U32(entry, delta);
+        for (int i = 0; i < 8; ++i) {
+            const std::uint32_t got = f.mem.rd32(kSlot + 4u * static_cast<std::uint32_t>(i));
+            if (got != kExpected[i]) {
+                std::fprintf(stderr, "  [%s] slot[%d] = 0x%08X, want 0x%08X\n", path, i, got,
+                             kExpected[i]);
+            }
+            LIFT_CHECK_EQ_U32(got, kExpected[i]);
+        }
+        LIFT_CHECK_EQ_U32(f.mem.rd32(kSlot + 32u), 0x8Cu);
+        LIFT_CHECK_EQ_U32(f.mem.rd32(kSlot + 36u), 0u);
+        LIFT_CHECK_EQ_U32(f.mem.rd32(kSlot + 40u), 0x53u);  // 尾条 = 入口原 raw
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(lift::instrHookScriptletActiveDepth()), 1);
+    };
+
+    // ---- 第 1 拍：image 路径 ----
+    dispatchInstr(f, kInstrPos);  // probe 在 handler 之后应用 one-shot 入口覆盖
+    f.pump();                     // 让 fixture 的 dump 任务落地
+    dumpFail(f);
+    LIFT_CHECK(!f.host->failed());
+    LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutN), 1u);
+    LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutA), 1u);  // accepted
+    LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutB), 1u);  // applied
+    LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutC), 0u);  // 没有 code
+    LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutF0), 1u); // 回执是对象
+    check_payload("image");
+
+    // 下一拍：引擎真的跳进 scratch ⇒ 探针不派发、入口 raw 已按 CAS 恢复；回到 body ⇒ active 弹出。
+    dispatchInstr(f, lift::kScriptHeaderLen + (kSlot - kInstrBody));
+    LIFT_CHECK_EQ_U32(f.mem.rd32(kInstrPc + 8u), 0x53u);
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(lift::instrHookScriptletActiveDepth()), 1);
+    dispatchInstr(f, kInstrPos + 8u);
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(lift::instrHookScriptletActiveDepth()), 0);
+
+    // ---- 第 2 拍：同一 jmp 的 ops 路径（对照；宿主自己编码，应当逐字节相同）----
+    dispatchInstr(f, kInstrPos);
+    f.pump();
+    dumpFail(f);
+    LIFT_CHECK(!f.host->failed());
+    LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutN), 2u);
+    LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutA), 1u);  // ops accepted
+    LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutB), 1u);  // ops applied
+    LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutC), 0u);
+    check_payload("ops");
+    dispatchInstr(f, lift::kScriptHeaderLen + (kSlot - kInstrBody));
+    dispatchInstr(f, kInstrPos + 8u);
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(lift::instrHookScriptletActiveDepth()), 0);
+}
+
 // `plugin/at-tick-id-attribution`（S2c-1 复审 F2）：**两个 Impl 同活**时，一次派发的 `hits[]`
 //   同时含两边的句柄；每个 Impl 的 `tick.id` 必须是**自己**那条订阅的句柄（⛔ 不是 `hits[0]`）。
 //   红了 = 取值退回全局 `hits[0]` ⇒ 后注册的实例拿到别人的 id（文档/用户面误导）。
@@ -5252,6 +5339,7 @@ int main() {
     caseTickOnceTickWritable();
     // ---- S2c-2 复审收口（F2 once 的 Tick 不许 patch / F1 where 的 null 字段）----
     caseTickPatchOnceTick();
+    caseScriptletImageJs();
     caseAtMultiSamePos();
     caseAtKeepsRun();
     // ---- S2c-1 复审收口（F5 next 的链外调用 / F4 Tick 含 drain / F7 消息）----

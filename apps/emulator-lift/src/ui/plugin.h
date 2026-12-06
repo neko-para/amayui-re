@@ -185,6 +185,14 @@ public:
     //   `once_tick` / `bad_op` / `too_many_ops` / `no_slot` / `bad_target` …）。
     virtual bool instrHookScriptlet(std::uint32_t handle, const std::vector<lift::ScriptletOp>& ops,
                                     const char** err) = 0;
+    // ★ scriptlet 的**镜像**入口（`Tick.scriptletImage(bytes, opts?)`）：`bytes` 是**构建期已编码**
+    //   的指令流（不含尾条 jmp），宿主只做拷贝 + 可选 param + 尾条 + 入口 patch。与
+    //   `instrHookScriptlet` 共用 arena / active / 恢复；失败 ⇒ false + `*err`
+    //   （`bad_entry` / `bad_bytes` / `bad_param` / `no_slot` / `bad_target` / `not_hit` / `once_tick`）。
+    virtual bool instrHookScriptletImage(std::uint32_t handle, const std::uint8_t* bytes,
+                                         std::size_t len,
+                                         const lift::ScriptletImageParam& param,
+                                         const char** err) = 0;
     virtual bool instrHookRemove(std::uint32_t handle) = 0;
 
     // ---- AppData（同步只读宿主 I/O；**只 RunCtx**）----

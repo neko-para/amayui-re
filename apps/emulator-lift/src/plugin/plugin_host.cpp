@@ -770,6 +770,15 @@ bool PluginHost::instrHookScriptlet(std::uint32_t handle, const std::vector<lift
     return ok;
 }
 
+bool PluginHost::instrHookScriptletImage(std::uint32_t handle, const std::uint8_t* bytes,
+                                         std::size_t len, const lift::ScriptletImageParam& param,
+                                         const char** err) {
+    const char* why = nullptr;
+    const bool ok = lift::instrHookScriptletImage(handle, bytes, len, param, &why);
+    if (err != nullptr) *err = why;
+    return ok;
+}
+
 bool PluginHost::instrHookRemove(std::uint32_t handle) { return lift::instrHookRemove(handle); }
 std::vector<lift::InstrHookStatus> PluginHost::instrHookList() { return lift::instrHookList(); }
 

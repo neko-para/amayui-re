@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstring>
 
 #include "core/engine_marker.h"   // 脚本身份（id → 名字）与位置公式的唯一来源
 #include "core/memory.h"
@@ -171,6 +172,20 @@ bool write32(GuestMemory& mem, std::uint32_t ea, std::uint32_t raw) {
     return true;
 }
 
+/** 失败回执（静态字面量；scriptlet 的共用段用它，⛔ 让每个入口各写一份词表）。 */
+bool failWith(const char** err, const char* why) {
+    if (err != nullptr) *err = why;
+    return false;
+}
+
+/** u32 小端落字节（与 `instrHookScriptletBuild` 的 `emit` 同一份编码口径）。 */
+void putLe32(std::uint8_t* out, std::uint32_t value) {
+    out[0] = static_cast<std::uint8_t>(value & 0xFFu);
+    out[1] = static_cast<std::uint8_t>((value >> 8) & 0xFFu);
+    out[2] = static_cast<std::uint8_t>((value >> 16) & 0xFFu);
+    out[3] = static_cast<std::uint8_t>((value >> 24) & 0xFFu);
+}
+
 // ★ S0（缺陷 2）：恢复 = **CAS**，不是无条件写回。
 //   为什么必须比对：窗口 = "写入覆盖值" → "下一条脚本指令派发前"。那一段时间里**整条指令**都在跑
 //   （shim / 读点 / 另一个 Run 回调 / 音频 feeder 都可能写同一个 dword）。无条件写回 `raw` 会把
@@ -306,6 +321,57 @@ bool scriptletAllocate(GuestMemory& mem, std::uint32_t* slot) {
         return true;
     }
     return false;
+}
+
+/**
+ * 两个 scriptlet 入口（`ops` / `image`）**共用**的容器校验：本拍命中的必须是
+ * `0x8C jmp` / operand 1 的 type 0 / raw 可读 / body 可换算。成功 ⇒ `*resume_raw` = 入口原 raw。
+ * ⛔ 两条入口各写一份（入口判据漂一处就是静默的）。
+ */
+bool scriptletEntryRaw(GuestMemory& mem, const Frame& f, std::uint32_t* resume_raw,
+                       const char** err) {
+    std::uint32_t opcode = 0;
+    std::uint32_t type = 0;
+    std::uint32_t raw = 0;
+    if (!read32(mem, f.pc, &opcode) || opcode != 0x8Cu) return failWith(err, "bad_entry");
+    if (!read32(mem, f.pc + 4, &type) || type != 0) return failWith(err, "bad_entry");
+    if (!read32(mem, f.pc + 8, &raw)) return failWith(err, "bad_entry");
+    if (f.body == 0 || f.pc < f.body) return failWith(err, "bad_entry");
+    *resume_raw = raw;
+    return true;
+}
+
+/**
+ * 两个 scriptlet 入口**共用**的安装尾段（⛔ 不要各写一套执行器）：
+ * 分配 arena 槽 → 写 payload（**含**尾条 `jmp resume_raw`）→ 可选写 param（裸 u32）→
+ * 用 one-shot patch 把入口 jmp 的 raw 改成 slot delta → 压 active。
+ *
+ * `payload` / `len` = 完整字节流（调用方已把尾条接在最后）；`len ≤ kScriptletSlotBytes`。
+ * `param == nullptr` 或 `present == false` ⇒ 不写 param（ops 入口就是这样）。
+ * 失败 ⇒ false + 静态字面量（`no_slot` / `bad_entry` / `bad_target` / 以及
+ * `instrHookSetTickPatch` 的词表：`not_hit` / `once_tick` / `bad_target` / `too_many_slots`）。
+ * ★ 分配先于写：`no_slot` / `bad_entry` 时 payload 一个字节都没写；槽没压进 active ⇒ 立刻可复用。
+ */
+bool scriptletInstall(State& st, std::uint32_t handle, const Frame& f, GuestMemory& mem,
+                      const std::uint8_t* payload, std::size_t len,
+                      const ScriptletImageParam* param, const char** err) {
+    std::uint32_t slot = 0;
+    if (!scriptletAllocate(mem, &slot)) return failWith(err, "no_slot");
+    // 入口 raw = (slot − body) >>> 2 —— body 必须可换算、slot 必须 4 字节对齐且在其后。
+    if (slot <= f.body || ((slot - f.body) & 3u) != 0) return failWith(err, "bad_entry");
+    const std::uint32_t delta = (slot - f.body) >> 2;
+    mem.writeBytes(slot, payload, len);
+    if (param != nullptr && param->present) {
+        // ★ **裸 u32**（⛔ 不 ENC）：param 是 type 0 立即操作数（如 `mov (global-int …) <mapId>`）。
+        //   偏移 / 长度已由调用方按 `bytes.length` 校验；这里只兜"槽不可写"（正常不可能）。
+        if (!write32(mem, slot + param->offset, param->value)) return failWith(err, "bad_target");
+    }
+    // 用现有 one-shot patch 把入口 jmp 的 raw 改成 delta（probe 在 handler 之后应用）。
+    if (!instrHookSetTickPatch(handle, InstrPatchKind::ScriptArg, 1u, delta, err)) return false;
+    st.scriptlets.push_back(
+        ScriptletActive{slot, slot, slot + static_cast<std::uint32_t>(len), f.cur});
+    if (err != nullptr) *err = nullptr;
+    return true;
 }
 
 bool sampleFrame(X86& cpu, Frame* out) {
@@ -775,13 +841,9 @@ bool instrHookScriptlet(std::uint32_t handle, const ScriptletOp* ops, std::size_
     GuestMemory& mem = *st.probe_mem;
 
     // 入口必须是 `0x8C jmp`，且操作数 1 的 type == 0（v1 只认这一种容器）。
-    std::uint32_t opcode = 0;
-    std::uint32_t type = 0;
+    // ★ 与 `instrHookScriptletImage` 共用同一份校验（`scriptletEntryRaw`）。
     std::uint32_t resume_raw = 0;
-    if (!read32(mem, f.pc, &opcode) || opcode != 0x8Cu) return fail("bad_entry");
-    if (!read32(mem, f.pc + 4, &type) || type != 0) return fail("bad_entry");
-    if (!read32(mem, f.pc + 8, &resume_raw)) return fail("bad_entry");
-    if (f.body == 0 || f.pc < f.body) return fail("bad_entry");
+    if (!scriptletEntryRaw(mem, f, &resume_raw, err)) return false;
 
     // 先编码（⛔ 不先占槽：编码失败不该消耗 slot）。
     std::uint8_t payload[kScriptletSlotBytes];
@@ -808,17 +870,49 @@ bool instrHookScriptlet(std::uint32_t handle, const ScriptletOp* ops, std::size_
         if (ops[i].kind != ScriptletOpKind::MovLocal) continue;
         if (ops[i].id >= f.int_count) return fail("bad_target");
     }
-    std::uint32_t slot = 0;
-    if (!scriptletAllocate(mem, &slot)) return fail("no_slot");
-    const std::uint32_t delta = (slot - f.body) >> 2;
-    if (slot <= f.body || ((slot - f.body) & 3u) != 0) return fail("bad_entry");
-    mem.writeBytes(slot, payload, len);
-    // 用现有 one-shot patch 把入口 jmp 的 raw 改成 delta（probe 在 handler 之后应用）。
-    if (!instrHookSetTickPatch(handle, InstrPatchKind::ScriptArg, 1u, delta, err)) return false;
-    st.scriptlets.push_back(
-        ScriptletActive{slot, slot, slot + static_cast<std::uint32_t>(len), f.cur});
-    if (err != nullptr) *err = nullptr;
-    return true;
+    // 安装尾段（分配 / 写 payload / 入口 patch / 压 active）与镜像入口共用。
+    return scriptletInstall(st, handle, f, mem, payload, len, nullptr, err);
+}
+
+bool instrHookScriptletImage(std::uint32_t handle, const std::uint8_t* bytes, std::size_t len,
+                             const ScriptletImageParam& param, const char** err) {
+    Entry* e = findEntry(handle);
+    if (e == nullptr) return failWith(err, "no_such_hook");
+    if (e->hook_kind == InstrHookKind::Once) return failWith(err, "once_tick");
+    State& st = state();
+    if (!st.dispatching || st.probe_frame == nullptr || st.probe_mem == nullptr) {
+        return failWith(err, "not_hit");
+    }
+    if (e->hit_serial != st.probe_serial) return failWith(err, "not_hit");
+    Frame& f = *st.probe_frame;
+    GuestMemory& mem = *st.probe_mem;
+
+    // 入口容器与 ops 入口同一份判据（`0x8C jmp` / type 0 / raw / body）。
+    std::uint32_t resume_raw = 0;
+    if (!scriptletEntryRaw(mem, f, &resume_raw, err)) return false;
+
+    // ★ 先判长度再碰指针：4 的倍数 + 尾条 12 B 必须落进一个槽（0x200）。
+    //   超长 / 未对齐 ⇒ `bad_bytes`（⛔ 一个字节都不写、不占槽）。
+    if (len > kScriptletImageMaxBytes) return failWith(err, "bad_bytes");
+    if ((len & 3u) != 0) return failWith(err, "bad_bytes");
+    if (len != 0 && bytes == nullptr) return failWith(err, "bad_bytes");
+    // param：给了 `paramValue` 却没给 `paramOffset` / 未 4 字节对齐 / 4 字节落在镜像之外。
+    //   ★ 判据按 `bytes.length`（镜像本体），⛔ 不按槽大小 —— param 是镜像内的立即数。
+    if (param.malformed) return failWith(err, "bad_param");
+    if (param.present &&
+        ((param.offset & 3u) != 0 || param.offset > len || len - param.offset < 4u)) {
+        return failWith(err, "bad_param");
+    }
+
+    // payload = 镜像本体 + 宿主追加的尾条 `8C / 0 / 入口原 raw`（12 B）。
+    // ★ 镜像里**不含**尾条（构建期把它留给宿主，因为 resume_raw 只有运行期才知道）。
+    std::uint8_t payload[kScriptletSlotBytes];
+    if (len != 0) std::memcpy(payload, bytes, len);
+    putLe32(payload + len, 0x8Cu);
+    putLe32(payload + len + 4u, 0u);
+    putLe32(payload + len + 8u, resume_raw);
+    const std::size_t total = len + kScriptletTrailerBytes;
+    return scriptletInstall(st, handle, f, mem, payload, total, &param, err);
 }
 
 std::size_t instrHookScriptletActiveDepth() { return state().scriptlets.size(); }

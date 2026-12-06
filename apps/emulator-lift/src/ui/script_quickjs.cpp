@@ -4000,6 +4000,177 @@ JSValue jsTickScriptlet(JSContext* ctx, JSValueConst this_val, int argc, JSValue
 }
 
 // =====================================================================================
+// `tick.scriptletImage(bytes, opts?)`：**构建期已编码**的指令流（不是运行期 ops 数组）。
+//
+//   bytes = number[]（每个 0..255；长度 4 的倍数、≤ `kScriptletImageMaxBytes`）—— **不含**尾条 jmp；
+//   opts  = 可选 `{ paramOffset?, paramValue? }`：把**裸 u32**（⛔ 不 ENC）写进 bytes 内 4 字节
+//           对齐的偏移（典型用途：`mov (global-int b222) <mapId>` 的立即数）。
+//
+// ★ 与 `tick.scriptlet(ops)` **共用** arena / active 栈 / 入口 one-shot patch / 恢复：宿主侧是
+//   同一份安装尾段（`scriptletInstall`），这里只多出"拷贝已编码字节 + 可选 param"。
+// ★ 结构错（bytes 不是数组 / 元素不是 0..255 整数 / opts 不是对象 / 未知字段）⇒ **TypeError**
+//   （不产生回执）。
+// ★ 长度 / param / 入口 / 槽位这类**宿主状态**问题 ⇒ 回执 `{accepted:false,applied:false,code}`：
+//   `bad_entry` / `bad_bytes` / `bad_param`（含"只有 paramValue 没有 paramOffset"）/
+//   `no_slot` / `bad_target` / `not_hit` / `once_tick`。
+// =====================================================================================
+// opts 的严格字段集：只认 `paramOffset` / `paramValue`（拼错的字段会让 param 静默不写 ⇒ TypeError）。
+bool readScriptletImageParam(JSContext* ctx, JSValueConst opts, lift::ScriptletImageParam* out,
+                             std::string* why) {
+    JSPropertyEnum* table = nullptr;
+    std::uint32_t nfields = 0;
+    if (JS_GetOwnPropertyNames(ctx, &table, &nfields, opts,
+                               JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) < 0) {
+        qjs::clearException(ctx);
+        *why = "opts 的属性读取失败";
+        return false;
+    }
+    std::string bad_field;
+    for (std::uint32_t f = 0; f < nfields; ++f) {
+        const char* raw_key = JS_AtomToCString(ctx, table[f].atom);
+        if (raw_key == nullptr) {
+            qjs::clearException(ctx);
+            bad_field = "?";
+            break;
+        }
+        std::string key(raw_key);
+        JS_FreeCString(ctx, raw_key);
+        if (key != "paramOffset" && key != "paramValue") {
+            bad_field = key;
+            break;
+        }
+    }
+    JS_FreePropertyEnum(ctx, table, nfields);
+    if (!bad_field.empty()) {
+        *why = "不认识的字段 \"" + bad_field + "\"（opts 只认 paramOffset / paramValue）";
+        return false;
+    }
+    const auto read_u32 = [&](const char* name, bool* present, std::uint32_t* value) {
+        Value v = qjs::getProperty(ctx, opts, name);
+        if (v.isException()) {
+            qjs::clearException(ctx);
+            return false;
+        }
+        if (v.isUndefined()) {
+            *present = false;
+            return true;
+        }
+        *present = true;
+        if (!v.isNumber()) return false;
+        double d = 0.0;
+        if (!qjs::toDouble(ctx, v.raw(), &d) || !std::isfinite(d)) {
+            qjs::clearException(ctx);
+            return false;
+        }
+        // 与 `tick.local.*` / `scriptlet(ops)` 同一口径：0..2^32-1 的整数，⛔ 不截断小数。
+        if (d < 0.0 || d > 4294967295.0 || d != std::floor(d)) return false;
+        *value = static_cast<std::uint32_t>(d);
+        return true;
+    };
+    out->present = false;
+    out->malformed = false;
+    out->offset = 0;
+    out->value = 0;
+    bool has_offset = false;
+    bool has_value = false;
+    if (!read_u32("paramOffset", &has_offset, &out->offset) ||
+        !read_u32("paramValue", &has_value, &out->value)) {
+        *why = "paramOffset / paramValue 必须是 0..2^32-1 的整数";
+        return false;
+    }
+    out->present = has_offset;
+    // ★ 给了值却没有偏移 = 请求自相矛盾（⛔ 不猜 0 偏移写坏镜像首 dword）⇒ 回执 `bad_param`。
+    out->malformed = has_value && !has_offset;
+    return true;
+}
+
+JSValue jsTickScriptletImage(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
+    const char* api = "tick.scriptletImage";
+    try {
+        Impl* impl = implOf(ctx);
+        TickRef* tick = impl != nullptr ? tickRefOf(ctx, this_val, impl) : nullptr;
+        if (tick == nullptr) {
+            return JS_ThrowPlainError(
+                ctx, "%s: 这个 Tick 已过期（stale_tick：Tick 只在产生它的那次入口内有效）", api);
+        }
+        lift::ui::PluginCallHost* host = callHost(ctx);
+        if (host == nullptr) return JS_ThrowTypeError(ctx, "%s: 不在插件上下文里（没有宿主来路）", api);
+        if (tick->once) {
+            Value out = makeReceiptObject(ctx, false, false, false, "once_tick", 0, 0);
+            if (out.isException()) {
+                qjs::clearException(ctx);
+                return JS_ThrowTypeError(ctx, "%s: 回执对象写入失败", api);
+            }
+            return out.take();
+        }
+        if (argc < 1 || !JS_IsArray(argv[0])) {
+            return JS_ThrowTypeError(ctx, "%s(bytes, opts?)：bytes 必须是数组", api);
+        }
+        std::uint32_t count = 0;
+        {
+            Value len_v = qjs::getProperty(ctx, argv[0], "length");
+            if (len_v.isException()) {
+                qjs::clearException(ctx);
+                return JS_ThrowTypeError(ctx, "%s: bytes.length 读取失败", api);
+            }
+            if (!qjs::toUint32(ctx, len_v.raw(), &count)) {
+                qjs::clearException(ctx);
+                return JS_ThrowTypeError(ctx, "%s: bytes.length 必须是数字", api);
+            }
+        }
+        // ★ 长度先判：只有"结构上可能合法"的长度才逐元素读。非法长度**仍把真实长度交给宿主**
+        //   ⇒ 回执 `bad_bytes`（而不是在 JS 层吞成 TypeError），且 `not_hit` / `once_tick` 的
+        //   词表顺序与宿主一致。
+        const bool length_ok = (count & 3u) == 0 && count <= lift::kScriptletImageMaxBytes;
+        std::vector<std::uint8_t> bytes;
+        if (length_ok && count != 0) {
+            bytes.resize(count);
+            for (std::uint32_t i = 0; i < count; ++i) {
+                Value item(ctx, JS_GetPropertyUint32(ctx, argv[0], i));
+                if (item.isException()) {
+                    qjs::clearException(ctx);
+                    return JS_ThrowTypeError(ctx, "%s: bytes[%u] 读取失败", api, i);
+                }
+                double d = 0.0;
+                if (!item.isNumber() || !qjs::toDouble(ctx, item.raw(), &d) || !std::isfinite(d)) {
+                    qjs::clearException(ctx);
+                    return JS_ThrowTypeError(ctx, "%s: bytes[%u] 必须是 0..255 的整数", api, i);
+                }
+                if (d < 0.0 || d > 255.0 || d != std::floor(d)) {
+                    return JS_ThrowTypeError(ctx, "%s: bytes[%u] 必须是 0..255 的整数", api, i);
+                }
+                bytes[i] = static_cast<std::uint8_t>(d);
+            }
+        }
+        lift::ScriptletImageParam param;
+        if (argc >= 2 && !JS_IsUndefined(argv[1]) && !JS_IsNull(argv[1])) {
+            if (!JS_IsObject(argv[1]) || JS_IsArray(argv[1])) {
+                return JS_ThrowTypeError(ctx, "%s: opts 必须是对象（{ paramOffset?, paramValue? }）",
+                                         api);
+            }
+            std::string why;
+            if (!readScriptletImageParam(ctx, argv[1], &param, &why)) {
+                return JS_ThrowTypeError(ctx, "%s: %s", api, why.c_str());
+            }
+        }
+        const std::uint32_t handle = impl->tick_writer != 0 ? impl->tick_writer : tick->handle;
+        const char* code = nullptr;
+        // ★ `bytes.data()`：`length_ok == false` 时是空 vector 的 data（宿主先判长度、**不碰指针**
+        //   ⇒ 安全地拿到 `bad_bytes`）。
+        const bool ok = host->instrHookScriptletImage(
+            handle, bytes.data(), static_cast<std::size_t>(count), param, &code);
+        Value out = makeReceiptObject(ctx, ok, false, ok, code, 0, 0);
+        if (out.isException()) {
+            qjs::clearException(ctx);
+            return JS_ThrowTypeError(ctx, "%s: 回执对象写入失败", api);
+        }
+        return out.take();
+    } catch (...) {
+        return JS_ThrowTypeError(ctx, "%s: 宿主异常（C++ exception at script boundary）", api);
+    }
+}
+
+// =====================================================================================
 // S2c · `Tick`（v2 形状）
 //
 //   tick = {
@@ -4176,6 +4347,7 @@ bool makeTickObject(Impl& impl, const lift::InstrHit& hit, bool once, Value* out
     if (ok) ok = defineReadOnly(ctx, obj.raw(), "input", std::move(input));
     if (ok) ok = setFunction(ctx, obj.raw(), "patch", jsTickPatch, 2, nullptr);
     if (ok) ok = setFunction(ctx, obj.raw(), "scriptlet", jsTickScriptlet, 1, nullptr);
+    if (ok) ok = setFunction(ctx, obj.raw(), "scriptletImage", jsTickScriptletImage, 2, nullptr);
     if (!ok) {
         qjs::clearException(ctx);
         impl.ticks.erase(serial);

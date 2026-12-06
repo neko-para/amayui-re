@@ -54,6 +54,12 @@
 //   ㉓ `instr-hook/local-ptr-int`（`LocalPtrInt`）：patch `local-ptr N` **指向**的 dword（int 语义 / ENC）；
 //      指针槽本身不变；指针 0 / `index >= ptr_count` / `index > 63` ⇒ 不写 + `bad_target`。
 //      红了 = 解引用退化（改成 patch 指针槽）或坏目标静默落地。
+//   ㉔ `instr-hook/scriptlet-image`（`tick.scriptletImage`）：构建期**已编码**的 32 B 镜像
+//      （`mov (global-int 0xB222) 0` + `call-script`）逐字节落槽；`paramValue` 写进 `paramOffset`
+//      （裸 u32、⛔ 不 ENC）；宿主尾条 = `8C/0/入口原 raw`；入口 `[pc+8]` = slot delta 且下一拍恢复；
+//      镜像内部派发对外不可见（active 进/出）；`bad_bytes` / `bad_param` / `bad_entry` /
+//      `once_tick` / `not_hit` 都不写一个字节、不占槽。红了 = 构建期镜像被当作运行期 ops 重编 /
+//      param 被 ENC / 入口/恢复/隔离与 `scriptlet(ops)` 不是同一套。
 //
 // ★ 夹具形状：一块假 `GuestMemory`（假 Engine / 帧记录 / 名字表 / int 池 / ptr local）+
 //   一个只填了 `mem` 的 `X86` + 直接调 `instrHookProbe` —— ⛔ 不需要 AOT、不需要游戏安装 / LFS。
@@ -62,6 +68,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <vector>
 
 #include "check.h"
 #include "ui/edit_sink.h"       // ★ tick.edit 的唯一实现（持久写那条判据）
@@ -1651,6 +1658,215 @@ void caseScriptletMovLocal() {
 }
 
 // =====================================================================================
+// ㉔ `tick.scriptletImage(bytes, opts?)`：构建期**已编码**的镜像（+ 可选 param）
+//
+//   判据（红了意味着什么）：
+//   ① 32 B 镜像（`mov (global-int 0xB222) 0` + `call-script 0x51F1`）**逐字节**落进槽；
+//      `paramValue` 写进 `paramOffset`（**裸 u32**，⛔ 不 ENC）；宿主自动追加的尾条 =
+//      `8C / 0 / 入口原 raw`（镜像本体**不含**尾条 —— resume_raw 只有运行期才知道）；
+//   ② 入口 `[PC+8]` = `(slot−body)>>2`；下一拍派发按 CAS 恢复原 raw；
+//   ③ 镜像内部派发对外不可见（active 栈进入 / 退出）—— 与 `scriptlet(ops)` 是**同一套**；
+//   ④ `bad_bytes`（长度非 4 倍数 / 超过 0x1F4）/ `bad_param`（越界 / 未对齐 / 只有 paramValue）/
+//      `bad_entry`（入口不是 jmp）/ `once_tick` / `not_hit`（窗口外）都不写一个字节、不占槽；
+//   ⑤ 边界：500 B（0x1F4）恰好装满一个槽；0 B = 只有尾条（与 `scriptlet(ops=[])` 同形）。
+//   红了 = 构建期镜像被当作运行期 ops 重编 / param 过了 ENC / 入口·恢复·隔离与 ops 入口不是同一套。
+// =====================================================================================
+struct ScriptletImageCall {
+    const std::uint8_t* bytes = nullptr;
+    std::size_t len = 0;
+    L::ScriptletImageParam param;
+    bool called = false;
+    bool ok = false;
+    const char* err = nullptr;
+};
+
+void scriptletImageSinkOnHits(void* user, const L::InstrHit* hits, std::size_t count) {
+    auto* call = static_cast<ScriptletImageCall*>(user);
+    if (call == nullptr || count == 0) return;
+    call->called = true;
+    call->ok = L::instrHookScriptletImage(hits[0].handle, call->bytes, call->len, call->param,
+                                          &call->err);
+}
+
+// u32 → 小端字节（测试**自己摆字节**；⛔ 不从被测实现取，否则"逐字节"判据会自我循环）。
+void putLeBytes(std::uint8_t* out, std::uint32_t value) {
+    out[0] = static_cast<std::uint8_t>(value & 0xFFu);
+    out[1] = static_cast<std::uint8_t>((value >> 8) & 0xFFu);
+    out[2] = static_cast<std::uint8_t>((value >> 16) & 0xFFu);
+    out[3] = static_cast<std::uint8_t>((value >> 24) & 0xFFu);
+}
+
+void caseScriptletImage() {
+    lift_test::g_current_case = "instr-hook/scriptlet-image";
+    L::instrHookClear();
+    L::instrHookSetInjectionSites(1u);
+    L::GuestMemory mem;
+    LIFT_CHECK(makeFakeEngine(mem));
+    LIFT_CHECK(putJmp(mem, kJmpPc, kResumeRaw));
+    L::X86 cpu;
+    cpu.mem = &mem;
+
+    bool added = false;
+    const std::uint32_t h = addHook(0x97u, kPosJmp, &added);
+    LIFT_CHECK(added);
+    LIFT_CHECK(h != 0);
+
+    // 32 B 镜像 = `mov (global-int 0xB222) 0`（20 B）+ `call-script 0x51F1`（12 B）。
+    //   dword: 55 / 3 / B222 / 0 / 0 ‖ 3 / 0 / 51F1 —— value 那个 dword（下标 4 = 偏移 16）留给 param。
+    const std::uint32_t kImage[8] = {0x55u, 3u, 0xB222u, 0u, 0u, 0x03u, 0u, 0x51F1u};
+    std::uint8_t bytes[32];
+    for (int i = 0; i < 8; ++i) putLeBytes(bytes + 4 * i, kImage[i]);
+    ScriptletImageCall call;
+    call.bytes = bytes;
+    call.len = sizeof bytes;
+    call.param.present = true;
+    call.param.offset = 16u;       // `mov` 的 value dword
+    call.param.value = 0x708001u;  // mapId（**裸 u32**；⛔ 不 encode）
+    L::InstrHookSink sink;
+    sink.user = &call;
+    sink.on_hits = &scriptletImageSinkOnHits;
+    L::instrHookAddSink(sink);
+
+    // 窗口外（没有 probe 现场）⇒ `not_hit`，一个字节都不写。
+    {
+        const char* outside = nullptr;
+        LIFT_CHECK(!L::instrHookScriptletImage(h, bytes, sizeof bytes, call.param, &outside));
+        LIFT_CHECK(outside != nullptr && std::strcmp(outside, "not_hit") == 0);
+        LIFT_CHECK_EQ_U32(mem.rd32(kJmpPc + 8), kResumeRaw);
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(L::instrHookScriptletActiveDepth()), 0);
+    }
+
+    // ① 入口那一拍：payload 逐字节（偏移 16 已被 param 覆盖）+ 尾条。
+    dispatchAt(mem, cpu, kPosJmp);
+    LIFT_CHECK(call.called);
+    LIFT_CHECK(call.ok);
+    LIFT_CHECK(call.err == nullptr);
+    for (int i = 0; i < 8; ++i) {
+        const std::uint32_t want = i == 4 ? 0x708001u : kImage[i];
+        LIFT_CHECK_EQ_U32(mem.rd32(L::kScriptletArenaEa + 4u * static_cast<std::uint32_t>(i)), want);
+    }
+    LIFT_CHECK_EQ_U32(mem.rd32(L::kScriptletArenaEa + 32u), 0x8Cu);
+    LIFT_CHECK_EQ_U32(mem.rd32(L::kScriptletArenaEa + 36u), 0u);
+    LIFT_CHECK_EQ_U32(mem.rd32(L::kScriptletArenaEa + 40u), kResumeRaw);  // 尾条 = 入口原 raw
+    LIFT_CHECK_EQ_U32(mem.rd32(kJmpPc + 8), (L::kScriptletArenaEa - kBody) >> 2);
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(L::instrHookScriptletActiveDepth()), 1);
+
+    // ② 进入 scratch：不派发任何 handler；入口 raw 在派发前按 CAS 恢复。
+    call.called = false;
+    dispatchAt(mem, cpu, L::kScriptHeaderLen + (L::kScriptletArenaEa - kBody));
+    LIFT_CHECK(!call.called);
+    LIFT_CHECK_EQ_U32(mem.rd32(kJmpPc + 8), kResumeRaw);
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(L::instrHookScriptletActiveDepth()), 1);
+
+    // ③ 离开 scratch（同一帧回到 body）⇒ active 弹出。
+    dispatchAt(mem, cpu, kPosB);
+    LIFT_CHECK(!call.called);
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(L::instrHookScriptletActiveDepth()), 0);
+
+    // 失败回执：不写 payload、不改入口、不占槽、不压 active。
+    const auto expect_fail = [&](const char* want_code, std::size_t len,
+                                 const L::ScriptletImageParam& param) {
+        call.called = false;
+        call.ok = false;
+        call.err = nullptr;
+        call.len = len;
+        call.param = param;
+        dispatchAt(mem, cpu, kPosJmp);
+        LIFT_CHECK(call.called);
+        LIFT_CHECK(!call.ok);
+        LIFT_CHECK(call.err != nullptr && std::strcmp(call.err, want_code) == 0);
+        LIFT_CHECK_EQ_U32(mem.rd32(kJmpPc + 8), kResumeRaw);
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(L::instrHookScriptletActiveDepth()), 0);
+    };
+
+    // ④ `bad_bytes`：长度非 4 的倍数 / 超过"槽 − 尾条"（0x1F4 = 500）。
+    expect_fail("bad_bytes", 33u, L::ScriptletImageParam{});
+    expect_fail("bad_bytes", static_cast<std::size_t>(L::kScriptletImageMaxBytes) + 4u,
+                L::ScriptletImageParam{});
+
+    // ⑤ `bad_param`：越界（offset == len）/ 未对齐 / 只有 `paramValue`。
+    L::ScriptletImageParam bad = L::ScriptletImageParam{};
+    bad.present = true;
+    bad.offset = 32u;
+    bad.value = 1u;
+    expect_fail("bad_param", 32u, bad);
+    bad.offset = 17u;
+    expect_fail("bad_param", 32u, bad);
+    L::ScriptletImageParam only_value = L::ScriptletImageParam{};
+    only_value.malformed = true;
+    only_value.value = 1u;
+    expect_fail("bad_param", 32u, only_value);
+
+    // ⑥ 入口不是 `0x8C jmp` ⇒ `bad_entry`（镜像本身合法也没用）。
+    LIFT_CHECK(put32(mem, kJmpPc, 0x55u));
+    expect_fail("bad_entry", 32u, L::ScriptletImageParam{});
+    LIFT_CHECK(put32(mem, kJmpPc, 0x8Cu));
+
+    // ⑦ 边界：500 B（0x1F4）恰好装满一个槽（+ 12 B 尾条 = 0x200）。
+    std::vector<std::uint8_t> max_image(L::kScriptletImageMaxBytes, 0u);
+    call.called = false;
+    call.ok = false;
+    call.err = nullptr;
+    call.bytes = max_image.data();
+    call.len = max_image.size();
+    call.param = L::ScriptletImageParam{};
+    dispatchAt(mem, cpu, kPosJmp);
+    LIFT_CHECK(call.called);
+    LIFT_CHECK(call.ok);
+    LIFT_CHECK(call.err == nullptr);
+    LIFT_CHECK_EQ_U32(mem.rd32(kJmpPc + 8), (L::kScriptletArenaEa - kBody) >> 2);
+    LIFT_CHECK_EQ_U32(mem.rd32(L::kScriptletArenaEa + L::kScriptletImageMaxBytes), 0x8Cu);
+    LIFT_CHECK_EQ_U32(mem.rd32(L::kScriptletArenaEa + L::kScriptletImageMaxBytes + 8u), kResumeRaw);
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(L::instrHookScriptletActiveDepth()), 1);
+    dispatchAt(mem, cpu, kPosB);
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(L::instrHookScriptletActiveDepth()), 0);
+
+    // ⑧ 0 B 镜像 = 只有尾条（与 `scriptlet(ops = [])` 同形；由上一段已覆盖"槽被复用"）。
+    call.called = false;
+    call.ok = false;
+    call.err = nullptr;
+    call.bytes = nullptr;
+    call.len = 0;
+    call.param = L::ScriptletImageParam{};
+    dispatchAt(mem, cpu, kPosJmp);
+    LIFT_CHECK(call.called);
+    LIFT_CHECK(call.ok);
+    LIFT_CHECK_EQ_U32(mem.rd32(L::kScriptletArenaEa), 0x8Cu);
+    LIFT_CHECK_EQ_U32(mem.rd32(L::kScriptletArenaEa + 4u), 0u);
+    LIFT_CHECK_EQ_U32(mem.rd32(L::kScriptletArenaEa + 8u), kResumeRaw);
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(L::instrHookScriptletActiveDepth()), 1);
+    dispatchAt(mem, cpu, kPosB);
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(L::instrHookScriptletActiveDepth()), 0);
+
+    // ⑨ `ctx.once` 的 Tick ⇒ `once_tick`（临时条目 resolve 后立刻撤 ⇒ 没有落地的地方）。
+    L::instrHookRemoveSink(&call);
+    L::instrHookReleaseOwner(0x97u);
+    LIFT_CHECK(L::instrHookList().empty());
+    bool once_added = false;
+    const std::uint32_t once_h = addExHook(0x98u, L::InstrHookForm::Pos, kScript, kPosJmp, 0,
+                                           L::InstrHookKind::Once, &once_added);
+    LIFT_CHECK(once_added);
+    LIFT_CHECK(once_h != 0);
+    L::instrHookAddSink(sink);
+    call.called = false;
+    call.ok = false;
+    call.err = nullptr;
+    call.bytes = bytes;
+    call.len = sizeof bytes;
+    call.param = L::ScriptletImageParam{};
+    dispatchAt(mem, cpu, kPosJmp);
+    LIFT_CHECK(call.called);
+    LIFT_CHECK(!call.ok);
+    LIFT_CHECK(call.err != nullptr && std::strcmp(call.err, "once_tick") == 0);
+    LIFT_CHECK_EQ_U32(mem.rd32(kJmpPc + 8), kResumeRaw);
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(L::instrHookScriptletActiveDepth()), 0);
+
+    L::instrHookRemoveSink(&call);
+    L::instrHookReleaseOwner(0x98u);
+    LIFT_CHECK(L::instrHookList().empty());
+}
+
+// =====================================================================================
 // ㉒ `tick.edit.local.set`（**持久写**：只当前帧、立即生效、⛔ 不登记恢复）
 //
 //   判据：
@@ -1818,6 +2034,7 @@ int main() {
     caseScriptArgPatch();
     caseLocalPtrIntTargets();
     caseScriptletMovLocal();
+    caseScriptletImage();
     // ---- `tick.edit.local.set`（持久写：只当前帧、不还原；与 tick.patch 对照）----
     caseEditLocalSet();
     return lift_test::finish("instr-hook");

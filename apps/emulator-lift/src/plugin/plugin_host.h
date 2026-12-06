@@ -183,6 +183,9 @@ public:
                                std::uint32_t value, const char** err) override;
     bool instrHookScriptlet(std::uint32_t handle, const std::vector<lift::ScriptletOp>& ops,
                             const char** err) override;
+    bool instrHookScriptletImage(std::uint32_t handle, const std::uint8_t* bytes, std::size_t len,
+                                 const lift::ScriptletImageParam& param,
+                                 const char** err) override;
     bool instrHookRemove(std::uint32_t handle) override;
     // ★ 测试 / 诊断便利口（⛔ 不在 `PluginCallHost` 接口里；JS 面没有对应成员）。
     std::vector<lift::InstrHookStatus> instrHookList();
