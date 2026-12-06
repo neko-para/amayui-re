@@ -58,6 +58,9 @@ export const INFOIT_TAB_COUNT: number = 8;
  */
 export const INFOIT_PAGE_ROWS: number = 0x12;
 
+/** **本页行数**（`0xA446`：`count ≤ 0x12 ? count : 0x12`；`0x24F4` 写）。int local 槽号。 */
+export const INFOIT_PAGE_ROWS_LOCAL_ID: number = 0xa446;
+
 /** **最大首行**（= `count − INFOIT_PAGE_ROWS`；`0` = 单页 ⇒ 滚动条不画）。int local 槽号。 */
 export const INFOIT_MAX_FIRST_LOCAL_ID: number = 0xa448;
 
@@ -82,3 +85,22 @@ export const INFOIT_THUMB_Y_LOCAL_ID: number = 0x3f6;
  *   `callGuest 0x1B14`（它自己重算 `3f6` 并重画列表 / 滚动条 / 选中条）。
  */
 export const INFOIT_SCROLL_STEP_LOCAL_ID: number = 0x7ea;
+
+/**
+ * **选中物品 id**（`0xB3F6`）。int local 槽号。
+ *
+ * ★ 语义与读写点（`dist/views/data/INFOIT.BIN.txt`）：
+ *   · 进屏 / 重置清 0：`:50` `mov (local-int b3f6) 0`；
+ *   · **唯一写点 = 点列表行**：`0x2104` 段 `:570-573`（`行号 = a444 + (7e0 − 0xB)` → `lookup-array-2d 273c`
+ *     → `mov (local-int b3f6) (local-ptr 0)`）；行分派发生在**左键抬起**（`:201-206` 的 `7d9 & 1 == 0`
+ *     分支），所以点完要等回落之后的 `jmp` 才读得到；
+ *   · 读点：选中条 `0x753C`（`:1486` 用 `b3f6` 比 `273C` 的行）与左详情 `0x7BFC`
+ *     （`:1555` `a44e = b3f6` → `0x2CFC` 画左面板）。★ 点击分派**只调 `0x753C`**（`:574`），
+ *     `0x7BFC` 只在 hover 变化 / 键转移时被调（`:158-172`）⇒ 点完行**左详情不会自己刷新**，
+ *     要补一次 `callGuest 0x7BFC`。
+ *   · 滚动条拖动**不写**它（`:579-584` 只动 `a449` / `a44b`）⇒ 滚动不会改选中。
+ *
+ * 怎么查（只读）：
+ *   Select-String -Path dist/views/data/INFOIT.BIN.txt -Pattern 'b3f6'
+ */
+export const INFOIT_SELECTED_LOCAL_ID: number = 0xb3f6;

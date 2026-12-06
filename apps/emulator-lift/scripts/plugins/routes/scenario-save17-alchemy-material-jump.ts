@@ -2,7 +2,7 @@
 //
 // 干什么：`载入存档 17 → REIGN 固定 UI 按钮 7（STUDIO）→ ALCHEMY → hover 首配方（HUD 出现）
 //   → 点**第一个材料行**的 `[资料]` 按钮 → INFO.BIN（helper 在 ALCHEMY 内部用 `tick.scriptlet` 加载）
-//   → helper 自动点 INFO 第 4 行（アイテム）→ INFOIT.BIN → helper 写 tab / 滚动首行 →
+//   → helper 自动点 INFO 第 4 行（アイテム）→ INFOIT.BIN → helper 写 tab / 滚动首行 / 点目标行 →
 //   本驱动在 INFOIT 的拍上读 `tick.local` 并把读数与**独立的 tab 判据**（全局表）对账`。
 //
 // ★ **一次 run 同时覆盖两个插件**：`--plugin alchemy-helper --plugin scenario-save17-alchemy-material-jump`。
@@ -14,6 +14,7 @@
 //       ① `driver: INFO.BIN reached (pos=0x…)`；
 //       ② `driver: INFOIT.BIN reached (pos=0x…)`；
 //       ③ `driver: material jump verified tab=T row=R first=F visible=1`；
+//       ④ `driver: material select verified selected=0x… row=R first=F item=0x…`（`local 0xB3F6` == 材料 id）；
 //     ⛔ 无 `gate timeout`、⛔ 无 `Depth が不正です` / `MessageBoxA`。
 //
 // ★ **为什么 tab 的判据是"全局表"而不是 helper 的日志**：本驱动的 `ctx.at` 与 helper 的
@@ -56,6 +57,7 @@ import {
     INFOIT_LIST_STRIDE,
     INFOIT_PAGE_ROWS,
     INFOIT_SCROLL_LOCAL_ID,
+    INFOIT_SELECTED_LOCAL_ID,
     INFOIT_TAB_COUNT,
     INFOIT_TAB_COUNT_LOCAL_BASE,
     INFOIT_TAB_LOCAL_ID,
@@ -96,7 +98,8 @@ const HOVER_ROUNDS = 25;
 // 读到 id 后再等 helper 的 200 ms 解析 / 下一个 `at`（`POLL_MS`）⇒ 给它四拍。
 const PANEL_SETTLE_MS = 800;
 
-// INFOIT 到屏后等 helper 的两拍（phase 3 扫表 + phase 4 写首行/重画）：2 s 富余。
+// INFOIT 到屏后等 helper 的两拍（phase 3 扫表 + phase 4 写首行/重画），再留出点行的释放闸门
+// （phase 5 click → phase 6 读 0xB3F6；正常 <400 ms）：2 s 富余。
 const JUMP_SETTLE_MS = 2000;
 
 // 等"在 INFOIT 拍上采样到 tab/scroll + 扫到材料行"的轮询（100 ms × 40 = 4 s）。
@@ -110,8 +113,9 @@ const SHOT_HOLD_MS = 3000;
  * thumb 轨道顶部 y（`local 0x3F6` 的初始值：`0x24F4` 在 `a444 = 0` / 单页时写 `0x7A`）。
  * ★ **只用来断言"不贴顶"**：`first > 0` 时 thumb 必须已经离开顶部（引擎在 `0x1B14` 里自己算），
  *   ⛔ 不在这里抄 thumb 公式，也不判具体百分比。
+ * ★ 写十进制 122：`routes/` 里不许出现裸 `0x…`（`tools/test/script-map.test.mjs`），十六进制只在注释里。
  */
-const INFOIT_THUMB_TOP_Y = 0x7a;
+const INFOIT_THUMB_TOP_Y = 122;
 
 /** 第一个材料按钮的中心（矩形真源 = `lib/scene/ALCHEMY.ts`；这里只算中心，⛔ 不另抄坐标）。 */
 const MATERIAL_BUTTON_CENTER = {
@@ -126,6 +130,8 @@ let sampledTab = -1;
 let sampledScroll = -1;
 /** 最近一拍 INFOIT 的 thumb 顶 y（`local 0x3F6`；**只记录**，位置对不对看截图 —— 引擎自己算它）。 */
 let sampledThumbY = -1;
+/** 最近一拍 INFOIT 的**选中物品 id**（`local 0xB3F6`；点行由引擎写，进屏清 0）。 */
+let sampledSelected = -1;
 /** 请求 handler 在下一次命中时扫一遍列表（one-shot）。 */
 let introspectRequest = false;
 /** 扫描结果：材料在哪个 tab / 行、该 tab 项数（`-1` = 还没扫到 / 不在列表里）。 */
@@ -178,6 +184,7 @@ const plugin = {
         sampledTab = -1;
         sampledScroll = -1;
         sampledThumbY = -1;
+        sampledSelected = -1;
         introspectRequest = false;
         foundTab = -1;
         foundRow = -1;
@@ -190,6 +197,7 @@ const plugin = {
             sampledTab = tick.local.int(INFOIT_TAB_LOCAL_ID) ?? -1;
             sampledScroll = tick.local.int(INFOIT_SCROLL_LOCAL_ID) ?? -1;
             sampledThumbY = tick.local.int(INFOIT_THUMB_Y_LOCAL_ID) ?? -1;
+            sampledSelected = tick.local.int(INFOIT_SELECTED_LOCAL_ID) ?? -1;
             if (introspectRequest) {
                 introspectRequest = false;
                 if (introspectItem !== 0) scanInfoitFor(tick, introspectItem);
@@ -310,12 +318,20 @@ const plugin = {
             );
             log.info(`driver: INFOIT.BIN reached (pos=0x${tick.now.pos.toString(16)})`);
 
-            // ⑧ 等 helper 的两拍跳转（phase 3 扫表 + phase 4 写首行/重画），再在 INFOIT 拍上采样。
+            // ⑧ 等 helper 的三拍（phase 3 扫表 + phase 4 写首行/重画 + phase 5/6 点行/读 0xB3F6），
+            //   再在 INFOIT 拍上采样。
             await t.delay(JUMP_SETTLE_MS);
             introspectItem = materialId;
             introspectRequest = true;
             for (let round = 0; round < SAMPLE_POLL_ROUNDS; round += 1) {
-                if (foundTab >= 0 && sampledTab >= 0 && sampledScroll >= 0) break;
+                if (
+                    foundTab >= 0 &&
+                    sampledTab >= 0 &&
+                    sampledScroll >= 0 &&
+                    sampledSelected === materialId
+                ) {
+                    break;
+                }
                 await t.delay(SAMPLE_POLL_MS);
             }
             if (sampledTab < 0 || sampledScroll < 0) {
@@ -367,7 +383,7 @@ const plugin = {
             //   重算 3f6" 的那种实现会在这里红。⛔ 不重抄公式（与 `alchemy-helper` 同一口径：只调 0x1B14）。
             if (sampledScroll > 0 && sampledThumbY <= INFOIT_THUMB_TOP_Y) {
                 log.warn(
-                    `driver: first=${sampledScroll} > 0 但 thumb 贴在轨道顶部（local 0x3F6=${sampledThumbY}` +
+                    `driver: first=${sampledScroll} > 0 但 thumb 贴在轨道顶部（local ${hex(INFOIT_THUMB_Y_LOCAL_ID)}=${sampledThumbY}` +
                         ` ≤ 0x${INFOIT_THUMB_TOP_Y.toString(16)}）⇒ 引擎没有重算 thumb ⇒ exit(5)`,
                 );
                 t.exit(5, "driver: thumb at top");
@@ -376,6 +392,20 @@ const plugin = {
             log.info(
                 `driver: material jump verified tab=${sampledTab} row=${foundRow} first=${sampledScroll} ` +
                     `visible=1 count=${foundCount} item=${hex(materialId)} thumbY=${sampledThumbY}`,
+            );
+            // ⑨' **选中**：helper 点的是这一行 ⇒ 引擎的点击分派（抬起时）把 `local 0xB3F6` 写成该行
+            //    的物品 id。判据 = 独立采样值 == 材料 id（helper 自己的读数是另一条路：同一个 local）。
+            if (sampledSelected !== materialId) {
+                log.warn(
+                    `driver: 选中对账失败 —— local ${hex(INFOIT_SELECTED_LOCAL_ID)}=${sampledSelected < 0 ? "none" : hex(sampledSelected)}` +
+                        ` ≠ 材料 ${hex(materialId)}（row=${foundRow}）⇒ exit(5)`,
+                );
+                t.exit(5, "driver: selected mismatch");
+                return;
+            }
+            log.info(
+                `driver: material select verified selected=${hex(sampledSelected)} row=${foundRow} ` +
+                    `first=${sampledScroll} item=${hex(materialId)}`,
             );
 
             // ⑩ 窗口档抓屏留窗（`--present-screenshot` 每帧覆盖同一张 BMP ⇒ 最后一张就是这一屏）。

@@ -67,7 +67,8 @@ scripts/plugins/
   `alchemy-helper.ts`（ALCHEMY 配方 hover 常驻 HUD；`--plugin alchemy-helper`；**常驻 HUD，⛔ 不自驱读档** ——
   hover 到配方才出现并锁定、hover 到别的物品刷新、离开 ALCHEMY（3×200 ms 无本脚本 at 命中）才消失；
   HUD = **每个材料一行 `<材料名>` + 行尾 `[资料]` 按钮**，点按钮 ⇒ INFO → INFOIT 定位到该材料的
-  tab/行（`tick.edit.local.set` 持久写）；口径见 `docs/03-emulator/scripts/ALCHEMY.md` §alchemy-helper
+  tab/行并**点行选中**（`tick.edit.local.set` 持久写 tab/首行，再点行让引擎写 `local 0xB3F6`）；
+  口径见 `docs/03-emulator/scripts/ALCHEMY.md` §alchemy-helper
   与 `docs/03-emulator/scripts/INFOIT.md` §材料跳转）。另有 `routes/load-save.ts` 是**载入存档的
   参考入口**（也常被测试驱动）。
 - **测试驱动（⛔ 不是发行内容）**：`routes/quit-at-title.ts`（`aot-quit-exit`）、
@@ -88,12 +89,13 @@ scripts/plugins/
   回 `0xD24` → hover 再次出现（输入回调恢复）。★ 2026-12-06 HUD 改成"每个材料一行 + `[资料]` 按钮"后，
   那个「情报」按钮**不再画、也不再接受点击** ⇒ 本驱动会停在 `driver:info` 的 `gate timeout`；
   文件保留只为记录当时怎么验 INFO 往返 + 旧坐标引用，⛔ 不要拿它当现状。现状见下一条）、
-  `routes/scenario-save17-alchemy-material-jump.ts`（**材料行 → INFOIT tab/行**：SAVE17 → REIGN 按钮 7
+  `routes/scenario-save17-alchemy-material-jump.ts`（**材料行 → INFOIT tab/行 → 选中**：SAVE17 → REIGN 按钮 7
   → ALCHEMY hover 首配方（HUD 出现）→ 点第一个材料的 `[资料]` 按钮 ⇒ helper 在 `jmp` 上
   `callScript INFO` + `callGuest 0x283C` → helper 自动 move/click INFO 第 4 行（アイテム）→ INFOIT →
   helper 用 `tick.edit.local.set` 写 tab / 滚动首行（**持久写**，不是 `movLocal`）并 `callGuest`
-  重算页几何 + 三个绘制函数 ⇒ 驱动在 INFOIT 拍上读 local 并与**全局表判据**
-  `6ff5ac[55a685[id]]` 对账；详见 `docs/03-emulator/scripts/INFOIT.md` §材料跳转）、
+  重算页几何 + 三个绘制函数 → **再点目标行**（引擎写 `local 0xB3F6` + `0x753C`，helper 补 `0x7BFC`
+  左详情）⇒ 驱动在 INFOIT 拍上读 local 并与**全局表判据** `6ff5ac[55a685[id]]` 对账；
+  详见 `docs/03-emulator/scripts/INFOIT.md` §材料跳转）、
   `routes/scenario-save17-alchemy-modes.ts`（**ALCHEMY 三模式的 HUD gate**：SAVE17 → REIGN 按钮 7
   → ALCHEMY hover 首配方（HUD 出现）→ 点「分解」中心 ⇒ `local 11ad3 = 1`、helper 打
   `mode=0x1 ≠ 製作 ⇒ hide` → 点「製作」中心 ⇒ `11ad3 = 0` → 再 hover ⇒ 第二条 `show/lock`；

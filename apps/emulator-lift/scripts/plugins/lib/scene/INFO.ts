@@ -79,3 +79,25 @@ export const INFOIT_TABS = [
     { x: 1116, y: 71 },
     { x: 1175, y: 71 },
 ] as const;
+
+/**
+ * `INFOIT.BIN` 列表**第 0 行的上沿 y**（`dist/views/data/INFOIT.BIN.txt:39` 的热区表首项 `0x74` = 116）。
+ * 第 `off` 行（页内 0-based）的中心 y = `INFOIT_ROW_Y0 + INFOIT_ROW_H*off + INFOIT_ROW_H/2`。
+ * ★ 行**画**在 `0x78 + 0x1C*off`（`:1413-1414` 的 `7f4`），**热区**在 `0x74 + 0x1C*off`（`:39` 的
+ *   `[74 90 ac …]`）⇒ 点行用**热区**起点 + 半个行高 = 行中心（`0x74 + 0x0E` = 130），它同时落在
+ *   两者的带内（热区 `116..144`、绘制 `120..148`）。
+ */
+export const INFOIT_ROW_Y0 = 116;
+
+/** `INFOIT.BIN` 列表**行高**（视图 `0x1C` = 28；行热区框 `[0,0x197,0,0x1C]`，见 `:18`）。 */
+export const INFOIT_ROW_H = 28;
+
+/**
+ * `INFOIT.BIN` 列表行的**点击 x**（1280×720 参考系）。
+ *
+ * 行热区半开区间 `x ∈ [0x324, 0x4BB)` = **[804, 1211)**（`INFOIT.BIN.txt:18` 的框 `[0,0x197,…]` +
+ * 基准 `0x324`，`:167-169`）：1000 在带内、且离两侧边界都远（不碰左边的详情面板与右边的滚动条）。
+ * ⚠ `i12e` 的命中只在**鼠标位置变化**时重算（`:105-108`）⇒ 点之前必须先把光标移到同一行
+ * （`input.click` 自带 move，但 hover 下标在**按下**那一拍才读到，见 `INFOIT.md` §待核）。
+ */
+export const INFOIT_LIST_CLICK_X = 1000;

@@ -306,8 +306,8 @@ ALCHEMY 全屏只有**一条** `i12e`（`label_0000d70`）。框表 `local 5 + 4
 
 ### 材料行 `[资料]` 按钮（2026-12-06）
 
-> 每个材料一行、行尾一个 `[资料]`；点它 = "打开情报 → アイテム 页 → 这个材料所在的 tab/行"。
-> 全链（INFO → INFOIT → 写 tab/首行 → 重画）与判据在 `INFOIT.md` §材料跳转，这里只记 **ALCHEMY 侧**。
+> 每个材料一行、行尾一个 `[资料]`；点它 = "打开情报 → アイテム 页 → 这个材料所在的 tab/行 → 选中该行"。
+> 全链（INFO → INFOIT → 写 tab/首行 → 重画 → 点行选中）与判据在 `INFOIT.md` §材料跳转，这里只记 **ALCHEMY 侧**。
 
 - **矩形**：`ALCHEMY_HELPER_MATERIAL_BUTTONS`（3 个 `72×24`，`x = 1120`、`y = 300/330/360`；面板
   `(840,260,380,180)` 内、行距 `ALCHEMY_HELPER_MATERIAL_LINE = 30`）。**下标 = 材料槽序**，
@@ -334,11 +334,18 @@ ALCHEMY 全屏只有**一条** `i12e`（`label_0000d70`）。框表 `local 5 + 4
   清 pending，**不再尝试写 tab/scroll**（⛔ 不是静默卡住）。详见 `INFOIT.md` §材料跳转 的"两个坑"。
 - **复现**：`--plugin alchemy-helper --plugin scenario-save17-alchemy-material-jump`
   （读数：`material jump done tab=1 row=160 first=160 setScroll=ok stepRoute=0x1b14 step=ok …`；
-  `driver: material jump verified … thumbY=400`）。
+  `material select click @ (1000,130) row=160 off=0` → `material select=ok selected=0x26f … detail=ok`；
+  `driver: material jump verified … thumbY=400` → `driver: material select verified selected=0x26f …`）。
   ★ 跳转的收尾：`a44c`（tab，`edit.local.set`）→ `a444 = first−1` + `7EA = 0`（`edit.local.set`）→
   **`callGuest 0x1B14`**（INFOIT 自己的 page-step：`a444 += 1` 夹到 `[0,a448]` → **自己重算 `3f6`** →
   重画列表 / 滚动条 / 选中条）。⛔ 插件**不抄** thumb 公式 —— 抄过一次，结果是"列表滚到 row 160、
   thumb 停在顶部"；`7EA` 的极性（`0` ⇒ +1、`1` ⇒ −1）也以实测为准。细节见 `INFOIT.md` §材料跳转 §3。
+- **选中目标行（2026-12-06 末轮）**：定位完 tab/首行后，在**同一条 INFOIT 主循环尾 `jmp` 链**上
+  再点一次行：`off = row − first`、`y = 116 + 28·off + 14`、`x = 1000`（`INFOIT_ROW_*` /
+  `INFOIT_LIST_CLICK_X`，真源 `lib/scene/INFO.ts`）；引擎的行分派在**左键抬起**写
+  `local 0xB3F6 = 该行物品 id` 并画选中条 ⇒ 插件下一拍读 `0xB3F6` 断言 == 材料 id，
+  再补 `callGuest 0x7BFC` 刷新左详情（点击分派本身不调它）。读数 + 截图见 `INFOIT.md` §材料跳转 §4/§7；
+  `off ∉ [0, a446)` 时只 warn、不点（⛔ 不把选中写到别的物品上）。
 
 ## alchemy-helper · INFO 按钮（**已移除，2026-12-06**）
 

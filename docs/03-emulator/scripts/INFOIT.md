@@ -12,7 +12,8 @@
 > ⚠ 只覆盖这条链的入口 / 返回；§位置区间 A–F 各自的门命中 / 负对照仍未逐条跑。
 > ★ **2026-12-06 又一条 run**（`scenario-save17-alchemy-material-jump`）：ALCHEMY → INFO → INFOIT，
 > 用 `tick.edit.local.set` 写 tab / 滚动首行 + `callGuest` 重算 / 重画 ⇒ **tab 1 / row 160 / first 160**
-> 与全局表判据对账一致，窗口档截图是**完整背景 + 資材 tab**。见 §材料跳转。
+> 与全局表判据对账一致，窗口档截图是**完整背景 + 資材 tab**；末轮再**点目标行**（`local 0xB3F6 = 0x26F`）
+> ⇒ 绿框 + 左详情，见 §材料跳转。
 
 ## 身份
 
@@ -196,13 +197,14 @@ node tools/emu-ctl.mjs sample --json     # 期望 script=INFO.BIN
 ## 材料跳转：`alchemy-helper` 的「每材料一行 + `[资料]`」
 
 > 目的：ALCHEMY 的 HUD 每个材料一行（`<材料名>` + 行尾 `[资料]`），点它 ⇒ 打开 **INFO**（背景 / 纹理 /
-> 计数都由 INFO 装好）→ 自动点 INFO 第 4 行（アイテム）→ **INFOIT** → 定位到该材料的 **tab / 行**。
+> 计数都由 INFO 装好）→ 自动点 INFO 第 4 行（アイテム）→ **INFOIT** → 定位到该材料的 **tab / 行** →
+> **点目标行选中**（右侧绿框 + 左侧该物品详情）。
 > ★ 为什么**不能**直接 `callScript INFOIT`：INFOIT 自己**不画**全屏背景 / 顶条 / 常态戻る，
 > 它的 60 个 `c0` 贴图依赖 INFO 的 `set-texture`，两张 `create-texture` 画布**未初始化**（宿主里呈黑）
 > ⇒ 直接跳只有"黑底 + 文字列表"（`.tmp/infoit/render.md` §1.4 / §2、`.tmp/scriptlet/infoit.png` 与
 > `.tmp/info/infoit.png` 两张截图对照）。**必须走 INFO。**
 >
-> 实现 = `apps/emulator-lift/scripts/plugins/alchemy-helper.ts` 的四相状态机（不用 `ctx.task`）；
+> 实现 = `apps/emulator-lift/scripts/plugins/alchemy-helper.ts` 的六相状态机（不用 `ctx.task` 的相位）；
 > 驱动 = `routes/scenario-save17-alchemy-material-jump.ts`。
 
 ### 1. tab / 行的定位（都是 guest **local**）
@@ -266,7 +268,34 @@ node tools/emu-ctl.mjs sample --json     # 期望 script=INFO.BIN
 - 实测顺序 = phase 3（扫表 + 写 tab + `0x24F4`）→ phase 4（写首行 + 三个绘制），两拍分开：
   `0x24F4` 会把 `a444` 清 0，**必须**在它**之后**才写首行。
 
-### 4. INFO 第 4 行那一步的两个坑（2026-12-06 实测踩过）
+### 4. 选中目标行：点行（引擎写 `local 0xB3F6`）+ 补画左详情
+
+> 2026-12-06 末轮：定位完 tab/首行之后，再**点目标行**，让引擎自己的行分派选中它 ——
+> 右侧出现选中条（绿框，`0x753C`）、左侧出现该物品的详情（`0x2CFC`）。
+
+| 量 | 值 | 真源 | 说明 |
+|---|---|---|---|
+| 目标行 y | `0x74 + 0x1C·off + 0x0E` | `INFOIT_ROW_Y0` / `INFOIT_ROW_H`（`lib/scene/INFO.ts`，十进制 116 / 28） | `off = R − first`（页内 0-based）；+`0x0E` = 半个行高（行中心） |
+| 点击 x | **1000** | `INFOIT_LIST_CLICK_X` | 行热区 x ∈ `[0x324, 0x4BB)` = **[804, 1211)**（框 `[0,0x197,…]` + 基准 `0x324`，`:18` / `:167-169`） |
+| 选中物品 id | **`0xB3F6`** | `INFOIT_SELECTED_LOCAL_ID`（`lib/infoit-locals.ts`） | 进屏清 0（`:50`）；**唯一写点 = 点行**（`:570-573`） |
+| 可见页行数 | `0xA446` | `INFOIT_PAGE_ROWS_LOCAL_ID` | `off ∉ [0, a446)` ⇒ **不点**（点错行会把选中写到别的物品上） |
+
+- **行分派在左键抬起**：`0x2104` 段（`:565-574`）是 `7d9 & 1 == 0`（键已抬起）那一支 ⇒
+  `input.click` 的按下 / 抬起跨两个 guest 回调，**不能**在 click 的同一拍读 `0xB3F6`。
+  实现里 phase 5 点、phase 6 每个 `jmp` 读，并用 `ctx.task` 的 200 ms 轮询计数做 1 s 超时（只 warn）。
+- **点击自带 move**（宿主 `PointerCore::armClickAt` 先 `armMoveAt`）⇒ 不需要额外 `input.move`；
+  `i12e` 的 hover 下标在按下前重算，行分派用的是它。
+- **点击只画选中条**：行分派写 `b3f6` 后只 `call 0x753C`（`:574`）；`0x7BFC` 只在 hover 变化 /
+  键转移时被调（`:158-172`）⇒ **左详情不会自己刷新**。实现里验证 `b3f6` 之后补一次
+  `scriptlet([callGuest 0x7BFC])`：它 `a44e = b3f6`（`:1555`），末尾 `a44e != a44f` ⇒ `call 0x2CFC`
+  画左面板（`:1624-1627`）。`0x753C` **不重复调**（点击已经画过；它的绘制结果由 `b3f6` 决定）。
+- **hover 不改选中**：点击后鼠标停在该行，后续 hover 只改 `7E0` / 高亮 / `e7852` 的"New"标志，
+  `b3f6` 只有点击分派会写；滚动条拖动也不写它（`:579-584` 只动 `a449`/`a44b`）。
+- 常量落点：`INFOIT_SELECTED_LOCAL_ID`（hex，`lib/infoit-locals.ts`）；`INFOIT_ROW_Y0` /
+  `INFOIT_ROW_H` / `INFOIT_LIST_CLICK_X`（十进制坐标，`lib/scene/INFO.ts`）。
+  ⛔ 不在插件里写 `0x74/0x1C/0xB3F6` 字面量（`tools/test/script-map.test.mjs` 的 no-bare-hex）。
+
+### 5. INFO 第 4 行那一步的两个坑（2026-12-06 实测踩过）
 
 1. **⛔ 不能在"INFO 进场"就排队 move/click**：那时 INFO 的 `mouse-callback` 还没登记，注入的
    move/click 会被引擎自己的读点提前消费完 ⇒ INFOIT 永远不出现（实测症状：`INFO.BIN reached`
@@ -282,7 +311,7 @@ node tools/emu-ctl.mjs sample --json     # 期望 script=INFO.BIN
 3. move 与 click 要隔 **4 个 INFO 回调**（`mouse-callback 32` = 50 ms ⇒ ≈200 ms）：guest 看到的坐标
    要等引擎下一次 `GetCursorPos`，INFO 的 hover 只在**位置变化**那一拍算（`i12e` 的命中下标 `103/104/106`）。
 
-### 5. 锚（`tools/script-positions.json` → `lib/script-positions.ts`）
+### 6. 锚（`tools/script-positions.json` → `lib/script-positions.ts`）
 
 | 常量 | `pos` | 锚（基线指令窗口） |
 |---|---|---|
@@ -299,30 +328,33 @@ node tools/emu-ctl.mjs sample --json     # 期望 script=INFO.BIN
   node tools/script-positions.mjs check     # 读数：66 个常量 / 66 个锚各命中 1 次
   ```
 - ⚠ 这些锚是**静态网格**读数（视图行号 + 唯一窗口），**不是** run 读数；run 只证明"调它们之后
-  画面 / local 对上了"（§6）。
+  画面 / local 对上了"（§7）。
 
-### 6. 运行读数（2026-12-06 / win32 / RelWithDebInfo / `out/`）
+### 7. 运行读数（2026-12-06 / win32 / RelWithDebInfo / `out/`）
 
 ```powershell
 cd apps/emulator-lift
 .\out\amayui-cli.exe --game-dir ..\..\links\install --appdata ..\..\.tmp\alchemy\appdata `
   --present headless --skip-logo --audio off --time-limit 240 `
   --plugin alchemy-helper --plugin scenario-save17-alchemy-material-jump `
-  2> ..\..\.tmp\infoit\jump.stderr.txt 1> ..\..\.tmp\infoit\jump.stdout.txt
+  2> ..\..\.tmp\infoit\select-headless.err.txt 1> ..\..\.tmp\infoit\select-headless.out.txt
 ```
 
-- **exit 0**；stdout `stop: plugin-exit @ … （正常结局） — plugin: exit (code 0)`；stderr 78 行、
+- **exit 0**；stdout `stop: plugin-exit @ … （正常结局） — plugin: exit (code 0)`；stderr **81 行**、
   **0 条** `gate timeout` / `warn:` / `error:`。
-- helper 的读数（stderr，逐字；2026-12-06 闸门改成"连续 2 个 `down==0` 读点"后重跑）：
-  `alchemy-helper: material jump item=0x26f material=0 @ (1156,312) drawn=2（等连续 2 个 down==0 读点后再提交脚本）` →
+- helper 的读数（stderr，逐字；2026-12-06 加选中之后重跑）：
+  `alchemy-helper: material jump item=0x26f material=0 @ (1156,312) drawn=0（等连续 2 个 down==0 读点后再提交脚本）` →
   `alchemy-helper: material jump item=0x26f jumpUpReads=2 ⇒ callScript INFO accepted=true applied=true code=none` →
   `INFO 第 4 行 move @ (850,340)` → `INFO 第 4 行 click @ (850,340)（第 5 个回调）` →
   `material jump item=0x26f tab=1 row=160 count=276 setTab=ok geometry=ok` →
-  `material jump done tab=1 row=160 first=160 setScroll=ok stepRoute=0x1b14 step=ok setStep=ok max=258 len=47 thumbYBefore=122`。
+  `material jump done tab=1 row=160 first=160 setScroll=ok stepRoute=0x1b14 step=ok setStep=ok max=258 len=47 thumbYBefore=122` →
+  `material select click @ (1000,130) row=160 off=0 queued=true applied=false` →
+  `material select=ok selected=0x26f row=160 off=0 y=130 detail=ok`。
 - 驱动的对账读数：
-  `driver: material jump verified tab=1 row=160 first=160 visible=1 count=276 item=0x26f thumbY=400`
+  `driver: material jump verified tab=1 row=160 first=160 visible=1 count=276 item=0x26f thumbY=400`；
+  `driver: material select verified selected=0x26f row=160 first=160 item=0x26f`
   （**全局表判据** `6ff5ac[55a685[0x26f]]` 也 = 1；`count=276` = `0x114`，与 `.tmp/infoit/locate.md` §3.3 的 H1 一致；
-  `thumbY=0x190` = 引擎自己在 `0x1B14` 里算出来的那个值）。
+  `thumbY=0x190` = 引擎自己在 `0x1B14` 里算出来的那个值；`selected` 是**独立采样**的 `local 0xB3F6`）。
 - **thumb 位置的三种形态**（同一窗口档，只差"谁写 `3f6`"）：
   - 只写 `a444`（最早那一版）：列表在 row 160，**thumb 贴在轨道顶部**（`.tmp/infoit/thumb-crop-old.png`，`3f6 = 0x7A`）；
   - JS 里抄公式写 `3f6 = 400`：thumb 到 62%（`.tmp/infoit/thumb-crop.png`），但与引擎分叉的风险；
@@ -333,6 +365,13 @@ cd apps/emulator-lift
   + 笔记本框 + 左面板）+ **資材 tab 高亮** + 列表从 **161 植物的干皮** 起（ROW 160）+ 右下戻る
   + 底 `達成率 191/739 25%` ⇒ **不是黑底**；右侧 thumb 在轨道 **y≈400**（≈62%，与 `160/258` 一致；
   `.tmp/infoit/thumb-crop.png` 是同一列的 3× 放大裁剪）。
+- **选中之后（2026-12-06 末轮）**：同一条命令加 `--present-screenshot ..\..\.tmp\infoit\select.bmp`
+  ⇒ exit 0、读数多出 `material select click @ (1000,130) … off=0` + `material select=ok selected=0x26f …
+  detail=ok`；`.tmp/infoit/select.png`（1280×720，由 BMP 转 PNG）里可见：
+  **ROW 160「161 植物的干皮」整行有绿色选中框** + **左面板顶部标题「植物的干皮」**、
+  `情報` 的 `分類 素材`、`説明 【素材: 植物的干皮】` ⇒ 点击选中与 `0x7BFC` 左详情都生效。
+  ⚠ 旧 `.tmp/infoit/jump.png` 是**选中之前**的同一条链（左面板不是该物品的详情）——
+  两张图对照即"选中前 / 后"。
 - **2026-12-06 闸门修正后重跑**（headless + window 各一次；window 档真实光标停在 HUD 按钮
   ref `(1156,312)` ⇒ screen `(1197,477)`、全程不动）：两次 `exit 0`、读数与上面逐字相同
   （`jumpUpReads=2`）、**0 条** `warn:` / `gate timeout`；window 抓屏

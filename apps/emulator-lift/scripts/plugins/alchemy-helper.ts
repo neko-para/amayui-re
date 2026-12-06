@@ -5,7 +5,8 @@
 //   ⛔ 不再画 need / held / rawId / expect / `item <id> row <n>`（HUD 只留"材料名 + 按钮"）。
 //   点某个材料的 `[资料]` ⇒ 打开 **INFO**（背景 / 纹理 / 计数都由 INFO 装好）→ 自动点 INFO 第 4 行
 //   （アイテム）⇒ **INFOIT** → 在 INFOIT 里把 tab / 滚动首行写成该材料所在的位置，再调它自己的
-//   三个绘制函数重画 ⇒ 看到的是**完整背景 + 目标 tab + 目标行**（⛔ 不是"直接 callScript INFOIT"
+//   三个绘制函数重画 ⇒ 看到的是**完整背景 + 目标 tab + 目标行**；最后**点目标行**选中
+//   （引擎写 `local 0xB3F6` ⇒ 右侧绿框 + 左侧该物品详情）。⛔ 不是"直接 callScript INFOIT"
 //   那种黑底文字列表，理由见 `.tmp/infoit/render.md` §1.4 / §2）。
 //
 // ★ **面板与游戏自己的 hover 是两层东西**（这是本插件存在的理由）：
@@ -32,7 +33,9 @@
 //     重新 hover 一行才显示（`lastKey` 已清 ⇒ 同一 id 也会重新解析）。
 //   · `render` 只在 `craftMode && panel` 时画；模式切换当拍就生效，不等 3×200 ms 的离开判据。
 //
-// ★ **材料跳转状态机（2026-12-06）**：不用 `ctx.task`，四个同步 `at` 各管一相。
+// ★ **材料跳转状态机（2026-12-06）**：入口仍是四个同步 `at`（ALCHEMY 输入读点 / ALCHEMY 提交 jmp /
+//   INFO 读输入 / INFOIT 主循环尾 jmp），**相位**（滚 tab、滚首行、点行、验证）都在 INFOIT 那个
+//   `at` 里按 `jumpPhase` 分拍推进。
 //
 //   phase 0 `IDLE`            —— 没有待跳材料。
 //   phase 1 `INFO_MOVE`       —— ALCHEMY 的 `jmp`（0xD50）上发了 scriptlet：
@@ -51,7 +54,17 @@
 //                                `scriptlet([callGuest 0x1B14])` —— 它自己 `a444 += 1`、夹到 `[0, a448]`、
 //                                **重算 `3f6`（thumb 顶 y）**、再重画 `0x6580/0x7760/0x7BFC`。
 //                                ⛔ 不在 JS 里抄 thumb 公式（抄了迟早和引擎分叉）；单页（`a448==0`）不走这条。
-//   phase 5 `DONE`            —— 日志 `material jump done tab=… row=… first=…`；之后不再动作。
+//   phase 5 `INFOIT_SELECT`   —— 下一拍：**点目标行**（`off = R − first`，页内 0-based）：
+//                                `input.click(INFOIT_LIST_CLICK_X, INFOIT_ROW_Y0 + INFOIT_ROW_H*off + INFOIT_ROW_H/2)`。
+//                                行分派在**左键抬起**（`:201-206` → `0x2104` 段 `:565-574`）⇒ 写
+//                                `local 0xB3F6 = 该行物品 id` 并调 `0x753C` 画选中条（绿框）。
+//                                ⚠ `off` 不在 `[0, a446)` ⇒ 只 warn + 跳过选中（⛔ 不点别的行）。
+//   phase 6 `INFOIT_SELECT_VERIFY` —— 之后每一个 jmp 读 `local 0xB3F6`：等于目标 item id ⇒
+//                                `select=ok`；再 `scriptlet([callGuest 0x7BFC])` 补画**左详情**
+//                                （点击分派只调 `0x753C`，`0x7BFC` 只在 hover 变化时被调，见 infoit-locals
+//                                的 `INFOIT_SELECTED_LOCAL_ID` 注释）。约 1 s 仍不等 ⇒ warn（不静默）。
+//                                点击后鼠标停在行上：hover 只会改高亮 / `0x7E0`，**不改 `b3f6`**（选中）。
+//   phase 7 `DONE`            —— 日志 `material jump done …` / `material select=ok …`；之后不再动作。
 //   phase 9 `MISS`            —— 该 id 不在 INFOIT 的任何 tab 里（不是物品 / 越界）⇒ 只记日志，不跳。
 //
 //   ★ **为什么是 `tick.edit.local.set` 而不是 `movLocal`**：`movLocal` 是 scriptlet 里的**一条指令**，
@@ -60,8 +73,10 @@
 //     不登记恢复**（`plugin.d.ts` 的 `EditApi.local`）⇒ 写一次就够。
 //   ★ **为什么切 tab 不用重打表**：`0x2288` 建的列表**只建一次**，tab 只是选 `0x273C + 0xFA0*tab`
 //     那一行 ⇒ 换 tab 只需 `0x24F4` 重算页几何 + 三个绘制函数。
-//   ★ ⛔ 不点 INFOIT 的 tab / 行：那是"引擎自己的分派"，会**把滚动清 0**、且行只在前 18 行可点；
-//     这里要"精确到行"（`R` 可以远大于 17）⇒ 只能靠写 local。
+//   ★ **为什么切 tab 不点、行却要点**：切 tab 会**把滚动清 0**（`0x24F4` 第一条 `a444 = 0`）、
+//     行只在前 18 行可点 ⇒ "精确到行"只能靠写 local。而**选中**只有引擎的点击分派会写
+//     `local 0xB3F6`（没有别的写点）⇒ 位置写对之后，再点那一行让引擎自己选中。
+//   ★ ⛔ 不点 INFOIT 的 tab：那是"引擎自己的分派"，会把滚动清 0；选中行只在**已经定位好**之后点。
 //
 // 为什么用 `at({script})` 而不是位置 / 值门：ALCHEMY 的「显示 / 隐藏」没有专属位置块
 //   （`docs/03-emulator/scripts/ALCHEMY.md` §位置区间：只能按值判），而"是否还在本屏"最直接的
@@ -99,8 +114,10 @@ import {
     INFOIT_LIST_STRIDE,
     INFOIT_MAX_FIRST_LOCAL_ID,
     INFOIT_PAGE_ROWS,
+    INFOIT_PAGE_ROWS_LOCAL_ID,
     INFOIT_SCROLL_LOCAL_ID,
     INFOIT_SCROLL_STEP_LOCAL_ID,
+    INFOIT_SELECTED_LOCAL_ID,
     INFOIT_TAB_COUNT,
     INFOIT_TAB_COUNT_LOCAL_BASE,
     INFOIT_TAB_LOCAL_ID,
@@ -111,6 +128,7 @@ import {
     ALCHEMY_INPUT_READ_POS,
     ALCHEMY_REGISTER_POS,
     ALCHEMY_SCRIPTLET_JMP_POS,
+    INFOIT_DRAW_HILITE_POS,
     INFOIT_GEOMETRY_POS,
     INFOIT_SCROLL_STEP_POS,
     INFOIT_SCRIPTLET_JMP_POS,
@@ -123,7 +141,7 @@ import {
     ALCHEMY_HELPER_MATERIAL_LINE,
     ALCHEMY_HELPER_TITLE,
 } from "./lib/scene/ALCHEMY.ts";
-import { INFO_ITEM_ROW } from "./lib/scene/INFO.ts";
+import { INFOIT_LIST_CLICK_X, INFOIT_ROW_H, INFOIT_ROW_Y0, INFO_ITEM_ROW } from "./lib/scene/INFO.ts";
 
 // ---- 订阅 / 轮询（数字是**本插件的时间口径**，不是脚本读数）-------------------------------
 /** ALCHEMY 的 marker 文件名（宿主精确相等；带 `.BIN`）。 */
@@ -168,10 +186,21 @@ const PHASE_INFO_CLICK = 2;
 const PHASE_INFOIT_SCAN = 3;
 /** tab 已写、页几何已重算：下一拍写首行 + 调三个绘制函数。 */
 const PHASE_INFOIT_SCROLL = 4;
-/** 跳转完成（日志已打）。 */
-const PHASE_DONE = 5;
+/** 已滚动：下一拍点目标行（让引擎自己的行分派写 `local 0xB3F6`）。 */
+const PHASE_INFOIT_SELECT = 5;
+/** 已点行：每个 jmp 读 `0xB3F6`，等它等于目标 item id。 */
+const PHASE_INFOIT_SELECT_VERIFY = 6;
+/** 跳转 + 选中完成（日志已打）。 */
+const PHASE_DONE = 7;
 /** 该材料不在 INFOIT 的任何 tab 里（不是物品 / 越界）⇒ 不跳。 */
 const PHASE_MISS = 9;
+
+/**
+ * 点行之后最多等**几个 200 ms 轮询**才判"选中没生效"。
+ * ★ 释放闸门 = 按下后跨过 KeyLevel 读点（`INFOIT` 的 `mouse-callback 10` = 16 ms）+ 兜底 500 ms
+ *   ⇒ 正常在 1–2 个轮询内看到 `0xB3F6`；5 × 200 ms = 1 s 留 5 倍余量，超时只 warn。
+ */
+const SELECT_WAIT_POLLS = 5;
 
 /**
  * INFO 的 `move` → `click` 之间隔**几个 guest 回调**。
@@ -212,6 +241,13 @@ let jumpItem = 0;
 let jumpTab = 0;
 let jumpRow = 0;
 let jumpCount = 0;
+/** phase 4 实际滚到的首行（phase 5 用它算页内 offset = `jumpRow − jumpFirst`）。 */
+let jumpFirst = 0;
+/** phase 5 点行用的页内 offset / y（phase 6 的日志用；越界时不点）。 */
+let jumpSelectOff = -1;
+let jumpSelectY = -1;
+/** phase 6 已经等过的 200 ms 轮询数（`ctx.task` 每轮 +1；`SELECT_WAIT_POLLS` 超时）。 */
+let selectWaitPolls = 0;
 
 /** INFO 回调（`INFO_READ_INPUT_LO`）在本次跳转里命中了几次 —— move → click 的间隔靠它（见 `INFO_CLICK_DELAY_HITS`）。 */
 let infoReadHits = 0;
@@ -335,6 +371,10 @@ const plugin = {
         jumpTab = 0;
         jumpRow = 0;
         jumpCount = 0;
+        jumpFirst = 0;
+        jumpSelectOff = -1;
+        jumpSelectY = -1;
+        selectWaitPolls = 0;
         infoReadHits = 0;
         jumpPressSeen = false;
         jumpUpReads = 0;
@@ -448,6 +488,10 @@ const plugin = {
         ctx.at({ script: ALCHEMY_SCRIPT, pos: ALCHEMY_SCRIPTLET_JMP_POS }, (tick, next) => {
             if (pendingJumpMaterial !== 0 && jumpUpReads >= 2) {
                 jumpItem = pendingJumpMaterial;
+                jumpFirst = 0;
+                jumpSelectOff = -1;
+                jumpSelectY = -1;
+                selectWaitPolls = 0;
                 const upReads = jumpUpReads;
                 pendingJumpMaterial = 0;
                 jumpPressSeen = false;
@@ -522,6 +566,8 @@ const plugin = {
             const jumpStageReached =
                 jumpPhase === PHASE_INFOIT_SCAN ||
                 jumpPhase === PHASE_INFOIT_SCROLL ||
+                jumpPhase === PHASE_INFOIT_SELECT ||
+                jumpPhase === PHASE_INFOIT_SELECT_VERIFY ||
                 jumpPhase === PHASE_DONE ||
                 jumpPhase === PHASE_MISS;
             if (!jumpStageReached) {
@@ -584,7 +630,8 @@ const plugin = {
                     step = tick.scriptlet([{ op: "callGuest", pos: INFOIT_SCROLL_STEP_POS }]);
                     stepRoute = INFOIT_SCROLL_STEP_POS;
                 }
-                jumpPhase = PHASE_DONE;
+                jumpPhase = PHASE_INFOIT_SELECT;
+                jumpFirst = first;
                 const thumbY = tick.local.int(INFOIT_THUMB_Y_LOCAL_ID) ?? -1;
                 log.info(
                     `alchemy-helper: material jump done tab=${jumpTab} row=${jumpRow} first=${first} ` +
@@ -594,6 +641,63 @@ const plugin = {
                         `setStep=${setStep === undefined ? "none" : setStep.applied ? "ok" : (setStep.code ?? "fail")} ` +
                         `max=${maxFirst} len=${thumbLen} thumbYBefore=${thumbY}`,
                 );
+                next();
+                return;
+            }
+            // ---- phase 5：点目标行（页内 offset = row − first）-----------------------------------
+            // ★ **选中只有一条写路**：点行 ⇒ 引擎 `0x2104` 段写 `local 0xB3F6` + `call 0x753C`
+            //   （`:565-574`）。⚠ 行分派在**左键抬起**（`:201-206`，`7d9 & 1 == 0` 那支）⇒ click
+            //   之后要等释放闸门，不能在同一个 jmp 上读结果（见 phase 6）。
+            // ★ `input.click` 自带 move（`pointer_core` 的 `armClickAt` 先 `armMoveAt`）⇒ 光标会先到
+            //   本行、hover 下标在按下前重算；⛔ 不需要额外 `input.move`。
+            // ★ 越界（`off ∉ [0, a446)`）⇒ **只 warn 不点**：点别的行会把选中写到错的物品上。
+            if (jumpPhase === PHASE_INFOIT_SELECT) {
+                const pageRows = tick.local.int(INFOIT_PAGE_ROWS_LOCAL_ID) ?? 0;
+                const off = jumpRow - jumpFirst;
+                if (pageRows <= 0 || off < 0 || off >= pageRows) {
+                    jumpPhase = PHASE_DONE;
+                    log.warn(
+                        `alchemy-helper: material select 跳过 —— row=${jumpRow} first=${jumpFirst} ` +
+                            `off=${off} 不在可见页 [0, ${pageRows})`,
+                    );
+                    next();
+                    return;
+                }
+                const y = INFOIT_ROW_Y0 + INFOIT_ROW_H * off + Math.trunc(INFOIT_ROW_H / 2);
+                const receipt = tick.input.click(INFOIT_LIST_CLICK_X, y);
+                jumpSelectOff = off;
+                jumpSelectY = y;
+                selectWaitPolls = 0;
+                jumpPhase = PHASE_INFOIT_SELECT_VERIFY;
+                log.info(
+                    `alchemy-helper: material select click @ (${INFOIT_LIST_CLICK_X},${y}) row=${jumpRow} ` +
+                        `off=${off} queued=${receipt.queued} applied=${receipt.applied}`,
+                );
+                next();
+                return;
+            }
+            // ---- phase 6：读 `local 0xB3F6` 验证选中，并补画左详情 -------------------------------
+            // ★ 点击分派只调 `0x753C`（选中条 / 绿框），**不调 `0x7BFC`**；`0x7BFC` 只在 hover 变化 /
+            //   键转移时被调（`:158-172`）⇒ 左详情（`0x2CFC`，由 `a44e = b3f6` 触发）不会自己刷新。
+            //   所以验证成功后补一次 `callGuest 0x7BFC`（`0x753C` 已由点击分派画过，不重复调）。
+            // ★ 超时（`SELECT_WAIT_POLLS` × 200 ms）⇒ warn 后进 DONE，⛔ 不无限等。
+            if (jumpPhase === PHASE_INFOIT_SELECT_VERIFY) {
+                const selected = tick.local.int(INFOIT_SELECTED_LOCAL_ID);
+                if (selected === jumpItem) {
+                    const detail = tick.scriptlet([{ op: "callGuest", pos: INFOIT_DRAW_HILITE_POS }]);
+                    jumpPhase = PHASE_DONE;
+                    log.info(
+                        `alchemy-helper: material select=ok selected=${hex(selected)} row=${jumpRow} ` +
+                            `off=${jumpSelectOff} y=${jumpSelectY} detail=${detail.applied ? "ok" : (detail.code ?? "fail")}`,
+                    );
+                } else if (selectWaitPolls >= SELECT_WAIT_POLLS) {
+                    jumpPhase = PHASE_DONE;
+                    log.warn(
+                        `alchemy-helper: material select 未生效 —— local ${hex(INFOIT_SELECTED_LOCAL_ID)}=` +
+                            `${selected === undefined ? "none" : hex(selected)} ≠ 目标 ${hex(jumpItem)}` +
+                            `（row=${jumpRow} off=${jumpSelectOff}；click 没被行分派消费？）`,
+                    );
+                }
             }
             next();
         });
@@ -605,6 +709,9 @@ const plugin = {
             let idle = 0;
             while (true) {
                 await t.delay(POLL_MS);
+                // ★ phase 6 的超时计数：读 local 只能在 `at` handler 里，所以这里只按 200 ms 计数，
+                //   到 `SELECT_WAIT_POLLS` 由下一个 jmp 的 handler 判超时（warn）。
+                if (jumpPhase === PHASE_INFOIT_SELECT_VERIFY) selectWaitPolls += 1;
                 // ① 本周期没有任何 ALCHEMY 指令命中 ⇒ 可能已离开本屏（累计到 3 个周期才判）。
                 if (seen === lastSeen) {
                     idle += 1;
