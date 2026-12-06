@@ -30,7 +30,8 @@ stage 表（**逐图驻留表** `14Dxx` / `14DD40..` 是"上一张图的值"）�
 
 `SELSTAGE` 的 `label_000036D0(slot)`（`dist/views/data/SELSTAGE.BIN.txt:864-1012`）是「出現ユニット」
 列表的**逐槽计入门**；它读的都是 `SETSTAGE`（+ 它调起的 `STINIT`）写出的「每图驻留」表。
-判据逐条（**视图原文**；run 读数对照见 `.tmp/allmap/verify-ulgar.md` §4）：
+判据逐条（**视图原文**；run 读数对照见 `.tmp/allmap/verify-ulgar.md` §4，入库口径见
+`scripts/SELSTAGE.md` §位置区间）：
 
 | 条 | 判据（`slot` = 单位槽 1..29，`uid = 14DD40[slot]`） | 失败 ⇒ 排除 |
 |---|---|---|
@@ -51,6 +52,13 @@ stage 表（**逐图驻留表** `14Dxx` / `14DD40..` 是"上一张图的值"）�
 **构建期预编译的 scriptlet 字节镜像** `LOAD_STAGE_PLAN` 提交 `mov (global-int b222) <map>` +
 `call-script SETSTAGE`（宿主 `tick.scriptletImage`；⛔ 不是运行期 `tick.scriptlet(ops)`）→
 **下一次同点命中** = 子 `SETSTAGE` 已返回 → 读上表 → 最后把 `b222` 还原。
+
+★ **另一条路 = 手动交互**（不需要 scriptlet 镜像，但**一次只摆一张图**）：`SAVE19 → ALLMAP` 点场景
+`(230,535)`（本次 = 场景 id `0x1F`）⇒ `SELSTAGE` ⇒ 点右栏 `(885,405)`（ウラガル双山，`b228 = 0x6`）⇒
+hover `(1000,340)`（右栏第 3 行 = 嵐燐回廊，`map 0x67`）。hover 那一拍 `label_0000256C` 自己会
+`b222 = 33BD[37A6]` + `call-script 0x510A`（`SETSTAGE`）（`SELSTAGE.BIN.txt:624-629`）⇒ 上表就是这张图的，
+可直接读。坐标 / 门 / 读数见 `scripts/ALLMAP.md` §输入点 与 `scripts/SELSTAGE.md` §位置区间。
+⚠ 它**不是查询接口**（要真跑、要目标图出现在右栏里、一次一图）⇒ 多图仍走上面那条 scriptlet 路径。
 
 ★ 为什么必须"先 SETSTAGE 再判"：`14D7A0` / `14DD40..` / `14DCC8` / `14DCE6` / `14DE6C` / `14DF3E` /
 `DF364` 都是 `SETSTAGE` 先 `fill-zero` 再由 `STINIT` 逐图块填的**每图驻留**表；直接读 = 上一张图的残值。
@@ -169,13 +177,13 @@ pnpm typecheck
 | mapNo | 名字 | visible | reason | 持有该单位的槽 |
 |---|---|---|---|---|
 | `0x67` / 103 | 嵐燐回廊 | **true** | all | 2,3,4,5,6 |
-| `0x68` / 104 | 遺却の旧鉱山 | **true** | all | 4（`14DD23=0x1`） |
+| `0x68` / 104 | 遺却の旧鉱山 | **true** | all | 4（该块 `14DD23=0x1` 是 **slot 1** 的 `0x145` 的 spawn 旗，不是 slot 4 的） |
 | `0xA1` / 161 | 溶け落ちる集落 | **true** | all | 5,6 |
 | `0xDD` / 221 | グレーベル大堤防 | **true** | all | 4,5 |
 | `0x119` / 281 | 天土の竜石橋 | **true** | all | 4,5,6 |
 | `0x11E` / 286 | 荒んだ北山峡 | **true** | all | 8 |
 | `0x169` / 361 | 凍てつく湖畔 | **true** | all | 5,6,7,8 |
-| `0x24A` / 586 | 荒原を臨む狩場 | **true** | all | 1,2,3,4,5,6（`14DD23=0x1`） |
+| `0x24A` / 586 | 荒原を臨む狩場 | **true** | all | 1,2,3,4,5,6（`14DD23=0x1` 是 slot 1） |
 | `0x24B` / 587 | 狂飆荒む空洞 | **false** | **D** | 10 |
 | `0x394` / 916 | 神殿係留地 | **true** | all | 26 |
 
@@ -192,7 +200,8 @@ pnpm typecheck
 | 1 | 那是 **`0x16A`（不是 0x14A）** 的槽；`14dd41=0x16A` / `14de73..79` / `14df43..47` 是**它**的读数 | 本查询跳过（`uid != 0x14A`）—— 与静态块 `STINIT.BIN.txt:5813` 一致 |
 
 ⇒ "可见 = 任一槽全过"（0x67 的 2/3/4 被 G 排除、5/6 过 ⇒ 整张图可见）—— 与引擎把同 uid 的槽
-合并进 `7A19` 的形状一致。⚠ 不要把 verify-ulgar 为 **slot 1（0x16A）** 印的逐值当成 0x14A 的槽值。
+合并进 `7A19` 的形状一致。⚠ 不要把 verify-ulgar 为 **slot 1（0x16A）** 印的逐值当成 0x14A 的槽值
+（slot 1 的逐条判定见 §5.2）。
 
 ### 5.1 本轮踩过的坑：镜像 **u32 小端** 写反（已修 + 有守卫）
 
@@ -214,6 +223,26 @@ pnpm typecheck
 .\out\amayui-cli.exe --game-dir ..\..\links\install --appdata ..\..\.tmp\map-unit\appdata `
   --present headless --skip-logo --audio off --time-limit 240 --plugin scenario-save19-map-unit-query
 ```
+
+### 5.2 map `0x67` 的 slot 1 = `0x16A`：唯一排除点 = **G**（精确定位）
+
+同一次 hover（`SAVE19 → ALLMAP → (230,535) → (885,405) → hover(1000,340)`）里，`0x16A` 落在 **slot 1**，
+逐条读数如下（`ctx.read.global.get("int", id)`）：
+
+| 条 | 量 | 读数 | 依据 |
+|---|---|---|---|
+| — | 槽 | `14DD41 = 0x16A`（`14DD40[1..0x1D]` 里 `0x16A` 只在这一槽） | `STINIT.BIN.txt:5813` `mov (global-int 14dd41) 16a`；块入口 `:5688` `eq (local-int 0) (global-int b222) 67` ⇒ `0x67` 块（视图数字 = hex） |
+| B | `529CCC[0x16A]` / `54524C[0x16A]` | `0x1` / `0x0` | 实测 |
+| C | `14DCC9`（slot 1 的 `14DCC8`） | `0x7`（`A9BB = 0x1` ⇒ bit1 置位） | `STINIT.BIN.txt:5812` + 实测 |
+| D | `14DCE7`（slot 1 的 `14DCE6`） | `0x0`（`BA08[0x67] = 0x1` ⇒ bit1 = 0） | 实测 |
+| F | `14DE6C[1][0..6]` | `0` | 实测 |
+| **G** | **`14DF3E[1][0]` = 地址 `0x14DF43`** | **`0x168B`（`> 0`）⇒ 要求 `13D7[0x168B − 1] != 1`；实测 `13D7[0x168A] = 1`** | `STINIT.BIN.txt:5818` `mov (global-int 14df43) 168b` + 实测 |
+
+⇒ `406 = 0` ⇒ `0x16A` **不进** `local 7A19`（「出現ユニット」里看不到它）。A–E 全过，所以**唯一排除点 = G**；
+同一条 G（同一个 `0x168B`）也排掉 slot 2/3/4（那三槽装的是 `0x14A`）。
+
+复现：上面那条交互路径 + 读 `14DF43` / `13D7[0x168A]`。⚠ `.tmp/allmap/verify-ulgar.md` 是这组读数的**原始
+记录**（`.tmp` 不入库）；数字已抄进本表，判据链原文 = `SELSTAGE.BIN.txt:864-1012`（G 在 `:938-949`）。
 
 ---
 

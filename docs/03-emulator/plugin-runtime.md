@@ -1589,7 +1589,8 @@ int global `0xb1b6` → `|0x10` → 写回（`BATTLE_HELP_GLOBAL_ID` / `BATTLE_H
   忽略 + 一次性 warn（异步走 `task`/`once`）。
 - **`ctx.off(subscriptionId)`** → bool、幂等；门 = `call_host`（tick / render / 泵里都能撤）。
   `at` 订阅算 `hasPendingWork`（Run 不会在还有订阅时收口）；`ctx.hook.clear()` 仍全清（v1 语义）。
-- **`Tick`（S2c-2b 起完整）** = `{ id, now, local, edit, input, patch, log }`（`now = {script,pos,opcode?}`）：
+- **`Tick`（S2c-2b 起完整）** = `{ id, now, local, edit, input, patch, log, scriptlet, scriptletImage }`
+  （`now = {script,pos,opcode?}`；`scriptlet` / `scriptletImage` 见 §4.15a）：
   `local.int(i)` / `local.ptr(i)` / `local.ptrDword(i)` —— `int`/`ptrDword` 是 **DEC 语义值**，`ptr` 是地址原样；
   （★ 读 API 的 `ptrDword` 命名是另一件事：它的语义 = 写目标 `localPtrInt` 的同一语义；
   写目标只叫 `localPtrInt` = **local + 解引用 + int**，没有 raw / 指针槽目标。）
@@ -1622,6 +1623,54 @@ int global `0xb1b6` → `|0x10` → 写回（`BATTLE_HELP_GLOBAL_ID` / `BATTLE_H
   变异十余条（`--list` 为准）。
 - **仍未做（S3/S4）**：`Tick.now.carrier`（待核）、多 Run / 逻辑 timer；examples 迁 v2、`ctx.now` 退出 RunCtx、
   scenario/lib 迁移；全局 `log`。
+
+### 4.15a `tick.scriptletImage` / 预编译 plan（字节面）
+
+> 设计 / 边界 / 复制与文本编译的评估见 `scriptlet.md`；本节只钉**合同**。入口仍是**本拍的 `0x8C jmp`**
+> （操作数 1 `type == 0`），与 `tick.scriptlet(ops)` **共用** arena（`0x39000000`，8 槽 × `0x200` B）/
+> active 栈 / settle 隔离 / one-shot 入口 patch / CAS 恢复 —— 不是第二套执行器。
+
+```ts
+// plugin.d.ts:157-163 / :193
+export interface ScriptletImageOptions {
+    readonly paramOffset?: number;   // bytes 内字节偏移，4 对齐
+    readonly paramValue?: number;    // 裸 u32（⛔ 不 ENC）
+}
+scriptletImage(bytes: readonly number[], opts?: ScriptletImageOptions): Receipt;
+```
+
+| 判据 | 合同 |
+|---|---|
+| `bytes` | `number[]`，每个 **0..255** 整数（否则 TypeError）；长度必须是 **4 的倍数**且 **≤ 0x1F4 = 500**（槽 0x200 − 尾条 12），否则**回执 `bad_bytes`**（长度错不是 TypeError） |
+| 尾条 | **镜像本体不含**尾条；宿主拷完后追加 `8C / 0 / <入口原 raw>`（12 B，因为 `resume_raw` 只有运行期知道） |
+| `paramOffset` | 4 字节对齐，`offset + 4 ≤ bytes.length`（按镜像本体判，⛔ 不按槽大小）；`paramValue` 是**裸 u32 小端** |
+| 只给 `paramValue` | 回执 `bad_param`（⛔ 不猜 0 偏移写坏首 dword） |
+| 长度 0 | 允许：槽里只有尾条 `jmp <原 raw>`（与 `scriptlet(ops = [])` 同形） |
+| 回执码 | `bad_entry` / `bad_bytes` / `bad_param` / `no_slot` / `bad_target` / `not_hit` / `once_tick` / `no_such_hook`（以及共用安装段的 `too_many_slots`）；成功 = `{accepted:true, applied:true}` |
+| ⛔ 不校验 | 镜像内部指令结构（argc / `exit` / 操作数 type / 是否落在指令边界）、源脚本与 `sha256`、`pos`。这是**信任边界**：字节正确性归构建期（`scriptlet.md` §2.5） |
+| 语义口径 | `applied = true` 只到"写进 guest + 入口覆盖被接受 + 压栈"，**不表示指令已执行**；证据要用入口 hits / 副作用 / 下一拍同点读数 |
+
+**最小 plan 字节示例**（`LOAD_STAGE_PLAN`，32 B = 8 × u32 小端；真源 `lib/scriptlet-plans.ts`）：
+
+```text
+偏移  0: 55 00 00 00   mov
+偏移  4: 03 00 00 00   操作数 1 type = 3（global-int）
+偏移  8: 22 b2 00 00   id = 0x0000B222（b222 = 当前 / 预览地图号）
+偏移 12: 00 00 00 00   操作数 2 type = 0（raw）
+偏移 16: 00 00 00 00   操作数 2 value ⇒ paramValue 写这里（paramOffset = 16）
+偏移 20: 03 00 00 00   call-script
+偏移 24: 00 00 00 00   操作数 1 type = 0（raw）
+偏移 28: 0a 51 00 00   SETSTAGE.BIN = 0x510A（ALF 文件表下标）
+```
+
+提交：`tick.scriptletImage(LOAD_STAGE_PLAN, { paramOffset: 16, paramValue: mapNo })` —— 运行期把
+`mapNo`（裸 u32）写进偏移 16 再执行 `mov b222` + `call-script SETSTAGE`。消费与运行期读数
+（含 `22 b2` 写反 = 0x22B2 的坑）见 `map-units.md` §5 / §5.1；守卫 `tools/test/scriptlet-plans.test.mjs`
+（**pure**，3 条：8 个 u32 逐值 + 每个 u32 的字节小端 + `paramOffset = 16`）。
+
+★ **构建期预编译、运行期只拷贝 / 回填**：宿主**不做 ops 解析、不做编码、不查 `argc` 表**；
+`tick.scriptlet(ops)` 是"运行期由宿主编码"的另一条入口（4 种 op、≤16 条、结构性不可表达 `exit`）。
+两条入口的对照与回执词表全表在 `scriptlet.md` §1 / §2.4。
 
 ### 4.16 全局 `log`（S3）
 
