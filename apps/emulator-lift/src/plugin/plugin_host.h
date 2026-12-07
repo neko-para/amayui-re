@@ -121,6 +121,11 @@ public:
     //   nullptr ⇒ 只能走 shadow 后端；virtual 后端会响亮失败。
     void attachVfs(lift::Vfs* vfs) { vfs_ = vfs; }
 
+    // ★ `ctx.mountScriptFiles` 的**分发文件根**（`<distRoot>/plugin-bins`；`startAll` 之前由 `run_app`
+    //   调）。解析顺序 = 本根 → `<插件模块目录>/bins`（显式 `setPluginRoot` / 编译期 `LIFT_PLUGIN_DIR`）。
+    //   空 = 只用插件模块目录那一条（测试 / 无 distRoot 的夹具）。
+    void setScriptFileRoot(const std::string& root) { script_file_root_ = root; }
+
     // `ctx.config`：读 `<--appdata>/plugin-config.json`。
     // 返回 false ⇒ 配置文件坏（调用方 **exit 2**）；true 时 `available=false` 只是"没有 appdata"。
     bool attachConfig(std::string* err);
@@ -213,6 +218,11 @@ public:
     // ---- 脚本 BIN 注册（`ctx.mountScriptBins`；只 RunCtx.start）----
     bool mountScriptBins(const std::vector<lift::ui::PluginScriptBin>& bins, const std::string& backend,
                          std::vector<std::uint32_t>* ids, std::string* error) override;
+    // ---- 分发文件里的脚本 BIN（`ctx.mountScriptFiles`；只 RunCtx.start）----
+    // 宿主读文件（≤ 64 KiB）+ 校验 v4 头，再走 `mountScriptBins` 的**同一条**累积链。
+    bool mountScriptFiles(const std::vector<lift::ui::PluginScriptFile>& files,
+                          const std::string& backend, std::vector<std::uint32_t>* ids,
+                          std::string* error) override;
     // ---- 脚本 BIN 的运行期等长替换（`ctx.updateScriptBin`；Run 侧入口）----
     bool updateScriptBin(std::uint32_t id, const std::vector<std::uint8_t>& bytes,
                          std::string* error) override;
@@ -340,6 +350,8 @@ private:
     PluginAppData appdata_;
     // `ctx.mountScriptBins` 的 VFS 接线（非拥有；nullptr = 没接 ⇒ shadow 后端仍可用）。
     lift::Vfs* vfs_ = nullptr;
+    // `ctx.mountScriptFiles` 的分发文件根（`<distRoot>/plugin-bins`；空 = 只用插件模块目录）。
+    std::string script_file_root_;
     // ★ 已挂载的脚本 BIN **累积表**（`updateScriptBin` 要在同一份 AAI 上重合成 ⇒ 必须记得全部条目；
     //   只记最后一次会让先挂的 id 静默失效）。
     std::vector<lift::ui::PluginScriptBin> script_bins_;

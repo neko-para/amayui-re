@@ -34,8 +34,23 @@ namespace lift::plugin {
 
 enum class ScriptBinBackend : std::uint8_t { Auto = 0, Virtual = 1, Shadow = 2 };
 
+// `ctx.mountScriptFiles` 的字节上限（与 JS 侧 d.ts / `tools/plugin-bins.mjs` 同一个数）。
+constexpr std::size_t kMaxScriptFileBytes = 64 * 1024;
+
 // `"auto" | "virtual" | "shadow"`（大小写不敏感）；不认识 ⇒ false + error。
 bool parseScriptBinBackend(const std::string& text, ScriptBinBackend* out, std::string* error);
+
+// 按序在 `roots` 下找 `rel_path` 并读成字节（`roots` 里空串跳过）。
+//
+// 口径：① 命中即止（**第一个存在的文件**赢，⛔ 不合并内容）；② 大小 ≤ `max_bytes`（超 ⇒ false）；
+// ③ 头必须是 v4 `SYS4450 `（8 字节签名逐个比；⛔ 不猜 v5 —— zone-6 ALF 只走 v4）。
+// 失败 ⇒ false + `*error`，消息里带**试过的每个路径**（响亮：缺件要能一眼看出是哪个根没配）。
+bool readScriptFileBytes(const std::vector<std::string>& roots, const std::string& rel_path,
+                         std::size_t max_bytes, std::vector<std::uint8_t>* out, std::string* error);
+
+// `<root>/bins`（宿主路径；去掉 root 的尾部分隔符）。给 `ctx.mountScriptFiles` 拼"插件模块目录"用。
+std::string joinRootBins(const std::string& root);
+
 
 // 只合成字节（不挂载）：读 `SYS4INI.BIN` 的标题并拼 AAI/ALF。失败 ⇒ false + error。
 bool synthesizeAppend6(const Vfs& vfs, const std::vector<ui::PluginScriptBin>& bins,

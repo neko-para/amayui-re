@@ -60,6 +60,14 @@ struct PluginScriptBin {
     std::vector<std::uint8_t> bytes;
 };
 
+// `ctx.mountScriptFiles` 的输入：`name` = 文件表名（同上），`path` = **分发文件**的相对路径。
+// ★ 字节由**宿主**读（上限 64 KiB）；插件只交名字 + 路径 ⇒ BIN 是分发物、不在运行期构造。
+//   解析根按序：① `<distRoot>/plugin-bins/`（开发树）② `<插件模块目录>/bins/`（发行树）。
+struct PluginScriptFile {
+    std::string name;
+    std::string path;
+};
+
 // `ctx.input.status(id)` 的四态（d.ts 的 `"queued" | "applied" | "failed" | "unknown"`）。
 // ★ `IntentQueue::Status::Dropped` 映射成 `"failed"`。
 enum class PluginInputState : std::uint8_t {
@@ -179,6 +187,21 @@ public:
     virtual bool mountScriptBins(const std::vector<PluginScriptBin>& bins, const std::string& backend,
                                  std::vector<std::uint32_t>* ids, std::string* error) {
         (void)bins;
+        (void)backend;
+        (void)ids;
+        if (error != nullptr) *error = "not_wired";
+        return false;
+    }
+
+    // ---- 分发文件里的脚本 BIN（`ctx.mountScriptFiles`；**只 RunCtx.start**）----
+    // 宿主按 `files[i].path` 读文件（**≤ 64 KiB**）、校验 v4 头，再走与 `mountScriptBins` 同一条
+    // 合成 / 挂载链；返回的 id 与 `mountScriptBins` **同一个累积表**（`updateScriptBin` 两种都认）。
+    // 失败 ⇒ false + `*error`（文件缺失 / 超上限 / 头不对；**响亮**）。
+    // 默认实现 = "没接线"（测试夹具不接 VFS / appdata）。
+    virtual bool mountScriptFiles(const std::vector<PluginScriptFile>& files,
+                                  const std::string& backend, std::vector<std::uint32_t>* ids,
+                                  std::string* error) {
+        (void)files;
         (void)backend;
         (void)ids;
         if (error != nullptr) *error = "not_wired";

@@ -83,6 +83,117 @@ export const LOAD_STAGE_PLAN: readonly number[] = [
 export const LOAD_STAGE_PARAM_OFFSET: number = 16;
 
 /**
+ * 取 `tick.scriptletImage` 的宿主面；宿主没实现 ⇒ **响亮** TypeError（⛔ 不静默 no-op）。
+ *
+ * @param tick 一个 `ctx.at` 命中 Tick。
+ */
+function scriptletImageHost(tick: Tick): ScriptletImageHost {
+    const host = tick as unknown as Partial<ScriptletImageHost>;
+    if (typeof host.scriptletImage !== "function") {
+        throw new TypeError(
+            "scriptlet-plans: 宿主 Tick 上没有 scriptletImage（宿主 DLL 还没实现该 API？" +
+                " 先等宿主 agent 构建，⛔ 不要用运行期 tick.scriptlet 替代静态 plan）",
+        );
+    }
+    return host as ScriptletImageHost;
+}
+
+// ===========================================================================
+// 魔物の渦 HUD（`vortex-hud.ts`）的两段**固定字节**
+//
+// 形状（`.tmp/plugin-script-opcode/hud-bin-design.md` §5.2）：
+//   A. `DRAWOBJ.BIN 0x0064`（每批一次）：`mov (global-int 700604) 0` —— band 计数器每批从 0 起。
+//   B. `DRAWOBJ.BIN 0x0C90`（每个可见对象一次）：4 × `mov (global-int 7006xx) (local-int …)`
+//      + `call-script <HUD.BIN id>` —— payload 在**父帧**执行 ⇒ `(local-int …)` 读到的就是
+//      DRAWOBJ 当拍给这个对象的槽号 / scene dst / 类型（`CORE-OPS-FRAME-CALL-SCRIPT` 的帧隔离
+//      让子帧 BIN 读不到父帧 local，所以搬运必须在这里；§2.3 / §9）。
+//
+// ⛔ 这两段**没有分支**：`scriptletImage` 只回填一个裸 u32，不做跳转重定位 ⇒ 类型判断在 BIN 里。
+// ===========================================================================
+
+/**
+ * A 段：`mov (global-int 0x700604) 0`（**20 B**）—— 清 band。
+ *
+ * ```
+ * 偏移  0: 55 00 00 00   mov
+ * 偏移  4: 03 00 00 00   操作数 1 type = 3（global-int）
+ * 偏移  8: 04 06 70 00   操作数 1 raw  = 0x700604（u32 小端）
+ * 偏移 12: 00 00 00 00   操作数 2 type = 0（立即数）
+ * 偏移 16: 00 00 00 00   操作数 2 raw  = 0
+ * ```
+ */
+export const VORTEX_HUD_RESET_BAND_PLAN: readonly number[] = [
+    0x55, 0x00, 0x00, 0x00, // mov
+    0x03, 0x00, 0x00, 0x00, // 操作数 1 type = global-int
+    0x04, 0x06, 0x70, 0x00, // 操作数 1 raw = 0x700604（band）
+    0x00, 0x00, 0x00, 0x00, // 操作数 2 type = raw
+    0x00, 0x00, 0x00, 0x00, // 操作数 2 raw = 0
+];
+
+/**
+ * B 段：4 × `mov (global-int …) (local-int …)` + `call-script <id>`（**92 B**）。
+ *
+ * | # | 指令 | 字节 |
+ * |---|---|---|
+ * | 1 | `mov (global-int 0x700600) (local-int 2)` | 槽号 |
+ * | 2 | `mov (global-int 0x700601) (local-int 0x0F)` | scene dstX |
+ * | 3 | `mov (global-int 0x700602) (local-int 0x16)` | scene dstY |
+ * | 4 | `mov (global-int 0x700603) (local-int 1)` | 类型 |
+ * | 5 | `call-script <id>` | id 在**偏移 88**（`paramOffset`） |
+ */
+export const VORTEX_HUD_DRAW_PLAN: readonly number[] = [
+    // 1) mov (global-int 700600) (local-int 2)
+    0x55, 0x00, 0x00, 0x00,
+    0x03, 0x00, 0x00, 0x00,
+    0x00, 0x06, 0x70, 0x00,
+    0x09, 0x00, 0x00, 0x00,
+    0x02, 0x00, 0x00, 0x00,
+    // 2) mov (global-int 700601) (local-int 0F)
+    0x55, 0x00, 0x00, 0x00,
+    0x03, 0x00, 0x00, 0x00,
+    0x01, 0x06, 0x70, 0x00,
+    0x09, 0x00, 0x00, 0x00,
+    0x0f, 0x00, 0x00, 0x00,
+    // 3) mov (global-int 700602) (local-int 16)
+    0x55, 0x00, 0x00, 0x00,
+    0x03, 0x00, 0x00, 0x00,
+    0x02, 0x06, 0x70, 0x00,
+    0x09, 0x00, 0x00, 0x00,
+    0x16, 0x00, 0x00, 0x00,
+    // 4) mov (global-int 700603) (local-int 1)
+    0x55, 0x00, 0x00, 0x00,
+    0x03, 0x00, 0x00, 0x00,
+    0x03, 0x06, 0x70, 0x00,
+    0x09, 0x00, 0x00, 0x00,
+    0x01, 0x00, 0x00, 0x00,
+    // 5) call-script <id>（raw 由 paramValue 回填）
+    0x03, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00,
+];
+
+/** `VORTEX_HUD_DRAW_PLAN` 里 `call-script` 的 id 字段偏移（**92 B** 的最后 4 字节）。 */
+export const VORTEX_HUD_DRAW_PARAM_OFFSET: number = 88;
+
+/** 提交 A 段（清 band；入口 = `DRAWOBJ.BIN 0x0064` 的 `0x8C jmp`）。 */
+export function submitVortexHudResetBand(tick: Tick): Receipt {
+    return scriptletImageHost(tick).scriptletImage(VORTEX_HUD_RESET_BAND_PLAN);
+}
+
+/**
+ * 提交 B 段（把当拍对象的槽号 / dst / 类型搬进 scratch，再 `call-script HUD.BIN`）。
+ *
+ * @param tick 一个 `ctx.at` 命中 Tick（入口 = `DRAWOBJ.BIN 0x0C90` 的 `0x8C jmp`）。
+ * @param scriptId `ctx.mountScriptFiles` 回执里的 HUD.BIN id（`0x06000000 + i`）。
+ */
+export function submitVortexHudDraw(tick: Tick, scriptId: number): Receipt {
+    return scriptletImageHost(tick).scriptletImage(VORTEX_HUD_DRAW_PLAN, {
+        paramOffset: VORTEX_HUD_DRAW_PARAM_OFFSET,
+        paramValue: scriptId,
+    });
+}
+
+/**
  * 提交一次 `LOAD_STAGE_PLAN`（把 `mapId` 写进参数格）。
  *
  * ★ 形状校验在 API 侧：`bytes` 不是 4 的倍数 / 长度不对 ⇒ 宿主 `TypeError`（本文件不猜）。
@@ -93,14 +204,7 @@ export const LOAD_STAGE_PARAM_OFFSET: number = 16;
  * @param mapId 地图号（写进 `<param>`；`0xB222` 的值）。
  */
 export function submitLoadStage(tick: Tick, mapId: number): Receipt {
-    const host = tick as unknown as Partial<ScriptletImageHost>;
-    if (typeof host.scriptletImage !== "function") {
-        throw new TypeError(
-            "scriptlet-plans: 宿主 Tick 上没有 scriptletImage（宿主 DLL 还没实现该 API？" +
-                " 先等宿主 agent 构建，⛔ 不要用运行期 tick.scriptlet 替代静态 plan）",
-        );
-    }
-    return host.scriptletImage(LOAD_STAGE_PLAN, {
+    return scriptletImageHost(tick).scriptletImage(LOAD_STAGE_PLAN, {
         paramOffset: LOAD_STAGE_PARAM_OFFSET,
         paramValue: mapId,
     });

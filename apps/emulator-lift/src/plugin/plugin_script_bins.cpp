@@ -1,7 +1,9 @@
 // emulator-lift · 插件脚本 BIN 注册（实现；口径见 plugin_script_bins.h）
 #include "plugin/plugin_script_bins.h"
 
+#include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <system_error>
 
@@ -100,7 +102,90 @@ std::string joinHostPath(const std::string& dir, const char* leaf) {
     return out;
 }
 
+// 相对路径折叠成宿主路径（`/` 与 `\` 都当分隔符；⛔ 不许绝对路径、不许 `..` 越界）。
+// ★ 与 `Vfs` 的 guest 折叠不同：这是**宿主**路径，只做词法检查（真假由 `filesystem` 判）。
+bool foldRelativeScriptPath(const std::string& rel_path, std::string* out, std::string* error) {
+    if (rel_path.empty()) {
+        if (error != nullptr) *error = "脚本文件名（path）为空";
+        return false;
+    }
+    if (rel_path[0] == '/' || rel_path[0] == '\\' ||
+        (rel_path.size() >= 2 && rel_path[1] == ':')) {
+        if (error != nullptr) *error = "脚本文件名（path）必须是相对路径：" + rel_path;
+        return false;
+    }
+    std::string folded;
+    std::size_t i = 0;
+    while (i < rel_path.size()) {
+        std::size_t j = i;
+        while (j < rel_path.size() && rel_path[j] != '/' && rel_path[j] != '\\') ++j;
+        const std::string part = rel_path.substr(i, j - i);
+        if (part == "..") {
+            if (error != nullptr) *error = "脚本文件名（path）不许含 `..`：" + rel_path;
+            return false;
+        }
+        if (!part.empty() && part != ".") {
+            if (!folded.empty()) folded += '\\';
+            folded += part;
+        }
+        i = (j < rel_path.size()) ? j + 1 : j;
+    }
+    if (folded.empty()) {
+        if (error != nullptr) *error = "脚本文件名（path）折叠后为空：" + rel_path;
+        return false;
+    }
+    *out = folded;
+    return true;
+}
+
 }  // namespace
+
+std::string joinRootBins(const std::string& root) {
+    return joinHostPath(root, "bins");
+}
+
+bool readScriptFileBytes(const std::vector<std::string>& roots, const std::string& rel_path,
+                         std::size_t max_bytes, std::vector<std::uint8_t>* out, std::string* error) {
+    std::string folded;
+    if (!foldRelativeScriptPath(rel_path, &folded, error)) return false;
+    std::string tried;
+    for (const std::string& root : roots) {
+        if (root.empty()) continue;
+        const std::string candidate = root + '\\' + folded;
+        if (!tried.empty()) tried += "、";
+        tried += candidate;
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(std::filesystem::path(utf8ToWide(candidate)), ec) || ec) {
+            continue;
+        }
+        std::error_code size_ec;
+        const auto size = std::filesystem::file_size(std::filesystem::path(utf8ToWide(candidate)), size_ec);
+        if (!size_ec && size > static_cast<std::uintmax_t>(max_bytes)) {
+            if (error != nullptr) {
+                *error = "脚本文件 \"" + candidate + "\" 是 " + std::to_string(size) +
+                         " B，超过上限 " + std::to_string(max_bytes) + " B";
+            }
+            return false;
+        }
+        if (!readHostFile(candidate, out, error)) return false;
+        if (out->size() > max_bytes) {
+            if (error != nullptr) {
+                *error = "脚本文件 \"" + candidate + "\" 读入 " + std::to_string(out->size()) +
+                         " B，超过上限 " + std::to_string(max_bytes) + " B";
+            }
+            return false;
+        }
+        if (out->size() < 8 || std::memcmp(out->data(), "SYS4450 ", 8) != 0) {
+            if (error != nullptr) {
+                *error = "脚本文件 \"" + candidate + "\" 的头不是 v4 \"SYS4450 \"（zone-6 只收 v4 BIN）";
+            }
+            return false;
+        }
+        return true;
+    }
+    if (error != nullptr) *error = "找不到脚本文件 \"" + rel_path + "\"（试过：" + tried + "）";
+    return false;
+}
 
 bool parseScriptBinBackend(const std::string& text, ScriptBinBackend* out, std::string* error) {
     std::string lowered;

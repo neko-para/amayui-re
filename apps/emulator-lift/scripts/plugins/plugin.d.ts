@@ -368,6 +368,19 @@ declare module "@amayui/lift-plugin" {
     export interface MountScriptBinsOptions {
         readonly backend?: "auto" | "virtual" | "shadow";
     }
+    /**
+     * `ctx.mountScriptFiles` 的一个条目：**宿主读文件**，插件只交名字 + 相对路径。
+     *
+     * `name` 进 zone-6 文件表（宿主加 `$6$` 前缀；可打印 ASCII、< 60 B）；
+     * `path` 是**分发文件**的相对路径，宿主按序解析：① `<distRoot>/plugin-bins/`（开发树）
+     * ② `<插件模块目录>/bins/`（发行树）。⛔ 插件不传 BIN 字节（那会变成运行期构造）。
+     */
+    export interface ScriptFile {
+        readonly name: string;
+        readonly path: string;
+    }
+    /** `ctx.mountScriptFiles` 的后端（语义同 `MountScriptBinsOptions`）。 */
+    export type MountScriptFilesOptions = MountScriptBinsOptions;
 
     /** RunCtx：`start(ctx)` 的参数，也是 `ctx.task(async (t) => …)` 的 continuation 参数。 */
     export interface RunCtx {
@@ -388,6 +401,23 @@ declare module "@amayui/lift-plugin" {
          * 失败 ⇒ **TypeError**（消息带原因），⛔ 不返回空数组。
          */
         mountScriptBins(bins: readonly ScriptBin[], opts?: MountScriptBinsOptions): readonly number[];
+        /**
+         * ★ **挂载分发文件里的脚本 BIN**（产品路径；`mountScriptBins` 只作为"传字节"的旧口保留）。
+         *
+         * 宿主按 `files[i].path` **自己读文件**（上限 **64 KiB**），检查头是 v4 `SYS4450 `，再走与
+         * `mountScriptBins` **同一条**合成 / 挂载链（zone-6 `APPEND06.AAI` + `.ALF`）。
+         *
+         * 解析顺序（`path` 相对"插件资源根"）：① `<distRoot>/plugin-bins/`（开发树）
+         * ② `<插件模块目录>/bins/`（发行树，即 `resources/plugins/bins/`）。
+         *
+         * 返回统一文件 id（`0x06000000 + i`），与 `mountScriptBins` 的 id 空间**同一个累积表**
+         * （⇒ `ctx.updateScriptBin` 对两种挂载发的 id 都成立）。只允许在 `start(ctx)` 里调。
+         * 失败（文件缺失 / 超上限 / 头不对 / 名字不合法）⇒ **TypeError**（消息带原因；⛔ 不返回空数组）。
+         */
+        mountScriptFiles(
+            files: readonly ScriptFile[],
+            opts?: MountScriptFilesOptions,
+        ): readonly number[];
         /**
          * ★ **运行期等长替换**某个已挂脚本 BIN 的字节（`id` = `mountScriptBins` 返回过的那个）。
          *

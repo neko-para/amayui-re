@@ -1790,6 +1790,9 @@ int runApp(int argc, char** argv, const AppOptions& options) {
         // ★ ⓪ `ctx.mountScriptBins` 的 VFS 接线（virtual 后端；非拥有）。必须在 `startAll` 之前：
         //   插件的 `start()` 要在引擎 boot / `*.AAI` 枚举之前把虚拟 AAI/ALF 挂进去。
         plugin_host->attachVfs(&host.vfs());
+        // ★ ⓪-b `ctx.mountScriptFiles` 的分发文件根：`<distRoot>/plugin-bins`（开发树 / 发行树都是
+        //   这一条 + 插件模块目录的 `bins/` 兜底）。同样必须在 `startAll` 之前。
+        plugin_host->setScriptFileRoot(joinHostPath(dist_root, "plugin-bins"));
 
         // ★ ① `ctx.appdata`：根由宿主绝对化（`Vfs::setAppDataDir` 存的是 CLI 原串）。
         //   没有 `--appdata` ⇒ `available=false`（正常）；根不可用 / 落在安装树 ⇒ 一行 warn + 继续

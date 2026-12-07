@@ -548,6 +548,51 @@ bool PluginHost::mountScriptBins(const std::vector<lift::ui::PluginScriptBin>& b
     return true;
 }
 
+// `ctx.mountScriptFiles`：**宿主读分发文件**再走 `mountScriptBins` 的同一条合成 / 挂载链。
+// ★ 产品路径只走这一条：插件交 `{name, path}`，BIN 字节在分发时由 `node tools/plugin-bins.mjs`
+//   从 `scripts/plugin-bins/*.asm.txt` 汇编出来（⛔ 不在运行期用 `lib/bin-builder.ts` 拼）。
+// ★ 解析根（按序）：① `<distRoot>/plugin-bins`（开发树 / 宿主显式根）
+//   ② `<插件模块目录>/bins`（发行树 `resources/plugins/bins`；显式 `setPluginRoot` 优先，否则编译期
+//   `LIFT_PLUGIN_DIR/bins`，即源码树 `scripts/plugins/bins`）。
+// ★ 累积语义 / id 空间与 `mountScriptBins` **共用**（交给它做），⛔ 不另开一张表。
+bool PluginHost::mountScriptFiles(const std::vector<lift::ui::PluginScriptFile>& files,
+                                  const std::string& backend, std::vector<std::uint32_t>* ids,
+                                  std::string* error) {
+    if (ids != nullptr) ids->clear();
+    if (files.empty()) {
+        if (error != nullptr) *error = "files 为空";
+        return false;
+    }
+    if (files.size() > 64) {
+        if (error != nullptr) *error = "最多 64 个脚本文件（收到 " + std::to_string(files.size()) + "）";
+        return false;
+    }
+    std::vector<std::string> roots;
+    if (!script_file_root_.empty()) roots.push_back(script_file_root_);
+    if (!plugin_root_override_.empty()) roots.push_back(lift::plugin::joinRootBins(plugin_root_override_));
+#ifdef LIFT_PLUGIN_DIR
+    roots.push_back(lift::plugin::joinRootBins(LIFT_PLUGIN_DIR));
+#endif
+    std::vector<lift::ui::PluginScriptBin> bins;
+    bins.reserve(files.size());
+    for (const lift::ui::PluginScriptFile& file : files) {
+        lift::ui::PluginScriptBin bin;
+        bin.name = file.name;
+        std::string why;
+        if (!lift::plugin::readScriptFileBytes(roots, file.path, lift::plugin::kMaxScriptFileBytes,
+                                               &bin.bytes, &why)) {
+            if (error != nullptr) *error = "读脚本文件失败（" + file.name + "）：" + why;
+            return false;
+        }
+        // 一行可见读数：哪个文件被读了、多大（`mountScriptBins` 随后再打 id 行）。
+        std::fprintf(stderr, "[plugin] mountScriptFiles %s path=%s bytes=%zu\n", file.name.c_str(),
+                     file.path.c_str(), bin.bytes.size());
+        bins.push_back(std::move(bin));
+    }
+    std::fflush(stderr);
+    return mountScriptBins(bins, backend, ids, error);
+}
+
 // `ctx.updateScriptBin`：运行期把某个已挂 BIN 的字节换成**等长**的新内容。
 // ★ 为什么等长是硬条件：引擎 boot 时已把 `(offset, len)` 抄进自己的文件表（`0x401100` 写槽）；
 //   `call-script` 每次重开 ALF 读字节，但**偏移/长度用的是 boot 时那份** ⇒ 长度一变，后面条目的

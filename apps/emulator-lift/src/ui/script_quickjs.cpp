@@ -3029,6 +3029,108 @@ JSValue jsCtxMountScriptBins(JSContext* ctx, JSValueConst /*this_val*/, int argc
     }
 }
 
+// `ctx.mountScriptFiles(files, opts?)` → `number[]`（`0x06000000+i`）：**产品路径**的脚本 BIN 挂载。
+// ★ 插件只交 `{ name, path }`：字节由**宿主**按 path 读（≤ 64 KiB、检查 v4 头），再走
+//   `mountScriptBins` 的同一条合成 / 挂载链。⛔ 不从 JS 传 BIN 字节（那会变成运行期构造）。
+// ★ 门与 `mountScriptBins` 同一个：只允许在 `start()` 里调（引擎 boot 枚举 `*.AAI` 之前）。
+JSValue jsCtxMountScriptFiles(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValueConst* argv) {
+    try {
+        lift::ui::PluginCallHost* host = callHost(ctx);
+        if (host == nullptr || !host->inCallback()) {
+            return JS_ThrowTypeError(
+                ctx, "ctx.mountScriptFiles: 只允许在 start(ctx) 里调用（Run 回调之外不行）");
+        }
+        if (argc < 1 || !JS_IsArray(argv[0])) {
+            return JS_ThrowTypeError(ctx, "ctx.mountScriptFiles(files): files 必须是数组");
+        }
+        std::uint32_t count = 0;
+        {
+            Value len_v = qjs::getProperty(ctx, argv[0], "length");
+            if (len_v.isException() || !qjs::toUint32(ctx, len_v.raw(), &count)) {
+                qjs::clearException(ctx);
+                return JS_ThrowTypeError(ctx, "ctx.mountScriptFiles: files.length 读取失败");
+            }
+        }
+        if (count == 0) {
+            return JS_ThrowTypeError(ctx, "ctx.mountScriptFiles: files 不能为空");
+        }
+        if (count > 64) {
+            return JS_ThrowTypeError(ctx, "ctx.mountScriptFiles: 最多 64 个文件（收到 %u）", count);
+        }
+        std::string backend = "auto";
+        if (argc >= 2 && !JS_IsUndefined(argv[1]) && !JS_IsNull(argv[1])) {
+            if (!JS_IsObject(argv[1]) || JS_IsArray(argv[1])) {
+                return JS_ThrowTypeError(ctx, "ctx.mountScriptFiles: opts 必须是对象");
+            }
+            Value backend_v = qjs::getProperty(ctx, argv[1], "backend");
+            if (!backend_v.isException() && !backend_v.isUndefined()) {
+                if (!backend_v.isString() || !qjs::toString(ctx, backend_v.raw(), &backend)) {
+                    qjs::clearException(ctx);
+                    return JS_ThrowTypeError(
+                        ctx, "ctx.mountScriptFiles: opts.backend 必须是 \"auto\" / \"virtual\" / \"shadow\"");
+                }
+            } else if (backend_v.isException()) {
+                qjs::clearException(ctx);
+                return JS_ThrowTypeError(ctx, "ctx.mountScriptFiles: opts.backend 读取失败");
+            }
+        }
+        std::vector<lift::ui::PluginScriptFile> files;
+        files.reserve(count);
+        for (std::uint32_t i = 0; i < count; ++i) {
+            Value item(ctx, JS_GetPropertyUint32(ctx, argv[0], i));
+            if (item.isException()) {
+                qjs::clearException(ctx);
+                return JS_ThrowTypeError(ctx, "ctx.mountScriptFiles: files[%u] 读取失败", i);
+            }
+            if (!item.isObject() || JS_IsArray(item.raw())) {
+                return JS_ThrowTypeError(ctx, "ctx.mountScriptFiles: files[%u] 必须是对象", i);
+            }
+            lift::ui::PluginScriptFile file;
+            Value name_v = qjs::getProperty(ctx, item.raw(), "name");
+            if (name_v.isException() || !name_v.isString() || !qjs::toString(ctx, name_v.raw(), &file.name) ||
+                file.name.empty()) {
+                qjs::clearException(ctx);
+                return JS_ThrowTypeError(ctx,
+                                         "ctx.mountScriptFiles: files[%u].name 必须是非空字符串", i);
+            }
+            Value path_v = qjs::getProperty(ctx, item.raw(), "path");
+            if (path_v.isException() || !path_v.isString() || !qjs::toString(ctx, path_v.raw(), &file.path) ||
+                file.path.empty()) {
+                qjs::clearException(ctx);
+                return JS_ThrowTypeError(ctx,
+                                         "ctx.mountScriptFiles: files[%u].path 必须是非空字符串", i);
+            }
+            files.push_back(std::move(file));
+        }
+        std::vector<std::uint32_t> ids;
+        std::string why;
+        bool ok = false;
+        {
+            HostPause pause(implOf(ctx));
+            ok = host->mountScriptFiles(files, backend, &ids, &why);
+        }
+        if (!ok) {
+            return JS_ThrowTypeError(ctx, "ctx.mountScriptFiles 失败（%s）", why.c_str());
+        }
+        Value arr = newArray(ctx);
+        if (arr.isException()) {
+            qjs::clearException(ctx);
+            return JS_ThrowTypeError(ctx, "ctx.mountScriptFiles: 分配 id 数组失败");
+        }
+        for (std::size_t i = 0; i < ids.size(); ++i) {
+            if (JS_SetPropertyUint32(ctx, arr.raw(), static_cast<std::uint32_t>(i),
+                                     JS_NewInt64(ctx, static_cast<std::int64_t>(ids[i]))) < 0) {
+                qjs::clearException(ctx);
+                return JS_ThrowTypeError(ctx, "ctx.mountScriptFiles: 写 id 数组失败");
+            }
+        }
+        return arr.take();
+    } catch (...) {
+        return JS_ThrowTypeError(ctx,
+                                 "ctx.mountScriptFiles: 宿主异常（C++ exception at script boundary）");
+    }
+}
+
 // `ctx.updateScriptBin(id, bytes)`：把某个已挂脚本 BIN 换成**等长**的新内容（运行期重建 → 同一 id 生效）。
 // ★ 为什么有这个口：引擎只在 boot 时枚举一次 `*.AAI`，但 `call-script` **每次都重开 ALF 读字节**
 //   （`0x41C6A0 → 0x40ED40 → 0x4559C0`）⇒ 等长替换对引擎完全透明（它记的 offset/len 不变）。
@@ -3126,6 +3228,8 @@ bool buildRunCtx(Impl& impl, Value* out) {
     if (ok) ok = setFunction(ctx, obj.raw(), "off", jsCtxOff, 1, nullptr);
     // ---- 脚本 BIN 注册（`ctx.mountScriptBins` / `ctx.updateScriptBin` / `ctx.encodeCp932`）----
     if (ok) ok = setFunction(ctx, obj.raw(), "mountScriptBins", jsCtxMountScriptBins, 2, nullptr);
+    // ★ 产品路径：宿主按 path 读**分发文件**（`<distRoot>/plugin-bins/` → 插件模块目录 `bins/`）。
+    if (ok) ok = setFunction(ctx, obj.raw(), "mountScriptFiles", jsCtxMountScriptFiles, 2, nullptr);
     if (ok) ok = setFunction(ctx, obj.raw(), "updateScriptBin", jsCtxUpdateScriptBin, 2, nullptr);
     if (ok) ok = setFunction(ctx, obj.raw(), "encodeCp932", jsCtxEncodeCp932, 1, nullptr);
     if (!ok) qjs::clearException(ctx);
