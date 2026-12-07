@@ -21,6 +21,7 @@ packages/age-format/
       src/asm/bytes.mts     #   字节原语（比较 / 拼接 / latin1 / DataView 读写）
       src/asm/header.mts    #   脚本头结构 + readHeader
       src/asm/opcodes.mts   #   指令表：★ 随模块自带的 instruction-set.json（ESM JSON import）+ 建表 + 三向查找
+      src/asm/utf8-meta.mts # ★ U8HDR：`u"…"` 的元数据（纯 ASCII 载荷 / FNV-1a32）+ 自持 UTF-8 编解码
       src/asm/runtime.mts   # ★ **运行期子集入口** —— 模拟器核心只 import 这个
       src/asm/index.mts     #   工具侧总入口（= 运行期子集 + 反汇编/重汇编 + 码页编解码）
     src/engine/        #   ★ **引擎镜像布局的观察记录**（槽位/偏移/opcode→handler）—— 逆向知识，不属于模拟器
@@ -134,6 +135,11 @@ pnpm test                                          # 全仓测试（含本包的
   口径详见 `src/asm/instruction-set.md`。
 * 码页：CP932 两个方向自持（含外字区 `0xF040–0xF9FC ↔ U+E000–U+E757` 与 IBM 扩展区归属，
   详见 `src/asm/codec.mts` 头注释）。
+* ★ **`u"…"`（U8HDR）**：文本里 `u` 紧贴开引号 = **UTF-8** 字符串（只对 v4 成立；普通 `"…"` 仍是 CP932，
+  v5 仍是 UTF-16LE）。汇编器把「哪些 `(insn, op)` 是 UTF-8」写成**第 0 条 `0x1A7 comment` 的纯 ASCII 载荷**
+  `@amayui-utf8;1;<insn>/<op>/<len>/<fnv1a32>;…`；反汇编器只认这条、逐条校验，**失配即抛**（⛔ 不退化成 CP932）。
+  **没有 `u"…"` ⇒ 一条元数据都不写**（既有 BIN 逐字节不变）；唯一文本真源是 `u"…"`，
+  文本里第 0 条魔法行的载荷会被**重算**（不读旧值）。字节格式与算法见 `src/asm/utf8-meta.mts` 头注。
 * ★ 旧仓对 **v5 头字段整块错位 8 字节**（`parseNumericFields(buf, 16)` 又内用 `+8…+56`）；
   真实语料全是 v4 故一直没暴露。本包按字段顺序修正，并用合成 v5 脚本验过往返逐字节相同。
 

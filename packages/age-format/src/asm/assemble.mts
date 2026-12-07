@@ -22,12 +22,18 @@
  * 4. **数组块在 footer 最前面**：块 = `[长度][元素…]`，`raw_data` = 块起点相对 headerLen 的 u32 序号。
  *    随后是三张表（`0x71` / `0x03` / `0x8F` 三类指令的序号升序）；三张表的 offset 依次首尾相接。
  * 5. **参数分流靠文本形状，不靠指令名**：`(类型 值)` = 带标签变量；`"…"` = 字符串；
- *    `label_XXXX` = label；`[…]` = 数组；否则 = 裸十六进制标量。所以反汇编输出必须能被这张正则吃回。
+ *    `u"…"` = **UTF-8** 字符串（U8HDR）；`label_XXXX` = label；`[…]` = 数组；否则 = 裸十六进制标量。
+ *    所以反汇编输出必须能被这个解析器吃回。
  * 6. **类型表里保留了 `unknown0x8003` 一族的历史别名**（旧仓口径）：反汇编只写出 `0x8003` 这种写法，
  *    但老文本里可能用 `unknown0x8003` ⇒ 两条都认。
+ * 7. **参数之间的 gap 只许空白**（`u"…"` 这个前缀就是从这里封死静默降级的）：旧实现用一条全局正则
+ *    "找得到就算参数"，于是 `u"天結"` 里的 `u` 被**静默丢掉**、剩下 `"天結"` 按 CP932 编。
+ *    现在 `u` / `uu"…"` / `u "…"` / `xu"…"` 全部报错，不再有"看起来对、字节是另一种编码"的路径。
+ * 8. **U8HDR（`u"…"`）的元数据由本文件生成/重算**：文本里第 0 条 `comment` 的载荷**不是真源**，
+ *    真源只有 `u"…"`；没有 `u"…"` 就一条元数据都不写（既有 BIN 逐字节不变）。算法见 `utf8-meta.mts` 头注。
  */
 import {
-  instructionForToken, instructionByteLength, OPCODE_TABLE,
+  instructionForOpCode, instructionForToken, instructionByteLength, OPCODE_TABLE,
 } from './opcodes.mts';
 import type { OpcodeDef, OpcodeTable } from './opcodes.mts';
 import type { Header, Instr, InstrArg } from './disassemble.mts';
@@ -37,21 +43,87 @@ import { ByteWriter, concatBytes, encodeLatin1 } from './bytes.mts';
 import {
   getType, FIELD_NAMES, FIELD_OFFSETS, fieldBlockShift,
 } from './types.mts';
+import {
+  encodeUtf8, fnv1a32, formatUtf8Metadata, isUtf8MetadataPayload,
+} from './utf8-meta.mts';
+import type { Utf8Entry } from './utf8-meta.mts';
 
-/** 参数解析：与旧仓同一条正则（顺序即优先级） */
-const RE_PARSE_ARGS = /\((\w+?\-?\w+?\-?\w+?) ([0-9a-fA-F]+)\)|(".*?")|label_([0-9a-fA-F]+)|\[(.+?)\]|([0-9a-fA-F]+)/g;
+/** 一条解析出来的参数（只是"文本形状"，还不是 `InstrArg`） */
+type ParsedArg =
+  | { kind: 'typed'; label: string; value: number }
+  | { kind: 'string'; text: string; utf8: boolean }
+  | { kind: 'label'; value: number }
+  | { kind: 'array'; data: number[] }
+  | { kind: 'scalar'; value: number };
 
-/** 把一行参数串切成若干"参数原文"，每项 6 个捕获组（与 `RE_PARSE_ARGS` 对齐） */
-function parseMultipleArguments(line: string): string[][] {
-  const out = [];
-  RE_PARSE_ARGS.lastIndex = 0;
-  let m;
-  while ((m = RE_PARSE_ARGS.exec(line)) !== null) {
-    out.push([m[1] || '', m[2] || '', m[3] || '', m[4] || '', m[5] || '', m[6] || '']);
-    if (m[0].length === 0) RE_PARSE_ARGS.lastIndex++;
+/** 空白判据（参数之间只允许它；见文件头第 7 条） */
+const isSpaceChar = (ch: string): boolean => /\s/.test(ch);
+
+/**
+ * 把一行参数串切成若干参数（顺序即 `Instr.args` 顺序）。
+ *
+ * ★ 与旧仓那条全局正则的**唯一**区别：两个参数之间除空白外不许有别的字符。
+ *   旧写法"找得到就算参数"会把 `u"…"` 的 `u` 当成 gap 静默丢掉，这是本设计要封掉的静默降级。
+ *
+ * @param argStr 指令 token 之后的那一截（含前导空白）
+ * @param where  出错消息里的定位（`line N`）
+ */
+function parseArguments(argStr: string, where: string): ParsedArg[] {
+  const out: ParsedArg[] = [];
+  const n = argStr.length;
+  let i = 0;
+  while (true) {
+    while (i < n && isSpaceChar(argStr[i])) i += 1;
+    if (i >= n) break;
+    const rest = argStr.slice(i);
+    let m: RegExpExecArray | null;
+    if (argStr[i] === 'u' && argStr[i + 1] === '"') {
+      // ★ `u` 紧贴开引号（前面已被空白/串首隔开）—— `u "…"` / `uu"…"` / `xu"…"` 都在这里落空并报错
+      const close = argStr.indexOf('"', i + 2);
+      if (close < 0) throw new Error(`${where}: u"…" 缺少闭引号（字符串不能跨行）`);
+      out.push({ kind: 'string', text: argStr.slice(i + 2, close), utf8: true });
+      i = close + 1;
+    } else if (argStr[i] === '"') {
+      const close = argStr.indexOf('"', i + 1);
+      if (close < 0) throw new Error(`${where}: 字符串缺少闭引号（字符串不能跨行）`);
+      out.push({ kind: 'string', text: argStr.slice(i + 1, close), utf8: false });
+      i = close + 1;
+    } else if (argStr[i] === '(') {
+      m = /^\((\w+?-?\w+?-?\w+?) ([0-9a-fA-F]+)\)/.exec(rest);
+      if (!m) throw new Error(`${where}: 带标签变量必须是 "(类型 十六进制)" 形状：${JSON.stringify(rest)}`);
+      out.push({ kind: 'typed', label: m[1], value: Number.parseInt(m[2], 16) });
+      i += m[0].length;
+    } else if (argStr[i] === '[') {
+      m = /^\[([^\]]*)\]/.exec(rest);
+      if (!m) throw new Error(`${where}: 数组必须是 "[…]" 形状：${JSON.stringify(rest)}`);
+      const data: number[] = [];
+      for (const part of m[1].split(' ')) if (part !== '') data.push(Number.parseInt(part, 16));
+      out.push({ kind: 'array', data });
+      i += m[0].length;
+    } else {
+      m = /^label_([0-9a-fA-F]+)/.exec(rest);
+      if (m) {
+        out.push({ kind: 'label', value: Number.parseInt(m[1], 16) });
+        i += m[0].length;
+      } else {
+        m = /^[0-9a-fA-F]+/.exec(rest);
+        if (!m) throw new Error(`${where}: 无法解析参数：${JSON.stringify(rest)}`);
+        out.push({ kind: 'scalar', value: Number.parseInt(m[0], 16) });
+        i += m[0].length;
+      }
+    }
+    if (i < n && !isSpaceChar(argStr[i])) {
+      throw new Error(
+        `${where}: 两个参数之间只许空白（在 ${JSON.stringify(argStr.slice(i - 16, i + 16))} 处遇到非空白字符）` +
+        ' —— `u` 必须是开引号前的紧贴前缀、且前面是空白/参数串开头'
+      );
+    }
   }
   return out;
 }
+
+/** 元数据槽的 opcode（`comment`；argc 1 由指令表钉住） */
+const COMMENT_OPCODE = 0x1a7;
 
 /** 从反汇编文本的第 2/3 行读签名与 `local_vars` */
 function parseHeader(lines: string[]): Header {
@@ -160,7 +232,7 @@ export function assemble(text: string, { codec = defaultCodec, table }: Assemble
   const header = parseHeader(lines);
   const headerLen = header.length;
 
-  const instructions = [];
+  const instructions: Instr[] = [];
   const labelToOffset = new Map<number, number>();
   const labelArguments = [];
   const stringArguments = [];
@@ -195,7 +267,7 @@ export function assemble(text: string, { codec = defaultCodec, table }: Assemble
 
     if (def.argc > 0) {
       const argStr = line.substring(instrToken.length + 1);
-      const parsed = parseMultipleArguments(argStr);
+      const parsed = parseArguments(argStr, `line ${lineCount}`);
       if (def.argc !== parsed.length) {
         throw new Error(
           `Argument mismatch for ${instrToken} on line ${lineCount}. ` +
@@ -205,30 +277,40 @@ export function assemble(text: string, { codec = defaultCodec, table }: Assemble
       for (const a of parsed) {
         const arg: InstrArg = { type: 0, raw_data: 0 };
         const idx = [instructions.length, instr.args.length];
-        if (a[0] !== '') {
-          arg.type = getType(a[0]);
-          arg.raw_data = parseInt(a[1], 16);
-        } else if (a[2] !== '') {
-          const content = a[2].slice(1, -1);
+        if (a.kind === 'typed') {
+          arg.type = getType(a.label);
+          arg.raw_data = a.value;
+        } else if (a.kind === 'string') {
           arg.type = 2;
-          if (header.isVer5) arg.bytes = encodeUtf16Le(content);
-          else arg.bytes = cp!.encode(content);
+          arg.text = a.text;
+          arg.utf8 = a.utf8;
+          if (a.utf8) {
+            // ★ U8HDR 只对 v4 成立：v5 的字符串区是 UTF-16LE（u16 取反 + 0xFFFF 终止），与字节 XOR 布局不同
+            if (header.isVer5) {
+              throw new Error(`line ${lineCount}: u"…" 只对 v4（SYS4）成立；v5 的字符串区是 UTF-16LE`);
+            }
+            arg.bytes = encodeUtf8(a.text);
+          } else if (header.isVer5) {
+            arg.bytes = encodeUtf16Le(a.text);
+          } else {
+            // ★ v4 的 0x00 异或后是 0xFF（终止符）⇒ 会静默截断；v5（u16 区）不受此限
+            if (a.text.includes('\u0000')) {
+              throw new Error(`line ${lineCount}: v4 字符串含 U+0000（0x00 异或后是 0xFF = 终止符，会截断字符串区）`);
+            }
+            arg.bytes = cp!.encode(a.text);
+          }
           stringArguments.push(idx);
-        } else if (a[3] !== '') {
+        } else if (a.kind === 'label') {
           arg.type = 0;
-          arg.raw_data = parseInt(a[3], 16);
+          arg.raw_data = a.value;
           labelArguments.push(idx);
-        } else if (a[4] !== '') {
-          const data = [];
-          for (const p of a[4].split(' ')) if (p !== '') data.push(parseInt(p, 16));
+        } else if (a.kind === 'array') {
           arg.type = 0;
-          arg.data_array = { length: data.length, data };
+          arg.data_array = { length: a.data.length, data: a.data };
           arrayArguments.push(idx);
-        } else if (a[5] !== '') {
-          arg.type = 0;
-          arg.raw_data = parseInt(a[5], 16);
         } else {
-          throw new Error(`Bad argument for ${instrToken} on line ${lineCount}.`);
+          arg.type = 0;
+          arg.raw_data = a.value;
         }
         instr.args.push(arg);
       }
@@ -241,6 +323,86 @@ export function assemble(text: string, { codec = defaultCodec, table }: Assemble
     dataArrayEnd += instructionByteLength(def);
     lineCount++;
     instructions.push(instr);
+  }
+
+  // ────────────────────────────────────────── U8HDR：生成/重算首条 comment 的 UTF-8 元数据
+  // 识别"魔法行"（`comment "@amayui-utf8;…"`）。它只是**槽位**：载荷由 `u"…"` 重算，文本里的旧值不读。
+  const magicSlots: number[] = [];
+  for (let k = 0; k < instructions.length; k += 1) {
+    if (instructions[k].def.opcode !== COMMENT_OPCODE) continue;
+    for (const arg of instructions[k].args) {
+      if (arg.type === 2 && isUtf8MetadataPayload(arg.text ?? '')) { magicSlots.push(k); break; }
+    }
+  }
+  if (magicSlots.length > 1) {
+    throw new Error(`文本里有 ${magicSlots.length} 条 "@amayui-utf8;…" comment；最多 1 条（由 u"…" 生成/重算）`);
+  }
+  if (magicSlots.length === 1 && magicSlots[0] !== 0) {
+    throw new Error(
+      `"@amayui-utf8;…" comment 必须是第 0 条指令（现在在第 ${magicSlots[0]} 条）——` +
+      '反汇编器只预扫第 0 条，放别处没有读者'
+    );
+  }
+  if (magicSlots.length === 1) {
+    const slotArgs = instructions[0].args;
+    if (slotArgs.length !== 1 || slotArgs[0].type !== 2) {
+      throw new Error('第 0 条的 "@amayui-utf8;…" 必须是 comment（argc 1）的第一个字符串操作数');
+    }
+    if (slotArgs[0].utf8) {
+      throw new Error('第 0 条的元数据 comment 不能写成 u"…" —— 它的载荷是生成的 ASCII，不是 UTF-8 串');
+    }
+  }
+
+  const hasUtf8 = stringArguments.some(([k, o]) => instructions[k].args[o].utf8 === true);
+  if (hasUtf8) {
+    if (magicSlots.length === 0) {
+      // 插入 12 B 的 `0x1A7`（argc 1，type 2）。★ 它把**所有**后续位置整体后移 12 B = 3 dword：
+      //   指令 offset / label 绝对值 / 三张表的 offset 集合 / 字符串区起点（`dataArrayEnd`）全部 +3 dword。
+      const commentDef = instructionForOpCode(tbl, COMMENT_OPCODE);
+      if (!commentDef || commentDef.argc !== 1) {
+        throw new Error('指令表里 0x1A7（comment）必须是 argc 1 —— U8HDR 的元数据槽 12 字节布局依赖它');
+      }
+      const slot: Instr = {
+        def: commentDef,
+        args: [{ type: 2, raw_data: 0, text: '', utf8: false, bytes: new Uint8Array(0) }],
+        offset: 0,
+      };
+      for (const instr of instructions) instr.offset += 3;
+      for (const [key, value] of labelToOffset) labelToOffset.set(key, value + 12);
+      for (const set of [instr3Offsets, instr71Offsets, instr8fOffsets]) {
+        const values = [...set];
+        set.clear();
+        for (const value of values) set.add(value + 12);
+      }
+      dataArrayEnd += 12;
+      // ★ 三个"下标"列表存的是 `instructions` 下标 ⇒ 插入后整体 +1；元数据槽自己的字符串参数放到**首位**
+      //   （保证它是字符串区第一串，`raw = codeLen >> 2`）。
+      for (const list of [stringArguments, labelArguments, arrayArguments]) for (const pair of list) pair[0] += 1;
+      instructions.unshift(slot);
+      stringArguments.unshift([0, 0]);
+    }
+
+    // 条目按 (insn, op) 升序 = `stringArguments` 的顺序（它就是按指令/操作数出现顺序 push 的）
+    const entries: Utf8Entry[] = [];
+    for (const [k, o] of stringArguments) {
+      const arg = instructions[k].args[o];
+      if (!arg.utf8) continue;
+      const bytes = arg.bytes ?? new Uint8Array(0);
+      entries.push({ insn: k, op: o, len: bytes.length, hash: fnv1a32(bytes) });
+    }
+    if (entries.length === 0) throw new Error('内部不一致：识别到 u"…" 但没有生成任何元数据条目');
+    const payload = formatUtf8Metadata(entries);
+    const slotArg = instructions[0].args[0];
+    slotArg.type = 2;
+    slotArg.raw_data = 0; // 真实 raw 由下面的字符串布局算出（不手写）
+    slotArg.utf8 = false;
+    slotArg.text = payload;
+    slotArg.bytes = encodeLatin1(payload); // 载荷是纯 ASCII
+  } else if (magicSlots.length === 1) {
+    throw new Error(
+      '文本里有 "@amayui-utf8;…" 元数据 comment，但没有任何 u"…" —— 元数据的唯一真源是 u"…"，' +
+      '这条 comment 只会被丢弃；这多半是旧反汇编器的产物：请用支持 u"…" 的反汇编器重新生成文本'
+    );
   }
 
   // label 操作数：绝对字节偏移 → 指令序号
