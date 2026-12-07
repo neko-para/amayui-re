@@ -71,6 +71,9 @@ set(LIFT_AOT_DIR "${PROJECT_BINARY_DIR}/aot")
 set(LIFT_AOT_CLOSURE "${PROJECT_SOURCE_DIR}/aot/closure.txt")
 # 入库的库内建表：`--intrinsics` 会校验 PE sha256 前缀与每个 EA 是已发射单元的根。
 set(LIFT_AOT_INTRINSICS "${PROJECT_SOURCE_DIR}/aot/intrinsics.txt")
+# 入库的 fork 清单（P1 原型）：`--fork` 派生副本分量 + 把副本里的块换成宿主 shim。
+# 清单为空 ⇒ 0 个副本 ⇒ 产物与不带 `--fork` 时逐字节相同（回退面）。
+set(LIFT_AOT_FORK "${PROJECT_SOURCE_DIR}/aot/fork.txt")
 set(LIFT_AOT_AGE_EXE "${PROJECT_SOURCE_DIR}/../../corpus/assets/age/AGE.EXE__dumped.sectfix.EXE")
 find_program(LIFT_AOT_IR_CLANG NAMES clang clang.exe)
 
@@ -174,6 +177,7 @@ if(LIFT_AOT_IR_CLANG AND EXISTS "${LIFT_AOT_AGE_EXE}" AND EXISTS "${LIFT_AOT_CLO
             --ir-target-cpu "${LIFT_AOT_IR_TARGET_CPU}"
             --ir-target-features "${LIFT_AOT_IR_TARGET_FEATURES}"
             --intrinsics "${LIFT_AOT_INTRINSICS}"
+            --fork "${LIFT_AOT_FORK}"
             --pin "${LIFT_AOT_DIR}/lift_pin.h"
             --table "${LIFT_AOT_DIR}/lift_table.inc")
         if(LIFT_AOT_NOTE_WRITE)
@@ -208,6 +212,7 @@ if(LIFT_AOT_IR_CLANG AND EXISTS "${LIFT_AOT_AGE_EXE}" AND EXISTS "${LIFT_AOT_CLO
             --ir-target-cpu "${LIFT_AOT_IR_TARGET_CPU}"
             --ir-target-features "${LIFT_AOT_IR_TARGET_FEATURES}"
             --intrinsics "${LIFT_AOT_INTRINSICS}"
+            --fork "${LIFT_AOT_FORK}"
             --pin "${LIFT_AOT_DIR}/lift_pin.h"
             --table "${LIFT_AOT_DIR}/lift_table.inc")
         if(LIFT_AOT_NOTE_WRITE)
@@ -240,6 +245,7 @@ if(LIFT_AOT_IR_CLANG AND EXISTS "${LIFT_AOT_AGE_EXE}" AND EXISTS "${LIFT_AOT_CLO
         COMMAND ${CMAKE_COMMAND} -E make_directory "${LIFT_AOT_DIR}"
         COMMAND $<TARGET_FILE:emulator-lift-gen> ${LIFT_AOT_GEN_STEP2}
         DEPENDS emulator-lift-gen "${LIFT_AOT_CLOSURE}" "${LIFT_AOT_AGE_EXE}" "${LIFT_AOT_INTRINSICS}"
+                "${LIFT_AOT_FORK}"
         COMMENT "lift-aot: closure-gate + roots/PE -> out/aot/lift_aot*.ll (split=${LIFT_AOT_SPLIT}) + lift_pin.h + lift_table.inc"
         VERBATIM)
     # 每份 `.ll` 一条 `clang -c`（互不依赖 ⇒ ninja 天然并行；-Wno-override-module = triple 交给驱动）。
@@ -291,7 +297,7 @@ else()
 endif()
 
 # 顶层两条形状 CTest 与 AOT 测试要读这些值；目录局部变量只在子目录作用域可见 ⇒ 回传给 src/。
-foreach(_lift_v IN ITEMS LIFT_AOT_DIR LIFT_AOT_CLOSURE LIFT_AOT_INTRINSICS LIFT_AOT_AGE_EXE
+foreach(_lift_v IN ITEMS LIFT_AOT_DIR LIFT_AOT_CLOSURE LIFT_AOT_INTRINSICS LIFT_AOT_FORK LIFT_AOT_AGE_EXE
                            LIFT_AOT_IR_TARGET_CPU LIFT_AOT_IR_TARGET_FEATURES LIFT_AOT_OBJS
                            LIFT_AOT_SHAPE LIFT_AOT_SPLIT_ACTUAL)
     set(${_lift_v} "${${_lift_v}}" PARENT_SCOPE)

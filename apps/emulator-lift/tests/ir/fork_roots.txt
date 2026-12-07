@@ -1,0 +1,3 @@
+# `lift-fork-clone` 夹具的根集：只有 fork 清单的**源**单元（`sub_409FF0`）。副本 EA 由
+# `--fork aot/fork.txt` 从它派生（`dst=0x7FFEF100`），⛔ 不写在这里 —— 副本应是**生成器分配的**根。
+0x00409FF0  # sub_409FF0（纯指针链；块 0x0040A00B = 一条 jmp short，被 fork.txt 换成宿主 shim）

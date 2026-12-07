@@ -8381,6 +8381,96 @@ void FnEmit::emitBlock(const GenBlock& block) {
     //   触发集合见 `emitJoinPhi`；phi OFF / 没有需要它的槽 ⇒ 一条 IR 都不发。
     emitJoinPhi(block.ea);
     if (failed_) return;
+    // =================================================================================
+    // ★ fork（`lift-gen --fork`）：**被替换块**。本块的指令一条都不发射，块体 = 一次宿主调用，
+    //   然后**按原块尾的后继**走（`aot/fork.txt` 的 `block ... -> shim=...`）。
+    //
+    // 为什么后缀仍由原块尾决定：fork 的语义是"这个块的**实现**交给宿主 shim，控制流图不变"。
+    //   ⇒ 原块尾是静态 `jmp` ⇒ 走原来那条边；非终结（顺序落空）⇒ 走原来的下一条。
+    //   `call` / `ret` / 间接 `jmp` 的后继是运行期才知道的（返回地址 / 寄存器）⇒ 解析期已硬拒，
+    //   这里再兜一次（生成器内部不一致 ⇒ 失败，⛔ 不发射半个块）。
+    //
+    // 为什么要在调用前**全量交状态**：
+    //   ① flags：shim 可能读 / 写 EFLAGS，而 `%st` 里的 flags 可能还有惰性值（slot 模型）⇒ 把
+    //      "非 Poison"的位先并进 base（Poison = 活性分析证明没人读的位，不动）；
+    //   ② GPR：`--gpr-ssa` 的 seed 是**clean**（前驱的 store 可能按 SSA 跳过）⇒ 只 `flushRegs()`
+    //      的 dirty-only 会把"只在寄存器缓存里"的值漏给宿主。这里是宿主观察点 ⇒ 缓存里的每个
+    //      槽都无条件写回 `%st`（与 `syncBeforeHostCall()` 同一条"宿主看到的是内存里的状态"）。
+    //   调用之后 `invalidateRegs()` + flags 回 FromBase：shim 拥有该块的副作用，后续块重新装载。
+    // =================================================================================
+    if (!block.replace_shim.empty()) {
+        if (block.insns.empty()) {
+            fail("FORK: replaced block bb_" + hexEa(block.ea) + " has no instruction (generator internal inconsistency)");
+            return;
+        }
+        const Insn& tail = block.insns.back();
+        if (block.terminated && (tail.op != Op::Jmp || tail.op0().kind != OpKind::Imm)) {
+            fail("FORK: replaced block bb_" + hexEa(block.ea) +
+                 " has a non-static-jmp terminator (the successor must be known at build time)");
+            return;
+        }
+        syncBeforeHostCall();  // 既有纪律：挂账 tick + 脏寄存器物化（放这里 = 调用点之前）
+        {
+            std::uint8_t obs = 0;
+            for (int b = 0; b < 6; ++b)
+                if (slot_[b] != Slot::Poison) obs |= static_cast<std::uint8_t>(1u << b);
+            materialize(obs);  // 只物化"可观察"的位（Poison = 已经没人要，⛔ 不碰）
+            flushRegs();       // materialize 出来的 flags base
+        }
+        for (int i = 0; i < 8; ++i) {
+            if (reg_cache_[i].empty()) continue;
+            // ⛔ 不用 `flushRegs()`：它只写 dirty；这里要连 clean（SSA seed）的槽一起交出去。
+            add("store i32 " + reg_cache_[i] + ", ptr " + stGep(i) + ", align 4");
+            ++st_store_lines_;
+            reg_dirty_[i] = false;
+        }
+        invalidateRegs();
+        resetFlagsSlots();  // shim 之后 flags 由 shim 写进 `%st` ⇒ 后继从 base 读
+        add("call i32 @" + block.replace_shim + "(ptr %st, ptr %mem, i32 " + i32c(block.ea) + ")");
+        stats_->used_fork_shim = true;
+        stats_->fork_shims.insert(block.replace_shim);
+        ++stats_->fork_block_sites;
+        if (block.terminated) {
+            // 与上面"正常路径的终结块"逐句相同（只跳过被替换块的指令）：jmp 之前的 tick 只有它自己。
+            cur_ea_ = tail.ea;
+            ++pending_ticks_;
+            materialize(need_out_);
+            const std::uint8_t exit_mask = blockExitGprMask(tail);
+            std::vector<std::uint32_t> exit_targets;
+            exit_targets.push_back(genBranchTarget(tail));
+            recordExitMaskIfStats();
+            flushTick();
+            const std::uint8_t b_skip = joinExitSkipMask(block.ea, exit_targets, exit_mask);
+            const std::uint8_t final_mask = static_cast<std::uint8_t>(exit_mask & ~b_skip);
+            flushBlockExit(exit_targets, final_mask);
+            if (a_on_ || ssa_stats_ != nullptr) snapshotExit(block.ea);
+            emitTerminator(tail);
+            return;
+        }
+        // 非终结块（顺序落空）：与正常路径的非终结出口逐句相同。
+        const std::uint32_t next = tail.ea + tail.length;
+        cur_ea_ = tail.ea;
+        materialize(need_out_);
+        flushTick();
+        if (!a_on_ && ssa_stats_ == nullptr) {
+            emitEdge(next);
+            return;
+        }
+        recordExitMaskIfStats();
+        if (ssa_stats_ != nullptr && flushSkipWouldBeFree(block.ea)) {
+            ++ssa_stats_->b_flush_free_blocks;
+            ssa_stats_->b_store_would_skip += static_cast<std::uint64_t>(popcount8(dirtyGprMask()));
+        }
+        const std::uint8_t s1_mask = gprFlushMaskForEdge(next);
+        const std::uint8_t b_skip = joinExitSkipMask(block.ea, {next}, s1_mask);
+        const std::uint8_t final_mask = static_cast<std::uint8_t>(s1_mask & ~b_skip);
+        flushBlockExit({next}, final_mask);
+        snapshotExit(block.ea);
+        suppress_exit_flush_ = true;
+        emitEdge(next);
+        suppress_exit_flush_ = false;
+        return;
+    }
     for (std::size_t i = 0; i < block.insns.size(); ++i) {
         const int index = static_cast<int>(i);
         const Insn& in = block.insns[i];
@@ -9210,6 +9300,13 @@ std::string emitPrologue(const GenClosureStats& closure, const GenEmitStats* sta
     //   它经由 `cpu->mem` 读槽、写 `cpu` 的 EAX/ESP/EIP，并可能执行 shim 体。
     if (stats->used_lift_peek_direct)
         text += "declare i32 @lift_peek_direct(i32, i32, ptr, ptr)\n";
+    // ★ fork（`--fork`）：被替换块调用的宿主 shim。签名 = `(ptr %st, ptr %mem, i32 块首 EA)`；
+    //   返回值**被忽略**（后继由原块尾决定，见 `GenBlock::replace_shim` 的头注）。
+    //   ⚠ 声明**无属性**：shim 经这两个指针读写 guest 状态（与 `lift_one` / `lift_rep_bulk` 同一条
+    //   理由）；给它 `readnone` / `argmemonly` 会让 LLVM 合法地把后面的 load 提前到调用之前。
+    //   名字集合是 `std::set` ⇒ 升序 ⇒ 同一份输入两次生成逐字节相同。
+    for (const std::string& shim : stats->fork_shims)
+        text += "declare i32 @" + shim + "(ptr, ptr, i32)\n";
     // ★ 脚本派发点的宿主钩子（`aot_hook_ea.h` 的 3 个 EA）：无属性（读写 `cpu->mem` 那一层）。
     if (stats->used_instr_hook) text += "declare void @lift_instr_hook(ptr)\n";
     // ★ 检查点 2（D49）：x87 的宿主 helper 与它用到的 LLVM 内建。
