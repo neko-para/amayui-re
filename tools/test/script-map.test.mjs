@@ -50,6 +50,8 @@ const HEX_ALLOWED = new Set([
     'infoit-locals.ts', // ★ **INFOIT 的 guest local**（tab / 滚动首行 / 每 tab 项数 / 列表表体）的唯一真源
     'scriptlet-plans.ts', // ★ **构建期预编译的 scriptlet 字节镜像**（`LOAD_STAGE_PLAN` 等；0x… 是**数据字节**，不是位置 / global）
     'plugin-text-probe.ts', // ★ POC 私有 opcode 探针：0x… 是 **opcode / 纹理槽 / 绘制键 / 计划字节**（数据），入口 pos 已 import `DRAWOBJ_ANIM_TAIL`
+    'bin-builder.ts', // ★ v4 BIN 的**格式常量**（签名 / 头长 / opcode / 字段偏移）；位置与 global 仍走各自真源
+    'plugin-bin-poc.ts', // ★ 脚本 BIN 注册探针：0x… 是 **opcode / scratch global / 魔数**（数据），入口 pos 已 import `DRAWOBJ_SCRIPTLET_JMP`
 ]);
 
 /** 必须 import 常量表的消费方（③）；`dir` 区分根上的入口 / `lib/` 的库 / `routes/` 的路由。 */

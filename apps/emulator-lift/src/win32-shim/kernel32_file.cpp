@@ -1074,6 +1074,53 @@ void createFile(X86& cpu, ShimCall& call, bool wide) {
     }
     const bool must_exist = (disposition == kOpenExisting || disposition == kTruncateExisting);
 
+    // ★ 虚拟只读文件（`Vfs::mountVirtualFile`；插件脚本 BIN 的 AAI/ALF）：
+    //   纯读 + OPEN_EXISTING 才命中；写 / 创建 / 截断 / 删除一律响亮失败（⛔ 不落盘、⛔ 不静默 no-op）。
+    //   句柄复用 C7 的**内存后备**形态（`cached` cookie + `cached_data` + `cached_size`）。
+    if (cpu.vfs->hasVirtualFile(guest)) {
+        const bool write_request = want_write || want_append || disposition != kOpenExisting;
+        if (write_request) {
+            pathFailure(cpu, api, kErrAccessDenied, guest,
+                        "[virtual] 虚拟文件是只读的：写 / 创建 / 截断一律拒绝（不落盘）",
+                        LogLevel::Warn);
+            call.result = kInvalidHandleValue;
+            return;
+        }
+        std::shared_ptr<const std::vector<std::uint8_t>> bytes;
+        if (!cpu.vfs->virtualFile(guest, &bytes) || !bytes) {
+            pathFailure(cpu, api, kErrFileNotFound, guest, "[virtual] 虚拟文件挂载表里找不到");
+            call.result = kInvalidHandleValue;
+            return;
+        }
+        auto* st = new FileState{};
+        st->cached = bytes;
+        st->cached_data = bytes->data();
+        st->cached_size = bytes->size();
+        st->cached_pos = 0;
+        st->guest_path = guest;
+        st->share_mode = share;
+        st->access_mask = access_mask;
+        st->readable = want_read;
+        st->writable = false;
+        const std::uint32_t h = cpu.handles->add(HandleKind::File, st->guest_path.c_str(), st);
+        HandleEntry* entry = cpu.handles->get(h);
+        if (!entry) {
+            delete st;
+            shimAbort("kernel32", api, "句柄表拒绝分配文件句柄（add 后立刻取不到 0x%08X）", h);
+        }
+        entry->destroy = &destroyFile;
+        if (saveTraceEnabled() && isSaveTracePath(st->guest_path)) {
+            saveTrace("CreateFileA \"%s\" virtual-readonly => h=0x%08X size=%llu", guest.c_str(), h,
+                      static_cast<unsigned long long>(st->cached_size));
+        }
+        call.result = h;
+        if (cpu.shims && cpu.shims->trace()) {
+            shimLog("kernel32", api, "0x%08X ⇒ \"%s\"（虚拟只读文件，%llu 字节）", h, guest.c_str(),
+                    static_cast<unsigned long long>(st->cached_size));
+        }
+        return;
+    }
+
     // ★ 写覆盖层（`--game-dir` 只读）：**写请求**走 `resolveForWrite` —— 有 `--appdata` 时落到
     //   影子目录（已有文件先 copy-up），没有时保持旧行为（安装树，下面 `logWriteTarget` 打警告）。
     //   写意图 = 要写位，或 disposition 会创建 / 截断文件；`OPEN_EXISTING` + 只读 = 纯读。
@@ -1785,6 +1832,11 @@ void shimGetFileAttributesA(X86& cpu, ShimCall& call) {
     const char* api = "GetFileAttributesA";
     requireVfs(cpu, api);
     const std::string guest = pathFromCp932(call.str(0), api);
+    // ★ 虚拟只读文件：属性按普通文件（ARCHIVE）报；⛔ 不走 resolve（它返回宿主路径）。
+    if (cpu.vfs->hasVirtualFile(guest)) {
+        call.result = kAttrArchive;
+        return;
+    }
     std::string host;
     std::string why;
     if (!resolveGuest(cpu, guest, &host, &why, /*must_exist=*/true, /*resolve_case=*/true)) {
@@ -1806,6 +1858,12 @@ void shimSetFileAttributesA(X86& cpu, ShimCall& call) {
     const char* api = "SetFileAttributesA";
     requireVfs(cpu, api);
     const std::string guest = pathFromCp932(call.str(0), api);
+    if (cpu.vfs->hasVirtualFile(guest)) {
+        pathFailure(cpu, api, kErrAccessDenied, guest,
+                    "[virtual] 虚拟文件是只读的：SetFileAttributesA 拒绝（⛔ 不落盘）", LogLevel::Warn);
+        call.result = 0;
+        return;
+    }
     const std::uint32_t attrs = call.u32(1);
     std::string host;
     std::string why;
@@ -1865,6 +1923,12 @@ void shimDeleteFileA(X86& cpu, ShimCall& call) {
     const char* api = "DeleteFileA";
     requireVfs(cpu, api);
     const std::string guest = pathFromCp932(call.str(0), api);
+    if (cpu.vfs->hasVirtualFile(guest)) {
+        pathFailure(cpu, api, kErrAccessDenied, guest,
+                    "[virtual] 虚拟文件是只读的：DeleteFileA 拒绝（⛔ 不落盘）", LogLevel::Warn);
+        call.result = 0;
+        return;
+    }
     std::string host;
     std::string why;
     bool install_tree = false;
@@ -1914,6 +1978,13 @@ void shimMoveFileA(X86& cpu, ShimCall& call) {
     requireVfs(cpu, api);
     const std::string src_guest = pathFromCp932(call.str(0), api);
     const std::string dst_guest = pathFromCp932(call.str(1), api);
+    if (cpu.vfs->hasVirtualFile(src_guest) || cpu.vfs->hasVirtualFile(dst_guest)) {
+        pathFailure(cpu, api, kErrAccessDenied, src_guest,
+                    "[virtual] 虚拟文件是只读的：MoveFileA 拒绝（源 / 目标命中虚拟层，⛔ 不落盘）",
+                    LogLevel::Warn);
+        call.result = 0;
+        return;
+    }
     std::string src;
     std::string dst;
     std::string why;

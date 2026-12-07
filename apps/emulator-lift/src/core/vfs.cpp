@@ -2010,6 +2010,27 @@ bool Vfs::find(const std::string& guest_pattern, std::vector<HostDirEntry>* out,
         merged = std::move(install_entries);
     }
 
+    // ★ 虚拟只读文件（vfs.h 的同名段）：并入**最后**一层 ⇒ 同名时虚拟优先。
+    //   ⛔ 不参与 overlay / 影子 / bundle 的优先级（那三层语义一行不动）；虚拟层只覆盖"同一条路径"。
+    if (!virtual_files_.empty()) {
+        const std::string dir_key = foldVirtualKey(absoluteGuest(dir_guest));
+        for (const auto& [key, vf] : virtual_files_) {
+            (void)key;
+            if (vf.dir_key != dir_key) continue;
+            if (!wildcardMatch(last, vf.name)) continue;
+            merged.erase(std::remove_if(merged.begin(), merged.end(), [&](const HostDirEntry& e) {
+                             return sameName(e.name, vf.name);
+                         }),
+                         merged.end());
+            HostDirEntry e;
+            e.name = vf.name;
+            e.is_file = true;
+            e.size = vf.bytes != nullptr ? vf.bytes->size() : 0;
+            e.attributes = kAttrArchive;
+            merged.push_back(std::move(e));
+        }
+    }
+
     // ★ 确定性：永远排序后返回（UTF-8 字节序）；⛔ 不依赖宿主的目录顺序
     std::sort(merged.begin(), merged.end(),
               [](const HostDirEntry& a, const HostDirEntry& b) { return a.name < b.name; });
@@ -2026,12 +2047,72 @@ bool Vfs::isDirectory(const std::string& guest_path) const {
 }
 
 bool Vfs::isFile(const std::string& guest_path) const {
+    if (hasVirtualFile(guest_path)) return true;
     std::string host;
     std::string err;
     if (!resolve(guest_path, &host, &err, /*must_exist=*/true, /*resolve_case=*/true)) return false;
     std::error_code ec;
     return fs::is_regular_file(pathFromUtf8(host), ec) && !ec;
 }
+
+// =======================================================================================
+// 虚拟只读文件（口径见 vfs.h 的同名段）
+// =======================================================================================
+std::string Vfs::foldVirtualKey(const std::string& absolute_text) {
+    std::string out;
+    out.reserve(absolute_text.size());
+    for (char c : absolute_text) {
+        if (c == '/') c = '\\';
+        out.push_back(asciiLowerChar(c));
+    }
+    return out;
+}
+
+std::string Vfs::virtualKeyFor(const std::string& guest_path) const {
+    return foldVirtualKey(absoluteGuest(guest_path));
+}
+
+bool Vfs::mountVirtualFile(const std::string& guest_path, std::vector<std::uint8_t> bytes,
+                           std::string* error) {
+    if (error) error->clear();
+    if (guest_path.empty()) {
+        if (error) *error = "[invalid] 虚拟文件路径为空";
+        return false;
+    }
+    const std::string abs = absoluteGuest(guest_path);
+    const std::string key = foldVirtualKey(abs);
+    const std::string name = baseName(abs);
+    if (name.empty()) {
+        if (error) *error = "[invalid] 虚拟文件路径没有文件名：\"" + abs + "\"";
+        return false;
+    }
+    VirtualFileEntry entry;
+    entry.name = name;
+    entry.dir_key = foldVirtualKey(parentGuest(abs));
+    entry.bytes = std::make_shared<const std::vector<std::uint8_t>>(std::move(bytes));
+    virtual_files_[key] = std::move(entry);
+    // 旧代的正 / 负解析结论可能把这条路径记成"不存在" ⇒ 必须换代。
+    invalidatePathCache();
+    return true;
+}
+
+bool Vfs::virtualFile(const std::string& guest_path,
+                      std::shared_ptr<const std::vector<std::uint8_t>>* bytes) const {
+    const auto it = virtual_files_.find(virtualKeyFor(guest_path));
+    if (it == virtual_files_.end()) return false;
+    if (bytes != nullptr) *bytes = it->second.bytes;
+    return true;
+}
+
+bool Vfs::hasVirtualFile(const std::string& guest_path) const {
+    return virtual_files_.find(virtualKeyFor(guest_path)) != virtual_files_.end();
+}
+
+void Vfs::clearVirtualFiles() {
+    virtual_files_.clear();
+    invalidatePathCache();
+}
+
 
 std::string Vfs::absoluteGuest(const std::string& guest_path) const {
     if (guest_path.empty()) return guestRoot();

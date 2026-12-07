@@ -96,6 +96,7 @@
 #include "host/budget.h"          // Budget（插件回调的预算形状；⛔ 不复述 2 ms / 100k）
 #include "host/instr_hook.h"      // 指令点 → JS 的反向 sink（纯值 / 函数指针，无 JS 类型）
 #include "core/vfs.h"             // openHostFileUtf8（module 文件读取走 UTF-8 宿主路径）
+#include "core/cp932.h"           // utf8ToCp932（ctx.encodeCp932 的码表；⛔ 不在 TS 里维护第二张）
 #include "ui/plugin.h"               // PluginScript / PluginCallHost（语言无关接口）
 
 #include "host/font.h"
@@ -2868,6 +2869,166 @@ Value makeInputApi(Impl& impl) {
     return input;
 }
 
+// ★ 脚本 BIN 注册的两个宿主口（只 RunCtx；2026-12-08）：
+//   · `ctx.encodeCp932(text)` → `number[]`（每个元素 0..255）。**码表在宿主**（`core/cp932.*`；
+//     CP932 是固定标准，⛔ 不在 TS 里维护第二张表）。
+//   · `ctx.mountScriptBins(bins, opts?)` → `number[]`（`0x06000000+i`）。只允许在 `start()` 里调
+//     （`host->inCallback()` = Run 回调；start 是唯一在引擎 boot 之前跑的入口）。
+//     `bins[i] = { name: string, bytes: number[] }`；`opts.backend = "auto"|"virtual"|"shadow"`。
+//   失败 ⇒ **抛 TypeError**（消息带 code），⛔ 不返回空数组冒充成功。
+JSValue jsCtxEncodeCp932(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValueConst* argv) {
+    try {
+        if (argc < 1 || !JS_IsString(argv[0])) {
+            return JS_ThrowTypeError(ctx, "ctx.encodeCp932(text): text 必须是字符串");
+        }
+        std::string text;
+        if (!qjs::toString(ctx, argv[0], &text)) {
+            qjs::clearException(ctx);
+            return JS_ThrowTypeError(ctx, "ctx.encodeCp932: text 读取失败");
+        }
+        std::size_t bad = 0;
+        const std::string bytes = lift::utf8ToCp932(text, &bad);
+        Value arr = newArray(ctx);
+        if (arr.isException()) {
+            qjs::clearException(ctx);
+            return JS_ThrowTypeError(ctx, "ctx.encodeCp932: 分配数组失败");
+        }
+        for (std::size_t i = 0; i < bytes.size(); ++i) {
+            const std::uint8_t b = static_cast<std::uint8_t>(bytes[i]);
+            if (JS_SetPropertyUint32(ctx, arr.raw(), static_cast<std::uint32_t>(i),
+                                     JS_NewInt32(ctx, static_cast<int>(b))) < 0) {
+                qjs::clearException(ctx);
+                return JS_ThrowTypeError(ctx, "ctx.encodeCp932: 写数组元素失败");
+            }
+        }
+        if (bad != 0) {
+            // 不可编码的码位已按 Windows 的 '?' 落成 0x3F；插件仍能拿到字节（不是失败）。
+            // ⚠ 这里没有 host 的 log 面（encode 可在 start 里调），由调用方自己决定是否告警。
+        }
+        return arr.take();
+    } catch (...) {
+        return JS_ThrowTypeError(ctx, "ctx.encodeCp932: 宿主异常（C++ exception at script boundary）");
+    }
+}
+
+JSValue jsCtxMountScriptBins(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValueConst* argv) {
+    try {
+        lift::ui::PluginCallHost* host = callHost(ctx);
+        if (host == nullptr || !host->inCallback()) {
+            return JS_ThrowTypeError(
+                ctx, "ctx.mountScriptBins: 只允许在 start(ctx) 里调用（Run 回调之外不行）");
+        }
+        if (argc < 1 || !JS_IsArray(argv[0])) {
+            return JS_ThrowTypeError(ctx, "ctx.mountScriptBins(bins): bins 必须是数组");
+        }
+        std::uint32_t count = 0;
+        {
+            Value len_v = qjs::getProperty(ctx, argv[0], "length");
+            if (len_v.isException() || !qjs::toUint32(ctx, len_v.raw(), &count)) {
+                qjs::clearException(ctx);
+                return JS_ThrowTypeError(ctx, "ctx.mountScriptBins: bins.length 读取失败");
+            }
+        }
+        if (count == 0) {
+            return JS_ThrowTypeError(ctx, "ctx.mountScriptBins: bins 不能为空");
+        }
+        if (count > 64) {
+            return JS_ThrowTypeError(ctx, "ctx.mountScriptBins: 最多 64 个 BIN（收到 %u）", count);
+        }
+        std::string backend = "auto";
+        if (argc >= 2 && !JS_IsUndefined(argv[1]) && !JS_IsNull(argv[1])) {
+            if (!JS_IsObject(argv[1]) || JS_IsArray(argv[1])) {
+                return JS_ThrowTypeError(ctx, "ctx.mountScriptBins: opts 必须是对象");
+            }
+            Value backend_v = qjs::getProperty(ctx, argv[1], "backend");
+            if (!backend_v.isException() && !backend_v.isUndefined()) {
+                if (!backend_v.isString() || !qjs::toString(ctx, backend_v.raw(), &backend)) {
+                    qjs::clearException(ctx);
+                    return JS_ThrowTypeError(
+                        ctx, "ctx.mountScriptBins: opts.backend 必须是 \"auto\" / \"virtual\" / \"shadow\"");
+                }
+            } else if (backend_v.isException()) {
+                qjs::clearException(ctx);
+                return JS_ThrowTypeError(ctx, "ctx.mountScriptBins: opts.backend 读取失败");
+            }
+        }
+        std::vector<lift::ui::PluginScriptBin> bins;
+        bins.reserve(count);
+        for (std::uint32_t i = 0; i < count; ++i) {
+            Value item(ctx, JS_GetPropertyUint32(ctx, argv[0], i));
+            if (item.isException()) {
+                qjs::clearException(ctx);
+                return JS_ThrowTypeError(ctx, "ctx.mountScriptBins: bins[%u] 读取失败", i);
+            }
+            if (!item.isObject() || JS_IsArray(item.raw())) {
+                return JS_ThrowTypeError(ctx, "ctx.mountScriptBins: bins[%u] 必须是对象", i);
+            }
+            Value name_v = qjs::getProperty(ctx, item.raw(), "name");
+            std::string name;
+            if (name_v.isException() || !name_v.isString() || !qjs::toString(ctx, name_v.raw(), &name)) {
+                qjs::clearException(ctx);
+                return JS_ThrowTypeError(ctx, "ctx.mountScriptBins: bins[%u].name 必须是非空字符串", i);
+            }
+            if (name.empty()) {
+                return JS_ThrowTypeError(ctx, "ctx.mountScriptBins: bins[%u].name 为空", i);
+            }
+            Value bytes_v = qjs::getProperty(ctx, item.raw(), "bytes");
+            if (bytes_v.isException() || !JS_IsArray(bytes_v.raw())) {
+                qjs::clearException(ctx);
+                return JS_ThrowTypeError(ctx, "ctx.mountScriptBins: bins[%u].bytes 必须是 number[]", i);
+            }
+            std::uint32_t byte_count = 0;
+            {
+                Value blen = qjs::getProperty(ctx, bytes_v.raw(), "length");
+                if (blen.isException() || !qjs::toUint32(ctx, blen.raw(), &byte_count)) {
+                    qjs::clearException(ctx);
+                    return JS_ThrowTypeError(ctx, "ctx.mountScriptBins: bins[%u].bytes.length 读取失败", i);
+                }
+            }
+            lift::ui::PluginScriptBin bin;
+            bin.name = std::move(name);
+            bin.bytes.reserve(byte_count);
+            for (std::uint32_t b = 0; b < byte_count; ++b) {
+                Value byte_v(ctx, JS_GetPropertyUint32(ctx, bytes_v.raw(), b));
+                std::uint32_t v = 0;
+                if (byte_v.isException() || !qjs::toUint32(ctx, byte_v.raw(), &v) || v > 255u) {
+                    qjs::clearException(ctx);
+                    return JS_ThrowTypeError(ctx,
+                                             "ctx.mountScriptBins: bins[%u].bytes[%u] 必须是 0..255 的整数", i, b);
+                }
+                bin.bytes.push_back(static_cast<std::uint8_t>(v));
+            }
+            bins.push_back(std::move(bin));
+        }
+        std::vector<std::uint32_t> ids;
+        std::string why;
+        bool ok = false;
+        {
+            HostPause pause(implOf(ctx));
+            ok = host->mountScriptBins(bins, backend, &ids, &why);
+        }
+        if (!ok) {
+            return JS_ThrowTypeError(ctx, "ctx.mountScriptBins 失败（%s）", why.c_str());
+        }
+        Value arr = newArray(ctx);
+        if (arr.isException()) {
+            qjs::clearException(ctx);
+            return JS_ThrowTypeError(ctx, "ctx.mountScriptBins: 分配 id 数组失败");
+        }
+        for (std::size_t i = 0; i < ids.size(); ++i) {
+            if (JS_SetPropertyUint32(ctx, arr.raw(), static_cast<std::uint32_t>(i),
+                                     JS_NewInt64(ctx, static_cast<std::int64_t>(ids[i]))) < 0) {
+                qjs::clearException(ctx);
+                return JS_ThrowTypeError(ctx, "ctx.mountScriptBins: 写 id 数组失败");
+            }
+        }
+        return arr.take();
+    } catch (...) {
+        return JS_ThrowTypeError(ctx,
+                                 "ctx.mountScriptBins: 宿主异常（C++ exception at script boundary）");
+    }
+}
+
 // 组一个 `ctx`（RunCtx）。`is_start` 只影响是否带 `now`（两者都有 —— `start` 也有读数）。
 bool buildRunCtx(Impl& impl, Value* out) {
     JSContext* ctx = impl.ctx;
@@ -2901,6 +3062,9 @@ bool buildRunCtx(Impl& impl, Value* out) {
     //   `off` 门 = `call_host != nullptr`（只减操作 ⇒ tick / 泵 / render 里都能撤）。
     if (ok) ok = setFunction(ctx, obj.raw(), "at", jsCtxAt, 2, nullptr);
     if (ok) ok = setFunction(ctx, obj.raw(), "off", jsCtxOff, 1, nullptr);
+    // ---- 脚本 BIN 注册（`ctx.mountScriptBins` / `ctx.encodeCp932`；只 RunCtx.start）----
+    if (ok) ok = setFunction(ctx, obj.raw(), "mountScriptBins", jsCtxMountScriptBins, 2, nullptr);
+    if (ok) ok = setFunction(ctx, obj.raw(), "encodeCp932", jsCtxEncodeCp932, 1, nullptr);
     if (!ok) qjs::clearException(ctx);
     // ---- appdata = { available, path, stat }（同步只读宿主 I/O；**只 RunCtx**）----
     //   ★ `available=false` 时 `path=null`、`stat` 一律 `{exists:false, error:"no_appdata"}`

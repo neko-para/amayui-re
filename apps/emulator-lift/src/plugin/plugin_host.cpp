@@ -17,6 +17,7 @@
 #include "win32-obj/host_window.h"   // WindowManager（onReadPoint / releaseOwner）
 #include "core/memory.h"        // GuestMemory（attachMemory 的形参）
 #include "core/vfs.h"           // openHostFileUtf8（UTF-8 宿主路径）
+#include "plugin/plugin_script_bins.h"  // ctx.mountScriptBins（AAI/ALF 合成 + 挂载）
 #include "ui/script.h"             // UiHostOps（ctx.profile.* 的既有桥）
 
 namespace lift::plugin {
@@ -498,6 +499,38 @@ void PluginHost::attachMemory(lift::GuestMemory& mem) {
 bool PluginHost::attachAppData(const std::string& appdata_dir, const std::string& install_dir,
                                std::string* err) {
     return appdata_.attach(appdata_dir, install_dir, err);
+}
+
+// `ctx.mountScriptBins`：合成 zone-6 AAI/ALF 并挂到 guest 根（virtual / shadow 两个后端）。
+// ★ 只在 `start()` 的 Run 回调里被 JS 调到（`script_quickjs.cpp` 有门）；这里只做能力检查。
+bool PluginHost::mountScriptBins(const std::vector<lift::ui::PluginScriptBin>& bins,
+                                 const std::string& backend, std::vector<std::uint32_t>* ids,
+                                 std::string* error) {
+    if (ids != nullptr) ids->clear();
+    if (vfs_ == nullptr) {
+        if (error != nullptr) *error = "VFS 未接线（宿主没有 attachVfs）";
+        return false;
+    }
+    lift::plugin::ScriptBinBackend parsed = lift::plugin::ScriptBinBackend::Auto;
+    std::string why;
+    if (!lift::plugin::parseScriptBinBackend(backend, &parsed, &why)) {
+        if (error != nullptr) *error = why;
+        return false;
+    }
+    const bool ok = lift::plugin::mountScriptBins(*vfs_, appdata_.path(), bins, parsed, ids, &why);
+    if (!ok) {
+        if (error != nullptr) *error = why;
+        return false;
+    }
+    // 一行可见读数（mount 成功 = 引擎 boot 枚举前的最新状态）。
+    std::fprintf(stderr, "[plugin] mountScriptBins backend=%s files=%zu ids=", backend.empty() ? "auto" : backend.c_str(),
+                 bins.size());
+    for (std::size_t i = 0; ids != nullptr && i < ids->size(); ++i) {
+        std::fprintf(stderr, "%s0x%08X", i == 0 ? "" : ",", (*ids)[i]);
+    }
+    std::fprintf(stderr, "\n");
+    std::fflush(stderr);
+    return true;
 }
 
 bool PluginHost::attachConfig(std::string* err) { return cfg().attach(appdata_.path(), err); }

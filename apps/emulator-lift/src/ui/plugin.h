@@ -53,6 +53,13 @@ namespace lift::ui {
 // ⛔ 不要把它当产品配置面（`--plugin-param` 是测试 / 诊断口）。
 using PluginParams = std::map<std::string, std::string>;
 
+// `ctx.mountScriptBins` 的输入：`name` = 文件表名（宿主演成 `$6$<name>`），`bytes` = 一个合法 v4 BIN。
+// ★ 宿主侧合成 zone-6 的 `APPEND06.AAI` + `APPEND06.ALF`（标题逐字节复制 `SYS4INI.BIN[+8..NUL)`）。
+struct PluginScriptBin {
+    std::string name;
+    std::vector<std::uint8_t> bytes;
+};
+
 // `ctx.input.status(id)` 的四态（d.ts 的 `"queued" | "applied" | "failed" | "unknown"`）。
 // ★ `IntentQueue::Status::Dropped` 映射成 `"failed"`。
 enum class PluginInputState : std::uint8_t {
@@ -163,6 +170,20 @@ public:
     // ---- EngineRead（同步只读 / 无暂停）----
     virtual bool readGlobal(lift::GlobalKind kind, std::uint32_t id, lift::GlobalValue* out,
                             const char** code) = 0;
+
+    // ---- 脚本 BIN 注册（`ctx.mountScriptBins`；**只 RunCtx.start**）----
+    // 宿主把 bins 合成一份 zone-6 AAI + ALF，挂到 guest 根（虚拟文件或 `<appdata>/Game/` 影子；
+    // backend 由 JS 的 opts 决定：auto / virtual / shadow）。返回统一文件 id：`0x06000000 + i`。
+    // 失败 ⇒ false + `*error`（**响亮**；⛔ 不静默返回空 id）。
+    // 默认实现 = "没接线"（测试夹具不接 VFS / appdata）。
+    virtual bool mountScriptBins(const std::vector<PluginScriptBin>& bins, const std::string& backend,
+                                 std::vector<std::uint32_t>* ids, std::string* error) {
+        (void)bins;
+        (void)backend;
+        (void)ids;
+        if (error != nullptr) *error = "not_wired";
+        return false;
+    }
 
     // ---- Tick.local（**只读 guest**，只 tick 入口用）----
     // ★ 纯虚：唯一实现者 = `PluginHost`。⛔ 不给默认实现 —— 那会让"没接线"静默退化成 `undefined`。

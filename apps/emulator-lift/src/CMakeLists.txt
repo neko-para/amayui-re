@@ -246,6 +246,7 @@ add_library(plugin STATIC
     plugin/guest_read.cpp
     plugin/plugin_host.cpp
     plugin/plugin_appdata.cpp
+    plugin/plugin_script_bins.cpp
     plugin/plugin_config.cpp
     plugin/plugin_patch_index.cpp
     plugin/plugin_search.cpp

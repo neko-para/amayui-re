@@ -1787,6 +1787,10 @@ int runApp(int argc, char** argv, const AppOptions& options) {
     if (!plugin_paths.empty()) {
         plugin_host = std::make_unique<lift::plugin::PluginHost>();
 
+        // ★ ⓪ `ctx.mountScriptBins` 的 VFS 接线（virtual 后端；非拥有）。必须在 `startAll` 之前：
+        //   插件的 `start()` 要在引擎 boot / `*.AAI` 枚举之前把虚拟 AAI/ALF 挂进去。
+        plugin_host->attachVfs(&host.vfs());
+
         // ★ ① `ctx.appdata`：根由宿主绝对化（`Vfs::setAppDataDir` 存的是 CLI 原串）。
         //   没有 `--appdata` ⇒ `available=false`（正常）；根不可用 / 落在安装树 ⇒ 一行 warn + 继续
         //   —— 插件能力缺失不是启动失败（⛔ 不 exit 2）。

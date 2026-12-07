@@ -56,6 +56,7 @@ namespace lift {
 
 class GuestMemory;
 class WindowManager;
+class Vfs;
 
 namespace ui {
 
@@ -115,6 +116,10 @@ public:
     // `ctx.appdata` 的根（**在 `init` / `initFromFile` 之前**由 `aot_main` 调）。
     bool attachAppData(const std::string& appdata_dir, const std::string& install_dir,
                        std::string* err);
+
+    // ★ `ctx.mountScriptBins` 的 VFS 接线（**非拥有**；`startAll` 之前由 `run_app` 调）。
+    //   nullptr ⇒ 只能走 shadow 后端；virtual 后端会响亮失败。
+    void attachVfs(lift::Vfs* vfs) { vfs_ = vfs; }
 
     // `ctx.config`：读 `<--appdata>/plugin-config.json`。
     // 返回 false ⇒ 配置文件坏（调用方 **exit 2**）；true 时 `available=false` 只是"没有 appdata"。
@@ -205,6 +210,9 @@ public:
     lift::plugin::AppDataStat appDataStat(const std::string& rel) override {
         return appdata_.stat(rel);
     }
+    // ---- 脚本 BIN 注册（`ctx.mountScriptBins`；只 RunCtx.start）----
+    bool mountScriptBins(const std::vector<lift::ui::PluginScriptBin>& bins, const std::string& backend,
+                         std::vector<std::uint32_t>* ids, std::string* error) override;
     // ---- Patch（ADV 日文反查；同步宿主 I/O；只 RunCtx）----
     //   ★ 未接索引 / 索引坏 ⇒ `available=false` + `lookup/group` false（JS 侧 `undefined`）。
     bool patchAvailable() const override { return patch_.available(); }
@@ -327,6 +335,8 @@ private:
     std::unique_ptr<GuestEngineRead> read_;
     std::unique_ptr<ui::PluginScript> script_;
     PluginAppData appdata_;
+    // `ctx.mountScriptBins` 的 VFS 接线（非拥有；nullptr = 没接 ⇒ shadow 后端仍可用）。
+    lift::Vfs* vfs_ = nullptr;
     PluginConfig config_;
     // ★ ADV 日文反查索引（`ctx.patch`）：懒加载 + 窄查询；没接（显式 / 缺省都没找到）⇒ available=false。
     PluginPatchIndex patch_;

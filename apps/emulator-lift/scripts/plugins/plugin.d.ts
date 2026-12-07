@@ -359,6 +359,16 @@ declare module "@amayui/lift-plugin" {
         layout(): PatchAdvLayout | undefined;
     }
 
+    /** `ctx.mountScriptBins` 的一个条目：`name` 进文件表（宿主加 `$6$` 前缀），`bytes` = 合法 v4 BIN。 */
+    export interface ScriptBin {
+        readonly name: string;
+        readonly bytes: readonly number[];
+    }
+    /** `ctx.mountScriptBins` 的后端：`auto` = 有 `--appdata` 走 shadow，否则 virtual。 */
+    export interface MountScriptBinsOptions {
+        readonly backend?: "auto" | "virtual" | "shadow";
+    }
+
     /** RunCtx：`start(ctx)` 的参数，也是 `ctx.task(async (t) => …)` 的 continuation 参数。 */
     export interface RunCtx {
         readonly read: ReadApi;
@@ -369,6 +379,21 @@ declare module "@amayui/lift-plugin" {
         readonly params: Readonly<Record<string, string>>;
         readonly appdata: AppDataApi;
         readonly config: ConfigApi;
+        /**
+         * 注册若干脚本 BIN（**只允许在 `start(ctx)` 里调**；宿主会在引擎 boot / `*.AAI` 枚举之前
+         * 合成 zone-6 的 `APPEND06.AAI` + `.ALF` 并挂到 guest 根）。
+         *
+         * 返回统一文件 id（`0x06000000 + i`），`call-script <id>` 装载第 i 个 BIN。
+         * 两个后端（`opts.backend`）：`shadow` 写 `<appdata>/Game/`；`virtual` 挂进 VFS 内存。
+         * 失败 ⇒ **TypeError**（消息带原因），⛔ 不返回空数组。
+         */
+        mountScriptBins(bins: readonly ScriptBin[], opts?: MountScriptBinsOptions): readonly number[];
+        /**
+         * UTF-8 → **CP932 字节**（`number[]`，每个元素 0..255）。码表在宿主（`core/cp932.*`），
+         * ⛔ 插件侧不维护第二张表；不可编码的码位按 Windows 语义落成 `'?'`。
+         * 给 `lib/bin-builder.ts` 的 type 2 内联串参数用。
+         */
+        encodeCp932(text: string): readonly number[];
         readonly profile: ProfileApi;
         /** ADV 日文反查（**只 RunCtx**；缺索引 `available=false`，不崩）。 */
         readonly patch: PatchApi;

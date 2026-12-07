@@ -191,6 +191,15 @@ export const DRAWOBJ_ANIM_DRAW = 0x0ba8;
 // 所以 `plugin-text-probe` 用这个位置当注入点（见 `docs/03-emulator/plugin-script-bins/scriptlet-render.md` §1.3）。
 export const DRAWOBJ_ANIM_TAIL = 0x0c90;
 
+// **DRAWOBJ 入口后的第一条无条件 `8C jmp`**（`DRAWOBJ.BIN` @`0x0064`，`jmp label_0000008c`）：
+// 紧接 `detach-texture 3aca 32`（20 B @0x3C）+ `mov (local-int 2) 1`（20 B @0x50），12 B 后到 `label_00000070`。
+// ⇒ **每次 `call-script 5117` 都走**，与某个对象是否可见 / 是否动画无关。
+// ★ 与 `DRAWOBJ_ANIM_TAIL`（只在可见动画对象的那支到达）的差别：这个 jmp 是**脚本级**入口；
+//   `0x0C90` 只适合"跟着某个可见对象"的注入。
+// ⚠ **它不是"每帧"入口**：FIELD 的绘制批并不每帧跑（实测 30 s / 313 个 Present 帧里
+//   `DRAWOBJ.BIN` 只执行 2 次；相机 pan 时引擎用已有绘制表重绘）⇒ 需要每帧动作时不要拿它当帧钟。
+export const DRAWOBJ_SCRIPTLET_JMP = 0x0064;
+
 // ===========================================================================
 // REIGN.BIN（无 doc；读数 = `scripts/recipes/fellow-switch.plan` 的 ④ + 该文件头的取证口径）
 //

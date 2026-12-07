@@ -23,6 +23,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <list>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -415,6 +416,33 @@ public:
     bool isDirectory(const std::string& guest_path) const;
     bool isFile(const std::string& guest_path) const;
 
+    // ===================================================================================
+    // ★ 虚拟只读文件（插件脚本 BIN 的 `APPEND06.AAI` / `.ALF`；2026-12-08）
+    //
+    //   为什么：插件要在 `start()` 里现场合成一份 zone-6 扩展索引（AAI）+ 数据体（ALF），
+    //   让引擎 boot 时的 `*.AAI` 枚举看到它。`--appdata` 的影子目录是"写盘"，插件运行期没有
+    //   写游戏目录的能力；虚拟文件把这两个字节块**直接挂进 VFS 的读侧**，不落盘。
+    //
+    //   口径（**读**）：
+    //     · 键 = `absoluteGuest()` 折叠（`/`→`\`、ASCII 大小写不敏感）；与既有三层一样大小写不敏感。
+    //     · `resolve()` 不认虚拟文件（它返回宿主路径）⇒ `CreateFileA` / `GetFileAttributesA` /
+    //       `isFile` 先问本层；`find()` 把虚拟条目并入合并结果（同名**虚拟优先**）。
+    //     · 内容以 `shared_ptr<const std::vector<uint8_t>>` 持有 ⇒ 句柄只要拿着 cookie 就不会悬垂
+    //       （与 C7 内容缓存的 `cached` 同一形态）。
+    //   口径（**写**）：挂载只允许启动期（`plugin start()` 之前/之间）；文件本身**只读** ——
+    //     写 / 删 / 改名由 shim 响亮拒绝（`ERROR_ACCESS_DENIED`），⛔ 不落盘、⛔ 不静默 no-op。
+    //   ⛔ 不改变既有三层的优先级与语义；虚拟层只覆盖"同一条 guest 路径"。
+    // ===================================================================================
+    // 挂载（或替换）一个虚拟文件。`guest_path` 收相对 / 绝对 guest 路径；失败 ⇒ false + error。
+    bool mountVirtualFile(const std::string& guest_path, std::vector<std::uint8_t> bytes,
+                          std::string* error = nullptr);
+    // 命中 ⇒ true 并给出内容（非拥有视图由 shared_ptr 续命）；未命中 ⇒ false（error 留空）。
+    bool virtualFile(const std::string& guest_path,
+                     std::shared_ptr<const std::vector<std::uint8_t>>* bytes) const;
+    bool hasVirtualFile(const std::string& guest_path) const;
+    // 清空（测试 / 重挂载前；启动期）。
+    void clearVirtualFiles();
+
     // ★ P4：`imagehlp!MakeSureDirectoryPathExists` 的落点（递归建目录）。
     //   口径（照 Win32 文档 + 引擎的实际用法，见 imagehlp.cpp 的文件头）：
     //   · 路径里**每个分隔符（`\` / `/`）之前**的段都是目录 ⇒ 必须存在；
@@ -607,6 +635,18 @@ private:
     std::string overlay_guest_;
     std::string overlay_host_;
     std::string overlay_sha256_;
+
+    // ---- 虚拟只读文件（见 public 段的同名注释）----
+    struct VirtualFileEntry {
+        std::string name;      // 挂载时的文件名（find() 的 HostDirEntry.name）
+        std::string dir_key;   // 折叠后的父目录 guest 路径（find() 的分组键）
+        std::shared_ptr<const std::vector<std::uint8_t>> bytes;
+    };
+    // 键 = 折叠后的**绝对 guest 路径**；值带 name / dir_key / 内容。
+    std::map<std::string, VirtualFileEntry> virtual_files_;
+    // guest 路径 → 折叠键（`absoluteGuest` + 分隔符归一 + ASCII 小写）。
+    std::string virtualKeyFor(const std::string& guest_path) const;
+    static std::string foldVirtualKey(const std::string& absolute_text);
 };
 
 // 跨平台 FILE_ATTRIBUTE_*（只实现本线用到的几个）
