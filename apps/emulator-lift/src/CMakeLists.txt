@@ -102,6 +102,7 @@ add_library(host STATIC
     host/bundle_manifest.cpp
     host/token_phase0_report.cpp
     host/instr_hook.cpp
+    host/render_join.cpp
     host/pixel_format.cpp)
 target_include_directories(host PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(host PUBLIC core SDL3::SDL3)
@@ -159,7 +160,7 @@ add_library(win32-obj STATIC
     win32-obj/d3d9_pipeline.cpp
     win32-obj/d3d9_gpu.cpp
     win32-obj/d3dx9_sprite.cpp
-    win32-obj/frame_draws.cpp
+    win32-obj/render_element_source.cpp
     win32-obj/d3dx9_x.cpp
     win32-obj/d3dx9_mesh.cpp
     win32-obj/ddraw_surface.cpp

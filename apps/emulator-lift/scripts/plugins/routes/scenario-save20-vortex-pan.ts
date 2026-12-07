@@ -16,7 +16,7 @@
 //     --plugin routes/scenario-save20-vortex-pan --plugin vortex-hud-probe \
 //     --plugin-param '{"save":{"slot":20},"vortexPan":{"dx":96,"dy":48}}'
 //
-// ★ 与 HUD 探针的分工：本文件**不画**任何东西；矩形只由 `vortex-hud-probe` 从 `game.draws()` 画。
+// ★ 与 HUD 探针的分工：本文件**不画**任何东西；矩形只由 `vortex-hud-probe` 从 `game.render()` 的元素画。
 
 import type { PluginModule, RunCtx } from "@amayui/lift-plugin";
 

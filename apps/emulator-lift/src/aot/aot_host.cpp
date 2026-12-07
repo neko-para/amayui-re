@@ -163,9 +163,8 @@ bool AotHost::init(std::string* err) {
     // ★ 帧列表读数源（`game.local_frames()`）：装配期只 bind 两个非 owning 指针
     //   （`mem_` 已 reserve；`control_marker_` 是成员 ⇒ 同一生命周期）。⛔ 这里不读 guest。
     frame_source_.bind(&mem_, &control_marker_);
-    // ★ 本帧 sprite draw 快照源（`game.draws()`）：装配期只 bind guest 内存（非 owning）。
-    //   `install()` 由 `aot_main` 在叠层真的打开时调（headless 不装）。
-    frame_draws_.bind(&mem_);
+    // ★ 渲染元素源（`game.render()` / `game.draws()`）：装配期**不读 guest**（它只拿 opcode /
+    //   操作数 / 宿主纹理创建 / sprite facts）。`install()` 由 `aot_main` 在叠层真的打开时调。
     initialized_ = true;
     return true;
 }

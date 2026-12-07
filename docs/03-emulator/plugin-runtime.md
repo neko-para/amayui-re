@@ -750,7 +750,7 @@ struct Context {
   ★ **宿主段不计入 2 ms**：`stat` 的 C++ 实现包 `HostPause`（与 `ctx.profile.end` 同一原则）。
   ★ 宿主**不知道** title / `set:SavePath`（`set:UseAppDataFolder != 1` 时存档根本不在 appdata）⇒
   存档目录由插件常量拼；`ctx.appdata` 不提供 read / write / 列目录。
-- **`ctx.config`**（2026-11-25 `RunCtx`；**2026-11-26 加回 `RenderCtx`**（7→8 成员，父级裁决）——
+- **`ctx.config`**（2026-11-25 `RunCtx`；**2026-11-26 加回 `RenderCtx`**（四成员之一，父级裁决）——
   render 可经宿主桥**写** `plugin-config.json`，仍⛔ 不做 guest 写 / 任意路径 I/O）：
   配置文件 = **`<--appdata>/plugin-config.json`**（appdata 根；⛔ 不放 `SAVE/`；`clean-appdata.sh`
   的 `rm -rf` 会删它）。信封 `{"version":1,"domains":{"<id>":{...}}}`；值 = **原生 JS 值**
@@ -818,12 +818,13 @@ struct Context {
 - **没有第二个 Input 施加点**：Input 的唯一路径是 `IntentQueue`；EditSink 是 Edit 类，不是 Input。
 - `ctx.log`：一行一条、有界/去重；⛔ 不每读点刷屏。
 - `ctx.profile`：HostAction（`profileBegin/End`）；在下一个汇点执行；不直接改 guest。
-  ★ **S2 起 `RenderCtx` 也有**：`begin(label)` 是 `void`（失败 = TypeError，与 RunCtx 同形）；
-  **`end()` 返回 `{ok, text, error}`**（与旧 UiScript 的 `host.profileEnd()` 同形；S2 复审 I3 的
-  HUD 回传路，报告文本**不再**额外写 stdout）；`end` 走 `HostPause`。RunCtx 的 `end()` 仍是 `void`
-  （报告走 stdout，D-C2-4 不变）。
-- **`RenderCtx` 的成员**（S2；**2026-11-26 起八成员**）：`ui` / `draw` / `read` / `game` / `params` /
-  `log` / `profile` / `config`（`Object.keys(ctx)` **恰好**八个；`run` 仍属 C5 ⇒ `undefined`）。
+  ★ **只 `RunCtx`**：`RenderCtx` 是四成员，**没有** `profile`（旧"八成员"口径已废；
+  `render` 里要诊断请用 `game.render()` / `game.draws()` 的读数）。
+- **`RenderCtx` 的成员**：`ui` / `draw` / `game` / `config`（`Object.keys(ctx)` **恰好**四个；
+  `run` / `read` / `params` / `log` / `profile` 都是 `RunCtx` 的面，**不**装在渲染面）。
+  · `game.render(query?)` = 本帧**渲染元素**（已 join；`elements[].present` 给最终屏幕矩形 /
+    源矩形 / `srcDelta`）；`game.draws()` = 本帧**原始 sprite facts**（诊断）。两者都是方法，
+  ⛔ 不进 `Object.keys(ctx)`。没有源（headless / 叠层没开）⇒ `undefined`。
   · `config` = `{ available, domain(id) }`，与经典 `host.config` **同一份**
     `makeConfigObject(impl, /*render=*/true)`（同一套校验 / 转换 / 回执）；**没有桥 /
     没有 `--appdata` ⇒ `available=false`**（⛔ 不是缺成员：HUD 靠"成员在不在"区分
@@ -1424,7 +1425,7 @@ int global `0xb1b6` → `|0x10` → 写回（`BATTLE_HELP_GLOBAL_ID` / `BATTLE_H
 | AfterPosition | `await position`（停住等） | n/a | n/a | `ctx.trigger.afterPosition`（回调） |
 | AfterScript | `await script`（停住等） | n/a | n/a | `ctx.trigger.afterScript`（脚本电平门） |
 | AtReadPoint | n/a | n/a | n/a | `ctx.atReadPoint` |
-| Profile | `profile_*` | n/a | `host.profileBegin/End` | `ctx.profile.*`（**RunCtx 与 RenderCtx 同形**；S2） |
+| Profile | `profile_*` | n/a | `host.profileBegin/End` | `ctx.profile.*`（**只 RunCtx**；RenderCtx 四成员里没有它） |
 | Quit | `quit` | `quit` | n/a | `ctx.quit()`（请求宿主停机）/`ctx.finish(code)` |
 | AppData | n/a | n/a | n/a | `ctx.appdata.stat`（宿主 I/O；只 appdata 子树、只 RunCtx，⛔ 不是 guest 能力） |
 | Config | n/a | n/a | `host.config`（经典回退 HUD；与 `ctx.config` **同一形状**；无桥 ⇒ `undefined`） | `ctx.config.domain(id).get/has/set/delete/all`（域式 JSON 配置，文件 = `<--appdata>/plugin-config.json`；**RunCtx 与 RenderCtx**） |
@@ -2130,12 +2131,12 @@ C5 是单插件 Run/dispatch 线；三者可与 C2 并行/后置。v3 的 S1/S2 
 
 | 37 | **Timeout 只读点 poll**：arm 记 deadline；atPoint 采样后/releaseDue 前 poll；暂停/headless 不 poll；不自动 finish | 独立 timer 超时；暂停仍触发；自动 exit | `trigger-runner/owner-timeout` + C3 parity |
 
-| 38 | **`ctx.appdata` 只 appdata 子树 / 只 RunCtx**：绝对路径 / `..` / NUL / 空串 / **非法 UTF-8** ⇒ `invalid_path`；canonical 出根 ⇒ `escape`；`available=false` ⇒ `path=null` + `no_appdata`；`--appdata` 是普通文件 / 落在安装树 ⇒ `available=false`（warn + 继续）；`RenderCtx` 没有它 | 路径穿越静默成功（能读安装树 / 用户目录），或非法 UTF-8 退化成"根目录存在"，或 render 里做任意路径 I/O / guest 写 | `plugin-appdata`（`stat-escape` / `stat-absolute` / `stat-nul` / `stat-invalid-utf8` / `stat-symlink-escape` / `attach-not-a-directory`）+ `plugin/api-surface`（RunCtx 有 `appdata`）+ `plugin/render-surface`（精确八成员） |
+| 38 | **`ctx.appdata` 只 appdata 子树 / 只 RunCtx**：绝对路径 / `..` / NUL / 空串 / **非法 UTF-8** ⇒ `invalid_path`；canonical 出根 ⇒ `escape`；`available=false` ⇒ `path=null` + `no_appdata`；`--appdata` 是普通文件 / 落在安装树 ⇒ `available=false`（warn + 继续）；`RenderCtx` 没有它 | 路径穿越静默成功（能读安装树 / 用户目录），或非法 UTF-8 退化成"根目录存在"，或 render 里做任意路径 I/O / guest 写 | `plugin-appdata`（`stat-escape` / `stat-absolute` / `stat-nul` / `stat-invalid-utf8` / `stat-symlink-escape` / `attach-not-a-directory`）+ `plugin/api-surface`（RunCtx 有 `appdata`）+ `plugin/render-surface`（精确四成员） |
 | 39 | **`loadSave` 缺 `.DAT` 在第一个 click 之前收口**：缺文件 **或存档目录不存在** ⇒ `finish(5)` + **0 click**；只查 `.DAT`、只 0..99；无 appdata / `escape` / `invalid_path` / `denied` / `io` / slot≥100 ⇒ 跳过 + 一行 warn | 缺文件退回 30 s 门超时（与"点击被吞"混在一起）；或合法读档被误杀 | `control-script/save-missing-precheck`（临时 appdata，`stagedDepth/depth=0`）+ `loadsave-page/save-missing` / `save-dir-missing` / `save-dir-escape` / `save-present` / `no-appdata` + 变异 `if (!st.exists)` |
 | 40 | **`ctx.appdata.stat` 的宿主段不计入 2 ms**（`HostPause`；与 `ctx.profile.end` 同一原则） | 网络盘 / 杀软 stat 被记成用户 JS 超预算 ⇒ 误报 `callback budget exceeded` | 实现落点 `script_quickjs.cpp` 的 `jsCtxAppDataStat`；现有预算守卫（`plugin/callback-*`）覆盖同一机制，stat 自身暂无专门用例 |
 | 41 | **`ctx.config` 的文件形状 / 值 / 持久化 / 装载期上限**：信封 `version=1` + `domains` 对象 + 域值对象；未知顶层键 / 域内键保留；域自动创建；值只收原生六种（深度 8 / 节点 1024 / 串 8192 / key 128 / 域 256 / 每域 key 1024 / 文件 1 MiB；**set 与 attach 同一套**）；非法 UTF-8 在 set 期 TypeError、装载期 exit 2；`__proto__` / `prototype` / `constructor` 在域 id 与 key 都拒；没有 appdata ⇒ `domain()` 抛 `Error("no_appdata")`；`applied` = 内存已改（只有 `read_only` / `no_appdata` 两个 code）；`set` 只改内存 + **回调末**原子 flush（I/O 失败 warn 一次、后续不重试；序列化/超限失败不熔断）；`HostPause` 含值转换 | 配置文件被静默重写（丢前向兼容键）/ 深层文件在 `get` 递归爆栈而不是 exit 2 / 坏配置被当成"没有配置"继续跑 / `__proto__` 污染原型 / 写盘每 set 一次 / 宿主转换被记进用户 2 ms | `plugin-config` 的 `roundtrip` / `unknown-preserved` / `domain-autocreate` / `bad-json-exit2`（attach 判据）/ `bad-top-level` / `bad-domain-value` / `proto-key` / `limits` / `limits-on-load` / `invalid-utf8` / `no-appdata` / `missing-root` / `document-size` / `read-only-receipt` / `flush-on-callback` / `cross-instance-read` + `plugin/bad-config-exit2`（**进程 exit 2**）+ `control-script/config-roundtrip`（真宿主 + 回调末 flush）+ `plugin/config-host-pause` |
 | 42 | **内建插件参数来源 = config > params > 默认**（`has()` 判"给了"，falsy 也算）；没有 config 时**完全回退**到旧 params 行为 | 内建插件仍只认 `--plugin-param`（用户口径的迁移没发生）；或 `on:0` 被当成"没给" | `plugin/load-save-e2e`（⑥ 用 `plugin-config.json`、**不带** `--plugin-param`）+ `control-script/config-roundtrip` + 三个库文件的域表（`scripts/plugins/README.md`） |
-| 43 | **S2 `--overlay` = `--plugin hud` 预设**：`hud` 保留 id 先于普通根（exe → `LIFT_UI_SCRIPT_DIR`，exe 赢；ASCII 大小写不敏感）；用户插件根里的 `hud.js` ⇒ exit 2；`--overlay` 仍是窗口参数（headless exit 2）；`--plugin hud` 不隐含开窗；**`--overlay` + 显式 `--plugin` 保持旧形状**（有 render ⇒ adopt 取代；无 render ⇒ hud 照画，⛔ 静默无 HUD）；预设不改互斥（`--overlay --input-plan` 仍 exit 5 / `--plugin hud --input-plan` 仍 exit 2）；`--overlay` 不吃 `--plugin-param`；**`--overlay` / `--plugin hud` / 内部 hud 回退（`--overlay` + 无 render 的插件）三方窗口 BMP + guest dump 逐字节相同**；`RenderCtx` = 八成员（含 `config` 与 `profile.end()` 回 `{ok,text,error}` ⇒ PROFILE 四态）；`measure` 的 `bold` 真参与度量；`game` getter 与经典同口径 | `--overlay` 静默换 HUD（装了另一份 hud.js / 被用户文件遮住 / 入口像素不同 / 无 render 插件让 HUD 消失）；或预设把"要窗口"/互斥语义吃掉；或 PROFILE 少一态 / `measure.bold` 被静默忽略 | `plugin-resolve`（`resolve/hud-*` 含大小写）+ `cli-aot-flags`（`overlay-headless-rejected` / `overlay-plugin-param-rejected`，help 面）+ `aot-overlay`（`overlay-headless-rejected` / `plugin-hud-headless` / `plugin-hud-window` / `plugin-hud-equivalence` / `overlay-plus-plugin-wins` / `overlay-with-run-only-plugin` / `overlay-input-plan-exit5` / `overlay-plugin-hud-input-plan-mutex`）+ `plugin/hud-equivalence`（旧/新 loader display list 逐字段，含 INVALID）+ `plugin/render-surface`（八成员）+ `plugin/render-profile` + `plugin/ui-draw-measure-bold` |
+| 43 | **S2 `--overlay` = `--plugin hud` 预设**：`hud` 保留 id 先于普通根（exe → `LIFT_UI_SCRIPT_DIR`，exe 赢；ASCII 大小写不敏感）；用户插件根里的 `hud.js` ⇒ exit 2；`--overlay` 仍是窗口参数（headless exit 2）；`--plugin hud` 不隐含开窗；**`--overlay` + 显式 `--plugin` 保持旧形状**（有 render ⇒ adopt 取代；无 render ⇒ hud 照画，⛔ 静默无 HUD）；预设不改互斥（`--overlay --input-plan` 仍 exit 5 / `--plugin hud --input-plan` 仍 exit 2）；`--overlay` 不吃 `--plugin-param`；**`--overlay` / `--plugin hud` / 内部 hud 回退（`--overlay` + 无 render 的插件）三方窗口 BMP + guest dump 逐字节相同**；`RenderCtx` = 四成员（`ui/draw/game/config`；`game.render` / `game.draws` 是 `game` 上的方法）；`measure` 的 `bold` 真参与度量；`game` getter 与经典同口径 | `--overlay` 静默换 HUD（装了另一份 hud.js / 被用户文件遮住 / 入口像素不同 / 无 render 插件让 HUD 消失）；或预设把"要窗口"/互斥语义吃掉；或 PROFILE 少一态 / `measure.bold` 被静默忽略 | `plugin-resolve`（`resolve/hud-*` 含大小写）+ `cli-aot-flags`（`overlay-headless-rejected` / `overlay-plugin-param-rejected`，help 面）+ `aot-overlay`（`overlay-headless-rejected` / `plugin-hud-headless` / `plugin-hud-window` / `plugin-hud-equivalence` / `overlay-plus-plugin-wins` / `overlay-with-run-only-plugin` / `overlay-input-plan-exit5` / `overlay-plugin-hud-input-plan-mutex`）+ `plugin/hud-equivalence`（旧/新 loader display list 逐字段，含 INVALID）+ `plugin/render-surface`（四成员）+ `plugin/render-profile` + `plugin/ui-draw-measure-bold` |
 | 44 | **指令点钩子的收口 / CAS / 注入可见性（S0）**：hook 归 **Run owner**，Run 的每条收口路径都 `instrHookReleaseOwner`；`patch` 恢复 = **CAS**（当前值仍是我写的编码值才写回），否则计 `restore_conflicts`；持久写（`ctx.edit` / 控制层 `global-set`）**主动撤销** pending；render 期 7 个 `ctx.hook.*` trampoline 一律 TypeError；`--no-s7` / 注入站点 0 ⇒ `at()` 返回 `no_injection`（⛔ 不是永远 hits=0 的假句柄） | Run 结束后仍按条改 guest；窗口里别人的写被静默抹掉；render 里改 hook；插件"装上了但永不命中"且无消息 | `instr-hook`（`patch-restore-cas` / `patch-restore-clean` / `no-injection` / `owner-release` / `patch-edit-cancels-pending`）+ `plugin/hook-release-{fail,done,budget}` + `plugin/render-stored-runctx-rejected`（OPS 含 hook）+ 变异 `--match instr-hook` |
 | 45 | **指令点回调只读 + 每入口 drain（S2a）**：sink 分发在 entries 遍历**之后**；`handle.onTick(fn)` 每句柄一个、tick 只有 `{id,script,pos,opcode?,log}`、`inCallback()` 恒 false；handler 失败只摘 handler（`hit #N` 一行）不 fail Run；每个 host→JS 入口在**同一 CPU 预算窗**内 drain microtask；Run 收口 `on_released` 释放 JS 值、之后 probe 不再调 JS | tick 里能改 guest / 跑 `fail`；JS 回调改 hook 表导致遍历 UB；`await` continuation 漏到下一入口；忙等 await 卡死 guest；Run 结束后仍在跑 JS | `instr-hook/sink-*` + `plugin/point-hit*` + `drain-per-entry` / `drain-budget` + `core-shape` ⑦/⑧ + 变异 `--match 'sink-hit'` / `--match 'drain'` |
 | 46 | **异步面（S2b）**：`once` 只收 `{script,pos}` + `timeoutMs>0`；超时 = reject → 泵 drain → `fail Run`；`task` 返回 Promise 才接受、rejected ⇒ fail Run；`pump` 只在读点 + `renderFrame`；Run 存活 = `tasks ∪ onces ∪ onTick 订阅` 为空才收口；`start` 可单独存在（`onTrigger` 单独仍拒） | 永不结束的 once / once 泄漏 hook；task 拒绝被静默吞；Run 提前 done 把 task 杀掉 / 或永不收口；loader 把 onTrigger-only 当可用 | `plugin/once-resolve` / `once-timeout` / `task-await` / `task-await-close` / `task-keeps-run` / `task-reject` / `pump-budget` / `module-start-only` + 3 条变异 |

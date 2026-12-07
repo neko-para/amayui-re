@@ -2072,11 +2072,11 @@ int runApp(int argc, char** argv, const AppOptions& options) {
                 // ★ 宿主能力表（`host.profileBegin/End`；切片 3）：与 frame source 同一装配点。
                 //   生命周期 = `AotHost` 成员；sink 由 `presenter()` 拥有 ⇒ 先于 host 析构。
                 sink->setUiHostOps(host.uiHostOps());
-                // ★ 本帧 sprite draw 快照（`game.draws()`）：**只在叠层打开时**挂观察者
+                // ★ 渲染元素（`game.render()` / `game.draws()`）：**只在叠层打开时**装
                 //   （headless / 没有 render 插件 ⇒ 一次都不装，guest draw 路径零成本）。
-                //   数据面 = D3DXSprite 最终提交给后缓冲的四角（引擎矩阵之后，含相机）。
-                sink->setUiDrawSource(host.drawSource());
-                host.drawSource()->install();
+                //   数据面 = 脚本 opcode 影子表 + 宿主纹理创建 + D3DXSprite 最终提交给后缓冲的四角。
+                sink->setUiRenderSource(host.renderSource());
+                host.renderSource()->install();
             }
         }
         // ★ AOT 没有输入脚本 / 交互图（那是解释器臂的宿主控制面）⇒ 泵里只有 SDL 事件。

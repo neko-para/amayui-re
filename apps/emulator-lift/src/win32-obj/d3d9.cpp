@@ -9,6 +9,7 @@
 //   ⛔ 不是"返回 S_OK 就算做了"。
 #include "win32-obj/d3d9.h"
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <cstdarg>
@@ -1314,6 +1315,30 @@ bool surfaceFormatForD3DFormat(std::uint32_t format, SurfaceFormat* out) {
     return formatForD3dFormat(format, out);
 }
 
+// ★ Phase 1：纹理创建观察者（单线程；见 d3d9.h）。
+struct TextureCreateObserverEntry {
+    void* user = nullptr;
+    TextureCreateObserver fn = nullptr;
+};
+std::vector<TextureCreateObserverEntry> g_texture_observers;
+
+void textureCreateAddObserver(void* user, TextureCreateObserver fn) {
+    for (TextureCreateObserverEntry& entry : g_texture_observers) {
+        if (entry.user == user) {
+            entry.fn = fn;
+            return;
+        }
+    }
+    g_texture_observers.push_back({user, fn});
+}
+
+void textureCreateRemoveObserver(void* user) {
+    g_texture_observers.erase(
+        std::remove_if(g_texture_observers.begin(), g_texture_observers.end(),
+                       [user](const TextureCreateObserverEntry& entry) { return entry.user == user; }),
+        g_texture_observers.end());
+}
+
 std::uint32_t createTextureState(X86& cpu, std::uint32_t device_object, std::uint32_t width,
                                  std::uint32_t height, std::uint32_t levels, std::uint32_t usage,
                                  std::uint32_t format, std::uint32_t pool, std::string* why,
@@ -1396,6 +1421,20 @@ std::uint32_t createTextureState(X86& cpu, std::uint32_t device_object, std::uin
             " ⇒ 像素块 0x%08X / 状态块 0x%08X%s",
             width, height, format, fmt.bpp, gs ? gs->pitch : 0u, levels, usage, pool, device_object, arena,
             state, standalone ? "（独立 RT 表面）" : "");
+    // ★ Phase 1：纹理创建观察者（**只读**广播）。放在 serial / 尺寸都写好之后、返回之前 ——
+    //   消费方拿到的是可直接 join 的身份。没有观察者时只付一次空 vector 检查。
+    if (!g_texture_observers.empty()) {
+        TextureCreateObs obs;
+        obs.serial = serial;
+        obs.width = width;
+        obs.height = height;
+        obs.usage = usage;
+        obs.state_ea = state;
+        obs.device_ea = device_object;
+        for (const TextureCreateObserverEntry& entry : g_texture_observers) {
+            if (entry.fn != nullptr) entry.fn(entry.user, obs);
+        }
+    }
     return state;
 }
 

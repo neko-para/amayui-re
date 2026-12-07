@@ -1999,6 +1999,158 @@ void caseEditLocalSet() {
 
 }  // namespace
 
+// =====================================================================================
+// ㉕ Phase 1 · 通用**操作数求值**（`instr-hook/operand-capture`）
+//
+//   红 = 影子表读错 key / 纹理槽 / src（`draw-texture` 的 8 个操作数可以是立即数 / local-int /
+//   local-ptr / global-int）。判据 = `sub_41BF50` 的 case 集：0/1/3/4/9/0xA/0xC/0xD；
+//   DEC（int 语义）与 local-ptr 的**解引用**各一条；解析失败 ⇒ `last_ops_ok` 清位（⛔ 不编 0）。
+// =====================================================================================
+struct DispatchSink {
+    int dispatch = 0;
+    int hits = 0;
+    bool dispatch_before_hits = true;
+};
+
+void dispatchOnly(void* user) {
+    auto* sink = static_cast<DispatchSink*>(user);
+    sink->dispatch += 1;
+    if (sink->hits > 0) sink->dispatch_before_hits = false;
+}
+
+void dispatchHit(void* user, const L::InstrHit* /*hits*/, std::size_t count) {
+    auto* sink = static_cast<DispatchSink*>(user);
+    if (count > 0) sink->hits += 1;
+}
+
+void putOperand(L::GuestMemory& mem, std::uint32_t pc, std::uint32_t index, std::uint32_t type,
+                std::uint32_t raw) {
+    LIFT_CHECK(put32(mem, pc + 4u + 8u * index, type));
+    LIFT_CHECK(put32(mem, pc + 8u + 8u * index, raw));
+}
+
+void caseOperandCapture() {
+    lift_test::g_current_case = "instr-hook/operand-capture";
+    L::instrHookClear();
+    L::instrHookSetInjectionSites(1u);
+    L::GuestMemory mem;
+    LIFT_CHECK(makeFakeEngine(mem));
+    L::X86 cpu;
+    cpu.mem = &mem;
+
+    // 指令 = 0x1FB + 8 个操作数。
+    LIFT_CHECK(put32(mem, kPcA, 0x1FBu));
+    // local-int 1 = 105（ENC）；local-int 2 = float 位型 1.0。
+    LIFT_CHECK(put32(mem, kIntPool + 4u, enc(105u)));
+    LIFT_CHECK(put32(mem, kIntPool + 8u, 0x3F800000u));
+    // global-int kGlobalIndex = 7（ENC）。
+    LIFT_CHECK(put32(mem, kIntPool + 4u * kGlobalIndex, enc(7u)));
+    // global-float 池：base 指 kIntPool + 0x800，count = 4，槽 0 = 2.0f 的位型。
+    constexpr std::uint32_t kFloatBase = kIntPool + 0x800u;
+    LIFT_CHECK(put32(mem, kEngine + 0x0005D808u, kFloatBase));
+    LIFT_CHECK(put32(mem, kEngine + 0x0005D7ECu, 4u));
+    LIFT_CHECK(put32(mem, kFloatBase, 0x40000000u));
+    // local-ptr 1 → kTarget2，指向的 dword = 语义 9（ENC）。
+    constexpr std::uint32_t kTarget2 = kIntPool + 0x40u;
+    LIFT_CHECK(put32(mem, kPtrSlot + 4u, kTarget2));
+    LIFT_CHECK(put32(mem, kTarget2, enc(9u)));
+
+    putOperand(mem, kPcA, 0u, 0u, 0x3A9Cu);      // 立即数
+    putOperand(mem, kPcA, 1u, 9u, 1u);           // local-int 1
+    putOperand(mem, kPcA, 2u, 3u, kGlobalIndex); // global-int
+    putOperand(mem, kPcA, 3u, 0xCu, 1u);         // local-ptr 1（解引用 + DEC）
+    putOperand(mem, kPcA, 4u, 0xDu, 1u);         // local-float-ptr
+    putOperand(mem, kPcA, 5u, 0xAu, 2u);         // local-float
+    putOperand(mem, kPcA, 6u, 4u, 0u);           // global-float
+    putOperand(mem, kPcA, 7u, 1u, 0x3F800000u);  // float 立即数
+
+    bool added = false;
+    const std::uint32_t h =
+        addExHook(0x71u, L::InstrHookForm::Opcode, std::string(), 0x1FBu, 0, L::InstrHookKind::Sub,
+                  &added);
+    LIFT_CHECK(added);
+    LIFT_CHECK(L::instrHookSetOperandCapture(h, 8u));
+    L::InstrHookStatus st;
+    dispatchAt(mem, cpu, kPosA);
+    LIFT_CHECK(L::instrHookStats(h, &st));
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(st.last_ops.size()), 8);
+    LIFT_CHECK_EQ_U32(st.last_ops_ok, 0xFFu);
+    if (st.last_ops.size() == 8) {
+        LIFT_CHECK_EQ_U32(st.last_ops[0], 0x3A9Cu);
+        LIFT_CHECK_EQ_U32(st.last_ops[1], 105u);
+        LIFT_CHECK_EQ_U32(st.last_ops[2], 7u);
+        LIFT_CHECK_EQ_U32(st.last_ops[3], 9u);
+        // local-float-ptr 1 指向的 dword 就是上面为 local-ptr 写的 enc(9)（裸位型，不 DEC）。
+        LIFT_CHECK_EQ_U32(st.last_ops[4], enc(9u));
+        LIFT_CHECK_EQ_U32(st.last_ops[5], 0x3F800000u);
+        LIFT_CHECK_EQ_U32(st.last_ops[6], 0x40000000u);
+        LIFT_CHECK_EQ_U32(st.last_ops[7], 0x3F800000u);
+    }
+
+    // 负控制：local-ptr 下标越界（ptr_count = 2）⇒ 只清那一位，其余仍解析成功。
+    putOperand(mem, kPcA, 4u, 0xCu, 5u);
+    dispatchAt(mem, cpu, kPosA);
+    LIFT_CHECK(L::instrHookStats(h, &st));
+    LIFT_CHECK_EQ_U32(st.last_ops_ok, 0xEFu);  // bit4 清 0
+
+    // 负控制：字符串 / 未覆盖 type ⇒ 清位（⛔ 不猜 0）。
+    putOperand(mem, kPcA, 4u, 2u, 0u);
+    dispatchAt(mem, cpu, kPosA);
+    LIFT_CHECK(L::instrHookStats(h, &st));
+    LIFT_CHECK_EQ_U32(st.last_ops_ok, 0xEFu);
+
+    L::instrHookReleaseOwner(0x71u);
+}
+
+// =====================================================================================
+// ㉖ Phase 1 · `on_dispatch`（`instr-hook/on-dispatch`）
+//
+//   红 = 纹理创建窗口永不关闭（下一条指令建的纹理被错归到上一条绑定）或每条指令白付回调。
+//   判据：`wants_dispatch=true` 的 sink 在**每条**脚本指令派发前各调一次（没有命中也会调），
+//   且**先于** `on_hits`；`wants_dispatch=false` ⇒ 一次都不调。
+// =====================================================================================
+void caseOnDispatch() {
+    lift_test::g_current_case = "instr-hook/on-dispatch";
+    L::instrHookClear();
+    L::instrHookSetInjectionSites(1u);
+    L::GuestMemory mem;
+    LIFT_CHECK(makeFakeEngine(mem));
+    L::X86 cpu;
+    cpu.mem = &mem;
+    LIFT_CHECK(put32(mem, kPcA, kOpcode));
+
+    DispatchSink sink;
+    L::InstrHookSink hooks;
+    hooks.user = &sink;
+    hooks.on_hits = &dispatchHit;
+    hooks.on_dispatch = &dispatchOnly;
+    hooks.wants_dispatch = true;
+    L::instrHookAddSink(hooks);
+
+    bool added = false;
+    const std::uint32_t h = addHook(0x72u, kPosA, &added);
+    LIFT_CHECK(added);
+    dispatchAt(mem, cpu, kPosA);
+    LIFT_CHECK_EQ_I64(sink.dispatch, 1);
+    LIFT_CHECK_EQ_I64(sink.hits, 1);
+    LIFT_CHECK(sink.dispatch_before_hits);
+    // 没有命中的指令也调（窗口必须关）。
+    dispatchAt(mem, cpu, kPosB);
+    LIFT_CHECK_EQ_I64(sink.dispatch, 2);
+    LIFT_CHECK_EQ_I64(sink.hits, 1);
+
+    // wants_dispatch=false ⇒ 不付费。
+    L::InstrHookSink lazy;
+    lazy.user = &sink;
+    lazy.on_dispatch = &dispatchOnly;
+    lazy.wants_dispatch = false;
+    L::instrHookAddSink(lazy);  // 同一 user ⇒ 替换成 lazy
+    dispatchAt(mem, cpu, kPosA);
+    LIFT_CHECK_EQ_I64(sink.dispatch, 2);  // 没涨
+    L::instrHookReleaseOwner(0x72u);
+    L::instrHookRemoveSink(&sink);
+}
+
 int main() {
     // 缺省 = 视作可用（纯 runtime 场景）；① 之后把它摆回原状，避免用例间串味。
     lift::instrHookSetInjectionSites(1u);
@@ -2037,5 +2189,8 @@ int main() {
     caseScriptletImage();
     // ---- `tick.edit.local.set`（持久写：只当前帧、不还原；与 tick.patch 对照）----
     caseEditLocalSet();
+    // ---- Phase 1（渲染元素）：通用操作数求值 + on_dispatch ----
+    caseOperandCapture();
+    caseOnDispatch();
     return lift_test::finish("instr-hook");
 }

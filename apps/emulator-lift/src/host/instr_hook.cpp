@@ -100,6 +100,10 @@ struct Entry {
     std::vector<std::uint32_t> last_ints;
     std::vector<std::uint32_t> last_ptrs;
     std::vector<std::uint32_t> last_targets;
+    // ★ Phase 1：操作数求值（第 i 个操作数 = `last_ops[i]`；bit i of `last_ops_ok`）。
+    std::uint32_t cap_ops = 0;
+    std::vector<std::uint32_t> last_ops;
+    std::uint32_t last_ops_ok = 0;
 };
 
 // ★ S2c-2：pending 从"单槽"变成"多槽 + 同址合并"。
@@ -142,6 +146,8 @@ struct State {
     //   `recomputeGates()` 在 add / remove / releaseOwner / clear 之后维护；没有 opcode 订阅时
     //   probe 不必每拍多付一次 `rd32(pc)`（`Want sink` 那一次仍然只在**命中后**才付）。
     bool has_opcode_entry = false;
+    // ★ Phase 1：表里有没有 `wants_dispatch=true` 的 sink（`on_dispatch` 的每拍闸门）。
+    bool has_dispatch_sink = false;
     // ★ S2c-2：`on_hits` 正在跑（`tick.patch` 的 one-shot 注册门）+ 本拍的序号与现场。
     //   `probe_serial` 每拍 +1；`hit_serial == probe_serial` ⇒ "这条 entry 本次命中"。
     //   `probe_frame` / `probe_mem` 只在 `on_hits` 期间非空（`instrHookSetTickPatch` 用它解析地址）。
@@ -473,6 +479,14 @@ void recomputeGates() {
         }
     }
     st.has_opcode_entry = opcode;
+    bool dispatch = false;
+    for (const InstrHookSink& sink : st.sinks) {
+        if (sink.wants_dispatch && sink.on_dispatch != nullptr) {
+            dispatch = true;
+            break;
+        }
+    }
+    st.has_dispatch_sink = dispatch;
 }
 
 bool targetAddressIn(GuestMemory& mem, const Frame& f, InstrPatchKind kind, std::uint32_t index,
@@ -543,6 +557,86 @@ void captureLocals(const GuestMemory& mem, const Frame& f, Entry* e) {
 }
 
 /**
+ * ★ Phase 1：求值 `cap_ops` 个操作数（`sub_41BF50` 的 case 集；见头文件的口径）。
+ *   指令布局：`[u32 opcode][u32 type][u32 raw] × argc`；第 i 个（0 基）的 type 在 `pc+4+8i`。
+ *   ⛔ 解析失败只清 `last_ops_ok` 的那一位，不编 0（读方必须看位）。
+ */
+bool evalOperand(const GuestMemory& mem, const Frame& f, std::uint32_t index, std::uint32_t* out) {
+    std::uint32_t type = 0;
+    std::uint32_t raw = 0;
+    if (!read32(mem, f.pc + 4u + 8u * index, &type)) return false;
+    if (!read32(mem, f.pc + 8u + 8u * index, &raw)) return false;
+    switch (type) {
+        case 0:  // 立即数（int）
+        case 1:  // float 立即数（IEEE 位型）
+            *out = raw;
+            return true;
+        case 3: {  // global-int（DEC）
+            std::uint32_t base = 0;
+            std::uint32_t count = 0;
+            std::uint32_t key = 0;
+            if (!read32(mem, f.engine + kGlobalIntBase, &base) || base == 0) return false;
+            if (!read32(mem, f.engine + kGlobalIntCount, &count)) return false;
+            if (raw >= count) return false;
+            std::uint32_t v = 0;
+            if (!read32(mem, base + 4u * raw, &v)) return false;
+            if (!read32(mem, f.engine + kCodecKeyOffset, &key)) return false;
+            *out = decodeInt(v, key);
+            return true;
+        }
+        case 4: {  // global-float（裸位型）
+            std::uint32_t base = 0;
+            std::uint32_t count = 0;
+            if (!read32(mem, f.engine + 0x0005D808u, &base) || base == 0) return false;
+            if (!read32(mem, f.engine + 0x0005D7ECu, &count)) return false;
+            if (raw >= count) return false;
+            return read32(mem, base + 4u * raw, out);
+        }
+        case 9: {  // local-int（DEC）
+            if (raw >= f.int_count) return false;
+            std::uint32_t v = 0;
+            if (!read32(mem, f.int_base + 4u * raw, &v)) return false;
+            *out = f.has_key ? decodeInt(v, f.key) : v;
+            return true;
+        }
+        case 0xA: {  // local-float（裸位型）
+            if (raw >= f.int_count) return false;
+            return read32(mem, f.int_base + 4u * raw, out);
+        }
+        case 0xC: {  // local-ptr（**解引用**后 DEC）
+            if (raw >= f.ptr_count) return false;
+            std::uint32_t p = 0;
+            if (!read32(mem, f.ptr_base + 4u * raw, &p) || p == 0) return false;
+            std::uint32_t v = 0;
+            if (!read32(mem, p, &v)) return false;
+            *out = f.has_key ? decodeInt(v, f.key) : v;
+            return true;
+        }
+        case 0xD: {  // local-float-ptr（解引用后裸位型）
+            if (raw >= f.ptr_count) return false;
+            std::uint32_t p = 0;
+            if (!read32(mem, f.ptr_base + 4u * raw, &p) || p == 0) return false;
+            return read32(mem, p, out);
+        }
+        default:
+            return false;  // 字符串 / 未覆盖的类型：⛔ 不猜
+    }
+}
+
+void captureOperands(const GuestMemory& mem, const Frame& f, Entry* e) {
+    const std::uint32_t n = e->cap_ops < 16u ? e->cap_ops : 16u;
+    e->last_ops.assign(n, 0u);
+    e->last_ops_ok = 0;
+    for (std::uint32_t i = 0; i < n; ++i) {
+        std::uint32_t v = 0;
+        if (evalOperand(mem, f, i, &v)) {
+            e->last_ops[i] = v;
+            e->last_ops_ok |= (1u << i);
+        }
+    }
+}
+
+/**
  * ★ S2a：条目被摘掉时逐条通知 sink（ui 层据此释放对应的 JS handler）。
  * 调用纪律：**必须在 `erase` / `remove_if` / `clear` 之后**调（⛔ 不要在谓词里调 ——
  * sink 会跑 JS，JS 一旦能改表就会让遍历中的容器失效）；`id` 由调用方先存成局部值。
@@ -577,10 +671,15 @@ void instrHookAddSink(const InstrHookSink& sink) {
     for (InstrHookSink& s : st.sinks) {
         if (s.user == sink.user) {
             s = sink;
+            recomputeGates();
+            if (s.wants_dispatch && s.on_dispatch != nullptr) g_active.store(true, std::memory_order_relaxed);
             return;
         }
     }
     st.sinks.push_back(sink);
+    recomputeGates();
+    // ★ 只有 dispatch sink（没有 hook 条目）也必须让 probe 跑起来（否则 `on_dispatch` 永远不触发）。
+    if (sink.wants_dispatch && sink.on_dispatch != nullptr) g_active.store(true, std::memory_order_relaxed);
 }
 
 void instrHookRemoveSink(void* user) {
@@ -588,6 +687,8 @@ void instrHookRemoveSink(void* user) {
     st.sinks.erase(std::remove_if(st.sinks.begin(), st.sinks.end(),
                                   [user](const InstrHookSink& s) { return s.user == user; }),
                    st.sinks.end());
+    recomputeGates();
+    if (st.entries.empty() && !st.has_dispatch_sink) g_active.store(false, std::memory_order_relaxed);
 }
 
 bool instrHookHasSink() { return !state().sinks.empty(); }
@@ -926,6 +1027,15 @@ bool instrHookSetCapture(std::uint32_t handle, const std::vector<std::uint32_t>&
     return true;
 }
 
+bool instrHookSetOperandCapture(std::uint32_t handle, std::uint32_t count) {
+    Entry* e = findEntry(handle);
+    if (e == nullptr) return false;
+    e->cap_ops = count > 16u ? 16u : count;
+    e->last_ops.clear();
+    e->last_ops_ok = 0;
+    return true;
+}
+
 bool instrHookStats(std::uint32_t handle, InstrHookStatus* out) {
     const Entry* e = findEntry(handle);
     if (e == nullptr) return false;
@@ -951,6 +1061,8 @@ bool instrHookStats(std::uint32_t handle, InstrHookStatus* out) {
     s.last_ints = e->last_ints;
     s.last_ptrs = e->last_ptrs;
     s.last_ptr_targets = e->last_targets;
+    s.last_ops = e->last_ops;
+    s.last_ops_ok = e->last_ops_ok;
     *out = std::move(s);
     return true;
 }
@@ -1066,6 +1178,8 @@ std::vector<InstrHookStatus> instrHookList() {
         s.last_ints = e.last_ints;
         s.last_ptrs = e.last_ptrs;
         s.last_ptr_targets = e.last_targets;
+        s.last_ops = e.last_ops;
+        s.last_ops_ok = e.last_ops_ok;
         out.push_back(std::move(s));
     }
     return out;
@@ -1088,6 +1202,13 @@ void instrHookProbe(X86& cpu) {
     // pos 只在脚本体里有效（0 = 非法）。scratch 的 pc 已经在上面被 scriptlet 吃掉；
     // 走到这里还越界 ⇒ 不是任何脚本指令，⛔ 不派发（尤其不让 `{script}` 形态误命中）。
     if (f.body == 0 || f.pc < f.body || (f.pc - f.body) > kMaxScriptBodyBytes) return;
+    // ★ Phase 1：每条脚本指令派发前一次（没有命中也会调）—— 关"绑定 opcode 的纹理创建窗口"。
+    //   位置在**匹配之前**：上一条指令的 handler 已经返回，窗口在这里结算最精确。
+    if (st.has_dispatch_sink) {
+        for (const InstrHookSink& sink : st.sinks) {
+            if (sink.wants_dispatch && sink.on_dispatch != nullptr) sink.on_dispatch(sink.user);
+        }
+    }
     // 本拍序号：`hit_serial == probe_serial` ⇒ "这条 entry 本拍命中"（`tick.patch` 的判据）。
     st.probe_serial += 1;
 
@@ -1125,6 +1246,7 @@ void instrHookProbe(X86& cpu) {
             }
         }
         if (!e.cap_ints.empty() || !e.cap_ptrs.empty()) captureLocals(*cpu.mem, f, &e);
+        if (e.cap_ops != 0) captureOperands(*cpu.mem, f, &e);
         if (!e.patch) continue;
         if (e.max_hits != 0 && e.hits > e.max_hits) continue;
 

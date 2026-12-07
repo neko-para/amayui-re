@@ -442,53 +442,165 @@ declare module "@amayui/lift-plugin" {
         readonly state: UiState;
     }
 
-    /**
-     * 本帧**真的提交给 guest 后缓冲**的一条 sprite（`game.draws()` 的 `sprites` 元素）。
-     *
-     * ★ 坐标 = guest 后缓冲像素（与 `ctx.draw` 的 1280×720 参考系同一空间），**已经含**引擎的
-     *   相机 / 场景变换（地图拖动 `0x229` 的 `b22c/b22d` 那一层）⇒ 插件**不要**再自己加相机。
-     * ★ 这是**原型面**：最终绘制处拿不到脚本的 `type` / 当前动画帧号，只有纹理身份与源矩形。
-     */
-    export interface DrawSprite {
-        /** 纹理身份（进程内唯一、永不复用；0 = 无纹理）。 */
-        readonly texture: number;
-        /** 纹理尺寸（像素；0 = 无纹理）。 */
-        readonly textureWidth: number;
-        readonly textureHeight: number;
-        /** 最终屏幕矩形（后缓冲像素；右/下开区间）。 */
+    /** 渲染元素的视觉类别（与脚本来源 opcode 正交）。 */
+    export type RenderKind = "sprite" | "mesh" | "text" | "fill" | "movie" | "unknown";
+    /** 影子表的类别（Phase 1 只有 `draw-item`）。 */
+    export type RenderTable = "draw-item" | "mesh" | "text" | "host";
+    /** 元素与最终 draw 事实的关联状态。 */
+    export type RenderJoin = "none" | "exact" | "ordered" | "ambiguous" | "stale";
+
+    export interface RenderRect {
         readonly x: number;
         readonly y: number;
         readonly w: number;
         readonly h: number;
-        /** 真的提交了 **且** 与后缓冲相交（完全在屏外的条目仍在表里，但这里是 false）。 */
-        readonly visible: boolean;
-        /** 源矩形（**已含**引擎的动画帧偏移）。 */
+    }
+
+    /** 一个分块（普通纹理 1 条；`DividedTexture` 1..N 条）。 */
+    export interface RenderPart {
+        readonly screen: RenderRect;
         readonly srcX: number;
         readonly srcY: number;
         readonly srcW: number;
         readonly srcH: number;
-        /** 本帧内真的提交给后缓冲的 sprite 序（0 = 先）。 */
+    }
+
+    /** 本 Present 的最终 draw 结果（join 成功才有）。 */
+    export interface RenderPresent {
+        /** 合并后的最终屏幕矩形（与 `ctx.draw` 同一 1280×720 参考系）。 */
+        readonly screen: RenderRect;
+        readonly srcX: number;
+        readonly srcY: number;
+        readonly srcW: number;
+        readonly srcH: number;
+        /** = 最终 src 左上 − 元素 src 左上；动画帧偏移（精确，不是近似）。 */
+        readonly srcDeltaX: number;
+        readonly srcDeltaY: number;
+        /** 真的提交了 **且** 与后缓冲相交。 */
+        readonly visible: boolean;
+        /** 本 Present 内的提交序（0 = 先）。 */
         readonly drawOrder: number;
-        /**
-         * 宿主打标：`5` = `DRAWOBJ` 的 type 5（魔物の渦）；`0` = 未知。
-         * ★ 来路 = 宿主在 `DRAWOBJ.BIN` 的动画 `draw-texture`（pos `0x0BA8`）读 type + 纹理槽，
-         *   再把该纹理对象与最终 draw 的纹理身份对上（**宿主侧**；插件不做任何分类）。
-         */
-        readonly type: number;
+        /** 同一元素本帧被画了几次（多趟 DRAWOBJ / 重复提交）。 */
+        readonly occurrences: number;
+        readonly parts: readonly RenderPart[];
     }
 
     /**
-     * 本帧 sprite 绘制快照。`undefined` = 没有源（headless / 叠层没开）⇒ ⛔ 不要编空数组。
-     * ★ `stale=true` = 本 Present 没有新的 draw（暂停 / 重绘）；位置仍按上一拍快照冻结。
+     * 一个**脚本期渲染元素**（影子表的一行；Phase 1 = `0x1fb` 的绘制项）。
+     *
+     * ★ `key` 是绘制键（稳定身份）；`script` / `pos` 是**最后写入者**（与引擎一致：同一 key 后写覆盖）。
+     * ★ `present` 只有本 Present 真的画了才有；没有 fact 的元素也在 `elements` 里（`present` 缺键）。
+     * ★ `textureId` = 运行期纹理槽；`source` = 该槽绑定的 ALF / 文件来源（`0x1f8` 空白创建没有来源）。
      */
-    export interface DrawSnapshot {
+    export interface RenderElement {
+        readonly key: number;
+        readonly table: RenderTable;
+        readonly epoch: number;
+        readonly kind: RenderKind;
+        readonly opcode: number;
+        readonly script: string;
+        readonly pos: number;
+        readonly textureId?: number;
+        readonly textureGen?: number;
+        readonly source?: { readonly kind: "alf" | "file" | "unknown"; readonly id: number };
+        /** 脚本给的 base 源矩形（动画帧偏移**不**在这里，见 `present.srcDeltaX/Y`）。 */
+        readonly src?: RenderRect;
+        /** 脚本给的 base 位置（诊断）。 */
+        readonly dst?: { readonly x: number; readonly y: number };
+        readonly width?: number;
+        readonly height?: number;
+        readonly color?: number;
+        readonly tag?: string;
+        readonly present?: RenderPresent;
+        /** 最后一次 join 上的 Present frame。 */
+        readonly seenFrame: number;
+        readonly join: RenderJoin;
+    }
+
+    /** 宿主观察到的**原始** draw 事实（`game.draws().facts`）。 */
+    export interface RenderFact {
+        readonly kind: RenderKind;
+        /** 纹理身份（`TextureInfo::serial`；0 = 无纹理）。 */
+        readonly texture: number;
+        readonly textureId?: number;
+        readonly elementKey?: number;
+        readonly x: number;
+        readonly y: number;
+        readonly w: number;
+        readonly h: number;
+        readonly srcX: number;
+        readonly srcY: number;
+        readonly srcW: number;
+        readonly srcH: number;
+        readonly visible: boolean;
+        readonly drawOrder: number;
+        readonly color: number;
+        readonly textureWidth: number;
+        readonly textureHeight: number;
+    }
+
+    /** 内容事件（Phase 2；当前恒为空数组 / 缺键）。 */
+    export interface RenderContent {
+        readonly kind:
+            | "texture-text"
+            | "texture-fill"
+            | "clear"
+            | "frame-step"
+            | "set-target"
+            | "texture-bind"
+            | "texture-release";
+        readonly textureId?: number;
+        readonly source?: { readonly kind: "alf" | "file" | "unknown"; readonly id: number };
+        readonly rect?: RenderRect;
+        readonly color?: number;
+        readonly text?: string;
+        readonly script: string;
+        readonly pos: number;
+        readonly frame: number;
+    }
+
+    /** `game.render(query?)` 的过滤条件（过滤在 C++ 做，减少每帧 JS 对象数）。 */
+    export interface RenderQuery {
+        kind?: RenderKind | readonly RenderKind[];
+        script?: string;
+        pos?: number;
+        key?: number;
+        tag?: string;
+        visible?: boolean;
+        presented?: boolean;
+        includeContent?: boolean;
+        includeUnmatched?: boolean;
+        /** 把原始 facts 一并带上（诊断；`game.draws()` 是它的专用入口）。 */
+        includeFacts?: boolean;
+        limit?: number;
+    }
+
+    /**
+     * 本帧渲染元素快照。`undefined` = 没有源（headless / 叠层没开）⇒ ⛔ 不要编空数组。
+     * ★ `stale=true` = 本 Present 没有新 facts（暂停 / 重绘）；`elements[].present` 保留上一次 join 的结果。
+     * ★ `epoch` = 场景代号（`0x1f6` / `0x23d` 时变）⇒ 变了就清插件自己的 `key` 缓存。
+     */
+    export interface RenderSnapshot {
         readonly ok: boolean;
         /** == `game.frame`（同一 Present）。 */
         readonly frame: number;
-        /** 每个 Present +1（暂停时不变）。 */
+        /** 每个 Present +1。 */
         readonly generation: number;
+        /** 本 Present 有新 facts 才 +1。 */
+        readonly drawSerial: number;
         readonly stale: boolean;
-        readonly sprites: readonly DrawSprite[];
+        readonly epoch: number;
+        readonly script?: string;
+        readonly geometry: {
+            readonly sourceW: number;
+            readonly sourceH: number;
+            readonly refW: number;
+            readonly refH: number;
+        };
+        readonly elements: readonly RenderElement[];
+        readonly facts?: readonly RenderFact[];
+        readonly content?: readonly RenderContent[];
+        readonly unmatched?: number;
     }
 
     /** RenderCtx.game：本帧读数（无源 ⇒ undefined；⛔ 不编 0）。 */
@@ -503,8 +615,23 @@ declare module "@amayui/lift-plugin" {
         readonly overlayKeySeq?: number;
         mouse(): { readonly x: number; readonly y: number; readonly buttons: { readonly left: boolean; readonly right: boolean; readonly middle: boolean } } | undefined;
         localFrames(): readonly FrameInfo[] | undefined;
-        /** 本帧 sprite draw 快照；没有源 ⇒ `undefined`。 */
-        draws(): DrawSnapshot | undefined;
+        /**
+         * 本帧**渲染元素**（已 join）。没有源 ⇒ `undefined`。
+         *
+         * ★ 插件只按 `key / script / pos / kind` 过滤并画；⛔ 不读相机、⛔ 不算世界→屏幕变换。
+         * ★ `type=5` 这类**游戏语义**不进快照：插件在 `ctx.at` 里读 `tick.local` 把 `key` 映射成语义。
+         */
+        render(query?: RenderQuery): RenderSnapshot | undefined;
+        /** 本帧**原始 draw 事实**（诊断 / 不需要 key 的插件）。没有源 ⇒ `undefined`。 */
+        draws(): {
+            readonly ok: boolean;
+            readonly frame: number;
+            readonly generation: number;
+            readonly drawSerial: number;
+            readonly stale: boolean;
+            readonly facts: readonly RenderFact[];
+            readonly unmatched?: number;
+        } | undefined;
     }
 
     /** RenderCtx：`render(rctx)` 的参数（**只有**这四个成员）。 */

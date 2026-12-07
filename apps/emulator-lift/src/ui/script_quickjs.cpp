@@ -1092,79 +1092,568 @@ JSValue jsGameLocalFrames(JSContext* ctx, JSValueConst /*this_val*/, int /*argc*
 }
 
 // =======================================================================================
-// `game.draws()`：**本帧 sprite 绘制快照**（`UiFrameReadings::draws` 的唯一消费点）。
-// ★ 口径与 `game.local_frames()` 相同：没有源（`draws == nullptr`）/ 宿主报 err ⇒ **`undefined`**，
-//   ⛔ 不编空数组冒充"这一帧没有旋涡"。`ok=false` 只在源明确不可用时出现（本版不会）。
-// ★ 坐标 = guest 后缓冲像素（= `ctx.draw` 的 1280×720 参考系）；⛔ 这里**不做**任何变换。
-// ★ `sprites` 里同时有 `visible=false` 的条目（完全在屏外的、或诊断用），插件必须自己按
-//   `visible` 过滤 —— 与 d.ts 的注释同一条口径。
+// 渲染元素 / 原始 facts 的 JS 形状（Phase 1；`UiFrameReadings::render` 的唯一消费点）
+//
+// ★ 口径与 `game.local_frames()` 相同：没有源（`render == nullptr`）/ 宿主报 err ⇒ **`undefined`**，
+//   ⛔ 不编空数组冒充"这一帧没有元素"。
+// ★ `RenderCtx` 仍**四成员**：`render` / `draws` 都是 `ctx.game` 的**方法**（不进顶层键）。
+// ★ 坐标 = UI 参考系（`ctx.draw` 的 1280×720）；宿主按后缓冲尺寸换算过。
 // =======================================================================================
-Value makeDrawSpriteObject(JSContext* ctx, const UiDrawSprite& s) {
+Value makeRenderRect(JSContext* ctx, const ui::UiRenderRect& r) {
     Value obj = qjs::newObject(ctx);
     if (obj.isException()) return obj;
-    if (!setFrameProperty(ctx, obj.raw(), "texture", qjs::newInt64(ctx, static_cast<std::int64_t>(s.texture))) ||
-        !setFrameProperty(ctx, obj.raw(), "textureWidth",
-                          qjs::newInt32(ctx, static_cast<std::int32_t>(s.texture_width))) ||
-        !setFrameProperty(ctx, obj.raw(), "textureHeight",
-                          qjs::newInt32(ctx, static_cast<std::int32_t>(s.texture_height))) ||
-        !setFrameProperty(ctx, obj.raw(), "x", qjs::newInt32(ctx, s.x)) ||
-        !setFrameProperty(ctx, obj.raw(), "y", qjs::newInt32(ctx, s.y)) ||
-        !setFrameProperty(ctx, obj.raw(), "w", qjs::newInt32(ctx, s.w)) ||
-        !setFrameProperty(ctx, obj.raw(), "h", qjs::newInt32(ctx, s.h)) ||
-        !setFrameProperty(ctx, obj.raw(), "visible", qjs::newBool(ctx, s.visible)) ||
-        !setFrameProperty(ctx, obj.raw(), "srcX", qjs::newInt32(ctx, s.src_x)) ||
-        !setFrameProperty(ctx, obj.raw(), "srcY", qjs::newInt32(ctx, s.src_y)) ||
-        !setFrameProperty(ctx, obj.raw(), "srcW", qjs::newInt32(ctx, s.src_w)) ||
-        !setFrameProperty(ctx, obj.raw(), "srcH", qjs::newInt32(ctx, s.src_h)) ||
-        !setFrameProperty(ctx, obj.raw(), "drawOrder",
-                          qjs::newInt32(ctx, static_cast<std::int32_t>(s.draw_order))) ||
-        !setFrameProperty(ctx, obj.raw(), "type", qjs::newInt32(ctx, static_cast<std::int32_t>(s.type)))) {
+    if (!setFrameProperty(ctx, obj.raw(), "x", qjs::newInt32(ctx, r.x)) ||
+        !setFrameProperty(ctx, obj.raw(), "y", qjs::newInt32(ctx, r.y)) ||
+        !setFrameProperty(ctx, obj.raw(), "w", qjs::newInt32(ctx, r.w)) ||
+        !setFrameProperty(ctx, obj.raw(), "h", qjs::newInt32(ctx, r.h))) {
         return Value::exception(ctx);
     }
     return obj;
 }
 
+Value makeRenderSource(JSContext* ctx, const ui::UiRenderTextureSource& src) {
+    Value obj = qjs::newObject(ctx);
+    if (obj.isException()) return obj;
+    const char* kind = "unknown";
+    if (src.kind == 1) kind = "alf";
+    else if (src.kind == 2) kind = "file";
+    if (!setFrameProperty(ctx, obj.raw(), "kind", qjs::newString(ctx, kind)) ||
+        !setFrameProperty(ctx, obj.raw(), "id", qjs::newInt64(ctx, static_cast<std::int64_t>(src.id)))) {
+        return Value::exception(ctx);
+    }
+    return obj;
+}
+
+Value makeRenderPart(JSContext* ctx, const ui::UiRenderPart& part) {
+    Value obj = qjs::newObject(ctx);
+    if (obj.isException()) return obj;
+    Value screen = makeRenderRect(ctx, part.screen);
+    if (screen.isException()) return screen;
+    if (!setFrameProperty(ctx, obj.raw(), "screen", std::move(screen)) ||
+        !setFrameProperty(ctx, obj.raw(), "srcX", qjs::newInt32(ctx, part.src_x)) ||
+        !setFrameProperty(ctx, obj.raw(), "srcY", qjs::newInt32(ctx, part.src_y)) ||
+        !setFrameProperty(ctx, obj.raw(), "srcW", qjs::newInt32(ctx, part.src_w)) ||
+        !setFrameProperty(ctx, obj.raw(), "srcH", qjs::newInt32(ctx, part.src_h))) {
+        return Value::exception(ctx);
+    }
+    return obj;
+}
+
+Value makeRenderPresent(JSContext* ctx, const ui::UiRenderPresent& p) {
+    Value obj = qjs::newObject(ctx);
+    if (obj.isException()) return obj;
+    Value screen = makeRenderRect(ctx, p.screen);
+    if (screen.isException()) return screen;
+    if (!setFrameProperty(ctx, obj.raw(), "screen", std::move(screen)) ||
+        !setFrameProperty(ctx, obj.raw(), "srcX", qjs::newInt32(ctx, p.src_x)) ||
+        !setFrameProperty(ctx, obj.raw(), "srcY", qjs::newInt32(ctx, p.src_y)) ||
+        !setFrameProperty(ctx, obj.raw(), "srcW", qjs::newInt32(ctx, p.src_w)) ||
+        !setFrameProperty(ctx, obj.raw(), "srcH", qjs::newInt32(ctx, p.src_h)) ||
+        !setFrameProperty(ctx, obj.raw(), "srcDeltaX", qjs::newInt32(ctx, p.src_delta_x)) ||
+        !setFrameProperty(ctx, obj.raw(), "srcDeltaY", qjs::newInt32(ctx, p.src_delta_y)) ||
+        !setFrameProperty(ctx, obj.raw(), "visible", qjs::newBool(ctx, p.visible)) ||
+        !setFrameProperty(ctx, obj.raw(), "drawOrder",
+                          qjs::newInt64(ctx, static_cast<std::int64_t>(p.draw_order))) ||
+        !setFrameProperty(ctx, obj.raw(), "occurrences",
+                          qjs::newInt64(ctx, static_cast<std::int64_t>(p.occurrences)))) {
+        return Value::exception(ctx);
+    }
+    Value parts = newArray(ctx);
+    if (parts.isException()) {
+        qjs::clearException(ctx);
+        return Value::exception(ctx);
+    }
+    for (std::size_t i = 0; i < p.parts.size(); ++i) {
+        Value item = makeRenderPart(ctx, p.parts[i]);
+        if (item.isException()) {
+            qjs::clearException(ctx);
+            return Value::exception(ctx);
+        }
+        if (!setElement(ctx, parts.raw(), static_cast<std::uint32_t>(i), std::move(item))) {
+            qjs::clearException(ctx);
+            return Value::exception(ctx);
+        }
+    }
+    if (!setFrameProperty(ctx, obj.raw(), "parts", std::move(parts))) return Value::exception(ctx);
+    return obj;
+}
+
+Value makeRenderElement(JSContext* ctx, const ui::UiRenderElement& el) {
+    Value obj = qjs::newObject(ctx);
+    if (obj.isException()) return obj;
+    if (!setFrameProperty(ctx, obj.raw(), "key", qjs::newInt64(ctx, el.key)) ||
+        !setFrameProperty(ctx, obj.raw(), "table", qjs::newString(ctx, ui::uiRenderTableName(el.table))) ||
+        !setFrameProperty(ctx, obj.raw(), "epoch",
+                          qjs::newInt64(ctx, static_cast<std::int64_t>(el.epoch))) ||
+        !setFrameProperty(ctx, obj.raw(), "kind", qjs::newString(ctx, ui::uiRenderKindName(el.kind))) ||
+        !setFrameProperty(ctx, obj.raw(), "opcode",
+                          qjs::newInt64(ctx, static_cast<std::int64_t>(el.opcode))) ||
+        !setFrameProperty(ctx, obj.raw(), "script", qjs::newString(ctx, el.script)) ||
+        !setFrameProperty(ctx, obj.raw(), "pos", qjs::newInt64(ctx, static_cast<std::int64_t>(el.pos))) ||
+        !setFrameProperty(ctx, obj.raw(), "seenFrame",
+                          qjs::newInt64(ctx, static_cast<std::int64_t>(el.seen_frame))) ||
+        !setFrameProperty(ctx, obj.raw(), "join", qjs::newString(ctx, ui::uiRenderJoinName(el.join)))) {
+        return Value::exception(ctx);
+    }
+    if (el.has_texture) {
+        if (!setFrameProperty(ctx, obj.raw(), "textureId",
+                              qjs::newInt64(ctx, static_cast<std::int64_t>(el.texture_id))) ||
+            !setFrameProperty(ctx, obj.raw(), "textureGen",
+                              qjs::newInt64(ctx, static_cast<std::int64_t>(el.texture_gen)))) {
+            return Value::exception(ctx);
+        }
+    }
+    if (el.source.present) {
+        Value source = makeRenderSource(ctx, el.source);
+        if (source.isException()) return source;
+        if (!setFrameProperty(ctx, obj.raw(), "source", std::move(source))) return Value::exception(ctx);
+    }
+    if (el.kind == ui::UiRenderKind::Sprite) {
+        Value src = makeRenderRect(ctx, el.src);
+        if (src.isException()) return src;
+        Value dst = qjs::newObject(ctx);
+        if (dst.isException()) return dst;
+        if (!setFrameProperty(ctx, dst.raw(), "x", qjs::newInt32(ctx, el.dst_x)) ||
+            !setFrameProperty(ctx, dst.raw(), "y", qjs::newInt32(ctx, el.dst_y))) {
+            return Value::exception(ctx);
+        }
+        if (!setFrameProperty(ctx, obj.raw(), "src", std::move(src)) ||
+            !setFrameProperty(ctx, obj.raw(), "dst", std::move(dst)) ||
+            !setFrameProperty(ctx, obj.raw(), "width", qjs::newInt32(ctx, el.width)) ||
+            !setFrameProperty(ctx, obj.raw(), "height", qjs::newInt32(ctx, el.height))) {
+            return Value::exception(ctx);
+        }
+    }
+    if (el.has_color && !setFrameProperty(ctx, obj.raw(), "color",
+                                          qjs::newInt32(ctx, static_cast<std::int32_t>(el.color)))) {
+        return Value::exception(ctx);
+    }
+    if (!el.tag.empty() && !setFrameProperty(ctx, obj.raw(), "tag", qjs::newString(ctx, el.tag))) {
+        return Value::exception(ctx);
+    }
+    if (el.present.present) {
+        Value present = makeRenderPresent(ctx, el.present);
+        if (present.isException()) return present;
+        if (!setFrameProperty(ctx, obj.raw(), "present", std::move(present))) {
+            return Value::exception(ctx);
+        }
+    }
+    return obj;
+}
+
+Value makeRenderFact(JSContext* ctx, const ui::UiRenderFact& f) {
+    Value obj = qjs::newObject(ctx);
+    if (obj.isException()) return obj;
+    if (!setFrameProperty(ctx, obj.raw(), "kind", qjs::newString(ctx, ui::uiRenderKindName(f.kind))) ||
+        !setFrameProperty(ctx, obj.raw(), "texture",
+                          qjs::newInt64(ctx, static_cast<std::int64_t>(f.texture_serial))) ||
+        !setFrameProperty(ctx, obj.raw(), "x", qjs::newInt32(ctx, f.screen.x)) ||
+        !setFrameProperty(ctx, obj.raw(), "y", qjs::newInt32(ctx, f.screen.y)) ||
+        !setFrameProperty(ctx, obj.raw(), "w", qjs::newInt32(ctx, f.screen.w)) ||
+        !setFrameProperty(ctx, obj.raw(), "h", qjs::newInt32(ctx, f.screen.h)) ||
+        !setFrameProperty(ctx, obj.raw(), "srcX", qjs::newInt32(ctx, f.src_x)) ||
+        !setFrameProperty(ctx, obj.raw(), "srcY", qjs::newInt32(ctx, f.src_y)) ||
+        !setFrameProperty(ctx, obj.raw(), "srcW", qjs::newInt32(ctx, f.src_w)) ||
+        !setFrameProperty(ctx, obj.raw(), "srcH", qjs::newInt32(ctx, f.src_h)) ||
+        !setFrameProperty(ctx, obj.raw(), "visible", qjs::newBool(ctx, f.visible)) ||
+        !setFrameProperty(ctx, obj.raw(), "drawOrder",
+                          qjs::newInt64(ctx, static_cast<std::int64_t>(f.draw_order))) ||
+        !setFrameProperty(ctx, obj.raw(), "color",
+                          qjs::newInt32(ctx, static_cast<std::int32_t>(f.color))) ||
+        !setFrameProperty(ctx, obj.raw(), "textureWidth",
+                          qjs::newInt64(ctx, static_cast<std::int64_t>(f.texture_width))) ||
+        !setFrameProperty(ctx, obj.raw(), "textureHeight",
+                          qjs::newInt64(ctx, static_cast<std::int64_t>(f.texture_height)))) {
+        return Value::exception(ctx);
+    }
+    if (f.has_texture_id &&
+        !setFrameProperty(ctx, obj.raw(), "textureId",
+                          qjs::newInt64(ctx, static_cast<std::int64_t>(f.texture_id)))) {
+        return Value::exception(ctx);
+    }
+    if (f.has_element &&
+        !setFrameProperty(ctx, obj.raw(), "elementKey", qjs::newInt64(ctx, f.element_key))) {
+        return Value::exception(ctx);
+    }
+    return obj;
+}
+
+Value makeRenderContent(JSContext* ctx, const ui::UiRenderContent& c) {
+    Value obj = qjs::newObject(ctx);
+    if (obj.isException()) return obj;
+    const char* kind = "texture-text";
+    switch (c.kind) {
+        case ui::UiRenderContentKind::TextureText: kind = "texture-text"; break;
+        case ui::UiRenderContentKind::TextureFill: kind = "texture-fill"; break;
+        case ui::UiRenderContentKind::Clear: kind = "clear"; break;
+        case ui::UiRenderContentKind::FrameStep: kind = "frame-step"; break;
+        case ui::UiRenderContentKind::SetTarget: kind = "set-target"; break;
+        case ui::UiRenderContentKind::TextureBind: kind = "texture-bind"; break;
+        case ui::UiRenderContentKind::TextureRelease: kind = "texture-release"; break;
+    }
+    if (!setFrameProperty(ctx, obj.raw(), "kind", qjs::newString(ctx, kind)) ||
+        !setFrameProperty(ctx, obj.raw(), "script", qjs::newString(ctx, c.script)) ||
+        !setFrameProperty(ctx, obj.raw(), "pos", qjs::newInt64(ctx, static_cast<std::int64_t>(c.pos))) ||
+        !setFrameProperty(ctx, obj.raw(), "frame",
+                          qjs::newInt64(ctx, static_cast<std::int64_t>(c.frame)))) {
+        return Value::exception(ctx);
+    }
+    if (c.has_texture &&
+        !setFrameProperty(ctx, obj.raw(), "textureId",
+                          qjs::newInt64(ctx, static_cast<std::int64_t>(c.texture_id)))) {
+        return Value::exception(ctx);
+    }
+    if (c.has_color &&
+        !setFrameProperty(ctx, obj.raw(), "color",
+                          qjs::newInt32(ctx, static_cast<std::int32_t>(c.color)))) {
+        return Value::exception(ctx);
+    }
+    if (c.has_text && !setFrameProperty(ctx, obj.raw(), "text", qjs::newString(ctx, c.text))) {
+        return Value::exception(ctx);
+    }
+    return obj;
+}
+
+// 把 `UiRenderSnapshot` 转成 d.ts 的 `RenderSnapshot`（facts / content / unmatched 按 query）。
+Value makeRenderSnapshot(JSContext* ctx, const ui::UiRenderSnapshot& snap, bool with_facts) {
+    Value obj = qjs::newObject(ctx);
+    if (obj.isException()) return obj;
+    Value geometry = qjs::newObject(ctx);
+    if (geometry.isException()) return geometry;
+    if (!setFrameProperty(ctx, geometry.raw(), "sourceW", qjs::newInt32(ctx, snap.geometry.source_w)) ||
+        !setFrameProperty(ctx, geometry.raw(), "sourceH", qjs::newInt32(ctx, snap.geometry.source_h)) ||
+        !setFrameProperty(ctx, geometry.raw(), "refW", qjs::newInt32(ctx, snap.geometry.ref_w)) ||
+        !setFrameProperty(ctx, geometry.raw(), "refH", qjs::newInt32(ctx, snap.geometry.ref_h)) ||
+        !setFrameProperty(ctx, obj.raw(), "ok", qjs::newBool(ctx, snap.ok)) ||
+        !setFrameProperty(ctx, obj.raw(), "frame",
+                          qjs::newInt64(ctx, static_cast<std::int64_t>(snap.frame))) ||
+        !setFrameProperty(ctx, obj.raw(), "generation",
+                          qjs::newInt64(ctx, static_cast<std::int64_t>(snap.generation))) ||
+        !setFrameProperty(ctx, obj.raw(), "drawSerial",
+                          qjs::newInt64(ctx, static_cast<std::int64_t>(snap.draw_serial))) ||
+        !setFrameProperty(ctx, obj.raw(), "stale", qjs::newBool(ctx, snap.stale)) ||
+        !setFrameProperty(ctx, obj.raw(), "epoch",
+                          qjs::newInt64(ctx, static_cast<std::int64_t>(snap.epoch))) ||
+        !setFrameProperty(ctx, obj.raw(), "geometry", std::move(geometry))) {
+        return Value::exception(ctx);
+    }
+    Value elements = newArray(ctx);
+    if (elements.isException()) {
+        qjs::clearException(ctx);
+        return Value::exception(ctx);
+    }
+    for (std::size_t i = 0; i < snap.elements.size(); ++i) {
+        Value item = makeRenderElement(ctx, snap.elements[i]);
+        if (item.isException()) {
+            qjs::clearException(ctx);
+            return Value::exception(ctx);
+        }
+        if (!setElement(ctx, elements.raw(), static_cast<std::uint32_t>(i), std::move(item))) {
+            qjs::clearException(ctx);
+            return Value::exception(ctx);
+        }
+    }
+    if (!setFrameProperty(ctx, obj.raw(), "elements", std::move(elements))) {
+        return Value::exception(ctx);
+    }
+    if (with_facts) {
+        Value facts = newArray(ctx);
+        if (facts.isException()) {
+            qjs::clearException(ctx);
+            return Value::exception(ctx);
+        }
+        for (std::size_t i = 0; i < snap.facts.size(); ++i) {
+            Value item = makeRenderFact(ctx, snap.facts[i]);
+            if (item.isException()) {
+                qjs::clearException(ctx);
+                return Value::exception(ctx);
+            }
+            if (!setElement(ctx, facts.raw(), static_cast<std::uint32_t>(i), std::move(item))) {
+                qjs::clearException(ctx);
+                return Value::exception(ctx);
+            }
+        }
+        if (!setFrameProperty(ctx, obj.raw(), "facts", std::move(facts))) return Value::exception(ctx);
+    }
+    if (!snap.content.empty()) {
+        Value content = newArray(ctx);
+        if (content.isException()) {
+            qjs::clearException(ctx);
+            return Value::exception(ctx);
+        }
+        for (std::size_t i = 0; i < snap.content.size(); ++i) {
+            Value item = makeRenderContent(ctx, snap.content[i]);
+            if (item.isException()) {
+                qjs::clearException(ctx);
+                return Value::exception(ctx);
+            }
+            if (!setElement(ctx, content.raw(), static_cast<std::uint32_t>(i), std::move(item))) {
+                qjs::clearException(ctx);
+                return Value::exception(ctx);
+            }
+        }
+        if (!setFrameProperty(ctx, obj.raw(), "content", std::move(content))) {
+            return Value::exception(ctx);
+        }
+    }
+    if (!snap.script.empty() &&
+        !setFrameProperty(ctx, obj.raw(), "script", qjs::newString(ctx, snap.script))) {
+        return Value::exception(ctx);
+    }
+    if (!setFrameProperty(ctx, obj.raw(), "unmatched",
+                          qjs::newInt64(ctx, static_cast<std::int64_t>(snap.unmatched)))) {
+        return Value::exception(ctx);
+    }
+    return obj;
+}
+
+bool renderKindFromString(const std::string& name, ui::UiRenderKind* out) {
+    if (name == "sprite") *out = ui::UiRenderKind::Sprite;
+    else if (name == "mesh") *out = ui::UiRenderKind::Mesh;
+    else if (name == "text") *out = ui::UiRenderKind::Text;
+    else if (name == "fill") *out = ui::UiRenderKind::Fill;
+    else if (name == "movie") *out = ui::UiRenderKind::Movie;
+    else if (name == "unknown") *out = ui::UiRenderKind::Unknown;
+    else return false;
+    return true;
+}
+
+// 解析 `game.render(query?)`（d.ts `RenderQuery`）。未知字段忽略（与既有 cdef 风格一致）；
+// 已知字段类型错 ⇒ TypeError（不静默）。
+bool parseRenderQuery(JSContext* ctx, int argc, JSValueConst* argv, ui::UiRenderQuery* q,
+                      std::string* err) {
+    if (argc < 1) return true;
+    Value query_v(ctx, JS_DupValue(ctx, argv[0]));
+    if (query_v.isUndefined() || query_v.isNull()) return true;
+    if (!query_v.isObject()) {
+        if (err != nullptr) *err = "game.render: query 必须是对象";
+        return false;
+    }
+    const JSValueConst query = query_v.raw();
+    auto readBool = [&](const char* name, bool* out) -> bool {
+        Value v = qjs::getProperty(ctx, query, name);
+        if (v.isException()) {
+            qjs::clearException(ctx);
+            if (err != nullptr) *err = std::string("game.render: 读取 ") + name + " 失败";
+            return false;
+        }
+        if (v.isUndefined()) return true;
+        bool b = false;
+        if (!qjs::toBool(ctx, v.raw(), &b)) {
+            qjs::clearException(ctx);
+            if (err != nullptr) *err = std::string("game.render: ") + name + " 必须是布尔";
+            return false;
+        }
+        *out = b;
+        return true;
+    };
+    Value kind_v = qjs::getProperty(ctx, query, "kind");
+    if (kind_v.isException()) {
+        qjs::clearException(ctx);
+        if (err != nullptr) *err = "game.render: 读取 kind 失败";
+        return false;
+    }
+    if (!kind_v.isUndefined() && !kind_v.isNull()) {
+        q->kind_mask = 0;
+        auto addKind = [&](const std::string& name) -> bool {
+            ui::UiRenderKind kind = ui::UiRenderKind::Unknown;
+            if (!renderKindFromString(name, &kind)) {
+                if (err != nullptr) *err = "game.render: 未知 kind: " + name;
+                return false;
+            }
+            q->kind_mask |= (1u << static_cast<std::uint32_t>(kind));
+            return true;
+        };
+        if (JS_IsArray(kind_v.raw())) {
+            Value len_v = qjs::getProperty(ctx, kind_v.raw(), "length");
+            std::uint32_t len = 0;
+            if (len_v.isException() || !qjs::toUint32(ctx, len_v.raw(), &len)) {
+                qjs::clearException(ctx);
+                if (err != nullptr) *err = "game.render: kind 数组的 length 无效";
+                return false;
+            }
+            for (std::uint32_t i = 0; i < len; ++i) {
+                Value item(ctx, JS_GetPropertyUint32(ctx, kind_v.raw(), i));
+                std::string name;
+                if (item.isException() || !qjs::toString(ctx, item.raw(), &name)) {
+                    qjs::clearException(ctx);
+                    if (err != nullptr) *err = "game.render: kind 数组元素必须是字符串";
+                    return false;
+                }
+                if (!addKind(name)) return false;
+            }
+        } else {
+            std::string name;
+            if (!qjs::toString(ctx, kind_v.raw(), &name)) {
+                qjs::clearException(ctx);
+                if (err != nullptr) *err = "game.render: kind 必须是字符串或字符串数组";
+                return false;
+            }
+            if (!addKind(name)) return false;
+        }
+    }
+    auto readString = [&](const char* name, std::string* out) -> bool {
+        Value v = qjs::getProperty(ctx, query, name);
+        if (v.isException()) {
+            qjs::clearException(ctx);
+            if (err != nullptr) *err = std::string("game.render: 读取 ") + name + " 失败";
+            return false;
+        }
+        if (v.isUndefined()) return true;
+        if (!qjs::toString(ctx, v.raw(), out)) {
+            qjs::clearException(ctx);
+            if (err != nullptr) *err = std::string("game.render: ") + name + " 必须是字符串";
+            return false;
+        }
+        return true;
+    };
+    if (!readString("script", &q->script) || !readString("tag", &q->tag)) return false;
+    auto readU32 = [&](const char* name, bool* has, std::uint32_t* out) -> bool {
+        Value v = qjs::getProperty(ctx, query, name);
+        if (v.isException()) {
+            qjs::clearException(ctx);
+            if (err != nullptr) *err = std::string("game.render: 读取 ") + name + " 失败";
+            return false;
+        }
+        if (v.isUndefined()) return true;
+        double d = 0.0;
+        if (!qjs::toDouble(ctx, v.raw(), &d)) {
+            qjs::clearException(ctx);
+            if (err != nullptr) *err = std::string("game.render: ") + name + " 必须是数字";
+            return false;
+        }
+        *has = true;
+        *out = static_cast<std::uint32_t>(static_cast<std::int64_t>(d));
+        return true;
+    };
+    if (!readU32("pos", &q->has_pos, &q->pos)) return false;
+    // key 是 int64（绘制键有符号）。
+    {
+        Value v = qjs::getProperty(ctx, query, "key");
+        if (v.isException()) {
+            qjs::clearException(ctx);
+            if (err != nullptr) *err = "game.render: 读取 key 失败";
+            return false;
+        }
+        if (!v.isUndefined()) {
+            double d = 0.0;
+            if (!qjs::toDouble(ctx, v.raw(), &d)) {
+                qjs::clearException(ctx);
+                if (err != nullptr) *err = "game.render: key 必须是数字";
+                return false;
+            }
+            q->has_key = true;
+            q->key = static_cast<std::int64_t>(d);
+        }
+    }
+    bool visible_any = true;
+    bool presented_any = true;
+    if (!readBool("visible", &visible_any) || !readBool("presented", &presented_any)) return false;
+    Value visible_v = qjs::getProperty(ctx, query, "visible");
+    Value presented_v = qjs::getProperty(ctx, query, "presented");
+    q->visible = visible_v.isUndefined() ? 2 : (visible_any ? 1 : 0);
+    q->presented = presented_v.isUndefined() ? 2 : (presented_any ? 1 : 0);
+    if (!readBool("includeContent", &q->include_content) ||
+        !readBool("includeUnmatched", &q->include_unmatched) ||
+        !readBool("includeFacts", &q->include_facts)) {
+        return false;
+    }
+    {
+        Value v = qjs::getProperty(ctx, query, "limit");
+        if (v.isException()) {
+            qjs::clearException(ctx);
+            if (err != nullptr) *err = "game.render: 读取 limit 失败";
+            return false;
+        }
+        if (!v.isUndefined()) {
+            std::uint32_t n = 0;
+            if (!qjs::toUint32(ctx, v.raw(), &n)) {
+                qjs::clearException(ctx);
+                if (err != nullptr) *err = "game.render: limit 必须是非负整数";
+                return false;
+            }
+            q->limit = n;
+        }
+    }
+    return true;
+}
+
+JSValue jsRenderGameRender(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValueConst* argv) {
+    try {
+        const Impl* impl = implOf(ctx);
+        if (impl == nullptr || impl->current == nullptr) return JS_UNDEFINED;
+        const UiFrameReadings& r = *impl->current;
+        if (r.render == nullptr) return JS_UNDEFINED;
+        ui::UiRenderQuery query;
+        std::string query_err;
+        if (!parseRenderQuery(ctx, argc, argv, &query, &query_err)) {
+            return JS_ThrowTypeError(ctx, "%s", query_err.c_str());
+        }
+        ui::UiRenderSnapshot snap;
+        std::string snap_err;
+        if (!r.render->build(query, &snap, &snap_err)) return JS_UNDEFINED;
+        Value obj = makeRenderSnapshot(ctx, snap, query.include_facts);
+        if (obj.isException()) {
+            qjs::clearException(ctx);
+            return JS_ThrowTypeError(ctx, "game.render: 写快照失败");
+        }
+        return obj.take();
+    } catch (...) {
+        return JS_ThrowTypeError(ctx, "game.render: 宿主异常（C++ exception at script boundary）");
+    }
+}
+
+// `game.draws()`：本帧**原始 sprite 事实**（诊断 / 不需要 key 的插件）。
+// ★ 形状 = `{ok,frame,generation,drawSerial,stale,facts}`；没有源 ⇒ `undefined`。
 JSValue jsGameDraws(JSContext* ctx, JSValueConst /*this_val*/, int /*argc*/, JSValueConst* /*argv*/) {
     try {
         const Impl* impl = implOf(ctx);
-        // 只在 render 期间有值（`impl->current` 由 render 复位 ⇒ 不需要第二个"复位"字段）。
         if (impl == nullptr || impl->current == nullptr) return JS_UNDEFINED;
         const UiFrameReadings& r = *impl->current;
-        if (r.draws == nullptr) return JS_UNDEFINED;
+        if (r.render == nullptr) return JS_UNDEFINED;
+        ui::UiRenderQuery query;
+        query.include_facts = true;
+        query.include_unmatched = true;
+        ui::UiRenderSnapshot snap;
         std::string snap_err;
-        const UiDrawSnapshot* snap = r.draws->snapshot(&snap_err);
-        if (snap == nullptr || !snap_err.empty()) return JS_UNDEFINED;
+        if (!r.render->build(query, &snap, &snap_err)) return JS_UNDEFINED;
         Value obj = qjs::newObject(ctx);
         if (obj.isException()) {
             qjs::clearException(ctx);
             return JS_ThrowTypeError(ctx, "game.draws: 分配对象失败");
         }
-        if (!setFrameProperty(ctx, obj.raw(), "ok", qjs::newBool(ctx, snap->ok)) ||
+        if (!setFrameProperty(ctx, obj.raw(), "ok", qjs::newBool(ctx, snap.ok)) ||
             !setFrameProperty(ctx, obj.raw(), "frame",
-                              qjs::newInt64(ctx, static_cast<std::int64_t>(snap->frame))) ||
+                              qjs::newInt64(ctx, static_cast<std::int64_t>(snap.frame))) ||
             !setFrameProperty(ctx, obj.raw(), "generation",
-                              qjs::newInt64(ctx, static_cast<std::int64_t>(snap->generation))) ||
-            !setFrameProperty(ctx, obj.raw(), "stale", qjs::newBool(ctx, snap->stale))) {
+                              qjs::newInt64(ctx, static_cast<std::int64_t>(snap.generation))) ||
+            !setFrameProperty(ctx, obj.raw(), "drawSerial",
+                              qjs::newInt64(ctx, static_cast<std::int64_t>(snap.draw_serial))) ||
+            !setFrameProperty(ctx, obj.raw(), "stale", qjs::newBool(ctx, snap.stale))) {
             return JS_ThrowTypeError(ctx, "game.draws: 写快照字段失败");
         }
-        Value arr = newArray(ctx);
-        if (arr.isException()) {
+        Value facts = newArray(ctx);
+        if (facts.isException()) {
             qjs::clearException(ctx);
-            return JS_ThrowTypeError(ctx, "game.draws: 分配 sprites 数组失败");
+            return JS_ThrowTypeError(ctx, "game.draws: 分配 facts 数组失败");
         }
-        for (std::size_t i = 0; i < snap->sprites.size(); ++i) {
-            Value item = makeDrawSpriteObject(ctx, snap->sprites[i]);
+        for (std::size_t i = 0; i < snap.facts.size(); ++i) {
+            Value item = makeRenderFact(ctx, snap.facts[i]);
             if (item.isException()) {
                 qjs::clearException(ctx);
-                return JS_ThrowTypeError(ctx, "game.draws: 写 sprite 对象失败");
+                return JS_ThrowTypeError(ctx, "game.draws: 写 fact 对象失败");
             }
-            if (!setElement(ctx, arr.raw(), static_cast<std::uint32_t>(i), std::move(item))) {
+            if (!setElement(ctx, facts.raw(), static_cast<std::uint32_t>(i), std::move(item))) {
                 qjs::clearException(ctx);
-                return JS_ThrowTypeError(ctx, "game.draws: 写 sprites 元素失败");
+                return JS_ThrowTypeError(ctx, "game.draws: 写 facts 元素失败");
             }
         }
-        if (!setFrameProperty(ctx, obj.raw(), "sprites", std::move(arr))) {
-            return JS_ThrowTypeError(ctx, "game.draws: 写 sprites 失败");
+        if (!setFrameProperty(ctx, obj.raw(), "facts", std::move(facts))) {
+            return JS_ThrowTypeError(ctx, "game.draws: 写 facts 失败");
+        }
+        if (!setFrameProperty(ctx, obj.raw(), "unmatched",
+                              qjs::newInt64(ctx, static_cast<std::int64_t>(snap.unmatched)))) {
+            return JS_ThrowTypeError(ctx, "game.draws: 写 unmatched 失败");
         }
         return obj.take();
     } catch (...) {
@@ -1416,8 +1905,8 @@ bool installHostApi(Impl& impl, std::string* err) {
                 if (err != nullptr) *err = "quickjs: 定义 game.local_frames 失败";
             }
         }
-        // ★ `draws` 不装在**经典** `game` 上：它只属于 `RenderCtx.game`（见 `buildRenderCtx`），
-        //   经典 `game` 的消费者（hud.js）没有"本帧 sprite 快照"这个概念。
+        // ★ `render` / `draws` 不装在**经典** `game` 上：它们只属于 `RenderCtx.game`
+        //   （见 `buildRenderCtx`），经典 `game` 的消费者（hud.js）没有"本帧渲染元素"这个概念。
         if (ok) {
             impl.game_obj = std::move(game);  // 持有（getter 每次 dup 返回）
             if (!defineGetterOnly(ctx, global.raw(), "game", jsGameObject, nullptr, -1, err)) {
@@ -2052,8 +2541,8 @@ public:
 //   ⛔ **没有** `draw`（C2b 只装在 RenderCtx 上）、`run`/`dispatch`（C5）、
 //   `sample`/`screenshot`（永远不做）、`edit`/`input`（guest 写只走 `Tick`）。
 //   `api-surface` 用例断言这些**缺席**（不是"有但抛"）。
-//   RenderCtx（C2b，**每帧新建**）= `ui/draw/read/game/params/log/profile/config`
-//   （见下面的 `buildRenderCtx`；`config` = 2026-11-26 加回的第 8 个成员）。
+//   RenderCtx（C2b，**每帧新建**）= `ui/draw/game/config`（**四成员**；见下面的
+//   `buildRenderCtx`）。`read/params/log/profile` 是 RunCtx 的面，⛔ 不装在渲染面。
 //
 // ★ **`ctx.ui` 是宿主本地的 JS 状态**：数据面 = `Impl::ui_data`（一个 JS 对象），可见性 =
 //   `Impl::ui_visible`。⛔ 不进 guest / 不进 Edit / 不进存档。RunCtx 与 RenderCtx **共用**
@@ -2456,7 +2945,7 @@ bool buildRunCtx(Impl& impl, Value* out) {
     }
     // ---- config = { available, domain(id) }（域式 JSON 配置；**RunCtx**）----
     //   ★ 插件叠层的经典回退 HUD 用同一个桥、同一份 JS 形状（`host.config`，D2）；
-    //     ★ 2026-11-26 起 **`RenderCtx` 也有 `config`**（父级裁决：7→8 成员）——
+    //     ★ 2026-11-26 起 **`RenderCtx` 也有 `config`**（父级裁决；它是渲染面的四成员之一）——
     //     它与 `host.config` 复用**同一份** `makeConfigObject(impl, /*render=*/true)`。
     //   ★ 没有 `--appdata` ⇒ `available=false` 且 `domain()` 抛 `Error("no_appdata")`
     //     （⛔ 不做内存态：内建插件必须先看 `available` 再回退 params / 默认值）。
@@ -2491,21 +2980,20 @@ bool buildRunCtx(Impl& impl, Value* out) {
 }
 
 // =======================================================================================
-// `RenderCtx`（C2b）：**每帧新建**的值对象；成员 = `ui` / `draw` / `read` / `game` / `params` /
-// `log` / `profile` / `config`
+// `RenderCtx`（C2b）：**每帧新建**的值对象；成员 = `ui` / `draw` / `game` / `config`（**四个**）
 //
 // 合同：`docs/03-emulator/plugin-runtime.md` §4.4c（`render` 只画 / `onTrigger` 只改 UI 状态）/
 //       §4.6（`render(ctx: RenderCtx)`）/ §5 C2（`plugin/ui-state` / `plugin/ui-draw`）。
 // 裁决：`.tmp/plugin-runtime/c2-decisions.md` D-C2-3（不支持的 style 字段 ⇒ **TypeError**，
 //       ⛔ 不静默忽略）、D-C2-6（`read.frameHash` 不安装）、D-C2-7（`run`/`dispatch` 留 C5）。
-//       ★ 2026-11-26 父级裁决：`config` **加回** `RenderCtx`（7→8）—— 当初撤它的理由是
-//       "预设模式没有插件注册 schema"，但它挡住了 `--plugin hud` 下最基本的设置页 / 预配置；
-//       与经典回退 HUD 的 `host.config` **同一份**实现（见 `makeConfigObject`）。
 //
-// ★ **成员表写死 = d.ts 的 `RenderCtx` 减 `run`**（`run`/`dispatch` 属 C5）：
+// ★ **成员表写死 = d.ts 的 `RenderCtx`**：
 //   ⛔ 没有 `edit`/`input`（RunCtx 的写面；render 不做 guest 写）、`state`/`now`/`trigger`/
-//   `fail`/`finish`/`quit`（Run 语境），也⛔ 没有 `sample`/`screenshot`。
-//   `plugin/render-surface` 用 `Object.keys(ctx)` 钉住**恰好**这八个成员（多一个也红）。
+//   `fail`/`finish`/`quit`（Run 语境），也⛔ 没有 `read`/`params`/`log`/`profile`/
+//   `sample`/`screenshot`（旧"八成员"口径已废）。
+//   `plugin/render-surface` 用 `Object.keys(ctx)` 钉住**恰好**这四个成员（多一个也红）。
+// ★ 渲染元素（Phase 1）挂在 `game` 上：`game.render(query?)` / `game.draws()` 是**方法**
+//   （不进顶层键）⇒ 四成员不变。
 // ★ S2：`profile` 是**render 专用**的一份（`begin/end` 都是 `void`；trampoline 判 `impl.current`），
 //   与 RunCtx 的 `ctx.profile` 同形但**不复用**它的门（存下来的 RunCtx 仍被拒）。
 // ★ S2：`game` 除 `localFrames()/mouse()` 两个方法外，还装经典 `game` 的只读 getter
@@ -3013,8 +3501,10 @@ bool buildRenderCtx(Impl& impl, Value* out) {
         ok = !game.isException();
         if (ok) ok = setFunction(ctx, game.raw(), "localFrames", jsRenderGameLocalFrames, 0, nullptr);
         if (ok) ok = setFunction(ctx, game.raw(), "mouse", jsRenderGameMouse, 0, nullptr);
-        // ★ `draws()`：本帧 sprite 绘制快照（`UiFrameReadings::draws`）；没有源 ⇒ `undefined`。
-        //   与 `localFrames()` 同一形状（方法 + 按需取），⛔ 不注册成 getter。
+        // ★ `render(query?)`：本帧**渲染元素**（已 join；`UiFrameReadings::render` 的唯一消费点）。
+        //   `draws()`：本帧**原始 sprite facts**（诊断 / 不需要 key 的插件）。
+        //   两者都是方法（按需取），⛔ 不注册成 getter、⛔ 不进 `RenderCtx` 顶层键（仍四成员）。
+        if (ok) ok = setFunction(ctx, game.raw(), "render", jsRenderGameRender, 1, nullptr);
         if (ok) ok = setFunction(ctx, game.raw(), "draws", jsGameDraws, 0, nullptr);
         if (ok) {
             ok = defineGetterOnly(ctx, game.raw(), "frame", nullptr, jsGameProperty,

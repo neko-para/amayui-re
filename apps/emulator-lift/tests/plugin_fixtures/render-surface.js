@@ -37,6 +37,9 @@ const plugin = {
         // ---- game（方法 + 只读 getter；无源 ⇒ undefined，⛔ 不编 0 / 空对象）----
         if (typeof ctx.game.mouse !== "function") bad.push("missing:game.mouse");
         if (typeof ctx.game.localFrames !== "function") bad.push("missing:game.localFrames");
+        // ★ Phase 1：渲染元素挂在 `game` 上（方法），⛔ 不进顶层键 ⇒ 四成员守卫不变。
+        if (typeof ctx.game.render !== "function") bad.push("missing:game.render");
+        if (typeof ctx.game.draws !== "function") bad.push("missing:game.draws");
         for (const key of ["fps", "script", "worst", "click", "hover", "active", "overlayKeySeq"]) {
             if (typeof ctx.game[key] !== "undefined") bad.push("game." + key + ":" + String(ctx.game[key]));
         }

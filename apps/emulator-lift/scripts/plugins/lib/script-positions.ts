@@ -181,6 +181,11 @@ export const DRAWOBJ_ENTRY_HI = 0x06bc;
 // 门的另外三腿：`511080[type]==3`、`flags&6==2`、`25c00[map*100 + row]` 的 bit `col`（实测为 1）。
 export const DRAWOBJ_GATE_EQ = 0x03a0;
 
+// **动画 draw-texture**（`DRAWOBJ.BIN` #111 @`0x0BA8`）：`local-int 1` = type、`local-int 9` = handle
+// （= `0x3A98 + 槽`；见 #23 的 `add (local-int 9) 3a98 (local-int 2)`）。
+// 插件在这一拍读 `tick.local.int(1/9)` 把 `key → type` 映射成语义（宿主不按 type 打标）。
+export const DRAWOBJ_ANIM_DRAW = 0x0ba8;
+
 // ===========================================================================
 // REIGN.BIN（无 doc；读数 = `scripts/recipes/fellow-switch.plan` 的 ④ + 该文件头的取证口径）
 //

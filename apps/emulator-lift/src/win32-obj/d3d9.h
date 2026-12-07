@@ -681,6 +681,29 @@ std::uint32_t createTextureState(X86& cpu, std::uint32_t device_object, std::uin
                                  std::uint32_t height, std::uint32_t levels, std::uint32_t usage,
                                  std::uint32_t format, std::uint32_t pool, std::string* why,
                                  bool* out_of_memory = nullptr, bool standalone = false);
+
+// ---------------------------------------------------------------------------------------
+// 纹理创建观察者（**只读**；Phase 1 渲染元素的纹理索引来源）
+//
+// ★ 为什么需要它：脚本绑定 opcode（0x1f8/0x1f9/0x249）的 handler **同步**创建 D3D 纹理，但
+//   脚本操作数只给纹理槽 id；最终 sprite 事实只有 `TextureInfo::serial`。要在两者之间 join，
+//   宿主必须知道"这条绑定指令期间创建了哪些 serial"。
+// ★ 身份用 `serial`（进程内单调、永不复用），⛔ 不用对象 EA（guest 堆会复用）。
+// ★ 广播点 = `createTextureState` 末尾（**所有**纹理创建路径都经过它：0x1f8/0x1f9/0x249、
+//   D3DXCreateTexture、RT 表面）。RT（`usage & kUsageRenderTarget`）由消费方自己过滤。
+// ★ 单线程（主线程 draw）；没有观察者时零成本（一次空 vector 检查）。
+// ---------------------------------------------------------------------------------------
+struct TextureCreateObs {
+    std::uint32_t serial = 0;     // TextureInfo::serial
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    std::uint32_t usage = 0;
+    std::uint32_t state_ea = 0;   // 'TEX1' 状态块 EA
+    std::uint32_t device_ea = 0;
+};
+using TextureCreateObserver = void (*)(void* user, const TextureCreateObs& obs);
+void textureCreateAddObserver(void* user, TextureCreateObserver fn);
+void textureCreateRemoveObserver(void* user);
 bool textureInfoOfState(X86& cpu, std::uint32_t state, TextureInfo* out, std::string* why);
 bool textureInfo(X86& cpu, std::uint32_t object, TextureInfo* out, std::string* why);
 

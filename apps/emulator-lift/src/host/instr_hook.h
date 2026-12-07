@@ -140,6 +140,10 @@ struct InstrHookStatus {
     std::vector<std::uint32_t> last_ints;       // `capture({ints})` 的语义值（最近一次命中）
     std::vector<std::uint32_t> last_ptrs;       // `capture({ptrs})` 的指针值
     std::vector<std::uint32_t> last_ptr_targets;// 上面每个指针指向的 dword（语义值；不可读 = 0）
+    // ★ Phase 1 渲染元素：`instrHookSetOperandCapture` 的求值结果（第 i 个操作数 = `last_ops[i]`）。
+    //   `last_ops_ok` 的 bit i = 第 i 个操作数**解析成功**（⛔ 失败不编 0 —— 读方必须看这一位）。
+    std::vector<std::uint32_t> last_ops;
+    std::uint32_t last_ops_ok = 0;
 };
 
 /**
@@ -188,6 +192,11 @@ struct InstrHookSink {
     void* user = nullptr;
     void (*on_hits)(void* user, const InstrHit* hits, std::size_t count) = nullptr;
     void (*on_released)(void* user, std::uint32_t handle) = nullptr;
+    // ★ Phase 1：**每条脚本指令派发前**一次（没有命中也会调）。只有 `wants_dispatch=true` 的 sink
+    //   才付费（`State::has_dispatch_sink` 闸门）。用途 = 关闭"绑定 opcode 的纹理创建窗口"。
+    //   ⛔ 回调里不许跑 JS / 改 guest（只做宿主簿记）；与 `on_hits` 同一条单线程纪律。
+    void (*on_dispatch)(void* user) = nullptr;
+    bool wants_dispatch = false;
 };
 
 /**
@@ -222,6 +231,20 @@ bool instrHookSetPatch(std::uint32_t handle, bool enabled, InstrPatchKind kind, 
 /** ② 读：给句柄设采样清单（最多 8 个 int / 8 个 ptr；空表 = 不采样）。 */
 bool instrHookSetCapture(std::uint32_t handle, const std::vector<std::uint32_t>& ints,
                          const std::vector<std::uint32_t>& ptrs);
+
+/**
+ * ★ Phase 1：给句柄设"**求值 N 个操作数**"（最多 16；0 = 关）。命中时写
+ * `InstrHookStatus::last_ops` / `last_ops_ok`。
+ *
+ * 求值规则 = 引擎的操作数取值 `sub_41BF50`（EA `0x41BF50`）在本设计用到的 case：
+ *   type 0 立即数（raw）· 1 float 立即数（IEEE 位型）· 3 `global-int`（DEC）· 4 `global-float`（裸位型）·
+ *   9 `local-int`（DEC）· 0xA `local-float`（裸位型）· 0xC `local-ptr`（**解引用**后 DEC）·
+ *   0xD `local-float-ptr`（解引用后裸位型）；其它（字符串 / 未覆盖）⇒ 该位清 0。
+ * ★ 指令布局：`[u32 opcode][u32 type][u32 raw] × argc`；第 i 个（0 基）的 type 在 `pc+4+8i`、
+ *   raw 在 `pc+8+8i`。
+ * ★ 只在**命中时**解析（不进每拍热路径）；它按**操作数类型**求值，不为任何脚本 / EA 开分支。
+ */
+bool instrHookSetOperandCapture(std::uint32_t handle, std::uint32_t count);
 
 /** 读一条句柄的读数（`hits` / `restores` / `restore_conflicts` / `skips` / 最近一次采样）；没有该句柄 ⇒ false。 */
 bool instrHookStats(std::uint32_t handle, InstrHookStatus* out);

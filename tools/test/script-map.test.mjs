@@ -42,6 +42,7 @@ const ROUTES_DIR = path.join(PLUGIN_DIR, 'routes');
 /** 唯一允许出现 `0x…` 的文件（各自是**一张表的真源**；都在 `lib/` 下）。 */
 const HEX_ALLOWED = new Set([
     'script-positions.ts', // 脚本内位置（`pos`）
+    'drawobj.ts', // `DRAWOBJ` 的句柄基址 / 槽数（脚本立即数；Phase 1 的 `p = key − base`）
     'guest-globals.ts', // guest global 的 id / 位
     'gamedata.ts', // ★ 游戏数据类别**基址的唯一真源**（item/building/unit/skill 的 base；上界是十进制）
     'script-ids.ts', // ★ **unified file id** 的唯一真源（ALF 文件表下标；⛔ 不是 guest global）

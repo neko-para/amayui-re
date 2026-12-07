@@ -277,9 +277,9 @@ struct SdlWindow::Impl : public UiInputRouter {
     // ★ 帧列表读数源（`game.local_frames()`；非 owning，生命周期 = 调用方 = Machine / AotHost）。
     //   `nullptr` = 没接 ⇒ 脚本侧 `undefined`。⛔ 不在这里推表：脚本**按需**查询。
     lift::ui::UiFrameSource* ui_frame_source = nullptr;
-    // ★ 本帧 sprite draw 快照源（`game.draws()`；非 owning，生命周期 = 调用方 = AotHost）。
+    // ★ 本帧渲染元素源（`game.render()` / `game.draws()`；非 owning，生命周期 = 调用方 = AotHost）。
     //   `nullptr` = 没接 ⇒ 脚本侧 `undefined`。每帧 `beginFrame` 的调用点见 `drawOverlay`。
-    lift::ui::UiDrawSource* ui_draw_source = nullptr;
+    lift::ui::UiRenderSource* ui_render_source = nullptr;
     // ★ 宿主能力表（`host.profileBegin/End`；切片 3）。非 owning，生命周期 = 调用方 = `AotHost`。
     //   `nullptr` = 没接 ⇒ 脚本侧调用抛 TypeError。⛔ 不在这里触发 profile / 剪贴板。
     const lift::ui::UiHostOps* ui_host_ops = nullptr;
@@ -690,12 +690,15 @@ bool SdlWindow::drawOverlay(std::string* err) {
     // ★ 帧列表读数源（`game.local_frames()`）：**按需查询** —— 这里只把指针交出去，
     //   本帧脚本不调用它就一次 guest 读都不发生（⛔ 宿主不每帧重建表）。
     readings.frames = impl_->ui_frame_source;
-    // ★ 本帧 sprite draw 快照（`game.draws()`）：**帧边界在这里翻**（`beginFrame` 把上一帧之后累积的
-    //   draw 冻结成本帧快照），脚本调用 `game.draws()` 时只是取那份已冻结的快照。
+    // ★ 本帧渲染元素（`game.render()` / `game.draws()`）：**帧边界在这里翻**（`beginFrame` 把上一帧
+    //   之后累积的 sprite facts 冻结、join、发布快照），脚本调用 `game.render()` 时只是取那份快照。
     //   非 owning（生产 = `AotHost` 成员；生命周期与 `frame_source` 逐字相同）。
-    if (impl_->ui_draw_source != nullptr) {
-        impl_->ui_draw_source->beginFrame(readings.frame);
-        readings.draws = impl_->ui_draw_source;
+    //   ★ geometry：后缓冲尺寸由源按**自己观察到的** sprite 目标补（0 = 未知 ⇒ 不换算）；
+    //     参考系固定 1280×720（与 `ctx.draw` 同一空间）。
+    if (impl_->ui_render_source != nullptr) {
+        lift::ui::UiRenderGeometry render_geometry;
+        impl_->ui_render_source->beginFrame(readings.frame, render_geometry, readings.script);
+        readings.render = impl_->ui_render_source;
     }
     // ★ 宿主能力表（切片 3）：`host.profileBegin/End` 的唯一来源（与 frames 同一段，非 owning）。
     readings.host = impl_->ui_host_ops;
@@ -1893,7 +1896,7 @@ void SdlWindow::setUiReadings(const UiReadings& readings) { impl_->ui_readings =
 //   只存指针（非 owning）：真正的读发生在脚本调用那一下；⛔ 宿主不推表、不缓存。
 void SdlWindow::setUiFrameSource(ui::UiFrameSource* src) { impl_->ui_frame_source = src; }
 
-void SdlWindow::setUiDrawSource(ui::UiDrawSource* src) { impl_->ui_draw_source = src; }
+void SdlWindow::setUiRenderSource(ui::UiRenderSource* src) { impl_->ui_render_source = src; }
 
 void SdlWindow::setUiHostOps(const ui::UiHostOps* ops) { impl_->ui_host_ops = ops; }
 

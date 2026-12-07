@@ -256,6 +256,10 @@
       "name": "DRAWOBJ_GATE_EQ"
     },
     {
+      "kind": "position",
+      "name": "DRAWOBJ_ANIM_DRAW"
+    },
+    {
       "kind": "section",
       "script": "REIGN.BIN",
       "banner": [
@@ -1126,6 +1130,24 @@
         "// `ctx.at({ script: \"DRAWOBJ.BIN\", pos: DRAWOBJ_GATE_EQ }, …)` 里每拍 `tick.patch({ localPtrInt: 2 }, 1)` 在这一条",
         "// **临时**把 `local-ptr 2` 指向的 dword 改成 1（handler 之后、指令执行之前写；下一拍按 CAS 恢复）⇒ 静态门通过、净变化 0。",
         "// 门的另外三腿：`511080[type]==3`、`flags&6==2`、`25c00[map*100 + row]` 的 bit `col`（实测为 1）。"
+      ]
+    },
+    {
+      "name": "DRAWOBJ_ANIM_DRAW",
+      "script": "DRAWOBJ.BIN",
+      "baselineIndex": 110,
+      "at": 1,
+      "to": "start",
+      "window": [
+        "sub (local-int 16) (local-int 18) 14",
+        "draw-texture (local-int 9) (local-ptr 1) 0 (local-int 6) (local-ptr 0) (local-ptr 2) (local-int f) (local-int 16)",
+        "lookup-array-2d (local-ptr 1) (global-int 25c00) (global-int b222) 64 (local-int 5)"
+      ],
+      "pos": 2984,
+      "note": [
+        "// **动画 draw-texture**（`DRAWOBJ.BIN` #111 @`0x0BA8`）：`local-int 1` = type、`local-int 9` = handle",
+        "// （= `0x3A98 + 槽`；见 #23 的 `add (local-int 9) 3a98 (local-int 2)`）。",
+        "// 插件在这一拍读 `tick.local.int(1/9)` 把 `key → type` 映射成语义（宿主不按 type 打标）。"
       ]
     },
     {
