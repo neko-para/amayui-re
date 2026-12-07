@@ -226,6 +226,21 @@ void caseUnmatched() {
     LIFT_CHECK(!out[0].has_texture_id);
 }
 
+// ⑨ fact 可见判据：alpha / 零尺寸 / 屏外交集
+void caseVisible() {
+    lift_test::g_current_case = "render/join/visible";
+    // 正常不透明 + 非空 + 与目标相交
+    LIFT_CHECK(lift::ui::uiRenderFactVisible(0, 0, 101, 101, 0xFFFFFFFFu, 1280, 720));
+    // alpha = 0（D3DCOLOR 0x00RRGGBB）⇒ 不可见
+    LIFT_CHECK(!lift::ui::uiRenderFactVisible(0, 0, 101, 101, 0x00FFFFFFu, 1280, 720));
+    // 零尺寸 quad ⇒ 不可见
+    LIFT_CHECK(!lift::ui::uiRenderFactVisible(10, 10, 10, 10, 0xFFFFFFFFu, 1280, 720));
+    // 完全在目标外 ⇒ 不可见
+    LIFT_CHECK(!lift::ui::uiRenderFactVisible(-101, 0, 0, 101, 0xFFFFFFFFu, 1280, 720));
+    // 边界：左上角接触 (0,0) 但面积为正 / 目标内 ⇒ 可见
+    LIFT_CHECK(lift::ui::uiRenderFactVisible(0, 0, 1, 1, 0xFFFFFFFFu, 1280, 720));
+}
+
 // ⑧ 后缓冲 1920×1080 → 1280×720 换算
 void caseGeometry() {
     lift_test::g_current_case = "render/join/geometry";
@@ -258,5 +273,6 @@ int main() {
     caseStale();
     caseUnmatched();
     caseGeometry();
+    caseVisible();
     return lift_test::finish("render/join");
 }

@@ -157,6 +157,44 @@ export const FIELD_POINT_TYPE_GATHER: number = 0x1f;
 /** 点位类型：**発掘点**（`DRAWOBJ` 槽 = 0xFA+type ⇒ `0x11A` = `MO032B.AGF`）。 */
 export const FIELD_POINT_TYPE_DIG: number = 0x20;
 
+/** 点位类型：**魔物の渦**（OBINIT 类型下标 5；`FIELD` 按它把刷怪槽挂到点位上）。 */
+export const FIELD_POINT_TYPE_VORTEX: number = 5;
+
+/**
+ * 点位环（int global，步长 1；32 槽，点号 1..31）：
+ * · `FIELD_POINT_TYPE_GLOBAL_ID + p` = 点位类型（`SETOBJ` 从 `0x14D7A0` 拷到 `0x50FFD1`）；
+ * · `FIELD_VORTEX_SPAWN_INTERVAL_GLOBAL_ID + p` = 刷新间隔（回合）；
+ * · `FIELD_VORTEX_SPAWN_CAP_GLOBAL_ID + p` = 累计刷新上限。
+ *
+ * 出处 = `.tmp/vortex-spawn/report.md` §2.3（`FIELD` `0x305A8` / `0x3090C` / `0x30BB0`）。
+ */
+export const FIELD_POINT_TYPE_GLOBAL_ID: number = 0x14d7a0;
+export const FIELD_VORTEX_SPAWN_INTERVAL_GLOBAL_ID: number = 0x14d868;
+export const FIELD_VORTEX_SPAWN_CAP_GLOBAL_ID: number = 0x14d89a;
+/** 点位状态 / 跟随字段（多数 = 7；SEAL 验证时看它是否变化）。 */
+export const FIELD_POINT_STATE_GLOBAL_ID: number = 0x14d8cc;
+/** 逐地图 × 逐点位的运行期状态（`3e2a0[b222][p]`；行宽 32）。 */
+export const FIELD_POINT_MAP_STATE_GLOBAL_ID: number = 0x3e2a0;
+export const FIELD_POINT_MAP_STATE_ROW: number = 32;
+
+/**
+ * 魔物の渦的运行期计数（int global）：
+ * · `FIELD_TURN_GLOBAL_ID` = 当前回合（`FIELD` `0x198CC` 每回合结束 `+1`）；
+ * · `FIELD_VORTEX_SPAWNED_GLOBAL_ID + p` = 该点**已刷出**的累计数（`0x30E54` 每刷一只 `+1`，从不递减）；
+ * · `FIELD_VORTEX_SPAWN_START_GLOBAL_ID + p` = 计时起点（`SETOBJ` 把点变活那一拍的 `b236` 写进去）。
+ */
+export const FIELD_TURN_GLOBAL_ID: number = 0xb236;
+export const FIELD_VORTEX_SPAWNED_GLOBAL_ID: number = 0x56944;
+export const FIELD_VORTEX_SPAWN_START_GLOBAL_ID: number = 0x585ff;
+
+/**
+ * 逐槽的**刷怪点位号**（int global，槽 1..29）：`!= 0` 时该槽是该点位的候选池；
+ * 候选单位 id = `SELSTAGE_UNIT_SLOT_GLOBAL_ID + s`（见下）。
+ *
+ * 出处 = `.tmp/vortex-spawn/report.md` §2.2 / §4 Q2（`FIELD` `0x2C3C` / `0x305A8`）。
+ */
+export const FIELD_UNIT_SPAWN_POINT_GLOBAL_ID: number = 0x14dc8c;
+
 /** 点位槽号范围（`DRAWOBJ.BIN` instr#1/#4：`local 2 = 1 … < 32`）⇒ 1..31（0 号不用）。 */
 export const FIELD_OBJECT_SLOT_FIRST: number = 1;
 export const FIELD_OBJECT_SLOT_LAST: number = 31;

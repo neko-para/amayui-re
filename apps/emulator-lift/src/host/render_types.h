@@ -24,6 +24,22 @@ enum class UiRenderKind : std::uint8_t { Sprite = 0, Mesh = 1, Text = 2, Fill = 
 enum class UiRenderTable : std::uint8_t { DrawItem = 0, Mesh = 1, Text = 2, Host = 3 };
 enum class UiRenderJoin : std::uint8_t { None = 0, Exact = 1, Ordered = 2, Ambiguous = 3, Stale = 4 };
 
+/**
+ * 一条 sprite fact 的「真的可见」判据（**唯一一份**；宿主 `observeSprite` 与 pure 夹具共用）：
+ * · 屏幕矩形面积 > 0（`x1 > x0 && y1 > y0`）——零尺寸 quad 不画；
+ * · 调制色 **alpha != 0**（D3DCOLOR `0xAARRGGBB`；alpha=0 的提交在 D3D 里不可见）；
+ * · 与后缓冲相交（右/下开区间）。
+ *
+ * ★ 为什么不能只看相交：SAVE21 封锁后引擎仍提交同一条 sprite、alpha=0（quad 正常），
+ *   旧判据给 `visible=true` ⇒ HUD 跟着一条看不见的旋涡画（2026-12-07 实测）。
+ */
+constexpr bool uiRenderFactVisible(int x0, int y0, int x1, int y1, std::uint32_t color, int target_w,
+                                  int target_h) {
+    if (x1 <= x0 || y1 <= y0) return false;
+    if (((color >> 24) & 0xFFu) == 0) return false;
+    return x1 > 0 && y1 > 0 && x0 < target_w && y0 < target_h;
+}
+
 inline const char* uiRenderKindName(UiRenderKind kind) {
     switch (kind) {
         case UiRenderKind::Sprite:

@@ -164,8 +164,9 @@ void RenderElementSource::observeSprite(const d3dx9::SpriteDrawObs& obs) {
     fact.kind = ui::UiRenderKind::Sprite;
     fact.texture_serial = obs.texture_serial;
     fact.screen = ui::UiRenderRect{x0, y0, x1 - x0, y1 - y0};
-    // 可见 = 真的提交了（观察点已保证）**且**与后缓冲相交（右/下开区间）。
-    fact.visible = x1 > 0 && y1 > 0 && x0 < obs.target_width && y0 < obs.target_height;
+    // 可见 = 真的提交了（观察点已保证）**且** quad 面积 > 0、alpha != 0、与后缓冲相交。
+    // ★ 判据只有一份：`ui::uiRenderFactVisible`（pure 夹具 `render/join/visible` 直接测它）。
+    fact.visible = ui::uiRenderFactVisible(x0, y0, x1, y1, obs.color, obs.target_width, obs.target_height);
     fact.src_x = obs.src_left;
     fact.src_y = obs.src_top;
     fact.src_w = obs.src_right - obs.src_left;
