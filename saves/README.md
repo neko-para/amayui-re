@@ -8,6 +8,18 @@
 - **新增 / 替换存档要入库**：`.gitattributes` 已把 `*.DAT` / `*.STH` 配成 LFS ⇒ `git add saves/...` 即可。
   ⛔ 只把存档留在 `.tmp/`（gitignore）等于没加 —— 下一个人只能重新造。
 
+## ★ 用户本人的体验 appdata（固定位置）
+
+用户自己跑游戏时用的 `--appdata` 固定在**仓库根 `.appdata/`**（不是 `.tmp/`）。
+其存档目录：
+
+```
+<repo>/.appdata/Local/Eushully/天結いキャッスルマイスター/SAVE/
+```
+
+找用户提供的体验存档先看这里；⛔ 不要在全盘搜 `SAVE*`。
+agent 做复现时仍按上文把需要的存档**复制**到本次私有的 `--appdata`，⛔ 不直接写 `.appdata/`。
+
 ## 存档表
 
 | 文件 | 内容 | 备注 |
@@ -30,6 +42,7 @@
 | `SAVE15.DAT` | **ADV 外字（PUA）** | 2026-11-29 用户构造：`show-text 0 "「カミカミ  神だけに？」"`，PUA 应显示为破折号类效果；当前叠层忽略 PUA 导致粘连 |
 | `SAVE16.DAT` | **ADV SG0012 连续两条消息** | 2026-11-29 用户构造：`SG0012` 的「グアラクーナ城砦の迷宮…」与「城砦が次のポイント…」之间无 `wait-for-input`、有 `0x71` 清屏；叠层 page 分组把两条并成一组 |
 | `SAVE17.DAT` | **REIGN 建筑移动 / 放置** | 2026-11-29 用户提供：载入 REIGN；配置&移動 (1200,600) → 选建筑 (190,320) → 移動 (160,210，**动态菜单项**) → 放置 (240,360)。用于 profile 两处 ~1.5 s 卡顿（`docs/03-emulator/perf-reign-move.md`；驱动 `apps/emulator-lift/tools/reign-move-profile.mjs`） |
+| `SAVE20.DAT` | **战斗 / FIELD**（地图 `0x2B` 魔叶的河畔林，已经过 `SELSTAGE`） | 2026-12-07 用户提供：用于验证「魔物の渦 → 可重复刷新单位」；静态预期：左下 p6 → `0xDC` 哈尔皮亚（cap 6）、右上 p4 → `0x154` 木精由伊奇利（cap 3）、右下 p5 → `0x132` 水精ティエネー（cap 8） |
 | `SAVE99.DAT` | **未登记** | 用途待用户补 |
 | `SAVE.DAT` | **脚本键持久化池**（含读档界面的页号） | ★ **不是槽位索引**（里面没有“哪些槽存在”的清单，见 `docs/03-emulator/save-format.md` §角色）；缺它最多让页号回 0。读档界面进屏时 `SAVE.BIN` 用 `load-int (global-int 138e)` 从这里读回页号 |
 | `RT.DAT` | 引擎运行期数据 | 语义未取证；复制时原样带上 |

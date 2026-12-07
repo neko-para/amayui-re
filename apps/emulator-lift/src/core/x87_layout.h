@@ -20,6 +20,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 
 namespace lift {
 namespace x87layout {
@@ -61,8 +62,21 @@ constexpr std::uint64_t kSegStride = 2;
 //   否则 winmm 第二上下文会按单线程语义执行（`guest_atomic.h:81-103` 的唯一判据）。
 //   生成代码只拿到 `ptr %cpu` ⇒ 这两个偏移必须与 `lift_abi.cpp` 的 `static_assert` 对齐。
 // ★ 语义真源：`x86.h:255-258` / `:297-306`（字段），`guest_atomic.h:91-103`（闸）。
-constexpr std::uint64_t kGuestThreadIsMain = 640;  // `offsetof(X86, guest_thread_is_main)`（bool，1 B）
-constexpr std::uint64_t kAudioFeeder = 1720;       // `offsetof(X86, audio_feeder)`（bool，1 B）
+//
+// ⚠ **这两个偏移依赖 STL `std::string` 的 ABI**：`X86::shim`（`ShimState`）里有
+//   `std::string frame_dump`，而两个 bool 都在 `shim` **之后** ⇒ `sizeof(std::string)` 差 8 B，
+//   它们以及两者之间的全部字段整体平移 8 B。
+//   · libc++（macOS）：`sizeof(std::string)` = 24 ⇒ 实测 632 / 1712；
+//   · MSVC x64 / libstdc++ x86-64：`sizeof(std::string)` = 32 ⇒ 640 / 1720
+//     （本机只实测了 libc++ 那一档；另两档是按 32 B 口径推导，未在 win32 / linux 实跑）。
+//   基线取 32 B 口径的字面量，差量只由 `sizeof(std::string)` 补偿；真实偏移仍由
+//   `lift_abi.cpp` 的 `static_assert` 钉住（差量算错 = 构建红，不会静默）。
+//   ⛔ 不要改成 `offsetof(X86, …)`：发射器是独立 TU，只许依赖这份头（见文件头）。
+constexpr std::int64_t kStringAbiSkew = static_cast<std::int64_t>(sizeof(std::string)) - 32;
+constexpr std::uint64_t kGuestThreadIsMain =
+    static_cast<std::uint64_t>(640 + kStringAbiSkew);  // `offsetof(X86, guest_thread_is_main)`（bool，1 B）
+constexpr std::uint64_t kAudioFeeder =
+    static_cast<std::uint64_t>(1720 + kStringAbiSkew);  // `offsetof(X86, audio_feeder)`（bool，1 B）
 
 }  // namespace x87layout
 }  // namespace lift
