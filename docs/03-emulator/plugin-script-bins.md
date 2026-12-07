@@ -49,6 +49,10 @@ BIN 里用 **UTF-8 文本**；渲染由**插件专用新 opcode + 宿主 shim** 
 2. 通过 **VFS 虚拟文件入口**（`find()` 与 `resolve()` 都要查）或预启动写 shadow/bundle，
    让引擎的 `*.AAI` 枚举能看到它。插件 JS 运行期 `ctx.appdata` 只有 `stat`，不能自己写游戏目录；
    这是唯一需要新增的宿主能力。
+   ★ **首版落地口径（用户 2026-12-07）**：**先不实现 VFS 虚拟文件层**。AAI/ALF 由工具 / 构建期
+   **静态预生成并放到磁盘**（放引擎会枚举到的目录：写影子 `<appdata>/Game/` 或 bundle dir），
+   引擎的 `*.AAI` 枚举照样看得到。VFS 虚拟入口只是把这份静态文件**动态化**的手段；等
+   “必须在运行期按插件数据现场生成”成为真需求时再开，不是首版的前置。
 3. 插件在 `ctx.at` 命中时用 `tick.scriptletImage(CALL_SCRIPT_PLAN, {paramOffset: 8, paramValue: id})`
    安装 12 B 的 `call-script <id>`；宿主照常追加尾条 `jmp <原 raw>`。子 BIN 末尾 `0x2 exit`
    回到父帧，父帧长度槽 = 3，派发器前进到尾条 jmp；现有 `scriptletSettle` 已处理子帧保留。
