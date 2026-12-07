@@ -63,6 +63,52 @@ public:
     virtual std::vector<UiFrameInfo> localFrames(std::string* err) = 0;
 };
 
+// ---------------------------------------------------------------------------------------
+// 本帧 **sprite 绘制快照**（`game.draws()` 的宿主取数口）—— 只读。
+//
+// ★ 为什么要有它（一句话）：`render` 是 Present 时的顶层叠层，拿不到"这一帧游戏把哪个东西画在
+//   屏幕的哪里"；快照把**最终绘制处**（真的提交给后缓冲的那一拍）的屏幕矩形交给插件，
+//   插件**不再自己复算相机/地图变换**（`b22c/b22d` 一类的东西只在宿主侧生效一次）。
+// ★ 坐标 = **guest 后缓冲像素**（与 `ctx.draw` 的 1280×720 参考系同一空间；后缓冲就是 1280×720）。
+// ★ `visible` = 这条 draw **真的提交了** 且与后缓冲矩形相交（完全在屏外的条目照样进表，便于诊断）。
+// ★ 这是**原型**的最小面：没有 `type` / 没有动画帧号 —— 最终绘制处拿不到脚本的 type（见报告）。
+// ---------------------------------------------------------------------------------------
+struct UiDrawSprite {
+    std::uint32_t texture = 0;         // 纹理身份（`TextureInfo::serial`，进程内唯一、永不复用；0 = 无纹理）
+    std::uint32_t texture_width = 0;   // 纹理尺寸（0 = 无纹理）
+    std::uint32_t texture_height = 0;
+    int x = 0;                         // 最终屏幕矩形（后缓冲像素；右/下开区间）
+    int y = 0;
+    int w = 0;
+    int h = 0;
+    bool visible = false;
+    std::int32_t src_x = 0;            // 源矩形（**已含**引擎的动画帧偏移）
+    std::int32_t src_y = 0;
+    std::int32_t src_w = 0;
+    std::int32_t src_h = 0;
+    std::uint32_t draw_order = 0;      // 本帧内真的提交给后缓冲的 sprite 序（0 = 先）
+    std::uint32_t type = 0;            // 宿主打标（0 = 未知；5 = DRAWOBJ 的 type 5 / 魔物の渦）
+};
+
+struct UiDrawSnapshot {
+    bool ok = false;                   // false = 采集源不可用（脚本侧 `game.draws()` 走 undefined）
+    std::uint64_t frame = 0;           // == `rctx.game.frame`（同一 Present）
+    std::uint64_t generation = 0;      // 每个 Present +1
+    bool stale = false;                // 本 Present 没有新的 draw（暂停 / 重绘）
+    std::vector<UiDrawSprite> sprites;
+};
+
+// ★ 与 `UiFrameSource` 同一生命周期口径：非 owning，只在 `render` 期间有效。
+class UiDrawSource {
+public:
+    virtual ~UiDrawSource() = default;
+    // 每个 Present 一次（**在**本帧 `render` 之前）：把上一次 Present 之后累积的 draw 冻结成快照。
+    // 默认 no-op（测试替身 / 不支持帧边界的源）。
+    virtual void beginFrame(std::uint64_t /*frame*/) {}
+    // 本帧快照；返回 nullptr + `*err` 非空 ⇒ 没有可用快照（脚本侧 `undefined`，⛔ 不编空数组）。
+    virtual const UiDrawSnapshot* snapshot(std::string* err) = 0;
+};
+
 // 宿主能力表（`host.*` 的**唯一**来源；`REQ-01M7QF01A00F9946DX0GPH23JQ` 切片 3）。
 // ★ **非 owning**：生命周期 = 填它的那一帧（生产 = `AotHost` 成员；测试 = 栈上替身；
 //   见 `UiFrameReadings::host`）。
@@ -135,6 +181,9 @@ struct UiFrameReadings {
     // ★ 帧列表读数源（`game.local_frames()`；**非 owning**，只在 render 期间有效）。
     //   nullptr = 宿主没接（headless / 测试替身 / 叠层没开）⇒ 脚本侧 `undefined`。
     UiFrameSource* frames = nullptr;
+    // ★ 本帧 sprite 绘制快照源（`game.draws()`；**非 owning**，只在 render 期间有效）。
+    //   nullptr = 宿主没接（headless / 测试替身 / 叠层没开）⇒ 脚本侧 `undefined`。
+    UiDrawSource* draws = nullptr;
     // ★ 本帧的宿主能力表（`host.*` 的**唯一**来源）。nullptr = 宿主没接（测试替身 / 非窗口臂）
     //   ⇒ `host.profileBegin/End` 抛 TypeError（不是"`host` 是 undefined"：`host` 对象**恒存在**，
     //   缺接线是**调用时**的响亮错，而不是画 HUD 时的形状差异）。

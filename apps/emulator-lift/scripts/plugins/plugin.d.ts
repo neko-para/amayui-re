@@ -442,6 +442,55 @@ declare module "@amayui/lift-plugin" {
         readonly state: UiState;
     }
 
+    /**
+     * 本帧**真的提交给 guest 后缓冲**的一条 sprite（`game.draws()` 的 `sprites` 元素）。
+     *
+     * ★ 坐标 = guest 后缓冲像素（与 `ctx.draw` 的 1280×720 参考系同一空间），**已经含**引擎的
+     *   相机 / 场景变换（地图拖动 `0x229` 的 `b22c/b22d` 那一层）⇒ 插件**不要**再自己加相机。
+     * ★ 这是**原型面**：最终绘制处拿不到脚本的 `type` / 当前动画帧号，只有纹理身份与源矩形。
+     */
+    export interface DrawSprite {
+        /** 纹理身份（进程内唯一、永不复用；0 = 无纹理）。 */
+        readonly texture: number;
+        /** 纹理尺寸（像素；0 = 无纹理）。 */
+        readonly textureWidth: number;
+        readonly textureHeight: number;
+        /** 最终屏幕矩形（后缓冲像素；右/下开区间）。 */
+        readonly x: number;
+        readonly y: number;
+        readonly w: number;
+        readonly h: number;
+        /** 真的提交了 **且** 与后缓冲相交（完全在屏外的条目仍在表里，但这里是 false）。 */
+        readonly visible: boolean;
+        /** 源矩形（**已含**引擎的动画帧偏移）。 */
+        readonly srcX: number;
+        readonly srcY: number;
+        readonly srcW: number;
+        readonly srcH: number;
+        /** 本帧内真的提交给后缓冲的 sprite 序（0 = 先）。 */
+        readonly drawOrder: number;
+        /**
+         * 宿主打标：`5` = `DRAWOBJ` 的 type 5（魔物の渦）；`0` = 未知。
+         * ★ 来路 = 宿主在 `DRAWOBJ.BIN` 的动画 `draw-texture`（pos `0x0BA8`）读 type + 纹理槽，
+         *   再把该纹理对象与最终 draw 的纹理身份对上（**宿主侧**；插件不做任何分类）。
+         */
+        readonly type: number;
+    }
+
+    /**
+     * 本帧 sprite 绘制快照。`undefined` = 没有源（headless / 叠层没开）⇒ ⛔ 不要编空数组。
+     * ★ `stale=true` = 本 Present 没有新的 draw（暂停 / 重绘）；位置仍按上一拍快照冻结。
+     */
+    export interface DrawSnapshot {
+        readonly ok: boolean;
+        /** == `game.frame`（同一 Present）。 */
+        readonly frame: number;
+        /** 每个 Present +1（暂停时不变）。 */
+        readonly generation: number;
+        readonly stale: boolean;
+        readonly sprites: readonly DrawSprite[];
+    }
+
     /** RenderCtx.game：本帧读数（无源 ⇒ undefined；⛔ 不编 0）。 */
     export interface GameRead {
         readonly frame: number;
@@ -454,6 +503,8 @@ declare module "@amayui/lift-plugin" {
         readonly overlayKeySeq?: number;
         mouse(): { readonly x: number; readonly y: number; readonly buttons: { readonly left: boolean; readonly right: boolean; readonly middle: boolean } } | undefined;
         localFrames(): readonly FrameInfo[] | undefined;
+        /** 本帧 sprite draw 快照；没有源 ⇒ `undefined`。 */
+        draws(): DrawSnapshot | undefined;
     }
 
     /** RenderCtx：`render(rctx)` 的参数（**只有**这四个成员）。 */

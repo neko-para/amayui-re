@@ -1091,6 +1091,87 @@ JSValue jsGameLocalFrames(JSContext* ctx, JSValueConst /*this_val*/, int /*argc*
     }
 }
 
+// =======================================================================================
+// `game.draws()`：**本帧 sprite 绘制快照**（`UiFrameReadings::draws` 的唯一消费点）。
+// ★ 口径与 `game.local_frames()` 相同：没有源（`draws == nullptr`）/ 宿主报 err ⇒ **`undefined`**，
+//   ⛔ 不编空数组冒充"这一帧没有旋涡"。`ok=false` 只在源明确不可用时出现（本版不会）。
+// ★ 坐标 = guest 后缓冲像素（= `ctx.draw` 的 1280×720 参考系）；⛔ 这里**不做**任何变换。
+// ★ `sprites` 里同时有 `visible=false` 的条目（完全在屏外的、或诊断用），插件必须自己按
+//   `visible` 过滤 —— 与 d.ts 的注释同一条口径。
+// =======================================================================================
+Value makeDrawSpriteObject(JSContext* ctx, const UiDrawSprite& s) {
+    Value obj = qjs::newObject(ctx);
+    if (obj.isException()) return obj;
+    if (!setFrameProperty(ctx, obj.raw(), "texture", qjs::newInt64(ctx, static_cast<std::int64_t>(s.texture))) ||
+        !setFrameProperty(ctx, obj.raw(), "textureWidth",
+                          qjs::newInt32(ctx, static_cast<std::int32_t>(s.texture_width))) ||
+        !setFrameProperty(ctx, obj.raw(), "textureHeight",
+                          qjs::newInt32(ctx, static_cast<std::int32_t>(s.texture_height))) ||
+        !setFrameProperty(ctx, obj.raw(), "x", qjs::newInt32(ctx, s.x)) ||
+        !setFrameProperty(ctx, obj.raw(), "y", qjs::newInt32(ctx, s.y)) ||
+        !setFrameProperty(ctx, obj.raw(), "w", qjs::newInt32(ctx, s.w)) ||
+        !setFrameProperty(ctx, obj.raw(), "h", qjs::newInt32(ctx, s.h)) ||
+        !setFrameProperty(ctx, obj.raw(), "visible", qjs::newBool(ctx, s.visible)) ||
+        !setFrameProperty(ctx, obj.raw(), "srcX", qjs::newInt32(ctx, s.src_x)) ||
+        !setFrameProperty(ctx, obj.raw(), "srcY", qjs::newInt32(ctx, s.src_y)) ||
+        !setFrameProperty(ctx, obj.raw(), "srcW", qjs::newInt32(ctx, s.src_w)) ||
+        !setFrameProperty(ctx, obj.raw(), "srcH", qjs::newInt32(ctx, s.src_h)) ||
+        !setFrameProperty(ctx, obj.raw(), "drawOrder",
+                          qjs::newInt32(ctx, static_cast<std::int32_t>(s.draw_order))) ||
+        !setFrameProperty(ctx, obj.raw(), "type", qjs::newInt32(ctx, static_cast<std::int32_t>(s.type)))) {
+        return Value::exception(ctx);
+    }
+    return obj;
+}
+
+JSValue jsGameDraws(JSContext* ctx, JSValueConst /*this_val*/, int /*argc*/, JSValueConst* /*argv*/) {
+    try {
+        const Impl* impl = implOf(ctx);
+        // 只在 render 期间有值（`impl->current` 由 render 复位 ⇒ 不需要第二个"复位"字段）。
+        if (impl == nullptr || impl->current == nullptr) return JS_UNDEFINED;
+        const UiFrameReadings& r = *impl->current;
+        if (r.draws == nullptr) return JS_UNDEFINED;
+        std::string snap_err;
+        const UiDrawSnapshot* snap = r.draws->snapshot(&snap_err);
+        if (snap == nullptr || !snap_err.empty()) return JS_UNDEFINED;
+        Value obj = qjs::newObject(ctx);
+        if (obj.isException()) {
+            qjs::clearException(ctx);
+            return JS_ThrowTypeError(ctx, "game.draws: 分配对象失败");
+        }
+        if (!setFrameProperty(ctx, obj.raw(), "ok", qjs::newBool(ctx, snap->ok)) ||
+            !setFrameProperty(ctx, obj.raw(), "frame",
+                              qjs::newInt64(ctx, static_cast<std::int64_t>(snap->frame))) ||
+            !setFrameProperty(ctx, obj.raw(), "generation",
+                              qjs::newInt64(ctx, static_cast<std::int64_t>(snap->generation))) ||
+            !setFrameProperty(ctx, obj.raw(), "stale", qjs::newBool(ctx, snap->stale))) {
+            return JS_ThrowTypeError(ctx, "game.draws: 写快照字段失败");
+        }
+        Value arr = newArray(ctx);
+        if (arr.isException()) {
+            qjs::clearException(ctx);
+            return JS_ThrowTypeError(ctx, "game.draws: 分配 sprites 数组失败");
+        }
+        for (std::size_t i = 0; i < snap->sprites.size(); ++i) {
+            Value item = makeDrawSpriteObject(ctx, snap->sprites[i]);
+            if (item.isException()) {
+                qjs::clearException(ctx);
+                return JS_ThrowTypeError(ctx, "game.draws: 写 sprite 对象失败");
+            }
+            if (!setElement(ctx, arr.raw(), static_cast<std::uint32_t>(i), std::move(item))) {
+                qjs::clearException(ctx);
+                return JS_ThrowTypeError(ctx, "game.draws: 写 sprites 元素失败");
+            }
+        }
+        if (!setFrameProperty(ctx, obj.raw(), "sprites", std::move(arr))) {
+            return JS_ThrowTypeError(ctx, "game.draws: 写 sprites 失败");
+        }
+        return obj.take();
+    } catch (...) {
+        return JS_ThrowTypeError(ctx, "game.draws: 宿主异常（C++ exception at script boundary）");
+    }
+}
+
 // 全局 `game` 的 getter：返回持有的 game 对象（只读绑定；strict 下赋值 ⇒ TypeError）。
 JSValue jsGameObject(JSContext* ctx, JSValueConst /*this_val*/, int /*argc*/, JSValueConst* /*argv*/) {
     const Impl* impl = implOf(ctx);
@@ -1335,6 +1416,8 @@ bool installHostApi(Impl& impl, std::string* err) {
                 if (err != nullptr) *err = "quickjs: 定义 game.local_frames 失败";
             }
         }
+        // ★ `draws` 不装在**经典** `game` 上：它只属于 `RenderCtx.game`（见 `buildRenderCtx`），
+        //   经典 `game` 的消费者（hud.js）没有"本帧 sprite 快照"这个概念。
         if (ok) {
             impl.game_obj = std::move(game);  // 持有（getter 每次 dup 返回）
             if (!defineGetterOnly(ctx, global.raw(), "game", jsGameObject, nullptr, -1, err)) {
@@ -2930,6 +3013,9 @@ bool buildRenderCtx(Impl& impl, Value* out) {
         ok = !game.isException();
         if (ok) ok = setFunction(ctx, game.raw(), "localFrames", jsRenderGameLocalFrames, 0, nullptr);
         if (ok) ok = setFunction(ctx, game.raw(), "mouse", jsRenderGameMouse, 0, nullptr);
+        // ★ `draws()`：本帧 sprite 绘制快照（`UiFrameReadings::draws`）；没有源 ⇒ `undefined`。
+        //   与 `localFrames()` 同一形状（方法 + 按需取），⛔ 不注册成 getter。
+        if (ok) ok = setFunction(ctx, game.raw(), "draws", jsGameDraws, 0, nullptr);
         if (ok) {
             ok = defineGetterOnly(ctx, game.raw(), "frame", nullptr, jsGameProperty,
                                   static_cast<int>(GameProp::Frame), nullptr);

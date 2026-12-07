@@ -153,6 +153,31 @@ struct SpriteInfo {
 };
 
 // ---------------------------------------------------------------------------------------
+// 一次**真的提交给后缓冲**的 sprite（只读观察；用途 = HUD 的最终屏幕矩形，见 `ui/script.h` 的
+// `UiDrawSprite`）。★ 采集点是 `compositeBatch` 的 GPU 入队之后 —— 四角 `quad` 是**最终屏幕坐标**
+// （引擎的相机/场景变换在 `ID3DXSprite::SetTransform` 的矩阵里已经乘进去），源矩形**已含**动画帧偏移。
+// ★ 只观察**后缓冲**目标：渲染到纹理 RT 的 sprite（存档缩略图等）不产生条目（坐标不是屏幕）。
+// ---------------------------------------------------------------------------------------
+struct SpriteDrawObs {
+    std::uint32_t texture = 0;         // IDirect3DTexture9 对象 EA（0 = 无纹理）
+    std::uint32_t texture_serial = 0;  // 纹理身份（`d3d9::TextureInfo::serial`；0 = 无纹理）
+    std::uint32_t texture_width = 0;
+    std::uint32_t texture_height = 0;
+    std::int32_t src_left = 0;
+    std::int32_t src_top = 0;
+    std::int32_t src_right = 0;
+    std::int32_t src_bottom = 0;
+    double quad[8] = {};               // 四角（后缓冲像素）：x0,y0 / x1,y1 / x2,y2 / x3,y3
+    std::uint32_t color = 0;           // D3DCOLOR
+    int target_width = 0;              // 后缓冲尺寸
+    int target_height = 0;
+};
+// 观察者（单线程：主线程 draw；安装点 = 叠层真的打开时）。⛔ 没有观察者时零成本。
+using SpriteDrawObserver = void (*)(void* user, const SpriteDrawObs& obs);
+void spriteDrawAddObserver(void* user, SpriteDrawObserver fn);
+void spriteDrawRemoveObserver(void* user);
+
+// ---------------------------------------------------------------------------------------
 // 状态块 / 对象
 // ---------------------------------------------------------------------------------------
 // 建 Sprite 状态块（guest 堆）+ 默认单位阵 + 空批次；返回状态块 EA（0 = 失败，why 点名）。

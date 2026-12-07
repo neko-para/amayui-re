@@ -24,6 +24,7 @@
 #include <cstring>
 #include <map>
 #include <string>
+#include <vector>
 
 #include "core/com.h"
 #include "win32-obj/d3d9.h"
@@ -49,6 +50,9 @@ SurfaceFormat formatWhite() {
     f.amask = 0xFF000000u;
     return f;
 }
+
+// 观察者广播（定义在文件尾；这里只前向声明给 `compositeBatch` 用）。
+void notifySpriteDrawObservers(const SpriteDrawObs& obs);
 
 // 状态块布局（**我们自己的**；⛔ 不是 Win32 结构体）
 //
@@ -1394,6 +1398,26 @@ bool compositeBatch(X86& cpu, std::uint32_t state, std::uint32_t* entries_out,
         } else {
             d3d9::gpuNoteSpriteNotDrawn(skip_reason.empty() ? std::string("sprite: 未知原因") : skip_reason);
         }
+        // ★ 只读观察（HUD 的最终屏幕矩形来源）：**真的提交给后缓冲**的那一条才广播。
+        //   · `target.arena != 0` = 画进了纹理 RT（存档缩略图等）⇒ 四角是纹理空间，不是屏幕 ⇒ 不广播；
+        //   · `gpu_done == false` = 这一条根本没画 ⇒ 不广播（`visible` 的语义是"真的画了"）。
+        //   ⛔ 观察者不改任何状态：quad / 源矩形 / 纹理身份都是本循环已经算好的值。
+        if (gpu_done && target.arena == 0) {
+            SpriteDrawObs obs;
+            obs.texture = texture;
+            obs.texture_serial = tserial;
+            obs.texture_width = tw;
+            obs.texture_height = th;
+            obs.src_left = left;
+            obs.src_top = top;
+            obs.src_right = right;
+            obs.src_bottom = bottom;
+            for (int k = 0; k < 8; ++k) obs.quad[k] = q[k];
+            obs.color = color;
+            obs.target_width = gs->width;
+            obs.target_height = gs->height;
+            notifySpriteDrawObservers(obs);
+        }
         // Draw 时 AddRef 的纹理在这里对称 Release（与 D3DX 的批次生命周期一致）
         releaseEntry(ea, i);
         ++entries_done;
@@ -1509,6 +1533,48 @@ std::uint32_t onResetDevice(X86& cpu, std::uint32_t state, std::string* why) {
     cpu.mem->wr32(state + kSpResets, s.resets + 1u);
     spriteLog("OnResetDevice", "记录第 %u 次（headless：没有要重建的设备资源）", s.resets + 1u);
     return kOk;
+}
+
+// =====================================================================================
+// sprite draw 观察者（只读；安装点 = 叠层真的打开时）
+// ★ 进程级、单线程（主线程的 guest draw）；`void* user` + 函数指针，与 `InstrHookSink` 同一形状 ——
+//   ⛔ 不引入 `std::function` / 捕获，避免生命周期模糊。没有观察者 ⇒ 广播循环零次。
+// =====================================================================================
+namespace {
+struct SpriteDrawObserverEntry {
+    void* user = nullptr;
+    SpriteDrawObserver fn = nullptr;
+};
+std::vector<SpriteDrawObserverEntry>& spriteDrawObservers() {
+    static std::vector<SpriteDrawObserverEntry> entries;
+    return entries;
+}
+
+void notifySpriteDrawObservers(const SpriteDrawObs& obs) {
+    const std::vector<SpriteDrawObserverEntry>& entries = spriteDrawObservers();
+    for (const SpriteDrawObserverEntry& e : entries) {
+        if (e.fn != nullptr) e.fn(e.user, obs);
+    }
+}
+}  // namespace
+
+void spriteDrawAddObserver(void* user, SpriteDrawObserver fn) {
+    if (fn == nullptr) return;
+    std::vector<SpriteDrawObserverEntry>& entries = spriteDrawObservers();
+    for (const SpriteDrawObserverEntry& e : entries) {
+        if (e.user == user) return;  // 幂等（同一 user 只登记一次）
+    }
+    entries.push_back(SpriteDrawObserverEntry{user, fn});
+}
+
+void spriteDrawRemoveObserver(void* user) {
+    std::vector<SpriteDrawObserverEntry>& entries = spriteDrawObservers();
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+        if (entries[i].user == user) {
+            entries.erase(entries.begin() + static_cast<std::ptrdiff_t>(i));
+            return;
+        }
+    }
 }
 
 }  // namespace d3dx9

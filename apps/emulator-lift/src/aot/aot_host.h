@@ -51,6 +51,7 @@
 #include "core/critical_sections.h"  // guest CRITICAL_SECTION ↔ 宿主递归锁（feeder 的硬前提）
 #include "core/decode.h"
 #include "ui/engine_frames.h"  // 帧列表读数源（`game.local_frames()`；纯读 guest）
+#include "win32-obj/frame_draws.h"  // 本帧 sprite draw 快照（`game.draws()`；只在叠层打开时装）
 #include "core/engine_marker.h"  // 控制层 `sample` 的脚本身份采样器
 #include "host/font.h"
 #include "core/guest_call.h"
@@ -451,6 +452,11 @@ public:
     //   `aot_main` 在插件叠层打开时把它交给 sink（⛔ 不每帧推表 —— 脚本按需查询）。
     ui::UiFrameSource* frameSource() { return &frame_source_; }
     const ui::UiFrameSource* frameSource() const { return &frame_source_; }
+    // ★ 本帧 sprite draw 快照源（`game.draws()` 的宿主取数口）：只在**叠层真的打开**时
+    //   `aot_main` 调 `drawSource()->install()` + `sink->setUiDrawSource(...)`（headless 不装）。
+    //   生命周期 = 本宿主；sink 只存指针（与 `frameSource()` 同一口径）。
+    FrameDrawSource* drawSource() { return &frame_draws_; }
+    const FrameDrawSource* drawSource() const { return &frame_draws_; }
     // ★ `surfaces()` / `presenter()` / `seh()` 只在 `HostServices` 那一节实现一次（`override`）——
     //   ⛔ 这里不再写第二份 const 访问器：同签名重复声明是编译错，而"两份取用面"本身也是漂的来源。
     // ★ VFS 的**可写**入口：`--game-dir` / `--appdata` / `--guest-root` 只能在 `init()` 之后、
@@ -601,6 +607,9 @@ private:
     // ★ 帧列表读数源（`game.local_frames()`；报告的最小版）。`init()` 里 bind `&mem_ / &control_marker_`。
     //   ⛔ 它不改变 `control_marker_` 的既有采样点 / 计数器口径（只共用名字解析器）。
     EngineFrameSource frame_source_;
+    // ★ 本帧 sprite draw 快照源（`game.draws()`；报告 `FrameDrawSource`）。`install()` 只由
+    //   `aot_main` 在叠层真的打开时调 ⇒ headless 不挂观察者、零成本。
+    FrameDrawSource frame_draws_;
     // `visible` | `hidden`（连接时的事实；`setPresentState` 写一次）。
     std::string present_state_ = "hidden";
     // ★ 控制层 `quit` 的置停标志（`serve()` 也直接返回 true；这个 bool 是"下单点"的事实面）：

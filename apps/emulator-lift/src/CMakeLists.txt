@@ -159,6 +159,7 @@ add_library(win32-obj STATIC
     win32-obj/d3d9_pipeline.cpp
     win32-obj/d3d9_gpu.cpp
     win32-obj/d3dx9_sprite.cpp
+    win32-obj/frame_draws.cpp
     win32-obj/d3dx9_x.cpp
     win32-obj/d3dx9_mesh.cpp
     win32-obj/ddraw_surface.cpp
