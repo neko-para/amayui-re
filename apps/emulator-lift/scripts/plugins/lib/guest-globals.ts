@@ -22,13 +22,15 @@
 import type { Receipt, RunCtx, Tick } from "@amayui/lift-plugin";
 
 /**
- * 「战斗中的帮助界面」那一位（int global）。
+ * 「游戏内帮助 / 教程提示层」那一位（int global）。
  * 旁证两处：`docs/03-emulator/plugin-runtime.md` §C1（`global.get(0xb1b6)` → `set(0xb1b6, v|0x10)`）、
  * `docs/03-emulator/save05-black-rect.md`（`global-get --index 0xb1b6` 的 "SO033A 覆盖图那位"）。
+ * ★ 共享链（`./boot-to-title.ts` 的 `bootToTitle` + `./save.ts` 的 `loadSave`）**无条件**置这一位
+ *   ⇒ 场景 / 路由不需要各自配置「关帮助」（用户口径：没有需要这个层的场景）。
  */
 export const BATTLE_HELP_GLOBAL_ID: number = 0xb1b6;
 
-/** 置位 = **不再展示**"战斗中的帮助界面"（教学气泡）。 */
+/** 置位 = **不再展示**「帮助 / 教程提示层」（战斗教学气泡、FIELD 的青色 callout 等；极性是反的）。 */
 export const BATTLE_HELP_HIDE_BIT: number = 0x10;
 
 /**
@@ -79,19 +81,25 @@ export function hex(value: number): string {
 }
 
 /**
- * 把「战斗中的帮助界面」关掉（读 → `| BATTLE_HELP_HIDE_BIT` → 写）。
+ * 把「帮助 / 教程提示层」关掉（读 → 判位 → `| BATTLE_HELP_HIDE_BIT` → 写）。
  *
- * ★ 调用时机由调用方决定：**载入完成之后、在 FIELD 上做**（载入会还原脚本 / global 状态，
- *   在 TITLE 上置位会被随后的载入覆盖）。
+ * ★ 调用时机：**共享链无条件调用**（`bootToTitle` 命中 TITLE 后、`loadSave` 到终态后各一次）。
+ *   `loadSave` 那一次才是真正生效的那次 —— 载入会还原脚本 / global 状态，TITLE 上置位会被随后的
+ *   载入覆盖（两次都调同一个 helper，⛔ 不留第二份实现）。
+ * ★ 已置位（`before & bit`）⇒ **不写、不刷日志**，直接返回 true。只有真的 **0 → 1** 才打一行 info。
  * ★ v2：读走 `ctx.read`，写走**这一拍的 Tick**（`tick.edit`）—— `ctx.edit` 在 task continuation 里
  *   是 TypeError（`inCallback` 门），只有 Tick 的写面被放开。
  *
  * @param ctx RunCtx（用 `ctx.read.global.get`）。
- * @param tick 刚 `await ctx.once(...)` 到的 Tick（用 `tick.edit.global.set`）。
- * @returns 写成功（`applied !== false`）⇒ true；否则 warn 后 false。
+ * @param tick 刚 `await ctx.once(...)` / `waitFirst` 到的 Tick（用 `tick.edit.global.set`）。
+ * @returns true = 已关（本来就是 / 这次写成功）；false = 写回执未生效（warn 后原值不变）。
  */
-export function hideBattleHelp(ctx: RunCtx, tick: Tick): boolean {
+export function hideHelpLayer(ctx: RunCtx, tick: Tick): boolean {
     const before = ctx.read.global.get("int", BATTLE_HELP_GLOBAL_ID);
+    if ((before & BATTLE_HELP_HIDE_BIT) !== 0) {
+        // 已经是关的状态：不写、不打日志（每次载入刷一行没有信息量）。
+        return true;
+    }
     const after = (before | BATTLE_HELP_HIDE_BIT) >>> 0;
     const receipt: Receipt | null | undefined = tick.edit.global.set("int", BATTLE_HELP_GLOBAL_ID, after);
     const applied = receipt !== null && typeof receipt === "object" ? receipt.applied !== false : false;
@@ -101,18 +109,24 @@ export function hideBattleHelp(ctx: RunCtx, tick: Tick): boolean {
             : "unknown";
         const accepted = receipt !== null && typeof receipt === "object" ? String(receipt.accepted) : "unknown";
         log.warn(
-            `guest-globals: hideBattleHelp 未生效（战斗帮助可能照旧出现）— ` +
+            `guest-globals: hideHelpLayer 未生效（帮助 / 教程提示层可能照旧出现）— ` +
                 `global=${BATTLE_HELP_GLOBAL_ID} bit=${BATTLE_HELP_HIDE_BIT} ` +
                 `before=${hex(before)} after=${hex(after)} accepted=${accepted} applied=${String(applied)} code=${code}`,
         );
         return false;
     }
     log.info(
-        `guest-globals: hideBattleHelp ⇒ global=${BATTLE_HELP_GLOBAL_ID} ` +
+        `guest-globals: hideHelpLayer ⇒ global=${BATTLE_HELP_GLOBAL_ID} ` +
             `before=${hex(before)} after=${hex(after)}（bit ${BATTLE_HELP_HIDE_BIT} 置位）`,
     );
     return true;
 }
+
+/**
+ * 旧名（2026-12-08 泛化前的 `hideBattleHelp`）：**同一个实现**的别名，⛔ 不是第二份。
+ * 新代码请用 `hideHelpLayer`（共享链已经无条件调用，场景通常不需要自己再调）。
+ */
+export const hideBattleHelp = hideHelpLayer;
 
 // ===========================================================================
 // FIELD 地图点位精灵的**派生渲染位**（VM 自己每渲染帧重建；⛔ 不是持久值）

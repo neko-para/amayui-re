@@ -23,9 +23,9 @@
 //     本文件的 scenario.run(t, tick)            载入之后的场景动作
 //   v1 的 `boot:` / `load:` / `battle:` 前缀分流（`chains.ts` 的 `route`）**已删**：前缀只留在
 //   门名里（失败文案逐字沿用），不再参与路由。
-// ★ 场景第一条动作是 **`hideBattleHelp(ctx, tick)`**（`guest-globals.ts`）：把「战斗中的帮助界面」那一位
-//   （int global `0xb1b6` 的 `|0x10`）置位。**必须在载入之后、在 FIELD 上做** —— 载入会还原
-//   脚本 / global 状态，在 TITLE 上置位会被随后的载入覆盖。
+// ★ 「帮助 / 教程提示层」由**共享链**无条件关掉（`bootToTitle` 返回前 + `loadSave` 终态返回前各一次，
+//   同一个 helper = `guest-globals.ts` 的 `hideHelpLayer`）⇒ 本场景**不再**自己置位。载入会还原
+//   脚本 / global 状态，所以真正生效的是 `loadSave` 那一次（它已在返回终态 Tick 之前完成）。
 // ★ 门 / 坐标与 `scripts/recipes/save07-battle.plan` 的 ④–⑧ 是**同一组读数**（⛔ 不在这里另立数值）：
 //   FIELD 主轮询体 → 结束回合 1220,45 → SELACT 主轮询体 → 決定 640,517 → BTL 主循环
 //   （位置值只在 `./lib/script-positions.ts` 里写一次；坐标是本文件的 1280×720 参考系常量）。
@@ -36,7 +36,6 @@ import type { PluginModule, RunCtx, Tick } from "@amayui/lift-plugin";
 
 import { bootToTitle } from "../lib/boot-to-title.ts";
 import { awaitPosition } from "../lib/gates.ts";
-import { hideBattleHelp } from "../lib/guest-globals.ts";
 import { loadSave } from "../lib/save.ts";
 import {
     BTL_MAIN_LOOP_HI,
@@ -67,11 +66,8 @@ const BTL_TIMEOUT_MS = 180000;
  * 载入完成之后的场景动作（`tick` = `loadSave` 的终态 Tick；写面只在那一拍的有效期内）。
  */
 async function run(ctx: RunCtx, tick: Tick): Promise<void> {
-    // ★ 第一件事：关掉「战斗中的帮助界面」（此刻脚本已是 FIELD —— 载入已完成，不会被覆盖）。
-    //   写失败只 warn + false（`guest-globals.ts`）；这里**不**因此 fail：帮助气泡消失是体验项，
-    //   不是"战斗没进去"，判据仍由下面那道 FIELD 门给。日志里必须能看到它的读数。
-    const hidden = hideBattleHelp(ctx, tick);
-    log.info(`scenario: save07 loaded ⇒ hideBattleHelp=${hidden} ⇒ waiting for FIELD main loop`);
+    // ★ 帮助层已由 `loadSave` 在终态返回前关掉（见文件头）⇒ 这里直接等 FIELD 主轮询体。
+    log.info("scenario: save07 loaded ⇒ waiting for FIELD main loop");
     tick = await awaitPosition(
         ctx,
         SCRIPT_FIELD,

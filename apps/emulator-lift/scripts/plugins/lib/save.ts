@@ -11,7 +11,9 @@
 // ★ v2 形状（2026-11-28）：**一个 async 函数**，不再是 `{ start, onTrigger }` 的具名链。
 //   · 调用方先 `await bootToTitle(t)` 拿到 TITLE 命中那一拍的 `Tick`，再
 //     `await loadSave(t, slot, { expect }, titleTick)`；返回值 = **载入终态命中那一拍的 Tick**
-//     （场景接续用它做 `hideBattleHelp` 之类的写）。
+//     （场景接续用它做输入 / 写）。
+//   · ★ 2026-12-08：本函数在**返回终态 Tick 之前**无条件调 `hideHelpLayer`（`./guest-globals.ts`）——
+//     载入会还原脚本 / global 状态，这是「帮助 / 教程提示层」真正被关掉的那一次；场景不需要自己调。
 //   · 每道门 = `await ctx.once(where, { timeoutMs })`；失败文案 / `finish(5)` 语义由 `./gates.ts`
 //     逐字保留（`load-save: gate timeout (load:save)` …）。`ctx.once` 的门 = **Run 侧入口**
 //     （P0 起 task continuation 里可注册）⇒ 动态页链可以"翻一页 → 判 → 再等下一拍"地写。
@@ -133,7 +135,7 @@
 import type { AtWhere, RunCtx, Tick } from "@amayui/lift-plugin";
 
 import { awaitPosition, awaitWhere, waitFirst } from "./gates.ts";
-import { readSavePage } from "./guest-globals.ts";
+import { hideHelpLayer, readSavePage } from "./guest-globals.ts";
 import { TITLE_BUTTONS } from "./scene/TITLE.ts";
 import {
     SAVE_INPUT_CALLBACK_HI,
@@ -647,9 +649,9 @@ export async function loadSave(
         // ★ 第二次之后**只剩 expect**：SBUNKI 的读段会在离开对话框前再跑一遍，再挂 confirm2 臂
         //   会让它命中自己（v1 的 `terminalAfterConfirm` 也是只剩 expect）。
         const after = await waitFirst(ctx, expectTerminals(false), gateTimeoutMs, "load-save");
-        return reached(after, slot);
+        return reached(ctx, after, slot);
     }
-    return reached(first, slot);
+    return reached(ctx, first, slot);
 
     /**
      * `expect` 的终态臂（`{script}` = 该脚本下一条指令）；`withConfirm2` 时再加第二道确认臂。
@@ -674,15 +676,20 @@ export async function loadSave(
 }
 
 /**
- * 终态：先 log 再返回那一拍的 Tick（⛔ 没有 `onLoaded` 了 —— 场景就是调用方的顺序 `await`）。
+ * 终态：先关帮助层、再 log 并返回那一拍的 Tick（⛔ 没有 `onLoaded` 了 —— 场景就是调用方的顺序 `await`）。
+ *
+ * ★ `hideHelpLayer` 放在这里（而不是某个场景）⇒ **所有** `loadSave` 消费者都无条件得到同一行为；
+ *   它与 `bootToTitle` 里那次是同一个 helper（载入会还原 global ⇒ 这一次才真正生效）。
  */
-function reached(hit: LoadHit, slot: number): Tick {
+function reached(ctx: RunCtx, hit: LoadHit, slot: number): Tick {
     if (!hit.tag.startsWith(LOAD_EXPECT_PREFIX)) {
         // 走到这里说明多臂等待把"第二道确认"当成了终态 ⇒ 链有 bug，⛔ 不要静默当成落点。
         throw new Error(`loadSave: 终态臂不合法（tag=${hit.tag}）`);
     }
     const script = hit.tag.slice(LOAD_EXPECT_PREFIX.length);
     log.info(`load-save: reached ${script} (slot ${slot})`);
+    // ★ 无条件置位（同一拍 Tick）；已置位 ⇒ 不写不刷日志，写回执失败 ⇒ warn 后原值不变。
+    hideHelpLayer(ctx, hit.tick);
     return hit.tick;
 }
 

@@ -21,6 +21,7 @@
 import type { RunCtx, Tick } from "@amayui/lift-plugin";
 
 import { awaitPosition } from "./gates.ts";
+import { hideHelpLayer } from "./guest-globals.ts";
 import { TITLE_INPUT_CALLBACK_HI, TITLE_INPUT_CALLBACK_LO } from "./script-positions.ts";
 
 // ★ 宿主 marker 的**精确拼写**（C1 的 `afterPosition` 是精确 `==`，⛔ 不剥 `.BIN`、不忽略大小写）。
@@ -63,5 +64,8 @@ export async function bootToTitle(
         "boot",
     );
     log.info("boot: TITLE hit");
+    // ★ 无条件关掉「帮助 / 教程提示层」（同一拍 Tick 的写面；这里写的会被随后的载入还原，
+    //   真正生效的是 `./save.ts` 的 `loadSave` 在终态那一拍再调一次 —— 两处同一个 helper）。
+    hideHelpLayer(ctx, tick);
     return tick;
 }

@@ -11,8 +11,8 @@
  *      点不进窗口 ⇒ 表现成"偶发 gate timeout"，没人能看出是哪份数字过期了。
  *   ② 常量表里的导出**重名**（ES module 同文件重名是语法错，但复制粘贴时很容易造成"以为用了新的、
  *      其实是旧的"的假象；这里按名字查一遍，报错时点名）。
- *   ③ 两个已知消费方（`lib/save.ts` / `routes/scenario-save07-battle.ts`）不再 import 常量表 ——
- *      那意味着它们把值写成了十进制/字符串形式（钻字面量检查的空子）或者根本没接线。
+ *   ③ 已知消费方（`lib/save.ts` / `lib/boot-to-title.ts` / `routes/scenario-save07-battle.ts`）不再
+ *      import 常量表 —— 那意味着它们把值写成了十进制/字符串形式（钻字面量检查的空子）或者根本没接线。
  *
  * ★ **S1（2026-11-25）起扫两个目录**：入口搬到了 plugin 根，库留在 `lib/`。
  * ★ **2026-11-28（插件布局 v2）起扫三个目录 + `lib/scene/`**：路由入口搬进 `routes/`（`--plugin`
@@ -55,8 +55,11 @@ const HEX_ALLOWED = new Set([
 /** 必须 import 常量表的消费方（③）；`dir` 区分根上的入口 / `lib/` 的库 / `routes/` 的路由。 */
 const CONSUMERS = [
     { dir: LIB_DIR, file: 'save.ts', table: './script-positions.ts' },
+    // ★ 2026-12-08：「关帮助层」从 scenario 挪进共享链（bootToTitle + loadSave 各一次）
+    //   ⇒ guest global 的消费方是这两个 lib，不再是路由。
+    { dir: LIB_DIR, file: 'save.ts', table: './guest-globals.ts' },
+    { dir: LIB_DIR, file: 'boot-to-title.ts', table: './guest-globals.ts' },
     { dir: ROUTES_DIR, file: 'scenario-save07-battle.ts', table: '../lib/script-positions.ts' },
-    { dir: ROUTES_DIR, file: 'scenario-save07-battle.ts', table: '../lib/guest-globals.ts' },
 ];
 
 /**
@@ -192,7 +195,7 @@ test('script-map/no-bare-hex：plugins 根 + lib/ + lib/scene/ + routes/ 里除�
     );
 });
 
-test('script-map/consumers-import-table：两个已知消费方必须 import 常量表（防止把值写成十进制绕过字面量检查）', () => {
+test('script-map/consumers-import-table：已知消费方必须 import 常量表（防止把值写成十进制绕过字面量检查）', () => {
     const missing = [];
     for (const { dir, file, table } of CONSUMERS) {
         const text = fs.readFileSync(path.join(dir, file), 'utf8');
