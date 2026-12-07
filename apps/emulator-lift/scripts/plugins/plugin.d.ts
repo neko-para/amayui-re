@@ -389,6 +389,17 @@ declare module "@amayui/lift-plugin" {
          */
         mountScriptBins(bins: readonly ScriptBin[], opts?: MountScriptBinsOptions): readonly number[];
         /**
+         * ★ **运行期等长替换**某个已挂脚本 BIN 的字节（`id` = `mountScriptBins` 返回过的那个）。
+         *
+         * 为什么存在：引擎只在 boot 枚举一次 `*.AAI`（TOC 的 `offset/len` 被抄进引擎的文件表），
+         * 但 `call-script` **每次执行都重新打开 ALF 读字节** ⇒ 只要**长度不变**，换内容对引擎透明。
+         * 长度变 ⇒ 后面条目的偏移全错（宿主拒绝，抛 TypeError —— ⛔ 不静默改偏移）。
+         *
+         * 允许的入口 = Run 侧（`ctx.at` handler / `task` / Run 回调），render 里 TypeError。
+         * 典型用法：开一个固定长度（尾部补 0）的 BIN 槽，数据/坐标变化时重建字节再换进去。
+         */
+        updateScriptBin(id: number, bytes: readonly number[]): void;
+        /**
          * UTF-8 → **CP932 字节**（`number[]`，每个元素 0..255）。码表在宿主（`core/cp932.*`），
          * ⛔ 插件侧不维护第二张表；不可编码的码位按 Windows 语义落成 `'?'`。
          * 给 `lib/bin-builder.ts` 的 type 2 内联串参数用。

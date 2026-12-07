@@ -185,6 +185,21 @@ public:
         return false;
     }
 
+    // ---- 脚本 BIN 的**运行期内容替换**（`ctx.updateScriptBin`；只 Run 侧入口，⛔ 不是 render）----
+    // ★ 为什么需要：引擎在 **boot 枚举 `*.AAI`** 时就把每个条目的 `(offset, len)` 抄进自己的文件表，
+    //   而 `call-script` 每次执行都**重新打开 ALF 读字节**（`0x41C6A0 → 0x40ED40 → 0x4559C0`）。
+    //   ⇒ 运行期换内容可行的**唯一**形状是"**等长**替换"：偏移/长度不变 ⇒ 引擎手里的 TOC 仍然对；
+    //     长度一变 ⇒ 后面所有条目的偏移全错（静默读到别的 BIN 的字节）。宿主按"与挂载时等长"校验。
+    // ★ `id` 必须是本进程 `mountScriptBins` 返回过的那个（区号 6；低 24 位 = 累积下标）。
+    // 失败 ⇒ false + `*error`（**响亮**）。
+    virtual bool updateScriptBin(std::uint32_t id, const std::vector<std::uint8_t>& bytes,
+                                 std::string* error) {
+        (void)id;
+        (void)bytes;
+        if (error != nullptr) *error = "not_wired";
+        return false;
+    }
+
     // ---- Tick.local（**只读 guest**，只 tick 入口用）----
     // ★ 纯虚：唯一实现者 = `PluginHost`。⛔ 不给默认实现 —— 那会让"没接线"静默退化成 `undefined`。
     // ★ 语义值口径：int / ptrDword = DEC(raw, key)；ptr = 槽里原样（地址不解码）。

@@ -3029,6 +3029,68 @@ JSValue jsCtxMountScriptBins(JSContext* ctx, JSValueConst /*this_val*/, int argc
     }
 }
 
+// `ctx.updateScriptBin(id, bytes)`：把某个已挂脚本 BIN 换成**等长**的新内容（运行期重建 → 同一 id 生效）。
+// ★ 为什么有这个口：引擎只在 boot 时枚举一次 `*.AAI`，但 `call-script` **每次都重开 ALF 读字节**
+//   （`0x41C6A0 → 0x40ED40 → 0x4559C0`）⇒ 等长替换对引擎完全透明（它记的 offset/len 不变）。
+// ★ 门 = **Run 侧入口**（`runSideAllowed`）：HUD 要在 `ctx.at` 的 handler 里按"回合 / 换图 / 新点"
+//   重建 BIN；render 里不行（render 没有 guest 写面，也不做宿主 I/O）。
+JSValue jsCtxUpdateScriptBin(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValueConst* argv) {
+    try {
+        lift::ui::PluginCallHost* host = callHost(ctx);
+        Impl* impl = implOf(ctx);
+        if (!runSideAllowed(impl, host)) {
+            return JS_ThrowTypeError(
+                ctx, "ctx.updateScriptBin: 不在 Run 侧入口（Run 回调 / task continuation / 泵）里");
+        }
+        if (argc < 2 || !JS_IsNumber(argv[0])) {
+            return JS_ThrowTypeError(ctx, "ctx.updateScriptBin(id, bytes): id 必须是数字");
+        }
+        std::uint32_t id = 0;
+        if (!qjs::toUint32(ctx, argv[0], &id)) {
+            qjs::clearException(ctx);
+            return JS_ThrowTypeError(ctx, "ctx.updateScriptBin: id 读取失败");
+        }
+        if (!JS_IsArray(argv[1])) {
+            return JS_ThrowTypeError(ctx, "ctx.updateScriptBin(id, bytes): bytes 必须是 number[]");
+        }
+        std::uint32_t byte_count = 0;
+        {
+            Value blen = qjs::getProperty(ctx, argv[1], "length");
+            if (blen.isException() || !qjs::toUint32(ctx, blen.raw(), &byte_count)) {
+                qjs::clearException(ctx);
+                return JS_ThrowTypeError(ctx, "ctx.updateScriptBin: bytes.length 读取失败");
+            }
+        }
+        if (byte_count == 0) {
+            return JS_ThrowTypeError(ctx, "ctx.updateScriptBin: bytes 不能为空");
+        }
+        std::vector<std::uint8_t> bytes;
+        bytes.reserve(byte_count);
+        for (std::uint32_t b = 0; b < byte_count; ++b) {
+            Value byte_v(ctx, JS_GetPropertyUint32(ctx, argv[1], b));
+            std::uint32_t v = 0;
+            if (byte_v.isException() || !qjs::toUint32(ctx, byte_v.raw(), &v) || v > 255u) {
+                qjs::clearException(ctx);
+                return JS_ThrowTypeError(ctx, "ctx.updateScriptBin: bytes[%u] 必须是 0..255 的整数", b);
+            }
+            bytes.push_back(static_cast<std::uint8_t>(v));
+        }
+        std::string why;
+        bool ok = false;
+        {
+            HostPause pause(implOf(ctx));
+            ok = host->updateScriptBin(id, bytes, &why);
+        }
+        if (!ok) {
+            return JS_ThrowTypeError(ctx, "ctx.updateScriptBin 失败（%s）", why.c_str());
+        }
+        return JS_UNDEFINED;
+    } catch (...) {
+        return JS_ThrowTypeError(ctx,
+                                 "ctx.updateScriptBin: 宿主异常（C++ exception at script boundary）");
+    }
+}
+
 // 组一个 `ctx`（RunCtx）。`is_start` 只影响是否带 `now`（两者都有 —— `start` 也有读数）。
 bool buildRunCtx(Impl& impl, Value* out) {
     JSContext* ctx = impl.ctx;
@@ -3062,8 +3124,9 @@ bool buildRunCtx(Impl& impl, Value* out) {
     //   `off` 门 = `call_host != nullptr`（只减操作 ⇒ tick / 泵 / render 里都能撤）。
     if (ok) ok = setFunction(ctx, obj.raw(), "at", jsCtxAt, 2, nullptr);
     if (ok) ok = setFunction(ctx, obj.raw(), "off", jsCtxOff, 1, nullptr);
-    // ---- 脚本 BIN 注册（`ctx.mountScriptBins` / `ctx.encodeCp932`；只 RunCtx.start）----
+    // ---- 脚本 BIN 注册（`ctx.mountScriptBins` / `ctx.updateScriptBin` / `ctx.encodeCp932`）----
     if (ok) ok = setFunction(ctx, obj.raw(), "mountScriptBins", jsCtxMountScriptBins, 2, nullptr);
+    if (ok) ok = setFunction(ctx, obj.raw(), "updateScriptBin", jsCtxUpdateScriptBin, 2, nullptr);
     if (ok) ok = setFunction(ctx, obj.raw(), "encodeCp932", jsCtxEncodeCp932, 1, nullptr);
     if (!ok) qjs::clearException(ctx);
     // ---- appdata = { available, path, stat }（同步只读宿主 I/O；**只 RunCtx**）----

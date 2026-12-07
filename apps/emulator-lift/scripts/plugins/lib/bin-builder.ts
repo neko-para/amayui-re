@@ -25,8 +25,15 @@ export interface BinArg {
     readonly type: number;
     /** 立即数 / 池下标（`type !== 2` 时必填）。 */
     readonly raw?: number;
-    /** 内联串（`type === 2` 时必填）；由 `codec` 编成字节（默认 `ctx.encodeCp932`）。 */
+    /** 内联串（`type === 2` 时必填）；由 `codec` / `utf8` 编成字节（缺省 `ctx.encodeCp932`）。 */
     readonly text?: string;
+    /**
+     * type 2 串的编码（缺省 `"cp932"`）：
+     * · `"cp932"` ⇒ `options.codec`（生产 = `ctx.encodeCp932`；给**引擎自己的** `0x204 draw-string` 用）；
+     * · `"utf8"` ⇒ `options.utf8`（缺省 = 本文件的纯算术 UTF-8 编码；给**私有 `0x3F0`** 的宿主 shim 用）。
+     * ⛔ 别混用：`0x204` 按 CP932 解，收到 UTF-8 字节会乱码（反过来同理）。
+     */
+    readonly encoding?: "cp932" | "utf8";
 }
 
 export interface BinInstruction {
@@ -37,6 +44,8 @@ export interface BinInstruction {
 export interface BuildBinOptions {
     /** UTF-8 → 目标字节（生产 = `ctx.encodeCp932`；测试可注入 ASCII 直通）。 */
     readonly codec?: (text: string) => readonly number[];
+    /** `encoding:"utf8"` 的编码器（缺省 = 本文件的 `encodeUtf8`）。 */
+    readonly utf8?: (text: string) => readonly number[];
 }
 
 const HEADER_BYTES = 0x3c;
@@ -47,7 +56,57 @@ const OPCODE_ARGC: Readonly<Record<number, number>> = {
     0x02: 0, // exit
     0x03: 1, // call-script
     0x55: 2, // mov
+    // ---- 绘制族（插件 HUD 用；argc 与 `data/spec/format/opcode-table.json` 一致）----
+    0x75: 1, // 字体字号
+    0x76: 1, // 主色
+    0x77: 1, // 副色
+    0x1f8: 4, // create-texture（槽 / 宽 / 高 / 种类）
+    0x1fb: 8, // draw-texture（键 / 槽 / 源四边 / dst x / dst y）
+    0x203: 4, // set-draw-color-alpha（键 / 整数 / 透明度 / 颜色）
+    0x204: 4, // draw-string（槽 / x / y / 文本）——引擎自己的字体链（CP932）
+    0x20b: 7, // fill-texture（槽 / x / y / 宽 / 高 / 透明度 / 颜色）
+    0x3f0: 5, // 私有 opcode：槽 / x / y / 像素字号 / 文本（type 2 = UTF-8；ABI v2）
 };
+
+/**
+ * UTF-8 编码（纯算术，不查表、不用 `TextEncoder` —— 插件沙箱没有它）。
+ *
+ * 只处理 BMP 与 4 字节扩展（孤立代理 ⇒ U+FFFD）；`0x3F0` 的宿主 shim 用同一套 UTF-8 解码规则。
+ *
+ * @param text 任意 JS 字符串
+ */
+export function encodeUtf8(text: string): number[] {
+    const out: number[] = [];
+    for (let i = 0; i < text.length; i += 1) {
+        let cp = text.charCodeAt(i);
+        if (cp >= 0xd800 && cp <= 0xdbff && i + 1 < text.length) {
+            const lo = text.charCodeAt(i + 1);
+            if (lo >= 0xdc00 && lo <= 0xdfff) {
+                cp = 0x10000 + ((cp - 0xd800) << 10) + (lo - 0xdc00);
+                i += 1;
+            } else {
+                cp = 0xfffd;
+            }
+        } else if (cp >= 0xdc00 && cp <= 0xdfff) {
+            cp = 0xfffd;
+        }
+        if (cp < 0x80) {
+            out.push(cp);
+        } else if (cp < 0x800) {
+            out.push(0xc0 | (cp >> 6), 0x80 | (cp & 0x3f));
+        } else if (cp < 0x10000) {
+            out.push(0xe0 | (cp >> 12), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+        } else {
+            out.push(
+                0xf0 | (cp >> 18),
+                0x80 | ((cp >> 12) & 0x3f),
+                0x80 | ((cp >> 6) & 0x3f),
+                0x80 | (cp & 0x3f),
+            );
+        }
+    }
+    return out;
+}
 
 function pushU32(out: number[], value: number): void {
     out.push(value & 0xff, (value >>> 8) & 0xff, (value >>> 16) & 0xff, (value >>> 24) & 0xff);
@@ -104,11 +163,18 @@ export function buildScriptBin(
                 if (typeof arg.text !== "string") {
                     throw new TypeError("buildScriptBin: type 2 必须给 text");
                 }
-                const codec = options.codec;
-                if (typeof codec !== "function") {
-                    throw new TypeError("buildScriptBin: type 2 文本需要 codec（生产 = ctx.encodeCp932）");
+                let bytes: readonly number[];
+                if (arg.encoding === "utf8") {
+                    bytes = (options.utf8 ?? encodeUtf8)(arg.text);
+                } else {
+                    const codec = options.codec;
+                    if (typeof codec !== "function") {
+                        throw new TypeError(
+                            "buildScriptBin: type 2 文本需要 codec（生产 = ctx.encodeCp932）",
+                        );
+                    }
+                    bytes = codec(arg.text);
                 }
-                const bytes = codec(arg.text);
                 for (let k = 0; k < bytes.length; k += 1) {
                     const b = bytes[k];
                     if (!Number.isInteger(b) || b < 0 || b > 255) {

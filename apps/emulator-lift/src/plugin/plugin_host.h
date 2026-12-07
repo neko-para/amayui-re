@@ -213,6 +213,9 @@ public:
     // ---- 脚本 BIN 注册（`ctx.mountScriptBins`；只 RunCtx.start）----
     bool mountScriptBins(const std::vector<lift::ui::PluginScriptBin>& bins, const std::string& backend,
                          std::vector<std::uint32_t>* ids, std::string* error) override;
+    // ---- 脚本 BIN 的运行期等长替换（`ctx.updateScriptBin`；Run 侧入口）----
+    bool updateScriptBin(std::uint32_t id, const std::vector<std::uint8_t>& bytes,
+                         std::string* error) override;
     // ---- Patch（ADV 日文反查；同步宿主 I/O；只 RunCtx）----
     //   ★ 未接索引 / 索引坏 ⇒ `available=false` + `lookup/group` false（JS 侧 `undefined`）。
     bool patchAvailable() const override { return patch_.available(); }
@@ -337,6 +340,11 @@ private:
     PluginAppData appdata_;
     // `ctx.mountScriptBins` 的 VFS 接线（非拥有；nullptr = 没接 ⇒ shadow 后端仍可用）。
     lift::Vfs* vfs_ = nullptr;
+    // ★ 已挂载的脚本 BIN **累积表**（`updateScriptBin` 要在同一份 AAI 上重合成 ⇒ 必须记得全部条目；
+    //   只记最后一次会让先挂的 id 静默失效）。
+    std::vector<lift::ui::PluginScriptBin> script_bins_;
+    // 挂载时的 backend 原文（`auto` / `virtual` / `shadow`；重合成用同一个，解析结果由 appdata 决定）。
+    std::string script_bin_backend_;
     PluginConfig config_;
     // ★ ADV 日文反查索引（`ctx.patch`）：懒加载 + 窄查询；没接（显式 / 缺省都没找到）⇒ available=false。
     PluginPatchIndex patch_;

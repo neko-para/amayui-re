@@ -503,6 +503,9 @@ bool PluginHost::attachAppData(const std::string& appdata_dir, const std::string
 
 // `ctx.mountScriptBins`：合成 zone-6 AAI/ALF 并挂到 guest 根（virtual / shadow 两个后端）。
 // ★ 只在 `start()` 的 Run 回调里被 JS 调到（`script_quickjs.cpp` 有门）；这里只做能力检查。
+// ★ **累积语义**：同一进程里多次 mount 共享同一份 `APPEND06`（引擎 boot 时枚举一次 ⇒ 之后追加的
+//   条目根本不会被看见，但**已有条目**必须继续有效）。⇒ 每次都用"累积表"重合成；id 的底数 = 之前
+//   已挂条数。单次 mount 的行为与以前逐字相同（底数 0）。
 bool PluginHost::mountScriptBins(const std::vector<lift::ui::PluginScriptBin>& bins,
                                  const std::string& backend, std::vector<std::uint32_t>* ids,
                                  std::string* error) {
@@ -517,19 +520,81 @@ bool PluginHost::mountScriptBins(const std::vector<lift::ui::PluginScriptBin>& b
         if (error != nullptr) *error = why;
         return false;
     }
-    const bool ok = lift::plugin::mountScriptBins(*vfs_, appdata_.path(), bins, parsed, ids, &why);
+    const std::size_t base = script_bins_.size();
+    std::vector<lift::ui::PluginScriptBin> combined = script_bins_;
+    combined.insert(combined.end(), bins.begin(), bins.end());
+    const bool ok = lift::plugin::mountScriptBins(*vfs_, appdata_.path(), combined, parsed, ids, &why);
     if (!ok) {
         if (error != nullptr) *error = why;
         return false;
     }
+    script_bins_ = std::move(combined);
+    script_bin_backend_ = backend;
+    // 返回给 JS 的 id 只含**本次**新增的条目（底数 = 之前已挂条数）。
+    if (ids != nullptr) {
+        ids->clear();
+        for (std::size_t i = base; i < script_bins_.size(); ++i) {
+            ids->push_back(0x06000000u | static_cast<std::uint32_t>(i));
+        }
+    }
     // 一行可见读数（mount 成功 = 引擎 boot 枚举前的最新状态）。
     std::fprintf(stderr, "[plugin] mountScriptBins backend=%s files=%zu ids=", backend.empty() ? "auto" : backend.c_str(),
-                 bins.size());
-    for (std::size_t i = 0; ids != nullptr && i < ids->size(); ++i) {
-        std::fprintf(stderr, "%s0x%08X", i == 0 ? "" : ",", (*ids)[i]);
+                 script_bins_.size());
+    for (std::size_t i = base; ids != nullptr && i < script_bins_.size(); ++i) {
+        std::fprintf(stderr, "%s0x%08X", i == base ? "" : ",", 0x06000000u | static_cast<std::uint32_t>(i));
     }
     std::fprintf(stderr, "\n");
     std::fflush(stderr);
+    return true;
+}
+
+// `ctx.updateScriptBin`：运行期把某个已挂 BIN 的字节换成**等长**的新内容。
+// ★ 为什么等长是硬条件：引擎 boot 时已把 `(offset, len)` 抄进自己的文件表（`0x401100` 写槽）；
+//   `call-script` 每次重开 ALF 读字节，但**偏移/长度用的是 boot 时那份** ⇒ 长度一变，后面条目的
+//   偏移全错（静默读到别的条目）。这里先判后写，不满足就不动 VFS。
+bool PluginHost::updateScriptBin(std::uint32_t id, const std::vector<std::uint8_t>& bytes,
+                                 std::string* error) {
+    if (vfs_ == nullptr) {
+        if (error != nullptr) *error = "VFS 未接线（宿主没有 attachVfs）";
+        return false;
+    }
+    const std::uint32_t zone = id >> 24;
+    const std::uint32_t index = id & 0x00FFFFFFu;
+    if (zone != 6u) {
+        if (error != nullptr) *error = "id 的区号不是 6（只支持 mountScriptBins 发的 0x06xxxxxx）";
+        return false;
+    }
+    if (index >= script_bins_.size()) {
+        if (error != nullptr) *error = "id 不在本进程 mountScriptBins 返回的集合里";
+        return false;
+    }
+    if (bytes.empty()) {
+        if (error != nullptr) *error = "bytes 为空";
+        return false;
+    }
+    const std::size_t want = script_bins_[index].bytes.size();
+    if (bytes.size() != want) {
+        if (error != nullptr) {
+            *error = "要求等长替换（挂载时 " + std::to_string(want) + " B，收到 " +
+                     std::to_string(bytes.size()) + " B）：长度变 ⇒ ALF 偏移失效";
+        }
+        return false;
+    }
+    std::vector<std::uint8_t> saved = script_bins_[index].bytes;
+    script_bins_[index].bytes = bytes;
+    lift::plugin::ScriptBinBackend backend = lift::plugin::ScriptBinBackend::Auto;
+    std::string why;
+    if (!lift::plugin::parseScriptBinBackend(script_bin_backend_, &backend, &why)) {
+        script_bins_[index].bytes = std::move(saved);
+        if (error != nullptr) *error = why;
+        return false;
+    }
+    std::vector<std::uint32_t> ignored;
+    if (!lift::plugin::mountScriptBins(*vfs_, appdata_.path(), script_bins_, backend, &ignored, &why)) {
+        script_bins_[index].bytes = std::move(saved);  // 失败 ⇒ 恢复（VFS 没被改到一半）
+        if (error != nullptr) *error = why;
+        return false;
+    }
     return true;
 }
 
