@@ -1182,12 +1182,146 @@ char32_t gdiCp932Char(std::uint32_t uchar) {
     return static_cast<char32_t>(uchar);
 }
 
-bool gdiGlyph(FontEngine& fonts, const GdiFontDesc& desc, char32_t cp, GlyphMask* out) {
+// =======================================================================================
+// ★ 字体对象的两个**正交**概念（P0；口径与接缝见 `font.h` 的同名段落）
+//
+//   · `charset`（`lfCharSet`）= **字体属性**（"这份字面支持哪个字符集"）。只决定**主 face**：
+//     `GB2312_CHARSET`(134) = Sarasa Gothic SC（简体）⇒ `Std`；其余（含 `SHIFTJIS_CHARSET` 0x80
+//     = Amayui CN 日文）⇒ `Host`（现状）。⛔ 不看它决定解码。
+//   · `code_page` = **解码权威**。只在这里的 `gdiDecodeChar` / `gdiDecodeText` 里分派：
+//     932 ⇒ CP932（现状）；65001 ⇒ UTF-8 / `uChar` 直接是码位；其它 ⇒ **明确失败**。
+//   ⛔ 不按 opcode / 不按帧路由（AGENTS.md §9）；`lfFaceName` 只在 `CreateFontIndirectA` 里被用来
+//     识别**码页声明哨兵名**（`kUtf8CodePageFaceName`，见 shim），⛔ 不用来选择字形来源。
+//
+//   `lfCharSet` 只用来**派生**缺省 code page（等价于 `TranslateCharsetInfo`）：
+//     SHIFTJIS(0x80) / ANSI(0) / DEFAULT(1) / OEM(0xFF) / SYMBOL(2) / MAC(77) ⇒ 932
+//     （本游戏是日文 CP932，系统 ANSI 码页 = 932）；已知的其它 CJK 字符集 ⇒ 它们的码页
+//     （GB2312(134) ⇒ 936、CHINESEBIG5(136) ⇒ 950、HANGUL(129) ⇒ 949）——
+//     那些码页在本模拟器里**未实现** ⇒ 解码明确失败（⛔ 不静默当 932、也⛔ 不悄悄当 UTF-8）。
+//     ★ 所以 fork 的字体对象（SC 字面 charset=134）**必须**显式把 code_page 设成 65001，
+//       否则它会按真 GB2312 的码页（936）走并**响亮失败** —— 这正是"显式声明"的意义。
+//   未知 charset ⇒ 932（与 ANSI 同桶；本游戏的字体对象只请求 SHIFTJIS，见
+//   `gdi32_font.cpp` 的 EnumFontFamiliesExA 注释：引擎回调按 `lfCharSet == 0x80` 过滤）。
+// =======================================================================================
+std::uint16_t gdiCodePageForCharset(std::uint8_t charset) {
+    switch (charset) {
+        case 129:  // HANGUL_CHARSET
+            return 949;
+        case 134:  // GB2312_CHARSET
+            return 936;
+        case 136:  // CHINESEBIG5_CHARSET
+            return 950;
+        case 0x80:  // SHIFTJIS_CHARSET
+        case 0:     // ANSI_CHARSET
+        case 1:     // DEFAULT_CHARSET
+        case 2:     // SYMBOL_CHARSET
+        case 77:    // MAC_CHARSET
+        case 0xFF:  // OEM_CHARSET
+            return kCodePageCp932;
+        default:
+            return kCodePageCp932;
+    }
+}
+
+FontFace gdiFontFaceForCharset(std::uint8_t charset) {
+    // ★ 只有 SC 的字面属性（GB2312_CHARSET）⇒ 标准 face（Sarasa Gothic SC 系）；
+    //   其余（Amayui CN 的日文属性 0x80 / 缺省的 0）⇒ 宿主主 face = 现状。
+    return charset == kCharsetGb2312 ? FontFace::Std : FontFace::Host;
+}
+
+bool gdiDecodeChar(std::uint32_t uchar, std::uint16_t code_page, char32_t* out) {
+    if (out == nullptr) return false;
+    if (code_page == kCodePageCp932) {
+        *out = gdiCp932Char(uchar);  // 现状：CP932 单/双字节码 ⇒ Unicode
+        return true;
+    }
+    if (code_page == kCodePageUtf8) {
+        // fork 的逐字循环已经把 UTF-8 解成 Unicode 码位后交给 GGO ⇒ `uChar` 就是码位。
+        *out = static_cast<char32_t>(uchar);
+        return true;
+    }
+    *out = 0xFFFDu;  // 未实现的码页：调用方按失败返回（这里给一个可见的兜底值，⛔ 不崩）
+    return false;
+}
+
+namespace {
+
+// 65001：文本字节 = **UTF-8**（fork 的字体对象声明"码页 = UTF-8"，文本由我们编码）。
+//   非法序列输出 U+FFFD（每次前进 1 字节）—— 可见的错，⛔ 不静默丢字节（932 的 CP932 路径
+//   维持原来的"丢掉非法字节"语义，⛔ 不改）。
+bool decodeUtf8(std::string_view bytes, std::vector<char32_t>* out) {
+    out->clear();
+    std::size_t i = 0;
+    while (i < bytes.size()) {
+        const std::uint8_t b0 = static_cast<std::uint8_t>(bytes[i]);
+        if (b0 < 0x80u) {
+            out->push_back(static_cast<char32_t>(b0));
+            ++i;
+            continue;
+        }
+        std::size_t need = 0;  // 后续续字节个数
+        char32_t cp = 0;
+        char32_t min = 0;
+        if (b0 >= 0xC2u && b0 <= 0xDFu) {
+            need = 1;
+            cp = b0 & 0x1Fu;
+            min = 0x80u;
+        } else if (b0 >= 0xE0u && b0 <= 0xEFu) {
+            need = 2;
+            cp = b0 & 0x0Fu;
+            min = 0x800u;
+        } else if (b0 >= 0xF0u && b0 <= 0xF4u) {
+            need = 3;
+            cp = b0 & 0x07u;
+            min = 0x10000u;
+        }
+        bool ok = need != 0 && i + need < bytes.size();
+        for (std::size_t k = 1; ok && k <= need; ++k) {
+            const std::uint8_t cont = static_cast<std::uint8_t>(bytes[i + k]);
+            if ((cont & 0xC0u) != 0x80u) {
+                ok = false;
+                break;
+            }
+            cp = (cp << 6) | (cont & 0x3Fu);
+        }
+        if (ok) ok = cp >= min && cp <= 0x10FFFFu && !(cp >= 0xD800u && cp <= 0xDFFFu);
+        if (!ok) {
+            out->push_back(0xFFFDu);  // U+FFFD REPLACEMENT CHARACTER
+            ++i;
+            continue;
+        }
+        out->push_back(cp);
+        i += need + 1;
+    }
+    return true;
+}
+
+}  // namespace
+
+bool gdiDecodeText(std::string_view bytes, std::uint16_t code_page, std::vector<char32_t>* out) {
+    if (out == nullptr) return false;
+    if (code_page == kCodePageCp932) {
+        *out = gdiDecodeCp932(bytes);  // 现状
+        return true;
+    }
+    if (code_page == kCodePageUtf8) return decodeUtf8(bytes, out);
+    out->clear();
+    out->push_back(0xFFFDu);  // 未实现的码页：一个可见的占位（调用方按失败返回）
+    return false;
+}
+
+
+bool gdiGlyph(FontEngine& fonts, const GdiFontDesc& desc, char32_t cp, GlyphMask* out,
+              FontFace* face_out) {
     if (out == nullptr) return false;
     const int size = gdiPixelSize(desc);
     const bool bold = gdiBold(desc);
+    // ★ 主 face 由**字体对象的 code page** 决定（P0）：932 ⇒ `Host`（Amayui CN，现状不变）；
+    //   65001 ⇒ `Std`。`Std` 不可用（未配置 / 文件坏了）时 `FontEngine::glyph` 内部退回 Host，⛔ 不失败。
+    const FontFace face = gdiFontFaceForCharset(desc.charset);
+    if (face_out != nullptr) *face_out = face;
     GlyphMask mask;
-    if (!fonts.glyph(cp, size, bold, &mask)) return false;
+    if (!fonts.glyph(cp, size, bold, &mask, face)) return false;
     // ★ `lfWidth != 0` ⇒ GDI 把**整份字形**横向缩放：advance / 黑框宽 / origin.x 一起变，
     //   位图按新宽重建（`fontWidthScaleGlyph`）。`lfWidth == 0` 是自然宽度 ⇒ 原样（逐字节不变）。
     //   分母 = 该 face 的**未取整**自然平均宽（OS/2 xAvg × ppem / upem）；读不到 ⇒ 不缩放。
@@ -1196,7 +1330,7 @@ bool gdiGlyph(FontEngine& fonts, const GdiFontDesc& desc, char32_t cp, GlyphMask
     int natural_num = 0;
     int natural_den = 0;
     const bool scale_width = desc.width != 0 && !gdiHalfEmReferenceRequest(desc);
-    if (scale_width && fonts.naturalAverageWidth(size, bold, &natural_num, &natural_den)) {
+    if (scale_width && fonts.naturalAverageWidth(size, bold, &natural_num, &natural_den, face)) {
         GlyphMask scaled;
         fontWidthScaleGlyph(mask, natural_num, natural_den, desc.width, &scaled);
         *out = std::move(scaled);
@@ -1206,11 +1340,15 @@ bool gdiGlyph(FontEngine& fonts, const GdiFontDesc& desc, char32_t cp, GlyphMask
     return true;
 }
 
-bool gdiTextMetrics(FontEngine& fonts, const GdiFontDesc& desc, HostTextMetrics* out) {
+bool gdiTextMetrics(FontEngine& fonts, const GdiFontDesc& desc, HostTextMetrics* out,
+                    FontFace* face_out) {
     if (out == nullptr) return false;
     const int size = gdiPixelSize(desc);
     const bool bold = gdiBold(desc);
-    if (!fonts.metrics(size, bold, out)) return false;
+    // ★ 与 `gdiGlyph` **同一个** code page ⇒ 同一个 face（GGO 的 gmCellIncX 与 extent / tmAve 才自洽）。
+    const FontFace face = gdiFontFaceForCharset(desc.charset);
+    if (face_out != nullptr) *face_out = face;
+    if (!fonts.metrics(size, bold, out, face)) return false;
     // ★ `lfWidth != 0` 的 GDI 语义：`tmAveCharWidth` = **请求的平均宽**（|lfWidth|），
     //   `tmMaxCharWidth` 按同一比例缩放；`tmHeight / ascent / descent` 不动（纵向）。
     //   分母与字形缩放**同一个**（未取整的自然平均宽）—— extent / GGO / TextOut 才自洽。
@@ -1222,7 +1360,7 @@ bool gdiTextMetrics(FontEngine& fonts, const GdiFontDesc& desc, HostTextMetrics*
         if (!gdiHalfEmReferenceRequest(desc)) {
             int natural_num = 0;
             int natural_den = 0;
-            const bool exact = fonts.naturalAverageWidth(size, bold, &natural_num, &natural_den);
+            const bool exact = fonts.naturalAverageWidth(size, bold, &natural_num, &natural_den, face);
             const int natural_ave = out->ave_char_width;  // 取整值（仅作 exact=false 的退路）
             out->max_char_width =
                 exact ? fontWidthScaleValue(out->max_char_width, natural_num, natural_den, desc.width)
@@ -1238,7 +1376,7 @@ bool gdiTextMetrics(FontEngine& fonts, const GdiFontDesc& desc, HostTextMetrics*
     return true;
 }
 
-bool gdiTextExtent(FontEngine& fonts, const GdiFontDesc& desc, std::string_view cp932,
+bool gdiTextExtent(FontEngine& fonts, const GdiFontDesc& desc, std::string_view text,
                    std::int32_t* width, std::int32_t* height) {
     HostTextMetrics tm;
     if (!gdiTextMetrics(fonts, desc, &tm)) return false;
@@ -1246,9 +1384,22 @@ bool gdiTextExtent(FontEngine& fonts, const GdiFontDesc& desc, std::string_view 
         // 取证用（默认零输出）：折行判据读的是**哪个字体对象**的 extent（lfHeight / lfWidth / weight）。
         textTrace("extent desc h=%d w=%d weight=%d bold=%d ave=%d max=%d", desc.height, desc.width,
                   desc.weight, gdiBold(desc) ? 1 : 0, tm.ave_char_width, tm.max_char_width);
+        // ★ 非 932（fork 的 UTF-8 码页）才多打一行：932 的读数行**逐字节不变**（P0 的回归判据）。
+        if (desc.code_page != kCodePageCp932) {
+            textTrace("extent codepage=%u ⇒ 文本按 UTF-8 解释 / face=%s",
+                      static_cast<unsigned>(desc.code_page),
+                      gdiFontFaceForCharset(desc.charset) == FontFace::Std ? "Std" : "Host");
+        }
     }
     std::int32_t pen = 0;
-    for (const char32_t cp : gdiDecodeCp932(cp932)) {
+    std::vector<char32_t> cps;
+    if (!gdiDecodeText(text, desc.code_page, &cps)) {
+        // ★ 未实现的码页 ⇒ **明确失败**（⛔ 不静默当 932、也⛔ 不悄悄当 UTF-8）。
+        std::fprintf(stderr, "[font] extent: 码页 %u 未实现 ⇒ 失败（只支持 932 / 65001）\n",
+                     static_cast<unsigned>(desc.code_page));
+        return false;
+    }
+    for (const char32_t cp : cps) {
         GlyphMask mask;
         if (!gdiGlyph(fonts, desc, cp, &mask)) return false;
         pen += mask.advance;  // ★ 与 GGO 的 gmCellIncX / TextOut 的推进同一个字段
@@ -1310,7 +1461,7 @@ bool gdiPackGlyph(const GlyphMask& mask, std::uint32_t format, std::vector<std::
 // 绘制（表面 DC 真的写像素；屏幕 DC 只记账）
 // =======================================================================================
 TextDrawResult gdiDrawText(FontEngine& fonts, const GdiFontDesc& desc, const GdiDcState& dc,
-                           int x, int y, std::string_view cp932) {
+                           int x, int y, std::string_view text) {
     TextDrawResult result;
     HostTextMetrics tm;
     if (!gdiTextMetrics(fonts, desc, &tm)) return result;
@@ -1343,8 +1494,15 @@ TextDrawResult gdiDrawText(FontEngine& fonts, const GdiFontDesc& desc, const Gdi
     const int baseline = y + tm.ascent;
     const Rgb fg = decodeColor(dc.text_color);
     const Rgb bg = decodeColor(dc.bk_color);
+    std::vector<char32_t> cps;
+    if (!gdiDecodeText(text, desc.code_page, &cps)) {
+        // ★ 未实现的码页 ⇒ **明确失败**（⛔ 不静默当 932、也⛔ 不悄悄当 UTF-8）。
+        std::fprintf(stderr, "[font] TextOut: 码页 %u 未实现 ⇒ 失败（只支持 932 / 65001）\n",
+                     static_cast<unsigned>(desc.code_page));
+        return result;
+    }
     int pen = x;
-    for (const char32_t cp : gdiDecodeCp932(cp932)) {
+    for (const char32_t cp : cps) {
         GlyphMask mask;
         if (!gdiGlyph(fonts, desc, cp, &mask)) return result;  // 没有字体后端 ⇒ 整段失败
         if (surface != nullptr && dc.bk_mode == kOpaque) {

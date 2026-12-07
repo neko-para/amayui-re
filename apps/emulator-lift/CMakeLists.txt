@@ -1102,6 +1102,22 @@ target_link_libraries(lift-gdi-font PRIVATE lift-session)
 add_test(NAME gdi-font COMMAND lift-gdi-font)
 set_tests_properties(gdi-font PROPERTIES SKIP_RETURN_CODE 77)
 
+# ---- pure：字体对象的**两个正交概念**（charset = 字体属性 · code_page = 解码；P0）----
+# 判据见 tests/gdi_charset_face.cpp 文件头：
+#   ① legacy（charset 0x80 + codepage 932）**逐字节不变**（`uChar` 仍按 CP932 解）；
+#   ② `lfCharSet` 只派生**缺省**码页（0x80/0/1/0xFF ⇒ 932；134 ⇒ 936、136 ⇒ 950、129 ⇒ 949）；
+#   ③ codepage 65001 ⇒ 文本按 UTF-8、`uChar` 直接当 Unicode 码位（0x9356 ⛔ 不再解成 U+5929）；
+#   ④ 其它码页（936）⇒ **明确失败**（⛔ 不静默当 932、⛔ 不悄悄当 UTF-8）；
+#   ⑤ face 只由 **charset** 选：134（Sarasa Gothic SC 的字体属性）⇒ `Std`、0x80（Amayui CN）⇒ `Host`，
+#      `gdiGlyph` / `gdiTextMetrics` 的 `face_out` 读数跟着 charset 走、legacy 数值逐值不变；
+#   ⑥ **真 shim 形状**（guest 程序）：同一个 `uChar=0x9356` —— charset 0x80+932 ⇒ 天的 U+5929；
+#      charset 134+哨兵名（⇒ codepage 65001）⇒ U+9356（face=Std）；charset 134 但无码页声明 ⇒ 936 ⇒
+#      `GDI_ERROR`（证明"134 不自动 = UTF-8"，码页必须显式声明）。
+# ★ 顶层无条件注册 ⇒ pure 档（`setSyntheticForTest` 的确定性字形源，不读字体文件）。
+add_executable(lift-gdi-font-charset-face tests/gdi_charset_face.cpp)
+target_link_libraries(lift-gdi-font-charset-face PRIVATE lift-session)
+add_test(NAME gdi-font-charset-face COMMAND lift-gdi-font-charset-face)
+
 # ---- pure：D3D9 设备簇（自造 guest 代码经 vtable 调；不碰游戏 / LFS）----
 add_executable(lift-d3d9 tests/d3d9.cpp)
 target_link_libraries(lift-d3d9 PRIVATE lift-session)

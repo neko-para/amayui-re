@@ -22,6 +22,11 @@
 //     引擎 boot 时用它建**字体名表**，运行期按自己配置里的字面名（`ＭＳ ゴシック` 等）查表，
 //     查不到就 `std::out_of_range` ⇒ 崩。名字只是**标签**，字形仍一律来自 Amayui CN。
 //   · 字体文件缺失 / FreeType 起不来 ⇒ 这些 API **返回失败值 + 一行日志**（⛔ 不画空白冒充成功）。
+//   · ★ **charset = 字体属性 · code_page = 解码**（P0）：
+//     解码只看 `GdiFontDesc::code_page`（缺省 932 = 现状：`uChar` 是 CP932 码、文本按 CP932 字节串）；
+//     65001（`CP_UTF8`）⇒ 文本按 UTF-8、`uChar` **直接当 Unicode 码位**；其它码页 ⇒ 明确失败。
+//     主 face 只看 `GdiFontDesc::charset`（字体属性）：`GB2312_CHARSET`(134) = SC 字面 ⇒ `Std`，
+//     其余（含 `SHIFTJIS_CHARSET` 0x80 = Amayui CN 日文）⇒ `Host`（现状）。口径见 `host/font.h`。
 #include <cstdint>
 #include <cstdio>
 #include <string>
@@ -143,7 +148,7 @@ void shimCreateFontIndirectA(X86& cpu, ShimCall& call) {
     desc.italic = cpu.mem->rd8(lf + 20);
     desc.underline = cpu.mem->rd8(lf + 21);
     desc.strike_out = cpu.mem->rd8(lf + 22);
-    desc.charset = cpu.mem->rd8(lf + 23);
+    desc.charset = cpu.mem->rd8(lf + 23);  // `lfCharSet` 保持本义（只用来派生 code_page）
     desc.out_precision = cpu.mem->rd8(lf + 24);
     desc.clip_precision = cpu.mem->rd8(lf + 25);
     desc.quality = cpu.mem->rd8(lf + 26);
@@ -153,6 +158,11 @@ void shimCreateFontIndirectA(X86& cpu, ShimCall& call) {
     std::size_t face_len = 0;
     while (face_len < sizeof(face) && face[face_len] != 0) ++face_len;
     desc.face_name.assign(reinterpret_cast<const char*>(face), face_len);
+    // ★ **码页**（P0 的统一口径，见 `host/font.h`）：`lfCharSet` 保持本义，只用来派生缺省码页；
+    //   唯一的"UTF-8 字体对象"接缝是 `lfFaceName == kUtf8CodePageFaceName` 的哨兵名（P2 的 fork
+    //   字体对象用它**显式声明码页**）—— ⛔ 不是字形路由（字形只由码页选 face），⛔ 不是 charset 数字。
+    desc.code_page = gdiCodePageForCharset(desc.charset);
+    if (desc.face_name == kUtf8CodePageFaceName) desc.code_page = kCodePageUtf8;
 
     if (cpu.handles == nullptr) shimAbort("gdi32", "CreateFontIndirectA", "cpu.handles 为空");
     const std::uint32_t handle = gdiCreateFont(*cpu.handles, desc);
@@ -167,6 +177,13 @@ void shimCreateFontIndirectA(X86& cpu, ShimCall& call) {
             "lfHeight=%d lfWidth=%d weight=%d face=\"%s\" ⇒ 字体 0x%08X（宿主替换：Amayui CN；"
             "lfWidth≠0 时按 GDI 语义横向缩放字形/推进）",
             desc.height, desc.width, desc.weight, desc.face_name.c_str(), handle);
+    if (desc.code_page != kCodePageCp932) {
+        // ★ 非 932 的字体对象**只可能**来自码页声明哨兵名 / 宿主层显式设置 —— 一次性 readout，
+        //   让"这一跑用哪个码页解"可判读（默认路径不会出现这一行）。
+        shimLog("gdi32", "CreateFontIndirectA",
+                "码页 %u（非 932）⇒ 文本 / uChar 由该码页解释；主 face 由 lfCharSet=%u 决定",
+                static_cast<unsigned>(desc.code_page), static_cast<unsigned>(desc.charset));
+    }
     call.result = handle;
 }
 
@@ -252,7 +269,25 @@ void shimGetGlyphOutlineA(X86& cpu, ShimCall& call) {
         return;
     }
 
-    const char32_t cp = gdiCp932Char(uchar);
+    // ★ 码页 / face 都由**这个字体对象的 code_page** 决定（P0；见 `host/font.h` 的同名段落）：
+    //   932 ⇒ CP932 单/双字节码 + `FontFace::Host`（逐字节 = P0 之前）；
+    //   65001 ⇒ `uChar` 直接当 Unicode 码位 + `FontFace::Std`；其它 ⇒ 明确失败。
+    const GdiFontDesc desc = gdiEffectiveFont(dc->state);
+    char32_t cp = 0;
+    if (!gdiDecodeChar(uchar, desc.code_page, &cp)) {
+        shimLog("gdi32", "GetGlyphOutlineA",
+                "码页 %u 未实现（只支持 932 / 65001）⇒ GDI_ERROR（⛔ 不静默当 932 / UTF-8）",
+                static_cast<unsigned>(desc.code_page));
+        call.result = kGdiError;
+        return;
+    }
+    if (textTraceEnabled() && desc.code_page != kCodePageCp932) {
+        // ★ 非 932 路径的一行读数：证明「uChar 没被当 CP932 解」且「face 是 Std」。
+        //   932 路径**不**打这一行 ⇒ 既有读数逐字节不变（P0 的回归判据）。
+        textTrace("GetGlyphOutlineA codepage=%u uChar=0x%04X ⇒ cp=U+%04X（直接当码位）face=%s",
+                  static_cast<unsigned>(desc.code_page), uchar, static_cast<unsigned>(cp),
+                  gdiFontFaceForCharset(desc.charset) == FontFace::Std ? "Std" : "Host");
+    }
     if (textTraceEnabled()) {
         // ★ 假设 ① 的判据：引擎每个字符**各调一次**，uChar 是"打包的双字节"。若标题 3 个字变 6 次调用，
         //   这里会看到 6 行 0x00XX（单字节）而不是 3 行 0xXXXX。
@@ -270,7 +305,7 @@ void shimGetGlyphOutlineA(X86& cpu, ShimCall& call) {
         }
     }
     GlyphMask mask;
-    if (!gdiGlyph(fonts, gdiEffectiveFont(dc->state), cp, &mask)) {
+    if (!gdiGlyph(fonts, desc, cp, &mask)) {
         shimLog("gdi32", "GetGlyphOutlineA", "没有可用的宿主字体 ⇒ GDI_ERROR");
         call.result = kGdiError;
         return;
@@ -340,14 +375,21 @@ void shimGetTextExtentPoint32A(X86& cpu, ShimCall& call) {
         return;
     }
     const std::string text = readAnsiText(cpu, call, 1, 2);
+    const GdiFontDesc desc = gdiEffectiveFont(dc->state);
     if (textTraceEnabled()) {
         textTrace("GetTextExtentPoint32A cchString=%d (raw) bytes=%zu first32=[%s]", call.i32(2),
                   text.size(), textTraceHex(text, 32).c_str());
-        traceCp932Walk("GetTextExtentPoint32A", text);
+        // ★ 932（CP932 字节串）才走逐字节走法；非 932（fork 的 UTF-8 码页）按 CP932 走是误导。
+        if (desc.code_page != kCodePageCp932) {
+            textTrace("GetTextExtentPoint32A codepage=%u ⇒ 文本按 UTF-8 解释 / face=Std",
+                      static_cast<unsigned>(desc.code_page));
+        } else {
+            traceCp932Walk("GetTextExtentPoint32A", text);
+        }
     }
     std::int32_t width = 0;
     std::int32_t height = 0;
-    if (!gdiTextExtent(fonts, gdiEffectiveFont(dc->state), text, &width, &height)) {
+    if (!gdiTextExtent(fonts, desc, text, &width, &height)) {
         shimLog("gdi32", "GetTextExtentPoint32A", "没有可用的宿主字体 ⇒ 0");
         call.result = 0;
         return;
@@ -368,15 +410,20 @@ void shimTextOutA(X86& cpu, ShimCall& call) {
     }
     FontEngine& fonts = requireFonts(cpu, "TextOutA");
     const std::string text = readAnsiText(cpu, call, 3, 4);
+    const GdiFontDesc desc = gdiEffectiveFont(dc->state);
     if (textTraceEnabled()) {
         // TextOutA 没有 cbString（只有 cchString）；ExtTextOutA 才有 cbString —— 本线**没有**实现
         // ExtTextOutA / DrawTextA（见 registerGdiFontShims 的登记面）。
         textTrace("TextOutA cchString=%d (raw) x=%d y=%d bytes=%zu first32=[%s]", call.i32(4), x, y,
                   text.size(), textTraceHex(text, 32).c_str());
-        traceCp932Walk("TextOutA", text);
+        if (desc.code_page != kCodePageCp932) {
+            textTrace("TextOutA codepage=%u ⇒ 文本按 UTF-8 解释 / face=Std",
+                      static_cast<unsigned>(desc.code_page));
+        } else {
+            traceCp932Walk("TextOutA", text);
+        }
     }
-    const TextDrawResult result =
-        gdiDrawText(fonts, gdiEffectiveFont(dc->state), dc->state, x, y, text);
+    const TextDrawResult result = gdiDrawText(fonts, desc, dc->state, x, y, text);
     if (result.surface_missing) {
         // 表面 DC 登记了 surface_ea，但 arena 里没有这块表面 ⇒ P1 的拼装错误（⛔ 不静默跳过）
         shimAbort("gdi32", "TextOutA",

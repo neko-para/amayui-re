@@ -306,6 +306,22 @@ void traceCp932Walk(const char* who, std::string_view bytes);
 // =======================================================================================
 // GDI 对象（payload 落在现有 HandleTable 里；guest 看到的是不透明整数）
 // =======================================================================================
+// =======================================================================================
+// ★ 字体对象的两个**正交**概念（P0 的口径；定义在结构体之前，因为要当字段缺省值）：
+//   · `charset`（`lfCharSet`）= **字体属性**：这份字面支持哪个字符集（Amayui CN 日文 ⇒
+//     `SHIFTJIS_CHARSET`(0x80)；Sarasa Gothic **SC** 简体 ⇒ `GB2312_CHARSET`(134)）。
+//     它只决定 **font mapping / 主 face 选择**（见 `gdiFontFaceForCharset`），⛔ **不**决定解码。
+//   · `code_page` = **解码权威**：A 版 GDI 文本 API 按码页解释字节。缺省 `kCodePageCp932`(932) =
+//     现状；fork 的字体对象显式设 `kCodePageUtf8`(65001 = `CP_UTF8`)。
+//   `kUtf8CodePageFaceName` = `CreateFontIndirectA` 里**显式声明 code page = 65001** 的哨兵名
+//     （见下文"码页驱动"）—— 名字只声明码页，不声明 charset / 不参与字形路由。
+// =======================================================================================
+constexpr std::uint8_t kCharsetShiftJis = 0x80;  // SHIFTJIS_CHARSET：Amayui CN（日文）的字面属性
+constexpr std::uint8_t kCharsetGb2312 = 134;     // GB2312_CHARSET：Sarasa Gothic SC（简体）的字面属性
+constexpr std::uint16_t kCodePageCp932 = 932;    // Windows-31J（本游戏 / 现状）
+constexpr std::uint16_t kCodePageUtf8 = 65001;   // CP_UTF8（fork 的字体对象）
+constexpr const char* kUtf8CodePageFaceName = "Amayui UTF-8";  // < LF_FACESIZE(32)
+
 struct GdiFontDesc {
     std::int32_t height = -static_cast<std::int32_t>(kStockFontHeight);
     std::int32_t width = 0;
@@ -315,7 +331,12 @@ struct GdiFontDesc {
     std::uint8_t italic = 0;
     std::uint8_t underline = 0;
     std::uint8_t strike_out = 0;
-    std::uint8_t charset = 0;
+    std::uint8_t charset = 0;  // `LOGFONTA.lfCharSet` 原值 = **字体属性**（只决定主 face）
+    // ★ **码页** = 解码权威（见上面"两个正交概念"）：
+    //   缺省 932（CP932 = 现状）；fork 的字体对象显式设 65001（UTF-8）。`CreateFontIndirectA` 按
+    //   `charset` 派生它（`gdiCodePageForCharset`，等价 TranslateCharsetInfo），并在
+    //   `lfFaceName == kUtf8CodePageFaceName` 时**显式**覆写成 65001。
+    std::uint16_t code_page = kCodePageCp932;
     std::uint8_t out_precision = 0;
     std::uint8_t clip_precision = 0;
     std::uint8_t quality = 0;
@@ -375,11 +396,50 @@ GdiFontDesc gdiEffectiveFont(const GdiDcState& dc);
 std::vector<char32_t> gdiDecodeCp932(std::string_view bytes);
 char32_t gdiCp932Char(std::uint32_t uchar);  // A 版 API 的 uChar（CP932 单/双字节）→ Unicode
 
-bool gdiGlyph(FontEngine& fonts, const GdiFontDesc& desc, char32_t cp, GlyphMask* out);
-bool gdiTextMetrics(FontEngine& fonts, const GdiFontDesc& desc, HostTextMetrics* out);
+// =======================================================================================
+// ★ 字体对象：**charset = 字体属性**（font mapping）· **code_page = 解码权威**（P0，为 fork 的
+//   字体对象铺路 —— 见 `.tmp/plugin-script-opcode/text-fork-feasibility.md` §3.3）
+//
+//   两者**正交**，⛔ 不要互相借用（本文件第一版曾把 `GB2312_CHARSET` 借用成"UTF-8 开关"，已删）：
+//   · 解码（`uChar` / 文本字节 ⇒ 码位）**只看** `desc.code_page`：
+//     `kCodePageCp932`(932) ⇒ CP932 逐字节（现状，与 P0 之前**完全一致**）；
+//     `kCodePageUtf8`(65001 = `CP_UTF8`) ⇒ 文本按 **UTF-8**、`uChar` **直接就是 Unicode 码位**；
+//     **其它码页 ⇒ 明确失败**（`gdiDecodeChar` / `gdiDecodeText` 返回 false，shim 按 `GDI_ERROR` / 0
+//     返回并记一行日志）：⛔ 不静默当 932、⛔ 不悄悄当 UTF-8。
+//   · face（字形来源）**只看** `desc.charset`（字体属性）：
+//     `SHIFTJIS_CHARSET`(0x80) = Amayui CN（日文）⇒ `Host`（现状）；
+//     `GB2312_CHARSET`(134) = Sarasa Gothic **SC**（简体）⇒ `Std`。其它 ⇒ `Host`。
+//     ⚠ 这是"这个字面支持哪个字符集"的映射，不是按名字路由字形文件（字形文件只有两份）。
+//
+//   ★ 65001 怎么落到字体对象上（P0 的接缝，P2 的 fork 用）：
+//     ① 直接写字段：`GdiFontDesc d = <引擎字体对象的值拷贝>; d.code_page = kCodePageUtf8;`
+//        → `gdiCreateFont(handles, d)`（宿主层，测试 / 内部路径）；
+//     ② `CreateFontIndirectA` 的 LOGFONTA 里 `lfFaceName == kUtf8CodePageFaceName`（哨兵名）⇒
+//        shim 把 code page **显式**覆写成 65001（charset 仍是 LOGFONT 里那个**字体属性**，比如 134）。
+//        这是"声明这份字体对象的码页"的接缝，⛔ 不是按名字路由字形来源，⛔ 也不是某个 charset 数字。
+// =======================================================================================
+// `lfCharSet` ⇒ code page（`SHIFTJIS_CHARSET`/ANSI/DEFAULT/OEM ⇒ 932；已知的其它 CJK 字符集 ⇒
+//   它们的码页（936/950/949）；未知 ⇒ 932）。**只**用于给缺省字段取值，⛔ 不参与"UTF-8 判定"。
+std::uint16_t gdiCodePageForCharset(std::uint8_t charset);
+// 字体属性 ⇒ 主 face：`GB2312_CHARSET`(134 = SC 字面) ⇒ `Std`；其余（含 0x80）⇒ `Host`（现状）。
+FontFace gdiFontFaceForCharset(std::uint8_t charset);
+// A 版 API 的 `uChar` ⇒ Unicode 码位。false = 该 code page 未实现（调用方**必须**按失败返回）。
+//   932 ⇒ `gdiCp932Char`（现状）；65001 ⇒ 原样当码位。
+bool gdiDecodeChar(std::uint32_t uchar, std::uint16_t code_page, char32_t* out);
+// A 版文本字节串 ⇒ 码位序列。false = 该 code page 未实现。
+//   932 ⇒ `gdiDecodeCp932`（现状）；65001 ⇒ UTF-8（非法序列输出 U+FFFD，⛔ 不静默丢字节）。
+bool gdiDecodeText(std::string_view bytes, std::uint16_t code_page, std::vector<char32_t>* out);
+
+// ★ `face_out`（可空）= 这一路**实际用的**主 face（由 `desc.charset` 选）—— 给守卫读的诊断出口，
+//   ⛔ 不参与任何计算。
+bool gdiGlyph(FontEngine& fonts, const GdiFontDesc& desc, char32_t cp, GlyphMask* out,
+              FontFace* face_out = nullptr);
+bool gdiTextMetrics(FontEngine& fonts, const GdiFontDesc& desc, HostTextMetrics* out,
+                    FontFace* face_out = nullptr);
 
 // `GetTextExtentPoint32A` 的宽 = Σ gmCellIncX（同一路径求两次，测试用它交叉核对）
-bool gdiTextExtent(FontEngine& fonts, const GdiFontDesc& desc, std::string_view cp932,
+//   ★ `text` 的码页由 `desc.code_page` 决定（932 = CP932 字节串、65001 = UTF-8 字节串）。
+bool gdiTextExtent(FontEngine& fonts, const GdiFontDesc& desc, std::string_view text,
                    std::int32_t* width, std::int32_t* height);
 
 // GGO 位图打包（**纯函数**：格式算术在这里，可纯测）：
@@ -398,8 +458,9 @@ struct TextDrawResult {
 };
 
 // `TextOutA` 的宿主实现：写 DC 的目标（表面 DC）或只记账（屏幕 DC）。
+//   ★ `text` 的码空间同样由 `desc.charset` 决定（见上）。
 TextDrawResult gdiDrawText(FontEngine& fonts, const GdiFontDesc& desc, const GdiDcState& dc,
-                           int x, int y, std::string_view cp932);
+                           int x, int y, std::string_view text);
 
 // =======================================================================================
 // ★ 与 P1（DDraw GetDC/ReleaseDC）的接缝
