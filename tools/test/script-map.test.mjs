@@ -49,6 +49,7 @@ const HEX_ALLOWED = new Set([
     'guest-input.ts', // ★ **guest local** 输入槽号 / 按钮位的唯一真源（⛔ 与 global 池不是同一空间）
     'infoit-locals.ts', // ★ **INFOIT 的 guest local**（tab / 滚动首行 / 每 tab 项数 / 列表表体）的唯一真源
     'scriptlet-plans.ts', // ★ **构建期预编译的 scriptlet 字节镜像**（`LOAD_STAGE_PLAN` 等；0x… 是**数据字节**，不是位置 / global）
+    'plugin-text-probe.ts', // ★ POC 私有 opcode 探针：0x… 是 **opcode / 纹理槽 / 绘制键 / 计划字节**（数据），入口 pos 已 import `DRAWOBJ_ANIM_TAIL`
 ]);
 
 /** 必须 import 常量表的消费方（③）；`dir` 区分根上的入口 / `lib/` 的库 / `routes/` 的路由。 */

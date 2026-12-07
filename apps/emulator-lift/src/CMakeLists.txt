@@ -267,6 +267,7 @@ lift_enable_warnings(plugin)
 add_library(aot STATIC
     aot/aot_run.cpp
     aot/aot_host.cpp
+    aot/aot_plugin_opcode.cpp
     aot/aot_feeder.cpp
     aot/aot_winmm.cpp
     aot/lift_abi.cpp

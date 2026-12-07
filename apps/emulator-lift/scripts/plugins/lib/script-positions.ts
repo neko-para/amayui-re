@@ -186,6 +186,11 @@ export const DRAWOBJ_GATE_EQ = 0x03a0;
 // 插件在这一拍读 `tick.local.int(1/9)` 把 `key → type` 映射成语义（宿主不按 type 打标）。
 export const DRAWOBJ_ANIM_DRAW = 0x0ba8;
 
+// **动画子程序的尾部追加点**（`DRAWOBJ.BIN` @`0x0C90`，一条 `8C jmp → 0xCC0 ret`）：
+// 只在"目标可见"分支到达（`0x0C34 jcc` 的 local7 != 0）。scriptlet 的入口必须是 `0x8C jmp`，
+// 所以 `plugin-text-probe` 用这个位置当注入点（见 `docs/03-emulator/plugin-script-bins/scriptlet-render.md` §1.3）。
+export const DRAWOBJ_ANIM_TAIL = 0x0c90;
+
 // ===========================================================================
 // REIGN.BIN（无 doc；读数 = `scripts/recipes/fellow-switch.plan` 的 ④ + 该文件头的取证口径）
 //
