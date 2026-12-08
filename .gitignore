@@ -42,3 +42,6 @@ tmp/
 /.githooks/post-commit
 /.githooks/post-merge
 /.githooks/pre-push
+
+# 插件静态 BIN 的开发期产物（源 = scripts/plugin-bins/*.asm.txt；tools/plugin-bins.mjs 生成）
+apps/emulator-lift/scripts/plugins/bins/

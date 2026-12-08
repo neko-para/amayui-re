@@ -18,12 +18,14 @@
  *   ⑥ 产物落盘后回读与内存字节相同。
  *
  * ★ ⛔ 产物不入库（`dist/` 整棵被 `.gitignore` 忽略）。`--check` 只核对在场产物与源一致（发布前置用）。
+ * ★ 默认**再写一份**到 `apps/emulator-lift/scripts/plugins/bins/`（开发期运行宿主的第二搜索路径；
+ *   该目录也 gitignored）—— 这样 `out/` 与 `out-user/` 都不用再手动 `--out-dir`。
  *
  * 怎么查：`node tools/plugin-bins.mjs --list`（有哪些条目 / 源 / 产物）
  * 怎么改：加一个 BIN ⇒ 往下面的 `BINS` 表加一条（`id` 只做显示，`name` 是宿主文件表名）。
  *
  * 用法：
- *   node tools/plugin-bins.mjs                      # 构建全部 → dist/plugin-bins/
+ *   node tools/plugin-bins.mjs                      # 构建全部 → dist/plugin-bins/（并写 dev 副本）
  *   node tools/plugin-bins.mjs --out-dir <dir>      # 换产物目录（⭐ 跑模拟器时用 <distRoot>/plugin-bins）
  *   node tools/plugin-bins.mjs --check               # 只核对（不写盘；不一致 ⇒ 退出码 1）
  *   node tools/plugin-bins.mjs --list                # 打印条目
@@ -49,6 +51,8 @@ export const MAX_BIN_BYTES = 64 * 1024;
 
 /** 产物缺省目录（设计 §4；`dist/` 整棵 gitignore）。 */
 export const DEFAULT_OUT_DIR = path.join(REPO_ROOT, 'dist', 'plugin-bins');
+/** 开发期运行（`out/` / `out-user/`）的宿主**第二个**搜索路径：插件模块目录的 `bins/`（gitignored）。 */
+export const DEV_OUT_DIR = path.join(REPO_ROOT, 'apps', 'emulator-lift', 'scripts', 'plugins', 'bins');
 
 /** 源目录（入库的**文本**；⛔ 不放 `.BIN`）。 */
 const SOURCE_DIR = path.join(REPO_ROOT, 'apps', 'emulator-lift', 'scripts', 'plugin-bins');
@@ -292,6 +296,13 @@ export function main(argv = process.argv.slice(2)) {
     }
     const manifestPath = writeManifest(args.outDir, results);
     process.stdout.write(`manifest: ${manifestPath}\n`);
+    // ★ 开发期运行的宿主**第二搜索路径** = 插件模块目录的 `bins/`（`plugin_script_bins.cpp` 的
+    //   `pluginBinsDir`）。默认再写一份，免得每次跑模拟器前手动 `--out-dir`；`dist/` 仍是发布件。
+    if (path.resolve(args.outDir) !== path.resolve(DEV_OUT_DIR)) {
+        for (const r of results) writeOne(r, DEV_OUT_DIR);
+        writeManifest(DEV_OUT_DIR, results);
+        process.stdout.write(`dev: ${DEV_OUT_DIR}\n`);
+    }
     return 0;
 }
 
