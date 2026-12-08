@@ -250,7 +250,7 @@ CTest 条目每条要 **2 次增量构建**（变异前 + 还原后各一次）+
 - `src/win32-shim/` guest Win32 API 接口层（判据 = **微软文档 + 公开规范**，⛔ 不靠观察）
 - `src/aot/` AOT 执行（`lift_abi` / `aot_run` / `aot_host` / `aot_dispatch`）；生成器在 `src/gen/`
 - `src/entry/` 产品入口 / 配置（`main` / `gui_main` / `runApp` / 配置 / preflight）；GUI 启动器在 `src/gui/`
-- `src/ui/` 游戏内 UI；`src/plugin/` 插件运行时；`src/session/` 解释器 feeder
+- `src/ui/` 游戏内 UI；`src/plugin/` 插件运行时（QJS 宿主 + 注入引擎脚本派发表的 opcode 业务层）；`src/session/` 解释器 feeder
 - `src/core/lst_index.{h,cpp}` 语料索引（只读视图）
 - `aot/closure.txt` **入库件**（闭包根，3,277 行 + 为什么）；生成物（`.ll` / `.obj` / 派发表 / pin）落 `out/`，⛔ 不入库
 - `docs/` 下每个 `.md` 只写**口径 / 实测 / 偏差**；引擎语义结论走 §6；结构裁决见 `docs/03-emulator/architecture.md`

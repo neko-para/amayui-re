@@ -9,7 +9,7 @@
 //     → shim 把**固定 UTF-8 文本**（含 `龘` U+9F98）画进 0x1F8 刚建的纹理
 //     → 0x1FB 按旋涡的 dst（local-int 0x0F/0x16）入队、上屏。
 //
-// ★ `0x3F0` 的常量真源 = `src/aot/aot_plugin_opcode.h` 的 `kPluginTextOpcode`。插件里写死这个数
+// ★ `0x3F0` 的常量真源 = `src/plugin/plugin_opcode.h` 的 `kPluginTextOpcode`。插件里写死这个数
 //   是**允许**的（与 `lib/scriptlet-plans.ts` 里写死 opcode 字节同一性质：字节就是数据），
 //   但语义/参数顺序以那个头为准 —— 若宿主换了 opcode，这里必须同步改。
 //
@@ -27,7 +27,7 @@ import type { PluginModule } from "@amayui/lift-plugin";
 
 import { DRAWOBJ_ANIM_TAIL } from "./lib/script-positions.ts";
 
-// **私有 opcode**（宿主 `src/aot/aot_plugin_opcode.h` 的 `kPluginTextOpcode`；⛔ 别在别处再定义一份语义）。
+// **私有 opcode**（宿主 `src/plugin/plugin_opcode.h` 的 `kPluginTextOpcode`；⛔ 别在别处再定义一份语义）。
 // 参数（POC 版，全部 type 0 立即数）：1 = 纹理槽 id、2 = x、3 = y、4 = 像素字号。
 const TEXT_OPCODE = 0x3f0;
 

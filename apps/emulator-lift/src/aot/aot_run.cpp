@@ -34,8 +34,8 @@
 #include <string>
 
 #include "aot/aot_dispatch.h"
-#include "aot/aot_plugin_opcode.h"  // POC：插件私有 opcode 0x3F0 的 handler 表 patch（块边界惰性一次）
-#include "aot/aot_plugin_script_opcode.h"  // 产品：插件私有 opcode 0x3F2 的 handler 表 patch（每块比较）
+#include "plugin/plugin_opcode.h"  // POC：插件私有 opcode 0x3F0 的 handler 表 patch（块边界惰性一次）
+#include "plugin/plugin_script_opcode.h"  // 产品：插件私有 opcode 0x3F2 的 handler 表 patch（每块比较）
 #include "aot/call_diag.h"    // 临时诊断：`LIFT_CALL_DIAG=1`（缺省零输出 / 每派发一次表查找判定）
 #include "aot/memcpy_diag.h"  // 临时诊断：`LIFT_MEMCPY_DIAG=1`（缺省零输出 / 每派发一次 bool）
 #include "core/lift_instrument.h"  // `LIFT_INSTRUMENT`：每派发 / 每 shim 仪器的编译期门

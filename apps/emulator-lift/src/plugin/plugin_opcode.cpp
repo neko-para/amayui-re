@@ -1,6 +1,6 @@
 // emulator-lift · 插件私有脚本 opcode 0x3F0 的宿主 shim（POC）—— 实现
 //
-// ★ 链路与判据见 `aot_plugin_opcode.h` 的头注；本文件只做三件事：
+// ★ 链路与判据见 `plugin/plugin_opcode.h` 的头注；本文件只做三件事：
 //   ① `registerPluginTextOpcode`：`addRuntime("plugin-script","TextUtf8",Stdcall,0,shim)`
 //      —— 桩 EA 由注册表发号（⛔ 不写字面量）。
 //   ② `pluginTextOpcodeProbe`：把 `*(Engine + 0xA509C + 4*0x3F0)` 从引擎原值换成桩 EA（惰性、一次），
@@ -18,7 +18,7 @@
 //
 // ★ 文本是**固定** UTF-8 字节（本轮唯一允许的固定输入）：不含 ENC、不从 BIN / arena 取。
 //   `龘` = U+9F98 = `E9 BE 98`（3 字节 UTF-8）；宿主 Amayui CN / Bold 有它的字形（gid 46042）。
-#include "aot/aot_plugin_opcode.h"
+#include "plugin/plugin_opcode.h"
 
 #include <cstdarg>
 #include <cstdint>

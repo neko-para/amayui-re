@@ -101,7 +101,7 @@ rg -n 'decoder\(' apps/emulator-lift/src/aot/lift_abi.cpp    # 无命中
 | `src/entry/` | `run_app.*`、`app_config*`、`app_paths.h`、`app_plugin.h`、`export.h`；`main.cpp` 只给 `amayui-cli`、`gui_main.cpp` 只给 `amayui` | `entry`（两个 main 除外） |
 | `src/gui/` | GUI 启动器（`config_ui` / `config_window`） | `amayui` 壳 |
 | `src/ui/` | 游戏内 UI（display list / 光栅 / Present 合成 / 命中 / 脚本接口 / 插件面）+ UI 侧配置模型（`appdata` / `config` / `patch_view` / `intent` / `engine_*`） | `ui` |
-| `src/plugin/` | 单插件运行时适配层（QJS） | `plugin` |
+| `src/plugin/` | 单插件运行时适配层（QJS）+ 注入引擎脚本派发表的 opcode 业务层（`plugin_opcode` = 0x3F0 POC / `plugin_script_opcode` = 0x3F2 / `plugin_script_operands` = 操作数取值器） | `plugin` |
 | `src/session/` | `Machine` 装配 + 解释器 feeder（`FeederGuestRunner` 实现）+ 诊断适配 | `lift-session` |
 
 > 目录名是**职责名**：`aot` 只放 AOT 执行（生成器在 `gen`）；`ui` 只放游戏内 UI（GUI 启动器在 `gui`）；

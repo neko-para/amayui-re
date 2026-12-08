@@ -1,9 +1,9 @@
-// emulator-lift · **插件专用私有脚本 opcode**（POC）—— AOT-only
+// emulator-lift · **插件专用私有脚本 opcode**（POC）—— 注入到引擎 handler 表的**业务层**
 //
 // ★ 本模块只服务一条 POC 链路（需求单 REQ-01M98EPG7NBC2Q4JPKFHKSC2WB）：
 //     scriptlet payload 里的 `0x3F0`（私有段 0x3F0..0x3FF）
 //       → 引擎脚本 VM 的 handler 表（`Engine + 0xA509C + 4*opcode`）被打成**宿主挂的桩 EA**
-//       → AOT 派发把它当普通 shim 调进来
+//       → AOT trampoline 把它当普通 shim 调进来（本模块只提供表项 patch + shim 本体）
 //       → shim 用宿主 `FontEngine` 把**固定 UTF-8 文本**（含 `龘` U+9F98）画进 `0x1F8` 刚建的纹理
 //       → 0x1FB blit 上屏。
 //
@@ -15,7 +15,8 @@
 // ★ 桩 EA **必须**由 `ShimRegistry::addRuntime` 发号（AGENTS §12.8 第 2 条：⛔ 不写字面量）。
 //   本头只暴露两个动作，具体状态在 .cpp 里（POC：一台宿主一份，CLI 进程单实例）。
 //
-// ★ 只在 AOT 臂被引用；`registerAotShims`（解释器 / `lift-gen` 共用的注册序列）**不碰**它。
+// ★ 落点 = `src/plugin/`（业务层）；调用点只有 AOT 臂的两处：`aot_host` 注册、
+//   `aot_run` 的块边界 probe。`registerAotShims`（`lift-gen` / 夹具共用的注册序列）**不碰**它。
 #pragma once
 
 #include <cstdint>

@@ -157,7 +157,7 @@ shim **自己实现**这两个解析器（⛔ 不调 `sub_41BF50` / `sub_41B640`
 
 ## 4 shim 实现边界（复用 `0x3F0` POC 的哪部分）
 
-**原样保留**（`aot_plugin_opcode.cpp` 已证）：① 桩 EA 由 `addRuntime` 发号（⛔ 字面量）；② 惰性 patch
+**原样保留**（`plugin/plugin_opcode.cpp` 已证）：① 桩 EA 由 `addRuntime` 发号（⛔ 字面量）；② 惰性 patch
 `Engine+0xA509C+4*opcode`，被重填则重写 + 计数（§6 S0）——**`0x3F0` 的 `pluginTextOpcodeProbe` 原样保留**，
 `0x3F2` **另加**一个 probe（或把状态改成 per-opcode 表）；两个表项各自独立，POC 不被新产品槽覆盖；③ 帧记录 / `cur` / `pc` 取法，**先写长度槽再解析参数**；
 ④ 纹理对象：`wrapper = *(Engine+0x592E8+4*slot)` → `object = *(wrapper+0x40C)`；`wrapper == 0` 时退回槽数组
@@ -280,7 +280,7 @@ shim **自己实现**这两个解析器（⛔ 不调 `sub_41BF50` / `sub_41B640`
 
 **执行顺序（已完成）**：先删测试 / 夹具与 CMake 条目（每步保持可配置），再删生成器与执行侧，最后删 `aot/fork.txt` 与文档；⛔ 不要先删清单却留着生成器入口（会变成"读不到文件但代码还在"的假能力）。
 
-**保留（不属于 fork）**：`0x3F0` POC（`aot_plugin_opcode.cpp`、`pluginTextOpcodeProbe`、`plugin-text-probe.ts`）——它是宿主 shim 的**独立诊断**，不依赖 fork；`0x1F8` / `0x1FB` / `0x20B` / `set-draw-color-alpha`；U8HDR / `u"…"` / `0x1A7`（工具层自描述，handler 只写长度 3，无运行期副作用）。
+**保留（不属于 fork）**：`0x3F0` POC（`plugin/plugin_opcode.cpp`、`pluginTextOpcodeProbe`、`plugin-text-probe.ts`）——它是宿主 shim 的**独立诊断**，不依赖 fork；`0x1F8` / `0x1FB` / `0x20B` / `set-draw-color-alpha`；U8HDR / `u"…"` / `0x1A7`（工具层自描述，handler 只写长度 3，无运行期副作用）。
 **`extraOpcodes` 机制保留；`0x3F2` 已按 per-entry `cmdSchema` 落地（`cmd=0`，`OpcodeDef.argc` 仍是固定值）**：
 汇编侧静态表已就绪，但 per-cmd argc 仍是**增量能力**（§8-1），`cmd=1` 不装。
 

@@ -1,12 +1,12 @@
-// emulator-lift · 插件私有脚本 opcode `0x3F2`（`cmd` 自解析）的 AOT 宿主 shim —— 实现
+// emulator-lift · 插件私有脚本 opcode `0x3F2`（`cmd` 自解析）的宿主 shim —— 实现
 //
-// ★ 合同见 `aot_plugin_script_opcode.h` 的头注与 `docs/03-emulator/utf8-text-bridge-design.md`。
-// ★ 与 `0x3F0` POC 的分工：POC（`aot_plugin_opcode.cpp`）**原样保留**、继续 patch 自己的表项；
+// ★ 合同见 `plugin/plugin_script_opcode.h` 的头注与 `docs/03-emulator/utf8-text-bridge-design.md`。
+// ★ 与 `0x3F0` POC 的分工：POC（`plugin/plugin_opcode.cpp`）**原样保留**、继续 patch 自己的表项；
 //   本文件只新增 `0x3F2` 的桩 / probe / `cmd` 解析 / 文本绘制。两套状态互相独立。
 // ★ 纹理取法沿用 POC（2026-12-07 静态复核）：
 //     wrapper = *(Engine + 0x592E8 + 4*slot) → object = *(wrapper + 0x40C)；wrapper == 0 ⇒
 //     退回槽数组 *(Engine + 0x5C740 + 4*slot)；两个都 0 / bpp != 32 / 非 32bpp ⇒ 作者错误。
-#include "aot/aot_plugin_script_opcode.h"
+#include "plugin/plugin_script_opcode.h"
 
 #include <cstdarg>
 #include <cstdint>
@@ -14,8 +14,8 @@
 #include <cstdlib>
 #include <string>
 
-#include "aot/aot_plugin_opcode.h"   // kPluginOpcodeTableOffset（与 POC 共用同一个表基址常量）
-#include "aot/aot_plugin_operands.h"  // 通用 int / str 操作数取值器
+#include "plugin/plugin_opcode.h"   // kPluginOpcodeTableOffset（与 POC 共用同一个表基址常量）
+#include "plugin/plugin_script_operands.h"  // 通用 int / str 操作数取值器
 #include "core/engine_marker.h"       // Engine 单例 / 帧记录 / key
 #include "core/memory.h"
 #include "core/shims.h"

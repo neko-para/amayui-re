@@ -946,7 +946,7 @@ add_test(NAME codepage COMMAND lift-codepage)
 # 判据见 tests/plugin_script_text.cpp 的头注释：int 池编码（DEC 公式）/ int 表 type 0/1/3/9/0x8003、
 # 28 B 记录与 type 14 名字行、4096 B 上限、UTF-8 / CP932 坏字节的"照画"降级、全角数字 + `%d` 模板。
 # 夹具 = 假 Engine + 假池 + 假指令（全部合成）；⛔ 不读游戏 / LFS ⇒ 顶层无条件注册 = pure 档。
-add_executable(lift-plugin-script-text tests/plugin_script_text.cpp src/aot/aot_plugin_operands.cpp)
+add_executable(lift-plugin-script-text tests/plugin_script_text.cpp src/plugin/plugin_script_operands.cpp)
 target_link_libraries(lift-plugin-script-text PRIVATE core)
 add_test(NAME plugin-script-text COMMAND lift-plugin-script-text)
 

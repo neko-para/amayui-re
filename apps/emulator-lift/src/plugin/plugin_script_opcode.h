@@ -1,21 +1,22 @@
-// emulator-lift · 插件私有脚本 opcode **`0x3F2`**（`cmd` 自解析）的 AOT 宿主 shim
+// emulator-lift · 插件私有脚本 opcode **`0x3F2`**（`cmd` 自解析）的宿主 shim（业务层）
 //
 // ★ 合同 = `docs/03-emulator/utf8-text-bridge-design.md`（唯一真源）：
 //     scriptlet payload 的 `0x3F2`（`plugin-op`）
 //       → 引擎 handler 表 `Engine + 0xA509C + 4*0x3F2` 被惰性 patch 成 `addRuntime` 发号的桩 EA（S0）
-//       → AOT 派发把它当普通 shim 调进来
-//       → 本模块按 `cmd` 自己解析该命令的参数（`aot_plugin_operands`）
+//       → AOT trampoline 把它当普通 shim 调进来（本模块只提供表项 patch + shim 本体）
+//       → 本模块按 `cmd` 自己解析该命令的参数（`plugin/plugin_script_operands.*`）
 //       → `cmd=0`（draw-text）用宿主 `FontEngine` 把文本**直接写进引擎纹理槽的像素**
 //       → 脚本用 `0x1FB` 提交上屏。
 //
-// ★ 与 `0x3F0` POC 的关系：**两个表项各自独立**。`aot_plugin_opcode.{h,cpp}` 的 POC 原样保留
+// ★ 与 `0x3F0` POC 的关系：**两个表项各自独立**。`plugin/plugin_opcode.{h,cpp}` 的 POC 原样保留
 //   （固定文本 / 自己的 `pluginTextOpcodeProbe`），本模块只新增 `0x3F2` 的桩 + probe + 绘制。
 //   ⛔ 不要让本模块的 probe 覆盖 POC 的表项，⛔ 也不要让 POC 的 probe 覆盖本模块的。
 //
 // ★ 副作用只有四项（设计 §6 S0–S3）：handler 表项 · 纹理像素 · 纹理内容版本（写过 ≥1 像素才降级）·
 //   指令长度槽。⛔ 不碰引擎 `Font` / DC / 字形缓存 / scratch / 绘制项 / 纹理锁。
 //
-// ★ AOT-only：真机没有这条 handler；模块只被 AOT 臂（`registerPluginScriptOpcode` + `aot_run.cpp`）引用。
+// ★ 产品只有 AOT 臂：真机没有这条 handler；调用点 = `aot_host`（注册）+ `aot_run.cpp`（块边界 probe）。
+//   本模块不依赖 `aot/`，只依赖 `core` / `host` / `win32-obj`。
 #pragma once
 
 #include <cstdint>

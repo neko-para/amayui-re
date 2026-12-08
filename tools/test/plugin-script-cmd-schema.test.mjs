@@ -4,7 +4,7 @@
  *
  * 判据（两条，对应复核 I-1 / I-2）：
  *   ① **I-2 两表逐项一致**：`tools/plugin-bins.mjs` 的 HUD `cmdSchema`（`cmd → argc / kinds`）与
- *      `apps/emulator-lift/src/aot/aot_plugin_script_opcode.h` 的 `kPluginScriptCommands`（`cmd / argc / name`）
+ *      `apps/emulator-lift/src/plugin/plugin_script_opcode.h` 的 `kPluginScriptCommands`（`cmd / argc / name`）
  *      必须逐项相同；`1 + 2*argc` 必须等于 S3 写进 `frame+0x60` 的长度（`cmd=0` ⇒ 21）。
  *      **任一边单独改 ⇒ 红**（这就是设计 §2.1 的"一致性载体"）。
  *   ② **I-1 汇编期拒绝**：未知 `cmd` · `cmd` 不是 type 0 · `text` 位置给数字 · 操作数个数错
@@ -26,7 +26,7 @@ import { BINS, validateCmdSchemas } from '../plugin-bins.mjs';
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const HUD_ENTRY = BINS.find((e) => e.id === 'HUD');
 const HUD_ASM = path.join(REPO_ROOT, 'apps', 'emulator-lift', 'scripts', 'plugin-bins', 'HUD.asm.txt');
-const OPCODE_HEADER = path.join(REPO_ROOT, 'apps', 'emulator-lift', 'src', 'aot', 'aot_plugin_script_opcode.h');
+const OPCODE_HEADER = path.join(REPO_ROOT, 'apps', 'emulator-lift', 'src', 'plugin', 'plugin_script_opcode.h');
 const PLUGIN_OPCODE = 0x3f2;
 
 /** C++ `kPluginScriptCommands[]` 的静态表（`{0u, 10u, "draw-text"}`）→ `{cmd, argc, name}`。 */

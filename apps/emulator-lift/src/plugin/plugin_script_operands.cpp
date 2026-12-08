@@ -2,7 +2,7 @@
 //
 // ★ 合同、失败分类与下标口径见头注 / `docs/03-emulator/utf8-text-bridge-design.md` §3。
 // ★ 本文件**只读** guest 内存（⛔ 不写、⛔ 不碰引擎 scratch / 字体 / 缓存），所以纯档 CTest 能直接驱动。
-#include "aot/aot_plugin_operands.h"
+#include "plugin/plugin_script_operands.h"
 
 #include <cmath>
 #include <cstdio>

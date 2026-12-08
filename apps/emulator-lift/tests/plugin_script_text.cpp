@@ -15,15 +15,15 @@
 //      `pc` 指向未提交内存 = 宿主不变量故障（`why = "pc-uncommitted"`，⛔ 作者错误 no-op）。
 //   ⑦ 取值断言都经 `expectInt`（同时查 `ok`）—— 读取失败不能被当成成功的 0。
 // ★ 夹具 = 假 Engine + 假池 + 假指令（全部合成；⛔ 不读游戏 / LFS）。布局照
-//   `tests/control_globals.cpp` 的假 Engine，操作数下标口径见 `aot/aot_plugin_operands.h` 头注。
+//   `tests/control_globals.cpp` 的假 Engine，操作数下标口径见 `plugin/plugin_script_operands.h` 头注。
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <string>
 #include <string_view>
 
-#include "aot/aot_plugin_operands.h"
-#include "aot/aot_plugin_script_opcode.h"
+#include "plugin/plugin_script_operands.h"
+#include "plugin/plugin_script_opcode.h"
 #include "check.h"
 #include "core/engine_marker.h"
 #include "core/memory.h"

@@ -251,9 +251,13 @@ add_library(plugin STATIC
     plugin/plugin_config.cpp
     plugin/plugin_patch_index.cpp
     plugin/plugin_search.cpp
-    plugin/plugin_index.cpp)
+    plugin/plugin_index.cpp
+    # 注入引擎脚本派发表的 opcode 业务层（0x3F0 POC / 0x3F2 / 操作数取值器）。
+    plugin/plugin_opcode.cpp
+    plugin/plugin_script_operands.cpp
+    plugin/plugin_script_opcode.cpp)
 target_include_directories(plugin PUBLIC ${PROJECT_SOURCE_DIR}/src)
-target_link_libraries(plugin PUBLIC ui core host)
+target_link_libraries(plugin PUBLIC ui win32-obj core host)
 target_link_libraries(plugin PRIVATE nlohmann_json::nlohmann_json)
 # 开发根：--plugin <id> 查 <exeDir>/scripts/plugins 与源码树的同目录（发行 / 开发两档）。
 target_compile_definitions(plugin PUBLIC LIFT_PLUGIN_DIR="${PROJECT_SOURCE_DIR}/scripts/plugins")
@@ -269,9 +273,6 @@ lift_enable_warnings(plugin)
 add_library(aot STATIC
     aot/aot_run.cpp
     aot/aot_host.cpp
-    aot/aot_plugin_opcode.cpp
-    aot/aot_plugin_operands.cpp
-    aot/aot_plugin_script_opcode.cpp
     aot/aot_feeder.cpp
     aot/aot_winmm.cpp
     aot/lift_abi.cpp
