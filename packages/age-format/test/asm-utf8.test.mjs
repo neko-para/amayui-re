@@ -2,7 +2,7 @@
 /**
  * packages/age-format/test/asm-utf8.test.mjs —— **U8HDR：`u"…"` 与首条 comment 元数据**的纯函数判据
  *
- * 设计：`.tmp/plugin-script-opcode/utf8-strings-design.md`（§4 语法/算法 · §5 元数据 · §6 边界 · §7 T1–T15）。
+ * 设计：`docs/03-emulator/plugin-script-bins.md` §2.4（U8HDR；§4 语法/算法 · §5 元数据 · §6 边界 · §7 T1–T15）。
  * 全部夹具都是**手写的小文本 / 小 BIN**，不依赖游戏文件（所以 `@env pure`）。
  *
  * ★ 每条都写成"改哪一处会让它红"的形状（设计 §7 的表格）；断言里尽量用**字面量**（哈希、偏移、字节），

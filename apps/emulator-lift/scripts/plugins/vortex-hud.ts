@@ -1,6 +1,6 @@
 // scripts/plugins/vortex-hud.ts —— **魔物の渦 HUD**（FIELD 点位类型 5）：一个旋涡一块面板。
 //
-// ★ 本轮的形状（`hud-bin-design.md` 第 3 版）：**逻辑全在静态 BIN 里**，插件只做两件事：
+// ★ 本轮的形状（静态 BIN 方案，见 `scripts/plugin-bins/HUD.asm.txt`）：**逻辑全在静态 BIN 里**，插件只做两件事：
 //   ① `start()` 用 `ctx.mountScriptFiles([...])` 把**分发文件** `HUD.BIN` 挂成 zone-6 脚本（拿 id）；
 //   ② 两个入口各提交一段**固定字节**的 scriptlet payload：
 //      · `DRAWOBJ.BIN 0x0064`（每批一次）—— `mov (global-int 0x700604) 0`（清 band）；

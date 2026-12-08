@@ -6,7 +6,7 @@ local_vars = { 20 0 2 3 0 1 }
 // ============================================================================
 // HUD.BIN —— 魔物の渦（FIELD 点位类型 5）的**静态面板**：一个对象一块面板。
 //
-// 设计：`.tmp/plugin-script-opcode/hud-bin-design.md` §2（§2.2 伪代码 / §2.5 排版）。
+// 设计：本文件头注 + `docs/03-emulator/plugin-script-bins.md`（静态 BIN / 键带 / 触发）。
 // 构建：`node tools/plugin-bins.mjs`（`assemble()` + 往返自检；产物 `dist/plugin-bins/HUD.BIN`，⛔ 不入库）。
 // 调用：`DRAWOBJ.BIN 0x0C90`（每个可见对象一次）提交 `call-script <id>`；
 //       父帧的 scriptlet payload 先把当前对象搬进 scratch global（见 §1 A 组）。
@@ -35,7 +35,7 @@ local_vars = { 20 0 2 3 0 1 }
 //     并把该条 `draw-string` 的文本操作数改成 `(local-string 1)`（多 20 B，其余不变）。
 //
 // 键带：绘制键 = `0x10C00 + slot`（1..31 ⇒ 0x10C01..0x10C1F）。
-//   ★ 2026-12-08 实测（`.tmp/plugin-script-opcode/hud-zorder.md` §1 普查）：旧基址 `0x3B40` 只保证在
+//   ★ 2026-12-08 逐帧 draw 序普查：旧基址 `0x3B40` 只保证在
 //     旋涡 `0x3A98+slot` 之上，**不保证**在 FIELD 的贴图批次之上 —— 盖住面板的那批 768×640 批次
 //     是 `DRAWMAP.BIN` 的绘制项（键基址 `0x4E20` = 20000，见该脚本的 `mov (local-int 2) 4e20`），
 //     单位精灵在 `0xEA60+slot`（`DRAWCH`/`DRAWCHALL`）⇒ 旧键 `0x3B44` 被它们盖住（普查提交序

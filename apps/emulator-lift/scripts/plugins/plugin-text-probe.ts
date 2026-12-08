@@ -14,7 +14,7 @@
 //   但语义/参数顺序以那个头为准 —— 若宿主换了 opcode，这里必须同步改。
 //
 // ★ 本轮**只做固定文本**；文本 ABI（从 BIN / arena 取串）、zone 6 AAI/ALF、`0x2 exit` 回程
-//   都不在这里（见 `.tmp/plugin-script-opcode/poc-report.md` 的「下一轮建议」）。
+//   都不在这里（见需求单 `REQ-01M98EPG7NBC2Q4JPKFHKSC2WB` 的「未做」）。
 //
 // 用法（cwd = apps/emulator-lift；私有 appdata 从 `saves/` 复制，⛔ 不写 `saves/`）：
 //   out/amayui-cli --game-dir ../../links/raw \

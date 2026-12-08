@@ -398,7 +398,6 @@ char32_t gdiCp932Char(std::uint32_t uchar);  // A 版 API 的 uChar（CP932 单/
 
 // =======================================================================================
 // ★ 字体对象：**charset = 字体属性**（font mapping）· **code_page = 解码权威**（P0，为 fork 的
-//   字体对象铺路 —— 见 `.tmp/plugin-script-opcode/text-fork-feasibility.md` §3.3）
 //
 //   两者**正交**，⛔ 不要互相借用（本文件第一版曾把 `GB2312_CHARSET` 借用成"UTF-8 开关"，已删）：
 //   · 解码（`uChar` / 文本字节 ⇒ 码位）**只看** `desc.code_page`：

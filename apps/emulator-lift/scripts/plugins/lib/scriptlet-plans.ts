@@ -101,7 +101,7 @@ function scriptletImageHost(tick: Tick): ScriptletImageHost {
 // ===========================================================================
 // 魔物の渦 HUD（`vortex-hud.ts`）的两段**固定字节**
 //
-// 形状（`.tmp/plugin-script-opcode/hud-bin-design.md` §5.2）：
+// 形状（由 `HUD.asm.txt` 的构建/触发约定固定）：
 //   A. `DRAWOBJ.BIN 0x0064`（每批一次）：`mov (global-int 700604) 0` —— band 计数器每批从 0 起。
 //   B. `DRAWOBJ.BIN 0x0C90`（每个可见对象一次）：4 × `mov (global-int 7006xx) (local-int …)`
 //      + `call-script <HUD.BIN id>` —— payload 在**父帧**执行 ⇒ `(local-int …)` 读到的就是
