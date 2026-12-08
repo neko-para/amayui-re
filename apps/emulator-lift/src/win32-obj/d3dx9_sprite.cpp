@@ -159,20 +159,20 @@ constexpr std::uint32_t kMatrixBytes = 64u;            // D3DXMATRIX = 16 个 fl
 
 void spriteLog(const char* what, const char* fmt, ...) {
     // ★ 先判可见性、再拼前缀（口径同 `shims/d3d9.cpp`）：`spriteLog` 在 Begin/End/Draw 的
-    //   热路径上每次调用都走，默认 `warn` 下不可见 ⇒ 旧形状每次白做一次 `snprintf`。
+    //   热路径上每次调用都走，逐调用日志在 Debug ⇒ 默认 `warn` 下不可见、旧形状每次白做一次 `snprintf`。
     //   ⚠ `spriteWarn` **不**在这里加门：它先做限流计数（副作用），必须先跑完。
-    if (!logVisible(LogLevel::Info, LogD3dx9)) return;
+    if (!logVisible(LogLevel::Debug, LogD3dx9)) return;
     char prefix[256];
     std::snprintf(prefix, sizeof(prefix), "[d3dx9] %s: ", what ? what : "?");
     va_list ap;
     va_start(ap, fmt);
-    logV(LogLevel::Info, LogD3dx9, prefix, fmt, ap);
+    logV(LogLevel::Debug, LogD3dx9, prefix, fmt, ap);
     va_end(ap);
 }
 
-// ★ **默认级别可见**的告警（默认日志级别是 `warn`；`Info` 默认看不见）。
+// ★ **默认级别可见**的告警（默认日志级别是 `warn`；逐调用 `Debug` 默认看不见）。
 //   用途：批次里缓存的纹理身份对不上 ⇒ 这个精灵**被跳过** —— 那正是"本会静默采错像素"的事件，
-//   ⛔ 不许降成 Info。限流同 `d3d9_pipeline.cpp` 的 `pipeWarn`：前几次打全量，之后只计数
+//   ⛔ 不许降成 Debug（逐调用那一档）。限流同 `d3d9_pipeline.cpp` 的 `pipeWarn`：前几次打全量，之后只计数
 //   （`--log-level debug` 仍能看到每一次）。
 constexpr std::uint32_t kSpriteWarnBudget = 4u;
 void spriteWarn(const char* what, const char* fmt, ...) {

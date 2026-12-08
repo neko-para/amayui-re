@@ -64,13 +64,14 @@ void d3dxWarn(const char* method, const char* fmt, ...) {
 }
 
 void d3dxLog(const char* method, const char* fmt, ...) {
-    // ★ 先判可见性、再拼前缀：`d3dxLog` 在若干 hot 路径上每次调用都走（默认 warn 下不可见）。
-    if (!logVisible(LogLevel::Info, LogD3dx9)) return;
+    // ★ 先判可见性、再拼前缀：`d3dxLog` 在若干 hot 路径上每次调用都走
+    //   （逐调用日志在 Debug ⇒ 默认 warn 下不可见）。
+    if (!logVisible(LogLevel::Debug, LogD3dx9)) return;
     char prefix[256];
     std::snprintf(prefix, sizeof(prefix), "[d3dx9] %s: ", method ? method : "?");
     va_list ap;
     va_start(ap, fmt);
-    logV(LogLevel::Info, LogD3dx9, prefix, fmt, ap);
+    logV(LogLevel::Debug, LogD3dx9, prefix, fmt, ap);
     va_end(ap);
 }
 

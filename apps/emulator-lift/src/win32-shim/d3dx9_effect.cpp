@@ -106,14 +106,14 @@ float rdGuestF32(X86& cpu, std::uint32_t ea) {
     return out;
 }
 
-// 日志前缀与 d3dx9.cpp 同形（`[d3dx9] <what>: `）
+// 日志前缀与 d3dx9.cpp 同形（`[d3dx9] <what>: `）；逐调用日志在 Debug（默认 warn 下不可见）
 void fxLog(const char* what, const char* fmt, ...) {
-    if (!logVisible(LogLevel::Info, LogD3dx9)) return;  // 先判可见性再拼前缀（口径同 shims/d3dx9.cpp）
+    if (!logVisible(LogLevel::Debug, LogD3dx9)) return;  // 先判可见性再拼前缀（口径同 shims/d3dx9.cpp）
     char prefix[256];
     std::snprintf(prefix, sizeof(prefix), "[d3dx9] %s: ", what ? what : "?");
     va_list ap;
     va_start(ap, fmt);
-    logV(LogLevel::Info, LogD3dx9, prefix, fmt, ap);
+    logV(LogLevel::Debug, LogD3dx9, prefix, fmt, ap);
     va_end(ap);
 }
 

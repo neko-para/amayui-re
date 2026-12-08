@@ -72,17 +72,17 @@ constexpr std::uint32_t kLastDeviceSlotOffset = 0x1D8u;
 
 void d3d9Log(const char* method, const char* fmt, ...) {
     // ★ 先判可见性、再拼前缀（口径同 `runtime/d3d9.cpp`）：`SetRenderState` 这类热路径每次成功
-    //   都调这里，默认 `warn` 下 Info 不可见 ⇒ 旧形状每次都白做一次 `snprintf`。
-    if (!logVisible(LogLevel::Info, LogD3d9)) return;
+    //   都调这里，逐调用日志在 Debug ⇒ 默认 `warn` 下不可见，旧形状每次都白做一次 `snprintf`。
+    if (!logVisible(LogLevel::Debug, LogD3d9)) return;
     char prefix[256];
     std::snprintf(prefix, sizeof(prefix), "[d3d9] %s: ", method ? method : "?");
     va_list ap;
     va_start(ap, fmt);
-    logV(LogLevel::Info, LogD3d9, prefix, fmt, ap);
+    logV(LogLevel::Debug, LogD3d9, prefix, fmt, ap);
     va_end(ap);
 }
 
-// ★ **默认级别可见**的告警（`warn` 是默认日志级别；`d3d9Log` 是 Info，默认看不见）。
+// ★ **默认级别可见**的告警（`warn` 是默认日志级别；`d3d9Log` 是 Debug，默认看不见）。
 //   用于"资源耗尽 / 状态块没能恢复"这类**本会静默**的事件（与流水线的 `pipeWarn` 同口径）。
 void d3d9Warn(const char* method, const char* fmt, ...) {
     // 同上：`logVisible` 是唯一判据（Warn 默认可见 ⇒ 行为不变；分类过滤时省掉前缀拼接）。
@@ -439,7 +439,7 @@ void shimTestCooperativeLevel(X86& cpu, ShimCall& call) {
     // ★ 恒 `D3D_OK`：本线 `present` 恒 `S_OK`，没有 `D3DERR_DEVICELOST` 状态机 ⇒ 设备**不会真丢**。
     //   偏差（⛔ 不是"与 D3D9 等价"）：真机独占全屏丢焦点时会答 `D3DERR_DEVICELOST`，本线没有那条路；
     //   guest 的 `DEVICELOST → Sleep(100) → 重试` 循环因此永远不会发生（`3d-gap.md` §6 #8）。
-    //   ★ 首调用 Info（⛔ 不是每帧）：让"重试循环是死路"这件事在日志里可回查；⛔ 不造丢失状态机。
+    //   ★ 首调用 Debug（⛔ 不是每帧）：让"重试循环是死路"这件事在日志里可回查；⛔ 不造丢失状态机。
     static bool logged = false;
     if (!logged) {
         logged = true;

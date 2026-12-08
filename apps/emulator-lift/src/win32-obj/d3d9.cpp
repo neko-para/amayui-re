@@ -92,20 +92,20 @@ enum DevOff : std::uint32_t {
 };
 constexpr std::uint32_t kDvMagicValue = 0x31443944u;  // 'D9D1'
 
-// ★ **先判可见性，再拼前缀**（`REQ-01M7FRXZ3K23M0WVTJQ9NNN35B` 第 2 项）：默认日志级别下 `Info` 不可见，
-//   而 `setRenderState` 这类热路径**每次调用**都要走一遍这里 ⇒ 原来每次都白做一次 `snprintf`。
+// ★ **先判可见性，再拼前缀**（`REQ-01M7FRXZ3K23M0WVTJQ9NNN35B` 第 2 项）：逐调用日志在 Debug，
+//   默认日志级别下不可见，而 `setRenderState` 这类热路径**每次调用**都要走一遍这里 ⇒ 原来每次都白做一次 `snprintf`。
 //   实测 260,675 次 × ~0.7 µs ≈ 180 ms。⛔ 输出文本与门控行为一个字都不变（判据仍是 `logVisible`）。
 void d3d9Log(const char* what, const char* fmt, ...) {
-    if (!logVisible(LogLevel::Info, LogD3d9)) return;
+    if (!logVisible(LogLevel::Debug, LogD3d9)) return;
     char prefix[256];
     std::snprintf(prefix, sizeof(prefix), "[d3d9] %s: ", what ? what : "?");
     va_list ap;
     va_start(ap, fmt);
-    logV(LogLevel::Info, LogD3d9, prefix, fmt, ap);
+    logV(LogLevel::Debug, LogD3d9, prefix, fmt, ap);
     va_end(ap);
 }
 
-// 契约级失败（guest 违约）用它：默认 warn 级别就看得见（Info 要 --verbose）。
+// 契约级失败（guest 违约）用它：默认 warn 级别就看得见（逐调用 Debug 要 `--log-level debug`）。
 void d3d9Warn(const char* what, const char* fmt, ...) {
     if (!logVisible(LogLevel::Warn, LogD3d9)) return;  // 同上：先判可见性再拼前缀
     char prefix[256];
@@ -773,7 +773,7 @@ std::uint32_t fillCaps(X86& cpu, std::uint32_t caps_ea, std::string* why) {
     cpu.mem->wr32(caps_ea + kCapsMaxVertexShaderConst, kCapsMaxVertexShaderConstClaim);
     cpu.mem->wr32(caps_ea + kCapsPixelShaderVersion, kCapsPixelShaderVersionClaim);
     wrFloat(cpu, caps_ea + kCapsMaxPixelShaderValue, kCapsMaxPixelShaderValueClaim);
-    // 每次问 caps 都记一行 Info（默认 `Warn` 档看不见）；**默认可见**的启动 readout 在 shim 层
+    // 每次问 caps 都记一行 Debug（默认 `Warn` 档看不见）；**默认可见**的启动 readout 在 shim 层
     // 的启动守卫里（`shims/d3dx9_effect.cpp:effectCapsGuard` —— 它同时判"声明 == 实现集"）。
     d3d9Log("GetDeviceCaps",
             "D3DCAPS9（%u B）⇒ PixelShaderVersion=0x%08X VertexShaderVersion=0x%08X "
@@ -1112,11 +1112,11 @@ std::uint32_t present(X86& cpu, const DeviceInfo& dev, std::string* why) {
     //   · sink：renderer 回退路径要（`SdlWindow::needsGuestPixels()`）；直出 / headless / 测试替身不要；
     //   · `--dump-frame`：要（当场写的那张必须是这一帧）；
     //   · presenter：freeze / sampler / `--frame-log` / `--profile`（`wantsGuestPixels()`）；
-    //   · `frameStats`：要（它数 guest 后缓冲像素，只在 Info 日志可见时才跑）；
+    //   · `frameStats`：要（它数 guest 后缓冲像素，只在 Debug 日志可见时才跑）；
     //   · `LIFT_PRESENT_EAGER=1`：强制旧行为（Phase A 的回退开关，缺省不设）。
     const char* eager_env = std::getenv("LIFT_PRESENT_EAGER");
     const bool eager = eager_env != nullptr && std::strcmp(eager_env, "1") == 0;
-    const bool want_stats = logVisible(LogLevel::Info, LogD3d9);
+    const bool want_stats = logVisible(LogLevel::Debug, LogD3d9);
     const bool want_hash = want_stats || eager;
     const PresentSink* sink = m->presenter().sink();
     const bool want_guest = eager || want_hash || !dump_path.empty() ||
@@ -1210,9 +1210,9 @@ std::uint32_t present(X86& cpu, const DeviceInfo& dev, std::string* why) {
     cpu.mem->wr32(dev.state + kDvPresents, dev.presents + 1u);
     // ★ 第一帧的**像素判据**：后缓冲里"非背景像素数"（背景 = 出现次数最多的那个像素值）。
     //   ⛔ 不是猜，也不是"看截图"：直接数 guest 后缓冲的像素（确定性；同一份输入两次跑同值）。
-    // ★ 这个直方图只喂下面那条 **Info** 日志（缺省 `warn` 级别根本看不到它），但它是逐像素
+    // ★ 这个直方图只喂下面那条 **Debug** 日志（缺省 `warn` 级别根本看不到它），但它是逐像素
     //   `std::map` ⇒ 1280×720 的 TITLE 帧实测 ~54 ms（比整条呈现路径还贵）。
-    //   ⇒ 按**日志可见性**门控：`--log-level info` / `--verbose` 时算法与输出逐字不变，
+    //   ⇒ 按**日志可见性**门控：`--log-level debug` 时算法与输出逐字不变，
     //   默认级别下不再为一个看不见的行付一次全帧直方图。⛔ 这不是"删功能"，也不是跳过 guest 语义
     //   （frameCount / dump 都在别处照旧；hash 按 needs 谓词算 —— 这里 `want_stats` 已进谓词）。
     //   ★ 同一判据只取一次（`want_stats`）：`logVisible` 不会在这个函数里改变，取两次没有意义。

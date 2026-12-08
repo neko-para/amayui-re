@@ -418,18 +418,18 @@ constexpr std::uint32_t kIbMagicValue = 0x30394249u;  // 'IB09'
 constexpr std::uint32_t kMaxBufferBytes = 64u * 1024u * 1024u;
 
 // ★ **先判可见性，再拼前缀**（`REQ-01M7FRXZ3K23M0WVTJQ9NNN35B` 第 2 项）：与 `d3d9Log` 同形。
-//   默认级别下 `Info` 不可见 ⇒ 原实现每次都白做一次 `snprintf`。⛔ 输出文本与门控行为不变。
+//   逐调用日志在 Debug，默认级别下不可见 ⇒ 原实现每次都白做一次 `snprintf`。⛔ 输出文本与门控行为不变。
 void pipeLog(const char* what, const char* fmt, ...) {
-    if (!logVisible(LogLevel::Info, LogD3d9)) return;
+    if (!logVisible(LogLevel::Debug, LogD3d9)) return;
     char prefix[256];
     std::snprintf(prefix, sizeof(prefix), "[d3d9] %s: ", what ? what : "?");
     va_list ap;
     va_start(ap, fmt);
-    logV(LogLevel::Info, LogD3d9, prefix, fmt, ap);
+    logV(LogLevel::Debug, LogD3d9, prefix, fmt, ap);
     va_end(ap);
 }
 
-// ★ **默认级别可见**的告警（`warn` 是默认日志级别；`LogLevel::Info` 默认看不见 ⇒ ⛔ 不能拿
+// ★ **默认级别可见**的告警（`warn` 是默认日志级别；`LogLevel::Debug` 默认看不见 ⇒ ⛔ 不能拿
 //   `pipeLog` 报"身份不符"这类"本会静默采错数据"的事件）。
 // ★ 限流：同一 **(调用点, 类别)** 在游戏路径里可能**每帧**都命中（陈旧绑定 + 每帧 Draw）⇒
 //   前 `kPipeWarnBudget` 次打全量（Warn），之后只打一行汇总 + 每次留 Debug（`--log-level debug`
@@ -768,7 +768,7 @@ void initDefaults(X86& cpu, std::uint32_t pe, int width, int height) {
     //   （`applyLighting` 的 `vdir` 是"顶点 → 眼"= LOCALVIEWER=TRUE；法线进光照方程前**总是**
     //   归一化 = NORMALIZENORMALS=TRUE）⇒ 这是**已声明的近似**，⛔ 不记 bit41（41 是"合法但本线
     //   不实现"的 B 档判据，会把已声明近似误报成缺口，且默认 0 会让每次 Set 都响）。
-    //   每个设备建 / Reset 各打一次（Info 级）；guest 显式设 0 的说明在 `setRenderState`。
+    //   每个设备建 / Reset 各打一次（Debug 级）；guest 显式设 0 的说明在 `setRenderState`。
     pipeLog("unsupported",
             "D3DRS_LOCALVIEWER / NORMALIZENORMALS：默认 0，但光照数学恒按 TRUE（已声明近似）；"
             "⛔ 不是静默项、不改数学");
@@ -2765,7 +2765,7 @@ std::uint32_t getVertexDeclaration(X86& cpu, std::uint32_t dev, std::uint32_t ou
                                  std::strcmp(iface, "IDirect3DVertexDeclaration9") == 0 && gen != 0 &&
                                  cpu.com->generationOf(decl) == gen;
         if (!same_object || !cpu.com->addRef(cpu, decl)) {
-            // ★ 默认级别可见：这条是"本会静默交出别人的对象"的事件（Info 默认看不见）。
+            // ★ 默认级别可见：这条是"本会静默交出别人的对象"的事件（逐调用 Debug 默认看不见）。
             pipeWarn(PipeWarnCategory::Other, "GetVertexDeclaration",
                      "槽里的 0x%08X 已不是绑定时那个顶点声明对象（%s；绑定时代际 %u，当前 %u）⇒ "
                      "D3DERR_INVALIDCALL（⛔ 不把新占有者交回 guest）",

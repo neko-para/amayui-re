@@ -95,12 +95,13 @@ using d3dx9::kOk;
 //   复制的是**同一条停机语义**（stderr + 寄存器 + stop_why + stop_kind + 计数），不是业务规则。
 // =====================================================================================
 void meshLog(const char* method, const char* fmt, ...) {
-    if (!logVisible(LogLevel::Info, LogD3dx9)) return;
+    // ★ 逐调用日志在 Debug ⇒ 默认 warn 下不可见；先判可见性再拼前缀（同 `d3dxLog`）。
+    if (!logVisible(LogLevel::Debug, LogD3dx9)) return;
     char prefix[256];
     std::snprintf(prefix, sizeof(prefix), "[d3dx9] %s: ", method ? method : "?");
     va_list ap;
     va_start(ap, fmt);
-    logV(LogLevel::Info, LogD3dx9, prefix, fmt, ap);
+    logV(LogLevel::Debug, LogD3dx9, prefix, fmt, ap);
     va_end(ap);
 }
 

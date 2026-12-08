@@ -4277,11 +4277,11 @@ const MUTATIONS = [
   },
   // shim-fast（2026-11-23）：删掉 `d3d9Log` 的可见性门（最容易发生的一次"优化回退"）。
   //   守卫 = `tools/test/shim-fast-shape.test.mjs`（源码形态，`node --test`，不编 C++ ⇒ 便宜）。
-  //   红的是"函数体里 logVisible 必须在 snprintf 之前"那一条：默认 warn 下 Info 不可见，
+  //   红的是"函数体里 logVisible 必须在 snprintf 之前"那一条：逐调用日志在 Debug，默认 warn 下不可见，
   //   没有门 ⇒ 每次 `SetRenderState` 又白做一次前缀 snprintf（读数见 `.tmp/shim-fast/report.md`）。
   {
     file: 'apps/emulator-lift/src/win32-shim/d3d9.cpp',
-    from: '    if (!logVisible(LogLevel::Info, LogD3d9)) return;\n',
+    from: '    if (!logVisible(LogLevel::Debug, LogD3d9)) return;\n',
     to: '',
     guard: 'tools/test/shim-fast-shape.test.mjs',
     what:
