@@ -1,9 +1,9 @@
 // emulator-lift · 插件私有脚本 opcode `0x3F2`（`cmd` 自解析）的宿主 shim —— 实现
 //
 // ★ 合同见 `plugin/plugin_script_opcode.h` 的头注与 `docs/03-emulator/utf8-text-bridge-design.md`。
-// ★ 与 `0x3F0` POC 的分工：POC（`plugin/plugin_opcode.cpp`）**原样保留**、继续 patch 自己的表项；
-//   本文件只新增 `0x3F2` 的桩 / probe / `cmd` 解析 / 文本绘制。两套状态互相独立。
-// ★ 纹理取法沿用 POC（2026-12-07 静态复核）：
+// ★ 表项的写入**只发生在** `lift_plugin_opcode_init`（生成物在 `0x4BB412` 的一次性调用点）；
+//   派发路径上没有任何探测 / 没有每块边界的 guest 读（2026-12-09 用户裁决）。
+// ★ 纹理取法（2026-12-07 静态复核）：
 //     wrapper = *(Engine + 0x592E8 + 4*slot) → object = *(wrapper + 0x40C)；wrapper == 0 ⇒
 //     退回槽数组 *(Engine + 0x5C740 + 4*slot)；两个都 0 / bpp != 32 / 非 32bpp ⇒ 作者错误。
 #include "plugin/plugin_script_opcode.h"
@@ -14,7 +14,8 @@
 #include <cstdlib>
 #include <string>
 
-#include "plugin/plugin_opcode.h"   // kPluginOpcodeTableOffset（与 POC 共用同一个表基址常量）
+#include "core/plugin_opcode_ea.h"             // 安装点 EA / 重填目标 / 默认 handler（唯一真源）
+#include "plugin/plugin_script_opcode_install.h"  // 表项安装器（纯函数；测试也用它）
 #include "plugin/plugin_script_operands.h"  // 通用 int / str 操作数取值器
 #include "core/engine_marker.h"       // Engine 单例 / 帧记录 / key
 #include "core/memory.h"
@@ -60,6 +61,7 @@ enum class HostError : int {
     NoMemory = 0,
     NoFont,
     NoEngine,
+    NoStub,
     BadFrame,
     BadTable,
     FontMetrics,
@@ -72,12 +74,10 @@ struct ScriptOpcodeState {
     std::uint32_t stub_ea = 0;
     std::uint32_t engine = 0;
     std::uint32_t table_ea = 0;
-    bool installed = false;
-    std::uint64_t refills = 0;
+    // ★ 一次性安装的 latch（生成物只在 `0x4BB412` 发一条 call；这里再兜一层 ⇒ 重复调用是 no-op）。
+    bool init_done = false;
     std::uint64_t calls = 0;
     std::uint64_t draws = 0;
-    bool logged_patch = false;
-    bool logged_refill = false;
     bool checked_std = false;
     bool std_available = false;
     std::uint32_t host_error_mask = 0;
@@ -91,6 +91,7 @@ const char* hostErrorName(HostError k) {
         case HostError::NoMemory: return "no-guest-memory";
         case HostError::NoFont: return "no-font-engine";
         case HostError::NoEngine: return "no-engine";
+        case HostError::NoStub: return "no-plugin-stub";
         case HostError::BadFrame: return "bad-frame";
         case HostError::BadTable: return "bad-handler-table";
         case HostError::FontMetrics: return "font-metrics";
@@ -100,8 +101,9 @@ const char* hostErrorName(HostError k) {
     }
 }
 
-// 一次性诊断的门（设计 §4 ⑥）：`LIFT_PLUGIN_OPCODE_TRACE=1` 才输出 patch / refill 行。
+// 一次性诊断的门（设计 §4 ⑥）：`LIFT_PLUGIN_OPCODE_TRACE=1` 才输出**安装成功**那行（带 `old=`）。
 // ★ 只门控"每次 run 一次"的读数，⛔ 不门控宿主不变量错误（`reportHostError` 总是打第一次）。
+//   ★ 安装失败 / `old` 不是默认 handler 一律**无条件**出声（见 `lift_plugin_opcode_init`）。
 bool pluginOpcodeTraceEnabled() {
     static const bool enabled = [] {
         const char* v = std::getenv("LIFT_PLUGIN_OPCODE_TRACE");
@@ -373,61 +375,71 @@ void registerPluginScriptOpcode(ShimRegistry& shims) {
     g.stub_ea = def->stub_ea;
 }
 
-void pluginScriptOpcodeProbe(X86& cpu) {
-    if (g.stub_ea == 0) return;  // 没登记（非 AOT 装配 / addRuntime 失败）
-    GuestMemory* mem = cpu.mem;
-    if (mem == nullptr) return;
+// 安装入口的实现体（内部链接：状态 `g` 与错误面都留在本 TU；只有文件尾的 `extern "C"` 是指定名）。
+namespace {
 
-    if (g.installed) {
-        // S0：**每块边界**读 + 比较（设计 §6）；被引擎重填 ⇒ 重写 + 计数。
-        if (g.table_ea == 0 || !mem->committed(g.table_ea, 4u)) return;
-        const std::uint32_t now = mem->rd32(g.table_ea);
-        if (now != g.stub_ea) {
-            ++g.refills;
-            mem->wr32(g.table_ea, g.stub_ea);
-            if (!g.logged_refill) {
-                g.logged_refill = true;
-                if (pluginOpcodeTraceEnabled()) {
-                    std::fprintf(stderr,
-                                 "[plugin-op] WARN handler table refilled: table=%08X was=%08X ⇒ re-patch to stub=%08X "
-                                 "（后续重填只计数，refills=%llu）\n",
-                                 g.table_ea, now, g.stub_ea, static_cast<unsigned long long>(g.refills));
-                }
-            }
-        }
-        return;
-    }
+void lift_plugin_opcode_init_impl(void* cpu_ptr) {
+    // ★ 一次性：生成物只在 `0x4BB412` 发一条 call；latch 让"万一被调第二次"变成 no-op
+    //   （⛔ 不是"每块边界探测"的残余 —— 派发路径上没有任何调用者）。
+    if (g.init_done) return;
+    g.init_done = true;
 
-    const std::uint32_t engine = mem->committed(kEngineSingletonGlobal, 4u) ? mem->rd32(kEngineSingletonGlobal) : 0;
-    if (engine == 0) return;  // Engine 还没发布（boot 早期 / 退出后）
-    const std::uint64_t table64 = static_cast<std::uint64_t>(engine) + kPluginOpcodeTableOffset + 4ull * kPluginScriptOpcode;
-    if (table64 > 0xFFFFFFFFull) {
-        reportHostError(HostError::BadTable, "handler 表项地址溢出（Engine=%08X）", engine);
+    X86* cpu = static_cast<X86*>(cpu_ptr);
+    if (cpu == nullptr || cpu->mem == nullptr) {
+        reportHostError(HostError::NoMemory, "lift_plugin_opcode_init: cpu / cpu->mem 为空（安装点 @%08X）",
+                        lift::aot::kPluginOpcodeInitEa);
         return;
     }
-    const std::uint32_t table = static_cast<std::uint32_t>(table64);
-    if (!mem->committed(table, 4u)) {
-        reportHostError(HostError::BadTable, "handler 表项 %08X 未提交（Engine=%08X）", table, engine);
-        return;
-    }
-    const std::uint32_t old = mem->rd32(table);
-    if (old != g.stub_ea) {
-        mem->wr32(table, g.stub_ea);
-        if (mem->rd32(table) != g.stub_ea) {
-            reportHostError(HostError::BadTable, "handler 表项 %08X 写入后回读不一致（stub=%08X）", table, g.stub_ea);
+    GuestMemory* mem = cpu->mem;
+    const std::uint32_t engine =
+        mem->committed(kEngineSingletonGlobal, 4u) ? mem->rd32(kEngineSingletonGlobal) : 0;
+    const PluginOpcodeInstallResult r = installScriptOpcodeEntry(*mem, engine, g.stub_ea);
+    switch (r.status) {
+        case PluginOpcodeInstallStatus::Ok:
+            break;
+        case PluginOpcodeInstallStatus::NoStub:
+            reportHostError(HostError::NoStub,
+                            "lift_plugin_opcode_init @%08X: 桩 EA 未发号（registerPluginScriptOpcode 没跑？）",
+                            lift::aot::kPluginOpcodeInitEa);
             return;
-        }
+        case PluginOpcodeInstallStatus::NoEngine:
+            reportHostError(HostError::NoEngine,
+                            "lift_plugin_opcode_init @%08X: Engine 单例（%08X）还没发布 ⇒ 装不了",
+                            lift::aot::kPluginOpcodeInitEa, kEngineSingletonGlobal);
+            return;
+        case PluginOpcodeInstallStatus::BadTable:
+            reportHostError(HostError::BadTable,
+                            "lift_plugin_opcode_init @%08X: 表项 %08X 不可用（Engine=%08X / 溢出或未提交）",
+                            lift::aot::kPluginOpcodeInitEa, r.table, engine);
+            return;
+        case PluginOpcodeInstallStatus::WriteMismatch:
+            reportHostError(HostError::BadTable,
+                            "lift_plugin_opcode_init @%08X: 表项 %08X 写入后回读不一致（stub=%08X）",
+                            lift::aot::kPluginOpcodeInitEa, r.table, g.stub_ea);
+            return;
     }
-    g.installed = true;
-    g.engine = engine;
-    g.table_ea = table;
-    if (!g.logged_patch) {
-        g.logged_patch = true;
-        if (pluginOpcodeTraceEnabled()) {
-            std::printf("[plugin-op] handler table patched engine=%08X table=%08X old=%08X new=%08X opcode=3F2\n",
-                        engine, table, old, g.stub_ea);
-        }
+    g.engine = r.engine;
+    g.table_ea = r.table;
+    // ★ `old` 是"装前那一格到底是什么"的**证据**：正常路径下安装点在 `sub_417800` 重填**之后**
+    //   ⇒ 那一格应当已回到默认 handler `0x418E30`。不是它 ⇒ 安装点被提前（会被重填覆盖）或 PE 变了。
+    //   ⛔ 不静默：无条件打一行（整 run 最多一次；缺省档也因此只在**异常**时多一行）。
+    if (r.wrote && r.old != lift::aot::kPluginOpcodeDefaultHandlerEa) {
+        std::fprintf(stderr,
+                     "[plugin-op] WARN lift_plugin_opcode_init @%08X: old=%08X != default handler %08X"
+                     "（安装点或 PE 变了？表项已换成 stub=%08X）\n",
+                     lift::aot::kPluginOpcodeInitEa, r.old, lift::aot::kPluginOpcodeDefaultHandlerEa, g.stub_ea);
+    }
+    if (pluginOpcodeTraceEnabled()) {
+        std::printf("[plugin-op] handler table installed @ %08X engine=%08X table=%08X old=%08X new=%08X wrote=%d "
+                    "opcode=3F2\n",
+                    lift::aot::kPluginOpcodeInitEa, r.engine, r.table, r.old, g.stub_ea, r.wrote ? 1 : 0);
     }
 }
+
+}  // namespace
+
+// ★ `extern "C"`：生成物（`gen/lift_gen_emit.cpp` 的 `declare void @lift_plugin_opcode_init(ptr)`）
+//   直接按这个名字 call。实现体留在本 TU 的匿名命名空间里（状态 `g` 也在这里，⛔ 不额外暴露）。
+extern "C" void lift_plugin_opcode_init(void* cpu) { lift_plugin_opcode_init_impl(cpu); }
 
 }  // namespace lift

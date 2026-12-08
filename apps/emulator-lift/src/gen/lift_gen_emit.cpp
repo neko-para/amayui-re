@@ -2286,6 +2286,12 @@ private:
     //     并点名 bb_Q / slot / bb_p。
     //   ★ incoming 的 label = `edge_src_label_[p][Q]`（实际 IR 源 label；可能在内联续接块里）。
     void emitJoinPhi(std::uint32_t block_ea);
+    // ★ 插件私有 opcode `0x3F2` 的**一次性安装调用**（`GenStructure::plugin_init_eas` 的块入口）：
+    //   块入口 tick=0、寄存器缓存空、槽位刚按 `need_in` 定过 ⇒ `syncBeforeHostCall()` 一条 IR 都不发；
+    //   发 `call void @lift_plugin_opcode_init(ptr %cpu)`，然后按 `emitCallReturnCheck` 同一条纪律
+    //   作废寄存器缓存 + 六位 flags 回 `FromBase`（宿主调用可能改 `%st`；这里虽然不改，但纪律不破）。
+    //   ⛔ 只由 `emitBlock` 在 `bb_<EA>:` + `emitJoinPhi` **之后**调用（phi 必须是块内第一条）。
+    void emitPluginInitCall();
     // Phase 2 的 label 级硬校验（读已发射的 IR 文本；⛔ 不是按 owner 折叠的 `verifySsaPredsAgainstIr`）：
     //   ① 只认 `%bb_<EA>` 形式的 incoming；② 每个 phi 块的 incoming label 集合必须**等于** `preds_`
     //   （去重、无缺无多）；③ phi 行必须在 `bb_` 标签后连续出现（块内第一条）；④ 单前驱块不得有 phi。
@@ -3114,6 +3120,23 @@ void FnEmit::emitJoinPhi(std::uint32_t block_ea) {
     }
     ssa_phi_.insert(block_ea);
     if (join_stats_ != nullptr) ++join_stats_->phi_blocks;
+}
+
+// ★ 插件私有 opcode `0x3F2` 的一次性安装调用（判据见 `core/plugin_opcode_ea.h` / 类内声明）。
+//   注入位置 = `bb_4BB412:` + `emitJoinPhi` 之后：那是 `0x4BB40D call sub_417800`（整张 handler 表
+//   重填）的 **resume EA**，也是派发入口 ⇒ init 只在这个点执行一次，之后 0x3F2 已经是桩 EA。
+//   ★ 顺序纪律：`syncBeforeHostCall()`（块入口 tick=0、无脏寄存器 ⇒ **零条多余 IR**）→ call →
+//     `invalidateRegs()` + 六位 flags 回 `FromBase`（与 `emitCallReturnCheck` 同一条）。
+void FnEmit::emitPluginInitCall() {
+    syncBeforeHostCall();
+    add("call void @lift_plugin_opcode_init(ptr %cpu)");
+    stats_->used_plugin_init = true;
+    ++stats_->plugin_init_sites;
+    invalidateRegs();
+    for (int b = 0; b < 6; ++b) {
+        slot_[b] = Slot::FromBase;
+        slot_val_[b].clear();
+    }
 }
 
 // label 级硬校验（读已发射的 IR 文本）。⛔ 不复用 `verifySsaPredsAgainstIr`：它把内联子块
@@ -8381,6 +8404,13 @@ void FnEmit::emitBlock(const GenBlock& block) {
     //   触发集合见 `emitJoinPhi`；phi OFF / 没有需要它的槽 ⇒ 一条 IR 都不发。
     emitJoinPhi(block.ea);
     if (failed_) return;
+    // ★ 插件私有 opcode `0x3F2` 的一次性安装点（`--closure-gate` 填 `plugin_init_eas`，唯一 EA =
+    //   `0x4BB412`）：必须在 phi **之后**（LLVM 要求 phi 是块首），且在块内第一条 guest 指令之前
+    //   （那条指令就是"读重填后的 handler 表"）。缺省空集 ⇒ 这一行对所有夹具逐字节无影响。
+    if (structure_.plugin_init_eas.count(block.ea) != 0) {
+        emitPluginInitCall();
+        if (failed_) return;
+    }
     for (std::size_t i = 0; i < block.insns.size(); ++i) {
         const int index = static_cast<int>(i);
         const Insn& in = block.insns[i];
@@ -8935,6 +8965,13 @@ std::string emitPrologue(const GenClosureStats& closure, const GenEmitStats* sta
                  static_cast<unsigned long long>(stats->s7_jmp_dispatch),
                  static_cast<unsigned long long>(stats->s7_jcc_tail),
                  static_cast<unsigned long long>(stats->s7_tail_calls));
+    // ★ 插件私有 opcode `0x3F2` 的一次性安装点（`--closure-gate` 的 `plugin_init_eas`；产品闭包 = 1）。
+    //   只在**非零**时加这一行 ⇒ 所有小根集夹具 / `--no-s7` 的产物**逐字节不变**。
+    if (stats->plugin_init_sites != 0) {
+        text += "; 插件私有 opcode 0x3F2 的一次性安装点：`call @lift_plugin_opcode_init` = " +
+                std::to_string(stats->plugin_init_sites) +
+                "（IR 生成期注入在 `0x4BB412` 块入口 = `sub_417800` 重填之后）\n";
+    }
     // ★ B2′（2026-11-29）：`call [IAT 槽]` → `@lift_shim_import` 的站点数（按 `.ll` 里**实际发射**的
     //   站点计；⛔ 不是估值）。★ 只在**非零**时加这一行 ⇒ `--no-s7` / `--no-shim-import` / 无导入
     //   站点的夹具产物**逐字节不变**（与 `intrinsic_memcpy_sites` 同一手法）。
@@ -9212,6 +9249,10 @@ std::string emitPrologue(const GenClosureStats& closure, const GenEmitStats* sta
         text += "declare i32 @lift_peek_direct(i32, i32, ptr, ptr)\n";
     // ★ 脚本派发点的宿主钩子（`aot_hook_ea.h` 的 3 个 EA）：无属性（读写 `cpu->mem` 那一层）。
     if (stats->used_instr_hook) text += "declare void @lift_instr_hook(ptr)\n";
+    // ★ 插件私有 opcode `0x3F2` 的一次性安装（`core/plugin_opcode_ea.h` 的 `kPluginOpcodeInitEa`）：
+    //   实现 = `plugin/plugin_script_opcode.cpp` 的 `extern "C" lift_plugin_opcode_init`。同样**无属性**：
+    //   它经 `cpu->mem` 读写 guest（handler 表项那一格）。每份 split 各一条（每份独立可编译）。
+    if (stats->used_plugin_init) text += "declare void @lift_plugin_opcode_init(ptr)\n";
     // ★ 检查点 2（D49）：x87 的宿主 helper 与它用到的 LLVM 内建。
     //   `@lift_x87_sem(ptr %cpu, i32 <Op>)` 的实现 = 解释器的 `execFpu`（`exec_fpu.cpp`，同一份语义）
     //   ⇒ 语义只有一处；这里只声明。⚠ **不加任何属性**：它读写 `%cpu` 指向的状态（两层指针），

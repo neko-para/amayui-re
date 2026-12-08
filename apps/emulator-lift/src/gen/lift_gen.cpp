@@ -128,6 +128,7 @@
 #include <vector>
 
 #include "core/aot_hook_ea.h"
+#include "core/plugin_opcode_ea.h"  // 插件 opcode 0x3F2 的一次性安装点（`--closure-gate` 硬闸）
 #include "gen/closure_scan.h"
 #include "gen/lift_aot_text.h"
 #include "gen/lift_gen_emit.h"
@@ -4410,6 +4411,69 @@ int main(int argc, char** argv) {
                          "lift-gen: [S7] host hook EA %08X is not in this module's entry set (small-root-set module) => not listing a checkpoint\n",
                          hook);
         }
+    }
+    // ★ 插件私有 opcode `0x3F2` 的**一次性安装点**（用户 2026-12-09 裁决；设计
+    //   `.tmp/plugin-profile/design-opcode-probe.md` §2.2 / §2.3）：
+    //   只在**产品闭包**（`--closure-gate`）里硬校验，然后在 `0x4BB412` 的块入口注入一条
+    //   `call void @lift_plugin_opcode_init(ptr %cpu)`。判据（任一不成立 ⇒ exit 2，⛔ 不降级成警告）：
+    //     ① `0x4BB40D` 必须解出一条 `call`；
+    //     ② 它必须是**静态**目标 `0x417800`（整张 handler 表的重填函数）；
+    //     ③ `0x4BB40D + len == 0x4BB412`（resume EA 就是注入点）；
+    //     ④ `0x4BB412` 必须是**派发入口**（在 `.ll` 的 `switch` 里有 label、有块）。
+    //   ⇒ 任一坏掉都意味着"0x3F2 的安装点不存在 / 不在重填之后" ⇒ HUD 文字会静默消失。
+    //   ★ 小根集模块（golden / x87 / s7 夹具）与 `--no-s7` **不填** ⇒ 产物逐字节不变。
+    if (opt.s7 && opt.closure_gate) {
+        auto reject = [](const char* why, std::uint32_t detail) {
+            std::fprintf(stderr,
+                         "emulator-lift-gen: plugin opcode 0x3F2 init point is NOT self-consistent: %s (%08X)\n"
+                         "  expected: %08X = `call %08X` (len 5) => resume %08X must be a dispatch entry with a block\n"
+                         "  => the one-shot install would be silently missing or misplaced; refusing to emit (exit 2)\n",
+                         why, detail, lift::aot::kPluginOpcodeResetCallEa,
+                         lift::aot::kPluginOpcodeResetTargetEa, lift::aot::kPluginOpcodeInitEa);
+            return 2;
+        };
+        const lift::Insn* reset_call = nullptr;
+        std::uint32_t reset_block = 0;
+        bool duplicate = false;
+        for (const auto& kv : blocks) {
+            for (const lift::Insn& in : kv.second.insns) {
+                if (in.ea != lift::aot::kPluginOpcodeResetCallEa) continue;
+                if (reset_call != nullptr) {
+                    duplicate = true;
+                    break;
+                }
+                reset_call = &in;
+                reset_block = kv.first;
+            }
+            if (duplicate) break;
+        }
+        if (duplicate) return reject("the reset call EA appears in more than one block", 0u);
+        if (reset_call == nullptr) {
+            return reject("no instruction at the reset call EA (closure moved / PE changed)", 0u);
+        }
+        if (reset_call->op != lift::Op::Call) {
+            return reject("the instruction at the reset call EA is not a `call`", reset_block);
+        }
+        if (reset_call->op0().kind != lift::OpKind::Imm) {
+            return reject("the reset call is not a static (imm) call", reset_block);
+        }
+        const std::uint32_t reset_target = lift::aot::genBranchTarget(*reset_call);
+        if (reset_target != lift::aot::kPluginOpcodeResetTargetEa) {
+            return reject("the reset call target is not the handler-table refill function", reset_target);
+        }
+        const std::uint32_t resume = reset_call->ea + reset_call->length;
+        if (resume != lift::aot::kPluginOpcodeInitEa) {
+            return reject("the reset call length does not end at the init EA", resume);
+        }
+        if (blocks.count(lift::aot::kPluginOpcodeInitEa) == 0) {
+            return reject("the init EA is not a block start", lift::aot::kPluginOpcodeInitEa);
+        }
+        if (all_entries.count(lift::aot::kPluginOpcodeInitEa) == 0) {
+            return reject("the init EA is not in the dispatch entry set", lift::aot::kPluginOpcodeInitEa);
+        }
+        gen_structure.plugin_init_eas.insert(lift::aot::kPluginOpcodeInitEa);
+        if (!quiet()) std::fprintf(stderr, "lift-gen: [plugin-opcode] one-shot install point @ %08X (bb_%08X)\n",
+                                   lift::aot::kPluginOpcodeInitEa, lift::aot::kPluginOpcodeInitEa);
     }
     std::string ir;
     GenEmitStats stats;

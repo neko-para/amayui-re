@@ -963,6 +963,17 @@ add_executable(lift-plugin-script-text tests/plugin_script_text.cpp src/plugin/p
 target_link_libraries(lift-plugin-script-text PRIVATE core)
 add_test(NAME plugin-script-text COMMAND lift-plugin-script-text)
 
+# ---- pure：`0x3F2` 的 handler 表项**安装器**（设计 `.tmp/plugin-profile/design-opcode-probe.md` §4.2）----
+# 判据：桩未发号 ⇒ NoStub / 首次安装 old==默认 handler 且回读==桩 EA / 再调幂等（wrote==false）/
+# 模拟引擎重填 ⇒ 重写且 old 照实回填 / 表页未提交与地址溢出 ⇒ BadTable / Engine 未发布 ⇒ NoEngine。
+# 夹具 = 纯 `GuestMemory`（⛔ 不读游戏 / LFS / 不装配 CPU）⇒ 顶层无条件注册 = pure 档。
+# ★ 运行期只在 `0x4BB412` 的一次性调用点进它；"生成物 1 个 call + 紧跟 bb_4BB412"由构建期
+#   `--closure-gate` 硬闸 + `out/aot/lift_aot.part*.ll` 的 `rg` 读数核对（不是本用例的判据）。
+add_executable(lift-plugin-script-opcode-install tests/plugin_script_opcode_install.cpp
+               src/plugin/plugin_script_opcode_install.cpp)
+target_link_libraries(lift-plugin-script-opcode-install PRIVATE core)
+add_test(NAME plugin-script-opcode-install COMMAND lift-plugin-script-opcode-install)
+
 add_executable(lift-log-policy tests/log_policy.cpp)
 target_link_libraries(lift-log-policy PRIVATE lift-session)
 add_test(NAME log-policy COMMAND lift-log-policy)

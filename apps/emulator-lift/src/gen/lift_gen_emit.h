@@ -153,6 +153,11 @@ struct GenStructure {
     //   （`ret i32 <EA>`）—— 否则 S7 之后它们再也见不到 trampoline ⇒ 钩子静默失效。
     //   见 `aot/aot_hook_ea.h` 的完整理由。
     std::set<std::uint32_t> hook_eas;
+    // ★ 插件私有 opcode `0x3F2` 的**一次性安装点**（`lift-gen --closure-gate` 唯一填充者）：
+    //   这些 EA 是**块入口**，发射器在 `bb_<EA>:` + phi **之后**发一条
+    //   `call void @lift_plugin_opcode_init(ptr %cpu)`（整个模块一次；见 `core/plugin_opcode_ea.h`）。
+    //   ★ 缺省空 ⇒ 所有夹具 / `--no-s7` 生成物**逐字节不变**（小根集模块不含 WinMain ⇒ 不注入）。
+    std::set<std::uint32_t> plugin_init_eas;
     std::uint32_t shim_begin = 0;  // shim 桩页（`GuestLayout::shim_page`）
     std::uint32_t shim_end = 0;    // `shim_page + shim_slots*4`
     // ★ 构建期库内建表（`aot/intrinsics.txt` 的实际内容；EA → 内建名）：这些 EA 的**单元根入口**
@@ -300,6 +305,11 @@ struct GenEmitStats {
     std::uint64_t s7_tail_calls = 0;      // 所有**真** `tail call` 站点（jmp 尾调用 + 间接 jmp 的 lift_dyn）
     // ★ 脚本派发点注入的宿主钩子（`aot_hook_ea.h` 的 3 个 EA）：本数按**站点**计（应为 3）。
     std::uint64_t s7_instr_hook_sites = 0;
+    // ★ 插件私有 opcode `0x3F2` 的一次性安装点（`GenStructure::plugin_init_eas`）：按 `.ll` 里
+    //   **实际发射**的 `call void @lift_plugin_opcode_init(ptr %cpu)` 计（产品闭包应 = 1）。
+    //   `used_plugin_init` 决定发不发 `declare void @lift_plugin_opcode_init(ptr)`。
+    std::uint64_t plugin_init_sites = 0;
+    bool used_plugin_init = false;
     bool used_lift_dyn = false;
     bool used_instr_hook = false;
     bool used_lift_shim_import = false;  // ★ B2′：决定发不发 `declare i32 @lift_shim_import(i32, i32, ptr, ptr)`
