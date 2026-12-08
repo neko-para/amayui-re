@@ -138,6 +138,16 @@ std::string oneLine(std::string text) {
     return text;
 }
 
+// ★ per-plugin profile 的一段（`ctx.profile.plugins()` 的一类入口）：` start calls=… total_ns=…
+//   max_ns=… last_ns=…`。三段**同形、顺序固定** ⇒ `rg '^plugin-profile:'` 之后可 grep / sed。
+//   ⛔ 单位不折算（折算成 µs 会让 `max_ns < 1000` 的 handler 显示 0 —— 那就是"假 0"）。
+std::string fmtProfileStat(const char* label, const lift::ui::PluginProfileCounters& counters) {
+    return std::string(" ") + label + " calls=" + std::to_string(counters.calls) +
+           " total_ns=" + std::to_string(counters.total_ns) +
+           " max_ns=" + std::to_string(counters.max_ns) +
+           " last_ns=" + std::to_string(counters.last_ns);
+}
+
 // =====================================================================================
 // C1a · 声明式 schema 的宿主写入（`registerPlugin({ settings })` → `settings.schema`）
 // =====================================================================================
@@ -434,6 +444,8 @@ bool PluginHost::initFromFiles(const std::vector<std::string>& paths, const Para
     opts.origin = origin_;
     opts.params = &params_;
     opts.plugin_root = plugin_root;
+    // ★ per-plugin profile：装载期定值（`setPluginProfile` 必须在 `initFromFiles` 之前调）。
+    opts.plugin_profile = plugin_profile_;
     std::string load_err;
     script_ = lift::ui::makeQuickJsPlugin(sources, opts, &load_err);
     if (script_ == nullptr) {
@@ -476,6 +488,8 @@ bool PluginHost::initFromSource(const std::string& source, const std::string& or
     lift::ui::PluginLoadOptions opts;
     opts.origin = origin_;
     opts.params = &params_;
+    // ★ per-plugin profile：与 `initFromFiles` 同一条（开关在装载之前定）。
+    opts.plugin_profile = plugin_profile_;
     std::string load_err;
     script_ = lift::ui::makeQuickJsPlugin(sources, opts, &load_err);
     if (script_ == nullptr) {
@@ -1120,6 +1134,21 @@ std::vector<std::string> PluginHost::readoutLines() const {
     std::vector<std::string> lines;
     for (const ui::PluginFacet& facet : facets()) {
         lines.push_back("plugin: " + facet.name);
+    }
+    // ★ per-plugin profile（`--plugin-profile`）：**只在开着时**追加；一次性、run 收口时打
+    //   （§12.8-3 允许一次性输出）。关着时**一行都不加** ⇒ 默认档 stdout 逐字节不变。
+    //   头行 `plugin-profile: on plugins=<n> unit=ns` 证明"开了"（不是 0 行 = 没开）。
+    //   `calls=0` 的行照打（它本身是信息："这个插件没有 render / 从没被调到"）。
+    if (script_ != nullptr && script_->profileEnabled()) {
+        const std::vector<ui::PluginProfileRow> rows = script_->profileRows();
+        lines.push_back("plugin-profile: on plugins=" + std::to_string(rows.size()) + " unit=ns");
+        for (const ui::PluginProfileRow& row : rows) {
+            // `#<index>` ⇒ 同名注册项也读得开（名字不是键）。
+            lines.push_back("plugin-profile: #" + std::to_string(row.index) + " name=" + row.name +
+                            " builtin=" + (row.builtin ? "1" : "0") +
+                            fmtProfileStat("start", row.start) + fmtProfileStat("tick", row.tick) +
+                            fmtProfileStat("render", row.render));
+        }
     }
     return lines;
 }

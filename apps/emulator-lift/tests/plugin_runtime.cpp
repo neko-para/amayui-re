@@ -114,6 +114,16 @@
 //                                            S2 起 `RenderCtx` **自己**有 profile，但存下来的 RunCtx 仍被拒）。
 //   · `plugin/render-budget-deadline`     ：`PluginScript::setBudget` 是**绝对** deadline
 //                                            （过去 1 ns ⇒ render false + `overran()`；复审 F3）。
+//   · `plugin/profile-per-plugin`          ：per-plugin profile（`--plugin-profile`）的账与注册项
+//                                            **同序 / 等长 / 不漏不重**（含内置 `settings` 与**同名**两条）：
+//                                            start / tick / render 的次数按注册项分离（tick 只记真正跑的
+//                                            handler、render 只记有 render 的项）；readout 头行 +
+//                                            每项一行（`#<index>`）；reset 之后全 0（含跨代丢弃的那一次）。
+//                                            ⛔ 不断具体 ns，也⛔ 不断 `max_ns > 0`。
+//   · `plugin/profile-disabled`            ：关着时**既没有数字也没有空表**：`profileEnabled()` 假、
+//                                            `profileRows()` 空、readout 无 `plugin-profile:` 行；
+//                                            `plugins()` / `resetPlugins()` **抛 TypeError**（夹具 `ctx.fail`
+//                                            反向证明，⛔ 不返回 [] / 一片 0）。
 //
 // ★ 夹具口径：**零 `Machine`、零 GPU、零真窗口、零游戏安装**（与 `tests/trigger_runner.cpp` 同一条）：
 //   一块假 `GuestMemory`（假 Engine / 假池）+ 一个默认 `WindowManager` + 注入的 `ReadingsSource`。
@@ -307,12 +317,16 @@ struct Fixture {
     bool loadFiles(const std::vector<std::string>& paths,
                    const std::map<std::string, std::string>& params = {},
                    const lift::ui::UiHostOps* host_ops = nullptr,
-                   const std::string& patch_index_dir = {}, bool start_immediately = false) {
+                   const std::string& patch_index_dir = {}, bool start_immediately = false,
+                   bool plugin_profile = false) {
         host = std::make_unique<lift::plugin::PluginHost>();
         // ★ 预算（D5 的 2 ms / 100k 是**运行时口径**，不是本用例的判据）：这里放宽到
         //   500 ms / 1e7 ops —— 只为让"QJS 冷启动（第一次 JS_Call + 若干个对象分配）"不把
         //   用例变成随机红。⛔ 生产值仍只有一份（`runtime/budget.h`）。
         host->setBudget(lift::plugin::Budget{500'000'000ull, 10'000'000u});
+        // ★ per-plugin profile（`--plugin-profile`）：与生产同一条 —— **必须在 `initFromFiles`
+        //   之前**（`registerPlugin` 在 module 求值期按它建账；`start` 在 `startAll` 里更晚）。
+        if (plugin_profile) host->setPluginProfile(true);
         if (!patch_index_dir.empty()) {
             std::string patch_err;
             if (!host->attachPatchIndex(patch_index_dir, &patch_err)) {
@@ -337,14 +351,17 @@ struct Fixture {
 
     bool loadFile(const std::string& path, const std::map<std::string, std::string>& params = {},
                   const lift::ui::UiHostOps* host_ops = nullptr,
-                  const std::string& patch_index_dir = {}) {
-        return loadFiles({path}, params, host_ops, patch_index_dir);
+                  const std::string& patch_index_dir = {}, bool start_immediately = false,
+                  bool plugin_profile = false) {
+        return loadFiles({path}, params, host_ops, patch_index_dir, start_immediately, plugin_profile);
     }
 
     bool load(const std::string& file, const std::map<std::string, std::string>& params = {},
               const lift::ui::UiHostOps* host_ops = nullptr,
-              const std::string& patch_index_dir = {}) {
-        return loadFile(fixturePath(file), params, host_ops, patch_index_dir);
+              const std::string& patch_index_dir = {}, bool start_immediately = false,
+              bool plugin_profile = false) {
+        return loadFile(fixturePath(file), params, host_ops, patch_index_dir, start_immediately,
+                        plugin_profile);
     }
 
     // ★ C1a 测试专用：**生产顺序**的 appdata/config 装配（`attachAppData` / `attachConfig` 在
@@ -547,6 +564,34 @@ bool setInstrScript(Fixture& f, std::uint32_t script_id) {
 // ★ S2c-2：把 opcode 摆到 `pos` 对应的 PC 上（`instrHookProbe` 读 `mem.rd32(pc)`）。
 bool putInstrOpcode(Fixture& f, std::uint32_t pos, std::uint32_t opcode) {
     return put32(f.mem, kInstrBody + (pos - lift::kScriptHeaderLen), opcode);
+}
+
+// ★ per-plugin profile（`--plugin-profile`）：夹具 `profile-multi.js` 的 `POS_RESET`（= 0x140）。
+//   该 pos 也要有一条可读 opcode（`dispatchInstr` 直接调 `instrHookProbe`，它用 `mem.rd32(pc)`）。
+constexpr std::uint32_t kProfileResetPos = 0x00000140u;
+
+// 行前缀计数（readout 的形状判据；⛔ 不判具体行文）。
+std::size_t countPrefix(const std::vector<std::string>& lines, const std::string& prefix) {
+    std::size_t n = 0;
+    for (const std::string& line : lines) {
+        if (line.rfind(prefix, 0) == 0) ++n;
+    }
+    return n;
+}
+
+// per-plugin profile 的读数选择器（**测试侧**）。★ 生产侧的 `ProfileKind` 是
+// `script_quickjs.cpp` 的 TU 私有类型（`ui/plugin.h` 只暴露读数 POD）⇒ 这里用一个测试局部选择器，
+// ⛔ 不因此把内部枚举搬进产品头（也不复制第二套口径）。
+enum class ProfileEntry : std::uint8_t { Start = 0, Tick = 1, Render = 2 };
+
+// 按下标取桶的 `calls`（★ **按 index**，不按 name —— 同名探针就是靠它才判得动）；越界 ⇒ -1。
+std::int64_t callsAt(const lift::ui::PluginScript& s, std::size_t index, ProfileEntry entry) {
+    const std::vector<lift::ui::PluginProfileRow> rows = s.profileRows();
+    if (index >= rows.size()) return -1;
+    const lift::ui::PluginProfileCounters& c = entry == ProfileEntry::Start ? rows[index].start
+                                              : entry == ProfileEntry::Tick ? rows[index].tick
+                                                                             : rows[index].render;
+    return static_cast<std::int64_t>(c.calls);
 }
 
 // ★ S2c（`tick.local`）：在 `installInstrFrame` **之后**补值（⛔ 不改夹具本身）：
@@ -5353,6 +5398,135 @@ void caseRoutesRelativeImport() {
     }
 }
 
+// =====================================================================================
+// per-plugin profile（CLI `--plugin-profile`；RunCtx only）
+//   · `plugin/profile-per-plugin`：账与注册项**同序 / 等长 / 不漏不重**（含内置 `settings` 与
+//     **同名**两条）；三类入口的**次数**按注册项分离（tick 只记真正跑的 handler、render 只记有
+//     render 的项）；readout 的头行 + 每项一行；reset 之后全 0（含被跨代丢弃的那一次）。
+//   · `plugin/profile-disabled`：关着时**既没有数字也没有空表** —— `profileEnabled()` 假、
+//     `profileRows()` 空、readout 无 `plugin-profile:` 行；JS 侧 `plugins()` / `resetPlugins()`
+//     抛 TypeError（由夹具 `ctx.fail` 反向证明）。
+// ★ ⛔ 不断言任何具体 ns，也⛔ 不断言 `max_ns > 0`（QPC 在极短 handler 上可能读到同一 tick；
+//   AGENTS.md §12.6 的口径是"读数不是判据"，只判单调关系与次数）。
+// =====================================================================================
+void caseProfilePerPlugin() {
+    lift_test::g_current_case = "plugin/profile-per-plugin";
+    Fixture f;
+    LIFT_CHECK(f.mem_ok && f.win_ok);
+    if (!f.mem_ok || !f.win_ok) return;
+    const bool loaded = f.loadFile(fixturePath("profile-multi.js"), {{"mode", "two"}}, nullptr, {},
+                                   /*start_immediately=*/true, /*plugin_profile=*/true);
+    LIFT_CHECK(loaded);
+    if (!loaded) {
+        std::fprintf(stderr, "  load error: %s\n", f.load_error.c_str());
+        return;
+    }
+    LIFT_CHECK(!f.host->failed());  // 夹具的 verifyProfileShape 没报错
+    LIFT_CHECK(f.host->script() != nullptr);
+    if (f.host->script() == nullptr) return;
+    LIFT_CHECK(f.host->script()->profileEnabled());
+    LIFT_CHECK(installInstrFrame(f.mem));
+
+    // ---- ① 行 = facets（顺序 / 名字 / builtin / 同名两条）----
+    const std::vector<lift::ui::PluginFacet> facets = f.host->facets();
+    const std::vector<lift::ui::PluginProfileRow> rows0 = f.host->script()->profileRows();
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(rows0.size()),
+                      static_cast<std::int64_t>(facets.size()));
+    if (rows0.size() != facets.size()) return;
+    for (std::size_t i = 0; i < rows0.size(); ++i) {
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(rows0[i].index),
+                          static_cast<std::int64_t>(i));
+        LIFT_CHECK(rows0[i].name == facets[i].name);
+        LIFT_CHECK(rows0[i].builtin == facets[i].builtin);
+    }
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(rows0.size()), 4);  // settings + 3
+    LIFT_CHECK(rows0[0].name == "settings" && rows0[0].builtin);    // 内置项**出现**且打标
+    LIFT_CHECK(rows0[1].name == "profile-alpha" && rows0[2].name == "profile-beta" &&
+               rows0[3].name == "profile-alpha");  // 同名两条都在（下标不同）
+
+    // ---- ② start 次数精确（每注册项 1 次；含 `settings` 与同名两条）----
+    for (const lift::ui::PluginProfileRow& row : rows0) {
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(row.start.calls), 1);
+    }
+
+    // ---- ③ tick：同一 pos 两次派发 ⇒ #1（at + next）2 次、#2（at）2 次、#3（无 at）0 次 ----
+    dispatchInstr(f, kInstrPos);
+    dispatchInstr(f, kInstrPos);
+
+    // ---- ④ render：3 次调用 ⇒ #1 / #3（都有 render）各 3、#2（无 render）0 ----
+    lift::ui::UiBuilder builder;
+    const lift::ui::UiFrameReadings readings;
+    std::string err;
+    for (int i = 0; i < 3; ++i) LIFT_CHECK(f.host->script()->render(builder, readings, &err));
+
+    const lift::ui::PluginScript& script = *f.host->script();
+    LIFT_CHECK_EQ_I64(callsAt(script, 1, ProfileEntry::Tick), 2);
+    LIFT_CHECK_EQ_I64(callsAt(script, 2, ProfileEntry::Tick), 2);
+    LIFT_CHECK_EQ_I64(callsAt(script, 3, ProfileEntry::Tick), 0);  // ★ 同名，但下标不同
+    LIFT_CHECK_EQ_I64(callsAt(script, 1, ProfileEntry::Render), 3);
+    LIFT_CHECK_EQ_I64(callsAt(script, 3, ProfileEntry::Render), 3);
+    LIFT_CHECK_EQ_I64(callsAt(script, 2, ProfileEntry::Render), 0);
+
+    // ---- ⑤ 单调关系（**唯一**允许的数值类断言；⛔ 不断具体 ns / 不断 max_ns > 0）----
+    for (const lift::ui::PluginProfileRow& row : f.host->script()->profileRows()) {
+        for (const lift::ui::PluginProfileCounters& b : {row.start, row.tick, row.render}) {
+            LIFT_CHECK(b.total_ns >= b.max_ns);
+            LIFT_CHECK(b.max_ns >= b.last_ns);
+            LIFT_CHECK(b.total_ns >= b.last_ns);
+            if (b.calls == 0) LIFT_CHECK(b.total_ns == 0 && b.max_ns == 0 && b.last_ns == 0);
+        }
+    }
+
+    // ---- ⑥ readout：既有 `plugin: ` 行原样 + 头行 1 条 + 每注册项 1 行 ----
+    const std::vector<std::string> lines = f.host->readoutLines();
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(countPrefix(lines, "plugin: ")),
+                      static_cast<std::int64_t>(facets.size()));
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(countPrefix(lines, "plugin-profile: on plugins=")), 1);
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(countPrefix(lines, "plugin-profile: #")),
+                      static_cast<std::int64_t>(facets.size()));
+
+    // ---- ⑦ reset：在 POS_RESET 的一次派发里清零 ⇒ 之后所有桶全 0（含被丢弃的那一次，§3.5）----
+    LIFT_CHECK(putInstrOpcode(f, kProfileResetPos, kInstrOpcode));  // 该 pos 也要有可读 opcode
+    dispatchInstr(f, kProfileResetPos);
+    for (const lift::ui::PluginProfileRow& row : f.host->script()->profileRows()) {
+        for (const lift::ui::PluginProfileCounters& b : {row.start, row.tick, row.render}) {
+            LIFT_CHECK(b.calls == 0 && b.total_ns == 0 && b.max_ns == 0 && b.last_ns == 0);
+        }
+    }
+}
+
+void caseProfileDisabled() {
+    lift_test::g_current_case = "plugin/profile-disabled";
+    Fixture f;  // ★ `plugin_profile` 保持缺省 false
+    LIFT_CHECK(f.mem_ok && f.win_ok);
+    if (!f.mem_ok || !f.win_ok) return;
+    const bool loaded = f.loadFile(fixturePath("profile-multi.js"), {{"mode", "off"}}, nullptr, {},
+                                   /*start_immediately=*/true, /*plugin_profile=*/false);
+    LIFT_CHECK(loaded);
+    if (!loaded) {
+        std::fprintf(stderr, "  load error: %s\n", f.load_error.c_str());
+        return;
+    }
+    // 夹具在 JS 里断：`available === false` + `plugins()` / `resetPlugins()` **都抛 TypeError**。
+    LIFT_CHECK(!f.host->failed());
+    LIFT_CHECK(f.host->script() != nullptr);
+    if (f.host->script() == nullptr) return;
+    LIFT_CHECK(!f.host->script()->profileEnabled());
+    LIFT_CHECK(f.host->script()->profileRows().empty());
+    const std::vector<std::string> lines = f.host->readoutLines();
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(countPrefix(lines, "plugin-profile:")), 0);
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(countPrefix(lines, "plugin: ")),
+                      static_cast<std::int64_t>(f.host->facets().size()));
+    // ★ 反证：关着时即使真的跑了 render，也不产生任何账 / 任何行。
+    lift::ui::UiBuilder builder;
+    const lift::ui::UiFrameReadings readings;
+    std::string err;
+    LIFT_CHECK(f.host->script()->render(builder, readings, &err));
+    LIFT_CHECK_EQ_I64(
+        static_cast<std::int64_t>(countPrefix(f.host->readoutLines(), "plugin-profile:")), 0);
+    LIFT_CHECK(f.host->script()->profileRows().empty());
+}
+
 }  // namespace
 
 int main() {
@@ -5481,6 +5655,9 @@ int main() {
     caseMultiRenderIsolate();
     // ---- 2026-11-28（插件布局 v2）：routes/ 的相对 import 边界 ----
     caseRoutesRelativeImport();
+    // ---- per-plugin profile（`--plugin-profile`；RunCtx only）----
+    caseProfilePerPlugin();
+    caseProfileDisabled();
     // ---- S2（`hud` 变插件的前置：RenderCtx.profile + 双 loader 等价）----
     return lift_test::finish("plugin-runtime");
 }

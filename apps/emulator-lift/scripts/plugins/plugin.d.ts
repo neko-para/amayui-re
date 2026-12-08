@@ -200,10 +200,72 @@ declare module "@amayui/lift-plugin" {
         scriptletImage(bytes: readonly number[], opts?: ScriptletImageOptions): Receipt;
     }
 
-    /** `ctx.profile.begin/end`：宿主 profile 桥（RunCtx 的 `end` 返回 void）。 */
+    /** 一个注册项某一类入口（start / tick / render）的累计读数。单位 = **纳秒**（宿主墙钟 `pluginNowNs()`）。 */
+    export interface ProfileCounters {
+        /** 已**结算**的调用次数（不含正在执行的那一次；见 `ProfileApi.plugins` 的注）。 */
+        readonly calls: number;
+        /** `calls` 次的和。 */
+        readonly totalNs: number;
+        /** 单次最大值。 */
+        readonly maxNs: number;
+        /** 最近一次结算的耗时（`resetPlugins()` 之后回 0）。 */
+        readonly lastNs: number;
+    }
+
+    /**
+     * 一个注册项 = 一次 `registerPlugin({...})`。
+     * ★ 顺序 = 注册顺序 = `ctx.facets()` / readout 的顺序（内置 `settings` 在最前）。
+     * ★ **同名注册项是合法的**（`jsGlobalRegisterPlugin` 不去重）⇒ 唯一定位键是 `index`。
+     */
+    export interface ProfilePlugin {
+        /** 注册序（0 起）。同名注册项靠它区分。 */
+        readonly index: number;
+        readonly name: string;
+        /** 内置 `settings` module 的注册项（readout 照打；它不是用户插件）。 */
+        readonly builtin: boolean;
+        readonly start: ProfileCounters;
+        readonly tick: ProfileCounters;
+        readonly render: ProfileCounters;
+    }
+
+    /**
+     * `ctx.profile`：宿主 profile 桥（**只 RunCtx**；`RenderCtx` 没有 `profile`）。
+     *
+     * ★ per-plugin 计时 = **归因，不是预算**：它与 `--profile`（AOT 派发采样）、`ctx.profile.begin/end`
+     *   （窗口级 guest profile）、`CallbackDiag`（单次回调诊断）都**不是同一份读数**。
+     * ★ 口径 = **墙钟**（`pluginNowNs()`）⇒ 被 OS 抢占 / 杀软 / 网络盘都会抬高读数。⛔ 不要拿它当
+     *   2 ms 预算的判据（预算用 CPU 钟）。
+     * ★ 三个桶**不能相加**当"总耗时"：一次入口里可以嵌套再进一个入口（内层也记），而且 tick 的
+     *   共享 drain **不归因**（只用 `once` 不用 `at` 的插件 tick 桶会一直是 0）。
+     * ★ 只归因 `start` / tick handler / `render` 三类入口；泵 / task continuation / `settleTasks` /
+     *   宿主替用户付的组 ctx 成本**都不归因**。
+     */
     export interface ProfileApi {
+        /**
+         * per-plugin 计时是否打开（CLI `--plugin-profile`；缺省 **false**）。
+         * ★ 唯一的分支面。`false` ⇒ `plugins()` / `resetPlugins()` 一律 **TypeError**
+         *   （⛔ 不返回 `[]`、⛔ 不返回一片 0 —— 那会被读成"所有插件都不耗时"，把一次忘记加 flag 的
+         *   测量变成假结论）。
+         */
+        readonly available: boolean;
         begin(label: string): void;
         end(): void;
+        /**
+         * 每个注册项的三类入口读数（顺序 = 注册顺序 = `facets()`）。要求 `available === true` 且
+         * 当前在 Run 侧入口（否则 TypeError）。
+         * ★ 计数 = 已结算的样本；**当前正在执行的那一次不在里面**（它在窗口关闭时才入账）。
+         * ★ 每次调用**新建**数组 / 对象（耗时随注册项数线性）⇒ **不要每帧调**。
+         * ★ `number` 是双精度：`2^53 ns ≈ 104 天`，超出后不精确（只影响病程极长的 run）。
+         */
+        plugins(): readonly ProfilePlugin[];
+        /**
+         * 清零所有读数（连 readout 用的那份一起清 —— 只有一份账）。
+         * 只允许在 Run 侧入口里调；`available=false` ⇒ TypeError（⛔ 不静默 no-op）。
+         * ★ 若清零发生在某次入口执行**期间**，那一次入口的样本**被丢弃**（它们跨了清零点，归属
+         *   无法判定）；清零之后开始的那次入口照常记账。
+         * ★ readout 与它是同一份账 ⇒ reset 之后 run 收口的 `plugin-profile:` 行也归零。
+         */
+        resetPlugins(): void;
     }
 
     export interface AppDataStat {
@@ -442,6 +504,11 @@ declare module "@amayui/lift-plugin" {
          * 给 `lib/bin-builder.ts` 的 type 2 内联串参数用。
          */
         encodeCp932(text: string): readonly number[];
+        /**
+         * profile 桥（窗口级 `begin/end` + per-plugin 读数）。
+         * ★ `available` 是 per-plugin 计时的开关快照（CLI `--plugin-profile`）⇒ **先看它**再调
+         *   `plugins()` / `resetPlugins()`（关着时那两个抛 TypeError）。
+         */
         readonly profile: ProfileApi;
         /** ADV 日文反查（**只 RunCtx**；缺索引 `available=false`，不崩）。 */
         readonly patch: PatchApi;

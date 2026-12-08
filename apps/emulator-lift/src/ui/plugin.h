@@ -351,6 +351,35 @@ struct PluginFacet {
 };
 
 // =====================================================================================
+// per-plugin profile（CLI `--plugin-profile`；**只 RunCtx**）—— 语言无关的读数形状
+//
+// ★ 单位 = **宿主墙钟纳秒**（`plugin::pluginNowNs()`），与 2 ms 预算的 **CPU** 钟**不同源**
+//   （⛔ 不要交叉相减；⛔ 不拿它判超预算）。
+// ★ 与 `PluginFacet` **并列**、⛔ **不**塞进 `PluginFacet`：那个 struct 的 bool 相邻位序是
+//   显式警告过的坑（见上），而本读数是每注册项 × 每类入口的累计账。
+// ★ 关着时（缺 `--plugin-profile`）**没有账**：`PluginScript::profileEnabled()` 假、
+//   `profileRows()` 空 —— ⛔ 不返回一片 0 冒充"已量"。
+// =====================================================================================
+struct PluginProfileCounters {
+    std::uint64_t calls = 0;     // 已**结算**的调用次数（不含正在执行的那一次）
+    std::uint64_t total_ns = 0;  // `calls` 次的和
+    std::uint64_t max_ns = 0;    // 单次最大值
+    std::uint64_t last_ns = 0;   // 最近一次结算的耗时（`resetPlugins()` 之后回 0）
+};
+
+// 一个注册项 = 一次 `registerPlugin({...})`。
+// ★ 顺序 = 注册顺序 = `facets()` / readout 的顺序（内置 `settings` 在最前）。
+// ★ **同名注册项合法**（`jsGlobalRegisterPlugin` 不去重）⇒ 唯一定位键是 `index`（不是 `name`）。
+struct PluginProfileRow {
+    std::size_t index = 0;  // 注册序（0 起）
+    std::string name;
+    bool builtin = false;  // 内置 `settings` module 的注册项（readout 照打；它不是用户插件）
+    PluginProfileCounters start;
+    PluginProfileCounters tick;
+    PluginProfileCounters render;
+};
+
+// =====================================================================================
 // 声明式插件设置 schema（C1a；`registerPlugin({ settings })`）
 //
 // ★ 形状 = 旧 `scripts/plugins/lib/settings.ts` 的 `SettingsSpec` / `SettingsEntrySpec`，但**归一只有
@@ -393,6 +422,12 @@ public:
 
     // 注册项（顺序 = module 求值顺序；`settings` 在最前）。readout / 测试的唯一读数面。
     virtual std::vector<PluginFacet> facets() const = 0;
+
+    // ---- per-plugin profile（`--plugin-profile`）----
+    // ★ **非纯虚**（缺省 = "没开 / 没有账"）：关着时 / 其它实现不必为它写空壳，也不会因为将来
+    //   多一个测试 double 而编译断。实现 = `QuickJsPluginScript`（账在 `Impl::profile_slots`）。
+    virtual bool profileEnabled() const { return false; }
+    virtual std::vector<PluginProfileRow> profileRows() const { return {}; }
 
     // 第 `index` 个注册项的 settings 声明。**非拥有**：指向脚本内部的注册项，生命周期 = 本次装载
     // 到 `shutdown()`（`Impl::shutdown()` 会清空注册项）之间；⛔ 不要缓存 / 不要放进 `PluginFacet`。
@@ -468,6 +503,10 @@ struct PluginLoadOptions {
     // ★ ⛔ 不改解析语义：相对 import 仍以**导入方模块的路径**为基准（`moduleNormalize` 的
     //   `base_name` 目录），这里只放宽"落在哪个根之内"的判据；越出根仍拒。
     std::string plugin_root;
+    // ★ per-plugin profile（CLI `--plugin-profile`；缺省 **false** = 一个字节都不碰）：
+    //   装载期定值，进 `Impl::profile_on`。⇒ `PluginHost::setPluginProfile()` 必须在装载**之前**调
+    //   （装完再开会让 `profile_slots` 少建、`start` 样本丢失）。
+    bool plugin_profile = false;
 };
 
 // 在**一个** QJS context 里装载 N 个 ES module（实现 = `ui/script_quickjs.cpp` 的唯一 QJS TU）。

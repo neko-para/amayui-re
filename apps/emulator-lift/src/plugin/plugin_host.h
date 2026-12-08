@@ -152,6 +152,11 @@ public:
     // 逐脚本 JSON 的坏 / 缺是**首次查询**时才发现（同样降级，不崩）。
     bool attachPatchIndex(const std::string& dir, std::string* err);
 
+    // ★ per-plugin profile（CLI `--plugin-profile`；缺省关）—— 本类只**转发开关**，⛔ 不存账。
+    // ★ **必须在 `initFromFiles` / `initFromSource` 之前**调：`start` 已在 `startAll` 里跑过，装完再开
+    //   会丢 start 样本，而 `profile_slots` 已按 `profile_on=false` 建好（少建 ⇒ 要么补建、要么漏账）。
+    void setPluginProfile(bool on) { plugin_profile_ = on; }
+
     // `ctx.draw.text` / `ctx.draw.measure` 的生产字体来源（**非拥有**）。`nullptr` = 没接。
     void setFont(lift::FontEngine* font);
 
@@ -370,6 +375,9 @@ private:
     std::string origin_;
     // ★ `setPluginRoot` 的显式 builtin settings 根（空 = 不加候选；见头注）。
     std::string plugin_root_override_;
+    // ★ per-plugin profile 的开关（`--plugin-profile`；只在 `initFromFiles` / `initFromSource`
+    //   里拷进 `PluginLoadOptions::plugin_profile`）。本类⛔ 不存账。
+    bool plugin_profile_ = false;
     // ★ 日志归属：插件入口文件名的 stem（拿不到路径 ⇒ `plugin`）。
     std::string name_ = "plugin";
 

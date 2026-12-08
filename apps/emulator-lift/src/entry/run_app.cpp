@@ -168,6 +168,9 @@ void usage(bool gui) {
         "  （多个 --plugin：start / render 都按注册顺序；tick.input 全插件共享一个队列）\n"
         "  --plugin-param <json>      给插件的 JSON 覆盖（可重复；例 --plugin-param '{\"adv\":{\"x\":250}}'；\n"
         "                             逐 domain 的 key 浅合并、后写覆盖；只改内存视图、不落盘；多个 --plugin 共享）\n"
+        "  --plugin-profile           每注册项 start / tick / render 的墙钟累计（缺省关；run 结束打一次性\n"
+        "                             `plugin-profile:` 汇总；只归因、⛔ 不是性能判据；与 --profile（AOT 派发\n"
+        "                             采样）不是一回事）\n"
         "  --overlay-index <dir>      ADV 日文反查索引目录（缺省 = 按 exe 目录自动找 dist/adv-overlay；\n"
         "                             命中时打一行 `--overlay-index ⇒ <path>`；⛔ 不猜 appdata）\n"
         "  --scale auto|数值          窗口客户区 = round(1280×s)×round(720×s)（缺省 1.0；headless 下不生效）\n"
@@ -537,6 +540,9 @@ int runApp(int argc, char** argv, const AppOptions& options) {
     std::vector<std::map<std::string, lift::plugin::ConfigValue>> plugin_param_overlays;
     std::map<std::string, std::string> plugin_params;
     std::size_t plugin_param_count = 0;
+    // ★ `--plugin-profile`（per-plugin profile；缺省关）：只**转发给 `PluginHost`**，本函数不读任何账。
+    //   ⛔ 与 `--profile`（AOT 派发采样）**不是一回事** —— 两个名字相近、含义无关（见 `--help`）。
+    bool plugin_profile = false;
     // ★ S9 `--ui-input=consume|pass`（D2 / D6 / R3；缺省 Consume）：注入点击是否也过叠层的命中
     //   路由。值域的唯一一份在 `runtime/ui_input.h` 的 `parseUiInputMode`（⛔ 不在这里另写比较）。
     //   `ui_input_set` 只用于"它是窗口参数"这条判据（`--present headless` 的窗口参数拒绝）。
@@ -955,6 +961,11 @@ int runApp(int argc, char** argv, const AppOptions& options) {
             }
             plugin_param_overlays.push_back(std::move(domains));
             ++plugin_param_count;
+        } else if (a == "--plugin-profile") {
+            // ★ per-plugin profile 的**唯一**开关（boolean，缺省关）⇒ `PluginHost::setPluginProfile(true)`。
+            //   ⛔ 与 `--profile`（AOT 派发采样 / 按帧 shim 分桶，见 `--profile` 分支）无关：
+            //   那一份读 guest 派发的成本，本开关读**每个注册项的三类 JS 入口**的墙钟。
+            plugin_profile = true;
         } else if (a == "--ui-input" || a.rfind("--ui-input=", 0) == 0) {
             // ★ S9 / D2：注入点击的叠层路由模式。两种写法都收（help 里写明）：
             //   `--ui-input=consume|pass` 与 `--ui-input consume|pass`。
@@ -1307,6 +1318,13 @@ int runApp(int argc, char** argv, const AppOptions& options) {
                      "amayui-cli: --plugin-param 需要同时给 --plugin <id|path>"
                      "（收到 %zu 个参数但没有插件）⇒ exit 2\n",
                      plugin_param_count);
+        return 2;
+    } else if (plugin_profile) {
+        // ★ `--plugin-profile` 是给插件的 ⇒ 没有 `--plugin` 时它**没有消费者**（与 `--plugin-param`
+        //   同一条 F6 口径）。⛔ 不静默忽略 —— 否则"我加了 flag、什么都没发生"是无症状的。
+        std::fprintf(stderr,
+                     "amayui-cli: --plugin-profile 是给插件的 ⇒ 必须同时给 --plugin <id|path>"
+                     "（没有插件 ⇒ 没有可归因的入口）⇒ exit 2\n");
         return 2;
     }
     // =====================================================================================
@@ -1786,6 +1804,10 @@ int runApp(int argc, char** argv, const AppOptions& options) {
     int plugin_exit_code = 0;
     if (!plugin_paths.empty()) {
         plugin_host = std::make_unique<lift::plugin::PluginHost>();
+
+        // ★ per-plugin profile（`--plugin-profile`）：**必须在 `initFromFiles` 之前**设
+        //   （装载期定值：`registerPlugin` 按它决定要不要建账；`start` 在 `startAll` 里更晚才跑）。
+        plugin_host->setPluginProfile(plugin_profile);
 
         // ★ ⓪ `ctx.mountScriptBins` 的 VFS 接线（virtual 后端；非拥有）。必须在 `startAll` 之前：
         //   插件的 `start()` 要在引擎 boot / `*.AAI` 枚举之前把虚拟 AAI/ALF 挂进去。

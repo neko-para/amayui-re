@@ -206,6 +206,26 @@ struct WaitAnyArmRef {
     std::uint32_t index = 0;
 };
 
+// ---- per-plugin profile（`--plugin-profile`）：⛔ 关着时一个字节都不碰 ----
+// ★ 单位 = 宿主墙钟纳秒（`lift::plugin::pluginNowNs()`）；与 2 ms 的 CPU 钟**不同源**
+//   （⛔ 不要交叉相减、⛔ 不拿它判超预算）。
+struct ProfileStat {
+    std::uint64_t calls = 0;
+    std::uint64_t total_ns = 0;
+    std::uint64_t max_ns = 0;
+    std::uint64_t last_ns = 0;  // 最近一次**结算**的样本
+};
+// 一类入口 = 一个桶。
+enum class ProfileKind : std::uint8_t { Start = 0, Tick = 1, Render = 2 };
+// 下标 = `Impl::plugins` 下标（恒等长；见 `jsGlobalRegisterPlugin` 的 push_back 同一处）。
+struct ProfileSlot {
+    ProfileStat start;
+    ProfileStat tick;
+    ProfileStat render;
+};
+// 无归属（`ctx.at` 在 pump / task continuation 里登记时 `active_plugin` 为空 ⇒ 无下标）。
+constexpr std::size_t kNoPluginIndex = static_cast<std::size_t>(-1);
+
 // ---- 插件（S2c）：`ctx.at` 的一条同步订阅 ----
 // ★ 与 `once`（被动观察者）**分开**：at 订阅参与链、算 Run 存活、
 //   失败摘**整条**订阅。`serial` 只给日志唯一性（`at #N`；`PluginHost::log` 会对连续同文去重）。
@@ -214,6 +234,10 @@ struct AtSub {
     std::uint64_t serial = 0;
     std::string where;          // 日志 / 诊断用（`ctx.at script=… pos=0x… handle=N`）
     std::string plugin;         // 注册项名字（日志归属；多插件共享一个 context）
+    // ★ per-plugin profile 的归因键：登记时 `active_plugin` 对应的 `plugins` 下标。
+    //   无归属（pump / task continuation 里登记）⇒ `kNoPluginIndex` ⇒ 这个订阅的 tick 样本丢弃。
+    //   ⛔ 不在派发时按 `active_plugin` 反查（同名 / 嵌套都会串）。
+    std::size_t profile_index = kNoPluginIndex;
     bool warned_async = false;  // B-5 的一次性 warn（handler 返回 Promise）
 };
 
@@ -267,6 +291,16 @@ struct Impl {
     };
     std::vector<PluginRegistration> plugins;
     std::string active_plugin;      // 正在执行的注册项（`log` / 错误归属；入口外为空）
+    // ---- per-plugin profile（`--plugin-profile`）----
+    // ★ `profile_slots.size() == plugins.size()` 是**结构不变量**：分配点 = `jsGlobalRegisterPlugin`
+    //   的 `plugins.push_back` 同一处（⛔ 不在装载末尾 `resize` —— 那要求"装载后不再注册"）。
+    // ★ 关着时 `profile_on == false` ⇒ 不建槽、不取钟、不记一笔（只有调用点的一次 bool 判断）。
+    bool profile_on = false;                  // 装载期定值（`PluginLoadOptions::plugin_profile`）
+    std::uint64_t profile_generation = 0;     // `resetPlugins()` ++；跨代样本丢弃
+    std::vector<ProfileSlot> profile_slots;   // 下标 = plugins 下标（POD，无 JS 值 ⇒ 不参与释放顺序）
+    // ★ `active_plugin` 的**数字孪生**：只给归因用（名字可重复）。与 `active_plugin` **同点**
+    //   保存-恢复（`call` / `renderFrame` / `runInstrHits` 三处）。
+    std::size_t active_plugin_index = kNoPluginIndex;
     bool register_builtin = false;  // 正在求值内置 `settings` module（registerPlugin 据此打标）
     Value plugin_params;        // `ctx.params`（装载期建；属性只读）
     Value ui_data;              // `ctx.ui.state` 的数据面（宿主本地 JS 状态；⛔ 不进 guest）
@@ -384,6 +418,10 @@ struct Impl {
             // 插件面：与上面同一时刻、同一个理由（顺序无关，全部在 FreeContext 之前）。
             plugins.clear();
             active_plugin.clear();
+            active_plugin_index = kNoPluginIndex;
+            // ★ per-plugin profile 的账是 POD（无 JS 值）⇒ 与 `plugins` 同一处清，便于审"两个向量
+            //   永远同寿命"；`profile_on` / `profile_generation` 不动（对象要销毁了）。
+            profile_slots.clear();
             plugin_params.invalidate();
             ui_data.invalidate();
             // ★ at 订阅 / Tick 值表必须在 `JS_FreeContext` 之前清（前者持有 `Value`）。
@@ -430,6 +468,33 @@ struct Impl {
         wait_any_arms.clear();
     }
 };
+
+// 结算一次 per-plugin profile 样本（三处入口共用**这一份**；定义必须在 `Impl` 之后）。
+// ★ 越界 / 无归属 / 跨代 一律**静默丢弃**（⛔ 不为了"记上"去猜归属）：
+//   · `index >= profile_slots.size()`：无归属（pump / task continuation 里登记的 at、或已 shutdown）；
+//   · `generation != profile_generation`：窗口内有 `resetPlugins()`（半截样本跨了清零点，归属无法判定）。
+void recordProfile(Impl& impl, std::size_t index, ProfileKind kind, std::uint64_t generation,
+                   std::uint64_t ns) {
+    if (!impl.profile_on) return;                       // 双保险（调用点已判）
+    if (index >= impl.profile_slots.size()) return;      // 无归属 / 已 shutdown
+    if (generation != impl.profile_generation) return;   // 窗口内 reset ⇒ 丢弃
+    ProfileSlot& slot = impl.profile_slots[index];
+    ProfileStat* s = kind == ProfileKind::Start   ? &slot.start
+                     : kind == ProfileKind::Tick  ? &slot.tick
+                                                  : &slot.render;
+    ++s->calls;
+    s->total_ns += ns;
+    if (ns > s->max_ns) s->max_ns = ns;
+    s->last_ns = ns;
+}
+
+// `ProfileStat`（宿主内部账）→ `PluginProfileCounters`（`ui/plugin.h` 的语言无关读数；逐字拷）。
+PluginProfileCounters profileCountersOf(const ProfileStat& stat) {
+    return PluginProfileCounters{.calls = stat.calls,
+                                 .total_ns = stat.total_ns,
+                                 .max_ns = stat.max_ns,
+                                 .last_ns = stat.last_ns};
+}
 
 // ★ P0：**Run 侧入口**作用域（H1/H2 取消的落点）。`value=true` 用于 `call()` / `runInstrHits()` /
 //   `pumpImpl()`；`value=false` 用于 `renderFrame()`（render 永不打开 Run 侧门）。
@@ -2692,6 +2757,10 @@ JSValue jsCtxUiGet(JSContext*, JSValueConst, int, JSValueConst*);
 JSValue jsCtxLog(JSContext*, JSValueConst, int, JSValueConst*);
 JSValue jsCtxProfileBegin(JSContext*, JSValueConst, int, JSValueConst*);
 JSValue jsCtxProfileEnd(JSContext*, JSValueConst, int, JSValueConst*);
+// ★ per-plugin profile（`--plugin-profile`）：RunCtx.profile 的两个新成员（门 = `runSideAllowed` +
+//   `Impl::profile_on`；关着时 **TypeError**，⛔ 不返回 [] / 一片 0）。
+JSValue jsCtxProfilePlugins(JSContext*, JSValueConst, int, JSValueConst*);
+JSValue jsCtxProfileReset(JSContext*, JSValueConst, int, JSValueConst*);
 // ★ P0：`ctx.once` 的 where 与 `ctx.at` **同一份**校验（`readAtWhere`；定义在下面）。
 bool readAtWhere(JSContext*, JSValueConst, lift::InstrHookWhere*, std::string*);
 // ★ P0：`ctx.delay` 的 `ms` 也用同一套严格整数口径（`readAtWhereU32`；定义在下面）。
@@ -3290,12 +3359,19 @@ bool buildRunCtx(Impl& impl, Value* out) {
             ok = defineReadOnly(ctx, obj.raw(), "config", std::move(config));
         }
     }
-    // ---- profile = { begin, end } ----
+    // ---- profile = { available, begin, end, plugins, resetPlugins } ----
+    // ★ per-plugin profile 的五个成员**恒装**（不按开关裁剪）：`buildRunCtx` 每次 start 才跑一次
+    //   （不是热路径），而"关着时形状不同"会让错误不可读。关着时 `available=false` 且两个新方法
+    //   抛 TypeError（⛔ 不返回 [] / 一片 0 —— 那是"所有插件都不耗时"的假结论）。
     if (ok) {
         Value profile = qjs::newObject(ctx);
         ok = !profile.isException();
+        // `available` = **开关快照**（`Impl::profile_on` 是装载期定值；恒存在，关着时是 false 不是 undefined）。
+        if (ok) ok = defineReadOnly(ctx, profile.raw(), "available", qjs::newBool(ctx, impl.profile_on));
         if (ok) ok = setFunction(ctx, profile.raw(), "begin", jsCtxProfileBegin, 1, nullptr);
         if (ok) ok = setFunction(ctx, profile.raw(), "end", jsCtxProfileEnd, 0, nullptr);
+        if (ok) ok = setFunction(ctx, profile.raw(), "plugins", jsCtxProfilePlugins, 0, nullptr);
+        if (ok) ok = setFunction(ctx, profile.raw(), "resetPlugins", jsCtxProfileReset, 0, nullptr);
         if (ok) ok = qjs::setProperty(ctx, obj.raw(), "profile", std::move(profile));
         if (!ok) qjs::clearException(ctx);
     }
@@ -4620,6 +4696,9 @@ JSValue jsCtxAt(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValueCons
         sub.serial = impl->next_at_serial++;
         sub.where = describeAtWhere(where);
         sub.plugin = impl->active_plugin;
+        // ★ per-plugin profile 的归因键：**登记时**的注册项下标（pump / task continuation 里
+        //   `active_plugin` 为空 ⇒ `kNoPluginIndex` ⇒ 这个订阅的 tick 样本丢弃）。
+        sub.profile_index = impl->active_plugin_index;
         try {
             impl->at_subs.emplace(handle, std::move(sub));
         } catch (...) {
@@ -5725,6 +5804,9 @@ void runInstrHits(Impl& impl, const lift::InstrHit* hits, std::size_t n) {
                     // ★ 擦除之后不许再碰 `sub`（`off` / 失败都会 erase）⇒ 先取走日志要用的两位。
                     const std::uint64_t sub_serial = sub->second.serial;
                     const std::string sub_plugin = sub->second.plugin;
+                    // ★ per-plugin profile：归因键 = **登记时**记下的下标（⛔ 不按名字反查 —— 同名 /
+                    //   嵌套都会串）；窗口 = 只有 `JS_Call` 本体（本入口末尾的共享 drain **不**归因）。
+                    const std::size_t sub_profile_index = sub->second.profile_index;
                     Value fn(impl.ctx, JS_DupValue(impl.ctx, sub->second.handler.raw()));
                     impl.chain_step = Impl::ChainStep{true, false};
                     impl.tick_writer = handle;  // `tick.patch` 归到**这条订阅**
@@ -5732,8 +5814,23 @@ void runInstrHits(Impl& impl, const lift::InstrHit* hits, std::size_t n) {
                     js_called = true;
                     const std::string saved_active = impl.active_plugin;
                     impl.active_plugin = sub_plugin;
+                    const std::size_t saved_active_index = impl.active_plugin_index;
+                    impl.active_plugin_index = sub_profile_index;
+                    const std::uint64_t profile_gen = impl.profile_generation;
+                    const std::uint64_t profile_start_ns =
+                        impl.profile_on ? lift::plugin::pluginNowNs() : 0;
                     Value ret(impl.ctx, JS_Call(impl.ctx, fn.raw(), JS_UNDEFINED, 2, argv));
+                    // ★ 关窗在 `JS_Call` 返回**立刻**（drain 与它后面的日志都不在窗里）；抛错也照记
+                    //   （否则"每次都抛"的 handler 会显示 calls=0，被误读成"它很便宜"）。
+                    if (impl.profile_on) {
+                        const std::uint64_t profile_end_ns = lift::plugin::pluginNowNs();
+                        recordProfile(impl, sub_profile_index, ProfileKind::Tick, profile_gen,
+                                      profile_end_ns >= profile_start_ns
+                                          ? profile_end_ns - profile_start_ns
+                                          : 0);
+                    }
                     impl.active_plugin = saved_active;
+                    impl.active_plugin_index = saved_active_index;
                     impl.chain_step.active = false;  // next() 的窗口到此结束
                     impl.tick_writer = 0;
                     if (ret.isException()) {
@@ -6570,6 +6667,10 @@ JSValue jsGlobalRegisterPlugin(JSContext* ctx, JSValueConst /*this_val*/, int ar
                 ctx, "registerPlugin('%s'): 至少要提供 start / render / settings 之一", name.c_str());
         }
         impl->plugins.push_back(std::move(reg));
+        // ★ per-plugin profile：账与注册项**同一处**分配 ⇒ `profile_slots.size() == plugins.size()`
+        //   是结构保证（⛔ 不在装载末尾 `resize` —— 那要求"装载后不再注册"，只是今天的事实）。
+        //   关着时不建槽（一个字节都不碰）。
+        if (impl->profile_on) impl->profile_slots.emplace_back();
         return JS_UNDEFINED;
     } catch (...) {
         return JS_ThrowTypeError(ctx, "registerPlugin: 宿主异常（C++ exception at script boundary）");
@@ -6644,6 +6745,120 @@ JSValue jsCtxProfileEnd(JSContext* ctx, JSValueConst /*this_val*/, int /*argc*/,
         return JS_UNDEFINED;
     } catch (...) {
         return JS_ThrowTypeError(ctx, "ctx.profile.end: 宿主异常（C++ exception at script boundary）");
+    }
+}
+
+// =======================================================================================
+// per-plugin profile · `ctx.profile.plugins()` / `ctx.profile.resetPlugins()`（**只 RunCtx**）
+//
+// ★ 门 = `runSideAllowed`（与 `ctx.profile.begin/end` 同一条）**且** `Impl::profile_on`。
+//   关着 ⇒ **TypeError**（⛔ 不返回 [] / 一片 0 —— 那会把"忘了加 --plugin-profile"读成
+//   "所有插件都不耗时"）。
+// ★ 返回数组**每次调用新建**（scenario 别每帧调；耗时随注册项数线性）。
+// ★ 计数范围 = **已结算**的样本；当前正在执行的那一次不在里面（它在窗口关闭时才入账）。
+// =======================================================================================
+
+// `ProfileStat` → JS 只读对象（`{calls,totalNs,maxNs,lastNs}`；单位纳秒，⛔ 不折算）。
+Value makeProfileCounters(JSContext* ctx, const ProfileStat& stat) {
+    Value obj = qjs::newObject(ctx);
+    if (obj.isException()) return obj;
+    const bool ok =
+        defineReadOnly(ctx, obj.raw(), "calls", qjs::newDouble(ctx, static_cast<double>(stat.calls))) &&
+        defineReadOnly(ctx, obj.raw(), "totalNs",
+                       qjs::newDouble(ctx, static_cast<double>(stat.total_ns))) &&
+        defineReadOnly(ctx, obj.raw(), "maxNs", qjs::newDouble(ctx, static_cast<double>(stat.max_ns))) &&
+        defineReadOnly(ctx, obj.raw(), "lastNs",
+                       qjs::newDouble(ctx, static_cast<double>(stat.last_ns)));
+    if (!ok) return Value::exception(ctx);
+    return obj;
+}
+
+// 一个注册项的一行（`{index,name,builtin,start,tick,render}`；顺序 = `plugins` 顺序）。
+Value makeProfileRow(JSContext* ctx, std::size_t index, const Impl::PluginRegistration& reg,
+                     const ProfileSlot& slot) {
+    Value obj = qjs::newObject(ctx);
+    if (obj.isException()) return obj;
+    bool ok = defineReadOnly(ctx, obj.raw(), "index",
+                             qjs::newDouble(ctx, static_cast<double>(index))) &&
+              defineReadOnly(ctx, obj.raw(), "name", qjs::newString(ctx, reg.name)) &&
+              defineReadOnly(ctx, obj.raw(), "builtin", qjs::newBool(ctx, reg.builtin));
+    if (ok) {
+        Value start = makeProfileCounters(ctx, slot.start);
+        Value tick = makeProfileCounters(ctx, slot.tick);
+        Value render = makeProfileCounters(ctx, slot.render);
+        ok = !start.isException() && !tick.isException() && !render.isException() &&
+             defineReadOnly(ctx, obj.raw(), "start", std::move(start)) &&
+             defineReadOnly(ctx, obj.raw(), "tick", std::move(tick)) &&
+             defineReadOnly(ctx, obj.raw(), "render", std::move(render));
+    }
+    if (!ok) {
+        qjs::clearException(ctx);
+        return Value::exception(ctx);
+    }
+    return obj;
+}
+
+JSValue jsCtxProfilePlugins(JSContext* ctx, JSValueConst /*this_val*/, int /*argc*/,
+                            JSValueConst* /*argv*/) {
+    try {
+        lift::ui::PluginCallHost* host = callHost(ctx);
+        Impl* impl = implOf(ctx);
+        if (!runSideAllowed(impl, host)) {
+            return JS_ThrowTypeError(
+                ctx, "ctx.profile.plugins: 不在 Run 侧入口（Run 回调 / task continuation / 泵）里");
+        }
+        if (!impl->profile_on) {
+            return JS_ThrowTypeError(ctx,
+                                     "ctx.profile.plugins: per-plugin profile 没开（缺 --plugin-profile）");
+        }
+        Value arr = newArray(ctx);
+        if (arr.isException()) {
+            qjs::clearException(ctx);
+            return JS_ThrowInternalError(ctx, "ctx.profile.plugins: 分配返回数组失败");
+        }
+        bool ok = true;
+        for (std::size_t i = 0; i < impl->plugins.size() && ok; ++i) {
+            // 结构不变量：开着时两个向量等长；不一致也只返回"没有账"的行（⛔ 不猜）。
+            const ProfileSlot empty{};
+            const ProfileSlot& slot = i < impl->profile_slots.size() ? impl->profile_slots[i] : empty;
+            Value row = makeProfileRow(ctx, i, impl->plugins[i], slot);
+            if (row.isException()) {
+                ok = false;
+                break;
+            }
+            ok = setElement(ctx, arr.raw(), static_cast<std::uint32_t>(i), std::move(row));
+        }
+        if (!ok) {
+            qjs::clearException(ctx);
+            return JS_ThrowInternalError(ctx, "ctx.profile.plugins: 组返回数组失败");
+        }
+        return arr.take();
+    } catch (...) {
+        return JS_ThrowTypeError(ctx, "ctx.profile.plugins: 宿主异常（C++ exception at script boundary）");
+    }
+}
+
+JSValue jsCtxProfileReset(JSContext* ctx, JSValueConst /*this_val*/, int /*argc*/,
+                         JSValueConst* /*argv*/) {
+    try {
+        lift::ui::PluginCallHost* host = callHost(ctx);
+        Impl* impl = implOf(ctx);
+        if (!runSideAllowed(impl, host)) {
+            return JS_ThrowTypeError(
+                ctx, "ctx.profile.resetPlugins: 不在 Run 侧入口（Run 回调 / task continuation / 泵）里");
+        }
+        if (!impl->profile_on) {
+            return JS_ThrowTypeError(
+                ctx, "ctx.profile.resetPlugins: per-plugin profile 没开（缺 --plugin-profile）");
+        }
+        // ★ 只清账 + ++generation，**不动 vector 尺寸**（结构不变量）；跨代样本由 `recordProfile` 丢弃。
+        //   ⛔ 不"强制结算正在跑的窗口"（那会把半截样本记进新代 ⇒ `calls` 从 0 变 1）。
+        for (ProfileSlot& slot : impl->profile_slots) slot = ProfileSlot{};
+        ++impl->profile_generation;
+        return JS_UNDEFINED;
+    } catch (...) {
+        return JS_ThrowTypeError(ctx,
+                                 "ctx.profile.resetPlugins: 宿主异常（C++ exception at script boundary）");
     }
 }
 
@@ -7844,6 +8059,29 @@ public:
         return out;
     }
 
+    // ---- per-plugin profile（`--plugin-profile`）：只读账，⛔ 不在这里存第二份数字 ----
+    bool profileEnabled() const override { return impl_ != nullptr && impl_->profile_on; }
+
+    std::vector<PluginProfileRow> profileRows() const override {
+        std::vector<PluginProfileRow> out;
+        // ★ 关着时**没有账**（⛔ 不返回一片 0 冒充"已量"）。
+        if (impl_ == nullptr || !impl_->profile_on) return out;
+        out.reserve(impl_->plugins.size());
+        for (std::size_t i = 0; i < impl_->plugins.size(); ++i) {
+            const Impl::PluginRegistration& reg = impl_->plugins[i];
+            // 结构不变量：开着时两个向量等长；万一不一致也只给"没有账"的行（⛔ 不猜 / 不补建）。
+            const ProfileSlot empty{};
+            const ProfileSlot& slot = i < impl_->profile_slots.size() ? impl_->profile_slots[i] : empty;
+            out.push_back(PluginProfileRow{.index = i,
+                                           .name = reg.name,
+                                           .builtin = reg.builtin,
+                                           .start = profileCountersOf(slot.start),
+                                           .tick = profileCountersOf(slot.tick),
+                                           .render = profileCountersOf(slot.render)});
+        }
+        return out;
+    }
+
     // ★ 非拥有：指向 `impl_->plugins[index].settings`；`Impl::shutdown()` 清空后失效。
     const PluginSettingsSpec* settingsSpec(std::size_t index) const override {
         if (impl_ == nullptr || index >= impl_->plugins.size()) return nullptr;
@@ -7859,7 +8097,7 @@ public:
         }
         const Impl::PluginRegistration& reg = impl_->plugins[index];
         if (!reg.has_start) return true;
-        return call(host, reg.start, budget, reg.name, err);
+        return call(host, reg.start, budget, reg.name, index, err);
     }
 
     const std::string& activeName() const override { return impl_->active_plugin; }
@@ -7970,11 +8208,19 @@ private:
         //   —— 那时 current / call_host 已经复位）。消费者 = 经典 `host.config` **与**
         //   `RenderCtx.config`（两条渲染面同一份）。
         impl.render_bridge = configBridgeFor(impl, /*render=*/true);
+        // ★ per-plugin profile：开关快照取在循环外（关着时每个注册项只多一次 bool 判断；
+        //   `&reg - data()` 只在分支内算）。
+        const bool profile = impl.profile_on;
         for (Impl::PluginRegistration& reg : impl.plugins) {
             if (!reg.has_render) continue;
             any_render = true;
             const std::string saved_active = impl.active_plugin;
             impl.active_plugin = reg.name;
+            // ★ per-plugin profile 的归因键 = **本注册项下标**（与 `active_plugin` 同点保存-恢复；
+            //   ⛔ 不按名字反查 —— 同名注册项合法）。
+            const std::size_t saved_active_index = impl.active_plugin_index;
+            const std::size_t reg_index = static_cast<std::size_t>(&reg - impl.plugins.data());
+            impl.active_plugin_index = reg_index;
             // ★ 本帧 render 的预算窗从 0 起；`deadline_ns` 是 present_sdl 给的**整帧**墙钟。
             impl.ops = 0;
             impl.overran = false;
@@ -7982,6 +8228,10 @@ private:
             bool ok = true;
             bool js_called = false;
             std::string local_err;
+            // per-plugin profile 的窗口：`buildRenderCtx` **之后**、`JS_Call` 之前开；
+            //   本注册项**自己的** drain 之后关（§设计 §2.1）。
+            std::uint64_t profile_start_ns = 0;
+            std::uint64_t profile_gen = 0;
             try {
                 Value ctx_obj;
                 if (!buildRenderCtx(impl, &ctx_obj)) {
@@ -7989,6 +8239,10 @@ private:
                     local_err = "组 RenderCtx 失败";
                 } else {
                     JSValueConst argv[1] = {ctx_obj.raw()};
+                    if (profile) {
+                        profile_start_ns = lift::plugin::pluginNowNs();
+                        profile_gen = impl.profile_generation;
+                    }
                     js_called = true;
                     Value ret(impl.ctx, JS_Call(impl.ctx, reg.render.raw(), JS_UNDEFINED, 1, argv));
                     if (ret.isException()) {
@@ -8008,6 +8262,14 @@ private:
                     local_err = drain_err.empty() ? "microtask drain 失败" : drain_err;
                 }
             }
+            // ★ per-plugin profile 关窗：JS 本体 + **本注册项自己的** drain；抛错的 render 也照记
+            //   （否则"每次都抛"的插件会显示 calls=0，被误读成"它很便宜"）。错误 `log` 在窗之外。
+            if (profile && js_called) {
+                const std::uint64_t profile_end_ns = lift::plugin::pluginNowNs();
+                recordProfile(impl, reg_index, ProfileKind::Render, profile_gen,
+                              profile_end_ns >= profile_start_ns ? profile_end_ns - profile_start_ns
+                                                                 : 0);
+            }
             // ★ 本帧 render 自己的 overrun 读数（逐注册项累计）。
             if (impl.overran) any_overran = true;
             if (!ok) {
@@ -8020,11 +8282,13 @@ private:
                 }
             }
             impl.active_plugin = saved_active;
+            impl.active_plugin_index = saved_active_index;
         }
         // ★ S2b：render 的 drain 也可能让 task 完成 / 拒绝 ⇒ **同一入口**检查 settle
         //   （在 `call_host` 复位之前）。task 拒绝按"运行期回调异常"口径 log + 忽略。
         if (impl.call_host != nullptr) settleTasks(impl, impl.call_host);
         impl.active_plugin.clear();
+        impl.active_plugin_index = kNoPluginIndex;
         impl.builder = nullptr;
         impl.current = nullptr;
         impl.call_host = nullptr;
@@ -8035,7 +8299,7 @@ private:
         return true;
     }
     bool call(PluginCallHost& host, const Value& fn, const lift::plugin::Budget& budget,
-              const std::string& plugin_name, std::string* err) {
+              const std::string& plugin_name, std::size_t plugin_index, std::string* err) {
         Impl& impl = *impl_;
         if (impl.ctx == nullptr) {
             if (err != nullptr) *err = "quickjs: 插件已 shutdown";
@@ -8048,6 +8312,9 @@ private:
         // ★ 错误 / 日志归属：本入口期间 `active_plugin` = 这个注册项；出口复位（保存-恢复）。
         const std::string saved_active = impl.active_plugin;
         impl.active_plugin = plugin_name;
+        // ★ per-plugin profile 的归因键（与 `active_plugin` **同点**保存-恢复）：只给归因用。
+        const std::size_t saved_active_index = impl.active_plugin_index;
+        impl.active_plugin_index = plugin_index;
         // ★ 预算两件：deadline（**本线程 CPU 钟**；0 = 不限）+ op_limit（中断步长）；**每次回调重置**。
         //   ⛔ 不要沿用 render 的 20 ms / 1e6（那会让一次跑飞的回调卡住 guest 20 ms；合同 §4.5 D5）。
         // ★ CPU 钟的**首发频率标定**（Windows 主源需要，~0.8 ms）放在计时窗**之外**：
@@ -8087,6 +8354,8 @@ private:
         //   （那会算出一个巨大的读数 ⇒ `plugin_host.cpp` 的 `js_late` 假红）。
         std::uint64_t js_start_ns = 0;
         std::uint64_t js_start_cpu_ns = 0;
+        // ★ per-plugin profile：开窗时抓的代际（窗口跨 `resetPlugins()` ⇒ 样本丢弃）。
+        std::uint64_t profile_gen = 0;
         bool js_called = false;
         try {
             Value ctx_obj = Value::undefined(impl.ctx);
@@ -8108,6 +8377,9 @@ private:
             if (ok) {
                 JSValueConst argv[1] = {ctx_obj.raw()};
                 js_start_ns = steadyNowNs();  // 墙钟读数（诊断用；⛔ 不是判据）
+                // ★ per-plugin profile 的窗口起点 / 代际：与 `js_start_ns` 同一刻（start 直接
+                //   复用 `js_ns` ⇒ 开启时**零次**额外取钟）。
+                profile_gen = impl.profile_generation;
                 // ★ **预算起点 = 用户 JS 本体的 CPU 起点**（组 ctx 之后、`JS_Call` 之前）。
                 js_start_cpu_ns = lift::plugin::pluginThreadCpuNs();
                 impl.cpu_deadline_ns =
@@ -8151,6 +8423,11 @@ private:
             // ★ 扣掉**宿主调用暂停**（`ctx.profile.end` 一类宿主能力；见 `HostPause`）⇒ `js_cpu_ns`
             //   是"用户 JS 本体自己的 CPU"。诊断行的 `js_cpu_us` 是**扣除后**的值。
             js_cpu_ns = js_raw_cpu_ns >= impl.paused_ns ? js_raw_cpu_ns - impl.paused_ns : 0;
+            // ★ per-plugin profile：start 的窗 = `js_start_ns → js_end_ns` = **JS 本体 + 本入口
+            //   drain**（§设计 §2.1；⛔ 不含 `buildRunCtx` / `settleTasks`）。抛错的 start 也照记。
+            if (impl.profile_on) {
+                recordProfile(impl, plugin_index, ProfileKind::Start, profile_gen, js_ns);
+            }
         }
         // ★ S2b：本入口 drain 出来的 continuation 可能让 task 完成 / 拒绝 ⇒ **同一入口**检查 settle
         //   （在 `call_host` 复位之前；task 拒绝要经宿主 fail）。
@@ -8178,6 +8455,7 @@ private:
         diag.inner_overran = impl.overran;
         impl.call_host = nullptr;
         impl.active_plugin = saved_active;
+        impl.active_plugin_index = saved_active_index;
         if (!ok) {
             if (impl.overran) {
                 local_err += "\n(plugin: 回调超出预算（deadline / op_limit）⇒ 已中断)";
@@ -8354,6 +8632,10 @@ std::unique_ptr<PluginScript> makeQuickJsPlugin(const std::vector<PluginSource>&
     const std::string origin = !opts.origin.empty() ? opts.origin : sources[0].path;
     std::unique_ptr<Impl> impl = createImpl(origin, opts.font, err);
     if (impl == nullptr) return nullptr;
+    // ★ per-plugin profile 的开关：**module 求值之前**落进 Impl —— `registerPlugin` 的
+    //   `plugins.push_back` 同一处按它决定要不要建槽；`start` 在 `startAll` 里跑（更晚）。
+    //   关着时 = false（缺省）⇒ 整条机制一个字节都不碰。
+    impl->profile_on = opts.plugin_profile;
     JSContext* ctx = impl->ctx;
 
     // ★ 插件上下文独有的两个全局（⛔ 不装在 `createImpl`：classic / hud 回退没有它们）。
