@@ -621,31 +621,6 @@ add_executable(lift-instr-hook tests/instr_hook.cpp)
 target_link_libraries(lift-instr-hook PRIVATE lift-session)
 add_test(NAME instr-hook COMMAND lift-instr-hook)
 
-# ---- pure：**渲染元素接口**（Phase 1；design §7）
-# ★ 判据（红了意味着什么）：
-#   · `render/join`：单元素 / 分块 / 重复 fact / ordered / ambiguous / stale / unmatched / 坐标换算；
-#   · `render/emit`：0x1fb 影子表字段、0x1f7/0x1f6/0x23b 删除、操作数缺失不写表、纹理绑定来源/代；
-#   · `render/texture-index`：绑定窗口 / 重绑代 / RT 过滤 / 释放；
-#   · `plugin/render-elements`（+ `plugin/render-elements-lifecycle`）：真 QJS + 真 RenderElementSource
-#     的 `game.render` / `game.draws` 形状、查询过滤、四成员、stale / epoch / 无 fact / 无源。
-# ★ 顶层无条件注册 ⇒ **pure** 档（假 guest / 假窗口；不需要游戏安装 / LFS / 真 GPU）。
-add_executable(lift-render-join tests/render_join.cpp)
-target_link_libraries(lift-render-join PRIVATE lift-session)
-add_test(NAME "render/join" COMMAND lift-render-join)
-
-add_executable(lift-render-emit tests/render_emit.cpp)
-target_link_libraries(lift-render-emit PRIVATE lift-session)
-add_test(NAME "render/emit" COMMAND lift-render-emit)
-
-add_executable(lift-render-texture-index tests/render_texture_index.cpp)
-target_link_libraries(lift-render-texture-index PRIVATE lift-session)
-add_test(NAME "render/texture-index" COMMAND lift-render-texture-index)
-
-add_executable(lift-plugin-render-elements tests/plugin_render_elements.cpp)
-target_link_libraries(lift-plugin-render-elements PRIVATE lift-session)
-add_test(NAME "plugin/render-elements" COMMAND lift-plugin-render-elements)
-add_test(NAME "plugin/render-elements-lifecycle" COMMAND lift-plugin-render-elements --lifecycle)
-
 # ---- pure：时间线的 **0 点**（`--anchor-script <id>` = 首次**观察到**进入引擎脚本 <id>）----
 # ★ 顶层无条件注册 ⇒ pure 档：前半是纯 `InputScript`（四个单位直接喂），后半是裸 `Machine` +
 #   自造字节摆在 VM 循环头（⛔ 不依赖游戏安装 / LFS / 真实窗口）。

@@ -9,7 +9,7 @@
 //   · 参数：`{"save":{"slot":21},"vortexSeal":{"stage":"seal","holdMs":1500}}`
 //
 // ★ 不给死坐标之外的判断：每一步都打 `b236` / 地图 / 三个 type5 点的数据（`lib/vortex.ts`），
-//   并在 `game.render()` 侧由 `vortex-hud` 记录"p 不再被画"（HUD 消失的判据）。
+//   "p 不再被画"由引擎自己的绘制日志比对判断（宿主渲染元素快照已删除）。
 //   ⛔ 不改存档；私有 appdata 从 `saves/SAVE21.*` 复制。
 
 import type { PluginModule, RunCtx, Tick } from "@amayui/lift-plugin";

@@ -27,9 +27,6 @@ namespace lift::ui {
 // ★ 帧列表读数源（`game.local_frames()`；`ui/script.h` 的 `UiFrameSource`）。
 //   ⛔ 本头不 include `ui/script.h` —— 只前向声明，保持 present.h 的轻量 / SDL-free。
 class UiFrameSource;
-// ★ 本帧渲染元素源（`game.render()` / `game.draws()`；`host/render_types.h` 的 `UiRenderSource`）。
-//   同样只前向声明。
-class UiRenderSource;
 // ★ 宿主能力表（`host.*`；`ui/script.h` 的 `UiHostOps`）。同样只前向声明（SDL-free）。
 struct UiHostOps;
 }  // namespace lift::ui
@@ -107,13 +104,6 @@ public:
     //   ⛔ 默认 no-op；只有窗口 sink 存指针，并在渲染那一帧塞进 `UiFrameReadings::frames`。
     //   调用点：`Machine::run()` / `aot_main` 在叠层打开时接一次（⛔ 不每帧推表）。
     virtual void setUiFrameSource(ui::UiFrameSource* /*src*/) {}
-    // ★ **本帧渲染元素源**（`game.render()` / `game.draws()` 的宿主取数口；
-    //   `host/render_types.h` 的 `UiRenderSource`）。非 owning；`nullptr` = 不接（headless / 测试替身）
-    //   ⇒ 脚本侧 `undefined`。窗口 sink 存指针，并在**每帧 render 之前**调
-    //   `beginFrame(frame, geometry, top_script)`、把指针塞进 `UiFrameReadings::render`。
-    //   调用点与 `setUiFrameSource` 同一段（叠层打开时接一次）。
-    //   ⛔ 默认 no-op；⛔ 本接口不解释"元素是什么"（那是 `RenderElementSource` 的事）。
-    virtual void setUiRenderSource(ui::UiRenderSource* /*src*/) {}
     // ★ **宿主能力表**（`host.profileBegin/End` 的唯一来源；`REQ-01M7QF01A00F9946DX0GPH23JQ` 切片 3）。
     //   非 owning；`nullptr` = 不接（headless / 测试替身 / 叠层没开）⇒ 脚本侧 `host.*` 抛 TypeError。
     //   ⛔ 默认 no-op；只有窗口 sink 存指针，并在渲染那一帧塞进 `UiFrameReadings::host`。

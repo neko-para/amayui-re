@@ -1,5 +1,5 @@
 // scripts/plugins/routes/scenario-save20-vortex-pan.ts —— **测试驱动**：载入存档 20（FIELD / 地图 0x2B）
-// 之后（可选）平移地图，用于验证「旋涡 HUD 的矩形是否始终贴在旋涡右上角」。
+// 之后（可选）平移地图，用于观察平移后的画面（不再有宿主矩形 HUD）。
 //
 // ★ 这是**可复跑的复现入口**，不是发行插件：
 //   · 载入链 = `bootToTitle` → `loadSave(20, {expect:["FIELD.BIN"]})`（真翻页 / 真读档，⛔ 不改存档）；
@@ -13,10 +13,10 @@
 //   apps/emulator-lift/out/amayui-cli --game-dir links/install \
 //     --appdata .tmp/vortex-hud-proto/appdata \
 //     --present window --present-hidden --skip-logo --audio off --time-limit 120 \
-//     --plugin routes/scenario-save20-vortex-pan --plugin vortex-hud-probe \
+//     --plugin routes/scenario-save20-vortex-pan \
 //     --plugin-param '{"save":{"slot":20},"vortexPan":{"dx":96,"dy":48}}'
 //
-// ★ 与 HUD 探针的分工：本文件**不画**任何东西；矩形只由 `vortex-hud-probe` 从 `game.render()` 的元素画。
+// ★ 本文件**不画**任何东西：只载入 + 写相机；观察用 `--plugin hud`（不是必须）。
 
 import type { PluginModule, RunCtx } from "@amayui/lift-plugin";
 

@@ -16,8 +16,6 @@
 #include <string>
 #include <vector>
 
-#include "host/render_types.h"  // 渲染元素 POD + `UiRenderSource`（Phase 1；host 提供、ui 消费）
-
 namespace lift {
 class FontEngine;
 }  // namespace lift
@@ -137,10 +135,6 @@ struct UiFrameReadings {
     // ★ 帧列表读数源（`game.local_frames()`；**非 owning**，只在 render 期间有效）。
     //   nullptr = 宿主没接（headless / 测试替身 / 叠层没开）⇒ 脚本侧 `undefined`。
     UiFrameSource* frames = nullptr;
-    // ★ 本帧**渲染元素**源（`game.render()` / `game.draws()`；**非 owning**，只在 render 期间有效）。
-    //   nullptr = 宿主没接（headless / 测试替身 / 叠层没开）⇒ 脚本侧 `undefined`。
-    //   ⛔ 不再有第二个 draw 源：元素与原始 facts 都从这一个 `build` 出（design §3.2）。
-    UiRenderSource* render = nullptr;
     // ★ 本帧的宿主能力表（`host.*` 的**唯一**来源）。nullptr = 宿主没接（测试替身 / 非窗口臂）
     //   ⇒ `host.profileBegin/End` 抛 TypeError（不是"`host` 是 undefined"：`host` 对象**恒存在**，
     //   缺接线是**调用时**的响亮错，而不是画 HUD 时的形状差异）。

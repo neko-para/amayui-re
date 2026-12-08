@@ -203,11 +203,6 @@ public:
     // ★ `PresentSink`：帧列表读数源（`game.local_frames()`；非 owning，生命周期 = 调用方）。
     //   ⛔ 只存指针：`drawOverlay` 每帧把它塞进 `UiFrameReadings::frames`，脚本**按需**查询。
     void setUiFrameSource(ui::UiFrameSource* src) override;
-    // ★ `PresentSink`：本帧渲染元素源（`game.render()` / `game.draws()`；非 owning，
-    //   生命周期 = 调用方）。⛔ 只存指针；`drawOverlay` 每帧**先**
-    //   `beginFrame(frame, geometry, top_script)`、再把指针塞进 `UiFrameReadings::render`
-    //   （快照在脚本调用 `game.render()` / `game.draws()` 时取）。
-    void setUiRenderSource(ui::UiRenderSource* src) override;
     // ★ `PresentSink`：宿主能力表（`host.profileBegin/End`；非 owning，生命周期 = 调用方 = `AotHost`）。
     //   ⛔ 只存指针：`drawOverlay` 每帧把它塞进 `UiFrameReadings::host`。
     void setUiHostOps(const ui::UiHostOps* ops) override;
