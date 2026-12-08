@@ -942,6 +942,14 @@ add_executable(lift-codepage tests/codepage.cpp)
 target_link_libraries(lift-codepage PRIVATE lift-session)
 add_test(NAME codepage COMMAND lift-codepage)
 
+# ---- pure：`0x3F2` 桥接的**通用操作数取值器**（设计 utf8-text-bridge-design.md §3）----
+# 判据见 tests/plugin_script_text.cpp 的头注释：int 池编码（DEC 公式）/ int 表 type 0/1/3/9/0x8003、
+# 28 B 记录与 type 14 名字行、4096 B 上限、UTF-8 / CP932 坏字节的"照画"降级、全角数字 + `%d` 模板。
+# 夹具 = 假 Engine + 假池 + 假指令（全部合成）；⛔ 不读游戏 / LFS ⇒ 顶层无条件注册 = pure 档。
+add_executable(lift-plugin-script-text tests/plugin_script_text.cpp src/aot/aot_plugin_operands.cpp)
+target_link_libraries(lift-plugin-script-text PRIVATE core)
+add_test(NAME plugin-script-text COMMAND lift-plugin-script-text)
+
 add_executable(lift-log-policy tests/log_policy.cpp)
 target_link_libraries(lift-log-policy PRIVATE lift-session)
 add_test(NAME log-policy COMMAND lift-log-policy)
@@ -1655,53 +1663,6 @@ else()
 endif()
 target_link_libraries(lift-intrinsics PRIVATE lift-session)
 add_test(NAME lift-intrinsics COMMAND lift-intrinsics)
-
-# =====================================================================================
-# ★ fork 原型（P1）的生成物端到端：`lift-gen --fork aot/fork.txt`
-#   判据（`tests/fork_clone.cpp` 头注）：
-#     ① 副本根 0x7FFEF100 在**派发表**里（`lookup` 命中），且 `LIFT_AOT_PIN_FUNCTIONS` == 表里的
-#        不同函数数（pin 与派表同一份计数）；
-#     ② 从副本根派发进去，**被替换块**（副本 EA 0x7FFEF11B）上的宿主 shim 恰好被调用 1 次，
-#        参数是**副本**块首（⛔ 不是源 EA 0x0040A00B）；
-#     ③ shim 之后回原块尾的后继，副本执行完 `ret` 回到夹具的返回 EA；后继块写的 guest 内存可观察。
-#   ★ 缺 clang / 缺执行源 ⇒ 不链生成物、不定义 `LIFT_FORK_GEN` ⇒ 测试体 SKIP（77）。
-#   ★ `add_test` 在最外层（不嵌进任何 if）⇒ 档位 = pure（§12.4）。
-# =====================================================================================
-set(LIFT_FORK_DIR "${CMAKE_CURRENT_BINARY_DIR}/forkclone")
-set(LIFT_FORK_ROOTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/ir/fork_roots.txt")
-if(LIFT_IR_CLANG AND EXISTS "${LIFT_GEN_AGE_EXE}")
-    add_custom_command(
-        OUTPUT "${LIFT_FORK_DIR}/lift_aot.ll" "${LIFT_FORK_DIR}/lift_aot.obj"
-               "${LIFT_FORK_DIR}/lift_table.inc" "${LIFT_FORK_DIR}/lift_pin.h"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${LIFT_FORK_DIR}"
-        COMMAND $<TARGET_FILE:emulator-lift-gen>
-                --exe "${LIFT_GEN_AGE_EXE}" --roots "${LIFT_FORK_ROOTS}"
-                --fork "${LIFT_AOT_FORK}"
-                --out "${LIFT_FORK_DIR}/lift_aot.ll"
-                --pin "${LIFT_FORK_DIR}/lift_pin.h"
-                --table "${LIFT_FORK_DIR}/lift_table.inc"
-                --no-close-calls --no-close-stores --no-close-data --no-close-jmptab --no-s7
-        COMMAND ${LIFT_IR_CLANG} -c -O2 ${LIFT_IR_TARGET_FLAGS} -Wno-override-module
-                -o "${LIFT_FORK_DIR}/lift_aot.obj" "${LIFT_FORK_DIR}/lift_aot.ll"
-        DEPENDS emulator-lift-gen "${LIFT_FORK_ROOTS}" "${LIFT_GEN_AGE_EXE}" "${LIFT_AOT_FORK}"
-        COMMENT "lift-fork-clone: roots + PE + aot/fork.txt -> forkclone/lift_aot.ll + .obj + table + pin"
-        VERBATIM)
-    set_source_files_properties("${LIFT_FORK_DIR}/lift_aot.obj"
-        PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
-    add_executable(lift-fork-clone tests/fork_clone.cpp "${LIFT_FORK_DIR}/lift_aot.obj")
-    target_compile_definitions(lift-fork-clone PRIVATE LIFT_FORK_GEN=1 _CRT_SECURE_NO_WARNINGS)
-    target_include_directories(lift-fork-clone PRIVATE "${LIFT_FORK_DIR}")
-    # ★ 测试源 `#include "lift_table.inc"` / `lift_pin.h`（生成物）⇒ 显式文件级依赖。
-    set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/tests/fork_clone.cpp"
-        PROPERTIES OBJECT_DEPENDS "${LIFT_FORK_DIR}/lift_table.inc;${LIFT_FORK_DIR}/lift_pin.h")
-else()
-    message(STATUS
-        "lift-fork-clone: missing clang or execution source (${LIFT_GEN_AGE_EXE}) => generated end-to-end prints SKIP")
-    add_executable(lift-fork-clone tests/fork_clone.cpp)
-endif()
-target_link_libraries(lift-fork-clone PRIVATE lift-session)
-add_test(NAME lift-fork-clone COMMAND lift-fork-clone)
-set_tests_properties(lift-fork-clone PROPERTIES SKIP_RETURN_CODE 77)
 
 # =====================================================================================
 # 2026-11-15 · **把 `lift_one` 调用点降到 0** 时新增的 inline 族：两臂差分（`lift-ops-diff`）

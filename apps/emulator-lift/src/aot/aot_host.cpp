@@ -33,6 +33,7 @@
 
 #include "aot/aot_dispatch.h"
 #include "aot/aot_plugin_opcode.h"  // POC：插件私有 opcode 0x3F0（handler 表 patch + UTF-8 文本 shim）
+#include "aot/aot_plugin_script_opcode.h"  // 产品：插件私有 opcode 0x3F2（cmd 自解析的 draw-text）
 #include "aot/aot_feeder.h"       // feeder 的 IR 执行器（音频真线程用）
 #include "aot/call_diag.h"        // 临时诊断：`LIFT_CALL_DIAG=1`（缺省零输出）
 #include "aot/memcpy_diag.h"      // 临时诊断：`LIFT_MEMCPY_DIAG=1`（缺省零输出）
@@ -296,6 +297,8 @@ bool AotHost::prepare(std::string* err) {
     // ★ POC（REQ-01M98EPG7NBC2Q4JPKFHKSC2WB）：插件私有脚本 opcode 的宿主 shim。**必须在 bind 之后**
     //   —— `addRuntime` 从 bind 结束时记下的下一个空槽继续发号（bind 之前没有桩页）。
     registerPluginTextOpcode(shims_);
+    // ★ 产品槽 `0x3F2`（cmd 自解析）：与 POC 的 `0x3F0` **各自独立**（两个表项、两套状态）。
+    registerPluginScriptOpcode(shims_);
 
     // ---- ⑤ cpu 初始寄存器 / shim 侧的 EA ----
     // ★ 常量全部来自 `Machine::prepare`（int 解释器臂的真源），⛔ 不在这里重新发明：

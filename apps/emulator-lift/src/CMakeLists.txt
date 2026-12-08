@@ -269,6 +269,8 @@ add_library(aot STATIC
     aot/aot_run.cpp
     aot/aot_host.cpp
     aot/aot_plugin_opcode.cpp
+    aot/aot_plugin_operands.cpp
+    aot/aot_plugin_script_opcode.cpp
     aot/aot_feeder.cpp
     aot/aot_winmm.cpp
     aot/lift_abi.cpp
@@ -277,7 +279,6 @@ add_library(aot STATIC
     aot/exec_string.cpp
     aot/fpu_bridge.cpp
     aot/memcpy_diag.cpp
-    aot/lift_fork.cpp
     aot/window_prof.cpp
     aot/frame_bucket.cpp
     aot/window_profile.cpp)
@@ -657,7 +658,7 @@ add_custom_target(amayui-stage DEPENDS "${LIFT_GUI_STAGE}/.stamp")
 
 
 # 顶层两条形状 CTest 与两个测试读这些值；目录局部变量只在子目录作用域可见 ⇒ 逐级回传。
-foreach(_lift_v IN ITEMS LIFT_AOT_DIR LIFT_AOT_CLOSURE LIFT_AOT_INTRINSICS LIFT_AOT_FORK LIFT_AOT_AGE_EXE
+foreach(_lift_v IN ITEMS LIFT_AOT_DIR LIFT_AOT_CLOSURE LIFT_AOT_INTRINSICS LIFT_AOT_AGE_EXE
                            LIFT_AOT_IR_TARGET_CPU LIFT_AOT_IR_TARGET_FEATURES)
     set(${_lift_v} "${${_lift_v}}" PARENT_SCOPE)
 endforeach()

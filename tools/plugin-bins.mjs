@@ -17,6 +17,20 @@
  *   ④ 长度 ≤ 64 KiB（宿主 `mountScriptFiles` 的上限）；⑤ `assemble(disassemble(bytes))` 逐字节相同；
  *   ⑥ 产物落盘后回读与内存字节相同。
  *
+ * ★ **插件私有 opcode 由本表扩展登记，不进引擎指令集**：`packages/age-format` 的 `instruction-set.json`
+ *   是**格式层四列**（引擎指令集）的唯一真源，⛔ 不往那里加插件专用 opcode。私有 opcode 写在条目的
+ *   `extraOpcodes` 上（`{opcode, argc, name, cmdSchema?}`），`buildOne()` 用
+ *   `buildOpcodeTable([...OPCODE_TABLE.entries, ...extra], 'plugin-bins')` 建一份**本条目的表**，并**同时**
+ *   传给 `assemble()` 与 `disassemble()` —— 少传一处，往返自检就会在该 opcode 上抛 `Unknown instruction`。
+ *
+ * ★ **`cmdSchema` 是 `cmd` 分发的静态真源**（设计 `utf8-text-bridge-design.md` §2.0 / §2.1 / §2.5）：
+ *   形状 `[{ cmd, argc, kinds, name? }]`，`argc` 含 `cmd` 本身，`kinds[i]` ∈ `'int' | 'str'`。
+ *   `buildOne()` 在 `assemble()` **之前**逐条校验使用该 opcode 的指令：`cmd` 必须是 `type 0` 立即数、
+ *   值必须在表里、操作数个数 = `argc`、其余每个操作数的种类必须与 `kinds` 一致；**不符 ⇒ throw、不生成 BIN**
+ *   （⛔ 不是运行期 no-op）。`argc` 与 `OpcodeDef.argc` 必须相同 —— 本轮汇编器只有固定 `argc`，
+ *   per-cmd 不同 `argc` 是将来能力（设计 §2.1）；`cmd → argc / 种类` 的 handler 侧镜像由
+ *   `tools/test/plugin-script-cmd-schema.test.mjs` 与 C++ 表逐项比对。
+ *
  * ★ ⛔ 产物不入库（`apps/emulator-lift/scripts/plugins/bins/` 已 gitignore）。`--check` 只核对在场产物与源一致（发布前置用）。
  *
  * 怎么查：`node tools/plugin-bins.mjs --list`（有哪些条目 / 源 / 产物）
@@ -38,7 +52,10 @@ import { fileURLToPath } from 'node:url';
 import {
     assemble,
     bytesEqual,
+    buildOpcodeTable,
     disassemble,
+    getType,
+    OPCODE_TABLE,
     readHeader,
 } from '@amayui/age-format/src/asm/index.mts';
 
@@ -62,7 +79,10 @@ const V4_SIGNATURE = 'SYS4450 ';
  * · `id` = 命令行选择 / `manifest.json` 的键；
  * · `asm` = 相对 `apps/emulator-lift/scripts/plugin-bins/` 的汇编源；
  * · `out` = 产物文件名（宿主 `mountScriptFiles` 的 `path` 相对 `<distRoot>/plugin-bins/` 或插件目录 `bins/`）；
- * · `name` = 挂进 zone-6 文件表的条目名（宿主加 `$6$` 前缀）。
+ * · `name` = 挂进 zone-6 文件表的条目名（宿主加 `$6$` 前缀）；
+ * · `extraOpcodes` = **插件私有 opcode**（可选；只对本条目生效，不进引擎指令集）。形状同
+ *   `OpcodeDef`（`{ opcode, argc, name, cmdSchema? }`），由 `buildOne()` 追加到自带表之后建一份本条目专用表；
+ *   `cmdSchema`（可选）见文件头注的 cmd 表口径。
  */
 export const BINS = [
     {
@@ -70,6 +90,26 @@ export const BINS = [
         asm: 'HUD.asm.txt',
         out: 'HUD.BIN',
         name: 'HUD.BIN',
+        // ★ 桥接：`0x3F2 plugin-op`（`docs/03-emulator/utf8-text-bridge-design.md` §2）。
+        //   本轮只登记 `cmd=0`（10 参数 = cmd/tex/x/y/size/color/style/int0/int1/text）；
+        //   `cmd=1` 是设计草案、**不装**（`OpcodeDef.argc` 是固定值，per-cmd 表是将来才做的能力）。
+        //   `cmdSchema` = 汇编期静态真源（I-1）：未知 cmd / cmd 非 type 0 / 个数 / 种类不符都 **在汇编期 throw**。
+        extraOpcodes: [
+            {
+                opcode: 0x3f2,
+                argc: 10,
+                name: 'plugin-op',
+                cmdSchema: [
+                    {
+                        cmd: 0,
+                        argc: 10,
+                        name: 'draw-text',
+                        // cmd · tex · x · y · size · color · style · int0 · int1 = int；text = str
+                        kinds: ['int', 'int', 'int', 'int', 'int', 'int', 'int', 'int', 'int', 'str'],
+                    },
+                ],
+            },
+        ],
     },
 ];
 
@@ -80,6 +120,7 @@ export const DOMAIN = {
     data: [
         '`apps/emulator-lift/scripts/plugin-bins/*.asm.txt`（**入库的汇编源** = 唯一真源；⛔ 不入库 `.BIN`）',
         '`apps/emulator-lift/scripts/plugins/bins/*.BIN` + `manifest.json`（**生成物**；该目录 gitignore）',
+        '引擎指令集 `packages/age-format/src/asm/instruction-set.json`（**只读**；插件私有 opcode 由本表扩展登记，不进引擎指令集）',
         '消费方：插件的 `ctx.mountScriptFiles([{ name, path }])`（宿主按 `<distRoot>/plugin-bins/` 或 `<插件模块目录>/bins/` 读）',
     ],
     access: 'rw（唯一写入口 = 本文件；源是人工编辑的文本）',
@@ -108,6 +149,233 @@ export const OPERATIONS = [
 ];
 
 /** 一条产物：字节 + 自检读数。 */
+
+// ─────────────────────────────────────────────────────────── cmd schema（I-1）
+//
+// ★ 为什么在**工具侧**做：`cmd` 是插件私有 ABI，不进引擎指令集；`packages/age-format` 只认
+//   `argc` 切参数。这里按条目的 `cmdSchema` 把"哪些 cmd / 各要几个参数 / int 还是 str"校验一遍，
+//   让非法指令在**汇编期**失败（设计 §2.5-3），而不是运行期静默 no-op。
+// ★ 种类判据来自引擎的操作数表（设计 §3.1 / §3.2）：
+//   · int 表接受 type 0/1/2/3/4/5/6/7/9/10/11/12/13/0x8003/0x8009；
+//   · 文本表接受 type 2/5/8/11/14。
+//   一个字面量字符串在汇编里是 type 2，两张表都接受它（int 表对 type 2 做 atoi）。
+const CMD_KINDS = new Set(['int', 'str']);
+const INT_CAPABLE_TYPES = new Set([0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 0x8003, 0x8009]);
+const STR_CAPABLE_TYPES = new Set([2, 5, 8, 11, 14]);
+
+/** 该私有 opcode 在汇编文本里可能出现的 token（助记符 / 别名 / 规范名 `iXXX`）。 */
+function schemaTokenNames(extra) {
+    const names = new Set();
+    if (extra.name) names.add(extra.name);
+    for (const alias of extra.aliases ?? []) names.add(alias);
+    names.add(`i${(extra.opcode >>> 0).toString(16).padStart(3, '0')}`);
+    return names;
+}
+
+/** 操作数种类（与 `assemble()` 的 `ParsedArg` 形状同义；这里只需要判 kind / type）。 */
+function operandCaps(arg) {
+    if (arg.kind === 'array') return { int: false, str: false, type: null };
+    if (arg.kind === 'string') return { int: true, str: true, type: 2 };
+    // `label_…` 在重汇编时被改写成指令序号，语义上是 type 0 的裸值。
+    const type = arg.kind === 'typed' ? getType(arg.label) : 0;
+    return { int: INT_CAPABLE_TYPES.has(type), str: STR_CAPABLE_TYPES.has(type), type };
+}
+
+function describeArg(arg) {
+    if (arg.kind === 'typed') return `${arg.label}（type ${getType(arg.label)}）`;
+    if (arg.kind === 'string') return arg.utf8 ? 'u"…"（type 2）' : '"…"（type 2）';
+    if (arg.kind === 'array') return '[…]（数组块）';
+    if (arg.kind === 'label') return 'label_…（type 0 的变体）';
+    return `${arg.value}（type 0）`;
+}
+
+/**
+ * 切参数：与 `packages/age-format/src/asm/assemble.mts` 的 `parseArguments` **同一条语法**
+ * （参数之间只许空白；`u"…"` 是 UTF-8 串、`"…"` 是 CP932 串、`(类型 十六进制)` 是带标签变量、
+ * `[…]` 是数组、`label_…` 是 label、裸十六进制是标量）。
+ *
+ * ⚠ 这是**校验用的**第二份切分器（不导出给 assemble 用）；`assemble()` 仍是唯一编码器。
+ *   两边语法一旦分叉，`validateCmdSchemas()` 会在合法源上报错或漏报 —— 所以测试里既跑
+ *   "HUD 五条通过"，也跑"四类非法样例必须抛"。
+ */
+function scanOperands(argStr, where) {
+    const out = [];
+    const n = argStr.length;
+    let i = 0;
+    while (true) {
+        while (i < n && /\s/.test(argStr[i])) i += 1;
+        if (i >= n) break;
+        const rest = argStr.slice(i);
+        let m;
+        if (argStr[i] === 'u' && argStr[i + 1] === '"') {
+            const close = argStr.indexOf('"', i + 2);
+            if (close < 0) throw new Error(`${where}: u"…" 缺少闭引号（字符串不能跨行）`);
+            out.push({ kind: 'string', utf8: true, text: argStr.slice(i + 2, close) });
+            i = close + 1;
+        } else if (argStr[i] === '"') {
+            const close = argStr.indexOf('"', i + 1);
+            if (close < 0) throw new Error(`${where}: 字符串缺少闭引号（字符串不能跨行）`);
+            out.push({ kind: 'string', utf8: false, text: argStr.slice(i + 1, close) });
+            i = close + 1;
+        } else if (argStr[i] === '(') {
+            m = /^\((\w+?-?\w+?-?\w+?) ([0-9a-fA-F]+)\)/.exec(rest);
+            if (!m) throw new Error(`${where}: 带标签变量必须是 "(类型 十六进制)" 形状：${JSON.stringify(rest)}`);
+            out.push({ kind: 'typed', label: m[1], value: Number.parseInt(m[2], 16) });
+            i += m[0].length;
+        } else if (argStr[i] === '[') {
+            m = /^\[([^\]]*)\]/.exec(rest);
+            if (!m) throw new Error(`${where}: 数组必须是 "[…]" 形状：${JSON.stringify(rest)}`);
+            out.push({ kind: 'array' });
+            i += m[0].length;
+        } else {
+            m = /^label_([0-9a-fA-F]+)/.exec(rest);
+            if (m) {
+                out.push({ kind: 'label', value: Number.parseInt(m[1], 16) });
+                i += m[0].length;
+            } else {
+                m = /^[0-9a-fA-F]+/.exec(rest);
+                if (!m) throw new Error(`${where}: 无法解析参数：${JSON.stringify(rest)}`);
+                out.push({ kind: 'scalar', value: Number.parseInt(m[0], 16) });
+                i += m[0].length;
+            }
+        }
+        if (i < n && !/\s/.test(argStr[i])) {
+            throw new Error(`${where}: 两个参数之间只许空白（在 ${JSON.stringify(argStr.slice(i - 16, i + 16))} 处）`);
+        }
+    }
+    return out;
+}
+
+/** 读条目里每个带 `cmdSchema` 的私有 opcode；同时校验 schema 自身形态。 */
+function cmdSchemaGroups(entry) {
+    const groups = [];
+    for (const extra of entry.extraOpcodes ?? []) {
+        if (extra.cmdSchema === undefined) continue;
+        const tag = `0x${(extra.opcode >>> 0).toString(16)}`;
+        if (!Array.isArray(extra.cmdSchema) || extra.cmdSchema.length === 0) {
+            throw new Error(`[${entry.id}] ${tag} 的 cmdSchema 必须是非空数组`);
+        }
+        const byCmd = new Map();
+        for (const spec of extra.cmdSchema) {
+            if (!Number.isInteger(spec.cmd) || spec.cmd < 0) {
+                throw new Error(`[${entry.id}] ${tag} 的 cmdSchema 有非法 cmd：${JSON.stringify(spec.cmd)}`);
+            }
+            if (!Number.isInteger(spec.argc) || spec.argc < 1) {
+                throw new Error(`[${entry.id}] ${tag} cmd=${spec.cmd} 的 argc 必须是 ≥1 的整数`);
+            }
+            if (!Array.isArray(spec.kinds) || spec.kinds.length !== spec.argc) {
+                throw new Error(
+                    `[${entry.id}] ${tag} cmd=${spec.cmd} 的 kinds 必须是长度 ${spec.argc} 的数组（kinds[0] 是 cmd 自己）`,
+                );
+            }
+            for (const kind of spec.kinds) {
+                if (!CMD_KINDS.has(kind)) {
+                    throw new Error(`[${entry.id}] ${tag} cmd=${spec.cmd} 的 kinds 只许 'int' / 'str'，实际 ${JSON.stringify(kind)}`);
+                }
+            }
+            if (byCmd.has(spec.cmd)) throw new Error(`[${entry.id}] ${tag} 的 cmdSchema 重复 cmd=${spec.cmd}`);
+            if (spec.argc !== extra.argc) {
+                throw new Error(
+                    `[${entry.id}] ${tag} cmd=${spec.cmd} 的 argc=${spec.argc} ≠ OpcodeDef.argc=${extra.argc}：` +
+                        '本轮汇编器只有固定 argc（per-cmd argc 是设计 §2.1 的将来能力）',
+                );
+            }
+            byCmd.set(spec.cmd, spec);
+        }
+        groups.push({ extra, byCmd, tokens: schemaTokenNames(extra) });
+    }
+    return groups;
+}
+
+/**
+ * 按条目的 `cmdSchema` 校验汇编文本里**所有**使用该私有 opcode 的指令。
+ *
+ * 判据（任一条不满足 ⇒ throw，不生成 BIN）：
+ *   ① 第 1 个操作数必须是 **type 0 立即数**（`cmd`）；
+ *   ② `cmd` 值必须在表里（未知 `cmd` = 汇编期错误）；
+ *   ③ 操作数个数（含 `cmd`）= `argc(cmd)`；
+ *   ④ 其余操作数种类必须与 `kinds` 一致（`int` ⇒ 引擎 int 表能取；`str` ⇒ 文本表能取）。
+ *
+ * @returns {{instructions: number, counts: Map<number, number>}} 通过校验的指令数 / 各 cmd 条数
+ */
+export function validateCmdSchemas(text, entry) {
+    const groups = cmdSchemaGroups(entry);
+    const counts = new Map();
+    let instructions = 0;
+    if (groups.length === 0) return { instructions, counts };
+
+    let lineNo = 0;
+    let inBlock = false;
+    for (const raw of text.split(/\r?\n/)) {
+        lineNo += 1;
+        let line = raw;
+        if (inBlock) {
+            const end = line.indexOf('*/');
+            if (end < 0) continue;
+            line = line.slice(end + 2);
+            inBlock = false;
+        }
+        while (line.startsWith('/*')) {
+            const end = line.indexOf('*/');
+            if (end < 0) {
+                inBlock = true;
+                line = '';
+                break;
+            }
+            line = line.slice(end + 2);
+        }
+        line = line.trim();
+        if (line === '' || line.startsWith('//')) continue;
+        const m = /^([\w\-_]+)/.exec(line);
+        if (!m) continue;
+        const token = m[1];
+        const group = groups.find((g) => g.tokens.has(token));
+        if (!group) continue;
+
+        const where = `${entry.asm}:${lineNo}`;
+        const args = scanOperands(line.slice(token.length + 1), where);
+        const cmdArg = args[0];
+        if (!cmdArg) throw new Error(`[${entry.id}] ${where}: ${token} 缺少 cmd（操作数 1）`);
+        if (cmdArg.kind !== 'scalar') {
+            throw new Error(
+                `[${entry.id}] ${where}: ${token} 的 cmd 必须是 type 0 立即数，实际是 ${describeArg(cmdArg)}`,
+            );
+        }
+        const spec = group.byCmd.get(cmdArg.value);
+        if (!spec) {
+            const known = [...group.byCmd.keys()].map((c) => `cmd=${c}`).join(' / ');
+            throw new Error(
+                `[${entry.id}] ${where}: ${token} 的未知 cmd=${cmdArg.value}（本条目只登记 ${known || '（空表）'}）`,
+            );
+        }
+        if (args.length !== spec.argc) {
+            throw new Error(
+                `[${entry.id}] ${where}: ${token} cmd=${spec.cmd} 需要 ${spec.argc} 个操作数（含 cmd），` +
+                    `实际 ${args.length} 个`,
+            );
+        }
+        for (let i = 1; i < args.length; i += 1) {
+            const want = spec.kinds[i];
+            const caps = operandCaps(args[i]);
+            if (want === 'int' && !caps.int) {
+                throw new Error(
+                    `[${entry.id}] ${where}: ${token} cmd=${spec.cmd} 的第 ${i + 1} 个操作数要求 int，` +
+                        `实际是 ${describeArg(args[i])}`,
+                );
+            }
+            if (want === 'str' && !caps.str) {
+                throw new Error(
+                    `[${entry.id}] ${where}: ${token} cmd=${spec.cmd} 的第 ${i + 1} 个操作数要求 str，` +
+                        `实际是 ${describeArg(args[i])}`,
+                );
+            }
+        }
+        instructions += 1;
+        counts.set(spec.cmd, (counts.get(spec.cmd) ?? 0) + 1);
+    }
+    return { instructions, counts };
+}
+
 function buildOne(entry) {
     const asmPath = path.join(SOURCE_DIR, entry.asm);
     if (!fs.existsSync(asmPath)) {
@@ -116,7 +384,16 @@ function buildOne(entry) {
     const text = fs.readFileSync(asmPath, 'utf8');
     if (text.trim() === '') throw new Error(`[${entry.id}] 汇编源是空文件：${asmPath}`);
 
-    const bytes = assemble(text);
+    // ★ 本条目的指令表 = 引擎指令集 + 插件私有 opcode（`extraOpcodes`）。
+    //   同一份表必须**同时**喂 `assemble()` 与 `disassemble()`（否则往返自检在私有 opcode 上抛 unknown）。
+    const extra = entry.extraOpcodes ?? [];
+
+    // ★ I-1：`cmdSchema` 校验**先于** assemble —— 未知 cmd / cmd 非 type 0 / 个数 / 种类不符都在汇编期失败。
+    validateCmdSchemas(text, entry);
+
+    const table = buildOpcodeTable([...OPCODE_TABLE.entries, ...extra], 'plugin-bins');
+
+    const bytes = assemble(text, { table });
     if (bytes.length === 0) throw new Error(`[${entry.id}] assemble() 产出 0 字节`);
     if (bytes.length > MAX_BIN_BYTES) {
         throw new Error(
@@ -132,9 +409,11 @@ function buildOne(entry) {
     }
     if (header.isVer5) throw new Error(`[${entry.id}] 产物是 v5（要求 v4）`);
 
-    // 往返自检：disassemble → assemble 必须**逐字节**相同。
-    const back = disassemble(bytes);
-    const again = assemble(back);
+    // 往返自检：disassemble → assemble 必须**逐字节**相同（两处都传同一份表）。
+    const back = disassemble(bytes, { table });
+    // 反汇编输出也必须过同一份 schema（否则"能反汇编、不能再汇编"的私有 opcode 会漏出去）。
+    validateCmdSchemas(back, entry);
+    const again = assemble(back, { table });
     if (!bytesEqual(again, bytes)) {
         let where = 0;
         while (where < bytes.length && where < again.length && bytes[where] === again[where]) where += 1;

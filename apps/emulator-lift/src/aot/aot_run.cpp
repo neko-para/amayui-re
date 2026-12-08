@@ -35,6 +35,7 @@
 
 #include "aot/aot_dispatch.h"
 #include "aot/aot_plugin_opcode.h"  // POC：插件私有 opcode 0x3F0 的 handler 表 patch（块边界惰性一次）
+#include "aot/aot_plugin_script_opcode.h"  // 产品：插件私有 opcode 0x3F2 的 handler 表 patch（每块比较）
 #include "aot/call_diag.h"    // 临时诊断：`LIFT_CALL_DIAG=1`（缺省零输出 / 每派发一次表查找判定）
 #include "aot/memcpy_diag.h"  // 临时诊断：`LIFT_MEMCPY_DIAG=1`（缺省零输出 / 每派发一次 bool）
 #include "core/lift_instrument.h"  // `LIFT_INSTRUMENT`：每派发 / 每 shim 仪器的编译期门
@@ -858,6 +859,8 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
         //     发号的桩 EA（⛔ 不写字面量）。之后每 4096 个块边界抽检一次被重填（见 .cpp 的 POC 口径）。
         //   ★ 放在 ⑥ 分派之前：本块就是插件 scriptlet 的某一条时，表项必须已经指向桩 EA。
         pluginTextOpcodeProbe(cpu_);
+        // ★ 产品槽 `0x3F2`：自己的表项、自己的状态（⛔ 不覆盖 POC 的 0x3F0 表项）。顺序在 POC 之后。
+        pluginScriptOpcodeProbe(cpu_);
 
         // ---- ⑥ 分派：shim 桩 EA → `lift_shim`；否则派发表 → `lift_cc_<根>`；都不是 ⇒ 响亮停 ----
         //   ★ 桩 EA 的判据与解释器同一份来源：`ShimRegistry` 的桩页（AOT 没有块缓存）。

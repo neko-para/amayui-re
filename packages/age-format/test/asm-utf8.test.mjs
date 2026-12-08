@@ -8,7 +8,7 @@
  * ★ 每条都写成"改哪一处会让它红"的形状（设计 §7 的表格）；断言里尽量用**字面量**（哈希、偏移、字节），
  *   而不是从被测实现里抄一份期望值 —— 否则"实现改了、期望跟着改"仍然绿。
  *
- * ★ 插件指令 `0x3F0`（5 个操作数：槽/x/y/字号/文本）**不进** `instruction-set.json`（spec 冻结），
+ * ★ 插件指令 `0x3FE`（5 个操作数：槽/x/y/字号/文本）**不进** `instruction-set.json`（spec 冻结），
  *   测试自己 `buildOpcodeTable` 扩一张表（设计 §4.5「表扩展」）。`0x1A7` 必须仍是 argc 1。
  */
 import { test } from 'node:test';
@@ -36,9 +36,9 @@ const HEAD_V5 = [
   '',
 ];
 
-/** 插件工具链的表：本包自带的四列 + 私有 `0x3F0`（argc 5） */
+/** 插件工具链的表：本包自带的四列 + 私有 `0x3FE`（argc 5） */
 const PLUGIN_TABLE = buildOpcodeTable(
-  [...OPCODE_TABLE.entries, { opcode: 0x3f0, argc: 5, name: 'i3f0', aliases: [] }],
+  [...OPCODE_TABLE.entries, { opcode: 0x3fe, argc: 5, name: 'i3fe', aliases: [] }],
   'test-plugin',
 );
 
@@ -93,7 +93,7 @@ function buildV4Bin(codeWords, strings) {
 // ─────────────────────────────────────────────────────────── T1：文本语法 → UTF-8 字节
 
 test('ASM-UTF8：u"…" 写成 UTF-8 字节（不是 CP932），首条是生成的 comment 元数据', () => {
-  const bin = mk(['i3f0 29 8 8 14 u"天結"']);
+  const bin = mk(['i3fe 29 8 8 14 u"天結"']);
 
   // ① 第 0 条是 `0x1A7 comment`，argc 1 的 type 2 操作数
   assert.equal(u32(bin, 0x3c), 0x1a7, '第 0 条必须是生成的 comment');
@@ -109,14 +109,14 @@ test('ASM-UTF8：u"…" 写成 UTF-8 字节（不是 CP932），首条是生成�
   assert.equal(meta.stringOffset, 0x3c + 56);
 
   // ④ u"天結" 的字节是 UTF-8，**不是** CP932（0x93 0x56 0x8c 0x8b）
-  assert.equal(u32(bin, 0x6c), 2, 'i3f0 的第 5 个操作数（下标 4）是 type 2');
+  assert.equal(u32(bin, 0x6c), 2, 'i3fe 的第 5 个操作数（下标 4）是 type 2');
   const textOffset = 0x3c + u32(bin, 0x70) * 4;
   assert.deepEqual([...rawStringAt(bin, textOffset)], [0xe5, 0xa4, 0xa9, 0xe7, 0xb5, 0x90]);
   assert.notDeepEqual([...rawStringAt(bin, textOffset)], [0x93, 0x56, 0x8c, 0x8b], '⛔ 不许静默编成 CP932');
 
   // ⑤ 反汇编把它还原成 `u"…"`，且重汇编逐字节相同
   const text = disassemble(bin, { table: PLUGIN_TABLE });
-  assert.ok(text.includes('i3f0 29 8 8 14 u"天結"'), text);
+  assert.ok(text.includes('i3fe 29 8 8 14 u"天結"'), text);
   assert.ok(bytesEqual(assemble(text, { table: PLUGIN_TABLE }), bin), 'canonical 往返必须逐字节相同');
 });
 
@@ -154,14 +154,14 @@ test('ASM-UTF8：字符串内容以 u 结尾（"…u"）不得被误认成 u" �
 
 test('ASM-UTF8：disassemble 把元数据覆盖的串还原成 u"…"，未覆盖的仍按 CP932', () => {
   const bin = mk([
-    'i3f0 29 8 8 14 u"天結"',
+    'i3fe 29 8 8 14 u"天結"',
     'comment "note"',
-    'i3f0 29 8 14 14 "POC"',
+    'i3fe 29 8 14 14 "POC"',
   ]);
   const text = disassemble(bin, { table: PLUGIN_TABLE });
-  assert.ok(text.includes('i3f0 29 8 8 14 u"天結"'), text);
+  assert.ok(text.includes('i3fe 29 8 8 14 u"天結"'), text);
   assert.ok(/\ncomment "note"\n/.test(text), '普通 comment 保持原样（不带 u）');
-  assert.ok(/i3f0 29 8 14 14 "POC"\n/.test(text), 'ASCII 的普通串仍按 CP932 渲染（不带 u）');
+  assert.ok(/i3fe 29 8 14 14 "POC"\n/.test(text), 'ASCII 的普通串仍按 CP932 渲染（不带 u）');
   assert.ok(text.includes('comment "@amayui-utf8;1;1/4/6/3b3a6035"'), '元数据行照常显示（占位对齐 BIN 的 pos/label）');
   // 再往返一次仍是 canonical
   assert.ok(bytesEqual(assemble(text, { table: PLUGIN_TABLE }), bin));
@@ -170,7 +170,7 @@ test('ASM-UTF8：disassemble 把元数据覆盖的串还原成 u"…"，未覆�
 // ─────────────────────────────────────────────────────────── T4：canonical 往返
 
 test('ASM-UTF8：带元数据的 BIN 反汇编→重汇编逐字节相同（canonical）', () => {
-  const bin = mk(['comment u"いち"', 'i3f0 29 8 8 14 u"天結"']);
+  const bin = mk(['comment u"いち"', 'i3fe 29 8 8 14 u"天結"']);
   const text = disassemble(bin, { table: PLUGIN_TABLE });
   const back = assemble(text, { table: PLUGIN_TABLE });
   assert.equal(back.length, bin.length);
@@ -381,11 +381,11 @@ function readUtf8Header(bin) {
 // ─────────────────────────────────────────────────────────── T11：失效只影响命中的那条
 
 test('ASM-UTF8：逐条 hash ⇒ 只改第 2 个串时第 1 个串仍按 UTF-8（strict:false 下 report 只记 1 条）', () => {
-  const bin = mk(['comment u"いち"', 'i3f0 29 8 8 14 u"に"']);
+  const bin = mk(['comment u"いち"', 'i3fe 29 8 8 14 u"に"']);
   const meta = readUtf8Metadata(bin);
   assert.equal(meta.entries.length, 2);
 
-  // 第 2 个串（i3f0 的 op 4）第一个字节改掉；长度不变
+  // 第 2 个串（i3fe 的 op 4）第一个字节改掉；长度不变
   const first = meta.stringOffset + stringStorageBytes(meta.payload.length);
   const second = first + stringStorageBytes(meta.entries[0].len);
   const bad = Uint8Array.from(bin);

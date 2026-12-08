@@ -31,15 +31,6 @@ struct GenBlock {
     std::uint32_t ea = 0;
     std::vector<lift::Insn> insns;
     bool terminated = false;  // 最后一条是不是控制流（false ⇒ 落空到下一个 leader）
-    // ★ fork（`lift-gen --fork`，`aot/fork.txt`）：非空 ⇒ **本块的指令一条都不发射**，
-    //   块体换成一次宿主调用 `call i32 @<replace_shim>(ptr %st, ptr %mem, i32 <块首 EA>)`，
-    //   之后按**原块尾**的后继走（静态 `jmp` ⇒ 原来的边；顺序落空 ⇒ 原来的下一条）。
-    //   为什么保留 `insns`：`genBlockEdges` / flags 活性 / GPR 活性 / 分区都用它 ⇒ 删掉会让
-    //   "这个块原来去哪"消失。语义上"该块被宿主 shim 替换"= 这个 shim 拥有该块的副作用，
-    //   后继关系仍然由原来的控制流指令决定（⛔ 不是新发明一种跳转）。
-    //   ★ 只允许**终结点 = 静态 `jmp` 或非终结（顺序落空）**的块：`call` / `ret` / 间接 `jmp`
-    //     的"后继"是运行期才知道的，换块会把返回地址 / 栈状态的所有权拆成两半 ⇒ 清单解析期硬拒。
-    std::string replace_shim;
 };
 
 // 一个入口函数（分量）的产物。`blocks` / `entries` 一律**升序**（确定性来自容器本身的顺序）。
@@ -315,11 +306,6 @@ struct GenEmitStats {
     bool used_lift_shim_reg = false;     // ★ A：决定发不发 `declare i32 @lift_shim_reg(i32, i32, i32, ptr, ptr)`
     bool used_lift_clock_ms_direct = false;  // ★ direct-clock：决定发不发 `declare i32 @lift_clock_ms_direct(...)`
     bool used_lift_peek_direct = false;      // ★ Peek direct：决定发不发 `declare i32 @lift_peek_direct(...)`
-    // ★ fork（`--fork`）：被替换块的站点数 / 用到的宿主 shim 名（升序 ⇒ 确定性）。
-    //   `declare` 由 `used_fork_shim` 决定；名字集合只决定发哪几条（⛔ 不按名字排序以外的顺序）。
-    bool used_fork_shim = false;
-    std::uint64_t fork_block_sites = 0;
-    std::set<std::string> fork_shims;
 };
 
 // =====================================================================================

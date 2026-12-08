@@ -23,16 +23,17 @@ local_vars = { 20 0 2 3 0 1 }
 //       b  start            c  turn            d  rem
 //       e  h（面板高）       f  y（行 y）
 //       10 key（0x10C00+slot） 11 tmp           12 line
-//   ptr 0 = 取数表指针（type 12）；string-ptr 0 = 名字记录地址（type 14）；string 0 = 行缓冲（type 11）
+//   ptr 0 = 取数表指针（type 12）；string-ptr 0 = 名字记录地址（type 14）。
+//   string 0（type 11）已不再作行缓冲 —— 数字 / 标签文本由下面 `0x3F2` 的 `%d` 物化。
 //
-// ---- 名字行 / 标签行的 opcode 集中点（★ 只有下面这几条 `draw-string`）----
-//   本轮全部用 **stock `0x204`**（CP932 字节串；标签 `出 / 上限 / 次 / 回合 / 已达上限 / 本回合`
-//   全部 JIS 可编码）。fork 的 UTF-8 / Std face 就绪后**只改这几条**（换私有 opcode 或加 face 实参），
-//   名字链（`0x61` 落点 + 名字池基址）与数字链（`0x192/0x193`）一行不动。
-//   ⚠ 若实测 `0x204` 不吃 type 14（`local-string-ptr`，§7-3），名字那一行退回 `0x192` 中转：
-//     在 `lookup-array (local-string-ptr 0) …` 之后插一条
-//         set-string (local-string 1) (local-string-ptr 0)
-//     并把该条 `draw-string` 的文本操作数改成 `(local-string 1)`（多 20 B，其余不变）。
+// ---- 文本行的 opcode 集中点（★ 只有下面这五条 `plugin-op`）----
+//   全部走**插件私有指令 `0x3F2` + `cmd=0`（draw-text）**：
+//   `docs/03-emulator/utf8-text-bridge-design.md` §2 / §7。
+//   参数顺序 = `cmd tex x y size color style int0 int1 text`；文本由宿主栅格化进纹理槽 41，
+//   `0x1FB` 的键带 / dst 与相机变换照旧由本文件末尾那条 `draw-texture` 提交。
+//   · 名字行：`text` 操作数是 **type 14**（`local-string-ptr 0` = 名字记录地址），`style = 2`（CP932 → Amayui CN）；
+//   · 标签 / 数字行：文本是 **`u"…"`（type 2，UTF-8 + Std face）**，`style = 0`，`int0/int1` 按出现顺序吃 `%d`。
+//   ⛔ 不再写引擎字体状态（字号 / 主色 / 副色三条已删），也不再做"整数 → 文本"的拼接。
 //
 // 键带：绘制键 = `0x10C00 + slot`（1..31 ⇒ 0x10C01..0x10C1F）。
 //   ★ 2026-12-08 逐帧 draw 序普查：旧基址 `0x3B40` 只保证在
@@ -77,10 +78,6 @@ mul (local-int 1) (local-int 0) 68
 jcc (local-int 0) label_00000020 ffffffff
 // 清上一批可能残留的整段键（4 张表；不碰纹理）；带清 `[0x10C00, 0x10C00+32)`
 detach-texture 10c00 20
-// 字体状态（引擎唯一字体对象）：字号 / 主色 / 副色 —— 只在本批第一块写一次，减少泄漏面（§6-11）
-i075 f
-i076 ffffff
-i077 0
 // 建 HUD 纹理：槽 0x29，224 × (6 × 104 = 624)；种类 0（设计 §2.2）
 // ★ 2026-12-08 更正：早先读到的"本纹理上的 `0x20B` 填充零像素 / 已知缺陷 A"是**误判** ——
 //   填充一直是对的（guest 纹理 / GPU 下载 / 采样 texel 都是 FF101820），看不见的真因是
@@ -161,8 +158,8 @@ lookup-array (local-string-ptr 0) (global-string 17ab6) (local-int 7)
 mul (local-int f) (local-int 12) 12
 add (local-int f) (local-int f) (local-int 1)
 add (local-int f) (local-int f) 4
-// ★ 名字行（stock 0x204；fork 后只换这一条）
-draw-string 29 8 (local-int f) (local-string-ptr 0)
+// ★ 名字行（type 14 记录地址；style=2 ⇒ CP932 → Amayui CN）
+plugin-op 0 29 8 (local-int f) f ffffff 2 0 0 (local-string-ptr 0)
 add (local-int 12) (local-int 12) 1
 label_00000070
 add (local-int 2) (local-int 2) 1
@@ -170,27 +167,28 @@ jmp label_00000060
 label_00000080
 
 // ============================================================================
-// 数量行：`出 <spawned> / 上限 <cap>`（局部字符串 0；`0x193` 把整数十进制化）
+// 数量行：`出 <spawned> / 上限 <cap>`（`%d` 由宿主按出现顺序吃掉 int0/int1）
 // ============================================================================
 lookup-array (local-ptr 0) (global-int 56944) (local-int 6)
 mov (local-int 8) (local-ptr 0)
 lookup-array (local-ptr 0) (global-int 14d89a) (local-int 6)
 mov (local-int 9) (local-ptr 0)
-set-string (local-string 0) "出 "
-concat (local-string 0) (local-string 0) (local-int 8)
-concat (local-string 0) (local-string 0) " / 上限 "
-concat (local-string 0) (local-string 0) (local-int 9)
 mul (local-int f) (local-int 3) 12
 add (local-int f) (local-int f) (local-int 1)
 add (local-int f) (local-int f) 4
-draw-string 29 8 (local-int f) (local-string 0)
+// ★ 数量行（UTF-8 type 2；style=0）
+plugin-op 0 29 8 (local-int f) f ffffff 0 (local-int 8) (local-int 9) u"出 %d / 上限 %d"
 
 // ============================================================================
-// 下次行：spawned >= cap ⇒ `已達上限`；rem = start + spawned*interval - turn；
+// 下次行：spawned >= cap ⇒ `已达上限`；rem = start + spawned*interval - turn；
 //         rem <= 0 ⇒ `本回合`；否则 `次: <rem> 回合`
-// ⚠ 文本是 **CP932**（stock `0x204` 的字节串）⇒ 「达」(U+8FBE) 编不出去，这里用 JIS 形的
-//   「達」(U+9054)。fork 的 UTF-8 路径接管标签行之后可以改回简化字（只动这一条 `set-string`）。
+// ★ 三条都是 UTF-8（`u"…"`，type 2）+ style=0；`%d` 吃 int0 = rem（`local-int d`）。
 // ============================================================================
+// y = bandY + 4 + (n + 1) * 18（三条分支共用）
+add (local-int 11) (local-int 3) 1
+mul (local-int f) (local-int 11) 12
+add (local-int f) (local-int f) (local-int 1)
+add (local-int f) (local-int f) 4
 gre (local-int 5) (local-int 8) (local-int 9)
 jcc (local-int 5) label_00000090 ffffffff
 lookup-array (local-ptr 0) (global-int 14d868) (local-int 6)
@@ -203,23 +201,14 @@ add (local-int d) (local-int d) (local-int b)
 sub (local-int d) (local-int d) (local-int c)
 gre (local-int 5) (local-int d) 1
 jcc (local-int 5) label_000000b0 ffffffff
-set-string (local-string 0) "本回合"
+plugin-op 0 29 8 (local-int f) f ffffff 0 0 0 u"本回合"
 jmp label_000000a0
 label_000000b0
-set-string (local-string 0) "次: "
-concat (local-string 0) (local-string 0) (local-int d)
-concat (local-string 0) (local-string 0) " 回合"
+plugin-op 0 29 8 (local-int f) f ffffff 0 (local-int d) 0 u"次: %d 回合"
 jmp label_000000a0
 label_00000090
-set-string (local-string 0) "已達上限"
+plugin-op 0 29 8 (local-int f) f ffffff 0 0 0 u"已达上限"
 label_000000a0
-// y = bandY + 4 + (n + 1) * 18
-add (local-int 11) (local-int 3) 1
-mul (local-int f) (local-int 11) 12
-add (local-int f) (local-int f) (local-int 1)
-add (local-int f) (local-int f) 4
-// ★ 标签行（stock 0x204；fork 后只换这一条）
-draw-string 29 8 (local-int f) (local-string 0)
 
 // ============================================================================
 // 提交绘制项：键 = 0x10C00 + slot（同键覆盖）；dst = scratch 里的引擎 dst（§9）
