@@ -33,7 +33,7 @@
 #include "gen/lift_gen_emit.h"
 #include "check.h"
 #include "core/image.h"
-#include "core/guest_token.h"  // M2′ 的令牌不变量（`shim.invoke` 检查点）
+#include "core/guest_token.h"  // Peek 快路径的令牌不变量（`shim.invoke` 检查点 / 观察者 `heldByCurrentThread`）
 #include "core/insn.h"
 #include "win32-obj/control_input.h"    // M4：控制层在快路径上仍要走读点
 #include "win32-obj/host_window.h"      // M4：消息队列 / 读点观察者
@@ -609,6 +609,8 @@ void caseDifferential() {
 //   判据 = `runtime/shim_clock_fast.h` 的 `clockMsShimFastAllowed`（五个前提）；
 //   执行 = `liftClockMsShimFast`（AOT 臂的真实形状：`%st` 是 `liftRegsView(cpu)` 的**别名**）。
 //   守的是两件事：① 前提表（任一不成立必须回退）；② 执行结果与 `lift_shim_id` 逐位相同。
+//   ★ 2026-12-09 用户裁决：clock 叶子**不取 `GuestToken`**（只读 Clock 与自己的 `[esp]`，不碰容器）
+//     ⇒ 原来的「clock 快路径必须持令牌」断言（S1-2）已删；令牌纪律只由 peek/observer-token 守。
 // ---------------------------------------------------------------------------------------
 void caseTrampolineClockFast() {
     Rig rig;
@@ -664,17 +666,11 @@ void caseTrampolineClockFast() {
     LIFT_CHECK_EQ_U32(newv.r[0], 1234567890u);            // EAX = 注入时钟的 ms
     LIFT_CHECK_EQ_U32(newv.r[4], kStackTop - 0x40u + 4u);  // ESP 只 +4
     LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(newv.insns), 777);
-    // ★ 复审 S1-2：快路径**必须**持 `GuestToken`（并在持有时过 `shim.invoke` 检查点）。
-    //   没有 Guard 的 `check()` 会记一次 violation ⇒ 这条会红。
-    {
-        lift::guestToken().arm(/*profile=*/false);
-        const std::uint64_t v0 = lift::guestToken().violations();
-        armState(rig, &shadow);
-        (void)lift::liftClockMsShimFast(cpu, *d0);
-        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(lift::guestToken().violations()),
-                          static_cast<std::int64_t>(v0));
-        lift::guestToken().disarm();
-    }
+    // ★ 复审 S1-2 的「clock 快路径必须持 `GuestToken`」断言已按 2026-12-09 用户裁决**删除**：
+    //   令牌是为"guest 可见共享容器只在令牌里访问"服务的，而 `liftClockMsShimFast` 只读 `Clock`
+    //   （seqlock 一致快照）+ 本执行流自己的 `[esp]`，不碰容器 / 观察者 ⇒ 它本来就不该取令牌。
+    //   ⛔ 不要把它改写回"必须持令牌"；也不要因此改 `expectSame(...)` 那几条逐位差分（它们才是本用例的判据）。
+    //   ★ 令牌纪律的唯一守卫仍在 peek 侧：下面的 `lift-shim-import/peek-observer-token`（`obs.held`）。
     std::printf("M2': clock_fast +1, EAX=%08X ESP=%08X EIP=%08X\n", newv.r[0], newv.r[4], newv.eip);
 }
 

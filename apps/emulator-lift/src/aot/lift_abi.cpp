@@ -521,8 +521,8 @@ extern "C" std::uint32_t lift_shim_reg(std::uint32_t import_index, std::uint32_t
 //   只在"命中"之后多一步：能快就**执行既有叶子** `liftClockMsShimFast`，不能快就返回 `stub_ea`
 //   交回 trampoline（`[aot-shim]` / 后置段 / `requireClock` 诊断全部保留）。
 //
-//   ⛔ 本函数**不写时钟语义**：`nowMs()` / GuestToken / `shimNoteCall` / EAX/ESP/EIP 的写法全在
-//      `liftClockMsShimFast` 里（唯一一份）。
+//   ⛔ 本函数**不写时钟语义**：`nowMs()` / `shimNoteCall` / EAX/ESP/EIP 的写法（以及"为什么这个叶子
+//      **不取 `GuestToken`**："只读 Clock + 自己的 `[esp]`，不碰容器"）全在 `liftClockMsShimFast` 里（唯一一份）。
 //   ⛔ 不复制 dispatch：gate 失败仍只有 `lift_dyn(cpu, st, regv)` 这一条回退。
 // ---------------------------------------------------------------------------------------
 namespace {
@@ -649,18 +649,24 @@ std::uint32_t liftClockMsShimFast(X86& cpu, const ShimDef& def) {
     g_clockFastCalls.fetch_add(1u, std::memory_order_relaxed);  // 热路径 ⇒ OFF 档编译期消失
 #endif
     // 记账：绕开了 `invokeById` ⇒ `prepareLocked` 那两笔在这里补（与 trampoline 老路同一口径）。
+    //   ★ `called`/`call_count` 由 `shimNoteCall` 用 `std::atomic_ref` 写（与 `prepareLocked` 同一对字段）
+    //     ⇒ 本身不依赖令牌。
     shimNoteCall(def);
-    // ★ 令牌（复审 S1-2 的收窄）：`invokePrepared` 的不变量是"**每次 shim 调用都持 `GuestToken`**"，
-    //   M2′ 只是把 shim 的**执行**换成直算，不换这条纪律 ⇒ 与 `invokePrepared:652-663` 逐字同序：
-    //   `Guard` + `check("shim.invoke")` + 在 Guard 内读时钟。⛔ 不要为省 ~15 ns 去掉它
-    //   （去令牌是 design 的 D 步，前提是 `Clock` 的暂停三字段原子化，本单不做）。
+    // ★★ 本叶子**不取 `GuestToken`**（2026-12-09 用户裁决：「获取时间本来就不需要 token」）：
+    //   它只做两件**只读**事 —— ① 读**本执行流自己**栈顶的返回地址（`[esp]`：上面那条 `call` 刚 push 的，
+    //   别的执行流不写同一份栈）；② `lift_now_ms(cpu)` = `Clock::nowMs()`。
+    //   · `Clock` 的暂停三字段由 `seq_` 的 **seqlock** 包成一次一致快照（`core/clock.h` 的 `snap()`），
+    //     读者本来就可以与 `Control::serve` 的 freeze/unfreeze 并发 —— winmm 的第二执行流就是这么读的
+    //     ⇒ 跨线程一致性**不靠令牌**，靠 seqlock（旧注释「前提是暂停三字段原子化」早已落地）。
+    //   · 它**不碰**任何 guest 可见共享容器（GuestHeap / HandleTable / Vfs / ComRegistry / SurfaceArena /
+    //     guest 内存账本 —— `GuestToken` 的不变式只覆盖这些，见 `core/guest_token.h` 文件头），
+    //     也不跑观察者 / 消息队列（那是 `liftPeekShimFast`，令牌照旧）。
+    //   ⛔ 不要"为了对称"把令牌加回来：主线程块边界已持有时这里只是多一对重入取/放；feeder 上则是
+    //      真的抢一次 mutex ⇒ 两处都是纯税，且没有任何容器访问需要它保护。
+    //   ⚠ `rd32` 与 guest 指令的普通读是**同一个入口**（直接 `memcpy`；`LIFT_SAFE_MEMORY=1` 时多一次
+    //     只读的 `committed()` 检查）⇒ 它不是容器访问：令牌从来不是 guest 内存读的保护。
     const std::uint32_t ret = cpu.mem->rd32(cpu.esp());  // = `invokePrepared` 的第一条
-    std::uint32_t ms = 0;
-    {
-        GuestToken::Guard shim_token(guestToken());
-        guestToken().check("shim.invoke");  // 与 `invokePrepared` 同一个检查点（计数不丢）
-        ms = lift_now_ms(cpu);              // 唯一一份时钟读数（⛔ 不复制公式）
-    }
+    const std::uint32_t ms = lift_now_ms(cpu);           // 唯一一份时钟读数（⛔ 不复制公式）
     cpu.eax() = ms;
     cpu.esp() += 4u;  // stdcall 0 参 ⇒ 只弹返回地址
     cpu.eip = ret;

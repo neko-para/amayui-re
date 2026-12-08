@@ -46,12 +46,15 @@ inline bool clockMsShimFastAllowed(const X86& cpu, const ShimDef* def, bool trac
 
 // 执行一个 ClockMs shim（**等价于** `invokePrepared` 对 `timeGetTime` 的全部可见效果）：
 //   `called` / `call_count` 记账（`atomic_ref`，与 `prepareLocked` 同一口径）
-//   → 读 `[esp]`（返回地址）→ **取 `GuestToken` + `check("shim.invoke")`** → `EAX = Clock::nowMs()`
+//   → 读 `[esp]`（返回地址）→ `EAX = Clock::nowMs()`
 //   → `ESP += 4`（stdcall 0 参）→ `EIP = 返回地址` → 返回返回地址（= 派发循环里的 `next`）。
 // ⛔ 不写任何 guest 内存（`timeGetTime` 没有出参）；⛔ 不建 `ShimCall`。
 // ⛔ 不写 EFLAGS / 其余 6 个 GPR / x87 / SSE（`shimTimeGetTime` 只写 `call.result`）。
-// ★ 令牌**必须取**（复审 S1-2）：`invokePrepared` 的不变量是"每次 shim 调用都持令牌"，
-//   本函数只是换"怎么执行"，不换这条纪律 ⇒ 与 `invokePrepared:652-663` 逐字同序。
+// ★ **不取 `GuestToken`**（2026-12-09 用户裁决：「获取时间本来就不需要 token」）：本叶子只读
+//   `Clock`（`nowMs()` 的暂停三字段由 `seq_` 的 seqlock 包成一致快照 ⇒ 读者可与 freeze/unfreeze
+//   并发，winmm 第二执行流本来就这么读）与本执行流自己的 `[esp]`；**不碰** guest 可见共享容器、
+//   不跑观察者 / 消息队列 ⇒ 不在 `GuestToken` 的临界区里。
+//   令牌仍是 `invokePrepared` / `liftPeekShimFast` 的不变式（那两条路径真会碰容器 / 观察者）。
 std::uint32_t liftClockMsShimFast(X86& cpu, const ShimDef& def);
 
 }  // namespace lift
