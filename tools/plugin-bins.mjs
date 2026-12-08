@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * tools/plugin-bins.mjs —— **静态插件脚本 BIN 的分发前构建**（汇编源 → `dist/plugin-bins/*.BIN`）
+ * tools/plugin-bins.mjs —— **静态插件脚本 BIN 的构建**（汇编源 → 插件目录 `scripts/plugins/bins/*.BIN`）
  *
  * 经派发器：`pnpm tools plugin-bins`（也可独立跑：`node tools/plugin-bins.mjs`）。
  *
@@ -17,16 +17,14 @@
  *   ④ 长度 ≤ 64 KiB（宿主 `mountScriptFiles` 的上限）；⑤ `assemble(disassemble(bytes))` 逐字节相同；
  *   ⑥ 产物落盘后回读与内存字节相同。
  *
- * ★ ⛔ 产物不入库（`dist/` 整棵被 `.gitignore` 忽略）。`--check` 只核对在场产物与源一致（发布前置用）。
- * ★ 默认**再写一份**到 `apps/emulator-lift/scripts/plugins/bins/`（开发期运行宿主的第二搜索路径；
- *   该目录也 gitignored）—— 这样 `out/` 与 `out-user/` 都不用再手动 `--out-dir`。
+ * ★ ⛔ 产物不入库（`apps/emulator-lift/scripts/plugins/bins/` 已 gitignore）。`--check` 只核对在场产物与源一致（发布前置用）。
  *
  * 怎么查：`node tools/plugin-bins.mjs --list`（有哪些条目 / 源 / 产物）
  * 怎么改：加一个 BIN ⇒ 往下面的 `BINS` 表加一条（`id` 只做显示，`name` 是宿主文件表名）。
  *
  * 用法：
- *   node tools/plugin-bins.mjs                      # 构建全部 → dist/plugin-bins/（并写 dev 副本）
- *   node tools/plugin-bins.mjs --out-dir <dir>      # 换产物目录（⭐ 跑模拟器时用 <distRoot>/plugin-bins）
+ *   node tools/plugin-bins.mjs                      # 构建全部 → 插件目录 `scripts/plugins/bins/`
+ *   node tools/plugin-bins.mjs --out-dir <dir>      # 换产物目录（缺省 = 插件目录 `bins/`）
  *   node tools/plugin-bins.mjs --check               # 只核对（不写盘；不一致 ⇒ 退出码 1）
  *   node tools/plugin-bins.mjs --list                # 打印条目
  *   node tools/plugin-bins.mjs HUD                  # 只构建某个 id
@@ -49,10 +47,8 @@ import { REPO_ROOT } from './lib/paths.mjs';
 /** BIN 的长度上限（与宿主 `mountScriptFiles` 的 64 KiB 保护一致）。 */
 export const MAX_BIN_BYTES = 64 * 1024;
 
-/** 产物缺省目录（设计 §4；`dist/` 整棵 gitignore）。 */
-export const DEFAULT_OUT_DIR = path.join(REPO_ROOT, 'dist', 'plugin-bins');
-/** 开发期运行（`out/` / `out-user/`）的宿主**第二个**搜索路径：插件模块目录的 `bins/`（gitignored）。 */
-export const DEV_OUT_DIR = path.join(REPO_ROOT, 'apps', 'emulator-lift', 'scripts', 'plugins', 'bins');
+/** 产物缺省目录 = **插件目录的 `bins/`**（与插件同目录；该目录 gitignore）。 */
+export const DEFAULT_OUT_DIR = path.join(REPO_ROOT, 'apps', 'emulator-lift', 'scripts', 'plugins', 'bins');
 
 /** 源目录（入库的**文本**；⛔ 不放 `.BIN`）。 */
 const SOURCE_DIR = path.join(REPO_ROOT, 'apps', 'emulator-lift', 'scripts', 'plugin-bins');
@@ -65,7 +61,7 @@ const V4_SIGNATURE = 'SYS4450 ';
  *
  * · `id` = 命令行选择 / `manifest.json` 的键；
  * · `asm` = 相对 `apps/emulator-lift/scripts/plugin-bins/` 的汇编源；
- * · `out` = 产物文件名（宿主 `mountScriptFiles` 的 `path` 相对 `<distRoot>/plugin-bins/`）；
+ * · `out` = 产物文件名（宿主 `mountScriptFiles` 的 `path` 相对 `<distRoot>/plugin-bins/` 或插件目录 `bins/`）；
  * · `name` = 挂进 zone-6 文件表的条目名（宿主加 `$6$` 前缀）。
  */
 export const BINS = [
@@ -80,11 +76,11 @@ export const BINS = [
 /** 域声明（`tools/cli.mjs` 的地图从各工具的 `DOMAIN` / `OPERATIONS` 派生）。 */
 export const DOMAIN = {
     id: 'plugin-bins',
-    title: '插件脚本 BIN：汇编源 → `dist/plugin-bins/*.BIN`（分发前构建 + 往返自检）',
+    title: '插件脚本 BIN：汇编源 → 插件目录 `bins/*.BIN`（构建 + 往返自检）',
     data: [
         '`apps/emulator-lift/scripts/plugin-bins/*.asm.txt`（**入库的汇编源** = 唯一真源；⛔ 不入库 `.BIN`）',
-        '`dist/plugin-bins/*.BIN` + `manifest.json`（**生成物**；`dist/` 整棵 gitignore）',
-        '消费方：插件的 `ctx.mountScriptFiles([{ name, path }])`（宿主按 `<distRoot>/plugin-bins/` 读）',
+        '`apps/emulator-lift/scripts/plugins/bins/*.BIN` + `manifest.json`（**生成物**；该目录 gitignore）',
+        '消费方：插件的 `ctx.mountScriptFiles([{ name, path }])`（宿主按 `<distRoot>/plugin-bins/` 或 `<插件模块目录>/bins/` 读）',
     ],
     access: 'rw（唯一写入口 = 本文件；源是人工编辑的文本）',
     tool: 'tools/plugin-bins.mjs',
@@ -296,13 +292,6 @@ export function main(argv = process.argv.slice(2)) {
     }
     const manifestPath = writeManifest(args.outDir, results);
     process.stdout.write(`manifest: ${manifestPath}\n`);
-    // ★ 开发期运行的宿主**第二搜索路径** = 插件模块目录的 `bins/`（`plugin_script_bins.cpp` 的
-    //   `pluginBinsDir`）。默认再写一份，免得每次跑模拟器前手动 `--out-dir`；`dist/` 仍是发布件。
-    if (path.resolve(args.outDir) !== path.resolve(DEV_OUT_DIR)) {
-        for (const r of results) writeOne(r, DEV_OUT_DIR);
-        writeManifest(DEV_OUT_DIR, results);
-        process.stdout.write(`dev: ${DEV_OUT_DIR}\n`);
-    }
     return 0;
 }
 
