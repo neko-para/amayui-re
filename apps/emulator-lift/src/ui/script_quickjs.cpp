@@ -4965,6 +4965,26 @@ void pumpImpl(Impl& impl, lift::ui::PluginCallHost* host, const lift::plugin::Bu
         impl.clearWaitAnys();
         return;
     }
+    // ★ C2（2026-12-09）：**无事可做 ⇒ 早退**（在任何取钟之前 —— `steadyNowNs()` 与
+    //   `pluginThreadCpuNs()` 一条都不读）。读点泵是生产里唯一"每个 guest 输入读点都响"的宿主回调
+    //   （`PluginHost::onReadPoint`），空转时它原来要付：1 次墙钟 + **2 次内核读钟**
+    //   （`QueryThreadCycleTime`，见 `Budget`）+ 7 字段保存-恢复 + 空 drain。
+    //
+    //   判据 = 两半，都能从本函数体直接读出来（⛔ 不是缓存 / 第二份状态）：
+    //     ① **四张"待推进"表全空** —— 本函数**全部**到期 / settle 来源都只按这些表遍历：
+    //        `delays`（①a 墙钟到期）/ `onces`（① 超时）/ `wait_anys`（①b 组超时）/ `tasks`（③ settle）；
+    //     ② **runtime 没有 pending job** —— `drainPendingJobs()`（②）的唯一输入就是 `rt->job_list`
+    //        （`JS_ExecutePendingJob` 与 `JS_IsJobPending` 读同一个链表：`third_party/quickjs-ng/quickjs.c:2512`）。
+    //   ⇒ 两半都成立时继续往下跑只会走"空遍历 / 空 drain / 空 settle"：`timeout_reason` / `wait_any_reason`
+    //   / `drain_err` 恒空、`fail()` 不可达 ⇒ 除 7 字段的保存-恢复外**没有任何可观测效果**。
+    //   ⛔ `at_subs` **不算"需要泵"**：`ctx.at` 由 `lift_instr_hook` → `runInstrHits` 推进，不靠读点；
+    //      但 at handler 可以排 `delay` / `task` ⇒ 那些表非空时本判据不成立、照常泵（自然覆盖）。
+    //   ★ 顺序：`.empty()` 四连（指针比较）先于 `JS_IsJobPending`，所以"无事可做"这条热路上
+    //     只多 4 次指针比较 + 1 次链表空判；⛔ 不需要再加"只在 `tasks.empty()` 时才查 job"那类门。
+    if (impl.delays.empty() && impl.onces.empty() && impl.wait_anys.empty() && impl.tasks.empty() &&
+        (impl.rt == nullptr || !JS_IsJobPending(impl.rt))) {
+        return;
+    }
     // ★ P0：泵是 **Run 侧入口** ⇒ 里面的 continuation 可以注册 once/at/task、可以 finish/fail/quit、
     //   可以读 config / appdata / profile（H1/H2 已取消）；render 里的泵同样打开（render 自己的
     //   `RunEntryScope(..., false)` 在泵返回之后才重新生效 —— 嵌套的保存-恢复）。

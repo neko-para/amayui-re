@@ -1149,6 +1149,14 @@ std::vector<std::string> PluginHost::readoutLines() const {
                             fmtProfileStat("start", row.start) + fmtProfileStat("tick", row.tick) +
                             fmtProfileStat("render", row.render));
         }
+        // ★ C2（2026-12-09）：读点数一次性读数。`read_points` = `IntentExecutor::atPoint()` 的调用数
+        //   （= 本 Run 走过的读点数 = **泵调用数的上界**，终态后不再泵）⇒ 它是"C2 早退到底省了多少
+        //   个空转回合"的分母（`eval-shim-host.md` §5-3：这个 getter 此前全仓无消费者）。
+        //   ★ 门与上面同一条：`--plugin-profile` 关着时**一行都不加** ⇒ 默认档 stdout 逐字节不变
+        //     （`tests/plugin_runtime.cpp` 的 `readout()` 逐字断言照旧成立）。
+        //   ⛔ 不为它加每读点 atomic / 新计数器：`read_points_` 是 `IntentExecutor` 本来的账
+        //     （`ui/intent_executor.h:71`），这里只读。
+        lines.push_back("plugin-pump: read_points=" + std::to_string(executor_.readPoints()));
     }
     return lines;
 }
