@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 3,
+  "generatedFrom": {
+    "patchSha": "0000000000000000000000000000000000000000000000000000000000000000",
+    "patch": "data/translations/patch.json",
+    "viewDir": "dist/views/data",
+    "baseKey": "0000000000000000000000000000000000000000000000000000000000000000",
+    "codecSha": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "scripts": [
+    { "name": "TEST01.BIN", "pages": 2, "groups": 2, "sites": 4, "lines": 2, "bytes": 1225 }
+  ],
+  "mismatches": [],
+  "totals": {
+    "scripts": 1,
+    "pages": 2,
+    "groups": 2,
+    "sites": 4,
+    "lines": 2,
+    "bytes": 1225,
+    "medianBytes": 1225,
+    "maxBytes": 1225,
+    "labelChecked": 4,
+    "labelBad": 0,
+    "labelEndChecked": 0,
+    "labelEndBad": 0,
+    "skippedPages": 1
+  }
+}

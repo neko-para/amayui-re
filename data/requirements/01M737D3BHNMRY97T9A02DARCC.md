@@ -5,7 +5,7 @@
 - status: done
 - parent: REQ-01M6H6G6DSRG1ZRD810Z0HTH8V
 - verify: apps/emulator-lift/tests/gpu_batch.cpp#gpu-batch/sampler-filter-eligibility
-- repro: apps/emulator-lift/src/runtime/d3d9_pipeline.cpp#gpuEligible
+- repro: apps/emulator-lift/src/win32-obj/d3d9_pipeline.cpp#gpuEligible
 - severity: S2
 - tags: [emulator-lift gpu d3d9 consistency]
 

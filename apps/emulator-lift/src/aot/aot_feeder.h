@@ -17,7 +17,7 @@
 //
 // ★ 返回哨兵 `0x7FFEF00C`：主循环**不认**它（`pumpSyntheticEas` 只认 0x7FFEF008 / 0x7FFEF004 /
 //   SEH）⇒ 必须由本循环在**查表之前**自己判（解释器版在 `audio.cpp` 的 `runFeederGuest` 第一句）。
-//   它也不在桩页 `[0x7FFE0000,0x7FFE8000)` 里（`image.h`）。
+//   它也不在桩页 `[0x7FFE1000,0x7FFE9000)` 里（`image.h` 的 `GuestLayout::shim_page`）。
 //
 // ★ 线程边界：本函数跑在 AudioEngine 的 feeder 线程上。它**只**碰传进来的 `cpu`（feeder 私有的
 //   `X86` 副本）、`mem`（数据面）、`shims`（容器访问只在 `ShimRegistry::invoke` 里、持 guest 令牌）。

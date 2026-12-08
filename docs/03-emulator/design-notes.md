@@ -447,3 +447,71 @@
   RT"的帧多一跳才会暴露。实测进入/离开那 2 帧 `adj_chg 49145/49045`、锐度 `15.77 → 9.94` 双峰。
 - **重写必须保持不变**：① 屏幕→NDC 只有一处 +0.5；② sprite 的 −0.5 仍在变换**之后**（缩放不缩放它）；
   ③ 深度/裁剪/`toScreen` 的屏幕坐标仍是 **D3D9 口径**（`toScreen` 对 XYZRHW 直通、NDC −1 → 视口边界）。
+
+### L3-host-pump-01 · 宿主事件泵的落点 = **每次 Present + 每个消息读点**；块边界不再泵（2026-12-02）
+
+- **口径**：宿主事件（SDL → `WM_*`）只在两条路径上泵：
+  ① `SdlWindow::submitFrame` 每次 Present 之后（`present_sdl.cpp`，既有行为）；
+  ② `PeekMessageA` / `WaitMessage` 在**队列空时**限频非阻塞泵（`wait_ms=0` + `GuestToken::YieldGuard`）、
+  `GetMessageA` 阻塞泵（`wait_ms=5`）。`DispatchMessageA` **不泵**（Win32 的 Dispatch 不泵消息）。
+  ⛔ AOT 产品臂的块边界**没有**宿主泵（`aot_run.cpp` 的形状守卫 `tools/test/aot-boundary-shape.test.mjs` 钉住）；
+  `Machine::run` 的同一段泵**保留**，只服务退役解释器 / 测试夹具 ⇒ **不要拿 Machine 夹具证明"产品边界不泵"**。
+- **代价（用户可见，必须知道）**：关窗 / ESC / OS 输入的响应上界从"每 4096 条 guest 指令"变成
+  **"下一次 Present 或下一次消息读点"**。既不 Present 也不读消息的长帧（boot→TITLE 单帧 ~7.3e8 条指令）
+  **没有上界**；这是设计 v2 §4.2 显式接受的取舍，⛔ 不是回归。
+- **为什么 Peek 要限频**：REIGN 一帧可调 `PeekMessageA` 31.8 万次；不限频等于把 `SDL_PumpEvents` 变成新热点。
+  限频状态在 `WindowManager` 成员（主线程独占；宿主 `steady_clock`，⛔ 不是 guest `Clock`——暂停时它会冻结）。
+  ★ 具体阈值是**待核占位**（`kHostPumpIntervalNs` 的注释）：守卫只断言 `wait_ms==0`，⛔ 不把阈值写进 test。
+- **headless 零成本**：没装 `HostEventPump`（`--present headless` / 纯夹具）⇒ `pumpHostEventsPeek` 第一行
+  就返回 false（0 次取时、0 次 thread-id 比较）；`WindowManager::get` 保持旧语义（返回 false，调用方决定）。
+- **关窗 stop 的观察点**：`noteHostStopIfRequested(cpu)` 只在 **Present 后**（`d3d9.cpp` / `ddraw_surface.cpp`
+  的 `--max-frames` 块之后）与**消息泵后**调用；`!running` 早退，不覆盖 `--max-frames` / trap / `ExitProcess` 的既有原因。
+  普通关窗的 `stop_why` 逐字 `present: 窗口关闭`，控制层关窗仍走 `host_stop_reason == "window-closed"`。
+- **`--assert-guest-token` 在 AOT 臂不存在**（那是已退役解释器的开关）：AOT 的 `token :` 行只打印
+  `violations / max-concurrent`，**不设退出码**。⛔ 不要写"AOT 真跑时会被它判红"。
+- **UI 硬闸**（同轮落地）：所有 shim 层宿主 UI 入口先过 `hostThreadGate(cpu, cls, api)`（`runtime/host_thread_gate.h`）。
+  A 类（队列 / 窗口 / 定时器 / 字体）非主线程 ⇒ `Trap`；B 类（MessageBox / `_ShowDialog@12` / `SetCursorPos`）
+  的 **audio feeder 仍保留原来的 Degrade**（warn + 默认值 / 只写虚拟光标），winmm 等其它线程 ⇒ `Trap`。
+  置停文本是中性 `host-ui-gate:`（⛔ 不是 `winmm:`：同一条停也可能从 feeder 发生）。
+  ★ 摘要里的 `stop : unimplemented-slot` 因此有**两种含义**（真缺口 / UI 闸）—— 归因看 `detail` 与
+  `[host-gate]` stderr 行。★ 判据是 `winmm-host-ui-gate`；**不要**把"门漏了"归因到 `--assert-guest-token`。
+- **暂时不成立（本轮范围外）**：winmm 的第二 guest 线程 / `WinmmTimerService` 尚未落地 ⇒ 闸门的
+  "winmm 那一臂"生产可达性 = 0；它交付的是判据 + 未来线程的前置。窗口档真出现 `[host-gate]` 不是噪声，
+  是 feeder（或测试上下文）真的调到了 A 类入口。
+
+### L3-shim-01 · shim 静默项：**该实现的子集 / 只补记录 / 保持现状**（2026-12-04）
+
+- **取舍**：审计 24 S + 7 T 后按"guest 是否真调用 + 改动的风险"分三档：
+  · **实现（7）**：`IDirect3DVertexBuffer9/IndexBuffer9::GetDesc` 的 Usage/Pool、DDraw `GetSurfaceDesc` 的
+    色键、`GetSystemInfo.dwActiveProcessorMask=1`、`GetLogicalDrives` 的 C:/E: mask、
+    `SHGetSpecialFolderPathA` 的 `fCreate`、`mmioAscend/mmioClose` 的坏句柄错误码、
+    **有限 `Sleep` 真睡**（`Sleep(0)` 仍 `yield`）。前六项是字段/返回值层面的确定性修复；`Sleep` 见下。
+  · **只补记录（其余 B 档 + 时区换算失败 1 条）**：`GetQueueStatus` / `GetForegroundWindow` /
+    `WaitMessage` / `RegisterWindowMessageA`、`CreateFile` 的 `DELETE_ON_CLOSE`/`TEMPORARY`/`OVERLAPPED`、
+    默认 LCID、`FlsAlloc` 回调、`HeapCreate/Validate`、`CopyFileA` 属性、`GetThreadPriority`、
+    `GetTempFileNameA`、`CreateDevice/Reset` 深度参数、TSS `RESULTARG` / SS `MAXMIPLEVEL`（新位 45/46）、
+    RS `LOCALVIEWER/NORMALIZENORMALS`、`TestCooperativeLevel`、quartz 形状层兜底。
+  · **保持现状（7）**：`IsValidLocale` / `HeapDestroy` / `HeapLock·Unlock` / `VirtualQuery` /
+    `GetThreadTimes` / `GetStartupInfo` / `PostThreadMessageA` —— 前六个 `.lst` 0 引用或只通向硬 trap；
+    最后一个已有 Info，且真队列会把 `WM_QUIT(0x12)` 投进主循环。
+- **备选**：① 无条件模拟 Windows 真相（真线程消息队列 / 前台窗口 / `DELETE_ON_CLOSE` / D24S8 /
+  TEMP 寄存器 / Fls 回调 / locale 默认 ja-JP）。**没选**：`GetQueueStatus` 的位只门控
+  `AMUnblock` 排空 + 重投（`0x4CFA52`），真队列会把 `WM_QUIT` 送进主循环；`GetForegroundWindow` 非 0 会经
+  `WM_TIMER(id=2)` 每 10 s 触发 `WM_ACTIVATEAPP` → 光标居中 / 窗口重定位 / `set:CreateObject`；
+  `CreateFile` 32 个调用点的 flags 只有 `{0, 0x80, 0x08000020}`，没有 `DELETE_ON_CLOSE` / `OVERLAPPED`
+  调用者；`CreateDevice` 唯一调用点恒 `1/75`，float32 深度对 guest 不可见；四条 d3d9 状态 `.lst` 0 站点、
+  本 run 0 次。⇒ 实现这些只会引入未测量的副作用，不能改善用户可见结果。
+- **Sleep 为什么反过来要真睡**：26 个可解析站点里 18 个是 `Sleep(0)`（真机也只是让出），但剩余
+  `Sleep(1)`（影片等待 `0x4D3B61`）、`Sleep(2/5)`、`Sleep(100)`（丢设备重试）、`Sleep(250/500)`
+  与 `0x408FB2` 的"下一事件还剩 N ms"（1..49）都是**定时等待**。旧实现一律 `yield` ⇒
+  `PeekMessageA + Sleep(1)` / 定时器列表变成全速忙轮询（CPU 空转、且可能饿死音频/视频线程）。
+  现在 `ms==0` 仍 `yield`，`ms>0` 用 `sleep_for`；**阻塞前 `YieldGuard` 让出令牌**（否则音频 feeder
+  会被挡整个 Sleep 时长），Sleep 不访问容器 ⇒ 取回后无需 revalidate。`Sleep(INFINITE)` 仍按 1 s
+  真睡后返回（无立即数站点；不让整跑挂死）。
+- **重写必须保持不变**：① 线程消息队列 / 激活消息族 / D24S8 的**未授权实现**不要装回去
+  （要装先拿 guest 调用点证据 + SCOPE 裁决）；② `Sleep(0)` = `yield`、`Sleep(n>0)` = **真睡且先让出令牌**
+  （⛔ 退回"一律 yield"= 引擎定时器 / 影片等待忙轮询）；③ 上面 B 档各条**必须**保留至少一个 Info/Debug
+  调用点（SCOPE §3.3），⛔ 不发"看起来成功但没有任何记录"的路径；④ 6 条字段级实现项的返回值/字段逐值可断言；
+  ⑤ 新增的 unsupported 位只追加、不复用既有号（45/46 的注释已写明为什么不能复用 12/13/41）。
+  ★ SCOPE 候选条款（线程消息队列 / 激活消息族 / 深度恒 float32 / locale 默认 en-US）留给用户裁定；
+  `Sleep` 的"非零真睡"已按用户 2026-12-04 追问落地，不再列为待裁定偏差。

@@ -4,7 +4,7 @@
 - type: bug
 - status: open
 - parent: REQ-01M7JHSD5MWTB9N8WJC2Y2T69M
-- repro: apps/emulator-lift/src/shims/d3dx9.cpp#uploadRgbaToTexture
+- repro: apps/emulator-lift/src/win32-shim/d3dx9.cpp#uploadRgbaToTexture
 - severity: S2
 - tags: [emulator-lift d3d9 texture alpha artifact]
 

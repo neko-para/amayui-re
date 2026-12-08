@@ -20,14 +20,14 @@
 
 ## 现状证据（"可表达"的三条）
 
-1. **sampler 结构体本来就分开存 MAG / MIN**（`src/runtime/gpu_raster.h:163-168`）：`GpuSampler { address_u, address_v, mag_filter, min_filter }`。
-2. **准入处也是分别填的**（`src/runtime/d3d9_pipeline.cpp:3920-3921`），**落到 SDL 时也分别写**（`src/runtime/d3d9_gpu.cpp:2150-2154`）：`si.min_filter = filt(s.min_filter)`、`si.mag_filter = filt(s.mag_filter)`、`si.mipmap_mode = NEAREST`，而 `si.max_lod = 1000.0f` 就在下面 `:2157`（per-sampler 常量）⇒ `MAG=POINT + MIN=LINEAR` 不需要任何新结构：**删掉闸即可**。
+1. **sampler 结构体本来就分开存 MAG / MIN**（`src/host/gpu_raster.h:163-168`）：`GpuSampler { address_u, address_v, mag_filter, min_filter }`。
+2. **准入处也是分别填的**（`src/win32-obj/d3d9_pipeline.cpp:3920-3921`），**落到 SDL 时也分别写**（`src/win32-obj/d3d9_gpu.cpp:2150-2154`）：`si.min_filter = filt(s.min_filter)`、`si.mag_filter = filt(s.mag_filter)`、`si.mipmap_mode = NEAREST`，而 `si.max_lod = 1000.0f` 就在下面 `:2157`（per-sampler 常量）⇒ `MAG=POINT + MIN=LINEAR` 不需要任何新结构：**删掉闸即可**。
 3. **`max_lod` / `mipmap_mode` 是 sampler 字段，sampler 是"按批建"的**：`samplerFor`（`d3d9_gpu.cpp:2131-2168`）每次按 `GpuSampler` 的键取/建 sampler ⇒ 给缓存键（`:2132-2135`）加一位 mip 模式，就能**精确表达**"只采 level 0"（`MIPFILTER=NONE` ⇔ `max_lod = 0`）。**"一张纹理一档"不成立。**
 4. **而且链已经在**：上传时**已经**从完整 level 0 逐级 box filter 并逐级上传（`d3d9_gpu.cpp:2047-2099`，用 `d3d9::mipDownsampleBox` `:2068`）⇒ `MIPFILTER=NONE` **不需要**任何上传侧改动，只需那一批用 `max_lod = 0` 的 sampler（`MIPFILTER != NONE` 的批仍用 `max_lod = 1000`）。
 
 ## 那段理由为什么"随 CPU 删除已失效"
 
-`src/runtime/d3d9_pipeline.cpp:3906-3919` 逐字：CPU 参考把两个过滤**合成一条**决策（`samplerUsesLinear`：任一 LINEAR ⇒ 双线性），而 SDL_GPU 的 sampler 把 MAG / MIN **分开存、分开用** ⇒ `MAG=POINT + MIN=LINEAR` 两边都"成功"、整批像素却不同，且 fallback 账看不见 ⇒ 按 `docs/00-origin/decisions.md` §8.1（CPU=oracle / GPU=product）"要么一致，要么不接受该批" ⇒ 这里只放行 `MAG == MIN`。
+`src/win32-obj/d3d9_pipeline.cpp:3906-3919` 逐字：CPU 参考把两个过滤**合成一条**决策（`samplerUsesLinear`：任一 LINEAR ⇒ 双线性），而 SDL_GPU 的 sampler 把 MAG / MIN **分开存、分开用** ⇒ `MAG=POINT + MIN=LINEAR` 两边都"成功"、整批像素却不同，且 fallback 账看不见 ⇒ 按 `docs/00-origin/decisions.md` §8.1（CPU=oracle / GPU=product）"要么一致，要么不接受该批" ⇒ 这里只放行 `MAG == MIN`。
 ⇒ 这条闸的全部正当性来自"CPU 是 oracle，而 CPU 把两个过滤合成一条"：CPU 光栅族一删（本次改动），**oracle 不存在**，前提就没了 ⇒ 同一常量变成纯粹的能力拒绝。`MIPFILTER=NONE` 那条同形（`:4257-4261`）：只剩"我们没做 `max_lod = 0` 的 sampler"，而那是**可以做的**。
 ⚠ 覆盖证据链也断了：`README.md:738` 仍写"`max_lod` 是一张纹理一档，关不掉 mipmap"（假理由），而 `d3d9_pipeline.cpp:4279` 的注释还指向"见 README 的口径行"——**README 里没有那条**（引用悬空）。
 

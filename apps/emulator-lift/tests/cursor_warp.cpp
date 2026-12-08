@@ -54,13 +54,13 @@
 
 #include "check.h"
 #include "fixture.h"
-#include "runtime/cursor_map.h"
-#include "runtime/host_window.h"
-#include "runtime/input.h"
-#include "runtime/machine.h"
-#include "runtime/present.h"
-#include "runtime/warp_echo.h"
-#include "shims/register.h"
+#include "host/cursor_map.h"
+#include "win32-obj/host_window.h"
+#include "win32-obj/input.h"
+#include "interp/machine.h"
+#include "host/present.h"
+#include "win32-obj/warp_echo.h"
+#include "win32-shim/register.h"
 
 namespace {
 

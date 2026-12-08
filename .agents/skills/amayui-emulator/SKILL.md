@@ -48,8 +48,11 @@ pnpm tools opcodes handlers                  # opcode → handler EA（表基址
 # ④ 守卫 + 变异条目（落点 = lift 的 CTest）：
 #    · C++：apps/emulator-lift/tests/*.cpp（CTest；注册位置决定 pure / assets）
 #      ★ mutate 清单**不覆盖 C++** ⇒ 自己施加一处破坏、确认 CTest 会红、再撤销（判据一样）
-pnpm test:assets && pnpm test:mutation       # ★ 判据是"它会红"，不是"它绿"
-ctest --test-dir apps/emulator-lift/out --output-on-failure
+#    ★ AGENTS.md §18（2026-12-02）：测试**不是开发期的常驻门禁**。只跑与本改动相关的**具名**用例；
+#      ⛔ 不要例行跑全量 `ctest` / `pnpm test` / `pnpm verify` / `pnpm test:mutation`。
+#      全量只在里程碑 / 发布 / 用户明确要求 / 改的是门禁或测试设施本身时跑。
+ctest --test-dir apps/emulator-lift/out -R '<本改动相关用例>' --output-on-failure
+node tools/mutate-check.mjs --match '<本改动相关的一条>'   # 只在加了/改了守卫时
 
 # ⑤ 登记：data/ledger/（一条 observation；锚 = EA / 守卫用例 id）
 ```

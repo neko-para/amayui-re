@@ -8,7 +8,8 @@
 
 ## 一句话
 
-6 份配方（`apps/emulator-lift/scripts/recipes/*.plan`）现在是"**`await script` 门 + `wait <ms>` 推进**"的模式；
+6 份配方（`apps/emulator-lift/scripts/recipes/*.plan`；**已于 2026-11-27 随 `--input-plan` 整体退役**，
+文件不在场）当时是"**`await script` 门 + `wait <ms>` 推进**"的模式；
 用户口径（2026-11-16）：后面要用**真正的 position-based** 重写，而不是基于 `wait ms`。
 
 ## 为什么（已有读数）

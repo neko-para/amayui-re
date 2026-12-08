@@ -5,7 +5,7 @@
 //     GuestMemory（guest 地址空间）· GuestHeap（guest 堆）· Vfs（guest 世界 → 宿主路径）·
 //     ShimRegistry（导入桩）· PeImage（PE 头 / 节表 / 导入表）· GuestLayout / ProcessSetup（地址布局）·
 //     X86（cpu 状态）·
-//     **T2b 新增**：Decoder · SurfaceArena · HeadlessPresenter · Seh · VirtualClock · HandleTable ·
+//     **T2b 新增**：Decoder · SurfaceArena · HeadlessPresenter · Seh · Clock · HandleTable ·
 //     ComRegistry · GuestCallStack · WindowManager · FontEngine · AudioEngine。
 //   ⛔ 不 include `machine.h`、⛔ 不实例化 `Machine`、⛔ 不碰 `BlockCache` / `Machine::run`。
 //
@@ -20,11 +20,12 @@
 // ★ `cpu_.machine == nullptr`：AOT **有意**没有 Machine。`machineOf()` 因此是 nullptr ——
 //   这是**有意**的状态，⛔ 不要去伪造一台空 Machine 来填空。
 //   `hasNestedGuestExecutor()` **必须**为 false（AOT 没有认领 `GuestCallStack` 铺的帧的解释器循环；
-//   铺了帧就回不来 ⇒ `native_image_upload.cpp` 的调用点会**响亮停机**，那正是想要的形状）。
+//   铺了帧就回不来 ⇒ 调用点必须**响亮停机** —— 原 `native_image_upload.cpp` 就是按这条形状写的，
+//   该能力已整体删除；这里保留判据本身）。
 //
 // ★ 执行模型（T2 §1.4 的五件 guest 语义，其余解释器实现细节一律不复刻）：
 //   `ea → 派发表 → lift_cc_<根>(regs, mem, ea, cpu)`；shim 桩 EA → `lift_shim`；两者都不是 ⇒ 响亮停。
-//   块边界：定时器泵 / SEH 派发 / 两个合成 EA / `--until` / `--max-insns` / `--time-limit` / 帧数闸门。
+//   块边界：SEH 派发 / 两个合成 EA（① 续延 / ③ SEH）/ `--until` / `--max-insns` / `--time-limit` / 帧数闸门。
 //
 // ★ **执行来源只有两个**：构建期 lift 出来的 IR，与 shim。⛔ 没有"按 EA 把 guest 函数体交给宿主 C++
 //   重实现"的第三条路（那套机制已于 2026-11-16 删除：它替换的是**执行来源**而不是 IR，
@@ -39,33 +40,36 @@
 #include <utility>
 #include <vector>
 
-#include "aot/aot_hook_ea.h"
+#include "core/aot_hook_ea.h"
+#include "aot/aot_winmm.h"  // P4：winmm 定时器 runner（只做 IR / shim 路由，⛔ 不写 guest 语义）
 #include "aot/frame_bucket.h"  // 按帧 shim 分桶（`--profile-slow-frames`；纯逻辑 + 有界状态机）
 #include "aot/window_prof.h"  // 窗口 profile 的桶与闭式（纯头；可被 pure CTest 直接驱动）
-#include "runtime/audio.h"
-#include "runtime/audio_pump_gate.h"  // S3 泵闸门（纯头；可被 pure CTest 直接驱动）
-#include "runtime/clock.h"
-#include "runtime/com.h"
-#include "runtime/control_snapshot.h"  // 控制层快照的值类型 + `ControlHostSide`（⛔ 无 beast）
-#include "runtime/critical_sections.h"  // guest CRITICAL_SECTION ↔ 宿主递归锁（feeder 的硬前提）
-#include "runtime/decode.h"
-#include "runtime/engine_frames.h"  // 帧列表读数源（`game.local_frames()`；纯读 guest）
-#include "runtime/engine_marker.h"  // 控制层 `sample` 的脚本身份采样器
-#include "runtime/font.h"
-#include "runtime/guest_call.h"
-#include "runtime/handles.h"
-#include "runtime/heap.h"
-#include "runtime/host_services.h"
-#include "runtime/host_window.h"
-#include "runtime/image.h"
-#include "runtime/lift_abi.h"
-#include "runtime/memory.h"
-#include "runtime/present.h"
-#include "runtime/seh.h"
-#include "runtime/shims.h"
-#include "runtime/surface.h"
-#include "runtime/vfs.h"
-#include "runtime/x86.h"
+#include "host/audio.h"
+#include "core/clock.h"
+#include "core/com.h"
+#include "win32-obj/control_snapshot.h"  // 控制层快照的值类型 + `ControlHostSide`（⛔ 无 beast）
+#include "core/critical_sections.h"  // guest CRITICAL_SECTION ↔ 宿主递归锁（feeder 的硬前提）
+#include "core/decode.h"
+#include "ui/engine_frames.h"  // 帧列表读数源（`game.local_frames()`；纯读 guest）
+#include "win32-obj/render_element_source.h"  // 渲染元素影子表 / 纹理索引 / join（只在叠层打开时装）
+#include "core/engine_marker.h"  // 控制层 `sample` 的脚本身份采样器
+#include "host/font.h"
+#include "core/guest_call.h"
+#include "core/handles.h"
+#include "core/heap.h"
+#include "core/host_services.h"
+#include "win32-obj/host_window.h"
+#include "core/image.h"
+#include "aot/lift_abi.h"
+#include "core/memory.h"
+#include "host/present.h"
+#include "core/process_state.h"
+#include "core/seh.h"
+#include "core/shims.h"
+#include "core/surface.h"
+#include "core/vfs.h"
+#include "win32-obj/winmm_context.h"  // P4：第二 guest 上下文（winmm 定时器服务）
+#include "core/x86.h"
 // ★ 宿主能力表 `ui::UiHostOps`（切片 3）：`frame_source_` 那一路上已经经 `engine_frames.h` 拿到
 //   `ui/script.h`，这里**显式**写一行 —— 成员类型是它，别把依赖留给传递 include。
 #include "ui/script.h"
@@ -85,6 +89,8 @@ namespace aot {
 // ★ 值域与名字**照 `machine.h:46-82` 的 `StopReason` 抄一份**（D3 想把枚举搬去
 //   `runtime/stop_reason.h` 让两臂共用；本轮那份还没落地 ⇒ 这里是第二份）。⛔ 不许在这里
 //   发明新的停因：每一条都对应解释器的一条**已有**判据（见 T2 §2.2 的全表）。
+//   ★ **唯一例外 = `PluginExit`**（2026-12-01）：它是**控制面**（插件显式退出），不是 guest
+//     语义，解释器臂没有对应判据 —— 见枚举里那条注释。
 //   ⚠ 两份枚举会漂 ⇒ 这是**留给父级的裁决**（D3 落地后删掉这份）。
 enum class AotStop : std::uint8_t {
     None = 0,              // 循环退出但没给原因（解释器里这是静默缝 ⇒ 本臂把它变成响亮错）
@@ -99,7 +105,18 @@ enum class AotStop : std::uint8_t {
     Trap,                  // 已注册的槽 / 形态没实现（含"缺执行能力"）
     UnhandledException,    // SEH 走不完
     NonContinuableException,  // EXCEPTION_NONCONTINUABLE 被要求继续执行
+    // ★ 2026-12-01：插件 `ctx.exit(code)` 的显式退出（控制面，不是 guest 语义）。
+    //   名字 `plugin-exit`；`ok()` 按 `plugin_exit_code == 0` 判（见 `AotRunResult::ok()`）。
+    //   ⛔ 不复用 `Stopped` + detail：守卫要读停因**名字**，且 verdict 要能非 0。
+    PluginExit,
 };
+
+// `AotRunOptions::stop_source` 的值域（0 = none / 1 = quit / 2 = exit）。
+//   ★ 生产者 = `PluginHost::quit()` / `PluginHost::exit()`（`plugin/plugin_host.cpp` 那份常量
+//     与这里**逐值相同**；⛔ 不要在第三处再写一遍数字）。
+constexpr std::uint8_t kStopSourceNone = 0;
+constexpr std::uint8_t kStopSourceQuit = 1;
+constexpr std::uint8_t kStopSourcePluginExit = 2;
 
 const char* aotStopName(AotStop r);
 // `ok()` 的口径与 `machine.h:147-149` 相同：UntilEa / MaxInsns / Stopped / TimeLimit（本臂没有
@@ -143,20 +160,54 @@ struct AotRunOptions {
     //   `heap` / `stack` / `va` 那几行 + 复跑一次 `--region-log` 就能回答 ⇒ 属噪音。
     //   ★ 形态与 `--frame-log` **同族**：一类读数的 opt-in、⛔ 不是"总开关"（别的 readout 一行不动）。
     bool region_log = false;
-    // ★ **外部请求停止**（缺省 nullptr = 从不请求）。唯一的生产者 = `--input-plan` 的 `quit`
-    //   （`InputPlan::quitFlag()`）⇒ 与解释器臂**同一条口径**（`machine.cpp` 的
-    //   `interaction_.actuator().quitRequested()` ⇒ `Stopped` + detail `… quit`）：
+    // ★ `--no-intrinsics`（**缺省 false = 内建开**）：只关**运行期闸门**（A/B 与诊断）。
+    //   IR 里的闸门块 / 快路径**仍然在**（构建期决定）；闸门返回 false ⇒ 回退原 lifted 函数体。
+    //   ⛔ 不是运行期 override：本开关只让一个只读判定改答案，不替换任何执行来源。
+    bool no_intrinsics = false;
+    // ★ M2′（2026-11-29）：`--no-shim-clock-fast`（**缺省 false = 快路径开**）。
+    //   关掉 ⇒ 派发循环的 shim 分支回退 `lift_shim_id`（同一二进制内的 A/B；IR 不变）。
+    //   ★ 唯一判据在 `runtime/shim_clock_fast.h` 的 `clockMsShimFastAllowed`（本字段只是它的
+    //     `no_clock_fast` 入参）。⛔ 收窄后 B2′ 直呼**没有**快路径，所以没有第二个读点。
+    bool no_shim_clock_fast = false;
+    // ★ direct-clock（2026-11-30）：`--no-clock-direct`（**缺省 false = direct 开**）。
+    //   关掉 ⇒ helper 在 gate 命中后返回 stub（走 trampoline 的 M2′），IR 不变 ⇒ 同一二进制 A/B。
+    //   ★ `--no-shim-clock-fast` 也等价于关 direct（快叶子被关 ⇒ direct 没有意义）；两者在
+    //     `AotHost::run` 开头合成一次 `lift::liftClockDirectOff`（唯一写点）。
+    bool no_clock_direct = false;
+    // ★ Peek direct（2026-11-30）：`--no-shim-direct`（**缺省 false = direct 开**）。
+    //   关掉 ⇒ `lift_peek_direct` 在 gate 命中后返回 stub（走 trampoline 的 M4 / 原路），IR 不变
+    //   ⇒ 同一二进制 A/B。★ `--no-shim-peek-fast` 也等价于关 direct（快叶子被关 ⇒ direct 没有意义）；
+    //   两者在 `AotHost::run` 开头合成一次 `lift::liftShimDirectOff`（唯一写点）。
+    bool no_shim_direct = false;
+    // ★ M4（2026-11-30）：`--no-shim-peek-fast`（**缺省 false = 快路径开**）。
+    //   关掉 ⇒ 派发循环的 shim 分支回退 `lift_shim_id`（同一二进制内的 A/B；IR 不变）。
+    //   ★ 唯一判据在 `runtime/shim_peek_fast.h` 的 `peekShimFastAllowed`（本字段只是它的 `no_flag`）。
+    bool no_shim_peek_fast = false;
+    // ★ `--no-clipboard`（**缺省 false = 写**）：关掉 `profile_end` 的**系统剪贴板**写入。
+    //   `profile_end` 的产品语义是"把结论文本复制给用户"；自动化 / 测试 / A/B 跑一次会覆盖
+    //   用户剪贴板（2026-12-03 用户实测被 FELLOW 场景的 profile 数据覆盖）⇒ 测试一律带它。
+    //   ⛔ 不改结论文本的产出 / HUD 显示 / stderr 行，只跳过 `SDL_SetClipboardText`。
+    bool no_clipboard = false;
+    // ★ **外部请求停止**（缺省 nullptr = 从不请求）。生产者 = 插件的 `ctx.quit()`
+    //   （`plugin_host->quitFlag()`）⇒ 与解释器臂**同一条口径**（`machine.cpp` 的
+    //   `input_script_.quitRequested()` ⇒ `Stopped` + detail `… quit`）：
     //   本次运行以 `Stopped`（正常结局）收口，⛔ **不等 guest 自己退出** —— 那会把 guest
     //   带进它的停机路径，而停机路径可能不在闭包里（实测：WM_QUIT 之后停在 `00513B90`
     //   ⇒ `decode-error`，退出码 2）。
     //   读点在**主线程**里写这个 bool、主线程的块边界读它 ⇒ 不需要原子。
     const bool* stop_requested = nullptr;
     // ★ **停因归因**（C2a；`c2-decisions.md` D-C2-9）：`stop_requested` 被触发时写进
-    //   `AotRunResult::detail` 的文本。`nullptr`（缺省）⇒ 保持旧文本 `"input-plan: quit"`。
-    //   为什么需要一格归因：`--plugin` 与 `--input-plan` 互斥（启动即 exit 2），但两者**写同一个**
-    //   `stop_requested` 槽 ⇒ 不归因就会把插件的 quit 说成配方的 quit（`bye.reason` 也跟着错）。
+    //   `AotRunResult::detail` 的文本。`nullptr`（缺省）⇒ 保持旧文本 `"plugin: quit"` 的兜底。
+    //   为什么需要一格归因：`stop_requested` 槽的写者可能换（控制层 / 插件），不归因就会把
+    //   插件的 quit 说成别的来源（`bye.reason` 也跟着错）。
     //   ⛔ 不要改成"按有没有装插件分支"：那是第二个判据，而这里只需要一个标签。
     const char* stop_detail = nullptr;
+    // ★ **停因来源**（2026-12-01；`kStopSource*`）：`stop_requested` 被触发时区分
+    //   `quit` 与 `exit`。热路径**仍只读** `stop_requested`（bool）；只有它成立后才读这一格。
+    //   `nullptr`（缺省）⇒ 旧口径（`Stopped` + `stop_detail`）。
+    const std::uint8_t* stop_source = nullptr;
+    // ★ `ctx.exit(code)` 的 code（只在 `stop_source == kStopSourcePluginExit` 时被读）。
+    const int* stop_code = nullptr;
 };
 
 struct AotRunResult {
@@ -171,7 +222,14 @@ struct AotRunResult {
     std::uint64_t dispatches = 0; // 本轮的 lift / shim 分派次数
     std::uint64_t lifted_calls = 0;
     std::uint64_t shim_calls = 0;
-    bool ok() const { return aotStopOk(reason); }
+    // ★ `ctx.exit(code)` 的 code（缺省 0；只有 `PluginExit` 时被 `ok()` 读）。
+    int plugin_exit_code = 0;
+    // ★ `PluginExit` 的 verdict 按 code 判（`exit(0)` = 正常结局，`exit(n≠0)` = 非正常）；
+    //   其余停因仍走 `aotStopOk()`。⛔ 不要把 `PluginExit` 塞进 `aotStopOk`（那会让
+    //   `exit(5)` 变成正常结局 ⇒ 宿主 exit 0 的假绿）。
+    bool ok() const {
+        return reason == AotStop::PluginExit ? plugin_exit_code == 0 : aotStopOk(reason);
+    }
 };
 
 // =====================================================================================
@@ -180,21 +238,18 @@ struct AotRunResult {
 // ★ 三条硬口径（父级任务书）：
 //   ① **默认关闭**：没有 `--profile` 时行为 / 产物 / 输出**逐字不变**（新增的只有 `--help` 那一行）。
 //   ② **采样，不逐次**：三个固定 stride（下面常量），⛔ 不在热路径上对每一次调用计时。
-//      为什么必须采样：`lift_one` 单次 70–150 ns，而两次 `steady_clock::now()` 本身就是 ~40 ns
-//      ⇒ 逐次计时是与被测对象同量级的仪器。1/1024 把它压到 ~0.1%。
+//      为什么必须采样：单次派发 / shim 调用的量级与两次 `steady_clock::now()`（~40 ns）同量级
+//      ⇒ 逐次计时是与被测对象同量级的仪器。1/4096 把它压到 ~0.02%。
 //   ③ **不改任何语义**：只读计数器；`frames` / `stop` / `misses` / arena / 末帧 hash / `insns`
 //      在开/关两档必须逐位一致（父级验证 3 就是拿这两档对账）。
 //
 // ★ 读数的四个落点（都在 stdout 里、都有固定前缀，`Select-String` 能抓）：
-//   `frame-ms:`（每帧一行，Present 时打）/ `dispatch-top:`（top-20）/
-//   `liftone:`（op 汇总 + top-20 (op,EA)）/ `shim:`（top-15）/ `freq:`（机器频率校准）。
+//   `frame-ms:`（每帧一行，Present 时打）/ `dispatch-top:`（top-20）/ `shim:`（top-15）/ `freq:`。
+//   ★ 2026-12-04：`liftone:` / `liftone-phase:` / `decode-cache:` 三组随 `lift_one` 拆除一起删除。
 // =====================================================================================
 struct AotProfile {
     // ---- 采样率（固定间隔；**会打进输出头**，⛔ 不把数字抄进散文）----
     static constexpr std::uint64_t kDispatchStride = 4096;  // 每 N 次派发采样一次（自计时间隔法）
-    // ★ `lift_one` 的 stride **只有一份**：`lift::kLiftOneProfileStride`（`runtime/lift_abi.h`）——
-    //   计数器在 `lift_abi.cpp` 里（`lift_one` 是生成物直接 call 的，宿主看不见），这里只引用它。
-    static constexpr std::uint64_t kLiftOneStride = lift::kLiftOneProfileStride;
     // ★ shim 的 stride 是**每个 shim 各自**的调用序号（用 `ShimDef::call_count`），不是全体调用数。
     //   为什么不用 1/1024：全体 1/1024 下，调用数只有几百的 shim（`D3D9::Present` = 300 次）拿到
     //   0–1 个样本 ⇒ "总量"会整块失真（实测 on1 恰好 1 个样本、3.8 ms/次 ⇒ 折算 1.15 s，
@@ -210,7 +265,7 @@ struct AotProfile {
     double ghz = 0.0;           // 实测 TSC 频率（GHz）；0 = 不可用
     double calib_ms = 0.0;      // 校准忙循环的墙钟长度（ms）
     std::uint64_t calib_ticks = 0;  // 校准忙循环里走过的 ticks
-    // 仪器自身的一次取时开销（ns；实测，不猜）—— 读数时必须知道它是不是与 `lift_one` 同量级。
+    // 仪器自身的一次取时开销（ns；实测，不猜）—— 读数时必须知道它是不是与被测区间同量级。
     double clock_read_ns = 0.0;
     // 本轮 `run()` 的墙钟长度（ms；`run()` 收口时写）—— 只给"占墙钟 x%"用。
     double wall_ms = 0.0;
@@ -224,19 +279,6 @@ struct AotProfile {
     std::uint64_t dispatch_total = 0;    // 采样区间累计（ticks；`tsc_ok == false` 时是 ns）
     // ea → {样本数, ticks}
     std::map<std::uint32_t, std::pair<std::uint64_t, std::uint64_t>> dispatch_by_ea;
-    // ---- ③ lift_one 归因（按 EA 聚合；一个 EA 只对应一条静态指令 ⇒ op 由样本带入）----
-    struct LiftOneStat {
-        std::uint64_t n = 0;    // 样本数
-        std::uint64_t ns = 0;   // 采样到的单次耗时之和
-        std::string op;         // 该 EA 的 op 名（`opName(in.op)`；首次样本记下）
-    };
-    std::uint64_t liftone_samples = 0;
-    std::map<std::uint32_t, LiftOneStat> liftone_by_ea;
-    // ★ 四桶归因（A 换入 / B 解码 / C 执行 / D 回读）：**按 op** 累计（样本数与 `liftone_samples` 同一个集合）。
-    //   ⛔ 只用于归因（"慢在哪一段"），不进任何判据；每段含一次取时（~20 ns 地板，见 `clock_read_ns`）。
-    static constexpr int kLiftOnePhaseCount = 4;
-    std::map<std::string, std::array<std::uint64_t, kLiftOnePhaseCount>> liftone_phase_by_op;
-    std::array<std::uint64_t, kLiftOnePhaseCount> liftone_phase_total{};
     // ---- ④ shim 归因（**总量**，不是最慢一次 ⇒ 与解释器 `shimmax` 不同）----
     struct ShimStat {
         std::uint64_t n = 0;      // 样本数
@@ -260,6 +302,11 @@ double profileTicksToMs(std::uint64_t ticks, const AotProfile& p);
 class AotHost final : public HostServices, public ControlHostSide {
 public:
     AotHost() = default;
+    // ★ P4：函数体在**成员析构之前**跑 ⇒ 这是"显式先停 winmm 服务线程"的唯一位置。
+    //   `run()` 的收口也会 stop()（幂等）；这里兜住"run 提前返回 / 将来有人挪成员"的路径，
+    //   保证 `winmm_` 析构时没有 joinable 线程（否则 `std::thread` 析构 ⇒ `std::terminate`）。
+    //   ⚠ 超时仍会 `std::_Exit(6)`（设计接受的退出码；诊断由服务自己打）。
+    ~AotHost() { winmm_.stop(); }
     // 内含 4 GiB 虚拟预留（`GuestMemory`）与 shim 注册表（互斥量）/ 堆块表 ⇒ 不支持拷贝。
     AotHost(const AotHost&) = delete;
     AotHost& operator=(const AotHost&) = delete;
@@ -326,26 +373,31 @@ public:
     GlobalError controlGlobalGet(GlobalKind kind, std::uint32_t id, GlobalValue* out) override;
     GlobalError controlGlobalSet(GlobalKind kind, std::uint32_t id, const GlobalValue& value) override;
     // 宿主时钟（控制层的 freeze/unfreeze 与 `guest_ms` 读数都要它；解释器臂同形 `Machine::clock()`）。
-    VirtualClock& clock() { return clock_; }
-    const VirtualClock& clock() const { return clock_; }
+    Clock& clock() { return clock_; }
+    const Clock& clock() const { return clock_; }
 
     // ⑤ 读数（bring-up 结束时的"起点"快照）。
-    //   ★ `region_log` = `--region-log`（缺省关）：只闸 `regions   :` 那一整块（28 行），
-    //     ⛔ 别的 readout（exe / PE / 导入 / 地址与服务面 / pin / 缺口）一格都不收。
-    void printReadout(std::FILE* out, bool region_log) const;
+    //   ★ `region_log` = `--region-log`（缺省关）：只闸 `regions   :` 那一整块（28 行）。
+    //   ★ `detail` = `--log-level info` 及以上（**缺省 warn ⇒ 一行都不打**）：闸**全部**开发者读数
+    //     （exe / PE 头与节表 / 导入模块表 / shim 装配 / 栈 / 堆 / TEB / argv / cpu 初值 / 地址 /
+    //     服务面 / owner / `pin`）。默认档只留"出错 / 警告（可操作）"。
+    void printReadout(std::FILE* out, bool region_log, bool detail) const;
     // ⑥ 跑完的摘要（停因 / EA / insns / frames / 派发表读数）。
+    //   ★ `detail` = `--log-level info` 及以上：**缺省 warn ⇒ 只打 `stop      :` 那 1 行**
+    //     （"这一跑怎么结束的"，用户判据允许的唯一收口行）+ 可操作警告；其余收口 readout 全不打。
+    //     ⚠ **显式 opt-in 的读数不受这道门限制**（`--profile` / `--profile-slow-frames` /
+    //     `LIFT_MEMCPY_DIAG` / `LIFT_CALL_DIAG` / Phase-0）：它们是用户点名要的，静默收掉等于
+    //     "开关给了、读数没了"。
     //   ★ `--profile` 的整块读数（`=== profile (sampling: …) ===` + 四张表 + `freq:`）也由它在
     //     **最后**打印 —— 这就是"落 stdout 末尾（进程退出前）"的落点（`aot_main.cpp` 在它之后
     //     只写 stderr / 返回退出码）。
-    void printRunSummary(const AotRunResult& r, std::FILE* out) const;
+    void printRunSummary(const AotRunResult& r, std::FILE* out, bool detail) const;
 
     // ---- 采样式内部 profile（`--profile`）----
     // `run()` 开头调一次：清空上一轮的账 + 跑机器频率校准（忙循环，只在开档时）。
     void beginProfile();
-    // 关档时调一次：摘掉 `lift_one` 的采样钩子（⛔ 不给"上一轮开过"留一条还在计时的缝）。
+    // 关档时调一次：清空上一轮的账（⛔ 不给"上一轮开过"留一条还在计时的缝）。
     void stopProfile();
-    // `lift_one` 采样钩子的落点（转发见 `aot_host.cpp` 的 `aotLiftOneProfileHook`）。
-    void noteProfileLiftOne(const lift::LiftOneProfileSample& s);
     // 表块（`prof_.on == false` 时**一行都不打** ⇒ 关档逐字不变）。
     void printProfile(std::FILE* out) const;
     AotProfile& profile() { return prof_; }
@@ -376,13 +428,14 @@ public:
     // 状态位（`REQ-01M7QF01A00F9946DX0GPH23JQ` 设计第 2 条的只读半边）。
     bool profileOpen() const { return win_.profileOpen(); }
     // ★ 宿主能力表（`REQ-01M7QF01A00F9946DX0GPH23JQ` 切片 3）：`ctx = this`，两个 thunk 见下。
-    //   返回**成员**地址（生命周期 = 本宿主）；`aot_main` 在 `--overlay` 时交给 sink。
+    //   返回**成员**地址（生命周期 = 本宿主）；`aot_main` 在有 render 插件时交给 sink。
     //   ⛔ 不要把 ops 建在 `aot_main` 的局部变量里（析构顺序反了：局部先于 host 亡）。
     const ui::UiHostOps* uiHostOps();
-    // 窗口标记的落点（`InputPlan::ProfileMarkHook` 的 thunk）：begin ⇒ 开窗，end ⇒ 打表 + 关窗。
-    // ★ 静态 + `void*` 上下文 = 与 `InputPlan` 的 C 形状钩子对齐（⛔ 不用 std::function：
-    //   那会在每个读点付一次间接跳转，而"缺省零成本"是硬口径）。`aot_main.cpp` 取它的地址。
-    static void windowMarkThunk(void* ctx, const char* label, bool begin);
+    // ★ D2（2026-11-25）：把 `PluginHost` 的 config 桥挂进 `ui_host_ops_.config`（**非拥有**）。
+    //   调用时机 = 插件宿主建好之后、第一帧渲染之前（`aot_main` 的 `setUiHostOps` 同一段）。
+    //   nullptr = 没接 ⇒ 经典 `host.config` 是 `undefined`（⛔ 不是抛错）。
+    //   ⛔ 本头不 include `plugin/` 的具体类型：只认 `lift::plugin::ConfigBridge` 指针。
+    void setConfigBridge(lift::plugin::ConfigBridge* bridge) { ui_host_ops_.config = bridge; }
     AotWindowProf& window() { return win_; }
     const AotWindowProf& window() const { return win_; }
 
@@ -396,9 +449,14 @@ public:
     const GuestMemory& mem() const { return mem_; }
     const GuestHeap& heap() const { return heap_; }
     // ★ 帧列表读数源（`game.local_frames()` 的宿主取数口）：`init()` 里 bind `&mem_ / &control_marker_`；
-    //   `aot_main` 在 `--overlay` 打开时把它交给 sink（⛔ 不每帧推表 —— 脚本按需查询）。
+    //   `aot_main` 在插件叠层打开时把它交给 sink（⛔ 不每帧推表 —— 脚本按需查询）。
     ui::UiFrameSource* frameSource() { return &frame_source_; }
     const ui::UiFrameSource* frameSource() const { return &frame_source_; }
+    // ★ 本帧渲染元素源（`game.render()` / `game.draws()` 的宿主取数口）：只在**叠层真的打开**时
+    //   `aot_main` 调 `renderSource()->install()` + `sink->setUiRenderSource(...)`（headless 不装）。
+    //   生命周期 = 本宿主；sink 只存指针（与 `frameSource()` 同一口径）。
+    RenderElementSource* renderSource() { return &render_elements_; }
+    const RenderElementSource* renderSource() const { return &render_elements_; }
     // ★ `surfaces()` / `presenter()` / `seh()` 只在 `HostServices` 那一节实现一次（`override`）——
     //   ⛔ 这里不再写第二份 const 访问器：同签名重复声明是编译错，而"两份取用面"本身也是漂的来源。
     // ★ VFS 的**可写**入口：`--game-dir` / `--appdata` / `--guest-root` 只能在 `init()` 之后、
@@ -435,7 +493,7 @@ public:
     // （与 `Machine` 未配置时同值）。
     CloseConfirmPolicy closeConfirmPolicy() const override { return CloseConfirmPolicy::Ask; }
     // ★ AOT **没有**嵌套 guest 执行器（没有解释器 run 循环会认领 `GuestCallStack` 铺的帧）⇒ false。
-    //   消费点 `native_image_upload.cpp` 会因此**响亮停机**（⛔ 不静默落回解释器）。
+    //   消费点必须**响亮停机**（⛔ 不静默落回解释器）—— 原 `native_image_upload.cpp` 已随机制删除。
     bool hasNestedGuestExecutor() const override { return false; }
     // 归属判据 = "这台 cpu 就是本宿主装配的那一份"（与 `Machine::ownsCpu` 同形）。
     bool ownsCpu(const X86& cpu) const override { return &cpu == &cpu_; }
@@ -451,16 +509,16 @@ private:
     //   `text` **不回滚**（需求单"INVALID 仍复制"）。默认档**不周期输出**（只在失败 / 拒绝时一行）。
     static bool uiProfileBeginThunk(void* ctx, const char* label, std::string* err);
     static bool uiProfileEndThunk(void* ctx, std::string* text, std::string* err);
-    // 块边界的宿主泵（三个合成 EA：`0x7FFEF008` 续延 / `0x7FFEF004` 定时器返回 / SEH 派发）。
-    // ★ 这三个 EA 都**落在 shim 桩页范围内**（0x7FFE0000 + 0x2000 槽）⇒ 必须在"桩 EA ⇒ lift_shim"
-    //   之前认出来，否则会被当成普通桩 EA 而落到 `lift_shim` 的"桩 EA 不在注册表"响亮停上
+    // 块边界的宿主泵（P5 之后只剩两个合成 EA：`0x7FFEF008` 续延 / SEH 派发）。
+    // ★ 这两个 EA 都是**宿主合成**的，⛔ **不在**桩页范围内（`0x7FFEF008/010/014` 都高于桩页
+    //   上界 `0x7FFE9000`）⇒ 必须在"桩 EA ⇒ lift_shim"之前认出来，否则会被当成普通桩 EA 而落到
+    //   `lift_shim` 的"桩 EA 不在注册表"响亮停上
     //   —— 那是**归因错**（缺的是合成 EA 的执行能力，不是 guest 的错）。
+    // ★ 定时器回调的返回点（`0x7FFEF004`）**不在**这里：P4 起回调在 winmm 服务的第二上下文里跑，
+    //   由 `AotWinmmRunner` 认自己的返回点；主线程不铺定时器帧。
     // `Handled` ⇒ 调用方按 `cpu_.eip` 继续；`Stop` ⇒ `r.reason` 已写、本轮收口。
     enum class Pump : std::uint8_t { NotHandled, Handled, Stop };
     Pump pumpSyntheticEas(AotRunResult& r);
-    // 到期的 winmm 定时器在块边界铺回调帧（拆自 `machine.cpp:2140-2199` 的 `Machine::fireDueTimer`）。
-    // 返回 true = 铺了帧（调用方继续）；返回 false 且 `r.reason != None` = 收口。
-    bool fireDueTimer(AotRunResult& r);
     // SEH 派发（拆自 `machine.cpp:2208-2280` 的 `Machine::pumpSeh`；影子栈部分不要 —— 那是 profiler）。
     Pump pumpSeh(AotRunResult& r);
     // shim 停机归类（真源 `machine.cpp:1651-1675`；⛔ 三条判据的顺序不许换）。
@@ -494,18 +552,12 @@ private:
     //   的退化路径（争用时返回**非空 err** ⇒ `AudioEngine::feederEvent` 当致命 ⇒ 第一次并发就打死
     //   feeder；guest 自己的 Enter/Leave 也没有真正互斥）。`init()` 里接 `cpu_.cs_table = &cs_`。
     CriticalSectionTable cs_;
-    VirtualClock clock_;
+    Clock clock_;
     ComRegistry com_;
     GuestCallStack calls_;
     WindowManager windows_;
     FontEngine fonts_;
     AudioEngine audio_;
-    // ★ **S3 泵闸门**（`runtime/audio_pump_gate.h` 的纯状态机，唯一一份）：块边界"该不该调
-    //   `audio_.pump()`" + 节流点 + **真调了几次**。`run()` 里那个 `if (audio_pump_.due(…))` 是
-    //   AOT 臂上 `AudioEngine::pump()` 的**唯一调用点**；off 档 `due()` 恒假 ⇒ `calls()` 恒 0
-    //   （"off 档不进 pump"的机械判据，读数见 `printRunSummary` 的 `audio-pump:` 行 /
-    //   `LIFT_AOT_AUDIO_TRACE`）。⚠ 它**不是**第二份音频语义：判据 / 记账只有这一份。
-    AudioPumpGate audio_pump_;
     SurfaceArena surfaces_;
     // ★ 宿主能力表（`host.profileBegin/End` 的唯一来源；切片 3）。`ctx = this`，两个 thunk 在 `.cpp`。
     //   ★ **声明在 `presenter_` 之前** = 析构**晚于** `presenter_`：sink 由 `presenter_` 拥有，
@@ -515,6 +567,10 @@ private:
     ui::UiHostOps ui_host_ops_{};
     HeadlessPresenter presenter_;
     Seh seh_;
+    // ★ 进程级标量（`va_cursor` / 发号 / TLS 位图；winmm 设计 v2 §1.2 #3）。
+    //   声明在 `cpu_` **之前** ⇒ 析构晚于 `cpu_`（`cpu_.proc` 是非拥有指针，顺序只是防御）。
+    //   装配：`init()` 里 `cpu_.proc = &proc_`；`prepare()` 写 `va_*` / `tls_bitmap_ea`。
+    ProcessState proc_;
     X86 cpu_;
     // ★ A′：lifted 代码的寄存器现场**就是** `cpu_.r[0..7] + eflags`（`liftRegsView(cpu_)`）——
     //   没有第二份 `LiftRegs` 成员，也没有块边界同步。`x86.h` 的 `r/eflags/eip` 顺序是契约
@@ -551,6 +607,9 @@ private:
     // ★ 帧列表读数源（`game.local_frames()`；报告的最小版）。`init()` 里 bind `&mem_ / &control_marker_`。
     //   ⛔ 它不改变 `control_marker_` 的既有采样点 / 计数器口径（只共用名字解析器）。
     EngineFrameSource frame_source_;
+    // ★ 本帧渲染元素源（`game.render()` / `game.draws()`；`RenderElementSource`）。`install()` 只由
+    //   `aot_main` 在叠层真的打开时调 ⇒ headless 不挂观察者、零成本。
+    RenderElementSource render_elements_;
     // `visible` | `hidden`（连接时的事实；`setPresentState` 写一次）。
     std::string present_state_ = "hidden";
     // ★ 控制层 `quit` 的置停标志（`serve()` 也直接返回 true；这个 bool 是"下单点"的事实面）：
@@ -559,12 +618,19 @@ private:
     // SEH 展开**不许跨过宿主 guest 回调帧**的判据（真源 `machine.cpp:2208-2236`）：
     // 0 = 不在任何回调里；非 0 = 最内层回调帧的返回槽 EA。影子栈那块是 profiler，⛔ 不复刻。
     std::uint32_t seh_guest_boundary_ = 0;
-    // 三个合成 EA 的命中数（读数用：0 = 本轮根本没撞到 —— ⛔ 不拿"实现了"冒充"跑过了"）。
-    std::uint64_t timerFires_ = 0;   // 定时器回调铺帧次数
+    // 两个合成 EA 的命中数（读数用：0 = 本轮根本没撞到 —— ⛔ 不拿"实现了"冒充"跑过了"）。
+    // ★ `synthetic: 定时器回调` 的读数**不在这里**：P5 起直接读服务侧 `winmm_.fires()`。
     std::uint64_t callResumes_ = 0;  // guest 回调续延次数
-    // ★ `[aot] 定时器 … NULL ⇒ 丢弃` 的**节流到第一次**（按轮重置；口径同 `present.cpp:43` 的
-    //   `[present] sink 失败`）：周期定时器的回调为 NULL 时每次到期都会走到那条分支 ⇒ 不节流就是刷屏。
-    bool timer_null_warned_ = false;
+
+    // ★ 帧体（`logPresentedFrames`）的**每 shim 门**：run 开头按静态开关算一次；窗口 profile 可以
+    //   由插件 / 控制层在**运行中**开（`beginWindow`）⇒ 那里也要把它置 true，否则 `present` 子桶 /
+    //   VFS 帧边界**静默丢失**（设计 §2.2 只写了"外提 bool"，没说这个动态面）。
+    //   只在主线程读写（执行循环与 `beginWindow` 都在主线程）⇒ 普通 bool 即可。
+    //   ⛔ 不要用"在块顶每迭代重算"来修这个动态面（那是 ×14.2 计数回归）。
+    bool frame_readout_wanted_ = false;
+    // ★ `--no-clipboard` / `LIFT_NO_CLIPBOARD`：`profile_end` 是否允许写系统剪贴板。
+    //   按轮从 `AotRunOptions::no_clipboard` 设置；默认 true（产品行为）。
+    bool clipboard_enabled_ = true;
 
     // ---- 采样式内部 profile（`--profile`；`on == false` 时所有字段恒为初值、零成本）----
     AotProfile prof_;
@@ -573,6 +639,14 @@ private:
     AotWindowProf win_;
     // ---- 按帧 shim 分桶（`--profile-slow-frames`；`on == false` 时一个取时都不做、一行都不打）----
     FrameBucketProf frame_prof_;
+
+    // ---- winmm 定时器服务（P4 · C-1；设计 v2 §1.3 / §1.6）----
+    // ★ 声明顺序 = 析构逆序：`winmm_` 最先析构（它的 `~` 会 stop()/join），`winmm_runner_` /
+    //   `winmm_ctx_` 在它之后才析构 ⇒ 服务线程 join 之前被引用的对象都还活着。
+    // ★ 它们必须排在 `mem_/shims_/layout_/cpu_` 之后（那些更早声明 ⇒ 更晚析构）。
+    WinmmContext winmm_ctx_;
+    AotWinmmRunner winmm_runner_;
+    WinmmTimerService winmm_;
 };
 
 }  // namespace aot

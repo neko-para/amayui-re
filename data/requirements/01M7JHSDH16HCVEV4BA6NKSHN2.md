@@ -8,7 +8,7 @@
 
 ## 收什么
 
-`shim 层 · 音频侧`：`dsound` / `winmm` / `src/runtime/audio.cpp`（设备、混音器、feeder 线程、位置通知、解码）,
+`shim 层 · 音频侧`：`dsound` / `winmm` / `src/host/audio.cpp`（设备、混音器、feeder 线程、位置通知、解码）,
 以及 **AOT 臂接入音频管线**（同一失效面，不同执行来源）。
 
 - **缺陷**：跳段 / 错位 / 静音晚到 / 尾声重播 / 位置通知与 Stop 的时序。

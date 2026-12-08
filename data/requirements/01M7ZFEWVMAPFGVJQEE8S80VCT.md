@@ -31,11 +31,11 @@
 
 ## 复现（能照抄）
 
-配方已入库：`repo:apps/emulator-lift/scripts/recipes/fellow-switch.plan`（零 `wait`；窗口 = `click` → 等 `SETTOOLLIST` → 等回 `FELLOW` → 等主轮询体 `[0x1570,0x15A8)`）。
+配方已入库：`repo:apps/emulator-lift/scripts/plugins/routes/scenario-fellow-switch.ts`（零 `wait`；窗口 = `click` → 等 `SETTOOLLIST` → 等回 `FELLOW` → 等主轮询体 `[0x1570,0x15A8)`）。
 
 ```bash
 cd apps/emulator-lift
-scripts/clean-appdata.sh ../../.tmp/fellow/appdata
+tools/clean-appdata.sh ../../.tmp/fellow/appdata
 ../../.tmp/fellow-profile/bin/emulator-lift-aot.exe --present window --present-hidden \
   --game-dir ../../links/install --appdata ../../.tmp/fellow/appdata \
   --skip-logo --audio off --time-limit 240 --input-plan scripts/recipes/fellow-switch.plan \

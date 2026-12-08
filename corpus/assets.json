@@ -347,8 +347,8 @@
       "derivedFrom": [
         {
           "ref": "assets/ui-images",
-          "tool": "pnpm tools ui-bake build（v1.14 那一版；链见 tools/ui-bake.md）",
-          "note": "发布件即真源：这批字节来自 v1.14（261005）发布包里的 AGF/，本仓把它固化下来当入库版本"
+          "tool": "pnpm tools ui-bake（v1.14 九张原样；SO017 于 2026-12-03 按新译文重烘；SO027 于 2026-12-05 新烘；链见 tools/ui-bake.md）",
+          "note": "发布件即真源：9 张来自 v1.14（261005）发布包里的 AGF/；SO017 于 2026-12-03 按「だるま→雪人」新译文重烘；SO027 于 2026-12-05 新烘（配方 tools/ui-bake/recipes/SO027.json），一并固化"
         }
       ],
       "dest": "corpus/assets/ui-agf",
@@ -358,7 +358,7 @@
         "M4",
         "M5"
       ],
-      "note": "来源 = 用户手上的 v1.14 发布包（`AGF/` 10 张）。★ 旧仓 `patch/AGF/` **不是**它的来源：只有 6 张、且 SO009A 等字节已不同（实测 sha256 不同）⇒ 只把发布包当来源。入库件按纪律**不写 sha256**（git/LFS 已经钉住）；来源的 materialize = 把发布包解到 `.staging/release-v1.14-261005/`（staging 允许缺席，validate 只 warning）"
+      "note": "来源 = 用户手上的 v1.14 发布包（`AGF/` 9 张）+ 2026-12-03 重烘的 SO017 + 2026-12-05 新烘的 SO027（配方 tools/ui-bake/recipes/SO027.json；判据 `ui-bake verify SO027`）。★ 旧仓 `patch/AGF/` **不是**它的来源：只有 6 张、且 SO009A 等字节已不同（实测 sha256 不同）⇒ 只把发布包当来源。入库件按纪律**不写 sha256**（git/LFS 已经钉住）；v1.14 那 9 张的来源 materialize = 把发布包解到 `.staging/release-v1.14-261005/`（staging 允许缺席，validate 只 warning）"
     },
     {
       "id": "binary/age-original",
@@ -1097,12 +1097,6 @@
       "kind": "asset",
       "role": "rebuild",
       "storage": "git",
-      "origin": [
-        {
-          "root": "oldRepo",
-          "path": "install/"
-        }
-      ],
       "derivedFrom": [
         {
           "ref": "translation/translated",

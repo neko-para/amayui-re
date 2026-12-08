@@ -22,8 +22,8 @@
 
 ## 修法（提交 `2f34f02` / 2026-11-21）
 
-- `repo:apps/emulator-lift/src/runtime/d3dx9_sprite.cpp`：`applyBeginSamplerState` 按文档写 8 项进**设备**采样器表；`End` 整块恢复（含 guest 在 `Begin` 内改过的项）、`Flush` 不恢复、`DONOTSAVESTATE` 只写不存；状态块 `140 → 176 B`；`compositeBatch` **每批读一次** device stage 0（`readSamplerState` + `gpuSamplerFor`），替掉硬编码的 `Clamp/Point/Point/mip-on`；表达不了的采样器记账并跳过**带纹理**条目（1×1 白纹理不跳）。
-- `repo:apps/emulator-lift/src/runtime/d3d9_pipeline.cpp`：新增 `readSamplerState` / `writeSamplerState` / `gpuSamplerFor`（复用 `gpuAddressFor` / `gpuFilterFor`，`mipmap = MIPFILTER != NONE`）；D3DX 内部的写**不冒充** guest 写（不记账 unsupported）。约定只收在这一处。
+- `repo:apps/emulator-lift/src/win32-obj/d3dx9_sprite.cpp`：`applyBeginSamplerState` 按文档写 8 项进**设备**采样器表；`End` 整块恢复（含 guest 在 `Begin` 内改过的项）、`Flush` 不恢复、`DONOTSAVESTATE` 只写不存；状态块 `140 → 176 B`；`compositeBatch` **每批读一次** device stage 0（`readSamplerState` + `gpuSamplerFor`），替掉硬编码的 `Clamp/Point/Point/mip-on`；表达不了的采样器记账并跳过**带纹理**条目（1×1 白纹理不跳）。
+- `repo:apps/emulator-lift/src/win32-obj/d3d9_pipeline.cpp`：新增 `readSamplerState` / `writeSamplerState` / `gpuSamplerFor`（复用 `gpuAddressFor` / `gpuFilterFor`，`mipmap = MIPFILTER != NONE`）；D3DX 内部的写**不冒充** guest 写（不记账 unsupported）。约定只收在这一处。
 
 ## 判据（守卫）
 

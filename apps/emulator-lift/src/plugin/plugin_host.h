@@ -1,15 +1,13 @@
-// emulator-lift · **`PluginHost`** —— QJS 单插件的宿主适配器（C2a）
+// emulator-lift · **`PluginHost`** —— QJS 插件的宿主适配器（★ **一个 QJS context + N 个自注册 module**；
+// `aot_main` 只建**一个**实例，本类按注册顺序调 start / render / 读点泵）。
 //
-// 合同：`docs/03-emulator/plugin-runtime.md` §4.1（分层：`src/plugin/` 只做适配）、
-//       §4.5（`Context` 的操作类）、§4.6（JS 契约）、§5 C2（判据）、§6 行 2 / 5 / 9 / 11 / 26 / 30。
-// 父级裁决：`.tmp/plugin-runtime/c2-decisions.md`
-//       D-C2-1（读点观察者 + `onReadPoint` 的顺序）、D-C2-9（`fail`/`finish`/`quit` 三个出口）、
-//       D-C2-10（`start` 之前补一次 `sampleNow`）。
-// 测绘：`.tmp/plugin-runtime/c2-survey.md` §3.2（装配点）/ §3.3（生命周期顺序）/ §6-⑧（trigger 对象表）。
+// 合同：`docs/03-emulator/plugin-runtime.md` §4.1（分层：`src/plugin/` 只做适配）/ §4.5 / §4.6。
+// 最终形态（2026-11-28 父级裁决）：v1 兼容层（`TriggerRunner` / 工厂 / armed 集合 /
+//   `onTrigger` / `ctx.hook` / `ctx.now` / `ctx.state` / `ctx.ui` / `ctx.log`）**整条删除**。
 //
 // ★ **本类同时是两个接口的实现**：
-//   · `TriggerHandler`：JS 回调 → armed 集合（`TriggerRunner` 是唯一 pump，⛔ 本类不 poll）；
-//   · `ReadPointObserver`：**唯一入口**（`input.h` 四个投递口 → 本类 → `IntentExecutor::atPoint`）。
+//   · `ReadPointObserver`：**唯一入口**（`input.h` 四个投递口 → 本类 → `IntentExecutor::atPoint`）；
+//   · `ui::PluginCallHost`：`ctx.*` 的宿主方法。
 //   执行循环文件（`aot_run.cpp` / `machine.cpp`）里⛔ **不出现**任何 pump 词
 //   （守卫 `tools/test/input-plan-shape.test.mjs` 的 `LOOP_FORBIDDEN`）。
 //
@@ -17,33 +15,24 @@
 //   语言面在 `ui/plugin.h`（接口），JS 面在 `ui/script_quickjs.cpp`（唯一 TU），
 //   guest 写只经 `EditSink`（`GuestEditSink`）、guest 输入只经 `IntentQueue`。
 //
-// ★ **装配顺序**（与测绘 §3.3 一致；`aot_main` 照此接线）：
-//   `initFromFile`（编译 + 沙箱，⛔ 不调 start）→ `attachMemory`（Edit/Read）→
+// ★ **装配顺序**：`initFromFiles`（一个 context + 全部 module + 内置 settings，⛔ 不调 start）→
+//   `attachMemory`（Edit/Read）→ `startAll`（按注册顺序逐个 JS `start`，**加载期**失败 ⇒ exit 2）→
 //   `windows->setReadPointObserver(&host)` → `run_opts.stop_requested = quitFlag()`。
-//   第一个读点上：`executor_.atPoint`（② 已跑，无 armed 时早退）→ `sampleNow`（D-C2-10）→
-//   `runner_.begin`（= JS `start`）。⇒ `start` 里的 Input 落 `staged_`，**下一读点**才提升。
+//   每个读点：`executor_.atPoint` → `script_->pump` → 收口判定。
 //
-// ★ **`start` 的时机与"第一个读点只采样、不 poll"**：`begin` 发生在 `atPoint` 返回**之后** ——
-//   executor 一行不改（测绘 §3.3 的第三行）。代价：第一个读点不 poll；从第二个读点起正常 poll。
-//   用例必须断言"`start` 之后同一 position 区间仍能命中"（⛔ 不靠"区间够长"）。
+// ★ **Run 模型（唯一形状）**：
+//   · 存活 = `hasPendingWork()`（task / once / waitAny / delay / at 订阅）；
+//   · 收口 = `runTerminal() || (begun_ && !hasPendingWork())`；
+//   · 预算 = 本类的 `budget_`（缺省 `Budget{}` = 2 ms / 100k；测试可 `setBudget`）。
 //
-// ★ **`render`（C2b）不属于本类的循环**：`script()` 返回**同一个** `PluginScript`（它实现了
-//   `UiScript`），窗口叠层路径每帧调 `render(builder, readings)`（C2b-2 的 `adopt` 才接线）。
-//   本类只负责两件事：`init` 时把 `this` 设进 `PluginScript::setCallHost`（render 的
-//   `ctx.read` / `ctx.log` 的来路），以及让 `readWired()` 不绑 `in_callback_`（见下）。
-//   ⇒ ⛔ 本类不 include 任何 UI 实现头、不持有 `UiBuilder` / `FontEngine`。
-//
-// ★ **三个出口各有各的语义**（⛔ 不要合并）：
-//   · `ctx.fail(name, reason)` → 本次 Run 失败（清 armed + readout `run=failed`）；
+// ★ **四个出口各有各的语义**（⛔ 不要合并）：
+//   · `ctx.fail(name, reason)` → 本次 Run 失败（readout `run=failed`）；
 //   · `ctx.finish(code, reason)` → 结束本次 Run + 记录 exit（**不改进程 exit**；R3）；
 //   · `ctx.quit(reason)` → `stop_requested`（宿主在**下一个块边界**以 `Stopped` 收口，
-//     `detail` 由 `AotRunOptions::stop_detail` 归因为 `plugin: quit`；D-C2-9）。
-//   ★ 后两者**都不**直接改 guest：一个只结束回调链，一个只请求宿主停机。
-//
-// ★ **回调失败 = 返回 `[]`（done）+ 本类记错**（测绘 §6-⑤ 的第二种做法）：`TriggerRunner::failRun`
-//   会**覆盖** `*err`（= "trigger without state" 之类），把 JS 的真实错误吞掉 ⇒ 这里不走那条路：
-//   我们清 armed（返回空集合 ⇒ `install` 置 done）、自己记 `failed_` / `fail_reason_`，并打一行
-//   stderr。`runner_.failed()` 因此为 false —— **判据在本类**（readout / `failed()`）。
+//     `detail` 由 `AotRunOptions::stop_detail` 归因为 `plugin: quit`）；
+//   · `ctx.exit(code, reason)` → `stop_requested` + `stop_source=2` / `stop_code=code`
+//     （宿主在**下一个块边界**以 `PluginExit` 收口，`detail` = `plugin: exit (code N)`；
+//     `code == 0` ⇒ 正常结局 / 宿主 exit 0，否则非正常结局 / 宿主 exit 2）。
 #pragma once
 
 #include <cstddef>
@@ -51,26 +40,27 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
-#include "runtime/context.h"
-#include "runtime/edit_sink.h"
-#include "runtime/intent_executor.h"
-#include "runtime/intent_queue.h"
-#include "runtime/read_point.h"
-#include "runtime/trigger.h"
-#include "runtime/trigger_runner.h"
+#include "plugin/plugin_appdata.h"
+#include "plugin/plugin_config.h"
+#include "plugin/plugin_patch_index.h"
+#include "ui/edit_sink.h"
+#include "ui/intent_executor.h"
+#include "ui/intent_queue.h"
+#include "core/read_point.h"
 #include "ui/plugin.h"
 
 namespace lift {
 
 class GuestMemory;
 class WindowManager;
+class Vfs;
 
 namespace ui {
 
-// `ctx.profile.*` 的既有桥（定义在 `ui/script.h`）。本头只存**指针** ⇒ ⛔ 不需要完整类型
-// （否则每个 include 本头的 TU 都被拖进 UI 脚本层；`.cpp` 里才 include `ui/script.h`）。
+// `ctx.profile.*` 的既有桥（定义在 `ui/script.h`）。本头只存**指针** ⇒ ⛔ 不需要完整类型。
 struct UiHostOps;
 
 }  // namespace ui
@@ -81,63 +71,135 @@ namespace lift::plugin {
 
 class GuestEngineRead;
 
-class PluginHost final : public TriggerHandler, public ReadPointObserver, public ui::PluginCallHost {
+class PluginHost final : public ReadPointObserver,
+                         public ui::PluginCallHost,
+                         public ConfigBridge {
 public:
     using Params = lift::ui::PluginParams;
 
-    // C2a 单 owner（C5 才多 owner）。⛔ 不要从 CLI / 参数里取它：owner 是 Run 级的账。
+    // 单 owner（C5 才多 owner）。⛔ 不要从 CLI / 参数里取它：owner 是 Run 级的账。
     static constexpr std::uint32_t kOwner = 1;
-    // `ctx.log` 的有界上限（一行一条；到顶后只再打一条"已截断"）。
+    // 全局 `log` 的有界上限（一行一条；到顶后只再打一条"已截断"）。
     static constexpr std::uint64_t kLogLineLimit = 100;
 
-    // `source` = 生产用 `PluginReadings`（`src/plugin/readings.h`）；测试夹具可以注入替身。
-    explicit PluginHost(ReadingsSource& source);
+    PluginHost();
     // ★ 显式声明 + 在 .cpp 里 `= default`：`unique_ptr<GuestEngineRead>` 的析构要求**完整类型**，
     //   而本头只前向声明它（否则每个 include 本头的 TU 都得知道 `guest_read.h`）。
     ~PluginHost() override;
 
     // ---- 装配（⛔ 不调 start）----
-    // 编译 + 沙箱 + 读 default 导出。`origin` = `--plugin <path>` 原样（错误定位 / module 解析根）。
-    bool init(const std::string& source, const std::string& origin, const Params& params,
-              const ui::UiHostOps* host_ops, std::string* err);
-    // 读文件（UTF-8 宿主路径）+ `init`；失败点名路径。
+    // ★ 一个 context 装载全部 entry：先内置 `settings` module（候选顺序 = 显式 `setPluginRoot` →
+    //   `<exeDir>/scripts/plugins/settings.ts` → 编译期 `LIFT_PLUGIN_DIR/settings.ts`），再按 CLI
+    //   顺序装载 entry；entry 的 `import` 依赖由 JS 自己求值 / 去重。`--plugin` 重复（canonical
+    //   realpath 相同）⇒ warn 一行 + skip。
+    // ★ **plugin 根**（2026-11-28）= 内置 settings 所在目录 ⇒ QJS 相对 import 的允许边界；
+    //   `routes/` 里的路由入口因此可以 `../lib/…`，越出该根仍拒（外部 entry 用自己的目录兜底）。
+    bool initFromFiles(const std::vector<std::string>& paths, const Params& params,
+                       const ui::UiHostOps* host_ops, std::string* err,
+                       const std::string& exe_dir = std::string());
+    // ★ 发行布局的 builtin `settings` 根：`<distRoot>/resources/plugins`（**只给目录**，函数自己拼
+    //   `/settings.ts`）。由 GUI target 在 `initFromFiles` **之前**设置；空 = 不加这个候选。
+    //   候选顺序 = 本根 → 旧 `<exeDir>/scripts/plugins` → `LIFT_PLUGIN_DIR`（开发回退）。
+    //   ★ ⛔ 不靠打包往 `.app/Contents/MacOS` 塞第二份 `settings.ts`。
+    void setPluginRoot(const std::string& root);
+    // 测试 / 单入口便利：等价 `initFromFiles({path})`。
     bool initFromFile(const std::string& path, const Params& params, const ui::UiHostOps* host_ops,
                       std::string* err);
-    // guest 内存接线：Edit = `GuestEditSink`（`runtime/edit_sink.h` 的**立即**写），
-    // Read = `GuestEngineRead`（`src/plugin/guest_read.h`）。两者都不拥有 `mem`。
+    // 测试便利（inline 源码；`origin` 只做错误定位，不做相对 import）：仍预加载内置 settings。
+    bool initFromSource(const std::string& source, const std::string& origin, const Params& params,
+                        const ui::UiHostOps* host_ops, std::string* err);
+    // 加载完成后：按注册顺序逐个 `start(ctx)`；任一抛错 / 返回 Promise / 非 undefined ⇒ false。
+    bool startAll(std::string* err);
+    // guest 内存接线：Edit = `GuestEditSink`（**立即**写），Read = `GuestEngineRead`。
     void attachMemory(lift::GuestMemory& mem);
 
-    // ★ C2b-2：`ctx.draw.text` / `ctx.draw.measure` 的生产字体来源（**非拥有**；转发给
-    //   `PluginScript::setFont`）。调用时机 = 窗口装配**得知模块有 `render` 之后**（装载时还
-    //   不知道 ⇒ 不走 `PluginLoadOptions::font`）。`nullptr` = 没接（headless / 测试夹具）⇒
-    //   那两个口抛 TypeError（⛔ 不返回 0 尺寸冒充可用）。必须在 `init` **之后**调。
+    // `ctx.appdata` 的根（**在 `init` / `initFromFile` 之前**由 `aot_main` 调）。
+    bool attachAppData(const std::string& appdata_dir, const std::string& install_dir,
+                       std::string* err);
+
+    // ★ `ctx.mountScriptBins` 的 VFS 接线（**非拥有**；`startAll` 之前由 `run_app` 调）。
+    //   nullptr ⇒ 只能走 shadow 后端；virtual 后端会响亮失败。
+    void attachVfs(lift::Vfs* vfs) { vfs_ = vfs; }
+
+    // ★ `ctx.mountScriptFiles` 的**分发文件根**（`<distRoot>/plugin-bins`；`startAll` 之前由 `run_app`
+    //   调）。解析顺序 = 本根 → `<插件模块目录>/bins`（显式 `setPluginRoot` / 编译期 `LIFT_PLUGIN_DIR`）。
+    //   空 = 只用插件模块目录那一条（测试 / 无 distRoot 的夹具）。
+    void setScriptFileRoot(const std::string& root) { script_file_root_ = root; }
+
+    // `ctx.config`：读 `<--appdata>/plugin-config.json`。
+    // 返回 false ⇒ 配置文件坏（调用方 **exit 2**）；true 时 `available=false` 只是"没有 appdata"。
+    bool attachConfig(std::string* err);
+
+    // `--plugin-param <json>` 的内存覆盖层（**必须在 `attachConfig` 之后、`initFromFiles` / `start`
+    // 之前**调用；可多次 = 按 CLI 出现顺序浅合并）。不落盘：`flushIfDirty` 只写基座文件。
+    bool applyConfigOverlay(const std::map<std::string, ConfigValue>& domains, std::string* err);
+
+    // ★ C1a：把 `registerPlugin({ settings })` 在 module 顶层声明的 schema 写进**保留域**
+    //   `settings.schema`（形状 = 设置页读侧的 `{owner?, title, live, entries}`）。
+    //   · 调用点：`initFromFiles` 成功之后、`startAll` 之前（**不调 start** 就能写）。
+    //   · **永不失败**（返回 void）：`no_appdata` 静默（install 档是常态）；`read_only` / 校验 /
+    //     flush 失败只打一行 stderr。
+    //   · 幂等：已相同的域不写；第二次调用不产生写盘。⛔ 不擦除不再声明的域（R4 既有行为）。
+    //   · 装载期归一的 warning（含被整条丢弃的 spec）在这里用**显式插件名**打到 stderr ——
+    //     module 求值期 `log` 还不可用。
+    void syncSettingsSchema();
+
+    // `ctx.patch`：`--overlay-index <dir>`（**在 `initFromFiles` 之前**由 `aot_main` 调）。
+    // 返回 false ⇒ manifest 缺失 / 坏（调用方 **warn + 继续**，⛔ 不是 exit 2）；
+    // 逐脚本 JSON 的坏 / 缺是**首次查询**时才发现（同样降级，不崩）。
+    bool attachPatchIndex(const std::string& dir, std::string* err);
+
+    // `ctx.draw.text` / `ctx.draw.measure` 的生产字体来源（**非拥有**）。`nullptr` = 没接。
     void setFont(lift::FontEngine* font);
 
-    // ---- TriggerHandler（`TriggerRunner` 是唯一 pump；本类只被它调）----
-    TriggerSet start(Context& ctx, std::string* err) override;
-    TriggerSet onTrigger(Context& ctx, const TriggerEvent& ev, std::string* err) override;
+    // `ctx.quit()` / `ctx.exit()` 的汇总位（非拥有；指向 `aot_main` 的 `plugin_quit` /
+    //   `plugin_stop_source` / `plugin_exit_code`）。写法直写 ⇒ tick handler（指令点，不在读点）
+    //   里的 quit / exit 也在下一个块边界生效。
+    //   ★ **唯一写点纪律**：`stop_flag_` 只由 `quit()` / `exit()` 写，且在写它**之前**先把
+    //     `stop_source_`（0 = none / 1 = quit / 2 = exit）与 `stop_code_` 写好（同线程、程序序）。
+    void setStopBridge(bool* flag, std::uint8_t* source, int* code) {
+        stop_flag_ = flag;
+        stop_source_ = source;
+        stop_code_ = code;
+    }
 
-    // ---- ReadPointObserver（C2a 的唯一入口）----
+    // ---- ReadPointObserver（唯一入口）----
     void onReadPoint(WindowManager& wm, InputPoint point) override;
 
     // ---- `ui::PluginCallHost`（`ctx.*` 的宿主侧；形状见 `ui/plugin.h`）----
-    // ★ 三条**写类**装配线（Edit / Input / Trigger 工厂）各判各的，且**必须正在回调里**
+    // ★ 三条**写类**装配线（Edit / Input / Read）各判各的，Edit/Input 还要求**正在 Run 回调里**
     //   （`in_callback_`）：回调外调用它们是实现错误 ⇒ JS 侧一律 TypeError（⛔ 不静默 no-op）。
-    // ★ **`read` 不绑 `in_callback_`**（C2b）：`ctx.read.global.get` 在 `RenderCtx` 里也要能用
-    //   （d.ts 的 `ReadApi` 同时出现在 RunCtx 与 RenderCtx）；EngineRead 本是**只读**、无暂停
-    //   （合同 §4.5），把它绑在"正在 Run 回调"上会让 render 的读数面静默缺失。
-    //   ⛔ 不要顺手把 `edit`/`input`/`trigger` 也放开 —— 那是"render 不做 guest 写"（§4.4c）的落点。
     bool editWired() const override { return in_callback_ && edit_ != nullptr; }
-    bool inputWired() const override { return in_callback_ && ctx_input() != nullptr; }
+    // ★ `tick.input` 全部注册项共享**一个** `IntentQueue` / `IntentExecutor`（用户口径 10）。
+    bool inputWired() const override { return in_callback_ && true; }
     bool readWired() const override { return read_ != nullptr; }
-    bool triggerWired() const override { return in_callback_ && ctx_trigger() != nullptr; }
-    // ★ C2b 复审 F2：render 期 `call_host` **非空**（read/log 要用），但 `fail`/`finish`/`quit`/
-    //   `profile.*` 是 **Run 回调**的出口 ⇒ 那 5 个 trampoline 靠这一位拒绝"存下来的 RunCtx
-    //   在 render 里用"。⛔ 不要把它也放松成恒 true（那等于成员表只是画出来的门面）。
+    // ★ `Tick.edit` / `Tick.input` 的**装配**门（⛔ 不含 `in_callback_`）。
+    bool editAttached() const override { return edit_ != nullptr; }
+    bool inputAttached() const override { return true; }
+    // ★ render 期 `call_host` **非空**（config / draw 要用），但 `fail`/`finish`/`quit`/
+    //   `profile.*` 是 **Run 回调**的出口 ⇒ 那些 trampoline 靠这一位拒绝"存下来的 RunCtx
+    //   在 render 里用"。⛔ 不要把它也放松成恒 true。
     bool inCallback() const override { return in_callback_; }
 
     bool editGlobalSet(lift::GlobalKind kind, std::uint32_t id, const lift::GlobalValue& value,
                        const char** code) override;
+    // ★ `tick.edit.local.set`：直接转发 `runtime/instr_hook.h` 的 `instrHookEditLocal`
+    //   （⛔ 不经 `EditSink` —— 那个只持 `mem`，拿不到"当前帧"）。窗口 / 回执词表见头文件。
+    bool editLocalSet(std::uint32_t index, std::uint32_t value, const char** code) override;
+    // ---- 脚本指令点订阅（`ctx.at` / `once` / `waitAny` / `Tick.patch` / `ctx.off`）----
+    std::uint32_t instrHookAddWhere(const lift::InstrHookWhere& where, lift::InstrHookKind kind,
+                                    const char** err) override;
+    bool instrHookSetTickPatch(std::uint32_t handle, lift::InstrPatchKind kind, std::uint32_t index,
+                               std::uint32_t value, const char** err) override;
+    bool instrHookScriptlet(std::uint32_t handle, const std::vector<lift::ScriptletOp>& ops,
+                            const char** err) override;
+    bool instrHookScriptletImage(std::uint32_t handle, const std::uint8_t* bytes, std::size_t len,
+                                 const lift::ScriptletImageParam& param,
+                                 const char** err) override;
+    bool instrHookRemove(std::uint32_t handle) override;
+    // ★ 测试 / 诊断便利口（⛔ 不在 `PluginCallHost` 接口里；JS 面没有对应成员）。
+    std::vector<lift::InstrHookStatus> instrHookList();
+    void instrHookClear();
     lift::plugin::Receipt inputClick(int x, int y, lift::MouseButton button) override;
     lift::plugin::Receipt inputMove(int x, int y) override;
     lift::plugin::Receipt inputDown(lift::MouseButton button) override;
@@ -145,99 +207,178 @@ public:
     ui::PluginInputState inputStatus(std::uint64_t id) override;
     bool readGlobal(lift::GlobalKind kind, std::uint32_t id, lift::GlobalValue* out,
                     const char** code) override;
-    lift::plugin::Trigger makeAfterScript(const std::string& name, const std::string& script,
-                                         lift::plugin::TriggerMode mode, std::uint32_t max_fires,
-                                         std::uint64_t timeout_ms) override;
-    lift::plugin::Trigger makeAfterPosition(const std::string& name, const std::string& script,
-                                           std::uint32_t lo, std::uint32_t hi,
-                                           lift::plugin::TriggerMode mode, std::uint32_t max_fires,
-                                           std::uint64_t timeout_ms) override;
-    lift::plugin::Trigger makeAfterDelay(const std::string& name, std::uint64_t delay_ms,
-                                        lift::plugin::TriggerMode mode) override;
-    lift::plugin::Trigger makeAtReadPoint(const std::string& name, lift::InputPoint filter,
-                                         std::uint32_t max_fires, lift::plugin::TriggerMode mode,
-                                         std::uint64_t timeout_ms) override;
-    const lift::plugin::TriggerReadings* now() const override;
+    bool readLocal(const lift::InstrLocalView& view, lift::InstrLocalKind kind, std::uint32_t index,
+                   std::uint32_t* out) override;
+    // ---- AppData（同步只读宿主 I/O；只 RunCtx）----
+    bool appDataAvailable() const override { return appdata_.available(); }
+    std::string appDataPath() const override { return appdata_.path(); }
+    lift::plugin::AppDataStat appDataStat(const std::string& rel) override {
+        return appdata_.stat(rel);
+    }
+    // ---- 脚本 BIN 注册（`ctx.mountScriptBins`；只 RunCtx.start）----
+    bool mountScriptBins(const std::vector<lift::ui::PluginScriptBin>& bins, const std::string& backend,
+                         std::vector<std::uint32_t>* ids, std::string* error) override;
+    // ---- 分发文件里的脚本 BIN（`ctx.mountScriptFiles`；只 RunCtx.start）----
+    // 宿主读文件（≤ 64 KiB）+ 校验 v4 头，再走 `mountScriptBins` 的**同一条**累积链。
+    bool mountScriptFiles(const std::vector<lift::ui::PluginScriptFile>& files,
+                          const std::string& backend, std::vector<std::uint32_t>* ids,
+                          std::string* error) override;
+    // ---- 脚本 BIN 的运行期等长替换（`ctx.updateScriptBin`；Run 侧入口）----
+    bool updateScriptBin(std::uint32_t id, const std::vector<std::uint8_t>& bytes,
+                         std::string* error) override;
+    // ---- Patch（ADV 日文反查；同步宿主 I/O；只 RunCtx）----
+    //   ★ 未接索引 / 索引坏 ⇒ `available=false` + `lookup/group` false（JS 侧 `undefined`）。
+    bool patchAvailable() const override { return patch_.available(); }
+    std::string patchReason() const override { return patch_.reason(); }
+    bool patchLookup(const std::string& script, std::uint32_t pos,
+                     lift::PatchLookup* out) override {
+        return patch_.lookup(script, pos, out);
+    }
+    bool patchGroup(const std::string& script, std::uint32_t id,
+                    lift::PatchGroup* out) override {
+        return patch_.group(script, id, out);
+    }
+    bool patchAdvLayout(lift::PatchAdvLayout* out) override { return patch_.advLayout(out); }
+    // ---- Config（同步宿主 I/O；**RunCtx 与 RenderCtx 两面都有**）----
+    bool available() const override { return cfg().available(); }
+    bool checkDomain(const std::string& id, std::string* why) const override {
+        return PluginConfig::checkDomain(id, why);
+    }
+    bool get(const std::string& domain, const std::string& key, lift::plugin::ConfigValue* out,
+             bool* found, std::string* why) override {
+        return cfg().get(domain, key, out, found, why);
+    }
+    bool has(const std::string& domain, const std::string& key, bool* found,
+             std::string* why) override {
+        return cfg().has(domain, key, found, why);
+    }
+    bool set(const std::string& domain, const std::string& key,
+             const lift::plugin::ConfigValue& value, lift::plugin::ConfigReceipt* receipt,
+             std::string* why) override {
+        return cfg().set(domain, key, value, receipt, why);
+    }
+    bool erase(const std::string& domain, const std::string& key, bool* removed,
+               std::string* why) override {
+        return cfg().erase(domain, key, removed, why);
+    }
+    lift::plugin::ConfigValue all(const std::string& domain) override { return cfg().all(domain); }
+    void flushIfDirty(std::string* warn) override { cfg().flushIfDirty(warn); }
+    lift::plugin::ConfigBridge* config() override { return this; }
     void log(const char* level, const std::string& message) override;
     bool profileBegin(const std::string& label, std::string* err) override;
     bool profileEnd(std::string* err) override;
+    bool profileEndText(std::string* text, std::string* err) override;
     void fail(const std::string& name, const std::string& reason) override;
     void finish(int exit_code, const std::string& reason) override;
     void quit(const std::string& reason) override;
+    void exit(int exit_code, const std::string& reason) override;
 
     // ---- 读数 / 收口（readout 与用例的唯一入口；⛔ 不是性能判据）----
     bool begun() const { return begun_; }
-    bool done() const { return runner_.done(); }
-    bool failed() const { return failed_; }
+    // ★ Run 存活 = 有 start 且没有待推工作（终态另算）。
+    bool done() const { return begun_ && !hasPendingWork(); }
+    bool failed() const override { return failed_; }
+    // ★ 终态判据只有一份（failed / finished / quit / exit）。
+    bool runTerminal() const override {
+        return failed_ || finished_ || quit_requested_ || exit_requested_;
+    }
     const std::string& failName() const { return fail_name_; }
     const std::string& failReason() const { return fail_reason_; }
     bool finished() const { return finished_; }
     int finishCode() const { return finish_code_; }
     const std::string& finishReason() const { return finish_reason_; }
-    bool quitRequested() const { return quit_requested_; }
+    bool quitRequested() const override { return quit_requested_; }
+    bool exitRequested() const override { return exit_requested_; }
+    int exitCode() const { return exit_code_; }
+    const std::string& exitReason() const { return exit_reason_; }
+
+    // ★ F3（v2 延伸）：tick handler / 本入口 drain 里 `ctx.fail` / `ctx.quit` / `ctx.exit` ⇒
+    //   立刻丢已提交的 input（与 Run 回调同一条裁决；`ctx.finish` 不丢）。
+    void releaseAbortedInput() override { releaseRunInput(); }
     // 给 `AotRunOptions::stop_requested` 的**非拥有**指针（生命周期 = 本对象）。
     const bool* quitFlag() const { return &quit_requested_; }
     std::uint64_t callbacks() const { return callbacks_; }
-    std::uint64_t fired() const { return fired_; }
-    std::uint64_t timeouts() const { return timeouts_; }
     std::uint64_t logLines() const { return log_lines_; }
+    const std::string& lastLogLine() const { return last_line_; }
+    const std::string& lastLogLevel() const { return last_level_; }
 
-    TriggerRunner& runner() { return runner_; }
-    const TriggerRunner& runner() const { return runner_; }
-    TriggerFactory& factory() { return factory_; }
+    // ★ 预算（D5：2 ms / 100k）。测试可放宽（`Fixture` 构造器设 500 ms / 1e7）。
+    void setBudget(const Budget& budget) { budget_ = budget; }
+    Budget budget() const { return budget_; }
+
     IntentQueue& queue() { return queue_; }
     IntentExecutor& executor() { return executor_; }
-    // ★ 非 const 那一份给 **render** 用（C2b）：`PluginScript` 也是 `UiScript`，
-    //   叠层路径要在**同一个实例**上调 `render(builder, readings)`（⛔ 不是第二个 QJS context）。
     ui::PluginScript* script() { return script_.get(); }
     const ui::PluginScript* script() const { return script_.get(); }
 
-    // 释放本 owner 的 armed + 未完成的输入状态（⛔ 不做 `releaseProgram`：那是"全抬"）。
+    // 释放本 owner 的未完成的输入状态（⛔ 不做 `releaseProgram`：那是"全抬"）。
     std::size_t releaseOwner(WindowManager& wm);
 
-    // 一次性 readout（stdout；⛔ 不周期；键名固定，CTest 按 `plugin    : ` / `run=` 抓）。
+    // 一次性 readout（stdout；⛔ 不周期；**只有 `plugin: <name>`**，每注册项一行；名字来自
+    // `registerPlugin`）。`readout()` = 这些行的换行拼接（测试 / 调用方兼容）。
+    std::vector<std::string> readoutLines() const;
     std::string readout() const;
+    // 注册项（顺序 = module 求值顺序；`settings` 在最前）。
+    std::vector<ui::PluginFacet> facets() const;
 
 private:
-    IntentQueue* ctx_input() const { return ctx_ != nullptr ? ctx_->input : nullptr; }
-    TriggerFactory* ctx_trigger() const { return ctx_ != nullptr ? ctx_->trigger : nullptr; }
+    PluginConfig& cfg() { return config_; }
+    const PluginConfig& cfg() const { return config_; }
 
-    // 一次回调的公共壳（start / onTrigger 共用）：预算 + 归因 + 返回值翻译。
-    TriggerSet runCallback(Context& ctx, bool is_start, const TriggerEvent* ev, std::string* err);
-    // ★ F3（父级裁决）：`fail` / `quit` 是**终态异常** ⇒ 立刻清掉本 owner 的
-    //   staged input / 按住 / armed（在 `executor_.atPoint` 的第 ⑥ 步**之前**）。
-    //   `finish` / `return []` **不**释放（正常收口：本读点之后那次 click 仍要落地）。
+    // 一次 `start` 的公共壳：预算 + 归因（`startAll` 逐注册项调用）。
+    bool runStartOne(std::size_t index, std::string* err);
+    bool hasPendingWork() const;
+    // ★ 终态异常（`fail` / `quit` / `exit`）⇒ 立刻清掉本 owner 的 staged input / 按住
+    //   （在 `executor_.atPoint` 的 drain **之前**）。`finish` / 正常 done **不**释放。
     void releaseRunInput();
-    // ★ F2：`TriggerRunner` 在 `onTrigger` 返回的集合上 `install` 失败（重复 name / Once 回放 /
-    //   非法 kind）时，`failed_` 只有 runner 知道 ⇒ 这里把它同步进本类（readout 才能说 `run=failed`）。
-    void syncRunnerFailure();
+    // ★ Run 的每一条收口路径都要释放本 Run 的 hook（`instrHookReleaseOwner`）。
+    void releaseRunHooks();
+    // 本 Run 是否已经收口（终态 || (已开始 && 没有待推工作)）。
+    bool runClosed() const;
     // 四条 Input 的公共提交点（一读点一条 / owner / origin 只在这里定）。
     Receipt submitIntent(IntentKind kind, int x, int y, MouseButton button);
-    // 失败收口：记错 + 一行 stderr（真源在本类；⛔ 不写 runner 的 `lastError`）。
+    // 失败收口：记错 + 一行 stderr。
     void markFailed(const std::string& reason);
-    // 一行 stderr（⛔ 不周期、⛔ 不进 stdout）。
-    static void report(const char* what, const std::string& text);
+    // 一行 stderr（⛔ 不周期、⛔ 不进 stdout）。前缀带**插件名**。
+    void report(const char* what, const std::string& text);
 
     IntentQueue queue_;
-    TriggerFactory factory_;
-    TriggerRunner runner_;
     IntentExecutor executor_;
     std::unique_ptr<GuestEditSink> edit_;
     std::unique_ptr<GuestEngineRead> read_;
     std::unique_ptr<ui::PluginScript> script_;
+    PluginAppData appdata_;
+    // `ctx.mountScriptBins` 的 VFS 接线（非拥有；nullptr = 没接 ⇒ shadow 后端仍可用）。
+    lift::Vfs* vfs_ = nullptr;
+    // `ctx.mountScriptFiles` 的分发文件根（`<distRoot>/plugin-bins`；空 = 只用插件模块目录）。
+    std::string script_file_root_;
+    // ★ 已挂载的脚本 BIN **累积表**（`updateScriptBin` 要在同一份 AAI 上重合成 ⇒ 必须记得全部条目；
+    //   只记最后一次会让先挂的 id 静默失效）。
+    std::vector<lift::ui::PluginScriptBin> script_bins_;
+    // 挂载时的 backend 原文（`auto` / `virtual` / `shadow`；重合成用同一个，解析结果由 appdata 决定）。
+    std::string script_bin_backend_;
+    PluginConfig config_;
+    // ★ ADV 日文反查索引（`ctx.patch`）：懒加载 + 窄查询；没接（显式 / 缺省都没找到）⇒ available=false。
+    PluginPatchIndex patch_;
+    Budget budget_{};
 
     const ui::UiHostOps* host_ops_ = nullptr;
     Params params_;
     std::string origin_;
+    // ★ `setPluginRoot` 的显式 builtin settings 根（空 = 不加候选；见头注）。
+    std::string plugin_root_override_;
+    // ★ 日志归属：插件入口文件名的 stem（拿不到路径 ⇒ `plugin`）。
+    std::string name_ = "plugin";
 
-    // 回调期间的上下文（`ctx.*` 的来路）；回调外恒 nullptr ⇒ `inputWired()` 等为 false。
-    Context* ctx_ = nullptr;
     bool in_callback_ = false;
     bool begun_ = false;
+    // `ctx.quit()` / `ctx.exit()` 的汇总位（非拥有；`nullptr` = 不汇总）。
+    //   ★ `stop_source_` = 0（none）/ 1（quit）/ 2（exit）；`stop_code_` 只在 2 时被读。
+    bool* stop_flag_ = nullptr;
+    std::uint8_t* stop_source_ = nullptr;
+    int* stop_code_ = nullptr;
 
-    // ★ F3：本次读点的窗口管理器（`onReadPoint` 存；`onTrigger` 里 `releaseRunInput` 要用它）。
-    //   生命周期 = 宿主的 `AotHost::cpu().windows`（活到 run 之后）⇒ 非拥有指针足够；
-    //   ⛔ 回调里拿不到它（`Context` 里没有 `WindowManager`，合同 §4.5 711–713）。
+    // 本次读点的窗口管理器（`onReadPoint` 存；`releaseRunInput` 要用它）。
     lift::WindowManager* current_wm_ = nullptr;
 
     bool failed_ = false;
@@ -248,12 +389,15 @@ private:
     std::string finish_reason_;
     bool quit_requested_ = false;
     std::string quit_reason_;
+    bool exit_requested_ = false;
+    int exit_code_ = 0;
+    std::string exit_reason_;
 
     std::uint64_t callbacks_ = 0;
-    std::uint64_t fired_ = 0;
-    std::uint64_t timeouts_ = 0;
     std::uint64_t log_lines_ = 0;
-    std::string last_log_;  // 去重（连续相同 ⇒ 不重复打）
+    std::string last_log_;   // 去重（连续相同 ⇒ 不重复打）
+    std::string last_line_;  // 最后一条**已打出**的原文（只读观测，不参与去重）
+    std::string last_level_; // 最后一条**已打出**的级别（同上）
 };
 
 }  // namespace lift::plugin

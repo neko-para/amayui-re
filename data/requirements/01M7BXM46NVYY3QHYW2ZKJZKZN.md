@@ -23,8 +23,8 @@
 
 ## 落点
 
-- 纯函数：`src/runtime/cursor_map.h/.cpp`（letterbox 正/反两份，接 `window_w,window_h,image_w,image_h`；`mapMouse` 与它共用同一份）。
-- 平台原语：`src/runtime/host_cursor.h/.cpp`（`hostCursorPlatform()` / `hostCursorWarpToScreen()` / `hostCursorQueryScreen()`）。
+- 纯函数：`src/host/cursor_map.h/.cpp`（letterbox 正/反两份，接 `window_w,window_h,image_w,image_h`；`mapMouse` 与它共用同一份）。
+- 平台原语：`src/host/host_cursor.h/.cpp`（`hostCursorPlatform()` / `hostCursorWarpToScreen()` / `hostCursorQueryScreen()`）。
 - 接缝：`PresentSink::hostCursorWarpEnabled/hostCursorWarp`（缺省 false），实现只在 `present_sdl`；⛔ 不把 SDL 类型带进 runtime。
 - 开关：`main.cpp` 的 `--cursor-warp`（与 `--overlay` 同一套：窗口参数名单 + headless 拒绝 + `describe()` 追加 `cursor-warp=on|off`）。
 

@@ -35,8 +35,11 @@ const CLEAN_KEYS = new Set([
   'mode', 'w', 'h', 'iters', 'ix0', 'ix1', 'iy1', 'x0', 'y0', 'rows', 'cols',
   // 模板覆盖（`op:"template"`）
   'source', 'at',
+  // 椭圆平填（`op:"flat"`）/ 椭圆环（`op:"ring"`）/ 擦字平填（`op:"eraseText"`）
+  'ellipse', 'color', 'width',
+  'whiteMin', 'grow',
 ]);
-const TEXT_KEYS = new Set(['effect', 'fontSize', 'letterSpacing', 'layers', 'compose', '_note']);
+const TEXT_KEYS = new Set(['effect', 'fontSize', 'letterSpacing', 'layers', 'compose', 'clip', 'clipBox', 'alphaThreshold', '_note']);
 const LAYER_KEYS = new Set([
   // 通用
   'kind', '_note',
@@ -68,8 +71,11 @@ export function listRecipes(dir = RECIPE_DIR) {
 }
 
 const isInt = (v) => Number.isInteger(v);
+const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
 const isBox = (b) => b && isInt(b.x0) && isInt(b.y0) && isInt(b.x1) && isInt(b.y1) && b.x1 >= b.x0 && b.y1 >= b.y0;
+const isEllipse = (e) => e && isNum(e.cx) && isNum(e.cy) && isNum(e.rx) && isNum(e.ry) && e.rx > 0 && e.ry > 0;
 const isPos = (p) => p && isInt(p.x) && isInt(p.y);
+const HEX_COLOR = /^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$/;
 
 /**
  * 校验一个 recipe，返回问题清单（空数组 = 绿）。
@@ -95,8 +101,38 @@ export function validateRecipe(r, { effects = null } = {}) {
       const at = `clean[${i}]`;
       if (!op || typeof op !== 'object') return bad(`${at} 不是对象`);
       for (const k of Object.keys(op)) if (!CLEAN_KEYS.has(k)) bad(`${at} 未知键 \`${k}\``);
-      if (!['fill', 'paste', 'restore', 'transparent', 'laplace', 'template'].includes(op.op))
+      if (!['fill', 'paste', 'restore', 'transparent', 'laplace', 'template', 'flat', 'ring', 'eraseText', 'pixels'].includes(op.op))
         return bad(`${at}.op 非法：${JSON.stringify(op.op)}`);
+      if (op.op === 'pixels') {
+        // 人工像素修补（少量 1–2px 的补色/去点；坐标是源图像素）
+        if (!Array.isArray(op.at) || !op.at.length) bad(`${at}.at 必须是非空数组`);
+        else
+          op.at.forEach((p, j) => {
+            if (!p || !isInt(p.x) || !isInt(p.y) || typeof p.color !== 'string' || !HEX_COLOR.test(p.color))
+              bad(`${at}.at[${j}] 必须是 {x,y,color:#RRGGBB[AA]}`);
+          });
+        return;
+      }
+      if (op.op === 'eraseText') {
+        // 擦字平填：白描边 + 字芯 + 抗锯齿一起填，环/边框不动
+        if (typeof op.color !== 'string' || !HEX_COLOR.test(op.color)) bad(`${at}.color 必须是 #RRGGBB 或 #RRGGBBAA`);
+        if (op.whiteMin !== undefined && (!isInt(op.whiteMin) || op.whiteMin < 0 || op.whiteMin > 255)) bad(`${at}.whiteMin 必须在 0..255`);
+        if (op.grow !== undefined && (!isInt(op.grow) || op.grow < 0)) bad(`${at}.grow 必须是自然数`);
+        return;
+      }
+      if (op.op === 'flat') {
+        // 椭圆平填：只认 `ellipse`（按气泡/圆章的内边界拟合），不给 box —— 保证"边缘不动"
+        if (!isEllipse(op.ellipse)) bad(`${at}.ellipse 必须是 {cx,cy,rx,ry}（rx/ry > 0）`);
+        if (typeof op.color !== 'string' || !HEX_COLOR.test(op.color)) bad(`${at}.color 必须是 #RRGGBB 或 #RRGGBBAA`);
+        return;
+      }
+      if (op.op === 'ring') {
+        // 椭圆环：`ellipse` 是环的**中心线**，`width` 是描边宽度（px）
+        if (!isEllipse(op.ellipse)) bad(`${at}.ellipse 必须是 {cx,cy,rx,ry}（rx/ry > 0）`);
+        if (!isNum(op.width) || op.width <= 0) bad(`${at}.width 必须是正数（描边宽度 px）`);
+        if (typeof op.color !== 'string' || !HEX_COLOR.test(op.color)) bad(`${at}.color 必须是 #RRGGBB 或 #RRGGBBAA`);
+        return;
+      }
       if (!['paste', 'laplace', 'template'].includes(op.op) && !isBox(op.box))
         bad(`${at}.box 必须是 {x0,y0,x1,y1} 且 x1>=x0 / y1>=y0`);
       if (op.op === 'laplace') {
@@ -166,6 +202,12 @@ export function validateRecipe(r, { effects = null } = {}) {
       bad('text.compose="render-only" 时 clean 段无效（成品就是渲染结果、不含底图）—— 应该删掉 clean');
     if (r.text.compose === 'canvas' && !(r.clean ?? []).length)
       bad('text.compose="canvas" 时必须有 clean 段（底图要贴进页面）');
+    if (r.text.clip !== undefined && r.text.clip !== 'avoid-dark')
+      bad(`text.clip 只认 "avoid-dark"（文字层不画在底图深色像素上）：${JSON.stringify(r.text.clip)}`);
+    if (r.text.alphaThreshold !== undefined && (!isInt(r.text.alphaThreshold) || r.text.alphaThreshold < 0 || r.text.alphaThreshold > 255))
+      bad('text.alphaThreshold 必须是 0..255 的整数');
+    if (r.text.clipBox !== undefined && !isBox(r.text.clipBox))
+      bad('text.clipBox 必须是 {x0,y0,x1,y1}（文字层只在这个框内画）');
     if (!Array.isArray(r.text.layers) || !r.text.layers.length) bad('text.layers 必须是非空数组');
     else
       r.text.layers.forEach((l, i) => {

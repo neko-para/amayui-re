@@ -146,6 +146,214 @@ export function makeTransparent(img, r) {
 }
 
 /**
+ * 椭圆内填纯色（`flat` 清理算子）。
+ *
+ * 用途：抹掉气泡/圆章里的一整块字，并把内部恢复成平色。
+ * 判据是**像素中心**落在椭圆内：`((x+0.5-cx)/rx)² + ((y+0.5-cy)/ry)² <= 1`。
+ * 椭圆由配方给（按环内边界拟合），所以**边缘（黑环）不动** —— 这与 `fill` 的
+ * "复制某一列/行"不同：气泡内没有一列/一行是全程干净的，列/行填充会留下条纹。
+ *
+ * @param {object} img Jimp 图
+ * @param {{cx:number,cy:number,rx:number,ry:number}} ellipse
+ * @param {[number,number,number,number]} color RGBA
+ */
+export function fillEllipse(img, { cx, cy, rx, ry }, color) {
+  const { width: w, height: h, data } = img.bitmap;
+  const [r, g, b, a] = color;
+  const y0 = Math.max(0, Math.floor(cy - ry));
+  const y1 = Math.min(h - 1, Math.ceil(cy + ry));
+  for (let y = y0; y <= y1; y += 1) {
+    const dy = (y + 0.5 - cy) / ry;
+    if (Math.abs(dy) > 1) continue;
+    const half = rx * Math.sqrt(1 - dy * dy);
+    const xa = Math.max(0, Math.ceil(cx - half - 0.5));
+    const xb = Math.min(w - 1, Math.floor(cx + half - 0.5));
+    for (let x = xa; x <= xb; x += 1) {
+      const o = (y * w + x) * 4;
+      data[o] = r;
+      data[o + 1] = g;
+      data[o + 2] = b;
+      data[o + 3] = a;
+    }
+  }
+  return img;
+}
+
+/**
+ * 擦字平填（`eraseText` 清理算子）：把一块区域里的**文字（白描边 + 被它围住的字芯 + 1px 抗锯齿）**
+ * 全部填成纯色，**环/边框一个像素不动**。
+ *
+ * 为什么不用椭圆平填：气泡里文字的白边离黑环最近只有 ~0.7px（SO027 实测），椭圆要盖住白边
+ * 就必然吃掉黑环；而"从区域边界泛洪"能精确找出**被白边围住**的部分 —— 黑环是深色、且在
+ * 白边外面，会被泛洪标记为 outside，不会进 mask。
+ *
+ * 算法：
+ *   ① 白掩码 = `alpha>=250 && min(r,g,b) >= whiteMin`；
+ *   ② 从区域四边泛洪 **非白** 像素 → outside；`text = 白 ∪ (非白 且 非 outside)`（=白边 + 字芯）；
+ *   ③ 按 `grow` px（切比雪夫）膨胀，吃掉抗锯齿边；
+ *   ④ 填 `color`。
+ */
+export function eraseText(img, box, color, { whiteMin = 210, grow = 1, fillDistance = 64 } = {}) {
+  const { width: w, height: h, data } = img.bitmap;
+  const { x0, y0, x1, y1 } = clampRegion(img, box);
+  const rw = x1 - x0 + 1;
+  const rh = y1 - y0 + 1;
+  const white = new Uint8Array(rw * rh);
+  for (let j = 0; j < rh; j += 1) {
+    for (let i = 0; i < rw; i += 1) {
+      const o = ((y0 + j) * w + (x0 + i)) * 4;
+      white[j * rw + i] = data[o + 3] >= 250 && Math.min(data[o], data[o + 1], data[o + 2]) >= whiteMin ? 1 : 0;
+    }
+  }
+  const outside = new Uint8Array(rw * rh);
+  const queue = new Int32Array(rw * rh);
+  let head = 0;
+  let tail = 0;
+  const seed = (j, i) => {
+    const k = j * rw + i;
+    if (!white[k] && !outside[k]) {
+      outside[k] = 1;
+      queue[tail++] = k;
+    }
+  };
+  for (let i = 0; i < rw; i += 1) {
+    seed(0, i);
+    seed(rh - 1, i);
+  }
+  for (let j = 0; j < rh; j += 1) {
+    seed(j, 0);
+    seed(j, rw - 1);
+  }
+  while (head < tail) {
+    const k = queue[head++];
+    const j = Math.floor(k / rw);
+    const i = k - j * rw;
+    if (i > 0) seed(j, i - 1);
+    if (i < rw - 1) seed(j, i + 1);
+    if (j > 0) seed(j - 1, i);
+    if (j < rh - 1) seed(j + 1, i);
+  }
+  const [r, g, b, a] = color;
+  const g0 = Math.max(0, grow);
+  // ★ 膨胀必须**只从原始文字 mask 扩一圈**：如果在同一个循环里边写 fillMask 边遍历，
+  //   新写入的像素会在后续迭代里继续当种子（级联膨胀），一路把整块气泡里所有非深色像素
+  //   都填成背景色 —— SO027 实测会把黑环的浅色抗锯齿涂成粉色，看起来像"背景盖住黑边"。
+  //   ★ 膨胀只补**离填充色足够近**的像素（`fillDistance`）：旧字最外圈 AA 是白→粉的混合色，
+  //   离 #F09EC1 只有几十；黑环/横幅的深色 AA 离得很远（>100）⇒ 保住环。单纯用"深色阈值"
+  //   会漏掉环的浅色 AA（SO027 的 (159,70,76)/(172,108,126) max=159/172 > 140）。
+  const fillMask = new Uint8Array(rw * rh);
+  for (let j = 0; j < rh; j += 1) {
+    for (let i = 0; i < rw; i += 1) {
+      const k = j * rw + i;
+      if (white[k] || !outside[k]) fillMask[k] = 1;
+    }
+  }
+  const halo = new Uint8Array(rw * rh);
+  for (let j = 0; j < rh; j += 1) {
+    for (let i = 0; i < rw; i += 1) {
+      if (!fillMask[j * rw + i]) continue;
+      for (let dj = -g0; dj <= g0; dj += 1) {
+        const nj = j + dj;
+        if (nj < 0 || nj >= rh) continue;
+        for (let di = -g0; di <= g0; di += 1) {
+          const ni = i + di;
+          if (ni < 0 || ni >= rw) continue;
+          const nk = nj * rw + ni;
+          if (fillMask[nk] || halo[nk]) continue;
+          const o = ((y0 + nj) * w + (x0 + ni)) * 4;
+          if (data[o + 3] < 128) continue;
+          const dr = data[o] - r;
+          const dg = data[o + 1] - g;
+          const db = data[o + 2] - b;
+          if (Math.sqrt(dr * dr + dg * dg + db * db) <= fillDistance) halo[nk] = 1;
+        }
+      }
+    }
+  }
+  for (let k = 0; k < fillMask.length; k += 1) if (halo[k]) fillMask[k] = 1;
+  for (let j = 0; j < rh; j += 1) {
+    for (let i = 0; i < rw; i += 1) {
+      if (!fillMask[j * rw + i]) continue;
+      const o = ((y0 + j) * w + (x0 + i)) * 4;
+      data[o] = r;
+      data[o + 1] = g;
+      data[o + 2] = b;
+      data[o + 3] = a;
+    }
+  }
+  return img;
+}
+
+/**
+ * 人工像素修补（`pixels` 清理算子）：把指定坐标的像素设成指定颜色。
+ * 用于 1–2px 的补色/去点（例如环内缘被旧字压住的一格 AA）——这类"该不该补"是**人工裁决**，
+ * 不适合再用泛洪/颜色距离去猜；把坐标和颜色写进 recipe 就是可审计的。
+ */
+export function setPixels(img, at) {
+  const { width: w, height: h, data } = img.bitmap;
+  for (const p of at) {
+    if (p.x < 0 || p.y < 0 || p.x >= w || p.y >= h) throw new Error(`pixels 坐标越界：(${p.x},${p.y})`);
+    const [r, g, b, a] = parseColor(p.color);
+    const o = (p.y * w + p.x) * 4;
+    data[o] = r;
+    data[o + 1] = g;
+    data[o + 2] = b;
+    data[o + 3] = a;
+  }
+  return img;
+}
+
+/** `#RRGGBB` / `#RRGGBBAA` → RGBA（配方里的颜色都是这个名字） */
+export function parseColor(s) {  const m = /^#([0-9a-fA-F]{6})([0-9a-fA-F]{2})?$/.exec(String(s).trim());
+  if (!m) throw new Error(`颜色必须是 #RRGGBB 或 #RRGGBBAA：${JSON.stringify(s)}`);
+  const hex = m[1];
+  const a = m[2] ? parseInt(m[2], 16) : 255;
+  return [parseInt(hex.slice(0, 2), 16), parseInt(hex.slice(2, 4), 16), parseInt(hex.slice(4, 6), 16), a];
+}
+
+/**
+ * 画椭圆环（`ring` 清理算子）：沿 `ellipse`（环的**中心线**）画 `width` px 宽的描边。
+ *
+ * 用途：`flat` 把气泡连黑环一起填掉之后，把环重画回来（否则要么环被吃掉、要么平填够不到
+ * 贴着环的文字白边）。用 4×4 超采样抗锯齿；`dist ≈ |f| / |∇f|` 是到椭圆的像素距离。
+ */
+export function drawEllipseRing(img, { cx, cy, rx, ry }, width, color) {
+  const { width: w, height: h, data } = img.bitmap;
+  const [r, g, b] = color;
+  const half = width / 2;
+  const x0 = Math.max(0, Math.floor(cx - rx - half - 1));
+  const x1 = Math.min(w - 1, Math.ceil(cx + rx + half + 1));
+  const y0 = Math.max(0, Math.floor(cy - ry - half - 1));
+  const y1 = Math.min(h - 1, Math.ceil(cy + ry + half + 1));
+  const N = 4;
+  for (let y = y0; y <= y1; y += 1) {
+    for (let x = x0; x <= x1; x += 1) {
+      let cov = 0;
+      for (let sy = 0; sy < N; sy += 1) {
+        for (let sx = 0; sx < N; sx += 1) {
+          const px = x + (sx + 0.5) / N;
+          const py = y + (sy + 0.5) / N;
+          const dx = px - cx;
+          const dy = py - cy;
+          const f = Math.hypot(dx / rx, dy / ry) - 1;
+          const gmag = Math.hypot(dx / (rx * rx), dy / (ry * ry));
+          const dist = gmag > 1e-9 ? Math.abs(f) / gmag : Math.abs(f);
+          if (dist <= half) cov += 1;
+        }
+      }
+      if (!cov) continue;
+      const alpha = cov / (N * N);
+      const o = (y * w + x) * 4;
+      data[o] = Math.round(data[o] * (1 - alpha) + r * alpha);
+      data[o + 1] = Math.round(data[o + 1] * (1 - alpha) + g * alpha);
+      data[o + 2] = Math.round(data[o + 2] * (1 - alpha) + b * alpha);
+      data[o + 3] = Math.max(data[o + 3], Math.round(255 * alpha));
+    }
+  }
+  return img;
+}
+
+/**
  * 整块复制：把 `src` 的 `from` 区域 1:1 打到 `img` 的 `to` 左上角。
  * ★ 旧仓那条路径是 `crop(from).resize(to 尺寸, LANCZOS).paste()`；实测用到的场合
  *   **源与目标同尺寸**（SO020 关闭菜单从 SO021 取 154×48 打到 154×48），此时 resize 是恒等，

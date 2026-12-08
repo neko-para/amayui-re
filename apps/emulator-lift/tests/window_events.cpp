@@ -13,9 +13,9 @@
 #include <vector>
 
 #include "check.h"
-#include "runtime/host_window.h"
-#include "runtime/machine.h"
-#include "shims/register.h"
+#include "win32-obj/host_window.h"
+#include "interp/machine.h"
+#include "win32-shim/register.h"
 
 namespace {
 
@@ -117,7 +117,7 @@ int main() {
     seq.push_back(close);
 
     std::size_t pumped = 0;
-    wm->setHostEventPump([&](lift::X86&) {
+    wm->setHostEventPump([&](lift::X86&, std::uint32_t /*wait_ms*/) {
         if (pumped < seq.size()) {
             wm->post(seq[pumped++]);
         } else {

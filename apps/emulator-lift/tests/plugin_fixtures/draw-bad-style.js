@@ -4,11 +4,13 @@
 //   d.ts 声明了它们，而 `Element`（`ui/element.h`：只有 fill/color/bold/z）没有表示。
 //   静默忽略会让"声明与实现"长期说谎，而且**没有症状**（少一圈描边没人知道是谁吞的）。
 //
-// 参数 `bad` 点名一条非法调用；`render` 必须**抛**（宿主侧断言 render 返回 false 且 err 里
-// 有 `ctx.draw: style.<field> is not supported`）。
+// 参数 `bad` 由 C++ 侧替换源码里的占位符（RenderCtx 没有 `params`）；`render` 必须**抛**。
+let badField = "__BAD__";
+
 const plugin = {
+    name: "draw-bad-style",
     render(ctx) {
-        switch (ctx.params.bad) {
+        switch (badField) {
             case "rect.stroke":
                 ctx.draw.rect(0, 0, 10, 10, { stroke: "#FFFFFF" });
                 break;
@@ -30,14 +32,18 @@ const plugin = {
             case "text.alpha":
                 ctx.draw.text(0, 0, "x", { alpha: 0.5 });
                 break;
+            case "text.key":
+                // ★ S2：`key` 只对 rect 有意义（命中区）；text 上 ⇒ TypeError。
+                ctx.draw.text(0, 0, "x", { key: "k" });
+                break;
             case "measure.align":
                 ctx.draw.measure("x", { align: "left" });
                 break;
             default:
                 // 参数没给 / 拼错 ⇒ 也抛（⛔ 不许"什么都没画"静默通过）。
-                throw new Error("unknown bad: " + ctx.params.bad);
+                throw new Error("unknown bad: " + badField);
         }
     },
 };
 
-export default plugin;
+registerPlugin(plugin);

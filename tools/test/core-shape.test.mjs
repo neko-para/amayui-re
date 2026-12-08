@@ -7,7 +7,7 @@
  * C1c 追加 `intent*` / `edit_sink*` / `engine_read.h` 七个文件）。
  *
  * ## 判据（红了意味着什么）
- * ① **白名单逐文件读**（⛔ 不是扫目录）：`src/runtime/` 是**共用**目录（套件 / shim 的邻居），
+ * ① **白名单逐文件读**（⛔ 不是扫目录）：`src/` 下各层（core / host / ui / win32-obj）是**共用**目录（套件 / shim 的邻居），
  *    扫目录会把配方执行器自己的文件也算成"核心" ⇒ 只能显式列。另有一条**地板**：
  *    白名单里每个文件都必须存在且非空 —— 否则改名 / 搬走之后本守卫会**静默变绿**（扫空集合）。
  * ② **核心不许出现 plan 状态机的标识符**：`class InputPlan` / `InputPlan::` /
@@ -28,6 +28,9 @@
  * ③ **`Context` 不认识 `TriggerRunner`**：`ctx.trigger` 必须是 **`TriggerFactory*`**（施工图 §4.3）。
  *    否则回调里能 `runner.atPoint(...)` 递归、或绕过"返回值完整替换集合"的语义 ——
  *    那是"一个能力两处实现"的入口，而且**没有运行期症状**。
+ * ⑦ **`instr_hook` 的代码里 0 命中 `quickjs`**（S2a）：反向 sink 只能是函数指针 + 纯值。
+ * ⑧ **每个 host→JS 入口都含 `JS_Call(` + `drainPendingJobs(`**（S2a）：漏 drain ⇒ continuation
+ *    落到下一个入口；全文件 `JS_Call(` 白名单 = 10 处（4 个入口 + 2 个宿主值构造 + 4 个异步面），新增必须登记。
  *
  * ## 为什么现在就要它（⛔ 不要推迟到 C2/C4）
  * C1b 一落地，"核心没长出 plan VM"就是**当天**可被静默破坏的性质（下一个人给 trigger 加个
@@ -48,38 +51,53 @@ const ROOT = new URL('../../', import.meta.url);
 const CORE_FILES = [
   // ── C1a：`InputPlan : PointerCore` 抽出来的共享实现 —— C1b/C1c 的核心直接继承它，
   //    所以它同样"不许长出配方状态机"（文件集合漏了这 3 个 = 守卫缺口，见头注 ②）。
-  'apps/emulator-lift/src/runtime/input_point.h',
-  'apps/emulator-lift/src/runtime/pointer_core.h',
-  'apps/emulator-lift/src/runtime/pointer_core.cpp',
-  'apps/emulator-lift/src/runtime/trigger.h',
-  'apps/emulator-lift/src/runtime/trigger_runner.h',
-  'apps/emulator-lift/src/runtime/trigger_runner.cpp',
-  'apps/emulator-lift/src/runtime/trigger_factory.cpp',
-  'apps/emulator-lift/src/runtime/budget.h',
-  'apps/emulator-lift/src/runtime/budget.cpp',
-  'apps/emulator-lift/src/runtime/context.h',
+  'apps/emulator-lift/src/core/input_point.h',
+  'apps/emulator-lift/src/win32-obj/pointer_core.h',
+  'apps/emulator-lift/src/win32-obj/pointer_core.cpp',
+  'apps/emulator-lift/src/host/budget.h',
+  'apps/emulator-lift/src/host/budget.cpp',
   // ── C1c：Intent（插件侧 Input）+ EditSink（Edit）+ EngineRead（只读）+ executor（唯一 pump）──
-  'apps/emulator-lift/src/runtime/intent.h',
-  'apps/emulator-lift/src/runtime/intent_queue.h',
-  'apps/emulator-lift/src/runtime/intent_queue.cpp',
-  'apps/emulator-lift/src/runtime/intent_executor.h',
-  'apps/emulator-lift/src/runtime/intent_executor.cpp',
-  'apps/emulator-lift/src/runtime/engine_read.h',
-  'apps/emulator-lift/src/runtime/edit_sink.h',
-  'apps/emulator-lift/src/runtime/edit_sink.cpp',
+  'apps/emulator-lift/src/ui/intent.h',
+  'apps/emulator-lift/src/ui/intent_queue.h',
+  'apps/emulator-lift/src/ui/intent_queue.cpp',
+  'apps/emulator-lift/src/ui/intent_executor.h',
+  'apps/emulator-lift/src/ui/intent_executor.cpp',
+  'apps/emulator-lift/src/ui/engine_read.h',
+  'apps/emulator-lift/src/ui/edit_sink.h',
+  'apps/emulator-lift/src/ui/edit_sink.cpp',
   // ── C2a：读点观察者（核心面；`input.h` 四个投递口的第二个接收者）+ 插件适配层 ──
   //   ★ `src/plugin/**` 为什么在这个白名单里：它是 **guest 写 / 输入施加**的**第二入口**面 ——
   //     一旦它自己直接 `input::*` 或 `writeGlobal`（而不是只经 `IntentQueue` / `EditSink`），
   //     就又多了一条施加路径，而且**没有运行期症状**（合同 §6 行 11 / 22）。
-  //   ★ 这 7 个文件逐文件列出（⛔ 不扫目录）：`src/plugin/` 将来会长出 C2b/C2c 的东西，
+  //   ★ 这些文件逐文件列出（⛔ 不扫目录）：`src/plugin/` 将来会长出 C2b/C2c 的东西，
   //     扫目录会把它们一并算成"核心"。
-  'apps/emulator-lift/src/runtime/read_point.h',
+  'apps/emulator-lift/src/core/read_point.h',
+  // ★ 2026-11-25：`ctx.appdata` / `ctx.config` 的**值类型头**（语言无关；插件宿主 I/O 的词汇）。
+  //   它们不是 `src/plugin/**`，但同属"插件能碰到的第二入口面" ⇒ 显式登记（⑥ 的覆盖检查也点名）。
+  'apps/emulator-lift/src/ui/appdata.h',
+  'apps/emulator-lift/src/ui/config.h',
   'apps/emulator-lift/src/plugin/plugin_host.h',
   'apps/emulator-lift/src/plugin/plugin_host.cpp',
+  // ★ 2026-11-25：`ctx.appdata` 的宿主实现（只读 stat；appdata-only）。它是**第二入口**面的近邻
+  //   （宿主 I/O），同样逐文件登记 ⇒ 新增 `src/plugin/**` 文件漏登记时 ⑥ 会红。
+  'apps/emulator-lift/src/plugin/plugin_appdata.h',
+  'apps/emulator-lift/src/plugin/plugin_appdata.cpp',
+  // ★ 2026-11-25：`ctx.config` 的宿主实现（`<--appdata>/plugin-config.json`；PIMPL 藏 nlohmann）。
+  //   它也是**宿主 I/O** 面（与 appdata 同一条：插件能碰到的文件系统只经宿主）⇒ 逐文件登记。
+  'apps/emulator-lift/src/plugin/plugin_config.h',
+  'apps/emulator-lift/src/plugin/plugin_config.cpp',
+  // ★ 2026-11-28（B 片）：`ctx.patch` 的 ADV 日文反查索引（manifest 白名单 + 逐脚本懒加载）与
+  //   它的**语言无关值头**。索引是宿主 I/O（第二个 include nlohmann 的插件 TU）⇒ 同样逐文件登记；
+  //   `ui/patch_view.h` 是值类型头（⛔ 无 nlohmann / ⛔ 无 JS），与 `ui/config.h` 同一条。
+  'apps/emulator-lift/src/plugin/plugin_patch_index.h',
+  'apps/emulator-lift/src/plugin/plugin_patch_index.cpp',
+  'apps/emulator-lift/src/ui/patch_view.h',
   'apps/emulator-lift/src/plugin/guest_read.h',
   'apps/emulator-lift/src/plugin/guest_read.cpp',
-  'apps/emulator-lift/src/plugin/readings.h',
-  'apps/emulator-lift/src/plugin/readings.cpp',
+  // ★ S1（2026-11-25）：`--plugin <id|path>` 的纯解析器（id 语法 + 两处非递归根）。它不碰 guest /
+  //   输入 / 文件写入，但它在 `src/plugin/**` 下 ⇒ 照 ⑥ 的覆盖检查**逐文件登记**（漏登记会红）。
+  'apps/emulator-lift/src/plugin/plugin_search.h',
+  'apps/emulator-lift/src/plugin/plugin_search.cpp',
 ];
 
 /** ★ 核心不许出现的词（每条都是"配方 VM 的一个形状"；理由见头注 ②）。 */
@@ -280,26 +298,6 @@ test('② 核心的每个文件里 0 命中 plan 状态机标识符', () => {
   assert.deepEqual(skeleton, [], `剥注释把代码剥掉了（⇒ 本守卫会静默变瞎）：\n  ${skeleton.join('\n  ')}`);
 });
 
-test('③ `Context` 只认识工厂、不认识 runner（回调拿不到唯一 pump）', () => {
-  const context = read('apps/emulator-lift/src/runtime/context.h');
-  assert.ok(
-    /TriggerFactory\*\s+trigger\s*=\s*nullptr;/.test(context),
-    'context.h：`ctx.trigger` 必须是 `TriggerFactory* trigger = nullptr;`（回调要能造对象、⛔ 不能递归 pump）',
-  );
-  // ★ 只看**代码行**（`stripComments` 之后）：头注里必须**能写出**这条不变量（"`trigger` 不是 runner"），
-  //   把注释也算进去会让"解释判据"本身变成违规。与 ② 共用同一份剥注释实现（⛔ 不许两套口径）。
-  const runnerHits = stripComments(context)
-    .split('\n')
-    .map((text, i) => ({ line: i + 1, text: text.trim() }))
-    .filter((h) => h.text.includes('TriggerRunner'));
-  assert.deepEqual(
-    runnerHits.map((h) => `context.h:${h.line}: ${h.text}`),
-    [],
-    'context.h 的**代码**里出现了 `TriggerRunner`：回调一旦拿到唯一 pump，就能递归 atPoint / 绕过"返回值替换集合"：\n  ' +
-      runnerHits.map((h) => `context.h:${h.line}: ${h.text}`).join('\n  '),
-  );
-});
-
 test('④ `src/plugin/**` 不 include quickjs、不调 `input::` / `writeGlobal`（§6 行 11 / 22）', () => {
   // ★ 白名单必须**真的**覆盖到插件层：过滤后为空 ⇒ 本用例会"扫空集合"而恒绿。
   assert.ok(PLUGIN_FILES.length > 0, 'PLUGIN_FILES 为空 ⇒ 本守卫会扫空集合而恒绿（白名单被改名/搬走了？）');
@@ -370,7 +368,151 @@ test('⑤ `quickjs.h` 的 include 图只有一条：`ui/quickjs_value.h` → `ui
   );
   // ★ 反向自检：判据不是"walk 没读到文件"—— 至少要有几十个源文件，且必须包含那两条边的两端。
   assert.ok(files.length > 50, `walk 只读到 ${files.length} 个源文件（路径/扩展名写错了？）`);
-  assert.ok(hit('#include "runtime/input.h"').length > 0, '反向自检：连 `runtime/input.h` 都读不到 ⇒ walk 坏了');
+  assert.ok(hit('#include "core/x86.h"').length > 0, '反向自检：连 `core/x86.h` 都读不到 ⇒ walk 坏了');
+});
+
+test('⑦ `instr_hook` 的**代码**里 0 命中 `quickjs`（反向 sink 必须是无 JS 类型的函数指针）', () => {
+  // ★ S2a：`src/host/instr_hook.{h,cpp}` 是"指令点 → ui 层 JS"的**反向通道**的宿主半。
+  //   它**不认识 JS**：sink 的签名全是 `void*` + 函数指针（`InstrHit` 是纯值）。
+  //   红了 = 有人把它写成"include quickjs 直接跑 JS" ⇒ 第二个 QJS TU + runtime 依赖 ui 层，
+  //   同时 `ui/quickjs_value.h` 的唯一消费者不再唯一（⑤ 也会跟着红，但 ⑤ 的失败文案会误导）。
+  // ★ 为什么**必须单独加**（不能只塞进 `CORE_FILES`）：`instr_hook.*` 不在那个白名单里
+  //   （它不属于 C1b/C1c 的核心集合），而 `PLUGIN_FORBIDDEN` 只对 `src/plugin/**` 生效。
+  const rels = [
+    'apps/emulator-lift/src/host/instr_hook.h',
+    'apps/emulator-lift/src/host/instr_hook.cpp',
+  ];
+  const reported = [];
+  for (const rel of rels) {
+    for (const hit of forbiddenHits(read(rel), ['quickjs'])) {
+      reported.push(`${rel}:${hit.line}: ${hit.token}  ← ${hit.text}`);
+    }
+  }
+  assert.deepEqual(
+    reported,
+    [],
+    '`instr_hook` 是宿主面：⛔ 不许出现 `quickjs`（sink 只能是函数指针 + 纯值；' +
+      '第二个 QJS TU / host→ui 依赖都从这里开始）：\n  ' +
+      reported.join('\n  '),
+  );
+  // ★ 反向自检：判据不是恒真 —— 注入一条必须被点名；且**注释**里的同名词不许命中
+  //   （头文件里必须能写出"不 include quickjs"这句解释，见 `stripComments` 的口径）。
+  assert.equal(forbiddenHits('struct quickjs_ctx;\n', ['quickjs']).length, 1, '注入 `quickjs` 必须被报出来');
+  assert.equal(forbiddenHits('// 这里不 include "quickjs.h"\n', ['quickjs']).length, 0, '注释里的 `quickjs` 不许命中');
+});
+
+test('⑧ 每个 host→JS 入口都含 `JS_Call(` + `drainPendingJobs(`（且全文件 `JS_Call` 白名单 = 11）', () => {
+  // ★ host→JS 的入口清单 = `renderFrame()` / `call()` / `runInstrHits()` / 经典 `render()`。
+  //   （S2a 复审 F6：注释原来写"经典 render 见下面 ④"，而 ④ 是 `src/plugin/**` 的 include 禁令，
+  //   与 render 无关 ⇒ 经典 render 的 drain 当时**没有守卫**，删掉是静默回归。）
+  //   **每个入口都必须 drain**：漏一次 ⇒ continuation 落到下一个入口才跑（静默语义漂，见
+  //   `plugin/drain-per-entry` 的两个方向）。
+  //   ★ S2c：一次指令点派发 = 一个入口（`runInstrHits`；取代 S2a 的 `runHookEntry` —— 后者是
+  //     "每 handle 一个入口"，链需要"这批命中就是全部"⇒ 批量 sink + 一个入口）。
+  // ★ 诚实边界（与 `input-plan-shape` 同口径）：这是**源码谓词** —— 把 `JS_Call` 藏进 helper 能绕过。
+  //   补它的是行为用例（`drain-per-entry` 证明"当前入口跑完"）；谓词只负责"下一个入口忘了写
+  //   drain / 新入口没登记时**当场**红"。
+  const rel = 'apps/emulator-lift/src/ui/script_quickjs.cpp';
+  const lines = read(rel).split('\n');
+  // 花括号配对（跳过 `//` 行注释；本文件没有"字符串里含花括号"的函数签名形态）。
+  const blockRange = (startIndex) => {
+    let depth = 0;
+    let opened = false;
+    for (let i = startIndex; i < lines.length; i += 1) {
+      const code = lines[i].split('//')[0];
+      for (const ch of code) {
+        if (ch === '{') {
+          depth += 1;
+          opened = true;
+        } else if (ch === '}') {
+          depth -= 1;
+          if (opened && depth === 0) return [startIndex, i];
+        }
+      }
+    }
+    return null;
+  };
+  // ★ 两个同名 `bool render(...)`（经典 `QuickJsScript` 与插件 `QuickJsPluginScript` 的转发）：
+  //   `findIndex` 取**第一个** = 经典那份（在 `class QuickJsPluginScript` 之前）；下面用
+  //   `pluginClassAt` 把这条前提写成断言（否则将来挪动顺序会静默守到一个没有 JS 的转发函数）。
+  const pluginClassAt = lines.findIndex((line) => line.includes('class QuickJsPluginScript'));
+  assert.ok(pluginClassAt > 0, '找不到 `class QuickJsPluginScript`（本守卫会静默变瞎）');
+  const entries = [
+    { name: 'renderFrame', re: /^\s*bool renderFrame\(UiBuilder& builder,.*\{\s*$/ },
+    { name: 'call', re: /^\s*bool call\(PluginCallHost& host,/ },
+    { name: 'runInstrHits', re: /^void runInstrHits\(Impl& impl, const lift::InstrHit\* hits,.*\{\s*$/ },
+    {
+      name: 'classic-render',
+      re: /^\s*bool render\(UiBuilder& builder, const UiFrameReadings& readings, std::string\* err\) override \{\s*$/,
+    },
+  ];
+  const missing = [];
+  for (const entry of entries) {
+    const start = lines.findIndex((line) => entry.re.test(line));
+    assert.ok(start >= 0, `找不到 ${entry.name} 的函数定义（改名 / 搬走 ⇒ 本守卫会静默变瞎）`);
+    if (entry.name === 'classic-render') {
+      assert.ok(
+        start < pluginClassAt,
+        `⑧ 选中的 render 不是经典 \`QuickJsScript::render\`（行 ${start + 1}，插件类在行 ${pluginClassAt + 1}）`,
+      );
+    }
+    const range = blockRange(start);
+    assert.ok(range !== null, `${entry.name} 的花括号没配对上`);
+    const body = lines.slice(range[0], range[1] + 1).join('\n');
+    if (!body.includes('JS_Call(')) missing.push(`${entry.name}: 没有 JS_Call(`);
+    if (!body.includes('drainPendingJobs(')) missing.push(`${entry.name}: 没有 drainPendingJobs(`);
+  }
+  assert.deepEqual(
+    missing,
+    [],
+    'host→JS 入口缺少 `JS_Call` / `drainPendingJobs`（漏 drain = continuation 落到下一个入口）：\n  ' +
+      missing.join('\n  '),
+  );
+
+  // ★ 全文件 `JS_Call(` 白名单：**11 处** = 4 个入口（`runInstrHits` 的链调用）+ 2 个宿主值构造
+  //   （`Object.assign` 造 ctx / 造错误对象）+ 4 个 S2b/P0 异步面
+  //   （`ctx.task` 调用户函数 / `once` 的 resolve / `once` 的 reject / `delay` 的 resolve）+ 1 个 v1 步
+  //   （`runHookStepV1`：`handle.onTick` 的被动调用，S2c 从旧 `runHookEntry` 抽出来的）。
+  //   新增一处必须来这里登记（否则"入口"会悄悄多一个）。
+  const calls = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    if (lines[i].includes('JS_Call(')) calls.push({ line: i + 1, text: lines[i].trim() });
+  }
+  const signatures = calls.map((c) => {
+    if (c.text.includes('impl.render.raw(), JS_UNDEFINED, 0, nullptr')) return 'classic-render';
+    if (c.text.includes('assign.raw()')) return 'object-assign';
+    if (c.text.includes('reg.render.raw(), JS_UNDEFINED, 1, argv')) return 'plugin-renderFrame';
+    if (c.text.includes('fn.raw(), JS_UNDEFINED, 2, argv')) return 'runInstrHits';
+    if (c.text.includes('fn.raw(), JS_UNDEFINED, argc, argv')) return 'call';
+    // ★ v2 的 `start` 是单参数入口（`call(host, fn, budget, err)`）⇒ 也是 `fn.raw(), … 1, argv`。
+    if (c.text.includes('fn.raw(), JS_UNDEFINED, 1, argv')) return 'call';
+    if (c.text.includes('ctor.raw()')) return 'error-object';
+    if (c.text.includes('fn.raw(), JS_UNDEFINED, argc, argv')) return 'call';
+    if (c.text.includes('argv[0], JS_UNDEFINED, 1, args')) return 'task-invoke';
+    if (c.text.includes('entry->second.resolve.raw(), JS_UNDEFINED, 1, args')) return 'once-resolve';
+    // ★ P0：`ctx.delay` 的 resolve（`runDelayDue`；注意必须排在 `once-resolve` 之后 ——
+    //   后者的 `entry->second.resolve.raw()` 也包含 `resolve.raw()`）。
+    if (c.text.includes('resolve.raw(), JS_UNDEFINED, 1, args')) return 'delay-resolve';
+    if (c.text.includes('reject, JS_UNDEFINED, 1, args')) return 'once-reject';
+    return `unregistered@${c.line}: ${c.text}`;
+  });
+  assert.deepEqual(
+    signatures.sort(),
+    [
+      'call',
+      'classic-render',
+      'delay-resolve',
+      'delay-resolve',
+      'error-object',
+      'once-reject',
+      'once-resolve',
+      'plugin-renderFrame',
+      'runInstrHits',
+      'task-invoke',
+    ],
+    '`JS_Call(` 的出现点与白名单不符（新增入口 / 宿主值构造必须来登记）：\n  ' +
+      calls.map((c, i) => `${c.line}: ${signatures[i]}  ← ${c.text}`).join('\n  '),
+  );
 });
 
 test('⑥ 覆盖检查：`src/plugin/` 下**每个** .cpp/.h 都在白名单里（新增文件不许悄悄漏掉）', () => {
@@ -398,4 +540,17 @@ test('⑥ 覆盖检查：`src/plugin/` 下**每个** .cpp/.h 都在白名单里�
   // ★ 反向自检：覆盖判据本身不是恒真 —— 往"磁盘清单"里塞一个没登记的路径必须被点名。
   const probe = [...onDisk, 'apps/emulator-lift/src/plugin/not-listed.cpp'].filter((rel) => !listed.has(rel));
   assert.deepEqual(probe, ['apps/emulator-lift/src/plugin/not-listed.cpp'], '覆盖判据恒真（注入的未登记文件没被点名）');
+  // ★ 2026-11-25（复审 minor 10）：`src/plugin/` 之外的**插件值类型头**也逐文件点名
+  //   （⛔ 不扫整个 `src/`：那里有 shim / 解码等本单之外的邻居）。
+  const EXTRA_CORE_FILES = [
+    'apps/emulator-lift/src/ui/appdata.h',
+    'apps/emulator-lift/src/ui/config.h',
+  ];
+  const missingExtra = EXTRA_CORE_FILES.filter((rel) => !listed.has(rel));
+  assert.deepEqual(
+    missingExtra,
+    [],
+    '`src/ui/{appdata,config}.h` 没进 `CORE_FILES` ⇒ ②/④ 的禁用词扫不到它们：\n  ' +
+      missingExtra.join('\n  '),
+  );
 });

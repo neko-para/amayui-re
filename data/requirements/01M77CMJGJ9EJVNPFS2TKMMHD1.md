@@ -5,8 +5,9 @@
 - status: done
 - parent: REQ-01M75S724HE50D26EEMDNY3Z54
 - verify: apps/emulator-lift/tests/guest_exit.cpp#exitCodeForGuestExit
-- repro: apps/emulator-lift/src/runtime/native_lzss.cpp#in >= in_end
+- repro: apps/emulator-lift/src/core/lzss.cpp#in >= in_end
 - severity: S1
+- done_reason: 缺陷已修并收口。 ★ 2026-12-04（用户裁决）：native override 能力已整体删除；原 `repro` 锚指向的 `src/runtime/native_lzss.cpp` 不存在，改用仍存在的生产实现 `src/runtime/lzss.cpp` 的截断判据（`in >= in_end` ⇒ `return out == out_end`）作锚 —— 缺陷载体已不存在，不是缺陷复现。
 - tags: [emulator-lift, diagnosability]
 
 ## 一句话

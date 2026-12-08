@@ -447,8 +447,8 @@ test('i) 真清单 + 真 CMakeLists：spawn 产品 exe 的条目**每条都判�
 
   // ★ 反向：拿**真** CMake 文本把那一行删掉 ⇒ 真清单里的 no-gpu 条目必须当场红
   //   （证明判据读的是 live 文本，而不是 h) 里那份假的）
-  const broken = cmakeText.replace('add_dependencies(lift-gpu-batch emulator-lift-aot)', '');
-  assert.notEqual(broken, cmakeText, '真 CMakeLists 里必须有 `add_dependencies(lift-gpu-batch emulator-lift-aot)`（本单的修复）');
+  const broken = cmakeText.replace('add_dependencies(lift-gpu-batch amayui-cli)', '');
+  assert.notEqual(broken, cmakeText, '真 CMakeLists 里必须有 `add_dependencies(lift-gpu-batch amayui-cli)`（本单的修复）');
   const root = path.join(SCRATCH, 'fake-root-broken');
   fs.mkdirSync(path.join(root, 'apps', 'emulator-lift'), { recursive: true });
   fs.writeFileSync(path.join(root, cmakeRel), broken, 'utf8');
@@ -466,10 +466,10 @@ test('i) 真清单 + 真 CMakeLists：spawn 产品 exe 的条目**每条都判�
   };
   const rb = staticManifestCheck([probe], root);
   assert.equal(rb.problems.length, 1, `删掉依赖后必须报 1 条（实际：${JSON.stringify(rb.problems)}）`);
-  assert.match(rb.problems[0].why, /spawn 产品 exe `emulator-lift-aot`/, `要点名产品 exe（实际：${rb.problems[0].why}）`);
+  assert.match(rb.problems[0].why, /spawn 产品 exe `amayui-cli`/, `要点名产品 exe（实际：${rb.problems[0].why}）`);
   assert.match(
     rb.problems[0].why,
-    /add_dependencies\(lift-gpu-batch emulator-lift-aot\)/,
+    /add_dependencies\(lift-gpu-batch amayui-cli\)/,
     `要点名缺的那一行（实际：${rb.problems[0].why}）`,
   );
 });

@@ -5,15 +5,15 @@
 - status: done
 - parent: REQ-01M6XVYA68DQWWMQPY795WPN0Q
 - verify: apps/emulator-lift/tests/profile_window.cpp#profile-window-runtime-append-arm
-- repro: apps/emulator-lift/src/runtime/machine.cpp#window_prof_.setArmed
+- repro: apps/emulator-lift/src/interp/machine.cpp#window_prof_.setArmed
 - severity: S3
 - tags: [emulator-lift, tooling, profiler]
 
 ## 判据（存在性 + 观测）
 
-- 现象链（代码证据）：`repo:apps/emulator-lift/src/runtime/interaction_graph.cpp`（`action profile_begin/end` 的追加处在 810–821 行） 把图里的
+- 现象链（代码证据）：`src/runtime/interaction_graph.cpp`（2026-11-27 已删：plan 退役）（`action profile_begin/end` 的追加处在 810–821 行） 把图里的
   `action profile_begin/end <label>` 经 `actuator_.appendText(...)` **在运行期**追加进 `InputScript`；
-  而 `repo:apps/emulator-lift/src/runtime/machine.cpp` 的 `prepare()` 在 **`prepare()` 时**只按
+  而 `repo:apps/emulator-lift/src/interp/machine.cpp` 的 `prepare()` 在 **`prepare()` 时**只按
   `window_prof_.setArmed(input_script_.hasProfileActions())` arm 一次。
   ⇒ 用 `--interaction-graph` 跑带 `profile_begin/end` 的图：窗口能开、能收，但 `armed_` 仍是 false
   ⇒ `tests` / `interrupts` / `function` 表 / `interp` 全 0 的**静默残表**（不报错、不警告）。

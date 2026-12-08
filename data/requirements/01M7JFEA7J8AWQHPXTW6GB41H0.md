@@ -5,7 +5,7 @@
 - status: done
 - parent: REQ-01M7G7GPBG9BK2360WSG6DBFNP
 - verify: apps/emulator-lift/CMakeLists.txt#aot-token-summary
-- repro: apps/emulator-lift/src/runtime/guest_token.cpp#check
+- repro: apps/emulator-lift/src/core/guest_token.cpp#check
 - severity: S3
 - done_reason: 四条修法交付：arm（4dcfb42）+ disarm（aot_run.cpp 收口，抄 machine.cpp:1879）+ 摘要 token 行（aot_host.cpp，只在 phase0Enabled 时打）+ 真 run CTest aot-token-summary（--profile 断言恰好一行/与解释器同形；缺省档断言不出现）。判据 2 的 violations=0 未达到：实测 violations=2 first=GuestHeap::free（确定性），按判据 2 后半开单 REQ-01M7SAHRTGZ760B35CQXASXT0R，未归零。形态守卫 tools/test/aot-token-shape.test.mjs 只补 disarm 删除（证明力弱：不证明运行期）。
 - tags: [emulator-lift, aot, token]

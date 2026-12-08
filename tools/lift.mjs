@@ -11,10 +11,10 @@
  * ★ 分工（`tools/README.md` §0）：本文件只做"读 → 判 → 打印 / 落盘"；字段语义的唯一真源
  *   就是本文件自己的 `describe()`（没有第二份 schema 副本）。
  * ★ 覆盖清单是**显式**数据，不是生成物：它的每条 `stub` 都必须与 C++ 注册表
- *   （`apps/emulator-lift/src/shims/*.cpp` 的 `addUnimplemented` / `addStub`）一一对应。
+ *   （`apps/emulator-lift/src/win32-shim/*.cpp` 的 `addUnimplemented` / `addStub`）一一对应。
  *   `sync --write` 只是把"已登记但还没抄进 JSON 的那几条"落盘；`check` 会逐条比对，
  *   所以 **JSON 漂了会红**（不是靠人记得）。
- * ★ `src/shims/register_import_gaps.cpp` 是**派生文件**（由本工具生成）：
+ * ★ `src/win32-shim/register_import_gaps.cpp` 是**派生文件**（由本工具生成）：
  *   PE 导入表里有、但既没实现也没登记的条目 ⇒ 全部变成 `addUnimplemented`（带 reason）。
  *   目标是"静态缺口 100% 有理由"，⛔ 不是"静默跳过"。
  * ★ PE 导入表由本文件自己解析（不依赖构建）：判据是拆壳件的字节，不是运行时快照。
@@ -35,8 +35,8 @@ export const DOMAIN = {
   title: 'emulator-lift · **覆盖清单**（`data/lift/overrides.json`）与 `.lst` 语料报告',
   data: [
     '`data/lift/overrides.json`（覆盖清单：每条 gap 必须对应 C++ 注册表里的一条登记）',
-    '`apps/emulator-lift/src/shims/*.cpp`（**注册表真源**：`add` / `addStub` / `addUnimplemented`）',
-    '`apps/emulator-lift/src/shims/register_import_gaps.cpp`（**派生、入库**：导入表缺口的显式登记，`sync --write` 生成）',
+    '`apps/emulator-lift/src/win32-shim/*.cpp`（**注册表真源**：`add` / `addStub` / `addUnimplemented`）',
+    '`apps/emulator-lift/src/win32-shim/register_import_gaps.cpp`（**派生、入库**：导入表缺口的显式登记，`sync --write` 生成）',
     '`corpus/assets/age/AGE.EXE__dumped.sectfix.EXE`（guest 模块 ①，executed=true；PE 导入表 / sha256，只读）',
     '`corpus/assets/agerc/AGERC.DLL`（guest 模块 ②，executed=false；PE 导入表，只读 —— 裸导入只报告）',
     '`corpus/disasm/files/AGE.EXE__dumped.sectfix.EXE.lst`（语料：指令行 / 段 / collapsed，只读）',
@@ -56,8 +56,8 @@ export const OPERATIONS = [
 
 export const OVERRIDES_FILE = 'data/lift/overrides.json';
 export const OVERRIDES_DOC = 'data/lift/overrides.md';
-export const SHIM_DIR = 'apps/emulator-lift/src/shims';
-export const GAP_FILE = 'apps/emulator-lift/src/shims/register_import_gaps.cpp';
+export const SHIM_DIR = 'apps/emulator-lift/src/win32-shim';
+export const GAP_FILE = 'apps/emulator-lift/src/win32-shim/register_import_gaps.cpp';
 export const EXE_FILE = 'corpus/assets/age/AGE.EXE__dumped.sectfix.EXE';
 export const AGERC_FILE = 'corpus/assets/agerc/AGERC.DLL';
 export const LST_FILE = 'corpus/disasm/files/AGE.EXE__dumped.sectfix.EXE.lst';
@@ -554,7 +554,7 @@ export function renderGapFile(gaps) {
   lines.push('//');
   lines.push('// 怎么改：实现它（在族文件里 add，删掉这里的行由 sync 负责）· 改理由（tools/lift.mjs 的');
   lines.push('// MODULE_REASONS）· 判据：`pnpm tools lift check`（红 = 本文件与导入表/注册表不一致）。');
-  lines.push('#include "shims/register.h"');
+  lines.push('#include "win32-shim/register.h"');
   lines.push('');
   lines.push('namespace lift {');
   lines.push('namespace {');
@@ -794,7 +794,7 @@ export function corpusReport({ lstPath = LST_FILE } = {}) {
 //
 // ★ 为什么自己写 BMP 解析：本仓不引图像库（`npm i` 一个解码器只为读 4×4 的帧不值得，
 //   而且它会把"写出侧是什么字节"变成第三方库的实现细节）。写出口径是
-//   `apps/emulator-lift/src/runtime/surface.cpp` 的 `dumpBmp`：BI_RGB · 24/32bpp ·
+//   `apps/emulator-lift/src/core/surface.cpp` 的 `dumpBmp`：BI_RGB · 24/32bpp ·
 //   行按 4 字节对齐 · 自底向上；读入必须能字节级吃回这份输出（并顺手支持自顶向下
 //   `biHeight < 0` 与 16bpp 565 —— 后者是 DDraw 的常见 present 格式）。
 // ★ 为什么逐通道取绝对值、不换算成感知差：要回答的是"两次运行从哪一帧开始不一样"，

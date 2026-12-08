@@ -20,9 +20,9 @@
 
 #include "check.h"
 #include "fixture.h"
-#include "runtime/lift_abi.h"
-#include "runtime/machine.h"
-#include "runtime/x86.h"
+#include "aot/lift_abi.h"
+#include "interp/machine.h"
+#include "core/x86.h"
 
 namespace {
 

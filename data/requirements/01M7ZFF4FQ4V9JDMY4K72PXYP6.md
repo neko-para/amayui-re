@@ -4,8 +4,8 @@
 - type: bug
 - status: done
 - parent: REQ-01M7JHSDWT13XEZJHEET2BDH1C
-- verify: apps/emulator-lift/tests/input_inject_visible.cpp#inject/click-crosses-callback
-- repro: apps/emulator-lift/tests/input_inject_visible.cpp#inject/click-crosses-callback
+- verify: apps/emulator-lift/tests/input_inject_visible.cpp#inject/executor-click-crosses-callback
+- repro: apps/emulator-lift/tests/input_inject_visible.cpp#inject/executor-click-crosses-callback
 - severity: S2
 - done_reason: 判据 = CTest input-inject-visible 的用例 inject/click-crosses-callback（同一个回调里把墙钟推过兜底 + 灌 12 个位置读点都不许抬起；下一个完整回调必须仍读到按下；两个完整回调之后才抬）+ tools/mutate-check.mjs 对应条（callback_ok 恒 true ⇒ 12 failures、CTest 退出码 8）；读数 4/5 → 14/14、每条 frames = press_frames + 2。「未做」三条见正文（插件 IntentExecutor 的注入 click 无帧线 / 键盘 key_down/up 无回调边界 / kPressFallbackMs=250 墙钟兜底仍可绕过结构条件）。
 - tags: [emulator-lift, input, click, recipe]
@@ -29,7 +29,7 @@
 ## 现象与根因（读数）
 
 - 失败臂 `release` 的 `reason=keylevel`：按下→抬起只跨 **6** 个读点（含 2 个 KeyLevel 读点）—— 闸门①明明满足，但那 6 个读点全在**同一个** guest 回调里；回调体比 `3f1` / `3f2` 的电平，这一趟没看到按下。
-- 根因：`repo:apps/emulator-lift/src/runtime/pointer_core.cpp` 的 `PointerCore::releaseDue` = KeyLevel 读点个数 + 500 ms 墙钟兜底，对"读点属于哪个回调"**零约束**。
+- 根因：`repo:apps/emulator-lift/src/win32-obj/pointer_core.cpp` 的 `PointerCore::releaseDue` = KeyLevel 读点个数 + 500 ms 墙钟兜底，对"读点属于哪个回调"**零约束**。
 
 ## 修法（提交 `4f8aa5c` + `f7ec239` / 2026-11-22）
 
@@ -47,7 +47,7 @@
 
 ## 未做（两条，都还在）
 
-- 键盘 `key_down` / `key_up`（`repo:apps/emulator-lift/src/runtime/input_script.cpp`）没有回调边界。
+- 键盘 `key_down` / `key_up`（`repo:apps/emulator-lift/src/win32-obj/input_script.cpp`）没有回调边界。
 - 按下侧的 `kPressFallbackMs=250` 墙钟兜底仍可绕过结构条件（本次未动）。
 
 ## 复现（能照抄）

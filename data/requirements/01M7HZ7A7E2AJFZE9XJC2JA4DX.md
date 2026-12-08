@@ -8,7 +8,7 @@
 
 ## 现象
 
-`SurfaceArena::dumpBmp`（`src/runtime/surface.cpp` 的写盘段）**不检查 `fwrite` / `fclose` 的返回值**，
+`SurfaceArena::dumpBmp`（`src/core/surface.cpp` 的写盘段）**不检查 `fwrite` / `fclose` 的返回值**，
 函数在"文件打开成功"之后就 `return true` ⇒ **短写 / 磁盘满 / 配额打满时仍然报成功**。
 
 之前的消费者只有 `--dump-frame`（写失败也只是少一张图）。控制层的 `screenshot` 把它变成**对外契约**：

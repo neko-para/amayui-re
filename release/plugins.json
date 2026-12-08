@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "plugins": [
+    {
+      "id": "field-point-visible",
+      "name": "FIELD points",
+      "entry": "scripts/plugins/field-point-visible.ts"
+    }
+  ]
+}

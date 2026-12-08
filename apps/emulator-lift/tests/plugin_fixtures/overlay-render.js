@@ -11,6 +11,7 @@
 const FILL = "#3366CC";
 
 const plugin = {
+    name: "overlay-render",
     render(ctx) {
         const m = ctx.draw.measure("W", { size: 16 });
         if (!(m.width > 0) || !(m.height > 0)) {
@@ -20,4 +21,4 @@ const plugin = {
     },
 };
 
-export default plugin;
+registerPlugin(plugin);

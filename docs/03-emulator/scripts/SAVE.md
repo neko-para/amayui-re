@@ -119,7 +119,8 @@ node .tmp/p2/runsample.mjs --tag l1 --plan /tmp/load.plan --n 60 --resume 400
 
 - 读数（2026-11-18 / win32 / dev `@847ebb8`）：`emu-ctl screenshot`，frame=523，`script=SAVE.BIN pos=0xB39C`。
 - **行距 ≈ 59.5 px，⛔ 不是 40**：`click 300 220` 落在 002 与 003 之间、偏 002（= `SAVE02`）⇒ 选第 4 槽要用 **`click 300 269`**。
-- 复现 / 下一步：`apps/emulator-lift/scripts/recipes/sc0000-wipe.plan`（加载第 4 槽 + 1 击到条带转场）；
+- 复现 / 下一步：历史配方 `apps/emulator-lift/scripts/recipes/sc0000-wipe.plan`（加载第 4 槽 + 1 击到条带转场；
+  ⛔ 该 `.plan` 已随 2026-11-27 退役删除）；
   那段的剖面（含 timed 读数与未定项）见 `docs/03-emulator/wipe-profile.md`。
 - ⚠ 行距是**这份 appdata 的 10 行布局**；换档位数 / 分辨率要重测。
 

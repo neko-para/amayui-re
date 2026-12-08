@@ -42,13 +42,13 @@
 
 #include "check.h"
 #include "gpu_arm.h"
-#include "runtime/d3d9.h"
-#include "runtime/d3d9_pipeline.h"
-#include "runtime/log.h"
-#include "runtime/machine.h"
-#include "runtime/math.h"  // `perspectiveFovLH` / `toD3DLayout`（用例里要"真的透视矩阵"，⛔ 不手抄 16 个数）
-#include "runtime/surface.h"
-#include "shims/register.h"
+#include "win32-obj/d3d9.h"
+#include "win32-obj/d3d9_pipeline.h"
+#include "core/log.h"
+#include "interp/machine.h"
+#include "win32-obj/math.h"  // `perspectiveFovLH` / `toD3DLayout`（用例里要"真的透视矩阵"，⛔ 不手抄 16 个数）
+#include "core/surface.h"
+#include "win32-shim/register.h"
 
 namespace {
 

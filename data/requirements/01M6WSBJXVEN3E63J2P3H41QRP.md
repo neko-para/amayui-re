@@ -23,7 +23,7 @@
 ## 为什么是「状态源」而不是「发一条消息」
 
 - guest 的输入读点有三类：`GetAsyncKeyState`（**采样**）、`GetCursorPos`（**光标**）、`PeekMessageA` / `GetMessageA` → `DispatchMessageA` → WndProc（**消息**）。
-- 只 post 一条 `WM_LBUTTONDOWN` 只覆盖第三类：前两类仍会去读 OS ⇒ “脚本点了、引擎采样到没按”的两份状态。所以 SDL 真实事件与注入**汇进同一段应用代码**（`repo:apps/emulator-lift/src/runtime/input.h`），一起改 `WindowManager` 的同一份影子键电平 / 按钮位图 / 虚拟光标，再 post 同一组 `WM_*`。
+- 只 post 一条 `WM_LBUTTONDOWN` 只覆盖第三类：前两类仍会去读 OS ⇒ “脚本点了、引擎采样到没按”的两份状态。所以 SDL 真实事件与注入**汇进同一段应用代码**（`repo:apps/emulator-lift/src/win32-obj/input.h`），一起改 `WindowManager` 的同一份影子键电平 / 按钮位图 / 虚拟光标，再 post 同一组 `WM_*`。
 - 反证写进了守卫：把注入改走 SDL 事件泵、或把 `GetAsyncKeyState` 改回读 OS，它当场红。
 
 ## 两条来源的优先级（显式规则）
@@ -32,7 +32,7 @@
 - 脚本 `key_up` / `mouse_up` ⇒ 该键**交还 OS**（状态置抬起、所有者清空）。
 - 光标：第一次 `mouse_move` 起归脚本；期间 OS 的鼠标移动与按键都不生效（它们的坐标来自 OS 光标，半截输入比拒绝更糟）。
 - 收口（动作跑完 / `quit`）：仍按着的键 / 按钮按**同一组 `WM_*` 抬起**并交还所有权 ⇒ 真人接着玩不会撞上“卡住的键”。
-- 规则只有一份：`repo:apps/emulator-lift/src/runtime/host_window.h` 的 `InputSource` 注释。
+- 规则只有一份：`repo:apps/emulator-lift/src/win32-obj/host_window.h` 的 `InputSource` 注释。
 
 ## 「不需要焦点」的判据
 
@@ -42,7 +42,7 @@
 
 ## 落点
 
-`repo:apps/emulator-lift/src/runtime/input.h` · `repo:apps/emulator-lift/src/runtime/input.cpp` · `repo:apps/emulator-lift/src/runtime/input_script.h` · `repo:apps/emulator-lift/src/runtime/input_script.cpp` · `repo:apps/emulator-lift/src/runtime/host_window.cpp` · `repo:apps/emulator-lift/tests/input_injection.cpp` · `repo:apps/emulator-lift/CMakeLists.txt`（顶层 `add_test(NAME input-injection)`）
+`repo:apps/emulator-lift/src/win32-obj/input.h` · `repo:apps/emulator-lift/src/win32-obj/input.cpp` · `repo:apps/emulator-lift/src/win32-obj/input_script.h` · `repo:apps/emulator-lift/src/win32-obj/input_script.cpp` · `repo:apps/emulator-lift/src/win32-obj/host_window.cpp` · `repo:apps/emulator-lift/tests/input_injection.cpp` · `repo:apps/emulator-lift/CMakeLists.txt`（顶层 `add_test(NAME input-injection)`）
 
 ## 边界 / 后续（都是**兄弟**单，因为本节点已收口）
 

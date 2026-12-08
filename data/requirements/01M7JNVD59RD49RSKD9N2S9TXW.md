@@ -4,7 +4,7 @@
 - type: bug
 - status: open
 - parent: REQ-01M7HC1WJ9X0QCQ51Q9F01988W
-- repro: apps/emulator-lift/src/runtime/present.h#classifyStaleEvent
+- repro: apps/emulator-lift/src/host/present.h#classifyStaleEvent
 - severity: S3
 - tags: [emulator-lift, control-plane, window]
 

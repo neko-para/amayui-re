@@ -10,7 +10,7 @@
 - tags: [emulator-lift, lift-check, overrides]
 
 ## 一句话
-`pnpm tools lift check` **红**（4 条），且**不是本轮改动引起的**：`kernel32!RaiseException` / `kernel32!RtlUnwind` 在 C++ 里已经是**实现**（`add`，`apps/emulator-lift/src/shims/kernel32_bootstrap.cpp` + `src/runtime/seh.cpp`），而 `data/lift/overrides.json` 与 `FAMILY_STUB_APPROVED` 白名单里仍记成 `stub`。
+`pnpm tools lift check` **红**（4 条），且**不是本轮改动引起的**：`kernel32!RaiseException` / `kernel32!RtlUnwind` 在 C++ 里已经是**实现**（`add`，`apps/emulator-lift/src/win32-shim/kernel32_bootstrap.cpp` + `src/core/seh.cpp`），而 `data/lift/overrides.json` 与 `FAMILY_STUB_APPROVED` 白名单里仍记成 `stub`。
 
 ## 读数（2026-11-10，本机）
 ```

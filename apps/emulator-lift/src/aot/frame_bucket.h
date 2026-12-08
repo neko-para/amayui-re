@@ -1,6 +1,6 @@
 // emulator-lift · **按帧的 shim 分桶**（`--profile-slow-frames <ms>`；opt-in，缺省关）
 //
-// ★ 为什么有它（2026-11-18）：`--profile` 的四套归因（`dispatch-top:` / `liftone:` / `shim:` /
+// ★ 为什么有它（2026-11-18）：`--profile` 的几套归因（`dispatch-top:` / `shim:` /
 //   `frame-ms:`）与 `profile_begin/end` 的**窗口**桶都只有"整轮"或"窗口"口径。
 //   blind wipe 剖面的**第二段卡**是 ~10 帧 × ~120 ms 而 guest 几乎空闲
 //   （`docs/03-emulator/wipe-profile.md`）—— 一帧 120 ms 摊到 1800 ms 的窗口里被 ~118 个轻帧

@@ -34,5 +34,5 @@ AOT 的 `cpu.cache == nullptr` ⇒ 与 `AGENTS.md` §12.8 第 1 条（执行来�
 
 ## 边界
 
-⛔ 不做实现、不开子单、不动 `repo:apps/emulator-lift/src/runtime/audio.cpp`。
+⛔ 不做实现、不开子单、不动 `repo:apps/emulator-lift/src/host/audio.cpp`。
 结论回到父单 `REQ-01M7G7GPBG9BK2360WSG6DBFNP` 的"选路"节。

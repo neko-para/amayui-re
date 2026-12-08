@@ -25,7 +25,7 @@
 
 #include "check.h"
 #include "fixture.h"
-#include "shims/register.h"
+#include "win32-shim/register.h"
 
 namespace {
 

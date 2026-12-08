@@ -1,7 +1,7 @@
 # closure.txt —— Shape A 静态 lift 的**分量根**（一行一个 hex 入口 EA，升序）。
 #
 # ★ 本文件是**入库件**（可 review、可 diff、可复现），不是构建产物；生成器 =
-#   `apps/emulator-lift/src/aot/closure_build.cpp`（target `emulator-lift-closure`）：
+#   `apps/emulator-lift/src/gen/closure_build.cpp`（target `emulator-lift-closure`）：
 #   census（实际执行过的块 EA）+ PE 字节 ⇒ 本文件。
 # ★ 一行一个根 EA；`# why:` = 它为什么是根（pe-entry / call-target / indirect-entry）。
 #   ⛔ 不写派生值（字节范围 / 指令数 / 函数名 / 调用点 EA 都能从 PE 重算）。

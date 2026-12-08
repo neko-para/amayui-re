@@ -29,9 +29,9 @@
 #include <vector>
 
 #include "check.h"
-#include "runtime/image.h"
-#include "runtime/memory.h"
-#include "runtime/surface.h"
+#include "core/image.h"
+#include "core/memory.h"
+#include "core/surface.h"
 
 namespace {
 

@@ -1,0 +1,234 @@
+==Binary Information - do not edit==
+signature = SYS4450 
+local_vars = { 20 0 2 3 0 1 }
+====
+
+// ============================================================================
+// HUD.BIN —— 魔物の渦（FIELD 点位类型 5）的**静态面板**：一个对象一块面板。
+//
+// 设计：本文件头注 + `docs/03-emulator/plugin-script-bins.md`（静态 BIN / 键带 / 触发）。
+// 构建：`node tools/plugin-bins.mjs`（`assemble()` + 往返自检；产物 `dist/plugin-bins/HUD.BIN`，⛔ 不入库）。
+// 调用：`DRAWOBJ.BIN 0x0C90`（每个可见对象一次）提交 `call-script <id>`；
+//       父帧的 scriptlet payload 先把当前对象搬进 scratch global（见 §1 A 组）。
+//
+// ★ 帧隔离：本 BIN 是**子帧**，读不到父帧 local ⇒ 一切当拍数据只从 scratch global 读
+//   （`0x700600` 槽号 / `0x700601` dstX / `0x700602` dstY / `0x700603` 类型 / `0x700604` band）。
+// ★ ⛔ 本 BIN 里没有任何坐标算术：`0x1FB` 的 dst 直接就是 scratch 里的引擎 dst（§9 不重算投影）。
+//
+// ---- 局部变量（`local_vars` = 20 0 2 3 0 1 ⇒ int / float / string / ptr / float-ptr / string-ptr）----
+//   int 0  band            1  bandY (= band*104)
+//       2  s（候选槽）      3  n（名字行数）    4  t / 残
+//       5  cond             6  slot            7  id
+//       8  spawned          9  cap             a  interval
+//       b  start            c  turn            d  rem
+//       e  h（面板高）       f  y（行 y）
+//       10 key（0x10C00+slot） 11 tmp           12 line
+//   ptr 0 = 取数表指针（type 12）；string-ptr 0 = 名字记录地址（type 14）；string 0 = 行缓冲（type 11）
+//
+// ---- 名字行 / 标签行的 opcode 集中点（★ 只有下面这几条 `draw-string`）----
+//   本轮全部用 **stock `0x204`**（CP932 字节串；标签 `出 / 上限 / 次 / 回合 / 已达上限 / 本回合`
+//   全部 JIS 可编码）。fork 的 UTF-8 / Std face 就绪后**只改这几条**（换私有 opcode 或加 face 实参），
+//   名字链（`0x61` 落点 + 名字池基址）与数字链（`0x192/0x193`）一行不动。
+//   ⚠ 若实测 `0x204` 不吃 type 14（`local-string-ptr`，§7-3），名字那一行退回 `0x192` 中转：
+//     在 `lookup-array (local-string-ptr 0) …` 之后插一条
+//         set-string (local-string 1) (local-string-ptr 0)
+//     并把该条 `draw-string` 的文本操作数改成 `(local-string 1)`（多 20 B，其余不变）。
+//
+// 键带：绘制键 = `0x10C00 + slot`（1..31 ⇒ 0x10C01..0x10C1F）。
+//   ★ 2026-12-08 逐帧 draw 序普查：旧基址 `0x3B40` 只保证在
+//     旋涡 `0x3A98+slot` 之上，**不保证**在 FIELD 的贴图批次之上 —— 盖住面板的那批 768×640 批次
+//     是 `DRAWMAP.BIN` 的绘制项（键基址 `0x4E20` = 20000，见该脚本的 `mov (local-int 2) 4e20`），
+//     单位精灵在 `0xEA60+slot`（`DRAWCH`/`DRAWCHALL`）⇒ 旧键 `0x3B44` 被它们盖住（普查提交序
+//     160 vs 183..390）。
+//   ★ 三条同时要满足的约束（普查读数）：
+//     ① 要在**场景自己的相机变换键窗**内：`FIELD.BIN` 的 `i229 0 0x10D88 …` ⇒ 键 < 0x10D88，
+//        否则面板不跟相机（`0x11000` 实测：dst (900,280) 画到 screen (899,279)，不再跟随）；
+//     ② 要在 FIELD 自己用到的场景键之上：语料里最大的是 `ea60+0x1DB3 = 0x10813`；
+//     ③ 要在 UI 基址 `0x11170` 之下（`FIELD.BIN` 的 `detach-texture 11170 …`）。
+//   ⇒ `0x10C00..0x10C1F`（0x10814..0x10D87 这一带）是三者唯一的交集。⚠ `0xEB00` 一带**不可用**：
+//     写进去的绘制项在普查里连元素都不存在（被场景自己的键区间接管 / 覆盖；与死带
+//     `[0x3B00,0x3B40)` 同形），实测面板不出现。
+// 混合：`set-draw-color-alpha` 的**第 2 个操作数 = 0**（正常 alpha 混合）。★ 旧值 `1` = 加色
+//   （SrcAlpha/One）：面板底色 0x101820 只把背景**加亮**（实测 52,84,29 → 68,108,61），看起来像
+//   "底色没画"；改 0 后同一位置的像素变成**逐位 0x101820**（11482/13826 px）。
+// 纹理槽：`0x29`（41）—— `0x23D` 每个绘制批只释放 42..999 ⇒ 41 不被释放（§6-8）。
+// ============================================================================
+
+// ---- 类型门：type != 5 ⇒ exit（★ 判断必须在这里：payload 里不能分支，§5.2）----
+mov (local-int 4) (global-int 700603)
+eq (local-int 5) (local-int 4) 5
+jcc (local-int 5) ffffffff label_00000010
+
+// ---- 槽号护栏 1..31（`0x61` 不检查越界 ⇒ 不判会读到池外，§6-5）----
+mov (local-int 6) (global-int 700600)
+lt (local-int 5) (local-int 6) 1
+jcc (local-int 5) label_00000010 ffffffff
+gr (local-int 5) (local-int 6) 1f
+jcc (local-int 5) label_00000010 ffffffff
+
+// ---- band：**先取、再自增**（下一块面板用下一个 band；每批由 `0x0064` 的 plan 清 0）----
+mov (local-int 0) (global-int 700604)
+add (global-int 700604) (global-int 700604) 1
+gre (local-int 5) (local-int 0) 6
+jcc (local-int 5) label_00000010 ffffffff
+mul (local-int 1) (local-int 0) 68
+
+// ---- 每批只做一次（band == 0 = 本批第一块面板）----
+jcc (local-int 0) label_00000020 ffffffff
+// 清上一批可能残留的整段键（4 张表；不碰纹理）；带清 `[0x10C00, 0x10C00+32)`
+detach-texture 10c00 20
+// 字体状态（引擎唯一字体对象）：字号 / 主色 / 副色 —— 只在本批第一块写一次，减少泄漏面（§6-11）
+i075 f
+i076 ffffff
+i077 0
+// 建 HUD 纹理：槽 0x29，224 × (6 × 104 = 624)；种类 0（设计 §2.2）
+// ★ 2026-12-08 更正：早先读到的"本纹理上的 `0x20B` 填充零像素 / 已知缺陷 A"是**误判** ——
+//   填充一直是对的（guest 纹理 / GPU 下载 / 采样 texel 都是 FF101820），看不见的真因是
+//   ① 面板被 FIELD 的贴图批次盖住（键带，见文件头的键带说明）；② 混合档是加色
+//   （`set-draw-color-alpha` 第 2 操作数 = 1），深色只把背景加亮。两处都已修。
+create-texture 29 e0 270 0
+label_00000020
+
+// ============================================================================
+// 第一遍：数名字行数 n（≤ 3）—— 面板高 h 要在 fill 之前算出来
+// ============================================================================
+mov (local-int 3) 0
+mov (local-int 2) 1
+label_00000030
+gr (local-int 5) (local-int 2) 1d
+jcc (local-int 5) label_00000050 ffffffff
+// 候选槽 s 有效？（`14dd22[s] != 0`）
+lookup-array (local-ptr 0) (global-int 14dd22) (local-int 2)
+mov (local-int 11) (local-ptr 0)
+eq (local-int 5) (local-int 11) 0
+jcc (local-int 5) label_00000040 ffffffff
+// 这个槽刷在本点？（`14dc8c[s] == slot`）
+lookup-array (local-ptr 0) (global-int 14dc8c) (local-int 2)
+mov (local-int 11) (local-ptr 0)
+eq (local-int 5) (local-int 11) (local-int 6)
+jcc (local-int 5) ffffffff label_00000040
+// 单位 id 护栏 1..1000（名字池下标；`0x61` 不检查越界，§6-5）
+lookup-array (local-ptr 0) (global-int 14dd40) (local-int 2)
+mov (local-int 7) (local-ptr 0)
+lt (local-int 5) (local-int 7) 1
+jcc (local-int 5) label_00000040 ffffffff
+gr (local-int 5) (local-int 7) 3e8
+jcc (local-int 5) label_00000040 ffffffff
+// n < 3 ⇒ n += 1
+lt (local-int 5) (local-int 3) 3
+jcc (local-int 5) ffffffff label_00000040
+add (local-int 3) (local-int 3) 1
+label_00000040
+add (local-int 2) (local-int 2) 1
+jmp label_00000030
+label_00000050
+
+// ============================================================================
+// 面板底色：h = (n + 2) * 18 + 8（≤ 98 < band 步长 104）
+// ============================================================================
+add (local-int 11) (local-int 3) 2
+mul (local-int e) (local-int 11) 12
+add (local-int e) (local-int e) 8
+i20b 29 0 (local-int 1) e0 (local-int e) ff 101820
+
+// ============================================================================
+// 第二遍：画名字行（一个候选名一行；y = bandY + 4 + line*18；x = 8）
+// ============================================================================
+mov (local-int 12) 0
+mov (local-int 2) 1
+label_00000060
+gr (local-int 5) (local-int 2) 1d
+jcc (local-int 5) label_00000080 ffffffff
+gre (local-int 5) (local-int 12) 3
+jcc (local-int 5) label_00000080 ffffffff
+lookup-array (local-ptr 0) (global-int 14dd22) (local-int 2)
+mov (local-int 11) (local-ptr 0)
+eq (local-int 5) (local-int 11) 0
+jcc (local-int 5) label_00000070 ffffffff
+lookup-array (local-ptr 0) (global-int 14dc8c) (local-int 2)
+mov (local-int 11) (local-ptr 0)
+eq (local-int 5) (local-int 11) (local-int 6)
+jcc (local-int 5) ffffffff label_00000070
+lookup-array (local-ptr 0) (global-int 14dd40) (local-int 2)
+mov (local-int 7) (local-ptr 0)
+lt (local-int 5) (local-int 7) 1
+jcc (local-int 5) label_00000070 ffffffff
+gr (local-int 5) (local-int 7) 3e8
+jcc (local-int 5) label_00000070 ffffffff
+// 名字记录地址 = 取址(字符串池 0x17ab6) + 28 × id（落点 type 14 ⇒ 步长 28，§3.1）
+lookup-array (local-string-ptr 0) (global-string 17ab6) (local-int 7)
+// y = bandY + 4 + line * 18
+mul (local-int f) (local-int 12) 12
+add (local-int f) (local-int f) (local-int 1)
+add (local-int f) (local-int f) 4
+// ★ 名字行（stock 0x204；fork 后只换这一条）
+draw-string 29 8 (local-int f) (local-string-ptr 0)
+add (local-int 12) (local-int 12) 1
+label_00000070
+add (local-int 2) (local-int 2) 1
+jmp label_00000060
+label_00000080
+
+// ============================================================================
+// 数量行：`出 <spawned> / 上限 <cap>`（局部字符串 0；`0x193` 把整数十进制化）
+// ============================================================================
+lookup-array (local-ptr 0) (global-int 56944) (local-int 6)
+mov (local-int 8) (local-ptr 0)
+lookup-array (local-ptr 0) (global-int 14d89a) (local-int 6)
+mov (local-int 9) (local-ptr 0)
+set-string (local-string 0) "出 "
+concat (local-string 0) (local-string 0) (local-int 8)
+concat (local-string 0) (local-string 0) " / 上限 "
+concat (local-string 0) (local-string 0) (local-int 9)
+mul (local-int f) (local-int 3) 12
+add (local-int f) (local-int f) (local-int 1)
+add (local-int f) (local-int f) 4
+draw-string 29 8 (local-int f) (local-string 0)
+
+// ============================================================================
+// 下次行：spawned >= cap ⇒ `已達上限`；rem = start + spawned*interval - turn；
+//         rem <= 0 ⇒ `本回合`；否则 `次: <rem> 回合`
+// ⚠ 文本是 **CP932**（stock `0x204` 的字节串）⇒ 「达」(U+8FBE) 编不出去，这里用 JIS 形的
+//   「達」(U+9054)。fork 的 UTF-8 路径接管标签行之后可以改回简化字（只动这一条 `set-string`）。
+// ============================================================================
+gre (local-int 5) (local-int 8) (local-int 9)
+jcc (local-int 5) label_00000090 ffffffff
+lookup-array (local-ptr 0) (global-int 14d868) (local-int 6)
+mov (local-int a) (local-ptr 0)
+lookup-array (local-ptr 0) (global-int 585ff) (local-int 6)
+mov (local-int b) (local-ptr 0)
+mov (local-int c) (global-int b236)
+mul (local-int d) (local-int 8) (local-int a)
+add (local-int d) (local-int d) (local-int b)
+sub (local-int d) (local-int d) (local-int c)
+gre (local-int 5) (local-int d) 1
+jcc (local-int 5) label_000000b0 ffffffff
+set-string (local-string 0) "本回合"
+jmp label_000000a0
+label_000000b0
+set-string (local-string 0) "次: "
+concat (local-string 0) (local-string 0) (local-int d)
+concat (local-string 0) (local-string 0) " 回合"
+jmp label_000000a0
+label_00000090
+set-string (local-string 0) "已達上限"
+label_000000a0
+// y = bandY + 4 + (n + 1) * 18
+add (local-int 11) (local-int 3) 1
+mul (local-int f) (local-int 11) 12
+add (local-int f) (local-int f) (local-int 1)
+add (local-int f) (local-int f) 4
+// ★ 标签行（stock 0x204；fork 后只换这一条）
+draw-string 29 8 (local-int f) (local-string 0)
+
+// ============================================================================
+// 提交绘制项：键 = 0x10C00 + slot（同键覆盖）；dst = scratch 里的引擎 dst（§9）
+// ============================================================================
+add (local-int 10) (local-int 6) 10c00
+// 混合档 = 0（正常 alpha）；★ 1 = 加色（深色底色会变成"加亮"，见文件头）
+set-draw-color-alpha (local-int 10) 0 ff ffffff
+draw-texture (local-int 10) 29 0 (local-int 1) e0 (local-int e) (global-int 700601) (global-int 700602)
+
+// ---- 退出子帧（回到 DRAWOBJ 父帧）----
+label_00000010
+exit

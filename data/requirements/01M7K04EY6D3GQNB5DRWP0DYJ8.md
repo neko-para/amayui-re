@@ -15,7 +15,7 @@
 
 ## 洞 1 · `22→21` 把 X8 的顶字节写成目标 alpha（🔴 真可见像素）
 
-`src/runtime/d3d9.cpp` 的 `surfaceCopyPlan` 现在让 `21↔22` **双向**恒等直拷。
+`src/win32-obj/d3d9.cpp` 的 `surfaceCopyPlan` 现在让 `21↔22` **双向**恒等直拷。
 本仓自己的格式表就写 X8 顶字节**不携带信息**（`f.amask = 0u`）⇒ `21→22` 丢掉安全，
 但 **`22→21` 会把它写成目标的 alpha** ⇒ 目标被采样 / 混色时**像素变透明**（MS 文档：本函数 "loads … with color conversion"）。
 

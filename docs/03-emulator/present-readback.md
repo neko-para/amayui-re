@@ -41,7 +41,7 @@
 
 平台：macOS arm64 · RelWithDebInfo · `apps/emulator-lift/out`（单树）；日期 2026-11-20。
 两臂 = 改动前构建（`git checkout 7f108ac` + 同一 preset 构建，复制成临时文件）/ 当前
-`out/emulator-lift-aot`；交错 3 对，每跑先 `apps/emulator-lift/scripts/clean-appdata.sh <私有 appdata>`：
+`out/emulator-lift-aot`；交错 3 对，每跑先 `apps/emulator-lift/tools/clean-appdata.sh <私有 appdata>`：
 
 ```bash
 ./out/emulator-lift-aot --present window --present-hidden \

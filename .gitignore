@@ -42,3 +42,6 @@ tmp/
 /.githooks/post-commit
 /.githooks/post-merge
 /.githooks/pre-push
+
+# 插件静态 BIN（tools/plugin-bins.mjs 生成；与插件同目录）
+apps/emulator-lift/scripts/plugins/bins/

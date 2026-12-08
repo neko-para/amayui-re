@@ -13,7 +13,7 @@
 
 ## 要加的那一条（实现者实测：施加三次都红）
 
-- `file`: `repo:apps/emulator-lift/src/shims/user32_window.cpp`
+- `file`: `repo:apps/emulator-lift/src/win32-shim/user32_window.cpp`
 - 变异点：`shimGetAsyncKeyState` 里的 `call.result = cpu.windows->keyDown(vk) ? 0x8000u : 0u;` ⇒ 改成 `call.result = 0u;`（恒报“没按下”；`from` / `to` 的缩进以文件为准）
 - `guard`: `ctest:input-injection`，并写 `ctest: 'input-injection'`（与顶层 `add_test` 的名字逐字一致，见 `repo:apps/emulator-lift/CMakeLists.txt`）
 - `buildDir`: `apps/emulator-lift/out`（cxx 与 lift 是两个独立工程；harness 已支持按条目覆盖，见 `repo:tools/mutate-check.mjs` 的 `runCtestGuard`）

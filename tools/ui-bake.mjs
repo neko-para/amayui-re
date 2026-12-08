@@ -22,6 +22,7 @@ import { bake, defaultGameDir, defaultOldRepo, verifyAgainstCorpus } from './lib
 import { loadEffects, listRecipes, loadRecipe, validateRecipe } from './lib/ui-bake/recipe.mjs';
 import { readAgfBuffer, decodeRgba } from './lib/ui-bake/age-format.mjs';
 import { diff } from './lib/ui-bake/image.mjs';
+import { scanPngFile, blocksJson, blockAt } from './lib/ui-bake/blocks.mjs';
 
 /** 工具层的自我声明（`tools/cli.mjs` 的域地图从它派生） */
 export const DOMAIN = {
@@ -41,6 +42,7 @@ export const DOMAIN = {
 export const OPERATIONS = [
   { name: 'describe', argv: ['--describe'], mutates: false, summary: '自描述：字段 / 不变量 / 命令' },
   { name: 'list', argv: ['--list'], mutates: false, summary: '配方一览（块 / 生效版 / 有无配方 / 判据状态）' },
+  { name: 'blocks', argv: ['--blocks'], mutates: false, summary: '扫描任意 PNG 的 alpha 连通块（UI 元素边界）：表格 / --at / JSON' },
   { name: 'lint', argv: ['--lint'], mutates: false, summary: '配方守卫（schema / 坐标 / 效果层次）—— 红 = 退出码 1' },
   { name: 'plan', argv: ['--plan'], mutates: false, summary: '打印一张图的执行计划（clean 操作 + 文字层 HTML），不渲染' },
   { name: 'run', argv: ['--run'], mutates: false, summary: '重放一张图到 `.tmp/ui-bake/`（渲文字 + 合成 + 注回 AGF）' },
@@ -54,6 +56,7 @@ const HELP = `${DOMAIN.tool} —— UI 图片烘焙链
 
   pnpm tools ui-bake describe              字段 / 不变量 / 命令（本工具的自描述）
   pnpm tools ui-bake list                  配方一览
+  pnpm tools ui-bake blocks <png>          扫 PNG 的 alpha 连通块（UI 元素边界）
   pnpm tools ui-bake lint [<块>…]          配方守卫（红 = 退出码 1）
   pnpm tools ui-bake plan <块>             执行计划（clean 操作 + 文字层 HTML），不渲染
   pnpm tools ui-bake run <块> [<块>…]      重放到 .tmp/ui-bake/（渲文字 + 合成 + 注回 AGF）
@@ -65,6 +68,14 @@ const HELP = `${DOMAIN.tool} —— UI 图片烘焙链
         --old-repo <目录>   旧仓目录（默认 = 清单 roots.oldRepo）
         --chrome <路径>     浏览器可执行文件（默认自动探测；也可用 UI_BAKE_CHROME）
         --quiet             少打印
+
+  blocks 选项  --alpha N          alpha 阈值（默认 128 = 实体范围；要含羽化用 1）
+               --min-px N         最小前景像素数（默认 300）
+               --merge-gap N      横纵自动合并阈值（默认 0 = 不合并）
+               --merge-gap-x N    只给横向（覆盖 --merge-gap）
+               --merge-gap-y N    只给纵向（覆盖 --merge-gap）
+               --at x,y           只报「该点落在哪个块」
+               --out-json <文件>  写旧仓同形 JSON（清理工作台/配方可直接用）
 `;
 
 // ─────────────────────────────────────────────────────────── 自描述
@@ -79,8 +90,14 @@ const RECIPE_FIELD_DOC = [
   ['text', '✅', '{effect, fontSize?, letterSpacing?, layers[]}', '要叠的中文：效果 + 逐层文案与位置'],
 ];
 const CLEAN_OP_DOC = [
-  ['op', '✅', '`fill` \\| `paste` \\| `restore` \\| `transparent`', '操作类型'],
-  ['box', '条件', '{x0,y0,x1,y1}', '作用区域（**含端**）；`paste` 不给（用 from/to）'],
+  ['op', '✅', '`fill` \\| `paste` \\| `restore` \\| `transparent` \\| `laplace` \\| `template` \\| `flat` \\| `ring` \\| `eraseText` \\| `pixels`', '操作类型'],
+  ['box', '条件', '{x0,y0,x1,y1}', '作用区域（**含端**）；`paste` / `flat` / `ring` 不给（用 from/to 或 ellipse）'],
+  ['ellipse', '条件', '{cx,cy,rx,ry}', '`flat` 椭圆平填；`ring` 椭圆环的**中心线**'],
+  ['at', '条件', '[{x,y,color}]', '`pixels`：逐像素补色（坐标 = 源图像素；用于 1–2px 人工修补）'],
+  ['color', '条件', '`#RRGGBB[AA]`', '`flat` / `ring` / `eraseText` 的颜色'],
+  ['width', '条件', 'number', '`ring` 的描边宽度（px）'],
+  ['whiteMin', '⬜', '0..255', '`eraseText` 白描边阈值（默认 210）'],
+  ['grow', '⬜', 'number', '`eraseText` 外扩 px（默认 1；只从原始 mask 扩一圈，且**只补非深色像素** ⇒ 不吃黑环）'],
   ['fillCol', '条件', 'number', '列填充：复制哪一列（绝对 x，必须在盒内）'],
   ['fillRow', '条件', 'number', '行填充：复制哪一行（绝对 y，必须在盒内）'],
   ['keepL/keepR/keepT/keepB', '⬜', 'number', '四边保留带宽度（默认 0；列填充只用 L/R，行填充只用 T/B）'],
@@ -150,11 +167,16 @@ export function describeText() {
 
 function parseArgs(argv) {
   // ★ `game` 缺省**在这里不定**（`null`）—— 到用的时候才问清单；硬编码平台路径会在别的机器上直接找不到索引
-  const out = { action: null, rest: [], game: null, oldRepo: null, chrome: undefined, write: false, quiet: false, json: false };
+  const out = {
+    action: null, rest: [], game: null, oldRepo: null, chrome: undefined, write: false, quiet: false, json: false,
+    alpha: undefined, minPx: undefined, gapX: undefined, gapY: undefined,
+    at: undefined, outJson: undefined,
+  };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--describe') out.action = 'describe';
     else if (a === '--list') out.action = 'list';
+    else if (a === '--blocks') out.action = 'blocks';
     else if (a === '--lint') out.action = 'lint';
     else if (a === '--plan') out.action = 'plan';
     else if (a === '--run') out.action = 'run';
@@ -169,6 +191,13 @@ function parseArgs(argv) {
     else if (a === '--write') out.write = true;
     else if (a === '--quiet') out.quiet = true;
     else if (a === '--json') out.json = true;
+    else if (a === '--alpha') out.alpha = Number(argv[++i]);
+    else if (a === '--min-px') out.minPx = Number(argv[++i]);
+    else if (a === '--merge-gap') { out.gapX = Number(argv[++i]); out.gapY = out.gapX; }
+    else if (a === '--merge-gap-x') out.gapX = Number(argv[++i]);
+    else if (a === '--merge-gap-y') out.gapY = Number(argv[++i]);
+    else if (a === '--at') out.at = argv[++i];
+    else if (a === '--out-json') out.outJson = argv[++i];
     else if (a === '--help' || a === '-h') out.action = 'help';
     else out.rest.push(a);
   }
@@ -403,6 +432,51 @@ async function cmdAgf(args) {
   return bad ? 1 : 0;
 }
 
+/**
+ * `blocks`：扫描任意 PNG 的 alpha 连通块（旧仓 `scan_blocks.py` 的 JS 版）。
+ * 用于「先找 UI 元素边界，再决定 clean 坐标 / 文案落点」——它**只报矩形与像素数**，不猜语义。
+ */
+async function cmdBlocks(args) {
+  const file = args.rest[0];
+  if (!file) throw new Error('用法：pnpm tools ui-bake blocks <png> [--alpha N] [--min-px N] [--merge-gap N] [--at x,y] [--out-json <文件>]');
+  if (args.at !== undefined && !/^-?\d+,-?\d+$/.test(String(args.at).trim())) throw new Error('--at 需要 x,y（例：--at 420,210）');
+  const alpha = args.alpha ?? 128;
+  const minPx = args.minPx ?? 300;
+  const gapX = args.gapX ?? 0;
+  const gapY = args.gapY ?? 0;
+  for (const [flag, v] of [['--alpha', alpha], ['--min-px', minPx], ['--merge-gap-x', gapX], ['--merge-gap-y', gapY]]) {
+    if (!Number.isInteger(v) || v < 0) throw new Error(`${flag} 必须是自然数（实际 ${JSON.stringify(v)}）`);
+  }
+  if (alpha > 255) throw new Error(`--alpha 必须在 0..255（实际 ${alpha}）`);
+  const scan = await scanPngFile(file, { alpha, minPx, gapX, gapY });
+  process.stdout.write(
+    `# ${file} ${scan.width}×${scan.height} alpha>=${scan.alpha} minPx=${scan.minPx}`
+      + `${scan.gapX || scan.gapY ? ` merge-gap=${scan.gapX}/${scan.gapY}` : ''} 连通块=${scan.blocks.length}\n`,
+  );
+  if (!args.quiet) {
+    process.stdout.write(`${'#'.padStart(5)}  ${'x0..x1'.padEnd(12)} ${'y0..y1'.padEnd(12)} ${'w×h'.padEnd(11)} px\n`);
+    for (const b of scan.blocks) {
+      process.stdout.write(
+        `${String(b.index).padStart(5)}  ${`${b.x0}..${b.x1}`.padEnd(12)} ${`${b.y0}..${b.y1}`.padEnd(12)} ${`${b.w}×${b.h}`.padEnd(11)} ${b.px}\n`,
+      );
+    }
+  }
+  if (args.at !== undefined) {
+    const [x, y] = String(args.at).split(',').map(Number);
+    const b = blockAt(scan.blocks, x, y);
+    process.stdout.write(
+      b
+        ? `\n[at ${x},${y}] #${b.index}  x=${b.x0}..${b.x1}  y=${b.y0}..${b.y1}  ${b.w}×${b.h}  px=${b.px}\n`
+        : `\n[at ${x},${y}] 不在任何连通块内\n`,
+    );
+  }
+  if (args.outJson) {
+    fs.writeFileSync(args.outJson, `${JSON.stringify(blocksJson(scan), null, 2)}\n`);
+    process.stdout.write(`JSON → ${args.outJson}\n`);
+  }
+  return 0;
+}
+
 export async function main(argv = process.argv.slice(2)) {
   const args = parseArgs(argv);
   switch (args.action) {
@@ -411,6 +485,8 @@ export async function main(argv = process.argv.slice(2)) {
       return 0;
     case 'list':
       return await cmdList(args);
+    case 'blocks':
+      return await cmdBlocks(args);
     case 'lint':
       return cmdLint(args);
     case 'plan':

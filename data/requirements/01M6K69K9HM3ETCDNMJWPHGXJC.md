@@ -5,7 +5,7 @@
 - status: done
 - parent: REQ-01M6H6FW5JGQGHACXHPWZD4Y3E
 - verify: apps/emulator-lift/tests/file_io.cpp#std-handles-triple
-- repro: apps/emulator-lift/src/shims/kernel32_bootstrap.cpp#shimSetStdHandle
+- repro: apps/emulator-lift/src/win32-shim/kernel32_bootstrap.cpp#shimSetStdHandle
 - severity: S3
 - tags: [emulator-lift, m1, s6]
 
@@ -14,7 +14,7 @@
 `FILE_TYPE_CHAR` / `GetConsoleMode` 对所有句柄成功 ⇒ CRT 把磁盘文件当控制台。**已修**。
 
 ## 改了什么
-- `src/runtime/handles.h`：句柄表上加了**标准句柄槽**（`kStdSlots = 3`，默认 `0x0C / 0x10 / 0x14`）+
+- `src/core/handles.h`：句柄表上加了**标准句柄槽**（`kStdSlots = 3`，默认 `0x0C / 0x10 / 0x14`）+
   `stdHandle` / `setStdHandle` / `stdSlotOf` / `resetStdHandles`。
   为什么放这里：**一台机器一份**（`ShimState` 在 `x86.h`，本轮的文件清单不动它）⇒ 同一个测试进程里
   两个 Fixture 不会互相污染。

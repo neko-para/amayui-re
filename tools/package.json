@@ -5,6 +5,7 @@
   "dependencies": {
     "@amayui/age-format": "workspace:*",
     "@amayui/ledger": "workspace:*",
+    "adm-zip": "^0.5.18",
     "jimp": "^1.6.1"
   }
 }

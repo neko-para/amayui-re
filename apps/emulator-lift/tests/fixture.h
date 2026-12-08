@@ -15,7 +15,7 @@
 #include <string>
 #include <vector>
 
-#include "runtime/machine.h"
+#include "interp/machine.h"
 
 namespace lift_fixture {
 

@@ -9,7 +9,7 @@
 #include <vector>
 
 #include "check.h"
-#include "runtime/decode.h"
+#include "core/decode.h"
 
 int main() {
     using namespace lift_test;

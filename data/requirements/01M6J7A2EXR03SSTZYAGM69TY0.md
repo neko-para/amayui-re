@@ -18,7 +18,7 @@ M1 收口前的**裁决记账单**。2026-11-04 用户把五条裁决全部拍�
 | 2 | 异常（SEH）：**发生即失败**，记进 SCOPE | `SCOPE.md` §1 新增行 + §2 点名；`FAMILY_STUB_APPROVED` **+2 键**（`RaiseException` / `RtlUnwind`）⇒ "待 SCOPE 批准" = **0** |
 | 3 | 资源族 4 条等 M2 | 不改 `SCOPE.md`；记进 M2 单（实测无 guest 调用点 + M2 二选一） |
 | 4 | 线程档位：先按**硬 trap**，执行到再调 | `SCOPE.md` 写明"硬 trap"；plan D5 的"返回失败或空句柄"作为备选一并记下 |
-| 5 | 16 KiB host 页缺陷：**需要解决** | 已修 `apps/emulator-lift/src/runtime/memory.cpp`（提交/退回按宿主页对齐，退回只退完整覆盖的宿主页）；新增 pure CTest `memory-pages`；缺陷单 `REQ-01M6JBQ05P1QF56DQX5B9YJ4V8` 已 done |
+| 5 | 16 KiB host 页缺陷：**需要解决** | 已修 `apps/emulator-lift/src/core/memory.cpp`（提交/退回按宿主页对齐，退回只退完整覆盖的宿主页）；新增 pure CTest `memory-pages`；缺陷单 `REQ-01M6JBQ05P1QF56DQX5B9YJ4V8` 已 done |
 | 6 | 技术债逐个开单，挂 M1 下 | 4 张单（见下） |
 
 ## 已拆单（挂 M1 下）

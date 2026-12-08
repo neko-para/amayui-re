@@ -7,8 +7,11 @@
 //      单调、不重复返回同一帧、`ended` 只在「刚解到流尾」那一次置 true；
 //   ④ 返回的 `Frame::pixels` 在**下一次 decode 之前**稳定（同一 now 再调一次不会改内容）；
 //   ⑤ `seek` / `rewind` 之后能重新从目标位置起解。
-//   ⑤' **视频头 OK 但音频不是 MP2** ⇒ 只播视频、必须打开（负对照：没有 sequence header 仍拒绝）。
-//      现场 = 存档 010 的 FIELD 点 (540,450) 放的 `MVS*.MPG`（`docs/03-emulator/defects.md#BUG-39`）。
+//   ⑤' **视频头 OK 但音频不是 MP2** 分两路：
+//       · `0xC0` 是**合法 MPEG-1 Layer I**（游戏的 `MVS*.MPG` 卡片影片）⇒ 必须打开、`info()` 标
+//         `AudioKind::Mpeg1Layer1`、`nextAudio()` frames>0 / 44.1k / 样本非零（⛔ 不静音）；
+//       · 其它（无音频头 / 不支持的编码）⇒ 只播视频，`info()` 标 Unsupported/None 且给 reason。
+//       负对照：没有 sequence header 仍拒绝（退路不放宽视频判据）。
 //
 // ★ 为什么用 fake 帧源：仓库里没有影片资产（`.MPG` 不进 LFS），而时间语义与 pl_mpeg 无关，
 //   是 MovieDecoder 自己的逻辑 —— 所以把它抽成 seam 单独测（真解像素的正确性靠 pl_mpeg 自身
@@ -21,10 +24,12 @@
 #include <vector>
 
 #include "check.h"
-#include "runtime/video/movie_decoder.h"
+#include "host/video/movie_decoder.h"
 
 namespace {
 
+using lift::video::AudioFrame;
+using lift::video::AudioKind;
 using lift::video::Frame;
 using lift::video::FrameSource;
 using lift::video::Info;
@@ -277,13 +282,47 @@ void testSeekAndRewind() {
 //
 // 现场（2026-11-22，`docs/03-emulator/defects.md#BUG-39`）：载入存档 010 → FIELD 点 (540,450) ⇒ 引擎建
 // DirectShow 图放 `MVS*.MPG`（ALF 里恰 65540 字节、120×120/30fps 的特效小片）。视频是标准
-// MPEG-1 PS（pl_mpeg 能完整解出 26/29 帧），但 `0xC0` 音频包里没有 MPEG audio 帧头（不是 MP2）。
+// MPEG-1 PS（pl_mpeg 能完整解出 26/29 帧），而 `0xC0` 里是 **MPEG-1 Layer I**（`FF FF 60 00`）。
 // pl_mpeg 的 `plm_has_headers` 要求**视频头与音频头都成立**（`plm_init_decoders` 无条件建音频
 // 解码器）⇒ 整部片被判死 ⇒ dshow 渲染器没有输入 pin ⇒ `IMediaControl::Run` 之前就结束运行。
 //
-// 这条用例 = **纯字节**复现"视频头 OK + 音频不是 MP2"：pl_mpeg 先判死（老行为），退路必须接受
-// 视频（120×120 / 30fps）。负对照：把 sequence header 抹掉 ⇒ 必须仍然拒绝（退路不放宽视频判据）。
-std::vector<std::uint8_t> makeVideoOnlyPs(bool withSequenceHeader) {
+// 这条用例 = **纯字节**复现"视频头 OK + 音频是 Layer I / 不是 MP2"：
+//   ① Layer I ⇒ 必须打开 + `info()` 标 Mpeg1Layer1 + `nextAudio()` 有 384 样本（⛔ 不静音）；
+//   ② 不支持的音频 ⇒ 仍打开、但只播视频（`info()` 标 Unsupported + reason）；
+//   ③ 负对照：把 sequence header 抹掉 ⇒ 必须仍然拒绝（退路不放宽视频判据）。
+std::vector<std::uint8_t> makeLayer1AudioFrame() {
+    // 208 B 的 Layer I 帧：stereo / 44.1 kHz / 192 kbps / 无 CRC / mode=0。
+    // band 0 两个声道 allocation=1（2 bit/样本），scale factor=0；样本码 2 / 0（左右不同）。
+    std::vector<std::uint8_t> frame;
+    std::size_t bit_pos = 0;
+    auto put = [&](std::uint32_t value, unsigned bits) {
+        for (int i = static_cast<int>(bits) - 1; i >= 0; --i) {
+            if ((bit_pos & 7u) == 0) frame.push_back(0);
+            frame.back() |= static_cast<std::uint8_t>(((value >> i) & 1u) << (7u - (bit_pos & 7u)));
+            ++bit_pos;
+        }
+    };
+    put(0xFF, 8);
+    put(0xFF, 8);
+    put(0x60, 8);
+    put(0x00, 8);
+    for (std::uint32_t sb = 0; sb < 32; ++sb) {
+        for (std::uint32_t ch = 0; ch < 2; ++ch) put((sb == 0) ? 1u : 0u, 4);
+    }
+    for (std::uint32_t sb = 0; sb < 32; ++sb) {
+        for (std::uint32_t ch = 0; ch < 2; ++ch) {
+            if (sb == 0) put(0, 6);
+        }
+    }
+    for (std::uint32_t g = 0; g < 12; ++g) {
+        put(2, 2);
+        put(0, 2);
+    }
+    frame.resize(208, 0);
+    return frame;
+}
+
+std::vector<std::uint8_t> makePs(bool withSequenceHeader, const std::vector<std::uint8_t>& audio_payload) {
     // pack header（与游戏影片同形：MPEG-1 pack，SCR/mux_rate 任意可解析值）。
     std::vector<std::uint8_t> b = {0x00, 0x00, 0x01, 0xBA, 0x21, 0x00, 0x01,
                                    0x00, 0x03, 0x80, 0x0A, 0xBF};
@@ -310,33 +349,100 @@ std::vector<std::uint8_t> makeVideoOnlyPs(bool withSequenceHeader) {
                                static_cast<std::uint8_t>(len & 0xFF)};
     b.insert(b.end(), std::begin(vh), std::end(vh));
     b.insert(b.end(), payload.begin(), payload.end());
-    // 音频 packet：**不是 MPEG audio**（没有 0xFF 0xE0… 帧头）⇒ pl_mpeg 的音频头判定必然失败。
-    const std::uint8_t aud[] = {0x00, 0x00, 0x01, 0xC0, 0x00, 0x08,
-                                0xFF, 0xFF, 0x60, 0x00, 0x44, 0x44, 0x22, 0x22};
+
+    // 音频 packet：MPEG-1 PES 头（40 20 21 + 5 字节 PTS；与 MVS125 同形）+ 载荷。
+    const auto aud_len = static_cast<std::uint32_t>(7 + audio_payload.size());
+    const std::uint8_t aud[] = {0x00,
+                                0x00,
+                                0x01,
+                                0xC0,
+                                static_cast<std::uint8_t>((aud_len >> 8) & 0xFF),
+                                static_cast<std::uint8_t>(aud_len & 0xFF),
+                                0x40,
+                                0x20,
+                                0x21,
+                                0x00,
+                                0x03,
+                                0x12,
+                                0xE9};
     b.insert(b.end(), std::begin(aud), std::end(aud));
+    b.insert(b.end(), audio_payload.begin(), audio_payload.end());
+
     const std::uint8_t end[] = {0x00, 0x00, 0x01, 0xB9};
     b.insert(b.end(), std::begin(end), std::end(end));
     return b;
 }
 
-void testVideoHeaderAcceptedWhenAudioIsNotMp2() {
-    lift_test::g_current_case = "video-only-audio-not-mp2";
+void testLayer1AudioAndVideoOnlyFallback() {
     MovieDecoder decoder;
     Info info;
     std::string err = "stale";
 
-    // ① 视频头 OK + 音频不是 MP2 ⇒ **必须打开**（老行为：整部片判死）。
-    const std::vector<std::uint8_t> ps = makeVideoOnlyPs(true);
-    LIFT_CHECK(decoder.open(ps.data(), ps.size(), &err));
+    // ① 视频头 OK + `0xC0` 是合法 Layer I ⇒ **必须打开、必须有音频样本**。
+    lift_test::g_current_case = "layer1-audio";
+    const std::vector<std::uint8_t> layer1 = makePs(true, makeLayer1AudioFrame());
+    LIFT_CHECK(decoder.open(layer1.data(), layer1.size(), &err));
     LIFT_CHECK(err.empty());
     LIFT_CHECK(decoder.info(&info));
     LIFT_CHECK_EQ_U32(info.width, 120u);
     LIFT_CHECK_EQ_U32(info.height, 120u);
     LIFT_CHECK(info.fps > 29.0 && info.fps < 31.0);
+    LIFT_CHECK(info.audio == AudioKind::Mpeg1Layer1);
+    LIFT_CHECK_EQ_U32(info.audio_samplerate, 44100u);
+    LIFT_CHECK_EQ_U32(info.audio_channels, 2u);
+    LIFT_CHECK(info.audio_reason.empty());
+
+    AudioFrame audio;
+    bool ended = true;
+    LIFT_CHECK(decoder.nextAudio(&audio, &ended, &err));
+    LIFT_CHECK(!ended);
+    LIFT_CHECK(err.empty());
+    LIFT_CHECK(audio.samples != nullptr);
+    LIFT_CHECK_EQ_U32(audio.frames, 384u);  // Layer I 一帧 = 32 子带 × 12 样本
+    LIFT_CHECK_EQ_U32(audio.samplerate, 44100u);
+    LIFT_CHECK_EQ_U32(audio.channels, 2u);
+    LIFT_CHECK_EQ_I64(audio.pts_100ns, 0);
+    bool nonzero = false;
+    for (std::uint32_t i = 0; i < audio.frames * audio.channels; ++i) {
+        if (audio.samples[i] != 0) nonzero = true;
+    }
+    LIFT_CHECK(nonzero);  // ⛔ 不静音、不拿假样本冒充
+
+    // 只有 1 帧：第二次 ⇒ 到结尾（⛔ 不重复造样本）。
+    LIFT_CHECK(!decoder.nextAudio(&audio, &ended, &err));
+    LIFT_CHECK(ended);
+    LIFT_CHECK(err.empty());
+
+    // rewind 后能重放（音频状态跟着 reset）。
+    decoder.rewind();
+    ended = false;
+    LIFT_CHECK(decoder.nextAudio(&audio, &ended, &err));
+    LIFT_CHECK(!ended);
+    LIFT_CHECK_EQ_U32(audio.frames, 384u);
     decoder.close();
 
-    // ② 负对照：同长度但没有 sequence header ⇒ **必须仍然拒绝**（退路不放宽视频判据）。
-    const std::vector<std::uint8_t> noSeq = makeVideoOnlyPs(false);
+    // ② 视频头 OK + 音频不是 Layer I/II ⇒ 仍然打开，但只播视频，`info()` 必须点明原因。
+    //    ★ 用例名保留 `video-only-audio-not-mp2`：BUG-39 的需求单 verify 锚点指着它。
+    lift_test::g_current_case = "video-only-audio-not-mp2";
+    const std::vector<std::uint8_t> junk = makePs(true, std::vector<std::uint8_t>(8, 0));
+    err = "stale";
+    LIFT_CHECK(decoder.open(junk.data(), junk.size(), &err));
+    LIFT_CHECK(err.empty());
+    LIFT_CHECK(decoder.info(&info));
+    LIFT_CHECK(info.audio == AudioKind::Unsupported);
+    LIFT_CHECK(!info.audio_reason.empty());
+    LIFT_CHECK_EQ_U32(info.audio_samplerate, 0u);
+    LIFT_CHECK_EQ_U32(info.audio_channels, 0u);
+    ended = false;
+    err = "stale";
+    LIFT_CHECK(!decoder.nextAudio(&audio, &ended, &err));
+    LIFT_CHECK(!ended);
+    LIFT_CHECK(err.empty());  // 只播视频是既有正常业务，不是错误
+    decoder.close();
+
+    // ③ 负对照：同长度但没有 sequence header ⇒ **必须仍然拒绝**（退路不放宽视频判据）。
+    lift_test::g_current_case = "video-only-no-sequence-header";
+    const std::vector<std::uint8_t> noSeq = makePs(false, makeLayer1AudioFrame());
     err = "stale";
     LIFT_CHECK(!decoder.open(noSeq.data(), noSeq.size(), &err));
     LIFT_CHECK(!err.empty());
@@ -349,6 +455,6 @@ int main() {
     testBadInputAndUnopenedState();
     testTimeAdvanceSemantics();
     testSeekAndRewind();
-    testVideoHeaderAcceptedWhenAudioIsNotMp2();
+    testLayer1AudioAndVideoOnlyFallback();
     return lift_test::finish("movie-decoder");
 }

@@ -5,7 +5,7 @@
 - status: done
 - parent: REQ-01M6H6G6DSRG1ZRD810Z0HTH8V
 - verify: docs/03-emulator/observations.md#OBS-20261112-05
-- repro: apps/emulator-lift/scripts/recipes/sn0000-save.plan#click 650 320
+- repro: docs/03-emulator/observations.md#OBS-20261112-05
 - tags: [emulator-lift, d3d9, save, thumbnail, black]
 
 ## 现象
@@ -21,7 +21,7 @@
   `0x4A778B call [edx+94h]` ⇒ stdcall 右→左 ⇒ 实参 **`(RenderTargetIndex=0, pRenderTarget=surface)`**。
 - `src/shims/d3d9.cpp:782` 把它们当 `(pRenderTarget, pNewZStencil)` 传给 `d3d9::setRenderTarget`；
   于是读到 `target=0`、`zstencil=surface` ⇒ 走「目标是后缓冲」分支并 `return kOk`，surface 被丢掉、**连告警都没有**
-  （`src/runtime/d3d9_pipeline.cpp` 的早退在引用 surface 槽之前）。
+  （`src/win32-obj/d3d9_pipeline.cpp` 的早退在引用 surface 槽之前）。
 - 后果：本线**任何**「渲染到纹理」的绑定都被静默忽略（不只是缩略图）。
 - 引擎自己还带错误分支：`0x4A778D cmp eax,esi` / `jz`，失败则打
   "ReadFrameTex エラー：レンダリングターゲット設定に失敗しました"。我们返回 `S_OK` ⇒ 引擎也以为成功。
@@ -63,7 +63,7 @@
    真跑证据：`目标 = 纹理表面 0x100AC9E0（1280x720）`、`RT0 ← 0x100AC9E0（ret=004A778D）` ⇒ **绑定真的发生了**。
 2. **连带缺陷（修对后才暴露，已修）**：`0x4A521B` 那站绑 `GetBackBuffer` 返回的**后缓冲表面对象** ⇒ `color_surface != 0`
    ⇒ 每批 draw 退回 CPU 光栅（`gpu=0 fallback=125`、≈3 s/帧、30 帧 102.0 s）。已在
-   `src/runtime/d3d9_pipeline.cpp:2236-2253` **规范化**（身份判据：非纹理表面 ∧ 像素块 == 设备后缓冲 arena ⇒ `target=0`，出声）。
+   `src/win32-obj/d3d9_pipeline.cpp:2236-2253` **规范化**（身份判据：非纹理表面 ∧ 像素块 == 设备后缓冲 arena ⇒ `target=0`，出声）。
    修后 `draws=6531 gpu=6529 fallback=2`、30 帧 8.6 s。守卫：`tests/gpu_batch.cpp` 的
    `gpu-batch/render-target-backbuffer-identity`；变异两条（D3D8 形读参 ⇒ `d3d9` 红；身份判据换尺寸 ⇒ 新守卫红）。
 3. **缩略图仍全黑**（payload 非零字节 = 0）⇒ 缺口在「**纹理当渲染目标 + 读回**」，不是签名、不是绑定、不是文件 IO。

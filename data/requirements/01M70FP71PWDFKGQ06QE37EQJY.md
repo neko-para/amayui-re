@@ -5,7 +5,7 @@
 - status: done
 - parent: REQ-01M6XVYA68DQWWMQPY795WPN0Q
 - verify: apps/emulator-lift/tests/mechanism.cpp#com-rejection-visible-at-default-level
-- repro: apps/emulator-lift/src/runtime/com.cpp#comLog
+- repro: apps/emulator-lift/src/core/com.cpp#comLog
 - severity: S3
 - done_reason: #2 已修：com.cpp 新增 comWarn（Warn），两处响亮拒绝改用它（comLog 其余保持 Info），守卫在默认级别用 stderr tee 断言可见、变异实测红。#1 父级裁决：destroySurfaceState 的「无法回收」分支不配守卫，维持默认可见的防御性日志——造未 wire 的 X86 只能给生产代码加测试钩子或拆 Machine::wire，代价大于守住一条不可达分支；复审已用「删掉整段 ⇒ 全套 CTest 仍绿」证明它只能人工复核（事实，非猜测）。
 - tags: [emulator-lift, ddraw, com, logging]
@@ -16,8 +16,8 @@
 
 | # | 位置 | 现象 | 判据 |
 |---|---|---|---|
-| 1 | `repo:apps/emulator-lift/src/runtime/ddraw_surface.cpp` 的 `destroySurfaceState`（`machineOf(cpu) == nullptr` 分支） | owner 为空而 `arena_ea != 0` 时打 `[ddraw] … [warn]`。**复审把整段删掉（连 `ddrawWarn` 一起，否则 `/WX` 的 unused-function 挡在编译期）⇒ `ddraw` / `d3dx9` / `d3d9-pipeline` 全绿** ⇒ 该"醒目告警"没有任何守卫 | 需要一个**能造出未 wire X86** 的夹具入口（或一个可注入的"无归属"路径），否则这条永远只是"写了但没人验" |
-| 2 | `repo:apps/emulator-lift/src/runtime/com.cpp` 的两处**响亮拒绝**（`owns_owner && owner == 0`、以及对象到 0 时 `giveBackOwner` 的失败出口） | 都走 `comLog`，而 `comLog` 的级别是 `LogLevel::Info`（`com.cpp` 顶部），**默认 `--log-level` 是 Warn** ⇒ 默认跑法下这两行根本看不见。同目录的 `ddrawWarn` / `d3dxWarn` 都是 Warn ⇒ 资源记账的失败信号级别不一致 | 默认级别下必须可见（升 Warn）；并有一条守卫断言"默认级别能看见这行" |
+| 1 | `repo:apps/emulator-lift/src/win32-obj/ddraw_surface.cpp` 的 `destroySurfaceState`（`machineOf(cpu) == nullptr` 分支） | owner 为空而 `arena_ea != 0` 时打 `[ddraw] … [warn]`。**复审把整段删掉（连 `ddrawWarn` 一起，否则 `/WX` 的 unused-function 挡在编译期）⇒ `ddraw` / `d3dx9` / `d3d9-pipeline` 全绿** ⇒ 该"醒目告警"没有任何守卫 | 需要一个**能造出未 wire X86** 的夹具入口（或一个可注入的"无归属"路径），否则这条永远只是"写了但没人验" |
+| 2 | `repo:apps/emulator-lift/src/core/com.cpp` 的两处**响亮拒绝**（`owns_owner && owner == 0`、以及对象到 0 时 `giveBackOwner` 的失败出口） | 都走 `comLog`，而 `comLog` 的级别是 `LogLevel::Info`（`com.cpp` 顶部），**默认 `--log-level` 是 Warn** ⇒ 默认跑法下这两行根本看不见。同目录的 `ddrawWarn` / `d3dxWarn` 都是 Warn ⇒ 资源记账的失败信号级别不一致 | 默认级别下必须可见（升 Warn）；并有一条守卫断言"默认级别能看见这行" |
 
 ## 为什么现在不做（严重度）
 

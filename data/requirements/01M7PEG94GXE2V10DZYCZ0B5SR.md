@@ -34,10 +34,10 @@ C++ display list（无脚本、无输入）；两条路径都按窗口像素合�
 
 ## 落点
 
-- `src/runtime/present.h`：`PresentSink::presentOverlay` / `presentGeometry`（默认 no-op）。
+- `src/host/present.h`：`PresentSink::presentOverlay` / `presentGeometry`（默认 no-op）。
 - `src/runtime/present_sdl.{h,cpp}`：renderer 路径的 1:1 合成 + `--overlay` 接线；窗口像素 / 画布原点。
-- `src/runtime/d3d9_gpu.cpp`：直出 + 回读合成统一到同一个 `presentOverlay` 入口。
-- `src/runtime/present_flags.h`：`kWindowFlagsAot` 加 `--overlay`。
+- `src/win32-obj/d3d9_gpu.cpp`：直出 + 回读合成统一到同一个 `presentOverlay` 入口。
+- `src/entry/present_flags.h`：`kWindowFlagsAot` 加 `--overlay`。
 - `src/aot/aot_main.cpp`：AOT `--overlay` 解析 / 接线。
 - `src/ui/`：`element.h` + `UiBuilder` + 最小 resolve（M1 的模型子集）+ 宿主字体文本栅格（`FontEngine` / FreeType；⛔ 5×7 生产路径）。
 - `tests/`：`ui_canvas`（纯函数 `uiCanvasOrigin`）、`overlay` / `present_window` 的 1:1 原点 / 颜色、AOT 子进程截图（assets 档）。
@@ -45,7 +45,7 @@ C++ display list（无脚本、无输入）；两条路径都按窗口像素合�
 
 ## 边界
 
-- ⛔ 不开 `--ui` 文件入口、不接 QuickJS、不接输入 router（M2）。
+- ⛔ 不开 `--ui` 文件入口、不接 QuickJS、不接输入 router（M2；2026-11-25 S3 之后 `--ui` 已删除，文件入口只剩 `--plugin`）。
 - ⛔ 不写 guest；`--present-screenshot` 含 UI，`--dump-frame` / `arena.hash` / 控制层 `screenshot` 不含。
 - ⛔ 不保留第二套渲染器；旧的 `formatOverlayLines` 等 M2 再删，M0 只走统一合成路径。
 - ⛔ 不把 5×7 点阵当生产字体；`--ui-glyphs bitmap` 是 M2 的显式测试档。

@@ -16,8 +16,8 @@
 
 #include "check.h"
 #include "fixture.h"
-#include "runtime/machine.h"
-#include "shims/register.h"
+#include "interp/machine.h"
+#include "win32-shim/register.h"
 
 namespace {
 
@@ -230,6 +230,35 @@ int main() {
         LIFT_CHECK_EQ_U32(f.call(lock, {committed, 64u}), 1u);
         LIFT_CHECK_EQ_U32(f.call(lock, {0x60000000u, 16u}), 0u);  // 未提交
         LIFT_CHECK_EQ_U32(f.m.cpu().shim.last_error, kErrInvalidAddress);
+        LIFT_CHECK(f.ok);
+    }
+
+    // ⑦ GetSystemInfo：dwActiveProcessorMask(+0x10) 必须与 dwNumberOfProcessors(+0x14)=1 一致
+    {
+        g_current_case = "get-system-info-processor-mask";
+        Fixture f;
+        lift::registerProcessShims(f.m.shims());
+        LIFT_CHECK(f.ok);
+        const std::uint32_t gsi = f.use("GetSystemInfo");
+        const std::uint32_t info = f.zeroData(0x24);  // sizeof(SYSTEM_INFO)，x86
+        LIFT_CHECK_EQ_U32(f.call(gsi, {info}), 0u);   // VOID
+        LIFT_CHECK_MEM_U32(f.m.mem(), info + 0x04, 0x1000u);  // dwPageSize 未动
+        LIFT_CHECK_MEM_U32(f.m.mem(), info + 0x10, 1u);       // 修前恒 0
+        LIFT_CHECK_MEM_U32(f.m.mem(), info + 0x14, 1u);
+        LIFT_CHECK(f.ok);
+    }
+
+    // ⑧ GetLogicalDrives：至少含 guest 用到的 C:（AppData，bit2）与 E:（缺省游戏根，bit4）
+    {
+        g_current_case = "get-logical-drives";
+        Fixture f;
+        lift::registerFileShims(f.m.shims());
+        LIFT_CHECK(f.ok);
+        const std::uint32_t gld = f.use("GetLogicalDrives");
+        const std::uint32_t mask = f.call(gld, {});
+        LIFT_CHECK_NE_U32(mask & (1u << 2), 0u);  // C:
+        LIFT_CHECK_NE_U32(mask & (1u << 4), 0u);  // E:
+        LIFT_CHECK_EQ_U32(mask & ~((1u << 2) | (1u << 4)), 0u);  // 只有这两个根
         LIFT_CHECK(f.ok);
     }
 

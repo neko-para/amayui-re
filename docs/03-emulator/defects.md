@@ -5,8 +5,8 @@
 > ⛔ 不为每个缺陷加回一个用例；⛔ 不写"还剩几条"（会过时）。守卫门槛见 `README.md` §0.1。
 > 编号 `BUG-NN` 一经分配不再改；补记在后面追加。这里的**读数**是历史上的观察，不是当前状态。
 > ★ **2026-11-16 起 `--interaction-graph` / `--interaction-trace` / `--interaction-fail-dump` 已退役**
-> ⇒ 本文里的这些复现命令是**历史命令**；配方今天的入口 = AOT 臂 `--input-plan`
-> （`apps/emulator-lift/scripts/recipes/*.plan`，索引见那里的 `README.md`）。
+> ⇒ 本文里的这些复现命令是**历史命令**；配方与 `--input-plan` 也已于 2026-11-27 整体退役
+> （见 `input-plan.md`），`scripts/recipes/*.plan` **不在场**，下文出现的配方路径只作历史出处。
 
 ### BUG-01 · 第二次进 OPTION 必然停（纹理 arena 耗尽，一次往返净泄漏 18.08 MB）
 - **现象**：进 OPTION → 右键退回 TITLE → 再进 OPTION ⇒ 停在装载中，纹理缺失/黑块，stderr 一句 `surface 分配失败（5898240 字节）：guest 堆耗尽`。
@@ -717,10 +717,14 @@
 
 ### BUG-29 · AOT 臂把「要不要真 feeder 线程」判成 `has_machine` ⇒ 恒主线程 D 泵、预读 600 ms ⇒ 所有音效延迟 ~0.6 s
 
+> ★ **2026-11-27 更新**：主线程泵 / `audioThreadMode` / 600 ms 的 D 档 lead 都已整档删除（用户裁决：音频只留 feeder 线程）。
+> 本条的**根因与修法**保留为历史；今天 `--audio` 只决定输出位置，§修法里的 `audioThreadMode()` 已不存在。
+
 - **现象**（用户 2026-11-17 实测）：TITLE 上把鼠标**移进/移出按钮**触发的 SE，从"触发"到真正听见有明显可见间隔。
 - **根因**（父级静态核实）：`runtime/audio_policy.h` 的 `audioThreadMode(mode, real_time_clock, has_machine)` 要求三者全真才走
   "host-thread（方案 C）"；调用点 `runtime/audio.cpp:203-208` 传 `has_machine = cpu_ && cpu_->machine`，而 **AOT 臂有意
   `cpu_.machine == nullptr`** ⇒ 谓词恒 false ⇒ AOT 从第一刻起就是"主线程泵（方案 D）"，并不是"起线程失败再回退"。
+  （D 泵已于 2026-11-27 整档删除，下文的修法路径保留为历史。）
   D 泵的预读 lead 是 `audio.cpp:47` 的 `kLeadBytes = 600 ms`（同一处注释就写着"代价是 SE 也有 ~600ms 延迟"）；
   真线程档的 lead 是 `audio.cpp:50` 的 `kThreadLeadBytes = 100 ms`。
 - **★ 用户裁决**：**D 泵从来不是被决策过的方案**，AOT 侧按 `has_machine` 判成恒 D 是**绝对的错误**。
@@ -743,7 +747,7 @@
 - **根因**：`runtime/clock.h` 的 `rawNow100ns()` 取 `steady_clock`（零点 = 宿主开机），`now100ns()` 没有 epoch 项
   （`epoch_100ns_` 只进 `machine.cpp` 的 trace、从未被 set）；`shims/kernel32_time.cpp` 的 `GetLocalTime` / `GetSystemTime`
   直接把它按"1970-01-01 起"展开 ⇒ 引擎拿到的本地时间 = `1970-01-01` + 宿主 uptime。
-  AOT 臂 `aot_run.cpp` / `aot_host.cpp` **强制** real-time ⇒ 产品臂没有虚拟档可躲。
+  AOT 臂的时钟一直是墙钟（今天更是**唯一档**）⇒ 产品臂没有虚拟档可躲。
 - **写侧 / 读侧均无错**：写侧 `0x4377B6 GetLocalTime` → 0x124 B header `+0x108`（16 B `SYSTEMTIME`），`0x437869 WriteFile`；
   读侧 `0x438120` 原样搬 header、`0x42D700` 原样交给脚本，`SAVE.BIN` 用字面量 `/` `:` 画数字（所以不补零）。
 - **读数（2026-11-18 / win32）**：宿主 boot `2026-11-12 04:35:16`（WMI，1 s 粒度），SAVE03.DAT `+0x108` =
@@ -1098,8 +1102,12 @@
     **无条件**建音频解码器 —— `audio_enabled` 只决定 `audio_packet_type`，**不阻止建对象**；
   - `plm_has_headers`（同文件 `:979-984`）要求**视频头与音频头都成立**
     （`(video_decoder && !video_has_header) || (audio_decoder && !audio_has_header)` ⇒ false）；
-  - 这些片的 `0xC0` 包里**没有 MPEG audio 帧头**（不是 MPEG-1 Layer II）⇒ 音频头永不成立 ⇒
-    **整部片被判死**，尽管视频能完整解。
+  - 这些片的 `0xC0` 包里**有 MPEG audio 帧头，但不是 MPEG-1 Layer II**（2026-11-29 实测为 **Layer I**：
+    `FF FF 60 00`，192 kbps / 44.1 kHz / 208 B 帧）⇒ `plm_audio_has_header` 只认 Layer II ⇒
+    音频头永不成立 ⇒ **整部片被判死**，尽管视频能完整解。
+  - ★ 2026-11-29 后续：`src/runtime/video/mpeg1_layer1.*` 已补宿主 Layer I 解码；
+    `REQ-01M8K23EK1XY2087BQN7669FHG`（SAVE13/FIELD `MVS125.MPG`）已能出声；
+    其它非 Layer II 编码仍 video-only。
   - 读数（**逐字**，2026-11-22 / win32 / 一次性探针 `.tmp/save10-crash/probe2.exe` + `probe3.exe`）：
     - `probe2.exe MVS006.MPG` ⇒ `size=65540` · `demux_has_headers = 1` · `has_pack_header=1 has_system_header=1 audio=1 video=1` ·
       `init_decoders = 1` · `video_has_header = 1 (has_sequence_header=1) start_code=0xb3 tell=76` · **`has_headers = 0`**；
@@ -1111,8 +1119,8 @@
   `plm_has_headers` 为假时先 `plm_set_audio_enabled(plm_, 0)`（`:92`）+ `video_only_ = true`（`:93`），
   再用 sequence header 的宽/高/帧率当判据（宽高 ≤0 或 fps ≤0 ⇒ **仍然拒绝**，`:94-97`）；
   `nextAudio()` 在 `video_only_` 下直接返回 false（`:154-158` —— ⛔ 不去 pl_mpeg 里扫一个解不了的音频流：
-  `audio_packet_type = 0` 时它会一路读到流尾才返回 null）；warn 一行说清"只播视频"（`:98-99`）；
-  判据分层写在头注释（`movie_decoder.h:80-82`）。
+  `audio_packet_type = 0` 时它会一路读到流尾才返回 null）；**视频-only 是正常业务**（用户裁决 2026-11-27）⇒ **不打印日志**；
+  判据分层写在头注释（`movie_decoder.h:80-83`）。
   - **边界**：⛔ **不改 vendored `third_party/pl_mpeg`**（三份副本逐字节相同，`tools/test/emulator-cxx-pl-mpeg-sync.test.mjs` 守着）；
     ⛔ 不放宽视频判据（负对照见守卫）；正常 MP2 片（LOGO 1280×720）走的仍是原路，一字不变。
 - **守卫**：CTest `movie-decoder`（`apps/emulator-lift/CMakeLists.txt:1950`；用例 `video-only-audio-not-mp2`，
@@ -1121,13 +1129,14 @@
   **红了意味着什么**：退了"只播视频"的退路 ⇒ 游戏里 `MVS*.MPG` 这类片会重新整部判死（用户症状复现）；
   或退路放宽到"没有视频头也接受" ⇒ 坏片会被当成 0×0 影片送进渲染器。
   变异条目 = `tools/mutate-check.mjs` 里 `guard: 'ctest:movie-decoder'` 那条（拆掉退路 ⇒ 当场红）。
-- **读数（修后，端到端；3 次同一条链）**（2026-11-22 / win32 / RelWithDebInfo / `--present headless`）：
+- **读数（修后，端到端；3 次同一条链）**（2026-11-22 / win32 / RelWithDebInfo / `--present headless`）——
+  ⚠ 下面那行 `[warn] … 音频头不是 MPEG-1 Layer II` 是**那天**的行为；2026-11-27 裁决起**不打印日志**（正常业务）：
   ```
   ./out/emulator-lift-aot.exe --game-dir ../../links/install --appdata ../../.tmp/save10-crash/appdata-e2e-<n> \
     --present headless --skip-logo --audio off --time-limit 180 --log-level info \
-    --plugin scripts/plugins/lib/scenario-save10-field.js --plugin-param slot=10 --plugin-param expect=FIELD
+    --plugin scripts/plugins/scenario-save10-field.js --plugin-param slot=10 --plugin-param expect=FIELD
   ```
-  （跑前 `scripts/clean-appdata.sh <appdata>`）⇒ **3/3 都走到 `finish(0)`**（r6/r7 的进程退出码直接读到 **0**；
+  （跑前 `tools/clean-appdata.sh <appdata>`）⇒ **3/3 都走到 `finish(0)`**（r6/r7 的进程退出码直接读到 **0**；
   r5 的退出码被 pwsh 的重定向句柄挡住没读到，但日志有同一行 survive、进程已退）；每次都有：
   `[dshow] IAsyncReader::Length ⇒ total=65540` ·
   `[warn] [video] movie: 音频头不是 MPEG-1 Layer II ⇒ 只播视频…` ·
@@ -1145,5 +1154,78 @@
     两种都落进同一条退路（"没有音频样本"，不是"静音补偿"）。
   - `plm_audio_has_header` 只认 MPEG-1 Layer II ⇒ 其它编码的音频仍然不会播。
   - 退路只在 `plm_has_headers` 为假时启用；**没有**区分"音频坏了"与"根本没有音频流"（后者本来就走正常路）。
-- **复现**：上面那条命令（`<n>` = 1/2/3；每次先 `scripts/clean-appdata.sh <appdata>`）；页机制见
+- **复现**：上面那条命令（`<n>` = 1/2/3；每次先 `tools/clean-appdata.sh <appdata>`）；页机制见
   `save-format.md` §加载界面的列表与翻页。
+
+### BUG-40 · AOT 响亮停「派发表里没有的 EA」：`dropLeadersInsideBlocks` 把**确定 CFG 边**的 leader 当"块内重叠"丢掉（存档 018 → SC2060 点击；同类 3 个 EA）
+- **现象**（用户 2026-12-04）：加载**存档 018** → 进 **SC2060**（ADV 文本脚本，停在等待输入）→ **点一下** ⇒
+  进程停在派发表查询失败上（exit 2），stderr 那行是 `停在一个派发表里没有的 EA：EA 00479050 …`，后面跟着
+  `EA 00479050 既不在派发表里（closure 缺这一行？）也不是 shim 桩 EA ⇒ 响亮停（…；表 35222 项）`。
+- **根因**（不是"closure 缺一行"）：`0x00479050` 是 `sub_479010` 内的**循环头**（`Leaf` 的删除析构族；
+  该函数族唯一的静态入口是 `Leaf` vtable 槽 0 `0x00479200` → `0x00479206 call sub_479010`，只能间接到达），
+  `0x0047908D jl short 0x00479050` 把它记成 leader，来源 = `Jcc`（**确定的 CFG 边**）。
+  `dropLeadersInsideBlocks()`（`src/aot/lift_gen.cpp:1895`）当时的判据只有 `spans.inside(ea)`（是否落在**已发射块**的
+  字节区间内）：从 `0x47904D` 起的块（`bb_47904D`）线性长过了 `0x479050` ⇒ 它被永久丢进 `drops.dropped`
+  （丢弃是**单调**的、判过不再判 ⇒ 永不自愈）；发射器只好发 `bb_exit_479050: ret i32 0x479050` 交回 trampoline。
+  ★ AOT 臂**只有 IR + shim、没有解释器兜底**（`AGENTS.md` §12.5 / §12.8）⇒ `lookup(0x479050)` 未命中就是运行期
+  `decode-error`（`src/aot/aot_run.cpp` 的 lookup miss 分支）。生成器里"交回 trampoline，运行期由解释器裁决"
+  那句注释是**解释器退役前**的口径，已失效 ⇒ 这类"软出口"在 AOT 臂上**一律等于崩点**。
+- **何时 / 谁发现**：2026-12-04 用户实跑报停点（存档 018 → SC2060 → 点击）。同期两条静态取证定了方向：
+  ① `.ll` 里唯一指向 `0x479050` 的边是 `0x479089` 的 `jl`（**直接条件跳转**，不是 `call` / 返回 / 寄存器 /
+  跳表项）；② 把 `0x00479050` 按 32 位小端值在整个 PE 里搜 ⇒ **0 命中**（不在数据表 / 跳表 / vtable 里）⇒
+  排除"guest 跳进了数据或半条指令"，剩下"合法代码的块边界在生成期被丢"。
+- **是一类，不是单例**：判据 = IR 里每个 `bb_exit_<EA>` 的目标都必须可派发。修复前那批产物上同时躺着 **3 个**：
+  `0x00479050`（本次崩点）· `0x0048004C`（`sub_480040` 内，`lock xadd` 引用计数后的 `test` 落点）·
+  `0x00485447`（`sub_4853D0` 的 SEH 大函数内）。后两枚只是**还没被踩到**（同一份 `dropLeadersInsideBlocks` 机制）。
+- **修法**（改判据，⛔ 不补 `aot/closure.txt` 的行）：新增唯一判据 `isDefiniteCfgBoundary`（`src/aot/lift_gen.cpp:525`）——
+  `CallRet / Call / Jcc / Jmp` 目标 = **确定的 CFG 边**；`None / Root / DataPtr / StoreImm / JumpTabItem` 不算。
+  `dropLeadersInsideBlocks` 在"根永不丢"之后加一行（`:1905`）：确定边的 leader 不进 `junk` ⇒ `buildBlocks` 在
+  `next == ea` 处**断块**（重建到不动点），边变同分量 `br` 直连。**猜测来源**（`DataPtr` / `StoreImm` / `JumpTabItem`）
+  的"重叠即丢"一字未改；⛔ 不按 EA 开特例。
+  - 为什么不是补一个根：一个根 = 一个**独立分量**，它到后文的边要跨分量 ⇒ 走"块冲突 ⇒ 提升成新入口"的连锁重分区，
+    表涨多少不可控；根因在**丢弃判据**，不在闭包。⛔ 补行是止血，不是修法。
+- **代表守卫**：`emulator-lift-gen --verify-split` 的**判据 5**（`src/aot/lift_gen.cpp:3497` 的
+  `checkExitTargetsDispatchable`；判据在 `:3579` 的 lambda 里，单份与分片两条路径各调一次 —— `:3608` / `:3675`）：
+  每个 `bb_exit_<1..8 hex>` 的 EA 必须 ∈ `lift_table.inc` 的 EA 集 ∪ `[GuestLayout::shim_page, +shim_slots*4)` ∪
+  宿主钩子 EA，否则 **`exit 1` 并点名 EA**。该二进制由 CTest **`lift-aot-split-manifest`**
+  （`apps/emulator-lift/CMakeLists.txt:1665`）跑 ⇒ **没有新增 CTest 名**、需求单 `verify:` 锚点无需变更。
+  - ⚠ 没有 `tools/mutate-check.mjs` 条目（该文件在当时的禁改面内）；"它会红"用一次**反证构建**实测：
+    把判据还原成"一律丢" ⇒ 同一守卫点名 `00479050 0048004C 00485447` ⇒ `exit 1`；还原后文件 sha256 逐字节相同。
+- **复现（无头 route，不用点窗口）**：路由 `apps/emulator-lift/scripts/plugins/routes/scenario-save18-sc2060.ts`
+  （`bootToTitle` → `loadSave(18, {expect:["SC2060.BIN"]})` → 8 拍 `move+click(500,500)`（每拍间隔 500 ms）→
+  `delay(8000)` → `exit(0)`）。"8 拍"是**读数**不是猜：SC2060 没有命中区（任意客户区坐标都被它的
+  `wait-for-input 0` 消费），但载入后前几拍会被"跳过文字/预热"吞掉 ⇒ 换机器帧率可能要调（文件头写着）。
+  appdata 必须是**副本**（⛔ 不写 `.appdata` 原件、⛔ 不写 `saves/`）：
+
+  ```powershell
+  Copy-Item -Recurse <仓>\.appdata <本次私有 appdata>    # 需含 SAVE18.DAT / SAVE18.STH
+  cd apps\emulator-lift
+  ./out/emulator-lift-aot.exe --exe ../../corpus/assets/age/AGE.EXE__dumped.sectfix.EXE `
+    --game-dir ../../links/install --appdata <本次私有 appdata> `
+    --present headless --skip-logo --audio off --time-limit 180 --log-level info `
+    --plugin scripts/plugins/routes/scenario-save18-sc2060.ts
+  ```
+
+  - **修复前**（同一命令、旧产物）：`stop : decode-error @ eip=00479050（非正常结局）— EA 00479050 既不在派发表里…`
+    · `table … misses=1` · **exit 2**（2026-12-04 实测，18.4 s）。
+  - **修复后**：`plugin info: scenario-save18: 8 次点击之后 8000 ms 仍在跑` ·
+    `stop : plugin-exit @ eip=00498B60（正常结局）— plugin: exit (code 0)` · `frames : 119`（present 计数；
+    本臂 `--max-frames=0`）· `table … misses=0` · **exit 0**（2026-12-04 实测，22.5 s）。
+  - 旁证（同一命令加 `--until 0x00479050`）：修复前命中一次（`until-ea @ eip=00479050`）；修复后**不再命中**
+    —— 它已不是派发边界，而是同分量内的块。
+  - 读数口径（全部下同）：**2026-12-04** / **win32** / `windows-x64`（RelWithDebInfo，clang-cl + lld-link 22.1.2）·
+    `LIFT_AOT_LTO=ON` + **`LIFT_AOT_CORE_DLL=ON`** · 启动横幅 `LIFT_AOT_SHAPE="split8-O2-lto-abi"`。
+- **读数（形状 / 守卫，命令 + 口径同上）**：
+  - `./out/emulator-lift-gen.exe --verify-split out/aot --split 8` ⇒ 修复后 `OK (LIFT_AOT_SPLIT=8; sum-functions=10979;
+    max-part=…)`、exit 0；`bb_exit` 目标 − 派发表 = **空**（修复前 3 个）。
+  - 派发表项数 35,222 → 35,224：**+2 与这 3 个崩点 EA 无关**。修后它们是**同分量块**
+    （`bb_479050` / `bb_48004C` / `bb_485447`；`jl` 边变 `br i1 …, label %bb_479050`），**不新增派发入口**、
+    `lift_table.inc` 里**查不到**它们 —— 所以"派发表里必须出现 `0x00479050`"这条字面判据**与所选修法
+    （同分量直连）相矛盾**，替代证据是更强的三条：`bb_exit − 表` 空 · 运行期不崩 · 守卫在旧产物红 / 新产物绿。
+  - +2 来自**同一条判据**保住的另外两个"落在块内的确定边" `0x00440018` / `0x0044001C`（经既有"块冲突 ⇒ 提升"进表）。
+  - IR 体积 +0.049%（`.ll` 总字节 135,545,109 → 135,610,880）· `--closure-gate` PASS（`roots=3277`）· 构建 `/W4 /WX` 0 warning。
+- **未做 / 边界**：① 最初**哪一步建块**让 `bb_47904D` 长过 `0x479050` **未取证**（要生成器 stderr 的重叠 / 软根读数）；
+  ② `Leaf` 对象此时被虚删**是否语义正确**未证 —— 本单只证"这个停点是结构性的、修掉后不再停"；
+  ③ `0x00440018` / `0x0044001C` 会不会被执行**未取证**（旧产物里它们本来就是"洞"），这是本轮唯一未逐条取证的
+  行为变化；④ 具名 CTest 只跑改到的 5 条（`lift-aot-split-manifest` / `aot-token-summary` / `cli-aot-flags` /
+  `gui-config-preflight` / `aot-overlay`，5/5 passed），未跑全量。

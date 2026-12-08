@@ -93,13 +93,13 @@
 #endif
 
 #include "check.h"
-#include "runtime/guest_token.h"
-#include "runtime/machine.h"
+#include "core/guest_token.h"
+#include "interp/machine.h"
 #include "stress_skip_report.h"
 
 namespace {
 
-using Clock = std::chrono::steady_clock;
+using SteadyClock = std::chrono::steady_clock;
 
 constexpr std::uint32_t kCodeEa = 0x00401000u;
 constexpr const char* kDiagEnv = "LIFT_TOKEN_DIAG_SKIP_LOCK";
@@ -226,12 +226,12 @@ double measureLockUnlockNs() {
     samples.reserve(kMicroSamples);
     for (int s = 0; s < kMicroSamples; ++s) {
         std::mutex m;  // 每个样本一把新锁：不跨样本复用一个可能进过慢路径的锁
-        const auto t0 = Clock::now();
+        const auto t0 = SteadyClock::now();
         for (int i = 0; i < kMicroIters; ++i) {
             m.lock();
             m.unlock();
         }
-        const auto t1 = Clock::now();
+        const auto t1 = SteadyClock::now();
         samples.push_back(std::chrono::duration<double, std::nano>(t1 - t0).count() /
                           static_cast<double>(kMicroIters));
     }
@@ -244,11 +244,11 @@ double measureSteadyClockNs() {
     samples.reserve(kMicroSamples);
     for (int s = 0; s < kMicroSamples; ++s) {
         std::uint64_t acc = 0;
-        const auto t0 = Clock::now();
+        const auto t0 = SteadyClock::now();
         for (int i = 0; i < kMicroIters; ++i) {
-            acc += static_cast<std::uint64_t>(Clock::now().time_since_epoch().count());
+            acc += static_cast<std::uint64_t>(SteadyClock::now().time_since_epoch().count());
         }
-        const auto t1 = Clock::now();
+        const auto t1 = SteadyClock::now();
         g_sink = g_sink + acc;
         samples.push_back(std::chrono::duration<double, std::nano>(t1 - t0).count() /
                           static_cast<double>(kMicroIters));
@@ -262,12 +262,12 @@ double measureTokenRoundTripNs() {
     std::vector<double> samples;
     samples.reserve(kMicroSamples);
     for (int s = 0; s < kMicroSamples; ++s) {
-        const auto t0 = Clock::now();
+        const auto t0 = SteadyClock::now();
         for (int i = 0; i < kMicroIters; ++i) {
             tok.acquire();
             tok.release();
         }
-        const auto t1 = Clock::now();
+        const auto t1 = SteadyClock::now();
         samples.push_back(std::chrono::duration<double, std::nano>(t1 - t0).count() /
                           static_cast<double>(kMicroIters));
     }
@@ -352,9 +352,9 @@ ScanCells measureCells(const std::vector<std::uint32_t>& ks) {
                     const std::uint64_t want = base_insns + insns_done + slice_insns;
                     lift::RunOptions opt;
                     opt.max_insns = want;  // 精确停在块边界
-                    const auto t0 = Clock::now();
+                    const auto t0 = SteadyClock::now();
                     const lift::RunResult r = m.run(opt);
-                    const auto t1 = Clock::now();
+                    const auto t1 = SteadyClock::now();
                     if (r.reason != lift::StopReason::MaxInsns || r.insns != want) {
                         std::fprintf(stderr,
                                      "dispatch-tax: k=%u 的自造循环没有精确跑完"
@@ -619,7 +619,7 @@ int main() {
         // ① `skipped=0` 且无 `skipped top:` ⇒ 通过。行形态照抄真摘要（`read :` / `gpu :` /
         //    `unsupported :` / `sprite:`），只把数字换成这一组要的值。
         const std::string clean =
-            "read      : frame=600 gpu=draws 36639/tri 1656958/skipped 0 native-ovr=hits 0/fallbacks 0\n"
+            "read      : frame=600 gpu=draws 36639/tri 1656958/skipped 0\n"
             "gpu       : draws=36639 gpu=36639 recorded=36172 queued=36172 empty=467 fragments=4970874 "
             "skipped=0\n"
             "unsupported : 0x00000800（bits 11）\n"
@@ -635,7 +635,7 @@ int main() {
         const std::string r2 = "            skipped top: [1×] 源矩形部分越界 ;";
         const std::string r3 = "            skipped top: [1×] GPU 后端失败 ;";
         const std::string dirty =
-            "read      : frame=600 gpu=draws 36639/tri 1656958/skipped 3 native-ovr=hits 0/fallbacks 0\n"
+            "read      : frame=600 gpu=draws 36639/tri 1656958/skipped 3\n"
             "⚠ gpu       : skipped=3 gpu_failures=0\n" + r1 + "\n" + r2 + "\n" + r3 + "\n" +
             "gpu       : draws=36639 gpu=36636 recorded=36172 queued=36172 empty=467 fragments=4970874 "
             "skipped=3\n"
@@ -662,7 +662,7 @@ int main() {
 
         // ③ `skipped=1` 但 `skipped top:` 缺失 ⇒ 失败，且消息明确说"原因缺失"（⛔ 不许静默通过）。
         const std::string missing =
-            "read      : frame=600 gpu=draws 36639/tri 1656958/skipped 1 native-ovr=hits 0/fallbacks 0\n"
+            "read      : frame=600 gpu=draws 36639/tri 1656958/skipped 1\n"
             "⚠ gpu       : skipped=1 gpu_failures=0\n"
             "gpu       : draws=36639 gpu=36638 recorded=36172 queued=36172 empty=467 fragments=4970874 "
             "skipped=1\n"

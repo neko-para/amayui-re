@@ -16,10 +16,10 @@
 #endif
 
 #include "check.h"
-#include "runtime/cp932.h"
-#include "runtime/machine.h"
-#include "runtime/region.h"
-#include "shims/register.h"
+#include "core/cp932.h"
+#include "interp/machine.h"
+#include "core/region.h"
+#include "win32-shim/register.h"
 
 namespace {
 
@@ -83,6 +83,18 @@ constexpr std::uint32_t kMBResult = 0x00407300u;     // 返回值槽
 // ★ 落点同样隔开（0x408000+），⛔ 不与前四段重叠。
 constexpr std::uint32_t kCode5 = 0x00408000u;        // 第五段 guest 代码（只有一条 ImmAssociateContext）
 
+// 第七阶段（2026-12-03 追加）：7 个动态 `GetProcAddress` 未登记名。
+//   落点隔开（0x40A000+）：一块 1 KiB scratch，反复覆盖名字 / UTF-16 文本 / 出参 ⇒ 不再分配。
+constexpr std::uint32_t kDynScratch = 0x0040A000u;
+constexpr std::uint32_t kDynText = kDynScratch + 0x100u;      // MessageBoxW 的 UTF-16 正文
+constexpr std::uint32_t kDynCaption = kDynScratch + 0x200u;   // MessageBoxW 的 UTF-16 标题
+constexpr std::uint32_t kDynOutA = kDynScratch + 0x300u;      // LoadTypeLib 的 ITypeLib**
+constexpr std::uint32_t kDynOutB = kDynScratch + 0x310u;      // LoadRegTypeLib 的 ITypeLib**
+constexpr std::uint32_t kDynGuid = kDynScratch + 0x320u;      // LoadRegTypeLib 的 GUID
+constexpr std::uint32_t kDynUoiBuf = kDynScratch + 0x340u;    // GetUserObjectInformationW 的出参缓冲
+constexpr std::uint32_t kDynUoiLen = kDynScratch + 0x360u;    // GetUserObjectInformationW 的 lpnLengthNeeded
+constexpr std::uint32_t kDynLibName = kDynScratch + 0x3C0u;   // LoadTypeLib 的 UTF-16 路径
+
 struct Asm {
     // ★ `base` = 这段机器码的装载地址（第一段是 kCode；第二阶段是 kCode2）。    //   `callRel` 的位移必须相对**本段**的地址算 —— 早先写死 kCode 时，第二段的 call 全偏了 0x300。
     explicit Asm(std::uint32_t base = kCode) : base_(base) {}
@@ -121,6 +133,35 @@ std::uint32_t stubOfIn(lift::Machine& m, const char* module, const char* name) {
         return 0;
     }
     return d->stub_ea;
+}
+
+// 直接调一条**已注册**的 shim，不铺 guest 机器码：把 `[esp]` 放哨兵返回地址、`[esp+4…]` 放参数。
+// ★ 与 `tests/loader.cpp` 的 `callShim` 同一条路径（`ShimRegistry::invoke` ⇒ 约定 / 弹参 / 返回
+//   值都走真实现，不是测试手搓）；动态导入阶段只需要"名字 → 实现"的调用，不需要 guest 解码。
+std::uint32_t callShimDirect(lift::Machine& m, const char* module, const char* name,
+                             const std::vector<std::uint32_t>& args) {
+    lift::ShimDef* def = m.shims().findMutable(module, name);
+    if (def == nullptr || def->fn == nullptr) return 0;
+    const std::uint32_t sp = m.layout().stack_top - 0x80u;
+    std::uint32_t cursor = sp;
+    m.mem().wr32(cursor, 0xFFFFFFFFu);
+    cursor += 4u;
+    for (const std::uint32_t a : args) {
+        m.mem().wr32(cursor, a);
+        cursor += 4u;
+    }
+    m.cpu().esp() = sp;
+    m.shims().invoke(m.cpu(), *def);
+    return m.cpu().eax();
+}
+
+// 把 C 串 / UTF-16 串写进同一块 scratch（反复覆盖 ⇒ 不需要分配器）
+std::uint32_t scratchAscii(lift::Machine& m, const char* s) {
+    std::memcpy(m.mem().host(kDynScratch), s, std::strlen(s) + 1u);
+    return kDynScratch;
+}
+void scratchWide(lift::Machine& m, std::uint32_t ea, const std::u16string& s) {
+    std::memcpy(m.mem().host(ea), s.c_str(), (s.size() + 1u) * 2u);
 }
 
 }  // namespace
@@ -200,6 +241,11 @@ int main() {
     lift::registerGdiRegionShims(m.shims());
     // ★ DeleteObject 在 gdi32_object.cpp（P2）：本夹具要验"DeleteObject 能删 region"，所以把它也装上。
     lift::registerGdiObjectShims(m.shims());
+    // ★ 动态导入阶段（第七阶段）：`LoadLibraryA` / `GetProcAddress` 在 kernel32_process.cpp，
+    //   `oleaut32!LoadTypeLib` / `LoadRegTypeLib` 在 quartz_video.cpp 的 oleaut32 段。
+    //   只装这两族：本阶段不碰 ddraw / dsound 的动态导出。
+    lift::registerProcessShims(m.shims());
+    lift::registerQuartzVideoShims(m.shims());
 
     // 给所有 user32 窗口 shim 分配 deterministic 桩地址（bare 机器没有 bind）。
     for (std::uint32_t id = 0; id < m.shims().all().size(); ++id) {
@@ -1581,6 +1627,176 @@ int main() {
         LIFT_CHECK_EQ_U32(m.mem().rd32(kMsg6B + 8), 0x61u);  // CapsLock + Shift ⇒ 'a'
         m.cpu().windows->setKeyDown(0x10u, false);
         m.cpu().windows->setKeyDown(0x14u, false);
+    }
+
+    // =================================================================================
+    // 第七阶段（2026-12-03 追加）：7 个**动态 `GetProcAddress` 未登记名**补成显式 shim。
+    //   ★ 依据：`docs/03-emulator/residual-api/imports.md` §4 —— 这 7 个名字今天返回
+    //     `0 + ERROR_PROC_NOT_FOUND(127)`（静默回落），而真机上它们都会成功。
+    //   ★ 改前红：本阶段全部断言在"未登记"时红（`GetProcAddress` = 0 + 127 / 实现找不到）。
+    //   ★ 判据（会红）：
+    //     ① 两个模块 `LoadLibraryA` 后逐个名字 `GetProcAddress` 非 0、`last_error` 不再是 127；
+    //     ② 真调用 7 个实现：返回值 / 出参 / 日志是**显式失败或 headless 真值**（⛔ 不假成功）；
+    //     ③ 负控：未登记名仍 0+127；`dwmapi` 仍不可装载（0+126）。
+    //   ⛔ 本阶段不写剪贴板、不依赖 GPU。
+    // =================================================================================
+    g_current_case = "dyn-imports-setup";
+    {
+        const std::vector<std::uint8_t> scratch(0x400, 0);
+        LIFT_CHECK(m.placeData(kDynScratch, scratch.data(), scratch.size(), &err));
+
+        // ---- ⓪ 无窗口口径：新开一台 bare 机器（⛔ 不破坏本夹具里已建的窗口）----
+        //   GetActiveWindow / GetLastActivePopup 在**没有任何窗口**时必须是 0（与主窗口口径一致）。
+        {
+            lift::Machine bare;
+            std::string berr;
+            g_current_case = "dyn-active-window-none";
+            LIFT_CHECK(bare.initBare(&berr));
+            LIFT_CHECK(bare.prepareStack(&berr));
+            lift::registerUser32WindowShims(bare.shims());
+            LIFT_CHECK(bare.shims().find("user32", "GetActiveWindow") != nullptr);
+            LIFT_CHECK(bare.shims().find("user32", "GetLastActivePopup") != nullptr);
+            LIFT_CHECK_EQ_U32(callShimDirect(bare, "user32", "GetActiveWindow", {}), 0u);
+            LIFT_CHECK_EQ_U32(callShimDirect(bare, "user32", "GetLastActivePopup", {0u}), 0u);
+        }
+
+        // ---- ① LoadLibrary + GetProcAddress：7 个名字逐个非 0、错误码不再是 127 ----
+        g_current_case = "dyn-load-library";
+        const std::uint32_t user32_h =
+            callShimDirect(m, "kernel32", "LoadLibraryA", {scratchAscii(m, "user32.dll")});
+        const std::uint32_t oleaut32_h =
+            callShimDirect(m, "kernel32", "LoadLibraryA", {scratchAscii(m, "oleaut32.dll")});
+        LIFT_CHECK_NE_U32(user32_h, 0u);
+        LIFT_CHECK_NE_U32(oleaut32_h, 0u);
+        if (user32_h != 0 && oleaut32_h != 0) {
+            struct DynProc {
+                std::uint32_t module;
+                const char* name;
+            };
+            const DynProc procs[] = {
+                {user32_h, "MessageBoxW"},
+                {user32_h, "GetActiveWindow"},
+                {user32_h, "GetLastActivePopup"},
+                {user32_h, "GetUserObjectInformationW"},
+                {user32_h, "GetProcessWindowStation"},
+                {oleaut32_h, "LoadTypeLib"},
+                {oleaut32_h, "LoadRegTypeLib"},
+            };
+            g_current_case = "dyn-getprocaddress";
+            for (const DynProc& p : procs) {
+                // 先清错误码 ⇒ "不再 127"这句是**这一条**的读数，不是上一条的残留。
+                m.cpu().shim.last_error = 0;
+                const std::uint32_t ea = callShimDirect(
+                    m, "kernel32", "GetProcAddress", {p.module, scratchAscii(m, p.name)});
+                LIFT_CHECK_NE_U32(ea, 0u);
+                LIFT_CHECK_NE_U32(m.cpu().shim.last_error, 127u);
+            }
+
+            // 负控：未登记名必须仍走 0 + 127（⛔ 不是被"任何名字都给你一个 thunk"糊过去）
+            g_current_case = "dyn-negative-unregistered";
+            m.cpu().shim.last_error = 0;
+            LIFT_CHECK_EQ_U32(callShimDirect(m, "kernel32", "GetProcAddress",
+                                             {user32_h, scratchAscii(m, "DefinitelyNotAnExport")}),
+                              0u);
+            LIFT_CHECK_EQ_U32(m.cpu().shim.last_error, 127u);
+        }
+
+        // 负控：dwmapi 不在可装载表 ⇒ LoadLibraryA 先失败（0 + 126），GetProcAddress 根本不执行。
+        g_current_case = "dyn-negative-dwmapi";
+        m.cpu().shim.last_error = 0;
+        LIFT_CHECK_EQ_U32(
+            callShimDirect(m, "kernel32", "LoadLibraryA", {scratchAscii(m, "dwmapi.dll")}), 0u);
+        LIFT_CHECK_EQ_U32(m.cpu().shim.last_error, 126u);
+        // ★ 两名字没有登记在任何模块下（模块不可装载 ⇒ 根本走不到 GetProcAddress）；这里只钉
+        //   "不会有人为了绕过 dwmapi 的不可装载而把它挂到 user32 下"。
+        LIFT_CHECK(m.shims().find("dwmapi", "DwmIsCompositionEnabled") == nullptr);
+        LIFT_CHECK(m.shims().find("dwmapi", "DwmEnableComposition") == nullptr);
+
+        // ---- ② 真调用：活动窗口 / popup（有主窗口 ⇒ 主窗口 HWND）----
+        g_current_case = "dyn-active-window-main";
+        const std::uint32_t primary = m.cpu().windows->primaryWindow();
+        LIFT_CHECK_NE_U32(primary, 0u);
+        LIFT_CHECK(m.shims().find("user32", "GetActiveWindow") != nullptr);
+        LIFT_CHECK(m.shims().find("user32", "GetLastActivePopup") != nullptr);
+        LIFT_CHECK_EQ_U32(callShimDirect(m, "user32", "GetActiveWindow", {}), primary);
+        LIFT_CHECK_EQ_U32(callShimDirect(m, "user32", "GetLastActivePopup", {primary}), primary);
+
+        // ---- ② 真调用：window station / user object（headless ⇒ 0 + ERROR_INVALID_HANDLE(6)）----
+        g_current_case = "dyn-window-station";
+        for (std::uint32_t i = 0; i < 4; ++i) m.mem().wr32(kDynUoiBuf + i * 4u, 0xAAAAAAAAu);
+        m.mem().wr32(kDynUoiLen, 0xBBBBBBBBu);
+        std::uint32_t station = 0;
+        std::uint32_t uoi_zero = 0;
+        std::uint32_t uoi_fake = 0;
+        std::string log_station;
+        m.cpu().shim.last_error = 0;
+        {
+            StderrCapture cc;
+            LIFT_CHECK(cc.begin());
+            station = callShimDirect(m, "user32", "GetProcessWindowStation", {});
+            // ★ 立刻断言：否则后面的 UOI 也会写 6，station 坏掉时仍会绿。
+            LIFT_CHECK_EQ_U32(m.cpu().shim.last_error, 6u);
+            uoi_zero = callShimDirect(m, "user32", "GetUserObjectInformationW",
+                                      {0u, 2u, kDynUoiBuf, 16u, kDynUoiLen});
+            uoi_fake = callShimDirect(m, "user32", "GetUserObjectInformationW",
+                                      {0x00020004u, 2u, kDynUoiBuf, 16u, kDynUoiLen});
+            log_station = cc.end();
+        }
+        LIFT_CHECK_EQ_U32(station, 0u);
+        LIFT_CHECK_EQ_U32(uoi_zero, 0u);
+        LIFT_CHECK_EQ_U32(uoi_fake, 0u);
+        LIFT_CHECK_EQ_U32(m.cpu().shim.last_error, 6u);
+        // ⛔ 不写假数据：出参缓冲 / lpnLengthNeeded 必须保持哨兵（没有被"编造的名字/长度"覆盖）
+        LIFT_CHECK_EQ_U32(m.mem().rd32(kDynUoiBuf), 0xAAAAAAAAu);
+        LIFT_CHECK_EQ_U32(m.mem().rd32(kDynUoiLen), 0xBBBBBBBBu);
+        LIFT_CHECK(log_station.find("GetProcessWindowStation") != std::string::npos);
+        LIFT_CHECK(log_station.find("headless") != std::string::npos);
+        LIFT_CHECK(log_station.find("ERROR_INVALID_HANDLE") != std::string::npos);
+
+        // ---- ② 真调用：oleaut32 的两个类型库加载必须**明确失败**（⛔ 不返回假成功）----
+        g_current_case = "dyn-oleaut32-fail";
+        m.mem().wr32(kDynOutA, 0xDEADBEEFu);
+        m.mem().wr32(kDynOutB, 0xDEADBEEFu);
+        for (std::uint32_t i = 0; i < 4; ++i) m.mem().wr32(kDynGuid + i * 4u, 0u);
+        scratchWide(m, kDynLibName, u"C:\\fixture\\missing.tlb");
+        std::uint32_t ltl = 0;
+        std::uint32_t lrl = 0;
+        std::string log_ole;
+        {
+            StderrCapture cc;
+            LIFT_CHECK(cc.begin());
+            ltl = callShimDirect(m, "oleaut32", "LoadTypeLib", {kDynLibName, kDynOutA});
+            lrl = callShimDirect(m, "oleaut32", "LoadRegTypeLib",
+                                 {kDynGuid, 0x0001u, 0x0000u, 0x0409u, kDynOutB});
+            log_ole = cc.end();
+        }
+        LIFT_CHECK_EQ_U32(ltl, 0x8002801Du);  // TYPE_E_LIBNOTREGISTERED
+        LIFT_CHECK_EQ_U32(lrl, 0x8002801Du);
+        LIFT_CHECK_EQ_U32(m.mem().rd32(kDynOutA), 0u);  // 空输出（⛔ 不返回假 ITypeLib）
+        LIFT_CHECK_EQ_U32(m.mem().rd32(kDynOutB), 0u);
+        LIFT_CHECK(log_ole.find("LoadTypeLib") != std::string::npos);
+        LIFT_CHECK(log_ole.find("LoadRegTypeLib") != std::string::npos);
+        LIFT_CHECK(log_ole.find("TYPE_E_LIBNOTREGISTERED") != std::string::npos);
+
+        // ---- ② 真调用：MessageBoxW（UTF-16 文本；headless ⇒ 默认键值 + 日志）----
+        g_current_case = "dyn-messageboxw";
+        scratchWide(m, kDynText, u"DirectSoundが使用できません\r\n音を出力出来ません");
+        scratchWide(m, kDynCaption, u"エラー：DirectSound");
+        std::uint32_t mb = 0;
+        std::string log_mb;
+        {
+            StderrCapture cc;
+            LIFT_CHECK(cc.begin());
+            mb = callShimDirect(m, "user32", "MessageBoxW",
+                                {0u, kDynText, kDynCaption, 0x41u});  // MB_OK | MB_ICONINFORMATION
+            log_mb = cc.end();
+        }
+        LIFT_CHECK_EQ_U32(mb, 1u);  // headless：MB_OK 的默认键 = IDOK(1)
+        LIFT_CHECK(log_mb.find("MessageBoxW") != std::string::npos);
+        LIFT_CHECK(log_mb.find("caption=\"エラー：DirectSound\"") != std::string::npos);
+        LIFT_CHECK(log_mb.find("text=\"DirectSoundが使用できません\\r\\n音を出力出来ません\"") !=
+                   std::string::npos);
+        LIFT_CHECK(log_mb.find("headless / 没有窗口 sink") != std::string::npos);
     }
 
     return finish("user32-window");

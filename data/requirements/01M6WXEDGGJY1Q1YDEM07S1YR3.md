@@ -26,9 +26,9 @@
 
 ## ② 基线补偿搬到 `gmptGlyphOrigin.y`
 
-- 常量一处：`repo:apps/emulator-lift/src/runtime/font.h` 的 `kBaselineLift`（注释指向 cxx 的
+- 常量一处：`repo:apps/emulator-lift/src/host/font.h` 的 `kBaselineLift`（注释指向 cxx 的
   `text_raster.cpp:647`，唯一应用点 `:675`）；运行时仍由 `--baseline-lift` 决定（缺省 2、`0` = 关）。
-- 位移点：`repo:apps/emulator-lift/src/runtime/font.cpp` 的 `FontEngine::glyph` →
+- 位移点：`repo:apps/emulator-lift/src/host/font.cpp` 的 `FontEngine::glyph` →
   `origin_y = bitmap_top + baseline_lift`；同时删掉 `gdiDrawText` 的 `- lift`（否则 `TextOutA` 抬 2N px）。
   两处合成结果与原行为逐像素相同。
 - 为什么必须这样：引擎正文走 `GetGlyphOutlineA` + guest 自己合成（`0x46F893`：字形顶 = 基线 − origin.y），

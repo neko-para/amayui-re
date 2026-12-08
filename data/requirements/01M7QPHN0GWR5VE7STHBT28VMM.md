@@ -4,14 +4,14 @@
 - type: bug
 - status: done
 - parent: REQ-01M6JFZFN15MBPG7Y89WNZACFW
-- repro: apps/emulator-lift/src/runtime/d3d9_gpu.cpp#NOMINMAX
+- repro: apps/emulator-lift/src/win32-obj/d3d9_gpu.cpp#NOMINMAX
 - severity: S2
 - done_reason: 按本仓惯例在该 TU 首 include 前加 NOMINMAX guard（20 处同款）后修好：该 TU 2 errors → exit 0，全量 cmake --build out exit 0。属 HEAD 0077863（overlay 纹理 grow-only，提交说明自记 win32 未验证）的既有断裂，与本轮 quickjs 升级无关。
 - tags: [emulator-lift, render, win32, build]
 
 ## 现象
 
-win32 全量构建在 `src/runtime/d3d9_gpu.cpp:1941-1942` 断：
+win32 全量构建在 `src/win32-obj/d3d9_gpu.cpp:1941-1942` 断：
 
 ```
 error: expected unqualified-id
@@ -27,7 +27,7 @@ note: expanded from macro 'max'      (Windows Kits minwindef.h:193)
 
 ## 落地
 
-按本仓既有惯例（`src/runtime/present_sdl.cpp:6` / `src/runtime/memory.cpp:19` 等 20 处同款）在
+按本仓既有惯例（`src/win32-obj/present_sdl.cpp:6` / `src/core/memory.cpp:19` 等 20 处同款）在
 **第一条 include 之前**加 `#if defined(_WIN32) / #ifndef NOMINMAX / #define NOMINMAX`；
 `std::max` 两行保持原样；同时更新 `:2040` 那条已变错的"⛔ 不要写 `std::min`"注释
 （顶部有 `NOMINMAX` 后 `std::min` / `std::max` 可用；不许退回 `min(...)` / `max(...)` 宏形式）。

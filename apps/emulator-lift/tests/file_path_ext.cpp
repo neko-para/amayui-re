@@ -35,8 +35,8 @@
 
 #include "check.h"
 #include "fixture.h"
-#include "runtime/machine.h"
-#include "shims/register.h"
+#include "interp/machine.h"
+#include "win32-shim/register.h"
 
 namespace {
 
@@ -617,6 +617,15 @@ int main() {
         LIFT_CHECK_EQ_U32(f.call(gf, {0u, 0x801Cu, 0u, 0u, p2}), 0u);
         LIFT_CHECK(guestStr(f.m, p2) == get("LOCALAPPDATA"));
         LIFT_CHECK(fs::is_directory(dir / "appdata" / "Local", e2));
+
+        // `SHGetSpecialFolderPathA` 的第 4 参数 fCreate：与 `SHGetFolderPathA` 的
+        // CSIDL_FLAG_CREATE 同一口径（fCreate=0 不建；fCreate=1 建出宿主脚手架）。
+        fs::remove_all(dir / "appdata" / "Local", e2);
+        LIFT_CHECK_EQ_U32(f.call(sf, {0u, p1, 0x001Cu, 0u}), 1u);  // fCreate = FALSE
+        LIFT_CHECK(!fs::exists(dir / "appdata" / "Local", e2));
+        LIFT_CHECK_EQ_U32(f.call(sf, {0u, p1, 0x001Cu, 1u}), 1u);  // fCreate = TRUE
+        LIFT_CHECK(fs::is_directory(dir / "appdata" / "Local", e2));
+        LIFT_CHECK(guestStr(f.m, p1) == get("LOCALAPPDATA"));
 
         // TEMP / TMP / GetTempPathA 同一处；VFS 真能在 --appdata 下把它建出来
         const std::uint32_t gtp = f.use("GetTempPathA");

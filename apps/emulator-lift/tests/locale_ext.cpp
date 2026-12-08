@@ -27,10 +27,10 @@
 
 #include "check.h"
 #include "fixture.h"
-#include "runtime/cp932.h"
-#include "runtime/lift_abi.h"  // `::lift_shim` = AOT 臂唯一的 shim 入口（②' 用同一条）
-#include "runtime/machine.h"
-#include "shims/register.h"
+#include "core/cp932.h"
+#include "aot/lift_abi.h"  // `::lift_shim` = AOT 臂唯一的 shim 入口（②' 用同一条）
+#include "interp/machine.h"
+#include "win32-shim/register.h"
 
 namespace {
 
@@ -309,7 +309,7 @@ int main() {
     //
     // 判据（红了意味着什么）：
     //   ① 修前**必红**：铺进 guest 栈的续延桩 EA 是字面量 `0x7FFEF000`，它**在桩页之外**
-    //      （桩页 = `[0x7FFE0000, 0x7FFE8000)`）⇒ `byStubEa` 查不到 ⇒ 这一次 `EnumSystemLocalesA`
+    //      （桩页 = `[0x7FFE1000, 0x7FFE9000)`，`GuestLayout::shim_page`）⇒ `byStubEa` 查不到 ⇒ 这一次 `EnumSystemLocalesA`
     //      在任何 guest 可见动作之前 `Trap`（用户看到的那条"续延桩不可调用"）；
     //   ② 2 个 locale 的回调**都真的发生**（计数 = 2、记录 = 表序）——"真的被调用"不是"登记了就算"；
     //   ③ 停因**不是** `Trap`（`stop_kind != Trap`、`stop_why == nullptr`、`running` 仍为真）；
@@ -318,7 +318,7 @@ int main() {
     //
     // ★ 为什么"无缓存"还能用解释器代跑 guest 代码：`Machine::run` 解块读的是**它自己的**
     //   `cache_`（`machine.cpp:1600` 的 `cache_.get`），`X86::cache` 只被 shim 自己与 SMC 钩子读
-    //   （见 `runtime/decode_cache.h` 的头注释）⇒ 置空 `cpu.cache` 后解释器照常解码，而**每一次
+    //   （见 `runtime/x86.h` 的 `cache` 字段注释）⇒ 置空 `cpu.cache` 后解释器照常解码，而**每一次
     //   shim 决策**都发生在 AOT 臂的条件里（这正是本用例要测的那一个判断）。
     //   AOT 臂里 guest 回调由 **lifted 代码**执行；夹具没有 lifted 产物，这里用解释器跑同一段字节
     //   —— 差别只在"谁执行回调"，不在"shim 看到什么"。

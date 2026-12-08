@@ -27,7 +27,9 @@
 
 ★ **2026-11-18 用户裁决（M2a）**：HUD 的 `raster` / `present` 两行**去掉** —— 开 overlay 时是人在体验，
 这两个开关信息没有价值（不是"暂时隐藏"，是**不再产出**）。同一裁决下 HUD 改由
-`scripts/ui/hud.js` 经 QuickJS 产出（见 `overlay-quickjs.md`），行顺序 = mouse / script / fps / frame / worst。
+`scripts/ui/hud.js` 经 QuickJS 产出（见 `overlay-quickjs.md`）；★ **D4（2026-11-25）** 再删
+`frame <n>`（总帧数无诊断价值）⇒ 当前行序 = mouse / script / fps / worst / 状态行 / `settings…`
+（详见 §3.5 的 D4 段）。
 
 ### 1.2 两条呈现路径的坐标语义已经不一致
 
@@ -47,6 +49,11 @@
 - **M0 起**：`kWindowFlagsAot` 已含 `--overlay`（AOT 臂 `aot_main.cpp` 解析并接线），
   `--present window --present-hidden --overlay --max-frames 2` ⇒ exit 0（`tests/aot_overlay.cpp`）；
   `--present headless` 仍按窗口参数拒绝它。
+- **S2 起（2026-11-25）**：`--overlay` 只剩两件——**要窗口**（窗口参数，headless exit 2）+ **预设**
+  （没有 `--plugin` 时解析保留 id `hud` 并按 `--plugin` 装载，窗口档由 adopt 接进叠层）。
+  ★ **`--overlay` + 显式 `--plugin` 保持旧形状**：默认 hud 照装（有 render 的插件 adopt 取代它；
+  无 render 的插件 ⇒ hud 留着重画）。★ `--overlay` / `--plugin hud` / **内部 hud 回退** 三方窗口 BMP /
+  guest dump **逐字节相同**（`tests/aot_overlay.cpp` 的 ⑦）。`--ui` 已删（S3）；内部 hud 回退 = `--overlay` + 无 render 的 `--plugin`。
 - `apps/emulator` / `apps/emulator-new` **没有宿主 overlay**：前者只命中一条 VFS 注释（`src/host/fs.ts`）；
   后者的 `KIND_TEXTURE_OVERLAY` / `KIND_MOVIE_OVERLAY` 是 **guest 场景绘制**，不是宿主叠层
   （`src/platform/electron/renderer/scene-command-plan.ts`）。
@@ -56,17 +63,17 @@
 | # | 裁决 | 边界 / 理由 |
 |---|---|---|
 | D1 | **一个 host + 同一套 API**：内置 HUD 与将来的"游戏内小窗口"是**同一类插件** —— 同一个 `UiHost`、同一份 display list、同一条输入路由 | 用户口径。⛔ 不为 HUD 单开一条渲染 / 输入路径 |
-| D2 | **插件化**：一个插件 = 一个脚本文件（`apps/emulator-lift/scripts/ui/<name>.js`）；`--ui <path>`（可重复）、`--ui-input=consume\|pass`、`--ui-watch`（默认关）、`--ui-strict` | 编译进 C++ 的固定 HUD 不能扩展；热重载默认不做任何 stat。★ **`--ui-input=consume\|pass` 已实现（S9）**：缺省 **consume**；也收分离写法；它是**窗口参数**（`--present headless` 与 `--overlay` 走同一条 `present_window_flag` 拒绝）；非法值 `exit 2` 并点名合法值。★ `--ui-watch` / `--ui-strict` 仍未实现 |
+| D2 | **插件化**：一个插件 = 一个脚本文件（`apps/emulator-lift/scripts/ui/<name>.js`）；`--plugin <id\|path>`（S3 起**唯一装载点**；`--overlay` 是它的窗口预设。`--ui <path>` 已删）、`--ui-input=consume\|pass`、`--ui-watch`（默认关）、`--ui-strict` | 编译进 C++ 的固定 HUD 不能扩展；热重载默认不做任何 stat。★ **`--ui-input=consume\|pass` 已实现（S9）**：缺省 **consume**；也收分离写法；它是**窗口参数**（`--present headless` 与 `--overlay` 走同一条 `present_window_flag` 拒绝）；非法值 `exit 2` 并点名合法值。★ `--ui-watch` / `--ui-strict` 仍未实现 |
 | D3 | **语言 = JS/TS + QuickJS-ng v0.18.0**（逐字节原样 vendor，见 `third_party/quickjs-ng/README.md`；MIT） | 选型只看硬约束：可裁剪、可中断、迭代顺序按规范。Lua 只作对照（⛔ 不是方案）：longjmp 跨 C++ 帧、hash seed 每进程随机、x64-windows dynamic 要带 DLL |
 | D4 | **每帧 display list**（立即模式）：脚本只产出元素描述，宿主独占校验 / 求值 / 布局 / 命中 / 光栅 / 合成；宿主只缓存**上一帧** resolved list 用于点击 | 没有跨帧控件树、脏矩形与 GPU 资源生命周期；resize / 缩放天然同步 |
 | D5 | **坐标**：声明用 **1280×720 参考系**，合成用**窗口像素**（letterbox 之后）；等比 `s = min(pic_w/1280, pic_h/720)`、画面内居中；文字按最终像素重绘（freetype），⛔ 不放大位图 | 两条路径统一到窗口像素；`--scale` 只要仍走 `cursor_map.h:letterboxFor`，UI 零改动 |
 | D6 | **输入单一 router**：OS 事件 / 注入 down / 注入 up 三个入口，都在调用 `input::*` **之前**问同一个 `UiClickRouter`；左键命中即吞 + 捕获；**down 吞 ⇒ up 吞**，**down 放 ⇒ up 放**；右键 / 中键 / 滚轮 / 键盘 M1 一律放行；motion 永远放行 | `input::*` 仍是唯一施加路径（`runtime/input.h` 口径不变）；吞掉 = **不调用** `input::*`。★ **实现范围 = `click`**：三个入口已接同一个 router（OS 在 `present_sdl.cpp`、注入在 `input_plan.cpp` 的 `armClickAt` / `emitRelease`）；`mouse_move` / `mouse_down` / `mouse_up` 三条原语**不过 router**（S9 residual —— 接上去会改拖拽 / 显式 hold 的语义） |
 | D7 | **不写 guest**；`--present-screenshot` **含** UI；`--dump-frame` / `arena.hash` / 控制层 `screenshot`（guest 后缓冲冻结副本，`control_snapshot.h:ControlScreenshot.source`）**不含** | 与旧 overlay 同一条硬线；UI 只存在于宿主送显的窗口像素里 |
 | D8 | **失败响亮**：启动期（编译 / 校验 / 缺资源）`exit 2` + `origin:行:列`；运行期 = 卸载该插件 + **一次性** stderr；⛔ 不画空格 / 方块 | 静默降级等于"看起来正常但界面错了" |
-| D9 | **默认档零成本、零周期输出**：没有 `--ui` ⇒ 一次 bool 判空；有插件但本帧无可见元素 ⇒ 不布局 / 不栅格 / 不上传 / 不打印；`[ui]` 行按（插件, 错误种类）去重 | `AGENTS.md` §12.8；一次性收口行不收 |
+| D9 | **默认档零成本、零周期输出**：没有 `--overlay` 也没有插件 `render` ⇒ 一次 bool 判空；有插件但本帧无可见元素 ⇒ 不布局 / 不栅格 / 不上传 / 不打印；`[ui]` 行按（插件, 错误种类）去重 | `AGENTS.md` §12.8；一次性收口行不收 |
 | D10 | ★ **2026-11-19 部分反转**（原文：「⛔ **无 Promise / async**：`render` 必须**同步**产出 display list；宿主没有 job 队列」）：`Promise` **存在** —— `JS_AddIntrinsicPromise` 且**不删**（module 求值返回 Promise，是硬前提；需求单 `REQ-01M7QF01A00F9946DX0GPH23JQ`「裁决（2026-11-19）」第 4 条）；宿主有 job 泵（`script_quickjs.cpp:drainPendingJobs` → `JS_ExecutePendingJob`），但**只**跑 module 求值 / 关闭时的 microtask。**没变的**：`render` 仍必须**同步**产出 display list（没有跨帧 async / 协程）；`handleEvent` 仍不跑 JS | 一帧的 UI 由这一帧的输入决定；D10 限的是"跨帧异步"，不是语言里有没有 Promise |
 | D11 | AOT 的 `script/pos` **块入口采样门是新增面**，不是"接上已有的" | 解释器有 `Machine::sampleMarker`；AOT 只有控制层 `sample` 时读一次（`aot_host.h:control_marker_`） |
-| D12 | **不保留第二套**：M0 把两条绘制路径合并成 `presentOverlay`；M2 删 `formatOverlayLines` / `OverlayState` / `OverlayStatus`；`--overlay` 从 M2 起只是**外置** `scripts/ui/hud.js` 的参数别名（`--ui <path>` 打开任意脚本） | 两套实现必然漂移；旧 5×7 点阵随 M2 一起删（`--ui-glyphs bitmap` 测试档本切片不开） |
+| D12 | **不保留第二套**：M0 把两条绘制路径合并成 `presentOverlay`；M2 删 `formatOverlayLines` / `OverlayState` / `OverlayStatus`；`--overlay` 从 M2 起只是**外置** `scripts/ui/hud.js` 的参数别名（S3 起另一入口 `--ui` 已删）。★ **S2 收紧**：`--overlay` = 「`--plugin hud`（保留 id）+ 要窗口」的预设；hud 走**同一个** PluginHost / adopt 叠层 host，⛔ 不再有"SdlWindow 先装 hud、adopt 再丢"的第二条装载路径 | 两套实现必然漂移；旧 5×7 点阵随 M2 一起删（`--ui-glyphs bitmap` 测试档本切片不开） |
 
 ## 3. 数据模型与 API
 
@@ -125,21 +132,29 @@ when: { script: ["SC00*", "TITLE"] }                 // 多个候选 = 或
 
 | 命名空间 | 成员 | 来源 / 边界 |
 |---|---|---|
-| `game` | `frame` / `insns` / `guest_ms` / `script` / `script_id` / `script_ok` / `metrics()` | 只读；`metrics()` 字段可缺，缺 ⇒ 脚本整行 / 整块省略。★ 位置读数**不在** `game` 上，走 `game.local_frames()[i].pos`（见下） |
+| `game` | `frame` / `insns` / `guest_ms` / `script` / `script_id` / `script_ok` / `overlayKeySeq` / `metrics()` | 只读；`metrics()` 字段可缺，缺 ⇒ 脚本整行 / 整块省略。★ 位置读数**不在** `game` 上，走 `game.local_frames()[i].pos`（见下）。★ `overlayKeySeq`（D4）= 固定 **F9** 的单调按下沿计数（无按键源 ⇒ `undefined`，⛔ 不编 0；⛔ 不吞键） |
 | `game` | `local_int/float/string(i)`、`global_int/float/string(i)` | 帧记录 / 全局槽位只读；越界 ⇒ `undefined` + 计数（⛔ 读邻池） |
 | `ui` | `screen/panel/rect/text/image`、`measure(text,size)`、`show/hide/toggle`、`log(level,msg)` | 唯一绘制入口；`log` 有界去重 |
-| `host` | `profileBegin(label)`、`profileEnd()` | 宿主能力（方法表）。结束窗口 profile 并**在宿主内部**把结论文本写进系统剪贴板；返回 `{ok,error}` / `{ok,text,error}`（错误串口径见下） |
+| `host` | `profileBegin(label)`、`profileEnd()`、`config` | 宿主能力（方法表；`config` 是**属性**，D2）。结束窗口 profile 并**在宿主内部**把结论文本写进系统剪贴板；返回 `{ok,error}` / `{ok,text,error}`（错误串口径见下）。`host.config` = `{available, domain(id)}`（与插件 `ctx.config` 同一形状）；**没有接线 ⇒ `undefined`**（⛔ 不是抛错：HUD 每帧都读，可选能力不能把叠层打黑；与 `profileBegin` 的"缺接线 TypeError"故意不同） |
 | `probe` | `read_u32(ea)`、`read_bytes(ea,n)` | **只读**、有上界、越界即错；必须显式 `--ui-probe`，启动打一行警告 |
 
 ★ **M2a 已落地的子集**（2026-11-18；**2026-11-19 切片 3** 追加 `host.profileBegin/End` 与帧列表
-`pos`；**C2b-2** 追加 `mouse.buttons?`）：`game` = `frame` / `fps` / `mouse{x,y,buttons?}` / `script` /
-`worst{wall_ms, guest_ms?, shim_ms}`（不可用 ⇒ `undefined`，⛔ 不编 0）；`ui` = `rect` / `text` /
+`pos`；**C2b-2** 追加 `mouse.buttons?`；**D4** 追加 `game.overlayKeySeq?`；**D2** 追加 `host.config`）：
+`game` = `frame` / `fps` / `mouse{x,y,buttons?}` / `script` /
+`worst{wall_ms, guest_ms?, shim_ms}` / `overlayKeySeq?`（不可用 ⇒ `undefined`，⛔ 不编 0）；`ui` = `rect` / `text` /
 `measure`（绝对参考像素；未知键 **暂时忽略**，M1 的校验表之后接）；`host` = `profileBegin` /
-`profileEnd`（**只在 render 内可调用**；领域失败走返回值、⛔ 不抛 —— 抛错会让叠层被一枪永久关掉）。
+`profileEnd`（**只在 render 内可调用**；领域失败走返回值、⛔ 不抛 —— 抛错会让叠层被一枪永久关掉）
+/ `config`（`{available, domain(id)}`；无接线 ⇒ `undefined`；写盘 = 该帧 render 之后 flush 一次）。
+
+★ **`host.config === undefined` 在生产里只有测试替身会造**：`--overlay` 自 S2 起 = 「`--plugin hud`
+预设 + 要窗口」，`aot_main` 在 `--plugin` 装配段**无条件** `setConfigBridge(plugin_host->config())`
+⇒ 任何 `--overlay` 进程都有桥（没有 `--appdata` 时只是 `available:false`，⛔ 不是 `undefined`）。
+⇒ `undefined` 那条分支是**给测试 sink（`UiHostOps::config == nullptr`）/ 第二种叠层 host** 的，
+⛔ 不要把它当成"生产上会走的一条路"去改动或加判据。
 `insns` / `guest_ms` / `script_id` / `metrics()`、`probe`、`show/hide/toggle/log`、`local/global` 未接（M3）。
 ★ `mouse.buttons = {left, right, middle}` 是**可选键**：窗口装配有 `WindowManager` 时来自
 `InputDevice` 的唯一三键电平（`WindowManager::mouseButtons()`）；没有源（headless / 测试 sink）⇒
-**缺键**（⛔ 不是 `false`）。`--overlay` / `--ui` 与 `--plugin` 的 `render` 拿到同一形状（`ui.d.ts`）。
+**缺键**（⛔ 不是 `false`）。`--overlay` 与 `--plugin` 的 `render` 拿到同一形状（`ui.d.ts`）。
 ★ **位置读数没有 `game.pos` / `game.pos_ok`**（目标 API 旧文里的那两个名字）：这一版只有
 `game.local_frames()[i].pos`，且**只有 top 帧**有（见下）。⛔ 不要据此以为 `game.pos` 可用。
 ★ `host` 的目标 API 里 **`reload()` / `time_budget_ms()` 仍未实现**（切片 3 不做；没有这个成员，
@@ -219,7 +234,7 @@ win32 取。
 
 ### M1 — `ui_core` + display list + 布局 / 条件 / 命中（无语言运行时）
 
-用一个测试内的 C++ 假脚本（实现 `UiScript`，直接往 builder 塞元素）驱动整条管线；**M1 不开 `--ui` 文件入口**
+用一个测试内的 C++ 假脚本（实现 `UiScript`，直接往 builder 塞元素）驱动整条管线；**M1 不开脚本文件入口**
 （文件格式与语言一起定，⛔ 先造临时 JSON 再废弃）。
 
 1. 校验表每类一条；错误文本带 `行:列`（校验器接收"来源 + 行"值对象，不依赖文件）。
@@ -233,8 +248,10 @@ win32 取。
 ### M2 — QuickJS 宿主 + HUD 迁脚本 + 点击路由
 
 ★ **M2a 已落地（2026-11-18；M2a 本切片只做 QuickJS 宿主 + HUD 迁脚本；命中 / 捕获 / 点击路由在切片 2 落地，见下）**：
-`--overlay` 的 HUD 由**外置** `scripts/ui/hud.js` 经 QuickJS 同步产出；`--ui <path>` 打开任意脚本
-（显式优先、隐含 overlay）；`game` 注入 `frame / fps / mouse{x,y,buttons?} / script / worst` + 按需方法
+`--overlay` 的 HUD 由**外置** `scripts/ui/hud.js` 经 QuickJS 同步产出；`--plugin <id|path>` 是**唯一装载点**
+（`--plugin <path>` 装载任意插件脚本，⛔ 不隐含 overlay）。★ **S3（2026-11-25）起 `--ui` 已从 CLI 面删除**
+（⇒ 未知参数 exit 2）：旧 UiScript loader 只剩**内部 hud 回退**（`--overlay` + 无 render 的 `--plugin`）。
+`game` 注入 `frame / fps / mouse{x,y,buttons?} / script / worst` + 按需方法
 `local_frames()`（帧区 40 槽的只读视图，top-first，`top = slot == cur`；证据
 `docs/03-emulator/ui-frames.md`；HUD 的 `script` 行取 `top=true` 的项（没有 top 就回退 `game.script`））；`raster` / `present` 两行**已删**；底 `#101820CC`（80% 不透明，
 renderer 路径 `SDL_BLENDMODE_BLEND`，直出也混合（D 单，`SDL_DrawGPUPrimitives`；win32 未验证））；旧 `OverlayState` / `OverlayStatus` /
@@ -246,7 +263,40 @@ M3 的数据面仍未做。`mouse.buttons` 的源与缺键口径见 §3.5（窗�
 （结束在宿主内部写系统剪贴板）+ `hud.js` 改 module 并用 `kit.Button` 画 PROFILE + 帧列表 `pos`
 （只有 top 帧；`0x3C + (pc − base)`）。
 
+★ **D4 已落（2026-11-25；版式 / 设置入口 / 按键）**：
+- **版式**：面板贴左、**垂直居中** —— `x = 0`、`y = round((720 − panelH) / 2)`（`panelH` 随行数每帧重算；
+  面板宽 = 最长行 + 2×`PAD`，`PAD = 8` / `SIZE = 16`）。面板仍是 `elements[0]`。
+- **行序**：`mouse` / `script` / `fps` / `worst` / 状态行 / `settings…`（没值的行照旧整行省略；
+  `settings…` **恒在最后一行**）。`frame <n>` 行**已删**。
+- **设置入口**：最后一行 `settings…`（16px / `FG`）叠一条 `fill:"#00000000"`、`key:"settings"` 的
+  **透明命中 Rect**（刚好盖住那一行）。★ 栅格里 `alpha == 0` 的 Rect 是**不画**（只作命中区），
+  ⛔ 不许把它写成 `(0,0,0,0)` —— 那会擦掉底下的面板 / 文本像素。点击 ⇒ 打开二级页
+  （`scripts/ui/settings-page.js` 的 `drawPage`）：页面开着时**不画 HUD 面板**（`settings…` 行与
+  PROFILE 都不画），`BACK` 关闭并回到 HUD。`h.config` **缺失**（`undefined`）⇒ **不打开**，状态行
+  `settings: 设置不可用`；桥在但 `available !== true` ⇒ `settings: 没有 appdata`（两种原因分开写；
+  同一个脚本实例内改回来才清）。★ **空注册表**（桥可用但
+  `settings.schema` 一个可画项都没有）⇒ 同样**不打开**（⛔ 不造空白页 / 死控件），状态行
+  `settings: 没有注册设置`，注册表回来才清。
+- **设置状态行是模块级状态**（`hud.js` 的 `settingsPage.status`，`drawPage` 每帧写回；⛔ 不每帧新建）：
+  成功点（`applied:true`）清空；失败（`settings: 只读` / `settings: <错误>`）**留到下一次操作或下一次
+  成功**；**关闭页面不清**（状态行留在 HUD 上）。
+- **PROFILE 默认隐藏**（不画、也不挂 `key` ⇒ 不可命中）：按键 = 固定 **F9**，读数 =
+  `game.overlayKeySeq`（单调按下沿计数；无源 ⇒ `undefined`）；模块级记住上一次的值，**变了才切换**
+  （⛔ 当电平用）。显示时按钮画在面板**下方**（`y = panelY + panelH + PAD`，`key:"profile"`）。
+  ★ F9 **不吞键**（它仍到 guest）⇒ 可能与游戏自己的 F9 动作**同时触发**；本期固定 F9，
+  `--overlay-key=<vk>` 记进需求单 `## 未做`。
+
 落 `overlay-quickjs.md` 的适配器；HUD 变成 `scripts/ui/hud.js`；display list 成为脚本唯一出口。
+
+★ **S2 已落地（2026-11-25；复审后订正）**：`hud.js` 成为**真插件**（`export default { render(ctx) }`，
+用 `ctx.draw/text/measure` + `ctx.game.*` + `ctx.profile.*`），`--overlay` = 「装载内置 `hud`
+（保留 id）+ 要窗口」的预设；旧 `globalThis.render` 入口只为**内部 hud 回退**保留（`--ui` 已删），两个入口
+共用同一份绘制体。`hud` 是保留 id：`<exeDir>/scripts/ui/hud.js` → `LIFT_UI_SCRIPT_DIR/hud.js`
+（exe 赢；ASCII 大小写不敏感）；用户插件根里的 `hud.js` ⇒ exit 2。**预设路径**走 adopt
+（`SdlWindow::init` 不为它装 hud）；**`--overlay` + 显式 `--plugin` 保持旧形状**（有 render ⇒ 取代；
+无 render ⇒ hud 照画）；`--plugin hud` 不隐含开窗。`ctx.profile.end()` 回传报告文本 ⇒ PROFILE 四态
+（含 `INVALID`）与旧入口相同。窗口 BMP / guest dump 由 **`--overlay` / `--plugin hud` /
+内部 hud 回退** 三方逐字节判据钉住。见 `plugin-runtime.md` §4.6。
 ★ **S9 已落**：`UiClickRouter` 已接进 `present_sdl.cpp:Impl::handleEvent` 与 `input_plan.cpp` 的
 `click` 路径；`--ui-input=consume|pass` 已实现（缺省 consume；窗口参数）。`--ui-strict` 仍未做。
 
@@ -302,6 +352,11 @@ AOT 块入口采样门；`game.script/pos` + `when` 的端到端；`global/local
 ★ **M2a 落地的用例**：`tests/ui_script_quickjs.cpp`（`ui-script-quickjs`，沙箱 / 预算 / api / readings / error / entry）·
 `tests/ui_hud_script.cpp`（`ui-hud-script`，外置 `hud.js` 的行序 / 颜色 / 80% alpha / 无 raster·present）·
 `tests/ui_frames.cpp`（`ui-frames`，帧列表活动判据 / top / 降级 / `game.local_frames()`）。
+★ **S2 落地的用例**：`tests/plugin_runtime.cpp` 的 `plugin/hud-equivalence`（旧 loader 与插件 loader
+在同一份 readings 下 display list **逐字段相同**，含 PROFILE 点击两拍）+ `plugin/render-profile`；
+`tests/plugin_resolve.cpp` 的 `resolve/hud-*`（保留根优先序 / 遮蔽 / 找不到 / 路径形式）；
+`tests/aot_overlay.cpp` 的 `plugin-hud-window` / `plugin-hud-headless` / `overlay-headless-rejected` /
+`overlay-plus-plugin-wins`（窗口 BMP + guest dump **逐字节**等价）。
 
 **变异自检**（每类一条代表，`tools/mutate-check.mjs`）：`when` 的 `pos` 比较 `>=`→`>` ⇒ `ui_when` 红 ·
 router 的"down 放 ⇒ up 放"改掉 ⇒ `ui_hit` 红 · 采样门少一个 EA ⇒ `ui_marker_gate` 红 ·
@@ -320,7 +375,7 @@ router 的"down 放 ⇒ up 放"改掉 ⇒ `ui_hit` 红 · 采样门少一个 EA 
 | R7 | 插件绕过 API 改 guest | API 无写入口 + 形态守卫（`src/ui/**` 不出现 guest 写 API）+ 逐位断言 |
 | R8 | QuickJS 内存 / 沙箱 / GC 与引用计数 / 静态链体积 / TS 产物（`.js` 与 `.d.ts` 漂移） | 见 `overlay-quickjs.md` §2、§5；体积是**估**，⛔ 不进判据；`.d.ts` 漂移守卫**未做**（M2a 只有声明文件） |
 | R9 | **80% 半透明在 GPU 直出上不生效**：`SDL_BlitGPUTexture` 是拷贝、不混合 | 已解决（D，2026-11-18）：直出改为专用混合绘制管线（`SDL_DrawGPUPrimitives` + `SRC_ALPHA/ONE_MINUS_SRC_ALPHA`），`directReadback` 同公式；win32 未验证 |
-| R10 | 外置 `scripts/ui/hud.js`（及其 module 依赖 `kit.js`）不在发行树 ⇒ `--overlay` 启动硬错 | 发行打包把 `scripts/ui/{hud.js,kit.js,ui.d.ts,README.md}` 一起带上（`release/` 待补）；**`hud.js` 与 `kit.js` 必须同目录**（`import './kit.js'` 按 `hud.js` 所在目录解析；缺 kit 与缺 hud 同属 exit 2）；开发回退 `LIFT_UI_SCRIPT_DIR` |
+| R10 | 外置 `scripts/ui/hud.js`（及其 module 依赖 `kit.js` / `settings-page.js`）不在发行树 ⇒ `--overlay` / `--plugin hud` 启动硬错 | 发行打包把 `scripts/ui/{hud.js,kit.js,settings-page.js,ui.d.ts,README.md}` 一起带上（`release/` 待补）；**`hud.js` / `kit.js` / `settings-page.js` 必须同目录**（相对 `import` 按 `hud.js` 所在目录解析；缺任一与缺 hud 同属 exit 2）；开发回退 `LIFT_UI_SCRIPT_DIR`。★ S2：`hud` 的解析根 = `<exeDir>/scripts/ui/` → `LIFT_UI_SCRIPT_DIR`（保留 id），**不是** `scripts/plugins/` 的普通 id 根 |
 
 ## 待核
 

@@ -17,7 +17,7 @@ GPU 的纹理 RT 已经能工作（准入放行 + 绑定 + 读回，守卫 `d3d9
   + **77 次 `[d3dx9] End/Flush` 合成**（首条 921600 px = 满屏）。这些像素全进后缓冲（`sprite: draws=301258 gpu=301258 fallback=0`），
   原因是 sprite 两条路径都硬取 `dev.arena`。
 - ⚠ 别用"RT 窗口内 Draw 计数 = 0"当判据：GPU 模式下 `DrawPrimitive` 的"写 0 个像素"是 CPU 计数，那 2 条黑 quad 就是这样被漏掉的。
-- 代码落点：`apps/emulator-lift/src/runtime/d3dx9_sprite.cpp`（合成目标 / `compositeBatch`）与 `apps/emulator-lift/src/runtime/d3dx9.cpp` 的 sprite 批次；
+- 代码落点：`apps/emulator-lift/src/win32-obj/d3dx9_sprite.cpp`（合成目标 / `compositeBatch`）与 `apps/emulator-lift/src/runtime/d3dx9.cpp` 的 sprite 批次；
   同族索引条目 `REQ-01M7485DCS1RBQSDDH6F68HS1J` 的 #1。
 
 ## 判据

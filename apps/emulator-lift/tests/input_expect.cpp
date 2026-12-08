@@ -34,8 +34,8 @@
 #endif
 
 #include "check.h"
-#include "runtime/machine.h"
-#include "runtime/shims.h"
+#include "interp/machine.h"
+#include "core/shims.h"
 
 namespace {
 
@@ -391,17 +391,6 @@ int main() {
             p.window_samples = 0;
             LIFT_CHECK(!m.configureExpectChange(p, &err));
             LIFT_CHECK(!err.empty());
-        }
-        // 与交互配方同用 ⇒ 拒绝（两条通道同时开 = 两套判据 / 两套口径）。
-        {
-            lift::Machine m;
-            std::string gerr;
-            // 顺序配方（与 `--input-plan` 同一个解析器；这里只要"有一份任务"就够，不关心内容）。
-            LIFT_CHECK(m.loadInteractionGraphText("await script TITLE\nquit\n", "inline:graph", &gerr));
-            LIFT_CHECK(lift::parseExpectChangeActions("click", &p, &err));
-            p.window_samples = 3;
-            LIFT_CHECK(!m.configureExpectChange(p, &err));
-            LIFT_CHECK(contains(err, "interaction"));
         }
         // 没脚本 ⇒ 拒绝（策略要看时间线动作；⛔ 不许"配置完却什么都不看"）。
         {

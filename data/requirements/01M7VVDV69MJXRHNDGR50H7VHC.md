@@ -5,13 +5,16 @@
 - status: done
 - parent: REQ-01M7T0VJPG2S0RZ1HNWW0HH3HY
 - verify: apps/emulator-lift/tests/plugin_runtime.cpp#plugin/callback-cpu-budget
-- repro: apps/emulator-lift/tests/plugin_e2e.cpp#plugin/load-save-e2e
+- repro: apps/emulator-lift/tests/plugin_runtime.cpp#plugin/callback-wall-only
 - done_reason: 2 ms 判据改为线程 CPU 钟：Windows 主源 QueryThreadCycleTime + 一次性标定（本机 ≈3.97 cycles/ns）；GetThreadTimes 只作兜底 —— 实测粒度 15.625 ms 整 tick（0.5 ms 忙等读到 0 或 156250），做不到 2 ms，这就是不用它判的理由。窗口 = 用户 JS 本体，OS 抢占 / 等 I/O 不计；宿主段另有墙钟安全网 20 ms（reason 带 (host)）。守卫：plugin/callback-cpu-budget（op_limit=0 + 烧 CPU ⇒ 必须因预算失败且 reason 无 (host)）、plugin/callback-wall-only（主线程被挂起 6 ms ⇒ 墙钟超、CPU 60–487 µs ⇒ 必须不失败）。读数 js_cpu_us 137/70/82/16/137/159/47 全都不是 15625 的倍数；负载下 elapsed_us=641 vs js_cpu_us=140。★ 原「e2e 连跑 ≥10 次 0 次预算失败」这条读数本轮没做（判据由上面两条结构性守卫接管）。
 - tags: [emulator-lift, plugin, qjs]
 
+★ 2026-11-27：`plugin/load-save-e2e` 已按用户裁决删除（页号前提过期 + 判据是「点几次」），
+repro 锚随之删除；verify `plugin_runtime.cpp#plugin/callback-cpu-budget` 仍在。
+
 ## 现象
 
-C2c 手工 headless（`--present headless --skip-logo --audio off --time-limit 90 --plugin …/lib/save.js --plugin-param slot=5`）
+C2c 手工 headless（`--present headless --skip-logo --audio off --time-limit 90 --plugin load-save --plugin-param slot=5`）
 **5 次同命令、机器无其它负载，其中 2 次**：
 
 ```
@@ -56,7 +59,7 @@ plugin    : … calls=5 run=failed reason=onTrigger: callback budget exceeded: l
 - 把 `save.js` 的确认门挪到读段之后（`c464651`）之后，链在 headless e2e 里**更常**走到 `load:confirm2`，于是失败面变成
   `onTrigger: callback budget exceeded: load:confirm2`（同一族：2 个 expect 终态 trigger + click + log）。
 - 本机（无其它负载）3 跑 = 2 绿 1 红；同一 ctest 在 `c464651`（未拆分）上 3/3 绿 —— **不足以归因到重构**
-  （失败的是墙钟 2 ms，`src/runtime/budget.h`；成功面不回显子进程日志，无法确认它走没走同一拍）。
+  （失败的是墙钟 2 ms，`src/host/budget.h`；成功面不回显子进程日志，无法确认它走没走同一拍）。
 - 判据不变（连跑 ≥10 次 0 次 budget 失败）；建议先加 `待查 #3` 的 opt-in elapsed 读数，再决定"放宽 / 只罩用户代码"。
 
 ## 2026-11-22 收口（提交 `0a15fd1` + `ea20c37`）：判据改成线程 CPU 钟

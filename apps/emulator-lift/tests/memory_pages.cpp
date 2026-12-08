@@ -12,8 +12,8 @@
 // ⚠ 判据里**不写**"退掉一页必须立刻不可访问"：16 KiB 宿主上退不掉半页，那是平台事实，不是缺陷
 //   （见 src/runtime/memory.cpp 的 GuestMemory::decommit）。
 #include "check.h"
-#include "runtime/heap.h"
-#include "runtime/memory.h"
+#include "core/heap.h"
+#include "core/memory.h"
 
 int main() {
     using namespace lift_test;

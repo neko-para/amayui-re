@@ -60,8 +60,10 @@
 **两条线的落地只有两种语言**：`apps/emulator-lift` 是 **C++/CMake（CTest）**；仓库工具与守卫是 **`.mjs`**（Node 直接跑，**无构建步骤**）。
 ★ 跨包引用走包名 `@amayui/x`（前提：消费者 `dependencies` 里写了它 + `pnpm install`）；⛔ 不用 `../../packages/...`。
 ★ 包管理**只用 pnpm**（`pnpm-workspace.yaml` 是真源）；⛔ 不混用 `npm install`（会生成 `package-lock.json`）。
-★ `pnpm typecheck` 是 `tsc --noEmit`（**六份 tsconfig**，覆盖 `packages/age-format` 与两个已废弃 app —— 它们留在门禁里只为
-**发现"冻结件被无意改动"**，不是为了继续演进）。
+★ `pnpm typecheck` 是 `tsc --noEmit`（**五条链 / 五份 tsconfig**：`packages/age-format` · `apps/emulator` 两份 ·
+`apps/emulator-lift/scripts` 两份）。`apps/emulator` 留在门禁里只为发现"冻结件被无意改动"；
+`apps/emulator-new` 已于 2026-11-25 移出 pnpm workspace（F2：pixi / electron 只服务它）⇒ 它的三份 tsconfig
+不再进 typecheck，冻结告警只剩 `pnpm test` 的冻结清单（`tools/test-frozen.json`）与 `data/spec` 的 evidence 锚。
 ★ 为什么 TS 只在 `apps/emulator` / `apps/emulator-new` / `apps/workbench` / `packages/age-format`、
 为什么 `age-format` 的源码是 `.mts` 一份真源、为什么 `core` 是 `"types": []`、
 为什么 store 落在仓库内、junction 与提权的关系 —— 全文 → `docs/00-origin/agents-archive.md` §3。
@@ -82,7 +84,7 @@ pnpm test                       # 合同档（默认只跑 @env pure）
 pnpm verify                     # 工具链档（台账 / 写路径 / 知识层）；也必须绿
 pnpm test:list                  # 看分级集合与每个文件的声明（先看这个）
 pnpm test:mutation              # ★ 守卫自检：改坏一处关键常量 ⇒ 确认对应守卫当场红
-pnpm typecheck                  # tsc --noEmit，六份工程
+pnpm typecheck                  # tsc --noEmit，五条链
 ```
 
 **lift 线的构建 / 测试 / 验收命令见 §12；翻译线的工具见 §13；CTest 的档位判据（注册位置）见 §12.4。**
@@ -221,8 +223,8 @@ CTest 条目每条要 **2 次增量构建**（变异前 + 还原后各一次）+
 由 spec 派生的待办一律 **drop**，重启时**整体重审**并从 git 恢复被 drop 的单。
 ★ **当前唯一在维护的实现是 `apps/emulator-lift`**（见 §12）。`apps/emulator-cxx` 是按 spec 重写的**对照实现**：
 仍可执行、可作语义对照，但**新功能不落那里**。`apps/emulator` 与 `apps/emulator-new` **已废弃**（只读遗产）：
-⛔ 不新增功能、不补守卫、不为它们改 spec。冻结件仍留在 `pnpm typecheck` / `pnpm test` 里，只为
-**发现"冻结件被无意改动"**，不是为了让它继续演进。
+⛔ 不新增功能、不补守卫、不为它们改 spec。`apps/emulator` 仍留在 `pnpm typecheck` 里（只为发现"冻结件被无意改动"）；
+`apps/emulator-new` 已移出 workspace ⇒ 靠 `tools/test-frozen.json` 的冻结清单与 spec evidence 锚兜底。
 ★ **措辞纪律**：说"与所有可获得的独立证据不矛盾、且能被独立实现"，⛔ **不说"与真机等价"**；
 且 **投影一致 ≠ 与引擎一致**（多路推导只发现内部矛盾与遗漏，发现不了共同误解）。
 ★ 全文（两层本体 / 平台 API 是 spec 的边界 / `evidence` 挂哪个 CTest）→ `docs/00-origin/agents-archive.md` §11。
@@ -232,21 +234,26 @@ CTest 条目每条要 **2 次增量构建**（变异前 + 还原后各一次）+
 ## 12. 一 · lift 线（`apps/emulator-lift`）
 
 `apps/emulator-lift` 是 C++/CMake 的 x86-32 guest-state 模拟器，执行 `AGE.EXE` 的**原机器码**。
-★ **唯一产品臂 = AOT 臂 `emulator-lift-aot`**（构建期把 guest 代码抬升成 LLVM IR 再链进去）；
+★ **唯一产品臂 = AOT 臂 `amayui-cli`**（源 target 旧名 `emulator-lift-aot`；GUI 产品是 `amayui`，共享 DLL 是 `amayui-core`。构建期把 guest 代码抬升成 LLVM IR 再链进去）；
 构建期工具 `emulator-lift-gen` / `emulator-lift-closure`。
 ★ **解释器 `emulator-lift` 已于 2026-11-16 退役**（用户裁决）：target 与其 6 条 CLI 级 CTest 一起删除，
-`emulator-lift-runtime` 与 `Machine` 仍保留（`tests/*` 都用它）。退役的代价（AOT 侧没有端到端断言的几个面）
+`amayui-runtime`（产品静态运行期库）与 `lift-interp` / `lift-session`（解释器，测试面）仍保留（`tests/*` 都用它）。退役的代价（AOT 侧没有端到端断言的几个面）
 登记在需求单 `REQ-01M7HQ57XV66FZQA5ECGHWD71N` 的 `## 未做` 与派生单里，⛔ 不要把"没有断言"当成"没有缺口"。
 
 
 ### 12.1 落点
 
-- `src/runtime/` 内核（`X86` / `Insn` / `exec*` / `decode*` / shim 与内存）
-- `src/shims/` Win32 / D3D9 / DDraw / DSound / winmm 的 shim（判据 = **微软文档 + 公开规范**，⛔ 不靠观察）
-- `src/aot/` AOT 臂：`lift_gen*`（闭包发现 + IR 发射）、`aot_run` / `aot_host` / `aot_dispatch`
-- `src/corpus/` 语料索引（只读视图）
+- `src/core/` 执行核心与对象原语（`X86` / `Insn` / `exec*` 的纯 helper / `decode*` / 内存 / 句柄 / shim 框架；`decode` 只作诊断）
+- `src/interp/` 解释器语义与 `Machine`（只给测试 / `lift-session`，⛔ 不进产品）
+- `src/host/` 宿主平台（audio / video / present / 光标 / 字体栅格）
+- `src/win32-obj/` guest 可见对象模型（D3D9 / DDraw / DShow / winmm / 窗口）
+- `src/win32-shim/` guest Win32 API 接口层（判据 = **微软文档 + 公开规范**，⛔ 不靠观察）
+- `src/aot/` AOT 执行（`lift_abi` / `aot_run` / `aot_host` / `aot_dispatch`）；生成器在 `src/gen/`
+- `src/entry/` 产品入口 / 配置（`main` / `gui_main` / `runApp` / 配置 / preflight）；GUI 启动器在 `src/gui/`
+- `src/ui/` 游戏内 UI；`src/plugin/` 插件运行时；`src/session/` 解释器 feeder
+- `src/core/lst_index.{h,cpp}` 语料索引（只读视图）
 - `aot/closure.txt` **入库件**（闭包根，3,277 行 + 为什么）；生成物（`.ll` / `.obj` / 派发表 / pin）落 `out/`，⛔ 不入库
-- `docs/` 下每个 `.md` 只写**口径 / 实测 / 偏差**；引擎语义结论走 §6
+- `docs/` 下每个 `.md` 只写**口径 / 实测 / 偏差**；引擎语义结论走 §6；结构裁决见 `docs/03-emulator/architecture.md`
 
 ### 12.2 构建 / 测试 / 验收
 
@@ -266,6 +273,9 @@ ctest --test-dir out --output-on-failure
 ⛔ **不要为每一轮 / 每个 agent 新建 `out-<名字>`** —— 同一份改动就在这棵树里**增量重建**。
 唯一例外是"真要两套 config 同时存在"，那种情况下也**复用同一个固定名字**。
 ⚠ 收工时**不要删别人的树**（清理由人来做）；也不要把 `out/` 里的产物当结论 —— 它是 gitignored 的生成物。
+★ **`apps/emulator-lift/out-user/` 是用户本人的体验产物树**（手工构建、用来跑游戏体感）——
+⛔ 任何 agent / 脚本 / 门禁都**不得**把它当开发构建目标，⛔ 不在它里面 configure / build / 重建；
+它也不进"构建树只有一个"的适用范围（那是给开发/验收用的 `out/`）。
 
 ### 12.4 CTest 档位：**判据 = 注册位置，⛔ 不按"资产在不在"**
 
@@ -288,8 +298,9 @@ ctest --test-dir out --output-on-failure
 
 - **执行源被 pin**：`lift-gen` 把所读 PE 的 `sha256` + `entry` 写进生成物；AOT 启动前核对，不一致 `exit 2`。
   `--exe` / 环境变量只是诊断口径，⛔ 不能换成另一份 PE。
-- ⛔ **AOT 臂没有 native override 这套东西了**（2026-11-16 起）：`--native-overrides` / `--lst` 现在是**未知参数**
-  （`exit 2`）。理由与边界见 §12.8 第 1 条。⇒ 判据永远在"只有 IR 与 shim"的形状上取，没有"两档"可选。
+- ⛔ **native override 整套机制已从本仓删除**（2026-12-04；AOT 臂 2026-11-16 先删，解释器侧同批清掉）：
+  `--native-overrides` / `--lst` 是**未知参数**（`exit 2`）。理由与边界见 §12.8 第 1 条。
+  ⇒ 判据永远在"只有 IR / 解释器与 shim"的形状上取，没有"两档"可选。
 - **profile 只是归因**，⛔ 不进任何判据；它的读数（`dispatch-top:` 的 `ms` 列等）是"派发份额"，**不是**该 EA 的实测成本。
 - 生成物与解释器**共用同一个 `X86` 语义真源**；⛔ 不许为某个 EA 开特判路径。
 - `out/` 里的 `lift_aot.ll` 是生成物（可重生成）；`aot/closure.txt` 是入库件（坏闭包会在构建期硬闸红）。
@@ -313,33 +324,37 @@ ctest --test-dir out --output-on-failure
 ### 12.8 三条落地口径（2026-11 定，都有实测出处）
 
 1. **AOT 臂的执行来源只有两个：IR 与 shim。** ⛔ 不许有第三个语义实现（宿主的"某 EA 用 C++ 重实现"就是第三个）。
-   那套 `--native-overrides` 已从 AOT 臂**整条删除**；`tools/test/aot-arm-shape.test.mjs` 把它的 33 个标识符
+   那套 native override（函数级 + 段级）已在 **2026-12-04 从本仓整套删除**（AOT 臂 2026-11-16 先删，
+   解释器侧的 `Machine` / `X86` / 测试同批清掉）；`tools/test/aot-arm-shape.test.mjs` 把它的 33 个标识符
    列为**禁用词**（要装回去必须显式改那张表）。要换某个 EA 的实现 ⇒ 那是**构建期**决定（改闭包 / 改发射的 IR），
    产物可以重新 pin、可以 diff、可以审。
-   ★ 副作用（重要）：解释器侧的 native override 是**解释器**的提速手段，**不是 AOT 的缺口**。
-   看到"某 EA 需嵌套 guest 执行器 / 需段级入口"这类旧结论，先查它在不在派发表里。
+   ★ 解释器侧也没有 native override 了；看到"某 EA 需嵌套 guest 执行器 / 需段级入口"这类旧结论，
+   先查它在不在派发表里，⛔ 不要再按"加一条宿主重实现"处理。
 2. **shim 回调的续延 = 一次普通 shim 调用。** 它的 EA **必须来自桩页分配**（`addRuntime` / `ShimRegistry::bind` 发号），
    ⛔ **不许写字面量**。判据不是"这条臂能跑"，而是"**每一条臂的识别集合里都有它**"——
    解释器多一条 `BlockCache` 路径（能装**任意** EA），所以"只有解释器认得"的字面量会静默地只在 AOT 上炸。
    出处：`defects.md#BUG-25`（1 处，字面量在桩页外）；对照：合成 EA `0x7FFEF004/008/010/014` 也是字面量，
    但**两臂各有一段 pump** 才没出事。
 3. **构建形状与输出默认档都是判据面，都要被断言。**
-   - IR 拆 8 份（clang 段 120.7 s → 21.6 s）**默认形状 = `split8 -c -O2` + mac / win32 上 `-flto`**
-     （`LIFT_AOT_LTO` 在 APPLE 与 WIN32 上默认 **ON**，shape 带 `-lto-abi` = `split8-O2-lto-abi`，启动打一行；
-     Linux 默认 **OFF**——LTO 只在 mac（Apple clang 17 + ld64）与 win32（clang-cl + lld-link 22.1.2）实测过，
-     Linux 未验证，要试显式 `-DLIFT_AOT_LTO=ON`）。configure 期 `FATAL_ERROR` 钉住：OFF 档必须恰好 `-c -O2`
-     （出现 `-flto/-flto=thin` 即失败）；ON 档必须恰好 `-c -O2 -flto`；两档都拒
+   - IR 拆 8 份（clang 段 120.7 s → 21.6 s）**默认形状 = `split8 -c -O2 -flto`**。
+     ★ **2026-12-04 起 LTO 是唯一形状**：mac / win32 / linux 都是 `-c -O2 -flto`，不再有
+     `LIFT_AOT_LTO` / `LIFT_AOT_LTO_ABI` 两个 option，`lift_abi.cpp` 恒编 bitcode；shape 恒带
+     `-lto-abi`（= `split8-O2-lto-abi`），启动打一行。`LIFT_AOT_LTO_RUNTIME` 是**唯一保留的
+     LTO 子开关**、默认 **OFF**（整个 runtime 含 shims 编 bitcode；实测只变大、无收益）。
+     Linux 与 mac / win32 同形状，⛔ 不再有"未验证默认 OFF"分支 / 告警。
+     configure 期 `FATAL_ERROR` 钉住：`LIFT_AOT_CLANG_FLAGS` 必须恰好 `-c -O2 -flto`，且拒
      `-O0/-O1/-Os/-Oz/-flto=thin/llc`。分片清单自洽由 CTest `lift-aot-split-manifest` 判。
      ★ **win32 有一个结构性障碍**：RelWithDebInfo 的 MSVC 默认 flags 带 `/Ob1`（"只内联标了 `inline` 的函数"），
      clang-cl 把它落成函数级 **`noinline`** ⇒ `lift_tick` / `lift_note_write` / `lift_dyn` 的 IR 定义带 `noinline`，
      LTO **结构上**内联不了它们（实测：不解这一档时 `lift_tick` 调用 104,750 → 105,617，一条没少、窗口反而 +2.75%）。
-     ⇒ `LIFT_AOT_LTO_ABI` 那条**只对 `lift_abi.cpp`** 追加 `/Ob2`（仅 WIN32；clang 不认 `/Ob` 系列）。
-     ⛔ 不要改成全局去 `/Ob1`，也不要按平台收窄链接行的 `-flto`（lld-link 自动 LTO，只打一条 unknown-argument warning）。
+     ⇒ 原 `LIFT_AOT_LTO_ABI` 那条**只对 `lift_abi.cpp`** 追加 `/Ob2`（仅 WIN32；clang 不认 `/Ob` 系列）。
+     **该行为现在恒开、不再是 option**；⛔ 不要改成全局去 `/Ob1`，也不要按平台收窄链接行的 `-flto`
+     （lld-link 自动 LTO，只打一条 unknown-argument warning）。
      依据（2026-11-17 / mac arm64）：属性对齐后 `_lift_tick` 站点 **−86.4%**、`_lift_note_write`
      **−100%**、FELLOW init 墙钟 **−12.61%**（5/5 对全负）——`docs/03-emulator/aot-lto-evaluation.md` §10。
      依据（2026-11-18 / win32）：`/Ob2` 后 `lift_tick` 调用 **104,750 → 0**、`lift_note_write` **39,075 → 0**、
      `__text` **−3.70%**、窗口墙钟 **−9.25%**（逐对中位，5/5 同向）、ctest 107/107 —— 同文档 §12。
-     回退 = `-DLIFT_AOT_LTO=OFF`（一行，⛔ 不用回滚源码）；回退拆分 = `-DLIFT_AOT_SPLIT=1`。
+     回退 = **回滚到前一提交**（LTO 已无开关，⛔ 不要假装 "关一个 option" 就是回退）；回退拆分 = `-DLIFT_AOT_SPLIT=1`。
    - 闭包五条判据在**生成那一趟**里做（`--closure-gate`），⛔ 不再单独跑一次 `--check`（那是同一份分析的重复）。
    - **默认档不许有周期性输出**（每帧 / 每 N 次派发 / 每次 shim）。周期性输出一律 opt-in（如 `--frame-log`）；
      ★ **一次性**输出（停机原因 / 启动 readout / pin 核对 / 缺口清单）⛔ **不许**收——出问题时那是唯一的消息面。
@@ -354,7 +369,7 @@ ctest --test-dir out --output-on-failure
   写进 README 就是"状态"（§10 禁止）。
 - **每份必含四节**：`## 身份`（`dist/views/data/` 下的清单路径 + 行数、加载后 `script` 身份名怎么来的）·
   `## 位置区间`（表格：`[lo,hi)` / 它是什么 / **复现命令** / 读数日期）· `## 输入点`（哪段吃 click、哪段是轮询）· `## 待核`。
-- **每条区间必须带"怎么复现"**（控制层 `emu-ctl` 的 `pause`+`sample`，或 `--input-plan` 的一次 run），
+- **每条区间必须带"怎么复现"**（控制层 `emu-ctl` 的 `pause`+`sample`，或 `--plugin` 场景（`scripts/plugins/scenario-*.js`）的一次 run），
   且 ⛔ **没有读数的区间只能进 `## 待核`**，不许进区间表（§10「文档必须带命令与读数」）。
 - ⛔ 不写剧情 / 进度 / 当前状态；⛔ 不把"我读了清单推出来的"写成结论（§6 准入门照样管语义结论：锚 EA 或守卫用例 id）。
 - 目录里有哪些脚本已有分析 = **看目录本身**（⛔ 不在 README 里列清单，那会过期）。
@@ -561,3 +576,75 @@ git config --get core.hooksPath                     # 应打印 .githooks ——
 ⛔ 不要让一个会话靠 fork 背着前面所有轮次一直干下去。
 
 ★ 本节与 §14 的分派判据**正交**：§14 判"放哪棵树"，本节判"交给哪种会话"。
+
+---
+
+## 16. 测试冻结 / 可信子系统（2026-11-25）
+
+★ 本仓是**单人维护、重体验**的项目：**接受回归与隐藏 bug**，不靠"提前发现"来写测试。
+★ 判据只守**用户可见的不变量**；⛔ 不要为每一处实现配一条 test，⛔ 不要把"改坏一处再证明它会红"当成果。
+★ 三种处置（新增测试的默认答案是"不写"）：
+  - **冻结**：`tools/test-frozen.json` 里的文件**永久不跑**（文件保留 —— `data/spec/bindings.json` 的
+    evidence 锚还指着它们）；`pnpm test --include-frozen` 才跑。
+  - **禁用**：`tools/trusted.json` 的子系统（`at` = 最后可信提交）**未改动**时，CMake configure 给对应
+    CTest 设 `DISABLED TRUE`；`-D LIFT_ALL_TESTS=ON` 强制全跑；`node tools/trusted.mjs status|mark` 是唯一入口。
+  - **删除**：低价值用例直接删（`tools/mutate-check.mjs` 的对应条目一起删）。删 / 禁 CTest 后**必须
+    reconfigure**，否则 `mutate-check --list` 会报"守卫不存在"（它读 `out/CTestTestfile.cmake`）。
+★ 只有"变了就是静默 bug"才配守卫（§10 三问）；守卫的门槛不因为"删了很多测试"而放宽。
+
+---
+
+## 17. 用户体验标记（--user-run）—— **只防误杀，不拦构建**
+
+★ 起因（2026-11-27）：用户本人在跑游戏体验时，agent 的 `kill` / `ctest` 把他打断了。
+★ **用户口径（2026-11-27 修订）**：体验产物**永远**用 `out-user/` 构建（两台设备都是）⇒ agent 在 `out/`
+  构建 / 跑测 / 变异自检**不会影响体验** ⇒ ⛔ **不要**拿"用户正在体验"去阻塞构建或测试。
+  锁的唯一用途 = **agent 动手杀进程之前先认人**。
+
+- **用户侧**：跑游戏时加 `--user-run`（`apps/emulator-lift/src/entry/main.cpp`，纯开关）。
+  它写一个**机器级**锁 `<os temp>/amayui-re-experience.json`（`{"pid","started_at","exe","cwd","game_dir","appdata","argv"}`），
+  并打一行 `[experience] 用户正在体验（pid=…，lock=…）⇒ 杀进程前先看这里（--user-run）`；
+  进程退出（正常 / 异常）由 RAII + `std::atexit` 删锁（删之前核对 pid，被别的实例覆盖时不删别人的）。
+  锁**不改任何模拟语义**；已有别的活锁只 warn + 覆盖，不拒绝启动；flag 在进程命令行里可见。
+- **kill 纪律（硬线，比锁本身重要）**：
+  - ⛔ **永远不要** `pkill` / `killall` / 按名字或命令行**宽匹配**杀进程（`pkill -f emulator-lift` 会连用户正在玩的实例一起杀）；
+    ⛔ 不要"先过滤出候选再杀"——进程名 / 命令行都会撞。
+  - 只允许 kill **本会话自己启动的、pid 明确的**子进程；杀之前先跑
+    ```bash
+    node tools/experience.mjs status
+    ```
+    ACTIVE 且目标 pid 在锁或 `--user-run` 命令行里 ⇒ **不杀**，报给用户。
+  - 超时 / 挂住的子进程：先 kill 你**自己启动的那个 pid**，⛔ 不要连带进程组 / 树。
+- `node tools/experience.mjs status|guard|clear` 保留：`status` 是动手前的人机读数；`guard` 是同一判据的退出码版
+  （ACTIVE ⇒ 2），**不再**前置到 `pnpm test` / `verify` / `test:mutation`，也**不再**挡 `mutate-check`。
+- **判活口径**：`process.kill(pid, 0)` —— `ESRCH` = 死（锁是残留，`clear` 可清）、`EPERM` = 活。
+  用户 `std::_Exit(3)`（guest fault）会留下锁，但 pid 已死 ⇒ `status` 判 **INACTIVE**，不是误报 ACTIVE。
+- **锁缺失也认**：`status` 兜底扫命令行里含 `--user-run` 的进程（POSIX `pgrep -fl -- '--user-run'`；
+  win32 `Get-CimInstance Win32_Process`）—— 用旧二进制跑游戏时 flag 仍在。⛔ 兜底只**读**，不 kill。
+- **机器级、两个工作树共用**（§14.5）：锁在 `<os temp>`，不随工作树走（mac 上只有一棵树，口径相同）。
+
+---
+
+## 18. 测试不是开发期的常驻门禁（2026-12-02 用户口径）
+
+★ **业务实现的正确性由开发阶段保证**（设计 / 实现 / 针对性复核 / 抽检），⛔ 不是靠"每轮都跑全量测试"保证。
+★ **可以给业务系统加测试**；但**正常开发流程中不应有任何场景自动执行到测试**。只有**显式决定修改某个系统**时，
+  才需要把**该系统的**测试找出来做回归 —— 改什么、跑什么，⛔ 不是顺手跑全量。
+★ 因此，下面这些"仪式"在本仓**是错误行为**（2026-12-02 之前 agent 经常这么干）：
+
+- 开发 / 审核 / 收尾时跑全量 `ctest --test-dir apps/emulator-lift/out`（107 条）；
+- 每轮跑 `pnpm test` / `pnpm verify` / `pnpm test:mutation` 当作"已经验证过"；
+- 用"全绿"替代"我改的那条判据在改动前红、改动后绿"。
+
+**替代口径**（默认动作）：
+
+1. **不跑测试**是常态；先靠设计 / 实现 / 读 diff / 抽检把正确性做出来。
+2. 只有**改动面**需要回归时，才跑**具名**用例：`ctest -R '<该用例>'`、`node --test <该文件>`、
+   `node tools/mutate-check.mjs --match '<该条>'`。⛔ 不把"跑全量"当保险。
+3. 全量只在**显式场合**跑：里程碑 / 发布 / 用户明确要求 / 改的是门禁或测试设施本身。
+4. 新增或修改守卫时，判据仍是"**它会红**"（§5.3）：用 `--match` 跑那一条，⛔ 不用全量替代。
+5. 报告里必须写清"跑了哪几条、为什么是这几条"；⛔ 不许用"N/N 全绿"掩盖"没跑该跑的那条"。
+
+★ 这条与 §16「测试冻结 / 可信子系统」同向：本仓接受回归与隐藏 bug，测试是**改动某系统时的回归工具**，
+  不是开发期的自动正确性证明。与 §12.2 / §12.4 的 CTest 档位口径不冲突（那些说"档位与注册位置"，
+  不是说"每轮都跑"）。

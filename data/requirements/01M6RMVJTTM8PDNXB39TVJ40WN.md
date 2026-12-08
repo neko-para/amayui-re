@@ -11,8 +11,8 @@
 ## 现象（2026-11-13 收窄为「接口保真」）
 
 guest 侧 `Clear(ZBUFFER, z)` 的 **z 值没有传到底**：`rasterRequestDepthClear()` 不带参数
-（`repo:apps/emulator-lift/src/runtime/gpu_raster.h`、`repo:apps/emulator-lift/src/shims/d3d9.cpp` 的 Clear 分支），
-GPU 侧硬编码清 1.0（`repo:apps/emulator-lift/src/runtime/d3d9_gpu.cpp`）。⇒ 引擎清非 1.0 时，
+（`repo:apps/emulator-lift/src/host/gpu_raster.h`、`repo:apps/emulator-lift/src/win32-shim/d3d9.cpp` 的 Clear 分支），
+GPU 侧硬编码清 1.0（`repo:apps/emulator-lift/src/win32-obj/d3d9_gpu.cpp`）。⇒ 引擎清非 1.0 时，
 深度起点与 guest 记录的不一致，后续 `z_enable` 批次可能按错的初值判深度。
 
 ★ 2026-11-13 裁决后**原单的两半作废**：

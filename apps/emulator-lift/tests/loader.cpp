@@ -13,9 +13,9 @@
 #include <vector>
 
 #include "check.h"
-#include "corpus/lst_index.h"
-#include "runtime/machine.h"
-#include "runtime/sha256.h"
+#include "core/lst_index.h"
+#include "interp/machine.h"
+#include "core/sha256.h"
 
 // ★ AGERC 的真实导出表问答（实现与签名真源 = `src/shims/kernel32_agerc.cpp`）。
 //   声明**故意**写在这里而不是某个头文件：头文件不在本缺陷单
@@ -284,95 +284,6 @@ int main() {
         LIFT_CHECK_EQ_U32(m.mem().rd32(m.cpu().fs_base + 0x04), m.setup().stack_top);
         LIFT_CHECK_EQ_U32(m.mem().rd32(m.setup().peb + 0x08), m.image().image_base);
         LIFT_CHECK_EQ_U32(m.mem().rd8(m.setup().cmdline_ea), static_cast<std::uint32_t>('"'));
-    }
-
-    // ⑥ `--native-overrides` 的**名字解析 + 隔离臂**（`all` 装得进 / `all,-名字` 排得掉）
-    //
-    // 判据（红了意味着什么）：`configureNativeOverrides("all")` 之后表里**必须**有 `__ftol2_sse`
-    // 那一项（`0x4E82C0`）；`"all,-__ftol2_sse"` 之后必须没有，且其余项仍在。
-    // ★ 为什么这条必须有：`all` 走的是 `addName(name, /*required=*/false)`，而"`.lst` 里找不到
-    //   函数入口"那一条分支是**静默跳过**（不报错）⇒ 名字挂错（例如挂 `__ftol2` —— 它只是
-    //   `0x4E82E3 jz` 的**函数内**目标，没有 `proc near` / `COLLAPSED` 行）的表现是
-    //   "`all` 里没有这一项、hits 恒 0，而所有差分类测试都绿"（那些测试自己 `add()` 的是 EA）。
-    //   ⇒ 这条把"名字 → `.lst` 函数入口 → 表"整段钉住；`-名字` 那一半就是**隔离臂**。
-    // ★ 需要 `.lst`（`loadLst` 已在上面的 `prepare` 之前跑过）⇒ 只能落在这个 assets 档，
-    //   `tests/native_override.cpp`（pure、bare 机器）够不着。
-    {
-        g_current_case = "native-override-name-resolution";
-        const lift::LstFunction* ftol_fn = m.lst().findFunction("__ftol2_sse");
-        LIFT_CHECK(ftol_fn != nullptr);
-        if (ftol_fn != nullptr) LIFT_CHECK_EQ_U32(ftol_fn->ea, 0x004E82C0u);
-        // ★ Huffman 两片叶子（REQ-01M75WED0VFTEYXX43KGHNPPP0）：名字必须解析到 `.lst` 的
-        //   `proc near` 行（`0x4E1570` / `0x4E1950`）—— 名字挂错的表现是"`all` 里没有这一项、
-        //   hits 恒 0，而所有差分类测试都绿"（那些测试自己 `add()` 的是 EA）。
-        const lift::LstFunction* huff_dec = m.lst().findFunction("sub_4E1570");
-        const lift::LstFunction* huff_vec = m.lst().findFunction("sub_4E1950");
-        LIFT_CHECK(huff_dec != nullptr);
-        LIFT_CHECK(huff_vec != nullptr);
-        if (huff_dec != nullptr) LIFT_CHECK_EQ_U32(huff_dec->ea, 0x004E1570u);
-        if (huff_vec != nullptr) LIFT_CHECK_EQ_U32(huff_vec->ea, 0x004E1950u);
-        std::string cerr;
-        m.overrides().clear();
-        m.blockOverrides().clear();
-        LIFT_CHECK(m.configureNativeOverrides("all", &cerr));
-        LIFT_CHECK(m.overrides().find(0x004E82C0u) != nullptr);
-        LIFT_CHECK(m.overrides().find(0x004E1570u) != nullptr);
-        LIFT_CHECK(m.overrides().find(0x004E1950u) != nullptr);
-        // ★ 段级（`REQ-01M75W6BB3PY3MF42ZTS23KTBS` 的**第 7 处落点**判据）：`all` 必须把 PCM 段
-        //   （entry `0x48D767`）**真的装进主表**。锚校验（`verifyKnownBlockAnchor`）一旦失败，
-        //   `addBlock` 的 `required=false` 分支是**静默跳过**（只打一行 stderr）⇒ 下面这两条是唯一
-        //   会红的判据。★ `feeder_ok` 也在这里读：它是 feeder 私有副本的唯一 opt-in 真源。
-        LIFT_CHECK(m.blockOverrides().find(0x0048D767u) != nullptr);
-        if (const lift::NativeBlockOverride* pcm_blk = m.blockOverrides().find(0x0048D767u)) {
-            LIFT_CHECK_EQ_U32(pcm_blk->resume_ea, 0x0048D89Au);
-            LIFT_CHECK(pcm_blk->feeder_ok);
-        }
-        // 旧段级项仍在，且 **feeder_ok=false**（opt-in 是一对一的：不是"段级一律 copy"）
-        LIFT_CHECK(m.blockOverrides().find(0x00415384u) != nullptr);
-        if (const lift::NativeBlockOverride* pool_blk = m.blockOverrides().find(0x00415384u))
-            LIFT_CHECK(!pool_blk->feeder_ok);
-        // ★ `sub_42F560` 的**插入排序扫描段**（entry `0x42F5E0` / resume `0x42F6EB`）也必须在 `all` 里。
-        //   红了意味着什么：`verifyKnownBlockAnchor` 失败（entry/resume 的指令文本、或 entry 不属于
-        //   `sub_42F560`）是 `addBlock` 的 `required=false` **静默跳过** ⇒ 表现是"`--native-overrides all`
-        //   少了这一段、命中恒 0，而所有差分类测试都绿"（它们自己 `add()` 的是裸 EA）。
-        //   ⇒ 这条是"段级项真的装进 `all`"的**直接**断言（A/B 的 `all` vs `all,-sub_42F560` 也依赖它）。
-        g_current_case = "block-override-42F560";
-        LIFT_CHECK(m.blockOverrides().find(0x0042F5E0u) != nullptr);
-        if (const lift::NativeBlockOverride* sort_blk = m.blockOverrides().find(0x0042F5E0u)) {
-            LIFT_CHECK_EQ_U32(sort_blk->resume_ea, 0x0042F6EBu);
-            LIFT_CHECK(!sort_blk->feeder_ok);  // 与音频喂料线程无关
-        }
-        g_current_case = "native-override-name-resolution";  // 恢复：后面的断言仍归原名
-        // 隔离臂：段级项也能被 `-名字` 单独排掉，且函数级不受影响
-        m.blockOverrides().clear();
-        LIFT_CHECK(m.configureNativeOverrides("all,-sub_48D610", &cerr));
-        LIFT_CHECK(m.blockOverrides().find(0x0048D767u) == nullptr);
-        LIFT_CHECK(m.overrides().find(0x004E82C0u) != nullptr);
-        m.blockOverrides().clear();
-        // 隔离臂：两项各自能单独排掉（`all,-名字`），而且**另一项仍在**
-        m.overrides().clear();
-        LIFT_CHECK(m.configureNativeOverrides("all,-sub_4E1570", &cerr));
-        LIFT_CHECK(m.overrides().find(0x004E1570u) == nullptr);
-        LIFT_CHECK(m.overrides().find(0x004E1950u) != nullptr);
-        m.overrides().clear();
-        LIFT_CHECK(m.configureNativeOverrides("all,-sub_4E1950", &cerr));
-        LIFT_CHECK(m.overrides().find(0x004E1950u) == nullptr);
-        LIFT_CHECK(m.overrides().find(0x004E1570u) != nullptr);
-        m.overrides().clear();
-        LIFT_CHECK(m.configureNativeOverrides("all,-__ftol2_sse", &cerr));
-        LIFT_CHECK(m.overrides().find(0x004E82C0u) == nullptr);  // 隔离臂：排除项优先
-        LIFT_CHECK(m.overrides().find(0x004E1570u) != nullptr);  // 别的项不受影响
-        LIFT_CHECK(!m.overrides().empty());                      // 不是"整张表都没了"的假绿
-        m.overrides().clear();
-        // 隔离臂：`all,-sub_42F560` 必须真的把**段级**那一项排掉（A/B 的 B 臂就是这条命令）。
-        // ★ 名字写错时 `-名字` 会在解析已知表时**报错**（⛔ 不静默忽略）⇒ 这条同时钉住名字本身。
-        m.blockOverrides().clear();
-        g_current_case = "block-override-42F560";
-        LIFT_CHECK(m.configureNativeOverrides("all,-sub_42F560", &cerr));
-        LIFT_CHECK(m.blockOverrides().find(0x0042F5E0u) == nullptr);
-        LIFT_CHECK(m.blockOverrides().find(0x0048D767u) != nullptr);  // 别的段级项不受影响
-        m.blockOverrides().clear();
-        g_current_case = "native-override-name-resolution";
     }
 
     // ⑦ 真实 AGERC 的**导出表**（REQ-01M75SDKZGY87B8SK7GBP92PXD）

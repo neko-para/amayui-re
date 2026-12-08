@@ -26,14 +26,19 @@ import {
   clone,
   composeOver,
   diff,
+  drawEllipseRing,
+  eraseText,
   fillColumns,
+  fillEllipse,
   fillRows,
   fromRgba,
   laplaceClean,
   makeTransparent,
+  parseColor,
   paste,
   readPng,
   restore,
+  setPixels,
   writePng,
 } from './image.mjs';
 import { buildHtml, loadEffects, loadRecipe } from './recipe.mjs';
@@ -140,6 +145,18 @@ export function applyClean(recipe, base, archive, log = () => {}) {
     } else if (op.op === 'transparent') {
       makeTransparent(work, op.box);
       log(`  clean: 置透明 ${JSON.stringify(op.box)}`);
+    } else if (op.op === 'flat') {
+      fillEllipse(work, op.ellipse, parseColor(op.color));
+      log(`  clean: 椭圆平填 ${JSON.stringify(op.ellipse)} color=${op.color}`);
+    } else if (op.op === 'ring') {
+      drawEllipseRing(work, op.ellipse, op.width, parseColor(op.color));
+      log(`  clean: 椭圆环 ${JSON.stringify(op.ellipse)} width=${op.width} color=${op.color}`);
+    } else if (op.op === 'eraseText') {
+      eraseText(work, op.box, parseColor(op.color), { whiteMin: op.whiteMin, grow: op.grow });
+      log(`  clean: 擦字平填 ${JSON.stringify(op.box)} color=${op.color} whiteMin=${op.whiteMin ?? 210} grow=${op.grow ?? 1}`);
+    } else if (op.op === 'pixels') {
+      setPixels(work, op.at);
+      log(`  clean: 像素修补 ${op.at.length} 处`);
     } else {
       throw new Error(`不认识的清理操作：${op.op}`);
     }
@@ -205,6 +222,40 @@ export async function bake({ block, repoRoot, game, workDir, chrome, log = () =>
   renderHtml({ htmlPath, width: orig.width, height: orig.height, outPath: layerPng, chrome });
   log(`文字层：${htmlPath} → ${layerPng}（headless Chrome，画布 ${orig.width}×${orig.height} 透明底）`);
   const layer = await readPng(layerPng);
+  // ★ `text.clipBox`：文字层只允许画在原字的 bbox 内。
+  //   为什么需要：新字的白描边 AA 会比旧字多出 1px（SO027 的旧字底线在 y=220，新字 AA 到 y=221），
+  //   那 1px 半透明白落在气泡底缘看起来像"白溢出一行"。裁掉框外 alpha 即可。
+  if (recipe.text.clipBox) {
+    const b = recipe.text.clipBox;
+    const { data, width, height } = layer.bitmap;
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        if (x < b.x0 || x > b.x1 || y < b.y0 || y > b.y1) data[(y * width + x) * 4 + 3] = 0;
+      }
+    }
+    log(`  文字层裁剪：clipBox ${JSON.stringify(b)}`);
+  }
+  // ★ `text.alphaThreshold`：把文字层的 alpha 二值化（>=N ⇒ 255，否则 0）。
+  //   为什么需要：原图是**位图字体**（白描边是实心 254），而 Chrome 的 `-webkit-text-stroke`
+  //   在 14px 下最外 1–2px 是半透明白，压在粉底/黑环 AA 上会形成"白晕/白溢出"。
+  //   二值化后白描边变实心，黑环与横幅保持原样。
+  if (recipe.text.alphaThreshold !== undefined) {
+    const th = recipe.text.alphaThreshold;
+    const ld = layer.bitmap.data;
+    for (let o = 3; o < ld.length; o += 4) ld[o] = ld[o] >= th ? 255 : 0;
+    log(`  文字层 alpha 二值化：>=${th} ⇒ 255`);
+  }
+  // ★ `text.clip:"avoid-dark"`：文字层不画在底图的深色像素上（黑环 / 边框 / 深色 AA）。
+  //   为什么需要：`-webkit-text-stroke` 在 14px 下最外 1–2px 是半透明白，压在黑环的深色
+  //   AA 上会形成"白晕"，看起来像背景色盖住了黑边。裁剪后黑环逐像素保留，白边只落在粉色底上。
+  if (recipe.text.clip === 'avoid-dark') {
+    const bd = cleaned.bitmap.data;
+    const ld = layer.bitmap.data;
+    for (let o = 0; o < ld.length; o += 4) {
+      if (bd[o + 3] >= 128 && Math.max(bd[o], bd[o + 1], bd[o + 2]) <= 200) ld[o + 3] = 0;
+    }
+    log('  文字层裁剪：avoid-dark（底图深色像素上不画字）');
+  }
 
   // ── 合成
   const renderOnly = compose === 'render-only';

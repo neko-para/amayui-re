@@ -48,12 +48,16 @@ pnpm test           # ② 全仓测试（不属于任何域）
   现在每个工具自己声明 `DOMAIN`（动哪片数据 / 读写方式）与 `OPERATIONS`（有哪些动作、会不会写），
   地图由声明派生 ⇒ **新增工具只改它自己**，`package.json` 不用动，也**漏不进地图**（`test/cli.test.mjs` 守）。
 * ★ 契约（`decisions.md` §7）：`cli.mjs` **只转发，不实现任何规则**；写操作永远落在各工具自己的写入口里。
+* ★ **冻结清单**（`tools/test-frozen.json`）：这些 `*.test.mjs` 文件还在（`data/spec` 的 evidence 锚要解析得到），
+  但默认**永久不跑**；`node tools/test-run.mjs --include-frozen` 才跑。`--all` 只扩 `@env`，不自动包含冻结。
+  清单坏 JSON ⇒ 退出码 2（不静默）。怎么查 / 怎么改见 `tools/test-frozen.md`。
 
 ## 1. 现有工具
 
 | 工具 | 域 | 作用 |
 |---|---|---|
 | `cli.mjs` | —— | 入口：地图 + 薄转发（**不含任何业务规则**） |
+| `trusted.mjs` | `trusted` | 被信任子系统：`tools/trusted.json` 的 `status` / `check` / `mark`（frozen ⇒ 该组 CTest 标 `DISABLED`） |
 | `corpus.mjs` | `corpus` | ★ `corpus/assets.json` 的守卫 + 唯一写入口（schema/不变量见 `pnpm tools corpus describe`） |
 | `fixtures.mjs` | `fixtures` | ★ `corpus/fixtures/samples.json` 的查询 + 唯一编辑入口（见 `pnpm tools fixtures describe`） |
 | `requirements.mjs` | `requirements` | ★ `data/requirements/` 的进度视图 + 唯一编辑入口（需求/缺陷 + 父子树；见 `pnpm tools requirements describe`） |
@@ -61,11 +65,14 @@ pnpm test           # ② 全仓测试（不属于任何域）
 | `disasm.mjs` | `disasm-at` | 语料的**定位与切片**：`EA → 行号`、有界上下文、switch/跳转表、派生索引（见 `pnpm tools disasm-at describe`） |
 | `disasm-fn.mjs` | `disasm-fn` | ★ **item 目录与影响面**：逐函数/逐定义切分、`.c` ↔ `.lst` 关联、调用链 / 全局变量 / 参数偏移（见 `pnpm tools disasm-fn describe`） |
 | `patch.mjs` | `patch` | ★ 翻译 patch 的查询 / **提取（唯一写入口）** / 复验 / **视图（`data`·`src`）与全库检索**（见 `pnpm tools patch describe` 与 `tools/patch.md`） |
+| `script-positions.mjs` | `script-positions` | ★ **脚本内位置（`pos`）的锚表 → 生成物**：`tools/script-positions.json` 是真源，`gen --write` 重写 `apps/emulator-lift/scripts/plugins/lib/script-positions.ts`；`check` 红 = 忘了 gen（见 `pnpm tools script-positions describe` 与 `tools/script-positions.md`） |
+| `adv-overlay-index.mjs` | `adv-overlay-index` | ★ **ADV 日文 / 页 / 站点反查索引**：基线反汇编 + patch ⇒ `dist/adv-overlay/**`（生成物，宿主按 `(script,pos)` 懒查日文；页数 / label 不符会诚实失败；见 `pnpm tools adv-overlay-index describe` 与 `tools/adv-overlay-index.md`） |
 | `ui-bake.mjs` | `ui-bake` | ★ **UI 图片烘焙链**：原始 ALF → 改图配方（`tools/ui-bake/recipes/*.json`）→ 生效版 PNG / 注回 AGF；判据是**逐像素相同**（见 `pnpm tools ui-bake describe` 与 `tools/ui-bake.md`） |
 | `release.mjs` | `release` | ★ **发行打包**：把「当前所有变更过的资源」（patch 的键 + ui-bake 的配方集 + AGERC/字体）算成**测试安装树**（ALF 硬链接）或**发给玩家的 zip**（见 `pnpm tools release describe` 与 `tools/release.md`） |
 | `old-repo-inventory.mjs` | `old-repo` | **只读旧仓**：重新实测 → `docs/00-origin/old-repo-inventory.md`；重建翻译参考快照 → `docs/01-translation/ref/`（资产散件 + `archive.zip`） |
 | `spec.mjs` | `spec` | ★ **引擎 + 二进制协议 spec**：Markdown 章节（可分发，不打包单文件）+ 协议数据 + manifest + 内部绑定/审计；effect 级覆盖校验、派生审计账 |
 | `platform.mjs` | `platform` | ★ **平台面普查**（只读）：导入函数（按 DLL）/ COM vtable 调用点（按 offset）/ 动态解析（`LoadLibrary`·`GetProcAddress`）三张表；只给坐标与计数，不做语义裁决（见 `pnpm tools platform describe`） |
+| `crash-report.mjs` | `crash-report` | **只读** macOS 崩溃报告（`.ips`）：找最新 / 全部、复制到 `.tmp/crash-reports/`、摊平 faulting thread 的帧并 `atos` 交叉核对（`--user-run` 的 host fault 会由系统写 `.ips`；见 `runtime/memory.h`） |
 | `test/*.test.mjs` | —— | 基建契约测试（`node --test`） |
 
 ★ **每个自有的结构化数据文件都有一份同名说明书**（`assets.json` → `assets.md`、`samples.json` → `samples.md`）：
@@ -115,6 +122,14 @@ pnpm tools release install --write --le-cmd "<LEProc.exe>" [--le-profile <guid>]
                                             #   顺带写 启动游戏-LE.cmd / 把 Low 完整性标签改回 Medium（见 tools/release.md §3.1）
 pnpm tools release pack    --write          # 打包给玩家 → dist/patch/<版本>.zip（+ 同名自检清单）
 ```
+
+> ★ **被信任子系统（CTest 不跑）**：`pnpm tools trusted status` 看每组的 `frozen|changed`
+> （`pnpm tools trusted mark <组> --write` 把 `at` 写成当前 HEAD）。组内文件自 `at` 起没改 ⇒
+> `apps/emulator-lift/CMakeLists.txt` **段尾**在 configure 时把该组 CTest 标 `DISABLED TRUE`
+> （`ctest -N` 计数不变，跑起来是 `***Not Run***`）；`-D LIFT_ALL_TESTS=ON` 强制全跑；git 不可用 / JSON 坏了 ⇒ 全跑。
+> `pnpm tools trusted check` 断言每个 glob 至少命中一个 tracked 文件（文件删了 / 改名了 ⇒ 该组会永久 frozen）。
+> ⛔ 删 / 禁 CTest 后必须 reconfigure（`cmake --preset windows-x64`）——否则 `mutate-check --list` 读的是旧
+> `out/CTestTestfile.cmake`，会报"守卫不存在"。
 
 > ★ **两个环境口径**（都在代码里，不靠人记）：
 > ① **不捕获子进程输出**：`stdio: 'pipe'` 在受限沙箱里要开命名管道 ⇒ `spawn EPERM`。

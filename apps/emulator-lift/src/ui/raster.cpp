@@ -54,7 +54,7 @@ char32_t nextCodepoint(const std::string& s, std::size_t* i) {
 // ⚠ 这不是最终排版质量（M4 由宿主字体重绘时再谈抗锯齿）；M0 的承诺只是"中文经宿主字体出字"。
 constexpr std::uint8_t kCoverageThreshold = 128;
 
-// ★ 防宿主级 OOM：`--ui` 脚本可以直接给 `ui.rect` 的 w/h，而 `out->rgba.assign(w*h*4)`
+// ★ 防宿主级 OOM：UI 脚本（hud 回退 / 插件 render）可以直接给 `ui.rect` 的 w/h，而 `out->rgba.assign(w*h*4)`
 //   没有上界时，`ui.rect({w:2e9,h:2e9})` 会让 `std::vector::assign` 抛 `std::length_error`
 //   （异常穿到 presenter ⇒ 连续 3 帧后 latch、停止提交），`1e6×1e6`（4 TB）则直接被系统 SIGKILL。
 //   ⇒ 在**分配之前**硬失败：这一帧 UI 失败（宿主关叠层 + 一次性 stderr），呈现照旧。
@@ -105,7 +105,7 @@ bool resolveOne(const Element& e, const CanvasOrigin& canvas, int picture_x, int
     out->font_px = scaleRef(e.font_size, canvas.scale, true);
     int w = 0;
     int h = 0;
-    if (!measureText(e.text, out->font_px, e.bold, font, &w, &h, err)) return false;
+    if (!measureText(e.text, out->font_px, e.bold, font, &w, &h, err, e.font_face)) return false;
     out->w = std::max(1, w);
     out->h = std::max(1, h);
     return true;
@@ -125,7 +125,7 @@ void putPixel(std::vector<std::uint8_t>& rgba, int width, int height, int x, int
 bool drawText(std::vector<std::uint8_t>& rgba, int img_w, int img_h, int origin_x, int origin_y,
               const Element& e, int font_px, FontEngine& font, std::string* err) {
     HostTextMetrics metrics;
-    if (!font.metrics(font_px, e.bold, &metrics)) {
+    if (!font.metrics(font_px, e.bold, &metrics, e.font_face)) {
         if (err) *err = "宿主字体不可用（LIFT_HOST_FONT_PATH）⇒ 无法栅格化 UI 文本";
         return false;
     }
@@ -135,7 +135,7 @@ bool drawText(std::vector<std::uint8_t>& rgba, int img_w, int img_h, int origin_
     while (i < e.text.size()) {
         const char32_t cp = nextCodepoint(e.text, &i);
         GlyphMask glyph;
-        if (!font.glyph(cp, font_px, e.bold, &glyph)) {
+        if (!font.glyph(cp, font_px, e.bold, &glyph, e.font_face)) {
             if (err) *err = "宿主字体不可用（LIFT_HOST_FONT_PATH）⇒ 无法栅格化 UI 文本";
             return false;
         }
@@ -172,9 +172,9 @@ bool drawsBefore(const Element& a, const Element& b) {
 }
 
 bool measureText(const std::string& text, int pixel_size, bool bold, FontEngine& font, int* w, int* h,
-                 std::string* err) {
+                 std::string* err, FontFace face) {
     HostTextMetrics metrics;
-    if (!font.metrics(pixel_size, bold, &metrics)) {
+    if (!font.metrics(pixel_size, bold, &metrics, face)) {
         if (err) *err = "宿主字体不可用（LIFT_HOST_FONT_PATH）⇒ 无法度量 UI 文本";
         return false;
     }
@@ -183,7 +183,7 @@ bool measureText(const std::string& text, int pixel_size, bool bold, FontEngine&
     while (i < text.size()) {
         const char32_t cp = nextCodepoint(text, &i);
         GlyphMask glyph;
-        if (!font.glyph(cp, pixel_size, bold, &glyph)) {
+        if (!font.glyph(cp, pixel_size, bold, &glyph, face)) {
             if (err) *err = "宿主字体不可用（LIFT_HOST_FONT_PATH）⇒ 无法度量 UI 文本";
             return false;
         }
@@ -273,6 +273,11 @@ bool rasterize(const std::vector<Element>& elements, const CanvasOrigin& canvas,
         const int ox = r.x - out->x;  // 图像内坐标
         const int oy = r.y - out->y;
         if (e.kind == ElementKind::Rect) {
+            // ★ 全透明（alpha == 0）= **不画**：这一条字面语义是"看不见的矩形"，用途是**命中区**
+            //   （`hud.js` 的 `settings…` 行 / 页面里的整行热区都这么写）。⛔ 不许把它写成
+            //   `(0,0,0,0)` —— 那会**擦掉**底下已经画好的面板 / 文本像素（叠层与 guest 的合成是
+            //   逐元素覆盖，不是逐元素混合）；`key` 仍留在 display list 里 ⇒ 命中不受影响。
+            if (e.fill.a == 0) continue;
             for (int y = 0; y < r.h; ++y) {
                 for (int x = 0; x < r.w; ++x) putPixel(out->rgba, out->w, out->h, ox + x, oy + y, e.fill);
             }

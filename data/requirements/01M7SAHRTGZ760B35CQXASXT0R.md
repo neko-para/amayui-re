@@ -2,10 +2,11 @@
 
 - id: REQ-01M7SAHRTGZ760B35CQXASXT0R
 - type: bug
-- status: open
+- status: done
 - parent: REQ-01M7JHSE82SRRH0QJ7G6GXRD0Y
+- verify: apps/emulator-lift/tests/aot_token_summary.cpp#aot-token-summary/profile-line
 - repro: apps/emulator-lift/src/aot/aot_run.cpp#pumpSyntheticEas
-- severity: S2
+- severity: S1
 - tags: [emulator-lift, aot, token]
 
 ## 现象（2026-11-19 实测，mac arm64 / RelWithDebInfo）
@@ -53,3 +54,23 @@ AotHost::run
 - ⛔ 不许把 `violations` 调成 0（改计数器 / 改打印）—— 那是掩盖，不是修。
 - 与 `REQ-01M7JFEA7J8AWQHPXTW6GB41H0` 的关系：41H0 已交付 arm / disarm / 摘要 / 守卫；本单是它判据 2
   （"真跑出非 0 ⇒ 开新单修那个越界点"）要求的那张单。
+
+## 2026-12-01 host fault（S1 证据，父级）
+
+- `out-user` 13:59（no-ret ON，part00 sha `39eb4374…`）host SIGSEGV；slide `0xE28000` 下
+  `pc=GuestHeap::alloc+0x150`，`ldr x12,[x12]`，`x12=0x6925A`；`x0=0` ⇒ `GuestToken::check`
+  返回 **false**（`bl check` 到 fault 之间没有写 x0 的指令）⇒ **alloc 跑在令牌外**。
+- 栈：`GuestHeap::alloc ← dshow::Graph::continueChain (graph.cpp:738 read_buf_=heap->alloc) ←
+  std::function invokeGuest ← GuestCallStack::resume ← pumpSyntheticEas ← run`；无 `_lift_cc_*` 帧。
+- 推断：令牌外 alloc 与音频 feeder 持令牌的 alloc/free 并发 ⇒ `free_offsets_` 红黑树 link 写成
+  `0x6925A` ⇒ 下一次遍历 `ldr` 取小整数地址炸。**不是 no-ret**（no-ret 已独立排除；重合单
+  `REQ-01M8R3ETJ451FNDEFPGP4VB2M6` 已 dropped）。
+- 该崩溃把本单从 S2 抬到 **S1**；修法 ①（resume 的 `f.cont` 包 `GuestToken::Guard`）是直接候选；
+  修后判据仍是 `--profile` 短跑 `violations=0`，并补 `violations=0` 断言。
+
+## 修复（2026-12-01）
+
+`GuestCallStack::resume` 的 `f.cont(...)` 包 `GuestToken::Guard`（`e231c12`，可重入）。`aot-token-summary/profile-line`
+现在断言 `violations==0`；实跑 `--audio off --max-frames 1 --profile` = `violations=0 max-concurrent=1`，
+`tokenhold` 主线程 41.4%（非全程持有）。宿主 fault 同时由 `--user-run` 自动交系统写 `.ips`（`76b6bf8`），
+用户无需复现步骤；若仍崩，`.ips` 用 `tools/crash-report.mjs` 取。

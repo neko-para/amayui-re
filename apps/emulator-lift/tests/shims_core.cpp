@@ -14,6 +14,8 @@
 //      `VirtualFree(MEM_RELEASE)`；`MEM_DECOMMIT` 之后重新 `MEM_COMMIT`（新提交的页必须清零）；
 //      ★ 与文档冲突的三条（REQ-01M6JJ6ZYNT6FP5ESHRTFG9HA4）：hint+COMMIT 必须先 RESERVE（487）、
 //      MEM_RELEASE 只认 LIFO（非 LIFO ⇒ 87 且后一块不受影响）、`MEM_DECOMMIT(dwSize=0)` 退整段；
+//      ★ 另：hint+`MEM_RESERVE|MEM_COMMIT` 覆盖**已提交**页（含部分重叠）⇒ 487，且不动那片内容
+//      （否则 guest 能覆盖 emulator 自己提交的 arena / heap / image / stack）；
 //   ② 错误码 / TLS：`GetLastError`/`SetLastError` 往返、`TlsAlloc` 非 `0xFFFFFFFF`、
 //      `TlsSetValue`/`TlsGetValue` 往返、`TlsFree`（含非法槽）、`Fls*` 一条、
 //      `GetCurrentThreadId`/`GetCurrentProcessId` 非 0 且稳定；
@@ -48,9 +50,9 @@
 
 #include "check.h"
 #include "fixture.h"
-#include "runtime/image.h"
-#include "runtime/machine.h"
-#include "shims/register.h"
+#include "core/image.h"
+#include "interp/machine.h"
+#include "win32-shim/register.h"
 
 namespace {
 
@@ -368,6 +370,28 @@ int main() {
         LIFT_CHECK_EQ_U32(f.m.cpu().shim.last_error, kErrInvalidAddress);
         LIFT_CHECK(!f.m.mem().committed(kUntouched, kSpan));
 
+        // ①b hint + MEM_RESERVE|MEM_COMMIT 覆盖**已提交**页 ⇒ 0 + 487（⛔ 不许把
+        //    emulator 自己提交的区域（arena / heap / image / stack）当成可预留的空地；
+        //    引擎 `sub_414AC0` 的随机槽重试就靠这条失败）。
+        f.m.cpu().shim.last_error = 0;
+        LIFT_CHECK_EQ_U32(f.call(va, {kProbe, kSpan, kMemReserve | kMemCommit, kPageReadWrite}), 0u);
+        LIFT_CHECK_EQ_U32(f.m.cpu().shim.last_error, kErrInvalidAddress);
+        LIFT_CHECK_MEM_U32(f.m.mem(), kProbe, 0xA5A5A5A5u);  // 哨兵没被清零
+        LIFT_CHECK(f.m.mem().committed(kProbe, 0x1000));     // 也没被退提交
+
+        // ①c **部分**重叠也必须拒：范围从没提交的页开始，已提交页落在中间
+        //    （⛔ 只查整段 `committed(want, reserve_span)` 会漏掉这一条）。
+        constexpr std::uint32_t kPartialBase = 0x54000000u;
+        constexpr std::uint32_t kPartialHit = 0x54008000u;  // 范围 [base, base+kSpan) 的中间
+        LIFT_CHECK(f.m.mem().commit(kPartialHit, 0x1000, lift::RegionKind::Other, "probe-partial"));
+        f.m.mem().wr32(kPartialHit, 0x5A5A5A5Au);
+        LIFT_CHECK(!f.m.mem().committed(kPartialBase, kSpan));
+        f.m.cpu().shim.last_error = 0;
+        LIFT_CHECK_EQ_U32(f.call(va, {kPartialBase, kSpan, kMemReserve | kMemCommit, kPageReadWrite}), 0u);
+        LIFT_CHECK_EQ_U32(f.m.cpu().shim.last_error, kErrInvalidAddress);
+        LIFT_CHECK(!f.m.mem().committed(kPartialBase, 0x1000));  // 开头那页没被顺手提交
+        LIFT_CHECK_MEM_U32(f.m.mem(), kPartialHit, 0x5A5A5A5Au);  // 已提交页的哨兵仍在
+
         // ② 文档的正常路径：先 MEM_RESERVE，再对**同一地址** MEM_COMMIT ⇒ 成功
         constexpr std::uint32_t kFresh = 0x52000000u;
         LIFT_CHECK_EQ_U32(f.call(va, {kFresh, kSpan, kMemReserve, kPageReadWrite}), kFresh);
@@ -380,6 +404,14 @@ int main() {
         f.m.mem().wr32(kFresh, 0x11223344u);
         LIFT_CHECK_EQ_U32(f.call(va, {kFresh, kSpan, kMemCommit, kPageReadWrite}), kFresh);
         LIFT_CHECK_MEM_U32(f.m.mem(), kFresh, 0x11223344u);
+
+        // ④ 没碰过的地址给 MEM_RESERVE|MEM_COMMIT 仍成功（防"见已提交就拒"误伤正常预留）
+        constexpr std::uint32_t kVacant = 0x53000000u;
+        LIFT_CHECK(!f.m.mem().committed(kVacant, kSpan));
+        LIFT_CHECK_EQ_U32(f.call(va, {kVacant, kSpan, kMemReserve | kMemCommit, kPageReadWrite}),
+                          kVacant);
+        LIFT_CHECK(f.m.mem().committed(kVacant, kSpan));
+        LIFT_CHECK_MEM_U32(f.m.mem(), kVacant, 0u);  // 新提交的页清零
         LIFT_CHECK(f.ok);
     }
 

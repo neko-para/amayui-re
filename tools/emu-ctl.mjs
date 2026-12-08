@@ -10,7 +10,7 @@
  *     逐个 `127.0.0.1:<port>` 连一次并校验 `hello.nonce` / `hello.pid`（`list` 的 1.5 s 预算）；
  *   · **传输** = Node **内置 `WebSocket`**（Node ≥ 21；⛔ 零新依赖、⛔ 不 spawn 子进程 —— §5.1）；
  *   · **命令** = 连接后**先读 `hello`** 才发；每条 `res` 校验 `nonce == hello.nonce`（不一致 ⇒ 退出码 2）。
- * ★ 协议真源是服务端代码 `apps/emulator-lift/src/runtime/control_ws.cpp`：
+ * ★ 协议真源是服务端代码 `apps/emulator-lift/src/win32-obj/control_ws.cpp`：
  *   请求的谓词/路径字段是**顶层** `for_ms` / `for_frames` / `path`（⛔ 不是 `{"args":{…}}`）。
  * ★ `click` 已解锁（顶层 `{op,x,y,button}`；参考坐标 1280×720；只接受暂停态）；⛔ `key` 仍是 M1 未实现
  *   （传了明确回"未实现" + 退出码 2）；
@@ -107,8 +107,8 @@ const HELP = `tools/emu-ctl.mjs — AOT 控制层客户端（Node 内置 WebSock
   pause / resume 的 res.paused_total_ms = **含当前冻结区间**。
 
 ★ **同名陷阱**：控制层 \`wait <ms>\` = 让 guest 跑 N ms 后**重停**（等价 resume --for-ms）；
-  \`--input-plan\` 里的 \`wait\` 是**配方 DSL 的一条 deadline**。两者**不是一回事**，
-  ⛔ 不要把这里的 wait 实现成"往 InputPlan 里塞一条 step"。
+  （历史对照：\`--input-plan\` 的 \`wait\` 是**配方 DSL 的一条 deadline** —— 那个入口已退役。）
+  两者**不是一回事**，⛔ 不要把这里的 wait 实现成"往控制层输入队列里塞一条动作"。
   ⚠ \`wait\` 与 \`resume --for-ms\` 一样**要求端点已暂停**（它不自己先 pause；先 \`pause\` 或 \`sample\`）。
   ⛔ 验收判据不要用 wait：要能红就用 sample 的 script/pos、state_seq、insns。
   ★ 截图是 present 时冻结的那一帧；\`hash_still_matches\` 只回答"冻结有没有生效"，⛔ 别拿它当判据

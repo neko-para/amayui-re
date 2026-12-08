@@ -25,8 +25,8 @@
 
 #include "check.h"
 #include "fixture.h"
-#include "runtime/pe_resource.h"
-#include "shims/register.h"
+#include "core/pe_resource.h"
+#include "win32-shim/register.h"
 
 namespace {
 

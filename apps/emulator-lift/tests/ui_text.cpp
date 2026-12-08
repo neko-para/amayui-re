@@ -12,7 +12,7 @@
 //   ③ **字体缺失 = 硬失败**：把宿主字体配置置空后，`rasterize` 返回 **false + 非空 err**
 //      （⛔ 不静默画空白）。红了 ⇒ R5 的"字体缺失 ⇒ 启动硬错"没有落到实现上。
 //   ④ **超大 rect = 本帧 UI 失败（⛔ 不穿给宿主）**：`builder.rect(..., 1000000, 1000000, ...)` 喂
-//      `rasterize` ⇒ false + 非空 err + 不分配像素。红了 ⇒ `--ui` 脚本的 `ui.rect({w:1e6,h:1e6})`
+//      `rasterize` ⇒ false + 非空 err + 不分配像素。红了 ⇒ UI 脚本的 `ui.rect({w:1e6,h:1e6})`
 //      又能触发宿主级超大分配（`std::length_error` / SIGKILL）。
 //      ★ 这一条与字体无关（Rect 不走向度量）⇒ 在字体可用性判断**之前**跑。
 // ★ B（2026-11-18）：HUD 的版式 / 内容归外置脚本 `scripts/ui/hud.js`（C++ 侧不再有"行 → list"的
@@ -23,7 +23,7 @@
 #include <vector>
 
 #include "check.h"
-#include "runtime/font.h"
+#include "host/font.h"
 #include "ui/canvas.h"
 #include "ui/element.h"
 #include "ui/raster.h"
@@ -69,6 +69,75 @@ void caseChineseCoverage(lift::FontEngine& font) {
             lift_test::failf(__FILE__, __LINE__, "U+%04X 的覆盖率是空的（点阵路径会这样）", cp);
         }
     }
+}
+
+// ---- ①-2 标准 face：`FontFace::Std` 能取字 / 度量；未配置或文件不存在 ⇒ 退回 host ----
+// ★ 用**现有宿主字体路径**冒充 std（`FontConfig::std_path = regular_path`）⇒ pure 档**不依赖 Sarasa**
+//   的解压产物在场；它验的是"标准 face 通道 / 缓存维度 / 退回 host"这三条机制，不是某个字形设计。
+// ★ `Jp` 是 `Std` 的兼容别名（旧调用不打断）：两者必须是同一个选择器。
+bool sameGlyph(const lift::GlyphMask& a, const lift::GlyphMask& b) {
+    return a.black_box_x == b.black_box_x && a.black_box_y == b.black_box_y &&
+           a.origin_x == b.origin_x && a.origin_y == b.origin_y && a.advance == b.advance &&
+           a.coverage == b.coverage;
+}
+
+void caseStdFace() {
+    // ★ 别名判据：`Jp == Std`（同一枚举值 ⇒ 同一缓存键 / 同一份 face）。
+    LIFT_CHECK(lift::FontFace::Jp == lift::FontFace::Std);
+    const lift::FontConfig saved = lift::fontConfig();
+    {
+        lift_test::g_current_case = "ui-text/std-face-host-standin";
+        lift::FontConfig cfg = saved;
+        cfg.std_path = saved.regular_path;  // 冒充：同一份文件既是 host 也是 std
+        lift::fontSetConfig(cfg);
+        lift::FontEngine engine;
+        LIFT_CHECK(engine.fontFileAvailable(false, lift::FontFace::Std));
+        lift::GlyphMask host;
+        lift::GlyphMask std_glyph;
+        LIFT_CHECK(engine.glyph(static_cast<char32_t>(kTian), 16, false, &host, lift::FontFace::Host));
+        LIFT_CHECK(engine.glyph(static_cast<char32_t>(kTian), 16, false, &std_glyph, lift::FontFace::Std));
+        // 同一份文件 ⇒ 逐字段相同（也证明 std 通道没有走另一套栅格化 / 另一份基线补偿）。
+        LIFT_CHECK(sameGlyph(host, std_glyph));
+        lift::HostTextMetrics host_m;
+        lift::HostTextMetrics std_m;
+        LIFT_CHECK(engine.metrics(16, false, &host_m, lift::FontFace::Host));
+        LIFT_CHECK(engine.metrics(16, false, &std_m, lift::FontFace::Std));
+        LIFT_CHECK_EQ_I64(std_m.ascent, host_m.ascent);
+        LIFT_CHECK_EQ_I64(std_m.height, host_m.height);
+    }
+    {
+        lift_test::g_current_case = "ui-text/std-face-unconfigured-falls-back";
+        lift::FontConfig cfg = saved;
+        cfg.std_path.clear();  // 未配置 ⇒ Std 退回 host（同字宽 / 不崩）
+        lift::fontSetConfig(cfg);
+        lift::FontEngine engine;
+        LIFT_CHECK(!engine.fontFileAvailable(false, lift::FontFace::Std));
+        lift::GlyphMask host;
+        lift::GlyphMask std_glyph;
+        LIFT_CHECK(engine.glyph(static_cast<char32_t>(kTian), 16, false, &host, lift::FontFace::Host));
+        LIFT_CHECK(engine.glyph(static_cast<char32_t>(kTian), 16, false, &std_glyph, lift::FontFace::Std));
+        LIFT_CHECK(sameGlyph(host, std_glyph));
+        lift::HostTextMetrics host_m;
+        lift::HostTextMetrics std_m;
+        LIFT_CHECK(engine.metrics(16, false, &host_m, lift::FontFace::Host));
+        LIFT_CHECK(engine.metrics(16, false, &std_m, lift::FontFace::Std));
+        LIFT_CHECK_EQ_I64(std_m.ascent, host_m.ascent);
+        LIFT_CHECK_EQ_I64(std_m.height, host_m.height);
+    }
+    {
+        lift_test::g_current_case = "ui-text/std-face-missing-file-falls-back";
+        lift::FontConfig cfg = saved;
+        cfg.std_path = saved.regular_path + ".does-not-exist";  // 文件不存在 ⇒ 一行 warn + 退回 host
+        lift::fontSetConfig(cfg);
+        lift::FontEngine engine;
+        LIFT_CHECK(!engine.fontFileAvailable(false, lift::FontFace::Std));
+        lift::GlyphMask host;
+        lift::GlyphMask std_glyph;
+        LIFT_CHECK(engine.glyph(static_cast<char32_t>(kTian), 16, false, &host, lift::FontFace::Host));
+        LIFT_CHECK(engine.glyph(static_cast<char32_t>(kTian), 16, false, &std_glyph, lift::FontFace::Std));
+        LIFT_CHECK(sameGlyph(host, std_glyph));
+    }
+    lift::fontSetConfig(saved);
 }
 
 // ---- ② display list → 宿主字体栅格化（最终像素）+ 画布原点 ----
@@ -170,6 +239,7 @@ int main() {
         LIFT_SKIP("缺宿主字体 Amayui-CN_cnjp.ttf（LIFT_HOST_FONT_PATH / corpus/assets/fonts）");
     }
     caseChineseCoverage(font);
+    caseStdFace();
     caseRaster(font);
     caseFontMissing();
     return lift_test::finish("ui-text");

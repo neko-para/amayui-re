@@ -5,7 +5,7 @@
 - status: done
 - parent: REQ-01M6H6G6DSRG1ZRD810Z0HTH8V
 - verify: apps/emulator-lift/tests/d3d9.cpp#d3d9/checkdeviceformat-truthful
-- repro: apps/emulator-lift/src/shims/d3d9.cpp#shimCheckDeviceFormat
+- repro: apps/emulator-lift/src/win32-shim/d3d9.cpp#shimCheckDeviceFormat
 - severity: S3
 - tags: [emulator-lift d3d9 caps]
 

@@ -15,7 +15,7 @@
 
 ## 现状（2026-11-14 按内容核；该文件同日被并行改动挪过行，行号重核过）
 
-- 聚合在 `apps/emulator-lift/src/runtime/d3d9_pipeline.cpp:4275-4286`：`rasterQueue` **之后**遍历 `gpu_vertices`，
+- 聚合在 `apps/emulator-lift/src/win32-obj/d3d9_pipeline.cpp:4275-4286`：`rasterQueue` **之后**遍历 `gpu_vertices`，
   取 `v.a * 255`（`GpuRasterVertex::a` 是 0..1）。统计对象是 `push_tri` 写的**顶点 diffuse α**（`:4040` 的 `tf_a` /
   `:4045` 的 `v.a / 255.0`）；`CVertex` 的 α 缺省 **255**（`:829`）。
 - `n` = **顶点数**（不是像素数），且**面积不加权**：两个像素的三角形与满屏三角形等权。
@@ -28,7 +28,7 @@
 ## 旧口径（CPU 光栅时代，代码已删）
 
 `writeShadedPixel` 里**逐像素、stage 数学之后**的 `c.a`
-（`git show 4f1bc7e^:apps/emulator-lift/src/runtime/d3d9_pipeline.cpp` 的 `:1342` → `:1370 const PixelRGBA c = shade();`
+（`git show 4f1bc7e^:apps/emulator-lift/src/win32-obj/d3d9_pipeline.cpp` 的 `:1342` → `:1370 const PixelRGBA c = shade();`
 → `:1371-1379` 逐像素累加）；`n` = **像素数**。
 ⇒ 旧 `fa=` 数的是**进入混合单元的 α**；新 `fa=` 数的是**交进后端的顶点 α**。
 

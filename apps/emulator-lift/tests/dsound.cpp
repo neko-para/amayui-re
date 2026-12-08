@@ -36,8 +36,8 @@
 #endif
 
 #include "check.h"
-#include "runtime/machine.h"
-#include "shims/register.h"
+#include "interp/machine.h"
+#include "win32-shim/register.h"
 
 namespace {
 

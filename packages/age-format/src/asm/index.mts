@@ -42,6 +42,17 @@ export { readHeader, S5_SIG4, HEADER_LEN_V4, HEADER_LEN_V5 } from './header.mts'
 export type { ByteSource, ByteView, Header, HeaderFields } from './header.mts';
 export { assemble, writeHeaderBytes } from './assemble.mts';
 
+/**
+ * ★ U8HDR：`u"…"` 的元数据（ASCII 载荷）与 UTF-8 编解码。
+ * 工具 / 测试 / C++ 侧对照实现都从这里取 —— 字节格式只有这一份真源（见 `utf8-meta.mts` 头注）。
+ */
+export {
+  UTF8_METADATA_MAGIC, UTF8_METADATA_VERSION,
+  fnv1a32, hashHex, encodeUtf8, decodeUtf8, decodeUtf8Lossy,
+  formatUtf8Metadata, parseUtf8Metadata, parseUtf8MetadataBytes, readUtf8Metadata,
+} from './utf8-meta.mts';
+export type { Utf8Entry, Utf8Metadata } from './utf8-meta.mts';
+
 /** ★ 字节原语也从入口再导出：消费方要比字节时**不必** `Buffer.from()` 抄一份（见 `bytes.mts` 头注） */
 export {
   bytesEqual, concatBytes, copyBytes, decodeLatin1, encodeLatin1, toBytes, ByteReader, ByteWriter,

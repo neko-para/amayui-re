@@ -19,6 +19,9 @@
 //     ⛔ 没有 fallback、⛔ 没有"哈希没中就去线性扫一遍"。
 #include "aot/aot_dispatch.h"
 
+#include "aot/call_diag.h"  // 临时诊断（`LIFT_CALL_DIAG=1`）：S7 宿主调用路径的 per-function 计数
+#include "host/instr_hook.h"  // ★ S0：注入面可见性（`instrHookSetInjectionSites`）
+
 #include <mutex>
 
 namespace lift {
@@ -65,6 +68,16 @@ constexpr AotEntry kTable[] = {
 #undef LIFT_AOT_ENTRY
 
 constexpr std::size_t kTableSize = sizeof(kTable) / sizeof(kTable[0]);
+
+// ★ 构建期库内建表（`lift_pin.h` 的 X-macro 列表；数量为 0 时没有 list 宏）。
+#if LIFT_AOT_PIN_INTRINSICS > 0
+#define LIFT_AOT_INTRINSIC_ROW(ea_, name_) AotIntrinsic{ea_, name_},
+constexpr AotIntrinsic kIntrinsics[] = {
+    LIFT_AOT_PIN_INTRINSIC_LIST(LIFT_AOT_INTRINSIC_ROW)};
+#undef LIFT_AOT_INTRINSIC_ROW
+#else
+constexpr AotIntrinsic kIntrinsics[] = {{0u, ""}};  // 只为让 `sizeof` 合法；count 由 PIN 宏给出
+#endif
 
 // ★ 升序是"同输入同字节"的一部分（生成器已保证）⇒ 编译期钉住（不是运行期抽查）。
 constexpr bool tableIsSorted() {
@@ -214,9 +227,42 @@ std::uint64_t pinnedFunctions() {
 #endif
 }
 
+std::size_t pinnedIntrinsicCount() {
+#ifdef LIFT_AOT_HAS_GENERATED
+    return static_cast<std::size_t>(LIFT_AOT_PIN_INTRINSICS);
+#else
+    return 0;
+#endif
+}
+
+// ★ S0（缺陷 3）：`lift_pin.h` 的注入站点数。没有生成物 ⇒ 0（这一趟根本没有 AOT 形状）。
+std::uint32_t pinnedInstrHookSites() {
+#ifdef LIFT_AOT_HAS_GENERATED
+    return static_cast<std::uint32_t>(LIFT_AOT_PIN_INSTR_HOOK_SITES);
+#else
+    return 0u;
+#endif
+}
+
+AotIntrinsic pinnedIntrinsic(std::size_t index) {
+#ifdef LIFT_AOT_HAS_GENERATED
+    if (index < pinnedIntrinsicCount()) return kIntrinsics[index];
+#else
+    (void)index;
+#endif
+    return AotIntrinsic{};
+}
+
 std::size_t tableSize() { return kTableSize; }
 
-void ensureDispatchTable() { buildSlotsOnce(); }
+void ensureDispatchTable() {
+    buildSlotsOnce();
+    // ★ S0（缺陷 3）：把"这一趟到底注入了几个 `lift_instr_hook` 站点"从构建期带到运行期。
+    //   调用点 = 本函数（AOT 臂唯一的初始化路径，`AotHost::run()` 在起 feeder 之前调它；
+    //   `lift_pin.h` 就在本 TU 里，⛔ 不在别处再解析一次 pin）。
+    //   0 ⇒ `ctx.at` / `ctx.once` 当场 `no_injection`（⛔ 不是"装上了、永远 hits=0"）。
+    lift::instrHookSetInjectionSites(pinnedInstrHookSites());
+}
 
 std::size_t tableCapacity() { return kTablePtr != nullptr ? kSlotCount : 0; }
 
@@ -282,6 +328,13 @@ LiftFn lookup(std::uint32_t ea, DispatchStats& stats, std::uint64_t* comparisons
 // ★ S7：与 `lookup` **逐字相同**的查找，只是不记 trampoline 的派发账（改记 `lift_dyn_*`）。
 //   ⛔ 不要把它实现成"调 lookup 再减计数"：那会同时弄脏 max_probes / comparisons。
 LiftFn lookupUncounted(std::uint32_t ea) {
+    // ★ 临时诊断（`LIFT_CALL_DIAG=1`）：S7 之后 `call` 站点走 `lift_dyn` **不回派发循环**
+    //   ⇒ 派发计数看不到它们。这里补记"到该 EA 的一次调用"。
+    //   ★ 两级判定：`on()`（普通全局 bool，缺省档一次 load）在前；`active()`（thread_local）
+    //     只在 opt-in 时才读 —— 缺省档不碰 TLS。`active()` 是 thread_local ⇒ 音频 feeder 线程
+    //     （`aot_feeder.cpp` 也调本函数）永远看到自己的 false ⇒ 不写共享状态、无数据竞争；
+    //     代价 = feeder 线程的调用不计入（本诊断只保证 `--audio off`）。
+    if (call_diag::on() && call_diag::active()) call_diag::noteHostCall(ea);
     // ★ lift-opt #6：**自己那份** memo（与 `lookup` 的分开 ⇒ 不会把 `probes=0` 写进带补计的那份）。
     //   命中时只补 `lift_dyn_lookups`；未命中仍按原路径记 `lift_dyn_misses`。
     if (ea == t_lift_dyn_memo.ea && t_lift_dyn_memo.fn != nullptr) {

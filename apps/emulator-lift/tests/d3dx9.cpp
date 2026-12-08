@@ -34,6 +34,9 @@
 //      （出参必须被复位）。
 //   ②e **上传失败**的失败面（`createTextureState` 成功、8 B `D3DLOCKED_RECT` 失败）⇒ 回滚
 //      arena + 状态块，`E_FAIL`，机器不停。
+//   ②f BMP / DDS 真解码 + 上传（`REQ-01M8ZF6KDCFQK0K8JQ0SDE7NP1`）：BMP 16/24/32bpp（含 32bpp
+//      alpha 全 0 ⇒ X8R8G8B8）与 DDS 16/32bpp（masks / pitch）逐像素断言；失败矩阵
+//      （截断 / bfOffBits 越界 / DXT1 / 超上限）⇒ E_FAIL、机器没停、不留半张纹理。
 //   ⑤ 纹理簇（`D3DXCreateTexture` → IDirect3DTexture9）：GetLevelDesc 的 D3DSURFACE_DESC 字段
 //      与 `.lst` 0x48AD2A/0x48AD2D 的读法一致；LockRect 给出 guest 指针；**纹理 × 调制色**
 //      的像素级断言（`--gpu` 臂）；纹理在批次里 AddRef / 合成后对称 Release。
@@ -57,13 +60,13 @@
 
 #include "check.h"
 #include "gpu_arm.h"
-#include "runtime/d3d9.h"
-#include "runtime/d3d9_pipeline.h"  // 混合状态常量（kRsSrcBlend / kBlendSrcAlpha …）
-#include "runtime/d3dx9_sprite.h"
-#include "runtime/machine.h"
-#include "runtime/png_decode.h"
-#include "runtime/surface.h"
-#include "shims/register.h"
+#include "win32-obj/d3d9.h"
+#include "win32-obj/d3d9_pipeline.h"  // 混合状态常量（kRsSrcBlend / kBlendSrcAlpha …）
+#include "win32-obj/d3dx9_sprite.h"
+#include "interp/machine.h"
+#include "win32-obj/png_decode.h"
+#include "core/surface.h"
+#include "win32-shim/register.h"
 
 namespace {
 
@@ -1480,6 +1483,468 @@ void caseTextureUploadRollback() {
 }
 
 // ---------------------------------------------------------------------------------------
+// ②f BMP / DDS 的**真解码 + 上传**（`REQ-01M8ZF6KDCFQK0K8JQ0SDE7NP1`）
+//
+// 夹具按源公式**现场生成**最小 BMP / DDS（头 + 像素都由测试代码写），⛔ 不是把解码输出抄成
+// expected；形状与 `d3dx9/texture-from-memory-png` 对齐（S_OK → TextureInfo → 逐像素 → lock
+// 不变量 → Release 回收）。
+//
+// 判据（红了意味着什么）：
+//   · BMP 24bpp：7×5（行尾 3 B padding）、**自下而上**、每像素 B/G/R 可区分 ⇒ 行翻正 / 通道序 /
+//     padding 丢弃任一错都红；格式 X8R8G8B8。
+//   · BMP 32bpp 带 alpha ⇒ A8R8G8B8、alpha 逐像素；**alpha 全 0 ⇒ X8R8G8B8、A 字节写成 255**
+//     （钉住 D3DX 的公开 alpha 判据，⛔ 不要删）。
+//   · BMP 16bpp RGB555：纯色 + 中间值按 5→8 扩展公式断言；格式 X8R8G8B8。
+//   · DDS 32bpp 带 A mask ⇒ A8R8G8B8（header pitch > tight 也要读对）；无 A mask ⇒ X8R8G8B8；
+//     DDS 16bpp 565（无 A）⇒ X8R8G8B8，钉住 5/6/5 位宽。
+//   · 失败矩阵（截断 / bfOffBits 越界 / DXT1 / 超上限）⇒ E_FAIL、出参 0、机器没停、
+//     surfaces 与 guest 堆回到调用前。
+// ---------------------------------------------------------------------------------------
+void putLe16(std::vector<std::uint8_t>& b, std::size_t off, std::uint32_t v) {
+    b[off + 0] = static_cast<std::uint8_t>(v & 0xFFu);
+    b[off + 1] = static_cast<std::uint8_t>((v >> 8) & 0xFFu);
+}
+void putLe32(std::vector<std::uint8_t>& b, std::size_t off, std::uint32_t v) {
+    for (int i = 0; i < 4; ++i) b[off + static_cast<std::size_t>(i)] = static_cast<std::uint8_t>((v >> (8 * i)) & 0xFFu);
+}
+
+// BMP（BI_RGB）：`pixel(x,y)` 返回该像素的**文件原生**打包值（16bpp = RGB555；24 = R<<16|G<<8|B；
+// 32 = A<<24|R<<16|G<<8|B）。`top_down` = header 的 height 写负数（行序自上而下）。
+template <typename PixelFn>
+std::vector<std::uint8_t> makeBmp(std::uint32_t width, std::uint32_t height, std::uint32_t bpp,
+                                  bool top_down, PixelFn pixel) {
+    const std::uint32_t stride = ((width * bpp + 31u) / 32u) * 4u;
+    std::vector<std::uint8_t> b(54u + static_cast<std::size_t>(stride) * height, 0u);
+    b[0] = 'B';
+    b[1] = 'M';
+    putLe32(b, 2, static_cast<std::uint32_t>(b.size()));
+    putLe32(b, 10, 54u);
+    putLe32(b, 14, 40u);
+    putLe32(b, 18, width);
+    putLe32(b, 22, top_down ? (0u - height) : height);
+    putLe16(b, 26, 1u);  // biPlanes
+    putLe16(b, 28, bpp);
+    putLe32(b, 30, 0u);  // BI_RGB
+    putLe32(b, 34, stride * height);
+    for (std::uint32_t y = 0; y < height; ++y) {
+        const std::uint32_t source_row = top_down ? y : (height - 1u - y);
+        std::uint8_t* const line = b.data() + 54u + static_cast<std::size_t>(source_row) * stride;
+        for (std::uint32_t x = 0; x < width; ++x) {
+            const std::uint32_t v = pixel(x, y);
+            if (bpp == 16u) {
+                line[x * 2u + 0u] = static_cast<std::uint8_t>(v & 0xFFu);
+                line[x * 2u + 1u] = static_cast<std::uint8_t>((v >> 8) & 0xFFu);
+            } else if (bpp == 24u) {
+                line[x * 3u + 0u] = static_cast<std::uint8_t>(v & 0xFFu);
+                line[x * 3u + 1u] = static_cast<std::uint8_t>((v >> 8) & 0xFFu);
+                line[x * 3u + 2u] = static_cast<std::uint8_t>((v >> 16) & 0xFFu);
+            } else {
+                putLe32(b, static_cast<std::size_t>(line - b.data()) + x * 4u, v);
+            }
+        }
+    }
+    return b;
+}
+
+// DDS（DDPF_RGB，fourCC=0）：行序 top-down；`pitch` = header 的 dwPitchOrLinearSize（>= tight）。
+template <typename PixelFn>
+std::vector<std::uint8_t> makeDds(std::uint32_t width, std::uint32_t height, std::uint32_t bitcount,
+                                  std::uint32_t rmask, std::uint32_t gmask, std::uint32_t bmask,
+                                  std::uint32_t amask, std::uint32_t pitch, PixelFn pixel) {
+    std::vector<std::uint8_t> b(128u + static_cast<std::size_t>(pitch) * height, 0u);
+    b[0] = 'D';
+    b[1] = 'D';
+    b[2] = 'S';
+    b[3] = ' ';
+    putLe32(b, 4, 124u);
+    putLe32(b, 8, 0x1007u);  // CAPS | HEIGHT | WIDTH | PIXELFORMAT
+    putLe32(b, 12, height);
+    putLe32(b, 16, width);
+    putLe32(b, 20, pitch);
+    putLe32(b, 76, 32u);  // pixel format size
+    putLe32(b, 80, 0x40u | (amask != 0u ? 0x1u : 0u));  // DDPF_RGB (+ DDPF_ALPHAPIXELS)
+    putLe32(b, 84, 0u);  // fourCC = 0（未压缩）
+    putLe32(b, 88, bitcount);
+    putLe32(b, 92, rmask);
+    putLe32(b, 96, gmask);
+    putLe32(b, 100, bmask);
+    putLe32(b, 104, amask);
+    for (std::uint32_t y = 0; y < height; ++y) {
+        std::uint8_t* const line = b.data() + 128u + static_cast<std::size_t>(y) * pitch;
+        for (std::uint32_t x = 0; x < width; ++x) {
+            const std::uint32_t v = pixel(x, y);
+            for (std::uint32_t i = 0; i < bitcount / 8u; ++i) {
+                line[x * (bitcount / 8u) + i] = static_cast<std::uint8_t>((v >> (8u * i)) & 0xFFu);
+            }
+        }
+    }
+    return b;
+}
+
+void caseTextureFromMemoryBmp() {
+    lift_test::g_current_case = "d3dx9/texture-from-memory-bmp";
+    Fixture f;
+    const bool booted = f.boot();
+    LIFT_CHECK(booted);
+    if (!booted) return;
+    const std::uint32_t d3d9 = f.createDirect3D();
+    LIFT_CHECK_NE_U32(d3d9, 0u);
+    if (d3d9 == 0) return;
+    Fixture::Device dev;
+    LIFT_CHECK(f.createDevice(d3d9, 1280, 720, lift::d3d9::kFmtX8R8G8B8, &dev));
+    if (dev.object == 0) return;
+
+    const std::size_t surfaces_before = f.m.surfaces().surfaceCount();
+    const std::uint32_t heap_before = f.m.heap().bytesInUse();
+    auto readTexel = [&f](const lift::d3d9::TextureInfo& ti, std::uint32_t x, std::uint32_t y) {
+        return f.m.mem().rd32(ti.arena + y * ti.pitch + x * 4u);
+    };
+    auto checkLockInvariants = [](const lift::d3d9::TextureInfo& ti, std::uint32_t w, std::uint32_t h) {
+        LIFT_CHECK_EQ_U32(ti.locks, 1u);
+        LIFT_CHECK(!ti.locked);
+        LIFT_CHECK_NE_U32(ti.version, 0u);
+        LIFT_CHECK_EQ_U32(ti.write_version, ti.version);
+        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(ti.write_rect[0]), 0u);
+        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(ti.write_rect[1]), 0u);
+        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(ti.write_rect[2]), w);
+        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(ti.write_rect[3]), h);
+    };
+
+    // ── 24bpp：7×5（stride 24 = 21 + 3 B padding），自下而上 ─────────────────────────────
+    auto bmp24_pixel = [](std::uint32_t x, std::uint32_t y) {
+        const std::uint32_t r = 10u + 17u * x + 3u * y;
+        const std::uint32_t g = 40u + 5u * x + 11u * y;
+        const std::uint32_t b = 90u + 13u * x + 7u * y;
+        return (r << 16) | (g << 8) | b;
+    };
+    const std::vector<std::uint8_t> bmp24 = makeBmp(7u, 5u, 24u, false, bmp24_pixel);
+    const std::uint32_t bmp24_ea = f.placeBytes(bmp24);
+    const std::uint32_t out24 = f.placeU32(0xDEADBEEFu);
+    LIFT_CHECK_EQ_U32(f.callExport(kProcD3DXCreateTextureFromFileInMemory,
+                                   {dev.object, bmp24_ea, static_cast<std::uint32_t>(bmp24.size()), out24}),
+                      lift::d3d9::kOk);
+    const std::uint32_t tex24 = f.m.mem().rd32(out24);
+    LIFT_CHECK_NE_U32(tex24, 0u);
+    if (tex24 != 0) {
+        lift::d3d9::TextureInfo ti;
+        LIFT_CHECK(lift::d3d9::textureInfo(f.m.cpu(), tex24, &ti, nullptr));
+        LIFT_CHECK_EQ_U32(ti.width, 7u);
+        LIFT_CHECK_EQ_U32(ti.height, 5u);
+        LIFT_CHECK_EQ_U32(ti.format, lift::d3d9::kFmtX8R8G8B8);
+        LIFT_CHECK_EQ_U32(ti.levels, 1u);
+        checkLockInvariants(ti, 7u, 5u);
+        for (std::uint32_t y = 0; y < 5u; ++y) {
+            for (std::uint32_t x = 0; x < 7u; ++x) {
+                const std::uint32_t v = bmp24_pixel(x, y);
+                // guest 的 X8R8G8B8 内存 = B,G,R,X ⇒ rd32 = A<<24|R<<16|G<<8|B；X 采样不看 A，
+                // 这里按 255 断言（写入路径把 A 写有定义）。
+                LIFT_CHECK_EQ_U32(readTexel(ti, x, y),
+                                  (255u << 24) | (((v >> 16) & 0xFFu) << 16) | (((v >> 8) & 0xFFu) << 8) | (v & 0xFFu));
+            }
+        }
+        LIFT_CHECK_EQ_U32(f.method(tex24, 0x08u, {}), 0u);  // Release
+        LIFT_CHECK(!f.m.cpu().com->find(tex24));
+    }
+    LIFT_CHECK_EQ_U32(f.m.surfaces().surfaceCount(), surfaces_before);
+    LIFT_CHECK_EQ_U32(f.m.heap().bytesInUse(), heap_before);
+
+    // ── 32bpp 带 alpha：A8R8G8B8 + alpha 逐像素 ─────────────────────────────────────────
+    auto bmp32_alpha_pixel = [](std::uint32_t x, std::uint32_t y) {
+        const std::uint32_t r = 11u + 9u * x + 2u * y;
+        const std::uint32_t g = 33u + 7u * x + 13u * y;
+        const std::uint32_t b = 77u + 5u * x + 19u * y;
+        const std::uint32_t a = 1u + (x + 2u * y) % 250u;  // 全 0 以外、逐像素不同
+        return (a << 24) | (r << 16) | (g << 8) | b;
+    };
+    const std::vector<std::uint8_t> bmp32a = makeBmp(5u, 4u, 32u, false, bmp32_alpha_pixel);
+    const std::uint32_t bmp32a_ea = f.placeBytes(bmp32a);
+    const std::uint32_t out32a = f.placeU32(0xDEADBEEFu);
+    LIFT_CHECK_EQ_U32(
+        f.callExport(kProcD3DXCreateTextureFromFileInMemory,
+                     {dev.object, bmp32a_ea, static_cast<std::uint32_t>(bmp32a.size()), out32a}),
+        lift::d3d9::kOk);
+    const std::uint32_t tex32a = f.m.mem().rd32(out32a);
+    LIFT_CHECK_NE_U32(tex32a, 0u);
+    if (tex32a != 0) {
+        lift::d3d9::TextureInfo ti;
+        LIFT_CHECK(lift::d3d9::textureInfo(f.m.cpu(), tex32a, &ti, nullptr));
+        LIFT_CHECK_EQ_U32(ti.format, lift::d3d9::kFmtA8R8G8B8);
+        LIFT_CHECK_EQ_U32(ti.width, 5u);
+        LIFT_CHECK_EQ_U32(ti.height, 4u);
+        for (std::uint32_t y = 0; y < 4u; ++y) {
+            for (std::uint32_t x = 0; x < 5u; ++x) {
+                LIFT_CHECK_EQ_U32(readTexel(ti, x, y), bmp32_alpha_pixel(x, y));
+            }
+        }
+        LIFT_CHECK_EQ_U32(f.method(tex32a, 0x08u, {}), 0u);
+    }
+
+    // ── 32bpp alpha 全 0 ⇒ X8R8G8B8（A 字节 255）—— 钉住 D3DX 的 alpha 判据 ─────────────
+    auto bmp32_noalpha_pixel = [](std::uint32_t x, std::uint32_t y) {
+        const std::uint32_t r = 21u + 5u * x + 3u * y;
+        const std::uint32_t g = 61u + 11u * x + 7u * y;
+        const std::uint32_t b = 101u + 13u * x + 2u * y;
+        return (0u << 24) | (r << 16) | (g << 8) | b;  // alpha 字节全 0
+    };
+    const std::vector<std::uint8_t> bmp32z = makeBmp(5u, 4u, 32u, false, bmp32_noalpha_pixel);
+    const std::uint32_t bmp32z_ea = f.placeBytes(bmp32z);
+    const std::uint32_t out32z = f.placeU32(0xDEADBEEFu);
+    LIFT_CHECK_EQ_U32(
+        f.callExport(kProcD3DXCreateTextureFromFileInMemory,
+                     {dev.object, bmp32z_ea, static_cast<std::uint32_t>(bmp32z.size()), out32z}),
+        lift::d3d9::kOk);
+    const std::uint32_t tex32z = f.m.mem().rd32(out32z);
+    LIFT_CHECK_NE_U32(tex32z, 0u);
+    if (tex32z != 0) {
+        lift::d3d9::TextureInfo ti;
+        LIFT_CHECK(lift::d3d9::textureInfo(f.m.cpu(), tex32z, &ti, nullptr));
+        LIFT_CHECK_EQ_U32(ti.format, lift::d3d9::kFmtX8R8G8B8);
+        for (std::uint32_t y = 0; y < 4u; ++y) {
+            for (std::uint32_t x = 0; x < 5u; ++x) {
+                const std::uint32_t v = bmp32_noalpha_pixel(x, y);
+                LIFT_CHECK_EQ_U32(readTexel(ti, x, y),
+                                  (255u << 24) | (((v >> 16) & 0xFFu) << 16) | (((v >> 8) & 0xFFu) << 8) | (v & 0xFFu));
+            }
+        }
+        LIFT_CHECK_EQ_U32(f.method(tex32z, 0x08u, {}), 0u);
+    }
+    LIFT_CHECK_EQ_U32(f.m.surfaces().surfaceCount(), surfaces_before);
+    LIFT_CHECK_EQ_U32(f.m.heap().bytesInUse(), heap_before);
+
+    // ── 16bpp BI_RGB = RGB555：纯色 + 中间值（5→8：v*255/31，floor）───────────────────────
+    const std::uint16_t rgb555[2][3] = {{0x7C00u, 0x03E0u, 0x001Fu},   // 纯红 / 纯绿 / 纯蓝
+                                        {0x4104u, 0x7FFFu, 0x0000u}};  // (16,8,4) / 白 / 黑
+    auto bmp16_pixel = [&rgb555](std::uint32_t x, std::uint32_t y) {
+        return static_cast<std::uint32_t>(rgb555[y][x]);
+    };
+    const std::vector<std::uint8_t> bmp16 = makeBmp(3u, 2u, 16u, false, bmp16_pixel);
+    const std::uint32_t bmp16_ea = f.placeBytes(bmp16);
+    const std::uint32_t out16 = f.placeU32(0xDEADBEEFu);
+    LIFT_CHECK_EQ_U32(f.callExport(kProcD3DXCreateTextureFromFileInMemory,
+                                   {dev.object, bmp16_ea, static_cast<std::uint32_t>(bmp16.size()), out16}),
+                      lift::d3d9::kOk);
+    const std::uint32_t tex16 = f.m.mem().rd32(out16);
+    LIFT_CHECK_NE_U32(tex16, 0u);
+    if (tex16 != 0) {
+        lift::d3d9::TextureInfo ti;
+        LIFT_CHECK(lift::d3d9::textureInfo(f.m.cpu(), tex16, &ti, nullptr));
+        LIFT_CHECK_EQ_U32(ti.format, lift::d3d9::kFmtX8R8G8B8);
+        LIFT_CHECK_EQ_U32(ti.width, 3u);
+        LIFT_CHECK_EQ_U32(ti.height, 2u);
+        checkLockInvariants(ti, 3u, 2u);
+        auto ex5 = [](std::uint32_t v5) { return v5 * 255u / 31u; };
+        for (std::uint32_t y = 0; y < 2u; ++y) {
+            for (std::uint32_t x = 0; x < 3u; ++x) {
+                const std::uint32_t v = rgb555[y][x];
+                const std::uint32_t r = ex5((v >> 10) & 31u);
+                const std::uint32_t g = ex5((v >> 5) & 31u);
+                const std::uint32_t b = ex5(v & 31u);
+                LIFT_CHECK_EQ_U32(readTexel(ti, x, y), (255u << 24) | (r << 16) | (g << 8) | b);
+            }
+        }
+        LIFT_CHECK_EQ_U32(f.method(tex16, 0x08u, {}), 0u);
+    }
+    LIFT_CHECK_EQ_U32(f.m.surfaces().surfaceCount(), surfaces_before);
+    LIFT_CHECK_EQ_U32(f.m.heap().bytesInUse(), heap_before);
+}
+
+void caseTextureFromMemoryDds() {
+    lift_test::g_current_case = "d3dx9/texture-from-memory-dds";
+    Fixture f;
+    const bool booted = f.boot();
+    LIFT_CHECK(booted);
+    if (!booted) return;
+    const std::uint32_t d3d9 = f.createDirect3D();
+    LIFT_CHECK_NE_U32(d3d9, 0u);
+    if (d3d9 == 0) return;
+    Fixture::Device dev;
+    LIFT_CHECK(f.createDevice(d3d9, 1280, 720, lift::d3d9::kFmtX8R8G8B8, &dev));
+    if (dev.object == 0) return;
+
+    const std::size_t surfaces_before = f.m.surfaces().surfaceCount();
+    const std::uint32_t heap_before = f.m.heap().bytesInUse();
+    auto readTexel = [&f](const lift::d3d9::TextureInfo& ti, std::uint32_t x, std::uint32_t y) {
+        return f.m.mem().rd32(ti.arena + y * ti.pitch + x * 4u);
+    };
+
+    // ── 32bpp 带 A mask：pitch=24 > tight=20（验证 header pitch 分支）──────────────────────
+    auto dds32a_pixel = [](std::uint32_t x, std::uint32_t y) {
+        const std::uint32_t r = 12u + 8u * x + 5u * y;
+        const std::uint32_t g = 44u + 6u * x + 9u * y;
+        const std::uint32_t b = 88u + 4u * x + 15u * y;
+        const std::uint32_t a = 3u + 17u * x + 29u * y;
+        return (a << 24) | (r << 16) | (g << 8) | b;
+    };
+    const std::vector<std::uint8_t> dds32a =
+        makeDds(5u, 3u, 32u, 0x00FF0000u, 0x0000FF00u, 0x000000FFu, 0xFF000000u, 24u, dds32a_pixel);
+    const std::uint32_t dds32a_ea = f.placeBytes(dds32a);
+    const std::uint32_t out32a = f.placeU32(0xDEADBEEFu);
+    LIFT_CHECK_EQ_U32(
+        f.callExport(kProcD3DXCreateTextureFromFileInMemory,
+                     {dev.object, dds32a_ea, static_cast<std::uint32_t>(dds32a.size()), out32a}),
+        lift::d3d9::kOk);
+    const std::uint32_t tex32a = f.m.mem().rd32(out32a);
+    LIFT_CHECK_NE_U32(tex32a, 0u);
+    if (tex32a != 0) {
+        lift::d3d9::TextureInfo ti;
+        LIFT_CHECK(lift::d3d9::textureInfo(f.m.cpu(), tex32a, &ti, nullptr));
+        LIFT_CHECK_EQ_U32(ti.format, lift::d3d9::kFmtA8R8G8B8);
+        LIFT_CHECK_EQ_U32(ti.width, 5u);
+        LIFT_CHECK_EQ_U32(ti.height, 3u);
+        for (std::uint32_t y = 0; y < 3u; ++y) {
+            for (std::uint32_t x = 0; x < 5u; ++x) {
+                LIFT_CHECK_EQ_U32(readTexel(ti, x, y), dds32a_pixel(x, y));
+            }
+        }
+        LIFT_CHECK_EQ_U32(f.method(tex32a, 0x08u, {}), 0u);
+    }
+
+    // ── 32bpp 无 A mask：X8R8G8B8（A=255），pitch=tight=16 ────────────────────────────────
+    auto dds32x_pixel = [](std::uint32_t x, std::uint32_t y) {
+        const std::uint32_t r = 31u + 13u * x + 2u * y;
+        const std::uint32_t g = 71u + 3u * x + 11u * y;
+        const std::uint32_t b = 111u + 7u * x + 5u * y;
+        return (r << 16) | (g << 8) | b;
+    };
+    const std::vector<std::uint8_t> dds32x =
+        makeDds(4u, 3u, 32u, 0x00FF0000u, 0x0000FF00u, 0x000000FFu, 0u, 16u, dds32x_pixel);
+    const std::uint32_t dds32x_ea = f.placeBytes(dds32x);
+    const std::uint32_t out32x = f.placeU32(0xDEADBEEFu);
+    LIFT_CHECK_EQ_U32(
+        f.callExport(kProcD3DXCreateTextureFromFileInMemory,
+                     {dev.object, dds32x_ea, static_cast<std::uint32_t>(dds32x.size()), out32x}),
+        lift::d3d9::kOk);
+    const std::uint32_t tex32x = f.m.mem().rd32(out32x);
+    LIFT_CHECK_NE_U32(tex32x, 0u);
+    if (tex32x != 0) {
+        lift::d3d9::TextureInfo ti;
+        LIFT_CHECK(lift::d3d9::textureInfo(f.m.cpu(), tex32x, &ti, nullptr));
+        LIFT_CHECK_EQ_U32(ti.format, lift::d3d9::kFmtX8R8G8B8);
+        for (std::uint32_t y = 0; y < 3u; ++y) {
+            for (std::uint32_t x = 0; x < 4u; ++x) {
+                const std::uint32_t v = dds32x_pixel(x, y);
+                LIFT_CHECK_EQ_U32(readTexel(ti, x, y),
+                                  (255u << 24) | (((v >> 16) & 0xFFu) << 16) | (((v >> 8) & 0xFFu) << 8) | (v & 0xFFu));
+            }
+        }
+        LIFT_CHECK_EQ_U32(f.method(tex32x, 0x08u, {}), 0u);
+    }
+    LIFT_CHECK_EQ_U32(f.m.surfaces().surfaceCount(), surfaces_before);
+    LIFT_CHECK_EQ_U32(f.m.heap().bytesInUse(), heap_before);
+
+    // ── 16bpp 565（R5G6B5，无 A）：钉住 5/6/5 位宽（纯色 + 中间值）────────────────────────
+    const std::uint16_t rgb565[3][4] = {{0xF800u, 0x07E0u, 0x001Fu, 0xFFFFu},
+                                        {0x8410u, 0x1234u, 0x0000u, 0x7BEFu},
+                                        {0x0821u, 0x4208u, 0x2104u, 0x0001u}};
+    auto dds16_pixel = [&rgb565](std::uint32_t x, std::uint32_t y) {
+        return static_cast<std::uint32_t>(rgb565[y][x]);
+    };
+    const std::vector<std::uint8_t> dds16 =
+        makeDds(4u, 3u, 16u, 0xF800u, 0x07E0u, 0x001Fu, 0u, 8u, dds16_pixel);
+    const std::uint32_t dds16_ea = f.placeBytes(dds16);
+    const std::uint32_t out16 = f.placeU32(0xDEADBEEFu);
+    LIFT_CHECK_EQ_U32(f.callExport(kProcD3DXCreateTextureFromFileInMemory,
+                                   {dev.object, dds16_ea, static_cast<std::uint32_t>(dds16.size()), out16}),
+                      lift::d3d9::kOk);
+    const std::uint32_t tex16 = f.m.mem().rd32(out16);
+    LIFT_CHECK_NE_U32(tex16, 0u);
+    if (tex16 != 0) {
+        lift::d3d9::TextureInfo ti;
+        LIFT_CHECK(lift::d3d9::textureInfo(f.m.cpu(), tex16, &ti, nullptr));
+        LIFT_CHECK_EQ_U32(ti.format, lift::d3d9::kFmtX8R8G8B8);
+        for (std::uint32_t y = 0; y < 3u; ++y) {
+            for (std::uint32_t x = 0; x < 4u; ++x) {
+                const std::uint32_t v = rgb565[y][x];
+                const std::uint32_t r = ((v >> 11) & 31u) * 255u / 31u;
+                const std::uint32_t g = ((v >> 5) & 63u) * 255u / 63u;
+                const std::uint32_t b = (v & 31u) * 255u / 31u;
+                LIFT_CHECK_EQ_U32(readTexel(ti, x, y), (255u << 24) | (r << 16) | (g << 8) | b);
+            }
+        }
+        LIFT_CHECK_EQ_U32(f.method(tex16, 0x08u, {}), 0u);
+    }
+    LIFT_CHECK_EQ_U32(f.m.surfaces().surfaceCount(), surfaces_before);
+    LIFT_CHECK_EQ_U32(f.m.heap().bytesInUse(), heap_before);
+}
+
+void caseTextureFromMemoryBad() {
+    lift_test::g_current_case = "d3dx9/texture-from-memory-bad";
+    Fixture f;
+    const bool booted = f.boot();
+    LIFT_CHECK(booted);
+    if (!booted) return;
+    const std::uint32_t d3d9 = f.createDirect3D();
+    LIFT_CHECK_NE_U32(d3d9, 0u);
+    if (d3d9 == 0) return;
+    Fixture::Device dev;
+    LIFT_CHECK(f.createDevice(d3d9, 1280, 720, lift::d3d9::kFmtX8R8G8B8, &dev));
+    if (dev.object == 0) return;
+
+    const std::uint32_t traps_before = f.m.cpu().shim.unimplemented_calls;
+    // 与 PNG ③ 同形：E_FAIL + 出参 0 + 机器没停 + 不留半张纹理。
+    auto expectFailWithoutStop = [&](const char* label, std::uint32_t ea, std::uint32_t size) {
+        const std::uint32_t outc = f.placeU32(0xDEADBEEFu);
+        const std::uint32_t heap_now = f.m.heap().bytesInUse();
+        const std::size_t surfaces_now = f.m.surfaces().surfaceCount();
+        lift::RunResult rr;
+        const std::uint32_t hr =
+            f.callExportRaw(kProcD3DXCreateTextureFromFileInMemory, {dev.object, ea, size, outc}, &rr);
+        if (hr != lift::d3d9::kFail) {
+            lift_test::failf(__FILE__, __LINE__, "%s：HRESULT 期望 E_FAIL(0x%08X)，得 0x%08X", label,
+                             lift::d3d9::kFail, hr);
+        }
+        LIFT_CHECK_EQ_U32(f.m.mem().rd32(outc), 0u);
+        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(rr.reason),
+                          static_cast<std::uint32_t>(lift::StopReason::UntilEa));
+        LIFT_CHECK(rr.ok());
+        LIFT_CHECK(std::string(f.m.cpu().stop_why ? f.m.cpu().stop_why : "").empty());
+        LIFT_CHECK_EQ_U32(f.m.cpu().shim.unimplemented_calls, traps_before);
+        LIFT_CHECK_EQ_U32(f.m.surfaces().surfaceCount(), surfaces_now);
+        LIFT_CHECK_EQ_U32(f.m.heap().bytesInUse(), heap_now);
+    };
+
+    auto pixel = [](std::uint32_t x, std::uint32_t y) {
+        return static_cast<std::uint32_t>((x + 1u) << 16 | (y + 1u) << 8 | (x + y));
+    };
+    const std::vector<std::uint8_t> bmp24 = makeBmp(7u, 5u, 24u, false, pixel);
+    const std::uint32_t bmp24_ea = f.placeBytes(bmp24);
+
+    // ① SrcDataSize 比声明的像素少 1 B（头完整、像素截断）
+    expectFailWithoutStop("截断的 BMP", bmp24_ea, static_cast<std::uint32_t>(bmp24.size() - 1u));
+
+    // ② bfOffBits 越界
+    std::vector<std::uint8_t> bmp_bad_off = bmp24;
+    putLe32(bmp_bad_off, 10, static_cast<std::uint32_t>(bmp_bad_off.size()) + 100u);
+    const std::uint32_t bmp_bad_off_ea = f.placeBytes(bmp_bad_off);
+    expectFailWithoutStop("bfOffBits 越界", bmp_bad_off_ea,
+                          static_cast<std::uint32_t>(bmp_bad_off.size()));
+
+    // ③ DDS 的 DXT1 fourCC（压缩格式不在本单）
+    std::vector<std::uint8_t> dds_dxt1(128u, 0u);
+    dds_dxt1[0] = 'D';
+    dds_dxt1[1] = 'D';
+    dds_dxt1[2] = 'S';
+    dds_dxt1[3] = ' ';
+    putLe32(dds_dxt1, 4, 124u);
+    putLe32(dds_dxt1, 12, 4u);
+    putLe32(dds_dxt1, 16, 4u);
+    putLe32(dds_dxt1, 76, 32u);
+    putLe32(dds_dxt1, 80, 0x40u);
+    putLe32(dds_dxt1, 84, 0x31545844u);  // 'DXT1'
+    putLe32(dds_dxt1, 88, 16u);
+    putLe32(dds_dxt1, 92, 0xF800u);
+    putLe32(dds_dxt1, 96, 0x07E0u);
+    putLe32(dds_dxt1, 100, 0x001Fu);
+    const std::uint32_t dds_dxt1_ea = f.placeBytes(dds_dxt1);
+    expectFailWithoutStop("DDS DXT1", dds_dxt1_ea, static_cast<std::uint32_t>(dds_dxt1.size()));
+
+    // ④ 宽 5000 > kMaxTextureWidth
+    const std::vector<std::uint8_t> bmp_wide = makeBmp(5000u, 2u, 24u, false, pixel);
+    const std::uint32_t bmp_wide_ea = f.placeBytes(bmp_wide);
+    expectFailWithoutStop("宽 5000 超上限", bmp_wide_ea, static_cast<std::uint32_t>(bmp_wide.size()));
+}
+
+// ---------------------------------------------------------------------------------------
 // ②b 纹理簇：D3DXCreateTexture + GetLevelDesc + LockRect/UnlockRect + 纹理 × 调制色
 // ---------------------------------------------------------------------------------------
 // ---------------------------------------------------------------------------------------
@@ -2831,6 +3296,9 @@ int main(int argc, char** argv) {
         if (caseSpriteSamplerPixels(false) != 0) return 1;
         caseTextureFromMemory();
         caseTextureFromMemoryPng();
+        caseTextureFromMemoryBmp();
+        caseTextureFromMemoryDds();
+        caseTextureFromMemoryBad();
         casePngDecode();
         caseTextureUploadRollback();
         if (caseTextureDraw(false) != 0) return 1;

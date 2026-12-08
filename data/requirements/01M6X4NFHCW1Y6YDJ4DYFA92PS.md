@@ -5,13 +5,13 @@
 - status: done
 - parent: REQ-01M6XVYA68DQWWMQPY795WPN0Q
 - verify: apps/emulator-lift/tests/mechanism.cpp#com-generation-stale-holder
-- repro: apps/emulator-lift/src/runtime/com.cpp#ComRegistry::release
+- repro: apps/emulator-lift/src/core/com.cpp#ComRegistry::release
 - severity: S3
 - tags: [emulator-lift, com, lifetime, m2]
 
 ## 判据（存在性 + 观测）
 
-- 位置：`repo:apps/emulator-lift/src/runtime/com.cpp` 的 `ComRegistry::release`（`repro` 的锚）：按 **EA** 在对象表里查，
+- 位置：`repo:apps/emulator-lift/src/core/com.cpp` 的 `ComRegistry::release`（`repro` 的锚）：按 **EA** 在对象表里查，
   而 guest 堆会**复用** EA。
 - 判据：`create A → release A（refcount 到 0，表里删掉）→ create B（逼它拿到与 A 相同的 EA）→ 对旧 EA 再 Release`
   ⇒ B 的 refcount 被减（B 被提前释放 / 计数漂移）。正确行为是"陈旧 Release 打不到 B"。

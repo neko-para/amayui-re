@@ -48,16 +48,16 @@
 
 #include "check.h"
 #include "cmdline.h"
-#include "runtime/d3d9.h"
-#include "runtime/d3d9_pipeline.h"
-#include "runtime/d3dx9_sprite.h"
-#include "runtime/gpu_raster.h"
-#include "runtime/host_encoding.h"
-#include "runtime/machine.h"
-#include "runtime/present_sdl.h"
-#include "runtime/sha256.h"
-#include "runtime/surface.h"
-#include "shims/register.h"
+#include "win32-obj/d3d9.h"
+#include "win32-obj/d3d9_pipeline.h"
+#include "win32-obj/d3dx9_sprite.h"
+#include "host/gpu_raster.h"
+#include "core/host_encoding.h"
+#include "interp/machine.h"
+#include "win32-obj/present_sdl.h"
+#include "core/sha256.h"
+#include "core/surface.h"
+#include "win32-shim/register.h"
 #include "subprocess_skip.h"
 
 #include <SDL3/SDL.h>
@@ -3520,7 +3520,7 @@ int main(int argc, char** argv) {
     // ★ 基建合同（"守卫的守卫"）：命令行拼装必须与 CRT / 系统解析互逆。挂在**同一二进制**里 ⇒
     //   两条注册（`gpu-batch-order` / `gpu-batch-barrier`）都会先跑它，⛔ 不新增 CTest。
     caseChildProcArgvQuoting();
-    // ★ 启动期守卫（pure）：CMake 把 `$<TARGET_FILE:emulator-lift-aot>` 传成 argv[2]
+    // ★ 启动期守卫（pure）：CMake 把 `$<TARGET_FILE:amayui-cli>` 传成 argv[2]
     //   （2026-11-16 起本用例跑 AOT 臂；两臂的拒绝点与文案同源）。
     if (argc > 2 && std::string(argv[1]) == "--no-gpu-refuses-start") {
         caseNoGpuRefusesStart(std::filesystem::path(argv[2]));

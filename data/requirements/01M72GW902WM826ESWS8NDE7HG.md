@@ -4,7 +4,7 @@
 - type: bug
 - status: dropped
 - parent: REQ-01M7JHSEKXW8KAKB6K2RS645M7
-- repro: apps/emulator-lift/src/runtime/seh.cpp#RtlUnwind
+- repro: apps/emulator-lift/src/core/seh.cpp#RtlUnwind
 - severity: S2
 - dropped_reason: 2026-11-17 用户裁决：这是解释侧的缺陷（观察路径是 macOS/arm64 + --raster gpu + --input-script，其中 --raster/--input-script 今天都已不存在）⇒ 按既有裁决废弃；AOT 侧若再观测到，另立新单处理。⚠ 废弃≠证伪：崩溃的 eip=004E743F 是 **guest EA**（CRT _CallCatchBlock2 一族），机制面（seh.cpp 的 RtlUnwind / guest C++ EH 展开）是**两臂共用**的运行时 ⇒ 若 AOT 上再出现 guest memory fault，⛔ 不要用『解释侧单已废弃』驳回它，按新形状另立单（判据：一次 guest memory fault 即视为存在；9→1/10 基线下 20 次全绿不构成已修）。
 - tags: [emulator-lift, seh, crash]
@@ -18,7 +18,7 @@
   本单只剩正文这一份记录（`.tmp` 里也再没有任何 quit/fault 日志）。
 - 当时的命令：`--skip-logo --present window --present-hidden --raster gpu --input-script <at frame 130 / click 1190 630>`。
   ⚠ **这两个 flag 今天都不存在**：`--raster` 随 CPU 光栅退休删除；`--input-script` 在 AOT 臂没有对应物
-  （AOT 的输入只有 `--input-plan`）。⇒ 复跑用等价配方 `repo:apps/emulator-lift/scripts/recipes/sn0000-quit.plan`
+  （AOT 的输入只有 `--input-plan`）。⇒ 复跑用等价配方 `apps/emulator-lift/scripts/plugins/scenario-fellow-switch.js`（plan 配方已退役；等价 JS 场景）
   （`--present window --present-hidden --skip-logo --input-plan …`）；⚠ **复现率未验证**（不许据此说"已修"）。
 - 观测：`guest memory fault` 的 `eip=004E743F`（`0x4E743F` 落在 `sub_4E73EB`/`_CallCatchBlock2` 一族；`0x4E738B` 是 `_CallCatchBlock2` 的入口，语料里这段是 COLLAPSED CRT，未登记函数）；故障地址 `0x06AD1CD5` 是**写**（栈里出现的 `0xE06D7363` = C++ 异常码 ⇒ 处于异常展开中）。
 - 频次：同一命令 **9 次里 1 次**；其余 8 次正常 exit 0。

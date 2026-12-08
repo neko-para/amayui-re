@@ -6,7 +6,8 @@
   该名字在 `dist/views/data/` 里**只有一份**（没有 `$1$` / `$2$` / `$3$` 副本）。
 - `script` 身份名怎么来的：`await script` 是**运行期**名字匹配（ASCII 大小写不敏感、两侧剥 `.bin`），
   判定在 `apps/emulator-lift/src/runtime/recipe.cpp` 的 `scriptNameMatches`；名字表反解不属于本文。
-- 被装载的机制：配方里用 `await script TITLE` 当第一个门（`scripts/recipes/*.plan` 的每个文件）。
+- 被装载的机制：历史配方里用 `await script TITLE` 当第一个门（`scripts/recipes/*.plan` 的每个文件；
+  ⛔ 该批 `.plan` 已于 2026-11-27 退役删除）。
   引擎侧"谁装载 TITLE"仓里没有记录 ⇒ **待核**（本文不写剧情）。
 - 结构（本文三条都靠它）：主**轮询体** `0x039C`（行 55–64：`get-input-type` + 3×`eq/jcc` + `sleep 1` + `jmp 0x39C`）；
   鼠标回调登记 `mouse-callback 10 label_00000460`（行 53 与行 451 各一次）→ **回调体** `0x0460`（行 66–69：

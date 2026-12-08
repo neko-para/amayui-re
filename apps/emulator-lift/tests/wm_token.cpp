@@ -32,7 +32,7 @@
 #include <thread>
 
 #include "check.h"
-#include "runtime/host_window.h"
+#include "win32-obj/host_window.h"
 
 namespace {
 

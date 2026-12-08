@@ -28,7 +28,7 @@ import test from 'node:test';
 
 const RUN = new URL('../../apps/emulator-lift/src/aot/aot_run.cpp', import.meta.url);
 const HOST = new URL('../../apps/emulator-lift/src/aot/aot_host.cpp', import.meta.url);
-const INTERP = new URL('../../apps/emulator-lift/src/runtime/machine.cpp', import.meta.url);
+const INTERP = new URL('../../apps/emulator-lift/src/interp/machine.cpp', import.meta.url);
 
 const ARM = 'guestToken().arm(';
 const DISARM = 'guestToken().disarm(';

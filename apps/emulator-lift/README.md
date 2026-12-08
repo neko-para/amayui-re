@@ -27,7 +27,7 @@
 | Win32 语义 | 自己实现（在宿主的原生执行之上） | **自写**，只做 `SCOPE.md` 允许的子集 |
 | **指令执行** | **宿主直接执行 guest 的原机器码**；ISA 不同就外包 | **必须在自己手里**（Wine 没有翻译层，本线有；执行源 = 拆壳件字节，见 §2.1） |
 | 图形 / 音频 | wined3d / vkd3d → Vulkan → MoltenVK | SDL3 + 自写 DDraw / GDI 形状；D3D9 按 `platform-effort.md` §3.7 外包**或停手** |
-| 目标函数 | **兼容性面**（尽可能多的程序能跑） | **可观测 / 可复现**：虚拟时钟、确定性 trace、EA 级诊断、覆盖清单 |
+| 目标函数 | **兼容性面**（尽可能多的程序能跑） | **可观测**：确定性 trace（输入清单 + 计数器）、EA 级诊断、覆盖清单 |
 | 出界行为 | 尽量兜住 | **响亮失败**（⛔ 不静默 no-op，见 `SCOPE.md` §3） |
 
 ★ 一句话：本线 ≈ **Wine 的平台层语义 + 一个 box86/FEX 那样的执行层**，两边都只覆盖"这一个 EXE
@@ -81,7 +81,7 @@
 - 执行单位 = **basic block**；`jmp` / `call` / `ret` 只改 `eip` 并回 dispatcher；C 函数不跨函数 `goto`。
 - **函数** = 入口块 + 内部块 + 外部入口块（chunk）的**聚合**，只用于报告与覆盖；
   它**不是**执行单位。
-- 数据见 doc §5.7；块表 / 调度表的接口见 `src/runtime/x86.h`。
+- 数据见 doc §5.7；块表 / 调度表的接口见 `src/core/x86.h`。
 
 ### 2.3 宿主：SDL3，不直接调 AppKit
 
@@ -104,14 +104,14 @@
   `guest_<EA>` / `bb_<EA>` 因此在本线指**块缓存里的条目**，不是产物文件。
   将来若真要"把某段块离线导出"（对照用 / 把函数固化成夹具），那属于**调试工具**，⛔ 不是执行前提。
 
-### 2.5 线程模型：业务单线程，只有服务线程
+### 2.5 线程模型：主线程 + 音频真 feeder/mixer + winmm 回调线程；guest `CreateThread` 仍是伪线程
 
 - 证据（`.lst`）：`CreateThread` ×2（DirectShow 异步读文件 → `StartAddress`/`sub_402330`；
   Sound → `sub_4B5AA0`）、`__beginthreadex` ×1（MF 回调 → `sub_47B200`）、`timeSetEvent` ×1（多媒体定时器）。
   `_WinMain` 的 `CreateSemaphoreA(..., 1, Name)` 是**单实例守卫**，不是线程；
   `CMemAllocator` 的信号量是 DirectShow 分配器；`Concurrency::...LoadLibraryAndCreateThread` 只有定义、无调用引用。
-- **游戏逻辑（VM / 脚本 / 场景 / 存档）在主线程**；音频线程会改音频状态（临界区），
-  视频线程只处理样本 / 缓冲。
+- **游戏逻辑（VM / 脚本 / 场景 / 存档）的调度在主线程**；音频 feeder 在自己的宿主线程上执行 guest 解码器
+  `sub_4B6C30`（会改音频状态，走临界区），mixer 只按设备游标读环；视频服务线程仍按伪线程消化。
 - ★ **实现口径（2026-11-07 音频方案 C；用户裁决）**：guest VM 的游戏逻辑仍在**主线程**；
   音频喂料线程 `CreateThread(sub_4B5AA0)` 被 `AudioEngine` 接管成**真宿主线程**：
   - **feeder 线程**有自己的 `X86`（GPR/x87/XMM/EIP/ESP/FS/thread_id）、专用 guest 栈、
@@ -130,9 +130,8 @@
     映射到宿主 per-EA 递归锁（`CriticalSectionTable`）。feeder 到点会等这个槽：实现是
     `tryEnter` + **放开令牌** 1 ms 重试（⛔ 不是持令牌阻塞）；主线程的 `Enter` 若撞上 feeder
     持有的槽，也先 `Yield` 令牌再等宿主锁。
-  - `--audio=sdl` 且宿主时钟（窗口模式/`--real-time`）⇒ 方案 C；否则（没有 `--real-time` 的 sdl、
-    `--audio-dump` 的设备无关路径、纯 CTest）自动回退到方案 D 的主线程泵，保持确定性。
-    ★ 原第三档 `--audio=virtual` 已于 2026-11-22 **整档移除**（它没有 feeder 线程，会被误读成产品态）。
+  - 音频喂料**只有 feeder 线程一条路**（`--audio` 只决定输出位置：sdl 设备 / off 无输出 /
+    `--audio-dump` 的 WAV）；⛔ 没有"主线程泵"回退档。原 `--audio=virtual` 已于 2026-11-22 移除。
 - 其余服务线程（DirectShow 读文件 / MF 回调）仍是**伪线程**：`CreateThread` 只发线程句柄，
   **不执行 start routine**；`ResumeThread` / `SetThreadPriority` / 亲和性只返回形态值。
   ★ 例外：**纹理影片**（DirectShow 模式）的渲染器服务线程等待由**宿主合成**——它等的是
@@ -142,7 +141,10 @@
   （`IAsyncReader`）分块读、宿主解 MPEG-1，`IMemInputPin::Receive` 逐帧送渲染器；`IMemAllocator` /
   `IMediaSample(2)` / `IReferenceClock` 都是宿主 COM 对象。`--log-cat video` 能看到 `[dshow]` 日志
   （接线 / 首帧 / `samples=` / `completed`）。⛔ 不做 MF/EVR/DXVA2、窗口影片族、影片音频。
-- ⛔ **不是通用多线程 VM**：只有音频 feeder/mixer 两条宿主线程；游戏 VM/脚本/存档仍主线程。
+- ⛔ **不是通用多线程 VM**：当前有 4 条宿主线程（主线程 / 音频 feeder / mixer / winmm 回调）；
+  winmm 回调只在首次 `timeSetEvent` 时懒启动，有自己的 `X86` / guest 栈 / TEB / TLS / `Seh`，
+  可执行回调链受 `docs/03-emulator/winmm/design.md` §1.7 的四重限制（C1–C4），TSO/原子性**仍未建模**。
+  游戏 VM/脚本/存档的**调度**仍在主线程；`CreateThread` 的 **guest 服务线程**仍是伪线程。
   x86 TSO 没有做全局软模拟 —— 音频的并发只依赖引擎自己的每槽 CS 协议 + 环形缓冲"读当前圈 /
   写刚放完圈"的不重叠；`Interlocked` 的在飞计数在 CS 内。arm64 上这条窄路径由宿主锁的
   acquire/release 提供顺序；若将来把更多 guest 代码放线程，才需要完整 TSO 层。
@@ -167,8 +169,13 @@
     `madvise(DONTNEED)` / decommit；`VirtualProtect` = `mprotect`（可 no-op，记偏差）。
   - CRT：lifted 的 `malloc/new` 仍走 guest CRT → 最终落到上面的 `HeapAlloc`；若替换 CRT，
     则 shim 的 `malloc/free/new/delete` 也必须用同一个堆。
-- **布局（建议）**：image `0x00400000` 起；stack `0x70000000` 起（向下）；heap `0x10000000` 起；
-  TEB/PEB `0x7FFD0000` 起；IAT thunk 页单独一段。**整块 4 GB 预留、按需提交**；物理只占 touched 页。
+- **布局（建议）**：image `0x00400000` 起；stack `[0x0002F000,0x00130000)`（`stack_top = 0x00130000`，
+  向下；`TEB.StackLimit = 0x00030000`）；feeder 栈 `[0x00230000,0x00330000)`（与主栈顶保留 1 MiB 间隔）；
+  heap `0x00800000` 起（128 MiB ⇒ 不跨 AGERC.DLL 的 `0x10000000`）；arena `0x28000000` 起；
+  TEB/PEB `0x7FFD0000` 起；IAT thunk 页 `[0x7FFE1000,0x7FFE9000)`（`0x7FFE0000` 留给 KUSER_SHARED_DATA）。
+  **整块 4 GB 预留、按需提交**；物理只占 touched 页。
+  ★ 引擎 `sub_414AC0` 的随机窗 `0x30..0x4D` 是**真机自由区，不是禁区**：本布局不为它让路
+  （arena 压掉 `0x30..0x37` 是自定 arena 的后果，另有单评估）。
 - **对齐 / 清零**：`HeapAlloc` 8 字节、`VirtualAlloc` 64 KB；`HEAP_ZERO_MEMORY` / `LMEM_ZEROINIT` /
   `VirtualAlloc` 清零；`realloc` 保内容。`fs` 段基址指向 guest TEB（SEH / TLS 用）。
 - ⛔ guest 槽里不许出现宿主指针；⛔ 不把宿主 `malloc` 的返回值当 guest 地址。
@@ -177,64 +184,32 @@
   （把异常让给下一位 handler —— ASAN 的 shadow 惰性提交、调试器的第一机会异常都要靠它）。**默认关**：
   不设该环境变量时行为不变（host 诊断 + `_Exit(4)`，守卫 `tests/fault_report.cpp` 的
   `host-av-attributed-to-host`）。跑 ASAN 版二进制时必须开它，否则 ASAN 起不来 ——
-  成因与该分支的边界写在 `src/runtime/memory.cpp` 的 `vectoredHandler` 注释里。
+  成因与该分支的边界写在 `src/core/memory.cpp` 的 `vectoredHandler` 注释里。
 
 ## 3. 目录（落点）
 
 ```text
 apps/emulator-lift/
-  CMakeLists.txt                      ← 目标 + CTest（**分级靠注册位置**，见 AGENTS.md §5）
-  CMakePresets.json / vcpkg.json      ← windows-x64 / linux-x64 / macos-arm64；依赖 sdl3 + zydis + freetype + glm
-  README.md / SCOPE.md / docs/        ← 口径 / 用户拍板的偏差 / 计划长文
-  src/aot/aot_main.cpp                ← **AOT 臂**的 CLI（唯一产品入口）：--game-dir --appdata --agerc --skip-logo
-                                        --max-insns --max-frames --dump-frame --time-limit --input-plan
-                                        --present headless|window|auto --control-root/--control-port/…
-  （已删）src/main.cpp                 ← 解释器 CLI：**2026-11-16 随解释器退役**，下面这些开关今天不再存在：
-                                        --exe --lst --report --bench --smoke --profile-top --native-overrides
-                                        --overlay --present-screenshot --trace-shims --trace-blocks --real-time
-                                        --accept-recovery-dialog --close-confirm ask|exit|title|cancel
-                                        --until shim|ea --trace-shims --trace-blocks
-                                        --max-insns --max-frames --dump-frame --time-limit
-                                        --safe-memory --report --bench --smoke
-                                        --log-level --log-cat --verbose
-                                        --profile --profile-top --native-overrides
-                                        --present headless|window|auto --present-driver
-                                        --present-vsync --present-hidden --present-screenshot
-                                        --present-screenshot-frame --overlay --cursor-warp
-  src/runtime/log.h                   ← 日志分级 / 分类 / 模式（默认 warn；Error 永远显示）
-  src/runtime/host_encoding.{h,cpp}   ← 进程入口编码契约：UTF-8 argv（GetCommandLineW）/ 控制台码页
-  src/runtime/native_overrides.{h,cpp}← guest 函数级 native override（试点；默认关）
-  src/runtime/present.{h,cpp}         ← 唯一记录点（hash / frameCount / BMP）+ 可选 PresentSink
-  src/runtime/present_sdl.{h,cpp}     ← 真实 SDL 窗口 + GPU API 呈现（pimpl；头文件不暴露 SDL 类型）
-  src/runtime/message_box.{h,cpp}     ← ★ MessageBox / AGERC「終了」的纯映射：uType/选择子→ModalSpec + 策略（系统框在 present 缝）
-  src/runtime/input.{h,cpp}           ← ★ 输入应用层：SDL 真实事件与（机器内）注入的**唯一**汇合点
-  src/runtime/input_script.{h,cpp}    ← ★ 指令式输入时间线（at frame / click / key ...；**CLI 已退役**，只剩机器内落地面 + 夹具）
-  src/runtime/frame_blit.{h,cpp}      ← guest 后缓冲 masks → 宿主纹理格式（六种；纯函数）
-  src/runtime/memory.{h,cpp}          ← 4 GiB 预留 + 按需提交 + 提交位图 + 区域表 + fault 诊断
-  src/runtime/image.{h,cpp}           ← PE 节表/导入表/入口 + 映射 + 栈(1 MiB+guard) + TEB/PEB
-  src/runtime/sha256.{h,cpp}          ← SHA-256（校验"执行的字节 = 语料描述的字节"）
-  src/runtime/{regs.h,insn.h}         ← 寄存器标识 + 自有 Insn（Op / 操作数 / 块）
-  src/runtime/decode.{h,cpp}          ← Zydis 包装 → Insn + 块解码 + 0x9B/`F3 C3` 前缀合并
-  src/runtime/mnemonics.cpp           ← IDA↔规范名映射表（判据 A2 的唯一真源）+ .lst 行分类
-  src/runtime/math.{h,cpp}             ← D3DX 行主序/行向量 ↔ GLM 的唯一适配点
-  src/runtime/pixel_format.{h,cpp}     ← 掩码换算 / load/store / D3DCOLOR 打包的唯一实现
-  src/runtime/x86.{h,cpp}             ← 寄存器/操作数/栈 helper（8/16 位合并）+ 块缓存
-  src/runtime/machine.{h,cpp}         ← 装配 + dispatcher + fault hook + 最近指令环形缓冲
-  src/runtime/exec.cpp                ← 语义分发 + 标志位公共部分 + 响亮失败
-  src/runtime/exec_{integer,control,string,fpu}.cpp  ← 按族分文件的语义（S3 / S4）
-  src/runtime/fpu_bridge.{h,cpp}      ← x87 ↔ vendor SoftFloat（extF80）
-  src/runtime/{heap.cpp,handles.cpp,shims.cpp,clock.h}  ← guest 堆 / 句柄表 / shim ABI / 虚拟时钟
-  src/corpus/lst_index.{h,cpp}        ← `.lst` 只读索引（EA→文本 + **下一行 EA**，A3 的边界来源）
-  src/shims/kernel32_*.cpp            ← 七族（一文件一族）+ bootstrap（启动路径补的）+ register.cpp
-  tests/*.cpp                         ← conformance(A1) / dispatch / shim-abi / mnemonics /
-                                        loader / decode-crosscheck(A3) / corpus-mnemonics(A2) /
-                                        native-override / present-sink / frame-blit / present-window
-  third_party/berkeley-softfloat/     ← vendor 的 SoftFloat 3e（8086 特化）+ 清单哈希 README
+  CMakeLists.txt                  ← 目标 + CTest（**分级靠注册位置**，见 AGENTS.md §12.4）
+  CMakePresets.json / vcpkg.json  ← windows-x64 / linux-x64 / macos-arm64
+  src/gen/                        ← 构建期：闭包发现 / IR 发射 / S7 / IAT（lift-gen / lift-closure）
+  src/interp/                     ← 解释器语义 + Machine + 块缓存（只给测试 / session）
+  src/core/                       ← X86 / guest 内存 / 编码 / 对象原语 / shim 框架 / 诊断 decode
+  src/host/                       ← 宿主平台：audio / video / present / 光标 / 字体栅格
+  src/win32-obj/                  ← guest 可见对象模型：D3D9 / DDraw / DShow / winmm / 窗口
+  src/win32-shim/                 ← guest Win32 API 接口层（shims/** + register）
+  src/aot/                        ← AOT 执行：aot_* / lift_abi / exec_fpu / exec_string
+  src/entry/                      ← 产品入口：main / gui_main / runApp / 配置 / preflight
+  src/gui/                        ← GUI 启动器（配置窗口）
+  src/ui/                         ← 游戏内 UI（display list / 光栅 / 合成 / 命中 / 脚本）
+  src/plugin/                     ← 单插件运行时适配层
+  src/session/                    ← 解释器音频 feeder（测试 / session 面）
+  tests/                          ← CTest 用例（CTest 名保持 lift-*）
 ```
 
 ## 4. 构建（vcpkg **跨目录复用**）
 
-- toolchain 指向 `../emulator-cxx/vcpkg/scripts/buildsystems/vcpkg.cmake`；本目录的 `vcpkg.json`
+- toolchain 指向 `../vcpkg/scripts/buildsystems/vcpkg.cmake`；本目录的 `vcpkg.json`
   只声明自己需要的包（清单真源是 `vcpkg.json`：`sdl3` + `zydis` + `freetype` + `glm`）。
 - ```bash
   cd apps/emulator-lift
@@ -277,7 +252,7 @@ apps/emulator-lift/
 
 ★ **⛔ 不要把它理解成"资产在不在"**：资产（安装树 / LFS 语料 / 宿主字体）是**输入，假定在场**。
 需要语料 / 安装根的**接口合同**（`loader` / `gdi-font` / `gdi-font-fallback-assets` /
-`native-override-assets` / `decode-crosscheck` / `corpus-mnemonics` ……）一律在**默认档**
+`decode-crosscheck` / `corpus-mnemonics` ……）一律在**默认档**
 （顶层无条件注册）；缺输入时由它们自己判（红 / SKIP 77），configure 的盘点行会把 `MISSING` 写全路径。
 
 `boot-trace`（`tests/boot_trace.cpp`）真启模拟器跑真 boot（真镜像 + `.lst`），默认
@@ -302,8 +277,8 @@ Remove-Item Env:LIFT_STRESS            # 想回到默认门禁：取消变量后
 $env:LIFT_STOP_AFTER_MOVIE = "1"
 ```
 
-- ★ `boot-trace` 是**确定性读数**（同一条命令跑两次，停因 / eip / 指令数 / 状态摘要哈希逐字节
-  相同；`--trace-shims` 的 trace 字节也相同），不是"能到 L2 就算业务做对了"。
+- ⚠ `boot-trace` 只判"到达 L2 + 输入清单相同"（时钟 = 墙钟 ⇒ 停因 / 指令数 / 哈希**不承诺**逐字节
+  相同；`--trace-shims` 的 trace 字节也不承诺相同），不是"能到 L2 就算业务做对了"。
 - `LIFT_STOP_AFTER_MOVIE=1` 仍是**模拟器级**开关：DirectShow 图的停机链看到"影片已放完"（`completed_`）
   就结束本次运行，不再空转到 `--time-limit`（`--time-limit` 仍保留作**兜底**）；**缺省关** ⇒ 行为与
   不设它时一致；手工玩时 export 了它，会在第一个影片放完后退出。⚠ 断言它的那条用例
@@ -317,11 +292,11 @@ D3D9 `Present` 可以把**后缓冲的 guest 像素**写成 BMP（`SurfaceArena:
 
 ```bash
 # 第一帧
-./out/emulator-lift-aot --game-dir <install> --appdata <tmp> \
+./out/amayui-cli --game-dir <install> --appdata <tmp> \
   --max-frames 1 --dump-frame ../../.tmp/frame-{frame}.bmp
 
 # 覆盖同一文件，拿第 N 帧（重跑时每次覆盖；最后留下的是第 N 帧）
-./out/emulator-lift-aot ... --max-frames 100 --dump-frame ../../.tmp/frame-last.bmp
+./out/amayui-cli ... --max-frames 100 --dump-frame ../../.tmp/frame-last.bmp
 ```
 
 - `{frame}` 会替换成 **4 位帧号**；不含占位符时同一路径被覆盖。
@@ -355,8 +330,8 @@ root script 的 `0x130` 因而读到 0、不执行 `call-script 5262`（LOGO）�
 - `--close-confirm ask`（缺省）：窗口档弹系统框；Esc/X = **0（キャンセル）**。
 - `--close-confirm exit|title|cancel`：**不弹框**，直接返回 1/2/0（`exit` 与 2026-11-12 之前的行为一致）。
 - 无窗口 / headless / feeder / 系统框起不来 ⇒ 返回 1（今天的行为）+ 一行 warn。
-- 结果 **2/0** 会撤掉宿主那次关窗请求（清 `close_pending`/宽限/deadline ⇒ 窗口留着）；
-  结果 **1** 保留（guest 自己走关窗；宽限只作兜底）。
+- 结果 **2/0** 会撤掉宿主那次关窗请求的**去重位**（`cancelCloseRequest()` 只清 `close_pending` ⇒ 窗口留着、
+  下一次 X / ESC 还能再投一条 `WM_CLOSE`）；结果 **1** 保留（guest 自己走关窗链）。宿主没有"到点强停"这回事。
 - 自动化：`InputScript` 的 `close_window` 宿主动作可像点 X 一样请求关窗（**机器内/夹具**；
   `--input-script` 的 CLI 入口已退役）；
   三臂（`--close-confirm exit|title|cancel`）的复现命令见 `docs/03-emulator/observations.md`
@@ -380,10 +355,10 @@ root script 的 `0x130` 因而读到 0、不执行 `call-script 5262`（LOGO）�
 （见 §4.2b 的"直出"）：
 
 ```bash
-# 看得见的窗口（真 SDL 窗口；自动 real-time）
-./out/emulator-lift-aot ... --max-frames 300 --present window
+# 看得见的窗口（真 SDL 窗口）
+./out/amayui-cli ... --max-frames 300 --present window
 # 无人值守 / CTest：隐藏窗口 + 宿主回读截图
-./out/emulator-lift-aot ... --max-frames 1 --present window --present-hidden \
+./out/amayui-cli ... --max-frames 1 --present window --present-hidden \
   --present-screenshot ../../.tmp/window-{frame}.bmp
 ```
 
@@ -433,11 +408,14 @@ root script 的 `0x130` 因而读到 0、不执行 `call-script 5262`（LOGO）�
   见 `docs/03-emulator/design-notes.md` 的 L3-cursor-warp-01。⚠ 打开它 = 游戏会把你的光标抢走
   （引擎本身就有"每帧钉光标"的用法），这是这个开关的定义，不是缺陷。调试：`LIFT_TRACE_INPUT=1`
   打印每个 SDL 鼠标 motion 的窗口坐标与换算后的 guest 坐标。
-  关窗（或 ESC）先发 `WM_CLOSE`，宽限 3 帧 / 500ms 后 `StopReason::Stopped`（`detail="present: 窗口关闭"`）。
-  headless 没有事件源时，空队列 `GetMessageA` 仍按旧语义 abort。看画面用 `--real-time` / `--max-frames`；
+  关窗（或 ESC）宿主**只投一条** guest `WM_CLOSE(0)`；停不停由 guest 决定（它自己的二次确认 → `DestroyWindow`
+  → `WM_DESTROY` → `PostQuitMessage` → 引擎自己收口）⇒ 正常结局、`stop : stopped`。宿主侧只剩 `no-guest-window` /
+  `sdl-quit` / `control-paused-close` 三条会置宿主停（那时才有 `stop_why="present: 窗口关闭"`）；
+  时限 / 帧数看门狗**没有**（口径见 `docs/03-emulator/host-pump.md` §6）。
+  headless 没有事件源时，空队列 `GetMessageA` 仍按旧语义 abort。看画面用 `--present window` / `--max-frames`；
   `--bench + window` 的 MIPS 含 SDL 上传/呈现开销，不是解释器绝对吞吐。
 - `--present-screenshot-frame N`：只回读第 N 个 Present（0/缺省 = 每帧都写）。配合 `--max-frames N`
-  就是"定帧截图"（只产出一张，不写 N 份 BMP）：`./out/emulator-lift-aot --game-dir <安装> --skip-logo
+  就是"定帧截图"（只产出一张，不写 N 份 BMP）：`./out/amayui-cli --game-dir <安装> --skip-logo
   --present window --present-hidden --max-frames 155 --present-screenshot out.bmp
   --present-screenshot-frame 155`。
 
@@ -456,7 +434,7 @@ root script 的 `0x130` 因而读到 0、不执行 `call-script 5262`（LOGO）�
   `at frame/insn/marker`；⛔ 不复活 `--input-script`。理由 / 断面 / 依赖清单见
   `docs/03-emulator/input-plan.md` §7 与 `.tmp/graphfix/report-idescript.md`。
 - **仍然成立的装配口径**（配方与夹具共用，⛔ 不要另写一套）：
-  - `src/runtime/input.cpp` 是 SDL 真实事件与注入的**唯一汇合点**：两者都只改 `WindowManager` 的
+  - `src/win32-obj/input.cpp` 是 SDL 真实事件与注入的**唯一汇合点**：两者都只改 `WindowManager` 的
     同一份状态（影子键电平 / 鼠标按钮位图 / 虚拟光标）并 post **同一组** `WM_*`；guest 的全部读点
     （`GetAsyncKeyState` / `GetCursorPos` / `PeekMessageA` / WndProc）读同一份状态。
   - 坐标是 **guest 客户区坐标**（1280×720 参考系）；`client → screen` 只经过
@@ -474,14 +452,19 @@ root script 的 `0x130` 因而读到 0、不执行 `call-script 5262`（LOGO）�
 它们测的是注入通道 / 自动 hold / 效果级判据 / 时间锚这些**机器内性质**，不是命令行。
 
 
-## 4.2d 顺序配方（`--input-plan`，AOT 臂）
+## 4.2d 顺序配方（`--input-plan`，AOT 臂）—— **已退役（2026-11-27）**
+
+> ★ `--input-plan` / `--input-plan-trace` 与 `.plan` 配方已整体退役（用户裁决
+> `REQ-01M875NDRETPPNN68VCE3VMCT1`）；给了就是未知参数（`exit 2`）。下面保留的是退役前的口径，
+> **不再有可跑的配方文件**。现行顺序驱动 = JS 插件路由（`scripts/plugins/routes/`）+ 控制层
+> `click` / `move`；退役理由与替代路径见 `docs/03-emulator/input-plan.md`。
 
 **要换掉的是什么**：`--input-script`（已退役）是**定时器时间线** —— `at frame N` 到点就发动作，发完不管有没有生效。
 它已经骗过人：点击被静默漏掉时下游照样跑，于是基于假数据做了两轮优化。这里换的是**顺序配方**：
 `await <门>` → 动作 → 再等下一个门；失败**响亮**。
 
 ★ **两处真源，本节都不复述**（两份 schema 必漂）：
-- **行写法 / 闭集合 / 两臂能力面** = `src/runtime/recipe.h`
+- **行写法 / 闭集合 / 两臂能力面** = `src/runtime/recipe.h`（**2026-11-27 已随顺序配方退役，文件不再存在**；本节只留历史口径）
   （`await script [timeout <ms>]` / `await position … [timeout <ms>]` / `wait <ms>` /
   `click <x> <y> [left|right]` / `profile_begin|end <label>` / `quit`）；
 - **模型与判据** = `docs/03-emulator/interaction-model.md`。
@@ -494,13 +477,14 @@ root script 的 `0x130` 因而读到 0、不执行 `call-script 5262`（LOGO）�
 （固定时长、到点就走）；`timeout` 只能写在 `await …` 那一行的末尾。
 
 ```bash
-./out/emulator-lift-aot --game-dir <安装> --appdata <每次全新空目录> --skip-logo --audio off \
+# 历史示例（已不可跑：`--input-plan` 不是参数了）
+./out/amayui-cli --game-dir <安装> --appdata <每次全新空目录> --skip-logo --audio off \
   --present window --present-hidden \
   --input-plan scripts/recipes/sn0000-save.plan \
   [--max-frames 8000] [--time-limit 900]
 ```
 
-⚠ **这些配方是 real-time 档**（`wait <ms>` = 宿主墙钟；headless 下 guest 推进与墙钟不成比例 ⇒
+⚠ **这些配方读宿主墙钟**（`wait <ms>` = 宿主墙钟；guest 推进与墙钟不成比例 ⇒
 先撞门的 `timeout` 或跑完 `pending != 0`）。只验"能不能解析"用 `--max-frames 1`。
 
 ```text
@@ -533,7 +517,7 @@ click 1070 480                     # ⛔ 不带 timeout（没有可等待的东�
   帧锚点在这种路径上会**永远等不到**（这是时间线在 EU-ROOM 上点不到「戻る」的实证原因）。
 - **门只有两个源**：引擎脚本身份（marker，纯读 guest 内存）与**脚本内位置**（`await position`；
   读数只有一份 —— `runtime/engine_marker.h` 的 `readScriptPositionSample`）。
-  ⇒ 配方**不消费画面采样**：整帧 hash / 矩形均值那一路服务 `--overlay` 与夹具的采样计数
+  ⇒ 配方**不消费画面采样**：整帧 hash / 矩形均值那一路服务 HUD / 插件叠层与夹具的采样计数
   （效果级判据的 CLI 已随 `--input-script` 退役，见 §4.2c）。
 - **`wait <ms>` 是宿主墙钟** ⇒ 同一份配方两次跑的完成时刻不可复现（判定只能看完成度 / `pending`，
   ⛔ 不要拿两次跑的墙钟差当读数）。
@@ -542,8 +526,8 @@ click 1070 480                     # ⛔ 不带 timeout（没有可等待的东�
 - 不知道 `script` 该写哪个名字时，用诊断 `LIFT_LOG_MARKERS`（见 §4.3.1）先看身份；
   "这一屏的输入回调就绪了没有"用 `await position`（区间要取证：`docs/03-emulator/observations.md`
   的 `OBS-20261116-05`，`TITLE` 的输入段是 `[0x0460, 0x0520)`）。
-- 现成的配方在 `apps/emulator-lift/scripts/recipes/*.plan`（**索引 = `scripts/recipes/README.md`**：
-  每张干什么 / 被谁使用 / 怎么跑）。⛔ 仓根**不再有** `graphs/`；`scripts/interaction/` 已删
+- 配方与 `scripts/recipes/` 已随 `--input-plan` 整体退役（2026-11-27）；历史正文见
+  `docs/03-emulator/input-plan.md`。⛔ 仓根**没有** `graphs/`；`scripts/interaction/` 已删
   （三张 `room-*` 是旧语法，随 `--interaction-graph` 一并退役）。
 
 
@@ -740,9 +724,9 @@ gpu       : draws=N gpu=N recorded=N queued=N empty=N fragments=N skipped=N
 
 ```bash
 # 离屏 GPU 光栅（不建可见窗口；headless 也走 GPU）
-./out/emulator-lift-aot ... --max-frames 4 --dump-frame ...
+./out/amayui-cli ... --max-frames 4 --dump-frame ...
 # 可见窗口 + GPU 光栅（缺省就是这条）；日志里 present=direct/<mode> 是直出的正证据
-./out/emulator-lift-aot ... --max-frames 300 --present window --present-hidden
+./out/amayui-cli ... --max-frames 300 --present window --present-hidden
 ```
 
 评估口径：GPU blend / 采样舍入与 D3D9 参考允许**每通道 ≤1 LSB**，不拿单一 hash 当唯一判据；
@@ -757,6 +741,9 @@ CTest `gpu-direct-present` 把这条做成守卫（含 16bpp 转换 / 尺寸变�
 sprite 合批与那条直方图的算法。⛔ 不把逐帧数字写进 README。
 
 ## 4.3 热点 profile 与 native override（函数级 + 段级）—— **解释器侧，已随解释器退役**（2026-11-16）
+
+★ 整套 native override 机制已于 **2026-12-04** 按用户裁决**整体删除**（`src/runtime/native_*` 全部不存在，
+`--native-overrides` 是未知参数）。下面各条只是历史口径。
 
 ★ 本节描述的 `--profile-top` / `--native-overrides` / `--lst` 只存在于**已删除**的解释器 CLI 上；
 AOT 臂现在是**未知参数 ⇒ exit 2**（`--lst` 还在 `aot-arm-shape` 的禁词表里，⛔ 不要装回去）。
@@ -775,7 +762,7 @@ AGENTS §12.5 说清"profile 只是归因、⛔ 不进判据"。
 #   profile_begin fellow-init
 #   await position FELLOW 0x1684 0x16A4 timeout 60000
 #   profile_end   fellow-init
-./out/emulator-lift-aot --present headless --skip-logo --game-dir links/install \
+./out/amayui-cli --present headless --skip-logo --game-dir links/install \
   --appdata .tmp/app --input-plan .tmp/fellow.plan
 ```
 
@@ -803,7 +790,7 @@ partial / instrument / unaccounted / coverage / lift_dyn / verdict`）。
 - 拦截点 = **dispatcher 的 block 入口**（不 patch guest 字节）；命中后按 ABI 设 `EAX / ESP / EIP`，
   失败（例如 safe mode 下参数越界）就**回退解释器**；摘要里能看每一项的 hits / fallbacks。
 - 候选必须由 `--profile` 选出，⛔ 不先猜。`--profile` 的权重是"块命中 × 块内指令数"；
-  函数归属是**近似**（chunk 会归到相邻函数，见 `src/corpus/lst_index.h`）。
+  函数归属是**近似**（chunk 会归到相邻函数，见 `src/core/lst_index.h`）。
 - **选择策略**：`--native-overrides all` 开 `KnownNative::debug == false` 的**稳定**项；
   `debug == true` 的项必须显式点名（日志带 `[debug]` 与警告）。`-名字` 表示**排除**，
   排除项优先于启用项，且与出现顺序无关：`all,-sub_48B090` 与 `-sub_48B090,all` 等价。
@@ -816,19 +803,19 @@ partial / instrument / unaccounted / coverage / lift_dyn / verdict`）。
   `mdct_backward`；**本线第一项「数值容忍档」**，不是真字节等价，见下一段），以及**段级** `sub_414AC0`（SYS4INI 装载器的中段填池循环；
   不是整函数）。每一项都能用 `all,-<名字>` 单独排除。
   ★ GPU 逐像素黄金图守卫（`golden-image` / `golden-image-compare`）已按用户裁决**移除**：
-  该判据依赖虚拟时钟相位与 GPU 驱动，**不能稳定复现**。画面回归改由各 override 自己的
+  该判据依赖时钟相位与 GPU 驱动，**不能稳定复现**。画面回归改由各 override 自己的
   函数级两臂差分 + 既有 GPU 用例承担。
 - **「数值容忍档」**（`sub_4E0B40` 起）：判据不是"逐字节等价"，而是**两臂（解释器臂当 oracle）逐值比
-  `max|Δ| ≤ 1e-6 × peak`**，实测偏差与全部已知边界登记在实现处（`native_mdct.h` +
-  `docs/03-emulator/design-notes.md` 的 `L3-mdct-01`）。⇒ 它**不满足**下面"准入五条"里的真字节等价档，
+  `max|Δ| ≤ 1e-6 × peak`**，实测偏差与全部已知边界登记在 `docs/03-emulator/design-notes.md`
+  的 `L3-mdct-01`（实现 `native_mdct.*` 已随机制删除）。⇒ 它**不满足**下面"准入五条"里的真字节等价档，
   是用户明确接受的例外（音频）。
 - **函数级 override 只记 1 条指令 + 1 个 tick**（`machine.cpp` 的 dispatcher）⇒ 跳过 N 条 guest 指令
   就少走 `(N−1) × 100 ns` 虚拟时间，**相位偏移是登记的已知边界，不是缺陷**；因此"帧级 / 逐像素 A/B"
   **不是**准入门。准入的五条（契约可核 · 准入零写 · 纯核 + 分支覆盖 · 有一档函数级真字节等价 ·
-  已知偏差登记且可隔离）见 `src/runtime/native_overrides.h` 的契约段。
+  已知偏差登记且可隔离）见已删除的 `native_overrides.h` 契约段（历史口径）。
 - `sub_48B090` 的 8/24/32bpp 与 alpha 路径已按 `.lst` 核；4/1bpp 源、16bpp 目标与色键≠0
   仍**显式回退解释器**。锁走 `d3d9::lockRect`/`unlockRect`，失败不留半状态。
-  **虚拟时钟相位**没有做补偿（明确不在当前范围）；Windows 侧曾观察到异常、macOS 未复现，
+  **指令数补账**没有做补偿（明确不在当前范围）；Windows 侧曾观察到异常、macOS 未复现，
   可随时用 `all,-sub_48B090` 做隔离 A/B。⛔ 不要把它当作 A4 逐字节基线。
 - `sub_429020`（`__thiscall retn 8`）：表指针在 `[this+0x18]`、容量 `[this+8]`、槽 28 B 的
   MSVC `std::string`（`len@+0x10` / `cap@+0x14`，cap<16 用槽内 SSO）；空槽 ⇒ `-1`；
@@ -851,7 +838,7 @@ partial / instrument / unaccounted / coverage / lift_dyn / verdict`）。
   - 入口判据 `EAX==0`（`0x41537E xor eax,eax` 之后；回边进来时 EAX≥1）⇒ 一次调用只拦一次；
   - 前置条件（目标/范围/计数/提交状态）不匹配 ⇒ `Declined`，**本次运行永久停用**该项并回退解释器
     （段级项的前提是静态的，继续每迭代重试只会把成本加回热路径）；
-  - `insns` 与虚拟时钟按**被替代的 guest 指令数**（`8*count`）补账 —— 不补的话 `timeGetTime`
+  - `insns` 按**被替代的 guest 指令数**（`8*count`）补账 —— 不补的话 `insns` 的闭合式会少一截，
     会少走一截虚拟时间，首帧可能与解释器路径不同；
   - 启用前用 `.lst` 校验锚（entry 必须属于 `sub_414AC0`、且首指令逐字匹配）⇒ 换镜像/改 EA 会当场拒绝。
 - `_memcmp` 的 CRT 实现是 COLLAPSED（没有可观察字节，返回约定未核）⇒ 暂不覆盖。
@@ -861,27 +848,55 @@ partial / instrument / unaccounted / coverage / lift_dyn / verdict`）。
   不计入上面的表 —— 摘要会显式列出每一项的 hits / declines / fallbacks。
 - 是否继续扩展、以及 A/B 数字见需求单（§5）。
 
-**窗口调试叠层（`--overlay`，默认关；只作用于 `--present window`）**：在**呈现画面左上角**叠一块
-`mouse <x>,<y>` / `fps <x.x>` / `frame <n>` / `raster <cpu|gpu>` / `present <direct|renderer>`
-（`mouse` = **guest 客户区坐标**，与配方的 `click x y` 同一格；最近 1 s 的 Present 次数 = `fps`）。
-另有 `script`（当前顶层脚本身份，名字来自引擎名字表；从未采到身份就整行省略）与 `worst`（最近 3 s 内
-**每帧** wall / guest / shim 的最大值，每帧 = 相邻两次 Present 的间隔；`guest` 需要块计时，没开时写 `--`）。
+**窗口调试叠层（HUD 插件 `--plugin hud`，默认关；只作用于 `--present window`）**：在画面**左侧、垂直居中**叠一块
+`mouse <x>,<y>` / `script` / `fps <x.x>` / `worst 3s …` / 状态行 / `settings…` 的 HUD
+（`mouse` = **guest 客户区坐标**，与配方的 `click x y` 同一格；最近 1 s 的 Present 次数 = `fps`；
+`script` 取帧列表的 top 项，没有就回退当前帧身份；`worst` = 最近 3 s 的 wall / guest / shim 最大值；
+总帧数那一行已删）。
 拿不到的字段**整行省略**（⛔ 不编数字）。⛔ 只改**宿主送显的窗口像素**：不写 guest 内存。
 叠层只在**窗口**与 `--present-screenshot`（窗口像素）里可见；`--dump-frame` 是 **guest 帧**
 （`arena.dumpBmp`），不含叠层 —— 与"guest 像素 / 整帧 hash 零改动"同口径。
 两条呈现路径（GPU 直出 / SDL_Renderer 上传）都画；守卫 = `tests/overlay.cpp`（CTest `overlay` /
-`overlay-gpu`）。
+`overlay-gpu`）与 `tests/aot_overlay.cpp`（`aot-overlay`）。
+
+★ **2026-11-28（用户口径）**：`--overlay` 已从 CLI 面**删除**（旧参数 ⇒ 未知参数 `exit 2`）。
+HUD 就是一个普通插件：`--plugin hud`（保留 id，解析到 `<exeDir>/scripts/ui/hud.js` 或
+`LIFT_UI_SCRIPT_DIR/hud.js`）。它**不隐含开窗**（headless ⇒ 一行 `render is defined but no window`）。
+
+★ **D4（2026-11-25）版式 / 设置入口 / F9**：面板贴左、垂直居中（`x=0`、`y=round((720−panelH)/2)`，
+`PAD=8` / `SIZE=16`）；末行 `settings…` 是一条 `key:"settings"` 的**透明命中 Rect** ⇒ 点击打开二级页
+（`scripts/ui/settings-page.js`；页面开着时不画 HUD 面板，`BACK` 关闭）。`PROFILE` 按钮**默认隐藏**；
+按键 = 固定 **F9**，读数 = `game.overlayKeySeq`（单调按下沿计数，变了才切显隐）⇒ 显示时按钮在面板
+下方。★ F9 **不吞键**（仍到 guest）⇒ 可能与游戏自己的 F9 动作**同时触发**。
+
+★ **S2（2026-11-25）/ 2026-11-28**：HUD 是**真插件**（`scripts/ui/hud.js` 顶层
+`registerPlugin({ name: "hud", render(ctx) })`）；`--overlay` 已删除，入口只剩 `--plugin hud`
+（保留 id）。`hud` 的解析顺序 = `<exeDir>/scripts/ui/hud.js` → `LIFT_UI_SCRIPT_DIR/hud.js`（exe 赢）；
+用户插件根里的 `hud.js` ⇒ `exit 2`。`--plugin hud` **不隐含开窗**（headless ⇒ 一行
+`render is defined but no window`）。说明见 [`scripts/ui/README.md`](scripts/ui/README.md) 与
+[`docs/03-emulator/plugin-runtime.md`](../../docs/03-emulator/plugin-runtime.md) §4.6。
+说明见 [`scripts/ui/README.md`](scripts/ui/README.md) 与
+[`docs/03-emulator/plugin-runtime.md`](../../docs/03-emulator/plugin-runtime.md) §4.6。
+
+**插件入口（`--plugin <id|path>`）**：`--plugin` 收两种 spec —— **id**（`^[A-Za-z0-9_-]{1,64}$`，
+文件名 stem）或**路径**（含 `.` / `/` / `\` 的写法一律当路径，所以 `x.js` 仍是 cwd 相对路径）。
+id 查 `scripts/plugins/` 的**根与 `routes/`**（`<exeDir>/scripts/plugins/<id>.js` / `…/routes/<id>.js`
+与编译期 `LIFT_PLUGIN_DIR/<id>.js` / `LIFT_PLUGIN_DIR/routes/<id>.js`，各试 `.js`→`.ts`→`.mts`；
+⛔ 不查 `lib/`、⛔ 不递归更深），任一扩展名在根与 `routes/` 都命中 / 都不在都 `exit 2` 并列出候选。
+目录布局 = **业务插件在根、路由入口在 `routes/`、库在 `lib/`**（`lib/` 只被 import），说明与域表见
+[`scripts/plugins/README.md`](scripts/plugins/README.md)。`hud` 是**保留 id**（解析在 `scripts/ui/`，
+不在本目录；见上）。**S3（2026-11-25）起 `--ui` 已从 CLI 面删除**：`--ui` ⇒ 未知参数 `exit 2`；
+装载点只剩 `--plugin <id|path>`（`--overlay` 已于 2026-11-28 删除；HUD 用 `--plugin hud`）。
 
 ### 4.3.1 一帧的墙钟去哪了（逐帧诊断）
 
 `--profile` 回答两类热点：**guest**（块级 + 按 `.lst` 函数入口聚合）与**宿主 shim 实现自身**的墙钟
-（`=== profile: shims`）。shim 表只包 `ShimRegistry::invoke` 里的 `fn`，**不含** dispatcher 弹参 /
-native override / 事件泵；它与 guest 块表**不可相加**（两表各自的口径见下）。要看"这一帧为什么慢"，
-用逐帧墙钟拆分（默认关；开窗时必须加 `--real-time`，否则虚拟时钟会先卡住）：
+（`=== profile: shims`）。shim 表只包 `ShimRegistry::invoke` 里的 `fn`，**不含** dispatcher 弹参 / 事件泵；它与 guest 块表**不可相加**（两表各自的口径见下）。要看"这一帧为什么慢"，
+用逐帧墙钟拆分（默认关；`--present window` 自动走宿主墙钟）：
 
 ```bash
-LIFT_FRAME_TRACE=1 ./out/emulator-lift ... --max-frames 80 --real-time \
-  --present window --native-overrides all --profile
+LIFT_FRAME_TRACE=1 ./out/emulator-lift ... --max-frames 80 \
+  --present window --profile
 ```
 
 每次 `Present` 打五行：
@@ -896,7 +911,7 @@ LIFT_FRAME_TRACE=1 ./out/emulator-lift ... --max-frames 80 --real-time \
 
 - `wall` = 两次 Present 之间的宿主墙钟；`guest` = `--profile` 的块执行时间之和；
   `shim` = shim 实现自身的时间（**含** Present / D3DXSprite / 固定功能流水线的顶点装配与批提交）；
-  `other` = `wall - guest - shim`（dispatcher / native override / 事件泵等）。
+  `other` = `wall - guest - shim`（dispatcher / 事件泵等）。
 - `shim :` 每项带 **`×调用次数`**：同样的墙钟可能是"一次很慢"或"很多次很快"，
   这两者的下一步完全不同（前者查实现，后者查 guest 调用点）。
 - `pres :` 是 `com!IDirect3DDevice9::Present` 的拆解（四段之和 ≈ 上面那一项）：
@@ -983,9 +998,9 @@ node --test --test-isolation=none tools/test/input-plan-shape.test.mjs   # 形�
   后者的 arm 发生在 `profile_begin` 被消费的那一刻（否则窗口照开照收、表全是 0）。
   `--profile` 的**表格内容**由 `tests/profile_window.cpp` 从 API 断言（窗口/块/边表）；**文本格式本身没有守卫**
   （纯诊断输出；原先解析它的 `tests/profile_shims.cpp` 已随 `5e4fca3 refactor: clean tests` 删除）。
-- **闭式**：`wall = guest + shim + native + interp + host + unattributed`。各项互斥，量都来自
+- **闭式**：`wall = guest + shim + interp + host + unattributed`。各项互斥，量都来自
   dispatcher 的同一条时间轴：`guest` = 块执行；`shim` = `ShimRegistry::invoke` 整段；
-  `native` = 函数级/段级 override；`host` = 音频泵 / 事件泵 / 脚本 tick / 定时器；
+  `host` = 音频泵 / 事件泵 / 脚本 tick / 定时器；
   `interp` = 一次迭代里**剩下的全部**（缓存查找 / 令牌 / 时钟 / 记账）；`unattributed = wall − 其余`。
   ⛔ 不吞掉差额：正 = 有没归因的时间，负 = 有重叠/重计。
 - **`gpu :` 那一行是 Present 的内部拆解（readback / hash / stats / sink），⊂ `shim` 的 Present 行**，
@@ -1010,9 +1025,9 @@ node --test --test-isolation=none tools/test/input-plan-shape.test.mjs   # 形�
 ```bash
 # 默认 = SDL3 真设备但**静音**（--sound 才出声）；--audio=off 回到旧 silent；
 # 离线 PCM（确定性）用 --audio off --audio-dump <path>（原 --audio=virtual 档已于 2026-11-22 移除）
-emulator-lift --game-dir <install> --skip-logo --native-overrides all --present window
-emulator-lift --game-dir <install> --skip-logo --native-overrides all --present window --sound
-emulator-lift --game-dir <install> --skip-logo --native-overrides all --present headless \
+emulator-lift --game-dir <install> --skip-logo --present window
+emulator-lift --game-dir <install> --skip-logo --present window --sound
+emulator-lift --game-dir <install> --skip-logo --present headless \
               --audio off --sound --audio-dump .tmp/title.wav --max-insns 400000000
 ```
 
@@ -1022,7 +1037,7 @@ emulator-lift --game-dir <install> --skip-logo --native-overrides all --present 
   混音 + SDL3 输出"；⛔ 宿主不重写解码器、不伪造 `sub_4B6C30` 的语义。
 - **谁执行喂料**：`CreateThread(0x4B5AA0)` 登记后，`ResumeThread` 启动**真宿主 feeder 线程**。
   它有自己的 `X86` / 专用 guest 栈 / 私有 `BlockCache` + `Decoder`，在自己的线程里调
-  `sub_4B6C30`；`--native-overrides` 的 `_memcpy/_memset` 也在 feeder 私有一份。
+  `sub_4B6C30`。
 - **谁混音**：独立 `mixer` 线程按设备游标读 guest 环并推 `SDL_PutAudioStreamData`。主线程卡在
   Present / 长 shim 不再导致音频断裂。
 - **同步边界**：**令牌**（`runtime/guest_token.h`）—— 任一时刻最多一个宿主线程持有令牌；
@@ -1033,8 +1048,8 @@ emulator-lift --game-dir <install> --skip-logo --native-overrides all --present 
   `HandleTable` / `ComRegistry` / `Vfs`。可观测检查点覆盖 `GuestHeap::alloc/free/realloc`、
   `HandleTable::add`、`machine.block`、`shim.invoke`（未持令牌 ⇒ 违规计数，`--assert-guest-token`
   判红）；`Vfs` / `ComRegistry` 没有单独计数点，靠"访问都在 shim 里"这条结构约束。
-- **时钟档**：`sdl` + 宿主时钟（窗口模式/`--real-time`）= **方案 C 真线程**；没有 `--real-time` 的
-  sdl / `--audio-dump` 的设备无关路径 = **方案 D 主线程泵**（确定性回退，CTest 用）。窗口模式会强制 `--real-time`。
+- **时钟**：唯一档 = **墙钟**（`--real-time` / 虚拟时钟已整档移除）。音频喂料 = **feeder 线程**（`sdl` 与
+  `--audio-dump` 都起）；主线程不泵（块边界只看 `feederFailed()`）。
 - **输出格式固定 48k / 16 bit / 2 ch**；每条缓冲按自己的 `WAVEFORMATEX` 做采样率/声道转换
   （实测引擎会建 44.1k mono SE、48k stereo BGM、44.1k stereo 静音垫）。
 - **静音开关**：缺省 `muted=1`（`--sound` 才出声）。它与 `--audio`（后端选择）**正交**：
@@ -1080,12 +1095,11 @@ emulator-lift --game-dir <install> --skip-logo --native-overrides all --present 
 `--profile` / `--report`）只打三段 —— `=== run 结论 ===`（`stop` / `detail` / `insns` / `present-tail`）、
 `=== 异常 ===`（干净时**整段不出现**：非零 skipped / underrun / violation /
 未支持具名位（**只算 non-benign**；bit11 `MIPFILTER` 是**已知近似** —— 引擎设三线性、GPU sampler 按
-最近级画 ⇒ 默认**不算**异常，位照旧记，`read :` 里带 `mipfilter≈nearest`）/ 非预期停的最近 3 条 +
-native-override 的**真异常**条目（`fallbacks!=0` / `declines!=0`；`hits==0` 是"这一趟没走到"的正常情况））、
+最近级画 ⇒ 默认**不算**异常，位照旧记，`read :` 里带 `mipfilter≈nearest`）/ 非预期停的最近 3 条）、
 `=== 读数摘要 ===`（`read :` 一行 +
 `token` / `arena` / `recovery` 等机器可读行）；基座缺口只留 `gap       : N 条（--report 看明细）`。
 `--profile` / `--report` / `--log-level info`（含 `--verbose`、`LIFT_LOG=info`）才是下面列的**逐项读数**
-与启动回声（`instr` / `trace-in` / `blocks` / `audio       :` 全表 / 节表 / native-override per-entry …）。
+与启动回声（`instr` / `trace-in` / `blocks` / `audio       :` 全表 / 节表 …）。
 守卫：CTest `stdout-quiet`（默认档行数 + 无缺口明细 / 无 per-entry，`--report` / `--profile` 两臂成对）。
 
 - `instr     : profile=<on/off> frame-trace=<on/off> window-prof=<on/off> expect=<n|off>`：**仪器口径标签**
@@ -1100,9 +1114,8 @@ native-override 的**真异常**条目（`fallbacks!=0` / `declines!=0`；`hits=
 - `present-tail: last_frame=<N> insns_at_last_present=<N> tail_insns=<N> tail_wall_ms=<ms>`：口径 =
   **最后一次 Present 调用 → 本次 run 停**的 guest 指令数（= 上面 `insns :` − `insns_at_last_present`，
   同源 `cpu_.insns`）。★ 是"**调用**"不是"成功"：sink / dump 失败的那次**也算**（与 `frameCount` 同一契约）。
-  ★ **可复现档（`--present headless` + 虚拟时钟）下 `tail_insns` 确定**；real-time 档（`--present window` /
-  `--real-time` / `--audio sdl`）下 `last_frame` / `insns_at_last_present` / `tail_insns` **都只能当单样本**
-  （同命令两轮读数就会不同），`tail_wall_ms` 在任何档位都只是宿主墙钟单样本。**本轮 0 次 Present ⇒ 不打这行**
+  ★ 时钟唯一档 = 墙钟 ⇒ `last_frame` / `insns_at_last_present` / `tail_insns` **都只能当单样本**
+  （同命令两轮读数就会不同），`tail_wall_ms` 也只是宿主墙钟单样本。**本轮 0 次 Present ⇒ 不打这行**
   （⛔ 别读成"尾段为 0"）；`--max-frames` 下恒为 0（停点在 Present 内部；实测、无用例钉）、`--bench` 下停在
   bench 上限而非进程退出。
 - `input-script: unfinished pending=<n> releases=<m> first="<原动作行>"`（BUG-20）：**只有**在脚本还有
@@ -1137,11 +1150,11 @@ D3DX 建纹理失败的 reason 里带 `w×h / D3DFORMAT / 像素字节`，与 `s
 |---|---|
 | **执行源是哪个文件**（为什么是 `age-sectfix` 而不是 `age-original` / 游戏目录里的 exe） | 本文件 §2.1 + `docs/plan-m1-cpu-base.md` §4 D1 |
 | 源选择 / 32→64 / 缺 C 的量化 | `docs/03-emulator/platform-effort.md` §5.6 |
-| 块寻址 / chunk / 跳转表 | 同文件 §5.7 + `src/runtime/x86.h` |
+| 块寻址 / chunk / 跳转表 | 同文件 §5.7 + `src/core/x86.h` |
 | 宿主层 / 不依赖 AppKit 的口径 | 同文件 §5.5 |
 | 可接受偏差（菜单 / 视频 / Live2D / 3D；音频已实现，见 §4.4） | `SCOPE.md` + 同文件 §4.1 |
-| 可切换呈现后端（headless 隐藏窗口 ↔ 可见窗口；光栅化恒为 GPU） | 本文件 §4.2 + `src/runtime/present_sdl.h` |
+| 可切换呈现后端（headless 隐藏窗口 ↔ 可见窗口；光栅化恒为 GPU） | 本文件 §4.2 + `src/win32-obj/present_sdl.h` |
 | 覆盖清单格式 | 同文件 §5.7 |
 | 实现计划（切片 / 判据 / 决策点） | M1 `docs/plan-m1-cpu-base.md` · M2 `docs/plan-m2-2d-text.md`（索引 `docs/README.md`） |
-| 热点 profile / native override 的开关与 ABI | 本文件 §4.3 + `src/runtime/native_overrides.h` |
+| 热点 profile 的开关与口径 | 本文件 §4.3 + `src/aot/window_profile.h` |
 | 需求与进度 | `REQ-01M6GJMENJ8XEK4ZPTA768YBPW` · `pnpm tools requirements plan` |

@@ -28,7 +28,7 @@
 ## 落点
 
 `repo:apps/emulator-lift/tests/ir/lift_4D4B40.ll` · `repo:apps/emulator-lift/tests/lift_ir_shim.cpp` ·
-`repo:apps/emulator-lift/src/runtime/lift_abi.h`（`lift_shim` / 停机哨兵）· `repo:apps/emulator-lift/src/runtime/lift_abi.cpp` ·
+`repo:apps/emulator-lift/src/aot/lift_abi.h`（`lift_shim` / 停机哨兵）· `repo:apps/emulator-lift/src/aot/lift_abi.cpp` ·
 `repo:apps/emulator-lift/CMakeLists.txt`（新增 `lift-ir-shim`，pure）。
 
 ## 未做

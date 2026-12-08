@@ -9,11 +9,20 @@
     "glm",
     "directxmath",
     "libpng",
+    "zlib",
     {
       "name": "boost-asio",
       "default-features": false
     },
     "boost-beast",
-    "nlohmann-json"
+    "nlohmann-json",
+    {
+      "name": "imgui",
+      "features": [
+        "sdl3-binding",
+        "sdl3-renderer-binding",
+        "freetype"
+      ]
+    }
   ]
 }

@@ -11,7 +11,9 @@
 //   ① int 的 ENC→DEC 逐位回原值（含 0xFFFFFFFF / 0x7FFFFFFF / 0x80000000）——**槽里不是明文**；
 //   ② float 往返：-0.0 / NaN 只断言**位模式**（⛔ 不断言 NaN == NaN）；
 //   ③ 越界 id（容量边界 ±1 / engine 未发布 / 池基址 0 / 地址回绕）一律 `id_out_of_range`；
-//   ④ kind 与"能判定的东西"不符时的行为：kind=String 未实现 ⇒ `type_mismatch`；
+//   ④ kind 与"能判定的东西"不符时的行为：kind=String 的**读**已实现（合成记录：SSO / 堆 / 空串 /
+//      坏记录），**写**仍 `type_mismatch`（记录级写 = 另一风险等级）；并且 `writeGlobal(String)` 必须
+//      **在寻址前**就拒（否则会把记录头 4 字节改掉 = 静默内存损坏）；
 //      index / int-uint value 的**纯十进制**一律拒（只认 0x 十六进制，父级 2026-11-19 裁决）；
 //   ⑤ JSON 请求 / 答复往返：`{kind,index,value,raw}` 的 value/raw 是 0x 位模式，不是十进制数。
 //
@@ -26,12 +28,11 @@
 #include <vector>
 
 #include "check.h"
-#include "runtime/control_global.h"
-#include "runtime/engine_marker.h"
-#include "runtime/memory.h"
-#include "runtime/native_overrides.h"  // `sortKeyOf`（DEC 的既有消费者；一份公式两处共用）
-#include "runtime/script_globals.h"
-#include "runtime/value_codec.h"
+#include "win32-obj/control_global.h"
+#include "core/engine_marker.h"
+#include "core/memory.h"
+#include "ui/script_globals.h"
+#include "host/value_codec.h"
 
 namespace {
 
@@ -45,6 +46,11 @@ constexpr std::uint32_t kBaseSize = 0x00100000u;  // [0x480000, 0x580000)
 constexpr std::uint32_t kEngine = kBase;
 constexpr std::uint32_t kIntPool = 0x004A0000u;    // 假 int 池（4 B / 元素）
 constexpr std::uint32_t kFloatPool = 0x004B0000u;  // 假 float 池（4 B / 元素）
+// 假 string 池（28 B / 元素）。★ 用**小池下标**：真实 raw `0x18e41` × 28 ≈ 2.8 MB，
+// 塞不进 1 MiB 的夹具（design-review 的夹具约束）。
+constexpr std::uint32_t kStringPool = 0x004E0000u;
+constexpr std::uint32_t kStringCount = 0x40u;      // [0x4E0000, 0x4E0000 + 28*0x40 = 0x4E0700)
+constexpr std::uint32_t kStringHeap = 0x004F0000u; // 假 guest 堆（堆串文本落这里）
 constexpr std::uint32_t kKey = 0x1234ABCDu;
 constexpr std::uint32_t kKey2 = 0x0BADF00Du;
 
@@ -69,11 +75,44 @@ bool makeFakeEngine(lift::GuestMemory& mem) {
     if (!put32(mem, kEngine + lift::kScriptGlobalIntCountOffset, kIntCount)) return false;
     if (!put32(mem, kEngine + lift::kScriptGlobalFloatBaseOffset, kFloatPool)) return false;
     if (!put32(mem, kEngine + lift::kScriptGlobalFloatCountOffset, kFloatCount)) return false;
+    // string 池的两个偏移也要落进**已提交区**（[0x480000, 0x580000) 覆盖它们）。
+    if (!put32(mem, kEngine + lift::kScriptGlobalStringBaseOffset, kStringPool)) return false;
+    if (!put32(mem, kEngine + lift::kScriptGlobalStringCountOffset, kStringCount)) return false;
     return put32(mem, kEngine + lift::kScriptGlobalIntKeyOffset, kKey);
 }
 
 std::uint32_t intAddr(std::uint32_t index) { return kIntPool + lift::kScriptGlobalSlotBytes * index; }
 std::uint32_t floatAddr(std::uint32_t index) { return kFloatPool + lift::kScriptGlobalSlotBytes * index; }
+std::uint32_t stringAddr(std::uint32_t index) {
+    return kStringPool + lift::kScriptGlobalStringSlotBytes * index;  // ★ 28 B / 元素，⛔ 不是 4
+}
+
+// 摆一个**内联（SSO）**记录：cap = 15、size = 字节数、文本在元素自身 +0（⛔ 不是 `[addr]` 解引用）。
+bool putInlineString(lift::GuestMemory& mem, std::uint32_t addr, const std::string& cp932) {
+    if (cp932.size() >= lift::kScriptGlobalStringInlineThreshold) return false;
+    mem.fillBytes(addr, 0, lift::kScriptGlobalStringValueBytes);  // 整个值本体清零（首字符 = NUL）
+    if (!cp932.empty()) mem.writeBytes(addr, cp932.data(), cp932.size());
+    if (!put32(mem, addr + lift::kScriptGlobalStringSizeOffset,
+               static_cast<std::uint32_t>(cp932.size()))) {
+        return false;
+    }
+    return put32(mem, addr + lift::kScriptGlobalStringCapacityOffset, 15u);
+}
+
+// 摆一个**堆**记录：cap ≥ 16（缺省 32；cap == 16 也走堆，EA 的 `cmp [+0x14],10h / jb` 是 <16 才内联）、
+// 文本在 `heap`。
+bool putHeapString(lift::GuestMemory& mem, std::uint32_t addr, std::uint32_t heap,
+                   const std::string& cp932, std::uint32_t cap = 32u) {
+    if (cap < lift::kScriptGlobalStringInlineThreshold) return false;  // 堆口径：cap >= 16
+    if (!mem.committed(heap, cp932.size() == 0 ? 1u : cp932.size())) return false;
+    if (!cp932.empty()) mem.writeBytes(heap, cp932.data(), cp932.size());
+    if (!put32(mem, addr, heap)) return false;
+    if (!put32(mem, addr + lift::kScriptGlobalStringSizeOffset,
+               static_cast<std::uint32_t>(cp932.size()))) {
+        return false;
+    }
+    return put32(mem, addr + lift::kScriptGlobalStringCapacityOffset, cap);
+}
 
 void expectError(bool ok, lift::GlobalError err, lift::GlobalError want, const char* what) {
     if (ok || err != want) {
@@ -95,8 +134,8 @@ void caseIntCodec() {
     for (std::uint32_t v : values) {
         const std::uint32_t enc = lift::encodeInt(v, kKey);
         LIFT_CHECK_EQ_U32(lift::decodeInt(enc, kKey), v);
-        // ★ 既有实现（`native_overrides.cpp::sortKeyOf`）= DEC：两处必须是同一份公式。
-        LIFT_CHECK_EQ_U32(lift::sortKeyOf(kKey, v), lift::decodeInt(v, kKey));
+        // ★ `decodeInt` 是唯一公式（原 `native_overrides.cpp::sortKeyOf` 只是它的转发；
+        //   native override 已整体删除）。
     }
     // ★ "不是明文写"的机制面：key 非 0 时码字必须与明文不同；换 key ⇒ 码字 / 解码都变。
     LIFT_CHECK_NE_U32(lift::encodeInt(0x10u, kKey), 0x10u);
@@ -241,6 +280,139 @@ void caseFloatBits() {
 }
 
 // =====================================================================================
+// ④' string 记录解包（合成 guest 内存 + **小池下标**；⛔ 不用真实 raw 0x18e41，那要 2.8 MB）
+//   判据：SSO 非空 / 堆非空 / 空串 / 坏记录 / CP932→UTF-8；写仍拒且**记录没被改**。
+// =====================================================================================
+void caseStringRecords() {
+    ::lift_test::g_current_case = "string-records";
+    lift::GuestMemory mem;
+    LIFT_CHECK(makeFakeEngine(mem));
+    lift::GlobalError err = lift::GlobalError::None;
+    lift::GlobalValue r;
+
+    // ---- 内联（SSO）非空：cap=15，文本在**元素自身 +0** ----
+    LIFT_CHECK(putInlineString(mem, stringAddr(1u), "Potion"));
+    err = lift::GlobalError::None;
+    LIFT_CHECK(lift::readGlobal(mem, 1u, lift::GlobalKind::String, &r, &err));
+    LIFT_CHECK(err == lift::GlobalError::None);
+    LIFT_CHECK(r.text == "Potion");
+    LIFT_CHECK(r.kind == lift::GlobalKind::String);
+    LIFT_CHECK_EQ_U32(r.index, 1u);
+    LIFT_CHECK_EQ_U32(r.u32, 0u);  // ★ 数值字段恒 0（⛔ 不拿记录首 4 字节冒充值）
+    LIFT_CHECK_EQ_U32(r.raw, 0u);
+    LIFT_CHECK(r.f64 == 0.0);
+
+    // ---- 内联 8 B 的 CP932 多字节串：青銅導鍵 = 90 C2 · 93 BA · 93 B1 · 8C AE ----
+    const std::string aoikane_cp932 = "\x90\xC2\x93\xBA\x93\xB1\x8C\xAE";
+    // 期望 UTF-8 = 青銅導鍵（E9 9D 92 · E9 8A 85 · E5 B0 8E · E9 8D B5）
+    const std::string aoikane_utf8 = "\xE9\x9D\x92\xE9\x8A\x85\xE5\xB0\x8E\xE9\x8D\xB5";
+    LIFT_CHECK(putInlineString(mem, stringAddr(2u), aoikane_cp932));
+    err = lift::GlobalError::None;
+    LIFT_CHECK(lift::readGlobal(mem, 2u, lift::GlobalKind::String, &r, &err));
+    LIFT_CHECK(err == lift::GlobalError::None);
+    LIFT_CHECK(r.text == aoikane_utf8);
+    std::printf("[string] sso cp932 -> utf8: %s\n", r.text.c_str());
+
+    // ---- 空串（构造器初值 cap=15 / size=0 / [+0]=0）：合法，读回 "" ----
+    LIFT_CHECK(putInlineString(mem, stringAddr(3u), ""));
+    err = lift::GlobalError::None;
+    LIFT_CHECK(lift::readGlobal(mem, 3u, lift::GlobalKind::String, &r, &err));
+    LIFT_CHECK(err == lift::GlobalError::None);
+    LIFT_CHECK(r.text.empty());
+
+    // ---- 堆（cap>=16）：[+0] 是**指针**，文本在指针处（不是元素自身）----
+    LIFT_CHECK(putHeapString(mem, stringAddr(4u), kStringHeap, "Potion of Healing"));  // 17 B > 15
+    err = lift::GlobalError::None;
+    LIFT_CHECK(lift::readGlobal(mem, 4u, lift::GlobalKind::String, &r, &err));
+    LIFT_CHECK(err == lift::GlobalError::None);
+    LIFT_CHECK(r.text == "Potion of Healing");
+    LIFT_CHECK_NE_U32(mem.rd32(stringAddr(4u)), 0u);  // 记录首 4 字节是堆指针，不是文本
+    std::printf("[string] heap len=%zu\n", r.text.size());
+
+    // ---- 正例·cap == 16 的**堆**边界：EA `0x41C0D7` 是 `cmp [+0x14],10h / jb` ⇒ <16 才内联，
+    //      cap == 16 必须走堆指针（读成功，且首 4 字节是指针而不是文本）----
+    LIFT_CHECK(putHeapString(mem, stringAddr(8u), kStringHeap + 0x100u, "0123456789abcdef", 16u));
+    err = lift::GlobalError::None;
+    LIFT_CHECK(lift::readGlobal(mem, 8u, lift::GlobalKind::String, &r, &err));
+    LIFT_CHECK(err == lift::GlobalError::None);
+    LIFT_CHECK(r.text == "0123456789abcdef");
+    LIFT_CHECK_EQ_U32(mem.rd32(stringAddr(8u)), kStringHeap + 0x100u);  // cap=16 ⇒ 堆，不是内联
+
+    // ---- 正例·内联**上限 15 字节**（size=15 / cap=15）：最长的内联串必须读成功 ----
+    LIFT_CHECK(putInlineString(mem, stringAddr(9u), "0123456789abcde"));  // 15 B
+    err = lift::GlobalError::None;
+    LIFT_CHECK(lift::readGlobal(mem, 9u, lift::GlobalKind::String, &r, &err));
+    LIFT_CHECK(err == lift::GlobalError::None);
+    LIFT_CHECK(r.text == "0123456789abcde");
+
+    // ---- 坏记录：size > cap ----
+    const std::uint32_t bad = stringAddr(5u);
+    LIFT_CHECK(put32(mem, bad, 0u));
+    LIFT_CHECK(put32(mem, bad + lift::kScriptGlobalStringSizeOffset, 5u));
+    LIFT_CHECK(put32(mem, bad + lift::kScriptGlobalStringCapacityOffset, 2u));
+    err = lift::GlobalError::None;
+    LIFT_CHECK(!lift::readGlobal(mem, 5u, lift::GlobalKind::String, &r, &err));
+    LIFT_CHECK(err == lift::GlobalError::BadRecord);
+    LIFT_CHECK(r.text.empty());  // ★ 失败路径不留上一次的串（调用方复用同一个 GlobalValue）
+
+    // ---- 坏记录：cap > 1 MiB ----
+    LIFT_CHECK(put32(mem, bad + lift::kScriptGlobalStringSizeOffset, 4u));
+    LIFT_CHECK(put32(mem, bad + lift::kScriptGlobalStringCapacityOffset,
+                     lift::kScriptGlobalStringMaxCapacity + 1u));
+    err = lift::GlobalError::None;
+    LIFT_CHECK(!lift::readGlobal(mem, 5u, lift::GlobalKind::String, &r, &err));
+    LIFT_CHECK(err == lift::GlobalError::BadRecord);
+
+    // ---- 坏记录：cap >= 16 但堆指针为 0 ----
+    LIFT_CHECK(put32(mem, bad, 0u));
+    LIFT_CHECK(put32(mem, bad + lift::kScriptGlobalStringSizeOffset, 1u));
+    LIFT_CHECK(put32(mem, bad + lift::kScriptGlobalStringCapacityOffset, 16u));
+    err = lift::GlobalError::None;
+    LIFT_CHECK(!lift::readGlobal(mem, 5u, lift::GlobalKind::String, &r, &err));
+    LIFT_CHECK(err == lift::GlobalError::BadRecord);
+
+    // ---- 坏记录：cap < 16 但 size 超出内联容量（size > cap 先命中；两条校验同一判决）----
+    LIFT_CHECK(put32(mem, bad + lift::kScriptGlobalStringSizeOffset, 16u));
+    LIFT_CHECK(put32(mem, bad + lift::kScriptGlobalStringCapacityOffset, 15u));
+    err = lift::GlobalError::None;
+    LIFT_CHECK(!lift::readGlobal(mem, 5u, lift::GlobalKind::String, &r, &err));
+    LIFT_CHECK(err == lift::GlobalError::BadRecord);
+
+    // ---- 坏字节（CP932 解不出）：单个前导字节 0x81 ⇒ bad > 0 ⇒ BadRecord（⛔ 不静默 ?）----
+    LIFT_CHECK(putInlineString(mem, stringAddr(7u), std::string("\x81", 1)));
+    err = lift::GlobalError::None;
+    LIFT_CHECK(!lift::readGlobal(mem, 7u, lift::GlobalKind::String, &r, &err));
+    LIFT_CHECK(err == lift::GlobalError::BadRecord);
+    LIFT_CHECK(r.text.empty());
+
+    // ---- 容量边界：count 合法、count + 1 ⇒ id_out_of_range ----
+    LIFT_CHECK(putInlineString(mem, stringAddr(kStringCount), "edge"));
+    err = lift::GlobalError::None;
+    LIFT_CHECK(lift::readGlobal(mem, kStringCount, lift::GlobalKind::String, &r, &err));
+    LIFT_CHECK(r.text == "edge");
+    err = lift::GlobalError::None;
+    LIFT_CHECK(!lift::readGlobal(mem, kStringCount + 1u, lift::GlobalKind::String, &r, &err));
+    LIFT_CHECK(err == lift::GlobalError::IdOutOfRange);
+
+    // ---- 写 String 仍拒，且**记录一个字节都没动**（拒绝发生在 locateSlot 之前）----
+    const std::uint32_t keep = stringAddr(6u);
+    LIFT_CHECK(putInlineString(mem, keep, "Keep"));
+    const std::uint32_t head_before = mem.rd32(keep);
+    const std::uint32_t size_before = mem.rd32(keep + lift::kScriptGlobalStringSizeOffset);
+    lift::GlobalValue w;
+    w.kind = lift::GlobalKind::String;
+    w.u32 = 0xDEADBEEFu;
+    err = lift::GlobalError::None;
+    LIFT_CHECK(!lift::writeGlobal(mem, 6u, lift::GlobalKind::String, w, &err));
+    LIFT_CHECK(err == lift::GlobalError::TypeMismatch);
+    LIFT_CHECK_MEM_U32(mem, keep, head_before);  // ★ 首 4 字节 = "Keep"，⛔ 没有被 encodeInt 改掉
+    LIFT_CHECK_MEM_U32(mem, keep + lift::kScriptGlobalStringSizeOffset, size_before);
+    err = lift::GlobalError::None;
+    LIFT_CHECK(lift::readGlobal(mem, 6u, lift::GlobalKind::String, &r, &err));
+    LIFT_CHECK(r.text == "Keep");
+}
+
+// =====================================================================================
 // ④ kind 的可判定部分 + 十六进制口径
 // =====================================================================================
 void caseKindAndHex() {
@@ -249,11 +421,15 @@ void caseKindAndHex() {
     LIFT_CHECK(makeFakeEngine(mem));
     lift::GlobalError err = lift::GlobalError::None;
 
-    // kind=String：第二期未实现 ⇒ type_mismatch（⛔ 不猜布局、⛔ 不返回成功）。
+    // kind=String：**读已实现**（合成记录见 caseStringRecords）；**写仍拒**（记录级写 = 另一风险等级）。
+    // 这一槽是构造器初值（cap=15 / size=0 / [+0]=0）⇒ 合法空串，不是错误。
     lift::GlobalValue r;
     err = lift::GlobalError::None;
     const bool str_read = lift::readGlobal(mem, 0u, lift::GlobalKind::String, &r, &err);
-    expectError(str_read, err, lift::GlobalError::TypeMismatch, "kind=string read");
+    LIFT_CHECK(str_read);
+    LIFT_CHECK(err == lift::GlobalError::None);
+    LIFT_CHECK(r.kind == lift::GlobalKind::String);
+    LIFT_CHECK(r.text.empty());
     lift::GlobalValue w;
     w.kind = lift::GlobalKind::String;
     err = lift::GlobalError::None;
@@ -383,6 +559,7 @@ int main() {
     caseIntCodec();
     caseIntViaGuest();
     caseFloatBits();
+    caseStringRecords();
     caseKindAndHex();
     caseJsonRoundTrip();
     return lift_test::finish("lift-control-globals");

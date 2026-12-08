@@ -25,6 +25,10 @@
  *    块在 `headerLen + raw_data*4`，首 u32 是元素个数，随后是元素。它同样会把 `dataArrayEnd` 前压。
  * 6. **本轮不移植 header 里的 delta/probe 机制**（旧仓 Node 版也没有；见旧仓 C++ `disassembler.cpp`
  *    的那条分支）。反汇编输出只保留"重汇编需要的最小集"。
+ * 7. **U8HDR（`u"…"`）**：v4 的**第 0 条**指令若是 `0x1A7 comment`（argc 1、type 2），预扫它的字符串载荷；
+ *    以 `@amayui-utf8;` 开头 ⇒ 它是**编码表**（纯 ASCII），据此把对应 `(insn, op)` 的字符串按 UTF-8 解、
+ *    文本里写成 `u"…"`。逐条用 `(insn, op, len, hash)` 校验；对不上**默认抛错**（⛔ 不静默按 CP932 解）。
+ *    `strict:false` 才降级成"记 report + 该串 U+FFFD 替换解码"，产出的文本**不保证可往返**。
  */
 import { instructionForOpCode, opcodeLabel, OPCODE_TABLE } from './opcodes.mts';
 import type { OpcodeDef, OpcodeTable } from './opcodes.mts';
@@ -33,6 +37,11 @@ import { ByteReader } from './bytes.mts';
 import {
   getTypeLabel, isControlFlowOpcode, isLabelArgument, hex, labelHex,
 } from './types.mts';
+import {
+  UTF8_METADATA_MAGIC, decodeUtf8, decodeUtf8Lossy, fnv1a32, formatUtf8Metadata,
+  hashHex, isUtf8MetadataPayload, parseUtf8MetadataBytes,
+} from './utf8-meta.mts';
+import type { Utf8Entry } from './utf8-meta.mts';
 /** ★ 头部结构（含 `readHeader` / 类型）住在 `header.mts`（零 Node）；这里再导出，保持既有 import 路径可用 */
 import { readHeader, S5_SIG4, HEADER_LEN_V4, HEADER_LEN_V5 } from './header.mts';
 import type { ByteSource, ByteView, Header, HeaderFields } from './header.mts';
@@ -51,6 +60,8 @@ export interface InstrArg {
   text?: string;
   /** 原始字节（诊断用） */
   bytes?: Uint8Array;
+  /** ★ U8HDR：这个 type 2 操作数被第 0 条 comment 的元数据标成 **UTF-8**（文本里写成 `u"…"`） */
+  utf8?: boolean;
   /** 数组块（type 2 / opcode `0x64` 的第 2 操作数用） */
   data_array?: { length: number; data: number[] } | null;
 }
@@ -91,7 +102,7 @@ function disassembleInstruction(header: Header, instr: Instr): string {
     if (typeLabel !== '') {
       s += '(' + typeLabel + ' ' + hex(arg.raw_data) + ')';
     } else if (arg.type === 2) {
-      s += '"' + arg.text + '"';
+      s += (arg.utf8 ? 'u"' : '"') + arg.text + '"';
     } else if (instr.def.opcode === 0x64 && arg.type === 0) {
       s += `[${(arg.data_array?.data ?? []).map(hex).join(' ')}]`;
     } else if (isControlFlowOpcode(instr.def.opcode)) {
@@ -179,8 +190,42 @@ export function disassemble(bin: Uint8Array, { codec = defaultCodec, table, stri
     dataArrayEnd = Math.min(dataArrayEnd, bin.length);
   }
 
-  const instructions = [];
+  // ── U8HDR：预扫第 0 条 comment 的元数据（O(1)）──
+  // 判据是三件事同时成立：v4 头之后的**第一条**指令、`0x1A7`、`argc 1` 的 `type 2` 操作数。
+  let meta: MetaState | null = null;
+  if (!header.isVer5 && bin.length >= headerLen + 12 && rd.u32(headerLen) === 0x1a7 && rd.u32(headerLen + 4) === 2) {
+    const stringOffset = headerLen + rd.u32(headerLen + 8) * 4;
+    if (stringOffset >= bin.length) {
+      oob('元数据 comment 的字符串', stringOffset);
+    } else {
+      const term = bin.indexOf(0xff, stringOffset);
+      if (term < 0) {
+        oob('元数据 comment 的字符串终止符 0xFF', bin.length);
+      } else {
+        try {
+          const parsed = parseUtf8MetadataBytes(invertBytes(bin.subarray(stringOffset, term)));
+          if (parsed !== null) {
+            meta = {
+              payload: parsed.payload,
+              entries: parsed.entries,
+              byKey: new Map(parsed.entries.map((e) => [`${e.insn}/${e.op}`, e])),
+              stringOffset,
+            };
+          }
+        } catch (err) {
+          // 前缀命中但载荷不合法 ⇒ 不许退化成"普通 comment"（那会让 UTF-8 串静默按 CP932 解）
+          const reason = err instanceof Error ? err.message : String(err);
+          if (strict) throw new Error(`utf8 元数据不合法（第 0 条 comment 的载荷）：${reason}`);
+          report?.push({ kind: 'utf8-metadata', reason, where: 'insn 0' });
+        }
+      }
+    }
+  }
+
+  const instructions: Instr[] = [];
+  const consumed = new Set<string>();
   let pos = headerLen;
+  let insnIndex = 0;
 
   while (pos < dataArrayEnd) {
     const byteOffset = pos;
@@ -202,7 +247,7 @@ export function disassemble(bin: Uint8Array, { codec = defaultCodec, table, stri
       const arg: InstrArg = { type, raw_data: rawData, text: undefined, bytes: undefined, data_array: null };
 
       if (type === 2) {
-        const stringOffset = headerLen + (rawData << 2);
+        const stringOffset = headerLen + rawData * 4;
         dataArrayEnd = Math.min(dataArrayEnd, stringOffset);
         const curOff = pos;
         if (header.isVer5) {
@@ -217,18 +262,54 @@ export function disassemble(bin: Uint8Array, { codec = defaultCodec, table, stri
           }
           arg.text = String.fromCharCode(...utf16);
         } else {
-          // v4：字节按位取反（^0xFF），0xFF 终止，再按脚本码页解 —— 一次切出再整体解码
+          // v4：字节按位取反（^0xFF），0xFF 终止 —— 一次切出再整体解码
           const term = bin.indexOf(0xff, stringOffset);
+          let raw: Uint8Array;
           if (term < 0) {
             oob('v4 字符串终止符 0xFF', bin.length);
-            arg.text = cp.decode(invertBytes(bin.subarray(stringOffset)));
+            raw = invertBytes(bin.subarray(Math.min(stringOffset, bin.length)));
           } else {
-            arg.text = cp.decode(invertBytes(bin.subarray(stringOffset, term)));
+            raw = invertBytes(bin.subarray(stringOffset, term));
+          }
+          const entry = meta ? meta.byKey.get(`${insnIndex}/${current}`) : undefined;
+          if (entry !== undefined) {
+            consumed.add(`${insnIndex}/${current}`);
+            const actualLen = raw.length;
+            const actualHash = fnv1a32(raw);
+            if (actualLen !== entry.len || actualHash !== entry.hash) {
+              const reason =
+                `utf8 元数据失配：(insn=${entry.insn}, op=${entry.op}) 期望 len=${entry.len} hash=${hashHex(entry.hash)}，` +
+                `实际 len=${actualLen} hash=${hashHex(actualHash)} —— 串被改过而元数据没更新；请从文本重汇编，⛔ 不会按 CP932 继续`;
+              if (strict) throw new Error(reason);
+              report?.push({ kind: 'utf8-metadata', reason, insn: entry.insn, op: entry.op });
+              arg.text = decodeUtf8Lossy(raw);
+            } else {
+              try {
+                arg.text = decodeUtf8(raw);
+              } catch (err) {
+                const reason = `utf8 串不是合法 UTF-8（insn=${entry.insn}, op=${entry.op}）：${err instanceof Error ? err.message : String(err)}`;
+                if (strict) throw new Error(reason);
+                report?.push({ kind: 'utf8-metadata', reason, insn: entry.insn, op: entry.op });
+                arg.text = decodeUtf8Lossy(raw);
+              }
+            }
+            // 文本语法没有转义（字符串里不能有 '"'、不能跨行）⇒ 这样的串**写不出去**，只能响亮拒绝
+            if (/["\r\n]/.test(arg.text ?? '')) {
+              const reason =
+                `utf8 串（insn=${entry.insn}, op=${entry.op}）含 '"' 或换行 —— 文本语法没有转义，写出去就不是可往返的文本`;
+              if (strict) throw new Error(reason);
+              report?.push({ kind: 'utf8-metadata', reason, insn: entry.insn, op: entry.op });
+            }
+            arg.utf8 = true;
+            arg.bytes = raw;
+          } else {
+            arg.text = cp.decode(raw);
+            arg.utf8 = false;
           }
         }
         pos = curOff;
       } else if (def.opcode === 0x64 && current === 1) {
-        const arrayOffset = headerLen + (rawData << 2);
+        const arrayOffset = headerLen + rawData * 4;
         dataArrayEnd = Math.min(dataArrayEnd, arrayOffset);
         const curOff = pos;
         if (arrayOffset + 4 > bin.length) {
@@ -247,6 +328,13 @@ export function disassemble(bin: Uint8Array, { codec = defaultCodec, table, stri
         pos = curOff;
       }
 
+      // 元数据只能靠**第 0 条**被预扫到；别处的"魔法行"是坏数据（否则它会被当普通 comment 悄悄留下）
+      if (def.opcode === 0x1a7 && type === 2 && insnIndex !== 0 && isUtf8MetadataPayload(arg.text ?? '')) {
+        const reason = `"${UTF8_METADATA_MAGIC}…" 元数据 comment 必须在第 0 条（这里是第 ${insnIndex} 条）`;
+        if (strict) throw new Error(`utf8 元数据不合法：${reason}`);
+        report?.push({ kind: 'utf8-metadata', reason, insn: insnIndex, op: current });
+      }
+
       if (type < 0 || (type > 0xe && type < 0x8003) || type > 0x800b) {
         throw new Error(
           `Pos : ${pos.toString(16)} -> Opcode : ${def.opcode.toString(16)}, argument ${current}\n` +
@@ -256,9 +344,52 @@ export function disassemble(bin: Uint8Array, { codec = defaultCodec, table, stri
       instr.args.push(arg);
     }
     instructions.push(instr);
+    insnIndex += 1;
+  }
+
+  // ── U8HDR：canonical 校验（条目必须都命中、元数据串必须是第一串、载荷必须可逐字节重算）──
+  const metaError = (reason: string): void => {
+    if (strict) throw new Error(`utf8 元数据不合法：${reason}`);
+    report?.push({ kind: 'utf8-metadata', reason });
+  };
+  if (meta !== null) {
+    for (const entry of meta.entries) {
+      if (consumed.has(`${entry.insn}/${entry.op}`)) continue;
+      if (entry.insn === 0) {
+        metaError(`条目指向第 0 条元数据 comment 自己（insn=0, op=${entry.op}）`);
+      } else if (entry.insn >= instructions.length) {
+        metaError(`条目指向不存在的指令（insn=${entry.insn}，文件里只解析出 ${instructions.length} 条）`);
+      } else {
+        const target = instructions[entry.insn];
+        if (entry.op >= target.args.length) {
+          metaError(`条目操作数下标越界（insn=${entry.insn}, op=${entry.op}，该指令只有 ${target.args.length} 个操作数）`);
+        } else if (target.args[entry.op].type !== 2) {
+          metaError(`条目指向的操作数不是字符串（insn=${entry.insn}, op=${entry.op}, type=${target.args[entry.op].type}）`);
+        } else {
+          metaError(`条目没有命中任何字符串（insn=${entry.insn}, op=${entry.op}）`);
+        }
+      }
+    }
+    if (meta.stringOffset !== dataArrayEnd) {
+      metaError(
+        `元数据串必须是字符串区第一串：它的偏移 0x${meta.stringOffset.toString(16)}` +
+        ` ≠ 字符串区/数组/表的起点 0x${dataArrayEnd.toString(16)}`
+      );
+    }
+    if (formatUtf8Metadata(meta.entries) !== meta.payload) {
+      metaError('元数据载荷不是 canonical 形式（用已解析的条目重算后与 BIN 里的字节不同）');
+    }
   }
 
   return writeScriptFile(header, instructions);
+}
+
+/** U8HDR 预扫出来的元数据状态（`byKey` 的键是 `insn/op`，与条目一一对应） */
+interface MetaState {
+  payload: string;
+  entries: Utf8Entry[];
+  byKey: Map<string, Utf8Entry>;
+  stringOffset: number;
 }
 
 /** `b ^ 0xFF` 整段取反（不就地改输入） */

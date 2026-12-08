@@ -8,7 +8,7 @@
 //   （测试体在缺 clang 时第一件事就是 LIFT_SKIP(77)，不会拿它当 lifted 代码跑。）
 #include <cstdint>
 
-#include "runtime/lift_abi.h"
+#include "aot/lift_abi.h"
 
 extern "C" std::uint32_t lift_cc_436D00(void*, std::uint8_t*, std::uint32_t, void*) {
     return 0xFFFFFFFFu;  // 哨兵：trampoline 立刻结束（缺 clang 时测试体已 SKIP）

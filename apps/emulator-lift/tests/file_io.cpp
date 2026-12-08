@@ -34,8 +34,8 @@
 #endif
 
 #include "check.h"
-#include "runtime/machine.h"
-#include "shims/register.h"
+#include "interp/machine.h"
+#include "win32-shim/register.h"
 
 // 父代理在 `shims/register.h` 里补 `void registerFileShims(ShimRegistry&)` 的声明；
 // 这里再声明一次，让本夹具**不依赖**那次改动（C++ 允许重复的相同声明）。
@@ -82,6 +82,8 @@ constexpr std::uint32_t kErrFileExists = 80u;
 constexpr std::uint32_t kErrInvalidParameter = 87u;
 constexpr std::uint32_t kErrNegativeSeek = 131u;
 constexpr std::uint32_t kErrAlreadyExists = 183u;
+// winmm 的 MMIO 错误码（`mmsystem.h`：MMIOERR_BASE(256) + 16）
+constexpr std::uint32_t kMmioErrInvalidFileHandle = 272u;
 
 // 标准句柄三元组（GetFileType / GetConsoleMode / SetStdHandle）
 constexpr std::uint32_t kFileTypeDisk = 1u;     // FILE_TYPE_DISK
@@ -119,11 +121,72 @@ std::string pathToUtf8(const fs::path& p) {
     return std::string(reinterpret_cast<const char*>(u.data()), u.size());
 }
 
+// 反向：UTF-8 文本 → fs path（宿主路径一律 UTF-8 ⇒ ⛔ 不走 `fs::path(const std::string&)`
+// 那条按 ANSI 代码页解释的窄构造）
+fs::path pathFromUtf8(const std::string& s) {
+    const std::u8string u(reinterpret_cast<const char8_t*>(s.data()), s.size());
+    return fs::path(u);
+}
+
 // 直接读宿主文件（判据要求"逐字节相等"，⛔ 不读 guest 里的副本自证）
 std::string readHostFile(const fs::path& p) {
     std::ifstream in(p, std::ios::binary);
     if (!in) return std::string("<打不开>");
     return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+}
+
+// 直接写宿主文件（**守卫自造安装树**用：模拟"安装树里那份只读字节"；⛔ 不是产品路径）
+void writeHostFile(const fs::path& p, const std::string& bytes) {
+    std::ofstream out(p, std::ios::binary | std::ios::trunc);
+    out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+}
+
+// 宿主目录的条目数（⑮ 的"索引真的把整个目录记下来了吗"用它，⛔ 不写死数字）。
+std::size_t countHostEntries(const fs::path& dir) {
+    std::error_code e;
+    std::size_t n = 0;
+    for (fs::directory_iterator it(dir, e), end; it != end; it.increment(e)) ++n;
+    return n;
+}
+
+// ★ ⑮ / ⑯ 共用的探针表：解析语义的边角一次列全 —— 精确 / ASCII 大小写变体 / 非 ASCII（精确与
+//   变体）/ **中间段是文件** / 最后一段缺失 / 中间目录缺失 / 最后一段是目录 / `..` 越界。
+//   路径都相对 guest 根 `C:\lift-game`（夹具的 guestRoot），宿主落点 = `<tmp>/pidx`。
+struct PathProbe {
+    const char* guest;
+    const char* label;
+};
+const PathProbe kPathProbes[] = {
+    {"C:\\lift-game\\pidx\\sub\\blob.bin", "精确（嵌套存在）"},
+    {"C:\\lift-game\\pidx\\SUB\\BLOB.BIN", "ASCII 大小写变体"},
+    {"C:\\lift-game\\pidx\\MixedCase.TXT", "混合大小写精确"},
+    {"C:\\lift-game\\pidx\\mixedcase.txt", "混合大小写变体"},
+    {"C:\\lift-game\\pidx\\日本語.dat", "非 ASCII 精确"},
+    {"C:\\lift-game\\pidx\\日本語.DAT", "非 ASCII 大小写变体（按宿主语义，两档必须一致）"},
+    {"C:\\lift-game\\pidx\\file_as_dir\\x.txt", "中间段是文件（下一段 ASCII）"},
+    {"C:\\lift-game\\pidx\\file_as_dir\\日本語", "中间段是文件（下一段非 ASCII ⇒ 分支不同）"},
+    {"C:\\lift-game\\pidx\\sub\\nope.bin", "最后一段缺失"},
+    {"C:\\lift-game\\pidx\\nope\\deep.txt", "中间目录缺失"},
+    {"C:\\lift-game\\pidx\\sub", "最后一段是目录"},
+    {"C:\\lift-game\\..\\..\\escape.txt", "`..` 越界"},
+};
+
+// 造 ⑮ / ⑯ 的安装树（宿主侧直接写 = "只读来源"；⛔ 不经过产品写路径）。
+void makePathProbeTree(const fs::path& tmp) {
+    std::error_code e;
+    const fs::path pidx = tmp / "pidx";
+    fs::create_directories(pidx / "sub", e);
+    std::string payload;
+    payload.reserve(256);
+    for (int i = 0; i < 256; ++i) payload.push_back(static_cast<char>(i));
+    writeHostFile(pidx / "sub" / "blob.bin", payload);
+    writeHostFile(pidx / "MixedCase.TXT", "MIXED");
+    // ★ 非 ASCII 名字必须自己从 **UTF-8 文本**转 `fs::path`（`path("日本語.dat")` 那条窄构造按
+    //   ANSI 代码页解释，CP932 下会抛 / 变成乱码 —— 本仓的宿主路径一律 UTF-8）。
+    writeHostFile(pidx / pathFromUtf8("日本語.dat"), "JP");
+    // ★ "中间段是文件"的探针（⛔ 不是目录）：现有实现在**下一段**上按 `[notdir]` / `[notfound]`
+    //   分岔，索引必须复现**同一支**（这一条是最容易写错的地方）。
+    writeHostFile(pidx / "file_as_dir", "I-AM-A-FILE");
 }
 
 // 读 guest 里的 FILETIME（lo, hi 两个 DWORD）
@@ -174,6 +237,8 @@ struct Fixture {
         // ★ 标准句柄三元组（GetStdHandle / SetStdHandle / GetFileType / GetConsoleMode）在
         //   bootstrap 那一族里注册（REQ-01M6K69K9HM3ETCDNMJWPHGXJC 的新用例要用）
         lift::registerBootstrapShims(m.shims());
+        // mmio：沿 guest 文件句柄的同一个 `FILE*` 读（winmm_audio.cpp）；用例见 `mmio-...`
+        lift::registerWinmmAudioShims(m.shims());
 
         const char* const names[] = {
             "CreateFileA",     "ReadFile",          "WriteFile",        "SetFilePointer",
@@ -189,6 +254,18 @@ struct Fixture {
             if (!def) {
                 ok = false;
                 err = std::string("shim 没注册：kernel32!") + name;
+                return;
+            }
+            def->stub_ea = ea;
+            stubs.push_back(Stub{name, ea, def->id});
+            ea += 4u;
+        }
+        // winmm 的 mmio 组（同一张桩表；`call()` 只按名字取地址）
+        for (const char* name : {"mmioOpenA", "mmioRead", "mmioClose", "mmioAscend"}) {
+            lift::ShimDef* def = m.shims().findMutable("winmm", name);
+            if (!def) {
+                ok = false;
+                err = std::string("shim 没注册：winmm!") + name;
                 return;
             }
             def->stub_ea = ea;
@@ -320,6 +397,43 @@ int main() {
                     "CreateFileA(\"sub\\\\a.txt\", GENERIC_WRITE, CREATE_ALWAYS) ⇒ 句柄 0x%08X；"
                     "WriteFile 写 5 字节；CloseHandle 后宿主文件恰好是 \"hello\"\n",
                     h);
+    }
+
+    // ---------------- ①b mmio：坏 HMMIO 的真实错误码 + 有效路径不回归 ----------------
+    //   `mmioAscend` / `mmioClose` 坏句柄 ⇒ MMIOERR_INVALIDFILEHANDLE(272)（修前为 0 = 成功）；
+    //   `mmioRead` 坏句柄仍是 0 字节（文档失败值），只是补一条 Debug。
+    {
+        g_current_case = "mmio-bad-handle-and-valid";
+        const std::uint32_t p_file = f.cstr("mmio.bin");
+        const std::uint32_t h =
+            f.call("CreateFileA", {p_file, kGenericWrite, 0u, 0u, kCreateAlways, 0x80u, 0u});
+        LIFT_CHECK_NE_U32(h, kInvalidHandleValue);
+        const std::uint32_t payload = f.cstr("RIFF");
+        const std::uint32_t written = f.zeroBuf(4);
+        LIFT_CHECK_EQ_U32(f.call("WriteFile", {h, payload, 4u, written, 0u}), 1u);
+        LIFT_CHECK_EQ_U32(f.call("SetFilePointer", {h, 0u, 0u, kFileBegin}), 0u);
+
+        // MMIOINFO：76 字节，adwInfo[0]（+48）= guest 文件句柄（mmioOpenA 的约定）
+        const std::uint32_t info = f.zeroBuf(76);
+        f.m.mem().wr32(info + 48u, h);
+        const std::uint32_t hmmio = f.call("mmioOpenA", {0u, info, 0u});
+        LIFT_CHECK_NE_U32(hmmio, 0u);
+        const std::uint32_t buf = f.zeroBuf(8);
+        LIFT_CHECK_EQ_U32(f.call("mmioRead", {hmmio, buf, 4u}), 4u);
+        LIFT_CHECK(f.m.mem().readCString(buf) == "RIFF");
+        LIFT_CHECK_EQ_U32(f.call("mmioClose", {hmmio, 0u}), 0u);  // 有效句柄照旧成功
+
+        const std::uint32_t lpck = f.zeroBuf(20);
+        const std::uint32_t bad = 0xDEADBEEFu;
+        LIFT_CHECK_EQ_U32(f.call("mmioAscend", {bad, lpck, 0u}), kMmioErrInvalidFileHandle);
+        LIFT_CHECK_EQ_U32(f.call("mmioClose", {bad, 0u}), kMmioErrInvalidFileHandle);
+        LIFT_CHECK_EQ_U32(f.call("mmioRead", {bad, buf, 4u}), 0u);  // 文档失败值仍是 0 字节
+        // 已 close 的句柄对 mmioRead 也只是 0 字节（⛔ 不是 272 —— mmioRead 的失败值就是 0）
+        LIFT_CHECK_EQ_U32(f.call("mmioRead", {hmmio, buf, 4u}), 0u);
+        LIFT_CHECK_EQ_U32(f.call("CloseHandle", {h}), 1u);
+        std::printf("[case] mmio-bad-handle-and-valid: 有效 HMMIO 读 4 字节 + close=0；"
+                    "坏句柄 ascend/close=%u、read=0\n",
+                    kMmioErrInvalidFileHandle);
     }
 
     // ---------------- ② 大小写不敏感 + ReadFile + GetFileSize + SetFilePointer ----------------
@@ -937,6 +1051,357 @@ int main() {
                     "⇒ GetFileType=2 且 GetConsoleMode=TRUE；SetStdHandle(STD_OUTPUT, h) 后 "
                     "GetStdHandle 返回 h，恢复后回到 0x%08X\n",
                     h, kErrInvalidHandle, in, out, err, out);
+    }
+
+    // ---------------- ⑭ 只读安装树内容缓存：命中的字节 / 大小 / 错误码与不缓存**逐位一致** ----------------
+    // 判据（C7，`runtime/vfs.h` 的 C7 段）：
+    //   ① **缓存命中**（第二次打开）与**不缓存**（`--vfs-cache-mb 0` ⇒ 预算 0）在
+    //      `GetFileSize` / `ReadFile` 的字节与长度 / `SetFilePointer` / EOF 语义上完全一致，
+    //      且两边都等于宿主上那份字节（256 字节**全值域**，含 0x00 / 0xFF ⇒ 不是"文本碰巧相等"）；
+    //   ② 错误码不变：目录 ⇒ 5、不存在 ⇒ 2（缓存命中路径不许把这两条变成成功）；
+    //   ③ **失效**：安装树那份在运行期被改写（size 也变）⇒ 下一次打开必须读到**新**内容
+    //      （条目被 `size+mtime` 校验丢弃，`stale` 计数 +1），⛔ 不是静默旧字节；
+    //   ④ 预算 = 0 时**同一段断言照样过**，且 `hits` 恒 0（证明"关档也通过"）。
+    // ★ 为什么这一段便宜：只在 `$env:TEMP` 下造一个 256 字节文件 + 一个 appdata 目录，不碰游戏 / LFS。
+    {
+        g_current_case = "vfs-read-cache-parity";
+        // 造"安装树"（宿主侧直接写 = 只读来源；写覆盖层只读的是**产品路径**，不是这个夹具）
+        std::string payload;
+        for (int i = 0; i < 256; ++i) payload.push_back(static_cast<char>(i));
+        const fs::path inst_dir = tmp / "inst";
+        const fs::path inst_file = inst_dir / "sub" / "blob.bin";
+        std::error_code mk_ec;
+        fs::create_directories(inst_file.parent_path(), mk_ec);
+        writeHostFile(inst_file, payload);
+        // 写覆盖层启用（= "安装树只读"这条前提成立）⇒ 内容缓存对"纯读 + OPEN_EXISTING + 安装树下"生效
+        f.m.vfs().setAppDataDir(pathToUtf8(tmp / "appdata"));
+
+        const std::uint32_t p_file = f.cstr("C:\\lift-game\\inst\\sub\\blob.bin");
+        const std::uint32_t buf = f.zeroBuf(512);
+        const std::uint32_t nread = f.zeroBuf(4);
+        const std::uint32_t hi = f.zeroBuf(4);
+
+        // 同一段断言跑两档：预算 256 MiB（开档；第 2 趟必命中）与 0（关档；两趟都不命中）
+        auto readCase = [&](const std::string& want, std::uint32_t want_size) {
+            const std::uint32_t h =
+                f.call("CreateFileA", {p_file, kGenericRead, kShareRead, 0u, kOpenExisting, 0u, 0u});
+            LIFT_CHECK_NE_U32(h, kInvalidHandleValue);
+            LIFT_CHECK_EQ_U32(f.call("GetFileSize", {h, hi}), want_size);
+            LIFT_CHECK_EQ_U32(f.m.mem().rd32(hi), 0u);
+            f.m.mem().fillBytes(buf, 0xCC, 512);
+            LIFT_CHECK_EQ_U32(f.call("ReadFile", {h, buf, 512u, nread, 0u}), 1u);
+            LIFT_CHECK_EQ_U32(f.m.mem().rd32(nread), want_size);
+            std::vector<std::uint8_t> got(want_size, 0);
+            if (want_size != 0) f.m.mem().readBytes(buf, got.data(), got.size());
+            LIFT_CHECK(std::memcmp(got.data(), want.data(), want.size()) == 0);  // 逐字节
+            // EOF：真机 TRUE + 0 字节（缓存句柄必须同一条）
+            LIFT_CHECK_EQ_U32(f.call("ReadFile", {h, buf, 8u, nread, 0u}), 1u);
+            LIFT_CHECK_EQ_U32(f.m.mem().rd32(nread), 0u);
+            // 定位 + 局部读：从文件中间（`want_size/2`）读 4 字节（偏移按内容长度算，⛔ 不写死 0x81）
+            LIFT_CHECK(want_size >= 8u);
+            const std::uint32_t off = want_size / 2u;
+            LIFT_CHECK_EQ_U32(f.call("SetFilePointer", {h, off, 0u, 0u}), off);
+            f.m.mem().fillBytes(buf, 0, 512);
+            LIFT_CHECK_EQ_U32(f.call("ReadFile", {h, buf, 4u, nread, 0u}), 1u);
+            LIFT_CHECK_EQ_U32(f.m.mem().rd32(nread), 4u);
+            std::uint32_t want4 = 0;
+            for (int i = 0; i < 4; ++i) {
+                want4 |= static_cast<std::uint32_t>(static_cast<std::uint8_t>(want[off + i])) << (8 * i);
+            }
+            LIFT_CHECK_EQ_U32(f.m.mem().rd32(buf), want4);
+            // 定位**越过 EOF**：允许（真机 SetFilePointer 不查边界）⇒ 读回来 TRUE + 0（不是失败）
+            LIFT_CHECK_EQ_U32(f.call("SetFilePointer", {h, want_size + 100u, 0u, 0u}), want_size + 100u);
+            LIFT_CHECK_EQ_U32(f.call("ReadFile", {h, buf, 8u, nread, 0u}), 1u);
+            LIFT_CHECK_EQ_U32(f.m.mem().rd32(nread), 0u);
+            // 负位置：FALSE + ERROR_NEGATIVE_SEEK(131)，且**指针不动**（文档："not moved"）
+            f.m.cpu().shim.last_error = 0;
+            LIFT_CHECK_EQ_U32(f.call("SetFilePointer", {h, 0xFFFFFFFFu, 0u, 0u}), 0xFFFFFFFFu);
+            LIFT_CHECK_EQ_U32(f.m.cpu().shim.last_error, 131u);
+            LIFT_CHECK_EQ_U32(f.call("SetFilePointer", {h, 0u, 0u, 1u}), want_size + 100u);
+            LIFT_CHECK_EQ_U32(f.call("CloseHandle", {h}), 1u);
+        };
+
+        // ---- ① 预算 256 MiB：第 1 次未命中（存入）、第 2 次命中 ⇒ 两趟都必须与宿主字节一致 ----
+        f.m.vfs().setReadCacheBudgetMb(256);
+        f.m.vfs().clearReadCache();
+        readCase(payload, 256u);  // 未命中（真打开 + 存入）
+        readCase(payload, 256u);  // 命中
+        {
+            const lift::Vfs::ReadCacheStats st = f.m.vfs().readCacheStats();
+            LIFT_CHECK(st.stores >= 1);      // 第 1 趟存进去了
+            LIFT_CHECK(st.hits >= 1);        // 第 2 趟真的命中了（否则这段断言没测到缓存）
+            LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(st.entries), 1);
+            LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(st.bytes), 256);
+        }
+
+        // ---- ② 错误码不变：目录 ⇒ 5、不存在 ⇒ 2（缓存开着的档）----
+        {
+            const std::uint32_t p_dir = f.cstr("C:\\lift-game\\inst\\sub");
+            f.m.cpu().shim.last_error = 0;
+            LIFT_CHECK_EQ_U32(
+                f.call("CreateFileA", {p_dir, kGenericRead, 0u, 0u, kOpenExisting, 0u, 0u}),
+                kInvalidHandleValue);
+            LIFT_CHECK_EQ_U32(f.m.cpu().shim.last_error, kErrAccessDenied);
+            const std::uint32_t p_missing = f.cstr("C:\\lift-game\\inst\\sub\\nope.bin");
+            f.m.cpu().shim.last_error = 0;
+            LIFT_CHECK_EQ_U32(
+                f.call("CreateFileA", {p_missing, kGenericRead, 0u, 0u, kOpenExisting, 0u, 0u}),
+                kInvalidHandleValue);
+            LIFT_CHECK_EQ_U32(f.m.cpu().shim.last_error, 2u);  // ERROR_FILE_NOT_FOUND
+        }
+
+        // ---- ③ 失效：宿主侧改写（size 变）⇒ 必须读到新内容（条目被校验 stat 丢弃）----
+        std::string second = payload.substr(0, 100);
+        second[0] = static_cast<char>(0x7F);
+        writeHostFile(inst_file, second);
+        readCase(second, 100u);
+        readCase(second, 100u);
+        LIFT_CHECK(f.m.vfs().readCacheStats().stale >= 1);  // 旧条目是被**校验**丢掉的
+
+        // ---- ④ 预算 = 0（关档）：同一段断言再跑一遍，且命中恒 0 ----
+        f.m.vfs().setReadCacheBudgetMb(0);
+        f.m.vfs().clearReadCache();
+        readCase(second, 100u);
+        readCase(second, 100u);
+        {
+            const lift::Vfs::ReadCacheStats st = f.m.vfs().readCacheStats();
+            LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(st.hits), 0);
+            LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(st.stores), 0);
+        }
+        // 还原预算（这条夹具之后的用例若也要读安装树，行为仍然确定）
+        f.m.vfs().setReadCacheBudgetMb(256);
+        std::printf("[case] vfs-read-cache-parity: 256 字节全值域文件；预算 256 MiB 下第 2 次打开命中"
+                    "（stores>=1 / hits>=1），命中与关档（预算 0）的 GetFileSize / ReadFile / "
+                    "SetFilePointer / EOF 逐位一致；目录=5、不存在=2 不变；宿主改写后 stale>=1 且读到"
+                    "新内容（100 字节）\n");
+    }
+
+    // ---------------- ⑮ 安装树目录索引：开 / 关两档的解析结论**逐字节相同** ----------------
+    // 判据（C5；口径见 `runtime/vfs.h` 的 C5 段与 `lookupSegmentIndexed` 的注释）：
+    //   ① 探针覆盖：精确 / ASCII 大小写变体 / 非 ASCII（精确 + 变体）/ **中间段是文件** /
+    //      最后一段缺失 / 中间目录缺失 / 最后一段是目录 / `..` 越界，且每条 × `must_exist∈{t,f}`
+    //      × `resolve_case∈{t,f}`；
+    //   ② `setDirIndexEnabled(true)` 与 `false` 两档的 `ok / host / error` **逐字节相同**
+    //      （"索引只替代价、不替语义"的判据；`[notdir]` / `[notfound]` / `[ambiguous]` 的 tag 分岔
+    //      最容易在这里露出来）；
+    //   ③ 索引真的被用了：建表次数 ≥ 1、走索引的段查询 ≥ 探针数、**表里记下的条目数 == 那三个
+    //      宿主目录的条目数**（根 / pidx / pidx/sub）。★ 最后这一条是"隔一项建表"那类变异的判据：
+    //      在**大小写不敏感**的宿主（Windows）上"少建一项"不会改变 resolve 的结论（精确 stat 会
+    //      兜住）⇒ 只能从表的**规模**看出来。关档那一档再断言建表 / 段查询都归 0。
+    // ★ 正解析缓存必须关掉：两层一起开时，第二档可能直接从正表拿答案 ⇒ 索引根本不被查，
+    //   "开↔关逐位相同"就变成"两层都没测到"。负表在每条探针之前换代（同理）。
+    {
+        g_current_case = "vfs-dir-index-parity";
+        makePathProbeTree(tmp);
+        // 写覆盖层启用 = "安装树只读"这条前提成立 ⇒ 目录索引才可用（`Vfs::dirIndexUsable()`）
+        f.m.vfs().setAppDataDir(pathToUtf8(tmp / "appdata"));
+        // ★ 从空索引 / 空计数开始：⑭ 也开着索引、在同一个 `tmp` 上建过表。
+        f.m.vfs().clearDirIndex();
+        f.m.vfs().setPositiveCacheEnabled(false);
+
+        struct ArmResult {
+            bool ok = false;
+            std::string host;
+            std::string error;
+            std::string label;
+            bool must_exist = true;
+            bool resolve_case = true;
+        };
+        // 一档 = 固定 `index_on` 跑完**全部**探针 × 组合（顺序固定 ⇒ 失败时能点名是哪一条）
+        auto runAll = [&](bool index_on) {
+            f.m.vfs().setDirIndexEnabled(index_on);  // 值变化时自己清表（A/B 两档各自从空表起来）
+            std::vector<ArmResult> out;
+            for (const PathProbe& p : kPathProbes) {
+                for (int mi = 0; mi < 2; ++mi) {
+                    for (int rc = 0; rc < 2; ++rc) {
+                        ArmResult r;
+                        r.must_exist = mi == 1;
+                        r.resolve_case = rc == 1;
+                        r.label = std::string(p.label) + "（must_exist=" +
+                                  (r.must_exist ? "true" : "false") + " resolve_case=" +
+                                  (r.resolve_case ? "true" : "false") + "）";
+                        f.m.vfs().invalidatePathCache();  // 负表换代：别的组合 / 上一档不许替这一条回答
+                        r.ok = f.m.vfs().resolve(p.guest, &r.host, &r.error, r.must_exist,
+                                                 r.resolve_case);
+                        out.push_back(std::move(r));
+                    }
+                }
+            }
+            return out;
+        };
+
+        const std::vector<ArmResult> on = runAll(true);
+        const lift::Vfs::PathResolveStats st_on = f.m.vfs().pathResolveStats();
+        LIFT_CHECK(st_on.dir_index_builds >= 1);
+        LIFT_CHECK(st_on.dir_index_lookups >= on.size());
+        {
+            // ★ 期望值**按宿主事实算**（⛔ 不写死数字）：本用例的探针会让 3 个宿主目录进表 ——
+            //   根 / pidx / pidx/sub；另外 `pidx\SUB\BLOB.BIN` 那条探针在**大小写不敏感**的宿主上
+            //   会让同一个物理目录以 `…\SUB` 这个文本键**再建一张表**（精确 stat 命中时
+            //   `real_name` 保留**调用方拼写** —— 与 `lookupSegment` 逐字一致；⛔ 不是 bug，只是内存）。
+            std::error_code wec;
+            std::size_t want = countHostEntries(tmp) + countHostEntries(tmp / "pidx") +
+                               countHostEntries(tmp / "pidx" / "sub");
+            if (fs::is_directory(tmp / "pidx" / "SUB", wec) && !wec) {
+                want += countHostEntries(tmp / "pidx" / "SUB");
+            }
+            if (st_on.dir_index_entries != want) {
+                lift_test::failf(__FILE__, __LINE__,
+                                 "目录索引没有把被探到的目录整个记下来：表里 %llu 项，目录里 %zu 项"
+                                 "（根 / pidx / pidx/sub 的条目数之和）；建表 %llu 次",
+                                 static_cast<unsigned long long>(st_on.dir_index_entries), want,
+                                 static_cast<unsigned long long>(st_on.dir_index_builds));
+            }
+        }
+        const std::vector<ArmResult> off = runAll(false);
+        LIFT_CHECK(on.size() == off.size());
+        std::size_t compared = 0;
+        for (std::size_t i = 0; i < on.size() && i < off.size(); ++i) {
+            compared += 1;
+            if (on[i].ok != off[i].ok || on[i].host != off[i].host || on[i].error != off[i].error) {
+                lift_test::failf(__FILE__, __LINE__,
+                                 "目录索引开 / 关两档的结论不同：%s\n"
+                                 "  index=on : ok=%d host=\"%s\" error=\"%s\"\n"
+                                 "  index=off: ok=%d host=\"%s\" error=\"%s\"",
+                                 off[i].label.c_str(), on[i].ok ? 1 : 0, on[i].host.c_str(),
+                                 on[i].error.c_str(), off[i].ok ? 1 : 0, off[i].host.c_str(),
+                                 off[i].error.c_str());
+            }
+        }
+        LIFT_CHECK(compared == on.size());
+        // 关档真的关掉了（⛔ 不是两档都开 / 都关）：关档那一档一次表都不建、一次索引都不查
+        const lift::Vfs::PathResolveStats st_off = f.m.vfs().pathResolveStats();
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(st_off.dir_index_builds), 0);
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(st_off.dir_index_lookups), 0);
+        // 还原默认档（后面的用例 / 收尾要的是默认档）
+        f.m.vfs().setDirIndexEnabled(true);
+        f.m.vfs().setPositiveCacheEnabled(true);
+        f.m.vfs().clearDirIndex();
+        std::printf("[case] vfs-dir-index-parity: %zu 条探针 × must_exist{true,false} × "
+                    "resolve_case{true,false} = %zu 次解析；索引开 / 关两档 ok / host / error 逐字节相同；"
+                    "索引档 建表=%llu 次 走索引的段查询=%llu 次 表里=%llu 项（= 根/pidx/pidx/sub 的条目数）；"
+                    "关档 建表=0 段查询=0\n",
+                    sizeof(kPathProbes) / sizeof(kPathProbes[0]), on.size(),
+                    static_cast<unsigned long long>(st_on.dir_index_builds),
+                    static_cast<unsigned long long>(st_on.dir_index_lookups),
+                    static_cast<unsigned long long>(st_on.dir_index_entries));
+    }
+
+    // ---------------- ⑯ 正解析缓存：开 / 关两档同 + **写后读**（影子新建 / 删除必须换代）----------------
+    // 判据（C8；口径见 `runtime/vfs.h` 的 C8 段与 `PositiveEntry` 的注释）：
+    //   ① 与 ⑮ 同一张探针表：`setPositiveCacheEnabled(true)` 与 `false` 两档的 `ok / host / error`
+    //      **逐字节相同**（每条探针解析**两次**：第二次必须命中正表 —— 否则这段断言没测到正表）；
+    //      索引两档都开着 ⇒ 这一档只比"正表"这一个变量。
+    //   ② **写后读**：影子不存在 ⇒ 解析失败（负结论进表）→ `CreateFileA(CREATE_ALWAYS)` 在影子里
+    //      建出来 → 再解析**必须成功**（换代）→ 再解析一次（这一次走**正表**）→ `DeleteFileA` →
+    //      再解析**必须失败**（正表里那条宿主路径不许再答一次）。
+    //      ★ 这两步就是变异的判据：删 `invalidatePathCache` 的换代 ⇒ ②的第二段红；删正表的代比较
+    //        ⇒ ②的最后一段红。
+    {
+        g_current_case = "vfs-resolve-cache-parity";
+        makePathProbeTree(tmp);
+        f.m.vfs().setAppDataDir(pathToUtf8(tmp / "appdata"));
+        f.m.vfs().clearDirIndex();
+        f.m.vfs().setDirIndexEnabled(true);  // 两档都开（本用例只比正表）
+
+        struct ArmResult {
+            bool ok = false;
+            std::string host;
+            std::string error;
+            std::string label;
+        };
+        auto runAll = [&](bool positive_on) {
+            f.m.vfs().setPositiveCacheEnabled(positive_on);
+            std::vector<ArmResult> out;
+            for (const PathProbe& p : kPathProbes) {
+                for (int mi = 0; mi < 2; ++mi) {
+                    for (int rc = 0; rc < 2; ++rc) {
+                        const bool must_exist = mi == 1;
+                        const bool resolve_case = rc == 1;
+                        ArmResult r;
+                        r.label = std::string(p.label) + "（must_exist=" +
+                                  (must_exist ? "true" : "false") + " resolve_case=" +
+                                  (resolve_case ? "true" : "false") + "）";
+                        f.m.vfs().invalidatePathCache();  // 从"没有缓存结论"起步 ⇒ 第一次算、第二次命中
+                        std::string host1;
+                        std::string err1;
+                        (void)f.m.vfs().resolve(p.guest, &host1, &err1, must_exist, resolve_case);
+                        r.ok = f.m.vfs().resolve(p.guest, &r.host, &r.error, must_exist, resolve_case);
+                        out.push_back(std::move(r));
+                    }
+                }
+            }
+            return out;
+        };
+
+        const std::vector<ArmResult> on = runAll(true);
+        const lift::Vfs::PathResolveStats st_on = f.m.vfs().pathResolveStats();
+        LIFT_CHECK(st_on.positive_hits >= 1);    // 第二次解析真的命中了正表（否则这段没测到缓存）
+        LIFT_CHECK(st_on.positive_stores >= 1);
+        const std::vector<ArmResult> off = runAll(false);
+        LIFT_CHECK(on.size() == off.size());
+        std::size_t compared = 0;
+        for (std::size_t i = 0; i < on.size() && i < off.size(); ++i) {
+            compared += 1;
+            if (on[i].ok != off[i].ok || on[i].host != off[i].host || on[i].error != off[i].error) {
+                lift_test::failf(__FILE__, __LINE__,
+                                 "正解析缓存开 / 关两档的结论不同：%s\n"
+                                 "  cache=on : ok=%d host=\"%s\" error=\"%s\"\n"
+                                 "  cache=off: ok=%d host=\"%s\" error=\"%s\"",
+                                 off[i].label.c_str(), on[i].ok ? 1 : 0, on[i].host.c_str(),
+                                 on[i].error.c_str(), off[i].ok ? 1 : 0, off[i].host.c_str(),
+                                 off[i].error.c_str());
+            }
+        }
+        LIFT_CHECK(compared == on.size());
+        // 关档恒不查正表（⛔ 不是两档都开）：关档那一档的命中增量必须是 0
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.m.vfs().pathResolveStats().positive_hits -
+                                                    st_on.positive_hits),
+                          0);
+
+        // ---- ② 写后读（这条用例的变异判据）----
+        f.m.vfs().setPositiveCacheEnabled(true);
+        const char* kRt = "C:\\lift-game\\pidx\\rt\\new.dat";  // 父目录安装树里没有（相对 guest 根）
+        std::error_code wec;
+        std::string host;
+        std::string why;
+        f.m.vfs().invalidatePathCache();
+        LIFT_CHECK(!f.m.vfs().resolve(kRt, &host, &why, /*must_exist=*/true, /*resolve_case=*/true));
+        LIFT_CHECK(why.rfind("[notdir]", 0) == 0);  // 父目录都没有 ⇒ 中间段缺失
+        // 在**影子**里创建（父目录按需创建）：这就是写覆盖层的失效点（`shadowPathForSegments`
+        // 建出目录时 + `createFile` 新建文件时各一次）
+        const std::uint32_t hfile =
+            f.call("CreateFileA", {f.cstr(kRt), kGenericWrite, 0u, 0u, kCreateAlways, 0x80u, 0u});
+        LIFT_CHECK_NE_U32(hfile, kInvalidHandleValue);
+        LIFT_CHECK_EQ_U32(f.call("CloseHandle", {hfile}), 1u);
+        host.clear();
+        why.clear();
+        LIFT_CHECK(f.m.vfs().resolve(kRt, &host, &why, /*must_exist=*/true, /*resolve_case=*/true));
+        LIFT_CHECK(f.m.vfs().isWriteOverlayPath(host));            // 落在影子里（⛔ 不是安装树）
+        LIFT_CHECK(fs::exists(pathFromUtf8(host), wec));           // 宿主上真的有
+        // 再解析一次 ⇒ 这一次走**正表**（这条正条目是"删掉之后必须作废"的那一条）
+        std::string host2;
+        std::string why2;
+        LIFT_CHECK(f.m.vfs().resolve(kRt, &host2, &why2, /*must_exist=*/true, /*resolve_case=*/true));
+        LIFT_CHECK(host2 == host);
+        const std::uint64_t hits_before = f.m.vfs().pathResolveStats().positive_hits;
+        LIFT_CHECK(f.m.vfs().resolve(kRt, &host2, &why2, /*must_exist=*/true, /*resolve_case=*/true));
+        LIFT_CHECK(f.m.vfs().pathResolveStats().positive_hits > hits_before);  // 真的从正表拿的
+        // 删除 ⇒ 必须换代 ⇒ 再解析失败（正表里那条宿主路径不许再答一次）
+        LIFT_CHECK_EQ_U32(f.call("DeleteFileA", {f.cstr(kRt)}), 1u);
+        host.clear();
+        why.clear();
+        LIFT_CHECK(!f.m.vfs().resolve(kRt, &host, &why, /*must_exist=*/true, /*resolve_case=*/true));
+        LIFT_CHECK(why.rfind("[notdir]", 0) == 0);
+        // 还原默认档
+        f.m.vfs().setPositiveCacheEnabled(true);
+        f.m.vfs().setDirIndexEnabled(true);
+        f.m.vfs().clearDirIndex();
+        std::printf("[case] vfs-resolve-cache-parity: 同一张 %zu 条探针表 × 4 组合，每条解析两次"
+                    "（第二次命中正表，hits=%llu）；正表开 / 关两档 ok / host / error 逐字节相同；"
+                    "写后读：影子新建 ⇒ 再解析成功、删除 ⇒ 再解析失败\n",
+                    sizeof(kPathProbes) / sizeof(kPathProbes[0]),
+                    static_cast<unsigned long long>(st_on.positive_hits));
     }
 
     std::printf("[case] tmp = %s\n", game.c_str());

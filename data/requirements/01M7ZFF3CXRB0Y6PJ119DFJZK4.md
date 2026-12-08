@@ -28,8 +28,8 @@
 
 ## 修法（提交 `a46a929` / 2026-11-22）
 
-- `repo:apps/emulator-lift/src/runtime/d3d9_gpu.cpp`：`kD3d9PixelCenterBias = 0.5f` + `d3d9ScreenToNdcX/Y()` = 屏幕坐标（D3D9 像素中心）→ 光栅器视口的**唯一**换算；flush 的**两处**顶点转换（effect 批 / 固定功能+sprite 批）与 `[gpu-ff-tex]` 诊断都改走它。
-- `repo:apps/emulator-lift/src/runtime/d3dx9_sprite.cpp`：`kD3dxSpriteVertexBias = 0.5` —— D3DX 自己的 −0.5（`position` 是像素、四角是边界），加在**变换之后**。★ 与上一条**成对**，光栅器侧相消 ⇒ sprite 路像素**逐字节不变**（实测 maxdiff=0），只有 RT / Fade 路变恒等。
+- `repo:apps/emulator-lift/src/win32-obj/d3d9_gpu.cpp`：`kD3d9PixelCenterBias = 0.5f` + `d3d9ScreenToNdcX/Y()` = 屏幕坐标（D3D9 像素中心）→ 光栅器视口的**唯一**换算；flush 的**两处**顶点转换（effect 批 / 固定功能+sprite 批）与 `[gpu-ff-tex]` 诊断都改走它。
+- `repo:apps/emulator-lift/src/win32-obj/d3dx9_sprite.cpp`：`kD3dxSpriteVertexBias = 0.5` —— D3DX 自己的 −0.5（`position` 是像素、四角是边界），加在**变换之后**。★ 与上一条**成对**，光栅器侧相消 ⇒ sprite 路像素**逐字节不变**（实测 maxdiff=0），只有 RT / Fade 路变恒等。
 - 连带把 3 条**编码了旧相位**的期望按新口径重算并写明推导（`d3d9p/min-filter` 两条、`d3d9p/perspective-interpolation` 参考像素中心 `x+0.5`→`x`、`d3dx9/sprite-sampler-pixels` 的推导注释）。
 
 ## 判据（守卫 + 读数）

@@ -177,7 +177,7 @@
 `L3` → 第一次"要窗口 / 读文件 / 读注册表"。
 **M1 只要求 L2**；L3 是 M2 的起点（M2 才做窗口 / DDraw / GDI，`platform-effort.md` §4 第 2 步）。
 
-### D5 · 线程：guest 单线程
+### D5 · 线程：guest 调度单线程（历史计划；音频 2026-11-07 已改真线程）
 
 `../README.md` §2.5 已定；`SCOPE.md` 把音频判 silent、视频判 skip ⇒ 两条服务线程都不该被创建。
 M1 里 `CreateThread` / `CreateTimerQueueTimer` 一律**响亮失败**（`addUnimplemented`，SCOPE §1），
@@ -283,7 +283,7 @@ tools/lift.mjs                ← describe / check / report / corpus-report（�
 
 | 包 | 用途 | 引入方式 | 许可 |
 |---|---|---|---|
-| `zydis` | 指令解码（S2）——**只解码，不执行**：语义仍是我们的 | **vcpkg**（本机 `../emulator-cxx/vcpkg/ports` 里有 port） | MIT（替代：`bddisasm` Apache-2.0 / `capstone` BSD-3） |
+| `zydis` | 指令解码（S2）——**只解码，不执行**：语义仍是我们的 | **vcpkg**（本机 `../vcpkg/ports` 里有 port） | MIT（替代：`bddisasm` Apache-2.0 / `capstone` BSD-3） |
 | ~~`libiconv`~~ | ~~CP932 ↔ UTF-16（S6 码页族）~~ | **未采用**：S6 改为自带表 `runtime/cp932`（`tools/lift-cp932-gen.mjs` 派生、入库） | — |
 | **`berkeley-softfloat`** | x87 的 80 位算术内核（S4，见 D3） | **vendor**：`third_party/berkeley-softfloat/` + `README.md`（照 `apps/emulator-cxx/third_party/pl_mpeg/` 的模板） | BSD-3-Clause |
 | `sdl3` | 宿主层 | 已有（vcpkg） | zlib |

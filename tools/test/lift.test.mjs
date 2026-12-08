@@ -211,8 +211,8 @@ test('⑤ reason 读取：相邻字符串字面量按序拼接（C++ 常规语�
 });
 
 test('⑥ 派生缺口文件接进了注册链（声明 + 调用），且文件头标明"不要手改"', () => {
-  const header = read('apps/emulator-lift/src/shims/register.h');
-  const registry = read('apps/emulator-lift/src/shims/register.cpp');
+  const header = read('apps/emulator-lift/src/win32-shim/register.h');
+  const registry = read('apps/emulator-lift/src/win32-shim/register.cpp');
   assert.ok(header.includes('void registerImportGaps(ShimRegistry& shims);'), 'register.h 缺 registerImportGaps 声明');
   assert.ok(registry.includes('registerImportGaps(shims);'), 'register.cpp 没调用 registerImportGaps —— 缺口文件是死数据');
   const gap = read(GAP_FILE);

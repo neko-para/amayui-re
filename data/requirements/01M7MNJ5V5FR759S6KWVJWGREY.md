@@ -9,7 +9,7 @@
 
 ## 一句话
 
-我们 `GetDeviceCaps` 报 **PixelShaderVersion / VertexShaderVersion = 0**（`src/runtime/d3d9.cpp:520`，
+我们 `GetDeviceCaps` 报 **PixelShaderVersion / VertexShaderVersion = 0**（`src/win32-obj/d3d9.cpp:520`，
 注释自述"本线没有 shader"）⇒ 引擎走**软件模糊**（`BlurTexture` 的整数滑窗，每帧最高 20.4e9 条，
 见 `REQ-01M7MJNGGWZKJ0SJKSPWNPSDBQ`）。**20e9 条/帧在真机上也跑不赢** ⇒ 真机必然走的是另一条路。
 

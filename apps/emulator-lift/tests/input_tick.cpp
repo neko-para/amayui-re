@@ -8,8 +8,8 @@
 #include <cstdio>
 
 #include "check.h"
-#include "runtime/host_window.h"
-#include "runtime/input_script.h"
+#include "win32-obj/host_window.h"
+#include "win32-obj/input_script.h"
 
 int main() {
     using namespace lift_test;

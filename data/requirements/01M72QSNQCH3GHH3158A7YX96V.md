@@ -5,7 +5,7 @@
 - status: done
 - parent: REQ-01M6XVYA68DQWWMQPY795WPN0Q
 - verify: apps/emulator-lift/tests/input_unfinished.cpp#unfinished-never-due
-- repro: apps/emulator-lift/src/runtime/input_script.cpp#finished
+- repro: apps/emulator-lift/src/win32-obj/input_script.cpp#finished
 - tags: [emulator-lift, input-script, diagnostics]
 
 ## 一句话
@@ -30,7 +30,7 @@
 5. 不替代既有的 `[input-script] finished` 日志；⛔ 不加 CLI 参数、⛔ 不改退出码。
 
 ## 修法（已落地）
-- `src/runtime/input_script.h/.cpp`：三个只读访问器 `unfinishedActionCount()`（= `size − applied_`，下溢按 0）/ `firstUnfinishedActionText()`（**扫 `applied` 标志**）/ `firstPendingReleaseText()`。
+- `src/win32-obj/input_script.h/.cpp`：三个只读访问器 `unfinishedActionCount()`（= `size − applied_`，下溢按 0）/ `firstUnfinishedActionText()`（**扫 `applied` 标志**）/ `firstPendingReleaseText()`。
 - `src/runtime/machine.cpp` 的 `dumpRunSummary`：`input_script_.active()` 段内、缩进续行 `release :` / `marker :` **之后**按判据 2/3 打那一行；`first` 内的 `"` 换成 `'`（保一行 + 可解析）。
 
 ## 读数（真实 run）

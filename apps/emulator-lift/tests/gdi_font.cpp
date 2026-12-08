@@ -28,9 +28,9 @@
 #include <vector>
 
 #include "check.h"
-#include "runtime/font.h"
-#include "runtime/machine.h"
-#include "shims/register.h"
+#include "host/font.h"
+#include "interp/machine.h"
+#include "win32-shim/register.h"
 
 namespace {
 
@@ -40,6 +40,7 @@ constexpr std::uint32_t kCode3 = 0x00401800u;  // ⑦ 换 bold（第三个小程
 constexpr std::uint32_t kLogFont = 0x00402000u;
 constexpr std::uint32_t kLogFont28 = 0x00402080u;
 constexpr std::uint32_t kLogFontBold = 0x004020C0u;
+constexpr std::uint32_t kLogFont30 = 0x00402040u;  // ⑦ 30px regular（与 bold 同字号比度量）
 constexpr std::uint32_t kMat = 0x00402100u;
 constexpr std::uint32_t kText = 0x00402120u;
 constexpr std::uint32_t kDisplay = 0x00402140u;
@@ -47,6 +48,7 @@ constexpr std::uint32_t kTm1 = 0x00402200u;
 constexpr std::uint32_t kTm2 = 0x00402280u;
 constexpr std::uint32_t kTm28 = 0x004022C0u;
 constexpr std::uint32_t kTmBold = 0x00402240u;
+constexpr std::uint32_t kTm30 = 0x00402440u;  // ⑦ 30px regular 的度量
 constexpr std::uint32_t kGm4 = 0x00402300u;
 constexpr std::uint32_t kGm4b = 0x00402340u;
 constexpr std::uint32_t kGm1 = 0x00402380u;
@@ -57,6 +59,7 @@ constexpr std::uint32_t kHdc = 0x00403000u;
 constexpr std::uint32_t kFont = 0x00403004u;
 constexpr std::uint32_t kFont28 = 0x0040301Cu;
 constexpr std::uint32_t kFontBold = 0x00403024u;
+constexpr std::uint32_t kFont30 = 0x00403028u;
 constexpr std::uint32_t kOldObject = 0x00403008u;
 constexpr std::uint32_t kNeed4 = 0x0040300Cu;
 constexpr std::uint32_t kNeed1 = 0x00403010u;
@@ -156,12 +159,13 @@ int main() {
     LIFT_CHECK(m.placeData(kTm1, zeros.data(), 56, &err));
     LIFT_CHECK(m.placeData(kTm2, zeros.data(), 56, &err));
     LIFT_CHECK(m.placeData(kTmBold, zeros.data(), 56, &err));
+    LIFT_CHECK(m.placeData(kTm30, zeros.data(), 56, &err));
     for (const std::uint32_t slot : {kGm4, kGm4b, kGm1, kGm6}) {
         LIFT_CHECK(m.placeData(slot, zeros.data(), 24, &err));
     }
     LIFT_CHECK(m.placeData(kSize, zeros.data(), 8, &err));
     for (const std::uint32_t slot :
-         {kHdc, kFont, kFontBold, kOldObject, kNeed4, kNeed1, kNeed6, kGot4}) {
+         {kHdc, kFont, kFontBold, kFont30, kOldObject, kNeed4, kNeed1, kNeed6, kGot4}) {
         LIFT_CHECK(m.placeData(slot, zeros.data(), 4, &err));
     }
 
@@ -429,15 +433,34 @@ int main() {
     // ---- ⑦ 换 bold ⇒ 度量必须变（真 GDI 合同；weight 700 = FW_BOLD）----
     // ★ 断言对象是"**另一份 face 的度量**"，不是"缓存键里有 bold 这一维"：换一份实现后前者
     //   仍需成立，后者不需要（BUG-14）。⇒ 只比 FT 派生的那几格，⛔ 不比 desc 派生的 weight。
+    // ★ **字号用 30**（不是 20）：`tmAveCharWidth` 现在是 GDI 语义的 OS/2 平均宽，
+    //   20px 下 regular=round(12.8)=13、bold=round(13.22)=13 **同值**（真 GDI 也同值）；
+    //   30px 才分开（19 vs 20）。用 20px 断言"必须变"会把正确取整判红。
     g_current_case = "metrics-bold-differs";
     {
+        std::vector<std::uint8_t> logfont_regular(60, 0);
+        put32(logfont_regular, 0, static_cast<std::uint32_t>(-30));
+        put32(logfont_regular, 16, 400);
+        std::memcpy(&logfont_regular[28], engine_face, sizeof(engine_face) - 1);
+        LIFT_CHECK(m.placeData(kLogFont30, logfont_regular.data(), logfont_regular.size(), &err));
+
         std::vector<std::uint8_t> logfont_bold(60, 0);
-        put32(logfont_bold, 0, static_cast<std::uint32_t>(-kPixelSize));
+        put32(logfont_bold, 0, static_cast<std::uint32_t>(-30));
         put32(logfont_bold, 16, 700);  // lfWeight = FW_BOLD
         std::memcpy(&logfont_bold[28], engine_face, sizeof(engine_face) - 1);
         LIFT_CHECK(m.placeData(kLogFontBold, logfont_bold.data(), logfont_bold.size(), &err));
 
         Asm c(kCode3);
+        // 先量 30px regular（参照），再量 30px bold。
+        c.pushImm(kLogFont30);
+        c.callRel(stubOf(m, "CreateFontIndirectA"));
+        c.storeEax(kFont30);
+        c.pushMem(kFont30);
+        c.pushMem(kHdc);
+        c.callRel(stubOf(m, "SelectObject"));
+        c.pushImm(kTm30);
+        c.pushMem(kHdc);
+        c.callRel(stubOf(m, "GetTextMetricsA"));
         c.pushImm(kLogFontBold);
         c.callRel(stubOf(m, "CreateFontIndirectA"));
         c.storeEax(kFontBold);
@@ -459,14 +482,20 @@ int main() {
         opt3.max_insns = 200000;
         LIFT_CHECK(m.run(opt3).reason == lift::StopReason::UntilEa);
         LIFT_CHECK_NE_U32(m.mem().rd32(kFontBold), 0u);
+        LIFT_CHECK_NE_U32(m.mem().rd32(kFont30), 0u);
 
-        // ★ 先钉"这份度量**有效**"：`GetTextMetricsA` 失败时 kTmBold 仍是全 0 ⇒ 下面的
-        //   "至少一格不同"会因 0 vs 18 恒真（假绿）。所以先要求 ascent > 0 且 height 自洽。
+        // ★ 先钉"两份度量**都有效**"：`GetTextMetricsA` 失败时目标仍是全 0 ⇒ 下面的
+        //   "至少一格不同"会因 0 vs 19 恒真（假绿）。所以两边都要求 ascent > 0 且 height 自洽。
         const std::int32_t bold_height = static_cast<std::int32_t>(m.mem().rd32(kTmBold + 0));
         const std::int32_t bold_ascent = static_cast<std::int32_t>(m.mem().rd32(kTmBold + 4));
         const std::int32_t bold_descent = static_cast<std::int32_t>(m.mem().rd32(kTmBold + 8));
         LIFT_CHECK(bold_ascent > 0);
         LIFT_CHECK(bold_height == bold_ascent + bold_descent);
+        const std::int32_t regular30_height = static_cast<std::int32_t>(m.mem().rd32(kTm30 + 0));
+        const std::int32_t regular30_ascent = static_cast<std::int32_t>(m.mem().rd32(kTm30 + 4));
+        const std::int32_t regular30_descent = static_cast<std::int32_t>(m.mem().rd32(kTm30 + 8));
+        LIFT_CHECK(regular30_ascent > 0);
+        LIFT_CHECK(regular30_height == regular30_ascent + regular30_descent);
 
         struct Field {
             std::uint32_t off;
@@ -479,7 +508,7 @@ int main() {
         };
         int changed = 0;
         for (const Field& f : fields) {
-            const std::uint32_t regular = m.mem().rd32(kTm1 + f.off);
+            const std::uint32_t regular = m.mem().rd32(kTm30 + f.off);
             const std::uint32_t bold = m.mem().rd32(kTmBold + f.off);
             if (regular != bold) {
                 ++changed;

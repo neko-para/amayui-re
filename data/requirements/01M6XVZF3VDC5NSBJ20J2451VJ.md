@@ -5,8 +5,7 @@
 - status: done
 - parent: REQ-01M6XVYA68DQWWMQPY795WPN0Q
 - order: 6
-- verify: apps/emulator-lift/tests/voice_poll.cpp#lift-voice-poll
-- done_reason: A 案已落地：0x4BBAB0 的 NativeOverride 只接管「三槽全惰性」纯查询支（只读 7 dword、零写、*result=0），其余回退解释器；补偿 k=60。守卫 lift-voice-poll 13 组/134 断言（变异：放宽 active 判据 ⇒ 29 红）。A/B（RelWithDebInfo，N=3 交错，只差 --native-overrides all vs all,-sub_4BBAB0）：hits 274,541/274,685/274,505 且 fast_hits==hits=100%、declines=[]；被替代 16.47M insn = 总 insns 1.41%；墙钟 A 中位 1.15% 快但组内散布 ≥ 差值 ⇒ 测不出可靠方向性；像素 15 张 BMP 逐字节相同。判据订正：原写「调用次数下降」与设计不符，改成「被替代指令数 + 墙钟 + 像素」。
+- done_reason: A 案已落地：0x4BBAB0 的 NativeOverride 只接管「三槽全惰性」纯查询支（只读 7 dword、零写、*result=0），其余回退解释器；补偿 k=60。守卫 lift-voice-poll 13 组/134 断言（变异：放宽 active 判据 ⇒ 29 红）。A/B（RelWithDebInfo，N=3 交错，只差 --native-overrides all vs all,-sub_4BBAB0）：hits 274,541/274,685/274,505 且 fast_hits==hits=100%、declines=[]；被替代 16.47M insn = 总 insns 1.41%；墙钟 A 中位 1.15% 快但组内散布 ≥ 差值 ⇒ 测不出可靠方向性；像素 15 张 BMP 逐字节相同。判据订正：原写「调用次数下降」与设计不符，改成「被替代指令数 + 墙钟 + 像素」。 ★ 2026-12-04（用户裁决）：native override 能力已整体删除 —— `src/runtime/native_*` 与 `tests/native_override*.cpp` / `tests/voice_poll.cpp` 随实现删除；原 `verify` 守卫随实现删除，不是缺陷复现。本节点记录的是曾经交付过的能力（历史读数保留在正文 / git 历史）。
 - tags: [emulator-lift, performance]
 
 ## 观测
@@ -50,7 +49,7 @@
 
 ## 收口（2026-11-10）：A 案已落地 + A/B 读数 + 一处判据订正
 
-- **实现**：`repo:apps/emulator-lift/src/runtime/native_voice.cpp`（纯核 `voiceTickIsPureQuery` + `nativeVoiceTick4BBAB0`）注册进
+- **实现**：`apps/emulator-lift/src/runtime/native_voice.cpp`（纯核 `voiceTickIsPureQuery` + `nativeVoiceTick4BBAB0`；**已随机制整体删除**）注册进
   `kKnown`（thiscall / 4 B，`kMax 12→13`）；只接管"**三槽全惰性**"的纯查询支（`*result=0`、**只读 7 个 dword、零写**），
   内层扫描 / 已启动 / 首 tick / 未到期**与**到期 / 无设备 / 读不到 ⇒ 一律回退解释器。时钟 + insns 补偿 **k=60**（fn 补 59，dispatcher 补 1）。
 - **守卫**：pure CTest `lift-voice-poll`（顶层 `add_test`）**13 组 / 134 断言**；变异一条（把 `active==0` 放宽成 `active<2`）⇒ **29 条断言红**。

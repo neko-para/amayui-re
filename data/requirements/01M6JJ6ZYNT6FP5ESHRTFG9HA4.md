@@ -5,7 +5,7 @@
 - status: done
 - parent: REQ-01M6H6FW5JGQGHACXHPWZD4Y3E
 - verify: apps/emulator-lift/tests/shims_core.cpp#virtual-release-any-order
-- repro: apps/emulator-lift/src/shims/kernel32_mem.cpp#shimVirtualAlloc
+- repro: apps/emulator-lift/src/win32-shim/kernel32_mem.cpp#shimVirtualAlloc
 - severity: S2
 - tags: [emulator-lift, m1, s6]
 
@@ -40,8 +40,8 @@
   判据要尽量从"被测对象的行为"反推，而不是从"我们希望它多严格"推。
 
 ## 证据
-- 代码：`apps/emulator-lift/src/shims/kernel32_mem.cpp`（`shimVirtualAlloc` / `shimVirtualFree`）、
-  `src/runtime/memory.h`（`VaRange` / `VaRangeTable`）。
+- 代码：`apps/emulator-lift/src/win32-shim/kernel32_mem.cpp`（`shimVirtualAlloc` / `shimVirtualFree`）、
+  `src/core/memory.h`（`VaRange` / `VaRangeTable`）。
 - 夹具：`tests/shims_core.cpp`（`virtual-commit-hint-needs-reserve` / `virtual-release-any-order` /
   `virtual-decommit-zero-size` / `virtual-alloc-commit-release`）。
 - 审计报告 `.tmp/m1a-audit/D-s6core.md`（D 组 2 条 high）—— 该报告的判据 2 已按上面改正。

@@ -27,9 +27,9 @@
 
 #include "aot/aot_dispatch.h"
 #include "check.h"
-#include "runtime/decode.h"
-#include "runtime/image.h"
-#include "runtime/machine.h"
+#include "core/decode.h"
+#include "core/image.h"
+#include "interp/machine.h"
 
 namespace {
 

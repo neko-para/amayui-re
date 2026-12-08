@@ -11,7 +11,7 @@
 ## 缺口
 
 Live2D 的**声明式 Draw**（`IDirect3DVertexDeclaration9` 绑定 + 两条 stream + `DrawIndexedPrimitive`）已经实现
-（`apps/emulator-lift/src/runtime/d3d9_pipeline.cpp` 的 `declLayoutOf` / `buildDeclVertices`），
+（`apps/emulator-lift/src/win32-obj/d3d9_pipeline.cpp` 的 `declLayoutOf` / `buildDeclVertices`），
 但**没有一条守卫断言它真的画出了像素** —— 今天 17 个 `d3d9p/*` / `gpu-batch/*` 用例里没有 decl 用例。
 
 ## 为什么要单开

@@ -1,16 +1,18 @@
-// emulator-lift · **AOT 臂**的 `--overlay` 端到端（真子进程 + 真窗口像素）
+// emulator-lift · **AOT 臂**的 HUD 端到端（真子进程 + 真窗口像素）
 //
 // 判据（红了意味着什么）：
-//   ① `--present window --present-hidden --overlay --max-frames 2` ⇒ **exit 0**（M0 判据 1）。
-//      红了 ⇒ AOT 臂的 `--overlay` 参数面 / 接线没通（用户给了参数却跑不起来）。
-//   ② `--present-screenshot` 的窗口 BMP 在**画布原点**（1280×720 帧 / 窗口 ⇒ (0,0)）是
+//   ① `--present window --present-hidden --plugin hud --max-frames 2` ⇒ **exit 0**（M0 判据 1）。
+//      红了 ⇒ AOT 臂的 `--plugin hud` 参数面 / 接线没通（用户给了参数却跑不起来）。
+//   ② `--present-screenshot` 的窗口 BMP 在**面板内的取样点** `(0,360)`（D4 起面板贴左、垂直居中
+//      ⇒ 1280×720 参考系的 y=360 落在面板里；旧的 `(0,0)` 现在是面板上方的 guest 画面）是
 //      HUD 底色 `#101820CC` 与底层画面混合后的值：直出（D 单起走 `SRC_ALPHA / ONE_MINUS_SRC_ALPHA`
 //      的混合管线）与 renderer（`SDL_BLENDMODE_BLEND`）**都是** 80% 混合 ⇒ 首帧 guest 是黑 ⇒
 //      `blend(#101820, #000000, 204)` = `(13,19,26)`（两条路径同一个期望，±1 舍入）。
-//      同一条命令**不带** `--overlay` 时那个像素是 guest 后缓冲的颜色（首帧 = 黑）。
-//      红了 ⇒ 叠层没有真的上屏，或原点 / 半透明度错了。
-//   ★ 另：`--ui <path>` 的**语法错** ⇒ 子进程 exit 2 + stderr 点名 `<path>:<行>:<列>`。
-//   ③ `--dump-frame` 的 guest 帧 BMP 在开 / 关 `--overlay` 两次运行里**逐字节相同**（M0 判据 4）。
+//      同一条命令**不带** `--plugin hud` 时那个像素是 guest 后缓冲的颜色（首帧 = 黑）。
+//      红了 ⇒ 叠层没有真的上屏，或取样点 / 半透明度错了。
+//   ★ 2026-11-28（用户口径）：`--overlay` 已从 CLI 面删除 ⇒ 旧参数是**未知参数 exit 2**；
+//     HUD 就是一个普通插件（`scripts/ui/hud.js`），用 `--plugin hud` 装载。
+//   ③ `--dump-frame` 的 guest 帧 BMP 在开 / 关 HUD 两次运行里**逐字节相同**（M0 判据 4）。
 //      红了 ⇒ UI 被写进了 guest 像素 / 后缓冲（那是硬边界：⛔ 不写 guest）。
 //      ★ 口径：用 **1 帧** 运行做对照 —— 2 帧时第二帧的画面内容随真实时钟变化，两轮之间本来就
 //        不同（实测：`--max-frames 2` 两轮 dump 不同；1 帧两轮 dump 逐字节相同）。
@@ -19,6 +21,15 @@
 //   ④ 收口摘要的 `present : … lastHash=0x…` 两次相同（M0 判据 4 的 arena.hash 面；同样用 1 帧）。
 //   ⑤ 整轮 stderr 里没有 `[overlay]` / `[ui]` 的**周期行**（M0 判据 5；一次性收口行不算）。
 //      ★ 形状：这两类前缀出现次数 ≤ 1（允许将来一条一次性 readout），⛔ 不是"字符串不出现"。
+//
+// ★ 2026-11-28 之后的判据：
+//   ⑥ `--overlay` ⇒ **未知参数 exit 2**（旧 flag 不被静默接受；`--overlay-index` 是另一个参数，
+//      不受影响）。
+//   ⑦ `--plugin hud`（id 形式）/ `--plugin <LIFT_UI_SCRIPT_DIR>/hud.js`（路径形式）**逐字节等价**
+//      （同一帧数、只换入口 ⇒ HUD 像素 / 行序 / 命中键 / bold 必须不变）。
+//   ⑧ `--plugin hud --plugin <有 render 的插件>` ⇒ 两个 render 都接进同一叠层 host，
+//      顺序 = 注册顺序（最后一个不透明满屏 fill 胜出）。
+//   ⑨ `--plugin hud --plugin <无 render 的插件>` ⇒ HUD **照画**（(0,360)=#0D131A；⛔ 静默无 HUD）。
 //
 // ★ 缺 GPU / 生成物 / 执行源 / 安装树（`--game-dir`）/ 宿主字体 ⇒ `LIFT_SKIP(77)`（⛔ 不假绿）。
 // ★ 子进程 cwd / `--appdata` 都指到临时目录 ⇒ 不往仓库 / 真 AppData 写东西。
@@ -356,12 +367,12 @@ int main(int argc, char** argv) {
     using namespace lift_test;
 
     if (argc < 4) {
-        LIFT_SKIP("需要 CTest 传 <emulator-lift-aot> <AGE.EXE__dumped.sectfix.EXE> <安装树>（见 CMakeLists）");
+        LIFT_SKIP("需要 CTest 传 <amayui-cli> <AGE.EXE__dumped.sectfix.EXE> <安装树>（见 CMakeLists）");
     }
     const fs::path exe = fs::path(argv[1]);
     const fs::path age_exe = fs::path(argv[2]);
     const fs::path game_dir = fs::path(argv[3]);
-    if (!fs::exists(exe)) LIFT_SKIP("emulator-lift-aot 不在场");
+    if (!fs::exists(exe)) LIFT_SKIP("amayui-cli 不在场");
     if (!fs::exists(age_exe)) LIFT_SKIP("执行源（corpus/assets/age/AGE.EXE__dumped.sectfix.EXE）不在场");
     if (!fs::exists(game_dir)) LIFT_SKIP("安装树（--game-dir）不在场：没有 AGERC.DLL 就跑不到 Present");
 
@@ -382,47 +393,26 @@ int main(int argc, char** argv) {
     common.push_back(age_exe.native());
     common.push_back(argFromAscii("--game-dir"));
     common.push_back(game_dir.native());
-    for (const char* a : {"--skip-logo", "--present", "window", "--present-hidden", "--time-limit", "60"}) {
+    for (const char* a : {"--skip-logo", "--present", "window", "--present-hidden", "--time-limit", "60",
+                          // ★ 收口 readout（`present   : … lastHash=0x…`）是**开发者读数**，默认档不打
+                          //   （2026-11-27 用户判据）⇒ 要读它必须显式开 info。⛔ 判据没放宽。
+                          "--log-level", "info"}) {
         common.push_back(argFromAscii(a));
     }
 
-    // ---- `--ui <path>` 的语法错 ⇒ **exit 2** + stderr 点名 `<path>:<行>:<列>`（B）--------
-    // ★ 判据是**启动硬错**：脚本编译失败必须让 AOT 臂拒绝启动（exit 2），且错误里带文件名与行号
-    //   （用户据此改自己的脚本）。输入是自造的：`bad.js` 第 2 行少一个值 ⇒ 语法错落在第 2 行。
-    // ★ 这一步在 GPU bring-up **之前**就返回（脚本加载在 `SdlWindow::init` 的头部）⇒ 不依赖 GPU；
-    //   但**依赖宿主字体**（字体缺失 ⇒ 先在字体上失败）⇒ 那一条按 SKIP 处理（⛔ 不假红）。
-    {
-        g_current_case = "ui-syntax-error";
-        const fs::path bad = root / "bad.js";
-        {
-            std::ofstream out(bad, std::ios::binary | std::ios::trunc);
-            out << "// 第 1 行：注释（让语法错落在第 2 行）\n"
-                   "ui.rect({ x: 0, y: });\n";
-        }
-        const fs::path appdata = root / "appdata-ui-syntax";
-        fs::create_directories(appdata, ec);
-        std::vector<Arg> args = common;
-        args.push_back(argFromAscii("--appdata"));
-        args.push_back(appdata.native());
-        args.push_back(argFromAscii("--ui"));
-        args.push_back(bad.native());
-        const ChildRun r = runChild(exe, args, root, root / "ui-syntax.out", root / "ui-syntax.err");
-        LIFT_CHECK(r.started);
-        std::printf("--ui 语法错：exit=%d\n", r.exit_code);
-        if (r.err.find("宿主字体不可用") != std::string::npos) LIFT_SKIP("缺宿主字体（LIFT_HOST_FONT_PATH）");
-        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(r.exit_code), 2u);
-        // ★ 只锁"文件 + 行"（`bad.js:2:`）；列号交给 QuickJS 的版本，⛔ 不在这里钉死。
-        LIFT_CHECK(r.err.find("bad.js:2:") != std::string::npos);
-        if (r.err.find("bad.js:2:") == std::string::npos) {
-            std::fprintf(stderr, "  stderr:\n%s\n", r.err.c_str());
-        }
-    }
+    // ---- S3 删掉的用例：`--ui <语法错脚本>` ⇒ exit 2 + `<path>:<行>:<列>` -------------------
+    //   ★ 为什么**删**而不是迁到 `--plugin <bad.js>`：`--ui` 的失败点在**窗口初始化头部**
+    //     （GPU bring-up 之前），而 `--plugin` 的装载发生在窗口 / GPU / host 都建好之后
+    //     ⇒ 同一条断言会变成"有 GPU 才可判"，缺 GPU 只能 SKIP（判据被改弱，红线）。
+    //   ★ 这条 loader 级别的语法错合同**没有丢**：`ui-script-quickjs` 的
+    //     `ui-script-quickjs/error-syntax` 直接对**同一个** loader 断言 `origin:line:col`
+    //     （内部 hud 回退路径也走它）。
 
-    // ---- C2b-2：`--plugin` 的 `render` 在**窗口档**真的上屏（⛔ 不需要 `--overlay`）---------
+    // ---- C2b-2：`--plugin` 的 `render` 在**窗口档**真的上屏（⛔ 不需要 `--overlay`；已删）---------
     // ★ 判据：`--present window --present-hidden --plugin <render 夹具> --max-frames 1` ⇒
     //   ① 子进程 exit 0、readout `plugin    : … render=yes … run=done`（插件真的装了、走了窗口档）；
     //   ② `--present-screenshot` 在画布原点 (0,0) 是插件 `ctx.draw.rect` 的 fill（不透明 #3366CC）；
-    //   ③ 同一命令**没给** `--overlay` ⇒ adopt 自己打开叠层（hud.js 不参与），stderr 没有 `[overlay]`。
+    //   ③ 只给 `--plugin` ⇒ adopt 自己打开叠层（hud.js 不参与），stderr 没有 `[overlay]`。
     //   红了 ⇒ aot_main 的窗口装配没把插件接进叠层 host（或又退回"只认 render 存在、不调用"）。
     //   ★ 像素期望是**不透明填充**（alpha=FF）⇒ 两条呈现路径上都逐位等于 fill，不需要混合容差。
     {
@@ -437,7 +427,7 @@ int main(int argc, char** argv) {
         args.push_back(argFromAscii("1"));
         args.push_back(argFromAscii("--appdata"));
         args.push_back(appdata.native());
-        // ★ **不给** `--overlay`：有 `render` 的插件在窗口档由 adopt 接进叠层 host。
+        // ★ **不给** `--plugin hud`：有 `render` 的插件在窗口档由 adopt 接进叠层 host。
         args.push_back(argFromAscii("--plugin"));
         args.push_back(plugin_js.native());
         args.push_back(argFromAscii("--present-screenshot"));
@@ -457,13 +447,13 @@ int main(int argc, char** argv) {
                 if (r.err.find("宿主字体不可用") != std::string::npos) LIFT_SKIP("缺宿主字体");
                 if (r.err.find("拒绝启动") != std::string::npos) LIFT_SKIP("窗口 / GPU 初始化不成立");
                 LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(r.exit_code), 0u);
-                // ① readout：插件真的装了 + 有 render（`render=yes` 是 `hasRender()` 的读数面）。
-                LIFT_CHECK(r.out.find("plugin    : ") != std::string::npos);
-                LIFT_CHECK(r.out.find("render=yes") != std::string::npos);
-                LIFT_CHECK(r.out.find("run=done") != std::string::npos);
-                // ③ 没给 --overlay ⇒ adopt 自己开；stderr 不该有叠层失败 / hud 相关的一次性行。
+                // ① readout：每注册项一行 `plugin: <name>`（settings + overlay-render）。
+                LIFT_CHECK(r.out.find("plugin: settings") != std::string::npos);
+                LIFT_CHECK(r.out.find("plugin: overlay-render") != std::string::npos);
+                LIFT_CHECK(r.out.find("run=") == std::string::npos);
+                // ③ 只给 --plugin ⇒ adopt 自己开；stderr 不该有叠层失败 / hud 相关的一次性行。
                 LIFT_CHECK(r.err.find("[overlay]") == std::string::npos);
-                if (r.exit_code != 0 || r.out.find("plugin    : ") == std::string::npos) {
+                if (r.exit_code != 0 || r.out.find("plugin: overlay-render") == std::string::npos) {
                     std::fprintf(stderr, "  stdout:\n%s\n  stderr:\n%s\n", r.out.c_str(), r.err.c_str());
                 }
                 // ② 窗口像素：画布原点 = 插件 fill（首帧 guest 是黑；fill 不透明 ⇒ 逐位相等）。
@@ -481,18 +471,117 @@ int main(int argc, char** argv) {
         }
     }
 
+    // ---- 2026-11-28：`--overlay` 已从 CLI 面删除 ⇒ **未知参数 exit 2** ----------------------
+    //   红了 ⇒ 旧 flag 被静默接受（用户以为 HUD 在跑，其实什么都没装），或它变成另一种拒绝。
+    //   ★ 与 `cli-aot-flags` 的 `overlay-removed-unknown-arg` 同一条判据（那一档不需要资产）。
+    {
+        g_current_case = "overlay-removed-unknown-arg";
+        std::vector<Arg> args;
+        args.push_back(argFromAscii("--exe"));
+        args.push_back(age_exe.native());
+        args.push_back(argFromAscii("--game-dir"));
+        args.push_back(game_dir.native());
+        for (const char* a : {"--skip-logo", "--present", "headless", "--time-limit", "60", "--overlay"}) {
+            args.push_back(argFromAscii(a));
+        }
+        const ChildRun r = runChild(exe, args, root, root / "overlay-removed.out", root / "overlay-removed.err");
+        LIFT_CHECK(r.started);
+        std::printf("overlay-removed: exit=%d\n", r.exit_code);
+        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(r.exit_code), 2u);
+        LIFT_CHECK(r.err.find("未知参数：--overlay") != std::string::npos);
+        LIFT_CHECK(r.err.find("headless 不接受窗口参数") == std::string::npos);
+    }
+
+    // ---- `--plugin hud --present headless` ⇒ **不 exit 2** + 一行 render-no-window ------
+    //   ★ D-C2-5 的既有口径：render-only 插件允许 headless（`render` 永不调用）；⛔ 不自动开窗。
+    //   ★ `--overlay` 删除之后，这条就是 HUD 与 headless 的唯一关系：HUD 只是一个插件，
+    //     它**不**替用户要求窗口（窗口仍由 `--present` 决定）。
+    {
+        g_current_case = "plugin-hud-headless";
+        const fs::path appdata = root / "appdata-plugin-hud-headless";
+        fs::create_directories(appdata, ec);
+        std::vector<Arg> args;
+        args.push_back(argFromAscii("--exe"));
+        args.push_back(age_exe.native());
+        args.push_back(argFromAscii("--game-dir"));
+        args.push_back(game_dir.native());
+        for (const char* a : {"--skip-logo", "--present", "headless", "--time-limit", "60", "--max-frames", "1",
+                              // ★ `--plugin id=hud ⇒ …` 路径回显只在 `--log-level info`（2026-11-27）⇒
+                              //   要判"预设真的解析了 hud"必须显式开 info。⛔ 判据没放宽。
+                              "--log-level", "info"}) {
+            args.push_back(argFromAscii(a));
+        }
+        args.push_back(argFromAscii("--appdata"));
+        args.push_back(appdata.native());
+        args.push_back(argFromAscii("--plugin"));
+        args.push_back(argFromAscii("hud"));
+        const ChildRun r = runChild(exe, args, root, root / "plugin-hud-headless.out",
+                                    root / "plugin-hud-headless.err");
+        LIFT_CHECK(r.started);
+        std::printf("plugin-hud-headless: exit=%d\n", r.exit_code);
+        if (r.out.find("没有生成物") != std::string::npos) LIFT_SKIP("构建期没有生成物");
+        if (r.err.find("没有可用的 GPU 光栅化后端") != std::string::npos) LIFT_SKIP("本机没有可用的 GPU 光栅化后端");
+        if (r.err.find("宿主字体不可用") != std::string::npos) LIFT_SKIP("缺宿主字体");
+        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(r.exit_code), 0u);
+        LIFT_CHECK(r.err.find("--plugin id=hud") != std::string::npos);
+        LIFT_CHECK(countOccurrences(r.err, "render is defined but no window") == 1u);
+        LIFT_CHECK(r.err.find("[overlay]") == std::string::npos);  // headless 不建叠层 / 不装字体
+    }
+
+    // ---- `--plugin hud` + 第二个**有 render** 的插件：两个 render 都在同一叠层 host --------
+    //   顺序 = 注册顺序（hud 先、夹具后）⇒ 夹具的不透明满屏 fill 最后画 ⇒ (0,0) = #3366CC。
+    //   红了 ⇒ 多插件只接了一个 render（或顺序被打乱 / hud 把后者顶掉）。
+    {
+        g_current_case = "plugin-hud-plus-plugin";
+        const fs::path plugin_js = fs::path(LIFT_PLUGIN_FIXTURES_DIR) / "overlay-render.js";
+        if (!fs::exists(plugin_js)) LIFT_SKIP("夹具 overlay-render.js 不在场");
+        const fs::path appdata = root / "appdata-hud-plus-plugin";
+        fs::create_directories(appdata, ec);
+        const fs::path shot = root / "hud-plus-plugin.bmp";
+        std::vector<Arg> args = common;
+        args.push_back(argFromAscii("--max-frames"));
+        args.push_back(argFromAscii("1"));
+        args.push_back(argFromAscii("--appdata"));
+        args.push_back(appdata.native());
+        args.push_back(argFromAscii("--plugin"));
+        args.push_back(argFromAscii("hud"));
+        args.push_back(argFromAscii("--plugin"));
+        args.push_back(plugin_js.native());
+        args.push_back(argFromAscii("--present-screenshot"));
+        args.push_back(shot.native());
+        const ChildRun r = runChild(exe, args, root, root / "hud-plus-plugin.out", root / "hud-plus-plugin.err");
+        LIFT_CHECK(r.started);
+        std::printf("plugin-hud-plus-plugin: exit=%d\n", r.exit_code);
+        if (r.out.find("没有生成物") != std::string::npos) LIFT_SKIP("构建期没有生成物");
+        if (r.err.find("没有可用的 GPU 光栅化后端") != std::string::npos) LIFT_SKIP("本机没有可用的 GPU 光栅化后端");
+        if (r.err.find("宿主字体不可用") != std::string::npos) LIFT_SKIP("缺宿主字体");
+        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(r.exit_code), 0u);
+        LIFT_CHECK(r.out.find("plugin: hud") != std::string::npos);
+        LIFT_CHECK(r.out.find("plugin: overlay-render") != std::string::npos);
+        const std::string shot_bytes = readAllBytes(shot);
+        const BmpPixel origin = bmpPixel(shot_bytes, 0, 0);
+        LIFT_CHECK(origin.ok);
+        if (origin.ok) {
+            const std::uint32_t got = (static_cast<std::uint32_t>(origin.r) << 16) |
+                                      (static_cast<std::uint32_t>(origin.g) << 8) |
+                                      static_cast<std::uint32_t>(origin.b);
+            std::printf("plugin-hud-plus-plugin: shot(0,0)=#%06X want #%06X\n", got, kPluginFillRgb);
+            LIFT_CHECK_EQ_U32(got, kPluginFillRgb);
+        }
+    }
+
     // ★ 四次 run：① 判据 1（两帧，exit 0）；②/③ 用 **1 帧** 做开/关对照；④ 是 ③ 的**纯对照复制**
     //   （同一命令再跑一遍）：③ 与 ④ 若不相同 ⇒ 这个 run 本身非确定 ⇒ 跳过逐字节判据（⛔ 不假红）；
     //   ③ 与 ④ 相同而 ② 不同 ⇒ 真的是 UI 改写了 guest 后缓冲（红）。
     struct Run {
         const char* name;
         int frames;
-        bool overlay;
+        bool hud;
         bool artifacts;
     };
     const Run kRuns[] = {
-        {"two-frames-overlay", 2, true, false},
-        {"one-frame-overlay", 1, true, true},
+        {"two-frames-hud", 2, true, false},
+        {"one-frame-hud", 1, true, true},
         {"one-frame-plain", 1, false, true},
         {"one-frame-plain-control", 1, false, true},
     };
@@ -520,7 +609,10 @@ int main(int argc, char** argv) {
             args.push_back(argFromAscii("--dump-frame"));
             args.push_back(o.dump.native());
         }
-        if (k.overlay) args.push_back(argFromAscii("--overlay"));
+        if (k.hud) {
+            args.push_back(argFromAscii("--plugin"));
+            args.push_back(argFromAscii("hud"));
+        }
         const std::string tag = std::string(k.name) + ".";
         o.run = runChild(exe, args, root, root / (tag + "out"), root / (tag + "err"));
         LIFT_CHECK(o.run.started);
@@ -531,7 +623,7 @@ int main(int argc, char** argv) {
         if (o.run.out.find("没有生成物") != std::string::npos) LIFT_SKIP("构建期没有生成物（缺 clang / 执行源 / closure）");
         if (o.run.err.find("没有可用的 GPU 光栅化后端") != std::string::npos) LIFT_SKIP("本机没有可用的 GPU 光栅化后端");
         if (o.run.err.find("宿主字体不可用") != std::string::npos) LIFT_SKIP("缺宿主字体（LIFT_HOST_FONT_PATH）");
-        // ① 参数面 / 接线：每条命令都必须 exit 0（尤其 `--max-frames 2 --overlay`）。
+        // ① 参数面 / 接线：每条命令都必须 exit 0（尤其 `--max-frames 2 --plugin hud`）。
         LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(o.run.exit_code), 0u);
         if (o.run.exit_code != 0) {
             std::fprintf(stderr, "  [%s] exit=%d\n  stderr:\n%s\n", k.name, o.run.exit_code, o.run.err.c_str());
@@ -561,6 +653,96 @@ int main(int argc, char** argv) {
         }
         outs.push_back(std::move(o));
     }
+    // ---- `--plugin hud`（id 形式）与 `--plugin <LIFT_UI_SCRIPT_DIR>/hud.js`（路径形式）等价 ----
+    //   ★ 同一帧数 / 同一套参数 / **同一个 appdata**，只把 id 换成路径：窗口 BMP 必须**逐字节相同**
+    //     （HUD 的行序 / 文案 / 颜色 / key / bold 全都在里面）；guest dump 也必须相同。
+    //   ★ 判据可判定性由 ③/④ 的纯对照先证明（这一轮的 guest 画面是确定的）。
+    ChildRun hud_run;
+    fs::path hud_shot;
+    fs::path hud_dump;
+    {
+        g_current_case = "plugin-hud-path-form";
+        const fs::path appdata = root / "appdata-one-frame-hud";
+        fs::create_directories(appdata, ec);
+        hud_shot = root / "plugin-hud-path-shot.bmp";
+        hud_dump = root / "plugin-hud-path-dump.bmp";
+        const fs::path hud_js = fs::path(LIFT_UI_SCRIPT_DIR) / "hud.js";
+        if (!fs::exists(hud_js)) LIFT_SKIP("找不到 scripts/ui/hud.js");
+        std::vector<Arg> args = common;
+        args.push_back(argFromAscii("--max-frames"));
+        args.push_back(argFromAscii("1"));
+        args.push_back(argFromAscii("--appdata"));
+        args.push_back(appdata.native());
+        args.push_back(argFromAscii("--plugin"));
+        args.push_back(hud_js.native());
+        args.push_back(argFromAscii("--present-screenshot"));
+        args.push_back(hud_shot.native());
+        args.push_back(argFromAscii("--dump-frame"));
+        args.push_back(hud_dump.native());
+        hud_run = runChild(exe, args, root, root / "plugin-hud-path.out", root / "plugin-hud-path.err");
+        LIFT_CHECK(hud_run.started);
+        std::printf("plugin-hud-path-form: exit=%d\n", hud_run.exit_code);
+        if (hud_run.out.find("没有生成物") != std::string::npos) LIFT_SKIP("构建期没有生成物");
+        if (hud_run.err.find("没有可用的 GPU 光栅化后端") != std::string::npos) {
+            LIFT_SKIP("本机没有可用的 GPU 光栅化后端");
+        }
+        if (hud_run.err.find("宿主字体不可用") != std::string::npos) LIFT_SKIP("缺宿主字体");
+        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(hud_run.exit_code), 0u);
+        // 路径形式没有 id 解析日志（`--plugin id=hud` 只属于 id 形式）。
+        LIFT_CHECK(hud_run.err.find("--plugin id=hud") == std::string::npos);
+        LIFT_CHECK(hud_run.err.find("[overlay]") == std::string::npos);
+    }
+
+    // ---- `--plugin hud` + **无 render** 的第二个插件 ⇒ **HUD 照旧画** ----------------------
+    //   ★ 单 context / 多插件注册：hud 的 `render` 照常注册，无 render 的插件只是没有绘制项
+    //     ⇒ 窗口 BMP / guest dump 必须与"只给 `--plugin hud`"**逐字节相同**。
+    //   红了 ⇒ 多插件路径把 HUD 静默丢掉（像素变 #000000、无任何提示）。
+    fs::path fallback_shot;
+    fs::path fallback_dump;
+    {
+        g_current_case = "plugin-hud-with-run-only-plugin";
+        const fs::path plugin_js = fs::path(LIFT_PLUGIN_FIXTURES_DIR) / "overlay-run-only.js";
+        if (!fs::exists(plugin_js)) LIFT_SKIP("夹具 overlay-run-only.js 不在场");
+        const fs::path appdata = root / "appdata-one-frame-hud";
+        fs::create_directories(appdata, ec);
+        fallback_shot = root / "plugin-hud-run-only.bmp";
+        fallback_dump = root / "plugin-hud-run-only-dump.bmp";
+        std::vector<Arg> args = common;
+        args.push_back(argFromAscii("--max-frames"));
+        args.push_back(argFromAscii("1"));
+        args.push_back(argFromAscii("--appdata"));
+        args.push_back(appdata.native());
+        args.push_back(argFromAscii("--plugin"));
+        args.push_back(argFromAscii("hud"));
+        args.push_back(argFromAscii("--plugin"));
+        args.push_back(plugin_js.native());
+        args.push_back(argFromAscii("--present-screenshot"));
+        args.push_back(fallback_shot.native());
+        args.push_back(argFromAscii("--dump-frame"));
+        args.push_back(fallback_dump.native());
+        const ChildRun r =
+            runChild(exe, args, root, root / "plugin-hud-run-only.out", root / "plugin-hud-run-only.err");
+        LIFT_CHECK(r.started);
+        std::printf("plugin-hud-with-run-only-plugin: exit=%d\n", r.exit_code);
+        if (r.out.find("没有生成物") != std::string::npos) LIFT_SKIP("构建期没有生成物");
+        if (r.err.find("没有可用的 GPU 光栅化后端") != std::string::npos) LIFT_SKIP("本机没有可用的 GPU 光栅化后端");
+        if (r.err.find("宿主字体不可用") != std::string::npos) LIFT_SKIP("缺宿主字体");
+        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(r.exit_code), 0u);
+        LIFT_CHECK(r.out.find("plugin: hud") != std::string::npos);
+        LIFT_CHECK(r.out.find("plugin: overlay-run-only") != std::string::npos);
+        const BmpPixel origin = bmpPixel(readAllBytes(fallback_shot), 0, 360);
+        LIFT_CHECK(origin.ok);
+        if (origin.ok) {
+            const std::uint32_t want = blendOverBlack(0x101820u, 204);
+            std::printf("plugin-hud-with-run-only-plugin: shot(0,360)=(%u,%u,%u) want #%06X\n",
+                        static_cast<unsigned>(origin.r), static_cast<unsigned>(origin.g),
+                        static_cast<unsigned>(origin.b), want);
+            LIFT_CHECK(nearByte(origin.r, (want >> 16) & 0xFFu, 1));
+            LIFT_CHECK(nearByte(origin.g, (want >> 8) & 0xFFu, 1));
+            LIFT_CHECK(nearByte(origin.b, want & 0xFFu, 1));
+        }
+    }
+
     if (outs.size() != 4) return finish("aot-overlay");
     if (outs[0].run.exit_code != 0) return finish("aot-overlay");
 
@@ -573,16 +755,16 @@ int main(int argc, char** argv) {
         }
     }
 
-    // ② 窗口截图：叠层真的上屏，且落在画布原点 (0,0)。
+    // ② 窗口截图：HUD 真的上屏，且**面板内**的取样点 (0,360) 是 80% 混合底（D4：面板贴左、垂直居中）
     const std::string shot_overlay = readAllBytes(outs[1].shot);
     const std::string shot_plain = readAllBytes(outs[2].shot);
     LIFT_CHECK(!shot_overlay.empty());
     LIFT_CHECK(!shot_plain.empty());
-    const BmpPixel with_overlay = bmpPixel(shot_overlay, 0, 0);
-    const BmpPixel without_overlay = bmpPixel(shot_plain, 0, 0);
+    const BmpPixel with_overlay = bmpPixel(shot_overlay, 0, 360);
+    const BmpPixel without_overlay = bmpPixel(shot_plain, 0, 360);
     LIFT_CHECK(with_overlay.ok);
     LIFT_CHECK(without_overlay.ok);
-    std::printf("② shot(0,0): overlay=(%u,%u,%u) plain=(%u,%u,%u)\n", static_cast<unsigned>(with_overlay.r),
+    std::printf("② shot(0,360): overlay=(%u,%u,%u) plain=(%u,%u,%u)\n", static_cast<unsigned>(with_overlay.r),
                 static_cast<unsigned>(with_overlay.g), static_cast<unsigned>(with_overlay.b),
                 static_cast<unsigned>(without_overlay.r), static_cast<unsigned>(without_overlay.g),
                 static_cast<unsigned>(without_overlay.b));
@@ -616,6 +798,31 @@ int main(int argc, char** argv) {
     std::printf("④ lastHash: overlay=%s plain=%s\n", hash_overlay.c_str(), hash_plain.c_str());
     LIFT_CHECK(!hash_overlay.empty());
     LIFT_CHECK(hash_overlay == hash_plain);
+
+    // ⑦ 三条 HUD 入口等价：`--plugin hud`（id 形式，outs[1]）/ `--plugin <path>/hud.js`
+    //   （`plugin-hud-path-form`）/ `--plugin hud` + 无 render 插件（`plugin-hud-with-run-only-plugin`）
+    //   必须产出**同一个窗口 BMP / guest dump**。
+    //   ★ 判据是**逐字节**（比 hash 更直接）；可判定性由 ③/④ 的纯对照先证明。
+    //   红了 ⇒ 入口不是同一条装配（HUD 行序 / 颜色 / 命中键 / bold，或 guest 像素被改写）。
+    {
+        g_current_case = "plugin-hud-equivalence";
+        const std::string hud_shot_bytes = readAllBytes(hud_shot);
+        const std::string hud_dump_bytes = readAllBytes(hud_dump);
+        const std::string fallback_shot_bytes = readAllBytes(fallback_shot);
+        const std::string fallback_dump_bytes = readAllBytes(fallback_dump);
+        std::printf("⑦ hud-path-vs-id: shot=%zu/%zu/%zu path==id=%d fallback==id=%d\n",
+                    hud_shot_bytes.size(), fallback_shot_bytes.size(), shot_overlay.size(),
+                    hud_shot_bytes == shot_overlay ? 1 : 0, fallback_shot_bytes == shot_overlay ? 1 : 0);
+        std::printf("⑦ hud-path-vs-id: dump=%zu/%zu/%zu path==id=%d fallback==id=%d\n",
+                    hud_dump_bytes.size(), fallback_dump_bytes.size(), dump_overlay.size(),
+                    hud_dump_bytes == dump_overlay ? 1 : 0, fallback_dump_bytes == dump_overlay ? 1 : 0);
+        LIFT_CHECK(!hud_shot_bytes.empty());
+        LIFT_CHECK(!fallback_shot_bytes.empty());
+        LIFT_CHECK(hud_shot_bytes == shot_overlay);
+        LIFT_CHECK(fallback_shot_bytes == shot_overlay);
+        LIFT_CHECK(hud_dump_bytes == dump_overlay);
+        LIFT_CHECK(fallback_dump_bytes == dump_overlay);
+    }
 
     return finish("aot-overlay");
 }

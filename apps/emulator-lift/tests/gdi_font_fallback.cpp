@@ -57,11 +57,11 @@
 #include FT_FREETYPE_H
 
 #include "check.h"
-#include "runtime/cp932.h"
-#include "runtime/font.h"
-#include "runtime/machine.h"
-#include "runtime/native_overrides.h"
-#include "shims/register.h"
+#include "core/cp932.h"
+#include "host/font.h"
+#include "interp/machine.h"
+#include "core/lzss.h"
+#include "win32-shim/register.h"
 
 namespace fs = std::filesystem;
 

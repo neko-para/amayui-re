@@ -383,7 +383,7 @@
    - **未定 / 已知限制**：无逐帧漂移校正（只靠 200 ms 前导 + 迟到丢弃）；循环/seek 会清队列重排；
      pl_mpeg 只解 MPEG-1 Layer II；`SetVolume` 的 −100 dB 是静音门限。
 
-19. **视频-only 退路：音频头不是 MPEG-1 Layer II 时，视频头说了算（2026-11-22）**
+19. **视频-only 退路：音频不是 Layer II / Layer I 时，视频头说了算（2026-11-22；2026-11-29 补 Layer I）**
    - **为什么必须有**：`plm_has_headers` 是**组合判据** —— `pl_mpeg.h:979-984` 要求
      `(video_decoder && !plm_video_has_header) || (audio_decoder && !plm_audio_has_header)` 为假；
      而 `plm_init_decoders`（同文件 `:939-948`）在 `num_audio_streams > 0` 时**无条件**建音频解码器
@@ -392,11 +392,17 @@
      `probe2` 读 `MVS006.MPG` ⇒ `demux_has_headers=1` / `audio=1 video=1` / `video_has_header=1`
      但 **`has_headers=0`**；`probe3` 显示视频能完整解（26 / 29 帧）。现场与读数见
      `docs/03-emulator/defects.md#BUG-39`。
-   - **口径**：`MovieDecoder::open` 里 **视频头是硬判据**；`plm_has_headers` 为假时改成
-     `plm_set_audio_enabled(plm_, 0)` + `video_only_ = true`，再用 sequence header 的宽/高/帧率当判据
-     （宽高 ≤0 / fps ≤0 ⇒ 仍然拒绝，**不放宽视频判据**）；`nextAudio()` 在 `video_only_` 下直接返回
-     false（⛔ 不去 pl_mpeg 里扫一个解不了的音频流：`audio_packet_type = 0` 时它会一路读到流尾才返回）；
-     并 warn 一行说清"只播视频"。
+   - **2026-11-29 补充**：`MVS*.MPG` 的 `0xC0` 不是“无音频头”，而是 **MPEG-1 Layer I**
+     （`FF FF 60 00`，192 kbps / 44.1 kHz / 208 B 帧）；`pl_mpeg` 只解 Layer II。现在
+     该退路先探测 Layer I：合法 Layer I ⇒ **宿主侧 `mpeg1_layer1` 解码器**输出 PCM
+     （`nextAudio` frames>0），视频仍由 pl_mpeg；其它编码（AC-3 / MPEG-2 / 真无音轨）仍走 video-only。
+     读数：FIELD 卡片影片 `fed=35328 / pushed=38456 / underruns=0`；LOGO MP2 `fed=383616` 逐字不变。
+     守卫：`mpeg1-layer1`（pure + assets `MVS125`）/ `movie-decoder#layer1-audio`。
+   - **口径**：`MovieDecoder::open` 里 **视频头是硬判据**；`plm_has_headers` 为假时先探测音频 layer：
+     Layer I ⇒ 宿主解码；否则 `plm_set_audio_enabled(plm_, 0)` + `video_only_ = true`，再用
+     sequence header 的宽/高/帧率当判据（宽高 ≤0 / fps ≤0 ⇒ 仍然拒绝，**不放宽视频判据**）。
    - **边界**：⛔ **不改 vendored `third_party/pl_mpeg`**（三份副本逐字节相同，`tools/test/emulator-cxx-pl-mpeg-sync.test.mjs`
-     守着）；这类片**没有声音**，且 `MVS*.MPG` 是"刻意无音轨"还是"有非 MP2 音轨"**未取证**；
-     正常 MP2 片（如 LOGO 1280×720）走的仍是 §18 那条路，一字不变。
+     守着）；Layer I 只支持 MPEG-1、≤2 声道、非 free-format（见 `mpeg1_layer1.h`）；Layer II 片
+     （如 LOGO 1280×720）走的仍是 §18 那条路，一字不变。
+
+

@@ -5,7 +5,7 @@
 - status: done
 - parent: REQ-01M6XVYY5TCKSAS80WS7PADF8P
 - verify: apps/emulator-lift/tests/seh.cpp#seh/B-unhandled-is-loud
-- repro: apps/emulator-lift/src/shims/kernel32_bootstrap.cpp#RaiseException
+- repro: apps/emulator-lift/src/win32-shim/kernel32_bootstrap.cpp#RaiseException
 - severity: S2
 - done_reason: SEH 派发机制落地并真机跑通：新 runtime/seh.{h,cpp}（RaiseException/RtlUnwind 状态机：guest 栈铺 EXCEPTION_RECORD/CONTEXT/DISPATCHER_CONTEXT + 宿主深拷贝、沿 fs:[0] 调 handler、EAX=0/1/2 三种 disposition、链走到底 ⇒ UnhandledException 响亮停；RtlUnwind 置 flags|=2、收口 fs:[0]、TargetIp!=0 按 call 前+0x10 跳走）；块边界 pumpSeh 接线；影子栈 dropFramesBelowEsp。真机 trace：RaiseException → handler 0x513B90 → RtlUnwind(TargetIp=0x4E706B) → 落 catch 0x41389A → WinMain 返回 → guest ExitProcess。守卫 seh A/B/C/D 59 断言 + dispatch cld/std 两组，变异 2 条实测红，ctest 74/74。判据修订：ESC 是退出游戏不是回 TITLE ⇒ room-exit.graph 的 exit 0 移交新子单（终态口径）。设计更正：catch 转移走 handler 自己的 _JumpToContinuation，不是 disposition=1 装 CONTEXT。归属已确认（spike REQ-01M71P87BMTZK4MHT8468BMC3G）：本单修的是退出链（ESC/关窗），不是出房间链。
 - tags: [emulator-lift, seh, exception]
@@ -38,7 +38,7 @@
 
 ## 已实现（2026-11-10）
 
-- 新 `repo:apps/emulator-lift/src/runtime/seh.h` / `seh.cpp`：`RaiseException` / `RtlUnwind` 的**派发状态机** —— 在 guest 栈上铺
+- 新 `repo:apps/emulator-lift/src/core/seh.h` / `seh.cpp`：`RaiseException` / `RtlUnwind` 的**派发状态机** —— 在 guest 栈上铺
   `EXCEPTION_RECORD`(0x50) / `CONTEXT`(x86) / `DISPATCHER_CONTEXT`(0x40 全 0) 并留**宿主深拷贝**，沿 `fs:[0]` 逐帧调 `handler(pExcRec,pRN,pCtx,pDC)`，
   读 EAX：0 ⇒ 推进 record、1 ⇒ 整份装载 CONTEXT、2 ⇒ continue-search + 日志；走到 `0xFFFFFFFF` ⇒ `StopReason::UnhandledException`（**响亮**，⛔ 不 no-op）。
   `RtlUnwind` 置 `ExceptionFlags|=2`、收口 `fs:[0]=TargetFrame`、`TargetIp≠0` 时按"`call` 前 + 0x10"跳走并不返回。

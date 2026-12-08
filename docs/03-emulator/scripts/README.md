@@ -9,6 +9,8 @@
 配方要按**脚本内位置**下门：`await position <SCRIPT> <lo> <hi>`。区间是
 **绝对字节偏移、4 字节对齐**，与 `dist/views/data/<NAME>.BIN.txt` 的 `label_%08x` 同一坐标系。
 
+★ 视图里的数值一律**十六进制**（`global-int` 的 id、立即数、行高…）；按十进制读会整块错位。
+
 ⚠ **行号 → 地址不是 `0x3C + 4×行号`**：清单里每行占 `1 + 2×操作数个数` 个字
 （`(…)` / `[…]` / `"…"` 各算 1 个操作数；头 4 行不是指令），首条指令 @ `0x3C`，
 `label = 0x3C + 字序号×4`。只有"序数 = 字序号"时两者才重合 —— 拿行号直接乘 4 会**静默算错**。
@@ -50,8 +52,8 @@ node tools/emu-ctl.mjs sample --json            # ⇒ { script: "TITLE.BIN", pos
 # 2) 让 guest 走一段，再看一次（区间就是这么"两头夹"出来的）
 node tools/emu-ctl.mjs resume --for-ms 200 && node tools/emu-ctl.mjs sample --json
 
-# 3) 或者一次性跑一份配方，用 position 门当探针（门没等到 ⇒ exit 5，且会点名卡在哪一步）
-apps/emulator-lift/out/emulator-lift-aot --input-plan apps/emulator-lift/scripts/recipes/<x>.plan …
+# 3) 或按场景插件复现（`--plugin <id>`；可用路由见 apps/emulator-lift/scripts/plugins/README.md）。
+#    ⛔ `--input-plan` / `.plan` 已于 2026-11-27 退役（docs/03-emulator/input-plan.md），没有配方可跑。
 ```
 
 ## 怎么改

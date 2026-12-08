@@ -5,7 +5,7 @@
 - status: done
 - parent: REQ-01M6H6G6DSRG1ZRD810Z0HTH8V
 - verify: apps/emulator-lift/tests/d3d9.cpp#d3d9/stateblock-capture-apply
-- repro: apps/emulator-lift/src/shims/d3d9.cpp#shimCreateStateBlock
+- repro: apps/emulator-lift/src/win32-shim/d3d9.cpp#shimCreateStateBlock
 - severity: S2
 - tags: [emulator-lift d3d9 state-block]
 

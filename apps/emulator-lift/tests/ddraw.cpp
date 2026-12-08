@@ -22,9 +22,9 @@
 #include <vector>
 
 #include "check.h"
-#include "runtime/ddraw_surface.h"
-#include "runtime/machine.h"
-#include "shims/register.h"
+#include "win32-obj/ddraw_surface.h"
+#include "interp/machine.h"
+#include "win32-shim/register.h"
 
 namespace {
 
@@ -438,6 +438,59 @@ void caseCreateSurface() {
 }
 
 // ---------------------------------------------------------------------------------------
+// ②b GetSurfaceDesc 回填 SetColorKey 存下的色键（DDSD_CKSRCBLT / DDSD_CKDESTBLT + DDCOLORKEY）
+//   修前：flags 只含 Caps/Height/Width/Pitch/PixelFormat，四个 DDCOLORKEY 槽不写 ⇒ 调用方
+//   看到"没有色键"。
+// ---------------------------------------------------------------------------------------
+void caseGetSurfaceDescColorKey() {
+    lift_test::g_current_case = "ddraw/get-surface-desc-colorkey";
+    Fixture f;
+    LIFT_CHECK(f.boot());
+    LIFT_CHECK(f.createDirectDraw());
+    if (f.device == 0) return;
+    std::uint32_t surf = 0;
+    LIFT_CHECK_EQ_U32(f.createSurface(4, 4, 0x00000040u /* OFFSCREENPLAIN */, &surf), 0u);
+    if (surf == 0) return;
+
+    // 未设色键：flags 不含两个 CK 位
+    const std::uint32_t desc = f.newDesc();
+    LIFT_CHECK_EQ_U32(f.method(surf, 88u, {desc}), 0u);  // GetSurfaceDesc
+    std::uint32_t flags = f.m.mem().rd32(desc + lift::ddraw::kOffFlags);
+    LIFT_CHECK_EQ_U32(flags & lift::ddraw::kDdsdCkSrcBlt, 0u);
+    LIFT_CHECK_EQ_U32(flags & lift::ddraw::kDdsdCkDestBlt, 0u);
+
+    // DDCOLORKEY = low/high 两个 DWORD；先只设源色键
+    auto putKey = [&f](std::uint32_t low, std::uint32_t high) {
+        std::vector<std::uint8_t> k(8, 0);
+        for (int i = 0; i < 4; ++i) {
+            k[static_cast<std::size_t>(i)] = static_cast<std::uint8_t>((low >> (8 * i)) & 0xFFu);
+            k[4 + static_cast<std::size_t>(i)] = static_cast<std::uint8_t>((high >> (8 * i)) & 0xFFu);
+        }
+        return f.placeBytes(k);
+    };
+    const std::uint32_t key_ea = putKey(kGreen, kGreen);
+    LIFT_CHECK_EQ_U32(f.method(surf, 116u, {lift::ddraw::kCkSrcBlt, key_ea}), 0u);  // SetColorKey
+    LIFT_CHECK_EQ_U32(f.method(surf, 88u, {desc}), 0u);
+    flags = f.m.mem().rd32(desc + lift::ddraw::kOffFlags);
+    LIFT_CHECK_NE_U32(flags & lift::ddraw::kDdsdCkSrcBlt, 0u);   // 源位被置
+    LIFT_CHECK_EQ_U32(flags & lift::ddraw::kDdsdCkDestBlt, 0u);  // 目标位不该被置
+    LIFT_CHECK_MEM_U32(f.m.mem(), desc + lift::ddraw::kOffCkSrcBlt, kGreen);
+    LIFT_CHECK_MEM_U32(f.m.mem(), desc + lift::ddraw::kOffCkSrcBlt + 4u, kGreen);
+
+    // 再同时设源 / 目标：两个 DDSD 位与两个 DDCOLORKEY 都要逐值回填
+    const std::uint32_t both_key = putKey(kBlue, kGreen);
+    LIFT_CHECK_EQ_U32(f.method(surf, 116u, {lift::ddraw::kCkSrcBlt | lift::ddraw::kCkDestBlt, both_key}), 0u);
+    LIFT_CHECK_EQ_U32(f.method(surf, 88u, {desc}), 0u);
+    flags = f.m.mem().rd32(desc + lift::ddraw::kOffFlags);
+    LIFT_CHECK_NE_U32(flags & lift::ddraw::kDdsdCkSrcBlt, 0u);
+    LIFT_CHECK_NE_U32(flags & lift::ddraw::kDdsdCkDestBlt, 0u);
+    LIFT_CHECK_MEM_U32(f.m.mem(), desc + lift::ddraw::kOffCkSrcBlt, kBlue);
+    LIFT_CHECK_MEM_U32(f.m.mem(), desc + lift::ddraw::kOffCkSrcBlt + 4u, kGreen);
+    LIFT_CHECK_MEM_U32(f.m.mem(), desc + lift::ddraw::kOffCkDestBlt, kBlue);
+    LIFT_CHECK_MEM_U32(f.m.mem(), desc + lift::ddraw::kOffCkDestBlt + 4u, kGreen);
+}
+
+// ---------------------------------------------------------------------------------------
 // ③ SetColorKey + Blt：键色不拷贝
 // ---------------------------------------------------------------------------------------
 void caseBltColorKey() {
@@ -724,6 +777,62 @@ void caseFlip() {
 }
 
 // ---------------------------------------------------------------------------------------
+// ⑦' `--max-frames`：**权威在 Present shim 里**（与 D3D9 同形），Flip 之后置停。
+//
+// ★ 先红后绿：修前 DDraw Flip 只 `present()` + `kDevFlips`，不比对 `max_frames`
+//   ⇒ 帧数照加、`cpu.running` 仍真，这一条必红。补上 4 行后绿。
+// ★ 判据 = `!running` + `stop_why == "max-frames"` + 帧数**恰好**到上限（⛔ 不多跑一帧）。
+// ---------------------------------------------------------------------------------------
+void caseMaxFrames() {
+    lift_test::g_current_case = "ddraw/max-frames-stop";
+    Fixture f;
+    LIFT_CHECK(f.boot());
+    LIFT_CHECK(f.createDirectDraw());
+    if (f.device == 0) return;
+    std::uint32_t primary = 0;
+    if (f.createSurface(4, 4, 0x00000200u /* PRIMARYSURFACE */, &primary) != 0) return;
+    LIFT_CHECK_NE_U32(primary, 0u);
+    if (primary == 0) return;
+    // 第一次 Flip：不在上限档（max_frames 缺省 0）⇒ 照常走到哨兵。
+    LIFT_CHECK_EQ_U32(f.method(primary, 44u, {0u, 1u}), 0u);
+    const std::uint64_t first_frames = f.m.presenter().frameCount();
+    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(first_frames), 1u);
+
+    // 上限 = 当前 +1 ⇒ **第二次** Flip 的 present 之后必须置停。
+    f.m.cpu().shim.max_frames = static_cast<std::uint32_t>(first_frames + 1u);
+
+    // 直接从 guest 起一段 `call [vtbl+44](back=NULL, flags=DDFLIP_WAIT)`；本轮**预期** shim 置停，
+    // 所以不能用 `Fixture::run`（它要求走到哨兵）。
+    const std::uint32_t vtbl = f.m.mem().rd32(primary);
+    Asm a;
+    a.movEaxImm(vtbl);
+    a.pushImm(1u);
+    a.pushImm(0u);
+    a.pushImm(primary);
+    a.callMemEaxDisp8(44u);
+    a.ret();
+    const std::uint32_t ea = f.code_ea;
+    LIFT_CHECK(f.m.placeCode(ea, a.b.data(), a.b.size(), &f.err));
+    f.code_ea += kCodeStride;
+    f.m.cpu().eip = ea;
+    f.m.cpu().esp() = f.m.layout().stack_top - 4u;
+    f.m.mem().wr32(f.m.cpu().esp(), kSentinel);
+    f.m.cpu().running = true;
+    lift::RunOptions o;
+    o.until_ea = kSentinel;
+    o.max_insns = 200000;
+    const lift::RunResult rr = f.m.run(o);
+
+    LIFT_CHECK(!f.m.cpu().running);
+    LIFT_CHECK(f.m.cpu().stop_why != nullptr);
+    LIFT_CHECK(f.m.cpu().stop_why != nullptr && std::string(f.m.cpu().stop_why) == "max-frames");
+    LIFT_CHECK(rr.reason == lift::StopReason::Stopped);
+    // 帧数**恰好**到上限：不许因为"两处都判"而多跑 / 因为没判而少跑。
+    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(f.m.presenter().frameCount()),
+                      static_cast<std::uint32_t>(first_frames + 1u));
+}
+
+// ---------------------------------------------------------------------------------------
 // ⑧ EnumDisplayModes：guest 回调真的被调到；CANCEL(0) 提前终止
 // ---------------------------------------------------------------------------------------
 void caseEnumDisplayModes() {
@@ -868,11 +977,13 @@ int main() {
     try {
         caseCreateAndQueryInterface();
         caseCreateSurface();
+        caseGetSurfaceDescColorKey();
         caseBltColorKey();
         caseBltFastClip();
         caseLockUnlock();
         caseGetDc();
         caseFlip();
+        caseMaxFrames();
         caseEnumDisplayModes();
         caseReleaseReclaimsArenaOfOwnerNotActive();
         return finish("ddraw");

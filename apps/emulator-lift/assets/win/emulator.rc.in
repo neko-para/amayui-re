@@ -1,0 +1,47 @@
+// Win32 资源脚本 —— 由 CMake 的 configure_file(... @ONLY) 从本文件生成到构建目录
+// (<build>/assets/win/emulator.rc)，⛔ 不要手改构建目录里的副本。
+//
+// ★ 为什么是模板：版本号只有一份真源 = CMakeLists.txt 的 `project(... VERSION ...)`。
+//   @LIFT_VERSION_QUAD@ / @LIFT_VERSION_STRING@ 由 CMake 展开 ⇒ 这里 ⛔ 不写死任何版本字面量。
+// ★ 图标：`amayui.ico` 与生成后的 .rc 同目录（CMake 在 configure 期复制），
+//   ⇒ 相对路径对 llvm-rc 成立（它按自己的工作目录找文件）。
+// ★ 资源 ID：主图标固定为 **1**（`1 ICON`），VERSIONINFO 也用 1（类型不同，互不冲突）。
+//   ⛔ 不要只给 alt 图标 ID —— Windows 取 shell 图标时按 ID 1 找。
+//
+// ★ 每个 win32 产品 target 一份（同一模板、不同 `InternalName` / `OriginalFilename`）：
+//   CLI = `amayui-cli` / `amayui-cli.exe`；发行入口 GUI = `amayui` / `amayui.exe`。
+//   由 CMakeLists.txt 的 WIN32 段 configure_file 两次（见 `LIFT_RC_INTERNAL_NAME` / `_ORIGINAL_FILENAME`）。
+
+#pragma code_page(65001)
+
+1 ICON "amayui.ico"
+
+1 VERSIONINFO
+FILEVERSION @LIFT_VERSION_QUAD@
+PRODUCTVERSION @LIFT_VERSION_QUAD@
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE 0x1L
+FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        // 0x0409 = en-US，0x04b0 = Unicode（与 VarFileInfo 的 Translation 一致）
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "FileDescription", "Amayui Lift AOT (AGE.EXE guest-state emulator)"
+            VALUE "FileVersion", "@LIFT_VERSION_STRING@"
+            VALUE "InternalName", "@LIFT_RC_INTERNAL_NAME@"
+            VALUE "OriginalFilename", "@LIFT_RC_ORIGINAL_FILENAME@"
+            VALUE "ProductName", "Amayui"
+            VALUE "ProductVersion", "@LIFT_VERSION_STRING@"
+            VALUE "LegalCopyright", "(c) amayui-re contributors; icon from AGE.EXE (c) Eushully"
+            VALUE "Comments", "Icon: RT_GROUP_ICON 138 from AGE.EXE (sha256 ba74f6b6eae11525ff21d312c46badd1c45b3b85a28df729e8ecf04ed4e73cff)"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

@@ -45,4 +45,4 @@ boot 现在停在**混音线程**上。
 
 ## 不做
 ⛔ 本单不含"顺手把 `CreateThread` 改成软 stub"——那会把"线程没实现"伪装成"线程在跑"（正是 `SCOPE.md` §3 禁的）。
-⛔ 不碰 `apps/emulator-lift/src/shims/kernel32_sync.cpp` 之外的线程族，也不引入宿主并发。
+⛔ 不碰 `apps/emulator-lift/src/win32-shim/kernel32_sync.cpp` 之外的线程族，也不引入宿主并发。

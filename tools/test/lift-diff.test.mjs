@@ -11,7 +11,7 @@
  *      "同一张画面在 y 方向镜像"这种看起来像回归、其实是我方解析器的假红。
  *
  * ★ 夹具**现造字节**（4×4，`Buffer.alloc`）：⛔ 不往仓库塞二进制；写出的格式口径与
- *   `apps/emulator-lift/src/runtime/surface.cpp` 的 `dumpBmp` 相同（BI_RGB · 行 4 字节对齐 ·
+ *   `apps/emulator-lift/src/core/surface.cpp` 的 `dumpBmp` 相同（BI_RGB · 行 4 字节对齐 ·
  *   缺省自底向上 · 24/32bpp；测试另加 16bpp 565 与 top-down 两种变体）。
  */
 import { after, test } from 'node:test';

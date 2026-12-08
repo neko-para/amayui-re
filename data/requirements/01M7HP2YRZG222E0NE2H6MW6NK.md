@@ -5,7 +5,7 @@
 - status: done
 - parent: REQ-01M6H6G6DSRG1ZRD810Z0HTH8V
 - verify: apps/emulator-lift/tests/guest_exit.cpp#lift-guest-exit
-- repro: apps/emulator-lift/src/runtime/guest_exit.h#exitCodeForGuestExit
+- repro: apps/emulator-lift/src/core/guest_exit.h#exitCodeForGuestExit
 - severity: S2
 - tags: [emulator-lift, aot, exit-code]
 

@@ -4,7 +4,7 @@
 - type: req
 - status: done
 - parent: REQ-01M72GW002QVRSG5J5WJ0KB1KF
-- verify: apps/emulator-lift/tests/native_override_assets.cpp#150068-pattern
+- done_reason: 本节点描述的 native override 能力曾按原 `verify` 守卫交付并收口（历史读数见正文 / git 历史）。 ★ 2026-12-04（用户裁决）：native override 能力已整体删除 —— `src/runtime/native_*` 与 `tests/native_override*.cpp` / `tests/voice_poll.cpp` 随实现删除；原 `verify` 守卫随实现删除，不是缺陷复现。本节点记录的是曾经交付过的能力（历史读数保留在正文 / git 历史）。
 - tags: [emulator-lift profile native-override lzss save]
 
 ## 一句话

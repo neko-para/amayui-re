@@ -33,7 +33,7 @@
 #endif
 
 #include "check.h"
-#include "runtime/machine.h"
+#include "interp/machine.h"
 
 namespace {
 

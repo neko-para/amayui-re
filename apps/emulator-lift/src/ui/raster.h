@@ -14,16 +14,19 @@
 #include <string>
 #include <vector>
 
-#include "runtime/font.h"
+#include "host/font.h"
 #include "ui/canvas.h"
 #include "ui/element.h"
 
 namespace lift::ui {
 
 // 一行文本在给定**最终像素**字号下的宽 / 高（rasterize 与 hud 共用这一份度量）。
-// 宽 = Σ `glyph.advance`，高 = `metrics.height`。false = 宿主字体不可用（err 必须填）。
+// 宽 = Σ `glyph.advance`，高 = `metrics.height`。false = 字体不可用（err 必须填）。
+// ★ `face` 缺省 `Std`（标准字体；UI 绘制默认用它）。经典 `ui.measure` / 插件
+//   `ctx.draw.measure` 都走这个缺省；`Std` 不可用（未配置 / 文件不存在 / 解析失败）⇒
+//   `FontEngine` 退回 Host ⇒ 同字宽、不崩。
 bool measureText(const std::string& text, int pixel_size, bool bold, FontEngine& font, int* w, int* h,
-                 std::string* err);
+                 std::string* err, FontFace face = FontFace::Std);
 
 // ---------------------------------------------------------------------------------------
 // 命中区与 `rasterize` **共用**的两份纯算术（`REQ-01M7QF01A00F9946DX0GPH23JQ` 切片 2 后半）
@@ -55,7 +58,8 @@ struct RasterImage {
 };
 
 // 把有序 display list 解析成窗口像素并合成成一块 RGBA8：
-//   · Rect：绝对 at/size × s（四舍五入）；填不透明 `fill`；
+//   · Rect：绝对 at/size × s（四舍五入）；填 `fill`（★ `fill.a == 0` ⇒ **不画**：全透明矩形只作
+//     **命中区**，⛔ 不许把它写成 `(0,0,0,0)` 擦掉底下已画的像素 —— D4 的 `settings…` 入口就这么用）；
 //   · Text：字号 = round(font_size*s)（至少 1 px），逐 UTF-8 码位向宿主字体取字，按最终像素画；
 //   · bbox = 所有元素并集；`out->x/y` = bbox 左上角在窗口像素空间的坐标。
 // `picture_x` / `picture_y` = 画面矩形原点（`PresentSink::presentGeometry`）；`canvas` = 画布缩放 + 居中偏移。

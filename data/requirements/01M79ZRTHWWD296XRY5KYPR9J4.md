@@ -16,7 +16,7 @@
 
 ## 判据
 
-- `compositeBatch`（`src/runtime/d3dx9_sprite.cpp`）在合成前对每个采样纹理判 `tbase == base` ⇒ **记账 + 跳过该批/回退到后缓冲**（选一种并写死理由），
+- `compositeBatch`（`src/win32-obj/d3dx9_sprite.cpp`）在合成前对每个采样纹理判 `tbase == base` ⇒ **记账 + 跳过该批/回退到后缓冲**（选一种并写死理由），
   ⛔ 不静默读旧像素。
 - CPU 合成同病，按同一判据处理。
 - 守卫 `d3d9p/sprite-feedback-loop`（纯段，Mock）：绑 RT 后让 sprite 采同一 RT ⇒ 断言"未排队 / 记账命中"，且后缓冲不被写。

@@ -15,9 +15,9 @@ AOT 侧今天没有任何用例断言"窗口存在且被隐藏"。
 
 ## 今天在的地方（要断言的正是这两处）
 
-- 判定：`repo:apps/emulator-lift/src/aot/aot_main.cpp` 的 `wopt.hidden = present_mode == "headless" || present_hidden;`
+- 判定：`repo:apps/emulator-lift/src/entry/main.cpp` 的 `wopt.hidden = present_mode == "headless" || present_hidden;`
   （以及 `--present-hidden` 只为 `window/auto` 生效）；
-- 读数面：`repo:apps/emulator-lift/src/runtime/control_snapshot.h` 的 `present` 字段（`"visible" | "hidden"`，
+- 读数面：`repo:apps/emulator-lift/src/win32-obj/control_snapshot.h` 的 `present` 字段（`"visible" | "hidden"`，
   取自 `windowHidden()`，⛔ 不由 `--present` 反推）—— 控制层 `emu-ctl sample` 就能读到它。
 
 ## 要做 / 判据

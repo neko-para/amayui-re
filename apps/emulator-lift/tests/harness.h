@@ -16,11 +16,11 @@
 #include <vector>
 
 #include "check.h"
-#include "runtime/machine.h"
+#include "interp/machine.h"
 
 namespace lift_test {
 
-// 夹具里最常用的两个地址（与 GuestLayout 对齐：代码区落在镜像附近，栈在 0x70000000）
+// 夹具里最常用的两个地址（与 GuestLayout 对齐：代码区落在镜像附近，栈取 `layout().stack_top`）
 constexpr std::uint32_t kCodeEa = 0x00401000u;
 constexpr std::uint32_t kDataEa = 0x00480000u;
 constexpr std::uint32_t kSentinelEa = 0xFFFFFFFFu;  // 返回地址岗哨：跑到它就停

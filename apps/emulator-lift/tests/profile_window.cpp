@@ -1,7 +1,7 @@
 // emulator-lift · **可定界的区间 profiler**（`profile_begin` / `profile_end`）—— pure 守卫
 //
 // ★ 守的三件事（每条都钉在"坏了会有什么后果"上）：
-//   ① **闭式**：`buckets` 行的 `wall = guest + shim + native + interp + host + unattributed`。
+//   ① **闭式**：`buckets` 行的 `wall = guest + shim + interp + host + unattributed`。
 //      断言 `sum` 与 `wall` 的差 ≤ 容差，并且 `|unattributed| ≤ 容差`。
 //      容差从哪来：① steady_clock 的两次读数（窗口边界 / 迭代边界，纳秒级）；② 窗口边界落在
 //      block 边界 ⇒ 触发点与开关点差一个块（我们对 begin/end 的 insns 各断言了范围）；
@@ -50,8 +50,8 @@
 #endif
 
 #include "check.h"
-#include "runtime/machine.h"
-#include "runtime/shims.h"
+#include "interp/machine.h"
+#include "core/shims.h"
 
 namespace {
 
@@ -401,7 +401,6 @@ struct Buckets {
     double wall_ms = 0;
     double guest_ms = 0;
     double shim_ms = 0;
-    double native_ms = 0;
     double interp_ms = 0;
     double host_ms = 0;
     double sum_ms = 0;
@@ -415,11 +414,11 @@ Buckets parseBuckets(const std::string& log) {
     const std::string line = lineWith(log, "buckets");
     if (line.empty()) return b;
     const int n = std::sscanf(line.c_str(),
-                              "buckets   : wall=%lfms guest=%lfms shim=%lfms native=%lfms interp=%lfms "
+                              "buckets   : wall=%lfms guest=%lfms shim=%lfms interp=%lfms "
                               "host=%lfms sum=%lfms unattributed=%lfms",
-                              &b.wall_ms, &b.guest_ms, &b.shim_ms, &b.native_ms, &b.interp_ms, &b.host_ms,
+                              &b.wall_ms, &b.guest_ms, &b.shim_ms, &b.interp_ms, &b.host_ms,
                               &b.sum_ms, &b.unattributed_ms);
-    b.ok = (n == 8);
+    b.ok = (n == 7);
     return b;
 }
 

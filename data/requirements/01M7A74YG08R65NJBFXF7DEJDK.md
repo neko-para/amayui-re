@@ -11,7 +11,7 @@
 ## 背景
 
 `REQ-01M78BF1FNNH6K8N8GEY6GQYXX` 的**后半**已删掉 CLI 的 `--raster`（无 GPU ⇒ 拒绝启动、headless 走隐藏窗口）。
-本单接手的是它的**最后一环**：`src/runtime/d3d9_pipeline.cpp` 的 `rasterTriangle` 一族与 `ctx.gpu == nullptr` 的 CPU 像素路径
+本单接手的是它的**最后一环**：`src/win32-obj/d3d9_pipeline.cpp` 的 `rasterTriangle` 一族与 `ctx.gpu == nullptr` 的 CPU 像素路径
 曾是 4 个 pure CTest 的逐像素 oracle —— 这些断言**已全部迁出**（结构 / GPU 臂 / 删除并写明被谁覆盖），该族**已删除**。
 
 - 曾经的 4 个消费者：`tests/d3d9.cpp`（69 条像素断言）、`tests/d3d9_pipeline.cpp`（70 条）、`tests/d3dx9.cpp`（拆成 pure 臂 + `--gpu` 臂，期望值未改）、`tests/d3d9_mip.cpp`（纯数学、无像素）。

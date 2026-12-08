@@ -6,9 +6,9 @@
  * AOT 臂（`emulator-lift-aot`）**今天一条 CTest 都没有**：`CMakeLists.txt` 里没有一条 `add_test`
  * 跑它，全树也没有 `PASS_REGULAR_EXPRESSION`。所以下面两件事**没有任何运行期门禁**能发现：
  *
- * ① **`--native-overrides`**：它在派发边界按 EA 把一个 guest 函数体交给**宿主 C++ 重实现**，
- *    命中后直接写 `EAX/EIP/ESP`（`native_overrides.cpp:152-155`）。它不是 IR 替换、也不是解释器
- *    —— 是**第三份语义实现**。它**从不启用**（缺省空串、唯一赋值点、装配被 `if` 锁死），
+ * ① **`--native-overrides`**：它曾在派发边界按 EA 把一个 guest 函数体交给**宿主 C++ 重实现**，
+ *    命中后直接写 `EAX/EIP/ESP`（原 `native_overrides.cpp:152-155`，文件已删除）。它不是 IR 替换、
+ *    也不是解释器 —— 是**第三份语义实现**。它当年**从不启用**（缺省空串、唯一赋值点、装配被 `if` 锁死），
  *    所以删掉它不该改变任何行为；反过来，一旦它被谁加回来（或加了第二条装配路径），
  *    同一份 `--appdata` / 同一份 pin 下的读数就不再代表"构建期 lift 出来的代码"。
  * ② **逐帧 `[frame] n=… hash=…`**：每次 Present 一行，缺省档 300 帧 = 300 行（占默认 stdout 的 78%）。
@@ -29,7 +29,7 @@ import test from 'node:test';
 
 const ROOT = new URL('../../', import.meta.url);
 const AOT_DIR = new URL('apps/emulator-lift/src/aot/', ROOT);
-const AOT_MAIN = new URL('apps/emulator-lift/src/aot/aot_main.cpp', ROOT);
+const AOT_APP = new URL('apps/emulator-lift/src/entry/run_app.cpp', ROOT);
 const AOT_RUN = new URL('apps/emulator-lift/src/aot/aot_run.cpp', ROOT);
 const AOT_HOST_H = new URL('apps/emulator-lift/src/aot/aot_host.h', ROOT);
 const AOT_HOST_CPP = new URL('apps/emulator-lift/src/aot/aot_host.cpp', ROOT);
@@ -49,8 +49,8 @@ function aotSources() {
 
 /**
  * ★ 2026-11-16 删掉的那套机制用到的**全部**标识符（按"删掉的符号"列，不是按"出现过"列）。
- *  判据是"这行代码只服务 AOT 臂的 override 机制"：共用件（`src/runtime/native_overrides.*` /
- *  `native_*.cpp` / `Machine::*` / 解释器测试）一行没动，所以它们仍可用那些名字 —— 本守卫只扫 `src/aot/`。
+ *  判据是"这行代码只服务 AOT 臂的 override 机制"：`src/runtime/native_overrides.*` / `native_*.cpp`
+ *  已整体删除（2026-12-04），禁用词表保留以防第三份语义实现换名回来；本守卫只扫 `src/aot/`。
  */
 const FORBIDDEN_OVERRIDE_TOKENS = [
   // ---- CLI / 帮助文本（`--lst` 在 AOT 臂只为 override 解析名字→EA，随它一起删）----
@@ -131,11 +131,11 @@ test('② 逐帧 `[frame]` 必须在 `frame_log`（或 `prof_.on`）的条件里
     );
   }
   // opt-in 的开关必须真的接上：`--frame-log` 有解析、有字段、有 --help 文案。
-  const main = read(AOT_MAIN);
-  const helpAndParse = (main.match(/--frame-log/g) ?? []).length;
+  const app = read(AOT_APP);
+  const helpAndParse = (app.match(/--frame-log/g) ?? []).length;
   assert.ok(
     helpAndParse >= 2,
-    `aot_main.cpp：\`--frame-log\` 只出现 ${helpAndParse} 次（至少要 --help 文案 + 一个解析分支）`,
+    `aot_app.cpp（runApp）：\`--frame-log\` 只出现 ${helpAndParse} 次（至少要 --help 文案 + 一个解析分支）`,
   );
   assert.ok(
     /bool frame_log\s*=/.test(read(AOT_HOST_H)),
@@ -202,11 +202,11 @@ test('③ guest 区域表的打印必须在 `region_log`（`--region-log`）的�
     );
   }
   // opt-in 的开关必须真的接上（与 ② 同一张清单）：`--region-log` 有解析、有字段（**缺省关**）、有 --help 文案。
-  const main = read(AOT_MAIN);
-  const helpAndParse = (main.match(/--region-log/g) ?? []).length;
+  const app = read(AOT_APP);
+  const helpAndParse = (app.match(/--region-log/g) ?? []).length;
   assert.ok(
     helpAndParse >= 2,
-    `aot_main.cpp：\`--region-log\` 只出现 ${helpAndParse} 次（至少要 --help 文案 + 一个解析分支）`,
+    `aot_app.cpp（runApp）：\`--region-log\` 只出现 ${helpAndParse} 次（至少要 --help 文案 + 一个解析分支）`,
   );
   assert.ok(
     /bool region_log\s*=\s*false\s*;/.test(read(AOT_HOST_H)),

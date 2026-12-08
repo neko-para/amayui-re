@@ -4,7 +4,7 @@
 - type: bug
 - status: done
 - parent: REQ-01M735AWXRDZKCDT4124BCFF27
-- repro: apps/emulator-lift/src/runtime/d3d9_pipeline.cpp#buildDeclVertices
+- repro: apps/emulator-lift/src/win32-obj/d3d9_pipeline.cpp#buildDeclVertices
 - severity: S2
 - done_reason: 取证收口：矩形块 = 状态块 Apply stub 的残留绑定（已由 REQ-01M7372BPVGBD247KAGHB53YK7 修好并实测消失：x=780 run=254→42、#62 texserial 22→0）；剩下的右侧条纹/散点是缩小采样无 mip 链的走样（62 笔里 53 笔 >1.5×），不是某一笔的错 ⇒ 落地另开 REQ-01M73G2724479XAVS176WBZ65Q。排除项：sprite 零 Begin/Draw/End、修前后点密度逐 tile 差 ≤0.2、声明路 UV 逐字段不变。
 - tags: [emulator-lift d3d9 raster artifact]

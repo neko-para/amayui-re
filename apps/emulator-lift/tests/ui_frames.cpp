@@ -31,9 +31,9 @@
 #include <vector>
 
 #include "check.h"
-#include "runtime/engine_frames.h"
-#include "runtime/engine_marker.h"
-#include "runtime/memory.h"
+#include "ui/engine_frames.h"
+#include "core/engine_marker.h"
+#include "core/memory.h"
 #include "ui/element.h"
 #include "ui/script.h"
 

@@ -39,8 +39,8 @@
 #include <string>
 
 #include "check.h"
-#include "runtime/cursor_map.h"
-#include "runtime/window_scale.h"
+#include "host/cursor_map.h"
+#include "host/window_scale.h"
 
 namespace {
 

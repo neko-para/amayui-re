@@ -38,11 +38,11 @@
 
 #include "check.h"
 #include "fixture.h"
-#include "runtime/com.h"
-#include "runtime/dshow/dshow.h"
-#include "runtime/guest_call.h"
-#include "runtime/machine.h"
-#include "runtime/x86.h"
+#include "core/com.h"
+#include "win32-obj/dshow/dshow.h"
+#include "core/guest_call.h"
+#include "interp/machine.h"
+#include "core/x86.h"
 
 namespace {
 

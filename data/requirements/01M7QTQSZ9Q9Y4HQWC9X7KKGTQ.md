@@ -29,7 +29,7 @@
 
 - `src/aot/lift_gen.cpp`：**所有会打印的**字符串改 ASCII（usage / 参数错 / `--check` / S7 / D14 / D15 /
   D17 / D21 / D26 / `--verify-*` / 样例 tag / 生成物头注释）；注释中文未动。
-- `src/runtime/host_encoding.cpp`：判据改 `GetConsoleMode(GetStdHandle(STD_OUTPUT_HANDLE))`
+- `src/core/host_encoding.cpp`：判据改 `GetConsoleMode(GetStdHandle(STD_OUTPUT_HANDLE))`
   （stdout 真是 console 才切码页；RAII 恢复不变）。重定向下不再动共享码页。
 - 产品面（`emulator-lift-aot` / `closure`）的中文**保留**：console 下是对的，改成英文要动 ≈650 处字面量
   且会撞多处"输出逐字不变"的既有约定 ⇒ 用户裁决"若没有简单办法再改成英文"，此处有简单办法。

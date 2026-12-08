@@ -2,8 +2,9 @@
 
 - id: REQ-01M7W2WKFA21NJ0YRYRP950V5X
 - type: bug
-- status: open
+- status: done
 - parent: REQ-01M3TC7BK0J9TBQKGGWQ35A3NR
+- verify: tools/test/requirements-cli.test.mjs#位置参数 show <id> 等价于 --show <id>
 - repro: tools/requirements.mjs#out.rest.push(a)
 - severity: S3
 - tags: [toolchain, requirements, ledger]

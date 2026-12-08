@@ -12,6 +12,7 @@
 const SCRIPT = "SCENE1";
 
 const plugin = {
+    name: "concurrent",
     start(ctx) {
         return [
             ctx.trigger.afterPosition(SCRIPT, 0x10, 0x20, { name: "hud:show" }),
@@ -39,4 +40,4 @@ const plugin = {
     },
 };
 
-export default plugin;
+registerPlugin(plugin);

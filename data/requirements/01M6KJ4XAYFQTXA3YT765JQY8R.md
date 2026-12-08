@@ -16,7 +16,7 @@ Blt/BltFast/Lock/Unlock/GetDC/Flip/EnumDisplayModes 的语义。
 
 ## 做了什么（方法 → vtable 偏移 → 取证）
 
-偏移**逐条**对过 Windows SDK `ddraw.h` 的接口声明顺序，并与 `.lst` 调用点核对（EA 见 `repo:apps/emulator-lift/src/shims/ddraw.cpp` 头注释）：
+偏移**逐条**对过 Windows SDK `ddraw.h` 的接口声明顺序，并与 `.lst` 调用点核对（EA 见 `repo:apps/emulator-lift/src/win32-shim/ddraw.cpp` 头注释）：
 
 - IDirectDraw2：QI `+0`（0x43C413，成功后 0x43C45A Release 原对象）· AddRef `+4` · Release `+8`（0x43C44C）·
   CreateSurface `+24`（0x43C9FC）· EnumDisplayModes `+32`（0x43C482，回调 0x43BEA0）· GetDisplayMode `+48`（0x43AF9F）·

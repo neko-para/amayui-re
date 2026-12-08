@@ -267,10 +267,13 @@ export function collectAgfs(ctx) {
  * 算变更集（读 + 重建 + 逐支复核）。
  *
  * @param {ReturnType<typeof loadContext>} ctx
- * @param {{onProgress?: (done:number,total:number)=>void}} [opts]
+ * @param {{onProgress?: (done:number,total:number)=>void, includeAgerc?: boolean}} [opts]
+ *   `includeAgerc` 缺省 **true**（`release pack` / `release install` 行为不变）；
+ *   `tools/package.mjs` 传 false —— emulator 包 v1 **不 bundle AGERC.DLL**，
+ *   一个不进包的件不该阻塞出包（P2-5，2026-12-03 复审）。
  * @returns {{bins:Array, agfs:Array, agerc:object|null, problems:string[], warnings:string[], stats:object}}
  */
-export function collectChanged(ctx, { onProgress } = {}) {
+export function collectChanged(ctx, { onProgress, includeAgerc = true } = {}) {
   const problems = [];
   const warnings = [];
 
@@ -326,9 +329,11 @@ export function collectChanged(ctx, { onProgress } = {}) {
   problems.push(...agfProblems);
   warnings.push(...agfWarnings);
 
-  // ── ③ AGERC.DLL：入库的可信产物 ──
+  // ── ③ AGERC.DLL：入库的可信产物（`includeAgerc:false` 时整条跳过，留给不 bundle 它的 package）──
   let agerc = null;
-  if (!fs.existsSync(ctx.agerc)) {
+  if (!includeAgerc) {
+    // 显式跳过：不读、不校验、不算缺件（package 的 v1 口径）
+  } else if (!fs.existsSync(ctx.agerc)) {
     problems.push(`AGERC.DLL 不在：${relToRepo(ctx.agerc)}（清单条目 binary/agerc-dist）`);
   } else {
     const buf = fs.readFileSync(ctx.agerc);

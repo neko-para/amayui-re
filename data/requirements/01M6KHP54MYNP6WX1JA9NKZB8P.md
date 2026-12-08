@@ -8,7 +8,7 @@
 - tags: [emulator-lift, m1, s4]
 
 ## 一句话
-`src/runtime/mnemonics.cpp` 为了让 A2（语料助记符映射）不漏拼写，登记了 14 条 **SSE 浮点**形态；
+`src/core/mnemonics.cpp` 为了让 A2（语料助记符映射）不漏拼写，登记了 14 条 **SSE 浮点**形态；
 解码器（`decode.cpp` 的 `kOpMap` / `kPkMap`）里没有它们 ⇒ 落到 `Op::Other` ⇒
 `execInsn` 走 `unimplemented()`：**打印 EA + 助记符 + 字节 + 寄存器 + guest 返回栈后停机**（响亮失败，不是 no-op）。
 `.lst` 里这些形态 **0 条**（全文件 `xmm<数字>` 操作数 = 0）⇒ 今天撞不到。

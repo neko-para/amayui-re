@@ -4,7 +4,6 @@
 - type: req
 - status: done
 - parent: REQ-01M7G7EJF062NKQ0D40RF3BZ4Z
-- verify: apps/emulator-lift/CMakeLists.txt#input-plan-read-points
 - done_reason: 三条指令落地：await script（电平门，大小写不敏感、两侧剥 .bin）/ wait <ms>（steady_clock 非阻塞 deadline + 测试注入缝）/ click（1280×720 参考系，经 cursor_map 新增的唯一纯函数 referenceToClientPixel 缩放到 guest 客户区，move/down/up 共用同一映射）。presents/always/key/图语法 = 解析期硬错；key 死码已删。门禁：build exit 0；ctest 102 项 100% passed（6 skip 结构性）；pnpm test 552/552；pnpm verify 500/500；变异自检 2/2 红。★ 判据 2 经父级实测重写：只有 2a 负对照（NOSUCHSCRIPT ⇒ fired=0 + 基线 region）是确定性凭据；带 wait 的 region 级正例 12 跑 4 成 ⇒ 时间门不作判据，region 级正例等位置谓词 REQ-01M7HC1Z1RD4DNH25BN5ZE1HQK。★ 存疑：cli-aot-flags 整段在 _WIN32 内且 mac SKIP ⇒ 那块本机未编译未运行（CLI 硬错用真二进制手工补证）。
 - tags: [emulator-lift, input, dsl, aot]
 
@@ -35,7 +34,7 @@
 
 **坐标合同**（用户 2026-11-16 追加）：
 - (x,y) 属于**标准大小 1280×720** 参考系；**投递前必须按实际尺寸等比缩放**（窗口缩放 / 非 1280×720 适配器模式 / Retina）。
-  ⛔ 不许原样投出去、⛔ 不许在 plan 里再写一份公式：唯一许可来源是 `src/runtime/cursor_map.h`（纯函数、SDL-free）。
+  ⛔ 不许原样投出去、⛔ 不许在 plan 里再写一份公式：唯一许可来源是 `src/host/cursor_map.h`（纯函数、SDL-free）。
 - `mouseMove` 与 `mouseButton` 必须用**同一个**映射结果（现在各传一次坐标，各算一次就会静默漂移）。
 
 ## 同时收缩掉的（不是遗漏）

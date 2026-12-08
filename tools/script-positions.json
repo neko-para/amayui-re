@@ -1,0 +1,1625 @@
+{
+  "schemaVersion": 1,
+  "_doc": "本文件是**不透明数据**：字段语义 / 不变量 / 怎么查怎么改 见 `pnpm tools script-positions describe`（说明书 tools/script-positions.md）。不要手改 —— 它是锚表，改完跑 `pnpm tools script-positions gen --write`。",
+  "scriptHeaderLen": 60,
+  "js": "apps/emulator-lift/scripts/plugins/lib/script-positions.ts",
+  "layout": [
+    {
+      "kind": "section",
+      "script": "TITLE.BIN",
+      "banner": [
+        "// ===========================================================================",
+        "// TITLE.BIN（doc: `docs/03-emulator/scripts/TITLE.md`）",
+        "// ==========================================================================="
+      ]
+    },
+    {
+      "kind": "position",
+      "name": "TITLE_INPUT_CALLBACK_LO"
+    },
+    {
+      "kind": "position",
+      "name": "TITLE_INPUT_CALLBACK_HI"
+    },
+    {
+      "kind": "position",
+      "name": "TITLE_POLL_LO"
+    },
+    {
+      "kind": "position",
+      "name": "TITLE_POLL_HI"
+    },
+    {
+      "kind": "position",
+      "name": "TITLE_EXIT_NEVER_LO"
+    },
+    {
+      "kind": "position",
+      "name": "TITLE_EXIT_NEVER_HI"
+    },
+    {
+      "kind": "position",
+      "name": "TITLE_I20C_POS"
+    },
+    {
+      "kind": "section",
+      "script": "GAMESTART.BIN",
+      "banner": [
+        "// ===========================================================================",
+        "// GAMESTART.BIN（doc: `docs/03-emulator/scripts/GAMESTART.md`）",
+        "// ==========================================================================="
+      ]
+    },
+    {
+      "kind": "position",
+      "name": "GAMESTART_INPUT_READ_LO"
+    },
+    {
+      "kind": "position",
+      "name": "GAMESTART_INPUT_READ_HI"
+    },
+    {
+      "kind": "position",
+      "name": "GAMESTART_POLL_LO"
+    },
+    {
+      "kind": "position",
+      "name": "GAMESTART_POLL_HI"
+    },
+    {
+      "kind": "position",
+      "name": "GAMESTART_I20C_LO"
+    },
+    {
+      "kind": "position",
+      "name": "GAMESTART_I20C_HI"
+    },
+    {
+      "kind": "section",
+      "script": "FELLOW.BIN",
+      "banner": [
+        "// ===========================================================================",
+        "// FELLOW.BIN（doc: `docs/03-emulator/scripts/FELLOW.md`）",
+        "// ==========================================================================="
+      ]
+    },
+    {
+      "kind": "position",
+      "name": "FELLOW_READ_INPUT_LO"
+    },
+    {
+      "kind": "position",
+      "name": "FELLOW_READ_INPUT_HI"
+    },
+    {
+      "kind": "position",
+      "name": "FELLOW_CALLBACK_LO"
+    },
+    {
+      "kind": "position",
+      "name": "FELLOW_CALLBACK_HI"
+    },
+    {
+      "kind": "position",
+      "name": "FELLOW_CALLBACK_HEAD_LO"
+    },
+    {
+      "kind": "position",
+      "name": "FELLOW_CALLBACK_HEAD_HI"
+    },
+    {
+      "kind": "position",
+      "name": "FELLOW_POLL_LO"
+    },
+    {
+      "kind": "position",
+      "name": "FELLOW_POLL_HI"
+    },
+    {
+      "kind": "position",
+      "name": "FELLOW_I20C_POS"
+    },
+    {
+      "kind": "section",
+      "script": "SAVE.BIN",
+      "banner": [
+        "// ===========================================================================",
+        "// SAVE.BIN（doc: `docs/03-emulator/scripts/SAVE.md`）",
+        "// ==========================================================================="
+      ]
+    },
+    {
+      "kind": "position",
+      "name": "SAVE_INPUT_CALLBACK_LO"
+    },
+    {
+      "kind": "position",
+      "name": "SAVE_INPUT_CALLBACK_HI"
+    },
+    {
+      "kind": "position",
+      "name": "SAVE_POLL_LO"
+    },
+    {
+      "kind": "position",
+      "name": "SAVE_POLL_HI"
+    },
+    {
+      "kind": "position",
+      "name": "SAVE_B39C_BLOCK_POS"
+    },
+    {
+      "kind": "section",
+      "script": "SBUNKI.BIN",
+      "banner": [
+        "// ===========================================================================",
+        "// SBUNKI.BIN（无 doc；正文散见 `docs/03-emulator/scripts/SC0000.md` 第 2–3 轮 / `plugin-runtime.md` §4.6）",
+        "//",
+        "// ★ 确认框「要读取吗？」上有**三个相邻但语义不同**的段，别再把它们混成一个\"点击窗口\"：",
+        "//     [0x09A4,0x09F8) 轮询体        —— 对话框已起来、等输入，**点击在这里被吞**",
+        "//     [0x0AF8,0x0B18) 读输入段      —— 在**读段里**点也被吞 ⇒ 只适合当\"第二道确认\"的回环门",
+        "//     [0x0B18,0x0C58) 读段之后      —— ★ **吃 click 的窗口**（trace 3/3 被消费）",
+        "//   ⚠ 已被取代的\"旧窗口\" `[0x09F8,0x0B18)`：落点多数在 `0x0AF8`（读段首）⇒ 点击被吞、链停在那里",
+        "//     （`REQ-01M7W2X81F1ASB488EJFQGMQSH` 的签名：`gate timeout (load:field-2)`）。",
+        "//     它**不在本文件**（`<待核>` 且没有 lib 消费方；3 份 `.plan` 仍以字面量用它 —— provenance §4 第 1 条）。",
+        "// ==========================================================================="
+      ]
+    },
+    {
+      "kind": "position",
+      "name": "SBUNKI_POLL_LO"
+    },
+    {
+      "kind": "position",
+      "name": "SBUNKI_POLL_HI"
+    },
+    {
+      "kind": "position",
+      "name": "SBUNKI_CONFIRM_READ_SEG_LO"
+    },
+    {
+      "kind": "position",
+      "name": "SBUNKI_CONFIRM_READ_SEG_HI"
+    },
+    {
+      "kind": "position",
+      "name": "SBUNKI_CONFIRM_CLICK_LO"
+    },
+    {
+      "kind": "position",
+      "name": "SBUNKI_CONFIRM_CLICK_HI"
+    },
+    {
+      "kind": "position",
+      "name": "SBUNKI_BUTTON_UP_LO"
+    },
+    {
+      "kind": "position",
+      "name": "SBUNKI_BUTTON_UP_HI"
+    },
+    {
+      "kind": "position",
+      "name": "SBUNKI_CONFIRM_ACTION_LO"
+    },
+    {
+      "kind": "position",
+      "name": "SBUNKI_CONFIRM_ACTION_HI"
+    },
+    {
+      "kind": "section",
+      "script": "FIELD.BIN",
+      "banner": [
+        "// ===========================================================================",
+        "// FIELD.BIN（doc: `docs/03-emulator/scripts/FIELD.md`；主轮询体的读数 = `save07-battle.plan` 头的 `--input-plan-trace`，每 100 ms 采样）",
+        "//",
+        "// ★ `FIELD_MAIN_LOOP` = 进图完成、开始等输入（`field-point-visible` **不用它**；仍归",
+        "//   `scenario-save07-battle.js` / `scenario-save10-field.js` 那两个复现入口）。",
+        "// ★ setmap 的两个返回点（`call-script 511a` = SETOBJ 之后）**不在本表**：它们写在",
+        "//   SETOBJ 之后、但同一渲染帧的 `RENDERMAP` 里 `SETOBJ` 会 `fill-zero 50ff9f` 重算 ⇒",
+        "//   在那里补的位必被抹掉（`field-point-visible` 的钩子因此挂在 `DRAWOBJ` 入口，见 DRAWOBJ 段）。",
+        "// ==========================================================================="
+      ]
+    },
+    {
+      "kind": "position",
+      "name": "FIELD_MAIN_LOOP_LO"
+    },
+    {
+      "kind": "position",
+      "name": "FIELD_MAIN_LOOP_HI"
+    },
+    {
+      "kind": "section",
+      "script": "DRAWOBJ.BIN",
+      "banner": [
+        "// ===========================================================================",
+        "// DRAWOBJ.BIN（doc: `docs/03-emulator/scripts/FIELD.md` §④/⑦ · 调用点全表见 `施加点`）",
+        "//",
+        "// ★ `DRAWOBJ` 是**点位精灵的唯一绘脚本**：全语料 4 处 `call-script 5117`（`RENDERMAP` #118、",
+        "//   `FIELD` #2722 / #9688、`RESETMAPAN` #1）都从这里进 ⇒ `field-point-visible` 只挂**它的入口**就够",
+        "//   （补 `50ff9f` 的 bit0）。`SETOBJ` 只在 `RENDERMAP` 里跑（#117）⇒ 那一趟进 DRAWOBJ 时派生位",
+        "//   已是重算值；入口施加 ⇒ 4 条路都成立。",
+        "//   ★ 这是**位置触发**（脚本内位置窗口），不是轮询；v2 用 `ctx.at({ script, pos: DRAWOBJ_ENTRY_LO })` ⇒ 每进一次 DRAWOBJ 一次。",
+        "// ==========================================================================="
+      ]
+    },
+    {
+      "kind": "position",
+      "name": "DRAWOBJ_ENTRY_LO"
+    },
+    {
+      "kind": "position",
+      "name": "DRAWOBJ_ENTRY_HI"
+    },
+    {
+      "kind": "position",
+      "name": "DRAWOBJ_GATE_EQ"
+    },
+    {
+      "kind": "position",
+      "name": "DRAWOBJ_ANIM_DRAW"
+    },
+    {
+      "kind": "section",
+      "script": "REIGN.BIN",
+      "banner": [
+        "// ===========================================================================",
+        "// REIGN.BIN（无 doc；读数 = `scripts/recipes/fellow-switch.plan` 的 ④ + 该文件头的取证口径）",
+        "//",
+        "// ★ 两段，都有消费方（`../scenario-fellow-switch.js` 的右键那一步）：",
+        "//   回调体 → **它这一趟的读输入段** 才是点的那一拍（`[0x2214,0x2234)`）——",
+        "//   按下落在**回调尾**，抬起要等之后两个 KeyLevel 读点 ⇒ 按下跨过了一个完整回调",
+        "//   （这正是 `.plan` 当年 `mouse_down` → 门 → 门 → `mouse_up` 想要的那个形状）。",
+        "// · 主轮询体 `[0x1FF4,0x2048)` **不在本表**：`.plan` 用它当\"按下已经跨过一整帧\"的中间门，",
+        "//   而插件这条路上没有\"按下 / 抬起\"两个可分开的接口（`ctx.input.down/up` 不施加 ——",
+        "//   `src/ui/intent_executor.cpp` 的 `MouseDown`/`MouseUp` 是 C1 的不施加档）",
+        "//   ⇒ 中间门没有消费方 ⇒ 按本文件头的收录判据不导出。",
+        "// ==========================================================================="
+      ]
+    },
+    {
+      "kind": "position",
+      "name": "REIGN_CALLBACK_LO"
+    },
+    {
+      "kind": "position",
+      "name": "REIGN_CALLBACK_HI"
+    },
+    {
+      "kind": "position",
+      "name": "REIGN_READ_INPUT_LO"
+    },
+    {
+      "kind": "position",
+      "name": "REIGN_READ_INPUT_HI"
+    },
+    {
+      "kind": "section",
+      "script": "SETTOOLLIST.BIN",
+      "banner": [
+        "// ===========================================================================",
+        "// SETTOOLLIST.BIN（无 doc；**没有**取证过的位置区间）",
+        "//",
+        "// 它在复现链里只当**脚本身份**用（切换的转场：`click` → `SETTOOLLIST` → 回 `FELLOW`），",
+        "// 走 `afterScript`，不需要 `pos` ⇒ 本表**不收**它（⛔ 也不要为了整齐编一个区间）。",
+        "// ==========================================================================="
+      ]
+    },
+    {
+      "kind": "section",
+      "script": "SELACT.BIN",
+      "banner": [
+        "// ===========================================================================",
+        "// SELACT.BIN（无 doc；读数同上）",
+        "// ==========================================================================="
+      ]
+    },
+    {
+      "kind": "position",
+      "name": "SELACT_MAIN_LOOP_LO"
+    },
+    {
+      "kind": "position",
+      "name": "SELACT_MAIN_LOOP_HI"
+    },
+    {
+      "kind": "section",
+      "script": "BTL.BIN",
+      "banner": [
+        "// ===========================================================================",
+        "// BTL.BIN（无 doc；读数 = `save07-battle.plan` ⑧ / 清单行 975–977）",
+        "// ==========================================================================="
+      ]
+    },
+    {
+      "kind": "position",
+      "name": "BTL_MAIN_LOOP_LO"
+    },
+    {
+      "kind": "position",
+      "name": "BTL_MAIN_LOOP_HI"
+    },
+    {
+      "kind": "section",
+      "script": "ROOM.BIN",
+      "banner": [
+        "// ===========================================================================",
+        "// ROOM.BIN（doc: `docs/03-emulator/scripts/INFO.md` §输入点；清单行 166-168）",
+        "// ==========================================================================="
+      ]
+    },
+    {
+      "kind": "position",
+      "name": "ROOM_READ_INPUT_LO"
+    },
+    {
+      "kind": "position",
+      "name": "ROOM_READ_INPUT_HI"
+    },
+    {
+      "kind": "section",
+      "script": "INFO.BIN",
+      "banner": [
+        "// ===========================================================================",
+        "// INFO.BIN（doc: `docs/03-emulator/scripts/INFO.md` §位置区间）",
+        "// ==========================================================================="
+      ]
+    },
+    {
+      "kind": "position",
+      "name": "INFO_READ_INPUT_LO"
+    },
+    {
+      "kind": "position",
+      "name": "INFO_READ_INPUT_HI"
+    },
+    {
+      "kind": "section",
+      "script": "INFOIT.BIN",
+      "banner": [
+        "// ===========================================================================",
+        "// INFOIT.BIN（doc: `docs/03-emulator/scripts/INFOIT.md` §位置区间）",
+        "//",
+        "// ★ 2026-12-06 新增五个锚，服务 `alchemy-helper` 的「材料行 → 跳到该材料的 tab/行」：",
+        "//   `INFOIT_SCRIPTLET_JMP_POS` = 主循环尾的 `jmp label_000005ac`（scriptlet 的唯一入口；每轮都走），",
+        "//   然后是三个**绘制函数入口** + 一个**页几何函数入口** —— 全部按 `callGuest` 直接调（它们各自以 `ret` 结束）。",
+        "//   ⛔ 它们的相邻关系是**静态网格**读数（视图 `:86` / `:627` / `:1302` / `:1508` / `:1553`），不是 run 读数。",
+        "// ==========================================================================="
+      ]
+    },
+    {
+      "kind": "position",
+      "name": "INFOIT_READ_INPUT_LO"
+    },
+    {
+      "kind": "position",
+      "name": "INFOIT_READ_INPUT_HI"
+    },
+    {
+      "kind": "position",
+      "name": "INFOIT_SCRIPTLET_JMP_POS"
+    },
+    {
+      "kind": "position",
+      "name": "INFOIT_GEOMETRY_POS"
+    },
+    {
+      "kind": "position",
+      "name": "INFOIT_DRAW_TAB_POS"
+    },
+    {
+      "kind": "position",
+      "name": "INFOIT_DRAW_SCROLL_POS"
+    },
+    {
+      "kind": "position",
+      "name": "INFOIT_DRAW_HILITE_POS"
+    },
+    {
+      "kind": "position",
+      "name": "INFOIT_SCROLL_STEP_POS"
+    },
+    {
+      "kind": "section",
+      "script": "ALCHEMY.BIN",
+      "banner": [
+        "// ===========================================================================",
+        "// ALCHEMY.BIN（doc: `docs/03-emulator/scripts/ALCHEMY.md`）",
+        "// ==========================================================================="
+      ]
+    },
+    {
+      "kind": "position",
+      "name": "ALCHEMY_SCRIPTLET_JMP_POS"
+    },
+    {
+      "kind": "position",
+      "name": "ALCHEMY_SCRIPTLET_RESUME_POS"
+    },
+    {
+      "kind": "position",
+      "name": "ALCHEMY_INPUT_READ_POS"
+    },
+    {
+      "kind": "position",
+      "name": "ALCHEMY_REGISTER_POS"
+    },
+    {
+      "kind": "section",
+      "script": "ALLMAP.BIN",
+      "banner": [
+        "// ===========================================================================",
+        "// ALLMAP.BIN（doc: `docs/03-emulator/map-units.md`；世界地图 / SELSTAGE 的父帧）",
+        "// ==========================================================================="
+      ]
+    },
+    {
+      "kind": "position",
+      "name": "ALLMAP_SCRIPTLET_JMP_POS"
+    }
+  ],
+  "positions": [
+    {
+      "name": "TITLE_INPUT_CALLBACK_LO",
+      "script": "TITLE.BIN",
+      "baselineIndex": 53,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "call label_?",
+        "call label_?",
+        "ret",
+        "add (local-int 403) (local-int 403) 1"
+      ],
+      "pos": 1120,
+      "note": [
+        "// 回调体的输入段 = **吃 click 的窗口**（门 15/15；区间上界到 `read-mouse-button` 末尾 `0x514`+3 字）。"
+      ]
+    },
+    {
+      "name": "TITLE_INPUT_CALLBACK_HI",
+      "script": "TITLE.BIN",
+      "baselineIndex": 63,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "and (local-int 40d) (local-int 3f2) 2",
+        "jcc (local-int 40d) ffffffff label_?",
+        "bit-set (local-int 3fb) 1",
+        "jmp label_?"
+      ],
+      "pos": 1312
+    },
+    {
+      "name": "TITLE_POLL_LO",
+      "script": "TITLE.BIN",
+      "baselineIndex": 44,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "get-input-type",
+        "eq (local-int 40d) (local-int 3fc) 1",
+        "jcc (local-int 40d) label_? ffffffff",
+        "eq (local-int 40d) (local-int 3fc) 2"
+      ],
+      "pos": 924,
+      "note": [
+        "// 主轮询体（`get-input-type` + `sleep 1` + `jmp`）：门会命中但**点击无效** —— \"假阳性\"的来源。"
+      ]
+    },
+    {
+      "name": "TITLE_POLL_HI",
+      "script": "TITLE.BIN",
+      "baselineIndex": 53,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "call label_?",
+        "call label_?",
+        "ret",
+        "add (local-int 403) (local-int 403) 1"
+      ],
+      "pos": 1120
+    },
+    {
+      "name": "TITLE_EXIT_NEVER_LO",
+      "script": "TITLE.BIN",
+      "baselineIndex": 618,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "call label_?",
+        "poll-input",
+        "i19c",
+        "exit"
+      ],
+      "pos": 14476,
+      "note": [
+        "// 出口段（轮询期**永不执行**）⇒ 负对照门（3/3 `fired=0` + `pending=5` + exit 5）；⛔ 不要当正门。"
+      ]
+    },
+    {
+      "name": "TITLE_EXIT_NEVER_HI",
+      "script": "TITLE.BIN",
+      "baselineIndex": 618,
+      "at": 3,
+      "to": "end",
+      "window": [
+        "call label_?",
+        "poll-input",
+        "i19c",
+        "exit"
+      ],
+      "pos": 14500
+    },
+    {
+      "name": "TITLE_I20C_POS",
+      "script": "TITLE.BIN",
+      "baselineIndex": 608,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "i20c",
+        "ret",
+        "i1f6",
+        "release-texture 4"
+      ],
+      "pos": 14404,
+      "note": [
+        "// 回调体第一句 `call` 的 `i20c` 块入口（稳态采样 23/40 落在这里；控制层 `pause` 用它）。"
+      ]
+    },
+    {
+      "name": "GAMESTART_INPUT_READ_LO",
+      "script": "GAMESTART.BIN",
+      "baselineIndex": 76,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "call label_?",
+        "call label_?",
+        "ret",
+        "add (local-int 3f3) (local-int 3f3) 1"
+      ],
+      "pos": 1636,
+      "note": [
+        "// 回调体的输入读段（回调入口 + `call 0x0680` 整条读输入链）= 吃 click 的窗口（门 7/7 + 配方侧 15/15）。"
+      ]
+    },
+    {
+      "name": "GAMESTART_INPUT_READ_HI",
+      "script": "GAMESTART.BIN",
+      "baselineIndex": 86,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "ne (local-int 4d6) (local-int 3ef) (local-int 3ed)",
+        "ne (local-int 4d7) (local-int 3f0) (local-int 3ee)",
+        "or (local-int 4d8) (local-int 4d6) (local-int 4d7)",
+        "jcc (local-int 4d8) ffffffff label_?"
+      ],
+      "pos": 1828
+    },
+    {
+      "name": "GAMESTART_POLL_LO",
+      "script": "GAMESTART.BIN",
+      "baselineIndex": 69,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "get-input-type",
+        "eq (local-int 4d6) (local-int 3f4) 1",
+        "jcc (local-int 4d6) label_? ffffffff",
+        "eq (local-int 4d6) (local-int 3f4) 2"
+      ],
+      "pos": 1496,
+      "note": [
+        "// 主轮询体：采样最常落在这里（24/47），但它**不是**输入读段。"
+      ]
+    },
+    {
+      "name": "GAMESTART_POLL_HI",
+      "script": "GAMESTART.BIN",
+      "baselineIndex": 76,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "call label_?",
+        "call label_?",
+        "ret",
+        "add (local-int 3f3) (local-int 3f3) 1"
+      ],
+      "pos": 1636
+    },
+    {
+      "name": "GAMESTART_I20C_LO",
+      "script": "GAMESTART.BIN",
+      "baselineIndex": 899,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "i20c",
+        "ret",
+        "play-sound-effect 51e3 1",
+        "i0b5 1"
+      ],
+      "pos": 20656,
+      "note": [
+        "// 回调体第一句 `call 0x50b0` 的 `i20c` 块：**备选**点击门（门 1/1 + 控制层直投 2/2；1 次 run 不够）。"
+      ]
+    },
+    {
+      "name": "GAMESTART_I20C_HI",
+      "script": "GAMESTART.BIN",
+      "baselineIndex": 900,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "ret",
+        "play-sound-effect 51e3 1",
+        "i0b5 1",
+        "float-mov (global-float 9) 0"
+      ],
+      "pos": 20660
+    },
+    {
+      "name": "FELLOW_READ_INPUT_LO",
+      "script": "FELLOW.BIN",
+      "baselineIndex": 276,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "read-mouse-pos (local-int 3ed) (local-int 3ee)",
+        "read-mouse-button (local-int 3f1)",
+        "ne (local-int e01) (local-int 3ef) (local-int 3ed)",
+        "ne (local-int e02) (local-int 3f0) (local-int 3ee)"
+      ],
+      "pos": 5764,
+      "note": [
+        "// 输入读段（`read-mouse-pos`@0x1684 + `read-mouse-button`@0x1698）★ **推荐门**：窄、点得进去（4/4）。"
+      ]
+    },
+    {
+      "name": "FELLOW_READ_INPUT_HI",
+      "script": "FELLOW.BIN",
+      "baselineIndex": 278,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "ne (local-int e01) (local-int 3ef) (local-int 3ed)",
+        "ne (local-int e02) (local-int 3f0) (local-int 3ee)",
+        "or (local-int e03) (local-int e01) (local-int e02)",
+        "jcc (local-int e03) ffffffff label_?"
+      ],
+      "pos": 5796
+    },
+    {
+      "name": "FELLOW_CALLBACK_LO",
+      "script": "FELLOW.BIN",
+      "baselineIndex": 265,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "call label_?",
+        "eq (local-int e01) (global-int 0) 2",
+        "jcc (local-int e01) ffffffff label_?",
+        "call-frame 1c"
+      ],
+      "pos": 5544,
+      "note": [
+        "// 整个回调体（入口 → `read-mouse-button` 末尾）：门可用、点击也生效（1/1）。"
+      ]
+    },
+    {
+      "name": "FELLOW_CALLBACK_HI",
+      "script": "FELLOW.BIN",
+      "baselineIndex": 278,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "ne (local-int e01) (local-int 3ef) (local-int 3ed)",
+        "ne (local-int e02) (local-int 3f0) (local-int 3ee)",
+        "or (local-int e03) (local-int e01) (local-int e02)",
+        "jcc (local-int e03) ffffffff label_?"
+      ],
+      "pos": 5796
+    },
+    {
+      "name": "FELLOW_CALLBACK_HEAD_LO",
+      "script": "FELLOW.BIN",
+      "baselineIndex": 265,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "call label_?",
+        "eq (local-int e01) (global-int 0) 2",
+        "jcc (local-int e01) ffffffff label_?",
+        "call-frame 1c"
+      ],
+      "pos": 5544,
+      "note": [
+        "// 回调体前半（`call 0x1600` / `eq,jcc` / `call-frame 1c` / `i20c`）：也能吃 click（1/1，反直觉）。"
+      ]
+    },
+    {
+      "name": "FELLOW_CALLBACK_HEAD_HI",
+      "script": "FELLOW.BIN",
+      "baselineIndex": 271,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "add (local-int 3f3) (local-int 3f3) 1",
+        "i2fc (local-int 3fd) (local-int 3ed) (local-int 3ee) (local-int 3fe) (local-int 3ff)",
+        "jcc (local-int 3fd) ffffffff label_?",
+        "mov (local-int 3f1) 1"
+      ],
+      "pos": 5632
+    },
+    {
+      "name": "FELLOW_POLL_LO",
+      "script": "FELLOW.BIN",
+      "baselineIndex": 261,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "get-input-type",
+        "jcc (local-int 3f4) label_? ffffffff",
+        "sleep 1",
+        "jmp label_?"
+      ],
+      "pos": 5488,
+      "note": [
+        "// 主轮询体：门命中、click 也施加，但**点击不生效** ⇒ 负对照（exit 5）。"
+      ]
+    },
+    {
+      "name": "FELLOW_POLL_HI",
+      "script": "FELLOW.BIN",
+      "baselineIndex": 265,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "call label_?",
+        "eq (local-int e01) (global-int 0) 2",
+        "jcc (local-int e01) ffffffff label_?",
+        "call-frame 1c"
+      ],
+      "pos": 5544
+    },
+    {
+      "name": "FELLOW_I20C_POS",
+      "script": "FELLOW.BIN",
+      "baselineIndex": 269,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "i20c",
+        "ret",
+        "add (local-int 3f3) (local-int 3f3) 1",
+        "i2fc (local-int 3fd) (local-int 3ed) (local-int 3ee) (local-int 3fe) (local-int 3ff)"
+      ],
+      "pos": 5624,
+      "note": [
+        "// 回调体末尾 `i20c` 单点（稳态采样 16/45；控制层 `pause` 用它）。"
+      ]
+    },
+    {
+      "name": "SAVE_INPUT_CALLBACK_LO",
+      "script": "SAVE.BIN",
+      "baselineIndex": 202,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "call label_?",
+        "call label_?",
+        "ret",
+        "add (local-int 210) (local-int 210) 1"
+      ],
+      "pos": 4356,
+      "note": [
+        "// 回调体（入口 → `read-mouse-button` 末尾）。★ **保存屏与加载屏共用这一条**（门 3/3：保存 2/2 + 加载 1/1）",
+        "// ⇒ 位置谓词区分不了\"保存屏 / 加载屏\"，那要靠 `(global-int a9cb)`（REQ-01M7J97QY66KMP5SBPCTR0S3TP）。"
+      ]
+    },
+    {
+      "name": "SAVE_INPUT_CALLBACK_HI",
+      "script": "SAVE.BIN",
+      "baselineIndex": 212,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "and (local-int 21c6) (local-int 13) 2",
+        "jcc (local-int 21c6) ffffffff label_?",
+        "bit-set (local-int 7) 1",
+        "jmp label_?"
+      ],
+      "pos": 4548
+    },
+    {
+      "name": "SAVE_POLL_LO",
+      "script": "SAVE.BIN",
+      "baselineIndex": 190,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "mov (local-int e) 0",
+        "get-input-type",
+        "eq (local-int 21c6) (local-int e) 1",
+        "jcc (local-int 21c6) label_? ffffffff"
+      ],
+      "pos": 4084,
+      "note": [
+        "// 主轮询体（`get-input-type` / `sleep 1`@0x10EC / `jmp 0xFF4`）：采样 75/75 落在这里；**没当过门**。"
+      ],
+      "width": 3
+    },
+    {
+      "name": "SAVE_POLL_HI",
+      "script": "SAVE.BIN",
+      "baselineIndex": 202,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "call label_?",
+        "call label_?",
+        "ret",
+        "add (local-int 210) (local-int 210) 1"
+      ],
+      "pos": 4356
+    },
+    {
+      "name": "SAVE_B39C_BLOCK_POS",
+      "script": "SAVE.BIN",
+      "baselineIndex": 1864,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "i20c",
+        "ret",
+        "detach-texture 1d4c0 bb8",
+        "mov (local-int f) 0"
+      ],
+      "pos": 45980,
+      "note": [
+        "// 回调体第二句 `call` 的被调方块入口（`emu-ctl screenshot` frame=523 · `script=SAVE.BIN pos=0xB39C`）。",
+        "// 稳态采样常落在它；**不是门**。"
+      ]
+    },
+    {
+      "name": "SBUNKI_POLL_LO",
+      "script": "SBUNKI.BIN",
+      "baselineIndex": 104,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "get-input-type",
+        "eq (local-int 9e) (local-int 90) 1",
+        "jcc (local-int 9e) label_? ffffffff",
+        "sleep 1"
+      ],
+      "pos": 2468,
+      "note": [
+        "// 主轮询体（对话框已起来、在等输入）：**点击在这里被吞**。"
+      ]
+    },
+    {
+      "name": "SBUNKI_POLL_HI",
+      "script": "SBUNKI.BIN",
+      "baselineIndex": 109,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "call label_?",
+        "call label_?",
+        "ret",
+        "add (local-int 91) (local-int 91) 1"
+      ],
+      "pos": 2552
+    },
+    {
+      "name": "SBUNKI_CONFIRM_READ_SEG_LO",
+      "script": "SBUNKI.BIN",
+      "baselineIndex": 121,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "read-mouse-pos (local-int 2) (local-int 3)",
+        "read-mouse-button (local-int 4)",
+        "and (local-int 9e) (local-int 4) 2",
+        "jcc (local-int 9e) ffffffff label_?"
+      ],
+      "pos": 2808,
+      "note": [
+        "// 确认框的**读输入段**（`read-mouse-pos`@0x0AF8 / `read-mouse-button`@0x0B0C）：在读段里点**也被吞**。",
+        "// `save.js` 拿它当\"第二道确认\"回环门（`load:confirm2`：落在这里 ⇒ 再点 690,323）。"
+      ]
+    },
+    {
+      "name": "SBUNKI_CONFIRM_READ_SEG_HI",
+      "script": "SBUNKI.BIN",
+      "baselineIndex": 123,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "and (local-int 9e) (local-int 4) 2",
+        "jcc (local-int 9e) ffffffff label_?",
+        "bit-set (local-int b) 1",
+        "jmp label_?"
+      ],
+      "pos": 2840
+    },
+    {
+      "name": "SBUNKI_CONFIRM_CLICK_LO",
+      "script": "SBUNKI.BIN",
+      "baselineIndex": 123,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "and (local-int 9e) (local-int 4) 2",
+        "jcc (local-int 9e) ffffffff label_?",
+        "bit-set (local-int b) 1",
+        "jmp label_?"
+      ],
+      "pos": 2840,
+      "note": [
+        "// **读段之后** = 吃 click 的窗口（`save07-battle.plan` 的 trace：3/3 被消费，落点 0xB18/0xB34/0xB70）。",
+        "// ★ 与旧窗口 `[0x09F8,0x0B18)` 的关系：旧窗口**跨进**读段 ⇒ 落点常在 0x0AF8 被吞；本条整体在读段之后。"
+      ]
+    },
+    {
+      "name": "SBUNKI_CONFIRM_CLICK_HI",
+      "script": "SBUNKI.BIN",
+      "baselineIndex": 137,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "ne (local-int 9e) (local-int 92) (local-int 2)",
+        "ne (local-int 9f) (local-int 93) (local-int 3)",
+        "or (local-int a0) (local-int 9e) (local-int 9f)",
+        "jcc (local-int a0) ffffffff label_?"
+      ],
+      "pos": 3160
+    },
+    {
+      "name": "SBUNKI_BUTTON_UP_LO",
+      "script": "SBUNKI.BIN",
+      "baselineIndex": 167,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "mov (local-int 13) 0",
+        "gre (local-int 9e) (local-int 9) 0",
+        "lt (local-int 9f) (local-int 9) (global-int f8dfc)",
+        "and (local-int a0) (local-int 9e) (local-int 9f)"
+      ],
+      "pos": 3936,
+      "note": [
+        "// 第三次回调里\"抬起那一拍\"走到的块（`b&1` 清、`b&4` 过 ⇒ 进 0x0F60；`0x1040` 是跳转目标）。"
+      ]
+    },
+    {
+      "name": "SBUNKI_BUTTON_UP_HI",
+      "script": "SBUNKI.BIN",
+      "baselineIndex": 177,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "and (local-int 9e) (local-int 4) 3",
+        "eq (local-int 9f) (local-int 9e) 0",
+        "jcc (local-int 9f) ffffffff label_?",
+        "bit-set (local-int b) 2"
+      ],
+      "pos": 4160
+    },
+    {
+      "name": "SBUNKI_CONFIRM_ACTION_LO",
+      "script": "SBUNKI.BIN",
+      "baselineIndex": 492,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "and (local-int 9e) (global-int f8fa5) 4",
+        "gr (local-int 9f) (local-int 9e) 0",
+        "sub (local-int a0) (global-int f8dfc) 1",
+        "lookup-array (local-ptr 5) (global-int f8dff) (local-int a0)"
+      ],
+      "pos": 12460,
+      "note": [
+        "// 确认动作块（\"はい\"真正生效那一段）：第 3 轮 `load24` 通过（`steps=12 fired=4 pending=0`）。",
+        "// ⚠ 第 2 轮 8 s 到期 ≠ 矛盾：那时\"输入施加形状\"还没修好（`SC0000.md`）。"
+      ]
+    },
+    {
+      "name": "SBUNKI_CONFIRM_ACTION_HI",
+      "script": "SBUNKI.BIN",
+      "baselineIndex": 517,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "detach-texture 2e630 7d0",
+        "release-texture 13",
+        "i20c",
+        "set-string (global-string f17) \"?\""
+      ],
+      "pos": 13032
+    },
+    {
+      "name": "FIELD_MAIN_LOOP_LO",
+      "script": "FIELD.BIN",
+      "baselineIndex": 942,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "get-input-type",
+        "eq (local-int 819f) (local-int 2fb8) 1",
+        "jcc (local-int 819f) label_? ffffffff",
+        "eq (local-int 819f) (local-int 2fb8) 2"
+      ],
+      "pos": 22428,
+      "note": [
+        "// 主轮询体（地图就绪、在等输入）。门 = 读档完成后\"地图在跑\"（无 3× 独立读数）。"
+      ]
+    },
+    {
+      "name": "FIELD_MAIN_LOOP_HI",
+      "script": "FIELD.BIN",
+      "baselineIndex": 951,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "call label_?",
+        "call label_?",
+        "ret",
+        "add (local-int 2fb6) (local-int 2fb6) 1"
+      ],
+      "pos": 22624
+    },
+    {
+      "name": "DRAWOBJ_ENTRY_LO",
+      "script": "DRAWOBJ.BIN",
+      "baselineIndex": 0,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "detach-texture 3aca 32",
+        "mov (local-int 2) 1",
+        "jmp label_?",
+        "add (local-int 2) (local-int 2) 1"
+      ],
+      "pos": 60,
+      "note": [
+        "// **点位精灵绘制脚本的入口**（`DRAWOBJ.BIN` #0 `detach-texture 3aca 32` @`0x003C`）。",
+        "// `field-point-visible` 的 `fp:draw` 在这里补 `50ff9f` 的 bit0：它是**所有** `call-script 5117` 的唯一入口",
+        "// （4 处调用点：`RENDERMAP` #118 @`0x0B04`、`FIELD` #2722 @`0x0F034` / #9688 @`0x0392BC`、",
+        "// `RESETMAPAN` #1 @`0x0050`）⇒ 一条钩子覆盖全部调用者（含逐帧那条 `FIELD` #838 的 DRAWOBJ）。",
+        "// 触发点 = `ctx.at` 的**指令点**（`DRAWOBJ.BIN` 入口 `0x003C`），⛔ 不依赖 guest 读点。",
+        "// （DRAWOBJ 体内有 `peekMsg` 读点 pos `0x64` / `0x2C4`，只服务输入/泵，不影响本订阅；",
+        "//   它们都在第一条 `draw-texture`（#58 @`0x66C`）之前。）"
+      ]
+    },
+    {
+      "name": "DRAWOBJ_ENTRY_HI",
+      "script": "DRAWOBJ.BIN",
+      "baselineIndex": 60,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "mov (local-int 3) 1",
+        "jmp label_?",
+        "add (local-int 3) (local-int 3) 1",
+        "lt (local-int a) (local-int 3) 32"
+      ],
+      "pos": 1724
+    },
+    {
+      "name": "DRAWOBJ_GATE_EQ",
+      "script": "DRAWOBJ.BIN",
+      "baselineIndex": 33,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "eq (local-int c) (local-ptr 2) 1",
+        "and (local-int d) (local-int a) (local-int c)",
+        "lookup-array (local-ptr 3) (global-int 50ff9f) (local-int 2)",
+        "and (local-int e) (local-ptr 3) 6"
+      ],
+      "pos": 928,
+      "note": [
+        "// **静态门的第一条读**（`eq (local-int c) (local-ptr 2) 1` @`0x03A0`）：它读的 dword =",
+        "// `eb5c1[map*50 + slot]`（视图里 `lookup-array-2d … 32 …` 的 `32` 是**十六进制** = 50）。",
+        "// `ctx.at({ script: \"DRAWOBJ.BIN\", pos: DRAWOBJ_GATE_EQ }, …)` 里每拍 `tick.patch({ localPtrInt: 2 }, 1)` 在这一条",
+        "// **临时**把 `local-ptr 2` 指向的 dword 改成 1（handler 之后、指令执行之前写；下一拍按 CAS 恢复）⇒ 静态门通过、净变化 0。",
+        "// 门的另外三腿：`511080[type]==3`、`flags&6==2`、`25c00[map*100 + row]` 的 bit `col`（实测为 1）。"
+      ]
+    },
+    {
+      "name": "DRAWOBJ_ANIM_DRAW",
+      "script": "DRAWOBJ.BIN",
+      "baselineIndex": 110,
+      "at": 1,
+      "to": "start",
+      "window": [
+        "sub (local-int 16) (local-int 18) 14",
+        "draw-texture (local-int 9) (local-ptr 1) 0 (local-int 6) (local-ptr 0) (local-ptr 2) (local-int f) (local-int 16)",
+        "lookup-array-2d (local-ptr 1) (global-int 25c00) (global-int b222) 64 (local-int 5)"
+      ],
+      "pos": 2984,
+      "note": [
+        "// **动画 draw-texture**（`DRAWOBJ.BIN` #111 @`0x0BA8`）：`local-int 1` = type、`local-int 9` = handle",
+        "// （= `0x3A98 + 槽`；见 #23 的 `add (local-int 9) 3a98 (local-int 2)`）。",
+        "// 插件在这一拍读 `tick.local.int(1/9)` 把 `key → type` 映射成语义（宿主不按 type 打标）。"
+      ]
+    },
+    {
+      "name": "REIGN_CALLBACK_LO",
+      "script": "REIGN.BIN",
+      "baselineIndex": 349,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "call label_?",
+        "call label_?",
+        "ret",
+        "add (local-int 2ca) (local-int 2ca) 1"
+      ],
+      "pos": 8264,
+      "note": [
+        "// 回调体（入口 → 它那一段输入读完）：目录屏就绪 = 右键那一步的**前置**门（不是点的那一拍）。"
+      ]
+    },
+    {
+      "name": "REIGN_CALLBACK_HI",
+      "script": "REIGN.BIN",
+      "baselineIndex": 372,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "ne (local-int 1de7) (local-int 2d4) 2",
+        "eq (local-int 1de8) (local-int 2d3) 2",
+        "and (local-int 1de9) (local-int 1de7) (local-int 1de8)",
+        "jcc (local-int 1de9) label_? ffffffff"
+      ],
+      "pos": 8756
+    },
+    {
+      "name": "REIGN_READ_INPUT_LO",
+      "script": "REIGN.BIN",
+      "baselineIndex": 370,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "read-mouse-pos (local-int 2c1) (local-int 2c2)",
+        "read-mouse-button (local-int 2c5)",
+        "ne (local-int 1de7) (local-int 2d4) 2",
+        "eq (local-int 1de8) (local-int 2d3) 2"
+      ],
+      "pos": 8724,
+      "note": [
+        "// 回调体尾的**读输入段**：★ 右键就在这一拍提交（见上：让按下跨过回调边界；实测读数见消费方文件头）。"
+      ]
+    },
+    {
+      "name": "REIGN_READ_INPUT_HI",
+      "script": "REIGN.BIN",
+      "baselineIndex": 372,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "ne (local-int 1de7) (local-int 2d4) 2",
+        "eq (local-int 1de8) (local-int 2d3) 2",
+        "and (local-int 1de9) (local-int 1de7) (local-int 1de8)",
+        "jcc (local-int 1de9) label_? ffffffff"
+      ],
+      "pos": 8756
+    },
+    {
+      "name": "SELACT_MAIN_LOOP_LO",
+      "script": "SELACT.BIN",
+      "baselineIndex": 94,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "get-input-type",
+        "eq (local-int fe8) (local-int 3f5) 1",
+        "jcc (local-int fe8) label_? ffffffff",
+        "eq (local-int fe8) (local-int 3f5) 2"
+      ],
+      "pos": 2100,
+      "note": [
+        "// 主轮询体（`get-input-type` + `sleep 1` + `jmp 0x834`）= 「決定」那一屏",
+        "//（实测：结束回合后 ~3 s 在 0x44EC、~13 s 落到 0x0870）。"
+      ]
+    },
+    {
+      "name": "SELACT_MAIN_LOOP_HI",
+      "script": "SELACT.BIN",
+      "baselineIndex": 101,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "call label_?",
+        "i20c",
+        "ret",
+        "add (local-int 3f4) (local-int 3f4) 1"
+      ],
+      "pos": 2240
+    },
+    {
+      "name": "BTL_MAIN_LOOP_LO",
+      "script": "BTL.BIN",
+      "baselineIndex": 714,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "poll-input",
+        "wait",
+        "mov (global-int 6f2463) 0",
+        "call label_?"
+      ],
+      "pos": 19076,
+      "note": [
+        "// 战斗主循环（`poll-input` + `wait`）：等主循环 = 等\"加载完、战斗在跑\"。"
+      ]
+    },
+    {
+      "name": "BTL_MAIN_LOOP_HI",
+      "script": "BTL.BIN",
+      "baselineIndex": 720,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "jcc 1 ffffffff label_?",
+        "call label_?",
+        "call label_?",
+        "eq (local-int fff) (local-int fc9) 1"
+      ],
+      "pos": 19172
+    },
+    {
+      "name": "ROOM_READ_INPUT_LO",
+      "script": "ROOM.BIN",
+      "baselineIndex": 122,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "read-mouse-pos (local-int 101) (local-int 102)",
+        "read-mouse-button (local-int 6)",
+        "ne (local-int 12a) (local-int 10e) (local-int 101)"
+      ],
+      "pos": 2700,
+      "note": [
+        "// 回调体 `label_00000a08` 的读输入段（`read-mouse-pos` + `read-mouse-button`）= 吃 click 的窗口。",
+        "// 2026-12-05 run 读数：进屏后 4 s 时脚本还停在回调登记行（pos=2500），这一步之前点会落进 `poll-input` 被丢掉。"
+      ]
+    },
+    {
+      "name": "ROOM_READ_INPUT_HI",
+      "script": "ROOM.BIN",
+      "baselineIndex": 122,
+      "at": 1,
+      "to": "end",
+      "window": [
+        "read-mouse-pos (local-int 101) (local-int 102)",
+        "read-mouse-button (local-int 6)",
+        "ne (local-int 12a) (local-int 10e) (local-int 101)"
+      ],
+      "pos": 2732
+    },
+    {
+      "name": "INFO_READ_INPUT_LO",
+      "script": "INFO.BIN",
+      "baselineIndex": 76,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "i2fc (local-int 109) (local-int 101) (local-int 102) (local-int 10a) (local-int 10b)",
+        "jcc (local-int 109) ffffffff label_?",
+        "mov (local-int 6) 1",
+        "jmp label_?",
+        "read-mouse-pos (local-int 101) (local-int 102)",
+        "read-mouse-button (local-int 6)"
+      ],
+      "pos": 1668,
+      "note": [
+        "// 回调体的读输入段（`i2fc` → `read-mouse-button`）= 吃 click 的窗口；`INFO.md` §位置区间 A 的同一区间。"
+      ]
+    },
+    {
+      "name": "INFO_READ_INPUT_HI",
+      "script": "INFO.BIN",
+      "baselineIndex": 76,
+      "at": 5,
+      "to": "end",
+      "window": [
+        "i2fc (local-int 109) (local-int 101) (local-int 102) (local-int 10a) (local-int 10b)",
+        "jcc (local-int 109) ffffffff label_?",
+        "mov (local-int 6) 1",
+        "jmp label_?",
+        "read-mouse-pos (local-int 101) (local-int 102)",
+        "read-mouse-button (local-int 6)"
+      ],
+      "pos": 1804
+    },
+    {
+      "name": "INFOIT_READ_INPUT_LO",
+      "script": "INFOIT.BIN",
+      "baselineIndex": 81,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "i2fc (local-int 7e5) (local-int 7d5) (local-int 7d6) (local-int 7e6) (local-int 7e7)",
+        "jcc (local-int 7e5) ffffffff label_?",
+        "mov (local-int 7d9) 1",
+        "jmp label_?",
+        "read-mouse-pos (local-int 7d5) (local-int 7d6)",
+        "read-mouse-button (local-int 7d9)"
+      ],
+      "pos": 1648,
+      "note": [
+        "// 回调体的读输入段（`i2fc` → `read-mouse-button`）= 吃 click 的窗口；`INFOIT.md` §位置区间 A 的同一区间。"
+      ]
+    },
+    {
+      "name": "INFOIT_READ_INPUT_HI",
+      "script": "INFOIT.BIN",
+      "baselineIndex": 81,
+      "at": 5,
+      "to": "end",
+      "window": [
+        "i2fc (local-int 7e5) (local-int 7d5) (local-int 7d6) (local-int 7e6) (local-int 7e7)",
+        "jcc (local-int 7e5) ffffffff label_?",
+        "mov (local-int 7d9) 1",
+        "jmp label_?",
+        "read-mouse-pos (local-int 7d5) (local-int 7d6)",
+        "read-mouse-button (local-int 7d9)"
+      ],
+      "pos": 1784
+    },
+    {
+      "name": "INFOIT_SCRIPTLET_JMP_POS",
+      "script": "INFOIT.BIN",
+      "baselineIndex": 72,
+      "at": 4,
+      "to": "start",
+      "window": [
+        "jcc (local-int b3f7) label_? ffffffff",
+        "eq (local-int b3f7) (local-int 7dd) 2",
+        "jcc (local-int b3f7) label_? ffffffff",
+        "sleep 0",
+        "jmp label_?"
+      ],
+      "pos": 1580,
+      "note": [
+        "// INFOIT **主轮询体**尾的 `jmp label_000005ac`（视图 `:86`；`pos 0x62C`）—— scriptlet POC 的入口点。",
+        "// 它是 `0x8C jmp` + 操作数 type 0（raw）⇒ 宿主可以把它改写成\"跳到 scratch 页\"，payload 尾条再",
+        "// `jmp` 回**原目标** `label_000005ac`（主轮询体入口）⇒ 本脚本的循环照旧。",
+        "// ★ 每轮轮询都执行（`get-input-type` / `eq,jcc` ×2 / `sleep 0` 之后）⇒ `ctx.at` 在 INFOIT 在屏期间",
+        "//   任何一拍注册都能命中；消费方 = `alchemy-helper.ts` 的材料跳转状态机（phase 3 / 4 各用一次）。",
+        "// ⚠ `sleep 0` ⇒ 这个循环转得**很快**：handler 只在 `jumpPhase` 的两拍里做事，其余拍只 `next()`。"
+      ]
+    },
+    {
+      "name": "INFOIT_GEOMETRY_POS",
+      "script": "INFOIT.BIN",
+      "baselineIndex": 442,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "mov (local-int a444) 0",
+        "lookup-array (local-ptr 2) (local-int a43c) (local-int a44c)",
+        "lte (local-int b3f7) (local-ptr 2) 12",
+        "jcc (local-int b3f7) ffffffff label_?"
+      ],
+      "pos": 9460,
+      "note": [
+        "// `label_000024F4`（视图 `:627`；`pos 0x24F4`）= **页几何 + 热区重排**函数入口：",
+        "// 第一条就 `mov (local-int a444) 0`（**切 tab / 进屏都清滚动**），随后按 `a43c[a44c]` 重算",
+        "// `a446`（本页行数）/ `a448`（最大首行）/ `a447`（thumb 长）/ `3f6`（thumb y）与 29 项热区",
+        "// （含把选中 tab 的命中带拔高）。函数以 `ret` 结束（视图 `:732`）⇒ 可直接 `call`。",
+        "// ★ 消费方 = `alchemy-helper.ts` 的材料跳转 phase 3：`edit.local.set(a44c, T)` 之后 `callGuest` 它，",
+        "//   让页几何按新 tab 重算（⛔ 不写 `movLocal`：那是单拍 one-shot，几何不会留到下一步）。"
+      ]
+    },
+    {
+      "name": "INFOIT_DRAW_TAB_POS",
+      "script": "INFOIT.BIN",
+      "baselineIndex": 965,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "add (local-int b3f7) 1d4c0 7d0",
+        "detach-texture (local-int b3f7) c8",
+        "add (local-int b3f7) 1d4c0 8fc",
+        "detach-texture (local-int b3f7) c8"
+      ],
+      "pos": 25984,
+      "note": [
+        "// `label_00006580`（视图 `:1302`；`pos 0x6580`）= **右侧总绘**（tab 条 + 列表行 + 计数行 + 详情）函数入口。",
+        "// 输入只有 `a44c`（画 tab 条）/ `a444`+`a446`（画行）/ `a44e`（详情）⇒ 换 tab 后重画一次即可。",
+        "// ★ 消费方 = `0x1B14`（page-step 例程）在 `:498` 内部 `call` 它；`alchemy-helper.ts` **不直接调**。"
+      ]
+    },
+    {
+      "name": "INFOIT_DRAW_SCROLL_POS",
+      "script": "INFOIT.BIN",
+      "baselineIndex": 1129,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "add (local-int b3f7) 1d4c0 b54",
+        "detach-texture (local-int b3f7) 14",
+        "jcc (local-int a448) ffffffff label_?",
+        "add (local-int b3f7) 1d4c0 b54"
+      ],
+      "pos": 30560,
+      "note": [
+        "// `label_00007760`（视图 `:1508`；`pos 0x7760`）= **滚动条**函数入口。",
+        "// `a448 == 0`（单页）⇒ 整段直接 `ret`（不画）；否则按 `a447`（thumb 长）/ `3f6`（thumb y，由 `a444` 算）画。",
+        "// ★ 消费方 = `0x1B14` 在 `:499` 内部 `call` 它（写 `a444`/`3f6` 之后）；`alchemy-helper.ts` **不直接调**。"
+      ]
+    },
+    {
+      "name": "INFOIT_DRAW_HILITE_POS",
+      "script": "INFOIT.BIN",
+      "baselineIndex": 1166,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "call label_?",
+        "mov (local-int a44e) (local-int b3f6)",
+        "gre (local-int b3f7) (local-int 7e0) 0",
+        "lt (local-int b3f8) (local-int 7e0) (local-int 0)"
+      ],
+      "pos": 31740,
+      "note": [
+        "// `label_00007BFC`（视图 `:1553`；`pos 0x7BFC`）= **选中条 / 悬停态 / 详情刷新**函数入口：",
+        "// 先把 `b3f6`（已选物品 id）搬进 `a44e`，再判悬停项、必要时 `call 0x2CFC` 重画左面板，",
+        "// 并清 `e7852` 的\"新着\"标（`:1615-1618`）。",
+        "// ★ 消费方 = `0x1B14` 在 `:500` 内部 `call` 它；`alchemy-helper.ts` **不直接调**。"
+      ]
+    },
+    {
+      "name": "INFOIT_SCROLL_STEP_POS",
+      "script": "INFOIT.BIN",
+      "baselineIndex": 326,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "eq (local-int b3f7) (local-int a448) 0",
+        "gre (local-int b3f8) (local-int a449) 0",
+        "or (local-int b3f9) (local-int b3f7) (local-int b3f8)",
+        "jcc (local-int b3f9) ffffffff label_?",
+        "ret",
+        "gr (local-int b3f7) (local-int 7ea) 0"
+      ],
+      "pos": 6932,
+      "note": [
+        "// `label_00001b14`（视图 `:467`；`pos 0x1B14`）= INFOIT **自己的 page-step 例程** —— 引擎怎么滚一页，",
+        "// 插件就怎么滚一页（⛔ 不要在 JS 里再抄一遍 thumb 公式）。调用形状（调用者 = 滚轮 `:214` / 摇杆 `:452`、`:464`）：",
+        "//   ① `7ea`（= `INFOIT_SCROLL_STEP_LOCAL_ID`）放**方向**：`<= 0` ⇒ `+1`、`> 0` ⇒ `−1`（`:475-481` 用 `gr` 取 `7ea > 0`、`jcc` 在条件为 0 时跳到 `7eb = 1` 那支；⚠ 与直觉相反，实测见 `docs/03-emulator/scripts/INFOIT.md` §材料跳转）；",
+        "//   ② `call 0x1B14` ⇒ 它把 `a444 += 方向`（夹在 `[0, a448]` 里）、**重算 `3f6`（thumb 顶 y）**、",
+        "//      再 `call 0x6580 / 0x7760 / 0x7BFC` 重画三个块，最后 `ret`（`:492-502`）。",
+        "// ★ 所以\"滚到第 first 行\"= `edit.local.set(a444, first−1)` + `edit.local.set(7ea, 0)` + `callGuest 这里`：",
+        "//   一行 JS 公式都不抄，`3f6` 由引擎自己算 ⇒ thumb 与列表永远同源。",
+        "// ⚠ 单页（`a448 == 0`）/ 拖动中（`a449 >= 0`）它会**提前返回**（`:468-472`）⇒ 单页时不要走这条路",
+        "//   （`0x24F4` 那时已经把 `a444 = 0`、`3f6 = 0x7A` 设好了）。"
+      ]
+    },
+    {
+      "name": "ALCHEMY_SCRIPTLET_JMP_POS",
+      "script": "ALCHEMY.BIN",
+      "baselineIndex": 164,
+      "at": 3,
+      "to": "start",
+      "window": [
+        "get-input-type",
+        "jcc (local-int 3f4) label_? ffffffff",
+        "sleep 1",
+        "jmp label_?"
+      ],
+      "pos": 3408,
+      "note": [
+        "// ALCHEMY **主轮询体**尾的 `jmp label_00000d24`（`pos 0xD50`）—— scriptlet POC 的入口点。",
+        "// 它每轮轮询都执行（`get-input-type` / `sleep 1` 之后），所以 `ctx.at` 在进屏后任何一拍注册都能命中。",
+        "// ⚠ 入口初始化段的 `pos 0x0F0`（`jmp label_00000188`）**不能**用：它是 `jcc (global-int 16dc)`",
+        "//   的条件支（16dc==0 走 `0x0FC`，跳过 0x0F0；save17 实测 16dc=0 ⇒ 0x0F0 从不执行）。",
+        "// 宿主 scriptlet 的 ops：`movGlobal 0x708001=3` + `callScript 0x51F1`（INFOIT）；",
+        "// INFOIT 退出后宿主自动 `jmp` 回本 jmp 的原目标（`label_00000d24`，继续轮询）。"
+      ]
+    },
+    {
+      "name": "ALCHEMY_SCRIPTLET_RESUME_POS",
+      "script": "ALCHEMY.BIN",
+      "baselineIndex": 164,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "get-input-type",
+        "jcc (local-int 3f4) label_? ffffffff",
+        "sleep 1"
+      ],
+      "pos": 3364,
+      "note": [
+        "// ALCHEMY 主轮询体入口 `label_00000d24`（`pos 0xD24`）—— scriptlet 尾条 `jmp` 的**原目标**。",
+        "// POC 的最终判据：INFOIT 退出后必须落在 `0xD24`；仅\"脚本名还是 ALCHEMY\"不够",
+        "// （尾条 resume raw 坏了会从 `0x3C` 重跑、脚本名照样是 ALCHEMY ⇒ 假绿）。"
+      ]
+    },
+    {
+      "name": "ALCHEMY_INPUT_READ_POS",
+      "script": "ALCHEMY.BIN",
+      "baselineIndex": 178,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "ne (local-int 11add) (local-int 3ef) (local-int 3ed)",
+        "ne (local-int 11ade) (local-int 3f0) (local-int 3ee)",
+        "or (local-int 11adf) (local-int 11add) (local-int 11ade)"
+      ],
+      "pos": 3604,
+      "note": [
+        "// ALCHEMY 输入回调的**读点之后第一条指令**（`pos 0xE14`；`ALCHEMY.BIN.txt:204`）。",
+        "// ★ 为什么不是 `read-mouse-button` 那一条（`pos 0xE08`）：`lift_instr_hook` 在**指令执行前**",
+        "//   触发 ⇒ 在 0xE08 上 `3f1` 还是上一次的值；0xE14 是 `read-mouse-pos`（0xDF4）/",
+        "//   `read-mouse-button`（0xE08）之后的第一条 ⇒ 这一拍读到的 `3ed/3ee/3f1` 才是当前值。",
+        "// 回调的两条分支（`3fd != 0` 的 `mov 3f1=1` + `jmp` 0xE14，与 `3fd == 0` 的读段）都汇到这里",
+        "// ⇒ 一个点覆盖整段输入读；消费方 = `alchemy-helper.ts`（INFO 按钮的边沿检测）。"
+      ]
+    },
+    {
+      "name": "ALCHEMY_REGISTER_POS",
+      "script": "ALCHEMY.BIN",
+      "baselineIndex": 498,
+      "at": 0,
+      "to": "start",
+      "window": [
+        "call label_?",
+        "call label_?",
+        "call label_?",
+        "call label_?",
+        "call label_?",
+        "call label_?",
+        "call label_?",
+        "call label_?"
+      ],
+      "pos": 10300,
+      "note": [
+        "// ALCHEMY.BIN 的 FELLOW 清理块（`label_00002794` 的 `3f7 == 3` 支）里，`sub (local-int 3f7) 0 1`",
+        "// 的**下一条**：`call label_0000146c`（重登记 joy / mouse callback）→ 7 个 draw →",
+        "// `jmp label_00006058`（`0x6058` = `ret`）。消费方 = `alchemy-helper.ts` 的 INFO ops 第 2 条",
+        "// `callGuest`：INFO 返回后**跳过** `sub 3f7 1`（它把当前 tab 减一，是 FELLOW 专用语义），",
+        "// 直接走 ALCHEMY 自己的重登记 + 重绘；块尾 `jmp 0x6058` 的 `ret` 弹回 scriptlet 尾条 jmp",
+        "//（payload +12 = call 压入的返回位置）。",
+        "// ⚠ 任务书写的 `0x2814` 实测是 `call-script 5111`（`sub` 之前一条）；真正的 `call 0x146C` 是",
+        "//   `0x283C`（直接读 `dist/install/ALCHEMY.BIN` 的 `0x283C` = `8F 00 00 00 00 00 00 00 0C 05 00 00`，",
+        "//   raw 0x50C × 4 + 0x3C = 0x146C）。",
+        "// ⚠ `window` 取该 call 起 **8 条**（call + 7 draw）：任务书说的 3 条版在 ALCHEMY.BIN 里命中",
+        "//   33 次（`call label_?` 连排不唯一）⇒ 按工具的「窗口不够唯一就加宽」取到 8 条（唯一 1 次）。"
+      ]
+    },
+    {
+      "name": "ALLMAP_SCRIPTLET_JMP_POS",
+      "script": "ALLMAP.BIN",
+      "baselineIndex": 241,
+      "at": 6,
+      "to": "start",
+      "window": [
+        "get-input-type",
+        "eq (local-int 566) (local-int 281) 1",
+        "jcc (local-int 566) label_? ffffffff",
+        "eq (local-int 566) (local-int 281) 2",
+        "jcc (local-int 566) label_? ffffffff",
+        "sleep 1",
+        "jmp label_?"
+      ],
+      "pos": 5672,
+      "note": [
+        "// ALLMAP **主轮询体**尾的 `jmp label_000015a8`（视图 `:349`；`pos 0x1628`）—— scriptlet 镜像的入口点。",
+        "// 它每轮轮询都执行（`get-input-type` / 两个 `jcc` / `sleep 1` 之后）⇒ 是「每图驻留」表",
+        "// （`14Dxx` / `14DD40..`）逐张装载后判定的唯一可重入点；init 段的 `jmp` 只走一次，⛔ 不能用。",
+        "// 消费方 = `routes/scenario-save19-map-unit-query.ts`：`scriptletImage(LOAD_STAGE_PLAN, param=mapNo)`",
+        "// 提交 `mov b222` + `call-script SETSTAGE`；下一次同点命中 = 子 SETSTAGE 已返回。"
+      ]
+    }
+  ]
+}

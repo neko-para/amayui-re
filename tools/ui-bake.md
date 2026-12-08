@@ -31,6 +31,8 @@ PIL 合成 → `node scripts/agf/cli.js inject` → 手工复制到 `res/` 与 `
    │                                                    （= 旧仓 res/images/SO0xx-0.png，逐像素相同）
    ├─ clean 段：fill（列/行填充）· paste（跨图/块贴底图）· template（块内空白钮覆盖）
    │            · laplace（拉普拉斯模板插值）· transparent（置透明）· restore（局部还原）
+   │            · flat / ring（椭圆平填 / 椭圆环重画）· eraseText（按文字 mask 擦字平填）
+   │            · pixels（1–2px 人工补色/去点，坐标 = 源图像素）
    ├─ text 段：recipe → HTML（@font-face 引本地 Sarasa SC）→ headless Chrome
    └─ 合成：`text.compose` 三选一（见 §3）
         └─ 注回 AGF（保留原件的头 / meta / 调色板 / ACIF 前缀 / trailer）
@@ -87,6 +89,7 @@ Pillow 与 Node 的 zlib 版本也不同）。AGF 侧同样只认"解码后像�
 pnpm tools ui-bake                      # 域详情（数据 / 不变量 / 操作）
 pnpm tools ui-bake describe             # ★ 字段 / 不变量 / 命令（schema 的唯一真源）
 pnpm tools ui-bake list                 # 配方一览：块 / 生效版 / 是否汉化 / 有没有配方
+pnpm tools ui-bake blocks <png>         # ★ 扫 alpha 连通块（UI 元素边界）：表格 / --at / --out-json
 pnpm tools ui-bake lint                 # ★ 配方守卫（红 = 退出码 1；跑 `pnpm test` 也会跑）
 pnpm tools ui-bake plan   <块>          # 执行计划（clean 操作 + 文字层），不渲染
 pnpm tools ui-bake run    <块>          # 重放到 .tmp/ui-bake/（干净底图 / 文字层 / 成品 / AGF / 生成的 HTML）
@@ -95,6 +98,23 @@ pnpm tools ui-bake agf    [<旧仓路径>]  # AGF 层判据：注回产物 vs �
 pnpm tools ui-bake build  [--out <目录>] # ★ 把**全部**配方从原始件完整构建 → dist/ui-bake/（PNG + AGF + 报告）
 pnpm tools ui-bake apply  <块> [--write]# 写回 corpus/assets/ui-images/<块>-<版>.png（缺省 dry-run）
 ```
+
+### 找块：`blocks`（旧仓 `scripts/uimap/scan_blocks.py` 的 JS 版）
+
+作用是**先定位 UI 元素的透明边界**，再决定 clean 坐标 / 文案落点。判据只有「块矩形 + 前景像素数」，不猜语义：
+
+```bash
+pnpm tools ui-bake blocks corpus/assets/ui-images/SO027-0.png --at 420,210
+# → #51  x=330..455  y=173..226  126×54  px=4548
+```
+
+* `--alpha N` 前景 alpha 阈值（默认 128 = 实体范围；要含羽化用 1）；
+* `--min-px N` 过滤小块（默认 300）；
+* `--merge-gap[-x|-y] N` 矩形自动合并（默认 0 = 不合并，与旧仓一致）；
+* `--out-json <文件>` 写旧仓同形 JSON（`{png,size,alpha,min_px,blocks[]}`，`blocks[].index/x0/x1/y0/y1/w/h/px`）。
+
+★ 语义与旧仓逐字对齐（4 邻接、按 `(y0,x0)` 编号、矩形合并重算前景像素数）；
+同一张图同一组参数下**块列表与旧仓 Python 实现逐项相同**（已实测 SO027：70/70 块完全一致）。
 
 ### 为什么要有 `build`（与 `apply` 的分工）
 
@@ -175,6 +195,11 @@ pnpm tools ui-bake apply  <块> [--write]# 写回 corpus/assets/ui-images/<块>-
     `position:absolute; left:0; right:0`。纵向渐变画在**行内盒**上才是"文字宽 × 行高"，
     所以渐变类效果通常需要 `spanBox:"inline"`（配 `align:"center"` 用 grid 居中，
     等价于旧仓 `.tb{display:grid;place-items:center}` + `.ly{grid-area:1/1}`）。
+14. **小字号（≤14px）的 `-webkit-text-stroke` 最外 1–2px 是半透明白**：压在粉底或黑环的
+    深色 AA 上会形成"白晕/白溢出"（不是旧字残留 —— 先看 `SO0xx-clean.png` 是否全粉）。
+    `text.clip:"avoid-dark"` 让文字层不画在底图深色像素上（黑环/边框逐像素保留）—— SO027 用这条。
+    ⚠ `text.alphaThreshold` 也能压白晕，但 **3px 细描边二值化会碎成游离白点**（SO027 实测 20 个
+    1–3px 小块）⇒ 小字号优先用 clip，**不要**用二值化；只有描边足够粗（≥4–5px）时才考虑 threshold。
 
 ## 6. 目录
 
@@ -183,6 +208,7 @@ tools/ui-bake.mjs                # CLI（参数 → 模型 → 输出）
 tools/lib/ui-bake/
   recipe.mjs                     # 领域模型：配方 schema / 校验 / HTML+CSS 生成
   bake.mjs                       # 领域模型：按配方重放（clean → 渲染 → 合成 → 注回）
+  blocks.mjs                     # 纯工具：alpha 连通块扫描（UI 元素边界）+ 矩形合并
   image.mjs                      # 纯工具：像素算子（填充 / 贴块 / 恢复 / 合成 / 拉普拉斯）
   render.mjs                     # 纯工具：headless Chrome 渲染 + @font-face
   agf-source.mjs                 # 纯工具：ALF → AGF → RGBA（**只读**原始件）

@@ -277,7 +277,8 @@ filled=21–23（虚拟时钟下泵会落后；dump 出现 2 s 环）
    D 回退仍是"直接置 exited / 清 pending / 返回 WAIT_OBJECT_0"。
 3. **不是通用并行**：C 只给音频开了 feeder + mixer 两条宿主线程；有自己的 `X86` / guest 栈 /
    私有块缓存，但 **`fs_base` / TLS 仍用主线程的**，也没有 x86 TSO 全局软模拟。并发正确性只依赖
-   引擎自己的每槽 CS 协议 + 环形缓冲"读当前圈 / 写刚放完圈"不重叠；游戏 VM/脚本仍单线程。
+   引擎自己的每槽 CS 协议 + 环形缓冲"读当前圈 / 写刚放完圈"不重叠；游戏 VM/脚本的**调度**仍主线程。
+   winmm 回调用同一套单令牌 + 每槽 CS；TSO/原子性未建模，回调链受 §1.7 的四重限制。
    ⛔ 若把更多 guest 代码放线程，才需要完整 TSO / 每线程 TEB-TLS。
 4. **SE 延迟 ≈ lead**：C = **100 ms**；D 回退 = 600 ms。C 的 mixer 独立，fill 慢不再直接变成 SE 延迟。
 5. **重采样是线性插值**：48k→48k 直通；44.1k→48k 有轻微高频损失。引擎不检查宿主格式，
@@ -388,6 +389,9 @@ filled=21–23（虚拟时钟下泵会落后；dump 出现 2 s 环）
 
 ## 5b. 段级 native override 在 feeder 里的读数口径（`bov` vs `ov`）
 
+★ **2026-12-04：native override 能力已整体删除**（`src/runtime/native_*` 全部不存在；`--native-overrides`
+是未知参数；`ov` / `bov` 读数也已删）。本节与全文的 `--native-overrides` 命令、读数都是**历史口径**。
+
 ★ 段级 override（`NativeBlockTable`）的语义、闸门与真字节判据**不在这里**：见
 `src/runtime/native_pcm.cpp` 的头注（PCM 段 `0x48D767 → 0x48D89A`，REQ-01M75W6BB3PY3MF42ZTS23KTBS）
 与 `src/runtime/native_overrides.h`。这一节只写**怎么读**。
@@ -437,7 +441,7 @@ feeder 的 dispatch 只查这一份。`feeder_ok` 是**编译期 opt-in**（`kKn
 ```bash
 # ⚠ **历史命令（2026-11-16 起跑不了）**：`--interaction-graph` 已退役；而这条 A/B 同时要
 #   `--native-overrides`（解释器专有）与真音频（AOT 臂只实现 `--audio off`）⇒ 今天没有等价跑法。
-#   读数保留作历史；配方本体已搬到 scripts/recipes/se-eof.plan。
+#   读数保留作历史；配方本体已随 `.plan` 整体退役（历史见 git 的 `scripts/recipes/`）。
 # 段级臂（`--raster gpu` 已删：光栅只有 GPU 一条实现，去掉该 flag 即等价）
 LIFT_AUDIO_TRACE=1 ./out/emulator-lift --verbose --appdata <fresh> --game-dir ../../links/install \
   --present window --present-hidden --native-overrides all --skip-logo --audio sdl \

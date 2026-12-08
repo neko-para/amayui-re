@@ -15,7 +15,7 @@
 
 ⛔ 静音**不是**"不建设备 / 不起 feeder / 提前 return / 把 guest 的 SetVolume 改成 0 / 降填充率"。
 那些做法都会改变 guest 侧可观测行为或计数，于是"静音一次跑"与"出声跑"不再是同一份执行。
-本实现只有一个覆盖点：`AudioEngine` 在 `mix()` 生成 `out` 之后、`pushMixed()` 之前的那一次 `std::memset(out.data(), 0, out.size())`（`src/runtime/audio.cpp`）。
+本实现只有一个覆盖点：`AudioEngine` 在 `mix()` 生成 `out` 之后、`pushMixed()` 之前的那一次 `std::memset(out.data(), 0, out.size())`（`src/host/audio.cpp`）。
 
 因此判据写成"**同一条输入只差 `--sound`**"：`fills` / `mixed` / `notify` / 交付字节数必须**逐项相等**，只有 `muted_bytes` 与交付内容不同。
 

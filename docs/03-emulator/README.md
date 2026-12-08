@@ -6,17 +6,24 @@
 文档里，**不落在测试里**。测试只留"变了就是 bug、而且变了是**静默**的"那一小撮。
 本目录按**知识的种类**分家（§1–§7 是本域的来源与口径沿革，知识本身在下面这几份）：
 
+> ⚠ **`scripts/recipes/*.plan` 与 `--input-plan` 已于 2026-11-27 整体退役**（见 `input-plan.md`）；
+> 下表与各读数文档里出现的配方路径只作**历史出处**，文件不在场。
+
 | 想知道什么 | 看哪份 |
 |---|---|
 | **我们对外承诺的 Win32 / D3D9 / DDraw / DirectShow 行为**（L1 边界合同：每条带 API、依据、实现落点、守卫） | `contracts-win32.md` |
 | **"我们测到过 X"**（观察：命令 + 读数 + 日期 + 口径；过期不删，标 `stale`） | `observations.md` |
 | **"曾经有 bug Y"**（现象 / 根因 / 修法 / 代表守卫 / 复现命令） | `defects.md` |
 | **数字怎么比**（profiler 口径、墙钟在哪个 build 上可比、音频 underrun 判据） | `measurement.md` |
-| **SAVE05 移动卡顿基准怎么跑、怎么判**（配方 `scripts/recipes/save05-move.plan`；visible/hidden 两档命令 · N=3 · 仪器档 prof60 · 8 尖峰帧 + `boundary` ns/派发 + 语义指纹 · 本轮读数与待核） | `perf-bench-save05.md` |
-| **FELLOW 切角色的 1 s 卡顿怎么跑、怎么归因**（配方 `scripts/recipes/fellow-switch.plan` · 卡顿是**单帧** 433 M insn / ≈474 K 个主循环回合 · `[profile-window]` 七桶 · 边际法 = 带窗口跑 − 同前缀对照跑 · 三条口径陷阱：`dispatch-top` 是 4096 派发一采样的**时间份额**（不是独占时间、也不是频次）、`clock=real-time` 是"非时间门"推理的前提、稳态基线两套口径 · 不是被我们的 shim 逼上 CPU · 可省上界 15–25%） | `perf-fellow-switch.md` |
+| **SAVE05 移动卡顿基准怎么跑、怎么判**（配方 `scripts/recipes/save05-move.plan`（已退役）；visible/hidden 两档命令 · N=3 · 仪器档 prof60 · 8 尖峰帧 + `boundary` ns/派发 + 语义指纹 · 本轮读数与待核） | `perf-bench-save05.md` |
+| **FELLOW 切角色的 1 s 卡顿怎么跑、怎么归因**（配方 `scripts/recipes/fellow-switch.plan`（已退役） · 卡顿是**单帧** 433 M insn / ≈474 K 个主循环回合 · `[profile-window]` 七桶 · 边际法 = 带窗口跑 − 同前缀对照跑 · 三条口径陷阱：`dispatch-top` 是 4096 派发一采样的**时间份额**（不是独占时间、也不是频次）、`clock=wall`（唯一档）是"非时间门"推理的前提、稳态基线两套口径 · 不是被我们的 shim 逼上 CPU · 可省上界 15–25%） | `perf-fellow-switch.md` |
+| **哪些调用能在生成期定死**（IAT 槽静态证明：310 槽 / 写 0 / 取地址 0 · `call reg` 普查 3,009 → 317 可证 · 其余 97.4% 是 C++ 虚调用 · ClockMs 链的收益与落点约束 · 自包含复现命令） | `call-sites-iat.md` |
+| **guest memory fault 报告怎么读**（旧字段三条陷阱 · 追加的 host ctx / 脚本位置 / local-ptr 池 · 2026-11-30 案例（2026-12-02 复核：lookup-array 写者 / 随机基址 / VirtualAlloc 别名已修）） | `guest-fault-report.md` |
 | **AOT lift 的静态指令预算**（host/guest、块边界税、循环/派发上界；一次性读数与复核命令） | `aot-instruction-budget.md` |
 | **AOT 该不该开 LTO / 改回 single LL**（A/B0/B1/B2/C 对照；一次性读数、LSP 污染标注与复核命令） | `aot-lto-evaluation.md` |
-| **blind wipe（场景命令族 kind 2）转场为什么卡**（身份 EA · 每帧工作量模型 · H1–H6 · `--until` 盲区 · 配方 `scripts/recipes/sc0000-wipe.plan` · timed 读数 · **按帧 shim 分桶**（`--profile-slow-frames`）的读数与未定项） | `wipe-profile.md` |
+| **AOT fork 机制（P1 原型）**（`--fork` / `aot/fork.txt` 语法 · 副本 EA 的保留段 · 块替换的发射形状与失败模式 · 夹具读数 · P2 必答题） | `aot-fork.md` |
+| **GPR `%st` 选择性写回（GPR-SSA）能不能省下 store**（阶段 0 基线：需求单前提的订正 · 静态 / native / 边级读数 · 动态硬指纹 · 本机墙钟可行性 · 不可得清单） | `aot-gpr-ssa-evaluation.md` |
+| **blind wipe（场景命令族 kind 2）转场为什么卡**（身份 EA · 每帧工作量模型 · H1–H6 · `--until` 盲区 · 配方 `scripts/recipes/sc0000-wipe.plan`（已退役） · timed 读数 · **按帧 shim 分桶**（`--profile-slow-frames`）的读数与未定项） | `wipe-profile.md` |
 | **D3DX math 的语义从哪来**（`D3DXMatrixDecompose` 的 native 对拍表 / 134 例 / 引擎 5 个调用点 EA / 容差与复现命令） | `d3dx-math.md` |
 | **caps 声明什么、凭什么、缺一个会怎样**（目标值 2.0/1.0 · 为什么 VS 必须报 1.0 · 硬等式 `required == implemented` · 会建的程序集 · 待核） | `caps.md` |
 | **GPU 批的透视校正插值**（逐顶点 `1/w` · 顶点上的 `uv/w` / `color/w` 怎么在片元里除回来 · 202 的透视 `Proj` 为什么现在能画 · 双源改动 · 新像素 oracle 与仿射控制行 · 读数 · 残余风险） | `gpu-perspective.md` |
@@ -28,10 +35,10 @@
 | **我们依赖哪些外部文档**，以及**我们偏离文档的地方**（偏在哪 / 为什么 / 谁受益） | `external-docs.md` |
 | **仓库自己的机械装置还成立吗**（素材清单 / 语料定位 / 台账 / shape / spec / 写路径 / 插件闭接口） | `repo-guards.md` |
 | **一条 opcode / 一个 EA 的取证** | 技能 `amayui-re-engine`（知识层，不在这里） |
-| **交互模型**（任务 = 一串**顺序**配方：门 → 动作 → 下一个门；失败全部响亮；两个门 = 脚本身份 / 脚本内位置；唯一入口 = AOT 臂 `--input-plan`，配方落点 `apps/emulator-lift/scripts/recipes/*.plan`） | `interaction-model.md` |
+| **交互模型（已退役）**（顺序配方 `--input-plan` / `.plan` 于 2026-11-27 整体删除；现行顺序驱动 = JS 插件路由 + 控制层 `click` / `move`；史正文见 `input-plan.md`） | `interaction-model.md` |
 | **输入设备**（shim 侧一台虚拟鼠标：唯一电平 + 单一租约；SDL / 配方 / 控制层 / 图只是驱动；转移表 · 坐标链 · `--ui-input` 注入路由 · 守卫） | `input-device.md` |
-| **配方 / 投递层**（11 个投递点 = 9 读点 + `SetCursorPos` 写点 + `ReadFile` 事件源；flush-before-read + 完成度 exit 5；写点账 = `input::*` 落点 + 会话写） | `input-plan.md` |
-| **业务外策略入口整合（插件运行时 v1 合同）**（plan-as-callbacks / 具名 Trigger / Edit-Input-EngineRead-Trigger / ControlBus / 历史 plan 兼容；窗口档 `render` adopt 进已有叠层 host（单 QJS context）· `game.mouse().buttons` 读数 · `loadSave(slot)` 参考链（`scripts/plugins/lib/save.js`）；API 声明与示例在 `apps/emulator-lift/scripts/plugins/`） | `plugin-runtime.md` |
+| **配方 / 投递层（已退役）**（11 个投递点 = 9 读点 + `SetCursorPos` 写点 + `ReadFile` 事件源；flush-before-read + 完成度 exit 5；2026-11-27 随 `--input-plan` 退役） | `input-plan.md` |
+| **业务外策略入口整合（插件运行时 v1 合同）**（plan-as-callbacks / 具名 Trigger / Edit-Input-EngineRead-Trigger / ControlBus / 历史 plan 兼容；窗口档 `render` adopt 进已有叠层 host（单 QJS context）· `game.mouse().buttons` 读数 · `loadSave(slot)` 参考链（库 `scripts/plugins/lib/save.js`，入口 `scripts/plugins/load-save.js`）；API 声明与示例在 `apps/emulator-lift/scripts/plugins/`） | `plugin-runtime.md` |
 | **某个脚本里哪段是哪个屏 / 哪段吃输入**（脚本级分析：身份 · 位置区间 · 输入点 · 待核；一条区间必须带复现命令与读数） | `scripts/<NAME>.md`（口径见 `scripts/README.md`） |
 | **怎么停下来看 AOT 跑到哪**（控制层：两个汇点 / WS 协议事实 / `sample` 快照 / 僵尸与 `gc` / window 档与陈旧事件 / 怎么跑 `emu-ctl`） | `control-plane.md` |
 | **窗口缩放 `--scale <auto/数值>` + `--scale-filter nearest|linear`**（**只改窗口、不改帧**：窗口客户区 = round(1280×s)×round(720×s)、画面仍 1280×720；放大滤波器缺省 `linear`（与真机 150% DPI 位图放大同档的平滑放大）、`nearest` 是显式回退档（硬边，非整数倍率有锯齿；与换滤波器之前逐字节相同）；auto 取 display content scale；鼠标映射仍只有 `cursor_map.h` 一份；headless 不生效） | `window-scale.md` |
@@ -173,7 +180,7 @@
 `platform-effort.md` §5.4 说的**第三条路线**（Wine 直接跑）—— 平台层仍自写，
 只是"形状"与 Wine 同类（口径见 `repo:apps/emulator-lift/README.md` §1.1）：
 
-- 落点 `repo:apps/emulator-lift`（CMake + SDL3；vcpkg **跨目录复用** `repo:apps/emulator-cxx/vcpkg`）；
+- 落点 `repo:apps/emulator-lift`（CMake + SDL3；vcpkg **跨目录复用** `repo:apps/vcpkg`）；
 - **执行源**：**拆壳件 `AGE.EXE__dumped.sectfix.EXE` 的机器码字节**，已入库（LFS）为
   `repo:corpus/assets/age/AGE.EXE__dumped.sectfix.EXE`（`binary/age-sectfix`，清单条目 `role: baseline`）；
   载入时按 `.lst` 头部的 `Input SHA256` 自校验。
