@@ -849,7 +849,7 @@ partial / instrument / unaccounted / coverage / lift_dyn / verdict`）。
 - 是否继续扩展、以及 A/B 数字见需求单（§5）。
 
 **窗口调试叠层（HUD 插件 `--plugin hud`，默认关；只作用于 `--present window`）**：在画面**左侧、垂直居中**叠一块
-`mouse <x>,<y>` / `script` / `fps <x.x>` / `worst 3s …` / 状态行 / `settings…` 的 HUD
+`mouse <x>,<y>` / `script` / `fps <x.x>` / `worst 3s …` / 状态行 的 HUD
 （`mouse` = **guest 客户区坐标**，与配方的 `click x y` 同一格；最近 1 s 的 Present 次数 = `fps`；
 `script` 取帧列表的 top 项，没有就回退当前帧身份；`worst` = 最近 3 s 的 wall / guest / shim 最大值；
 总帧数那一行已删）。
@@ -863,9 +863,11 @@ partial / instrument / unaccounted / coverage / lift_dyn / verdict`）。
 HUD 就是一个普通插件：`--plugin hud`（保留 id，解析到 `<exeDir>/scripts/ui/hud.js` 或
 `LIFT_UI_SCRIPT_DIR/hud.js`）。它**不隐含开窗**（headless ⇒ 一行 `render is defined but no window`）。
 
-★ **D4（2026-11-25）版式 / 设置入口 / F9**：面板贴左、垂直居中（`x=0`、`y=round((720−panelH)/2)`，
-`PAD=8` / `SIZE=16`）；末行 `settings…` 是一条 `key:"settings"` 的**透明命中 Rect** ⇒ 点击打开二级页
-（`scripts/ui/settings-page.js`；页面开着时不画 HUD 面板，`BACK` 关闭）。`PROFILE` 按钮**默认隐藏**；
+★ **D4（2026-11-25）版式 / F9**：面板贴左、垂直居中（`x=0`、`y=round((720−panelH)/2)`，
+`PAD=8` / `SIZE=16`）。★ **设置入口已于 2026-12-09 废弃**（用户裁决：不再有游戏内设置开关 ⇒
+设置走 GUI 侧标准设置 / CLI 手改 `plugin-config.json`）：历史末行 `settings…` 与它的
+`key:"settings"` 透明命中 Rect 都**不再画**（`hud.js` 的 `SETTINGS_ENABLED=false`，代码保留只为
+回退 / 取证；⛔ 不为旧版式留空行）。`PROFILE` 按钮**默认隐藏**；
 按键 = 固定 **F9**，读数 = `game.overlayKeySeq`（单调按下沿计数，变了才切显隐）⇒ 显示时按钮在面板
 下方。★ F9 **不吞键**（仍到 guest）⇒ 可能与游戏自己的 F9 动作**同时触发**。
 

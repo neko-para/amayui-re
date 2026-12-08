@@ -2,7 +2,9 @@
 
 HUD **不是 C++ 画出来的**：它由这份目录里的 JS 脚本经 QuickJS **同步**跑出一份 display list，
 宿主再交给宿主字体栅格化、合成进窗口像素。默认脚本就是 `hud.js`（贴左侧、**垂直居中**的面板）；
-按钮之类的外观 / 状态 / 主题在组件库 `kit.js`，二级设置页在同目录的 `settings-page.js`。
+按钮之类的外观 / 状态 / 主题在组件库 `kit.js`；二级设置页在同目录的 `settings-page.js`
+（★ 2026-12-09 起 HUD **不再接设置入口** —— 设置改走 GUI 侧标准设置 / CLI 手改 `plugin-config.json`；
+`settings-page.js` 与它的契约**保留**，见下）。
 
 ★ **2026-11-28 起 `hud.js` 是普通插件**：顶层 `registerPlugin({ name: "hud", render(ctx) })`，
 用 `ctx.draw.*` / `ctx.game.*` / `ctx.profile.*`（契约 = `scripts/plugins/plugin.d.ts` 的 `RenderCtx`，
@@ -15,6 +17,11 @@ HUD **不是 C++ 画出来的**：它由这份目录里的 JS 脚本经 QuickJS 
 `import { canOpen, drawPage, hasSettings } from './settings-page.js'` ⇒ 发行时 `hud.js` / `kit.js` /
 `settings-page.js` **必须同目录**（`import` 的相对解析以 `hud.js` 所在目录为根；缺任一与缺 hud
 同属**加载期硬失败**）。
+★ **游戏内设置入口已废弃（2026-12-09 用户裁决）**：`hud.js` 顶部的 `SETTINGS_ENABLED = false`
+⇒ **不画** `settings…` 行 · 不挂 `key:"settings"` 的透明命中 Rect · 不打开 / 不画二级页 ·
+不每帧读 `hasSettings` / `settings.schema` · 也不写 `settings: …` 状态行。设置走 **GUI 侧标准设置**
+（`amayui.json` 预检窗）/ CLI 手改 `plugin-config.json`。`settings-page.js` 的代码**保留但不被执行**
+（`if (SETTINGS_ENABLED)` 包住），只为回退 / 取证。
 ★ **二级设置页 = 同目录的 `settings-page.js`**（D2/D4，2026-11-25）：`export { canOpen, hasSettings, drawPage, PAGE_KEYS }`，
 只依赖 `host`（含 `host.config`）与调用方状态。它**不是** `--plugin` 的 id 目标（id 只查
 `scripts/plugins/` 根）；只能由 `hud.js` `import` 或用户脚本 `<path>` 装载。
@@ -57,18 +64,14 @@ emulator-lift-aot --present window --plugin hud --plugin adv-jp-hover ...
 
 - **面板**：贴左、**垂直居中** —— `x = 0`、`y = round((720 − panelH) / 2)`（每帧按行数重算；
   `PAD = 8` / `SIZE = 16`，面板宽 = 最长行 + 2×`PAD`）。面板仍是 `elements[0]`。
-- **行序**：`mouse` / `script` / `fps` / `worst` / 状态行 / `settings…`。没值的行**整行省略**（⛔ 不占位）；
-  `settings…` 恒在**最后一行**。`frame <n>` 行已删（总帧数无诊断价值）。
-- **设置入口**：最后一行 `settings…` 上叠一条 `fill:"#00000000"`、`key:"settings"` 的**透明命中
-  Rect**（刚好盖住那一行）。点击 ⇒ 打开 `settings-page.js` 的二级页（页面开着时**不画 HUD 面板**，
-  `settings…` 行与 PROFILE 都不画；`BACK` 关闭）。`h.config` **缺失**（`undefined`）⇒ 不打开，状态行
-  `settings: 设置不可用`；桥在但 `available !== true` ⇒ `settings: 没有 appdata`（两种原因分开写；
-  同一个脚本实例内改回来才清）。★ **空注册表**（桥可用但
-  `settings.schema` 一个可画项都没有，`hasSettings(h) === false`）⇒ 也不打开，状态行
-  `settings: 没有注册设置`（⛔ 不打开空白页、不造死控件），注册表回来才清。
-- **设置状态行是模块级**（`hud.js` 的 `settingsPage.status`，由 `drawPage` 每帧写回；⛔ 不每帧新建）：
-  成功点（`applied:true`）清空；失败（`settings: 只读` / `settings: <错误>`）留到下一次操作或下一次
-  成功；**关闭页面不清**（状态行留在 HUD 上）。
+- **行序**：`mouse` / `script` / `fps` / `worst` / 状态行。没值的行**整行省略**（⛔ 不占位）。
+  `frame <n>` 行已删（总帧数无诊断价值）。★ 2026-12-09 设置入口废弃后，**没有** `settings…` 行。
+- **设置入口（已废弃，2026-12-09 用户裁决）**：历史形态是最后一行 `settings…` 上叠一条
+  `fill:"#00000000"`、`key:"settings"` 的**透明命中 Rect**，点击打开 `settings-page.js` 的二级页。
+  现在 `SETTINGS_ENABLED = false` ⇒ **不画这一行、不挂这个 key、不打开页面**（代码保留只为回退 /
+  取证）。设置走 GUI 侧标准设置 / CLI 手改 `plugin-config.json`；⛔ 不再有游戏内设置开关。
+- **设置状态行（已废弃）**：旧口径是 `settingsPage.status` 模块级、`drawPage` 每帧写回、失败回执
+  留到下一次操作。入口废弃后**没有任何写入者**，HUD 上也不会出现 `settings: …` 行。
 - **PROFILE 默认隐藏**（不画、也不挂 `key` ⇒ 不可命中）。按键 = 固定 **F9**，读数 =
   `game.overlayKeySeq`（`undefined` = 没有源）；模块级记住上一次的值，**变了才切换**显隐（⛔ 当电平用）。
   显示时按钮画在面板**下方**（`key:"profile"`，`kit.Button` 的尺寸 / 主题）。★ F9 **不吞键**（仍到
@@ -122,7 +125,7 @@ globalThis.render = function render() {
 
 | 成员 | 说明 |
 |---|---|
-| `ui.rect({ x, y, w, h, fill, z?, key? })` | 参考像素（1280×720）的轴对齐矩形；`fill` = `#RRGGBB` / `#RRGGBBAA`，缺省 `#000000FF`。`key` **非空** ⇒ 这个矩形是一个命中区（见下），缺省 = 纯背景。★ `fill` 的 alpha == 0（如 `#00000000`）⇒ **不画**（只作**透明命中区**；⛔ 不会擦掉底下已画的像素 —— `hud.js` 的 `settings…` 入口就这么写） |
+| `ui.rect({ x, y, w, h, fill, z?, key? })` | 参考像素（1280×720）的轴对齐矩形；`fill` = `#RRGGBB` / `#RRGGBBAA`，缺省 `#000000FF`。`key` **非空** ⇒ 这个矩形是一个命中区（见下），缺省 = 纯背景。★ `fill` 的 alpha == 0（如 `#00000000`）⇒ **不画**（只作**透明命中区**；⛔ 不会擦掉底下已画的像素 —— 历史上 `hud.js` 的 `settings…` 入口就这么写；该入口已于 2026-12-09 废弃） |
 | `ui.text({ x, y, text, size?, color?, bold?, z? })` | 一行 UTF-8 文本；`size` 缺省 16，`color` 缺省 `#FFFFFFFF`，`bold` 缺省 false |
 | `ui.measure(text, size) -> { w, h }` | 走宿主字体度量（`FontEngine`）；宿主没有字体 ⇒ `TypeError` |
 
@@ -177,7 +180,11 @@ globalThis.render = function render() {
 （例如设置页的一整行 26px），方框固定 **20×20** 贴 `rect` 右端、垂直居中（实心 = `checked`，
 空心 = 未选中）；`label` 左对齐、`text_pad_x` 内缩。`disabled: true` ⇒ 不挂 key。
 
-### 二级设置页 `settings-page.js`（D2/D4）
+### 二级设置页 `settings-page.js`（D2/D4；**HUD 入口已于 2026-12-09 废弃**）
+
+★ **本文件与下面的契约保留**（回退 / 取证 / `ui-settings-page` 仍单独判它），但 `hud.js` 的
+`SETTINGS_ENABLED = false` ⇒ **生产 HUD 不再调用** `canOpen` / `hasSettings` / `drawPage`，
+也不会每帧读 `settings.schema`。设置改走 **GUI 侧标准设置** / CLI 手改 `plugin-config.json`。
 
 ```js
 import { canOpen, drawPage, hasSettings, PAGE_KEYS } from './settings-page.js';
@@ -213,10 +220,9 @@ if (canOpen(h) && hasSettings(h)) {
   `y=round((720-H)/2)`、`PAD=8`、行高 `max(20, measure("Ag",16).h+2)`；bool 整行 26px 命中区
   `set:<domain>:<key>`；number `[−]`/`[+]` 24×24（`dec:`/`inc:`）+ 72 宽值文本；`BACK` 112×28
   （`settings.back`）；最多 12 项，超出 `… 还有 N 项`。
-- ★ **`hud.js` 已经接上它**（D4）：最后一行 `settings…` 的透明命中 Rect（`key:"settings"`）打开页面；
-  页面开着时 `hud.js` **不画 HUD 面板**、只画 `drawPage(h, state)`，`BACK` 关闭并回到 HUD。
-  页面里的 `set/inc/dec` 由本文件处理（`h.config` 的写回执它自己消化）。**任意位置右键**也关闭页面
-  （`h.rightClick` 的按下沿；与 `BACK` 同一条出口）。
+- ★ **`hud.js` 的接入点已废弃**（2026-12-09 用户裁决；历史：D4 时由最后一行 `settings…` 的透明
+  命中 Rect `key:"settings"` 打开页面、页面开着时不画 HUD 面板、`BACK` 关闭）。现在
+  `SETTINGS_ENABLED = false` ⇒ 这段代码保留但**不执行**；⛔ 不要据此认为游戏内还有设置开关。
 - 判据 = `tests/ui_settings_page.cpp`（pure；假 `h` + 假 `config`）：版式/命中 key、bool 整行点击
   （`set` 恰好一次 + 同帧值变）、min/max 钳制与 `<invalid>`、`set` 抛错不冒出 render、
   `h.config === undefined` ⇒ 不打开、13 项 ⇒ 12 行 + `… 还有 1 项`、`owner` 标题前缀与无 owner 回退、
@@ -353,9 +359,9 @@ pnpm exec tsc -p apps/emulator-lift/scripts/ui   # exit 0、无输出 = 干净
   "复制 `scripts/ui/*`"的步骤 ⇒ 打包流程要自己按这份清单带上。（权威表 = `docs/03-emulator/overlay.md`
   的 R10 行，随文档轮同步。）
 
-`hud.js` 的版式（贴左 + 垂直居中 / `PAD=8` / 字号 16 / 行序 / 末行 `settings…` / 颜色 `#101820CC`
-80% 半透明底 + `#EBFFEB` 不透明字）就是 `tests/ui_hud_script.cpp` 的判据：改它要么同步改用例，
-要么那条用例会红。
+`hud.js` 的版式（贴左 + 垂直居中 / `PAD=8` / 字号 16 / 行序（**没有** `settings…`，设置入口已废弃）/
+颜色 `#101820CC` 80% 半透明底 + `#EBFFEB` 不透明字）就是 `tests/ui_hud_script.cpp` 的判据：改它要么
+同步改用例，要么那条用例会红。
 
 ## 已知边界（半透明）
 

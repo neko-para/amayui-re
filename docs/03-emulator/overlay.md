@@ -28,8 +28,8 @@
 ★ **2026-11-18 用户裁决（M2a）**：HUD 的 `raster` / `present` 两行**去掉** —— 开 overlay 时是人在体验，
 这两个开关信息没有价值（不是"暂时隐藏"，是**不再产出**）。同一裁决下 HUD 改由
 `scripts/ui/hud.js` 经 QuickJS 产出（见 `overlay-quickjs.md`）；★ **D4（2026-11-25）** 再删
-`frame <n>`（总帧数无诊断价值）⇒ 当前行序 = mouse / script / fps / worst / 状态行 / `settings…`
-（详见 §3.5 的 D4 段）。
+`frame <n>`（总帧数无诊断价值）⇒ 行序 = mouse / script / fps / worst / 状态行（★ **2026-12-09 设置
+入口废弃**后**没有** `settings…` 行；详见 §3.5 的 D4 段）。
 
 ### 1.2 两条呈现路径的坐标语义已经不一致
 
@@ -263,23 +263,27 @@ M3 的数据面仍未做。`mouse.buttons` 的源与缺键口径见 §3.5（窗�
 （结束在宿主内部写系统剪贴板）+ `hud.js` 改 module 并用 `kit.Button` 画 PROFILE + 帧列表 `pos`
 （只有 top 帧；`0x3C + (pc − base)`）。
 
-★ **D4 已落（2026-11-25；版式 / 设置入口 / 按键）**：
+★ **D4 已落（2026-11-25；版式 / 设置入口 / 按键）** —— ★ 其中**设置入口已于 2026-12-09 废弃**
+（用户裁决：不再有游戏内设置开关 ⇒ 设置走 **GUI 侧标准设置**，CLI 仍可手改 `plugin-config.json`）：
+`hud.js` 的 `SETTINGS_ENABLED = false` ⇒ 不画 `settings…` 行 / 不挂 `key:"settings"` / 不打开
+`settings-page.js` / 不每帧读 `settings.schema` / 不写 `settings: …` 状态行。下面带「（历史）」的
+两条是**当时的行为**，代码保留只为回退 / 取证（`settings-page.js` 仍在，`ui-settings-page` 单独判它）。
 - **版式**：面板贴左、**垂直居中** —— `x = 0`、`y = round((720 − panelH) / 2)`（`panelH` 随行数每帧重算；
   面板宽 = 最长行 + 2×`PAD`，`PAD = 8` / `SIZE = 16`）。面板仍是 `elements[0]`。
-- **行序**：`mouse` / `script` / `fps` / `worst` / 状态行 / `settings…`（没值的行照旧整行省略；
-  `settings…` **恒在最后一行**）。`frame <n>` 行**已删**。
-- **设置入口**：最后一行 `settings…`（16px / `FG`）叠一条 `fill:"#00000000"`、`key:"settings"` 的
-  **透明命中 Rect**（刚好盖住那一行）。★ 栅格里 `alpha == 0` 的 Rect 是**不画**（只作命中区），
-  ⛔ 不许把它写成 `(0,0,0,0)` —— 那会擦掉底下的面板 / 文本像素。点击 ⇒ 打开二级页
-  （`scripts/ui/settings-page.js` 的 `drawPage`）：页面开着时**不画 HUD 面板**（`settings…` 行与
-  PROFILE 都不画），`BACK` 关闭并回到 HUD。`h.config` **缺失**（`undefined`）⇒ **不打开**，状态行
-  `settings: 设置不可用`；桥在但 `available !== true` ⇒ `settings: 没有 appdata`（两种原因分开写；
-  同一个脚本实例内改回来才清）。★ **空注册表**（桥可用但
+- **行序**：`mouse` / `script` / `fps` / `worst` / 状态行（没值的行照旧整行省略）；`frame <n>` 行**已删**。
+  ★ 历史末行 `settings…` 已于 2026-12-09 删除（⛔ 不为旧版式留空行，面板高按实际行数算）。
+- **设置入口（历史，2026-12-09 废弃）**：最后一行 `settings…`（16px / `FG`）叠一条
+  `fill:"#00000000"`、`key:"settings"` 的**透明命中 Rect**（刚好盖住那一行）。★ 栅格里 `alpha == 0`
+  的 Rect 是**不画**（只作命中区），⛔ 不许把它写成 `(0,0,0,0)` —— 那会擦掉底下的面板 / 文本像素。
+  点击 ⇒ 打开二级页（`scripts/ui/settings-page.js` 的 `drawPage`）：页面开着时**不画 HUD 面板**
+  （`settings…` 行与 PROFILE 都不画），`BACK` 关闭并回到 HUD。`h.config` **缺失**（`undefined`）⇒
+  **不打开**，状态行 `settings: 设置不可用`；桥在但 `available !== true` ⇒ `settings: 没有 appdata`
+  （两种原因分开写；同一个脚本实例内改回来才清）。★ **空注册表**（桥可用但
   `settings.schema` 一个可画项都没有）⇒ 同样**不打开**（⛔ 不造空白页 / 死控件），状态行
   `settings: 没有注册设置`，注册表回来才清。
-- **设置状态行是模块级状态**（`hud.js` 的 `settingsPage.status`，`drawPage` 每帧写回；⛔ 不每帧新建）：
-  成功点（`applied:true`）清空；失败（`settings: 只读` / `settings: <错误>`）**留到下一次操作或下一次
-  成功**；**关闭页面不清**（状态行留在 HUD 上）。
+- **设置状态行（历史，2026-12-09 随入口废弃）**：`hud.js` 的 `settingsPage.status` 模块级状态
+  （`drawPage` 每帧写回；⛔ 不每帧新建）：成功点（`applied:true`）清空；失败（`settings: 只读` /
+  `settings: <错误>`）**留到下一次操作或下一次成功**；**关闭页面不清**（状态行留在 HUD 上）。
 - **PROFILE 默认隐藏**（不画、也不挂 `key` ⇒ 不可命中）：按键 = 固定 **F9**，读数 =
   `game.overlayKeySeq`（单调按下沿计数；无源 ⇒ `undefined`）；模块级记住上一次的值，**变了才切换**
   （⛔ 当电平用）。显示时按钮画在面板**下方**（`y = panelY + panelH + PAD`，`key:"profile"`）。

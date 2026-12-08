@@ -4,7 +4,7 @@
 - type: req
 - status: done
 - parent: REQ-01M7T0VJPG2S0RZ1HNWW0HH3HY
-- verify: apps/emulator-lift/tests/ui_hud_script.cpp#ui-hud-script/settings-entry
+- verify: apps/emulator-lift/tests/ui_hud_script.cpp#ui-hud-script/fake-readings
 
 # overlay 版式：左中定位 / 去掉总帧数 / PROFILE 默认隐藏 — 已交付
 

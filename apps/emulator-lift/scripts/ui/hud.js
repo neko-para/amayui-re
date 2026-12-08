@@ -18,6 +18,8 @@
 //   ⛔ 没有 Date / Math.random（沙箱里也不存在）⇒ 同一份读数必然产出同一份 list（可测）。
 // ★ 发行件：同目录必须有 `kit.js` 与 `settings-page.js`（`import` 的相对解析以本文件所在目录为根）；
 //   缺任一与缺 hud 同属**加载期硬失败**（`--plugin hud` exit 2，错误里点名路径）。
+//   ★ `settings-page.js` 仍是本文件的**静态 import**（模块求值无副作用）；入口已废弃 ⇒ 它的
+//     `drawPage` / `hasSettings` **默认一次也不会被调用**（见下面的 `SETTINGS_ENABLED`）。
 // ★ 颜色：底 `#101820CC`（80% 不透明 —— 半透明底，画面还看得见）、字 `#EBFFEB`（不透明）。
 // ★ 版式（1280×720 参考像素；与 `src/ui/present_ui.h` 的 `kUiFontRefPx` 同一档字号）：
 //     四边内边距 PAD=8、字号 SIZE=16、
@@ -26,15 +28,24 @@
 //   ★ D4（2026-11-25 父级裁决）：面板**贴左、垂直居中** —— `x = 0`、
 //     `y = round((720 - panelH) / 2)`（面板高随行数变 ⇒ **每帧**重算）。
 //   第一行文本顶 = panelY + PAD；每行 `x = PAD`、`y = panelY + PAD + i*lineH`。
-//   面板是 **elements[0]**；命中区（`settings…` 那一行 / PROFILE 按钮）一律画在面板**之后**。
-// ★ 行序（**拿到才写**，⛔ 不占位 —— 没值的项整行省略；`settings…` **恒在最后一行**）：
+//   面板是 **elements[0]**；命中区（旧 `key:"settings"` 的透明 Rect / PROFILE 按钮）一律画在面板**之后**。
+// ★ 行序（**拿到才写**，⛔ 不占位 —— 没值的项整行省略）：
 //     mouse <x>,<y> · script <payload> · fps <一位小数> ·
 //     `worst 3s  wall=<一位小数>ms guest=<一位小数>ms|--> shim=<一位小数>ms` ·
-//     状态行（PROFILE 交互 / 设置入口）· `settings…`
+//     状态行（PROFILE 交互 / 设置回执）
+//   ★ 2026-12-09（用户裁决）：**设置入口已废弃** ⇒ `settings…` 行**不再画**（历史行序是
+//     … · 状态行 · `settings…`）。`SETTINGS_ENABLED = false` ⇒ 旧版式**不留空行**（面板高 = 实际行数）。
 //   ⛔ **没有** `frame <n>` 行（总帧数无诊断价值；2026-11-25 D4 删除）。
 //   ⛔ **没有** `raster` / `present` 两行（用户 2026-11-18 裁决：开 overlay 时是人在体验，
 //     不需要"哪条光栅 / 哪条呈现"这两个开关信息）。
-// ★ 设置入口：最后一行 `settings…`（16px / FG）+ 一条**透明命中 Rect**（`fill:"#00000000"`、
+// ★ **设置入口已废弃（2026-12-09 用户裁决）**：不再有游戏内设置开关 —— 设置走 **GUI 侧标准设置**
+//   （`amayui.json` 预检窗）/ CLI 仍可手改 `plugin-config.json`。⇒ `SETTINGS_ENABLED = false` 时
+//   **不画** `settings…` 行 · 不挂 `key:"settings"` 的透明命中 Rect · 不打开 `settings-page.js` 的页面 ·
+//   不每帧读 `hasSettings(h)` / `readSchema` / `config.domain("settings.schema").all()` ·
+//   也不因 `h.config` 缺失 / 不可用而写 `settings: 设置不可用|没有 appdata|没有注册设置` 状态行。
+//   下面这套入口 / 页面 / 状态行的代码**保留但不执行**（`if (SETTINGS_ENABLED)` 包住），
+//   只为回退 / 取证；`settings-page.js` 的绘图逻辑不改（`ui-settings-page` 仍单独判它）。
+// ★ 以下为**旧行为**（保留作历史 / 回退说明）：最后一行 `settings…`（16px / FG）+ 一条**透明命中 Rect**（`fill:"#00000000"`、
 //   `key:"settings"`）刚好盖住那一行。点击 ⇒ 打开二级页（`settings-page.js` 的 `drawPage`）；
 //   打开期间**不画 HUD 面板**，只画页面（`settings…` 行与 PROFILE 都不画；页面自己的 BACK 关闭）。
 //   ★ `h.config` **缺失**（`undefined`）⇒ **不打开**，状态行 `settings: 设置不可用`（宿主没接桥 /
@@ -72,7 +83,19 @@ const FG = "#EBFFEB";
 const BUTTON_W = 112;
 const BUTTON_H = 28;
 const PROFILE_LABEL = "overlay";  // `profile.begin(label)` 的 label
-/** 面板最后一行（设置入口）的文案。 */
+/**
+ * ★ **设置入口开关：已废弃（2026-12-09 用户裁决），默认 `false`。**
+ *
+ * 不再有**游戏内设置开关** —— 设置走 **GUI 侧标准设置**（`amayui.json` 预检窗）/ CLI 手改
+ * `plugin-config.json`。`false` 时下面全部不执行：
+ *   · 不画 `settings…` 行 / 不挂 `key:"settings"` 的透明命中 Rect；
+ *   · 不打开 / 不画 `settings-page.js` 的二级页；
+ *   · 不每帧调 `hasSettings(h)` / `readSchema` / `config.domain("settings.schema").all()`；
+ *   · 不因 `h.config` 缺失 / 不可用而写 `settings: …` 状态行。
+ * `true` = 旧行为（回退 / 取证；测试也要一起回退）。⛔ 这不是 CLI / 配置文件开关，只是本模块常量。
+ */
+const SETTINGS_ENABLED = false;
+/** 面板最后一行（设置入口）的文案。**入口已废弃** ⇒ 默认不画（`SETTINGS_ENABLED`）。 */
 const SETTINGS_LINE = "settings…";
 /** 设置入口的命中键（`ui.rect({key})`；透明 Rect 刚好盖住那一行）。 */
 const SETTINGS_KEY = "settings";
@@ -112,7 +135,7 @@ const NO_SETTINGS = "settings: 没有注册设置";
 // ★ 模块级状态（一个脚本实例 = 一份；渲染失败 / 关闭叠层时随实例一起丢弃）。
 //   `status` 一直留到下一次点击（⛔ 不按帧清：`frame` 是唯一时钟，按帧清会让"已复制"只闪一帧）。
 const profile = { running: false, status: "" };
-/** 设置二级页是否打开（D4）。 */
+/** 设置二级页是否打开（D4；入口已废弃 ⇒ `SETTINGS_ENABLED=false` 时恒 `false`）。 */
 let settingsOpen = false;
 /**
  * 上一帧的右键**电平**（只用来算按下沿；⛔ 不把它当右键 —— 电平每帧都为真）。
@@ -130,6 +153,8 @@ let rightClickEdge = false;
 let lastKeySeq;
 /**
  * 设置状态行（**模块级**，`settings-page.js` 的 `drawPage` 每帧把 `status` 写回这个对象）。
+ * ★ 入口已废弃 ⇒ `SETTINGS_ENABLED=false` 时**没有任何写入者**（不读 config、不打开页面）；
+ *   保留这个对象只为回退 / 取证（`settingsBlockedReason` / `drawSettingsPage` 仍引用它）。
  *
  * ★ ⛔ 不每帧新建（`const page = { status: "" }`）：那样 `applied:false` / `set` 抛错的回执
  *   只在自己那一帧可见（≈16ms，人看不见）—— 只读 appdata 下点开关就是"零反馈"。
@@ -294,7 +319,8 @@ function settingsBlockedReason(h) {
  * @param {HudHost} h
  */
 function drawHud(h) {
-  // ① 右键**按下沿**（先于任何交互）：设置页要的是"这一帧刚按下"，⛔ 不是电平（电平每帧都会返回）。
+  // ① 右键**按下沿**（先于任何交互）：旧设置页要的是"这一帧刚按下"，⛔ 不是电平（电平每帧都会返回）。
+  //    ★ 入口已废弃 ⇒ 默认没有消费者；仍照算（一行布尔、不画东西），只为让回退路径原样可用。
   //    来源 = `game.mouse.buttons.right`（插件侧 `ctx.game.mouse().buttons.right`）；没有读数源 ⇒ false。
   const mouseNow = h.mouse();
   const rightDown =
@@ -302,42 +328,47 @@ function drawHud(h) {
   rightClickEdge = rightDown && !lastRightDown;
   lastRightDown = rightDown;
 
-  // ② 读数 / 门（先于任何 draw）：F9 的显隐切换、设置入口、页面开关。
+  // ② 读数 / 门（先于任何 draw）：F9 的显隐切换；设置入口只在 `SETTINGS_ENABLED` 时存在。
   toggleProfileOnKey(h);
 
   const click = h.click;
-  // `h.config` 每帧现读：`available` 可能从 false 变 true（同一个 session 内）⇒ 才清那句状态。
-  const blocked = canOpen(h) ? "" : settingsBlockedReason(h);
-  const configReady = blocked === "";
-  // ★ 桥可用 ≠ 有东西可画：`settings.schema` 空表 ⇒ 打开就是**空白页**（⛔ 不造死控件）。
-  const settingsReady = configReady && hasSettings(h);
-  if (configReady &&
-      (settingsPage.status === NO_CONFIG || settingsPage.status === NO_APPDATA)) {
-    settingsPage.status = "";
-  }
-  if (settingsReady && settingsPage.status === NO_SETTINGS) settingsPage.status = "";
-
-  // 页开着 ⇒ 只画页面（HUD 面板 / `settings…` / PROFILE 都不画）。
-  if (settingsOpen) {
-    if (!settingsReady) {
-      // 桥在这一帧断了 / 注册表空了（例如 appdata 被撤 / 插件全退）：回到 HUD + 一行原因。
-      settingsOpen = false;
-      settingsPage.status = configReady ? NO_SETTINGS : blocked;
-    } else if (drawSettingsPage(h)) {
-      return;
+  // ★ 设置入口已废弃（2026-12-09）：下面这一整段（`canOpen` / `hasSettings` / `readSchema` /
+  //   `settings.schema` / 页面开关 / `settings: …` 状态行）**保留但不执行**，只为回退 / 取证。
+  //   ⇒ 默认不会每帧调 `hasSettings(h)`、不会打开 / 画 `settings-page.js` 的页面。
+  if (SETTINGS_ENABLED) {
+    // `h.config` 每帧现读：`available` 可能从 false 变 true（同一个 session 内）⇒ 才清那句状态。
+    const blocked = canOpen(h) ? "" : settingsBlockedReason(h);
+    const configReady = blocked === "";
+    // ★ 桥可用 ≠ 有东西可画：`settings.schema` 空表 ⇒ 打开就是**空白页**（⛔ 不造死控件）。
+    const settingsReady = configReady && hasSettings(h);
+    if (configReady &&
+        (settingsPage.status === NO_CONFIG || settingsPage.status === NO_APPDATA)) {
+      settingsPage.status = "";
     }
-  }
+    if (settingsReady && settingsPage.status === NO_SETTINGS) settingsPage.status = "";
 
-  // 设置入口：最后一行那一块透明 Rect 的命中键。config 不可用 / 注册表空 ⇒ 不打开、留一句状态。
-  // ★ 打开**不**清状态：失败回执要留到下一次操作（页面里那一行也会显示它）。
-  if (click !== undefined && click.key === SETTINGS_KEY) {
-    if (!configReady) {
-      settingsPage.status = blocked;
-    } else if (!settingsReady) {
-      settingsPage.status = NO_SETTINGS;
-    } else {
-      settingsOpen = true;
-      if (drawSettingsPage(h)) return;  // 同一帧就换绘制面（点开不延迟一帧）
+    // 页开着 ⇒ 只画页面（HUD 面板 / `settings…` / PROFILE 都不画）。
+    if (settingsOpen) {
+      if (!settingsReady) {
+        // 桥在这一帧断了 / 注册表空了（例如 appdata 被撤 / 插件全退）：回到 HUD + 一行原因。
+        settingsOpen = false;
+        settingsPage.status = configReady ? NO_SETTINGS : blocked;
+      } else if (drawSettingsPage(h)) {
+        return;
+      }
+    }
+
+    // 设置入口：最后一行那一块透明 Rect 的命中键。config 不可用 / 注册表空 ⇒ 不打开、留一句状态。
+    // ★ 打开**不**清状态：失败回执要留到下一次操作（页面里那一行也会显示它）。
+    if (click !== undefined && click.key === SETTINGS_KEY) {
+      if (!configReady) {
+        settingsPage.status = blocked;
+      } else if (!settingsReady) {
+        settingsPage.status = NO_SETTINGS;
+      } else {
+        settingsOpen = true;
+        if (drawSettingsPage(h)) return;  // 同一帧就换绘制面（点开不延迟一帧）
+      }
     }
   }
 
@@ -366,7 +397,7 @@ function drawHud(h) {
     }
   }
 
-  // ④ 读数行（D4 的行序；`settings…` 恒在最后一行）。
+  // ④ 读数行（D4 的行序；设置入口废弃后 `settings…` **不再占一行**）。
   const lines = [];
   const mouse = mouseNow;
   if (mouse !== undefined) lines.push("mouse " + mouse.x + "," + mouse.y);
@@ -396,14 +427,14 @@ function drawHud(h) {
                " shim=" + worst.shim_ms.toFixed(1) + "ms");
   }
   // ★ 状态行参与面板尺寸（它是一行 HUD 文本）。PROFILE 的状态优先（它是一次点击的直接回执）；
-  //   设置那句在它空着时才显示。
+  //   设置那句只在 `SETTINGS_ENABLED` 时才可能显示（入口废弃 ⇒ 默认整条不出现）。
   if (profile.status !== "") {
     lines.push(profile.status);
-  } else if (settingsPage.status !== "") {
+  } else if (SETTINGS_ENABLED && settingsPage.status !== "") {
     lines.push(settingsPage.status);
   }
-  // ★ `settings…` 恒在最后一行（D4）—— 设置入口的可点击文案。
-  lines.push(SETTINGS_LINE);
+  // ★ `settings…` 曾是最后一行（D4）—— 入口已废弃 ⇒ 默认**不画、也不留空行**。
+  if (SETTINGS_ENABLED) lines.push(SETTINGS_LINE);
 
   // ⑤ 面板 + 文本（面板是 elements[0]；贴左、垂直居中）。
   const lineH = Math.max(SIZE + 4, h.measure("Ag", SIZE).h + 2);
@@ -420,8 +451,11 @@ function drawHud(h) {
     h.text({ x: PAD, y: panelY + PAD + i * lineH, text: lines[i], size: SIZE, color: FG });
   }
   // ⑥ 设置入口：透明命中 Rect 刚好盖住**最后一行**（画在面板之后 ⇒ 不遮文本、可命中）。
-  const settingsY = panelY + PAD + (lines.length - 1) * lineH;
-  h.rect({ x: 0, y: settingsY, w: panelW, h: lineH, fill: "#00000000", key: SETTINGS_KEY });
+  //    入口已废弃 ⇒ 默认**不画**这个 Rect（`key:"settings"` 不再存在 ⇒ 点不到任何东西）。
+  if (SETTINGS_ENABLED) {
+    const settingsY = panelY + PAD + (lines.length - 1) * lineH;
+    h.rect({ x: 0, y: settingsY, w: panelW, h: lineH, fill: "#00000000", key: SETTINGS_KEY });
+  }
 
   // ⑦ PROFILE：默认不画（也不挂 key）；F9 打开后画在面板**下方**。只画外观 —— 副作用已在 ③ 做完。
   if (profileVisible) {

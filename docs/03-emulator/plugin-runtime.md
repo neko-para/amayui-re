@@ -803,9 +803,9 @@ struct Context {
     只是选错了门。⇒ 它挡的仍是"把对象存下来、离开 render / 回调再调"，⛔ 不是安全边界；
     要真收紧得换帧令牌 / 弱引用表。
   · ⚠ **`--overlay` 预设模式（= `--plugin hud`）没有设置声明**：预设的 hud 不在 `registerPlugin`
-    里写 `settings` ⇒ `settings.schema` 是**空表** ⇒ 即使 `--appdata` 可用，点 `settings…`
-    也只留一行 `settings: 没有注册设置`（⛔ 不打开一张只有 `SETTINGS` + live + `BACK` 的空白页）；
-    没有 `--appdata` 时更早一步停在 `settings: 没有 appdata`。要有设置面就显式
+    里写 `settings` ⇒ `settings.schema` 是**空表**。★ **2026-12-09 起游戏内设置入口已废弃**
+    （`hud.js` 的 `SETTINGS_ENABLED = false`）⇒ 空表不再产生任何 HUD 页面 / 文案；设置走
+    **GUI 侧标准设置** / CLI 手改 `plugin-config.json`。要有"插件自报设置面"就显式
     `--plugin field-point-visible --appdata <根>`（它自己在 module 顶层声明 `settings`）。
 - **`ctx.input.status(id)`**：`queued/applied/failed/unknown`；click 只保证入队，完成要查询。
 - **`ctx.finish(code, reason)`**：结束当前 Run（可映射历史 exit 5）；**`ctx.quit()`** 请求宿主停机；

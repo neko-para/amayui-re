@@ -416,7 +416,8 @@ void caseCloseNoStopAfterThirtyFrames() {
 // ★ 读数与 `SdlWindow::drawOverlay` 同源（本窗口**第一次** Present）：
 //   `notePresentTime()` 在 `drawOverlay` 之前 ⇒ `fps` 有值（最近 1 s 的 Present 次数）；
 //   没有挂 `WindowManager` ⇒ 没有 `mouse` 行；没有 `Machine` ⇒ 没有 `script` / `worst` 行。
-//   ⇒ 本夹具的面板 = `fps <n>` + `settings…`。★ 只取 **x / y**（宽高随 fps 位数变，不参与判据）。
+//   ⇒ 本夹具的面板 = `fps <n>`（设置入口已于 2026-12-09 废弃 ⇒ 没有 `settings…` 行）。★ 只取
+//   **x / y**（宽高随 fps 位数变，不参与判据）。
 // =====================================================================================
 struct PanelGeom {
     int x = 0;  // 面板左上角（窗口像素）
