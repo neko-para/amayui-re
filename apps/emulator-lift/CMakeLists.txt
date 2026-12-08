@@ -22,6 +22,19 @@ option(LIFT_INSTRUMENT
 #   ⛔ 不要改成某个 target 的 PUBLIC 定义。
 add_compile_definitions(LIFT_INSTRUMENT=$<BOOL:${LIFT_INSTRUMENT}>)
 
+# ★ **D3D9 / D3DX9 逐调用日志：编译期开关，默认 OFF**（用户 2026-12-09 裁决）。
+#   · OFF = 产品二进制里**没有**这 279 个调用点（宏展开成 `(void)sizeof(discard(...))`：
+#     调用消失、实参不求值）；默认档的 `*Warn` / `*Trap` / 一次性 readout **不受影响**。
+#   · ON  = `-DLIFT_D3D9_LOG=ON` 重配 + 重建；逐调用行仍是 `Debug` 级 ⇒ **还要** `--log-level debug`。
+#   ⛔ 缺省值**不按** `CMAKE_BUILD_TYPE` / `LIFT_INSTRUMENT` / `LIFT_BUILD_TESTS` 推：它就是 OFF，
+#     要取证面就显式开回来（同一棵树 reconfigure + 重建）；这样"我那个 exe 是哪一档"不靠猜。
+#   ★ 目录级（与 `LIFT_INSTRUMENT` 同一个落点）：8 个 TU 分布在不同 target 上，必须口径一致。
+#   ⚠ 改这一行会改变所有 TU 的编译命令行 ⇒ 切档 = 一次全量重建（§12.3 的同一棵 `out/`）。
+option(LIFT_D3D9_LOG
+    "Compile per-call D3D9/D3DX9 logging (Debug tier; OFF = call sites vanish)"
+    OFF)
+add_compile_definitions(LIFT_D3D9_LOG=$<BOOL:${LIFT_D3D9_LOG}>)
+
 # ---- 测试开关：`OFF` ⇒ 只构建产品二进制（不编测试 target / 不注册 CTest）----
 # ★ 缺省值随仪器开关走：ON ⇒ 测试 ON（现有门禁一条不改）；OFF ⇒ 测试 OFF
 #   （发布 / 体验档按设计本来就只构建产品；这样也不再有"OFF + 测试"的 4 条已知红）。

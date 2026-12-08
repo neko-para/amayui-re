@@ -4,8 +4,10 @@
  *
  * 背景：2026-11-23 的 shim-fast 批次把四个固定税从热 shim 上砍掉（读数见
  * `.tmp/shim-fast/report.md`）：
- *   ① 每次调用一次 `snprintf` 前缀（`d3d9Log` / `d3dxLog` / `shimVPrintAt`）——
- *      默认 `warn` 下 Info 不可见，旧形状每次调用都白拼一次前缀；
+ *   ① 每次调用一次 `snprintf` 前缀（`d3d9LogImpl` / `d3dxLogImpl` / `shimVPrintAt`）——
+ *      默认 `warn` 下逐调用日志（Debug）不可见，旧形状每次调用都白拼一次前缀；
+ *      ★ `*Log` 的**函数体**现在在 `#if LIFT_D3D9_LOG_ON` 里（默认 OFF ⇒ 编译期不存在，调用点也是
+ *      `(void)sizeof(discard(...))`）；本守卫读**源码文本** ⇒ 认的是 ON 分支里的 `*LogImpl` 签名。
  *   ② 每次调用一次整份 `ShimDef` 拷贝（两个 `std::string`）——
  *      `ShimCallDef` 只拷 POD，`module` / `name` 指向 `defs_`（`std::deque`，引用稳定）里的字符串；
  *   ③ 每次调用一次设备解析 —— `SetRenderState` / `SetSamplerState` 只要 `state` EA，
@@ -69,8 +71,8 @@ function assertGateBeforeSnprintf(file, signature, label) {
 }
 
 test('log 前缀门：可见性判定在 snprintf 之前', () => {
-  assertGateBeforeSnprintf('apps/emulator-lift/src/win32-shim/d3d9.cpp', 'void d3d9Log(', 'shims/d3d9.cpp d3d9Log');
-  assertGateBeforeSnprintf('apps/emulator-lift/src/win32-shim/d3dx9.cpp', 'void d3dxLog(', 'shims/d3dx9.cpp d3dxLog');
+  assertGateBeforeSnprintf('apps/emulator-lift/src/win32-shim/d3d9.cpp', 'void d3d9LogImpl(', 'shims/d3d9.cpp d3d9LogImpl');
+  assertGateBeforeSnprintf('apps/emulator-lift/src/win32-shim/d3dx9.cpp', 'void d3dxLogImpl(', 'shims/d3dx9.cpp d3dxLogImpl');
   assertGateBeforeSnprintf('apps/emulator-lift/src/win32-shim/register.h', 'inline void shimVPrintAt(',
     'shims/register.h shimVPrintAt');
 });

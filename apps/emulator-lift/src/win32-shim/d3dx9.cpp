@@ -27,6 +27,7 @@
 #include <vector>
 
 #include "core/com.h"
+#include "core/d3d_log.h"
 #include "core/log.h"
 #include "win32-obj/d3d9.h"
 #include "win32-obj/d3dx9_sprite.h"
@@ -63,7 +64,10 @@ void d3dxWarn(const char* method, const char* fmt, ...) {
     va_end(ap);
 }
 
-void d3dxLog(const char* method, const char* fmt, ...) {
+// ★ 逐调用日志 = **编译期开关** `LIFT_D3D9_LOG`（`core/d3d_log.h`），**默认 OFF**：
+//   OFF 档调用点整体消失（实参不求值）；ON 档 + `--log-level debug` 才可见。
+#if LIFT_D3D9_LOG_ON
+[[maybe_unused]] void d3dxLogImpl(const char* method, const char* fmt, ...) {
     // ★ 先判可见性、再拼前缀：`d3dxLog` 在若干 hot 路径上每次调用都走
     //   （逐调用日志在 Debug ⇒ 默认 warn 下不可见）。
     if (!logVisible(LogLevel::Debug, LogD3dx9)) return;
@@ -74,6 +78,10 @@ void d3dxLog(const char* method, const char* fmt, ...) {
     logV(LogLevel::Debug, LogD3dx9, prefix, fmt, ap);
     va_end(ap);
 }
+#define d3dxLog(...) d3dxLogImpl(__VA_ARGS__)
+#else
+#define d3dxLog(...) ((void)sizeof(::lift::d3d_log_detail::discard(__VA_ARGS__)))
+#endif
 
 // 诊断：把 "w×h / D3DFORMAT / 预计像素字节" 拼成一句（所有建纹理失败路径共用）。
 // ★ 字节数用与 `SurfaceArena::create` **同一条**公式（`(w*bpp+3)&~3` 后乘 h），

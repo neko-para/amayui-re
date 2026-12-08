@@ -18,6 +18,7 @@
 #include "core/exec.h"
 #include "core/heap.h"
 #include "core/image.h"
+#include "core/d3d_log.h"
 #include "core/log.h"
 #include "core/memory.h"
 #include "core/pe_resource.h"
@@ -107,7 +108,9 @@ float rdGuestF32(X86& cpu, std::uint32_t ea) {
 }
 
 // 日志前缀与 d3dx9.cpp 同形（`[d3dx9] <what>: `）；逐调用日志在 Debug（默认 warn 下不可见）
-void fxLog(const char* what, const char* fmt, ...) {
+// ★ 逐调用日志 = **编译期开关** `LIFT_D3D9_LOG`（`core/d3d_log.h`），**默认 OFF**：OFF 档调用点整体消失。
+#if LIFT_D3D9_LOG_ON
+[[maybe_unused]] void fxLogImpl(const char* what, const char* fmt, ...) {
     if (!logVisible(LogLevel::Debug, LogD3dx9)) return;  // 先判可见性再拼前缀（口径同 shims/d3dx9.cpp）
     char prefix[256];
     std::snprintf(prefix, sizeof(prefix), "[d3dx9] %s: ", what ? what : "?");
@@ -116,6 +119,10 @@ void fxLog(const char* what, const char* fmt, ...) {
     logV(LogLevel::Debug, LogD3dx9, prefix, fmt, ap);
     va_end(ap);
 }
+#define fxLog(...) fxLogImpl(__VA_ARGS__)
+#else
+#define fxLog(...) ((void)sizeof(::lift::d3d_log_detail::discard(__VA_ARGS__)))
+#endif
 
 void fxWarn(const char* what, const char* fmt, ...) {
     if (!logVisible(LogLevel::Warn, LogD3dx9)) return;  // 同上

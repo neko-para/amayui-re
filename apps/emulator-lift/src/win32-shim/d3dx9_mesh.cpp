@@ -69,6 +69,7 @@
 #include "core/exec.h"
 #include "core/guest_call.h"
 #include "core/heap.h"
+#include "core/d3d_log.h"
 #include "core/log.h"
 #include "core/memory.h"
 #include "core/x86.h"
@@ -94,7 +95,10 @@ using d3dx9::kOk;
 // ★ 为什么不共享：那些 helper 在 `d3dx9.cpp` 的匿名 namespace 里（别的 TU 链接不到）。
 //   复制的是**同一条停机语义**（stderr + 寄存器 + stop_why + stop_kind + 计数），不是业务规则。
 // =====================================================================================
-void meshLog(const char* method, const char* fmt, ...) {
+// ★ 逐调用日志 = **编译期开关** `LIFT_D3D9_LOG`（`core/d3d_log.h`），**默认 OFF**：
+//   OFF 档调用点整体消失（实参不求值）；ON 档 + `--log-level debug` 才可见。
+#if LIFT_D3D9_LOG_ON
+[[maybe_unused]] void meshLogImpl(const char* method, const char* fmt, ...) {
     // ★ 逐调用日志在 Debug ⇒ 默认 warn 下不可见；先判可见性再拼前缀（同 `d3dxLog`）。
     if (!logVisible(LogLevel::Debug, LogD3dx9)) return;
     char prefix[256];
@@ -104,6 +108,10 @@ void meshLog(const char* method, const char* fmt, ...) {
     logV(LogLevel::Debug, LogD3dx9, prefix, fmt, ap);
     va_end(ap);
 }
+#define meshLog(...) meshLogImpl(__VA_ARGS__)
+#else
+#define meshLog(...) ((void)sizeof(::lift::d3d_log_detail::discard(__VA_ARGS__)))
+#endif
 
 void meshWarn(const char* method, const char* fmt, ...) {
     if (!logVisible(LogLevel::Warn, LogD3dx9)) return;

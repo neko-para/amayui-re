@@ -32,6 +32,7 @@
 #include "core/memory.h"
 #include "host/present.h"
 #include "core/surface.h"
+#include "core/d3d_log.h"
 #include "core/log.h"
 #include "core/x86.h"
 
@@ -95,7 +96,10 @@ constexpr std::uint32_t kDvMagicValue = 0x31443944u;  // 'D9D1'
 // ★ **先判可见性，再拼前缀**（`REQ-01M7FRXZ3K23M0WVTJQ9NNN35B` 第 2 项）：逐调用日志在 Debug，
 //   默认日志级别下不可见，而 `setRenderState` 这类热路径**每次调用**都要走一遍这里 ⇒ 原来每次都白做一次 `snprintf`。
 //   实测 260,675 次 × ~0.7 µs ≈ 180 ms。⛔ 输出文本与门控行为一个字都不变（判据仍是 `logVisible`）。
-void d3d9Log(const char* what, const char* fmt, ...) {
+// ★ 逐调用日志 = **编译期开关** `LIFT_D3D9_LOG`（`core/d3d_log.h`），**默认 OFF**：
+//   OFF 档调用点整体消失（实参不求值）；ON 档 + `--log-level debug` 才可见。
+#if LIFT_D3D9_LOG_ON
+[[maybe_unused]] void d3d9LogImpl(const char* what, const char* fmt, ...) {
     if (!logVisible(LogLevel::Debug, LogD3d9)) return;
     char prefix[256];
     std::snprintf(prefix, sizeof(prefix), "[d3d9] %s: ", what ? what : "?");
@@ -104,6 +108,10 @@ void d3d9Log(const char* what, const char* fmt, ...) {
     logV(LogLevel::Debug, LogD3d9, prefix, fmt, ap);
     va_end(ap);
 }
+#define d3d9Log(...) d3d9LogImpl(__VA_ARGS__)
+#else
+#define d3d9Log(...) ((void)sizeof(::lift::d3d_log_detail::discard(__VA_ARGS__)))
+#endif
 
 // 契约级失败（guest 违约）用它：默认 warn 级别就看得见（逐调用 Debug 要 `--log-level debug`）。
 void d3d9Warn(const char* what, const char* fmt, ...) {
@@ -1116,7 +1124,9 @@ std::uint32_t present(X86& cpu, const DeviceInfo& dev, std::string* why) {
     //   · `LIFT_PRESENT_EAGER=1`：强制旧行为（Phase A 的回退开关，缺省不设）。
     const char* eager_env = std::getenv("LIFT_PRESENT_EAGER");
     const bool eager = eager_env != nullptr && std::strcmp(eager_env, "1") == 0;
-    const bool want_stats = logVisible(LogLevel::Debug, LogD3d9);
+    // ★ 编译期开关先参与：OFF 档 `want_stats` 是常量 false ⇒ 整幅直方图连代码都不留
+    //   （否则 OFF 档 + `--log-level debug` 会白付 ~54 ms/帧，而输出根本不可能出现）。
+    const bool want_stats = LIFT_D3D9_LOG_ON && logVisible(LogLevel::Debug, LogD3d9);
     const bool want_hash = want_stats || eager;
     const PresentSink* sink = m->presenter().sink();
     const bool want_guest = eager || want_hash || !dump_path.empty() ||

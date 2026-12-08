@@ -62,6 +62,7 @@
 #include "core/memory.h"
 #include "host/pixel_format.h"
 #include "core/surface.h"
+#include "core/d3d_log.h"
 #include "core/log.h"
 #include "core/x86.h"
 
@@ -417,9 +418,12 @@ constexpr std::uint32_t kIbHeader = 28;
 constexpr std::uint32_t kIbMagicValue = 0x30394249u;  // 'IB09'
 constexpr std::uint32_t kMaxBufferBytes = 64u * 1024u * 1024u;
 
+// ★ 逐调用日志 = **编译期开关** `LIFT_D3D9_LOG`（`core/d3d_log.h`），**默认 OFF**：
+//   OFF 档调用点整体消失（实参不求值）；ON 档 + `--log-level debug` 才可见。
 // ★ **先判可见性，再拼前缀**（`REQ-01M7FRXZ3K23M0WVTJQ9NNN35B` 第 2 项）：与 `d3d9Log` 同形。
 //   逐调用日志在 Debug，默认级别下不可见 ⇒ 原实现每次都白做一次 `snprintf`。⛔ 输出文本与门控行为不变。
-void pipeLog(const char* what, const char* fmt, ...) {
+#if LIFT_D3D9_LOG_ON
+[[maybe_unused]] void pipeLogImpl(const char* what, const char* fmt, ...) {
     if (!logVisible(LogLevel::Debug, LogD3d9)) return;
     char prefix[256];
     std::snprintf(prefix, sizeof(prefix), "[d3d9] %s: ", what ? what : "?");
@@ -428,6 +432,10 @@ void pipeLog(const char* what, const char* fmt, ...) {
     logV(LogLevel::Debug, LogD3d9, prefix, fmt, ap);
     va_end(ap);
 }
+#define pipeLog(...) pipeLogImpl(__VA_ARGS__)
+#else
+#define pipeLog(...) ((void)sizeof(::lift::d3d_log_detail::discard(__VA_ARGS__)))
+#endif
 
 // ★ **默认级别可见**的告警（`warn` 是默认日志级别；`LogLevel::Debug` 默认看不见 ⇒ ⛔ 不能拿
 //   `pipeLog` 报"身份不符"这类"本会静默采错数据"的事件）。

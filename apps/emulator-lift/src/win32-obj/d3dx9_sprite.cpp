@@ -35,6 +35,7 @@
 #include "core/memory.h"
 #include "host/pixel_format.h"
 #include "core/surface.h"
+#include "core/d3d_log.h"
 #include "core/log.h"
 #include "core/x86.h"
 
@@ -157,7 +158,10 @@ constexpr std::uint32_t kRectBytes = 16u;              // RECT = 4 个 LONG
 constexpr std::uint32_t kVec3Bytes = 12u;              // D3DXVECTOR3 = 3 个 float
 constexpr std::uint32_t kMatrixBytes = 64u;            // D3DXMATRIX = 16 个 float
 
-void spriteLog(const char* what, const char* fmt, ...) {
+// ★ 逐调用日志 = **编译期开关** `LIFT_D3D9_LOG`（`core/d3d_log.h`），**默认 OFF**：
+//   OFF 档调用点整体消失（实参不求值）；ON 档 + `--log-level debug` 才可见。
+#if LIFT_D3D9_LOG_ON
+[[maybe_unused]] void spriteLogImpl(const char* what, const char* fmt, ...) {
     // ★ 先判可见性、再拼前缀（口径同 `shims/d3d9.cpp`）：`spriteLog` 在 Begin/End/Draw 的
     //   热路径上每次调用都走，逐调用日志在 Debug ⇒ 默认 `warn` 下不可见、旧形状每次白做一次 `snprintf`。
     //   ⚠ `spriteWarn` **不**在这里加门：它先做限流计数（副作用），必须先跑完。
@@ -169,6 +173,10 @@ void spriteLog(const char* what, const char* fmt, ...) {
     logV(LogLevel::Debug, LogD3dx9, prefix, fmt, ap);
     va_end(ap);
 }
+#define spriteLog(...) spriteLogImpl(__VA_ARGS__)
+#else
+#define spriteLog(...) ((void)sizeof(::lift::d3d_log_detail::discard(__VA_ARGS__)))
+#endif
 
 // ★ **默认级别可见**的告警（默认日志级别是 `warn`；逐调用 `Debug` 默认看不见）。
 //   用途：批次里缓存的纹理身份对不上 ⇒ 这个精灵**被跳过** —— 那正是"本会静默采错像素"的事件，

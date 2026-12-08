@@ -31,6 +31,7 @@
 #include <vector>
 
 #include "core/com.h"
+#include "core/d3d_log.h"
 #include "core/log.h"
 #include "win32-obj/d3d9.h"
 #include "win32-obj/d3d9_pipeline.h"
@@ -70,7 +71,11 @@ constexpr std::uint8_t kIidIndexBuffer9[16] = {0x5E, 0xD6, 0x9D, 0x7C, 0xF7, 0xD
 //   （那不是 loud trap，是野指针）。⇒ 用一条 `fn = nullptr` 的哨兵把 vtable 撑到接口的**真实大小**。
 constexpr std::uint32_t kLastDeviceSlotOffset = 0x1D8u;
 
-void d3d9Log(const char* method, const char* fmt, ...) {
+// ★ 逐调用日志 = **编译期开关** `LIFT_D3D9_LOG`（`core/d3d_log.h`），**默认 OFF**：
+//   OFF 档调用点整体消失（实参不求值）；ON 档 + `--log-level debug` 才可见（级别仍是 Debug）。
+//   ⛔ 门只包逐调用 helper；`d3d9Warn` / `d3d9Trap` 在门**外**（默认档必须看得见）。
+#if LIFT_D3D9_LOG_ON
+[[maybe_unused]] void d3d9LogImpl(const char* method, const char* fmt, ...) {
     // ★ 先判可见性、再拼前缀（口径同 `runtime/d3d9.cpp`）：`SetRenderState` 这类热路径每次成功
     //   都调这里，逐调用日志在 Debug ⇒ 默认 `warn` 下不可见，旧形状每次都白做一次 `snprintf`。
     if (!logVisible(LogLevel::Debug, LogD3d9)) return;
@@ -81,6 +86,10 @@ void d3d9Log(const char* method, const char* fmt, ...) {
     logV(LogLevel::Debug, LogD3d9, prefix, fmt, ap);
     va_end(ap);
 }
+#define d3d9Log(...) d3d9LogImpl(__VA_ARGS__)
+#else
+#define d3d9Log(...) ((void)sizeof(::lift::d3d_log_detail::discard(__VA_ARGS__)))
+#endif
 
 // ★ **默认级别可见**的告警（`warn` 是默认日志级别；`d3d9Log` 是 Debug，默认看不见）。
 //   用于"资源耗尽 / 状态块没能恢复"这类**本会静默**的事件（与流水线的 `pipeWarn` 同口径）。
@@ -1329,7 +1338,9 @@ void shimDrawIndexedPrimitiveUP(X86& cpu, ShimCall& call) {
 // ★ QueryInterface 只认 IUnknown：本作不 QI 状态块；IID_IDirect3DStateBlock9 未取证，
 //   ⛔ 不按记忆编 GUID（真要 QI 时先取证）。
 // ---------------------------------------------------------------------------------------
-void d3d9LogDebug(const char* method, const char* fmt, ...) {
+// ★ 与 `d3d9Log` 同一档（逐调用 Debug）：同受编译期开关 `LIFT_D3D9_LOG` 管，默认 OFF。
+#if LIFT_D3D9_LOG_ON
+[[maybe_unused]] void d3d9LogDebugImpl(const char* method, const char* fmt, ...) {
     if (!logVisible(LogLevel::Debug, LogD3d9)) return;  // 先判可见性再拼前缀（同上）
     char prefix[256];
     std::snprintf(prefix, sizeof(prefix), "[d3d9] %s: ", method ? method : "?");
@@ -1338,6 +1349,10 @@ void d3d9LogDebug(const char* method, const char* fmt, ...) {
     logV(LogLevel::Debug, LogD3d9, prefix, fmt, ap);
     va_end(ap);
 }
+#define d3d9LogDebug(...) d3d9LogDebugImpl(__VA_ARGS__)
+#else
+#define d3d9LogDebug(...) ((void)sizeof(::lift::d3d_log_detail::discard(__VA_ARGS__)))
+#endif
 
 // 状态块句柄的 serial：进程内**只增不复用**（0 保留 = 未分配）。宿主快照表的键。
 // ⛔ 不用 `ComRegistry::generationOf`：那个每个 registry 各自从 1 起（跨 Machine 会撞）。
