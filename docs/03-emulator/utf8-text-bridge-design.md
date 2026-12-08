@@ -1,8 +1,8 @@
 # 插件 HUD UTF-8 文本：指令 → 宿主 shim 桥接设计
 
-> 日期 2026-12-08（rev7：对齐 fork **已实际拆除** —— 迁移序列去掉"暂留 0x3f1"、退役清单按执行读数、
-> 需求单已由独立步骤更新）· 范围：`apps/emulator-lift`（AOT 臂）· `scripts/plugin-bins` · **设计稿，不实现** ·
-> 基线 `HEAD=0f20203b`；本轮 `git status` 18 项（16 tracked 变更 = 15 fork 退役 + 需求单，加 2 设计稿）。
+> 日期 2026-12-08（rev8：状态对齐 —— 实现已提交 `c87f8cf5`、中文资源 E2E 通过；rev7 曾对齐 fork **已实际拆除**、
+> 迁移序列去掉"暂留 0x3f1"、退役清单按执行读数）· 范围：`apps/emulator-lift`（AOT 臂）· `scripts/plugin-bins` ·
+> **设计合同（2026-12-08 已实现；构建/CTest/E2E 见需求单）** · 基线 `HEAD=0f20203b`；rev7 轮 `git status` 18 项（16 tracked = 15 fork 退役 + 需求单，加 2 设计文档）。
 > 证据：`已核` = EA / `文件:行` / 当日实测，`待核` 见 §11.2；⛔ 不引 `data/spec/**`。
 > **P0（权威）**：错误用法**不定义、不诊断、不 warn、不特判**。用户 2026-12-08：不做 D3D filter；一条私有指令桥到
 > 宿主实现侧；**加 `AmayuiCN` 开关让名字也走桥接**；参数按引擎操作数语义取值。
@@ -246,20 +246,20 @@ shim **自己实现**这两个解析器（⛔ 不调 `sub_41BF50` / `sub_41B640`
 - **长度 / schema 的判定面**：长度不是 opcode 的硬编码属性，是 handler 按 `cmd` 写出的；**汇编器是 `cmd` schema 的唯一
   静态真源**，handler 表必须与它一致（§2.1）。不一致是缺陷（不是兼容性差异），由 §2.1 的构建期脚本 / CTest 逐项比对兜住。
 
-**迁移序列（顺序即安全；⛔ 不要跳步）** —— 起点是**fork 已退役的现状**（HUD 已还原成 stock `0x204`/CP932、无 `draw-utf8`，`0x3f1` 条目已删），所以**没有"暂留 `0x3f1`"**这一步：
+**迁移序列（顺序即安全；⛔ 不要跳步）** —— **状态（2026-12-08）：步骤 1–6 已全部实现（`c87f8cf5`；E2E 见 §11.2）**；
+全量 107 CTest 未跑，`cmd=1` 仍未实现。起点是**fork 已退役的现状**（HUD 已还原成 stock `0x204`/CP932、无 `draw-utf8`，`0x3f1` 条目已删），所以**没有"暂留 `0x3f1`"**这一步：
 
-1. `tools/plugin-bins.mjs`：给 HUD 条目**追加** `0x3f2` 与一张 **`cmd → argc / 参数种类` 表**（本轮只有 `0 → 10`；
-   汇编器读到 `cmd` 后按表切参数，**未知 `cmd` / 个数或种类不符在汇编期报错、不生成 BIN**）。⚠ **当前
-   `extraOpcodes` 只支持固定 `argc`**（`OpcodeDef.argc: number`，`asm/opcodes.mts:42-49`）⇒ per-cmd 表是**要加的
-   增量能力**，不是已就绪：扩 `OpcodeDef`（per-cmd argc）或给 MJS 条目加 per-entry `cmdSchema` 再展开；⛔ 只登记
-   `{opcode: 0x3f2, argc: 10}` 不算能表达 `cmd=1`。
-2. AOT 侧实装 `0x3F2` shim + 桩 + 表项 patch；handler 的 cmd 表**镜像**步骤 1 的表，只装 `0`（`1` 未实现，不装）；
+1. `tools/plugin-bins.mjs`：HUD 条目**已追加** `0x3f2` 与一张 **`cmd → argc / 参数种类` 表**（只有 `0 → 10`；
+   汇编器读到 `cmd` 后按表校验参数，**未知 `cmd` / 个数或种类不符在汇编期报错、不生成 BIN**）。**已实现（2026-12-08）**：
+   走 per-entry `cmdSchema`（`OpcodeDef.argc` 仍是固定值，`asm/opcodes.mts:42-49`）；per-cmd argc 是**将来能力**，
+   ⛔ 只登记 `{opcode: 0x3f2, argc: 10}` 不算能表达 `cmd=1`；`cmd=1` 不装。
+2. AOT 侧**已实装（2026-12-08）** `0x3F2` shim + 桩 + 表项 patch；handler 的 cmd 表**镜像**步骤 1 的表，只装 `0`（`1` 未实现，不装）；
    **`0x3F0` 的 `pluginTextOpcodeProbe` 保留**（POC 继续 patch 自己的表项，`plugin-text-probe.ts` 不动）——两个 probe
    并存或改成 per-opcode 表，⛔ 不要让新产品槽的 probe 替换它。
-3. 改 `HUD.asm.txt` 成 §7 的五条指令；删 `i075/76/77`、`concat`/`set-string`、名字的 `draw-string`。
-4. `node tools/plugin-bins.mjs HUD`（往返自检）→ 端到端三行验收（**文字能出现即可**；⛔ 不做 SAVE20/22 像素对比）。
+3. `HUD.asm.txt` **已改成** §7 的五条指令（2026-12-08）；删 `i075/76/77`、`concat`/`set-string`、名字的 `draw-string`。
+4. `node tools/plugin-bins.mjs HUD`（往返自检）**已通过** → 端到端三行验收**已通过**（2026-12-08，SAVE20/22；⚠ 只判文字出现，⛔ 不做像素对比）。
 5. **已完成（2026-12-08 退役轮，§9）**：`0x3f1` 条目与 HUD 的 `draw-utf8` / fork 调用点已删、`HUD.asm.txt` 已还原成 stock；整套 fork 退役按 §9 独立执行，**不是本桥接的实现步骤**。
-6. 汇编器夹具 `packages/age-format/test/asm-utf8.test.mjs:39-43` 的 `0x3F0 argc 5` 是**夹具不是产品 ABI**：**换成 `0x3FE`**（保留 `0x3F0` 在夹具里"非产品 ABI"的语义，避免第三个 argc），并改注释与期望偏移 / 哈希。
+6. 汇编器夹具 `packages/age-format/test/asm-utf8.test.mjs:39-43` 的 `0x3F0 argc 5` 是**夹具不是产品 ABI**：**已换成 `0x3FE`**（2026-12-08；保留 `0x3F0` 在夹具里"非产品 ABI"的语义，避免第三个 argc），并改注释与期望偏移 / 哈希。
 
 ## 9 整套 fork 能力退役（**已执行** · 2026-12-08）
 
@@ -281,8 +281,8 @@ shim **自己实现**这两个解析器（⛔ 不调 `sub_41BF50` / `sub_41B640`
 **执行顺序（已完成）**：先删测试 / 夹具与 CMake 条目（每步保持可配置），再删生成器与执行侧，最后删 `aot/fork.txt` 与文档；⛔ 不要先删清单却留着生成器入口（会变成"读不到文件但代码还在"的假能力）。
 
 **保留（不属于 fork）**：`0x3F0` POC（`aot_plugin_opcode.cpp`、`pluginTextOpcodeProbe`、`plugin-text-probe.ts`）——它是宿主 shim 的**独立诊断**，不依赖 fork；`0x1F8` / `0x1FB` / `0x20B` / `set-draw-color-alpha`；U8HDR / `u"…"` / `0x1A7`（工具层自描述，handler 只写长度 3，无运行期副作用）。
-**`extraOpcodes` 机制保留，但不等于 `0x3F2` 就绪**：它只支持固定 `argc`（`OpcodeDef.argc: number`）；`0x3F2` 的
-per-cmd 表是**增量能力**（§8-1），⛔ 不要把它读成"桥接汇编侧已就绪"。
+**`extraOpcodes` 机制保留；`0x3F2` 已按 per-entry `cmdSchema` 落地（`cmd=0`，`OpcodeDef.argc` 仍是固定值）**：
+汇编侧静态表已就绪，但 per-cmd argc 仍是**增量能力**（§8-1），`cmd=1` 不装。
 
 **为什么整套退役**：`0x3F2` 桥接由宿主直接出像素，不再需要"派生副本 + 改写"；通用 fork 的清单 / 生成器 / 私有 opcode / 测试面维护成本高、失效面大，且没有剩余产品路径依赖它。退役后 `0x3F2` 的失败路径只有 §3.4 两类，不再有"fork 是否接对"这一维。
 
@@ -292,7 +292,7 @@ per-cmd 表是**增量能力**（§8-1），⛔ 不要把它读成"桥接汇编�
 |---|---|---|
 | `:11-13` | 名字行"透传引擎文本（CP932 / Amayui CN）" | 机制改为桥接 `style` bit1（face 仍是 Amayui CN），可见行为不变 |
 | `:20-23` | 数字全角；`:21` 字号/字重/颜色沿用 HUD 状态；`:22` 逐字形缓存；`:23` U+FFFD + 一次 warn | `:20` 由宿主物化；`:21` 机制改为 `cmd=0` 参数（`size=15`/`color=0xFFFFFF`/`style=0`），**可见值不变**；`:22` 改为"宿主缓存 + 引擎缓存并存"；`:23` 按 P0（不 warn） |
-| `:26-31`（原 `:28-37`） | 0x3F1 + fork "已落地并验证"（18/18、194 checks） | **fork 已退役（§9）；桥接待实现**（`:28` 退役读数 · `:30` HUD 已回 stock、UTF-8 尚未接入；新桥接见本稿） |
+| `:26-31`（原 `:28-37`） | 0x3F1 + fork "已落地并验证"（18/18、194 checks） | **fork 已退役（§9）；桥接已实现（2026-12-08，`c87f8cf5`；设计见本稿）**（`:28` 退役读数 · `:30` 的旧状态表述已过时） |
 | `:33-40` | 新增的桥接裁决（`0x3F2` + `cmd` 分发、`p5` 只属 `cmd=0`、shim 只写像素 / mark / 长度槽、作者错误静默、fork 不是设计来源） | 与本稿 §2 / §3.4 / §6 一致；无需再改 |
 | `:42-47` | 未闭环：数字乱码 / 端到端 / 旧 32 B key、13 改写、`0x3F1`、`aot-fork.md` | 数字乱码由宿主 `%d` 消解；端到端 = 新桥接"文字能出现"验收（⛔ 不做像素对比）；旧路径见 §9 已退役 |
 | `:49-53`（原 `:64`） | `repo:docs/03-emulator/aot-fork.md`（文件已删） | 已改指 `repo:docs/03-emulator/utf8-text-bridge-design.md`（现 `:52`） |
@@ -312,8 +312,9 @@ per-cmd 表是**增量能力**（§8-1），⛔ 不要把它读成"桥接汇编�
 名字行的 FreeType vs GDI/GGO 像素差异——**不要求一致**，只要文字出现。
 
 ### 11.2 待核（实现期验证，不影响 ABI）
-- **文字必须真的上屏**：`markTextureContentUnknown` 之后 GPU 是否重传（`d3d9.h:648-653` 只说退回内容哈希）；判据 =
-  `0x1FB` 之后 HUD 面板上能看到文字（端到端，不是像素比对）。
+- **文字已上屏（已验证，2026-12-08）**：`--game-dir links/install`（中文资源）下，SAVE20 初始 = `木精由伊奇利` /
+  `出 1 / 上限 3` / `次: 3 回合`；SAVE22 cap（第 8 回合 b236=8）= `木精由伊奇利` / `出 3 / 上限 3` / `已达上限`；
+  截图在 `.tmp/vortex-hud-e2e-cn/frames-cn/`（过程产物，不入库）；为 SAVE22 建的临时路由已删除。
 - handler 表是否会被引擎重填（S0 每块比较是兜底；若长跑计数恒 0，可降为"装载点比较 + 平时只读 bool"）。
 - 4096 B 文本上限对"一行 224 px @15 px"之外的新用法是否够。
 

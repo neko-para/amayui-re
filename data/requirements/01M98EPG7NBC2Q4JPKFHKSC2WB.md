@@ -26,10 +26,14 @@
 
 ## 当前状态（2026-12-08）
 
+- `0x3F2` shim + HUD 五条 `plugin-op` **已实现**；构建 `lift-plugin-script-text/aot/amayui-cli` exit 0；
+  相关 CTest 5/5（`plugin-script-text` 103 checks）；`plugin-bins --check` HUD 3260 B / 109 条；cmdSchema 3/3；`asm-utf8` 13/13。
+- **中文资源 E2E 通过**（`--game-dir links/install`）：
+  - SAVE20 初始：`木精由伊奇利` / `出 1 / 上限 3` / `次: 3 回合`；
+  - SAVE22 cap（第 8 回合 b236=8）：`木精由伊奇利` / `出 3 / 上限 3` / `已达上限`。
 - fork 能力**已整体退役**（P1+P2；29 删 / 12 改 / 2 还原；静态 pattern 零命中）。
-- UTF-8 文本改为**「指令 → 宿主 shim」桥接**，设计见 `repo:docs/03-emulator/utf8-text-bridge-design.md`。
-- HUD 当前回到 stock CP932 路径（`0x3F1` / fork 已删），UTF-8 文本**尚未接入**。
 - `0x3F0` 宿主 POC 保留为诊断。
+- SAVE22 是**正式 cap 夹具**（解决 SAVE20 到不了第 8 回合）。
 
 ## 关键裁决（桥接）
 
@@ -42,9 +46,10 @@
 
 ## 未做 / 风险
 
-- 实现 `0x3F2` shim + HUD 五条指令 + 端到端「文字能出现」。
-- 分发 / Std 字体随包 / 名字像素一致性：**后续分发 / 可接受，不在本设计验收**（用户 2026-12-08 裁决）。
+- 全量 107 条 CTest **未跑**（按 §18 只跑相关 5 条 + 具名测试）。
 - `cmd=1` format 留作未来。
+- SAVE20 `turns:8` 的测试驱动在第 5 回合卡住（MES / 输入，不是 HUD）⇒ cap 用 SAVE22 验证。
+- 分发 / Std 字体随包 / 名字像素一致性：**后续分发 / 可接受，不在本设计验收**（用户 2026-12-08 裁决）。
 - 旧的 32 B key / 13 改写 / `0x3F1` / `aot-fork.md` 都已退役，不要再写。
 
 ## 引用
