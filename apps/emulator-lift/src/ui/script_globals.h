@@ -33,9 +33,12 @@
 #include <cstdint>
 #include <string>
 
+#include "ui/guest_string.h"  // 记录级写（编码无关）+ 记录几何常量
+
 namespace lift {
 
 class GuestMemory;
+class GuestHeap;
 
 // =====================================================================================
 // 存储几何（EA / spec 锚；常量集中放一处 ⇒ 测试夹具与实现用同一份偏移）
@@ -59,33 +62,44 @@ inline constexpr std::uint32_t kScriptGlobalStringBaseOffset = 0x5D810;   // 全
 inline constexpr std::uint32_t kScriptGlobalStringCountOffset = 0x5D7F0;  // string 计数槽
 inline constexpr std::uint32_t kScriptGlobalStringSlotBytes = 28;         // **元素步长**（不是 sizeof(std::string)）
 
-// ★ 元素 `+0` 是一个 MSVC `std::string`（24 B）：`+0` 缓冲（内联时是**字符本体**）、`+0x10` size、
-//   `+0x14` capacity。`+0x18..+0x1B`（28 − 24 的差额）引擎的 ctor / dtor / 读 / 写**都不碰** ⇒ 本模块也不读。
-//   ⚠ 所以「值本体 24 B」与「元素步长 28 B」是**两个数**：`committed()` 只查 0x18，步长仍是 28。
-inline constexpr std::uint32_t kScriptGlobalStringSizeOffset = 0x10;      // `_Mysize`
-inline constexpr std::uint32_t kScriptGlobalStringCapacityOffset = 0x14;  // `_Myres`
-inline constexpr std::uint32_t kScriptGlobalStringValueBytes = 0x18;      // std::string 本体（24 B）
+// ★ 元素 `+0` 是一个 MSVC `std::string`（24 B）；`+0x18..+0x1B`（28 − 24 的差额）引擎的 ctor /
+//   dtor / 读 / 写**都不碰** ⇒ 本模块也不读。⚠「值本体 24 B」与「元素步长 28 B」是**两个数**。
+//   ★ 记录本体的几何（size/cap 偏移、SSO 阈值、容量上限）**唯一真源**在 `ui/guest_string.h`
+//     （记录级原语与这里共用一份；下面只是保留旧名，⛔ 不要在别处再写一遍字面量）。
+inline constexpr std::uint32_t kScriptGlobalStringSizeOffset = kGuestStringSizeOffset;          // `_Mysize`
+inline constexpr std::uint32_t kScriptGlobalStringCapacityOffset = kGuestStringCapacityOffset;  // `_Myres`
+inline constexpr std::uint32_t kScriptGlobalStringValueBytes = kGuestStringValueBytes;          // 24 B
 // 内联判别 = **capacity < 16（无符号）**（EA `0x41C0D7`：`cmp [+0x14],10h / jb`）；⛔ 不要用 size 判。
-inline constexpr std::uint32_t kScriptGlobalStringInlineThreshold = 16;
+inline constexpr std::uint32_t kScriptGlobalStringInlineThreshold = kGuestStringInlineThreshold;
 // 容量的合理上限（自定 1 MiB）：超了就是垃圾字段 ⇒ 坏记录，⛔ 不 clamp、⛔ 不截断。
-inline constexpr std::uint32_t kScriptGlobalStringMaxCapacity = 1u << 20;
+inline constexpr std::uint32_t kScriptGlobalStringMaxCapacity = kGuestStringMaxCapacity;
 
 // =====================================================================================
 // 类型 / 错误 / 值
 // =====================================================================================
 // ★ 引擎的槽里**没有运行期类型标签**（标签在脚本操作数里，不在槽里：`40-pools.md:12, 52`）
 //   ⇒ kind 只能是**调用方断言**；本模块能校验的是「请求值是否符合这个断言」，不是「槽是不是这个类型」。
-//   四种 kind 都**已实现读**（String 读 = 记录解包 + CP932→UTF-8，见 `readGlobal`）；写仍只开 int/uint/float。
+//   四种 kind 都**已实现读**（String 读 = 记录解包 + CP932→UTF-8，见 `readGlobal`）。
+//   写：int/uint/float 走标量入口 `writeGlobal`；String 走**记录级**入口 `writeGlobalString`。
 enum class GlobalKind : std::uint8_t { Int = 0, Uint = 1, Float = 2, String = 3 };
 
-// ⛔ 协议错误 reason 只有这四项（`None` = 没错误）。调用方负责把它们翻成自己的传输错误码；
+// ⛔ 协议错误 reason 只有这五项（`None` = 没错误）。调用方负责把它们翻成自己的传输错误码；
 //   本模块不认识 HTTP / WebSocket / JSON。
-//   `BadRecord` 只由 string 读产生（记录字段自相矛盾），控制层解析期就拒 string ⇒ 那一层不可达。
-enum class GlobalError : std::uint8_t { None = 0, IdOutOfRange, TypeMismatch, EncodeFailed, BadRecord };
+//   `BadRecord` 只由 string 产生（记录字段自相矛盾）。
+//   `OutOfMemory` 只由 string **写**产生（记录增长时 guest 堆分配失败）—— 与"值编不出来"
+//   （`EncodeFailed`）分开：一个是容量，一个是码页。
+enum class GlobalError : std::uint8_t {
+    None = 0,
+    IdOutOfRange,
+    TypeMismatch,
+    EncodeFailed,
+    BadRecord,
+    OutOfMemory
+};
 
 const char* globalKindName(GlobalKind kind);   // "int" / "uint" / "float" / "string"
 const char* globalErrorName(GlobalError err);  // "none" / "id_out_of_range" / "type_mismatch" /
-                                               // "encode_failed" / "bad_record"
+                                               // "encode_failed" / "bad_record" / "out_of_memory"
 // 给人看的一句话（**静态字面量**；调用方决定是否把它放进 message）。⛔ 客户端不许按它分支。
 const char* globalErrorDetail(GlobalError err);
 
@@ -115,9 +129,22 @@ struct GlobalValue {
 //   · BadRecord    = string 记录自相矛盾（`size > cap` / `cap > 1 MiB` / `cap >= 16 但 ptr == 0` /
 //                    `cap < 16 但 size > 15` / 解出坏字节）—— ⛔ 不静默截断、⛔ 不当空串。
 bool readGlobal(const GuestMemory& mem, std::uint32_t id, GlobalKind kind, GlobalValue* out, GlobalError* err);
-// ★ 写面只开 int / uint / float。`kind == String` **在寻址之前**显式返回 `TypeMismatch`：
-//   记录级赋值要容量管理（assign / 扩容 / SSO 两态），写坏记录头 = 静默内存损坏 ⇒ 本层不碰。
+// ★ 写面：标量入口 `writeGlobal` 只开 int / uint / float。`kind == String` **在寻址之前**显式返回
+//   `TypeMismatch`：那条路是**一条 store**，把记录头 4 字节（内联串 = 前 4 个字符；堆串 = 堆指针）
+//   当 dword 写 = 静默内存损坏。
 bool writeGlobal(GuestMemory& mem, std::uint32_t id, GlobalKind kind, const GlobalValue& value, GlobalError* err);
+
+// ★ **global 槽的 SJIS/CP932 写**（= 插件 `tick.edit.global.set("string", …)` 的落点）。
+//   两层分开（⛔ 不要把编码塞进记录级）：
+//     ① 本函数：`locateSlot(String, id)` → **UTF-8 → CP932**（`utf8ToCp932`，坏字符 ⇒ `EncodeFailed`）
+//        → 调 `writeGuestStringRecord`（记录级、编码无关）。
+//     ② `writeGuestStringRecord`（`ui/guest_string.h`）：只认「记录地址 + 字节」，做三分支
+//        （原地 / 纯内联 / grow）与分配、释放、`cap` 归一。
+//   ⇒ 别的消费者（例如 `0x3F2 cmd=1` 自己解析出的 `dst:str` 记录地址）直接用 ②，不必背
+//     "global 池 + CP932" 这一层；只有要写 **global 槽** 的调用方才走 ①。
+//   `value.kind` 必须是 String，`value.text` 是 UTF-8。
+bool writeGlobalString(GuestMemory& mem, GuestHeap& heap, std::uint32_t id, const GlobalValue& value,
+                       GlobalError* err);
 
 // float 的**裸 32 位**写（NaN / -0.0 这类逐位往返；JSON 层走 `writeGlobal` 的 `f64` 那条）。
 bool writeGlobalFloatBits(GuestMemory& mem, std::uint32_t id, std::uint32_t bits, GlobalError* err);

@@ -21,6 +21,9 @@
 //
 // ⚠ `GuestEditSink` 在 C1 里是**测试用**实现（也是 C4 生产实现的底子）：它不认识 owner / Run /
 //   暂停。⛔ C1 不把它接进生产 `WindowManager` / `control_ws`（合同 §5 C1 989–991）。
+// ★ string 的**记录级**写（POC）：`kind == String` 走 `writeGlobalString`，需要 guest 堆 ⇒
+//   `GuestHeap*` 由 `attachMemory` 注入（生产恒非空；只测 int/uint/float 的夹具可给 nullptr，
+//   那时 string 写按 `TypeMismatch` 拒 —— 装配错误，⛔ 不静默 no-op）。
 #pragma once
 
 #include <cstdint>
@@ -31,6 +34,7 @@
 namespace lift {
 
 class GuestMemory;
+class GuestHeap;
 
 }  // namespace lift
 
@@ -49,11 +53,13 @@ public:
 // C1 的落地点（`mem` 由夹具 / C4 的宿主注入；本类**不拥有**它）。
 class GuestEditSink final : public EditSink {
 public:
-    explicit GuestEditSink(GuestMemory& mem) : mem_(mem) {}
+    // `heap` = string 记录级写的分配器（非拥有；见文件头注）。
+    explicit GuestEditSink(GuestMemory& mem, GuestHeap* heap = nullptr) : mem_(mem), heap_(heap) {}
     Receipt globalSet(GlobalKind kind, std::uint32_t id, const GlobalValue& value) override;
 
 private:
     GuestMemory& mem_;
+    GuestHeap* heap_ = nullptr;
 };
 
 }  // namespace lift::plugin

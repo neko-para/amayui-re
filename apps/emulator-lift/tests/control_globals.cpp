@@ -12,8 +12,10 @@
 //   ② float 往返：-0.0 / NaN 只断言**位模式**（⛔ 不断言 NaN == NaN）；
 //   ③ 越界 id（容量边界 ±1 / engine 未发布 / 池基址 0 / 地址回绕）一律 `id_out_of_range`；
 //   ④ kind 与"能判定的东西"不符时的行为：kind=String 的**读**已实现（合成记录：SSO / 堆 / 空串 /
-//      坏记录），**写**仍 `type_mismatch`（记录级写 = 另一风险等级）；并且 `writeGlobal(String)` 必须
-//      **在寻址前**就拒（否则会把记录头 4 字节改掉 = 静默内存损坏）；
+//      坏记录）；**标量写**入口 `writeGlobal(String)` 仍 `type_mismatch` 且必须**在寻址前**就拒
+//      （否则会把记录头 4 字节当 dword 改掉 = 静默内存损坏）；**记录级写**入口
+//      `writeGlobalString` 是 POC（caseStringWrite）：SSO 原地 / SSO→grow / 堆原地 / 堆→grow /
+//      坏记录 / CP932 编不出 / id 越界；
 //      index / int-uint value 的**纯十进制**一律拒（只认 0x 十六进制，父级 2026-11-19 裁决）；
 //   ⑤ JSON 请求 / 答复往返：`{kind,index,value,raw}` 的 value/raw 是 0x 位模式，不是十进制数。
 //
@@ -25,11 +27,13 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "check.h"
 #include "win32-obj/control_global.h"
 #include "core/engine_marker.h"
+#include "core/heap.h"       // string 记录级写：真 GuestHeap（分配/释放平衡）
 #include "core/memory.h"
 #include "ui/script_globals.h"
 #include "host/value_codec.h"
@@ -413,6 +417,246 @@ void caseStringRecords() {
 }
 
 // =====================================================================================
+// ③″ **记录级**原语（`writeGuestStringRecord`，`ui/guest_string.h`）：编码无关、只认
+//   「记录地址 + 字节」。与 ③′ 的高层（global 槽 + UTF-8→CP932）是**两层**：
+//   · 这里用**任意原始字节**（含非法 CP932 序列）证明这一层不编码；
+//   · 三分支 / 坏记录 / 超上限 / 堆耗尽（OOM）都在这一层判。
+// =====================================================================================
+void caseGuestStringRecordWrite() {
+    ::lift_test::g_current_case = "guest-string-record-write";
+    // 独立夹具：不经过 Engine / global 池（记录级原语不认识它们）。
+    lift::GuestMemory mem;
+    LIFT_CHECK(mem.reserve());
+    constexpr std::uint32_t kMemBase = 0x00480000u;
+    constexpr std::uint32_t kMemSize = 0x00020000u;  // 128 KiB
+    LIFT_CHECK(mem.commitZeroed(kMemBase, kMemSize, lift::RegionKind::Heap, "fake-guest-string"));
+    constexpr std::uint32_t kHeapBegin = 0x00490000u;  // 与记录区不重叠
+    constexpr std::uint32_t kHeapSize = 0x00010000u;   // 64 KiB（GuestHeap 的最小值）
+    lift::GuestHeap heap;
+    LIFT_CHECK(heap.init(&mem, kHeapBegin, kHeapSize));
+    lift::GuestStringError err = lift::GuestStringError::None;
+
+    // ① ctor 形态（cap=15/size=0）写 3 字节 ASCII：原地、不分配、cap 不变
+    const std::uint32_t r0 = kMemBase;
+    LIFT_CHECK(put32(mem, r0 + lift::kGuestStringSizeOffset, 0u));
+    LIFT_CHECK(put32(mem, r0 + lift::kGuestStringCapacityOffset, 15u));
+    LIFT_CHECK(lift::writeGuestStringRecord(mem, heap, r0, "abc", &err));
+    LIFT_CHECK(err == lift::GuestStringError::None);
+    LIFT_CHECK(mem.rd32(r0 + lift::kGuestStringSizeOffset) == 3u);
+    LIFT_CHECK(mem.rd32(r0 + lift::kGuestStringCapacityOffset) == 15u);
+    LIFT_CHECK(std::memcmp(mem.host(r0), "abc", 3u) == 0);
+    LIFT_CHECK(mem.host(r0)[3] == 0);
+    LIFT_CHECK(heap.allocCount() == 0u);
+
+    // ② 零记录（未构造，cap=0）+ **非法 CP932 原始字节** ⇒ 逐字节落盘（★ 这一层不编码）
+    const std::uint32_t r1 = kMemBase + 28u;
+    const char raw[4] = {'\x81', '\x20', '\xFF', 'A'};
+    LIFT_CHECK(lift::writeGuestStringRecord(mem, heap, r1, std::string_view(raw, 4u), &err));
+    LIFT_CHECK(err == lift::GuestStringError::None);
+    LIFT_CHECK(mem.rd32(r1 + lift::kGuestStringSizeOffset) == 4u);
+    LIFT_CHECK(mem.rd32(r1 + lift::kGuestStringCapacityOffset) == 15u);  // ★ 内联归一
+    LIFT_CHECK(std::memcmp(mem.host(r1), raw, 4u) == 0);
+    LIFT_CHECK(heap.allocCount() == 0u);
+
+    // ③ 零记录 + 21 字节 ⇒ grow（cap=0 < 21、len>=16）：alloc(22)、cap=21
+    const std::uint32_t r2 = kMemBase + 28u * 2u;
+    const std::string big(21, 'q');
+    LIFT_CHECK(lift::writeGuestStringRecord(mem, heap, r2, big, &err));
+    LIFT_CHECK(err == lift::GuestStringError::None);
+    const std::uint32_t p2 = mem.rd32(r2);
+    LIFT_CHECK(p2 != 0u);
+    LIFT_CHECK(heap.owns(p2));
+    LIFT_CHECK(heap.sizeOf(p2) == 22u);
+    LIFT_CHECK(mem.rd32(r2 + lift::kGuestStringSizeOffset) == 21u);
+    LIFT_CHECK(mem.rd32(r2 + lift::kGuestStringCapacityOffset) == 21u);
+    LIFT_CHECK(heap.free(p2));
+
+    // ④ 坏记录（cap=16 但指针 0）⇒ bad_record，记录不动
+    const std::uint32_t r3 = kMemBase + 28u * 3u;
+    LIFT_CHECK(put32(mem, r3, 0u));
+    LIFT_CHECK(put32(mem, r3 + lift::kGuestStringSizeOffset, 1u));
+    LIFT_CHECK(put32(mem, r3 + lift::kGuestStringCapacityOffset, 16u));
+    LIFT_CHECK(!lift::writeGuestStringRecord(mem, heap, r3, "z", &err));
+    LIFT_CHECK(err == lift::GuestStringError::BadRecord);
+    LIFT_CHECK(mem.rd32(r3) == 0u);
+    LIFT_CHECK(mem.rd32(r3 + lift::kGuestStringSizeOffset) == 1u);
+    LIFT_CHECK(mem.rd32(r3 + lift::kGuestStringCapacityOffset) == 16u);
+
+    // ⑤ 超过记录上限 ⇒ too_long（不分配、记录不动）
+    const std::uint32_t r4 = kMemBase + 28u * 4u;
+    LIFT_CHECK(put32(mem, r4 + lift::kGuestStringCapacityOffset, 15u));
+    const std::string huge(lift::kGuestStringMaxCapacity + 1u, 'x');
+    LIFT_CHECK(!lift::writeGuestStringRecord(mem, heap, r4, huge, &err));
+    LIFT_CHECK(err == lift::GuestStringError::TooLong);
+    LIFT_CHECK(mem.rd32(r4 + lift::kGuestStringSizeOffset) == 0u);
+
+    // ⑥ 堆耗尽 ⇒ out_of_memory（记录不动）
+    const std::uint32_t r5 = kMemBase + 28u * 5u;
+    LIFT_CHECK(heap.alloc(kHeapSize - 8u) != 0u);  // 吃光（65528 + 8 字节块头 = 64 KiB）
+    LIFT_CHECK(!lift::writeGuestStringRecord(mem, heap, r5, big, &err));
+    LIFT_CHECK(err == lift::GuestStringError::OutOfMemory);
+    LIFT_CHECK(mem.rd32(r5 + lift::kGuestStringSizeOffset) == 0u);
+    LIFT_CHECK(mem.rd32(r5 + lift::kGuestStringCapacityOffset) == 0u);
+    std::printf("[guest-string] raw bytes / in-place / inline / grow / bad_record / too_long / oom\n");
+}
+
+// =====================================================================================
+// ③′ string 的**记录级写**（POC：`tick.edit.global.set("string", …)` 的落点）
+//   ★ 判据不是"写进去了一串字节"，而是四条**与引擎 assign 同形**的性质：
+//     ① `len <= cap` ⇒ 原地覆盖：不分配、不换块、`cap` 不变；
+//     ② `len > cap` ⇒ 用**同一个** guest 堆分配 `len + 1`、释放旧块、`cap = len`（MSVC `_Myres` 不含 NUL）；
+//     ③ 失败面（坏记录 / 编不出 / 越界）⇒ 记录**一个字节都不动**；
+//     ④ 全程分配/释放平衡（`bytesInUse()==0`）—— 漏一个 free 或 free 错块会在这里红。
+// =====================================================================================
+void caseStringWrite() {
+    ::lift_test::g_current_case = "string-record-write";
+    lift::GuestMemory mem;
+    LIFT_CHECK(makeFakeEngine(mem));
+    // 真 guest 堆：fixture 已把 [0x480000, 0x580000) 提交；在这块里划 192 KiB。
+    constexpr std::uint32_t kHeapBegin = 0x00540000u;
+    constexpr std::uint32_t kHeapSize = 0x00030000u;
+    lift::GuestHeap heap;
+    LIFT_CHECK(heap.init(&mem, kHeapBegin, kHeapSize));
+
+    lift::GlobalError err = lift::GlobalError::None;
+    lift::GlobalValue v;
+    v.kind = lift::GlobalKind::String;
+    lift::GlobalValue r;
+
+    // ---- ① SSO 原地写（len <= cap=15）：不分配、cap 不变、size / NUL 正确 ----
+    const std::uint32_t rec0 = stringAddr(0u);
+    LIFT_CHECK(putInlineString(mem, rec0, ""));
+    const std::uint32_t alloc0 = heap.allocCount();
+    v.text = "abcde";
+    err = lift::GlobalError::None;
+    LIFT_CHECK(lift::writeGlobalString(mem, heap, 0u, v, &err));
+    LIFT_CHECK(err == lift::GlobalError::None);
+    LIFT_CHECK(heap.allocCount() == alloc0);  // ★ 没有分配
+    LIFT_CHECK(mem.rd32(rec0 + lift::kScriptGlobalStringSizeOffset) == 5u);
+    LIFT_CHECK(mem.rd32(rec0 + lift::kScriptGlobalStringCapacityOffset) == 15u);  // ★ 不缩不涨
+    LIFT_CHECK(std::memcmp(mem.host(rec0), "abcde", 5u) == 0);
+    LIFT_CHECK(mem.host(rec0)[5] == 0);
+    err = lift::GlobalError::None;
+    LIFT_CHECK(lift::readGlobal(mem, 0u, lift::GlobalKind::String, &r, &err));
+    LIFT_CHECK(r.text == "abcde");
+
+    // ---- ② SSO → grow（21 > 15）：alloc(22)、cap=21、旧内联不受影响 ----
+    const std::uint32_t rec1 = stringAddr(1u);
+    LIFT_CHECK(putInlineString(mem, rec1, ""));
+    v.text = std::string(21, 'x');
+    err = lift::GlobalError::None;
+    LIFT_CHECK(lift::writeGlobalString(mem, heap, 1u, v, &err));
+    LIFT_CHECK(err == lift::GlobalError::None);
+    const std::uint32_t p21 = mem.rd32(rec1);
+    LIFT_CHECK(p21 != 0u);
+    LIFT_CHECK(heap.owns(p21));
+    LIFT_CHECK(heap.sizeOf(p21) == 22u);  // ★ cap + 1（NUL 在分配区内）
+    LIFT_CHECK(mem.rd32(rec1 + lift::kScriptGlobalStringSizeOffset) == 21u);
+    LIFT_CHECK(mem.rd32(rec1 + lift::kScriptGlobalStringCapacityOffset) == 21u);
+    LIFT_CHECK(std::memcmp(mem.host(p21), v.text.data(), 21u) == 0);
+    LIFT_CHECK(mem.host(p21)[21] == 0);
+    err = lift::GlobalError::None;
+    LIFT_CHECK(lift::readGlobal(mem, 1u, lift::GlobalKind::String, &r, &err));
+    LIFT_CHECK(r.text == v.text);
+    LIFT_CHECK(heap.free(p21));
+
+    // ---- ③ 堆记录原地覆盖（len=3 <= cap=32）：指针不变、不分配 ----
+    const std::uint32_t rec2 = stringAddr(2u);
+    const std::uint32_t blk = heap.alloc(33u);  // cap + 1
+    LIFT_CHECK(blk != 0u);
+    LIFT_CHECK(putHeapString(mem, rec2, blk, "", 32u));
+    const std::uint32_t alloc1 = heap.allocCount();
+    const std::uint32_t inuse1 = heap.bytesInUse();
+    v.text = "abc";
+    err = lift::GlobalError::None;
+    LIFT_CHECK(lift::writeGlobalString(mem, heap, 2u, v, &err));
+    LIFT_CHECK(err == lift::GlobalError::None);
+    LIFT_CHECK(heap.allocCount() == alloc1);
+    LIFT_CHECK(heap.bytesInUse() == inuse1);
+    LIFT_CHECK(mem.rd32(rec2) == blk);  // ★ 不换块
+    LIFT_CHECK(mem.rd32(rec2 + lift::kScriptGlobalStringSizeOffset) == 3u);
+    LIFT_CHECK(mem.rd32(rec2 + lift::kScriptGlobalStringCapacityOffset) == 32u);
+    LIFT_CHECK(std::memcmp(mem.host(blk), "abc", 3u) == 0);
+    LIFT_CHECK(mem.host(blk)[3] == 0);
+
+    // ---- ④ 堆记录 grow（100 > 32）：新块 + 释放旧块 + cap=100；最后释放，账归零 ----
+    const std::uint32_t old_blk = mem.rd32(rec2);
+    v.text = std::string(100, 'y');
+    err = lift::GlobalError::None;
+    LIFT_CHECK(lift::writeGlobalString(mem, heap, 2u, v, &err));
+    LIFT_CHECK(err == lift::GlobalError::None);
+    const std::uint32_t new_blk = mem.rd32(rec2);
+    LIFT_CHECK(new_blk != old_blk);
+    LIFT_CHECK(!heap.owns(old_blk));  // ★ 旧块已释放
+    LIFT_CHECK(heap.owns(new_blk));
+    LIFT_CHECK(heap.sizeOf(new_blk) == 101u);
+    LIFT_CHECK(mem.rd32(rec2 + lift::kScriptGlobalStringSizeOffset) == 100u);
+    LIFT_CHECK(mem.rd32(rec2 + lift::kScriptGlobalStringCapacityOffset) == 100u);
+    LIFT_CHECK(std::memcmp(mem.host(new_blk), v.text.data(), 100u) == 0);
+    LIFT_CHECK(mem.host(new_blk)[100] == 0);
+    LIFT_CHECK(heap.free(new_blk));
+    LIFT_CHECK(heap.bytesInUse() == 0u);  // ★ 没有泄漏（③ 的块已在 ④ 里被释放）
+
+    // ---- ⑤ 坏记录（cap>=16 但堆指针 0）⇒ bad_record，记录一个字节都不动 ----
+    const std::uint32_t rec3 = stringAddr(3u);
+    LIFT_CHECK(put32(mem, rec3, 0u));
+    LIFT_CHECK(put32(mem, rec3 + lift::kScriptGlobalStringSizeOffset, 1u));
+    LIFT_CHECK(put32(mem, rec3 + lift::kScriptGlobalStringCapacityOffset, 16u));
+    v.text = "z";
+    err = lift::GlobalError::None;
+    LIFT_CHECK(!lift::writeGlobalString(mem, heap, 3u, v, &err));
+    LIFT_CHECK(err == lift::GlobalError::BadRecord);
+    LIFT_CHECK(mem.rd32(rec3) == 0u);
+    LIFT_CHECK(mem.rd32(rec3 + lift::kScriptGlobalStringSizeOffset) == 1u);
+    LIFT_CHECK(mem.rd32(rec3 + lift::kScriptGlobalStringCapacityOffset) == 16u);
+
+    // ---- ⑥ CP932 编不出（U+1F600）⇒ encode_failed，原内容不变 ----
+    const std::uint32_t rec4 = stringAddr(4u);
+    LIFT_CHECK(putInlineString(mem, rec4, "Keep"));
+    v.text = "\xF0\x9F\x98\x80";  // UTF-8：U+1F600（CP932 无此字符）
+    err = lift::GlobalError::None;
+    LIFT_CHECK(!lift::writeGlobalString(mem, heap, 4u, v, &err));
+    LIFT_CHECK(err == lift::GlobalError::EncodeFailed);
+    err = lift::GlobalError::None;
+    LIFT_CHECK(lift::readGlobal(mem, 4u, lift::GlobalKind::String, &r, &err));
+    LIFT_CHECK(r.text == "Keep");
+
+    // ---- ⑥′ 未构造的记录（整块零 ⇒ cap=0）：短串走**纯内联**、不分配；长串才 grow ----
+    //   ★ 这条是 POC 的第一版真红点：按"len > cap ⇒ 分配"实现会在 len=8 时分配一个块，
+    //     却把 cap 写成 8（< 16）⇒ 记录变成"cap<16 但 +0 是堆指针"的自相矛盾态（读回是垃圾）。
+    const std::uint32_t rec5 = stringAddr(5u);
+    const std::uint32_t alloc5 = heap.allocCount();
+    v.text = "abc";
+    err = lift::GlobalError::None;
+    LIFT_CHECK(lift::writeGlobalString(mem, heap, 5u, v, &err));
+    LIFT_CHECK(err == lift::GlobalError::None);
+    LIFT_CHECK(heap.allocCount() == alloc5);  // ★ 没有分配
+    LIFT_CHECK(mem.rd32(rec5 + lift::kScriptGlobalStringSizeOffset) == 3u);
+    LIFT_CHECK(mem.rd32(rec5 + lift::kScriptGlobalStringCapacityOffset) == 15u);  // ★ 归一
+    LIFT_CHECK(std::memcmp(mem.host(rec5), "abc", 3u) == 0);
+    LIFT_CHECK(mem.host(rec5)[3] == 0);
+    v.text = std::string(21, 'q');
+    err = lift::GlobalError::None;
+    LIFT_CHECK(lift::writeGlobalString(mem, heap, 5u, v, &err));
+    LIFT_CHECK(err == lift::GlobalError::None);
+    const std::uint32_t p5 = mem.rd32(rec5);
+    LIFT_CHECK(p5 != 0u);
+    LIFT_CHECK(heap.owns(p5));
+    LIFT_CHECK(heap.sizeOf(p5) == 22u);
+    LIFT_CHECK(mem.rd32(rec5 + lift::kScriptGlobalStringCapacityOffset) == 21u);
+    LIFT_CHECK(heap.free(p5));
+
+    // ---- ⑦ id 越界 ⇒ id_out_of_range ----
+    v.text = "x";
+    err = lift::GlobalError::None;
+    LIFT_CHECK(!lift::writeGlobalString(mem, heap, kStringCount + 1u, v, &err));
+    LIFT_CHECK(err == lift::GlobalError::IdOutOfRange);
+
+    std::printf("[string-write] SSO in-place / SSO grow / heap in-place / heap grow / "
+                "bad record / encode fail / id range\n");
+}
+
+// =====================================================================================
 // ④ kind 的可判定部分 + 十六进制口径
 // =====================================================================================
 void caseKindAndHex() {
@@ -421,7 +665,7 @@ void caseKindAndHex() {
     LIFT_CHECK(makeFakeEngine(mem));
     lift::GlobalError err = lift::GlobalError::None;
 
-    // kind=String：**读已实现**（合成记录见 caseStringRecords）；**写仍拒**（记录级写 = 另一风险等级）。
+    // kind=String：**读已实现**（合成记录见 caseStringRecords）；**标量写入口仍拒**（记录级写走 `writeGlobalString`，见 caseStringWrite）。
     // 这一槽是构造器初值（cap=15 / size=0 / [+0]=0）⇒ 合法空串，不是错误。
     lift::GlobalValue r;
     err = lift::GlobalError::None;
@@ -560,6 +804,8 @@ int main() {
     caseIntViaGuest();
     caseFloatBits();
     caseStringRecords();
+    caseGuestStringRecordWrite();
+    caseStringWrite();
     caseKindAndHex();
     caseJsonRoundTrip();
     return lift_test::finish("lift-control-globals");

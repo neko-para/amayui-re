@@ -71,6 +71,13 @@ declare module "@amayui/lift-plugin" {
 
     /** Edit：立即同步；暂停/控制点也可；不排进 Input 队列。 */
     export interface EditApi {
+        /**
+         * 跨帧 script global 写。★ `kind: "string"` **已实现（POC）**：值是 **UTF-8 字符串**，
+         * 宿主按 CP932 编码后写进引擎的 `std::string` 记录（容量够 = 原地覆盖；不够 = 用 guest 堆
+         * 重新分配并释放旧块）。⛔ 不接受数字隐式转串。
+         * 失败回执的 `code` ∈ `id_out_of_range` / `type_mismatch` / `encode_failed`（含"编不进 CP932"
+         * 与"超过记录上限 1 MiB"）/ `bad_record`（目标记录自相矛盾）/ `out_of_memory`（堆分配失败）。
+         */
         readonly global: {
             set<K extends GlobalKind>(kind: K, id: number, value: GlobalValue<K>): Receipt;
         };

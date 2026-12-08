@@ -18,7 +18,18 @@ namespace lift::plugin {
 
 Receipt GuestEditSink::globalSet(GlobalKind kind, std::uint32_t id, const GlobalValue& value) {
     GlobalError err = GlobalError::None;
-    const bool ok = writeGlobal(mem_, id, kind, value, &err);
+    // ★ string 是**记录级**写（容量 / SSO 两态 / grow），不是标量 store ⇒ 走它自己的入口。
+    //   `heap_ == nullptr` = 装配漏了 `attachMemory(..., heap)`（宿主编程错误）：⛔ 不静默 no-op。
+    bool ok = false;
+    if (kind == GlobalKind::String) {
+        if (heap_ == nullptr) {
+            err = GlobalError::TypeMismatch;  // 装配缺 heap（宿主编程错误）
+        } else {
+            ok = writeGlobalString(mem_, *heap_, id, value, &err);
+        }
+    } else {
+        ok = writeGlobal(mem_, id, kind, value, &err);
+    }
 
     Receipt receipt;
     receipt.accepted = ok;

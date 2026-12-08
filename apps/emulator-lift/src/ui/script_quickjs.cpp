@@ -3946,7 +3946,16 @@ JSValue editGlobalSetTrampoline(JSContext* ctx, JSValueConst this_val, int argc,
                 return JS_ThrowTypeError(ctx, "%s: float 值必须是有限数字", api);
             }
         } else if (kind == lift::GlobalKind::String) {
-            return JS_ThrowTypeError(ctx, "%s: 'string' 型 global 本实现未实现", api);
+            // ★ POC：string 的**记录级**写（容量 / SSO 两态 / grow）在宿主 `writeGlobalString` 里；
+            //   这里只把 JS 字符串按 UTF-8 交下去（宿主内部再按 CP932 编进记录）。
+            //   ⛔ 不接受数字隐式转串（d.ts 的 `GlobalValue<"string">` = string）。
+            if (!JS_IsString(argv[2])) {
+                return JS_ThrowTypeError(ctx, "%s: string 值必须是字符串", api);
+            }
+            if (!qjs::toString(ctx, argv[2], &value.text)) {
+                qjs::clearException(ctx);
+                return JS_ThrowTypeError(ctx, "%s: string 值无法转成 UTF-8", api);
+            }
         } else {
             std::uint32_t u = 0;
             if (!qjs::toUint32(ctx, argv[2], &u)) {

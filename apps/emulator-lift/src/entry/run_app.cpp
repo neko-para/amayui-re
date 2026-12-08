@@ -1912,7 +1912,9 @@ int runApp(int argc, char** argv, const AppOptions& options) {
         }
         plugin_host->syncSettingsSchema();
         // ★ Edit / EngineRead：`host.cpu().mem`（`init()` 之后才可读）。
-        plugin_host->attachMemory(*host.cpu().mem);
+        // ★ `heap` 一并接上：`tick.edit.global.set("string", …)` 的记录级写要用**同一个** guest 堆
+        //   （引擎 `operator new` → `HeapAlloc` → `GuestHeap`，见 `writeGlobalString` 的头注）。
+        plugin_host->attachMemory(*host.cpu().mem, host.cpu().heap);
         // ★ **回调边界**（2026-11-22）：插件 executor 与控制层输入队列走**同一条**帧线 ——
         //   `presenter.frameCount()`（`present.cpp` 在 `++frame_count_` 同一刻 +1；拉取）。
         plugin_host->executor().setFrameSource(&host, presentFrameCount);

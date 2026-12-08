@@ -3683,6 +3683,23 @@ const MUTATIONS = [
       'lift-control-globals 的 `parseGlobalIndexLiteral("45494") == type_mismatch` 断言当场红（十进制 index 被静默接受）',
   },
 
+  // ── string 记录级写：`_Myres` 不含 NUL ⇒ 分配必须是 `len + 1`（守卫 = `tests/control_globals.cpp`）──
+  //   ★ 为什么这是判据：MSVC `std::string` 的 `_Myres` 是**不含终止符**的容量，引擎自己 grow 也是
+  //     `alloc(cap + 1)`（`sub_40B510` 的 `lea ecx,[edi+1]`，0x40B57F）。少那个 `+ 1` 会让
+  //     `data[len] = 0` 落到已分配块之外（1 字节越界，恰好落在 GuestHeap 的对齐余量里 ⇒ 不崩、静默）。
+  {
+    file: 'apps/emulator-lift/src/ui/guest_string.cpp',
+    from: '        const std::uint32_t p = heap.alloc(len + 1u);',
+    to: '        const std::uint32_t p = heap.alloc(len);  // 变异：漏掉 NUL 的那 1 字节',
+    guard: 'ctest:lift-control-globals',
+    ctest: 'lift-control-globals',
+    buildDir: 'apps/emulator-lift/out',
+    buildTarget: 'lift-control-globals',
+    what:
+      'string-write-cap-plus-one：把记录 grow 的 `alloc(len + 1)` 改成 `alloc(len)` ⇒ ' +
+      'lift-control-globals 的 `heap.sizeOf(p21) == 22` / `sizeOf(new_blk) == 101` 断言当场红（NUL 越界）',
+  },
+
   // ── UI 脚本 ES module 的 rejection 面（切片 2 前半；守卫 = `tests/ui_script_modules.cpp`）──
   //   ★ 代表"module 求值返回的 Promise 没人查 rejection"这一类**静默**失效：脚本明明在顶层抛了，
   //     overlay 只是"不画"（load 走到入口检查才报一句没有 render），没有任何人看见真正的异常。

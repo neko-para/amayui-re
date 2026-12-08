@@ -51,6 +51,8 @@
 const SCRIPT = "FIELD.BIN";
 const POS = 0x0100;
 const UNDEF = 0x7ffffffe;  // undefined 的哨兵（⛔ 不是 0：0 是真实值）
+// string 池 id（`tick-edit-string`：跨帧 script global 的**记录级**写；池由 C++ 夹具发布）
+const STR_ID = 0;
 
 // guest int 输出槽（C++ 侧按同一组 id 读回；int 池 = 0xB1B6 个槽 ⇒ 这些 id 都寻址得到）。
 const OUT_A = 0xb130;
@@ -540,6 +542,22 @@ const plugin = {
             scheduleDump(ctx);
             return;
         }
+        if (mode === "tick-edit-string") {
+            hNow = ctx.at({ script: SCRIPT, pos: POS }, (tick) => {
+                // ★ 值必须是 **string**（数字不隐式转串）；宿主按 CP932 写进引擎记录。
+                const r = tick.edit.global.set("string", STR_ID, "青銅の鍵");
+                editRec = {
+                    accepted: r.accepted,
+                    applied: r.applied,
+                    queued: r.queued,
+                    code: typeof r.code === "string" ? r.code : "",
+                };
+            });
+            if (typeof hNow !== "number") throw new Error("tick-edit-string: at failed");
+            log.info( "at-chain: installed mode=tick-edit-string");
+            scheduleDump(ctx);
+            return;
+        }
         if (mode === "tick-input") {
             hNow = ctx.at({ script: SCRIPT, pos: POS }, (tick) => {
                 const r = tick.input.click(10, 20);
@@ -939,6 +957,19 @@ const plugin = {
             put(ctx, OUT_B, r.applied ? 1 : 0);
             put(ctx, OUT_C, r.queued ? 1 : 0);
             put(ctx, OUT_N, editFailType);
+            ctx.off(hNow);
+            return true;
+        }
+        if (mode === "tick-edit-string") {
+            const r = editRec;
+            if (r === null) {
+                ctx.fail("tick-edit-string", "no receipt");
+                return true;
+            }
+            put(ctx, OUT_A, r.accepted ? 1 : 0);
+            put(ctx, OUT_B, r.applied ? 1 : 0);
+            put(ctx, OUT_C, r.queued ? 1 : 0);
+            put(ctx, OUT_N, r.code === "" ? 0 : 1);  // ★ 成功 ⇒ 没有 code
             ctx.off(hNow);
             return true;
         }

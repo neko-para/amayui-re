@@ -128,6 +128,7 @@ add_library(ui STATIC
     ui/intent_executor.cpp
     ui/edit_sink.cpp
     ui/engine_frames.cpp
+    ui/guest_string.cpp
     ui/script_globals.cpp
     ui/raster.cpp
     ui/present_ui.cpp

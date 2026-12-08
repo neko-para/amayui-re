@@ -166,6 +166,13 @@ constexpr std::uint32_t kFxKey = 0x1234ABCDu;  // 运行期 ENC/DEC key（⛔ �
 constexpr std::uint32_t kFxIntCount = 0xB1B6u;
 constexpr std::uint32_t kFxFloatCount = 0xB1B6u;
 constexpr std::uint32_t kFxGlobalId = 0xB1B6u;  // 合同点名的那个 id
+// 假 string 池（28 B / 元素；`tick.edit.global.set("string", …)` 的 POC 用）。
+// ★ 只放 0x10 个元素：`locateSlot` 按 count 判越界，越界用例要有一个**真实**的上界。
+constexpr std::uint32_t kFxStringPool = 0x004E8000u;
+constexpr std::uint32_t kFxStringCount = 0x10u;
+// 假 guest 堆（string 记录 grow 用；64 KiB 最小、在 [0x480000,0x580000) 内且不碰池 / 帧）。
+constexpr std::uint32_t kFxHeapBegin = 0x00560000u;
+constexpr std::uint32_t kFxHeapSize = 0x00010000u;
 // `cpu-budget.js` 的握手槽（int 池里的两个**空**槽；`<= kFxIntCount` ⇒ 可寻址）。
 constexpr std::uint32_t kCpuBudgetSignalId = 0xB1B5u;  // JS 写 1：宿主线程据此挂起主线程
 constexpr std::uint32_t kCpuBudgetFlagId = 0xB1B4u;    // 宿主线程恢复后写 1：JS 据此退出
@@ -184,6 +191,8 @@ bool makeFakeEngine(lift::GuestMemory& mem) {
     if (!put32(mem, kFxEngine + lift::kScriptGlobalIntCountOffset, kFxIntCount)) return false;
     if (!put32(mem, kFxEngine + lift::kScriptGlobalFloatBaseOffset, kFxFloatPool)) return false;
     if (!put32(mem, kFxEngine + lift::kScriptGlobalFloatCountOffset, kFxFloatCount)) return false;
+    if (!put32(mem, kFxEngine + lift::kScriptGlobalStringBaseOffset, kFxStringPool)) return false;
+    if (!put32(mem, kFxEngine + lift::kScriptGlobalStringCountOffset, kFxStringCount)) return false;
     return put32(mem, kFxEngine + lift::kScriptGlobalIntKeyOffset, kFxKey);
 }
 
@@ -273,6 +282,9 @@ std::unique_ptr<lift::plugin::PluginHost> loadSourceHost(const std::string& sour
 struct Fixture {
     lift::GuestMemory mem;
     bool mem_ok = false;
+    // string 记录级写（`edit.global.set("string", …)`）的分配器：真 GuestHeap（`attachMemory` 注入）。
+    lift::GuestHeap heap;
+    bool heap_ok = false;
     lift::WindowManager wm;
     std::uint32_t hwnd = 0;
     bool win_ok = false;
@@ -282,6 +294,7 @@ struct Fixture {
 
     Fixture() {
         mem_ok = makeFakeEngine(mem);
+        heap_ok = mem_ok && heap.init(&mem, kFxHeapBegin, kFxHeapSize);
         hwnd = wm.createWindow("PluginTest", 0u, 0u, 0u, 0u, 1280, 720, 0u);
         win_ok = hwnd != 0;
     }
@@ -311,7 +324,7 @@ struct Fixture {
         //   `attachMemory`（Edit/Read）→ `startAll`（按注册顺序 start）。
         //   `host_ops` 只在需要判"profile 桥有没有被调到"的用例里给（`plugin/render-stored-runctx-rejected`）。
         if (!host->initFromFiles(paths, params, host_ops, &load_error)) return false;
-        host->attachMemory(mem);
+        host->attachMemory(mem, &heap);
         // ★ 生产口径：`aot_main` 在加载后立刻 `startAll`（失败 = exit 2）。
         //   本夹具的旧用例按"第一个读点才 start"写成（delay / at 的拍点依赖它）⇒ 默认延后到
         //   第一次 `pump()` 的**末尾**（与旧 `PluginHost::onReadPoint` 的顺序一致）。
@@ -351,7 +364,7 @@ struct Fixture {
             return false;
         }
         if (!host->initFromFile(fixturePath(file), params, nullptr, &load_error)) return false;
-        host->attachMemory(mem);
+        host->attachMemory(mem, &heap);
         return true;
     }
 
@@ -363,7 +376,7 @@ struct Fixture {
         if (!host->initFromSource(source, origin, lift::ui::PluginParams{}, nullptr, &load_error)) {
             return false;
         }
-        host->attachMemory(mem);
+        host->attachMemory(mem, &heap);
         return true;
     }
 
@@ -3334,6 +3347,95 @@ void caseTickEdit() {
     LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutN), 1u);  // RunCtx 没有 ctx.edit ⇒ TypeError
 }
 
+// `plugin/edit-global-set-string`：`tick.edit.global.set("string", …)` 的**宿主接线**
+//   （`attachMemory(mem, heap)` → `GuestEditSink` → `writeGlobalString`）。
+//   ★ 这里直接打宿主入口（`PluginHost::editGlobalSet`）：JS 侧只多一段"JS string → UTF-8"的
+//     转换（`editGlobalSetTrampoline`），记录级语义全在宿主这一侧 —— 也正是 POC 要钉的部分。
+void caseEditGlobalSetString() {
+    lift_test::g_current_case = "plugin/edit-global-set-string";
+    Fixture f;
+    LIFT_CHECK(f.mem_ok);
+    LIFT_CHECK(f.heap_ok);
+    if (!f.mem_ok || !f.heap_ok) return;
+    lift::plugin::PluginHost host;
+    host.attachMemory(f.mem, &f.heap);
+    LIFT_CHECK(host.editAttached());
+
+    lift::GlobalValue v;
+    v.kind = lift::GlobalKind::String;
+    lift::GlobalValue r;
+    lift::GlobalError err = lift::GlobalError::None;
+
+    // ① SSO：中文按 CP932 编进记录，读回（CP932→UTF-8）与原文相同
+    v.text = "青銅の鍵";
+    const char* code = "sentinel";
+    LIFT_CHECK(host.editGlobalSet(lift::GlobalKind::String, 1u, v, &code));
+    LIFT_CHECK(code == nullptr);
+    err = lift::GlobalError::None;
+    LIFT_CHECK(lift::readGlobal(f.mem, 1u, lift::GlobalKind::String, &r, &err));
+    LIFT_CHECK(err == lift::GlobalError::None);
+    LIFT_CHECK(r.text == v.text);
+
+    // ② grow（21 B > cap 15）：真的从 guest 堆分配（旧内联不释放）
+    const std::uint32_t alloc0 = f.heap.allocCount();
+    v.text = std::string(21, 'z');
+    code = "sentinel";
+    LIFT_CHECK(host.editGlobalSet(lift::GlobalKind::String, 2u, v, &code));
+    LIFT_CHECK(code == nullptr);
+    LIFT_CHECK(f.heap.allocCount() == alloc0 + 1u);
+    err = lift::GlobalError::None;
+    LIFT_CHECK(lift::readGlobal(f.mem, 2u, lift::GlobalKind::String, &r, &err));
+    LIFT_CHECK(r.text == v.text);
+
+    // ③ 失败面走**既有词表**（receipt.code）：id 越界
+    v.text = "x";
+    code = "sentinel";
+    LIFT_CHECK(!host.editGlobalSet(lift::GlobalKind::String, kFxStringCount + 1u, v, &code));
+    LIFT_CHECK(code != nullptr && std::strcmp(code, "id_out_of_range") == 0);
+
+    // ④ 编不出 CP932 ⇒ encode_failed，且记录内容不动
+    v.text = "\xF0\x9F\x98\x80";  // U+1F600
+    code = "sentinel";
+    LIFT_CHECK(!host.editGlobalSet(lift::GlobalKind::String, 1u, v, &code));
+    LIFT_CHECK(code != nullptr && std::strcmp(code, "encode_failed") == 0);
+    err = lift::GlobalError::None;
+    LIFT_CHECK(lift::readGlobal(f.mem, 1u, lift::GlobalKind::String, &r, &err));
+    LIFT_CHECK(r.text == "青銅の鍵");
+    std::printf("[plugin/edit-global-set-string] SSO / grow / id_out_of_range / encode_failed\n");
+}
+
+// `plugin/tick-edit-string`：JS 侧全链路 —— `tick.edit.global.set("string", id, "…")` 把**UTF-8
+//   字符串**交给宿主，宿主按 CP932 写进引擎记录（读回同一串）。这是 POC 的"接线"判据：
+//   `editGlobalSetTrampoline` 的 string 分支（JS string → `GlobalValue.text`）在这里被真正走到。
+void caseTickEditString() {
+    lift_test::g_current_case = "plugin/tick-edit-string";
+    Fixture f;
+    if (!loadAtChain(f, "tick-edit-string")) return;
+    LIFT_CHECK(installInstrFrame(f.mem));
+    f.pump();  // start：装订阅
+    dumpFail(f);
+    LIFT_CHECK(!f.host->failed());
+
+    dispatchInstr(f, kInstrPos);
+    dumpFail(f);
+    LIFT_CHECK(!f.host->failed());
+    // ★ Edit 是**立即**的：探针还没返回，记录已经是 "青銅の鍵" 的 CP932 字节。
+    lift::GlobalValue sr;
+    lift::GlobalError serr = lift::GlobalError::None;
+    LIFT_CHECK(lift::readGlobal(f.mem, 0u, lift::GlobalKind::String, &sr, &serr));
+    LIFT_CHECK(serr == lift::GlobalError::None);
+    LIFT_CHECK(sr.text == "青銅の鍵");
+
+    f.pump();  // onTrigger：把回执写回 guest
+    dumpFail(f);
+    LIFT_CHECK(!f.host->failed());
+    LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutA), 1u);  // accepted
+    LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutB), 1u);  // applied
+    LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutC), 0u);  // queued == false
+    LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutN), 0u);  // 成功 ⇒ 没有 code
+    std::printf("[plugin/tick-edit-string] js string -> cp932 record, read-back matches\n");
+}
+
 // `plugin/tick-input`：tick 里 `input.click` ⇒ 回执 queued、下一读点 applied。
 void caseTickInput() {
     lift_test::g_current_case = "plugin/tick-input";
@@ -5331,6 +5433,8 @@ int main() {
     caseTickStale();
     // ---- S2c-2b（Tick 的写面：edit / input / patch + stale 写 + once 的 Tick）----
     caseTickEdit();
+    caseEditGlobalSetString();
+    caseTickEditString();
     caseTickInput();
     caseTickStaleWrite();
     caseTickPatchCas();

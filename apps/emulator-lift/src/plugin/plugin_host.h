@@ -55,6 +55,7 @@
 namespace lift {
 
 class GuestMemory;
+class GuestHeap;
 class WindowManager;
 class Vfs;
 
@@ -111,7 +112,9 @@ public:
     // 加载完成后：按注册顺序逐个 `start(ctx)`；任一抛错 / 返回 Promise / 非 undefined ⇒ false。
     bool startAll(std::string* err);
     // guest 内存接线：Edit = `GuestEditSink`（**立即**写），Read = `GuestEngineRead`。
-    void attachMemory(lift::GuestMemory& mem);
+    // `heap` = string 记录级写的分配器（`host.cpu().heap`；非拥有）。nullptr ⇒ string 写按
+    // `type_mismatch` 拒（只测 int/uint/float 的夹具可以这么给）。
+    void attachMemory(lift::GuestMemory& mem, lift::GuestHeap* heap = nullptr);
 
     // `ctx.appdata` 的根（**在 `init` / `initFromFile` 之前**由 `aot_main` 调）。
     bool attachAppData(const std::string& appdata_dir, const std::string& install_dir,

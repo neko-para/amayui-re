@@ -15,7 +15,7 @@
 #include <string>
 #include <utility>
 
-#include "core/cp932.h"       // cp932ToWide + utf16ToUtf8（自有码表；⛔ 不借 MultiByteToWideChar）
+#include "core/cp932.h"       // cp932ToWide + utf16ToUtf8 + utf8ToCp932（自有码表；⛔ 不借 MultiByteToWideChar）
 #include "core/engine_marker.h"
 #include "host/instr_hook.h"  // ★ S0：持久写赢过瞬时覆盖（见下面三处 `instrHookCancelPendingAt`）
 #include "core/memory.h"
@@ -164,6 +164,7 @@ const char* globalErrorName(GlobalError err) {
         case GlobalError::TypeMismatch: return "type_mismatch";
         case GlobalError::EncodeFailed: return "encode_failed";
         case GlobalError::BadRecord: return "bad_record";
+        case GlobalError::OutOfMemory: return "out_of_memory";
     }
     return "none";
 }
@@ -175,11 +176,13 @@ const char* globalErrorDetail(GlobalError err) {
         case GlobalError::IdOutOfRange:
             return "index 超出该 kind 的运行期池容量（或引擎未发布 / 池基址为 0 / 槽未提交）";
         case GlobalError::TypeMismatch:
-            return "kind 与该 id 的类型族不符（只在能判定时报；string 只开读、写面仍拒）";
+            return "kind 与该 id 的类型族不符（只在能判定时报；string 的标量写入口仍拒，记录级写走 writeGlobalString）";
         case GlobalError::EncodeFailed:
             return "值在该 kind 的表示范围内无法编码（或 int 编码 key 读不到）";
         case GlobalError::BadRecord:
             return "string 记录自相矛盾（size > cap / cap 超上限 / 堆指针为 0 / 内联超 15 字节 / 有坏字节）";
+        case GlobalError::OutOfMemory:
+            return "guest 堆分配失败（string 记录增长时）";
     }
     return "internal";
 }
@@ -265,6 +268,40 @@ bool writeGlobal(GuestMemory& mem, std::uint32_t id, GlobalKind kind, const Glob
     // ★ S0（缺陷 2 的另一半）：这次是**持久写** ⇒ 若同一地址正挂着一条 hook 的临时覆盖，
     //   撤销那次待恢复（"持久写赢过瞬时覆盖"；⛔ 不要等下一拍 CAS 才保住这次写）。
     instrHookCancelPendingAt(slot.addr);
+    return set(GlobalError::None);
+}
+
+// =====================================================================================
+// global 槽的 **SJIS/CP932** 写（两层中的上层；下层 = `ui/guest_string.cpp` 的
+// `writeGuestStringRecord`，编码无关）
+// =====================================================================================
+// ① 定位：`locateSlot`（每次现读 Engine / 池基址 / 计数 / 提交位，⛔ 不缓存）；
+// ② 编码：UTF-8 → CP932（与读侧 `cp932ToWide` 对称）。坏字符 ⇒ `EncodeFailed`，⛔ 不落 `'?'`；
+//    超记录上限（> 1 MiB）也走 `EncodeFailed`（写进去读侧也拒）；
+// ③ 记录级写：`writeGuestStringRecord` 做三分支 / 分配 / 释放 / `cap` 归一 / 持久写撤销补丁。
+bool writeGlobalString(GuestMemory& mem, GuestHeap& heap, std::uint32_t id, const GlobalValue& value,
+                       GlobalError* err) {
+    auto set = [err](GlobalError e) {
+        if (err != nullptr) *err = e;
+        return e == GlobalError::None;
+    };
+    if (value.kind != GlobalKind::String) return set(GlobalError::TypeMismatch);
+    SlotLocation slot;
+    const GlobalError located = locateSlot(mem, GlobalKind::String, id, &slot);
+    if (located != GlobalError::None) return set(located);
+    std::size_t bad = 0;
+    const std::string bytes = utf8ToCp932(value.text, &bad);
+    if (bad != 0u) return set(GlobalError::EncodeFailed);
+    GuestStringError serr = GuestStringError::None;
+    if (!writeGuestStringRecord(mem, heap, slot.addr, bytes, &serr)) {
+        switch (serr) {
+            case GuestStringError::BadRecord: return set(GlobalError::BadRecord);
+            case GuestStringError::OutOfMemory: return set(GlobalError::OutOfMemory);
+            case GuestStringError::TooLong: return set(GlobalError::EncodeFailed);
+            case GuestStringError::None: break;
+        }
+        return set(GlobalError::BadRecord);
+    }
     return set(GlobalError::None);
 }
 

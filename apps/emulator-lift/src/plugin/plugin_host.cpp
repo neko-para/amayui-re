@@ -490,9 +490,9 @@ void PluginHost::setFont(lift::FontEngine* font) {
     if (script_ != nullptr) script_->setFont(font);
 }
 
-void PluginHost::attachMemory(lift::GuestMemory& mem) {
-    // ★ 两条都是**非拥有**引用：`mem` 归宿主。
-    edit_ = std::make_unique<GuestEditSink>(mem);        // Edit：立即写（⛔ 不排队）
+void PluginHost::attachMemory(lift::GuestMemory& mem, lift::GuestHeap* heap) {
+    // ★ 两条都是**非拥有**引用：`mem` / `heap` 归宿主。
+    edit_ = std::make_unique<GuestEditSink>(mem, heap);  // Edit：立即写（⛔ 不排队）；heap 供 string 写
     read_ = std::make_unique<GuestEngineRead>(mem);      // EngineRead：同步只读（⛔ 不暂停）
 }
 
