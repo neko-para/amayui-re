@@ -94,10 +94,14 @@ bool makeEntryName(const std::string& name, std::string* out, std::string* error
     return true;
 }
 
+// ★ 本文件里**宿主**路径的分隔符一律取 `preferred_separator`（win `\`、POSIX `/`）。
+// ⛔ 与 guest 路径无关：`vfs.guestRoot() + "\\"` 那条是 Windows guest 语义，照旧写死 `\`。
+constexpr char kHostSep = std::filesystem::path::preferred_separator;
+
 std::string joinHostPath(const std::string& dir, const char* leaf) {
     std::string out = dir;
     while (!out.empty() && (out.back() == '\\' || out.back() == '/')) out.pop_back();
-    out += '\\';
+    out += kHostSep;
     out += leaf;
     return out;
 }
@@ -125,7 +129,7 @@ bool foldRelativeScriptPath(const std::string& rel_path, std::string* out, std::
             return false;
         }
         if (!part.empty() && part != ".") {
-            if (!folded.empty()) folded += '\\';
+            if (!folded.empty()) folded += kHostSep;
             folded += part;
         }
         i = (j < rel_path.size()) ? j + 1 : j;
@@ -151,7 +155,7 @@ bool readScriptFileBytes(const std::vector<std::string>& roots, const std::strin
     std::string tried;
     for (const std::string& root : roots) {
         if (root.empty()) continue;
-        const std::string candidate = root + '\\' + folded;
+        const std::string candidate = joinHostPath(root, folded.c_str());
         if (!tried.empty()) tried += "、";
         tried += candidate;
         std::error_code ec;
