@@ -13,7 +13,7 @@
 //      （`lift_shim_id` / `lift_dyn`）在**同一条 trampoline 裁决**之后到达同一个状态。
 //      覆盖：ClockMs 快路径 / 定时器闸门 / `--no-shim-clock-fast` / `def.fast` 被改回 None /
 //      普通 stdcall 1 参 shim / `take_control` / `fn == nullptr` / 槽被改写 / 槽改成另一个桩 /
-//      idx 越界 / `shims == nullptr` / `cpu.mem == nullptr`。
+//      idx 越界。
 //   ③ **审计**：本文件顺带把「`img.imports[i]` ⇔ `bind()` 第 i 个槽」变成实测判据
 //      （生成期写进 IR 的 `idx` 就是这个下标）。
 //
@@ -597,59 +597,11 @@ void caseDifferential() {
         expectSame("idx-out-of-range", oldv, newv);
     }
 
-    // ---- K. `shims == nullptr` ⇒ 返回槽值，不崩 ----
-    lift_test::g_current_case = "lift-shim-import/no-registry";
-    {
-        armState(rig, &regs);
-        const std::uint32_t old_ret = ::lift_dyn(&cpu, &regs, rig.m.mem().rd32(rig.slot[0]));
-        snapshot(rig, regs, old_ret, &oldv);
-        armState(rig, &regs);
-        lift::ShimRegistry* saved = cpu.shims;
-        cpu.shims = nullptr;
-        const std::uint32_t new_ret = ::lift_shim_import(0, rig.slot[0], &regs, &cpu);
-        cpu.shims = saved;
-        snapshot(rig, regs, new_ret, &newv);
-        LIFT_CHECK_EQ_U32(new_ret, d0->stub_ea);
-        expectSame("no-registry", oldv, newv);
-    }
+    // ★ K（`shims == nullptr`）与 L（`cpu.mem == nullptr`）两条用例已删
+    //   （REQ-01M8P4WMQ19KF308X3044M6VET）：`cpu.mem` / `cpu.shims` 是**前置条件**
+    //   （`lift_abi.h` 文件头），生产装配恒非空；null 行为不是 guest 可见语义，⛔ 不要加回来。
 
-    // ---- L. `cpu.mem == nullptr` ⇒ 与 `lift_dyn` 同一档响亮停（同一条措辞内核）----
-    lift_test::g_current_case = "lift-shim-import/no-mem";
-    {
-        // 老路要走到 `lift_dyn` 的 mem 检查 ⇒ 查找必须**命中**（这里用一个假 LiftFn）。
-        lift::liftDynLookup = [](std::uint32_t) -> lift::LiftFn {
-            return [](void*, std::uint8_t*, std::uint32_t, void*) -> std::uint32_t { return 0u; };
-        };
-        armState(rig, &regs);
-        lift::GuestMemory* saved_mem = cpu.mem;
-        cpu.mem = nullptr;
-        const std::uint32_t old_ret = ::lift_dyn(&cpu, &regs, d0->stub_ea);
-        const bool old_running = cpu.running;
-        const std::string old_why = cpu.stop_why != nullptr ? cpu.stop_why : "";
-        cpu.mem = saved_mem;
-        lift::liftDynLookup = [](std::uint32_t) -> lift::LiftFn { return nullptr; };
-
-        armState(rig, &regs);
-        saved_mem = cpu.mem;
-        cpu.mem = nullptr;
-        const std::uint32_t new_ret = ::lift_shim_import(0, rig.slot[0], &regs, &cpu);
-        const bool new_running = cpu.running;
-        const std::string new_why = cpu.stop_why != nullptr ? cpu.stop_why : "";
-        cpu.mem = saved_mem;
-
-        LIFT_CHECK_EQ_U32(old_ret, ::kLiftHalt);
-        LIFT_CHECK_EQ_U32(new_ret, ::kLiftHalt);
-        LIFT_CHECK(!old_running);
-        LIFT_CHECK(!new_running);
-        // 两条停机面**同一句话的内核**（前辍点名各自的入口；`lift_shim_import` 不复制 `lift_dyn`
-        // 的诊断串，见 `lift_abi.cpp` 的注释）。
-        const std::string core = "宿主没有装配 guest 内存";
-        LIFT_CHECK(old_why.find(core) != std::string::npos);
-        LIFT_CHECK(new_why.find(core) != std::string::npos);
-        std::printf("stop why: old=[%s] new=[%s]\n", old_why.c_str(), new_why.c_str());
-    }
-
-    std::printf("differential: 11 groups, EAX/ESP/EIP/insns/call_count/mem 逐位相同\n");
+    std::printf("differential: 9 groups, EAX/ESP/EIP/insns/call_count/mem 逐位相同\n");
 }
 
 // ---------------------------------------------------------------------------------------

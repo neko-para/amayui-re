@@ -15,6 +15,31 @@
 //   · `lift_shim`（阶段 B）：走进一个导入桩。
 #pragma once
 
+// =====================================================================================
+// ★★ ABI 前置条件（2026-11-30 用户裁决 / REQ-01M8P4WMQ19KF308X3044M6VET）
+//
+//   本文件声明的 `extern "C"` 入口（实现见 `lift_abi.cpp`）要求调用方保证：
+//     ① `cpu != nullptr`，且 `cpu->mem` / `cpu->shims` 已装配
+//        （AOT 产品臂 = `AotHost::prepare` 的 `cpu_.mem = &mem_; cpu_.shims = &shims_;`，
+//         `aot_host.cpp:81-85`；夹具 / feeder 走同一组字段）；
+//     ② `st != nullptr`（AOT 臂 = `liftRegsView(cpu_)` 的别名；夹具 / feeder = 真 `LiftRegs`）；
+//     ③ `lift::liftDynLookup != nullptr`（`AotHost::run` 开头无条件安装，`aot_run.cpp:268`）。
+//   违反任一条 = **未定义行为**：release（`NDEBUG`）直接解引用空指针（见下方“release 行为”）；
+//   Debug 档由各入口的 `assert` 点名。⚠ `assert` 在 RelWithDebInfo（CMake 的 `NDEBUG`）下**不启用**。
+//   release 解引用空指针不是裸 segfault：本仓已装的平台 fault handler（`GuestMemory::reserve` 的
+//   `installPlatformFaultHandler()`）会接成 `=== host fault` 报告 + `_Exit(4)`（退出码仍是 4，
+//   丢的是“哪个入口 / 哪个指针为空”的那一句点名）。
+//   ⛔ 不要把这些判空加回来：它们曾是**诊断层**（整块 `fprintf` + `_Exit(4)`，或置停 + `kLiftHalt`），
+//      不是 guest 可见语义；生产装配就是上面三处，且都是无条件赋值。
+//   ★ 为什么不再 loud-stop（2026-11-30 用户裁决）：调用方必须传有效状态，违背约束直接 crash 可接受。
+//      旧检查的用例（`lift-shim-import/no-registry` / `no-mem`）是“跟着检查写的”自证，不是生产路径证据。
+//   ★ 保留、不在此列的语义检查：`def == nullptr` / idx 越界 / `slotv != def->stub_ea` /
+//      `regv != slotv` / `fn == nullptr` / `cpu.clock == nullptr` / `regsAliasCpu` /
+//      `take_control` / `kLiftHalt` / stop。
+//   ★ `lift_intrinsic_memcpy_*` 的实现在 `lift_intrinsics.cpp`，**不在**本契约内
+//      （它的 `st` 可以为空：`tests/lift_intrinsics.cpp` 明确传 `nullptr`）。
+// =====================================================================================
+
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -46,7 +71,7 @@ namespace lift {
 inline void* liftRegsView(X86& c) { return static_cast<void*>(&c.r[0]); }
 }  // namespace lift
 
-// SMC 失效（转 x86.h 的 noteGuestWrite；`cpu == nullptr` ⇒ no-op，与 cache==nullptr 同口径）
+// SMC 失效（转 x86.h 的 noteGuestWrite）；前置条件 `cpu != nullptr`（见文件头）。
 extern "C" void lift_note_write(void* cpu, std::uint32_t ea, std::uint32_t n);
 
 // ★ `rep movs*` / `rep stos*` 的**整段快路径**（AOT 臂的入口；闸门 = `runtime/rep_bulk.h` 的
@@ -142,9 +167,9 @@ extern "C" void lift_stop(void* cpu, std::uint32_t ea, std::uint32_t kind);
 
 // ③ 段基址（`fs:` / `gs:` 覆盖的 EA 计算要用）。解释器臂的真源是 `X86::fs_base` / `gs_base`
 //   （`x86.cpp` 的 `eaOf`：`ea = base[index] + disp + …`）。
-//   ★ 本轮生成器**不**用它：`fs:`/`gs:` 操作数一律走 `lift_one`（D10-P2 / D12：不 inline 化）。
-//     它是给"以后把 `fs:` inline 成一条宿主调用"留的接缝，语义与 `lift_one` 完全同源。
-//   ★ 与 `lift_one` 同口径：`cpu == nullptr` ⇒ 响亮退出（⛔ 不返回 0 冒充"段基址是 0"）。
+//   ★ 与生成器同口径：本轮生成器已把 `fs:`/`gs:` inline（`eaOf` 直接读 `%cpu` 的 fs_base/gs_base）
+//     ⇒ 这两个入口**当前零调用点**（`.ll` 侧仍可能 declare，⛔ 不要顺手删函数）。
+//     它们的前置条件与其余入口相同：`cpu != nullptr`（见文件头），不再有 loud-stop 分支。
 extern "C" std::uint32_t lift_fs_base(void* cpu);
 extern "C" std::uint32_t lift_gs_base(void* cpu);
 
@@ -221,9 +246,9 @@ extern "C" std::uint32_t lift_shim_id(std::uint32_t id_plus_one, std::uint32_t s
 //     ② == 槽里当前的值（原样）    ⇒ 与今天 `call [IAT]` 读槽 → `lift_dyn(槽值)` → 未命中原样返回
 //        逐位相同（含 IAT 被 guest 改写这一情形）。
 //
-//   ★★ 2026-11-29 收窄（复审 S1-1）：本函数**完全不碰 `st`**（只做判空）。生产 AOT 的 `st` 是
-//     `liftRegsView(cpu)`（别名），把它当 `LiftRegs&` 解引用是 `lift_abi.h:39-46` 明令禁止的
-//     严格别名 UB ⇒ 原先的 "ClockMs 自己执行完" 分支已整条删除；`timeGetTime` 全内联改挂在
+//   ★★ 2026-11-29 收窄（复审 S1-1）：本函数**完全不碰 `st`**（参数只为 ABI 一致性保留；`(void)st`）。
+//     生产 AOT 的 `st` 是 `liftRegsView(cpu)`（别名），把它当 `LiftRegs&` 解引用是 `lift_abi.h:39-46`
+//     明令禁止的严格别名 UB ⇒ 原先的 "ClockMs 自己执行完" 分支已整条删除；`timeGetTime` 全内联改挂在
 //     trampoline 的 shim 分支（`runtime/shim_clock_fast.h`，驱动真 `X86`）。
 //
 //   ★ 锁：整条路径**不拿** shims 的 `recursive_mutex`。依据：`import_defs_` 在 `bind()` 之后不再改；
@@ -389,7 +414,8 @@ using LiftFn = std::uint32_t (*)(void*, std::uint8_t*, std::uint32_t, void*);
 //   ★ 为什么用函数指针而不是让 `lift_abi.cpp` 直接调 `aot::lookup`：`lift_abi.cpp` 属于
 //     `emulator-lift-runtime`（**所有**测试 exe 都链它），而派发表在 `aot_dispatch.cpp`
 //     （只有 AOT 臂 / 生成物夹具带）⇒ 直接依赖会给 ~100 个测试 exe 各加一个 undefined symbol。
-//   ★ 缺省 `nullptr` ⇒ `lift_dyn` 走**响亮停**（⛔ 不许静默当成"跑完了"）。
+//   ★ 缺省 `nullptr` = **未安装**：安装点是 `AotHost::run` 开头（无条件），启动期一次检查在
+//     `AotWinmmRunner::prepare`；`lift_dyn` 运行期不再判空（见文件头的 ABI 前置条件 ③）。
 //   ★ 解释器臂（`emulator-lift`）不装、也不需要：生成代码才用得到它。
 using LiftDynLookup = LiftFn (*)(std::uint32_t ea);
 extern LiftDynLookup liftDynLookup;

@@ -97,7 +97,7 @@ static_assert(lift::x87layout::kAudioFeeder == offsetof(lift::X86, audio_feeder)
               "audio_feeder 偏移漂了：同步 runtime/x87_layout.h 的 kAudioFeeder");
 
 extern "C" void lift_note_write(void* cpu, std::uint32_t ea, std::uint32_t n) {
-    if (!cpu) return;  // 与 noteGuestWrite 的 cache==nullptr 同口径（no-op）
+    assert(cpu != nullptr);  // 前置条件（`lift_abi.h` 文件头）；生成物恒传 `&AotRunner::cpu_`；release 零代码
     // ★ opt-in 的 guest **写观察**（`LIFT_WATCH`；BUG-32 的"谁在 P-8 写了那 16 字节"）。
     //   热路径只有一次 `watchOn()`（relaxed load + 分支）；缺省关闭 ⇒ 一个字节的输出都不多。
     //   必须在 store **之前**（生成代码在 store 前 call 本函数）⇒ follow 的 pending 靠
@@ -114,12 +114,9 @@ extern "C" void lift_note_write(void* cpu, std::uint32_t ea, std::uint32_t n) {
 //     快路径一个都不读（`repBulkPlan` 只读 `in.rep` / `in.op`）。填 `rep = 0xF3` 与 `0xF2` 等价，见闸门 ⓪。
 extern "C" bool lift_rep_bulk(void* cpu_ptr, void* st, std::uint32_t ea, std::uint32_t kind,
                               std::uint32_t size) {
-    if (cpu_ptr == nullptr || st == nullptr) {
-        // 与 `lift_one` 同口径：唯一调用方是生成物，空指针 = 生成器 / 夹具的编程错误 ⇒ 响亮退出。
-        std::fprintf(stderr, "[lift_rep_bulk] 调用方传了空指针（cpu=%p st=%p ea=%08X）\n", cpu_ptr, st, ea);
-        std::fflush(stderr);
-        std::_Exit(4);
-    }
+    // 前置条件（`lift_abi.h` 文件头）：唯一调用方是生成物 / 夹具，且都恒传有效状态。
+    assert(cpu_ptr != nullptr);
+    assert(st != nullptr);
     lift::X86& cpu = *static_cast<lift::X86*>(cpu_ptr);
     const bool alias = lift::regsAliasCpu(st, cpu);
     if (!alias) lift::liftRegsToCpu(*static_cast<const LiftRegs*>(st), cpu);
@@ -181,7 +178,8 @@ extern "C" void lift_tick(void* cpu_ptr, std::uint32_t n) {
     //   · 为什么值得：这一条 `cbz` 落在 **10 万级** tick 站点上（IR 实测 104,949 个；
     //     历史 native 口径 101,765 —— 每个块边界 / 每次宿主调用前一次），是发射面最大的
     //     单一固定成本之一。
-    //   ⛔ 不要顺手把 `lift_one` / `lift_shim` 的判空也删掉：它们不是 10 万站点级的热路径。
+    //   ⛔ 本入口之后（2026-12-08）其它 ABI 入口的纯指针判空也已按同一裁决清掉
+    //     （`lift_one` / `lift_shim` / `lift_rep_bulk` … 改为入口 `assert`；见 `lift_abi.h` 前置条件）。
     assert(cpu_ptr != nullptr);
 #if defined(LIFT_AOT_HOST_DEPTH_GUARD) && LIFT_AOT_HOST_DEPTH_GUARD
     // ★ I6（宿主 call 深度守卫）：`AotHost::run` 安装（`host_call_depth.low != 0`）。
@@ -212,11 +210,7 @@ extern "C" void lift_tick(void* cpu_ptr, std::uint32_t n) {
 //   `execInsn` 的完整往返），而这五类**恒**返回 false —— 它换来的是"生成物里没有解释器"
 //   这条判据的破产，而不是任何语义。⛔ 不是"保留解释器"，是"把停机面表达出来"。
 extern "C" void lift_stop(void* cpu_ptr, std::uint32_t ea, std::uint32_t kind) {
-    if (!cpu_ptr) {
-        std::fprintf(stderr, "[lift_stop] 调用方传了空 cpu（ea=%08X kind=%u）\n", ea, kind);
-        std::fflush(stderr);
-        std::_Exit(4);
-    }
+    assert(cpu_ptr != nullptr);  // 前置条件（`lift_abi.h` 文件头）；生成物恒传有效 `%cpu`
     lift::X86& cpu = *static_cast<lift::X86*>(cpu_ptr);
     const char* why = "";
     switch (kind) {
@@ -265,20 +259,12 @@ extern "C" void lift_stop(void* cpu_ptr, std::uint32_t ea, std::uint32_t kind) {
 // ③ 段基址（诊断接口；生成器已把 `fs:`/`gs:` inline —— `eaOf` 直接读 `%cpu` 的 fs_base/gs_base）
 // ---------------------------------------------------------------------------------------
 extern "C" std::uint32_t lift_fs_base(void* cpu_ptr) {
-    if (!cpu_ptr) {
-        std::fprintf(stderr, "[lift_fs_base] 调用方传了空 cpu\n");
-        std::fflush(stderr);
-        std::_Exit(4);
-    }
+    // 前置条件 `cpu_ptr != nullptr`（`lift_abi.h` 文件头）；本轮生成器 inline `fs:`/`gs:` ⇒ 当前零调用点。
     return static_cast<lift::X86*>(cpu_ptr)->fs_base;
 }
 
 extern "C" std::uint32_t lift_gs_base(void* cpu_ptr) {
-    if (!cpu_ptr) {
-        std::fprintf(stderr, "[lift_gs_base] 调用方传了空 cpu\n");
-        std::fflush(stderr);
-        std::_Exit(4);
-    }
+    // 同上：前置条件在文件头，当前零调用点（`.ll` 侧仍可能 declare，⛔ 不要顺手删函数）。
     return static_cast<lift::X86*>(cpu_ptr)->gs_base;
 }
 
@@ -294,11 +280,7 @@ extern "C" std::uint32_t lift_gs_base(void* cpu_ptr) {
 //   状态对象（两层指针），与 `lift_one` 同一条理由 —— `argmemonly` / `readnone` 会变成
 //   "可以被 LLVM 合法利用的假前提"。
 extern "C" void lift_x87_sem(void* cpu_ptr, std::uint32_t op) {
-    if (!cpu_ptr) {
-        std::fprintf(stderr, "[lift_x87_sem] 调用方传了空 cpu（op=%u）\n", op);
-        std::fflush(stderr);
-        std::_Exit(4);
-    }
+    assert(cpu_ptr != nullptr);  // 前置条件（`lift_abi.h` 文件头）；只由超越函数站点发
     lift::X86& cpu = *static_cast<lift::X86*>(cpu_ptr);
     if (!lift::execX87NoOperand(cpu, static_cast<lift::Op>(op))) {
         // `execX87NoOperand` 只在"op 需要操作数"这类生成器内部不一致时失败 ⇒ 当作停机上报。
@@ -318,13 +300,11 @@ namespace {
 //   `id_plus_one == 0` ⇒ 不知道 id ⇒ 走"块缓存 peek → 注册表反查"的老路（解释器臂逐字不变）；
 //   `id_plus_one != 0` ⇒ AOT 的派发循环已经把 id 解析好了 ⇒ **零反查**（不拿 shims 锁、不扫 defs_）。
 std::uint32_t liftShimCommon(std::uint32_t id_plus_one, std::uint32_t stub_ea, void* st, void* cpu_ptr) {
-    if (!cpu_ptr || !st) {
-        // ⛔ 不静默：这是调用方的编程错误（trampoline 只该把 shim EA + 有效状态递进来）
-        std::fprintf(stderr, "[lift_shim] 调用方传了空指针（cpu=%p st=%p）\n", cpu_ptr, static_cast<void*>(st));
-        std::fflush(stderr);
-        std::_Exit(4);  // 宿主自身 bug（与 hostFault 同一档退出码）
-    }
+    assert(cpu_ptr != nullptr);  // 前置条件（`lift_abi.h` 文件头）：调用方 = trampoline / 夹具
+    assert(st != nullptr);
     lift::X86& cpu = *static_cast<lift::X86*>(cpu_ptr);
+    assert(cpu.shims != nullptr);  // 前置条件（文件头）：`AotHost::prepare` 无条件装
+    assert(cpu.mem != nullptr);    // 同上
     // ① 物化：8 GPR + eflags。`invoke` 第一条就 `mem->rd32(cpu.esp())` 取返回地址；
     //    eip 只是诊断面，但口径要与解释器一致 —— dispatcher 命中 shim 块时 cpu.eip 就是这个桩 EA。
     //    ★ A′：AOT 臂 `st == liftRegsView(cpu)` ⇒ 自拷贝，跳过（非别名路径逐字不变）。
@@ -349,7 +329,7 @@ std::uint32_t liftShimCommon(std::uint32_t id_plus_one, std::uint32_t stub_ea, v
             found = true;
         }
     }
-    if (!found && cpu.shims) {
+    if (!found) {
         id = cpu.shims->idForStub(stub_ea);
         // id 0 是合法登记；只有"反查不到"才该响亮失败
         found = (id != 0) || (cpu.shims->byStubEa(stub_ea) != nullptr);
@@ -357,10 +337,10 @@ std::uint32_t liftShimCommon(std::uint32_t id_plus_one, std::uint32_t stub_ea, v
     if (!found) {
         // 与"未实现的导入"共用**同一个**响亮停机点（不新增静默路径）：running=false +
         // stop_kind/stop_why 已写 ⇒ 下面的 kLiftHalt 会让 trampoline 停下来报。
-        const std::uint32_t ret_ea = cpu.mem ? cpu.mem->rd32(cpu.esp()) : 0u;
+        const std::uint32_t ret_ea = cpu.mem->rd32(cpu.esp());
         lift::trapUnimplemented(cpu, "(lift)", "lift_shim", "桩 EA 不在 shim 注册表 / 块缓存里", ret_ea, stub_ea);
-    } else if (!cpu.shims || !cpu.shims->invokeById(cpu, id)) {
-        const std::uint32_t ret_ea = cpu.mem ? cpu.mem->rd32(cpu.esp()) : 0u;
+    } else if (!cpu.shims->invokeById(cpu, id)) {
+        const std::uint32_t ret_ea = cpu.mem->rd32(cpu.esp());
         lift::trapUnimplemented(cpu, "(lift)", "lift_shim", "invokeById 找不到这个 id", ret_ea, stub_ea);
     }
     // ③ 整块回读（⛔ 不按"框架只写 eax/esp/eip"精简：QueryPerformanceCounter 自己写 EDX）
@@ -396,8 +376,9 @@ extern "C" std::uint32_t lift_shim_id(std::uint32_t id_plus_one, std::uint32_t s
 // ★ B2′（2026-11-29）：`lift_shim_import` —— AOT 在 `call [IAT 槽]` 站点**直呼**的那一条
 //
 // 判定顺序（**照设计单 §3.1**，每一步对应今天的一个行为；⛔ 不要重排）：
-//   ⓪  调用方契约（空指针 ⇒ `_Exit(4)`，与 `liftShimCommon` 同一档）。
-//   ⓪′ 内存没装配 ⇒ 与 `lift_dyn` 同一个响亮停（今天读槽会在 `cpu.mem->rd32` 那里炸）。
+//   ⓪  调用方契约（空指针 ⇒ 入口 `assert`；Release/NDEBUG 下是 UB，由平台 fault handler 接成
+//       `=== host fault` + `_Exit(4)` —— 2026-12-08 起不再有各入口自己的 `_Exit(4)` 判空块）。
+//   ⓪′ 内存没装配 ⇒ `assert(cpu.mem)`（生产由 `aot_run` 无条件装配；不再走 `lift_dyn` 的响亮停）。
 //   ①  表没建 / idx 越界 / 关档 ⇒ **返回槽值**（= 今天 `call [IAT]` → `lift_dyn(槽值)` 未命中的契约）。
 //   ②  槽值 != 这个导入的桩 EA ⇒ **返回槽值**（`call [IAT]` 是真间接调用；交回同一段 trampoline 裁决）。
 //      ★ 静态证明（`.tmp/iat-static/report.md`）显示 AGE.EXE 的 guest 代码 0 处写 IAT 槽 ⇒ 这一格
@@ -462,10 +443,11 @@ struct ImportGateResult {
 
 ImportGateResult importGate(lift::X86& cpu, std::uint32_t import_index, std::uint32_t slot_ea,
                             std::uint32_t reg_fallback, bool slot_fallback, bool require_reg) {
+    assert(cpu.shims != nullptr);  // 前置条件（`lift_abi.h` 文件头）：`AotHost::prepare` 无条件装
+    assert(cpu.mem != nullptr);    // 同上
     // ① 表没建 / idx 越界 / 运行期关档（`--no-shim-import`）
     const lift::ShimDef* def =
-        (!lift::liftShimImportOff && cpu.shims != nullptr) ? cpu.shims->byImportIndex(import_index)
-                                                          : nullptr;
+        !lift::liftShimImportOff ? cpu.shims->byImportIndex(import_index) : nullptr;
     if (def == nullptr) {
         return ImportGateResult{false, slot_fallback ? cpu.mem->rd32(slot_ea) : reg_fallback, nullptr};
     }
@@ -487,27 +469,12 @@ ImportGateResult importGate(lift::X86& cpu, std::uint32_t import_index, std::uin
 
 extern "C" std::uint32_t lift_shim_import(std::uint32_t import_index, std::uint32_t slot_ea, void* st,
                                          void* cpu_ptr) {
-    if (!cpu_ptr || !st) {
-        // ⛔ 不静默：这是调用方的编程错误（生成物只该递有效状态）
-        std::fprintf(stderr, "[lift_shim_import] 调用方传了空指针（cpu=%p st=%p idx=%u slot=%08X）\n",
-                     cpu_ptr, st, import_index, slot_ea);
-        std::fflush(stderr);
-        std::_Exit(4);  // 宿主自身 bug（与 lift_shim / lift_dyn 同一档退出码）
-    }
+    assert(cpu_ptr != nullptr);  // 前置条件（`lift_abi.h` 文件头）；生成物恒传有效状态
+    assert(st != nullptr);
     lift::X86& cpu = *static_cast<lift::X86*>(cpu_ptr);
-    // ★ 收窄后 `st` 只参与上面的判空：⛔ 不要在这里 `static_cast<LiftRegs*>`（见上方的 S1-1 注释）。
+    // ★ 收窄后 `st` 只参与上面的前置条件：⛔ 不要在这里 `static_cast<LiftRegs*>`（见上方的 S1-1 注释）。
     (void)st;
-    // ⓪′ 与 `lift_dyn` 同一个响亮停（今天 `call [IAT]` 的 `load` 也会在这里炸）
-    if (cpu.mem == nullptr) {
-        std::fprintf(stderr, "[lift_shim_import] cpu.mem == nullptr（idx=%u slot=%08X）⇒ 响亮停\n",
-                     import_index, slot_ea);
-        std::fflush(stderr);
-        if (cpu.running) {
-            cpu.running = false;
-            cpu.stop_why = "lift_shim_import: 宿主没有装配 guest 内存";
-        }
-        return ::kLiftHalt;
-    }
+    // ⓪′ 内存 / 注册表没装配是**前置条件**（文件头）：`importGate` 入口的 `assert` 覆盖这一格。
     // ①–③ 交给**共用**的导入槽闸门（见上方的 `importGate`）：本函数回退**槽值**
     //   （= 今天 `call [IAT]` → `lift_dyn(槽值)` 未命中的契约）。
     //   ★ direct-clock 起闸门是**纯判定**：本函数自己记账（命中 = generic，失败 = fallback）。
@@ -528,26 +495,10 @@ extern "C" std::uint32_t lift_shim_import(std::uint32_t import_index, std::uint3
 //   ⛔ 判据只有"共用闸门"那三步（见 `lift_abi.h` 的契约）；失败**唯一**的回退是 `lift_dyn`。
 extern "C" std::uint32_t lift_shim_reg(std::uint32_t import_index, std::uint32_t slot_ea,
                                        std::uint32_t regv, void* st, void* cpu_ptr) {
-    if (!cpu_ptr || !st) {
-        // ⛔ 不静默：这是调用方的编程错误（生成物只该递有效状态）
-        std::fprintf(stderr,
-                     "[lift_shim_reg] 调用方传了空指针（cpu=%p st=%p idx=%u slot=%08X regv=%08X）\n",
-                     cpu_ptr, st, import_index, slot_ea, regv);
-        std::fflush(stderr);
-        std::_Exit(4);  // 宿主自身 bug（与 lift_shim / lift_dyn / lift_shim_import 同一档退出码）
-    }
+    assert(cpu_ptr != nullptr);  // 前置条件（`lift_abi.h` 文件头）；生成物恒传有效状态
+    assert(st != nullptr);
     lift::X86& cpu = *static_cast<lift::X86*>(cpu_ptr);
-    // ⓪′ 与 `lift_dyn` / `lift_shim_import` 同一个响亮停（没有内存就读不了槽）
-    if (cpu.mem == nullptr) {
-        std::fprintf(stderr, "[lift_shim_reg] cpu.mem == nullptr（idx=%u slot=%08X）⇒ 响亮停\n",
-                     import_index, slot_ea);
-        std::fflush(stderr);
-        if (cpu.running) {
-            cpu.running = false;
-            cpu.stop_why = "lift_shim_reg: 宿主没有装配 guest 内存";
-        }
-        return ::kLiftHalt;
-    }
+    // ⓪′ 内存没装配是**前置条件**（文件头）：`importGate` 入口的 `assert` 覆盖这一格。
     // ①②③ 共用闸门；失败回退 `regv`（不是槽值：寄存器来源的语义就是"寄存器里是什么"）。
     //   ★ direct-clock 起闸门是**纯判定**：本函数自己记账（命中 = generic，失败 = fallback）。
     const ImportGateResult gate = importGate(cpu, import_index, slot_ea, /*reg_fallback=*/regv,
@@ -582,26 +533,10 @@ constexpr bool kDirectRequireReg = true;
 
 extern "C" std::uint32_t lift_clock_ms_direct(std::uint32_t import_index, std::uint32_t slot_ea,
                                               std::uint32_t regv, void* st, void* cpu_ptr) {
-    if (!cpu_ptr || !st) {
-        // ⛔ 不静默：这是调用方的编程错误（生成物只该递有效状态）
-        std::fprintf(stderr,
-                     "[lift_clock_ms_direct] 调用方传了空指针（cpu=%p st=%p idx=%u slot=%08X regv=%08X）\n",
-                     cpu_ptr, st, import_index, slot_ea, regv);
-        std::fflush(stderr);
-        std::_Exit(4);  // 与 lift_shim / lift_shim_reg / lift_shim_import 同一档退出码
-    }
+    assert(cpu_ptr != nullptr);  // 前置条件（`lift_abi.h` 文件头）；生成物恒传有效状态
+    assert(st != nullptr);
     lift::X86& cpu = *static_cast<lift::X86*>(cpu_ptr);
-    // ⓪′ 与 `lift_dyn` / `lift_shim_import` / `lift_shim_reg` 同一个响亮停
-    if (cpu.mem == nullptr) {
-        std::fprintf(stderr, "[lift_clock_ms_direct] cpu.mem == nullptr（idx=%u slot=%08X）⇒ 响亮停\n",
-                     import_index, slot_ea);
-        std::fflush(stderr);
-        if (cpu.running) {
-            cpu.running = false;
-            cpu.stop_why = "lift_clock_ms_direct: 宿主没有装配 guest 内存";
-        }
-        return ::kLiftHalt;
-    }
+    // ⓪′ 内存没装配是**前置条件**（文件头）：`importGate` 入口的 `assert` 覆盖这一格。
     // ①②③ 共用闸门；失败**唯一**回退 `lift_dyn`（与 `lift_shim_reg` 逐位相同）。
     const ImportGateResult gate = importGate(cpu, import_index, slot_ea,
                                              /*reg_fallback=*/regv, /*slot_fallback=*/false,
@@ -613,7 +548,7 @@ extern "C" std::uint32_t lift_clock_ms_direct(std::uint32_t import_index, std::u
     const lift::ShimDef* const def = gate.def;  // == byImportIndex(idx)，bind 后稳定
     // ④ trace / `--no-clock-direct` / `--no-shim-clock-fast` / clock==nullptr / fast 降级
     //    ⇒ 返回 stub，让 trampoline 的**既有** shim 分支执行（诊断 / 后置段一行不丢）。
-    const bool trace = lift::liftAotShimTrace || (cpu.shims != nullptr && cpu.shims->trace());
+    const bool trace = lift::liftAotShimTrace || cpu.shims->trace();
     if (!lift::clockMsShimFastAllowed(cpu, def, trace, lift::liftClockDirectOff)) {
         g_clockDirectSlow.fetch_add(1u, std::memory_order_relaxed);
         return def->stub_ea;  // `%next != resume` ⇒ 生成代码 `ret i32` 交回 trampoline
@@ -652,26 +587,10 @@ extern "C" std::uint32_t lift_clock_ms_direct(std::uint32_t import_index, std::u
 // ---------------------------------------------------------------------------------------
 extern "C" std::uint32_t lift_peek_direct(std::uint32_t import_index, std::uint32_t slot_ea, void* st,
                                           void* cpu_ptr) {
-    if (!cpu_ptr || !st) {
-        // ⛔ 不静默：这是调用方的编程错误（生成物只该递有效状态）
-        std::fprintf(stderr,
-                     "[lift_peek_direct] 调用方传了空指针（cpu=%p st=%p idx=%u slot=%08X）\n",
-                     cpu_ptr, st, import_index, slot_ea);
-        std::fflush(stderr);
-        std::_Exit(4);  // 与 lift_shim / lift_shim_import / lift_shim_reg 同一档退出码
-    }
+    assert(cpu_ptr != nullptr);  // 前置条件（`lift_abi.h` 文件头）；生成物恒传有效状态
+    assert(st != nullptr);
     lift::X86& cpu = *static_cast<lift::X86*>(cpu_ptr);
-    // ⓪′ 与 `lift_dyn` / `lift_shim_import` 同一个响亮停（没有内存就读不了槽）
-    if (cpu.mem == nullptr) {
-        std::fprintf(stderr, "[lift_peek_direct] cpu.mem == nullptr（idx=%u slot=%08X）⇒ 响亮停\n",
-                     import_index, slot_ea);
-        std::fflush(stderr);
-        if (cpu.running) {
-            cpu.running = false;
-            cpu.stop_why = "lift_peek_direct: 宿主没有装配 guest 内存";
-        }
-        return ::kLiftHalt;
-    }
+    // ⓪′ 内存没装配是**前置条件**（文件头）：`importGate` 入口的 `assert` 覆盖这一格。
     // ①②③ 共用闸门；失败**返回槽值**（= 今天 `lift_shim_import` 的契约；⛔ 不转 `lift_dyn`）。
     //   ★ 与 `lift_shim_import` 同一栏 `fallback`：direct 替换了那个站点的调用，每个失败事件只记一次。
     const ImportGateResult gate = importGate(cpu, import_index, slot_ea, /*reg_fallback=*/0u,
@@ -683,7 +602,7 @@ extern "C" std::uint32_t lift_peek_direct(std::uint32_t import_index, std::uint3
     const lift::ShimDef* const def = gate.def;  // == byImportIndex(idx)，bind 后稳定
     // ④ trace / `--no-shim-direct` / `--no-shim-peek-fast` / windows==nullptr / fast 降级 / LIFT_WATCH
     //    ⇒ 返回 stub，让 trampoline 的**既有** shim 分支执行（诊断 / 后置段 / 停因分类一行不丢）。
-    const bool trace = lift::liftAotShimTrace || (cpu.shims != nullptr && cpu.shims->trace());
+    const bool trace = lift::liftAotShimTrace || cpu.shims->trace();
     if (!lift::peekShimFastAllowed(cpu, def, trace, lift::liftShimDirectOff)) {
         g_peekDirectSlow.fetch_add(1u, std::memory_order_relaxed);  // 冷路径、恒开
         return def->stub_ea;  // `%next != resume` ⇒ 生成代码 `ret i32` 交回 trampoline
@@ -725,17 +644,7 @@ namespace lift {
 //   ⛔ 不要在这里补"shim 后置段"的任何一项（帧读数 / 停机归类 / 定时器）：那些仍由 `aot_run.cpp`
 //     的同一条分支在**调用之后**做 —— 本函数只是"怎么执行 shim"，不是"执行完做什么"。
 std::uint32_t liftClockMsShimFast(X86& cpu, const ShimDef& def) {
-    if (cpu.mem == nullptr) {
-        // 与 `lift_dyn` / `lift_shim_import` 同一档响亮停（派发循环的正常装配下不可达）
-        std::fprintf(stderr, "[liftClockMsShimFast] cpu.mem == nullptr（%s!%s）⇒ 响亮停\n",
-                     def.module.c_str(), def.name.c_str());
-        std::fflush(stderr);
-        if (cpu.running) {
-            cpu.running = false;
-            cpu.stop_why = "liftClockMsShimFast: 宿主没有装配 guest 内存";
-        }
-        return ::kLiftHalt;
-    }
+    assert(cpu.mem != nullptr);  // 前置条件（`lift_abi.h` 文件头）：生产装配恒非空
 #if LIFT_INSTRUMENT
     g_clockFastCalls.fetch_add(1u, std::memory_order_relaxed);  // 热路径 ⇒ OFF 档编译期消失
 #endif
@@ -767,17 +676,7 @@ std::uint32_t liftClockMsShimFast(X86& cpu, const ShimDef& def) {
 //   ⛔ 不要在这里补"shim 后置段"（帧读数 / 停机归类 / 定时器）—— 那仍由 `aot_run.cpp` 的同一条
 //      分支在**调用之后**做；本函数只是"怎么执行 shim"，不是"执行完做什么"。
 std::uint32_t liftPeekShimFast(X86& cpu, const ShimDef& def) {
-    if (cpu.mem == nullptr) {
-        // 与 `lift_dyn` / `lift_shim_import` / `liftClockMsShimFast` 同一档响亮停
-        std::fprintf(stderr, "[liftPeekShimFast] cpu.mem == nullptr（%s!%s）⇒ 响亮停\n",
-                     def.module.c_str(), def.name.c_str());
-        std::fflush(stderr);
-        if (cpu.running) {
-            cpu.running = false;
-            cpu.stop_why = "liftPeekShimFast: 宿主没有装配 guest 内存";
-        }
-        return ::kLiftHalt;
-    }
+    assert(cpu.mem != nullptr);  // 前置条件（`lift_abi.h` 文件头）：生产装配恒非空
 #if LIFT_INSTRUMENT
     g_peekFastCalls.fetch_add(1u, std::memory_order_relaxed);  // 热路径 ⇒ OFF 档编译期消失
 #endif
@@ -856,12 +755,8 @@ std::atomic<bool> liftDynCountOn{false};
 std::atomic<std::uint64_t> liftDynCalls{0};
 
 extern "C" std::uint32_t lift_dyn(void* cpu_ptr, void* st, std::uint32_t ea) {
-    if (!cpu_ptr || !st) {
-        std::fprintf(stderr, "[lift_dyn] 调用方传了空指针（cpu=%p st=%p ea=%08X）\n", cpu_ptr,
-                     static_cast<void*>(st), ea);
-        std::fflush(stderr);
-        std::_Exit(4);  // 宿主自身 bug（与 lift_shim / lift_one 同一档退出码）
-    }
+    assert(cpu_ptr != nullptr);  // 前置条件（`lift_abi.h` 文件头）；生成物 / 夹具恒传有效状态
+    assert(st != nullptr);
     lift::X86& cpu = *static_cast<lift::X86*>(cpu_ptr);
     // ★ 窗口 profile：只计数（闸门是 atomic<bool> ⇒ 缺省档一次 relaxed load）。位置在查表**之前**
     //   —— 查表失败（EA 不在表里 ⇒ 原样返回给 trampoline 裁决）那次也算一次动态入口。
@@ -869,16 +764,9 @@ extern "C" std::uint32_t lift_dyn(void* cpu_ptr, void* st, std::uint32_t ea) {
         liftDynCalls.fetch_add(1, std::memory_order_relaxed);
     }
     const lift::LiftDynLookup lookup = lift::liftDynLookup;
-    if (lookup == nullptr) {
-        std::fprintf(stderr,
-                     "[lift_dyn] 派发表查找没安装（ea=%08X）⇒ 响亮停（执行臂忘了设 liftDynLookup）\n", ea);
-        std::fflush(stderr);
-        if (cpu.running) {
-            cpu.running = false;
-            cpu.stop_why = "lift_dyn: 派发表查找没安装（执行臂忘了设 liftDynLookup）";
-        }
-        return ::kLiftHalt;
-    }
+    // 安装点 = `AotHost::run` 开头（无条件）；启动期一次检查在 `AotWinmmRunner::prepare`。
+    // ⛔ 不要在这里加回运行期判空（`lift_dyn` 的每次间接跳转都会付一次）。
+    assert(lookup != nullptr);
     const lift::LiftFn fn = lookup(ea);
     if (fn == nullptr) {
         // ★ **原样返回目标 EA**（= "这个 EA 不是生成函数的入口，请由 trampoline 裁决"）。
@@ -891,15 +779,7 @@ extern "C" std::uint32_t lift_dyn(void* cpu_ptr, void* st, std::uint32_t ea) {
         //      （那里会打印 EA 并区分"栈哨兵 / 不在表里"）。
         return ea;
     }
-    if (cpu.mem == nullptr) {
-        std::fprintf(stderr, "[lift_dyn] cpu.mem == nullptr（ea=%08X）⇒ 响亮停\n", ea);
-        std::fflush(stderr);
-        if (cpu.running) {
-            cpu.running = false;
-            cpu.stop_why = "lift_dyn: 宿主没有装配 guest 内存";
-        }
-        return ::kLiftHalt;
-    }
+    assert(cpu.mem != nullptr);  // 前置条件（`lift_abi.h` 文件头）：生产装配恒非空
 #if defined(__clang__)
     // ★ 尾调用：形状上写成 `return fn(...)`（同返回类型 + 立即 return ⇒ 后端可做 sibling call）。
     //   ⚠ 为什么**不能**用 `[[clang::musttail]]`：它要求调用者与被调者的签名"兼容"，
