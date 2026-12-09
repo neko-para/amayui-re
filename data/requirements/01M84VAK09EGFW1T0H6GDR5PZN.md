@@ -4,7 +4,7 @@
 - type: req
 - status: done
 - parent: REQ-01M7JHSEZVMYB4XHEN32V7V6HJ
-- verify: apps/emulator-lift/tests/lift_intrinsics.cpp#lift-intrinsics
+- verify: apps/emulator-lift/tests/emit_edges.cpp#lift-emit-edges
 - tags: [emulator-lift, aot, intrinsics, perf]
 
 # AOT · 构建期库内建表：`_memcpy` 入口快路径（闸门 + 回退）
@@ -44,3 +44,9 @@
 - **阈值 16 未调**：n=4 占 99.99%；调它会改变回退比例，必须重测同一张表。
 - **ECX/EDX 残留不拟合**：ABI 不保证（显式裁决，见文档 §4-1）。
 - `--no-intrinsics` 路径仍付"闸门调用 + 参数读"的净税（只在 A/B / 诊断时走，不影响缺省档）。
+
+## 2026-12-09 变更
+
+本单的 gate/回退 + `lift-intrinsics` 夹具已被 `REQ-01M9DB7CDZ7EX2422D89DPBR3V` 的 P0a 删除；
+`_memcpy` 入口现在直接发 `llvm.memmove`。`verify` 已迁到 `emit_edges.cpp#lift-emit-edges`（形状断言）；
+旧矩阵（size × 对齐 × 重叠 × 未提交页）随 gate 删除，不再有等价证据。
