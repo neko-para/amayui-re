@@ -105,9 +105,12 @@ size -m out/libamayui-core.dylib | awk '/Section __text:/{print $3}'  # 15,798,0
   （⛔ 不是弱化；测试夹具要 `LiftRegs` 镜像时自己 `liftRegsToCpu` / `liftCpuToRegs`）。
 - **P2b**：调用点 memmove 未做；保留根入口。若未来 LTO 不再内联，再按设计 §2.4 做（必须保留
   “push 返回地址 + memmove 后动态读 `[esp]`”的语义）。
-- **guard ON 未真构建**：`LIFT_AOT_HOST_DEPTH_GUARD=ON` 时 CMake 不传 `--tick-inline`，按设计仍发
-  `call @lift_tick` + `declare`；未实测。
-- **音频 feeder 端到端未跑**：SAVE23 是 `--audio off`；`aot-audio-*` 只覆盖接线/布局。
+- **guard ON 已实测（2026-12-10）**：ON 档 IR `call void @lift_tick` = **74,710**、`declare` = 8；OFF 档两者 = 0。
+  短 run（boot 60 帧）读 `host-depth: max=1472 B limit=1048576 B`，`LIFT_AOT_HOST_DEPTH_LIMIT=0` 打 `off`，
+  `=1024` 触发 exit 70。完整命令/读数见 `repo:docs/03-emulator/aot-host-depth-guard.md`；⚠ 1472 B 只是 boot 窗口，
+  ⛔ 不是引擎最深深度。
+- **音频 feeder 端到端已跑（2026-12-10）**：SAVE23 + `--audio sdl` 三跑 `fills=46/47/47`、`underruns=0`、
+  `stop=plugin-exit`；`--audio-dump` 退路 `fills=52`。见 `repo:docs/03-emulator/aot-audio-feeder-e2e.md`。
 - **P2a 内联分支的计数没有 CTest 覆盖**：`lift-ir-gen-proto` / `lift-ir-gen-shim` 链的是不传
   `--tick-inline` 的 `golden_gen.ll`（call 分支）。内联与 `lift_tick` 都是 `uint64_t += n`、站点一一对应，
   但“改坏内联计数”目前不会被测试抓到（复审已登记）。
