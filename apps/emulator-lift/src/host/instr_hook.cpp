@@ -69,7 +69,12 @@ struct Entry {
     InstrHookKind hook_kind = InstrHookKind::Sub;
     InstrHookForm form = InstrHookForm::Pos;
     std::string script;
-    std::uint32_t script_id = 0;  // 0 = 还没解析（首次命中时按名字解析并缓存）
+    // ★ Phase 2a：登记期解析出来的脚本 id（`InstrHookWhere::script_id`）。
+    //   ★ 不变式（复审 F6）：**`script_id != 0` ⇒ `script` 非空**。`matchEntry` 的顺序是
+    //     "有 id 只比整数、否则非空名字才判身份"；若将来出现 `script_id != 0 && script == ""`
+    //     的写者，语义会从"不判身份"变成"必须 `f.id == script_id`"—— ⛔ 那是静默改语义。
+    //     `0` = 还没解析（首次命中时按名字解析并缓存；仅退路 / 旧夹具）。
+    std::uint32_t script_id = 0;
     std::uint32_t pos = 0;        // Pos（其余 form 保持 0 —— form 决定哪个字段有意义）
     std::uint32_t lo = 0;         // Range
     std::uint32_t hi = 0;         // Range
@@ -437,8 +442,8 @@ bool frameName(X86& cpu, Frame* f) {
 /**
  * ★ S2c：一条 Entry 是否命中这一拍。`f` **非 const**：名字缓存要写回 `Frame`。
  * ① form 的**零读**判据先走；② `{opcode}` 才判 opcode（读不到 ⇒ 不命中，⛔ 不编 0）；
- * ③ 身份：注册时按名字解析一次并缓存 `script_id`，之后只比 id（缓存写回留回 probe 的循环体 ——
- *   `e` 是 const，这里只判定）。
+ * ③ 身份：`script_id != 0` ⇒ **只比整数**（Phase 2a 起登记期就解析好）；`script_id == 0` 且
+ *   `script` 非空 ⇒ 旧的按名字解析（C++ 夹具 / 没有索引的纯测试；根 id 0 也走这条，结果仍正确）。
  * ★ 四种 form 在 S2c-1 一次写全（纯判定、零额外成本，C++ 用例直接驱动）；**JS 面只放开 Pos**。
  */
 bool matchEntry(X86& cpu, Frame& f, const Entry& e) {
@@ -458,13 +463,11 @@ bool matchEntry(X86& cpu, Frame& f, const Entry& e) {
         if (!f.opcode_ok) return false;
         if (f.opcode != e.opcode) return false;
     }
-    if (!e.script.empty()) {
-        if (e.script_id == 0) {
-            if (!frameName(cpu, &f)) return false;
-            if (f.name != e.script) return false;
-        } else if (e.script_id != f.id) {
-            return false;
-        }
+    if (e.script_id != 0) {
+        if (e.script_id != f.id) return false;
+    } else if (!e.script.empty()) {
+        if (!frameName(cpu, &f)) return false;
+        if (f.name != e.script) return false;
     }
     return true;
 }
@@ -728,6 +731,8 @@ std::uint32_t instrHookAddEx(std::uint64_t owner, const InstrHookWhere& where, I
     entry.hook_kind = kind;
     entry.form = where.form;
     entry.script = where.script;
+    // ★ Phase 2a：登记期解析出来的脚本 id（0 = 没解析 ⇒ 旧的名字匹配路径）。
+    entry.script_id = where.script_id;
     entry.pos = where.form == InstrHookForm::Pos ? where.pos : 0u;
     entry.lo = where.lo;
     entry.hi = where.hi;

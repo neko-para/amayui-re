@@ -53,6 +53,8 @@ set(LIFT_CORE_SOURCES
     core/fault_state.cpp
     core/fault_diag.cpp
     core/engine_marker.cpp
+    # 启动期脚本索引（name ↔ id；S4IC/S4AC/S4AI 的 TOC 解析 + LZSS；Phase 2a）。
+    core/script_index.cpp
     core/pe_resource.cpp
     core/lzss.cpp
     core/lst_index.cpp

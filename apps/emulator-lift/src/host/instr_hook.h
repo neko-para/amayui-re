@@ -90,6 +90,12 @@ inline const char* instrHookKindName(InstrHookKind kind) {
 struct InstrHookWhere {
     InstrHookForm form = InstrHookForm::Pos;
     std::string script;
+    // ★ Phase 2a（REQ-01M9DWBT2FWCK0917TF2TX0Y83）：**登记期**从启动索引解析出来的统一文件 id
+    //   （规则见 `core/script_index.h`：根 = 文件表下标，区 = `(zone<<24)|下标`）。
+    //   `0` = 还没解析（**兼容**：C++ 夹具 / 没有 VFS 的纯测试仍按名字匹配；⚠ 根 id 0 =
+    //   `SYSTEM4.BIN` 合法，那一格退回名字匹配，结果仍正确、只是不走整数快路径）。
+    //   ⛔ 不要在 `matchEntry` 里再按名字反查 id —— 那是 Phase 2b 的门的事。
+    std::uint32_t script_id = 0;
     std::uint32_t pos = 0;     // Pos
     std::uint32_t lo = 0;      // Range
     std::uint32_t hi = 0;      // Range

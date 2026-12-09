@@ -167,6 +167,14 @@ struct ScriptIndex {
 - **zone-6 增量**：`mountScriptBins` 拿到 `ids`（`plugin_host.cpp:548-553`）之后**同步**把
   `$6$<name>` 追加进索引（名字是宿主自己造的，`plugin_script_bins.cpp:74-95`）⇒ 索引顺序天然一致，
   不需要再解析合成出来的 AAI。
+- **冻结 = 执行器，不是注释（2026-12-10 复审 F1）**：`PluginHost::startAll()` 末尾调
+  `ScriptIndex::freeze()`（此后 `add` / `addAlias` 一律 false）；`mountScriptBins` / `mountScriptFiles`
+  的**宿主侧**另判 `begun_`（`startAll` 末尾才置 true）⇒ `startAll` 之后的 mount（`ctx.task` 的
+  异步续段、`ctx.once` 的 `.then` 等）**当场失败**（JS 侧 TypeError），⛔ 不是"挂上了但引擎 boot
+  早已枚举完 AAI ⇒ 永不命中"。`by_name_` 在冻结后不可变（Phase 2b 的 `nameOf` 热路径依赖它）。
+- **S5 布局的区号未取证（复审 F5）**：S5 的区号位置（`addonPos - 4`）是对称推断，本安装树没有
+  S5 样本 ⇒ S5 只建 `id → name`、**不参与 `name → id`**（保守：宁可用旧的按名字匹配，也不把条目
+  挂到推断错的区）。S4 路径不受影响。
 - **内存**：`name_off` 4·M + `by_name` 4·M + `names` ≈ M·(平均名字长 + 1)。M ≈ 25.5k（根 21,109 +
   APPEND01..05 解出的条目 + zone-6 ≤ 256）⇒ 名字按平均 16 B 算 ≈ 410 KB，总 **≈ 0.6 MB**；
   最坏（每条名字都 64 B）≈ 1.7 MB。一次性的，不进热路径。★ **它的大小与"门"无关**：门只有 <20 KB（§3.4）。
@@ -575,6 +583,8 @@ body/pc 门之后（⑦）、`hit_serial`/`on_hits` 的顺序（⑬–⑰）、`
 
 - `start()` 期 `mountScriptBins` 是唯一入口（`plugin.d.ts:464-471` 的门）；索引在拿到 `ids` 的同一处
   追加 `$6$<name>`（`plugin_host.cpp:548-553`）⇒ 与引擎 boot 枚举出来的顺序 / 条数天然一致。
+- **执行器（2026-12-10 复审 F1）**：`startAll` 末尾 `ScriptIndex::freeze()` + `begun_` 门 ⇒
+  `startAll` 之后（含 `ctx.task` 的异步续段）再 mount 一律失败（TypeError），索引不再增长。
 - `updateScriptBin`（等长替换）**不改名字 / 不改 id** ⇒ 索引不动。
 - 运行期再 mount ⇒ 现在就被 `start()` 门拒绝（不是本设计新增的约束）。
 

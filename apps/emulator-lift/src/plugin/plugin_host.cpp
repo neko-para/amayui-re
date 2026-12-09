@@ -524,6 +524,19 @@ bool PluginHost::mountScriptBins(const std::vector<lift::ui::PluginScriptBin>& b
                                  const std::string& backend, std::vector<std::uint32_t>* ids,
                                  std::string* error) {
     if (ids != nullptr) ids->clear();
+    // ★ 复审 F1（执行器）：mount 只允许在 `start()` 期。`begun_` 在 `startAll` 末尾才置 true，
+    //   所以"start 里的同步段 / 第一个 await 之前"仍放行；`ctx.task` 的**异步续段**（startAll 之后）
+    //   一律拒绝 —— 那时引擎已经枚举完 `*.AAI`，晚挂的条目**永远不可能被引擎看见**（静默失效），
+    //   这正是 Phase 2a 要消灭的形态。索引同时在 `startAll` 末尾 `freeze()`，即使有人绕过这里
+    //   也改不动 `name → id`。
+    if (begun_) {
+        if (error != nullptr) {
+            *error =
+                "mountScriptBins 只允许在 start(ctx) 里调用（startAll 已结束；运行期挂载的条目"
+                "引擎 boot 时枚举不到 ⇒ 永远不可能命中）";
+        }
+        return false;
+    }
     if (vfs_ == nullptr) {
         if (error != nullptr) *error = "VFS 未接线（宿主没有 attachVfs）";
         return false;
@@ -551,6 +564,18 @@ bool PluginHost::mountScriptBins(const std::vector<lift::ui::PluginScriptBin>& b
             ids->push_back(0x06000000u | static_cast<std::uint32_t>(i));
         }
     }
+    // ★ Phase 2a：把 zone-6 条目**同步**加进启动索引（`start()` 期；之后不再变）。
+    //   名字 = `$6$<name>`，与引擎从合成 AAI 的 TOC 拿到的名字逐字节相同（`plugin_script_bins.cpp`）；
+    //   另登记一个**裸名别名**，让插件可以直接写 `ctx.at({script:"HUD.BIN"})`（同名冲突时根优先：
+    //   `addAlias` 不覆盖已存在的名字）。
+    if (script_index_ready_) {
+        for (std::size_t i = base; i < script_bins_.size(); ++i) {
+            const std::uint32_t id = 0x06000000u | static_cast<std::uint32_t>(i);
+            const std::string engine_name = "$6$" + script_bins_[i].name;
+            (void)script_index_.add(6u, static_cast<std::uint32_t>(i), engine_name);
+            (void)script_index_.addAlias(script_bins_[i].name, id);
+        }
+    }
     // 一行可见读数（mount 成功 = 引擎 boot 枚举前的最新状态）。
     std::fprintf(stderr, "[plugin] mountScriptBins backend=%s files=%zu ids=", backend.empty() ? "auto" : backend.c_str(),
                  script_bins_.size());
@@ -573,6 +598,15 @@ bool PluginHost::mountScriptFiles(const std::vector<lift::ui::PluginScriptFile>&
                                   const std::string& backend, std::vector<std::uint32_t>* ids,
                                   std::string* error) {
     if (ids != nullptr) ids->clear();
+    // ★ 复审 F1（同 `mountScriptBins`）：先判"还在 start 期"，再读文件（晚挂一律拒绝）。
+    if (begun_) {
+        if (error != nullptr) {
+            *error =
+                "mountScriptFiles 只允许在 start(ctx) 里调用（startAll 已结束；运行期挂载的条目"
+                "引擎 boot 时枚举不到 ⇒ 永远不可能命中）";
+        }
+        return false;
+    }
     if (files.empty()) {
         if (error != nullptr) *error = "files 为空";
         return false;
@@ -773,12 +807,49 @@ bool PluginHost::runClosed() const {
 // =====================================================================================
 // start（加载完成后，按注册顺序逐个）
 // =====================================================================================
+// Phase 2a：启动期脚本索引（`core/script_index.h`）—— **只建一次**，在任何 `start()` 之前。
+// ★ 为什么在这里而不是 `attachVfs`：`attachVfs` 是 inline setter（不能失败 / 不能打日志），而索引
+//   的失败必须**响亮**（否则 `ctx.at` 的名字全变 `unknown_script`，看起来像插件写错了）。
+// ★ 为什么不用 `runStartOne`：`start` 回调有 2 ms JS / 20 ms 宿主的安全网；解析 446 KB 的 LZSS
+//   目录区 + 2.5 万条名字会把第一个插件的 start 预算打爆（那会变成"插件装载失败"）。
+// ★ `vfs_ == nullptr`（纯夹具）⇒ 不建、不报，注册期保持旧的按名字匹配（`script_index_ready_` 为 false）。
+void PluginHost::ensureScriptIndex() {
+    if (script_index_built_) return;
+    script_index_built_ = true;
+    if (vfs_ == nullptr) return;
+    lift::ScriptIndexStats stats;
+    std::string why;
+    if (!lift::buildScriptIndex(*vfs_, &script_index_, &stats, &why)) {
+        script_index_ready_ = false;
+        std::fprintf(stderr, "plugin-index: 不可用（%s）⇒ ctx.at / ctx.once 退回按名字匹配\n",
+                     oneLine(why).c_str());
+        std::fflush(stderr);
+        return;
+    }
+    script_index_ready_ = true;
+    // ★ 一次性读数（⛔ 不每帧 / 不每插件；AGENTS §12.8-3 的"一次性 readout 不许收"）。
+    //   `named` = **有名字**的条目数（坏 CP932 / 空名 = 在这里少掉；S5 未取证只建 id→name，仍计入）；
+    //   `skipped` = 被跳过的 S4AI 合成件个数（旧影子 `APPEND06.AAI`）—— 两者都是"索引没坏但少了
+    //   东西"的唯一可见面。
+    std::fprintf(stderr, "plugin-index: root=%u appends=%u entries=%u named=%u skipped=%u\n",
+                 static_cast<unsigned>(stats.root_entries), static_cast<unsigned>(stats.append_files),
+                 static_cast<unsigned>(stats.entries), static_cast<unsigned>(stats.named),
+                 static_cast<unsigned>(stats.synthetic_skipped));
+    for (const std::string& warning : stats.warnings) {
+        std::fprintf(stderr, "plugin-index: warn: %s\n", oneLine(warning).c_str());
+    }
+    std::fflush(stderr);
+}
+
 bool PluginHost::startAll(std::string* err) {
     if (script_ == nullptr) {
         if (err != nullptr) *err = "quickjs: 插件已 shutdown";
         return false;
     }
     if (begun_) return true;
+    // ★ Phase 2a：索引在**第一个 start 之前**就绪（`ctx.at` 在 start 里就会被调用，且要求
+    //   "名字打错 ⇒ 注册失败"）。`start()` 期间的 `mountScriptBins` 追加 zone-6 条目。
+    ensureScriptIndex();
     const std::vector<ui::PluginFacet> facets = script_->facets();
     for (std::size_t i = 0; i < facets.size(); ++i) {
         if (!facets[i].has_start) continue;
@@ -788,6 +859,10 @@ bool PluginHost::startAll(std::string* err) {
             return false;
         }
     }
+    // ★ 复审 F1：`start` 期结束 ⇒ 索引**冻结**（此后 `add` / `addAlias` 一律 false；mount 另由
+    //   `begun_` 门拒绝）。这是"`startAll` 之后索引不再变"的执行器，Phase 2b 的 `nameOf` 热路径
+    //   持有的 `const char*` 依赖它。
+    script_index_.freeze();
     begun_ = true;
     if (runClosed()) releaseRunHooks();
     // ★ `start` 里 `ctx.fail` / `ctx.quit` / `ctx.exit` 是终态异常 ⇒ 已 staged 的 input 不许落地。
@@ -889,8 +964,27 @@ bool PluginHost::editLocalSet(std::uint32_t index, std::uint32_t value, const ch
 
 std::uint32_t PluginHost::instrHookAddWhere(const lift::InstrHookWhere& where, lift::InstrHookKind kind,
                                             const char** err) {
+    const char* kind_name = kind == lift::InstrHookKind::Sub ? "ctx.at " : "ctx.once ";
+    // ★ Phase 2a：`where.script` 在**登记期**解析成启动索引里的统一文件 id。
+    //   · 索引可用 + 名字不在 ⇒ `unknown_script`（JS 侧 TypeError；⛔ 不装一条永不命中的订阅）；
+    //   · 索引不可用（没有 VFS 的纯夹具 / 根读不出）⇒ 留 `script_id == 0`，走旧的按名字匹配
+    //     （这条**不是静默**：根读不出时 `ensureScriptIndex` 已打一行 `plugin-index: 不可用`）。
+    //   · 解析结果是 0（根 id = `SYSTEM4.BIN`，合法）⇒ 仍留 0（matchEntry 走名字匹配，结果正确）。
+    lift::InstrHookWhere resolved = where;
+    if (resolved.script_id == 0 && !resolved.script.empty() && script_index_ready_) {
+        std::uint32_t script_id = 0;
+        if (!script_index_.findId(resolved.script, &script_id)) {
+            if (err != nullptr) *err = "unknown_script";
+            report(kind == lift::InstrHookKind::Sub ? "ctx.at" : "ctx.once",
+                   "脚本 \"" + resolved.script +
+                       "\" 不在启动索引里（SYS4INI.BIN / APPEND*.AAI / mount 的文件表里没有这个名字；"
+                       "⛔ 装一条永不命中的订阅没有意义）");
+            return 0;
+        }
+        resolved.script_id = script_id;
+    }
     const char* why = nullptr;
-    const std::uint32_t handle = lift::instrHookAddEx(kOwner, where, kind, &why);
+    const std::uint32_t handle = lift::instrHookAddEx(kOwner, resolved, kind, &why);
     if (err != nullptr) *err = why;
     if (handle == 0) {
         // ★ `no_injection` 不是用户输入错，而是**这一趟构建没有注入站点**
@@ -900,13 +994,18 @@ std::uint32_t PluginHost::instrHookAddWhere(const lift::InstrHookWhere& where, l
                    "no_injection：本构建在脚本派发点没有注入 lift_instr_hook"
                    "（--no-s7 或闭包没覆盖派发 EA）⇒ ctx.at / ctx.once 永不命中");
         } else {
-            log("error", std::string(kind == lift::InstrHookKind::Sub ? "ctx.at " : "ctx.once ") +
-                             "失败：" + (why != nullptr ? why : "unknown"));
+            log("error", std::string(kind_name) + "失败：" + (why != nullptr ? why : "unknown"));
         }
         return 0;
     }
-    log("info", std::string(kind == lift::InstrHookKind::Sub ? "ctx.at " : "ctx.once ") +
-                   describeInstrWhere(where) + " handle=" + std::to_string(handle));
+    // ★ 注册日志里带上解析出来的 id（Phase 2a 的可见证据：名字 → id 是**登记期**完成的）。
+    std::string desc = describeInstrWhere(resolved);
+    if (resolved.script_id != 0) {
+        char id_hex[24];
+        std::snprintf(id_hex, sizeof(id_hex), " id=0x%08X", resolved.script_id);
+        desc += id_hex;
+    }
+    log("info", std::string(kind_name) + desc + " handle=" + std::to_string(handle));
     return handle;
 }
 

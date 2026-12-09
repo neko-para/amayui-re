@@ -236,6 +236,14 @@ public:
     //   实现 = `runtime/instr_hook.h`（唯一一份）；本接口只是语言无关的那层。
     virtual std::uint32_t instrHookAddWhere(const lift::InstrHookWhere& where, lift::InstrHookKind kind,
                                             const char** err) = 0;
+    // ---- 启动期脚本索引（Phase 2a；`REQ-01M9DWBT2FWCK0917TF2TX0Y83`）----
+    // ★ `ctx.at` / `ctx.once` / `ctx.waitAny` 在**登记期**把 `where.script` 解析成统一文件 id：
+    //   · `scriptIndexReady() == false`（宿主没有 VFS / 纯夹具没有索引）⇒ 保留旧的按名字匹配；
+    //   · 索引可用、名字不在 ⇒ 注册失败（`unknown_script`）⇒ JS 侧 TypeError，⛔ 不装一条
+    //     "装上了但永不命中"的静默订阅。
+    // ★ 纯虚：唯一实现者 = `PluginHost`（⛔ 不给默认 false —— 那会让"没接索引"静默退化成名字匹配）。
+    virtual bool scriptIndexReady() const = 0;
+    virtual bool scriptIdOf(const std::string& name, std::uint32_t* id) const = 0;
     virtual bool instrHookSetTickPatch(std::uint32_t handle, lift::InstrPatchKind kind,
                                        std::uint32_t index, std::uint32_t value,
                                        const char** err) = 0;

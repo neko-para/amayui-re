@@ -111,13 +111,17 @@ declare module "@amayui/lift-plugin" {
      *   · `{script,lo,hi}` = 窗口内**每条指令**都跑 —— 生产零消费方；"区间内首个命中"的语义
      *     只有等待类接口（`once` / `waitAny`）需要。
      *   ⇒ 运行期对这两种形态**响亮 TypeError**（⛔ 不静默降级成某个单点/整本订阅）。
+     * ★ 2026-12-10（Phase 2a）：`script` 必须是**启动索引里存在的名字**（`SYS4INI.BIN` 根表 /
+     *   `APPEND*.AAI` 区表 / `ctx.mountScriptBins` 挂上的 `$6$<name>` 或其裸名）—— 名字打错 ⇒
+     *   登记期 **TypeError**（"不在启动索引里"），⛔ 不再"装上了但永不命中"。
      */
     export type AtWhereAt =
         | { readonly script: string; readonly pos: number }
         | { readonly script: string; readonly opcode: number }
         | { readonly opcode: number };
 
-    /** `ctx.once` / `ctx.waitAny` 的 where（**五种形态**，比 `AtWhereAt` 多 `{script}` 与 `{script,lo,hi}`）。 */
+    /** `ctx.once` / `ctx.waitAny` 的 where（**五种形态**，比 `AtWhereAt` 多 `{script}` 与 `{script,lo,hi}`）。
+     *  ★ 与 `AtWhereAt` 同一条 2026-12-10 裁决：`script` 不在启动索引里 ⇒ 登记期 TypeError。 */
     export type AtWhere =
         | { readonly script: string; readonly pos: number }
         | { readonly script: string; readonly lo: number; readonly hi: number }
@@ -483,6 +487,8 @@ declare module "@amayui/lift-plugin" {
          *
          * 返回统一文件 id（`0x06000000 + i`），`call-script <id>` 装载第 i 个 BIN。
          * 两个后端（`opts.backend`）：`shadow` 写 `<appdata>/Game/`；`virtual` 挂进 VFS 内存。
+         * ★ 2026-12-10（复审 F1）：**`startAll` 之后**（`ctx.task` 的异步续段 / `once` 的 `.then`）
+         * 再调 ⇒ **TypeError**（引擎已枚举完 AAI，晚挂的条目永远不可能命中；启动索引也已冻结）。
          * 失败 ⇒ **TypeError**（消息带原因），⛔ 不返回空数组。
          */
         mountScriptBins(bins: readonly ScriptBin[], opts?: MountScriptBinsOptions): readonly number[];
@@ -496,7 +502,8 @@ declare module "@amayui/lift-plugin" {
          * ② `<插件模块目录>/bins/`（发行树，即 `resources/plugins/bins/`）。
          *
          * 返回统一文件 id（`0x06000000 + i`），与 `mountScriptBins` 的 id 空间**同一个累积表**
-         * （⇒ `ctx.updateScriptBin` 对两种挂载发的 id 都成立）。只允许在 `start(ctx)` 里调。
+         * （⇒ `ctx.updateScriptBin` 对两种挂载发的 id 都成立）。只允许在 `start(ctx)` 里调；
+         * `startAll` 之后（`ctx.task` 续段等）⇒ **TypeError**（同 `mountScriptBins` 的 F1 门）。
          * 失败（文件缺失 / 超上限 / 头不对 / 名字不合法）⇒ **TypeError**（消息带原因；⛔ 不返回空数组）。
          */
         mountScriptFiles(

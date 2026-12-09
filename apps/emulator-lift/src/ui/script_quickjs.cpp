@@ -2194,6 +2194,8 @@ JSValue jsCtxProfileReset(JSContext*, JSValueConst, int, JSValueConst*);
 //   `allow_script_only` / `allow_range` 判（`ctx.at` = false/false，`once` / `waitAny` = true/true）。
 bool readAtWhere(JSContext*, JSValueConst, lift::InstrHookWhere*, std::string*, bool allow_script_only,
                  bool allow_range);
+// ★ Phase 2a：登记期 `where.script → script_id`（启动索引；定义在 `describeAtWhere` 之前）。
+bool resolveWhereScript(lift::ui::PluginCallHost*, lift::InstrHookWhere*, std::string*);
 // ★ P0：`ctx.delay` 的 `ms` 也用同一套严格整数口径（`readAtWhereU32`；定义在下面）。
 bool readAtWhereU32(JSContext*, const Value&, const char*, double, double, std::uint32_t*,
                     std::string*);
@@ -3570,6 +3572,11 @@ JSValue jsCtxOnce(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValueCo
         if (!readAtWhere(ctx, argv[0], &where, &why, true, true)) {
             return JS_ThrowTypeError(ctx, "ctx.once: %s", why.c_str());
         }
+        // ★ Phase 2a：名字打错 ⇒ **当场** TypeError（⛔ 不返回一个注册失败后永不 settle 的
+        //   Promise / 也不装一条永不命中的订阅）。
+        if (!resolveWhereScript(host, &where, &why)) {
+            return JS_ThrowTypeError(ctx, "ctx.once: %s", why.c_str());
+        }
         std::int64_t timeout = 0;
         if (!readPluginInt(ctx, argv[1], "timeoutMs", true, 0, &timeout, &why)) {
             return JS_ThrowTypeError(ctx, "ctx.once: %s", why.c_str());
@@ -3962,6 +3969,33 @@ bool readAtWhere(JSContext* ctx, JSValueConst obj, lift::InstrHookWhere* out, st
     return true;
 }
 
+// =====================================================================================
+// Phase 2a · 登记期把 `where.script` 解析成启动索引里的统一文件 id
+// （`REQ-01M9DWBT2FWCK0917TF2TX0Y83`；索引 = `core/script_index.h`，`PluginHost::startAll` 开头建）
+//
+// 语义：
+//   · 解析成功 ⇒ `where.script_id` 填上（`matchEntry` 之后只比整数）；
+//   · 索引**没建**（宿主没有 VFS 的纯夹具 / 根索引读不出）⇒ 保留 `script_id == 0`，走旧的
+//     按名字匹配（根读不出时宿主已打一行 `plugin-index: 不可用`，⛔ 不是静默）；
+//   · 索引可用而名字**不在** ⇒ false + `why` ⇒ 调用方 TypeError（⛔ 不装一条永不命中的订阅）。
+//   ★ 解析结果是 0（根 id = `SYSTEM4.BIN`，合法）⇒ 仍留 0（`matchEntry` 按名字匹配，结果正确）。
+// =====================================================================================
+bool resolveWhereScript(lift::ui::PluginCallHost* host, lift::InstrHookWhere* where, std::string* why) {
+    if (where->script.empty() || where->script_id != 0) return true;
+    if (host == nullptr || !host->scriptIndexReady()) return true;
+    std::uint32_t id = 0;
+    if (!host->scriptIdOf(where->script, &id)) {
+        if (why != nullptr) {
+            *why = "脚本 \"" + where->script +
+                   "\" 不在启动索引里（SYS4INI.BIN / APPEND*.AAI / mountScriptBins 的文件表里没有这个名字；"
+                   "⛔ 装一条永不命中的订阅没有意义）";
+        }
+        return false;
+    }
+    where->script_id = id;
+    return true;
+}
+
 /** `at #N` 的 where 描述（与宿主日志同一形状；只给诊断唯一性用）。 */
 std::string describeAtWhere(const lift::InstrHookWhere& where) {
     char lo_hex[16];
@@ -4054,6 +4088,10 @@ JSValue jsCtxWaitAny(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValu
             }
             lift::InstrHookWhere where;
             if (!readAtWhere(ctx, item.raw(), &where, &why, true, true)) {
+                return JS_ThrowTypeError(ctx, "ctx.waitAny: arms[%u] %s", i, why.c_str());
+            }
+            // ★ Phase 2a：名字打错 ⇒ TypeError，且**一条 hook 都还没装**（不留半组）。
+            if (!resolveWhereScript(host, &where, &why)) {
                 return JS_ThrowTypeError(ctx, "ctx.waitAny: arms[%u] %s", i, why.c_str());
             }
             if (!arms_text.empty()) arms_text += ", ";
@@ -4149,6 +4187,11 @@ JSValue jsCtxAt(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValueCons
         //   `{script,lo,hi}` 在这里**响亮 TypeError**（⛔ 不静默降级成单点 / 整本订阅）。
         //   区间 / script-only 的语义归 `once` / `waitAny`（它们传 true/true）。
         if (!readAtWhere(ctx, argv[0], &where, &why, false, false)) {
+            return JS_ThrowTypeError(ctx, "ctx.at: %s", why.c_str());
+        }
+        // ★ Phase 2a：登记期解析 `where.script → id`；名字不在启动索引 ⇒ TypeError
+        //   （⛔ 不返回 undefined 让"打错名字"静默变成一个永不命中的订阅）。
+        if (!resolveWhereScript(host, &where, &why)) {
             return JS_ThrowTypeError(ctx, "ctx.at: %s", why.c_str());
         }
         const char* code = nullptr;

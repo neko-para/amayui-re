@@ -46,6 +46,7 @@
 #include "plugin/plugin_appdata.h"
 #include "plugin/plugin_config.h"
 #include "plugin/plugin_patch_index.h"
+#include "core/script_index.h"
 #include "ui/edit_sink.h"
 #include "ui/intent_executor.h"
 #include "ui/intent_queue.h"
@@ -197,6 +198,13 @@ public:
     // ---- 脚本指令点订阅（`ctx.at` / `once` / `waitAny` / `Tick.patch` / `ctx.off`）----
     std::uint32_t instrHookAddWhere(const lift::InstrHookWhere& where, lift::InstrHookKind kind,
                                     const char** err) override;
+    // ---- 启动期脚本索引（Phase 2a；口径见 `core/script_index.h`）----
+    // `scriptIndexReady()` = 索引已建好（根 + APPEND；`startAll` 开头建一次）。没有 VFS 的纯夹具
+    // 保持 false ⇒ 注册期退回按名字匹配（老测试 / 老夹具不受影响）。
+    bool scriptIndexReady() const override { return script_index_ready_; }
+    bool scriptIdOf(const std::string& name, std::uint32_t* id) const override {
+        return script_index_ready_ && script_index_.findId(name, id);
+    }
     bool instrHookSetTickPatch(std::uint32_t handle, lift::InstrPatchKind kind, std::uint32_t index,
                                std::uint32_t value, const char** err) override;
     bool instrHookScriptlet(std::uint32_t handle, const std::vector<lift::ScriptletOp>& ops,
@@ -349,6 +357,10 @@ private:
     void markFailed(const std::string& reason);
     // 一行 stderr（⛔ 不周期、⛔ 不进 stdout）。前缀带**插件名**。
     void report(const char* what, const std::string& text);
+    // Phase 2a：`startAll` 开头建一次根 + APPEND 索引（`vfs_` 没接 ⇒ 跳过，纯夹具保持旧语义）。
+    // 一次性输出 `plugin-index: root=N appends=M entries=K`（成功）/ `plugin-index: unavailable（…）`
+    // （失败；此时 `script_index_ready_` 保持 false ⇒ 注册期退回按名字匹配，⛔ 不静默变成"全找不到"）。
+    void ensureScriptIndex();
 
     IntentQueue queue_;
     IntentExecutor executor_;
@@ -365,6 +377,12 @@ private:
     std::vector<lift::ui::PluginScriptBin> script_bins_;
     // 挂载时的 backend 原文（`auto` / `virtual` / `shadow`；重合成用同一个，解析结果由 appdata 决定）。
     std::string script_bin_backend_;
+    // ★ Phase 2a：启动期脚本索引（`name → id` / `id → name`）。`startAll` 开头建一次；
+    //   `mountScriptBins` 在 `start()` 期把 `$6$<name>` 与裸名同步追加上去；`startAll` 末尾
+    //   **`script_index_.freeze()`**，`begun_` 同时挡住晚 mount（复审 F1 的执行器）。之后不再变。
+    ScriptIndex script_index_;
+    bool script_index_built_ = false;   // 已经尝试过（成功 / 失败都算；失败不重试）
+    bool script_index_ready_ = false;   // 建成功（注册期可以解析名字）
     PluginConfig config_;
     // ★ ADV 日文反查索引（`ctx.patch`）：懒加载 + 窄查询；没接（显式 / 缺省都没找到）⇒ available=false。
     PluginPatchIndex patch_;
