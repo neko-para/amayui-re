@@ -506,7 +506,7 @@ if(WIN32)
 endif()
 # 只导入 runApp + 配置 API。SDL 显式给壳：配置窗口直接用 SDL3 + SDL_Renderer3。
 target_link_libraries(amayui PRIVATE
-    amayui-core SDL3::SDL3 imgui::imgui)
+    amayui-core imgui::imgui)
 if(APPLE)
     # ★ macOS 走 CMake 原生 bundle：`amayui.app/Contents/MacOS/amayui` + Info.plist +
     #   Resources/AppIcon.icns 都由 CMake 生成 / 打包，不再由 package 脚本手工拼 .app。
