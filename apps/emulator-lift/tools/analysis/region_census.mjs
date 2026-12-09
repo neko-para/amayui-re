@@ -26,7 +26,7 @@ const DEFAULT_PARTS = path.join(REPO_ROOT, 'apps', 'emulator-lift', 'out', 'aot'
 const NSLOT = 9;                        // slot 0..7 = r0..r7, slot 8 = eflags@+32
 const ALL = (1 << NSLOT) - 1;
 
-const DEF = /^define i32 @(lift_cc_[0-9A-F]+)\(ptr %st, ptr %mem, i32 %ea, ptr %cpu\)/;
+const DEF = /^define i32 @(lift_cc_[0-9A-F]+)\(ptr %cpu, ptr %mem, i32 %ea\)/;
 const LABEL = /^([A-Za-z_][A-Za-z0-9_]*):$/;
 const GEP_ST = /^\s+(%[\w.]+) = getelementptr i8, ptr %st, i64 (\d+)\s*$/;
 const LD = /^\s+(%[\w.]+) = load i32, ptr (%[\w.]+), align 4\s*$/;

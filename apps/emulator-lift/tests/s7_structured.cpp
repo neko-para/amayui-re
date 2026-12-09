@@ -25,6 +25,7 @@
 
 #include "aot/aot_dispatch.h"
 #include "check.h"
+#include "lift_fn_call.h"
 #include "core/decode.h"
 #include "core/image.h"
 #include "interp/machine.h"
@@ -180,7 +181,7 @@ int main(int argc, char** argv) {
         lift::LiftFn fn = lift::aot::lookup(ea, nullptr);
         if (fn == nullptr) break;
         ++lookups;
-        ea = fn(&regs, mem, ea, &li.m.cpu());
+        ea = lift_test::callLifted(fn, regs, mem, ea, li.m.cpu());
         if (!li.m.cpu().running) break;
         // 停止条件：回到"表外 EA"（= 栈哨兵 / 派发出口）。这里**不允许**再发生一次派发。
         if (lift::aot::lookup(ea, nullptr) == nullptr) break;

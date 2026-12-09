@@ -78,5 +78,15 @@ constexpr std::uint64_t kGuestThreadIsMain =
 constexpr std::uint64_t kAudioFeeder =
     static_cast<std::uint64_t>(1720 + kStringAbiSkew);  // `offsetof(X86, audio_feeder)`（bool，1 B）
 
+// ---- 2026-12-09（P2a：`flushTick()` 从 `call @lift_tick` 改为内联 load/add/store）----
+// ★ 为什么要进这份契约：内联后生成代码直接读写 `%cpu + kInsns`（`load i64 / add i64 / store i64`），
+//   不再经过 `@lift_tick`。偏移写错 = 静默写坏 `X86` 里别的字段（而且只有真跑才看得出来）。
+// ★ 精确值 = `offsetof(X86, insns)`（u64）：
+//   · 32 B-`std::string` 口径（MSVC x64 / libstdc++ x86-64）= **1688**；
+//   · libc++（macOS，24 B string）⇒ `kStringAbiSkew = -8` ⇒ **1680**（= 0x690）。
+//   ⛔ 不要写 `0x690` 字面量：那是 mac 值；win32 / libstdc++ 会直接读错 8 B。
+//   真实偏移由 `src/aot/lift_abi.cpp` 的 `static_assert(kInsns == offsetof(X86, insns))` 钉住。
+constexpr std::uint64_t kInsns = static_cast<std::uint64_t>(1688 + kStringAbiSkew);
+
 }  // namespace x87layout
 }  // namespace lift

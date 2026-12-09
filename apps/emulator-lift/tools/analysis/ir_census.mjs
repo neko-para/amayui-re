@@ -25,7 +25,7 @@ const REPO_ROOT = findRepoRoot(HERE);
 const DEFAULT_PARTS = path.join(REPO_ROOT, 'apps', 'emulator-lift', 'out', 'aot');
 const DEFAULT_OUT = path.join(REPO_ROOT, 'apps', 'emulator-lift', 'out', 'analysis');
 
-const DEF = /^define i32 @(lift_cc_[0-9A-F]+)\(ptr %st, ptr %mem, i32 %ea, ptr %cpu\) #0 \{$/;
+const DEF = /^define i32 @(lift_cc_[0-9A-F]+)\(ptr %cpu, ptr %mem, i32 %ea\) #0 \{$/;
 const LABEL = /^([A-Za-z_][A-Za-z0-9_]*):$/;
 const GEP_ST = /^  (%t\d+) = getelementptr i8, ptr %st, i64 (\d+)$/;
 const LOAD = /^  (%t\d+) = load i32, ptr (%t\d+), align 4$/;

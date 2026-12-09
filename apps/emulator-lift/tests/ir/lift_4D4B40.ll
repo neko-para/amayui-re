@@ -10,10 +10,10 @@
 ;   4D4B63 mov [esi+0FCh],eax · 4D4B69 pop esi · 4D4B6A retn 4
 ;
 ; 契约（与 `lift_436D00.ll` 同一份）：
-;   %st  = void*（AOT 臂指向 cpu_.r[0]；夹具传真 LiftRegs）：r[0..7] = EAX,ECX,EDX,EBX,ESP,EBP,ESI,EDI（+0..+28），eflags 在 +32
+;   %st  = getelementptr i8, ptr %cpu, i64 0（= cpu.r[0] 的别名；r[0..7] = EAX,ECX,EDX,EBX,ESP,EBP,ESI,EDI（+0..+28），eflags 在 +32）
 ;   %mem = guest EA 0 的宿主基址（EA 一律 zext 到 i64 再接 GEP）
 ;   %ea  = **resume EA**（本函数 3 个入口：0x4D4B40 / 0x4D4B5D / 0x4D4B63）
-;   %cpu = X86*，只给 lift_note_write 用
+;   %cpu = X86*（入口第一个参数；%st 由它派生，也供 lift_note_write 等 helper）
 ;   返回 = 下一个 guest EA；0xFFFFFFFF = 回 trampoline 的哨兵
 ;
 ; ★ 为什么有 3 个入口：两条 `call` 的返回点都在函数**中段**。一旦被调方（lifted / 解释器 /
@@ -38,8 +38,9 @@
 declare void @lift_note_write(ptr, i32, i32)
 declare void @llvm.trap()
 
-define i32 @lift_cc_4D4B40(ptr %st, ptr %mem, i32 %ea, ptr %cpu) {
+define i32 @lift_cc_4D4B40(ptr %cpu, ptr %mem, i32 %ea) {
 entry:
+  %st = getelementptr i8, ptr %cpu, i64 0
   %p_s0 = getelementptr i8, ptr %st, i64 0
   %p_s1 = getelementptr i8, ptr %st, i64 4
   %p_s2 = getelementptr i8, ptr %st, i64 8

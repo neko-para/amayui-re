@@ -19,8 +19,8 @@
 //   AOT 主循环的 `%st` **直接指向 `cpu_.r[0]`**（`lift_abi.h` 的 `liftRegsView`）⇒ `cpu_` 的内存
 //   **就是** lifted 寄存器现场：块内直接访存 / `lift_shim` / `lift_one` 三种现场都读 `cpu_`，
 //   打印时**零搬运**。登记时 `regs = nullptr` + `regs_aliased_cpu = true` 把这件事显式化。
-//   音频 feeder 跑在自己的线程 / 自己的 `X86` 副本上，`%st` 是它私有的真 `LiftRegs`
-//   ⇒ `regs != nullptr`、`regs_aliased_cpu = false`，块内 fault 仍用块边界物化（旧口径不变）。
+//   音频 feeder 也走同一份 `cpu`（P1a 之后它不再构造私有 `LiftRegs`；生成物入口的 `%st`
+//   由 `%cpu` 派生）⇒ `regs = nullptr`、`regs_aliased_cpu = true`，与主循环同口径。
 //   ⇒ 输出里有一行 `regs       :` 说明这次用的是哪一份，⛔ 不假装两者等价。
 #pragma once
 
@@ -35,7 +35,7 @@ struct X86;
 
 // 一次 guest fault 的现场（每线程一份；由 `AotHost::run` 在入口登记、收口清除）。
 //   · `cpu`      = `AotHost::cpu_`（mem / eip / **活的 8 GPR + eflags**）；
-//   · `regs`     = 非别名调用方（音频 feeder）的真 `LiftRegs`；AOT 主循环恒 `nullptr`；
+//   · `regs`     = 非别名调用方（测试夹具）的真 `LiftRegs`；AOT 主循环 / 音频 feeder 恒 `nullptr`；
 //   · `regs_aliased_cpu` = true ⇒ `%st` 与 `cpu_` 是同一份内存（AOT 主循环）⇒ ⛔ 不要搬 `regs`；
 //   · `block_ea` = `AotHost::run` 里的 `ea` 局部变量地址（= 当前派发块 EA，⛔ 不逐条更新）；
 //   · `stub_page` / `stub_span` = 桩页范围（判"此刻在 shim 里"只用一次无符号减法，⛔ 不查表、不拿锁）。

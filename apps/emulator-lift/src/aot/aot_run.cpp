@@ -37,7 +37,6 @@
 #include "aot/call_diag.h"    // 临时诊断：`LIFT_CALL_DIAG=1`（缺省零输出 / 每派发一次表查找判定）
 #include "aot/memcpy_diag.h"  // 临时诊断：`LIFT_MEMCPY_DIAG=1`（缺省零输出 / 每派发一次 bool）
 #include "core/lift_instrument.h"  // `LIFT_INSTRUMENT`：每派发 / 每 shim 仪器的编译期门
-#include "aot/lift_intrinsics.h"  // `--no-intrinsics`（只关闸门；A/B 与诊断）
 #include "aot/shim_clock_fast.h"  // M2′：trampoline shim 分支的 ClockMs 快路径（判据 + 执行叶子）
 #include "aot/shim_peek_fast.h"  // M4：trampoline shim 分支的 PeekMessageA 直呼快路径
 #include "core/log.h"       // `--log-level`（缺省 warn）：闸 `probe` 这类启动细节
@@ -330,10 +329,6 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
     cpu_.shim.max_frames = opts.max_frames;
     // ★ 时钟 = 墙钟（`Clock` 只有这一个档；⛔ 没有 `--clock=` 开关）。
     resetDispatchStats();
-    // ★ 构建期库内建（v1：`_memcpy`）的运行期闸门开关：**只改闸门的答案**（缺省开）。
-    //   IR 形状是构建期决定的；`--no-intrinsics` 让闸门返回 false ⇒ 回退原 lifted 函数体。
-    lift::setIntrinsicsEnabled(!opts.no_intrinsics);
-    lift::resetIntrinsicCounters();
     // ★ direct-clock（2026-11-30）：运行期开关的**唯一写点**（与 `liftShimImportOff` 同口径）。
     //   · `--no-clock-direct`（同一二进制 A/B）或 `--no-shim-clock-fast`（快叶子被关 ⇒ direct 无意义）
     //     ⇒ helper 在 gate 命中后返回 stub，走 trampoline 的 M2′ / 原路；
@@ -510,7 +505,8 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
         presenter_.setFreezeFrame(true);
     }
     // ★ 起点：`cpu_.eip` 已经是 PE entry（`prepare` 设的）。★ A′ 之后 lifted 侧现场**就是** `cpu_`
-    //   （`%st == liftRegsView(cpu_)`）⇒ 不再需要把任何 `LiftRegs` 抄进 `cpu_`。
+    //   （生成物入口的 `%st` 由 `%cpu` 派生，P1a 起连参数都不再传）⇒ 不再需要把任何 `LiftRegs`
+    //   抄进 `cpu_`。
     const auto wall_start = std::chrono::steady_clock::now();
     std::uint64_t next_time_check = 0;
     // ★ **AOT 产品臂不再有块边界宿主事件泵**（设计 v2 §3.1 / §4.1）：宿主事件只在
@@ -1081,7 +1077,9 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
             if (cd_n_ok) cd_n = mem_.rd32(static_cast<std::uint32_t>(base) + 8u);
         }
         const std::uint64_t cd_insns_before = cd_idx >= 0 ? cpu_.insns : 0;
-        const std::uint32_t next = fn(liftRegsView(cpu_), mem_.host(0), ea, &cpu_);
+        // ★ P1a：`LiftFn` 只有 `(cpu, mem, ea)` —— `%st` 由生成物入口自己从 `%cpu` 派生
+        //   （`getelementptr i8, ptr %cpu, i64 0`），不再是调用方传的第二个指针。
+        const std::uint32_t next = fn(&cpu_, mem_.host(0), ea);
         if (ea_in_memcpy) memcpy_diag::noteDispatch(ea, cpu_.insns - insns_before);
         if (cd_idx >= 0) call_diag::noteDispatch(cd_idx, ea, cpu_.insns - cd_insns_before, cd_n_ok, cd_n);
         if constexpr (lift::kInstrument) {

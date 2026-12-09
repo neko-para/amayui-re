@@ -19,9 +19,8 @@ namespace aot {
 bool runAotFeederGuest(X86& cpu, GuestMemory& mem, const ShimRegistry& shims, std::uint32_t entry_ea,
                        std::uint32_t return_ea, std::string* err) {
     // 引擎（`AudioEngine::feederEvent`）已经把 `audio_cpu_` 的 esp / ecx / eip / eflags / x87 / xmm
-    // 铺成 fill 的入口现场 ⇒ 这里只把寄存器搬进 `LiftRegs`（之后它才是唯一真源）。
-    LiftRegs st;
-    liftCpuToRegs(cpu, st);
+    // 铺成 fill 的入口现场。★ P1a：不再构造 `LiftRegs` 镜像 —— `cpu.r[0..7] + eflags` 就是唯一
+    //   真源（生成物入口的 `%st` 由 `%cpu` 派生，执行期间的寄存器写直接落在 `cpu.r[]`）。
     // 桩页判据与主循环同一份来源（`ShimRegistry` 自己的 page/slots；⛔ 不取 layout）。
     const std::uint32_t stub_page = shims.stubPage();
     const std::uint32_t stub_span = shims.stubSlots() * 4u;
@@ -31,7 +30,9 @@ bool runAotFeederGuest(X86& cpu, GuestMemory& mem, const ShimRegistry& shims, st
     //   也能打出 eip / 块 EA / 寄存器 / 栈，而不是只有 3 行。
     GuestFaultSite fault_site;
     fault_site.cpu = &cpu;
-    fault_site.regs = &st;
+    // 现场就是 `cpu`（`%st` 由它派生）⇒ 与主循环 / `aot_winmm` 同口径：不留 `LiftRegs` 镜像。
+    fault_site.regs = nullptr;
+    fault_site.regs_aliased_cpu = true;
     fault_site.block_ea = &ea;
     fault_site.stub_page = stub_page;
     fault_site.stub_span = stub_span;
@@ -61,7 +62,8 @@ bool runAotFeederGuest(X86& cpu, GuestMemory& mem, const ShimRegistry& shims, st
             }
             // ★ 用**已解析的 id**：`lift_shim_id` 在 `id_plus_one != 0` 时**不碰** `cpu.cache`
             //   （feeder 的 cache 是 nullptr，`BlockCache` 也不是线程安全的）。
-            next = lift_shim_id(def->id + 1u, ea, &st, &cpu);
+            // helper 仍收 `st`（P1a 只改 `LiftFn`）：AOT 臂的 `st` = `liftRegsView(cpu)`。
+            next = lift_shim_id(def->id + 1u, ea, liftRegsView(cpu), &cpu);
         } else {
             // ★ `lookupUncounted`：与 `lookup` 同一条哈希探测，只是不记 trampoline 的派发账
             //   （`DispatchStats` 是 thread_local，这里也不会污染主线程的读数）。
@@ -78,7 +80,8 @@ bool runAotFeederGuest(X86& cpu, GuestMemory& mem, const ShimRegistry& shims, st
                 ok = false;
                 break;
             }
-            next = fn(&st, mem.host(0), ea, &cpu);
+            // ★ P1a：`LiftFn` 只有 `(cpu, mem, ea)` —— `%st` 由生成物入口从 `%cpu` 派生。
+            next = fn(&cpu, mem.host(0), ea);
         }
         if (next == ::kLiftHalt) {
             // 生成物的停机出口（`lift_one` 的 false / `lift_stop`）。`cpu.running` / `stop_why` 已由
@@ -94,8 +97,8 @@ bool runAotFeederGuest(X86& cpu, GuestMemory& mem, const ShimRegistry& shims, st
         }
         ea = next;
     }
-    // 把 `LiftRegs` 物化回 `X86`：失败面（诊断 / `abortFill` 的上下文恢复）要看寄存器现场。
-    liftRegsToCpu(st, cpu);
+    // ★ P1a：没有 `LiftRegs` 要物化 —— 执行期间寄存器写已经直接落在 `cpu.r[]` 上
+    //   （失败面的上下文恢复读的就是这一份）。
     clearGuestFaultSite();  // 这把线程的现场在本次 feeder 调用结束后就失效了
     return ok;
 }

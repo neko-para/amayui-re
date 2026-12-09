@@ -26,8 +26,9 @@
 //   · 于是仍然不需要跨块 SSA / phi，控制流直接 `br`；这也是"语义等价、但**不**逐字节等于手写 golden"
 //     的原因（golden 是 SSA 形态，本生成器是内存形态）。⛔ 不改 golden 去迁就生成器。
 //
-// ★ 入口函数形状（父级已裁）：
-//   `define i32 @lift_cc_<EA>(ptr %st, ptr %mem, i32 %ea, ptr %cpu)`；
+// ★ 入口函数形状（父级已裁；P1a 2026-12-09 去掉 `%st` 参数）：
+//   `define i32 @lift_cc_<EA>(ptr %cpu, ptr %mem, i32 %ea)`，`entry:` 里
+//   `%st = getelementptr i8, ptr %cpu, i64 0`（所有 `%st` use 逐字不变）；
 //   `switch i32 %ea` 表外 ⇒ `bad:` = `llvm.trap` + `unreachable`（⛔ 不返回哨兵）。
 //   · 目标**不是**入口 EA 的 fallthrough / jcc rel32 / jmp rel32 ⇒ 宿主 `br`；
 //   · 目标是**入口 EA**：
@@ -2199,9 +2200,9 @@ private:
     //   三类**必须**继续派发（⛔ 一处都不许改成直连）：
     //     ① 宿主语义钩子 EA（`mustDispatchAt`，`aot/aot_hook_ea.h`）—— 钩子跑在派发边界上，
     //        直连等于让它静默失效；
-    //     ② intrinsic 根（`aot/intrinsics.txt`，今天只有 `_memcpy` @ 0x4E74B0）—— 闸门块
+    //     ② intrinsic 根（`aot/intrinsics.txt`，今天只有 `_memcpy` @ 0x4E74B0）—— 内建块
     //        `lintr_entry_<root>` **只从 `switch` 的根 case 进**（`switchLabelFor`）；直连
-    //        `bb_<root>` 会跳过闸门、静默退化成"没有内建快路径"；
+    //        `bb_<root>` 会跳过内建、静默退化成"没有内建快路径"；
     //     ③ `dropped_`（被丢弃的派生 leader）—— 它们**没有块**，直连会指向不存在的标签。
     bool localBlockEdge(std::uint32_t ea) const;
     // ★ D2：跨分量 `jcc` 的臂能否走**尾巴调用**——判据与静态 `jmp`（`emitTerminator`）**同一份**，
@@ -2209,8 +2210,8 @@ private:
     bool tailCallEdge(std::uint32_t ea) const;
     std::string labelFor(std::uint32_t ea);
     // ★ 构建期库内建（v1：`_memcpy`）：`switch` 里**单元根 EA** 的 case 走这里（不是 `bb_<root>`）：
-    //   只给"从派发边界 fresh entry 进根"的那一次发闸门；单元内部的 `br` 仍去 `bb_<root>`，
-    //   所以 resume EA / 内部回边**永远看不到闸门**（它们不是一次 `_memcpy` 调用）。
+    //   只给"从派发边界 fresh entry 进根"的那一次发内建 `llvm.memmove`；单元内部的 `br` 仍去
+    //   `bb_<root>`，所以 resume EA / 内部回边**永远走原 lifted 函数体**（它们不是一次 `_memcpy` 调用）。
     std::string switchLabelFor(std::uint32_t ea) const;
     void emitIntrinsicMemcpyEntry(std::uint32_t root);
     void emitEdge(std::uint32_t ea);
@@ -2456,6 +2457,11 @@ private:
     //   "首次使用时发射"保证同一块里后面的使用都在它之后；块入口 / `lift_one` 之后由
     //   `invalidateRegs()` 清空（⛔ 不复用别的块里定义的值，那会是不支配的 SSA 使用）。
     std::string st_gep_[9];
+    // ★ 2026-12-09（P2a · `--tick-inline`）：`%cpu + kInsns` 的 GEP 值（每函数**一条**，`entry` 里发）。
+    //   空 = 本函数没开内联（或还没跑到 `run()` 的 entry 段）。
+    //   为什么每函数一条就够：`entry` 支配所有 `flushTick()` 站点（`switch` 从 `entry` 出发；
+    //   `bad` 只 trap），GEP 又是纯计算 ⇒ 全函数复用一个 SSA 值，而不是每站点一条。
+    std::string insns_ptr_;
     // ★ S3-a：六个 flags 位的三态槽（下标 = EFLAGS 位位置：0=CF 1=PF 2=AF 3=ZF 4=SF 5=OF）。
     enum class Slot : std::uint8_t { FromBase, Value, Poison };
     Slot slot_[6] = {Slot::FromBase, Slot::FromBase, Slot::FromBase,
@@ -2687,7 +2693,7 @@ bool FnEmit::gprKillOfEdge(std::uint32_t target, std::uint8_t* kill) const {
     if (comp_.blocks.count(target) == 0) return false;  // 别的分量 / 派发器 / 无块
     // §4-4 / §4-11：宿主语义钩子（钩子跑在派发边界上，不是普通块入口）。
     if (mustDispatchAt(target)) return false;
-    // §4-10 / §4-11：intrinsic 根（闸门块只从 switch 根 case 进）与被丢弃的派生 leader。
+    // §4-10 / §4-11：intrinsic 根（内建块只从 switch 根 case 进）与被丢弃的派生 leader。
     if (structure_.intrinsic_roots.count(target) != 0) return false;
     if (dropped_.count(target) != 0) return false;
     // §4-8：shim 桩页 / shim 回调续延。
@@ -3444,7 +3450,7 @@ bool FnEmit::cacheFreeCore(std::uint32_t p, std::uint32_t q) const {
     if (comp_.blocks.count(q) == 0) return false;
     // #4 宿主语义钩子：必须由 dispatcher 进。
     if (mustDispatchAt(q)) return false;
-    // #10 intrinsic 根（闸门块只从 switch 根 case 进）。
+    // #10 intrinsic 根（内建块只从 switch 根 case 进）。
     if (structure_.intrinsic_roots.count(q) != 0) return false;
     // #9 被丢弃的派生 leader（没有块 ⇒ 交回 trampoline）。
     if (dropped_.count(q) != 0) return false;
@@ -4496,12 +4502,13 @@ std::string FnEmit::switchLabelFor(std::uint32_t ea) const {
 
 // ★ 构建期库内建（v1：`_memcpy`）的入口块。**只从 `switch` 的根 case 进**（见 `switchLabelFor`）：
 //   一次 fresh `_memcpy` 调用在 guest 栈上一定是 `[esp]=返回地址 / [esp+4]=dst / [esp+8]=src /
-//   [esp+12]=n`（cdecl；反汇编已核）。闸门拒绝就 `br` 到原入口块 `bb_<root>` —— 那条路逐字节不变。
+//   [esp+12]=n`（cdecl；反汇编已核）。**没有闸门 / 回退**：入口直接发 `llvm.memmove`（用户裁决
+//   2026-12-09），单元内部的 `br` 仍去原入口块 `bb_<root>`。
 //
 // ★ 为什么快路径自己写 `%st` 的 EAX / ESP 而不是调 `storeReg`：这是单元根入口，寄存器缓存是空的；
 //   直接 store 与 `flushRegs()` 的产物同形，而且 `ret` 之前不需要再 flush 别的槽。
 //
-// ★ `resume` 必须在 `do` **之后**才读 `mem32[esp]`：`_memcpy` 允许 `dst` 指向返回地址所在槽
+// ★ `resume` 必须在 `memmove` **之后**才读 `mem32[esp]`：`_memcpy` 允许 `dst` 指向返回地址所在槽
 //   （原函数体也会先写再 `ret`）⇒ 先读会静默改变"返回到被写坏的地址"这个 guest 可见结果。
 void FnEmit::emitIntrinsicMemcpyEntry(std::uint32_t root) {
     const auto it = structure_.intrinsic_roots.find(root);
@@ -4600,7 +4607,7 @@ void FnEmit::emitTailCallTo(std::uint32_t owner_root, std::uint32_t target) {
     //   （否则宿主栈会随跨函数 `jmp` 增长）。真正的保证由构建期 objdump 守卫复核。
     const std::string r = tmp();
     add(r + " = tail call i32 @" + genFunctionName(owner_root) +
-        "(ptr %st, ptr %mem, i32 " + i32c(target) + ", ptr %cpu)");
+        "(ptr %cpu, ptr %mem, i32 " + i32c(target) + ")");
     add("ret i32 " + r);
     ++stats_->s7_tail_calls;
 }
@@ -4724,7 +4731,7 @@ void FnEmit::emitCall(const Insn& in) {
         add(r + " = call i32 @lift_dyn(ptr %cpu, ptr %st, i32 " + dyn + ")");
         stats_->used_lift_dyn = true;
         ++stats_->s7_call_lift_dyn;
-        // `lift_dyn` 内部的 `return fn(st, mem, ea, cpu)` 是真尾调用 ⇒ 目标正常 `ret` 时
+        // `lift_dyn` 内部的 `return fn(cpu, mem, ea)` 是真尾调用（P1a：入口自派生 `%st`）⇒ 目标正常 `ret` 时
         // `%r` 就是 resume EA（判据与宿主 `call` 完全相同）；而**本调用点**有 caller 帧，
         // 所以 `%r != resume` 的兜底 `ret i32 %r` 仍然是"原样上抛"。
         emitCallReturnCheck(r, ret);
@@ -4742,8 +4749,8 @@ void FnEmit::emitCall(const Insn& in) {
     if (selfStructured() && !inShimPage(target) && !mustDispatchAt(target) && owner != 0 &&
         structuredRoot(owner)) {
         const std::string r = tmp();
-        add(r + " = call i32 @" + genFunctionName(owner) + "(ptr %st, ptr %mem, i32 " +
-            i32c(target) + ", ptr %cpu)");
+        add(r + " = call i32 @" + genFunctionName(owner) + "(ptr %cpu, ptr %mem, i32 " +
+            i32c(target) + ")");
         ++stats_->s7_call_host;
         emitCallReturnCheck(r, ret);
         return;
@@ -4891,8 +4898,23 @@ void FnEmit::emitTrap(const Insn& in, const char* reason) {
 // ---------------------------------------------------------------------------------------
 void FnEmit::flushTick() {
     if (pending_ticks_ <= 0) return;
-    add("call void @lift_tick(ptr %cpu, i32 " + std::to_string(pending_ticks_) + ")");
-    stats_->used_tick = true;
+    if (ir_target_.tick_inline) {
+        // ★ 2026-12-09（P2a）：内联 `cpu.insns += n`（与 `lift_tick` 的 `+=` 逐位相同，含回绕）。
+        //   · 宽度必须是 i64：`X86::insns` 是 `std::uint64_t`（`lift_abi.cpp` 的 static_assert 钉住）；
+        //     写成 i32 会把高 32 位写坏。
+        //   · 三条语句 / 站点（GEP 已在 `run()` 的 entry 里发过一条，全函数复用）。
+        //   · `pending_ticks_` 的归零点不变（不发完就归零 = 重复加）。
+        const std::string v = tmp();
+        add(v + " = load i64, ptr " + insns_ptr_ + ", align 8");
+        const std::string v2 = tmp();
+        add(v2 + " = add i64 " + v + ", " + std::to_string(pending_ticks_));
+        add("store i64 " + v2 + ", ptr " + insns_ptr_ + ", align 8");
+        ++stats_->tick_inline_sites;
+    } else {
+        add("call void @lift_tick(ptr %cpu, i32 " + std::to_string(pending_ticks_) + ")");
+        stats_->used_tick = true;  // 只有 call 路径需要 `declare void @lift_tick`
+        ++stats_->tick_call_sites;
+    }
     pending_ticks_ = 0;
 }
 
@@ -8527,16 +8549,30 @@ std::string FnEmit::run() {
     entries.erase(std::unique(entries.begin(), entries.end()), entries.end());
 
     // ★ 本单：`ir_target_` 非空 ⇒ 定义行挂 `#0 {`（属性组在 `emitPrologue` 里发；两组值同源）；
-    //   空 ⇒ 与今天**逐字节相同**（既有夹具 / `--check` / golden 走的就是这条路）。
-    put("define i32 @" + genFunctionName(comp_.root) + "(ptr %st, ptr %mem, i32 %ea, ptr %cpu)" +
+    //   空 ⇒ **不挂属性组**（既有夹具 / `--check` / golden 走的就是这条路；P1a 之后 define 形状
+    //   已是 3 参，⛔ 不要再按“与旧产物逐字节相同”理解）。
+    put("define i32 @" + genFunctionName(comp_.root) + "(ptr %cpu, ptr %mem, i32 %ea)" +
         (ir_target_.empty() ? "" : " #0") + " {\n");
     put("entry:\n");
+    // ★ 2026-12-09（P1a）：`%st` 不再由调用方传 —— 入口自己从 `%cpu` 派生（零偏移 i8 GEP =
+    //   `cpu.r[0]` 的别名）。所有 `%st` use（`stGep` / `loadReg` / `flushRegs` / 内建块）逐字不变。
+    //   ⚠ 优化后会折叠成 `%cpu`；这不影响正确性，只是"IR 文本里看得到 `%st = gep`"只在未优化
+    //   `.ll` 层成立。⛔ 不要改成非零偏移（会读错字段）。
+    put("  %st = getelementptr i8, ptr %cpu, i64 0\n");
+    // ★ 2026-12-09（P2a · `--tick-inline`）：`%cpu + kInsns` 的 GEP **每函数一条**，发在 entry 里。
+    //   它支配所有 `flushTick()` 站点（`switch` 从 `entry` 出发，`bad` 只 trap）⇒ 全函数复用。
+    //   OFF 档一行都不发 ⇒ 产物逐字节不变。
+    if (ir_target_.tick_inline) {
+        insns_ptr_ = tmp();
+        put("  " + insns_ptr_ + " = getelementptr i8, ptr %cpu, i64 " +
+            std::to_string(static_cast<long long>(x87l::kInsns)) + "\n");
+    }
     // ★ A3：这里**不再**预先发 9 条 `%p_sN = getelementptr i8, ptr %st, i64 K`。
     //   那些 GEP 在旧实现里**一次都没被用过**（`loadReg` / `flushRegs` 各自另发），
     //   每函数 9 行纯死语句。现在 GEP 由 `stGep(i)` 在**首次使用处**按需发射、块内复用。
     put("  switch i32 %ea, label %bad [\n");
     for (std::uint32_t ea : entries) {
-        // ★ 内建表里的**单元根**：case 走闸门块；其他 entry（含 resume EA）仍是 `bb_<EA>`。
+        // ★ 内建表里的**单元根**：case 走内建块 `lintr_entry_<EA>`；其他 entry（含 resume EA）仍是 `bb_<EA>`。
         put("    i32 " + i32c(ea) + ", label " + switchLabelFor(ea) + "\n");
     }
     put("  ]\n\n");
@@ -8932,16 +8968,29 @@ std::string emitPrologue(const GenClosureStats& closure, const GenEmitStats* sta
                          const GenIrTarget& ir_target) {
     std::string text;
     text += "; emulator-lift · Shape A / T1c —— 由 `emulator-lift-gen` 生成，⛔ 不手改、不 commit。\n";
-    text += "; 契约：%st = void*（AOT 臂 = cpu_.r[0] 的别名；夹具 = 真 LiftRegs；r[0..7] + eflags@+32）；%mem = guest EA 0 的宿主基址；\n";
-    text += ";       %ea = resume EA；%cpu = X86*；返回值 = 下一个 guest EA。\n";
+    text += "; 契约：%cpu = X86*（入口第一个参数）；%st = getelementptr i8, ptr %cpu, i64 0（= cpu.r[0] 的别名；r[0..7] + eflags@+32）；\n";
+    text += ";       %mem = guest EA 0 的宿主基址；%ea = resume EA；返回值 = 下一个 guest EA。\n";
     text += "; 不 inline 的指令 = 生成期硬失败（发射器不再有单指令宿主原语）；\n";
-    text += "; 指令计数 = 块边界 / 宿主调用前的 @lift_tick（D2 / D2b：只记条数，不推进虚拟时间）。\n";
+    // ★ 2026-12-09（P2a）：tick 的**发射形状**与头注释必须一致。
+    //   `tick_inline_sites == 0`（默认档 / guard ON 的 call 路径）⇒ **逐字节不变**的旧句。
+    if (stats->tick_inline_sites != 0) {
+        text += "; 指令计数 = 块边界 / 宿主调用前的内联 load/add/store `%cpu.insns`（D2 / D2b：只记条数，不推进虚拟时间）。\n";
+    } else {
+        text += "; 指令计数 = 块边界 / 宿主调用前的 @lift_tick（D2 / D2b：只记条数，不推进虚拟时间）。\n";
+    }
+    // ★ 一次性读数（⛔ 不是周期输出）：只在真发过 tick 站点时打一行，`--quiet` 静音。
+    //   ⛔ 判据 / 产物字节都不动。
+    if ((stats->tick_inline_sites != 0 || stats->tick_call_sites != 0) && !ir_target.quiet) {
+        std::fprintf(stderr,
+                     "lift-gen: [D2 tick] 内联 load/add/store=%llu · @lift_tick call=%llu\n",
+                     static_cast<unsigned long long>(stats->tick_inline_sites),
+                     static_cast<unsigned long long>(stats->tick_call_sites));
+    }
     // ★ 构建期库内建（`aot/intrinsics.txt`）：只写站点数，不写 EA 清单（清单是入库件的真源）。
-    //   ⛔ 站点为 0 时**一行都不加**：不带内建表的生成路径（golden / x87 / ops / s7）与今天逐字节相同。
+    //   ⛔ 站点为 0 时**一行都不加**：不带内建表的生成路径（golden / x87 / ops / s7）不加这条。
     if (stats->intrinsic_memcpy_sites != 0) {
-        text += "; 构建期库内建：单元根带闸门快路径 = " +
-                std::to_string(stats->intrinsic_memcpy_sites) +
-                "（闸门拒绝 ⇒ 回退原 lifted 函数体）\n";
+        text += "; 构建期库内建：单元根直接 llvm.memmove = " +
+                std::to_string(stats->intrinsic_memcpy_sites) + "\n";
     }
     // ★ S7（D53）：**覆盖率读数**（按 `.ll` 里实际发射的站点数；⛔ 不是估值）。
     //   判据 = 单元根"可一对一结构翻译"（`aot/lift_struct.*` 的 fixpoint），
@@ -9204,10 +9253,8 @@ std::string emitPrologue(const GenClosureStats& closure, const GenEmitStats* sta
     //   （"参数里**存的**指针"那一层），与 `lift_one` / `lift_x87_sem` 同一条理由；它还会推进
     //   ECX/ESI/EDI 并把 `rep_bulk_hits/declines` 记进 `cpu`。给属性 = 允许 LLVM 重排/删掉访存。
     if (stats->used_rep_bulk) text += "declare i1 @lift_rep_bulk(ptr, ptr, i32, i32, i32)\n";
-    // ★ 构建期库内建（v1：`_memcpy`）：闸门 + 执行两个宿主入口。
-    //   ⚠ 声明**无属性**：`do` 经由 `cpu->mem` 读写 guest 内存（"参数里**存的**指针"那层，与
-    //   `lift_one` / `lift_rep_bulk` 同一条理由）；`gate` 虽然只读，但给它 `readonly`/`argmemonly`
-    //   会让 LLVM 有许可把它跨 `do` 重排 —— 收益为零、风险是真的（⛔ 不要加）。
+    // ★ 构建期库内建（v1：`_memcpy`）：单元根入口直接发 `llvm.memmove`（⛔ 无 gate/do 两个宿主入口）。
+    //   这里只按需补 `llvm.memmove` 的 `declare`（`argmemonly` 语义由 LLVM 内建定义给出）。
     if (stats->used_intrinsic_memcpy) {
         text += "declare void @llvm.memmove.p0.p0.i32(ptr, ptr, i32, i1 immarg)\n";
     }
@@ -9360,7 +9407,7 @@ bool emitModuleSplit(const std::vector<GenComponent>& components,
             defined.insert(genFunctionName(components[idx].root));
         }
         // ★ 跨份静态 `call` / `tail call` 的目标在本份里**只有声明**（定义在别的份里）：LLVM 要求
-        //   使用前可见 ⇒ 每份为自己的"外部 callee"补 `declare i32 @lift_cc_<root>(ptr, ptr, i32, ptr)`。
+        //   使用前可见 ⇒ 每份为自己的"外部 callee"补 `declare i32 @lift_cc_<root>(ptr, ptr, i32)`。
         //   签名与定义**逐字相同**（`FnEmit::run` 的 `define` 那一行）；名字集合 = body 里出现过的
         //   `@lift_cc_*` 减掉本份自己的定义（`std::set` ⇒ 升序 ⇒ 确定性）。
         //   ⚠ 单份（`split == 1`）时差集恒空 ⇒ 产物与今天的 `.ll` **逐字节相同**。
@@ -9377,7 +9424,7 @@ bool emitModuleSplit(const std::vector<GenComponent>& components,
         std::string extra;
         for (const std::string& name : referenced) {
             if (defined.count(name) != 0) continue;
-            extra += "declare i32 @" + name + "(ptr, ptr, i32, ptr)\n";
+            extra += "declare i32 @" + name + "(ptr, ptr, i32)\n";
         }
         std::string text = prologue;
         if (!extra.empty()) {

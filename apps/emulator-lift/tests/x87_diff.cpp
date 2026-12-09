@@ -27,6 +27,7 @@
 
 #include "aot/aot_dispatch.h"
 #include "check.h"
+#include "lift_fn_call.h"
 #include "core/decode.h"
 #include "core/image.h"
 #include "interp/machine.h"
@@ -289,7 +290,7 @@ int main(int argc, char** argv) {
             lift::LiftFn fn = lift::aot::lookup(ea, nullptr);
             if (fn == nullptr) break;  // 回到表外 EA ⇒ 与解释器的 max_insns 口径对齐
             if (++dispatches > 64) break;
-            ea = fn(&regs, mem, ea, &li.m.cpu());
+            ea = lift_test::callLifted(fn, regs, mem, ea, li.m.cpu());
             if (!li.m.cpu().running) break;
         }
         lift::liftRegsToCpu(regs, li.m.cpu());  // 把 8 GPR + eflags 搬回（x87 状态本来就在 %cpu 里）

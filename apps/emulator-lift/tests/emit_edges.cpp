@@ -4,10 +4,10 @@
 //   ① **本分量里有块**的目标 EA 必须是 `br label %bb_<EA>`（直连），⛔ 不许再 `ret i32 <EA>`；
 //   ② **三类必须继续派发**（⛔ 一处都不许改成直连）——
 //        · 宿主语义钩子 EA（`mustDispatchAt`：钩子跑在派发边界上，直连 = 静默失效）；
-//        · intrinsic 根（`aot/intrinsics.txt`：闸门块只从 `switch` 的根 case 进）；
+//        · intrinsic 根（`aot/intrinsics.txt`：内建块只从 `switch` 的根 case 进）；
 //        · `dropped_`（没有块 ⇒ 直连会指向不存在的标签）；
 //   ③ 跨分量 `jcc` 的臂：目标可结构化 ⇒ 与静态 `jmp` **同一形态**的尾巴调用
-//        （`%r = tail call i32 @lift_cc_<owner>(ptr %st, ptr %mem, i32 <EA>, ptr %cpu)` + `ret i32 %r`）；
+//        （`%r = tail call i32 @lift_cc_<owner>(ptr %cpu, ptr %mem, i32 <EA>)` + `ret i32 %r`）；
 //      目标不可结构化 ⇒ 保持 `ret i32 <EA>`（派发）。**两条都在这里钉住**（⛔ 只钉"变多了"会把
 //      "无脑全转"当成绿）。
 //
@@ -128,7 +128,7 @@ int main() {
     //   B 0x402000  结构化（D2 的**该转**那一侧）
     //   C 0x403000  **不可结构化**（D2 的**不许转**那一侧）
     //   D 0x404000  钩子 EA（`mustDispatchAt`）
-    //   E 0x405000  intrinsic 根（`_memcpy` 的闸门块只从 `switch` 的根 case 进）
+    //   E 0x405000  intrinsic 根（`_memcpy` 的内建块只从 `switch` 的根 case 进）
     // =============================================================================
     std::vector<GenComponent> comps(5);
     comps[0].root = 0x401000u;
@@ -201,9 +201,12 @@ int main() {
         LIFT_CHECK(ir.find("bb_exit_401000:") == std::string::npos);
     }
 
-    // ---- D1 ③：intrinsic 根（**自己就是本分量的块**）⇒ 必须继续派发（闸门块只从 switch 进）----
+    // ---- D1 ③：intrinsic 根（**自己就是本分量的块**）⇒ 必须继续派发（内建块只从 switch 进）----
     {
-        LIFT_CHECK(ir.find("lintr_entry_405000:") != std::string::npos);  // 夹具真的带上了闸门块
+        LIFT_CHECK(ir.find("lintr_entry_405000:") != std::string::npos);  // 夹具真的带上了内建块
+        // ★ 形状断言：内建块里必须是**宿主 memmove**（红了意味着 `_memcpy` 入口的快路径不再是宿主
+        //   memmove —— 例如退回 gate/do 两条宿主入口，或入口改成逐字节 lifted 循环）。
+        LIFT_CHECK(ir.find("call void @llvm.memmove.p0.p0.i32") != std::string::npos);
         LIFT_CHECK(hasExitRet(ir, 0x405000u));
         const std::string line = lineWith(ir, "label %bb_405006");
         LIFT_CHECK(line.find(", label %bb_exit_405000, label %bb_405006") != std::string::npos);
@@ -212,8 +215,8 @@ int main() {
 
     // ---- D2 ①：跨分量 + 目标可结构化 ⇒ 与静态 `jmp` 同一形态的尾巴调用 ----
     {
-        const std::string call = "tail call i32 @lift_cc_402000(ptr %st, ptr %mem, i32 " + dec(0x402000u) +
-                                 ", ptr %cpu)";
+        const std::string call = "tail call i32 @lift_cc_402000(ptr %cpu, ptr %mem, i32 " + dec(0x402000u) +
+                                 ")";
         LIFT_CHECK(ir.find(call) != std::string::npos);
         LIFT_CHECK(ir.find("bb_exit_402000:") == std::string::npos);
         const std::string line = lineWith(ir, "label %bb_401026");

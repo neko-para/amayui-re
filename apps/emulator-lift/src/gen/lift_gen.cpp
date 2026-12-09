@@ -211,7 +211,7 @@ struct Options {
     std::string table;
     // ★ 构建期库内建表（入库件 `aot/intrinsics.txt`）：EA → 内建名。**缺省不给**（golden / x87 /
     //   ops / s7 这些小根集模块不需要它；给了就会要求表里的 EA 必须是**已发射单元的根**）。
-    //   CMake 的 AOT 生成命令显式传 `--intrinsics`；另有 `--no-intrinsics` 只关运行期闸门（A/B）。
+    //   CMake 的 AOT 生成命令显式传 `--intrinsics`；运行期没有开关（形状在构建期决定）。
     std::string intrinsics;
     // ★ D14：静态调用闭包（`call rel32` 目标 ⇒ 新的 unit 根）。默认开；`--no-close-calls` 关。
     bool close_calls = true;
@@ -323,6 +323,11 @@ struct Options {
     //   （call / `declare` / `used_note_write` 都不出现，也不为它做 `syncBeforeHostCall()`）。
     //   只在 debug / 诊断（`LIFT_WATCH` 观测 SMC）构建里开。完整理由见 `GenIrTarget::note_write` 的头注。
     bool note_write = false;
+    // ★ `--tick-inline`（**CLI 缺省 false**；CMake 在 `NOT LIFT_AOT_HOST_DEPTH_GUARD` 时传）：
+    //   把 `flushTick()` 从 `call void @lift_tick(ptr %cpu, i32 N)` 改成内联
+    //   `load i64 / add i64 / store i64 %cpu + kInsns`。完整理由（为什么用 CLI flag、
+    //   guard ON 为什么不传、为什么 false 必须逐字节不变）见 `GenIrTarget::tick_inline` 的头注。
+    bool tick_inline = false;
     // ★ `--gpr-live-flush`（CMake `LIFT_AOT_GPR_LIVE_FLUSH`，**缺省 false**）：内部 `br` / `jcc` /
     //   单元内 `jmp` 的块出口 `%st` 回填按**目标块的 GPR live_in** 过滤。完整理由与保守边界见
     //   `GenIrTarget::gpr_live_flush` 的头注。false ⇒ 生成物与今天**逐字节相同**。
@@ -379,10 +384,13 @@ void usage() {
         "  --pin <file.h>        also write the exe sha256 + entry (AOT startup check, D1; NOT tracked in git)\n"
         "  --table <file.inc>    also write the dispatch table `EA -> lift_cc_<root>` (the AOT EA->LiftFn lookup; NOT tracked in git)\n"
         "  --intrinsics <file>   build-time library-intrinsic table (checked-in `aot/intrinsics.txt`):\n"
-        "                        each EA must be an emitted unit root; the entry gets a gated host fast path\n"
-        "                        (gate declines => the original lifted body, byte-for-byte)\n"
+        "                        each EA must be an emitted unit root; the entry emits a direct host\n"
+        "                        `llvm.memmove` (no gate / fallback; see the table header)\n"
         "  --note-write          emit `lift_note_write` (SMC accounting) before every guest store (CMake\n"
         "                        LIFT_AOT_NOTE_WRITE; default OFF = nothing emitted in release builds; ON = debug/diagnostic)\n"
+        "  --tick-inline         emit `load i64 / add i64 / store i64 %%cpu.insns` at every tick site instead of\n"
+        "                        `call void @lift_tick(ptr %%cpu, i32 N)` (CMake passes it when\n"
+        "                        LIFT_AOT_HOST_DEPTH_GUARD is OFF; default OFF = byte-identical output)\n"
         "  --gpr-live-flush      filter internal br/jcc block-exit `%%st` write-back by the target block's GPR\n"
         "                        live_in (CMake LIFT_AOT_GPR_LIVE_FLUSH; default OFF = byte-identical output;\n"
         "                        ON only removes those `%%st` store lines)\n"
@@ -2064,7 +2072,8 @@ bool readRootsFile(const std::string& path, std::set<std::uint32_t>* roots, std:
 //   ★ 为什么把调用约定 / 参数 / 返回值也写进表：发射器里的"读 `[esp+4..12]`、写 EAX、`esp += 4`"
 //     是**形态假设**；表里声明过、这里再逐字校验 ⇒ 任何一边漂了都是构建期红（⛔ 不是运行期静默错位）。
 //   ★ 判据链：`.lst` 的 FLIRT 名（`_memcpy`）+ 反汇编（cdecl / epilogue / `std;rep movsl;cld`）
-//     + 契约测试 `lift-intrinsics`。表只是**落点**，不是判据本身。
+//     + 发射形状自查（单元根入口直接 `llvm.memmove`，⛔ 无闸门 / 回退）。表只是**落点**，
+//     不是判据本身。
 // =====================================================================================
 struct IntrinsicEntry {
     std::uint32_t ea = 0;
@@ -3906,6 +3915,9 @@ int main(int argc, char** argv) {
             if (!needValue("--intrinsics", &opt.intrinsics)) return 2;
         } else if (a == "--note-write") {
             opt.note_write = true;
+        } else if (a == "--tick-inline") {
+            // ★ P2a：tick 内联成 load/add/store `%cpu.insns`（缺省 OFF ⇒ 产物逐字节不变）。
+            opt.tick_inline = true;
         } else if (a == "--gpr-live-flush") {
             // ★ 回填活性过滤（缺省 OFF；ON 只影响内部 br/jcc/单元内 jmp 出口的 `%st` store 行）。
             opt.gpr_live_flush = true;
@@ -4019,6 +4031,8 @@ int main(int argc, char** argv) {
     // ★ `--note-write` 直接落到发射器的 target 旋钮上（`GenIrTarget` 已经一路传到 `FnEmit` ——
     //   ⛔ 不再加一条并行参数链，避免"解析了但没传到"这种静默失效）。
     opt.ir_target.note_write = opt.note_write;
+    // ★ `--tick-inline`（P2a）落到同一份 target 旋钮（⛔ 不加并行参数链，避免"解析了但没传到"）。
+    opt.ir_target.tick_inline = opt.tick_inline;
     // ★ `--gpr-live-flush` / `--gpr-live-stats` 落到**同一份** target 旋钮上（⛔ 不加并行参数链）。
     //   两者都缺省 false ⇒ OFF 档的产物与今天逐字节相同。
     opt.ir_target.gpr_live_flush = opt.gpr_live_flush;
@@ -4213,7 +4227,7 @@ int main(int argc, char** argv) {
         return 2;
     }
     // ★ 硬校验 ②：内建表里的每个 EA 必须是**已发射单元的根**。PE / 闭包一变，某个 EA 可能
-    //   不再是根（甚至不再被发射）—— 那时闸门永远不会执行，而构建仍然全绿 ⇒ 这是**静默失效**。
+    //   不再是根（甚至不再被发射）—— 那时内建永远不会执行，而构建仍然全绿 ⇒ 这是**静默失效**。
     //   判据 = `components` 的根集合（= `emitModule` 真正定义的那批函数），⛔ 不是 `--roots` 文本。
     if (!intrinsics.entries.empty()) {
         std::set<std::uint32_t> component_roots;

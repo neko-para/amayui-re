@@ -178,8 +178,8 @@ bool AotWinmmRunner::run(const WinmmTimerFire& fire, WinmmRunStats* stats, std::
     if (!ctx_->beginFrame(fire, kTimerCallbackReturnEa, err)) return false;
 
     // ★ guest fault 现场：**每次回调登记一次**（不是每块），收口清除。
-    //   本线程的 `%st` = `liftRegsView(cpu)` ⇒ 与主循环同一形状（`regs = nullptr` +
-    //   `regs_aliased_cpu = true`）。
+    //   本线程的 `%st` 由生成物入口从 `%cpu` 派生（P1a）⇒ `cpu` 就是活现场，与主循环同一形状
+    //   （`regs = nullptr` + `regs_aliased_cpu = true`）。
     std::uint32_t ea = cpu.eip;
     const std::uint32_t stub_page = shims_->stubPage();
     const std::uint32_t stub_span = shims_->stubSlots() * 4u;
@@ -257,7 +257,8 @@ bool AotWinmmRunner::run(const WinmmTimerFire& fire, WinmmRunStats* stats, std::
                 ok = false;
                 break;
             }
-            next = fn(liftRegsView(cpu), mem_->host(0), ea, &cpu);
+            // ★ P1a：`LiftFn` 只有 `(cpu, mem, ea)`（`%st` 由入口从 `%cpu` 派生）。
+            next = fn(&cpu, mem_->host(0), ea);
         }
         if (next == ::kLiftHalt) {
             // 生成物的停机出口（`lift_one` 的 false / `lift_stop`）：`cpu.running` / `stop_why`

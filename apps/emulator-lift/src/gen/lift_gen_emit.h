@@ -4,7 +4,8 @@
 //   语义只照 `src/runtime/exec_*.cpp`（解释器臂）抄，一处都不新发明（见 lift_gen_emit.cpp 头注）。
 //
 // ★ 单位 = **入口函数**（父级已裁）：一个 `GenComponent` ⇒ 一个
-//   `define i32 @lift_cc_<EA>(ptr %st, ptr %mem, i32 %ea, ptr %cpu)`。
+//   `define i32 @lift_cc_<EA>(ptr %cpu, ptr %mem, i32 %ea)`；`entry:` 里发
+//   `%st = getelementptr i8, ptr %cpu, i64 0`（P1a：入口不再收 `%st`，自己从 `%cpu` 派生）。
 //   分量根 + 该分量内的 resume EA（`call` 的下一条 EA）都进同一个 `switch i32 %ea`。
 //
 // ★ 分区（把 guest 的块图切成互不重叠的分量）**不在本文件**：那是 `lift_gen.cpp` 的事
@@ -161,7 +162,7 @@ struct GenStructure {
     std::uint32_t shim_begin = 0;  // shim 桩页（`GuestLayout::shim_page`）
     std::uint32_t shim_end = 0;    // `shim_page + shim_slots*4`
     // ★ 构建期库内建表（`aot/intrinsics.txt` 的实际内容；EA → 内建名）：这些 EA 的**单元根入口**
-    //   会先过闸门，闸门 Ok 走宿主快路径，拒绝回退原 lifted 函数体（见 `runtime/lift_intrinsics.h`）。
+    //   直接发宿主 `llvm.memmove` + cdecl 收尾，⛔ 没有闸门 / 回退（见 `emitIntrinsicMemcpyEntry`）。
     //   ⚠ 只允许**单元根**（`lift-gen` 已硬校验）；resume EA 不进这张表。
     std::map<std::uint32_t, std::string> intrinsic_roots;
     // =================================================================================
@@ -241,7 +242,13 @@ struct GenEmitStats {
     std::uint64_t x87_inline_sites = 0;
     std::uint64_t x87_helper_sites = 0;
     bool used_x87_sem = false;
-    bool used_tick = false;       // 发过 `@lift_tick`
+    bool used_tick = false;       // 发过 `@lift_tick`（= call 路径；决定发不发 `declare`）
+    // ★ 2026-12-09（P2a）：tick 的两种发射形状的站点数（生成期确定性读数）。
+    //   `tick_inline_sites` = 发成 `load i64 / add i64 / store i64 %cpu.insns` 的站点数；
+    //   `tick_call_sites`   = 发成 `call void @lift_tick(ptr %cpu, i32 N)` 的站点数。
+    //   两者互斥（同一份产物里只会有一种形状）；`used_tick` 只由 call 路径置 true。
+    std::uint64_t tick_inline_sites = 0;
+    std::uint64_t tick_call_sites = 0;
     bool used_note_write = false;
     bool used_ctpop = false;
     bool used_cttz = false;
@@ -259,8 +266,8 @@ struct GenEmitStats {
     //   ⚠ 这是"发过探针的站点数"，⛔ 不是"命中快路径的条数"（后者只有运行期 `rep_bulk_hits` 能说）。
     std::uint64_t rep_bulk_sites = 0;
     bool used_rep_bulk = false;
-    // ★ 构建期库内建（v1：`_memcpy`）的站点数。`used_intrinsic_memcpy` 决定发不发两条 `declare`；
-    //   每个带内建表的单元根入口 = 1 个站点（闸门一次 + 快路径一次）。
+    // ★ 构建期库内建（v1：`_memcpy`）的站点数。`used_intrinsic_memcpy` 决定发不发
+    //   `llvm.memmove` 的 `declare`；每个带内建表的单元根入口 = 1 个站点（一次 `llvm.memmove`）。
     std::uint64_t intrinsic_memcpy_sites = 0;
     bool used_intrinsic_memcpy = false;
     std::uint64_t imul_sites = 0;
@@ -354,6 +361,19 @@ struct GenIrTarget {
     //     也**不发** `syncBeforeHostCall()`（纯 guest store 不是宿主调用）。
     //   ★ true ⇒ 与今天逐字节一致（debug 诊断保留）。
     bool note_write = false;
+    // =================================================================================
+    // ★ `--tick-inline`（`lift-gen`，**CLI 缺省 false**；CMake 在 `NOT LIFT_AOT_HOST_DEPTH_GUARD`
+    //   时显式传）：把 `flushTick()` 的发射从 `call void @lift_tick(ptr %cpu, i32 N)` 改成内联
+    //   `load i64 / add i64 / store i64 %cpu + kInsns`（`src/core/x87_layout.h` 的常量，由
+    //   `src/aot/lift_abi.cpp` 的 `static_assert` 钉住）。
+    //   · 为什么不是编译宏：`add_custom_command` 的 COMMAND 不变时，改
+    //     `LIFT_AOT_HOST_DEPTH_GUARD` 只重新 configure、**不保证**重新生成 `.ll` ⇒ 会出现
+    //     "运行库 guard ON、`.ll` 还是内联形状"的静默 split-brain。flag 进命令行 ⇒ ninja 会重跑。
+    //   · guard ON 的探针（`lift_abi.cpp` 的 `hostCallDepthProbe`）挂在 `@lift_tick` 里
+    //     ⇒ guard ON 时 CMake **不传**本 flag，生成物继续走 call。
+    //   · **false ⇒ tick 仍走 `call @lift_tick`**（既有测试 / 裸 `lift-gen` / `--check` 走的就是
+    //     这条路；P1a 的 3 参 define / `%st` 派生与这个开关无关）。
+    bool tick_inline = false;
     // ★ `--quiet`（CMake 的 AOT 生成命令带它）：只静音**非错误**的读数打印（`emitPrologue` 里
     //   `[S7 结构翻译]` / `[EFLAGS 活性]` 两条 stderr 汇总）。这两条读数**同一份内容**也写在 `.ll`
     //   头部注释里 ⇒ quiet 下不丢信息；⛔ 判据 / 产物字节一个都不动。缺省 false = 输出逐字不变。

@@ -95,6 +95,18 @@ static_assert(lift::x87layout::kGuestThreadIsMain == offsetof(lift::X86, guest_t
               "guest_thread_is_main 偏移漂了：同步 runtime/x87_layout.h 的 kGuestThreadIsMain");
 static_assert(lift::x87layout::kAudioFeeder == offsetof(lift::X86, audio_feeder),
               "audio_feeder 偏移漂了：同步 runtime/x87_layout.h 的 kAudioFeeder");
+// ★ 2026-12-09（P2a）：`flushTick()` 的内联 load/add/store 直接读写 `%cpu + kInsns` ⇒ 这里钉住
+//   "常量偏移 == 真实字段" + "i64 宽度" + "与 `%st` 的 36 B 不重叠"。
+//   ⛔ 宽度必须是 8 B：IR 用 `load i64 / add i64 / store i64`，写成 i32 会把 `insns` 高 32 位写坏。
+static_assert(lift::x87layout::kInsns == offsetof(lift::X86, insns),
+              "insns 偏移漂了：同步 runtime/x87_layout.h 的 kInsns");
+static_assert(sizeof(lift::X86::insns) == 8, "insns 必须是 uint64_t（IR 用 i64）");
+// ★ 2026-12-09（P1a）：生成物入口 `lift_cc_<EA>` 不再收 `%st`（它从 `%cpu` 派生
+//   `%st = getelementptr i8, ptr %cpu, i64 0`）⇒ 下面这条 36 B 不重叠断言是**结构性判据**：
+//   `%st` 只覆盖 `r@0..31 + eflags@32`，`insns`（以及 x87 / seg / xmm）都在它之后。
+static_assert(sizeof(LiftRegs) == 36, "LiftRegs 必须 36 B（`%st` 的派生跨度）");
+static_assert(offsetof(lift::X86, r) + sizeof(LiftRegs) <= offsetof(lift::X86, insns),
+              "%st 的 36 B 不能与 insns 重叠");
 
 extern "C" void lift_note_write(void* cpu, std::uint32_t ea, std::uint32_t n) {
     assert(cpu != nullptr);  // 前置条件（`lift_abi.h` 文件头）；生成物恒传 `&AotRunner::cpu_`；release 零代码
@@ -169,6 +181,13 @@ void hostCallDepthDeeper(HostCallDepth& s, std::uintptr_t frame, std::uint32_t e
 #endif  // LIFT_AOT_HOST_DEPTH_GUARD
 
 extern "C" void lift_tick(void* cpu_ptr, std::uint32_t n) {
+    // ★ 2026-12-09（P2a）：**缺省档的生成物已不再 call 本函数** —— `lift_gen_emit.cpp` 的
+    //   `flushTick()` 在 `--tick-inline`（CMake：`NOT LIFT_AOT_HOST_DEPTH_GUARD`）下发
+    //   `load i64 / add i64 / store i64 %cpu.insns`。本函数**保留**，因为：
+    //   · `LIFT_AOT_HOST_DEPTH_GUARD=ON` 时 CMake **不传** `--tick-inline` ⇒ 生成物仍走 call，
+    //     探针（下面那个 `#if`）也就仍挂在这个调用点上；
+    //   · 历史 ABI / 夹具 / 手工 `.ll` 还能直接调它。
+    //   两档都是 `cpu.insns += n`（含回绕）⇒ 逐位等价。
     // ★ 2026-11-17：**移除**空指针分支（用户裁决），改 Debug 档 `assert`。
     //   · 为什么可以删：唯一调用方是**生成物**（`lift_gen_emit.cpp` 发的 `call void @lift_tick`），
     //     trampoline 恒传 `&AotRunner::cpu_`；`runtime/` 与 `tests/` 零调用，也没有任何测试
@@ -740,7 +759,8 @@ std::uint32_t liftPeekShimFast(X86& cpu, const ShimDef& def) {
 // ---------------------------------------------------------------------------------------
 // ★ 为什么需要它：D53 的目标形态里"目标运行期才知道"的站点（`jmp reg/mem` / `call reg|mem`）
 //   不再回宿主主循环，而是**尾巴跳**进派发表查到的那个生成函数。`lift_dyn` 就是那一跳的宿主
-//   侧落点：它做一次 `EA → LiftFn` 查表，然后 `return fn(st, mem, ea, cpu)` —— **尾调用**。
+//   侧落点：它做一次 `EA → LiftFn` 查表，然后 `return fn(cpu_ptr, cpu.mem->host(0), ea)` ——
+//   **尾调用**（P1a：`LiftFn` 的 `%st` 参数已删，生成物入口自己从 `%cpu` 派生）。
 //   ★ 最后一步用 `[[clang::musttail]]`：不是"希望编译器优化"，而是**编译期要求**。理由有两条：
 //     ① 每个站点若多一个宿主帧，深递归（间接调用链）会先把宿主栈吃掉；
 //        `tail call` 站点数就会与实际栈行为不符；
@@ -788,15 +808,17 @@ extern "C" std::uint32_t lift_dyn(void* cpu_ptr, void* st, std::uint32_t ea) {
     assert(cpu.mem != nullptr);  // 前置条件（`lift_abi.h` 文件头）：生产装配恒非空
 #if defined(__clang__)
     // ★ 尾调用：形状上写成 `return fn(...)`（同返回类型 + 立即 return ⇒ 后端可做 sibling call）。
-    //   ⚠ 为什么**不能**用 `[[clang::musttail]]`：它要求调用者与被调者的签名"兼容"，
-    //   而 `lift_dyn` 是 3 参（cpu/st/ea）、`LiftFn` 是 4 参 ⇒ clang 直接拒绝
-    //   （实测："target function has different number of parameters (expected 3 but has 4)"）。
-    //   也**不能**改 `lift_dyn` 的签名去凑：那是 `.ll` 里的 ABI（任务书钉死 3 参）。
+    //   ⚠ 为什么**不能**用 `[[clang::musttail]]`：P1a 之后两边都是 3 参，但**形参类型不同**
+    //   （`lift_dyn(cpu, st, ea)` 的第二参是 `st`，`LiftFn(cpu, mem, ea)` 的第二参是 `mem`）
+    //   ⇒ clang 的 musttail 兼容性检查仍然拒绝。也**不能**改 `lift_dyn` 的签名去凑：它是
+    //   `.ll` 里的 ABI（`call i32 @lift_dyn(ptr %cpu, ptr %st, i32 %ea)`）。
     //   ⇒ TCO 由**构建期/收工前的 objdump 复核**保证（`llvm-objdump -d` 里 `lift_dyn` 的
     //   结尾必须是 `jmp`，不是 `call` + `ret`）；读数与判据见 S7 的报告 / defect 台账。
-    return fn(st, cpu.mem->host(0), ea, cpu_ptr);
+    //   ★ P1a 只改被调函数指针的实参：`%st` 不再传（生成物入口从 `%cpu` 派生）。
+    //   ★ P1b 备选：把 `lift_dyn` 改成 `(cpu, mem, ea)` 与 `LiftFn` 完全同签名 ⇒ 可用 musttail。
+    return fn(cpu_ptr, cpu.mem->host(0), ea);
 #else
-    return fn(st, cpu.mem->host(0), ea, cpu_ptr);
+    return fn(cpu_ptr, cpu.mem->host(0), ea);
 #endif
 }
 

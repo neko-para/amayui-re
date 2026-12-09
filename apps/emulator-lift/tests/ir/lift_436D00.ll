@@ -6,10 +6,10 @@
 ;   逐条对过 `.lst` 的指令窗口（0x436D00 push ebp … 0x436D4D retn 8）。
 ;
 ; 契约（`.tmp/irshape/runtime-contract.md` §7 + 复审裁决 1a/1b）：
-;   %st  = void*（AOT 臂指向 cpu_.r[0]；夹具传真 LiftRegs）：r[0..7] = EAX,ECX,EDX,EBX,ESP,EBP,ESI,EDI（+0..+28），eflags 在 +32
+;   %st  = getelementptr i8, ptr %cpu, i64 0（= cpu.r[0] 的别名；r[0..7] = EAX,ECX,EDX,EBX,ESP,EBP,ESI,EDI（+0..+28），eflags 在 +32）
 ;   %mem = guest EA 0 的宿主基址（i8*；EA 一律 zext 到 i64 再接 GEP —— i32 索引会被符号扩展）
 ;   %ea  = **resume EA**（本函数 3 个入口：0x436D00 / 0x436D14 / 0x436D19）
-;   %cpu = X86*，只给 lift_note_write 用
+;   %cpu = X86*（入口第一个参数；%st 由它派生，也供 lift_note_write 等 helper）
 ;   返回 = 下一个 guest EA；0xFFFFFFFF = 回 trampoline 的哨兵
 ;
 ; ★ 为什么有 3 个入口：两条 `call` 的返回点 0x436D14 / 0x436D19 都在函数**中段**。
@@ -35,8 +35,9 @@ declare void @lift_note_write(ptr, i32, i32)
 declare i32 @llvm.ctpop.i32(i32)
 declare void @llvm.trap()
 
-define i32 @lift_cc_436D00(ptr %st, ptr %mem, i32 %ea, ptr %cpu) {
+define i32 @lift_cc_436D00(ptr %cpu, ptr %mem, i32 %ea) {
 entry:
+  %st = getelementptr i8, ptr %cpu, i64 0
   %p_s0 = getelementptr i8, ptr %st, i64 0
   %p_s1 = getelementptr i8, ptr %st, i64 4
   %p_s2 = getelementptr i8, ptr %st, i64 8

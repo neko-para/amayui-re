@@ -358,7 +358,7 @@ constexpr std::uint32_t kFakeDynValue = 0x0BADF00Du;
 std::uint32_t g_dyn_ea = 0;
 int g_dyn_calls = 0;
 
-std::uint32_t fakeDynFn(void*, std::uint8_t*, std::uint32_t ea, void*) {
+std::uint32_t fakeDynFn(void*, std::uint8_t*, std::uint32_t ea) {
     g_dyn_ea = ea;
     ++g_dyn_calls;
     return kFakeDynValue;

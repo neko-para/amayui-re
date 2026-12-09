@@ -23,6 +23,7 @@
 #include "aot/lift_abi.h"
 #include "interp/machine.h"
 #include "core/x86.h"
+#include "core/x87_layout.h"
 
 namespace {
 
@@ -49,6 +50,10 @@ int main() {
                       static_cast<std::uint32_t>(offsetof(lift::X86, eip)));
     LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(offsetof(lift::X86, r) + sizeof(::LiftRegs) + 4u),
                       static_cast<std::uint32_t>(offsetof(lift::X86, seg)));
+    // ★ P2a（2026-12-09）：`flushTick()` 内联的 `%cpu + kInsns` 与真实字段逐位对齐。
+    //   `lift_abi.cpp` 已有编译期 `static_assert`；这里再放一条**运行期**对照（同一份常量的第二个消费者）。
+    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(offsetof(lift::X86, insns)),
+                      static_cast<std::uint32_t>(lift::x87layout::kInsns));
 
     g_current_case = "regs-roundtrip";
     {

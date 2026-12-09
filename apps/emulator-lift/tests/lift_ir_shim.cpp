@@ -68,6 +68,7 @@
 
 #include "check.h"
 #include "fixture.h"
+#include "lift_fn_call.h"
 #include "core/image.h"
 #include "aot/lift_abi.h"
 #include "interp/machine.h"
@@ -75,12 +76,12 @@
 #include "win32-shim/register.h"
 
 // `.ll` 导出的两个入口（缺 clang 时由替身 TU / 本文件的替身定义提供 ⇒ 链接永不断）
-extern "C" std::uint32_t lift_cc_436D00(void*, std::uint8_t*, std::uint32_t, void*);
-extern "C" std::uint32_t lift_cc_4D4B40(void*, std::uint8_t*, std::uint32_t, void*);
+extern "C" std::uint32_t lift_cc_436D00(void* cpu, std::uint8_t* mem, std::uint32_t ea);
+extern "C" std::uint32_t lift_cc_4D4B40(void* cpu, std::uint8_t* mem, std::uint32_t ea);
 
 #ifndef LIFT_IR_CLANG
 // 替身（没有 clang 时 `.ll` 编不出来；测试体已 SKIP 77，⛔ 不会拿它当 lifted 代码跑）
-extern "C" std::uint32_t lift_cc_4D4B40(void*, std::uint8_t*, std::uint32_t, void*) {
+extern "C" std::uint32_t lift_cc_4D4B40(void*, std::uint8_t*, std::uint32_t) {
     return 0xFFFFFFFFu;
 }
 #endif
@@ -464,7 +465,7 @@ bool runLiftedArm(lift_fixture::Fixture& fx, bool lifted_only, RunStats* st, std
         ++st->dispatches;
         if (lift::LiftFn f = lookupLifted(ea)) {
             ++st->lifted_calls;
-            ea = f(&regs, mem, ea, &cpu);
+            ea = lift_test::callLifted(f, regs, mem, ea, cpu);
         } else if (isShimEa(ea, fx.m.layout())) {
             ++st->shim_dispatches;
             ea = ::lift_shim(ea, &regs, &cpu);
@@ -1015,7 +1016,8 @@ int runMain() {
                 LiftRegs st;
                 lift::liftCpuToRegs(fx.m.cpu(), st);
                 std::uint8_t* mem = fx.m.mem().host(0);
-                const std::uint32_t next = lift_cc_4D4B40(&st, mem, kEa4D4B40, &fx.m.cpu());
+                const std::uint32_t next =
+                    lift_test::callLifted(&lift_cc_4D4B40, st, mem, kEa4D4B40, fx.m.cpu());
                 LIFT_CHECK_EQ_U32(next, kEaCrc);  // ③ 的目标（槽值）
                 LIFT_CHECK_EQ_U32(st.r[4], c.entry_esp - 16u);
                 LIFT_CHECK_MEM_U32(fx.m.mem(), st.r[4], kEa4D4B5D);
@@ -1090,12 +1092,12 @@ int runMain() {
                 while (cur != kSentinel) {
                     lift::LiftFn f = lookupLifted(cur);
                     if (!f) break;
-                    cur = f(&st, mem, cur, &cpu);
+                    cur = lift_test::callLifted(f, st, mem, cur, cpu);
                 }
                 LiftRegs st2 = crcEntryRegs(rc);
-                sink += lift_cc_436D00(&st2, mem, start, &cpu);
+                sink += lift_test::callLifted(&lift_cc_436D00, st2, mem, start, cpu);
                 LiftRegs st3 = crcEntryRegs(rc);
-                sink += direct_fn(&st3, mem, start, &cpu);
+                sink += lift_test::callLifted(direct_fn, st3, mem, start, cpu);
             }
             for (int rep = 0; rep < 5; ++rep) {
                 volatile std::uint32_t start = kEaCrc;
@@ -1106,7 +1108,7 @@ int runMain() {
                     while (cur != kSentinel) {
                         lift::LiftFn f = lookupLifted(cur);
                         if (!f) break;
-                        cur = f(&st, mem, cur, &cpu);
+                        cur = lift_test::callLifted(f, st, mem, cur, cpu);
                     }
                     sink += cur;
                 }
@@ -1115,14 +1117,14 @@ int runMain() {
                 const auto t2 = SteadyClock::now();
                 for (std::uint64_t k = 0; k < kN; ++k) {
                     LiftRegs st = crcEntryRegs(rc);
-                    sink += lift_cc_436D00(&st, mem, start, &cpu);  // 任务书的"直接调"
+                    sink += lift_test::callLifted(&lift_cc_436D00, st, mem, start, cpu);  // 任务书的"直接调"
                 }
                 const auto t3 = SteadyClock::now();
                 sym_ns.push_back(static_cast<double>(elapsedNs(t2, t3)) / static_cast<double>(kN));
                 const auto t4 = SteadyClock::now();
                 for (std::uint64_t k = 0; k < kN; ++k) {
                     LiftRegs st = crcEntryRegs(rc);
-                    sink += direct_fn(&st, mem, start, &cpu);  // 同一条路，但走**函数指针**
+                    sink += lift_test::callLifted(direct_fn, st, mem, start, cpu);  // 同一条路，但走**函数指针**
                 }
                 const auto t5 = SteadyClock::now();
                 ptr_ns.push_back(static_cast<double>(elapsedNs(t4, t5)) / static_cast<double>(kN));
@@ -1170,7 +1172,7 @@ int runMain() {
                             while (cur != kSentinel) {
                                 lift::LiftFn f = lookupLifted(cur);
                                 if (!f) break;
-                                cur = f(&st, mem, cur, &cpu);
+                                cur = lift_test::callLifted(f, st, mem, cur, cpu);
                             }
                         }
                         const auto b = SteadyClock::now();
@@ -1182,7 +1184,7 @@ int runMain() {
                         const auto a = SteadyClock::now();
                         for (std::uint64_t k = 0; k < kN2; ++k) {
                             entry63(st);
-                            (void)direct4d(&st, mem, start, &cpu);
+                            (void)lift_test::callLifted(direct4d, st, mem, start, cpu);
                         }
                         const auto b = SteadyClock::now();
                         t_ptr2.push_back(static_cast<double>(elapsedNs(a, b)) / static_cast<double>(kN2));
@@ -1231,7 +1233,8 @@ int runMain() {
                 if (r.reason == lift::StopReason::UntilEa) interp_ns.push_back(static_cast<double>(elapsedNs(t0, t1)));
                 LiftRegs st = crcEntryRegs(rc);
                 const auto t2 = SteadyClock::now();
-                const std::uint32_t cur = lift_cc_436D00(&st, mem, kEaCrc, &cpu);
+                const std::uint32_t cur =
+                    lift_test::callLifted(&lift_cc_436D00, st, mem, kEaCrc, cpu);
                 const auto t3 = SteadyClock::now();
                 (void)cur;
                 lifted_ns.push_back(static_cast<double>(elapsedNs(t2, t3)));

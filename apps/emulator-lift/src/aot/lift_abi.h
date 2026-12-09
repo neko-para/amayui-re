@@ -24,6 +24,12 @@
 //         `aot_host.cpp:81-85`；夹具 / feeder 走同一组字段）；
 //     ② `st != nullptr`（AOT 臂 = `liftRegsView(cpu_)` 的别名；夹具 / feeder = 真 `LiftRegs`）；
 //     ③ `lift::liftDynLookup != nullptr`（`AotHost::run` 开头无条件安装，`aot_run.cpp:268`）。
+//   ★ 2026-12-09（P1a）：生成物入口 `lift_cc_<EA>`（`lift::LiftFn`，文件末尾）的 ABI 已
+//     **去掉 `%st` 参数** —— 它自己从 `%cpu` 派生 `%st = getelementptr i8, ptr %cpu, i64 0`。
+//     上面的 ② 只适用于**本文件声明的 helper**（`lift_shim*` / `lift_rep_bulk` /
+//     `lift_note_write` / `lift_clock_ms_direct` / `lift_peek_direct` / `lift_dyn` …）：
+//     P1a 只改 `LiftFn`，helper 的 C ABI 与发射器传给它们的 `%st` 实参都不动
+//     （测试夹具走 `tests/lift_fn_call.h` 的 `callLifted` 适配器）。
 //   违反任一条 = **未定义行为**：release（`NDEBUG`）直接解引用空指针（见下方“release 行为”）；
 //   Debug 档由各入口的 `assert` 点名。⚠ `assert` 在 RelWithDebInfo（CMake 的 `NDEBUG`）下**不启用**。
 //   release 解引用空指针不是裸 segfault：本仓已装的平台 fault handler（`GuestMemory::reserve` 的
@@ -36,8 +42,6 @@
 //   ★ 保留、不在此列的语义检查：`def == nullptr` / idx 越界 / `slotv != def->stub_ea` /
 //      `regv != slotv` / `fn == nullptr` / `cpu.clock == nullptr` / `regsAliasCpu` /
 //      `take_control` / `kLiftHalt` / stop。
-//   ★ `lift_intrinsic_memcpy_*` 的实现在 `lift_intrinsics.cpp`，**不在**本契约内
-//      （它的 `st` 可以为空：`tests/lift_intrinsics.cpp` 明确传 `nullptr`）。
 // =====================================================================================
 
 #include <atomic>
@@ -91,25 +95,6 @@ extern "C" bool lift_rep_bulk(void* cpu, void* st, std::uint32_t ea, std::uint32
 // `kind` 的闭集合（⛔ 不要用 `Op` 的枚举值：那是 runtime 内部编号，改了就会静默对不上）。
 inline constexpr std::uint32_t kLiftRepMovs = 0;
 inline constexpr std::uint32_t kLiftRepStos = 1;
-
-// =====================================================================================
-// ★ 构建期**库内建函数**（v1：静态 CRT 的 `_memcpy` @ 0x004E74B0；`aot/intrinsics.txt`）
-//
-// 形状 = 单元入口的**带闸门快路径 + 回退到原 lifted 函数体**（与 `lift_rep_bulk` 同一类，
-// ⛔ 不是运行期 override）：
-//   ① 生成代码在 `_memcpy` 的单元根入口把 `dst/[esp+4]`、`src/[esp+8]`、`n/[esp+12]` 读出来，
-//      发**一次** `@lift_intrinsic_memcpy_gate(cpu, st, dst, src, n)`；
-//   ② `true`  ⇒ 发 `@lift_intrinsic_memcpy_do(cpu, dst, src, n)`（宿主 `memmove`），
-//      然后由 **IR** 写 `EAX = dst`、`resume = mem32[esp]`、`esp += 4`，`ret i32 %resume`；
-//      `false` ⇒ `br` 到原函数的入口块（逐字节不变的原 lifted 函数体）。
-//   ③ 闸门**只读**（不写任何 guest 状态）；`--no-intrinsics` 只让它返回 false（A/B 与诊断）。
-//   ④ ⛔ ECX / EDX 的残留值**不拟合**：cdecl 调用者不依赖被调方留下的它们（显式裁决，见
-//      `runtime/lift_intrinsics.h` 的头注）。`EBX/ESI/EDI/EBP` 不动；`ESP` 只 `+4`；`EFLAGS` 不碰。
-// =====================================================================================
-extern "C" bool lift_intrinsic_memcpy_gate(void* cpu, void* st, std::uint32_t dst,
-                                           std::uint32_t src, std::uint32_t n);
-extern "C" void lift_intrinsic_memcpy_do(void* cpu, std::uint32_t dst, std::uint32_t src,
-                                         std::uint32_t n);
 
 // =====================================================================================
 // T1c 的三个宿主原语（父级裁决 D2 / D2b / D10-P2 / D11）
@@ -401,13 +386,20 @@ ShimImportReadout shimImportReadout();
 namespace lift {
 // 入口 = **resume EA**（复审裁决 1a）：`sub_436D00` 的两条 `call` 返回点 0x436D14 / 0x436D19
 // 都在函数中段 ⇒ 一个 `.ll` 导出**一个**函数，函数体开头按 `%ea` 分派到对应入口块。
-//   ^st     void*（AOT 臂 = `liftRegsView(cpu_)`，即 `cpu_.r[0]` 的别名；夹具 / feeder = 真
-//           `LiftRegs`。**不产生指向 `X86` 的 `LiftRegs*`** ⇒ 无严格别名 UB）
+// ★ 2026-12-09（P1a）：入口 ABI **去掉 `%st` 参数**。生成物自己派生
+//   `%st = getelementptr i8, ptr %cpu, i64 0`（= `cpu_.r[0]` 的别名），所有 `%st` use 逐字不变。
+//   ★ 为什么这样更好：`%st` 现在是 `%cpu` 的**同基址常量偏移**（`%st+0..32` vs `%cpu+kInsns`），
+//     LLVM 的 BasicAA 可以按偏移证明不 alias，不再需要假设两个独立 `ptr` 可能重叠。
+//     ⚠ `getelementptr i8, ptr %cpu, i64 0` 在优化后会折叠成 `%cpu`（零偏移 i8 GEP 是恒等）⇒
+//     "IR 文本里看得到 `%st = gep`"只在未优化 `.ll` 层成立；⛔ 不要改成非零偏移（会读错字段）。
+//   ^cpu    X86*（`%st` 由它派生；helper 仍由发射器显式传 `%st`）
 //   ^mem    guest EA 0 的宿主基址（`GuestMemory::host(0)`；4 GiB 预留后不搬迁）
-//   ^resume 下一个 guest EA（本函数 = 0x436D00 / 0x436D14 / 0x436D19）
-//   ^cpu    只给 lift_note_write 用
+//   ^ea     **resume EA**（本函数 = 0x436D00 / 0x436D14 / 0x436D19）
 //   返回    下一个 guest EA；0xFFFFFFFF = 回 trampoline 的哨兵
-using LiftFn = std::uint32_t (*)(void*, std::uint8_t*, std::uint32_t, void*);
+//   ★ 测试夹具要 `LiftRegs` 镜像时走 `tests/lift_fn_call.h` 的 `callLifted(fn, regs, mem, ea, cpu)`
+//     （先 `liftRegsToCpu`、调 `fn(&cpu, mem, ea)`、再 `liftCpuToRegs`）——那只是测试账本，
+//     ⛔ 不是产品路径。
+using LiftFn = std::uint32_t (*)(void* cpu, std::uint8_t* mem, std::uint32_t ea);
 
 // ★ S7：`lift_dyn` 的派发表查找**唯一安装点**。运行期由执行臂 / 生成物夹具设成
 //   `lift::aot::lookup`（见 `aot_dispatch.h`）。

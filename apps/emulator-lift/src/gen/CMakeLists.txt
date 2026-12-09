@@ -179,6 +179,12 @@ if(LIFT_AOT_IR_CLANG AND EXISTS "${LIFT_AOT_AGE_EXE}" AND EXISTS "${LIFT_AOT_CLO
         if(LIFT_AOT_NOTE_WRITE)
             list(APPEND LIFT_AOT_GEN_STEP2 --note-write)
         endif()
+        # ★ P2a：guard OFF 时把 tick 内联成 load/add/store `%cpu.insns`；guard ON 不传 ⇒ 生成物仍
+        #   走 `call void @lift_tick`（探针挂在那个入口里）。⛔ 不用 C++ 宏：COMMAND 变了 ninja 才会
+        #   重新生成 `.ll`（改宏只 reconfigure，可能留下 split-brain 的旧 `.ll`）。
+        if(NOT LIFT_AOT_HOST_DEPTH_GUARD)
+            list(APPEND LIFT_AOT_GEN_STEP2 --tick-inline)
+        endif()
         if(LIFT_AOT_GPR_LIVE_FLUSH)
             list(APPEND LIFT_AOT_GEN_STEP2 --gpr-live-flush)
         endif()
@@ -212,6 +218,12 @@ if(LIFT_AOT_IR_CLANG AND EXISTS "${LIFT_AOT_AGE_EXE}" AND EXISTS "${LIFT_AOT_CLO
             --table "${LIFT_AOT_DIR}/lift_table.inc")
         if(LIFT_AOT_NOTE_WRITE)
             list(APPEND LIFT_AOT_GEN_STEP2 --note-write)
+        endif()
+        # ★ P2a：guard OFF 时把 tick 内联成 load/add/store `%cpu.insns`；guard ON 不传 ⇒ 生成物仍
+        #   走 `call void @lift_tick`（探针挂在那个入口里）。⛔ 不用 C++ 宏：COMMAND 变了 ninja 才会
+        #   重新生成 `.ll`（改宏只 reconfigure，可能留下 split-brain 的旧 `.ll`）。
+        if(NOT LIFT_AOT_HOST_DEPTH_GUARD)
+            list(APPEND LIFT_AOT_GEN_STEP2 --tick-inline)
         endif()
         if(LIFT_AOT_GPR_LIVE_FLUSH)
             list(APPEND LIFT_AOT_GEN_STEP2 --gpr-live-flush)
