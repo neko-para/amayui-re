@@ -15,7 +15,7 @@
 
 - 守卫：`apps/emulator-lift/tests/winmm_timer.cpp#winmm-timer-service/oneshot`（核心，133 checks）；
   `tools/test/aot-boundary-shape.test.mjs#aot-boundary-shape/no-host-semantics`（边界形状，5/5）；
-  `tests/winmm_context.cpp#winmm-second-context`（153 checks）；
+  `tests/winmm_context.cpp#winmm-second-context`（checks 见实测（2026-12-10 = 150；`node --test`/CTest 输出为准））；
   `tests/winmm_cs.cpp#winmm-cs-block`（28 checks）；
   `tests/seh_second_context.cpp#seh-second-context`（26 checks）；
   `tests/winmm_no_atomic.cpp#winmm-no-atomic`（68 checks）。

@@ -24,7 +24,7 @@
    `REQ-01M86NMT0YJ9V78XS2DZZV364Q`（S7 覆盖面）与 `REQ-01M86NNG4YMF68NCAX0NT45Y22`（派发密度）。
 3. **guest 寄存器跨块 SSA**：降级到 M-lift-4；该笔已由 `docs/03-emulator/aot-alloca-evaluation.md`
    判负（Cut A `__text` −0.84%、spill +151%；Cut B 未测、估计 <2%），2026-11-24 复核建议 drop。
-4. **EFLAGS 块内惰性**：守卫 `ctest:lift-ir-proto`（`tests/lift_ir_proto.cpp` 的 S3-c 三条）；产物头
+4. **EFLAGS 块内惰性**：守卫 `ctest:lift-ir-proto`（`tests/lift_ir_proto.cpp` 的 S3-c 三条（随解释器 oracle 一并删除））；产物头
    块 74,502 / 零 flags 块 40,074 / 屏障（`lift_one`）站点 0。
 5. **release 端到端**：2026-11-15 300 帧中位 **8.14 s**（门槛 15 s）；3000 帧五项指纹全过
    （`exit 0` / `frames 3000` / `stop @ 00498AE4` / `misses 0` / arena `108595152·108595152·21`）；

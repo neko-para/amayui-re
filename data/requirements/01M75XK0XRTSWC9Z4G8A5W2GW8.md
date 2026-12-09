@@ -39,7 +39,7 @@
 
 ## 守卫
 
-`tests/rep_bulk.cpp`（pure，顶层注册）：8 `n` × 7 op（含 `repne movsd`）× 2 DF × 4 重叠关系 = **448 场景 / 896 run / 9009 checks**；
+`tests/rep_bulk.cpp`（pure，顶层注册）：8 `n` × 7 op（含 `repne movsd`）× 2 DF × 4 重叠关系 = **5 组 `gate/*`**（解释器两臂差分随批次 4 删除；AOT 真实 run 覆盖执行面）；
 比目标区逐字节 + 8 个寄存器 + EFLAGS + `insns` + `g_access`；三档均非空（hits=338 / 闸门退回=54 / 不适用=56，防"从没走到快路径也全绿"）。
 
 变异（每条实测红后还原）：①方向闸门互换 ⇒ **255 红，其中 34 条是真内存"涂抹"**（已作 `mutate-check` 代表）·

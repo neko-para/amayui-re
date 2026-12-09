@@ -21,7 +21,7 @@
 5. **可复现档**（`--present headless` + 虚拟时钟）下 `tail_insns` 可进断言；real-time 档（`--present window` / `--real-time` / `--audio sdl`）三个数都只能当单样本。
 
 ## 判据
-- 纯档 `present-tail-stamp`：run 内从 shim 调一次 `present()`，断言 `any` / `last_frame==1` / **`insns_at_last_present` 与 shim 自己记下的 `cpu.insns` 精确相等** / `tail_insns == insns − 章`；同一 Machine 第二轮不 Present ⇒ `any==false`。
+- 原纯档 `present-tail-stamp`（2026-12-10 随解释器退役删除）：run 内从 shim 调一次 `present()`，断言 `any` / `last_frame==1` / **`insns_at_last_present` 与 shim 自己记下的 `cpu.insns` 精确相等** / `tail_insns == insns − 章`；同一 Machine 第二轮不 Present ⇒ `any==false`。
 - 纯档（0-Present 契约）：`any=false` 时摘要**不含**该行；`any=true` 时该行匹配正则。
 - assets 档 `quit-tail`：TITLE→Quit 跑两次逐字相同命令，两次都 exit 0 + `[input-script] finished` + 恰好 1 行 + 恒等式 + 两次前缀逐字相同（⛔ 不断言任何当前数字）。
 
@@ -32,4 +32,4 @@
 - `tail_wall_ms` 的**单位**无守卫（ms→us 的变异全绿）—— 它是读数，不进断言。
 - `--max-frames ⇒ tail_insns == 0` 实测成立，但**没有用例钉**（README 已标"实测"）。
 
-> 2026-11-11：上面那条 assets `quit-tail` 已**删掉**（它量的其实是夹具自检 + 读数稳定性；`at frame` 锚在 boot 帧停滞里会折算成墙钟）。纯档 `present-tail-stamp` 判据不变；理由与读数见 `docs/03-emulator/defects.md` BUG-21。
+> 2026-12-10：纯档 `present-tail-stamp` 也随解释器退役删除；现锚 `input-injection/click-spans-sample`（输入投影面），AOT 摘要未保留 present-tail 读数。\n>\n> 2026-11-11：上面那条 assets `quit-tail` 已**删掉**（它量的其实是夹具自检 + 读数稳定性；`at frame` 锚在 boot 帧停滞里会折算成墙钟）。纯档 `present-tail-stamp` 判据不变；理由与读数见 `docs/03-emulator/defects.md` BUG-21。
