@@ -4,7 +4,7 @@
 - type: req
 - status: done
 - parent: REQ-01M3TC7BK0J9TBQKGGWQ35A3NR
-- verify: apps/emulator-lift/tests/conformance.cpp#LIFT_CONFORMANCE_SELFCHECK
+- done_reason: ★ 2026-12-09：原 `verify: apps/emulator-lift/tests/conformance.cpp#LIFT_CONFORMANCE_SELFCHECK` 随 P0b 批次 1 删除解释器夹具退役；不再有等价守卫（见 repo:docs/03-emulator/p0b-retired-tests.md）。
 - tags: [emulator-lift, debt]
 
 ## 一句话

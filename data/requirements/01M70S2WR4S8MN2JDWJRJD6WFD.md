@@ -4,8 +4,7 @@
 - type: req
 - status: done
 - parent: REQ-01M6XVZC086PFXJRWE5AASRJ8G
-- verify: apps/emulator-lift/tests/dispatch_tax.cpp#dispatch-tax
-- done_reason: 派发层已量清：块长扫描（真测量）b=67.6-71.4 ns/块、c=20.0-22.2 ns/条；真工况 8.65 ms/M=8.0% 墙钟（下界）。A/B（N=5 交错、audio off）只关 mutex 得 2.08 ms/M=1.9%（每块 13.8-17.1ns，与微基准 8.9-10.1ns、合成体 Δb 8.1-12.2ns 吻合）；令牌原子记账另 ~1.6%，裁决不做（代价是 --assert-guest-token 只在打开时可信）。整个派发层拿掉只到 10.02 M insn/s（99.81 ms/M），离目标 52.63 差 6.5 倍 ⇒ 必须压逐条成本（~99.8ns → ≤44ns）。顺带修了一条会挂死 harness 的既有变异并另开单要给 CTest 守卫加超时。
+- done_reason: 派发层已量清：块长扫描（真测量）b=67.6-71.4 ns/块、c=20.0-22.2 ns/条；真工况 8.65 ms/M=8.0% 墙钟（下界）。A/B（N=5 交错、audio off）只关 mutex 得 2.08 ms/M=1.9%（每块 13.8-17.1ns，与微基准 8.9-10.1ns、合成体 Δb 8.1-12.2ns 吻合）；令牌原子记账另 ~1.6%，裁决不做（代价是 --assert-guest-token 只在打开时可信）。整个派发层拿掉只到 10.02 M insn/s（99.81 ms/M），离目标 52.63 差 6.5 倍 ⇒ 必须压逐条成本（~99.8ns → ≤44ns）。顺带修了一条会挂死 harness 的既有变异并另开单要给 CTest 守卫加超时。 ★ 2026-12-09：原 `verify: apps/emulator-lift/tests/dispatch_tax.cpp#dispatch-tax` 随 P0b 批次 1 删除解释器夹具退役；不再有等价守卫（见 repo:docs/03-emulator/p0b-retired-tests.md）。
 - tags: [emulator-lift, performance, throughput, dispatch]
 
 ## 要回答的问题

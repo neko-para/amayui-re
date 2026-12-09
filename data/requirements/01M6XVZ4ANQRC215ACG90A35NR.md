@@ -5,7 +5,7 @@
 - status: done
 - parent: REQ-01M6XVYA68DQWWMQPY795WPN0Q
 - order: 2
-- verify: apps/emulator-lift/tests/input_marker.cpp#marker-value-change-one-event
+- done_reason: ★ 2026-12-09：原 `verify: apps/emulator-lift/tests/input_marker.cpp#marker-value-change-one-event` 随 P0b 批次 1 删除解释器夹具退役；不再有等价守卫（见 repo:docs/03-emulator/p0b-retired-tests.md）。
 - tags: [emulator-lift, interaction, marker]
 
 ## 缺的是什么

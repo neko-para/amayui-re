@@ -4,8 +4,7 @@
 - type: req
 - status: done
 - parent: REQ-01M6XVYA68DQWWMQPY795WPN0Q
-- verify: apps/emulator-lift/tests/input_anchor.cpp#anchor/absolute-segment-fires-before-latch
-- done_reason: before-anchor / after-anchor 段标记落地（必须成对、无隐式边界）：绝对段触发不参与重定基且闩锁前也执行，相对段语义不变；解析期错误 4+1 类。守卫 input-anchor 19 例/279 断言（手撕抑制豁免 12 红、重定基豁免 7 红），变异 1 条实测红。真机验收：--anchor-script 0x34（CONFIG.BIN，点 OPTION 后同帧进入）⇒ 两遍 origin.frame=100 逐字相同，相对动作精确落 +5/+10，exit 0；反例 0xDEADBEEF ⇒ exit 5 + origin-missed 且绝对段输入照跑。残差：绝对段须用帧锚才可复现（insn 锚两遍 101/99，real-time 漂移）。
+- done_reason: before-anchor / after-anchor 段标记落地（必须成对、无隐式边界）：绝对段触发不参与重定基且闩锁前也执行，相对段语义不变；解析期错误 4+1 类。守卫 input-anchor 19 例/279 断言（手撕抑制豁免 12 红、重定基豁免 7 红），变异 1 条实测红。真机验收：--anchor-script 0x34（CONFIG.BIN，点 OPTION 后同帧进入）⇒ 两遍 origin.frame=100 逐字相同，相对动作精确落 +5/+10，exit 0；反例 0xDEADBEEF ⇒ exit 5 + origin-missed 且绝对段输入照跑。残差：绝对段须用帧锚才可复现（insn 锚两遍 101/99，real-time 漂移）。 ★ 2026-12-09：原 `verify: apps/emulator-lift/tests/input_anchor.cpp#anchor/absolute-segment-fires-before-latch` 随 P0b 批次 1 删除解释器夹具退役；不再有等价守卫（见 repo:docs/03-emulator/p0b-retired-tests.md）。
 - tags: [emulator-lift, input-script, anchor]
 
 ## 判据（存在性 + 观察）

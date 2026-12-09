@@ -4,7 +4,6 @@
 - type: bug
 - status: done
 - parent: REQ-01M6H6FW5JGQGHACXHPWZD4Y3E
-- verify: apps/emulator-lift/tests/conformance_cases.cpp#test-pf-even
 - repro: apps/emulator-lift/tests/check.h#inline int finish(const char* suite)
 - severity: S2
 - tags: [emulator-lift, m1, tests]

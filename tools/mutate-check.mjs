@@ -1511,20 +1511,6 @@ const MUTATIONS = [
 
   // ── emulator-lift（★ 新命令类型：`buildDir` 指到它自己的 out/；判据在它自己的 CTest 里）──
 
-  {
-    file: 'apps/emulator-lift/src/core/shims.cpp',
-    // ★ 2026-11-10 重定向（REQ-01M70KGDXSKDVK7MCJYFABXERH）：`shims.cpp` 割出去之后局部变量
-    //   从 `def` 改成了 `local`（`const ShimDef local = …` 的栈上拷贝）⇒ 原 `from` 在现源码里 0 次。
-    //   ★ 2026-11-23（shim-fast #2）：栈上拷贝改成 `ShimCallDef` POD 视图、变量名回到 `def` ⇒
-    //   再次重定向。施加点仍是**同一处**（弹参字节数的唯一算法），守卫仍是 `shim-abi` 的 esp 平衡断言。
-    from: '    call.stdcall_bytes = (def.conv == Conv::Stdcall) ? static_cast<std::uint32_t>(def.argc) * 4u : 0u;',
-    to: '    call.stdcall_bytes = (def.conv == Conv::Stdcall) ? 0u : 0u;',
-    guard: 'ctest:shim-abi',
-    ctest: 'shim-abi',
-    buildDir: 'apps/emulator-lift/out',
-    buildTarget: 'lift-shim-abi',
-    what: 'stdcall 不再弹参 ⇒ 栈每次调用涨 argc*4 ⇒ shim-abi 的 esp 平衡断言红',
-  },
 
   {
     // ★ 代表"影片解码只认视频头、不被非 MP2 音频头否决"这一类错（缺陷现场 = 存档 010 → FIELD 点
@@ -1986,28 +1972,6 @@ const MUTATIONS = [
       'rep-bulk 的 diff 矩阵逐字节差分（34 例）与 hits/declines 断言当场红',
   },
 
-  {
-    // ★ 代表 "AOT 臂的 `rep movs*` / `rep stos*` 快路径**判定被用反**" 这一类错。
-    //   判据：`apps/emulator-lift/tests/ops_diff.cpp` 的 5 条 `rep` 用例 —— `lift-gen` 生成的代码
-    //   vs **逐元素**解释器臂（`rep_bulk = false`）逐位差分（8 GPR / EFLAGS / 自动目标区所在的内存
-    //   窗口），**外加** lifted 臂上 `rep_bulk_hits` / `rep_bulk_declines` 的增量断言。
-    //   判定用反 ⇒ 放行的类先被快路径整段搬完、**又**走一遍逐元素循环（寄存器被推进两次）⇒
-    //   寄存器与目标区当场不同；被拦的类反过来"跳过"⇒ declines 断言也红。
-    //   ★ 为什么挑这一条（而不是 `lift_rep_bulk` 里的 `kind` 映射）：判定是发射器唯一自己写的东西 ——
-    //     闸门本身在 `rep_bulk.h`（已由上面那条 rep-bulk 条目钉住）。这条钉的是"AOT 居然**用了**
-    //     那条闸门"，也就是本单的机制本身。
-    file: 'apps/emulator-lift/src/gen/lift_gen_emit.cpp',
-    from: '        add("br i1 " + handled + ", label %" + done + ", label %" + slow);',
-    to: '        add("br i1 " + handled + ", label %" + slow + ", label %" + done);',
-    guard: 'ctest:lift-ops-diff',
-    ctest: 'lift-ops-diff',
-    buildDir: 'apps/emulator-lift/out',
-    buildTarget: 'lift-ops-diff',
-    what:
-      'AOT 的 `rep movs*`/`rep stos*` 快路径判定写反（放行 ⇒ 逐元素臂、拒绝 ⇒ 跳过）⇒ 放行的类' +
-      '被搬两遍：lift-ops-diff 的 5 条 rep 用例与 hits/declines 断言当场红',
-  },
-
 
   {
     file: 'apps/emulator-lift/src/win32-shim/kernel32_bootstrap.cpp',
@@ -2123,17 +2087,6 @@ const MUTATIONS = [
 
   // ── D3D9 生命周期：**回收资格**不能来自"最近 init 的那台 Machine"（`activeMachine()`）──
 
-  {
-    file: 'apps/emulator-lift/src/core/decode.cpp',
-    from: '    //   （machine.cpp 里 `left_block == false` 的续跑路径）。\n    return true;',
-    to: '    //   （machine.cpp 里 `left_block == false` 的续跑路径）。\n    return false;  // 变异：长块分片当错误',
-    guard: 'ctest:dispatch',
-    ctest: 'dispatch',
-    buildDir: 'apps/emulator-lift/out',
-    buildTarget: 'lift-dispatch',
-    what: '>256 条无控制流的直路又当成 DecodeError ⇒ dispatch 的 long-block-splits 红（语料里 0x415DF6 的 554 条块）',
-  },
-
 
   {
     file: 'apps/emulator-lift/tests/decode_crosscheck.cpp',
@@ -2192,36 +2145,6 @@ const MUTATIONS = [
   },
 
   // ── 交互图的可选按钮词（图语法 `click <x> <y> [left|right]` / `click center [left|right]`）──
-
-  {
-    file: 'apps/emulator-lift/src/core/decode.cpp',
-    from: '    if (sseMovsdByOperands(zi, zops, key)) {',
-    to: '    if (false && sseMovsdByOperands(zi, zops, key)) {  // 变异：不按操作数形态分派',
-    guard: 'ctest:conformance',
-    ctest: 'conformance',
-    buildDir: 'apps/emulator-lift/out',
-    buildTarget: 'lift-conformance',
-    what:
-      '`F2 0F 10`（SSE2 标量 movsd）退回 `Op::Movs` ⇒ 静默按串操作执行（改 [edi] / 推进 esi·edi）；' +
-      'conformance 的 `sse-movsd-*` 三条红',
-  },
-
-
-  {
-    // ★ 2026-11-13：`conformance-rejects-hollow-case` 按**用途**回**默认档**（顶层无条件注册、
-    //   `ENVIRONMENT LIFT_CONFORMANCE_SELFCHECK=1`；它是身份判据的负控、0.5 s、不需要安装树）
-    //   ⇒ 默认 configure 下**就在注册表里**，所以**不带 `optInEnv`**（不再有 opt-in 的门）。
-    //   它证明的是"**恒等判据真的会红**"（⛔ 不是判据恒假但一直绿）。
-    file: 'apps/emulator-lift/tests/conformance.cpp',
-    from: '    return r[lift::kEsp] == before.r[lift::kEsp] + 4u;',
-    to: '    return r[lift::kEsp] == before.r[lift::kEsp];  // 变异：哨兵 ret 的栈效果没被排除',
-    guard: 'ctest:conformance-rejects-hollow-case',
-    ctest: 'conformance-rejects-hollow-case',
-    buildDir: 'apps/emulator-lift/out',
-    buildTarget: 'lift-conformance',
-    what:
-      '恒等判据退回"含哨兵 ret"的旧口径 ⇒ 空心夹具不再被判红（负控 CTest `conformance-rejects-hollow-case` 红）',
-  },
 
 
   // ── `WindowManager` 的**主线程亲和性**（REQ-01M76SXW0Y3R8QX1F94AB85M9H 的 2026-11-12 裁决）──
@@ -2392,27 +2315,6 @@ const MUTATIONS = [
   },
 
 
-  // ── emulator-lift：时间线的**效果级判据**不许恒真 ─────────────────────────────────────
-  //   ★ "先判满足"的短路：任何观测窗在第一个块边界就"看到变化"⇒ `not-changed` / `unclosed`
-  //     两例都再也不会失败 ⇒ input-expect 当场红。
-  //   ★ 用**运行时恒真**（`sampleCount() >= samples_at_start`，单调计数）而不是 `if (true)`：
-  //     `/W4 /WX` 下 C4127（条件恒真）会让"变异体编译失败"，harness 记的是"无法判定"不是红。
-  //   ★ `w` 在后面还要用（ok 日志），所以不需要 `(void)w;`；也不新增任何未用局部量。
-  {
-    file: 'apps/emulator-lift/src/interp/machine.cpp',
-    from: '        if (sampler_.changeCount() > w.changes_at_start) {',
-    to:
-      '        if (sampler_.sampleCount() >= w.samples_at_start) {  ' +
-      '// 变异：任何窗都立即算"看到变化"',
-    guard: 'ctest:input-expect',
-    ctest: 'input-expect',
-    buildDir: 'apps/emulator-lift/out',
-    buildTarget: 'lift-input-expect',
-    what:
-      '观测窗恒判"已变化" ⇒ input-expect 的 expect-change-not-changed / expect-change-unclosed ' +
-      '红（"动作没生效"这一类再也不会被抓住）',
-  },
-
   // ── emulator-lift · D3D9 状态块（REQ-01M7372BPVGBD247KAGHB53YK7）────────────────────────
   //   缺陷形态（修前）：`IDirect3DStateBlock9` 的 Capture / Apply 直接返回 S_OK ⇒ 引擎每帧
   //   Live2D 的 `CreateStateBlock(D3DSBT_ALL) → draw → Apply → Release`（`.lst` 0x47843A–0x47847B）
@@ -2531,9 +2433,10 @@ const MUTATIONS = [
   //   + `locks==1` / `write_version==version` / 写区 == 整幅 一起红（⛔ 不断言版本号的具体值）。
   {
     file: 'apps/emulator-lift/src/win32-shim/d3dx9.cpp',
-    from: '        if (!uploadRgbaToTexture(cpu, state, decoded, &upload_why)) {',
+    from: '        if (!uploadRgbaToTexture(cpu, state, pixels, info.width, info.height, &upload_why)) {',
     to:
-      '        if (cpu.mem == nullptr && !uploadRgbaToTexture(cpu, state, decoded, &upload_why)) {  ' +
+      '        if (cpu.mem == nullptr && ' +
+      '!uploadRgbaToTexture(cpu, state, pixels, info.width, info.height, &upload_why)) {  ' +
       '// 变异：PNG 解码成功但不上传像素（回到修前的"只建不写"）\n',
     guard: 'ctest:d3dx9',
     ctest: 'd3dx9',
@@ -2563,7 +2466,6 @@ const MUTATIONS = [
       'LOD 恒取 0（`mipLevelForLod` 的 `lod + 0.5` 变成 `lod*0.0 + 0.5`）⇒ 缩小时仍只采 level 0：' +
       'd3d9-mip 的 2:1 / 4:1 级号断言当场红（实测见 .tmp/reveq/REQ-01M73G2724479XAVS176WBZ65Q/report.md）',
   },
-
 
 
   {
@@ -2881,26 +2783,6 @@ const MUTATIONS = [
       'winmm 第二上下文 ⇒ 第一个原子 RMW 就 `lift_stop(kLiftStopAtomic)`；`lift-atomic-inline` 的 IR ' +
       '断言点名 `or i8` 缺失（生成物里变成 `and i8`）',
   },
-  // ★ 代表 "x87 抬进 IR 之后**语义写错**"这一类错（检查点 2 / D49 的守卫 `lift-x87-diff`）。
-  //   形态选 `fsubr` 的**操作数顺序**：它是"反向减法"（`ST(0) = mem/reg − ST(0)`），写反了
-  //   仍然是一条合法的 `fsub`、仍然跑完不崩、300 帧的六项语义指纹也照旧**全绿**（实测：本轮
-  //   把 `fsub`/`fsubr` 写反过，`tri` 只差 0.004%）—— 只有逐位差分能抓住它。
-  //   判据：`tests/x87_diff.cpp` 的 `fsubr@00430AE6` 组 ⇒ `st(0)` 位型从 `BFF8…`（−1.5）变
-  //   `3FF8…`（+1.5），且 guest 内存区随之不同。
-  // ⚠ `buildDir` 写 `out`（§12.3：下一轮起唯一的树）。本轮（2026-11-15）实测用的是
-  //   `out-d49`（同一份代码 + 同一条命令，红/绿都实测过），见 `.tmp/aot/decisions.md` D49 那条的追加。
-  {
-    file: 'apps/emulator-lift/src/gen/lift_gen_emit.cpp',
-    from: '        case Op::Fsubr: r = bin("fsub", "double", b, a); break;\n',
-    to: '        case Op::Fsubr: r = bin("fsub", "double", a, b); break;  // 变异：操作数顺序写反\n',
-    guard: 'ctest:lift-x87-diff',
-    ctest: 'lift-x87-diff',
-    buildDir: 'apps/emulator-lift/out',
-    buildTarget: 'lift-x87-diff',
-    what:
-      'x87 的 `fsubr` 操作数顺序写反（`b−a` → `a−b`）⇒ `lift-x87-diff` 的 `fsubr@00430AE6` 组红：' +
-      '`st(0)` 位型 BFF8000000000000（−1.5）变 3FF8000000000000（+1.5），guest 内存区随之不同',
-  },
   {
     // ★ 代表 "AOT 臂的逐帧 `[frame]` 读数从缺省档回来" 这一类错（2026-11-16 删 override / 收敛默认输出那轮）。
     //   守卫 `tools/test/aot-arm-shape.test.mjs` ② 的判据是：每条 `std::printf("[frame] …")` 必须落在
@@ -3210,43 +3092,6 @@ const MUTATIONS = [
       '静默不内联（构建成功、语义指纹相同 ⇒ 只有收益消失）⇒ lift-aot-ir-target-attrs 的第 ② 条红',
   },
 
-  // ── 🐞SC0000 `local 9c = 6`（SBUNKI 确认框按钮宽 334，应 247；`REQ-…` 见 .tmp/sc0000/locale-diag.md）──
-  //   ★ 两条根因各代表一类静默失效，**判据都是 SDM / 微软文档**（⛔ 不是"当前取值"）：
-  //     ① `bt/bts/btr/btc` 的**内存形**位偏移被截成低 5 位（寄存器形语义）⇒ 客侧 `_strcspn`
-  //        的 32 字节位图跳错槽 ⇒ `"japanese"` 被切成 `"japa"` ⇒ `_setlocale` 失败。
-  //        解释器是语义真源，AOT 发射器必须与它逐位一致（两臂各一条变异、**各打各的守卫**）。
-  //     ② `GetCPInfo` 的 `CPINFO::LeadByte` 写到 +4（文档是 +6）⇒ 0x81–0x9F 的前导字节整段丢
-  //        ⇒ `_mbstrlen` 按字节数数 ⇒ 对话框宽度按 6 个字符算。
-  {
-    file: 'apps/emulator-lift/src/interp/exec_integer.cpp',
-    from:
-      '                dst.mem.disp += static_cast<std::uint32_t>(slot * static_cast<std::int32_t>(size));',
-    to: '                (void)slot;  // 变异：不修正 disp（= 旧的"截位"语义）',
-    guard: 'ctest:conformance',
-    ctest: 'conformance',
-    buildDir: 'apps/emulator-lift/out',
-    buildTarget: 'lift-conformance',
-    what:
-      '解释器去掉**内存形**的 `disp` 修正（位偏移又只取低 5 位）⇒ conformance 的 `bt-mem-hi-slot` / ' +
-      '`bt-mem-low-bit-only` / `bts-mem-slot` / `btr-mem-slot` / `btc-mem-slot` / `bt-mem-word` 当场红 ' +
-      '（每个都按 SDM 的"地址偏移"算好了期望位置，不是"某个数字"）',
-  },
-  {
-    file: 'apps/emulator-lift/src/gen/lift_gen_emit.cpp',
-    from: '        mem_ea = bin("add", "i32", eaOf(in.op0().mem), delta);',
-    to:
-      '        mem_ea = bin("add", "i32", eaOf(in.op0().mem), bin("mul", "i32", delta, i32c(0u)));  // 变异：delta=0（= 旧的"截位"语义）',
-    guard: 'ctest:lift-ops-diff',
-    ctest: 'lift-ops-diff',
-    buildDir: 'apps/emulator-lift/out',
-    // ★ 只重建这个 target：`out/opsdiff/lift_aot.ll` 的 custom command 以 `emulator-lift-gen`
-    //   为 DEPENDS ⇒ 重编工具 + 重新生成 IR + 重链守卫，一次做完（不碰 15 MB 的 AOT 产品臂）。
-    buildTarget: 'lift-ops-diff',
-    what:
-      'AOT 发射器把内存形的地址增量折成 0（位偏移又只取低 5 位）⇒ `lift-ops-diff` 的 ' +
-      '`bts@004F7C8D` / `bt@004F7CA8` 红（写入落在 `[esp+0]` 而不是 `[esp+12]`；`bt` 的位取值错 ⇒ ' +
-      '块尾 `jae` 走另一条边 ⇒ 两臂的**下一条 EA** 不同）。★ 解释器臂不会红：语义真源是对的',
-  },
 
   // ── D26 未对齐 imm32 扫描（`src/gen/closure_scan.h`；守卫 = `tests/closure_imm32.cpp`）──
   //   故障形态：把"任意偏移"退化成"4 字节对齐"（`++i` → `i += 4`）。这是**唯一的**静默失效点：
@@ -4639,9 +4484,11 @@ const MUTATIONS = [
       '            }\n' +
       '        }\n' +
       '        if (!e.cap_ints.empty() || !e.cap_ptrs.empty()) captureLocals(*cpu.mem, f, &e);\n' +
+      '        if (e.cap_ops != 0) captureOperands(*cpu.mem, f, &e);\n' +
       '        if (!e.patch) continue;\n',
     to:
       '        if (!e.cap_ints.empty() || !e.cap_ptrs.empty()) captureLocals(*cpu.mem, f, &e);\n' +
+      '        if (e.cap_ops != 0) captureOperands(*cpu.mem, f, &e);\n' +
       '        if (!e.patch) continue;\n' +
       '        if (want_sink) {  // 变异：记命中 id 挪到 `if (!e.patch) continue;` 之后\n' +
       '            if (n_hits < 8) {\n' +
@@ -5017,10 +4864,12 @@ const MUTATIONS = [
     file: 'apps/emulator-lift/src/aot/aot_run.cpp',
     from:
       '        const bool frame_watch = frame_log_on || prof_.on || win_.on || frame_prof_.on ||\n' +
-      '                                 memcpy_diag_on || lift::vfsTimingOn();\n',
+      '                                 lift::ageInsnProfileActive() || memcpy_diag_on ||\n' +
+      '                                 lift::vfsTimingOn();\n',
     to:
       '        const bool frame_watch = prof_.on || win_.on || frame_prof_.on ||  // 变异：漏 frame_log_on\n' +
-      '                                 memcpy_diag_on || lift::vfsTimingOn();\n',
+      '                                 lift::ageInsnProfileActive() || memcpy_diag_on ||\n' +
+      '                                 lift::vfsTimingOn();\n',
     guard: 'ctest:aot-token-summary',
     ctest: 'aot-token-summary',
     buildDir: 'apps/emulator-lift/out',
@@ -5489,10 +5338,20 @@ const MUTATIONS = [
   {
     file: 'apps/emulator-lift/src/win32-shim/d3d9.cpp',
     from:
-      '    //   guest 的 `DEVICELOST → Sleep(100) → 重试` 循环因此永远不会发生（`3d-gap.md` §6 #8）。\n' +
+      '    static bool logged = false;\n' +
+      '    if (!logged) {\n' +
+      '        logged = true;\n' +
+      '        d3d9Log("TestCooperativeLevel",\n' +
+      '                "恒 D3D_OK；本线无 DEVICELOST 状态机（Reset 恒 S_OK ⇒ guest 的 50 次重试是死路）");\n' +
+      '    }\n' +
       '    call.result = d3d9::kOk;',
     to:
-      '    //   guest 的 `DEVICELOST → Sleep(100) → 重试` 循环因此永远不会发生（`3d-gap.md` §6 #8）。\n' +
+      '    static bool logged = false;\n' +
+      '    if (!logged) {\n' +
+      '        logged = true;\n' +
+      '        d3d9Log("TestCooperativeLevel",\n' +
+      '                "恒 D3D_OK；本线无 DEVICELOST 状态机（Reset 恒 S_OK ⇒ guest 的 50 次重试是死路）");\n' +
+      '    }\n' +
       '    call.result = 0x88760868u;  // 变异：D3DERR_DEVICELOST（本线没有该状态机）',
     guard: 'ctest:d3d9',
     ctest: 'd3d9',

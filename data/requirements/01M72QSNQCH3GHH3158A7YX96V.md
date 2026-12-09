@@ -4,7 +4,6 @@
 - type: bug
 - status: done
 - parent: REQ-01M6XVYA68DQWWMQPY795WPN0Q
-- verify: apps/emulator-lift/tests/input_unfinished.cpp#unfinished-never-due
 - repro: apps/emulator-lift/src/win32-obj/input_script.cpp#finished
 - tags: [emulator-lift, input-script, diagnostics]
 

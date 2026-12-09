@@ -4,8 +4,7 @@
 - type: req
 - status: done
 - parent: REQ-01M6XVYA68DQWWMQPY795WPN0Q
-- verify: apps/emulator-lift/tests/input_anchor.cpp#anchor/summary-shows-origin
-- done_reason: 机制 + 真机两档都过了：TimelineOrigin 一次性闩锁 + 四单位重定基；采样门控 needsIdentitySamples()；未闩锁 ⇒ origin-missed + exit 5；与 --interaction-graph 解析期互斥。守卫 input-anchor 11 例 / 187 断言（去掉闩锁 ⇒ 63 红），变异 2 条实测红。真机三组 anchor（0 / 0x5207=EBINIT / 0x522D=SETL2DMOC）× window/headless × 各 2 遍：P1 (cur,id)+sample 序同、只闩一次；P2 Δf=1/2/3 与动作序同；P3 无帧停滞折算；不存在的 id 两档都 exit 5 + origin-missed。insns 两档不等且同档两遍差 0.07–1.6% ⇒ 只作诊断。限制：三组 origin.frame 全 0 ⇒ 只能锚 boot 期脚本，已另开单。
+- done_reason: 机制 + 真机两档都过了：TimelineOrigin 一次性闩锁 + 四单位重定基；采样门控 needsIdentitySamples()；未闩锁 ⇒ origin-missed + exit 5；与 --interaction-graph 解析期互斥。守卫 input-anchor 11 例 / 187 断言（去掉闩锁 ⇒ 63 红），变异 2 条实测红。真机三组 anchor（0 / 0x5207=EBINIT / 0x522D=SETL2DMOC）× window/headless × 各 2 遍：P1 (cur,id)+sample 序同、只闩一次；P2 Δf=1/2/3 与动作序同；P3 无帧停滞折算；不存在的 id 两档都 exit 5 + origin-missed。insns 两档不等且同档两遍差 0.07–1.6% ⇒ 只作诊断。限制：三组 origin.frame 全 0 ⇒ 只能锚 boot 期脚本，已另开单。 ★ 2026-12-09：原 `verify: apps/emulator-lift/tests/input_anchor.cpp#anchor/summary-shows-origin` 随 P0b 批次 1 删除解释器夹具退役；不再有等价守卫（见 repo:docs/03-emulator/p0b-retired-tests.md）。
 - tags: [emulator-lift input script 取证]
 
 ## 问题

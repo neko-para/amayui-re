@@ -5,7 +5,10 @@
  *
  * 经派发器：`pnpm tools lift <describe|check|report|corpus-report|sync|diff> [args…]`
  *   ★ 2026-11-16：`bench` 操作（旧解释器侧吞吐基线）已随 `--input-script` 一起退役；
- *     `report --bench N`（合成循环 MIPS 探针）仍在 —— 它不是基线。
+ *     `report --bench N`（合成循环 MIPS 探针）当时仍在 —— 它不是基线。
+ *   ★ 2026-12（P0b 批次 1）：解释器侧 `lift-bench` target 也随解释器退役一起删除
+ *     ⇒ `report --bench` 保留入口，但**一律明确报"已退役"并退出码 2**
+ *     （⛔ 不静默 exit 0：那会被读成"量过了、只是没显示"；⛔ 也不跑旧 out/ 里的陈旧 exe）。
  * 也可独立跑：`node tools/lift.mjs --check`
  *
  * ★ 分工（`tools/README.md` §0）：本文件只做"读 → 判 → 打印 / 落盘"；字段语义的唯一真源
@@ -22,10 +25,8 @@
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
-import { spawnSync } from 'node:child_process';
 
 import { REPO_ROOT } from './lib/paths.mjs';
 import { peImageBase, peMap } from './lib/ledger.mjs';
@@ -48,7 +49,7 @@ export const DOMAIN = {
 export const OPERATIONS = [
   { name: 'describe', argv: ['--describe'], mutates: false, summary: '自描述：字段 / 枚举 / 不变量（含谁在守）/ 操作（schema 真源）' },
   { name: 'check', argv: ['--check'], mutates: false, summary: '全量校验：JSON ↔ C++ 注册表 ↔ PE 导入表 ↔ 派生缺口文件（红 ⇒ 退出码 1）' },
-  { name: 'report', argv: ['--report'], mutates: false, summary: '覆盖报告：implemented / noop / trap / bare / bareUnexecuted / not-referenced 计数 + 逐条清单；`--bench N` 顺带把 MIPS 写进报告（S8）' },
+  { name: 'report', argv: ['--report'], mutates: false, summary: '覆盖报告：implemented / noop / trap / bare / bareUnexecuted / not-referenced 计数 + 逐条清单；`--bench` 已随解释器退役（带它 ⇒ exit 2）' },
   { name: 'sync', argv: ['--sync'], mutates: true, summary: '把 C++ 注册表与 PE 导入表派生到 `overrides.json` + `register_import_gaps.cpp`（缺省 dry-run，`--write` 落盘）' },
   { name: 'corpus-report', argv: ['--corpus-report'], mutates: false, summary: '`.lst` 语料报告：指令行 / 助记符形态 / 段 / collapsed / x87·MMX·SSE 计数' },
   { name: 'diff', argv: ['--diff'], mutates: false, summary: '两张 BMP 逐像素比对：max-diff / diff-pixels / diff-ratio / at=x,y；退出码 0=全在 tolerance 内 · 1=有像素超差 · 2=参数/读文件/格式错' },
@@ -1313,33 +1314,16 @@ export function reportCoverage({ exePath = EXE_FILE } = {}) {
 }
 
 // ---------------------------------------------------------------------------------------
-// bench（S8：吞吐 MIPS 进报告）
+// bench —— ★ 已随解释器退役（P0b 批次 1）
 // ---------------------------------------------------------------------------------------
-export const BENCH_BIN = process.platform === 'win32'
-  ? 'apps/emulator-lift/out/tests/lift-bench.exe'
-  : 'apps/emulator-lift/out/tests/lift-bench';
-
-/**
- * 跑一次 `--bench N` 取 MIPS。★ 不捕获管道（受限沙箱里会 EPERM）：用**文件描述符重定向**
- * （与 tools/corpus.mjs 的 runCapture 同一手法）。构建目录没配 / exe 不在 ⇒ 返回 unavailable。
- */
-export function runBench(insns = 2000000) {
-  const bin = abs(BENCH_BIN);
-  if (!fs.existsSync(bin)) return { unavailable: `找不到 ${BENCH_BIN}（先 cmake --build --preset windows-x64）` };
-  const log = path.join(os.tmpdir(), `lift-bench-${process.pid}.log`);
-  const fd = fs.openSync(log, 'w');
-  try {
-    const r = spawnSync(bin, [String(insns)], { cwd: REPO_ROOT, stdio: ['ignore', fd, fd] });
-    const text = fs.readFileSync(log, 'utf8');
-    if (r.error) return { unavailable: `跑不起来：${r.error.message}` };
-    const m = /^bench\s*:\s*(\d+) insns in ([\d.]+) s = ([\d.]+) MIPS/m.exec(text);
-    if (!m) return { unavailable: `输出里没有 bench 行（退出码 ${r.status}）` };
-    return { insns: Number(m[1]), seconds: Number(m[2]), mips: Number(m[3]) };
-  } finally {
-    fs.closeSync(fd);
-    fs.rmSync(log, { force: true });
-  }
-}
+// ★ 2026-12（P0b 批次 1）：解释器侧的 `lift-bench` target 与 `tests/bench.cpp` 已从 CMakeLists
+//   删除 ⇒ `report --bench` **没有目标可跑**。即使旧构建树里还留着 `out/tests/lift-bench` 这个
+//   陈旧产物，也不再拿它出数（那会是"一个已删 target 的读数"，且谁也不知道它对应哪版代码）。
+//   ⇒ 只要带 `--bench`，就明确报"已退役"并 **exit 2**（⛔ 不静默 exit 0：那会被读成
+//   "量过了、只是没显示"）。
+export const BENCH_RETIRED =
+  'bench 已随解释器退役删除（P0b 批次 1）：target `lift-bench` / `tests/bench.cpp` 已从 CMakeLists 删除，' +
+  '--bench 无目标可跑（旧 out/ 里的 lift-bench 是陈旧产物，不再出数）';
 
 // ---------------------------------------------------------------------------------------
 // describe / 文本
@@ -1447,7 +1431,7 @@ const HELP = `tools/lift.mjs — emulator-lift 覆盖清单（describe / check /
 
   pnpm tools lift describe       字段 / 不变量 / 操作（schema 真源）
   pnpm tools lift check          全量校验（红 ⇒ 退出码 1）
-  pnpm tools lift report         覆盖报告（实现 / noop / trap / 裸缺口 / bareUnexecuted / not-referenced；--bench N 出 MIPS）
+  pnpm tools lift report         覆盖报告（实现 / noop / trap / 裸缺口 / bareUnexecuted / not-referenced；--bench 已随解释器退役 ⇒ exit 2）
   pnpm tools lift corpus-report  .lst 语料报告
   pnpm tools lift sync [--write] 派生 overrides.json + register_import_gaps.cpp（缺省 dry-run）
   pnpm tools lift diff <a.bmp> <b.bmp> [--tolerance N] [--json]
@@ -1478,11 +1462,12 @@ export async function main(argv = process.argv.slice(2)) {
   }
   if (has('--report')) {
     const r = reportCoverage();
-    // ★ S8：吞吐 MIPS 入报告（`--bench N` 才跑；缺省不跑，免得每次 report 都吃几秒）
-    const bi = argv.indexOf('--bench');
-    const benchN = bi >= 0 ? Number(argv[bi + 1] ?? 2000000) : 0;
-    const bench = benchN ? runBench(benchN) : null;
-    if (bench) r.bench = bench;
+    // ★ bench 已随解释器退役（P0b 批次 1）：带 `--bench` 就是明确报错 + exit 2，
+    //   ⛔ 不静默 exit 0、⛔ 不去跑旧 out/ 里的陈旧 lift-bench。
+    if (has('--bench')) {
+      process.stderr.write(`lift report --bench: ${BENCH_RETIRED}\n`);
+      return 2;
+    }
     if (has('--json')) {
       process.stdout.write(`${JSON.stringify(r, null, 2)}\n`);
       return 0;
@@ -1500,10 +1485,6 @@ export async function main(argv = process.argv.slice(2)) {
           : ''),
     );
     console.log(`  not-referenced ${r.counts.notReferenced} 条（不在任一 guest 模块导入表 ∧ 不是 AGERC 拦截导出；只报告）`);
-    if (bench) {
-      if (bench.unavailable) console.log(`  bench   : 无法测量（${bench.unavailable}）`);
-      else console.log(`  bench   : ${bench.insns} insns in ${bench.seconds} s = ${bench.mips} MIPS`);
-    }
     for (const row of r.rows) console.log(`  ${row.status.padEnd(15)} ${row.target}`);
     for (const n of r.notReferenced) console.log(`  ${n.status.padEnd(15)} ${n.target}`);
     if (r.unexecutedRows.length) {

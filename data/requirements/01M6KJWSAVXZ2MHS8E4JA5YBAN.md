@@ -4,8 +4,7 @@
 - type: bug
 - status: done
 - parent: REQ-01M6H6G6DSRG1ZRD810Z0HTH8V
-- verify: apps/emulator-lift/tests/dispatch.cpp#smc-preserves-shim-blocks
-- repro: apps/emulator-lift/tests/dispatch.cpp#smc-preserves-shim-blocks
+- repro: docs/03-emulator/p0b-retired-tests.md#01M6KJWSAVXZ2MHS8E4JA5YBAN
 - severity: S2
 - tags: [emulator-lift, m2]
 

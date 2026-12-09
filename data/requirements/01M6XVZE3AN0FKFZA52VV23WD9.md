@@ -5,8 +5,7 @@
 - status: done
 - parent: REQ-01M6XVYA68DQWWMQPY795WPN0Q
 - order: 5
-- verify: apps/emulator-lift/tests/input_expect.cpp#expect-change-not-changed
-- done_reason: 判据 2 的『断言膨胀量级』按 AGENTS.md §10 改为口径不变量（开/关 profiler 的 insns 相等）+ 文档读数；三件（profiler 口径 / 时间线静默失败检测 / 变异条目）已落地，两条变异实测红。
+- done_reason: 判据 2 的『断言膨胀量级』按 AGENTS.md §10 改为口径不变量（开/关 profiler 的 insns 相等）+ 文档读数；三件（profiler 口径 / 时间线静默失败检测 / 变异条目）已落地，两条变异实测红。 ★ 2026-12-09：原 `verify: apps/emulator-lift/tests/input_expect.cpp#expect-change-not-changed` 随 P0b 批次 1 删除解释器夹具退役；不再有等价守卫（见 repo:docs/03-emulator/p0b-retired-tests.md）。
 - tags: [emulator-lift, tooling, measurement]
 
 ## 这个单收什么

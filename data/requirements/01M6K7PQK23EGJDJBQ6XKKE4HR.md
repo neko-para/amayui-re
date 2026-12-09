@@ -4,7 +4,7 @@
 - type: req
 - status: done
 - parent: REQ-01M6H6FW5JGQGHACXHPWZD4Y3E
-- verify: apps/emulator-lift/tests/conformance_cases.cpp#x87-fucomp
+- done_reason: ★ 2026-12-09：原 `verify: apps/emulator-lift/tests/conformance_cases.cpp#x87-fucomp` 随 P0b 批次 1 删除解释器夹具退役；不再有等价守卫（见 repo:docs/03-emulator/p0b-retired-tests.md）。
 - tags: [emulator-lift, m1, s4]
 
 ## 一句话

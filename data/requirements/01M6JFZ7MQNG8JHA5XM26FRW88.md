@@ -4,7 +4,6 @@
 - type: bug
 - status: done
 - parent: REQ-01M6H6FW5JGQGHACXHPWZD4Y3E
-- verify: apps/emulator-lift/tests/dispatch.cpp#smc-invalidates-block
 - repro: apps/emulator-lift/src/interp/block_cache.cpp#void BlockCache::clear()
 - severity: S2
 - tags: [emulator-lift, m1, s2]
