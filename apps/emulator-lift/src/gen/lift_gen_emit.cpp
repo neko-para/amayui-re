@@ -4519,13 +4519,21 @@ void FnEmit::emitIntrinsicMemcpyEntry(std::uint32_t root) {
     const std::string dst = loadAt(dst_ea);
     const std::string src = loadAt(src_ea);
     const std::string n = loadAt(n_ea);
-    const std::string ok = tmp();
-    add(ok + " = call i1 @lift_intrinsic_memcpy_gate(ptr %cpu, ptr %st, i32 " + dst + ", i32 " +
-        src + ", i32 " + n + ")");
-    add("br i1 " + ok + ", label %lintr_fast_" + hexEa(root) + ", label %bb_" + hexEa(root));
-    put("lintr_fast_" + hexEa(root) + ":\n");
-    add("call void @lift_intrinsic_memcpy_do(ptr %cpu, i32 " + dst + ", i32 " + src + ", i32 " + n +
-        ")");
+    // ★ 用户裁决（2026-12-09）：不再走 gate/do + 回退；直接把 guest `_memcpy` 的
+    //   (dst, src, n) 变成宿主 `llvm.memmove`。无 fail 路径：未提交页 / 越界 / 重叠之外的
+    //   异常都不再建模（出现了就让宿主 crash）；重叠语义仍用 memmove（guest `_memcpy` 本身
+    //   是 memmove 等价）。
+    //   ★ 先 zext 到 i64 再 GEP：guest 地址是 32 位无符号，i32 GEP 会被符号扩展。
+    const std::string dst64 = tmp();
+    const std::string src64 = tmp();
+    const std::string dstp = tmp();
+    const std::string srcp = tmp();
+    add(dst64 + " = zext i32 " + dst + " to i64");
+    add(src64 + " = zext i32 " + src + " to i64");
+    add(dstp + " = getelementptr i8, ptr %mem, i64 " + dst64);
+    add(srcp + " = getelementptr i8, ptr %mem, i64 " + src64);
+    add("call void @llvm.memmove.p0.p0.i32(ptr " + dstp + ", ptr " + srcp + ", i32 " + n +
+        ", i1 false)");
     // EAX = dst（cdecl 返回值）；ESP += 4（只弹返回地址）；EBX/ESI/EDI/EBP 未动（没执行 prologue）。
     add("store i32 " + dst + ", ptr " + stGep(0) + ", align 4");
     ++st_store_lines_;
@@ -9201,8 +9209,7 @@ std::string emitPrologue(const GenClosureStats& closure, const GenEmitStats* sta
     //   `lift_one` / `lift_rep_bulk` 同一条理由）；`gate` 虽然只读，但给它 `readonly`/`argmemonly`
     //   会让 LLVM 有许可把它跨 `do` 重排 —— 收益为零、风险是真的（⛔ 不要加）。
     if (stats->used_intrinsic_memcpy) {
-        text += "declare i1 @lift_intrinsic_memcpy_gate(ptr, ptr, i32, i32, i32)\n";
-        text += "declare void @lift_intrinsic_memcpy_do(ptr, i32, i32, i32)\n";
+        text += "declare void @llvm.memmove.p0.p0.i32(ptr, ptr, i32, i1 immarg)\n";
     }
     if (stats->used_tick) text += "declare void @lift_tick(ptr, i32) argmemonly nounwind willreturn\n";
     // ★ 2026-11-15（本轮：`lift_one` 调用点 → 0）：停机原语。**不加属性**（它写 `%cpu` 的
