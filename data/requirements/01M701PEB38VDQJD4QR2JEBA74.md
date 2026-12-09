@@ -4,7 +4,7 @@
 - type: bug
 - status: done
 - parent: REQ-01M6XVYA68DQWWMQPY795WPN0Q
-- repro: apps/emulator-lift/src/interp/machine.cpp#window_prof_.setArmed
+- repro: docs/03-emulator/p0b-retired-tests.md#01M701PEB38VDQJD4QR2JEBA74
 - severity: S3
 - tags: [emulator-lift, tooling, profiler]
 
@@ -12,8 +12,9 @@
 
 - 现象链（代码证据）：`src/runtime/interaction_graph.cpp`（2026-11-27 已删：plan 退役）（`action profile_begin/end` 的追加处在 810–821 行） 把图里的
   `action profile_begin/end <label>` 经 `actuator_.appendText(...)` **在运行期**追加进 `InputScript`；
-  而 `repo:apps/emulator-lift/src/interp/machine.cpp` 的 `prepare()` 在 **`prepare()` 时**只按
-  `window_prof_.setArmed(input_script_.hasProfileActions())` arm 一次。
+  而原解释器 `machine.cpp`（已随批次 4 删除）的 `prepare()` 在 **`prepare()` 时**只按
+  `window_prof_.setArmed(input_script_.hasProfileActions())` arm 一次（AOT 的对应实现见
+  `repo:apps/emulator-lift/src/aot/window_profile.h`）。
   ⇒ 用 `--interaction-graph` 跑带 `profile_begin/end` 的图：窗口能开、能收，但 `armed_` 仍是 false
   ⇒ `tests` / `interrupts` / `function` 表 / `interp` 全 0 的**静默残表**（不报错、不警告）。
 - 与时间线脚本的差别：`--input-script` 的 `profile_begin` 在 parse 期就在脚本里 ⇒ `hasProfileActions()` 为真，正常。
@@ -27,19 +28,5 @@
 - ⛔ 不许把"表全 0"变成静默：至少要在窗口收尾时检查 armed，未 arm ⇒ 打一行警告（响亮失败优先，但这属于工具面，警告即可）。
 - 守卫（必须能红）：pure CTest —— 用合成输入走"**运行期 appendText** 追加 `profile_begin/end`"的路径，
   断言窗口表的 `insns` / shim 计数**非 0**（修前为 0 ⇒ 红）；变异 = 去掉重新 arm 那一行。
-  现有 `（已删）apps/emulator-lift/tests/profile_window.cpp` 是合适落点。
-
-## 收口（2026-11-09，已落地）
-
-- 选的是**第一条**：「`InputScript` 消费 `ProfileBegin` 的那一刻（`Machine::pumpScript` 里 `takeProfileBegin` 成功处）重新 arm」，
-  并同时打开 shim 计时与摘要里的 `window-prof` 位（否则窗口里的 shim 行只有 `calls`、`ns` 恒 0，仍是残表）；
-  `closeProfileWindow` 在仍未 arm 时打一行"残表"告警。
-- 守卫 `（已删）apps/emulator-lift/tests/profile_window.cpp` 的 `profile-window-runtime-append-arm`（7 条断言，修前全红）；
-  变异 `tools/mutate-check.mjs` 一条（`--match profile-window-runtime-append-arm` 实测红后自动还原）。
-- 端到端（真图 + 真安装）**没有**进 pure 守卫：bare machine 无 Present ⇒ 图的 `at frame <F+1>` 永不到期。
-  该缺口在装安装树的 assets 档才有意义，属性能单 `REQ-01M6XVZ8AXJNG492WA2QAMTA35` 的测量口径。
-
-## 与别的单的关系
-
-- 发现于 `REQ-01M6XVZE3AN0FKFZA52VV23WD9`（分析工具与测量可信度）的只读设计；本单只修"运行期追加不 arm"这一条。
-- 与 `REQ-01M6XVZ8AXJNG492WA2QAMTA35`（装载帧性能）相邻：C 单的窗口若用图脚本插入，就会命中本缺陷。
+  现有 `（已删）apps/emulator-lift/tests/profile_window.cpp` 是合适落点；批次 4 后重开条件见
+  `repo:docs/03-emulator/p0b-retired-tests.md`。

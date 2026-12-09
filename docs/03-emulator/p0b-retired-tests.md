@@ -49,6 +49,17 @@
 - 当前：`tests/ddraw.cpp` 的 `static_cast` 修复仍在；`insn_cost.cpp` 载体不存在。
   win32 全量构建读数需在 win32 会话复核；本单不再有可跑的 repro 夹具。
 
+## 批次 4（解释器库删除）后失去载体的缺陷锚
+
+### 01M701PEB38VDQJD4QR2JEBA74
+
+- 原标题：修区间 profiler 的运行期 arm：图脚本经 appendText 追加的 `profile_begin/end` 不重新 arm ⇒ 静默全 0 残表。
+- 历史 repro：`apps/emulator-lift/src/interp/machine.cpp#window_prof_.setArmed`（随批次 4 删除）。
+- 当前：`setArmed` 的 AOT 实现在 `apps/emulator-lift/src/aot/window_profile.h`；解释器臂 `Machine::prepare()`
+  的“只 arm 一次”点位不存在。重开条件 = 若 AOT 的 `runApp` / `aot_run` 也只在 prepare 期 arm、运行期
+  `appendText` 追加的 `profile_begin/end` 不重新 arm（窗口表仍全 0）⇒ 重开。
+- 没有等价 CTest：`tests/profile_window.cpp` 随批次 1 删除；本单不再有可跑的 repro 夹具。
+
 ## 说明
 
 - 这些测试的删除依据是 `.tmp/age-insn-profile/interp-test-audit.md` 与需求
