@@ -24,7 +24,7 @@
 #include <cstdint>
 
 #include "check.h"
-#include "fixture.h"
+#include "fake_x86.h"
 #include "win32-shim/register.h"
 
 namespace {
@@ -37,51 +37,49 @@ constexpr std::uint32_t kSentinel = 0xA5A5A5A5u;
 
 int main() {
     using namespace lift_test;
-    using lift_fixture::Fixture;
+    using lift_fixture::Bare;
 
     // ① phkResult=NULL ⇒ 87 且不写内存；② 合法指针 ⇒ 0 + 假句柄
     {
         g_current_case = "reg-open-null-phkresult";
-        Fixture f;
-        lift::registerAdvapi32RegistryShims(f.m.shims());
+        Bare f;
+        lift::registerAdvapi32RegistryShims(f.shims);
         LIFT_CHECK(f.ok);
-        const std::uint32_t open = f.use("advapi32", "RegOpenKeyExA");
         const std::uint32_t subkey = f.cstr("Software");
-        const std::uint32_t out = f.u32data(kSentinel);  // 哨兵槽（= ② 的输出位置）
+        const std::uint32_t out = f.u32(kSentinel);  // 哨兵槽（= ② 的输出位置）
         constexpr std::uint32_t kHkeyCurrentUser = 0x80000001u;
         constexpr std::uint32_t kKeyRead = 0x20019u;
 
-        f.m.cpu().shim.last_error = 0;
-        LIFT_CHECK_EQ_U32(f.call(open, {kHkeyCurrentUser, subkey, 0u, kKeyRead, 0u}),
+        f.cpu.shim.last_error = 0;
+        LIFT_CHECK_EQ_U32(f.invoke("advapi32", "RegOpenKeyExA", {kHkeyCurrentUser, subkey, 0u, kKeyRead, 0u}),
                           kErrInvalidParameter);
-        LIFT_CHECK_EQ_U32(f.m.cpu().shim.last_error, kErrInvalidParameter);
-        LIFT_CHECK_MEM_U32(f.m.mem(), out, kSentinel);  // 参数非法 ⇒ 一个字节都不写
+        LIFT_CHECK_EQ_U32(f.cpu.shim.last_error, kErrInvalidParameter);
+        LIFT_CHECK_MEM_U32(f.mem, out, kSentinel);  // 参数非法 ⇒ 一个字节都不写
 
         // 合法指针：既有行为逐字不变（0 + 非 0 假句柄）
-        LIFT_CHECK_EQ_U32(f.call(open, {kHkeyCurrentUser, subkey, 0u, kKeyRead, out}), 0u);
-        LIFT_CHECK_NE_U32(f.m.mem().rd32(out), 0u);
+        LIFT_CHECK_EQ_U32(f.invoke("advapi32", "RegOpenKeyExA", {kHkeyCurrentUser, subkey, 0u, kKeyRead, out}), 0u);
+        LIFT_CHECK_NE_U32(f.mem.rd32(out), 0u);
         LIFT_CHECK(f.ok);
     }
 
     // ③ lpData!=NULL && lpcbData=NULL ⇒ 87；④ 两者都 NULL ⇒ 合法（不是 87）
     {
         g_current_case = "reg-query-lpcbdata-null";
-        Fixture f;
-        lift::registerAdvapi32RegistryShims(f.m.shims());
+        Bare f;
+        lift::registerAdvapi32RegistryShims(f.shims);
         LIFT_CHECK(f.ok);
-        const std::uint32_t query = f.use("advapi32", "RegQueryValueExA");
         const std::uint32_t name = f.cstr("foo");
-        const std::uint32_t data = f.u32data(0x12345678u);
+        const std::uint32_t data = f.u32(0x12345678u);
         // 入参 hKey 只当透传：本线不解析句柄（取值口径不在这里判）
         constexpr std::uint32_t kAnyKey = 0x00020001u;
 
-        f.m.cpu().shim.last_error = 0;
-        LIFT_CHECK_EQ_U32(f.call(query, {kAnyKey, name, 0u, 0u, data, 0u}), kErrInvalidParameter);
-        LIFT_CHECK_EQ_U32(f.m.cpu().shim.last_error, kErrInvalidParameter);
+        f.cpu.shim.last_error = 0;
+        LIFT_CHECK_EQ_U32(f.invoke("advapi32", "RegQueryValueExA", {kAnyKey, name, 0u, 0u, data, 0u}), kErrInvalidParameter);
+        LIFT_CHECK_EQ_U32(f.cpu.shim.last_error, kErrInvalidParameter);
 
-        f.m.cpu().shim.last_error = 0;
-        LIFT_CHECK_NE_U32(f.call(query, {kAnyKey, name, 0u, 0u, 0u, 0u}), kErrInvalidParameter);
-        LIFT_CHECK_NE_U32(f.m.cpu().shim.last_error, kErrInvalidParameter);
+        f.cpu.shim.last_error = 0;
+        LIFT_CHECK_NE_U32(f.invoke("advapi32", "RegQueryValueExA", {kAnyKey, name, 0u, 0u, 0u, 0u}), kErrInvalidParameter);
+        LIFT_CHECK_NE_U32(f.cpu.shim.last_error, kErrInvalidParameter);
         LIFT_CHECK(f.ok);
     }
 

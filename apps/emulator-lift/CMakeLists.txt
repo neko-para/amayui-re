@@ -827,7 +827,7 @@ add_test(NAME strfmt COMMAND lift-strfmt)
 
 # ---- pure：码页族（MultiByteToWideChar / WideCharToMultiByte 走真 CP932 表）----
 add_executable(lift-codepage tests/codepage.cpp)
-target_link_libraries(lift-codepage PRIVATE lift-session)
+target_link_libraries(lift-codepage PRIVATE amayui-runtime)
 add_test(NAME codepage COMMAND lift-codepage)
 
 # ---- pure：`0x3F2` 桥接的**通用操作数取值器**（设计 utf8-text-bridge-design.md §3）----
@@ -887,7 +887,7 @@ target_link_libraries(lift-locale-ext PRIVATE lift-session)
 add_test(NAME locale-ext COMMAND lift-locale-ext)
 
 add_executable(lift-process-ext tests/process_ext.cpp)
-target_link_libraries(lift-process-ext PRIVATE lift-session)
+target_link_libraries(lift-process-ext PRIVATE amayui-runtime)
 add_test(NAME process-ext COMMAND lift-process-ext)
 
 # ---- pure：**墙钟 vs uptime** 的拆分（BUG-30；判据见 tests/kernel32_time.cpp 文件头）----
@@ -909,7 +909,7 @@ add_test(NAME shims-core COMMAND lift-shims-core)
 # ★ 只锁"参数非法 ⇒ 87 / 合法路径逐字不变"；⛔ 不锁取值口径（注册表整体 no-op，SCOPE §1）。
 #   依据 = 本机实测（Win11 x64 / P/Invoke），见 tests/advapi32_registry.cpp 的文件头。
 add_executable(lift-advapi32-registry tests/advapi32_registry.cpp)
-target_link_libraries(lift-advapi32-registry PRIVATE lift-session)
+target_link_libraries(lift-advapi32-registry PRIVATE amayui-runtime)
 add_test(NAME advapi32-registry COMMAND lift-advapi32-registry)
 
 # =====================================================================================

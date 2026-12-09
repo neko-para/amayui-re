@@ -56,13 +56,13 @@ LTO 已内联 `_lift_cc_4E74B0`（最终二进制 0 个 `bl`）⇒ 旧读数只�
 
 - 已做：P0a（gate/do + `--no-intrinsics` + `lift-intrinsics` CTest/夹具删除；旧锚迁 `lift-emit-edges`）·
   P2a（`--tick-inline`，74,710 站点）· P1a（3 参 `LiftFn` + `%st = gep(%cpu,0)` + feeder 走别名）；静态读数与 A/B 见 `repo:docs/03-emulator/aot-tick-inline-p1.md`。
-- 未做：P0 测试面（`src/interp` / `lift-session` 退役、A 组 12 + oracle 6 删除、B 组 56 改 fake-X86）；
-  P1b（删 helper `st`）；P2b（调用点 memmove）；guard ON 真构建；音频 feeder 端到端读数。
+- P0 测试面：批次 1 已做（A 组 + 纯 oracle 删除、71 target 改链，`9b01cafe`）；批次 2/3 未做（55 个
+  B 组改 fake-X86/AotHost；7 个 run-loop 状态机需按“缩水 / 保留”裁决）；批次 4 未做
+  （删 `src/interp` / `lift-session`）。P1b / P2b / guard ON / 音频 feeder 端到端仍未做。
 - 判据口径：P2 的“调用点 0 个 `call _lift_cc_4E74B0`”**不适用**（P2b 延后）；当前判据 = guard OFF IR
   无 `call @lift_tick`、`_memcpy` 根入口有 `llvm.memmove`、语义指纹（exit / stop 原因 / arena）不变。
 
 ## 判据
-
 - `cmake --build --preset macos-arm64` 绿；只跑改动面具名 CTest，不跑全量（AGENTS §18）；
   `pnpm tools requirements validate` 绿（含锚点迁移）。
 - P0：IR 中 gate/do 调用 = 0；`--no-intrinsics`/`lift-intrinsics` 不存在；product 头无
