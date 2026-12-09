@@ -22,14 +22,13 @@
 #include <vector>
 
 #include "check.h"
-#include "fixture.h"
+#include "fake_x86.h"
 #include "core/guest_token.h"
-#include "interp/machine.h"
 #include "win32-shim/register.h"
 
 namespace {
 
-using lift_fixture::Fixture;
+using lift_fixture::Bare;
 
 constexpr std::uint32_t kSentinel = lift_fixture::kSentinel;
 constexpr std::uint32_t kWaitObject0 = 0u;
@@ -54,31 +53,31 @@ int main() {
     // ① SList：LIFO 序 / Depth / Flush 返回整条链
     {
         g_current_case = "slist-lifo";
-        Fixture f;
-        lift::registerSyncShims(f.m.shims());
+        Bare f;
+        lift::registerSyncShims(f.shims);
         LIFT_CHECK(f.ok);
         const std::uint32_t init = f.use("InitializeSListHead");
         const std::uint32_t push = f.use("InterlockedPushEntrySList");
         const std::uint32_t pop = f.use("InterlockedPopEntrySList");
         const std::uint32_t flush = f.use("InterlockedFlushSList");
         const std::uint32_t depth = f.use("QueryDepthSList");
-        const std::uint32_t head = f.zeroData(8);
-        const std::uint32_t e1 = f.zeroData(4);
-        const std::uint32_t e2 = f.zeroData(4);
-        const std::uint32_t e3 = f.zeroData(4);
+        const std::uint32_t head = f.zero(8);
+        const std::uint32_t e1 = f.zero(4);
+        const std::uint32_t e2 = f.zero(4);
+        const std::uint32_t e3 = f.zero(4);
 
         // 先把 header 写成非 0，验证 InitializeSListHead 真的清满 8 字节（Depth 也必须清）
-        f.m.mem().wr32(head, 0xDEADBEEFu);
-        f.m.mem().wr16(head + 4u, 7u);
+        f.mem.wr32(head, 0xDEADBEEFu);
+        f.mem.wr16(head + 4u, 7u);
         LIFT_CHECK_EQ_U32(f.call(init, {head}), 0u);
-        LIFT_CHECK_MEM_U32(f.m.mem(), head, 0u);
-        LIFT_CHECK_EQ_U32(f.m.mem().rd16(head + 4u), 0u);
+        LIFT_CHECK_MEM_U32(f.mem, head, 0u);
+        LIFT_CHECK_EQ_U32(f.mem.rd16(head + 4u), 0u);
 
         LIFT_CHECK_EQ_U32(f.call(push, {head, e1}), 0u);  // 空表 ⇒ 返回 NULL
         LIFT_CHECK_EQ_U32(f.call(push, {head, e2}), e1);
         LIFT_CHECK_EQ_U32(f.call(push, {head, e3}), e2);
         LIFT_CHECK_EQ_U32(f.call(depth, {head}), 3u);
-        LIFT_CHECK_MEM_U32(f.m.mem(), e3, e2);  // 表头是 e3 ⇒ e3.Next = e2
+        LIFT_CHECK_MEM_U32(f.mem, e3, e2);  // 表头是 e3 ⇒ e3.Next = e2
         LIFT_CHECK_EQ_U32(f.call(pop, {head}), e3);
         LIFT_CHECK_EQ_U32(f.call(pop, {head}), e2);
         LIFT_CHECK_EQ_U32(f.call(depth, {head}), 1u);
@@ -89,8 +88,8 @@ int main() {
         LIFT_CHECK_EQ_U32(f.call(push, {head, e1}), 0u);
         LIFT_CHECK_EQ_U32(f.call(push, {head, e2}), e1);
         LIFT_CHECK_EQ_U32(f.call(flush, {head}), e2);  // 整条链（表头 e2）
-        LIFT_CHECK_MEM_U32(f.m.mem(), head, 0u);
-        LIFT_CHECK_EQ_U32(f.m.mem().rd16(head + 4u), 0u);
+        LIFT_CHECK_MEM_U32(f.mem, head, 0u);
+        LIFT_CHECK_EQ_U32(f.mem.rd16(head + 4u), 0u);
         LIFT_CHECK_EQ_U32(f.call(flush, {head}), 0u);  // 再 flush ⇒ NULL
         LIFT_CHECK(f.ok);
     }
@@ -99,8 +98,8 @@ int main() {
     //    名字大小写敏感；找不到 ⇒ 0 + ERROR_FILE_NOT_FOUND
     {
         g_current_case = "named-event-open";
-        Fixture f;
-        lift::registerSyncShims(f.m.shims());
+        Bare f;
+        lift::registerSyncShims(f.shims);
         LIFT_CHECK(f.ok);
         const std::uint32_t create = f.use("CreateEventA");
         const std::uint32_t open = f.use("OpenEventA");
@@ -115,7 +114,7 @@ int main() {
         LIFT_CHECK_NE_U32(h1, 0u);
         const std::uint32_t h2 = f.call(create, {0u, 1u, 0u, name});  // 同名 ⇒ 同一对象
         LIFT_CHECK_NE_U32(h2, h1);
-        LIFT_CHECK_EQ_U32(f.m.cpu().shim.last_error, kErrAlreadyExists);
+        LIFT_CHECK_EQ_U32(f.cpu.shim.last_error, kErrAlreadyExists);
 
         const std::uint32_t h3 = f.call(open, {kEventModifyState | kSynchronize, 0u, name});
         LIFT_CHECK_NE_U32(h3, 0u);
@@ -127,28 +126,28 @@ int main() {
 
         // 大小写不同 ⇒ 不是同一个名字（文档："Name comparisons are case sensitive"）
         LIFT_CHECK_EQ_U32(f.call(open, {kEventModifyState, 0u, other_case}), 0u);
-        LIFT_CHECK_EQ_U32(f.m.cpu().shim.last_error, kErrFileNotFound);
+        LIFT_CHECK_EQ_U32(f.cpu.shim.last_error, kErrFileNotFound);
         // 不存在 ⇒ 0 + 2
         LIFT_CHECK_EQ_U32(f.call(open, {kEventModifyState, 0u, missing}), 0u);
-        LIFT_CHECK_EQ_U32(f.m.cpu().shim.last_error, kErrFileNotFound);
+        LIFT_CHECK_EQ_U32(f.cpu.shim.last_error, kErrFileNotFound);
         // 名字为 NULL ⇒ 0 + 87
         LIFT_CHECK_EQ_U32(f.call(open, {kEventModifyState, 0u, 0u}), 0u);
-        LIFT_CHECK_EQ_U32(f.m.cpu().shim.last_error, 87u);
+        LIFT_CHECK_EQ_U32(f.cpu.shim.last_error, 87u);
 
         LIFT_CHECK_EQ_U32(f.call(close, {h1}), 1u);
         LIFT_CHECK_EQ_U32(f.call(close, {h2}), 1u);
         LIFT_CHECK_EQ_U32(f.call(close, {h3}), 1u);
         // 三个句柄都关了 ⇒ 名字消失
         LIFT_CHECK_EQ_U32(f.call(open, {kEventModifyState, 0u, name}), 0u);
-        LIFT_CHECK_EQ_U32(f.m.cpu().shim.last_error, kErrFileNotFound);
+        LIFT_CHECK_EQ_U32(f.cpu.shim.last_error, kErrFileNotFound);
         LIFT_CHECK(f.ok);
     }
 
     // ③ 命名信号量 / 互斥量：种类不符 ⇒ 0 + 2；信号量计数经打开的句柄释放
     {
         g_current_case = "named-semaphore-mutex";
-        Fixture f;
-        lift::registerSyncShims(f.m.shims());
+        Bare f;
+        lift::registerSyncShims(f.shims);
         LIFT_CHECK(f.ok);
         const std::uint32_t mcreate = f.use("CreateMutexA");
         const std::uint32_t mopen = f.use("OpenMutexA");
@@ -164,19 +163,19 @@ int main() {
         LIFT_CHECK_NE_U32(f.call(mopen, {kSynchronize, 0u, mtx_name}), 0u);
         // 用 OpenSemaphoreA 打开一个互斥量的名字 ⇒ 种类不符 ⇒ 0 + ERROR_FILE_NOT_FOUND
         LIFT_CHECK_EQ_U32(f.call(sopen, {0x0001u, 0u, mtx_name}), 0u);
-        LIFT_CHECK_EQ_U32(f.m.cpu().shim.last_error, kErrFileNotFound);
+        LIFT_CHECK_EQ_U32(f.cpu.shim.last_error, kErrFileNotFound);
 
         const std::uint32_t sh = f.call(screate, {0u, 1u, 2u, sem_name});
         LIFT_CHECK_NE_U32(sh, 0u);
         const std::uint32_t sh2 = f.call(sopen, {0x0001u, 0u, sem_name});
         LIFT_CHECK_NE_U32(sh2, 0u);
         // 通过 sh2 释放 1 ⇒ 上一计数 = 1（同一对象）
-        const std::uint32_t prev_ea = f.u32data(0xDEADBEEFu);
+        const std::uint32_t prev_ea = f.u32(0xDEADBEEFu);
         LIFT_CHECK_EQ_U32(f.call(srelease, {sh2, 1u, prev_ea}), 1u);
-        LIFT_CHECK_MEM_U32(f.m.mem(), prev_ea, 1u);
+        LIFT_CHECK_MEM_U32(f.mem, prev_ea, 1u);
         // 再释放 1 ⇒ 超过 max=2 ⇒ 0 + 298
         LIFT_CHECK_EQ_U32(f.call(srelease, {sh, 1u, 0u}), 0u);
-        LIFT_CHECK_EQ_U32(f.m.cpu().shim.last_error, 298u);
+        LIFT_CHECK_EQ_U32(f.cpu.shim.last_error, 298u);
 
         LIFT_CHECK_EQ_U32(f.call(close, {mh}), 1u);
         LIFT_CHECK_EQ_U32(f.call(close, {sh}), 1u);
@@ -187,22 +186,22 @@ int main() {
     // ④ DuplicateHandle：新句柄指向同一对象；引用计数（关一个不销毁，关完才销毁）
     {
         g_current_case = "duplicate-handle";
-        Fixture f;
-        lift::registerSyncShims(f.m.shims());
+        Bare f;
+        lift::registerSyncShims(f.shims);
         LIFT_CHECK(f.ok);
         const std::uint32_t create = f.use("CreateEventA");
         const std::uint32_t dup = f.use("DuplicateHandle");
         const std::uint32_t set = f.use("SetEvent");
         const std::uint32_t wait = f.use("WaitForSingleObject");
         const std::uint32_t close = f.use("CloseHandle");
-        const std::uint32_t out = f.u32data(0xDEADBEEFu);
+        const std::uint32_t out = f.u32(0xDEADBEEFu);
 
         const std::uint32_t h1 = f.call(create, {0u, 1u, 0u, 0u});  // 手动复位事件
         LIFT_CHECK_NE_U32(h1, 0u);
         LIFT_CHECK_EQ_U32(f.call(dup, {kCurrentProcess, h1, kCurrentProcess, out, 0u, 0u,
                                        kDuplicateSameAccess}),
                           1u);
-        const std::uint32_t h2 = f.m.mem().rd32(out);
+        const std::uint32_t h2 = f.mem.rd32(out);
         LIFT_CHECK_NE_U32(h2, 0u);
         LIFT_CHECK_NE_U32(h2, h1);
 
@@ -228,8 +227,8 @@ int main() {
     // ⑤ SignalObjectAndWait = signal + wait（两个对象的最终状态都要对）
     {
         g_current_case = "signal-object-and-wait";
-        Fixture f;
-        lift::registerSyncShims(f.m.shims());
+        Bare f;
+        lift::registerSyncShims(f.shims);
         LIFT_CHECK(f.ok);
         const std::uint32_t create = f.use("CreateEventA");
         const std::uint32_t sowa = f.use("SignalObjectAndWait");
@@ -254,8 +253,8 @@ int main() {
     // ⑥ *Ex 与 SleepEx：返回值差异 / alertable 语义缺口 / 虚拟时钟前进
     {
         g_current_case = "ex-waits-and-sleep";
-        Fixture f;
-        lift::registerSyncShims(f.m.shims());
+        Bare f;
+        lift::registerSyncShims(f.shims);
         LIFT_CHECK(f.ok);
         const std::uint32_t create = f.use("CreateEventA");
         const std::uint32_t wait1 = f.use("WaitForSingleObjectEx");
@@ -272,9 +271,9 @@ int main() {
         LIFT_CHECK_EQ_U32(f.call(wait1, {a, 0u, 1u}), kWaitTimeout);  // alertable 也不会 IO_COMPLETION
         LIFT_CHECK_EQ_U32(f.call(wait1, {b, 0u, 1u}), kWaitObject0);
         // 多对象：第 2 个被置位 ⇒ WAIT_OBJECT_0 + 1
-        const std::uint32_t arr = f.zeroData(8);
-        f.m.mem().wr32(arr, a);
-        f.m.mem().wr32(arr + 4u, b);
+        const std::uint32_t arr = f.zero(8);
+        f.mem.wr32(arr, a);
+        f.mem.wr32(arr + 4u, b);
         LIFT_CHECK_EQ_U32(f.call(waitn, {2u, arr, 0u, 0u, 0u}), kWaitObject0 + 1u);
         // bWaitAll=TRUE：a 未 signaled ⇒ 轮询（timeout=0）⇒ WAIT_TIMEOUT
         LIFT_CHECK_EQ_U32(f.call(waitn, {2u, arr, 1u, 0u, 0u}), kWaitTimeout);
@@ -284,9 +283,9 @@ int main() {
         // ⚠ 无效句柄按设计**响亮失败**（HandleTable::invalidHandle → abort），所以这里不测
         //   "invalid handle ⇒ WAIT_FAILED"：那条路径是进程级的，测它等于杀掉夹具。
 
-        const std::uint64_t before = f.m.clock().now100ns();
+        const std::uint64_t before = f.clock.now100ns();
         LIFT_CHECK_EQ_U32(f.call(sleep, {25u, 1u}), 0u);
-        const std::uint64_t after = f.m.clock().now100ns();
+        const std::uint64_t after = f.clock.now100ns();
         // ★ 时钟唯一档 = 墙钟（2026-11-27 起）：`SleepEx(25)` 是**真睡 25 ms**，墙钟自然前进；
         //   ⛔ 不再"只 yield 立即返回"（那会让引擎的定时器 / 影片等待变成全速忙轮询）。
         //   调度粒度允许 1 ms 误差 ⇒ 钉住"至少 24 ms"，不钉上界（负载下可以更长）。
@@ -301,8 +300,8 @@ int main() {
     // ⑥b Sleep 阻塞前必须让出令牌（否则音频 feeder / mixer 会被挡整个 Sleep 时长）
     {
         g_current_case = "sleep-yields-token";
-        Fixture f;
-        lift::registerSyncShims(f.m.shims());
+        Bare f;
+        lift::registerSyncShims(f.shims);
         LIFT_CHECK(f.ok);
         const std::uint32_t sleep = f.use("Sleep");
         auto& token = lift::guestToken();
@@ -325,15 +324,15 @@ int main() {
     // ⑦ SwitchToThread / GetThreadPriority
     {
         g_current_case = "switch-and-thread-priority";
-        Fixture f;
-        lift::registerSyncShims(f.m.shims());
+        Bare f;
+        lift::registerSyncShims(f.shims);
         LIFT_CHECK(f.ok);
         const std::uint32_t sw = f.use("SwitchToThread");
         const std::uint32_t prio = f.use("GetThreadPriority");
         LIFT_CHECK_EQ_U32(f.call(sw, {}), 0u);  // 没有其它就绪线程 ⇒ 0
         LIFT_CHECK_EQ_U32(f.call(prio, {0xFFFFFFFEu}), 0u);  // THREAD_PRIORITY_NORMAL
         LIFT_CHECK_EQ_U32(f.call(prio, {0x00001234u}), 0x7FFFFFFFu);  // ERROR_RETURN
-        LIFT_CHECK_EQ_U32(f.m.cpu().shim.last_error, kErrInvalidHandle);
+        LIFT_CHECK_EQ_U32(f.cpu.shim.last_error, kErrInvalidHandle);
         LIFT_CHECK(f.ok);
     }
 
@@ -341,8 +340,8 @@ int main() {
     //    ResumeThread 返回旧挂起计数，SetThreadPriority / 亲和性按单核单线程成功。
     {
         g_current_case = "pseudo-thread";
-        Fixture f;
-        lift::registerSyncShims(f.m.shims());
+        Bare f;
+        lift::registerSyncShims(f.shims);
         LIFT_CHECK(f.ok);
         const std::uint32_t create = f.use("CreateThread");
         const std::uint32_t resume = f.use("ResumeThread");
@@ -351,16 +350,16 @@ int main() {
         const std::uint32_t set_aff = f.use("SetThreadAffinityMask");
         const std::uint32_t get_aff = f.use("GetProcessAffinityMask");
         const std::uint32_t close = f.use("CloseHandle");
-        const std::uint32_t id_out = f.u32data(0xDEADBEEFu);
-        const std::uint32_t proc_mask = f.u32data(0xDEADBEEFu);
-        const std::uint32_t sys_mask = f.u32data(0xDEADBEEFu);
+        const std::uint32_t id_out = f.u32(0xDEADBEEFu);
+        const std::uint32_t proc_mask = f.u32(0xDEADBEEFu);
+        const std::uint32_t sys_mask = f.u32(0xDEADBEEFu);
         const std::uint32_t start_ea = 0x00402000u;  // 不会被调用；若被调用会停在没有代码的 EA
         const std::uint32_t param = 0x00ABCDEFu;
 
         const std::uint32_t h = f.call(create, {0u, 0u, start_ea, param, 4u, id_out});
         LIFT_CHECK_NE_U32(h, 0u);
-        LIFT_CHECK_NE_U32(f.m.mem().rd32(id_out), 0xDEADBEEFu);
-        LIFT_CHECK_EQ_U32(f.m.mem().rd32(id_out), 0x00001008u);
+        LIFT_CHECK_NE_U32(f.mem.rd32(id_out), 0xDEADBEEFu);
+        LIFT_CHECK_EQ_U32(f.mem.rd32(id_out), 0x00001008u);
         // CREATE_SUSPENDED ⇒ 旧计数 1；再 resume ⇒ 0
         LIFT_CHECK_EQ_U32(f.call(resume, {h}), 1u);
         LIFT_CHECK_EQ_U32(f.call(resume, {h}), 0u);
@@ -368,8 +367,8 @@ int main() {
         LIFT_CHECK_EQ_U32(f.call(get_prio, {h}), 0u);
         LIFT_CHECK_EQ_U32(f.call(set_aff, {h, 1u}), 1u);
         LIFT_CHECK_EQ_U32(f.call(get_aff, {0xFFFFFFFFu, proc_mask, sys_mask}), 1u);
-        LIFT_CHECK_EQ_U32(f.m.mem().rd32(proc_mask), 1u);
-        LIFT_CHECK_EQ_U32(f.m.mem().rd32(sys_mask), 1u);
+        LIFT_CHECK_EQ_U32(f.mem.rd32(proc_mask), 1u);
+        LIFT_CHECK_EQ_U32(f.mem.rd32(sys_mask), 1u);
         LIFT_CHECK_EQ_U32(f.call(close, {h}), 1u);
         LIFT_CHECK(f.ok);
     }
@@ -384,14 +383,14 @@ int main() {
     //   ③ `hTargetProcessHandle` 为 NULL 只允许配 DUPLICATE_CLOSE_SOURCE；带它时源句柄总被关。
     {
         g_current_case = "duplicate-access-and-pseudo";
-        Fixture f;
-        lift::registerSyncShims(f.m.shims());
+        Bare f;
+        lift::registerSyncShims(f.shims);
         LIFT_CHECK(f.ok);
         const std::uint32_t create = f.use("CreateEventA");
         const std::uint32_t dup = f.use("DuplicateHandle");
         const std::uint32_t set = f.use("SetEvent");
         const std::uint32_t close = f.use("CloseHandle");
-        const std::uint32_t out = f.u32data(0xDEADBEEFu);
+        const std::uint32_t out = f.u32(0xDEADBEEFu);
         const std::uint32_t kCurrentThread = 0xFFFFFFFEu;
 
         // a) 复制成 dwDesiredAccess=0（不带 SAME_ACCESS）⇒ 句柄存在、但不许改状态；源句柄不受影响
@@ -399,59 +398,59 @@ int main() {
         LIFT_CHECK_NE_U32(h1, 0u);
         LIFT_CHECK_EQ_U32(f.call(dup, {kCurrentProcess, h1, kCurrentProcess, out, 0u, 0u, 0u}),
                           1u);
-        const std::uint32_t h2 = f.m.mem().rd32(out);
+        const std::uint32_t h2 = f.mem.rd32(out);
         LIFT_CHECK_NE_U32(h2, 0u);
         LIFT_CHECK_NE_U32(h2, h1);
-        f.m.cpu().shim.last_error = 0;
+        f.cpu.shim.last_error = 0;
         LIFT_CHECK_EQ_U32(f.call(set, {h2}), 0u);
-        LIFT_CHECK_EQ_U32(f.m.cpu().shim.last_error, kErrAccessDenied);
+        LIFT_CHECK_EQ_U32(f.cpu.shim.last_error, kErrAccessDenied);
         LIFT_CHECK_EQ_U32(f.call(set, {h1}), 1u);  // 源句柄仍是 *_ALL_ACCESS
         LIFT_CHECK_EQ_U32(f.call(close, {h1}), 1u);
         LIFT_CHECK_EQ_U32(f.call(close, {h2}), 1u);
 
         // b) 伪句柄：GetCurrentThread() / GetCurrentProcess() 可复制成**真**句柄
-        f.m.mem().wr32(out, 0xDEADBEEFu);
+        f.mem.wr32(out, 0xDEADBEEFu);
         LIFT_CHECK_EQ_U32(f.call(dup, {kCurrentProcess, kCurrentThread, kCurrentProcess, out, 0u,
                                        0u, kDuplicateSameAccess}),
                           1u);
-        const std::uint32_t h3 = f.m.mem().rd32(out);
+        const std::uint32_t h3 = f.mem.rd32(out);
         LIFT_CHECK_NE_U32(h3, 0u);
         LIFT_CHECK_NE_U32(h3, 0xDEADBEEFu);
-        f.m.mem().wr32(out, 0xDEADBEEFu);
+        f.mem.wr32(out, 0xDEADBEEFu);
         LIFT_CHECK_EQ_U32(f.call(dup, {kCurrentProcess, kCurrentProcess, kCurrentProcess, out, 0u,
                                        0u, kDuplicateSameAccess}),
                           1u);
-        const std::uint32_t h4 = f.m.mem().rd32(out);
+        const std::uint32_t h4 = f.mem.rd32(out);
         LIFT_CHECK_NE_U32(h4, 0u);
         LIFT_CHECK_NE_U32(h4, h3);
 
         // c) 跨/伪进程句柄 ⇒ FALSE + ERROR_INVALID_HANDLE(6)（两个方向都拒；原来没有夹具）
-        f.m.cpu().shim.last_error = 0;
+        f.cpu.shim.last_error = 0;
         LIFT_CHECK_EQ_U32(f.call(dup, {0x12345678u, h3, kCurrentProcess, out, 0u, 0u,
                                        kDuplicateSameAccess}),
                           0u);
-        LIFT_CHECK_EQ_U32(f.m.cpu().shim.last_error, kErrInvalidHandle);
-        f.m.cpu().shim.last_error = 0;
+        LIFT_CHECK_EQ_U32(f.cpu.shim.last_error, kErrInvalidHandle);
+        f.cpu.shim.last_error = 0;
         LIFT_CHECK_EQ_U32(f.call(dup, {kCurrentProcess, h3, 0x12345678u, out, 0u, 0u,
                                        kDuplicateSameAccess}),
                           0u);
-        LIFT_CHECK_EQ_U32(f.m.cpu().shim.last_error, kErrInvalidHandle);
+        LIFT_CHECK_EQ_U32(f.cpu.shim.last_error, kErrInvalidHandle);
 
         // d) hTargetProcessHandle=NULL：无 CLOSE_SOURCE ⇒ FALSE + 87；带它 ⇒ 成功且源句柄被关
         const std::uint32_t h5 = f.call(create, {0u, 1u, 0u, 0u});
         LIFT_CHECK_NE_U32(h5, 0u);
-        f.m.cpu().shim.last_error = 0;
+        f.cpu.shim.last_error = 0;
         LIFT_CHECK_EQ_U32(
             f.call(dup, {kCurrentProcess, h5, 0u, out, 0u, 0u, kDuplicateSameAccess}), 0u);
-        LIFT_CHECK_EQ_U32(f.m.cpu().shim.last_error, 87u);
+        LIFT_CHECK_EQ_U32(f.cpu.shim.last_error, 87u);
         LIFT_CHECK_EQ_U32(f.call(set, {h5}), 1u);  // 失败的调用没有关掉源句柄
         LIFT_CHECK_EQ_U32(
             f.call(dup, {kCurrentProcess, h5, 0u, out, 0u, 0u,
                          kDuplicateSameAccess | kDuplicateCloseSource}),
             1u);
-        f.m.cpu().shim.last_error = 0;
+        f.cpu.shim.last_error = 0;
         LIFT_CHECK_EQ_U32(f.call(close, {h5}), 0u);  // 源句柄已被 CLOSE_SOURCE 关掉
-        LIFT_CHECK_EQ_U32(f.m.cpu().shim.last_error, kErrInvalidHandle);
+        LIFT_CHECK_EQ_U32(f.cpu.shim.last_error, kErrInvalidHandle);
 
         LIFT_CHECK_EQ_U32(f.call(close, {h3}), 1u);
         LIFT_CHECK_EQ_U32(f.call(close, {h4}), 1u);
@@ -459,7 +458,7 @@ int main() {
                     "SetEvent(h1)=TRUE；b) 伪句柄线程 ⇒ 0x%08X、进程 ⇒ 0x%08X；"
                     "c) 跨进程两个方向都 FALSE+%u；d) dst=NULL 无 CLOSE_SOURCE ⇒ FALSE+87，"
                     "带它 ⇒ TRUE 且源句柄不可再关（GLE=%u）\n",
-                    kErrAccessDenied, h3, h4, kErrInvalidHandle, f.m.cpu().shim.last_error);
+                    kErrAccessDenied, h3, h4, kErrInvalidHandle, f.cpu.shim.last_error);
     }
 
     return finish("sync-ext");

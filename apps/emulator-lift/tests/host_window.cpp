@@ -5,9 +5,10 @@
 #include <string>
 
 #include "check.h"
-#include "win32-obj/host_window.h"
-#include "interp/machine.h"
+#include "core/clock.h"
 #include "core/vfs.h"
+#include "core/x86.h"
+#include "win32-obj/host_window.h"
 
 namespace {
 // 夹具时钟缝：墙钟 = 注入的单调读数（`Clock::setRawNowForTest`），用例不必真睡 16 ms。
@@ -53,15 +54,16 @@ int main() {
     LIFT_CHECK_EQ_U32(got.wparam, 3u);
 
     g_current_case = "timer";
-    lift::Machine m;
-    std::string err;
-    LIFT_CHECK(m.initBare(&err));
-    LIFT_CHECK(m.prepareStack(&err));
-    m.clock().setRawNowForTest(&fakeRawNow);
-    const std::uint32_t id = wm.setTimer(m.cpu(), hwnd, 0, 16);
+    // ★ 批次 2c：计时器只读 `cpu.clock->now100ns()`（`host_window.cpp:setTimer`）
+    //   ⇒ 裸 `X86` + 注入时钟就够，⛔ 不需要解释器 run loop / 块缓存 / 栈。
+    lift::Clock clock;
+    clock.setRawNowForTest(&fakeRawNow);
+    lift::X86 cpu;
+    cpu.clock = &clock;
+    const std::uint32_t id = wm.setTimer(cpu, hwnd, 0, 16);
     LIFT_CHECK(id != 0);
     g_raw_100ns += 160000ull;  // 16 ms
-    wm.pumpTimers(m.cpu());
+    wm.pumpTimers(cpu);
     LIFT_CHECK(wm.peek(&got, true));
     LIFT_CHECK_EQ_U32(got.message, 0x0113u);  // WM_TIMER
     LIFT_CHECK_EQ_U32(got.wparam, id);

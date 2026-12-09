@@ -29,7 +29,7 @@
 //      （`Begin` 之后写 `20=12`）⇒ 这一条**不入队** + `sprite_skipped` 涨（⛔ 不静默退回缺省因子）。
 //      红 = 加性被当成别的混合 / 合成不再读状态 / 静默退回缺省。
 //
-// 纯判定部分不建机器；接线部分只建裸 `Machine`（自造 guest 代码 + 假 GpuRaster，⛔ 不要 SDL / GPU 设备）
+// 纯判定部分不建机器；接线部分只建 `Bare`（裸 X86 + 假 GpuRaster，⛔ 不要 SDL / GPU 设备）
 // ⇒ 顶层 `if(LIFT_BUILD_TESTS)` 注册 = pure 档（AGENTS.md §12.4：判据 = 注册位置）。
 #include <algorithm>
 #include <cstdint>
@@ -40,11 +40,12 @@
 #include <vector>
 
 #include "check.h"
+#include "core/com.h"
+#include "fake_x86.h"
 #include "win32-obj/d3d9.h"
 #include "win32-obj/d3d9_pipeline.h"
 #include "win32-obj/d3dx9_sprite.h"
 #include "host/gpu_raster.h"
-#include "interp/machine.h"
 #include "win32-shim/register.h"
 
 namespace {
@@ -139,19 +140,11 @@ void casePureMapping() {
 }
 
 // =====================================================================================
-// 夹具：裸 Machine + 自造 guest 代码（与既有 d3dx9-sprite-blend 接线用例同一形状）
+// 夹具：`Bare`（裸 X86 + 显式装配的 heap / SurfaceArena / ComRegistry）+ 假 GpuRaster
 // =====================================================================================
-constexpr std::uint32_t kCodeBase = 0x00401000u;
-constexpr std::uint32_t kCodeStride = 0x1000u;
-constexpr std::uint32_t kDataBase = 0x00420000u;
-constexpr std::uint32_t kDataStride = 0x1000u;
 constexpr std::uint32_t kStubPage = 0x7FF80000u;
 constexpr std::uint32_t kStubSlots = 0x1000u;
-constexpr std::uint32_t kProcDirect3DCreate9 = 0x7FF81000u;
-constexpr std::uint32_t kProcD3DXCreateSprite = 0x7FF81020u;
-constexpr std::uint32_t kProcD3DXCreateTexture = 0x7FF81040u;
-constexpr std::uint32_t kSentinel = 0xFFFFFFFFu;
-constexpr std::uint32_t kFixtureHeapBytes = 0x00100000u;
+constexpr std::uint32_t kHeapBytes = 0x00100000u;
 
 // 设备 vtable：`IDirect3DDevice9::SetRenderState` = +0xE4（与 tests/d3d9_pipeline.cpp 同一取证）。
 constexpr std::uint32_t kOffDeviceSetRenderState = 0xE4u;
@@ -162,39 +155,6 @@ constexpr std::uint32_t kOffTextureUnlockRect = 0x50u;
 constexpr std::uint32_t kOffSpriteBegin = 0x20u;
 constexpr std::uint32_t kOffSpriteDraw = 0x24u;
 constexpr std::uint32_t kOffSpriteEnd = 0x2Cu;
-
-struct Asm {
-    std::vector<std::uint8_t> b;
-    std::uint32_t ea(std::uint32_t base) const { return base + static_cast<std::uint32_t>(b.size()); }
-    void u8(std::uint8_t v) { b.push_back(v); }
-    void u32(std::uint32_t v) {
-        for (int i = 0; i < 4; ++i) u8(static_cast<std::uint8_t>((v >> (8 * i)) & 0xFF));
-    }
-    void pushImm(std::uint32_t v) {
-        u8(0x68);
-        u32(v);
-    }
-    void movEaxImm(std::uint32_t v) {
-        u8(0xB8);
-        u32(v);
-    }
-    void callRel(std::uint32_t base, std::uint32_t target) {
-        const std::uint32_t at = ea(base);
-        u8(0xE8);
-        u32(static_cast<std::uint32_t>(static_cast<std::int32_t>(target - (at + 5))));
-    }
-    void callMemEaxDisp8(std::uint8_t d) {
-        u8(0xFF);
-        u8(0x50);
-        u8(d);
-    }
-    void callMemEaxDisp32(std::uint32_t d) {
-        u8(0xFF);
-        u8(0x90);
-        u32(d);
-    }
-    void ret() { u8(0xC3); }
-};
 
 // 只记状态 / 顶点 / 纹理，不画像素、不碰 SDL 的假后端。
 // 判据 = **交给 rasterQueue 的那一份** GpuRasterState（+ 像素回归用的顶点与纹理）。
@@ -241,41 +201,45 @@ public:
     const std::uint8_t* base_ = nullptr;
 };
 
-struct Fixture {
-    lift::Machine m;
+// `HostServices::gpuRaster()` 在 `Bare` 上唯一的数据源 = presenter 的 sink
+// （与产品臂 `HostServices::gpuRaster()` 逐字同一条判据：`sink->gpuRaster()`）。
+class RasterSink final : public lift::PresentSink {
+public:
+    bool submitFrame(const lift::SurfaceArena&, const lift::GuestSurface&, std::string*) override {
+        return true;
+    }
+    lift::GpuRaster* gpuRaster() override { return raster; }
+    lift::GpuRaster* raster = nullptr;
+};
+
+struct Rig {
+    lift_fixture::Bare m;
+    lift::ComRegistry com;
     std::string err;
-    std::uint32_t code_ea = kCodeBase;
-    std::uint32_t data_ea = kDataBase;
+    RasterSink* sink = nullptr;
 
     bool boot() {
-        if (!m.initBare(&err)) return false;
-        if (!m.prepareStack(&err)) return false;
-        if (!m.heap().init(&m.mem(), m.layout().heap_base, kFixtureHeapBytes)) return false;
-        m.shims().configureStubPage(kStubPage, kStubSlots);
-        lift::registerD3D9Shims(m.shims());
-        lift::registerD3DX9Shims(m.shims());
-        if (!fixStub("d3d9", "Direct3DCreate9", kProcDirect3DCreate9)) return false;
-        if (!fixStub("d3dx9_43", "D3DXCreateSprite", kProcD3DXCreateSprite)) return false;
-        if (!fixStub("d3dx9_43", "D3DXCreateTexture", kProcD3DXCreateTexture)) return false;
+        if (!m.ok) {
+            err = m.err;
+            return false;
+        }
+        if (!m.heap.init(&m.mem, m.layout.heap_base, kHeapBytes)) return false;
+        if (!m.surfaces().init(&m.mem, m.layout.arena_base, m.layout.arena_size)) return false;
+        m.shims.configureStubPage(kStubPage, kStubSlots);
+        lift::registerD3D9Shims(m.shims);
+        lift::registerD3DX9Shims(m.shims);
+        m.cpu.com = &com;
+        sink = new RasterSink();
+        m.presenter().setSink(std::unique_ptr<lift::PresentSink>(sink));
         return true;
     }
 
-    bool fixStub(const char* module, const char* name, std::uint32_t ea) {
-        lift::ShimDef* d = m.shims().findMutable(module, name);
-        if (!d) return false;
-        d->stub_ea = ea;
-        m.cache().installShim(ea, d->id);
-        return true;
+    void setGpuRaster(lift::GpuRaster* raster) {
+        if (sink != nullptr) sink->raster = raster;
     }
 
-    std::uint32_t placeData(const void* p, std::size_t n) {
-        const std::uint32_t ea = data_ea;
-        const std::uint32_t aligned = (static_cast<std::uint32_t>(n) + 15u) & ~15u;
-        if (!m.placeData(ea, p, n, &err)) return 0;
-        data_ea += (aligned < kDataStride) ? aligned : kDataStride;
-        return ea;
-    }
-    std::uint32_t placeU32(std::uint32_t v) { return placeData(&v, 4); }
+    std::uint32_t placeData(const void* p, std::size_t n) { return m.data(p, n); }
+    std::uint32_t placeU32(std::uint32_t v) { return m.u32(v); }
     std::uint32_t placeRect(std::int32_t l, std::int32_t t, std::int32_t r, std::int32_t b) {
         const std::int32_t v[4] = {l, t, r, b};
         return placeData(v, sizeof(v));
@@ -285,46 +249,43 @@ struct Fixture {
         return placeData(v, sizeof(v));
     }
 
-    std::uint32_t runAsm(Asm& a) {
-        const std::uint32_t ea = code_ea;
-        if (!m.placeCode(ea, a.b.data(), a.b.size(), &err)) return 0;
-        code_ea += kCodeStride;
-        m.cpu().eip = ea;
-        m.cpu().esp() = m.layout().stack_top - 4u;
-        m.mem().wr32(m.cpu().esp(), kSentinel);
-        m.cpu().running = true;
-        lift::RunOptions o;
-        o.until_ea = kSentinel;
-        o.max_insns = 200000;
-        const lift::RunResult r = m.run(o);
-        if (r.reason == lift::StopReason::UntilEa) return m.cpu().eax();
-        return r.reason == lift::StopReason::Stopped || r.reason == lift::StopReason::Unimplemented ||
-                       r.reason == lift::StopReason::Trap || r.reason == lift::StopReason::ResourceExhausted
-                   ? m.cpu().eax()
-                   : 0;
+    // 按桩 EA 直调（COM 方法槽由 `ComRegistry` 发号，不走 `use()` 那张表）。
+    std::uint32_t invokeEa(std::uint32_t ea, const std::vector<std::uint32_t>& args) {
+        const lift::ShimDef* found = m.shims.byStubEa(ea);
+        if (found == nullptr) {
+            err = "未知桩地址";
+            m.ok = false;
+            return 0;
+        }
+        lift::ShimDef* def = m.shims.findMutable(found->module.c_str(), found->name.c_str());
+        const std::uint32_t n = static_cast<std::uint32_t>(args.size());
+        m.cpu.esp() = m.layout.stack_top - 8u - 4u * n;
+        m.mem.wr32(m.cpu.esp(), lift_fixture::kSentinel);
+        std::uint32_t at = m.cpu.esp() + 4u;
+        for (const std::uint32_t a : args) {
+            m.mem.wr32(at, a);
+            at += 4u;
+        }
+        m.cpu.running = true;
+        m.cpu.stop_kind = lift::HostStopKind::None;
+        m.shims.invoke(m.cpu, *def);
+        return m.cpu.eax();
     }
 
+    // guest 侧 COM 调用的形状：读 `[obj] = vtbl`，再取 `[vtbl + off]` 的桩 EA 直调。
+    // ★ vtable 偏移仍是判据（⛔ 不改成按方法名调）。
     std::uint32_t method(std::uint32_t obj, std::uint32_t offset, const std::vector<std::uint32_t>& args) {
-        const std::uint32_t vtbl = m.mem().rd32(obj);
-        Asm a;
-        a.movEaxImm(vtbl);
-        for (std::size_t i = args.size(); i > 0; --i) a.pushImm(args[i - 1]);
-        a.pushImm(obj);
-        if (offset <= 0x7Fu) {
-            a.callMemEaxDisp8(static_cast<std::uint8_t>(offset));
-        } else {
-            a.callMemEaxDisp32(offset);
-        }
-        a.ret();
-        return runAsm(a);
+        const std::uint32_t vtbl = m.mem.rd32(obj);
+        // ★ COM 方法的 `argc` **不含 this**（`ComMethod::argc` 的口径）：栈上先写 this，再写参数。
+        std::vector<std::uint32_t> with_this;
+        with_this.reserve(args.size() + 1u);
+        with_this.push_back(obj);
+        with_this.insert(with_this.end(), args.begin(), args.end());
+        return invokeEa(m.mem.rd32(vtbl + offset), with_this);
     }
 
     std::uint32_t createDirect3D() {
-        Asm a;
-        a.pushImm(lift::d3d9::kSdkVersion);
-        a.callRel(code_ea, kProcDirect3DCreate9);
-        a.ret();
-        return runAsm(a);
+        return m.invoke("d3d9", "Direct3DCreate9", {lift::d3d9::kSdkVersion});
     }
 
     struct Device {
@@ -352,14 +313,14 @@ struct Fixture {
         const std::uint32_t out_ea = placeU32(0u);
         const std::uint32_t hr = method(d3d9_obj, 0x40u, {0u, 1u, 0x00001234u, 0x44u, pp_ea, out_ea});
         LIFT_CHECK_EQ_U32(hr, lift::d3d9::kOk);
-        out->object = m.mem().rd32(out_ea);
+        out->object = m.mem.rd32(out_ea);
         LIFT_CHECK_NE_U32(out->object, 0u);
         if (out->object == 0) return false;
-        out->state = m.cpu().com->userOf(out->object);
+        out->state = m.cpu.com->userOf(out->object);
         LIFT_CHECK_NE_U32(out->state, 0u);
         if (out->state == 0) return false;
         std::string why;
-        if (!lift::d3d9::deviceInfoOfState(m.cpu(), out->state, &out->info, &why)) {
+        if (!lift::d3d9::deviceInfoOfState(m.cpu, out->state, &out->info, &why)) {
             lift_test::failf(__FILE__, __LINE__, "deviceInfoOfState 失败：%s", why.c_str());
             return false;
         }
@@ -368,13 +329,8 @@ struct Fixture {
 
     std::uint32_t createSprite(std::uint32_t device, std::uint32_t* out_obj) {
         const std::uint32_t out_ea = placeU32(0xDEADBEEFu);
-        Asm a;
-        a.pushImm(out_ea);
-        a.pushImm(device);
-        a.callRel(code_ea, kProcD3DXCreateSprite);
-        a.ret();
-        const std::uint32_t hr = runAsm(a);
-        if (out_obj) *out_obj = m.mem().rd32(out_ea);
+        const std::uint32_t hr = m.invoke("d3dx9_43", "D3DXCreateSprite", {device, out_ea});
+        if (out_obj) *out_obj = m.mem.rd32(out_ea);
         return hr;
     }
 
@@ -382,19 +338,9 @@ struct Fixture {
     std::uint32_t createTexture(std::uint32_t device, std::uint32_t w, std::uint32_t h, std::uint32_t format,
                                 std::uint32_t* out_obj) {
         const std::uint32_t out_ea = placeU32(0xDEADBEEFu);
-        Asm a;
-        a.pushImm(out_ea);
-        a.pushImm(0u);
-        a.pushImm(format);
-        a.pushImm(0u);
-        a.pushImm(1u);
-        a.pushImm(h);
-        a.pushImm(w);
-        a.pushImm(device);
-        a.callRel(code_ea, kProcD3DXCreateTexture);
-        a.ret();
-        const std::uint32_t hr = runAsm(a);
-        if (out_obj) *out_obj = m.mem().rd32(out_ea);
+        const std::uint32_t hr = m.invoke("d3dx9_43", "D3DXCreateTexture",
+                                          {device, w, h, 1u, 0u, format, 0u, out_ea});
+        if (out_obj) *out_obj = m.mem.rd32(out_ea);
         return hr;
     }
 
@@ -422,9 +368,9 @@ struct Fixture {
 };
 
 // 读**这台设备**当前生效的 27/19/20（与 sprite 合成路同一个读法）。
-bool readBlend(Fixture& f, const Fixture::Device& dev, lift::d3d9::BlendStateSnapshot* out) {
+bool readBlend(Rig& f, const Rig::Device& dev, lift::d3d9::BlendStateSnapshot* out) {
     std::string why;
-    if (!lift::d3d9::readBlendState(f.m.cpu(), dev.state, out, &why)) {
+    if (!lift::d3d9::readBlendState(f.m.cpu, dev.state, out, &why)) {
         lift_test::failf(__FILE__, __LINE__, "readBlendState 失败：%s", why.c_str());
         return false;
     }
@@ -436,7 +382,7 @@ bool readBlend(Fixture& f, const Fixture::Device& dev, lift::d3d9::BlendStateSna
 // =====================================================================================
 void caseBeginRestoresBlendState() {
     lift_test::g_current_case = "d3dx9-sprite-blend/begin-restores-blend-state";
-    Fixture f;
+    Rig f;
     if (!f.boot()) {
         lift_test::failf(__FILE__, __LINE__, "夹具 boot 失败：%s", f.err.c_str());
         return;
@@ -444,7 +390,7 @@ void caseBeginRestoresBlendState() {
     const std::uint32_t d3d9 = f.createDirect3D();
     LIFT_CHECK_NE_U32(d3d9, 0u);
     if (d3d9 == 0) return;
-    Fixture::Device dev;
+    Rig::Device dev;
     if (!f.createDevice(d3d9, 64, 64, lift::d3d9::kFmtX8R8G8B8, &dev)) return;
     std::uint32_t sprite = 0;
     LIFT_CHECK_EQ_U32(f.createSprite(dev.object, &sprite), 0u);
@@ -546,7 +492,7 @@ bool nearlyEqual(double a, double b) { return (a > b ? a - b : b - a) < 1e-6; }
 
 void casePixelTransparentTexel() {
     lift_test::g_current_case = "d3dx9-sprite-blend/pixel-transparent-texel";
-    Fixture f;
+    Rig f;
     if (!f.boot()) {
         lift_test::failf(__FILE__, __LINE__, "夹具 boot 失败：%s", f.err.c_str());
         return;
@@ -554,7 +500,7 @@ void casePixelTransparentTexel() {
     const std::uint32_t d3d9 = f.createDirect3D();
     LIFT_CHECK_NE_U32(d3d9, 0u);
     if (d3d9 == 0) return;
-    Fixture::Device dev;
+    Rig::Device dev;
     if (!f.createDevice(d3d9, 64, 64, lift::d3d9::kFmtX8R8G8B8, &dev)) return;
     std::uint32_t sprite = 0;
     LIFT_CHECK_EQ_U32(f.createSprite(dev.object, &sprite), 0u);
@@ -571,15 +517,15 @@ void casePixelTransparentTexel() {
     {
         std::uint32_t locked = 0;
         LIFT_CHECK_EQ_U32(f.textureLockRect(tex, &locked), 0u);
-        const std::uint32_t pitch = f.m.mem().rd32(locked);
-        const std::uint32_t bits = f.m.mem().rd32(locked + 4u);
+        const std::uint32_t pitch = f.m.mem.rd32(locked);
+        const std::uint32_t bits = f.m.mem.rd32(locked + 4u);
         LIFT_CHECK_NE_U32(bits, 0u);
         LIFT_CHECK_NE_U32(pitch, 0u);
         for (std::uint32_t y = 0; y < kTexH; ++y) {
             for (std::uint32_t x = 0; x < kTexW; ++x) {
                 // A8R8G8B8（内存 BGRA，小端 0xAARRGGBB）：透明黑 = 0；中心红点 = 0xFFFF0000。
                 const std::uint32_t v = (x == 8u && y == 8u) ? 0xFFFF0000u : 0x00000000u;
-                f.m.mem().wr32(bits + y * pitch + x * 4u, v);
+                f.m.mem.wr32(bits + y * pitch + x * 4u, v);
             }
         }
         LIFT_CHECK_EQ_U32(f.textureUnlockRect(tex), 0u);
@@ -591,7 +537,7 @@ void casePixelTransparentTexel() {
     LIFT_CHECK_EQ_U32(f.setRenderState(dev, lift::d3d9::kRsDestBlend, lift::d3d9::kBlendZero), 0u);  // 1
 
     CaptureRaster mock;
-    f.m.setGpuRaster(&mock);
+    f.setGpuRaster(&mock);
 
     const std::uint32_t rect_ea = f.placeRect(0, 0, static_cast<std::int32_t>(kTexW),
                                               static_cast<std::int32_t>(kTexH));
@@ -688,7 +634,7 @@ void casePixelTransparentTexel() {
 // =====================================================================================
 void caseWiring() {
     lift_test::g_current_case = "d3dx9-sprite-blend/wiring";
-    Fixture f;
+    Rig f;
     if (!f.boot()) {
         lift_test::failf(__FILE__, __LINE__, "夹具 boot 失败：%s", f.err.c_str());
         return;
@@ -696,7 +642,7 @@ void caseWiring() {
     const std::uint32_t d3d9 = f.createDirect3D();
     LIFT_CHECK_NE_U32(d3d9, 0u);
     if (d3d9 == 0) return;
-    Fixture::Device dev;
+    Rig::Device dev;
     if (!f.createDevice(d3d9, 64, 64, lift::d3d9::kFmtX8R8G8B8, &dev)) return;
     std::uint32_t sprite = 0;
     LIFT_CHECK_EQ_U32(f.createSprite(dev.object, &sprite), 0u);
@@ -714,7 +660,7 @@ void caseWiring() {
     LIFT_CHECK_EQ_U32(f.setRenderState(dev, lift::d3d9::kRsDestBlend, lift::d3d9::kBlendZero), 0u);
 
     CaptureRaster mock;
-    f.m.setGpuRaster(&mock);
+    f.setGpuRaster(&mock);
 
     // ---- ① 加性批次：引擎在 `Begin` **之后**写 19=5 / 20=2 ⇒ End 读到的必须是 5/2 ----
     //   ★ 这正是 BUG-33 的判据：如果合成路不再读设备状态（退回写死 5/6），这一条当场红。

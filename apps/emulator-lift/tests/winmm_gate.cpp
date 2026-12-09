@@ -29,8 +29,9 @@
 //   **唯一消费的那个性质**：一份 `X86` 拷贝在"非 owner、非 feeder"的宿主线程上执行。它**不**声称
 //   winmm runner 的 `fs_base` / `esp` / `thread_id` / TEB 正确（那是 `winmm-second-context` 的事）。
 //
-// ★ 为什么直接 `shims().invoke()` 而不是 `Fixture::call`：`Machine::run` 起始处会把
-//   `WindowManager` 的 owner 改回**当前线程**（`machine.cpp`）⇒ 走 `call` 就把"非 owner"这一维消掉了。
+// ★ 为什么直接 `shims.invoke()` 而不是任何 run loop：解释器 run loop 起始处会把
+//   `WindowManager` 的 owner 改回**当前线程**（`machine.cpp`）⇒ 走 `run` 就把"非 owner"这一维消掉了。
+//   ★ 批次 2c：`Bare` 本来就没有 run loop，这一维仍是判据（`windows_` 的 owner 由用例显式设）。
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -41,10 +42,9 @@
 #include <vector>
 
 #include "check.h"
-#include "fixture.h"
+#include "fake_x86.h"
 #include "win32-obj/host_thread_gate.h"
 #include "win32-obj/host_window.h"
-#include "interp/machine.h"
 #include "host/message_box.h"
 #include "host/present.h"
 #include "win32-shim/register.h"
@@ -88,23 +88,27 @@ std::thread::id foreignThreadId() {
     return id;
 }
 
-// 直接走注册表（`prepareLocked` + `GuestToken::Guard` + fn），⛔ 不经过 `Machine::run`。
-std::uint32_t invokeShim(lift::Machine& m, lift::X86& cpu, const char* module, const char* name,
+// 直接走注册表（`prepareLocked` + `GuestToken::Guard` + fn），⛔ 不经过任何 run loop。
+// ★ 批次 2c：`Bare` 的 `invoke` 固定用夹具自己的 `cpu`；这里要调一份**拷贝**（模拟另一个上下文），
+//   所以照同一栈约定铺帧，再把 `running` / `stop_kind` 按一轮 run 的起点重置。
+std::uint32_t invokeShim(lift_fixture::Bare& b, lift::X86& cpu, const char* module, const char* name,
                          std::initializer_list<std::uint32_t> args) {
-    lift::ShimDef* def = m.shims().findMutable(module, name);
+    lift::ShimDef* def = b.shims.findMutable(module, name);
     if (def == nullptr || def->fn == nullptr) {
         LIFT_CHECK(false);
         return 0;
     }
     // 主栈内铺一帧：`[esp]` = 返回地址（invoke 会读它做 trace），`[esp+4+4i]` = 参数。
-    cpu.esp() = m.layout().stack_top - 0x40u;
-    m.mem().wr32(cpu.esp(), lift_fixture::kSentinel);
+    cpu.esp() = b.layout.stack_top - 8u - 4u * static_cast<std::uint32_t>(args.size());
+    b.mem.wr32(cpu.esp(), lift_fixture::kSentinel);
     std::uint32_t at = cpu.esp() + 4u;
     for (const std::uint32_t v : args) {
-        m.mem().wr32(at, v);
+        b.mem.wr32(at, v);
         at += 4u;
     }
-    m.shims().invoke(cpu, *def);
+    cpu.running = true;
+    cpu.stop_kind = lift::HostStopKind::None;
+    b.shims.invoke(cpu, *def);
     return cpu.eax();
 }
 
@@ -124,45 +128,45 @@ void checkLoudStop(const lift::X86& cpu, const char* who) {
 int main() {
     using namespace lift_test;
 
-    // ---- 主夹具：真 `Machine` + 真 `ShimRegistry` + 假 sink；窗口在**主线程**先建好 ----
-    lift_fixture::Fixture f;
+    // ---- 主夹具：`Bare`（裸 X86 + 服务对象）+ 真 `ShimRegistry` + 假 sink；窗口在**主线程**先建好 ----
+    lift_fixture::Bare f;
     LIFT_CHECK(f.ok);
     if (!f.ok) return finish("winmm-host-ui-gate");
-    lift::registerUser32WindowShims(f.m.shims());
-    lift::registerUser32MenuShims(f.m.shims());
-    lift::registerUser32InputShims(f.m.shims());
-    lift::registerAgercShims(f.m.shims());
+    lift::registerUser32WindowShims(f.shims);
+    lift::registerUser32MenuShims(f.shims);
+    lift::registerUser32InputShims(f.shims);
+    lift::registerAgercShims(f.shims);
 
     auto* sink = new FakeGateSink();
-    f.m.presenter().setSink(std::unique_ptr<lift::PresentSink>(sink));
-    f.m.cpu().windows->createWindow("GateTest", 0x10000000u, 0, 0, 0, 1280, 720, 0);
-    const std::uint32_t msg_ea = f.zeroData(28);
+    f.presenter().setSink(std::unique_ptr<lift::PresentSink>(sink));
+    f.cpu.windows->createWindow("GateTest", 0x10000000u, 0, 0, 0, 1280, 720, 0);
+    const std::uint32_t msg_ea = f.zero(28);
     const std::uint32_t text_ea = f.cstr("gate-text");
     const std::uint32_t cap_ea = f.cstr("gate-caption");
 
     // 造"当前线程不是 owner"（★ join 之后到门调用之间不创建线程 ⇒ id 不被复用）。
-    f.m.cpu().windows->setOwnerThread(foreignThreadId());
-    f.m.cpu().windows->resetOffThread();
+    f.cpu.windows->setOwnerThread(foreignThreadId());
+    f.cpu.windows->resetOffThread();
 
     // ---- ① PeekMessageA（A 类）----
     {
         g_current_case = "winmm-host-ui-gate/loud-stop";
-        lift::X86 ctx = f.m.cpu();  // 主 cpu 的整份拷贝 = "另一个上下文"（windows != nullptr）
+        lift::X86 ctx = f.cpu;  // 主 cpu 的整份拷贝 = "另一个上下文"（windows != nullptr）
         LIFT_CHECK(ctx.windows != nullptr);  // 明确：这不是靠 null 兜底
         const int show_before = sink->show_calls;
-        invokeShim(f.m, ctx, "user32", "PeekMessageA", {msg_ea, 0u, 0u, 0u, 1u});
+        invokeShim(f, ctx, "user32", "PeekMessageA", {msg_ea, 0u, 0u, 0u, 1u});
         checkLoudStop(ctx, "peek");
-        LIFT_CHECK(f.m.windowOffThread() == 0);  // 停之前一次都没碰 wm
+        LIFT_CHECK(f.windows_.offThread() == 0);  // 停之前一次都没碰 wm
         LIFT_CHECK(sink->show_calls == show_before);
-        f.m.cpu().windows->resetOffThread();
+        f.cpu.windows->resetOffThread();
     }
 
     // ---- ② MessageBoxA（Modal）----
     {
         g_current_case = "winmm-host-ui-gate/loud-stop-modal";
-        lift::X86 ctx = f.m.cpu();
+        lift::X86 ctx = f.cpu;
         const int show_before = sink->show_calls;
-        invokeShim(f.m, ctx, "user32", "MessageBoxA", {0u, text_ea, cap_ea, 0u});
+        invokeShim(f, ctx, "user32", "MessageBoxA", {0u, text_ea, cap_ea, 0u});
         checkLoudStop(ctx, "messagebox");
         LIFT_CHECK(sink->show_calls == show_before);  // 今天（门失效时）= +1
     }
@@ -170,10 +174,10 @@ int main() {
     // ---- ③ SetCursorPos（Cursor）----
     {
         g_current_case = "winmm-host-ui-gate/loud-stop-cursor";
-        lift::X86 ctx = f.m.cpu();
+        lift::X86 ctx = f.cpu;
         const int enabled_before = sink->enabled_queries;
         const int warp_before = sink->warp_calls;
-        invokeShim(f.m, ctx, "user32", "SetCursorPos", {10u, 20u});
+        invokeShim(f, ctx, "user32", "SetCursorPos", {10u, 20u});
         checkLoudStop(ctx, "setcursorpos");
         LIFT_CHECK(sink->enabled_queries == enabled_before);  // 停必须早于"问宿主要不要挪光标"
         LIFT_CHECK(sink->warp_calls == warp_before);
@@ -182,31 +186,31 @@ int main() {
     // ---- ④ _ShowDialog@12（Modal，id=3）----
     {
         g_current_case = "winmm-host-ui-gate/loud-stop-dialog";
-        lift::X86 ctx = f.m.cpu();
+        lift::X86 ctx = f.cpu;
         const int show_before = sink->show_calls;
         const int cancel_before = sink->cancel_calls;
-        invokeShim(f.m, ctx, "agerc", "_ShowDialog@12", {3u, 0u, 0u});
+        invokeShim(f, ctx, "agerc", "_ShowDialog@12", {3u, 0u, 0u});
         checkLoudStop(ctx, "showdialog");
         LIFT_CHECK(sink->show_calls == show_before);
         LIFT_CHECK(sink->cancel_calls == cancel_before);
     }
 
-    // ---- ⑤⑥⑦ `windows == nullptr` 的三类分策（**第二个不装 sink 的 Fixture**）----
+    // ---- ⑤⑥⑦ `windows == nullptr` 的三类分策（**第二份不装 sink 的 `Bare`**）----
     {
-        lift_fixture::Fixture f2;
+        lift_fixture::Bare f2;
         LIFT_CHECK(f2.ok);
         if (!f2.ok) return finish("winmm-host-ui-gate");
-        lift::registerUser32WindowShims(f2.m.shims());
-        lift::registerUser32MenuShims(f2.m.shims());
-        lift::registerUser32InputShims(f2.m.shims());
-        const std::uint32_t msg2 = f2.zeroData(28);
+        lift::registerUser32WindowShims(f2.shims);
+        lift::registerUser32MenuShims(f2.shims);
+        lift::registerUser32InputShims(f2.shims);
+        const std::uint32_t msg2 = f2.zero(28);
 
         // ⑤ A 类 ⇒ LoudStop（reason 点名 windows）
         g_current_case = "winmm-host-ui-gate/null-wm-a";
         {
-            lift::X86 ctx = f2.m.cpu();
+            lift::X86 ctx = f2.cpu;
             ctx.windows = nullptr;
-            invokeShim(f2.m, ctx, "user32", "PeekMessageA", {msg2, 0u, 0u, 0u, 1u});
+            invokeShim(f2, ctx, "user32", "PeekMessageA", {msg2, 0u, 0u, 0u, 1u});
             checkLoudStop(ctx, "null-wm-a");
             LIFT_CHECK(ctx.stop_why != nullptr && std::strstr(ctx.stop_why, "windows") != nullptr);
         }
@@ -214,10 +218,10 @@ int main() {
         // ⑥ Modal ⇒ Allowed（running 仍真 + 返回默认值；没有 sink ⇒ headless 分支）
         g_current_case = "winmm-host-ui-gate/null-wm-modal";
         {
-            lift::X86 ctx = f2.m.cpu();
+            lift::X86 ctx = f2.cpu;
             ctx.windows = nullptr;
             const std::uint32_t got =
-                invokeShim(f2.m, ctx, "user32", "MessageBoxA", {0u, 0u, 0u, 0u});
+                invokeShim(f2, ctx, "user32", "MessageBoxA", {0u, 0u, 0u, 0u});
             LIFT_CHECK(ctx.running);  // Allowed：落回今天的行为
             LIFT_CHECK(ctx.stop_why == nullptr);
             const lift::ModalSpec spec = lift::makeMessageBoxSpec(0u, std::string(), std::string());
@@ -227,9 +231,9 @@ int main() {
         // ⑦ Cursor ⇒ LoudStop（不落到 requireWindows 的 abort）
         g_current_case = "winmm-host-ui-gate/null-wm-cursor";
         {
-            lift::X86 ctx = f2.m.cpu();
+            lift::X86 ctx = f2.cpu;
             ctx.windows = nullptr;
-            invokeShim(f2.m, ctx, "user32", "SetCursorPos", {10u, 20u});
+            invokeShim(f2, ctx, "user32", "SetCursorPos", {10u, 20u});
             checkLoudStop(ctx, "null-wm-cursor");
             LIFT_CHECK(ctx.stop_why != nullptr && std::strstr(ctx.stop_why, "windows") != nullptr);
         }
@@ -238,11 +242,11 @@ int main() {
         //   ⇒ **LoudStop**。★ 这是设计 §2.6 的 winmm 列；null 分支的 Modal-Allowed 只给主线程。
         g_current_case = "winmm-host-ui-gate/winmm-null-wm-modal";
         {
-            lift::X86 ctx = f2.m.cpu();
+            lift::X86 ctx = f2.cpu;
             ctx.windows = nullptr;
             ctx.guest_thread_is_main = false;
             const std::uint32_t got =
-                invokeShim(f2.m, ctx, "user32", "MessageBoxA", {0u, 0u, 0u, 0u});
+                invokeShim(f2, ctx, "user32", "MessageBoxA", {0u, 0u, 0u, 0u});
             checkLoudStop(ctx, "winmm-null-wm-modal");
             LIFT_CHECK(got == 0u);  // LoudStop 返回 0（⛔ 不走 headless 默认值）
         }
@@ -252,11 +256,11 @@ int main() {
         //   ⇒ 删掉 ⓪ 后 ② 会放行（Allowed）；有 ⓪ 才 LoudStop，且 reason 必须是 ⓪ 的那一条。
         g_current_case = "winmm-host-ui-gate/winmm-offthread-a";
         {
-            lift::X86 ctx = f2.m.cpu();
+            lift::X86 ctx = f2.cpu;
             LIFT_CHECK(ctx.windows != nullptr);
             LIFT_CHECK(ctx.windows->onOwnerThread());  // 主线程是 owner ⇒ 没 ⓪ 就会走 ② 的 Allowed
             ctx.guest_thread_is_main = false;
-            invokeShim(f2.m, ctx, "user32", "PeekMessageA", {msg2, 0u, 0u, 0u, 1u});
+            invokeShim(f2, ctx, "user32", "PeekMessageA", {msg2, 0u, 0u, 0u, 1u});
             checkLoudStop(ctx, "winmm-offthread-a");
             LIFT_CHECK(ctx.stop_why != nullptr &&
                        std::strcmp(ctx.stop_why, lift::kHostGateOffThreadWhy) == 0);

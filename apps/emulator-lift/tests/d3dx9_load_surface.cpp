@@ -29,9 +29,9 @@
 
 #include "check.h"
 #include "core/com.h"
-#include "win32-obj/d3d9.h"
-#include "interp/machine.h"
+#include "fake_x86.h"
 #include "core/surface.h"
+#include "win32-obj/d3d9.h"
 #include "win32-shim/d3dx9_surface.h"
 #include "win32-shim/register.h"
 
@@ -42,38 +42,9 @@ using lift::d3d9::SurfaceCopyResult;
 
 constexpr std::uint32_t kStubPage = 0x7FF80000u;
 constexpr std::uint32_t kStubSlots = 0x1000u;
-constexpr std::uint32_t kProcLoadSurface = 0x7FF81000u;
-constexpr std::uint32_t kCodeBase = 0x00401000u;
-constexpr std::uint32_t kCodeStride = 0x1000u;
-constexpr std::uint32_t kDataBase = 0x00420000u;
-constexpr std::uint32_t kDataStride = 0x1000u;
-constexpr std::uint32_t kFixtureHeapBytes = 0x00100000u;
-constexpr std::uint32_t kSentinel = 0xFFFFFFFFu;
+constexpr std::uint32_t kHeapBytes = 0x00100000u;
 // D3DX_DEFAULT（调用点 0x4A3E4E 实测 push 0FFFFFFFFh；1:1 拷贝里它不参与采样）
 constexpr std::uint32_t kFilterDefault = 0xFFFFFFFFu;
-
-// 最小机器码装配器（push imm32 / call rel32 / ret）
-struct Asm {
-    std::uint32_t base = 0;
-    std::vector<std::uint8_t> bytes;
-
-    explicit Asm(std::uint32_t code_ea) : base(code_ea) {}
-    std::uint32_t currentEa() const { return base + static_cast<std::uint32_t>(bytes.size()); }
-    void u8(std::uint8_t v) { bytes.push_back(v); }
-    void u32(std::uint32_t v) {
-        for (int i = 0; i < 4; ++i) u8(static_cast<std::uint8_t>((v >> (8 * i)) & 0xFFu));
-    }
-    void pushImm(std::uint32_t v) {
-        u8(0x68);
-        u32(v);
-    }
-    void callRel(std::uint32_t target) {
-        const std::int32_t rel = static_cast<std::int32_t>(target - (currentEa() + 5u));
-        u8(0xE8);
-        u32(static_cast<std::uint32_t>(rel));
-    }
-    void ret() { u8(0xC3); }
-};
 
 struct Surf {
     std::uint32_t object = 0;
@@ -88,24 +59,27 @@ struct Surf {
 };
 
 struct Rig {
-    lift::Machine m;
+    lift_fixture::Bare m;
+    lift::ComRegistry com;
     std::string err;
     bool ok = false;
     std::uint32_t device = 0;
     std::uint32_t device_state = 0;
-    std::uint32_t stub = 0;
-    std::uint32_t code_ea = kCodeBase;
-    std::uint32_t data_ea = kDataBase;
 
     bool boot() {
-        if (!m.initBare(&err)) return false;
-        if (!m.prepareStack(&err)) return false;
-        if (!m.heap().init(&m.mem(), m.layout().heap_base, kFixtureHeapBytes)) return false;
-        m.shims().configureStubPage(kStubPage, kStubSlots);
-        lift::registerD3D9Shims(m.shims());
-        lift::registerD3DX9Shims(m.shims());
+        if (!m.ok) {
+            err = m.err;
+            return false;
+        }
+        if (!m.heap.init(&m.mem, m.layout.heap_base, kHeapBytes)) return false;
+        // ★ 产品装配会建 SurfaceArena；`Bare` 需要显式装配（本用例的像素就在里面）。
+        if (!m.surfaces().init(&m.mem, m.layout.arena_base, m.layout.arena_size)) return false;
+        m.shims.configureStubPage(kStubPage, kStubSlots);
+        lift::registerD3D9Shims(m.shims);
+        lift::registerD3DX9Shims(m.shims);
         // ★ 与生产装配同形：派生缺口表也接进来（本步实现前，这条导出就在那张表里 = addUnimplemented）。
-        lift::registerImportGaps(m.shims());
+        lift::registerImportGaps(m.shims);
+        m.cpu.com = &com;
         lift::d3d9::CreateRequest req;
         req.device_type = lift::d3d9::kDevTypeHal;
         req.behavior_flags = 0x44u;
@@ -113,34 +87,21 @@ struct Rig {
         req.present.height = 8u;
         req.present.format = lift::d3d9::kFmtX8R8G8B8;
         req.present.windowed = true;
-        device_state = lift::d3d9::createDeviceState(m.cpu(), req, &err);
+        device_state = lift::d3d9::createDeviceState(m.cpu, req, &err);
         if (device_state == 0) return false;
         // 只要一个非空方法表（createObject 拒绝空 vtable）；本夹具从不按 vtable 调设备。
         const std::vector<lift::ComMethod> slots = {{0u, "GetCaps", lift::Conv::Stdcall, 1, nullptr}};
-        device = m.cpu().com->createObject(m.cpu(), "IDirect3DDevice9", slots, device_state);
+        device = m.cpu.com->createObject(m.cpu, "IDirect3DDevice9", slots, device_state);
         if (device == 0) return false;
-        lift::ShimDef* def = m.shims().findMutable("d3dx9_43", "D3DXLoadSurfaceFromSurface");
-        if (def == nullptr) {
+        if (m.shims.findMutable("d3dx9_43", "D3DXLoadSurfaceFromSurface") == nullptr) {
             err = "shim 没注册：d3dx9_43!D3DXLoadSurfaceFromSurface";
             return false;
         }
-        def->stub_ea = kProcLoadSurface;
-        m.cache().installShim(kProcLoadSurface, def->id);
-        stub = kProcLoadSurface;
         ok = true;
         return true;
     }
 
-    std::uint32_t placeData(const void* p, std::size_t n) {
-        const std::uint32_t ea = data_ea;
-        const std::uint32_t aligned = (static_cast<std::uint32_t>(n) + 15u) & ~15u;
-        if (!m.placeData(ea, p, n, &err)) {
-            ok = false;
-            return 0;
-        }
-        data_ea += aligned < kDataStride ? aligned : kDataStride;
-        return ea;
-    }
+    std::uint32_t placeData(const void* p, std::size_t n) { return m.data(p, n); }
     std::uint32_t placeRect(std::int32_t l, std::int32_t t, std::int32_t r, std::int32_t b) {
         const std::int32_t v[4] = {l, t, r, b};
         return placeData(v, sizeof(v));
@@ -151,18 +112,18 @@ struct Rig {
     bool makeSurface(std::uint32_t w, std::uint32_t h, std::uint32_t format, Surf* out) {
         std::string why;
         const std::uint32_t state =
-            lift::d3d9::createTextureState(m.cpu(), device, w, h, 1u, 0u, format, 2u, &why);
+            lift::d3d9::createTextureState(m.cpu, device, w, h, 1u, 0u, format, 2u, &why);
         if (state == 0) {
             err = why;
             return false;
         }
-        const std::uint32_t object = lift::createD3dxSurfaceObject(m.cpu(), state, 0, nullptr);
+        const std::uint32_t object = lift::createD3dxSurfaceObject(m.cpu, state, 0, nullptr);
         if (object == 0) {
             err = "createD3dxSurfaceObject 失败";
             return false;
         }
         lift::d3d9::TextureInfo info;
-        if (!lift::d3d9::surfaceInfoOfState(m.cpu(), state, &info, &why)) {
+        if (!lift::d3d9::surfaceInfoOfState(m.cpu, state, &info, &why)) {
             err = why;
             return false;
         }
@@ -184,53 +145,37 @@ struct Rig {
 
     struct Call {
         std::uint32_t hr = 0;
-        lift::RunResult run;
     };
 
-    // 从 guest 代码调 8 个参数的导出（stdcall；参数逆序压栈）。
+    // 直调 8 个参数的导出（stdcall；参数按源码顺序写 `[esp+4..]`）。
+    // ★ 每次调用前按一轮 run 的起点重置 `running` / `stop_kind`；返回后由调用方用
+    //   `m.cpu.running` 判"可继续"、用 `stop_kind == Trap` 判响亮停。
     Call loadSurface(const Surf& src, std::uint32_t src_rect_ea, const Surf& dst, std::uint32_t dst_rect_ea,
                      std::uint32_t filter, std::uint32_t color_key) {
         Call out;
-        const std::uint32_t code = code_ea;
-        code_ea += kCodeStride;
-        Asm a(code);
-        const std::uint32_t args[8] = {dst.object, 0u /*destPalette*/, dst_rect_ea,
-                                       src.object, 0u /*srcPalette*/,  src_rect_ea,
-                                       filter,      color_key};
-        for (int i = 7; i >= 0; --i) a.pushImm(args[i]);
-        a.callRel(stub);
-        a.ret();
-        if (!m.placeCode(code, a.bytes.data(), a.bytes.size(), &err)) {
-            ok = false;
-            return out;
-        }
-        m.cpu().eip = code;
-        m.cpu().esp() = m.layout().stack_top - 4u;
-        m.mem().wr32(m.cpu().esp(), kSentinel);
-        m.cpu().running = true;
-        lift::RunOptions o;
-        o.until_ea = kSentinel;
-        o.max_insns = 200000;
-        out.run = m.run(o);
-        out.hr = m.cpu().eax();
+        m.cpu.running = true;
+        m.cpu.stop_kind = lift::HostStopKind::None;
+        out.hr = m.invoke("d3dx9_43", "D3DXLoadSurfaceFromSurface",
+                          {dst.object, 0u /*destPalette*/, dst_rect_ea, src.object, 0u /*srcPalette*/,
+                           src_rect_ea, filter, color_key});
         return out;
     }
 
     void fill32(const Surf& s, std::uint32_t value) {
         for (std::uint32_t y = 0; y < s.height; ++y)
             for (std::uint32_t x = 0; x < s.width; ++x)
-                m.mem().wr32(s.ea + y * s.pitch + x * 4u, value);
+                m.mem.wr32(s.ea + y * s.pitch + x * 4u, value);
     }
     void fill16(const Surf& s, std::uint16_t value) {
         for (std::uint32_t y = 0; y < s.height; ++y)
             for (std::uint32_t x = 0; x < s.width; ++x)
-                m.mem().wr16(s.ea + y * s.pitch + x * 2u, value);
+                m.mem.wr16(s.ea + y * s.pitch + x * 2u, value);
     }
     std::uint32_t pixel32(const Surf& s, std::uint32_t x, std::uint32_t y) const {
-        return m.mem().rd32(s.ea + y * s.pitch + x * 4u);
+        return m.mem.rd32(s.ea + y * s.pitch + x * 4u);
     }
     std::uint16_t pixel16(const Surf& s, std::uint32_t x, std::uint32_t y) const {
-        return m.mem().rd16(s.ea + y * s.pitch + x * 2u);
+        return m.mem.rd16(s.ea + y * s.pitch + x * 2u);
     }
 };
 
@@ -259,7 +204,7 @@ void caseRectSemantics() {
     // 源：每像素都不同（R/B 位置给可辨认的值；含 alpha ⇒ 通道换序也能被抓到）。
     for (std::uint32_t y = 0; y < src.height; ++y)
         for (std::uint32_t x = 0; x < src.width; ++x)
-            r.m.mem().wr32(src.ea + y * src.pitch + x * 4u, 0xA1000000u | (y << 8) | (x + 1u));
+            r.m.mem.wr32(src.ea + y * src.pitch + x * 4u, 0xA1000000u | (y << 8) | (x + 1u));
     r.fill32(dst, kDstSentinel);
 
     // 源 3×2（半开 [1,4)×[1,3)）→ 目标 (2,2)。
@@ -267,7 +212,7 @@ void caseRectSemantics() {
     const std::uint32_t dst_rect = r.placeRect(2, 2, 5, 4);
     const Rig::Call c = r.loadSurface(src, src_rect, dst, dst_rect, kFilterDefault, 0u);
     LIFT_CHECK_EQ_U32(c.hr, lift::d3d9::kOk);
-    LIFT_CHECK(c.run.reason == lift::StopReason::UntilEa);
+    LIFT_CHECK(r.m.cpu.running);  // 契约错不改变执行面
     bool rect_ok = true;
     for (std::uint32_t y = 0; y < dst.height; ++y) {
         for (std::uint32_t x = 0; x < dst.width; ++x) {
@@ -288,7 +233,7 @@ void caseRectSemantics() {
     r.fill32(dst, kDstSentinel);
     const Rig::Call full = r.loadSurface(src, 0u, dst, 0u, kFilterDefault, 0u);
     LIFT_CHECK_EQ_U32(full.hr, lift::d3d9::kOk);
-    LIFT_CHECK(full.run.reason == lift::StopReason::UntilEa);
+    LIFT_CHECK(r.m.cpu.running);
     bool full_ok = true;
     for (std::uint32_t y = 0; y < src.height; ++y) {
         for (std::uint32_t x = 0; x < src.width; ++x) {
@@ -307,7 +252,7 @@ void caseRectSemantics() {
     const std::uint32_t dst_full = r.placeRect(0, 0, 6, 5);
     const Rig::Call src_null = r.loadSurface(src, 0u, dst, dst_full, kFilterDefault, 0u);
     LIFT_CHECK_EQ_U32(src_null.hr, lift::d3d9::kOk);
-    LIFT_CHECK(src_null.run.reason == lift::StopReason::UntilEa);
+    LIFT_CHECK(r.m.cpu.running);
     bool src_null_ok = true;
     for (std::uint32_t y = 0; y < src.height; ++y) {
         for (std::uint32_t x = 0; x < src.width; ++x) {
@@ -336,7 +281,7 @@ void caseContract() {
     r.fill32(src, 0xA1B2C3D4u);
     r.fill32(dst, kDstSentinel);
     const std::uint32_t dst_full = r.placeRect(0, 0, 6, 5);
-    const std::uint32_t traps_before = r.m.cpu().shim.unimplemented_calls;
+    const std::uint32_t traps_before = r.m.cpu.shim.unimplemented_calls;
 
     struct Bad {
         const char* what;
@@ -359,7 +304,7 @@ void caseContract() {
             lift_test::failf(__FILE__, __LINE__, "%s：hr=0x%08X，应为 D3DERR_INVALIDCALL", b.what, c.hr);
             continue;
         }
-        if (c.run.reason != lift::StopReason::UntilEa) {
+        if (!r.m.cpu.running) {
             lift_test::failf(__FILE__, __LINE__, "%s：机器停了（契约错必须可继续）", b.what);
             continue;
         }
@@ -372,7 +317,7 @@ void caseContract() {
     // rect 指针不可读 ⇒ 同样是契约错（读不到就没有"整幅"这个缺省）。
     const Rig::Call bad_ptr = r.loadSurface(src, 0x00000010u, dst, dst_full, kFilterDefault, 0u);
     LIFT_CHECK_EQ_U32(bad_ptr.hr, lift::d3d9::kInvalidCall);
-    LIFT_CHECK(bad_ptr.run.reason == lift::StopReason::UntilEa);
+    LIFT_CHECK(r.m.cpu.running);
     LIFT_CHECK(allPixel32(r, dst, kDstSentinel));
 
     // ---- 洞 2：`src_surface == dst_surface` ⇒ D3DERR_INVALIDCALL ----
@@ -383,11 +328,11 @@ void caseContract() {
     const std::uint32_t self_dst = r.placeRect(1, 1, 6, 5);
     const Rig::Call self = r.loadSurface(dst, self_src, dst, self_dst, kFilterDefault, 0u);
     LIFT_CHECK_EQ_U32(self.hr, lift::d3d9::kInvalidCall);
-    LIFT_CHECK(self.run.reason == lift::StopReason::UntilEa);  // 契约错必须可继续
+    LIFT_CHECK(r.m.cpu.running);  // 契约错必须可继续
     LIFT_CHECK(allPixel32(r, dst, kDstSentinel));              // 目标一字节不变
     // 这些全是"可继续的失败"：不许记成 unimplemented / 不许 trap。
-    LIFT_CHECK_EQ_U32(r.m.cpu().shim.unimplemented_calls, traps_before);
-    LIFT_CHECK(r.m.cpu().stop_why == nullptr || std::strlen(r.m.cpu().stop_why) == 0);
+    LIFT_CHECK_EQ_U32(r.m.cpu.shim.unimplemented_calls, traps_before);
+    LIFT_CHECK(r.m.cpu.stop_why == nullptr || std::strlen(r.m.cpu.stop_why) == 0);
 }
 
 // ---------------------------------------------------------------------------------------
@@ -448,7 +393,7 @@ void caseFormatPairs() {
     if (!r.ok) return;
     for (std::uint32_t y = 0; y < src.height; ++y)
         for (std::uint32_t x = 0; x < src.width; ++x)
-            r.m.mem().wr16(src.ea + y * src.pitch + x * 2u,
+            r.m.mem.wr16(src.ea + y * src.pitch + x * 2u,
                            static_cast<std::uint16_t>(0x8000u | (y << 8) | (x + 1u)));
     r.fill16(dst, 0xBEEFu);
     // 半开 [1,3)×[1,3)（2×2）→ 目标 (2,0)
@@ -483,7 +428,7 @@ void caseFormatPairs() {
     if (!r2.ok) return;
     r2.fill32(dst32, kDstSentinel);
     const Rig::Call bad = r2.loadSurface(src16, 0u, dst32, 0u, kFilterDefault, 0u);
-    LIFT_CHECK(bad.run.reason == lift::StopReason::Trap);
+    LIFT_CHECK(!r2.m.cpu.running && r2.m.cpu.stop_kind == lift::HostStopKind::Trap);
     LIFT_CHECK(bad.hr != lift::d3d9::kOk);
     LIFT_CHECK(allPixel32(r2, dst32, kDstSentinel));
 
@@ -501,10 +446,10 @@ void caseFormatPairs() {
     // 源顶字节 = 0（X8 的合法读数：这一字节不携带信息），RGB 给可辨认值。
     for (std::uint32_t y = 0; y < x8.height; ++y)
         for (std::uint32_t x = 0; x < x8.width; ++x)
-            r3.m.mem().wr32(x8.ea + y * x8.pitch + x * 4u, 0x00A1B2C3u);
+            r3.m.mem.wr32(x8.ea + y * x8.pitch + x * 4u, 0x00A1B2C3u);
     r3.fill32(a8, kDstSentinel);
     const Rig::Call x8_to_a8 = r3.loadSurface(x8, 0u, a8, 0u, kFilterDefault, 0u);
-    LIFT_CHECK(x8_to_a8.run.reason == lift::StopReason::Trap);
+    LIFT_CHECK(!r3.m.cpu.running && r3.m.cpu.stop_kind == lift::HostStopKind::Trap);
     LIFT_CHECK(x8_to_a8.hr != lift::d3d9::kOk);
     LIFT_CHECK(allPixel32(r3, a8, kDstSentinel));  // ⛔ 不许"填一个 0xFF 继续跑"
     // 反方向（A8 → X8 = 丢 alpha）**仍然允许**：逐字节直拷，顶字节原样照抄（丢信息 ≠ 造信息）。
@@ -517,7 +462,7 @@ void caseFormatPairs() {
     r3.fill32(x8_dst, kDstSentinel);
     const Rig::Call a8_to_x8 = r3.loadSurface(a8_src, 0u, x8_dst, 0u, kFilterDefault, 0u);
     LIFT_CHECK_EQ_U32(a8_to_x8.hr, lift::d3d9::kOk);
-    LIFT_CHECK(a8_to_x8.run.reason == lift::StopReason::UntilEa);
+    LIFT_CHECK(r3.m.cpu.running);
     LIFT_CHECK(allPixel32(r3, x8_dst, 0xA1B2C3D4u));  // 顶字节照抄（X8 一侧不携带信息）
 }
 
@@ -538,13 +483,13 @@ void caseOneToOne() {
     r.fill32(dst, kDstSentinel);
     const Rig::Call c = r.loadSurface(src, r.placeRect(1, 1, 3, 3), dst, r.placeRect(0, 0, 3, 3),
                                       kFilterDefault, 0u);
-    LIFT_CHECK(c.run.reason == lift::StopReason::Trap);
+    LIFT_CHECK(!r.m.cpu.running && r.m.cpu.stop_kind == lift::HostStopKind::Trap);
     LIFT_CHECK(c.hr != lift::d3d9::kOk);
     LIFT_CHECK(allPixel32(r, dst, kDstSentinel));
-    LIFT_CHECK(r.m.cpu().stop_why != nullptr);
-    if (r.m.cpu().stop_why != nullptr) {
+    LIFT_CHECK(r.m.cpu.stop_why != nullptr);
+    if (r.m.cpu.stop_why != nullptr) {
         // 停机原因必须点名这条导出（否则"停在哪"只能靠翻 stderr）。
-        LIFT_CHECK(std::string(r.m.cpu().stop_why) == "unimplemented D3DX9 call");
+        LIFT_CHECK(std::string(r.m.cpu.stop_why) == "unimplemented D3DX9 call");
     }
 }
 
@@ -566,7 +511,7 @@ void caseColorKey() {
     r.fill32(src, 0xA1B2C3D4u);
     r.fill32(dst, kDstSentinel);
     const Rig::Call c = r.loadSurface(src, 0u, dst, 0u, kFilterDefault, 0xFF00FF00u);
-    LIFT_CHECK(c.run.reason == lift::StopReason::Trap);
+    LIFT_CHECK(!r.m.cpu.running && r.m.cpu.stop_kind == lift::HostStopKind::Trap);
     LIFT_CHECK(c.hr != lift::d3d9::kOk);
     LIFT_CHECK(allPixel32(r, dst, kDstSentinel));
 
@@ -574,7 +519,7 @@ void caseColorKey() {
     //   ★ 直接调语义层读 `why`：guest 侧的 `stop_why` 只有 "unimplemented D3DX9 call"（不含理由）。
     std::string why;
     const lift::d3d9::SurfaceCopyResult res =
-        lift::d3d9::copySurfaceRect(r.m.cpu(), src.object, 0u, dst.object, 0u, 0xFF00FF00u, &why);
+        lift::d3d9::copySurfaceRect(r.m.cpu, src.object, 0u, dst.object, 0u, 0xFF00FF00u, &why);
     LIFT_CHECK(res == lift::d3d9::SurfaceCopyResult::Unsupported);
     LIFT_CHECK(why.find("本期未实现") != std::string::npos);
     LIFT_CHECK(why.find("ARGB") != std::string::npos);

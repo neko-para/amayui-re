@@ -620,7 +620,7 @@ target_link_libraries(lift-guest-call PRIVATE lift-session)
 add_test(NAME guest-call COMMAND lift-guest-call)
 
 add_executable(lift-host-window tests/host_window.cpp)
-target_link_libraries(lift-host-window PRIVATE lift-session)
+target_link_libraries(lift-host-window PRIVATE amayui-runtime)
 add_test(NAME host-window COMMAND lift-host-window)
 
 add_executable(lift-user32-window tests/user32_window.cpp)
@@ -773,7 +773,7 @@ add_test(NAME ddraw COMMAND lift-ddraw)
 #       IDirectSound8 / IDirectSoundBuffer8 的取证槽；`Lock` 给**真 guest 内存**（引擎往里写 PCM）、
 #       `Unlock` / `Play` 记账，日志里能断言"累计 PCM 字节 / Play 了几次"（见 tests/dsound.cpp）。
 add_executable(lift-dsound tests/dsound.cpp)
-target_link_libraries(lift-dsound PRIVATE lift-session)
+target_link_libraries(lift-dsound PRIVATE amayui-runtime)
 add_test(NAME dsound COMMAND lift-dsound)
 
 # ---- pure：方案 D 的音频设备模型（逐缓冲格式 / 通知次序 / dump / 喂料身份；不碰 SDL 设备）----
@@ -854,7 +854,7 @@ target_link_libraries(lift-log-policy PRIVATE amayui-runtime)
 add_test(NAME log-policy COMMAND lift-log-policy)
 
 add_executable(lift-quartz-video tests/quartz_video.cpp)
-target_link_libraries(lift-quartz-video PRIVATE lift-session)
+target_link_libraries(lift-quartz-video PRIVATE amayui-runtime)
 add_test(NAME quartz-video COMMAND lift-quartz-video)
 
 # ---- pure：文件与路径族（S6；临时目录，不碰游戏）----
@@ -875,7 +875,7 @@ add_test(NAME bundle-layer COMMAND lift-bundle-layer)
 # ---- pure：本轮从 stub 变真实现的四族（M1c）----
 # ★ 判据是 A5（七族内的导入不许是 stub）：每族一组行为夹具，见 tests/*_ext.cpp 的文件头。
 add_executable(lift-sync-ext tests/sync_ext.cpp)
-target_link_libraries(lift-sync-ext PRIVATE lift-session)
+target_link_libraries(lift-sync-ext PRIVATE amayui-runtime)
 add_test(NAME sync-ext COMMAND lift-sync-ext)
 
 add_executable(lift-file-path-ext tests/file_path_ext.cpp)
@@ -1235,7 +1235,7 @@ add_test(NAME d3d9-mip COMMAND lift-d3d9-mip)
 #   ⛔ 它曾是 `register_import_gaps.cpp` 里「M3 · 3D 不做」的一条；按微软文档是 2D blit ⇒ 真实现。
 # =====================================================================================
 add_executable(lift-d3dx9-load-surface tests/d3dx9_load_surface.cpp)
-target_link_libraries(lift-d3dx9-load-surface PRIVATE lift-session)
+target_link_libraries(lift-d3dx9-load-surface PRIVATE amayui-runtime)
 add_test(NAME d3dx9-load-surface COMMAND lift-d3dx9-load-surface)
 
 # ---- pure：帧导出**每帧失败**不拖住 Present / 计数 / warn 只一次 / 成功路径照旧 ----
@@ -2057,7 +2057,7 @@ endif()
 #      `amayui-cli` 时 undefined（2026-11-18 实测）。
 # =====================================================================================
 add_executable(lift-d3dx9-effect tests/d3dx9_effect.cpp)
-target_link_libraries(lift-d3dx9-effect PRIVATE lift-session)
+target_link_libraries(lift-d3dx9-effect PRIVATE amayui-runtime)
 add_test(NAME d3dx9-effect COMMAND lift-d3dx9-effect)
 set_tests_properties(d3dx9-effect PROPERTIES
     ENVIRONMENT "LIFT_AGE_EXE=${AGE_SECTFIX_EXE}" SKIP_RETURN_CODE 77)
@@ -2270,7 +2270,7 @@ endif()
 # =====================================================================================
 if(LIFT_BUILD_TESTS)
     add_executable(lift-d3dx9-sprite-blend tests/d3dx9_sprite_blend.cpp)
-    target_link_libraries(lift-d3dx9-sprite-blend PRIVATE lift-session)
+    target_link_libraries(lift-d3dx9-sprite-blend PRIVATE amayui-runtime)
     add_test(NAME d3dx9-sprite-blend COMMAND lift-d3dx9-sprite-blend)
 endif()
 
@@ -2514,7 +2514,7 @@ if(LIFT_BUILD_TESTS)
     add_test(NAME message-pump COMMAND lift-message-pump)
 
     add_executable(lift-winmm-host-ui-gate tests/winmm_gate.cpp)
-    target_link_libraries(lift-winmm-host-ui-gate PRIVATE lift-session)
+    target_link_libraries(lift-winmm-host-ui-gate PRIVATE amayui-runtime)
     add_test(NAME winmm-host-ui-gate COMMAND lift-winmm-host-ui-gate)
 
     # ---- winmm 定时器服务（设计 v2 §1.3/§1.4/§7.2 的 P1；`REQ-01M8VEKNFFZZVD3T683E6Z495D`）----
@@ -2533,7 +2533,7 @@ if(LIFT_BUILD_TESTS)
     #   ② 把 kill 的等待上界改成"立即到期" ⇒ `kill-timeout` 的 `elapsed_ms` 下界红；
     #   ③ 把 `stop()` 的有界等待改成无界 ⇒ `winmm-stop-bound` 的子进程退出码 != 6（看门狗 7）。
     add_executable(lift-winmm-timer-service tests/winmm_timer.cpp)
-    target_link_libraries(lift-winmm-timer-service PRIVATE lift-session)
+    target_link_libraries(lift-winmm-timer-service PRIVATE amayui-runtime)
     add_test(NAME winmm-timer-service COMMAND lift-winmm-timer-service)
 
     add_executable(lift-winmm-stop-bound tests/winmm_stop_bound.cpp)
@@ -2570,7 +2570,7 @@ if(LIFT_BUILD_TESTS)
     #     全 0。★ P3-6：断言计数前先在 winmm TEB 的 `fs:[0]` 铺合法 record 链（空链不计数）。
     # ★ 顶层 `if(LIFT_BUILD_TESTS)`（`cmakeTestTier()` 透明 ⇒ **pure** 档）；零资产。
     add_executable(lift-seh-second-context tests/seh_second_context.cpp)
-    target_link_libraries(lift-seh-second-context PRIVATE lift-session)
+    target_link_libraries(lift-seh-second-context PRIVATE amayui-runtime)
     add_test(NAME seh-second-context COMMAND lift-seh-second-context)
 
     # ---- 跨宿主线程的 guest CRITICAL_SECTION 真阻塞（设计 v2 §2.4 / §7.2；P3 的 C-2）----
