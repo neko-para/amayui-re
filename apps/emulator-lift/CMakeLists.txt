@@ -778,7 +778,7 @@ add_test(NAME dsound COMMAND lift-dsound)
 
 # ---- pure：方案 D 的音频设备模型（逐缓冲格式 / 通知次序 / dump / 喂料身份；不碰 SDL 设备）----
 add_executable(lift-audio tests/audio.cpp)
-target_link_libraries(lift-audio PRIVATE lift-session)
+target_link_libraries(lift-audio PRIVATE amayui-runtime)
 add_test(NAME audio-device COMMAND lift-audio)
 
 # ---- pure 的机械部分总是跑；`LIFT_AGE_EXE` **无条件**注入（语料假定在场）----
@@ -1977,7 +1977,7 @@ set_tests_properties(lift-closure-imm32 PROPERTIES SKIP_RETURN_CODE 77)
 #   `ctest --test-dir out -R audio-sdl-device --output-on-failure`。
 # =====================================================================================
 add_executable(lift-aot-audio-flags tests/aot_audio_flags.cpp)
-target_link_libraries(lift-aot-audio-flags PRIVATE lift-session)
+target_link_libraries(lift-aot-audio-flags PRIVATE amayui-runtime)
 add_test(NAME aot-audio-flags COMMAND lift-aot-audio-flags)
 
 # ---- `--sound` / `--audio` / `--audio-dump` 的**接线**（洞 4/5/6/7 的机械判据）-------------
@@ -2040,7 +2040,7 @@ set_tests_properties(aot-token-summary PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30
 
 if(DEFINED ENV{LIFT_AUDIO_SDL_DEVICE})
     add_executable(lift-audio-sdl-device tests/audio_sdl_device.cpp)
-    target_link_libraries(lift-audio-sdl-device PRIVATE lift-session)
+    target_link_libraries(lift-audio-sdl-device PRIVATE amayui-runtime)
     add_test(NAME audio-sdl-device COMMAND lift-audio-sdl-device)
     set_tests_properties(audio-sdl-device PROPERTIES SKIP_RETURN_CODE 77)
 endif()
@@ -2557,7 +2557,7 @@ if(LIFT_BUILD_TESTS)
     # ★ 顶层 `if(LIFT_BUILD_TESTS)`（`cmakeTestTier()` 把该 if 当透明 ⇒ **pure** 档；
     #   `AGENTS.md` §12.4 的判据 = 注册位置）；零资产：只 spawn 一条宿主线程，不碰 GPU / 安装树。
     add_executable(lift-winmm-second-context tests/winmm_context.cpp)
-    target_link_libraries(lift-winmm-second-context PRIVATE lift-session)
+    target_link_libraries(lift-winmm-second-context PRIVATE amayui-runtime)
     add_test(NAME winmm-second-context COMMAND lift-winmm-second-context)
 
     # ---- winmm 第二上下文的 SEH 归属（设计 v2 §1.2 #6 / §2.5；P3 的 C-2）----
@@ -2581,7 +2581,7 @@ if(LIFT_BUILD_TESTS)
     #   `try_lock` ⇒ worker 在主线程 Leave 之前返回 false ⇒ 红（P3-9：换 guest thread_id 不会红）。
     # ★ 顶层 `if(LIFT_BUILD_TESTS)`（透明 ⇒ **pure** 档）；零资产，只 spawn 一条宿主线程。
     add_executable(lift-winmm-cs-block tests/winmm_cs.cpp)
-    target_link_libraries(lift-winmm-cs-block PRIVATE lift-session)
+    target_link_libraries(lift-winmm-cs-block PRIVATE amayui-runtime)
     add_test(NAME winmm-cs-block COMMAND lift-winmm-cs-block)
 
     # ---- C2 guest 原子硬闸（winmm 设计 v2 §1.7；P3 的 C-3）----

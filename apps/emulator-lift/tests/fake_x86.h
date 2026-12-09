@@ -35,7 +35,12 @@
 //   ★ 2B-1 增量（gdi / gdi-width / gdi-font / gdi-font-fallback / gdi-font-charset-face）：
 //     `fonts_`（`cpu.fonts` 恒接）+ `initSurfaces()` / `initHeap(...)` / `placeData(...)`（opt-in）
 //     + `guest_calls_`（`initGuestCalls()` opt-in；只给"宿主侧驱动回调续延"的枚举用例）。
-//     ⛔ 仍没有 `BlockCache` / run / pumpSeh / feeder。
+//   ★ 2B-B 增量（audio / aot-audio-flags / winmm-second-context / winmm-cs-block）：
+//     `audio_`（`initAudio()` opt-in：四参 `attach` + `cpu.audio`；**默认仍是 nullptr**，
+//     否则 dsound / winmm 那批已迁用例会突然走进"真音频"分支）+ `initMainTeb()`
+//     （`setupProcessStructures` + `cpu.fs_base`，照 `Machine::prepare()`）+
+//     `critical_sections_`（`initCriticalSections()` opt-in：`cpu.cs_table`）。
+//     ⛔ 仍没有 `BlockCache` / run / pumpSeh / 真 feeder 线程。
 #pragma once
 
 #include <cstdint>
@@ -47,6 +52,7 @@
 #include <vector>
 
 #include "core/clock.h"
+#include "core/critical_sections.h"
 #include "core/guest_call.h"
 #include "core/handles.h"
 #include "core/heap.h"
@@ -57,6 +63,7 @@
 #include "core/shims.h"
 #include "core/vfs.h"
 #include "core/x86.h"
+#include "host/audio.h"
 #include "host/font.h"
 #include "host/present.h"
 #include "win32-obj/host_window.h"
@@ -74,8 +81,10 @@ constexpr std::uint32_t kSentinel = 0xFFFFFFFFu;
 //   host 指针只接本夹具、`ownsCpu` 认本夹具的 `cpu`。**不做** `hasNestedGuestExecutor`（恒 false：
 //   本夹具没有 run loop，嵌套 guest 回调本来就跑不了）。
 //   默认**不装配**：`SurfaceArena` 用 opt-in `initSurfaces()`、`GuestHeap` 用 opt-in `initHeap()`、
-//   `GuestCallStack` 用 opt-in `initGuestCalls()`；`FontEngine` 已**恒接**（`cpu.fonts = &fonts_`）。
-//   仍未装配：桩页 commit / 主 TEB / TLS / ComRegistry / AudioEngine（用到时必须显式补，见 `p0b-plan.md` §2）。
+//   `GuestCallStack` 用 opt-in `initGuestCalls()`、`AudioEngine` 用 opt-in `initAudio()`、
+//   主 TEB 用 opt-in `initMainTeb()`、`CriticalSectionTable` 用 opt-in `initCriticalSections()`；
+//   `FontEngine` 已**恒接**（`cpu.fonts = &fonts_`）。
+//   仍未装配：桩页 commit / ComRegistry / 真 feeder 线程（用到时必须显式补，见 `p0b-plan.md` §2）。
 struct BareFixture : public lift::HostServices {
     lift::GuestMemory mem;
     lift::GuestHeap heap;
@@ -97,6 +106,14 @@ struct BareFixture : public lift::HostServices {
     //   ⛔ 这里**没有** `BlockCache` / run loop / feeder：`guest_calls_` 也不执行 guest 指令。
     lift::FontEngine fonts_;
     lift::GuestCallStack guest_calls_;
+    // ★ 2B-B 增量（opt-in）：音频引擎 + guest 临界区表。
+    //   · `audio_` 声明在 `presenter_` **之后** ⇒ 析构先于 presenter（与 `machine.h:507` 同一条纪律：
+    //     AudioEngine 必须在 presenter / SDL 收尾之前关流）。**默认不 attach**（`cpu.audio` 仍 nullptr，
+    //     否则 dsound / winmm 那批已迁用例会突然走进"真音频"分支）；`initAudio()` 才四参 attach。
+    //   · `critical_sections_` 也 opt-in（`initCriticalSections()`）：没有 `cpu.cs_table` 时
+    //     `guestTryEnterCriticalSectionAs` 会走"guest 字段当锁"的退化路径。
+    lift::AudioEngine audio_;
+    lift::CriticalSectionTable critical_sections_;
     lift::Seh seh_;
     lift::Decoder decoder_;
     lift::InputScript input_script_;
@@ -165,7 +182,8 @@ struct BareFixture : public lift::HostServices {
         cpu.vfs = &vfs;
         cpu.proc = &proc;
         // 批次 2b：宿主服务 + 窗口管理器（`SetCursorPos` / `GetCursorPos` / `MessageBoxA` 的
-        // `hostOf(cpu)` / `requireWindows(cpu, …)` 都读这两格）。`audio` 保持 nullptr（没有 feeder）。
+        // `hostOf(cpu)` / `requireWindows(cpu, …)` 都读这两格）。`audio` 默认 nullptr（没有 feeder；
+        // 要真音频的用例显式 `initAudio()`）。
         cpu.windows = &windows_;
         cpu.host = this;
         // 2B-1：字体层（gdi32 的字体 shim 只从 `requireFonts(cpu)` 取；`setSyntheticForTest` 由用例决定）。
@@ -209,6 +227,41 @@ struct BareFixture : public lift::HostServices {
     }
     lift::FontEngine& fonts() { return fonts_; }
     const lift::FontEngine& fonts() const { return fonts_; }
+
+    // ---- 2B-B 公共增量（全部 **opt-in**；默认 `init()` 不调用它们）-------------------------
+    // 音频引擎：与 `Machine::wire()`（`machine.cpp:358/367`）**同一个四参 attach**
+    // —— feeder 的 TEB / 专用栈只从 `GuestLayout` 读（唯一真源）。接上之后 `cpu.audio` 才非空。
+    // ⛔ 不建 feeder 线程、⛔ 不开设备：`begin()` 与 `enableDeviceFreeMixForTest()` 由用例决定。
+    void initAudio() {
+        audio_.attach(&cpu, &mem, &clock, layout);
+        cpu.audio = &audio_;
+    }
+    lift::AudioEngine& audio() { return audio_; }
+    const lift::AudioEngine& audio() const { return audio_; }
+
+    // 主 TEB / PEB / TLS 数组：走 `Machine::prepare()` 的**同一条生产路径**
+    // （`setupProcessStructures`，`machine.cpp:542`），只把 `fs_base` 接上（同 `:560`）。
+    // ★ 它会重新 `commitZeroed` 主栈（`commitZeroed` 对已提交区域是**静默清零**）⇒ 这里重铺
+    //   栈顶哨兵，保持 `init()` 的可见状态。⛔ 不重抄 TEB 偏移（那会变成第二份布局真源）。
+    bool initMainTeb() {
+        lift::ProcessSetup setup;
+        std::string setup_err;
+        if (!lift::setupProcessStructures(mem, lift::PeImage{}, layout, vfs, &setup, &setup_err)) {
+            ok = false;
+            err = setup_err.empty() ? "setupProcessStructures 失败" : setup_err;
+            return false;
+        }
+        cpu.fs_base = setup.teb;
+        cpu.esp() = layout.stack_top - 4u;
+        mem.wr32(cpu.esp(), kSentinel);
+        return true;
+    }
+
+    // guest `CRITICAL_SECTION` 的宿主递归锁表：与 `Machine::wire()`（`machine.cpp:368`）同一条。
+    // 只有跨线程抢同一 guest CS 的用例才需要；没有它时 `guestTryEnterCriticalSectionAs` 会退化。
+    void initCriticalSections() { cpu.cs_table = &critical_sections_; }
+    lift::CriticalSectionTable& criticalSections() { return critical_sections_; }
+    const lift::CriticalSectionTable& criticalSections() const { return critical_sections_; }
 
     // 2B-1（`gdi.cpp` 的 `EnumFontFamiliesExA`）：把 `GuestCallStack` 接上（opt-in）。
     // ⛔ 这不是 run loop：下面 `resumeCallback()` 直接进 shim 的宿主续延，**一条 guest 指令都不执行**。

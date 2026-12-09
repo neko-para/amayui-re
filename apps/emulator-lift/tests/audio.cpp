@@ -4,11 +4,14 @@
 //   ① 48k 立体声缓冲：每 0.5s 恰好投递一个通知，次序 0→1→2→3→回绕 0；
 //   ② 输出 48k/16/2；设备游标 %bytes；dump 的前 0.5s 与 guest 环的斜坡**逐字节**相等；
 //   ③ 44.1k **单声道**缓冲：正确重采样到 48k，左右声道相同（引擎真的会建 mono 流）；
-//   ④ 喂料线程身份：register/resume/quit/join 的状态机（不跑 guest 线程体）；
+//   ④ 喂料线程状态机：register/resume/quit/join + `!feederFailed()`（真宿主线程会起，
+//      但**不跑 guest 线程体**；见 `initAudioFixture` 的 trap runner）；
 //   ⑤ Stop 后游标冻结（不 seek 直接 Play 从冻结处继续）、SetCurrentPosition 重排、
 //      Release 清掉 pending；
-//   ⑥ 静音门：缺省 `sound=false` 时 dump 全 0 但 fills / mixed / 通知照跑；`sound=true` 逐字节
-//      等于 guest 斜坡（见文件末尾的 runDelivery）。
+//   ⑥ 静音门（直调）：缺省 `sound=false` 时 dump 全 0、`mixed` / 通知照跑、**`fills == 0`**
+//      （本夹具没有 feeder 执行）；`sound=true` 逐字节等于 guest 斜坡（见 `runDelivery`）。
+//      ★ AOT 真 feeder 的 `fills>0` / `fill_bytes>0` **不在本 CTest**：`aot_audio_wiring` 只断
+//        `fills=0`（无设备臂），真 feeder 目前由**手工 e2e** 覆盖（父级已登记收口待办）。
 //   ⑦ (已删) 第 3 层补偿的覆盖面：`removeBuffer` / `addBuffer`（同一 state 换 obj）在
 //      `filling_obj_` 命中时"有界等"那一刀 —— 判据是夹具 seam 计数 `fill_waits` + `≥15 ms`
 //      墙钟阈值（seam 计数 + 毫秒阈值，`AGENTS.md` §10）⇒ 删（连 seam 夹具一起）。
@@ -22,6 +25,11 @@
 //   把 `generateTo` 的声道/采样率转换去掉 ⇒ ③ 红；把 removeBuffer 的 pending 清理去掉 ⇒ ⑤ 红；
 //   把 `stop()` 的 `dropPending` 去掉 ⇒ `audio-device/stop-then-play-without-seek` 红
 //   （旧 q1 + 新 q1 ⇒ pending().size()==2）。
+//
+// ★ 执行面（P0b 2B-B）：`BareFixture` 直调（`initAudio()` 四参 attach + `initCriticalSections()`）；
+//   ⛔ 不实例化 `Machine`、⛔ 不跑 guest 字节。原 `runDelivery()` 在 feeder 线程执行假 `sub_4B6C30`
+//   那一段按父级裁决**缩水**；AOT 真 feeder 的 `fills>0` 由**手工 e2e** 覆盖、**不在本 CTest**
+//   （`aot_audio_wiring` 只断 `fills=0`）——见 `runDelivery` 的注记。
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -32,7 +40,7 @@
 #include <vector>
 
 #include "check.h"
-#include "interp/machine.h"
+#include "fake_x86.h"
 #include "host/sync_guest.h"
 
 namespace {
@@ -40,15 +48,29 @@ namespace {
 constexpr std::uint32_t kOutBytesPerSec = 48000u * 4u;
 
 // ★ 夹具时钟缝：`Clock` 唯一档 = 墙钟，用例用一个可写的"原始读数"把时间做成可控量
-//   （⛔ 不真睡）。每台 Machine 在 `initMachine` 里装一次并归零。
+//   （⛔ 不真睡）。每台夹具在 `initAudioFixture` 里装一次并归零。
 std::uint64_t g_fake_raw_100ns = 0;
 std::uint64_t fakeRawNow100ns() { return g_fake_raw_100ns; }
 
-bool initMachine(lift::Machine& m, std::string* err) {
-    if (!m.initBare(err)) return false;
-    if (!m.prepareStack(err)) return false;
+// 设备无关档的音频夹具：`BareFixture` + 四参 `attach`（`initAudio()`，与 `Machine::wire()` 同一条）
+// + 夹具时钟缝。返回 false 时 `m.err` 里有原因（`LIFT_CHECK(m.ok)` 已在上层做过）。
+//
+// ★ 注入"被调用就响亮失败"的 feeder runner：`AudioEngine::setupFeederContext()` 要求宿主已注入
+//   guest 执行器（`runner_.run != nullptr`），而本夹具**没有**解释器、也**不许**再造第二套执行器
+//   （解释器退役，AOT 侧的真 runner 由 `AotHost` 注入）。它只让 `registerFeeder/resumeFeeder` 的
+//   **真线程**生命周期（`feeder-lifecycle`）与 `setupFeederContextForTest` 的结构断言可跑；
+//   任何**真的**喂料执行都会命中下面这个 runner 并响亮失败 —— 一个 guest 指令都不会被执行。
+bool feederRunnerMustNotRun(void*, lift::X86&, std::uint32_t, std::uint32_t, std::string* err) {
+    if (err) *err = "夹具：feeder guest runner 被调用（本夹具只做直调 / 结构断言，不应执行 guest 指令）";
+    return false;
+}
+
+bool initAudioFixture(lift_fixture::Bare& m) {
+    if (!m.ok) return false;
     g_fake_raw_100ns = 0;
-    m.clock().setRawNowForTest(&fakeRawNow100ns);
+    m.clock.setRawNowForTest(&fakeRawNow100ns);
+    m.initAudio();
+    m.audio().setFeederGuestRunner(lift::FeederGuestRunner{&feederRunnerMustNotRun, nullptr, nullptr});
     return true;
 }
 
@@ -60,15 +82,14 @@ void mix(lift::AudioEngine& a) { a.mixOnceForTest(); }
 
 void testDeviceModel() {
     std::string err;
-    lift::Machine m;
-    if (!initMachine(m, &err)) {
+    lift_fixture::Bare m;
+    if (!initAudioFixture(m)) {
         LIFT_CHECK(false);
-    m.audio().enableDeviceFreeMixForTest();  // ★ 仅夹具：没有设备也跑混音（夹具同步 mix）
         return;
     }
     const std::string dump = "lift-audio-dump-test.wav";
     std::remove(dump.c_str());
-    if (!m.configureAudio(lift::AudioMode::Off, dump, /*sound=*/true, &err)) {
+    if (!m.audio().configure(lift::AudioMode::Off, dump, /*sound=*/true, &err)) {
         LIFT_CHECK(false);
         return;
     }
@@ -86,8 +107,8 @@ void testDeviceModel() {
     std::vector<std::int16_t> pcm(bytes / 2);
     for (std::size_t i = 0; i < pcm.size(); ++i) pcm[i] = static_cast<std::int16_t>((i % 2000) - 1000);
     std::vector<std::uint8_t> zeros(16, 0);
-    LIFT_CHECK(m.placeData(data_ea, pcm.data(), bytes, &err));
-    LIFT_CHECK(m.placeData(state_ea, zeros.data(), zeros.size(), &err));
+    LIFT_CHECK(m.placeData(data_ea, pcm.data(), bytes));
+    LIFT_CHECK(m.placeData(state_ea, zeros.data(), zeros.size()));
 
     lift::AudioFormat fmt;
     fmt.sample_rate = 48000;
@@ -175,15 +196,14 @@ void testDeviceModel() {
 
 void testMonoResample() {
     std::string err;
-    lift::Machine m;
-    if (!initMachine(m, &err)) {
+    lift_fixture::Bare m;
+    if (!initAudioFixture(m)) {
         LIFT_CHECK(false);
-    m.audio().enableDeviceFreeMixForTest();  // ★ 仅夹具：没有设备也跑混音（夹具同步 mix）
         return;
     }
     const std::string dump = "lift-audio-mono-test.wav";
     std::remove(dump.c_str());
-    if (!m.configureAudio(lift::AudioMode::Off, dump, /*sound=*/true, &err) || !m.audio().begin(&err)) {
+    if (!m.audio().configure(lift::AudioMode::Off, dump, /*sound=*/true, &err) || !m.audio().begin(&err)) {
         LIFT_CHECK(false);
         return;
     }
@@ -195,8 +215,8 @@ void testMonoResample() {
     std::vector<std::int16_t> pcm(bytes / 2);
     for (std::size_t i = 0; i < pcm.size(); ++i) pcm[i] = static_cast<std::int16_t>((i % 1000) + 1);
     std::vector<std::uint8_t> zeros(16, 0);
-    LIFT_CHECK(m.placeData(data_ea, pcm.data(), bytes, &err));
-    LIFT_CHECK(m.placeData(state_ea, zeros.data(), zeros.size(), &err));
+    LIFT_CHECK(m.placeData(data_ea, pcm.data(), bytes));
+    LIFT_CHECK(m.placeData(state_ea, zeros.data(), zeros.size()));
 
     lift::AudioFormat fmt;
     fmt.sample_rate = 44100;
@@ -247,13 +267,13 @@ void testMonoResample() {
 
 void testFeederLifecycle() {
     std::string err;
-    lift::Machine m;
-    if (!initMachine(m, &err)) {
+    lift_fixture::Bare m;
+    if (!initAudioFixture(m)) {
         LIFT_CHECK(false);
         return;
     }
     m.audio().enableDeviceFreeMixForTest();  // ★ 仅夹具：没有设备也跑混音（⛔ 不是 CLI 档位）
-    if (!m.configureAudio(lift::AudioMode::Off, "", /*sound=*/true, &err) || !m.audio().begin(&err)) {
+    if (!m.audio().configure(lift::AudioMode::Off, "", /*sound=*/true, &err) || !m.audio().begin(&err)) {
         LIFT_CHECK(false);
         return;
     }
@@ -264,11 +284,11 @@ void testFeederLifecycle() {
     const std::uint32_t slot = 11u;
     const std::uint32_t quit = 0x00001234u;
     std::vector<std::uint8_t> zeros(0x1000, 0);
-    LIFT_CHECK(m.placeData(sound, zeros.data(), zeros.size(), &err));
-    LIFT_CHECK(m.placeData(stream, zeros.data(), zeros.size(), &err));
-    m.mem().wr32(sound + 0x514u, quit);
-    m.mem().wr32(sound + 0x654u + 4u * slot, stream);
-    m.mem().wr32(stream + 0x40Cu, obj);
+    LIFT_CHECK(m.placeData(sound, zeros.data(), zeros.size()));
+    LIFT_CHECK(m.placeData(stream, zeros.data(), zeros.size()));
+    m.mem.wr32(sound + 0x514u, quit);
+    m.mem.wr32(sound + 0x654u + 4u * slot, stream);
+    m.mem.wr32(stream + 0x40Cu, obj);
 
     LIFT_CHECK(a.shouldOwnThread(0x004B5AA0u));
     LIFT_CHECK(!a.shouldOwnThread(0x004B5AA1u));
@@ -277,6 +297,9 @@ void testFeederLifecycle() {
     LIFT_CHECK(a.isFeederHandle(0x000002D0u));
     LIFT_CHECK(!a.isFeederHandle(0x000002D1u));
     a.resumeFeeder();
+    // ★ 复审 F4：`setupFeederContext` 失败时只 Warn + `setFeederError`、**不建线程**，而下面
+    //   `!feederExited()` / `joinFeeder()` 仍会全绿 ⇒ 这条把"线程真的起来了"从日志变成断言。
+    LIFT_CHECK(!a.feederFailed());
     LIFT_CHECK(!a.feederExited());
     a.noteEventSet(quit);  // SetEvent(quit) ⇒ feeder 线程收到 stop_requested 后退出
     a.joinFeeder();
@@ -286,13 +309,13 @@ void testFeederLifecycle() {
 
 void testCrossingSort() {
     std::string err;
-    lift::Machine m;
-    if (!initMachine(m, &err)) {
+    lift_fixture::Bare m;
+    if (!initAudioFixture(m)) {
         LIFT_CHECK(false);
         return;
     }
     m.audio().enableDeviceFreeMixForTest();  // ★ 仅夹具：没有设备也跑混音（⛔ 不是 CLI 档位）
-    if (!m.configureAudio(lift::AudioMode::Off, "", /*sound=*/true, &err) || !m.audio().begin(&err)) {
+    if (!m.audio().configure(lift::AudioMode::Off, "", /*sound=*/true, &err) || !m.audio().begin(&err)) {
         LIFT_CHECK(false);
         return;
     }
@@ -303,8 +326,8 @@ void testCrossingSort() {
     const std::uint32_t bytes = 384000u;
     std::vector<std::uint8_t> pcm(bytes, 0);
     std::vector<std::uint8_t> zeros(16, 0);
-    LIFT_CHECK(m.placeData(data_ea, pcm.data(), pcm.size(), &err));
-    LIFT_CHECK(m.placeData(state_ea, zeros.data(), zeros.size(), &err));
+    LIFT_CHECK(m.placeData(data_ea, pcm.data(), pcm.size()));
+    LIFT_CHECK(m.placeData(state_ea, zeros.data(), zeros.size()));
     lift::AudioFormat fmt;
     fmt.sample_rate = 48000;
     fmt.channels = 2;
@@ -359,21 +382,21 @@ void testRepositionAndReplay() {
     {
         lift_test::g_current_case = "audio-device/stop-drops-stale-fill";
         std::string err;
-        lift::Machine m;
-        if (!initMachine(m, &err)) {
+        lift_fixture::Bare m;
+        if (!initAudioFixture(m)) {
             LIFT_CHECK(false);
             return;
         }
         m.audio().enableDeviceFreeMixForTest();  // ★ 仅夹具：没有设备也跑混音（⛔ 不是 CLI 档位）
-        if (!m.configureAudio(lift::AudioMode::Off, "", /*sound=*/true, &err) || !m.audio().begin(&err)) {
+        if (!m.audio().configure(lift::AudioMode::Off, "", /*sound=*/true, &err) || !m.audio().begin(&err)) {
             LIFT_CHECK(false);
             return;
         }
         lift::AudioEngine& a = m.audio();
         std::vector<std::uint8_t> pcm(bytes, 0);
         std::vector<std::uint8_t> zeros(16, 0);
-        LIFT_CHECK(m.placeData(data_ea, pcm.data(), pcm.size(), &err));
-        LIFT_CHECK(m.placeData(state_ea, zeros.data(), zeros.size(), &err));
+        LIFT_CHECK(m.placeData(data_ea, pcm.data(), pcm.size()));
+        LIFT_CHECK(m.placeData(state_ea, zeros.data(), zeros.size()));
         lift::AudioFormat fmt;
         fmt.sample_rate = 48000;
         fmt.channels = 2;
@@ -411,21 +434,21 @@ void testRepositionAndReplay() {
     {
         lift_test::g_current_case = "audio-device/replay-on-playing";
         std::string err;
-        lift::Machine m;
-        if (!initMachine(m, &err)) {
+        lift_fixture::Bare m;
+        if (!initAudioFixture(m)) {
             LIFT_CHECK(false);
             return;
         }
         m.audio().enableDeviceFreeMixForTest();  // ★ 仅夹具：没有设备也跑混音（⛔ 不是 CLI 档位）
-        if (!m.configureAudio(lift::AudioMode::Off, "", /*sound=*/true, &err) || !m.audio().begin(&err)) {
+        if (!m.audio().configure(lift::AudioMode::Off, "", /*sound=*/true, &err) || !m.audio().begin(&err)) {
             LIFT_CHECK(false);
             return;
         }
         lift::AudioEngine& a = m.audio();
         std::vector<std::uint8_t> pcm(bytes, 0);
         std::vector<std::uint8_t> zeros(16, 0);
-        LIFT_CHECK(m.placeData(data_ea, pcm.data(), pcm.size(), &err));
-        LIFT_CHECK(m.placeData(state_ea, zeros.data(), zeros.size(), &err));
+        LIFT_CHECK(m.placeData(data_ea, pcm.data(), pcm.size()));
+        LIFT_CHECK(m.placeData(state_ea, zeros.data(), zeros.size()));
         lift::AudioFormat fmt;
         fmt.sample_rate = 48000;
         fmt.channels = 2;
@@ -482,21 +505,21 @@ void testStopThenPlayWithoutSeek() {
     const std::uint32_t offsets[4] = {0u, 96000u, 192000u, 288000u};
 
     std::string err;
-    lift::Machine m;
-    if (!initMachine(m, &err)) {
+    lift_fixture::Bare m;
+    if (!initAudioFixture(m)) {
         LIFT_CHECK(false);
         return;
     }
     m.audio().enableDeviceFreeMixForTest();  // ★ 仅夹具：没有设备也跑混音（⛔ 不是 CLI 档位）
-    if (!m.configureAudio(lift::AudioMode::Off, "", /*sound=*/true, &err) || !m.audio().begin(&err)) {
+    if (!m.audio().configure(lift::AudioMode::Off, "", /*sound=*/true, &err) || !m.audio().begin(&err)) {
         LIFT_CHECK(false);
         return;
     }
     lift::AudioEngine& a = m.audio();
     std::vector<std::uint8_t> pcm(bytes, 0);
     std::vector<std::uint8_t> zeros(16, 0);
-    LIFT_CHECK(m.placeData(data_ea, pcm.data(), pcm.size(), &err));
-    LIFT_CHECK(m.placeData(state_ea, zeros.data(), zeros.size(), &err));
+    LIFT_CHECK(m.placeData(data_ea, pcm.data(), pcm.size()));
+    LIFT_CHECK(m.placeData(state_ea, zeros.data(), zeros.size()));
     lift::AudioFormat fmt;
     fmt.sample_rate = 48000;
     fmt.channels = 2;
@@ -564,19 +587,29 @@ lift::AudioFormat stereo48k() {
     return fmt;
 }
 
-bool beginVirtualAudio(lift::Machine& m, std::string* err) {
-    if (!initMachine(m, err)) return false;
+bool beginVirtualAudio(lift_fixture::Bare& m, std::string* err) {
+    if (!initAudioFixture(m)) {
+        if (err) *err = m.err;
+        return false;
+    }
     // ★ 名字保留为"设备无关的音频夹具"：`virtual` 档已于 2026-11-22 移除，`--audio` 只剩 off / sdl。
     m.audio().enableDeviceFreeMixForTest();  // ★ 仅夹具：没有设备也跑混音（⛔ 不是 CLI 档位）
-    if (!m.configureAudio(lift::AudioMode::Off, "", /*sound=*/true, err)) return false;
+    if (!m.audio().configure(lift::AudioMode::Off, "", /*sound=*/true, err)) return false;
     return m.audio().begin(err);
 }
 
-bool placeCompRing(lift::Machine& m, std::string* err) {
+bool placeCompRing(lift_fixture::Bare& m, std::string* err) {
     std::vector<std::uint8_t> pcm(kCompBytes, 0);
     std::vector<std::uint8_t> zeros(16, 0);
-    if (!m.placeData(kCompDataEa, pcm.data(), pcm.size(), err)) return false;
-    return m.placeData(kCompStateEa, zeros.data(), zeros.size(), err);
+    if (!m.placeData(kCompDataEa, pcm.data(), pcm.size())) {
+        if (err) *err = m.err;
+        return false;
+    }
+    if (!m.placeData(kCompStateEa, zeros.data(), zeros.size())) {
+        if (err) *err = m.err;
+        return false;
+    }
+    return true;
 }
 
 // 起一条"20 ms 后清掉在飞标志"的线程；返回时它已经在跑。
@@ -600,7 +633,7 @@ struct FillClearer {
 void testRemoveWaitsForInFlight() {
     lift_test::g_current_case = "audio-device/remove-waits-inflight";
     std::string err;
-    lift::Machine m;
+    lift_fixture::Bare m;
     if (!beginVirtualAudio(m, &err) || !placeCompRing(m, &err)) {
         LIFT_CHECK(false);
         return;
@@ -629,7 +662,7 @@ void testRemoveWaitsForInFlight() {
 void testRemoveWithoutInFlightDoesNotWait() {
     lift_test::g_current_case = "audio-device/remove-no-wait-without-inflight";
     std::string err;
-    lift::Machine m;
+    lift_fixture::Bare m;
     if (!beginVirtualAudio(m, &err) || !placeCompRing(m, &err)) {
         LIFT_CHECK(false);
         return;
@@ -652,7 +685,7 @@ void testRemoveWithoutInFlightDoesNotWait() {
 void testAddBufferSwapWaitsForInFlight() {
     lift_test::g_current_case = "audio-device/addbuffer-swap-waits-inflight";
     std::string err;
-    lift::Machine m;
+    lift_fixture::Bare m;
     if (!beginVirtualAudio(m, &err) || !placeCompRing(m, &err)) {
         LIFT_CHECK(false);
         return;
@@ -687,19 +720,21 @@ void testAddBufferSwapWaitsForInFlight() {
 //   ① 缺省（`sound=false`）：dump 的 data 区**逐字节全 0**，且长度 == 期望 B；
 //   ② `--sound`（`sound=true`）：**不是**全 0，且逐字节 == guest 环的斜坡（同 :139 的 memcmp 口径）
 //      ⇒ 排除"全 0 恒真"；
-//   ③ 两遍都 `fills == 1`、`mixed_bytes` 相等且 == 期望 B、`notifications >= 1`、交付字节数相等
-//      ⇒ 默认静音**没有**跳过喂料 / 混音 / 交付；
+//   ③ 两遍都 `mixed_bytes == 期望 B`、`notifications >= 1`、交付字节数相等
+//      ⇒ 默认静音**没有**跳过混音 / 交付；
 //   ④ 缺省 `muted_bytes == mixed_bytes`（有内容被静音），`--sound` 时 `muted_bytes == 0`。
 //
-// ★ 场景：假 `sub_4B6C30`（11 条指令、`ret 4`）+ 真 feeder 身份，
-//   `testDeviceModel` 的 384000 B 斜坡环；0.25 s 墙钟正好混出 48000 B，且不跨任何
-//   新通知点（所以 fill 恰好一次）。
+// ★ 场景（P0b 2B-B 缩水后）：`testDeviceModel` 的 384000 B 斜坡环 + 设备无关档；
+//   0.25 s 墙钟正好混出 48000 B，且不跨任何新通知点。起播整圈视为已预填 ⇒ 第 1 圈不判陈旧
+//   （与 `underrun-silence-stale` 的 S1 同一口径），所以**不需要** feeder 先喂一刀。
+//   ⛔ 本函数**不再**在 feeder 线程执行假 `sub_4B6C30`：AOT 真 feeder 的 `fills>0` 由**手工 e2e**
+//   覆盖、**不在本 CTest**（`aot_audio_wiring` 只断 `fills=0`）—— 解释器退役后本夹具没有
+//   第二条 guest 执行器，也不许在这里再造一个。
 // ★ 这条守卫只用**设备无关档**（off + `enableDeviceFreeMixForTest()`）⇒ 不需要声卡（pure 档）。
 struct DeliveryRun {
     bool begun = false;
-    bool filled = false;
+    bool filled = false;  // 这 0.25 s 的混音真的发生了（`mixed == kDeliveryBytes`）
     std::uint64_t fills = 0;
-    std::uint64_t fill_bytes = 0;  // feeder 那一刀记的"喂了多少字节"（`[stream+0x444] / 4`）
     std::uint64_t mixed = 0;
     std::uint64_t muted = 0;
     std::uint64_t notifications = 0;
@@ -708,7 +743,7 @@ struct DeliveryRun {
 };
 
 constexpr std::uint32_t kDeliveryBytes = 48000u;  // 0.25 s @ 48k / 16 / 2
-// 夹具里 guest 环的长度（`stream + 0x444` = L）。★ `fill_bytes` 的口径 = L/4（与 `feederEvent` 同一条）。
+// 夹具里 guest 环的长度（`addBuffer` 的 `bytes`）。
 constexpr std::uint32_t kDeliveryRingBytes = 384000u;
 
 std::vector<std::int16_t> makeRamp(std::uint32_t bytes) {
@@ -720,45 +755,26 @@ std::vector<std::int16_t> makeRamp(std::uint32_t bytes) {
 DeliveryRun runDelivery(bool sound, const char* tag) {
     DeliveryRun r;
     std::string err;
-    lift::Machine m;
-    if (!initMachine(m, &err)) return r;
+    lift_fixture::Bare m;
+    if (!initAudioFixture(m)) return r;
     m.audio().enableDeviceFreeMixForTest();  // 夹具同步驱动混音（不起 5 ms 周期的 mixer 线程）
     const std::string dump = std::string("lift-audio-mute-") + tag + ".wav";
     std::remove(dump.c_str());
-    if (!m.configureAudio(lift::AudioMode::Off, dump, sound, &err)) return r;
+    if (!m.audio().configure(lift::AudioMode::Off, dump, sound, &err)) return r;
     lift::AudioEngine& a = m.audio();
     if (!a.begin(&err)) return r;
     r.begun = true;
 
-    const std::uint32_t code_ea = 0x004B6C30u;
-    const std::uint32_t sound_obj = 0x00460000u;
-    const std::uint32_t stream = 0x00461000u;
     const std::uint32_t state = 0x00462000u;
     const std::uint32_t data = 0x00400000u;
     const std::uint32_t obj = 0x00463000u;
     const std::uint32_t bytes = 384000u;
-    const std::uint32_t slot = 11u;
-    const std::uint32_t quit = 0x00001234u;
 
-    // 假 `sub_4B6C30`：11 条指令后 `ret 4`（feeder 线程在自己的 guest 上下文里跑它）。
-    const std::uint8_t stub[] = {
-        0xB8, 0x11, 0x11, 0x11, 0x11, 0xB9, 0x22, 0x22, 0x22, 0x22, 0xBA, 0x33, 0x33, 0x33,
-        0x33, 0xBB, 0x44, 0x44, 0x44, 0x44, 0xBE, 0x55, 0x55, 0x55, 0x55, 0xBF, 0x66, 0x66,
-        0x66, 0x66, 0xBD, 0x77, 0x77, 0x77, 0x77, 0x83, 0xC0, 0x01, 0xD9, 0xE8, 0x66, 0x0F,
-        0x6E, 0xC0, 0xC2, 0x04, 0x00,
-    };
-    if (!m.placeCode(code_ea, stub, sizeof(stub), &err)) return r;
-    std::vector<std::uint8_t> zeros(0x1000, 0);
-    if (!m.placeData(sound_obj, zeros.data(), zeros.size(), &err)) return r;
-    if (!m.placeData(stream, zeros.data(), zeros.size(), &err)) return r;
-    if (!m.placeData(state, zeros.data(), 16, &err)) return r;
+    std::vector<std::uint8_t> zeros(16, 0);
+    if (!m.placeData(state, zeros.data(), zeros.size())) return r;
     const std::vector<std::int16_t> pcm = makeRamp(bytes);
-    if (!m.placeData(data, pcm.data(), bytes, &err)) return r;
-    m.mem().wr32(sound_obj + 0x514u, quit);
-    m.mem().wr32(sound_obj + 0x654u + 4u * slot, stream);
-    m.mem().wr32(stream + 0x40Cu, obj);
-    m.mem().wr32(stream + 0x444u, bytes);
-    // ★ 夹具自证：环长必须就是 `kDeliveryRingBytes`（下面 `fill_bytes` 的期望值按它算）。
+    if (!m.placeData(data, pcm.data(), bytes)) return r;
+    // ★ 夹具自证：环长必须就是 `kDeliveryRingBytes`。
     LIFT_CHECK_EQ_U32(bytes, kDeliveryRingBytes);
 
     lift::AudioFormat fmt;
@@ -771,23 +787,16 @@ DeliveryRun runDelivery(bool sound, const char* tag) {
     const std::uint32_t offsets[4] = {0u, 96000u, 192000u, 288000u};
     a.setNotify(state, 4, offsets);
     a.play(state, true);
-    if (!a.registerFeeder(0x004B5AA0u, sound_obj, 0x00001008u, 0x000002D0u)) return r;
-    a.resumeFeeder();
 
-    // ★ 先让 mix 混出 48000 B（dump 仍开着），再等 **feeder 线程**跑完那一刀 fill。
-    //   ⛔ 不调 `Machine::run`：喂料在 feeder 线程，主线程只做混音（没有主线程泵了）。
-    //   0.25 s 不跨任何新通知点 ⇒ 只会产生这一刀 fill。
+    // ★ 0.25 s 墙钟 ⇒ 48000 B（不跨新通知点）；起播整圈视为已预填 ⇒ 内容是 guest 斜坡。
+    //   ⛔ 不调 `registerFeeder` / 不等 feeder：本夹具没有可执行的 guest 执行器（只有
+    //   "被调用即失败"的陷阱 runner，见 `initAudioFixture`）。
     advanceClock(2'500'000);
     mix(a);
-    for (int i = 0; i < 3000 && a.snapshot().fills == 0 && !a.feederFailed(); ++i) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
-    if (a.feederFailed() || a.snapshot().fills != 1) return r;
-    r.filled = true;
+    r.filled = a.stats().mixed_bytes == kDeliveryBytes;
 
     const lift::AudioStats& st = a.stats();  // end() 不清统计
     r.fills = st.fills;
-    r.fill_bytes = st.fill_bytes;
     r.mixed = st.mixed_bytes;
     r.muted = st.muted_bytes;
     r.notifications = st.notifications;
@@ -826,8 +835,9 @@ void testDefaultMutedDelivery() {
     LIFT_CHECK_EQ_U32(r.data_declared, kDeliveryBytes);
     LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(r.data.size()), kDeliveryBytes);
     LIFT_CHECK(allZero(r.data));
-    // ③④ 喂料 / 混音照跑；静音字节数 == 混音字节数（= 确实有内容被覆盖，而不是没数据）。
-    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(r.fills), 1u);
+    // ③④ 混音 / 通知 / 交付照跑（缩水后本夹具没有 feeder ⇒ `fills == 0`）；静音字节数 == 混音字节数
+    //   （= 确实有内容被覆盖，而不是没数据）。
+    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(r.fills), 0u);
     LIFT_CHECK(r.notifications >= 1);
     LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(r.mixed), kDeliveryBytes);
     LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(r.muted), static_cast<std::uint32_t>(r.mixed));
@@ -846,21 +856,21 @@ void testSoundOnDelivery() {
     const std::vector<std::int16_t> pcm = makeRamp(384000u);
     LIFT_CHECK(r.data.size() <= pcm.size() * sizeof(std::int16_t));
     LIFT_CHECK(std::memcmp(r.data.data(), pcm.data(), r.data.size()) == 0);
-    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(r.fills), 1u);
+    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(r.fills), 0u);  // 缩水后没有 feeder
     LIFT_CHECK(r.notifications >= 1);
     LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(r.mixed), kDeliveryBytes);
     LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(r.muted), 0u);
 }
 
-// ③ 同一条输入跑两遍、只差 `sound`：喂料 / 混音 / 交付字节数必须相等 ⇒ 静音没走捷径。
+// ③ 同一条输入跑两遍、只差 `sound`：混音 / 交付字节数必须相等 ⇒ 静音没走捷径。
 void testMutedDeliveryParity() {
     lift_test::g_current_case = "audio-device/muted-delivery-parity";
     const DeliveryRun muted = runDelivery(/*sound=*/false, "parity-muted");
     const DeliveryRun sound = runDelivery(/*sound=*/true, "parity-sound");
     LIFT_CHECK(muted.begun && muted.filled);
     LIFT_CHECK(sound.begun && sound.filled);
-    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(muted.fills), 1u);
-    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(sound.fills), 1u);
+    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(muted.fills), 0u);
+    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(sound.fills), 0u);
     LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(muted.mixed), static_cast<std::uint32_t>(sound.mixed));
     LIFT_CHECK(muted.mixed == kDeliveryBytes);
     LIFT_CHECK(muted.notifications >= 1);
@@ -873,22 +883,13 @@ void testMutedDeliveryParity() {
     LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(sound.muted), 0u);
 }
 
-// ---- fill 的字节账：**feeder 线程**那一刀也要记 `fill_bytes`（`REQ-01M7JZM1QQ728KX1C0G2F232T1` 的缺口 #3）----
-//
-// 判据（红了意味着什么）：
-//   feeder 线程跑完 `sub_4B6C30` 之后，`stats().fill_bytes` 必须 += 该流的环长 / 4（与
-//   `feederEvent` 的收尾**同一条口径**：`[stream+0x444] / 4`）。红了 ⇒ "喂了多少字节"恒 0 ⇒
-//   摘要里的 `fill_bytes=` 永远读不出东西，而 `fills>0` 会让人以为喂料账是完整的。
-// ★ 复用 `runDelivery` 的同一条夹具（设备无关档 + 真 feeder 线程，pure 档），
-//   只多断言这一个量；`fills == 1` 与 `r.fill_bytes != 0` 两个方向都钉（防"换成常量"）。
-void testFeederFillBytes() {
-    lift_test::g_current_case = "audio-device/feeder-fill-bytes";
-    const DeliveryRun r = runDelivery(/*sound=*/true, "feeder-bytes");
-    LIFT_CHECK(r.begun && r.filled);
-    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(r.fills), 1u);
-    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(r.fill_bytes), kDeliveryRingBytes / 4u);
-    LIFT_CHECK(r.fill_bytes != 0);
-}
+// ★ P0b 2B-B 删掉的 case：`audio-device/feeder-fill-bytes`（原判据 = feeder 线程跑完 `sub_4B6C30`
+//   之后 `stats().fill_bytes == 环长/4`）。它的**唯一**生产者是 `AudioEngine::feederEvent`
+//   （`src/host/audio.cpp:1921-1925`），而本夹具按父级裁决不再执行 feeder guest；解释器退役后
+//   也不许在测试里再造第二个 guest 执行器（`exec-plan.md` §1.B / `p0b-plan.md` §4.3-②）。
+//   该 case 在 `data/requirements` 里**没有** `verify:` / `repro:` 锚（只有正文提及）。
+//   ⚠ AOT 真 feeder 的 `fills>0` / `fill_bytes` **目前没有任何 CTest 覆盖**（`aot_audio_wiring`
+//   只断 `fills=0`）⇒ 父级已登记收口待办（手工 e2e 覆盖）。详见 `2b-b-report.md`。
 
 // ---- underrun 插静音（判据 = 写见证，⛔ 不是内容比对）：design §1.6 的 pure 档夹具 ----------
 //
@@ -922,12 +923,12 @@ struct RingRun {
 RingRun runRing(const std::vector<std::int16_t>& pcm, std::uint32_t laps, bool seam_fills, const char* tag) {
     RingRun r;
     std::string err;
-    lift::Machine m;
-    if (!initMachine(m, &err)) return r;
+    lift_fixture::Bare m;
+    if (!initAudioFixture(m)) return r;
     m.audio().enableDeviceFreeMixForTest();  // ★ 仅夹具：没有设备也跑混音（夹具同步 mix）
     const std::string dump = std::string("lift-audio-underrun-") + tag + ".wav";
     std::remove(dump.c_str());
-    if (!m.configureAudio(lift::AudioMode::Off, dump, /*sound=*/true, &err)) return r;
+    if (!m.audio().configure(lift::AudioMode::Off, dump, /*sound=*/true, &err)) return r;
     lift::AudioEngine& a = m.audio();
     if (!a.begin(&err)) return r;
     r.begun = true;
@@ -936,8 +937,8 @@ RingRun runRing(const std::vector<std::int16_t>& pcm, std::uint32_t laps, bool s
     const std::uint32_t state_ea = 0x00430000u;
     const std::uint32_t obj_ea = 0x00450000u;
     std::vector<std::uint8_t> zeros(16, 0);
-    if (!m.placeData(data_ea, pcm.data(), kRingLapBytes, &err)) return r;
-    if (!m.placeData(state_ea, zeros.data(), zeros.size(), &err)) return r;
+    if (!m.placeData(data_ea, pcm.data(), kRingLapBytes)) return r;
+    if (!m.placeData(state_ea, zeros.data(), zeros.size())) return r;
 
     lift::AudioFormat fmt;
     fmt.sample_rate = 48000;
@@ -1059,14 +1060,14 @@ constexpr std::uint64_t kQuarterSecond100ns = 2'500'000ull;  // 0.25 s
 EpochRun runEpochDelivery(std::uint64_t raw_base_100ns, const char* tag) {
     EpochRun r;
     std::string err;
-    lift::Machine m;
-    if (!initMachine(m, &err)) return r;
+    lift_fixture::Bare m;
+    if (!initAudioFixture(m)) return r;
     m.audio().enableDeviceFreeMixForTest();  // 夹具同步驱动混音
     const std::string dump = std::string("lift-audio-epoch-") + tag + ".wav";
     std::remove(dump.c_str());
-    // ★ 夹具时钟缝：把"自开机时刻"注入成 raw_base（`initMachine` 已装好 fakeRawNow100ns）。
+    // ★ 夹具时钟缝：把"自开机时刻"注入成 raw_base（`initAudioFixture` 已装好 fakeRawNow100ns）。
     g_fake_raw_100ns = raw_base_100ns;
-    if (!m.configureAudio(lift::AudioMode::Off, dump, /*sound=*/true, &err)) return r;
+    if (!m.audio().configure(lift::AudioMode::Off, dump, /*sound=*/true, &err)) return r;
     lift::AudioEngine& a = m.audio();
     if (!a.begin(&err)) return r;  // ★ 游标原点 = raw_base_100ns（begin 那一刻）
     r.begun = true;
@@ -1077,8 +1078,8 @@ EpochRun runEpochDelivery(std::uint64_t raw_base_100ns, const char* tag) {
     const std::uint32_t obj_ea = 0x004A1000u;
     const std::vector<std::int16_t> pcm = makeRamp(kDeliveryRingBytes);
     std::vector<std::uint8_t> zeros(16, 0);
-    if (!m.placeData(data_ea, pcm.data(), kDeliveryRingBytes, &err)) return r;
-    if (!m.placeData(state_ea, zeros.data(), zeros.size(), &err)) return r;
+    if (!m.placeData(data_ea, pcm.data(), kDeliveryRingBytes)) return r;
+    if (!m.placeData(state_ea, zeros.data(), zeros.size())) return r;
 
     lift::AudioFormat fmt;
     fmt.sample_rate = 48000;
@@ -1151,12 +1152,12 @@ void testEpochRelativeCursor() {
 void testGenerateToOverflowCounted() {
     lift_test::g_current_case = "audio-device/generate-to-overflow-counted";
     std::string err;
-    lift::Machine m;
-    LIFT_CHECK(initMachine(m, &err));
+    lift_fixture::Bare m;
+    LIFT_CHECK(initAudioFixture(m));
     m.audio().enableDeviceFreeMixForTest();  // ★ 仅夹具：没有设备也跑混音（夹具同步 mix）
     const std::string dump = "lift-audio-overflow.wav";
     std::remove(dump.c_str());
-    LIFT_CHECK(m.configureAudio(lift::AudioMode::Off, dump, /*sound=*/true, &err));
+    LIFT_CHECK(m.audio().configure(lift::AudioMode::Off, dump, /*sound=*/true, &err));
     lift::AudioEngine& a = m.audio();
     LIFT_CHECK(a.begin(&err));
     // 2 天墙钟 ⇒ played ≈ 33.2e9 B ≈ 8.3e9 帧 > 0xFFFFFFFF。
@@ -1192,39 +1193,36 @@ void testGenerateToOverflowCounted() {
 void testFeederTebIsOwn() {
     lift_test::g_current_case = "audio-device/feeder-teb-is-own";
     std::string err;
-    lift::Machine m;
-    if (!initMachine(m, &err)) {
+    lift_fixture::Bare m;
+    if (!initAudioFixture(m)) {
         LIFT_CHECK(false);
-    m.audio().enableDeviceFreeMixForTest();  // ★ 仅夹具：没有设备也跑混音（夹具同步 mix）
         return;
     }
-    const std::uint32_t teb = m.layout().feeder_teb;
-    const std::uint32_t stack_top = m.layout().feeder_stack_top;
-    const std::uint32_t stack_size = m.layout().feeder_stack_size;
-    // ★ `initBare` 没有 PE ⇒ 不会跑 `setupProcessStructures`（主 TEB 未提交）。这里自己铺一页
-    //   与它**同形状**的主 TEB 并把 `cpu_.fs_base` 指过去：这样 `setupFeederContext` 的
-    //   "抄主 TEB 通用字段" 与 "fs_base 指回主 TEB" 两条路径都被真的走到（BUG-22 的判据面）。
-    const std::uint32_t main_teb = m.layout().teb_ea;
-    LIFT_CHECK(m.mem().commitZeroed(main_teb, 0x1000, lift::RegionKind::Teb, "teb"));
-    m.mem().wr32(main_teb + 0x00u, 0xFFFFFFFFu);  // 主线程自己的 SEH 链头
-    m.mem().wr32(main_teb + 0x18u, main_teb);      // Self
-    m.cpu().fs_base = main_teb;
-    // 调用前：feeder 页**必须是空页**（布局冲突判据）；主栈已由 `prepareStack` 提交。
-    LIFT_CHECK(m.mem().regionOf(teb) == nullptr);
-    LIFT_CHECK(!m.mem().committed(teb, 0x1000));
-    LIFT_CHECK(m.mem().committed(m.layout().stack_top - m.layout().stack_size, 0x1000));
-    LIFT_CHECK(stack_top != m.layout().stack_top);  // feeder 不借主栈
+    m.audio().enableDeviceFreeMixForTest();  // ★ 仅夹具：没有设备也跑混音（夹具同步 mix）
+    const std::uint32_t teb = m.layout.feeder_teb;
+    const std::uint32_t stack_top = m.layout.feeder_stack_top;
+    const std::uint32_t stack_size = m.layout.feeder_stack_size;
+    // ★ 夹具没有 PE ⇒ 走 `initMainTeb()`（`setupProcessStructures` + `cpu.fs_base`，与
+    //   `Machine::prepare()` 同一条生产路径）：这样 `setupFeederContext` 的"抄主 TEB 通用字段"
+    //   与 "fs_base 指回主 TEB" 两条路径都被真的走到（BUG-22 的判据面）。
+    const std::uint32_t main_teb = m.layout.teb_ea;
+    LIFT_CHECK(m.initMainTeb());
+    // 调用前：feeder 页**必须是空页**（布局冲突判据）；主栈已由 `init()` 提交。
+    LIFT_CHECK(m.mem.regionOf(teb) == nullptr);
+    LIFT_CHECK(!m.mem.committed(teb, 0x1000));
+    LIFT_CHECK(m.mem.committed(m.layout.stack_top - m.layout.stack_size, 0x1000));
+    LIFT_CHECK(stack_top != m.layout.stack_top);  // feeder 不借主栈
 
     LIFT_CHECK(m.audio().setupFeederContextForTest(&err));
     // 区域归属（读数的身份：谁提交、什么 kind、什么名字）。
-    const lift::Region* r = m.mem().regionOf(teb);
+    const lift::Region* r = m.mem.regionOf(teb);
     LIFT_CHECK(r != nullptr);
     if (r != nullptr) {
         LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(r->kind),
                           static_cast<std::uint32_t>(lift::RegionKind::Teb));
         LIFT_CHECK(std::strcmp(r->name, "feeder-teb") == 0);
     }
-    const lift::Region* rs = m.mem().regionOf(stack_top - 4u);
+    const lift::Region* rs = m.mem.regionOf(stack_top - 4u);
     LIFT_CHECK(rs != nullptr);
     if (rs != nullptr) {
         LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(rs->kind),
@@ -1232,17 +1230,17 @@ void testFeederTebIsOwn() {
         LIFT_CHECK(std::strcmp(rs->name, "audio-feeder-stack") == 0);
     }
     // TEB 的每线程字段（真 Windows 每线程一个 TEB；链头 / 栈界 / Self 是每线程的）。
-    LIFT_CHECK_EQ_U32(m.mem().rd32(teb + 0x00u), 0xFFFFFFFFu);  // 自己的 SEH 链头（不是主线程的链）
-    LIFT_CHECK_EQ_U32(m.mem().rd32(teb + 0x04u), stack_top);    // StackBase
-    LIFT_CHECK_EQ_U32(m.mem().rd32(teb + 0x08u), stack_top - stack_size);  // StackLimit
-    LIFT_CHECK_EQ_U32(m.mem().rd32(teb + 0x18u), teb);          // Self
+    LIFT_CHECK_EQ_U32(m.mem.rd32(teb + 0x00u), 0xFFFFFFFFu);  // 自己的 SEH 链头（不是主线程的链）
+    LIFT_CHECK_EQ_U32(m.mem.rd32(teb + 0x04u), stack_top);    // StackBase
+    LIFT_CHECK_EQ_U32(m.mem.rd32(teb + 0x08u), stack_top - stack_size);  // StackLimit
+    LIFT_CHECK_EQ_U32(m.mem.rd32(teb + 0x18u), teb);          // Self
     // ★ 核心判据（BUG-22）：feeder 的 fs_base = 它自己的 TEB，且 ≠ 主线程的 fs_base。
     LIFT_CHECK_EQ_U32(m.audio().feederFsBaseForTest(), teb);
-    LIFT_CHECK(m.audio().feederFsBaseForTest() != m.cpu().fs_base);
+    LIFT_CHECK(m.audio().feederFsBaseForTest() != m.cpu.fs_base);
     LIFT_CHECK_EQ_U32(m.audio().feederStackTopForTest(), stack_top);
     // 主 TEB 的链头没被 feeder 的上下文改动（两页独立；feeder 的 TEB 在自己的页上）。
-    LIFT_CHECK_EQ_U32(m.mem().rd32(main_teb + 0x00u), 0xFFFFFFFFu);
-    LIFT_CHECK(m.mem().regionOf(main_teb) != m.mem().regionOf(teb));
+    LIFT_CHECK_EQ_U32(m.mem.rd32(main_teb + 0x00u), 0xFFFFFFFFu);
+    LIFT_CHECK(m.mem.regionOf(main_teb) != m.mem.regionOf(teb));
 }
 
 // ★ `CriticalSectionTable` 的阻塞语义（方案 C 的硬前提）：两条宿主线程抢同一 guest CS 时，
@@ -1253,21 +1251,22 @@ void testFeederTebIsOwn() {
 void testCsTableBlocksAcrossThreads() {
     lift_test::g_current_case = "audio-device/cs-table-blocks-across-threads";
     std::string err;
-    lift::Machine m;
-    if (!initMachine(m, &err)) {
+    lift_fixture::Bare m;
+    if (!initAudioFixture(m)) {
         LIFT_CHECK(false);
         return;
     }
-    // `Machine::wire()` 接的表；AOT 侧 `AotHost::init` 必须有同一条断言（见 aot_host.cpp）。
-    LIFT_CHECK(m.cpu().cs_table != nullptr);
-    if (m.cpu().cs_table == nullptr) return;
+    m.initCriticalSections();  // `Machine::wire()` 恒接的表（`initCriticalSections()` 同一条）；
+                               // AOT 侧 `AotHost::init` 必须有同一条断言（见 aot_host.cpp）。
+    LIFT_CHECK(m.cpu.cs_table != nullptr);
+    if (m.cpu.cs_table == nullptr) return;
     const std::uint32_t cs_ea = 0x00430000u;
     std::vector<std::uint8_t> zeros(0x40, 0);
-    LIFT_CHECK(m.placeData(cs_ea, zeros.data(), zeros.size(), &err));
-    m.cpu().cs_table->ensure(cs_ea);
+    LIFT_CHECK(m.placeData(cs_ea, zeros.data(), zeros.size()));
+    m.cpu.cs_table->ensure(cs_ea);
 
-    lift::X86 cpu_a = m.cpu();
-    lift::X86 cpu_b = m.cpu();
+    lift::X86 cpu_a = m.cpu;
+    lift::X86 cpu_b = m.cpu;
     std::atomic<bool> a_entered{false};
     std::atomic<bool> release_a{false};
     std::atomic<int> b_try_result{-1};
@@ -1316,7 +1315,6 @@ int main() {
     testDefaultMutedDelivery();
     testSoundOnDelivery();
     testMutedDeliveryParity();
-    testFeederFillBytes();
     testUnderrunSilenceStale();
     testUnderrunSilenceNotTriggered();
     testUnderrunSilenceGuestZeros();

@@ -29,7 +29,7 @@
 #include <SDL3/SDL.h>
 
 #include "check.h"
-#include "interp/machine.h"
+#include "fake_x86.h"
 
 namespace {
 
@@ -67,12 +67,6 @@ std::vector<char> readAll(const fs::path& p) {
     return std::vector<char>(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
 }
 
-bool initMachine(lift::Machine& m, std::string* err) {
-    if (!m.initBare(err)) return false;
-    if (!m.prepareStack(err)) return false;
-    return true;
-}
-
 }  // namespace
 
 int main() {
@@ -92,17 +86,18 @@ int main() {
     const fs::path dump = root / "sdl-device.wav";
 
     std::string err;
-    lift::Machine m;
-    if (!initMachine(m, &err)) {
+    lift_fixture::Bare m;
+    if (!m.ok) {
         LIFT_CHECK(false);
         return lift_test::finish("audio-sdl-device");
     }
+    m.initAudio();  // 四参 attach（与 `Machine::wire()` 同一条）
     lift::AudioEngine& a = m.audio();
 
     g_current_case = "sdl-device-opens-and-dumps";
-    LIFT_CHECK(m.configureAudio(lift::AudioMode::Sdl, dump.string(), /*sound=*/true, &err));
+    LIFT_CHECK(a.configure(lift::AudioMode::Sdl, dump.string(), /*sound=*/true, &err));
     if (!a.begin(&err)) {
-        // `begin()` 只在"没 attach / 同一 Machine 第二轮"时失败 —— 那是夹具错，不是设备缺失。
+        // `begin()` 只在"没 attach / 同一引擎第二轮"时失败 —— 那是夹具错，不是设备缺失。
         LIFT_CHECK(false);
         return lift_test::finish("audio-sdl-device");
     }
@@ -128,14 +123,15 @@ int main() {
         LIFT_CHECK_EQ_U32(le32(bytes, 4), static_cast<std::uint32_t>(bytes.size() - 8));
     }
 
-    // ---- ② 静音门反相：同一台 Machine 上再 configure 一次（begin 已 end ⇒ 允许）----
+    // ---- ② 静音门反相：同一台引擎上再 configure 一次（begin 已 end ⇒ 允许）----
     g_current_case = "sound-flag-drives-mute";
     {
-        lift::Machine m2;
-        if (initMachine(m2, &err)) {
-            LIFT_CHECK(m2.configureAudio(lift::AudioMode::Sdl, std::string(), /*sound=*/true, &err));
+        lift_fixture::Bare m2;
+        if (m2.ok) {
+            m2.initAudio();
+            LIFT_CHECK(m2.audio().configure(lift::AudioMode::Sdl, std::string(), /*sound=*/true, &err));
             LIFT_CHECK(!m2.audio().muted());
-            LIFT_CHECK(m2.configureAudio(lift::AudioMode::Sdl, std::string(), /*sound=*/false, &err));
+            LIFT_CHECK(m2.audio().configure(lift::AudioMode::Sdl, std::string(), /*sound=*/false, &err));
             LIFT_CHECK(m2.audio().muted());
         } else {
             LIFT_CHECK(false);

@@ -21,6 +21,8 @@
 // ★ 为什么是 pure 档：`add_test` 在 CMakeLists 的最外层（§12.4 判据 = 注册位置）⇒ 默认 `ctest` 就跑；
 //   本文件不碰**真**音频设备（`AudioMode::Sdl` 只作为在 `openSdl` 之前就被拒的路径 /
 //   显式注入"驱动名不存在"的失败面出现）、不读 LFS / 安装树。
+// ★ 执行面（P0b 2B-B）：`BareFixture` 直调（`initAudio()` 四参 attach）；⛔ 不实例化 `Machine`、
+//   ⛔ 不跑 guest。断言与 case 名一条不删。
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -29,15 +31,9 @@
 #include "check.h"
 #include "host/audio_policy.h"
 #include "core/log.h"
-#include "interp/machine.h"
+#include "fake_x86.h"
 
 namespace {
-
-bool initMachine(lift::Machine& m, std::string* err) {
-    if (!m.initBare(err)) return false;
-    if (!m.prepareStack(err)) return false;
-    return true;
-}
 
 // ★ 只在**本进程**里改一个 SDL hint（`SDL_AUDIODRIVER`）：指向一个不存在的驱动 ⇒
 //   `SDL_InitSubSystem(SDL_INIT_AUDIO)` 必然失败 ⇒ 覆盖 `--audio sdl` 的失败面。
@@ -58,30 +54,31 @@ int main() {
     // ---- ① 布局是结构前提：有布局 ⇒ TEB 来自布局；布局不可用 ⇒ begin 响亮失败 ----
     g_current_case = "feeder-layout-is-structural";
     {
-        std::string err;
-        lift::Machine m;
-        if (!initMachine(m, &err)) {
+        lift_fixture::Bare fx;
+        if (!fx.ok) {
             LIFT_CHECK(false);
             return lift_test::finish("aot-audio-flags");
         }
-        // `Machine::wire()` 用四参 attach ⇒ 引擎拿到的 TEB 就是布局常量（唯一真源 image.h）。
-        LIFT_CHECK_EQ_U32(m.audio().feederTebForTest(), m.layout().feeder_teb);
-        LIFT_CHECK_EQ_U32(m.audio().feederTebForTest(), 0x7FFD6000u);
-        LIFT_CHECK(m.audio().feederLayoutGivenForTest());
+        fx.initAudio();  // 四参 attach（与 `Machine::wire()` 同一条）
+        std::string err;
+        // 夹具的四参 attach ⇒ 引擎拿到的 TEB 就是布局常量（唯一真源 image.h）。
+        LIFT_CHECK_EQ_U32(fx.audio().feederTebForTest(), fx.layout.feeder_teb);
+        LIFT_CHECK_EQ_U32(fx.audio().feederTebForTest(), 0x7FFD6000u);
+        LIFT_CHECK(fx.audio().feederLayoutGivenForTest());
 
         // 宿主给了布局但值不可用（0）⇒ `begin(Sdl)` **必须**返回 false，且**在 openSdl 之前**
         // 就返回（pure 档不能碰设备）。这是"⛔ 不静默退化"的判据。
         lift::GuestLayout bad{};
         bad.feeder_teb = 0;  // 唯一的坏值
         lift::AudioEngine a;
-        a.attach(&m.cpu(), &m.mem(), &m.clock(), bad);
+        a.attach(&fx.cpu, &fx.mem, &fx.clock, bad);
         LIFT_CHECK(a.configure(lift::AudioMode::Sdl, std::string(), /*sound=*/false, &err));
         std::string begin_err;
         LIFT_CHECK(!a.begin(&begin_err));
         LIFT_CHECK(!begin_err.empty());
         // 同一台独立引擎：三参 attach（没有布局）⇒ `feederLayoutGivenForTest()` 为假（过渡重载）。
         lift::AudioEngine legacy;
-        legacy.attach(&m.cpu(), &m.mem(), &m.clock());
+        legacy.attach(&fx.cpu, &fx.mem, &fx.clock);
         LIFT_CHECK(!legacy.feederLayoutGivenForTest());
     }
 
@@ -130,22 +127,23 @@ int main() {
     g_current_case = "s1-configure-sound-and-dump-promotion";
     {
         std::string err;
-        lift::Machine m;
-        if (!initMachine(m, &err)) {
+        lift_fixture::Bare fx;
+        if (!fx.ok) {
             LIFT_CHECK(false);
             return lift_test::finish("aot-audio-flags");
         }
-        lift::AudioEngine& a = m.audio();
+        fx.initAudio();
+        lift::AudioEngine& a = fx.audio();
 
         // 缺省档（不带任何新 flag）：不启用 + 静音，dump 路径为空 ⇒ 档位不许被提升。
-        LIFT_CHECK(m.configureAudio(lift::AudioMode::Off, std::string(), /*sound=*/false, &err));
+        LIFT_CHECK(a.configure(lift::AudioMode::Off, std::string(), /*sound=*/false, &err));
         LIFT_CHECK(a.muted());
         LIFT_CHECK(!a.enabled());  // begin 之前 `mode_` 仍是 Off（enabled 只看 mode_）
         LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(a.configuredMode()),
                           static_cast<std::uint32_t>(lift::AudioMode::Off));
 
         // `--sound` 等价配置：静音门必须打开（这就是"`--sound` 真的接进 mute_"的那一格）。
-        LIFT_CHECK(m.configureAudio(lift::AudioMode::Off, std::string(), /*sound=*/true, &err));
+        LIFT_CHECK(a.configure(lift::AudioMode::Off, std::string(), /*sound=*/true, &err));
         LIFT_CHECK(!a.muted());
         LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(a.configuredMode()),
                           static_cast<std::uint32_t>(lift::AudioMode::Off));
@@ -153,15 +151,15 @@ int main() {
         // `--audio-dump <非空>` + `--audio off` ⇒ 档位**不提升**（dump 不是档位）：`configuredMode()`
         // 仍是 Off，只是这一跑多一条"设备无关的 dump 路径"（墙钟游标 + 交付点写 WAV）。
         // ⛔ `--audio` 的参数面只有 off / sdl（`virtual` 已于 2026-11-22 移除）。
-        LIFT_CHECK(m.configureAudio(lift::AudioMode::Off, "lift-aot-audio-flags-not-written.wav",
-                                    /*sound=*/false, &err));
+        LIFT_CHECK(a.configure(lift::AudioMode::Off, "lift-aot-audio-flags-not-written.wav",
+                               /*sound=*/false, &err));
         LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(a.configuredMode()),
                           static_cast<std::uint32_t>(lift::AudioMode::Off));
         LIFT_CHECK(a.deviceFreeMix());
         LIFT_CHECK(a.muted());
 
         // 显式档位照收（sdl 只是配置，不在这里 begin ⇒ 不碰设备）。
-        LIFT_CHECK(m.configureAudio(lift::AudioMode::Sdl, std::string(), /*sound=*/false, &err));
+        LIFT_CHECK(a.configure(lift::AudioMode::Sdl, std::string(), /*sound=*/false, &err));
         LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(a.configuredMode()),
                           static_cast<std::uint32_t>(lift::AudioMode::Sdl));
         LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(a.mode()),
@@ -172,13 +170,14 @@ int main() {
     g_current_case = "s2-default-off-begin-end-is-noop";
     {
         std::string err;
-        lift::Machine m;
-        if (!initMachine(m, &err)) {
+        lift_fixture::Bare fx;
+        if (!fx.ok) {
             LIFT_CHECK(false);
             return lift_test::finish("aot-audio-flags");
         }
-        lift::AudioEngine& a = m.audio();
-        LIFT_CHECK(m.configureAudio(lift::AudioMode::Off, std::string(), /*sound=*/false, &err));
+        fx.initAudio();
+        lift::AudioEngine& a = fx.audio();
+        LIFT_CHECK(a.configure(lift::AudioMode::Off, std::string(), /*sound=*/false, &err));
         LIFT_CHECK(a.begin(&err));
         LIFT_CHECK(!a.enabled());
         LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(a.mode()), static_cast<std::uint32_t>(lift::AudioMode::Off));
@@ -196,14 +195,15 @@ int main() {
     g_current_case = "sdl-device-unavailable-means-no-output";
     {
         std::string err;
-        lift::Machine m;
-        if (!initMachine(m, &err)) {
+        lift_fixture::Bare fx;
+        if (!fx.ok) {
             LIFT_CHECK(false);
             return lift_test::finish("aot-audio-flags");
         }
-        lift::AudioEngine& a = m.audio();
+        fx.initAudio();
+        lift::AudioEngine& a = fx.audio();
         setSdlAudioDriver("lift-no-such-audio-driver");
-        LIFT_CHECK(m.configureAudio(lift::AudioMode::Sdl, std::string(), /*sound=*/true, &err));
+        LIFT_CHECK(a.configure(lift::AudioMode::Sdl, std::string(), /*sound=*/true, &err));
         const bool begun = a.begin(&err);
         setSdlAudioDriver("");  // 复原：本用例之后不再初始化 SDL 音频
         LIFT_CHECK(begun);      // 设备失败**不是** begin 失败（这一跑仍可跑，只是没有声音）

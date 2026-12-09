@@ -15,14 +15,16 @@
 //   ⑦ P3-6：空 SEH 链上 `Seh::raiseCount()` 不增（本阶段只断言 `sehOf(cpu)` 指向 winmm 自己的
 //      `Seh` 地址；C-2 的 `seh-second-context` 再铺假链验计数）。
 //
-// ★ P3-7：`Machine::initBare` 不建主 TEB / TLS 页（只有 `prepare()` 的 `setupProcessStructures`
-//   会建）⇒ 本夹具照 `tests/audio.cpp:1204-1211` / `tests/seh.cpp:153-162` 自己铺一页**同形状**的
-//   主 TEB + 主 TLS 数组页，并让 `m.cpu().fs_base` 指过去：这样 `WinmmContext::prepare` 的
-//   "整页拷主 TEB → 改每线程字段"那条路径（包括 `+0x20 UniqueProcess` / `+0x30 PEB` 保留）
-//   被**真的**走到。
+// ★ P3-7：旧夹具（`Machine::initBare`）不建主 TEB / TLS 页 ⇒ 本夹具走 `BareFixture::initMainTeb()`
+//   （`setupProcessStructures` + `cpu.fs_base`，与 `Machine::prepare()` 同一条生产路径）；
+//   这样 `WinmmContext::prepare` 的"整页拷主 TEB → 改每线程字段"那条路径（包括
+//   `+0x20 UniqueProcess` / `+0x30 PEB` 保留）被**真的**走到。
 //
 // ★ `ShimOnlyRunner` 是测试侧的一层薄壳：它只把 `WinmmContext::runShimOnly` 暴露成 runner 形状
 //   （P4 的产品 runner 走 `lift_shim_id`，不经过这条路径）。它**不跑真 guest 指令**。
+//
+// ★ 执行面（P0b 2B-B）：`BareFixture`（`initMainTeb()` + `initCriticalSections()`）；⛔ 不实例化
+//   `Machine`、⛔ 不跑 guest 字节。
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -31,9 +33,8 @@
 #include <thread>
 
 #include "check.h"
-#include "fixture.h"
+#include "fake_x86.h"
 #include "core/host_depth.h"
-#include "interp/machine.h"
 #include "win32-obj/winmm_context.h"
 #include "win32-obj/winmm_timers.h"
 #include "win32-shim/register.h"
@@ -42,41 +43,6 @@ namespace {
 
 // winmm 上下文里"某个 shim 桩"的返回哨兵（不是可执行 EA：ShimOnlyRunner 不跑真 guest）。
 constexpr std::uint32_t kShimReturnEa = lift_fixture::kSentinel;
-
-// 照 `tests/audio.cpp` / `tests/seh.cpp` 的夹具先例铺主 TEB + 主 TLS 数组页（P3-7）。
-bool setupMainTeb(lift::Machine& m) {
-    const lift::GuestLayout& layout = m.layout();
-    const std::uint32_t teb = layout.teb_ea;
-    const std::uint32_t tls = layout.tls_array_ea;
-    if (!m.mem().commitZeroed(teb, 0x1000u, lift::RegionKind::Teb, "fixture-main-teb")) return false;
-    if (!m.mem().commitZeroed(tls, 0x1000u, lift::RegionKind::Teb, "fixture-main-tls")) return false;
-    m.mem().wr32(teb + 0x00u, 0xFFFFFFFFu);                       // 主线程自己的 SEH 链头
-    m.mem().wr32(teb + 0x04u, layout.stack_top);                  // StackBase
-    m.mem().wr32(teb + 0x08u, layout.stack_top - layout.stack_size);  // StackLimit
-    m.mem().wr32(teb + 0x18u, teb);                               // Self
-    m.mem().wr32(teb + 0x20u, 0x00001000u);                       // UniqueProcess（进程级，拷贝保留）
-    m.mem().wr32(teb + 0x24u, 0x00001004u);                       // UniqueThread（主线程）
-    m.mem().wr32(teb + 0x2Cu, tls);                               // ThreadLocalStoragePointer
-    m.mem().wr32(teb + 0x30u, layout.peb_ea);                     // ProcessEnvironmentBlock
-    m.cpu().fs_base = teb;
-    return true;
-}
-
-// 在主线程的栈上铺一帧并调一个 shim（⛔ 不跑 guest；只用于"主线程的 TLS 槽没被 winmm 改"）。
-std::uint32_t invokeOnMain(lift::Machine& m, lift::ShimDef& def,
-                           std::initializer_list<std::uint32_t> args) {
-    lift::X86& cpu = m.cpu();
-    cpu.esp() = m.layout().stack_top - 0x40u;
-    m.mem().wr32(cpu.esp(), kShimReturnEa);
-    std::uint32_t at = cpu.esp() + 4u;
-    for (const std::uint32_t v : args) {
-        m.mem().wr32(at, v);
-        at += 4u;
-    }
-    cpu.eip = def.stub_ea;
-    m.shims().invoke(cpu, def);
-    return cpu.eax();
-}
 
 // ★ 测试侧的 `ShimOnlyRunner` 形状（P3 的 §7.2）：真 `X86` + 真 `GuestMemory` + 真 `ShimRegistry`，
 //   `run` 不跑真 guest —— 只把 `eip` 设成 shim 桩 EA 并调公开的注册表入口。
@@ -99,24 +65,24 @@ struct ShimOnlyRunner {
 int main() {
     using namespace lift_test;
 
-    lift_fixture::Fixture f;
+    lift_fixture::Bare f;
     LIFT_CHECK(f.ok);
     if (!f.ok) return finish("winmm-second-context");
-    lift::Machine& m = f.m;
 
-    // `initBare` 不跑 `prepare` ⇒ 不注册任何 shim（`machine.cpp` 的 register 只在 `prepare` 里）。
-    lift::registerKernel32Shims(m.shims());
-    lift::registerBootstrapShims(m.shims());
+    // 夹具同样不跑 `prepare` ⇒ 不注册任何 shim（`machine.cpp` 的 register 只在 `prepare` 里）。
+    lift::registerKernel32Shims(f.shims);
+    lift::registerBootstrapShims(f.shims);
 
     g_current_case = "winmm-second-context/prepare";
-    if (!setupMainTeb(m)) {
+    if (!f.initMainTeb()) {
         LIFT_CHECK(false);
         return finish("winmm-second-context");
     }
-    const lift::GuestLayout& layout = m.layout();
+    f.initCriticalSections();  // 旧 `Machine::wire()` 恒接的表：保持同一组可见状态
+    const lift::GuestLayout& layout = f.layout;
     const std::uint32_t winmm_bottom = layout.winmm_stack_top - layout.winmm_stack_size;
 
-    // ---- 给本用例要调的 shim 发桩 EA（⛔ 不写字面量；与 Fixture::use 同一口径）----
+    // ---- 给本用例要调的 shim 发桩 EA（⛔ 不写字面量；与 `BareFixture::use` 同一口径）----
     std::uint32_t stub_tid = f.use("GetCurrentThreadId");
     std::uint32_t stub_thread = f.use("GetCurrentThread");
     std::uint32_t stub_tls_set = f.use("TlsSetValue");
@@ -124,11 +90,11 @@ int main() {
     std::uint32_t stub_qpc = f.use("QueryPerformanceCounter");
     LIFT_CHECK(stub_tid != 0 && stub_thread != 0 && stub_tls_set != 0 && stub_tls_get != 0 &&
                stub_qpc != 0);
-    lift::ShimDef* def_tid = m.shims().findMutable("kernel32", "GetCurrentThreadId");
-    lift::ShimDef* def_thread = m.shims().findMutable("kernel32", "GetCurrentThread");
-    lift::ShimDef* def_tls_set = m.shims().findMutable("kernel32", "TlsSetValue");
-    lift::ShimDef* def_tls_get = m.shims().findMutable("kernel32", "TlsGetValue");
-    lift::ShimDef* def_qpc = m.shims().findMutable("kernel32", "QueryPerformanceCounter");
+    lift::ShimDef* def_tid = f.shims.findMutable("kernel32", "GetCurrentThreadId");
+    lift::ShimDef* def_thread = f.shims.findMutable("kernel32", "GetCurrentThread");
+    lift::ShimDef* def_tls_set = f.shims.findMutable("kernel32", "TlsSetValue");
+    lift::ShimDef* def_tls_get = f.shims.findMutable("kernel32", "TlsGetValue");
+    lift::ShimDef* def_qpc = f.shims.findMutable("kernel32", "QueryPerformanceCounter");
     LIFT_CHECK(def_tid != nullptr && def_thread != nullptr && def_tls_set != nullptr &&
                def_tls_get != nullptr && def_qpc != nullptr);
     if (def_tid == nullptr || def_thread == nullptr || def_tls_set == nullptr ||
@@ -137,9 +103,9 @@ int main() {
     }
 
     // ---- 源：主 CPU 的一份拷贝，并故意把"会被 prepare 清掉的私有面"写脏 ----
-    //   ★ 用拷贝而不是 `m.cpu()`：既覆盖 `winmm_cpu_ = source` 的拷贝路径，也让主 CPU 保持干净
+    //   ★ 用拷贝而不是 `f.cpu`：既覆盖 `winmm_cpu_ = source` 的拷贝路径，也让主 CPU 保持干净
     //     （主线程后面还要用它验 TLS 槽）。
-    lift::X86 source = m.cpu();
+    lift::X86 source = f.cpu;
     for (std::uint32_t& reg : source.r) reg = 0x11111111u;
     source.eflags = 0;
     source.eip = 0xDEADBEEFu;
@@ -173,7 +139,7 @@ int main() {
     {
         const lift::GuestToken::Guard guard(lift::guestToken());
         std::string err;
-        const bool ok = ctx.prepare(source, layout, m.mem(), m.mem().host(source.fs_base), nullptr, &err);
+        const bool ok = ctx.prepare(source, layout, f.mem, f.mem.host(source.fs_base), nullptr, &err);
         LIFT_CHECK(ok);
         if (!ok) {
             std::fprintf(stderr, "WinmmContext::prepare 失败：%s\n", err.c_str());
@@ -181,18 +147,21 @@ int main() {
         }
         // 幂等：第二次必须成功且不再提交页面 / 再发 id。
         const std::uint32_t tid_once = ctx.threadId();
-        LIFT_CHECK(ctx.prepare(source, layout, m.mem(), m.mem().host(source.fs_base), nullptr, &err));
+        LIFT_CHECK(ctx.prepare(source, layout, f.mem, f.mem.host(source.fs_base), nullptr, &err));
         LIFT_CHECK_EQ_U32(ctx.threadId(), tid_once);
     }
     LIFT_CHECK(ctx.prepared());
 
     // ---- 共享面 vs 私有面 ----
-    LIFT_CHECK(ctx.cpu().mem == &m.mem());
-    LIFT_CHECK(ctx.cpu().proc == m.cpu().proc);
-    LIFT_CHECK(ctx.cpu().host == m.cpu().host);
-    LIFT_CHECK(ctx.cpu().shims == m.cpu().shims);
-    LIFT_CHECK(ctx.cpu().cs_table == m.cpu().cs_table);
-    LIFT_CHECK(ctx.cpu().clock == m.cpu().clock);
+    LIFT_CHECK(ctx.cpu().mem == &f.mem);
+    LIFT_CHECK(ctx.cpu().proc == f.cpu.proc);
+    LIFT_CHECK(ctx.cpu().host == f.cpu.host);
+    LIFT_CHECK(ctx.cpu().shims == f.cpu.shims);
+    // ★ 复审 F3：`cs_table` 相等在两边都 null 时也成立；旧 `Machine::wire()` 恒接表
+    //   （`machine.cpp:368`）⇒ 这里同时钉"表非空"（与 `winmm_cs.cpp` 同一条）。
+    LIFT_CHECK(f.cpu.cs_table != nullptr);
+    LIFT_CHECK(ctx.cpu().cs_table == f.cpu.cs_table);
+    LIFT_CHECK(ctx.cpu().clock == f.cpu.clock);
     LIFT_CHECK(ctx.cpu().seh == &ctx.seh());
     LIFT_CHECK(ctx.cpu().calls == &ctx.calls());
     LIFT_CHECK(ctx.cpu().windows == nullptr);
@@ -236,21 +205,21 @@ int main() {
     // ---- 线程身份 / fs / esp / TEB ----
     LIFT_CHECK_EQ_U32(ctx.fsBase(), layout.winmm_teb);
     LIFT_CHECK(ctx.esp() >= winmm_bottom && ctx.esp() < layout.winmm_stack_top);
-    LIFT_CHECK_NE_U32(ctx.threadId(), m.cpu().shim.thread_id);
-    LIFT_CHECK_EQ_U32(m.mem().rd32(layout.winmm_teb + 0x24u), ctx.threadId());  // UniqueThread
-    LIFT_CHECK_EQ_U32(m.mem().rd32(layout.winmm_teb + 0x00u), 0xFFFFFFFFu);     // 自己的链头
-    LIFT_CHECK_EQ_U32(m.mem().rd32(layout.winmm_teb + 0x04u), layout.winmm_stack_top);
-    LIFT_CHECK_EQ_U32(m.mem().rd32(layout.winmm_teb + 0x08u), winmm_bottom);
-    LIFT_CHECK_EQ_U32(m.mem().rd32(layout.winmm_teb + 0x18u), layout.winmm_teb);
-    LIFT_CHECK_EQ_U32(m.mem().rd32(layout.winmm_teb + 0x2Cu), layout.winmm_tls_array);
+    LIFT_CHECK_NE_U32(ctx.threadId(), f.cpu.shim.thread_id);
+    LIFT_CHECK_EQ_U32(f.mem.rd32(layout.winmm_teb + 0x24u), ctx.threadId());  // UniqueThread
+    LIFT_CHECK_EQ_U32(f.mem.rd32(layout.winmm_teb + 0x00u), 0xFFFFFFFFu);     // 自己的链头
+    LIFT_CHECK_EQ_U32(f.mem.rd32(layout.winmm_teb + 0x04u), layout.winmm_stack_top);
+    LIFT_CHECK_EQ_U32(f.mem.rd32(layout.winmm_teb + 0x08u), winmm_bottom);
+    LIFT_CHECK_EQ_U32(f.mem.rd32(layout.winmm_teb + 0x18u), layout.winmm_teb);
+    LIFT_CHECK_EQ_U32(f.mem.rd32(layout.winmm_teb + 0x2Cu), layout.winmm_tls_array);
     // 进程级字段从主 TEB 拷贝保留（设计 §1.2 #5 的验收判据）。
-    LIFT_CHECK_EQ_U32(m.mem().rd32(layout.winmm_teb + 0x20u), 0x00001000u);
-    LIFT_CHECK_EQ_U32(m.mem().rd32(layout.winmm_teb + 0x30u), layout.peb_ea);
+    LIFT_CHECK_EQ_U32(f.mem.rd32(layout.winmm_teb + 0x20u), 0x00001000u);
+    LIFT_CHECK_EQ_U32(f.mem.rd32(layout.winmm_teb + 0x30u), layout.peb_ea);
 
     // 三页的区域身份（谁提交 / 什么 kind / 什么名字）。
-    const lift::Region* r_teb = m.mem().regionOf(layout.winmm_teb);
-    const lift::Region* r_tls = m.mem().regionOf(layout.winmm_tls_array);
-    const lift::Region* r_stack = m.mem().regionOf(layout.winmm_stack_top - 4u);
+    const lift::Region* r_teb = f.mem.regionOf(layout.winmm_teb);
+    const lift::Region* r_tls = f.mem.regionOf(layout.winmm_tls_array);
+    const lift::Region* r_stack = f.mem.regionOf(layout.winmm_stack_top - 4u);
     LIFT_CHECK(r_teb != nullptr && r_tls != nullptr && r_stack != nullptr);
     if (r_teb != nullptr && r_tls != nullptr && r_stack != nullptr) {
         LIFT_CHECK(std::strcmp(r_teb->name, "winmm-teb") == 0);
@@ -264,7 +233,7 @@ int main() {
     // ---- P3-6：每上下文一台 `Seh`（空链上 raiseCount 不增；C-2 再铺假链）----
     LIFT_CHECK(&lift::sehOf(ctx.cpu()) == &ctx.seh());
     LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(ctx.seh().raiseCount()), 0u);
-    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(m.seh().raiseCount()), 0u);
+    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(f.seh().raiseCount()), 0u);
 
     // ---- 入口初值 + 帧（设计 §1.5；P3 的 §1.5 断言）----
     {
@@ -298,12 +267,12 @@ int main() {
         LIFT_CHECK_EQ_U32(ctx.cpu().mxcsr, 0x1F80u);
         LIFT_CHECK_EQ_U32(ctx.esp(), layout.winmm_stack_top - 24u);
         LIFT_CHECK_EQ_U32(ctx.cpu().eip, fire.proc);
-        LIFT_CHECK_EQ_U32(m.mem().rd32(ctx.esp() + 0u), lift::kTimerCallbackReturnEa);
-        LIFT_CHECK_EQ_U32(m.mem().rd32(ctx.esp() + 4u), fire.id);
-        LIFT_CHECK_EQ_U32(m.mem().rd32(ctx.esp() + 8u), 0u);
-        LIFT_CHECK_EQ_U32(m.mem().rd32(ctx.esp() + 12u), fire.user);
-        LIFT_CHECK_EQ_U32(m.mem().rd32(ctx.esp() + 16u), 0u);
-        LIFT_CHECK_EQ_U32(m.mem().rd32(ctx.esp() + 20u), 0u);
+        LIFT_CHECK_EQ_U32(f.mem.rd32(ctx.esp() + 0u), lift::kTimerCallbackReturnEa);
+        LIFT_CHECK_EQ_U32(f.mem.rd32(ctx.esp() + 4u), fire.id);
+        LIFT_CHECK_EQ_U32(f.mem.rd32(ctx.esp() + 8u), 0u);
+        LIFT_CHECK_EQ_U32(f.mem.rd32(ctx.esp() + 12u), fire.user);
+        LIFT_CHECK_EQ_U32(f.mem.rd32(ctx.esp() + 16u), 0u);
+        LIFT_CHECK_EQ_U32(f.mem.rd32(ctx.esp() + 20u), 0u);
 
         // endFrame：`retn 14h` 没弹齐 ⇒ 响亮失败（⛔ 不静默继续）。
         LIFT_CHECK(!ctx.endFrame(&err));
@@ -326,10 +295,10 @@ int main() {
     g_current_case = "winmm-second-context/worker";
     ShimOnlyRunner runner{ctx};
     const std::thread::id main_id = std::this_thread::get_id();
-    const std::uint32_t data_ea = f.zeroData(8);
+    const std::uint32_t data_ea = f.zero(8);
     LIFT_CHECK(data_ea != 0);
-    m.mem().wr32(data_ea + 0u, 0xAAAAAAAAu);
-    m.mem().wr32(data_ea + 4u, 0xAAAAAAAAu);
+    f.mem.wr32(data_ea + 0u, 0xAAAAAAAAu);
+    f.mem.wr32(data_ea + 4u, 0xAAAAAAAAu);
 
     struct WorkerOut {
         bool other_thread = false;
@@ -372,18 +341,18 @@ int main() {
     LIFT_CHECK_EQ_U32(out.fs_base, layout.winmm_teb);
     LIFT_CHECK(out.esp >= winmm_bottom);
     LIFT_CHECK(out.esp < layout.winmm_stack_top);
-    LIFT_CHECK_NE_U32(out.get_current_thread_id, m.cpu().shim.thread_id);  // != 主 id
+    LIFT_CHECK_NE_U32(out.get_current_thread_id, f.cpu.shim.thread_id);  // != 主 id
     LIFT_CHECK_EQ_U32(out.get_current_thread_id, out.thread_id);          // == winmm id
     LIFT_CHECK_EQ_U32(out.get_current_thread, 0xFFFFFFFEu);               // 伪句柄常量
 
     // ---- TLS 每线程：winmm 的槽有值，主的槽不变 ----
-    LIFT_CHECK_EQ_U32(m.mem().rd32(layout.winmm_tls_array + 4u), 0xDEADBEEFu);
-    LIFT_CHECK_EQ_U32(m.mem().rd32(layout.tls_array_ea + 4u), 0u);
-    LIFT_CHECK_EQ_U32(invokeOnMain(m, *def_tls_get, {1u}), 0u);  // 主线程读不到 winmm 的值
+    LIFT_CHECK_EQ_U32(f.mem.rd32(layout.winmm_tls_array + 4u), 0xDEADBEEFu);
+    LIFT_CHECK_EQ_U32(f.mem.rd32(layout.tls_array_ea + 4u), 0u);
+    LIFT_CHECK_EQ_U32(f.invoke("kernel32", "TlsGetValue", {1u}), 0u);  // 主线程读不到 winmm 的值
 
     // ---- 共享内存正向证据：winmm 写的 boot 内存主线程看得到（P1-8）----
-    LIFT_CHECK_NE_U32(m.mem().rd32(data_ea + 0u), 0xAAAAAAAAu);
-    LIFT_CHECK_NE_U32(m.mem().rd32(data_ea + 4u), 0xAAAAAAAAu);
+    LIFT_CHECK_NE_U32(f.mem.rd32(data_ea + 0u), 0xAAAAAAAAu);
+    LIFT_CHECK_NE_U32(f.mem.rd32(data_ea + 4u), 0xAAAAAAAAu);
 
     // ---- 令牌不变式 ----
     LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(lift::guestToken().violations()), 0);
