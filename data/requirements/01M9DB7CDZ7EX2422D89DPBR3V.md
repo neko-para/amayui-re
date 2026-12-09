@@ -2,8 +2,9 @@
 
 - id: REQ-01M9DB7CDZ7EX2422D89DPBR3V
 - type: req
-- status: doing
+- status: done
 - parent: REQ-01M7JHSEZVMYB4XHEN32V7V6HJ
+- verify: apps/emulator-lift/CMakeLists.txt#lift-aot-split-manifest
 - tags: [emulator-lift, efficiency, aot, cleanup]
 
 ## 背景
@@ -52,16 +53,13 @@ LTO 已内联 `_lift_cc_4E74B0`（最终二进制 0 个 `bl`）⇒ 旧读数只�
   限制见 `repo:docs/03-emulator/aot-memmove-ab.md`。
 - ⛔ 历史 16:07 单点不再当基线；单点方差 ±12%。后续收益判断用同机交替 A/B，⛔ <5% 不当通过条件。
 
-## 进展与未做（2026-12-09）
-- 已做：P0a（gate/do + `--no-intrinsics` + `lift-intrinsics` CTest/夹具删除；旧锚迁 `lift-emit-edges`）·
-  P2a（`--tick-inline`，74,710 站点）· P1a（3 参 `LiftFn` + `%st = gep(%cpu,0)` + feeder 走别名）；静态读数与 A/B 见 `repo:docs/03-emulator/aot-tick-inline-p1.md`。
-- P0 测试面：批次 1 已做（A 组 + 纯 oracle 删除、71 target 改链，`9b01cafe`）；批次 2 低风险 **21/21**
-  已做（`fake_x86.h` + 2a/2b/2c，`7c986ca0` / `e88a2820` / `b4007794`）。**当前状态 = 待启动 2B**
-  （23 个中风险，先扩 `fake_x86.h` 的 FontEngine / AudioEngine / GuestCallStack / TEB）；2C 11 个中
-  7 个 run-loop 项待裁决“缩水 / 保留”；批次 4（删 `src/interp` / `lift-session`）与 P1b / P2b /
-  guard ON / 音频 feeder 端到端未做。
-- 判据口径：P2 的“调用点 0 个 `call _lift_cc_4E74B0`”**不适用**（P2b 延后）；当前判据 = guard OFF IR
-  无 `call @lift_tick`、`_memcpy` 根入口有 `llvm.memmove`、语义指纹（exit / stop 原因 / arena）不变。
+## 进展与未做（2026-12-10 收口）
+
+- 已做：P0a/P2a/P1a/P1b/P0b 测试面全部（2B 23 + 2C 11 + §5 8 + decode；批次 4 删 `src/interp`/`lift-session`/`audio_interp_feeder`）；P0 产品面（X86 脚手架/BlockCache/布局常量/`rep_bulk` 开关）已清。
+- 音频 e2e：SAVE23 + `--audio sdl` 三跑 `fills=46/47/47`、`underruns=0`、`stop=plugin-exit`（`repo:docs/03-emulator/aot-audio-feeder-e2e.md`）。
+- guard ON：ON 档 IR `call @lift_tick` = 74,710 / `declare` = 8，OFF = 0；boot 60 帧 `host-depth max=1472B / limit=1MiB`（`repo:docs/03-emulator/aot-host-depth-guard.md`）。
+- 判据：P2b 延后；当前 = guard OFF 无 `call @lift_tick`、`_memcpy` 根入口有 `llvm.memmove`、语义指纹不变。
+- 未做：P2b；音频 e2e 只跑短窗；AOT 映射级退出码/停因无 pure 守卫（`mechanism/*` 两条已删，见 `repo:docs/03-emulator/p0b-retired-tests.md`）。
 ## 判据
 - `cmake --build --preset macos-arm64` 绿；只跑改动面具名 CTest，不跑全量（AGENTS §18）；
   `pnpm tools requirements validate` 绿（含锚点迁移）。
