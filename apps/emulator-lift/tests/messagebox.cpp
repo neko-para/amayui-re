@@ -7,7 +7,7 @@
 //      ★ 已删的判据：原先钉"`MB_YESNO` 默认键必须是 IDNO(7)"（依据是 boot 的 `uType=0x34`：
 //      答 YES(`0x4BA82B cmp eax,6`) 会删 marker）—— 那是**业务硬要求**，按测试模型不作判据；
 //      追查默认按钮语义走 `docs/03-emulator/observations.md`。
-//   ② **headless 不阻塞**：`Fixture`（initBare、没有 sink）直接调 `MessageBoxA` ⇒ 立即默认值、
+//   ② **headless 不阻塞**：裸夹具（没有 host sink）直接调 `MessageBoxA` ⇒ 立即默认值、
 //      `call_count` 恰好 +1、进程不挂。
 //   ③ **系统框缝**：`PresentSink::showSystemMessageBox` 返回的 id 原样成为 shim 的返回值；
 //      返回 false（系统框起不来 / 测试替身没有）⇒ 默认值 + 不挂死。
@@ -30,8 +30,7 @@
 #include <vector>
 
 #include "check.h"
-#include "fixture.h"
-#include "interp/machine.h"
+#include "fake_x86.h"
 #include "host/message_box.h"
 #include "host/present.h"
 #include "win32-shim/register.h"
@@ -73,10 +72,10 @@ public:
 
 void caseHeadlessDefaults() {
     lift_test::g_current_case = "messagebox/headless-defaults";
-    lift_fixture::Fixture f;
+    lift_fixture::Bare f;
     LIFT_CHECK(f.ok);
     if (!f.ok) return;
-    lift::registerUser32MenuShims(f.m.shims());
+    lift::registerUser32MenuShims(f.shims);
     const std::uint32_t stub = f.use("user32", "MessageBoxA");
     LIFT_CHECK(stub != 0);
     const std::uint32_t text = f.cstr("hello");
@@ -106,8 +105,8 @@ void caseHeadlessDefaults() {
                              c.expected, rc);
         }
     }
-    LIFT_CHECK(!f.m.presenter().hasSink());  // 这就是"headless 分支"的判据
-    const lift::ShimDef* def = f.m.shims().find("user32", "MessageBoxA");
+    LIFT_CHECK(!f.presenter().hasSink());  // 这就是"headless 分支"的判据
+    const lift::ShimDef* def = f.shims.find("user32", "MessageBoxA");
     LIFT_CHECK(def != nullptr);
     if (def != nullptr)
         LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(lift::shimCallCount(*def)),
@@ -241,12 +240,12 @@ void casePolicy() {
 // ③ 系统框缝：MessageBoxA 的返回值 = 假系统框给出的 id；失败 ⇒ 默认值。
 void caseSystemBoxSeam() {
     lift_test::g_current_case = "messagebox/system-box-seam";
-    lift_fixture::Fixture f;
+    lift_fixture::Bare f;
     LIFT_CHECK(f.ok);
     if (!f.ok) return;
-    lift::registerUser32MenuShims(f.m.shims());
+    lift::registerUser32MenuShims(f.shims);
     auto* sink = new FakeSystemBox();
-    f.m.presenter().setSink(std::unique_ptr<lift::PresentSink>(sink));
+    f.presenter().setSink(std::unique_ptr<lift::PresentSink>(sink));
     const std::uint32_t stub = f.use("user32", "MessageBoxA");
     const std::uint32_t text = f.cstr("body");
     const std::uint32_t cap = f.cstr("cap");
@@ -272,17 +271,17 @@ void caseSystemBoxSeam() {
 // ④ AGERC `_ShowDialog@12`：id==3 三臂 + 策略短路 + cancel 语义 + 其它 id。
 void caseAgercShowDialog() {
     lift_test::g_current_case = "messagebox/agerc-show-dialog";
-    lift_fixture::Fixture f;
+    lift_fixture::Bare f;
     LIFT_CHECK(f.ok);
     if (!f.ok) return;
-    lift::registerAgercShims(f.m.shims());
+    lift::registerAgercShims(f.shims);
     auto* sink = new FakeSystemBox();
-    f.m.presenter().setSink(std::unique_ptr<lift::PresentSink>(sink));
+    f.presenter().setSink(std::unique_ptr<lift::PresentSink>(sink));
     const std::uint32_t stub = f.use("agerc", "_ShowDialog@12");
     LIFT_CHECK(stub != 0);
 
     // id==3 + ask：系统框给 2 ⇒ 返回 2，且 2/0 必须取消那次关窗请求
-    f.m.setCloseConfirmPolicy(lift::CloseConfirmPolicy::Ask);
+    f.setCloseConfirmPolicy(lift::CloseConfirmPolicy::Ask);
     sink->answer = true;
     sink->answer_id = 2;
     LIFT_CHECK_EQ_U32(f.call(stub, {3u, 0x00010000u, 0u}), 2u);
@@ -309,41 +308,45 @@ void caseAgercShowDialog() {
 
     // 策略短路：title ⇒ 2 + 取消；exit ⇒ 1 + 不取消；cancel ⇒ 0 + 取消；均不弹框
     const int before = sink->show_calls;
-    f.m.setCloseConfirmPolicy(lift::CloseConfirmPolicy::Title);
+    f.setCloseConfirmPolicy(lift::CloseConfirmPolicy::Title);
     LIFT_CHECK_EQ_U32(f.call(stub, {3u, 0x00010000u, 0u}), 2u);
     LIFT_CHECK_EQ_I64(sink->cancel_calls, 3);
-    f.m.setCloseConfirmPolicy(lift::CloseConfirmPolicy::Exit);
+    f.setCloseConfirmPolicy(lift::CloseConfirmPolicy::Exit);
     LIFT_CHECK_EQ_U32(f.call(stub, {3u, 0x00010000u, 0u}), 1u);
     LIFT_CHECK_EQ_I64(sink->cancel_calls, 3);
-    f.m.setCloseConfirmPolicy(lift::CloseConfirmPolicy::Cancel);
+    f.setCloseConfirmPolicy(lift::CloseConfirmPolicy::Cancel);
     LIFT_CHECK_EQ_U32(f.call(stub, {3u, 0x00010000u, 0u}), 0u);
     LIFT_CHECK_EQ_I64(sink->cancel_calls, 4);
     LIFT_CHECK_EQ_I64(sink->show_calls, before);  // 策略档一次也没弹
 
     // 其它 id ⇒ 1 + ⛔ 不弹框
-    f.m.setCloseConfirmPolicy(lift::CloseConfirmPolicy::Ask);
+    f.setCloseConfirmPolicy(lift::CloseConfirmPolicy::Ask);
     sink->answer = true;
     sink->answer_id = 2;
     LIFT_CHECK_EQ_U32(f.call(stub, {4u, 0x00010000u, 0u}), 1u);
     LIFT_CHECK_EQ_I64(sink->show_calls, before);
 
     // headless（没有 sink）⇒ 1
-    f.m.presenter().clearSink();
+    f.presenter().clearSink();
     LIFT_CHECK_EQ_U32(f.call(stub, {3u, 0x00010000u, 0u}), 1u);
 }
 
 // ⑤ `close_window` 宿主动作：到期后交给 PresentSink::requestClose（一次）。
 void caseCloseWindowAction() {
     lift_test::g_current_case = "messagebox/close-window-action";
-    lift_fixture::Fixture f;
+    lift_fixture::Bare f;
     LIFT_CHECK(f.ok);
     if (!f.ok) return;
-    lift::registerUser32MenuShims(f.m.shims());
+    lift::registerUser32MenuShims(f.shims);
     auto* sink = new FakeSystemBox();
-    f.m.presenter().setSink(std::unique_ptr<lift::PresentSink>(sink));
+    f.presenter().setSink(std::unique_ptr<lift::PresentSink>(sink));
     std::string err;
-    LIFT_CHECK(f.m.loadInputScriptText(
+    LIFT_CHECK(f.loadInputScriptText(
         "at insn 0\nclose_window\nat insn 2000000000\nmouse_move 640 360\n", "close-window-test", &err));
+    // ★ 批次 2b：旧路径靠产品 run loop 的块边界 tick 时间线（下面这次 `GetMenu` 直调不再执行
+    //   guest 代码）⇒ 显式推进一次；交付点仍是生产 `InputScript::takeCloseWindowPending` +
+    //   `PresentSink::requestClose()`（夹具里 `tickInputScript()` 就是这两行）。
+    f.tickInputScript();
     const std::uint32_t stub = f.use("user32", "GetMenu");
     LIFT_CHECK(stub != 0);
     LIFT_CHECK_EQ_U32(f.call(stub, {0u}), 0u);

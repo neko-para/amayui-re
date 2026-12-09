@@ -53,11 +53,10 @@
 #include <string>
 
 #include "check.h"
-#include "fixture.h"
+#include "fake_x86.h"
 #include "host/cursor_map.h"
 #include "win32-obj/host_window.h"
 #include "win32-obj/input.h"
-#include "interp/machine.h"
 #include "host/present.h"
 #include "win32-obj/warp_echo.h"
 #include "win32-shim/register.h"
@@ -98,20 +97,20 @@ public:
 };
 
 // 夹具 + 已注册的 user32 输入族 shim（SetCursorPos / GetCursorPos 都是**真语义**）。
-struct CursorFixture {
-    lift_fixture::Fixture f;
-    FakeCursorSink* sink = nullptr;  // 归 `f.m.presenter()` 所有（unique_ptr）
+struct CursorBare {
+    lift_fixture::Bare f;
+    FakeCursorSink* sink = nullptr;  // 归 `f.presenter()` 所有（unique_ptr）
     std::uint32_t set_stub = 0;
     std::uint32_t get_stub = 0;
 
-    explicit CursorFixture(bool with_sink) {
-        lift::registerUser32InputShims(f.m.shims());
+    explicit CursorBare(bool with_sink) {
+        lift::registerUser32InputShims(f.shims);
         set_stub = f.use("user32", "SetCursorPos");
         get_stub = f.use("user32", "GetCursorPos");
         if (with_sink) {
             auto owned = std::make_unique<FakeCursorSink>();
             sink = owned.get();
-            f.m.presenter().setSink(std::move(owned));
+            f.presenter().setSink(std::move(owned));
         }
     }
 
@@ -121,11 +120,11 @@ struct CursorFixture {
 
     // 走真 `GetCursorPos`（guest 内存里的 POINT），读回 (x,y)。
     void getCursorPos(int* x, int* y) {
-        const std::uint32_t pt = f.zeroData(8);
+        const std::uint32_t pt = f.zero(8);
         const std::uint32_t rc = f.call(get_stub, {pt});
         LIFT_CHECK_EQ_U32(rc, 1u);
-        *x = static_cast<int>(static_cast<std::int32_t>(f.m.mem().rd32(pt)));
-        *y = static_cast<int>(static_cast<std::int32_t>(f.m.mem().rd32(pt + 4)));
+        *x = static_cast<int>(static_cast<std::int32_t>(f.mem.rd32(pt)));
+        *y = static_cast<int>(static_cast<std::int32_t>(f.mem.rd32(pt + 4)));
     }
 };
 
@@ -134,7 +133,7 @@ struct CursorFixture {
 //   未命中 ⇒ 与生产一样：窗口像素 → guest 客户区（同一份 `mapWindowPixelToImage`）再 `input::mouseMove`。
 // ★ 队列用的是 FakeCursorSink 里那一份（与生产**同一个** `WarpEchoQueue` 类）⇒ 这组用例钉的是
 //   "两层怎么接起来"，而不是重写公式。
-bool deliverMotion(CursorFixture& c, int window_w, int window_h, int image_w, int image_h, double wx, double wy) {
+bool deliverMotion(CursorBare& c, int window_w, int window_h, int image_w, int image_h, double wx, double wy) {
     if (c.sink->echo.consume(wx, wy)) return false;
     int gx = 0;
     int gy = 0;
@@ -142,16 +141,16 @@ bool deliverMotion(CursorFixture& c, int window_w, int window_h, int image_w, in
         gx = static_cast<int>(wx);
         gy = static_cast<int>(wy);
     }
-    return lift::input::mouseMove(*c.f.m.cpu().windows, gx, gy, lift::InputSource::Os, 0);
+    return lift::input::mouseMove(*c.f.cpu.windows, gx, gy, lift::InputSource::Os, 0);
 }
 
 void caseOffMovesNothing() {
     lift_test::g_current_case = "cursor-warp/off-moves-nothing";
-    CursorFixture c(true);
+    CursorBare c(true);
     LIFT_CHECK(c.f.ok);
     if (!c.f.ok) return;
     // 有窗口（非零原点）也**不**挪 ⇒ 开关真的是开关，而不是"没窗口所以没挪"。
-    const std::uint32_t hwnd = c.f.m.cpu().windows->createWindow("WarpOff", 0x00C00000u, 0, 100, 50, 1280, 720, 0);
+    const std::uint32_t hwnd = c.f.cpu.windows->createWindow("WarpOff", 0x00C00000u, 0, 100, 50, 1280, 720, 0);
     LIFT_CHECK_NE_U32(hwnd, 0u);
     c.sink->enabled = false;
 
@@ -166,11 +165,11 @@ void caseOffMovesNothing() {
 
 void caseOnCallsOnceWithClientCoords() {
     lift_test::g_current_case = "cursor-warp/on-calls-once-with-client-coords";
-    CursorFixture c(true);
+    CursorBare c(true);
     LIFT_CHECK(c.f.ok);
     if (!c.f.ok) return;
     // ★ 非零窗口原点 **(100,50)**：忘掉"减 guest 窗口原点"的实现在 (0,0) 窗口上完全看不出来。
-    const std::uint32_t hwnd = c.f.m.cpu().windows->createWindow("WarpOn", 0x00C00000u, 0, 100, 50, 1280, 720, 0);
+    const std::uint32_t hwnd = c.f.cpu.windows->createWindow("WarpOn", 0x00C00000u, 0, 100, 50, 1280, 720, 0);
     LIFT_CHECK_NE_U32(hwnd, 0u);
     c.sink->enabled = true;
 
@@ -188,10 +187,10 @@ void caseOnCallsOnceWithClientCoords() {
 
 void caseWarpFailureIsFalse() {
     lift_test::g_current_case = "cursor-warp/warp-failure-is-false";
-    CursorFixture c(true);
+    CursorBare c(true);
     LIFT_CHECK(c.f.ok);
     if (!c.f.ok) return;
-    const std::uint32_t hwnd = c.f.m.cpu().windows->createWindow("WarpFail", 0x00C00000u, 0, 100, 50, 1280, 720, 0);
+    const std::uint32_t hwnd = c.f.cpu.windows->createWindow("WarpFail", 0x00C00000u, 0, 100, 50, 1280, 720, 0);
     LIFT_CHECK_NE_U32(hwnd, 0u);
     c.sink->enabled = true;
     c.sink->warp_returns = false;
@@ -208,10 +207,10 @@ void caseWarpFailureIsFalse() {
 
 void caseNoWindowNoWarp() {
     lift_test::g_current_case = "cursor-warp/no-window-no-warp";
-    CursorFixture c(true);
+    CursorBare c(true);
     LIFT_CHECK(c.f.ok);
     if (!c.f.ok) return;
-    LIFT_CHECK_EQ_U32(c.f.m.cpu().windows->primaryWindow(), 0u);  // 前置：一个 guest 窗口都没有
+    LIFT_CHECK_EQ_U32(c.f.cpu.windows->primaryWindow(), 0u);  // 前置：一个 guest 窗口都没有
     c.sink->enabled = true;
 
     // 没有可挪的对象 ⇒ 只改虚拟位置、**返回 TRUE**（不尝试 warp ⇒ 不算失败）。
@@ -226,10 +225,10 @@ void caseNoWindowNoWarp() {
 
 void caseNoClamp() {
     lift_test::g_current_case = "cursor-warp/no-clamp";
-    CursorFixture c(true);
+    CursorBare c(true);
     LIFT_CHECK(c.f.ok);
     if (!c.f.ok) return;
-    const std::uint32_t hwnd = c.f.m.cpu().windows->createWindow("WarpNeg", 0x00C00000u, 0, 100, 50, 1280, 720, 0);
+    const std::uint32_t hwnd = c.f.cpu.windows->createWindow("WarpNeg", 0x00C00000u, 0, 100, 50, 1280, 720, 0);
     LIFT_CHECK_NE_U32(hwnd, 0u);
     c.sink->enabled = true;
 
@@ -308,10 +307,10 @@ void caseWarpEchoClear() {
 //    已经丢了信息）。
 void caseTwoWarpsKeepSecondCursorPos() {
     lift_test::g_current_case = "cursor-warp/two-warps-get-cursor-pos-second";
-    CursorFixture c(true);
+    CursorBare c(true);
     LIFT_CHECK(c.f.ok);
     if (!c.f.ok) return;
-    lift::WindowManager* wm = c.f.m.cpu().windows;
+    lift::WindowManager* wm = c.f.cpu.windows;
     const std::uint32_t hwnd = wm->createWindow("WarpEchoTwo", 0x00C00000u, 0, 100, 50, 1280, 720, 0);
     LIFT_CHECK_NE_U32(hwnd, 0u);
     c.sink->enabled = true;
@@ -351,10 +350,10 @@ void caseTwoWarpsKeepSecondCursorPos() {
 
 void caseOutOfImageEchoWindowPixels() {
     lift_test::g_current_case = "cursor-warp/out-of-image-echo-window-pixels";
-    CursorFixture c(true);
+    CursorBare c(true);
     LIFT_CHECK(c.f.ok);
     if (!c.f.ok) return;
-    lift::WindowManager* wm = c.f.m.cpu().windows;
+    lift::WindowManager* wm = c.f.cpu.windows;
     // 窗口在 (0,0)：guest 屏幕坐标 == 客户区坐标，算式只剩 letterbox。
     const std::uint32_t hwnd = wm->createWindow("WarpEchoPillar", 0x00C00000u, 0, 0, 0, 1600, 720, 0);
     LIFT_CHECK_NE_U32(hwnd, 0u);

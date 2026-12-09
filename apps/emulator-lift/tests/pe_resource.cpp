@@ -8,7 +8,7 @@
 //      都能解析出至少一个 RT_ICON（本镜像没有组图标时就断言"没有"并打印，⛔ 不硬编成功）。
 //   ③ 缺资产 ⇒ `LIFT_SKIP`（退出码 77；CTest 的 SKIP_RETURN_CODE 认它）——⛔ 不"跑绿了"。
 //
-// ★ 这个测试**直接调 `PeResources`**（不经过 `register.cpp` / 一台 Machine）：资源解析是纯字节工作。
+// ★ 这个测试**直接调 `PeResources`**（不经过 `register.cpp` / 一台模拟机）：资源解析是纯字节工作。
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -18,9 +18,8 @@
 #include <vector>
 
 #include "check.h"
-#include "fixture.h"
+#include "fake_x86.h"
 #include "core/image.h"
-#include "interp/machine.h"
 #include "core/pe_resource.h"
 #include "win32-shim/register.h"
 
@@ -515,21 +514,21 @@ int main() {
         const std::string exe_dir = slash == std::string::npos ? std::string() : exe_file.substr(0, slash);
         LIFT_CHECK(!exe_dir.empty());
 
-        lift_fixture::Fixture f;
-        lift::registerVersionShims(f.m.shims());
+        lift_fixture::Bare f;
+        lift::registerVersionShims(f.shims);
         LIFT_CHECK(f.ok);
         // `--game-dir` = **语料目录**：里面没有 AGE.EXE ⇒ 能不成功只可能是 overlay 那条路。
-        f.m.vfs().setGameDir(exe_dir);
-        LIFT_CHECK(f.m.vfs().ready());
+        f.vfs.setGameDir(exe_dir);
+        LIFT_CHECK(f.vfs.ready());
         // ★ 缺省 guest 根 = `E:\Games\Eushully\天結`（真机 boot 不传 --guest-root）——
         //   逐字断言，别让这条用例在"根被改过"时假装绿。
-        LIFT_CHECK(f.m.vfs().guestRoot() == "E:\\Games\\Eushully\\天結");
-        const std::string guest_exe = f.m.vfs().guestExePath();
+        LIFT_CHECK(f.vfs.guestRoot() == "E:\\Games\\Eushully\\天結");
+        const std::string guest_exe = f.vfs.guestExePath();
         LIFT_CHECK(guest_exe == "E:\\Games\\Eushully\\天結\\AGE.EXE");
-        f.m.vfs().setExeOverlay(guest_exe, exe_file, "0123456789abcdef");
+        f.vfs.setExeOverlay(guest_exe, exe_file, "0123456789abcdef");
         // ★ overlay 的 guest 侧文本 == 根 + `AGE.EXE`（⛔ 不能被解析器重复拼一次根 ——
         //   根前缀剥不掉时 absoluteGuest 会给出 `…\天結\Games\Eushully\天結\AGE.EXE`）。
-        LIFT_CHECK(f.m.vfs().overlayGuestPath() == "E:\\Games\\Eushully\\天結\\AGE.EXE");
+        LIFT_CHECK(f.vfs.overlayGuestPath() == "E:\\Games\\Eushully\\天結\\AGE.EXE");
 
         // guest 内存里的路径是 **CP932 字节**（`天結` = 93 56 8C 8B；⛔ 不拿编码器现算，那会自证）
         const char kTenketsuCp932[4] = {'\x93', '\x56', '\x8C', '\x8B'};
@@ -543,10 +542,10 @@ int main() {
         LIFT_CHECK(gv_size != 0 && gv_info != 0 && vq_value != 0);
 
         const std::uint32_t path_ea = f.data(guest_path.c_str(), guest_path.size() + 1u);
-        const std::uint32_t handle_ea = f.u32data(0xDEADBEEFu);
+        const std::uint32_t handle_ea = f.u32(0xDEADBEEFu);
         const std::uint32_t size = f.call(gv_size, {path_ea, handle_ea});
         LIFT_CHECK(size > 0);  // ★ 修前这里 = 0（+ 错误 2）
-        LIFT_CHECK_EQ_U32(f.m.mem().rd32(handle_ea), 0u);
+        LIFT_CHECK_EQ_U32(f.mem.rd32(handle_ea), 0u);
 
         // ② 与直接解析拆壳件得到的 RT_VERSION 同长（= DEBUG 件的资源）
         std::vector<std::uint8_t> want;
@@ -554,15 +553,15 @@ int main() {
         LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(size), static_cast<std::int64_t>(want.size()));
 
         // ③ 块可查询：`\` ⇒ VS_FIXEDFILEINFO（签名 + 52 字节）
-        const std::uint32_t data_ea = f.zeroData(static_cast<std::size_t>(size) + 64u);
+        const std::uint32_t data_ea = f.zero(static_cast<std::size_t>(size) + 64u);
         LIFT_CHECK_EQ_U32(f.call(gv_info, {path_ea, 0u, size, data_ea}), 1u);
-        const std::uint32_t ptr_ea = f.u32data(0);
-        const std::uint32_t len_ea = f.u32data(0);
+        const std::uint32_t ptr_ea = f.u32(0);
+        const std::uint32_t len_ea = f.u32(0);
         const std::uint32_t sub_ea = f.cstr("\\");
         LIFT_CHECK_EQ_U32(f.call(vq_value, {data_ea, sub_ea, ptr_ea, len_ea}), 1u);
-        const std::uint32_t ffi_ea = f.m.mem().rd32(ptr_ea);
-        LIFT_CHECK_EQ_U32(f.m.mem().rd32(len_ea), lift::kVsFixedFileInfoSize);
-        LIFT_CHECK_EQ_U32(f.m.mem().rd32(ffi_ea), lift::kVsFixedFileInfoSignature);
+        const std::uint32_t ffi_ea = f.mem.rd32(ptr_ea);
+        LIFT_CHECK_EQ_U32(f.mem.rd32(len_ea), lift::kVsFixedFileInfoSize);
+        LIFT_CHECK_EQ_U32(f.mem.rd32(ffi_ea), lift::kVsFixedFileInfoSignature);
         std::printf("version!GetFileVersionInfoSizeA(CP932 guest root) = %u 字节（= 拆壳件的 RT_VERSION）\n",
                     size);
         LIFT_CHECK(f.ok);

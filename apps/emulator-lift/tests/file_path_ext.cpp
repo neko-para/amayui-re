@@ -34,14 +34,12 @@
 #endif
 
 #include "check.h"
-#include "fixture.h"
-#include "interp/machine.h"
+#include "fake_x86.h"
 #include "win32-shim/register.h"
 
 namespace {
 
-using lift_fixture::Asm;
-using lift_fixture::Fixture;
+using lift_fixture::Bare;
 
 constexpr std::uint32_t kGenericRead = 0x80000000u;
 constexpr std::uint32_t kGenericWrite = 0x40000000u;
@@ -81,10 +79,10 @@ std::uint32_t processId() {
 }
 
 // 读 guest 的 ANSI（CP932/ASCII）串 —— 本夹具的路径全是 ASCII
-std::string guestStr(lift::Machine& m, std::uint32_t ea, std::uint32_t cap = 512) {
+std::string guestStr(lift::GuestMemory& m, std::uint32_t ea, std::uint32_t cap = 512) {
     std::string s;
     for (std::uint32_t i = 0; i < cap; ++i) {
-        const char c = static_cast<char>(m.mem().rd8(ea + i));
+        const char c = static_cast<char>(m.rd8(ea + i));
         if (c == 0) break;
         s.push_back(c);
     }
@@ -92,10 +90,10 @@ std::string guestStr(lift::Machine& m, std::uint32_t ea, std::uint32_t cap = 512
 }
 
 // 读 guest 的 UTF-16 串（**原样**，不做 ASCII 收窄 —— 日文路径要逐码元比）
-std::u16string guestWstr(lift::Machine& m, std::uint32_t ea, std::uint32_t cap = 512) {
+std::u16string guestWstr(lift::GuestMemory& m, std::uint32_t ea, std::uint32_t cap = 512) {
     std::u16string s;
     for (std::uint32_t i = 0; i < cap; ++i) {
-        const char16_t c = static_cast<char16_t>(m.mem().rd16(ea + i * 2u));
+        const char16_t c = static_cast<char16_t>(m.rd16(ea + i * 2u));
         if (c == 0) break;
         s.push_back(c);
     }
@@ -114,10 +112,10 @@ std::string hexBytes(const std::string& s) {
 }
 
 // 读 guest 的 UTF-16 串（本夹具的路径 / 环境块全是 ASCII）
-std::string guestWideStr(lift::Machine& m, std::uint32_t ea, std::uint32_t cap = 512) {
+std::string guestWideStr(lift::GuestMemory& m, std::uint32_t ea, std::uint32_t cap = 512) {
     std::string s;
     for (std::uint32_t i = 0; i < cap; ++i) {
-        const std::uint16_t w = m.mem().rd16(ea + i * 2u);
+        const std::uint16_t w = m.rd16(ea + i * 2u);
         if (w == 0) break;
         s.push_back(w < 0x80 ? static_cast<char>(w) : '?');
     }
@@ -125,14 +123,14 @@ std::string guestWideStr(lift::Machine& m, std::uint32_t ea, std::uint32_t cap =
 }
 
 // guest 环境块（UTF-16，`NAME=VALUE\0…\0\0`）→ 条目列表
-std::vector<std::string> envBlockItems(lift::Machine& m, std::uint32_t ea) {
+std::vector<std::string> envBlockItems(lift::GuestMemory& m, std::uint32_t ea) {
     std::vector<std::string> out;
     std::uint32_t off = 0;
     for (;;) {
         std::string item;
         bool any = false;
         for (;;) {
-            const std::uint16_t w = m.mem().rd16(ea + off);
+            const std::uint16_t w = m.rd16(ea + off);
             off += 2;
             if (w == 0) break;
             any = true;
@@ -169,16 +167,16 @@ int main() {
     // ① GetFullPathNameA
     {
         g_current_case = "get-full-path-name";
-        Fixture f;
-        lift::registerFileShims(f.m.shims());
-        lift::registerSyncShims(f.m.shims());
-        f.m.vfs().setGameDir(pathToUtf8(dir));
-        f.m.vfs().setGuestRoot("D:\\GAME");
+        Bare f;
+        lift::registerFileShims(f.shims);
+        lift::registerSyncShims(f.shims);
+        f.vfs.setGameDir(pathToUtf8(dir));
+        f.vfs.setGuestRoot("D:\\GAME");
         LIFT_CHECK(f.ok);
         const std::uint32_t gfp = f.use("GetFullPathNameA");
 
-        const std::uint32_t buf = f.zeroData(512);
-        const std::uint32_t part = f.u32data(0xDEADBEEFu);
+        const std::uint32_t buf = f.zero(512);
+        const std::uint32_t part = f.u32(0xDEADBEEFu);
         auto call_gfp = [&](const char* in, std::uint32_t cap) {
             const std::uint32_t name = f.cstr(in);
             return f.call(gfp, {name, cap, buf, part});
@@ -186,55 +184,55 @@ int main() {
 
         // 相对路径相对 guest cwd（本夹具没有 SetCurrentDirectoryA ⇒ 缺省 = guestRoot）
         LIFT_CHECK_EQ_U32(call_gfp("sub\\file.txt", 512), 20u);  // "D:\GAME\sub\file.txt" = 20
-        LIFT_CHECK(guestStr(f.m, buf) == "D:\\GAME\\sub\\file.txt");
-        LIFT_CHECK_MEM_U32(f.m.mem(), part, buf + 12u);  // 指向 "file.txt"（20 - 8）
+        LIFT_CHECK(guestStr(f.mem, buf) == "D:\\GAME\\sub\\file.txt");
+        LIFT_CHECK_MEM_U32(f.mem, part, buf + 12u);  // 指向 "file.txt"（20 - 8）
 
         // 折叠 `.` 与 `..`；`..` 在根上就停在根（⛔ 不报错、也不逃出根）
         LIFT_CHECK_EQ_U32(call_gfp(".\\x", 512), 9u);
-        LIFT_CHECK(guestStr(f.m, buf) == "D:\\GAME\\x");
+        LIFT_CHECK(guestStr(f.mem, buf) == "D:\\GAME\\x");
         LIFT_CHECK_EQ_U32(call_gfp("..\\..\\..\\a.txt", 512), 13u);
-        LIFT_CHECK(guestStr(f.m, buf) == "D:\\GAME\\a.txt");
+        LIFT_CHECK(guestStr(f.mem, buf) == "D:\\GAME\\a.txt");
 
         // 带盘符的绝对路径：所有盘符都映射到同一个 guest 根（vfs 的口径）
         LIFT_CHECK_EQ_U32(call_gfp("C:\\foo\\bar.dll", 512), 19u);
-        LIFT_CHECK(guestStr(f.m, buf) == "D:\\GAME\\foo\\bar.dll");
+        LIFT_CHECK(guestStr(f.mem, buf) == "D:\\GAME\\foo\\bar.dll");
 
         // 目录形态（以分隔符结尾）⇒ lpFilePart = 0
         LIFT_CHECK_EQ_U32(call_gfp("sub\\", 512), 11u);
-        LIFT_CHECK(guestStr(f.m, buf) == "D:\\GAME\\sub");
-        LIFT_CHECK_MEM_U32(f.m.mem(), part, 0u);
+        LIFT_CHECK(guestStr(f.mem, buf) == "D:\\GAME\\sub");
+        LIFT_CHECK_MEM_U32(f.mem, part, 0u);
 
         // 缓冲太小 ⇒ 返回**所需大小（含结尾 0）**，且不写缓冲
-        f.m.mem().fillBytes(buf, 0xCD, 64);
+        f.mem.fillBytes(buf, 0xCD, 64);
         LIFT_CHECK_EQ_U32(call_gfp("sub\\file.txt", 5u), 21u);
-        LIFT_CHECK_EQ_U32(f.m.mem().rd8(buf), 0xCDu);
+        LIFT_CHECK_EQ_U32(f.mem.rd8(buf), 0xCDu);
         // cap == 0 ⇒ "问大小"（含结尾 0）
         LIFT_CHECK_EQ_U32(call_gfp("sub\\file.txt", 0u), 21u);
 
         // NULL / 空文件名 ⇒ 0 + ERROR_INVALID_PARAMETER
         LIFT_CHECK_EQ_U32(f.call(gfp, {0u, 512u, buf, part}), 0u);
-        LIFT_CHECK_EQ_U32(f.m.cpu().shim.last_error, kErrInvalidParameter);
+        LIFT_CHECK_EQ_U32(f.cpu.shim.last_error, kErrInvalidParameter);
         LIFT_CHECK(f.ok);
     }
 
     // ② GetSystemDirectoryA / GetWindowsDirectoryA（固定 guest 路径）
     {
         g_current_case = "fixed-directories";
-        Fixture f;
-        lift::registerFileShims(f.m.shims());
+        Bare f;
+        lift::registerFileShims(f.shims);
         LIFT_CHECK(f.ok);
         const std::uint32_t sys = f.use("GetSystemDirectoryA");
         const std::uint32_t win = f.use("GetWindowsDirectoryA");
-        const std::uint32_t buf = f.zeroData(512);
+        const std::uint32_t buf = f.zero(512);
         const std::string expect_sys = "C:\\WINDOWS\\SYSTEM32";
         const std::string expect_win = "C:\\WINDOWS";
 
         LIFT_CHECK_EQ_U32(f.call(sys, {buf, 512u}),
                           static_cast<std::uint32_t>(expect_sys.size()));
-        LIFT_CHECK(guestStr(f.m, buf) == expect_sys);
+        LIFT_CHECK(guestStr(f.mem, buf) == expect_sys);
         LIFT_CHECK_EQ_U32(f.call(win, {buf, 512u}),
                           static_cast<std::uint32_t>(expect_win.size()));
-        LIFT_CHECK(guestStr(f.m, buf) == expect_win);
+        LIFT_CHECK(guestStr(f.mem, buf) == expect_win);
 
         // 太小 ⇒ 所需大小（含结尾 0）；cap==0 ⇒ 同样问大小
         LIFT_CHECK_EQ_U32(f.call(sys, {buf, 4u}),
@@ -243,7 +241,7 @@ int main() {
                           static_cast<std::uint32_t>(expect_sys.size() + 1u));
 
         // ⛔ 固定路径里不许出现宿主的任何片段（临时目录名 / 盘符）
-        const std::string got = guestStr(f.m, buf);
+        const std::string got = guestStr(f.mem, buf);
         LIFT_CHECK(got.find("lift-file-path") == std::string::npos);
         LIFT_CHECK(f.ok);
     }
@@ -251,11 +249,11 @@ int main() {
     // ③ SetFileTime 真写宿主时间戳
     {
         g_current_case = "set-file-time-writes-host";
-        Fixture f;
-        lift::registerFileShims(f.m.shims());
-        lift::registerSyncShims(f.m.shims());
-        f.m.vfs().setGameDir(pathToUtf8(dir));
-        f.m.vfs().setGuestRoot("D:\\GAME");
+        Bare f;
+        lift::registerFileShims(f.shims);
+        lift::registerSyncShims(f.shims);
+        f.vfs.setGameDir(pathToUtf8(dir));
+        f.vfs.setGuestRoot("D:\\GAME");
         LIFT_CHECK(f.ok);
         const std::uint32_t create = f.use("CreateFileA");
         const std::uint32_t write = f.use("WriteFile");
@@ -265,12 +263,12 @@ int main() {
 
         const std::uint32_t name = f.cstr("times.dat");
         const std::uint32_t data = f.data("hello", 5u);
-        const std::uint32_t written = f.u32data(0xDEADBEEFu);
+        const std::uint32_t written = f.u32(0xDEADBEEFu);
         const std::uint32_t h = f.call(create, {name, kGenericRead | kGenericWrite, 0u, 0u,
                                                 kCreateAlways, 0u, 0u});
         LIFT_CHECK_NE_U32(h, kInvalidHandleValue);
         LIFT_CHECK_EQ_U32(f.call(write, {h, data, 5u, written, 0u}), 1u);
-        LIFT_CHECK_MEM_U32(f.m.mem(), written, 5u);
+        LIFT_CHECK_MEM_U32(f.mem, written, 5u);
 
         // 宿主上确实出现了这个文件（先证明写路径通）
         const fs::path host_path = dir / "times.dat";
@@ -283,11 +281,11 @@ int main() {
         LIFT_CHECK_EQ_U32(f.call(setft, {h, 0u, 0u, ft}), 1u);
 
         // 读回来（GetFileTime 的 write 出参）
-        const std::uint32_t out = f.zeroData(8);
+        const std::uint32_t out = f.zero(8);
         LIFT_CHECK_EQ_U32(f.call(getft, {h, 0u, 0u, out}), 1u);
         const std::uint64_t back =
-            static_cast<std::uint64_t>(f.m.mem().rd32(out)) |
-            (static_cast<std::uint64_t>(f.m.mem().rd32(out + 4u)) << 32);
+            static_cast<std::uint64_t>(f.mem.rd32(out)) |
+            (static_cast<std::uint64_t>(f.mem.rd32(out + 4u)) << 32);
         const std::int64_t diff = static_cast<std::int64_t>(back) -
                                   static_cast<std::int64_t>(kTargetFileTime);
         // 容差 2 秒：FAT 的写时间分辨率是 2 秒；NTFS 是 100 ns（这里应当精确）
@@ -309,30 +307,30 @@ int main() {
     // ④ GetTempFileNameA：uUnique != 0 ⇒ 原值 + 不创建；uUnique == 0 ⇒ 递增 + 创建 0 字节文件
     {
         g_current_case = "temp-file-name";
-        Fixture f;
-        lift::registerFileShims(f.m.shims());
-        f.m.vfs().setGameDir(pathToUtf8(dir));
-        f.m.vfs().setGuestRoot("D:\\GAME");
-        f.m.vfs().setGuestCwd("D:\\GAME");
+        Bare f;
+        lift::registerFileShims(f.shims);
+        f.vfs.setGameDir(pathToUtf8(dir));
+        f.vfs.setGuestRoot("D:\\GAME");
+        f.vfs.setGuestCwd("D:\\GAME");
         LIFT_CHECK(f.ok);
         const std::uint32_t gtn = f.use("GetTempFileNameA");
         const std::uint32_t p_dir = f.cstr("D:\\GAME");
         const std::uint32_t p_age = f.cstr("AGE");
         const std::uint32_t p_long = f.cstr("AGELONG");  // 前缀必须截到 3 个字符
-        const std::uint32_t buf = f.zeroData(512);
+        const std::uint32_t buf = f.zero(512);
         const std::string guest_dir = "D:\\GAME\\";
         std::error_code ec2;
         fs::remove(dir / "AGE1234.TMP", ec2);
 
         // a) uUnique = 0x1234 ⇒ 返回原值、名字 AGE1234.TMP、**宿主上不存在这个文件**
         LIFT_CHECK_EQ_U32(f.call(gtn, {p_dir, p_age, 0x1234u, buf}), 0x1234u);
-        LIFT_CHECK(guestStr(f.m, buf) == "D:\\GAME\\AGE1234.TMP");
+        LIFT_CHECK(guestStr(f.mem, buf) == "D:\\GAME\\AGE1234.TMP");
         LIFT_CHECK(!fs::exists(dir / "AGE1234.TMP", ec2));
 
         // b) uUnique = 0 + 长前缀 ⇒ 前缀截 3、序号 4 位大写十六进制、扩展名 .TMP、
         //    而且**真的创建**了那个 0 字节文件
         const std::uint32_t r1 = f.call(gtn, {p_dir, p_long, 0u, buf});
-        const std::string n1 = guestStr(f.m, buf);
+        const std::string n1 = guestStr(f.mem, buf);
         LIFT_CHECK(n1.size() == guest_dir.size() + 11u);  // "AGE" + 4 + ".TMP"
         LIFT_CHECK(n1.rfind(guest_dir + "AGE", 0) == 0);
         LIFT_CHECK(n1.compare(n1.size() - 4u, 4u, ".TMP") == 0);
@@ -352,7 +350,7 @@ int main() {
 
         // c) 再调一次 uUnique = 0 ⇒ 名字不同（序号递增），同样创建 0 字节文件
         const std::uint32_t r2 = f.call(gtn, {p_dir, p_long, 0u, buf});
-        const std::string n2 = guestStr(f.m, buf);
+        const std::string n2 = guestStr(f.mem, buf);
         LIFT_CHECK(n2 != n1);
         LIFT_CHECK_EQ_U32(r2, r1 + 1u);  // 序号递增（同一个 uUnique=0 循环的下一个空号）
         LIFT_CHECK(n2.rfind(guest_dir + "AGE", 0) == 0);
@@ -377,8 +375,8 @@ int main() {
     //           ③ 只写回"新串 + 结尾 0"，旧串尾巴不清（真机也不清；调用方常紧跟 strcat_s）。
     {
         g_current_case = "path-remove-file-spec";
-        Fixture f;
-        lift::registerShlwapiShims(f.m.shims());
+        Bare f;
+        lift::registerShlwapiShims(f.shims);
         LIFT_CHECK(f.ok);
         const std::uint32_t prfs = f.use("shlwapi", "PathRemoveFileSpecA");
         LIFT_CHECK_NE_U32(prfs, 0u);
@@ -415,7 +413,7 @@ int main() {
             std::memcpy(blob.data(), c.in, in_len + 1u);
             const std::uint32_t p = f.data(blob.data(), blob.size());
             LIFT_CHECK_EQ_U32(f.call(prfs, {p}), c.ret);
-            LIFT_CHECK(guestStr(f.m, p) == c.out);
+            LIFT_CHECK(guestStr(f.mem, p) == c.out);
             // 新 NUL 之后的那一个字节必须**原样**（只写了 out_len+1 个字节）
             const std::size_t probe = out_len + 1u;
             std::uint8_t expect = 0xAAu;  // 哨兵：既不是输入的一部分、也没被写过
@@ -424,7 +422,7 @@ int main() {
             } else if (probe == in_len) {
                 expect = 0x00u;  // 输入自己的结尾 0（那一格本来就在字符串里）
             }
-            LIFT_CHECK_EQ_U32(f.m.mem().rd8(p + static_cast<std::uint32_t>(probe)), expect);
+            LIFT_CHECK_EQ_U32(f.mem.rd8(p + static_cast<std::uint32_t>(probe)), expect);
         }
 
         // NULL 指针：不崩、也不假装成功（真机在这里会解引用 NULL）
@@ -442,11 +440,11 @@ int main() {
     //     目录仍走原映射（`<--appdata>/Roaming`）。
     {
         g_current_case = "make-sure-directory-path-exists";
-        Fixture f;
-        lift::registerImagehlpShims(f.m.shims());
-        f.m.vfs().setGameDir(pathToUtf8(dir));
-        f.m.vfs().setGuestRoot("D:\\GAME");
-        f.m.vfs().setAppDataDir(pathToUtf8(dir / "appdata"));
+        Bare f;
+        lift::registerImagehlpShims(f.shims);
+        f.vfs.setGameDir(pathToUtf8(dir));
+        f.vfs.setGuestRoot("D:\\GAME");
+        f.vfs.setAppDataDir(pathToUtf8(dir / "appdata"));
         LIFT_CHECK(f.ok);
         const std::uint32_t msdpe = f.use("imagehlp", "MakeSureDirectoryPathExists");
         LIFT_CHECK_NE_U32(msdpe, 0u);
@@ -480,7 +478,7 @@ int main() {
 
         // e) 空串 / NULL ⇒ FALSE + ERROR_INVALID_PARAMETER
         LIFT_CHECK_EQ_U32(call_msdpe(""), 0u);
-        LIFT_CHECK_EQ_U32(f.m.cpu().shim.last_error, kErrInvalidParameter);
+        LIFT_CHECK_EQ_U32(f.cpu.shim.last_error, kErrInvalidParameter);
         LIFT_CHECK_EQ_U32(f.call(msdpe, {0u}), 0u);
 
         // f) `/` 也是分隔符
@@ -523,15 +521,15 @@ int main() {
         std::FILE* sf = std::fopen(pathToUtf8(sentinel).c_str(), "wb");
         LIFT_CHECK(sf != nullptr);
         if (sf) std::fclose(sf);
-        Fixture g;
-        lift::registerFileShims(g.m.shims());
+        Bare g;
+        lift::registerFileShims(g.shims);
         LIFT_CHECK(g.ok);
-        g.m.vfs().setGameDir(pathToUtf8(dir));  // 旧实现会在这一步删掉 `<game_dir>/.lift-tmp`
+        g.vfs.setGameDir(pathToUtf8(dir));  // 旧实现会在这一步删掉 `<game_dir>/.lift-tmp`
         LIFT_CHECK(fs::exists(sentinel, e3));
         const std::uint32_t gtp = g.use("GetTempPathA");
-        const std::uint32_t buf = g.zeroData(512);
+        const std::uint32_t buf = g.zero(512);
         LIFT_CHECK_EQ_U32(g.call(gtp, {512u, buf}), 0u);
-        LIFT_CHECK_EQ_U32(g.m.cpu().shim.last_error, kErrPathNotFound);
+        LIFT_CHECK_EQ_U32(g.cpu.shim.last_error, kErrPathNotFound);
         LIFT_CHECK(fs::exists(sentinel, e3));
         LIFT_CHECK(!fs::exists(dir / "Temp", e3));  // 也不许在 game_dir 里造临时目录
         fs::remove_all(dir / ".lift-tmp", e3);
@@ -544,23 +542,23 @@ int main() {
     //          ④ `TEMP` / `TMP` / `GetTempPathA` 同一处，且 VFS 真能在 `--appdata` 下建出来
     {
         g_current_case = "guest-env-block";
-        Fixture f;
-        lift::registerFileShims(f.m.shims());
-        lift::registerBootstrapShims(f.m.shims());
-        lift::registerProcessShims(f.m.shims());
-        lift::registerShell32Shims(f.m.shims());
-        f.m.vfs().setGameDir(pathToUtf8(dir));
-        f.m.vfs().setGuestRoot("D:\\GAME");
-        f.m.vfs().setAppDataDir(pathToUtf8(dir / "appdata"));
+        Bare f;
+        lift::registerFileShims(f.shims);
+        lift::registerBootstrapShims(f.shims);
+        lift::registerProcessShims(f.shims);
+        lift::registerShell32Shims(f.shims);
+        f.vfs.setGameDir(pathToUtf8(dir));
+        f.vfs.setGuestRoot("D:\\GAME");
+        f.vfs.setAppDataDir(pathToUtf8(dir / "appdata"));
         LIFT_CHECK(f.ok);
 
         lift::ProcessSetup setup;
         std::string serr;
-        LIFT_CHECK(lift::setupProcessStructures(f.m.mem(), lift::PeImage{}, f.m.layout(), f.m.vfs(),
+        LIFT_CHECK(lift::setupProcessStructures(f.mem, lift::PeImage{}, f.layout, f.vfs,
                                                 &setup, &serr));
-        f.m.cpu().shim.env_ea = setup.env_ea;
+        f.cpu.shim.env_ea = setup.env_ea;
         const std::vector<std::string> want = lift::guestEnvironment(true);
-        LIFT_CHECK(envBlockItems(f.m, setup.env_ea) == want);
+        LIFT_CHECK(envBlockItems(f.mem, setup.env_ea) == want);
         LIFT_CHECK(setup.environment_ansi == lift::guestEnvironmentText(true));
 
         // 逐条点名（缺一个就红；⛔ 不是"包含某一项"就算过）
@@ -572,11 +570,11 @@ int main() {
 
         const std::uint32_t gv = f.use("GetEnvironmentVariableA");
         const std::uint32_t gvw = f.use("GetEnvironmentVariableW");
-        const std::uint32_t buf = f.zeroData(512);
+        const std::uint32_t buf = f.zero(512);
         auto get = [&](const char* name) {
             const std::uint32_t n = f.cstr(name);
             const std::uint32_t r = f.call(gv, {n, buf, 512u});
-            return r == 0 ? std::string() : guestStr(f.m, buf);
+            return r == 0 ? std::string() : guestStr(f.mem, buf);
         };
         LIFT_CHECK(get("LOCALAPPDATA") == "C:\\Users\\Amayui\\AppData\\Local");
         LIFT_CHECK(get("APPDATA") == "C:\\Users\\Amayui\\AppData\\Roaming");
@@ -591,31 +589,31 @@ int main() {
         LIFT_CHECK(get("PATH") == ".");
         // 不存在 ⇒ 0 + 203（⛔ 不是空串也算成功）
         LIFT_CHECK_EQ_U32(f.call(gv, {f.cstr("NOPE"), buf, 512u}), 0u);
-        LIFT_CHECK_EQ_U32(f.m.cpu().shim.last_error, 203u);
+        LIFT_CHECK_EQ_U32(f.cpu.shim.last_error, 203u);
 
-        const std::uint32_t wbuf = f.zeroData(512);
+        const std::uint32_t wbuf = f.zero(512);
         const char16_t kLocalAppDataName[] = u"LOCALAPPDATA";
-        const std::uint32_t wname = f.wideCstr(kLocalAppDataName, 13u);
+        const std::uint32_t wname = f.wide(kLocalAppDataName, 13u);
         LIFT_CHECK_EQ_U32(f.call(gvw, {wname, wbuf, 512u}),
                           static_cast<std::uint32_t>(std::strlen("C:\\Users\\Amayui\\AppData\\Local")));
-        LIFT_CHECK(guestWideStr(f.m, wbuf) == "C:\\Users\\Amayui\\AppData\\Local");
+        LIFT_CHECK(guestWideStr(f.mem, wbuf) == "C:\\Users\\Amayui\\AppData\\Local");
 
         // 特殊目录 == env 文本（**完全一致**，⛔ 两套各说各话）
         const std::uint32_t sf = f.use("shell32", "SHGetSpecialFolderPathA");
         const std::uint32_t gf = f.use("shell32", "SHGetFolderPathA");
-        const std::uint32_t p1 = f.zeroData(512);
-        const std::uint32_t p2 = f.zeroData(512);
+        const std::uint32_t p1 = f.zero(512);
+        const std::uint32_t p2 = f.zero(512);
         LIFT_CHECK_EQ_U32(f.call(sf, {0u, p1, 0x001Cu, 0u}), 1u);
-        LIFT_CHECK(guestStr(f.m, p1) == get("LOCALAPPDATA"));
+        LIFT_CHECK(guestStr(f.mem, p1) == get("LOCALAPPDATA"));
         LIFT_CHECK_EQ_U32(f.call(sf, {0u, p1, 0x001Au, 0u}), 1u);
-        LIFT_CHECK(guestStr(f.m, p1) == get("APPDATA"));
+        LIFT_CHECK(guestStr(f.mem, p1) == get("APPDATA"));
         LIFT_CHECK_EQ_U32(f.call(sf, {0u, p1, 0x0005u, 0u}), 1u);
-        LIFT_CHECK(guestStr(f.m, p1) == lift::guestDocumentsText());
+        LIFT_CHECK(guestStr(f.mem, p1) == lift::guestDocumentsText());
         // SHGetFolderPathA(CSIDL_LOCAL_APPDATA|CSIDL_FLAG_CREATE) ⇒ S_OK + 同一份文本 + 建出脚手架
         std::error_code e2;
         fs::remove_all(dir / "appdata" / "Local", e2);
         LIFT_CHECK_EQ_U32(f.call(gf, {0u, 0x801Cu, 0u, 0u, p2}), 0u);
-        LIFT_CHECK(guestStr(f.m, p2) == get("LOCALAPPDATA"));
+        LIFT_CHECK(guestStr(f.mem, p2) == get("LOCALAPPDATA"));
         LIFT_CHECK(fs::is_directory(dir / "appdata" / "Local", e2));
 
         // `SHGetSpecialFolderPathA` 的第 4 参数 fCreate：与 `SHGetFolderPathA` 的
@@ -625,13 +623,13 @@ int main() {
         LIFT_CHECK(!fs::exists(dir / "appdata" / "Local", e2));
         LIFT_CHECK_EQ_U32(f.call(sf, {0u, p1, 0x001Cu, 1u}), 1u);  // fCreate = TRUE
         LIFT_CHECK(fs::is_directory(dir / "appdata" / "Local", e2));
-        LIFT_CHECK(guestStr(f.m, p1) == get("LOCALAPPDATA"));
+        LIFT_CHECK(guestStr(f.mem, p1) == get("LOCALAPPDATA"));
 
         // TEMP / TMP / GetTempPathA 同一处；VFS 真能在 --appdata 下把它建出来
         const std::uint32_t gtp = f.use("GetTempPathA");
         LIFT_CHECK_EQ_U32(f.call(gtp, {512u, p1}),
                           static_cast<std::uint32_t>(lift::guestTempDirText().size() + 1u));
-        LIFT_CHECK(guestStr(f.m, p1) == lift::guestTempDirText() + "\\");
+        LIFT_CHECK(guestStr(f.mem, p1) == lift::guestTempDirText() + "\\");
         LIFT_CHECK(fs::is_directory(dir / "appdata" / "Local" / "Temp", e2));
         LIFT_CHECK(f.ok);
     }
@@ -640,21 +638,21 @@ int main() {
     //    FALSE + 5 同一口径；⛔ 不指向宿主真实 AppData，也不指向一个之后必然解析失败的 guest 路径）
     {
         g_current_case = "guest-env-without-appdata";
-        Fixture f;
-        lift::registerFileShims(f.m.shims());
-        lift::registerBootstrapShims(f.m.shims());
-        lift::registerProcessShims(f.m.shims());
-        lift::registerShell32Shims(f.m.shims());
-        f.m.vfs().setGameDir(pathToUtf8(dir));
-        f.m.vfs().setGuestRoot("D:\\GAME");
+        Bare f;
+        lift::registerFileShims(f.shims);
+        lift::registerBootstrapShims(f.shims);
+        lift::registerProcessShims(f.shims);
+        lift::registerShell32Shims(f.shims);
+        f.vfs.setGameDir(pathToUtf8(dir));
+        f.vfs.setGuestRoot("D:\\GAME");
         LIFT_CHECK(f.ok);
         lift::ProcessSetup setup;
         std::string serr;
-        LIFT_CHECK(lift::setupProcessStructures(f.m.mem(), lift::PeImage{}, f.m.layout(), f.m.vfs(),
+        LIFT_CHECK(lift::setupProcessStructures(f.mem, lift::PeImage{}, f.layout, f.vfs,
                                                 &setup, &serr));
-        f.m.cpu().shim.env_ea = setup.env_ea;
+        f.cpu.shim.env_ea = setup.env_ea;
         const std::vector<std::string> want = lift::guestEnvironment(false);
-        LIFT_CHECK(envBlockItems(f.m, setup.env_ea) == want);
+        LIFT_CHECK(envBlockItems(f.mem, setup.env_ea) == want);
         for (const char* banned : {"APPDATA=", "LOCALAPPDATA=", "TEMP=", "TMP="}) {
             LIFT_CHECK(!hasEnvItem(want, banned));
         }
@@ -662,14 +660,14 @@ int main() {
         LIFT_CHECK(hasEnvItem(want, "SystemRoot="));
 
         const std::uint32_t gv = f.use("GetEnvironmentVariableA");
-        const std::uint32_t buf = f.zeroData(512);
+        const std::uint32_t buf = f.zero(512);
         LIFT_CHECK_EQ_U32(f.call(gv, {f.cstr("LOCALAPPDATA"), buf, 512u}), 0u);
-        LIFT_CHECK_EQ_U32(f.m.cpu().shim.last_error, 203u);
+        LIFT_CHECK_EQ_U32(f.cpu.shim.last_error, 203u);
         const std::uint32_t sf = f.use("shell32", "SHGetSpecialFolderPathA");
         const std::uint32_t gf = f.use("shell32", "SHGetFolderPathA");
-        const std::uint32_t p1 = f.zeroData(512);
+        const std::uint32_t p1 = f.zero(512);
         LIFT_CHECK_EQ_U32(f.call(sf, {0u, p1, 0x001Cu, 0u}), 0u);
-        LIFT_CHECK_EQ_U32(f.m.cpu().shim.last_error, 5u);
+        LIFT_CHECK_EQ_U32(f.cpu.shim.last_error, 5u);
         LIFT_CHECK_EQ_U32(f.call(gf, {0u, 0x801Cu, 0u, 0u, p1}), 0x80070005u);
         // 没有 --appdata ⇒ 没有临时目录（⛔ 不再退回 --game-dir/.lift-tmp）
         const std::uint32_t gtp = f.use("GetTempPathA");
@@ -684,33 +682,33 @@ int main() {
     //          ③ trace 输入清单仍记宿主 `--exe` 原始串（A4 的"输入"必须可追）
     {
         g_current_case = "guest-exe-path";
-        Fixture f;
-        lift::registerProcessShims(f.m.shims());
-        f.m.vfs().setGameDir(pathToUtf8(dir));
-        f.m.vfs().setGuestRoot("D:\\GAME");
+        Bare f;
+        lift::registerProcessShims(f.shims);
+        f.vfs.setGameDir(pathToUtf8(dir));
+        f.vfs.setGuestRoot("D:\\GAME");
         LIFT_CHECK(f.ok);
         lift::PeImage img;
         img.path = "C:\\host\\repo\\corpus\\AGE.EXE__dumped.sectfix.EXE";
         lift::ProcessSetup setup;
         std::string serr;
-        LIFT_CHECK(lift::setupProcessStructures(f.m.mem(), img, f.m.layout(), f.m.vfs(), &setup, &serr));
-        f.m.cpu().shim.exe_path_ea = setup.exe_path_ea;
-        f.m.cpu().shim.cmdline_ea = setup.cmdline_ea;
+        LIFT_CHECK(lift::setupProcessStructures(f.mem, img, f.layout, f.vfs, &setup, &serr));
+        f.cpu.shim.exe_path_ea = setup.exe_path_ea;
+        f.cpu.shim.cmdline_ea = setup.cmdline_ea;
 
         LIFT_CHECK(setup.guest_exe_path == "D:\\GAME\\AGE.EXE");
         LIFT_CHECK(setup.exe_path == img.path);  // A4：宿主原始串只进 trace 输入清单
         LIFT_CHECK(setup.cmdline == "\"D:\\GAME\\AGE.EXE\"");
-        LIFT_CHECK(guestStr(f.m, setup.exe_path_ea) == "D:\\GAME\\AGE.EXE");
+        LIFT_CHECK(guestStr(f.mem, setup.exe_path_ea) == "D:\\GAME\\AGE.EXE");
         LIFT_CHECK(setup.cmdline.find("host") == std::string::npos);
         LIFT_CHECK(setup.cmdline.find("corpus") == std::string::npos);
 
         const std::uint32_t gmf = f.use("GetModuleFileNameA");
-        const std::uint32_t buf = f.zeroData(512);
+        const std::uint32_t buf = f.zero(512);
         LIFT_CHECK_EQ_U32(f.call(gmf, {0u, buf, 512u}),
                           static_cast<std::uint32_t>(std::strlen("D:\\GAME\\AGE.EXE")));
-        LIFT_CHECK(guestStr(f.m, buf) == "D:\\GAME\\AGE.EXE");
+        LIFT_CHECK(guestStr(f.mem, buf) == "D:\\GAME\\AGE.EXE");
         const std::uint32_t gcl = f.use("GetCommandLineA");
-        LIFT_CHECK(guestStr(f.m, f.call(gcl, {})) == "\"D:\\GAME\\AGE.EXE\"");
+        LIFT_CHECK(guestStr(f.mem, f.call(gcl, {})) == "\"D:\\GAME\\AGE.EXE\"");
         LIFT_CHECK(f.ok);
     }
 
@@ -718,11 +716,11 @@ int main() {
     //    大小 / 时间 / 属性（`FindFirstFileA` 的枚举项）与那份**同一个答案**。
     {
         g_current_case = "exe-overlay";
-        Fixture f;
-        lift::registerFileShims(f.m.shims());
-        lift::registerSyncShims(f.m.shims());
-        f.m.vfs().setGameDir(pathToUtf8(dir));
-        f.m.vfs().setGuestRoot("D:\\GAME");
+        Bare f;
+        lift::registerFileShims(f.shims);
+        lift::registerSyncShims(f.shims);
+        f.vfs.setGameDir(pathToUtf8(dir));
+        f.vfs.setGuestRoot("D:\\GAME");
         LIFT_CHECK(f.ok);
 
         const fs::path packed = dir / "AGE.EXE";          // 安装树里的加壳原件
@@ -741,8 +739,8 @@ int main() {
         LIFT_CHECK(writeFile(dumped, dumped_bytes));
         LIFT_CHECK(writeFile(dir / "OTHER.DAT", "OTHER"));
 
-        f.m.vfs().setExeOverlay("D:\\GAME\\AGE.EXE", pathToUtf8(dumped), "0123456789abcdef");
-        LIFT_CHECK_EQ_U32(f.m.vfs().overlayHostPath() == pathToUtf8(dumped) ? 1u : 0u, 1u);
+        f.vfs.setExeOverlay("D:\\GAME\\AGE.EXE", pathToUtf8(dumped), "0123456789abcdef");
+        LIFT_CHECK_EQ_U32(f.vfs.overlayHostPath() == pathToUtf8(dumped) ? 1u : 0u, 1u);
 
         const std::uint32_t create = f.use("CreateFileA");
         const std::uint32_t readf = f.use("ReadFile");
@@ -753,12 +751,12 @@ int main() {
                                                     kOpenExisting, 0u, 0u});
             if (h == kInvalidHandleValue) return std::string("<open-failed>");
             const std::uint32_t size = f.call(getsize, {h, 0u});
-            const std::uint32_t nbuf = f.zeroData(256);
-            const std::uint32_t got = f.u32data(0);
+            const std::uint32_t nbuf = f.zero(256);
+            const std::uint32_t got = f.u32(0);
             f.call(readf, {h, nbuf, 256u, got, 0u});
-            const std::uint32_t n = f.m.mem().rd32(got);
+            const std::uint32_t n = f.mem.rd32(got);
             LIFT_CHECK_EQ_U32(n, size);  // 可读字节数 == GetFileSize（同一份字节）
-            const std::string s = guestStr(f.m, nbuf, n + 1u);
+            const std::string s = guestStr(f.mem, nbuf, n + 1u);
             f.call(close, {h});
             return s;
         };
@@ -772,7 +770,7 @@ int main() {
         // ③ 枚举项（FindFirstFileA 的底层）也是同一份大小：不是加壳原件的 18 字节
         std::vector<lift::HostDirEntry> entries;
         std::string ferr;
-        LIFT_CHECK(f.m.vfs().find("D:\\GAME\\*.*", &entries, &ferr));
+        LIFT_CHECK(f.vfs.find("D:\\GAME\\*.*", &entries, &ferr));
         bool saw_age = false;
         for (const lift::HostDirEntry& e : entries) {
             if (e.name != "AGE.EXE") continue;
@@ -810,21 +808,21 @@ int main() {
     //      ⑤ `FindFirstFileA` 的 `cFileName`（日文文件名）/ `GetFullPathNameA`（相对路径）也是 CP932。
     {
         g_current_case = "guest-exe-path-cp932";
-        Fixture f;
-        lift::registerProcessShims(f.m.shims());
-        lift::registerFileShims(f.m.shims());
-        lift::registerSyncShims(f.m.shims());
-        f.m.vfs().setGameDir(pathToUtf8(dir));  // 宿主根随便；**guest 根**才是日文的
-        f.m.vfs().setGuestRoot("E:\\Games\\Eushully\\天結");
+        Bare f;
+        lift::registerProcessShims(f.shims);
+        lift::registerFileShims(f.shims);
+        lift::registerSyncShims(f.shims);
+        f.vfs.setGameDir(pathToUtf8(dir));  // 宿主根随便；**guest 根**才是日文的
+        f.vfs.setGuestRoot("E:\\Games\\Eushully\\天結");
         LIFT_CHECK(f.ok);
 
         lift::PeImage img;
         img.path = "C:\\host\\corpus\\AGE.EXE__dumped.sectfix.EXE";  // 宿主 `--exe` 串：⛔ 不许出现在 guest
         lift::ProcessSetup setup;
         std::string serr;
-        LIFT_CHECK(lift::setupProcessStructures(f.m.mem(), img, f.m.layout(), f.m.vfs(), &setup, &serr));
-        f.m.cpu().shim.exe_path_ea = setup.exe_path_ea;
-        f.m.cpu().shim.cmdline_ea = setup.cmdline_ea;
+        LIFT_CHECK(lift::setupProcessStructures(f.mem, img, f.layout, f.vfs, &setup, &serr));
+        f.cpu.shim.exe_path_ea = setup.exe_path_ea;
+        f.cpu.shim.cmdline_ea = setup.cmdline_ea;
 
         // ★ 期望的 **CP932 字节**：`天結` = 93 56 8C 8B（硬编码；与 tools/lib/cp932.mjs 的
         //   `encodeBack('天結')` 逐字节一致）。⛔ 不用 `wideToCp932` 现算 —— 那会让"编码器坏了"
@@ -843,10 +841,10 @@ int main() {
         const std::uint32_t gmfw = f.use("GetModuleFileNameW");
         const std::uint32_t gcl = f.use("GetCommandLineA");
         const std::uint32_t gclw = f.use("GetCommandLineW");
-        const std::uint32_t buf = f.zeroData(512);
+        const std::uint32_t buf = f.zero(512);
         LIFT_CHECK_EQ_U32(f.call(gmf, {0u, buf, 512u}),
                           static_cast<std::uint32_t>(exe_cp932.size()));
-        const std::string got_a = guestStr(f.m, buf);
+        const std::string got_a = guestStr(f.mem, buf);
         LIFT_CHECK(got_a == exe_cp932);
         if (got_a != exe_cp932) {
             // 红的时候要能一眼看出是"UTF-8 从 guest 内存漏出来了"
@@ -857,20 +855,20 @@ int main() {
         // ② GetCommandLineA（指针）/ GetCommandLineW（UTF-16）
         const std::uint32_t cl_ea = f.call(gcl, {});
         LIFT_CHECK(cl_ea != 0);
-        const std::string got_cmd = guestStr(f.m, cl_ea);
+        const std::string got_cmd = guestStr(f.mem, cl_ea);
         LIFT_CHECK(got_cmd == "\"" + exe_cp932 + "\"");
         if (got_cmd != "\"" + exe_cp932 + "\"") {
             std::fprintf(stderr, "  GetCommandLineA 实际字节: %s\n", hexBytes(got_cmd).c_str());
         }
         const std::uint32_t clw_ea = f.call(gclw, {});
         LIFT_CHECK(clw_ea != 0);
-        LIFT_CHECK(guestWstr(f.m, clw_ea, 512) == u"\"" + exe_utf16 + u"\"");
+        LIFT_CHECK(guestWstr(f.mem, clw_ea, 512) == u"\"" + exe_utf16 + u"\"");
 
         // ③ GetModuleFileNameW ⇒ UTF-16（W 版**不经过** CP932；见 vfs.h / kernel32_process.cpp）
-        const std::uint32_t wbuf = f.zeroData(1024);  // 512 个 UTF-16 码元 = 1024 字节
+        const std::uint32_t wbuf = f.zero(1024);  // 512 个 UTF-16 码元 = 1024 字节
         LIFT_CHECK_EQ_U32(f.call(gmfw, {0u, wbuf, 512u}),
                           static_cast<std::uint32_t>(exe_utf16.size()));
-        LIFT_CHECK(guestWstr(f.m, wbuf, 512) == exe_utf16);
+        LIFT_CHECK(guestWstr(f.mem, wbuf, 512) == exe_utf16);
 
         // ④ 端到端：① 的字节**原样**当路径 ⇒ CreateFileA 命中 overlay（真机就是这么拿 exe 路径的）
         const fs::path packed = dir / "AGE.EXE";                     // 安装树里的加壳原件
@@ -889,8 +887,8 @@ int main() {
         const std::string dumped_bytes = "UNPACKED-BYTES-CJK-ROOT-0123456789";
         LIFT_CHECK(writeFile(packed, packed_bytes));
         LIFT_CHECK(writeFile(dumped, dumped_bytes));
-        // ★ 与 `Machine::prepare` 的装配**逐字一致**：overlay 的 guest 侧 = `vfs.guestExePath()`
-        f.m.vfs().setExeOverlay(f.m.vfs().guestExePath(), pathToUtf8(dumped), "0123456789abcdef");
+        // ★ 与产品 `prepare` 的装配**逐字一致**：overlay 的 guest 侧 = `vfs.guestExePath()`
+        f.vfs.setExeOverlay(f.vfs.guestExePath(), pathToUtf8(dumped), "0123456789abcdef");
 
         const std::uint32_t create = f.use("CreateFileA");
         const std::uint32_t readf = f.use("ReadFile");
@@ -902,11 +900,11 @@ int main() {
         if (h != kInvalidHandleValue) {
             const std::uint32_t size = f.call(getsize, {h, 0u});
             LIFT_CHECK_EQ_U32(size, static_cast<std::uint32_t>(dumped_bytes.size()));
-            const std::uint32_t nbuf = f.zeroData(256);
-            const std::uint32_t got_ea = f.u32data(0);
+            const std::uint32_t nbuf = f.zero(256);
+            const std::uint32_t got_ea = f.u32(0);
             f.call(readf, {h, nbuf, 256u, got_ea, 0u});
-            const std::uint32_t n = f.m.mem().rd32(got_ea);
-            LIFT_CHECK(guestStr(f.m, nbuf, n + 1u) == dumped_bytes);
+            const std::uint32_t n = f.mem.rd32(got_ea);
+            LIFT_CHECK(guestStr(f.mem, nbuf, n + 1u) == dumped_bytes);
             f.call(close, {h});
         }
         // 加壳原件没被碰（overlay 只是路由）
@@ -920,7 +918,7 @@ int main() {
 
         const std::uint32_t find = f.use("FindFirstFileA");
         const std::uint32_t findclose = f.use("FindClose");
-        const std::uint32_t fdata = f.zeroData(0x140u);
+        const std::uint32_t fdata = f.zero(0x140u);
         const std::string pattern_cp932 =
             std::string("E:\\Games\\Eushully\\") +
             std::string(kTenketsuCp932, sizeof(kTenketsuCp932)) + "\\*.CJK";
@@ -930,7 +928,7 @@ int main() {
         if (fh != kInvalidHandleValue) {
             std::string cfile;
             for (std::uint32_t i = 0; i < 260u; ++i) {  // cFileName[260] @ WIN32_FIND_DATAA+0x2C
-                const char c = static_cast<char>(f.m.mem().rd8(fdata + 0x2Cu + i));
+                const char c = static_cast<char>(f.mem.rd8(fdata + 0x2Cu + i));
                 if (c == 0) break;
                 cfile.push_back(c);
             }
@@ -944,10 +942,10 @@ int main() {
         // GetFullPathNameA：相对路径（cwd = guest 根）⇒ CP932 全路径
         const std::uint32_t gfp = f.use("GetFullPathNameA");
         const std::uint32_t rel_ea = f.cstr("AGE.EXE");
-        const std::uint32_t full_buf = f.zeroData(512);
+        const std::uint32_t full_buf = f.zero(512);
         LIFT_CHECK_EQ_U32(f.call(gfp, {rel_ea, 512u, full_buf, 0u}),
                           static_cast<std::uint32_t>(exe_cp932.size()));
-        LIFT_CHECK(guestStr(f.m, full_buf) == exe_cp932);
+        LIFT_CHECK(guestStr(f.mem, full_buf) == exe_cp932);
 
         fs::remove_all(dumped.parent_path(), ec);
     }
@@ -1056,13 +1054,13 @@ int main() {
     //     ⑥ 没有 whiteout：`DeleteFileA` 对"只在安装树里"的文件响亮失败（5），安装树文件还在。
     {
         g_current_case = "game-dir-write-overlay";
-        Fixture f;
-        lift::registerFileShims(f.m.shims());
-        lift::registerSyncShims(f.m.shims());
-        lift::registerImagehlpShims(f.m.shims());
-        f.m.vfs().setGameDir(pathToUtf8(dir));
-        f.m.vfs().setGuestRoot("D:\\GAME");
-        f.m.vfs().setAppDataDir(pathToUtf8(dir / "appdata"));
+        Bare f;
+        lift::registerFileShims(f.shims);
+        lift::registerSyncShims(f.shims);
+        lift::registerImagehlpShims(f.shims);
+        f.vfs.setGameDir(pathToUtf8(dir));
+        f.vfs.setGuestRoot("D:\\GAME");
+        f.vfs.setAppDataDir(pathToUtf8(dir / "appdata"));
         LIFT_CHECK(f.ok);
 
         const fs::path shadow = dir / "appdata" / "Game";  // vfs.h 的唯一落点
@@ -1104,11 +1102,11 @@ int main() {
             const std::uint32_t h = f.call(create, {f.cstr(guest_path), kGenericRead, 0u, 0u,
                                                     kOpenExisting, 0u, 0u});
             if (h == kInvalidHandleValue) return "<open-failed>";
-            const std::uint32_t buf = f.zeroData(256);
-            const std::uint32_t got = f.u32data(0);
+            const std::uint32_t buf = f.zero(256);
+            const std::uint32_t got = f.u32(0);
             f.call(readf, {h, buf, 256u, got, 0u});
-            const std::uint32_t n = f.m.mem().rd32(got);
-            std::string s = guestStr(f.m, buf, n + 1u);
+            const std::uint32_t n = f.mem.rd32(got);
+            std::string s = guestStr(f.mem, buf, n + 1u);
             f.call(close, {h});
             return s;
         };
@@ -1117,7 +1115,7 @@ int main() {
                                                     kCreateAlways, 0u, 0u});
             if (h == kInvalidHandleValue) return h;
             const std::uint32_t data = f.data(bytes.data(), bytes.size());
-            const std::uint32_t written = f.u32data(0);
+            const std::uint32_t written = f.u32(0);
             f.call(writef, {h, data, static_cast<std::uint32_t>(bytes.size()), written, 0u});
             f.call(close, {h});
             return h;
@@ -1152,25 +1150,25 @@ int main() {
             std::uint64_t config_size = 0;
             bool saw_install_only = false;
             std::uint32_t config_hits = 0;
-            const std::uint32_t fd = f.zeroData(kFindDataSize);
+            const std::uint32_t fd = f.zero(kFindDataSize);
             const std::uint32_t h = f.call(find, {f.cstr("D:\\GAME\\*.*"), fd});
             LIFT_CHECK(h != kInvalidHandleValue);
             if (h != kInvalidHandleValue) {
                 for (;;) {
                     std::string cfile;
                     for (std::uint32_t i = 0; i < 260u; ++i) {
-                        const char c = static_cast<char>(f.m.mem().rd8(fd + kFdFileName + i));
+                        const char c = static_cast<char>(f.mem.rd8(fd + kFdFileName + i));
                         if (c == 0) break;
                         cfile.push_back(c);
                     }
                     names.push_back(cfile);
                     if (cfile == "config.ini") {
                         config_size =
-                            (static_cast<std::uint64_t>(f.m.mem().rd32(fd + kFdSizeHigh)) << 32) |
-                            f.m.mem().rd32(fd + kFdSizeLow);
+                            (static_cast<std::uint64_t>(f.mem.rd32(fd + kFdSizeHigh)) << 32) |
+                            f.mem.rd32(fd + kFdSizeLow);
                     }
                     if (f.call(findnext, {h, fd}) == 0) {
-                        LIFT_CHECK_EQ_U32(f.m.cpu().shim.last_error, kErrNoMoreFiles);
+                        LIFT_CHECK_EQ_U32(f.cpu.shim.last_error, kErrNoMoreFiles);
                         break;
                     }
                 }
@@ -1187,9 +1185,9 @@ int main() {
         }
 
         // ⑥ 没有 whiteout：只在安装树里的文件删不掉（响亮失败 5，安装树文件还在）
-        f.m.cpu().shim.last_error = 0;
+        f.cpu.shim.last_error = 0;
         LIFT_CHECK_EQ_U32(f.call(del, {f.cstr("install-only.dat")}), 0u);
-        LIFT_CHECK_EQ_U32(f.m.cpu().shim.last_error, 5u);
+        LIFT_CHECK_EQ_U32(f.cpu.shim.last_error, 5u);
         LIFT_CHECK(readHost(game / "install-only.dat") == "INSTALL-ONLY");
         LIFT_CHECK(!fs::exists(shadow / "install-only.dat", ec));
 
@@ -1214,12 +1212,12 @@ int main() {
     //      （Linux / 大小写敏感卷上会真的跑）；①②③④ 与平台无关。
     {
         g_current_case = "vfs-negative-cache-invalidated-by-create";
-        Fixture f;
-        lift::registerFileShims(f.m.shims());
-        lift::registerSyncShims(f.m.shims());
-        f.m.vfs().setGameDir(pathToUtf8(dir));
-        f.m.vfs().setGuestRoot("D:\\GAME");
-        f.m.vfs().setAppDataDir(pathToUtf8(dir / "appdata"));
+        Bare f;
+        lift::registerFileShims(f.shims);
+        lift::registerSyncShims(f.shims);
+        f.vfs.setGameDir(pathToUtf8(dir));
+        f.vfs.setGuestRoot("D:\\GAME");
+        f.vfs.setAppDataDir(pathToUtf8(dir / "appdata"));
         LIFT_CHECK(f.ok);
 
         const fs::path shadow = dir / "appdata" / "Game";  // vfs.h 的唯一落点
@@ -1228,7 +1226,7 @@ int main() {
         std::string why;
 
         // ① 负结论（父目录都不存在 ⇒ [notdir]）
-        LIFT_CHECK(!f.m.vfs().resolve(kProbe, &host, &why, /*must_exist=*/true, /*resolve_case=*/true));
+        LIFT_CHECK(!f.vfs.resolve(kProbe, &host, &why, /*must_exist=*/true, /*resolve_case=*/true));
         LIFT_CHECK(why.rfind("[notdir]", 0) == 0);
 
         // ② 在影子里创建（写 ⇒ 影子；父目录按需创建）
@@ -1240,9 +1238,9 @@ int main() {
             f.call(create, {f.cstr(kProbe), kGenericWrite, 0u, 0u, kCreateAlways, 0u, 0u});
         LIFT_CHECK_NE_U32(h, kInvalidHandleValue);
         const std::uint32_t data = f.data("CACHE", 5u);
-        const std::uint32_t written = f.u32data(0);
+        const std::uint32_t written = f.u32(0);
         f.call(writef, {h, data, 5u, written, 0u});
-        LIFT_CHECK_EQ_U32(f.m.mem().rd32(written), 5u);
+        LIFT_CHECK_EQ_U32(f.mem.rd32(written), 5u);
         LIFT_CHECK_EQ_U32(f.call(close, {h}), 1u);
         LIFT_CHECK(fs::exists(shadow / "cache-probe" / "NewFile.dat", ec));  // 影子里有
         LIFT_CHECK(!fs::exists(dir / "cache-probe", ec));                     // 安装树里没有
@@ -1250,15 +1248,15 @@ int main() {
         // ③ 旧负结论必须失效：再解析找到影子里的那一份
         host.clear();
         why.clear();
-        LIFT_CHECK(f.m.vfs().resolve(kProbe, &host, &why, /*must_exist=*/true, /*resolve_case=*/true));
-        LIFT_CHECK(f.m.vfs().isWriteOverlayPath(host));
+        LIFT_CHECK(f.vfs.resolve(kProbe, &host, &why, /*must_exist=*/true, /*resolve_case=*/true));
+        LIFT_CHECK(f.vfs.isWriteOverlayPath(host));
         LIFT_CHECK(fs::exists(pathFromUtf8(host), ec));
 
         // ④ 删除也是失效点：再解析又失败（影子里的文件没了，安装树里连父目录都没有 ⇒ [notdir]）
         LIFT_CHECK_EQ_U32(f.call(del, {f.cstr(kProbe)}), 1u);
         host.clear();
         why.clear();
-        LIFT_CHECK(!f.m.vfs().resolve(kProbe, &host, &why, /*must_exist=*/true, /*resolve_case=*/true));
+        LIFT_CHECK(!f.vfs.resolve(kProbe, &host, &why, /*must_exist=*/true, /*resolve_case=*/true));
         LIFT_CHECK(why.rfind("[notdir]", 0) == 0);
 
         // ⑤ 歧义判据不变（只差 ASCII 大小写的两个候选 ⇒ [ambiguous] 失败）。
@@ -1278,7 +1276,7 @@ int main() {
             host.clear();
             why.clear();
             LIFT_CHECK(
-                !f.m.vfs().resolve("amb\\dup.txt", &host, &why, /*must_exist=*/true, /*resolve_case=*/true));
+                !f.vfs.resolve("amb\\dup.txt", &host, &why, /*must_exist=*/true, /*resolve_case=*/true));
             LIFT_CHECK(why.rfind("[ambiguous]", 0) == 0);
             // 影子里再写一次（+1 代）⇒ 仍然 [ambiguous]（缓存既不改判据、也不替我们猜一个）
             const std::uint32_t h2 =
@@ -1288,7 +1286,7 @@ int main() {
             host.clear();
             why.clear();
             LIFT_CHECK(
-                !f.m.vfs().resolve("amb\\dup.txt", &host, &why, /*must_exist=*/true, /*resolve_case=*/true));
+                !f.vfs.resolve("amb\\dup.txt", &host, &why, /*must_exist=*/true, /*resolve_case=*/true));
             LIFT_CHECK(why.rfind("[ambiguous]", 0) == 0);
         }
 

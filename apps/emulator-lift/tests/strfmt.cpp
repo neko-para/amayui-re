@@ -5,7 +5,9 @@
 //    返回长度 = 写出的字节数（不含结尾 0），且**正好**写到缓冲区（多 1 字节都不行）。
 // ② CP932 表：定点映射（0x82A0=あ / 0x835C=ソ / 半角片假名）+ 8 个单字节例外 + 不可解/不可编码。
 // ③ watchdog：`%n` 必须响亮失败（它是"写回指针 = 潜在越界"）。
-// ★ 用 guest 机器码走真实 shim 派发路径（不是直接调 C++ 函数）—— 这才顺带验了 varargs 的栈布局。
+// ★ 批次 2b：不再生成 / 执行 guest 机器码（解释器已退役）。`wsprintfA` 是 cdecl varargs ——
+//   直调时参数仍按 x86 栈约定写在 `[esp+4..]`，shim 也从那里逐个读（`ShimCall::u32(i)`），
+//   ⇒ varargs 的栈布局**仍然是判据**；去掉的只是"先跑几条 guest call/ret"这一层。
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -14,93 +16,20 @@
 
 #include "check.h"
 #include "core/cp932.h"
-#include "interp/machine.h"
+#include "fake_x86.h"
 #include "win32-shim/register.h"
 
 namespace {
 
-constexpr std::uint32_t kCodeEa = 0x00401000u;
-constexpr std::uint32_t kDataEa = 0x00402000u;
-constexpr std::uint32_t kStubEa = 0x7FFE0100u;
+using lift_fixture::Bare;
 
-struct Asm {
-    std::vector<std::uint8_t> b;
-    std::uint32_t currentEa() const { return kCodeEa + static_cast<std::uint32_t>(b.size()); }
-    void u8(std::uint8_t v) { b.push_back(v); }
-    void u32(std::uint32_t v) {
-        for (int i = 0; i < 4; ++i) b.push_back(static_cast<std::uint8_t>((v >> (8 * i)) & 0xFFu));
-    }
-    void pushImm(std::uint32_t v) {
-        u8(0x68);
-        u32(v);
-    }
-    void callRel(std::uint32_t target) {
-        const auto at = static_cast<std::int32_t>(currentEa());
-        const auto rel = static_cast<std::int32_t>(target) - (at + 5);
-        u8(0xE8);
-        u32(static_cast<std::uint32_t>(rel));
-    }
-    void addEspImm(std::uint32_t v) {
-        u8(0x81);
-        u8(0xC4);
-        u32(v);
-    }
-    void ret() { u8(0xC3); }
-};
+// 一次 `wsprintfA` 直调：注册表按名字解析，参数按源码顺序写在 `[esp+4..]`。
+std::uint32_t wsprintfCall(Bare& f, std::initializer_list<std::uint32_t> args) {
+    return f.invoke("user32", "wsprintfA", args);
+}
 
-struct Fixture {
-    lift::Machine m;
-    std::string err;
-    std::uint32_t data_cursor = kDataEa;
-    bool ok = true;
-
-    Fixture() {
-        ok = m.initBare(&err) && m.prepareStack(&err);
-        if (!ok) return;
-        lift::registerStringShims(m.shims());
-        lift::ShimDef* def = m.shims().findMutable("user32", "wsprintfA");
-        if (!def) {
-            ok = false;
-            err = "wsprintfA 没注册";
-            return;
-        }
-        def->stub_ea = kStubEa;
-        m.cache().installShim(kStubEa, def->id);
-    }
-
-    std::uint32_t put(const void* p, std::size_t n) {
-        const std::uint32_t ea = data_cursor;
-        data_cursor = (data_cursor + static_cast<std::uint32_t>(n) + 15u) & ~15u;
-        ok = ok && m.placeData(ea, p, n, &err);
-        return ea;
-    }
-    std::uint32_t cstr(const std::string& s) { return put(s.c_str(), s.size() + 1); }
-    std::uint32_t wstr(const std::u16string& s) { return put(s.data(), (s.size() + 1) * 2); }
-    std::uint32_t zeroBuf(std::size_t n = 512) {
-        std::vector<std::uint8_t> z(n, 0);
-        return put(z.data(), z.size());
-    }
-
-    std::uint32_t call(const std::vector<std::uint32_t>& args) {
-        Asm a;
-        for (auto it = args.rbegin(); it != args.rend(); ++it) a.pushImm(*it);
-        a.callRel(kStubEa);
-        a.addEspImm(static_cast<std::uint32_t>(args.size()) * 4u);
-        a.ret();
-        ok = ok && m.placeCode(kCodeEa, a.b.data(), a.b.size(), &err);
-        m.cpu().eip = kCodeEa;
-        if (!ok) return 0;
-        lift::RunOptions o;
-        o.until_ea = 0xFFFFFFFFu;
-        o.max_insns = 10000;
-        const lift::RunResult r = m.run(o);
-        LIFT_CHECK(r.reason == lift::StopReason::UntilEa);
-        return m.cpu().eax();
-    }
-};
-
-void expect(Fixture& f, std::uint32_t buf, const std::string& want, const char* label) {
-    const std::string got = f.m.mem().readCString(buf);
+void expect(Bare& f, std::uint32_t buf, const std::string& want, const char* label) {
+    const std::string got = f.mem.readCString(buf);
     if (got != want) {
         std::fprintf(stderr, "[%s] wsprintfA: got \"%s\" want \"%s\"\n", label, got.c_str(), want.c_str());
     }
@@ -115,12 +44,13 @@ int main() {
     // ---------------- wsprintfA：常用集 + 宽度 / 精度 / 长度 ----------------
     {
         g_current_case = "wsprintf-basic";
-        Fixture f;
+        Bare f;
+        lift::registerStringShims(f.shims);
         LIFT_CHECK(f.ok);
-        const std::uint32_t buf = f.zeroBuf();
+        const std::uint32_t buf = f.zero(512);
         const std::uint32_t fmt = f.cstr("%d/%u/%x/%X/%s/%c/%p");
         const std::uint32_t s = f.cstr("AB");
-        const std::uint32_t n = f.call({buf, fmt, static_cast<std::uint32_t>(-42), 7u, 0xBEEFu, 0xBEEFu, s,
+        const std::uint32_t n = wsprintfCall(f, {buf, fmt, static_cast<std::uint32_t>(-42), 7u, 0xBEEFu, 0xBEEFu, s,
                                         static_cast<std::uint32_t>('Z'), 0x00401234u});
         expect(f, buf, "-42/7/beef/BEEF/AB/Z/00401234", "basic");
         LIFT_CHECK_EQ_U32(n, 29u);
@@ -128,12 +58,13 @@ int main() {
 
     {
         g_current_case = "wsprintf-width-precision";
-        Fixture f;
+        Bare f;
+        lift::registerStringShims(f.shims);
         LIFT_CHECK(f.ok);
-        const std::uint32_t buf = f.zeroBuf();
+        const std::uint32_t buf = f.zero(512);
         const std::uint32_t fmt = f.cstr("|%08X|%-5d|%+d|%.3d|%I64u|%hd|%hhx|");
         const std::uint32_t n =
-            f.call({buf, fmt, 0xBEu, 7u, 5u, 7u, 0x0000000100000002ull & 0xFFFFFFFFu, 0x0000000100000002ull >> 32,
+            wsprintfCall(f, {buf, fmt, 0xBEu, 7u, 5u, 7u, 0x0000000100000002ull & 0xFFFFFFFFu, 0x0000000100000002ull >> 32,
                     0x12345678u, 0x1FFu});
         expect(f, buf, "|000000BE|7    |+5|007|4294967298|22136|ff|", "width");
         LIFT_CHECK_EQ_U32(n, static_cast<std::uint32_t>(std::string("|000000BE|7    |+5|007|4294967298|22136|ff|").size()));
@@ -141,25 +72,27 @@ int main() {
 
     {
         g_current_case = "wsprintf-cp932-bytes";
-        Fixture f;
+        Bare f;
+        lift::registerStringShims(f.shims);
         LIFT_CHECK(f.ok);
-        const std::uint32_t buf = f.zeroBuf();
+        const std::uint32_t buf = f.zero(512);
         const std::uint32_t fmt = f.cstr("<%s>");
         const std::string a = "\x82\xA0";  // あ（CP932 双字节）
-        const std::uint32_t s = f.cstr(a);
-        const std::uint32_t n = f.call({buf, fmt, s});
+        const std::uint32_t s = f.cstr(a.c_str());
+        const std::uint32_t n = wsprintfCall(f, {buf, fmt, s});
         expect(f, buf, "<\x82\xA0>", "cp932-bytes");
         LIFT_CHECK_EQ_U32(n, 4u);
     }
 
     {
         g_current_case = "wsprintf-wide-to-cp932";
-        Fixture f;
+        Bare f;
+        lift::registerStringShims(f.shims);
         LIFT_CHECK(f.ok);
-        const std::uint32_t buf = f.zeroBuf();
+        const std::uint32_t buf = f.zero(512);
         const std::uint32_t fmt = f.cstr("%S");
-        const std::uint32_t s = f.wstr(u"\u3042\u30BD");  // あソ
-        const std::uint32_t n = f.call({buf, fmt, s});
+        const std::uint32_t s = f.wide(u"\u3042\u30BD", 3);  // あソ
+        const std::uint32_t n = wsprintfCall(f, {buf, fmt, s});
         expect(f, buf, "\x82\xA0\x83\x5C", "wide");
         LIFT_CHECK_EQ_U32(n, 4u);
     }

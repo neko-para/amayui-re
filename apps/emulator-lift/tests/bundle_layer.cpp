@@ -36,8 +36,8 @@
 #endif
 
 #include "check.h"
+#include "fake_x86.h"
 #include "host/bundle_manifest.h"
-#include "interp/machine.h"
 #include "core/sha256.h"
 #include "core/vfs.h"
 #include "win32-shim/register.h"
@@ -50,9 +50,6 @@ namespace {
 
 namespace fs = std::filesystem;
 
-constexpr std::uint32_t kCodeEa = 0x00401000u;
-constexpr std::uint32_t kDataEa = 0x00402000u;
-constexpr std::uint32_t kStubEa = 0x7FFE0200u;
 constexpr std::uint32_t kInvalidHandleValue = 0xFFFFFFFFu;
 
 std::uint32_t processId() {
@@ -129,56 +126,38 @@ bool writeManifest(const fs::path& bundle, const std::vector<std::string>& entri
                                         files + "]}\n");
 }
 
-// ★ 最小 guest 调用夹具（只装 **DeleteFileA**）：证明无 `--appdata` 的写路径**不**把 bundle 当写目标。
-//   照 tests/file_io.cpp 的 Fixture 裁到最小。
-struct Asm {
-    std::vector<std::uint8_t> b;
-    std::uint32_t currentEa() const { return kCodeEa + static_cast<std::uint32_t>(b.size()); }
-    void u8(std::uint8_t v) { b.push_back(v); }
-    void u32(std::uint32_t v) {
-        for (int i = 0; i < 4; ++i) b.push_back(static_cast<std::uint8_t>((v >> (8 * i)) & 0xFFu));
-    }
-    void pushImm(std::uint32_t v) {
-        u8(0x68);
-        u32(v);
-    }
-    void callRel(std::uint32_t target) {
-        const auto at = static_cast<std::int32_t>(currentEa());
-        const auto rel = static_cast<std::int32_t>(target) - (at + 5);
-        u8(0xE8);
-        u32(static_cast<std::uint32_t>(rel));
-    }
-    void ret() { u8(0xC3); }
-};
-
-struct ShimFixture {
-    lift::Machine m;
+// ★ 最小直调夹具（只装 **DeleteFileA**）：证明无 `--appdata` 的写路径**不**把 bundle 当写目标。
+//   批次 2b：不再生成 / 执行 guest 机器码；`call()` 只是把参数按 x86 栈约定写进 guest 栈再直调
+//   （与 `tests/file_io.cpp` 的 `call()` 同一形状）。
+struct DeleteFileBare {
+    lift_fixture::Bare bare;
     std::string err;
     bool ok = true;
-    std::uint32_t data_cursor = kDataEa;
 
-    explicit ShimFixture(const std::string& game_dir) {
-        ok = m.initBare(&err) && m.prepareStack(&err);
-        if (!ok) return;
-        lift::registerFileShims(m.shims());
-        lift::registerSyncShims(m.shims());
-        lift::ShimDef* def = m.shims().findMutable("kernel32", "DeleteFileA");
-        if (!def) {
+    explicit DeleteFileBare(const std::string& game_dir) {
+        ok = bare.ok;
+        if (!ok) {
+            err = bare.err;
+            return;
+        }
+        lift::registerFileShims(bare.shims);
+        lift::registerSyncShims(bare.shims);
+        if (bare.shims.findMutable("kernel32", "DeleteFileA") == nullptr) {
             ok = false;
             err = "shim 没注册：kernel32!DeleteFileA";
             return;
         }
-        def->stub_ea = kStubEa;
-        m.vfs().setGameDir(game_dir);
-        m.vfs().setGuestRoot("C:\\lift-game");
-        m.vfs().setGuestCwd("C:\\lift-game");
-        m.cache().installShim(kStubEa, def->id);
+        bare.vfs.setGameDir(game_dir);
+        bare.vfs.setGuestRoot("C:\\lift-game");
+        bare.vfs.setGuestCwd("C:\\lift-game");
     }
 
     std::uint32_t put(const void* p, std::size_t n) {
-        const std::uint32_t ea = data_cursor;
-        data_cursor = (data_cursor + static_cast<std::uint32_t>(n) + 15u) & ~15u;
-        ok = ok && m.placeData(ea, p, n, &err);
+        const std::uint32_t ea = bare.data(p, n);
+        if (!bare.ok) {
+            ok = false;
+            err = bare.err;
+        }
         return ea;
     }
     std::uint32_t cstr(const std::string& s) { return put(s.c_str(), s.size() + 1); }
@@ -189,23 +168,17 @@ struct ShimFixture {
             lift_test::failf(__FILE__, __LINE__, "本夹具只装 DeleteFileA（要的是 %s）", shim.c_str());
             return 0;
         }
-        m.cache().clear();
-        m.cache().installShim(kStubEa, m.shims().findMutable("kernel32", "DeleteFileA")->id);
-        m.cpu().esp() = m.layout().stack_top - 4u;
-        m.mem().wr32(m.cpu().esp(), 0xFFFFFFFFu);
-        Asm a;
-        for (auto it = args.rbegin(); it != args.rend(); ++it) a.pushImm(*it);
-        a.callRel(kStubEa);
-        a.ret();
-        ok = ok && m.placeCode(kCodeEa, a.b.data(), a.b.size(), &err);
-        m.cpu().eip = kCodeEa;
-        if (!ok) return 0;
-        lift::RunOptions o;
-        o.until_ea = 0xFFFFFFFFu;
-        o.max_insns = 10000;
-        const lift::RunResult r = m.run(o);
-        LIFT_CHECK(r.reason == lift::StopReason::UntilEa);
-        return m.cpu().eax();
+        lift::ShimDef* def = bare.shims.findMutable("kernel32", "DeleteFileA");
+        const std::uint32_t n = static_cast<std::uint32_t>(args.size());
+        bare.cpu.esp() = bare.layout.stack_top - 8u - 4u * n;
+        bare.mem.wr32(bare.cpu.esp(), 0xFFFFFFFFu);
+        std::uint32_t at = bare.cpu.esp() + 4u;
+        for (const std::uint32_t a : args) {
+            bare.mem.wr32(at, a);
+            at += 4u;
+        }
+        bare.shims.invoke(bare.cpu, *def);
+        return bare.cpu.eax();
     }
 };
 
@@ -485,10 +458,10 @@ int main() {
     // ④ shim 级：无 appdata 的 `DeleteFileA` 不能删掉 bundle 里的只读件
     {
         g_current_case = "write-shim-no-appdata";
-        ShimFixture f(install_text);
+        DeleteFileBare f(install_text);
         LIFT_CHECK(f.ok);
         if (!f.ok) std::fprintf(stderr, "[case] %s: 夹具失败：%s\n", g_current_case, f.err.c_str());
-        f.m.vfs().setBundleDir(bundle_text);
+        f.bare.vfs.setBundleDir(bundle_text);
         const fs::path victim = bundle / "sub" / "only_bundle.bin";
         LIFT_CHECK(fs::exists(victim));
         const std::uint32_t p = f.cstr("sub\\only_bundle.bin");

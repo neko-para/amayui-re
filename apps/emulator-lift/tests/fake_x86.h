@@ -22,12 +22,22 @@
 // ★ `use()` 保留旧夹具 `use` 的发号语义（`findMutable` + 从桩页游标发一个 `stub_ea`），
 //   但**不** `cache().installShim`（本夹具没有块缓存）。只有“shim 自己读 `def->stub_ea`”的用例
 //   才需要先 `use()`；普通直调直接用 `invoke(module, name, {...})`（按模块+名字解析）。
+//   `call(stub_ea, {…})` = 旧夹具“先 `use()` 拿号、再按号调”的形状（`use()` 记下 module+name）。
+//
+// ★ 批次 2b 扩展（messagebox / cursor_warp 需要）：本夹具**实现 `HostServices`**
+//   （`cpu.host = this`），并装 `HeadlessPresenter` / `WindowManager`（`cpu.windows`）/
+//   `SurfaceArena`（**未 init**）/ `Seh` / `Decoder` / `InputScript`；`closeConfirmPolicy()` 可在
+//   夹具侧 `setCloseConfirmPolicy()`。`hasNestedGuestExecutor()` 恒 **false**，`ownsCpu()` 只认本夹具
+//   的 `cpu`。⇒ 那些“shim 从 `hostOf(cpu)` / `cpu.windows` 取宿主对象”的用例可以直调；
+//   **仍未装配** `GuestHeap::init` / 主 TEB / TLS / ComRegistry / FontEngine / AudioEngine。
 #pragma once
 
 #include <cstdint>
 #include <cstring>
 #include <initializer_list>
 #include <string>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "core/clock.h"
@@ -36,9 +46,13 @@
 #include "core/image.h"
 #include "core/memory.h"
 #include "core/process_state.h"
+#include "core/seh.h"
 #include "core/shims.h"
 #include "core/vfs.h"
 #include "core/x86.h"
+#include "host/present.h"
+#include "win32-obj/host_window.h"
+#include "win32-obj/input_script.h"
 
 namespace lift_fixture {
 
@@ -46,7 +60,14 @@ constexpr std::uint32_t kStubBase = 0x7FFE2000u;
 constexpr std::uint32_t kDataBase = 0x00410000u;
 constexpr std::uint32_t kSentinel = 0xFFFFFFFFu;
 
-struct BareFixture {
+// ★ 批次 2b 扩展：messagebox / cursor_warp 需要 `presenter()` / `cpu.windows` / `closeConfirmPolicy()`，
+//   而这些在 shim 里都**只从 `hostOf(cpu)` 取**（`runtime/host_services.h`）。⇒ 本夹具直接实现
+//   那份接口（与 `Machine : HostServices` 同一角色），装配与 `Machine::wire()` 的裸最小集一致：
+//   host 指针只接本夹具、`ownsCpu` 认本夹具的 `cpu`。**不做** `hasNestedGuestExecutor`（恒 false：
+//   本夹具没有 run loop，嵌套 guest 回调本来就跑不了）。
+//   ⛔ 仍未装配：`GuestHeap::init` / 桩页 commit / 主 TEB / TLS / ComRegistry / SurfaceArena::init /
+//   FontEngine / AudioEngine —— 本批 8 个文件不需要（用到时必须显式补，见 `p0b-plan.md` §2）。
+struct BareFixture : public lift::HostServices {
     lift::GuestMemory mem;
     lift::GuestHeap heap;
     lift::HandleTable handles;
@@ -56,13 +77,45 @@ struct BareFixture {
     lift::X86 cpu;
     lift::GuestLayout layout;
     lift::ShimRegistry shims;
+    // 宿主服务对象（`HostServices` 的实现面；名字带 `_` 是为了让访问器叫 `presenter()` / `seh()` …）
+    lift::HeadlessPresenter presenter_;
+    lift::WindowManager windows_;
+    lift::SurfaceArena surfaces_;
+    lift::Seh seh_;
+    lift::Decoder decoder_;
+    lift::InputScript input_script_;
+    lift::CloseConfirmPolicy close_confirm_ = lift::CloseConfirmPolicy::Ask;
 
     std::string err;
     bool ok = true;
     std::uint32_t stub_cursor = kStubBase;
     std::uint32_t data_cursor = kDataBase;
+    // `use()` 发过号的桩 → (module, name)：给旧的 `call(stub_ea, …)` 形状做直调等价物。
+    std::unordered_map<std::uint32_t, std::pair<std::string, std::string>> stub_defs_;
 
     BareFixture() { ok = init(); }
+
+    // ---- HostServices（`runtime/host_services.h`）：shim 只从这里取宿主对象 ----
+    lift::SurfaceArena& surfaces() override { return surfaces_; }
+    const lift::SurfaceArena& surfaces() const override { return surfaces_; }
+    lift::HeadlessPresenter& presenter() override { return presenter_; }
+    const lift::HeadlessPresenter& presenter() const override { return presenter_; }
+    lift::Seh& seh() override { return seh_; }
+    const lift::Seh& seh() const override { return seh_; }
+    lift::Decoder& decoder() override { return decoder_; }
+    lift::GpuRaster* gpuRaster() override {
+        lift::PresentSink* s = presenter_.sink();
+        return s != nullptr ? s->gpuRaster() : nullptr;
+    }
+    const lift::GpuRaster* gpuRaster() const override {
+        const lift::PresentSink* s = presenter_.sink();
+        return s != nullptr ? const_cast<lift::PresentSink*>(s)->gpuRaster() : nullptr;
+    }
+    lift::CloseConfirmPolicy closeConfirmPolicy() const override { return close_confirm_; }
+    // 夹具侧的 `--close-confirm` 注入（生产里只有 `Machine::setCloseConfirmPolicy`）。
+    void setCloseConfirmPolicy(lift::CloseConfirmPolicy p) { close_confirm_ = p; }
+    bool hasNestedGuestExecutor() const override { return false; }
+    bool ownsCpu(const lift::X86& c) const override { return &cpu == &c; }
 
     // 与 `Machine::initBare()` + `prepareStack()` 的**同一组可见状态**（不载 PE、不建块缓存）：
     //   · 提交主栈（含 guard 标注）并铺栈顶哨兵；
@@ -95,6 +148,10 @@ struct BareFixture {
         cpu.shims = &shims;
         cpu.vfs = &vfs;
         cpu.proc = &proc;
+        // 批次 2b：宿主服务 + 窗口管理器（`SetCursorPos` / `GetCursorPos` / `MessageBoxA` 的
+        // `hostOf(cpu)` / `requireWindows(cpu, …)` 都读这两格）。`audio` 保持 nullptr（没有 feeder）。
+        cpu.windows = &windows_;
+        cpu.host = this;
         return true;
     }
 
@@ -110,6 +167,7 @@ struct BareFixture {
         const std::uint32_t ea = stub_cursor;
         stub_cursor += 4u;
         def->stub_ea = ea;
+        stub_defs_[ea] = {module, name};
         return ea;
     }
     // kernel32 的简写（大多数夹具只碰 kernel32）
@@ -167,6 +225,36 @@ struct BareFixture {
         shims.invoke(cpu, *def);
         return cpu.eax();
     }
+
+    // 旧夹具 `call(stub_ea, {…})` 的形状：`use()` 时记下 (module,name)，这里按桩 EA 直调。
+    // ★ 只给"已经用 `use()` 拿过号、再按 EA 调用"的迁移文件用（file_io 之外的本批文件）；
+    //   新写用例请直接用 `invoke(module, name, …)`。
+    std::uint32_t call(std::uint32_t stub_ea, std::initializer_list<std::uint32_t> args) {
+        const auto it = stub_defs_.find(stub_ea);
+        if (it == stub_defs_.end()) {
+            ok = false;
+            err = "未知桩地址：" + std::to_string(stub_ea);
+            return 0;
+        }
+        return invoke(it->second.first.c_str(), it->second.second.c_str(), args);
+    }
+
+    // ---- 指令式输入时间线（`runtime/input_script.h`）----
+    // `Machine::loadInputScriptText` 的夹具等价物：只解析，不执行 guest。
+    bool loadInputScriptText(const std::string& text, const std::string& origin, std::string* err_out) {
+        if (!input_script_.loadText(text, origin, err_out)) return false;
+        return true;
+    }
+    // `Machine::tickInputScript` 里**宿主动作交付**的那一段（`close_window` ⇒ `sink->requestClose()`）。
+    // ★ 这是夹具侧的等价物（本夹具没有 run loop，块边界不会自己来）；`quit` / 观测窗 / profiler
+    //   窗口都不在这里 —— 本批只用到 `close_window`。⛔ 不要靠它推进 guest 执行。
+    void tickInputScript() {
+        input_script_.tick(windows_, presenter_.frameCount(), clock.nowMs(), cpu.insns, 0);
+        if (input_script_.takeCloseWindowPending()) {
+            if (lift::PresentSink* sink = presenter_.sink()) sink->requestClose();
+        }
+    }
+    lift::InputScript& inputScript() { return input_script_; }
 };
 
 // 迁移后的用例统一用短名 `Bare`（`BareFixture` 是它本身的名字）。

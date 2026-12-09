@@ -17,14 +17,14 @@
 #include <cstdio>
 
 #include "check.h"
-#include "fixture.h"
+#include "fake_x86.h"
 #include "core/clock.h"
 #include "win32-shim/register.h"
 #include "win32-shim/time_zone.h"
 
 namespace {
 
-using lift_fixture::Fixture;
+using lift_fixture::Bare;
 
 constexpr std::uint64_t kTicksPerSec = 10'000'000ull;  // 1 s = 10^7 × 100 ns
 constexpr std::uint64_t kTicksPerMs = 10'000ull;       // 1 ms = 10^4 × 100 ns
@@ -100,25 +100,25 @@ int main() {
     // ① uptime 与墙钟是**两条**读数：同一时刻，GetTickCount = 1 h，墙钟 = 2024-03-05。
     {
         g_current_case = "wall-vs-uptime-split";
-        Fixture f;
-        lift::registerTimeShims(f.m.shims());
+        Bare f;
+        lift::registerTimeShims(f.shims);
         LIFT_CHECK(f.ok);
-        armClock(f.m.clock(), kInjectedWall, kInjectedUptime);
+        armClock(f.clock, kInjectedWall, kInjectedUptime);
 
-        LIFT_CHECK(f.m.clock().now100ns() == kInjectedUptime);
-        LIFT_CHECK_EQ_U32(f.m.clock().nowMs(), 3600000u);
-        LIFT_CHECK(f.m.clock().wall100ns() == kInjectedWall);
+        LIFT_CHECK(f.clock.now100ns() == kInjectedUptime);
+        LIFT_CHECK_EQ_U32(f.clock.nowMs(), 3600000u);
+        LIFT_CHECK(f.clock.wall100ns() == kInjectedWall);
 
         const std::uint32_t tick = f.use("GetTickCount");
         LIFT_CHECK_EQ_U32(f.call(tick, {}), 3600000u);
 
-        const std::uint32_t st_ea = f.zeroData(16);
+        const std::uint32_t st_ea = f.zero(16);
         const std::uint32_t sys_time = f.use("GetSystemTime");
         LIFT_CHECK_EQ_U32(f.call(sys_time, {st_ea}), 0u);
-        expectSysTime(readSysTime(f.m.mem(), st_ea), 2024u, 3u, 2u, 5u, 12u, 34u, 56u, 789u);
+        expectSysTime(readSysTime(f.mem, st_ea), 2024u, 3u, 2u, 5u, 12u, 34u, 56u, 789u);
 
         // qpc 也只跟 uptime 走（墙钟 base 不进它）。
-        LIFT_CHECK(f.m.clock().qpc() ==
+        LIFT_CHECK(f.clock.qpc() ==
                    static_cast<std::int64_t>((kInjectedUptime * 3579545ull) / 10000000ull));
         LIFT_CHECK(f.ok);
     }
@@ -126,44 +126,44 @@ int main() {
     // ② FILETIME 往返 + GetThreadTimes 的创建时间用墙钟。
     {
         g_current_case = "filetime-and-thread-creation-use-wall";
-        Fixture f;
-        lift::registerTimeShims(f.m.shims());
+        Bare f;
+        lift::registerTimeShims(f.shims);
         LIFT_CHECK(f.ok);
-        armClock(f.m.clock(), kInjectedWall, kInjectedUptime);
+        armClock(f.clock, kInjectedWall, kInjectedUptime);
 
-        const std::uint32_t ft_ea = f.zeroData(8);
+        const std::uint32_t ft_ea = f.zero(8);
         const std::uint32_t ft_shim = f.use("GetSystemTimeAsFileTime");
         f.call(ft_shim, {ft_ea});
-        const std::uint64_t ft = f.m.mem().rd64(ft_ea);
+        const std::uint64_t ft = f.mem.rd64(ft_ea);
         LIFT_CHECK(ft == kInjectedWall + kFiletimeEpochDelta);
         LIFT_CHECK(ft - kFiletimeEpochDelta == kInjectedWall);  // 往返一致
 
-        const std::uint32_t created_ea = f.zeroData(8);
-        const std::uint32_t exit_ea = f.zeroData(8);
-        const std::uint32_t kernel_ea = f.zeroData(8);
-        const std::uint32_t user_ea = f.zeroData(8);
+        const std::uint32_t created_ea = f.zero(8);
+        const std::uint32_t exit_ea = f.zero(8);
+        const std::uint32_t kernel_ea = f.zero(8);
+        const std::uint32_t user_ea = f.zero(8);
         const std::uint32_t thread_times = f.use("GetThreadTimes");
         // hThread=0（当前线程）；四个出参都给（Win32 允许 NULL，但这里要读）。
         LIFT_CHECK_EQ_U32(f.call(thread_times,
                                  {0u, created_ea, exit_ea, kernel_ea, user_ea}),
                           1u);
-        LIFT_CHECK(f.m.mem().rd64(created_ea) == ft);
-        LIFT_CHECK(f.m.mem().rd64(exit_ea) == 0ull);
-        LIFT_CHECK(f.m.mem().rd64(kernel_ea) == 0ull);
-        LIFT_CHECK(f.m.mem().rd64(user_ea) == 0ull);
+        LIFT_CHECK(f.mem.rd64(created_ea) == ft);
+        LIFT_CHECK(f.mem.rd64(exit_ea) == 0ull);
+        LIFT_CHECK(f.mem.rd64(kernel_ea) == 0ull);
+        LIFT_CHECK(f.mem.rd64(user_ea) == 0ull);
         LIFT_CHECK(f.ok);
     }
 
     // ③ 宿主时区：本地 = UTC + 注入偏移；DST 按**被换算的时刻**判（冬 +1 h / 夏 +2 h）。
     {
         g_current_case = "local-time-host-zone-dst";
-        Fixture f;
-        lift::registerTimeShims(f.m.shims());
+        Bare f;
+        lift::registerTimeShims(f.shims);
         LIFT_CHECK(f.ok);
         lift::time_zone::setOffsetForTest(&fakeDstOffset);
 
-        const std::uint32_t utc_ea = f.zeroData(16);
-        const std::uint32_t local_ea = f.zeroData(16);
+        const std::uint32_t utc_ea = f.zero(16);
+        const std::uint32_t local_ea = f.zero(16);
         const std::uint32_t sys_time = f.use("GetSystemTime");
         const std::uint32_t local_time = f.use("GetLocalTime");
 
@@ -176,11 +176,11 @@ int main() {
             {1721044800ull * kTicksPerSec, 14u},  // 2024-07-15T12:00:00Z（夏 +2 h）
         };
         for (const Case& c : cases) {
-            armClock(f.m.clock(), c.wall, kInjectedUptime);
+            armClock(f.clock, c.wall, kInjectedUptime);
             f.call(sys_time, {utc_ea});
             f.call(local_time, {local_ea});
-            const SysTime utc = readSysTime(f.m.mem(), utc_ea);
-            const SysTime local = readSysTime(f.m.mem(), local_ea);
+            const SysTime utc = readSysTime(f.mem, utc_ea);
+            const SysTime local = readSysTime(f.mem, local_ea);
             LIFT_CHECK_EQ_U32(utc.hour, 12u);
             LIFT_CHECK_EQ_U32(utc.minute, 0u);
             LIFT_CHECK_EQ_U32(local.hour, c.local_hour);

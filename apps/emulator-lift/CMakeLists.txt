@@ -201,7 +201,7 @@ set_tests_properties(lift/no-gpu-refuses-start PROPERTIES
 # 只改虚拟位置、TRUE；⑤ 全链不 clamp（负坐标 / 越界原样送进 warp）。
 # ★ 夹具 = 裸 Machine + 假 PresentSink（**不建窗口、不碰真光标**）⇒ 顶层无条件注册 = pure 档。
 add_executable(lift-cursor-warp tests/cursor_warp.cpp)
-target_link_libraries(lift-cursor-warp PRIVATE lift-session)
+target_link_libraries(lift-cursor-warp PRIVATE amayui-runtime)
 add_test(NAME cursor-warp COMMAND lift-cursor-warp)
 
 # ---- pure：`--scale <auto|数值>` 的窗口尺寸 / DPI / readout / 鼠标映射 ----
@@ -656,7 +656,7 @@ add_test(NAME input-injection COMMAND lift-input-injection)
 #   假 sink 覆盖系统框缝（`showSystemMessageBox`）；真闭窗链是**缺陷复现件**，不进测试
 #   （复现命令见 `docs/03-emulator/observations.md`；测试模型单 `REQ-01M7ATAB5A18W7XBCKFBEQS7HB`）。
 add_executable(lift-messagebox tests/messagebox.cpp)
-target_link_libraries(lift-messagebox PRIVATE lift-session)
+target_link_libraries(lift-messagebox PRIVATE amayui-runtime)
 add_test(NAME messagebox COMMAND lift-messagebox)
 
 # ---- pure：guest 后缓冲格式选择（六种 masks，不按 bpp 猜）----
@@ -785,7 +785,7 @@ add_test(NAME audio-device COMMAND lift-audio)
 # ★ 2026-11-13：以前这条 injection 只在 `if(EXISTS …sectfix.EXE)` 里做（存在性闸）⇒ 去掉：
 #   资产部分由测试自己判（`LIFT_AGE_EXE` 指向的文件缺失 ⇒ 它自己红；变量缺失 ⇒ SKIP 77）。
 add_executable(lift-pe-resource tests/pe_resource.cpp)
-target_link_libraries(lift-pe-resource PRIVATE lift-session)
+target_link_libraries(lift-pe-resource PRIVATE amayui-runtime)
 add_test(NAME pe-resource COMMAND lift-pe-resource)
 set_tests_properties(pe-resource PROPERTIES
     ENVIRONMENT "LIFT_AGE_EXE=${AGE_SECTFIX_EXE}" SKIP_RETURN_CODE 77)
@@ -822,7 +822,7 @@ add_test(NAME mnemonics COMMAND lift-mnemonics)
 
 # ---- pure：码页 / 字符串（wsprintfA varargs + CP932 表）----
 add_executable(lift-strfmt tests/strfmt.cpp)
-target_link_libraries(lift-strfmt PRIVATE lift-session)
+target_link_libraries(lift-strfmt PRIVATE amayui-runtime)
 add_test(NAME strfmt COMMAND lift-strfmt)
 
 # ---- pure：码页族（MultiByteToWideChar / WideCharToMultiByte 走真 CP932 表）----
@@ -859,7 +859,7 @@ add_test(NAME quartz-video COMMAND lift-quartz-video)
 
 # ---- pure：文件与路径族（S6；临时目录，不碰游戏）----
 add_executable(lift-file-io tests/file_io.cpp)
-target_link_libraries(lift-file-io PRIVATE lift-session)
+target_link_libraries(lift-file-io PRIVATE amayui-runtime)
 add_test(NAME file-io COMMAND lift-file-io)
 
 # ---- pure：**读侧 bundle 层 + 清单缺件**（`REQ-01M8S8T6ZQ8215ZQ0SASWH02SQ`）----
@@ -869,7 +869,7 @@ add_test(NAME file-io COMMAND lift-file-io)
 # 来源 = bundle，且 bundle-only 的删除 / 改名 / 建目录返回 install_tree（⛔ 不写 bundle）。
 # ★ 顶层无条件注册 ⇒ pure 档（判据 = 注册位置，AGENTS.md §12.4）；不 spawn 产品 exe、不需要 GPU。
 add_executable(lift-bundle-layer tests/bundle_layer.cpp)
-target_link_libraries(lift-bundle-layer PRIVATE lift-session)
+target_link_libraries(lift-bundle-layer PRIVATE amayui-runtime)
 add_test(NAME bundle-layer COMMAND lift-bundle-layer)
 
 # ---- pure：本轮从 stub 变真实现的四族（M1c）----
@@ -879,7 +879,7 @@ target_link_libraries(lift-sync-ext PRIVATE lift-session)
 add_test(NAME sync-ext COMMAND lift-sync-ext)
 
 add_executable(lift-file-path-ext tests/file_path_ext.cpp)
-target_link_libraries(lift-file-path-ext PRIVATE lift-session)
+target_link_libraries(lift-file-path-ext PRIVATE amayui-runtime)
 add_test(NAME file-path-ext COMMAND lift-file-path-ext)
 
 add_executable(lift-locale-ext tests/locale_ext.cpp)
@@ -895,7 +895,7 @@ add_test(NAME process-ext COMMAND lift-process-ext)
 #   这里同时钉两条：uptime 仍是单调 uptime（GetTickCount），墙钟 / 本地时间 / FILETIME 走真实 epoch；
 #   时区通过 `shims/time_zone.h` 的测试缝注入（⛔ 不依赖本机 TZ、不断言当前年份）。
 add_executable(lift-kernel32-time tests/kernel32_time.cpp)
-target_link_libraries(lift-kernel32-time PRIVATE lift-session)
+target_link_libraries(lift-kernel32-time PRIVATE amayui-runtime)
 add_test(NAME kernel32-time COMMAND lift-kernel32-time)
 
 # ---- pure：S6 前三族的**核心行为**（内存 / 错误码·TLS / 同步）----

@@ -34,7 +34,7 @@
 #endif
 
 #include "check.h"
-#include "interp/machine.h"
+#include "fake_x86.h"
 #include "win32-shim/register.h"
 
 // 父代理在 `shims/register.h` 里补 `void registerFileShims(ShimRegistry&)` 的声明；
@@ -47,8 +47,6 @@ namespace {
 
 namespace fs = std::filesystem;
 
-constexpr std::uint32_t kCodeEa = 0x00401000u;
-constexpr std::uint32_t kDataEa = 0x00402000u;
 constexpr std::uint32_t kStubEa = 0x7FFE0200u;  // 文件族的桩地址从 0x7FFE0200 起（4 字节步进）
 
 constexpr std::uint32_t kInvalidHandleValue = 0xFFFFFFFFu;
@@ -190,55 +188,37 @@ void makePathProbeTree(const fs::path& tmp) {
 }
 
 // 读 guest 里的 FILETIME（lo, hi 两个 DWORD）
-std::uint64_t readFileTime(lift::Machine& m, std::uint32_t ea) {
-    return static_cast<std::uint64_t>(m.mem().rd32(ea)) |
-           (static_cast<std::uint64_t>(m.mem().rd32(ea + 4u)) << 32);
+std::uint64_t readFileTime(const lift::GuestMemory& mem, std::uint32_t ea) {
+    return static_cast<std::uint64_t>(mem.rd32(ea)) |
+           (static_cast<std::uint64_t>(mem.rd32(ea + 4u)) << 32);
 }
 
-// 最小机器码装配器（照 tests/strfmt.cpp）
-struct Asm {
-    std::vector<std::uint8_t> b;
-    std::uint32_t currentEa() const { return kCodeEa + static_cast<std::uint32_t>(b.size()); }
-    void u8(std::uint8_t v) { b.push_back(v); }
-    void u32(std::uint32_t v) {
-        for (int i = 0; i < 4; ++i) b.push_back(static_cast<std::uint8_t>((v >> (8 * i)) & 0xFFu));
-    }
-    void pushImm(std::uint32_t v) {
-        u8(0x68);
-        u32(v);
-    }
-    void callRel(std::uint32_t target) {
-        const auto at = static_cast<std::int32_t>(currentEa());
-        const auto rel = static_cast<std::int32_t>(target) - (at + 5);
-        u8(0xE8);
-        u32(static_cast<std::uint32_t>(rel));
-    }
-    void ret() { u8(0xC3); }
-};
-
 struct Stub {
+    std::string module;
     std::string name;
     std::uint32_t ea = 0;
     std::uint32_t id = 0;
 };
 
-struct Fixture {
-    lift::Machine m;
+struct FileBare {
+    lift_fixture::Bare bare;
     std::string err;
-    std::uint32_t data_cursor = kDataEa;
     bool ok = true;
     std::vector<Stub> stubs;
 
-    explicit Fixture(const std::string& game_dir) {
-        ok = m.initBare(&err) && m.prepareStack(&err);
-        if (!ok) return;
-        lift::registerFileShims(m.shims());
-        lift::registerSyncShims(m.shims());  // CloseHandle（文件句柄由它调 destroy 回收）
+    explicit FileBare(const std::string& game_dir) {
+        ok = bare.ok;
+        if (!ok) {
+            err = bare.err;
+            return;
+        }
+        lift::registerFileShims(bare.shims);
+        lift::registerSyncShims(bare.shims);  // CloseHandle（文件句柄由它调 destroy 回收）
         // ★ 标准句柄三元组（GetStdHandle / SetStdHandle / GetFileType / GetConsoleMode）在
         //   bootstrap 那一族里注册（REQ-01M6K69K9HM3ETCDNMJWPHGXJC 的新用例要用）
-        lift::registerBootstrapShims(m.shims());
+        lift::registerBootstrapShims(bare.shims);
         // mmio：沿 guest 文件句柄的同一个 `FILE*` 读（winmm_audio.cpp）；用例见 `mmio-...`
-        lift::registerWinmmAudioShims(m.shims());
+        lift::registerWinmmAudioShims(bare.shims);
 
         const char* const names[] = {
             "CreateFileA",     "ReadFile",          "WriteFile",        "SetFilePointer",
@@ -250,47 +230,48 @@ struct Fixture {
         };
         std::uint32_t ea = kStubEa;
         for (const char* name : names) {
-            lift::ShimDef* def = m.shims().findMutable("kernel32", name);
+            lift::ShimDef* def = bare.shims.findMutable("kernel32", name);
             if (!def) {
                 ok = false;
                 err = std::string("shim 没注册：kernel32!") + name;
                 return;
             }
             def->stub_ea = ea;
-            stubs.push_back(Stub{name, ea, def->id});
+            stubs.push_back(Stub{"kernel32", name, ea, def->id});
             ea += 4u;
         }
-        // winmm 的 mmio 组（同一张桩表；`call()` 只按名字取地址）
+        // winmm 的 mmio 组（同一张桩表；`call()` 按名字取条目）
         for (const char* name : {"mmioOpenA", "mmioRead", "mmioClose", "mmioAscend"}) {
-            lift::ShimDef* def = m.shims().findMutable("winmm", name);
+            lift::ShimDef* def = bare.shims.findMutable("winmm", name);
             if (!def) {
                 ok = false;
                 err = std::string("shim 没注册：winmm!") + name;
                 return;
             }
             def->stub_ea = ea;
-            stubs.push_back(Stub{name, ea, def->id});
+            stubs.push_back(Stub{"winmm", name, ea, def->id});
             ea += 4u;
         }
-        m.vfs().setGameDir(game_dir);
+        bare.vfs.setGameDir(game_dir);
         // ★ 用 ASCII 的 guest 根：A 版返回的是 **CP932 字节**，而 std::string 的期望值是 UTF-8 ——
         //   日文根会让"编码正确"看起来像"路径错误"。CP932 的编解码本身由 strfmt 夹具守。
-        m.vfs().setGuestRoot("C:\\lift-game");
-        m.vfs().setGuestCwd("C:\\lift-game");
-        for (const Stub& s : stubs) m.cache().installShim(s.ea, s.id);
+        bare.vfs.setGuestRoot("C:\\lift-game");
+        bare.vfs.setGuestCwd("C:\\lift-game");
     }
 
-    std::uint32_t stubEa(const std::string& name) const {
+    const Stub* findStub(const std::string& name) const {
         for (const Stub& s : stubs) {
-            if (s.name == name) return s.ea;
+            if (s.name == name) return &s;
         }
-        return 0;
+        return nullptr;
     }
 
     std::uint32_t put(const void* p, std::size_t n) {
-        const std::uint32_t ea = data_cursor;
-        data_cursor = (data_cursor + static_cast<std::uint32_t>(n) + 15u) & ~15u;
-        ok = ok && m.placeData(ea, p, n, &err);
+        const std::uint32_t ea = bare.data(p, n);
+        if (!bare.ok) {
+            ok = false;
+            err = bare.err;
+        }
         return ea;
     }
     std::uint32_t cstr(const std::string& s) { return put(s.c_str(), s.size() + 1); }
@@ -299,38 +280,27 @@ struct Fixture {
         return put(z.data(), z.size());
     }
 
-    // 一次 guest 调用：push（逆序）+ call + ret。
-    // ★ stdcall：被调方在 dispatcher 里已经弹过 `argc*4` 字节 ⇒ 这里**只** `ret`
-    //   （再 `add esp` 会多弹一次，`ret` 就吃到栈外的垃圾 —— 见 tests/strfmt.cpp 的 cdecl 版差异）。
+    // 一次直调：按 x86 栈约定把参数写进 guest 栈（`[esp]` = 返回地址哨兵），再 `shims.invoke`。
+    // ★ 与旧路径 `push（逆序）+ call 桩` 的入口栈**逐字节同形**（`[esp]=ret, [esp+4]=arg0, …`）；
+    //   stdcall 由 `invokePrepared` 按 `argc*4` 弹参，收口 `esp` 回到 `stack_top - 4`。
     std::uint32_t call(const std::string& shim, const std::vector<std::uint32_t>& args) {
         if (!ok) return 0;
-        const std::uint32_t target = stubEa(shim);
-        if (target == 0) {
+        const Stub* stub = findStub(shim);
+        if (stub == nullptr) {
             lift_test::failf(__FILE__, __LINE__, "shim \"%s\" 在本夹具里没有桩地址", shim.c_str());
             return 0;
         }
-        // ★ 每次调用都清块缓存：不同实参个数会生成不同的机器码，同一个 EA 不能复用旧块。
-        //   `clear()` 会连 shim 块一起清掉 ⇒ 清完再把它们装回去。
-        m.cache().clear();
-        for (const Stub& s : stubs) m.cache().installShim(s.ea, s.id);
-        // ★ 复位栈到哨兵：上一次 `ret` 之后 esp 已经抬过 4 字节，不复位会覆盖 0xFFFFFFFF 哨兵。
-        m.cpu().esp() = m.layout().stack_top - 4u;
-        m.mem().wr32(m.cpu().esp(), 0xFFFFFFFFu);
-
-        Asm a;
-        for (auto it = args.rbegin(); it != args.rend(); ++it) a.pushImm(*it);
-        a.callRel(target);
-        a.ret();
-        ok = ok && m.placeCode(kCodeEa, a.b.data(), a.b.size(), &err);
-        m.cpu().eip = kCodeEa;
-        if (!ok) return 0;
-
-        lift::RunOptions o;
-        o.until_ea = 0xFFFFFFFFu;
-        o.max_insns = 10000;
-        const lift::RunResult r = m.run(o);
-        LIFT_CHECK(r.reason == lift::StopReason::UntilEa);
-        return m.cpu().eax();
+        lift::ShimDef* def = bare.shims.findMutable(stub->module.c_str(), stub->name.c_str());
+        const std::uint32_t n = static_cast<std::uint32_t>(args.size());
+        bare.cpu.esp() = bare.layout.stack_top - 8u - 4u * n;
+        bare.mem.wr32(bare.cpu.esp(), 0xFFFFFFFFu);  // 返回地址哨兵
+        std::uint32_t at = bare.cpu.esp() + 4u;
+        for (const std::uint32_t a : args) {
+            bare.mem.wr32(at, a);
+            at += 4u;
+        }
+        bare.shims.invoke(bare.cpu, *def);
+        return bare.cpu.eax();
     }
 };
 
@@ -363,7 +333,7 @@ int main() {
     } cleanup{tmp};
     const std::string game = pathToUtf8(tmp);  // 宿主 game_dir（UTF-8）——本族的"唯一根"
 
-    Fixture f(game);
+    FileBare f(game);
     LIFT_CHECK(f.ok);
     if (!f.ok) {
         std::fprintf(stderr, "[file-io] 夹具构造失败：%s\n", f.err.c_str());
@@ -386,7 +356,7 @@ int main() {
         const std::uint32_t data = f.cstr("hello");
         const std::uint32_t nwritten = f.zeroBuf(4);
         LIFT_CHECK_EQ_U32(f.call("WriteFile", {h, data, 5u, nwritten, 0u}), 1u);
-        LIFT_CHECK_EQ_U32(f.m.mem().rd32(nwritten), 5u);
+        LIFT_CHECK_EQ_U32(f.bare.mem.rd32(nwritten), 5u);
         LIFT_CHECK_EQ_U32(f.call("CloseHandle", {h}), 1u);
 
         std::error_code size_ec;
@@ -415,12 +385,12 @@ int main() {
 
         // MMIOINFO：76 字节，adwInfo[0]（+48）= guest 文件句柄（mmioOpenA 的约定）
         const std::uint32_t info = f.zeroBuf(76);
-        f.m.mem().wr32(info + 48u, h);
+        f.bare.mem.wr32(info + 48u, h);
         const std::uint32_t hmmio = f.call("mmioOpenA", {0u, info, 0u});
         LIFT_CHECK_NE_U32(hmmio, 0u);
         const std::uint32_t buf = f.zeroBuf(8);
         LIFT_CHECK_EQ_U32(f.call("mmioRead", {hmmio, buf, 4u}), 4u);
-        LIFT_CHECK(f.m.mem().readCString(buf) == "RIFF");
+        LIFT_CHECK(f.bare.mem.readCString(buf) == "RIFF");
         LIFT_CHECK_EQ_U32(f.call("mmioClose", {hmmio, 0u}), 0u);  // 有效句柄照旧成功
 
         const std::uint32_t lpck = f.zeroBuf(20);
@@ -446,24 +416,24 @@ int main() {
 
         const std::uint32_t hi = f.zeroBuf(4);
         LIFT_CHECK_EQ_U32(f.call("GetFileSize", {h, hi}), 5u);
-        LIFT_CHECK_EQ_U32(f.m.mem().rd32(hi), 0u);
+        LIFT_CHECK_EQ_U32(f.bare.mem.rd32(hi), 0u);
 
         const std::uint32_t buf = f.zeroBuf(64);
         const std::uint32_t nread = f.zeroBuf(4);
         LIFT_CHECK_EQ_U32(f.call("ReadFile", {h, buf, 16u, nread, 0u}), 1u);
-        LIFT_CHECK_EQ_U32(f.m.mem().rd32(nread), 5u);
-        LIFT_CHECK(f.m.mem().readCString(buf) == "hello");
+        LIFT_CHECK_EQ_U32(f.bare.mem.rd32(nread), 5u);
+        LIFT_CHECK(f.bare.mem.readCString(buf) == "hello");
 
         // SetFilePointer(1, FILE_BEGIN) ⇒ 从第 2 个字节开始
         LIFT_CHECK_EQ_U32(f.call("SetFilePointer", {h, 1u, 0u, 0u}), 1u);
-        f.m.mem().fillBytes(buf, 0, 64);  // 清掉上一次的字节：读到 "ello" 才算数
+        f.bare.mem.fillBytes(buf, 0, 64);  // 清掉上一次的字节：读到 "ello" 才算数
         LIFT_CHECK_EQ_U32(f.call("ReadFile", {h, buf, 16u, nread, 0u}), 1u);
-        LIFT_CHECK_EQ_U32(f.m.mem().rd32(nread), 4u);
-        LIFT_CHECK(f.m.mem().readCString(buf) == "ello");
+        LIFT_CHECK_EQ_U32(f.bare.mem.rd32(nread), 4u);
+        LIFT_CHECK(f.bare.mem.readCString(buf) == "ello");
 
         // EOF：真机是 TRUE + 0 字节（⛔ 不是 FALSE）
         LIFT_CHECK_EQ_U32(f.call("ReadFile", {h, buf, 16u, nread, 0u}), 1u);
-        LIFT_CHECK_EQ_U32(f.m.mem().rd32(nread), 0u);
+        LIFT_CHECK_EQ_U32(f.bare.mem.rd32(nread), 0u);
         LIFT_CHECK_EQ_U32(f.call("CloseHandle", {h}), 1u);
         std::printf("[case] case-insensitive-read: CreateFileA(\"SUB\\\\A.TXT\", GENERIC_READ, "
                     "OPEN_EXISTING) 命中宿主 sub/a.txt；GetFileSize=5（hi=0）；ReadFile=\"hello\"；"
@@ -477,15 +447,15 @@ int main() {
         const std::uint32_t fd = f.zeroBuf(kFindDataSize);
         const std::uint32_t h = f.call("FindFirstFileA", {pat, fd});
         LIFT_CHECK_NE_U32(h, kInvalidHandleValue);
-        LIFT_CHECK_EQ_U32(f.m.mem().rd32(fd + kFdAttributes), kAttrArchive);
-        LIFT_CHECK_EQ_U32(f.m.mem().rd32(fd + kFdSizeHigh), 0u);
-        LIFT_CHECK_EQ_U32(f.m.mem().rd32(fd + kFdSizeLow), 5u);
-        LIFT_CHECK(f.m.mem().readCString(fd + kFdFileName) == "a.txt");
+        LIFT_CHECK_EQ_U32(f.bare.mem.rd32(fd + kFdAttributes), kAttrArchive);
+        LIFT_CHECK_EQ_U32(f.bare.mem.rd32(fd + kFdSizeHigh), 0u);
+        LIFT_CHECK_EQ_U32(f.bare.mem.rd32(fd + kFdSizeLow), 5u);
+        LIFT_CHECK(f.bare.mem.readCString(fd + kFdFileName) == "a.txt");
 
         // sub 里此刻只有 a.txt ⇒ 下一次必须结束（FALSE + ERROR_NO_MORE_FILES(18)）
         const std::uint32_t more = f.call("FindNextFileA", {h, fd});
         LIFT_CHECK_EQ_U32(more, 0u);
-        LIFT_CHECK_EQ_U32(f.m.cpu().shim.last_error, 18u);
+        LIFT_CHECK_EQ_U32(f.bare.cpu.shim.last_error, 18u);
         LIFT_CHECK_EQ_U32(f.call("FindClose", {h}), 1u);
         std::printf("[case] find-first-next-close: FindFirstFileA(\"sub\\\\*.*\") ⇒ 0x%08X，"
                     "cFileName=\"a.txt\"（attributes=0x%02X，size=5）；FindNextFileA=FALSE + "
@@ -506,15 +476,15 @@ int main() {
 
         const std::uint32_t cdbuf = f.zeroBuf(260);
         LIFT_CHECK(f.call("GetCurrentDirectoryA", {260u, cdbuf}) > 0u);
-        LIFT_CHECK(f.m.mem().readCString(cdbuf) == f.m.vfs().guestRoot());  // 缺省 = guestRoot
+        LIFT_CHECK(f.bare.mem.readCString(cdbuf) == f.bare.vfs.guestRoot());  // 缺省 = guestRoot
 
         LIFT_CHECK_EQ_U32(f.call("SetCurrentDirectoryA", {p_dir}), 1u);
-        const std::string want_cwd = f.m.vfs().guestRoot() + "\\sub";
+        const std::string want_cwd = f.bare.vfs.guestRoot() + "\\sub";
         // ★ 不断言"A 版返回的长度 == want_cwd.size()"：A 版按 **CP932 字节**返回长度，
         //   而 want_cwd 是 UTF-8（`天結` 在两种编码下字节数不同）。只要求"长度合理且小于缓冲"。
         const std::uint32_t n2 = f.call("GetCurrentDirectoryA", {260u, cdbuf});
         LIFT_CHECK(n2 > 0u && n2 < 260u);
-        LIFT_CHECK(f.m.mem().readCString(cdbuf) == want_cwd);  // 读回来的是**新** cwd
+        LIFT_CHECK(f.bare.mem.readCString(cdbuf) == want_cwd);  // 读回来的是**新** cwd
 
         // 相对路径必须落在 sub 下（而不是 game_dir 根）
         const std::uint32_t p_b = f.cstr("b.txt");
@@ -534,12 +504,12 @@ int main() {
     {
         g_current_case = "escape-root-rejected";
         // cwd 现在是 <root>\sub ⇒ `..\..` 会越过唯一根
-        f.m.cpu().shim.last_error = 0;
+        f.bare.cpu.shim.last_error = 0;
         const std::uint32_t p_escape = f.cstr("..\\..\\escape.txt");
         const std::uint32_t h =
             f.call("CreateFileA", {p_escape, kGenericWrite, 0u, 0u, kCreateAlways, 0x80u, 0u});
         LIFT_CHECK_EQ_U32(h, kInvalidHandleValue);
-        LIFT_CHECK_NE_U32(f.m.cpu().shim.last_error, 0u);
+        LIFT_CHECK_NE_U32(f.bare.cpu.shim.last_error, 0u);
 
         // ⛔ 两个方向都要查：没有逃出根（上级目录），也没有被"夹回根里"（tmp 自己）
         LIFT_CHECK(!fs::exists(tmp / "escape.txt"));
@@ -548,7 +518,7 @@ int main() {
         std::printf("[case] escape-root-rejected: CreateFileA(\"..\\\\..\\\\escape.txt\", CREATE_ALWAYS) "
                     "⇒ INVALID_HANDLE_VALUE + last_error=%u；宿主 tmp / tmp 的上一级 / 上两级都没有 "
                     "escape.txt（既没逃出根，也没夹回根里）\n",
-                    f.m.cpu().shim.last_error);
+                    f.bare.cpu.shim.last_error);
     }
 
     // ---------------- ⑥ DeleteFileA + 失败码 2 ----------------
@@ -559,16 +529,16 @@ int main() {
         LIFT_CHECK_EQ_U32(f.call("SetCurrentDirectoryA", {p_dotdot}), 1u);
         const std::uint32_t cdbuf = f.zeroBuf(260);
         LIFT_CHECK(f.call("GetCurrentDirectoryA", {260u, cdbuf}) > 0u);
-        LIFT_CHECK(f.m.mem().readCString(cdbuf) == f.m.vfs().guestRoot());
+        LIFT_CHECK(f.bare.mem.readCString(cdbuf) == f.bare.vfs.guestRoot());
 
         LIFT_CHECK(fs::exists(tmp / "sub" / "b.txt"));  // 前提（④ 建的）
         const std::uint32_t p_b = f.cstr("sub\\b.txt");
         LIFT_CHECK_EQ_U32(f.call("DeleteFileA", {p_b}), 1u);
         LIFT_CHECK(!fs::exists(tmp / "sub" / "b.txt"));
 
-        f.m.cpu().shim.last_error = 0;
+        f.bare.cpu.shim.last_error = 0;
         LIFT_CHECK_EQ_U32(f.call("GetFileAttributesA", {p_b}), kInvalidHandleValue);
-        LIFT_CHECK_EQ_U32(f.m.cpu().shim.last_error, 2u);  // ERROR_FILE_NOT_FOUND
+        LIFT_CHECK_EQ_U32(f.bare.cpu.shim.last_error, 2u);  // ERROR_FILE_NOT_FOUND
         std::printf("[case] delete-and-missing: SetCurrentDirectoryA(\"..\") 回到根；"
                     "DeleteFileA(\"sub\\\\b.txt\")=TRUE（宿主文件消失）；"
                     "再 GetFileAttributesA ⇒ 0xFFFFFFFF + last_error=2\n");
@@ -582,7 +552,7 @@ int main() {
         g_current_case = "access-zero-open";
         const std::uint32_t p_file = f.cstr("sub\\a.txt");
 
-        f.m.cpu().shim.last_error = 0;
+        f.bare.cpu.shim.last_error = 0;
         const std::uint32_t h =
             f.call("CreateFileA", {p_file, 0u, 0u, 0u, kOpenExisting, 0x80u, 0u});
         LIFT_CHECK_NE_U32(h, kInvalidHandleValue);
@@ -591,25 +561,25 @@ int main() {
         const std::uint32_t buf = f.zeroBuf(64);
         const std::uint32_t nread = f.zeroBuf(4);
         LIFT_CHECK_EQ_U32(f.call("ReadFile", {h, buf, 5u, nread, 0u}), 0u);
-        LIFT_CHECK_EQ_U32(f.m.cpu().shim.last_error, kErrAccessDenied);
-        LIFT_CHECK_EQ_U32(f.m.mem().rd32(nread), 0u);
+        LIFT_CHECK_EQ_U32(f.bare.cpu.shim.last_error, kErrAccessDenied);
+        LIFT_CHECK_EQ_U32(f.bare.mem.rd32(nread), 0u);
 
         const std::uint32_t data = f.cstr("XX");
         const std::uint32_t nwritten = f.zeroBuf(4);
-        f.m.cpu().shim.last_error = 0;
+        f.bare.cpu.shim.last_error = 0;
         LIFT_CHECK_EQ_U32(f.call("WriteFile", {h, data, 2u, nwritten, 0u}), 0u);
-        LIFT_CHECK_EQ_U32(f.m.cpu().shim.last_error, kErrAccessDenied);
-        LIFT_CHECK_EQ_U32(f.m.mem().rd32(nwritten), 0u);
+        LIFT_CHECK_EQ_U32(f.bare.cpu.shim.last_error, kErrAccessDenied);
+        LIFT_CHECK_EQ_U32(f.bare.mem.rd32(nwritten), 0u);
 
         // 文档：`SetFilePointer` / `SetFilePointerEx` 的 hFile 必须带 GENERIC_READ 或 GENERIC_WRITE
         // ⇒ access=0 的句柄不许定位（FALSE + ERROR_ACCESS_DENIED）
         const std::uint32_t out8 = f.zeroBuf(8);
-        f.m.cpu().shim.last_error = 0;
+        f.bare.cpu.shim.last_error = 0;
         LIFT_CHECK_EQ_U32(f.call("SetFilePointer", {h, 0u, 0u, kFileBegin}), kInvalidHandleValue);
-        LIFT_CHECK_EQ_U32(f.m.cpu().shim.last_error, kErrAccessDenied);
-        f.m.cpu().shim.last_error = 0;
+        LIFT_CHECK_EQ_U32(f.bare.cpu.shim.last_error, kErrAccessDenied);
+        f.bare.cpu.shim.last_error = 0;
         LIFT_CHECK_EQ_U32(f.call("SetFilePointerEx", {h, 0u, 0u, out8, kFileBegin}), 0u);
-        LIFT_CHECK_EQ_U32(f.m.cpu().shim.last_error, kErrAccessDenied);
+        LIFT_CHECK_EQ_U32(f.bare.cpu.shim.last_error, kErrAccessDenied);
 
         LIFT_CHECK_EQ_U32(f.call("CloseHandle", {h}), 1u);
 
@@ -622,7 +592,7 @@ int main() {
         // access=0 + CREATE_ALWAYS（已存在）⇒ **只保证不截断**。
         // ⚠ `<待核>`：真机在 access=0 时是否允许 CREATE_ALWAYS 打开/创建没有采样
         //   ⇒ 这里**不把返回码钉死**，只断言宿主内容（若将来改语义，这条仍成立）。
-        f.m.cpu().shim.last_error = 0;
+        f.bare.cpu.shim.last_error = 0;
         const std::uint32_t h2 =
             f.call("CreateFileA", {p_file, 0u, 0u, 0u, kCreateAlways, 0x80u, 0u});
         LIFT_CHECK(readHostFile(tmp / "sub" / "a.txt") == "hello");
@@ -636,7 +606,7 @@ int main() {
         const std::uint32_t word = f.cstr("bit");
         const std::uint32_t nw = f.zeroBuf(4);
         LIFT_CHECK_EQ_U32(f.call("WriteFile", {hb, word, 3u, nw, 0u}), 1u);
-        LIFT_CHECK_EQ_U32(f.m.mem().rd32(nw), 3u);
+        LIFT_CHECK_EQ_U32(f.bare.mem.rd32(nw), 3u);
         LIFT_CHECK_EQ_U32(f.call("CloseHandle", {hb}), 1u);
 
         const std::uint32_t hr =
@@ -645,8 +615,8 @@ int main() {
         const std::uint32_t rb = f.zeroBuf(16);
         const std::uint32_t nr = f.zeroBuf(4);
         LIFT_CHECK_EQ_U32(f.call("ReadFile", {hr, rb, 16u, nr, 0u}), 1u);
-        LIFT_CHECK_EQ_U32(f.m.mem().rd32(nr), 3u);
-        LIFT_CHECK(f.m.mem().readCString(rb) == "bit");
+        LIFT_CHECK_EQ_U32(f.bare.mem.rd32(nr), 3u);
+        LIFT_CHECK(f.bare.mem.readCString(rb) == "bit");
         LIFT_CHECK_EQ_U32(f.call("CloseHandle", {hr}), 1u);
 
         // FILE_WRITE_DATA（具体的写位）也必须被解出来
@@ -668,11 +638,11 @@ int main() {
     {
         g_current_case = "truncate-needs-write";
         const std::uint32_t p_file = f.cstr("sub\\a.txt");
-        f.m.cpu().shim.last_error = 0;
+        f.bare.cpu.shim.last_error = 0;
         const std::uint32_t h = f.call("CreateFileA", {p_file, kGenericRead, 0u, 0u,
                                                        kTruncateExisting, 0x80u, 0u});
         LIFT_CHECK_EQ_U32(h, kInvalidHandleValue);
-        LIFT_CHECK_EQ_U32(f.m.cpu().shim.last_error, kErrAccessDenied);
+        LIFT_CHECK_EQ_U32(f.bare.cpu.shim.last_error, kErrAccessDenied);
 
         // 宿主盘：长度与内容都没变（⛔ 只读意图不许把文件清空）
         std::error_code size_ec;
@@ -682,7 +652,7 @@ int main() {
         std::printf("[case] truncate-needs-write: CreateFileA(\"sub\\\\a.txt\", GENERIC_READ, "
                     "TRUNCATE_EXISTING) ⇒ INVALID_HANDLE_VALUE + last_error=%u；宿主仍是 "
                     "\"hello\"/5 字节（没有真截断）\n",
-                    f.m.cpu().shim.last_error);
+                    f.bare.cpu.shim.last_error);
     }
 
     // ---------------- ⑨ S6-2：共享冲突是**双向**的，且只由访问位定义 ----------------
@@ -706,11 +676,11 @@ int main() {
         const std::uint32_t b1 =
             f.call("CreateFileA", {p_file, kGenericRead, kShareRead, 0u, kOpenExisting, 0u, 0u});
         LIFT_CHECK_NE_U32(b1, kInvalidHandleValue);
-        f.m.cpu().shim.last_error = 0;
+        f.bare.cpu.shim.last_error = 0;
         const std::uint32_t b2 =
             f.call("CreateFileA", {p_file, kGenericWrite, 0u, 0u, kOpenExisting, 0u, 0u});
         LIFT_CHECK_EQ_U32(b2, kInvalidHandleValue);
-        LIFT_CHECK_EQ_U32(f.m.cpu().shim.last_error, kErrSharingViolation);
+        LIFT_CHECK_EQ_U32(f.bare.cpu.shim.last_error, kErrSharingViolation);
         LIFT_CHECK_EQ_U32(f.call("CloseHandle", {b1}), 1u);
 
         // c) 已有 GENERIC_READ + SHARE_READ|SHARE_WRITE，新请求 GENERIC_READ + share=0
@@ -719,11 +689,11 @@ int main() {
                                                         kShareRead | kShareWrite, 0u,
                                                         kOpenExisting, 0u, 0u});
         LIFT_CHECK_NE_U32(c1, kInvalidHandleValue);
-        f.m.cpu().shim.last_error = 0;
+        f.bare.cpu.shim.last_error = 0;
         const std::uint32_t c2 =
             f.call("CreateFileA", {p_file, kGenericRead, 0u, 0u, kOpenExisting, 0u, 0u});
         LIFT_CHECK_EQ_U32(c2, kInvalidHandleValue);
-        LIFT_CHECK_EQ_U32(f.m.cpu().shim.last_error, kErrSharingViolation);
+        LIFT_CHECK_EQ_U32(f.bare.cpu.shim.last_error, kErrSharingViolation);
         LIFT_CHECK(readHostFile(tmp / "sub" / "a.txt") == "hello");  // 被拒的打开没有副作用
         LIFT_CHECK_EQ_U32(f.call("CloseHandle", {c1}), 1u);
 
@@ -761,8 +731,8 @@ int main() {
         auto putFileTime = [&](std::uint32_t ea, std::int64_t unix_seconds) {
             const auto v = static_cast<std::uint64_t>(
                 unix_seconds * 10000000ll + static_cast<std::int64_t>(kFileTimeEpochDelta));
-            f.m.mem().wr32(ea, static_cast<std::uint32_t>(v & 0xFFFFFFFFull));
-            f.m.mem().wr32(ea + 4u, static_cast<std::uint32_t>(v >> 32));
+            f.bare.mem.wr32(ea, static_cast<std::uint32_t>(v & 0xFFFFFFFFull));
+            f.bare.mem.wr32(ea + 4u, static_cast<std::uint32_t>(v >> 32));
         };
         const std::uint32_t ct = f.zeroBuf(8);
         const std::uint32_t at = f.zeroBuf(8);
@@ -778,11 +748,11 @@ int main() {
         const std::uint32_t fd = f.zeroBuf(kFindDataSize);
         const std::uint32_t fh = f.call("FindFirstFileA", {pat, fd});
         LIFT_CHECK_NE_U32(fh, kInvalidHandleValue);
-        LIFT_CHECK(f.m.mem().readCString(fd + kFdFileName) == "t.dat");
+        LIFT_CHECK(f.bare.mem.readCString(fd + kFdFileName) == "t.dat");
 
-        const std::uint64_t creation = readFileTime(f.m, fd + kFdCreationTime);
-        const std::uint64_t access = readFileTime(f.m, fd + kFdLastAccessTime);
-        const std::uint64_t write = readFileTime(f.m, fd + kFdLastWriteTime);
+        const std::uint64_t creation = readFileTime(f.bare.mem, fd + kFdCreationTime);
+        const std::uint64_t access = readFileTime(f.bare.mem, fd + kFdLastAccessTime);
+        const std::uint64_t write = readFileTime(f.bare.mem, fd + kFdLastWriteTime);
         auto unixOf = [](std::uint64_t ft) {
             return (static_cast<std::int64_t>(ft) - static_cast<std::int64_t>(kFileTimeEpochDelta)) /
                    10000000ll;
@@ -812,15 +782,15 @@ int main() {
         const std::uint32_t gfa = f.zeroBuf(8);
         const std::uint32_t gfw = f.zeroBuf(8);
         LIFT_CHECK_EQ_U32(f.call("GetFileTime", {h2, gfc, gfa, gfw}), 1u);
-        LIFT_CHECK_EQ_U32(readFileTime(f.m, gfc), creation);
-        LIFT_CHECK_EQ_U32(readFileTime(f.m, gfa), access);
-        LIFT_CHECK_EQ_U32(readFileTime(f.m, gfw), write);
+        LIFT_CHECK_EQ_U32(readFileTime(f.bare.mem, gfc), creation);
+        LIFT_CHECK_EQ_U32(readFileTime(f.bare.mem, gfa), access);
+        LIFT_CHECK_EQ_U32(readFileTime(f.bare.mem, gfw), write);
         LIFT_CHECK_EQ_U32(f.call("CloseHandle", {h2}), 1u);
 
         // 另外两条：dwReserved0/1 恒 0；8.3 短名（cAlternateFileName）不模拟
-        LIFT_CHECK_EQ_U32(f.m.mem().rd32(fd + kFdReserved0), 0u);
-        LIFT_CHECK_EQ_U32(f.m.mem().rd32(fd + kFdReserved1), 0u);
-        LIFT_CHECK_EQ_U32(f.m.mem().rd8(fd + kFdAltName), 0u);
+        LIFT_CHECK_EQ_U32(f.bare.mem.rd32(fd + kFdReserved0), 0u);
+        LIFT_CHECK_EQ_U32(f.bare.mem.rd32(fd + kFdReserved1), 0u);
+        LIFT_CHECK_EQ_U32(f.bare.mem.rd8(fd + kFdAltName), 0u);
         LIFT_CHECK_EQ_U32(f.call("FindClose", {fh}), 1u);
 
         std::printf("[case] find-data-times: creation=%lld access=%lld write=%lld（Unix 秒；"
@@ -844,35 +814,35 @@ int main() {
 
         // ① 0 / FILE_BEGIN ⇒ 新位置 0
         LIFT_CHECK_EQ_U32(f.call("SetFilePointerEx", {h, 0u, 0u, out, kFileBegin}), 1u);
-        LIFT_CHECK_EQ_U32(f.m.mem().rd32(out), 0u);
-        LIFT_CHECK_EQ_U32(f.m.mem().rd32(out + 4u), 0u);
+        LIFT_CHECK_EQ_U32(f.bare.mem.rd32(out), 0u);
+        LIFT_CHECK_EQ_U32(f.bare.mem.rd32(out + 4u), 0u);
 
         // ② 2 / FILE_BEGIN ⇒ 2；随后读到 "llo"
         LIFT_CHECK_EQ_U32(f.call("SetFilePointerEx", {h, 2u, 0u, out, kFileBegin}), 1u);
-        LIFT_CHECK_EQ_U32(f.m.mem().rd32(out), 2u);
-        f.m.mem().fillBytes(buf, 0, 64);
+        LIFT_CHECK_EQ_U32(f.bare.mem.rd32(out), 2u);
+        f.bare.mem.fillBytes(buf, 0, 64);
         LIFT_CHECK_EQ_U32(f.call("ReadFile", {h, buf, 3u, nread, 0u}), 1u);
-        LIFT_CHECK_EQ_U32(f.m.mem().rd32(nread), 3u);
-        LIFT_CHECK(f.m.mem().readCString(buf) == "llo");
+        LIFT_CHECK_EQ_U32(f.bare.mem.rd32(nread), 3u);
+        LIFT_CHECK(f.bare.mem.readCString(buf) == "llo");
 
         // ③ -1 / FILE_CURRENT ⇒ 4（负相对移动）；随后读到 "o"
         LIFT_CHECK_EQ_U32(
             f.call("SetFilePointerEx", {h, 0xFFFFFFFFu, 0xFFFFFFFFu, out, kFileCurrent}), 1u);
-        LIFT_CHECK_EQ_U32(f.m.mem().rd32(out), 4u);
-        f.m.mem().fillBytes(buf, 0, 64);
+        LIFT_CHECK_EQ_U32(f.bare.mem.rd32(out), 4u);
+        f.bare.mem.fillBytes(buf, 0, 64);
         LIFT_CHECK_EQ_U32(f.call("ReadFile", {h, buf, 1u, nread, 0u}), 1u);
-        LIFT_CHECK_EQ_U32(f.m.mem().rd32(nread), 1u);
-        LIFT_CHECK(f.m.mem().readCString(buf) == "o");
+        LIFT_CHECK_EQ_U32(f.bare.mem.rd32(nread), 1u);
+        LIFT_CHECK(f.bare.mem.readCString(buf) == "o");
 
         // ④ 0 / FILE_END ⇒ 5，且等于 GetFileSize 的低 32 位（两者配合）
         LIFT_CHECK_EQ_U32(f.call("SetFilePointerEx", {h, 0u, 0u, out, kFileEnd}), 1u);
-        LIFT_CHECK_EQ_U32(f.m.mem().rd32(out), 5u);
+        LIFT_CHECK_EQ_U32(f.bare.mem.rd32(out), 5u);
         LIFT_CHECK_EQ_U32(f.call("GetFileSize", {h, hi_size}), 5u);
-        LIFT_CHECK_EQ_U32(f.m.mem().rd32(hi_size), 0u);
+        LIFT_CHECK_EQ_U32(f.bare.mem.rd32(hi_size), 0u);
 
         // ⑤ 100 / FILE_BEGIN ⇒ 100（越界不是错误），文件没有变大
         LIFT_CHECK_EQ_U32(f.call("SetFilePointerEx", {h, 100u, 0u, out, kFileBegin}), 1u);
-        LIFT_CHECK_EQ_U32(f.m.mem().rd32(out), 100u);
+        LIFT_CHECK_EQ_U32(f.bare.mem.rd32(out), 100u);
         LIFT_CHECK_EQ_U32(f.call("GetFileSize", {h, hi_size}), 5u);
         std::error_code pos_ec;
         const auto pos_size = fs::file_size(tmp / "sub" / "a.txt", pos_ec);
@@ -880,20 +850,20 @@ int main() {
 
         // ⑥ 回到 0，再 -100 / FILE_CURRENT ⇒ FALSE + ERROR_NEGATIVE_SEEK(131)，**指针不动**
         LIFT_CHECK_EQ_U32(f.call("SetFilePointerEx", {h, 0u, 0u, out, kFileBegin}), 1u);
-        f.m.cpu().shim.last_error = 0;
+        f.bare.cpu.shim.last_error = 0;
         LIFT_CHECK_EQ_U32(
             f.call("SetFilePointerEx", {h, 0xFFFFFF9Cu, 0xFFFFFFFFu, out, kFileCurrent}), 0u);
-        LIFT_CHECK_EQ_U32(f.m.cpu().shim.last_error, kErrNegativeSeek);
-        LIFT_CHECK_EQ_U32(f.m.mem().rd32(out), 0u);  // 失败不写出参
-        f.m.mem().fillBytes(buf, 0, 64);
+        LIFT_CHECK_EQ_U32(f.bare.cpu.shim.last_error, kErrNegativeSeek);
+        LIFT_CHECK_EQ_U32(f.bare.mem.rd32(out), 0u);  // 失败不写出参
+        f.bare.mem.fillBytes(buf, 0, 64);
         LIFT_CHECK_EQ_U32(f.call("ReadFile", {h, buf, 5u, nread, 0u}), 1u);
-        LIFT_CHECK_EQ_U32(f.m.mem().rd32(nread), 5u);
-        LIFT_CHECK(f.m.mem().readCString(buf) == "hello");  // 位置仍在 0
+        LIFT_CHECK_EQ_U32(f.bare.mem.rd32(nread), 5u);
+        LIFT_CHECK(f.bare.mem.readCString(buf) == "hello");  // 位置仍在 0
 
         // ⑦ 非法 dwMoveMethod ⇒ FALSE + ERROR_INVALID_PARAMETER(87)
-        f.m.cpu().shim.last_error = 0;
+        f.bare.cpu.shim.last_error = 0;
         LIFT_CHECK_EQ_U32(f.call("SetFilePointerEx", {h, 0u, 0u, out, 3u}), 0u);
-        LIFT_CHECK_EQ_U32(f.m.cpu().shim.last_error, kErrInvalidParameter);
+        LIFT_CHECK_EQ_U32(f.bare.cpu.shim.last_error, kErrInvalidParameter);
 
         LIFT_CHECK_EQ_U32(f.call("CloseHandle", {h}), 1u);
         std::printf("[case] set-file-pointer-ex: ① 0/BEGIN=0 ② 2/BEGIN=2→\"llo\" "
@@ -911,22 +881,22 @@ int main() {
         const std::uint32_t nwritten = f.zeroBuf(4);
 
         // ① 首次 CREATE_ALWAYS（文件不存在）⇒ 句柄有效，且 last_error **没有**被写成 183
-        f.m.cpu().shim.last_error = 0;
+        f.bare.cpu.shim.last_error = 0;
         const std::uint32_t h1 =
             f.call("CreateFileA", {p_file, kGenericWrite, 0u, 0u, kCreateAlways, 0x80u, 0u});
         LIFT_CHECK_NE_U32(h1, kInvalidHandleValue);
-        LIFT_CHECK_EQ_U32(f.m.cpu().shim.last_error, 0u);
+        LIFT_CHECK_EQ_U32(f.bare.cpu.shim.last_error, 0u);
         const std::uint32_t first = f.cstr("first");
         LIFT_CHECK_EQ_U32(f.call("WriteFile", {h1, first, 5u, nwritten, 0u}), 1u);
         LIFT_CHECK_EQ_U32(f.call("CloseHandle", {h1}), 1u);
         LIFT_CHECK(readHostFile(tmp / "sub" / "reuse.txt") == "first");
 
         // ② 第二次 CREATE_ALWAYS（已存在）⇒ 句柄有效 + 183；并按 disposition 语义**截断**
-        f.m.cpu().shim.last_error = 0;
+        f.bare.cpu.shim.last_error = 0;
         const std::uint32_t h2 =
             f.call("CreateFileA", {p_file, kGenericWrite, 0u, 0u, kCreateAlways, 0x80u, 0u});
         LIFT_CHECK_NE_U32(h2, kInvalidHandleValue);
-        LIFT_CHECK_EQ_U32(f.m.cpu().shim.last_error, kErrAlreadyExists);
+        LIFT_CHECK_EQ_U32(f.bare.cpu.shim.last_error, kErrAlreadyExists);
         LIFT_CHECK_EQ_U32(f.call("CloseHandle", {h2}), 1u);
         LIFT_CHECK(readHostFile(tmp / "sub" / "reuse.txt").empty());
         {
@@ -936,11 +906,11 @@ int main() {
         }
 
         // ③ OPEN_ALWAYS（已存在）⇒ 句柄有效 + 183；但**不**截断（写进去的内容留下）
-        f.m.cpu().shim.last_error = 0;
+        f.bare.cpu.shim.last_error = 0;
         const std::uint32_t h3 =
             f.call("CreateFileA", {p_file, kGenericWrite, 0u, 0u, kOpenAlways, 0x80u, 0u});
         LIFT_CHECK_NE_U32(h3, kInvalidHandleValue);
-        LIFT_CHECK_EQ_U32(f.m.cpu().shim.last_error, kErrAlreadyExists);
+        LIFT_CHECK_EQ_U32(f.bare.cpu.shim.last_error, kErrAlreadyExists);
         const std::uint32_t keep = f.cstr("keep");
         LIFT_CHECK_EQ_U32(f.call("WriteFile", {h3, keep, 4u, nwritten, 0u}), 1u);
         LIFT_CHECK_EQ_U32(f.call("CloseHandle", {h3}), 1u);
@@ -948,11 +918,11 @@ int main() {
 
         // ④ OPEN_ALWAYS（不存在）⇒ 句柄有效，last_error **不是** 183（新建空文件）
         const std::uint32_t p_fresh = f.cstr("sub\\fresh.txt");
-        f.m.cpu().shim.last_error = 0;
+        f.bare.cpu.shim.last_error = 0;
         const std::uint32_t h4 =
             f.call("CreateFileA", {p_fresh, kGenericWrite, 0u, 0u, kOpenAlways, 0x80u, 0u});
         LIFT_CHECK_NE_U32(h4, kInvalidHandleValue);
-        LIFT_CHECK_EQ_U32(f.m.cpu().shim.last_error, 0u);
+        LIFT_CHECK_EQ_U32(f.bare.cpu.shim.last_error, 0u);
         LIFT_CHECK_EQ_U32(f.call("CloseHandle", {h4}), 1u);
         {
             std::error_code size_ec;
@@ -961,26 +931,26 @@ int main() {
         }
 
         // ⑤ 其余 disposition 命中已存在文件**不置** 183（OPEN_EXISTING / TRUNCATE_EXISTING）
-        f.m.cpu().shim.last_error = 0;
+        f.bare.cpu.shim.last_error = 0;
         const std::uint32_t h5 =
             f.call("CreateFileA", {p_file, kGenericRead, 0u, 0u, kOpenExisting, 0u, 0u});
         LIFT_CHECK_NE_U32(h5, kInvalidHandleValue);
-        LIFT_CHECK_EQ_U32(f.m.cpu().shim.last_error, 0u);
+        LIFT_CHECK_EQ_U32(f.bare.cpu.shim.last_error, 0u);
         LIFT_CHECK_EQ_U32(f.call("CloseHandle", {h5}), 1u);
 
-        f.m.cpu().shim.last_error = 0;
+        f.bare.cpu.shim.last_error = 0;
         const std::uint32_t h6 =
             f.call("CreateFileA", {p_file, kGenericWrite, 0u, 0u, kTruncateExisting, 0x80u, 0u});
         LIFT_CHECK_NE_U32(h6, kInvalidHandleValue);
-        LIFT_CHECK_EQ_U32(f.m.cpu().shim.last_error, 0u);
+        LIFT_CHECK_EQ_U32(f.bare.cpu.shim.last_error, 0u);
         LIFT_CHECK_EQ_U32(f.call("CloseHandle", {h6}), 1u);
 
         // ⑥ 失败的 disposition 也不许"顺手"写成 183：CREATE_NEW 命中已存在 ⇒ 80
-        f.m.cpu().shim.last_error = 0;
+        f.bare.cpu.shim.last_error = 0;
         const std::uint32_t h7 =
             f.call("CreateFileA", {p_file, kGenericWrite, 0u, 0u, kCreateNew, 0x80u, 0u});
         LIFT_CHECK_EQ_U32(h7, kInvalidHandleValue);
-        LIFT_CHECK_EQ_U32(f.m.cpu().shim.last_error, kErrFileExists);
+        LIFT_CHECK_EQ_U32(f.bare.cpu.shim.last_error, kErrFileExists);
 
         std::printf("[case] create-always-last-error: ① 首次 CREATE_ALWAYS ⇒ 0x%08X + last_error=0；"
                     "② 再次 CREATE_ALWAYS ⇒ 0x%08X + last_error=%u（宿主被截断成 0 字节）；"
@@ -1006,9 +976,9 @@ int main() {
         // ① 真文件 ≠ 字符设备；也不是控制台
         LIFT_CHECK_EQ_U32(f.call("GetFileType", {h}), kFileTypeDisk);
         const std::uint32_t mode = f.zeroBuf(4);
-        f.m.cpu().shim.last_error = 0;
+        f.bare.cpu.shim.last_error = 0;
         LIFT_CHECK_EQ_U32(f.call("GetConsoleMode", {h, mode}), 0u);
-        LIFT_CHECK_EQ_U32(f.m.cpu().shim.last_error, kErrInvalidHandle);
+        LIFT_CHECK_EQ_U32(f.bare.cpu.shim.last_error, kErrInvalidHandle);
 
         // ② 没动过的标准槽：字符设备 + 控制台模式（启动路径的现状，⛔ 不许因为这次修正而改变）
         const std::uint32_t in = f.call("GetStdHandle", {kStdInput});
@@ -1027,9 +997,9 @@ int main() {
         LIFT_CHECK_EQ_U32(f.call("GetStdHandle", {kStdOutput}), h);
         // 换到那一槽的仍是**文件**句柄 ⇒ 类型跟着句柄走（不是"标准槽就一定是字符设备"）
         LIFT_CHECK_EQ_U32(f.call("GetFileType", {h}), kFileTypeDisk);
-        f.m.cpu().shim.last_error = 0;
+        f.bare.cpu.shim.last_error = 0;
         LIFT_CHECK_EQ_U32(f.call("GetConsoleMode", {h, mode}), 0u);
-        LIFT_CHECK_EQ_U32(f.m.cpu().shim.last_error, kErrInvalidHandle);
+        LIFT_CHECK_EQ_U32(f.bare.cpu.shim.last_error, kErrInvalidHandle);
         // 别的槽不受影响
         LIFT_CHECK_EQ_U32(f.call("GetStdHandle", {kStdInput}), in);
         LIFT_CHECK_EQ_U32(f.call("GetStdHandle", {kStdError}), err);
@@ -1041,9 +1011,9 @@ int main() {
         LIFT_CHECK_EQ_U32(f.call("GetConsoleMode", {out, mode}), 1u);
 
         // ⑤ 非法 nStdHandle ⇒ 0（真实失败值 + 错误码），⛔ 不是静默成功
-        f.m.cpu().shim.last_error = 0;
+        f.bare.cpu.shim.last_error = 0;
         LIFT_CHECK_EQ_U32(f.call("GetStdHandle", {kStdOutput + 100u}), 0u);
-        LIFT_CHECK_EQ_U32(f.m.cpu().shim.last_error, kErrInvalidHandle);
+        LIFT_CHECK_EQ_U32(f.bare.cpu.shim.last_error, kErrInvalidHandle);
 
         LIFT_CHECK_EQ_U32(f.call("CloseHandle", {h}), 1u);
         std::printf("[case] std-handles-triple: CreateFileA ⇒ 0x%08X；GetFileType=1"
@@ -1074,7 +1044,7 @@ int main() {
         fs::create_directories(inst_file.parent_path(), mk_ec);
         writeHostFile(inst_file, payload);
         // 写覆盖层启用（= "安装树只读"这条前提成立）⇒ 内容缓存对"纯读 + OPEN_EXISTING + 安装树下"生效
-        f.m.vfs().setAppDataDir(pathToUtf8(tmp / "appdata"));
+        f.bare.vfs.setAppDataDir(pathToUtf8(tmp / "appdata"));
 
         const std::uint32_t p_file = f.cstr("C:\\lift-game\\inst\\sub\\blob.bin");
         const std::uint32_t buf = f.zeroBuf(512);
@@ -1087,47 +1057,47 @@ int main() {
                 f.call("CreateFileA", {p_file, kGenericRead, kShareRead, 0u, kOpenExisting, 0u, 0u});
             LIFT_CHECK_NE_U32(h, kInvalidHandleValue);
             LIFT_CHECK_EQ_U32(f.call("GetFileSize", {h, hi}), want_size);
-            LIFT_CHECK_EQ_U32(f.m.mem().rd32(hi), 0u);
-            f.m.mem().fillBytes(buf, 0xCC, 512);
+            LIFT_CHECK_EQ_U32(f.bare.mem.rd32(hi), 0u);
+            f.bare.mem.fillBytes(buf, 0xCC, 512);
             LIFT_CHECK_EQ_U32(f.call("ReadFile", {h, buf, 512u, nread, 0u}), 1u);
-            LIFT_CHECK_EQ_U32(f.m.mem().rd32(nread), want_size);
+            LIFT_CHECK_EQ_U32(f.bare.mem.rd32(nread), want_size);
             std::vector<std::uint8_t> got(want_size, 0);
-            if (want_size != 0) f.m.mem().readBytes(buf, got.data(), got.size());
+            if (want_size != 0) f.bare.mem.readBytes(buf, got.data(), got.size());
             LIFT_CHECK(std::memcmp(got.data(), want.data(), want.size()) == 0);  // 逐字节
             // EOF：真机 TRUE + 0 字节（缓存句柄必须同一条）
             LIFT_CHECK_EQ_U32(f.call("ReadFile", {h, buf, 8u, nread, 0u}), 1u);
-            LIFT_CHECK_EQ_U32(f.m.mem().rd32(nread), 0u);
+            LIFT_CHECK_EQ_U32(f.bare.mem.rd32(nread), 0u);
             // 定位 + 局部读：从文件中间（`want_size/2`）读 4 字节（偏移按内容长度算，⛔ 不写死 0x81）
             LIFT_CHECK(want_size >= 8u);
             const std::uint32_t off = want_size / 2u;
             LIFT_CHECK_EQ_U32(f.call("SetFilePointer", {h, off, 0u, 0u}), off);
-            f.m.mem().fillBytes(buf, 0, 512);
+            f.bare.mem.fillBytes(buf, 0, 512);
             LIFT_CHECK_EQ_U32(f.call("ReadFile", {h, buf, 4u, nread, 0u}), 1u);
-            LIFT_CHECK_EQ_U32(f.m.mem().rd32(nread), 4u);
+            LIFT_CHECK_EQ_U32(f.bare.mem.rd32(nread), 4u);
             std::uint32_t want4 = 0;
             for (int i = 0; i < 4; ++i) {
                 want4 |= static_cast<std::uint32_t>(static_cast<std::uint8_t>(want[off + i])) << (8 * i);
             }
-            LIFT_CHECK_EQ_U32(f.m.mem().rd32(buf), want4);
+            LIFT_CHECK_EQ_U32(f.bare.mem.rd32(buf), want4);
             // 定位**越过 EOF**：允许（真机 SetFilePointer 不查边界）⇒ 读回来 TRUE + 0（不是失败）
             LIFT_CHECK_EQ_U32(f.call("SetFilePointer", {h, want_size + 100u, 0u, 0u}), want_size + 100u);
             LIFT_CHECK_EQ_U32(f.call("ReadFile", {h, buf, 8u, nread, 0u}), 1u);
-            LIFT_CHECK_EQ_U32(f.m.mem().rd32(nread), 0u);
+            LIFT_CHECK_EQ_U32(f.bare.mem.rd32(nread), 0u);
             // 负位置：FALSE + ERROR_NEGATIVE_SEEK(131)，且**指针不动**（文档："not moved"）
-            f.m.cpu().shim.last_error = 0;
+            f.bare.cpu.shim.last_error = 0;
             LIFT_CHECK_EQ_U32(f.call("SetFilePointer", {h, 0xFFFFFFFFu, 0u, 0u}), 0xFFFFFFFFu);
-            LIFT_CHECK_EQ_U32(f.m.cpu().shim.last_error, 131u);
+            LIFT_CHECK_EQ_U32(f.bare.cpu.shim.last_error, 131u);
             LIFT_CHECK_EQ_U32(f.call("SetFilePointer", {h, 0u, 0u, 1u}), want_size + 100u);
             LIFT_CHECK_EQ_U32(f.call("CloseHandle", {h}), 1u);
         };
 
         // ---- ① 预算 256 MiB：第 1 次未命中（存入）、第 2 次命中 ⇒ 两趟都必须与宿主字节一致 ----
-        f.m.vfs().setReadCacheBudgetMb(256);
-        f.m.vfs().clearReadCache();
+        f.bare.vfs.setReadCacheBudgetMb(256);
+        f.bare.vfs.clearReadCache();
         readCase(payload, 256u);  // 未命中（真打开 + 存入）
         readCase(payload, 256u);  // 命中
         {
-            const lift::Vfs::ReadCacheStats st = f.m.vfs().readCacheStats();
+            const lift::Vfs::ReadCacheStats st = f.bare.vfs.readCacheStats();
             LIFT_CHECK(st.stores >= 1);      // 第 1 趟存进去了
             LIFT_CHECK(st.hits >= 1);        // 第 2 趟真的命中了（否则这段断言没测到缓存）
             LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(st.entries), 1);
@@ -1137,17 +1107,17 @@ int main() {
         // ---- ② 错误码不变：目录 ⇒ 5、不存在 ⇒ 2（缓存开着的档）----
         {
             const std::uint32_t p_dir = f.cstr("C:\\lift-game\\inst\\sub");
-            f.m.cpu().shim.last_error = 0;
+            f.bare.cpu.shim.last_error = 0;
             LIFT_CHECK_EQ_U32(
                 f.call("CreateFileA", {p_dir, kGenericRead, 0u, 0u, kOpenExisting, 0u, 0u}),
                 kInvalidHandleValue);
-            LIFT_CHECK_EQ_U32(f.m.cpu().shim.last_error, kErrAccessDenied);
+            LIFT_CHECK_EQ_U32(f.bare.cpu.shim.last_error, kErrAccessDenied);
             const std::uint32_t p_missing = f.cstr("C:\\lift-game\\inst\\sub\\nope.bin");
-            f.m.cpu().shim.last_error = 0;
+            f.bare.cpu.shim.last_error = 0;
             LIFT_CHECK_EQ_U32(
                 f.call("CreateFileA", {p_missing, kGenericRead, 0u, 0u, kOpenExisting, 0u, 0u}),
                 kInvalidHandleValue);
-            LIFT_CHECK_EQ_U32(f.m.cpu().shim.last_error, 2u);  // ERROR_FILE_NOT_FOUND
+            LIFT_CHECK_EQ_U32(f.bare.cpu.shim.last_error, 2u);  // ERROR_FILE_NOT_FOUND
         }
 
         // ---- ③ 失效：宿主侧改写（size 变）⇒ 必须读到新内容（条目被校验 stat 丢弃）----
@@ -1156,20 +1126,20 @@ int main() {
         writeHostFile(inst_file, second);
         readCase(second, 100u);
         readCase(second, 100u);
-        LIFT_CHECK(f.m.vfs().readCacheStats().stale >= 1);  // 旧条目是被**校验**丢掉的
+        LIFT_CHECK(f.bare.vfs.readCacheStats().stale >= 1);  // 旧条目是被**校验**丢掉的
 
         // ---- ④ 预算 = 0（关档）：同一段断言再跑一遍，且命中恒 0 ----
-        f.m.vfs().setReadCacheBudgetMb(0);
-        f.m.vfs().clearReadCache();
+        f.bare.vfs.setReadCacheBudgetMb(0);
+        f.bare.vfs.clearReadCache();
         readCase(second, 100u);
         readCase(second, 100u);
         {
-            const lift::Vfs::ReadCacheStats st = f.m.vfs().readCacheStats();
+            const lift::Vfs::ReadCacheStats st = f.bare.vfs.readCacheStats();
             LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(st.hits), 0);
             LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(st.stores), 0);
         }
         // 还原预算（这条夹具之后的用例若也要读安装树，行为仍然确定）
-        f.m.vfs().setReadCacheBudgetMb(256);
+        f.bare.vfs.setReadCacheBudgetMb(256);
         std::printf("[case] vfs-read-cache-parity: 256 字节全值域文件；预算 256 MiB 下第 2 次打开命中"
                     "（stores>=1 / hits>=1），命中与关档（预算 0）的 GetFileSize / ReadFile / "
                     "SetFilePointer / EOF 逐位一致；目录=5、不存在=2 不变；宿主改写后 stale>=1 且读到"
@@ -1194,10 +1164,10 @@ int main() {
         g_current_case = "vfs-dir-index-parity";
         makePathProbeTree(tmp);
         // 写覆盖层启用 = "安装树只读"这条前提成立 ⇒ 目录索引才可用（`Vfs::dirIndexUsable()`）
-        f.m.vfs().setAppDataDir(pathToUtf8(tmp / "appdata"));
+        f.bare.vfs.setAppDataDir(pathToUtf8(tmp / "appdata"));
         // ★ 从空索引 / 空计数开始：⑭ 也开着索引、在同一个 `tmp` 上建过表。
-        f.m.vfs().clearDirIndex();
-        f.m.vfs().setPositiveCacheEnabled(false);
+        f.bare.vfs.clearDirIndex();
+        f.bare.vfs.setPositiveCacheEnabled(false);
 
         struct ArmResult {
             bool ok = false;
@@ -1209,7 +1179,7 @@ int main() {
         };
         // 一档 = 固定 `index_on` 跑完**全部**探针 × 组合（顺序固定 ⇒ 失败时能点名是哪一条）
         auto runAll = [&](bool index_on) {
-            f.m.vfs().setDirIndexEnabled(index_on);  // 值变化时自己清表（A/B 两档各自从空表起来）
+            f.bare.vfs.setDirIndexEnabled(index_on);  // 值变化时自己清表（A/B 两档各自从空表起来）
             std::vector<ArmResult> out;
             for (const PathProbe& p : kPathProbes) {
                 for (int mi = 0; mi < 2; ++mi) {
@@ -1220,8 +1190,8 @@ int main() {
                         r.label = std::string(p.label) + "（must_exist=" +
                                   (r.must_exist ? "true" : "false") + " resolve_case=" +
                                   (r.resolve_case ? "true" : "false") + "）";
-                        f.m.vfs().invalidatePathCache();  // 负表换代：别的组合 / 上一档不许替这一条回答
-                        r.ok = f.m.vfs().resolve(p.guest, &r.host, &r.error, r.must_exist,
+                        f.bare.vfs.invalidatePathCache();  // 负表换代：别的组合 / 上一档不许替这一条回答
+                        r.ok = f.bare.vfs.resolve(p.guest, &r.host, &r.error, r.must_exist,
                                                  r.resolve_case);
                         out.push_back(std::move(r));
                     }
@@ -1231,7 +1201,7 @@ int main() {
         };
 
         const std::vector<ArmResult> on = runAll(true);
-        const lift::Vfs::PathResolveStats st_on = f.m.vfs().pathResolveStats();
+        const lift::Vfs::PathResolveStats st_on = f.bare.vfs.pathResolveStats();
         LIFT_CHECK(st_on.dir_index_builds >= 1);
         LIFT_CHECK(st_on.dir_index_lookups >= on.size());
         {
@@ -1270,13 +1240,13 @@ int main() {
         }
         LIFT_CHECK(compared == on.size());
         // 关档真的关掉了（⛔ 不是两档都开 / 都关）：关档那一档一次表都不建、一次索引都不查
-        const lift::Vfs::PathResolveStats st_off = f.m.vfs().pathResolveStats();
+        const lift::Vfs::PathResolveStats st_off = f.bare.vfs.pathResolveStats();
         LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(st_off.dir_index_builds), 0);
         LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(st_off.dir_index_lookups), 0);
         // 还原默认档（后面的用例 / 收尾要的是默认档）
-        f.m.vfs().setDirIndexEnabled(true);
-        f.m.vfs().setPositiveCacheEnabled(true);
-        f.m.vfs().clearDirIndex();
+        f.bare.vfs.setDirIndexEnabled(true);
+        f.bare.vfs.setPositiveCacheEnabled(true);
+        f.bare.vfs.clearDirIndex();
         std::printf("[case] vfs-dir-index-parity: %zu 条探针 × must_exist{true,false} × "
                     "resolve_case{true,false} = %zu 次解析；索引开 / 关两档 ok / host / error 逐字节相同；"
                     "索引档 建表=%llu 次 走索引的段查询=%llu 次 表里=%llu 项（= 根/pidx/pidx/sub 的条目数）；"
@@ -1300,9 +1270,9 @@ int main() {
     {
         g_current_case = "vfs-resolve-cache-parity";
         makePathProbeTree(tmp);
-        f.m.vfs().setAppDataDir(pathToUtf8(tmp / "appdata"));
-        f.m.vfs().clearDirIndex();
-        f.m.vfs().setDirIndexEnabled(true);  // 两档都开（本用例只比正表）
+        f.bare.vfs.setAppDataDir(pathToUtf8(tmp / "appdata"));
+        f.bare.vfs.clearDirIndex();
+        f.bare.vfs.setDirIndexEnabled(true);  // 两档都开（本用例只比正表）
 
         struct ArmResult {
             bool ok = false;
@@ -1311,7 +1281,7 @@ int main() {
             std::string label;
         };
         auto runAll = [&](bool positive_on) {
-            f.m.vfs().setPositiveCacheEnabled(positive_on);
+            f.bare.vfs.setPositiveCacheEnabled(positive_on);
             std::vector<ArmResult> out;
             for (const PathProbe& p : kPathProbes) {
                 for (int mi = 0; mi < 2; ++mi) {
@@ -1322,11 +1292,11 @@ int main() {
                         r.label = std::string(p.label) + "（must_exist=" +
                                   (must_exist ? "true" : "false") + " resolve_case=" +
                                   (resolve_case ? "true" : "false") + "）";
-                        f.m.vfs().invalidatePathCache();  // 从"没有缓存结论"起步 ⇒ 第一次算、第二次命中
+                        f.bare.vfs.invalidatePathCache();  // 从"没有缓存结论"起步 ⇒ 第一次算、第二次命中
                         std::string host1;
                         std::string err1;
-                        (void)f.m.vfs().resolve(p.guest, &host1, &err1, must_exist, resolve_case);
-                        r.ok = f.m.vfs().resolve(p.guest, &r.host, &r.error, must_exist, resolve_case);
+                        (void)f.bare.vfs.resolve(p.guest, &host1, &err1, must_exist, resolve_case);
+                        r.ok = f.bare.vfs.resolve(p.guest, &r.host, &r.error, must_exist, resolve_case);
                         out.push_back(std::move(r));
                     }
                 }
@@ -1335,7 +1305,7 @@ int main() {
         };
 
         const std::vector<ArmResult> on = runAll(true);
-        const lift::Vfs::PathResolveStats st_on = f.m.vfs().pathResolveStats();
+        const lift::Vfs::PathResolveStats st_on = f.bare.vfs.pathResolveStats();
         LIFT_CHECK(st_on.positive_hits >= 1);    // 第二次解析真的命中了正表（否则这段没测到缓存）
         LIFT_CHECK(st_on.positive_stores >= 1);
         const std::vector<ArmResult> off = runAll(false);
@@ -1355,18 +1325,18 @@ int main() {
         }
         LIFT_CHECK(compared == on.size());
         // 关档恒不查正表（⛔ 不是两档都开）：关档那一档的命中增量必须是 0
-        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.m.vfs().pathResolveStats().positive_hits -
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.bare.vfs.pathResolveStats().positive_hits -
                                                     st_on.positive_hits),
                           0);
 
         // ---- ② 写后读（这条用例的变异判据）----
-        f.m.vfs().setPositiveCacheEnabled(true);
+        f.bare.vfs.setPositiveCacheEnabled(true);
         const char* kRt = "C:\\lift-game\\pidx\\rt\\new.dat";  // 父目录安装树里没有（相对 guest 根）
         std::error_code wec;
         std::string host;
         std::string why;
-        f.m.vfs().invalidatePathCache();
-        LIFT_CHECK(!f.m.vfs().resolve(kRt, &host, &why, /*must_exist=*/true, /*resolve_case=*/true));
+        f.bare.vfs.invalidatePathCache();
+        LIFT_CHECK(!f.bare.vfs.resolve(kRt, &host, &why, /*must_exist=*/true, /*resolve_case=*/true));
         LIFT_CHECK(why.rfind("[notdir]", 0) == 0);  // 父目录都没有 ⇒ 中间段缺失
         // 在**影子**里创建（父目录按需创建）：这就是写覆盖层的失效点（`shadowPathForSegments`
         // 建出目录时 + `createFile` 新建文件时各一次）
@@ -1376,27 +1346,27 @@ int main() {
         LIFT_CHECK_EQ_U32(f.call("CloseHandle", {hfile}), 1u);
         host.clear();
         why.clear();
-        LIFT_CHECK(f.m.vfs().resolve(kRt, &host, &why, /*must_exist=*/true, /*resolve_case=*/true));
-        LIFT_CHECK(f.m.vfs().isWriteOverlayPath(host));            // 落在影子里（⛔ 不是安装树）
+        LIFT_CHECK(f.bare.vfs.resolve(kRt, &host, &why, /*must_exist=*/true, /*resolve_case=*/true));
+        LIFT_CHECK(f.bare.vfs.isWriteOverlayPath(host));            // 落在影子里（⛔ 不是安装树）
         LIFT_CHECK(fs::exists(pathFromUtf8(host), wec));           // 宿主上真的有
         // 再解析一次 ⇒ 这一次走**正表**（这条正条目是"删掉之后必须作废"的那一条）
         std::string host2;
         std::string why2;
-        LIFT_CHECK(f.m.vfs().resolve(kRt, &host2, &why2, /*must_exist=*/true, /*resolve_case=*/true));
+        LIFT_CHECK(f.bare.vfs.resolve(kRt, &host2, &why2, /*must_exist=*/true, /*resolve_case=*/true));
         LIFT_CHECK(host2 == host);
-        const std::uint64_t hits_before = f.m.vfs().pathResolveStats().positive_hits;
-        LIFT_CHECK(f.m.vfs().resolve(kRt, &host2, &why2, /*must_exist=*/true, /*resolve_case=*/true));
-        LIFT_CHECK(f.m.vfs().pathResolveStats().positive_hits > hits_before);  // 真的从正表拿的
+        const std::uint64_t hits_before = f.bare.vfs.pathResolveStats().positive_hits;
+        LIFT_CHECK(f.bare.vfs.resolve(kRt, &host2, &why2, /*must_exist=*/true, /*resolve_case=*/true));
+        LIFT_CHECK(f.bare.vfs.pathResolveStats().positive_hits > hits_before);  // 真的从正表拿的
         // 删除 ⇒ 必须换代 ⇒ 再解析失败（正表里那条宿主路径不许再答一次）
         LIFT_CHECK_EQ_U32(f.call("DeleteFileA", {f.cstr(kRt)}), 1u);
         host.clear();
         why.clear();
-        LIFT_CHECK(!f.m.vfs().resolve(kRt, &host, &why, /*must_exist=*/true, /*resolve_case=*/true));
+        LIFT_CHECK(!f.bare.vfs.resolve(kRt, &host, &why, /*must_exist=*/true, /*resolve_case=*/true));
         LIFT_CHECK(why.rfind("[notdir]", 0) == 0);
         // 还原默认档
-        f.m.vfs().setPositiveCacheEnabled(true);
-        f.m.vfs().setDirIndexEnabled(true);
-        f.m.vfs().clearDirIndex();
+        f.bare.vfs.setPositiveCacheEnabled(true);
+        f.bare.vfs.setDirIndexEnabled(true);
+        f.bare.vfs.clearDirIndex();
         std::printf("[case] vfs-resolve-cache-parity: 同一张 %zu 条探针表 × 4 组合，每条解析两次"
                     "（第二次命中正表，hits=%llu）；正表开 / 关两档 ok / host / error 逐字节相同；"
                     "写后读：影子新建 ⇒ 再解析成功、删除 ⇒ 再解析失败\n",
