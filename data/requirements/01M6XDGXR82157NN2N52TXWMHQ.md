@@ -34,7 +34,7 @@
   - `fills=` 证明喂料真的跑过（缺省静音下 `fills` 不得为 0）。
 - `device=none` + `muted_bytes=0` 是**合法**组合（`--audio virtual/off` 本来就没有交付），所以判据不要只看 `muted_bytes>0`。
 - CTest `audio-device`（顶层无条件注册 ⇒ 默认档）：
-  - `audio-device/default-muted-delivery`：dump 的 data 区**逐字节全 0**、长度 == 期望、`fills==1`、`notify>=1`、`muted==mixed`；
+  - `audio-device/default-muted-delivery`：dump 的 data 区**逐字节全 0**、长度 == 期望、`fills==0`（夹具无 feeder 执行；AOT 真 feeder 的 `fills>0` 见 `repo:docs/03-emulator/aot-audio-feeder-e2e.md`）、`notify>=1`、`muted==mixed`；
   - `audio-device/sound-on-delivery`：同一夹具出声 ⇒ 内容**不是**全 0，且逐字节等于 guest 环的斜坡、`muted==0`；
   - `audio-device/muted-delivery-parity`：两遍只差 `sound` ⇒ 喂料 / 混音 / 交付字节数相等。
 
