@@ -20,7 +20,7 @@
 import type { PluginModule, RenderCtx, RunCtx } from "@amayui/lift-plugin";
 
 const CHILD_POINT = { script: "SAVE.BIN", pos: 0x00000000 } as const; // 占位：子流程等的指令点
-const WATCH_RANGE = { script: "FIELD.BIN", lo: 0x00000000, hi: 0x00000000 } as const; // 占位：进度区间
+const WATCH_POINT = { script: "FIELD.BIN", pos: 0x00000000 } as const; // 占位：进度单点（at 不收区间）
 
 const CHILD_TIMEOUT_MS = 30_000; // 占位：once 的失败截止
 
@@ -68,7 +68,7 @@ function start(ctx: RunCtx): void {
     });
 
     // 进度观察：一条 at 订阅。按钮要「停」的是它，而不是 dispatch 一个子 Run。
-    watchId = ctx.at(WATCH_RANGE, (tick, next) => {
+    watchId = ctx.at(WATCH_POINT, (tick, next) => {
         child.hits += 1;
         next(); // 不调 = 截断后面同点的 at handler（本文件没有下一条，写在这里是示范链语义）
     });

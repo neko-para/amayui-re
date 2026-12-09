@@ -176,10 +176,17 @@ export const DRAWOBJ_ENTRY_HI = 0x06bc;
 
 // **静态门的第一条读**（`eq (local-int c) (local-ptr 2) 1` @`0x03A0`）：它读的 dword =
 // `eb5c1[map*50 + slot]`（视图里 `lookup-array-2d … 32 …` 的 `32` 是**十六进制** = 50）。
-// `ctx.at({ script: "DRAWOBJ.BIN", pos: DRAWOBJ_GATE_EQ }, …)` 里每拍 `tick.patch({ localPtrInt: 2 }, 1)` 在这一条
-// **临时**把 `local-ptr 2` 指向的 dword 改成 1（handler 之后、指令执行之前写；下一拍按 CAS 恢复）⇒ 静态门通过、净变化 0。
+// ★ 门的结果落在 `local-int c`；写点在它下一格 `0x03BC`（`DRAWOBJ_GATE_WRITE`，见下一条）——
+//   ⛔ 不要在这条上写 `c`（紧接的 `eq` 会把它覆盖成真实比较结果）；本锚只保留读数。
 // 门的另外三腿：`511080[type]==3`、`flags&6==2`、`25c00[map*100 + row]` 的 bit `col`（实测为 1）。
 export const DRAWOBJ_GATE_EQ = 0x03a0;
+
+// **静态门的写点**（`and (local-int d) (local-int a) (local-int c)` @`0x03BC`）= 门 `eq` 的**下一条**。
+// `field-point-visible` 订阅它并 `tick.edit.local.set(12, 1)`：`lift_instr_hook` 在**本条指令执行前**触发
+// ⇒ 写发生在 `eq`（0x03A0）之后、`and` 读 `c` 之前 ⇒ 下一条 `and` 看到 c=1、静态门通过。
+// ⛔ 不能在 `0x03A0` 上写 c：紧接的 `eq` 会立刻把它覆盖成真实比较结果。
+// c（frame-local int 下标 12）在 0x3BC 之后到 0xA74 之前没有读者；下一次 eq 重写；不进存档。
+export const DRAWOBJ_GATE_WRITE = 0x03bc;
 
 // **动画 draw-texture**（`DRAWOBJ.BIN` #111 @`0x0BA8`）：`local-int 1` = type、`local-int 9` = handle
 // （= `0x3A98 + 槽`；见 #23 的 `add (local-int 9) 3a98 (local-int 2)`）。
@@ -355,6 +362,17 @@ export const ALCHEMY_INPUT_READ_POS = 0x0e14;
 // ⚠ `window` 取该 call 起 **8 条**（call + 7 draw）：任务书说的 3 条版在 ALCHEMY.BIN 里命中
 //   33 次（`call label_?` 连排不唯一）⇒ 按工具的「窗口不够唯一就加宽」取到 8 条（唯一 1 次）。
 export const ALCHEMY_REGISTER_POS = 0x283c;
+
+// ===========================================================================
+// MES.BIN（无 doc；读数 = 静态指令网格，见 `MES_MAIN_LOOP_JMP_POS` 的 note）
+// ===========================================================================
+
+// **MES.BIN 主轮询体尾的 `jmp`**（@`0x2188`，`jmp label_00002140`）：`get-input-type` / `eq` /
+// `jcc` / `sleep 1` 之后**每轮都走**（视图 `:362-367`）。消费方 =
+// `routes/scenario-save20-vortex-turns.ts`：MES 消息框在屏时用它当"本屏还在"的采样点
+// （替代已删除的 `ctx.at({script:"MES.BIN"})`）。
+// ⚠ 这是**每轮一次**的点，不是"每条指令"；重试常数按轮次计（见消费方注释）。
+export const MES_MAIN_LOOP_JMP_POS = 0x2188;
 
 // ===========================================================================
 // ALLMAP.BIN（doc: `docs/03-emulator/map-units.md`；世界地图 / SELSTAGE 的父帧）

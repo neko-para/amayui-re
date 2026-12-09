@@ -101,7 +101,23 @@ declare module "@amayui/lift-plugin" {
         status(id: number): InputState;
     }
 
-    /** `ctx.at` / `ctx.once` / `ctx.waitAny` 的 where（五种形态）。 */
+    /**
+     * `ctx.at` 的 where（**三种形态**）：`{script,pos}` / `{script,opcode}` / `{opcode}`。
+     *
+     * ★ 为什么没有 `{script}` / `{script,lo,hi}`（2026-12-10 裁决，见
+     *   `docs/03-emulator/plugin-hook-gate-design.md` §11-3 / §14.1）：
+     *   · `{script}` = 整本脚本**每条指令**都跑一次同步回调 —— 生产零消费方，且未命中时要
+     *     每拍重新解析脚本名（`alchemy-helper` 的 SAVE23 卡顿根因）；
+     *   · `{script,lo,hi}` = 窗口内**每条指令**都跑 —— 生产零消费方；"区间内首个命中"的语义
+     *     只有等待类接口（`once` / `waitAny`）需要。
+     *   ⇒ 运行期对这两种形态**响亮 TypeError**（⛔ 不静默降级成某个单点/整本订阅）。
+     */
+    export type AtWhereAt =
+        | { readonly script: string; readonly pos: number }
+        | { readonly script: string; readonly opcode: number }
+        | { readonly opcode: number };
+
+    /** `ctx.once` / `ctx.waitAny` 的 where（**五种形态**，比 `AtWhereAt` 多 `{script}` 与 `{script,lo,hi}`）。 */
     export type AtWhere =
         | { readonly script: string; readonly pos: number }
         | { readonly script: string; readonly lo: number; readonly hi: number }
@@ -512,13 +528,13 @@ declare module "@amayui/lift-plugin" {
         readonly profile: ProfileApi;
         /** ADV 日文反查（**只 RunCtx**；缺索引 `available=false`，不崩）。 */
         readonly patch: PatchApi;
-        /** 一条同步订阅（同点多条 = 一条链：`next()` 继续、不调 = 截断）。 */
-        at(where: AtWhere, handler: (tick: Tick, next: () => void) => void): number;
+        /** 一条同步订阅（同点多条 = 一条链：`next()` 继续、不调 = 截断）。★ where 只有三种形态（见 `AtWhereAt`）。 */
+        at(where: AtWhereAt, handler: (tick: Tick, next: () => void) => void): number;
         /** 撤一条订阅（幂等：不存在 ⇒ false）。 */
         off(id: number): boolean;
-        /** 单点等待；命中 resolve `Tick`，`timeoutMs` 到期 reject + fail Run。 */
+        /** 单点等待；命中 resolve `Tick`，`timeoutMs` 到期 reject + fail Run。★ where 五种形态（含区间 / script-only）。 */
         once(where: AtWhere, options: OnceOptions): Promise<Tick>;
-        /** 多臂等待：第一条命中胜出，其余臂立刻撤掉。 */
+        /** 多臂等待：第一条命中胜出，其余臂立刻撤掉。★ 每条臂五种形态（与 `once` 同一份）。 */
         waitAny(arms: readonly AtWhere[], options: WaitAnyOptions): Promise<WaitAnyResult>;
         /** 墙钟延迟（不是 trigger；由泵推进；不 fail Run）。 */
         delay(ms: number): Promise<void>;

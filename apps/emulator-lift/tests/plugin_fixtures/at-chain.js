@@ -22,12 +22,15 @@
 //     TypeError（消息含 `next_outside_chain`）；插件自己接住 ⇒ Run 不因这个用错 API 而崩。
 //   · `drain-tick-local`：handler 里排的 microtask（同一次入口的 drain 里跑）读 `tick.local.int(0)`
 //     ⇒ 读得到值、**不** stale（`ticks.clear()` 若挪到 drain 之前，这里就 stale）。
-//   · `where-range`     ：`{script,lo,hi}` = `[lo,hi)`：lo 命中 / hi-1 命中 / hi 不命中 / lo-1 不命中。
-//   · `where-script`    ：`{script}` = 整本脚本的每条指令（两个不同 pos 都命中；换脚本 ⇒ 0）。
+//   · `where-range`     ：**`once` 的** `{script,lo,hi}` = `[lo,hi)`：lo 命中 / hi-1 命中 / hi 不命中 / lo-1 不命中
+//     （`ctx.at` 2026-12-10 起拒绝区间，区间形态只归 `once` / `waitAny`；夹具用两条连续 `once` 保住四个边界）。
+//   · `where-script`    ：**`once` 的** `{script}` = 该脚本下一条指令（两个不同 pos 命中；换脚本 ⇒ 0）。
+//     （`ctx.at` 不再接受 script-only。）
 //   · `where-opcode`    ：`{opcode:114}` 在两条不同 pos 都命中；`{script,opcode}` 只在该脚本命中；
 //     `{opcode:0}` 在**未提交 pc** 上不命中（⛔ 不编 0）、在真读到 0 时命中（正控制）。
-//   · `where-mixed`     ：同拍 `{script}` + `{script,pos}` + `{opcode}` 按注册序成一条链。
-//   · `where-big`       ：`{script,lo,hi}` 的 `lo/hi > 2^31` 从 `hook.list()` **原样**读回（uint32 口径）。
+//   · `where-mixed`     ：同拍 `{script,pos}` + `{script,opcode}` + `{opcode}` 按注册序成一条链
+//     （三种形态都是 `ctx.at` 允许的）。
+//   · `where-big`       ：**`once` 的** `{script,lo,hi}` 的 `lo/hi > 2^31` 从 `hook.list()` **原样**读回（uint32 口径）。
 //   · `where-null-field`：where 的键**存在但值是 null/undefined** ⇒ TypeError（⛔ 不静默退化）+
 //     合法形态仍装得上（`hook.list()` 不新增条目）。
 //   · `tick-id`         ：多 Impl 同活时 `tick.id` 必须是本实例自己的句柄（⛔ 不是 `hits[0]`）。
@@ -402,23 +405,37 @@ const plugin = {
             scheduleDump(ctx);
             return;
         }
-        // ---- S2c-2：`where` 过滤的五种形态 ----
+        // ---- S2c-2：`where` 过滤（`at` 三形态；区间 / script-only 只归 `once` / `waitAny`）----
         if (mode === "where-range") {
-            h1 = ctx.at({ script: SCRIPT, lo: 0x0100, hi: 0x0108 }, (tick) => {
-                whereRan += 1;
-                wherePos.push(tick.now.pos);
-            });
-            if (typeof h1 !== "number") throw new Error("where-range: at failed");
+            // ★ 2026-12-10：`ctx.at` 拒绝区间（`AtWhereAt`）⇒ 区间正例迁到 `once`（语义 = `[lo,hi)`
+            //   内**首个**命中）。连续武装两条：第一条在 lo 命中，`.then` 里再武装第二条 ⇒ C++ 仍能
+            //   覆盖 lo-1 / lo / hi-1 / hi 四个边界（第二条证明"区间里第二个位置也命中"）。
+            const armRange = () => {
+                const p = ctx.once({ script: SCRIPT, lo: 0x0100, hi: 0x0108 }, { timeoutMs: 5000 });
+                p.then((tick) => {
+                    whereRan += 1;
+                    wherePos.push(tick.now.pos);
+                    if (whereRan < 2) armRange();
+                });
+            };
+            armRange();
             log.info( "at-chain: installed mode=where-range");
             scheduleDump(ctx);
             return;
         }
         if (mode === "where-script") {
-            h1 = ctx.at({ script: SCRIPT }, (tick) => {
-                whereRan += 1;
-                wherePos.push(tick.now.pos);
-            });
-            if (typeof h1 !== "number") throw new Error("where-script: at failed");
+            // ★ 2026-12-10：`ctx.at` 拒绝 `{script}` 单键 ⇒ script-only 正例迁到 `once`（= 该脚本的
+            //   **下一条**指令；替代 v1 `atReadPoint("any")` 的同一语义）。三条连续 `once` 覆盖
+            //   "同脚本两个不同 pos + 换脚本 0 命中 + 换回仍命中"。
+            const armScript = () => {
+                const p = ctx.once({ script: SCRIPT }, { timeoutMs: 5000 });
+                p.then((tick) => {
+                    whereRan += 1;
+                    wherePos.push(tick.now.pos);
+                    if (whereRan < 3) armScript();
+                });
+            };
+            armScript();
             log.info( "at-chain: installed mode=where-script");
             scheduleDump(ctx);
             return;
@@ -444,12 +461,13 @@ const plugin = {
             return;
         }
         if (mode === "where-mixed") {
-            // 注册序 = 链序：`{script}` → `{script,pos}` → `{opcode}`。
-            h1 = ctx.at({ script: SCRIPT }, (tick, next) => {
+            // 注册序 = 链序：`{script,pos}` → `{script,opcode}` → `{opcode}`（三种形态都在 `ctx.at` 允许面里；
+            // 2026-12-10 起 `{script}` 不再是 at 形态，因此第一条用同脚本的单点）。
+            h1 = ctx.at({ script: SCRIPT, pos: POS }, (tick, next) => {
                 order.push(1);
                 next();
             });
-            h2 = ctx.at({ script: SCRIPT, pos: POS }, (tick, next) => {
+            h2 = ctx.at({ script: SCRIPT, opcode: 114 }, (tick, next) => {
                 order.push(2);
                 next();
             });
@@ -466,10 +484,12 @@ const plugin = {
         if (mode === "where-big") {
             // ★ S2c-2 复审 F10：`lo/hi` 是 uint32 语义 ⇒ > 2^31 的值必须从 hook.list() **原样**读回
             //   （int32 出口会变成负数；C++ 侧回写 guest 再读回看不出来，所以判据在这里）。
-            h1 = ctx.at({ script: SCRIPT, lo: 0x90000000, hi: 0x90000010 }, () => {
+            //   ★ 2026-12-10：`ctx.at` 拒绝区间 ⇒ 这里改用 `once` 的**临时条目**重建同一覆盖
+            //   （Once hook 同样出现在 `instrHookList()`，form 仍是 Range / lo / hi 原样）。
+            const p = ctx.once({ script: SCRIPT, lo: 0x90000000, hi: 0x90000010 }, { timeoutMs: 5000 });
+            p.then(() => {
                 bigRan += 1;
             });
-            if (typeof h1 !== "number") throw new Error("where-big: at failed");
             log.info( "at-chain: installed mode=where-big");
             scheduleDump(ctx);
             return;
@@ -891,21 +911,22 @@ const plugin = {
             ctx.off(hNow);
             return true;
         }
-        // ---- S2c-2：`where` 过滤 ----
+        // ---- S2c-2：`where` 过滤（`at` 三形态；区间 / script-only 归 `once`）----
         if (mode === "where-range") {
+            // 等两条 `once` 都命中（第一条 = lo、第二条 = hi-1）⇒ 再写回读数。
+            if (whereRan < 2) return false;
             put(ctx, OUT_A, whereRan);
             put(ctx, OUT_B, wherePos[0]);
             put(ctx, OUT_C, wherePos[1]);
             put(ctx, OUT_N, wherePos.length);
-            // ★ S2c-2 复审 F4：`hook.list()` 的**形状面**逐字段（修前 JS 只断 kind / hits）。
-            ctx.off(h1);
             return true;
         }
         if (mode === "where-script") {
+            if (whereRan < 3) return false;
             put(ctx, OUT_A, whereRan);
             put(ctx, OUT_B, wherePos[0]);
             put(ctx, OUT_C, wherePos[1]);
-            ctx.off(h1);
+            put(ctx, OUT_N, wherePos.length);
             return true;
         }
         if (mode === "where-opcode") {
@@ -931,7 +952,7 @@ const plugin = {
         if (mode === "where-big") {
             put(ctx, OUT_N, bigRan);
             // ★ 这一位是判据：int32 出口会把 0x90000000 读成 -1879048192 ⇒ 0。
-            ctx.off(h1);
+            //   ★ `once` 的临时条目没有 handle 可撤；C++ 用例末尾用宿主 finish 释放它。
             return true;
         }
         if (mode === "where-null-field") {

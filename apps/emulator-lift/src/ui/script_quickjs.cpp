@@ -163,8 +163,9 @@ struct OnceEntry {
     Value reject;
     std::uint64_t deadline_ns = 0;  // steadyNowNs() 绝对（timeoutMs 必填 > 0 ⇒ 恒非 0）
     std::uint64_t serial = 0;       // 日志 / 诊断的唯一性（`once #N`）
-    // ★ P0：与 `ctx.at` **同一份**形状（`readAtWhere` 的产物）。`{script}` = 该脚本的**下一条**
-    //   指令（第一次命中就 resolve）⇒ 替代 v1 `atReadPoint("any")` 的"下一拍采样"。
+    // ★ P0：与 `ctx.at` **共用** `readAtWhere` 的产物（`once` 多允许 `{script}` / `{script,lo,hi}`）；
+    //   `{script}` = 该脚本的**下一条**指令（第一次命中就 resolve）⇒ 替代 v1 `atReadPoint("any")`
+    //   的"下一拍采样"。
     lift::InstrHookWhere where;
     std::uint32_t timeout_ms = 0;
 };
@@ -2189,8 +2190,10 @@ JSValue jsCtxProfileEnd(JSContext*, JSValueConst, int, JSValueConst*);
 //   `Impl::profile_on`；关着时 **TypeError**，⛔ 不返回 [] / 一片 0）。
 JSValue jsCtxProfilePlugins(JSContext*, JSValueConst, int, JSValueConst*);
 JSValue jsCtxProfileReset(JSContext*, JSValueConst, int, JSValueConst*);
-// ★ P0：`ctx.once` 的 where 与 `ctx.at` **同一份**校验（`readAtWhere`；定义在下面）。
-bool readAtWhere(JSContext*, JSValueConst, lift::InstrHookWhere*, std::string*);
+// ★ P0：`ctx.once` / `ctx.waitAny` 的 where 与 `ctx.at` 共用 `readAtWhere`；两种被拒形态由
+//   `allow_script_only` / `allow_range` 判（`ctx.at` = false/false，`once` / `waitAny` = true/true）。
+bool readAtWhere(JSContext*, JSValueConst, lift::InstrHookWhere*, std::string*, bool allow_script_only,
+                 bool allow_range);
 // ★ P0：`ctx.delay` 的 `ms` 也用同一套严格整数口径（`readAtWhereU32`；定义在下面）。
 bool readAtWhereU32(JSContext*, const Value&, const char*, double, double, std::uint32_t*,
                     std::string*);
@@ -3536,8 +3539,9 @@ JSValue jsTickEditLocalSet(JSContext* ctx, JSValueConst this_val, int argc, JSVa
 // S2b · `ctx.once(where, { timeoutMs })` → `Promise<InstrTick>`
 //
 // 语义（父级裁决，写死）：
-//   · `where` = **与 `ctx.at` 完全相同的五种形态**（共用 `readAtWhere`）：
-//     `{script,pos}` · `{script,lo,hi}`（`[lo,hi)`）· `{script}` · `{opcode}` · `{script,opcode}`。
+//   · `where` = 与 `ctx.at` **共用** `readAtWhere`，但**多两种形态**（`allow_script_only=true` /
+//     `allow_range=true`）：`{script,pos}` · `{script,lo,hi}`（`[lo,hi)`）· `{script}` · `{opcode}` ·
+//     `{script,opcode}`。`ctx.at` 只收前两者的点 / opcode 形态（区间与整本脚本对 `at` 是 TypeError）。
 //     ★ `{script}` 的语义 = **该脚本下一条指令**（整本脚本第一条命中即 resolve）—— 它替代 v1
 //       `atReadPoint("any")` 的"下一拍采样"（save 翻页链用它重读页号；频率是脚本指令而非读点）。
 //   · `timeoutMs` **必填且 > 0**（缺省 / 非法 ⇒ TypeError）：与 v1 `AtReadPoint.max_fires` 一样
@@ -3563,7 +3567,7 @@ JSValue jsCtxOnce(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValueCo
         }
         std::string why;
         lift::InstrHookWhere where;
-        if (!readAtWhere(ctx, argv[0], &where, &why)) {
+        if (!readAtWhere(ctx, argv[0], &where, &why, true, true)) {
             return JS_ThrowTypeError(ctx, "ctx.once: %s", why.c_str());
         }
         std::int64_t timeout = 0;
@@ -3597,8 +3601,8 @@ JSValue jsCtxOnce(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValueCo
         const char* code = nullptr;
         // ★ S2c：once 的临时 hook 走 `instrHookAddWhere(..., Once)` —— **不再**走 v1 的 `(script,pos)`
         //   共用 `(script,pos)` 去重（那是 v1 的已发布语义；once 是新面，同点共存是它的用法）。
-        // ★ P0：`where` 直接来自 `readAtWhere`（五种形态与 `ctx.at` 逐条一致）⇒ `{script}` 的
-        //   "下一条指令"就是 Script 形态的第一次命中。
+        // ★ P0：`where` 直接来自 `readAtWhere`（`once` / `waitAny` 的五种形态与 `ctx.at` 共用同一个
+        //   解析器；`{script}` 的"下一条指令"就是 Script 形态的第一次命中 —— 该形态对 `once` 合法）。
         const std::uint32_t handle =
             host->instrHookAddWhere(where, lift::InstrHookKind::Once, &code);
         if (handle == 0) {
@@ -3738,9 +3742,10 @@ JSValue jsCtxTask(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValueCo
 //   · handler 抛错 / 超预算 ⇒ **撤整条订阅**（否则留下"永远不跑、却算 Run 存活"的僵尸）+
 //     一行 error（`at #N hit #M`）+ 截断链；**不 fail Run**。
 //
-// ★ S2c-2：JS 面放开**五种**形状（与 `instrHookAddEx` / `matchEntry` 逐条一致）：
-//   `{script,pos}` · `{script,lo,hi}`（`[lo,hi)`）· `{script}`（整本脚本 · ⚠ 每拍命中）·
-//   `{opcode}`（全脚本）· `{script,opcode}`（该脚本内的该 opcode）。
+// ★ S2c-2 → 2026-12-10 收窄：`ctx.at` 只接受**三种**形状（`readAtWhere(..., false, false)`）：
+//   `{script,pos}` · `{script,opcode}`（该脚本内的该 opcode）· `{opcode}`（全脚本）。
+//   `{script}`（整本脚本 · 每拍命中）与 `{script,lo,hi}`（窗口内每条指令）**只归** `once` / `waitAny`
+//   （`readAtWhere(..., true, true)`）—— 见 `plugin-hook-gate-design.md` §11-3 / §14.1。
 //   ⛔ 不做"模糊推断"：同时给 pos 与 lo/hi / pos 与 opcode / 缺 script 又缺 opcode（`{}`）⇒ TypeError；
 //   ⛔ 不开放 `{pos}`（全局按位置 = 需求没列、且太危险）。
 //   ★ 类型面同样严格：`script` 必须是**字符串**（不 toString 数字）、整数不许带小数（v1 的
@@ -3816,11 +3821,21 @@ bool readAtWhereU32(JSContext* ctx, const Value& v, const char* name, double lo,
     return true;
 }
 
-/** `where` 的形状校验（S2c-2 的五种形态；非法 ⇒ false + 点名原因的 `why`）。 */
-bool readAtWhere(JSContext* ctx, JSValueConst obj, lift::InstrHookWhere* out, std::string* why) {
+/** `where` 的形状校验；非法 ⇒ false + 点名原因的 `why`。
+ *
+ * ★ 两种形态集合（2026-12-10 裁决）：
+ *   · `ctx.at`（`allow_script_only=false` / `allow_range=false`）⇒ 只接受
+ *     `{script,pos}` / `{script,opcode}` / `{opcode}`；
+ *   · `ctx.once` / `ctx.waitAny`（true / true）⇒ 再加 `{script}`（该脚本的**下一条**指令）与
+ *     `{script,lo,hi}`（窗口内**首个**命中）。
+ *   ⛔ 被拒的形态一律响亮 TypeError（消息点名是哪一种、该改用哪个接口），⛔ 不静默降级。
+ */
+bool readAtWhere(JSContext* ctx, JSValueConst obj, lift::InstrHookWhere* out, std::string* why,
+                 bool allow_script_only, bool allow_range) {
     if (!JS_IsObject(obj)) {
-        *why =
-            "where 必须是对象：{script,pos} / {script,lo,hi} / {script} / {opcode} / {script,opcode}";
+        *why = allow_script_only
+                   ? "where 必须是对象：{script,pos} / {script,lo,hi} / {script} / {opcode} / {script,opcode}"
+                   : "where 必须是对象：{script,pos} / {script,opcode} / {opcode}";
         return false;
     }
     Value script_v;
@@ -3853,7 +3868,9 @@ bool readAtWhere(JSContext* ctx, JSValueConst obj, lift::InstrHookWhere* out, st
         return false;
     }
     if (!has_script && !has_pos && !has_lo && !has_opcode) {
-        *why = "where 不能是空对象（至少要给 script / pos / lo+hi / opcode）";
+        *why = allow_script_only
+                   ? "where 不能是空对象（至少要给 script / pos / lo+hi / opcode）"
+                   : "where 不能是空对象（至少要给 script+pos / script+opcode / opcode）";
         return false;
     }
 
@@ -3891,12 +3908,28 @@ bool readAtWhere(JSContext* ctx, JSValueConst obj, lift::InstrHookWhere* out, st
             *why = "where.lo/hi 必须与 script 一起给（⛔ 不支持全局按位置命中）";
             return false;
         }
+        if (!allow_range) {
+            *why =
+                "区间（lo+hi）请用 ctx.once / ctx.waitAny（ctx.at 不接受区间：那等于窗口内"
+                "**每条**指令都跑一次同步回调；单点请给 pos）";
+            return false;
+        }
         std::uint32_t lo = 0;
         std::uint32_t hi = 0;
         if (!readAtWhereU32(ctx, lo_v, "where.lo", 0.0, 4294967295.0, &lo, why)) return false;
         if (!readAtWhereU32(ctx, hi_v, "where.hi", 1.0, 4294967295.0, &hi, why)) return false;
         if (lo >= hi) {
             *why = "where.lo 必须小于 where.hi（区间是 [lo,hi)）";
+            return false;
+        }
+        // ★ 2026-12-10（设计 §10.4 / §14.1-3）：区间宽度上限 `hi − lo ≤ 0x1000`（登记期校验）。
+        //   目的 = 防"把整本脚本伪装成区间"；现用最大窗口 = REIGN 回调体 `0x23C` ⇒ 5× 余量。
+        //   这是 `once` / `waitAny` 的同一份校验（`ctx.at` 更早就在形态面拒绝区间）。
+        if (hi - lo > 0x1000u) {
+            char wide[96];
+            std::snprintf(wide, sizeof(wide),
+                          "where 区间过宽（range_too_wide：hi−lo=0x%X > 0x1000，登记期拒绝）", hi - lo);
+            *why = wide;
             return false;
         }
         out->form = lift::InstrHookForm::Range;
@@ -3917,6 +3950,13 @@ bool readAtWhere(JSContext* ctx, JSValueConst obj, lift::InstrHookWhere* out, st
         return true;
     }
     // 只剩 `{script}`：整本脚本的每条指令。
+    if (!allow_script_only) {
+        *why =
+            "{script} 单键没有合理场景（ctx.at 会在**每条**指令上跑一次同步回调，且未命中时"
+            "每拍都要重新解析脚本名）；整本脚本级等待请用 ctx.once / ctx.waitAny，"
+            "要按指令观察请给 pos / opcode";
+        return false;
+    }
     out->form = lift::InstrHookForm::Script;
     out->script = script;
     return true;
@@ -3950,7 +3990,8 @@ std::string describeAtWhere(const lift::InstrHookWhere& where) {
 // P1-fix S2 · `ctx.waitAny(arms, { timeoutMs })` → `Promise<{ index, tick }>`
 //
 // 语义（父级裁决，写死）：
-//   · `arms` = **至少 1 条** `AtWhere`（与 `ctx.at` / `ctx.once` 同一个 `readAtWhere`，五种形态）；
+//   · `arms` = **至少 1 条** `AtWhere`（与 `ctx.once` 同一份 `readAtWhere(..., true, true)`，五种形态；
+//     `ctx.at` 只有三种点 / opcode 形态）；
 //     形状非法 / 空数组 ⇒ **TypeError**（⛔ 不返回一个永远不会 settle 的 Promise）；
 //   · 返回 `Promise<{ index, tick }>`：`index` = 第几条臂（注册序），`tick` = 命中那一拍的 Tick
 //     （与 `ctx.once` 的 Tick 同形；它的临时条目已结算 ⇒ `tick.patch` 回执 `once_tick`）；
@@ -4012,7 +4053,7 @@ JSValue jsCtxWaitAny(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValu
                 return JS_ThrowTypeError(ctx, "ctx.waitAny: arms[%u] 读取失败", i);
             }
             lift::InstrHookWhere where;
-            if (!readAtWhere(ctx, item.raw(), &where, &why)) {
+            if (!readAtWhere(ctx, item.raw(), &where, &why, true, true)) {
                 return JS_ThrowTypeError(ctx, "ctx.waitAny: arms[%u] %s", i, why.c_str());
             }
             if (!arms_text.empty()) arms_text += ", ";
@@ -4103,7 +4144,11 @@ JSValue jsCtxAt(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValueCons
         }
         lift::InstrHookWhere where;
         std::string why;
-        if (!readAtWhere(ctx, argv[0], &where, &why)) {
+        // ★ 形态收窄（2026-12-10，见 `plugin-hook-gate-design.md` §11-3 / §14.1）：
+        //   `ctx.at` 只允许 `{script,pos}` / `{script,opcode}` / `{opcode}`；`{script}` 与
+        //   `{script,lo,hi}` 在这里**响亮 TypeError**（⛔ 不静默降级成单点 / 整本订阅）。
+        //   区间 / script-only 的语义归 `once` / `waitAny`（它们传 true/true）。
+        if (!readAtWhere(ctx, argv[0], &where, &why, false, false)) {
             return JS_ThrowTypeError(ctx, "ctx.at: %s", why.c_str());
         }
         const char* code = nullptr;

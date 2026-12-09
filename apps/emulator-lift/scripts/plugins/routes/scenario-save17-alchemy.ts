@@ -86,7 +86,11 @@ import {
     readAlchemyMaterials,
 } from "../lib/guest-globals.ts";
 import { loadSave } from "../lib/save.ts";
-import { REIGN_READ_INPUT_HI, REIGN_READ_INPUT_LO } from "../lib/script-positions.ts";
+import {
+    ALCHEMY_SCRIPTLET_JMP_POS,
+    REIGN_READ_INPUT_HI,
+    REIGN_READ_INPUT_LO,
+} from "../lib/script-positions.ts";
 import {
     ALCHEMY_BACK_BUTTON,
     ALCHEMY_FIRST_RECIPE,
@@ -190,8 +194,11 @@ const plugin = {
         // ★ 只用来判「点完 back 这 400 ms 里 ALCHEMY 还有没有在跑」：handler 只 `++`（⛔ 不读 global、
         //   不扫表）。判据 = 一次 click 之后命中计数是否**还在涨** ⇒ 没换屏才补第二次 click；
         //   若第一次就换屏（计数停住），绝不拿 `awaitWhere(ALCHEMY)` 去等一个不会来的 Tick（那会 exit 5）。
+        //   ★ 采样点 = ALCHEMY **主轮询体尾的 `jmp`**（`ALCHEMY_SCRIPTLET_JMP_POS` = 0xD50，每轮一次）。
+        //     ⛔ 不用 `ctx.at({script:"ALCHEMY.BIN"})` 整本订阅：2026-12-10 起该形态被 API 拒绝
+        //     （`AtWhereAt` 无 script-only）；而且它会让宿主在每条 ALCHEMY 指令上跑一次 JS 回调。
         let alchemyHits = 0;
-        ctx.at({ script: "ALCHEMY.BIN" }, (_tick, next) => {
+        ctx.at({ script: "ALCHEMY.BIN", pos: ALCHEMY_SCRIPTLET_JMP_POS }, (_tick, next) => {
             alchemyHits += 1;
             next();
         });
@@ -358,16 +365,9 @@ const plugin = {
             //           → ≥2 个 KeyLevel 读点（+2 个 guest 回调）后抬起"（`pointer_core.h:115-141`）；
             //         · ⛔ 不用 `down`/`up`：`intent_executor.cpp:85-89` **不施加**它们（停队首、不丢），
             //           实测状态永远停在 `queued`（D 实验）⇒ 还会把后面的 click 一起堵住。
-            let reignHits = 0;
-            let studioHits = 0;
-            t.at({ script: "REIGN.BIN" }, (_tk, next) => {
-                reignHits += 1;
-                next();
-            });
-            t.at({ script: "STUDIO.BIN" }, (_tk, next) => {
-                studioHits += 1;
-                next();
-            });
+            //           ④ 不装 `{script:"REIGN.BIN"}` / `{script:"STUDIO.BIN"}` 的计数订阅了：2026-12-10 起
+            //              `ctx.at` 拒绝 script-only 形态（`AtWhereAt`）；这两条只是诊断计数，换屏判据
+            //              = ALCHEMY 主轮询体尾 `jmp` 的命中是否停住（见上）。
             tick = await awaitWhere(t, { script: "ALCHEMY.BIN" }, "driver:back-move", GATE_TIMEOUT_MS, "driver");
             tick.input.move(ALCHEMY_BACK_BUTTON.x, ALCHEMY_BACK_BUTTON.y);
             // 位置变化 → 下一次鼠标回调里 `i12e` 重算；留 2 拍余量（A/B 实测：点前不等也能换屏，
@@ -382,13 +382,14 @@ const plugin = {
             );
             await t.delay(BACK_WAIT_MS);
             // ★ 换没换屏看**末尾 200 ms** 的命中，不看 4 s 累计：点下去到真正换屏之间还有 1–2 s 的
-            //   退出清理（2026-12-05 实测：E/F 的 4 s 内 ALCHEMY 命中 +46600 级，全部是 `exit` 前的清理）。
+            //   退出清理（2026-12-05 实测：E/F 的 4 s 内 ALCHEMY 命中 +46600 级；那是**每条指令**的
+            //   旧计数口径 —— 现在采样点是主轮询体尾的 `jmp`，量级小得多，但"停 / 没停"判据不变）。
             const hitsEnd = alchemyHits;
             await t.delay(200);
             if (alchemyHits !== hitsEnd) {
                 log.warn(
                     `driver: 戻る 没换屏（${BACK_WAIT_MS} ms 内 ${alchemyHits - hitsBeforeBack} 次 ` +
-                        `ALCHEMY 命中、末尾 200 ms 仍在跑；REIGN=${reignHits} STUDIO=${studioHits}）` +
+                        "ALCHEMY 主轮询体命中、末尾 200 ms 仍在跑）" +
                         " ⇒ 命中点 / 序列退化，响亮收口",
                 );
                 t.exit(5, "driver: back button did not leave ALCHEMY");
@@ -396,8 +397,7 @@ const plugin = {
             }
             log.info(
                 `driver: 换屏成功（末尾 200 ms 没有 ALCHEMY 命中；${BACK_WAIT_MS} ms 内 ` +
-                    `${alchemyHits - hitsBeforeBack} 次 = 退出清理的尾巴；REIGN=${reignHits} ` +
-                    `STUDIO=${studioHits}）⇒ helper 应已 hide`,
+                    `${alchemyHits - hitsBeforeBack} 次 = 退出清理的尾巴）⇒ helper 应已 hide`,
             );
             const itemAfter = readAlchemyItemId(t);
             log.info(

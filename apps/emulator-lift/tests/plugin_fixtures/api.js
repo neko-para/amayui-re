@@ -165,6 +165,27 @@ const plugin = {
             }
             if (!threw) bad.push("once.bad-arg.accepted");
         }
+        //   ★ 2026-12-10（设计 §10.4 / §14.1-3）：区间宽度上限 `hi − lo ≤ 0x1000`（登记期校验）。
+        //     超宽 ⇒ **TypeError**，消息必须点名 `range_too_wide`（`once` / `waitAny` 同一份校验；
+        //     `ctx.at` 更早就在形态面拒绝区间）。只喂非法值 ⇒ 不会留下临时 hook。
+        {
+            let onceMessage = "";
+            try {
+                ctx.once({ script: SCRIPT_FOR_SHAPE, lo: 0x100, hi: 0x1101 }, { timeoutMs: 1 });
+            } catch (e) {
+                onceMessage = e !== null && e !== undefined && "message" in e ? String(e.message) : String(e);
+            }
+            if (onceMessage.indexOf("range_too_wide") < 0) bad.push("once.range-too-wide:" + onceMessage);
+            let waitAnyMessage = "";
+            try {
+                ctx.waitAny([{ script: SCRIPT_FOR_SHAPE, lo: 0x100, hi: 0x1101 }], { timeoutMs: 1 });
+            } catch (e) {
+                waitAnyMessage = e !== null && e !== undefined && "message" in e ? String(e.message) : String(e);
+            }
+            if (waitAnyMessage.indexOf("range_too_wide") < 0) {
+                bad.push("waitAny.range-too-wide:" + waitAnyMessage);
+            }
+        }
         //   `task`：fn 必须返回 Promise（普通函数 ⇒ TypeError；⛔ 不把返回值当 task）。
         {
             let threw = false;
@@ -184,11 +205,9 @@ const plugin = {
         if (typeof ctx.at !== "function") bad.push("missing:at");
         if (typeof ctx.off !== "function") bad.push("missing:off");
         if (typeof ctx.at === "function" && typeof ctx.off === "function") {
-            // ★ 五种**合法**形态：装得上（id > 0）且撤得掉（off ⇒ true）。⛔ 不留 hook。
+            // ★ 三种**合法**形态（2026-12-10 起 `ctx.at` 只收点 / opcode）：装得上（id > 0）且撤得掉。⛔ 不留 hook。
             const goodAt = [
                 { script: SCRIPT_FOR_SHAPE, pos: 0x100 },
-                { script: SCRIPT_FOR_SHAPE, lo: 0x100, hi: 0x108 },
-                { script: SCRIPT_FOR_SHAPE },
                 { opcode: 114 },
                 { script: SCRIPT_FOR_SHAPE, opcode: 114 },
             ];
@@ -220,6 +239,9 @@ const plugin = {
                 () => ctx.at({ script: SCRIPT_FOR_SHAPE, lo: 0x100 }, () => {}),
                 () => ctx.at({ script: SCRIPT_FOR_SHAPE, hi: 0x108 }, () => {}),
                 () => ctx.at({ script: SCRIPT_FOR_SHAPE, lo: 2, hi: 2 }, () => {}),
+                // ★ 2026-12-10：`at` 拒绝区间 / script-only 单键（它们只归 `once` / `waitAny`）。
+                () => ctx.at({ script: SCRIPT_FOR_SHAPE, lo: 0x100, hi: 0x108 }, () => {}),
+                () => ctx.at({ script: SCRIPT_FOR_SHAPE }, () => {}),
                 () => ctx.at({ script: SCRIPT_FOR_SHAPE, lo: 1, hi: 2, pos: 0x100 }, () => {}),
                 () => ctx.at({ script: SCRIPT_FOR_SHAPE, pos: 0x100, opcode: 114 }, () => {}),
                 () => ctx.at({ script: SCRIPT_FOR_SHAPE, lo: 1, hi: 2, opcode: 114 }, () => {}),

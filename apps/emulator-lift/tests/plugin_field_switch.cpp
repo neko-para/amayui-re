@@ -153,9 +153,14 @@ int main(int argc, char** argv) {
     LIFT_CHECK(code.find("DRAWOBJ_ENTRY_HI") != std::string::npos);
     LIFT_CHECK(code.find("\"fp:draw\"") != std::string::npos);
     // ★ 判据是**已知脚本位置** ⇒ 指令点订阅（`ctx.at` + 精确 pos），⛔ 不是轮询。
-    //   v2 用 `ctx.at({script,pos})` / `ctx.at({script,lo,hi})`；`tick.patch` 做静态门覆盖。
+    //   v2 用 `ctx.at({script,pos})`；静态门的写点 = `DRAWOBJ_GATE_WRITE`（0x03BC）上的
+    //   `tick.edit.local.set(DRAWOBJ_GATE_LOCAL_C, 1)`（`eq` 之后 / `and` 之前；⛔ 不是 0x03A0 的 patch）。
     LIFT_CHECK(code.find("ctx.at(") != std::string::npos);
-    LIFT_CHECK(code.find("tick.patch(") != std::string::npos);
+    LIFT_CHECK(code.find("DRAWOBJ_GATE_WRITE") != std::string::npos);
+    LIFT_CHECK(code.find("tick.edit.local.set(") != std::string::npos);
+    LIFT_CHECK(code.find("DRAWOBJ_GATE_LOCAL_C") != std::string::npos);
+    // ★ 2026-12-10：静态门改用 frame-local 持久写 ⇒ 插件里**不许**再出现 `tick.patch`（API 面收窄的静态合同）。
+    LIFT_CHECK(code.find("tick.patch(") == std::string::npos);
     // ★ v1 兼容层已删除：出现这些写法 ⇒ 静态契约红（⛔ 不靠注释 / 死分支通过）。
     LIFT_CHECK(code.find("ctx.hook") == std::string::npos);
     LIFT_CHECK(code.find("ctx.trigger") == std::string::npos);

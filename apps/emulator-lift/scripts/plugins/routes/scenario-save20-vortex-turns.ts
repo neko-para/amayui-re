@@ -43,7 +43,7 @@ import {
     readIntGlobal,
 } from "../lib/guest-globals.ts";
 import { loadSave } from "../lib/save.ts";
-import { FIELD_MAIN_LOOP_HI, FIELD_MAIN_LOOP_LO } from "../lib/script-positions.ts";
+import { FIELD_MAIN_LOOP_HI, FIELD_MAIN_LOOP_LO, MES_MAIN_LOOP_JMP_POS } from "../lib/script-positions.ts";
 import { readVortexSnapshot, vortexLogLine } from "../lib/vortex.ts";
 
 const SLOT = 20;
@@ -59,9 +59,12 @@ const TURN_RETRY_TICKS = 600;
 const TURN_COOLDOWN_TICKS = 120;
 // MES 消息框中心（1280×720）。SAVE20 的「精霊の芽を占拠された！」是**可点击关闭的 hint**：
 // 点中心 → hint 关闭 → 回到 FIELD 后再点右上角「结束回合」（lead 2026-12-07 口径）。
-// 首次点击延迟 = 120 条 MES 指令（≈0.7 s），避免点在 hint 还没画出来的时候。
+// 首次点击延迟 = 120 个 MES 主轮询体轮次（每轮一次、主循环带 `sleep 1`），避免点在 hint 还没画出来的时候。
 const DIALOG_X = 640;
 const DIALOG_Y = 360;
+// 每 120 个 MES **主轮询体轮次**（`MES_MAIN_LOOP_JMP_POS`，每轮一次）重试一次：2026-12-10 起
+// `ctx.at` 拒绝 `{script}` 整本订阅（`AtWhereAt`），而逐指令计数换成了逐轮采样 ⇒ 同常数下节拍
+// 比原来稀（主循环带 `sleep 1`），对"对话框还在就多等一会儿再点"是安全方向。
 const MES_RETRY_TICKS = 120;
 // 整轮看门狗（墙钟；只用于响亮失败，不参与回合判定）。
 const WATCHDOG_MS = 600000;
@@ -169,8 +172,10 @@ const plugin = {
             next();
         });
 
-        // ---- ② MES.BIN hint：左键点中心（每 120 条 MES 指令重试一次；不提前放下 waiting）----
-        ctx.at({ script: "MES.BIN" }, (tick, next) => {
+        // ---- ② MES.BIN hint：左键点中心（每 120 个 MES 主轮询体轮次重试一次；不提前放下 waiting）----
+        //   ★ 采样点 = MES 主轮询体尾的 `jmp`（`MES_MAIN_LOOP_JMP_POS`，每轮一次）。⛔ 不用
+        //     `ctx.at({script:"MES.BIN"})` 整本订阅：2026-12-10 起该形态被 API 拒绝（`AtWhereAt`）。
+        ctx.at({ script: "MES.BIN", pos: MES_MAIN_LOOP_JMP_POS }, (tick, next) => {
             const st = state;
             if (st !== null && st.waiting) {
                 if (mesCooldown === 0) {

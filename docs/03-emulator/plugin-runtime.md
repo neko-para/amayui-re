@@ -1577,10 +1577,14 @@ int global `0xb1b6` → `|0x10` → 写回（`BATTLE_HELP_GLOBAL_ID` / `BATTLE_H
 ### 4.15 同步订阅（S2c-1：`ctx.at` 链 + 只读 `Tick` + `local` + stale）
 
 - **`ctx.at(where, (tick, next) => …)` → 订阅 id（number）**：每条订阅 = 一条 runtime Entry（各自 handle、
-  同一 owner）；`where` 五种形态：`{script,pos}` / `{script,lo,hi}`（`[lo,hi)`）/ `{script}` / `{opcode}` /
-  `{script,opcode}`（S2c-2a 起全部对 JS 放开；形状非法 ⇒ TypeError；`no_injection` ⇒ `undefined` + 显眼 error）。
+  同一 owner）；`where` **三种形态**：`{script,pos}` / `{script,opcode}` / `{opcode}`（形状非法 ⇒ TypeError；
+  `no_injection` ⇒ `undefined` + 显眼 error）。★ 2026-12-10 起 `{script}`（整本）与 `{script,lo,hi}`（区间）
+  **不再是 `at` 形态**（运行期响亮 TypeError，见 `plugin-hook-gate-design.md` §11-3 / §14.1）——
+  区间 / "该脚本下一条指令"只归 `ctx.once` / `ctx.waitAny`（它们保留五种形态；区间宽度上限
+  `hi − lo ≤ 0x1000`，超宽 ⇒ `range_too_wide`）。
   `{opcode}` 订阅存在时每拍多一次 `rd32(pc)`（全进程），无则不多付。门 = `inCallback()`（Run 回调；
-  `task` 的同步首段可以 `at`）。`hook.list()` 的 `kind/form/lo/hi/opcode` 可读出"装进去的是什么形状"。
+  `task` 的同步首段可以 `at`）。`hook.list()` 的 `kind/form/lo/hi/opcode` 可读出"装进去的是什么形状"
+  （`ctx.once` 的临时条目也在里面，`kind=once`）。
 - **链**：同一次派发按 **handle 升序**（= 注册序）；只把 v2 `at` 订阅纳入链（`once` / v1 `onTick` 照跑、不参与
   `next`）；`next()` 继续、不调 = 截断；`next()` 二次 = 幂等；链外调 `next` ⇒ `next_outside_chain`；
   handler 抛错 ⇒ **摘整条订阅**（防僵尸订阅让 Run 永不收口）+ 一行 `at #N hit #M`；handler 返回 Promise ⇒

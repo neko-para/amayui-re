@@ -12,19 +12,17 @@
 //   · 同一 `(script,pos)` 可以有多条订阅；handler 按注册序串成链，`next()` 继续、不调 = 截断。
 //
 // 占位值
-//   · script / 区间 / global id / 掩码 / HUD 坐标与颜色全是占位；真实 `lo < hi`、`script` 含 .BIN。
+//   · script / pos / global id / 掩码 / HUD 坐标与颜色全是占位；真实 `pos >= 1`、`script` 含 .BIN。
+//   · `ctx.at` 只接受单点 / opcode 形态（与 `once` / `waitAny` 不同：`at` 不再收区间 / script-only）。
 
 import type { PluginModule, RenderCtx, RunCtx } from "@amayui/lift-plugin";
 
 const SHOW_SCRIPT = "TITLE.BIN"; // 占位
-const SHOW_LO = 0x00000000; // 占位
-const SHOW_HI = 0x00000000;
+const SHOW_POS = 0x00000000; // 占位
 const HIDE_SCRIPT = "FIELD.BIN"; // 占位
-const HIDE_LO = 0x00000000;
-const HIDE_HI = 0x00000000;
+const HIDE_POS = 0x00000000;
 const FLAG_SCRIPT = "SC0000.BIN"; // 占位
-const FLAG_LO = 0x00000000;
-const FLAG_HI = 0x00000000;
+const FLAG_POS = 0x00000000;
 
 const GLOBAL_ID = 0; // 占位
 const SET_BITS = 0; // 占位
@@ -43,19 +41,19 @@ let hideId: number | undefined;
 let flagId: number | undefined;
 
 function start(ctx: RunCtx): void {
-    showId = ctx.at({ script: SHOW_SCRIPT, lo: SHOW_LO, hi: SHOW_HI }, (tick, next) => {
+    showId = ctx.at({ script: SHOW_SCRIPT, pos: SHOW_POS }, (tick, next) => {
         hud.visible = true;
         log.info("debug", "keep-others: show");
         next();
     });
 
-    hideId = ctx.at({ script: HIDE_SCRIPT, lo: HIDE_LO, hi: HIDE_HI }, (tick, next) => {
+    hideId = ctx.at({ script: HIDE_SCRIPT, pos: HIDE_POS }, (tick, next) => {
         hud.visible = false;
         log.info("debug", "keep-others: hide");
         next();
     });
 
-    flagId = ctx.at({ script: FLAG_SCRIPT, lo: FLAG_LO, hi: FLAG_HI }, (tick, next) => {
+    flagId = ctx.at({ script: FLAG_SCRIPT, pos: FLAG_POS }, (tick, next) => {
         const before = ctx.read.global.get("int", GLOBAL_ID);
         tick.edit.global.set("int", GLOBAL_ID, before | SET_BITS);
 

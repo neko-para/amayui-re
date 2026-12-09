@@ -13,34 +13,39 @@
 //   真机右上角的材料面板**只在 hover 时**显示，且鼠标**不能移过去操作**（移过去就离开列表行、
 //   面板跟着消失）。⇒ 插件面板必须**独立于游戏 hover**：hover 一次就锁定、鼠标可以移开去看 / 去点。
 //
-// 触发 / 锁定语义（2026-12-05 用户口径）：
-//   · **hover 到配方才出现**：`ctx.at({script:"ALCHEMY.BIN"})` 每次命中只读 1–2 个 global
+// 触发 / 锁定语义（2026-12-05 用户口径；2026-12-10 采样点收窄）：
+//   · **hover 到配方才出现**：`ctx.at({script:"ALCHEMY.BIN", pos: ALCHEMY_SCRIPTLET_JMP_POS})`
+//     （主轮询体尾的 `jmp`，**每轮一次**）每次命中只读 1–2 个 global
 //     （物品 id → 为 0 再施設 id），把 `pendingId/pendingKind` 记下来；真正的解析
 //     （`resolveAlchemyHover`：线性扫 999 行配方表 + 读材料）放在 `ctx.task` 的 200 ms 轮询里
-//     ⇒ ⛔ handler 里不扫表（那是每指令一次的同步回调）。
+//     ⇒ ⛔ handler 里不扫表。
+//     ★ 为什么不再是 `ctx.at({script:"ALCHEMY.BIN"})`（整本订阅）：那会在**每条** ALCHEMY 指令上
+//       跑一次同步回调（在 FIELD 里未命中时还要每拍重新解析脚本名）—— SAVE23 点击尖峰的根因；
+//       2026-12-10 起该形态在 API 上被拒绝（`AtWhereAt` 无 script-only，运行期 TypeError）。
+//       "还在本屏" + "hover 变了"每轮看一次就够（主轮询体 `sleep 1`）。
 //   · **锁定**：面板一旦显示，hover 离开配方（`0x546e03` 回 0）**不清** —— 只有下面两条会清 / 换。
 //   · **hover 到别的物品自动刷新**：`pendingKind:pendingId` 变化 ⇒ 重新解析并换面板（同一 id 不重复扫）。
-//   · **离开 ALCHEMY 才消失**：连续 `IDLE_LIMIT`（3）× `POLL_MS`（200 ms）没有 ALCHEMY 的任何 `at`
-//     命中 ⇒ 判定离开本屏 ⇒ 清面板。⚠ 判据是"脚本还在执行"，不是"id 回 0"（id 回 0 是离开列表行）。
+//   · **离开 ALCHEMY 才消失**：连续 `IDLE_LIMIT`（3）× `POLL_MS`（200 ms）没有本脚本的采样命中
+//     （主轮询体尾 `jmp` + 输入读点）⇒ 判定离开本屏 ⇒ 清面板。⚠ 判据是"脚本还在执行"，不是"id 回 0"。
 //   · **常驻**：⛔ 不调 `finish` / `quit` / `exit`；进程按 `--time-limit` / 关窗结束。
 //
 // ★ **模式门**：只在本屏的**製作**模式（`local 11ad3 === 0`）显示。
 //   · `11ad3` 是当前模式（唯一写点 `ALCHEMY.BIN.txt:642`；`0 = 製作`、`1 = 分解`、`2 = 強化`）；
 //     `3f7/3f5/3f6` 是鼠标 hover 下标，**每次移动都变** ⇒ ⛔ 不能当模式判据。
-//   · 每次 `{script:"ALCHEMY.BIN"}` 命中先读它：非製作 ⇒ **当拍**清 `panel` / 锁定 / pending /
+//   · 每轮主轮询体尾（`0xD50`）先读它：非製作 ⇒ **同拍**清 `panel` / 锁定 / pending /
 //     `craftMode` 并打一行 `mode=0x… ≠ 製作 ⇒ hide`，**不再解析 hover、不再画 HUD**。
 //   · 切回製作**不恢复旧面板**：列表 / 页码已被 `0x26CC` 重建、旧 row / 材料不再对应 ⇒
 //     重新 hover 一行才显示（`lastKey` 已清 ⇒ 同一 id 也会重新解析）。
 //   · `render` 只在 `craftMode && panel` 时画；模式切换当拍就生效，不等 3×200 ms 的离开判据。
 //
-// ★ **材料跳转状态机（2026-12-06）**：入口仍是四个同步 `at`（ALCHEMY 输入读点 / ALCHEMY 提交 jmp /
-//   INFO 读输入 / INFOIT 主循环尾 jmp），**相位**（滚 tab、滚首行、点行、验证）都在 INFOIT 那个
-//   `at` 里按 `jumpPhase` 分拍推进。
+// ★ **材料跳转状态机（2026-12-06）**：入口仍是四个同步 `at`（ALCHEMY 输入读点 / ALCHEMY 主轮询体尾
+//   `jmp`（0xD50，兼状态采样）/ INFO 读输入 / INFOIT 主循环尾 jmp），**相位**（滚 tab、滚首行、点行、
+//   验证）都在 INFOIT 那个 `at` 里按 `jumpPhase` 分拍推进。
 //
 //   phase 0 `IDLE`            —— 没有待跳材料。
 //   phase 1 `INFO_MOVE`       —— ALCHEMY 的 `jmp`（0xD50）上发了 scriptlet：
 //                                `callScript INFO` + `callGuest ALCHEMY_REGISTER_POS`（再回 0xD24）。
-//                                INFO 一在屏（`at({script:"INFO.BIN"})` 第一拍）⇒ `input.move(850,340)`。
+//                                INFO 一在屏（`at({script:"INFO.BIN", pos: INFO_READ_INPUT_LO})` 第一拍）⇒ `input.move(850,340)`。
 //   phase 2 `INFO_CLICK`      —— INFO 的下一拍 ⇒ `input.click(850,340)`（INFO 第 4 行 = アイテム）。
 //                                ⚠ 必须先 move 再 click：INFO 的 hover 只在**位置变化**时重算，点击分派用的
 //                                是那一格 hover 读数（`scenario-title-room-info` 同一序列）。
@@ -78,9 +83,11 @@
 //     `local 0xB3F6`（没有别的写点）⇒ 位置写对之后，再点那一行让引擎自己选中。
 //   ★ ⛔ 不点 INFOIT 的 tab：那是"引擎自己的分派"，会把滚动清 0；选中行只在**已经定位好**之后点。
 //
-// 为什么用 `at({script})` 而不是位置 / 值门：ALCHEMY 的「显示 / 隐藏」没有专属位置块
-//   （`docs/03-emulator/scripts/ALCHEMY.md` §位置区间：只能按值判），而"是否还在本屏"最直接的
-//   可观察量就是"本脚本的指令还在不在执行" ⇒ 一条脚本级订阅同时给出 hover 变化与离开本屏。
+// 为什么采样点是**主轮询体尾的 `jmp`**（0xD50）而不是整本脚本订阅：ALCHEMY 的「显示 / 隐藏」没有
+//   专属位置块（`docs/03-emulator/scripts/ALCHEMY.md` §位置区间：只能按值判），但"是否还在本屏"与
+//   "hover 变了没有"只需要**每轮看一次** —— 0xD50 在主轮询体尾、`get-input-type` / `sleep 1` 之后
+//   每轮都执行，语义上就是"本屏还在转"。⛔ 不用 `at({script})`：那是每条指令一次 JS 回调
+//   （`--plugin-profile` 的 tick 桶会涨、宿主侧每拍派发更贵），且未命中时要每拍解析脚本名。
 //
 // ⛔ 不做的事：不读档（不 import `lib/save.ts` / `lib/boot-to-title.ts`）、不点鼠标、
 //   不读配置域（面板位置 / 尺寸的唯一真源 = `lib/scene/ALCHEMY.ts`）。
@@ -387,14 +394,19 @@ const plugin = {
         let lastKey = "";
         // 待打印的展示行。★ 为什么不直接在 task 里打：宿主对 task continuation 的日志归属是通用
         // `[plugin plugin]`（`src/plugin/plugin_host.cpp` 的 `log()`：入口外没有单一归属），只有
-        // 入口内（`at` 回调）才带插件名 ⇒ 展示行留到**下一条 ALCHEMY 指令**的 handler 里打
+        // 入口内（`at` 回调）才带插件名 ⇒ 展示行留到**下一轮主轮询体尾（0xD50）**的 handler 里打
         // （handler 只多一个字符串判空，guest 读仍是 1–2 个）。⚠ `hide` 行只能在 task 里打
         // （那时已经**没有** ALCHEMY 指令了），它出现时前缀是 `[plugin plugin]`。
         let announce: string | null = null;
-        // ★ **同步回调**：只读 local / global + 记 pending，⛔ 不能 await / 不能扫表。
+        // ★ **每轮一次的状态采样**（mode / hover 读 / `seen` / `announce`）：调用点 = ALCHEMY **主轮询体尾**
+        //   的 `jmp`（`ALCHEMY_SCRIPTLET_JMP_POS` = 0xD50，每轮都走）与输入读点。⛔ 不再用
+        //   `ctx.at({script:"ALCHEMY.BIN"})` 整本订阅：那会在**每条** ALCHEMY 指令上跑一次同步回调
+        //   （且在 FIELD 里未命中时每拍重新解析脚本名 —— SAVE23 卡顿的根因）；2026-12-10 起该形态
+        //   在 API 上被拒绝（`AtWhereAt` 没有 script-only；运行期 TypeError）。
         //   **模式门在最前**：`local 11ad3` 是当前模式（唯一写点 `ALCHEMY.BIN.txt:642`；
         //   0 = 製作、1 = 分解、2 = 強化）。非製作 ⇒ **同拍**把 HUD 状态清干净并**不再解析 hover**。
-        ctx.at({ script: ALCHEMY_SCRIPT }, (tick, next) => {
+        // @returns `false` = 本拍不在製作模式（调用方必须直接 `next()`，本拍不做别的事）。
+        const sampleRound = (tick: Tick): boolean => {
             seen += 1;
             const mode = tick.local.int(ALCHEMY_MODE_LOCAL_ID) ?? -1;
             if (mode !== ALCHEMY_MODE_CRAFT) {
@@ -412,8 +424,7 @@ const plugin = {
                 drawnMaterials = [];
                 announce = null;
                 craftMode = false;
-                next();
-                return;
+                return false;
             }
             craftMode = true;
             const itemId = readAlchemyItemId(ctx);
@@ -431,13 +442,15 @@ const plugin = {
                 log.info(announce);
                 announce = null;
             }
-            next();
-        });
+            return true;
+        };
 
         // ★ **材料行按钮 · 输入读点**（同步回调；只读 3 格 local + 边沿检测，⛔ 不写 guest）。
         //   锚 = `read-mouse-button` 之后的第一条（`ALCHEMY_INPUT_READ_POS`）：`lift_instr_hook` 在
         //   **指令执行前**触发 ⇒ 锚在读指令本身上读到的是上一拍的值（见 `../lib/guest-input.ts`）。
         ctx.at({ script: ALCHEMY_SCRIPT, pos: ALCHEMY_INPUT_READ_POS }, (tick, next) => {
+            // ★ 输入读点也是"ALCHEMY 还在跑"的证据 ⇒ 一起喂 `seen`（`ctx.task` 的离开判据）。
+            seen += 1;
             const buttons = tick.local.int(ALCHEMY_MOUSE_BUTTON_LOCAL_ID) ?? 0;
             const down = buttons & GUEST_MOUSE_LEFT_BIT;
             // ★ 非製作模式：面板不画 ⇒ 按钮也不接受边沿（只维护边沿基线，⛔ 不置 pendingJumpMaterial）。
@@ -484,8 +497,15 @@ const plugin = {
         //   + 7 个 draw，再由块尾 `jmp 0x6058`（`ret`）回到 payload +12 的尾条 jmp ⇒ 回 `0xD24`。
         //   ⛔ 不调 `sub 3f7 1`（FELLOW 专用：会把当前 tab 减一）。
         //   scriptlet 期的 `pos` 无效 ⇒ 宿主不会把 scratch 里的指令派发回来（本插件不会在 INFO 帧里
-        //   命中任何 `{script:"ALCHEMY.BIN"}` 的 `at`）。
+        //   命中任何 ALCHEMY 的 `at`，所以状态采样也不会被 INFO 的帧污染）。
         ctx.at({ script: ALCHEMY_SCRIPT, pos: ALCHEMY_SCRIPTLET_JMP_POS }, (tick, next) => {
+            // ★ 每轮一次的状态采样（mode / hover 读 / `seen` / `announce` 的**主采样点**）：这条
+            //   `jmp` 在主轮询体尾、**每轮都走** ⇒ 它替代了已删除的 `ctx.at({script:"ALCHEMY.BIN"})`。
+            //   非製作模式：面板已在 `sampleRound` 里清掉，本拍**不做提交**（与旧的整本订阅同一条）。
+            if (!sampleRound(tick)) {
+                next();
+                return;
+            }
             if (pendingJumpMaterial !== 0 && jumpUpReads >= 2) {
                 jumpItem = pendingJumpMaterial;
                 jumpFirst = 0;
@@ -712,7 +732,7 @@ const plugin = {
                 // ★ phase 6 的超时计数：读 local 只能在 `at` handler 里，所以这里只按 200 ms 计数，
                 //   到 `SELECT_WAIT_POLLS` 由下一个 jmp 的 handler 判超时（warn）。
                 if (jumpPhase === PHASE_INFOIT_SELECT_VERIFY) selectWaitPolls += 1;
-                // ① 本周期没有任何 ALCHEMY 指令命中 ⇒ 可能已离开本屏（累计到 3 个周期才判）。
+                // ① 本周期没有任何采样命中（0xD50 主轮询体尾 / 输入读点）⇒ 可能已离开本屏（3 个周期才判）。
                 if (seen === lastSeen) {
                     idle += 1;
                     if (idle >= IDLE_LIMIT && panel !== null) {

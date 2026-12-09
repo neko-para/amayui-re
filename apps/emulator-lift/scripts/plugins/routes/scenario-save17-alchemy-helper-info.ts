@@ -196,26 +196,35 @@ const plugin = {
             //   ⚠ 不再像上一版那样在 `0xD24` 当场 `exit`：本步要让它**真的执行** `get-input-type`，
             //   由 `call 0x146C` 恢复的 callback 来证明输入已回来（无 callback 恢复 ⇒ 引擎会弹
             //   `Depth が不正です`；外部判据 = stderr 里 0 条）。
-            let returnSeen = false;
-            ctx.at({ script: "ALCHEMY.BIN" }, (atTick, next) => {
-                if (!returnSeen) {
-                    returnSeen = true;
-                    if (atTick.now.pos !== ALCHEMY_REGISTER_POS) {
-                        log.warn(
-                            `driver: INFO 退出后第一条 ALCHEMY 指令 pos=0x${atTick.now.pos.toString(16)} ` +
-                                `≠ callGuest 目标 pos=0x${ALCHEMY_REGISTER_POS.toString(16)}` +
-                                "（callGuest / 尾条编码坏了）⇒ exit(5)",
-                        );
-                        t.exit(5, "driver: info did not reach callGuest");
-                    } else {
-                        log.info(
-                            `driver: INFO 退出 ⇒ callGuest 命中 ALCHEMY register 块（pos=0x` +
-                                `${ALCHEMY_REGISTER_POS.toString(16).toUpperCase()}，已跳过 sub 3f7 1）`,
-                        );
-                    }
-                }
-                next();
-            });
+            // ★ **返回探针**：`ctx.once({script})` 的语义 = **该脚本的下一条指令**（`once` / `waitAny`
+            //   保留 script-only 形态；`ctx.at` 2026-12-10 起拒绝它 —— `AtWhereAt` 无 script-only）。
+            //   它给的 Tick 的 `now.pos` 就是"INFO 退出后第一条被派发的 ALCHEMY 指令"，与旧版整本
+            //   订阅的第一拍逐条等价。断言它 == `ALCHEMY_REGISTER_POS`：
+            //   · 若不是 ⇒ 尾条 / callGuest 的编码坏了（`exit(5)`）；
+            //   · 是 `0x283C` 也就证明**跳过了** `sub 3f7 1`（`0x2820`）。
+            //   ⚠ 不再像上一版那样在 `0xD24` 当场 `exit`：本步要让它**真的执行** `get-input-type`，
+            //   由 `call 0x146C` 恢复的 callback 来证明输入已回来（无 callback 恢复 ⇒ 引擎会弹
+            //   `Depth が不正です`；外部判据 = stderr 里 0 条）。
+            const atTick = await awaitWhere(
+                t,
+                { script: "ALCHEMY.BIN" },
+                "driver:alchemy-return",
+                GATE_TIMEOUT_MS,
+                "driver",
+            );
+            if (atTick.now.pos !== ALCHEMY_REGISTER_POS) {
+                log.warn(
+                    `driver: INFO 退出后第一条 ALCHEMY 指令 pos=0x${atTick.now.pos.toString(16)} ` +
+                        `≠ callGuest 目标 pos=0x${ALCHEMY_REGISTER_POS.toString(16)}` +
+                        "（callGuest / 尾条编码坏了）⇒ exit(5)",
+                );
+                t.exit(5, "driver: info did not reach callGuest");
+            } else {
+                log.info(
+                    `driver: INFO 退出 ⇒ callGuest 命中 ALCHEMY register 块（pos=0x` +
+                        `${ALCHEMY_REGISTER_POS.toString(16).toUpperCase()}，已跳过 sub 3f7 1）`,
+                );
+            }
 
             // **输入恢复门 = resume 窗口** `[0xD24,0xD28)`：callGuest 的块尾 `jmp 0x6058`（= `ret`）
             // 先弹回 payload +12 的尾条 jmp，再由它回到 `0xD24`；超时 ⇒ `awaitPosition` 的 `exit(5)`。

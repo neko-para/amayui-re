@@ -32,10 +32,9 @@
 //   · `fp:draw` = `ctx.at({script:"DRAWOBJ.BIN", pos: DRAWOBJ_ENTRY_LO}, …)`：入口指令**每次执行一次**
 //     （= 每进一次 DRAWOBJ），语义与 v1 `afterPosition(..., mode:"reenter")` 等价，而且**不依赖读点**
 //     （v1 靠 `0x64/0x2C4` 的 `peekMsg` 读点才 fire；v2 是脚本派发点，更精确）。
-//   · 静态门 = `ctx.at({script:"DRAWOBJ.BIN", pos: DRAWOBJ_GATE_EQ}, (tick) => { if (enabled)
-//     tick.patch({localPtrInt:2}, 1); })`：每拍瞬时覆盖（handler 之后、指令执行之前写；下一拍 CAS 恢复）。
-//     v1 的 `ctx.hook.at` + `handle.patch` 是"装一次、每命中都覆盖"；v2 是"每命中重新 patch 一次"——
-//     语义等价（都只在 `DRAWOBJ 0x03A0` 那一拍覆盖、净变化 0），代价是每次多一次 JS 调用。
+//   · 静态门 = `ctx.at({script:"DRAWOBJ.BIN", pos: DRAWOBJ_GATE_WRITE}, (tick) => { if (enabled)
+//     tick.edit.local.set(DRAWOBJ_GATE_LOCAL_C, 1); })` —— 写点 = `eq` 的**下一条**（`0x03BC` `and`，
+//     `lift_instr_hook` 在指令执行前跑 ⇒ 写发生在 `eq` 之后、`and` 之前）。详见 `syncGate` 的注释。
 //   · `on` / `diag` 仍然**每次 fire 重读**（`./lib/settings.ts` 的 `ctx.config` 门 = Run 侧入口；
 //     P0 起 tick handler 里经存下来的 RunCtx 读配置**合法**）⇒ 设置页 `set` 之后下一次入口就生效。
 //   · 日志走**全局 `log`**（v2；`ctx.log` 已弃用）。
@@ -74,9 +73,11 @@
 //     那两条订阅本身，⛔ 不要再加一个不会 settle 的 Promise。
 // ★ **不改"这点位发现过没有"的真值**：只写 `50ff9f`（派生表）；持久输入（`50ffd1` 类型 / `13d7` /
 //   `3e2a0` / `14d8cc` / `eb5c1` / `25c00`）一个都不写，而且**一个都不读**。
-//   ★ 例外（2026-11-26 晚）：静态门的第二条腿用 **`ctx.at` + `tick.patch`** 在 `DRAWOBJ` 的 `eq`
-//     （pos `0x03A0`）执行前把 `local-ptr 2` 指向的 dword 临时改成 1、执行完恢复 ⇒ 那是**瞬时覆盖**，
-//     `eb5c1` 的持久值净变化 0。
+//   ★ 例外（2026-11-26 晚；2026-12-10 改写法）：静态门的第二条腿 = `DRAWOBJ.BIN` 的 `eq`
+//     （`0x03A0`：`c = (eb5c1[map*50+slot] == 1)`）之后、`and (d = a & c)`（`0x03BC`）之前，
+//     把 **frame-local 的 `c`（int 下标 12）** 写成 1 ⇒ 静态门通过。⛔ 不写 `eb5c1`（那是存档真值）、
+//     ⛔ 不写 `local-ptr 2` 指向的 dword；下一次 `eq` 会把 `c` 重写回真实比较结果，`c` 之后到
+//     `0xA74` 之前全文没有读者 ⇒ 不需要"每拍恢复"，也不会进存档（`local-int` 是帧内数组）。
 //   `on=0` ⇒ 一个 guest global 都不读、一个都不写（日志明写 `on=0`；静态门订阅也不装）。
 //
 // ★ **设置面（D1/D3）**：module 顶层 `settings` 声明 `on` / `diag`（宿主装载期写进保留域
@@ -124,7 +125,7 @@ import { boolSetting, openConfigDomain, settingDefault } from "./settings.ts";
 import {
     DRAWOBJ_ENTRY_HI,
     DRAWOBJ_ENTRY_LO,
-    DRAWOBJ_GATE_EQ,
+    DRAWOBJ_GATE_WRITE,
 } from "./lib/script-positions.ts";
 
 /**
@@ -173,6 +174,16 @@ const MAX_LOGGED_SLOTS = 12;
 
 /** `fp:draw` 每帧都 fire ⇒ `diag` 档**每 N 帧**一行（⛔ 不是每帧）。 */
 const DIAG_DRAW_EVERY = 60;
+
+/**
+ * `DRAWOBJ.BIN` 静态门 `eq` 的结果落在 **`local-int c` = 第 12 个 int local**。
+ *
+ * ★ 界内判据：DRAWOBJ 的 `local_vars = { 1a 1 1 9 1 1 }` ⇒ `local_integer_1 = 0x1a = 26` 个 int；
+ *   全脚本用到的最大 `local-int` 是 `24` ⇒ `12 < 26` ⇒ `tick.edit.local.set` 的 `index < int_count` 成立。
+ * ★ 为什么是**十进制**：`tools/test/script-map.test.mjs` 只放行常量表文件里的 `0x…` 字面量；
+ *   这是 **guest local 下标**（不是脚本 `pos`），所以按插件级常量写、不塞进位置锚表。
+ */
+const DRAWOBJ_GATE_LOCAL_C = 12;
 
 /**
  * `types`：config 可给 hex 串 `"1f,20"` 或数组（元素 = hex 串或数字）；`ctx.params` 的扁平视图
@@ -266,23 +277,37 @@ let drawAnnounced = false;
 let drawFrames = 0;
 /** 上一次 `fp:draw` 的 `matched/patched`（状态变化才打一行；`""` = 还没打过）。 */
 let lastDrawState = "";
-/** 开关状态（每次 `fp:draw` 从配置重读；静态门 handler 必它决定这一拍要不要 patch）。 */
+/** 开关状态（每次 `fp:draw` 从配置重读；静态门 handler 必它决定这一拍要不要写）。 */
 let enabled = false;
 /** `fp:draw` 的订阅 id（`ctx.at` 失败时是 undefined）。 */
 let drawSub: number | undefined;
 /** 静态门订阅 id（`on=0` ⇒ 撤掉，宿主表里不留订阅）。 */
 let gateSub: number | undefined;
+/** 静态门写回执失败的 warn 是否已经打过（⛔ 不逐拍刷；每次 Run 复位）。 */
+let gateWarned = false;
 
 /**
- * 装 / 撤 **静态门的"到点 + 覆盖"**（v2：一条 `ctx.at` 订阅；覆盖在 handler 里逐拍 `tick.patch`）。
+ * 装 / 撤 **静态门的"到点 + 写 local"**（v2：一条 `ctx.at` 订阅；写 = `tick.edit.local.set`）。
  *
  * `DRAWOBJ` 的静态门第二条腿是 `eq (local-int c) (local-ptr 2) 1`（pos `0x03A0`）—— 它读的 dword 是
  * `eb5c1[map*50 + slot]`（"这个点位触发过"）。未触发的点位读到 0 ⇒ 静态门不过 ⇒ 走动效分支，
  * 而 `flags` 的 bit2=0 又把动效 alpha 清零 ⇒ **画面里什么都看不到**。
  *
- * 本插件在那条指令上装一条订阅：每条命中拍都把 `{localPtrInt: 2} → 1` 作**本拍瞬时覆盖**——指令执行前
- * 写、执行完立刻恢复 ⇒ 静态门通过（画出 `0xFA+type` 的静态纹理），`eb5c1` 的持久值**净变化 0**。
- * ⛔ 不用 `ctx.edit.global.set` 写 `eb5c1`：那是**改存档真值**（用户裁决 2026-11-26）。
+ * ★ **写点 = `eq` 的下一条（`0x03BC` `and (local-int d) (local-int a) (local-int c)`）**：
+ *   `lift_instr_hook` 在**本条指令执行前**触发 ⇒ 挂在 `0x03BC` 上写，`eq`（`0x03A0`）已经执行完、
+ *   `and` 还没读 `c` ⇒ 写进 `c` 的 1 会被 `and` 看到。⛔ 不能挂在 `0x03A0`（原来 patch 的位置）：
+ *   那里写 `c` 会被紧接的 `eq` **立刻覆盖**成真实比较结果（无效）—— 这正是不能再用 patch、
+ *   只能换写点的原因。
+ * ★ **写的是 `frame-local` 的 `c`（`DRAWOBJ_GATE_LOCAL_C` = 12），不是 `eb5c1`**：
+ *   · `c` 在 `DRAWOBJ.BIN` 全文只有 4 处：`0x3A0` 写、`0x3BC` 读、`0x0A74` / `0x0A90` 重新赋值
+ *     ⇒ `0x3BC` 之后到 `0xA74` 之前**没有读者**；
+ *   · 下一次走到 `0x3A0` 时 `eq` 会重写它 ⇒ **不需要"每拍恢复"**，也不存在残留值污染；
+ *   · `local-int` 是**帧内**数组（不是 global、不进存档）⇒ **不污染存档**；`eb5c1` 一个字节都不写。
+ *   ★ 已声明的边界（不是 bug）：帧 local 数组的生命期 / 复用是否清零**未取证**（loader 在 guest 侧）。
+ *     若某脚本复用同一帧槽、且**读 local 12 前不写**，会看到 1。DRAWOBJ 自己每处读都前有写；
+ *     其它脚本读未初始化 local 本来就不可靠。要"零风险"只能回到 patch 机制（已裁决不要）。
+ * ★ **回执**：`tick.edit.local.set` 失败（`bad_target` / `no_key`）只影响这一次 ⇒ **最多 warn 一次**。
+ * ★ `on=0` ⇒ 不装订阅 ⇒ 不写（与今天完全一致）；`enabled` 仍由 `fp:draw`（0x3C）当拍设置。
  *
  * @param ctx RunCtx。
  * @param on 开关状态。
@@ -290,26 +315,36 @@ let gateSub: number | undefined;
 function syncGate(ctx: RunCtx, on: boolean): void {
     if (on === (gateSub !== undefined)) return;
     if (on) {
-        const id = ctx.at({ script: DRAWOBJ_SCRIPT, pos: DRAWOBJ_GATE_EQ }, (tick, next) => {
-            // ★ `enabled` = 本拍 `fp:draw` 从配置读到的开关（同一次 DRAWOBJ 入口先跑 0x003C，再跑
-            //   0x03A0）⇒ 这里与 v1 的"装/撤 hook"等价，但不需要重建订阅表。
-            if (enabled) tick.patch({ localPtrInt: 2 }, 1);
+        const id = ctx.at({ script: DRAWOBJ_SCRIPT, pos: DRAWOBJ_GATE_WRITE }, (tick, next) => {
+            // ★ `enabled` = 本拍 `fp:draw` 从配置读到的开关（同一次 DRAWOBJ 入口先跑 0x003C，再跑 0x03BC）。
+            //   写 `c = 1` ⇒ 下一条 `and` 看到静态门通过；失败只 warn 一次（⛔ 不逐拍刷）。
+            if (enabled) {
+                const receipt = tick.edit.local.set(DRAWOBJ_GATE_LOCAL_C, 1);
+                if (!receipt.applied && !gateWarned) {
+                    gateWarned = true;
+                    log.warn(
+                        `field-points: 静态门 local.set(${DRAWOBJ_GATE_LOCAL_C}) 失败` +
+                            `（code=${receipt.code ?? "none"}）⇒ 本 Run 后续不再逐拍重复告警`,
+                    );
+                }
+            }
             next();
         });
         if (id === undefined) {
-            log.warn(`field-points: 静态门订阅装不上（${DRAWOBJ_SCRIPT} pos=0x${DRAWOBJ_GATE_EQ.toString(16)}）`);
+            log.warn(`field-points: 静态门订阅装不上（${DRAWOBJ_SCRIPT} pos=0x${DRAWOBJ_GATE_WRITE.toString(16)}）`);
             return;
         }
         gateSub = id;
         log.info(
-            `field-points: 静态门订阅已装（${DRAWOBJ_SCRIPT} pos=0x${DRAWOBJ_GATE_EQ.toString(16)} ` +
-                "localPtrInt=2 value=1；每拍本拍覆盖）",
+            `field-points: 静态门订阅已装（${DRAWOBJ_SCRIPT} pos=0x${DRAWOBJ_GATE_WRITE.toString(16)} ` +
+                `local-int ${DRAWOBJ_GATE_LOCAL_C}=1；` +
+                "eq 之后 / and 之前写，下一次 eq 重写）",
         );
         return;
     }
     if (gateSub !== undefined) ctx.off(gateSub);
     gateSub = undefined;
-    log.info("field-points: 静态门订阅已撤（ctx.off；未还原的写按 CAS 结算）");
+    log.info("field-points: 静态门订阅已撤（ctx.off）");
 }
 
 /**
@@ -401,9 +436,9 @@ const plugin = {
     name: "field-point-visible",
     settings: SETTINGS_SPEC,
     start(ctx: RunCtx): void {
-        // ★ 位置表的不变量：静态门必须落在 DRAWOBJ 的入口窗口里（否则那条订阅永远不会命中）。
+        // ★ 位置表的不变量：静态门写点必须落在 DRAWOBJ 的入口窗口里（否则那条订阅永远不会命中）。
         //   这条检查同时把 `DRAWOBJ_ENTRY_HI` 的消费方留在代码里（表本身是生成物，数值不动）。
-        if (!(DRAWOBJ_ENTRY_LO <= DRAWOBJ_GATE_EQ && DRAWOBJ_GATE_EQ < DRAWOBJ_ENTRY_HI)) {
+        if (!(DRAWOBJ_ENTRY_LO <= DRAWOBJ_GATE_WRITE && DRAWOBJ_GATE_WRITE < DRAWOBJ_ENTRY_HI)) {
             ctx.fail("field-points", "静态门 pos 不在 DRAWOBJ 入口窗口里（script-positions.ts 的读数坏了？）");
             return;
         }
@@ -413,7 +448,8 @@ const plugin = {
         drawFrames = 0;
         lastDrawState = "";
         gateSub = undefined;
-        // ★ 装静态门覆盖（`on=0` ⇒ 不装：一条订阅都不进宿主表；与 v1 的 `handle.clear()` 等价）。
+        gateWarned = false;
+        // ★ 装静态门订阅（`on=0` ⇒ 不装：一条订阅都不进宿主表；与 v1 的 `handle.clear()` 等价）。
         syncGate(ctx, settings.on);
         // ★ **唯一**常驻触发面：`fp:draw`（**`DRAWOBJ.BIN` 入口** `DRAWOBJ_ENTRY_LO`），
         //   每次进点位绘制脚本一次 ⇒ 为类型命中的槽补 `50ff9f` 的 bit0。4 处 `call-script 5117`
@@ -423,7 +459,7 @@ const plugin = {
             // ★ 每次 fire 重读 on / diag（D3：设置页 set 之后下一次位置订阅就生效）。
             const now = settingsFor(ctx);
             enabled = now.on;
-            // 静态门覆盖随 `on` 切换（`on=0` ⇒ 撤掉，宿主表里不留订阅）。
+            // 静态门订阅随 `on` 切换（`on=0` ⇒ 撤掉，宿主表里不留订阅）。
             syncGate(ctx, now.on);
             // `on=0` ⇒ 一个 guest global 都不读（只有 start 那一行日志）。`fp:draw` 每帧仍 fire，
             //   但这一支不进来 ⇒ 仍然 0 读。

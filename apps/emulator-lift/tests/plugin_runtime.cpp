@@ -3869,99 +3869,121 @@ void caseTickValidDuringDrain() {
 }
 
 // =====================================================================================
-// S2c-2 · `where` 过滤的五种形态（区间 / 整本脚本 / opcode / mix）
+// S2c-2 · `where` 过滤（`ctx.at` 三形态；区间 / script-only 归 `once` / `waitAny`）
 //
-// 红 = JS 面没放开 / 放开后匹配错 / `hook.list()` 的形状与装进去的不一致：
-//   · `plugin/at-where-range` ：`[lo,hi)` 的四个边界（lo 命中 / hi-1 命中 / hi 不命中 / lo-1 不命中）。
-//   · `plugin/at-where-script`：`{script}` 两不同 pos 都命中；换脚本 ⇒ 0 命中。
+// 红 = JS 面收窄后匹配错 / `once` 的临时条目形状与装进去的不一致 / `hook.list()` 读回错：
+//   · `plugin/at-where-range` ：**`once`** 的 `[lo,hi)` 边界（lo-1 不命中 / lo 命中 / hi-1 命中 / hi 不命中）。
+//   · `plugin/at-where-script`：**`once`** 的 `{script}` 两不同 pos 命中；换脚本 ⇒ 0 命中。
 //   · `plugin/at-where-opcode`：`{opcode:114}` 两条不同 pos 都命中；`{script,opcode}` 只在该脚本；
 //     未提交 pc ⇒ 不命中（⛔ 不编 0）；`hook.list()` 的 form/script/opcode 逐项对。
-//   · `plugin/at-where-mixed` ：同拍三种形态按注册序成一条链（`next()` 顺序 = [1,2,3]）。
+//   · `plugin/at-where-mixed` ：同拍 `{script,pos}` + `{script,opcode}` + `{opcode}` 按注册序成一条链。
 // =====================================================================================
 constexpr std::uint32_t kAtRangeHePos = 0x0107u;  // hi - 1
 constexpr std::uint32_t kAtRangeHiPos = 0x0108u;  // hi（开区间 ⇒ 不命中）
 constexpr std::uint32_t kAtRangeLoMinus1 = 0x00FFu;
 
-// `plugin/at-where-range`：`{script,lo,hi}` = `[lo,hi)` 的四个边界 + `hook.list()` 的形状面逐字段。
+// `plugin/at-where-range`：**`once`** 的 `{script,lo,hi}` = `[lo,hi)` 的四个边界 + `hook.list()` 的形状面逐字段。
+//   ★ 2026-12-10：`ctx.at` 拒绝区间 ⇒ 本用例迁到 `once`；夹具连续武装两条 once ⇒ 仍覆盖四个边界。
 void caseAtWhereRange() {
     lift_test::g_current_case = "plugin/at-where-range";
     Fixture f;
     if (!loadAtChain(f, "where-range")) return;
     LIFT_CHECK(installInstrFrame(f.mem));
-    f.pump();  // start：一条 {script,lo,hi}
+    f.pump();  // start：一条 once {script,lo,hi}
     dumpFail(f);
     LIFT_CHECK(!f.host->failed());
-    const std::vector<lift::InstrHookStatus> hooks = f.host->instrHookList();
+    std::vector<lift::InstrHookStatus> hooks = f.host->instrHookList();
     LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(hooks.size()), 1);
     if (hooks.size() != 1) return;
-    const std::uint32_t h = hooks[0].id;
-    LIFT_CHECK(hooks[0].hook_kind == lift::InstrHookKind::Sub);
+    const std::uint32_t first = hooks[0].id;
+    LIFT_CHECK(hooks[0].hook_kind == lift::InstrHookKind::Once);
     LIFT_CHECK(hooks[0].form == lift::InstrHookForm::Range);
     LIFT_CHECK_EQ_U32(hooks[0].lo, kInstrPos);
     LIFT_CHECK_EQ_U32(hooks[0].hi, kAtRangeHiPos);
     LIFT_CHECK_EQ_U32(hooks[0].pos, 0u);  // 非 Pos 形态：pos 保持 0（form 决定哪个字段有意义）
     LIFT_CHECK(hooks[0].script == "FIELD.BIN");
 
-    // 边界四点：lo-1 ⇒ 0；lo ⇒ 1；hi-1 ⇒ 2；hi ⇒ 仍 2。
+    // 边界四点：lo-1 ⇒ 0（hook 仍在）；lo ⇒ 命中并 resolve/撤掉，`.then` 在那次 drain 里武装第二条。
     dispatchInstr(f, kAtRangeLoMinus1);
-    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(instrHits(h)), 0);
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.host->instrHookList().size()), 1);
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(instrHits(first)), 0);
     dispatchInstr(f, kInstrPos);
-    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(instrHits(h)), 1);
+    hooks = f.host->instrHookList();
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(hooks.size()), 1);
+    if (hooks.size() == 1) LIFT_CHECK(hooks[0].id != first);  // 第二条 once（新句柄）
+    // hi-1 ⇒ 第二条命中并 resolve；hi ⇒ 已没有 hook。
     dispatchInstr(f, kAtRangeHePos);
-    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(instrHits(h)), 2);
+    LIFT_CHECK(f.host->instrHookList().empty());
     dispatchInstr(f, kAtRangeHiPos);
-    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(instrHits(h)), 2);
+    LIFT_CHECK(f.host->instrHookList().empty());
 
-    f.pump();  // onTrigger：写回 handler 的读数（只该跑 2 次）
+    f.pump();  // dump：两条 once 的 now.pos
     dumpFail(f);
     LIFT_CHECK(!f.host->failed());
-    LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutA), 2u);      // whereRan
-    LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutB), kInstrPos);  // 第一次命中的 now.pos
+    LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutA), 2u);           // whereRan：lo + hi-1
+    LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutB), kInstrPos);    // 第一次命中的 now.pos
     LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutC), kAtRangeHePos);// 第二次命中的 now.pos
     LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutN), 2u);
-    // ★ 形状面已在上面（start 之后的 `instrHookList()`）逐字段断言；这里只判 handler 读数。
     LIFT_CHECK(f.host->instrHookList().empty());
 }
 
-// `plugin/at-where-script`：`{script}` = 整本脚本的每条指令；换脚本 ⇒ 0 命中。
+// `plugin/at-where-script`：**`once`** 的 `{script}` = 该脚本的下一条指令；换脚本 ⇒ 不命中。
+//   ★ 2026-12-10：`ctx.at` 拒绝 script-only ⇒ 本用例迁到 `once`；夹具在每条 `.then` 里再武装下一条，
+//   仍覆盖"两个不同 pos 命中 / 换脚本 0 命中 / 换回仍命中"。
 void caseAtWhereScript() {
     lift_test::g_current_case = "plugin/at-where-script";
     Fixture f;
     if (!loadAtChain(f, "where-script")) return;
     LIFT_CHECK(installInstrFrame(f.mem));
-    f.pump();  // start：一条 {script}
+    f.pump();  // start：一条 once {script}
     dumpFail(f);
     LIFT_CHECK(!f.host->failed());
-    const std::vector<lift::InstrHookStatus> hooks = f.host->instrHookList();
+    std::vector<lift::InstrHookStatus> hooks = f.host->instrHookList();
     LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(hooks.size()), 1);
     if (hooks.size() != 1) return;
-    const std::uint32_t h = hooks[0].id;
+    const std::uint32_t first = hooks[0].id;
+    LIFT_CHECK(hooks[0].hook_kind == lift::InstrHookKind::Once);
     LIFT_CHECK(hooks[0].form == lift::InstrHookForm::Script);
     LIFT_CHECK(hooks[0].script == "FIELD.BIN");
     LIFT_CHECK_EQ_U32(hooks[0].pos, 0u);
 
-    // 同一脚本的两条不同指令都命中（整本脚本，不是单点）。
-    dispatchInstr(f, kInstrPos);
-    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(instrHits(h)), 1);
-    dispatchInstr(f, kInstrPos + 0x10u);
-    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(instrHits(h)), 2);
-
     // 换脚本 ⇒ 0 命中（同一个 pos 也不命中：判据是脚本身份，不是位置）。
     LIFT_CHECK(setInstrScript(f, kInstrOtherId));
     dispatchInstr(f, kInstrPos);
-    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(instrHits(h)), 2);
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.host->instrHookList().size()), 1);
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(instrHits(first)), 0);
 
-    // 回到原脚本 ⇒ 又命中（反面自检：上一步不是"整条订阅坏了"）。
+    // 回到原脚本 ⇒ 命中并 resolve；`.then` 在同一 drain 里武装第二条。
+    LIFT_CHECK(setInstrScript(f, kInstrScriptId));
+    dispatchInstr(f, kInstrPos);
+    hooks = f.host->instrHookList();
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(hooks.size()), 1);
+    if (hooks.size() == 1) LIFT_CHECK(hooks[0].id != first);
+
+    // 第二条：同脚本另一个 pos 命中 ⇒ 武装第三条。
+    const std::uint32_t second = hooks.size() == 1 ? hooks[0].id : 0u;
+    dispatchInstr(f, kInstrPos + 0x10u);
+    hooks = f.host->instrHookList();
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(hooks.size()), 1);
+    if (hooks.size() == 1) LIFT_CHECK(hooks[0].id != second);
+
+    // 第三条武装后换脚本 ⇒ 不命中；换回 ⇒ 命中、resolve、表空。
+    const std::uint32_t third = hooks.size() == 1 ? hooks[0].id : 0u;
+    LIFT_CHECK(setInstrScript(f, kInstrOtherId));
+    dispatchInstr(f, kInstrPos);
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.host->instrHookList().size()), 1);
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(instrHits(third)), 0);
     LIFT_CHECK(setInstrScript(f, kInstrScriptId));
     dispatchInstr(f, kInstrPos + 0x20u);
-    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(instrHits(h)), 3);
+    LIFT_CHECK(f.host->instrHookList().empty());
 
     f.pump();
     dumpFail(f);
     LIFT_CHECK(!f.host->failed());
-    LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutA), 3u);          // whereRan
+    LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutA), 3u);            // whereRan
     LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutB), kInstrPos);
     LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutC), kInstrPos + 0x10u);
+    LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutN), 3u);
     LIFT_CHECK(f.host->instrHookList().empty());
 }
 
@@ -4034,22 +4056,26 @@ void caseAtWhereOpcode() {
     LIFT_CHECK(f.host->instrHookList().empty());
 }
 
-// `plugin/at-where-mixed`：同拍 `{script}` + `{script,pos}` + `{opcode}` 按注册序成**一条链**。
+// `plugin/at-where-mixed`：同拍 `{script,pos}` + `{script,opcode}` + `{opcode}` 按注册序成**一条链**。
+//   ★ 2026-12-10：`{script}` 不再是 `ctx.at` 形态 ⇒ 第一条改用同脚本的单点（链序判据不变）。
 void caseAtWhereMixed() {
     lift_test::g_current_case = "plugin/at-where-mixed";
     Fixture f;
     if (!loadAtChain(f, "where-mixed")) return;
     LIFT_CHECK(installInstrFrame(f.mem));
     LIFT_CHECK(putInstrOpcode(f, kInstrPos, kInstrOpcode));
-    f.pump();  // start：按注册序装 {script} → {script,pos} → {opcode}
+    f.pump();  // start：按注册序装 {script,pos} → {script,opcode} → {opcode}
     dumpFail(f);
     LIFT_CHECK(!f.host->failed());
     const std::vector<lift::InstrHookStatus> hooks = f.host->instrHookList();
     LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(hooks.size()), 3);
     if (hooks.size() != 3) return;
-    LIFT_CHECK(hooks[0].form == lift::InstrHookForm::Script);
-    LIFT_CHECK(hooks[1].form == lift::InstrHookForm::Pos);
+    LIFT_CHECK(hooks[0].form == lift::InstrHookForm::Pos);
+    LIFT_CHECK(hooks[1].form == lift::InstrHookForm::Opcode);
     LIFT_CHECK(hooks[2].form == lift::InstrHookForm::Opcode);
+    LIFT_CHECK(hooks[0].script == "FIELD.BIN");
+    LIFT_CHECK(hooks[1].script == "FIELD.BIN");  // {script,opcode}
+    LIFT_CHECK(hooks[2].script.empty());         // {opcode}
     LIFT_CHECK(hooks[0].hook_kind == lift::InstrHookKind::Sub);
     LIFT_CHECK(hooks[1].hook_kind == lift::InstrHookKind::Sub);
     LIFT_CHECK(hooks[2].hook_kind == lift::InstrHookKind::Sub);
@@ -4065,36 +4091,41 @@ void caseAtWhereMixed() {
     f.pump();
     dumpFail(f);
     LIFT_CHECK(!f.host->failed());
-    LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutA), 1u);  // {script} 先跑
-    LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutB), 2u);  // 然后 {script,pos}
+    LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutA), 1u);  // {script,pos} 先跑
+    LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutB), 2u);  // 然后 {script,opcode}
     LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutC), 3u);  // 最后 {opcode}
     LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutN), 3u);
     LIFT_CHECK(f.host->instrHookList().empty());
 }
 
-// `plugin/at-where-big`（S2c-2 复审 F10）：`{script,lo,hi}` 的 `lo/hi > 2^31` 必须**原样**从
+// `plugin/at-where-big`（S2c-2 复审 F10）：**`once`** 的 `{script,lo,hi}` 的 `lo/hi > 2^31` 必须**原样**从
 //   `hook.list()` 读回（uint32 语义；`newInt32` 出口会把 0x90000000 读成负数）。
+//   ★ 2026-12-10：`ctx.at` 拒绝区间 ⇒ 用 `once` 的临时条目（kind=once）重建同一覆盖。
 //   红了 = JS 出口按 int32 截断（`row.lo === 0x90000000` 为 false）。
 void caseAtWhereBig() {
     lift_test::g_current_case = "plugin/at-where-big";
     Fixture f;
     if (!loadAtChain(f, "where-big")) return;
     LIFT_CHECK(installInstrFrame(f.mem));
-    f.pump();  // start：一条大区间订阅（没有任何派发 ⇒ 它的 handler 不该跑）
+    f.pump();  // start：一条 once 大区间（没有任何派发 ⇒ 它的 .then 不该跑）
     dumpFail(f);
     LIFT_CHECK(!f.host->failed());
     const std::vector<lift::InstrHookStatus> hooks = f.host->instrHookList();
     LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(hooks.size()), 1);
     if (hooks.size() != 1) return;
+    LIFT_CHECK(hooks[0].hook_kind == lift::InstrHookKind::Once);
     LIFT_CHECK(hooks[0].form == lift::InstrHookForm::Range);
+    LIFT_CHECK(hooks[0].script == "FIELD.BIN");
     LIFT_CHECK_EQ_U32(hooks[0].lo, 0x90000000u);  // C++ 侧本来就是 uint32
     LIFT_CHECK_EQ_U32(hooks[0].hi, 0x90000010u);
 
     f.pump();
     dumpFail(f);
     LIFT_CHECK(!f.host->failed());
-    LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutN), 0u);           // 没有派发 ⇒ handler 没跑
-    // ★ lo/hi 的 uint32 语义已在上面（C++ 直接读 `instrHookList()`）；JS 里没有 hook.list。
+    LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutN), 0u);  // 没有派发 ⇒ .then 没跑
+    // ★ `once` 没有 handle 可 `ctx.off` ⇒ 用宿主 `finish` 走 Run 收口路径释放临时条目
+    //   （与 `plugin/task-keeps-run` 的收口断言同一条；⛔ 不是"让测试帮忙撤 hook"）。
+    f.host->finish(0, "bye");
     LIFT_CHECK(f.host->instrHookList().empty());
 }
 

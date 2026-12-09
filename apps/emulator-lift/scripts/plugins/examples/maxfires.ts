@@ -12,13 +12,14 @@
 //   · 计数放模块变量（per-plugin 状态），v2 不依赖 ctx.state。
 //
 // 占位值
-//   · script / 区间 / MAX_FIRES 全是占位；真实 `lo < hi`、`script` 含 .BIN。
+//   · script / pos / MAX_FIRES 全是占位；真实 `pos >= 1`、`script` 含 .BIN。
+//   · `ctx.at` 只接受 `{script,pos}` / `{script,opcode}` / `{opcode}`（2026-12-10 起不再接受
+//     `{script,lo,hi}`：窗口内每条指令都跑没有生产消费方；区间等待请用 `ctx.once` / `ctx.waitAny`）。
 
 import type { PluginModule, RunCtx } from "@amayui/lift-plugin";
 
 const SCRIPT = "SC0000.BIN"; // 占位
-const POS_LO = 0x00000000; // 占位：[lo,hi)
-const POS_HI = 0x00000000;
+const POS = 0x00000000; // 占位：单点（真实 pos >= 1）
 
 const MAX_FIRES = 2; // 占位：本文件用 2 让「到量」容易观察
 
@@ -26,7 +27,7 @@ let fires = 0; // 模块变量 = per-plugin 状态
 let subId: number | undefined;
 
 function start(ctx: RunCtx): void {
-    subId = ctx.at({ script: SCRIPT, lo: POS_LO, hi: POS_HI }, (tick, next) => {
+    subId = ctx.at({ script: SCRIPT, pos: POS }, (tick, next) => {
         fires += 1;
         log.info("info", "maxfires: hit " + String(fires) + "/" + String(MAX_FIRES));
 

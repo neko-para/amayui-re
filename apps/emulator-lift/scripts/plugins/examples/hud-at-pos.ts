@@ -9,24 +9,23 @@
 //     和存下来的 RunCtx 的只读查询 + `ctx.off`。UI 状态天然属于 render。
 //
 // v2 新写法
-//   · `ctx.at({script,lo,hi}, handler)`：区间 `[lo,hi)`；一条订阅每次命中都进 handler（没有 mode）。
+//   · `ctx.at({script,pos}, handler)`：**单点**；一条订阅每次命中都进 handler（没有 mode）。
+//     区间 `[lo,hi)` 与 script-only 形态**只归** `ctx.once` / `ctx.waitAny`（`at` 会 TypeError）。
 //   · 模块级数据对象 = per-plugin 状态（v2 不依赖 ctx.state）。
 //   · `render(rctx)` 的鼠标 / hover 用 `rctx.game.mouse()`（这一帧没有读数 ⇒ `undefined`，⛔ 不编 0）。
 //
 // 占位值
-//   · 坐标 / 字号 / 颜色 / 文案全是占位；`lo` / `hi` 是半开区间，真实值必须 `lo < hi`；
-//     `script` 必须是 marker 文件名（含 .BIN）。本文件两个区间都留 0，只为展示形状。
+//   · 坐标 / 字号 / 颜色 / 文案全是占位；`pos` 必须 `>= 1`；
+//     `script` 必须是 marker 文件名（含 .BIN）。本文件两个 pos 都留 0，只为展示形状。
 
 import type { PluginModule, RenderCtx, RunCtx } from "@amayui/lift-plugin";
 
 const HUD_HOVER_ID = "hud:hover"; // render 写的 UI 状态键（模块数据是本文件的主数据面）
 
 const ENTER_SCRIPT = "TITLE.BIN"; // 占位：进屏脚本
-const ENTER_LO = 0x00000000; // 占位：进屏停点区间 [lo,hi)
-const ENTER_HI = 0x00000000;
+const ENTER_POS = 0x00000000; // 占位：进屏的单点位置
 const LEAVE_SCRIPT = "FIELD.BIN"; // 占位：离屏的另一个正向位置
-const LEAVE_LO = 0x00000000;
-const LEAVE_HI = 0x00000000;
+const LEAVE_POS = 0x00000000;
 
 const HUD_ANCHOR_X = 0; // 占位
 const HUD_ANCHOR_Y = 0;
@@ -52,7 +51,7 @@ let enterId: number | undefined;
 let leaveId: number | undefined;
 
 function start(ctx: RunCtx): void {
-    enterId = ctx.at({ script: ENTER_SCRIPT, lo: ENTER_LO, hi: ENTER_HI }, (tick, next) => {
+    enterId = ctx.at({ script: ENTER_SCRIPT, pos: ENTER_POS }, (tick, next) => {
         hud.visible = true;
         hud.title = ""; // 占位：标题
         hud.lines = []; // 占位：正文行
@@ -60,7 +59,7 @@ function start(ctx: RunCtx): void {
         next(); // 继续同点的后续 at handler（没有就只是示范链语义）
     });
 
-    leaveId = ctx.at({ script: LEAVE_SCRIPT, lo: LEAVE_LO, hi: LEAVE_HI }, (tick, next) => {
+    leaveId = ctx.at({ script: LEAVE_SCRIPT, pos: LEAVE_POS }, (tick, next) => {
         hud.visible = false;
         log.info("debug", "hud: leave @" + String(tick.now.pos));
         next();
