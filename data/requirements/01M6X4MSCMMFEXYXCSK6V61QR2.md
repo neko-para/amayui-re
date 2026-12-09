@@ -4,7 +4,7 @@
 - type: bug
 - status: done
 - parent: REQ-01M6XVYA68DQWWMQPY795WPN0Q
-- verify: apps/emulator-lift/tests/d3d9.cpp#d3d9/arena-reclaim-under-other-machine
+- verify: apps/emulator-lift/tests/d3d9.cpp#d3d9/texture-bound-then-guest-release
 - repro: apps/emulator-lift/src/win32-obj/d3d9.cpp#destroyTextureState
 - severity: S3
 - tags: [emulator-lift, d3d9, leak, m2]

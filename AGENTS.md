@@ -241,20 +241,21 @@ CTest 条目每条要 **2 次增量构建**（变异前 + 还原后各一次）+
 ★ **唯一产品臂 = AOT 臂 `amayui-cli`**（源 target 旧名 `emulator-lift-aot`；GUI 产品是 `amayui`，共享 DLL 是 `amayui-core`。构建期把 guest 代码抬升成 LLVM IR 再链进去）；
 构建期工具 `emulator-lift-gen` / `emulator-lift-closure`。
 ★ **解释器 `emulator-lift` 已于 2026-11-16 退役**（用户裁决）：target 与其 6 条 CLI 级 CTest 一起删除，
-`amayui-runtime`（产品静态运行期库）与 `lift-interp` / `lift-session`（解释器，测试面）仍保留（`tests/*` 都用它）。退役的代价（AOT 侧没有端到端断言的几个面）
+`amayui-runtime`（产品静态运行期库）保留；`lift-interp` / `lift-session` 已随 P0b 批次 4
+（2026-12-10）删除（测试面改 `tests/fake_x86.h` 直调夹具）。退役的代价（AOT 侧没有端到端断言的几个面）
 登记在需求单 `REQ-01M7HQ57XV66FZQA5ECGHWD71N` 的 `## 未做` 与派生单里，⛔ 不要把"没有断言"当成"没有缺口"。
 
 
 ### 12.1 落点
 
 - `src/core/` 执行核心与对象原语（`X86` / `Insn` / `exec*` 的纯 helper / `decode*` / 内存 / 句柄 / shim 框架；`decode` 只作诊断）
-- `src/interp/` 解释器语义与 `Machine`（只给测试 / `lift-session`，⛔ 不进产品）
+- `src/interp/` **已删**（P0b 批次 4，2026-12-10；解释器语义只在 AOT 生成物与测试夹具 `tests/fake_x86.h`）
 - `src/host/` 宿主平台（audio / video / present / 光标 / 字体栅格）
 - `src/win32-obj/` guest 可见对象模型（D3D9 / DDraw / DShow / winmm / 窗口）
 - `src/win32-shim/` guest Win32 API 接口层（判据 = **微软文档 + 公开规范**，⛔ 不靠观察）
 - `src/aot/` AOT 执行（`lift_abi` / `aot_run` / `aot_host` / `aot_dispatch`）；生成器在 `src/gen/`
 - `src/entry/` 产品入口 / 配置（`main` / `gui_main` / `runApp` / 配置 / preflight）；GUI 启动器在 `src/gui/`
-- `src/ui/` 游戏内 UI；`src/plugin/` 插件运行时（QJS 宿主 + 注入引擎脚本派发表的 opcode 业务层）；`src/session/` 解释器 feeder
+- `src/ui/` 游戏内 UI；`src/plugin/` 插件运行时（QJS 宿主 + 注入引擎脚本派发表的 opcode 业务层）；`src/session/` **已删**（解释器 feeder，P0b 批次 4）
 - `src/core/lst_index.{h,cpp}` 语料索引（只读视图）
 - `aot/closure.txt` **入库件**（闭包根，3,277 行 + 为什么）；生成物（`.ll` / `.obj` / 派发表 / pin）落 `out/`，⛔ 不入库
 - `docs/` 下每个 `.md` 只写**口径 / 实测 / 偏差**；引擎语义结论走 §6；结构裁决见 `docs/03-emulator/architecture.md`

@@ -4,7 +4,7 @@
 - type: req
 - status: done
 - parent: REQ-01M72GW002QVRSG5J5WJ0KB1KF
-- verify: apps/emulator-lift/tests/input_injection.cpp#present-tail-stamp
+- verify: apps/emulator-lift/tests/input_injection.cpp#input-injection/click-spans-sample
 - tags: [emulator-lift, summary, profile]
 
 ## 一句话

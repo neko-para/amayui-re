@@ -4,7 +4,7 @@
 - type: bug
 - status: done
 - parent: REQ-01M6XVYA68DQWWMQPY795WPN0Q
-- verify: apps/emulator-lift/tests/ddraw.cpp#ddraw/release-owner-not-active
+- verify: apps/emulator-lift/tests/host_services_owns_cpu.cpp#lift-host-services-owns-cpu
 - repro: apps/emulator-lift/src/win32-obj/ddraw_surface.cpp#destroySurfaceState
 - severity: S3
 - tags: [emulator-lift, ddraw, leak, m2]
