@@ -1618,52 +1618,6 @@ add_test(NAME lift-x87-diff COMMAND lift-x87-diff)
 set_tests_properties(lift-x87-diff PROPERTIES SKIP_RETURN_CODE 77)
 
 # =====================================================================================
-# ★ 构建期库内建（v1：静态 CRT 的 `_memcpy` @ 0x004E74B0）的契约测试
-#   判据（`tests/lift_intrinsics.cpp` 头注）：
-#     ① 闸门逐条（n==0 / n<=16 + 4 GiB + committed / `--no-intrinsics` / cpu.mem==nullptr）；
-#     ② helper 与参考 `std::memmove` 逐字节同（size × 对齐 × 重叠）+ 哨兵 + 8 GPR/EFLAGS；
-#     ③ 生成物端到端：闸门 Ok ⇒ EAX=dst / ESP+=4 / callee-saved 不变 / DF=0 / ret 回 [esp]；
-#        闸门拒绝（n=17）⇒ 原函数体，与 `--no-intrinsics` 逐位相同（8 GPR+EFLAGS+insns+内存）。
-#   ★ 缺 clang / 缺执行源 ⇒ 只跑 ①/②（它们不需要生成物），③ 打一行 SKIP。
-#   ★ `add_test` 在最外层（不嵌进任何 if）⇒ 档位 = pure（§12.4）。
-# =====================================================================================
-set(LIFT_INTRINSICS_DIR "${CMAKE_CURRENT_BINARY_DIR}/intrinsics")
-set(LIFT_INTRINSICS_ROOTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/ir/intrinsics_roots.txt")
-if(LIFT_IR_CLANG AND EXISTS "${LIFT_GEN_AGE_EXE}")
-    add_custom_command(
-        OUTPUT "${LIFT_INTRINSICS_DIR}/lift_aot.ll" "${LIFT_INTRINSICS_DIR}/lift_aot.obj"
-               "${LIFT_INTRINSICS_DIR}/lift_table.inc"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${LIFT_INTRINSICS_DIR}"
-        COMMAND $<TARGET_FILE:emulator-lift-gen>
-                --exe "${LIFT_GEN_AGE_EXE}" --roots "${LIFT_INTRINSICS_ROOTS}"
-                --out "${LIFT_INTRINSICS_DIR}/lift_aot.ll"
-                --intrinsics "${LIFT_AOT_INTRINSICS}"
-                --table "${LIFT_INTRINSICS_DIR}/lift_table.inc"
-                --no-close-calls --no-close-stores --no-close-data --no-close-jmptab --no-s7
-        COMMAND ${LIFT_IR_CLANG} -c -O2 ${LIFT_IR_TARGET_FLAGS} -Wno-override-module
-                -o "${LIFT_INTRINSICS_DIR}/lift_aot.obj" "${LIFT_INTRINSICS_DIR}/lift_aot.ll"
-        DEPENDS emulator-lift-gen "${LIFT_INTRINSICS_ROOTS}" "${LIFT_GEN_AGE_EXE}"
-                "${LIFT_AOT_INTRINSICS}"
-        COMMENT "lift-intrinsics: roots + PE -> intrinsics/lift_aot.ll + .obj + table (gate + fallback fixture)"
-        VERBATIM)
-    set_source_files_properties("${LIFT_INTRINSICS_DIR}/lift_aot.obj"
-        PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
-    add_executable(lift-intrinsics tests/lift_intrinsics.cpp "${LIFT_INTRINSICS_DIR}/lift_aot.obj")
-    target_compile_definitions(lift-intrinsics PRIVATE LIFT_INTRINSICS_GEN=1
-        LIFT_INTRINSICS_PE_PATH="${LIFT_GEN_AGE_EXE}" _CRT_SECURE_NO_WARNINGS)
-    target_include_directories(lift-intrinsics PRIVATE "${LIFT_INTRINSICS_DIR}")
-    # ★ 测试源 `#include "lift_table.inc"`（生成物）⇒ 显式文件级依赖（clean build 的并行坑）。
-    set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/tests/lift_intrinsics.cpp"
-        PROPERTIES OBJECT_DEPENDS "${LIFT_INTRINSICS_DIR}/lift_table.inc")
-else()
-    message(STATUS
-        "lift-intrinsics: missing clang or execution source (${LIFT_GEN_AGE_EXE}) => pure gate/helper checks only (generated end-to-end prints SKIP)")
-    add_executable(lift-intrinsics tests/lift_intrinsics.cpp)
-endif()
-target_link_libraries(lift-intrinsics PRIVATE lift-session)
-add_test(NAME lift-intrinsics COMMAND lift-intrinsics)
-
-# =====================================================================================
 # 2026-11-15 · **把 `lift_one` 调用点降到 0** 时新增的 inline 族：两臂差分（`lift-ops-diff`）
 # ★ 判据（红了意味着什么）：`tests/ir/ops_roots.txt` 的每个站点，从同一份受控状态出发，
 #   "生成代码 vs 解释器"逐位相同 —— 8 GPR / EFLAGS / 8 个 x87 槽（double 位型）/ top / tag /

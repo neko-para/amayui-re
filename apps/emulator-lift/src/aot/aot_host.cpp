@@ -37,7 +37,6 @@
 #include "aot/call_diag.h"        // 临时诊断：`LIFT_CALL_DIAG=1`（缺省零输出）
 #include "aot/memcpy_diag.h"      // 临时诊断：`LIFT_MEMCPY_DIAG=1`（缺省零输出）
 #include "core/lift_instrument.h"  // `LIFT_INSTRUMENT`：`dispatch :` / 窗口 profile 的 OFF 档口径
-#include "aot/lift_intrinsics.h"  // 构建期库内建的收口计数（一次性输出）
 #include "host/clipboard.h"     // 剪贴板（切片 3：overlay 的 PROFILE 桥在 profile_end 里写）
 #include "win32-obj/control.h"       // 控制层 Present 闸门 / Context（轻头：⛔ 无 beast / nlohmann）
 #include "core/fault_state.h"   // guest fault 现场（AOT 没有 Machine ⇒ 本臂自己登记；见该头注）
@@ -830,16 +829,6 @@ void AotHost::printRunSummary(const AotRunResult& r, std::FILE* out, bool detail
     // ★ 临时诊断（`LIFT_CALL_DIAG=1`）：库函数候选的 per-function 计数（每窗口一块）。
     //   一次性输出；缺省档 `on()==false` ⇒ 一行都不打。
     call_diag::print(out);
-    // ★ 构建期库内建（v1：`_memcpy`）的**一次性**计数（⛔ 不周期打）。表为空 ⇒ 一行都不打；
-    //   表非空但一条都没走（例如这轮没进到那个 EA）⇒ 三个 0 也打（否则"没生效"与"没调用"分不清）。
-    //   ★ 开发者读数 ⇒ 只给 `--log-level info`（与启动那条 `intrinsics: … table=` 同一个门）。
-    if (detail && pinnedIntrinsicCount() != 0) {
-        const lift::IntrinsicCounters c = lift::intrinsicCounters();
-        std::fprintf(out, "intrinsics: fast=%llu decline=%llu disabled=%llu\n",
-                     static_cast<unsigned long long>(c.fast),
-                     static_cast<unsigned long long>(c.decline),
-                     static_cast<unsigned long long>(c.disabled));
-    }
 }
 
 // =====================================================================================

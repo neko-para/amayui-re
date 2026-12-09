@@ -265,7 +265,7 @@ target_compile_features(plugin PUBLIC cxx_std_20)
 lift_enable_warnings(plugin)
 
 # =====================================================================================
-# `aot`：AOT 执行臂（aot_run / aot_host / aot_feeder / aot_winmm / lift_abi / lift_intrinsics /
+# `aot`：AOT 执行臂（aot_run / aot_host / aot_feeder / aot_winmm / lift_abi /
 # exec_fpu / exec_string / fpu_bridge / 诊断）。
 # ★ `aot_dispatch.cpp` / `call_diag.cpp` **不在**这里：4 个 dispatch 测试各自编它们（各自的
 #   `lift_table.inc`）；产品 DLL 把它们直接列进源。否则会重复定义 / 两份派发表。
@@ -276,7 +276,6 @@ add_library(aot STATIC
     aot/aot_feeder.cpp
     aot/aot_winmm.cpp
     aot/lift_abi.cpp
-    aot/lift_intrinsics.cpp
     aot/exec_fpu.cpp
     aot/exec_string.cpp
     aot/fpu_bridge.cpp

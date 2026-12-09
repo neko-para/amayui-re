@@ -97,7 +97,7 @@ rg -n 'decoder\(' apps/emulator-lift/src/aot/lift_abi.cpp    # 无命中
 | `src/host/` | `audio`、`video/**`、`present*`、`cursor_map` / `window_scale` / `host_cursor`、`font` 栅格、`message_box`、`clipboard`、`bundle_manifest`、`instr_hook` / `budget`、`frame_blit`、`screen_sample` | `host` |
 | `src/win32-obj/` | `d3d9*` / `d3dx9*`、`ddraw_surface`、`dshow/**`、`winmm_context` / `winmm_timers`、`host_window`、`input*`、`control_*` / `pointer_core`、`present_sdl`、`math`、`png_decode`、GDI 字体对象 | `win32-obj` |
 | `src/win32-shim/` | `shims/**`、`register*`、`dynamic_exports`、`time_zone.h` | `win32-shim` |
-| `src/aot/` | `aot_run` / `aot_host` / `aot_feeder` / `aot_winmm`、`lift_abi` / `lift_intrinsics`、`exec_fpu` / `exec_string` / `fpu_bridge`、`call_diag` / `memcpy_diag` / `frame_bucket` / `window_prof` | `aot` |
+| `src/aot/` | `aot_run` / `aot_host` / `aot_feeder` / `aot_winmm`、`lift_abi`、`exec_fpu` / `exec_string` / `fpu_bridge`、`call_diag` / `memcpy_diag` / `frame_bucket` / `window_prof` | `aot` |
 | `src/entry/` | `run_app.*`、`app_config*`、`app_paths.h`、`app_plugin.h`、`export.h`；`main.cpp` 只给 `amayui-cli`、`gui_main.cpp` 只给 `amayui` | `entry`（两个 main 除外） |
 | `src/gui/` | GUI 启动器（`config_ui` / `config_window`） | `amayui` 壳 |
 | `src/ui/` | 游戏内 UI（display list / 光栅 / Present 合成 / 命中 / 脚本接口 / 插件面）+ UI 侧配置模型（`appdata` / `config` / `patch_view` / `intent` / `engine_*`） | `ui` |

@@ -159,10 +159,6 @@ struct AotRunOptions {
     //   `heap` / `stack` / `va` 那几行 + 复跑一次 `--region-log` 就能回答 ⇒ 属噪音。
     //   ★ 形态与 `--frame-log` **同族**：一类读数的 opt-in、⛔ 不是"总开关"（别的 readout 一行不动）。
     bool region_log = false;
-    // ★ `--no-intrinsics`（**缺省 false = 内建开**）：只关**运行期闸门**（A/B 与诊断）。
-    //   IR 里的闸门块 / 快路径**仍然在**（构建期决定）；闸门返回 false ⇒ 回退原 lifted 函数体。
-    //   ⛔ 不是运行期 override：本开关只让一个只读判定改答案，不替换任何执行来源。
-    bool no_intrinsics = false;
     // ★ M2′（2026-11-29）：`--no-shim-clock-fast`（**缺省 false = 快路径开**）。
     //   关掉 ⇒ 派发循环的 shim 分支回退 `lift_shim_id`（同一二进制内的 A/B；IR 不变）。
     //   ★ 唯一判据在 `runtime/shim_clock_fast.h` 的 `clockMsShimFastAllowed`（本字段只是它的

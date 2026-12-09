@@ -13,7 +13,8 @@
 //      由 `aot_dispatch.cpp` 的 `lookupUncounted(ea)` 查表 ⇒ **不回派发循环**。
 //      ⇒ `host_calls`（只有次数，没有 insns）。
 //   实测（整跑窗口，SAVE11→FIELD→20 s→click→2.5 s）：`_memcpy` 派发可见 50,099 次，同一次 run 的
-//   `intrinsics: fast+decline` = 26,721,505 ⇒ **99.81% 的调用只在 ② 上**。⛔ 所以"派发份额"
+//   **当时** gate 计数器（`intrinsics: fast+decline`，2026-12-09 随 gate/do 删除）之和 = 26,721,505
+//   ⇒ **99.81% 的调用只在 ② 上**。⛔ 所以"派发份额"
 //   既不是时间份额、也不是调用总数；两个计数分开打，总和才是 calls。
 //
 // ★ 输出形状（一次性；缺省档一行都没有）：

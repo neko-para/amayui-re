@@ -1,10 +1,14 @@
 # emulator-lift · AOT 构建期**库内建表**（入库件；不是生成物）
 #
 # ## 这是什么
-# 一行一个内建：`lift-gen --intrinsics` 读它，把对应 EA 的**单元根入口**发射成
-#   「带闸门快路径 + 回退到原 lifted 函数体」（与 `rep_bulk` 同一类，⛔ 不是运行期 override）。
-# 闸门 Ok ⇒ 宿主 `memmove` 干完；拒绝 ⇒ `br` 到原入口块（那条路逐字节不变）。
+# 一行一个内建：`lift-gen --intrinsics` 读它，把对应 EA 的**单元根入口**直接发射成宿主
+#   `llvm.memmove` + cdecl 收尾（`EAX = dst` / `ESP += 4` / `ret` 由 IR 写）。
+# ★ 当前机制（2026-12-09 起）：**没有闸门、没有回退路径、没有运行期开关 / 计数器** ——
+#   旧的 `lift_intrinsic_memcpy_gate/do`、`--no-intrinsics`、`IntrinsicWhy`、`kMemcpyFastMaxBytes`
+#   与 `intrinsics:` 读数已整套删除。未提交页 / 越界不再建模（出现就让宿主 fault）。
 # ⛔ 不是"按 EA 开特判"：判据是这张表 + 下面的 FLIRT/反汇编契约，不是"这块慢"。
+# ★ 表只决定"哪些 EA 是 intrinsic 单元根"；发射形状只有一处：
+#   `src/gen/lift_gen_emit.cpp` 的 `emitIntrinsicMemcpyEntry()`（单元根入口 = 唯一进点）。
 #
 # ## 格式（`#` 起注释；字段以空白分隔）
 #   pe-sha256 <16..64 hex>                       本表只对这份 PE 有效（= 所读 PE 的 sha256 **前缀**）
@@ -21,16 +25,19 @@
 #    尾声 `0x4E77F0: mov 0x8(%ebp),%eax; pop esi; pop edi; leave; ret`
 #    ⇒ cdecl；`dst=[esp+4] / src=[esp+8] / n=[esp+12]`；返回 EAX=dst；callee-saved 全恢复；
 #    重叠走 `std; rep movsl; cld`（⇒ 等价 memmove，DF 返回时为 0）。
-# 3. 契约测试：CTest `lift-intrinsics`（闸门逐条 / 哨兵 / 寄存器 / helper vs `memmove` /
-#    开↔关差分）。改这张表或改闸门都会让它红（变异条目见 `tools/mutate-check.mjs`）。
+# 3. 发射形状（构建后自查）：生成物里该 EA 的单元根入口是 `lintr_entry_<EA>`，**只从 `switch`
+#    的根 case 进**；块内是 `call void @llvm.memmove.p0.p0.i32(...)`，随后 `store EAX=dst` /
+#    `store ESP=esp+4` / `ret i32 resume`（`resume` 在 memmove **之后**读 `mem[esp]`）。
+#    ⛔ 没有 gate / 回退块；产物里 `lift_intrinsic` 调用 = 0。
+#    （旧的本内建契约测试 CTest `lift-intrinsics` 已随 gate/do 一起删除。）
 #
 # ## 为什么 v1 只收 `_memcpy`（不按调用点特判）
 # SAVE11 点击后 2.5 s：2,293,913 次、avg 4.39 B、p50=p90=4（99.993% 在 4–7 B 桶；最大 400 KB），
-# 自身 76.6 M insns = 15.0%（33.4 条/次）。快路径的判据**只有形状**（n<=16 + 4 GiB 边界 +
-# committed），不看"这次调用看起来像 4 字节"。
+# 自身 76.6 M insns = 15.0%（33.4 条/次）。收它的判据**只有形状**（静态 CRT 库函数 + cdecl +
+# 单元根），不看"这次调用看起来像 4 字节"：所有 `n` 都直接 `memmove`（**不再有 n<=16 阈值**）。
 #
 # ## 换 PE 时
 # `pe-sha256` 与 EA 必须一起更新；`lift-gen` 会硬校验 ① sha 前缀、② 该 EA 仍是**已发射单元的根**
-# （否则 FATAL —— 防止 PE 变了以后闸门静默失效）。
+# （否则 FATAL —— 防止 PE 变了以后内建静默失效）。
 pe-sha256 1937f08628efcebbf4cdcf8fbb0c066a83b4c579cd9925ca7b441de343d3b134
 ea 0x004E74B0 memcpy cdecl dst=esp+4,src=esp+8,n=esp+12 eax

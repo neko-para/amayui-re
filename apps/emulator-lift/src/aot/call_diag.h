@@ -66,8 +66,9 @@ void noteDispatch(int idx, std::uint32_t ea, std::uint64_t insns, bool n_ok, std
 // ★ S7 宿主调用路径：`lift_dyn`（`lookupUncounted`）里的一次 `EA → 函数` 查找。
 //   为什么必须单独记：2026-11-24 的 D3 之后，`call` 站点发的是普通 `call @lift_dyn` +
 //   return-check（**不回 trampoline**）⇒ 派发循环看不到这些调用。实测（本轮整跑窗口）：
-//   `_memcpy` 的派发可见调用 50,099 次，而同一次 run 的 `intrinsics: fast+decline` = 26,721,505
-//   ⇒ **99.81% 的调用走这条**。⛔ 不把这条与派发计数相加成"份额"，它就是"另一次调用"。
+//   `_memcpy` 的派发可见调用 50,099 次，而同一次 run 的**当时** gate 计数器（`intrinsics:
+//   fast+decline`，2026-12-09 随 gate/do 删除）之和 = 26,721,505 ⇒ **99.81% 的调用走这条**。
+//   ⛔ 不把这条与派发计数相加成"份额"，它就是"另一次调用"。
 void noteHostCall(std::uint32_t ea);
 
 void beginWindow(const char* label);

@@ -42,7 +42,6 @@
 #include "win32-obj/control_input.h"     // 控制层 `click` / `move` 的立即队列（guest 读点上施加）
 #include "core/log.h"              // `--log-level`（缺省 warn；AOT 臂过去没有这个开关）
 #include "core/lift_instrument.h"  // `LIFT_INSTRUMENT=OFF` 档的 `--profile` 响亮拒绝 / 读数口径
-#include "aot/lift_intrinsics.h"  // `--no-intrinsics` + `kMemcpyFastMaxBytes`（启动 readout）
 #include "core/memory.h"           // guest fault 的文本钩子（LIFT_FAULT_DUMP 等）
 #include "entry/present_flags.h"    // `--cursor-warp` / `--sound` 的**唯一**一份判据 + 文案
 #include "win32-obj/present_sdl.h"
@@ -138,7 +137,6 @@ void usage(bool gui) {
         "  --frame-log             每次 Present 打一行帧号 + guest 后缓冲哈希"
         "（缺省关；需要 LIFT_INSTRUMENT=ON 的构建）\n"
         "  --region-log            启动 readout 末尾追加 guest 区域表（缺省关；需 --log-level info）\n"
-        "  --no-intrinsics         关掉构建期库内建闸门（缺省 = 开；只给 A/B 与诊断）\n"
         "  --no-clipboard          不把 profile_end 的结论文本写系统剪贴板（测试 / A/B 用）\n"
         "  --no-shim-import        关掉 B2′ 导入直呼（运行期：每条直呼都退回\"读槽 + trampoline\"，\n"
         "                          执行与改动前等价；生成物不变。A/B 用）\n"
@@ -879,9 +877,6 @@ int runApp(int argc, char** argv, const AppOptions& options) {
         } else if (a == "--region-log") {
             // ★ 启动 readout 末尾的 guest 区域表 28 行（**缺省关**；理由见 `AotRunOptions::region_log`）。
             run_opts.region_log = true;
-        } else if (a == "--no-intrinsics") {
-            // ★ 构建期库内建（v1：`_memcpy`）只关运行期闸门（A/B 与诊断）。缺省 = 开。
-            run_opts.no_intrinsics = true;
         } else if (a == "--no-clipboard") {
             // ★ 2026-12-03：测试 / A/B 不许覆盖用户剪贴板（profile_end 的产品默认仍写）。
             run_opts.no_clipboard = true;
@@ -2225,32 +2220,6 @@ int runApp(int argc, char** argv, const AppOptions& options) {
         std::printf("%s\n", lift::scaleReadoutLine(scale_report).c_str());
     }
     host.printReadout(stdout, run_opts.region_log, readout_detail);
-    // ★ 构建期库内建的**启动 readout**（2026-11-27 默认档清理）：这一趟的二进制到底带了哪几个内建 EA
-    //   （来自 `lift_pin.h` 的已校验列表，⛔ 不在运行期读表文件）是**构建形状回显**，一次 run 里不变
-    //   ⇒ 只在 `--log-level info` 及以上打（收口的 `intrinsics: fast=/decline=/disabled=` 计数同理）。
-    //   `--no-intrinsics` 只关闸门；IR 里的闸门块 / 快路径是构建期决定的 ⇒ 这里如实说 "off"。
-    if (readout_detail) {
-        const std::size_t ni = lift::aot::pinnedIntrinsicCount();
-        std::string line = "intrinsics: ";
-        if (ni == 0) {
-            line += "none（本二进制没有构建期内建表）";
-        } else {
-            line += run_opts.no_intrinsics ? "off(--no-intrinsics)" : "on";
-            line += "  table=";
-            for (std::size_t i = 0; i < ni; ++i) {
-                const lift::aot::AotIntrinsic it = lift::aot::pinnedIntrinsic(i);
-                char b[96];
-                std::snprintf(b, sizeof(b), "%s0x%08X/%s", i == 0 ? "" : ",",
-                              static_cast<unsigned>(it.ea), it.name);
-                line += b;
-            }
-            char b[64];
-            std::snprintf(b, sizeof(b), "  fast-max=%u B  [A/B: --no-intrinsics]",
-                          static_cast<unsigned>(lift::kMemcpyFastMaxBytes));
-            line += b;
-        }
-        std::printf("%s\n", line.c_str());
-    }
     std::fflush(stdout);
 
     // =====================================================================================
