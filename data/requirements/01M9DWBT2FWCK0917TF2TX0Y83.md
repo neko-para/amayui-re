@@ -51,25 +51,13 @@ SAVE23 → FIELD 点击后的第二尖峰与"点击后一簇 5 个绘制帧"在*
 3. `vortex-hud` 的"动态 BIN"也是**启动时** `start()` 里 mount，之后不再变 ⇒ 不构成运行期例外；
    索引在 `startAll` 之后（mount 全部完成、引擎 boot 之前）构建即可。
 
-## 修法（按序）
+## 修法（按序；Phase 1 已落 = `d22a8748`）
 
-1. **形态校验**：从 `AtWhere` 删掉 `{script}` 单键（`plugin.d.ts`）。`pnpm typecheck` 已经包含
-   `apps/emulator-lift/scripts/plugins/tsconfig.json` 与 `examples/tsconfig.json` ⇒ **类型拒绝本身就是门禁**，
-   ⛔ 不再为它加运行期测试（那只是把同一条声明再断一遍）。QuickJS binding 若保留一句运行期拒绝，
-   只为防外部 JS，同样不需要守卫用例。
-2. **启动索引**：`startAll` 之后构建一次 `name → id`（根 + APPEND*.AAI + 已 mount 的 zone-6）；
-   已注册 / 之后注册的 `AtWhere` 在**登记时**解析成 `script_id`，未命中 ⇒ **注册失败**（名字打错不能静默永不命中）。
-   `{script,pos}` / `{script,opcode}` 之后只比 `(id, pos/opcode)`，⛔ 不在 probe 里解析名字。
-3. **删 `{script}` 全指令路径**：`matchEntry` 的 `Script` 分支与 `frameName` 热路径一起消失；
-   `InstrHookStatus` 的 `name_resolves` 只作诊断（正常 0）。
-4. **改 `alchemy-helper`**：删 `ctx.at({script})`；把 mode / hover 读移到已有的
-   `{script,pos:ALCHEMY_SCRIPTLET_JMP_POS}` 与输入读点；面板清屏 / 模式门仍按键或 jmp 拍推进。
-5. **验证（不新增单测）**：AGENTS §16/§18 —— 新增测试默认"不写"；这里没有新的用户可见不变量值得一条永久
-   守卫。验证用已有产品路径：`scenario-save17-alchemy-*` 跑 ALCHEMY（索引解析 / 模式门 / 材料跳转），
-   SAVE23 G0/G1/G2 复跑（卡顿回到 G2 水平，同机交替 ≥3 跑）。`name_resolves` 只作一次性诊断读数，⛔ 不进 test。
-6. **验证**：G0/G1/G2 复跑（命令见 `.tmp/plugin-profile/alchemy-lag-report.md` §1）；
-   期望 G1 ≈ G2；读数写进报告，⛔ 不把单次墙钟当断言。
-
+1. **形态校验（已做）**：`AtWhereAt` 只留 pos/script+opcode/opcode；`at` 注册期拒绝 `{script}` 与 lo/hi，`once`/`waitAny` 保留五形态；`range_too_wide` 上限 0x1000。
+2. **启动索引（未做）**：`startAll` 后构建一次 `name → id`（根 + APPEND*.AAI + 已 mount 的 zone-6）；`AtWhere` 登记时解析成 id，未命中 ⇒ 注册失败；probe 只比 `(id,pos/opcode)`。
+3. **删 `{script}` 全指令路径（未做）**：`matchEntry` 的 `Script` 分支与 `frameName` 热路径消失；`name_resolves` 只作诊断。
+4. **alchemy-helper / field-point（已做）**：删整本订阅，mode/hover 移到 0xD50 + 输入读点；field-point 的 `tick.patch` 改 0x3BC + `edit.local.set(12,1)`。
+5. **验证**：`scenario-save17-alchemy-*` + SAVE23 G0/G1/G2（已跑：G1≈G2，spikeB −3.3%/mid5 −3.8%）；AGENTS §16/§18，不新增单测；`name_resolves` 只作一次性诊断。
 ## 风险
 
 - 启动索引需要一个索引读取器（S4 头 / LZSS 目录 / 区表）；必须用真实安装树 + 合成 zone-6 两种输入各测一次。
