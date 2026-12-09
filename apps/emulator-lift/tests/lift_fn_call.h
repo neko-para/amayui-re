@@ -6,8 +6,9 @@
 //   断言也逐字段读它）。⇒ 每次调用前后各做一次搬运，把"测试账本"与 `cpu.r[]` 对齐。
 //
 // ★ 这**不是**产品路径：产品（`aot_run` / `aot_winmm` / `aot_feeder`）直接传 `&cpu`，
-//   执行期间寄存器写就落在 `cpu.r[]` 上，没有镜像、没有搬运。`LiftRegs` / 搬运函数在 product
-//   侧只剩"装配前的初始现场"与 helper 的非别名契约（§3.5 的裁决），⛔ 不要把它当成第二份状态。
+//   执行期间寄存器写就落在 `cpu.r[]` 上，没有镜像、没有搬运。P1b 起 helper 也只收 `cpu`
+//   （寄存器现场就是 `cpu.r[]`）⇒ `LiftRegs` / 搬运函数在 product 侧只剩"装配前的初始现场"，
+//   ⛔ 不要把它当成第二份状态。
 //
 // ★ 用法：把 `f(&regs, mem, ea, &cpu)` 换成 `lift_test::callLifted(f, regs, mem, ea, cpu)`。
 #pragma once

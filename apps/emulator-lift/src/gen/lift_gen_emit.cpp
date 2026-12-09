@@ -15,7 +15,9 @@
 //   · 语义不变：`%st` 只在"宿主可观察点"被读（宿主调用入口 / `ret` 回 trampoline / `br` 进下一个
 //     IR 块 / 原子闸的停机冷块），这些点之前一律 `flushRegs()`；缓存**跨块作废**（每个 `bb_<EA>`
 //     开头清空 —— 否则会用到不支配本块的值 ⇒ 非法 IR）。
-//   · 宿主调用会**整块回读** `LiftRegs`（`lift_shim` 等）⇒ 调用后缓存**整份失效**。
+//   · 宿主调用可能改写 `cpu.r[]`（= `%st` 指向的那块内存；`lift_shim` 等）⇒ 调用后缓存**整份失效**。
+//     ★ P1b 起 helper 不再收 `st`、也**不再**"整块回读 `LiftRegs`" —— 它们直接改 `cpu.r[]`，
+//     而 `%st` 就是同一块内存 ⇒ 缓存失效的原因不变（宿主可观察点），少掉的只是搬运本身。
 //   · EFLAGS 走**同一个**缓存槽（下标 8 = `%st+32`），但**六位不再逐条整字物化**（S3）：
 //     六位各有一个三态槽（`Slot::FromBase` / `Value` / `Poison`），写者只**交付**（`deliverBit`）
 //     该算的位、按位**生产者**只发 mask 里的语句，唯一出口 `materialize(mask)` 把 lazy 位并进
@@ -1163,7 +1165,7 @@ bool insnHostCall(const Insn& in) {
     if (in.op == Op::Call) return true;                   // 宿主 call / shim / lift_dyn
     if (in.rep != 0 && (in.op == Op::Movs || in.op == Op::Stos || in.op == Op::Scas ||
                         in.op == Op::Cmps))
-        return true;  // @lift_rep_bulk（liftRegsToCpu 读整份 %st）
+        return true;  // @lift_rep_bulk（宿主直接读写 cpu.r[]，= `%st` 指向的那块内存）
     return false;
 }
 
@@ -4700,22 +4702,22 @@ void FnEmit::emitCall(const Insn& in) {
                 !reg_hit && structure_.peek_direct_imports.count(import_index) != 0;
             if (peek_direct_hit) {
                 add(r + " = call i32 @lift_peek_direct(i32 " + i32c(import_index) + ", i32 " +
-                    i32c(slot_ea) + ", ptr %st, ptr %cpu)");
+                    i32c(slot_ea) + ", ptr %cpu)");
                 stats_->used_lift_peek_direct = true;
                 ++stats_->s7_call_peek_direct;
             } else if (clock_direct_hit) {
                 add(r + " = call i32 @lift_clock_ms_direct(i32 " + i32c(import_index) + ", i32 " +
-                    i32c(slot_ea) + ", i32 " + dyn + ", ptr %st, ptr %cpu)");
+                    i32c(slot_ea) + ", i32 " + dyn + ", ptr %cpu)");
                 stats_->used_lift_clock_ms_direct = true;
                 ++stats_->s7_call_clock_direct;
             } else if (reg_hit) {
                 add(r + " = call i32 @lift_shim_reg(i32 " + i32c(import_index) + ", i32 " +
-                    i32c(slot_ea) + ", i32 " + dyn + ", ptr %st, ptr %cpu)");
+                    i32c(slot_ea) + ", i32 " + dyn + ", ptr %cpu)");
                 stats_->used_lift_shim_reg = true;
                 ++stats_->s7_call_import_reg;
             } else {
                 add(r + " = call i32 @lift_shim_import(i32 " + i32c(import_index) + ", i32 " +
-                    i32c(slot_ea) + ", ptr %st, ptr %cpu)");
+                    i32c(slot_ea) + ", ptr %cpu)");
                 stats_->used_lift_shim_import = true;
                 ++stats_->s7_call_import;
             }
@@ -4728,7 +4730,7 @@ void FnEmit::emitCall(const Insn& in) {
         //   （D53 判据 4 与 D4 放宽的论证都建立在这件事上）。旧标记是错的，已撤回。
         //   ⛔ 不要动 `lift_dyn` **内部**的 `return fn(...)`（那才是真尾调用，见 lift_abi.cpp）。
         const std::string r = tmp();
-        add(r + " = call i32 @lift_dyn(ptr %cpu, ptr %st, i32 " + dyn + ")");
+        add(r + " = call i32 @lift_dyn(ptr %cpu, i32 " + dyn + ")");
         stats_->used_lift_dyn = true;
         ++stats_->s7_call_lift_dyn;
         // `lift_dyn` 内部的 `return fn(cpu, mem, ea)` 是真尾调用（P1a：入口自派生 `%st`）⇒ 目标正常 `ret` 时
@@ -4776,7 +4778,7 @@ void FnEmit::emitJcc(const Insn& in) {
     //   块尾的 `blockExitGprMask` 已经按同一掩码写过一次 ⇒ 这里通常是空操作。
     flushBlockExit({target, fall}, gprFlushMaskForJcc(target, fall));
     // ★ D2（2026-11-24）：两个臂**各自**判"要不要走尾巴调用"——形态 / 参数 / 返回值与静态 `jmp`
-    //   完全相同（`emitTailCallTo`：`%r = tail call i32 @lift_cc_<owner>(%st, %mem, <目标 EA>, %cpu)`
+    //   完全相同（`emitTailCallTo`：`%r = tail call i32 @lift_cc_<owner>(ptr %cpu, ptr %mem, i32 <目标 EA>)`
     //   + `ret i32 %r`），判据见 `tailCallEdge`。为什么可以：guest `jcc` 的"跳成功"与 `jmp` 是同
     //   一件事（`eip := 目标`，不压返回地址）⇒ 尾巴调用后目标最终 `ret i32` 回到我们的 caller，
     //   就是 trampoline 下一步要做的那件事；跳失败那一支（`fall`）同理。
@@ -4844,7 +4846,7 @@ void FnEmit::emitTerminator(const Insn& in) {
                     break;
                 }
                 const std::string r = tmp();
-                add(r + " = tail call i32 @lift_dyn(ptr %cpu, ptr %st, i32 " + target + ")");
+                add(r + " = tail call i32 @lift_dyn(ptr %cpu, i32 " + target + ")");
                 add("ret i32 " + r);
                 stats_->used_lift_dyn = true;
                 ++stats_->s7_jmp_lift_dyn;
@@ -5784,7 +5786,7 @@ void FnEmit::emitDivIdiv(const Insn& in) {
 // 串操作：逐行照 `exec_string.cpp:219-304`（`execString`）。
 //   · `movs`/`stos`（**带 `rep`**）：先在**解码那一层**认出"这是 `rep movs*` / `rep stos*`"
 //     （`in.rep != 0 && (in.op == Movs || in.op == Stos)`；`F3 A4/A5/AA/AB` 解码后就是这两个 op）
-//     ⇒ 发**一次** `@lift_rep_bulk(ptr %cpu, ptr %st, i32 <EA>, i32 <kind>, i32 <size>)`：
+//     ⇒ 发**一次** `@lift_rep_bulk(ptr %cpu, i32 <EA>, i32 <kind>, i32 <size>)`：
 //     `true` = 闸门放行、整段已搬完（跳过逐元素 IR）；`false` = 闸门拒绝 ⇒ 落回下面那对
 //     **真实 IR 循环**（DF 正向 / 反向各一份 ⇒ 正向那份本来指望 `LoopIdiomRecognize` 认成 memcpy）。
 //     ★ 判据不在发射器里：闸门**唯一真源** = `runtime/rep_bulk.h` 的 `repBulkPlan`，执行 = 同一个
@@ -5883,7 +5885,7 @@ void FnEmit::emitString(const Insn& in) {
         const std::string handled = tmp();
         const std::string slow = "st_slow_" + id, done = "st_done_" + id;
         syncBeforeHostCall();  // ★ 宿主调用前：挂账 tick 结算 + 脏寄存器物化（`%st` 才是最新）
-        add(handled + " = call i1 @lift_rep_bulk(ptr %cpu, ptr %st, i32 " + i32c(in.ea) + ", i32 " +
+        add(handled + " = call i1 @lift_rep_bulk(ptr %cpu, i32 " + i32c(in.ea) + ", i32 " +
             (in.op == Op::Stos ? "1" : "0") + ", i32 " + std::to_string(size) + ")");
         stats_->used_rep_bulk = true;
         ++stats_->rep_bulk_sites;
@@ -9252,7 +9254,7 @@ std::string emitPrologue(const GenClosureStats& closure, const GenEmitStats* sta
     //   ⚠ 声明**无属性**（⛔ `argmemonly` / `readnone` / `nounwind`）：它经由 `cpu->mem` 读写 guest 内存
     //   （"参数里**存的**指针"那一层），与 `lift_one` / `lift_x87_sem` 同一条理由；它还会推进
     //   ECX/ESI/EDI 并把 `rep_bulk_hits/declines` 记进 `cpu`。给属性 = 允许 LLVM 重排/删掉访存。
-    if (stats->used_rep_bulk) text += "declare i1 @lift_rep_bulk(ptr, ptr, i32, i32, i32)\n";
+    if (stats->used_rep_bulk) text += "declare i1 @lift_rep_bulk(ptr, i32, i32, i32)\n";
     // ★ 构建期库内建（v1：`_memcpy`）：单元根入口直接发 `llvm.memmove`（⛔ 无 gate/do 两个宿主入口）。
     //   这里只按需补 `llvm.memmove` 的 `declare`（`argmemonly` 语义由 LLVM 内建定义给出）。
     if (stats->used_intrinsic_memcpy) {
@@ -9274,33 +9276,33 @@ std::string emitPrologue(const GenClosureStats& closure, const GenEmitStats* sta
         text += "declare <16 x i8> @llvm.usub.sat.v16i8(<16 x i8>, <16 x i8>)\n";
         text += "declare <8 x i16> @llvm.usub.sat.v8i16(<8 x i16>, <8 x i16>)\n";
     }
-    // ★ S7（D53）：`lift_dyn(cpu, st, ea)` = 查派发表 + 尾调用进目标（实现见 `runtime/lift_abi.cpp`）。
+    // ★ S7（D53）：`lift_dyn(cpu, ea)` = 查派发表 + 尾调用进目标（实现见 `runtime/lift_abi.cpp`）。
     //   ⚠ 声明**无属性**（⛔ `argmemonly` / `noalias` / `readnone`）：它经由 `cpu->mem` 读写
     //   guest 内存（"参数里**存的**指针"那一层），与 `lift_one` 同一条理由 —— 一上属性就是
     //   静默数据损坏的许可。
-    if (stats->used_lift_dyn) text += "declare i32 @lift_dyn(ptr, ptr, i32)\n";
-    // ★ B2′（2026-11-29）：`lift_shim_import(import_index, slot_ea, st, cpu)` —— AOT 在 `call [IAT 槽]`
+    if (stats->used_lift_dyn) text += "declare i32 @lift_dyn(ptr, i32)\n";
+    // ★ B2′（2026-11-29）：`lift_shim_import(import_index, slot_ea, cpu)` —— AOT 在 `call [IAT 槽]`
     //   站点**直呼**的那条宿主调用（实现见 `runtime/lift_abi.cpp`；判定顺序见 `lift_abi.h`）。
     //   ⚠ 声明**无属性**（⛔ `argmemonly` / `readnone` / `nounwind`）：它经由 `cpu->mem` 读写 guest
     //   内存（"参数里**存的**指针"那一层），并且会改 `cpu` 的 EAX/ESP/EIP 与计数器 ⇒ 与
     //   `lift_dyn` / `lift_one` 同一条理由，一上属性就是静默数据损坏的许可。
     if (stats->used_lift_shim_import)
-        text += "declare i32 @lift_shim_import(i32, i32, ptr, ptr)\n";
-    // ★ A（2026-11-30）：`lift_shim_reg(import_index, slot_ea, regv, st, cpu)` —— 寄存器来源的
+        text += "declare i32 @lift_shim_import(i32, i32, ptr)\n";
+    // ★ A（2026-11-30）：`lift_shim_reg(import_index, slot_ea, regv, cpu)` —— 寄存器来源的
     //   导入直呼（`mov r32,[槽]` + `call r`；实现见 `runtime/lift_abi.cpp`）。同样**无属性**：
     //   它经由 `cpu->mem` 读槽，失败时会转 `lift_dyn`（读内存 + 改 cpu 状态）。
     if (stats->used_lift_shim_reg)
-        text += "declare i32 @lift_shim_reg(i32, i32, i32, ptr, ptr)\n";
-    // ★ direct-clock（2026-11-30）：`lift_clock_ms_direct(import_index, slot_ea, regv, st, cpu)` ——
+        text += "declare i32 @lift_shim_reg(i32, i32, i32, ptr)\n";
+    // ★ direct-clock（2026-11-30）：`lift_clock_ms_direct(import_index, slot_ea, regv, cpu)` ——
     //   A 站点表里 `ClockMs` 子集的直呼（实现见 `runtime/lift_abi.cpp`）。同样**无属性**：
     //   它经由 `cpu->mem` 读槽、写 `cpu` 的 EAX/ESP/EIP，失败时转 `lift_dyn`。
     if (stats->used_lift_clock_ms_direct)
-        text += "declare i32 @lift_clock_ms_direct(i32, i32, i32, ptr, ptr)\n";
-    // ★ Peek direct（2026-11-30）：`lift_peek_direct(import_index, slot_ea, st, cpu)` —— 绝对槽
+        text += "declare i32 @lift_clock_ms_direct(i32, i32, i32, ptr)\n";
+    // ★ Peek direct（2026-11-30）：`lift_peek_direct(import_index, slot_ea, cpu)` —— 绝对槽
     //   站点里 `PeekDirect` 子集的直呼（实现见 `runtime/lift_abi.cpp`）。同样**无属性**：
     //   它经由 `cpu->mem` 读槽、写 `cpu` 的 EAX/ESP/EIP，并可能执行 shim 体。
     if (stats->used_lift_peek_direct)
-        text += "declare i32 @lift_peek_direct(i32, i32, ptr, ptr)\n";
+        text += "declare i32 @lift_peek_direct(i32, i32, ptr)\n";
     // ★ 脚本派发点的宿主钩子（`aot_hook_ea.h` 的 3 个 EA）：无属性（读写 `cpu->mem` 那一层）。
     if (stats->used_instr_hook) text += "declare void @lift_instr_hook(ptr)\n";
     // ★ 插件私有 opcode `0x3F2` 的一次性安装（`core/plugin_opcode_ea.h` 的 `kPluginOpcodeInitEa`）：

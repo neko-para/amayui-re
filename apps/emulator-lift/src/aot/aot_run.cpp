@@ -954,7 +954,7 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
                 !clock_fast && lift::peekShimFastAllowed(cpu_, def, trace_on, opts.no_shim_peek_fast);
             const std::uint32_t next = clock_fast ? lift::liftClockMsShimFast(cpu_, *def)
                                         : peek_fast ? lift::liftPeekShimFast(cpu_, *def)
-                                                    : ::lift_shim_id(shim_id1, ea, liftRegsView(cpu_), &cpu_);
+                                                    : ::lift_shim_id(shim_id1, ea, &cpu_);
             if constexpr (lift::kInstrument) {
                 if (shim_timed) {
                     const std::uint64_t shim_dt = windowNowNs() - shim_wall_t0;
@@ -980,7 +980,8 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
             if constexpr (lift::kInstrument) {
                 if (frame_readout_wanted_) logPresentedFrames();
             }
-            // `lift_shim` 自己把整块状态回读进了 `*st`；`cpu_` 与它一致（同一次调用里同步过）。
+            // `lift_shim` / 两条直呼快路径改的就是 `cpu_`（P1b 后没有 `*st`：`%st` 与 `cpu_.r[]`
+            // 是同一块内存）⇒ 这里的 `cpu_` 就是刚执行完那次调用的现场。
             if (!cpu_.running) {
                 classifyShimStop(shim_id1, r);
                 break;

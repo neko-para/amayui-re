@@ -3,7 +3,7 @@
 // ★ 判据（红了意味着什么）：
 //   ① **IR 形状**（合成 `GenComponent`；不读 PE / 不用 clang）：
 //      · `ir-hit`：`mov ebx,[slot]` → `call ebx` ⇒ `call i32 @lift_shim_reg(i32 idx, i32 slot_ea,
-//        i32 %regv, ptr %st, ptr %cpu)` + `declare`，且**不发** `@lift_dyn`；
+//        i32 %regv, ptr %cpu)` + `declare`，且**不发** `@lift_dyn`；
 //      · `ir-kill`：中间插 `xor ebx,ebx` ⇒ **不**发 `@lift_shim_reg`（走 `lift_dyn`）。
 //        ★ 这是"must 格清位"的**唯一文本判据**：运行期闸门会把语义错误悄悄兜成"能跑、没收益"，
 //          任何差分 / 指纹都看不见 ⇒ 只有这条断言抓得住"xor 之后还直呼导入"。
@@ -11,7 +11,7 @@
 //        且两条导入直呼都不出现（`@lift_shim_import` / `@lift_shim_reg` 均为 0 次）。
 //   ② **运行期闸门**（合成 `PeImage` + 真 `bind()`）：
 //      · `regv == slot == stub` ⇒ 返回 stub、`generic++`、**不**转 `lift_dyn`；
-//      · `regv != slot` / 槽被改写 / idx 越界 / 关档 ⇒ 失败 ⇒ **唯一**回退 `lift_dyn(cpu, st, regv)`
+//      · `regv != slot` / 槽被改写 / idx 越界 / 关档 ⇒ 失败 ⇒ **唯一**回退 `lift_dyn(cpu, regv)`
 //        （本夹具把 `liftDynLookup` 设成假的：返回已知值并记录收到的 EA）。
 //      ★ "命中"与"回退值恰好等于 stub"必须由 `hit` 标志区分 —— 本用例的 (b) 就是 `regv` = 另一个桩。
 //   ③ **must 格的分析口径**（`analyzeStructure`）：
@@ -247,7 +247,7 @@ void caseIrShape() {
     const std::string ir_hit = emitOne(hit_comps, mkStructureFrom(hit_comps, hit_sr), &st_hit);
     const std::string hit_call = "call i32 @lift_shim_reg(i32 7, i32 4563136, i32 %";
     LIFT_CHECK(ir_hit.find(hit_call) != std::string::npos);
-    LIFT_CHECK(ir_hit.find("declare i32 @lift_shim_reg(i32, i32, i32, ptr, ptr)") !=
+    LIFT_CHECK(ir_hit.find("declare i32 @lift_shim_reg(i32, i32, i32, ptr)") !=
                std::string::npos);
     LIFT_CHECK(ir_hit.find("@lift_dyn") == std::string::npos);
     LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(st_hit.s7_call_import_reg), 1);
@@ -263,7 +263,7 @@ void caseIrShape() {
     const std::string ir_kill = emitOne(kill_comps, mkStructureFrom(kill_comps, kill_sr), &st_kill);
     LIFT_CHECK(ir_kill.find("@lift_shim_reg") == std::string::npos);
     LIFT_CHECK(ir_kill.find("@lift_shim_import") == std::string::npos);
-    LIFT_CHECK(ir_kill.find("call i32 @lift_dyn(ptr %cpu, ptr %st, i32 ") != std::string::npos);
+    LIFT_CHECK(ir_kill.find("call i32 @lift_dyn(ptr %cpu, i32 ") != std::string::npos);
     LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(st_kill.s7_call_import_reg), 0);
     LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(st_kill.s7_call_lift_dyn), 1);
 
@@ -280,7 +280,7 @@ void caseIrShape() {
     LIFT_CHECK(ir_off == ir_none);
     LIFT_CHECK(ir_off.find("@lift_shim_reg") == std::string::npos);
     LIFT_CHECK(ir_off.find("@lift_shim_import") == std::string::npos);
-    LIFT_CHECK(ir_off.find("call i32 @lift_dyn(ptr %cpu, ptr %st, i32 ") != std::string::npos);
+    LIFT_CHECK(ir_off.find("call i32 @lift_dyn(ptr %cpu, i32 ") != std::string::npos);
     LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(st_off.s7_call_import_reg), 0);
 
     std::printf("IR: hit shim_reg=%zu dyn=%zu / kill dyn=%zu / off==none=%d\n",
@@ -398,7 +398,6 @@ void caseRuntimeGate() {
     // `lift_dyn` 的查找：假的（返回已知值 + 记录 EA）。失败回退必须走到这里。
     lift::liftDynLookup = &fakeDynLookup;
     lift::X86& cpu = m.cpu();
-    LiftRegs regs{};
 
     // ---- (a) regv == slotv == stub ⇒ 命中：返回 stub，不转 lift_dyn ----
     m.mem().wr32(slot0, d0->stub_ea);
@@ -406,7 +405,7 @@ void caseRuntimeGate() {
     g_dyn_calls = 0;
     g_dyn_ea = 0;
     lift::ShimImportReadout r0 = lift::shimImportReadout();
-    const std::uint32_t hit = ::lift_shim_reg(0u, slot0, d0->stub_ea, &regs, &cpu);
+    const std::uint32_t hit = ::lift_shim_reg(0u, slot0, d0->stub_ea, &cpu);
     const lift::ShimImportReadout r1 = lift::shimImportReadout();
     LIFT_CHECK_EQ_U32(hit, d0->stub_ea);
     LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(r1.generic - r0.generic), 1);
@@ -417,7 +416,7 @@ void caseRuntimeGate() {
     g_dyn_calls = 0;
     g_dyn_ea = 0;
     r0 = lift::shimImportReadout();
-    const std::uint32_t fb1 = ::lift_shim_reg(0u, slot0, d1->stub_ea, &regs, &cpu);
+    const std::uint32_t fb1 = ::lift_shim_reg(0u, slot0, d1->stub_ea, &cpu);
     const lift::ShimImportReadout r2 = lift::shimImportReadout();
     LIFT_CHECK_EQ_U32(fb1, kFakeDynValue);
     LIFT_CHECK_EQ_U32(g_dyn_ea, d1->stub_ea);  // 回退目标 = regv，不是槽值 / 不是 idx 的桩
@@ -430,7 +429,7 @@ void caseRuntimeGate() {
     g_dyn_calls = 0;
     g_dyn_ea = 0;
     r0 = lift::shimImportReadout();
-    const std::uint32_t fb2 = ::lift_shim_reg(0u, slot0, d0->stub_ea, &regs, &cpu);
+    const std::uint32_t fb2 = ::lift_shim_reg(0u, slot0, d0->stub_ea, &cpu);
     const lift::ShimImportReadout r3 = lift::shimImportReadout();
     LIFT_CHECK_EQ_U32(fb2, kFakeDynValue);
     LIFT_CHECK_EQ_U32(g_dyn_ea, d0->stub_ea);
@@ -442,7 +441,7 @@ void caseRuntimeGate() {
     g_dyn_calls = 0;
     g_dyn_ea = 0;
     r0 = lift::shimImportReadout();
-    const std::uint32_t fb3 = ::lift_shim_reg(999u, slot0, d0->stub_ea, &regs, &cpu);
+    const std::uint32_t fb3 = ::lift_shim_reg(999u, slot0, d0->stub_ea, &cpu);
     const lift::ShimImportReadout r4 = lift::shimImportReadout();
     LIFT_CHECK_EQ_U32(fb3, kFakeDynValue);
     LIFT_CHECK_EQ_U32(g_dyn_ea, d0->stub_ea);
@@ -454,7 +453,7 @@ void caseRuntimeGate() {
     g_dyn_calls = 0;
     g_dyn_ea = 0;
     r0 = lift::shimImportReadout();
-    const std::uint32_t fb4 = ::lift_shim_reg(0u, slot0, d0->stub_ea, &regs, &cpu);
+    const std::uint32_t fb4 = ::lift_shim_reg(0u, slot0, d0->stub_ea, &cpu);
     const lift::ShimImportReadout r5 = lift::shimImportReadout();
     lift::liftShimImportOff = false;
     LIFT_CHECK_EQ_U32(fb4, kFakeDynValue);
@@ -486,7 +485,7 @@ void caseDirectIrShape() {
     const std::string ir_direct = emitOne(comps, direct, &st_direct);
     LIFT_CHECK(ir_direct.find("call i32 @lift_clock_ms_direct(i32 7, i32 4563136, i32 %") !=
                std::string::npos);
-    LIFT_CHECK(ir_direct.find("declare i32 @lift_clock_ms_direct(i32, i32, i32, ptr, ptr)") !=
+    LIFT_CHECK(ir_direct.find("declare i32 @lift_clock_ms_direct(i32, i32, i32, ptr)") !=
                std::string::npos);
     LIFT_CHECK(ir_direct.find("@lift_shim_reg") == std::string::npos);
     LIFT_CHECK(ir_direct.find("@lift_dyn") == std::string::npos);
@@ -582,9 +581,9 @@ void casePeekDirectIrShape() {
     lift_test::g_current_case = "lift-shim-import-reg/peek-direct-ir-hit";
     GenEmitStats st_direct;
     const std::string ir_direct = emitOne(comps, direct, &st_direct);
-    LIFT_CHECK(ir_direct.find("call i32 @lift_peek_direct(i32 7, i32 4563136, ptr %st, ptr %cpu)") !=
+    LIFT_CHECK(ir_direct.find("call i32 @lift_peek_direct(i32 7, i32 4563136, ptr %cpu)") !=
                std::string::npos);
-    LIFT_CHECK(ir_direct.find("declare i32 @lift_peek_direct(i32, i32, ptr, ptr)") !=
+    LIFT_CHECK(ir_direct.find("declare i32 @lift_peek_direct(i32, i32, ptr)") !=
                std::string::npos);
     LIFT_CHECK(ir_direct.find("@lift_shim_import") == std::string::npos);
     LIFT_CHECK(ir_direct.find("@lift_dyn") == std::string::npos);
@@ -745,7 +744,11 @@ void caseDirectRuntime() {
     const std::uint64_t cc0 = lift::shimCallCount(*d0);
     LiftRegs regs_a{};
     reset(regs_a);
-    const std::uint32_t ret_a = ::lift_shim_id(d0->id + 1u, d0->stub_ea, &regs_a, &cpu);
+    // ★ P1b：helper 不再收 `st` ⇒ 测试账本（`LiftRegs` 镜像）由调用方自己物化 / 回读
+    //   （与 `tests/lift_fn_call.h` 的 `callLifted` 同口径；旧 `liftShimCommon` 的非别名分支同序）。
+    lift::liftRegsToCpu(regs_a, cpu);
+    const std::uint32_t ret_a = ::lift_shim_id(d0->id + 1u, d0->stub_ea, &cpu);
+    lift::liftCpuToRegs(cpu, regs_a);
     const CpuSnap snap_a = snapOf(cpu, regs_a);
     const std::uint32_t mem_a = m.mem().rd32(kDirectMarkerEa);
     const std::uint32_t stack_a = m.mem().rd32(stack_ea);
@@ -754,8 +757,9 @@ void caseDirectRuntime() {
     reset(regs_b);
     const lift::ShimImportReadout rb0 = lift::shimImportReadout();
     lift::guestToken().arm(false);  // 令牌判据：direct 仍必须取 GuestToken
-    const std::uint32_t ret_b =
-        ::lift_clock_ms_direct(0u, slot0, d0->stub_ea, &regs_b, &cpu);
+    lift::liftRegsToCpu(regs_b, cpu);
+    const std::uint32_t ret_b = ::lift_clock_ms_direct(0u, slot0, d0->stub_ea, &cpu);
+    lift::liftCpuToRegs(cpu, regs_b);
     LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(lift::guestToken().violations()), 0);
     lift::guestToken().disarm();
     const lift::ShimImportReadout rb1 = lift::shimImportReadout();
@@ -785,7 +789,9 @@ void caseDirectRuntime() {
         g_dyn_calls = 0;
         g_dyn_ea = 0;
         const lift::ShimImportReadout r0 = lift::shimImportReadout();
-        const std::uint32_t got = ::lift_clock_ms_direct(idx, slot, regv, &regs, &cpu);
+        lift::liftRegsToCpu(regs, cpu);
+        const std::uint32_t got = ::lift_clock_ms_direct(idx, slot, regv, &cpu);
+        lift::liftCpuToRegs(cpu, regs);
         const lift::ShimImportReadout r1 = lift::shimImportReadout();
         LIFT_CHECK_EQ_U32(got, kFakeDynValue);
         LIFT_CHECK_EQ_U32(g_dyn_ea, regv);  // 回退目标 = regv，不是槽值 / 不是 idx 的桩
@@ -812,7 +818,9 @@ void caseDirectRuntime() {
         const CpuSnap before = snapOf(cpu, regs);
         const std::uint64_t cc_before = lift::shimCallCount(*d0);
         const lift::ShimImportReadout r0 = lift::shimImportReadout();
-        const std::uint32_t got = ::lift_clock_ms_direct(idx, slot, regv, &regs, &cpu);
+        lift::liftRegsToCpu(regs, cpu);
+        const std::uint32_t got = ::lift_clock_ms_direct(idx, slot, regv, &cpu);
+        lift::liftCpuToRegs(cpu, regs);
         const lift::ShimImportReadout r1 = lift::shimImportReadout();
         LIFT_CHECK_EQ_U32(got, expected_stub);
         checkSameSnap(before, snapOf(cpu, regs));
@@ -841,27 +849,10 @@ void caseDirectRuntime() {
     lift_test::g_current_case = "lift-shim-import-reg/direct-slow-fast-none";
     expectSlow(1u, slot1, d1->stub_ea, d1->stub_ea);
 
-    // ---- direct-nonalias：`st` 是真 LiftRegs ⇒ 调用前 st→cpu、调用后 cpu→st ----
-    lift_test::g_current_case = "lift-shim-import-reg/direct-nonalias";
-    {
-        LiftRegs regs{};
-        reset(regs);
-        // 故意让 st 与 cpu 不同 ⇒ "只碰 cpu、不搬运"会在这里红。
-        regs.r[3] = 0xAAAAAAAAu;
-        cpu.r[3] = 0xBBBBBBBBu;
-        regs.eflags = 0x0111u;
-        cpu.eflags = 0x0222u;
-        const lift::ShimImportReadout r0 = lift::shimImportReadout();
-        const std::uint32_t got = ::lift_clock_ms_direct(0u, slot0, d0->stub_ea, &regs, &cpu);
-        const lift::ShimImportReadout r1 = lift::shimImportReadout();
-        LIFT_CHECK_EQ_U32(got, kDirectRetEa);
-        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(r1.clock_direct - r0.clock_direct), 1);
-        LIFT_CHECK_EQ_U32(cpu.r[3], 0xAAAAAAAAu);  // st→cpu 发生了
-        LIFT_CHECK_EQ_U32(cpu.eflags, 0x0111u);
-        LIFT_CHECK_EQ_U32(regs.r[0], cpu.eax());  // cpu→st 发生了
-        LIFT_CHECK_EQ_U32(regs.r[4], cpu.esp());
-        LIFT_CHECK_EQ_U32(regs.eflags, cpu.eflags);
-    }
+    // ★ `direct-nonalias` 已删（P1b，2026-12-09）：它守的是"真 `LiftRegs` ⇒ 调用前 st→cpu、
+    //   调用后 cpu→st"。P1b 之后 `lift_clock_ms_direct` 的 ABI 里没有 `st` ⇒ 这条性质结构性消失
+    //   （夹具要镜像时自己 `liftRegsToCpu` / `liftCpuToRegs`，那是测试账本，不是 helper 的契约）。
+    //   与 `lift-shim-import/alias-st`、`peek-direct-nonalias` 同一条理由：失去表达对象，不是弱化。
 
     LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(lift::liftClockDirectMaxGapCount.load()), 0);
 }

@@ -26,15 +26,8 @@
 #include "core/x86.h"
 #include "core/x87_layout.h"
 
-namespace lift {
-namespace {
-// ★ A′ 的**唯一**别名判据（`lift_shim*` 与 `lift_rep_bulk` 共用）：`%st` 是不是就是 `cpu_.r[0]`。
-//   true ⇒ 两处整块搬运是自拷贝，**跳过**；false ⇒ 调用方是生成物夹具 / 音频 feeder（真
-//   `LiftRegs`）⇒ 搬运路径逐字不变。判据只是两个 `void*` 的比较（⛔ 不解引用、⛔ 不产生
-//   指向 `X86` 的 `LiftRegs*`）。
-bool regsAliasCpu(const void* st, X86& cpu) { return st == liftRegsView(cpu); }
-}  // namespace
-}  // namespace lift
+// ★ 2026-12-09（P1b）：`regsAliasCpu` 已删 —— helper 不再收 `st`，寄存器现场的唯一来源就是
+//   `cpu.r[]`（生成物入口把 `%st` 派生到同一块内存）⇒ 别名判据连同两处物化 / 回读一起结构性消失。
 
 // `.ll` 里硬编码的偏移假设（`tests/ir/lift_436D00.ll` 只用 LiftRegs，不用 X86；
 // 下面这组是**搬运函数**的对照面 —— 它们一旦漂了，搬运函数的逐字段实现仍然对，
@@ -121,24 +114,22 @@ extern "C" void lift_note_write(void* cpu, std::uint32_t ea, std::uint32_t n) {
 
 // ★ `rep movs*` / `rep stos*` 的整段快路径（AOT 臂）：判 + 执行 + 计数 = `lift::repBulkTry`。
 //   ⛔ 这里**不许**出现第二套闸门（`CrossBoundary` / `Uncommitted` / 方向×重叠 全在 `repBulkPlan`）；
-//   本函数只做三件搬运之外的事：拼一个 `Insn`（闸门要读 `rep` / `op`）、别名判据、回读。
+//   本函数只做搬运之外的一件事：拼一个 `Insn`（闸门要读 `rep` / `op`）。
 //   ★ `Insn` 只填闸门真读的四个字段（`ea` / `rep` / `op` / `opsz`）—— 其余字段是解码产物，
 //     快路径一个都不读（`repBulkPlan` 只读 `in.rep` / `in.op`）。填 `rep = 0xF3` 与 `0xF2` 等价，见闸门 ⓪。
-extern "C" bool lift_rep_bulk(void* cpu_ptr, void* st, std::uint32_t ea, std::uint32_t kind,
+//   ★ P1b（2026-12-09）：不再有 `st` 参数 ⇒ 别名判据与调用前后的物化 / 回读**整条删除**；
+//     寄存器现场就是 `cpu.r[]`（生成物入口把 `%st` 派生到同一块内存）。
+extern "C" bool lift_rep_bulk(void* cpu_ptr, std::uint32_t ea, std::uint32_t kind,
                               std::uint32_t size) {
     // 前置条件（`lift_abi.h` 文件头）：唯一调用方是生成物 / 夹具，且都恒传有效状态。
     assert(cpu_ptr != nullptr);
-    assert(st != nullptr);
     lift::X86& cpu = *static_cast<lift::X86*>(cpu_ptr);
-    const bool alias = lift::regsAliasCpu(st, cpu);
-    if (!alias) lift::liftRegsToCpu(*static_cast<const LiftRegs*>(st), cpu);
     lift::Insn in;
     in.ea = ea;
     in.opsz = static_cast<std::uint8_t>(size);
     in.rep = 0xF3;  // `F3` / `F2` 对 movs/stos 是同一条循环（`exec_string.cpp` 的闸门 ⓪）
     in.op = (kind == kLiftRepStos) ? lift::Op::Stos : lift::Op::Movs;
     const bool done = lift::repBulkTry(cpu, in, static_cast<std::uint8_t>(size));
-    if (!alias) lift::liftCpuToRegs(cpu, *static_cast<LiftRegs*>(st));
     return done;
 }
 
@@ -318,16 +309,15 @@ namespace {
 // ★ `lift_shim` / `lift_shim_id` 的**同一份**实现（见 lift_abi.h 的两个入口契约）。
 //   `id_plus_one == 0` ⇒ 不知道 id ⇒ 走"块缓存 peek → 注册表反查"的老路（解释器臂逐字不变）；
 //   `id_plus_one != 0` ⇒ AOT 的派发循环已经把 id 解析好了 ⇒ **零反查**（不拿 shims 锁、不扫 defs_）。
-std::uint32_t liftShimCommon(std::uint32_t id_plus_one, std::uint32_t stub_ea, void* st, void* cpu_ptr) {
+//   ★ P1b：没有 `st` —— 寄存器现场就是 `cpu.r[]`。
+std::uint32_t liftShimCommon(std::uint32_t id_plus_one, std::uint32_t stub_ea, void* cpu_ptr) {
     assert(cpu_ptr != nullptr);  // 前置条件（`lift_abi.h` 文件头）：调用方 = trampoline / 夹具
-    assert(st != nullptr);
     lift::X86& cpu = *static_cast<lift::X86*>(cpu_ptr);
     assert(cpu.shims != nullptr);  // 前置条件（文件头）：`AotHost::prepare` 无条件装
     assert(cpu.mem != nullptr);    // 同上
-    // ① 物化：8 GPR + eflags。`invoke` 第一条就 `mem->rd32(cpu.esp())` 取返回地址；
-    //    eip 只是诊断面，但口径要与解释器一致 —— dispatcher 命中 shim 块时 cpu.eip 就是这个桩 EA。
-    //    ★ A′：AOT 臂 `st == liftRegsView(cpu)` ⇒ 自拷贝，跳过（非别名路径逐字不变）。
-    if (!lift::regsAliasCpu(st, cpu)) lift::liftRegsToCpu(*static_cast<const LiftRegs*>(st), cpu);
+    // ① 寄存器现场就是 `cpu.r[]`（生成物入口把 `%st` 派生到同一块内存）⇒ **没有物化这一步**。
+    //    `invoke` 第一条就 `mem->rd32(cpu.esp())` 取返回地址；eip 只是诊断面，但口径要与解释器
+    //    一致 —— dispatcher 命中 shim 块时 cpu.eip 就是这个桩 EA。
     cpu.eip = stub_ea;
     // ② 桩 EA → id。★ 为什么**不**用 `(stub_ea - 桩页) >> 2`（任务书 §2.1 的字面公式）：
     //    id 是**注册序**（`shims.cpp:169/238`），stub 槽是**导入序 / 发号序**（`shims.cpp:319/340`），
@@ -362,9 +352,8 @@ std::uint32_t liftShimCommon(std::uint32_t id_plus_one, std::uint32_t stub_ea, v
         const std::uint32_t ret_ea = cpu.mem->rd32(cpu.esp());
         lift::trapUnimplemented(cpu, "(lift)", "lift_shim", "invokeById 找不到这个 id", ret_ea, stub_ea);
     }
-    // ③ 整块回读（⛔ 不按"框架只写 eax/esp/eip"精简：QueryPerformanceCounter 自己写 EDX）
-    //    ★ A′：别名时是自拷贝，跳过。
-    if (!lift::regsAliasCpu(st, cpu)) lift::liftCpuToRegs(cpu, *static_cast<LiftRegs*>(st));
+    // ③ shim 体直接改 `cpu.r[]`（`QueryPerformanceCounter` 自己写的 EDX 就在同一份现场里）
+    //    ⇒ **没有回读这一步**（P1b 之前那是"整块回读到 `*st`"，而 `st` 现在就是 `cpu.r[]`）。
     // ④ running == false ⇒ 停机哨兵（trampoline 负责报 stop_kind / stop_why）
     return cpu.running ? cpu.eip : ::kLiftHalt;
 }
@@ -382,13 +371,13 @@ std::uint32_t lift_now_ms(lift::X86& cpu) { return cpu.clock->nowMs(); }
 
 }  // namespace
 
-extern "C" std::uint32_t lift_shim(std::uint32_t stub_ea, void* st, void* cpu_ptr) {
-    return liftShimCommon(0u, stub_ea, st, cpu_ptr);
+extern "C" std::uint32_t lift_shim(std::uint32_t stub_ea, void* cpu_ptr) {
+    return liftShimCommon(0u, stub_ea, cpu_ptr);
 }
 
-extern "C" std::uint32_t lift_shim_id(std::uint32_t id_plus_one, std::uint32_t stub_ea, void* st,
+extern "C" std::uint32_t lift_shim_id(std::uint32_t id_plus_one, std::uint32_t stub_ea,
                                       void* cpu_ptr) {
-    return liftShimCommon(id_plus_one, stub_ea, st, cpu_ptr);
+    return liftShimCommon(id_plus_one, stub_ea, cpu_ptr);
 }
 
 // ---------------------------------------------------------------------------------------
@@ -405,14 +394,15 @@ extern "C" std::uint32_t lift_shim_id(std::uint32_t id_plus_one, std::uint32_t s
 //   ③  命中且槽值 sane ⇒ **返回桩 EA**（交回 trampoline 跑 shim + 后置段；`fn == nullptr` 同一格，
 //      由 `invokeById` 走同一条 `trapUnimplemented`）。
 //
-// ★★ 2026-11-29 收窄（复审 `.tmp/m1-review/report.md` 的 S1-1）：本函数**完全不碰 `st`**。
-//   原先这里有一条"ClockMs 全内联"（把 `st` 当 `LiftRegs&` 写 EAX/ESP）——生产 AOT 的 `st` 是
-//   `liftRegsView(cpu)`（**别名**），而 `lift_abi.h:39-46` 明令禁止形成指向 `X86` 的 `LiftRegs*`
-//   （严格别名 UB，LTO 下可能把回写重排掉）。⇒ 那条快路径整条删除；"`timeGetTime` 全内联"改挂在
-//   **trampoline 的 shim 分支**上（`runtime/shim_clock_fast.h` 的 `liftClockMsShimFast`，驱动的是
-//   真 `X86`，不产生任何 `LiftRegs*`）。
+// ★★ 2026-11-29 收窄（复审 `.tmp/m1-review/report.md` 的 S1-1）：本函数**从不碰寄存器镜像**。
+//   原先这里有一条"ClockMs 全内联"（把 `st` 当 `LiftRegs&` 写 EAX/ESP）——生产 AOT 的 `%st` 是
+//   `cpu.r[0]` 的**别名**，而 `lift_abi.h` 的 `liftRegsView` 注记明令禁止形成指向 `X86` 的
+//   `LiftRegs*`（严格别名 UB，LTO 下可能把回写重排掉）。⇒ 那条快路径整条删除；"`timeGetTime`
+//   全内联"改挂在 **trampoline 的 shim 分支**上（`runtime/shim_clock_fast.h` 的
+//   `liftClockMsShimFast`，驱动的是真 `X86`，不产生任何 `LiftRegs*`）。
+//   ★ 2026-12-09（P1b）：连 `st` 参数都没有了 —— 这条收窄从"参数保留但不用"变成结构性事实。
 //
-// ⛔ 不拿 shims 锁；⛔ 不改 `liftShimCommon`（解释器臂 / 老的 `lift_shim` 路径逐字不变）。
+// ⛔ 不拿 shims 锁；⛔ 不改 `liftShimCommon` 的 id 判定顺序（它只被 `lift_shim` / `lift_shim_id` 调）。
 // ---------------------------------------------------------------------------------------
 bool lift::liftShimImportOff = false;
 // ★ direct-clock（2026-11-30）：两个运行期开关（启动期写、运行期只读；见 `lift_abi.h`）。
@@ -486,13 +476,10 @@ ImportGateResult importGate(lift::X86& cpu, std::uint32_t import_index, std::uin
 }
 }  // namespace
 
-extern "C" std::uint32_t lift_shim_import(std::uint32_t import_index, std::uint32_t slot_ea, void* st,
-                                         void* cpu_ptr) {
+extern "C" std::uint32_t lift_shim_import(std::uint32_t import_index, std::uint32_t slot_ea,
+                                          void* cpu_ptr) {
     assert(cpu_ptr != nullptr);  // 前置条件（`lift_abi.h` 文件头）；生成物恒传有效状态
-    assert(st != nullptr);
     lift::X86& cpu = *static_cast<lift::X86*>(cpu_ptr);
-    // ★ 收窄后 `st` 只参与上面的前置条件：⛔ 不要在这里 `static_cast<LiftRegs*>`（见上方的 S1-1 注释）。
-    (void)st;
     // ⓪′ 内存 / 注册表没装配是**前置条件**（文件头）：`importGate` 入口的 `assert` 覆盖这一格。
     // ①–③ 交给**共用**的导入槽闸门（见上方的 `importGate`）：本函数回退**槽值**
     //   （= 今天 `call [IAT]` → `lift_dyn(槽值)` 未命中的契约）。
@@ -513,9 +500,8 @@ extern "C" std::uint32_t lift_shim_import(std::uint32_t import_index, std::uint3
 // ★ A（2026-11-30）：寄存器来源的导入直呼（`mov r32,[IAT 槽]` + `call r`）。
 //   ⛔ 判据只有"共用闸门"那三步（见 `lift_abi.h` 的契约）；失败**唯一**的回退是 `lift_dyn`。
 extern "C" std::uint32_t lift_shim_reg(std::uint32_t import_index, std::uint32_t slot_ea,
-                                       std::uint32_t regv, void* st, void* cpu_ptr) {
+                                       std::uint32_t regv, void* cpu_ptr) {
     assert(cpu_ptr != nullptr);  // 前置条件（`lift_abi.h` 文件头）；生成物恒传有效状态
-    assert(st != nullptr);
     lift::X86& cpu = *static_cast<lift::X86*>(cpu_ptr);
     // ⓪′ 内存没装配是**前置条件**（文件头）：`importGate` 入口的 `assert` 覆盖这一格。
     // ①②③ 共用闸门；失败回退 `regv`（不是槽值：寄存器来源的语义就是"寄存器里是什么"）。
@@ -531,7 +517,7 @@ extern "C" std::uint32_t lift_shim_reg(std::uint32_t import_index, std::uint32_t
     g_importFallback.fetch_add(1u, std::memory_order_relaxed);
     // ★ 失败的唯一回退：今天 `call reg` 那条路（`lift_dyn` 查派发表 + 尾调用）。
     //   ⛔ 不在这里执行 shim / 不复制 dispatch（AGENTS §12.8 第 1 条：执行来源只有 IR 与 shim）。
-    return ::lift_dyn(cpu_ptr, st, regv);
+    return ::lift_dyn(cpu_ptr, regv);
 }
 
 // ---------------------------------------------------------------------------------------
@@ -542,7 +528,7 @@ extern "C" std::uint32_t lift_shim_reg(std::uint32_t import_index, std::uint32_t
 //
 //   ⛔ 本函数**不写时钟语义**：`nowMs()` / `shimNoteCall` / EAX/ESP/EIP 的写法（以及"为什么这个叶子
 //      **不取 `GuestToken`**："只读 Clock + 自己的 `[esp]`，不碰容器"）全在 `liftClockMsShimFast` 里（唯一一份）。
-//   ⛔ 不复制 dispatch：gate 失败仍只有 `lift_dyn(cpu, st, regv)` 这一条回退。
+//   ⛔ 不复制 dispatch：gate 失败仍只有 `lift_dyn(cpu, regv)` 这一条回退。
 // ---------------------------------------------------------------------------------------
 namespace {
 // ★ 变异锚（`tools/mutate-check.mjs` 的 `direct ClockMs 的 regv` 条目）：把 direct 自己的
@@ -551,9 +537,8 @@ constexpr bool kDirectRequireReg = true;
 }  // namespace
 
 extern "C" std::uint32_t lift_clock_ms_direct(std::uint32_t import_index, std::uint32_t slot_ea,
-                                              std::uint32_t regv, void* st, void* cpu_ptr) {
+                                              std::uint32_t regv, void* cpu_ptr) {
     assert(cpu_ptr != nullptr);  // 前置条件（`lift_abi.h` 文件头）；生成物恒传有效状态
-    assert(st != nullptr);
     lift::X86& cpu = *static_cast<lift::X86*>(cpu_ptr);
     // ⓪′ 内存没装配是**前置条件**（文件头）：`importGate` 入口的 `assert` 覆盖这一格。
     // ①②③ 共用闸门；失败**唯一**回退 `lift_dyn`（与 `lift_shim_reg` 逐位相同）。
@@ -562,7 +547,7 @@ extern "C" std::uint32_t lift_clock_ms_direct(std::uint32_t import_index, std::u
                                              /*require_reg=*/kDirectRequireReg);
     if (!gate.hit) {
         g_importFallback.fetch_add(1u, std::memory_order_relaxed);
-        return ::lift_dyn(cpu_ptr, st, regv);
+        return ::lift_dyn(cpu_ptr, regv);
     }
     const lift::ShimDef* const def = gate.def;  // == byImportIndex(idx)，bind 后稳定
     // ④ trace / `--no-clock-direct` / `--no-shim-clock-fast` / clock==nullptr / fast 降级
@@ -572,12 +557,10 @@ extern "C" std::uint32_t lift_clock_ms_direct(std::uint32_t import_index, std::u
         g_clockDirectSlow.fetch_add(1u, std::memory_order_relaxed);
         return def->stub_ea;  // `%next != resume` ⇒ 生成代码 `ret i32` 交回 trampoline
     }
-    // ⑤ 真 direct：非别名调用方先 st→cpu；执行完 cpu→st（AOT 臂是别名 ⇒ 两步都跳过）。
+    // ⑤ 真 direct：寄存器现场就是 `cpu.r[]`（P1b：没有 `st`，没有物化 / 回读）。
 #if LIFT_INSTRUMENT
     g_clockDirect.fetch_add(1u, std::memory_order_relaxed);  // 热路径 ⇒ OFF 档编译期消失
 #endif
-    const bool alias = lift::regsAliasCpu(st, cpu);
-    if (!alias) lift::liftRegsToCpu(*static_cast<const LiftRegs*>(st), cpu);
     // ★ 后置段量法（opt-in）：`flushTick` 已在宿主调用前把挂账条数 flush 掉 ⇒ 这个数是精确的。
     //   ★ 只记**区间内第一次** direct 命中（`last == 0` 才写）—— 这样 gap 量的是"从第一次
     //     未被 trampoline 观测到的 direct 到下一次块边界"，⛔ 不会被同区间后续 direct 覆盖成低估。
@@ -588,7 +571,6 @@ extern "C" std::uint32_t lift_clock_ms_direct(std::uint32_t import_index, std::u
                                                               std::memory_order_relaxed);
     }
     const std::uint32_t ret = lift::liftClockMsShimFast(cpu, *def);
-    if (!alias) lift::liftCpuToRegs(cpu, *static_cast<LiftRegs*>(st));
     return ret;  // == 调用前的 [esp] = resume EA
 }
 
@@ -601,13 +583,12 @@ extern "C" std::uint32_t lift_clock_ms_direct(std::uint32_t import_index, std::u
 //   ★ 新增的语义只有一条（设计 §4.2 的硬点）：叶子**不看** `cpu.running`（trampoline 紧接着查）；
 //     `writeMsg` 的 guest 缓冲 fault 会置 `running=false` ⇒ 这里必须返回 `kLiftHalt`，
 //     否则生成代码会把一次 fault 当成"resume"，**继续跑 guest**。
-//   ★ `st`：非别名调用方先 st→cpu、执行完 cpu→st；AOT 臂（`st == liftRegsView(cpu)`）两步都跳过。
+//   ★ 没有 `st`（P1b）：寄存器现场就是 `cpu.r[]`，执行前后不需要任何物化 / 回读。
 //   ⛔ 不复制消息队列语义（只有 `shimPeekMessageA` 一份）；⛔ 不重复记账（叶子内 `shimNoteCall`）。
 // ---------------------------------------------------------------------------------------
-extern "C" std::uint32_t lift_peek_direct(std::uint32_t import_index, std::uint32_t slot_ea, void* st,
+extern "C" std::uint32_t lift_peek_direct(std::uint32_t import_index, std::uint32_t slot_ea,
                                           void* cpu_ptr) {
     assert(cpu_ptr != nullptr);  // 前置条件（`lift_abi.h` 文件头）；生成物恒传有效状态
-    assert(st != nullptr);
     lift::X86& cpu = *static_cast<lift::X86*>(cpu_ptr);
     // ⓪′ 内存没装配是**前置条件**（文件头）：`importGate` 入口的 `assert` 覆盖这一格。
     // ①②③ 共用闸门；失败**返回槽值**（= 今天 `lift_shim_import` 的契约；⛔ 不转 `lift_dyn`）。
@@ -626,14 +607,11 @@ extern "C" std::uint32_t lift_peek_direct(std::uint32_t import_index, std::uint3
         g_peekDirectSlow.fetch_add(1u, std::memory_order_relaxed);  // 冷路径、恒开
         return def->stub_ea;  // `%next != resume` ⇒ 生成代码 `ret i32` 交回 trampoline
     }
-    // ⑤ 真 direct：非别名调用方先 st→cpu；执行完 cpu→st（AOT 臂是别名 ⇒ 两步都跳过）。
+    // ⑤ 真 direct：寄存器现场就是 `cpu.r[]`（P1b：没有 `st`，没有物化 / 回读）。
 #if LIFT_INSTRUMENT
     g_peekDirect.fetch_add(1u, std::memory_order_relaxed);  // 热路径 ⇒ OFF 档编译期消失
 #endif
-    const bool alias = lift::regsAliasCpu(st, cpu);
-    if (!alias) lift::liftRegsToCpu(*static_cast<const LiftRegs*>(st), cpu);
     const std::uint32_t ret = lift::liftPeekShimFast(cpu, *def);  // 唯一一份 shim 体
-    if (!alias) lift::liftCpuToRegs(cpu, *static_cast<LiftRegs*>(st));
     // ★★ 硬点（设计 §4.2）：叶子不看 `running`；`writeMsg` 的 fault 已经把它置 false
     //   ⇒ 这里必须复现旧路 `liftShimCommon` 的 `cpu.running ? eip : kLiftHalt`。
     //   ⛔ 不要"直接 return ret"：那会让生成代码把一次 guest fault 当成 resume（静默继续）。
@@ -761,11 +739,14 @@ std::uint32_t liftPeekShimFast(X86& cpu, const ShimDef& def) {
 //   不再回宿主主循环，而是**尾巴跳**进派发表查到的那个生成函数。`lift_dyn` 就是那一跳的宿主
 //   侧落点：它做一次 `EA → LiftFn` 查表，然后 `return fn(cpu_ptr, cpu.mem->host(0), ea)` ——
 //   **尾调用**（P1a：`LiftFn` 的 `%st` 参数已删，生成物入口自己从 `%cpu` 派生）。
-//   ★ 最后一步用 `[[clang::musttail]]`：不是"希望编译器优化"，而是**编译期要求**。理由有两条：
+//   ★ 最后一步必须是**尾调用**（`return fn(...)`）：不是"希望编译器优化"，而是行为要求。理由有两条：
 //     ① 每个站点若多一个宿主帧，深递归（间接调用链）会先把宿主栈吃掉；
 //        `tail call` 站点数就会与实际栈行为不符；
 //     ② 间接 `call` 的 continuation 判据（`%r == resume`）要求目标的 `ret` 直接回到**调用者**。
-//   若某天 musttail 不成立（换了编译器 / 签名漂了），构建当场红 —— 正是我们要的。
+//   ⚠ P1b **没有**上 `[[clang::musttail]]`（父级裁决）：`lift_dyn(cpu, ea)` 与
+//     `LiftFn(cpu, mem, ea)` 的形参个数不同（2 vs 3）⇒ clang 的兼容性检查会拒。TCO 仍由
+//     objdump 复核保证（`llvm-objdump -d` 里 `lift_dyn` 结尾必须是 `jmp`，不是 `call` + `ret`）；
+//     "对齐签名 + musttail"是独立的可选性能项，本单不做。
 // ★ 查表失败（EA 不在派发表 / 没装查找）：**响亮停**（`running=false` + `stop_why`）并返回
 //   `kLiftHalt`，与 trampoline 的"EA 不在表里"同一档（⛔ 不静默当成"跑完了"）。
 // ★ 语义边界：这里**一行 guest 语义都不写** —— 目标函数的语义在生成代码里，查表只是路由。
@@ -780,9 +761,8 @@ LiftDynLookup liftDynLookup = nullptr;
 std::atomic<bool> liftDynCountOn{false};
 std::atomic<std::uint64_t> liftDynCalls{0};
 
-extern "C" std::uint32_t lift_dyn(void* cpu_ptr, void* st, std::uint32_t ea) {
+extern "C" std::uint32_t lift_dyn(void* cpu_ptr, std::uint32_t ea) {
     assert(cpu_ptr != nullptr);  // 前置条件（`lift_abi.h` 文件头）；生成物 / 夹具恒传有效状态
-    assert(st != nullptr);
     lift::X86& cpu = *static_cast<lift::X86*>(cpu_ptr);
     // ★ 窗口 profile：只计数（闸门是 atomic<bool> ⇒ 缺省档一次 relaxed load）。位置在查表**之前**
     //   —— 查表失败（EA 不在表里 ⇒ 原样返回给 trampoline 裁决）那次也算一次动态入口。
@@ -808,14 +788,12 @@ extern "C" std::uint32_t lift_dyn(void* cpu_ptr, void* st, std::uint32_t ea) {
     assert(cpu.mem != nullptr);  // 前置条件（`lift_abi.h` 文件头）：生产装配恒非空
 #if defined(__clang__)
     // ★ 尾调用：形状上写成 `return fn(...)`（同返回类型 + 立即 return ⇒ 后端可做 sibling call）。
-    //   ⚠ 为什么**不能**用 `[[clang::musttail]]`：P1a 之后两边都是 3 参，但**形参类型不同**
-    //   （`lift_dyn(cpu, st, ea)` 的第二参是 `st`，`LiftFn(cpu, mem, ea)` 的第二参是 `mem`）
-    //   ⇒ clang 的 musttail 兼容性检查仍然拒绝。也**不能**改 `lift_dyn` 的签名去凑：它是
-    //   `.ll` 里的 ABI（`call i32 @lift_dyn(ptr %cpu, ptr %st, i32 %ea)`）。
+    //   ⚠ 为什么**不能**用 `[[clang::musttail]]`：`lift_dyn(cpu, ea)` 是 2 参、`LiftFn(cpu, mem, ea)`
+    //   是 3 参 ⇒ clang 的 musttail 兼容性检查会拒。也**不能**改 `lift_dyn` 的签名去凑：它是
+    //   `.ll` 里的 ABI（`call i32 @lift_dyn(ptr %cpu, i32 %ea)`）。
     //   ⇒ TCO 由**构建期/收工前的 objdump 复核**保证（`llvm-objdump -d` 里 `lift_dyn` 的
     //   结尾必须是 `jmp`，不是 `call` + `ret`）；读数与判据见 S7 的报告 / defect 台账。
-    //   ★ P1a 只改被调函数指针的实参：`%st` 不再传（生成物入口从 `%cpu` 派生）。
-    //   ★ P1b 备选：把 `lift_dyn` 改成 `(cpu, mem, ea)` 与 `LiftFn` 完全同签名 ⇒ 可用 musttail。
+    //   ★ P1b：第二参 `st` 已删（父级裁决 = 备选 B）。它与 `mem` 的"对齐签名"是独立的可选性能项。
     return fn(cpu_ptr, cpu.mem->host(0), ea);
 #else
     return fn(cpu_ptr, cpu.mem->host(0), ea);

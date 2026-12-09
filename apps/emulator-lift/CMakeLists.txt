@@ -1725,7 +1725,7 @@ set_tests_properties(lift-aot-ir-verify PROPERTIES SKIP_RETURN_CODE 77)
 # ★ B2′ + C 守卫（2026-11-29）：`call [IAT 槽]` 生成期直呼 + `timeGetTime` 全内联
 # 判据（红了意味着什么，详见 `tests/lift_shim_import.cpp` 头注）：
 #   ① **IR 形状**：命中 `GenStructure::import_slots` ⇒ `@lift_shim_import(i32 idx, i32 slot_ea,
-#      ptr %st, ptr %cpu)` + `declare`，不读槽、不发 `lift_dyn`；未命中 / 表关 ⇒ 原样 `lift_dyn`；
+#      ptr %cpu)` + `declare`，不读槽、不发 `lift_dyn`；未命中 / 表关 ⇒ 原样 `lift_dyn`；
 #      `--no-s7` 与 `enable_shim_import=false` 的全文**逐字节相等**；脚本派发 EA 的
 #      `lift_instr_hook` 仍在直呼**之前**。
 #   ② **运行期逐位差分**：合成 `PeImage` + **真** `bind()`（顺带实测 `img.imports[i]` ⇔ 第 i 个槽），
@@ -1745,7 +1745,7 @@ add_test(NAME lift-shim-import COMMAND lift-shim-import)
 #      必须走 `lift_dyn`。★ 这是"must 格清位"的**唯一**文本判据（运行期闸门会把语义错误兜成
 #      "能跑、没收益"，差分 / 指纹都看不见）。
 #   ② `runtime-gate`：合成 `PeImage` + 真 `bind()`；命中返回 stub，失败**唯一**回退
-#      `lift_dyn(cpu, st, regv)`（槽改写 / regv 不等 / idx 越界 / 关档 各一条）。
+#      `lift_dyn(cpu, regv)`（槽改写 / regv 不等 / idx 越界 / 关档 各一条）。
 #   ③ `analysis-meet`：循环携带事实 / 未定义前驱不参与 meet / diamond 交汇清位。
 # 档位 = **pure**（顶层无条件 `add_test`；不读 PE / `.lst` / clang ⇒ 毫秒级，AGENTS.md §12.4）。
 # 变异：`tools/mutate-check.mjs` 的"A：must 格不按隐式写清位"。

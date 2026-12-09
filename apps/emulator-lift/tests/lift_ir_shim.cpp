@@ -468,7 +468,11 @@ bool runLiftedArm(lift_fixture::Fixture& fx, bool lifted_only, RunStats* st, std
             ea = lift_test::callLifted(f, regs, mem, ea, cpu);
         } else if (isShimEa(ea, fx.m.layout())) {
             ++st->shim_dispatches;
-            ea = ::lift_shim(ea, &regs, &cpu);
+            // ★ P1b：`lift_shim` 只收 `(stub_ea, cpu)` ⇒ 测试账本（`LiftRegs` 镜像）由这里自己
+            //   物化 / 回读（与 `lift_test::callLifted` 同口径；旧实现里那两步在 `liftShimCommon`）。
+            lift::liftRegsToCpu(regs, cpu);
+            ea = ::lift_shim(ea, &cpu);
+            lift::liftCpuToRegs(cpu, regs);
         } else if (lifted_only) {
             hardFailLiftedOnly(ea);
         } else {
@@ -1247,7 +1251,7 @@ int runMain() {
             std::printf("[lift-ir-shim] 读数夹具失败：%s\n", err.c_str());
         }
 
-        // (b) lift_shim 往返 ns：lift_shim(桩, st, cpu) vs 直接 invokeById(id, cpu)
+        // (b) lift_shim 往返 ns：lift_shim(桩, cpu) vs 直接 invokeById(id, cpu)
         {
             Config c;
             c.e = kEBase;
@@ -1280,7 +1284,10 @@ int runMain() {
                         st.r[6] = 0x33333333u;
                         st.r[7] = 0x44444444u;
                         st.eflags = 0x202u;
-                        (void)::lift_shim(stub2, &st, &fx2.m.cpu());
+                        // ★ P1b：ABI 不再收 `st` ⇒ 物化 / 回读挪到调用方（形状与旧实现逐字同序）。
+                        lift::liftRegsToCpu(st, fx2.m.cpu());
+                        (void)::lift_shim(stub2, &fx2.m.cpu());
+                        lift::liftCpuToRegs(fx2.m.cpu(), st);
                     }
                     const auto t1 = SteadyClock::now();
                     via_lift_shim.push_back(static_cast<double>(elapsedNs(t0, t1)) / static_cast<double>(kN));

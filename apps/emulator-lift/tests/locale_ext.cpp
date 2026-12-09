@@ -378,10 +378,10 @@ int main() {
                     ++cont_dispatches;
                     cont_ea_seen = ea;
                 }
-                LiftRegs regs{};
-                lift::liftCpuToRegs(cpu, regs);
-                const std::uint32_t next = ::lift_shim(ea, &regs, &cpu);
-                lift::liftRegsToCpu(regs, cpu);
+                // ★ P1b：`lift_shim` 只收 `(stub_ea, cpu)` —— 没有再构造 `LiftRegs` 镜像的理由
+                //   （旧代码那 3 行 `liftCpuToRegs` / `lift_shim` / `liftRegsToCpu` 是给非别名
+                //   契约喂镜像的；P1b 之后寄存器现场就是 `cpu.r[]`）。
+                const std::uint32_t next = ::lift_shim(ea, &cpu);
                 if (!cpu.running || next == ::kLiftHalt) break;  // 停机（下面按 stop_kind 判红）
                 cpu.eip = next;
                 continue;

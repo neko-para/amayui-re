@@ -284,20 +284,21 @@ struct GenEmitStats {
     std::uint64_t s7_call_host = 0;       // 静态目标 + 可结构化 caller/callee ⇒ 宿主 `call`
     std::uint64_t s7_call_lift_dyn = 0;   // 间接 `call reg/mem` ⇒ `lift_dyn`（**普通 call**：返回值被 resume 判据使用）
     // ★ B2′（2026-11-29）：`call [IAT 槽]` 命中 `GenStructure::import_slots` ⇒
-    //   `%r = call i32 @lift_shim_import(i32 <idx>, i32 <slot_ea>, ptr %st, ptr %cpu)`（**普通 call**）。
+    //   `%r = call i32 @lift_shim_import(i32 <idx>, i32 <slot_ea>, ptr %cpu)`（**普通 call**）。
     //   ⛔ 与 `s7_call_lift_dyn` 互斥：命中就不发 `lift_dyn`，也不读槽（少 3 条 IR 语句 + 一次 load）。
+    //   ★ P1b（2026-12-09）：helper 不再收 `%st` —— 下面四条 call 形状都只剩 `ptr %cpu`。
     std::uint64_t s7_call_import = 0;
     // ★ A（2026-11-30）：寄存器来源的导入直呼 —— `mov r32,[槽]` + `call r` 命中站点表 ⇒
-    //   `%r = call i32 @lift_shim_reg(i32 <idx>, i32 <slot_ea>, i32 <regv>, ptr %st, ptr %cpu)`。
+    //   `%r = call i32 @lift_shim_reg(i32 <idx>, i32 <slot_ea>, i32 <regv>, ptr %cpu)`。
     //   ⛔ 与 `s7_call_import` **分开计数 / 分开打印**（两条机制、两个回退面）。
     std::uint64_t s7_call_import_reg = 0;
     // ★ direct-clock（2026-11-30）：`clock_direct_sites` 命中 ⇒
-    //   `%r = call i32 @lift_clock_ms_direct(i32 <idx>, i32 <slot_ea>, i32 <regv>, ptr %st, ptr %cpu)`。
+    //   `%r = call i32 @lift_clock_ms_direct(i32 <idx>, i32 <slot_ea>, i32 <regv>, ptr %cpu)`。
     //   ⛔ 与 `s7_call_import_reg` **分开计数 / 分开打印**（两条机制、两个回退面）；命中 direct 时
     //   不再走 `@lift_shim_reg`，所以两者之和 = A 的总站点数（今天 481）。
     std::uint64_t s7_call_clock_direct = 0;
     // ★ Peek direct（2026-11-30）：`peek_direct_imports` 命中的**绝对槽**站点 ⇒
-    //   `%r = call i32 @lift_peek_direct(i32 <idx>, i32 <slot_ea>, ptr %st, ptr %cpu)`。
+    //   `%r = call i32 @lift_peek_direct(i32 <idx>, i32 <slot_ea>, ptr %cpu)`。
     //   ⛔ 与 `s7_call_import` **分开计数 / 分开打印**（两条机制、两个回退面）；命中时不再走
     //   `@lift_shim_import`。
     std::uint64_t s7_call_peek_direct = 0;
@@ -319,8 +320,8 @@ struct GenEmitStats {
     bool used_plugin_init = false;
     bool used_lift_dyn = false;
     bool used_instr_hook = false;
-    bool used_lift_shim_import = false;  // ★ B2′：决定发不发 `declare i32 @lift_shim_import(i32, i32, ptr, ptr)`
-    bool used_lift_shim_reg = false;     // ★ A：决定发不发 `declare i32 @lift_shim_reg(i32, i32, i32, ptr, ptr)`
+    bool used_lift_shim_import = false;  // ★ B2′：决定发不发 `declare i32 @lift_shim_import(i32, i32, ptr)`
+    bool used_lift_shim_reg = false;     // ★ A：决定发不发 `declare i32 @lift_shim_reg(i32, i32, i32, ptr)`
     bool used_lift_clock_ms_direct = false;  // ★ direct-clock：决定发不发 `declare i32 @lift_clock_ms_direct(...)`
     bool used_lift_peek_direct = false;      // ★ Peek direct：决定发不发 `declare i32 @lift_peek_direct(...)`
 };

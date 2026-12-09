@@ -13,8 +13,8 @@
 //
 // ★ 与"B2′ 直呼"的关系：B2′ 只做"返回桩 EA / 槽值"，**不执行 shim**（2026-11-29 收窄，复审 S1-1）；
 //   所以 `timeGetTime` 全内联的**唯一**落点就是本头 + `lift_abi.cpp` 的 `liftClockMsShimFast`。
-//   ⛔ 不要再把它加回 `lift_shim_import`：那里的 `st` 是 `liftRegsView(cpu)` 别名，不许当
-//      `LiftRegs&` 解引用（`lift_abi.h:39-46`）。
+//   ⛔ 不要再把它加回 `lift_shim_import`：P1b 起那个入口只收 `cpu`，寄存器现场就是 `cpu.r[]`；
+//      把它当 `LiftRegs&` 解引用仍然是严格别名 UB（`lift_abi.h` 的 `liftRegsView` 注记）。
 //
 // ★ direct-clock（2026-11-30）：`lift_clock_ms_direct` **复用本头的判据与叶子**（同一
 //   `clockMsShimFastAllowed` + 同一 `liftClockMsShimFast`，⛔ 不写第二套时钟语义）。生成期

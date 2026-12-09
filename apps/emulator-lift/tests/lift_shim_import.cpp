@@ -3,7 +3,8 @@
 // ★ 判据（红了意味着什么）：
 //   ① **IR 形状**（合成 `GenComponent`，不读 PE / 不用 clang）：
 //      · 命中 `GenStructure::import_slots` 的 `call [绝对槽]` ⇒ `call i32 @lift_shim_import(i32 idx,
-//        i32 slot_ea, ptr %st, ptr %cpu)` + `declare`，且**不发** `@lift_dyn`、**不读槽**（少一次 load）；
+//        i32 slot_ea, ptr %cpu)` + `declare`，且**不发** `@lift_dyn`、**不读槽**（少一次 load）；
+//        ★ P1b：helper 不再收 `%st`，四条直呼的 call 文本都只剩 `ptr %cpu`。
 //      · 未命中 / 表被关 ⇒ 原样 `@lift_dyn`（槽照读）；
 //      · `--no-s7`（`enabled=false`）⇒ `ret i32 %dyn`，且全文 == `enable_shim_import=false` 的全文
 //        （新机制在那一档**完全不出现**，逐字节）；
@@ -144,9 +145,9 @@ void caseIrShape() {
     GenEmitStats st_hit;
     const std::string ir_hit = emitOne(mkComps(kRoot, kResume, 6), mkStructure(), &st_hit);
     const std::string hit_call =
-        "call i32 @lift_shim_import(i32 7, i32 4563136, ptr %st, ptr %cpu)";
+        "call i32 @lift_shim_import(i32 7, i32 4563136, ptr %cpu)";
     LIFT_CHECK(ir_hit.find(hit_call) != std::string::npos);
-    LIFT_CHECK(ir_hit.find("declare i32 @lift_shim_import(i32, i32, ptr, ptr)") != std::string::npos);
+    LIFT_CHECK(ir_hit.find("declare i32 @lift_shim_import(i32, i32, ptr)") != std::string::npos);
     LIFT_CHECK(ir_hit.find("@lift_dyn") == std::string::npos);
     LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(st_hit.s7_call_import), 1);
     LIFT_CHECK(st_hit.used_lift_shim_import);
@@ -157,8 +158,8 @@ void caseIrShape() {
     miss_structure.import_slots.clear();
     GenEmitStats st_miss;
     const std::string ir_miss = emitOne(mkComps(kRoot, kResume, 6), miss_structure, &st_miss);
-    LIFT_CHECK(ir_miss.find("call i32 @lift_dyn(ptr %cpu, ptr %st, i32 ") != std::string::npos);
-    LIFT_CHECK(ir_miss.find("declare i32 @lift_dyn(ptr, ptr, i32)") != std::string::npos);
+    LIFT_CHECK(ir_miss.find("call i32 @lift_dyn(ptr %cpu, i32 ") != std::string::npos);
+    LIFT_CHECK(ir_miss.find("declare i32 @lift_dyn(ptr, i32)") != std::string::npos);
     LIFT_CHECK(ir_miss.find("@lift_shim_import") == std::string::npos);
     LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(st_miss.s7_call_import), 0);
     LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(countOf(ir_hit, "load i32, ptr")) + 1,
@@ -261,7 +262,12 @@ std::uint32_t trampolineStep(lift::ShimRegistry& shims, lift::X86& cpu, LiftRegs
     if (off < shims.stubSlots() * 4u) {
         const lift::ShimDef* d = shims.byStubEa(ea);
         const std::uint32_t id1 = d != nullptr ? d->id + 1u : 0u;
-        return ::lift_shim_id(id1, ea, regs, &cpu);
+        // ★ P1b：`lift_shim_id` 不再收 `st` ⇒ 这份"测试账本"（`LiftRegs` 镜像）由调用方自己
+        //   物化 / 回读 —— 与旧实现里 `liftShimCommon` 的非别名分支逐字同序。
+        lift::liftRegsToCpu(*regs, cpu);
+        const std::uint32_t next = ::lift_shim_id(id1, ea, &cpu);
+        lift::liftCpuToRegs(cpu, *regs);
+        return next;
     }
     return ea;  // 派发表之外 ⇒ 生产里是 decode-error；本用例只为比较"同一条裁决"
 }
@@ -276,7 +282,7 @@ struct Snap {
     unsigned stop_kind = 0;
     std::string stop_why;
     std::uint64_t call_count = 0;
-    std::uint32_t lr[8] = {};  // `%st`（LiftRegs 镜像）—— 非别名调用方拿到的就是它
+    std::uint32_t lr[8] = {};  // 测试账本的 `LiftRegs` 镜像（P1b 起由调用方 `liftCpuToRegs` 维护）
     std::uint32_t leflags = 0;
     std::vector<std::uint32_t> mem;  // IAT 4 槽 + 栈窗口 8 dword
 };
@@ -434,11 +440,27 @@ void caseDifferential() {
     lift_test::g_current_case = "lift-shim-import/clock-ms-generic";
     {
         armState(rig, &regs);
-        const std::uint32_t old_ret = ::lift_shim_id(d0->id + 1u, d0->stub_ea, &regs, &cpu);
+        lift::liftRegsToCpu(regs, cpu);
+        const std::uint32_t old_ret = ::lift_shim_id(d0->id + 1u, d0->stub_ea, &cpu);
+        lift::liftCpuToRegs(cpu, regs);
         snapshot(rig, regs, old_ret, &oldv);
         armState(rig, &regs);
         const lift::ShimImportReadout r0 = lift::shimImportReadout();
-        const std::uint32_t inner = ::lift_shim_import(0, rig.slot[0], &regs, &cpu);
+        // ★ 复审 F2：这 4 条与 `st` 无关的不变量原本只在（已删的）`alias-st` 里。`lift_shim_import`
+        //   只做闸门判定、**不执行 shim** ⇒ 前后 eip / insns / 调用计数 / IAT 槽值都不许动。
+        const std::uint32_t eip_before = cpu.eip;
+        const std::uint64_t insns_before = cpu.insns;
+        const std::uint64_t calls_before = lift::shimCallCount(*d0);
+        const std::uint32_t slot_before = rig.m.mem().rd32(rig.slot[0]);
+        lift::liftRegsToCpu(regs, cpu);
+        const std::uint32_t inner = ::lift_shim_import(0, rig.slot[0], &cpu);
+        lift::liftCpuToRegs(cpu, regs);
+        LIFT_CHECK_EQ_U32(cpu.eip, eip_before);
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(cpu.insns),
+                          static_cast<std::int64_t>(insns_before));
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(lift::shimCallCount(*d0)),
+                          static_cast<std::int64_t>(calls_before));
+        LIFT_CHECK_EQ_U32(rig.m.mem().rd32(rig.slot[0]), slot_before);
         const lift::ShimImportReadout r1 = lift::shimImportReadout();
         LIFT_CHECK_EQ_U32(inner, d0->stub_ea);            // 只交回桩 EA（⛔ 不在这里跑 shim）
         LIFT_CHECK_EQ_U32(regs.r[4], kStackTop - 0x40u);  // 不碰 ESP
@@ -450,48 +472,27 @@ void caseDifferential() {
         expectSame("clock-ms-generic", oldv, newv);
     }
 
-    // ---- A2. 复审 S1-1：`st == liftRegsView(cpu)`（生产 AOT 的**别名**形态）⇒ 完全不碰 st ----
-    //   红了意味着什么：`lift_shim_import` 又把 `st` 当 `LiftRegs&` 解引用（严格别名 UB）。
-    lift_test::g_current_case = "lift-shim-import/alias-st";
-    {
-        armState(rig, &regs);
-        std::uint32_t r_before[8] = {};
-        for (int i = 0; i < 8; ++i) r_before[i] = cpu.r[i];
-        const std::uint32_t eflags_before = cpu.eflags;
-        const std::uint32_t eip_before = cpu.eip;
-        const std::uint64_t insns_before = cpu.insns;
-        const std::uint64_t calls_before = lift::shimCallCount(*d0);
-        const std::uint32_t slot_before = rig.m.mem().rd32(rig.slot[0]);
-        const std::uint32_t ret = ::lift_shim_import(0, rig.slot[0], lift::liftRegsView(cpu), &cpu);
-        LIFT_CHECK_EQ_U32(ret, d0->stub_ea);
-        for (int i = 0; i < 8; ++i) LIFT_CHECK_EQ_U32(cpu.r[i], r_before[i]);
-        LIFT_CHECK_EQ_U32(cpu.eflags, eflags_before);
-        LIFT_CHECK_EQ_U32(cpu.eip, eip_before);
-        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(cpu.insns), static_cast<std::int64_t>(insns_before));
-        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(lift::shimCallCount(*d0)),
-                          static_cast<std::int64_t>(calls_before));
-        LIFT_CHECK_EQ_U32(rig.m.mem().rd32(rig.slot[0]), slot_before);
-        // 毒化的 `LiftRegs`：如果实现仍然解引用 / 写 st，这 36 B 会被改（或读到垃圾）
-        LiftRegs poison{};
-        for (int i = 0; i < 8; ++i) poison.r[i] = 0xDEADBEEFu;
-        poison.eflags = 0xDEADBEEFu;
-        const std::uint32_t ret2 = ::lift_shim_import(0, rig.slot[0], &poison, &cpu);
-        LIFT_CHECK_EQ_U32(ret2, d0->stub_ea);
-        for (int i = 0; i < 8; ++i) LIFT_CHECK_EQ_U32(poison.r[i], 0xDEADBEEFu);
-        LIFT_CHECK_EQ_U32(poison.eflags, 0xDEADBEEFu);
-    }
+    // ★ A2（`lift-shim-import/alias-st`）已删（P1b，2026-12-09）：`lift_shim_import` 的 C ABI
+    //   里已经没有 `st` ⇒ "实现不许解引用 / 写 st"这条性质变成**结构性事实**（签名里没有它），
+    //   用例失去表达对象。⛔ 这不是弱化：S1-1 的收窄现在由"没有参数"永久保证。
+    //   另：那条用例夹带的 4 条与 `st` 无关的不变量（裸调用前后 eip / insns / call_count / IAT
+    //   槽值不变）已**并入上面的 `clock-ms-generic`** 配对断言（复审 F2）。
 
     // ---- B. `def.fast` 被改回 None ⇒ `lift_shim_import` 根本不看它（结果逐位相同）----
     lift_test::g_current_case = "lift-shim-import/fast-ignored";
     {
         armState(rig, &regs);
-        const std::uint32_t base = ::lift_shim_import(0, rig.slot[0], &regs, &cpu);
+        lift::liftRegsToCpu(regs, cpu);
+        const std::uint32_t base = ::lift_shim_import(0, rig.slot[0], &cpu);
+        lift::liftCpuToRegs(cpu, regs);
         const std::uint32_t esp_after = regs.r[4];
         armState(rig, &regs);
         lift::ShimDef* m0 = shims.findMutable("winmm", "timeGetTime");
         LIFT_CHECK(m0 != nullptr && m0 == d0);
         m0->fast = lift::FastShim::None;
-        const std::uint32_t off = ::lift_shim_import(0, rig.slot[0], &regs, &cpu);
+        lift::liftRegsToCpu(regs, cpu);
+        const std::uint32_t off = ::lift_shim_import(0, rig.slot[0], &cpu);
+        lift::liftCpuToRegs(cpu, regs);
         m0->fast = lift::FastShim::ClockMs;
         LIFT_CHECK_EQ_U32(off, base);
         LIFT_CHECK_EQ_U32(regs.r[4], esp_after);
@@ -502,10 +503,14 @@ void caseDifferential() {
     lift_test::g_current_case = "lift-shim-import/generic-argc1";
     {
         armState(rig, &regs);
-        const std::uint32_t old_ret = ::lift_shim_id(d3->id + 1u, d3->stub_ea, &regs, &cpu);
+        lift::liftRegsToCpu(regs, cpu);
+        const std::uint32_t old_ret = ::lift_shim_id(d3->id + 1u, d3->stub_ea, &cpu);
+        lift::liftCpuToRegs(cpu, regs);
         snapshot(rig, regs, old_ret, &oldv);
         armState(rig, &regs);
-        const std::uint32_t inner = ::lift_shim_import(3, rig.slot[3], &regs, &cpu);
+        lift::liftRegsToCpu(regs, cpu);
+        const std::uint32_t inner = ::lift_shim_import(3, rig.slot[3], &cpu);
+        lift::liftCpuToRegs(cpu, regs);
         LIFT_CHECK_EQ_U32(inner, d3->stub_ea);
         const std::uint32_t new_ret = trampolineStep(shims, cpu, &regs, inner);
         snapshot(rig, regs, new_ret, &newv);
@@ -517,10 +522,14 @@ void caseDifferential() {
     lift_test::g_current_case = "lift-shim-import/take-control";
     {
         armState(rig, &regs);
-        const std::uint32_t old_ret = ::lift_shim_id(d1->id + 1u, d1->stub_ea, &regs, &cpu);
+        lift::liftRegsToCpu(regs, cpu);
+        const std::uint32_t old_ret = ::lift_shim_id(d1->id + 1u, d1->stub_ea, &cpu);
+        lift::liftCpuToRegs(cpu, regs);
         snapshot(rig, regs, old_ret, &oldv);
         armState(rig, &regs);
-        const std::uint32_t inner = ::lift_shim_import(1, rig.slot[1], &regs, &cpu);
+        lift::liftRegsToCpu(regs, cpu);
+        const std::uint32_t inner = ::lift_shim_import(1, rig.slot[1], &cpu);
+        lift::liftCpuToRegs(cpu, regs);
         LIFT_CHECK_EQ_U32(inner, d1->stub_ea);
         LIFT_CHECK_EQ_U32(regs.r[4], kStackTop - 0x40u);  // 没绕过去 ⇒ 不许自己弹参
         const std::uint32_t new_ret = trampolineStep(shims, cpu, &regs, inner);
@@ -534,10 +543,14 @@ void caseDifferential() {
     lift_test::g_current_case = "lift-shim-import/unimplemented";
     {
         armState(rig, &regs);
-        const std::uint32_t old_ret = ::lift_shim_id(d2->id + 1u, d2->stub_ea, &regs, &cpu);
+        lift::liftRegsToCpu(regs, cpu);
+        const std::uint32_t old_ret = ::lift_shim_id(d2->id + 1u, d2->stub_ea, &cpu);
+        lift::liftCpuToRegs(cpu, regs);
         snapshot(rig, regs, old_ret, &oldv);
         armState(rig, &regs);
-        const std::uint32_t inner = ::lift_shim_import(2, rig.slot[2], &regs, &cpu);
+        lift::liftRegsToCpu(regs, cpu);
+        const std::uint32_t inner = ::lift_shim_import(2, rig.slot[2], &cpu);
+        lift::liftCpuToRegs(cpu, regs);
         LIFT_CHECK_EQ_U32(inner, d2->stub_ea);
         const std::uint32_t new_ret = trampolineStep(shims, cpu, &regs, inner);
         snapshot(rig, regs, new_ret, &newv);
@@ -551,12 +564,16 @@ void caseDifferential() {
     {
         armState(rig, &regs);
         rig.m.mem().wr32(rig.slot[0], kRewritten);
-        const std::uint32_t old_ret = ::lift_dyn(&cpu, &regs, kRewritten);
+        lift::liftRegsToCpu(regs, cpu);
+        const std::uint32_t old_ret = ::lift_dyn(&cpu, kRewritten);
+        lift::liftCpuToRegs(cpu, regs);
         snapshot(rig, regs, old_ret, &oldv);
         armState(rig, &regs);
         rig.m.mem().wr32(rig.slot[0], kRewritten);
         const lift::ShimImportReadout r0 = lift::shimImportReadout();
-        const std::uint32_t new_ret = ::lift_shim_import(0, rig.slot[0], &regs, &cpu);
+        lift::liftRegsToCpu(regs, cpu);
+        const std::uint32_t new_ret = ::lift_shim_import(0, rig.slot[0], &cpu);
+        lift::liftCpuToRegs(cpu, regs);
         const lift::ShimImportReadout r1 = lift::shimImportReadout();
         snapshot(rig, regs, new_ret, &newv);
         LIFT_CHECK_EQ_U32(new_ret, kRewritten);
@@ -571,13 +588,17 @@ void caseDifferential() {
     {
         armState(rig, &regs);
         rig.m.mem().wr32(rig.slot[0], d3->stub_ea);
-        const std::uint32_t old_ret = ::lift_dyn(&cpu, &regs, d3->stub_ea);
+        lift::liftRegsToCpu(regs, cpu);
+        const std::uint32_t old_ret = ::lift_dyn(&cpu, d3->stub_ea);
+        lift::liftCpuToRegs(cpu, regs);
         LIFT_CHECK_EQ_U32(old_ret, d3->stub_ea);
         const std::uint32_t old_final = trampolineStep(shims, cpu, &regs, old_ret);
         snapshot(rig, regs, old_final, &oldv);
         armState(rig, &regs);
         rig.m.mem().wr32(rig.slot[0], d3->stub_ea);
-        const std::uint32_t inner = ::lift_shim_import(0, rig.slot[0], &regs, &cpu);
+        lift::liftRegsToCpu(regs, cpu);
+        const std::uint32_t inner = ::lift_shim_import(0, rig.slot[0], &cpu);
+        lift::liftCpuToRegs(cpu, regs);
         LIFT_CHECK_EQ_U32(inner, d3->stub_ea);
         const std::uint32_t new_final = trampolineStep(shims, cpu, &regs, inner);
         snapshot(rig, regs, new_final, &newv);
@@ -588,10 +609,14 @@ void caseDifferential() {
     lift_test::g_current_case = "lift-shim-import/idx-out-of-range";
     {
         armState(rig, &regs);
-        const std::uint32_t old_ret = ::lift_dyn(&cpu, &regs, rig.m.mem().rd32(rig.slot[0]));
+        lift::liftRegsToCpu(regs, cpu);
+        const std::uint32_t old_ret = ::lift_dyn(&cpu, rig.m.mem().rd32(rig.slot[0]));
+        lift::liftCpuToRegs(cpu, regs);
         snapshot(rig, regs, old_ret, &oldv);
         armState(rig, &regs);
-        const std::uint32_t new_ret = ::lift_shim_import(999, rig.slot[0], &regs, &cpu);
+        lift::liftRegsToCpu(regs, cpu);
+        const std::uint32_t new_ret = ::lift_shim_import(999, rig.slot[0], &cpu);
+        lift::liftCpuToRegs(cpu, regs);
         snapshot(rig, regs, new_ret, &newv);
         LIFT_CHECK_EQ_U32(new_ret, d0->stub_ea);
         expectSame("idx-out-of-range", oldv, newv);
@@ -646,12 +671,12 @@ void caseTrampolineClockFast() {
     }
 
     lift_test::g_current_case = "lift-shim-import/m2-diff";
-    // 老路 = `aot_run.cpp` 里那一跳（`st` 传 `liftRegsView(cpu)`，与 AOT 臂逐字同形）。
+    // 老路 = `aot_run.cpp` 里那一跳（P1b：helper 只收 `cpu`，寄存器现场就是 `cpu.r[]`）。
     LiftRegs shadow{};
     Snap oldv;
     Snap newv;
     armState(rig, &shadow);
-    const std::uint32_t old_ret = ::lift_shim_id(d0->id + 1u, d0->stub_ea, lift::liftRegsView(cpu), &cpu);
+    const std::uint32_t old_ret = ::lift_shim_id(d0->id + 1u, d0->stub_ea, &cpu);
     snapshot(rig, shadow, old_ret, &oldv);
 
     armState(rig, &shadow);
@@ -701,7 +726,7 @@ void caseBindDegradeFast() {
     cpu.clock = &rig.m.clock();
     LIFT_CHECK(!lift::clockMsShimFastAllowed(cpu, d, false, false));  // M2′ 必须拒绝
     // B2′ 直呼只交回桩 EA（随后 trampoline 的 `invokeById` 会走同一条 trap）。
-    const std::uint32_t ret = ::lift_shim_import(0, rig.slot[0], lift::liftRegsView(cpu), &cpu);
+    const std::uint32_t ret = ::lift_shim_import(0, rig.slot[0], &cpu);
     LIFT_CHECK_EQ_U32(ret, d->stub_ea);
 }
 
@@ -804,7 +829,7 @@ PeekArm peekArm(Rig& rig, LiftRegs* shadow, const lift::ShimDef* def, bool fast,
     PeekArm out;
     out.ret = fast
                   ? lift::liftPeekShimFast(cpu, *def)
-                  : ::lift_shim_id(def->id + 1u, def->stub_ea, lift::liftRegsView(cpu), &cpu);
+                  : ::lift_shim_id(def->id + 1u, def->stub_ea, &cpu);
     const lift::ShimImportReadout r1 = lift::shimImportReadout();
     snapshot(rig, *shadow, out.ret, &out.snap);
     out.msg = readMsgBuf(rig);
@@ -815,9 +840,9 @@ PeekArm peekArm(Rig& rig, LiftRegs* shadow, const lift::ShimDef* def, bool fast,
 }
 
 // Peek direct（绝对槽入口）：与 `peekArm` 同形，只把"谁执行 shim"换成 `lift_peek_direct`。
-// `st` 缺省 = AOT 臂的别名（`liftRegsView(cpu)`）；给真 `LiftRegs` 时覆盖非别名搬运。
+// ★ P1b：入口只收 `(idx, slot_ea, cpu)` —— 没有 `st`（`shadow` 只给 `snapshot` 读，不传进 helper）。
 PeekArm peekDirectArm(Rig& rig, LiftRegs* shadow, std::uint32_t idx, const lift::ShimDef* def,
-                      const PeekScenario& s, void* st = nullptr) {
+                      const PeekScenario& s) {
     resetWm(rig);
     lift::WindowManager& wm = *rig.m.cpu().windows;
     if (s.post) wm.post(s.posted);
@@ -831,7 +856,7 @@ PeekArm peekDirectArm(Rig& rig, LiftRegs* shadow, std::uint32_t idx, const lift:
     const std::uint64_t c0 = lift::shimCallCount(*def);
     const lift::ShimImportReadout r0 = lift::shimImportReadout();
     PeekArm out;
-    out.ret = ::lift_peek_direct(idx, rig.slot[idx], st != nullptr ? st : lift::liftRegsView(cpu), &cpu);
+    out.ret = ::lift_peek_direct(idx, rig.slot[idx], &cpu);
     const lift::ShimImportReadout r1 = lift::shimImportReadout();
     snapshot(rig, *shadow, out.ret, &out.snap);
     out.msg = readMsgBuf(rig);
@@ -1099,7 +1124,7 @@ void casePeekFast() {
 }
 
 // ---------------------------------------------------------------------------------------
-// ⑤ Peek direct（2026-11-30）：**绝对 IAT 槽**入口 `lift_peek_direct(idx, slot, st, cpu)`
+// ⑤ Peek direct（2026-11-30）：**绝对 IAT 槽**入口 `lift_peek_direct(idx, slot, cpu)`
 //
 // 判据（红了意味着什么）：
 //   · 与老路（`lift_shim_id`，即 trampoline 的 shim 分支）**逐位相同**：EAX/ESP/EIP/EFLAGS/
@@ -1181,7 +1206,7 @@ void casePeekDirect() {
         const std::uint64_t cc0 = lift::shimCallCount(*d4);
         const lift::ShimImportReadout r0 = lift::shimImportReadout();
         const std::uint32_t got =
-            ::lift_peek_direct(kPeekIdx, slot, lift::liftRegsView(cpu), &cpu);
+            ::lift_peek_direct(kPeekIdx, slot, &cpu);
         const lift::ShimImportReadout r1 = lift::shimImportReadout();
         LIFT_CHECK_EQ_U32(got, d3->stub_ea);  // == rd32(slot)
         LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(lift::shimCallCount(*d4) - cc0), 0);
@@ -1190,7 +1215,7 @@ void casePeekDirect() {
         LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(r1.peek_direct_slow - r0.peek_direct_slow), 0);
         // 与 `lift_shim_import` 逐位相同（同一个 gate、同一条回退值）。
         const std::uint32_t import_ret =
-            ::lift_shim_import(kPeekIdx, slot, lift::liftRegsView(cpu), &cpu);
+            ::lift_shim_import(kPeekIdx, slot, &cpu);
         LIFT_CHECK_EQ_U32(got, import_ret);
         rig.m.mem().wr32(slot, d4->stub_ea);
     }
@@ -1204,7 +1229,7 @@ void casePeekDirect() {
         const lift::ShimImportReadout r0 = lift::shimImportReadout();
         lift::liftShimImportOff = true;
         const std::uint32_t got =
-            ::lift_peek_direct(kPeekIdx, slot, lift::liftRegsView(cpu), &cpu);
+            ::lift_peek_direct(kPeekIdx, slot, &cpu);
         lift::liftShimImportOff = false;
         const lift::ShimImportReadout r1 = lift::shimImportReadout();
         LIFT_CHECK_EQ_U32(got, d4->stub_ea);  // = rd32(slot)
@@ -1221,7 +1246,7 @@ void casePeekDirect() {
         const std::uint64_t cc0 = lift::shimCallCount(*d4);
         const lift::ShimImportReadout r0 = lift::shimImportReadout();
         const std::uint32_t got =
-            ::lift_peek_direct(kPeekIdx, slot, lift::liftRegsView(cpu), &cpu);
+            ::lift_peek_direct(kPeekIdx, slot, &cpu);
         const lift::ShimImportReadout r1 = lift::shimImportReadout();
         LIFT_CHECK_EQ_U32(got, d4->stub_ea);
         LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(lift::shimCallCount(*d4) - cc0), 0);
@@ -1264,7 +1289,7 @@ void casePeekDirect() {
         const std::uint64_t cc0 = lift::shimCallCount(*d4);
         const lift::ShimImportReadout r0 = lift::shimImportReadout();
         const std::uint32_t got =
-            ::lift_peek_direct(kPeekIdx, slot, lift::liftRegsView(cpu), &cpu);
+            ::lift_peek_direct(kPeekIdx, slot, &cpu);
         const lift::ShimImportReadout r1 = lift::shimImportReadout();
         m4->fn = saved_fn;
         LIFT_CHECK_EQ_U32(got, 0x00ABCDF0u);
@@ -1284,7 +1309,7 @@ void casePeekDirect() {
         armPeek(rig, &shadow, s);
         const lift::ShimImportReadout r0 = lift::shimImportReadout();
         const std::uint32_t got =
-            ::lift_peek_direct(kPeekIdx, slot, lift::liftRegsView(cpu), &cpu);
+            ::lift_peek_direct(kPeekIdx, slot, &cpu);
         const lift::ShimImportReadout r1 = lift::shimImportReadout();
         LIFT_CHECK_EQ_U32(got, ::kLiftHalt);  // ⛔ 不是 kResumeEa
         LIFT_CHECK(!cpu.running);
@@ -1294,40 +1319,22 @@ void casePeekDirect() {
         // 老路（`lift_shim_id` → `invokePrepared`）在同一个桩上也返回 kLiftHalt（参考面）。
         armPeek(rig, &shadow, s);
         const std::uint32_t old_ret =
-            ::lift_shim_id(d4->id + 1u, d4->stub_ea, lift::liftRegsView(cpu), &cpu);
+            ::lift_shim_id(d4->id + 1u, d4->stub_ea, &cpu);
         m4->fn = saved_fn;
         LIFT_CHECK_EQ_U32(old_ret, ::kLiftHalt);
         cpu.running = true;
         cpu.stop_why = nullptr;
     }
 
-    // ---- peek-direct-nonalias：`st` 是真 LiftRegs ⇒ 调用前 st→cpu、调用后 cpu→st ----
-    lift_test::g_current_case = "lift-shim-import/peek-direct-nonalias";
-    {
-        LiftRegs real{};
-        resetWm(rig);
-        std::uint8_t sentinel[28];
-        std::memset(sentinel, kMsgSentinel, sizeof(sentinel));
-        rig.m.mem().writeBytes(kMsgEa, sentinel, sizeof(sentinel));
-        armPeek(rig, &real, PeekScenario{});
-        // 故意让 st 与 cpu 不同 ⇒ "只碰 cpu、不搬运"会在这里红。
-        real.r[3] = 0xAAAAAAAAu;
-        cpu.r[3] = 0xBBBBBBBBu;
-        const lift::ShimImportReadout r0 = lift::shimImportReadout();
-        const std::uint32_t got = ::lift_peek_direct(kPeekIdx, slot, &real, &cpu);
-        const lift::ShimImportReadout r1 = lift::shimImportReadout();
-        LIFT_CHECK_EQ_U32(got, kResumeEa);
-        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(r1.peek_direct - r0.peek_direct), 1);
-        LIFT_CHECK_EQ_U32(cpu.r[3], 0xAAAAAAAAu);  // st→cpu 发生了
-        LIFT_CHECK_EQ_U32(real.r[0], cpu.eax());   // cpu→st 发生了
-        LIFT_CHECK_EQ_U32(real.r[4], cpu.esp());
-        LIFT_CHECK_EQ_U32(real.eflags, cpu.eflags);
-    }
+    // ★ `lift-shim-import/peek-direct-nonalias` 已删（P1b，2026-12-09）：它的全部内容是
+    //   "真 `LiftRegs` ⇒ 调用前 st→cpu、调用后 cpu→st"。P1b 之后 `lift_peek_direct` 的 ABI 里
+    //   没有 `st` ⇒ 这条性质结构性消失（夹具要镜像时自己做 `liftRegsToCpu` / `liftCpuToRegs`，
+    //   那已经是测试账本，不是 helper 的契约）。与上面的 `alias-st` 同一条理由：失去表达对象。
 
     // 直接命中路径一次都不该调 `lift_dyn`（gate 失败也不调：它返回槽值）。
     LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(g_dyn_lookup_calls), 0);
     lift::liftDynLookup = nullptr;
-    std::printf("Peek direct: 差分 2 组 / gate 2 / slow 5 / take_control / fault=kLiftHalt / nonalias\n");
+    std::printf("Peek direct: 差分 2 组 / gate 2 / slow 5 / take_control / fault=kLiftHalt\n");
 }
 
 }  // namespace

@@ -12,8 +12,18 @@
   `%st+0..32` 与 `%cpu.insns` 变成同基址常量偏移，BasicAA 不再需要假设两个 `ptr` 可能 alias。
 - **P2b 延后**：当前机器码 `bl _lift_cc_4E74B0` = 0（LTO 已把 206 个 IR call 内联）；调用点替换只改 IR
   形状、收益接近 0，且要复制“dst 可覆写返回地址槽”的动态 `[esp]` 语义到 206 个站点。
-- **P1b 未做**：helper 的 `st` 参数保留（`lift_dyn` / `lift_shim*` / `lift_rep_bulk` …），
-  产品 feeder 已改成 `liftRegsView(cpu)` 别名。
+- **P1b 已做**（2026-12-09 · win32 `windows-x64` 全量重建）：helper 的 C ABI **删掉 `st`** ——
+  `lift_shim` / `lift_shim_id` / `lift_shim_import` / `lift_shim_reg` / `lift_clock_ms_direct` /
+  `lift_peek_direct` / `lift_rep_bulk` / `lift_dyn` 都只收 `cpu`；`lift_dyn` 采用 **`(cpu, ea)`**
+  （父级裁决 = 备选 B，**没有**加 `musttail`）。寄存器现场的唯一来源就是 `cpu.r[]`（生成物入口的
+  `%st` 是它的同基址别名）。产品三处调用点（`aot_run` / `aot_winmm` / `aot_feeder`）只剩 `cpu`；
+  `lift::regsAliasCpu` 与所有物化 / 回读一起删除；`LiftRegs` / `liftRegsToCpu` / `liftCpuToRegs` /
+  `liftRegsView` 保留给测试 / 诊断。
+  ★ 静态判据（`cd apps/emulator-lift/out/aot`；`rg -c --fixed-strings -g 'lift_aot.part*.ll' '<串>' .`
+  按文件求和）：`call void @lift_tick` = **0** · `getelementptr i8, ptr %cpu, i64 0` = **10,987**
+  （10,979 站点 + 8 条头注释；`define i32 @lift_cc_` = 10,979 互为校验）· `, ptr %st, ptr %cpu)` = **0** ·
+  `@lift_dyn(ptr %cpu, ptr %st` = **0** · `declare i32 @lift_dyn(ptr, ptr, i32)` = **0** ·
+  `llvm.memmove` = **17**；另 `@lift_dyn(ptr %cpu, i32` = 3,541（与 P1b 前同数）。
 
 ## 1 静态读数（`apps/emulator-lift/out/aot/lift_aot.part*.ll`）
 
@@ -85,8 +95,14 @@ size -m out/libamayui-core.dylib | awk '/Section __text:/{print $3}'  # 15,798,0
 
 ## 5 未做 / 风险
 
-- **P1b**：helper 的 `st` 参数（`lift_dyn` / `lift_shim*` / `lift_rep_bulk` …）未删；`LiftRegs` /
-  `liftRegsToCpu/ToRegs` / `regsAliasCpu` 保留给测试。要一次到位需改所有 helper 声明、`.ll` declare 与测试字符串。
+- **P1b 的 `musttail` 未做**：`lift_dyn` 现在是 `(cpu, ea)`（备选 B），与 `LiftFn(cpu, mem, ea)`
+  的形参个数不同（2 vs 3）⇒ 仍不能上 `[[clang::musttail]]`；TCO 继续由 objdump 复核（`lift_dyn`
+  结尾必须是 `jmp`，不是 `call` + `ret`）。把它改成 `(cpu, mem, ea)` 与 `LiftFn` 对齐签名是独立的
+  可选性能项（父级裁决：本单不加）。
+- ★ P1b 的测试面：`lift-shim-import/alias-st`、`lift-shim-import/peek-direct-nonalias`、
+  `lift-shim-import-reg/direct-nonalias` 三条用例**删除** —— 它们守的性质（"实现不许解引用 / 写 `st`"、
+  "非别名调用方 st→cpu / cpu→st"）在 ABI 里没有 `st` 之后是**结构性事实**，用例失去表达对象
+  （⛔ 不是弱化；测试夹具要 `LiftRegs` 镜像时自己 `liftRegsToCpu` / `liftCpuToRegs`）。
 - **P2b**：调用点 memmove 未做；保留根入口。若未来 LTO 不再内联，再按设计 §2.4 做（必须保留
   “push 返回地址 + memmove 后动态读 `[esp]`”的语义）。
 - **guard ON 未真构建**：`LIFT_AOT_HOST_DEPTH_GUARD=ON` 时 CMake 不传 `--tick-inline`，按设计仍发

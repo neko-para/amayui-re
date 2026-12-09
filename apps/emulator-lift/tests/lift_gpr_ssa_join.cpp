@@ -202,8 +202,8 @@ Insn mkCmpxchgMem(std::uint32_t ea, Reg base, Reg src) {
     return in;
 }
 
-// `rep stos`：`emitString` 先 `syncBeforeHostCall()` 再 `call @lift_rep_bulk(…, ptr %st, …)`
-// ⇒ 块内"读全部"的观察点（`liftRegsToCpu` 读整份 `%st`）。
+// `rep stos`：`emitString` 先 `syncBeforeHostCall()` 再 `call @lift_rep_bulk(…, ptr %cpu, …)`
+// ⇒ 块内"读全部"的观察点（宿主 helper 读整份 `cpu.r[]` = `%st`）。
 Insn mkRepStos(std::uint32_t ea) {
     Insn in = mkInsn(ea, 2, Op::Stos);
     in.rep = 0xF3;
@@ -917,8 +917,8 @@ int main() {
     }
 
     // =====================================================================================
-    // ⑯ **`rep` 块**：`rep stos` 先 `syncBeforeHostCall()` 再 `@lift_rep_bulk(…, ptr %st, …)`
-    //    （`liftRegsToCpu` 读整份 `%st`）⇒ 块内观察点；P 的 EBX 必须在它之前落盘。
+    // ⑯ **`rep` 块**：`rep stos` 先 `syncBeforeHostCall()` 再 `@lift_rep_bulk(…, ptr %cpu, …)`
+    //    （宿主 helper 读整份 `cpu.r[]` = `%st`）⇒ 块内观察点；P 的 EBX 必须在它之前落盘。
     //    红了 = P 的 EBX store 被删（rep 的宿主调用读到旧值）。
     // =====================================================================================
     {

@@ -11,7 +11,7 @@
 #include "aot/aot_dispatch.h"        // `lookup` / `DispatchStats`（非桩 EA 的派发 + 统计）
 #include "core/fault_state.h"     // guest fault 现场（这条线程的登记 / 清除）
 #include "core/guest_call.h"      // `GuestCallStack::kContinuationEa`
-#include "aot/lift_abi.h"        // `lift_shim_id` / `liftRegsView` / `kLiftHalt` / `liftDynLookup`
+#include "aot/lift_abi.h"        // `lift_shim_id` / `kLiftHalt` / `liftDynLookup`
 #include "core/memory.h"          // `GuestMemory::host` / `rd32`
 #include "core/seh.h"             // `SehStep` / `kSehDispatchEa`
 #include "core/shims.h"           // `ShimRegistry::byStubEa` / `stubPage`
@@ -242,7 +242,7 @@ bool AotWinmmRunner::run(const WinmmTimerFire& fire, WinmmRunStats* stats, std::
             }
             // ★ 用已解析的 id（`lift_shim_id` 在 `id_plus_one != 0` 时**不碰** `cpu.cache`；
             //   第二上下文的 cache 是 nullptr）。
-            next = lift_shim_id(def->id + 1u, ea, liftRegsView(cpu), &cpu);
+            next = lift_shim_id(def->id + 1u, ea, &cpu);
         } else {
             // ★ `lookup`（取统计），不是 `lookupUncounted`：设计 §2.1 的"table : 含 winmm"才是
             //   真合并。green run 里不会 miss ⇒ 主线程的 `table misses` 指纹不受影响。

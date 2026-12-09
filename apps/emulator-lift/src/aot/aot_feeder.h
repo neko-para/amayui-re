@@ -9,7 +9,7 @@
 //
 // ★ 与主循环（`aot_run.cpp` 的 `AotHost::run`）**有意不同**的三处（⛔ 不要"顺手对齐"）：
 //   ① 不做块边界的寄存器搬运：`cpu` 就是唯一真源（`%st` 由生成物入口从 `%cpu` 派生；
-//      P1a 起不再构造 `LiftRegs` 镜像，`lift_shim_id` 收 `liftRegsView(cpu)`）；
+//      P1a 起不再构造 `LiftRegs` 镜像；P1b 起 helper 只收 `cpu`，寄存器现场就是 `cpu.r[]`）；
 //   ② **不过块边界泵**：定时器 / SEH 派发 / 控制层 / Present / 帧数闸门都是主线程的东西；
 //      feeder 只执行一段纯计算（引擎在 fill 前后自己管 CS / 在飞计数 / 上下文）；
 //   ③ `lookupUncounted`：不写 trampoline 的派发账（`DispatchStats` 现在是每线程一份，见

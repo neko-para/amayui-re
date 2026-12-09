@@ -62,8 +62,8 @@ bool runAotFeederGuest(X86& cpu, GuestMemory& mem, const ShimRegistry& shims, st
             }
             // ★ 用**已解析的 id**：`lift_shim_id` 在 `id_plus_one != 0` 时**不碰** `cpu.cache`
             //   （feeder 的 cache 是 nullptr，`BlockCache` 也不是线程安全的）。
-            // helper 仍收 `st`（P1a 只改 `LiftFn`）：AOT 臂的 `st` = `liftRegsView(cpu)`。
-            next = lift_shim_id(def->id + 1u, ea, liftRegsView(cpu), &cpu);
+            // helper 只收 `cpu`（P1b：`st` 参数已删）；寄存器现场就是 `cpu.r[]`。
+            next = lift_shim_id(def->id + 1u, ea, &cpu);
         } else {
             // ★ `lookupUncounted`：与 `lookup` 同一条哈希探测，只是不记 trampoline 的派发账
             //   （`DispatchStats` 是 thread_local，这里也不会污染主线程的读数）。
