@@ -2809,22 +2809,14 @@ const MUTATIONS = [
   },
 
   // ── 输入投递层 S1（`REQ-01M7G7EMX3JR272D8FVM7JFY9D`；守卫 `tools/test/input-plan-shape.test.mjs`）──
-  //   ★ 两条都只跑 `node --test`（⛔ 不加重建整棵树的 CTest 条目）：判据是**源码形态**，
+  //   ★ 只跑 `node --test`（⛔ 不加重建整棵树的 CTest 条目）：判据是**源码形态**，
   //     改一处文本就够 ⇒ 不需要 `buildDir` / `ctest`。
   //   ★ 2026-11-27（`REQ-01M875NDRETPPNN68VCE3VMCT1`）：旧的第三条（钉 `tests/input_plan.cpp` 的
   //     关系断言 / CTest `input-plan-read-points`）随 `--input-plan` 退役**已删**（守卫 ③ 一起删）。
-  {
-    // 守卫 ①：把"投递/推进"塞回 `Machine::run` 的块边界 `if`（= 用户点名的旧错误）。
-    file: 'apps/emulator-lift/src/interp/machine.cpp',
-    from: '        if (harness_marker || harness_script) {\n',
-    to:
-      '        if (harness_marker || harness_script) {\n' +
-      '            input::deliverLevel(*cpu_.windows, InputPoint::KeyLevel);  // 变异：块边界 pump 回来了\n',
-    guard: 'tools/test/input-plan-shape.test.mjs',
-    what:
-      '在 `Machine::run` 的块边界 `if (harness_marker || harness_script)` 里塞一次 `input::deliverLevel(...)` ' +
-      '⇒ 输入推进回到"每个基本块过一次"的老位置 ⇒ input-plan-shape ① 红（`input::` / `deliver(` 命中 ≠ 0）',
-  },
+  //   ★ 2026-12-10（批次 4A）：守卫 ① 的那条变异（在 `Machine::run` 的块边界塞 `input::deliverLevel(...)`）
+  //     随解释器 `src/interp/machine.cpp` **整文件删除**一起删 —— 它的 `from`（`if (harness_marker ||
+  //     harness_script) {`）已不存在，而 `aot_run.cpp` 里没有同形片段（`rg 'harness_marker|harness_script'
+  //     src/aot` = 0）⇒ 改路径只会变成"变异点没找到"的假条目。守卫 ① 本身仍在（扫描面 = `aot_run.cpp`）。
   {
     // 守卫 ②：拿掉一个读点的投递入口 ⇒ "读输入态"谓词为真、"调了投递入口"为假（单边为真）。
     file: 'apps/emulator-lift/src/win32-shim/user32_window.cpp',

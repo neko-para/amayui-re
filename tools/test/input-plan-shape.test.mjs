@@ -16,15 +16,15 @@
  *   "把推进塞回循环"的词**保留**（真正要防的回潮形态）。
  *
  * ## 两条判据（红了意味着什么）
- * ① **执行循环里不许出现投递层**：`src/interp/machine.cpp` / `src/aot/aot_run.cpp` 里
- *    `input::` / `deliver(` / `atPoint(` / `TriggerRunner` / `onTrigger(` / `IntentExecutor` 命中 = 0。
+ * ① **执行循环里不许出现投递层**：`src/aot/aot_run.cpp` 里
+ *    `input::` / `deliver(` / `atPoint(` / `TriggerRunner` / `onTrigger(` / `IntentExecutor` 命中 = 0，
+ *    且不许出现旧 tick（`tickInputScript` / `tickInteraction`）。
  *    ★ 2026-11-27：旧 `InputPlan` 的三条词（`InputPlan` / `input_plan` / `note(`）随类删除退场
  *      —— 它们在本仓已不存在，留着只会变成"永远不可能命中"的假守卫。防的是**形态**：任何把
  *      输入推进塞回执行循环 / 块边界的写法都会撞上 `input::` / `deliver(` / `atPoint(`。
- *    ★ 旧 `harness_script` 闸门**本轮不删**（那是 S6 的事）。所以 `tickInputScript` /
- *      `tickInteraction` 在 `machine.cpp` 里**允许**存在于两处老位置：函数定义行，或
- *      `if (harness_marker || harness_script) { … }` 的块内。任何新位置（尤其 `aot_run.cpp`
- *      与循环体别处）都红 ⇒ 判据是"新路不碰循环"，而不是"今天把旧路删掉"。
+ *    ★ **2026-12-10（批次 4A）换对象，不是放宽**：解释器 `src/interp/machine.cpp` 已整文件删除
+ *      ⇒ 扫描面只剩 `aot_run.cpp`；挂在那份源码上的旧 `harness_marker || harness_script` 闸门断言
+ *      一起删（对象已不存在）。`input::` / `deliver(` / `atPoint(` 等"把推进塞回循环"的词一个不少。
  *
  * ② **读点闭环（按谓词，不按名单）**：对 `src/win32-shim/` 里**所有**已注册 shim（`s.add` /
  *    `s.addStub`，即有实现的那些）逐个提取函数体，判两个**互相独立**的谓词：
@@ -43,7 +43,6 @@ import path from 'node:path';
 import test from 'node:test';
 
 const ROOT = new URL('../../', import.meta.url);
-const MACHINE_CPP = new URL('apps/emulator-lift/src/interp/machine.cpp', ROOT);
 const AOT_RUN_CPP = new URL('apps/emulator-lift/src/aot/aot_run.cpp', ROOT);
 const SHIMS_DIR = new URL('apps/emulator-lift/src/win32-shim/', ROOT);
 
@@ -65,25 +64,6 @@ function hitLines(lines, tokens) {
   return hits;
 }
 
-/** 从含 `{` 的起始行做花括号配对（跳过 `//` 行注释里的括号：源码里没有字符串含花括号的形态）。 */
-function braceBlockRange(lines, startIndex) {
-  let depth = 0;
-  let opened = false;
-  for (let i = startIndex; i < lines.length; i += 1) {
-    const code = lines[i].split('//')[0];
-    for (const ch of code) {
-      if (ch === '{') {
-        depth += 1;
-        opened = true;
-      } else if (ch === '}') {
-        depth -= 1;
-        if (opened && depth === 0) return [startIndex, i];
-      }
-    }
-  }
-  return null;
-}
-
 // =====================================================================================
 // ① 执行循环里 0 命中
 // =====================================================================================
@@ -99,39 +79,16 @@ const LOOP_FORBIDDEN = [
   'IntentExecutor', 'intent_executor',
 ];
 
-test('① 执行循环里 0 命中投递层标识符（旧 harness 闸门按"位置"豁免，不是按词豁免）', () => {
-  for (const [label, url] of [
-    ['src/interp/machine.cpp', MACHINE_CPP],
-    ['src/aot/aot_run.cpp', AOT_RUN_CPP],
-  ]) {
-    const hits = hitLines(linesOf(url), LOOP_FORBIDDEN);
-    assert.deepEqual(
-      hits.map((h) => `${label}:${h.line}: ${h.token}  ← ${h.text}`),
-      [],
-      `执行循环里出现了投递层标识符（用户口径：输入是外部数据，⛔ 不许在解释循环里判断 / 推进）：\n  ` +
-        hits.map((h) => `${label}:${h.line}: ${h.token}  ← ${h.text}`).join('\n  '),
-    );
-  }
-
-  // 旧 `harness_script` 闸门（S6 才删）：两个 tick 只许留在**两个老位置**。
-  const lines = linesOf(MACHINE_CPP);
-  const gateIndex = lines.findIndex((l) => /if\s*\(harness_marker \|\| harness_script\)\s*\{/.test(l));
-  assert.ok(gateIndex >= 0, 'machine.cpp：找不到 `if (harness_marker || harness_script) {`（旧闸门被整段删了？S6 才做这件事）');
-  const gate = braceBlockRange(lines, gateIndex);
-  assert.ok(gate !== null, 'machine.cpp：`if (harness_marker || harness_script)` 的花括号没配对上');
-  const tickHits = hitLines(lines, ['tickInputScript', 'tickInteraction']);
-  const stray = [];
-  for (const h of tickHits) {
-    const isDefinition = /^\s*void Machine::tick(InputScript|Interaction)\(X86& cpu\)\s*\{/.test(lines[h.line - 1]);
-    const inGate = h.line - 1 > gate[0] && h.line - 1 < gate[1];
-    if (!isDefinition && !inGate) stray.push(h);
-  }
+test('① 执行循环里 0 命中投递层标识符（扫描面 = AOT 执行循环）', () => {
+  const hits = hitLines(linesOf(AOT_RUN_CPP), LOOP_FORBIDDEN);
   assert.deepEqual(
-    stray.map((h) => `machine.cpp:${h.line}: ${h.token}  ← ${h.text}`),
+    hits.map((h) => `src/aot/aot_run.cpp:${h.line}: ${h.token}  ← ${h.text}`),
     [],
-    '旧 tick 出现在 harness 闸门之外（= 又有一个块边界 / 循环里的输入推进点）：\n  ' +
-      stray.map((h) => `machine.cpp:${h.line}: ${h.token}  ← ${h.text}`).join('\n  '),
+    `执行循环里出现了投递层标识符（用户口径：输入是外部数据，⛔ 不许在 AOT 执行循环里判断 / 推进）：\n  ` +
+      hits.map((h) => `src/aot/aot_run.cpp:${h.line}: ${h.token}  ← ${h.text}`).join('\n  '),
   );
+
+  // 旧 tick（`tickInputScript` / `tickInteraction`）只属于已删的解释器 ⇒ AOT 执行循环里出现就是回潮。
   const aotTick = hitLines(linesOf(AOT_RUN_CPP), ['tickInputScript', 'tickInteraction']);
   assert.deepEqual(aotTick, [], 'aot_run.cpp 里出现了旧 tick（AOT 臂从来不该有输入脚本路径）');
 });

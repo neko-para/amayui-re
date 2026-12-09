@@ -13,8 +13,8 @@
 #include "check.h"
 #include "core/lst_index.h"
 #include "core/decode.h"
-#include "interp/machine.h"
 #include "core/sha256.h"
+#include "fake_x86.h"  // `BareFixture`：PE / `.lst` 装载 + `GuestMemory` / `Decoder`（不再要 `Machine`）
 
 namespace {
 
@@ -57,10 +57,12 @@ int main() {
     if (!exe || !*exe) LIFT_SKIP("没有 LIFT_AGE_EXE");
     if (!lst_path || !*lst_path) LIFT_SKIP("没有 LIFT_AGE_LST");
 
-    lift::Machine m;
+    // 装载面 = `BareFixture`（`Machine::init/loadImage/loadLst` 的逐句等价物，见 fake_x86.h）：
+    // 只留三样本用例真正用到的状态 —— 映射进 `GuestMemory` 的镜像、`.lst` 索引、解码器。
+    lift_fixture::BareFixture fx;
     std::string err;
-    if (!m.init(&err) || !m.loadImage(exe, &err) || !m.loadLst(lst_path, &err)) {
-        std::fprintf(stderr, "setup: %s\n", err.c_str());
+    if (!fx.ok || !fx.loadImage(exe, &err) || !fx.loadLst(lst_path, &err)) {
+        std::fprintf(stderr, "setup: %s\n", (fx.err.empty() ? err : fx.err).c_str());
         return 1;
     }
 
@@ -72,7 +74,7 @@ int main() {
             std::fprintf(stderr, "%s\n", err.c_str());
             return 1;
         }
-        const std::string pe_sha = lift::toLower(m.image().sha256);
+        const std::string pe_sha = lift::toLower(fx.image().sha256);
         if (pe_sha != lst_sha) {
             std::fprintf(stderr,
                          "A3 ⓪ 红：执行的字节与语料不是同一份\n  PE   = %s (%s)\n  .lst = %s (%s)\n",
@@ -92,25 +94,25 @@ int main() {
     const std::size_t kMaxPrint = 25;
     std::size_t printed = 0;
 
-    for (const lift::LstEntry& e : m.lst().entries()) {
-        if (e.ea < m.image().image_base) {
+    for (const lift::LstEntry& e : fx.lst().entries()) {
+        if (e.ea < fx.image().image_base) {
             ++skipped_not_in_image;
             continue;
         }
-        const std::uint32_t rva = e.ea - m.image().image_base;
-        const lift::PeSectionInfo* sec = m.image().sectionOfRva(rva);
+        const std::uint32_t rva = e.ea - fx.image().image_base;
+        const lift::PeSectionInfo* sec = fx.image().sectionOfRva(rva);
         if (!sec) {
             ++skipped_not_in_image;
             continue;
         }
-        if (!m.mem().committed(e.ea, 1)) {
+        if (!fx.mem.committed(e.ea, 1)) {
             ++skipped_not_in_image;
             continue;
         }
         ++checked;
         lift::Insn in;
         std::string why;
-        if (!m.decoder().decode(m.mem(), e.ea, &in, &why)) {
+        if (!fx.decoder().decode(fx.mem, e.ea, &in, &why)) {
             ++decode_failed;
             if (printed < kMaxPrint) {
                 std::printf("  DECODE-FAIL %08X  lst=%-40s  %s\n", e.ea, e.text.c_str(), why.c_str());
@@ -146,13 +148,13 @@ int main() {
 
     std::printf("A3: entries=%zu checked=%zu len_checked=%zu skipped(不在镜像里)=%zu decode_fail=%zu "
                 "len_mismatch=%zu mnem_mismatch=%zu\n",
-                m.lst().entries().size(), checked, len_checked, skipped_not_in_image, decode_failed,
+                fx.lst().entries().size(), checked, len_checked, skipped_not_in_image, decode_failed,
                 length_mismatch, mnemonic_mismatch);
-    std::printf("A3: collapsed 行 = %zu（不参与对照，见 plan §3 F2）\n", m.lst().collapsedCount());
+    std::printf("A3: collapsed 行 = %zu（不参与对照，见 plan §3 F2）\n", fx.lst().collapsedCount());
     // ★ plan §3 F5 的 299,249 是 2026-11-03 那次导出的经验值；当前 `.lst` 的严格分类是 298,299
     //   （差 950 未解释）。本测试只认**当前 `.lst`** 的分类结果，不拿旧数字当断言。
     std::printf("A3: plan §3 F5 的 299,249 与当前 entries 差 %lld（旧导出经验值；不参与断言）\n",
-                static_cast<long long>(299249) - static_cast<long long>(m.lst().entries().size()));
+                static_cast<long long>(299249) - static_cast<long long>(fx.lst().entries().size()));
 
     LIFT_CHECK_EQ_I64(checked > 200000 ? 1 : 0, 1);  // 语料量级哨兵：跑空了的"全绿"没有意义
     LIFT_CHECK_EQ_I64(len_checked, checked);         // 每条 entry 都真的比过长度（不许静默跳过）

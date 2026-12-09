@@ -1,10 +1,1 @@
-{
-  "legacy-ir-golden": {
-    "globs": [
-      "apps/emulator-lift/tests/ir/**",
-      "apps/emulator-lift/tests/lift_ir_proto.cpp",
-      "apps/emulator-lift/tests/lift_ir_shim.cpp"
-    ],
-    "at": "c13ffd051a0801be0eb87b31efe667dc49c941e0"
-  }
-}
+{}

@@ -151,7 +151,7 @@ function(lift_assert_aot_shape objs)
         get_target_property(_lift_shell_libs "${_shell}" LINK_LIBRARIES)
         foreach(_forbidden IN ITEMS
                 amayui-runtime entry core host win32-obj win32-shim aot ui plugin
-                lift-interp lift-session lift-build)
+                lift-build)
             list(FIND _lift_shell_libs "${_forbidden}" _lift_bad_at)
             if(NOT _lift_bad_at EQUAL -1)
                 message(FATAL_ERROR

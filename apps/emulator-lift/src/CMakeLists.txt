@@ -5,7 +5,7 @@
 #          ├ WHOLE_ARCHIVE entry（runApp + app_config*；LIFT_CORE_EXPORTS 只在这一档）
 #          └ amayui-runtime（STATIC 聚合）
 #               └ aot → plugin → win32-shim → win32-obj → ui → host → core
-# 测试面（不属产品）：lift-build（构建期）、lift-interp（解释器）、lift-session（Machine + feeder）。
+# 测试面（不属产品）：只剩 lift-build（构建期）。解释器 / `Machine` / 解释器音频 feeder 已删除。
 # `gen/CMakeLists.txt` 只负责 AOT 生成（lift-build / gen / closure / part obj）；产品 target 在本文件。
 # 产品二进制落 out/ 根；测试 exe 由顶层测试块改到 out/tests（这里先定下产品侧的落点）。
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")
@@ -20,9 +20,9 @@ add_subdirectory("${PROJECT_SOURCE_DIR}/third_party/quickjs-ng"
 # ★ 这份清单被**两份** target 编：产品的 `core` 与构建期的 `lift-build`（后者另加 gen TU）。
 #   两份编进**两个不同二进制**是故意的；同一个 exe 里只许一份（ODR）。
 # ★ 成员集合按"它是不是执行核心 / 对象原语 / shim 框架 / 诊断 decode"切，⛔ 不按目录切：
-#   `execInsn`（`exec.cpp`）/ `exec_integer` / `exec_control` / `BlockCache` 归 `lift-interp`；
 #   `exec_fpu` / `exec_string` / `fpu_bridge` 归产品 `aot`（`lift_abi` 的 `lift_rep_bulk` /
-#   `lift_x87_sem` 要调它们）；`Machine` 归 `lift-session`；音频 feeder 归 `lift-session`。
+#   `lift_x87_sem` 要调它们）。解释器面（`execInsn` / `exec_integer` / `exec_control` /
+#   `BlockCache` / `Machine` / 解释器音频 feeder）已随 `lift-interp` / `lift-session` 删除。
 # =====================================================================================
 set(LIFT_CORE_SOURCES
     core/memory.cpp
@@ -576,29 +576,6 @@ if(WIN32)
     # 玩家看到的图标属于 GUI（发行入口）⇒ 用 GUI 自己那份 RC（amayui.exe）。
     lift_apply_win_resources(amayui "${LIFT_WIN_RC_GUI}" "${LIFT_WIN_ICO}")
 endif()
-
-# =====================================================================================
-# 解释器 / 测试面（**不属产品**）：
-#   `lift-interp` = execInsn / exec_integer / exec_control / BlockCache（不含 core）；
-#   `lift-session` = Machine + 解释器 FeederGuestRunner + 诊断适配（链 amayui-runtime + lift-interp）。
-# ★ 测试链这两档 ⇒ 复用产品那份 `core`（同一 exe 只一份），⛔ 不另编一份 core。
-# =====================================================================================
-add_library(lift-interp STATIC
-    interp/exec.cpp
-    interp/exec_integer.cpp
-    interp/exec_control.cpp
-    interp/block_cache.cpp)
-target_include_directories(lift-interp PUBLIC ${PROJECT_SOURCE_DIR}/src)
-target_compile_features(lift-interp PUBLIC cxx_std_20)
-lift_enable_warnings(lift-interp)
-
-add_library(lift-session STATIC
-    interp/machine.cpp
-    session/audio_interp_feeder.cpp)
-target_include_directories(lift-session PUBLIC ${PROJECT_SOURCE_DIR}/src)
-target_link_libraries(lift-session PUBLIC amayui-runtime lift-interp)
-target_compile_features(lift-session PUBLIC cxx_std_20)
-lift_enable_warnings(lift-session)
 
 lift_assert_aot_shape("${LIFT_AOT_OBJS}")
 

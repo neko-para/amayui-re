@@ -1,4 +1,4 @@
-/** @env pure @kind gate @why AOT 臂的 `guestToken().arm(...)` / `disarm()` 成对调用被删 · 或摘要的 `token     :` 行被删 / 被移出 `phase0Enabled()` 闸门 / 与解释器格式分叉 —— 四条都是**静默**的（运行期输出照旧、缺省档也看不出来），而且正是 `REQ-01M7JFEA7J8AWQHPXTW6GB41H0` 的形态 */
+/** @env pure @kind gate @why AOT 臂的 `guestToken().arm(...)` / `disarm()` 成对调用被删 · 或摘要的 `token     :` 行被删 / 被移出 `phase0Enabled()` 闸门 / 格式串与写死的期望串分叉 —— 四条都是**静默**的（运行期输出照旧、缺省档也看不出来），而且正是 `REQ-01M7JFEA7J8AWQHPXTW6GB41H0` 的形态 */
 /**
  * **形态守卫（证明力弱：不证明运行期）** —— 只按源码文本判，不构建、不跑 exe。
  *
@@ -10,8 +10,9 @@
  *    `fprintf`，且它落在 `if (guestToken().phase0Enabled()) { … }` 的**块内**；同一个块里也有
  *    `dumpTokenPhase0(`（闸门只有一个）。越出闸门 ⇒ 缺省档 stdout 不再逐字不变
  *    （`AGENTS.md` §12.8 第 3 条）。
- * ③ 那行的**格式串与解释器完全一致**（`machine.cpp` 与 `aot_host.cpp` 各出现一次同一串）
- *    ⇒ 两臂的 `token     :` 行可逐字段对照。
+ * ③ 那行的**格式串 == 本守卫写死的期望串**（`SUMMARY_FORMAT`）⇒ 字段被改名 / 被拆行 / 少一个空格都红。
+ *    ★ 2026-12-10（批次 4A）：解释器 `src/interp/machine.cpp` 已整文件删除 ⇒ 原来"两臂各出现一次
+ *      同一串"的 oracle 那半边消失。改成**对写死的期望串比对**（⛔ 不是"aot 内部两处互比"—— 那会恒真）。
  *
  * ## 它守不了什么（⛔ 不许把它说成运行期守卫）
  * ① **不证明运行期真的 arm / disarm 了**，也不证明摘要真的打出来了（那是
@@ -28,7 +29,6 @@ import test from 'node:test';
 
 const RUN = new URL('../../apps/emulator-lift/src/aot/aot_run.cpp', import.meta.url);
 const HOST = new URL('../../apps/emulator-lift/src/aot/aot_host.cpp', import.meta.url);
-const INTERP = new URL('../../apps/emulator-lift/src/interp/machine.cpp', import.meta.url);
 
 const ARM = 'guestToken().arm(';
 const DISARM = 'guestToken().disarm(';
@@ -80,11 +80,15 @@ test('aot-token-shape/arm-disarm-pair', () => {
   assert.ok(runFn < armAt, '`arm(` 必须定义在 `AotHost::run` 内');
 });
 
-test('aot-token-shape/summary-line-same-shape-as-interpreter', () => {
+test('aot-token-shape/summary-line-format', () => {
   const host = read(HOST);
-  const interp = read(INTERP);
   assert.equal(count(host, SUMMARY_FPRINTF), 1, 'AOT 摘要必须有**恰好一条** `token     : violations=…` 的 fprintf');
-  assert.equal(count(interp, SUMMARY_FPRINTF), 1, '解释器摘要必须有**恰好一条**同一格式串（两臂同形）');
+  // ★ 批次 4A：解释器 oracle 已删 ⇒ 比对对象 = **本文件写死的期望串**（`SUMMARY_FPRINTF`），不读别的源文件
+  //   （从任何源文件抄一份来比都会让这条变成"两份都改了才红"的恒真断言）。
+  assert.ok(
+    host.includes(SUMMARY_FPRINTF),
+    `AOT 摘要的 \`token     :\` 格式串与期望串不一致（期望 ${JSON.stringify(SUMMARY_FORMAT)}）`,
+  );
 });
 
 test('aot-token-shape/summary-line-phase0-gated', () => {

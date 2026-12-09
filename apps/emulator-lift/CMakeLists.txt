@@ -340,7 +340,8 @@ add_test(NAME lift-control-snapshot COMMAND lift-control-snapshot)
 #   不读 LFS、不碰游戏安装。
 # ★ 用例名 = `lift-host-services-owns-cpu`：`tools/mutate-check.mjs` 的
 #   `ctest:lift-host-services-owns-cpu` 指向它（变异 = `ddraw_surface.cpp` 的 `requireMachine`
-#   去掉归属判据 ⇒ 副本也能过；⛔ 不再变异 `Machine::ownsCpu` —— 该 target 已不链 `lift-session`）。
+#   去掉归属判据 ⇒ 副本也能过；⛔ 不再变异 `Machine::ownsCpu` —— 该 target 已不链解释器面，
+#   `Machine` 随批次 4A 整文件删除）。
 add_executable(lift-host-services-owns-cpu tests/host_services_owns_cpu.cpp)
 target_link_libraries(lift-host-services-owns-cpu PRIVATE amayui-runtime)
 add_test(NAME lift-host-services-owns-cpu COMMAND lift-host-services-owns-cpu)
@@ -938,7 +939,8 @@ set_tests_properties(loader PROPERTIES
 # 该入口 2026-11-16 随解释器退役 ⇒ 今天无替代（⛔ 不新写工具）；复现命令见 `docs/03-emulator/observations.md`。
 
 add_executable(lift-decode-crosscheck tests/decode_crosscheck.cpp)
-target_link_libraries(lift-decode-crosscheck PRIVATE lift-session)
+# ★ 批次 4：装载面换成 `tests/fake_x86.h` 的 `BareFixture`（`loadImage` / `loadLst`）⇒ 只链产品运行期库。
+target_link_libraries(lift-decode-crosscheck PRIVATE amayui-runtime)
 add_test(NAME decode-crosscheck COMMAND lift-decode-crosscheck)
 set_tests_properties(decode-crosscheck PROPERTIES
     ENVIRONMENT "LIFT_AGE_EXE=${AGE_SECTFIX_EXE};LIFT_AGE_LST=${AGE_LST}" SKIP_RETURN_CODE 77)
@@ -1097,7 +1099,7 @@ add_test(NAME math COMMAND lift-math)
 #   `tools/mutate-check.mjs` 的 `ctest:fpu-thread-flags` **每次必红**
 #   （⛔ 不是"堆 2 万轮碰运气"：那有 ~10% 假绿）。
 # ★ 顶层无条件注册 ⇒ **pure** 档（只调 `runtime/fpu_bridge.h`；不碰 guest / 游戏 / LFS）。
-# ★ 只需 `lift-session`：D49 后 x87 是 `double` 模型，vendored SoftFloat 已于
+# ★ 只需 `amayui-runtime`：D49 后 x87 是 `double` 模型，vendored SoftFloat 已于
 #   2026-11-27 整条删除（本用例守的是 `fpu_bridge.cpp` 自己的 `thread_local`，与那个库无关）。
 # =====================================================================================
 add_executable(lift-fpu-thread tests/fpu_thread.cpp)
@@ -2279,7 +2281,7 @@ endif()
 # H · 系统剪贴板（`REQ-01M7QF01A00F9946DX0GPH23JQ` 切片 3）
 # ★ 落点：`src/runtime/clipboard.{h,cpp}`。头是 **SDL-free** 声明（`aot_host.cpp` include 它，
 #   而 AOT 臂从不直接碰 SDL 类型）；唯一 include `<SDL3/SDL_clipboard.h>` 的 TU 是 `.cpp`。
-# ★ 为什么不新增依赖：`lift-session` 已经 `PUBLIC SDL3::SDL3` ⇒ 所有 pure CTest
+# ★ 为什么不新增依赖：`amayui-runtime` 已经 `PUBLIC SDL3::SDL3` ⇒ 所有 pure CTest
 #   本来就在链 SDL；本文件不改变任何 target 的链接面。
 # ★ 没有默认档守卫能红（系统剪贴板不进 CTest）⇒ `tools/mutate-check.mjs` **不**为本文件加条目
 #   （做了也是假绿；理由写进 `.tmp/overlay-profile/slice3-report.md`）。
@@ -2478,7 +2480,7 @@ endif()
 #   与 R2（static block）；⑥ enum / 参数属性 / 含值 namespace 必须报错（E2 边界）。
 # ★ **顶层无条件注册 ⇒ pure 档**（`AGENTS.md` §12.4：判据 = 注册位置；`cmakeTestTier()` 把外层
 #   `if(LIFT_BUILD_TESTS)` 当透明）。零资产：只读 `scripts/**` 文本，零窗口 / 字体 / 安装树 / LFS。
-# ★ 直接链 `lift-qjs`（⛔ 不链 `lift-session`）：这是**引擎内部**判据，只 include
+# ★ 直接链 `lift-qjs`（⛔ 不链 `amayui-runtime`）：这是**引擎内部**判据，只 include
 #   `quickjs.h`；宿主 TU（`src/ui/script_quickjs.cpp`）仍是唯一的**产品** QJS 边界。
 # ★ 目录宏：测试自己遍历清单（`scripts/ui/*.js` 的 3 个 + `plugins/**` 的 14 个 `.ts` +
 #   `plugins/examples/*.ts` 的 9 个）。
@@ -2613,7 +2615,7 @@ endif()
 #   创建的 target（⛔ 不含 `third_party/quickjs-ng` 子目录里的 `lift-qjs`）。
 # ★ 判据 = 类型 EXECUTABLE + 名字是 `amayui`（裸名，GUI）/ `amayui-*` / `lift-*` / `emulator-lift-*`。
 #   注意 `amayui` 没有连字符：正则必须是 `amayui(-|$)`，只写 `amayui-` 会让 GUI 静默丢 /W4 /WX。
-#   （`lift-session` 是 STATIC，在上面单独调用；`lift-pl-mpeg` 是 STATIC，被类型过滤）。
+#   （`lift-pl-mpeg` 是 STATIC，被类型过滤；STATIC 库的 warning 档在各自 `add_library` 后单独调）。
 # ★ 不放在 `if(LIFT_BUILD_TESTS)` 里：关掉测试时产品 target 照样要有这一档。
 # =====================================================================================
 get_property(_lift_dir_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
@@ -2625,65 +2627,18 @@ foreach(_lift_t IN LISTS _lift_dir_targets)
 endforeach()
 
 # =====================================================================================
-# 被信任子系统：组内文件自 `at` 起没改 ⇒ 该组 CTest 标 `DISABLED TRUE`（`tools/trusted.json`）。
+# 被信任子系统（`tools/trusted.json`）：组内文件自 `at` 起没改 ⇒ 该组 CTest 标 `DISABLED TRUE`。
 #
-# ★ 判据与 `pnpm tools trusted status` 是**同一条**：`git diff --quiet <at> -- <globs>` 退出 0 ⇒ frozen。
-# ★ 安全方向：git 跑不起来 / JSON 坏了 / at 解析不了 ⇒ **全跑**（绝不因为读不到事实就不测）。
-# ★ 组 → CTest 名字的映射**只在这里**（⛔ 不新增 `add_test`、不改注册位置 —— 判据是注册位置，§12.4）。
-# ★ `-D LIFT_ALL_TESTS=ON` ⇒ 一条都不 DISABLE。
+# ★ 2026-12-10（批次 4A）：`tools/trusted.json` 组已**清空**（`{}`）⇒ 今天没有要 DISABLE 的 CTest；
+#   原来这段里的"组 → CTest 名字"映射（`lift-ir-proto` / `lift-ir-shim` 那一组）随该组一起删除
+#   （`src/interp` / `lift-session` 已退役，那两条用例不再需要按"冻结"跳过）。
+#   工具面仍在：`node tools/trusted.mjs --status|--check|--mark`（说明见 `tools/trusted.md`）。
+# ★ 要重新加组时：在这里恢复 foreach（映射**只在这里**，⛔ 不新增 `add_test`、不改注册位置 ——
+#   判据是注册位置，§12.4），并同步 `tools/trusted.md` 与 `tools/trusted.mjs --describe` 的组名。
 # ★ 删 / 禁 CTest 后必须 reconfigure（`cmake --preset windows-x64`），否则 `mutate-check --list`
 #   会报"守卫不存在"（它读 `out/CTestTestfile.cmake`）。
-# ★ 本段的 `message()` 一律 ASCII（`tools/test/cmake-print-ascii.test.mjs` 守：ninja 直出的 UTF-8
-#   会被 936 终端 / 管道按本地码页解成全角乱码）。
+# ★ 组为空 ⇒ 没有 `DISABLED TRUE` 面，`-D LIFT_ALL_TESTS=ON` 今天没有可强制的对象（留着是为了
+#   将来加组时口径不变）。
 # =====================================================================================
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${CMAKE_SOURCE_DIR}/../../tools/trusted.json")
-
-if(NOT LIFT_ALL_TESTS)
-    set(_lift_trusted_file "${CMAKE_SOURCE_DIR}/../../tools/trusted.json")
-    set(_lift_trusted_json "")
-    if(EXISTS "${_lift_trusted_file}")
-        file(READ "${_lift_trusted_file}" _lift_trusted_json)
-    else()
-        message(STATUS "trusted: tools/trusted.json not found -> run all CTest")
-    endif()
-    if(_lift_trusted_json)
-        set(_lift_repo_root "${CMAKE_SOURCE_DIR}/../..")
-        foreach(_lift_group IN ITEMS legacy-ir-golden)
-            # 组 → CTest 名字（映射只在这里；两边必须与 tools/trusted.mjs 的组名一致）
-            if(_lift_group STREQUAL "legacy-ir-golden")
-                set(_lift_group_tests lift-ir-proto lift-ir-shim)
-            else()
-                continue()
-            endif()
-            string(JSON _lift_at ERROR_VARIABLE _lift_err GET "${_lift_trusted_json}" "${_lift_group}" "at")
-            string(JSON _lift_n ERROR_VARIABLE _lift_err2 LENGTH "${_lift_trusted_json}" "${_lift_group}" "globs")
-            if(_lift_err OR _lift_err2 OR NOT _lift_n GREATER 0)
-                message(STATUS "trusted: cannot parse group ${_lift_group} -> run its CTest")
-                continue()
-            endif()
-            set(_lift_globs "")
-            math(EXPR _lift_last "${_lift_n} - 1")
-            foreach(_i RANGE 0 ${_lift_last})
-                string(JSON _lift_g GET "${_lift_trusted_json}" "${_lift_group}" "globs" ${_i})
-                list(APPEND _lift_globs "${_lift_g}")
-            endforeach()
-            execute_process(
-                COMMAND git -C "${_lift_repo_root}" diff --quiet "${_lift_at}" -- ${_lift_globs}
-                RESULT_VARIABLE _lift_r
-                OUTPUT_QUIET ERROR_QUIET)
-            if(_lift_r STREQUAL "0")
-                set(_lift_disabled 0)
-                foreach(_lift_t IN LISTS _lift_group_tests)
-                    if(TEST ${_lift_t})
-                        set_tests_properties(${_lift_t} PROPERTIES DISABLED TRUE)
-                        math(EXPR _lift_disabled "${_lift_disabled} + 1")
-                    endif()
-                endforeach()
-                message(STATUS "trusted: ${_lift_group} frozen @ ${_lift_at} -> DISABLED ${_lift_disabled} tests (-D LIFT_ALL_TESTS=ON forces all)")
-            else()
-                message(STATUS "trusted: ${_lift_group} changed (git exit ${_lift_r}) -> running")
-            endif()
-        endforeach()
-    endif()
-endif()
