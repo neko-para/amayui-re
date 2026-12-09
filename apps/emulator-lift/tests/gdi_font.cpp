@@ -28,15 +28,12 @@
 #include <vector>
 
 #include "check.h"
+#include "fake_x86.h"
 #include "host/font.h"
-#include "interp/machine.h"
 #include "win32-shim/register.h"
 
 namespace {
 
-constexpr std::uint32_t kCode = 0x00401000u;
-constexpr std::uint32_t kCode2 = 0x00401400u;  // ⑥ 换字号（第二个小程序）
-constexpr std::uint32_t kCode3 = 0x00401800u;  // ⑦ 换 bold（第三个小程序）
 constexpr std::uint32_t kLogFont = 0x00402000u;
 constexpr std::uint32_t kLogFont28 = 0x00402080u;
 constexpr std::uint32_t kLogFontBold = 0x004020C0u;
@@ -65,40 +62,9 @@ constexpr std::uint32_t kNeed4 = 0x0040300Cu;
 constexpr std::uint32_t kNeed1 = 0x00403010u;
 constexpr std::uint32_t kNeed6 = 0x00403014u;
 constexpr std::uint32_t kGot4 = 0x00403018u;
-constexpr std::uint32_t kStubBase = 0x7FF80000u;
-constexpr std::uint32_t kSentinel = 0xFFFFFFFFu;
 constexpr std::uint32_t kFixtureHeap = 0x00100000u;
 constexpr int kPixelSize = 20;
 constexpr int kPixelSizeLarge = 28;  // ⑥ 换字号：20 → 28
-
-struct Asm {
-    explicit Asm(std::uint32_t code_base) : base(code_base) {}
-    std::vector<std::uint8_t> b;
-    std::uint32_t base = 0;
-    std::uint32_t ea() const { return base + static_cast<std::uint32_t>(b.size()); }
-    void u8(std::uint8_t v) { b.push_back(v); }
-    void u32(std::uint32_t v) {
-        for (int i = 0; i < 4; ++i) b.push_back(static_cast<std::uint8_t>((v >> (8 * i)) & 0xFF));
-    }
-    void pushImm(std::uint32_t v) { u8(0x68); u32(v); }
-    void pushMem(std::uint32_t slot) { u8(0xFF); u8(0x35); u32(slot); }
-    void callRel(std::uint32_t target) {
-        const std::uint32_t at = ea();
-        u8(0xE8);
-        u32(static_cast<std::uint32_t>(static_cast<std::int32_t>(target - (at + 5))));
-    }
-    void storeEax(std::uint32_t slot) { u8(0xA3); u32(slot); }
-    void ret() { u8(0xC3); }
-};
-
-std::uint32_t stubOf(lift::Machine& m, const char* name) {
-    const lift::ShimDef* d = m.shims().find("gdi32", name);
-    if (!d || !d->stub_ea) {
-        std::fprintf(stderr, "stub missing: %s\n", name);
-        return 0;
-    }
-    return d->stub_ea;
-}
 
 void put32(std::vector<std::uint8_t>& buf, std::size_t off, std::uint32_t v) {
     for (int i = 0; i < 4; ++i) buf[off + i] = static_cast<std::uint8_t>((v >> (8 * i)) & 0xFF);
@@ -114,137 +80,83 @@ std::uint32_t pitchFor(std::uint32_t format, int width) {
 int main() {
     using namespace lift_test;
 
-    lift::Machine m;
-    std::string err;
+    lift_fixture::Bare fx;
     g_current_case = "setup";
-    LIFT_CHECK(m.initBare(&err));
-    LIFT_CHECK(m.prepareStack(&err));
-    LIFT_CHECK(m.heap().init(&m.mem(), m.layout().heap_base, kFixtureHeap));
-    if (!m.fonts().fontFileAvailable(false)) {
+    LIFT_CHECK(fx.ok);
+    if (!fx.ok) return finish("gdi-font");
+    LIFT_CHECK(fx.initHeap(kFixtureHeap));
+    LIFT_CHECK(fx.initSurfaces());  // ④ 表面 DC 要 arena
+    if (!fx.heap.ready()) return finish("gdi-font");
+    if (!fx.fonts().fontFileAvailable(false)) {
         LIFT_SKIP("缺宿主字体 Amayui-CN_cnjp.ttf（LIFT_HOST_FONT_PATH / corpus/assets/fonts）");
     }
     // ⑦ 的合同需要**另一份 face**：bold 文件缺失时 `faceForSize` 会静默回退常规字面 ⇒ 度量恒同。
     // 那种机器上这条用例没法成立 ⇒ 如实 SKIP（⛔ 不许把"回退常规"当成 bold 合同通过）。
-    if (!m.fonts().fontFileAvailable(true)) {
+    if (!fx.fonts().fontFileAvailable(true)) {
         LIFT_SKIP("缺宿主粗体字体（与常规字体同目录的 `-Bold.ttf`）⇒ 无法验证 bold 度量合同");
     }
-    lift::registerGdiFontShims(m.shims());
-    {
-        const std::size_t count = m.shims().all().size();
-        for (std::uint32_t id = 0; id < count; ++id) {
-            lift::ShimDef* d = const_cast<lift::ShimDef*>(m.shims().byId(id));
-            if (!d || !d->fn) continue;
-            d->stub_ea = kStubBase + id * 4u;
-            m.cache().installShim(d->stub_ea, d->id);
-        }
-    }
+    lift::registerGdiFontShims(fx.shims);
 
     std::vector<std::uint8_t> logfont(60, 0);
     put32(logfont, 0, static_cast<std::uint32_t>(-kPixelSize));
     put32(logfont, 16, 400);
     const char engine_face[] = "\x82\x6C\x82\x72\x20\x83\x53\x83\x56\x83\x62\x83\x4E";  // ＭＳ ゴシック
     std::memcpy(&logfont[28], engine_face, sizeof(engine_face) - 1);
-    LIFT_CHECK(m.placeData(kLogFont, logfont.data(), logfont.size(), &err));
+    LIFT_CHECK(fx.placeData(kLogFont, logfont.data(), logfont.size()));
     std::vector<std::uint8_t> mat(16, 0);
     put32(mat, 0, 0x00010000u);
     put32(mat, 12, 0x00010000u);
-    LIFT_CHECK(m.placeData(kMat, mat.data(), mat.size(), &err));
+    LIFT_CHECK(fx.placeData(kMat, mat.data(), mat.size()));
     // CP932 的「テスト」（テ=0x8365 / ス=0x8358 / ト=0x8367）：A 版字符串，双字节字符
     const char text[] = {'\x83', '\x65', '\x83', '\x58', '\x83', '\x67', 0};
-    LIFT_CHECK(m.placeData(kText, text, sizeof(text), &err));
+    LIFT_CHECK(fx.placeData(kText, text, sizeof(text)));
     const char display[] = "DISPLAY";
-    LIFT_CHECK(m.placeData(kDisplay, display, sizeof(display), &err));
+    LIFT_CHECK(fx.placeData(kDisplay, display, sizeof(display)));
     const std::vector<std::uint8_t> zeros(0x1000, 0);
-    LIFT_CHECK(m.placeData(kBuf, zeros.data(), zeros.size(), &err));
-    LIFT_CHECK(m.placeData(kTm1, zeros.data(), 56, &err));
-    LIFT_CHECK(m.placeData(kTm2, zeros.data(), 56, &err));
-    LIFT_CHECK(m.placeData(kTmBold, zeros.data(), 56, &err));
-    LIFT_CHECK(m.placeData(kTm30, zeros.data(), 56, &err));
+    LIFT_CHECK(fx.placeData(kBuf, zeros.data(), zeros.size()));
+    LIFT_CHECK(fx.placeData(kTm1, zeros.data(), 56));
+    LIFT_CHECK(fx.placeData(kTm2, zeros.data(), 56));
+    LIFT_CHECK(fx.placeData(kTmBold, zeros.data(), 56));
+    LIFT_CHECK(fx.placeData(kTm30, zeros.data(), 56));
     for (const std::uint32_t slot : {kGm4, kGm4b, kGm1, kGm6}) {
-        LIFT_CHECK(m.placeData(slot, zeros.data(), 24, &err));
+        LIFT_CHECK(fx.placeData(slot, zeros.data(), 24));
     }
-    LIFT_CHECK(m.placeData(kSize, zeros.data(), 8, &err));
+    LIFT_CHECK(fx.placeData(kSize, zeros.data(), 8));
     for (const std::uint32_t slot :
          {kHdc, kFont, kFontBold, kFont30, kOldObject, kNeed4, kNeed1, kNeed6, kGot4}) {
-        LIFT_CHECK(m.placeData(slot, zeros.data(), 4, &err));
+        LIFT_CHECK(fx.placeData(slot, zeros.data(), 4));
     }
 
-    Asm a(kCode);
-    a.pushImm(0);
-    a.pushImm(0);
-    a.pushImm(0);
-    a.pushImm(kDisplay);
-    a.callRel(stubOf(m, "CreateICA"));
-    a.storeEax(kHdc);
-    a.pushImm(kLogFont);
-    a.callRel(stubOf(m, "CreateFontIndirectA"));
-    a.storeEax(kFont);
-    a.pushMem(kFont);
-    a.pushMem(kHdc);
-    a.callRel(stubOf(m, "SelectObject"));
-    a.storeEax(kOldObject);
+    // 程序 1（直调）：CreateICA → CreateFontIndirectA → SelectObject → GetTextMetricsA ×2 →
+    // GGO 'A' 三档（cbBuffer==0 问长度）→ GGO GRAY4 真正写入 → extent → TextOutA。
+    const std::uint32_t hdc = fx.invoke("gdi32", "CreateICA", {kDisplay, 0, 0, 0});
+    fx.mem.wr32(kHdc, hdc);
+    const std::uint32_t hfont = fx.invoke("gdi32", "CreateFontIndirectA", {kLogFont});
+    fx.mem.wr32(kFont, hfont);
+    fx.mem.wr32(kOldObject, fx.invoke("gdi32", "SelectObject", {hdc, hfont}));
     // 两次 GetTextMetricsA（必须逐字节一致）
-    a.pushImm(kTm1);
-    a.pushMem(kHdc);
-    a.callRel(stubOf(m, "GetTextMetricsA"));
-    a.pushImm(kTm2);
-    a.pushMem(kHdc);
-    a.callRel(stubOf(m, "GetTextMetricsA"));
+    fx.invoke("gdi32", "GetTextMetricsA", {hdc, kTm1});
+    fx.invoke("gdi32", "GetTextMetricsA", {hdc, kTm2});
     // GGO 'A' 的三档：先问大小（cbBuffer = 0）
-    const auto emit_needed = [&a, &m](std::uint32_t format, std::uint32_t slot) {
-        a.pushImm(kMat);
-        a.pushImm(0);
-        a.pushImm(0);
-        a.pushImm(kGm4);
-        a.pushImm(format);
-        a.pushImm(0x41);
-        a.pushMem(kHdc);
-        a.callRel(stubOf(m, "GetGlyphOutlineA"));
-        a.storeEax(slot);
+    const auto emit_needed = [&fx, hdc](std::uint32_t format, std::uint32_t slot) {
+        fx.mem.wr32(slot, fx.invoke("gdi32", "GetGlyphOutlineA",
+                                    {hdc, 0x41u, format, kGm4, 0u, 0u, kMat}));
     };
     emit_needed(5, kNeed4);
     emit_needed(1, kNeed1);
     emit_needed(6, kNeed6);
     // GGO 'A' GRAY4 真正写入（cb = needed）
-    a.pushImm(kMat);
-    a.pushImm(kBuf);
-    a.pushMem(kNeed4);
-    a.pushImm(kGm4b);
-    a.pushImm(5);
-    a.pushImm(0x41);
-    a.pushMem(kHdc);
-    a.callRel(stubOf(m, "GetGlyphOutlineA"));
-    a.storeEax(kGot4);
+    fx.mem.wr32(kGot4, fx.invoke("gdi32", "GetGlyphOutlineA",
+                                 {hdc, 0x41u, 5u, kGm4b, fx.mem.rd32(kNeed4), kBuf, kMat}));
     // GetTextExtentPoint32A(hdc, "テスト", 6, &size)
-    a.pushImm(kSize);
-    a.pushImm(6);
-    a.pushImm(kText);
-    a.pushMem(kHdc);
-    a.callRel(stubOf(m, "GetTextExtentPoint32A"));
+    fx.invoke("gdi32", "GetTextExtentPoint32A", {hdc, kText, 6u, kSize});
     // TextOutA(hdc, 0, 24, "テスト", 6)
-    a.pushImm(6);
-    a.pushImm(kText);
-    a.pushImm(24);
-    a.pushImm(0);
-    a.pushMem(kHdc);
-    a.callRel(stubOf(m, "TextOutA"));
-    a.ret();
-    LIFT_CHECK(m.placeCode(kCode, a.b.data(), a.b.size(), &err));
-
-    g_current_case = "run";
-    lift::RunOptions opt;
-    opt.until_ea = kSentinel;
-    opt.max_insns = 200000;
-    m.cpu().eip = kCode;
-    LIFT_CHECK(m.run(opt).reason == lift::StopReason::UntilEa);
-
-    const std::uint32_t hdc = m.mem().rd32(kHdc);
-    const std::uint32_t hfont = m.mem().rd32(kFont);
+    fx.invoke("gdi32", "TextOutA", {hdc, 0u, 24u, kText, 6u});
     g_current_case = "objects";
     LIFT_CHECK_NE_U32(hdc, 0u);
     LIFT_CHECK_NE_U32(hfont, 0u);
-    LIFT_CHECK_EQ_U32(m.mem().rd32(kOldObject), lift::gdiStockObject(17));
-    lift::GdiDcObject* dc = lift::gdiAsDc(m.handles(), hdc);
+    LIFT_CHECK_EQ_U32(fx.mem.rd32(kOldObject), lift::gdiStockObject(17));
+    lift::GdiDcObject* dc = lift::gdiAsDc(fx.handles, hdc);
     LIFT_CHECK(dc != nullptr);
     if (!dc) return finish("gdi-font");
 
@@ -252,23 +164,23 @@ int main() {
     g_current_case = "metrics-stable";
     bool tm_equal = true;
     for (std::uint32_t i = 0; i < 56; ++i) {
-        if (m.mem().rd8(kTm1 + i) != m.mem().rd8(kTm2 + i)) tm_equal = false;
+        if (fx.mem.rd8(kTm1 + i) != fx.mem.rd8(kTm2 + i)) tm_equal = false;
     }
     LIFT_CHECK(tm_equal);
-    const std::int32_t tm_height = static_cast<std::int32_t>(m.mem().rd32(kTm1 + 0));
-    const std::int32_t tm_ascent = static_cast<std::int32_t>(m.mem().rd32(kTm1 + 4));
-    const std::int32_t tm_descent = static_cast<std::int32_t>(m.mem().rd32(kTm1 + 8));
+    const std::int32_t tm_height = static_cast<std::int32_t>(fx.mem.rd32(kTm1 + 0));
+    const std::int32_t tm_ascent = static_cast<std::int32_t>(fx.mem.rd32(kTm1 + 4));
+    const std::int32_t tm_descent = static_cast<std::int32_t>(fx.mem.rd32(kTm1 + 8));
     LIFT_CHECK(tm_ascent > 0);
     LIFT_CHECK(tm_height == tm_ascent + tm_descent);
     LIFT_CHECK(tm_ascent >= kPixelSize - 4 && tm_ascent <= kPixelSize + 8);  // 20px 的合理区间
     LIFT_CHECK(tm_height >= kPixelSize);
-    LIFT_CHECK(m.mem().rd32(kTm1 + 28) == 400u);  // tmWeight
+    LIFT_CHECK(fx.mem.rd32(kTm1 + 28) == 400u);  // tmWeight
 
     // ---- ② GGO 三档：行对齐 / 值域 / cbBuffer==0 的返回 == 实际写入 ----
     g_current_case = "ggo-formats";
     const lift::GdiFontDesc desc = lift::gdiEffectiveFont(dc->state);
     lift::GlyphMask mask;
-    LIFT_CHECK(lift::gdiGlyph(m.fonts(), desc, U'A', &mask));
+    LIFT_CHECK(lift::gdiGlyph(fx.fonts(), desc, U'A', &mask));
     LIFT_CHECK(mask.black_box_x > 0);
     LIFT_CHECK(mask.black_box_y > 0);
     LIFT_CHECK(mask.advance > 0);
@@ -292,9 +204,9 @@ int main() {
         }
     }
     // guest 侧问到的 needed 与宿主侧打包的长度一致
-    const std::uint32_t need4 = m.mem().rd32(kNeed4);
-    const std::uint32_t need1 = m.mem().rd32(kNeed1);
-    const std::uint32_t need6 = m.mem().rd32(kNeed6);
+    const std::uint32_t need4 = fx.mem.rd32(kNeed4);
+    const std::uint32_t need1 = fx.mem.rd32(kNeed1);
+    const std::uint32_t need6 = fx.mem.rd32(kNeed6);
     {
         std::vector<std::uint8_t> out4;
         std::vector<std::uint8_t> out1;
@@ -306,12 +218,12 @@ int main() {
         LIFT_CHECK_EQ_U32(need1, static_cast<std::uint32_t>(out1.size()));
         LIFT_CHECK_EQ_U32(need6, static_cast<std::uint32_t>(out6.size()));
     }
-    LIFT_CHECK_EQ_U32(m.mem().rd32(kGot4), need4);  // 实际写入 == 之前问到的长度
+    LIFT_CHECK_EQ_U32(fx.mem.rd32(kGot4), need4);  // 实际写入 == 之前问到的长度
     // guest 写出的位图与第一份 metrics 自洽
-    LIFT_CHECK_EQ_U32(m.mem().rd32(kGm4 + 0), static_cast<std::uint32_t>(mask.black_box_x));
-    LIFT_CHECK_EQ_U32(m.mem().rd32(kGm4 + 4), static_cast<std::uint32_t>(mask.black_box_y));
-    LIFT_CHECK_EQ_I64(m.mem().rd32(kGm4 + 8), mask.origin_x);
-    LIFT_CHECK_EQ_I64(m.mem().rd16(kGm4 + 16), mask.advance);
+    LIFT_CHECK_EQ_U32(fx.mem.rd32(kGm4 + 0), static_cast<std::uint32_t>(mask.black_box_x));
+    LIFT_CHECK_EQ_U32(fx.mem.rd32(kGm4 + 4), static_cast<std::uint32_t>(mask.black_box_y));
+    LIFT_CHECK_EQ_I64(fx.mem.rd32(kGm4 + 8), mask.origin_x);
+    LIFT_CHECK_EQ_I64(fx.mem.rd16(kGm4 + 16), mask.advance);
 
     // ---- ③ extent == Σ gmCellIncX（同一段 CP932 文本）----
     g_current_case = "extent-advance";
@@ -320,13 +232,13 @@ int main() {
         std::uint32_t chars = 0;
         for (const char32_t cp : lift::gdiDecodeCp932(std::string_view(text, 6))) {
             lift::GlyphMask one;
-            LIFT_CHECK(lift::gdiGlyph(m.fonts(), desc, cp, &one));
+            LIFT_CHECK(lift::gdiGlyph(fx.fonts(), desc, cp, &one));
             sum += one.advance;
             ++chars;
         }
         LIFT_CHECK_EQ_U32(chars, 3u);  // 「テスト」= 3 个双字节字符
-        const std::int32_t extent_width = static_cast<std::int32_t>(m.mem().rd32(kSize + 0));
-        const std::int32_t extent_height = static_cast<std::int32_t>(m.mem().rd32(kSize + 4));
+        const std::int32_t extent_width = static_cast<std::int32_t>(fx.mem.rd32(kSize + 0));
+        const std::int32_t extent_height = static_cast<std::int32_t>(fx.mem.rd32(kSize + 4));
         LIFT_CHECK_EQ_I64(extent_width, sum);
         LIFT_CHECK_EQ_I64(extent_height, tm_height);
         LIFT_CHECK(extent_width > 0);
@@ -341,13 +253,13 @@ int main() {
         fmt.gmask = 0x0000FF00u;
         fmt.bmask = 0x000000FFu;
         fmt.amask = 0xFF000000u;
-        const std::uint32_t surface_ea = m.surfaces().create(256, 48, fmt);
+        const std::uint32_t surface_ea = fx.surfaces().create(256, 48, fmt);
         LIFT_CHECK_NE_U32(surface_ea, 0u);
-        lift::GuestSurface* surface = m.surfaces().find(surface_ea);
+        lift::GuestSurface* surface = fx.surfaces().find(surface_ea);
         LIFT_CHECK(surface != nullptr);
-        LIFT_CHECK(lift::fontAttachDcSurface(m.handles(), hdc, surface_ea, &m.surfaces()));
+        LIFT_CHECK(lift::fontAttachDcSurface(fx.handles, hdc, surface_ea, &fx.surfaces()));
         if (!surface) return finish("gdi-font");
-        std::uint8_t* pixels = m.surfaces().pixels(*surface);
+        std::uint8_t* pixels = fx.surfaces().pixels(*surface);
         LIFT_CHECK(pixels != nullptr);
         const std::size_t bytes =
             static_cast<std::size_t>(surface->pitch) * static_cast<std::size_t>(surface->height);
@@ -355,7 +267,7 @@ int main() {
         dc->state.text_color = 0x00FFFFFFu;  // 白
         dc->state.bk_mode = lift::kTransparent;
         const lift::TextDrawResult r1 =
-            lift::gdiDrawText(m.fonts(), desc, dc->state, 0, 24, std::string_view(text, 6));
+            lift::gdiDrawText(fx.fonts(), desc, dc->state, 0, 24, std::string_view(text, 6));
         LIFT_CHECK(r1.ok);
         LIFT_CHECK_EQ_U32(r1.glyphs, 3u);
         LIFT_CHECK(r1.pixels > 0u);
@@ -375,7 +287,7 @@ int main() {
 
         std::memset(pixels, 0, bytes);
         const lift::TextDrawResult r2 =
-            lift::gdiDrawText(m.fonts(), desc, dc->state, 0, 24, std::string_view(text, 6));
+            lift::gdiDrawText(fx.fonts(), desc, dc->state, 0, 24, std::string_view(text, 6));
         LIFT_CHECK(r2.ok);
         const std::vector<std::uint8_t> second(pixels, pixels + bytes);
         LIFT_CHECK(first == second);  // ★ 同一段文本两次渲染逐字节相同（确定性）
@@ -391,39 +303,21 @@ int main() {
         put32(logfont28, 0, static_cast<std::uint32_t>(-kPixelSizeLarge));
         put32(logfont28, 16, 400);
         std::memcpy(&logfont28[28], engine_face, sizeof(engine_face) - 1);
-        LIFT_CHECK(m.placeData(kLogFont28, logfont28.data(), logfont28.size(), &err));
+        LIFT_CHECK(fx.placeData(kLogFont28, logfont28.data(), logfont28.size()));
 
-        Asm b(kCode2);
-        b.pushImm(kLogFont28);
-        b.callRel(stubOf(m, "CreateFontIndirectA"));
-        b.storeEax(kFont28);
-        b.pushMem(kFont28);
-        b.pushMem(kHdc);
-        b.callRel(stubOf(m, "SelectObject"));
-        b.pushImm(kTm28);
-        b.pushMem(kHdc);
-        b.callRel(stubOf(m, "GetTextMetricsA"));
-        b.ret();
-        LIFT_CHECK(m.placeCode(kCode2, b.b.data(), b.b.size(), &err));
+        // 第二段（直调）：CreateFontIndirectA(kLogFont28) → SelectObject → GetTextMetricsA。
+        fx.mem.wr32(kFont28, fx.invoke("gdi32", "CreateFontIndirectA", {kLogFont28}));
+        fx.invoke("gdi32", "SelectObject", {fx.mem.rd32(kHdc), fx.mem.rd32(kFont28)});
+        fx.invoke("gdi32", "GetTextMetricsA", {fx.mem.rd32(kHdc), kTm28});
+        LIFT_CHECK_NE_U32(fx.mem.rd32(kFont28), 0u);
 
-        // 第二段小程序要重新铺栈（第一段已 `ret` 回哨兵）。
-        m.cpu().esp() = m.layout().stack_top - 4u;
-        m.mem().wr32(m.cpu().esp(), kSentinel);
-        m.cpu().running = true;
-        m.cpu().eip = kCode2;
-        lift::RunOptions opt2;
-        opt2.until_ea = kSentinel;
-        opt2.max_insns = 200000;
-        LIFT_CHECK(m.run(opt2).reason == lift::StopReason::UntilEa);
-        LIFT_CHECK_NE_U32(m.mem().rd32(kFont28), 0u);
-
-        const std::int32_t tm28_height = static_cast<std::int32_t>(m.mem().rd32(kTm28 + 0));
-        const std::int32_t tm28_ascent = static_cast<std::int32_t>(m.mem().rd32(kTm28 + 4));
+        const std::int32_t tm28_height = static_cast<std::int32_t>(fx.mem.rd32(kTm28 + 0));
+        const std::int32_t tm28_ascent = static_cast<std::int32_t>(fx.mem.rd32(kTm28 + 4));
         LIFT_CHECK(tm28_ascent > tm_ascent);  // 28 号字的 ascent 必须大于 20 号字
         LIFT_CHECK(tm28_height > tm_height);
         bool metrics_differ = false;
         for (std::uint32_t i = 0; i < 56; ++i) {
-            if (m.mem().rd8(kTm1 + i) != m.mem().rd8(kTm28 + i)) metrics_differ = true;
+            if (fx.mem.rd8(kTm1 + i) != fx.mem.rd8(kTm28 + i)) metrics_differ = true;
         }
         LIFT_CHECK(metrics_differ);  // 换字号后 56 B 的 TEXTMETRIC 不许逐字节相同
         std::printf("metrics-size-change: ascent %d -> %d, height %d -> %d\n", tm_ascent, tm28_ascent,
@@ -442,58 +336,34 @@ int main() {
         put32(logfont_regular, 0, static_cast<std::uint32_t>(-30));
         put32(logfont_regular, 16, 400);
         std::memcpy(&logfont_regular[28], engine_face, sizeof(engine_face) - 1);
-        LIFT_CHECK(m.placeData(kLogFont30, logfont_regular.data(), logfont_regular.size(), &err));
+        LIFT_CHECK(fx.placeData(kLogFont30, logfont_regular.data(), logfont_regular.size()));
 
         std::vector<std::uint8_t> logfont_bold(60, 0);
         put32(logfont_bold, 0, static_cast<std::uint32_t>(-30));
         put32(logfont_bold, 16, 700);  // lfWeight = FW_BOLD
         std::memcpy(&logfont_bold[28], engine_face, sizeof(engine_face) - 1);
-        LIFT_CHECK(m.placeData(kLogFontBold, logfont_bold.data(), logfont_bold.size(), &err));
+        LIFT_CHECK(fx.placeData(kLogFontBold, logfont_bold.data(), logfont_bold.size()));
 
-        Asm c(kCode3);
-        // 先量 30px regular（参照），再量 30px bold。
-        c.pushImm(kLogFont30);
-        c.callRel(stubOf(m, "CreateFontIndirectA"));
-        c.storeEax(kFont30);
-        c.pushMem(kFont30);
-        c.pushMem(kHdc);
-        c.callRel(stubOf(m, "SelectObject"));
-        c.pushImm(kTm30);
-        c.pushMem(kHdc);
-        c.callRel(stubOf(m, "GetTextMetricsA"));
-        c.pushImm(kLogFontBold);
-        c.callRel(stubOf(m, "CreateFontIndirectA"));
-        c.storeEax(kFontBold);
-        c.pushMem(kFontBold);
-        c.pushMem(kHdc);
-        c.callRel(stubOf(m, "SelectObject"));
-        c.pushImm(kTmBold);
-        c.pushMem(kHdc);
-        c.callRel(stubOf(m, "GetTextMetricsA"));
-        c.ret();
-        LIFT_CHECK(m.placeCode(kCode3, c.b.data(), c.b.size(), &err));
-
-        m.cpu().esp() = m.layout().stack_top - 4u;
-        m.mem().wr32(m.cpu().esp(), kSentinel);
-        m.cpu().running = true;
-        m.cpu().eip = kCode3;
-        lift::RunOptions opt3;
-        opt3.until_ea = kSentinel;
-        opt3.max_insns = 200000;
-        LIFT_CHECK(m.run(opt3).reason == lift::StopReason::UntilEa);
-        LIFT_CHECK_NE_U32(m.mem().rd32(kFontBold), 0u);
-        LIFT_CHECK_NE_U32(m.mem().rd32(kFont30), 0u);
+        // 第三段（直调）：先量 30px regular（参照），再量 30px bold。
+        fx.mem.wr32(kFont30, fx.invoke("gdi32", "CreateFontIndirectA", {kLogFont30}));
+        fx.invoke("gdi32", "SelectObject", {fx.mem.rd32(kHdc), fx.mem.rd32(kFont30)});
+        fx.invoke("gdi32", "GetTextMetricsA", {fx.mem.rd32(kHdc), kTm30});
+        fx.mem.wr32(kFontBold, fx.invoke("gdi32", "CreateFontIndirectA", {kLogFontBold}));
+        fx.invoke("gdi32", "SelectObject", {fx.mem.rd32(kHdc), fx.mem.rd32(kFontBold)});
+        fx.invoke("gdi32", "GetTextMetricsA", {fx.mem.rd32(kHdc), kTmBold});
+        LIFT_CHECK_NE_U32(fx.mem.rd32(kFontBold), 0u);
+        LIFT_CHECK_NE_U32(fx.mem.rd32(kFont30), 0u);
 
         // ★ 先钉"两份度量**都有效**"：`GetTextMetricsA` 失败时目标仍是全 0 ⇒ 下面的
         //   "至少一格不同"会因 0 vs 19 恒真（假绿）。所以两边都要求 ascent > 0 且 height 自洽。
-        const std::int32_t bold_height = static_cast<std::int32_t>(m.mem().rd32(kTmBold + 0));
-        const std::int32_t bold_ascent = static_cast<std::int32_t>(m.mem().rd32(kTmBold + 4));
-        const std::int32_t bold_descent = static_cast<std::int32_t>(m.mem().rd32(kTmBold + 8));
+        const std::int32_t bold_height = static_cast<std::int32_t>(fx.mem.rd32(kTmBold + 0));
+        const std::int32_t bold_ascent = static_cast<std::int32_t>(fx.mem.rd32(kTmBold + 4));
+        const std::int32_t bold_descent = static_cast<std::int32_t>(fx.mem.rd32(kTmBold + 8));
         LIFT_CHECK(bold_ascent > 0);
         LIFT_CHECK(bold_height == bold_ascent + bold_descent);
-        const std::int32_t regular30_height = static_cast<std::int32_t>(m.mem().rd32(kTm30 + 0));
-        const std::int32_t regular30_ascent = static_cast<std::int32_t>(m.mem().rd32(kTm30 + 4));
-        const std::int32_t regular30_descent = static_cast<std::int32_t>(m.mem().rd32(kTm30 + 8));
+        const std::int32_t regular30_height = static_cast<std::int32_t>(fx.mem.rd32(kTm30 + 0));
+        const std::int32_t regular30_ascent = static_cast<std::int32_t>(fx.mem.rd32(kTm30 + 4));
+        const std::int32_t regular30_descent = static_cast<std::int32_t>(fx.mem.rd32(kTm30 + 8));
         LIFT_CHECK(regular30_ascent > 0);
         LIFT_CHECK(regular30_height == regular30_ascent + regular30_descent);
 
@@ -508,8 +378,8 @@ int main() {
         };
         int changed = 0;
         for (const Field& f : fields) {
-            const std::uint32_t regular = m.mem().rd32(kTm30 + f.off);
-            const std::uint32_t bold = m.mem().rd32(kTmBold + f.off);
+            const std::uint32_t regular = fx.mem.rd32(kTm30 + f.off);
+            const std::uint32_t bold = fx.mem.rd32(kTmBold + f.off);
             if (regular != bold) {
                 ++changed;
                 std::printf("metrics-bold-differs: %s %u -> %u\n", f.name, regular, bold);
@@ -545,17 +415,17 @@ int main() {
             off.baseline_lift = 0;
             lift::fontSetConfig(off);
             lift::HostTextMetrics tm_off;
-            LIFT_CHECK(m.fonts().metrics(size, /*bold=*/false, &tm_off));
+            LIFT_CHECK(fx.fonts().metrics(size, /*bold=*/false, &tm_off));
             LIFT_CHECK(tm_off.ascent > 0);
             lift::GlyphMask mask0[kProbeCount];
             for (int i = 0; i < kProbeCount; ++i) {
-                LIFT_CHECK(m.fonts().glyph(probes[i], size, /*bold=*/false, &mask0[i]));
+                LIFT_CHECK(fx.fonts().glyph(probes[i], size, /*bold=*/false, &mask0[i]));
             }
 
             // ② on 臂：缺省配置（by_size=true）。
             lift::fontSetConfig(lift::fontDefaultConfig());
             lift::HostTextMetrics tm_on;
-            LIFT_CHECK(m.fonts().metrics(size, /*bold=*/false, &tm_on));
+            LIFT_CHECK(fx.fonts().metrics(size, /*bold=*/false, &tm_on));
             // 度量不动：FT 派生段逐字段相同（补偿只进 origin_y）。
             LIFT_CHECK_EQ_I64(tm_on.height, tm_off.height);
             LIFT_CHECK_EQ_I64(tm_on.ascent, tm_off.ascent);
@@ -569,7 +439,7 @@ int main() {
             int on_delta[kProbeCount] = {};
             for (int i = 0; i < kProbeCount; ++i) {
                 lift::GlyphMask mask;
-                LIFT_CHECK(m.fonts().glyph(probes[i], size, /*bold=*/false, &mask));
+                LIFT_CHECK(fx.fonts().glyph(probes[i], size, /*bold=*/false, &mask));
                 on_delta[i] = mask.origin_y - mask0[i].origin_y;
                 // ★ 主不变量：同字号下每个字型都恰好抬表值那么多（uniform，⛔ 不逐字型夹）。
                 LIFT_CHECK_EQ_I64(on_delta[i], table);
@@ -588,7 +458,7 @@ int main() {
             int legacy_delta[kProbeCount] = {};
             for (int i = 0; i < kProbeCount; ++i) {
                 lift::GlyphMask mask;
-                LIFT_CHECK(m.fonts().glyph(probes[i], size, /*bold=*/false, &mask));
+                LIFT_CHECK(fx.fonts().glyph(probes[i], size, /*bold=*/false, &mask));
                 legacy_delta[i] = mask.origin_y - mask0[i].origin_y;
                 LIFT_CHECK_EQ_I64(legacy_delta[i], lift::kBaselineLift);
             }

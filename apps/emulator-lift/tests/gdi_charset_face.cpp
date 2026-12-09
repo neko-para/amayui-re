@@ -19,7 +19,7 @@
 //   ⑤ `face/charset` + `glue/face`：face 只由 **charset** 选 —— 134（SC 字面）⇒ `Std`、0x80 ⇒ `Host`；
 //      `gdiGlyph` / `gdiTextMetrics` 的 `face_out` 读数跟着 charset 走，且 legacy 的字形 / 度量数值
 //      逐值不变（合成源不区分 face）。
-//   ⑥ `shim/ggo-*`（**真 shim 形状**，guest 程序）：
+//   ⑥ `shim/ggo-*`（**真 shim 形状**，直调）：
 //      · charset=0x80 的普通字体对象 ⇒ code_page=932，`uChar=0x9356` 拿到 **U+5929（天）**；
 //      · charset=134（SC 字面）+ `lfFaceName == kUtf8CodePageFaceName` ⇒ code_page=**65001**，
 //        同一个 `uChar=0x9356` 拿到 **U+9356** 的字形、`uChar=0x5929` 拿到 **天的字形**；
@@ -30,6 +30,8 @@
 // ★ 为什么 pure 能跑：`FontEngine::setSyntheticForTest(true)` 只替换**字形 / 度量的来源**（确定性的
 //   合成 mask：`black_box_x = 5 + cp%3`、`origin_x = (cp&1) ? +1 : -1`）；解码、码页分派、
 //   GDI 形状、GGO 写 GLYPHMETRICS 全部走生产路径。
+// ★ 执行面（P0b 2B-1）：`BareFixture` 直调（`invoke()` 把参数铺到 guest 栈上再调 shim）；
+//   ⛔ 不生成、不执行任何 guest 字节（原来的三段合成小程序逐句换成直调，断言不变）。
 #include <cstdint>
 #include <cstdio>
 #include <string>
@@ -37,17 +39,14 @@
 #include <vector>
 
 #include "check.h"
+#include "fake_x86.h"
 #include "host/font.h"
-#include "interp/machine.h"
 #include "win32-shim/register.h"
 
 namespace {
 
 using lift::FontFace;
 
-constexpr std::uint32_t kCodeCp932 = 0x00401000u;  // 程序 1：普通字体对象（charset 0x80 ⇒ 932）
-constexpr std::uint32_t kCodeUtf8 = 0x00401400u;   // 程序 2：码页哨兵名 ⇒ 65001
-constexpr std::uint32_t kCodeGb = 0x00401800u;     // 程序 3：charset 134 ⇒ 936（未实现 ⇒ 明确失败）
 constexpr std::uint32_t kLogFontCp932 = 0x00402000u;
 constexpr std::uint32_t kLogFontUtf8 = 0x00402040u;
 constexpr std::uint32_t kLogFontGb = 0x00402080u;
@@ -70,42 +69,11 @@ constexpr std::uint32_t kHdcGb = 0x00403024u;
 constexpr std::uint32_t kFontGb = 0x00403028u;
 constexpr std::uint32_t kOldGb = 0x0040302Cu;
 constexpr std::uint32_t kRetGb = 0x00403030u;
-constexpr std::uint32_t kStubBase = 0x7FF80000u;
-constexpr std::uint32_t kSentinel = 0xFFFFFFFFu;
 constexpr std::uint32_t kFixtureHeap = 0x00100000u;
 constexpr std::uint32_t kPixelSize = 20;
 // CP932 的「天」= 0x9356；Unicode 的「天」= U+5929。两者奇偶不同 ⇒ 合成字形的 origin_x 可判读。
 constexpr std::uint32_t kUcharCp932Ten = 0x9356u;
 constexpr std::uint32_t kUcharCodepointTen = 0x5929u;
-
-struct Asm {
-    explicit Asm(std::uint32_t code_base) : base(code_base) {}
-    std::vector<std::uint8_t> b;
-    std::uint32_t base = 0;
-    std::uint32_t ea() const { return base + static_cast<std::uint32_t>(b.size()); }
-    void u8(std::uint8_t v) { b.push_back(v); }
-    void u32(std::uint32_t v) {
-        for (int i = 0; i < 4; ++i) b.push_back(static_cast<std::uint8_t>((v >> (8 * i)) & 0xFF));
-    }
-    void pushImm(std::uint32_t v) { u8(0x68); u32(v); }
-    void pushMem(std::uint32_t slot) { u8(0xFF); u8(0x35); u32(slot); }
-    void callRel(std::uint32_t target) {
-        const std::uint32_t at = ea();
-        u8(0xE8);
-        u32(static_cast<std::uint32_t>(static_cast<std::int32_t>(target - (at + 5))));
-    }
-    void storeEax(std::uint32_t slot) { u8(0xA3); u32(slot); }
-    void ret() { u8(0xC3); }
-};
-
-std::uint32_t stubOf(lift::Machine& m, const char* name) {
-    const lift::ShimDef* d = m.shims().find("gdi32", name);
-    if (!d || !d->stub_ea) {
-        std::fprintf(stderr, "stub missing: %s\n", name);
-        return 0;
-    }
-    return d->stub_ea;
-}
 
 void put32(std::vector<std::uint8_t>& buf, std::size_t off, std::uint32_t v) {
     for (int i = 0; i < 4; ++i) buf[off + i] = static_cast<std::uint8_t>((v >> (8 * i)) & 0xFF);
@@ -122,49 +90,34 @@ std::int32_t gmCellIncX(lift::GuestMemory& mem, std::uint32_t ea) {
 }
 
 // 合成字形源下"该码位会得到什么"的宿主侧真值（唯一路径 = `gdiGlyph`）。
-lift::GlyphMask hostGlyph(lift::Machine& m, const lift::GdiFontDesc& desc, char32_t cp) {
+lift::GlyphMask hostGlyph(lift_fixture::Bare& fx, const lift::GdiFontDesc& desc, char32_t cp) {
     lift::GlyphMask mask;
-    if (!lift::gdiGlyph(m.fonts(), desc, cp, &mask)) {
+    if (!lift::gdiGlyph(fx.fonts(), desc, cp, &mask)) {
         std::fprintf(stderr, "hostGlyph(0x%04X) failed\n", static_cast<unsigned>(cp));
     }
     return mask;
 }
 
-// 一段"CreateICA → CreateFontIndirectA → SelectObject → GGO_METRICS ×N"的 guest 程序。
+// 一段"CreateICA → CreateFontIndirectA → SelectObject → GGO_METRICS ×N"的直调序列
+// （原来的合成小程序逐句换成 `invoke()`；返回的 EAX 照旧写回 guest 槽，断言读的就是那些槽）。
 struct GgoCall {
     std::uint32_t uchar;
     std::uint32_t gm_ea;
     std::uint32_t ret_slot;
 };
 
-void emitProgram(lift::Machine& m, Asm& a, std::uint32_t lf_ea, std::uint32_t hdc_slot,
-                 std::uint32_t font_slot, std::uint32_t old_slot,
-                 const std::vector<GgoCall>& calls) {
-    a.pushImm(0);
-    a.pushImm(0);
-    a.pushImm(0);
-    a.pushImm(kDisplay);
-    a.callRel(stubOf(m, "CreateICA"));
-    a.storeEax(hdc_slot);
-    a.pushImm(lf_ea);
-    a.callRel(stubOf(m, "CreateFontIndirectA"));
-    a.storeEax(font_slot);
-    a.pushMem(font_slot);
-    a.pushMem(hdc_slot);
-    a.callRel(stubOf(m, "SelectObject"));
-    a.storeEax(old_slot);
+void runProgram(lift_fixture::Bare& fx, std::uint32_t lf_ea, std::uint32_t hdc_slot,
+                std::uint32_t font_slot, std::uint32_t old_slot,
+                const std::vector<GgoCall>& calls) {
+    const std::uint32_t hdc = fx.invoke("gdi32", "CreateICA", {kDisplay, 0, 0, 0});
+    fx.mem.wr32(hdc_slot, hdc);
+    const std::uint32_t font = fx.invoke("gdi32", "CreateFontIndirectA", {lf_ea});
+    fx.mem.wr32(font_slot, font);
+    fx.mem.wr32(old_slot, fx.invoke("gdi32", "SelectObject", {hdc, font}));
     for (const GgoCall& c : calls) {
-        a.pushImm(kMat);
-        a.pushImm(0);
-        a.pushImm(0);
-        a.pushImm(c.gm_ea);
-        a.pushImm(lift::kGgoMetrics);
-        a.pushImm(c.uchar);
-        a.pushMem(hdc_slot);
-        a.callRel(stubOf(m, "GetGlyphOutlineA"));
-        a.storeEax(c.ret_slot);
+        fx.mem.wr32(c.ret_slot, fx.invoke("gdi32", "GetGlyphOutlineA",
+                                          {hdc, c.uchar, lift::kGgoMetrics, c.gm_ea, 0u, 0u, kMat}));
     }
-    a.ret();
 }
 
 }  // namespace
@@ -251,21 +204,15 @@ int main() {
     LIFT_CHECK_EQ_U32(lift::kCharsetGb2312, 134u);   // GB2312_CHARSET（SC 的字面属性，⛔ 不是 UTF-8）
     LIFT_CHECK_EQ_U32(lift::kCharsetShiftJis, 0x80u);  // SHIFTJIS_CHARSET（Amayui CN）
 
-    // ---- 机器 + 合成字形源 ----
-    lift::Machine m;
-    std::string err;
+    // ---- 夹具 + 合成字形源 ----
+    lift_fixture::Bare fx;
     g_current_case = "setup";
-    LIFT_CHECK(m.initBare(&err));
-    LIFT_CHECK(m.prepareStack(&err));
-    LIFT_CHECK(m.heap().init(&m.mem(), m.layout().heap_base, kFixtureHeap));
-    lift::registerGdiFontShims(m.shims());
-    for (std::uint32_t id = 0; id < m.shims().all().size(); ++id) {
-        lift::ShimDef* d = const_cast<lift::ShimDef*>(m.shims().byId(id));
-        if (!d || !d->fn) continue;
-        d->stub_ea = kStubBase + id * 4u;
-        m.cache().installShim(d->stub_ea, d->id);
-    }
-    m.fonts().setSyntheticForTest(true);  // 不读字体文件：字形 / 度量由确定性合成源给出
+    LIFT_CHECK(fx.ok);
+    if (!fx.ok) return finish("gdi-font-charset-face");
+    LIFT_CHECK(fx.initHeap(kFixtureHeap));
+    if (!fx.heap.ready()) return finish("gdi-font-charset-face");
+    lift::registerGdiFontShims(fx.shims);
+    fx.fonts().setSyntheticForTest(true);  // 不读字体文件：字形 / 度量由确定性合成源给出
 
     // 三份 LOGFONTA（60 B；只有 lfCharSet = byte 23 与 lfFaceName = byte 28.. 不同）
     std::vector<std::uint8_t> lf_cp932(60, 0);
@@ -278,51 +225,30 @@ int main() {
     std::snprintf(reinterpret_cast<char*>(&lf_utf8[28]), 32, "%s", lift::kUtf8CodePageFaceName);
     std::vector<std::uint8_t> lf_gb = lf_cp932;
     lf_gb[23] = lift::kCharsetGb2312;  // 同样的 SC 字面属性，但**没有**码页声明 ⇒ 缺省 936（未实现）
-    LIFT_CHECK(m.placeData(kLogFontCp932, lf_cp932.data(), lf_cp932.size(), &err));
-    LIFT_CHECK(m.placeData(kLogFontUtf8, lf_utf8.data(), lf_utf8.size(), &err));
-    LIFT_CHECK(m.placeData(kLogFontGb, lf_gb.data(), lf_gb.size(), &err));
+    LIFT_CHECK(fx.placeData(kLogFontCp932, lf_cp932.data(), lf_cp932.size()));
+    LIFT_CHECK(fx.placeData(kLogFontUtf8, lf_utf8.data(), lf_utf8.size()));
+    LIFT_CHECK(fx.placeData(kLogFontGb, lf_gb.data(), lf_gb.size()));
     std::vector<std::uint8_t> mat(16, 0);
     put32(mat, 0, 0x00010000u);
     put32(mat, 12, 0x00010000u);
-    LIFT_CHECK(m.placeData(kMat, mat.data(), mat.size(), &err));
+    LIFT_CHECK(fx.placeData(kMat, mat.data(), mat.size()));
     const char display[] = "DISPLAY";
-    LIFT_CHECK(m.placeData(kDisplay, display, sizeof(display), &err));
+    LIFT_CHECK(fx.placeData(kDisplay, display, sizeof(display)));
     const std::vector<std::uint8_t> zeros(0x400, 0);
     for (const std::uint32_t slot : {kGm932, kGmUtf8_9356, kGmUtf8_5929, kGmGb}) {
-        LIFT_CHECK(m.placeData(slot, zeros.data(), 24, &err));
+        LIFT_CHECK(fx.placeData(slot, zeros.data(), 24));
     }
     for (const std::uint32_t slot : {kHdc932, kFont932, kOld932, kRet932, kHdcUtf8, kFontUtf8,
                                      kOldUtf8, kRetUtf8_9356, kRetUtf8_5929, kHdcGb, kFontGb,
                                      kOldGb, kRetGb}) {
-        LIFT_CHECK(m.placeData(slot, zeros.data(), 4, &err));
+        LIFT_CHECK(fx.placeData(slot, zeros.data(), 4));
     }
 
-    Asm a932(kCodeCp932);
-    emitProgram(m, a932, kLogFontCp932, kHdc932, kFont932, kOld932,
-                {{kUcharCp932Ten, kGm932, kRet932}});
-    LIFT_CHECK(m.placeCode(kCodeCp932, a932.b.data(), a932.b.size(), &err));
-    Asm a_utf8(kCodeUtf8);
-    emitProgram(m, a_utf8, kLogFontUtf8, kHdcUtf8, kFontUtf8, kOldUtf8,
-                {{kUcharCp932Ten, kGmUtf8_9356, kRetUtf8_9356},
-                 {kUcharCodepointTen, kGmUtf8_5929, kRetUtf8_5929}});
-    LIFT_CHECK(m.placeCode(kCodeUtf8, a_utf8.b.data(), a_utf8.b.size(), &err));
-    Asm a_gb(kCodeGb);
-    emitProgram(m, a_gb, kLogFontGb, kHdcGb, kFontGb, kOldGb, {{'A', kGmGb, kRetGb}});
-    LIFT_CHECK(m.placeCode(kCodeGb, a_gb.b.data(), a_gb.b.size(), &err));
-
-    lift::RunOptions opt;
-    opt.until_ea = kSentinel;
-    opt.max_insns = 200000;
-    // `prepareStack` 在 `esp` 处放了 0xFFFFFFFF 的哨兵返回地址 ⇒ 每个程序 `ret` 都停到 UntilEa。
-    // 三段程序各跑一次 ⇒ 每次 run 前把 esp 复位到哨兵（否则第二次 ret 弹到垃圾上）。
-    const std::uint32_t stack_esp = m.cpu().esp();
-
     g_current_case = "shim/932";
-    m.cpu().esp() = stack_esp;
-    m.cpu().eip = kCodeCp932;
-    LIFT_CHECK(m.run(opt).reason == lift::StopReason::UntilEa);
-    LIFT_CHECK_EQ_U32(m.mem().rd32(kRet932), 1u);  // GGO_METRICS 成功（非 0）
-    lift::GdiDcObject* dc932 = lift::gdiAsDc(m.handles(), m.mem().rd32(kHdc932));
+    runProgram(fx, kLogFontCp932, kHdc932, kFont932, kOld932,
+               {{kUcharCp932Ten, kGm932, kRet932}});
+    LIFT_CHECK_EQ_U32(fx.mem.rd32(kRet932), 1u);  // GGO_METRICS 成功（非 0）
+    lift::GdiDcObject* dc932 = lift::gdiAsDc(fx.handles, fx.mem.rd32(kHdc932));
     LIFT_CHECK(dc932 != nullptr);
     if (dc932 == nullptr) return finish("gdi-font-charset-face");
     LIFT_CHECK_EQ_U32(dc932->state.font.charset, 0x80u);          // lfCharSet 保持本义
@@ -330,12 +256,12 @@ int main() {
     const lift::GdiFontDesc desc932 = lift::gdiEffectiveFont(dc932->state);
 
     g_current_case = "shim/65001";
-    m.cpu().esp() = stack_esp;
-    m.cpu().eip = kCodeUtf8;
-    LIFT_CHECK(m.run(opt).reason == lift::StopReason::UntilEa);
-    LIFT_CHECK_EQ_U32(m.mem().rd32(kRetUtf8_9356), 1u);
-    LIFT_CHECK_EQ_U32(m.mem().rd32(kRetUtf8_5929), 1u);
-    lift::GdiDcObject* dc_utf8 = lift::gdiAsDc(m.handles(), m.mem().rd32(kHdcUtf8));
+    runProgram(fx, kLogFontUtf8, kHdcUtf8, kFontUtf8, kOldUtf8,
+               {{kUcharCp932Ten, kGmUtf8_9356, kRetUtf8_9356},
+                {kUcharCodepointTen, kGmUtf8_5929, kRetUtf8_5929}});
+    LIFT_CHECK_EQ_U32(fx.mem.rd32(kRetUtf8_9356), 1u);
+    LIFT_CHECK_EQ_U32(fx.mem.rd32(kRetUtf8_5929), 1u);
+    lift::GdiDcObject* dc_utf8 = lift::gdiAsDc(fx.handles, fx.mem.rd32(kHdcUtf8));
     LIFT_CHECK(dc_utf8 != nullptr);
     if (dc_utf8 == nullptr) return finish("gdi-font-charset-face");
     LIFT_CHECK_EQ_U32(dc_utf8->state.font.charset, lift::kCharsetGb2312);  // SC 字面（字体属性）
@@ -343,15 +269,13 @@ int main() {
     const lift::GdiFontDesc desc_utf8 = lift::gdiEffectiveFont(dc_utf8->state);
 
     g_current_case = "shim/unsupported";
-    m.cpu().esp() = stack_esp;
-    m.cpu().eip = kCodeGb;
-    LIFT_CHECK(m.run(opt).reason == lift::StopReason::UntilEa);
-    lift::GdiDcObject* dc_gb = lift::gdiAsDc(m.handles(), m.mem().rd32(kHdcGb));
+    runProgram(fx, kLogFontGb, kHdcGb, kFontGb, kOldGb, {{'A', kGmGb, kRetGb}});
+    lift::GdiDcObject* dc_gb = lift::gdiAsDc(fx.handles, fx.mem.rd32(kHdcGb));
     LIFT_CHECK(dc_gb != nullptr);
     if (dc_gb == nullptr) return finish("gdi-font-charset-face");
     LIFT_CHECK_EQ_U32(dc_gb->state.font.charset, lift::kCharsetGb2312);
     LIFT_CHECK_EQ_U32(dc_gb->state.font.code_page, 936u);
-    LIFT_CHECK_EQ_U32(m.mem().rd32(kRetGb), lift::kGdiError);  // 936 ⇒ 明确失败（⛔ 不是静默 932）
+    LIFT_CHECK_EQ_U32(fx.mem.rd32(kRetGb), lift::kGdiError);  // 936 ⇒ 明确失败（⛔ 不是静默 932）
 
     // ---- ⑤ face 读数（`face_out` = 这一路实际用的主 face）----
     g_current_case = "glue/face";
@@ -359,8 +283,8 @@ int main() {
     FontFace face_utf8 = FontFace::Host;
     lift::GlyphMask g_host;
     lift::GlyphMask g_utf8;
-    LIFT_CHECK(lift::gdiGlyph(m.fonts(), desc932, 0x5929, &g_host, &face_host));
-    LIFT_CHECK(lift::gdiGlyph(m.fonts(), desc_utf8, 0x5929, &g_utf8, &face_utf8));
+    LIFT_CHECK(lift::gdiGlyph(fx.fonts(), desc932, 0x5929, &g_host, &face_host));
+    LIFT_CHECK(lift::gdiGlyph(fx.fonts(), desc_utf8, 0x5929, &g_utf8, &face_utf8));
     LIFT_CHECK(face_host == FontFace::Host);
     LIFT_CHECK(face_utf8 == FontFace::Std);
     // 合成字形源不区分 face ⇒ 数值必须逐值相同（932 的行为没有因为多传一个 face 而变）。
@@ -374,8 +298,8 @@ int main() {
     FontFace m_face_utf8 = FontFace::Host;
     lift::HostTextMetrics tm_host;
     lift::HostTextMetrics tm_utf8;
-    LIFT_CHECK(lift::gdiTextMetrics(m.fonts(), desc932, &tm_host, &m_face_host));
-    LIFT_CHECK(lift::gdiTextMetrics(m.fonts(), desc_utf8, &tm_utf8, &m_face_utf8));
+    LIFT_CHECK(lift::gdiTextMetrics(fx.fonts(), desc932, &tm_host, &m_face_host));
+    LIFT_CHECK(lift::gdiTextMetrics(fx.fonts(), desc_utf8, &tm_utf8, &m_face_utf8));
     LIFT_CHECK(m_face_host == FontFace::Host);
     LIFT_CHECK(m_face_utf8 == FontFace::Std);
     LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(tm_host.ascent),
@@ -385,29 +309,29 @@ int main() {
 
     // ---- ⑥ shim 层：同一个 uChar，不同码页拿到不同码位 ----
     g_current_case = "shim/ggo-codepage";
-    const lift::GlyphMask host_cp_9356 = hostGlyph(m, desc_utf8, 0x9356);
-    const lift::GlyphMask host_cp_5929 = hostGlyph(m, desc_utf8, 0x5929);
+    const lift::GlyphMask host_cp_9356 = hostGlyph(fx, desc_utf8, 0x9356);
+    const lift::GlyphMask host_cp_5929 = hostGlyph(fx, desc_utf8, 0x5929);
     LIFT_CHECK_NE_U32(static_cast<std::uint32_t>(host_cp_9356.origin_x),
                       static_cast<std::uint32_t>(host_cp_5929.origin_x));  // 判读前提成立
     // 932 + uChar=0x9356 ⇒ CP932 的天（U+5929）
-    LIFT_CHECK_EQ_I64(gmOriginX(m.mem(), kGm932), host_cp_5929.origin_x);
-    LIFT_CHECK_EQ_I64(gmBlackBoxX(m.mem(), kGm932), host_cp_5929.black_box_x);
-    LIFT_CHECK_EQ_I64(gmCellIncX(m.mem(), kGm932), host_cp_5929.advance);
+    LIFT_CHECK_EQ_I64(gmOriginX(fx.mem, kGm932), host_cp_5929.origin_x);
+    LIFT_CHECK_EQ_I64(gmBlackBoxX(fx.mem, kGm932), host_cp_5929.black_box_x);
+    LIFT_CHECK_EQ_I64(gmCellIncX(fx.mem, kGm932), host_cp_5929.advance);
     // 65001 + uChar=0x9356 ⇒ 就是 U+9356 的字形（⛔ 没有被 CP932 解成天）
-    LIFT_CHECK_EQ_I64(gmOriginX(m.mem(), kGmUtf8_9356), host_cp_9356.origin_x);
-    LIFT_CHECK_EQ_I64(gmBlackBoxX(m.mem(), kGmUtf8_9356), host_cp_9356.black_box_x);
-    LIFT_CHECK_EQ_I64(gmCellIncX(m.mem(), kGmUtf8_9356), host_cp_9356.advance);
+    LIFT_CHECK_EQ_I64(gmOriginX(fx.mem, kGmUtf8_9356), host_cp_9356.origin_x);
+    LIFT_CHECK_EQ_I64(gmBlackBoxX(fx.mem, kGmUtf8_9356), host_cp_9356.black_box_x);
+    LIFT_CHECK_EQ_I64(gmCellIncX(fx.mem, kGmUtf8_9356), host_cp_9356.advance);
     // 65001 + uChar=0x5929 ⇒ 天的字形（与 932 那条同一个读数）
-    LIFT_CHECK_EQ_I64(gmOriginX(m.mem(), kGmUtf8_5929), host_cp_5929.origin_x);
-    LIFT_CHECK_EQ_I64(gmBlackBoxX(m.mem(), kGmUtf8_5929), host_cp_5929.black_box_x);
-    LIFT_CHECK_EQ_I64(gmCellIncX(m.mem(), kGmUtf8_5929), host_cp_5929.advance);
+    LIFT_CHECK_EQ_I64(gmOriginX(fx.mem, kGmUtf8_5929), host_cp_5929.origin_x);
+    LIFT_CHECK_EQ_I64(gmBlackBoxX(fx.mem, kGmUtf8_5929), host_cp_5929.black_box_x);
+    LIFT_CHECK_EQ_I64(gmCellIncX(fx.mem, kGmUtf8_5929), host_cp_5929.advance);
     // 判据的可判读形态（这条会出现在 CTest 的日志里）
     std::printf(
         "ggo: 932+0x9356 ⇒ origin_x=%d box=%d adv=%d | 65001+0x9356 ⇒ origin_x=%d box=%d | "
         "65001+0x5929 ⇒ origin_x=%d | 936 ⇒ GDI_ERROR=0x%08X\n",
-        gmOriginX(m.mem(), kGm932), gmBlackBoxX(m.mem(), kGm932), gmCellIncX(m.mem(), kGm932),
-        gmOriginX(m.mem(), kGmUtf8_9356), gmBlackBoxX(m.mem(), kGmUtf8_9356),
-        gmOriginX(m.mem(), kGmUtf8_5929), m.mem().rd32(kRetGb));
+        gmOriginX(fx.mem, kGm932), gmBlackBoxX(fx.mem, kGm932), gmCellIncX(fx.mem, kGm932),
+        gmOriginX(fx.mem, kGmUtf8_9356), gmBlackBoxX(fx.mem, kGmUtf8_9356),
+        gmOriginX(fx.mem, kGmUtf8_5929), fx.mem.rd32(kRetGb));
     std::printf("face: charset=0x80（日文字面）⇒ Host, charset=134（SC 字面）⇒ Std（见 ⑤）\n");
 
     return finish("gdi-font-charset-face");

@@ -36,7 +36,7 @@
 #include "core/image.h"
 #include "core/insn.h"
 #include "aot/lift_abi.h"
-#include "interp/machine.h"
+#include "fake_x86.h"
 #include "core/shims.h"
 #include "win32-shim/register.h"
 
@@ -370,12 +370,12 @@ lift::LiftFn fakeDynLookup(std::uint32_t ea) {
 
 void caseRuntimeGate() {
     lift_test::g_current_case = "lift-shim-import-reg/runtime-gate";
-    lift::Machine m;
-    std::string err;
-    LIFT_CHECK(m.initBare(&err));
-    LIFT_CHECK(m.prepareStack(&err));
+    lift_fixture::Bare m;
+    std::string err = m.err;
+    LIFT_CHECK(m.ok);
+    if (!m.ok) return;
     if (!err.empty()) std::fprintf(stderr, "setup: %s\n", err.c_str());
-    lift::registerTimeShims(m.shims());
+    lift::registerTimeShims(m.shims);
     lift::PeImage img;
     img.image_base = kImageBase;
     img.imports.resize(2);
@@ -386,10 +386,10 @@ void caseRuntimeGate() {
     img.imports[1].name = "timeBeginPeriod";
     img.imports[1].iat_rva = kIatEa - kImageBase + 4u;
     const std::uint32_t zeros[2] = {0u, 0u};
-    LIFT_CHECK(m.placeData(kIatEa, zeros, sizeof(zeros), &err));
-    LIFT_CHECK(m.shims().bind(m.mem(), img, kStubPage, kShimSlots, &err));
-    const lift::ShimDef* d0 = m.shims().byImportIndex(0);
-    const lift::ShimDef* d1 = m.shims().byImportIndex(1);
+    LIFT_CHECK(m.placeData(kIatEa, zeros, sizeof(zeros)));
+    LIFT_CHECK(m.shims.bind(m.mem, img, kStubPage, kShimSlots, &err));
+    const lift::ShimDef* d0 = m.shims.byImportIndex(0);
+    const lift::ShimDef* d1 = m.shims.byImportIndex(1);
     LIFT_CHECK(d0 != nullptr && d1 != nullptr);
     if (d0 == nullptr || d1 == nullptr) return;
     const std::uint32_t slot0 = kIatEa;
@@ -397,11 +397,11 @@ void caseRuntimeGate() {
 
     // `lift_dyn` 的查找：假的（返回已知值 + 记录 EA）。失败回退必须走到这里。
     lift::liftDynLookup = &fakeDynLookup;
-    lift::X86& cpu = m.cpu();
+    lift::X86& cpu = m.cpu;
 
     // ---- (a) regv == slotv == stub ⇒ 命中：返回 stub，不转 lift_dyn ----
-    m.mem().wr32(slot0, d0->stub_ea);
-    m.mem().wr32(slot1, d1->stub_ea);
+    m.mem.wr32(slot0, d0->stub_ea);
+    m.mem.wr32(slot1, d1->stub_ea);
     g_dyn_calls = 0;
     g_dyn_ea = 0;
     lift::ShimImportReadout r0 = lift::shimImportReadout();
@@ -425,7 +425,7 @@ void caseRuntimeGate() {
     LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(r2.generic - r0.generic), 0);
 
     // ---- (c) 槽被改写成另一个导入的桩 ⇒ 回退（regv 仍是 idx 的桩）----
-    m.mem().wr32(slot0, d1->stub_ea);
+    m.mem.wr32(slot0, d1->stub_ea);
     g_dyn_calls = 0;
     g_dyn_ea = 0;
     r0 = lift::shimImportReadout();
@@ -437,7 +437,7 @@ void caseRuntimeGate() {
     LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(r3.fallback - r0.fallback), 1);
 
     // ---- (d) idx 越界（def == nullptr）⇒ 回退 regv ----
-    m.mem().wr32(slot0, d0->stub_ea);
+    m.mem.wr32(slot0, d0->stub_ea);
     g_dyn_calls = 0;
     g_dyn_ea = 0;
     r0 = lift::shimImportReadout();
@@ -655,11 +655,11 @@ void casePeekDirectIrShape() {
 constexpr std::uint32_t kDirectMarkerEa = kImageBase + 0x11000u;
 constexpr std::uint32_t kDirectRetEa = 0x00402000u;
 
-bool setupDirectMachine(lift::Machine& m, const lift::ShimDef** d0, const lift::ShimDef** d1) {
-    std::string err;
-    LIFT_CHECK(m.initBare(&err));
-    LIFT_CHECK(m.prepareStack(&err));
-    lift::registerTimeShims(m.shims());
+bool setupDirectMachine(lift_fixture::Bare& m, const lift::ShimDef** d0, const lift::ShimDef** d1) {
+    std::string err = m.err;
+    LIFT_CHECK(m.ok);
+    if (!m.ok) return false;
+    lift::registerTimeShims(m.shims);
     lift::PeImage img;
     img.image_base = kImageBase;
     img.imports.resize(2);
@@ -670,11 +670,11 @@ bool setupDirectMachine(lift::Machine& m, const lift::ShimDef** d0, const lift::
     img.imports[1].name = "timeBeginPeriod";
     img.imports[1].iat_rva = kIatEa - kImageBase + 4u;
     const std::uint32_t zeros[2] = {0u, 0u};
-    LIFT_CHECK(m.placeData(kIatEa, zeros, sizeof(zeros), &err));
-    LIFT_CHECK(m.placeData(kDirectMarkerEa, zeros, sizeof(zeros), &err));
-    LIFT_CHECK(m.shims().bind(m.mem(), img, kStubPage, kShimSlots, &err));
-    *d0 = m.shims().byImportIndex(0);
-    *d1 = m.shims().byImportIndex(1);
+    LIFT_CHECK(m.placeData(kIatEa, zeros, sizeof(zeros)));
+    LIFT_CHECK(m.placeData(kDirectMarkerEa, zeros, sizeof(zeros)));
+    LIFT_CHECK(m.shims.bind(m.mem, img, kStubPage, kShimSlots, &err));
+    *d0 = m.shims.byImportIndex(0);
+    *d1 = m.shims.byImportIndex(1);
     LIFT_CHECK(*d0 != nullptr && *d1 != nullptr);
     return *d0 != nullptr && *d1 != nullptr;
 }
@@ -709,16 +709,16 @@ void checkSameSnap(const CpuSnap& a, const CpuSnap& b) {
 void caseDirectRuntime() {
     // ---- direct-diff：同状态两臂 = `lift_shim_id` vs `lift_clock_ms_direct` ----
     lift_test::g_current_case = "lift-shim-import-reg/direct-diff";
-    lift::Machine m;
+    lift_fixture::Bare m;
     const lift::ShimDef* d0 = nullptr;
     const lift::ShimDef* d1 = nullptr;
     if (!setupDirectMachine(m, &d0, &d1)) return;
     const std::uint32_t slot0 = kIatEa;
     const std::uint32_t slot1 = kIatEa + 4u;
-    m.mem().wr32(slot0, d0->stub_ea);
-    m.mem().wr32(slot1, d1->stub_ea);
-    lift::X86& cpu = m.cpu();
-    const std::uint32_t stack_ea = m.layout().stack_top - 8u;
+    m.mem.wr32(slot0, d0->stub_ea);
+    m.mem.wr32(slot1, d1->stub_ea);
+    lift::X86& cpu = m.cpu;
+    const std::uint32_t stack_ea = m.layout.stack_top - 8u;
 
     auto reset = [&](LiftRegs& regs) {
         cpu.r[0] = 0x11111111u;
@@ -736,8 +736,8 @@ void caseDirectRuntime() {
         cpu.stop_why = nullptr;
         for (int i = 0; i < 8; ++i) regs.r[i] = cpu.r[i];
         regs.eflags = cpu.eflags;
-        m.mem().wr32(stack_ea, kDirectRetEa);
-        m.mem().wr32(kDirectMarkerEa, 0xA5A5A5A5u);
+        m.mem.wr32(stack_ea, kDirectRetEa);
+        m.mem.wr32(kDirectMarkerEa, 0xA5A5A5A5u);
     };
 
     cpu.clock->freeze();  // 两臂的 `nowMs()` 逐位相同（差分判据的前提）
@@ -750,8 +750,8 @@ void caseDirectRuntime() {
     const std::uint32_t ret_a = ::lift_shim_id(d0->id + 1u, d0->stub_ea, &cpu);
     lift::liftCpuToRegs(cpu, regs_a);
     const CpuSnap snap_a = snapOf(cpu, regs_a);
-    const std::uint32_t mem_a = m.mem().rd32(kDirectMarkerEa);
-    const std::uint32_t stack_a = m.mem().rd32(stack_ea);
+    const std::uint32_t mem_a = m.mem.rd32(kDirectMarkerEa);
+    const std::uint32_t stack_a = m.mem.rd32(stack_ea);
 
     LiftRegs regs_b{};
     reset(regs_b);
@@ -764,8 +764,8 @@ void caseDirectRuntime() {
     lift::guestToken().disarm();
     const lift::ShimImportReadout rb1 = lift::shimImportReadout();
     const CpuSnap snap_b = snapOf(cpu, regs_b);
-    const std::uint32_t mem_b = m.mem().rd32(kDirectMarkerEa);
-    const std::uint32_t stack_b = m.mem().rd32(stack_ea);
+    const std::uint32_t mem_b = m.mem.rd32(kDirectMarkerEa);
+    const std::uint32_t stack_b = m.mem.rd32(stack_ea);
     cpu.clock->unfreeze();
 
     LIFT_CHECK_EQ_U32(ret_a, kDirectRetEa);
@@ -801,9 +801,9 @@ void caseDirectRuntime() {
         LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(r1.clock_direct_slow - r0.clock_direct_slow), 0);
     };
     expectFallback(0u, slot0, d1->stub_ea);  // regv != slotv
-    m.mem().wr32(slot0, d1->stub_ea);        // 槽漂移
+    m.mem.wr32(slot0, d1->stub_ea);        // 槽漂移
     expectFallback(0u, slot0, d0->stub_ea);
-    m.mem().wr32(slot0, d0->stub_ea);
+    m.mem.wr32(slot0, d0->stub_ea);
     expectFallback(999u, slot0, d0->stub_ea);  // idx 越界
     lift::liftShimImportOff = true;            // 运行期关档
     expectFallback(0u, slot0, d0->stub_ea);
@@ -843,7 +843,7 @@ void caseDirectRuntime() {
     lift_test::g_current_case = "lift-shim-import-reg/direct-slow-clock-null";
     cpu.clock = nullptr;
     expectSlow(0u, slot0, d0->stub_ea, d0->stub_ea);
-    cpu.clock = &m.clock();
+    cpu.clock = &m.clock;
 
     // `def->fast != ClockMs`（timeBeginPeriod）⇒ 同一个慢路（交回 trampoline 走 generic shim）。
     lift_test::g_current_case = "lift-shim-import-reg/direct-slow-fast-none";

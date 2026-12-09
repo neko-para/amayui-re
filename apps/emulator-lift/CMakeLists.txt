@@ -629,7 +629,7 @@ add_test(NAME user32-window COMMAND lift-user32-window)
 
 # ---- pure：GetMessageA + 宿主事件源（P3；假事件源，不建 SDL 窗口）----
 add_executable(lift-window-events tests/window_events.cpp)
-target_link_libraries(lift-window-events PRIVATE lift-session)
+target_link_libraries(lift-window-events PRIVATE amayui-runtime)
 add_test(NAME window-events COMMAND lift-window-events)
 
 # =====================================================================================
@@ -950,7 +950,7 @@ set_tests_properties(corpus-mnemonics PROPERTIES
 
 # ---- pure：对象表 / DC 状态 / SelectObject 旧值恢复 / GGO 格式算术 / 自洽（合成字形源）----
 add_executable(lift-gdi tests/gdi.cpp)
-target_link_libraries(lift-gdi PRIVATE lift-session)
+target_link_libraries(lift-gdi PRIVATE amayui-runtime)
 add_test(NAME gdi COMMAND lift-gdi)
 
 # ---- pure：GDI `lfWidth` 的横向缩放（纯函数；不读字体）----
@@ -969,7 +969,7 @@ add_test(NAME font-width-scale COMMAND lift-font-width-scale)
 # ★ 缺字体文件 ⇒ SKIP 77（与 `gdi-font` / `ui-text` 同一档）。
 # ★ `tools/mutate-check.mjs`：`tmAveCharWidth` 退回 'M' / `gdiGlyph` 忽略 lfWidth 两条变异的守卫。
 add_executable(lift-gdi-width tests/gdi_width.cpp)
-target_link_libraries(lift-gdi-width PRIVATE lift-session)
+target_link_libraries(lift-gdi-width PRIVATE amayui-runtime)
 add_test(NAME gdi-width COMMAND lift-gdi-width)
 set_tests_properties(gdi-width PROPERTIES SKIP_RETURN_CODE 77)
 
@@ -987,7 +987,7 @@ set_tests_properties(gdi-width PROPERTIES SKIP_RETURN_CODE 77)
 # ★ 同一个 exe 的 `--assets` 臂在下面的**默认档**块里另注册一条（`LZSS` 解压复用生产实现
 #   `lift::lzssDecode`；链接 `Freetype::Freetype` 是为了直接问 FT 的断言 —— runtime 是 PRIVATE 链接）。
 add_executable(lift-gdi-font-fallback tests/gdi_font_fallback.cpp)
-target_link_libraries(lift-gdi-font-fallback PRIVATE lift-session Freetype::Freetype)
+target_link_libraries(lift-gdi-font-fallback PRIVATE amayui-runtime Freetype::Freetype)
 add_test(NAME gdi-font-fallback COMMAND lift-gdi-font-fallback)
 
 # ---- 默认档：真 Amayui CN（**宿主字体假定在场**；缺 ⇒ 测试自己 SKIP 77，⛔ 不缩水）----
@@ -1001,7 +1001,7 @@ add_test(NAME gdi-font-fallback COMMAND lift-gdi-font-fallback)
 #   （2026-11-14；⛔ 业务/策略正确性不作判据）⇒ 口径留在 `docs/03-emulator/fonts.md`，
 #   复现命令见 `docs/03-emulator/defects.md` BUG-08。
 add_executable(lift-gdi-font tests/gdi_font.cpp)
-target_link_libraries(lift-gdi-font PRIVATE lift-session)
+target_link_libraries(lift-gdi-font PRIVATE amayui-runtime)
 add_test(NAME gdi-font COMMAND lift-gdi-font)
 set_tests_properties(gdi-font PROPERTIES SKIP_RETURN_CODE 77)
 
@@ -1018,7 +1018,7 @@ set_tests_properties(gdi-font PROPERTIES SKIP_RETURN_CODE 77)
 #      `GDI_ERROR`（证明"134 不自动 = UTF-8"，码页必须显式声明）。
 # ★ 顶层无条件注册 ⇒ pure 档（`setSyntheticForTest` 的确定性字形源，不读字体文件）。
 add_executable(lift-gdi-font-charset-face tests/gdi_charset_face.cpp)
-target_link_libraries(lift-gdi-font-charset-face PRIVATE lift-session)
+target_link_libraries(lift-gdi-font-charset-face PRIVATE amayui-runtime)
 add_test(NAME gdi-font-charset-face COMMAND lift-gdi-font-charset-face)
 
 # ---- pure：D3D9 设备簇（自造 guest 代码经 vtable 调；不碰游戏 / LFS）----
@@ -1735,7 +1735,7 @@ set_tests_properties(lift-aot-ir-verify PROPERTIES SKIP_RETURN_CODE 77)
 # 变异：`tools/mutate-check.mjs` 的两条（idx off-by-one / 快路径前提短路）。
 # =====================================================================================
 add_executable(lift-shim-import tests/lift_shim_import.cpp src/gen/lift_gen_emit.cpp)
-target_link_libraries(lift-shim-import PRIVATE lift-session)
+target_link_libraries(lift-shim-import PRIVATE amayui-runtime)
 add_test(NAME lift-shim-import COMMAND lift-shim-import)
 
 # =====================================================================================
@@ -1752,7 +1752,7 @@ add_test(NAME lift-shim-import COMMAND lift-shim-import)
 # =====================================================================================
 add_executable(lift-shim-import-reg tests/lift_shim_import_reg.cpp src/gen/lift_struct.cpp
                                  src/gen/lift_gen_emit.cpp)
-target_link_libraries(lift-shim-import-reg PRIVATE lift-session)
+target_link_libraries(lift-shim-import-reg PRIVATE amayui-runtime)
 add_test(NAME lift-shim-import-reg COMMAND lift-shim-import-reg)
 
 # =====================================================================================

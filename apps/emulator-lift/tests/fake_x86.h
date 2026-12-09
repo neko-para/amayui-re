@@ -26,10 +26,16 @@
 //
 // ★ 批次 2b 扩展（messagebox / cursor_warp 需要）：本夹具**实现 `HostServices`**
 //   （`cpu.host = this`），并装 `HeadlessPresenter` / `WindowManager`（`cpu.windows`）/
-//   `SurfaceArena`（**未 init**）/ `Seh` / `Decoder` / `InputScript`；`closeConfirmPolicy()` 可在
+//   `SurfaceArena`（默认**不 init**；要 `surfaces()` 的用例显式调 `initSurfaces()`）/ `Seh` / `Decoder` /
+//   `InputScript`；`closeConfirmPolicy()` 可在
 //   夹具侧 `setCloseConfirmPolicy()`。`hasNestedGuestExecutor()` 恒 **false**，`ownsCpu()` 只认本夹具
 //   的 `cpu`。⇒ 那些“shim 从 `hostOf(cpu)` / `cpu.windows` 取宿主对象”的用例可以直调；
-//   **仍未装配** `GuestHeap::init` / 主 TEB / TLS / ComRegistry / FontEngine / AudioEngine。
+//   **默认仍未装配**：主 TEB / TLS / ComRegistry / AudioEngine（`GuestHeap` 有 opt-in 的 `initHeap()`，
+//   见下面的 2B-1 增量）—— 用到时必须显式补。
+//   ★ 2B-1 增量（gdi / gdi-width / gdi-font / gdi-font-fallback / gdi-font-charset-face）：
+//     `fonts_`（`cpu.fonts` 恒接）+ `initSurfaces()` / `initHeap(...)` / `placeData(...)`（opt-in）
+//     + `guest_calls_`（`initGuestCalls()` opt-in；只给"宿主侧驱动回调续延"的枚举用例）。
+//     ⛔ 仍没有 `BlockCache` / run / pumpSeh / feeder。
 #pragma once
 
 #include <cstdint>
@@ -41,6 +47,7 @@
 #include <vector>
 
 #include "core/clock.h"
+#include "core/guest_call.h"
 #include "core/handles.h"
 #include "core/heap.h"
 #include "core/image.h"
@@ -50,6 +57,7 @@
 #include "core/shims.h"
 #include "core/vfs.h"
 #include "core/x86.h"
+#include "host/font.h"
 #include "host/present.h"
 #include "win32-obj/host_window.h"
 #include "win32-obj/input_script.h"
@@ -65,8 +73,9 @@ constexpr std::uint32_t kSentinel = 0xFFFFFFFFu;
 //   那份接口（与 `Machine : HostServices` 同一角色），装配与 `Machine::wire()` 的裸最小集一致：
 //   host 指针只接本夹具、`ownsCpu` 认本夹具的 `cpu`。**不做** `hasNestedGuestExecutor`（恒 false：
 //   本夹具没有 run loop，嵌套 guest 回调本来就跑不了）。
-//   ⛔ 仍未装配：`GuestHeap::init` / 桩页 commit / 主 TEB / TLS / ComRegistry / SurfaceArena::init /
-//   FontEngine / AudioEngine —— 本批 8 个文件不需要（用到时必须显式补，见 `p0b-plan.md` §2）。
+//   默认**不装配**：`SurfaceArena` 用 opt-in `initSurfaces()`、`GuestHeap` 用 opt-in `initHeap()`、
+//   `GuestCallStack` 用 opt-in `initGuestCalls()`；`FontEngine` 已**恒接**（`cpu.fonts = &fonts_`）。
+//   仍未装配：桩页 commit / 主 TEB / TLS / ComRegistry / AudioEngine（用到时必须显式补，见 `p0b-plan.md` §2）。
 struct BareFixture : public lift::HostServices {
     lift::GuestMemory mem;
     lift::GuestHeap heap;
@@ -81,6 +90,13 @@ struct BareFixture : public lift::HostServices {
     lift::HeadlessPresenter presenter_;
     lift::WindowManager windows_;
     lift::SurfaceArena surfaces_;
+    // ★ 2B-1 公共增量：`FontEngine` 与 `GuestCallStack`（与 `Machine::wire()` 同一组指针）。
+    //   `fonts_` **恒在**（`cpu.fonts` 在 init() 里接上 —— gdi32 的字体 shim 从 `requireFonts(cpu)` 取）；
+    //   `guest_calls_` 是 **opt-in**（`initGuestCalls()`）：只有需要"宿主侧驱动回调续延"的用例才接，
+    //   默认 `cpu.calls == nullptr`（已迁的 21 个用例看到的可见状态一个字不变）。
+    //   ⛔ 这里**没有** `BlockCache` / run loop / feeder：`guest_calls_` 也不执行 guest 指令。
+    lift::FontEngine fonts_;
+    lift::GuestCallStack guest_calls_;
     lift::Seh seh_;
     lift::Decoder decoder_;
     lift::InputScript input_script_;
@@ -152,7 +168,58 @@ struct BareFixture : public lift::HostServices {
         // `hostOf(cpu)` / `requireWindows(cpu, …)` 都读这两格）。`audio` 保持 nullptr（没有 feeder）。
         cpu.windows = &windows_;
         cpu.host = this;
+        // 2B-1：字体层（gdi32 的字体 shim 只从 `requireFonts(cpu)` 取；`setSyntheticForTest` 由用例决定）。
+        cpu.fonts = &fonts_;
         return true;
+    }
+
+    // ---- 2B-1 公共增量（全部 **opt-in**；默认 `init()` 不调用它们）-------------------------
+    // `SurfaceArena::init`：与 `Machine::init()`（`interp/machine.cpp:380`）**同一前提、同一错误路径**
+    // —— 基址 / 大小只从 `GuestLayout` 读，失败原因写 `err`。需要 `surfaces().create()/find()` 的
+    // 用例（gdi / gdi-font）先调它；不需要的用例调了也只是多提交一段 arena。
+    bool initSurfaces() {
+        if (!surfaces_.init(&mem, layout.arena_base, layout.arena_size)) {
+            ok = false;
+            err = std::string("surface arena 初始化失败：") + surfaces_.lastError();
+            return false;
+        }
+        return true;
+    }
+    // `GuestHeap::init`：`bytes == 0` ⇒ `GuestLayout::heap_size`；用例要旧夹具的 1 MiB 就显式给
+    // （与 `tests/host_services_owns_cpu.cpp` / 旧 gdi 夹具同参）。
+    bool initHeap(std::uint32_t bytes = 0) {
+        const std::uint32_t n = bytes == 0 ? layout.heap_size : bytes;
+        if (!heap.init(&mem, layout.heap_base, n)) {
+            ok = false;
+            err = heap.lastError();
+            return false;
+        }
+        return true;
+    }
+    // `Machine::placeData` 的等价物：在**显式 EA** 上提交并写字节。
+    // （只换执行面：本夹具没有 eip / run loop，所以 `placeCode` 的"顺手设 eip"没有对应面。）
+    bool placeData(std::uint32_t ea, const void* p, std::size_t n) {
+        if (!mem.commit(ea, n, lift::RegionKind::Image, "fixture-data")) {
+            ok = false;
+            err = mem.lastError();
+            return false;
+        }
+        mem.writeBytes(ea, p, n);
+        return true;
+    }
+    lift::FontEngine& fonts() { return fonts_; }
+    const lift::FontEngine& fonts() const { return fonts_; }
+
+    // 2B-1（`gdi.cpp` 的 `EnumFontFamiliesExA`）：把 `GuestCallStack` 接上（opt-in）。
+    // ⛔ 这不是 run loop：下面 `resumeCallback()` 直接进 shim 的宿主续延，**一条 guest 指令都不执行**。
+    void initGuestCalls() { cpu.calls = &guest_calls_; }
+    // 把"当前 guest 回调帧"当成"回调刚 `ret` 且 EAX = result"来收口（= dispatcher 认出
+    // `kContinuationEa` 之后做的那一步）。多回调枚举的续延会自己 `start()` 下一个回调 ⇒
+    // 调用方按 `cpu.eip` 是否又回到回调 EA 来循环。
+    bool resumeCallback(std::uint32_t result, std::string* err_out = nullptr) {
+        cpu.eax() = result;
+        cpu.eip = lift::GuestCallStack::kContinuationEa;
+        return guest_calls_.resume(cpu, err_out != nullptr ? err_out : &err);
     }
 
     // 给一条**已注册**的 shim 分配唯一桩地址（返回 0 = 没注册）。

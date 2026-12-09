@@ -19,6 +19,12 @@
 //
 // ★ 为什么用合成字形源：pure 档不能依赖 corpus 字体（那属于 assets 档）；这里要测的是**格式算术**，
 //   合成源给出确定的黑框 / origin / advance（advance = 6 = floor(6.5px)，变异"floor→round"会变 7）。
+// ★ 执行面（P0b 2B-1）：`BareFixture` 直调（`invoke()` 把参数铺到 guest 栈上再调 shim）；
+//   ⛔ 不生成、不执行任何 guest 字节。原来三段合成小程序逐句换成直调，断言不变。
+//   ★ `EnumFontFamiliesExA` 是**唯一**必须走 `GuestCallStack` 的 shim（它只能通过 `cpu.calls` 回调）：
+//     这里不让 guest 回调跑，而是由**宿主侧替身**逐条读 shim 铺好的 LOGFONT、照 guest `Proc`(0x45EAC0)
+//     的记录动作写进同一批 guest 槽，再把"返回 1 = 继续 / 0 = 停止"交给 `resumeCallback()`。
+//     ⇒ 三条 `enum-font-families*` 的 case 名与断言**一条不删**，执行面仍然没有 guest 指令。
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -27,17 +33,13 @@
 #include <vector>
 
 #include "check.h"
+#include "fake_x86.h"
 #include "host/font.h"
-#include "interp/machine.h"
 #include "win32-shim/register.h"
 
 namespace {
 
-constexpr std::uint32_t kCode = 0x00401000u;
-constexpr std::uint32_t kCode2 = 0x00401400u;
-constexpr std::uint32_t kCode3 = 0x00401C00u;  // 第 2 次枚举（"回调返回 0 就停"档）
-constexpr std::uint32_t kCode4 = 0x00402400u;  // 第 3 次枚举（"回调一路继续到跑完"档：只量堆账）
-constexpr std::uint32_t kProc = 0x00401800u;  // EnumFontFamiliesExA 的 guest 回调（⛔ 与主程序不重叠）
+constexpr std::uint32_t kProc = 0x00401800u;  // EnumFontFamiliesExA 的 guest 回调地址（只作"帧未收口"的标记）
 constexpr std::uint32_t kLogFont = 0x00402000u;
 constexpr std::uint32_t kEnumFilter = 0x00402040u;  // 枚举**过滤器** LOGFONTA（lfCharSet = 0x80）
 constexpr std::uint32_t kGm = 0x00402100u;
@@ -76,67 +78,12 @@ constexpr std::uint32_t kTextColorOld = 0x00402748u;
 constexpr std::uint32_t kStockBrush = 0x0040274Cu;
 constexpr std::uint32_t kNeed1 = 0x00402750u;
 constexpr std::uint32_t kSelectDeleted = 0x00402754u;
-constexpr std::uint32_t kStubBase = 0x7FF80000u;
-constexpr std::uint32_t kSentinel = 0xFFFFFFFFu;
 constexpr std::uint32_t kFixtureHeap = 0x00100000u;
 constexpr std::uint32_t kSurfaceW = 64;
 constexpr std::uint32_t kSurfaceH = 32;
 
-struct Asm {
-    explicit Asm(std::uint32_t code_base = kCode) : base(code_base) {}
-    std::vector<std::uint8_t> b;
-    std::uint32_t base;
-    std::uint32_t ea() const { return base + static_cast<std::uint32_t>(b.size()); }
-    void u8(std::uint8_t v) { b.push_back(v); }
-    void u32(std::uint32_t v) {
-        for (int i = 0; i < 4; ++i) b.push_back(static_cast<std::uint8_t>((v >> (8 * i)) & 0xFF));
-    }
-    void pushImm(std::uint32_t v) {
-        u8(0x68);
-        u32(v);
-    }
-    void pushMem(std::uint32_t ea_value) {
-        u8(0xFF);
-        u8(0x35);
-        u32(ea_value);
-    }
-    void callRel(std::uint32_t target) {
-        const std::uint32_t at = ea();
-        u8(0xE8);
-        u32(static_cast<std::uint32_t>(static_cast<std::int32_t>(target - (at + 5))));
-    }
-    void storeEax(std::uint32_t slot) {
-        u8(0xA3);
-        u32(slot);
-    }
-    void ret() { u8(0xC3); }
-};
-
-std::uint32_t stubOf(lift::Machine& m, const char* name) {
-    const lift::ShimDef* d = m.shims().find("gdi32", name);
-    if (!d || !d->stub_ea) {
-        std::fprintf(stderr, "stub missing: %s\n", name);
-        return 0;
-    }
-    return d->stub_ea;
-}
-
 void put32(std::vector<std::uint8_t>& buf, std::size_t off, std::uint32_t v) {
     for (int i = 0; i < 4; ++i) buf[off + i] = static_cast<std::uint8_t>((v >> (8 * i)) & 0xFF);
-}
-
-void reprimeStack(lift::Machine& m) {
-    m.cpu().esp() = m.layout().stack_top - 4u;
-    m.mem().wr32(m.cpu().esp(), 0xFFFFFFFFu);
-    m.cpu().running = true;
-}
-
-lift::RunResult run(lift::Machine& m, std::uint32_t code_ea) {
-    m.cpu().eip = code_ea;
-    lift::RunOptions o;
-    o.until_ea = kSentinel;
-    o.max_insns = 200000;
-    return m.run(o);
 }
 
 // 直接从**覆盖率**构造一个 mask（格式算术的单测用；与字体文件无关）
@@ -163,36 +110,83 @@ std::uint8_t grayLevel(std::uint32_t max_level, std::uint32_t coverage) {
 }
 
 // 记录区里是否有一条**逐字节等于** `want` 的 `lfFaceName`（32 字节定长、NUL 结尾的 CP932）
-bool enumSawFamily(lift::Machine& m, std::uint32_t count, std::initializer_list<int> want) {
+bool enumSawFamily(lift_fixture::Bare& fx, std::uint32_t count, std::initializer_list<int> want) {
     for (std::uint32_t i = 0; i < count && i < kEnumMax; ++i) {
         const std::uint32_t base = kEnumNames + i * 32u;
         std::uint32_t k = 0;
         bool same = true;
         for (const int byte : want) {
-            if (m.mem().rd8(base + k) != static_cast<std::uint8_t>(byte)) {
+            if (fx.mem.rd8(base + k) != static_cast<std::uint8_t>(byte)) {
                 same = false;
                 break;
             }
             ++k;
         }
         // 末尾必须是 NUL —— 否则只是"前缀相同"
-        if (same && m.mem().rd8(base + k) != 0) same = false;
+        if (same && fx.mem.rd8(base + k) != 0) same = false;
         if (same) return true;
     }
     return false;
 }
 
 // 记录区里第 i 条的名字（NUL 结尾）转成可读文本（ASCII 名用；CP932 名只看字节）
-std::string enumFamilyAscii(lift::Machine& m, std::uint32_t count, std::uint32_t i) {
+std::string enumFamilyAscii(lift_fixture::Bare& fx, std::uint32_t count, std::uint32_t i) {
     if (i >= count) return {};
     const std::uint32_t base = kEnumNames + i * 32u;
     std::string s;
     for (std::uint32_t k = 0; k < 31; ++k) {
-        const std::uint8_t c = m.mem().rd8(base + k);
+        const std::uint8_t c = fx.mem.rd8(base + k);
         if (c == 0) break;
         s.push_back(static_cast<char>(c));
     }
     return s;
+}
+
+// `EnumFontFamiliesExA` 的**宿主侧回调替身**（= guest `Proc` @0x45EAC0 的记录动作，逐条照做）：
+//   ① 把这一条的 `lfFaceName`（32 字节 CP932）抄到 `kEnumNames + count*32`；
+//   ② 把这一条看到的 `lfCharSet`（[lf+23]）记到 `kEnumCharset + count*4`；
+//   ③ 记 lParam；④ count++；⑤ 返回 **1 = 继续**（`kEnumStop != 0` 时返回 **0 = 停止**）。
+// ★ 极性：MSDN `EnumFontFamExProc`："必须返回**非 0** 才能继续枚举；返回 **0** 停止"。
+// ★ shim 每铺一个回调帧就把这一条的 LOGFONT 写在 `[esp+4]` 指向的堆块里、lParam 在 `[esp+16]`
+//   （= `[esp] 续延桩, +4 lf, +8 tm, +12 4, +16 lParam`）；这里只**读**它，不写 LOFFONT。
+struct EnumDriver {
+    lift_fixture::Bare& fx;
+    bool stop_after_first = false;
+    std::uint32_t count = 0;
+
+    // 逐帧收口；返回 false = 续延报错（帧栈坏了）。
+    bool pump() {
+        std::string err;
+        while (fx.cpu.eip == kProc) {
+            const std::uint32_t lf = fx.mem.rd32(fx.cpu.esp() + 4u);
+            const std::uint32_t name_slot = kEnumNames + count * 32u;
+            for (std::uint32_t k = 0; k < 32u; ++k) {
+                fx.mem.wr8(name_slot + k, fx.mem.rd8(lf + 28u + k));
+            }
+            fx.mem.wr32(kEnumCharset + count * 4u, fx.mem.rd8(lf + 23u));
+            fx.mem.wr32(kEnumLparam, fx.mem.rd32(fx.cpu.esp() + 16u));
+            ++count;
+            fx.mem.wr32(kEnumCount, count);
+            const std::uint32_t result = (stop_after_first && count == 1u) ? 0u : 1u;
+            if (!fx.resumeCallback(result, &err)) {
+                std::fprintf(stderr, "EnumDriver: %s\n", err.c_str());
+                return false;
+            }
+        }
+        return true;
+    }
+};
+
+// 一次完整的 `EnumFontFamiliesExA(hdc, filter, proc, lparam, 0)`：直调 shim + 宿主侧驱动回调。
+// 返回 shim 的返回值（= 回调最后一次的返回值；驱动失败返回 kGdiError 由调用方断言）。
+std::uint32_t enumFamilies(lift_fixture::Bare& fx, std::uint32_t hdc, std::uint32_t lparam,
+                           bool stop_after_first, bool* ok_out) {
+    fx.mem.wr32(kEnumCount, 0u);
+    fx.mem.wr32(kEnumStop, stop_after_first ? 1u : 0u);
+    fx.invoke("gdi32", "EnumFontFamiliesExA", {hdc, kEnumFilter, kProc, lparam, 0u});
+    EnumDriver driver{fx, stop_after_first, 0u};
+    *ok_out = driver.pump();
+    return *ok_out ? fx.cpu.eax() : lift::kGdiError;
 }
 
 }  // namespace
@@ -327,26 +321,18 @@ int main() {
     }
 
     // =====================================================================================
-    // ① 对象表 / DC / SelectObject / DeleteObject / GGO / 自洽（guest 真的跑一遍 shim）
+    // ① 对象表 / DC / SelectObject / DeleteObject / GGO / 自洽（直调真 shim）
     // =====================================================================================
-    lift::Machine m;
-    std::string err;
+    lift_fixture::Bare fx;
     g_current_case = "setup";
-    LIFT_CHECK(m.initBare(&err));
-    LIFT_CHECK(m.prepareStack(&err));
-    LIFT_CHECK(m.heap().init(&m.mem(), m.layout().heap_base, kFixtureHeap));
-    m.fonts().setSyntheticForTest(true);  // ★ 可注入的合成字形源（pure 档不读字体文件）
-    lift::registerGdiFontShims(m.shims());
-    {
-        // bare 机器没有 bind：给每条**已实现**的 def 一个确定性桩地址（与 mechanism.cpp 同法）
-        const std::size_t count = m.shims().all().size();
-        for (std::uint32_t id = 0; id < count; ++id) {
-            lift::ShimDef* d = const_cast<lift::ShimDef*>(m.shims().byId(id));
-            if (!d || !d->fn) continue;
-            d->stub_ea = kStubBase + id * 4u;
-            m.cache().installShim(d->stub_ea, d->id);
-        }
-    }
+    LIFT_CHECK(fx.ok);
+    if (!fx.ok) return finish("gdi");
+    LIFT_CHECK(fx.initHeap(kFixtureHeap));
+    LIFT_CHECK(fx.initSurfaces());  // ⑤ 表面 DC 要 arena
+    if (!fx.heap.ready()) return finish("gdi");
+    fx.fonts().setSyntheticForTest(true);  // ★ 可注入的合成字形源（pure 档不读字体文件）
+    fx.initGuestCalls();                   // `EnumFontFamiliesExA` 的续延栈（不执行 guest）
+    lift::registerGdiFontShims(fx.shims);
 
     // LOGFONTA：lfHeight = -20（20px），weight = 400，lfFaceName = 「ＭＳ ゴシック」（会被忽略）
     std::vector<std::uint8_t> logfont(60, 0);
@@ -354,204 +340,92 @@ int main() {
     put32(logfont, 16, 400);
     const char engine_face[] = "\x82\x6C\x82\x72\x20\x83\x53\x83\x56\x83\x62\x83\x4E";
     std::memcpy(&logfont[28], engine_face, sizeof(engine_face) - 1);
-    LIFT_CHECK(m.placeData(kLogFont, logfont.data(), logfont.size(), &err));
+    LIFT_CHECK(fx.placeData(kLogFont, logfont.data(), logfont.size()));
     std::vector<std::uint8_t> mat(16, 0);
     put32(mat, 0, 0x00010000u);
     put32(mat, 12, 0x00010000u);
-    LIFT_CHECK(m.placeData(kMat, mat.data(), mat.size(), &err));
+    LIFT_CHECK(fx.placeData(kMat, mat.data(), mat.size()));
     const char text[] = {'A', static_cast<char>(0x82), static_cast<char>(0xA0), 'B', 0};
-    LIFT_CHECK(m.placeData(kText, text, sizeof(text), &err));
+    LIFT_CHECK(fx.placeData(kText, text, sizeof(text)));
     const char display[] = "DISPLAY";
-    LIFT_CHECK(m.placeData(kDisplay, display, sizeof(display), &err));
+    LIFT_CHECK(fx.placeData(kDisplay, display, sizeof(display)));
     const std::vector<std::uint8_t> zeros(0x400, 0);
-    LIFT_CHECK(m.placeData(kBuf, zeros.data(), zeros.size(), &err));
-    LIFT_CHECK(m.placeData(kTm, zeros.data(), 56, &err));
-    LIFT_CHECK(m.placeData(kGm, zeros.data(), 20, &err));
-    LIFT_CHECK(m.placeData(kGm2, zeros.data(), 20, &err));
-    LIFT_CHECK(m.placeData(kGm1, zeros.data(), 20, &err));
-    LIFT_CHECK(m.placeData(kSize, zeros.data(), 8, &err));
+    LIFT_CHECK(fx.placeData(kBuf, zeros.data(), zeros.size()));
+    LIFT_CHECK(fx.placeData(kTm, zeros.data(), 56));
+    LIFT_CHECK(fx.placeData(kGm, zeros.data(), 20));
+    LIFT_CHECK(fx.placeData(kGm2, zeros.data(), 20));
+    LIFT_CHECK(fx.placeData(kGm1, zeros.data(), 20));
+    LIFT_CHECK(fx.placeData(kSize, zeros.data(), 8));
     for (const std::uint32_t slot : {kHdc, kFont, kCurrentFont, kOldObject, kOldObject2, kNeeded, kGot,
                                      kDelSelected, kRestored, kDelFree, kDelAgain, kDelDc, kDelDcObject,
                                      kBkOld, kTextColorOld, kStockBrush, kEnumResult, kEnumLparam,
                                      kEnumCount, kEnumStop, kEnumResult2, kNeed1, kSelectDeleted}) {
-        LIFT_CHECK(m.placeData(slot, zeros.data(), 4, &err));
+        LIFT_CHECK(fx.placeData(slot, zeros.data(), 4));
     }
     // 枚举回调的记录区（N 条族名 × 32 字节 + N × 4 字节 charset）
-    LIFT_CHECK(m.placeData(kEnumNames, zeros.data(), 0x400, &err));
-    LIFT_CHECK(m.placeData(kEnumCharset, zeros.data(), 0x100, &err));
+    LIFT_CHECK(fx.placeData(kEnumNames, zeros.data(), 0x400));
+    LIFT_CHECK(fx.placeData(kEnumCharset, zeros.data(), 0x100));
 
     // ★ 枚举的**过滤器** LOGFONTA：lfCharSet = SHIFTJIS_CHARSET(0x80)（引擎自己就是这么调的：
     //   `sub_45F6C0` 的 `Logfont.lfCharSet = 0x80`，EA 0x45F6C0）。⛔ 不传 NULL ——
     //   "每条都回显请求的 charset"这条判据只有在请求值真的存在时才成立。
     std::vector<std::uint8_t> filter_logfont(60, 0);
     filter_logfont[23] = 0x80;
-    LIFT_CHECK(m.placeData(kEnumFilter, filter_logfont.data(), filter_logfont.size(), &err));
+    LIFT_CHECK(fx.placeData(kEnumFilter, filter_logfont.data(), filter_logfont.size()));
 
-    // EnumFontFamiliesExA 的 guest 回调（= 引擎 `Proc`(EA 0x45EAC0) 的记录版）：
-    //   ① 把这一条的 `lfFaceName`（32 字节 CP932）抄到 `kEnumNames + count*32`；
-    //   ② 把这一条看到的 `lfCharSet`（[lf+23]）记到 `kEnumCharset + count*4`；
-    //   ③ 记 lParam；④ count++；⑤ 返回 **1 = 继续**（`kEnumStop != 0` 时返回 **0 = 停止**）。
-    //   ★ 极性：MSDN `EnumFontFamExProc`："必须返回**非 0** 才能继续枚举；返回 **0** 停止"。
-    Asm pa(kProc);
-    pa.u8(0x53);                                                    // push ebx
-    pa.u8(0x56);                                                    // push esi
-    pa.u8(0x57);                                                    // push edi
-    pa.u8(0x8B); pa.u8(0x44); pa.u8(0x24); pa.u8(0x10);             // mov eax,[esp+16]   ; a1 = LOGFONTA*
-    pa.u8(0x8B); pa.u8(0x0D); pa.u32(kEnumCount);                   // mov ecx,[kEnumCount]
-    pa.u8(0x89); pa.u8(0xCA);                                       // mov edx,ecx
-    pa.u8(0xC1); pa.u8(0xE2); pa.u8(0x05);                          // shl edx,5          ; count*32
-    pa.u8(0x81); pa.u8(0xC2); pa.u32(kEnumNames);                   // add edx,kEnumNames
-    pa.u8(0x8D); pa.u8(0x70); pa.u8(0x1C);                          // lea esi,[eax+28]   ; lfFaceName
-    pa.u8(0x89); pa.u8(0xD7);                                       // mov edi,edx
-    pa.u8(0xBB); pa.u32(32);                                        // mov ebx,32
-    const std::uint32_t loop = pa.ea();                             // loop:
-    pa.u8(0x8A); pa.u8(0x06);                                       //   mov al,[esi]
-    pa.u8(0x88); pa.u8(0x07);                                       //   mov [edi],al
-    pa.u8(0x46);                                                    //   inc esi
-    pa.u8(0x47);                                                    //   inc edi
-    pa.u8(0x4B);                                                    //   dec ebx
-    pa.u8(0x75);                                                    //   jnz loop
-    pa.u8(static_cast<std::uint8_t>(static_cast<std::int32_t>(loop) -
-                                    static_cast<std::int32_t>(pa.ea() + 1)));
-    pa.u8(0x8B); pa.u8(0x0D); pa.u32(kEnumCount);                   // mov ecx,[kEnumCount]
-    pa.u8(0x8B); pa.u8(0x44); pa.u8(0x24); pa.u8(0x10);             // mov eax,[esp+16]
-    pa.u8(0x0F); pa.u8(0xB6); pa.u8(0x50); pa.u8(0x17);             // movzx edx,byte [eax+23]  ; lfCharSet
-    pa.u8(0x89); pa.u8(0x14); pa.u8(0x8D); pa.u32(kEnumCharset);    // mov [kEnumCharset+ecx*4],edx
-    pa.u8(0x8B); pa.u8(0x44); pa.u8(0x24); pa.u8(0x1C);             // mov eax,[esp+28]   ; lParam
-    pa.storeEax(kEnumLparam);                                       // mov [kEnumLparam],eax
-    pa.u8(0x41);                                                    // inc ecx
-    pa.u8(0x89); pa.u8(0x0D); pa.u32(kEnumCount);                   // mov [kEnumCount],ecx
-    pa.u8(0xB8); pa.u32(1);                                         // mov eax,1          ; 非 0 = 继续
-    pa.u8(0x8B); pa.u8(0x15); pa.u32(kEnumStop);                    // mov edx,[kEnumStop]
-    pa.u8(0x85); pa.u8(0xD2);                                       // test edx,edx
-    pa.u8(0x74); pa.u8(0x02);                                       // jz  epilogue
-    pa.u8(0x31); pa.u8(0xC0);                                       // xor eax,eax        ; 0 = 停止
-    pa.u8(0x5F);                                                    // pop edi
-    pa.u8(0x5E);                                                    // pop esi
-    pa.u8(0x5B);                                                    // pop ebx
-    pa.u8(0xC2); pa.u8(0x10); pa.u8(0x00);                          // ret 16
-    LIFT_CHECK(m.placeCode(kProc, pa.b.data(), pa.b.size(), &err));
-
-    // ---- 程序 1：建 DC / 字体 / 选入 / 当前对象 / 度量 / 枚举 / GGO / extent / 绘制 / 删已选中 ----
-    Asm a;
-    a.pushImm(0);
-    a.pushImm(0);
-    a.pushImm(0);
-    a.pushImm(kDisplay);
-    a.callRel(stubOf(m, "CreateICA"));
-    a.storeEax(kHdc);
-    a.pushImm(kLogFont);
-    a.callRel(stubOf(m, "CreateFontIndirectA"));
-    a.storeEax(kFont);
+    // ---- 程序 1（直调）：建 DC / 字体 / 选入 / 当前对象 / 度量 / 枚举 / GGO / extent / 绘制 / 删已选中 ----
+    const std::uint32_t hdc = fx.invoke("gdi32", "CreateICA", {kDisplay, 0, 0, 0});
+    fx.mem.wr32(kHdc, hdc);
+    const std::uint32_t hfont = fx.invoke("gdi32", "CreateFontIndirectA", {kLogFont});
+    fx.mem.wr32(kFont, hfont);
     // SelectObject(hdc, font) —— 返回缺省 stock 字体
-    a.pushMem(kFont);
-    a.pushMem(kHdc);
-    a.callRel(stubOf(m, "SelectObject"));
-    a.storeEax(kOldObject);
+    fx.mem.wr32(kOldObject, fx.invoke("gdi32", "SelectObject", {hdc, hfont}));
     // SelectObject(hdc, font) 再来一次 —— 返回旧对象 = font 自己
-    a.pushMem(kFont);
-    a.pushMem(kHdc);
-    a.callRel(stubOf(m, "SelectObject"));
-    a.storeEax(kOldObject2);
+    fx.mem.wr32(kOldObject2, fx.invoke("gdi32", "SelectObject", {hdc, hfont}));
     // GetCurrentObject(hdc, OBJ_FONT=6) ⇒ font
-    a.pushImm(6);
-    a.pushMem(kHdc);
-    a.callRel(stubOf(m, "GetCurrentObject"));
-    a.storeEax(kCurrentFont);
+    fx.mem.wr32(kCurrentFont, fx.invoke("gdi32", "GetCurrentObject", {hdc, 6u}));
     // GetTextMetricsA(hdc, &tm)
-    a.pushImm(kTm);
-    a.pushMem(kHdc);
-    a.callRel(stubOf(m, "GetTextMetricsA"));
+    fx.invoke("gdi32", "GetTextMetricsA", {hdc, kTm});
     // EnumFontFamiliesExA(hdc, &filter{lfCharSet=0x80}, proc, 0xABCD, 0)
-    a.pushImm(0);
-    a.pushImm(0xABCDu);
-    a.pushImm(kProc);
-    a.pushImm(kEnumFilter);
-    a.pushMem(kHdc);
-    a.callRel(stubOf(m, "EnumFontFamiliesExA"));
-    a.storeEax(kEnumResult);
+    {
+        bool ok = false;
+        fx.mem.wr32(kEnumResult, enumFamilies(fx, hdc, 0xABCDu, /*stop_after_first=*/false, &ok));
+        LIFT_CHECK(ok);
+    }
     // GetGlyphOutlineA(hdc, 'A', GGO_GRAY4=5, &gm, 0, NULL, &mat) ⇒ 所需字节数
-    a.pushImm(kMat);
-    a.pushImm(0);
-    a.pushImm(0);
-    a.pushImm(kGm);
-    a.pushImm(5);
-    a.pushImm(0x41);
-    a.pushMem(kHdc);
-    a.callRel(stubOf(m, "GetGlyphOutlineA"));
-    a.storeEax(kNeeded);
+    fx.mem.wr32(kNeeded, fx.invoke("gdi32", "GetGlyphOutlineA",
+                                   {hdc, 0x41u, 5u, kGm, 0u, 0u, kMat}));
     // GetGlyphOutlineA(hdc, 'A', 5, &gm2, needed, buf, &mat) ⇒ 实际写入
-    a.pushImm(kMat);
-    a.pushImm(kBuf);
-    a.pushMem(kNeeded);
-    a.pushImm(kGm2);
-    a.pushImm(5);
-    a.pushImm(0x41);
-    a.pushMem(kHdc);
-    a.callRel(stubOf(m, "GetGlyphOutlineA"));
-    a.storeEax(kGot);
+    fx.mem.wr32(kGot, fx.invoke("gdi32", "GetGlyphOutlineA",
+                                {hdc, 0x41u, 5u, kGm2, fx.mem.rd32(kNeeded), kBuf, kMat}));
     // GetGlyphOutlineA(hdc, 'B'=0x42, GGO_GRAY4, &gm1, 0, NULL, &mat) ⇒ 负 origin 的用例
     //   合成源：'B' = 0x42（偶数）⇒ gmptGlyphOrigin.x = -1；black_box_x = 5 + (0x42 % 3) = 5
-    a.pushImm(kMat);
-    a.pushImm(0);
-    a.pushImm(0);
-    a.pushImm(kGm1);
-    a.pushImm(5);
-    a.pushImm(0x42);
-    a.pushMem(kHdc);
-    a.callRel(stubOf(m, "GetGlyphOutlineA"));
-    a.storeEax(kNeed1);
+    fx.mem.wr32(kNeed1, fx.invoke("gdi32", "GetGlyphOutlineA",
+                                  {hdc, 0x42u, 5u, kGm1, 0u, 0u, kMat}));
     // GetTextExtentPoint32A(hdc, text, 4, &size)
-    a.pushImm(kSize);
-    a.pushImm(4);
-    a.pushImm(kText);
-    a.pushMem(kHdc);
-    a.callRel(stubOf(m, "GetTextExtentPoint32A"));
+    fx.invoke("gdi32", "GetTextExtentPoint32A", {hdc, kText, 4u, kSize});
     // SetBkMode(hdc, TRANSPARENT=1) ⇒ 返回旧值
-    a.pushImm(1);
-    a.pushMem(kHdc);
-    a.callRel(stubOf(m, "SetBkMode"));
-    a.storeEax(kBkOld);
+    fx.mem.wr32(kBkOld, fx.invoke("gdi32", "SetBkMode", {hdc, 1u}));
     // SetTextColor(hdc, 0x000000FF) ⇒ 返回旧值
-    a.pushImm(0x000000FFu);
-    a.pushMem(kHdc);
-    a.callRel(stubOf(m, "SetTextColor"));
-    a.storeEax(kTextColorOld);
+    fx.mem.wr32(kTextColorOld, fx.invoke("gdi32", "SetTextColor", {hdc, 0x000000FFu}));
     // TextOutA(hdc, 10, 20, text, 4) —— 屏幕 DC：只记账，不崩
-    a.pushImm(4);
-    a.pushImm(kText);
-    a.pushImm(20);
-    a.pushImm(10);
-    a.pushMem(kHdc);
-    a.callRel(stubOf(m, "TextOutA"));
+    fx.invoke("gdi32", "TextOutA", {hdc, 10u, 20u, kText, 4u});
     // DeleteObject(font)：仍被选中 ⇒ FALSE
-    a.pushMem(kFont);
-    a.callRel(stubOf(m, "DeleteObject"));
-    a.storeEax(kDelSelected);
+    fx.mem.wr32(kDelSelected, fx.invoke("gdi32", "DeleteObject", {hfont}));
     // SelectObject(hdc, oldObject) ⇒ 恢复；返回 font
-    a.pushMem(kOldObject);
-    a.pushMem(kHdc);
-    a.callRel(stubOf(m, "SelectObject"));
-    a.storeEax(kRestored);
-    a.ret();
-    LIFT_CHECK(m.placeCode(kCode, a.b.data(), a.b.size(), &err));
+    fx.mem.wr32(kRestored, fx.invoke("gdi32", "SelectObject", {hdc, fx.mem.rd32(kOldObject)}));
 
-    g_current_case = "run-1";
-    LIFT_CHECK(run(m, kCode).reason == lift::StopReason::UntilEa);
-
-    const std::uint32_t hdc = m.mem().rd32(kHdc);
-    const std::uint32_t hfont = m.mem().rd32(kFont);
     g_current_case = "objects";
     LIFT_CHECK_NE_U32(hdc, 0u);
     LIFT_CHECK_NE_U32(hfont, 0u);
-    LIFT_CHECK_EQ_U32(m.mem().rd32(kOldObject), lift::gdiStockObject(17));  // 缺省 stock 字体
-    LIFT_CHECK_EQ_U32(m.mem().rd32(kOldObject2), hfont);  // 第二次选入返回**旧对象 = font**
-    LIFT_CHECK_EQ_U32(m.mem().rd32(kCurrentFont), hfont); // GetCurrentObject(OBJ_FONT)
-    LIFT_CHECK_EQ_U32(m.mem().rd32(kRestored), hfont);    // 选回旧对象，返回 font
-    LIFT_CHECK_EQ_U32(m.mem().rd32(kDelSelected), 0u);    // 仍被选中 ⇒ FALSE
-    LIFT_CHECK(lift::gdiAsFont(m.handles(), hfont) != nullptr);  // 没被释放
+    LIFT_CHECK_EQ_U32(fx.mem.rd32(kOldObject), lift::gdiStockObject(17));  // 缺省 stock 字体
+    LIFT_CHECK_EQ_U32(fx.mem.rd32(kOldObject2), hfont);  // 第二次选入返回**旧对象 = font**
+    LIFT_CHECK_EQ_U32(fx.mem.rd32(kCurrentFont), hfont); // GetCurrentObject(OBJ_FONT)
+    LIFT_CHECK_EQ_U32(fx.mem.rd32(kRestored), hfont);    // 选回旧对象，返回 font
+    LIFT_CHECK_EQ_U32(fx.mem.rd32(kDelSelected), 0u);    // 仍被选中 ⇒ FALSE
+    LIFT_CHECK(lift::gdiAsFont(fx.handles, hfont) != nullptr);  // 没被释放
     {
-        lift::GdiDcObject* dc = lift::gdiAsDc(m.handles(), hdc);
+        lift::GdiDcObject* dc = lift::gdiAsDc(fx.handles, hdc);
         LIFT_CHECK(dc != nullptr);
         if (dc) {
             LIFT_CHECK_EQ_U32(dc->state.font_handle, lift::gdiStockObject(17));  // 已恢复
@@ -560,105 +434,105 @@ int main() {
             LIFT_CHECK(dc->state.pixels_written > 0u);      // 屏幕 DC 的确定性记账
             LIFT_CHECK_EQ_U32(dc->state.bk_mode, static_cast<std::uint32_t>(lift::kTransparent));
             LIFT_CHECK_EQ_U32(dc->state.text_color, 0x000000FFu);
-            LIFT_CHECK_EQ_U32(m.mem().rd32(kBkOld), 2u);             // 旧 bk mode = OPAQUE
-            LIFT_CHECK_EQ_U32(m.mem().rd32(kTextColorOld), 0x00FFFFFFu);
+            LIFT_CHECK_EQ_U32(fx.mem.rd32(kBkOld), 2u);             // 旧 bk mode = OPAQUE
+            LIFT_CHECK_EQ_U32(fx.mem.rd32(kTextColorOld), 0x00FFFFFFu);
         }
     }
 
     g_current_case = "text-metrics";
-    LIFT_CHECK_EQ_I64(m.mem().rd32(kTm + 0), 22);    // synthetic：height = size + 2
-    LIFT_CHECK_EQ_I64(m.mem().rd32(kTm + 4), 20);    // tmAscent
-    LIFT_CHECK_EQ_I64(m.mem().rd32(kTm + 8), 2);     // tmDescent
-    LIFT_CHECK_EQ_I64(m.mem().rd32(kTm + 28), 400);  // tmWeight
+    LIFT_CHECK_EQ_I64(fx.mem.rd32(kTm + 0), 22);    // synthetic：height = size + 2
+    LIFT_CHECK_EQ_I64(fx.mem.rd32(kTm + 4), 20);    // tmAscent
+    LIFT_CHECK_EQ_I64(fx.mem.rd32(kTm + 8), 2);     // tmDescent
+    LIFT_CHECK_EQ_I64(fx.mem.rd32(kTm + 28), 400);  // tmWeight
 
     g_current_case = "enum-font-families";
     // ★ 判据（缺一条都不算）：① 回调**不止一条**（修前只报宿主族名一条 ⇒ 这里红）；
     //   ② 五条引擎查表目标**逐字节**命中（CP932）；③ 每条的 lfCharSet == 请求的 0x80；
     //   ④ lParam 原样送到；⑤ 返回值 = 回调最后一次的返回值（全部返回 1 ⇒ 1）。
     //   ⛔ 不断言"总数恰好等于 N"（加一条族名就红的脆弱断言）。
-    const std::uint32_t enum_count = m.mem().rd32(kEnumCount);
+    const std::uint32_t enum_count = fx.mem.rd32(kEnumCount);
     LIFT_CHECK(enum_count > 1u);                 // ①（修前 = 1 ⇒ 红）
     LIFT_CHECK(enum_count <= kEnumMax);          // 记录区不越界
-    LIFT_CHECK_EQ_U32(m.mem().rd32(kEnumLparam), 0xABCDu);  // ④
-    LIFT_CHECK_NE_U32(m.mem().rd32(kEnumResult), 0u);       // ⑤
+    LIFT_CHECK_EQ_U32(fx.mem.rd32(kEnumLparam), 0xABCDu);  // ④
+    LIFT_CHECK_NE_U32(fx.mem.rd32(kEnumResult), 0u);       // ⑤
     // 首条 = 宿主族名（字形真的来自它）
-    LIFT_CHECK(enumFamilyAscii(m, enum_count, 0) == "Amayui CN");
+    LIFT_CHECK(enumFamilyAscii(fx, enum_count, 0) == "Amayui CN");
     // ② 引擎的查表目标（字面量来路见 `src/shims/gdi32_font.cpp` 的 kEnumFamilyNames；CP932 字节
     //    由 python3 `'…'.encode('cp932')` 独立算出，⛔ 不抄实现的转换）
-    LIFT_CHECK(enumSawFamily(m, enum_count, {0x82, 0x6C, 0x82, 0x72, 0x20, 0x83, 0x53, 0x83, 0x56, 0x83,
-                                             0x62, 0x83, 0x4E}));  // ＭＳ ゴシック（EA 0x52686C）
-    LIFT_CHECK(enumSawFamily(m, enum_count, {0x82, 0x6C, 0x82, 0x72, 0x20, 0x96, 0xBE, 0x92,
-                                             0xA9}));              // ＭＳ 明朝（引擎配置）
-    LIFT_CHECK(enumSawFamily(m, enum_count, {0x41, 0x47, 0x45, 0x20, 0x45, 0x78, 0x74, 0x65, 0x6E,
-                                             0x64}));              // AGE Extend（EA 0x5268F9）
-    LIFT_CHECK(enumSawFamily(m, enum_count, {0x49, 0x50, 0x41, 0x20, 0x50, 0x83, 0x53, 0x83, 0x56, 0x83,
-                                             0x62, 0x83, 0x4E}));  // IPA Pゴシック（EA 0x5268CC）
-    LIFT_CHECK(enumSawFamily(m, enum_count, {0x49, 0x50, 0x41, 0x20, 0x50, 0x96, 0xBE, 0x92,
-                                             0xA9}));              // IPA P明朝（EA 0x5268C0）
+    LIFT_CHECK(enumSawFamily(fx, enum_count, {0x82, 0x6C, 0x82, 0x72, 0x20, 0x83, 0x53, 0x83, 0x56, 0x83,
+                                              0x62, 0x83, 0x4E}));  // ＭＳ ゴシック（EA 0x52686C）
+    LIFT_CHECK(enumSawFamily(fx, enum_count, {0x82, 0x6C, 0x82, 0x72, 0x20, 0x96, 0xBE, 0x92,
+                                              0xA9}));              // ＭＳ 明朝（引擎配置）
+    LIFT_CHECK(enumSawFamily(fx, enum_count, {0x41, 0x47, 0x45, 0x20, 0x45, 0x78, 0x74, 0x65, 0x6E,
+                                              0x64}));              // AGE Extend（EA 0x5268F9）
+    LIFT_CHECK(enumSawFamily(fx, enum_count, {0x49, 0x50, 0x41, 0x20, 0x50, 0x83, 0x53, 0x83, 0x56, 0x83,
+                                              0x62, 0x83, 0x4E}));  // IPA Pゴシック（EA 0x5268CC）
+    LIFT_CHECK(enumSawFamily(fx, enum_count, {0x49, 0x50, 0x41, 0x20, 0x50, 0x96, 0xBE, 0x92,
+                                              0xA9}));              // IPA P明朝（EA 0x5268C0）
     // ③ 每条的 lfCharSet 都等于**请求的** 0x80（引擎 `Proc` 的过滤条件：不是 0x80 就整条丢掉）
     for (std::uint32_t i = 0; i < enum_count && i < kEnumMax; ++i) {
-        LIFT_CHECK_EQ_U32(m.mem().rd32(kEnumCharset + i * 4u), 0x80u);
+        LIFT_CHECK_EQ_U32(fx.mem.rd32(kEnumCharset + i * 4u), 0x80u);
     }
 
     g_current_case = "ggo-needed-and-metrics";
-    const std::uint32_t needed = m.mem().rd32(kNeeded);
+    const std::uint32_t needed = fx.mem.rd32(kNeeded);
     // 'A' = 0x41：合成字形 black_box_x = 5 + (0x41 % 3) = 7、black_box_y = 20
     // GRAY4 pitch = (7+3)&~3 = 8 ⇒ needed = 8*20 = 160
     LIFT_CHECK_EQ_U32(needed, 160u);
-    LIFT_CHECK_EQ_U32(m.mem().rd32(kGot), needed);
-    LIFT_CHECK_EQ_U32(m.mem().rd32(kGm + 0), 7u);   // gmBlackBoxX
-    LIFT_CHECK_EQ_U32(m.mem().rd32(kGm + 4), 20u);  // gmBlackBoxY
-    LIFT_CHECK_EQ_I64(static_cast<std::int32_t>(m.mem().rd32(kGm + 8)), 1);  // gmptGlyphOrigin.x（'A'）
-    LIFT_CHECK_EQ_I64(m.mem().rd32(kGm + 12), 20);  // gmptGlyphOrigin.y
-    LIFT_CHECK_EQ_I64(m.mem().rd16(kGm + 16), 6);   // gmCellIncX（floor(6.5)）
-    LIFT_CHECK_EQ_I64(m.mem().rd16(kGm + 18), 0);   // gmCellIncY
+    LIFT_CHECK_EQ_U32(fx.mem.rd32(kGot), needed);
+    LIFT_CHECK_EQ_U32(fx.mem.rd32(kGm + 0), 7u);   // gmBlackBoxX
+    LIFT_CHECK_EQ_U32(fx.mem.rd32(kGm + 4), 20u);  // gmBlackBoxY
+    LIFT_CHECK_EQ_I64(static_cast<std::int32_t>(fx.mem.rd32(kGm + 8)), 1);  // gmptGlyphOrigin.x（'A'）
+    LIFT_CHECK_EQ_I64(fx.mem.rd32(kGm + 12), 20);  // gmptGlyphOrigin.y
+    LIFT_CHECK_EQ_I64(fx.mem.rd16(kGm + 16), 6);   // gmCellIncX（floor(6.5)）
+    LIFT_CHECK_EQ_I64(fx.mem.rd16(kGm + 18), 0);   // gmCellIncY
     // 第二份 metrics 与第一份一致（同一个字形、同一条路径）
-    LIFT_CHECK_EQ_U32(m.mem().rd32(kGm2 + 0), m.mem().rd32(kGm + 0));
-    LIFT_CHECK_EQ_U32(m.mem().rd16(kGm2 + 16), m.mem().rd16(kGm + 16));
+    LIFT_CHECK_EQ_U32(fx.mem.rd32(kGm2 + 0), fx.mem.rd32(kGm + 0));
+    LIFT_CHECK_EQ_U32(fx.mem.rd16(kGm2 + 16), fx.mem.rd16(kGm + 16));
     // 负 origin 如实写出（'B' 的合成 origin.x = -1）
-    LIFT_CHECK_EQ_U32(m.mem().rd32(kGm1 + 0), 5u);   // gmBlackBoxX
-    LIFT_CHECK_EQ_I64(static_cast<std::int32_t>(m.mem().rd32(kGm1 + 8)), -1);  // 负 origin 如实写出
-    LIFT_CHECK_EQ_I64(m.mem().rd16(kGm1 + 16), 6);   // gmCellIncX
+    LIFT_CHECK_EQ_U32(fx.mem.rd32(kGm1 + 0), 5u);   // gmBlackBoxX
+    LIFT_CHECK_EQ_I64(static_cast<std::int32_t>(fx.mem.rd32(kGm1 + 8)), -1);  // 负 origin 如实写出
+    LIFT_CHECK_EQ_I64(fx.mem.rd16(kGm1 + 16), 6);   // gmCellIncX
 
     g_current_case = "ggo-bitmap-range-and-alignment";
     {
         std::uint8_t max_value = 0;
         for (std::uint32_t i = 0; i < needed; ++i) {
-            const std::uint8_t v = m.mem().rd8(kBuf + i);
+            const std::uint8_t v = fx.mem.rd8(kBuf + i);
             LIFT_CHECK(v <= 16);
             if (v > max_value) max_value = v;
         }
         LIFT_CHECK_EQ_U32(max_value, 16u);         // 满覆盖像素 (0,0) ⇒ 16
-        LIFT_CHECK_EQ_U32(m.mem().rd8(kBuf), 16u); // 第一行第 0 像素
+        LIFT_CHECK_EQ_U32(fx.mem.rd8(kBuf), 16u); // 第一行第 0 像素
         // 行对齐：pitch = 8 ⇒ 最后一行（第 19 行）从 buf[8*19] 开始；该像素覆盖率 186 ⇒ 级 12。
         // 若实现按 width 紧凑排（pitch=7），这里会读到别的行/列 ⇒ 红。
-        LIFT_CHECK_EQ_U32(m.mem().rd8(kBuf + 8u * 19u), grayLevel(16, 186));
-        LIFT_CHECK_EQ_U32(m.mem().rd8(kBuf + 8u * 19u + 7u), 0u);  // 行尾 padding 是 0
+        LIFT_CHECK_EQ_U32(fx.mem.rd8(kBuf + 8u * 19u), grayLevel(16, 186));
+        LIFT_CHECK_EQ_U32(fx.mem.rd8(kBuf + 8u * 19u + 7u), 0u);  // 行尾 padding 是 0
     }
 
     g_current_case = "extent-advance-self-consistency";
     {
         // 文本 = 'A' + あ(0x82A0) + 'B' ⇒ 3 个字，每个 advance = 6 ⇒ 宽 18；高 = tmHeight = 22
-        LIFT_CHECK_EQ_I64(m.mem().rd32(kSize + 0), 18);
-        LIFT_CHECK_EQ_I64(m.mem().rd32(kSize + 4), 22);
-        lift::GdiDcObject* dc = lift::gdiAsDc(m.handles(), hdc);
+        LIFT_CHECK_EQ_I64(fx.mem.rd32(kSize + 0), 18);
+        LIFT_CHECK_EQ_I64(fx.mem.rd32(kSize + 4), 22);
+        lift::GdiDcObject* dc = lift::gdiAsDc(fx.handles, hdc);
         LIFT_CHECK(dc != nullptr);
         if (dc) {
             // 逐字走**同一条**取字路径求 advance 之和，再与 extent 的宽对比
             std::int32_t sum = 0;
             for (const char32_t cp : lift::gdiDecodeCp932(std::string_view(text, 4))) {
                 lift::GlyphMask mask;
-                LIFT_CHECK(lift::gdiGlyph(m.fonts(), lift::gdiEffectiveFont(dc->state), cp, &mask));
+                LIFT_CHECK(lift::gdiGlyph(fx.fonts(), lift::gdiEffectiveFont(dc->state), cp, &mask));
                 sum += mask.advance;
             }
             LIFT_CHECK_EQ_I64(sum, 18);
             // ★ 用**字体对象**的描述（DC 已恢复成 stock 字体，那个缺省字号不是 -20）
-            const lift::GdiFontObject* font = lift::gdiAsFont(m.handles(), hfont);
+            const lift::GdiFontObject* font = lift::gdiAsFont(fx.handles, hfont);
             LIFT_CHECK(font != nullptr);
             if (!font) return finish("gdi");
             std::int32_t width = 0;
             std::int32_t height = 0;
-            LIFT_CHECK(lift::gdiTextExtent(m.fonts(), font->desc, std::string_view(text, 4), &width,
+            LIFT_CHECK(lift::gdiTextExtent(fx.fonts(), font->desc, std::string_view(text, 4), &width,
                                            &height));
             LIFT_CHECK_EQ_I64(width, sum);  // ③ extent == Σ gmCellIncX
             LIFT_CHECK_EQ_I64(height, 22);
@@ -673,92 +547,53 @@ int main() {
     {
         // ★ 堆账：本次枚举在 guest 堆上**只分配 lf/tm 各一次、收尾各释放一次** ⇒ 跑完必须回到基线
         //   （任一出口漏释放 ⇒ 这里红。2026-11-10 复审实测：只删一处 free，别的守卫全绿，只有这条能抓）。
-        const std::uint32_t heap_before = m.heap().bytesInUse();
-        m.mem().wr32(kEnumStop, 1u);  // 让 guest 回调返回 0（= 停止）
-        m.mem().wr32(kEnumCount, 0u);
-        m.mem().wr32(kEnumResult2, 0u);
-        Asm c(kCode3);
-        c.pushImm(0);
-        c.pushImm(0x1234u);
-        c.pushImm(kProc);
-        c.pushImm(kEnumFilter);
-        c.pushMem(kHdc);
-        c.callRel(stubOf(m, "EnumFontFamiliesExA"));
-        c.storeEax(kEnumResult2);
-        c.ret();
-        LIFT_CHECK(m.placeCode(kCode3, c.b.data(), c.b.size(), &err));
-        reprimeStack(m);
+        const std::uint32_t heap_before = fx.heap.bytesInUse();
         g_current_case = "enum-font-families-stop";
-        LIFT_CHECK(run(m, kCode3).reason == lift::StopReason::UntilEa);
-        LIFT_CHECK_EQ_U32(m.mem().rd32(kEnumCount), 1u);        // 只回调 1 条
-        LIFT_CHECK_EQ_U32(m.mem().rd32(kEnumResult2), 0u);      // 返回值 = 回调最后一次的返回值
-        LIFT_CHECK_EQ_U32(m.mem().rd32(kEnumLparam), 0x1234u);  // lParam 照样送到
-        LIFT_CHECK_EQ_U32(m.heap().bytesInUse(), heap_before);  // 堆账：漏释放这里红
-        m.mem().wr32(kEnumStop, 0u);
+        bool ok = false;
+        const std::uint32_t result =
+            enumFamilies(fx, fx.mem.rd32(kHdc), 0x1234u, /*stop_after_first=*/true, &ok);
+        fx.mem.wr32(kEnumResult2, result);
+        LIFT_CHECK(ok);
+        LIFT_CHECK_EQ_U32(fx.mem.rd32(kEnumCount), 1u);        // 只回调 1 条
+        LIFT_CHECK_EQ_U32(fx.mem.rd32(kEnumResult2), 0u);      // 返回值 = 回调最后一次的返回值
+        LIFT_CHECK_EQ_U32(fx.mem.rd32(kEnumLparam), 0x1234u);  // lParam 照样送到
+        LIFT_CHECK_EQ_U32(fx.heap.bytesInUse(), heap_before);  // 堆账：漏释放这里红
     }
 
     // ---- 程序 1c：回调**一路继续**（跑完 16 条）⇒ 堆账必须回到基线 ----
     //   ★ 与 1b 是两个不同的出口（"跑完" vs "回调叫停"），各漏一处 free 只有对应的那条能抓。
     {
-        const std::uint32_t heap_before = m.heap().bytesInUse();
-        m.mem().wr32(kEnumStop, 0u);  // 非 0 = 继续（MSDN 极性）
-        m.mem().wr32(kEnumCount, 0u);
-        m.mem().wr32(kEnumResult2, 0u);
-        Asm d(kCode4);
-        d.pushImm(0);
-        d.pushImm(0x5678u);
-        d.pushImm(kProc);
-        d.pushImm(kEnumFilter);
-        d.pushMem(kHdc);
-        d.callRel(stubOf(m, "EnumFontFamiliesExA"));
-        d.storeEax(kEnumResult2);
-        d.ret();
-        LIFT_CHECK(m.placeCode(kCode4, d.b.data(), d.b.size(), &err));
-        reprimeStack(m);
+        const std::uint32_t heap_before = fx.heap.bytesInUse();
         g_current_case = "enum-font-families-complete";
-        LIFT_CHECK(run(m, kCode4).reason == lift::StopReason::UntilEa);
-        LIFT_CHECK_EQ_U32(m.mem().rd32(kEnumCount), enum_count);   // 跑完整张名单
-        LIFT_CHECK_NE_U32(m.mem().rd32(kEnumResult2), 0u);         // 返回值 = 最后一次回调的返回值
-        LIFT_CHECK_EQ_U32(m.heap().bytesInUse(), heap_before);     // 堆账：漏释放这里红
+        bool ok = false;
+        const std::uint32_t result =
+            enumFamilies(fx, fx.mem.rd32(kHdc), 0x5678u, /*stop_after_first=*/false, &ok);
+        fx.mem.wr32(kEnumResult2, result);
+        LIFT_CHECK(ok);
+        LIFT_CHECK_EQ_U32(fx.mem.rd32(kEnumCount), enum_count);   // 跑完整张名单
+        LIFT_CHECK_NE_U32(fx.mem.rd32(kEnumResult2), 0u);         // 返回值 = 最后一次回调的返回值
+        LIFT_CHECK_EQ_U32(fx.heap.bytesInUse(), heap_before);     // 堆账：漏释放这里红
     }
 
     // ---- 程序 2：DeleteObject 释放 / 重复删除 / DeleteDC / DeleteObject(DC) / GetStockObject ----
     {
-        Asm b(kCode2);
-        b.pushMem(kFont);
-        b.callRel(stubOf(m, "DeleteObject"));
-        b.storeEax(kDelFree);
-        b.pushMem(kFont);
-        b.callRel(stubOf(m, "DeleteObject"));
-        b.storeEax(kDelAgain);
+        fx.mem.wr32(kDelFree, fx.invoke("gdi32", "DeleteObject", {fx.mem.rd32(kFont)}));
+        fx.mem.wr32(kDelAgain, fx.invoke("gdi32", "DeleteObject", {fx.mem.rd32(kFont)}));
         // ★ 删除后再 SelectObject：Windows 返回 NULL，且**不改 DC 当前对象**（不能“复活”已删对象）。
-        b.pushMem(kFont);
-        b.pushMem(kHdc);
-        b.callRel(stubOf(m, "SelectObject"));
-        b.storeEax(kSelectDeleted);
-        b.pushMem(kHdc);
-        b.callRel(stubOf(m, "DeleteDC"));
-        b.storeEax(kDelDc);
-        b.pushMem(kHdc);
-        b.callRel(stubOf(m, "DeleteObject"));
-        b.storeEax(kDelDcObject);
-        b.pushImm(4);  // BLACK_BRUSH
-        b.callRel(stubOf(m, "GetStockObject"));
-        b.storeEax(kStockBrush);
-        b.ret();
-        LIFT_CHECK(m.placeCode(kCode2, b.b.data(), b.b.size(), &err));
-        reprimeStack(m);
-        g_current_case = "run-2";
-        LIFT_CHECK(run(m, kCode2).reason == lift::StopReason::UntilEa);
+        fx.mem.wr32(kSelectDeleted,
+                    fx.invoke("gdi32", "SelectObject", {fx.mem.rd32(kHdc), fx.mem.rd32(kFont)}));
+        fx.mem.wr32(kDelDc, fx.invoke("gdi32", "DeleteDC", {fx.mem.rd32(kHdc)}));
+        fx.mem.wr32(kDelDcObject, fx.invoke("gdi32", "DeleteObject", {fx.mem.rd32(kHdc)}));
+        fx.mem.wr32(kStockBrush, fx.invoke("gdi32", "GetStockObject", {4u}));  // BLACK_BRUSH
         g_current_case = "delete-object-dc";
-        LIFT_CHECK_EQ_U32(m.mem().rd32(kDelFree), 1u);  // 选回旧对象后可以删
-        LIFT_CHECK(lift::gdiAsFont(m.handles(), hfont) == nullptr);
-        LIFT_CHECK_EQ_U32(m.mem().rd32(kDelAgain), 0u);        // 重复删除 ⇒ FALSE
-        LIFT_CHECK_EQ_U32(m.mem().rd32(kSelectDeleted), 0u);   // 删除后再选 ⇒ NULL（不复活）
-        LIFT_CHECK_EQ_U32(m.mem().rd32(kDelDc), 1u);           // DeleteDC 成功
-        LIFT_CHECK(lift::gdiAsDc(m.handles(), hdc) == nullptr);
-        LIFT_CHECK_EQ_U32(m.mem().rd32(kDelDcObject), 0u);     // DeleteObject(DC) ⇒ FALSE
-        LIFT_CHECK_EQ_U32(m.mem().rd32(kStockBrush), 0x00013004u);  // P0 的令牌值不变
+        LIFT_CHECK_EQ_U32(fx.mem.rd32(kDelFree), 1u);  // 选回旧对象后可以删
+        LIFT_CHECK(lift::gdiAsFont(fx.handles, hfont) == nullptr);
+        LIFT_CHECK_EQ_U32(fx.mem.rd32(kDelAgain), 0u);        // 重复删除 ⇒ FALSE
+        LIFT_CHECK_EQ_U32(fx.mem.rd32(kSelectDeleted), 0u);   // 删除后再选 ⇒ NULL（不复活）
+        LIFT_CHECK_EQ_U32(fx.mem.rd32(kDelDc), 1u);           // DeleteDC 成功
+        LIFT_CHECK(lift::gdiAsDc(fx.handles, hdc) == nullptr);
+        LIFT_CHECK_EQ_U32(fx.mem.rd32(kDelDcObject), 0u);     // DeleteObject(DC) ⇒ FALSE
+        LIFT_CHECK_EQ_U32(fx.mem.rd32(kStockBrush), 0x00013004u);  // P0 的令牌值不变
     }
 
     // =====================================================================================
@@ -772,15 +607,15 @@ int main() {
         fmt.gmask = 0x0000FF00u;
         fmt.bmask = 0x000000FFu;
         fmt.amask = 0xFF000000u;
-        const std::uint32_t surface_ea = m.surfaces().create(static_cast<std::int32_t>(kSurfaceW),
+        const std::uint32_t surface_ea = fx.surfaces().create(static_cast<std::int32_t>(kSurfaceW),
                                                              static_cast<std::int32_t>(kSurfaceH), fmt);
         LIFT_CHECK_NE_U32(surface_ea, 0u);
-        lift::GuestSurface* surface = m.surfaces().find(surface_ea);
+        lift::GuestSurface* surface = fx.surfaces().find(surface_ea);
         LIFT_CHECK(surface != nullptr);
-        const std::uint32_t hdc2 = lift::gdiCreateDc(m.handles(), /*display=*/false, "SURFACE");
+        const std::uint32_t hdc2 = lift::gdiCreateDc(fx.handles, /*display=*/false, "SURFACE");
         LIFT_CHECK_NE_U32(hdc2, 0u);
-        LIFT_CHECK(lift::fontAttachDcSurface(m.handles(), hdc2, surface_ea, &m.surfaces()));
-        lift::GdiDcObject* dc = lift::gdiAsDc(m.handles(), hdc2);
+        LIFT_CHECK(lift::fontAttachDcSurface(fx.handles, hdc2, surface_ea, &fx.surfaces()));
+        lift::GdiDcObject* dc = lift::gdiAsDc(fx.handles, hdc2);
         LIFT_CHECK(dc != nullptr);
         if (!dc || !surface) return finish("gdi");
 
@@ -792,13 +627,13 @@ int main() {
         dc->state.bk_mode = lift::kTransparent;
 
         const std::string_view sv(text, 4);
-        const lift::TextDrawResult r1 = lift::gdiDrawText(m.fonts(), desc, dc->state, 0, 20, sv);
+        const lift::TextDrawResult r1 = lift::gdiDrawText(fx.fonts(), desc, dc->state, 0, 20, sv);
         LIFT_CHECK(r1.ok);
         LIFT_CHECK_EQ_I64(r1.advance, 18);  // 与 extent 同一个推进路径
         LIFT_CHECK_EQ_U32(r1.glyphs, 3u);
         LIFT_CHECK(r1.pixels > 0u);
 
-        std::uint8_t* pixels = m.surfaces().pixels(*surface);
+        std::uint8_t* pixels = fx.surfaces().pixels(*surface);
         LIFT_CHECK(pixels != nullptr);
         const std::size_t bytes =
             static_cast<std::size_t>(surface->pitch) * static_cast<std::size_t>(surface->height);
@@ -812,11 +647,11 @@ int main() {
         }
         LIFT_CHECK(saw_red);  // 文字色真的写进去了
         // 透明 bk mode 不清背景：(60,0) 在最后一段文本之外，仍是 0
-        LIFT_CHECK_EQ_U32(m.mem().rd8(surface_ea + 0u * surface->pitch + 60u * 4u + 2u), 0u);
+        LIFT_CHECK_EQ_U32(fx.mem.rd8(surface_ea + 0u * surface->pitch + 60u * 4u + 2u), 0u);
 
         // 确定性：清空后同一段文本再画一次 ⇒ 逐字节相同
         std::memset(pixels, 0, bytes);
-        const lift::TextDrawResult r2 = lift::gdiDrawText(m.fonts(), desc, dc->state, 0, 20, sv);
+        const lift::TextDrawResult r2 = lift::gdiDrawText(fx.fonts(), desc, dc->state, 0, 20, sv);
         LIFT_CHECK(r2.ok);
         const std::vector<std::uint8_t> second(pixels, pixels + bytes);
         LIFT_CHECK(first == second);
@@ -824,11 +659,11 @@ int main() {
         // 裁剪：在右下角画 ⇒ 不越界；完全在视口外 ⇒ 一个像素都不写
         std::memset(pixels, 0, bytes);
         const lift::TextDrawResult r3 = lift::gdiDrawText(
-            m.fonts(), desc, dc->state, static_cast<int>(kSurfaceW) - 2,
+            fx.fonts(), desc, dc->state, static_cast<int>(kSurfaceW) - 2,
             static_cast<int>(kSurfaceH) - 1, sv);
         LIFT_CHECK(r3.ok);
         LIFT_CHECK(r3.pixels > 0u);
-        const lift::TextDrawResult r4 = lift::gdiDrawText(m.fonts(), desc, dc->state, -100, -100, sv);
+        const lift::TextDrawResult r4 = lift::gdiDrawText(fx.fonts(), desc, dc->state, -100, -100, sv);
         LIFT_CHECK(r4.ok);
         LIFT_CHECK_EQ_U32(r4.pixels, 0u);
 
@@ -836,15 +671,15 @@ int main() {
         std::memset(pixels, 0, bytes);
         dc->state.bk_mode = lift::kOpaque;
         dc->state.bk_color = 0x00FF0000u;  // COLORREF：蓝
-        const lift::TextDrawResult r5 = lift::gdiDrawText(m.fonts(), desc, dc->state, 0, 20, sv);
+        const lift::TextDrawResult r5 = lift::gdiDrawText(fx.fonts(), desc, dc->state, 0, 20, sv);
         LIFT_CHECK(r5.ok);
         // 'A' 的格 = x 0..5、y 20..41（被表面裁到 31）；origin.x = 1 ⇒ x=0 在字形黑框外
         // ⇒ 屏幕坐标 (0, 30) 只有背景色。
-        LIFT_CHECK_EQ_U32(m.mem().rd8(surface_ea + 30u * surface->pitch + 0u * 4u + 0u), 0xFFu);
-        LIFT_CHECK_EQ_U32(m.mem().rd8(surface_ea + 30u * surface->pitch + 0u * 4u + 2u), 0u);
+        LIFT_CHECK_EQ_U32(fx.mem.rd8(surface_ea + 30u * surface->pitch + 0u * 4u + 0u), 0xFFu);
+        LIFT_CHECK_EQ_U32(fx.mem.rd8(surface_ea + 30u * surface->pitch + 0u * 4u + 2u), 0u);
 
-        LIFT_CHECK(lift::fontDetachDc(m.handles(), hdc2));
-        LIFT_CHECK(!lift::fontDetachDc(m.handles(), 0x00DEAD00u));  // 不是 DC：false + 一行日志（不崩）
+        LIFT_CHECK(lift::fontDetachDc(fx.handles, hdc2));
+        LIFT_CHECK(!lift::fontDetachDc(fx.handles, 0x00DEAD00u));  // 不是 DC：false + 一行日志（不崩）
     }
 
     return finish("gdi");

@@ -21,14 +21,16 @@
 //      `FT_Load_Char` 位图非空；宿主 Amayui CN 下 `glyph(0xE010)` = `.notdef`（notdef +1）；
 //      登记成后备之后同一码位由 `AGE Extend` 提供（fallback +1、mask 有墨迹、advance>0）；
 //      移除后备 ⇒ 回到 `.notdef`（notdef +1）。
-//   ⑧ assets 一侧（**经 shim**，缺陷的另一半）：guest 调用形状调 `AddFontMemResourceEx`
-//      （`src/shims/gdi32_font.cpp`）⇒ 句柄非 0 + `*pNumFonts==1` + 引擎 `memoryFontCount()==1`；
+//   ⑧ assets 一侧（**经 shim**，缺陷的另一半）：直调形状（参数铺在 guest 栈上）调
+//      `AddFontMemResourceEx`（`src/shims/gdi32_font.cpp`）⇒ 句柄非 0 + `*pNumFonts==1` +
+//      引擎 `memoryFontCount()==1`；
 //      `glyph(0xE010)` 的 mask 与 ⑦ 直接登记那条**逐项一致**（⛔ 不是 `.notdef`）；
 //      `RemoveFontMemResourceEx` ⇒ 计数回 0、`glyph(0xE010)` 回 `.notdef`。
 //      ★ 为什么非要这一条：⑦ 走的是 `addMemoryFont`，pure 档走的是接缝替身，**两者都绕过 shim**
 //        ⇒ shim 一旦退回"只记日志 / 传空 bytes"，全部 CTest 仍绿（原缺陷形态复发不可见）。
-//   ⑨ `--profile` 的 `font!glyph-fallback fallback=… notdef=… memory-fonts=…` 必须与存取器一致
-//      （先例 `tests/gdi_font_metrics_cache.cpp` 的 `font!TEXTMETRIC-cache`）。
+//   ⑨ ~~`--profile` 的 `font!glyph-fallback …` 行~~ —— **已删**（P0b 2B-1）：唯一生产者是
+//      `Machine::dumpProfile()`（本需求要删的解释器组件，全仓无产品调用者）⇒ 直调夹具无法复现
+//      "生产格式"。三个数值仍由 ⑦/⑧ 的存取器断言覆盖；断掉的是"那行文本的格式"这条产物判据。
 //
 // ★ 为什么 pure 档能在没有字体文件时跑：`FontEngine::setGlyphSourceForTest` 只替换 **FT 的取字原语**
 //   （`char_index` = `FT_Get_Char_Index`、`load` = `FT_Load_Char` + 位图拷贝）；缺字判据 / 后备顺序 /
@@ -58,8 +60,8 @@
 
 #include "check.h"
 #include "core/cp932.h"
+#include "fake_x86.h"
 #include "host/font.h"
-#include "interp/machine.h"
 #include "core/lzss.h"
 #include "win32-shim/register.h"
 
@@ -367,71 +369,15 @@ bool readArchiveMember(const fs::path& archive, std::uint32_t offset, std::uint3
 }
 
 // ---------------------------------------------------------------------------------------
-// 三、**经 shim** 的路径（裸 Machine + guest 调用形状；先例 `tests/gdi.cpp`）
+// 三、**经 shim** 的路径（`BareFixture` 直调；先例 `tests/gdi.cpp`）
 // ---------------------------------------------------------------------------------------
 // ★ 这一条补的是缺陷的另一半：⑦ 直接调 `addMemoryFont`、pure 档用接缝替身，**两者都绕过
 //   `shimAddFontMemResourceEx`** ⇒ shim 退回"只记日志 / 传空 bytes"时全部 CTest 仍绿。
-//   这里把 `AGE-EXTEND.TTF` 的字节放进 guest 堆，以 guest 调用形状调 shim，判据在**引擎侧**：
+//   这里把 `AGE-EXTEND.TTF` 的字节放进 guest 堆，以 `invoke()` 调 shim（参数铺在 guest 栈上，
+//   与 guest 调用的形状一致，但**不执行任何 guest 指令**）；判据在**引擎侧**：
 //   真的多了一个内存字体，且 U+E010 的 mask 与直接登记那条一致（⛔ 不是 `.notdef`）。
-constexpr std::uint32_t kShimCodeAdd = 0x00403000u;
-constexpr std::uint32_t kShimCodeRemove = 0x00403100u;
 constexpr std::uint32_t kShimSlots = 0x00403200u;  // [0] = *pNumFonts，[4] = 句柄，[8] = Remove 返回值
-constexpr std::uint32_t kShimStubBase = 0x7FF80000u;
-constexpr std::uint32_t kShimSentinel = 0xFFFFFFFFu;
 constexpr std::uint32_t kShimHeapSize = 0x00100000u;  // 1 MiB（够放 ~316 KiB 的 TTF；同 tests/gdi.cpp）
-
-struct ShimAsm {
-    explicit ShimAsm(std::uint32_t code_base) : base(code_base) {}
-    std::vector<std::uint8_t> b;
-    std::uint32_t base = 0;
-    std::uint32_t ea() const { return base + static_cast<std::uint32_t>(b.size()); }
-    void u8(std::uint8_t v) { b.push_back(v); }
-    void u32(std::uint32_t v) {
-        for (int i = 0; i < 4; ++i) b.push_back(static_cast<std::uint8_t>((v >> (8 * i)) & 0xFFu));
-    }
-    void pushImm(std::uint32_t v) {
-        u8(0x68);
-        u32(v);
-    }
-    void pushMem(std::uint32_t slot) {
-        u8(0xFF);
-        u8(0x35);
-        u32(slot);
-    }
-    void callRel(std::uint32_t target) {
-        const std::uint32_t at = ea();
-        u8(0xE8);
-        u32(static_cast<std::uint32_t>(static_cast<std::int32_t>(target - (at + 5))));
-    }
-    void storeEax(std::uint32_t slot) {
-        u8(0xA3);
-        u32(slot);
-    }
-    void ret() { u8(0xC3); }
-};
-
-std::uint32_t shimStubOf(lift::Machine& m, const char* name) {
-    const lift::ShimDef* d = m.shims().find("gdi32", name);
-    if (!d || !d->stub_ea) {
-        std::fprintf(stderr, "stub missing: %s\n", name);
-        return 0;
-    }
-    return d->stub_ea;
-}
-
-void reprimeShimStack(lift::Machine& m) {
-    m.cpu().esp() = m.layout().stack_top - 4u;
-    m.mem().wr32(m.cpu().esp(), kShimSentinel);
-    m.cpu().running = true;
-}
-
-bool runShimCode(lift::Machine& m, std::uint32_t code_ea) {
-    m.cpu().eip = code_ea;
-    lift::RunOptions o;
-    o.until_ea = kShimSentinel;
-    o.max_insns = 200000;
-    return m.run(o).reason == lift::StopReason::UntilEa;
-}
 
 int runAssets(const char* game_dir_arg) {
     using namespace lift_test;
@@ -555,67 +501,50 @@ int runAssets(const char* game_dir_arg) {
         LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(fonts.glyphFallbackStats().notdefs), 2u);
     }
 
-    // ---- ⑤ **经 shim**：guest 调 AddFontMemResourceEx ⇒ 引擎真的多一个内存字体；Remove ⇒ 归零 ----
+    // ---- ⑤ **经 shim**：直调 AddFontMemResourceEx ⇒ 引擎真的多一个内存字体；Remove ⇒ 归零 ----
     // ★ 缺陷的另一半（见文件头 ⑧）：这里**不许**直接碰 `FontEngine::addMemoryFont` —— 字节必须
     //   由 guest 内存经 `shimAddFontMemResourceEx` 交进去；判据全在引擎侧（句柄 / 计数 / mask）。
     g_current_case = "shim/setup";
-    lift::Machine m;
-    std::string merr;
-    LIFT_CHECK(m.initBare(&merr));
-    LIFT_CHECK(m.prepareStack(&merr));
-    LIFT_CHECK(m.heap().init(&m.mem(), m.layout().heap_base, kShimHeapSize));
-    lift::registerGdiFontShims(m.shims());
-    {
-        // bare 机器没有 bind：给每条**已实现**的 def 一个确定性桩地址（同 tests/gdi.cpp）。
-        const std::size_t count = m.shims().all().size();
-        for (std::uint32_t id = 0; id < count; ++id) {
-            lift::ShimDef* d = const_cast<lift::ShimDef*>(m.shims().byId(id));
-            if (!d || !d->fn) continue;
-            d->stub_ea = kShimStubBase + id * 4u;
-            m.cache().installShim(d->stub_ea, d->id);
-        }
-    }
-    const std::uint32_t ttf_ea = m.heap().alloc(static_cast<std::uint32_t>(ttf.size()), true);
+    lift_fixture::Bare fx;
+    LIFT_CHECK(fx.ok);
+    if (!fx.ok) return finish("gdi-font-fallback-assets");
+    LIFT_CHECK(fx.initHeap(kShimHeapSize));
+    if (!fx.heap.ready()) return finish("gdi-font-fallback-assets");
+    lift::registerGdiFontShims(fx.shims);
+    const std::uint32_t ttf_ea = fx.heap.alloc(static_cast<std::uint32_t>(ttf.size()), true);
     LIFT_CHECK_NE_U32(ttf_ea, 0u);
     if (ttf_ea == 0) return finish("gdi-font-fallback-assets");
-    m.mem().writeBytes(ttf_ea, ttf.data(), ttf.size());
+    fx.mem.writeBytes(ttf_ea, ttf.data(), ttf.size());
     const std::vector<std::uint8_t> slots_zero(12, 0);
-    LIFT_CHECK(m.placeData(kShimSlots, slots_zero.data(), slots_zero.size(), &merr));
+    LIFT_CHECK(fx.placeData(kShimSlots, slots_zero.data(), slots_zero.size()));
 
-    // 装 shim **之前**：这台 Machine 的引擎对 U+E010 也是 `.notdef`（基线在本机成立）
+    // 装 shim **之前**：这台引擎对 U+E010 也是 `.notdef`（基线在本机成立）
     g_current_case = "shim/host-font-notdef";
     {
         lift::GlyphMask before;
-        LIFT_CHECK(m.fonts().glyph(0xE010, 20, false, &before));
+        LIFT_CHECK(fx.fonts().glyph(0xE010, 20, false, &before));
         LIFT_CHECK_EQ_I64(before.advance, notdef_mask.advance);
         LIFT_CHECK_EQ_I64(before.black_box_x, notdef_mask.black_box_x);
         LIFT_CHECK_EQ_I64(before.black_box_y, notdef_mask.black_box_y);
-        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(m.fonts().glyphFallbackStats().notdefs), 1u);
+        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(fx.fonts().glyphFallbackStats().notdefs), 1u);
     }
 
     g_current_case = "shim/add-font-mem";
     {
-        ShimAsm a(kShimCodeAdd);
-        a.pushImm(kShimSlots);                              // pNumFonts
-        a.pushImm(0);                                       // pdv（保留）
-        a.pushImm(static_cast<std::uint32_t>(ttf.size()));  // cjBytes
-        a.pushImm(ttf_ea);                                  // pvFile（guest 堆上的 TTF 字节）
-        a.callRel(shimStubOf(m, "AddFontMemResourceEx"));
-        a.storeEax(kShimSlots + 4u);  // 句柄
-        a.ret();
-        LIFT_CHECK(m.placeCode(kShimCodeAdd, a.b.data(), a.b.size(), &merr));
-        reprimeShimStack(m);
-        LIFT_CHECK(runShimCode(m, kShimCodeAdd));
-        LIFT_CHECK_NE_U32(m.mem().rd32(kShimSlots + 4u), 0u);
-        LIFT_CHECK_MEM_U32(m.mem(), kShimSlots, 1u);  // *pNumFonts == 1
-        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(m.fonts().memoryFontCount()), 1u);
-        LIFT_CHECK(m.fonts().memoryFontFamily(0) == "AGE Extend");
+        // AddFontMemResourceEx(pvFile=ttf_ea, cjBytes=size, pdv=0, pNumFonts=kShimSlots)
+        fx.mem.wr32(kShimSlots + 4u,
+                    fx.invoke("gdi32", "AddFontMemResourceEx",
+                              {ttf_ea, static_cast<std::uint32_t>(ttf.size()), 0u, kShimSlots}));
+        LIFT_CHECK_NE_U32(fx.mem.rd32(kShimSlots + 4u), 0u);
+        LIFT_CHECK_MEM_U32(fx.mem, kShimSlots, 1u);  // *pNumFonts == 1
+        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(fx.fonts().memoryFontCount()), 1u);
+        LIFT_CHECK(fx.fonts().memoryFontFamily(0) == "AGE Extend");
     }
 
     g_current_case = "shim/fallback-glyph";
     {
         lift::GlyphMask via_shim;
-        LIFT_CHECK(m.fonts().glyph(0xE010, 20, false, &via_shim));
+        LIFT_CHECK(fx.fonts().glyph(0xE010, 20, false, &via_shim));
         LIFT_CHECK(hasInk(via_shim));
         // ★ 与**直接登记**那条（`engine/fallback` 的 heart）逐项一致 ⇒ shim 交出去的就是同一份
         //   TTF（⛔ 不是"传了空 bytes 却碰巧画了点什么"）。
@@ -625,56 +554,34 @@ int runAssets(const char* game_dir_arg) {
         LIFT_CHECK(via_shim.advance != notdef_mask.advance ||
                    via_shim.black_box_x != notdef_mask.black_box_x ||
                    via_shim.black_box_y != notdef_mask.black_box_y);  // ⛔ 不是 .notdef
-        const lift::FontEngine::GlyphFallbackStats fb = m.fonts().glyphFallbackStats();
+        const lift::FontEngine::GlyphFallbackStats fb = fx.fonts().glyphFallbackStats();
         LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(fb.fallback_uses), 1u);
         LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(fb.notdefs), 1u);  // 只有基线那次；没新增
     }
 
     g_current_case = "shim/remove-font-mem";
     {
-        ShimAsm a(kShimCodeRemove);
-        a.pushMem(kShimSlots + 4u);  // 用 Add 返回的**真句柄**（不是常量）
-        a.callRel(shimStubOf(m, "RemoveFontMemResourceEx"));
-        a.storeEax(kShimSlots + 8u);
-        a.ret();
-        LIFT_CHECK(m.placeCode(kShimCodeRemove, a.b.data(), a.b.size(), &merr));
-        reprimeShimStack(m);
-        LIFT_CHECK(runShimCode(m, kShimCodeRemove));
-        LIFT_CHECK_MEM_U32(m.mem(), kShimSlots + 8u, 1u);
-        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(m.fonts().memoryFontCount()), 0u);
+        // RemoveFontMemResourceEx(用 Add 返回的**真句柄**，不是常量)
+        fx.mem.wr32(kShimSlots + 8u,
+                    fx.invoke("gdi32", "RemoveFontMemResourceEx", {fx.mem.rd32(kShimSlots + 4u)}));
+        LIFT_CHECK_MEM_U32(fx.mem, kShimSlots + 8u, 1u);
+        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(fx.fonts().memoryFontCount()), 0u);
         lift::GlyphMask back;
-        LIFT_CHECK(m.fonts().glyph(0xE010, 20, false, &back));
+        LIFT_CHECK(fx.fonts().glyph(0xE010, 20, false, &back));
         LIFT_CHECK_EQ_I64(back.advance, notdef_mask.advance);
         LIFT_CHECK_EQ_I64(back.black_box_x, notdef_mask.black_box_x);
         LIFT_CHECK_EQ_I64(back.black_box_y, notdef_mask.black_box_y);
-        const lift::FontEngine::GlyphFallbackStats fb = m.fonts().glyphFallbackStats();
+        const lift::FontEngine::GlyphFallbackStats fb = fx.fonts().glyphFallbackStats();
         LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(fb.notdefs), 2u);  // 回 `.notdef` ⇒ notdef +1
         LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(fb.fallback_uses), 1u);
     }
 
-    // ---- ⑥ `--profile` 的摘要行：必须打得出，且数字与存取器一致（先例 `font!TEXTMETRIC-cache`）----
-    g_current_case = "profile/glyph-fallback-line";
-    {
-        std::FILE* tmp = std::tmpfile();
-        LIFT_CHECK(tmp != nullptr);
-        if (tmp != nullptr) {
-            m.dumpProfile(tmp, 5);
-            std::rewind(tmp);
-            std::string text(65536, '\0');
-            const std::size_t got = std::fread(&text[0], 1, text.size() - 1, tmp);
-            text.resize(got);
-            std::fclose(tmp);
-            const lift::FontEngine::GlyphFallbackStats fb = m.fonts().glyphFallbackStats();
-            char expect[160];
-            std::snprintf(expect, sizeof(expect),
-                          "font!glyph-fallback fallback=%llu notdef=%llu memory-fonts=%zu",
-                          static_cast<unsigned long long>(fb.fallback_uses),
-                          static_cast<unsigned long long>(fb.notdefs),
-                          m.fonts().memoryFontCount());
-            LIFT_CHECK(text.find("font!glyph-fallback") != std::string::npos);
-            LIFT_CHECK(text.find(expect) != std::string::npos);
-        }
-    }
+    // ★ 已删的 `profile/glyph-fallback-line`（P0b 2B-1，2026-12-10）：
+    //   它的唯一生产者是 `Machine::dumpProfile()`（`interp/machine.cpp:2690-2696`）——那是本需求
+    //   要删的解释器组件，且**全仓没有产品调用者**（`rg '\.dumpProfile'` 只命中这条测试）。
+    //   ⇒ 直调夹具**不可能**复现"生产格式"而不变成"测试自己格式化再自己断言"（恒真，假绿）。
+    //   数值判据（fallback / notdef / memory-fonts 三个存取器）已由上面的 `engine/*` 与
+    //   `shim/*` 用例逐值覆盖；断开的是"那行文本的格式与数字一致"这条**产物格式**判据。
 
     return finish("gdi-font-fallback-assets");
 }
