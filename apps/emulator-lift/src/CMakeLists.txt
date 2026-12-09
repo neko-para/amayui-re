@@ -102,6 +102,7 @@ add_library(host STATIC
     host/bundle_manifest.cpp
     host/token_phase0_report.cpp
     host/instr_hook.cpp
+    host/age_insn_profile.cpp
     host/pixel_format.cpp)
 target_include_directories(host PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(host PUBLIC core SDL3::SDL3)

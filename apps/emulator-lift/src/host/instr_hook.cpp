@@ -6,6 +6,7 @@
 
 #include "core/engine_marker.h"   // 脚本身份（id → 名字）与位置公式的唯一来源
 #include "core/memory.h"
+#include "host/age_insn_profile.h"  // `--age-profile`：每条脚本指令的精确计数 / 间隔（缺省关）
 #include "host/value_codec.h"     // int 槽是 ENC/DEC 编码的
 #include "core/x86.h"
 
@@ -1385,7 +1386,11 @@ void instrHookProbe(X86& cpu) {
 // ★ AOT 在 3 个脚本派发点注入的入口（`aot/aot_hook_ea.h` 的 `kScriptDispatchEas`）。
 //   缺省只读一个 atomic<bool>；⛔ 不要挪进 `lift_dyn`（那会让每次间接跳转都付费）。
 extern "C" void lift_instr_hook(void* cpu_ptr) {
-    if (!lift::instrHooksActive()) return;
     if (cpu_ptr == nullptr) return;
-    lift::instrHookProbe(*static_cast<lift::X86*>(cpu_ptr));
+    lift::X86& cpu = *static_cast<lift::X86*>(cpu_ptr);
+    // ★ `--age-profile`（缺省关）：独立闸门，**不**要求装 hook（`instrHooksActive()` 是插件面）。
+    //   先取时（区间归给上一条指令），再做 probe：probe 自己的成本算进下一条的区间。
+    if (lift::ageInsnProfileActive()) lift::ageInsnProfileTick(cpu);
+    if (!lift::instrHooksActive()) return;
+    lift::instrHookProbe(cpu);
 }

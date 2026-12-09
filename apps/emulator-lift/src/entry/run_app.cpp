@@ -36,6 +36,7 @@
 #include "entry/experience_lock.h"  // `--user-run`：机器级体验锁（header-only；⛔ 不加 CMake 源文件）
 #include "core/guest_exit.h"       // guest 退出码 → 宿主退出码（与解释器臂**同一份**映射；纯头）
 #include "host/font.h"             // `--baseline-lift` / `--baseline-lift-by-size`（任何 FontEngine 之前）
+#include "host/age_insn_profile.h"  // `--age-profile`：逐 AGE 脚本指令 profile（缺省关）
 #include "host/host_cursor.h"      // `--cursor-warp` 的平台闸门（与解释器臂同一条判据）
 #include "core/host_encoding.h"
 #include "win32-obj/control_input.h"     // 控制层 `click` / `move` 的立即队列（guest 读点上施加）
@@ -129,6 +130,11 @@ void usage(bool gui) {
         "  --dump-frame <path>     每次 Present 导出 guest 后缓冲 BMP（{frame} = 4 位帧号）\n"
         "  --profile               采样式内部 profile（缺省关；需要 LIFT_INSTRUMENT=ON 的构建）\n"
         "  --profile-slow-frames <ms>  慢帧的 shim 分桶（缺省 0 = 关；必须与 --profile 同用）\n"
+        "  --age-profile <path>    逐 AGE 脚本指令（脚本 opcode，不是 x86 / shim）profile：每帧逐\n"
+        "                          (脚本, opcode) 的 count / total_ns / avg_ns / max_ns 写 CSV\n"
+        "                          （缺省关；需 LIFT_INSTRUMENT=ON 的构建）\n"
+        "  --age-profile-min-frame-ms <ms>  只落 wall_ms ≥ 该值的帧（缺省 0 = 全部；计数仍精确；\n"
+        "                          必须与 --age-profile 同用）\n"
         "  --frame-log             每次 Present 打一行帧号 + guest 后缓冲哈希"
         "（缺省关；需要 LIFT_INSTRUMENT=ON 的构建）\n"
         "  --region-log            启动 readout 末尾追加 guest 区域表（缺省关；需 --log-level info）\n"
@@ -516,6 +522,13 @@ int runApp(int argc, char** argv, const AppOptions& options) {
     // ★ `--profile-slow-frames <ms>`（缺省不给 = 关；**必须与 `--profile` 同给** ⇒ 见下面的校验）。
     //   为什么单独记一个 bool：值 0 也是"给了这个 flag"（= 显式关），⛔ 不要靠 `!= 0` 判"给没给"。
     bool profile_slow_frames_set = false;
+    // ★ `--age-profile <path>`（缺省关）：逐 AGE 脚本指令 profile 的落盘路径（CSV）。
+    //   ⛔ 与 `--profile` / `--plugin-profile` 无关；`--age-profile-min-frame-ms` 只过滤**输出**，
+    //   计数仍然精确（被过滤的帧只进全局账）。
+    std::string age_profile_path;
+    bool age_profile_set = false;
+    std::uint64_t age_profile_min_frame_ms = 0;
+    bool age_profile_min_frame_set = false;
     lift::aot::AotRunOptions run_opts;
     // ---- 呈现档位（取值 / 缺省 / 使用门槛**照已退役解释器臂 `main.cpp` 的同一条顺序**）----
     std::string present_mode = "headless";  // 与解释器同缺省
@@ -828,6 +841,38 @@ int runApp(int argc, char** argv, const AppOptions& options) {
             }
             run_opts.profile_slow_frames_ms = n;
             profile_slow_frames_set = true;
+        } else if (a == "--age-profile") {
+            // ★ 逐 AGE 脚本指令 profile（缺省关；口径见 `host/age_insn_profile.h`）。
+            //   路径 = CSV 落点；⛔ 不接受空串（那会让 `fopen` 失败在 GPU bring-up 之后才报）。
+            if (!needValue("--age-profile", &age_profile_path)) return 2;
+            if (age_profile_path.empty()) {
+                std::fprintf(stderr, "amayui-cli: --age-profile 需要一个非空路径\n");
+                return 2;
+            }
+            age_profile_set = true;
+        } else if (a == "--age-profile-min-frame-ms") {
+            // ★ 只保留慢帧（毫秒；缺省 0 = 全部）。只收十进制非负整数（与 `--profile-slow-frames`
+            //   同一条解析纪律：`strtoull("-1")` 会静默回绕 ⇒ 负号 / 小数 / 垃圾一律 exit 2）。
+            std::string v;
+            if (!needValue("--age-profile-min-frame-ms", &v)) return 2;
+            bool digits_only = !v.empty();
+            for (const char c : v) {
+                if (c < '0' || c > '9') {
+                    digits_only = false;
+                    break;
+                }
+            }
+            char* endp = nullptr;
+            const unsigned long long n = digits_only ? std::strtoull(v.c_str(), &endp, 10) : 0ull;
+            if (!digits_only || endp == v.c_str() || *endp != '\0') {
+                std::fprintf(stderr,
+                             "amayui-cli: --age-profile-min-frame-ms 需要非负整数（毫秒，0 = 全部）："
+                             "`%s`\n",
+                             v.c_str());
+                return 2;
+            }
+            age_profile_min_frame_ms = n;
+            age_profile_min_frame_set = true;
         } else if (a == "--frame-log") {
             // ★ 逐帧 `[frame] n=… hash=…`（**缺省关**；理由见 `AotRunOptions::frame_log`）。
             run_opts.frame_log = true;
@@ -1271,6 +1316,12 @@ int runApp(int argc, char** argv, const AppOptions& options) {
                          "LIFT_INSTRUMENT=OFF：逐帧帧体没有编译进来）\n");
             return 2;
         }
+        if (age_profile_set) {
+            std::fprintf(stderr,
+                         "amayui-cli: --age-profile 需要 LIFT_INSTRUMENT=ON 的构建（当前二进制是 "
+                         "LIFT_INSTRUMENT=OFF：脚本派发钩子 / 帧边界没有编译进来）\n");
+            return 2;
+        }
     }
 
     // ---- `--profile-slow-frames`：**必须与 `--profile` 一起给**（⛔ 不静默忽略）----
@@ -1282,6 +1333,13 @@ int runApp(int argc, char** argv, const AppOptions& options) {
         std::fprintf(stderr,
                      "amayui-cli: --profile-slow-frames 需要同时给 --profile"
                      "（它的 wall_ms 就是 --profile 的 `frame-ms` 帧间差；0 = 关）\n");
+        return 2;
+    }
+    // ★ `--age-profile-min-frame-ms` 离开 `--age-profile` 没有落点（它只过滤后者的输出行）。
+    if (age_profile_min_frame_set && !age_profile_set) {
+        std::fprintf(stderr,
+                     "amayui-cli: --age-profile-min-frame-ms 需要同时给 --age-profile <path>"
+                     "（0 = 不过滤，也仍然必须给 --age-profile）\n");
         return 2;
     }
 
@@ -2237,7 +2295,22 @@ int runApp(int argc, char** argv, const AppOptions& options) {
     }
 
     // ---- ⑥ 执行 ----
+    // ★ `--age-profile`（缺省关）：开档在 run **之前**（第一帧的墙钟从这一刻算起，与
+    //   `--profile-slow-frames` 的 `begin()` 同一条口径）。收档在 run 返回之后、插件收口之前。
+    if (age_profile_set) {
+        std::string aprof_err;
+        if (!lift::ageInsnProfileBegin(age_profile_path, age_profile_min_frame_ms,
+                                       lift::aot::profileProcessMs(), host.cpu().insns,
+                                       &aprof_err)) {
+            std::fprintf(stderr, "amayui-cli: --age-profile 无法开档（exit 2）：%s\n",
+                         aprof_err.c_str());
+            return 2;
+        }
+    }
     const lift::aot::AotRunResult r = host.run(run_opts);
+    if (age_profile_set) {
+        lift::ageInsnProfileFinish(lift::aot::profileProcessMs(), host.cpu().insns);
+    }
     // ★ 与已退役解释器臂同一条收口：先摘事件泵，再打摘要（⛔ 不让泵在收口后碰窗口）。
     if (present_window_active) host.cpu().windows->clearHostEventPump();
     // ---- ⑥'' 控制层收口：**摘要之前**（design-ws §2.3 第 6 条：⛔ 不先打摘要再 join，

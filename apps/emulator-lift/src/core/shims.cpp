@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "core/age_profile_shim.h"  // `--age-profile` 的 shim 时间通道（header-only；缺省关一次 atomic）
 #include "core/exec.h"
 #include "core/guest_token.h"
 #include "core/image.h"
@@ -654,6 +655,11 @@ void ShimRegistry::invokePrepared(X86& cpu, const ShimCallDef& def, bool trace_o
     //   只是 `ns` 记累计、`max_ns` 只记**最大值**（⛔ 不存每次读数）。
     const bool audio_trace = audioTraceEnabled();
     const bool shim_max_wanted = timing_on || audio_trace;
+    // ★ `--age-profile`：把本次 shim 的墙钟同时归到 opcode profiler 的"上一条 opcode"上
+    //   （`shim_ns` 列；缺省关 ⇒ 只多这一次 relaxed atomic load）。
+    //   ⛔ 不是第二套取时：与 `shim_max_wanted` 共用下面的 `time_begin` / `ns`。
+    const bool age_shim_timing = ageProfileShimTimingOn();
+    const bool time_wanted = shim_max_wanted || age_shim_timing;
     std::chrono::steady_clock::time_point time_begin{};
     {
         GuestToken::Guard shim_token(guestToken());
@@ -669,22 +675,25 @@ void ShimRegistry::invokePrepared(X86& cpu, const ShimCallDef& def, bool trace_o
         // ★ 检查点：Guard 被删/短路时，**第一次 shim 调用**就计数（不依赖 heap 恰好被碰到）。
         guestToken().check("shim.invoke");
         // ★ M1：计时起点在**取到令牌之后**（等令牌的时间⛔ 不进 ns，见上方注释）。
-        if (shim_max_wanted) time_begin = std::chrono::steady_clock::now();
+        if (time_wanted) time_begin = std::chrono::steady_clock::now();
         // ★ 给 `LIFT_WATCH` 的命中行带上"哪个 shim"（只在开档时生效；见上面的 WatchShimNameScope）。
         const WatchShimNameScope watch_shim_name(watchOn(), def.name);
         def.fn(cpu, call);
     }
-    if (shim_max_wanted) {
+    if (time_wanted) {
         const std::uint64_t ns = static_cast<std::uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - time_begin)
                 .count());
-        if (timing_on) {
-            std::lock_guard<std::recursive_mutex> lock(mutex_);
-            if (trace_id < defs_.size()) defs_[trace_id].ns += ns;
+        if (age_shim_timing) t_ageProfileShimNs += ns;
+        if (shim_max_wanted) {
+            if (timing_on) {
+                std::lock_guard<std::recursive_mutex> lock(mutex_);
+                if (trace_id < defs_.size()) defs_[trace_id].ns += ns;
+            }
+            // ★ Phase-0：每个 shim 的**最长一次**宿主墙钟（只记 max + 次数；内部还有一道
+            //   `phase0_enabled_` 门 ⇒ 只开帧 trace / 叠层时不记）。
+            guestToken().noteShimSpan(trace_id, ns);
         }
-        // ★ Phase-0：每个 shim 的**最长一次**宿主墙钟（只记 max + 次数；内部还有一道
-        //   `phase0_enabled_` 门 ⇒ 只开帧 trace / 叠层时不记）。
-        guestToken().noteShimSpan(trace_id, ns);
     }
     cpu.eax() = call.result;
 

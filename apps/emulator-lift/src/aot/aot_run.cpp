@@ -44,6 +44,7 @@
 #include "win32-obj/control.h"  // Control（PIMPL 门面：⛔ 不含 beast / nlohmann / guest 头）
 #include "core/fault_state.h"  // guest fault 现场（AOT 没有 Machine；只登记 / 清除，零周期输出）
 #include "core/guest_token.h"  // Phase-0 的 `arm()`（与解释器 `Machine::run` 同一个单例）
+#include "host/age_insn_profile.h"  // `--age-profile`：帧桶边界（缺省关 ⇒ 每帧一次 bool 判定）
 #include "win32-obj/host_stop.h"  // `kPresenterWindowClosedWhy` / 收口对 `host_stop_reason` 的识别
 #include "win32-shim/kernel32_file.h"  // `vfsTimingFrameBoundary`（`LIFT_VFS_TIMING=1` 的帧边界；缺省 no-op）
 
@@ -420,7 +421,8 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
     //   ★ OFF 档整段 `if constexpr` 消失（连 `vfsTimingOn()` 都不调）。
     if constexpr (lift::kInstrument) {
         const bool frame_watch = frame_log_on || prof_.on || win_.on || frame_prof_.on ||
-                                 memcpy_diag_on || lift::vfsTimingOn();
+                                 lift::ageInsnProfileActive() || memcpy_diag_on ||
+                                 lift::vfsTimingOn();
         frame_readout_wanted_ = frame_watch;
     }
     // ★ shim 名字解析（`--profile-slow-frames` 的具名行用）：只在**慢帧保存时**被调（⛔ 不在热路径上）。
@@ -430,6 +432,12 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
     auto logPresentedFrames = [&]() {
         const std::uint64_t n = presenter_.frameCount();
         if (n == logged_frames) return;
+        // ★ `--age-profile`（缺省关）：**帧桶边界** —— 把这一帧逐 (脚本, opcode) 的计数 / 间隔
+        //   落盘，并丢弃跨帧区间（计 residual）。`t_ms` 与 `--profile` 的 `frame-ms:` 同一个尺
+        //   （`profileProcessMs`）；关档时这里只是一次 relaxed atomic 判定。
+        if (lift::ageInsnProfileActive()) {
+            lift::ageInsnProfileFrame(n, profileProcessMs(), cpu_.insns);
+        }
         // ★ 临时诊断（`LIFT_MEMCPY_DIAG=1`）：按 Present 做帧边界，记这一帧的 `_memcpy` 量。
         //   ★ 从"每 shim 调一次"并进这里：`notePresent` 自己判 `frame_no <= last` 就 early-return
         //     ⇒ 读数逐位不变，而每 shim 少一次调用（设计 §2.2）。
