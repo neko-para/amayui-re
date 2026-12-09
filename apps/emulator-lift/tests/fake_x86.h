@@ -474,6 +474,23 @@ struct BareFixture : public lift::HostServices {
         return invokeAt(*def, args, def->module.c_str(), def->name.c_str());
     }
 
+    // ★ 2B-D：**跳过 stdcall argc 校验**的按桩 EA 直调。唯一用途 = 未实现的 COM 槽。
+    //   为什么需要这条口子：`ComRegistry::registerSlot` 对"没声明过的方法"登记 `argc = 0`
+    //   （源码注释：trap 之后机器就停 ⇒ 栈不需要平衡），而 guest 的 `call [vtbl+off]` 仍会压 `this`。
+    //   ⇒ 照 `this` 铺栈、调完不校验 argc（`invokePrepared` 按 argc=0 弹 4 字节，剩下的 `this`
+    //   留在栈上 —— 与产品口径一致：trap 之后 `running == false`，栈不再被消费）。
+    //   ⛔ 不要拿它调普通 shim：正常 shim 必须 argc 对照（那是防静默改 esp 的唯一闸门）。
+    std::uint32_t invokeEaUnguarded(std::uint32_t stub_ea, std::initializer_list<std::uint32_t> args) {
+        const lift::ShimDef* def = shims.byStubEa(stub_ea);
+        if (def == nullptr) {
+            ok = false;
+            err = "桩页里没有可调用的 shim：" + std::to_string(stub_ea);
+            return 0;
+        }
+        return invokeAt(*def, std::vector<std::uint32_t>(args), def->module.c_str(), def->name.c_str(),
+                        /*check_argc=*/false);
+    }
+
     // 旧夹具 `call(stub_ea, {…})` 的形状：`use()` 时记下 (module,name)，这里按桩 EA 直调。
     // ★ 只给"已经用 `use()` 拿过号、再按 EA 调用"的迁移文件用（file_io 之外的本批文件）；
     //   新写用例请直接用 `invoke(module, name, …)`。
@@ -489,12 +506,13 @@ struct BareFixture : public lift::HostServices {
 
     // `invoke` / `invokeEa` 的公共下半段：铺栈 + `invokeById`（= 与旧 `shims.invoke` 同一条
     // 执行路径：取 def → 按约定弹参 → 写 eax）。
+    // ★ `check_argc=false` 只给 `invokeEaUnguarded`（未实现的 COM 槽）用，见那个函数的注释。
     std::uint32_t invokeAt(const lift::ShimDef& def, const std::vector<std::uint32_t>& args,
-                           const char* module, const char* name) {
+                           const char* module, const char* name, bool check_argc = true) {
         const std::uint32_t n = static_cast<std::uint32_t>(args.size());
         // ★ stdcall 的 `argc` 就是弹参字节数：个数不符会让 invokePrepared 多弹 / 少弹 ×4，
         //   静默改写 esp（后续调用的参数位置全错）⇒ 在调用前响亮失败。
-        if (def.conv == lift::Conv::Stdcall && def.argc != static_cast<int>(n)) {
+        if (check_argc && def.conv == lift::Conv::Stdcall && def.argc != static_cast<int>(n)) {
             ok = false;
             err = std::string("stdcall 参数个数不符：") + module + "!" + name + "（argc=" +
                   std::to_string(def.argc) + "，给了 " + std::to_string(n) + "）";

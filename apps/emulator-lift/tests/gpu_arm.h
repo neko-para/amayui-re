@@ -13,13 +13,19 @@
 //   —— 当 SKIP 会把 22 条像素断言整体变成"跳过"而 CI 全绿（第二类假绿）。
 // ★ 读像素前**必须** `sync()`：GPU 的 Draw 只入队（合批），不读回就拿到的是上一批的 guest 内存
 //   —— 对"期望清屏色"的断言会**假绿**（最危险的一类）。
+//
+// ★ 2B-D（解释器退役）：本头**不吃** `lift::Machine`（它只 include `core/surface.h` +
+//   `win32-obj/present_sdl.h`）。调用点从
+//     `arm.attach(m, arena, why)` / `arm.sync(m, why)`
+//   改成
+//     `arm.attach(m.surfaces(), arena, why)` + `m.setGpuRaster(arm.raster())` / `arm.sync(m.surfaces(), why)`
+//   —— **像素断言的语义不变**：还是"真后端 + 真读回"，没有设备仍 `SKIP 77`。
 #pragma once
 
 #include <cstdint>
 #include <string>
 
 #include "check.h"
-#include "interp/machine.h"
 #include "win32-obj/present_sdl.h"
 #include "core/surface.h"
 
@@ -39,7 +45,12 @@ inline bool pxNear(std::uint32_t got, unsigned r, unsigned g, unsigned b, int to
     return pxNear(got, (r << 16) | (g << 8) | b, tol);
 }
 
-// 隐藏窗口 + 真 GPU 后端的 RAII 薄封装：`attach` 之后 `Machine` 的 Draw 才会进 GPU 批。
+// 隐藏窗口 + 真 GPU 后端的 RAII 薄封装：`attach` 之后测试夹具的 Draw 才会进 GPU 批。
+// ★ 2B-D：**不再吃 `lift::Machine&`**（解释器退役）。判据面只有两块：
+//   ① `SurfaceArena`（后缓冲的像素在 guest 内存里，读回写回去那里）；
+//   ② `GpuRaster*`（谁把 Draw 吸进 GPU 批）。
+//   ⇒ `attach(arena, …)` 之后调用方自己 `machine.setGpuRaster(arm.raster())`
+//   （夹具的 `BareFixture::setGpuRaster` 与 `Machine::setGpuRaster` 同一条：显式 override）。
 struct GpuArm {
     lift::SdlWindow win;
     lift::GuestSurface* back = nullptr;
@@ -72,27 +83,27 @@ struct GpuArm {
         return true;
     }
 
-    // 把 `m` 的光栅接到本窗口，并把 `arena`（后缓冲）的 guest 像素作为目标与初值。
-    bool attach(lift::Machine& m, std::uint32_t arena, std::string* why) {
+    // 真后端的 `GpuRaster*`（`attach` 成功后才该接到夹具上；失败时保持 nullptr）。
+    lift::GpuRaster* raster() { return win.gpuRaster(); }
+
+    // 把 `arena`（后缓冲）的 guest 像素作为目标与初值；成功后调用方 `setGpuRaster(raster())`。
+    bool attach(lift::SurfaceArena& surfaces, std::uint32_t arena, std::string* why) {
         if (!start(why)) return false;
-        back = m.surfaces().find(arena);
+        back = surfaces.find(arena);
         if (back == nullptr) {
             if (why) *why = "找不到后缓冲表面";
             return false;
         }
-        m.setGpuRaster(win.gpuRaster());
         std::string err;
-        std::uint8_t* px = m.surfaces().pixels(*back);
+        std::uint8_t* px = surfaces.pixels(*back);
         if (!win.rasterPrepare(back->format, back->width, back->height, &err, px)) {
             lift_test::failf(__FILE__, __LINE__, "rasterPrepare 失败（device OK）：%s", err.c_str());
             if (why) *why = "rasterPrepare: " + err;
-            m.setGpuRaster(nullptr);
             return false;
         }
         if (!win.rasterSyncFromGuest(px, back->pitch, back->width, back->height, &err)) {
             lift_test::failf(__FILE__, __LINE__, "rasterSyncFromGuest 失败（device OK）：%s", err.c_str());
             if (why) *why = "rasterSyncFromGuest: " + err;
-            m.setGpuRaster(nullptr);
             return false;
         }
         attached = true;
@@ -100,12 +111,12 @@ struct GpuArm {
     }
 
     // flush 队列 + 读回 guest 像素（读像素前的**唯一**入口）。
-    bool sync(lift::Machine& m, std::string* why) {
+    bool sync(lift::SurfaceArena& surfaces, std::string* why) {
         if (!attached || back == nullptr) {
             if (why) *why = "GpuArm 未 attach";
             return false;
         }
-        std::uint8_t* px = m.surfaces().pixels(*back);
+        std::uint8_t* px = surfaces.pixels(*back);
         std::string err;
         if (win.rasterSyncToGuest(px, back->pitch, back->width, back->height, &err)) return true;
         // ★ 读回失败 = 后端真坏了（不是缺资产）⇒ 硬失败；调用方的 `LIFT_SKIP` 会见 `g_failures > 0` 转红。

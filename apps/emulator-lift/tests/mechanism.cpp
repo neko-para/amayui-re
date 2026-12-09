@@ -2,19 +2,33 @@
 //
 // ★ 判据（plan §5 B1 / §6 P0 的 G1·G2）：
 //   ① `ShimRegistry::addRuntime` 拿到的是桩页里的**唯一**地址（第二条不重复、同名幂等、耗尽即失败）；
-//   ② guest 侧 `call dword ptr [eax+off]` 真的能把 `this` + 参数送到方法 shim，EAX 是返回值；
+//   ② COM 对象：vtable 槽里的桩 EA 真的能把 `this` + 参数送到方法 shim，EAX 是返回值；
 //      未填的槽是 **loud trap**（不是静默返回 0）；`release` 到 0 后对象不再可用且 guest 堆归还；
-//   ③ `GetProcAddress` 走**通用路径**：句柄 → 模块 key → shim 注册表 → 返回 thunk，guest `call eax`
+//   ③ `GetProcAddress` 走**通用路径**：句柄 → 模块 key → shim 注册表 → 返回 thunk，按那个 thunk
 //      能真的调到运行期登记的导出；找不到 = 127、句柄不认得 = 126（两条日志分开）。
 //
-// ★ 为什么这些用例放在 bare 机器上：它们测的是**机制**，不需要游戏 / PE。
+// ★ 为什么这些用例放在 bare 夹具上：它们测的是**机制**，不需要游戏 / PE。
 //   真链路上 `Machine::prepare()` 的 `bind()` 会给 ShimRegistry 桩页；bare 夹具没有 bind，
 //   所以显式 `configureStubPage()` 给一页（`hPrepare` 用的 `GuestLayout::shim_page` 是 0x7FFE1000，这里用 0x7FF80000 分开）。
+//
+// ★ **执行面（2B-D，2026-12-10）**：解释器退役 ⇒ 这里不再生成 / 执行 guest 字节（没有块缓存、没有 run）。
+//   旧判据的**执行面**逐条换成直调：
+//     · "guest `call [eax+off]` 真的把 this + 参数送到方法 shim" ⇒ **读 vtable 槽 → 按桩 EA 直调**
+//       （`method()`；⛔ 不生成机器码）；
+//     · "GetProcAddress 的返回值 `call eax` 能调到运行期导出" ⇒ `invokeStub(thunk, …)`；
+//     · 旧的 `RunResult` / `StopReason`（run loop 的产物）⇒ `X86::running` / `X86::stop_kind` /
+//       `stop_why`（同一份置位点写的字段）。
+//   ⚠ **删掉的两个 case**（都是 run loop 自己的语义，不是 shim 语义）：
+//     · `stop-kind-reset-per-run`：`Machine::run` 每轮开头重置 `stop_kind`；
+//     · `exit-code-for-run`：`RunResult` / `exitCodeForRun` / `stopReasonName` 全在
+//       `interp/machine.h`（批次 4 删）；AOT 侧等价物 `aotStopOk` 会拉进生成派发表，
+//       本组不为一条映射级断言造那棵树。⇒ 缺口登记在交付报告。
 //
 // ★ 本文件也顺带钉住 AGERC 的**新口径**（2026-11-04：真实 guest 模块；没有镜像 ⇒ 装不上）。
 //   "有镜像 ⇒ 同一 base / thunk / _GetInstance=base" 由 tests/agerc_module.cpp 覆盖。
 #include <cstdint>
 #include <cstdio>
+#include <initializer_list>
 #include <string>
 #include <vector>
 
@@ -28,17 +42,13 @@
 #include "core/com.h"
 #include "core/handles.h"
 #include "core/log.h"
-#include "interp/machine.h"
+#include "fake_x86.h"
 #include "win32-shim/register.h"
 
 namespace {
 
-constexpr std::uint32_t kCodeEa = 0x00401000u;
-constexpr std::uint32_t kCodeStride = 0x1000u;   // 同一台机器里放第 n 段代码（块缓存按 EA 记）
-constexpr std::uint32_t kDataEa = 0x00410000u;   // guest 里的字符串（placeData）
 constexpr std::uint32_t kStubPage = 0x7FF80000u; // bare 夹具的桩页（⛔ 与 GuestLayout::shim_page 分开）
 constexpr std::uint32_t kStubSlots = 0x1000u;
-constexpr std::uint32_t kProcStubEa = 0x7FF81000u;  // LoadLibraryA / GetProcAddress 在本夹具里的地址
 // 页外桩 EA（**夹具直写 `ShimDef::stub_ea` 的形态**；地址取自 `tests/fixture.h` 的 `kStubBase`，
 // 与上面 `kStubPage = 0x7FF80000` 不是同一页）⇒ COM 的按槽数组必然取不到，必须回落 `methods_.find`。
 constexpr std::uint32_t kOutOfPageStub = 0x7FFE2000u;
@@ -126,79 +136,55 @@ bool contains(const std::string& hay, const std::string& needle) {
     return hay.find(needle) != std::string::npos;
 }
 
-// 只做本文件要用的几条编码；位移由 `currentEa()` 算，⛔ 不手填
-struct Asm {
-    std::vector<std::uint8_t> b;
-
-    std::uint32_t currentEa(std::uint32_t base) const {
-        return base + static_cast<std::uint32_t>(b.size());
-    }
-    void u8(std::uint8_t v) { b.push_back(v); }
-    void u32(std::uint32_t v) {
-        for (int i = 0; i < 4; ++i) b.push_back(static_cast<std::uint8_t>((v >> (8 * i)) & 0xFFu));
-    }
-    void pushImm(std::uint32_t v) {
-        u8(0x68);
-        u32(v);
-    }
-    void pushEax() { u8(0x50); }  // push eax
-    void movEaxImm(std::uint32_t v) {
-        u8(0xB8);  // mov eax, imm32
-        u32(v);
-    }
-    // call rel32（target 是本段的绝对 EA；base 是这一段放在哪个 EA）
-    void callRel(std::uint32_t base, std::uint32_t target) {
-        const std::uint32_t at = currentEa(base);
-        const std::int32_t rel = static_cast<std::int32_t>(target - (at + 5));
-        u8(0xE8);
-        u32(static_cast<std::uint32_t>(rel));
-    }
-    void callEax() { u8(0xFF); u8(0xD0); }  // call eax（GetProcAddress 的返回值）
-    // call dword ptr [eax+disp8]：FF /2，modrm=01 010 000（COM 方法槽）
-    void callMemEaxDisp8(std::uint8_t disp) {
-        u8(0xFF);
-        u8(0x50);
-        u8(disp);
-    }
-    void ret() { u8(0xC3); }
-};
-
-// 一台 bare 机器：栈 + guest 堆 + 桩页 + 第一段代码
-bool boot(lift::Machine& m, const Asm& code, std::uint32_t code_ea, std::string* err) {
-    if (!m.initBare(err)) return false;
-    if (!m.prepareStack(err)) return false;
-    if (!m.heap().init(&m.mem(), m.layout().heap_base, kFixtureHeap)) return false;
-    m.shims().configureStubPage(kStubPage, kStubSlots);
-    if (!m.placeCode(code_ea, code.b.data(), code.b.size(), err)) return false;
-    m.cpu().eip = code_ea;
-    return true;
+// 一次直调（旧 `run` 的逐句等价物）：
+//   · 先把"一轮 run 的起点"补上（`running=true` / `stop_kind=None`）—— 本夹具没有 run loop，
+//     这两个字段不会被产品代码重置；照 `tests/d3dx9_load_surface.cpp` 同一条口径由调用点重置，
+//     返回后由调用方用 `!cpu.running` / `cpu.stop_kind` / `stop_why` 判"响亮停"；
+//   · 再按**桩 EA** 直调（`BareFixture::invokeEa` = `byStubEa` + `invokeById`，⛔ 不写块缓存）；
+//   · ★ 复审 F6（夹具的**防假绿**，不是产品判据）：夹具侧失败（桩 EA 没登记 / stdcall argc 不符 /
+//     def id 不存在）只会置 `ok=false` 并返回 0 ⇒ 若某步**期望正好是 0** 就会静默通过。下面三条
+//     直调口统一 `LIFT_CHECK(m.ok)`。⚠ 负向用例不受影响：它们期望的是 **shim 返回值**
+//     （0 / 126 / 127 / trap），那些路径 `ok` 仍为 true。`ok` 是粘性的 ⇒ 一次夹具失败会重复报。
+std::uint32_t invokeStub(lift_fixture::Bare& m, std::uint32_t stub_ea,
+                         std::initializer_list<std::uint32_t> args) {
+    m.cpu.running = true;
+    m.cpu.stop_kind = lift::HostStopKind::None;
+    const std::uint32_t ret = m.invokeEa(stub_ea, args);
+    LIFT_CHECK(m.ok);
+    return ret;
 }
 
-// 同一台机器上跑第二段代码：栈顶哨兵要重新铺（上一段用掉了）
-void reprimeStack(lift::Machine& m) {
-    m.cpu().esp() = m.layout().stack_top - 4u;
-    m.mem().wr32(m.cpu().esp(), 0xFFFFFFFFu);
-    m.cpu().running = true;
+// guest 的 `mov eax,[vtbl]; push args…; push this; call [eax+off]` 的直调等价物：
+// **读槽拿桩 EA**（⛔ 不按名字猜、⛔ 不生成机器码），参数 = `this` + args（源码顺序）。
+std::uint32_t method(lift_fixture::Bare& m, std::uint32_t obj, std::uint32_t offset,
+                     std::initializer_list<std::uint32_t> args) {
+    const std::uint32_t vtbl = m.mem.rd32(obj);
+    const std::uint32_t slot = m.mem.rd32(vtbl + offset);
+    std::vector<std::uint32_t> all;
+    all.push_back(obj);
+    for (const std::uint32_t a : args) all.push_back(a);
+    m.cpu.running = true;
+    m.cpu.stop_kind = lift::HostStopKind::None;
+    const std::uint32_t ret = m.invokeEaV(slot, all);
+    LIFT_CHECK(m.ok);
+    return ret;
 }
 
-lift::RunResult run(lift::Machine& m) {
-    lift::RunOptions o;
-    o.until_ea = 0xFFFFFFFFu;
-    o.max_insns = 10000;
-    return m.run(o);
-}
-
-// 把一条**已经登记过**的 def 挂到指定 EA 上（bare 夹具没有 bind，地址得自己给）
-bool hook(lift::Machine& m, const char* module, const char* name, std::uint32_t ea) {
-    lift::ShimDef* d = m.shims().findMutable(module, name);
-    if (!d) return false;
-    d->stub_ea = ea;
-    m.cache().installShim(ea, d->id);
-    return true;
-}
-
-bool putString(lift::Machine& m, std::uint32_t ea, const char* s, std::string* err) {
-    return m.placeData(ea, s, std::string(s).size() + 1, err);
+// 同一条槽、但**跳过 stdcall argc 校验**：只给"未实现的 COM 槽"（`comUnsupported`）用
+// （`registerSlot` 对这种槽登记 `argc = 0`：trap 之后机器就停，栈不需要平衡）。
+std::uint32_t methodTrap(lift_fixture::Bare& m, std::uint32_t obj, std::uint32_t offset,
+                         std::initializer_list<std::uint32_t> args) {
+    const std::uint32_t vtbl = m.mem.rd32(obj);
+    const std::uint32_t slot = m.mem.rd32(vtbl + offset);
+    std::vector<std::uint32_t> all;
+    all.push_back(obj);
+    for (const std::uint32_t a : args) all.push_back(a);
+    m.cpu.running = true;
+    m.cpu.stop_kind = lift::HostStopKind::None;
+    const std::uint32_t ret = m.invokeEaUnguarded(
+        slot, std::initializer_list<std::uint32_t>(all.data(), all.data() + all.size()));
+    LIFT_CHECK(m.ok);
+    return ret;
 }
 
 // ---------------------------------------------------------------------------------------
@@ -233,14 +219,6 @@ void shimAdd(lift::X86&, lift::ShimCall& call) {
     call.result = g_com_arg0 + g_com_arg1;
 }
 
-// 模拟 `ExitProcess` 那类"实现里主动停"：只置 running/stop_why，**不**写 `stop_kind`
-// （⇒ 汇入点必须归 `Stopped`）。用于钉"停机种类按轮重置"。
-void shimNormalStop(lift::X86& cpu, lift::ShimCall& call) {
-    call.result = 0;
-    cpu.running = false;
-    cpu.stop_why = "fixture: normal stop";
-}
-
 // ---------------------------------------------------------------------------------------
 // ③ 运行期导出（模拟 ddraw!DirectDrawCreate）
 // ---------------------------------------------------------------------------------------
@@ -263,15 +241,14 @@ int main() {
     // =====================================================================================
     {
         g_current_case = "addRuntime-unique-stub";
-        lift::Machine m;
-        std::string err;
-        LIFT_CHECK(m.initBare(&err));
-        LIFT_CHECK(m.prepareStack(&err));
-        m.shims().configureStubPage(kStubPage, kStubSlots);
-        LIFT_CHECK_EQ_U32(m.shims().nextStubSlot(), 0u);
-        LIFT_CHECK_EQ_U32(m.shims().stubPage(), kStubPage);
+        lift_fixture::Bare m;
+        LIFT_CHECK(m.ok);
+        if (!m.ok) return finish("mechanism");
+        m.shims.configureStubPage(kStubPage, kStubSlots);
+        LIFT_CHECK_EQ_U32(m.shims.nextStubSlot(), 0u);
+        LIFT_CHECK_EQ_U32(m.shims.stubPage(), kStubPage);
 
-        lift::ShimDef* a = m.shims().addRuntime("test", "Ping", lift::Conv::Stdcall, 0, &shimPing);
+        lift::ShimDef* a = m.shims.addRuntime("test", "Ping", lift::Conv::Stdcall, 0, &shimPing);
         LIFT_CHECK(a != nullptr);
         // ⚠ 之后再加 def 会让这个指针可能失效（defs_ 是 vector）⇒ 先把要断言的都取成局部值
         const std::uint32_t ea_a = a ? a->stub_ea : 0;
@@ -285,35 +262,35 @@ int main() {
             LIFT_CHECK(a->fn == &shimPing);
             LIFT_CHECK(a->module == "test" && a->name == "Ping");
         }
-        LIFT_CHECK_EQ_U32(m.shims().nextStubSlot(), 1u);
+        LIFT_CHECK_EQ_U32(m.shims.nextStubSlot(), 1u);
         // byStubEa 能反查回来（dispatcher 走的就是这条）
-        const lift::ShimDef* found = m.shims().byStubEa(ea_a);
+        const lift::ShimDef* found = m.shims.byStubEa(ea_a);
         LIFT_CHECK(found != nullptr);
         if (found) {
             LIFT_CHECK(found->name == "Ping");
             LIFT_CHECK_EQ_U32(found->id, id_a);
         }
-        LIFT_CHECK(m.shims().byId(id_a) != nullptr);
+        LIFT_CHECK(m.shims.byId(id_a) != nullptr);
 
         // 第二条：EA 不重复（桩页按 4 字节步进）
-        lift::ShimDef* b = m.shims().addRuntime("test", "Pong", lift::Conv::Stdcall, 1, &shimPong);
+        lift::ShimDef* b = m.shims.addRuntime("test", "Pong", lift::Conv::Stdcall, 1, &shimPong);
         LIFT_CHECK(b != nullptr);
         if (b) {
             LIFT_CHECK_NE_U32(b->stub_ea, ea_a);
             LIFT_CHECK_EQ_U32(b->stub_ea, ea_a + 4u);
         }
-        LIFT_CHECK_EQ_U32(m.shims().nextStubSlot(), 2u);
+        LIFT_CHECK_EQ_U32(m.shims.nextStubSlot(), 2u);
 
         // 幂等：同名再登记 ⇒ 同一个 stub（⛔ 不覆盖已有 EA、不占新槽）
-        lift::ShimDef* again = m.shims().addRuntime("test", "Ping", lift::Conv::Stdcall, 0, &shimPing);
+        lift::ShimDef* again = m.shims.addRuntime("test", "Ping", lift::Conv::Stdcall, 0, &shimPing);
         LIFT_CHECK(again != nullptr);
         if (again) LIFT_CHECK_EQ_U32(again->stub_ea, ea_a);
-        LIFT_CHECK_EQ_U32(m.shims().nextStubSlot(), 2u);
+        LIFT_CHECK_EQ_U32(m.shims.nextStubSlot(), 2u);
         // 模块名 / 方法名归一化：`TEST!ping` 也查得到
-        LIFT_CHECK(m.shims().find("TEST", "ping") != nullptr);
-        LIFT_CHECK(m.shims().find("test", "nope") == nullptr);
+        LIFT_CHECK(m.shims.find("TEST", "ping") != nullptr);
+        LIFT_CHECK(m.shims.find("test", "nope") == nullptr);
         // 运行期 def 不该出现在"导入表里有、但没实现"的缺口清单里
-        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(m.shims().importedButUnimplemented().size()), 0u);
+        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(m.shims.importedButUnimplemented().size()), 0u);
 
         // 槽位耗尽：返回 nullptr，⛔ 不覆盖已发的 EA
         lift::ShimRegistry tiny;
@@ -344,182 +321,131 @@ int main() {
     // =====================================================================================
     {
         g_current_case = "com-object-vtable";
-        lift::Machine m;
+        lift_fixture::Bare m;
+        LIFT_CHECK(m.ok);
+        if (!m.ok) return finish("mechanism");
         lift::ComRegistry com;
-        std::string err;
-        LIFT_CHECK(m.initBare(&err));
-        LIFT_CHECK(m.prepareStack(&err));
-        LIFT_CHECK(m.heap().init(&m.mem(), m.layout().heap_base, kFixtureHeap));
-        m.shims().configureStubPage(kStubPage, kStubSlots);
-        // ★ 装配点：x86.h 里是 `X86::com`（不是 ShimState::com）；主代理会指向 Machine 持有的实例
-        m.cpu().com = &com;
+        LIFT_CHECK(m.initHeap(kFixtureHeap));
+        m.shims.configureStubPage(kStubPage, kStubSlots);
+        // ★ 装配点：x86.h 里是 `X86::com`（不是 ShimState::com）；主代理会指向本用例持有的实例
+        m.cpu.com = &com;
 
-        const std::uint32_t heap_before = m.heap().bytesInUse();
+        const std::uint32_t heap_before = m.heap.bytesInUse();
         const std::vector<lift::ComMethod> methods = {
             {0u, "GetValue", lift::Conv::Stdcall, 0, &shimGetValue},
             {8u, "Add", lift::Conv::Stdcall, 2, &shimAdd},
             // ⚠ +4 故意不填 ⇒ 应该是 loud trap（见下面的 "com-unsupported-slot-traps"）
         };
-        const std::uint32_t obj = com.createObject(m.cpu(), "ITest", methods);
+        const std::uint32_t obj = com.createObject(m.cpu, "ITest", methods);
         LIFT_CHECK_NE_U32(obj, 0u);
         LIFT_CHECK(com.find(obj));
         LIFT_CHECK_EQ_U32(com.refCount(obj), 1u);
         LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(com.objectCount()), 1u);
-        LIFT_CHECK(m.heap().bytesInUse() > heap_before);  // 对象 + vtable 都在 guest 堆上
+        LIFT_CHECK(m.heap.bytesInUse() > heap_before);  // 对象 + vtable 都在 guest 堆上
 
         // 布局：obj+0 = vtable EA，obj+4 = refcount
-        const std::uint32_t vtbl = m.mem().rd32(obj);
+        const std::uint32_t vtbl = m.mem.rd32(obj);
         LIFT_CHECK_NE_U32(vtbl, 0u);
         LIFT_CHECK_EQ_U32(vtbl, com.vtableOf(obj));
-        LIFT_CHECK_EQ_U32(m.mem().rd32(obj + 4), 1u);
+        LIFT_CHECK_EQ_U32(m.mem.rd32(obj + 4), 1u);
         LIFT_CHECK(com.ifaceOf(obj) != nullptr);
         if (const char* face = com.ifaceOf(obj)) LIFT_CHECK(std::string(face) == "ITest");
 
         // 方法槽 = 桩页里的唯一地址；+4 是未填槽（也是唯一地址，指向 loud trap）
-        const std::uint32_t get_ea = m.mem().rd32(vtbl + 0u);
-        const std::uint32_t hole_ea = m.mem().rd32(vtbl + 4u);
-        const std::uint32_t add_ea = m.mem().rd32(vtbl + 8u);
+        const std::uint32_t get_ea = m.mem.rd32(vtbl + 0u);
+        const std::uint32_t hole_ea = m.mem.rd32(vtbl + 4u);
+        const std::uint32_t add_ea = m.mem.rd32(vtbl + 8u);
         LIFT_CHECK_NE_U32(get_ea, 0u);
         LIFT_CHECK_NE_U32(hole_ea, 0u);
         LIFT_CHECK_NE_U32(add_ea, 0u);
         LIFT_CHECK(get_ea != add_ea && get_ea != hole_ea && hole_ea != add_ea);
-        LIFT_CHECK(m.shims().byStubEa(get_ea) != nullptr);
-        LIFT_CHECK(m.shims().byStubEa(add_ea) != nullptr);
-        LIFT_CHECK(m.shims().byStubEa(hole_ea) != nullptr);
-        // ★ 必须装进块缓存（否则 guest 的 call [vtbl+off] 会去解码桩页字节）
-        LIFT_CHECK(m.cache().peek(get_ea) != nullptr);
-        LIFT_CHECK(m.cache().peek(add_ea) != nullptr);
-        LIFT_CHECK(m.cache().peek(hole_ea) != nullptr);
+        LIFT_CHECK(m.shims.byStubEa(get_ea) != nullptr);
+        LIFT_CHECK(m.shims.byStubEa(add_ea) != nullptr);
+        LIFT_CHECK(m.shims.byStubEa(hole_ea) != nullptr);
         // 注册名：`com!<iface>::<method>` / `com!<iface>::unsupported+0xNN`
-        if (const lift::ShimDef* d = m.shims().byStubEa(get_ea)) {
+        if (const lift::ShimDef* d = m.shims.byStubEa(get_ea)) {
             LIFT_CHECK(d->module == "com");
             LIFT_CHECK(d->name == "ITest::GetValue");
             LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(d->argc), 1u);  // 0 参数 + this
         }
-        if (const lift::ShimDef* d = m.shims().byStubEa(add_ea)) {
+        if (const lift::ShimDef* d = m.shims.byStubEa(add_ea)) {
             LIFT_CHECK(d->name == "ITest::Add");
             LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(d->argc), 3u);  // 2 参数 + this
         }
-        if (const lift::ShimDef* d = m.shims().byStubEa(hole_ea)) {
+        if (const lift::ShimDef* d = m.shims.byStubEa(hole_ea)) {
             LIFT_CHECK(d->name == "ITest::unsupported+0x4");
             LIFT_CHECK(d->fn != nullptr);  // 它也有一条**会响**的 thunk（不是"不存在"）
         }
 
-        // ---- guest：mov eax, vtbl / push this / call [eax+0] / ret ----
-        Asm a;
-        a.movEaxImm(vtbl);
-        a.pushImm(obj);  // this
-        a.callMemEaxDisp8(0);
-        a.ret();
-        LIFT_CHECK(m.placeCode(kCodeEa, a.b.data(), a.b.size(), &err));
-        m.cpu().eip = kCodeEa;
-        lift::RunResult r = run(m);
-        LIFT_CHECK(r.reason == lift::StopReason::UntilEa);
+        // ---- 直调槽 +0：`mov eax,[vtbl]; push this; call [eax+0]` 的等价物（读槽 → 桩 EA → 直调）----
+        // ★ stdcall 收口：参数（含 this）被被调方弹掉 ⇒ esp 回到夹具基线（`stack_top - 4`，哨兵那一格）。
+        const std::uint32_t esp_baseline = m.layout.stack_top - 4u;
+        LIFT_CHECK_EQ_U32(method(m, obj, 0u, {}), 0x1111u);
         LIFT_CHECK_EQ_U32(g_get_value_calls, 1);
         LIFT_CHECK_EQ_U32(g_com_this, obj);  // ★ 方法 shim 收到的是对象自己的 EA
-        LIFT_CHECK_EQ_U32(m.cpu().eax(), 0x1111u);
-        LIFT_CHECK_EQ_U32(m.cpu().esp(), m.layout().stack_top);  // 被调方弹 this + ret 弹哨兵
+        LIFT_CHECK_EQ_U32(m.cpu.eax(), 0x1111u);
+        LIFT_CHECK_EQ_U32(m.cpu.esp(), esp_baseline);
 
-        // ---- guest：Add(this, 1, 2)（stdcall 从右往左 push ⇒ arg0 在最低地址）----
-        Asm b;
-        b.movEaxImm(vtbl);
-        b.pushImm(2);    // arg1
-        b.pushImm(1);    // arg0
-        b.pushImm(obj);  // this
-        b.callMemEaxDisp8(8);
-        b.ret();
-        const std::uint32_t code2 = kCodeEa + kCodeStride;
-        LIFT_CHECK(m.placeCode(code2, b.b.data(), b.b.size(), &err));
-        reprimeStack(m);
-        m.cpu().eip = code2;
-        r = run(m);
-        LIFT_CHECK(r.reason == lift::StopReason::UntilEa);
+        // ---- 直调槽 +8：Add(this, 1, 2)（参数源码顺序 = [esp+4]=this / [esp+8]=arg0 / [esp+C]=arg1）----
+        LIFT_CHECK_EQ_U32(method(m, obj, 8u, {1u, 2u}), 3u);
         LIFT_CHECK_EQ_U32(g_add_calls, 1);
         LIFT_CHECK_EQ_U32(g_com_this, obj);
         LIFT_CHECK_EQ_U32(g_com_arg0, 1u);
         LIFT_CHECK_EQ_U32(g_com_arg1, 2u);
-        LIFT_CHECK_EQ_U32(m.cpu().eax(), 3u);
-        LIFT_CHECK_EQ_U32(m.cpu().esp(), m.layout().stack_top);
+        LIFT_CHECK_EQ_U32(m.cpu.eax(), 3u);
+        LIFT_CHECK_EQ_U32(m.cpu.esp(), esp_baseline);
 
         // ---- 未填的 +4 槽：loud trap（⛔ 不是"静默返回 0"）----
         g_current_case = "com-unsupported-slot-traps";
-        Asm c;
-        c.movEaxImm(vtbl);
-        c.pushImm(obj);
-        c.callMemEaxDisp8(4);
-        c.ret();
-        const std::uint32_t code3 = kCodeEa + 2u * kCodeStride;
-        LIFT_CHECK(m.placeCode(code3, c.b.data(), c.b.size(), &err));
-        reprimeStack(m);
-        const std::uint32_t traps_before = m.cpu().shim.unimplemented_calls;
-        m.cpu().eip = code3;
-        r = run(m);
+        const std::uint32_t traps_before = m.cpu.shim.unimplemented_calls;
+        LIFT_CHECK_EQ_U32(methodTrap(m, obj, 4u, {}), 0u);
         // ★ 已注册的槽（thunk 的 fn 就是 comUnsupported）⇒ **非正常结局**：`Trap`（非 ok）。
         //   本单之前这里落 `Stopped`(ok) ⇒ 进程 exit 0，正是要消掉的缝。
-        LIFT_CHECK(r.reason == lift::StopReason::Trap);
-        LIFT_CHECK(!r.ok());
-        LIFT_CHECK(!m.cpu().running);
-        LIFT_CHECK_EQ_U32(m.cpu().shim.unimplemented_calls, traps_before + 1u);
-        LIFT_CHECK(m.cpu().stop_why != nullptr);
-
-        // ---- 同一台 Machine 的**下一轮**：宿主停机种类必须按轮重置 ----
-        //   ★ 上一轮是 `Trap`。若 `Machine::run` 开头不重置 `stop_kind`，这一轮的正常主动停
-        //     （模拟 ExitProcess：shim 只置 running=false + stop_why）会被误判成 `Trap` ⇒ 红。
-        g_current_case = "stop-kind-reset-per-run";
-        lift::ShimDef* stop_def = m.shims().addRuntime("test", "NormalStop", lift::Conv::Stdcall, 0, &shimNormalStop);
-        LIFT_CHECK(stop_def != nullptr);
-        if (stop_def != nullptr) {
-            const std::uint32_t stop_ea = stop_def->stub_ea;
-            LIFT_CHECK(hook(m, "test", "NormalStop", stop_ea));
-            const std::uint32_t code4 = kCodeEa + 3u * kCodeStride;
-            Asm d;
-            d.callRel(code4, stop_ea);
-            d.ret();
-            LIFT_CHECK(m.placeCode(code4, d.b.data(), d.b.size(), &err));
-            reprimeStack(m);
-            m.cpu().eip = code4;
-            r = run(m);
-            LIFT_CHECK(r.reason == lift::StopReason::Stopped);  // 正常主动停，不是上一轮的 Trap
-            LIFT_CHECK(r.ok());
-        }
+        //   ★ 判据的执行面：解释器退役后 run loop 不再存在 ⇒ 直接读**置位点写的同一份字段**
+        //     （`comUnsupported` 自己写 running / stop_why / stop_kind）+ 产品侧的停因映射。
+        LIFT_CHECK(!m.cpu.running);
+        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(m.cpu.stop_kind),
+                          static_cast<std::uint32_t>(lift::HostStopKind::Trap));
+        LIFT_CHECK_EQ_U32(m.cpu.shim.unimplemented_calls, traps_before + 1u);
+        LIFT_CHECK(m.cpu.stop_why != nullptr);
 
         // ---- refcount：addRef / release / 到 0 释放 ----
         g_current_case = "com-refcount-release";
-        LIFT_CHECK(com.addRef(m.cpu(), obj));
+        LIFT_CHECK(com.addRef(m.cpu, obj));
         LIFT_CHECK_EQ_U32(com.refCount(obj), 2u);
-        LIFT_CHECK_EQ_U32(m.mem().rd32(obj + 4), 2u);  // guest 可见的副本同步
-        LIFT_CHECK(com.release(m.cpu(), obj));
+        LIFT_CHECK_EQ_U32(m.mem.rd32(obj + 4), 2u);  // guest 可见的副本同步
+        LIFT_CHECK(com.release(m.cpu, obj));
         LIFT_CHECK(com.find(obj));                     // 还没到 0
         LIFT_CHECK_EQ_U32(com.refCount(obj), 1u);
-        LIFT_CHECK_EQ_U32(m.mem().rd32(obj + 4), 1u);
-        LIFT_CHECK(com.release(m.cpu(), obj));          // 到 0 ⇒ 释放 vtable + 对象
+        LIFT_CHECK_EQ_U32(m.mem.rd32(obj + 4), 1u);
+        LIFT_CHECK(com.release(m.cpu, obj));          // 到 0 ⇒ 释放 vtable + 对象
         LIFT_CHECK(!com.find(obj));
         LIFT_CHECK_EQ_U32(com.refCount(obj), 0u);
         LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(com.objectCount()), 0u);
-        LIFT_CHECK_EQ_U32(m.heap().bytesInUse(), heap_before);  // guest 堆归还（vtable + 对象）
-        LIFT_CHECK_EQ_U32(m.mem().rd32(obj), 0u);               // 对象头被抹掉（残留指针看得出"不是对象"）
+        LIFT_CHECK_EQ_U32(m.heap.bytesInUse(), heap_before);  // guest 堆归还（vtable + 对象）
+        LIFT_CHECK_EQ_U32(m.mem.rd32(obj), 0u);               // 对象头被抹掉（残留指针看得出"不是对象"）
         // 重复 release / 未知对象 / addRef 未知对象 ⇒ false（⛔ 不静默），且不再动堆
-        LIFT_CHECK(!com.release(m.cpu(), obj));
-        LIFT_CHECK(!com.addRef(m.cpu(), obj));
-        LIFT_CHECK(!com.release(m.cpu(), 0x1234u));
-        LIFT_CHECK_EQ_U32(m.heap().bytesInUse(), heap_before);
+        LIFT_CHECK(!com.release(m.cpu, obj));
+        LIFT_CHECK(!com.addRef(m.cpu, obj));
+        LIFT_CHECK(!com.release(m.cpu, 0x1234u));
+        LIFT_CHECK_EQ_U32(m.heap.bytesInUse(), heap_before);
 
         // ---- 同一 iface 的第二个对象：复用同一批 stub（⛔ 不占新槽、不串线）----
         g_current_case = "com-second-object-reuses-stubs";
-        const std::uint32_t slots_before = m.shims().nextStubSlot();
-        const std::uint32_t obj2 = com.createObject(m.cpu(), "ITest", methods);
+        const std::uint32_t slots_before = m.shims.nextStubSlot();
+        const std::uint32_t obj2 = com.createObject(m.cpu, "ITest", methods);
         LIFT_CHECK_NE_U32(obj2, 0u);
         // ⚠ 地址可能与 obj 相同：guest 堆是首次适配，刚释放的块会被复用（确定性，不是 bug）
-        const std::uint32_t vtbl2 = m.mem().rd32(obj2);
+        const std::uint32_t vtbl2 = m.mem.rd32(obj2);
         LIFT_CHECK_NE_U32(vtbl2, 0u);
-        LIFT_CHECK_EQ_U32(m.mem().rd32(vtbl2 + 0u), get_ea);
-        LIFT_CHECK_EQ_U32(m.mem().rd32(vtbl2 + 8u), add_ea);
-        LIFT_CHECK_EQ_U32(m.mem().rd32(vtbl2 + 4u), hole_ea);
-        LIFT_CHECK_EQ_U32(m.shims().nextStubSlot(), slots_before);  // 没有新占槽
+        LIFT_CHECK_EQ_U32(m.mem.rd32(vtbl2 + 0u), get_ea);
+        LIFT_CHECK_EQ_U32(m.mem.rd32(vtbl2 + 8u), add_ea);
+        LIFT_CHECK_EQ_U32(m.mem.rd32(vtbl2 + 4u), hole_ea);
+        LIFT_CHECK_EQ_U32(m.shims.nextStubSlot(), slots_before);  // 没有新占槽
         LIFT_CHECK_EQ_U32(com.refCount(obj2), 1u);
-        LIFT_CHECK(com.release(m.cpu(), obj2));
+        LIFT_CHECK(com.release(m.cpu, obj2));
         LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(com.objectCount()), 0u);
-        LIFT_CHECK_EQ_U32(m.heap().bytesInUse(), heap_before);
+        LIFT_CHECK_EQ_U32(m.heap.bytesInUse(), heap_before);
 
         // ---- 对象表代际：EA 被复用后，**陈旧持有者**的释放不许动新对象 ----
         //   （REQ-01M6X4NFHCW1Y6YDJ4DYFA92PS）guest 堆是首次适配 ⇒ `create A → release A → create B`
@@ -527,15 +453,15 @@ int main() {
         //   Release shim 只拿得到 `this` 这个 EA ⇒ guest 路径**不可校验**（那是 guest 自己的
         //   use-after-release，真机同样 UB）；宿主侧缓存必须自己带代际。
         g_current_case = "com-generation-stale-holder";
-        const std::uint32_t gen_obj_a = com.createObject(m.cpu(), "ITest", methods);
+        const std::uint32_t gen_obj_a = com.createObject(m.cpu, "ITest", methods);
         LIFT_CHECK_NE_U32(gen_obj_a, 0u);
         const std::uint32_t gen_a = com.generationOf(gen_obj_a);
         LIFT_CHECK_NE_U32(gen_a, 0u);  // 代际非 0（0 保留给"没有代际"）
-        LIFT_CHECK(com.release(m.cpu(), gen_obj_a));  // 到 0 ⇒ 删表 + 归还 guest 堆
+        LIFT_CHECK(com.release(m.cpu, gen_obj_a));  // 到 0 ⇒ 删表 + 归还 guest 堆
         LIFT_CHECK(!com.find(gen_obj_a));
         LIFT_CHECK_EQ_U32(com.generationOf(gen_obj_a), 0u);  // 表里没有 ⇒ 0（不是"记住旧代际"）
 
-        const std::uint32_t gen_obj_b = com.createObject(m.cpu(), "ITest", methods);
+        const std::uint32_t gen_obj_b = com.createObject(m.cpu, "ITest", methods);
         LIFT_CHECK_NE_U32(gen_obj_b, 0u);
         // ★ 前提必须**硬断言**：否则下面的 releaseIf 会因为"表里没这个 EA"而返回 false，
         //   代际校验被短路也照样绿（恒真守卫）。★ 前提红了 ⇒ 先按 `runtime/heap.cpp` 的分配策略
@@ -546,21 +472,21 @@ int main() {
         LIFT_CHECK_NE_U32(gen_b, gen_a);  // 同一个 EA、**不同的代际**
 
         // ① 陈旧持有者按 (EA, 旧代际) 释放 ⇒ 拒绝，且新对象一个引用都不掉
-        LIFT_CHECK(!com.releaseIf(m.cpu(), gen_obj_b, gen_a));
+        LIFT_CHECK(!com.releaseIf(m.cpu, gen_obj_b, gen_a));
         LIFT_CHECK(com.find(gen_obj_b));
         LIFT_CHECK_EQ_U32(com.refCount(gen_obj_b), 1u);
-        LIFT_CHECK_EQ_U32(m.mem().rd32(gen_obj_b + 4), 1u);  // guest 可见的镜像也没被动
+        LIFT_CHECK_EQ_U32(m.mem.rd32(gen_obj_b + 4), 1u);  // guest 可见的镜像也没被动
         LIFT_CHECK_EQ_U32(com.ifaceOf(gen_obj_b) != nullptr ? 1u : 0u, 1u);
         // ② 代际对得上 ⇒ 真的减（校验不是"永远拒绝"）
-        LIFT_CHECK(com.releaseIf(m.cpu(), gen_obj_b, gen_b));
+        LIFT_CHECK(com.releaseIf(m.cpu, gen_obj_b, gen_b));
         LIFT_CHECK(!com.find(gen_obj_b));
         LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(com.objectCount()), 0u);
-        LIFT_CHECK_EQ_U32(m.heap().bytesInUse(), heap_before);
+        LIFT_CHECK_EQ_U32(m.heap.bytesInUse(), heap_before);
 
         // ③ `owner`（宿主表里唯一**不持引用**的 EA 缓存）把"建它时的父代际"一起固化
-        const std::uint32_t gen_parent = com.createObject(m.cpu(), "ITest", methods);
+        const std::uint32_t gen_parent = com.createObject(m.cpu, "ITest", methods);
         LIFT_CHECK_NE_U32(gen_parent, 0u);
-        const std::uint32_t gen_child = com.createObject(m.cpu(), "ITest", methods, /*user=*/0u,
+        const std::uint32_t gen_child = com.createObject(m.cpu, "ITest", methods, /*user=*/0u,
                                                          /*on_zero=*/nullptr, /*owner=*/gen_parent);
         LIFT_CHECK_NE_U32(gen_child, 0u);
         LIFT_CHECK_EQ_U32(com.ownerOf(gen_child), gen_parent);
@@ -569,15 +495,15 @@ int main() {
         LIFT_CHECK_EQ_U32(com.ownerGenerationOf(gen_parent), 0u);  // 没有 owner ⇒ 0（不编一个）
         // 父对象被复用后，子对象固化的代际**仍然指向建它时那个**（这正是 releaseIf 的判据）
         const std::uint32_t gen_parent_gen = com.generationOf(gen_parent);
-        LIFT_CHECK(com.release(m.cpu(), gen_child));
+        LIFT_CHECK(com.release(m.cpu, gen_child));
         LIFT_CHECK(com.find(gen_parent));  // 释放子对象**不**释放 owner（不是所有权转移）
-        LIFT_CHECK(com.release(m.cpu(), gen_parent));
-        const std::uint32_t gen_parent2 = com.createObject(m.cpu(), "ITest", methods);
+        LIFT_CHECK(com.release(m.cpu, gen_parent));
+        const std::uint32_t gen_parent2 = com.createObject(m.cpu, "ITest", methods);
         LIFT_CHECK_EQ_U32(gen_parent2, gen_parent);       // 同 EA
         LIFT_CHECK_NE_U32(com.generationOf(gen_parent2), gen_parent_gen);  // 不同代际
-        LIFT_CHECK(com.release(m.cpu(), gen_parent2));
+        LIFT_CHECK(com.release(m.cpu, gen_parent2));
         LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(com.objectCount()), 0u);
-        LIFT_CHECK_EQ_U32(m.heap().bytesInUse(), heap_before);
+        LIFT_CHECK_EQ_U32(m.heap.bytesInUse(), heap_before);
 
         // ---- C1：每 (iface, methods) 一份槽计划缓存（命中路径也是**逐槽同一个 stub**）----
         //   ★ 为什么要有这一条：命中路径是**新增的第二条建对象路径**。"命中"只许省重复计算；
@@ -586,15 +512,15 @@ int main() {
         //   ★ 前序用例已经让这张表进过 plan ⇒ 这里两个对象都走命中路径。
         g_current_case = "com-slot-plan-hit-and-conflict";
         {
-            const std::uint32_t slots_before_plan = m.shims().nextStubSlot();
-            const std::uint32_t plan_obj_a = com.createObject(m.cpu(), "ITest", methods);
-            const std::uint32_t plan_obj_b = com.createObject(m.cpu(), "ITest", methods);
+            const std::uint32_t slots_before_plan = m.shims.nextStubSlot();
+            const std::uint32_t plan_obj_a = com.createObject(m.cpu, "ITest", methods);
+            const std::uint32_t plan_obj_b = com.createObject(m.cpu, "ITest", methods);
             LIFT_CHECK_NE_U32(plan_obj_a, 0u);
             LIFT_CHECK_NE_U32(plan_obj_b, 0u);
             LIFT_CHECK_NE_U32(plan_obj_a, plan_obj_b);                      // 两个对象同时在表里
-            LIFT_CHECK_EQ_U32(m.shims().nextStubSlot(), slots_before_plan);  // 命中不新占桩号
-            const std::uint32_t plan_vt_a = m.mem().rd32(plan_obj_a);
-            const std::uint32_t plan_vt_b = m.mem().rd32(plan_obj_b);
+            LIFT_CHECK_EQ_U32(m.shims.nextStubSlot(), slots_before_plan);  // 命中不新占桩号
+            const std::uint32_t plan_vt_a = m.mem.rd32(plan_obj_a);
+            const std::uint32_t plan_vt_b = m.mem.rd32(plan_obj_b);
             LIFT_CHECK_NE_U32(plan_vt_a, 0u);
             LIFT_CHECK_NE_U32(plan_vt_b, 0u);
             LIFT_CHECK_NE_U32(plan_vt_a, plan_vt_b);  // 各自 vtable（C8 未做池化）
@@ -606,11 +532,12 @@ int main() {
             const std::uint32_t plan_known[3] = {get_ea, hole_ea, add_ea};  // offset 0 / 4 / 8
             bool plan_slots_known = true;
             for (std::uint32_t slot = 0; slot < 3u; ++slot) {
-                const std::uint32_t ea_a = m.mem().rd32(plan_vt_a + slot * 4u);
-                const std::uint32_t ea_b = m.mem().rd32(plan_vt_b + slot * 4u);
+                const std::uint32_t ea_a = m.mem.rd32(plan_vt_a + slot * 4u);
+                const std::uint32_t ea_b = m.mem.rd32(plan_vt_b + slot * 4u);
                 if (ea_a != plan_known[slot] || ea_b != plan_known[slot]) plan_slots_known = false;
-                if (m.shims().byStubEa(ea_b) == nullptr) plan_slots_known = false;
-                if (m.cache().peek(ea_b) == nullptr) plan_slots_known = false;  // 命中仍逐槽 installShim
+                // ★ 命中路径也必须**可调用**：桩 EA 在宿主桩表里反查得到（解释器时代的
+                //   "逐槽 installShim 进块缓存"在直调夹具里就是这条；本夹具没有块缓存）。
+                if (m.shims.byStubEa(ea_b) == nullptr) plan_slots_known = false;
             }
             LIFT_CHECK(plan_slots_known);
 
@@ -621,18 +548,18 @@ int main() {
             LIFT_CHECK(lift::logConfig().level == lift::LogLevel::Info);
             StderrTee cap;
             LIFT_CHECK(cap.begin());
-            const std::uint32_t conflict_obj = com.createObject(m.cpu(), "ITest", conflicting);
+            const std::uint32_t conflict_obj = com.createObject(m.cpu, "ITest", conflicting);
             const std::string conflict_log = cap.finish();
             LIFT_CHECK_EQ_U32(conflict_obj, 0u);
             LIFT_CHECK(contains(conflict_log, "⇒ 拒绝（两个对象会串线）"));
             LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(com.objectCount()), 2u);  // 没有多建
-            LIFT_CHECK_EQ_U32(m.shims().nextStubSlot(), slots_before_plan);        // 也没有新占桩号
+            LIFT_CHECK_EQ_U32(m.shims.nextStubSlot(), slots_before_plan);        // 也没有新占桩号
             lift::logSetLevel("warn");  // 恢复默认（下面的 ④ 也显式设 warn）
 
-            LIFT_CHECK(com.release(m.cpu(), plan_obj_b));
-            LIFT_CHECK(com.release(m.cpu(), plan_obj_a));
+            LIFT_CHECK(com.release(m.cpu, plan_obj_b));
+            LIFT_CHECK(com.release(m.cpu, plan_obj_a));
             LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(com.objectCount()), 0u);
-            LIFT_CHECK_EQ_U32(m.heap().bytesInUse(), heap_before);
+            LIFT_CHECK_EQ_U32(m.heap.bytesInUse(), heap_before);
         }
 
         // ---- ④ 响亮拒绝的**默认级别可见性**（`REQ-01M70FP71PWDFKGQ06QE37EQJY` #2）----
@@ -647,14 +574,14 @@ int main() {
             StderrTee cap;
             LIFT_CHECK(cap.begin());
             // `owns_owner=true` 但 `owner=0` ⇒ 没有可持引用的父对象 ⇒ 拒绝建对象（两处之一）
-            LIFT_CHECK_EQ_U32(com.createObject(m.cpu(), "ITest", methods, /*user=*/0u,
+            LIFT_CHECK_EQ_U32(com.createObject(m.cpu, "ITest", methods, /*user=*/0u,
                                                /*on_zero=*/nullptr, /*owner=*/0u, /*owns_owner=*/true),
                               0u);
             const std::string log = cap.finish();
             LIFT_CHECK(contains(log, "[warn] [shim] com!ITest:"));
             LIFT_CHECK(contains(log, "owns_owner=true 但 owner=0"));
             LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(com.objectCount()), 0u);
-            LIFT_CHECK_EQ_U32(m.heap().bytesInUse(), heap_before);  // 拒绝路径不分配
+            LIFT_CHECK_EQ_U32(m.heap.bytesInUse(), heap_before);  // 拒绝路径不分配
         }
 
         // ---- ⑤ dispatch 的诊断：`this` 不是**本 registry** 建出来的对象 ⇒ 仍转发 + 那行 Info ----
@@ -674,9 +601,9 @@ int main() {
         g_current_case = "com-dispatch-unknown-this";
         {
             lift::ComRegistry com_b;
-            const std::uint32_t obj_b = com_b.createObject(m.cpu(), "ITest", methods);
+            const std::uint32_t obj_b = com_b.createObject(m.cpu, "ITest", methods);
             LIFT_CHECK_NE_U32(obj_b, 0u);
-            const std::uint32_t obj_a = com.createObject(m.cpu(), "ITest", methods);
+            const std::uint32_t obj_a = com.createObject(m.cpu, "ITest", methods);
             LIFT_CHECK_NE_U32(obj_a, 0u);
             LIFT_CHECK(com_b.find(obj_b));
             // ★ 前提必须硬断言：`obj_a` 是**另一个** registry 建出来的（否则下面的诊断根本不该出现，
@@ -689,15 +616,15 @@ int main() {
             def.name = "ITest::GetValue";
             def.stub_ea = get_ea;  // 与 `com_b` 的 methods_ 里那条同键（同一个 ShimRegistry 桩页）
             lift::ShimCall call;
-            call.cpu = &m.cpu();
+            call.cpu = &m.cpu;
             call.conv = lift::Conv::Stdcall;
             call.argc = 1;  // this + 0 个声明参数
             call.def = &def;
-            const std::uint32_t saved_esp = m.cpu().esp();
-            m.cpu().esp() = m.layout().stack_top - 8u;  // [esp] 返回地址，[esp+4] this
-            m.mem().wr32(m.cpu().esp(), 0xFFFFFFFFu);
-            m.mem().wr32(m.cpu().esp() + 4u, obj_a);
-            m.cpu().running = true;
+            const std::uint32_t saved_esp = m.cpu.esp();
+            m.cpu.esp() = m.layout.stack_top - 8u;  // [esp] 返回地址，[esp+4] this
+            m.mem.wr32(m.cpu.esp(), 0xFFFFFFFFu);
+            m.mem.wr32(m.cpu.esp() + 4u, obj_a);
+            m.cpu.running = true;
             const int calls_before = g_get_value_calls;
 
             // ① 显式 `info`（诊断走 `comLog` = `LogLevel::Info`；默认 `warn` 下它与改动前一样看不见）
@@ -705,21 +632,21 @@ int main() {
             LIFT_CHECK(lift::logConfig().level == lift::LogLevel::Info);
             StderrTee cap;
             LIFT_CHECK(cap.begin());
-            com_b.dispatch(m.cpu(), call);
+            com_b.dispatch(m.cpu, call);
             const std::string log = cap.finish();
             // ② 默认级别下**不能**出现那行（诊断是 Info；⛔ 不许被顺手升成 Warn 混过 ①）
             lift::logSetLevel("warn");  // 恢复默认
             LIFT_CHECK(lift::logConfig().level == lift::LogLevel::Warn);
             StderrTee quiet;
             LIFT_CHECK(quiet.begin());
-            com_b.dispatch(m.cpu(), call);
+            com_b.dispatch(m.cpu, call);
             const std::string quiet_log = quiet.finish();
-            m.cpu().esp() = saved_esp;
+            m.cpu.esp() = saved_esp;
 
             // ★ 转发没变：两次都真的调到了方法体（返回值 / 计数 / 不停机）
             LIFT_CHECK_EQ_U32(call.result, 0x1111u);
             LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(g_get_value_calls - calls_before), 2u);
-            LIFT_CHECK(m.cpu().running);
+            LIFT_CHECK(m.cpu.running);
             // ★ 判据：`info` 档下那行**逐字**在（名字 + 偏移 + "不是 ComRegistry 建出来的对象"+转发）
             LIFT_CHECK(contains(log, "[shim] com!ITest: "));
             LIFT_CHECK(contains(log, "ITest::GetValue(+0x0)"));
@@ -729,11 +656,11 @@ int main() {
             LIFT_CHECK(!contains(quiet_log, "不是 ComRegistry 建出来的对象"));
 
             // 收尾：两个对象都还回去（不影响后面的用例 / 堆记账）
-            LIFT_CHECK(com_b.release(m.cpu(), obj_b));
-            LIFT_CHECK(com.release(m.cpu(), obj_a));
+            LIFT_CHECK(com_b.release(m.cpu, obj_b));
+            LIFT_CHECK(com.release(m.cpu, obj_a));
             LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(com.objectCount()), 0u);
             LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(com_b.objectCount()), 0u);
-            LIFT_CHECK_EQ_U32(m.heap().bytesInUse(), heap_before);
+            LIFT_CHECK_EQ_U32(m.heap.bytesInUse(), heap_before);
         }
 
         // ---- ⑥ 页外 stub ⇒ dispatch 必须**回落 `methods_.find`**（⛔ 不是"路由表里没有"）----
@@ -748,14 +675,14 @@ int main() {
         {
             // 先登记一条实现过的方法（拿到桩页内的 EA），再把它的 `stub_ea` **直写成页外地址**。
             // `addRuntime` 的幂等分支（已有 stub_ea ⇒ 原样返回）不会重跑"形状断言" ⇒ 这正是夹具形态。
-            lift::ShimDef* raw = m.shims().addRuntime("com", "IBad::Foo", lift::Conv::Stdcall, 1, &shimGetValue);
+            lift::ShimDef* raw = m.shims.addRuntime("com", "IBad::Foo", lift::Conv::Stdcall, 1, &shimGetValue);
             LIFT_CHECK(raw != nullptr);
             if (raw != nullptr) {
                 raw->stub_ea = kOutOfPageStub;
                 const std::vector<lift::ComMethod> bad = {
                     {0u, "Foo", lift::Conv::Stdcall, 0, &shimGetValue},
                 };
-                const std::uint32_t obj = com.createObject(m.cpu(), "IBad", bad);
+                const std::uint32_t obj = com.createObject(m.cpu, "IBad", bad);
                 LIFT_CHECK_NE_U32(obj, 0u);
 
                 lift::ShimCallDef def;
@@ -763,135 +690,97 @@ int main() {
                 def.name = "IBad::Foo";
                 def.stub_ea = kOutOfPageStub;  // ★ 页外（数组必然 miss）
                 lift::ShimCall call;
-                call.cpu = &m.cpu();
+                call.cpu = &m.cpu;
                 call.conv = lift::Conv::Stdcall;
                 call.argc = 1;
                 call.def = &def;
-                const std::uint32_t saved_esp = m.cpu().esp();
-                m.cpu().esp() = m.layout().stack_top - 8u;
-                m.mem().wr32(m.cpu().esp(), 0xFFFFFFFFu);
-                m.mem().wr32(m.cpu().esp() + 4u, obj);  // 真对象 ⇒ 不会走那条 Info 诊断
-                m.cpu().running = true;
-                const std::uint32_t traps_before = m.cpu().shim.unimplemented_calls;
+                const std::uint32_t saved_esp = m.cpu.esp();
+                m.cpu.esp() = m.layout.stack_top - 8u;
+                m.mem.wr32(m.cpu.esp(), 0xFFFFFFFFu);
+                m.mem.wr32(m.cpu.esp() + 4u, obj);  // 真对象 ⇒ 不会走那条 Info 诊断
+                m.cpu.running = true;
+                const std::uint32_t traps_before = m.cpu.shim.unimplemented_calls;
                 const int calls_before = g_get_value_calls;
-                com.dispatch(m.cpu(), call);
-                m.cpu().esp() = saved_esp;
+                com.dispatch(m.cpu, call);
+                m.cpu.esp() = saved_esp;
 
                 LIFT_CHECK_EQ_U32(call.result, 0x1111u);  // fn 真的跑到了（不是 missing 的 0）
                 LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(g_get_value_calls - calls_before), 1u);
-                LIFT_CHECK(m.cpu().running);  // ⛔ 不是 loud trap
-                LIFT_CHECK_EQ_U32(m.cpu().shim.unimplemented_calls, traps_before);  // missing 分支没被走到
-                LIFT_CHECK(com.release(m.cpu(), obj));
-                LIFT_CHECK_EQ_U32(m.heap().bytesInUse(), heap_before);
+                LIFT_CHECK(m.cpu.running);  // ⛔ 不是 loud trap
+                LIFT_CHECK_EQ_U32(m.cpu.shim.unimplemented_calls, traps_before);  // missing 分支没被走到
+                LIFT_CHECK(com.release(m.cpu, obj));
+                LIFT_CHECK_EQ_U32(m.heap.bytesInUse(), heap_before);
             }
         }
     }
 
     // =====================================================================================
-    // ③ GetProcAddress 的通用路径（guest 侧真的走一遍）
+    // ③ GetProcAddress 的通用路径（运行期登记 → 按名字查到 thunk → 按 thunk 直调）
     // =====================================================================================
     {
         g_current_case = "getprocaddress-runtime-export";
-        lift::Machine m;
-        std::string err;
-        const std::uint32_t mod_ea = kDataEa;
-        const std::uint32_t proc_ea = kDataEa + 0x20u;
-
-        Asm a;
-        a.pushImm(mod_ea);                                  // LoadLibraryA("DDRAW.DLL")
-        a.callRel(kCodeEa, kProcStubEa);
-        a.pushImm(proc_ea);                                 // lpProcName
-        a.pushEax();                                        // hModule
-        a.callRel(kCodeEa, kProcStubEa + 4u);               // eax = DirectDrawCreate 的 thunk
-        a.pushImm(0);                                       // pUnkOuter
-        a.pushImm(0);                                       // lplpDD
-        a.pushImm(0x1234u);                                 // lpGUID（不透明值，只看它被送到 shim）
-        a.callEax();                                        // ★ 动态导出：call eax
-        a.ret();
-
-        // boot 里先 configureStubPage ⇒ 下面的 addRuntime 才有桩页可用
-        LIFT_CHECK(boot(m, a, kCodeEa, &err));
-        lift::registerProcessShims(m.shims());
-        LIFT_CHECK(hook(m, "kernel32", "LoadLibraryA", kProcStubEa));
-        LIFT_CHECK(hook(m, "kernel32", "GetProcAddress", kProcStubEa + 4u));
+        lift_fixture::Bare m;
+        LIFT_CHECK(m.ok);
+        if (!m.ok) return finish("mechanism");
+        // 先 configureStubPage ⇒ 下面的 addRuntime 才有桩页可用
+        m.shims.configureStubPage(kStubPage, kStubSlots);
+        lift::registerProcessShims(m.shims);
+        const std::uint32_t mod_ea = m.cstr("DDRAW.DLL");
+        const std::uint32_t proc_ea = m.cstr("DirectDrawCreate");
 
         // 运行期登记一个"导出"（真链路上这是 ddraw.cpp 自己 addRuntime 的东西）
-        lift::ShimDef* exp = m.shims().addRuntime("ddraw", "DirectDrawCreate", lift::Conv::Stdcall, 3,
+        lift::ShimDef* exp = m.shims.addRuntime("ddraw", "DirectDrawCreate", lift::Conv::Stdcall, 3,
                                                  &shimDirectDrawCreate);
         LIFT_CHECK(exp != nullptr);
-        if (exp) {
-            LIFT_CHECK_NE_U32(exp->stub_ea, 0u);
-            m.cache().installShim(exp->stub_ea, exp->id);  // 裸 addRuntime 的调用方负责装块
-        }
+        if (exp == nullptr) return finish("mechanism");
+        LIFT_CHECK_NE_U32(exp->stub_ea, 0u);
+        const std::uint32_t thunk_ea = exp->stub_ea;
         // 同一模块键的**另一个**名字不存在 ⇒ 127（模块认得、导出没有）
-        LIFT_CHECK(m.shims().find("ddraw", "Nope") == nullptr);
+        LIFT_CHECK(m.shims.find("ddraw", "Nope") == nullptr);
 
-        LIFT_CHECK(putString(m, mod_ea, "DDRAW.DLL", &err));
-        LIFT_CHECK(putString(m, proc_ea, "DirectDrawCreate", &err));
-        m.cpu().eip = kCodeEa;
-        const lift::RunResult r = run(m);
-        LIFT_CHECK(r.reason == lift::StopReason::UntilEa);
-        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(g_ddraw_calls), 1u);  // ★ 运行期导出真的被调到了
-        LIFT_CHECK_EQ_U32(g_ddraw_guid, 0x1234u);                          // 参数按 stdcall 顺序送到
-        LIFT_CHECK_EQ_U32(m.cpu().eax(), 0x88760000u);
-        LIFT_CHECK_EQ_U32(m.cpu().shim.last_error, 0u);  // 成功路径不该改 GetLastError
+        // 旧的"guest 代码连调三条"的直调等价物：
+        //   LoadLibraryA → GetProcAddress → `call eax`（thunk）
+        const std::uint32_t hmod = m.invoke("kernel32", "LoadLibraryA", {mod_ea});
+        LIFT_CHECK_NE_U32(hmod, 0u);
+        const std::uint32_t resolved = m.invoke("kernel32", "GetProcAddress", {hmod, proc_ea});
+        LIFT_CHECK_EQ_U32(resolved, thunk_ea);  // = addRuntime 发的那个桩 EA
+        // ★ 动态导出真的被调到了：参数顺序 / 返回值 / 记录
+        //   （DirectDrawCreate(lpGUID, lplpDD, pUnkOuter) —— 旧的 guest 代码最后压 lpGUID
+        //    ⇒ 它是**第 0 个**栈参数；直调按源码顺序给。）
+        LIFT_CHECK_EQ_U32(invokeStub(m, resolved, {0x1234u, 0u, 0u}), 0x88760000u);
+        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(g_ddraw_calls), 1u);
+        LIFT_CHECK_EQ_U32(g_ddraw_guid, 0x1234u);  // 参数按 stdcall 顺序送到（lpGUID 是第 3 个实参）
+        LIFT_CHECK_EQ_U32(m.cpu.eax(), 0x88760000u);
+        LIFT_CHECK_EQ_U32(m.cpu.shim.last_error, 0u);  // 成功路径不该改 GetLastError
     }
 
     // ---- ③b：句柄认得、但模块没有这个导出 ⇒ 0 + 127 ----
     {
         g_current_case = "getprocaddress-proc-not-found";
-        lift::Machine m;
-        std::string err;
-        const std::uint32_t mod_ea = kDataEa;
-        const std::uint32_t proc_ea = kDataEa + 0x20u;
-        Asm a;
-        a.pushImm(mod_ea);
-        a.callRel(kCodeEa, kProcStubEa);
-        a.pushImm(proc_ea);
-        a.pushEax();
-        a.callRel(kCodeEa, kProcStubEa + 4u);
-        a.ret();
-
-        LIFT_CHECK(m.initBare(&err));
-        LIFT_CHECK(m.prepareStack(&err));
-        m.shims().configureStubPage(kStubPage, kStubSlots);
-        lift::registerProcessShims(m.shims());
-        LIFT_CHECK(hook(m, "kernel32", "LoadLibraryA", kProcStubEa));
-        LIFT_CHECK(hook(m, "kernel32", "GetProcAddress", kProcStubEa + 4u));
-        LIFT_CHECK(putString(m, mod_ea, "DDRAW.DLL", &err));
-        LIFT_CHECK(putString(m, proc_ea, "NotAnExport", &err));
-        LIFT_CHECK(m.placeCode(kCodeEa, a.b.data(), a.b.size(), &err));
-        m.cpu().eip = kCodeEa;
-        const lift::RunResult r = run(m);
-        LIFT_CHECK(r.reason == lift::StopReason::UntilEa);
-        LIFT_CHECK_EQ_U32(m.cpu().eax(), 0u);
-        LIFT_CHECK_EQ_U32(m.cpu().shim.last_error, 127u);  // ERROR_PROC_NOT_FOUND
+        lift_fixture::Bare m;
+        LIFT_CHECK(m.ok);
+        if (!m.ok) return finish("mechanism");
+        m.shims.configureStubPage(kStubPage, kStubSlots);
+        lift::registerProcessShims(m.shims);
+        const std::uint32_t mod_ea = m.cstr("DDRAW.DLL");
+        const std::uint32_t proc_ea = m.cstr("NotAnExport");
+        const std::uint32_t hmod = m.invoke("kernel32", "LoadLibraryA", {mod_ea});
+        LIFT_CHECK_NE_U32(hmod, 0u);
+        LIFT_CHECK_EQ_U32(m.invoke("kernel32", "GetProcAddress", {hmod, proc_ea}), 0u);
+        LIFT_CHECK_EQ_U32(m.cpu.shim.last_error, 127u);  // ERROR_PROC_NOT_FOUND
     }
 
     // ---- ③c：句柄不认得 ⇒ 0 + 126（与"没有这个导出"分开）----
     {
         g_current_case = "getprocaddress-bad-handle";
-        lift::Machine m;
-        std::string err;
-        const std::uint32_t proc_ea = kDataEa;
-        Asm a;
-        a.pushImm(proc_ea);
-        a.pushImm(0x00DEAD00u);  // 不是任何模块句柄
-        a.callRel(kCodeEa, kProcStubEa + 4u);
-        a.ret();
-
-        LIFT_CHECK(m.initBare(&err));
-        LIFT_CHECK(m.prepareStack(&err));
-        m.shims().configureStubPage(kStubPage, kStubSlots);
-        lift::registerProcessShims(m.shims());
-        LIFT_CHECK(hook(m, "kernel32", "GetProcAddress", kProcStubEa + 4u));
-        LIFT_CHECK(putString(m, proc_ea, "DirectDrawCreate", &err));
-        LIFT_CHECK(m.placeCode(kCodeEa, a.b.data(), a.b.size(), &err));
-        m.cpu().eip = kCodeEa;
-        const lift::RunResult r = run(m);
-        LIFT_CHECK(r.reason == lift::StopReason::UntilEa);
-        LIFT_CHECK_EQ_U32(m.cpu().eax(), 0u);
-        LIFT_CHECK_EQ_U32(m.cpu().shim.last_error, 126u);  // ERROR_MOD_NOT_FOUND
+        lift_fixture::Bare m;
+        LIFT_CHECK(m.ok);
+        if (!m.ok) return finish("mechanism");
+        m.shims.configureStubPage(kStubPage, kStubSlots);
+        lift::registerProcessShims(m.shims);
+        const std::uint32_t proc_ea = m.cstr("DirectDrawCreate");
+        LIFT_CHECK_EQ_U32(m.invoke("kernel32", "GetProcAddress", {0x00DEAD00u, proc_ea}), 0u);
+        LIFT_CHECK_EQ_U32(m.cpu.shim.last_error, 126u);  // ERROR_MOD_NOT_FOUND
     }
 
     // ---- ③d：AGERC 没有镜像 ⇒ 按**真实模型**失败（⛔ 不假装成功）----
@@ -900,45 +789,23 @@ int main() {
     //   真实的"有镜像 ⇒ 同一 base / thunk / _GetInstance=base"由 tests/agerc_module.cpp 覆盖。
     {
         g_current_case = "getprocaddress-agerc-no-image";
-        lift::Machine m;
-        std::string err;
-        const std::uint32_t mod_ea = kDataEa;
-        const std::uint32_t proc_ea = kDataEa + 0x20u;
-
-        LIFT_CHECK(m.initBare(&err));
-        LIFT_CHECK(m.prepareStack(&err));
-        m.shims().configureStubPage(kStubPage, kStubSlots);
-        lift::registerProcessShims(m.shims());
-        lift::registerAgercShims(m.shims());  // 三个导出登记了也没用：镜像不在就装不上
-        LIFT_CHECK(hook(m, "kernel32", "LoadLibraryA", kProcStubEa));
-        LIFT_CHECK(hook(m, "kernel32", "GetProcAddress", kProcStubEa + 4u));
-        LIFT_CHECK(putString(m, mod_ea, "AGERC.DLL", &err));
-        LIFT_CHECK(putString(m, proc_ea, "_GetInstance@0", &err));
+        lift_fixture::Bare m;
+        LIFT_CHECK(m.ok);
+        if (!m.ok) return finish("mechanism");
+        m.shims.configureStubPage(kStubPage, kStubSlots);
+        lift::registerProcessShims(m.shims);
+        lift::registerAgercShims(m.shims);  // 三个导出登记了也没用：镜像不在就装不上
+        const std::uint32_t mod_ea = m.cstr("AGERC.DLL");
+        const std::uint32_t proc_ea = m.cstr("_GetInstance@0");
 
         // ① LoadLibraryA("AGERC.DLL") ⇒ 0 + ERROR_MOD_NOT_FOUND
-        Asm a;
-        a.pushImm(mod_ea);
-        a.callRel(kCodeEa, kProcStubEa);
-        a.ret();
-        LIFT_CHECK(m.placeCode(kCodeEa, a.b.data(), a.b.size(), &err));
-        m.cpu().eip = kCodeEa;
-        LIFT_CHECK(run(m).reason == lift::StopReason::UntilEa);
-        LIFT_CHECK_EQ_U32(m.cpu().eax(), 0u);
-        LIFT_CHECK_EQ_U32(m.cpu().shim.last_error, 126u);
-        LIFT_CHECK(!m.cpu().shim.agerc_loaded);
+        LIFT_CHECK_EQ_U32(m.invoke("kernel32", "LoadLibraryA", {mod_ea}), 0u);
+        LIFT_CHECK_EQ_U32(m.cpu.shim.last_error, 126u);
+        LIFT_CHECK(!m.cpu.shim.agerc_loaded);
 
         // ② GetProcAddress(0, "_GetInstance@0") ⇒ 0 + 126（句柄不认得）
-        Asm b;
-        b.pushImm(proc_ea);
-        b.pushImm(0u);
-        b.callRel(kCodeEa + kCodeStride, kProcStubEa + 4u);
-        b.ret();
-        LIFT_CHECK(m.placeCode(kCodeEa + kCodeStride, b.b.data(), b.b.size(), &err));
-        reprimeStack(m);
-        m.cpu().eip = kCodeEa + kCodeStride;
-        LIFT_CHECK(run(m).reason == lift::StopReason::UntilEa);
-        LIFT_CHECK_EQ_U32(m.cpu().eax(), 0u);
-        LIFT_CHECK_EQ_U32(m.cpu().shim.last_error, 126u);
+        LIFT_CHECK_EQ_U32(m.invoke("kernel32", "GetProcAddress", {0u, proc_ea}), 0u);
+        LIFT_CHECK_EQ_U32(m.cpu.shim.last_error, 126u);
     }
 
     // ---- ④ 句柄表：**下标查找的语义**（值 = kFirst + kStep*下标；槽位只增不减）----
@@ -1104,25 +971,16 @@ int main() {
     }
 
     // =====================================================================================
-    // ⑤ 退出码映射：`main` 的兜底（`exitCodeForRun`）必须把两个新停机原因判成非 0
-    //   ★ 这是**映射级**判据，不是端到端进程退出码：真黑盒要能从 CLI 造出 OOM，而兄弟单已裁
-    //     "⛔ 不把夹具造 OOM 做成产品参数"。`main.cpp` 的出口就是调用这个函数 ⇒ 构造即保证。
+    // ⑤ 退出码映射（**删了**，2026-12-10 / 2B-D）
+    //   ★ 原判据：`RunResult`（ResourceExhausted / Trap / Stopped）+ `stopReasonName` +
+    //     `exitCodeForRun` ⇒ 2 / 0。这四个符号**全部在 `interp/machine.h`**（解释器，批次 4 整体删）
+    //     ⇒ 本文件不能再 include 它。
+    //   ★ 没有搬成 AOT 版：纯判据要调 `aotStopOk`，它拉进 `aot_run.cpp` → `aot_host.cpp` →
+    //     `aot_dispatch.cpp` / `call_diag.cpp`（那两份要各自的生成表 `lift_table.inc`）⇒ 为了
+    //     一条映射级断言在一个机制夹具里造一棵 AOT 生成树，成本与判据不成比例。
+    //   ⇒ 覆盖缺口登记在交付报告（`stop_kind` 的**置位面**仍由上面的 COM trap 用例逐字段钉住；
+    //     `HostStopKind → AotStop` 的映射只在 AOT run loop 里被消费）。
     // =====================================================================================
-    {
-        g_current_case = "exit-code-for-run";
-        lift::RunResult r;
-        r.reason = lift::StopReason::ResourceExhausted;
-        LIFT_CHECK(!r.ok());
-        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(lift::exitCodeForRun(r)), 2u);
-        LIFT_CHECK(std::string(lift::stopReasonName(r.reason)) == "resource-exhausted");
-        r.reason = lift::StopReason::Trap;
-        LIFT_CHECK(!r.ok());
-        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(lift::exitCodeForRun(r)), 2u);
-        LIFT_CHECK(std::string(lift::stopReasonName(r.reason)) == "unimplemented-slot");
-        r.reason = lift::StopReason::Stopped;
-        LIFT_CHECK(r.ok());
-        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(lift::exitCodeForRun(r)), 0u);
-    }
 
     return finish("mechanism");
 }

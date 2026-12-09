@@ -17,8 +17,9 @@
 //   ⑨ **六平面裁剪**（偏差 #5）：远平面 / 左 / 右 / 上 / 下平面外的三角形一个像素都不写，
 //      完全在内的三角形像素不变；预变换（XYZRHW）顶点按视口矩形裁 x/y。
 //
-// ★ 所有方法调用都从 **guest 代码** 经 vtable 调（`mov eax,[vtbl]; push …; call [eax+off]`），
-//   测的是"guest 可见的设备"，不是宿主直接调函数。
+// ★ 所有方法调用都按 guest 的 vtable 语义走：**读 `obj[0]` 的 vtable 槽 → 按桩 EA 直调**
+//   （`Fixture::method`；2B-D：解释器退役后不再生成/执行 guest 字节）。测的仍是"guest 可见的设备"
+//   （vtable 字节 / 对象头 / refcount / 状态块），不是宿主直接调某个 C++ 函数。
 // ★ **两条臂**（`REQ-01M7A74YG08R65NJBFXF7DEJDK`：CPU 光栅已删）：
 //   · 缺省（`d3d9-pipeline`）：①②⑧ 的状态/配对/快照合同 + 绑定生命周期 + 拒绝类合同（不读像素）；
 //   · `--gpu`（`d3d9-pipeline-gpu`，真 GPU 后端 + 读回）：③⑤⑥⑦ 里**保留**的像素断言
@@ -45,22 +46,19 @@
 #include "win32-obj/d3d9.h"
 #include "win32-obj/d3d9_pipeline.h"
 #include "core/log.h"
-#include "interp/machine.h"
+#include "fake_x86.h"
 #include "win32-obj/math.h"  // `perspectiveFovLH` / `toD3DLayout`（用例里要"真的透视矩阵"，⛔ 不手抄 16 个数）
 #include "core/surface.h"
 #include "win32-shim/register.h"
 
 namespace {
 
-constexpr std::uint32_t kCodeBase = 0x00401000u;
-constexpr std::uint32_t kCodeStride = 0x1000u;
 constexpr std::uint32_t kDataBase = 0x00420000u;
 constexpr std::uint32_t kDataStride = 0x1000u;
 constexpr std::uint32_t kStubPage = 0x7FF80000u;
 constexpr std::uint32_t kStubSlots = 0x1000u;
 constexpr std::uint32_t kProcDirect3DCreate9 = 0x7FF81000u;
 constexpr std::uint32_t kProcD3DXCreateTexture = 0x7FF81040u;
-constexpr std::uint32_t kSentinel = 0xFFFFFFFFu;
 constexpr std::uint32_t kFixtureHeapBytes = 0x00100000u;
 
 // ---- stderr **tee**（"默认级别能看见告警"的判据用；形态照 `tests/dsound.cpp`）----
@@ -152,22 +150,10 @@ std::size_t countOccurrences(const std::string& hay, const std::string& needle) 
     return n;
 }
 
-// 运行摘要 → 字符串（`dumpRunSummary` 写 `std::FILE*`）
-std::string captureRunSummary(lift::Machine& m) {
-    std::FILE* tmp = std::tmpfile();
-    if (!tmp) return {};
-    lift::RunResult rr;
-    rr.reason = lift::StopReason::UntilEa;  // 不打印"最近执行的指令"块
-    m.dumpRunSummary(rr, tmp);
-    std::fflush(tmp);
-    std::fseek(tmp, 0, SEEK_SET);
-    std::string out;
-    char buf[4096];
-    std::size_t n = 0;
-    while ((n = std::fread(buf, 1, sizeof(buf), tmp)) > 0) out.append(buf, n);
-    std::fclose(tmp);
-    return out;
-}
+// ★ 2B-D：这里原来有一个 `captureRunSummary(lift::Machine&)`（`m.dumpRunSummary`）。
+//   **删了**：运行摘要的打印器只在解释器 `Machine::dumpRunSummary`（`interp/machine.cpp`，批次 4 删）。
+//   `pipe-warn` 那行因此没有可调用的纯入口 ⇒ 判据退到 **`pipeWarnCounts()`**（那行读的同一份计数，
+//   产品 API、两条臂共用）。缺口登记在交付报告（AOT 摘要没有 `pipe-warn` 行）。
 
 // 设备槽偏移（★ 见 shims/d3d9.cpp 的方法表注释：每条都有 `.lst` 站点或明说未取证）
 constexpr std::uint32_t kOffPresent = 0x44u;
@@ -217,74 +203,47 @@ constexpr std::uint32_t kFvfXyzDiffuse = 0x0042u;              // D3DFVF_XYZ | D
 constexpr std::uint32_t kFvfXyzRhwDiffuse = 0x0044u;           // D3DFVF_XYZRHW | D3DFVF_DIFFUSE
 constexpr std::uint32_t kFvfXyzRhwDiffuseTex1 = 0x0144u;       // + TEX1
 
-struct Asm {
-    std::vector<std::uint8_t> b;
-
-    std::uint32_t ea(std::uint32_t base) const { return base + static_cast<std::uint32_t>(b.size()); }
-    void u8(std::uint8_t v) { b.push_back(v); }
-    void u32(std::uint32_t v) {
-        for (int i = 0; i < 4; ++i) u8(static_cast<std::uint8_t>((v >> (8 * i)) & 0xFF));
-    }
-    void pushImm(std::uint32_t v) {
-        u8(0x68);
-        u32(v);
-    }
-    void movEaxImm(std::uint32_t v) {
-        u8(0xB8);
-        u32(v);
-    }
-    void movEaxMem(std::uint32_t ea) {  // mov eax, [imm32]
-        u8(0xA1);
-        u32(ea);
-    }
-    void callRel(std::uint32_t base, std::uint32_t target) {
-        const std::uint32_t at = ea(base);
-        u8(0xE8);
-        u32(static_cast<std::uint32_t>(static_cast<std::int32_t>(target - (at + 5))));
-    }
-    void callMemEaxDisp8(std::uint8_t d) {
-        u8(0xFF);
-        u8(0x50);
-        u8(d);
-    }
-    void callMemEaxDisp32(std::uint32_t d) {
-        u8(0xFF);
-        u8(0x90);
-        u32(d);
-    }
-    void ret() { u8(0xC3); }
-};
-
 struct Fixture {
-    lift::Machine m;
+    lift_fixture::Bare m;
     std::string err;
-    std::uint32_t code_ea = kCodeBase;
     std::uint32_t data_ea = kDataBase;
 
     bool boot() {
-        if (!m.initBare(&err)) return false;
-        if (!m.prepareStack(&err)) return false;
-        if (!m.heap().init(&m.mem(), m.layout().heap_base, kFixtureHeapBytes)) return false;
-        m.shims().configureStubPage(kStubPage, kStubSlots);
-        lift::registerD3D9Shims(m.shims());
-        lift::registerD3DX9Shims(m.shims());
+        if (!m.ok) {
+            err = m.err;
+            return false;
+        }
+        // ★ 产品装配（`Machine::init` / `wire()`）会做的三件事，bare 夹具必须显式补：
+        //   ① `SurfaceArena` ② guest 堆 ③ `ComRegistry`（图形 shim 全走 COM 对象）。
+        if (!m.initSurfaces() || !m.initHeap(kFixtureHeapBytes)) {
+            err = m.err;
+            return false;
+        }
+        m.initCom();
+        m.shims.configureStubPage(kStubPage, kStubSlots);
+        lift::registerD3D9Shims(m.shims);
+        lift::registerD3DX9Shims(m.shims);
         if (!fixStub("d3d9", "Direct3DCreate9", kProcDirect3DCreate9)) return false;
         if (!fixStub("d3dx9_43", "D3DXCreateTexture", kProcD3DXCreateTexture)) return false;
         return true;
     }
 
+    // 导出桩：给**固定 EA**（旧夹具按 `call rel32` 调；直调夹具按同一个 EA 调）。
+    // ⛔ 不再 `installShim`（块缓存随解释器退役）；`byStubEa` 就是宿主侧的可调用判据。
     bool fixStub(const char* module, const char* name, std::uint32_t ea) {
-        lift::ShimDef* d = m.shims().findMutable(module, name);
+        lift::ShimDef* d = m.shims.findMutable(module, name);
         if (!d) return false;
         d->stub_ea = ea;
-        m.cache().installShim(ea, d->id);
         return true;
     }
 
     std::uint32_t placeData(const void* p, std::size_t n) {
         const std::uint32_t ea = data_ea;
         const std::uint32_t aligned = (static_cast<std::uint32_t>(n) + 15u) & ~15u;
-        if (!m.placeData(ea, p, n, &err)) return 0;
+        if (!m.placeData(ea, p, n)) {
+            err = m.err;
+            return 0;
+        }
         data_ea += (aligned < kDataStride) ? aligned : kDataStride;
         return ea;
     }
@@ -292,48 +251,38 @@ struct Fixture {
     std::uint32_t placeBytes(const std::vector<std::uint8_t>& v) { return placeData(v.data(), v.size()); }
     std::uint32_t placeFloats(const std::vector<float>& v) { return placeData(v.data(), v.size() * sizeof(float)); }
 
-    std::uint32_t runAsmRaw(Asm& a, lift::RunResult* out) {
-        const std::uint32_t ea = code_ea;
-        if (!m.placeCode(ea, a.b.data(), a.b.size(), &err)) return 0;
-        code_ea += kCodeStride;
-        m.cpu().eip = ea;
-        m.cpu().esp() = m.layout().stack_top - 4u;
-        m.mem().wr32(m.cpu().esp(), kSentinel);
-        m.cpu().running = true;
-        lift::RunOptions o;
-        o.until_ea = kSentinel;
-        o.max_insns = 200000;
-        const lift::RunResult r = m.run(o);
-        if (out) *out = r;
-        if (r.reason == lift::StopReason::UntilEa) return m.cpu().eax();
-        // ★ 白名单 = "调用返回了 EAX"（不是"成功"）；新增原因必须在内，见 tests/d3dx9.cpp 同款注释。
-        return r.reason == lift::StopReason::Stopped || r.reason == lift::StopReason::Unimplemented ||
-                       r.reason == lift::StopReason::Trap || r.reason == lift::StopReason::ResourceExhausted
-                   ? m.cpu().eax()
-                   : 0;
+    // 直调前按"一轮 run 的起点"重置（本夹具没有 run loop；判响亮停读 `cpu.running` / `stop_kind`）。
+    // ★ 覆盖账本（`gpuCoverage()`）的观察面就是"一轮"：旧 `Machine::run` 开头跑
+    //   `d3d9::gpuCoverageReset()` ⇒ 这里每次直调前调**同一个产品函数**（⛔ 不在测试里重算）。
+    std::uint32_t callEa(std::uint32_t stub_ea, const std::vector<std::uint32_t>& args) {
+        lift::d3d9::gpuCoverageReset();
+        m.cpu.running = true;
+        m.cpu.stop_kind = lift::HostStopKind::None;
+        const std::uint32_t ret = m.invokeEaV(stub_ea, args);
+        // ★ 复审 F6（夹具的**防假绿**，不是产品判据）：夹具侧失败（桩 EA 没登记 / stdcall argc
+        //   不符 / def id 不存在）只会置 `ok=false` 并返回 0 ⇒ 若某步**期望正好是 0** 就会静默通过。
+        //   ⚠ 负向用例不受影响：它们期望的是 **shim 返回值**（kFail / 0 / INVALIDCALL），那些路径
+        //   `ok` 仍为 true。`ok` 是粘性的 ⇒ 一次夹具失败会在后续每次直调上重复报（可接受，更响）。
+        LIFT_CHECK(m.ok);
+        return ret;
     }
-    std::uint32_t runAsm(Asm& a) { return runAsmRaw(a, nullptr); }
 
-    // guest 侧的 COM 调用：`mov eax,[vtbl]; push args…; push obj; call [eax+off]`
+    // guest 侧的 COM 调用 `mov eax,[vtbl]; push args…; push obj; call [eax+off]` 的直调等价物：
+    // **读槽拿桩 EA** → 直调（参数 = `this` + args，源码顺序）。⛔ 不生成机器码。
     std::uint32_t method(std::uint32_t obj, std::uint32_t offset, const std::vector<std::uint32_t>& args) {
-        const std::uint32_t vtbl = m.mem().rd32(obj);
-        Asm a;
-        a.movEaxImm(vtbl);
-        for (std::size_t i = args.size(); i > 0; --i) a.pushImm(args[i - 1]);
-        a.pushImm(obj);
-        if (offset <= 0x7Fu) a.callMemEaxDisp8(static_cast<std::uint8_t>(offset));
-        else a.callMemEaxDisp32(offset);
-        a.ret();
-        return runAsm(a);
+        const std::uint32_t vtbl = m.mem.rd32(obj);
+        const std::uint32_t slot = m.mem.rd32(vtbl + offset);
+        std::vector<std::uint32_t> all;
+        all.push_back(obj);
+        all.insert(all.end(), args.begin(), args.end());
+        return callEa(slot, all);
     }
 
-    std::uint32_t createDirect3D() {
-        Asm a;
-        a.pushImm(lift::d3d9::kSdkVersion);
-        a.callRel(code_ea, kProcDirect3DCreate9);
-        a.ret();
-        return runAsm(a);
-    }
+    // 未实现的槽（`comUnsupported`）登记 argc=0（trap 之后机器就停，栈不需要平衡）⇒ 跳过 argc 校验。
+    // ★ 复审 F4：本文件没有"未实现槽 trap"用例（trap 判据在 `tests/d3d9.cpp` / `tests/d3dx9.cpp` 的
+    //   同名夹具里），这里原先那份 `methodTrap` **零调用** ⇒ 删掉（不要留下测不到的死夹具）。
+
+    std::uint32_t createDirect3D() { return callEa(kProcDirect3DCreate9, {lift::d3d9::kSdkVersion}); }
 
     struct Device {
         std::uint32_t object = 0;
@@ -360,12 +309,12 @@ struct Fixture {
         const std::uint32_t out_ea = placeU32(0u);
         const std::uint32_t hr = method(d3d9_obj, 0x40u, {0u, 1u, 0x00001234u, 0x44u, pp_ea, out_ea});
         LIFT_CHECK_EQ_U32(hr, lift::d3d9::kOk);
-        out->object = m.mem().rd32(out_ea);
+        out->object = m.mem.rd32(out_ea);
         LIFT_CHECK_NE_U32(out->object, 0u);
         if (out->object == 0) return false;
-        out->state = m.cpu().com->userOf(out->object);
+        out->state = m.cpu.com->userOf(out->object);
         std::string why;
-        if (!lift::d3d9::deviceInfoOfState(m.cpu(), out->state, &out->info, &why)) {
+        if (!lift::d3d9::deviceInfoOfState(m.cpu, out->state, &out->info, &why)) {
             lift_test::failf(__FILE__, __LINE__, "deviceInfoOfState 失败：%s", why.c_str());
             return false;
         }
@@ -378,19 +327,10 @@ struct Fixture {
     std::uint32_t createTexture(std::uint32_t device, std::uint32_t w, std::uint32_t h, std::uint32_t format,
                                 std::uint32_t* out_obj, std::uint32_t usage = 0u) {
         const std::uint32_t out_ea = placeU32(0xDEADBEEFu);
-        Asm a;
-        a.pushImm(out_ea);
-        a.pushImm(0u);          // Pool
-        a.pushImm(format);      // Format
-        a.pushImm(usage);       // Usage
-        a.pushImm(1u);          // MipLevels
-        a.pushImm(h);
-        a.pushImm(w);
-        a.pushImm(device);
-        a.callRel(code_ea, kProcD3DXCreateTexture);
-        a.ret();
-        const std::uint32_t hr = runAsm(a);
-        if (out_obj) *out_obj = m.mem().rd32(out_ea);
+        // D3DXCreateTexture(device, w, h, 1, Usage, format, Pool=0, &out)：按源码顺序给。
+        const std::uint32_t hr =
+            callEa(kProcD3DXCreateTexture, {device, w, h, 1u, usage, format, 0u, out_ea});
+        if (out_obj) *out_obj = m.mem.rd32(out_ea);
         return hr;
     }
 
@@ -403,7 +343,7 @@ struct Fixture {
     std::uint32_t getRs(std::uint32_t state) {
         const std::uint32_t out_ea = placeU32(0xDEADBEEFu);
         const std::uint32_t hr = method(device.object, kOffGetRenderState, {state, out_ea});
-        return hr == 0u ? m.mem().rd32(out_ea) : 0xDEADBEEFu;
+        return hr == 0u ? m.mem.rd32(out_ea) : 0xDEADBEEFu;
     }
     std::uint32_t setFvf(std::uint32_t fvf) { return method(device.object, kOffSetFVF, {fvf}); }
     std::uint32_t setSampler(std::uint32_t stage, std::uint32_t type, std::uint32_t value) {
@@ -432,7 +372,7 @@ struct Fixture {
         const std::vector<std::uint8_t> vp(24u, 0xEEu);
         const std::uint32_t ea = placeBytes(vp);
         const std::uint32_t hr = method(device.object, kOffGetViewport, {ea});
-        for (int i = 0; i < 4; ++i) xywh[i] = m.mem().rd32(ea + static_cast<std::uint32_t>(i) * 4u);
+        for (int i = 0; i < 4; ++i) xywh[i] = m.mem.rd32(ea + static_cast<std::uint32_t>(i) * 4u);
         return hr;
     }
     std::uint32_t setTexture(std::uint32_t stage, std::uint32_t tex) {
@@ -448,7 +388,7 @@ struct Fixture {
         const std::uint32_t hr = method(device.object, kOffGetTransform, {state, buf});
         out->assign(16, 0.0f);
         for (unsigned i = 0; i < 16; ++i) {
-            std::uint32_t bits = m.mem().rd32(buf + i * 4u);
+            std::uint32_t bits = m.mem.rd32(buf + i * 4u);
             float f = 0.0f;
             std::memcpy(&f, &bits, sizeof(f));
             (*out)[i] = f;
@@ -476,20 +416,20 @@ struct Fixture {
     std::uint32_t createVertexBuffer(std::uint32_t length, std::uint32_t fvf, std::uint32_t* out_obj) {
         const std::uint32_t out_ea = placeU32(0xDEADBEEFu);
         const std::uint32_t hr = method(device.object, kOffCreateVertexBuffer, {length, 8u, fvf, 1u, out_ea, 0u});
-        if (out_obj) *out_obj = m.mem().rd32(out_ea);
+        if (out_obj) *out_obj = m.mem.rd32(out_ea);
         return hr;
     }
     // CreateIndexBuffer(this, Length, Usage, Format(101=INDEX16), Pool, ppIB, pSharedHandle=0)
     std::uint32_t createIndexBuffer(std::uint32_t length, std::uint32_t format, std::uint32_t* out_obj) {
         const std::uint32_t out_ea = placeU32(0xDEADBEEFu);
         const std::uint32_t hr = method(device.object, kOffCreateIndexBuffer, {length, 8u, format, 1u, out_ea, 0u});
-        if (out_obj) *out_obj = m.mem().rd32(out_ea);
+        if (out_obj) *out_obj = m.mem.rd32(out_ea);
         return hr;
     }
     std::uint32_t lockBuffer(std::uint32_t obj, std::uint32_t* data_ea) {
         const std::uint32_t out_ea = placeU32(0u);
         const std::uint32_t hr = method(obj, kOffVertexBufferLock, {0u, 0u, out_ea, 0u});
-        if (data_ea) *data_ea = m.mem().rd32(out_ea);
+        if (data_ea) *data_ea = m.mem.rd32(out_ea);
         return hr;
     }
     std::uint32_t unlockBuffer(std::uint32_t obj) { return method(obj, kOffVertexBufferUnlock, {}); }
@@ -500,7 +440,7 @@ struct Fixture {
     std::uint32_t setIndices(std::uint32_t ib) { return method(device.object, kOffSetIndices, {ib}); }
 
     std::uint32_t pixelAt(int x, int y) {
-        return m.mem().rd32(device.info.arena + static_cast<std::uint32_t>(y) * device.info.pitch +
+        return m.mem.rd32(device.info.arena + static_cast<std::uint32_t>(y) * device.info.pitch +
                             static_cast<std::uint32_t>(x) * 4u);
     }
 
@@ -574,15 +514,18 @@ struct Rig {
         return f.device.object != 0;
     }
     // 真 GPU 臂（CPU 光栅已删 ⇒ 要画像素的用例必须接后端；否则 Draw 一律 INVALIDCALL）
+    // ★ 2B-D：`GpuArm` 只吃 `SurfaceArena&`；接后端是夹具自己的 `setGpuRaster`（与 `Machine` 同一条）。
     bool upGpu(std::string* why) {
         if (!up()) {
             if (why) *why = "夹具启动失败";
             return false;
         }
-        return arm.attach(f.m, f.device.info.arena, why);
+        if (!arm.attach(f.m.surfaces(), f.device.info.arena, why)) return false;
+        f.m.setGpuRaster(arm.raster());
+        return true;
     }
     // 读像素前的**唯一**入口（Draw 只入队）
-    bool syncPixel(std::string* why) { return arm.sync(f.m, why); }
+    bool syncPixel(std::string* why) { return arm.sync(f.m.surfaces(), why); }
 };
 
 constexpr std::uint32_t kClearColor = 0xFF102030u;  // 清屏色（X8R8G8B8 ⇒ 存成 0x00102030）
@@ -595,7 +538,7 @@ bool bitIsSet(const lift::d3d9::PipelineInfo& pi, std::uint32_t bit) {
 }
 bool deviceInfoBit(Fixture& f, std::uint32_t bit) {
     lift::d3d9::PipelineInfo pi;
-    if (!lift::d3d9::pipelineInfoOfDevice(f.m.cpu(), f.device.state, &pi, nullptr)) return false;
+    if (!lift::d3d9::pipelineInfoOfDevice(f.m.cpu, f.device.state, &pi, nullptr)) return false;
     return bitIsSet(pi, bit);
 }
 
@@ -641,7 +584,7 @@ void caseTransformRoundtrip() {
     LIFT_CHECK_EQ_U32(r.f.setFvf(kFvfXyzRhwDiffuse), 0u);
     const std::uint32_t fvf_out = r.f.placeU32(0xDEADBEEFu);
     LIFT_CHECK_EQ_U32(r.f.method(r.f.device.object, 0x168u, {fvf_out}), 0u);
-    LIFT_CHECK_EQ_U32(r.f.m.mem().rd32(fvf_out), kFvfXyzRhwDiffuse);
+    LIFT_CHECK_EQ_U32(r.f.m.mem.rd32(fvf_out), kFvfXyzRhwDiffuse);
     // 不支持的 FVF（位置类型 = 0x0E XYZB5 之外没有 ⇒ 用 0x1 = RESERVED0）⇒ INVALIDCALL
     LIFT_CHECK_EQ_U32(r.f.setFvf(0x0001u), lift::d3d9::kInvalidCall);
 }
@@ -681,10 +624,10 @@ void caseRenderStateBound() {
 
     // ② 整个 guest 堆的字节基线（状态块就在这块堆里 ⇒ 覆盖"256 项"且能抓块外写）
     auto heapBytes = [&r]() {
-        const std::uint32_t base = r.f.m.layout().heap_base;
+        const std::uint32_t base = r.f.m.layout.heap_base;
         std::vector<std::uint8_t> out(kFixtureHeapBytes, 0u);
         for (std::uint32_t i = 0; i < kFixtureHeapBytes; ++i)
-            out[i] = r.f.m.mem().rd8(base + i);
+            out[i] = r.f.m.mem.rd8(base + i);
         return out;
     };
     const std::vector<std::uint8_t> heap_before = heapBytes();
@@ -735,7 +678,7 @@ void caseScenePairing() {
     LIFT_CHECK_EQ_U32(r.f.endScene(), lift::d3d9::kInvalidCall);
     // 计数器（guest 状态块里的可观察量）
     lift::d3d9::PipelineInfo info;
-    LIFT_CHECK(lift::d3d9::pipelineInfoOfDevice(r.f.m.cpu(), r.f.device.state, &info, nullptr));
+    LIFT_CHECK(lift::d3d9::pipelineInfoOfDevice(r.f.m.cpu, r.f.device.state, &info, nullptr));
     LIFT_CHECK_EQ_U32(info.begins, 1u);
     LIFT_CHECK_EQ_U32(info.ends, 1u);
     LIFT_CHECK_EQ_U32(info.draws, 0u);
@@ -817,13 +760,13 @@ int caseTexturedQuad() {
     if (tex == 0) return 0;
     const std::uint32_t locked = r.f.placeBytes(std::vector<std::uint8_t>(8, 0));
     LIFT_CHECK_EQ_U32(r.f.method(tex, kOffTextureLockRect, {0u, locked, 0u, 0u}), 0u);
-    const std::uint32_t pitch = r.f.m.mem().rd32(locked + 0u);
-    const std::uint32_t bits = r.f.m.mem().rd32(locked + 4u);
+    const std::uint32_t pitch = r.f.m.mem.rd32(locked + 0u);
+    const std::uint32_t bits = r.f.m.mem.rd32(locked + 4u);
     LIFT_CHECK_NE_U32(bits, 0u);
     const std::uint32_t texels[4] = {0xFFFF0000u, 0xFF00FF00u, 0xFF0000FFu, 0xFFFFFFFFu};  // (0,0)(1,0)(0,1)(1,1)
     for (int y = 0; y < 2; ++y) {
         for (int x = 0; x < 2; ++x) {
-            r.f.m.mem().wr32(bits + static_cast<std::uint32_t>(y) * pitch + static_cast<std::uint32_t>(x) * 4u,
+            r.f.m.mem.wr32(bits + static_cast<std::uint32_t>(y) * pitch + static_cast<std::uint32_t>(x) * 4u,
                              texels[y * 2 + x]);
         }
     }
@@ -890,7 +833,7 @@ int caseRtRoundTripIdentity() {
     Rig r;
     std::string why;
     if (!r.upGpu(&why)) LIFT_SKIP(why.c_str());
-    auto& mem = r.f.m.mem();
+    auto& mem = r.f.m.mem;
 
     constexpr int kSize = 64;  // = 设备/后缓冲尺寸 ⇒ 1:1
     // ---- 源纹理：64×64 确定性伪随机（高频；半像素 / 多一次重采样一定看得见）----
@@ -925,7 +868,7 @@ int caseRtRoundTripIdentity() {
     LIFT_CHECK_NE_U32(rt_tex, 0u);
     if (rt_tex == 0) return 0;
     lift::d3d9::TextureInfo rti;
-    LIFT_CHECK(lift::d3d9::textureInfo(r.f.m.cpu(), rt_tex, &rti, nullptr));
+    LIFT_CHECK(lift::d3d9::textureInfo(r.f.m.cpu, rt_tex, &rti, nullptr));
     const std::uint32_t surface_out = r.f.placeU32(0u);
     LIFT_CHECK_EQ_U32(r.f.method(rt_tex, kOffTextureGetSurfaceLevel, {0u, surface_out}), 0u);
     const std::uint32_t rt_surface = mem.rd32(surface_out);
@@ -1045,13 +988,13 @@ int caseMinFilterSampling() {
     if (tex == 0) return 0;
     const std::uint32_t locked = r.f.placeBytes(std::vector<std::uint8_t>(8, 0));
     LIFT_CHECK_EQ_U32(r.f.method(tex, kOffTextureLockRect, {0u, locked, 0u, 0u}), 0u);
-    const std::uint32_t pitch = r.f.m.mem().rd32(locked + 0u);
-    const std::uint32_t bits = r.f.m.mem().rd32(locked + 4u);
+    const std::uint32_t pitch = r.f.m.mem.rd32(locked + 0u);
+    const std::uint32_t bits = r.f.m.mem.rd32(locked + 4u);
     LIFT_CHECK_NE_U32(bits, 0u);
     const std::uint32_t texels[4] = {0xFFFF0000u, 0xFF00FF00u, 0xFF0000FFu, 0xFFFFFFFFu};
     for (int y = 0; y < 2; ++y) {
         for (int x = 0; x < 2; ++x) {
-            r.f.m.mem().wr32(bits + static_cast<std::uint32_t>(y) * pitch + static_cast<std::uint32_t>(x) * 4u,
+            r.f.m.mem.wr32(bits + static_cast<std::uint32_t>(y) * pitch + static_cast<std::uint32_t>(x) * 4u,
                              texels[y * 2 + x]);
         }
     }
@@ -1132,12 +1075,12 @@ int caseMinFilterSampling() {
     {
         const std::uint32_t locked8 = r.f.placeBytes(std::vector<std::uint8_t>(8, 0));
         LIFT_CHECK_EQ_U32(r.f.method(shrink_tex, kOffTextureLockRect, {0u, locked8, 0u, 0u}), 0u);
-        const std::uint32_t pitch8 = r.f.m.mem().rd32(locked8 + 0u);
-        const std::uint32_t bits8 = r.f.m.mem().rd32(locked8 + 4u);
+        const std::uint32_t pitch8 = r.f.m.mem.rd32(locked8 + 0u);
+        const std::uint32_t bits8 = r.f.m.mem.rd32(locked8 + 4u);
         for (int y = 0; y < 8; ++y) {
             for (int x = 0; x < 8; ++x) {
                 const std::uint32_t rch = static_cast<std::uint32_t>(10 * x);
-                r.f.m.mem().wr32(bits8 + static_cast<std::uint32_t>(y) * pitch8 +
+                r.f.m.mem.wr32(bits8 + static_cast<std::uint32_t>(y) * pitch8 +
                                      static_cast<std::uint32_t>(x) * 4u,
                                  0xFF000000u | (rch << 16));
             }
@@ -1217,11 +1160,11 @@ int caseMipLevels() {
     auto writeTexels = [&](const std::uint32_t values[16]) -> bool {
         const std::uint32_t locked = r.f.placeBytes(std::vector<std::uint8_t>(8, 0));
         if (r.f.method(tex, kOffTextureLockRect, {0u, locked, 0u, 0u}) != 0u) return false;
-        const std::uint32_t pitch = r.f.m.mem().rd32(locked + 0u);
-        const std::uint32_t bits = r.f.m.mem().rd32(locked + 4u);
+        const std::uint32_t pitch = r.f.m.mem.rd32(locked + 0u);
+        const std::uint32_t bits = r.f.m.mem.rd32(locked + 4u);
         for (int y = 0; y < 4; ++y) {
             for (int x = 0; x < 4; ++x) {
-                r.f.m.mem().wr32(bits + static_cast<std::uint32_t>(y) * pitch + static_cast<std::uint32_t>(x) * 4u,
+                r.f.m.mem.wr32(bits + static_cast<std::uint32_t>(y) * pitch + static_cast<std::uint32_t>(x) * 4u,
                                  0xFF000000u | (values[y * 4 + x] << 16));
             }
         }
@@ -1457,7 +1400,7 @@ int caseDrawStateSnapshot() {
     drawAll();
 
     lift::d3d9::PipelineInfo info;
-    LIFT_CHECK(lift::d3d9::pipelineInfoOfDevice(r.f.m.cpu(), r.f.device.state, &info, nullptr));
+    LIFT_CHECK(lift::d3d9::pipelineInfoOfDevice(r.f.m.cpu, r.f.device.state, &info, nullptr));
     // ★ 结构判据：快照次数 == 成功 Draw 次数（⛔ 不随三角形/像素增长）。
     //   把 prepareContext 里的快照删掉 ⇒ 这里恒 0 ⇒ 红。
     LIFT_CHECK_EQ_U32(info.draws, 1u);
@@ -1466,7 +1409,7 @@ int caseDrawStateSnapshot() {
 
     // 第二次 Draw ⇒ 快照再 +1
     drawAll();
-    LIFT_CHECK(lift::d3d9::pipelineInfoOfDevice(r.f.m.cpu(), r.f.device.state, &info, nullptr));
+    LIFT_CHECK(lift::d3d9::pipelineInfoOfDevice(r.f.m.cpu, r.f.device.state, &info, nullptr));
     LIFT_CHECK_EQ_U32(info.draws, 2u);
     LIFT_CHECK_EQ_U32(info.triangles, 32u);
     LIFT_CHECK_EQ_U32(info.stage_snapshots, info.draws);
@@ -1486,7 +1429,7 @@ int caseDrawStateSnapshot() {
         const lift::d3d9::GpuCoverage cov = lift::d3d9::gpuCoverage();
         LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(cov.queued), 0);
     }
-    LIFT_CHECK(lift::d3d9::pipelineInfoOfDevice(r.f.m.cpu(), r.f.device.state, &info, nullptr));
+    LIFT_CHECK(lift::d3d9::pipelineInfoOfDevice(r.f.m.cpu, r.f.device.state, &info, nullptr));
     LIFT_CHECK_EQ_U32(info.draws, 2u);  // 被拒的 Draw 不进 draws
     return 0;
 }
@@ -1541,13 +1484,13 @@ int caseClipPlanes() {
     // 计数器：6 个三角形进装配，只有"在内的那个"真的进入光栅化（裁剪坏了会是 6 ⇒ 红）。
     // ★ 五个平面外的三角形**不需要逐像素断言**：`rasterized` 不增就是"一个像素都没进光栅"。
     lift::d3d9::PipelineInfo info;
-    LIFT_CHECK(lift::d3d9::pipelineInfoOfDevice(r.f.m.cpu(), r.f.device.state, &info, nullptr));
+    LIFT_CHECK(lift::d3d9::pipelineInfoOfDevice(r.f.m.cpu, r.f.device.state, &info, nullptr));
     LIFT_CHECK_EQ_U32(info.triangles, 6u);
     LIFT_CHECK_EQ_U32(info.rasterized, 1u);
 
     // ⑥ 部分越界：右平面把三角形**切开**（不是整块丢）⇒ 切开的仍算"进入了光栅化"。
     drawXyzTri(r, {{{0.5f, -0.5f, 0.0f}, {1.5f, -0.5f, 0.0f}, {0.5f, 0.5f, 0.0f}}}, out_color);
-    LIFT_CHECK(lift::d3d9::pipelineInfoOfDevice(r.f.m.cpu(), r.f.device.state, &info, nullptr));
+    LIFT_CHECK(lift::d3d9::pipelineInfoOfDevice(r.f.m.cpu, r.f.device.state, &info, nullptr));
     LIFT_CHECK_EQ_U32(info.triangles, 7u);
     LIFT_CHECK_EQ_U32(info.rasterized, 2u);
 
@@ -1574,7 +1517,7 @@ int caseClipPlanes() {
     LIFT_CHECK_EQ_U32(r.f.endScene(), 0u);
 
     // 11 个三角形进装配；光栅化的 = 在内的 XYZ 三角形 1 + 部分越界（切开的）1 + 视口内四边形的 2
-    LIFT_CHECK(lift::d3d9::pipelineInfoOfDevice(r.f.m.cpu(), r.f.device.state, &info, nullptr));
+    LIFT_CHECK(lift::d3d9::pipelineInfoOfDevice(r.f.m.cpu, r.f.device.state, &info, nullptr));
     LIFT_CHECK_EQ_U32(info.triangles, 11u);
     LIFT_CHECK_EQ_U32(info.rasterized, 4u);
 
@@ -1631,7 +1574,7 @@ void caseRenderTargetLifetime() {
     Rig r;
     LIFT_CHECK(r.up());
     if (r.f.device.object == 0) return;
-    auto& mem = r.f.m.mem();
+    auto& mem = r.f.m.mem;
 
     constexpr std::uint32_t kTexel = 0x11223344u;  // A 的哨兵 texel（A8R8G8B8 ⇒ 原样存）
     constexpr std::uint32_t kRtClearColor = 0xFF102030u;
@@ -1643,7 +1586,7 @@ void caseRenderTargetLifetime() {
     LIFT_CHECK_NE_U32(tex_a, 0u);
     if (tex_a == 0) return;
     lift::d3d9::TextureInfo ta;
-    LIFT_CHECK(lift::d3d9::textureInfo(r.f.m.cpu(), tex_a, &ta, nullptr));
+    LIFT_CHECK(lift::d3d9::textureInfo(r.f.m.cpu, tex_a, &ta, nullptr));
     const std::uint32_t a_arena = ta.arena;
     LIFT_CHECK_NE_U32(a_arena, 0u);
     const std::uint32_t locked = r.f.placeBytes(std::vector<std::uint8_t>(8u, 0u));
@@ -1673,7 +1616,7 @@ void caseRenderTargetLifetime() {
     if (surface == 0) return;
     LIFT_CHECK_EQ_U32(r.f.method(r.f.device.object, kOffSetRenderTarget, {0u, surface}), 0u);
     lift::d3d9::PipelineInfo pi;
-    LIFT_CHECK(lift::d3d9::pipelineInfoOfDevice(r.f.m.cpu(), r.f.device.state, &pi, nullptr));
+    LIFT_CHECK(lift::d3d9::pipelineInfoOfDevice(r.f.m.cpu, r.f.device.state, &pi, nullptr));
     LIFT_CHECK_EQ_U32(pi.color_arena, a_arena);
     LIFT_CHECK_EQ_U32(pi.color_surface, surface);
 
@@ -1681,7 +1624,7 @@ void caseRenderTargetLifetime() {
     r.f.method(tex_a, kOffRelease, {});
 
     // ① 流水线属性仍指 A 的像素块；那块像素必须**还活着**（绑定 = 语义 addRef）
-    LIFT_CHECK(lift::d3d9::pipelineInfoOfDevice(r.f.m.cpu(), r.f.device.state, &pi, nullptr));
+    LIFT_CHECK(lift::d3d9::pipelineInfoOfDevice(r.f.m.cpu, r.f.device.state, &pi, nullptr));
     LIFT_CHECK_EQ_U32(pi.color_arena, a_arena);
     LIFT_CHECK_EQ_U32(pi.color_surface, surface);
     LIFT_CHECK(r.f.m.surfaces().find(a_arena) != nullptr);
@@ -1691,7 +1634,7 @@ void caseRenderTargetLifetime() {
     LIFT_CHECK_EQ_U32(r.f.createTexture(r.f.device.object, 2u, 2u, lift::d3d9::kFmtA8R8G8B8, &tex_b), 0u);
     LIFT_CHECK_NE_U32(tex_b, 0u);
     lift::d3d9::TextureInfo tb;
-    LIFT_CHECK(lift::d3d9::textureInfo(r.f.m.cpu(), tex_b, &tb, nullptr));
+    LIFT_CHECK(lift::d3d9::textureInfo(r.f.m.cpu, tex_b, &tb, nullptr));
     const std::uint32_t b_arena = tb.arena;
     LIFT_CHECK_NE_U32(b_arena, 0u);
     // 记下 B 的初始像素（4 个 texel 都应为 0），Clear 之后逐字比对
@@ -1741,11 +1684,11 @@ void caseRenderTargetLifetime() {
     //     "GPU 绑着、guest 两份引用都不在了" 是这条生命周期线最紧的时序。
     LIFT_CHECK_EQ_U32(r.f.method(r.f.device.object, kOffSetRenderTarget, {0u, surface}), 0u);  // 重复设同一 target
     r.f.method(surface, kOffRelease, {});
-    LIFT_CHECK(r.f.m.cpu().com->find(surface));  // surface 仍被流水线持有（对象还在）
+    LIFT_CHECK(r.f.m.cpu.com->find(surface));  // surface 仍被流水线持有（对象还在）
     std::uint32_t tex_c = 0;
     LIFT_CHECK_EQ_U32(r.f.createTexture(r.f.device.object, 2u, 2u, lift::d3d9::kFmtA8R8G8B8, &tex_c), 0u);
     lift::d3d9::TextureInfo tc;
-    LIFT_CHECK(lift::d3d9::textureInfo(r.f.m.cpu(), tex_c, &tc, nullptr));
+    LIFT_CHECK(lift::d3d9::textureInfo(r.f.m.cpu, tex_c, &tc, nullptr));
     const std::uint32_t c_arena = tc.arena;
     const std::uint32_t c_surface_out = r.f.placeU32(0u);
     LIFT_CHECK_EQ_U32(r.f.method(tex_c, kOffTextureGetSurfaceLevel, {0u, c_surface_out}), 0u);
@@ -1753,23 +1696,23 @@ void caseRenderTargetLifetime() {
     LIFT_CHECK_NE_U32(c_surface, 0u);
     // 直接 A 的表面 → C 的表面（不经后缓冲）：旧 owner（A 的纹理）与旧 surface 成对释放
     LIFT_CHECK_EQ_U32(r.f.method(r.f.device.object, kOffSetRenderTarget, {0u, c_surface}), 0u);
-    LIFT_CHECK(lift::d3d9::pipelineInfoOfDevice(r.f.m.cpu(), r.f.device.state, &pi, nullptr));
+    LIFT_CHECK(lift::d3d9::pipelineInfoOfDevice(r.f.m.cpu, r.f.device.state, &pi, nullptr));
     LIFT_CHECK_EQ_U32(pi.color_arena, c_arena);
     LIFT_CHECK_EQ_U32(pi.color_surface, c_surface);
     LIFT_CHECK(r.f.m.surfaces().find(a_arena) == nullptr);   // A 的像素块随旧 owner 释放而回收
     LIFT_CHECK(r.f.m.surfaces().find(c_arena) != nullptr);   // C（新 RT）的像素块活着
-    LIFT_CHECK(!r.f.m.cpu().com->find(surface));             // 旧 surface 对象已释放（guest 早放了它那份）
+    LIFT_CHECK(!r.f.m.cpu.com->find(surface));             // 旧 surface 对象已释放（guest 早放了它那份）
 
     // ---- ⑤ 成对释放②：换回后缓冲 ⇒ C 的像素块也回收 ----
     //   ★ 同 ④：先把 guest 的两份引用放掉，让流水线成为唯一持有者。
     r.f.method(tex_c, kOffRelease, {});
     r.f.method(c_surface, kOffRelease, {});
     LIFT_CHECK_EQ_U32(r.f.method(r.f.device.object, kOffSetRenderTarget, {0u, 0u}), 0u);
-    LIFT_CHECK(lift::d3d9::pipelineInfoOfDevice(r.f.m.cpu(), r.f.device.state, &pi, nullptr));
+    LIFT_CHECK(lift::d3d9::pipelineInfoOfDevice(r.f.m.cpu, r.f.device.state, &pi, nullptr));
     LIFT_CHECK_EQ_U32(pi.color_arena, 0u);
     LIFT_CHECK_EQ_U32(pi.color_surface, 0u);
     LIFT_CHECK(r.f.m.surfaces().find(c_arena) == nullptr);
-    LIFT_CHECK(!r.f.m.cpu().com->find(c_surface));
+    LIFT_CHECK(!r.f.m.cpu.com->find(c_surface));
 
     // ---- ⑥ 同一纹理的两个 surface 互切（释放**顺序**不变量）----
     //   ★ 时序：guest 已经放掉纹理 E（只剩流水线那一份 owner 引用）⇒ 再绑 E 的**另一个** surface。
@@ -1779,7 +1722,7 @@ void caseRenderTargetLifetime() {
     std::uint32_t tex_e = 0;
     LIFT_CHECK_EQ_U32(r.f.createTexture(r.f.device.object, 2u, 2u, lift::d3d9::kFmtA8R8G8B8, &tex_e), 0u);
     lift::d3d9::TextureInfo te;
-    LIFT_CHECK(lift::d3d9::textureInfo(r.f.m.cpu(), tex_e, &te, nullptr));
+    LIFT_CHECK(lift::d3d9::textureInfo(r.f.m.cpu, tex_e, &te, nullptr));
     const std::uint32_t e_arena = te.arena;
     const std::uint32_t e1_out = r.f.placeU32(0u);
     const std::uint32_t e2_out = r.f.placeU32(0u);
@@ -1794,21 +1737,21 @@ void caseRenderTargetLifetime() {
     r.f.method(tex_e, kOffRelease, {});  // ← 只剩流水线那一份 owner 引用
     r.f.method(e1, kOffRelease, {});     //   旧 surface 只剩流水线那一份
     LIFT_CHECK_EQ_U32(r.f.method(r.f.device.object, kOffSetRenderTarget, {0u, e2}), 0u);
-    LIFT_CHECK(lift::d3d9::pipelineInfoOfDevice(r.f.m.cpu(), r.f.device.state, &pi, nullptr));
+    LIFT_CHECK(lift::d3d9::pipelineInfoOfDevice(r.f.m.cpu, r.f.device.state, &pi, nullptr));
     LIFT_CHECK_EQ_U32(pi.color_surface, e2);
     LIFT_CHECK_EQ_U32(pi.color_arena, e_arena);
     LIFT_CHECK(r.f.m.surfaces().find(e_arena) != nullptr);  // owner 没被旧 owner 的 release 降到 0
-    LIFT_CHECK(!r.f.m.cpu().com->find(e1));                 // 旧 surface 已随换绑释放
+    LIFT_CHECK(!r.f.m.cpu.com->find(e1));                 // 旧 surface 已随换绑释放
     r.f.method(e2, kOffRelease, {});                        // E2 也只剩流水线那一份
     LIFT_CHECK_EQ_U32(r.f.method(r.f.device.object, kOffSetRenderTarget, {0u, 0u}), 0u);
     LIFT_CHECK(r.f.m.surfaces().find(e_arena) == nullptr);
-    LIFT_CHECK(!r.f.m.cpu().com->find(e2));
+    LIFT_CHECK(!r.f.m.cpu.com->find(e2));
 
     // ---- ⑦ 成对释放③：设备销毁时仍在绑定 ⇒ owner + surface 都要放，像素块要回收 ----
     std::uint32_t tex_d = 0;
     LIFT_CHECK_EQ_U32(r.f.createTexture(r.f.device.object, 2u, 2u, lift::d3d9::kFmtA8R8G8B8, &tex_d), 0u);
     lift::d3d9::TextureInfo td;
-    LIFT_CHECK(lift::d3d9::textureInfo(r.f.m.cpu(), tex_d, &td, nullptr));
+    LIFT_CHECK(lift::d3d9::textureInfo(r.f.m.cpu, tex_d, &td, nullptr));
     const std::uint32_t d_arena = td.arena;
     const std::uint32_t d_surface_out = r.f.placeU32(0u);
     LIFT_CHECK_EQ_U32(r.f.method(tex_d, kOffTextureGetSurfaceLevel, {0u, d_surface_out}), 0u);
@@ -1820,7 +1763,7 @@ void caseRenderTargetLifetime() {
     r.f.method(d_surface, kOffRelease, {});
     LIFT_CHECK_EQ_U32(r.f.method(r.f.device.object, kOffRelease, {}), 0u);  // 设备到 0 ⇒ destroyDeviceState
     LIFT_CHECK(r.f.m.surfaces().find(d_arena) == nullptr);  // D 的像素块随 RT 解绑回收（⛔ 不是泄漏）
-    LIFT_CHECK(!r.f.m.cpu().com->find(d_surface));
+    LIFT_CHECK(!r.f.m.cpu.com->find(d_surface));
 
     // 清理：B（guest 的引用；A/C/D/E 的引用在 ③④⑤⑥⑦ 里已经放掉 / 随 RT 回收）
     LIFT_CHECK_EQ_U32(r.f.method(tex_b, kOffRelease, {}), 0u);
@@ -1841,7 +1784,7 @@ void caseSetRenderTargetViewport() {
     Rig r;
     LIFT_CHECK(r.up());
     if (r.f.device.object == 0) return;
-    auto& mem = r.f.m.mem();
+    auto& mem = r.f.m.mem;
 
     constexpr std::uint32_t kTexW = 32u;
     constexpr std::uint32_t kTexH = 16u;  // 两个维度都与后缓冲（64×64）不同
@@ -1945,8 +1888,8 @@ void caseOwnerLifetimeAndStaleGeneration() {
     Rig r;
     LIFT_CHECK(r.up());
     if (r.f.device.object == 0) return;
-    auto& mem = r.f.m.mem();
-    lift::ComRegistry* com = r.f.m.cpu().com;
+    auto& mem = r.f.m.mem;
+    lift::ComRegistry* com = r.f.m.cpu.com;
     LIFT_CHECK(com != nullptr);
     if (com == nullptr) return;
 
@@ -1973,7 +1916,7 @@ void caseOwnerLifetimeAndStaleGeneration() {
         LIFT_CHECK_NE_U32(s->owner, 0u);
         if (s->owner == 0) return false;
         lift::d3d9::TextureInfo ti;
-        LIFT_CHECK(lift::d3d9::textureInfo(r.f.m.cpu(), s->owner, &ti, nullptr));
+        LIFT_CHECK(lift::d3d9::textureInfo(r.f.m.cpu, s->owner, &ti, nullptr));
         s->owner_state = ti.state;
         s->owner_arena = ti.arena;
         s->owner_gen = com->generationOf(s->owner);
@@ -2024,7 +1967,7 @@ void caseOwnerLifetimeAndStaleGeneration() {
     LIFT_CHECK_EQ_U32(r.f.method(r.f.device.object, kOffSetRenderTarget, {0u, a.surface}),
                       lift::d3d9::kOk);
     lift::d3d9::PipelineInfo piA;
-    LIFT_CHECK(lift::d3d9::pipelineInfoOfDevice(r.f.m.cpu(), r.f.device.state, &piA, nullptr));
+    LIFT_CHECK(lift::d3d9::pipelineInfoOfDevice(r.f.m.cpu, r.f.device.state, &piA, nullptr));
     LIFT_CHECK_EQ_U32(piA.color_surface, a.surface);
     LIFT_CHECK_EQ_U32(piA.color_arena, a.owner_arena);  // ← 该纹理自己的像素块（不是别人的）
     // 设备那份 RT 引用叠在 surface 那份上（`REQ-01M6X4N7C0PAF6XT7EAC172V85` 的语义引用）
@@ -2071,7 +2014,7 @@ void caseOwnerLifetimeAndStaleGeneration() {
     LIFT_CHECK_EQ_U32(com->refCount(tex4), 1u);
     LIFT_CHECK_EQ_U32(com->generationOf(tex4), tex4_gen);
     lift::d3d9::PipelineInfo piB;
-    LIFT_CHECK(lift::d3d9::pipelineInfoOfDevice(r.f.m.cpu(), r.f.device.state, &piB, nullptr));
+    LIFT_CHECK(lift::d3d9::pipelineInfoOfDevice(r.f.m.cpu, r.f.device.state, &piB, nullptr));
     LIFT_CHECK_EQ_U32(piB.color_surface, 0u);  // 仍停在"后缓冲"（拒绝没有悄悄换 target）
     LIFT_CHECK_EQ_U32(piB.color_arena, 0u);
 
@@ -2102,7 +2045,7 @@ void caseOwnerLifetimeAndStaleGeneration() {
 // ★ 夹具前提（EA 复用）**硬断言**，不成立就红 —— ⛔ 不是删断言；若红了先按 `runtime/heap.cpp` 的
 //   分块 / `min_split` 重造夹具（同 `caseOwnerLifetimeAndStaleGeneration` 的口径）。
 void writeRhwTriangle(std::uint32_t vb, float ox, float oy, std::uint32_t color, Fixture& f) {
-    auto& mem = f.m.mem();
+    auto& mem = f.m.mem;
     std::uint32_t base = 0;
     LIFT_CHECK_EQ_U32(f.lockBuffer(vb, &base), 0u);
     LIFT_CHECK_NE_U32(base, 0u);
@@ -2127,7 +2070,7 @@ int caseStaleStreamBinding() {
     Rig r;
     std::string why;
     if (!r.upGpu(&why)) LIFT_SKIP(why.c_str());  // 真正的环境缺失（无 GPU 设备 / 建不出窗口）⇒ SKIP 77
-    lift::ComRegistry* com = r.f.m.cpu().com;
+    lift::ComRegistry* com = r.f.m.cpu.com;
     LIFT_CHECK(com != nullptr);
     if (com == nullptr) return 0;
 
@@ -2169,7 +2112,7 @@ int caseStaleStreamBinding() {
     LIFT_CHECK_EQ_U32(r.f.endScene(), 0u);
     {
         lift::d3d9::PipelineInfo pi;
-        LIFT_CHECK(lift::d3d9::pipelineInfoOfDevice(r.f.m.cpu(), r.f.device.state, &pi, nullptr));
+        LIFT_CHECK(lift::d3d9::pipelineInfoOfDevice(r.f.m.cpu, r.f.device.state, &pi, nullptr));
         LIFT_CHECK_EQ_U32(pi.draws, 1u);   // 正向那一笔真的执行了
     }
     // ★ **立刻读回**（下面就要复用 vb1 的 guest 像素块）：GPU 批在 flush 时才真的录命令/读顶点，
@@ -2202,7 +2145,7 @@ int caseStaleStreamBinding() {
     LIFT_CHECK_EQ_U32(r.f.endScene(), 0u);
     {
         lift::d3d9::PipelineInfo pi;
-        LIFT_CHECK(lift::d3d9::pipelineInfoOfDevice(r.f.m.cpu(), r.f.device.state, &pi, nullptr));
+        LIFT_CHECK(lift::d3d9::pipelineInfoOfDevice(r.f.m.cpu, r.f.device.state, &pi, nullptr));
         LIFT_CHECK_EQ_U32(pi.draws, 1u);  // **仍是正向那一笔**（被拒的批不增）
     }
     if (!r.syncPixel(&why)) LIFT_SKIP(why.c_str());
@@ -2232,7 +2175,7 @@ int caseStaleStreamBinding() {
         LIFT_CHECK_EQ_U32(r.f.lockBuffer(ib1, &ibase), 0u);
         LIFT_CHECK_NE_U32(ibase, 0u);
         if (ibase != 0) {
-            for (int i = 0; i < 3; ++i) r.f.m.mem().wr16(ibase + static_cast<std::uint32_t>(i) * 2u, static_cast<std::uint16_t>(i));
+            for (int i = 0; i < 3; ++i) r.f.m.mem.wr16(ibase + static_cast<std::uint32_t>(i) * 2u, static_cast<std::uint16_t>(i));
         }
         LIFT_CHECK_EQ_U32(r.f.unlockBuffer(ib1), 0u);
     }
@@ -2253,7 +2196,7 @@ int caseStaleStreamBinding() {
     LIFT_CHECK_EQ_U32(r.f.endScene(), 0u);
     {
         lift::d3d9::PipelineInfo pi;
-        LIFT_CHECK(lift::d3d9::pipelineInfoOfDevice(r.f.m.cpu(), r.f.device.state, &pi, nullptr));
+        LIFT_CHECK(lift::d3d9::pipelineInfoOfDevice(r.f.m.cpu, r.f.device.state, &pi, nullptr));
         LIFT_CHECK_EQ_U32(pi.draws, 1u);  // 仍只有正向那一笔（陈旧索引句柄的批不增）
     }
     if (!r.syncPixel(&why)) LIFT_SKIP(why.c_str());
@@ -2278,7 +2221,7 @@ int caseStaleTextureBindingInDraw() {
     Rig r;
     std::string why;
     if (!r.upGpu(&why)) LIFT_SKIP(why.c_str());
-    lift::ComRegistry* com = r.f.m.cpu().com;
+    lift::ComRegistry* com = r.f.m.cpu.com;
     LIFT_CHECK(com != nullptr);
     if (com == nullptr) return 0;
 
@@ -2296,13 +2239,13 @@ int caseStaleTextureBindingInDraw() {
     auto fill2x2 = [&](std::uint32_t tex, std::uint32_t argb) {
         const std::uint32_t locked = r.f.placeBytes(std::vector<std::uint8_t>(8u, 0u));
         LIFT_CHECK_EQ_U32(r.f.method(tex, kOffTextureLockRect, {0u, locked, 0u, 0u}), 0u);
-        const std::uint32_t pitch = r.f.m.mem().rd32(locked + 0u);
-        const std::uint32_t bits = r.f.m.mem().rd32(locked + 4u);
+        const std::uint32_t pitch = r.f.m.mem.rd32(locked + 0u);
+        const std::uint32_t bits = r.f.m.mem.rd32(locked + 4u);
         LIFT_CHECK_NE_U32(bits, 0u);
         if (bits == 0) return;  // 纹理锁失败 ⇒ 后续断言自然红
         for (int y = 0; y < 2; ++y) {
             for (int x = 0; x < 2; ++x) {
-                r.f.m.mem().wr32(bits + static_cast<std::uint32_t>(y) * pitch +
+                r.f.m.mem.wr32(bits + static_cast<std::uint32_t>(y) * pitch +
                                      static_cast<std::uint32_t>(x) * 4u,
                                  argb);
             }
@@ -2320,7 +2263,7 @@ int caseStaleTextureBindingInDraw() {
     LIFT_CHECK_NE_U32(tex_a, 0u);
     if (tex_a == 0) return 0;
     lift::d3d9::TextureInfo ta;
-    LIFT_CHECK(lift::d3d9::textureInfo(r.f.m.cpu(), tex_a, &ta, nullptr));
+    LIFT_CHECK(lift::d3d9::textureInfo(r.f.m.cpu, tex_a, &ta, nullptr));
     const std::uint32_t a_state = ta.state;
     const std::uint32_t a_gen = com->generationOf(tex_a);
     LIFT_CHECK_NE_U32(a_state, 0u);
@@ -2345,7 +2288,7 @@ int caseStaleTextureBindingInDraw() {
     LIFT_CHECK_EQ_U32(r.f.drawUp(lift::d3d9::kPtTriangleList, 2u, quad_ea, 28u), 0u);
     LIFT_CHECK_EQ_U32(r.f.endScene(), 0u);
     lift::d3d9::PipelineInfo info;
-    LIFT_CHECK(lift::d3d9::pipelineInfoOfDevice(r.f.m.cpu(), r.f.device.state, &info, nullptr));
+    LIFT_CHECK(lift::d3d9::pipelineInfoOfDevice(r.f.m.cpu, r.f.device.state, &info, nullptr));
     LIFT_CHECK_EQ_U32(info.draws, 1u);
 
     // ---- 越界释放 A（guest 那份 + 设备替绑定持的那份）----
@@ -2373,7 +2316,7 @@ int caseStaleTextureBindingInDraw() {
     LIFT_CHECK_EQ_U32(r.f.beginScene(), 0u);
     LIFT_CHECK_EQ_U32(r.f.drawUp(lift::d3d9::kPtTriangleList, 2u, quad_ea, 28u), lift::d3d9::kInvalidCall);
     LIFT_CHECK_EQ_U32(r.f.endScene(), 0u);
-    LIFT_CHECK(lift::d3d9::pipelineInfoOfDevice(r.f.m.cpu(), r.f.device.state, &info, nullptr));
+    LIFT_CHECK(lift::d3d9::pipelineInfoOfDevice(r.f.m.cpu, r.f.device.state, &info, nullptr));
     LIFT_CHECK_EQ_U32(info.draws, 1u);  // 这一次绘制**没有被执行**（这个槽的批整个跳过）
 
     // 清理：放掉 B 自己那份（到 0 ⇒ 像素块 / 状态块回收）
@@ -2387,12 +2330,12 @@ void caseBindingLifetime() {
     Rig r;
     LIFT_CHECK(r.up());
     if (r.f.device.object == 0) return;
-    lift::ComRegistry* com = r.f.m.cpu().com;
+    lift::ComRegistry* com = r.f.m.cpu.com;
     LIFT_CHECK(com != nullptr);
     if (com == nullptr) return;
 
     // ---- ③-A 顶点缓冲：SetStreamSource 持一份；解绑后才到 0（堆回基线）----
-    const std::uint32_t heap_before = r.f.m.heap().bytesInUse();
+    const std::uint32_t heap_before = r.f.m.heap.bytesInUse();
     std::uint32_t vb = 0;
     LIFT_CHECK_EQ_U32(r.f.createVertexBuffer(60u, kFvfXyzRhwDiffuse, &vb), 0u);
     LIFT_CHECK_NE_U32(vb, 0u);
@@ -2410,7 +2353,7 @@ void caseBindingLifetime() {
     //   "合法时序不需要第二次 Release"）。设备那份由下面的解绑放掉。
     LIFT_CHECK_EQ_U32(r.f.setStreamSource(0u, 0u, 0u, 0u), 0u);  // 解绑
     LIFT_CHECK(!com->find(vb));                                  // 设备那份还回去 ⇒ on_zero 回收
-    LIFT_CHECK_EQ_U32(r.f.m.heap().bytesInUse(), heap_before);    // 堆回到建缓冲之前的基线
+    LIFT_CHECK_EQ_U32(r.f.m.heap.bytesInUse(), heap_before);    // 堆回到建缓冲之前的基线
 
     // ---- ③-B 索引缓冲：同形 ----
     std::uint32_t ib = 0;
@@ -2424,7 +2367,7 @@ void caseBindingLifetime() {
     LIFT_CHECK(com->find(ib));
     LIFT_CHECK_EQ_U32(r.f.setIndices(0u), 0u);  // 解绑
     LIFT_CHECK(!com->find(ib));
-    LIFT_CHECK_EQ_U32(r.f.m.heap().bytesInUse(), heap_before);
+    LIFT_CHECK_EQ_U32(r.f.m.heap.bytesInUse(), heap_before);
 
     // ---- ③-D 同一 EA 的**新顶点缓冲**再 `SetStreamSource`（`REQ-01M701NYF2B3YV1YFSZBMPQZ41` 段 3 的 ③）----
     //   ★ 槽里存 (EA, 代际)。同 EA 不同代际 = 复用 EA 的**新对象** ⇒ 必须 addRef 新的、旧绑定按
@@ -2460,7 +2403,7 @@ void caseBindingLifetime() {
     LIFT_CHECK(com->find(vbd2));                               // ← 修前：对象当场归 0
     LIFT_CHECK_EQ_U32(r.f.setStreamSource(0u, 0u, 0u, 0u), 0u);  // 解绑 ⇒ 设备那份还回
     LIFT_CHECK(!com->find(vbd2));
-    LIFT_CHECK_EQ_U32(r.f.m.heap().bytesInUse(), heap_before);
+    LIFT_CHECK_EQ_U32(r.f.m.heap.bytesInUse(), heap_before);
 
     // ---- ③-E 索引缓冲：同形判据（`SetIndices` 的槽）----
     std::uint32_t ibd1 = 0;
@@ -2491,7 +2434,7 @@ void caseBindingLifetime() {
     LIFT_CHECK(com->find(ibd2));                          // ← 修前：对象当场归 0
     LIFT_CHECK_EQ_U32(r.f.setIndices(0u), 0u);            // 解绑 ⇒ 设备那份还回
     LIFT_CHECK(!com->find(ibd2));
-    LIFT_CHECK_EQ_U32(r.f.m.heap().bytesInUse(), heap_before);
+    LIFT_CHECK_EQ_U32(r.f.m.heap.bytesInUse(), heap_before);
 
     // ---- ③-F 设备销毁：设备替 guest 持的那份也必须成对还回去（★ 放最后：它会销毁设备）----
     //   ★ 判据：销毁之后缓冲**还在**（只剩 guest 那份，refCount = 1）—— 若流水线把自己的绑定引用
@@ -2537,7 +2480,7 @@ void casePipeWarnCategoriesAndSummary() {
     Rig r;
     LIFT_CHECK(r.up());
     if (r.f.device.object == 0) return;
-    lift::ComRegistry* com = r.f.m.cpu().com;
+    lift::ComRegistry* com = r.f.m.cpu.com;
     LIFT_CHECK(com != nullptr);
     if (com == nullptr) return;
 
@@ -2576,7 +2519,7 @@ void casePipeWarnCategoriesAndSummary() {
         LIFT_CHECK_NE_U32(ibase, 0u);
         if (ibase != 0)
             for (int i = 0; i < 3; ++i)
-                r.f.m.mem().wr16(ibase + static_cast<std::uint32_t>(i) * 2u, static_cast<std::uint16_t>(i));
+                r.f.m.mem.wr16(ibase + static_cast<std::uint32_t>(i) * 2u, static_cast<std::uint16_t>(i));
         LIFT_CHECK_EQ_U32(r.f.unlockBuffer(ib), 0u);
     }
     LIFT_CHECK_EQ_U32(r.f.setIndices(ib), 0u);
@@ -2629,20 +2572,14 @@ void casePipeWarnCategoriesAndSummary() {
     LIFT_CHECK(contains(log, "绑定身份不符：槽里的顶点缓冲"));
     LIFT_CHECK(countOccurrences(log, "[warn] [d3d9] DrawIndexedPrimitive:") >= 10u);
 
-    // ② 每类拒绝次数都进了运行摘要（各 6；index / other 未被污染）
+    // ② 每类拒绝次数**都在**（各 6；index / other 未被污染）
+    //   ★ 2B-D：旧判据还有一条"运行摘要里那行逐字在"（`captureRunSummary` + `want`）。
+    //     摘要打印器只在解释器 `Machine::dumpRunSummary`（批次 4 删）⇒ 那条断言随执行面一起删；
+    //     这里直接断言**那行读的同一份计数**（`pipeWarnCounts()`，产品 API、两条臂共用）。
     LIFT_CHECK_EQ_I64(delta(lift::d3d9::PipeWarnCategory::VertexStream), 6);
     LIFT_CHECK_EQ_I64(delta(lift::d3d9::PipeWarnCategory::Texture), 6);
     LIFT_CHECK_EQ_I64(delta(lift::d3d9::PipeWarnCategory::Index), 0);
     LIFT_CHECK_EQ_I64(delta(lift::d3d9::PipeWarnCategory::Other), 0);
-    const lift::d3d9::PipeWarnCounts& wc = lift::d3d9::pipeWarnCounts();
-    char want[256];
-    std::snprintf(want, sizeof(want), "pipe-warn : vertex-stream=%llu index=%llu texture=%llu other=%llu",
-                  (unsigned long long)wc.of(lift::d3d9::PipeWarnCategory::VertexStream),
-                  (unsigned long long)wc.of(lift::d3d9::PipeWarnCategory::Index),
-                  (unsigned long long)wc.of(lift::d3d9::PipeWarnCategory::Texture),
-                  (unsigned long long)wc.of(lift::d3d9::PipeWarnCategory::Other));
-    const std::string summary = captureRunSummary(r.f.m);
-    LIFT_CHECK(contains(summary, want));
 
     // 收尾：B 的 guest 那份（判活再调：EA 复用下这里总是活着的）
     if (com->find(tex_b)) LIFT_CHECK_EQ_U32(r.f.method(tex_b, kOffRelease, {}), 0u);
@@ -2670,9 +2607,9 @@ void writeRhwPoints(std::uint32_t vb, const std::vector<std::array<float, 4>>& p
         for (int k = 0; k < 4; ++k) {
             std::uint32_t bits = 0;
             std::memcpy(&bits, &pts[i][static_cast<std::size_t>(k)], sizeof(bits));
-            f.m.mem().wr32(at + static_cast<std::uint32_t>(k) * 4u, bits);
+            f.m.mem.wr32(at + static_cast<std::uint32_t>(k) * 4u, bits);
         }
-        f.m.mem().wr32(at + 16u, colors[i]);
+        f.m.mem.wr32(at + 16u, colors[i]);
     }
     LIFT_CHECK_EQ_U32(f.unlockBuffer(vb), 0u);
 }
@@ -2683,7 +2620,7 @@ void writeIndex16(std::uint32_t ib, const std::vector<std::uint16_t>& indices, F
     LIFT_CHECK_NE_U32(base, 0u);
     if (base == 0) return;
     for (std::size_t i = 0; i < indices.size(); ++i)
-        f.m.mem().wr16(base + static_cast<std::uint32_t>(i) * 2u, indices[i]);
+        f.m.mem.wr16(base + static_cast<std::uint32_t>(i) * 2u, indices[i]);
     LIFT_CHECK_EQ_U32(f.unlockBuffer(ib), 0u);
 }
 
@@ -2731,7 +2668,7 @@ std::uint32_t createVertexDeclaration(Fixture& f, const std::vector<DeclElement>
     const std::uint32_t elems_ea = f.placeBytes(declElementBytes(elems));
     const std::uint32_t out_ea = f.placeU32(0xDEADBEEFu);
     LIFT_CHECK_EQ_U32(f.method(f.device.object, kOffCreateVertexDeclaration, {elems_ea, out_ea}), 0u);
-    return f.m.mem().rd32(out_ea);
+    return f.m.mem.rd32(out_ea);
 }
 
 void pushF32(std::vector<std::uint8_t>* out, float v) {
@@ -2749,7 +2686,7 @@ void writeBufferBytes(std::uint32_t buf, const std::vector<std::uint8_t>& bytes,
     LIFT_CHECK_EQ_U32(f.lockBuffer(buf, &base), 0u);
     LIFT_CHECK_NE_U32(base, 0u);
     if (base == 0) return;
-    std::uint8_t* dst = f.m.mem().host(base);
+    std::uint8_t* dst = f.m.mem.host(base);
     LIFT_CHECK(dst != nullptr);
     if (dst != nullptr && !bytes.empty()) std::memcpy(dst, bytes.data(), bytes.size());
     LIFT_CHECK_EQ_U32(f.unlockBuffer(buf), 0u);
@@ -3037,13 +2974,13 @@ int caseVertexDeclDraw() {
     if (tex == 0) return 0;
     const std::uint32_t locked = r.f.placeBytes(std::vector<std::uint8_t>(8u, 0u));
     LIFT_CHECK_EQ_U32(r.f.method(tex, kOffTextureLockRect, {0u, locked, 0u, 0u}), 0u);
-    const std::uint32_t pitch = r.f.m.mem().rd32(locked + 0u);
-    const std::uint32_t bits = r.f.m.mem().rd32(locked + 4u);
+    const std::uint32_t pitch = r.f.m.mem.rd32(locked + 0u);
+    const std::uint32_t bits = r.f.m.mem.rd32(locked + 4u);
     LIFT_CHECK_NE_U32(bits, 0u);
     const std::uint32_t texels[4] = {0xFFFF0000u, 0xFF00FF00u, 0xFF0000FFu, 0xFFFFFFFFu};  // (0,0)(1,0)(0,1)(1,1)
     for (int y = 0; y < 2; ++y) {
         for (int x = 0; x < 2; ++x) {
-            r.f.m.mem().wr32(bits + static_cast<std::uint32_t>(y) * pitch + static_cast<std::uint32_t>(x) * 4u,
+            r.f.m.mem.wr32(bits + static_cast<std::uint32_t>(y) * pitch + static_cast<std::uint32_t>(x) * 4u,
                              texels[y * 2 + x]);
         }
     }
@@ -3117,7 +3054,7 @@ int caseVertexDeclDraw() {
 
     // ③ 声明真的绑在设备上（这一批不是被 FVF 路接住的）
     lift::d3d9::PipelineInfo pi;
-    LIFT_CHECK(lift::d3d9::pipelineInfoOfDevice(r.f.m.cpu(), r.f.device.state, &pi, nullptr));
+    LIFT_CHECK(lift::d3d9::pipelineInfoOfDevice(r.f.m.cpu, r.f.device.state, &pi, nullptr));
     LIFT_CHECK_NE_U32(pi.vertex_decl, 0u);
     LIFT_CHECK_NE_U32(pi.draws, 0u);
     return 0;
@@ -3140,7 +3077,7 @@ int caseSetRenderTargetOffscreenRefused() {
     Rig r;
     std::string why;
     if (!r.upGpu(&why)) LIFT_SKIP(why.c_str());
-    auto& mem = r.f.m.mem();
+    auto& mem = r.f.m.mem;
 
     // ① 建**离屏 plain surface**（`CreateOffscreenPlainSurface`，池 = SYSTEMMEM = 2）
     const std::uint32_t out_ea = r.f.placeU32(0u);
@@ -3187,7 +3124,7 @@ int caseSetRenderTargetOffscreenRefused() {
 
     // ③ 渲染目标**不变**：仍是（隐式）后缓冲
     lift::d3d9::PipelineInfo pi;
-    LIFT_CHECK(lift::d3d9::pipelineInfoOfDevice(r.f.m.cpu(), r.f.device.state, &pi, nullptr));
+    LIFT_CHECK(lift::d3d9::pipelineInfoOfDevice(r.f.m.cpu, r.f.device.state, &pi, nullptr));
     LIFT_CHECK_EQ_U32(pi.color_surface, 0u);
     LIFT_CHECK_EQ_U32(pi.color_arena, 0u);
 
@@ -3219,7 +3156,7 @@ int caseSetRenderTargetOffscreenRefused() {
         LIFT_CHECK_NE_U32(ts, 0u);
         if (ts != 0) {
             LIFT_CHECK_EQ_U32(r.f.method(r.f.device.object, kOffSetRenderTarget, {0u, ts}), 0u);
-            LIFT_CHECK(lift::d3d9::pipelineInfoOfDevice(r.f.m.cpu(), r.f.device.state, &pi, nullptr));
+            LIFT_CHECK(lift::d3d9::pipelineInfoOfDevice(r.f.m.cpu, r.f.device.state, &pi, nullptr));
             LIFT_CHECK_EQ_U32(pi.color_surface, ts);
             LIFT_CHECK_NE_U32(pi.color_arena, 0u);
             // 回到后缓冲（设备销毁时不留绑定）
@@ -3295,9 +3232,9 @@ void caseRenderStatePolicy() {
     //   ★ 两条分支都要覆盖：210..255 走上界；2 这种 0..209 的空洞走 `default`。
     //     （只测 214 会漏掉"default 又静默存下"——上界先把它挡了。）
     auto heapBytes = [&r]() {
-        const std::uint32_t base = r.f.m.layout().heap_base;
+        const std::uint32_t base = r.f.m.layout.heap_base;
         std::vector<std::uint8_t> out(kFixtureHeapBytes, 0u);
-        for (std::uint32_t i = 0; i < kFixtureHeapBytes; ++i) out[i] = r.f.m.mem().rd8(base + i);
+        for (std::uint32_t i = 0; i < kFixtureHeapBytes; ++i) out[i] = r.f.m.mem.rd8(base + i);
         return out;
     };
     const std::vector<std::uint8_t> heap_before = heapBytes();
@@ -3487,12 +3424,12 @@ void caseRenderStateDomain() {
     r.f.data_ea = 0x00A00000u;
     const std::uint32_t out_ea = r.f.placeU32(0xDEADBEEFu);
     auto getHr = [&r, out_ea](std::uint32_t state) {
-        r.f.m.mem().wr32(out_ea, 0xDEADBEEFu);
+        r.f.m.mem.wr32(out_ea, 0xDEADBEEFu);
         return r.f.method(r.f.device.object, kOffGetRenderState, {state, out_ea});
     };
     auto getValue = [&r, out_ea](std::uint32_t state) {
         const std::uint32_t hr = r.f.method(r.f.device.object, kOffGetRenderState, {state, out_ea});
-        return hr == lift::d3d9::kOk ? r.f.m.mem().rd32(out_ea) : 0xDEADBEEFu;
+        return hr == lift::d3d9::kOk ? r.f.m.mem.rd32(out_ea) : 0xDEADBEEFu;
     };
     const std::vector<RsDomain>& domain = d3dRsDomain();
     auto isLegal = [&domain](std::uint32_t state) {
@@ -3577,7 +3514,7 @@ int caseValidateDeviceOnePass() {
     };
     auto info = [&r]() {
         lift::d3d9::PipelineInfo pi;
-        LIFT_CHECK(lift::d3d9::pipelineInfoOfDevice(r.f.m.cpu(), r.f.device.state, &pi, nullptr));
+        LIFT_CHECK(lift::d3d9::pipelineInfoOfDevice(r.f.m.cpu, r.f.device.state, &pi, nullptr));
         return pi;
     };
 
@@ -3585,7 +3522,7 @@ int caseValidateDeviceOnePass() {
     {
         const std::uint32_t passes_ea = r.f.placeU32(0xDEADBEEFu);
         LIFT_CHECK_EQ_U32(validate(passes_ea), kHrOk);
-        LIFT_CHECK_EQ_U32(r.f.m.mem().rd32(passes_ea), 1u);
+        LIFT_CHECK_EQ_U32(r.f.m.mem.rd32(passes_ea), 1u);
     }
     // 出参指针非法 ⇒ INVALIDCALL（"恒 1 pass"不等于"不校验指针"）
     LIFT_CHECK_EQ_U32(validate(0u), kHrInvalid);
@@ -3613,7 +3550,7 @@ int caseValidateDeviceOnePass() {
     for (int k = 0; k < 3; ++k) {
         const std::uint32_t passes_ea = r.f.placeU32(0xDEADBEEFu);
         LIFT_CHECK_EQ_U32(validate(passes_ea), kHrOk);
-        LIFT_CHECK_EQ_U32(r.f.m.mem().rd32(passes_ea), 1u);
+        LIFT_CHECK_EQ_U32(r.f.m.mem.rd32(passes_ea), 1u);
     }
 
     for (std::uint32_t i = 0; i < 256u; ++i) LIFT_CHECK_EQ_U32(r.f.getRs(i), before_rs[i]);
@@ -3628,7 +3565,7 @@ int caseValidateDeviceOnePass() {
         for (std::uint32_t v : s.values) LIFT_CHECK_EQ_U32(r.f.setRs(s.state, v), kHrOk);
         const std::uint32_t passes_ea = r.f.placeU32(0xDEADBEEFu);
         LIFT_CHECK_EQ_U32(validate(passes_ea), kHrOk);
-        LIFT_CHECK_EQ_U32(r.f.m.mem().rd32(passes_ea), 1u);
+        LIFT_CHECK_EQ_U32(r.f.m.mem.rd32(passes_ea), 1u);
     }
     LIFT_CHECK_EQ_U32(r.f.drawUp(lift::d3d9::kPtTriangleList, 1u, tri, 20u), kHrOk);
     LIFT_CHECK_EQ_U32(r.f.endScene(), kHrOk);
@@ -3778,8 +3715,8 @@ int casePerspectiveInterpolation() {
     {
         const std::uint32_t locked = r.f.placeBytes(std::vector<std::uint8_t>(8, 0));
         LIFT_CHECK_EQ_U32(r.f.method(tex, kOffTextureLockRect, {0u, locked, 0u, 0u}), 0u);
-        const std::uint32_t pitch = r.f.m.mem().rd32(locked + 0u);
-        const std::uint32_t bits = r.f.m.mem().rd32(locked + 4u);
+        const std::uint32_t pitch = r.f.m.mem.rd32(locked + 0u);
+        const std::uint32_t bits = r.f.m.mem.rd32(locked + 4u);
         LIFT_CHECK_NE_U32(bits, 0u);
         for (int y = 0; y < kTexH; ++y) {
             for (int x = 0; x < kTexW; ++x) {
@@ -3788,7 +3725,7 @@ int casePerspectiveInterpolation() {
                 const std::uint32_t bb = 255u - rr;
                 // A8R8G8B8 的内存布局 = BGRA（低字节是 B）⇒ 按 D3DCOLOR(ARGB) 写字面值
                 const std::uint32_t argb = 0xFF000000u | (rr << 16) | (gg << 8) | bb;
-                r.f.m.mem().wr32(bits + static_cast<std::uint32_t>(y) * pitch +
+                r.f.m.mem.wr32(bits + static_cast<std::uint32_t>(y) * pitch +
                                      static_cast<std::uint32_t>(x) * 4u,
                                  argb);
             }
@@ -4121,7 +4058,7 @@ int caseVertexWRefused() {
     LIFT_CHECK_EQ_U32(r.f.setFvf(kFvfXyzRhwDiffuse), 0u);
     const auto device_bit21 = [&]() {
         lift::d3d9::PipelineInfo pi;
-        if (!lift::d3d9::pipelineInfoOfDevice(r.f.m.cpu(), r.f.device.state, &pi, nullptr)) return true;
+        if (!lift::d3d9::pipelineInfoOfDevice(r.f.m.cpu, r.f.device.state, &pi, nullptr)) return true;
         return (pi.unsupported[21u / 32u] & (1u << (21u % 32u))) != 0u;
     };
 

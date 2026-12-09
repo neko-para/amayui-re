@@ -730,7 +730,7 @@ set_tests_properties(gpu-direct-present PROPERTIES SKIP_RETURN_CODE 77)
 # 判据：N 次 Draw 只 flush 1 次；Clear(TARGET) / Present / 换 target 各触发 flush + syncToGuest 1 次，
 # 且 syncFromGuest 在队列非空时被拒绝（⛔ 静默覆盖）。去掉 flush ⇒ 队列不清空 ⇒ 当场红。
 add_executable(lift-gpu-batch tests/gpu_batch.cpp)
-target_link_libraries(lift-gpu-batch PRIVATE lift-session)
+target_link_libraries(lift-gpu-batch PRIVATE amayui-runtime)
 # ★ **必须显式依赖产品 exe**（`REQ-01M7K2J7VXKJMK1BJ3H7YCVJFJ`）：`lift/no-gpu-refuses-start`
 #   （`tests/gpu_batch.cpp` 的子进程臂，见上方 `:650`）**spawn** `$<TARGET_FILE:amayui-cli>`
 #   去读它的退出码与 stderr；而变异自检的 `buildTarget: 'lift-gpu-batch'` 只重建**守卫** exe
@@ -751,7 +751,7 @@ set_tests_properties(gpu-batch-barrier PROPERTIES
     ENVIRONMENT "SDL_VIDEODRIVER=dummy" SKIP_RETURN_CODE 77)
 
 add_executable(lift-mechanism tests/mechanism.cpp)
-target_link_libraries(lift-mechanism PRIVATE lift-session)
+target_link_libraries(lift-mechanism PRIVATE amayui-runtime)
 add_test(NAME mechanism COMMAND lift-mechanism)
 
 # ---- pure：`ShimRegistry` 的桩 EA 解析 —— **槽位索引 ≡ 线性扫描**（S1 性能修的等价合同）----
@@ -1024,7 +1024,7 @@ add_test(NAME gdi-font-charset-face COMMAND lift-gdi-font-charset-face)
 
 # ---- pure：D3D9 设备簇（自造 guest 代码经 vtable 调；不碰游戏 / LFS）----
 add_executable(lift-d3d9 tests/d3d9.cpp)
-target_link_libraries(lift-d3d9 PRIVATE lift-session)
+target_link_libraries(lift-d3d9 PRIVATE amayui-runtime)
 add_test(NAME d3d9 COMMAND lift-d3d9)
 
 # ---- 真 GPU 臂：点/线与 caps 的**像素见证**（CPU 光栅已删 ⇒ 必须装隐藏窗口的 SDL_GPU 后端）----
@@ -1038,7 +1038,7 @@ set_tests_properties(d3d9-gpu PROPERTIES
 # ★ 像素断言在下面的 `d3dx9-gpu` 真 GPU 臂（`REQ-01M7AAXNJY2PACYJHYVRV620Q5`：sprite 的 CPU
 #   逐像素合成已删 ⇒ 缺省臂里 sprite 是"记账 + 跳过"，一个像素都不写）。
 add_executable(lift-d3dx9 tests/d3dx9.cpp)
-target_link_libraries(lift-d3dx9 PRIVATE lift-session)
+target_link_libraries(lift-d3dx9 PRIVATE amayui-runtime)
 add_test(NAME d3dx9 COMMAND lift-d3dx9)
 
 # ---- 真 GPU 臂：sprite 的**像素断言**（隐藏窗口 + SDL_GPU；无 GPU 设备 ⇒ SKIP 77）----
@@ -1072,7 +1072,7 @@ set_tests_properties(d3dx9/mesh-hierarchy PROPERTIES SKIP_RETURN_CODE 77)
 
 # ---- pure：fixed-function 流水线（状态机 / 变换 / 绑定生命周期 / 拒绝类合同）----
 add_executable(lift-d3d9-pipeline tests/d3d9_pipeline.cpp)
-target_link_libraries(lift-d3d9-pipeline PRIVATE lift-session)
+target_link_libraries(lift-d3d9-pipeline PRIVATE amayui-runtime)
 add_test(NAME d3d9-pipeline COMMAND lift-d3d9-pipeline)
 
 # ---- 真 GPU 臂：保留的**像素断言**（纯色三角形 / 纹理采样 / 深度 / 混合 / 裁剪）----

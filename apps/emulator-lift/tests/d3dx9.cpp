@@ -46,8 +46,9 @@
 //      "状态块能成、批次数组不够"（⛔ 不改任何默认尺寸 / 夹具堆尺寸）⇒ 出参仍是 NULL、
 //      `stop_why` 是独立的"D3DX 资源耗尽"、`unimplemented_calls` 不涨、释放占块后堆用量回基线。
 //
-// ★ 所有方法调用都从 **guest 代码** 经 vtable 调（`mov eax,[vtbl]; push …; call [eax+off]`），
-//   测的是"guest 可见的对象"，不是宿主直接调函数。
+// ★ 所有方法调用都按 guest 的 vtable 语义走：**读 `obj[0]` 的 vtable 槽 → 按桩 EA 直调**
+//   （`Fixture::method`；2B-D：解释器退役后不再生成/执行 guest 字节）。测的仍是"guest 可见的对象"
+//   （vtable 字节 / 对象头 / refcount / shim 返回值），不是宿主直接调某个 C++ 函数。
 // ★ 变异验证（`--gpu` 臂）：把 sprite 的 GPU 批提交改坏（不入队 / 不 flush / 不读回）⇒
 //   `d3dx9-gpu` 与 `gpu-batch-barrier` 的 `d3d9p/sprite-render-target` 立刻红（见交付读数）。
 #include <cmath>
@@ -63,15 +64,13 @@
 #include "win32-obj/d3d9.h"
 #include "win32-obj/d3d9_pipeline.h"  // 混合状态常量（kRsSrcBlend / kBlendSrcAlpha …）
 #include "win32-obj/d3dx9_sprite.h"
-#include "interp/machine.h"
+#include "fake_x86.h"
 #include "win32-obj/png_decode.h"
 #include "core/surface.h"
 #include "win32-shim/register.h"
 
 namespace {
 
-constexpr std::uint32_t kCodeBase = 0x00401000u;
-constexpr std::uint32_t kCodeStride = 0x1000u;
 constexpr std::uint32_t kDataBase = 0x00420000u;
 constexpr std::uint32_t kDataStride = 0x1000u;
 constexpr std::uint32_t kStubPage = 0x7FF80000u;
@@ -91,7 +90,6 @@ constexpr std::uint32_t kProcD3DXMatrixRotationYawPitchRoll = 0x7FF81160u;
 constexpr std::uint32_t kProcD3DXMatrixOrthoLH = 0x7FF81180u;
 constexpr std::uint32_t kProcD3DXCreateTextureFromFileInMemory = 0x7FF811A0u;
 constexpr std::uint32_t kProcD3DXMatrixDecompose = 0x7FF811C0u;
-constexpr std::uint32_t kSentinel = 0xFFFFFFFFu;
 constexpr std::uint32_t kFixtureHeapBytes = 0x00100000u;
 
 // IID_IDirect3DTexture9 = {85C31227-3DE5-4F00-9B3A-F11AC38C18B5}
@@ -177,53 +175,26 @@ constexpr std::uint8_t kPngGray4x4[] = {
     0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
 };
 
-struct Asm {
-    std::vector<std::uint8_t> b;
-
-    std::uint32_t ea(std::uint32_t base) const { return base + static_cast<std::uint32_t>(b.size()); }
-    void u8(std::uint8_t v) { b.push_back(v); }
-    void u32(std::uint32_t v) {
-        for (int i = 0; i < 4; ++i) u8(static_cast<std::uint8_t>((v >> (8 * i)) & 0xFF));
-    }
-    void pushImm(std::uint32_t v) {
-        u8(0x68);
-        u32(v);
-    }
-    void movEaxImm(std::uint32_t v) {
-        u8(0xB8);
-        u32(v);
-    }
-    void callRel(std::uint32_t base, std::uint32_t target) {
-        const std::uint32_t at = ea(base);
-        u8(0xE8);
-        u32(static_cast<std::uint32_t>(static_cast<std::int32_t>(target - (at + 5))));
-    }
-    void callMemEaxDisp8(std::uint8_t d) {
-        u8(0xFF);
-        u8(0x50);
-        u8(d);
-    }
-    void callMemEaxDisp32(std::uint32_t d) {
-        u8(0xFF);
-        u8(0x90);
-        u32(d);
-    }
-    void ret() { u8(0xC3); }
-};
-
 struct Fixture {
-    lift::Machine m;
+    lift_fixture::Bare m;
     std::string err;
-    std::uint32_t code_ea = kCodeBase;
     std::uint32_t data_ea = kDataBase;
 
     bool boot() {
-        if (!m.initBare(&err)) return false;
-        if (!m.prepareStack(&err)) return false;
-        if (!m.heap().init(&m.mem(), m.layout().heap_base, kFixtureHeapBytes)) return false;
-        m.shims().configureStubPage(kStubPage, kStubSlots);
-        lift::registerD3D9Shims(m.shims());
-        lift::registerD3DX9Shims(m.shims());
+        if (!m.ok) {
+            err = m.err;
+            return false;
+        }
+        // ★ 产品装配（`Machine::init` / `wire()`）会做的三件事，bare 夹具必须显式补：
+        //   ① `SurfaceArena`（纹理 / 后缓冲像素在这里）② guest 堆 ③ `ComRegistry`（图形 shim 全走 COM）。
+        if (!m.initSurfaces() || !m.initHeap(kFixtureHeapBytes)) {
+            err = m.err;
+            return false;
+        }
+        m.initCom();
+        m.shims.configureStubPage(kStubPage, kStubSlots);
+        lift::registerD3D9Shims(m.shims);
+        lift::registerD3DX9Shims(m.shims);
         if (!fixStub("d3d9", "Direct3DCreate9", kProcDirect3DCreate9)) return false;
         if (!fixStub("d3dx9_43", "D3DXCreateSprite", kProcD3DXCreateSprite)) return false;
         if (!fixStub("d3dx9_43", "D3DXCreateTexture", kProcD3DXCreateTexture)) return false;
@@ -245,18 +216,22 @@ struct Fixture {
         return true;
     }
 
+    // 导出桩：给**固定 EA**（旧夹具按 `call rel32` 调；直调夹具按同一个 EA 调）。
+    // ⛔ 不再 `installShim`（块缓存随解释器退役）；`byStubEa` 就是宿主侧的可调用判据。
     bool fixStub(const char* module, const char* name, std::uint32_t ea) {
-        lift::ShimDef* d = m.shims().findMutable(module, name);
+        lift::ShimDef* d = m.shims.findMutable(module, name);
         if (!d) return false;
         d->stub_ea = ea;
-        m.cache().installShim(ea, d->id);
         return true;
     }
 
     std::uint32_t placeData(const void* p, std::size_t n) {
         const std::uint32_t ea = data_ea;
         const std::uint32_t aligned = (static_cast<std::uint32_t>(n) + 15u) & ~15u;
-        if (!m.placeData(ea, p, n, &err)) return 0;
+        if (!m.placeData(ea, p, n)) {
+            err = m.err;
+            return 0;
+        }
         data_ea += (aligned < kDataStride) ? aligned : kDataStride;
         return ea;
     }
@@ -272,55 +247,76 @@ struct Fixture {
     }
     std::uint32_t placeMatrix(const float m16[16]) { return placeData(m16, 16u * sizeof(float)); }
 
-    std::uint32_t runAsmRaw(Asm& a, lift::RunResult* out) {
-        const std::uint32_t ea = code_ea;
-        if (!m.placeCode(ea, a.b.data(), a.b.size(), &err)) return 0;
-        code_ea += kCodeStride;
-        m.cpu().eip = ea;
-        m.cpu().esp() = m.layout().stack_top - 4u;
-        m.mem().wr32(m.cpu().esp(), kSentinel);
-        m.cpu().running = true;
-        lift::RunOptions o;
-        o.until_ea = kSentinel;
-        o.max_insns = 200000;
-        const lift::RunResult r = m.run(o);
-        if (out) *out = r;
-        if (r.reason == lift::StopReason::UntilEa) return m.cpu().eax();
-        // ★ 白名单 = "调用返回了 EAX"的停机原因（不是"成功"）。新增的 `Trap` /
-        //   `ResourceExhausted` 必须在内：否则 `create-sprite-oom` 的 `hr`（= 这里返回的 eax）
-        //   会从 shim 写的 `kFail` 静默变成 0，把"调用真的发生了"这条判据弄坏。
-        return r.reason == lift::StopReason::Stopped || r.reason == lift::StopReason::Unimplemented ||
-                       r.reason == lift::StopReason::Trap || r.reason == lift::StopReason::ResourceExhausted
-                   ? m.cpu().eax()
-                   : 0;
+    // 直调前按"一轮 run 的起点"重置（本夹具没有 run loop；判响亮停读 `cpu.running` / `stop_kind`）。
+    // ★ 覆盖账本（`gpuCoverage()`）的观察面就是"一轮"：旧 `Machine::run` 开头跑
+    //   `d3d9::gpuCoverageReset()` ⇒ 这里每次直调前调**同一个产品函数**（⛔ 不在测试里重算）。
+    std::uint32_t callEa(std::uint32_t stub_ea, const std::vector<std::uint32_t>& args) {
+        lift::d3d9::gpuCoverageReset();
+        m.cpu.running = true;
+        m.cpu.stop_kind = lift::HostStopKind::None;
+        const std::uint32_t ret = m.invokeEaV(stub_ea, args);
+        // ★ 复审 F6（夹具的**防假绿**，不是产品判据）：夹具侧失败（桩 EA 没登记 / stdcall argc
+        //   不符 / def id 不存在）只会置 `ok=false` 并返回 0 ⇒ 若某步**期望正好是 0** 就会静默通过。
+        //   ⚠ 负向用例不受影响：它们期望的是 **shim 返回值**（kFail / 0 / INVALIDCALL），那些路径
+        //   `ok` 仍为 true。`ok` 是粘性的 ⇒ 一次夹具失败会在后续每次直调上重复报（可接受，更响）。
+        LIFT_CHECK(m.ok);
+        return ret;
     }
-    std::uint32_t runAsm(Asm& a) { return runAsmRaw(a, nullptr); }
 
-    // guest 侧的 COM 调用：`mov eax,[vtbl]; push args…; push obj; call [eax+off]`
+    // 旧 `RunResult` 里**执行面**用到的那几格（停没停 / 哪种停 / stop_why）+ EAX。
+    // ★ 解释器退役后 `RunResult` / `StopReason` 随 `interp/machine.h` 一起删 ⇒ 判据落在置位点写的
+    //   同一份 `X86` 字段上（`comUnsupported` / `d3dxTrap` / `d3dxResourceStop` 都写这里）。
+    struct CallResult {
+        std::uint32_t hr = 0;
+        bool running = true;
+        lift::HostStopKind stop_kind = lift::HostStopKind::None;
+        const char* stop_why = nullptr;
+    };
+    CallResult callEaRaw(std::uint32_t stub_ea, const std::vector<std::uint32_t>& args) {
+        CallResult c;
+        c.hr = callEa(stub_ea, args);
+        c.running = m.cpu.running;
+        c.stop_kind = m.cpu.stop_kind;
+        c.stop_why = m.cpu.stop_why;
+        return c;
+    }
+
+    // guest 侧的 COM 调用 `mov eax,[vtbl]; push args…; push obj; call [eax+off]` 的直调等价物：
+    // **读槽拿桩 EA** → 直调（参数 = `this` + args，源码顺序）。⛔ 不生成机器码。
     std::uint32_t method(std::uint32_t obj, std::uint32_t offset, const std::vector<std::uint32_t>& args) {
-        const std::uint32_t vtbl = m.mem().rd32(obj);
-        Asm a;
-        a.movEaxImm(vtbl);
-        for (std::size_t i = args.size(); i > 0; --i) a.pushImm(args[i - 1]);
-        a.pushImm(obj);
-        if (offset <= 0x7Fu) {
-            a.callMemEaxDisp8(static_cast<std::uint8_t>(offset));
-        } else {
-            a.callMemEaxDisp32(offset);
-        }
-        a.ret();
-        return runAsm(a);
+        const std::uint32_t vtbl = m.mem.rd32(obj);
+        const std::uint32_t slot = m.mem.rd32(vtbl + offset);
+        std::vector<std::uint32_t> all;
+        all.push_back(obj);
+        all.insert(all.end(), args.begin(), args.end());
+        return callEa(slot, all);
+    }
+    CallResult methodRaw(std::uint32_t obj, std::uint32_t offset, const std::vector<std::uint32_t>& args) {
+        const std::uint32_t vtbl = m.mem.rd32(obj);
+        const std::uint32_t slot = m.mem.rd32(vtbl + offset);
+        std::vector<std::uint32_t> all;
+        all.push_back(obj);
+        all.insert(all.end(), args.begin(), args.end());
+        return callEaRaw(slot, all);
+    }
+    // 未实现的槽（`comUnsupported`）登记 argc=0（trap 之后机器就停，栈不需要平衡）⇒ 跳过 argc 校验。
+    std::uint32_t methodTrap(std::uint32_t obj, std::uint32_t offset,
+                             std::initializer_list<std::uint32_t> args) {
+        const std::uint32_t vtbl = m.mem.rd32(obj);
+        const std::uint32_t slot = m.mem.rd32(vtbl + offset);
+        std::vector<std::uint32_t> all;
+        all.push_back(obj);
+        for (const std::uint32_t a : args) all.push_back(a);
+        lift::d3d9::gpuCoverageReset();
+        m.cpu.running = true;
+        m.cpu.stop_kind = lift::HostStopKind::None;
+        const std::uint32_t ret = m.invokeEaUnguarded(
+            slot, std::initializer_list<std::uint32_t>(all.data(), all.data() + all.size()));
+        LIFT_CHECK(m.ok);  // 复审 F6：夹具侧失败要响亮（见 `callEa` 的注释）
+        return ret;
     }
 
-    std::uint32_t createDirect3D() {
-        Asm a;
-        a.pushImm(lift::d3d9::kSdkVersion);
-        // ★ 相对调用的 base 必须是**这次真正放置的** EA（code_ea），不是常量 kCodeBase：
-        //   夹具每段代码隔 0x1000，用错 base 会把相对位移算错 0x1000 的整数倍。
-        a.callRel(code_ea, kProcDirect3DCreate9);
-        a.ret();
-        return runAsm(a);
-    }
+    std::uint32_t createDirect3D() { return callEa(kProcDirect3DCreate9, {lift::d3d9::kSdkVersion}); }
 
     struct Device {
         std::uint32_t object = 0;
@@ -348,12 +344,12 @@ struct Fixture {
         const std::uint32_t hr =
             method(d3d9_obj, 0x40u, {0u, 1u, 0x00001234u, 0x44u, pp_ea, out_ea});
         LIFT_CHECK_EQ_U32(hr, lift::d3d9::kOk);
-        out->object = m.mem().rd32(out_ea);
+        out->object = m.mem.rd32(out_ea);
         LIFT_CHECK_NE_U32(out->object, 0u);
         if (out->object == 0) return false;
-        out->state = m.cpu().com->userOf(out->object);
+        out->state = m.cpu.com->userOf(out->object);
         std::string why;
-        if (!lift::d3d9::deviceInfoOfState(m.cpu(), out->state, &out->info, &why)) {
+        if (!lift::d3d9::deviceInfoOfState(m.cpu, out->state, &out->info, &why)) {
             lift_test::failf(__FILE__, __LINE__, "deviceInfoOfState 失败：%s", why.c_str());
             return false;
         }
@@ -363,48 +359,30 @@ struct Fixture {
     // D3DXCreateSprite(device, &out)
     std::uint32_t createSprite(std::uint32_t device, std::uint32_t* out_obj) {
         const std::uint32_t out_ea = placeU32(0xDEADBEEFu);
-        Asm a;
-        a.pushImm(out_ea);
-        a.pushImm(device);
-        a.callRel(code_ea, kProcD3DXCreateSprite);
-        a.ret();
-        const std::uint32_t hr = runAsm(a);
-        if (out_obj) *out_obj = m.mem().rd32(out_ea);
+        const std::uint32_t hr = callEa(kProcD3DXCreateSprite, {device, out_ea});
+        if (out_obj) *out_obj = m.mem.rd32(out_ea);
         return hr;
     }
 
-    // D3DXCreateSprite(device, &out) + 把 RunResult 交出来（上面的 createSprite 只返回 eax，
-    // 看不出"停在哪"）。⑦ 用它区分"资源耗尽硬停"与"调用失败"。
-    std::uint32_t createSpriteRaw(std::uint32_t device, std::uint32_t* out_obj, lift::RunResult* rr) {
+    // 同上，但把"停没停"交出来（⑦ 用它区分"资源耗尽硬停"与"调用失败"）。
+    std::uint32_t createSpriteRaw(std::uint32_t device, std::uint32_t* out_obj, CallResult* rr) {
         // ★ 哨兵：出参槽预填 0xDEADBEEF ⇒ "调用根本没发生"（槽还是哨兵）不会伪装成"被写成 0"。
         const std::uint32_t out_ea = placeU32(0xDEADBEEFu);
-        Asm a;
-        a.pushImm(out_ea);
-        a.pushImm(device);
-        a.callRel(code_ea, kProcD3DXCreateSprite);
-        a.ret();
-        const std::uint32_t hr = runAsmRaw(a, rr);
-        if (out_obj) *out_obj = m.mem().rd32(out_ea);
-        return hr;
+        const CallResult c = callEaRaw(kProcD3DXCreateSprite, {device, out_ea});
+        if (out_obj) *out_obj = m.mem.rd32(out_ea);
+        if (rr) *rr = c;
+        return c.hr;
     }
 
-    // 任意 D3DX 导出（stdcall）：按 args 顺序压栈
+    // 任意 D3DX 导出（stdcall）：按 args 的源码顺序直调。
     std::uint32_t callExport(std::uint32_t proc, const std::vector<std::uint32_t>& args) {
-        Asm a;
-        for (std::size_t i = args.size(); i > 0; --i) a.pushImm(args[i - 1]);
-        a.callRel(code_ea, proc);
-        a.ret();
-        return runAsm(a);
+        return callEa(proc, args);
     }
-
-    // 同上，但把 RunResult 一起交回来（判"机器有没有停"：`reason` / `stop_why`）。
     std::uint32_t callExportRaw(std::uint32_t proc, const std::vector<std::uint32_t>& args,
-                                lift::RunResult* rr) {
-        Asm a;
-        for (std::size_t i = args.size(); i > 0; --i) a.pushImm(args[i - 1]);
-        a.callRel(code_ea, proc);
-        a.ret();
-        return runAsmRaw(a, rr);
+                                CallResult* out) {
+        const CallResult c = callEaRaw(proc, args);
+        if (out) *out = c;
+        return c.hr;
     }
 
     // D3DXCreateTexture(device, w, h, levels, usage, format, pool, &out)
@@ -414,12 +392,12 @@ struct Fixture {
         const std::uint32_t out_ea = placeU32(0xDEADBEEFu);
         const std::uint32_t hr =
             callExport(kProcD3DXCreateTexture, {device, w, h, levels, usage, format, pool, out_ea});
-        if (out_obj) *out_obj = m.mem().rd32(out_ea);
+        if (out_obj) *out_obj = m.mem.rd32(out_ea);
         return hr;
     }
 
     std::uint32_t pixelAt(const lift::d3d9::DeviceInfo& d, int x, int y) {
-        return m.mem().rd32(d.arena + static_cast<std::uint32_t>(y) * d.pitch +
+        return m.mem.rd32(d.arena + static_cast<std::uint32_t>(y) * d.pitch +
                             static_cast<std::uint32_t>(x) * 4u);
     }
     std::uint64_t surfaceHash(const lift::d3d9::DeviceInfo& d) {
@@ -454,9 +432,15 @@ struct Rig {
     }
     // 真 GPU 臂：把光栅接到本夹具的后缓冲（隐藏窗口 + SDL_GPU）。缺省臂 no-op。
     // ★ 失败 = 环境缺失（无窗口系统 / 建不出 device）⇒ 调用方 `LIFT_SKIP`。
-    bool pixelArm(std::string* why) { return !g_gpu_arm || arm.attach(f.m, dev.info.arena, why); }
+    // ★ 2B-D：`GpuArm` 只吃 `SurfaceArena&`；接后端是夹具自己的 `setGpuRaster`（与 `Machine` 同一条）。
+    bool pixelArm(std::string* why) {
+        if (!g_gpu_arm) return true;
+        if (!arm.attach(f.m.surfaces(), dev.info.arena, why)) return false;
+        f.m.setGpuRaster(arm.raster());
+        return true;
+    }
     // flush 队列 + 读回 guest 像素（读像素前的**唯一**入口）。缺省臂 no-op。
-    bool syncPixels(std::string* why) { return !g_gpu_arm || arm.sync(f.m, why); }
+    bool syncPixels(std::string* why) { return !g_gpu_arm || arm.sync(f.m.surfaces(), why); }
     std::uint32_t begin(std::uint32_t flags) { return f.method(sprite, 0x20u, {flags}); }
     std::uint32_t draw(std::uint32_t rect_ea, std::uint32_t center_ea, std::uint32_t pos_ea,
                        std::uint32_t color) {
@@ -481,7 +465,7 @@ struct Rig {
     std::uint32_t getSampler(std::uint32_t type) {
         const std::uint32_t out = f.placeU32(0xDEADBEEFu);
         LIFT_CHECK_EQ_U32(f.method(dev.object, 0x118u, {0u, type, out}), 0u);
-        return f.m.mem().rd32(out);
+        return f.m.mem.rd32(out);
     }
 };
 
@@ -493,7 +477,7 @@ void caseCreateQueryRelease() {
     Rig r;
     LIFT_CHECK(r.up());
     if (!r.up()) return;
-    const std::uint32_t heap_before = r.f.m.heap().bytesInUse();
+    const std::uint32_t heap_before = r.f.m.heap.bytesInUse();
     const std::uint32_t sprite = [&] {
         std::uint32_t obj = 0;
         const std::uint32_t hr = r.f.createSprite(r.dev.object, &obj);
@@ -502,15 +486,15 @@ void caseCreateQueryRelease() {
     }();
     LIFT_CHECK_NE_U32(sprite, 0u);
     if (sprite == 0) return;
-    LIFT_CHECK(r.f.m.heap().bytesInUse() > heap_before);
+    LIFT_CHECK(r.f.m.heap.bytesInUse() > heap_before);
     // guest 看得见：[0] = vtable，[4] = refcount
-    LIFT_CHECK_NE_U32(r.f.m.mem().rd32(sprite), 0u);
-    LIFT_CHECK_EQ_U32(r.f.m.cpu().com->refCount(sprite), 1u);
-    LIFT_CHECK_EQ_U32(r.f.m.mem().rd32(sprite + 4u), 1u);
-    const std::uint32_t state = r.f.m.cpu().com->userOf(sprite);
+    LIFT_CHECK_NE_U32(r.f.m.mem.rd32(sprite), 0u);
+    LIFT_CHECK_EQ_U32(r.f.m.cpu.com->refCount(sprite), 1u);
+    LIFT_CHECK_EQ_U32(r.f.m.mem.rd32(sprite + 4u), 1u);
+    const std::uint32_t state = r.f.m.cpu.com->userOf(sprite);
     LIFT_CHECK_NE_U32(state, 0u);
     lift::d3dx9::SpriteInfo info;
-    LIFT_CHECK(lift::d3dx9::spriteInfo(r.f.m.cpu(), sprite, &info, nullptr));
+    LIFT_CHECK(lift::d3dx9::spriteInfo(r.f.m.cpu, sprite, &info, nullptr));
     LIFT_CHECK_EQ_U32(info.device, r.dev.object);
 
     // QI(IID_ID3DXSprite) / QI(IID_IUnknown) 成功；未知 IID ⇒ E_NOINTERFACE 且 ppv 清 0
@@ -518,30 +502,30 @@ void caseCreateQueryRelease() {
     const std::uint32_t unk_ea = r.f.placeBytes(std::vector<std::uint8_t>(kIidUnknown, kIidUnknown + 16));
     const std::uint32_t ppv = r.f.placeU32(0xDEADBEEFu);
     LIFT_CHECK_EQ_U32(r.f.method(sprite, 0x00u, {iid_ea, ppv}), 0u);
-    LIFT_CHECK_EQ_U32(r.f.m.mem().rd32(ppv), sprite);
-    LIFT_CHECK_EQ_U32(r.f.m.cpu().com->refCount(sprite), 2u);
+    LIFT_CHECK_EQ_U32(r.f.m.mem.rd32(ppv), sprite);
+    LIFT_CHECK_EQ_U32(r.f.m.cpu.com->refCount(sprite), 2u);
     const std::uint32_t ppv2 = r.f.placeU32(0xDEADBEEFu);
     LIFT_CHECK_EQ_U32(r.f.method(sprite, 0x00u, {unk_ea, ppv2}), 0u);
-    LIFT_CHECK_EQ_U32(r.f.m.mem().rd32(ppv2), sprite);
-    LIFT_CHECK_EQ_U32(r.f.m.cpu().com->refCount(sprite), 3u);
+    LIFT_CHECK_EQ_U32(r.f.m.mem.rd32(ppv2), sprite);
+    LIFT_CHECK_EQ_U32(r.f.m.cpu.com->refCount(sprite), 3u);
     std::uint8_t bogus[16] = {0};
     bogus[0] = 0x42;
     const std::uint32_t bogus_ea = r.f.placeBytes(std::vector<std::uint8_t>(bogus, bogus + 16));
     const std::uint32_t ppv3 = r.f.placeU32(0xDEADBEEFu);
     LIFT_CHECK_EQ_U32(r.f.method(sprite, 0x00u, {bogus_ea, ppv3}), lift::d3dx9::kNoInterface);
-    LIFT_CHECK_EQ_U32(r.f.m.mem().rd32(ppv3), 0u);
+    LIFT_CHECK_EQ_U32(r.f.m.mem.rd32(ppv3), 0u);
 
     // GetDevice(+0x0C) 返回**同一台** device（且不 AddRef）
     const std::uint32_t dev_out = r.f.placeU32(0u);
     LIFT_CHECK_EQ_U32(r.f.method(sprite, 0x0Cu, {dev_out}), 0u);
-    LIFT_CHECK_EQ_U32(r.f.m.mem().rd32(dev_out), r.dev.object);
-    LIFT_CHECK_EQ_U32(r.f.m.cpu().com->refCount(r.dev.object), 1u);
+    LIFT_CHECK_EQ_U32(r.f.m.mem.rd32(dev_out), r.dev.object);
+    LIFT_CHECK_EQ_U32(r.f.m.cpu.com->refCount(r.dev.object), 1u);
 
     // GetTransform 默认单位阵；SetTransform 真的改；GetTransform 读回来一致
     const std::uint32_t mat_out = r.f.placeBytes(std::vector<std::uint8_t>(64, 0xEE));
     LIFT_CHECK_EQ_U32(r.f.method(sprite, 0x10u, {mat_out}), 0u);
     for (int i = 0; i < 16; ++i) {
-        const std::uint32_t bits = r.f.m.mem().rd32(mat_out + static_cast<std::uint32_t>(i) * 4u);
+        const std::uint32_t bits = r.f.m.mem.rd32(mat_out + static_cast<std::uint32_t>(i) * 4u);
         float v = 0.0f;
         std::memcpy(&v, &bits, 4);
         LIFT_CHECK(v == (i % 5 == 0 ? 1.0f : 0.0f));
@@ -554,23 +538,23 @@ void caseCreateQueryRelease() {
     mat[12] = 7.0f;
     const std::uint32_t mat_ea = r.f.placeMatrix(mat);
     LIFT_CHECK_EQ_U32(r.f.method(sprite, 0x14u, {mat_ea}), 0u);
-    LIFT_CHECK(lift::d3dx9::spriteInfo(r.f.m.cpu(), sprite, &info, nullptr));
+    LIFT_CHECK(lift::d3dx9::spriteInfo(r.f.m.cpu, sprite, &info, nullptr));
     LIFT_CHECK(info.matrix[0] == 2.0f);
     LIFT_CHECK(info.matrix[5] == 3.0f);
     LIFT_CHECK(info.matrix[12] == 7.0f);
     const std::uint32_t mat_out2 = r.f.placeBytes(std::vector<std::uint8_t>(64, 0xEE));
     LIFT_CHECK_EQ_U32(r.f.method(sprite, 0x10u, {mat_out2}), 0u);
-    LIFT_CHECK_EQ_U32(r.f.m.mem().rd32(mat_out2 + 0u), r.f.m.mem().rd32(mat_ea + 0u));
-    LIFT_CHECK_EQ_U32(r.f.m.mem().rd32(mat_out2 + 48u), r.f.m.mem().rd32(mat_ea + 48u));
+    LIFT_CHECK_EQ_U32(r.f.m.mem.rd32(mat_out2 + 0u), r.f.m.mem.rd32(mat_ea + 0u));
+    LIFT_CHECK_EQ_U32(r.f.m.mem.rd32(mat_out2 + 48u), r.f.m.mem.rd32(mat_ea + 48u));
     // SetTransform(NULL) ⇒ 单位阵（D3DX 语义）
     LIFT_CHECK_EQ_U32(r.f.method(sprite, 0x14u, {0u}), 0u);
-    LIFT_CHECK(lift::d3dx9::spriteInfo(r.f.m.cpu(), sprite, &info, nullptr));
+    LIFT_CHECK(lift::d3dx9::spriteInfo(r.f.m.cpu, sprite, &info, nullptr));
     LIFT_CHECK(info.matrix[0] == 1.0f && info.matrix[12] == 0.0f);
 
     // OnLostDevice / OnResetDevice 记录（headless 没有真设备丢失）
     LIFT_CHECK_EQ_U32(r.f.method(sprite, 0x30u, {}), 0u);
     LIFT_CHECK_EQ_U32(r.f.method(sprite, 0x34u, {}), 0u);
-    LIFT_CHECK(lift::d3dx9::spriteInfo(r.f.m.cpu(), sprite, &info, nullptr));
+    LIFT_CHECK(lift::d3dx9::spriteInfo(r.f.m.cpu, sprite, &info, nullptr));
     LIFT_CHECK_EQ_U32(info.lost, 1u);
     LIFT_CHECK_EQ_U32(info.resets, 1u);
 
@@ -578,9 +562,9 @@ void caseCreateQueryRelease() {
     LIFT_CHECK_EQ_U32(r.f.method(sprite, 0x08u, {}), 2u);
     LIFT_CHECK_EQ_U32(r.f.method(sprite, 0x08u, {}), 1u);
     LIFT_CHECK_EQ_U32(r.f.method(sprite, 0x08u, {}), 0u);
-    LIFT_CHECK(!r.f.m.cpu().com->find(sprite));
-    LIFT_CHECK_EQ_U32(r.f.m.mem().rd32(state + 0u), 0u);  // 状态块 magic 被抹
-    LIFT_CHECK_EQ_U32(r.f.m.heap().bytesInUse(), heap_before);  // 没有泄漏
+    LIFT_CHECK(!r.f.m.cpu.com->find(sprite));
+    LIFT_CHECK_EQ_U32(r.f.m.mem.rd32(state + 0u), 0u);  // 状态块 magic 被抹
+    LIFT_CHECK_EQ_U32(r.f.m.heap.bytesInUse(), heap_before);  // 没有泄漏
 }
 
 // ---------------------------------------------------------------------------------------
@@ -590,10 +574,10 @@ void caseCreateQueryRelease() {
 //   但**只判协议**（返回值 / 批次计数 / 幂等哈希）；像素断言只在 `--gpu` 臂跑。
 // ---------------------------------------------------------------------------------------
 // `--gpu` 臂的像素断言：每通道 **≤1 LSB**（GPU 的 float blend / unorm 舍入 vs D3D9 的 8-bit 参考）。
-void checkPixel(lift::Machine& m, const lift::d3d9::DeviceInfo& d, int x, int y, unsigned want,
+void checkPixel(lift::GuestMemory& mem, const lift::d3d9::DeviceInfo& d, int x, int y, unsigned want,
                 const char* note = "") {
-    const std::uint32_t got = m.mem().rd32(d.arena + static_cast<std::uint32_t>(y) * d.pitch +
-                                          static_cast<std::uint32_t>(x) * 4u);
+    const std::uint32_t got = mem.rd32(d.arena + static_cast<std::uint32_t>(y) * d.pitch +
+                                       static_cast<std::uint32_t>(x) * 4u);
     ++lift_test::g_checks;
     if (!lift_test::pxNear(got, want, 1))
         lift_test::failf(__FILE__, __LINE__, "pixel(%d,%d) expected≈0x%08X got 0x%08X %s", x, y, want, got,
@@ -637,10 +621,10 @@ int caseDrawEndPixels(bool gpu) {
         if (!r.syncPixels(&why)) LIFT_SKIP(why.c_str());
         // 期望：r≈(255*128+64*127)/255=160(0xA0)；g≈64(0x40)；b≈96(0x60)。4×4 全部命中，右/下开区间。
         for (int y = 20; y < 24; ++y)
-            for (int x = 10; x < 14; ++x) checkPixel(r.f.m, d, x, y, 0x00A04060u);
-        checkPixel(r.f.m, d, 9, 20, 0x004080C0u, "左边界外");
-        checkPixel(r.f.m, d, 14, 20, 0x004080C0u, "右边界开区间");
-        checkPixel(r.f.m, d, 10, 24, 0x004080C0u, "下边界开区间");
+            for (int x = 10; x < 14; ++x) checkPixel(r.f.m.mem, d, x, y, 0x00A04060u);
+        checkPixel(r.f.m.mem, d, 9, 20, 0x004080C0u, "左边界外");
+        checkPixel(r.f.m.mem, d, 14, 20, 0x004080C0u, "右边界开区间");
+        checkPixel(r.f.m.mem, d, 10, 24, 0x004080C0u, "下边界开区间");
     }
 
     // ---- 无 ALPHABLEND：调制色**覆盖**（X8R8G8B8 丢掉 alpha） ----
@@ -650,9 +634,9 @@ int caseDrawEndPixels(bool gpu) {
     LIFT_CHECK_EQ_U32(r.end(), 0u);
     if (gpu) {
         if (!r.syncPixels(&why)) LIFT_SKIP(why.c_str());
-        checkPixel(r.f.m, d, 20, 20, 0x0000FF00u);
-        checkPixel(r.f.m, d, 23, 23, 0x0000FF00u);
-        checkPixel(r.f.m, d, 24, 20, 0x004080C0u);
+        checkPixel(r.f.m.mem, d, 20, 20, 0x0000FF00u);
+        checkPixel(r.f.m.mem, d, 23, 23, 0x0000FF00u);
+        checkPixel(r.f.m.mem, d, 24, 20, 0x004080C0u);
     }
 
     // ---- 裁剪：四边形 (-2,-2)..(2,2)，只该写 (0,0)..(1,1) ----
@@ -662,10 +646,10 @@ int caseDrawEndPixels(bool gpu) {
     LIFT_CHECK_EQ_U32(r.end(), 0u);
     if (gpu) {
         if (!r.syncPixels(&why)) LIFT_SKIP(why.c_str());
-        checkPixel(r.f.m, d, 0, 0, 0x000000FFu);
-        checkPixel(r.f.m, d, 1, 1, 0x000000FFu);
-        checkPixel(r.f.m, d, 2, 2, 0x004080C0u, "四边形外（u=4 已经越界）");
-        checkPixel(r.f.m, d, 2, 0, 0x004080C0u);
+        checkPixel(r.f.m.mem, d, 0, 0, 0x000000FFu);
+        checkPixel(r.f.m.mem, d, 1, 1, 0x000000FFu);
+        checkPixel(r.f.m.mem, d, 2, 2, 0x004080C0u, "四边形外（u=4 已经越界）");
+        checkPixel(r.f.m.mem, d, 2, 0, 0x004080C0u);
     }
 
     // ---- 变换：SetTransform(缩放 2×3 + 平移 100,50) ⇒ 4×4 的源矩形变成 8×12 像素 ----
@@ -686,10 +670,10 @@ int caseDrawEndPixels(bool gpu) {
     LIFT_CHECK_EQ_U32(r.end(), 0u);
     if (gpu) {
         if (!r.syncPixels(&why)) LIFT_SKIP(why.c_str());
-        checkPixel(r.f.m, d, 100, 50, 0x0000FFFFu);
-        checkPixel(r.f.m, d, 107, 61, 0x0000FFFFu, "8×12 的右下角（开区间内）");
-        checkPixel(r.f.m, d, 108, 50, 0x004080C0u, "右边越界");
-        checkPixel(r.f.m, d, 100, 62, 0x004080C0u, "下边越界");
+        checkPixel(r.f.m.mem, d, 100, 50, 0x0000FFFFu);
+        checkPixel(r.f.m.mem, d, 107, 61, 0x0000FFFFu, "8×12 的右下角（开区间内）");
+        checkPixel(r.f.m.mem, d, 108, 50, 0x004080C0u, "右边越界");
+        checkPixel(r.f.m.mem, d, 100, 62, 0x004080C0u, "下边越界");
     }
     LIFT_CHECK_EQ_U32(r.f.method(r.sprite, 0x14u, {0u}), 0u);  // 恢复单位阵
 
@@ -700,10 +684,10 @@ int caseDrawEndPixels(bool gpu) {
     LIFT_CHECK_EQ_U32(r.f.method(r.sprite, 0x28u, {}), 0u);
     if (gpu) {
         if (!r.syncPixels(&why)) LIFT_SKIP(why.c_str());
-        checkPixel(r.f.m, d, 200, 10, 0x00FFFFFFu);
+        checkPixel(r.f.m.mem, d, 200, 10, 0x00FFFFFFu);
     }
     lift::d3dx9::SpriteInfo info;
-    LIFT_CHECK(lift::d3dx9::spriteInfo(r.f.m.cpu(), r.sprite, &info, nullptr));
+    LIFT_CHECK(lift::d3dx9::spriteInfo(r.f.m.cpu, r.sprite, &info, nullptr));
     LIFT_CHECK(info.drawing);
     LIFT_CHECK_EQ_U32(info.batch_count, 0u);
     const std::uint32_t pos6 = r.f.placeVec3(210.0f, 10.0f, 0.0f);
@@ -711,9 +695,9 @@ int caseDrawEndPixels(bool gpu) {
     LIFT_CHECK_EQ_U32(r.end(), 0u);
     if (gpu) {
         if (!r.syncPixels(&why)) LIFT_SKIP(why.c_str());
-        checkPixel(r.f.m, d, 210, 10, 0x00FFFFFFu);
+        checkPixel(r.f.m.mem, d, 210, 10, 0x00FFFFFFu);
     }
-    LIFT_CHECK(lift::d3dx9::spriteInfo(r.f.m.cpu(), r.sprite, &info, nullptr));
+    LIFT_CHECK(lift::d3dx9::spriteInfo(r.f.m.cpu, r.sprite, &info, nullptr));
     LIFT_CHECK(!info.drawing);
     LIFT_CHECK_EQ_U32(info.flushes, 1u);
     LIFT_CHECK_EQ_U32(info.ends, 5u);
@@ -754,7 +738,7 @@ int caseDrawEndPixels(bool gpu) {
             const std::uint32_t pos16 = r.f.placeVec3(3.0f, 4.0f, 0.0f);
             LIFT_CHECK_EQ_U32(r.f.method(sprite16, 0x24u, {0u, src4, zero3, pos16, 0x00F800F8u}), 0u);
             LIFT_CHECK_EQ_U32(r.f.method(sprite16, 0x2Cu, {}), 0u);
-            const std::uint32_t px = r.f.m.mem().rd16(dev16.info.arena + 4u * dev16.info.pitch + 3u * 2u);
+            const std::uint32_t px = r.f.m.mem.rd16(dev16.info.arena + 4u * dev16.info.pitch + 3u * 2u);
             LIFT_CHECK_EQ_U32(px, 0x0000u);  // 清屏值原样（⛔ 不再是 0xF81F）
         }
     }
@@ -880,13 +864,13 @@ int caseSpriteSamplerPixels(bool gpu) {
     if (tex == 0) return 0;
     const std::uint32_t lr = r.f.placeBytes(std::vector<std::uint8_t>(8u, 0xEEu));
     LIFT_CHECK_EQ_U32(r.f.method(tex, 0x4Cu, {0u, lr, 0u, 0u}), 0u);
-    const std::uint32_t tpitch = r.f.m.mem().rd32(lr + 0u);
-    const std::uint32_t tbits = r.f.m.mem().rd32(lr + 4u);
+    const std::uint32_t tpitch = r.f.m.mem.rd32(lr + 0u);
+    const std::uint32_t tbits = r.f.m.mem.rd32(lr + 4u);
     LIFT_CHECK_EQ_U32(tpitch, 8u);
     const std::uint32_t texels[4] = {0xFFFF0000u, 0xFF00FF00u, 0xFF0000FFu, 0xFFFFFFFFu};
     for (int y = 0; y < 2; ++y)
         for (int x = 0; x < 2; ++x)
-            r.f.m.mem().wr32(tbits + static_cast<std::uint32_t>(y) * tpitch +
+            r.f.m.mem.wr32(tbits + static_cast<std::uint32_t>(y) * tpitch +
                                  static_cast<std::uint32_t>(x) * 4u,
                              texels[y * 2 + x]);
     LIFT_CHECK_EQ_U32(r.f.method(tex, 0x50u, {0u}), 0u);
@@ -946,13 +930,13 @@ int caseSpriteSamplerPixels(bool gpu) {
         //      漏掉 −0.5）；数值恰好与旧推导相同，但旧推导的两项各自都是错的（BUG-38）。
         // 期望（按上面的公式）：(21,21) R=(0.5625+0.0625)·255=159.375→159；G=B=0.25·255=63.75→64
         const std::uint32_t linear_expected = 0x009F4040u;
-        checkPixel(r.f.m, d, 21, 21, linear_expected, "Begin 的文档 LINEAR 生效（texel 0.25/0.25）");
-        checkPixel(r.f.m, d, 21, 20, 0x00BF4000u, "LINEAR：u=0.25 / v clamp 到 0");
-        checkPixel(r.f.m, d, 61, 21, linear_expected, "guest 显式设回 LINEAR ⇒ 与 ① 一致");
+        checkPixel(r.f.m.mem, d, 21, 21, linear_expected, "Begin 的文档 LINEAR 生效（texel 0.25/0.25）");
+        checkPixel(r.f.m.mem, d, 21, 20, 0x00BF4000u, "LINEAR：u=0.25 / v clamp 到 0");
+        checkPixel(r.f.m.mem, d, 61, 21, linear_expected, "guest 显式设回 LINEAR ⇒ 与 ① 一致");
         // POINT（guest 在 Begin 之后覆盖）：同一 texel 位置 0.25/0.25 会**最近级取整到 (0,0)**
         // ⇒ 纯红；而 (42,20) 的 pos 是 0.75 ⇒ 取整到 (1,0) ⇒ 纯绿。两条一起证明"读的是 device 值"。
-        checkPixel(r.f.m, d, 41, 21, 0x00FF0000u, "guest 改成 POINT ⇒ 最近 texel (0,0) 纯红");
-        checkPixel(r.f.m, d, 42, 20, 0x0000FF00u, "guest 改成 POINT ⇒ 最近 texel (1,0) 纯绿");
+        checkPixel(r.f.m.mem, d, 41, 21, 0x00FF0000u, "guest 改成 POINT ⇒ 最近 texel (0,0) 纯红");
+        checkPixel(r.f.m.mem, d, 42, 20, 0x0000FF00u, "guest 改成 POINT ⇒ 最近 texel (1,0) 纯绿");
         // ① 与 ② 必须**不同**（修前两处都是 Point ⇒ 相同）
         const std::uint32_t lin = r.f.pixelAt(d, 21, 21);
         const std::uint32_t pt = r.f.pixelAt(d, 41, 21);
@@ -1012,13 +996,13 @@ int caseSpriteVsRhwQuad() {
     {
         const std::uint32_t locked = r.f.placeBytes(std::vector<std::uint8_t>(8u, 0u));
         LIFT_CHECK_EQ_U32(r.f.method(tex, 0x4Cu, {0u, locked, 0u, 0u}), 0u);  // IDirect3DTexture9::LockRect
-        const std::uint32_t pitch = r.f.m.mem().rd32(locked + 0u);
-        const std::uint32_t bits = r.f.m.mem().rd32(locked + 4u);
+        const std::uint32_t pitch = r.f.m.mem.rd32(locked + 0u);
+        const std::uint32_t bits = r.f.m.mem.rd32(locked + 4u);
         LIFT_CHECK_NE_U32(bits, 0u);
         if (bits == 0u) return 0;
         for (int y = 0; y < kN; ++y)
             for (int x = 0; x < kN; ++x)
-                r.f.m.mem().wr32(bits + static_cast<std::uint32_t>(y) * pitch + static_cast<std::uint32_t>(x) * 4u,
+                r.f.m.mem.wr32(bits + static_cast<std::uint32_t>(y) * pitch + static_cast<std::uint32_t>(x) * 4u,
                                  texels[y * kN + x]);
         LIFT_CHECK_EQ_U32(r.f.method(tex, 0x50u, {0u}), 0u);  // UnlockRect
     }
@@ -1145,7 +1129,7 @@ void caseTextureFromMemory() {
     LIFT_CHECK_EQ_U32(f.callExport(kProcD3DXCreateTextureFromFileInMemory,
                                    {dev.object, png_ea, static_cast<std::uint32_t>(sizeof(kPng7x5)), out}),
                       0u);
-    const std::uint32_t tex = f.m.mem().rd32(out);
+    const std::uint32_t tex = f.m.mem.rd32(out);
     LIFT_CHECK_NE_U32(tex, 0u);
     if (tex == 0) return;
     LIFT_CHECK_EQ_U32(f.m.surfaces().surfaceCount(), surfaces_before + 1);
@@ -1153,12 +1137,12 @@ void caseTextureFromMemory() {
     LIFT_CHECK_EQ_U32(f.method(tex, 0x34u, {}), 1u);  // GetLevelCount
     const std::uint32_t desc = f.placeBytes(std::vector<std::uint8_t>(32u, 0xEE));
     LIFT_CHECK_EQ_U32(f.method(tex, 0x44u, {0u, desc}), 0u);  // GetLevelDesc
-    LIFT_CHECK_EQ_U32(f.m.mem().rd32(desc + 0x00), lift::d3d9::kFmtA8R8G8B8);
-    LIFT_CHECK_EQ_U32(f.m.mem().rd32(desc + 0x18), 7u);
-    LIFT_CHECK_EQ_U32(f.m.mem().rd32(desc + 0x1C), 5u);
+    LIFT_CHECK_EQ_U32(f.m.mem.rd32(desc + 0x00), lift::d3d9::kFmtA8R8G8B8);
+    LIFT_CHECK_EQ_U32(f.m.mem.rd32(desc + 0x18), 7u);
+    LIFT_CHECK_EQ_U32(f.m.mem.rd32(desc + 0x1C), 5u);
 
     LIFT_CHECK_EQ_U32(f.method(tex, 0x08u, {}), 0u);
-    LIFT_CHECK(!f.m.cpu().com->find(tex));
+    LIFT_CHECK(!f.m.cpu.com->find(tex));
     LIFT_CHECK_EQ_U32(f.m.surfaces().surfaceCount(), surfaces_before);
 
     // 未知容器 ⇒ E_FAIL + 出参归零（调用方 `0x47839D jns` 会走失败分支；不 trap）
@@ -1168,7 +1152,7 @@ void caseTextureFromMemory() {
     LIFT_CHECK_EQ_U32(
         f.callExport(kProcD3DXCreateTextureFromFileInMemory, {dev.object, junk_ea, 32u, out2}),
         lift::d3d9::kFail);
-    LIFT_CHECK_EQ_U32(f.m.mem().rd32(out2), 0u);
+    LIFT_CHECK_EQ_U32(f.m.mem.rd32(out2), 0u);
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1197,7 +1181,7 @@ void caseTextureFromMemoryPng() {
     if (dev.object == 0) return;
 
     const std::size_t surfaces_before = f.m.surfaces().surfaceCount();
-    const std::uint32_t heap_before = f.m.heap().bytesInUse();
+    const std::uint32_t heap_before = f.m.heap.bytesInUse();
 
     // ── ① 真 PNG（8×8 RGBA）⇒ S_OK + 像素逐点等于源公式 ───────────────────────────────────
     const std::uint32_t png_ea = f.placeBytes(
@@ -1207,13 +1191,13 @@ void caseTextureFromMemoryPng() {
         f.callExport(kProcD3DXCreateTextureFromFileInMemory,
                      {dev.object, png_ea, static_cast<std::uint32_t>(sizeof(kPng8x8Rgba)), out}),
         lift::d3d9::kOk);
-    const std::uint32_t tex = f.m.mem().rd32(out);
+    const std::uint32_t tex = f.m.mem.rd32(out);
     LIFT_CHECK_NE_U32(tex, 0u);
     if (tex == 0) return;
     LIFT_CHECK_EQ_U32(f.m.surfaces().surfaceCount(), surfaces_before + 1u);
 
     lift::d3d9::TextureInfo ti;
-    LIFT_CHECK(lift::d3d9::textureInfo(f.m.cpu(), tex, &ti, nullptr));
+    LIFT_CHECK(lift::d3d9::textureInfo(f.m.cpu, tex, &ti, nullptr));
     LIFT_CHECK_EQ_U32(ti.width, 8u);
     LIFT_CHECK_EQ_U32(ti.height, 8u);
     LIFT_CHECK_EQ_U32(ti.format, lift::d3d9::kFmtA8R8G8B8);
@@ -1239,7 +1223,7 @@ void caseTextureFromMemoryPng() {
         return (a << 24) | (r << 16) | (g << 8) | b;
     };
     auto texel = [&f, &ti](std::uint32_t x, std::uint32_t y) {
-        return f.m.mem().rd32(ti.arena + static_cast<std::uint32_t>(y) * ti.pitch + x * 4u);
+        return f.m.mem.rd32(ti.arena + static_cast<std::uint32_t>(y) * ti.pitch + x * 4u);
     };
     const std::uint32_t probes[6][2] = {{0u, 0u}, {7u, 0u}, {0u, 7u}, {7u, 7u}, {4u, 4u}, {3u, 5u}};
     for (const auto& p : probes) {
@@ -1251,33 +1235,33 @@ void caseTextureFromMemoryPng() {
 
     // Release ⇒ 对象 + 状态块 + 像素块 + 临时 D3DLOCKED_RECT 全部回收
     LIFT_CHECK_EQ_U32(f.method(tex, 0x08u, {}), 0u);
-    LIFT_CHECK(!f.m.cpu().com->find(tex));
+    LIFT_CHECK(!f.m.cpu.com->find(tex));
     LIFT_CHECK_EQ_U32(f.m.surfaces().surfaceCount(), surfaces_before);
-    LIFT_CHECK_EQ_U32(f.m.heap().bytesInUse(), heap_before);
+    LIFT_CHECK_EQ_U32(f.m.heap.bytesInUse(), heap_before);
 
     // ── ③ 失败面：截断 / 错 magic ⇒ E_FAIL 且机器没停 ──────────────────────────────────────
-    const std::uint32_t traps_before = f.m.cpu().shim.unimplemented_calls;
+    const std::uint32_t traps_before = f.m.cpu.shim.unimplemented_calls;
     auto expectFailWithoutStop = [&](const char* label, std::uint32_t ea, std::uint32_t size) {
         const std::uint32_t outc = f.placeU32(0xDEADBEEFu);  // 哨兵：没被写才算"调用真的失败"
-        const std::uint32_t heap_now = f.m.heap().bytesInUse();
+        const std::uint32_t heap_now = f.m.heap.bytesInUse();
         const std::size_t surfaces_now = f.m.surfaces().surfaceCount();
-        lift::RunResult rr;
+        Fixture::CallResult rr;
         const std::uint32_t hr =
             f.callExportRaw(kProcD3DXCreateTextureFromFileInMemory, {dev.object, ea, size, outc}, &rr);
         if (hr != lift::d3d9::kFail) {
             lift_test::failf(__FILE__, __LINE__, "%s：HRESULT 期望 E_FAIL(0x%08X)，得 0x%08X", label,
                              lift::d3d9::kFail, hr);
         }
-        LIFT_CHECK_EQ_U32(f.m.mem().rd32(outc), 0u);
+        LIFT_CHECK_EQ_U32(f.m.mem.rd32(outc), 0u);
         // ★ "机器没停"的三条机械判据（缺一条就可能是"trap 了但 eax 恰好是失败码"）
-        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(rr.reason),
-                          static_cast<std::uint32_t>(lift::StopReason::UntilEa));
-        LIFT_CHECK(rr.ok());
-        LIFT_CHECK(std::string(f.m.cpu().stop_why ? f.m.cpu().stop_why : "").empty());
-        LIFT_CHECK_EQ_U32(f.m.cpu().shim.unimplemented_calls, traps_before);
+        LIFT_CHECK(rr.running);
+        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(rr.stop_kind),
+                          static_cast<std::uint32_t>(lift::HostStopKind::None));
+        LIFT_CHECK(std::string(f.m.cpu.stop_why ? f.m.cpu.stop_why : "").empty());
+        LIFT_CHECK_EQ_U32(f.m.cpu.shim.unimplemented_calls, traps_before);
         // ★ 不留半张纹理：arena 与 guest 堆都回到调用前
         LIFT_CHECK_EQ_U32(f.m.surfaces().surfaceCount(), surfaces_now);
-        LIFT_CHECK_EQ_U32(f.m.heap().bytesInUse(), heap_now);
+        LIFT_CHECK_EQ_U32(f.m.heap.bytesInUse(), heap_now);
     };
     // ③a 截断：签名 + 完整 IHDR（33 B）都在，IDAT 被切断 ⇒ 头能解析、解码必须失败
     const std::uint32_t trunc_ea = f.placeBytes(std::vector<std::uint8_t>(kPng8x8Rgba, kPng8x8Rgba + 100));
@@ -1404,7 +1388,7 @@ void caseTextureUploadRollback() {
     LIFT_CHECK(f.createDevice(d3d9, 1280, 720, lift::d3d9::kFmtX8R8G8B8, &dev));
     if (dev.object == 0) return;
 
-    auto& h = f.m.heap();
+    auto& h = f.m.heap;
     auto footprint = [&h](std::uint32_t payload) -> std::uint32_t {
         const std::uint32_t b0 = h.bytesInUse();
         const std::uint32_t p = h.alloc(payload);
@@ -1418,10 +1402,10 @@ void caseTextureUploadRollback() {
     // 状态块的真实堆足迹：建一次**同样的**纹理，量 `bytesInUse()` 的差，再销毁。
     std::string why;
     const std::uint32_t probe_state = lift::d3d9::createTextureState(
-        f.m.cpu(), dev.object, 8u, 8u, 1u, 0u, lift::d3d9::kFmtA8R8G8B8, 1u, &why);
+        f.m.cpu, dev.object, 8u, 8u, 1u, 0u, lift::d3d9::kFmtA8R8G8B8, 1u, &why);
     LIFT_CHECK_NE_U32(probe_state, 0u);
     const std::uint32_t need_state = h.bytesInUse() > baseline ? h.bytesInUse() - baseline : 0u;
-    lift::d3d9::destroyTextureState(f.m.cpu(), probe_state);
+    lift::d3d9::destroyTextureState(f.m.cpu, probe_state);
     LIFT_CHECK_EQ_U32(h.bytesInUse(), baseline);
     const std::uint32_t need_rect = footprint(8u);
     const std::uint32_t header = footprint(0u);
@@ -1445,27 +1429,27 @@ void caseTextureUploadRollback() {
 
     const std::uint32_t filled = h.bytesInUse();
     const std::size_t surfaces_now = f.m.surfaces().surfaceCount();
-    const std::uint32_t traps_before = f.m.cpu().shim.unimplemented_calls;
+    const std::uint32_t traps_before = f.m.cpu.shim.unimplemented_calls;
     const std::uint32_t png_ea = f.placeBytes(
         std::vector<std::uint8_t>(kPng8x8Rgba, kPng8x8Rgba + sizeof(kPng8x8Rgba)));
     const std::uint32_t out = f.placeU32(0xDEADBEEFu);
-    lift::RunResult rr;
+    Fixture::CallResult rr;
     const std::uint32_t hr = f.callExportRaw(
         kProcD3DXCreateTextureFromFileInMemory,
         {dev.object, png_ea, static_cast<std::uint32_t>(sizeof(kPng8x8Rgba)), out}, &rr);
 
     // ★ 从 `fillers.push_back` 之后**不许 early return**（占块必须被释放，否则"回基线"是假红）。
     LIFT_CHECK_EQ_U32(hr, lift::d3d9::kFail);
-    LIFT_CHECK_EQ_U32(f.m.mem().rd32(out), 0u);
+    LIFT_CHECK_EQ_U32(f.m.mem.rd32(out), 0u);
     // 失败面不留半张：arena 与状态块都还回去（变异：删掉 destroyTextureState ⇒ 两条都红）
     LIFT_CHECK_EQ_U32(f.m.surfaces().surfaceCount(), surfaces_now);
     LIFT_CHECK_EQ_U32(h.bytesInUse(), filled);
     // 机器没停（可继续的失败，不是 trap / 资源耗尽硬停）
-    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(rr.reason),
-                      static_cast<std::uint32_t>(lift::StopReason::UntilEa));
-    LIFT_CHECK(rr.ok());
-    LIFT_CHECK(std::string(f.m.cpu().stop_why ? f.m.cpu().stop_why : "").empty());
-    LIFT_CHECK_EQ_U32(f.m.cpu().shim.unimplemented_calls, traps_before);
+    LIFT_CHECK(rr.running);
+    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(rr.stop_kind),
+                      static_cast<std::uint32_t>(lift::HostStopKind::None));
+    LIFT_CHECK(std::string(f.m.cpu.stop_why ? f.m.cpu.stop_why : "").empty());
+    LIFT_CHECK_EQ_U32(f.m.cpu.shim.unimplemented_calls, traps_before);
 
     for (const std::uint32_t p : fillers) LIFT_CHECK(h.free(p));
     LIFT_CHECK_EQ_U32(h.bytesInUse(), baseline);
@@ -1476,7 +1460,7 @@ void caseTextureUploadRollback() {
         f.callExport(kProcD3DXCreateTextureFromFileInMemory,
                      {dev.object, png_ea, static_cast<std::uint32_t>(sizeof(kPng8x8Rgba)), out2}),
         lift::d3d9::kOk);
-    const std::uint32_t tex = f.m.mem().rd32(out2);
+    const std::uint32_t tex = f.m.mem.rd32(out2);
     LIFT_CHECK_NE_U32(tex, 0u);
     if (tex != 0) LIFT_CHECK_EQ_U32(f.method(tex, 0x08u, {}), 0u);  // Release 回收
     LIFT_CHECK_EQ_U32(f.m.surfaces().surfaceCount(), surfaces_now);
@@ -1595,9 +1579,9 @@ void caseTextureFromMemoryBmp() {
     if (dev.object == 0) return;
 
     const std::size_t surfaces_before = f.m.surfaces().surfaceCount();
-    const std::uint32_t heap_before = f.m.heap().bytesInUse();
+    const std::uint32_t heap_before = f.m.heap.bytesInUse();
     auto readTexel = [&f](const lift::d3d9::TextureInfo& ti, std::uint32_t x, std::uint32_t y) {
-        return f.m.mem().rd32(ti.arena + y * ti.pitch + x * 4u);
+        return f.m.mem.rd32(ti.arena + y * ti.pitch + x * 4u);
     };
     auto checkLockInvariants = [](const lift::d3d9::TextureInfo& ti, std::uint32_t w, std::uint32_t h) {
         LIFT_CHECK_EQ_U32(ti.locks, 1u);
@@ -1623,11 +1607,11 @@ void caseTextureFromMemoryBmp() {
     LIFT_CHECK_EQ_U32(f.callExport(kProcD3DXCreateTextureFromFileInMemory,
                                    {dev.object, bmp24_ea, static_cast<std::uint32_t>(bmp24.size()), out24}),
                       lift::d3d9::kOk);
-    const std::uint32_t tex24 = f.m.mem().rd32(out24);
+    const std::uint32_t tex24 = f.m.mem.rd32(out24);
     LIFT_CHECK_NE_U32(tex24, 0u);
     if (tex24 != 0) {
         lift::d3d9::TextureInfo ti;
-        LIFT_CHECK(lift::d3d9::textureInfo(f.m.cpu(), tex24, &ti, nullptr));
+        LIFT_CHECK(lift::d3d9::textureInfo(f.m.cpu, tex24, &ti, nullptr));
         LIFT_CHECK_EQ_U32(ti.width, 7u);
         LIFT_CHECK_EQ_U32(ti.height, 5u);
         LIFT_CHECK_EQ_U32(ti.format, lift::d3d9::kFmtX8R8G8B8);
@@ -1643,10 +1627,10 @@ void caseTextureFromMemoryBmp() {
             }
         }
         LIFT_CHECK_EQ_U32(f.method(tex24, 0x08u, {}), 0u);  // Release
-        LIFT_CHECK(!f.m.cpu().com->find(tex24));
+        LIFT_CHECK(!f.m.cpu.com->find(tex24));
     }
     LIFT_CHECK_EQ_U32(f.m.surfaces().surfaceCount(), surfaces_before);
-    LIFT_CHECK_EQ_U32(f.m.heap().bytesInUse(), heap_before);
+    LIFT_CHECK_EQ_U32(f.m.heap.bytesInUse(), heap_before);
 
     // ── 32bpp 带 alpha：A8R8G8B8 + alpha 逐像素 ─────────────────────────────────────────
     auto bmp32_alpha_pixel = [](std::uint32_t x, std::uint32_t y) {
@@ -1663,11 +1647,11 @@ void caseTextureFromMemoryBmp() {
         f.callExport(kProcD3DXCreateTextureFromFileInMemory,
                      {dev.object, bmp32a_ea, static_cast<std::uint32_t>(bmp32a.size()), out32a}),
         lift::d3d9::kOk);
-    const std::uint32_t tex32a = f.m.mem().rd32(out32a);
+    const std::uint32_t tex32a = f.m.mem.rd32(out32a);
     LIFT_CHECK_NE_U32(tex32a, 0u);
     if (tex32a != 0) {
         lift::d3d9::TextureInfo ti;
-        LIFT_CHECK(lift::d3d9::textureInfo(f.m.cpu(), tex32a, &ti, nullptr));
+        LIFT_CHECK(lift::d3d9::textureInfo(f.m.cpu, tex32a, &ti, nullptr));
         LIFT_CHECK_EQ_U32(ti.format, lift::d3d9::kFmtA8R8G8B8);
         LIFT_CHECK_EQ_U32(ti.width, 5u);
         LIFT_CHECK_EQ_U32(ti.height, 4u);
@@ -1693,11 +1677,11 @@ void caseTextureFromMemoryBmp() {
         f.callExport(kProcD3DXCreateTextureFromFileInMemory,
                      {dev.object, bmp32z_ea, static_cast<std::uint32_t>(bmp32z.size()), out32z}),
         lift::d3d9::kOk);
-    const std::uint32_t tex32z = f.m.mem().rd32(out32z);
+    const std::uint32_t tex32z = f.m.mem.rd32(out32z);
     LIFT_CHECK_NE_U32(tex32z, 0u);
     if (tex32z != 0) {
         lift::d3d9::TextureInfo ti;
-        LIFT_CHECK(lift::d3d9::textureInfo(f.m.cpu(), tex32z, &ti, nullptr));
+        LIFT_CHECK(lift::d3d9::textureInfo(f.m.cpu, tex32z, &ti, nullptr));
         LIFT_CHECK_EQ_U32(ti.format, lift::d3d9::kFmtX8R8G8B8);
         for (std::uint32_t y = 0; y < 4u; ++y) {
             for (std::uint32_t x = 0; x < 5u; ++x) {
@@ -1709,7 +1693,7 @@ void caseTextureFromMemoryBmp() {
         LIFT_CHECK_EQ_U32(f.method(tex32z, 0x08u, {}), 0u);
     }
     LIFT_CHECK_EQ_U32(f.m.surfaces().surfaceCount(), surfaces_before);
-    LIFT_CHECK_EQ_U32(f.m.heap().bytesInUse(), heap_before);
+    LIFT_CHECK_EQ_U32(f.m.heap.bytesInUse(), heap_before);
 
     // ── 16bpp BI_RGB = RGB555：纯色 + 中间值（5→8：v*255/31，floor）───────────────────────
     const std::uint16_t rgb555[2][3] = {{0x7C00u, 0x03E0u, 0x001Fu},   // 纯红 / 纯绿 / 纯蓝
@@ -1723,11 +1707,11 @@ void caseTextureFromMemoryBmp() {
     LIFT_CHECK_EQ_U32(f.callExport(kProcD3DXCreateTextureFromFileInMemory,
                                    {dev.object, bmp16_ea, static_cast<std::uint32_t>(bmp16.size()), out16}),
                       lift::d3d9::kOk);
-    const std::uint32_t tex16 = f.m.mem().rd32(out16);
+    const std::uint32_t tex16 = f.m.mem.rd32(out16);
     LIFT_CHECK_NE_U32(tex16, 0u);
     if (tex16 != 0) {
         lift::d3d9::TextureInfo ti;
-        LIFT_CHECK(lift::d3d9::textureInfo(f.m.cpu(), tex16, &ti, nullptr));
+        LIFT_CHECK(lift::d3d9::textureInfo(f.m.cpu, tex16, &ti, nullptr));
         LIFT_CHECK_EQ_U32(ti.format, lift::d3d9::kFmtX8R8G8B8);
         LIFT_CHECK_EQ_U32(ti.width, 3u);
         LIFT_CHECK_EQ_U32(ti.height, 2u);
@@ -1745,7 +1729,7 @@ void caseTextureFromMemoryBmp() {
         LIFT_CHECK_EQ_U32(f.method(tex16, 0x08u, {}), 0u);
     }
     LIFT_CHECK_EQ_U32(f.m.surfaces().surfaceCount(), surfaces_before);
-    LIFT_CHECK_EQ_U32(f.m.heap().bytesInUse(), heap_before);
+    LIFT_CHECK_EQ_U32(f.m.heap.bytesInUse(), heap_before);
 }
 
 void caseTextureFromMemoryDds() {
@@ -1762,9 +1746,9 @@ void caseTextureFromMemoryDds() {
     if (dev.object == 0) return;
 
     const std::size_t surfaces_before = f.m.surfaces().surfaceCount();
-    const std::uint32_t heap_before = f.m.heap().bytesInUse();
+    const std::uint32_t heap_before = f.m.heap.bytesInUse();
     auto readTexel = [&f](const lift::d3d9::TextureInfo& ti, std::uint32_t x, std::uint32_t y) {
-        return f.m.mem().rd32(ti.arena + y * ti.pitch + x * 4u);
+        return f.m.mem.rd32(ti.arena + y * ti.pitch + x * 4u);
     };
 
     // ── 32bpp 带 A mask：pitch=24 > tight=20（验证 header pitch 分支）──────────────────────
@@ -1783,11 +1767,11 @@ void caseTextureFromMemoryDds() {
         f.callExport(kProcD3DXCreateTextureFromFileInMemory,
                      {dev.object, dds32a_ea, static_cast<std::uint32_t>(dds32a.size()), out32a}),
         lift::d3d9::kOk);
-    const std::uint32_t tex32a = f.m.mem().rd32(out32a);
+    const std::uint32_t tex32a = f.m.mem.rd32(out32a);
     LIFT_CHECK_NE_U32(tex32a, 0u);
     if (tex32a != 0) {
         lift::d3d9::TextureInfo ti;
-        LIFT_CHECK(lift::d3d9::textureInfo(f.m.cpu(), tex32a, &ti, nullptr));
+        LIFT_CHECK(lift::d3d9::textureInfo(f.m.cpu, tex32a, &ti, nullptr));
         LIFT_CHECK_EQ_U32(ti.format, lift::d3d9::kFmtA8R8G8B8);
         LIFT_CHECK_EQ_U32(ti.width, 5u);
         LIFT_CHECK_EQ_U32(ti.height, 3u);
@@ -1814,11 +1798,11 @@ void caseTextureFromMemoryDds() {
         f.callExport(kProcD3DXCreateTextureFromFileInMemory,
                      {dev.object, dds32x_ea, static_cast<std::uint32_t>(dds32x.size()), out32x}),
         lift::d3d9::kOk);
-    const std::uint32_t tex32x = f.m.mem().rd32(out32x);
+    const std::uint32_t tex32x = f.m.mem.rd32(out32x);
     LIFT_CHECK_NE_U32(tex32x, 0u);
     if (tex32x != 0) {
         lift::d3d9::TextureInfo ti;
-        LIFT_CHECK(lift::d3d9::textureInfo(f.m.cpu(), tex32x, &ti, nullptr));
+        LIFT_CHECK(lift::d3d9::textureInfo(f.m.cpu, tex32x, &ti, nullptr));
         LIFT_CHECK_EQ_U32(ti.format, lift::d3d9::kFmtX8R8G8B8);
         for (std::uint32_t y = 0; y < 3u; ++y) {
             for (std::uint32_t x = 0; x < 4u; ++x) {
@@ -1830,7 +1814,7 @@ void caseTextureFromMemoryDds() {
         LIFT_CHECK_EQ_U32(f.method(tex32x, 0x08u, {}), 0u);
     }
     LIFT_CHECK_EQ_U32(f.m.surfaces().surfaceCount(), surfaces_before);
-    LIFT_CHECK_EQ_U32(f.m.heap().bytesInUse(), heap_before);
+    LIFT_CHECK_EQ_U32(f.m.heap.bytesInUse(), heap_before);
 
     // ── 16bpp 565（R5G6B5，无 A）：钉住 5/6/5 位宽（纯色 + 中间值）────────────────────────
     const std::uint16_t rgb565[3][4] = {{0xF800u, 0x07E0u, 0x001Fu, 0xFFFFu},
@@ -1846,11 +1830,11 @@ void caseTextureFromMemoryDds() {
     LIFT_CHECK_EQ_U32(f.callExport(kProcD3DXCreateTextureFromFileInMemory,
                                    {dev.object, dds16_ea, static_cast<std::uint32_t>(dds16.size()), out16}),
                       lift::d3d9::kOk);
-    const std::uint32_t tex16 = f.m.mem().rd32(out16);
+    const std::uint32_t tex16 = f.m.mem.rd32(out16);
     LIFT_CHECK_NE_U32(tex16, 0u);
     if (tex16 != 0) {
         lift::d3d9::TextureInfo ti;
-        LIFT_CHECK(lift::d3d9::textureInfo(f.m.cpu(), tex16, &ti, nullptr));
+        LIFT_CHECK(lift::d3d9::textureInfo(f.m.cpu, tex16, &ti, nullptr));
         LIFT_CHECK_EQ_U32(ti.format, lift::d3d9::kFmtX8R8G8B8);
         for (std::uint32_t y = 0; y < 3u; ++y) {
             for (std::uint32_t x = 0; x < 4u; ++x) {
@@ -1864,7 +1848,7 @@ void caseTextureFromMemoryDds() {
         LIFT_CHECK_EQ_U32(f.method(tex16, 0x08u, {}), 0u);
     }
     LIFT_CHECK_EQ_U32(f.m.surfaces().surfaceCount(), surfaces_before);
-    LIFT_CHECK_EQ_U32(f.m.heap().bytesInUse(), heap_before);
+    LIFT_CHECK_EQ_U32(f.m.heap.bytesInUse(), heap_before);
 }
 
 void caseTextureFromMemoryBad() {
@@ -1880,27 +1864,27 @@ void caseTextureFromMemoryBad() {
     LIFT_CHECK(f.createDevice(d3d9, 1280, 720, lift::d3d9::kFmtX8R8G8B8, &dev));
     if (dev.object == 0) return;
 
-    const std::uint32_t traps_before = f.m.cpu().shim.unimplemented_calls;
+    const std::uint32_t traps_before = f.m.cpu.shim.unimplemented_calls;
     // 与 PNG ③ 同形：E_FAIL + 出参 0 + 机器没停 + 不留半张纹理。
     auto expectFailWithoutStop = [&](const char* label, std::uint32_t ea, std::uint32_t size) {
         const std::uint32_t outc = f.placeU32(0xDEADBEEFu);
-        const std::uint32_t heap_now = f.m.heap().bytesInUse();
+        const std::uint32_t heap_now = f.m.heap.bytesInUse();
         const std::size_t surfaces_now = f.m.surfaces().surfaceCount();
-        lift::RunResult rr;
+        Fixture::CallResult rr;
         const std::uint32_t hr =
             f.callExportRaw(kProcD3DXCreateTextureFromFileInMemory, {dev.object, ea, size, outc}, &rr);
         if (hr != lift::d3d9::kFail) {
             lift_test::failf(__FILE__, __LINE__, "%s：HRESULT 期望 E_FAIL(0x%08X)，得 0x%08X", label,
                              lift::d3d9::kFail, hr);
         }
-        LIFT_CHECK_EQ_U32(f.m.mem().rd32(outc), 0u);
-        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(rr.reason),
-                          static_cast<std::uint32_t>(lift::StopReason::UntilEa));
-        LIFT_CHECK(rr.ok());
-        LIFT_CHECK(std::string(f.m.cpu().stop_why ? f.m.cpu().stop_why : "").empty());
-        LIFT_CHECK_EQ_U32(f.m.cpu().shim.unimplemented_calls, traps_before);
+        LIFT_CHECK_EQ_U32(f.m.mem.rd32(outc), 0u);
+        LIFT_CHECK(rr.running);
+        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(rr.stop_kind),
+                          static_cast<std::uint32_t>(lift::HostStopKind::None));
+        LIFT_CHECK(std::string(f.m.cpu.stop_why ? f.m.cpu.stop_why : "").empty());
+        LIFT_CHECK_EQ_U32(f.m.cpu.shim.unimplemented_calls, traps_before);
         LIFT_CHECK_EQ_U32(f.m.surfaces().surfaceCount(), surfaces_now);
-        LIFT_CHECK_EQ_U32(f.m.heap().bytesInUse(), heap_now);
+        LIFT_CHECK_EQ_U32(f.m.heap.bytesInUse(), heap_now);
     };
 
     auto pixel = [](std::uint32_t x, std::uint32_t y) {
@@ -1971,9 +1955,9 @@ int caseTextureDraw(bool gpu) {
     LIFT_CHECK_NE_U32(tex, 0u);
     if (tex == 0) return 0;
     LIFT_CHECK_EQ_U32(r.f.m.surfaces().surfaceCount(), surfaces_before + 1);
-    LIFT_CHECK_EQ_U32(r.f.m.cpu().com->refCount(tex), 1u);
+    LIFT_CHECK_EQ_U32(r.f.m.cpu.com->refCount(tex), 1u);
     lift::d3d9::TextureInfo ti;
-    LIFT_CHECK(lift::d3d9::textureInfo(r.f.m.cpu(), tex, &ti, nullptr));
+    LIFT_CHECK(lift::d3d9::textureInfo(r.f.m.cpu, tex, &ti, nullptr));
     LIFT_CHECK_EQ_U32(ti.width, 4u);
     LIFT_CHECK_EQ_U32(ti.height, 4u);
     LIFT_CHECK_EQ_U32(ti.format, lift::d3d9::kFmtA8R8G8B8);
@@ -1984,27 +1968,27 @@ int caseTextureDraw(bool gpu) {
     const std::uint32_t iid_ea = r.f.placeBytes(std::vector<std::uint8_t>(kIidTexture, kIidTexture + 16));
     const std::uint32_t ppv = r.f.placeU32(0xDEADBEEFu);
     LIFT_CHECK_EQ_U32(r.f.method(tex, 0x00u, {iid_ea, ppv}), 0u);
-    LIFT_CHECK_EQ_U32(r.f.m.mem().rd32(ppv), tex);
-    LIFT_CHECK_EQ_U32(r.f.m.cpu().com->refCount(tex), 2u);
+    LIFT_CHECK_EQ_U32(r.f.m.mem.rd32(ppv), tex);
+    LIFT_CHECK_EQ_U32(r.f.m.cpu.com->refCount(tex), 2u);
 
     // GetLevelDesc(+0x44)：D3DSURFACE_DESC 32 B（Format+0 / Type+4 / Usage+8 / Pool+0xC /
     // Width+0x18 / Height+0x1C —— 与 .lst 0x48AD2A/0x48AD2D 的读法一致）
     const std::uint32_t desc = r.f.placeBytes(std::vector<std::uint8_t>(32, 0xEE));
     LIFT_CHECK_EQ_U32(r.f.method(tex, 0x44u, {0u, desc}), 0u);
-    LIFT_CHECK_EQ_U32(r.f.m.mem().rd32(desc + 0x00), lift::d3d9::kFmtA8R8G8B8);
-    LIFT_CHECK_EQ_U32(r.f.m.mem().rd32(desc + 0x04), lift::d3d9::kRTypeSurface);
-    LIFT_CHECK_EQ_U32(r.f.m.mem().rd32(desc + 0x08), 0u);   // Usage
-    LIFT_CHECK_EQ_U32(r.f.m.mem().rd32(desc + 0x0C), 1u);   // Pool = MANAGED
-    LIFT_CHECK_EQ_U32(r.f.m.mem().rd32(desc + 0x18), 4u);   // Width
-    LIFT_CHECK_EQ_U32(r.f.m.mem().rd32(desc + 0x1C), 4u);   // Height
+    LIFT_CHECK_EQ_U32(r.f.m.mem.rd32(desc + 0x00), lift::d3d9::kFmtA8R8G8B8);
+    LIFT_CHECK_EQ_U32(r.f.m.mem.rd32(desc + 0x04), lift::d3d9::kRTypeSurface);
+    LIFT_CHECK_EQ_U32(r.f.m.mem.rd32(desc + 0x08), 0u);   // Usage
+    LIFT_CHECK_EQ_U32(r.f.m.mem.rd32(desc + 0x0C), 1u);   // Pool = MANAGED
+    LIFT_CHECK_EQ_U32(r.f.m.mem.rd32(desc + 0x18), 4u);   // Width
+    LIFT_CHECK_EQ_U32(r.f.m.mem.rd32(desc + 0x1C), 4u);   // Height
     // 越界 level ⇒ 失败（不是静默写 0）
-    LIFT_CHECK_EQ_U32(r.f.m.mem().rd32(desc + 0x18), 4u);
+    LIFT_CHECK_EQ_U32(r.f.m.mem.rd32(desc + 0x18), 4u);
 
     // LockRect(+0x4C) / UnlockRect(+0x50)：拿 guest 指针写纹理像素
     const std::uint32_t lr = r.f.placeBytes(std::vector<std::uint8_t>(8, 0xEE));
     LIFT_CHECK_EQ_U32(r.f.method(tex, 0x4Cu, {0u, lr, 0u, 0u}), 0u);
-    const std::uint32_t pitch = r.f.m.mem().rd32(lr + 0);
-    const std::uint32_t bits = r.f.m.mem().rd32(lr + 4);
+    const std::uint32_t pitch = r.f.m.mem.rd32(lr + 0);
+    const std::uint32_t bits = r.f.m.mem.rd32(lr + 4);
     LIFT_CHECK_EQ_U32(pitch, 16u);
     LIFT_CHECK_NE_U32(bits, 0u);
     for (int y = 0; y < 4; ++y) {
@@ -2012,7 +1996,7 @@ int caseTextureDraw(bool gpu) {
             std::uint32_t v = 0xFF000000u;                  // 其余 texel：不透明黑
             if (x == 0 && y == 0) v = 0xFF804020u;          // a=255 r=0x80 g=0x40 b=0x20
             if (x == 1 && y == 0) v = 0x80FF0000u;          // a=0x80 纯红（半透明）
-            r.f.m.mem().wr32(bits + static_cast<std::uint32_t>(y) * pitch +
+            r.f.m.mem.wr32(bits + static_cast<std::uint32_t>(y) * pitch +
                                  static_cast<std::uint32_t>(x) * 4u,
                              v);
         }
@@ -2026,13 +2010,13 @@ int caseTextureDraw(bool gpu) {
     LIFT_CHECK_EQ_U32(r.end(), 0u);
     if (gpu) {
         if (!r.syncPixels(&why)) LIFT_SKIP(why.c_str());
-        checkPixel(r.f.m, d, 0, 0, 0x00804020u, "不透明 texel 原样");
-        checkPixel(r.f.m, d, 1, 0, 0x00A04060u, "半透明红叠在 0x004080C0 上");
-        checkPixel(r.f.m, d, 2, 0, 0x00000000u, "不透明黑");
-        checkPixel(r.f.m, d, 3, 3, 0x00000000u);
+        checkPixel(r.f.m.mem, d, 0, 0, 0x00804020u, "不透明 texel 原样");
+        checkPixel(r.f.m.mem, d, 1, 0, 0x00A04060u, "半透明红叠在 0x004080C0 上");
+        checkPixel(r.f.m.mem, d, 2, 0, 0x00000000u, "不透明黑");
+        checkPixel(r.f.m.mem, d, 3, 3, 0x00000000u);
     }
     // 批次里 AddRef 的纹理已对称 Release
-    LIFT_CHECK_EQ_U32(r.f.m.cpu().com->refCount(tex), 2u);
+    LIFT_CHECK_EQ_U32(r.f.m.cpu.com->refCount(tex), 2u);
 
     // ---- 纹理 × 调制色（无 ALPHABLEND）：texel(0x80,0x40,0x20) × Color(0x80,0x80,0x80) ----
     LIFT_CHECK_EQ_U32(r.begin(0u), 0u);
@@ -2043,7 +2027,7 @@ int caseTextureDraw(bool gpu) {
     if (gpu) {
         if (!r.syncPixels(&why)) LIFT_SKIP(why.c_str());
         // (0x80*0x80)/255≈64(0x40)；(0x40*0x80)/255≈32(0x20)；(0x20*0x80)/255≈16(0x10)
-        checkPixel(r.f.m, d, 10, 10, 0x00402010u);
+        checkPixel(r.f.m.mem, d, 10, 10, 0x00402010u);
     }
 
     // ---- 源矩形**部分**越出纹理：GPU 路径不做逐像素裁剪 ⇒ 记账 + 跳过（一像素不写）----
@@ -2056,10 +2040,10 @@ int caseTextureDraw(bool gpu) {
     LIFT_CHECK_EQ_U32(r.end(), 0u);
     if (gpu) {
         if (!r.syncPixels(&why)) LIFT_SKIP(why.c_str());
-        checkPixel(r.f.m, d, 20, 20, 0x004080C0u, "越界 ⇒ 整条跳过");
-        checkPixel(r.f.m, d, 21, 21, 0x004080C0u);
-        checkPixel(r.f.m, d, 22, 20, 0x004080C0u);
-        checkPixel(r.f.m, d, 20, 22, 0x004080C0u);
+        checkPixel(r.f.m.mem, d, 20, 20, 0x004080C0u, "越界 ⇒ 整条跳过");
+        checkPixel(r.f.m.mem, d, 21, 21, 0x004080C0u);
+        checkPixel(r.f.m.mem, d, 22, 20, 0x004080C0u);
+        checkPixel(r.f.m.mem, d, 20, 22, 0x004080C0u);
     }
 
     // ---- 无 ALPHABLEND：X8R8G8B8 目标把 alpha 丢掉，颜色原样 ----
@@ -2069,28 +2053,28 @@ int caseTextureDraw(bool gpu) {
     LIFT_CHECK_EQ_U32(r.end(), 0u);
     if (gpu) {
         if (!r.syncPixels(&why)) LIFT_SKIP(why.c_str());
-        checkPixel(r.f.m, d, 30, 30, 0x00804020u);
-        checkPixel(r.f.m, d, 31, 30, 0x00FF0000u);
+        checkPixel(r.f.m.mem, d, 30, 30, 0x00804020u);
+        checkPixel(r.f.m.mem, d, 31, 30, 0x00FF0000u);
     }
 
     // ---- +0x48 GetSurfaceLevel：返回 IDirect3DSurface9；GetDesc 复用纹理的 level 0 描述 ----
     const std::uint32_t surf_out = r.f.placeU32(0xDEADBEEFu);
     const std::uint32_t surf_desc = r.f.placeData(std::vector<std::uint8_t>(32u, 0).data(), 32u);
     LIFT_CHECK_EQ_U32(r.f.method(tex, 0x48u, {0u, surf_out}), lift::d3d9::kOk);
-    const std::uint32_t surf = r.f.m.mem().rd32(surf_out);
+    const std::uint32_t surf = r.f.m.mem.rd32(surf_out);
     LIFT_CHECK_NE_U32(surf, 0u);
     LIFT_CHECK_NE_U32(surf, 0xDEADBEEFu);
     LIFT_CHECK_EQ_U32(r.f.method(surf, 0x30u, {surf_desc}), lift::d3d9::kOk);
-    LIFT_CHECK_EQ_U32(r.f.m.mem().rd32(surf_desc + 0u), 21u);  // Format = D3DFMT_A8R8G8B8
-    LIFT_CHECK_EQ_U32(r.f.m.mem().rd32(surf_desc + 0x18u), 4u);  // Width
-    LIFT_CHECK_EQ_U32(r.f.m.mem().rd32(surf_desc + 0x1Cu), 4u);  // Height
+    LIFT_CHECK_EQ_U32(r.f.m.mem.rd32(surf_desc + 0u), 21u);  // Format = D3DFMT_A8R8G8B8
+    LIFT_CHECK_EQ_U32(r.f.m.mem.rd32(surf_desc + 0x18u), 4u);  // Width
+    LIFT_CHECK_EQ_U32(r.f.m.mem.rd32(surf_desc + 0x1Cu), 4u);  // Height
     LIFT_CHECK_EQ_U32(r.f.method(surf, 0x08u, {}), 0u);         // Release ⇒ 0
-    LIFT_CHECK(!r.f.m.cpu().com->find(surf));
+    LIFT_CHECK(!r.f.m.cpu.com->find(surf));
 
     // Release 到 0（refcount 2 ⇒ 两次）⇒ 像素块一起回收
     LIFT_CHECK_EQ_U32(r.f.method(tex, 0x08u, {}), 1u);
     LIFT_CHECK_EQ_U32(r.f.method(tex, 0x08u, {}), 0u);
-    LIFT_CHECK(!r.f.m.cpu().com->find(tex));
+    LIFT_CHECK(!r.f.m.cpu.com->find(tex));
     LIFT_CHECK_EQ_U32(r.f.m.surfaces().surfaceCount(), surfaces_before);
     return 0;
 }
@@ -2119,9 +2103,9 @@ void caseSurfaceKeepsParentAlive() {
     Rig r;
     LIFT_CHECK(r.up());
     if (r.dev.object == 0) return;
-    auto& mem = r.f.m.mem();
-    auto& h = r.f.m.heap();
-    lift::ComRegistry* com = r.f.m.cpu().com;
+    auto& mem = r.f.m.mem;
+    auto& h = r.f.m.heap;
+    lift::ComRegistry* com = r.f.m.cpu.com;
     LIFT_CHECK(com != nullptr);
     if (com == nullptr) return;
 
@@ -2135,7 +2119,7 @@ void caseSurfaceKeepsParentAlive() {
     LIFT_CHECK_NE_U32(tex, 0u);
     if (tex == 0) return;
     lift::d3d9::TextureInfo ti;
-    LIFT_CHECK(lift::d3d9::textureInfo(r.f.m.cpu(), tex, &ti, nullptr));
+    LIFT_CHECK(lift::d3d9::textureInfo(r.f.m.cpu, tex, &ti, nullptr));
     LIFT_CHECK_EQ_U32(ti.width, 4u);
     LIFT_CHECK_EQ_U32(ti.height, 4u);
     LIFT_CHECK_EQ_U32(com->refCount(tex), 1u);
@@ -2198,7 +2182,7 @@ void caseMatrix() {
         return b;
     };
     auto rd = [&f](std::uint32_t ea, int i) {
-        const std::uint32_t b = f.m.mem().rd32(ea + static_cast<std::uint32_t>(i) * 4u);
+        const std::uint32_t b = f.m.mem.rd32(ea + static_cast<std::uint32_t>(i) * 4u);
         float v = 0.0f;
         std::memcpy(&v, &b, 4);
         return v;
@@ -2321,7 +2305,7 @@ void caseMatrixDecompose() {
         return b;
     };
     auto rdU = [&f](std::uint32_t ea, int i) {
-        return f.m.mem().rd32(ea + static_cast<std::uint32_t>(i) * 4u);
+        return f.m.mem.rd32(ea + static_cast<std::uint32_t>(i) * 4u);
     };
     auto rdF = [&f, &rdU](std::uint32_t ea, int i) {
         const std::uint32_t b = rdU(ea, i);
@@ -2334,7 +2318,7 @@ void caseMatrixDecompose() {
     // 一次分解：三个出参缓冲预填 0xA5A5A5A5 sentinel ⇒ "没写"与"写成 0"可区分
     // （native 失败路径的不变量正是"quat 没动"）。
     auto decompose = [&](const float m16[16], std::uint32_t* s_ea, std::uint32_t* q_ea,
-                         std::uint32_t* t_ea, lift::RunResult* rr) {
+                         std::uint32_t* t_ea, Fixture::CallResult* rr) {
         const std::uint32_t sent[4] = {0xA5A5A5A5u, 0xA5A5A5A5u, 0xA5A5A5A5u, 0xA5A5A5A5u};
         const std::uint32_t m_ea = f.placeMatrix(m16);
         *s_ea = f.placeData(sent, 12);
@@ -2400,7 +2384,7 @@ void caseMatrixDecompose() {
         const float m[16] = {1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f,
                              0.0f, 0.0f, 1.0f, 0.0f, 10.0f, 20.0f, 30.0f, 1.0f};
         std::uint32_t s = 0, q = 0, t = 0;
-        lift::RunResult rr;
+        Fixture::CallResult rr;
         LIFT_CHECK_EQ_U32(decompose(m, &s, &q, &t, &rr), lift::d3d9::kOk);
         LIFT_CHECK_EQ_U32(rdU(s, 0), fbits(1.0f));
         LIFT_CHECK_EQ_U32(rdU(s, 1), fbits(1.0f));
@@ -2416,7 +2400,7 @@ void caseMatrixDecompose() {
         const float m33[16] = {1.0f, 0.0f, 0.0f, 0.1f, 0.0f, 1.0f, 0.0f, 0.2f,
                                0.0f, 0.0f, 1.0f, 0.3f, 10.0f, 20.0f, 30.0f, 2.0f};
         std::uint32_t s2 = 0, q2 = 0, t2 = 0;
-        lift::RunResult rr2;
+        Fixture::CallResult rr2;
         LIFT_CHECK_EQ_U32(decompose(m33, &s2, &q2, &t2, &rr2), lift::d3d9::kOk);
         LIFT_CHECK_EQ_U32(rdU(s2, 0), fbits(1.0f));
         LIFT_CHECK_EQ_U32(rdU(s2, 1), fbits(1.0f));
@@ -2434,7 +2418,7 @@ void caseMatrixDecompose() {
         const float m[16] = {0.0f, 1.0f, 0.0f, 0.0f, -1.0f, 0.0f, 0.0f, 0.0f,
                              0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f};
         std::uint32_t s = 0, q = 0, t = 0;
-        lift::RunResult rr;
+        Fixture::CallResult rr;
         LIFT_CHECK_EQ_U32(decompose(m, &s, &q, &t, &rr), lift::d3d9::kOk);
         LIFT_CHECK_EQ_U32(rdU(s, 0), fbits(1.0f));
         LIFT_CHECK_EQ_U32(rdU(s, 1), fbits(1.0f));
@@ -2455,7 +2439,7 @@ void caseMatrixDecompose() {
         const float m[16] = {2.0f, 0.0f, 0.0f, 0.0f, 0.0f, 3.0f, 0.0f, 0.0f,
                              0.0f, 0.0f, 4.0f, 0.0f, 9.0f, 8.0f, 7.0f, 1.0f};
         std::uint32_t s = 0, q = 0, t = 0;
-        lift::RunResult rr;
+        Fixture::CallResult rr;
         LIFT_CHECK_EQ_U32(decompose(m, &s, &q, &t, &rr), lift::d3d9::kOk);
         // ★ 红判据：把"列长"当 scale（2/3/4 在这个矩阵里对角也相同，所以另用非对角项检查是
         //   ④ TRS 的职责）；这里锁逐位值 + 平移逐位。
@@ -2480,7 +2464,7 @@ void caseMatrixDecompose() {
                              0.0f, 0.0f, 4.0f, 0.0f,
                              9.0f, 8.0f, 7.0f, 1.0f};
         std::uint32_t s = 0, q = 0, t = 0;
-        lift::RunResult rr;
+        Fixture::CallResult rr;
         LIFT_CHECK_EQ_U32(decompose(m, &s, &q, &t, &rr), lift::d3d9::kOk);
         LIFT_CHECK(close(rdF(s, 0), 2.0f, 1e-6f));
         LIFT_CHECK(close(rdF(s, 1), 3.0f, 1e-6f));
@@ -2504,7 +2488,7 @@ void caseMatrixDecompose() {
         const float m[16] = {2.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
                              0.0f, 0.0f, 4.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f};
         std::uint32_t s = 0, q = 0, t = 0;
-        lift::RunResult rr;
+        Fixture::CallResult rr;
         // ★ 红判据：返回 D3DERR_INVALIDCALL（glm / "奇异即失败" 的实现会红在这里）。
         LIFT_CHECK_EQ_U32(decompose(m, &s, &q, &t, &rr), lift::d3d9::kOk);
         LIFT_CHECK_EQ_U32(rdU(s, 0), fbits(2.0f));
@@ -2524,14 +2508,14 @@ void caseMatrixDecompose() {
         const float m[16] = {1.0f, 0.0f, 0.0f, 0.0f, 0.5f, 1.0f, 0.0f, 0.0f,
                              0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f};
         std::uint32_t s = 0, q = 0, t = 0;
-        lift::RunResult rr;
-        const std::uint32_t traps_before = f.m.cpu().shim.unimplemented_calls;
+        Fixture::CallResult rr;
+        const std::uint32_t traps_before = f.m.cpu.shim.unimplemented_calls;
         // ★ 红判据：返回 S_OK（没有切变检查）。
         LIFT_CHECK_EQ_U32(decompose(m, &s, &q, &t, &rr), lift::d3d9::kInvalidCall);
-        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(rr.reason),
-                          static_cast<std::uint32_t>(lift::StopReason::UntilEa));
-        LIFT_CHECK(rr.ok());
-        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(f.m.cpu().shim.unimplemented_calls), traps_before);
+        LIFT_CHECK(rr.running);
+        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(rr.stop_kind),
+                          static_cast<std::uint32_t>(lift::HostStopKind::None));
+        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(f.m.cpu.shim.unimplemented_calls), traps_before);
         // native：失败路径上 scale + translation **已经写了**
         LIFT_CHECK(close(rdF(s, 0), 1.0f, 1e-6f));
         LIFT_CHECK(close(rdF(s, 1), std::sqrt(1.25f), 1e-6f));
@@ -2551,7 +2535,7 @@ void caseMatrixDecompose() {
         const float m[16] = {-1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f,
                              0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f};
         std::uint32_t s = 0, q = 0, t = 0;
-        lift::RunResult rr;
+        Fixture::CallResult rr;
         LIFT_CHECK_EQ_U32(decompose(m, &s, &q, &t, &rr), lift::d3d9::kOk);
         LIFT_CHECK(close(std::fabs(rdF(s, 0)), 1.0f, 1e-6f));
         LIFT_CHECK(close(std::fabs(rdF(s, 1)), 1.0f, 1e-6f));
@@ -2572,23 +2556,27 @@ void caseMatrixDecompose() {
         const std::uint32_t sent[4] = {0xA5A5A5A5u, 0xA5A5A5A5u, 0xA5A5A5A5u, 0xA5A5A5A5u};
         const std::uint32_t q_ea = f.placeData(sent, 16);
         const std::uint32_t t_ea = f.placeData(sent, 12);
-        const std::uint32_t traps_before = f.m.cpu().shim.unimplemented_calls;
-        lift::RunResult rr;
+        const std::uint32_t traps_before = f.m.cpu.shim.unimplemented_calls;
+        Fixture::CallResult rr;
         f.callExportRaw(kProcD3DXMatrixDecompose, {0u, q_ea, t_ea, m_ea}, &rr);
-        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(rr.reason),
-                          static_cast<std::uint32_t>(lift::StopReason::Trap));
-        LIFT_CHECK(!rr.ok());
-        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(f.m.cpu().shim.unimplemented_calls),
+        LIFT_CHECK(!rr.running);
+        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(rr.stop_kind),
+                          static_cast<std::uint32_t>(lift::HostStopKind::Trap));
+        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(f.m.cpu.shim.unimplemented_calls),
                           traps_before + 1u);
-        LIFT_CHECK(std::string(f.m.cpu().stop_why ? f.m.cpu().stop_why : "") ==
+        LIFT_CHECK(std::string(f.m.cpu.stop_why ? f.m.cpu.stop_why : "") ==
                    "unimplemented D3DX9 call");
-        LIFT_CHECK(rr.detail.find("D3DXMatrixDecompose") != std::string::npos);
+        const lift::ShimDef* adef = f.m.shims.byStubEa(kProcD3DXMatrixDecompose);
+        LIFT_CHECK(adef != nullptr && adef->name.find("D3DXMatrixDecompose") != std::string::npos);
     }
 }
 
 // ---------------------------------------------------------------------------------------
 // ③ loud trap：未实现槽 / 非 0 纹理 / NULL 纹理 + NULL src rect
 // ---------------------------------------------------------------------------------------
+// ★ 2B-D：旧判据的两条 `RunResult.reason`（`!= UntilEa` / `== Trap`）+ `!rr.ok()` 换成**置位点
+//   写的同一份字段**（`comUnsupported` / `d3dxTrap` 自己写 running / stop_why / stop_kind）；
+//   `rr.detail`（`stop_why + "（shim com!<name>）"`）换成**同一条 def 名**（detail 就是它拼的）。
 void caseTraps() {
     // (a) +0x18 SetWorldViewRH 是未实现槽 ⇒ comUnsupported
     {
@@ -2596,33 +2584,22 @@ void caseTraps() {
         Rig r;
         LIFT_CHECK(r.withSprite());
         if (r.sprite == 0) return;
-        const std::uint32_t vtbl = r.f.m.mem().rd32(r.sprite);
-        const std::uint32_t stub = r.f.m.mem().rd32(vtbl + 0x18u);
-        const lift::ShimDef* def = r.f.m.shims().byStubEa(stub);
+        const std::uint32_t vtbl = r.f.m.mem.rd32(r.sprite);
+        const std::uint32_t stub = r.f.m.mem.rd32(vtbl + 0x18u);
+        const lift::ShimDef* def = r.f.m.shims.byStubEa(stub);
         LIFT_CHECK(def != nullptr);
         if (def) {
             LIFT_CHECK(def->name.find("ID3DXSprite") != std::string::npos);
             LIFT_CHECK(def->name.find("+0x18") != std::string::npos);
             LIFT_CHECK(def->fn == &lift::comUnsupported);  // 没填 ⇒ loud trap
         }
-        Asm a;
-        a.movEaxImm(vtbl);
-        a.pushImm(0u);  // pView
-        a.pushImm(0u);  // pWorld
-        a.pushImm(r.sprite);
-        a.callMemEaxDisp8(0x18u);
-        a.ret();
-        lift::RunResult rr;
-        r.f.runAsmRaw(a, &rr);
-        LIFT_CHECK(rr.reason != lift::StopReason::UntilEa);
-        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(rr.reason),
-                          static_cast<std::uint32_t>(lift::StopReason::Trap));
-        // ★ 已注册的槽走到 loud trap ⇒ **非 ok**（本单之前这里落 `Stopped`(ok) ⇒ 进程 exit 0）。
-        LIFT_CHECK(!rr.ok());
-        LIFT_CHECK(r.f.m.cpu().running == false);
-        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(r.f.m.cpu().shim.unimplemented_calls), 1u);
-        LIFT_CHECK(rr.detail.find("ID3DXSprite") != std::string::npos);
-        LIFT_CHECK(rr.detail.find("+0x18") != std::string::npos);
+        // §SetWorldViewRH(pWorld, pView)：直调时 `this` 由夹具补在最前。
+        r.f.methodTrap(r.sprite, 0x18u, {0u, 0u});
+        // ★ 已注册的槽走到 loud trap ⇒ **非正常结局**（本单之前这里落 `Stopped`(ok) ⇒ exit 0）。
+        LIFT_CHECK(!r.f.m.cpu.running);
+        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(r.f.m.cpu.stop_kind),
+                          static_cast<std::uint32_t>(lift::HostStopKind::Trap));
+        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(r.f.m.cpu.shim.unimplemented_calls), 1u);
     }
     // (b) Draw(pTexture != 0) ⇒ loud trap（纹理簇未实现）
     {
@@ -2632,27 +2609,20 @@ void caseTraps() {
         if (r.sprite == 0) return;
         LIFT_CHECK_EQ_U32(r.begin(lift::d3dx9::kSpriteAlphaBlend), 0u);
         const std::uint32_t src = r.f.placeRect(0, 0, 4, 4);
-        Asm a;
-        a.movEaxImm(r.f.m.mem().rd32(r.sprite));
-        a.pushImm(0xFFFFFFFFu);       // Color
-        a.pushImm(r.f.placeVec3(0, 0, 0));  // pPosition
-        a.pushImm(r.f.placeVec3(0, 0, 0));  // pCenter
-        a.pushImm(src);               // pSrcRect
-        a.pushImm(0x12345678u);       // pTexture（不是我们的 IDirect3DTexture9）
-        a.pushImm(r.sprite);
-        a.callMemEaxDisp8(0x24u);
-        a.ret();
-        lift::RunResult rr;
-        r.f.runAsmRaw(a, &rr);
-        LIFT_CHECK(rr.reason != lift::StopReason::UntilEa);
-        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(rr.reason),
-                          static_cast<std::uint32_t>(lift::StopReason::Trap));
-        // ★ 已注册的槽走到 loud trap ⇒ **非 ok**（本单之前这里落 `Stopped`(ok) ⇒ 进程 exit 0）。
-        LIFT_CHECK(!rr.ok());
-        LIFT_CHECK(r.f.m.cpu().running == false);
-        LIFT_CHECK(std::string(r.f.m.cpu().stop_why ? r.f.m.cpu().stop_why : "") == "unimplemented D3DX9 call");
-        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(r.f.m.cpu().shim.unimplemented_calls), 1u);
-        LIFT_CHECK(rr.detail.find("ID3DXSprite::Draw") != std::string::npos);
+        const std::uint32_t pos = r.f.placeVec3(0, 0, 0);
+        const std::uint32_t center = r.f.placeVec3(0, 0, 0);
+        // Draw 槽的 def 名（旧 `rr.detail` 就是它拼的）。
+        const std::uint32_t vtbl = r.f.m.mem.rd32(r.sprite);
+        if (const lift::ShimDef* d = r.f.m.shims.byStubEa(r.f.m.mem.rd32(vtbl + 0x24u))) {
+            LIFT_CHECK(d->name.find("ID3DXSprite::Draw") != std::string::npos);
+        }
+        // Draw(pTexture, pSrcRect, pCenter, pPosition, Color)
+        r.f.method(r.sprite, 0x24u, {0x12345678u, src, center, pos, 0xFFFFFFFFu});
+        LIFT_CHECK(!r.f.m.cpu.running);
+        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(r.f.m.cpu.stop_kind),
+                          static_cast<std::uint32_t>(lift::HostStopKind::Trap));
+        LIFT_CHECK(std::string(r.f.m.cpu.stop_why ? r.f.m.cpu.stop_why : "") == "unimplemented D3DX9 call");
+        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(r.f.m.cpu.shim.unimplemented_calls), 1u);
     }
     // (c) Draw(pTexture=0, pSrcRect=NULL) ⇒ 没有尺寸来源 ⇒ loud trap
     {
@@ -2661,23 +2631,11 @@ void caseTraps() {
         LIFT_CHECK(r.withSprite());
         if (r.sprite == 0) return;
         LIFT_CHECK_EQ_U32(r.begin(0u), 0u);
-        Asm a;
-        a.movEaxImm(r.f.m.mem().rd32(r.sprite));
-        a.pushImm(0xFFFFFFFFu);
-        a.pushImm(0u);
-        a.pushImm(0u);
-        a.pushImm(0u);
-        a.pushImm(0u);
-        a.pushImm(r.sprite);
-        a.callMemEaxDisp8(0x24u);
-        a.ret();
-        lift::RunResult rr;
-        r.f.runAsmRaw(a, &rr);
-        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(rr.reason),
-                          static_cast<std::uint32_t>(lift::StopReason::Trap));
-        // ★ 已注册的槽走到 loud trap ⇒ **非 ok**（本单之前这里落 `Stopped`(ok) ⇒ 进程 exit 0）。
-        LIFT_CHECK(!rr.ok());
-        LIFT_CHECK(std::string(r.f.m.cpu().stop_why ? r.f.m.cpu().stop_why : "") == "unimplemented D3DX9 call");
+        r.f.method(r.sprite, 0x24u, {0u, 0u, 0u, 0u, 0xFFFFFFFFu});
+        LIFT_CHECK(!r.f.m.cpu.running);
+        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(r.f.m.cpu.stop_kind),
+                          static_cast<std::uint32_t>(lift::HostStopKind::Trap));
+        LIFT_CHECK(std::string(r.f.m.cpu.stop_why ? r.f.m.cpu.stop_why : "") == "unimplemented D3DX9 call");
     }
     // (d) 非设备对象当 pDevice ⇒ loud trap（⛔ 不静默返回 S_OK）
     {
@@ -2686,19 +2644,13 @@ void caseTraps() {
         LIFT_CHECK(r.up());
         if (r.dev.object == 0) return;
         const std::uint32_t out_ea = r.f.placeU32(0xDEADBEEFu);
-        Asm a;
-        a.pushImm(out_ea);
-        a.pushImm(0xDEADBEEFu);  // 不是 D3D 设备
-        a.callRel(r.f.code_ea, kProcD3DXCreateSprite);
-        a.ret();
-        lift::RunResult rr;
-        r.f.runAsmRaw(a, &rr);
-        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(rr.reason),
-                          static_cast<std::uint32_t>(lift::StopReason::Trap));
-        // ★ 已注册的槽走到 loud trap ⇒ **非 ok**（本单之前这里落 `Stopped`(ok) ⇒ 进程 exit 0）。
-        LIFT_CHECK(!rr.ok());
-        LIFT_CHECK(std::string(r.f.m.cpu().stop_why ? r.f.m.cpu().stop_why : "") == "unimplemented D3DX9 call");
-        LIFT_CHECK_EQ_U32(r.f.m.mem().rd32(out_ea), 0u);  // 失败时出参清 0
+        // D3DXCreateSprite(0xDEADBEEF /*不是 D3D 设备*/, &out)
+        r.f.callEa(kProcD3DXCreateSprite, {0xDEADBEEFu, out_ea});
+        LIFT_CHECK(!r.f.m.cpu.running);
+        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(r.f.m.cpu.stop_kind),
+                          static_cast<std::uint32_t>(lift::HostStopKind::Trap));
+        LIFT_CHECK(std::string(r.f.m.cpu.stop_why ? r.f.m.cpu.stop_why : "") == "unimplemented D3DX9 call");
+        LIFT_CHECK_EQ_U32(r.f.m.mem.rd32(out_ea), 0u);  // 失败时出参清 0
     }
 }
 
@@ -2716,7 +2668,7 @@ void caseCreateSpriteOom() {
     LIFT_CHECK(r.up());
     if (r.dev.object == 0) return;
 
-    auto& h = r.f.m.heap();
+    auto& h = r.f.m.heap;
 
     // 一块 payload 在 guest 堆里**真正占**多少（块总大小 = 块头 + 对齐后的载荷）。
     // ★ 不在这里重抄块头 / 对齐（`heap.h` 的 Options 默认值）：用 `bytesInUse()` 的差值实测
@@ -2770,9 +2722,9 @@ void caseCreateSpriteOom() {
     const std::uint32_t filled = h.bytesInUse();
     const std::uint32_t allocs_before = h.allocCount();
     const std::uint32_t peak_before = h.peak();
-    const std::uint32_t traps_before = r.f.m.cpu().shim.unimplemented_calls;
+    const std::uint32_t traps_before = r.f.m.cpu.shim.unimplemented_calls;
 
-    lift::RunResult rr;
+    Fixture::CallResult rr;
     std::uint32_t obj = 0xDEADBEEFu;
     const std::uint32_t hr = r.f.createSpriteRaw(r.dev.object, &obj, &rr);
 
@@ -2781,17 +2733,15 @@ void caseCreateSpriteOom() {
     // ① 出参 ppSprite 仍是 NULL（`shims/d3dx9.cpp` 在分配之前就把它清了 0）
     LIFT_CHECK_EQ_U32(obj, 0u);
     // ② 停机口径是**独立**的资源耗尽，不是 unimplemented，也不是正常结局
-    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(rr.reason),
-                      static_cast<std::uint32_t>(lift::StopReason::ResourceExhausted));
-    LIFT_CHECK(!rr.ok());  // ★ 非 ok ⇒ `exitCodeForRun` 给 2（本单之前 `Stopped`(ok) ⇒ 0）
-    LIFT_CHECK(std::string(lift::stopReasonName(rr.reason)) == "resource-exhausted");
-    // ★ 映射级"真实停机 ⇒ 非 0"：不是只断言枚举值，退出码也一起钉住。
-    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(lift::exitCodeForRun(rr)), 2u);
-    LIFT_CHECK(r.f.m.cpu().running == false);
-    LIFT_CHECK(std::string(r.f.m.cpu().stop_why ? r.f.m.cpu().stop_why : "") == "D3DX 资源耗尽");
-    LIFT_CHECK(rr.detail.find("D3DX 资源耗尽") != std::string::npos);  // 运行摘要也带这个标签
+    //   ★ 2B-D：执行面换直调后判据落在**置位点写的字段**（`d3dxResourceStop` 写 stop_kind /
+    //     running / stop_why）。原判据里那三条**映射级**断言（`RunResult::ok()` /
+    //     `stopReasonName` / `exitCodeForRun`）随 `interp/machine.h` 一起删 —— 缺口登记在交付报告。
+    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(rr.stop_kind),
+                      static_cast<std::uint32_t>(lift::HostStopKind::ResourceExhausted));
+    LIFT_CHECK(!rr.running);
+    LIFT_CHECK(std::string(r.f.m.cpu.stop_why ? r.f.m.cpu.stop_why : "") == "D3DX 资源耗尽");
     // ③ 缺口计数**没有**增加（"误诊回归"的唯一机械判据）
-    LIFT_CHECK_EQ_U32(r.f.m.cpu().shim.unimplemented_calls, traps_before);
+    LIFT_CHECK_EQ_U32(r.f.m.cpu.shim.unimplemented_calls, traps_before);
     // ⑤ 分支真的走对了：状态块成功（正好 +1 次成功分配）→ 批次数组失败 ⇒ `free(state)`
     //    ★ 没有这一条，若状态块自己就失败，④ 会因为"一个字节都没动"而恒真。
     //    ★ 这是本用例的**覆盖率警戒线**（夹具前提），不是堆的策略断言：它只读 `allocCount()` /
@@ -2831,7 +2781,7 @@ void caseSurfaceGetDeviceRefcount() {
     Rig r;
     LIFT_CHECK(r.up());
     if (r.dev.object == 0) return;
-    lift::ComRegistry* com = r.f.m.cpu().com;
+    lift::ComRegistry* com = r.f.m.cpu.com;
     LIFT_CHECK(com != nullptr);
     if (com == nullptr) return;
 
@@ -2841,7 +2791,7 @@ void caseSurfaceGetDeviceRefcount() {
     if (tex == 0) return;
     const std::uint32_t out_surf = r.f.placeU32(0xDEADBEEFu);
     LIFT_CHECK_EQ_U32(r.f.method(tex, 0x48u, {0u, out_surf}), 0u);  // GetSurfaceLevel(0)
-    const std::uint32_t surf = r.f.m.mem().rd32(out_surf);
+    const std::uint32_t surf = r.f.m.mem.rd32(out_surf);
     LIFT_CHECK_NE_U32(surf, 0u);
     if (surf == 0) return;
 
@@ -2849,7 +2799,7 @@ void caseSurfaceGetDeviceRefcount() {
     const std::uint32_t base = com->refCount(r.dev.object);
     const std::uint32_t out_dev = r.f.placeU32(0xDEADBEEFu);
     LIFT_CHECK_EQ_U32(r.f.method(surf, 0x0Cu, {out_dev}), 0u);
-    LIFT_CHECK_EQ_U32(r.f.m.mem().rd32(out_dev), r.dev.object);
+    LIFT_CHECK_EQ_U32(r.f.m.mem.rd32(out_dev), r.dev.object);
     LIFT_CHECK_EQ_U32(com->refCount(r.dev.object), base + 1u);  // ← 修前 = base
     // 归还借出的那份 ⇒ 回基线（⛔ 不是"再借一次"）
     if (com->refCount(r.dev.object) == base + 1u)
@@ -2881,20 +2831,20 @@ void caseSpriteReleaseQueuedStaleTexture() {
     Rig r;
     LIFT_CHECK(r.withSprite());
     if (r.sprite == 0) return;
-    lift::ComRegistry* com = r.f.m.cpu().com;
+    lift::ComRegistry* com = r.f.m.cpu.com;
     LIFT_CHECK(com != nullptr);
     if (com == nullptr) return;
 
     auto fillTexture = [&](std::uint32_t tex, std::uint32_t value) {
         const std::uint32_t lr = r.f.placeBytes(std::vector<std::uint8_t>(8u, 0xEE));
         LIFT_CHECK_EQ_U32(r.f.method(tex, 0x4Cu, {0u, lr, 0u, 0u}), 0u);
-        const std::uint32_t pitch = r.f.m.mem().rd32(lr + 0u);
-        const std::uint32_t bits = r.f.m.mem().rd32(lr + 4u);
+        const std::uint32_t pitch = r.f.m.mem.rd32(lr + 0u);
+        const std::uint32_t bits = r.f.m.mem.rd32(lr + 4u);
         LIFT_CHECK_NE_U32(bits, 0u);
         if (bits == 0) return;
         for (int y = 0; y < 4; ++y)
             for (int x = 0; x < 4; ++x)
-                r.f.m.mem().wr32(bits + static_cast<std::uint32_t>(y) * pitch +
+                r.f.m.mem.wr32(bits + static_cast<std::uint32_t>(y) * pitch +
                                      static_cast<std::uint32_t>(x) * 4u,
                                  value);
         LIFT_CHECK_EQ_U32(r.f.method(tex, 0x50u, {0u}), 0u);
@@ -2941,7 +2891,7 @@ void caseSpriteReleaseQueuedStaleTexture() {
     LIFT_CHECK_EQ_U32(r.end(), 0u);
 
     // ③ 正向对照：没被替换的纹理照旧在 OnLostDevice 时释放（堆回基线）
-    const std::uint32_t heap_before = r.f.m.heap().bytesInUse();
+    const std::uint32_t heap_before = r.f.m.heap.bytesInUse();
     std::uint32_t t3 = 0;
     makeTexture(&t3);
     if (t3 == 0) return;
@@ -2953,7 +2903,7 @@ void caseSpriteReleaseQueuedStaleTexture() {
     LIFT_CHECK_EQ_U32(r.f.method(t3, 0x08u, {}), 1u);  // 只剩批次那份
     LIFT_CHECK_EQ_U32(r.f.method(r.sprite, 0x30u, {}), 0u);  // OnLostDevice ⇒ 还真回去
     LIFT_CHECK(!com->find(t3));
-    LIFT_CHECK_EQ_U32(r.f.m.heap().bytesInUse(), heap_before);
+    LIFT_CHECK_EQ_U32(r.f.m.heap.bytesInUse(), heap_before);
 
     // 收尾
     LIFT_CHECK_EQ_U32(r.f.method(t2, 0x08u, {}), 0u);
@@ -2977,20 +2927,20 @@ void caseSpriteEarlyExitStaleTexture() {
     Rig r;
     LIFT_CHECK(r.withSprite());
     if (r.sprite == 0) return;
-    lift::ComRegistry* com = r.f.m.cpu().com;
+    lift::ComRegistry* com = r.f.m.cpu.com;
     LIFT_CHECK(com != nullptr);
     if (com == nullptr) return;
 
     auto fillTexture = [&](std::uint32_t tex, std::uint32_t value) {
         const std::uint32_t lr = r.f.placeBytes(std::vector<std::uint8_t>(8u, 0xEE));
         LIFT_CHECK_EQ_U32(r.f.method(tex, 0x4Cu, {0u, lr, 0u, 0u}), 0u);
-        const std::uint32_t pitch = r.f.m.mem().rd32(lr + 0u);
-        const std::uint32_t bits = r.f.m.mem().rd32(lr + 4u);
+        const std::uint32_t pitch = r.f.m.mem.rd32(lr + 0u);
+        const std::uint32_t bits = r.f.m.mem.rd32(lr + 4u);
         LIFT_CHECK_NE_U32(bits, 0u);
         if (bits == 0) return;
         for (int y = 0; y < 4; ++y)
             for (int x = 0; x < 4; ++x)
-                r.f.m.mem().wr32(bits + static_cast<std::uint32_t>(y) * pitch +
+                r.f.m.mem.wr32(bits + static_cast<std::uint32_t>(y) * pitch +
                                      static_cast<std::uint32_t>(x) * 4u,
                                  value);
         LIFT_CHECK_EQ_U32(r.f.method(tex, 0x50u, {0u}), 0u);
@@ -3076,20 +3026,20 @@ int caseDoNotAddRefStaleTexture(bool gpu) {
     std::string why;
     if (gpu && !r.pixelArm(&why)) LIFT_SKIP(why.c_str());
     LIFT_CHECK_EQ_U32(r.f.clearTo(r.dev, 0x004080C0u), 0u);
-    lift::ComRegistry* com = r.f.m.cpu().com;
+    lift::ComRegistry* com = r.f.m.cpu.com;
     LIFT_CHECK(com != nullptr);
     if (com == nullptr) return 0;
 
     auto fillTexture = [&](std::uint32_t tex, std::uint32_t value) {
         const std::uint32_t lr = r.f.placeBytes(std::vector<std::uint8_t>(8u, 0xEE));
         LIFT_CHECK_EQ_U32(r.f.method(tex, 0x4Cu, {0u, lr, 0u, 0u}), 0u);
-        const std::uint32_t pitch = r.f.m.mem().rd32(lr + 0u);
-        const std::uint32_t bits = r.f.m.mem().rd32(lr + 4u);
+        const std::uint32_t pitch = r.f.m.mem.rd32(lr + 0u);
+        const std::uint32_t bits = r.f.m.mem.rd32(lr + 4u);
         LIFT_CHECK_NE_U32(bits, 0u);
         if (bits == 0) return;
         for (int y = 0; y < 4; ++y) {
             for (int x = 0; x < 4; ++x) {
-                r.f.m.mem().wr32(bits + static_cast<std::uint32_t>(y) * pitch + static_cast<std::uint32_t>(x) * 4u,
+                r.f.m.mem.wr32(bits + static_cast<std::uint32_t>(y) * pitch + static_cast<std::uint32_t>(x) * 4u,
                                  value);
             }
         }
@@ -3152,8 +3102,8 @@ int caseDoNotAddRefStaleTexture(bool gpu) {
     LIFT_CHECK_EQ_U32(r.end(), 0u);
     if (gpu) {
         if (!r.syncPixels(&why)) LIFT_SKIP(why.c_str());
-        checkPixel(r.f.m, d, 20, 20, 0x00FF0000u);
-        checkPixel(r.f.m, d, 23, 23, 0x00FF0000u);
+        checkPixel(r.f.m.mem, d, 20, 20, 0x00FF0000u);
+        checkPixel(r.f.m.mem, d, 23, 23, 0x00FF0000u);
     }
     LIFT_CHECK_EQ_U32(com->refCount(t2), 1u);
 
@@ -3191,7 +3141,7 @@ void caseSpriteBatchReallocMove() {
     Rig r;
     LIFT_CHECK(r.withSprite());
     if (r.sprite == 0) return;
-    lift::ComRegistry* com = r.f.m.cpu().com;
+    lift::ComRegistry* com = r.f.m.cpu.com;
     LIFT_CHECK(com != nullptr);
     if (com == nullptr) return;
     const std::uint32_t state = com->userOf(r.sprite);
@@ -3209,24 +3159,24 @@ void caseSpriteBatchReallocMove() {
     constexpr std::uint32_t kSpBatchOff = 80u;
 
     lift::d3dx9::SpriteInfo info;
-    LIFT_CHECK(lift::d3dx9::spriteInfo(r.f.m.cpu(), r.sprite, &info, nullptr));
+    LIFT_CHECK(lift::d3dx9::spriteInfo(r.f.m.cpu, r.sprite, &info, nullptr));
     LIFT_CHECK_EQ_U32(info.batch_capacity, 16u);  // 前提：初始容量 = kInitialBatchCapacity
 
-    const std::uint32_t old_base = r.f.m.mem().rd32(state + kSpBatchOff);
+    const std::uint32_t old_base = r.f.m.mem.rd32(state + kSpBatchOff);
     LIFT_CHECK_NE_U32(old_base, 0u);
     if (old_base == 0) return;
     // 修前"第 17 条"会被写到的地址 = 旧批次载荷末尾 = 紧邻块的块头
     const std::uint32_t stale_ea = old_base + 16u * lift::d3dx9::kBatchEntryBytes;
     // 紧邻块 = Sprite 对象的 vtable 块（块头 8 B + 载荷）
-    const std::uint32_t vtable = r.f.m.mem().rd32(r.sprite);
+    const std::uint32_t vtable = r.f.m.mem.rd32(r.sprite);
     LIFT_CHECK_NE_U32(vtable, 0u);
     LIFT_CHECK_EQ_U32(vtable, stale_ea + 8u);  // 前提：旧批次块之后就是 vtable 块（heap 块头 8 B）
-    const std::uint32_t vtable_size = r.f.m.heap().sizeOf(vtable);
+    const std::uint32_t vtable_size = r.f.m.heap.sizeOf(vtable);
     LIFT_CHECK_NE_U32(vtable_size, 0xFFFFFFFFu);
     // 快照：修前第 17 条的写穿范围（整条 72 B）—— 修后必须逐字节不变
     std::uint8_t stale_before[lift::d3dx9::kBatchEntryBytes];
     for (std::uint32_t k = 0; k < lift::d3dx9::kBatchEntryBytes; ++k)
-        stale_before[k] = r.f.m.mem().rd8(stale_ea + k);
+        stale_before[k] = r.f.m.mem.rd8(stale_ea + k);
 
     // 连续 17 次 Draw（> kInitialBatchCapacity = 16）：第 17 次触发扩容 16 → 32
     LIFT_CHECK_EQ_U32(r.begin(lift::d3dx9::kSpriteAlphaBlend), 0u);
@@ -3236,30 +3186,30 @@ void caseSpriteBatchReallocMove() {
         LIFT_CHECK_EQ_U32(r.drawTex(tex, rect, 0u, pos, 0xFFFFFFFFu), 0u);
 
     // ---- ① 新 base + 16*72 处的第 17 条 ----
-    const std::uint32_t new_base = r.f.m.mem().rd32(state + kSpBatchOff);
+    const std::uint32_t new_base = r.f.m.mem.rd32(state + kSpBatchOff);
     LIFT_CHECK_NE_U32(new_base, old_base);  // 旧块 1152 B < 新块 2304 B ⇒ realloc 必然移动
-    LIFT_CHECK(lift::d3dx9::spriteInfo(r.f.m.cpu(), r.sprite, &info, nullptr));
+    LIFT_CHECK(lift::d3dx9::spriteInfo(r.f.m.cpu, r.sprite, &info, nullptr));
     LIFT_CHECK_EQ_U32(info.batch_capacity, 32u);
     LIFT_CHECK_EQ_U32(info.batch_count, 17u);
     const std::uint32_t entry = new_base + 16u * lift::d3dx9::kBatchEntryBytes;
-    LIFT_CHECK_EQ_U32(r.f.m.mem().rd32(entry + lift::d3dx9::kBeTexture), tex);
-    LIFT_CHECK_EQ_U32(r.f.m.mem().rd32(entry + lift::d3dx9::kBeFlags),
+    LIFT_CHECK_EQ_U32(r.f.m.mem.rd32(entry + lift::d3dx9::kBeTexture), tex);
+    LIFT_CHECK_EQ_U32(r.f.m.mem.rd32(entry + lift::d3dx9::kBeFlags),
                       lift::d3dx9::kBeHasSrcRect | lift::d3dx9::kBeHasPosition);
 
     // ---- ② 旧 base 之后（紧邻块头 + 头 64 B）逐字节未变 ----
     std::uint32_t stale_diff = 0xFFFFFFFFu;
     for (std::uint32_t k = 0; k < lift::d3dx9::kBatchEntryBytes; ++k) {
-        if (r.f.m.mem().rd8(stale_ea + k) != stale_before[k]) {
+        if (r.f.m.mem.rd8(stale_ea + k) != stale_before[k]) {
             stale_diff = k;
             break;
         }
     }
     LIFT_CHECK_EQ_U32(stale_diff, 0xFFFFFFFFu);  // 失败时打印第一个被改动的字节偏移
-    LIFT_CHECK_EQ_U32(r.f.m.heap().sizeOf(vtable), vtable_size);  // 块头仍被 guest 堆认作合法块
+    LIFT_CHECK_EQ_U32(r.f.m.heap.sizeOf(vtable), vtable_size);  // 块头仍被 guest 堆认作合法块
 
     // 收尾：vtable 完好时才调 End（修前写穿会把 vtable 的方法槽改成批次条目 ⇒ 再走一次 guest
     //   方法调用会跳到野 EA，多制造一次 fault；上面的断言已经红了，不需要那一次级联）。
-    if (r.f.m.heap().sizeOf(vtable) != 0xFFFFFFFFu) LIFT_CHECK_EQ_U32(r.end(), 0u);
+    if (r.f.m.heap.sizeOf(vtable) != 0xFFFFFFFFu) LIFT_CHECK_EQ_U32(r.end(), 0u);
 }
 
 int main(int argc, char** argv) {
