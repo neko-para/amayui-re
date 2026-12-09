@@ -31,6 +31,11 @@
 > 恢复链**，只保留 scriptlet 的**窄的、非公开**一次性重定向（§13.3）⇒ §4 的第 ④ / ⑰ 步、§5 的
 > 5.3 / 5.13 / 5.16 作废。**本节的 3 / 5 / 10–11 读结论不受影响**（§13.3.5：删 patch 省的是命中路径代码，
 > 不是 guest 读）。
+>
+> ★ **2026-12-10 区间形态裁决**（见 **§14**）：④ `ctx.at` **拒绝** `{script,lo,hi}`（只允许 `pos` /
+> `script+opcode` / `opcode`），`ctx.once` / `ctx.waitAny` **保留**区间且 `hi − lo ≤ 0x1000`（§14.1）。
+> **点也进同一张有序表**（点 = `[p,p+1)`）⇒ 删区间**不会**少一层，"O(1)" 只指 BIN/opcode 门，不指
+> `at`/`off` 的编辑（那仍是登记点整表 rebuild，§14.2）。读次数 / 内存 / 查表步数**均不变**（§14.4）。
 
 ---
 
@@ -259,6 +264,9 @@ if (!pass && 全局 opmask 非全 0 && opcode_ok)      pass = bit(gate.opmask_gl
 - 查表步数：**BIN 3 次 load**（`zone_span` → `slot_bucket` → `buckets[i].*`）；**opcode 1 次 load**；
   **pos ≤ 8 次比较**。
 - `rebuild` = O(n log n + I)，n = Entry 数（≤ 几百）、I = 区间数（≤ 64 × 8）；**µs 级**，只在登记点跑。
+- ★ **§14 的区间裁决**（2026-12-10）：`ctx.at` 只产生**点**（`[p,p+1)`，仍进同一张有序表）；宽区间只来自
+  `once` / `waitAny`，且 `hi − lo ≤ 0x1000` ⇒ `n_iv` 的增量**有界**、`kMaxIntervals=8` 的溢出更罕见。
+  查表成本与内存**都不变**（点也要那 8 段位置）。
 
 ### 3.5 与"启动期 name→id 索引"的关系：**合成一份**
 
@@ -519,8 +527,11 @@ body/pc 门之后（⑦）、`hit_serial`/`on_hits` 的顺序（⑬–⑰）、`
   `releaseOwner`、`clear` 全都在 **Run 侧入口**（`runSideAllowed`）里，**不在 `instrHookProbe` 的 `on_hits` 里面**
   —— 唯一例外：`on_hits` 里可以调 `ctx.off` / `instHookRemove`（头文件明确允许，分发在遍历之后、hits 已物化）。
 - ⇒ **重建点**：`instrHookAddEx` / `instrHookRemove` / `instrHookReleaseOwner` / `instrHookClear` 的**尾部**
-  （表已改完、`notifyReleased` 之前）。`instrHookSetPatch` / `SetCapture` / `SetOperandCapture` **不重建**（不改匹配）。
-- 重建代价：n ≤ 64 条 ⇒ 排序 + 合并 ≈ 1–3 µs。`once` 每帧一次 = 每帧 1–3 µs（16 ms 帧的 0.02%）。
+  （表已改完、`notifyReleased` 之前）。`SetCapture` / `SetOperandCapture` **不重建**（不改匹配）；
+  scriptlet 的单槽 redirect 也不重建（§13.3）。
+- 重建代价：n = Entry 数（≤ 几百）⇒ 排序 + 合并 ≈ 1–3 µs。`once` 每帧一次 = 每帧 1–3 µs（16 ms 帧的 0.02%）。
+- ★ **O(1) 只在门里**（§3.2 的 BIN/opcode 查表）；`ctx.at` / `ctx.off` 的**编辑**是 O(n log n) 的整表重建，
+  点 / 区间**同等**（见 §14.2）。
 
 ### 7.2 并发方案（三层，按今天的实际线程模型选第一层）
 
@@ -642,11 +653,16 @@ std::atomic<const InstrGate*> g_gate;   // 发布用；读者每拍 1 次 load(a
 | 10.1 | **新** `src/core/script_index.{h,cpp}` | S4IC / S4AI-AAI 读取（`core/lzss.h` 已有 `lzssDecode`，只缺 12 B 段头 + TOC 循环）+ `zone_span` / `names` / `name_off` / `by_name` + `slotOf` / `nameOf` / `findIdByName` | 离线夹具：真 `SYS4INI.BIN`（446,558 B，`links/install` 在场）⇒ `zone_count[0] == 21109`（`data/requirements/01M68Q1T7X85TPSXPPPPWBDCZN.md:30`、`tools/test/emulator-new-boot.assets.test.mjs:47` 的读数）；`ALCHEMY.BIN` 能解析到 id |
 | 10.2 | `plugin_host.{h,cpp}` | `startAll()` 开头建索引（**在** `runStartOne` 之前，避开 2 ms/20 ms 预算，`plugin_host.cpp:821-828`）；`mountScriptBins` 追加 `$6$` 条目；`instrHookAddWhere`（`:890`）把 `where.script` 解析成 `where.script_id`，失败 ⇒ `unknown_script`；boot 后对账 | 一次 run 的 stderr 有索引一行读数（`index: zones=… slots=… names=… trusted=…`，**一次性**，符合 §12.8-3） |
 | 10.3 | `src/host/instr_hook.{h,cpp}` | `InstrHookWhere` 加 `std::uint32_t script_id = kNoScriptId`；`State` 加 `InstrGate`；`rebuildGate()` 在 AddEx/Remove/ReleaseOwner/Clear 尾部；`instrHookProbe` 换成 §4（旧实现原样改名 `probeSlowPath`）；`has_opcode_entry` 删除（被桶/全局掩码取代）；`Frame::name` 只留给慢路径；**另外按 §13 做**：删 `g_active` 重复判定 + 指针判空改 assert + 删 patch/pending 链、只留 scriptlet 单槽 redirect（**清单见 §13.3.4**） | `ctest -R 'instr-hook'` 绿（夹具改传 `script_id`，见 10.6） |
-| 10.4 | `src/ui/script_quickjs.cpp` + `scripts/plugins/plugin.d.ts` | 删 `AtWhere` 的 `{script}` 支（`:108`）；`readAtWhere` 的 fallthrough（`:3919-3922`）⇒ `bad_where`；`describeAtWhere` 的 `Script` 分支删；**另按 §13.3.4 删 `Tick.patch` 面** | `pnpm typecheck`（类型面就是门禁，见需求单 §修法 1） |
-| 10.5 | 4 处 `{script}` 调用点 + `field-point-visible` | 4 处：`alchemy-helper.ts:397`（模式门移到 `ALCHEMY` 的真实写点 `label_000026cc` 或循环尾 jmp `0xD50`）、`routes/scenario-save17-alchemy.ts:194`、`routes/scenario-save17-alchemy-helper-info.ts:200`、`routes/scenario-save20-vortex-turns.ts:173`；`field-point-visible.ts` 的静态门改成 **§13.3.2** 的形状（`pos=0x3BC` + `tick.edit.local.set(0xC,1)`） | 每个 `{script}` 都换成 `{script,pos}` / `{script,lo,hi}` / `{script,opcode}`；`pnpm typecheck` |
+| 10.4 | `src/ui/script_quickjs.cpp` + `scripts/plugins/plugin.d.ts` | 删 `AtWhere` 的 `{script}` 支（`:108`）；`readAtWhere` 的 fallthrough（`:3919-3922`）⇒ `bad_where`；`describeAtWhere` 的 `Script` 分支删；**另按 §13.3.4 删 `Tick.patch` 面**；**再按 §14**：`readAtWhere` 加 `allow_range`（`at`=false / `once`/`waitAny`=true）+ `hi−lo ≤ 0x1000` 的 `range_too_wide`，`AtWhere` 拆成 at 三形态 / once·waitAny 四形态 | `pnpm typecheck`（类型面就是门禁，见需求单 §修法 1） |
+| 10.5 | 4 处 `{script}` 调用点 + `field-point-visible` | 4 处：`alchemy-helper.ts:397`（模式门移到 `ALCHEMY` 的真实写点 `label_000026cc` 或循环尾 jmp `0xD50`）、`routes/scenario-save17-alchemy.ts:194`、`routes/scenario-save17-alchemy-helper-info.ts:200`、`routes/scenario-save20-vortex-turns.ts:173`；`field-point-visible.ts` 的静态门改成 **§13.3.2** 的形状（`pos=0x3BC` + `tick.edit.local.set(0xC,1)`） | 每个 `{script}` 都换成 `{script,pos}` / `{script,opcode}`（§14.1：`at` 不再接受区间）；`pnpm typecheck` |
 | 10.6 | `tests/instr_hook.cpp` | `addExHook`（`:198-214`）填 `where.script_id`（夹具里 `FIELD.BIN`=3、`OTHER.BIN`=4，`:102-104`）；保留 `Script` form 的 2 条用例走慢路径；**按 §13.3.4 删 patch/pending 用例、保留 scriptlet 用例** | `ctest -R instr-hook` |
 | 10.7 | 文档 / 锚点 / 变异 | [plugin-runtime.md](plugin-runtime.md)（§指令点钩子 / `:862`）、[architecture.md](architecture.md)（若列 `instr_hook` 能力）；`tools/mutate-check.mjs` 的 6 条 patch 机制条目（§13.3.4）；**没有** CTest 改名 ⇒ 需求单锚点不动 | `git diff --stat`；`node tools/mutate-check.mjs --list` 里没有指向已删符号的条目 |
 
+> ★ **2026-12-10 区间形态裁决（§14）落在 10.4 / 10.5 两格**：`readAtWhere` 加 `allow_range` + 宽度上限；
+> `ctx.at` 拒绝区间后，4 个示例（`keep-others` / `maxfires` / `hud-at-pos` / `dispatch`）的**占位区间**
+> 改成 `pos` 占位（它们今天也跑不起来：`lo=hi=0` 被 `range_empty` 拒）——**生产调用点 0 处要改**
+> （§14.2：at+区间在生产零消费方）。
+>
 > ★ **2026-12-10 补充裁决（§13）落在 10.3 / 10.4 / 10.5 / 10.6 / 10.7 五格**：它不是一次独立的改动面，
 > 而是**先把 patch 链拆掉、再在更小的 `instr_hook` 上做门**。理由：删完 patch 之后 `instrHookProbe`
 > 的形状才稳定，门的伪代码不用写两遍。
@@ -690,6 +706,8 @@ std::atomic<const InstrGate*> g_gate;   // 发布用；读者每拍 1 次 load(a
   1–3 /「修法」1–6。
 - 读数（一次性，不进仓库）：`.tmp/plugin-profile/alchemy-lag-report.md` §5（原始读数）/ §6（判据核对）/
   §7（根因）/ §8（**已被本稿取代**的负缓存候选）。
+- 区间取证（一次性，不进仓库）：`.tmp/plugin-profile/at-range-audit.md` §2（19 行区间表的 `gridOf` 重建与
+  "唯一入口"扫描）/ §6（保留 vs 删除的代价对比）/ §9（残余风险）。裁决与假设更新见 **§14**。
 
 **代码锚（本稿引用到的；实现轮以当时 HEAD 为准）**
 
@@ -934,3 +952,86 @@ struct ScriptletRedirect {
 | §10.3 | `instr_hook` 改动面 | 追加 §13.3.4 的删除清单；`instrHookWhere.script_id` / `InstrGate` 的部分不变 |
 | §11 | 3+1 条待裁决 | **不变**（`{script}` 去留仍是第 3 条；scriptlet 的去留已由 §13.3.3 给出结论，不再是裁决项） |
 | §13.1 / §13.2 | — | 新增（`g_active` 一处 + 指针判空 assert） |
+
+---
+
+## 14 2026-12-10 区间形态裁决（`{script,lo,hi}`）
+
+> 输入 = `.tmp/plugin-profile/at-range-audit.md`（**一次性取证**，⛔ 不进仓库、不进 test）：
+> 15 个被消费窗口的 `lo` 是**唯一外部入口**、`hi` 都是指令边界。本节只写**裁决**与它对门设计的假设更新；
+> 取证方法（`gridOf` 重建指令网格 + 区间外引用扫描）与完整 19 行表在那份报告 §2。
+
+### 14.1 裁决
+
+1. **`ctx.once` / `ctx.waitAny` 保留 `{script,lo,hi}`**。区间的语义是"区间内**首个**命中"——武装点可能落在
+   窗口**中途**（Run 侧入口由读点泵驱动），这时区间会在**同一趟**的下一条窗口内指令命中，而 `pos: lo`
+   要等下一趟。这个差别对 15 个循环 / 回调窗口只值 ≤1 个回调，但它是**区间存在的正当理由**。
+2. **`ctx.at` 拒绝 `{script,lo,hi}`**（同时拒绝 `{script}` 单键，§11-3）。`ctx.at` 只允许三种形态：
+   **`{script,pos}` / `{script,opcode}` / `{opcode}`**。理由：`at` + 区间 = "窗口内**每条**指令都跑"，
+   生产**零消费方**（唯一按"每次命中"计数的 alchemy-helper INFO 窗口用的是 `pos: INFO_READ_INPUT_LO`
+   单点）；只有 4 个**不可运行**的示例占位（`lo=hi=0`，今天就被 `range_empty` 拒）。这与"拒绝
+   `{script}` 单键"同一个成本面。
+3. **区间宽度上限 `hi − lo ≤ 0x1000`**（登记期校验；新回执 `range_too_wide`）。现用最大窗口 =
+   `REIGN` 回调体 `0x1EC`（表里最大的 `SBUNKI_CONFIRM_ACTION` `0x23C` 没有插件消费方）⇒ `0x1000` 留 5× 余量。
+   目的 = 防"把整本脚本伪装成区间"。
+4. **位置表原样保留**：`script-positions.ts` 的 `_LO/_HI` 是**读数 / 文档**，不是 API 形态；`field-point-visible`
+   还用 `DRAWOBJ_ENTRY_HI` 做包含性检查。⛔ 不因为 API 收窄就删常量。
+5. ⛔ **不迁到单点**（不删区间）：理由见 14.2。
+
+### 14.2 "删区间"不等于"少一层"，O(1) 说的是门而不是登记
+
+- **点 = 长度 1 的区间** `[p, p+1)` ⇒ 点也进**同一张**有序表、同样排序 / 合并 / 查表。删掉区间**不会**
+  省掉那层表。
+- 区间**合并**反而让 `n_iv` **更小**（10 条指令的读段 = 1 段，而不是 10 个点）⇒ 更不容易触发
+  `kMaxIntervals = 8` 溢出后的 `pos_always` 保守放行（§3.3）。
+- **O(1) 的是 BIN / opcode 门**（§3.2 的 3 次 dependent load）；`ctx.at` / `ctx.off` 的**编辑**仍然是
+  **登记点整表 rebuild**（§7.1，O(n log n)，n = Entry 数 ≤ 几百，1–3 µs）—— 点表与区间表**同等**。
+  想让编辑也 O(1) 得换 hash / 墓碑，那是另一套结构，与区间无关，而且**没有读数证明登记是瓶颈**。
+- 删区间的代价（审计 §6.2）：**~42 处生产调用点**（34 个 `awaitPosition` + 5 个 REIGN 字面量 +
+  3 个 `waitAny` / `waitFirst` 臂）分布在 **13 个路由文件**，其中**只有 `scenario-fellow-switch` 有 CTest e2e**
+  （且是 `LIFT_STRESS` 档、默认不跑）；测试另要改 ~250–300 行；**收益 = 0 固定成本**。
+
+### 14.3 审计证据（压缩表；完整表 + 方法见 `.tmp` 报告 §2）
+
+| 脚本 | 窗口 `[lo,hi)` | 指令数 | `lo` 是该窗口的**唯一外部入口**吗 | 等价 `pos` |
+|---|---|---:|---|---|
+| TITLE.BIN | `[0x460,0x520)` | 10 | 是（只有 `mouse-callback 10 → 0x460`） | `0x460` |
+| SAVE.BIN | `[0x1104,0x11C4)` | 10 | 是（`mouse-callback 10 → 0x1104`） | `0x1104` |
+| REIGN.BIN | `[0x2048,0x2234)` | 23 | 是（`mouse-callback 10 → 0x2048`） | `0x2048` |
+| REIGN.BIN | `[0x2214,0x2234)` | **2**（`read-mouse-pos` + `read-mouse-button`） | 是（区间外只有一条 `jcc → 0x2214`） | `0x2214` |
+| SBUNKI.BIN | `[0x0AF8,0x0B18)` | **2**（同上） | 是（区间外只有一条 `jcc → 0x0AF8`） | `0x0AF8` |
+| SBUNKI.BIN | `[0x0B18,0x0C58)` | 14 | 是（唯一 `jmp → 0x0B18`） | `0x0B18` |
+| FELLOW ×2 / FIELD / SELACT / BTL / ROOM / INFO / INFOIT | 其余 8 个 | 2–14 | 是（回边 / fallthrough / 单个 `call`·`jcc`；`INFO`/`INFOIT` 连区间外引用都没有） | 各自的 `lo` |
+| ALCHEMY.BIN | `[0xD24,0xD28)` | **1** | 是 | `0xD24`（区间本来就退化成一个点） |
+
+- **判据**：区间外没有任何指令引用 `(lo,hi)` **内部**的 label ⇒ 进入该窗口的唯一方式就是 `lo`
+  ⇒ `once({script,lo,hi})` 的首个命中**必然**是 `pos == lo`；`hi` 已逐条核对为指令边界（半开区间不切在指令中间）。
+- **旁证**（不是只靠静态推理）：三个 `_LO` 已经以 `pos` 形态在**生产**跑过 —— `SAVE_INPUT_CALLBACK_LO`
+  （`lib/save.ts:483` 的 `sampleSave`，回调 ≈ 61.9 个/s）、`INFO_READ_INPUT_LO`（`alchemy-helper.ts:531`，
+  `INFO_CLICK_DELAY_HITS` 个回调后 click）、`DRAWOBJ_ENTRY_LO`（`field-point-visible.ts:422`）。
+- **残余（写清，不当结论）**：① "`lo` 是窗口唯一入口"**没有常驻守卫**（补丁若插入跳进窗口内部的指令，
+  `pos: lo` 会静默降级成偶尔漏一个窗口）；② "武装点落在窗口中途"的 ≤1 回调差异无消费者依赖，但它是
+  **未被守卫钉住**的语义差异；③ `REIGN` 的区间只有静态证据（v1 的同形 e2e 读数在
+  `scenario-fellow-switch` 文件头），本审计没有新的 run 读数。
+
+### 14.4 门设计的假设更新（与 §3 / §4 / §7 对齐）
+
+| 假设 | 更新 |
+|---|---|
+| `at` 的 pos 条目还进区间表吗 | **进**：`{script,pos}` 仍是 `[p, p+1)` 进同一张有序表（§3.3 的排序 / 合并规则不变）。`at` 不再产生**宽**区间 ⇒ `n_iv` 的增量只来自 `once` / `waitAny` |
+| `once` / `waitAny` 的 range | **保留**；登记期校验 `hi − lo ≤ 0x1000`（回执 `range_too_wide`，与 `range_empty` 同一张词表） |
+| 桶的 `any_pos` 标志 | 只为 §11-3 的"runtime 保留 `InstrHookForm::Script`"服务，**与区间无关**（区间走 `n_iv` / `iv_*`）。若 §11-3 选删，`any_pos` 一起删 |
+| 登记 / 撤的复杂度 | 不变：`once` / `waitAny` 的临时 Entry 一进一出各一次 `rebuildGate`（§7.1）；点 / 区间**同等** |
+| `instrHookSetTickPatch` 删除后 | 区间的登记 / 撤**仍走 rebuild**（§13.3 只删 patch/pending，不碰 entry 表与门）；触发点仍是 AddEx / Remove / ReleaseOwner / Clear 四处 |
+| `kMaxIntervals = 8` | 不变；宽度上限不改变"合并后段数"的量级（实测每桶 1–3 段） |
+| `readAtWhere` 的签名 | 加 `allow_range`：`ctx.at` 传 `false`（拒绝区间），`once` / `waitAny` 传 `true`；`plugin.d.ts` 的 `AtWhere` 拆成"`at` 的三形态"与"`once`/`waitAny` 的四形态"（具体命名留给实现轮） |
+
+### 14.5 与 §4 / §7 的冲突点（核对结论）
+
+- **与 §4 无结构性冲突**：第 ⑥–⑫ 步不用改 —— `bucket_has_pos` / `intervalTest` 照旧；`at` 只是不再产生
+  **宽**区间，它的**点**仍然让该桶"有 pos 条目"，所以"有 pos 条目才读 body/pc"这条判据与读次数都不变。
+- **与 §7 无结构性冲突，但 §7.1 的两句已按本轮修正**：删掉"`instrHookSetPatch` 不重建"（该 API 已按
+  §13.3 删除），并把 `n ≤ 64` 更正为 `n = Entry 数（≤ 几百）`；同时补一句"O(1) 只在门里，编辑仍是
+  整表 rebuild"（= 本节 14.2）。
+- **与 §11 的关系**：本节是**裁决**，不新增待裁决项；§11 仍是 3+1 条。若 §11-3 选"连 runtime 的
+  `InstrHookForm::Script` 一起删"，门里的 `any_pos` 随之消失（区间不受影响）。
