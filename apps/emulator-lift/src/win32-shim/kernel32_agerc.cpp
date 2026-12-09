@@ -471,7 +471,8 @@ std::uint32_t agercResolveExport(X86& cpu, const char* name) {
         return 0;
     }
     rt->reason = kUnimplementedExportReason;  // 真被调用时 dispatcher 会打出来
-    if (cpu.cache != nullptr) cacheInstallShim(cpu, rt->stub_ea, rt->id);
+    // ★ 2026-12-10（P0）：原先这里在 `cpu.cache != nullptr` 时补一条 `cacheInstallShim`。
+    //   块缓存已随解释器退役，AOT 恒走 `byStubEa` 的桩表反查 ⇒ 那一行从来就是 no-op，已删。
     shimLog(kAgerc, "GetProcAddress",
             "AGERC!%s ⇒ **运行期 unimplemented thunk 0x%08X**（真实导出，RVA 0x%08X；镜像被换基址"
             " 0x%08X→0x%08X 且 `.reloc` 未应用 ⇒ 不把未重定位的代码地址交给 guest；调用它会响亮失败）",

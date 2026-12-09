@@ -160,9 +160,9 @@ bool WinmmContext::prepare(X86& source, const GuestLayout& layout, GuestMemory& 
     //   （P4 才在 `timeSetEvent` 里 prepare），那一装已经发生 ⇒ 必须自己清。
     winmm_cpu_.host_call_depth = HostCallDepth{};
 
-    // ★ P3-1：`BlockCache` 的 `blocks_ / shim_blocks_` 是裸 `unordered_map`（x86.h:492-493）⇒
-    //   第二线程查它就是数据竞争。与 AOT 档的 `audio_cpu_.cache` 同一处置（audio.cpp:1548-1552）。
-    winmm_cpu_.cache = nullptr;
+    // ★ 2026-12-10（P0 产品面清理）：这里原来清 `winmm_cpu_.cache = nullptr`（P3-1：`BlockCache`
+    //   的 `unordered_map` 不是线程安全的）。块缓存随解释器退役后字段已删 ⇒ 数据竞争的前提
+    //   结构性消失，不需要再清。
     // 主线程独占的对象（WindowManager / presenter / GPU / 字体）：第二上下文不碰。
     winmm_cpu_.windows = nullptr;
     // `audio_feeder` 是 feeder 私有副本的诊断位：winmm 既不是主线程也不是音频 feeder。
@@ -235,7 +235,7 @@ void WinmmContext::resetRun() {
     winmm_cpu_.atomic_stop_ea = 0;
     winmm_cpu_.atomic_stop_api = nullptr;
     winmm_cpu_.host_call_depth = HostCallDepth{};
-    winmm_cpu_.cache = nullptr;  // 防有人在 prepare 之后把它接回去（P3-1）
+    // 2026-12-10：`winmm_cpu_.cache = nullptr` 已删（字段随块缓存消失）。
     // esp 回到 prepare 的初值（在 winmm 栈内；beginFrame 会重新铺到 top-24）。
     winmm_cpu_.esp() = stack_top_ - 4u;
     stop_text_.clear();

@@ -14,8 +14,8 @@
 //
 // ★ P0b §5 缩水（2026-12-10）：原判据 ③ `note-write-smc`（`lift_note_write` 写已解码的代码页 ⇒
 //   `BlockCache::get()` 的 `misses()` +1）已删 —— 它靠 `Fixture` + `Machine::cache()`（块缓存随
-//   解释器退役）。执行面改由 AOT 侧的真实 run 覆盖（`lift_note_write` 的 SMC 半边在
-//   `cpu.cache == nullptr` 时本来就是 no-op，见 `src/core/x86.h:434`）。
+//   解释器退役）。执行面改由 AOT 侧的真实 run 覆盖（`lift_note_write` 的 SMC 半边已删，
+//   现在只剩 `LIFT_WATCH` 的写观察，见 `src/aot/lift_abi.cpp`）。
 //   ⛔ 布局 / 搬运两条判据一条没删，用例名（`layout` / `regs-roundtrip`）与 CTest 名不变。
 #include <cstddef>
 #include <cstdint>

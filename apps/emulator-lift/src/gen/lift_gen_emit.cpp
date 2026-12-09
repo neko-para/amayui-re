@@ -5,9 +5,11 @@
 //   · 有效地址照 `X86::eaOf`（disp + base + index*scale，32 位回绕）；
 //   · flags 照 `exec.cpp` 的 `setLogicFlags` / `setAddFlags` / `setSubFlags` 与 `exec_integer.cpp`
 //     的逐条实现（CF/PF/AF/ZF/SF/OF 的公式**逐位**一致；其它位原样保留）；
-//   · `push/pop` 照 `X86::push32/pop32`（**不**走 `writeMem` ⇒ **不**调 `lift_note_write`）；
-//   · 唯一的数据写通道照 `X86::writeMem`：`LIFT_AOT_NOTE_WRITE=ON` 时先 `lift_note_write(cpu, ea, n)`
-//     再写；**缺省（Release/RelWithDebInfo）不发** —— 见 `GenIrTarget::note_write` 的头注。
+//   · `push/pop` 照原解释器的 `push32/pop32` 语义（那两个 `X86` 成员已随解释器删除，2026-12-10；
+//     **不**走写通道 ⇒ **不**调 `lift_note_write`）；
+//   · 唯一的数据写通道 = 原 `X86::writeMem` 的语义：`LIFT_AOT_NOTE_WRITE=ON` 时先
+//     `lift_note_write(cpu, ea, n)` 再写；**缺省（Release/RelWithDebInfo）不发** —— 见
+//     `GenIrTarget::note_write` 的头注。
 //   ⛔ 一处都不"顺手优化"成另一套语义：与解释器逐位一致是 AOT 唯一的正确性判据。
 //
 // ★ 寄存器状态**留在 `%st`（LiftRegs）里**：`%st` 仍然是**唯一真源**，但**块内**用一份寄存器缓存
@@ -2149,7 +2151,7 @@ private:
     std::string readValue(const Operand& op);
     void writeDest(const Operand& op, const std::string& v);
 
-    // ---- 栈（照 X86::push32 / pop32；⛔ 不调 lift_note_write）----
+    // ---- 栈（原 `push32` / `pop32` 的语义；⛔ 不调 lift_note_write）----
     void pushValue(const std::string& v);
     std::string popValue();
 
@@ -3964,7 +3966,8 @@ std::string FnEmit::loadMemAt(const std::string& ea, unsigned size) {
 
 std::string FnEmit::loadMemValue(const MemOperand& m) { return loadMemAt(eaOf(m), m.size); }
 
-// 照 `X86::writeMem`：先 `lift_note_write`（SMC 失效）再写。`push/pop` 不走这里。
+// 数据写通道（原 `X86::writeMem` 的语义；那个成员已删）：先 `lift_note_write`（现在只剩
+// `LIFT_WATCH` 的写观察）再写。`push/pop` 不走这里。
 // ★ `ir_target_.note_write`（CMake `LIFT_AOT_NOTE_WRITE`，缺省 OFF）：
 //   OFF ⇒ 只发 store（纯 guest store **不是**宿主调用 ⇒ ⛔ 不发 `syncBeforeHostCall()`，也就
 //   不需要为它 `flushTick/flushRegs`）；ON ⇒ 与今天逐字节一致（SMC 记账 + 调用前的同步）。
@@ -5794,13 +5797,11 @@ void FnEmit::emitDivIdiv(const Insn& in) {
 //       ⛔ 这里不许出现第二条"跨 4 GiB / committed / 方向×重叠"的判断（那是第二套闸门）。
 //   · `scas`/`cmps`：单循环 + 运行期步长（每元素写 EFLAGS，且 `repe/repne` 会提前结束）。
 //   ★ DF 的**唯一来源**是 `%st` 的 eflags 基字（`exec_string.cpp` 的 `advance` 读 `cpu.df()`）。
-//   ★ SMC 记账：`movs`/`stos` 的**逐元素臂**在循环之前发一次 `lift_note_write(lo, n)`（与解释器自己的
-//     `rep_bulk` 快路径同一口径 —— 它也是一次 `noteGuestWrite(lo, n)`，而
-//     `BlockCache::noteWrite` 内部按页循环 ⇒ 页集合与逐元素调用相同；`exec_string.cpp:81-138`）。
-//     ★ 这一处与 `storeMemAt` 走**同一道门**：`LIFT_AOT_NOTE_WRITE` 缺省 OFF ⇒ 一条都不发。
-//     ★ 快路径那支不发 `lift_note_write`：`repBulkExecute` 自己在**写之前**做一次
-//       `noteGuestWrite(lo, n)`（同一段、同一页集合）。AOT 臂 `cpu.cache == nullptr` ⇒ 两条都是 no-op。
-//   ★ 非 rep 的单元素形态走 `writeElem` 的**逐元素**钩子（`exec_string.cpp:41-49`）。
+//   ★ SMC 记账：`movs`/`stos` 的**逐元素臂**在循环之前发一次 `lift_note_write(lo, n)`（`rep_bulk.h`
+//     的旧口径 —— 2026-12-10 块缓存 / `noteGuestWrite` 删除后，它只剩 `LIFT_WATCH` 的写观察）。
+//     这一处与 `storeMemAt` 走**同一道门**：`LIFT_AOT_NOTE_WRITE` 缺省 OFF ⇒ 一条都不发。
+//     ★ 快路径那支不发 `lift_note_write`：搬运之前不再需要 SMC 记账（块缓存已删）。
+//   ★ 非 rep 的单元素形态走 `writeElem`（**没有**逐元素 SMC 钩子了；见 `exec_string.cpp`）。
 void FnEmit::emitString(const Insn& in) {
     ++stats_->string_sites;
     const unsigned size = in.opsz != 0 ? in.opsz : 4u;
@@ -5896,7 +5897,7 @@ void FnEmit::emitString(const Insn& in) {
         //     两个块里都支配（`done` 的写回要用），而拒绝路径不写 guest 状态（`rep_bulk.h` 的契约）。
         invalidateRegs();
         // ---- ② 逐元素臂（闸门拒绝时唯一的路；与改动前逐字节相同）----
-        // SMC：整段一次（解释器 `rep_bulk` 快路径同一口径；见函数头注）
+        // SMC：整段一次（只剩 `LIFT_WATCH` 的写观察；见函数头注）
         const std::string dn = bin("sub", "i32", edi0, n);
         const std::string lo = select1(dfb, "i32", bin("add", "i32", dn, i32c(size)), edi0);
         noteWriteAt(lo, n);
@@ -6914,7 +6915,7 @@ void FnEmit::emitInsn(const Insn& in) {
             return;
         case Op::Popfd: {
             const std::string v = popValue();
-            // X86::popFlags：eflags = pop32() | FLAG_IF ⇒ **整字覆写**（DF 也一起变）。
+            // 原 `X86::popFlags` 的语义：eflags = pop32() | FLAG_IF ⇒ **整字覆写**（DF 也一起变）。
             storeEflags(bin("or", "i32", v, i32c(0x200u)));
             resetFlagsSlots();  // 六位现在全部来自刚写进去的 base 字
             return;
@@ -9236,9 +9237,9 @@ std::string emitPrologue(const GenClosureStats& closure, const GenEmitStats* sta
                 ir_target.features + "\" }\n";
     }
     // ★ E2 / S1：给两个**逐指令**宿主原语加内存属性 —— 这是"clang 愿不愿把 `%st` 保活"的许可实验。
-    //   `argmemonly`：`lift_tick` 只碰 `cpu->insns`、`lift_note_write` 只碰 `cpu->cache`
-    //   （`aot_host.cpp:60` 把 cache 置 nullptr ⇒ AOT 里它连那一层都不碰）⇒ 两者**只访问指针参数
-    //   所指的内存**，属性成立（⚠ 证明来自它们的实现 + AOT 的装配，⛔ 不是"看起来像"）。
+    //   `argmemonly`：`lift_tick` 只碰 `cpu->insns`、`lift_note_write` 只碰 `cpu->eip`（`LIFT_WATCH`
+    //   的写观察；SMC 记账半边已于 2026-12-10 随块缓存删除）⇒ 两者**只访问指针参数
+    //   所指的内存**，属性成立（⚠ 证明来自它们的实现，⛔ 不是"看起来像"）。
     //   `willreturn`：两者都不循环（只有空指针 ⇒ `_Exit`，那是调用方编程错误路径）。
     //   `nounwind`：两者都不抛（`lift_tick` 只在错误路径 `fprintf` + `_Exit`）。
     //   ⛔ **`lift_one` 不加 `argmemonly`**：它经由 `cpu->mem` 读写 guest 内存 —— 那是"参数里**存的**

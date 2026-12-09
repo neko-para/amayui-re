@@ -67,7 +67,7 @@ struct Fixture {
             err = m.err;
             return false;
         }
-        m.initCom();  // 图形 shim 全走 COM（`cpu.cache == nullptr` 分支靠宿主桩表反查）
+        m.initCom();  // 图形 shim 全走 COM（桩 EA 由宿主桩表 `byStubEa` 反查）
         m.shims.configureStubPage(kStubPage, kStubSlots);
         lift::registerProcessShims(m.shims);
         lift::registerDdrawShims(m.shims);

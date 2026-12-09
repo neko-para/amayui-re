@@ -1,12 +1,13 @@
-// emulator-lift · guest 寄存器 / 操作数 / 栈 的公共实现
+// emulator-lift · guest 寄存器 / 有效地址 的公共实现
 //
 // ★ 8 位高半（AH/CH/DH/BH）与 16 位的**合并规则**只在这里写一次：
 //   写 AL 保留高 24 位，写 AH 只改 bits 8..15，写 AX 保留高 16 位。
 //   ⛔ 语义层（exec_*.cpp）不要自己拼字节 —— 那样六条路径会各错一次。
 // ★ 有效地址 = base + index*scale + disp（`fs:` / `gs:` 前缀加的是 fs_base / gs_base，
 //   ⛔ 不是宿主段寄存器：guest 的 fs 指向 guest TEB）。
-// ★ S1a：`BlockCache` 的实现搬到 `src/interp/block_cache.cpp`（`lift-interp`）；本文件只留
-//   `X86` 的寄存器 / 操作数原语 + 经 `cache_hooks` 的 SMC 记账调用。
+// ★ 2026-12-10（P0 产品面清理）：`readMem/writeMem/readOp/writeOp/readOpS32/readMemS32/
+//   push32/pop32/pushFlags/popFlags` 与 `noteGuestWrite` 的 SMC 记账已删 —— 它们只服务解释器
+//   语义层（批次 4A 已退役）。本文件只剩 `readReg` / `writeReg` / `eaOf` 三条产品原语。
 #include "core/x86.h"
 
 #include <cstdio>
@@ -73,82 +74,5 @@ std::uint32_t X86::eaOf(const MemOperand& m) const {
     if (m.seg_gs && gs_base) ea += gs_base;
     return ea;
 }
-
-std::uint32_t X86::readMem(const MemOperand& m) const {
-    const std::uint32_t a = eaOf(m);
-    switch (m.size) {
-        case 1: return mem->rd8(a);
-        case 2: return mem->rd16(a);
-        case 4: return mem->rd32(a);
-        default:
-            if (m.size == 8) return static_cast<std::uint32_t>(mem->rd64(a) & 0xFFFFFFFFu);
-            return mem->rd32(a);
-    }
-}
-
-void X86::writeMem(const MemOperand& m, std::uint32_t value) {
-    const std::uint32_t a = eaOf(m);
-    // ★ SMC：写之前先问块缓存"这一页有没有已解码的块"（`cache == nullptr` ⇒ 零成本空操作）。
-    noteGuestWrite(*this, a, m.size);
-    switch (m.size) {
-        case 1: mem->wr8(a, static_cast<std::uint8_t>(value & 0xFFu)); break;
-        case 2: mem->wr16(a, static_cast<std::uint16_t>(value & 0xFFFFu)); break;
-        case 8: mem->wr64(a, value); break;
-        case 4:
-        default: mem->wr32(a, value); break;
-    }
-}
-
-std::uint32_t X86::readOp(const Operand& op) const {
-    switch (op.kind) {
-        case OpKind::Reg: return readReg(op.reg);
-        case OpKind::Imm: return static_cast<std::uint32_t>(op.imm);
-        case OpKind::Mem: return readMem(op.mem);
-        case OpKind::None:
-        default: return 0;
-    }
-}
-
-void X86::writeOp(const Operand& op, std::uint32_t value) {
-    switch (op.kind) {
-        case OpKind::Reg: writeReg(op.reg, value); break;
-        case OpKind::Mem: writeMem(op.mem, value); break;
-        case OpKind::Imm: break;  // 写立即数非法；上游 decode 不会产生
-        case OpKind::None:
-        default: break;
-    }
-}
-
-std::int32_t X86::readOpS32(const Operand& op) const {
-    const std::uint32_t v = readOp(op);
-    switch (op.size) {
-        case 1: return static_cast<std::int32_t>(static_cast<std::int8_t>(v & 0xFFu));
-        case 2: return static_cast<std::int32_t>(static_cast<std::int16_t>(v & 0xFFFFu));
-        default: return static_cast<std::int32_t>(v);
-    }
-}
-
-std::int32_t X86::readMemS32(const MemOperand& m) const {
-    const std::uint32_t v = readMem(m);
-    switch (m.size) {
-        case 1: return static_cast<std::int32_t>(static_cast<std::int8_t>(v & 0xFFu));
-        case 2: return static_cast<std::int32_t>(static_cast<std::int16_t>(v & 0xFFFFu));
-        default: return static_cast<std::int32_t>(v);
-    }
-}
-
-void X86::push32(std::uint32_t v) {
-    r[kEsp] -= 4;
-    mem->wr32(r[kEsp], v);
-}
-
-std::uint32_t X86::pop32() {
-    const std::uint32_t v = mem->rd32(r[kEsp]);
-    r[kEsp] += 4;
-    return v;
-}
-
-void X86::pushFlags() { push32(eflags); }
-void X86::popFlags() { eflags = pop32() | FLAG_IF; }
 
 }  // namespace lift

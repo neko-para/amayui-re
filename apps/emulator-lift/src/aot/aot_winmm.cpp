@@ -240,8 +240,8 @@ bool AotWinmmRunner::run(const WinmmTimerFire& fire, WinmmRunStats* stats, std::
                 ok = false;
                 break;
             }
-            // ★ 用已解析的 id（`lift_shim_id` 在 `id_plus_one != 0` 时**不碰** `cpu.cache`；
-            //   第二上下文的 cache 是 nullptr）。
+            // ★ 用已解析的 id（`lift_shim_id` 在 `id_plus_one != 0` 时**不查**注册表；
+            //   第二上下文也没有块缓存可查 —— 那个字段已于 2026-12-10 删除）。
             next = lift_shim_id(def->id + 1u, ea, &cpu);
         } else {
             // ★ `lookup`（取统计），不是 `lookupUncounted`：设计 §2.1 的"table : 含 winmm"才是

@@ -96,7 +96,7 @@ bool writeGuestStringRecord(GuestMemory& mem, GuestHeap& heap, std::uint32_t rec
     }
     // ★ 持久写赢过 one-shot 补丁（记录头 4 字节 = 内联字符 / 堆指针，正是补丁会踩的地址）。
     instrHookCancelPendingAt(record_ea);
-    // ⛔ 不调 `noteGuestWrite`：代码页 SMC 记账，字符串记录是数据。
+    // ⛔ 没有 SMC 记账可调（代码页失效记账随解释器块缓存删除，2026-12-10），字符串记录是数据。
     return set(GuestStringError::None);
 }
 

@@ -1,4 +1,4 @@
-// emulator-lift · guest CPU 状态 + 寄存器 / 操作数 / 栈 helper + 块缓存
+// emulator-lift · guest CPU 状态 + 寄存器 / 有效地址 helper
 //
 // ★ 执行单位是 **basic block**，不是 `sub_`（README §2.2）：`jmp/call/ret` 只改 `eip` 并回 dispatcher。
 // ★ 块由**运行时解码**填充（`table[EA]`），本线默认**不产出任何生成代码**（D2）。
@@ -35,10 +35,7 @@ namespace lift {
 
 struct X86;
 struct PeImage;
-class Machine;
 class HostServices;
-class BlockCache;
-class LstIndex;
 class Vfs;
 class ComRegistry;
 class GuestCallStack;
@@ -51,19 +48,12 @@ class CriticalSectionTable;
 class Seh;
 class WinmmTimerService;
 
-// ★ S1a：`BlockCache` 的实现搬到 `lift-interp`（`src/interp/block_cache.cpp`），产品闭包不带它。
-//   `X86` 只保留 `void* cache` + 一张**函数指针钩子表**（`cache_hooks`）：解释器把
-//   `&BlockCacheHooks` 接上；产品恒 `cache == nullptr` ⇒ 下面几个 helper 都是零成本空操作。
-//   ⛔ 不要把这些 helper 改成直接调 `BlockCache` 的成员：那会让 `core` 反向依赖 `lift-interp`。
-struct BlockCacheHooks {
-    Block* (*peek)(void* self, std::uint32_t ea);
-    Block* (*installShim)(void* self, std::uint32_t ea, std::uint32_t shim_id);
-    void (*noteWrite)(void* self, std::uint32_t ea, std::size_t n);
-};
-
-// 解释器那份钩子表的唯一实例（定义在 `src/interp/block_cache.cpp`）。
-// ⛔ 产品（DLL / 两个壳）不链接它；只有解释器夹具（`lift-session`）取它的地址。
-const BlockCacheHooks* blockCacheHooks();
+// ★ 2026-12-10（P0 产品面清理）：`void* cache` / `cache_hooks` / `BlockCacheHooks` / `BlockCache`
+//   与它们的三条 helper（`cachePeek` / `cacheInstallShim` / `noteGuestWrite`）已随解释器
+//   （`src/interp`，批次 4A）一起删除。AOT 臂的"桩 EA → 可调用"只有一条通路：`ShimRegistry` 的
+//   桩表（`byStubEa` / `idForStub`），见 `src/aot/lift_abi.cpp` 的 `liftShimCommon`。
+//   ⇒ ⛔ 不要再把块缓存接回 `X86`：那会改回三处被 `x87_layout.h` 钉住的偏移（`kGuestThreadIsMain` /
+//     `kAudioFeeder` / `kInsns` 各 −24），而且 AOT 从来没有消费过它。
 
 // x87 状态（8 寄存器栈 + 控制/状态字 + TOP + tag）
 //
@@ -92,9 +82,8 @@ struct X87State {
 //   代码。所以把控制权交回去：
 //     ① shim 把 guest 栈铺成回调帧（`[esp]` = 续延桩地址，`[esp+4..]` = 参数），把 `cpu.eip`
 //        指向 guest 回调，并置 `ShimCall::take_control` ⇒ `invoke()` 不再改写 esp/eip；
-//     ② 回调 `ret` 落到**续延桩**（一条**注册表发过号的真桩 EA** —— 两条臂都认它：
-//        解释器用 `BlockCache::installShim` 装块，AOT 用桩页内的 `byStubEa`），它的 shim 读这份状态，
-//        决定"下一个回调"还是"恢复原始 esp/eip 返回调用点"。
+//     ② 回调 `ret` 落到**续延桩**（一条**注册表发过号的真桩 EA** —— 唯一识别集合 =
+//        桩页内的 `byStubEa`），它的 shim 读这份状态，决定"下一个回调"还是"恢复原始 esp/eip 返回调用点"。
 //   ⛔ 不要用它做"通用异步"：本模拟器没有线程 / APC，这里只是"同步枚举回调"的一条受控通道。
 struct GuestCallbackState {
     bool active = false;             // 有未完成的枚举
@@ -105,8 +94,9 @@ struct GuestCallbackState {
     std::uint32_t scratch_ea = 0;    // 参数缓冲区（guest 堆；由发起方分配）
     std::uint32_t scratch_len = 0;
     // ★ 续延桩的 guest 地址 = 注册表发给 `lift!__guest_callback_return` 的那条 `ShimDef::stub_ea`
-    //   （形状 = 桩页基 + 槽号*4）。⛔ 不是字面量：解释器与 AOT **都**只认这种真桩 EA
-    //   （AOT 的识别集合 = 派发表 ∪ 桩页内 `byStubEa`）。由发起方在 `startGuestCallback` 之前填。
+    //   （形状 = 桩页基 + 槽号*4）。⛔ 不是字面量：唯一识别集合 = 桩页内 `byStubEa`
+    //   （块缓存已于 2026-12-10 删除；字面量 `0x7FFEF000` 在桩页外，从来接不住）。由发起方在
+    //   `startGuestCallback` 之前填。
     //   ★ 加这个字段不动任何被钉住的偏移：`lift_abi.cpp` 的 18 条 static_assert 只钉 `shim`
     //     **之前**的字段（r / eip / eflags / fpu / xmm / mxcsr / seg / fs_base / gs_base）。
     std::uint32_t cont_ea = 0;
@@ -207,20 +197,16 @@ struct X86 {
     std::uint32_t mxcsr = 0x1F80u;
     ShimState shim;
 
-    // ---- 服务（由 Machine 装配；shim 直接从这里取）----
+    // ---- 服务（由 AotHost 装配；shim 直接从这里取）----
     GuestMemory* mem = nullptr;
     GuestHeap* heap = nullptr;
     HandleTable* handles = nullptr;
     Clock* clock = nullptr;
     ShimRegistry* shims = nullptr;
     Vfs* vfs = nullptr;
-    // ★ S1a：块缓存的实现归 `lift-interp` ⇒ 这里只留不透明指针。
-    //   解释器（`Machine::wire`）把 `cache = &cache_`、`cache_hooks = blockCacheHooks()` 接上；
-    //   产品（AOT 主 CPU / feeder / winmm 第二上下文）恒为 nullptr ⇒ 零成本。
-    //   ⚠ `cache_hooks` 加在结构体**末尾**（见文件末尾）：中间插字段会移动 `audio_feeder` 等
-    //     被 `x87_layout.h` + `lift_abi.cpp` static_assert 钉住的偏移。
-    void* cache = nullptr;
-    LstIndex* lst = nullptr;
+    // ★ 2026-12-10：`void* cache` / `LstIndex* lst` / `Machine* machine` 三个指针已删（P0 产品面
+    //   清理；解释器随批次 4A 退役）⇒ 下面 `image` 起的字段各前移 24 B，`x87_layout.h` 的三条常量
+    //   同步 −24（`kGuestThreadIsMain` 616 / `kAudioFeeder` 1696 / `kInsns` 1664，+skew）。
     const PeImage* image = nullptr;
     ComRegistry* com = nullptr;
     GuestCallStack* calls = nullptr;
@@ -234,21 +220,14 @@ struct X86 {
     // ★ 方案 C：guest CRITICAL_SECTION 的宿主递归锁（真线程 feeder 与主线程共用）。
     //   nullptr ⇒ 旧的单线程账本口径（纯档夹具 / 未装配）。
     CriticalSectionTable* cs_table = nullptr;
-    // ★ 宿主侧归属：这台 cpu 属于哪台 Machine（`Machine::wire()` 装配时设置，`machineOf()` 读）。
-    //   为什么不能只靠 `activeMachine()`：那是"**最后 init 的那台**"的进程级全局，会被别的 Machine
-    //   合法改写（连 `~Machine` 也会把它清成 nullptr）⇒ 销毁路径拿它当"该不该回收"的判据时，
-    //   判据一失败资源就**永久**失去回收入口（REQ-01M6X4MSCMMFEXYXCSK6V61QR2）。
-    //   ★ 纯宿主指针：不进 guest 内存、不改 guest 布局 / 地址 / arena 容量 / COM ABI。
-    //   ★ X86 的副本（`AudioEngine` 的 `audio_cpu_ = *cpu_`）继承它 —— 副本是**同一台 Machine**
-    //     的另一个 X86 视图，回收仍然落到同一个 SurfaceArena（容器只在持令牌的 shim 里访问，
-    //     见 runtime/guest_token.h 的不变式）。
-    Machine* machine = nullptr;
+    // ★ 2026-12-10：`Machine* machine`（宿主侧归属）已删 —— 解释器 / `Machine` 随批次 4A 退役，
+    //   AOT **有意**没有 Machine。宿主归属的唯一判据就是 `host` + `HostServices::ownsCpu(cpu)`
+    //   （见 `hostOf` 的说明）。⛔ 不要再加一个"指向某台装配者"的字段：那是同一个问题第二份答案。
 
     // ★ 宿主服务（`runtime/host_services.h`）：shim 侧要的那几份状态对象（surfaces / presenter /
-    //   gpuRaster / seh / decoder / close-confirm）从**这里**取，⛔ 不从 `Machine` 取 ——
-    //   AOT 臂不构造 `Machine`，但它必须能跑**同一批** shim（父级裁决 D4）。
-    //   · 解释器：`Machine::wire()` 把它自己接上（`Machine : public HostServices`）；
-    //   · AOT：`AotHost::init()` 自己那份（T0 还没有这些对象 ⇒ 保持 nullptr）。
+    //   gpuRaster / seh / decoder / close-confirm）从**这里**取，⛔ 不从"某台装配者对象"取 ——
+    //   AOT 臂不构造解释器那套装配，但它必须能跑**同一批** shim（父级裁决 D4）。
+    //   · AOT：`AotHost::init()` 自己那份（这些对象都归它）；
     //   ★ 纯宿主指针：不进 guest 内存、不改 guest 布局 / 地址 / COM ABI。
     //   ★ 取用面只有一个：`hostOf(cpu)`（见本文件末尾）。
     HostServices* host = nullptr;
@@ -322,11 +301,9 @@ struct X86 {
 
     // ---- `rep movs*` / `rep stos*` 的宿主快路径（REQ-01M75XK0XRTSWCZ4G8A5W2GW8）----
     // ★ 纯宿主状态：⛔ 不进 guest 内存、不改 `Insn`、不改 guest 可见地址或寄存器语义。
-    //   `rep_bulk = false` ⇒ 走**逐元素臂**（就是加这份快路径之前的实现）⇒ 差分夹具的 oracle
-    //   不需要第二份语义。⛔ 不要改成环境变量：`static const bool` 在一个进程里翻不过来，
-    //   两臂就得分两个进程，pure 夹具也没法逐用例切（`.tmp/audio-perf/rep.md` §6.1 的裁决）。
-    bool rep_bulk = true;
-    // 诊断计数（只增；没有消费者时也不会影响行为）。
+    //   2026-12-10：**恒开** —— 原 `bool rep_bulk` 测试开关已删（两臂差分夹具随 `Machine` 退役；
+    //   产品从不置 false ⇒ 删掉与今天逐位相同，只少一次 bool load + 分支）。
+    //   诊断计数（只增；没有消费者时也不会影响行为）。
     //   `rep_bulk_hits`     = 真的走了快路径的 `rep` 条数
     //   `rep_bulk_declines` = 本来够格、被闸门拦下而退回逐元素臂的 `rep` 条数
     // ★ 两者都按**整条 rep** 计（不是按元素），且 `ECX == 0` / 非 movs·stos 的形态两者都不计。
@@ -373,24 +350,12 @@ struct X86 {
     std::uint32_t readReg(Reg reg) const;
     void writeReg(Reg reg, std::uint32_t value);
 
-    // ---- 操作数读写（含 guest 内存；`fs:` / `gs:` 前缀走 fs_base / gs_base）----
+    // ---- 有效地址（含 guest 内存的 `fs:` / `gs:` 前缀走 fs_base / gs_base）----
+    // ★ 2026-12-10：`readMem/writeMem/readOp/writeOp/readOpS32/readMemS32/push32/pop32/
+    //   pushFlags/popFlags/arg` 已删（它们只服务解释器语义层；产品走 `cpu.mem->rd*/wr*` 与
+    //   `exec_fpu.cpp` 自己的 `eaOf` 调用）。⛔ 不要再往 `X86` 上加"操作数 / 栈"原语：
+    //   那会让 core 重新长出一份执行语义。
     std::uint32_t eaOf(const MemOperand& m) const;
-    std::uint32_t readMem(const MemOperand& m) const;
-    void writeMem(const MemOperand& m, std::uint32_t value);
-    std::uint32_t readOp(const Operand& op) const;
-    void writeOp(const Operand& op, std::uint32_t value);
-
-    // 有符号读到 64 位（imul / idiv / movsx 用）
-    std::int32_t readOpS32(const Operand& op) const;
-    std::int32_t readMemS32(const MemOperand& m) const;
-
-    // ---- 栈 ----
-    void push32(std::uint32_t v);
-    std::uint32_t pop32();
-    void pushFlags();
-    void popFlags();
-    // 第 i 个栈参数（返回地址在 `[esp]`）
-    std::uint32_t arg(int i) const { return mem->rd32(esp() + 4 + 4u * static_cast<std::uint32_t>(i)); }
 
     // ---- I6：宿主 call 深度守卫（**纯宿主诊断**；AOT 的 `AotHost::run` 安装，解释器恒不安装）----
     //   ★ 为什么是 `X86` 的字段：探针在 `lift_tick` 里，而生成物把 `lift_tick` 声明成
@@ -409,94 +374,22 @@ struct X86 {
     std::uint32_t atomic_stop_ea = 0;
     const char* atomic_stop_api = nullptr;
 
-    // ★ S1a：块缓存钩子表（`cache` 的类型擦除伙伴）。在**结构体末尾**：`audio_feeder` 等
-    //   偏移被 `x87_layout.h` 钉住，⛔ 不要把它挪进中间。
-    //   nullptr ⇒ `cache` 一定也是 nullptr（两者由同一个装配点一起设）；helper 只查 `cache`。
-    const BlockCacheHooks* cache_hooks = nullptr;
-
-    // inline 缓存命中 / 未命中统计（bench 用）
+    // ★ 2026-12-10：`const BlockCacheHooks* cache_hooks`（结构体末尾）已随块缓存一起删除。
 };
 
-// ---- 块缓存钩子的调用面（`cache == nullptr` ⇒ 全部零成本空操作）-------------------------
-// ★ 为什么是这三个：`core` / `win32-shim` / `win32-obj` 里只剩这三类用法
-//   （`peek` / `installShim` / SMC 的 `noteWrite`）；`get` 只在解释器的执行循环里用，
-//   那条路径直接拿 `BlockCache`（`machine.cpp` 的 `cache_`），不经 `X86`。
-inline Block* cachePeek(const X86& cpu, std::uint32_t ea) {
-    if (cpu.cache == nullptr) return nullptr;
-    return cpu.cache_hooks != nullptr ? cpu.cache_hooks->peek(cpu.cache, ea) : nullptr;
-}
-inline Block* cacheInstallShim(X86& cpu, std::uint32_t ea, std::uint32_t shim_id) {
-    if (cpu.cache == nullptr) return nullptr;
-    return cpu.cache_hooks != nullptr ? cpu.cache_hooks->installShim(cpu.cache, ea, shim_id) : nullptr;
-}
-// ★ SMC 钩子：`X86::writeMem` 在类定义之前，不能直接调 `BlockCache::noteWrite`。
-//   `cache == nullptr` 时（AOT / 没装缓存的夹具）是 no-op。
-inline void noteGuestWrite(X86& cpu, std::uint32_t ea, std::size_t n) {
-    if (cpu.cache == nullptr || cpu.cache_hooks == nullptr) return;
-    cpu.cache_hooks->noteWrite(cpu.cache, ea, n);
-}
-
-// ---- 块缓存（懒解码；`table[EA]` 的实体）----
-class BlockCache {
-public:
-    BlockCache(Decoder* dec, GuestMemory* mem) : dec_(dec), mem_(mem) {}
-
-    // 取块；没有就解码并缓存。失败 ⇒ nullptr（`lastError()` 说明原因）
-    Block* get(std::uint32_t ea);
-    // 安装一个 shim 块（S5：导入的唯一 guest 地址）
-    Block* installShim(std::uint32_t ea, std::uint32_t shim_id);
-    // 是否已缓存
-    Block* peek(std::uint32_t ea) const;
-    // profile 用：guest 指令块（不含 shim 块；块实体生命周期 = 缓存，SMC 清空后失效）
-    const std::unordered_map<std::uint32_t, std::unique_ptr<Block>>& guestBlocks() const { return blocks_; }
-
-    std::size_t blockCount() const { return blocks_.size() + shim_blocks_.size(); }
-    std::size_t insnCount() const { return insn_count_; }
-    std::size_t hits() const { return hits_; }
-    std::size_t misses() const { return misses_; }
-    const char* lastError() const { return last_error_; }
-    std::uint32_t lastErrorEa() const { return last_error_ea_; }
-    void clear();
-    // ★ SMC（自修改代码）：guest 写到"已解码过的代码页"时清空**guest 指令块**，下一次从新字节重新解码。
-    //   `X86::writeMem` 每写一次调一次；实现是**一次位图查询**（最多 0x100000 位 = 128 KiB），
-    //   堆 / 栈的写会落在"未标记"分支 ⇒ 不影响热路径的量级。
-    //   ⛔ shim 块不参与失效（它不在 `blocks_` 里，是导入的唯一地址、不是解出来的代码）。
-    void noteWrite(std::uint32_t ea, std::size_t n);
-
-private:
-    void markCodePage(std::uint32_t page);
-    bool codePageMarked(std::uint32_t page) const;
-    void dropBlocks();
-
-    Decoder* dec_ = nullptr;
-    GuestMemory* mem_ = nullptr;
-    // ★ 两类块**分开两张表**（2026-11-04 修 P0）：`blocks_` = 从 guest 字节解出来的指令块，
-    //   可以被 SMC 整张丢掉；`shim_blocks_` = `installShim` 声明的 shim 块，与"哪一页被写过"无关。
-    //   放进同一张表就必须在失效时逐条挑出来（O(n)），而且一漏就静默丢 shim（decode-error 误归因）。
-    std::unordered_map<std::uint32_t, std::unique_ptr<Block>> blocks_;
-    std::unordered_map<std::uint32_t, std::unique_ptr<Block>> shim_blocks_;
-    bool stale_ = false;  // 有代码页被写过 ⇒ 下一个 get 先清 guest 块（不能当场清：当前块还在执行）
-    std::vector<std::uint64_t> code_page_bits_;  // 已解码块覆盖的 guest 页（4 KiB 粒度）
-    std::size_t insn_count_ = 0;
-    std::size_t hits_ = 0;
-    std::size_t misses_ = 0;
-    char last_error_[192] = {};
-    std::uint32_t last_error_ea_ = 0;
-};
-
-// 这台 cpu 的**宿主服务**（`Machine` 或 AOT 宿主的装配；见 x86.h 的 `X86::host`）。
-//   ★ 与 `machineOf()` 的分工：`machineOf` 回答"谁装配了这台 cpu"（要 `Machine` 具体类型）；
-//     `hostOf` 只回答"shim 要的状态在哪"（接口，AOT 也有）。
+// 这台 cpu 的**宿主服务**（`AotHost` 的装配；见 x86.h 的 `X86::host`）。
+//   ★ `hostOf` 只回答"shim 要的状态在哪"（接口面）。解释器的 `machineOf()` 随 `Machine` 退役
+//     （2026-12-10 P0 产品面清理删掉 `X86::machine`）⇒ 这里**不再**有第二个归属问题。
 //   ★ **归属**判据不是 `host != nullptr`，而是 `host != nullptr && host->ownsCpu(cpu)`
 //     （`HostServices::ownsCpu`）：`host` 会被 `X86` 的整份拷贝带走（`audio.cpp` 的 feeder 副本
 //     `audio_cpu_ = *cpu_`）⇒ 光看非空认不出"这是别人那一份副本"。碰 `SurfaceArena` / `GpuRaster`
 //     这类无锁共享状态的地方必须用它（见 `host_services.h` 的说明）。
-//   ★ 没有 `activeMachine()` 式的兜底：`Machine::wire()` / `AotHost::init()` 是**唯一**的装配点，
+//   ★ 没有 `activeMachine()` 式的兜底：`AotHost::init()` 是**唯一**的装配点，
 //     没装配就是 nullptr ⇒ 调用点必须显式处理（降级或响亮停，见各调用点）。
 inline HostServices* hostOf(const X86& cpu) { return cpu.host; }
 
 // 这台 cpu 的**进程级标量视图**（winmm 设计 v2 §1.2 #3 / §2.8 #3）：
-//   · 装配后的宿主（`Machine` / `AotHost`）在 `wire()` / `init()` 里设 `cpu.proc = &proc_`
+//   · 装配后的宿主（`AotHost`）在 `init()` 里设 `cpu.proc = &proc_`
 //     ⇒ 主线程与第二 guest 上下文（`winmm_cpu_ = *cpu_`，P3）共享**同一份** `ProcessState`；
 //   · 没有 `proc` 的旧夹具回落到 `ShimState` 的旧字段（`va_cursor` / `va_limit` /
 //     `next_pseudo_thread_id`），语义逐位不变。

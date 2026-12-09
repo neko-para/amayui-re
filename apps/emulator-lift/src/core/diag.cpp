@@ -1,9 +1,11 @@
 // emulator-lift · 响亮失败的诊断（S1a：从 `runtime/exec.cpp` 拆出的诊断 TU）
 //
-// ★ 依赖只有 `x86.h` / `host_services.h` / `corpus/lst_index.h` / `decode`：
-//   本 TU 是**诊断**，不是执行路径（架构 §1 的"诊断例外"）。`lift-interp` 的
-//   `lift_stop` / `cpuFault` 与产品侧的 `exec_fpu` 都会调 `unimplemented()`；把它留在
-//   `exec.cpp` 会把 `execInsn` 拖进产品闭包。
+// ★ 依赖只有 `x86.h` / `host_services.h` / `decode`：
+//   本 TU 是**诊断**，不是执行路径（架构 §1 的"诊断例外"）。`cpuFault` 与产品侧的 `exec_fpu`
+//   都会调 `unimplemented()`；把它留在 `exec.cpp` 会把 `execInsn` 拖进产品闭包。
+// ★ 2026-12-10（P0 产品面清理）：`X86::lst` 已删 ⇒ 文本唯一来源 = 宿主服务的解码器
+//   （`hostOf(cpu)->decoder()`）。对 AOT 这是**行为改善**：以前 `cpu.cache == nullptr` 恒真 ⇒
+//   `dumpAtEa` 永远只打"(没有文本)"，现在能现场反汇编。
 // ⛔ 没实现的操作码不许 no-op：`unimplemented()` 打印 EA + 助记符 + 寄存器 + guest 返回栈，
 //   然后返回 false（plan §6 S3 的"响亮失败"）。
 #include "core/exec.h"
@@ -11,7 +13,6 @@
 #include <cstdio>
 #include <string>
 
-#include "core/lst_index.h"
 #include "core/host_services.h"
 #include "core/x86.h"
 
@@ -123,12 +124,12 @@ void dumpRecentInsns(const X86& cpu, std::FILE* out) {
 
 void dumpAtEa(X86& cpu, std::uint32_t ea, std::FILE* out) {
     std::string text;
-    if (cpu.lst) text = cpu.lst->textAt(ea);
-    if (text.empty() && cpu.cache && cpu.mem) {
-        // `.lst` 里没有这一行（例如在 CRT 的 COLLAPSED 区里）⇒ 现场反汇编
+    // ★ 判据 = "有没有宿主服务"（`hostOf`），不是"有没有块缓存"：`.lst` 已不挂在 `X86` 上。
+    //   没装配 / 解不出来 ⇒ 只打"(没有文本)"（⛔ 不崩、⛔ 不猜）。
+    if (cpu.mem) {
         if (HostServices* m = hostOf(cpu)) text = m->decoder().text(*cpu.mem, ea);
     }
-    std::fprintf(out, "  at %08X : %s\n", ea, text.empty() ? "(没有文本：既不在 .lst 里，也解不出来)" : text.c_str());
+    std::fprintf(out, "  at %08X : %s\n", ea, text.empty() ? "(没有文本：解不出来 / 没有宿主服务)" : text.c_str());
 }
 
 bool unimplemented(X86& cpu, const Insn& in, const char* why) {

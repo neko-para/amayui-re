@@ -240,7 +240,7 @@ void setFaultWatchEnv(const char* spec) {
     }
     lift::X86 cpu{};
     cpu.mem = g_mem;
-    cpu.cache = nullptr;  // SMC 记账 no-op ⇒ 本用例只看 watch 接线（不建 BlockCache）
+    // 2026-12-10：`cpu.cache = nullptr` 已删（`X86::cache` 随块缓存消失）⇒ `lift_note_write` 只剩 watch 半边。
     cpu.eip = kWatchBlockA;
     lift_note_write(&cpu, kWatchSlot, 4);  // ① 命中 follow 段（store 还没发生）
     const std::uint32_t obj = kWatchObj;
@@ -302,7 +302,6 @@ constexpr std::uint32_t kWatchShimStack = 0x00406000u;  // invoke 从 [esp] 读�
     }
     lift::X86 cpu{};
     cpu.mem = g_mem;
-    cpu.cache = nullptr;
     cpu.eip = kWatchBlockA;
     lift_note_write(&cpu, kWatchSlot, 4);           // guest store（观察点被关档门挡住）
     g_mem->wr32(kCommitted, 0x12345678u);           // shim 侧 wr*

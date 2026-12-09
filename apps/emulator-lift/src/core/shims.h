@@ -187,9 +187,10 @@ public:
     // ⚠ 返回的 `ShimDef*` 在**下一次 add/addRuntime** 之后仍然有效（`defs_` 现在是 `std::deque`，
     //   `push_back` 不让已有元素引用失效）；但**已有条目会被原地改写**（`conv/argc/fn/stub_ea`），
     //   ⇒ 跨多次注册仍请存 `id`，再用 `byId()` / `byStubEa()` 取（与改动前同一条建议）。
-    // ⚠ 拿到 `stub_ea` 之后要 **`cpu.cache->installShim(def->stub_ea, def->id)`**，否则 guest 的
-    //   `call [IAT]` / `call eax` 落到这个 EA 时会去**解码桩页字节**而不是走 shim。
-    //   （`ComRegistry::createObject` 会自己装；裸 addRuntime 的调用方负责。）
+    // ⚠ 拿到 `stub_ea` 之后，那个 EA 必须能被桩表反查（`byStubEa`）—— 否则 guest 的
+    //   `call [IAT]` / `call eax` 落到这个 EA 时走不到 shim（解释器的块缓存已于 2026-12-10 删除，
+    //   桩表是**唯一**通路）。
+    //   （`ComRegistry::createObject` 会自己登记；裸 addRuntime 的调用方负责。）
     ShimDef* addRuntime(const char* module, const char* name, Conv conv, int argc, ShimFn fn);
 
     // 没有 PE 镜像的夹具（`Machine::initBare`）用：bind() 不会跑 ⇒ 先显式给一页桩页。

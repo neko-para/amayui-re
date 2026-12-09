@@ -1512,10 +1512,11 @@ bool AudioEngine::setupFeederContext(std::string* err) {
         if (err) *err = std::string("feeder 栈提交失败：") + mem_->lastError();
         return false;
     }
-    // ★ 这份拷贝**继承 `X86::machine`（宿主侧 Machine 归属）**，是有意的：
-    //   feeder 是同一台 Machine 的另一个 X86 视图（同一份 mem / com / 堆），若它执行到释放
-    //   COM 对象的路径，回收必须落到同一个 SurfaceArena，而不是因为 `activeMachine()` 变空/易主
-    //   就把 arena 永久漏掉（REQ-01M6X4MSCMMFEXYXCSK6V61QR2）。
+    // ★ 这份拷贝会**带走 `host`（宿主服务视图）**，是有意的：feeder 是同一台宿主的另一个
+    //   `X86` 视图（同一份 mem / com / 堆），若它执行到释放 COM 对象的路径，回收必须落到同一个
+    //   SurfaceArena；归属判据 `HostServices::ownsCpu(cpu)` 据此拒掉"别人那份副本"碰
+    //   `SurfaceArena` / `GpuRaster`（见 `host_services.h`）。
+    //   （2026-12-10：`X86::machine` 已删 —— 上面这条原来靠它，现在只靠 `host` + `ownsCpu`。）
     //   并发安全：所有容器访问都在 `ShimRegistry::invoke` 里发生，而它持 guest 令牌
     //   （见 runtime/guest_token.h 的不变式）—— feeder 的 guest 指令执行本身不持令牌。
     audio_cpu_ = *cpu_;
@@ -1527,11 +1528,9 @@ bool AudioEngine::setupFeederContext(std::string* err) {
     audio_cpu_.audio_feeder = true;
     // ★ feeder **没有 native override 派发**（能力已于 2026-12-04 整体删除）⇒ 执行来源只有
     //   guest 指令（注入的 `FeederGuestRunner`，AGENTS.md §12.8）。
-    // ★ S1a：引擎**不持有**块缓存。`audio_cpu_.cache` 恒置空（与 AOT 主 cpu 同形）；
-    //   解释器臂的 `InterpFeederGuest` 在自己的 `run()` 里把私有缓存接到 `cpu.cache`，
-    //   跑完摘掉 —— 这样 `BlockCache` 的 `unordered_map`（没有内部锁）永远不会被引擎碰。
-    audio_cpu_.cache = nullptr;
-    audio_cpu_.cache_hooks = nullptr;
+    // ★ 2026-12-10（P0 产品面清理）：这里原来把 `audio_cpu_.cache` / `cache_hooks` 清空
+    //   （防解释器臂的 `InterpFeederGuest` 把私有缓存接到 feeder 上）。块缓存已随批次 4A 删除
+    //   ⇒ 那两个字段没了，这条前提自动成立，不需要再清。
     audio_cpu_.calls = &audio_calls_;
     audio_calls_.reset();
     audio_cpu_.audio = this;

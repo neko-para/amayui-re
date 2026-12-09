@@ -9,8 +9,8 @@
 // ★ 搬运函数**逐字段**写（正确性与布局无关）；下面的 `offsetof` 断言只保护"`.ll` 里的偏移假设"。
 //   ⛔ 不要把正确性押在 `offsetof` 上：它只钉"当前布局"，钉不住"搬运写对了"。
 // ★ lifted 代码的宿主调用只有这几个（每个都只转发，语义一行不写）：
-//   · `lift_note_write`（SMC 失效）→ `lift::noteGuestWrite`（`x86.h:46` / `x86.cpp:263`），
-//     与解释器 `X86::writeMem` 同一份语义；
+//   · `lift_note_write`（opt-in 的 guest 写观察 `LIFT_WATCH`；SMC 失效那半边随块缓存一起删于
+//     2026-12-10）、
 //   · `lift_tick` / `lift_fs_base`（T1c，见下）：计数、段基址；
 //   · `lift_shim`（阶段 B）：走进一个导入桩。
 #pragma once
@@ -78,7 +78,7 @@ namespace lift {
 inline void* liftRegsView(X86& c) { return static_cast<void*>(&c.r[0]); }
 }  // namespace lift
 
-// SMC 失效（转 x86.h 的 noteGuestWrite）；前置条件 `cpu != nullptr`（见文件头）。
+// guest 写观察点（opt-in `LIFT_WATCH`；SMC 半边已于 2026-12-10 删除）；前置条件 `cpu != nullptr`（见文件头）。
 extern "C" void lift_note_write(void* cpu, std::uint32_t ea, std::uint32_t n);
 
 // ★ `rep movs*` / `rep stos*` 的**整段快路径**（AOT 臂的入口；闸门 = `runtime/rep_bulk.h` 的

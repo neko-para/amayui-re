@@ -88,10 +88,10 @@ class ComRegistry {
 public:
     // 在 guest 内存里建对象：[0] = vtable EA，[4] = refcount(1)。返回对象 guest EA；失败 ⇒ 0 + 一行日志。
     // ★ 每个 method 通过 `ShimRegistry::addRuntime("com", iface::name, conv, argc+1, comTrampoline)`
-    //   拿唯一 stub EA，写进 vtable；并**替调用方**做 `cpu.cache->installShim(stub_ea, id)`
-    //   （否则 guest 的 `call [vtbl+off]` 会去解码桩页字节，而不是走 shim）。
+    //   拿唯一 stub EA，写进 vtable；桩表（`byStubEa`）负责把这个 EA 反查回 shim
+    //   （否则 guest 的 `call [vtbl+off]` 走不到它；解释器的块缓存已于 2026-12-10 删除）。
     // ★ 没填的槽（0..max_offset 之间没有 ComMethod 的偏移）写 `comUnsupported`（loud trap）。
-    // ★ 依赖：`cpu.shims` / `cpu.heap`（ready）/ `cpu.cache` 都得在，且 ShimRegistry 已经有桩页
+    // ★ 依赖：`cpu.shims` / `cpu.heap`（ready）都得在，且 ShimRegistry 已经有桩页
     //   （`Machine::prepare()` 的 bind() 或夹具的 `configureStubPage`）。
     //
     // ★ `user`（**追加式扩展**，P1 DDraw 起的）：对象在 guest 里多挂一个 DWORD `obj+8`，
@@ -250,7 +250,7 @@ private:
     const MethodEntry* methodByStubLocked(std::uint32_t stub) const;
 
     // C1 命中路径的"装一条已发号的槽"：与 `registerSlot` 成功后的尾部**逐字节相同**
-    // （BlockCache::installShim / 无块缓存时 byStubEa 反查 / feeder 的私有块缓存）。
+    // （桩表反查 `byStubEa` / feeder 的私有执行入口）。
     // 返回 false = 拒绝（已打日志）。
     bool installPlannedSlot(X86& cpu, const std::string& iface, std::uint32_t stub,
                             std::uint32_t def_id);

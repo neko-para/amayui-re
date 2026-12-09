@@ -108,8 +108,12 @@ extern "C" void lift_note_write(void* cpu, std::uint32_t ea, std::uint32_t n) {
     //   必须在 store **之前**（生成代码在 store 前 call 本函数）⇒ follow 的 pending 靠
     //   "下一次写在 store 之后开头补读"才拿得到新值（契约见 `runtime/memory.h`）。
     //   `cpu->eip` = 当前块 EA（lifted 代码不逐条更新 eip）⇒ 打出来就是 `lift_cc_<块EA>`。
+    // ★ 2026-12-10（P0 产品面清理）：这里原来还有 `lift::noteGuestWrite(...)` 的 **SMC 半边**
+    //   （解释器块缓存的失效记账）。块缓存随批次 4A 退役后 AOT 上它恒为 no-op ⇒ 已删，
+    //   本函数只剩 watch 半边。`declare` 属性（`argmemonly nounwind willreturn`）**不动**：
+    //   `LIFT_AOT_NOTE_WRITE` 缺省 OFF ⇒ 默认产品 IR 里根本没有这条 declare，动属性只会撞
+    //   `lift-aot-ir-target-attrs` 与 LTO 内联行为，收益为零。
     if (lift::watchOn()) lift::watchGuestWrite(static_cast<lift::X86*>(cpu)->eip, ea, n);
-    lift::noteGuestWrite(*static_cast<lift::X86*>(cpu), ea, n);
 }
 
 // ★ `rep movs*` / `rep stos*` 的整段快路径（AOT 臂）：判 + 执行 + 计数 = `lift::repBulkTry`。
@@ -307,7 +311,7 @@ extern "C" void lift_x87_sem(void* cpu_ptr, std::uint32_t op) {
 namespace {
 
 // ★ `lift_shim` / `lift_shim_id` 的**同一份**实现（见 lift_abi.h 的两个入口契约）。
-//   `id_plus_one == 0` ⇒ 不知道 id ⇒ 走"块缓存 peek → 注册表反查"的老路（解释器臂逐字不变）；
+//   `id_plus_one == 0` ⇒ 不知道 id ⇒ 走"注册表反查"的老路（`lift_shim` 的路径）；
 //   `id_plus_one != 0` ⇒ AOT 的派发循环已经把 id 解析好了 ⇒ **零反查**（不拿 shims 锁、不扫 defs_）。
 //   ★ P1b：没有 `st` —— 寄存器现场就是 `cpu.r[]`。
 std::uint32_t liftShimCommon(std::uint32_t id_plus_one, std::uint32_t stub_ea, void* cpu_ptr) {
@@ -323,20 +327,15 @@ std::uint32_t liftShimCommon(std::uint32_t id_plus_one, std::uint32_t stub_ea, v
     //    id 是**注册序**（`shims.cpp:169/238`），stub 槽是**导入序 / 发号序**（`shims.cpp:319/340`），
     //    两者在真机上本来就不一定相等；夹具（`tests/fixture.h:24` 的 `kStubBase = 0x7FFE2000`
     //    + `use()` 自己发号）更是明确不等。字面公式在这里会拿到一个错的 id ⇒ 调错 shim。
-    //    ⇒ 用**与 dispatcher 同一个来源**：块缓存里 `installShim(ea, id)` 记下的 `shim_id`
-    //      （`x86.cpp:190-199`、`machine.cpp:1585` / `audio.cpp:2214` 就是这么取 id 的）。
-    //    块缓存缺这一条（例如还没 installShim）时回退注册表反查（`audio.cpp:2198` 的同一入口）。
+    //    ⇒ 唯一来源是**注册表**（`ShimRegistry::idForStub` / `byStubEa`）。
+    //    2026-12-10（P0 产品面清理）：原先还有一条"块缓存里 `installShim(ea, id)` 记下的
+    //    `shim_id`"来源；块缓存随解释器退役后那条路已删 ⇒ 现在只有注册表反查这一条回落路径。
     std::uint32_t id = 0;
     bool found = false;
     if (id_plus_one != 0) {
         // ★ AOT 快路径：id 已经由调用方解析（`lift_shim_id`），这里**不再**反查。
         id = id_plus_one - 1u;
         found = true;
-    } else if (cpu.cache) {
-        if (const lift::Block* b = lift::cachePeek(cpu, stub_ea); b && b->is_shim) {
-            id = b->shim_id;
-            found = true;
-        }
     }
     if (!found) {
         id = cpu.shims->idForStub(stub_ea);
@@ -347,7 +346,7 @@ std::uint32_t liftShimCommon(std::uint32_t id_plus_one, std::uint32_t stub_ea, v
         // 与"未实现的导入"共用**同一个**响亮停机点（不新增静默路径）：running=false +
         // stop_kind/stop_why 已写 ⇒ 下面的 kLiftHalt 会让 trampoline 停下来报。
         const std::uint32_t ret_ea = cpu.mem->rd32(cpu.esp());
-        lift::trapUnimplemented(cpu, "(lift)", "lift_shim", "桩 EA 不在 shim 注册表 / 块缓存里", ret_ea, stub_ea);
+        lift::trapUnimplemented(cpu, "(lift)", "lift_shim", "桩 EA 不在 shim 注册表里", ret_ea, stub_ea);
     } else if (!cpu.shims->invokeById(cpu, id)) {
         const std::uint32_t ret_ea = cpu.mem->rd32(cpu.esp());
         lift::trapUnimplemented(cpu, "(lift)", "lift_shim", "invokeById 找不到这个 id", ret_ea, stub_ea);

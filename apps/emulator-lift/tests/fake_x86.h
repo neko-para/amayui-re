@@ -42,8 +42,8 @@
 //     `critical_sections_`（`initCriticalSections()` opt-in：`cpu.cs_table`）。
 //   ★ 2B-C 增量（shims_core / loader / present-readback / agerc-module）：
 //     · `initHeapAt(base, bytes)`（堆不落在 `layout.heap_base` 时用；`initHeap(n)` 仍是它的一层）；
-//     · `com_`（`initCom()` opt-in：`cpu.com`；COM vtable 槽要它。⛔ 仍没有 `BlockCache`，
-//       `ComRegistry` 的 `cpu.cache == nullptr` 分支本来就靠宿主桩表反查）；
+//     · `com_`（`initCom()` opt-in：`cpu.com`；COM vtable 槽要它。⛔ 没有块缓存 ——
+//       `ComRegistry` 本来就靠宿主桩表反查）；
 //     · `gpu_raster_`（`setGpuRaster()`：显式 override 优先，与 `Machine::gpuRaster()` 同一条）；
 //     · `invokeEa(stub_ea, …)`（按**桩 EA** 直调，走 `byStubEa` + `invokeById`；⛔ 不写块缓存）；
 //     · `image_` / `lst_` / `setup_` / `exe_path_` + 三段 `setupProcess()` / `bindShims()` /
@@ -129,8 +129,8 @@ struct BareFixture : public lift::HostServices {
     lift::AudioEngine audio_;
     lift::CriticalSectionTable critical_sections_;
     // ★ 2B-C 增量（opt-in）：COM 对象表 + 显式 GPU 后端。
-    //   · `com_` 由 `initCom()` 接上 `cpu.com`（`ComRegistry` 的 `cpu.cache == nullptr` 分支
-    //     本来就靠宿主桩表反查 ⇒ 本夹具没有块缓存也能建对象 / 直调 vtable 槽）。
+    //   · `com_` 由 `initCom()` 接上 `cpu.com`（`ComRegistry` 靠宿主桩表反查
+    //     ⇒ 本夹具没有块缓存也能建对象 / 直调 vtable 槽）。
     //   · `gpu_raster_` 是**显式 override**（`setGpuRaster`）：非空时优先于 presenter 的 sink，
     //     与 `Machine::gpuRaster()` 同一条；默认 nullptr ⇒ 行为与加它之前逐字相同。
     lift::ComRegistry com_;
@@ -303,7 +303,7 @@ struct BareFixture : public lift::HostServices {
 
     // ---- 2B-C 公共增量 ----------------------------------------------------------------
     // COM 对象表：与 `Machine::wire()`（`machine.cpp:340`）同一条（`cpu.com = &com_`）。
-    // ★ 没有 `BlockCache` 也能用：`ComRegistry::createObject` 的 `cpu.cache == nullptr` 分支靠
+    // ★ 没有块缓存也能用（`X86::cache` 已随解释器删除）：`ComRegistry::createObject` 靠
     //   宿主桩表（`byStubEa`）反查；本夹具按桩 EA 直调（`invokeEa`）正好走那一层。
     void initCom() { cpu.com = &com_; }
     lift::ComRegistry& com() { return com_; }

@@ -1,7 +1,7 @@
 // emulator-lift · 区间 profiler 的实现（口径见 window_profile.h 的文件头）
 //
-// ★ 这里**不做任何打印格式的活**：打印在 machine.cpp 的 `printWindowReport`（它才有 `.lst`
-//   符号与 shim 名字）。本文件只负责"把墙钟切进互斥的桶里"。
+// ★ 这里**不做任何打印格式的活**：打印在 AOT 侧的 readout（`aot_host.cpp` 的 `--profile` 一族；
+//   解释器的 `printWindowReport` 已随 `Machine` 退役）。本文件只负责"把墙钟切进互斥的桶里"。
 #include "aot/window_profile.h"
 
 #include <algorithm>
@@ -77,13 +77,6 @@ void WindowProfiler::end(std::uint64_t frame, std::uint64_t insns, std::uint64_t
     finished_ = true;
 }
 
-void WindowProfiler::snapshotBlocks(const BlockCache& cache) {
-    block_ns_at_begin_.clear();
-    for (const auto& kv : cache.guestBlocks()) {
-        if (kv.second) block_ns_at_begin_.emplace(kv.first, kv.second->ns);
-    }
-}
-
 void WindowProfiler::snapshotShims(const ShimRegistry& shims) {
     shim_ns_at_begin_.clear();
     shim_calls_at_begin_.clear();
@@ -99,16 +92,6 @@ void WindowProfiler::snapshotPresent() {
     present_at_begin_[1] = pb.hash_ns;
     present_at_begin_[2] = pb.stats_ns;
     present_at_begin_[3] = pb.sink_ns;
-}
-
-void WindowProfiler::finishBlocks(const BlockCache& cache) {
-    block_ns_delta_.clear();
-    for (const auto& kv : cache.guestBlocks()) {
-        if (!kv.second) continue;
-        const auto it = block_ns_at_begin_.find(kv.first);
-        const std::uint64_t before = (it == block_ns_at_begin_.end()) ? 0 : it->second;
-        if (kv.second->ns > before) block_ns_delta_.emplace(kv.first, kv.second->ns - before);
-    }
 }
 
 void WindowProfiler::finishShims(const ShimRegistry& shims) {
@@ -285,7 +268,7 @@ bool WindowProfiler::takeReport(const std::function<std::uint32_t(std::uint32_t)
         if (a.calls != b.calls) return a.calls > b.calls;
         return a.id < b.id;
     });
-    // Present 次数由 Machine 打印时补（只有它认得出 `com!IDirect3DDevice9::Present`）
+    // Present 次数由 AOT 侧打印时补（只有它认得出 `com!IDirect3DDevice9::Present`）
     r.gpu_readback_ns = gpu_readback_ns_;
     r.gpu_hash_ns = gpu_hash_ns_;
     r.gpu_stats_ns = gpu_stats_ns_;
@@ -294,7 +277,6 @@ bool WindowProfiler::takeReport(const std::function<std::uint32_t(std::uint32_t)
     *out = std::move(r);
     // 清状态：⛔ 不留在那里被下一个窗口误用
     finished_ = false;
-    block_ns_at_begin_.clear();
     block_ns_delta_.clear();
     block_insns_delta_.clear();
     last_block_ea_ = 0;

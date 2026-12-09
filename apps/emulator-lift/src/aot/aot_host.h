@@ -17,8 +17,9 @@
 //   ★ 剩下唯一与 `Machine` 绑定的部分是**图形 shim 怎么找到这些对象** —— 那已经由 D4/T2a 解耦成
 //     `X86::host`（`runtime/host_services.h`）⇒ 本类实现 `HostServices`，`hostOf(cpu)` 就指向自己。
 //
-// ★ `cpu_.machine == nullptr`：AOT **有意**没有 Machine。`machineOf()` 因此是 nullptr ——
-//   这是**有意**的状态，⛔ 不要去伪造一台空 Machine 来填空。
+// ★ 2026-12-10（P0 产品面清理）：`X86::machine` 已删（解释器 / `Machine` 随批次 4A 退役）——
+//   AOT **有意**没有 Machine，宿主归属的唯一判据 = `X86::host` + `HostServices::ownsCpu(cpu)`。
+//   ⛔ 不要去伪造一台空 Machine 来填空。
 //   `hasNestedGuestExecutor()` **必须**为 false（AOT 没有认领 `GuestCallStack` 铺的帧的解释器循环；
 //   铺了帧就回不来 ⇒ 调用点必须**响亮停机** —— 原 `native_image_upload.cpp` 就是按这条形状写的，
 //   该能力已整体删除；这里保留判据本身）。

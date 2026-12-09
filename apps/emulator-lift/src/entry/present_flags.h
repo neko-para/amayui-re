@@ -108,8 +108,8 @@ inline constexpr const char* kWindowFlagsAot =
 //   交付点 `generateTo` 末尾）⇐ `aot_main` 把它传给 `AotHost::configureAudio()`；档位来自
 //   `--audio off|sdl`，PCM 落盘来自 `--audio-dump`。⛔ 不许再说"本臂没有音频管线 / 不会有声音"。
 // ★ S3 之后（`REQ-01M7JZM1QQ728KX1C0G2F232T1`）：泵接在**块边界**（`aot_run.cpp` 的 ⑤'，每
-//   `kCheckStride` 条 guest 指令一次；AOT 恒主线程 D 泵 —— `cpu_.machine == nullptr` ⇒ S0 谓词恒
-//   false）⇒ `fills / fill_bytes / pushed` 是**读数**，不再是结构性的 0。
+//   `kCheckStride` 条 guest 指令一次；AOT 恒主线程 D 泵 —— `X86::machine` 已删（2026-12-10）⇒
+//   S0 谓词恒 false）⇒ `fills / fill_bytes / pushed` 是**读数**，不再是结构性的 0。
 // ★ 读数面（`REQ-01M7K04EY6D3GQNB5DRWP0DYJ8` 的洞 4/5，2026-11-17 实测）：`audio     :` /
 //   `audio-pump:` 两行**只在给了 `--audio sdl` 或 `--audio-dump`、且 `--log-level info` 时**才有
 //   （只给 `--sound` ⇒ 档位 off；默认 `--log-level warn` ⇒ 一行都不打）。`--audio-dump` 的 WAV

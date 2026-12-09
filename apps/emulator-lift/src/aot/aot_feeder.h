@@ -21,8 +21,8 @@
 //
 // ★ 线程边界：本函数跑在 AudioEngine 的 feeder 线程上。它**只**碰传进来的 `cpu`（feeder 私有的
 //   `X86` 副本）、`mem`（数据面）、`shims`（容器访问只在 `ShimRegistry::invoke` 里、持 guest 令牌）。
-//   ⛔ 不碰 BlockCache（`cpu.cache` 在 AOT feeder 上是 nullptr）：桩 EA 走 `byStubEa` 的无锁快路径，
-//   再用**已解析的 id** 调 `lift_shim_id`（`id_plus_one != 0` ⇒ 跳过 `cache->peek`）。
+//   ⛔ 不碰块缓存（`X86::cache` 已随解释器删除，2026-12-10）：桩 EA 走 `byStubEa` 的无锁快路径，
+//   再用**已解析的 id** 调 `lift_shim_id`（`id_plus_one != 0` ⇒ 跳过注册表反查）。
 #pragma once
 
 #include <cstdint>

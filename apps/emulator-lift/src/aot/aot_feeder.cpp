@@ -60,7 +60,7 @@ bool runAotFeederGuest(X86& cpu, GuestMemory& mem, const ShimRegistry& shims, st
                 ok = false;
                 break;
             }
-            // ★ 用**已解析的 id**：`lift_shim_id` 在 `id_plus_one != 0` 时**不碰** `cpu.cache`
+            // ★ 用**已解析的 id**：`lift_shim_id` 在 `id_plus_one != 0` 时**不查**注册表
             //   （feeder 的 cache 是 nullptr，`BlockCache` 也不是线程安全的）。
             // helper 只收 `cpu`（P1b：`st` 参数已删）；寄存器现场就是 `cpu.r[]`。
             next = lift_shim_id(def->id + 1u, ea, &cpu);

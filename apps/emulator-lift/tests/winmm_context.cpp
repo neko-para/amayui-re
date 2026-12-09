@@ -165,7 +165,8 @@ int main() {
     LIFT_CHECK(ctx.cpu().seh == &ctx.seh());
     LIFT_CHECK(ctx.cpu().calls == &ctx.calls());
     LIFT_CHECK(ctx.cpu().windows == nullptr);
-    LIFT_CHECK(ctx.cpu().cache == nullptr);  // P3-1
+    // ★ P3-1（2026-12-10 改写）：第二上下文不再有块缓存指针可泄漏 —— `X86::cache` /
+    //   `cache_hooks` 已随解释器退役删除，这条数据竞争的前提**结构性消失**（不是断言被放宽）。
     LIFT_CHECK(!ctx.cpu().audio_feeder);
     LIFT_CHECK(!ctx.cpu().guest_thread_is_main);
     LIFT_CHECK(ctx.cpu().winmm == nullptr);  // P3：服务不接线

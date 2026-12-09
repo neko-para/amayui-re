@@ -11,8 +11,8 @@
 //        的"先清、begin 之后再装"时序避开）；
 //     ② winmm 有**自己的 TLS 数组**（`TEB+0x2C` 指它；位图仍是进程级的
 //        `ProcessState::tls_bitmap_ea` —— ⚠ 位图不搬）；
-//     ③ `BlockCache` 的 `unordered_map` 不是线程安全的 ⇒ `cache = nullptr`（P3-1；
-//        与 AOT 档的 `audio_cpu_.cache` 同一处置）。
+//     ③ 块缓存的 `unordered_map` 曾不是线程安全的 ⇒ 第二上下文置 `cache = nullptr`（P3-1）。
+//        ★ 2026-12-10：`X86::cache` 已随解释器删除 ⇒ 这一条**结构性满足**，不再需要运行时清空。
 //
 // ★ `prepare` 的执行位置：**调用方线程 / 持 guest 令牌**。它要提交三页并读主 TEB ——
 //   前者改 `GuestMemory::regions_`（无锁容器），后者是布局读取 ⇒ 与音频同一先例（设计 §2.3）。

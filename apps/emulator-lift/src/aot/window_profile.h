@@ -60,7 +60,6 @@
 
 namespace lift {
 
-class BlockCache;
 class ShimRegistry;
 
 // 窗口内的一行"guest 函数"记账。self 互斥（求和 = guest）；inclusive 是树（父子重叠，不可相加）。
@@ -165,15 +164,16 @@ public:
     bool finished() const { return finished_; }
     const std::string& label() const { return label_; }
 
-    // ---- 窗口（由 Machine 在 block 边界调用）----
+    // ---- 窗口（由执行循环在 block 边界调用）----
     void begin(const std::string& label, std::uint64_t frame, std::uint64_t insns, std::uint64_t guest_ms);
     void end(std::uint64_t frame, std::uint64_t insns, std::uint64_t guest_ms);
-    // end 之后由 Machine 调用：把"全局累计量"换成"窗口内增量"
-    void finishBlocks(const BlockCache& cache);
+    // end 之后调用：把"全局累计量"换成"窗口内增量"
+    // ★ 2026-12-10（P0 产品面清理）：`finishBlocks(const BlockCache&)` / `snapshotBlocks(const
+    //   BlockCache&)` 已删 —— 它们唯一的调用方是解释器的 `Machine::run`（批次 4A 退役），
+    //   AOT 从不调它们。`finishShims` / `snapshotShims` / `snapshotPresent` 全部保留。
     void finishShims(const ShimRegistry& shims);
     void finishPresent();
-    // begin 时的基线快照（Machine 调用；必须在任何一段执行之前）
-    void snapshotBlocks(const BlockCache& cache);
+    // begin 时的基线快照（调用方必须在任何一段执行之前）
     void snapshotShims(const ShimRegistry& shims);
     void snapshotPresent();
     // 取走结果（打印一次后清掉）
@@ -249,7 +249,8 @@ private:
     bool prev_end_valid_ = false;
 
     // 快照（全局累计量 → 窗口内增量）
-    std::unordered_map<std::uint32_t, std::uint64_t> block_ns_at_begin_;
+    // ★ 2026-12-10：`block_ns_at_begin_` 随 `snapshotBlocks` 一起删（块墙钟的基线只服务解释器）。
+    //   `block_ns_delta_` **保留**：它是块级行集（`.ll` 侧 `addBlockInsns` 的口径）的一半来源。
     std::unordered_map<std::uint32_t, std::uint64_t> block_ns_delta_;
     // 块级指令数（按块入口 EA）。★ 热路径靠 `last_block_*` 缓存：unordered_map 的**元素指针**
     //   在 insert / rehash 后仍然有效 ⇒ 循环里反复回到同一块时只做一次比较 + 一次加。

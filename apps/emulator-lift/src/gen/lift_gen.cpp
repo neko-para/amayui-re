@@ -318,8 +318,9 @@ struct Options {
     //   `define i32 @lift_cc_*` 都挂着与运行库一致的 target 属性组"（CTest `lift-aot-ir-target-attrs`
     //   的被测入口）。⛔ 不需要 `--exe/--roots/--out`；没有生成物时 skip（exit 0），与 `--verify-split` 同口径。
     std::string verify_ir_target;
-    // ★ `--note-write`（CMake `LIFT_AOT_NOTE_WRITE`，**缺省 false**）：发射 `lift_note_write`（SMC 记账）。
-    //   AOT 臂的 `cpu.cache == nullptr` ⇒ 它是 no-op；缺省关 = Release / RelWithDebInfo 里完全不发
+    // ★ `--note-write`（CMake `LIFT_AOT_NOTE_WRITE`，**缺省 false**）：发射 `lift_note_write`（当前只剩
+    //   opt-in 的 `LIFT_WATCH` 写观察；SMC 记账半边已于 2026-12-10 删除）。
+    //   缺省关 = Release / RelWithDebInfo 里完全不发
     //   （call / `declare` / `used_note_write` 都不出现，也不为它做 `syncBeforeHostCall()`）。
     //   只在 debug / 诊断（`LIFT_WATCH` 观测 SMC）构建里开。完整理由见 `GenIrTarget::note_write` 的头注。
     bool note_write = false;

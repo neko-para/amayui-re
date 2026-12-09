@@ -916,8 +916,8 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
                 }
             }
             // ★ S3：**把已解析的 id 递下去**（`def->id + 1`；0 = 不知道 ⇒ 回退 `lift_shim` 的反查）。
-            //   `lift_shim` 自己每次都要 `cache->peek`（AOT `cpu.cache == nullptr` ⇒ 恒 miss）+
-            //   `idForStub`（旧实现 = 拿锁 + 线性扫 385 项）。这里已经拿到 def ⇒ 不该再付那笔。
+            //   `lift_shim` 自己每次都要做注册表反查（`idForStub` = 拿锁 + 线性扫 385 项）。
+            //   这里已经拿到 def ⇒ 不该再付那笔。（2026-12-10：块缓存删除后反查是唯一来源。）
             const std::uint32_t shim_id1 = def != nullptr ? def->id + 1u : 0u;
             // ★ 窗口 profile 的 `shim` 桶 + `--profile-slow-frames` 的**按帧**分桶：**共用同一对取时**
             //   （⛔ 不要各取一次 —— 两把取时是两笔仪器税，而且会给出两个不同的 shim 墙钟）。

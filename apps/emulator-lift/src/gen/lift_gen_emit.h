@@ -351,8 +351,8 @@ struct GenIrTarget {
     std::string features;
     // =================================================================================
     // ★ `--note-write`（CMake `LIFT_AOT_NOTE_WRITE`，**缺省 false**）：是否发射
-    //   `lift_note_write`（SMC 失效记账）。⛔ 缺省**不发** —— Release / RelWithDebInfo 里它是纯税：
-    //   AOT 臂的 `cpu.cache == nullptr`（`aot_host.cpp:88`）⇒ `lift_note_write` 是 no-op，
+    //   `lift_note_write`（opt-in 的 `LIFT_WATCH` guest 写观察；SMC 记账半边已于 2026-12-10 删除）。
+    //   ⛔ 缺省**不发** —— Release / RelWithDebInfo 里它是纯税：
     //   而每个 guest store 之前都要为它做一次 `syncBeforeHostCall()`（= `flushTick() + flushRegs()`），
     //   默认关时那是一笔**纯税**。实测（2026-11-20 / win32 / shape=split8-O2-lto-abi，同一份闭包）：
     //   note 站点 39,644；关掉后 `.ll` 里 `store i32 … align 4`（`%st` 回写）202,937 → 187,604（−7.6%）、

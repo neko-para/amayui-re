@@ -59,7 +59,7 @@ const char* guestStringErrorName(GuestStringError err);  // "none"/"bad_record"/
 // ★ 失败时记录**一个字节都不动**（alloc 成功后才 free 旧块 / 才写字段）。
 // ★ 持久写赢过 one-shot 补丁：成功路径会 `instrHookCancelPendingAt(record_ea)`（记录头 4 字节
 //   正是内联字符 / 堆指针，会被补丁覆盖后按 CAS 写回）。
-// ★ ⛔ 不调 `noteGuestWrite`：那是**代码页** SMC 的失效记账（`cpu.cache`），字符串记录是数据。
+// ★ ⛔ 没有 SMC 记账可调（代码页失效记账随解释器块缓存删除，2026-12-10），字符串记录是数据。
 bool writeGuestStringRecord(GuestMemory& mem, GuestHeap& heap, std::uint32_t record_ea,
                             std::string_view bytes, GuestStringError* err);
 

@@ -87,9 +87,9 @@ bool AotHost::init(std::string* err) {
     cpu_.calls = &calls_;
     cpu_.windows = &windows_;
     cpu_.fonts = &fonts_;
-    cpu_.cache = nullptr;    // ★ AOT 没有 BlockCache（块缓存是解释器的执行件）
-    cpu_.lst = nullptr;      // `.lst` 是诊断/对照语料，执行不需要
-    cpu_.machine = nullptr;  // ★ AOT **有意**没有 Machine：`machineOf()` 就是 nullptr，⛔ 不伪造
+    // ★ 2026-12-10（P0 产品面清理）：这里原来有 `cpu_.cache = nullptr` / `cpu_.lst = nullptr` /
+    //   `cpu_.machine = nullptr` 三行 —— 三个字段已删（解释器随批次 4A 退役）⇒ 无需按空。
+    //   `cpu_.host = this` 才是宿主归属的唯一判据（见下面与 `host_services.h` 的 `ownsCpu`）。
     // ★ guest `CRITICAL_SECTION` ↔ 宿主递归锁（与 `Machine::wire` 的 `cpu_.cs_table = &critical_sections_`
     //   同形）。这是音频**真 feeder 线程**的硬前提：没有它，`guestTryEnterCriticalSectionAs` 会走
     //   "guest 字段当锁"的退化路径（争用时返回非空 err ⇒ `feederEvent` 当致命 ⇒ 第一次并发就打死 feeder）。
@@ -107,7 +107,8 @@ bool AotHost::init(std::string* err) {
     //     `configureAudio()` 覆盖（`configure` 只要求"还没 begin"）；缺省档不会走到那一步的差异上。
     //   ★ 生命周期（begin / end）在 `run()` 的入口 / 出口（与解释器 `machine.cpp:1059` / `:1854` 同口径）。
     //   ★ **四参 attach**：feeder 的 TEB / 专用 guest 栈来自 `GuestLayout`（`runtime/image.h` 唯一真源）。
-    //     这是结构前提（不是运行时选项）；⛔ 不要再退回"按 `cpu_.machine != nullptr` 判能不能起 feeder"。
+    //     这是结构前提（不是运行时选项）；⛔ 不要再加任何"按宿主归属指针判能不能起 feeder"的形态
+    //     （`X86::machine` 已于 2026-12-10 删除；AOT 从来就没有 Machine）。
     audio_.attach(&cpu_, &mem_, &clock_, layout_);
     // ★ 音频 feeder 的 guest 执行器 = **AOT IR 派发**（`AGENTS.md` §12.8：执行来源只有 IR + shim）。
     //   `entry/return` 常量由 `AudioEngine` 传入（`kSub4B6C30` / `kFeederReturnEa` 的唯一来源在 audio.cpp）。
@@ -550,7 +551,7 @@ void AotHost::printReadout(std::FILE* out, bool region_log, bool detail) const {
                      //   的 bring-up 读数写一句假的 `audio=off`（真实的档位 / `device=ok|none`
                      //   在收口的 `audio     :` 一行）。缺省档两者同为 `off` ⇒ 默认档读数逐字不变。
                      cpu_.audio != nullptr ? audioModeName(audio_.configuredMode()) : "no");
-        std::fprintf(out, "owner     : cpu.machine=nullptr（AOT 有意没有 Machine）+ cpu.host=this\n");
+        std::fprintf(out, "owner     : cpu.host=this（AOT 有意没有 Machine；`X86::machine` 已删）\n");
 
         // ---- 派发表（构建期生成物的真源是 lift-gen --table）----
         //   ★ 也是**开发者读数**（2026-11-27 用户判据：默认档只留出错 / 警告）⇒ 归 `detail`。

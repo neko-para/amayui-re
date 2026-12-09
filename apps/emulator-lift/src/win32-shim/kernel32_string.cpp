@@ -811,16 +811,16 @@ void shimEnumSystemLocalesA(X86& cpu, ShimCall& call) {
                   "上一次 guest 回调没有返回（active=true, api=%s）—— 不允许重入枚举",
                   st.api ? st.api : "?");
     }
-    // ★ 续延桩的"EA → 可调用"机制：**只有一条**，而且与臂无关 —— 铺进 guest 栈的那个地址必须是
-    //   **注册表真的发过号的桩 EA**（`ShimDef::stub_ea`）。于是两条臂都认得它：
-    //     解释器：`cpu.cache->installShim(cont_ea, cont->id)`（下面那行；块缓存能装任意 EA，
-    //             但**桩表**才是唯一真源，这里只是替它装块）；
-    //     AOT   ：识别集合 = 派发表 ∪ 桩页内 `byStubEa`（`aot_run.cpp:729-731`）⇒ 真桩 EA 命中。
+    // ★ 续延桩的"EA → 可调用"机制：**只有一条** —— 铺进 guest 栈的那个地址必须是
+    //   **注册表真的发过号的桩 EA**（`ShimDef::stub_ea`）。识别集合 = 桩页内 `byStubEa`
+    //   （`aot_run.cpp:729-731`）⇒ 真桩 EA 命中。
+    //   ★ 2026-12-10（P0 产品面清理）：解释器那条 `cpu.cache->installShim(cont_ea, cont->id)`
+    //     随块缓存一起删了（批次 4A 退役解释器）⇒ 下面不再有"先装块"的那半步。
     //   ⛔ 事实核查（这一段的历史必须留着，但结论要写对 —— 上一版把它写错了两处）：
     //     · 旧实现在这里铺的是**字面量** `0x7FFEF000`（`kCallbackContinuationEa`）。它**在桩页外**
     //       （桩页 = `[0x7FFE1000, 0x7FFE9000)`，`image.h` 的 `GuestLayout::shim_page`）⇒ AOT 的识别集合永远不认它；
     //       解释器能跑只因为 `installShim` 把那个字面量塞进了 `BlockCache`（`x86.cpp` 的
-    //       `shim_blocks_`，dispatcher 先查这张表）⇒ "解释器能跑"**不等于**"这条路对"。
+    //       `shim_blocks_`，dispatcher 先查这张表；**块缓存已于 2026-12-10 删除**）⇒ "解释器能跑"**不等于**"这条路对"。
     //     · 这个 shim 由 `registerStringShims` 的 `s.add(...)` 登记：`add` 只置 `declared = true`、
     //       **不发票**；桩 EA 由 `ShimRegistry::bind` 的 **extras 循环**补发（`shims.cpp:421-433`）
     //       ⇒ **生产路径上它一直有一条真桩 EA**。"桩表里没有这个 EA"是把"没有**那个字面量**"
@@ -829,11 +829,11 @@ void shimEnumSystemLocalesA(X86& cpu, ShimCall& call) {
     //       `page + slot*4`，slot 由登记序决定 ⇒ 没有任何常量能等于它。旧注释「将来改成
     //       `addRuntime` 就会自动放宽、不必回来改」是**假的**；而且把注册点换成 `addRuntime`
     //       在注册期会因 `shim_slots_ == 0` 直接失败（`shims.cpp:211-216`）⇒ 必须改**铺出去的 EA**。
-    //   ★ 唯一不变量（与臂无关）：铺进 guest 栈的 EA 必须能被 dispatcher 路由回本 shim ——
-    //     `cpu.cache != nullptr`（解释器：块缓存能装任意 EA）**或** `byStubEa(cont_ea)` 命中
-    //     （AOT：没有块缓存，只有桩表）。判据放在**任何 guest 可见动作之前**（写暂存页 / 铺回调帧
+    //   ★ 唯一不变量：铺进 guest 栈的 EA 必须能被 dispatcher 路由回本 shim —— 判据 = `byStubEa(cont_ea)`
+    //     命中（2026-12-10 之后只剩这一条：块缓存已随解释器退役，原来那个"或"半边消失）。
+    //     判据放在**任何 guest 可见动作之前**（写暂存页 / 铺回调帧
     //     都在下面），停法与 `RaiseException` 同一套：置停 + `stop_kind =
-    //     Trap` + 说明真因，由 `Machine::run` 的 shim 路径收口成 `RunResult`（`Trap` ⇒ 非 0 退出）。
+    //     Trap` + 说明真因，由 shim 返回后的停机路径收口（`Trap` ⇒ 非 0 退出）。
     ShimDef* cont = cpu.shims ? cpu.shims->findMutable("lift", kCallbackContinuationName) : nullptr;
     if (!cont) {
         shimAbort("kernel32", api,
@@ -866,23 +866,20 @@ void shimEnumSystemLocalesA(X86& cpu, ShimCall& call) {
         call.result = 0;  // 停机路径上的返回值不重要；⛔ 但别留未初始化
         return;
     }
-    // ★ 唯一不变量：这个 EA 必须能被**两个** dispatcher 之一路由回本 shim。
-    //   解释器臂靠块缓存（`installShim` 下一行），AOT 臂没有块缓存 ⇒ 只有桩表能接住。
+    // ★ 唯一不变量：这个 EA 必须能被 dispatcher 路由回本 shim（桩表 `byStubEa`）。
     const bool routable = cpu.shims->byStubEa(cont_ea) != nullptr;
-    if (!routable && cpu.cache == nullptr) {
+    if (!routable) {
         std::fprintf(stderr,
-                     "[kernel32] %s：续延桩 EA 0x%08X 不可调用 —— 这台 cpu 没有块缓存"
-                     "（`X86::cache == nullptr`，AOT 臂 / 手搓夹具），而宿主的桩表里也查不到这个 EA"
+                     "[kernel32] %s：续延桩 EA 0x%08X 不可调用 —— 宿主的桩表里查不到这个 EA"
                      "（`ShimRegistry::byStubEa` 没命中）⇒ 无法执行 guest 回调的续延。\n"
                      "  ⛔ 这里**在任何 guest 可见动作之前**停：不写 locale 暂存页、不铺回调帧。\n",
                      api, cont_ea);
         cpu.running = false;
-        cpu.stop_why = "kernel32!EnumSystemLocalesA：续延桩 EA 不能被桩表路由（没有块缓存、桩表也没有它）";
+        cpu.stop_why = "kernel32!EnumSystemLocalesA：续延桩 EA 不能被桩表路由（桩表里没有它）";
         cpu.stop_kind = HostStopKind::Trap;
         call.result = 0;  // 停机路径上的返回值不重要；⛔ 但别留未初始化
         return;
     }
-    if (cpu.cache) cacheInstallShim(cpu, cont_ea, cont->id);
 
     // locale 串放进**固定暂存页**（每条 16 字节对齐；8 位十六进制 + 结尾 0 = 9 字节）
     const std::uint32_t count = static_cast<std::uint32_t>(sizeof(kLocales) / sizeof(kLocales[0]));

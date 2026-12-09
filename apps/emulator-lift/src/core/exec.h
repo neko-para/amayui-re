@@ -53,7 +53,7 @@ bool parityEven(std::uint8_t v);
 // 打印寄存器 + guest 返回栈（fault 诊断 / 未实现诊断共用；`depth` 是栈上回看的字数量）
 void dumpRegisters(const X86& cpu, std::FILE* out);
 void dumpGuestStack(const X86& cpu, std::FILE* out, int depth);
-// 打印 EA 处指令（优先 `.lst` 文本；没有就现场反汇编）
+// 打印 EA 处指令（现场反汇编；`X86::lst` 已随解释器删除，2026-12-10）
 void dumpAtEa(X86& cpu, std::uint32_t ea, std::FILE* out);
 
 }  // namespace lift

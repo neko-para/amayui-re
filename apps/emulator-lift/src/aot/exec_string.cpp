@@ -9,15 +9,17 @@
 //
 // ★★ `rep movs*` / `rep stos*` 的**宿主侧快路径**（REQ-01M75XK0XRTSWCZ4G8A5W2GW8）
 //   整条 `rep` 本来就是"一条指令内的宿主 `while`"（下面 `while (cpu.ecx() != 0)`），但**每个元素**
-//   要付 45–75 条宿主指令的固定税：`writeElem` 每元素一次 `noteGuestWrite`（跨 TU，无 LTO）、
-//   两次 `g_access` 记账、两次 DF 判、ESI/EDI/ECX 读改写、size 分发。快路径把这笔税压成
-//   **O(1) / 整条**（不重叠时一次 `std::memcpy`；重叠时走 `guest_copy.h` 的两条方向循环）。
+//   要付 45–75 条宿主指令的固定税：两次 `g_access` 记账、两次 DF 判、ESI/EDI/ECX 读改写、size 分发
+//   （2026-12-10 之前还有每元素一次 `noteGuestWrite` 的 SMC 记账；那份记账已随块缓存删除）。
+//   快路径把这笔税压成 **O(1) / 整条**（不重叠时一次 `std::memcpy`；重叠时走 `guest_copy.h`
+//   的两条方向循环）。
 //   ★ 闸门**一条都不许放宽**（判据在 `runtime/rep_bulk.h` 的 `repBulkPlan`，那里是唯一真源）：
 //     `ECX × 元素宽度` 用 64 位算且不跨 4 GiB · **写之前**判 safe-mode committed ·
 //     `ECX == 0` 不碰内存 · **EFLAGS 一位不动** · **方向 × 重叠**：只有"写落后于读"
 //     （`DF=0 && dst<=src` 或 `DF=1 && dst>=src`）能按块搬，反向涂抹退回逐元素臂。
-//   ★ 换臂开关：`X86::rep_bulk`（宿主字段，默认 true）⇒ 同一进程里两臂可切（差分夹具要这个）。
-//   ★ 优先级不变：override（`machine.cpp:1320`，块入口）> 本快路径 > 逐元素臂。
+//   ★ 快路径**恒开**（2026-12-10 删掉 `X86::rep_bulk` 测试开关：两臂差分夹具已随 `Machine` 退役，
+//     产品从不置 false ⇒ 与今天逐位相同）。
+//   ★ 优先级不变：本快路径 > 逐元素臂（解释器的 override 层已随 `Machine` 退役）。
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -63,8 +65,8 @@ std::uint32_t readElem(X86& cpu, std::uint32_t ea, std::uint8_t size) {
 }
 
 void writeElem(X86& cpu, std::uint32_t ea, std::uint8_t size, std::uint32_t v) {
-    // 串操作也可能写到代码页（`rep movs` 到 .text）⇒ 与 `writeMem` 同一条 SMC 钩子。
-    noteGuestWrite(cpu, ea, size);
+    // ★ 2026-12-10：这里原来每元素一次 `noteGuestWrite(cpu, ea, size)`（SMC 失效记账）。
+    //   块缓存随解释器退役后它恒为 no-op（AOT 从来没有块缓存）⇒ 已删。
     switch (size) {
         case 1: cpu.mem->wr8(ea, static_cast<std::uint8_t>(v & 0xFFu)); break;
         case 2: cpu.mem->wr16(ea, static_cast<std::uint16_t>(v & 0xFFFFu)); break;
@@ -104,16 +106,10 @@ bool bulkBlock(std::uint32_t start, std::uint64_t n, std::uint8_t size, bool df,
 
 // `rep movs*` / `rep stos*` 的**一次搬完**（调用前 `repBulkPlan` 必须已经返回 `Ok`：闸门全在那里）。
 // ★ 这里的每个动作都能在逐元素臂里找到对应物，而且顺序与元素臂一致：
-//   ① SMC 记账（在写之前）② 搬字节 ③ 推进 ESI/EDI ④ 清 ECX ⑤ 诊断面 `g_access`。
+//   ① 搬字节 ② 推进 ESI/EDI ③ 清 ECX ④ 诊断面 `g_access`。
 //   ⛔ EFLAGS 一位不动（`movs`/`stos` 不改标志）；DF 只在两处读：方向选择、推进方向。
-// ★ SMC 口径（"记账能不能从每元素提到每段一次"）：**等价**，因为
-//   `BlockCache::noteWrite`（`x86.cpp:247–261`）内部本来就是**按页**循环：
-//   `p0 = ea/4096 … p1 = (ea+n-1)/4096`，命中任一已标记代码页就置 `stale_`（消费点是下一轮
-//   `get()`，`x86.cpp:255` 的注）。逐元素调用 n/size 次得到的页集合 =
-//   ∪ᵢ pages(elem_i) = pages(整段 [lo, hi))（元素区间连续、首尾相接），与**一次**
-//   `noteWrite(lo, n)` 的循环范围逐页相同；早退条件（`n == 0` / 首字节起点 ≥ 4 GiB）在本快路径的
-//   闸门下都不会触发（`n > 0` 且 `hi <= 4 GiB`）⇒ 记账户径**逐页等价**，不是"变粗"。
-//   净效果还少 n/size−1 次跨 TU 调用（这就是那笔 15–22 条/dword 的税）。
+// ★ 2026-12-10：原先在搬字节之前还有一次 `noteGuestWrite(dst_lo, n)`（整段 SMC 记账）——
+//   块缓存删除后它恒为 no-op，已删；逐页等价那段推导也随实现一起消失。
 void repBulkExecute(X86& cpu, const Insn& in, std::uint8_t size, const RepBulkPlan& plan) {
     const std::uint32_t dst = cpu.edi();
     const std::uint32_t src = (in.op == Op::Movs) ? cpu.esi() : 0u;
@@ -122,7 +118,6 @@ void repBulkExecute(X86& cpu, const Insn& in, std::uint8_t size, const RepBulkPl
     const std::uint32_t dst_lo = static_cast<std::uint32_t>(plan.dst_lo);
     const std::uint32_t src_lo = static_cast<std::uint32_t>(plan.src_lo);
 
-    noteGuestWrite(cpu, dst_lo, n);  // ① 写之前记账（覆盖整段；见上）
     std::uint8_t* const d = cpu.mem->host(dst_lo);
     if (in.op == Op::Movs) {
         const std::uint8_t* const s = cpu.mem->host(src_lo);
@@ -145,8 +140,8 @@ void repBulkExecute(X86& cpu, const Insn& in, std::uint8_t size, const RepBulkPl
         for (std::uint8_t i = 0; i < size; ++i) pat[i] = static_cast<std::uint8_t>((v >> (8 * i)) & 0xFFu);
         fillPatternBytes(d, pat, size, n);
     }
-    // ③ 推进：逐元素臂的净效果就是 ESI/EDI 各 ±n（32 位回绕），`stos` 只动 EDI。
-    //    ④ 清 ECX（rep 跑完一定是 0；`rep` 对 movs/stos 没有提前终止）。
+    // ② 推进：逐元素臂的净效果就是 ESI/EDI 各 ±n（32 位回绕），`stos` 只动 EDI。
+    //    ③ 清 ECX（rep 跑完一定是 0；`rep` 对 movs/stos 没有提前终止）。
     if (df) {
         cpu.edi() -= n;
         if (in.op == Op::Movs) cpu.esi() -= n;
@@ -155,7 +150,7 @@ void repBulkExecute(X86& cpu, const Insn& in, std::uint8_t size, const RepBulkPl
         if (in.op == Op::Movs) cpu.esi() += n;
     }
     cpu.ecx() = 0;
-    // ⑤ 诊断面与逐元素臂对齐：元素臂最后一次**写**留下的就是这个值（读的诊断值会被随后的写覆盖）。
+    // ④ 诊断面与逐元素臂对齐：元素臂最后一次**写**留下的就是这个值（读的诊断值会被随后的写覆盖）。
     //    DF=0 的最后一次写在高端（`dst+n-size`），DF=1 的在低端（= `dst_lo`）。
     const std::uint32_t last_write = df ? dst_lo : static_cast<std::uint32_t>(dst + n - size);
     g_access = {last_write, size, 1};
@@ -169,10 +164,10 @@ RepBulkDiag g_rep_bulk_diag = makeRepBulkDiag();
 // ---- 快路径的闸门（判据的唯一真源；`runtime/rep_bulk.h` 声明，测试也直接调它）----
 RepBulkPlan repBulkPlan(const X86& cpu, const Insn& in, std::uint8_t size) {
     RepBulkPlan plan;
-    // ⓪ 形态 + 开关。`rep`(0xF3) 与 `repne`(0xF2) 对 `movs`/`stos` 是**同一条循环**：提前终止
+    // ⓪ 形态。`rep`(0xF3) 与 `repne`(0xF2) 对 `movs`/`stos` 是**同一条循环**：提前终止
     //    只对 `cmps`/`scas` 有意义（见下面 `cmp_like`）⇒ 两种前缀在快路径里等价。
     //    `lods` / `scas` / `cmps` 不做（`lods` 只读一个元素、后两条每元素写 EFLAGS）。
-    if (!cpu.rep_bulk) return plan;
+    //    ★ 2026-12-10：原这里还有 `if (!cpu.rep_bulk) return plan;`（测试开关）；开关已删 ⇒ 恒开。
     if (in.rep == 0) return plan;
     if (in.op != Op::Movs && in.op != Op::Stos) return plan;
     if (size != 1 && size != 2 && size != 4) return plan;  // 解码器只产 1/2/4（`decode.cpp` 的归一化）

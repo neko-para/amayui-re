@@ -23,7 +23,7 @@ namespace lift {
 // 快路径为什么不能用（`Ok` = 可以用）。
 enum class RepBulkWhy : std::uint8_t {
     Ok = 0,
-    NotApplicable,   // 不是 `rep`+`movs/stos`、宿主开关关了、或 `ECX == 0`（没东西要搬）
+    NotApplicable,   // 不是 `rep`+`movs/stos`、或 `ECX == 0`（没东西要搬）
     CrossBoundary,   // `ECX × 元素宽度` 或 `dst+` / `src+` 跨 4 GiB（宿主平坦映射只有 4 GiB）
     Uncommitted,     // safe mode 下源/目标的跨度里有未提交页 ⇒ 必须让逐元素臂去 fault
     ReverseOverlap,  // DF 与 dst/src 的相对位置给出"逆向涂抹"（4 B 分块会与逐字节不同）
