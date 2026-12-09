@@ -541,7 +541,7 @@ endif()
 #   命中计数保证"快路径真的被走到"（否则全绿也可能是快路径一直没生效）。
 # 规格：REQ-01M75XK0XRTSWCZ4G8A5W2GW8。
 add_executable(lift-rep-bulk tests/rep_bulk.cpp)
-target_link_libraries(lift-rep-bulk PRIVATE lift-session)
+target_link_libraries(lift-rep-bulk PRIVATE amayui-runtime)
 add_test(NAME rep-bulk COMMAND lift-rep-bulk)
 
 add_executable(lift-input-tick tests/input_tick.cpp)
@@ -1278,7 +1278,7 @@ add_test(NAME present-readback COMMAND lift-present-readback)
 #   这个 IR 是**目标无关**的（只做 i32 运算），triple 交给驱动。
 # =====================================================================================
 add_executable(lift-abi-probe tests/lift_abi_probe.cpp)
-target_link_libraries(lift-abi-probe PRIVATE lift-session)
+target_link_libraries(lift-abi-probe PRIVATE amayui-runtime)
 add_test(NAME lift-abi-probe COMMAND lift-abi-probe)
 
 find_program(LIFT_IR_CLANG NAMES clang clang.exe)
@@ -1306,7 +1306,7 @@ else()
     set(LIFT_IR_SRC "${CMAKE_CURRENT_SOURCE_DIR}/tests/ir/lift_stub.cpp")
 endif()
 add_executable(lift-ir-proto tests/lift_ir_proto.cpp ${LIFT_IR_SRC})
-target_link_libraries(lift-ir-proto PRIVATE lift-session)
+target_link_libraries(lift-ir-proto PRIVATE amayui-runtime)
 if(LIFT_IR_CLANG)
     target_compile_definitions(lift-ir-proto PRIVATE LIFT_IR_CLANG=1)
 endif()
@@ -1340,7 +1340,7 @@ else()
     set(LIFT_IR_SHIM_SRC "${CMAKE_CURRENT_SOURCE_DIR}/tests/ir/lift_stub.cpp")
 endif()
 add_executable(lift-ir-shim tests/lift_ir_shim.cpp ${LIFT_IR_SHIM_SRC})
-target_link_libraries(lift-ir-shim PRIVATE lift-session)
+target_link_libraries(lift-ir-shim PRIVATE amayui-runtime)
 if(LIFT_IR_CLANG)
     target_compile_definitions(lift-ir-shim PRIVATE LIFT_IR_CLANG=1)
 endif()
@@ -1393,7 +1393,7 @@ else()
     set(LIFT_GEN_DEFINE "")
 endif()
 add_executable(lift-ir-gen-proto tests/lift_ir_proto.cpp ${LIFT_GEN_SRC})
-target_link_libraries(lift-ir-gen-proto PRIVATE lift-session)
+target_link_libraries(lift-ir-gen-proto PRIVATE amayui-runtime)
 target_compile_definitions(lift-ir-gen-proto PRIVATE ${LIFT_GEN_DEFINE})
 # ★ 同一份测试体（`tests/lift_ir_proto.cpp`）在两条 target 下报**各自的**用例名：
 #   这条定义让 `finish()` 打出 `lift-ir-gen-proto`（缺省 = `lift-ir-proto`）。
@@ -1404,7 +1404,7 @@ add_test(NAME lift-ir-gen-proto COMMAND lift-ir-gen-proto $<TARGET_FILE:lift-ir-
 set_tests_properties(lift-ir-gen-proto PROPERTIES SKIP_RETURN_CODE 77)
 
 add_executable(lift-ir-gen-shim tests/lift_ir_shim.cpp ${LIFT_GEN_SRC})
-target_link_libraries(lift-ir-gen-shim PRIVATE lift-session)
+target_link_libraries(lift-ir-gen-shim PRIVATE amayui-runtime)
 target_compile_definitions(lift-ir-gen-shim PRIVATE ${LIFT_GEN_DEFINE})
 # ★ 同 `lift-ir-gen-proto`：共用源文件、用例名跟着 target 走（`lift-ir-gen-shim`）。
 target_compile_definitions(lift-ir-gen-shim PRIVATE LIFT_IR_CASE_GEN=1)
@@ -1514,7 +1514,7 @@ else()
     add_executable(lift-s7-structured tests/s7_structured.cpp)
     target_compile_definitions(lift-s7-structured PRIVATE LIFT_S7_CALLER_EA=0 LIFT_S7_CALLEE_EA=0)
 endif()
-target_link_libraries(lift-s7-structured PRIVATE lift-session)
+target_link_libraries(lift-s7-structured PRIVATE amayui-runtime)
 add_test(NAME lift-s7-structured COMMAND lift-s7-structured)
 set_tests_properties(lift-s7-structured PROPERTIES SKIP_RETURN_CODE 77)
 
@@ -1581,7 +1581,7 @@ else()
     target_compile_definitions(lift-s7-indirect PRIVATE LIFT_S7_INDIRECT_CALLER_EA=0
         LIFT_S7_INDIRECT_CALLEE_EA=0)
 endif()
-target_link_libraries(lift-s7-indirect PRIVATE lift-session)
+target_link_libraries(lift-s7-indirect PRIVATE amayui-runtime)
 add_test(NAME lift-s7-indirect COMMAND lift-s7-indirect)
 set_tests_properties(lift-s7-indirect PROPERTIES SKIP_RETURN_CODE 77)
 

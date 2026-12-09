@@ -4,13 +4,19 @@
 //   `tests/ir/s7_roots.txt` 里的调用者单元根 F 在受控状态下跑一段 **F → call G → G 返回 → F 返回**：
 //     ① **一次派发表查找**就把整段跑完（`lookups == 1`）⇒ F 的 `call rel32` 是**宿主 `call`**、
 //        G 的 `ret` 是**宿主 `ret`**（不是"两次派发"）。今天之前的形状必然要 ≥2 次（call 回 trampoline）。
-//     ② guest 栈**逐位平衡**：返回后 `esp` 回到调用前、`[esp]` 仍是**没被写过**的栈哨兵
+//     ② guest 栈**逐位平衡**：返回后 `esp` = 调用前 + 4（F 自己的 `ret` 弹掉栈哨兵）、`[esp-4]`
+//        仍是 F 的 `call` 压的那个 **guest 返回 EA**、`[esp_before]` 仍是**没被写过**的栈哨兵
 //        ⇒ "宿主栈上的返回地址 ↔ guest 栈上那一格返回 EA"一一对应（D53 的硬核要求 1）。
-//     ③ 与解释器臂**逐位相同**（8 GPR / EFLAGS / 8 个 x87 槽 / top / tag / 状态字 / 控制字 /
-//        1 KiB guest 内存）⇒ 宿主 call/ret 不改变任何 guest 可见状态。
 //     ④ 自检（防空转绿）：从 F 线性解码到"`call rel32` 到 G"那一条，数出**到该站点为止**的
 //        指令条数 `n_callsite`；断言 `lifted_insns > n_callsite`（真的执行过了这条 call 之后）
 //        + `lookups == 1`（没有回派发器）⇒ 唯一解释是"G 在同一个宿主帧里跑完了"。
+//
+// ★ P0b §5 缩水（2026-12-10）——保 CTest 名 / 保 case 名 `s7-structured`：
+//   原判据 ③「与解释器臂逐位相同」（8 GPR / EFLAGS / 8 个 x87 槽 / top / tag / 状态字 / 控制字 /
+//   1 KiB guest 内存）随 `lift::Machine` 一起退役 ⇒ 删。**保留**的是 `lookups == 1`、
+//   `lifted_insns > n_callsite`、`esp` / `[esp]` / `[esp-4]` 三条栈口径与 `ea == kSentinel`。
+//   执行面换成 `tests/fake_x86.h` 的 `BareFixture`（只装配 guest 内存 + 栈 + PE 映射）：
+//   ⛔ 这里**没有** run loop、没有块缓存 —— lifted 臂本来就是"直接调生成物"。
 //
 // ⚠ 口径（如实登记）：
 //   · 这条用例**不**证明"所有函数都转成了宿主 call/ret"——覆盖率是生成期读数（`lift-gen` 的
@@ -25,10 +31,9 @@
 
 #include "aot/aot_dispatch.h"
 #include "check.h"
+#include "fake_x86.h"
 #include "lift_fn_call.h"
 #include "core/decode.h"
-#include "core/image.h"
-#include "interp/machine.h"
 
 namespace {
 
@@ -42,23 +47,32 @@ constexpr std::uint32_t kCalleeEa = LIFT_S7_CALLEE_EA;
 constexpr std::uint32_t kSentinel = 0xFFFFFFFFu;
 constexpr std::uint32_t kScratch = 0x00440000u;
 constexpr std::uint32_t kScratchBytes = 0x00040000u;
-constexpr std::uint32_t kMemProbe = 0x00000400u;
 
+// 一臂 = 一块 guest 内存（主栈 + 一份 PE 映射 + scratch）。
+// ★ P0b §5：原来是 `lift::Machine`（`initBare` + `prepareStack`）；解释器退役后它只剩
+//   "commit 内存 + 映射 PE"这两件事 ⇒ 用 `BareFixture` 的同名步骤（`init()` 已提交主栈）。
 struct Arm {
-    lift::Machine m;
+    lift_fixture::Bare fx;
     std::string err;
     bool init(const std::string& pe_path) {
-        if (!m.initBare(&err) || !m.prepareStack(&err)) return false;
-        lift::PeImage image;
-        if (!lift::loadPeFile(pe_path, &image, &err)) return false;
-        if (!lift::mapPeImage(m.mem(), image, &err)) return false;
+        if (!fx.ok) {
+            err = fx.err;
+            return false;
+        }
+        if (!fx.loadImage(pe_path, &err)) return false;
         std::vector<std::uint8_t> zero(kScratchBytes, 0);
-        return m.placeData(kScratch, zero.data(), zero.size(), &err);
+        if (!fx.placeData(kScratch, zero.data(), zero.size())) {
+            err = fx.err;
+            return false;
+        }
+        return true;
     }
+    lift::GuestMemory& mem() { return fx.mem; }
+    lift::X86& cpu() { return fx.cpu; }
 };
 
 void setState(Arm& a) {
-    lift::X86& cpu = a.m.cpu();
+    lift::X86& cpu = a.cpu();
     const double vals[8] = {1.5, -2.25, 4.0, 0.0, -0.5, 1024.0, 3.5, -7.75};
     for (int i = 0; i < 8; ++i) cpu.fpu.regs[i] = vals[i];
     cpu.fpu.top = 0;
@@ -73,36 +87,10 @@ void setState(Arm& a) {
     cpu.ebp() = base;
     cpu.esi() = base;
     cpu.edi() = base;
-    cpu.esp() = a.m.layout().stack_top - 0x40u;
-    a.m.mem().wr32(cpu.esp(), kSentinel);  // 栈哨兵 = F 的返回地址
+    cpu.esp() = a.fx.layout.stack_top - 0x40u;
+    a.mem().wr32(cpu.esp(), kSentinel);  // 栈哨兵 = F 的返回地址
     cpu.eflags = 0x202u;
     cpu.running = true;
-}
-
-struct Snap {
-    std::uint32_t r[8] = {};
-    std::uint32_t eflags = 0;
-    double fpu[8] = {};
-    std::uint8_t top = 0;
-    std::uint16_t tag = 0;
-    std::uint16_t status = 0;
-    std::uint16_t control = 0;
-    std::vector<std::uint8_t> mem;
-};
-
-Snap snap(const Arm& a) {
-    Snap s;
-    const lift::X86& cpu = a.m.cpu();
-    for (int i = 0; i < 8; ++i) s.r[i] = cpu.r[i];
-    s.eflags = cpu.eflags;
-    std::memcpy(s.fpu, cpu.fpu.regs, sizeof(s.fpu));
-    s.top = cpu.fpu.top;
-    s.tag = cpu.fpu.tag;
-    s.status = cpu.fpu.status;
-    s.control = cpu.fpu.control;
-    const std::uint8_t* p = a.m.mem().host(kScratch);
-    s.mem.assign(p, p + kMemProbe);
-    return s;
 }
 
 // 自检：从 F 线性解码，找到"`call rel32` 目标 == G"的那一条；返回"到它为止执行过的条数"。
@@ -114,7 +102,7 @@ bool findCallSite(Arm& a, std::uint32_t* n_callsite, std::uint32_t* call_ea) {
     for (int i = 0; i < 4096; ++i) {
         lift::Insn in;
         std::string why;
-        if (!dec.decode(a.m.mem(), ea, &in, &why)) return false;
+        if (!dec.decode(a.mem(), ea, &in, &why)) return false;
         if (in.op == lift::Op::Call && in.op0().kind == lift::OpKind::Imm) {
             const std::uint32_t target = static_cast<std::uint32_t>(
                 static_cast<std::int64_t>(in.ea) + in.length +
@@ -148,59 +136,50 @@ int main(int argc, char** argv) {
     const std::string pe_path = LIFT_S7_PE_PATH;
     g_current_case = "s7-structured";
     // `lift_dyn` 的派发表查找（生成物里若含间接 jmp/call 站点就要它；与 AOT 臂同一个来源）。
-    lift::liftDynLookup = &lookupForTest;    LIFT_CHECK(lift::aot::lookup(kCallerEa, nullptr) != nullptr);
+    lift::liftDynLookup = &lookupForTest;
+    LIFT_CHECK(lift::aot::lookup(kCallerEa, nullptr) != nullptr);
     LIFT_CHECK(lift::aot::lookup(kCalleeEa, nullptr) != nullptr);
 
     Arm li;
-    Arm ia;
-    if (!li.init(pe_path) || !ia.init(pe_path)) {
-        lift_test::failf(__FILE__, __LINE__, "夹具初始化失败：%s / %s", li.err.c_str(), ia.err.c_str());
+    if (!li.init(pe_path)) {
+        lift_test::failf(__FILE__, __LINE__, "夹具初始化失败：%s", li.err.c_str());
         return finish("lift-s7-structured");
     }
     // ---- 自检：F 里真的有一条 `call rel32 G`（且到它的指令数可知）----
     std::uint32_t n_callsite = 0;
     std::uint32_t call_ea = 0;
-    if (!findCallSite(ia, &n_callsite, &call_ea)) {
+    if (!findCallSite(li, &n_callsite, &call_ea)) {
         lift_test::failf(__FILE__, __LINE__,
                          "自检失败：从 %08X 线性解码没找到 `call rel32 %08X`（根集写错？）", kCallerEa,
                          kCalleeEa);
         return finish("lift-s7-structured");
     }
     setState(li);
-    setState(ia);
-    const std::uint32_t esp_before = li.m.cpu().esp();
+    const std::uint32_t esp_before = li.cpu().esp();
 
     // ---- ① lifted 臂：**一次**表查找跑完 F → G → 返回 ----
     LiftRegs regs{};
-    lift::liftCpuToRegs(li.m.cpu(), regs);
-    std::uint8_t* mem = li.m.mem().host(0);
-    const std::uint64_t insns0 = li.m.cpu().insns;
+    lift::liftCpuToRegs(li.cpu(), regs);
+    std::uint8_t* mem = li.mem().host(0);
+    const std::uint64_t insns0 = li.cpu().insns;
     std::uint32_t ea = kCallerEa;
     int lookups = 0;
     while (lookups < 64) {
         lift::LiftFn fn = lift::aot::lookup(ea, nullptr);
         if (fn == nullptr) break;
         ++lookups;
-        ea = lift_test::callLifted(fn, regs, mem, ea, li.m.cpu());
-        if (!li.m.cpu().running) break;
+        ea = lift_test::callLifted(fn, regs, mem, ea, li.cpu());
+        if (!li.cpu().running) break;
         // 停止条件：回到"表外 EA"（= 栈哨兵 / 派发出口）。这里**不允许**再发生一次派发。
         if (lift::aot::lookup(ea, nullptr) == nullptr) break;
     }
-    lift::liftRegsToCpu(regs, li.m.cpu());
-    const std::uint64_t lifted_insns = li.m.cpu().insns - insns0;
-    const std::uint32_t esp_after = li.m.cpu().esp();
-    const std::uint32_t slot_after = li.m.mem().rd32(esp_before);
+    lift::liftRegsToCpu(regs, li.cpu());
+    const std::uint64_t lifted_insns = li.cpu().insns - insns0;
+    const std::uint32_t esp_after = li.cpu().esp();
+    const std::uint32_t slot_after = li.mem().rd32(esp_before);
     // ★ `call` 必须把 **guest 返回 EA** 写进 `%mem[esp-4]`（guest 代码会读 `[esp]`）：
     //   F 的 call 压的是 0x4C0985（F 的第二块入口）。G 的 `ret` 读它、不写它 ⇒ 这里仍应是它。
-    const std::uint32_t pushed_resume = li.m.mem().rd32(esp_before - 4u);
-
-    // ---- ② 解释器臂：同一份状态、同样条数 ----
-    const std::uint64_t interp0 = ia.m.cpu().insns;
-    lift::RunOptions o;
-    o.max_insns = interp0 + lifted_insns;
-    ia.m.cpu().eip = kCallerEa;
-    (void)ia.m.run(o);
-    const std::uint64_t interp_insns = ia.m.cpu().insns - interp0;
+    const std::uint32_t pushed_resume = li.mem().rd32(esp_before - 4u);
 
     // ---- ③ 读数（判据的可见面；⛔ 不是"日志"）----
     std::printf(
@@ -211,7 +190,7 @@ int main(int argc, char** argv) {
         pushed_resume);
 
     // ---- ④ 判据 ----
-    LIFT_CHECK(lifted_insns >= 1u);                 // 两臂都真的跑了
+    LIFT_CHECK(lifted_insns >= 1u);                 // lifted 臂真的跑了
     LIFT_CHECK(lookups == 1);                       // ① 一次表查找跑完 ⇒ 宿主 call + 宿主 ret
     LIFT_CHECK(lifted_insns > n_callsite);          // ④ 真的越过了 call 站点（不是提前 ret）
     // ② guest 栈与宿主栈一一对应：
@@ -223,25 +202,6 @@ int main(int argc, char** argv) {
     LIFT_CHECK_EQ_U32(pushed_resume, kCallerEa + 5u);  // = 0x4C0985（F 的 resume 块）
     LIFT_CHECK_EQ_U32(slot_after, kSentinel);       // 返回槽没被写过（哨兵原样）
     LIFT_CHECK_EQ_U32(ea, kSentinel);               // F 的 ret 弹到的是栈哨兵
-    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(lifted_insns),
-                      static_cast<std::uint32_t>(interp_insns));  // 两臂条数一致
-    const Snap sl = snap(li);
-    const Snap si = snap(ia);
-    for (int i = 0; i < 8; ++i) LIFT_CHECK_EQ_U32(sl.r[i], si.r[i]);
-    LIFT_CHECK_EQ_U32(sl.eflags, si.eflags);
-    for (int i = 0; i < 8; ++i) {
-        std::uint64_t lb = 0;
-        std::uint64_t ib = 0;
-        std::memcpy(&lb, &sl.fpu[i], 8);
-        std::memcpy(&ib, &si.fpu[i], 8);
-        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(lb ^ ib), 0u);
-    }
-    LIFT_CHECK_EQ_U32(sl.top, si.top);
-    LIFT_CHECK_EQ_U32(sl.tag, si.tag);
-    LIFT_CHECK_EQ_U32(sl.status, si.status);
-    LIFT_CHECK_EQ_U32(sl.control, si.control);
-    if (sl.mem != si.mem) lift_test::failf(__FILE__, __LINE__, "guest 内存区前 %u 字节不同",
-                                           static_cast<unsigned>(kMemProbe));
     g_current_case = "(none)";
     return finish("lift-s7-structured");
 #endif
