@@ -27,45 +27,50 @@
 // ★ 这个进程**从不调用 SDL 初始化**（测试里显式断言 `SDL_WasInit(VIDEO)==0`）：它证明的是
 //   "注入只走 `runtime/input.h` + WindowManager 那一份状态"。
 //   若把 `GetAsyncKeyState` 改回读 OS（或让注入改走 SDL 事件泵），这里会当场红。
+//
+// ★ 2C-A（2026-12-10）：执行面从解释器 `Machine::run` 改为**直调 shim**
+//   （`BareFixture::invoke` + 宿主侧驱动 `GuestCallStack`）。判据一条没删：
+//   · "guest 读到什么" = 同一组 shim 调用（GetCursorPos / ScreenToClient / GetAsyncKeyState /
+//     PeekMessageA / DispatchMessageA）直调后的返回值与队列 —— 写进**同一批观测槽**；
+//   · `DispatchMessageA` 真的进 WndProc：用 `GuestCallStack` 的回调帧 + 宿主替身（与 gdi /
+//     message-pump 同形），按帧参数记账，⛔ 不执行机器码；
+//   · 时间推进：`tickInputScript()` 仍走 `InputScript::tick`（唯一真源），间隔用真实 `sleep`
+//     （时钟一直是宿主单调毫秒，测试注释早就写明）。
+//   **删掉的只有解释器执行面**：分块 `run`（`max_insns` 累计值 / 块边界）、`present_tail` 运行摘要
+//   （`#present-tail-stamp` 的锚由父级收口迁移）与"自造 guest 字节"那几段汇编。
 #include <SDL3/SDL.h>
 
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
-#include <map>
+#include <cstring>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
 #include "check.h"
+#include "fake_x86.h"
 #include "win32-obj/host_window.h"
 #include "win32-obj/input.h"
-#include "interp/machine.h"
 #include "win32-shim/register.h"
 
 namespace {
 
-constexpr std::uint32_t kCode = 0x00401000u;  // guest 主循环体
-constexpr std::uint32_t kProc = 0x00401800u;  // guest WndProc
-constexpr std::uint32_t kConsumer = 0x00403000u;  // 伪造的"每 50 ms 采样一次"的 guest 输入消费者
-// ★ 不采样的 guest 放**另一个**地址：`placeCode` 不失效块缓存（同一 EA 重放会跑旧块），
-//   两个夹具共用地址会让"不采样"的用例偷偷跑成"采样"的（实测过）。
-constexpr std::uint32_t kSpinner = 0x00404000u;
-// ★ 运行摘要 `present-tail` 的埋点夹具（⑪）：**又一个**新地址，理由同上一行（块缓存不失效）。
-constexpr std::uint32_t kPresentTail = 0x00405000u;
+// guest WndProc 的 EA：只作窗口类的身份（`DispatchMessageA` 走 `GuestCallStack`，由宿主替身收口）。
+constexpr std::uint32_t kProc = 0x00401800u;
 constexpr std::uint32_t kMsg = 0x00402000u;   // MSG（28 字节）
 constexpr std::uint32_t kPoint = 0x00402100u; // POINT（8 字节）
 constexpr std::uint32_t kRes = 0x00402200u;   // 观测槽
-constexpr std::uint32_t kStubBase = 0x7FF80000u;
-constexpr std::uint32_t kSentinel = 0xFFFFFFFFu;
-// ★ 自动 hold 的守卫夹具（`click-spans-sample` / `click-bounded-without-sampling`）：
-//   guest 时钟是虚拟时钟（每条指令 100 ns）⇒ `kSampleBurn` 次 `dec/jnz`（= 2×kSampleBurn 条指令）
-//   ≈ 500k 条 = **50 ms guest 时间** = 实测房间的采样周期（`GetCursorPos` 880 次 / 43.96 s）。
-constexpr std::uint32_t kSampleBurn = 250000u;
-constexpr std::uint32_t kDownSeenPolls = kRes + 0u;  // guest 侧：看到"鼠标按下"的采样次数
-constexpr std::uint32_t kPollCount = kRes + 4u;      // guest 侧：采样次数
-constexpr std::uint32_t kKeyDownSeenPolls = kRes + 8u;  // guest 侧：看到 VK_RETURN 按下的采样次数
 
-// 观测槽（guest 写的）
+// ★ 自动 hold 的守卫夹具（`click-spans-sample` / `key-up-waits-sample`）：原夹具让 guest
+//   每 ~50 ms guest 时间采样一次；直调版用真实 `sleep 50 ms` + 一次 `sampleOnce()` 等价。
+constexpr std::uint32_t kSamplePeriodMs = 50u;
+constexpr std::uint32_t kDownSeenPolls = kRes + 0u;  // "看到鼠标按下"的采样次数
+constexpr std::uint32_t kPollCount = kRes + 4u;      // 采样次数
+constexpr std::uint32_t kKeyDownSeenPolls = kRes + 8u;  // "看到 VK_RETURN 按下"的采样次数
+
+// 观测槽（直调 shim 写的）
 constexpr std::uint32_t kLastX = kRes + 0u;
 constexpr std::uint32_t kLastY = kRes + 4u;
 constexpr std::uint32_t kDownSeen = kRes + 8u;
@@ -81,7 +86,7 @@ constexpr std::uint32_t kMsgWparam = kRes + 44u;
 constexpr std::uint32_t kMsgLparam = kRes + 48u;
 constexpr std::uint32_t kKeyWparam = kRes + 52u;
 constexpr std::uint32_t kKeyUpMsg = kRes + 56u;
-// WndProc 写的
+// WndProc 替身写的
 constexpr std::uint32_t kDispatchId = kRes + 60u;
 constexpr std::uint32_t kDispatchWparam = kRes + 64u;
 constexpr std::uint32_t kDispatchLbDown = kRes + 68u;
@@ -99,401 +104,12 @@ constexpr int kWinY = 11;
 constexpr int kClickX = 812;
 constexpr int kClickY = 622;
 
-// ---- 极简 x86 汇编器（只覆盖本夹具用到的编码）----
-struct Asm {
-    explicit Asm(std::uint32_t base) : base_(base) {}
-    std::vector<std::uint8_t> b;
-    std::vector<std::pair<std::uint32_t, int>> fixups;  // (rel32 字段偏移, label)
-    int next_label = 0;
-
-    std::uint32_t ea() const { return base_ + static_cast<std::uint32_t>(b.size()); }
-    void u8(std::uint8_t v) { b.push_back(v); }
-    void u32(std::uint32_t v) {
-        for (int i = 0; i < 4; ++i) u8(static_cast<std::uint8_t>((v >> (8 * i)) & 0xFF));
-    }
-    void pushImm(std::uint32_t v) {
-        u8(0x68);
-        u32(v);
-    }
-    void callRel(std::uint32_t target) {
-        const std::uint32_t at = ea();
-        u8(0xE8);
-        u32(static_cast<std::uint32_t>(static_cast<std::int32_t>(target - (at + 5))));
-    }
-    void movEaxImm(std::uint32_t v) {
-        u8(0xB8);
-        u32(v);
-    }
-    void movEcxImm(std::uint32_t v) {
-        u8(0xB9);
-        u32(v);
-    }
-    void decEcx() { u8(0x49); }
-    void jmp32(int l) {
-        u8(0xE9);
-        fixups.emplace_back(static_cast<std::uint32_t>(b.size()), l);
-        u32(0);
-    }
-    void movEaxMem(std::uint32_t addr) {
-        u8(0xA1);
-        u32(addr);
-    }
-    void movMemEax(std::uint32_t addr) {
-        u8(0xA3);
-        u32(addr);
-    }
-    void movEcxMem(std::uint32_t addr) {
-        u8(0x8B);
-        u8(0x0D);
-        u32(addr);
-    }
-    void movMemEcx(std::uint32_t addr) {
-        u8(0x89);
-        u8(0x0D);
-        u32(addr);
-    }
-    void movMemImm(std::uint32_t addr, std::uint32_t v) {
-        u8(0xC7);
-        u8(0x05);
-        u32(addr);
-        u32(v);
-    }
-    void testEaxImm(std::uint32_t v) {
-        u8(0xA9);
-        u32(v);
-    }
-    void cmpEaxImm(std::uint32_t v) {
-        u8(0x3D);
-        u32(v);
-    }
-    void addEaxImm(std::uint32_t v) {
-        u8(0x05);
-        u32(v);
-    }
-    int newLabel() { return next_label++; }
-    void label(int l) { labels_[l] = static_cast<std::uint32_t>(b.size()); }
-    void jz(int l) { jcc(0x84, l); }
-    void jnz(int l) { jcc(0x85, l); }
-    void jcc(std::uint8_t op2, int l) {
-        u8(0x0F);
-        u8(op2);
-        fixups.emplace_back(static_cast<std::uint32_t>(b.size()), l);
-        u32(0);
-    }
-    void ret() { u8(0xC3); }
-    void retStdcall(std::uint16_t bytes) {
-        u8(0xC2);
-        u8(static_cast<std::uint8_t>(bytes & 0xFF));
-        u8(static_cast<std::uint8_t>((bytes >> 8) & 0xFF));
-    }
-    bool patch(std::string* err) {
-        for (const auto& f : fixups) {
-            const auto it = labels_.find(f.second);
-            if (it == labels_.end()) {
-                *err = "未定义的标号";
-                return false;
-            }
-            const std::uint32_t target = base_ + it->second;
-            const std::int32_t rel = static_cast<std::int32_t>(target - (base_ + f.first + 4));
-            for (int i = 0; i < 4; ++i) {
-                b[f.first + static_cast<std::size_t>(i)] = static_cast<std::uint8_t>((rel >> (8 * i)) & 0xFF);
-            }
-        }
-        return true;
-    }
-
-private:
-    std::uint32_t base_;
-    std::map<int, std::uint32_t> labels_;
-};
-
-std::uint32_t stubOf(lift::Machine& m, const char* name) {
-    const lift::ShimDef* d = m.shims().find("user32", name);
-    if (!d || !d->stub_ea) {
-        std::fprintf(stderr, "stub missing: %s\n", name);
-        return 0;
-    }
-    return d->stub_ea;
-}
-
-// 一轮 guest 体：读光标（含 ScreenToClient 回程）/ 读两个键电平 / 收一条消息并 Dispatch 到 WndProc /
-// 记"按下之后又看到抬起"。
-bool buildGuestBody(std::vector<std::uint8_t>* out, std::uint32_t get_cursor, std::uint32_t screen_to_client,
-                    std::uint32_t get_async, std::uint32_t peek, std::uint32_t dispatch, std::uint32_t hwnd,
-                    std::string* err) {
-    Asm a(kCode);
-    // GetCursorPos(&pt)
-    a.pushImm(kPoint);
-    a.callRel(get_cursor);
-    a.movEaxMem(kPoint);
-    a.movMemEax(kLastX);
-    a.movEaxMem(kPoint + 4u);
-    a.movMemEax(kLastY);
-    // ScreenToClient(hwnd, &pt) ⇒ 回到客户区坐标
-    a.pushImm(kPoint);
-    a.pushImm(hwnd);
-    a.callRel(screen_to_client);
-    a.movEaxMem(kPoint);
-    a.movMemEax(kClientX);
-    a.movEaxMem(kPoint + 4u);
-    a.movMemEax(kClientY);
-
-    // GetAsyncKeyState(VK_LBUTTON)
-    a.pushImm(0x01u);
-    a.callRel(get_async);
-    a.testEaxImm(0x8000u);
-    const int no_down = a.newLabel();
-    a.jz(no_down);
-    a.movMemImm(kDownSeen, 1u);
-    a.label(no_down);
-
-    // GetAsyncKeyState(VK_RETURN)
-    a.pushImm(0x0Du);
-    a.callRel(get_async);
-    a.testEaxImm(0x8000u);
-    const int no_key = a.newLabel();
-    a.jz(no_key);
-    a.movMemImm(kKeySeen, 1u);
-    a.label(no_key);
-
-    // PeekMessageA(&msg, 0, 0, 0, PM_REMOVE=1)
-    a.pushImm(1u);
-    a.pushImm(0u);
-    a.pushImm(0u);
-    a.pushImm(0u);
-    a.pushImm(kMsg);
-    a.callRel(peek);
-    a.testEaxImm(0xFFFFFFFFu);
-    const int no_msg = a.newLabel();
-    a.jz(no_msg);
-    a.movEaxMem(kMsg + 4u);  // MSG.message
-    const int not_lbdown = a.newLabel();
-    a.cmpEaxImm(0x0201u);  // WM_LBUTTONDOWN
-    a.jnz(not_lbdown);
-    a.movMemImm(kLbDownMsg, 1u);
-    a.movEaxMem(kMsg + 8u);  // MSG.wParam
-    a.movMemEax(kMsgWparam);
-    a.movEaxMem(kMsg + 12u);  // MSG.lParam
-    a.movMemEax(kMsgLparam);
-    a.label(not_lbdown);
-    const int not_lbup = a.newLabel();
-    a.cmpEaxImm(0x0202u);  // WM_LBUTTONUP
-    a.jnz(not_lbup);
-    a.movMemImm(kLbUpMsg, 1u);
-    a.movEaxMem(kMsg + 8u);
-    a.movMemEax(kLbUpWparam);
-    a.movEaxMem(kMsg + 12u);
-    a.movMemEax(kLbUpLparam);
-    a.label(not_lbup);
-    const int not_keydown = a.newLabel();
-    a.cmpEaxImm(0x0100u);  // WM_KEYDOWN
-    a.jnz(not_keydown);
-    a.movMemImm(kKeyDownMsg, 1u);
-    a.movEaxMem(kMsg + 8u);
-    a.movMemEax(kKeyWparam);
-    a.label(not_keydown);
-    const int not_keyup = a.newLabel();
-    a.cmpEaxImm(0x0101u);  // WM_KEYUP
-    a.jnz(not_keyup);
-    a.movMemImm(kKeyUpMsg, 1u);
-    a.movEaxMem(kMsg + 8u);
-    a.movMemEax(kKeyUpWparam);
-    a.label(not_keyup);
-    // DispatchMessageA(&msg)：真的进 guest 的 WndProc（引擎的事件锁存就走这条）
-    a.pushImm(kMsg);
-    a.callRel(dispatch);
-    a.label(no_msg);
-
-    // 曾经按下 + 现在抬起 ⇒ 抬起发生在**按下之后**（click 跨帧的判据）。
-    a.pushImm(0x01u);
-    a.callRel(get_async);
-    a.testEaxImm(0x8000u);
-    const int still_down = a.newLabel();
-    a.jnz(still_down);
-    a.movEaxMem(kDownSeen);
-    a.testEaxImm(0xFFFFFFFFu);
-    a.jz(still_down);
-    a.movMemImm(kReleaseAfterDown, 1u);
-    a.label(still_down);
-
-    // rounds++
-    a.movEaxMem(kRounds);
-    a.addEaxImm(1u);
-    a.movMemEax(kRounds);
-    a.ret();
-    if (!a.patch(err)) return false;
-    *out = std::move(a.b);
-    return true;
-}
-
-// guest WndProc：记录消息 / wParam，并对 WM_LBUTTONDOWN 打标记；返回 0x1234（stdcall，ret 16）。
-bool buildWndProc(std::vector<std::uint8_t>* out, std::string* err) {
-    Asm a(kProc);
-    // mov eax, [esp+8]（WndProc(hwnd, msg, wparam, lparam)：msg 在 esp+8）
-    a.u8(0x8B);
-    a.u8(0x44);
-    a.u8(0x24);
-    a.u8(0x08);
-    a.movMemEax(kDispatchId);
-    // mov ecx, [esp+12]
-    a.u8(0x8B);
-    a.u8(0x4C);
-    a.u8(0x24);
-    a.u8(0x0C);
-    a.movMemEcx(kDispatchWparam);
-    a.cmpEaxImm(0x0201u);  // WM_LBUTTONDOWN ?
-    const int skip = a.newLabel();
-    a.jnz(skip);
-    a.movMemImm(kDispatchLbDown, 1u);
-    a.u8(0x8B);  // mov ecx, [esp+12]
-    a.u8(0x4C);
-    a.u8(0x24);
-    a.u8(0x0C);
-    a.movMemEcx(kDispatchLbWparam);
-    a.label(skip);
-    const int skip_key = a.newLabel();
-    a.cmpEaxImm(0x0100u);  // WM_KEYDOWN ?
-    a.jnz(skip_key);
-    a.movMemImm(kDispatchKeyDown, 1u);
-    a.u8(0x8B);  // mov ecx, [esp+12]
-    a.u8(0x4C);
-    a.u8(0x24);
-    a.u8(0x0C);
-    a.movMemEcx(kDispatchKeyWparam);
-    a.label(skip_key);
-    a.movEaxImm(0x1234u);
-    a.retStdcall(16u);
-    if (!a.patch(err)) return false;
-    *out = std::move(a.b);
-    return true;
-}
-
-void resetObservation(lift::Machine& m) {
-    for (std::uint32_t off = 0; off < kResBytes; off += 4u) m.mem().wr32(kRes + off, 0u);
-}
-
-// ★ **伪造的 guest 输入消费者**（`click-spans-sample` / `key-up-waits-sample` 用）：每 `burn*2` 条指令
-//   （≈ 50 ms guest 时间）做一次**电平采样** —— `GetAsyncKeyState(VK_LBUTTON)` / `GetAsyncKeyState(VK_RETURN)`
-//   （真的按下才 +1 计数）＋ `GetCursorPos`。⇒ 它把"注入层是否等到 guest 采样"变成 guest 内存里的
-//   三个可数事实：`kDownSeenPolls` / `kKeyDownSeenPolls` / `kPollCount`。
-bool buildConsumerBody(std::vector<std::uint8_t>* out, std::uint32_t get_cursor, std::uint32_t get_async,
-                       std::uint32_t burn, std::string* err) {
-    Asm a(kConsumer);
-    const int top = a.newLabel();
-    const int inner = a.newLabel();
-    const int no_down = a.newLabel();
-    a.label(top);
-    a.movEcxImm(burn);
-    a.label(inner);
-    a.decEcx();
-    a.jnz(inner);  // 烧掉 2*burn 条指令（≈ 一个采样周期）
-    // GetAsyncKeyState(VK_LBUTTON) —— 电平采样点 ①
-    a.pushImm(0x01u);
-    a.callRel(get_async);
-    a.testEaxImm(0x8000u);
-    a.jz(no_down);
-    a.movEaxMem(kDownSeenPolls);
-    a.addEaxImm(1u);
-    a.movMemEax(kDownSeenPolls);
-    a.label(no_down);
-    // GetAsyncKeyState(VK_RETURN) —— 电平采样点 ②（键盘同理）
-    a.pushImm(0x0Du);
-    a.callRel(get_async);
-    a.testEaxImm(0x8000u);
-    const int no_key = a.newLabel();
-    a.jz(no_key);
-    a.movEaxMem(kKeyDownSeenPolls);
-    a.addEaxImm(1u);
-    a.movMemEax(kKeyDownSeenPolls);
-    a.label(no_key);
-    // GetCursorPos(&pt) —— 采样点 ③（引擎每迭代的位置采样；实测 20 Hz）
-    a.pushImm(kPoint);
-    a.callRel(get_cursor);
-    a.movEaxMem(kPollCount);
-    a.addEaxImm(1u);
-    a.movMemEax(kPollCount);
-    a.jmp32(top);  // 永不返回 ⇒ 测试用 `max_insns` 分块推进
-    if (!a.patch(err)) return false;
-    *out = std::move(a.b);
-    return true;
-}
-
-// ★ **完全不采样**的 guest（`click-bounded-without-sampling` / `click-honors-explicit-hold` 用）：
-//   只烧指令，一次输入 API 也不调 ⇒ 采样计数**不动**。用来钉"到上限仍然抬起 + 告警"与
-//   "显式 hold 不看采样"。
-bool buildSpinnerBody(std::vector<std::uint8_t>* out, std::uint32_t burn, std::string* err) {
-    Asm a(kSpinner);
-    const int top = a.newLabel();
-    const int inner = a.newLabel();
-    a.label(top);
-    a.movEcxImm(burn);
-    a.label(inner);
-    a.decEcx();
-    a.jnz(inner);
-    a.jmp32(top);
-    if (!a.patch(err)) return false;
-    *out = std::move(a.b);
-    return true;
-}
-
-// ★ `present-tail` 的夹具 shim（⑪）：guest 走到"这个 block 边界"时**调一次**汇点 `present()`。
-//   `present()` 是唯一的呈现汇点（`runtime/present.h` 文件头：D3D9 Present 与 DDraw Flip 都走它）；
-//   纯夹具照样能真造出一次 Present（本文件早已直接调过它）⇒ 埋点与"跨 run 门"不必降级到 assets 档。
-//   内部**记下 Present 那一刻的 `cpu.insns`** —— run 结束后与摘要字段**精确**比对，这是抓
-//   "字段接错"的唯一守卫（⛔ 不要放宽成 `> 0`）。
-std::uint64_t g_present_insns = 0;    // Present 那一刻（shim 内）看到的 cpu.insns
-std::uint64_t g_present_calls = 0;    // 真调了 present() 几次
-std::uint32_t g_present_surface = 0;  // 要呈现的 guest surface
-bool g_present_armed = true;          // false ⇒ 本轮一次都不调（造"同一台机第二轮的 0-Present"）
-bool g_present_failed = false;        // shim 内部的硬失败（拿不到 Machine / surface / present 返回 false）
-
-void presentAtBoundary(lift::X86& cpu, lift::ShimCall&) {
-    if (!g_present_armed) return;
-    lift::Machine* m = lift::machineOf(cpu);
-    if (m == nullptr) {
-        g_present_failed = true;
-        return;
-    }
-    lift::GuestSurface* surf = m->surfaces().find(g_present_surface);
-    if (surf == nullptr) {
-        g_present_failed = true;
-        return;
-    }
-    g_present_insns = cpu.insns;  // ← Present **那一刻**（⛔ 不是 run 收口那一刻）
-    ++g_present_calls;
-    std::string perr;
-    if (!m->presenter().present(m->surfaces(), *surf, "", &perr)) g_present_failed = true;
-}
-
-// guest 体：一条 `mov` → `call <PresentAtBoundary>`（Present 发生在这个块边界）→ 两条 `mov` → `ret`。
-//   ⇒ 最后一次 Present 之后**一定还有指令**（`tail_insns > 0`），且 `ret` 把 eip 弹到哨兵。
-bool buildPresentBoundaryBody(std::vector<std::uint8_t>* out, std::uint32_t stub, std::string* err) {
-    Asm a(kPresentTail);
-    a.movEaxImm(0x11111111u);
-    a.callRel(stub);
-    a.movEaxImm(0x22222222u);
-    a.movEaxImm(0x33333333u);
-    a.ret();
-    if (!a.patch(err)) return false;
-    *out = std::move(a.b);
-    return true;
-}
-
-// 推进一块 guest 执行（`max_insns` 是**累计值** ⇒ 这里传"再跑多少条"）。
-bool runChunk(lift::Machine& m, std::uint64_t insns) {
-    lift::RunOptions opt;
-    opt.max_insns = m.cpu().insns + insns;
-    opt.time_limit_sec = 60.0;  // 兜底：⛔ 守卫不许挂死
-    const lift::RunResult r = m.run(opt);
-    if (!r.ok()) {
-        std::fprintf(stderr, "chunk 停在 %s：%s\n", lift::stopReasonName(r.reason), r.detail.c_str());
-        return false;
-    }
-    return true;
+void resetObservation(lift_fixture::Bare& f) {
+    for (std::uint32_t off = 0; off < kResBytes; off += 4u) f.mem.wr32(kRes + off, 0u);
 }
 
 // 脚本用**绝对帧号**触发（每段用例起点的 frameCount 不同，⛔ 不要写死 frame 1）。
-std::uint64_t nextFrame(lift::Machine& m) { return m.presenter().frameCount() + 1u; }
+std::uint64_t nextFrame(const lift_fixture::Bare& f) { return f.presenter().frameCount() + 1u; }
 
 // 丢掉队列里的历史消息（每段用例从干净的输入队列开始）。
 void drainMessages(lift::WindowManager& wm) {
@@ -541,19 +157,99 @@ struct LeaseFixture {
     }
 };
 
-bool runOneRound(lift::Machine& m) {
-    lift::RunOptions opt;
-    opt.until_ea = kSentinel;
-    m.cpu().eip = kCode;
-    // ★ 每轮都重置栈（上一轮的 `ret` 已经把哨兵弹掉了；不重放的话第二轮 ret 会读空栈）。
-    m.cpu().esp() = m.layout().stack_top - 4u;
-    m.mem().wr32(m.cpu().esp(), kSentinel);
-    const lift::RunResult r = m.run(opt);
-    if (r.reason != lift::StopReason::UntilEa && r.reason != lift::StopReason::Stopped) {
-        std::fprintf(stderr, "round 停在 %s：%s\n", lift::stopReasonName(r.reason), r.detail.c_str());
-        return false;
+// ---- 直调 harness -------------------------------------------------------------------
+// WndProc 的**宿主替身**：`DispatchMessageA` 把消息送进 guest 回调（`GuestCallStack`），
+// 这里按回调帧参数记账后 `resume`（= guest WndProc `ret 16` 返回 0x1234）。
+bool pumpWndProcAll(lift_fixture::Bare& f) {
+    while (f.cpu.calls != nullptr && f.cpu.calls->active()) {
+        const std::uint32_t msg = f.mem.rd32(f.cpu.esp() + 8u);   // WndProc(hwnd,msg,wparam,lparam)
+        const std::uint32_t wparam = f.mem.rd32(f.cpu.esp() + 12u);
+        f.mem.wr32(kDispatchId, msg);
+        f.mem.wr32(kDispatchWparam, wparam);
+        if (msg == 0x0201u) {  // WM_LBUTTONDOWN
+            f.mem.wr32(kDispatchLbDown, 1u);
+            f.mem.wr32(kDispatchLbWparam, wparam);
+        } else if (msg == 0x0100u) {  // WM_KEYDOWN
+            f.mem.wr32(kDispatchKeyDown, 1u);
+            f.mem.wr32(kDispatchKeyWparam, wparam);
+        }
+        std::string err;
+        if (!f.resumeCallback(0x1234u, &err)) {
+            std::fprintf(stderr, "WndProc 替身失败：%s\n", err.c_str());
+            return false;
+        }
     }
     return true;
+}
+
+// 一次 guest 读点（= 原 `buildGuestBody` 逐条做的事，改成直调 shim；写同一批观测槽）。
+bool pollOnce(lift_fixture::Bare& f, std::uint32_t win) {
+    // GetCursorPos(&pt) ⇒ 屏幕坐标
+    f.invoke("user32", "GetCursorPos", {kPoint});
+    f.mem.wr32(kLastX, f.mem.rd32(kPoint));
+    f.mem.wr32(kLastY, f.mem.rd32(kPoint + 4u));
+    // ScreenToClient(hwnd, &pt) ⇒ 回到客户区坐标
+    f.invoke("user32", "ScreenToClient", {win, kPoint});
+    f.mem.wr32(kClientX, f.mem.rd32(kPoint));
+    f.mem.wr32(kClientY, f.mem.rd32(kPoint + 4u));
+
+    // 电平（唯一读点）
+    if ((f.invoke("user32", "GetAsyncKeyState", {0x01u}) & 0x8000u) != 0)
+        f.mem.wr32(kDownSeen, 1u);
+    if ((f.invoke("user32", "GetAsyncKeyState", {0x0Du}) & 0x8000u) != 0) f.mem.wr32(kKeySeen, 1u);
+
+    // PeekMessageA(&msg, 0, 0, 0, PM_REMOVE=1)
+    if (f.invoke("user32", "PeekMessageA", {kMsg, 0u, 0u, 0u, 1u}) != 0) {
+        const std::uint32_t message = f.mem.rd32(kMsg + 4u);
+        if (message == 0x0201u) {  // WM_LBUTTONDOWN
+            f.mem.wr32(kLbDownMsg, 1u);
+            f.mem.wr32(kMsgWparam, f.mem.rd32(kMsg + 8u));
+            f.mem.wr32(kMsgLparam, f.mem.rd32(kMsg + 12u));
+        } else if (message == 0x0202u) {  // WM_LBUTTONUP
+            f.mem.wr32(kLbUpMsg, 1u);
+            f.mem.wr32(kLbUpWparam, f.mem.rd32(kMsg + 8u));
+            f.mem.wr32(kLbUpLparam, f.mem.rd32(kMsg + 12u));
+        } else if (message == 0x0100u) {  // WM_KEYDOWN
+            f.mem.wr32(kKeyDownMsg, 1u);
+            f.mem.wr32(kKeyWparam, f.mem.rd32(kMsg + 8u));
+        } else if (message == 0x0101u) {  // WM_KEYUP
+            f.mem.wr32(kKeyUpMsg, 1u);
+            f.mem.wr32(kKeyUpWparam, f.mem.rd32(kMsg + 8u));
+        }
+        // DispatchMessageA(&msg)：真的进 guest 的 WndProc（引擎的事件锁存就走这条）
+        f.invoke("user32", "DispatchMessageA", {kMsg});
+        if (!pumpWndProcAll(f)) return false;
+    }
+
+    // 曾经按下 + 现在抬起 ⇒ 抬起发生在**按下之后**（click 跨帧的判据）。
+    if ((f.invoke("user32", "GetAsyncKeyState", {0x01u}) & 0x8000u) == 0 &&
+        f.mem.rd32(kDownSeen) != 0u) {
+        f.mem.wr32(kReleaseAfterDown, 1u);
+    }
+
+    f.mem.wr32(kRounds, f.mem.rd32(kRounds) + 1u);
+    return f.ok;
+}
+
+// 一轮 = 块边界的脚本投递 + 一次 guest 读点（= 解释器一轮的宿主可见效果）。
+bool roundOnce(lift_fixture::Bare& f, std::uint32_t win) {
+    f.tickInputScript();
+    return pollOnce(f, win);
+}
+
+// 一个"每 50 ms 采样一次"的 guest 输入消费者（原 `buildConsumerBody` 的宿主替身）：
+// 三个采样点都走真实 shim（采样计数只在 shim 里增长）。
+void sampleOnce(lift_fixture::Bare& f) {
+    if ((f.invoke("user32", "GetAsyncKeyState", {0x01u}) & 0x8000u) != 0)
+        f.mem.wr32(kDownSeenPolls, f.mem.rd32(kDownSeenPolls) + 1u);
+    if ((f.invoke("user32", "GetAsyncKeyState", {0x0Du}) & 0x8000u) != 0)
+        f.mem.wr32(kKeyDownSeenPolls, f.mem.rd32(kKeyDownSeenPolls) + 1u);
+    f.invoke("user32", "GetCursorPos", {kPoint});
+    f.mem.wr32(kPollCount, f.mem.rd32(kPollCount) + 1u);
+}
+
+void sleepMs(std::uint32_t ms) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(ms));
 }
 
 }  // namespace
@@ -564,36 +260,30 @@ int main() {
     LIFT_CHECK_EQ_U32(SDL_WasInit(SDL_INIT_VIDEO), 0u);
     LIFT_CHECK_EQ_U32(SDL_WasInit(SDL_INIT_AUDIO), 0u);
 
-    lift::Machine m;
+    lift_fixture::Bare f;
     std::string err;
     g_current_case = "setup";
-    LIFT_CHECK(m.initBare(&err));
-    LIFT_CHECK(m.prepareStack(&err));
-    lift::registerUser32WindowShims(m.shims());  // GetAsyncKeyState / PeekMessageA / ScreenToClient / DispatchMessageA
-    lift::registerUser32InputShims(m.shims());   // GetCursorPos
-    for (std::uint32_t id = 0; id < m.shims().all().size(); ++id) {
-        lift::ShimDef* d = const_cast<lift::ShimDef*>(m.shims().byId(id));
-        if (!d || !d->fn) continue;
-        d->stub_ea = kStubBase + id * 4u;
-        m.cache().installShim(d->stub_ea, d->id);
-    }
-    const std::uint32_t get_cursor = stubOf(m, "GetCursorPos");
-    const std::uint32_t screen_to_client = stubOf(m, "ScreenToClient");
-    const std::uint32_t get_async = stubOf(m, "GetAsyncKeyState");
-    const std::uint32_t peek = stubOf(m, "PeekMessageA");
-    const std::uint32_t dispatch = stubOf(m, "DispatchMessageA");
-    LIFT_CHECK_NE_U32(get_cursor, 0u);
-    LIFT_CHECK_NE_U32(screen_to_client, 0u);
-    LIFT_CHECK_NE_U32(get_async, 0u);
-    LIFT_CHECK_NE_U32(peek, 0u);
-    LIFT_CHECK_NE_U32(dispatch, 0u);
-    if (get_cursor == 0 || screen_to_client == 0 || get_async == 0 || peek == 0 || dispatch == 0) {
+    LIFT_CHECK(f.ok);
+    if (!f.ok) {
+        std::fprintf(stderr, "夹具初始化失败：%s\n", f.err.c_str());
         return lift_test::finish("input-injection");
     }
+    LIFT_CHECK(f.initSurfaces());   // Present 要 arena
+    f.initGuestCalls();             // DispatchMessageA 的 WndProc 回调（只铺帧，不执行 guest）
+    lift::registerUser32WindowShims(f.shims);  // GetAsyncKeyState / PeekMessageA / ScreenToClient / DispatchMessageA
+    lift::registerUser32InputShims(f.shims);   // GetCursorPos
+    // 观测槽 / MSG / POINT 必须落在已提交内存里（直调 shim 读写这些 EA）。
+    {
+        std::vector<std::uint8_t> zeros(kResBytes, 0u);
+        LIFT_CHECK(f.placeData(kRes, zeros.data(), zeros.size()));
+        LIFT_CHECK(f.placeData(kMsg, zeros.data(), 28u));
+        LIFT_CHECK(f.placeData(kPoint, zeros.data(), 8u));
+    }
+    LIFT_CHECK(f.ok);
 
     // ★ 非零窗口原点：注入给的是**客户区**坐标，`GetCursorPos` 必须返回屏幕坐标（+ 原点），
     //   而 `ScreenToClient` 必须把它减回注入坐标。
-    lift::WindowManager* wm = m.cpu().windows;
+    lift::WindowManager* wm = f.cpu.windows;
     LIFT_CHECK(wm != nullptr);
     if (wm == nullptr) return lift_test::finish("input-injection");
     const std::uint32_t class_atom = wm->registerClass("InputInjection", kProc, 0x10000000u);
@@ -603,24 +293,11 @@ int main() {
     LIFT_CHECK(wm->find(win) != nullptr);
     LIFT_CHECK_EQ_U32(wm->find(win) ? wm->find(win)->proc : 0u, kProc);  // WndProc 真的挂上了
 
-    std::vector<std::uint8_t> body;
-    std::vector<std::uint8_t> proc;
-    std::string aerr;
-    LIFT_CHECK(buildGuestBody(&body, get_cursor, screen_to_client, get_async, peek, dispatch, win, &aerr));
-    LIFT_CHECK(buildWndProc(&proc, &aerr));
-    if (body.empty() || proc.empty()) return lift_test::finish("input-injection");
-    LIFT_CHECK(m.placeCode(kCode, body.data(), body.size(), &err));
-    LIFT_CHECK(m.placeCode(kProc, proc.data(), proc.size(), &err));
-    std::vector<std::uint8_t> zeros(kResBytes, 0u);
-    LIFT_CHECK(m.placeData(kRes, zeros.data(), kResBytes, &err));
-    LIFT_CHECK(m.placeData(kMsg, zeros.data(), 28u, &err));
-    LIFT_CHECK(m.placeData(kPoint, zeros.data(), 8u, &err));
-
     lift::SurfaceFormat fmt;
     fmt.bpp = 32;
-    const std::uint32_t surf = m.surfaces().create(4, 3, fmt);
+    const std::uint32_t surf = f.surfaces().create(4, 3, fmt);
     LIFT_CHECK_NE_U32(surf, 0u);
-    lift::GuestSurface* gs = m.surfaces().find(surf);
+    lift::GuestSurface* gs = f.surfaces().find(surf);
     LIFT_CHECK(gs != nullptr);
     if (gs == nullptr) return lift_test::finish("input-injection");
 
@@ -636,113 +313,38 @@ int main() {
     }
 
     // =================================================================================
-    // ⑪ 运行摘要的 `present-tail`：埋点必须在 **Present 那一刻**，门必须是 **per-run 差分**
-    // =================================================================================
-    // ★ 用**自己的一台** Machine（`m2`）：`frameCount() == 0` 起点 ⇒ `last_frame == 1` 是确定的，
-    //   而不是"当前值"；也不会把下面既有用例的前置条件（`script-frame` 要求"还没 Present 过"）打歪。
-    // 判据（红了意味着什么）：
-    //   ① run 内真的走了一次汇点（`presenter().present(...)`，与 D3D9 / DDraw 同一条路径）⇒
-    //      `any` 真 / `last_frame == 1` / `insns_at_last_present` **精确等于** shim 里记下的
-    //      `cpu.insns`（⛔ 不是 `> 0` —— "章取自 run 收口那一刻" / "字段接错"只有这条会红）/
-    //      `tail_insns == r.insns − 记下的值`；
-    //   ② **同一台 Machine 的第二轮 run 不 Present** ⇒ `any == false`（门 = frameCount **差分**，
-    //      ⛔ 不是 `!= 0`：否则第二轮会拿第一轮留下的章继续打）。
-    g_current_case = "present-tail-stamp";
-    {
-        lift::Machine m2;
-        std::string e2;
-        LIFT_CHECK(m2.initBare(&e2));
-        LIFT_CHECK(m2.prepareStack(&e2));
-        const std::uint32_t surf2 = m2.surfaces().create(4, 3, fmt);
-        LIFT_CHECK_NE_U32(surf2, 0u);
-        LIFT_CHECK(m2.surfaces().find(surf2) != nullptr);
-        if (m2.surfaces().find(surf2) == nullptr) return lift_test::finish("input-injection");
-        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(m2.presenter().frameCount()), 0u);  // 起点：一帧都没 Present
-
-        // 登记夹具 shim（与 `tests/profile_window.cpp` 的 attach() 同形：add → 拿 stub_ea → installShim）。
-        m2.shims().add("test", "PresentAtBoundary", lift::Conv::Stdcall, 0, &presentAtBoundary);
-        lift::ShimDef* present_def = m2.shims().findMutable("test", "PresentAtBoundary");
-        LIFT_CHECK(present_def != nullptr);
-        if (present_def == nullptr) return lift_test::finish("input-injection");
-        present_def->stub_ea = kStubBase + present_def->id * 4u;
-        m2.cache().installShim(present_def->stub_ea, present_def->id);
-        const std::uint32_t present_stub = present_def->stub_ea;
-
-        std::vector<std::uint8_t> tailbody;
-        LIFT_CHECK(buildPresentBoundaryBody(&tailbody, present_stub, &aerr));
-        if (tailbody.empty()) return lift_test::finish("input-injection");
-        LIFT_CHECK(m2.placeCode(kPresentTail, tailbody.data(), tailbody.size(), &e2));
-        g_present_surface = surf2;
-
-        lift::RunOptions opt;
-        opt.until_ea = kSentinel;
-        opt.time_limit_sec = 60.0;  // 兜底：⛔ 守卫不许挂死
-        m2.cpu().eip = kPresentTail;
-        m2.cpu().esp() = m2.layout().stack_top - 4u;
-        m2.mem().wr32(m2.cpu().esp(), kSentinel);
-        const lift::RunResult r1 = m2.run(opt);
-        LIFT_CHECK(!g_present_failed);                                     // shim 真的拿到了 Machine / surface
-        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(g_present_calls), 1);  // 只调了一次汇点
-        LIFT_CHECK(r1.reason == lift::StopReason::UntilEa);
-        LIFT_CHECK(r1.present_tail.any);                                   // ① 本轮 ≥1 次 Present
-        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(r1.present_tail.last_frame), 1);  // 跨 run 累计帧号
-        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(r1.present_tail.insns_at_last_present),
-                          static_cast<std::int64_t>(g_present_insns));  // ★ 精确相等
-        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(r1.present_tail.tail_insns),
-                          static_cast<std::int64_t>(r1.insns - g_present_insns));  // 恒等式
-        LIFT_CHECK(g_present_insns > 0u);             // 章不是"静默 0"（没注入 insns 源就会是 0）
-        LIFT_CHECK(r1.present_tail.tail_insns > 0u);  // Present 之后还有两条 mov + ret
-
-        // ② 同一台 Machine 的第二轮：**一次也不 Present** ⇒ 门必须是差分。
-        g_present_armed = false;
-        m2.cpu().eip = kPresentTail;
-        m2.cpu().esp() = m2.layout().stack_top - 4u;
-        m2.mem().wr32(m2.cpu().esp(), kSentinel);
-        const lift::RunResult r2 = m2.run(opt);
-        g_present_armed = true;
-        LIFT_CHECK(r2.reason == lift::StopReason::UntilEa);
-        LIFT_CHECK(!r2.present_tail.any);  // ⛔ 第二轮不许拿第一轮留下的章继续打
-        std::printf("present-tail-stamp: 第一轮 last_frame=%llu insns_at_last_present=%llu tail_insns=%llu；"
-                    "第二轮 any=%d\n",
-                    (unsigned long long)r1.present_tail.last_frame,
-                    (unsigned long long)r1.present_tail.insns_at_last_present,
-                    (unsigned long long)r1.present_tail.tail_insns, r2.present_tail.any ? 1 : 0);
-    }
-    // `~Machine` 把进程级 "active machine" 清空 ⇒ 恢复成主夹具那台（fault 诊断读它）。
-    lift::setActiveMachine(&m);
-
-    // =================================================================================
     // ① `at guest_ms`：headless 时间线（不 Present、不建 SDL 视频）⇒ guest 看到按键 / 光标 / 消息
     // =================================================================================
     g_current_case = "script-guest-ms";
     {
         // ★ 时钟唯一档 = 墙钟 ⇒ guest_ms 是**宿主单调毫秒**（不是从 0 起算的虚拟时间）
         //   ⇒ 触发时刻必须相对"现在"写（⛔ 不写死 `at guest_ms 3`：那在过去 ⇒ 永不触发）。
-        const std::uint64_t base_ms = m.clock().nowMs();
+        const std::uint64_t base_ms = f.clock.nowMs();
+        // ★ 直调版每一轮是宿主毫秒级（原解释器一轮是微秒级）⇒ `wait` 用 60 ms，保证
+        //   mouse_down / key_down / key_up / mouse_up 各自落在**不同轮**里（中间有 guest 读点）。
         const std::string script =
             "# 注入通道自检（pure CTest）\n"
             "at guest_ms " + std::to_string(base_ms + 3ull) + "\n"
             "mouse_move 812 622\n"
-            "wait 1 ms\n"
+            "wait 60 ms\n"
             "mouse_down\n"
-            "wait 2 ms\n"
+            "wait 60 ms\n"
             "key_down 0x0D\n"
-            "wait 1 ms\n"
+            "wait 60 ms\n"
             "key_up 0x0D\n"
-            "wait 2 ms\n"
+            "wait 60 ms\n"
             "mouse_up\n"
-            "wait 1 ms\n"
+            "wait 60 ms\n"
             "quit\n";
-        LIFT_CHECK(m.inputScript().loadText(script, "inline:guest-ms", &err));
-        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(m.inputScript().actionCount()), 11u);
+        LIFT_CHECK(f.inputScript().loadText(script, "inline:guest-ms", &err));
+        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(f.inputScript().actionCount()), 11u);
         drainMessages(*wm);
-        resetObservation(m);
+        resetObservation(f);
 
         bool checked_priority = false;
         int rounds = 0;
         for (; rounds < 40000; ++rounds) {
-            if (m.inputScript().quitRequested()) break;
-            if (!runOneRound(m)) {
+            if (!roundOnce(f, win)) {
                 LIFT_CHECK(false);
                 break;
             }
@@ -774,10 +376,12 @@ int main() {
                 LIFT_CHECK_EQ_I64(ay, cy);
                 g_current_case = "script-guest-ms";
             }
+            if (f.inputScript().quitRequested()) break;
+            sleepMs(1u);
         }
-        LIFT_CHECK(m.inputScript().quitRequested());
-        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(m.inputScript().appliedCount()),
-                          static_cast<std::int64_t>(m.inputScript().actionCount()));
+        LIFT_CHECK(f.inputScript().quitRequested());
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.inputScript().appliedCount()),
+                          static_cast<std::int64_t>(f.inputScript().actionCount()));
         LIFT_CHECK(checked_priority);  // 按下确实被观察到过（否则下面那些断言没意义）
         // 结束时键 / 按钮都已抬起（脚本自己 mouse_up / key_up）；所有权交还 OS。
         LIFT_CHECK(!wm->keyDown(0x01u));
@@ -785,36 +389,36 @@ int main() {
         LIFT_CHECK_EQ_U32(wm->mouseButtons(), 0u);
         LIFT_CHECK(!wm->programDriving());
 
-        // guest 侧观测
-        LIFT_CHECK_EQ_U32(m.mem().rd32(kLastX), static_cast<std::uint32_t>(kClickX + kWinX));
-        LIFT_CHECK_EQ_U32(m.mem().rd32(kLastY), static_cast<std::uint32_t>(kClickY + kWinY));
-        LIFT_CHECK_EQ_U32(m.mem().rd32(kClientX), static_cast<std::uint32_t>(kClickX));
-        LIFT_CHECK_EQ_U32(m.mem().rd32(kClientY), static_cast<std::uint32_t>(kClickY));
-        LIFT_CHECK_EQ_U32(m.mem().rd32(kDownSeen), 1u);   // GetAsyncKeyState(1) == 0x8000
-        LIFT_CHECK_EQ_U32(m.mem().rd32(kKeySeen), 1u);    // GetAsyncKeyState(0x0D) == 0x8000
-        LIFT_CHECK_EQ_U32(m.mem().rd32(kLbDownMsg), 1u);  // PeekMessageA 取到 WM_LBUTTONDOWN
-        LIFT_CHECK_EQ_U32(m.mem().rd32(kLbUpMsg), 1u);    // … 与 WM_LBUTTONUP
-        LIFT_CHECK_EQ_U32(m.mem().rd32(kKeyDownMsg), 1u); // … 与 WM_KEYDOWN
-        LIFT_CHECK_EQ_U32(m.mem().rd32(kKeyUpMsg), 1u);   // … 与 WM_KEYUP
-        LIFT_CHECK_EQ_U32(m.mem().rd32(kMsgWparam) & 0xFFFFu, 0x0001u);  // MK_LBUTTON
-        LIFT_CHECK_EQ_U32(m.mem().rd32(kMsgLparam),
+        // guest 侧观测（同一批 shim 直调 → 同一批槽）
+        LIFT_CHECK_EQ_U32(f.mem.rd32(kLastX), static_cast<std::uint32_t>(kClickX + kWinX));
+        LIFT_CHECK_EQ_U32(f.mem.rd32(kLastY), static_cast<std::uint32_t>(kClickY + kWinY));
+        LIFT_CHECK_EQ_U32(f.mem.rd32(kClientX), static_cast<std::uint32_t>(kClickX));
+        LIFT_CHECK_EQ_U32(f.mem.rd32(kClientY), static_cast<std::uint32_t>(kClickY));
+        LIFT_CHECK_EQ_U32(f.mem.rd32(kDownSeen), 1u);   // GetAsyncKeyState(1) == 0x8000
+        LIFT_CHECK_EQ_U32(f.mem.rd32(kKeySeen), 1u);    // GetAsyncKeyState(0x0D) == 0x8000
+        LIFT_CHECK_EQ_U32(f.mem.rd32(kLbDownMsg), 1u);  // PeekMessageA 取到 WM_LBUTTONDOWN
+        LIFT_CHECK_EQ_U32(f.mem.rd32(kLbUpMsg), 1u);    // … 与 WM_LBUTTONUP
+        LIFT_CHECK_EQ_U32(f.mem.rd32(kKeyDownMsg), 1u); // … 与 WM_KEYDOWN
+        LIFT_CHECK_EQ_U32(f.mem.rd32(kKeyUpMsg), 1u);   // … 与 WM_KEYUP
+        LIFT_CHECK_EQ_U32(f.mem.rd32(kMsgWparam) & 0xFFFFu, 0x0001u);  // MK_LBUTTON
+        LIFT_CHECK_EQ_U32(f.mem.rd32(kMsgLparam),
                           (static_cast<std::uint32_t>(kClickY) << 16) | static_cast<std::uint32_t>(kClickX));
-        LIFT_CHECK_EQ_U32(m.mem().rd32(kKeyWparam), 0x0Du);
+        LIFT_CHECK_EQ_U32(f.mem.rd32(kKeyWparam), 0x0Du);
         // 抬起消息的 payload：按钮位已清、坐标仍是同一处；键码仍是同一个 VK。
-        LIFT_CHECK_EQ_U32(m.mem().rd32(kLbUpWparam), 0u);
-        LIFT_CHECK_EQ_U32(m.mem().rd32(kLbUpLparam),
+        LIFT_CHECK_EQ_U32(f.mem.rd32(kLbUpWparam), 0u);
+        LIFT_CHECK_EQ_U32(f.mem.rd32(kLbUpLparam),
                           (static_cast<std::uint32_t>(kClickY) << 16) | static_cast<std::uint32_t>(kClickX));
-        LIFT_CHECK_EQ_U32(m.mem().rd32(kKeyUpWparam), 0x0Du);
-        LIFT_CHECK_EQ_U32(m.mem().rd32(kReleaseAfterDown), 1u);
-        LIFT_CHECK_EQ_U32(m.mem().rd32(kDispatchLbDown), 1u);                 // 真的进了 WndProc
-        LIFT_CHECK_EQ_U32(m.mem().rd32(kDispatchLbWparam) & 0x0001u, 0x0001u);
-        LIFT_CHECK_EQ_U32(m.mem().rd32(kDispatchKeyDown), 1u);                // 键盘消息也进了 WndProc
-        LIFT_CHECK_EQ_U32(m.mem().rd32(kDispatchKeyWparam), 0x0Du);
-        LIFT_CHECK(m.mem().rd32(kRounds) > 1u);
+        LIFT_CHECK_EQ_U32(f.mem.rd32(kKeyUpWparam), 0x0Du);
+        LIFT_CHECK_EQ_U32(f.mem.rd32(kReleaseAfterDown), 1u);
+        LIFT_CHECK_EQ_U32(f.mem.rd32(kDispatchLbDown), 1u);                 // 真的进了 WndProc
+        LIFT_CHECK_EQ_U32(f.mem.rd32(kDispatchLbWparam) & 0x0001u, 0x0001u);
+        LIFT_CHECK_EQ_U32(f.mem.rd32(kDispatchKeyDown), 1u);                // 键盘消息也进了 WndProc
+        LIFT_CHECK_EQ_U32(f.mem.rd32(kDispatchKeyWparam), 0x0Du);
+        LIFT_CHECK(f.mem.rd32(kRounds) > 1u);
         // ★ 跑到这里进程仍未初始化 SDL（注入不靠 SDL 事件泵）。
         LIFT_CHECK_EQ_U32(SDL_WasInit(SDL_INIT_VIDEO), 0u);
         LIFT_CHECK_EQ_U32(SDL_WasInit(SDL_INIT_AUDIO), 0u);
-        std::printf("script-guest-ms: %d 轮，%zu 条动作全部应用\n", rounds, m.inputScript().actionCount());
+        std::printf("script-guest-ms: %d 轮，%zu 条动作全部应用\n", rounds, f.inputScript().actionCount());
     }
 
     // =================================================================================
@@ -827,17 +431,17 @@ int main() {
             "click 100 200 hold 1\n"
             "wait 3 frames\n"
             "quit\n";
-        LIFT_CHECK(m.inputScript().loadText(script, "inline:frame", &err));
-        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(m.inputScript().actionCount()), 3u);
+        LIFT_CHECK(f.inputScript().loadText(script, "inline:frame", &err));
+        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(f.inputScript().actionCount()), 3u);
         drainMessages(*wm);
-        resetObservation(m);
+        resetObservation(f);
         wm->setCursorPos(0, 0);  // 观测起点（guest 自己的 API；不改所有权）
 
         // 还没有 Present 过任何一帧 ⇒ `at frame 1` 不触发。
-        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(m.presenter().frameCount()), 0u);
-        LIFT_CHECK(runOneRound(m));
-        LIFT_CHECK_EQ_U32(m.mem().rd32(kRounds), 1u);
-        LIFT_CHECK(!m.inputScript().quitRequested());
+        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(f.presenter().frameCount()), 0u);
+        LIFT_CHECK(roundOnce(f, win));
+        LIFT_CHECK_EQ_U32(f.mem.rd32(kRounds), 1u);
+        LIFT_CHECK(!f.inputScript().quitRequested());
         LIFT_CHECK(!wm->keyDown(0x01u));  // 没有提前按下
         {
             int cx = 0;
@@ -848,9 +452,9 @@ int main() {
         }
 
         // Present 第 1 帧 ⇒ 下一次块边界应用 move + down（up 排到第 2 帧）。
-        LIFT_CHECK(m.presenter().present(m.surfaces(), *gs, "", &err));
-        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(m.presenter().frameCount()), 1u);
-        LIFT_CHECK(runOneRound(m));
+        LIFT_CHECK(f.presenter().present(f.surfaces(), *gs, "", &err));
+        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(f.presenter().frameCount()), 1u);
+        LIFT_CHECK(roundOnce(f, win));
         LIFT_CHECK(wm->keyDown(0x01u));
         {
             int cx = 0;
@@ -861,26 +465,26 @@ int main() {
         }
 
         // Present 第 2 帧 ⇒ click 的抬起到期。
-        LIFT_CHECK(m.presenter().present(m.surfaces(), *gs, "", &err));
-        LIFT_CHECK(runOneRound(m));
+        LIFT_CHECK(f.presenter().present(f.surfaces(), *gs, "", &err));
+        LIFT_CHECK(roundOnce(f, win));
         LIFT_CHECK(!wm->keyDown(0x01u));
 
         // Present 第 3 / 4 帧 ⇒ `wait 3 frames` 的 quit 到期（1 + 3 = 4）。
-        LIFT_CHECK(m.presenter().present(m.surfaces(), *gs, "", &err));
-        LIFT_CHECK(runOneRound(m));
-        LIFT_CHECK(!m.inputScript().quitRequested());
-        LIFT_CHECK(m.presenter().present(m.surfaces(), *gs, "", &err));
-        LIFT_CHECK(runOneRound(m));
-        LIFT_CHECK(m.inputScript().quitRequested());
+        LIFT_CHECK(f.presenter().present(f.surfaces(), *gs, "", &err));
+        LIFT_CHECK(roundOnce(f, win));
+        LIFT_CHECK(!f.inputScript().quitRequested());
+        LIFT_CHECK(f.presenter().present(f.surfaces(), *gs, "", &err));
+        LIFT_CHECK(roundOnce(f, win));
+        LIFT_CHECK(f.inputScript().quitRequested());
 
-        LIFT_CHECK_EQ_U32(m.mem().rd32(kLastX), static_cast<std::uint32_t>(100 + kWinX));
-        LIFT_CHECK_EQ_U32(m.mem().rd32(kLastY), static_cast<std::uint32_t>(200 + kWinY));
-        LIFT_CHECK_EQ_U32(m.mem().rd32(kDownSeen), 1u);
-        LIFT_CHECK_EQ_U32(m.mem().rd32(kLbDownMsg), 1u);
-        LIFT_CHECK_EQ_U32(m.mem().rd32(kLbUpMsg), 1u);
-        LIFT_CHECK_EQ_U32(m.mem().rd32(kReleaseAfterDown), 1u);  // 跨帧：按下之后才看到抬起
-        LIFT_CHECK_EQ_U32(m.mem().rd32(kDispatchLbDown), 1u);
-        LIFT_CHECK(!wm->programDriving());                       // 脚本结束后租约已交还 OS
+        LIFT_CHECK_EQ_U32(f.mem.rd32(kLastX), static_cast<std::uint32_t>(100 + kWinX));
+        LIFT_CHECK_EQ_U32(f.mem.rd32(kLastY), static_cast<std::uint32_t>(200 + kWinY));
+        LIFT_CHECK_EQ_U32(f.mem.rd32(kDownSeen), 1u);
+        LIFT_CHECK_EQ_U32(f.mem.rd32(kLbDownMsg), 1u);
+        LIFT_CHECK_EQ_U32(f.mem.rd32(kLbUpMsg), 1u);
+        LIFT_CHECK_EQ_U32(f.mem.rd32(kReleaseAfterDown), 1u);  // 跨帧：按下之后才看到抬起
+        LIFT_CHECK_EQ_U32(f.mem.rd32(kDispatchLbDown), 1u);
+        LIFT_CHECK(!wm->programDriving());                     // 脚本结束后租约已交还 OS
         LIFT_CHECK_EQ_U32(wm->mouseButtons(), 0u);
     }
 
@@ -892,31 +496,30 @@ int main() {
         wm->clearKeys();
         wm->setCursorPos(0, 0);
         drainMessages(*wm);
-        resetObservation(m);
-        const std::string script = "at frame " + std::to_string(nextFrame(m)) +
+        resetObservation(f);
+        const std::string script = "at frame " + std::to_string(nextFrame(f)) +
                                    "\nmouse_move 50 60\nmouse_down\nkey_down 0x0D\nquit\n";
-        LIFT_CHECK(m.inputScript().loadText(script, "inline:finish", &err));
-        LIFT_CHECK(m.presenter().present(m.surfaces(), *gs, "", &err));
-        LIFT_CHECK(runOneRound(m));
-        LIFT_CHECK(m.inputScript().quitRequested());
+        LIFT_CHECK(f.inputScript().loadText(script, "inline:finish", &err));
+        LIFT_CHECK(f.presenter().present(f.surfaces(), *gs, "", &err));
+        LIFT_CHECK(roundOnce(f, win));
+        LIFT_CHECK(f.inputScript().quitRequested());
         // quit 收口：脚本按下的左键 / Enter 必须已被抬起（状态 + 消息）。
         LIFT_CHECK(!wm->keyDown(0x01u));
         LIFT_CHECK(!wm->keyDown(0x0Du));
         LIFT_CHECK_EQ_U32(wm->mouseButtons(), 0u);
-        // ★ `quit` 之后 `Machine::run` 会立刻停（脚本还在 quitRequested 状态）⇒ 要让 guest 把补发的
-        //   WM_LBUTTONUP / WM_KEYUP 取走，先把脚本卸掉再跑几轮。
-        m.inputScript().clear();
-        for (int i = 0; i < 12 && (m.mem().rd32(kLbUpMsg) == 0u || m.mem().rd32(kKeyUpMsg) == 0u); ++i) {
-            LIFT_CHECK(runOneRound(m));
+        // 脚本卸掉后跑几轮，让 guest 读点把补发的 WM_LBUTTONUP / WM_KEYUP 取走。
+        f.inputScript().clear();
+        for (int i = 0; i < 12 && (f.mem.rd32(kLbUpMsg) == 0u || f.mem.rd32(kKeyUpMsg) == 0u); ++i) {
+            LIFT_CHECK(roundOnce(f, win));
         }
-        LIFT_CHECK_EQ_U32(m.mem().rd32(kLbUpMsg), 1u);
-        LIFT_CHECK_EQ_U32(m.mem().rd32(kKeyUpMsg), 1u);
+        LIFT_CHECK_EQ_U32(f.mem.rd32(kLbUpMsg), 1u);
+        LIFT_CHECK_EQ_U32(f.mem.rd32(kKeyUpMsg), 1u);
         // ★ S4：收口的 up 由 `input::releaseProgram` **逐条**投影（`O==Program` 的鼠标键 + 键），
         //   wParam / lParam 从设备**写后回读**：按钮位图已清、抬起坐标 = 设备当前位置（50,60），
         //   最后一条 WM_KEYUP 是 0x0D（⛔ 没有把 VK_LBUTTON 也投影成 WM_KEYUP）。
-        LIFT_CHECK_EQ_U32(m.mem().rd32(kLbUpWparam), 0u);
-        LIFT_CHECK_EQ_U32(m.mem().rd32(kLbUpLparam), (60u << 16) | 50u);
-        LIFT_CHECK_EQ_U32(m.mem().rd32(kKeyUpWparam), 0x0Du);
+        LIFT_CHECK_EQ_U32(f.mem.rd32(kLbUpWparam), 0u);
+        LIFT_CHECK_EQ_U32(f.mem.rd32(kLbUpLparam), (60u << 16) | 50u);
+        LIFT_CHECK_EQ_U32(f.mem.rd32(kKeyUpWparam), 0x0Du);
         LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(wm->programHeldLevels().size()), 0);
     }
 
@@ -927,17 +530,17 @@ int main() {
     {
         wm->clearKeys();
         wm->setCursorPos(0, 0);
-        resetObservation(m);
+        resetObservation(f);
         // 真人按下左键（OS 来源）
         LIFT_CHECK(lift::input::mouseButton(*wm, 10, 10, lift::MouseButton::Left, true,
                                             lift::InputSource::Os, 0u));
         LIFT_CHECK(wm->keyDown(0x01u));
         LIFT_CHECK_EQ_U32(wm->mouseButtons(), lift::input::kMkLButton);
-        const std::string script = "at frame " + std::to_string(nextFrame(m)) +
+        const std::string script = "at frame " + std::to_string(nextFrame(f)) +
                                    "\nmouse_move 300 400\nwait 5 frames\nquit\n";
-        LIFT_CHECK(m.inputScript().loadText(script, "inline:osup", &err));
-        LIFT_CHECK(m.presenter().present(m.surfaces(), *gs, "", &err));
-        LIFT_CHECK(runOneRound(m));
+        LIFT_CHECK(f.inputScript().loadText(script, "inline:osup", &err));
+        LIFT_CHECK(f.presenter().present(f.surfaces(), *gs, "", &err));
+        LIFT_CHECK(roundOnce(f, win));
         LIFT_CHECK(wm->programDriving());
         // OS 的按下在 Program 持租约时被拒（消息与 GetCursorPos 不能两套话；§3.2 #5）……
         LIFT_CHECK(!lift::input::mouseButton(*wm, 10, 10, lift::MouseButton::Left, true,
@@ -975,7 +578,7 @@ int main() {
 
     // =================================================================================
     // ④' S4 单一租约 + 电平转移投影（设计 §3.2 / §4.4 的五条子用例）
-    //   每条用例只需要一台设备 + 一个窗口（⛔ 不依赖 `Machine` / SDL / 帧）。
+    //   每条用例只需要一台设备 + 一个窗口（⛔ 不依赖 `Bare` / SDL / 帧）。
     // =================================================================================
 
     // ---- ④'-1 `orphan-up`：OS down → Program move（取得租约）→ OS up ⇒ 恰好一条 up（#10）；
@@ -1356,24 +959,24 @@ int main() {
         wm->clearKeys();
         wm->setCursorPos(0, 0);
         drainMessages(*wm);
-        resetObservation(m);
-        const std::uint64_t f = nextFrame(m);
-        const std::string script = "at frame " + std::to_string(f) +
-                                   "\nclick 100 200 hold 1\nat frame " + std::to_string(f + 1) +
+        resetObservation(f);
+        const std::uint64_t fr = nextFrame(f);
+        const std::string script = "at frame " + std::to_string(fr) +
+                                   "\nclick 100 200 hold 1\nat frame " + std::to_string(fr + 1) +
                                    "\nmouse_down\nwait 1 frames\nquit\n";
-        LIFT_CHECK(m.inputScript().loadText(script, "inline:order", &err));
-        LIFT_CHECK(m.presenter().present(m.surfaces(), *gs, "", &err));  // frame f
-        for (int i = 0; i < 4; ++i) LIFT_CHECK(runOneRound(m));
+        LIFT_CHECK(f.inputScript().loadText(script, "inline:order", &err));
+        LIFT_CHECK(f.presenter().present(f.surfaces(), *gs, "", &err));  // frame fr
+        for (int i = 0; i < 4; ++i) LIFT_CHECK(roundOnce(f, win));
         LIFT_CHECK(wm->keyDown(0x01u));  // click 按下
-        LIFT_CHECK(m.presenter().present(m.surfaces(), *gs, "", &err));  // frame f+1
-        for (int i = 0; i < 8; ++i) LIFT_CHECK(runOneRound(m));
+        LIFT_CHECK(f.presenter().present(f.surfaces(), *gs, "", &err));  // frame fr+1
+        for (int i = 0; i < 8; ++i) LIFT_CHECK(roundOnce(f, win));
         // 同一帧里 click 的 up 先落地，显式 mouse_down 后落地 ⇒ 最终仍是按下。
         LIFT_CHECK(wm->keyDown(0x01u));
-        LIFT_CHECK_EQ_U32(m.mem().rd32(kLbDownMsg), 1u);
-        LIFT_CHECK_EQ_U32(m.mem().rd32(kLbUpMsg), 1u);
-        LIFT_CHECK(m.presenter().present(m.surfaces(), *gs, "", &err));  // frame f+2
-        LIFT_CHECK(runOneRound(m));
-        LIFT_CHECK(m.inputScript().quitRequested());
+        LIFT_CHECK_EQ_U32(f.mem.rd32(kLbDownMsg), 1u);
+        LIFT_CHECK_EQ_U32(f.mem.rd32(kLbUpMsg), 1u);
+        LIFT_CHECK(f.presenter().present(f.surfaces(), *gs, "", &err));  // frame fr+2
+        LIFT_CHECK(roundOnce(f, win));
+        LIFT_CHECK(f.inputScript().quitRequested());
         LIFT_CHECK(!wm->keyDown(0x01u));
     }
 
@@ -1385,28 +988,28 @@ int main() {
         wm->clearKeys();
         wm->setCursorPos(0, 0);
         drainMessages(*wm);
-        resetObservation(m);
-        const std::uint64_t f = nextFrame(m);
-        const std::string hold = "at frame " + std::to_string(f) +
+        resetObservation(f);
+        const std::uint64_t fr = nextFrame(f);
+        const std::string hold = "at frame " + std::to_string(fr) +
                                  "\nmouse_move 70 80\nmouse_down\nkey_down 0x0D\nwait 5 frames\n";
-        LIFT_CHECK(m.inputScript().loadText(hold, "inline:hold", &err));
-        LIFT_CHECK(m.presenter().present(m.surfaces(), *gs, "", &err));
-        LIFT_CHECK(runOneRound(m));
+        LIFT_CHECK(f.inputScript().loadText(hold, "inline:hold", &err));
+        LIFT_CHECK(f.presenter().present(f.surfaces(), *gs, "", &err));
+        LIFT_CHECK(roundOnce(f, win));
         LIFT_CHECK(wm->keyDown(0x01u));
         LIFT_CHECK(wm->keyDown(0x0Du));
         // 换脚本：旧脚本仍按着的输入必须被抬起并交还所有权。
-        m.inputScript().abandon(*wm, 0u);
+        f.inputScript().abandon(*wm, 0u);
         LIFT_CHECK(!wm->keyDown(0x01u));
         LIFT_CHECK(!wm->keyDown(0x0Du));
         LIFT_CHECK_EQ_U32(wm->mouseButtons(), 0u);
         LIFT_CHECK(!wm->programDriving());
-        LIFT_CHECK(!m.inputScript().active());
+        LIFT_CHECK(!f.inputScript().active());
     }
 
     // =================================================================================
     // ⑦ `input-injection/click-spans-sample`：一次 `click` 的 down 与 up 之间**至少跨过一个
     //    guest 采样点**（且 up 的时刻 ≥ 那个采样点 + 一个采样周期）。
-    // ★ 夹具：一个**每 50 ms guest 时间采样一次**的伪造消费者（= 实测房间的 20 Hz）。
+    // ★ 夹具：一个**每 50 ms 采样一次**的输入消费者（= 实测房间的 20 Hz；真实 shim 采样）。
     //   红了意味着：`click` 又退回"同一 tick 内 down+up"⇒ 按下被漏掉（用户实测的那个 bug）。
     // =================================================================================
     g_current_case = "input-injection/click-spans-sample";
@@ -1414,69 +1017,59 @@ int main() {
         wm->clearKeys();
         wm->setCursorPos(0, 0);
         drainMessages(*wm);
-        resetObservation(m);
-        std::vector<std::uint8_t> consumer;
-        LIFT_CHECK(buildConsumerBody(&consumer, get_cursor, get_async, kSampleBurn, &aerr));
-        if (consumer.empty()) {
-            LIFT_CHECK(false);
-        } else {
-            LIFT_CHECK(m.placeCode(kConsumer, consumer.data(), consumer.size(), &err));
-            // ★ 虚拟时钟是**累计**的（前面几段用例已经跑掉一大截）⇒ 触发时刻按"现在 + 偏移"写，
-            //   ⛔ 不要写死 `at guest_ms 100`（那在过去 ⇒ 第一个 tick 就触发）。
-            const std::uint64_t base_ms = m.clock().nowMs();
-            const std::string script =
-                "# 伪造 50 ms 周期的 guest 输入消费者：一次 click 必须跨过它的采样点\n"
-                "at guest_ms " + std::to_string(base_ms + 120ull) + "\n"
-                "click 300 400\n"
-                "at guest_ms " + std::to_string(base_ms + 900ull) + "\n"
-                "quit\n";
-            LIFT_CHECK(m.inputScript().loadText(script, "inline:click-spans-sample", &err));
-            const std::uint64_t samples_before = wm->inputSampleCount();
-            m.cpu().eip = kConsumer;
-            // 每块 500k 条 = 50 ms guest 时间；脚本到 900 ms 就 quit ⇒ 20 块足够，40 块是兜底。
-            bool stopped = false;
-            for (int chunk = 0; chunk < 40; ++chunk) {
-                if (!runChunk(m, 500000ull)) {
-                    LIFT_CHECK(false);
-                    break;
-                }
-                if (m.inputScript().quitRequested()) {
-                    stopped = true;
-                    break;
-                }
+        resetObservation(f);
+        // ★ 时钟是宿主单调毫秒 ⇒ 触发时刻按"现在 + 偏移"写（⛔ 不写死绝对值）。
+        const std::uint64_t base_ms = f.clock.nowMs();
+        const std::string script =
+            "# 伪造 50 ms 周期的 guest 输入消费者：一次 click 必须跨过它的采样点\n"
+            "at guest_ms " + std::to_string(base_ms + 120ull) + "\n"
+            "click 300 400\n"
+            "at guest_ms " + std::to_string(base_ms + 900ull) + "\n"
+            "quit\n";
+        LIFT_CHECK(f.inputScript().loadText(script, "inline:click-spans-sample", &err));
+        const std::uint64_t samples_before = wm->inputSampleCount();
+        bool stopped = false;
+        // ~900 ms / 50 ms ⇒ 20 个采样点；40 轮是兜底。
+        for (int i = 0; i < 40; ++i) {
+            f.tickInputScript();
+            sampleOnce(f);
+            if (f.inputScript().quitRequested()) {
+                stopped = true;
+                break;
             }
-            LIFT_CHECK(stopped);
-            LIFT_CHECK(m.inputScript().quitRequested());
-            const lift::InputScript::ReleaseStats& rs = m.inputScript().releaseStats();
-            const lift::InputScript::ReleaseInfo& lr = m.inputScript().lastRelease();
-            LIFT_CHECK(lr.valid);
-            LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(rs.releases), 1);
-            LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(rs.auto_releases), 1);   // 走的是自动 hold
-            LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(rs.explicit_releases), 0);
-            LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(rs.bounded_no_sample), 0);
-            LIFT_CHECK(lr.auto_hold);
-            // ① down 与 up 之间至少跨过一个采样点（计数 +1）
-            LIFT_CHECK(lr.release_samples > lr.press_samples);
-            LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(lr.release_samples - lr.press_samples),
-                              static_cast<std::int64_t>(rs.waited_samples_max));
-            // ② up 的时刻 ≥ 那个采样点 + 一个采样周期（夹具周期 = 50 ms ⇒ 40 ms 留测量余量）
-            LIFT_CHECK(lr.observe_ms >= lr.press_ms);
-            LIFT_CHECK(lr.release_ms >= lr.observe_ms);
-            LIFT_CHECK(lr.release_ms - lr.observe_ms >= 40);
-            LIFT_CHECK(lr.release_ms > lr.press_ms);
-            // ③ guest 侧**真的看见了按下**（这才是"没漏"的判据，不是"我们等了"）
-            LIFT_CHECK(m.mem().rd32(kDownSeenPolls) >= 1u);
-            LIFT_CHECK(m.mem().rd32(kPollCount) >= 3u);
-            LIFT_CHECK(wm->inputSampleCount() > samples_before);
-            LIFT_CHECK_EQ_U32(wm->mouseButtons(), 0u);  // 已抬起
-            LIFT_CHECK(!wm->keyDown(0x01u));
-            std::printf("click-spans-sample: polls=%u down-seen=%u press_samples=%llu release_samples=%llu "
-                        "hold_ms=%llu post_sample_ms=%llu\n",
-                        m.mem().rd32(kPollCount), m.mem().rd32(kDownSeenPolls),
-                        (unsigned long long)lr.press_samples, (unsigned long long)lr.release_samples,
-                        (unsigned long long)(lr.release_ms - lr.press_ms),
-                        (unsigned long long)(lr.release_ms - lr.observe_ms));
+            sleepMs(kSamplePeriodMs);
         }
+        LIFT_CHECK(stopped);
+        LIFT_CHECK(f.inputScript().quitRequested());
+        const lift::InputScript::ReleaseStats& rs = f.inputScript().releaseStats();
+        const lift::InputScript::ReleaseInfo& lr = f.inputScript().lastRelease();
+        LIFT_CHECK(lr.valid);
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(rs.releases), 1);
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(rs.auto_releases), 1);   // 走的是自动 hold
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(rs.explicit_releases), 0);
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(rs.bounded_no_sample), 0);
+        LIFT_CHECK(lr.auto_hold);
+        // ① down 与 up 之间至少跨过一个采样点（计数 +1）
+        LIFT_CHECK(lr.release_samples > lr.press_samples);
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(lr.release_samples - lr.press_samples),
+                          static_cast<std::int64_t>(rs.waited_samples_max));
+        // ② up 的时刻 ≥ 那个采样点 + 一个采样周期（夹具周期 = 50 ms ⇒ 40 ms 留测量余量）
+        LIFT_CHECK(lr.observe_ms >= lr.press_ms);
+        LIFT_CHECK(lr.release_ms >= lr.observe_ms);
+        LIFT_CHECK(lr.release_ms - lr.observe_ms >= 40);
+        LIFT_CHECK(lr.release_ms > lr.press_ms);
+        // ③ guest 侧**真的看见了按下**（这才是"没漏"的判据，不是"我们等了"）
+        LIFT_CHECK(f.mem.rd32(kDownSeenPolls) >= 1u);
+        LIFT_CHECK(f.mem.rd32(kPollCount) >= 3u);
+        LIFT_CHECK(wm->inputSampleCount() > samples_before);
+        LIFT_CHECK_EQ_U32(wm->mouseButtons(), 0u);  // 已抬起
+        LIFT_CHECK(!wm->keyDown(0x01u));
+        std::printf("click-spans-sample: polls=%u down-seen=%u press_samples=%llu release_samples=%llu "
+                    "hold_ms=%llu post_sample_ms=%llu\n",
+                    f.mem.rd32(kPollCount), f.mem.rd32(kDownSeenPolls),
+                    (unsigned long long)lr.press_samples, (unsigned long long)lr.release_samples,
+                    (unsigned long long)(lr.release_ms - lr.press_ms),
+                    (unsigned long long)(lr.release_ms - lr.observe_ms));
     }
 
     // =================================================================================
@@ -1489,58 +1082,49 @@ int main() {
         wm->clearKeys();
         wm->setCursorPos(0, 0);
         drainMessages(*wm);
-        resetObservation(m);
-        std::vector<std::uint8_t> consumer;
-        LIFT_CHECK(buildConsumerBody(&consumer, get_cursor, get_async, kSampleBurn, &aerr));
-        if (consumer.empty()) {
-            LIFT_CHECK(false);
-        } else {
-            LIFT_CHECK(m.placeCode(kConsumer, consumer.data(), consumer.size(), &err));
-            const std::uint64_t base_ms = m.clock().nowMs();
-            const std::string script =
-                "at guest_ms " + std::to_string(base_ms + 120ull) + "\n"
-                "key_down 0x0D\n"
-                "key_up 0x0D\n"  // 与 down 同一个触发条件 ⇒ 同一 tick
-                "at guest_ms " + std::to_string(base_ms + 900ull) + "\n"
-                "quit\n";
-            LIFT_CHECK(m.inputScript().loadText(script, "inline:key-up-waits-sample", &err));
-            m.cpu().eip = kConsumer;
-            bool stopped = false;
-            for (int chunk = 0; chunk < 40; ++chunk) {
-                if (!runChunk(m, 500000ull)) {
-                    LIFT_CHECK(false);
-                    break;
-                }
-                if (m.inputScript().quitRequested()) {
-                    stopped = true;
-                    break;
-                }
+        resetObservation(f);
+        const std::uint64_t base_ms = f.clock.nowMs();
+        const std::string script =
+            "at guest_ms " + std::to_string(base_ms + 120ull) + "\n"
+            "key_down 0x0D\n"
+            "key_up 0x0D\n"  // 与 down 同一个触发条件 ⇒ 同一 tick
+            "at guest_ms " + std::to_string(base_ms + 900ull) + "\n"
+            "quit\n";
+        LIFT_CHECK(f.inputScript().loadText(script, "inline:key-up-waits-sample", &err));
+        bool stopped = false;
+        for (int i = 0; i < 40; ++i) {
+            f.tickInputScript();
+            sampleOnce(f);
+            if (f.inputScript().quitRequested()) {
+                stopped = true;
+                break;
             }
-            LIFT_CHECK(stopped);
-            const lift::InputScript::ReleaseStats& rs = m.inputScript().releaseStats();
-            const lift::InputScript::ReleaseInfo& lr = m.inputScript().lastRelease();
-            LIFT_CHECK(lr.valid);
-            LIFT_CHECK(lr.is_key);
-            LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(lr.vk), 0x0Du);
-            LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(rs.deferred_ups), 1);  // key_up 被推迟过
-            LIFT_CHECK(lr.auto_hold);
-            LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(rs.bounded_no_sample), 0);
-            // 抬起之前 guest 至少采样过一次，且又等了一个周期
-            LIFT_CHECK(lr.release_samples > lr.press_samples);
-            LIFT_CHECK(lr.release_ms - lr.observe_ms >= 40);
-            // guest 侧真的看见了"键按着"
-            LIFT_CHECK(m.mem().rd32(kKeyDownSeenPolls) >= 1u);
-            LIFT_CHECK(!wm->keyDown(0x0Du));
-            std::printf("key-up-waits-sample: key-down-seen=%u deferred=%llu press_samples=%llu "
-                        "release_samples=%llu\n",
-                        m.mem().rd32(kKeyDownSeenPolls), (unsigned long long)rs.deferred_ups,
-                        (unsigned long long)lr.press_samples, (unsigned long long)lr.release_samples);
+            sleepMs(kSamplePeriodMs);
         }
+        LIFT_CHECK(stopped);
+        const lift::InputScript::ReleaseStats& rs = f.inputScript().releaseStats();
+        const lift::InputScript::ReleaseInfo& lr = f.inputScript().lastRelease();
+        LIFT_CHECK(lr.valid);
+        LIFT_CHECK(lr.is_key);
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(lr.vk), 0x0Du);
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(rs.deferred_ups), 1);  // key_up 被推迟过
+        LIFT_CHECK(lr.auto_hold);
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(rs.bounded_no_sample), 0);
+        // 抬起之前 guest 至少采样过一次，且又等了一个周期
+        LIFT_CHECK(lr.release_samples > lr.press_samples);
+        LIFT_CHECK(lr.release_ms - lr.observe_ms >= 40);
+        // guest 侧真的看见了"键按着"
+        LIFT_CHECK(f.mem.rd32(kKeyDownSeenPolls) >= 1u);
+        LIFT_CHECK(!wm->keyDown(0x0Du));
+        std::printf("key-up-waits-sample: key-down-seen=%u deferred=%llu press_samples=%llu "
+                    "release_samples=%llu\n",
+                    f.mem.rd32(kKeyDownSeenPolls), (unsigned long long)rs.deferred_ups,
+                    (unsigned long long)lr.press_samples, (unsigned long long)lr.release_samples);
     }
 
     // =================================================================================
     // ⑨ `input-injection/click-honors-explicit-hold`：显式 `hold N` **不**采用自动值。
-    // ★ 夹具：guest **完全不采样**（只烧指令）⇒ 自动 hold 会一直等到上限；
+    // ★ 夹具：guest **完全不采样**（不调任何输入 API）⇒ 自动 hold 会一直等到上限；
     //   而显式 `hold 2` 必须在第 +2 帧抬起（帧号 / 采样计数两个断言同时钉住）。
     // =================================================================================
     g_current_case = "input-injection/click-honors-explicit-hold";
@@ -1548,53 +1132,45 @@ int main() {
         wm->clearKeys();
         wm->setCursorPos(0, 0);
         drainMessages(*wm);
-        resetObservation(m);
-        std::vector<std::uint8_t> spinner;
-        LIFT_CHECK(buildSpinnerBody(&spinner, kSampleBurn, &aerr));
-        if (spinner.empty()) {
-            LIFT_CHECK(false);
-        } else {
-            LIFT_CHECK(m.placeCode(kSpinner, spinner.data(), spinner.size(), &err));
-            const std::uint64_t f = nextFrame(m);
-            const std::string script = "at frame " + std::to_string(f) +
-                                       "\nclick 100 200 hold 2\nwait 3 frames\nquit\n";
-            LIFT_CHECK(m.inputScript().loadText(script, "inline:click-honors-explicit-hold", &err));
-            m.cpu().eip = kSpinner;
-            LIFT_CHECK(m.presenter().present(m.surfaces(), *gs, "", &err));
-            LIFT_CHECK(runChunk(m, 200000ull));
-            LIFT_CHECK(wm->keyDown(0x01u));
-            LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(m.inputScript().releaseStats().releases), 0);
-            // 帧 f+1：仍按着（显式 hold = 2 帧，不是"同一帧 down+up"）
-            LIFT_CHECK(m.presenter().present(m.surfaces(), *gs, "", &err));
-            LIFT_CHECK(runChunk(m, 200000ull));
-            LIFT_CHECK(wm->keyDown(0x01u));
-            LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(m.inputScript().releaseStats().releases), 0);
-            // 帧 f+2：抬起
-            LIFT_CHECK(m.presenter().present(m.surfaces(), *gs, "", &err));
-            LIFT_CHECK(runChunk(m, 200000ull));
-            LIFT_CHECK(!wm->keyDown(0x01u));
-            const lift::InputScript::ReleaseStats& rs = m.inputScript().releaseStats();
-            const lift::InputScript::ReleaseInfo& lr = m.inputScript().lastRelease();
-            LIFT_CHECK(lr.valid);
-            LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(rs.explicit_releases), 1);
-            LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(rs.auto_releases), 0);
-            LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(rs.bounded_no_sample), 0);  // 不是"等到上限"
-            LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(rs.deferred_ups), 0);
-            LIFT_CHECK(!lr.auto_hold);                                             // 显式路径
-            LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(lr.press_frame), static_cast<std::int64_t>(f));
-            LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(lr.release_frame), static_cast<std::int64_t>(f + 2));
-            // ★ 关键：guest 一次也没采样，up 仍然按帧落地 ⇒ 自动值**没有**顶掉用户意图。
-            LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(lr.press_samples),
-                              static_cast<std::int64_t>(lr.release_samples));
-            LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(lr.observe_ms), 0);
-            // 继续到 `wait 3 frames` 的 quit（f+3）
-            LIFT_CHECK(m.presenter().present(m.surfaces(), *gs, "", &err));
-            LIFT_CHECK(runChunk(m, 200000ull));
-            LIFT_CHECK(m.inputScript().quitRequested());
-            std::printf("click-honors-explicit-hold: press_frame=%llu release_frame=%llu samples=%llu\n",
-                        (unsigned long long)lr.press_frame, (unsigned long long)lr.release_frame,
-                        (unsigned long long)lr.press_samples);
-        }
+        resetObservation(f);
+        const std::uint64_t fr = nextFrame(f);
+        const std::string script = "at frame " + std::to_string(fr) +
+                                   "\nclick 100 200 hold 2\nwait 3 frames\nquit\n";
+        LIFT_CHECK(f.inputScript().loadText(script, "inline:click-honors-explicit-hold", &err));
+        LIFT_CHECK(f.presenter().present(f.surfaces(), *gs, "", &err));
+        f.tickInputScript();
+        LIFT_CHECK(wm->keyDown(0x01u));
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.inputScript().releaseStats().releases), 0);
+        // 帧 fr+1：仍按着（显式 hold = 2 帧，不是"同一帧 down+up"）
+        LIFT_CHECK(f.presenter().present(f.surfaces(), *gs, "", &err));
+        f.tickInputScript();
+        LIFT_CHECK(wm->keyDown(0x01u));
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.inputScript().releaseStats().releases), 0);
+        // 帧 fr+2：抬起
+        LIFT_CHECK(f.presenter().present(f.surfaces(), *gs, "", &err));
+        f.tickInputScript();
+        LIFT_CHECK(!wm->keyDown(0x01u));
+        const lift::InputScript::ReleaseStats& rs = f.inputScript().releaseStats();
+        const lift::InputScript::ReleaseInfo& lr = f.inputScript().lastRelease();
+        LIFT_CHECK(lr.valid);
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(rs.explicit_releases), 1);
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(rs.auto_releases), 0);
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(rs.bounded_no_sample), 0);  // 不是"等到上限"
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(rs.deferred_ups), 0);
+        LIFT_CHECK(!lr.auto_hold);                                             // 显式路径
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(lr.press_frame), static_cast<std::int64_t>(fr));
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(lr.release_frame), static_cast<std::int64_t>(fr + 2));
+        // ★ 关键：guest 一次也没采样，up 仍然按帧落地 ⇒ 自动值**没有**顶掉用户意图。
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(lr.press_samples),
+                          static_cast<std::int64_t>(lr.release_samples));
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(lr.observe_ms), 0);
+        // 继续到 `wait 3 frames` 的 quit（fr+3）
+        LIFT_CHECK(f.presenter().present(f.surfaces(), *gs, "", &err));
+        f.tickInputScript();
+        LIFT_CHECK(f.inputScript().quitRequested());
+        std::printf("click-honors-explicit-hold: press_frame=%llu release_frame=%llu samples=%llu\n",
+                    (unsigned long long)lr.press_frame, (unsigned long long)lr.release_frame,
+                    (unsigned long long)lr.press_samples);
     }
 
     // =================================================================================
@@ -1606,59 +1182,49 @@ int main() {
         wm->clearKeys();
         wm->setCursorPos(0, 0);
         drainMessages(*wm);
-        resetObservation(m);
-        std::vector<std::uint8_t> spinner;
-        LIFT_CHECK(buildSpinnerBody(&spinner, kSampleBurn, &aerr));
-        if (spinner.empty()) {
-            LIFT_CHECK(false);
-        } else {
-            LIFT_CHECK(m.placeCode(kSpinner, spinner.data(), spinner.size(), &err));
-            // 同 ⑦：虚拟时钟累计 ⇒ 触发时刻 = 现在 + 偏移。
-            const std::uint64_t base_ms = m.clock().nowMs();
-            const std::string script =
-                "at guest_ms " + std::to_string(base_ms + 10ull) + "\n"
-                "click 100 200\n"
-                "at guest_ms " + std::to_string(base_ms + 2000ull) + "\n"
-                "quit\n";
-            LIFT_CHECK(m.inputScript().loadText(script, "inline:click-bounded-without-sampling", &err));
-            LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(m.inputScript().maxAutoHoldMs()), 1000);  // 缺省上限
-            m.cpu().eip = kSpinner;
-            // 每块 2M 条 = 200 ms guest 时间；脚本到 2000 ms ⇒ 12 块足够。
-            bool stopped = false;
-            for (int chunk = 0; chunk < 20; ++chunk) {
-                if (!runChunk(m, 2000000ull)) {
-                    LIFT_CHECK(false);
-                    break;
-                }
-                if (m.inputScript().quitRequested()) {
-                    stopped = true;
-                    break;
-                }
+        resetObservation(f);
+        // 同 ⑦：时钟累计 ⇒ 触发时刻 = 现在 + 偏移。
+        const std::uint64_t base_ms = f.clock.nowMs();
+        const std::string script =
+            "at guest_ms " + std::to_string(base_ms + 10ull) + "\n"
+            "click 100 200\n"
+            "at guest_ms " + std::to_string(base_ms + 2000ull) + "\n"
+            "quit\n";
+        LIFT_CHECK(f.inputScript().loadText(script, "inline:click-bounded-without-sampling", &err));
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.inputScript().maxAutoHoldMs()), 1000);  // 缺省上限
+        bool stopped = false;
+        // 每轮 10 ms 宿主时间；脚本到 2000 ms ⇒ 200 轮足够，400 轮是兜底。
+        for (int i = 0; i < 400; ++i) {
+            f.tickInputScript();
+            if (f.inputScript().quitRequested()) {
+                stopped = true;
+                break;
             }
-            LIFT_CHECK(stopped);  // ⛔ 不挂死
-            const lift::InputScript::ReleaseStats& rs = m.inputScript().releaseStats();
-            const lift::InputScript::ReleaseInfo& lr = m.inputScript().lastRelease();
-            LIFT_CHECK(lr.valid);
-            LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(rs.bounded_no_sample), 1);  // 触发上限（并告警）
-            LIFT_CHECK(lr.bounded);
-            LIFT_CHECK(lr.auto_hold);
-            LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(lr.press_samples),
-                              static_cast<std::int64_t>(lr.release_samples));  // guest 一次也没采样
-            LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(lr.observe_ms), 0);
-            const std::int64_t hold = static_cast<std::int64_t>(lr.release_ms - lr.press_ms);
-            LIFT_CHECK(hold >= 1000);  // 到上限才抬
-            LIFT_CHECK(hold <= 1200);  // 但不是无界等待
-            LIFT_CHECK_EQ_U32(wm->mouseButtons(), 0u);  // 抬起真的落地
-            // 脚本**继续**到 quit（动作集全部应用）⇒ 不是"挂在那条 click 上"
-            LIFT_CHECK(m.inputScript().quitRequested());
-            LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(m.inputScript().appliedCount()),
-                              static_cast<std::int64_t>(m.inputScript().actionCount()));
-            std::printf("click-bounded-without-sampling: press_ms=%llu release_ms=%llu observe_ms=%llu "
-                        "press_samples=%llu release_samples=%llu hold_ms=%lld bounded=%d\n",
-                        (unsigned long long)lr.press_ms, (unsigned long long)lr.release_ms,
-                        (unsigned long long)lr.observe_ms, (unsigned long long)lr.press_samples,
-                        (unsigned long long)lr.release_samples, (long long)hold, lr.bounded ? 1 : 0);
+            sleepMs(10u);
         }
+        LIFT_CHECK(stopped);  // ⛔ 不挂死
+        const lift::InputScript::ReleaseStats& rs = f.inputScript().releaseStats();
+        const lift::InputScript::ReleaseInfo& lr = f.inputScript().lastRelease();
+        LIFT_CHECK(lr.valid);
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(rs.bounded_no_sample), 1);  // 触发上限（并告警）
+        LIFT_CHECK(lr.bounded);
+        LIFT_CHECK(lr.auto_hold);
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(lr.press_samples),
+                          static_cast<std::int64_t>(lr.release_samples));  // guest 一次也没采样
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(lr.observe_ms), 0);
+        const std::int64_t hold = static_cast<std::int64_t>(lr.release_ms - lr.press_ms);
+        LIFT_CHECK(hold >= 1000);  // 到上限才抬
+        LIFT_CHECK(hold <= 1200);  // 但不是无界等待
+        LIFT_CHECK_EQ_U32(wm->mouseButtons(), 0u);  // 抬起真的落地
+        // 脚本**继续**到 quit（动作集全部应用）⇒ 不是"挂在那条 click 上"
+        LIFT_CHECK(f.inputScript().quitRequested());
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.inputScript().appliedCount()),
+                          static_cast<std::int64_t>(f.inputScript().actionCount()));
+        std::printf("click-bounded-without-sampling: press_ms=%llu release_ms=%llu observe_ms=%llu "
+                    "press_samples=%llu release_samples=%llu hold_ms=%lld bounded=%d\n",
+                    (unsigned long long)lr.press_ms, (unsigned long long)lr.release_ms,
+                    (unsigned long long)lr.observe_ms, (unsigned long long)lr.press_samples,
+                    (unsigned long long)lr.release_samples, (long long)hold, lr.bounded ? 1 : 0);
     }
 
     // =================================================================================
@@ -1667,19 +1233,19 @@ int main() {
     g_current_case = "parse-errors";
     {
         std::string e;
-        LIFT_CHECK(!m.inputScript().loadText("mouse_move 1 2\n", "bad:no-trigger", &e));
+        LIFT_CHECK(!f.inputScript().loadText("mouse_move 1 2\n", "bad:no-trigger", &e));
         LIFT_CHECK(!e.empty());
-        LIFT_CHECK(!m.inputScript().loadText("at frame 1\nmouse_down\n", "bad:no-pos", &e));
-        LIFT_CHECK(!m.inputScript().loadText("at frame 1\nmouse_move 1 2\nmouse_down 0x41\n", "bad:button", &e));
-        LIFT_CHECK(!m.inputScript().loadText("at frame 1\nkey_down 0\n", "bad:vk", &e));
-        LIFT_CHECK(!m.inputScript().loadText("at frame 1\nfrobnicate 3\n", "bad:op", &e));
-        LIFT_CHECK(!m.inputScript().loadText("at frame 1\nkey_down 0x0D\nwait 2\n", "bad:wait", &e));
-        LIFT_CHECK(!m.inputScript().loadText("# 只有注释\n", "bad:empty", &e));
-        LIFT_CHECK(!m.inputScript().loadFile("Z:/definitely/not/here.txt", &e));
+        LIFT_CHECK(!f.inputScript().loadText("at frame 1\nmouse_down\n", "bad:no-pos", &e));
+        LIFT_CHECK(!f.inputScript().loadText("at frame 1\nmouse_move 1 2\nmouse_down 0x41\n", "bad:button", &e));
+        LIFT_CHECK(!f.inputScript().loadText("at frame 1\nkey_down 0\n", "bad:vk", &e));
+        LIFT_CHECK(!f.inputScript().loadText("at frame 1\nfrobnicate 3\n", "bad:op", &e));
+        LIFT_CHECK(!f.inputScript().loadText("at frame 1\nkey_down 0x0D\nwait 2\n", "bad:wait", &e));
+        LIFT_CHECK(!f.inputScript().loadText("# 只有注释\n", "bad:empty", &e));
+        LIFT_CHECK(!f.inputScript().loadFile("Z:/definitely/not/here.txt", &e));
         // 合法脚本能解析（含 `#` 注释 / `;` 分隔 / hold）
-        LIFT_CHECK(m.inputScript().loadText("at frame 1; click 3 4 hold 2 # c\nquit\n", "ok", &e));
-        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(m.inputScript().actionCount()), 2u);
-        LIFT_CHECK(m.inputScript().loadText("at guest_ms 5\nafter 2 ms\nmouse_move 1 1\nquit\n", "ok2", &e));
+        LIFT_CHECK(f.inputScript().loadText("at frame 1; click 3 4 hold 2 # c\nquit\n", "ok", &e));
+        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(f.inputScript().actionCount()), 2u);
+        LIFT_CHECK(f.inputScript().loadText("at guest_ms 5\nafter 2 ms\nmouse_move 1 1\nquit\n", "ok2", &e));
     }
 
     // ★ 整个用例跑完仍没有 SDL 视频 / 音频初始化（"注入靠 SDL 事件泵"的回归会在这一步红）。

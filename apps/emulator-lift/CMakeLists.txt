@@ -298,7 +298,7 @@ add_test(NAME lift-guest-exit COMMAND lift-guest-exit)
 # ★ **顶层无条件**注册 ⇒ pure 档（判据 = 注册位置，见 AGENTS.md §5）。
 # ★ 用例名 = `seh`：`tools/mutate-check.mjs` 的 `ctest:seh` 指向它。
 add_executable(lift-seh tests/seh.cpp)
-target_link_libraries(lift-seh PRIVATE lift-session)
+target_link_libraries(lift-seh PRIVATE amayui-runtime)
 add_test(NAME seh COMMAND lift-seh)
 
 # ---- pure：**控制层端点**（`--control-root`；S0 传输 + S1 闸门/时钟）----
@@ -617,7 +617,7 @@ add_test(NAME fault-diag COMMAND lift-fault-diag)
 
 # ---- pure：P0 嵌套 guest 回调栈 + headless 窗口 / 消息队列 ----
 add_executable(lift-guest-call tests/guest_call.cpp)
-target_link_libraries(lift-guest-call PRIVATE lift-session)
+target_link_libraries(lift-guest-call PRIVATE amayui-runtime)
 add_test(NAME guest-call COMMAND lift-guest-call)
 
 add_executable(lift-host-window tests/host_window.cpp)
@@ -625,7 +625,7 @@ target_link_libraries(lift-host-window PRIVATE amayui-runtime)
 add_test(NAME host-window COMMAND lift-host-window)
 
 add_executable(lift-user32-window tests/user32_window.cpp)
-target_link_libraries(lift-user32-window PRIVATE lift-session)
+target_link_libraries(lift-user32-window PRIVATE amayui-runtime)
 add_test(NAME user32-window COMMAND lift-user32-window)
 
 # ---- pure：GetMessageA + 宿主事件源（P3；假事件源，不建 SDL 窗口）----
@@ -644,7 +644,7 @@ add_test(NAME window-events COMMAND lift-window-events)
 # ⛔ 不许给它 `SDL_VIDEODRIVER=dummy` 之类的环境：那会掩盖"注入其实靠 SDL 事件泵"的回归。
 # =====================================================================================
 add_executable(lift-input-injection tests/input_injection.cpp)
-target_link_libraries(lift-input-injection PRIVATE lift-session)
+target_link_libraries(lift-input-injection PRIVATE amayui-runtime)
 add_test(NAME input-injection COMMAND lift-input-injection)
 
 # ---- 2026-11-14：`skip-logo`（`tests/skip_logo.cpp`）已按测试模型删除 ----
@@ -669,7 +669,7 @@ add_test(NAME frame-blit COMMAND lift-frame-blit)
 # dummy + software：测窗口/纹理/上传/渲染/回读的机械正确性（明确打印“不是 GPU”）。
 # --gpu：默认 GPU 驱动列表；必须 SDL_GetGPURendererDevice()!=NULL 才算通过（不许 software 假绿）。
 add_executable(lift-present-window tests/present_window.cpp)
-target_link_libraries(lift-present-window PRIVATE lift-session)
+target_link_libraries(lift-present-window PRIVATE amayui-runtime)
 add_test(NAME present-window COMMAND lift-present-window)
 set_tests_properties(present-window PROPERTIES
     ENVIRONMENT "SDL_VIDEODRIVER=dummy" SKIP_RETURN_CODE 77)
@@ -1181,7 +1181,7 @@ set_tests_properties(mpeg1-layer1-assets PROPERTIES SKIP_RETURN_CODE 77)
 # 控制顺序（先 Pause 后 Run；渲染器保持 Paused）、泵的 33/66 ms 与自底向上、分配器忙不阻塞、
 # 以及「会红」自检（坏接线 + 逐字段改坏都必红）。
 add_executable(lift-dshow-graph tests/dshow_graph.cpp)
-target_link_libraries(lift-dshow-graph PRIVATE lift-session)
+target_link_libraries(lift-dshow-graph PRIVATE amayui-runtime)
 add_test(NAME dshow-graph COMMAND lift-dshow-graph)
 
 # =====================================================================================
@@ -2511,7 +2511,7 @@ endif()
 # =====================================================================================
 if(LIFT_BUILD_TESTS)
     add_executable(lift-message-pump tests/message_pump.cpp)
-    target_link_libraries(lift-message-pump PRIVATE lift-session)
+    target_link_libraries(lift-message-pump PRIVATE amayui-runtime)
     add_test(NAME message-pump COMMAND lift-message-pump)
 
     add_executable(lift-winmm-host-ui-gate tests/winmm_gate.cpp)

@@ -14,9 +14,9 @@
 #include <vector>
 
 #include "check.h"
+#include "fake_x86.h"
 #include "host/font.h"
 #include "win32-obj/host_window.h"
-#include "interp/machine.h"
 #include "core/memory.h"
 #include "win32-obj/present_sdl.h"
 #include "core/surface.h"
@@ -1010,50 +1010,24 @@ int main(int argc, char** argv) {
         win.shutdown();
     }
 
-    // ---- P3：窗口关闭 → Machine::run 以 StopReason::Stopped 收口（exit 0 的判据）----
-    {
-        lift::Machine m;
-        std::string err;
-        LIFT_CHECK(m.initBare(&err));
-        LIFT_CHECK(m.prepareStack(&err));
-        const std::uint8_t loop[] = {0xEB, 0xFE};  // jmp $
-        LIFT_CHECK(m.placeCode(0x00401000u, loop, sizeof(loop), &err));
-        auto sink = std::make_unique<lift::SdlWindow>();
-        std::string werr;
-        if (!requireWindow(*sink, gpu, &werr)) {
-            if (gpu) LIFT_SKIP(werr.c_str());
-            LIFT_CHECK(false);
-            caseControlResumeStaleEvents();
-    return lift_test::finish("present-window");
-        }
-        lift::SdlWindow* win = sink.get();
-        const std::uint32_t hwnd = m.cpu().windows->createWindow("CloseTest", 0x10000000u, 0, 0, 0, 1280, 720, 0);
-        LIFT_CHECK_NE_U32(hwnd, 0u);
-        win->attachWindowManager(m.cpu().windows);
-        m.cpu().windows->setHostEventPump(
-            [win](lift::X86&, std::uint32_t ms) { win->pumpHostEvents(static_cast<int>(ms)); });
-        m.presenter().setSink(std::move(sink));
-        SDL_Event quit{};
-        quit.type = SDL_EVENT_QUIT;
-        LIFT_CHECK(SDL_PushEvent(&quit));
-        m.cpu().eip = 0x00401000u;
-        lift::RunOptions opt;
-        opt.max_insns = 200000u;
-        const lift::RunResult r = m.run(opt);
-        LIFT_CHECK(r.reason == lift::StopReason::Stopped);
-        LIFT_CHECK(r.detail.find("窗口关闭") != std::string::npos);
-        LIFT_CHECK(r.ok());
-        LIFT_CHECK(win->stopRequested());
-    }
+    // ---- P3：窗口关闭 → 以 StopReason::Stopped 收口（exit 0 的判据）----
+    // ★ 2C-A（2026-12-10）：原用例靠 `Machine::run` 的**块边界泵**观察"关窗 ⇒ Stopped"；
+    //   解释器退役后这条观察点不存在（AOT 的同一逻辑在 `aot_run`，要用真 PE）。
+    //   ⇒ 删掉这一 case：它未设 `g_current_case`（无锚），且"关窗只投递、永不停机"的
+    //   SC2060 判据由本文件末尾的 `caseClosePostsWmCloseNoStop` /
+    //   `caseCloseNoStopAfterThirtyFrames`（`#close-no-stop-after-30-frames` 锚）继续守。
+    //   `SdlWindow::stopRequested()` 的语义由那两条 + `host_stop` 的 pure 用例覆盖。
 
     // ---- P3：鼠标移动必须同时更新 guest 的**屏幕**光标位置（TITLE hover 依赖 0x109）----
     //   判据：SDL motion 是客户区坐标；`GetCursorPos` 返回屏幕坐标（客户区 + 窗口原点）。
     //   ⛔ 只 post WM_MOUSEMOVE 而不更新虚拟光标 ⇒ TITLE 的命中查找永远读到 (0,0)。
     {
-        lift::Machine m;
+        // 2C-A：`Machine` 只当"窗口管理器 + SurfaceArena 的容器"用 ⇒ 换成直调夹具
+        // （`Bare` 的 `cpu.windows` 与 `surfaces()` 和 `Machine::wire()` 是同一组指针）。
+        lift_fixture::Bare m;
+        LIFT_CHECK(m.ok);
+        LIFT_CHECK(m.initSurfaces());
         std::string err;
-        LIFT_CHECK(m.initBare(&err));
-        LIFT_CHECK(m.prepareStack(&err));
         auto win = std::make_unique<lift::SdlWindow>();
         std::string werr;
         if (!requireWindow(*win, gpu, &werr)) {
@@ -1063,11 +1037,11 @@ int main(int argc, char** argv) {
     return lift_test::finish("present-window");
         }
         const std::uint32_t hwnd =
-            m.cpu().windows->createWindow("MouseTest", 0x00C00000u, 0, 100, 50, 1280, 720, 0);
+            m.cpu.windows->createWindow("MouseTest", 0x00C00000u, 0, 100, 50, 1280, 720, 0);
         LIFT_CHECK_NE_U32(hwnd, 0u);
-        const lift::HostWindow* w = m.cpu().windows->find(hwnd);
+        const lift::HostWindow* w = m.cpu.windows->find(hwnd);
         LIFT_CHECK(w != nullptr);
-        win->attachWindowManager(m.cpu().windows);
+        win->attachWindowManager(m.cpu.windows);
         SDL_Event motion{};
         motion.type = SDL_EVENT_MOUSE_MOTION;
         motion.motion.windowID = win->windowIdForTest();
@@ -1077,15 +1051,15 @@ int main(int argc, char** argv) {
         win->pumpHostEvents(0);
         int cx = -1;
         int cy = -1;
-        m.cpu().windows->getCursorPos(&cx, &cy);
+        m.cpu.windows->getCursorPos(&cx, &cy);
         if (w != nullptr) {
             LIFT_CHECK_EQ_I64(cx, static_cast<std::int64_t>(w->x) + 1165);
             LIFT_CHECK_EQ_I64(cy, static_cast<std::int64_t>(w->y) + 365);
         }
         bool saw_move = false;
-        for (std::size_t i = 0; i < m.cpu().windows->queueSize(); ++i) {
+        for (std::size_t i = 0; i < m.cpu.windows->queueSize(); ++i) {
             lift::WinMessage msg;
-            if (m.cpu().windows->peekAt(i, &msg) && msg.message == 0x0200u) {
+            if (m.cpu.windows->peekAt(i, &msg) && msg.message == 0x0200u) {
                 saw_move = true;
                 LIFT_CHECK_EQ_U32(msg.lparam & 0xFFFFu, 1165u);
                 LIFT_CHECK_EQ_U32((msg.lparam >> 16) & 0xFFFFu, 365u);
@@ -1102,15 +1076,15 @@ int main(int argc, char** argv) {
         button.button.y = 300.0f;
         LIFT_CHECK(SDL_PushEvent(&button));
         win->pumpHostEvents(0);
-        m.cpu().windows->getCursorPos(&cx, &cy);
+        m.cpu.windows->getCursorPos(&cx, &cy);
         if (w != nullptr) {
             LIFT_CHECK_EQ_I64(cx, static_cast<std::int64_t>(w->x) + 200);
             LIFT_CHECK_EQ_I64(cy, static_cast<std::int64_t>(w->y) + 300);
         }
         bool saw_button = false;
-        for (std::size_t i = 0; i < m.cpu().windows->queueSize(); ++i) {
+        for (std::size_t i = 0; i < m.cpu.windows->queueSize(); ++i) {
             lift::WinMessage msg;
-            if (m.cpu().windows->peekAt(i, &msg) && msg.message == 0x0201u) {
+            if (m.cpu.windows->peekAt(i, &msg) && msg.message == 0x0201u) {
                 saw_button = true;
                 LIFT_CHECK_EQ_U32(msg.lparam & 0xFFFFu, 200u);
                 LIFT_CHECK_EQ_U32((msg.lparam >> 16) & 0xFFFFu, 300u);
@@ -1127,7 +1101,7 @@ int main(int argc, char** argv) {
         wheel.wheel.y = 1.0f;
         LIFT_CHECK(SDL_PushEvent(&wheel));
         win->pumpHostEvents(0);
-        m.cpu().windows->getCursorPos(&cx, &cy);
+        m.cpu.windows->getCursorPos(&cx, &cy);
         if (w != nullptr) {
             LIFT_CHECK_EQ_I64(cx, static_cast<std::int64_t>(w->x) + 400);
             LIFT_CHECK_EQ_I64(cy, static_cast<std::int64_t>(w->y) + 500);
@@ -1164,7 +1138,7 @@ int main(int argc, char** argv) {
                 win->pumpHostEvents(0);
                 int gx = -1;
                 int gy = -1;
-                m.cpu().windows->getCursorPos(&gx, &gy);
+                m.cpu.windows->getCursorPos(&gx, &gy);
                 if (w != nullptr) {
                     LIFT_CHECK_EQ_I64(gx, static_cast<std::int64_t>(w->x) + 320);
                     LIFT_CHECK_EQ_I64(gy, static_cast<std::int64_t>(w->y) + 240);

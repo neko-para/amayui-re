@@ -37,16 +37,15 @@
 #endif
 
 #include "check.h"
-#include "fixture.h"
+#include "fake_x86.h"
 #include "core/com.h"
 #include "win32-obj/dshow/dshow.h"
 #include "core/guest_call.h"
-#include "interp/machine.h"
 #include "core/x86.h"
 
 namespace {
 
-using lift_fixture::Fixture;
+using lift_fixture::Bare;
 using lift::ShimCall;
 using lift::X86;
 using lift::dshow::Guid;
@@ -554,46 +553,68 @@ void fakeAsyncRelease(X86&, ShimCall& call) {
 }
 
 // ---------------------------------------------------------------------------------------
-// 夹具：机器 + 假引擎对象
+// 夹具：直调夹具 + 假引擎对象
+// ★ 2C-A（2026-12-10）：假 filter / pin / 分配器的 COM 方法本来就是**宿主函数**
+//   （`ComMethod::fn`，只记账 / 返回 HRESULT）。产品侧的 `invokeGuest` 仍按 COM 约定用
+//   `GuestCallStack::start()` 铺帧并交出控制权；本夹具在 `drive()` 里**直接调那个宿主函数**
+//   （按桩 EA `invokeEa`）再把结果交给续延 —— ⛔ 不执行任何 guest 指令。
+//   判据一条没删：`connect_hr` / AM_MEDIA_TYPE / allocator / 控制顺序 / `JoinFilterGraph +0x34`
+//   / tripwire 全部原样（它们看的是这些宿主方法的记账与 guest 内存槽）。
 // ---------------------------------------------------------------------------------------
 struct Harness {
     lift::ComRegistry com;
-    Fixture f;
+    Bare f;
     Harness() {
-        f.m.shims().configureStubPage(kStubPage, 0x1000u);
-        if (!f.m.heap().init(&f.m.mem(), f.m.layout().heap_base, 0x00400000u)) {
-            f.ok = false;
+        f.shims.configureStubPage(kStubPage, 0x1000u);
+        f.initHeap(0x00400000u);  // `heap().init(&mem, layout.heap_base, 4 MiB)` 的直调版
+        if (!f.ok) {
             f.err = "guest 堆 init 失败";
             return;
         }
-        f.m.cpu().com = &com;
+        f.cpu.com = &com;
+        f.initGuestCalls();  // `invokeGuest` 要 `cpu.calls`（只铺帧，由 drive() 收口）
     }
 
-    X86& cpu() { return f.m.cpu(); }
+    X86& cpu() { return f.cpu; }
 
-    // 宿主发起一次会调 guest 的方法：按夹具约定铺哨兵返回地址；若期间铺了 guest 帧，
-    // 就一直跑到那个哨兵（= 整条链走完）。
+    // 宿主发起一次会调 guest 的方法：按夹具约定铺哨兵返回地址；若 shim 用 `GuestCallStack`
+    // 交出了控制权，就把 callee（= 桩 EA）的宿主函数直接调掉，再把结果交给续延。
     bool drive(const std::function<void()>& fn) {
-        f.rearmStack();
+        f.cpu.esp() = f.layout.stack_top - 4u;
+        f.mem.wr32(f.cpu.esp(), lift_fixture::kSentinel);
         fn();
-        if (!f.m.cpu().calls->active()) return true;
-        lift::RunOptions o;
-        o.until_ea = lift_fixture::kSentinel;
-        o.max_insns = 4000000ull;
-        const lift::RunResult r = f.m.run(o);
-        if (r.reason != lift::StopReason::UntilEa) {
-            f.ok = false;
-            f.err = std::string("意外停机：") + lift::stopReasonName(r.reason) + " — " + r.detail;
-            return false;
+        std::string err;
+        while (f.cpu.calls != nullptr && f.cpu.calls->active()) {
+            const std::uint32_t callee = f.cpu.eip;
+            const lift::ShimDef* def = f.shims.byStubEa(callee);
+            if (def == nullptr || def->fn == nullptr) {
+                f.ok = false;
+                f.err = "GuestCallStack 帧指向的不是桩 EA（没有宿主实现）：" + std::to_string(callee);
+                return false;
+            }
+            // ★ 就地在**回调帧**上调（`start()` 已把 `[esp]` 铺成 kContinuationEa、`[esp+4..]`
+            //   铺成 this+参数）⇒ ⛔ 不要再按名字重铺栈：那会覆盖帧槽（`resume()` 会报
+            //   "callback ret slot 被改"）。invoke 自己按 stdcall 弹参并落到续延桩。
+            if (!f.shims.invokeById(f.cpu, def->id)) {
+                f.ok = false;
+                f.err = "guest 回调的宿主实现调用失败：" + std::to_string(callee);
+                return false;
+            }
+            const std::uint32_t result = f.cpu.eax();
+            if (!f.resumeCallback(result, &err)) {
+                f.ok = false;
+                f.err = "guest 回调续延失败：" + err;
+                return false;
+            }
         }
         return true;
     }
 
     std::uint32_t slotOf(std::uint32_t obj, std::uint32_t off) {
-        return f.m.mem().rd32(f.m.mem().rd32(obj) + off);
+        return f.mem.rd32(f.mem.rd32(obj) + off);
     }
 
-    // 从 guest 侧按 COM 约定（this 是第 0 个栈参数）调一个 vtable 槽。
+    // 按 COM 约定（this 是第 0 个栈参数）直调一个 vtable 槽（槽 EA = 桩 EA）。
     std::uint32_t callMethod(std::uint32_t obj, std::uint32_t off, std::initializer_list<std::uint32_t> args) {
         std::vector<std::uint32_t> stack_args;
         stack_args.push_back(obj);
@@ -604,25 +625,9 @@ struct Harness {
             f.err = "vtable 槽为 0";
             return 0;
         }
-        const std::uint32_t code_ea = f.code_cursor;
-        f.code_cursor += 0x100u;
-        lift_fixture::Asm a(code_ea);
-        for (auto it = stack_args.rbegin(); it != stack_args.rend(); ++it) a.pushImm(*it);
-        a.callRel(fn);
-        a.ret();
-        if (!f.m.placeCode(code_ea, a.b.data(), a.b.size(), &f.err)) {
-            f.ok = false;
-            return 0;
-        }
-        f.rearmStack();
-        f.runCode(code_ea);
-        // ★ stdcall 的 argc 写错时栈会漂（`ret` 落到错位置）—— 这里把它当断言钉住：
-        //   正确的调用结束后 esp 恰好回到哨兵之上（= stack_top）。
-        if (f.ok && f.m.cpu().esp() != f.m.layout().stack_top) {
-            f.ok = false;
-            f.err = "callMethod 之后 guest 栈不平衡（stdcall 的 argc / 参数个数写错？）";
-        }
-        return f.m.cpu().eax();
+        // ★ stdcall 的 argc 由 `invokeEaV` **当场校验**（`BareFixture::invokeAt`）：
+        //   argc 写错会响亮失败，而不是把 esp 悄悄弹歪（原 guest 代码版的"栈平衡"判据）。
+        return f.invokeEaV(fn, stack_args);
     }
 };
 
@@ -635,7 +640,7 @@ void resetFake() { g = FakeState{}; }
 // `this` 有没有登记只影响一行 Info 诊断（`com.cpp` 的 `known_this`）⇒ 这条路成立。
 std::uint32_t makeFakeFilter(Harness& h, const char* what, std::uint32_t vtable_holder) {
     X86& cpu = h.cpu();
-    const std::uint32_t storage = h.f.m.heap().alloc(0x80u, /*zero=*/true);
+    const std::uint32_t storage = h.f.heap.alloc(0x80u, /*zero=*/true);
     if (storage == 0) {
         h.f.ok = false;
         h.f.err = std::string("假 filter（") + what + "）的存储块分配失败";
@@ -821,13 +826,13 @@ WireRecord currentRecord(const lift::dshow::Stats& stats, std::uint32_t w, std::
 // 读样本像素：宿主发起 `IMediaSample::GetPointer`（+0x0C）→ 按 stride*height 拷出来。
 bool readSamplePixels(Harness& h, std::uint32_t sample, std::uint32_t stride, std::uint32_t height,
                       std::vector<std::uint8_t>* out) {
-    const std::uint32_t scratch = h.f.zeroData(4);
+    const std::uint32_t scratch = h.f.zero(4);
     const std::uint32_t hr = h.callMethod(sample, 0x0C, {scratch});
     if (hr != kSOk || !h.f.ok) return false;
-    const std::uint32_t ptr = h.f.m.mem().rd32(scratch);
+    const std::uint32_t ptr = h.f.mem.rd32(scratch);
     if (ptr == 0) return false;
     out->assign(static_cast<std::size_t>(stride) * height, 0);
-    for (std::uint32_t i = 0; i < stride * height; ++i) (*out)[i] = h.f.m.mem().rd8(ptr + i);
+    for (std::uint32_t i = 0; i < stride * height; ++i) (*out)[i] = h.f.mem.rd8(ptr + i);
     return true;
 }
 
@@ -847,11 +852,11 @@ int main() {
     std::int64_t clock100ns = 0;
     FakeFeed feed;
     lift::dshow::Graph graph(h.cpu(), [&clock100ns]() { return clock100ns; }, &feed);
-    const std::uint32_t stack_top = h.f.m.layout().stack_top;
+    const std::uint32_t stack_top = h.f.layout.stack_top;
 
     // -- ① AddFilter 识别：渲染器按名字、源按「第二个 + 名字为空」--
     const char16_t renderer_name[] = u"TextureRenderer";
-    const std::uint32_t renderer_name_ea = h.f.wideCstr(renderer_name, 16);
+    const std::uint32_t renderer_name_ea = h.f.wide(renderer_name, 16);
     {
         g_current_case = "dshow-add-filter";
         LIFT_CHECK(graph.addFilter(g.renderer, renderer_name_ea, &h.f.err));
@@ -1023,11 +1028,11 @@ int main() {
         LIFT_CHECK_EQ_U32(px[12], static_cast<std::uint32_t>(FakeFeed::value(1, 0) + 2));  // 下一行 B
         LIFT_CHECK_EQ_U32(h.callMethod(graph.stats().sample_ea, 0x10, {}), 24u);  // GetSize
         LIFT_CHECK_EQ_U32(h.callMethod(graph.stats().sample_ea, 0x2C, {}), 24u);  // GetActualDataLength
-        const std::uint32_t t0 = h.f.zeroData(8);
-        const std::uint32_t t1 = h.f.zeroData(8);
+        const std::uint32_t t0 = h.f.zero(8);
+        const std::uint32_t t1 = h.f.zero(8);
         LIFT_CHECK_EQ_U32(h.callMethod(graph.stats().sample_ea, 0x14, {t0, t1}), kSOk);  // GetTime
-        const std::int64_t st0 = static_cast<std::int64_t>(h.f.m.mem().rd64(t0));
-        const std::int64_t st1 = static_cast<std::int64_t>(h.f.m.mem().rd64(t1));
+        const std::int64_t st0 = static_cast<std::int64_t>(h.f.mem.rd64(t0));
+        const std::int64_t st1 = static_cast<std::int64_t>(h.f.mem.rd64(t1));
         // ★ 2026-11-07：`SetTime` 是**流时间（相对片头）**，不是绝对时钟：
         //   渲染器算"何时渲染"用 `m_rtStart + m_tStart`（`sub_4D5E50`），其中 `m_tStart` 是
         //   `IBaseFilter::Run(tStart)` 传进去的起始时钟 ⇒ 样本时间必须相对，否则和会变成 2×时钟
@@ -1035,11 +1040,11 @@ int main() {
         LIFT_CHECK_EQ_I64(st0, 333333);
         LIFT_CHECK_EQ_I64(st1 - st0, 333333);
         // `GetMediaTime(+0x34)` 仍是**相对片头**的 pts（与 SetTime 的时钟域解耦）。
-        const std::uint32_t m0 = h.f.zeroData(8);
-        const std::uint32_t m1 = h.f.zeroData(8);
+        const std::uint32_t m0 = h.f.zero(8);
+        const std::uint32_t m1 = h.f.zero(8);
         LIFT_CHECK_EQ_U32(h.callMethod(graph.stats().sample_ea, 0x34, {m0, m1}), kSOk);  // GetMediaTime
-        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(h.f.m.mem().rd64(m0)), 333333);
-        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(h.f.m.mem().rd64(m1)), 333333 + 333333);
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(h.f.mem.rd64(m0)), 333333);
+        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(h.f.mem.rd64(m1)), 333333 + 333333);
 
         clock100ns = 666666;
         LIFT_CHECK(h.drive([&] { graph.currentPosition(); }));
@@ -1048,9 +1053,9 @@ int main() {
         LIFT_CHECK(readSamplePixels(h, graph.stats().sample_ea, 12u, 2u, &px));
         LIFT_CHECK_EQ_U32(px[0], static_cast<std::uint32_t>(FakeFeed::value(2, 1) + 2));  // 换到第 3 帧
         LIFT_CHECK_EQ_U32(px[12], static_cast<std::uint32_t>(FakeFeed::value(2, 0) + 2));
-        const std::uint32_t m2 = h.f.zeroData(8);
-        LIFT_CHECK_EQ_U32(h.callMethod(graph.stats().sample_ea, 0x34, {m2, h.f.zeroData(8)}), kSOk);
-        const std::int64_t pts2 = static_cast<std::int64_t>(h.f.m.mem().rd64(m2));
+        const std::uint32_t m2 = h.f.zero(8);
+        LIFT_CHECK_EQ_U32(h.callMethod(graph.stats().sample_ea, 0x34, {m2, h.f.zero(8)}), kSOk);
+        const std::int64_t pts2 = static_cast<std::int64_t>(h.f.mem.rd64(m2));
         LIFT_CHECK_EQ_I64(pts2, 666666);
         LIFT_CHECK(pts2 > 333333);  // pts 单调
 
@@ -1063,10 +1068,10 @@ int main() {
     {
         g_current_case = "dshow-allocator-busy";
         const std::uint32_t allocator = graph.stats().allocator_ea;
-        const std::uint32_t out = h.f.zeroData(4);
+        const std::uint32_t out = h.f.zero(4);
         // guest 从 vtable 调 GetBuffer（+0x1C，4 个参数）：唯一缓冲借出（busy=1）
         LIFT_CHECK_EQ_U32(h.callMethod(allocator, 0x1C, {out, 0u, 0u, 0u}), kSOk);
-        const std::uint32_t borrowed = h.f.m.mem().rd32(out);
+        const std::uint32_t borrowed = h.f.mem.rd32(out);
         LIFT_CHECK_EQ_U32(borrowed, graph.stats().sample_ea);
 
         const std::uint32_t before_receive = static_cast<std::uint32_t>(graph.stats().receive_calls);
@@ -1137,7 +1142,7 @@ int main() {
         h.f.err.clear();
         lift::dshow::Graph graph2(h.cpu(), [&clock100ns]() { return clock100ns; }, /*feed=*/nullptr);
         graph2.setHostCallCleanup(kCleanupOneArg);
-        const std::uint32_t rn2 = h.f.wideCstr(renderer_name, 16);
+        const std::uint32_t rn2 = h.f.wide(renderer_name, 16);
         LIFT_CHECK(graph2.addFilter(g.renderer, rn2, &h.f.err));
         LIFT_CHECK(graph2.addFilter(g.source_filter, 0, &h.f.err));
         LIFT_CHECK(h.drive([&] { graph2.render(g.source_pin, &h.f.err); }));
@@ -1146,7 +1151,7 @@ int main() {
         LIFT_CHECK_EQ_U32(graph2.stats().source_qi_hr, kSOk);
         LIFT_CHECK_EQ_U32(graph2.stats().source_pin, g.source_pin);
         LIFT_CHECK_EQ_U32(graph2.stats().source_iasync_ea, g.async_reader);
-        LIFT_CHECK_EQ_U32(graph2.stats().source_vtable_ea, h.f.m.mem().rd32(g.async_reader));
+        LIFT_CHECK_EQ_U32(graph2.stats().source_vtable_ea, h.f.mem.rd32(g.async_reader));
         LIFT_CHECK_EQ_U32(graph2.stats().source_length_hr, kSOk);
         LIFT_CHECK_EQ_I64(graph2.stats().source_total, 4);
         LIFT_CHECK_EQ_I64(graph2.stats().source_available, 4);
@@ -1173,7 +1178,7 @@ int main() {
         g_current_case = "dshow-join-filter-graph";
         resetFake();
         buildFakeEngine(h);
-        const std::uint32_t graph_ea = h.f.zeroData(4);  // 我们的 IGraphBuilder 视图 EA
+        const std::uint32_t graph_ea = h.f.zero(4);  // 我们的 IGraphBuilder 视图 EA
         lift::dshow::Graph graph3(h.cpu(), [&clock100ns]() { return clock100ns; }, &feed);
         graph3.setGraphUnknown(graph_ea);
         // = quartz_video 的 AddFilter 口径：4 + call.stdcall_bytes = 4 + (this+2 参)*4。
@@ -1191,8 +1196,8 @@ int main() {
         LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(g.join_calls), 2u);
         LIFT_CHECK_EQ_U32(g.last_join_graph, graph_ea);
         // guest（夹具）真的把 m_pGraph 写进了 +0x34
-        LIFT_CHECK_EQ_U32(h.f.m.mem().rd32(g.renderer + 0x34u), graph_ea);
-        LIFT_CHECK_EQ_U32(h.f.m.mem().rd32(g.source_filter + 0x34u), graph_ea);
+        LIFT_CHECK_EQ_U32(h.f.mem.rd32(g.renderer + 0x34u), graph_ea);
+        LIFT_CHECK_EQ_U32(h.f.mem.rd32(g.source_filter + 0x34u), graph_ea);
         // ★ 那条假 error **不出现**（旧实现在这里必报：它看的是 +0x6C，而 pin 那时还没建）
         LIFT_CHECK(!hasErrorLine(log, "JoinFilterGraph"));
 
@@ -1200,7 +1205,7 @@ int main() {
         graph3.setHostCallCleanup(kCleanupOneArg);
         LIFT_CHECK(h.drive([&] { graph3.render(g.source_pin, &h.f.err); }));
         LIFT_CHECK_EQ_U32(graph3.stats().connect_hr, kSOk);
-        LIFT_CHECK_EQ_U32(h.f.m.mem().rd32(g.renderer + 0x6Cu), g.input_pin);
+        LIFT_CHECK_EQ_U32(h.f.mem.rd32(g.renderer + 0x6Cu), g.input_pin);
     }
 
     // -- ⑨ 真险情的 tripwire：第一次转发 Pause/Run 之前 `[renderer+0x6C]`(输入 pin)==0 ⇒
@@ -1216,14 +1221,14 @@ int main() {
         g_current_case = "dshow-pin-tripwire";
         resetFake();
         buildFakeEngine(h);
-        const std::uint32_t graph_ea = h.f.zeroData(4);
+        const std::uint32_t graph_ea = h.f.zero(4);
         lift::dshow::Graph graph4(h.cpu(), [&clock100ns]() { return clock100ns; }, /*feed=*/nullptr);
         graph4.setGraphUnknown(graph_ea);
         graph4.setHostCallCleanup(4u + 3u * 4u);
         LIFT_CHECK(h.drive([&] { graph4.addFilter(g.renderer, renderer_name_ea, &h.f.err); }));
         graph4.setHostCallCleanup(kCleanupOneArg);
         LIFT_CHECK(!graph4.render(0, &h.f.err));  // 早退：source_pin 为 NULL（无字节来路）
-        LIFT_CHECK_EQ_U32(h.f.m.mem().rd32(g.renderer + 0x6Cu), 0u);  // pin 从没被建
+        LIFT_CHECK_EQ_U32(h.f.mem.rd32(g.renderer + 0x6Cu), 0u);  // pin 从没被建
 
         const std::size_t calls_before = g.calls.size();
         const bool running_before = h.cpu().running;
