@@ -766,7 +766,7 @@ add_test(NAME lift-shim-stub-index COMMAND lift-shim-stub-index)
 
 # ---- pure：P1 / B2 —— DirectDraw 2D 核心（动态导出 + COM 对象 + surface/Blt/Lock/Flip/枚举）----
 add_executable(lift-ddraw tests/ddraw.cpp)
-target_link_libraries(lift-ddraw PRIVATE lift-session)
+target_link_libraries(lift-ddraw PRIVATE amayui-runtime)
 add_test(NAME ddraw COMMAND lift-ddraw)
 
 # ---- pure：M2 —— DirectSound **silent 层**（SCOPE §1「音频 = 延后实现（silent）」）----
@@ -884,7 +884,7 @@ target_link_libraries(lift-file-path-ext PRIVATE amayui-runtime)
 add_test(NAME file-path-ext COMMAND lift-file-path-ext)
 
 add_executable(lift-locale-ext tests/locale_ext.cpp)
-target_link_libraries(lift-locale-ext PRIVATE lift-session)
+target_link_libraries(lift-locale-ext PRIVATE amayui-runtime)
 add_test(NAME locale-ext COMMAND lift-locale-ext)
 
 add_executable(lift-process-ext tests/process_ext.cpp)
@@ -1066,7 +1066,7 @@ set_tests_properties(d3dx9/x-parse PROPERTIES SKIP_RETURN_CODE 77)
 # ★ 顶层无条件注册 ⇒ pure 档（判据 = 注册位置，`AGENTS.md` §12.4）。
 # ★ 真实样本是**可选**的（`LIFT_D3DX_X_SAMPLE=<path>`；未设 ⇒ 用例自己 `LIFT_SKIP` 77）。
 add_executable(lift-d3dx9-mesh tests/d3dx9_mesh.cpp)
-target_link_libraries(lift-d3dx9-mesh PRIVATE lift-session)
+target_link_libraries(lift-d3dx9-mesh PRIVATE amayui-runtime)
 add_test(NAME d3dx9/mesh-hierarchy COMMAND lift-d3dx9-mesh)
 set_tests_properties(d3dx9/mesh-hierarchy PROPERTIES SKIP_RETURN_CODE 77)
 
@@ -2594,15 +2594,15 @@ if(LIFT_BUILD_TESTS)
     #     `lock bt` / 寄存器-寄存器 `xchg` ⇒ 不命中。
     #   · `winmm-no-atomic/interlocked-increment`：真实 `InterlockedIncrement` shim 在 winmm 上下文
     #     ⇒ 响亮停且 guest 内存仍是 0（闸在 RMW 之前）；主线程 ⇒ 返回 1、内存变 1。
-    #   · `winmm-no-atomic/lock-xadd`：`Machine` + `placeCode` 的 `lock xadd [mem], eax` 在
-    #     `guest_thread_is_main=false` 时停在指令上、data 仍 0；恢复主线程 ⇒ data==1 / eax==0。
-    #     ★ 这是**解释器**路径；AOT 侧靠 `unsupportedReasonOf` deopt 到 `lift_one`，
-    #       没有 AOT 内联臂的 pure 端到端（见 `tests/winmm_no_atomic.cpp` 头注）。
+    #   ★ P0b 2C-B 缩水：原「`lock xadd` 真 guest 指令」case 已删（它靠 `Machine::placeCode` + `run`
+    #     执行合成机器码；解释器退役后没有这个执行面）。`lock` / `xchg [mem]` 的谓词仍由 gate case 断；
+    #     AOT 侧由 `tests/atomic_inline.cpp`（`lift-atomic-inline`）的 IR 形状覆盖（见
+    #     `tests/winmm_no_atomic.cpp` 头注的覆盖边界）。
     # ★ 顶层 `if(LIFT_BUILD_TESTS)`（`cmakeTestTier()` 透明 ⇒ **pure** 档）；零资产 / 零 GPU。
     # ★ 变异（`tools/mutate-check.mjs`）：删 `guestAtomicGate` 的 `guest_thread_is_main` 判据
     #   ⇒ 主线程正向对照全部变红。
     add_executable(lift-winmm-no-atomic tests/winmm_no_atomic.cpp)
-    target_link_libraries(lift-winmm-no-atomic PRIVATE lift-session)
+    target_link_libraries(lift-winmm-no-atomic PRIVATE amayui-runtime)
     add_test(NAME winmm-no-atomic COMMAND lift-winmm-no-atomic)
 endif()
 

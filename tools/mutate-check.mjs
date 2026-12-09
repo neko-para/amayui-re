@@ -1540,24 +1540,6 @@ const MUTATIONS = [
     what: '影片解码不再探测 `0xC0` 的 MPEG-1 Layer I ⇒ 卡片影片被当成只播视频 ⇒ movie-decoder 的 Layer I 断言红',
   },
 
-
-  {
-    // ★ 代表"把续延桩 EA 写成字面量"这一类错（AOT 臂 `EnumSystemLocalesA` 的"续延桩不可调用"）：
-    //   铺进 guest 栈的 EA 必须是**注册表发过号的桩 EA**（`ShimDef::stub_ea`，形状 = 桩页基 + 槽号*4）。
-    //   写回字面量 `0x7FFEF000`（它在桩页 `[0x7FFE0000, 0x7FFE8000)` 之外）⇒ 解释器仍靠块缓存跑得通，
-    //   而 AOT 臂没有块缓存、桩表又查不到它 ⇒ `locale_ext.cpp` 的 `enum-locales-no-cache` 当场红。
-    file: 'apps/emulator-lift/src/win32-shim/kernel32_string.cpp',
-    from: '    const std::uint32_t cont_ea = cont != nullptr ? cont->stub_ea : 0u;',
-    to: '    const std::uint32_t cont_ea = kCallbackContinuationEa;  // 变异：字面量（桩页外）',
-    guard: 'ctest:locale-ext',
-    ctest: 'locale-ext',
-    buildDir: 'apps/emulator-lift/out',
-    buildTarget: 'lift-locale-ext',
-    what:
-      '续延桩 EA 改回字面量 0x7FFEF000（在桩页之外）⇒ 无块缓存时桩表路由不到它 ⇒ locale-ext 的 ' +
-      'enum-locales-no-cache（`cpu.cache == nullptr`）当场红；★ 解释器臂不会红（块缓存能装任意 EA）',
-  },
-
   // ── 控制层端点（S0 传输 + S1 闸门/时钟；守卫 = `tests/control_endpoint.cpp`）──
   //   ★ 两条各代表一类"静默失效"：
   //     ① 暂停**不冻结 guest 时钟** ⇒ 暂停 2 s 后 guest 的 `timeGetTime` 跳 2000 ms
@@ -2347,8 +2329,12 @@ const MUTATIONS = [
   //     （`surfaces().destroy(arena_ea)`，key = `[state+kSfArena]`）。变异 = 把 key 换成状态块 EA
   //     ⇒ 回收变成空操作（后果与缺陷形态逐字相同："arena 永久没有回收入口"）。
   //   ★ 实测（2026-11-15）：`ctest:ddraw` 退出码 8；只红 2 条断言、且**只**在
-  //     `ddraw/release-owner-not-active`（:847 / :848 的 surfaceCount / bytesInUse）—— 其它 ddraw
-  //     用例没有"回收之后回基线"的断言 ⇒ 这条变异唯一地由本用例抓住。
+  //     `ddraw/release-owner-not-active`（当时 :847 / :848 的 surfaceCount / bytesInUse）。
+  //   ★ 2026-12-10（P0b 2C-B）：`ddraw/release-owner-not-active` 随解释器退役**已删**（父级裁决）
+  //     ⇒ 见证改由 `tests/host_services_owns_cpu.cpp:90-100` 承接：它用 owner `cpu` 走
+  //     `createSurfaceState` / `destroySurfaceState`，并断"销毁后 `surfaceCount()` 回基线"。
+  //     ⇒ `guard` / `ctest` / `buildTarget` 全部 retarget 到 `lift-host-services-owns-cpu`；
+  //     产品变异（`from` / `to`）不动。
   //   ★ 不写 `if (false)` 那类短路：`/W4 /WX` 的 C4127 会把构建弄失败（会被记成"无法判定"）。
   {
     file: 'apps/emulator-lift/src/win32-obj/ddraw_surface.cpp',
@@ -2356,14 +2342,14 @@ const MUTATIONS = [
     to:
       '            m->surfaces().destroy(state);  // 变异：回收 key 换成状态块 EA（≠ arena EA）' +
       ' ⇒ arena 永久漏\n',
-    guard: 'ctest:ddraw',
-    ctest: 'ddraw',
+    guard: 'ctest:lift-host-services-owns-cpu',
+    ctest: 'lift-host-services-owns-cpu',
     buildDir: 'apps/emulator-lift/out',
-    buildTarget: 'lift-ddraw',
+    buildTarget: 'lift-host-services-owns-cpu',
     what:
-      'arena 回收打不到 arena（key 用状态块 EA，而不是 `[state+kSfArena]`）⇒ ddraw 的 ' +
-      'release-owner-not-active 红（实测 2 条断言：arena 的 surfaceCount / bytesInUse 停在' +
-      '"建完之后" ⇒ 协议上等于永久泄漏）',
+      'arena 回收打不到 arena（key 用状态块 EA，而不是 `[state+kSfArena]`）⇒ ' +
+      'lift-host-services-owns-cpu 的"销毁后 surfaceCount 回基线"红（回收变成空操作 ⇒ ' +
+      '协议上等于永久泄漏）',
   },
 
   // ── `RaiseException` / `RtlUnwind` 的派发（`REQ-01M708DF24KY0QZNEHY66S0HYW`）──
@@ -5327,8 +5313,7 @@ const MUTATIONS = [
     what:
       '`guestAtomicGate` 删掉 `guest_thread_is_main` 判据（只留 `audio_feeder`）⇒ 主线程也响亮停：' +
       '`winmm-no-atomic/gate` 的"主线程返回 true / 五个读数逐位不变"四条红；' +
-      '`interlocked-increment` 的主线程返回 1 / 内存变 1 / `running` 三条红；' +
-      '`lock-xadd` 的正向对照（`UntilEa` / data==1 / eax==0）三条红',
+      '`interlocked-increment` 的主线程返回 1 / 内存变 1 / `running` 三条红',
   },
   // ── 3D P0（2026-12-03 / REQ-01M8X2N220R6649N6H801J0120）：`TestCooperativeLevel` 又"答丢设备"──
   //   ★ 代表这一类错：`+0x0C TestCooperativeLevel` 不再无条件 `S_OK`（例如"补个真机形状"：

@@ -6,10 +6,10 @@
 //   ★ 既有守卫只钉了**一半**（点名，⛔ 不重复造）：
 //     · `d3d9/texture-bound-then-guest-release`（`tests/d3d9.cpp`）：设备 + **一张**纹理建了再放，
 //       arena 的 `surfaceCount` / `bytesInUse` 必须回到"建设备之前"的基线；
-//     · `d3d9/arena-reclaim-under-other-machine`：同上（另一台 Machine 抢走 `g_active` 的局面）；
-//     · `ddraw/release-owner-not-active`（`tests/ddraw.cpp`）：设备 / 主 surface 释放后
-//       `arena.bytesInUse() == 0`；
 //     · `d3dx9/surface-keeps-parent-alive`：surface / 纹理成对释放后 `surfaceCount` / guest 堆回基线。
+//       （★ 2026-12-10 / P0b：原先这里还点名 `d3d9/arena-reclaim-under-other-machine`（2B-D 删）与
+//       `ddraw/release-owner-not-active`（2C-B 删）—— 两条都随解释器退役删除；后者的 arena
+//       "销毁后回基线"判据改由 `lift-host-services-owns-cpu` 承接。）
 //   ⇒ 它们都只覆盖"**一张** surface 的 create→release"。**没有**一条钉"**一批不同尺寸**全部释放
 //   之后空闲块真的**合并**了（而不是只剩一堆小洞）"。抬容量之后这两种失效的可观测面不同：
 //   漏回收 ⇒ `in_use` 不回落；只释放不合并 ⇒ `in_use` 回 0、但下一次大分配静默失败。

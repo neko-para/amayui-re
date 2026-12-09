@@ -21,9 +21,9 @@
 //      `+0x1C GetDeclaration` 的声明与 FVF 形态一致（含 D3DDECL_END）。
 //   ③ 反例：坏 magic ⇒ **负数**、`CreateFrame` 调用 **0 次**、`*ppFrameHierarchy/*ppAnimController`
 //      保持哨兵；`fvf==0` 的输入（9 套纹理坐标 > 上限 8）⇒ 负数 + stderr **点名 FVF**（响亮拒绝）。
-//   ④ 未实现槽（`+0x58 GenerateAdjacency`）从 guest 真调一次 ⇒ `StopReason::Trap` +
-//      `stop_why=="unimplemented COM vtable slot"` + 出参未被写；stub 名带 iface + 偏移 +
-//      `GenerateAdjacency`，`fn == &comUnsupported`（⛔ 不野跳、⛔ 不静默返回 0）。
+//   ④ 未实现槽（`+0x58 GenerateAdjacency`）真调一次 ⇒ **loud trap**（`running=false` +
+//      `stop_kind=Trap` + `stop_why=="unimplemented COM vtable slot"`）+ 出参未被写；stub 名带
+//      iface + 偏移 + `GenerateAdjacency`，`fn == &comUnsupported`（⛔ 不野跳、⛔ 不静默返回 0）。
 //   ⑤ ABI 边界（哨兵）：guest 桩在回调里先写 `frame+0x00`（Name 指针）/
 //      `frame+0x50..0x5C` / `container+0x04..0x1C`；loader 返回后这些值必须**原样**
 //      （loader 只许写 `frame+0x04/0x44/0x48/0x4C` 与 `container+0x20`）。
@@ -54,8 +54,11 @@
 //        退化面（面索引重复）⇒ 同一失败码 + warn 点名面号；`pAdjacency != 0` ⇒ 只 warn 记偏差、
 //        结果仍是 S_OK（⛔ 不静默使用 adjacency）。
 //
-// ★ 所有 `ID3DXMesh` / `Id3DXAllocateHierarchy` 的调用都从 **guest 代码**发起（真机器码）；断言用
-//   测试自己写进去的数据，⛔ 不拿实现输出当期望值。
+// ★ P0b 2C-B（执行面）：解释器退役后，`ID3DXMesh` 的调用改成**读 vtable 槽 → 按桩 EA 直调**
+//   （`Fixture::method`）；`Id3DXAllocateHierarchy` 的 4 个回调改成**宿主侧替身**（`Harness` 的
+//   `onCreateFrame` / `onCreateContainer` / `on*Destroy`），由 `lift::GuestCallStack` 的续延驱动
+//   （`BareFixture::resumeCallback`，⛔ 一条 guest 指令都不执行）。判据仍是"loader 交给 guest 的
+//   形状 + guest 桩应做的记录动作"，⛔ 不拿实现输出当期望值。
 // ★ `GetVertexBuffer/GetIndexBuffer` 的引用语义：SDK 页（ID3DXBaseMesh::GetVertexBuffer）**没有**
 //   AddRef 的要求，D3DX 的 `Get*Buffer` 是借出内部指针 ⇒ 本实现不 AddRef。下面按"两次 Get 同一 EA、
 //   引用数不变；对返回对象做一次 AddRef/Release 后回到 1；Release mesh 后缓冲一起回收"判（没有多余
@@ -76,10 +79,10 @@
 #endif
 
 #include "check.h"
+#include "fake_x86.h"
 #include "core/com.h"
 #include "win32-obj/d3d9.h"
 #include "win32-obj/d3dx9_mesh.h"
-#include "interp/machine.h"
 #include "win32-shim/register.h"
 
 namespace {
@@ -87,8 +90,6 @@ namespace {
 // =====================================================================================
 // 夹具地址（与 `tests/d3dx9.cpp` 同一种布局）
 // =====================================================================================
-constexpr std::uint32_t kCodeBase = 0x00401000u;
-constexpr std::uint32_t kCodeStride = 0x1000u;
 constexpr std::uint32_t kDataBase = 0x00420000u;
 constexpr std::uint32_t kDataStride = 0x1000u;
 constexpr std::uint32_t kStubPage = 0x7FF80000u;
@@ -97,7 +98,15 @@ constexpr std::uint32_t kProcDirect3DCreate9 = 0x7FF81000u;
 constexpr std::uint32_t kProcLoadMesh = 0x7FF81020u;
 constexpr std::uint32_t kProcFrameFind = 0x7FF81040u;
 constexpr std::uint32_t kProcComputeNormals = 0x7FF81060u;
-constexpr std::uint32_t kSentinel = 0xFFFFFFFFu;
+// ★ `Id3DXAllocateHierarchy` 的 4 个回调"地址"（2C-B：不执行 guest 字节，只作续延的锚）。
+//   loader 的 `allocatorMethod` 会校验 `committed(fn, 1)` ⇒ 这一页必须**已提交**；但⛔ 不写
+//   机器码、⛔ 不注册成 shim —— `Harness::dispatchCallback` 认出这几个 EA 后跑**宿主侧替身**。
+//   页址选在 data 区之上、堆（0x00800000）之下，避开夹具的 data cursor。
+constexpr std::uint32_t kCbPage = 0x00500000u;
+constexpr std::uint32_t kCbCreateFrame = kCbPage + 0x00u;
+constexpr std::uint32_t kCbCreateContainer = kCbPage + 0x04u;
+constexpr std::uint32_t kCbDestroyFrame = kCbPage + 0x08u;
+constexpr std::uint32_t kCbDestroyContainer = kCbPage + 0x0Cu;
 constexpr std::uint32_t kFixtureHeapBytes = 0x00100000u;
 constexpr std::uint32_t kDeadBeef = 0xDEADBEEFu;
 constexpr std::uint32_t kENoInterface = 0x80004002u;  // E_NOINTERFACE（winerror.h）
@@ -187,195 +196,6 @@ constexpr float kFoldPositions[4][3] = {
 };
 constexpr std::uint32_t kFoldFaces[2][3] = {{0, 1, 2}, {0, 1, 3}};
 constexpr float kInvSqrt2 = 0.70710678118f;
-
-// =====================================================================================
-// 最小 x86 汇编器（只覆盖本文件用到的指令；相对位移一律按实际 EA 算）
-// =====================================================================================
-struct Asm {
-    std::uint32_t base = kCodeBase;
-    std::vector<std::uint8_t> b;
-
-    explicit Asm(std::uint32_t at = kCodeBase) : base(at) {}
-    std::uint32_t ea() const { return base + static_cast<std::uint32_t>(b.size()); }
-    void u8(std::uint8_t v) { b.push_back(v); }
-    void u32(std::uint32_t v) {
-        for (int i = 0; i < 4; ++i) u8(static_cast<std::uint8_t>((v >> (8 * i)) & 0xFFu));
-    }
-    void pushImm(std::uint32_t v) {
-        u8(0x68);
-        u32(v);
-    }
-    void callRel(std::uint32_t target) {
-        const std::uint32_t at = ea();
-        u8(0xE8);
-        u32(static_cast<std::uint32_t>(static_cast<std::int32_t>(target) -
-                                       static_cast<std::int32_t>(at + 5u)));
-    }
-    void callMemEaxDisp8(std::uint8_t d) {
-        u8(0xFF);
-        u8(0x50);
-        u8(d);
-    }
-    void movEaxImm(std::uint32_t v) {
-        u8(0xB8);
-        u32(v);
-    }
-    void movEdxImm(std::uint32_t v) {
-        u8(0xBA);
-        u32(v);
-    }
-    // `mov eax, [disp32]`（A1）
-    void movEaxMem(std::uint32_t ea) {
-        u8(0xA1);
-        u32(ea);
-    }
-    // `mov edx, [disp32]`（8B 15）
-    void movEdxMem(std::uint32_t ea) {
-        u8(0x8B);
-        u8(0x15);
-        u32(ea);
-    }
-    // `mov [disp32], edx`（89 15）
-    void movMemEdx(std::uint32_t ea) {
-        u8(0x89);
-        u8(0x15);
-        u32(ea);
-    }
-    void movEdxEax() {
-        u8(0x8B);
-        u8(0xD0);
-    }
-    // `mov edx, [edx+eax*4]`（8B 14 82）
-    void movEdxMemEdxEax4() {
-        u8(0x8B);
-        u8(0x14);
-        u8(0x82);
-    }
-    // `mov [eax], edx`（89 10）
-    void movMemEaxEdx() {
-        u8(0x89);
-        u8(0x10);
-    }
-    // `shl eax, imm8`（C1 E0 imm8）
-    void shlEaxImm8(std::uint8_t n) {
-        u8(0xC1);
-        u8(0xE0);
-        u8(n);
-    }
-    // `add eax, imm32`（05 imm32）
-    void addEaxImm(std::uint32_t v) {
-        u8(0x05);
-        u32(v);
-    }
-    // `mov ecx, [disp32]`（8B 0D）
-    void movEcxMem(std::uint32_t ea) {
-        u8(0x8B);
-        u8(0x0D);
-        u32(ea);
-    }
-    // `shl ecx, imm8`（C1 E1 imm8）
-    void shlEcxImm8(std::uint8_t n) {
-        u8(0xC1);
-        u8(0xE1);
-        u8(n);
-    }
-    // `add ecx, imm32`（81 C1 imm32）
-    void addEcxImm(std::uint32_t v) {
-        u8(0x81);
-        u8(0xC1);
-        u32(v);
-    }
-    // `mov [edx], ecx`（89 0A）
-    void movMemEdxEcx() {
-        u8(0x89);
-        u8(0x0A);
-    }
-    void movEcxEspDisp8(std::uint8_t d) {
-        u8(0x8B);
-        u8(0x4C);
-        u8(0x24);
-        u8(d);
-    }
-    void movEaxEspDisp8(std::uint8_t d) {
-        u8(0x8B);
-        u8(0x44);
-        u8(0x24);
-        u8(d);
-    }
-    void movEcxEaxDisp8(std::uint8_t d) {
-        u8(0x8B);
-        u8(0x48);
-        u8(d);
-    }
-    void movEaxEaxDisp8(std::uint8_t d) {
-        u8(0x8B);
-        u8(0x40);
-        u8(d);
-    }
-    void movEcxEax() {
-        u8(0x8B);
-        u8(0x08);
-    }
-    void pushEax() { u8(0x50); }
-    void callMemEcxDisp8(std::uint8_t d) {
-        u8(0xFF);
-        u8(0x51);
-        u8(d);
-    }
-    void movMemEcx(std::uint32_t ea) {
-        u8(0x89);
-        u8(0x0D);
-        u32(ea);
-    }
-    void movMemEax(std::uint32_t ea) {
-        u8(0xA3);
-        u32(ea);
-    }
-    // `mov dword ptr [eax], imm32`（eax 里是指针）
-    void movMemEaxImm(std::uint32_t v) {
-        u8(0xC7);
-        u8(0x00);
-        u32(v);
-    }
-    // `mov dword ptr [eax+disp8], imm32`（eax 里是指针；ABI 边界哨兵用）
-    void movMemEaxDispImm8(std::uint8_t d, std::uint32_t v) {
-        u8(0xC7);
-        u8(0x40);
-        u8(d);
-        u32(v);
-    }
-    void incMem(std::uint32_t ea) {
-        u8(0xFF);
-        u8(0x05);
-        u32(ea);
-    }
-    void xorEaxEax() {
-        u8(0x31);
-        u8(0xC0);
-    }
-    void ret() { u8(0xC3); }
-    void retImm16(std::uint16_t n) {
-        u8(0xC2);
-        u8(static_cast<std::uint8_t>(n & 0xFFu));
-        u8(static_cast<std::uint8_t>(n >> 8));
-    }
-    // ecx = 源串、edx = 目标；连同 NUL 一起拷贝（guest 侧真机器码，⛔ 不读宿主指针）。
-    void copyCStringEcxToEdx() {
-        const std::uint32_t loop = ea();
-        u8(0x8A);  // mov al,[ecx]
-        u8(0x01);
-        u8(0x88);  // mov [edx],al
-        u8(0x02);
-        u8(0x41);  // inc ecx
-        u8(0x42);  // inc edx
-        u8(0x84);  // test al,al
-        u8(0xC0);
-        u8(0x75);  // jnz loop
-        const std::uint32_t rel_pos = ea();
-        u8(static_cast<std::uint8_t>(static_cast<std::int32_t>(loop) -
-                                     static_cast<std::int32_t>(rel_pos + 1u)));
-    }
-};
 
 // =====================================================================================
 // 二进制 `.x` 的构造器（测试**自己写 token 流**；与 `tests/d3dx9_x.cpp` 同形但独立一份）
@@ -762,22 +582,31 @@ struct StderrCapture {
 // 夹具
 // =====================================================================================
 struct Fixture {
-    lift::Machine m;
+    lift_fixture::Bare m;
     std::string err;
-    std::uint32_t code_ea = kCodeBase;
     std::uint32_t data_ea = kDataBase;
 
     bool boot() {
-        if (!m.initBare(&err)) return false;
-        if (!m.prepareStack(&err)) return false;
-        if (!m.heap().init(&m.mem(), m.layout().heap_base, kFixtureHeapBytes)) return false;
-        m.shims().configureStubPage(kStubPage, kStubSlots);
-        lift::registerD3D9Shims(m.shims());
-        lift::registerD3DX9Shims(m.shims());
+        if (!m.ok) {
+            err = m.err;
+            return false;
+        }
+        // 产品 `Machine::init` 会做的四件事，bare 夹具必须显式补：
+        //   ① SurfaceArena（VB/IB/后缓冲像素）② guest 堆 ③ ComRegistry（图形 shim 全走 COM）
+        //   ④ GuestCallStack（loader 的 4 个回调链**必须**走 `cpu.calls`；2C-B 由宿主侧替身驱动续延）。
+        if (!m.initSurfaces() || !m.initHeap(kFixtureHeapBytes)) {
+            err = m.err;
+            return false;
+        }
+        m.initCom();
+        m.initGuestCalls();
+        m.shims.configureStubPage(kStubPage, kStubSlots);
+        lift::registerD3D9Shims(m.shims);
+        lift::registerD3DX9Shims(m.shims);
         // ★ 派生缺口（**改前** `D3DXFrameFind` 只在这里以 `addUnimplemented` 出现 ⇒ 本夹具必须
         //   注册它，改前的红才落在"未实现导入"而不是"找不到 def"）。实现后 sync 会删掉那一行，
         //   本调用仍保留（`Direct3DCreate9Ex` / `D3DXComputeNormals` 仍是显式缺口）。
-        lift::registerImportGaps(m.shims());
+        lift::registerImportGaps(m.shims);
         if (!fixStub("d3d9", "Direct3DCreate9", kProcDirect3DCreate9)) return false;
         if (!fixStub("d3dx9_43", "D3DXLoadMeshHierarchyFromXInMemory", kProcLoadMesh)) return false;
         // ★ 改前 `D3DXFrameFind` 在生成件里是 `addUnimplemented`（也有可 fix 的 def）⇒ 同一行
@@ -789,18 +618,21 @@ struct Fixture {
         return true;
     }
 
+    // 固定桩 EA（动态导出 / 静态导入路径要能按号回查）—— ⛔ 不写块缓存：本夹具按桩 EA 直调。
     bool fixStub(const char* module, const char* name, std::uint32_t ea) {
-        lift::ShimDef* d = m.shims().findMutable(module, name);
+        lift::ShimDef* d = m.shims.findMutable(module, name);
         if (!d) return false;
         d->stub_ea = ea;
-        m.cache().installShim(ea, d->id);
         return true;
     }
 
     std::uint32_t placeData(const void* p, std::size_t n) {
         const std::uint32_t ea = data_ea;
         const std::uint32_t aligned = (static_cast<std::uint32_t>(n) + 15u) & ~15u;
-        if (!m.placeData(ea, p, n, &err)) return 0;
+        if (!m.placeData(ea, p, n)) {
+            err = m.err;
+            return 0;
+        }
         data_ea += (aligned < kDataStride) ? aligned : kDataStride;
         return ea;
     }
@@ -811,66 +643,44 @@ struct Fixture {
     }
     std::uint32_t placeBytes(const std::vector<std::uint8_t>& v) { return placeData(v.data(), v.size()); }
 
-    std::uint32_t placeCode(Asm& a) {
-        const std::uint32_t ea = code_ea;
-        if (!m.placeCode(ea, a.b.data(), a.b.size(), &err)) return 0;
-        code_ea += kCodeStride;
-        return ea;
+    // 直调前按"一轮 run 的起点"重置（本夹具没有 run loop；判响亮停读 `cpu.running` / `stop_kind`）。
+    // ★ 夹具侧失败（桩 EA 没登记 / stdcall argc 不符 / def id 不存在）只会置 `m.ok=false` 并返回 0
+    //   ⇒ 若某步**期望正好是 0** 就会静默通过 ⇒ 每次直调后响亮断言 `m.ok`（与 d3d9 / d3dx9 同一道
+    //   防假绿；负向用例期望的是 shim 返回值，那些路径 `m.ok` 仍为 true）。
+    std::uint32_t callEa(std::uint32_t stub_ea, const std::vector<std::uint32_t>& args) {
+        m.cpu.running = true;
+        m.cpu.stop_kind = lift::HostStopKind::None;
+        const std::uint32_t ret = m.invokeEaV(stub_ea, args);
+        LIFT_CHECK(m.ok);
+        return ret;
     }
 
-    std::uint32_t runAsmRaw(Asm& a, lift::RunResult* out) {
-        const std::uint32_t ea = code_ea;
-        if (!m.placeCode(ea, a.b.data(), a.b.size(), &err)) return 0;
-        code_ea += kCodeStride;
-        m.cpu().eip = ea;
-        m.cpu().esp() = m.layout().stack_top - 4u;
-        m.mem().wr32(m.cpu().esp(), kSentinel);
-        m.cpu().running = true;
-        lift::RunOptions o;
-        o.until_ea = kSentinel;
-        o.max_insns = 200000;
-        const lift::RunResult r = m.run(o);
-        if (out) *out = r;
-        if (r.reason == lift::StopReason::UntilEa) return m.cpu().eax();
-        return r.reason == lift::StopReason::Stopped || r.reason == lift::StopReason::Unimplemented ||
-                       r.reason == lift::StopReason::Trap || r.reason == lift::StopReason::ResourceExhausted
-                   ? m.cpu().eax()
-                   : 0;
-    }
-    std::uint32_t runAsm(Asm& a) { return runAsmRaw(a, nullptr); }
-
-    // guest 侧的 COM 调用：`mov eax,[vtbl]; push args…; push obj; call [eax+off]`
+    // guest 侧的 COM 调用 `mov eax,[vtbl]; push args…; push obj; call [eax+off]` 的直调等价物：
+    // **读槽拿桩 EA** → 直调（参数 = `this` + args，源码顺序）。⛔ 不生成机器码。
     std::uint32_t method(std::uint32_t obj, std::uint32_t offset, const std::vector<std::uint32_t>& args) {
-        lift::RunResult r;
-        return methodRaw(obj, offset, args, &r);
+        const std::uint32_t vtbl = m.mem.rd32(obj);
+        const std::uint32_t slot = m.mem.rd32(vtbl + offset);
+        std::vector<std::uint32_t> all;
+        all.push_back(obj);
+        all.insert(all.end(), args.begin(), args.end());
+        return callEa(slot, all);
     }
-    // 同上，但把 RunResult 交出来（判"机器有没有 trap"）。
-    std::uint32_t methodRaw(std::uint32_t obj, std::uint32_t offset, const std::vector<std::uint32_t>& args,
-                            lift::RunResult* out) {
-        const std::uint32_t vtbl = m.mem().rd32(obj);
-        Asm a(code_ea);
-        a.movEaxImm(vtbl);
-        for (std::size_t i = args.size(); i > 0; --i) a.pushImm(args[i - 1]);
-        a.pushImm(obj);
-        if (offset <= 0x7Fu) {
-            a.callMemEaxDisp8(static_cast<std::uint8_t>(offset));
-        } else {
-            // 本文件只用到 ≤0x7F 的槽；越界 = 测试写错（⛔ 不静默）
-            lift_test::failf(__FILE__, __LINE__, "method offset 0x%X > 0x7F（夹具不支持）",
-                             static_cast<unsigned>(offset));
-            return 0;
-        }
-        a.ret();
-        return runAsmRaw(a, out);
+    // 未实现的槽（`comUnsupported`）登记 argc=0（trap 之后机器就停，栈不需要平衡）⇒ 跳过 argc 校验。
+    std::uint32_t methodTrap(std::uint32_t obj, std::uint32_t offset, std::initializer_list<std::uint32_t> args) {
+        const std::uint32_t vtbl = m.mem.rd32(obj);
+        const std::uint32_t slot = m.mem.rd32(vtbl + offset);
+        std::vector<std::uint32_t> all;
+        all.push_back(obj);
+        for (const std::uint32_t a : args) all.push_back(a);
+        m.cpu.running = true;
+        m.cpu.stop_kind = lift::HostStopKind::None;
+        const std::uint32_t ret = m.invokeEaUnguarded(
+            slot, std::initializer_list<std::uint32_t>(all.data(), all.data() + all.size()));
+        LIFT_CHECK(m.ok);
+        return ret;
     }
 
-    std::uint32_t createDirect3D() {
-        Asm a(code_ea);
-        a.pushImm(lift::d3d9::kSdkVersion);
-        a.callRel(kProcDirect3DCreate9);
-        a.ret();
-        return runAsm(a);
-    }
+    std::uint32_t createDirect3D() { return callEa(kProcDirect3DCreate9, {lift::d3d9::kSdkVersion}); }
 
     std::uint32_t createDevice(std::uint32_t d3d9_obj) {
         std::vector<std::uint8_t> pp(lift::d3d9::kPresentParamsBytes, 0u);
@@ -891,7 +701,7 @@ struct Fixture {
         const std::uint32_t out_ea = placeU32(0u);
         const std::uint32_t hr = method(d3d9_obj, 0x40u, {0u, 1u, 0x00001234u, 0x44u, pp_ea, out_ea});
         if (hr != lift::d3d9::kOk) return 0;
-        return m.mem().rd32(out_ea);
+        return m.mem.rd32(out_ea);
     }
 };
 
@@ -944,132 +754,172 @@ struct Harness {
         frames_table = f.placeData(frames, sizeof(frames));
         if (frames_table == 0) return false;
 
-        // ---- CreateFrame(this, Name, ppNewFrame)：记录 Name 串 + 调用计数，按调用次序取预分配帧 ----
-        // ★ 桩按**真实 guest 语义**把 Name 的 guest 自有副本指针写进 `frame+0x00`
-        //   （游戏的 CreateFrame 是 new char[] + strcpy 再存指针；loader 自己 ⛔ 不写 Name）。
-        //   名字同时拷进 `name_scratch[调用下标]` 供测试逐次断言。
-        Asm cf(f.code_ea);
-        cf.movEcxEspDisp8(0x08);  // ecx = Name（loader 的临时串）
-        cf.movMemEcx(rec + 0x00u);
-        cf.movEaxMem(counters + 0x00u);  // eax = 本次调用下标
-        cf.shlEaxImm8(5);                // * 32
-        cf.addEaxImm(name_scratch);
-        cf.movEdxEax();
-        cf.movEcxEspDisp8(0x08);
-        cf.copyCStringEcxToEdx();  // name_scratch[idx] = Name 的**guest 自有副本**
-        // D3DXFRAME.Name 是 **LPSTR 指针**（+0x00），不是内联字符数组 ⇒ 把自有副本的指针写进去
-        // （真实游戏的 CreateFrame 也是 new char[] + strcpy；loader 的临时串回调后会被释放）。
-        cf.movEcxMem(counters + 0x00u);
-        cf.shlEcxImm8(5);
-        cf.addEcxImm(name_scratch);
-        cf.movEaxMem(counters + 0x00u);
-        cf.movEdxImm(frames_table);
-        cf.movEdxMemEdxEax4();       // edx = frames[idx]
-        cf.movMemEdxEcx();           // frame+0x00(Name) = 自有副本
-        cf.movMemEdx(rec + 0x10u);   // 暂存本帧 EA（后面写哨兵要用）
-        cf.movEaxEspDisp8(0x0C);     // eax = ppNewFrame（指针）
-        cf.movMemEaxEdx();           // *ppNewFrame = edx（本帧 EA）
-        cf.incMem(counters + 0x00u);
-        // ★ ABI 边界哨兵：guest 桩自己写游戏派生区 0x50..0x5C；
-        //   loader ⛔ 不许写这些位置（§1.3）⇒ 返回后逐字断言未被改。
-        cf.movEaxMem(rec + 0x10u);
-        cf.movMemEaxDispImm8(0x50, kDeadBeef);
-        cf.movMemEaxDispImm8(0x54, kDeadBeef);
-        cf.movMemEaxDispImm8(0x58, kDeadBeef);
-        cf.movMemEaxDispImm8(0x5C, kDeadBeef);
-        cf.xorEaxEax();
-        cf.retImm16(12);
-        const std::uint32_t create_frame = f.placeCode(cf);
-
-        // ---- CreateMeshContainer(9 个栈参数)：记录 MeshData / pMaterials / NumMaterials / 纹理名 ----
-        Asm cmc(f.code_ea);
-        cmc.movEaxEspDisp8(0x0C);  // pMeshData
-        cmc.movMemEax(rec + 0x04u);
-        cmc.movEcxEaxDisp8(0x00);  // MeshData.Type
-        cmc.movMemEcx(md_scratch + 0x00u);
-        cmc.movEcxEaxDisp8(0x04);  // MeshData.pMesh
-        cmc.movMemEcx(md_scratch + 0x04u);
-        // ★ 复刻游戏 `sub_47A250` 在 CreateMeshContainer **回调内部**就调 `pMesh->GetFVF()`
-        //   这一事实：mesh 必须在这一刻已经完整可用（⛔ 不是回调返回后才补）。
-        cmc.movEaxEaxDisp8(0x04);  // eax = MeshData.pMesh
-        cmc.pushEax();             // `this`（COM 方法）
-        cmc.movEcxEax();           // ecx = pMesh->vtable
-        cmc.callMemEcxDisp8(0x18); // call [ecx+0x18] = GetFVF
-        cmc.movMemEax(rec + 0x10u);  // rec[16] = 回调期间读到的 FVF
-        // ★ 不要 `add esp,4`：COM 槽是 stdcall 的 **shim**，dispatcher 自己按
-        //   `argc*4`（this 也算一个）弹参；再手动清一次会把回调帧的栈清歪。
-        cmc.movEaxEspDisp8(0x10);  // pMaterials
-        cmc.movMemEax(rec + 0x08u);
-        cmc.movEcxEaxDisp8(0x44);  // pMaterials[0].pTextureFilename
-        cmc.movEdxImm(tex_scratch);
-        cmc.copyCStringEcxToEdx();
-        cmc.movEaxEspDisp8(0x18);  // NumMaterials
-        cmc.movMemEax(rec + 0x0Cu);
-        cmc.incMem(counters + 0x04u);
-        cmc.movEaxEspDisp8(0x24);  // ppNewMeshContainer（9 个参数 ⇒ this=+4 … ppNew=+36）
-        cmc.movMemEaxImm(container_ea);
-        // ★ 同上：container 的 0x04..0x1C 归 guest；loader 只许写 +0x20。
-        cmc.movEaxImm(container_ea);
-        cmc.movMemEaxDispImm8(0x04, kDeadBeef);
-        cmc.movMemEaxDispImm8(0x08, kDeadBeef);
-        cmc.movMemEaxDispImm8(0x0C, kDeadBeef);
-        cmc.movMemEaxDispImm8(0x10, kDeadBeef);
-        cmc.movMemEaxDispImm8(0x14, kDeadBeef);
-        cmc.movMemEaxDispImm8(0x18, kDeadBeef);
-        cmc.movMemEaxDispImm8(0x1C, kDeadBeef);
-        cmc.xorEaxEax();
-        cmc.retImm16(36);
-        const std::uint32_t create_container = f.placeCode(cmc);
-
-        Asm df(f.code_ea);
-        df.incMem(counters + 0x08u);
-        df.xorEaxEax();
-        df.retImm16(8);
-        const std::uint32_t destroy_frame = f.placeCode(df);
-
-        Asm dmc(f.code_ea);
-        dmc.incMem(counters + 0x0Cu);
-        dmc.xorEaxEax();
-        dmc.retImm16(8);
-        const std::uint32_t destroy_container = f.placeCode(dmc);
-
-        if (create_frame == 0 || create_container == 0 || destroy_frame == 0 || destroy_container == 0)
+        // ---- 4 个回调：**宿主侧替身**（P0b 2C-B）----
+        // ★ 它们只作 vtable 里的"回调地址"锚：loader 从 vtable 读出后交给 `GuestCallStack::start`，
+        //   由 `pumpLoad()` 认出 eip 再跑下面 4 个宿主函数（⛔ 不写机器码 / ⛔ 不执行 guest 字节）。
+        //   `allocatorMethod` 要求这几个 EA **已提交** ⇒ 先提交一页空的占位页。
+        // ★ ABI 边界哨兵（frame 0x50..0x5C / container 0x04..0x1C）仍由**回调侧**写：loader ⛔ 只许写
+        //   `frame+0x04/0x44/0x48/0x4C` 与 `container+0x20`。
+        if (!f.m.mem.commitZeroed(kCbPage, 0x1000u, lift::RegionKind::Image, "d3dx9-cb-stub")) {
             return false;
-        // vtable：**4 槽、无 IUnknown**（contract §3.1 的 PE 字节）；对象 = 一个指向 vtable 的 DWORD。
-        const std::uint32_t vt[4] = {create_frame, create_container, destroy_frame, destroy_container};
+        }
+        const std::uint32_t vt[4] = {kCbCreateFrame, kCbCreateContainer, kCbDestroyFrame,
+                                     kCbDestroyContainer};
         alloc_vtable = f.placeData(vt, sizeof(vt));
         alloc_obj = f.placeData(&alloc_vtable, 4u);
         return alloc_vtable != 0 && alloc_obj != 0;
     }
 
-    void resetRecorders() {
-        f.m.mem().fillBytes(counters, 0u, 16u);
-        f.m.mem().fillBytes(rec, 0u, 20u);
-        f.m.mem().fillBytes(md_scratch, 0u, 8u);
-        f.m.mem().fillBytes(name_scratch, 0u, 3u * 32u);
-        f.m.mem().fillBytes(tex_scratch, 0u, 32u);
-        f.m.mem().wr32(pp_frame, kDeadBeef);
-        f.m.mem().wr32(pp_anim, kDeadBeef);
+    // ---- 回调替身（逐条 = 旧 guest 桩的记录动作；⛔ 不执行 guest 字节）-------------------
+    // CreateFrame(this, Name, ppNewFrame)：记录 Name + 调用计数，按调用次序取预分配帧；
+    //   `frame+0x00` 写 guest 自有串指针（= name_scratch[idx]），再写 ABI 哨兵。
+    void onCreateFrame() {
+        const std::uint32_t name_ea = f.m.mem.rd32(f.m.cpu.esp() + 8u);
+        const std::uint32_t pp_new = f.m.mem.rd32(f.m.cpu.esp() + 12u);
+        const std::uint32_t idx = f.m.mem.rd32(counters + 0x00u);
+        const std::uint32_t own = name_scratch + idx * 32u;
+        copyGuestString(name_ea, own, 32u);  // guest 自有副本（loader 的临时串回调后会被释放）
+        const std::uint32_t frame = f.m.mem.rd32(frames_table + idx * 4u);
+        f.m.mem.wr32(frame + 0x00u, own);  // D3DXFRAME.Name 是 LPSTR 指针（⛔ 不是内联数组）
+        f.m.mem.wr32(pp_new, frame);
+        f.m.mem.wr32(frame + 0x50u, kDeadBeef);
+        f.m.mem.wr32(frame + 0x54u, kDeadBeef);
+        f.m.mem.wr32(frame + 0x58u, kDeadBeef);
+        f.m.mem.wr32(frame + 0x5Cu, kDeadBeef);
+        f.m.mem.wr32(counters + 0x00u, idx + 1u);
+    }
+    // CreateMeshContainer(this, Name, pMeshData, pMaterials, pEffects, NumMaterials, pAdjacency,
+    //                    pSkinInfo, ppNewMeshContainer)：记录 MeshData / pMaterials / 纹理名；
+    //   **回调内部**就直调一次 `pMesh->GetFVF()`（复刻游戏 `sub_47A250` 的形状）。
+    void onCreateContainer() {
+        const std::uint32_t meshdata = f.m.mem.rd32(f.m.cpu.esp() + 12u);
+        const std::uint32_t materials = f.m.mem.rd32(f.m.cpu.esp() + 16u);
+        const std::uint32_t num_materials = f.m.mem.rd32(f.m.cpu.esp() + 24u);
+        const std::uint32_t pp_new = f.m.mem.rd32(f.m.cpu.esp() + 36u);
+        f.m.mem.wr32(rec + 0x04u, meshdata);
+        f.m.mem.wr32(md_scratch + 0x00u, f.m.mem.rd32(meshdata + 0x00u));  // MeshData.Type
+        const std::uint32_t mesh = f.m.mem.rd32(meshdata + 0x04u);        // MeshData.pMesh
+        f.m.mem.wr32(md_scratch + 0x04u, mesh);
+        // ★ "mesh 在这一刻已经完整可用"：直调同一个 COM 槽（⛔ 不是回调返回后才补）。
+        f.m.mem.wr32(rec + 0x10u, f.method(mesh, 0x18u, {}));  // GetFVF
+        f.m.mem.wr32(rec + 0x08u, materials);
+        if (materials != 0) {
+            copyGuestString(f.m.mem.rd32(materials + 0x44u), tex_scratch, 32u);  // pTextureFilename
+        }
+        f.m.mem.wr32(rec + 0x0Cu, num_materials);
+        f.m.mem.wr32(counters + 0x04u, f.m.mem.rd32(counters + 0x04u) + 1u);
+        f.m.mem.wr32(pp_new, container_ea);
+        // ★ container 的 0x04..0x1C 归 guest；loader 只许写 +0x20。
+        for (std::uint32_t off = 0x04u; off <= 0x1Cu; off += 4u) {
+            f.m.mem.wr32(container_ea + off, kDeadBeef);
+        }
+    }
+    // DestroyFrame / DestroyMeshContainer(this, obj)：只记账。
+    void onDestroyFrame() { bump(counters + 0x08u); }
+    void onDestroyMeshContainer() { bump(counters + 0x0Cu); }
+
+    void bump(std::uint32_t ea) { f.m.mem.wr32(ea, f.m.mem.rd32(ea) + 1u); }
+    // guest cstr → 固定上限的 guest 缓冲（连 NUL；⛔ 不越界写）。
+    void copyGuestString(std::uint32_t src, std::uint32_t dst, std::uint32_t cap) {
+        for (std::uint32_t k = 0; k + 1u < cap; ++k) {
+            const std::uint8_t c = f.m.mem.rd8(src + k);
+            f.m.mem.wr8(dst + k, c);
+            if (c == 0) return;
+        }
+        f.m.mem.wr8(dst + cap - 1u, 0u);
     }
 
-    std::uint32_t frameCalls() const { return f.m.mem().rd32(counters + 0x00u); }
-    std::uint32_t meshCalls() const { return f.m.mem().rd32(counters + 0x04u); }
-    std::uint32_t destroyFrameCalls() const { return f.m.mem().rd32(counters + 0x08u); }
-    std::uint32_t destroyMeshCalls() const { return f.m.mem().rd32(counters + 0x0Cu); }
-    std::uint32_t meshObject() const { return f.m.mem().rd32(md_scratch + 0x04u); }
+    // 每铺一个回调帧，loader 就把 eip 指到对应回调地址；这里认出 eip 跑替身，再把"回调返回"交给
+    // 续延（`resumeCallback` = dispatcher 认出续延桩之后做的那一步）。
+    bool dispatchCallback() {
+        const std::uint32_t eip = f.m.cpu.eip;
+        if (eip == kCbCreateFrame) {
+            onCreateFrame();
+        } else if (eip == kCbCreateContainer) {
+            onCreateContainer();
+        } else if (eip == kCbDestroyFrame) {
+            onDestroyFrame();
+        } else if (eip == kCbDestroyContainer) {
+            onDestroyMeshContainer();
+        } else {
+            return true;  // 没有回调在飞 ⇒ loader 已经收尾
+        }
+        std::string err;
+        if (!f.m.resumeCallback(0u, &err)) {
+            std::fprintf(stderr, "d3dx9/mesh-hierarchy：回调续延失败：%s\n", err.c_str());
+            return false;
+        }
+        return true;
+    }
+    static bool isCallbackEa(std::uint32_t eip) {
+        return eip == kCbCreateFrame || eip == kCbCreateContainer || eip == kCbDestroyFrame ||
+               eip == kCbDestroyContainer;
+    }
+    // 驱动一次 loader 调用：直调 shim 之后，只要 eip 还指着回调桩就逐个收口；收尾后返回 EAX。
+    std::uint32_t pumpLoad() {
+        for (int guard = 0; guard < 128; ++guard) {
+            if (!isCallbackEa(f.m.cpu.eip)) return f.m.cpu.eax();
+            if (!dispatchCallback()) return 0;
+        }
+        lift_test::failf(__FILE__, __LINE__, "回调链步数超过 128（帧栈没收尾）");
+        return 0;
+    }
+
+    // 一次 shim 直调（按模块 + 名字）；把"机器状态"重置成一轮 run 的起点。
+    std::uint32_t callShim(const char* module, const char* name,
+                           std::initializer_list<std::uint32_t> args) {
+        f.m.cpu.running = true;
+        f.m.cpu.stop_kind = lift::HostStopKind::None;
+        const std::uint32_t ret = f.m.invoke(module, name, args);
+        LIFT_CHECK(f.m.ok);
+        return ret;
+    }
+
+    // D3DXLoadMeshHierarchyFromXInMemory（8 参 stdcall）直调 + 驱动回调链。
+    std::uint32_t callLoad(std::uint32_t data_ea, std::uint32_t size, std::uint32_t options) {
+        callShim("d3dx9_43", "D3DXLoadMeshHierarchyFromXInMemory",
+                 {data_ea, size, options, device, alloc_obj, 0u, pp_frame, pp_anim});
+        return pumpLoad();
+    }
+
+    // `D3DXFrameFind(pFrameRoot, pName)`（2 参 stdcall，返回 ID3DXFrame*）。
+    std::uint32_t callFrameFind(std::uint32_t root, std::uint32_t name_ea) {
+        return callShim("d3dx9_43", "D3DXFrameFind", {root, name_ea});
+    }
+
+    // `D3DXComputeNormals(pMesh, pAdjacency)`（2 参 stdcall，返回 HRESULT）。
+    std::uint32_t callComputeNormals(std::uint32_t mesh, std::uint32_t adjacency) {
+        return callShim("d3dx9_43", "D3DXComputeNormals", {mesh, adjacency});
+    }
+
+    void resetRecorders() {
+        f.m.mem.fillBytes(counters, 0u, 16u);
+        f.m.mem.fillBytes(rec, 0u, 20u);
+        f.m.mem.fillBytes(md_scratch, 0u, 8u);
+        f.m.mem.fillBytes(name_scratch, 0u, 3u * 32u);
+        f.m.mem.fillBytes(tex_scratch, 0u, 32u);
+        f.m.mem.wr32(pp_frame, kDeadBeef);
+        f.m.mem.wr32(pp_anim, kDeadBeef);
+    }
+
+    std::uint32_t frameCalls() const { return f.m.mem.rd32(counters + 0x00u); }
+    std::uint32_t meshCalls() const { return f.m.mem.rd32(counters + 0x04u); }
+    std::uint32_t destroyFrameCalls() const { return f.m.mem.rd32(counters + 0x08u); }
+    std::uint32_t destroyMeshCalls() const { return f.m.mem.rd32(counters + 0x0Cu); }
+    std::uint32_t meshObject() const { return f.m.mem.rd32(md_scratch + 0x04u); }
 
     std::string guestString(std::uint32_t ea, std::size_t max_len) {
         std::vector<char> buf(max_len + 1u, 0);
-        f.m.mem().readBytes(ea, buf.data(), max_len);
+        f.m.mem.readBytes(ea, buf.data(), max_len);
         buf[max_len] = '\0';
         return std::string(buf.data());
     }
     // `D3DXFRAME.Name`（+0x00 是 LPSTR 指针）→ 宿主串。
     std::string frameName(std::uint32_t frame) {
-        const std::uint32_t name_ea = f.m.mem().rd32(frame + 0x00u);
+        const std::uint32_t name_ea = f.m.mem.rd32(frame + 0x00u);
         return name_ea ? guestString(name_ea, 32u) : std::string();
     }
-    // 第 i 次 CreateFrame 收到的名字（桩按调用下标拷进 name_scratch[i]）。
+    // 第 i 次 CreateFrame 收到的名字（替身按调用下标拷进 name_scratch[i]）。
     std::string callName(std::uint32_t index) {
         return guestString(name_scratch + index * 32u, 32u);
     }
@@ -1078,47 +928,9 @@ struct Harness {
         return f.placeData(text, std::strlen(text) + 1u);
     }
 
-    // 从 guest 调 D3DXLoadMeshHierarchyFromXInMemory（8 参 stdcall）
-    std::uint32_t callLoad(std::uint32_t data_ea, std::uint32_t size, std::uint32_t options,
-                           lift::RunResult* out = nullptr) {
-        Asm a(f.code_ea);
-        a.pushImm(pp_anim);  // 参数 8
-        a.pushImm(pp_frame);  // 参数 7
-        a.pushImm(0u);        // 参数 6 = pLoadUserData
-        a.pushImm(alloc_obj);  // 参数 5
-        a.pushImm(device);     // 参数 4
-        a.pushImm(options);    // 参数 3
-        a.pushImm(size);       // 参数 2
-        a.pushImm(data_ea);    // 参数 1
-        a.callRel(kProcLoadMesh);
-        a.ret();
-        return f.runAsmRaw(a, out);
-    }
-
-    // 从 guest 调 `D3DXFrameFind(pFrameRoot, pName)`（2 参 stdcall，返回 ID3DXFrame*）。
-    std::uint32_t callFrameFind(std::uint32_t root, std::uint32_t name_ea, lift::RunResult* out = nullptr) {
-        Asm a(f.code_ea);
-        a.pushImm(name_ea);  // 参数 2
-        a.pushImm(root);     // 参数 1
-        a.callRel(kProcFrameFind);
-        a.ret();
-        return f.runAsmRaw(a, out);
-    }
-
-    // 从 guest 调 `D3DXComputeNormals(pMesh, pAdjacency)`（2 参 stdcall，返回 HRESULT）。
-    std::uint32_t callComputeNormals(std::uint32_t mesh, std::uint32_t adjacency,
-                                     lift::RunResult* out = nullptr) {
-        Asm a(f.code_ea);
-        a.pushImm(adjacency);  // 参数 2（可为 0）
-        a.pushImm(mesh);       // 参数 1
-        a.callRel(kProcComputeNormals);
-        a.ret();
-        return f.runAsmRaw(a, out);
-    }
-
-    std::uint32_t outFrame() const { return f.m.mem().rd32(pp_frame); }
-    std::uint32_t outAnim() const { return f.m.mem().rd32(pp_anim); }
-    std::uint32_t frameMeshContainer() const { return f.m.mem().rd32(frame_ea + 0x44u); }
+    std::uint32_t outFrame() const { return f.m.mem.rd32(pp_frame); }
+    std::uint32_t outAnim() const { return f.m.mem.rd32(pp_anim); }
+    std::uint32_t frameMeshContainer() const { return f.m.mem.rd32(frame_ea + 0x44u); }
 };
 
 // =====================================================================================
@@ -1156,8 +968,8 @@ bool floatsEqual(const float* a, const float* b, int n) {
 }
 
 // guest 内存里的 float（按位读，⛔ 不拿宿主指针）。
-float readGuestFloat(lift::Machine& m, std::uint32_t ea) {
-    const std::uint32_t bits = m.mem().rd32(ea);
+float readGuestFloat(lift::GuestMemory& mem, std::uint32_t ea) {
+    const std::uint32_t bits = mem.rd32(ea);
     float f = 0.0f;
     std::memcpy(&f, &bits, sizeof(f));
     return f;
@@ -1176,12 +988,11 @@ void caseLoadSynthetic() {
     const std::uint32_t x_ea = h.f.placeBytes(file);
     LIFT_CHECK_NE_U32(x_ea, 0u);
     h.resetRecorders();
-    const std::uint32_t heap_before = h.f.m.heap().bytesInUse();
-    const std::size_t objects_before = h.f.m.cpu().com->objectCount();
+    const std::uint32_t heap_before = h.f.m.heap.bytesInUse();
+    const std::size_t objects_before = h.f.m.cpu.com->objectCount();
 
-    lift::RunResult r;
-    const std::uint32_t hr = h.callLoad(x_ea, static_cast<std::uint32_t>(file.size()), kExpectedOptions, &r);
-    LIFT_CHECK(r.reason == lift::StopReason::UntilEa);  // 没有 trap / 没有异常停机
+    const std::uint32_t hr = h.callLoad(x_ea, static_cast<std::uint32_t>(file.size()), kExpectedOptions);
+    LIFT_CHECK(h.f.m.cpu.running);  // 没有 trap / 没有异常停机（= 旧 `reason==UntilEa`）
     LIFT_CHECK_EQ_U32(hr, 0u);
     LIFT_CHECK_EQ_U32(h.outAnim(), 0u);
     LIFT_CHECK_EQ_U32(h.outFrame(), h.frame_ea);
@@ -1196,49 +1007,49 @@ void caseLoadSynthetic() {
 
     // ② 帧字段
     float tm[16] = {0};
-    h.f.m.mem().readBytes(h.frame_ea + 0x04u, tm, sizeof(tm));
+    h.f.m.mem.readBytes(h.frame_ea + 0x04u, tm, sizeof(tm));
     LIFT_CHECK(floatsEqual(tm, kTransform, 16));
     LIFT_CHECK_NE_U32(h.frameMeshContainer(), 0u);
     // ★ 层级：子帧走 +0x4C，第二根走 +0x48（loader 的 last_root 串根）。
-    LIFT_CHECK_EQ_U32(h.f.m.mem().rd32(h.frame_ea + 0x48u), h.sibling_frame_ea);
-    LIFT_CHECK_EQ_U32(h.f.m.mem().rd32(h.frame_ea + 0x4Cu), h.child_frame_ea);
-    LIFT_CHECK_EQ_U32(h.f.m.mem().rd32(h.child_frame_ea + 0x44u), 0u);
-    LIFT_CHECK_EQ_U32(h.f.m.mem().rd32(h.child_frame_ea + 0x48u), 0u);
-    LIFT_CHECK_EQ_U32(h.f.m.mem().rd32(h.child_frame_ea + 0x4Cu), 0u);
-    LIFT_CHECK_EQ_U32(h.f.m.mem().rd32(h.sibling_frame_ea + 0x44u), 0u);
-    LIFT_CHECK_EQ_U32(h.f.m.mem().rd32(h.sibling_frame_ea + 0x48u), 0u);
-    LIFT_CHECK_EQ_U32(h.f.m.mem().rd32(h.sibling_frame_ea + 0x4Cu), 0u);
+    LIFT_CHECK_EQ_U32(h.f.m.mem.rd32(h.frame_ea + 0x48u), h.sibling_frame_ea);
+    LIFT_CHECK_EQ_U32(h.f.m.mem.rd32(h.frame_ea + 0x4Cu), h.child_frame_ea);
+    LIFT_CHECK_EQ_U32(h.f.m.mem.rd32(h.child_frame_ea + 0x44u), 0u);
+    LIFT_CHECK_EQ_U32(h.f.m.mem.rd32(h.child_frame_ea + 0x48u), 0u);
+    LIFT_CHECK_EQ_U32(h.f.m.mem.rd32(h.child_frame_ea + 0x4Cu), 0u);
+    LIFT_CHECK_EQ_U32(h.f.m.mem.rd32(h.sibling_frame_ea + 0x44u), 0u);
+    LIFT_CHECK_EQ_U32(h.f.m.mem.rd32(h.sibling_frame_ea + 0x48u), 0u);
+    LIFT_CHECK_EQ_U32(h.f.m.mem.rd32(h.sibling_frame_ea + 0x4Cu), 0u);
     // ★ ABI 边界：`frame+0x00` 是 **Name 指针**（guest 自有串；loader ⛔ 不写），
     //   派生区 +0x50..0x5C 是哨兵（loader ⛔ 不碰）。
-    const std::uint32_t root_name_ptr = h.f.m.mem().rd32(h.frame_ea + 0x00u);
+    const std::uint32_t root_name_ptr = h.f.m.mem.rd32(h.frame_ea + 0x00u);
     LIFT_CHECK_NE_U32(root_name_ptr, 0u);
     LIFT_CHECK_NE_U32(root_name_ptr, kDeadBeef);
     LIFT_CHECK(h.guestString(root_name_ptr, 32u) == kFrameName);
-    LIFT_CHECK_EQ_U32(h.f.m.mem().rd32(h.frame_ea + 0x50u), kDeadBeef);
-    LIFT_CHECK_EQ_U32(h.f.m.mem().rd32(h.frame_ea + 0x54u), kDeadBeef);
-    LIFT_CHECK_EQ_U32(h.f.m.mem().rd32(h.frame_ea + 0x58u), kDeadBeef);
-    LIFT_CHECK_EQ_U32(h.f.m.mem().rd32(h.frame_ea + 0x5Cu), kDeadBeef);
+    LIFT_CHECK_EQ_U32(h.f.m.mem.rd32(h.frame_ea + 0x50u), kDeadBeef);
+    LIFT_CHECK_EQ_U32(h.f.m.mem.rd32(h.frame_ea + 0x54u), kDeadBeef);
+    LIFT_CHECK_EQ_U32(h.f.m.mem.rd32(h.frame_ea + 0x58u), kDeadBeef);
+    LIFT_CHECK_EQ_U32(h.f.m.mem.rd32(h.frame_ea + 0x5Cu), kDeadBeef);
 
     // ③ container 链 + 回调收到的 MeshData / 材质
     const std::uint32_t container = h.frameMeshContainer();
     LIFT_CHECK_EQ_U32(container, h.container_ea);
-    LIFT_CHECK_EQ_U32(h.f.m.mem().rd32(container + 0x20u), 0u);  // pNextMeshContainer
+    LIFT_CHECK_EQ_U32(h.f.m.mem.rd32(container + 0x20u), 0u);  // pNextMeshContainer
     // ★ ABI 边界：container 的 0x04..0x1C 归 guest（loader 只写 +0x20）⇒ 哨兵原样。
-    LIFT_CHECK_EQ_U32(h.f.m.mem().rd32(container + 0x04u), kDeadBeef);
-    LIFT_CHECK_EQ_U32(h.f.m.mem().rd32(container + 0x08u), kDeadBeef);
-    LIFT_CHECK_EQ_U32(h.f.m.mem().rd32(container + 0x0Cu), kDeadBeef);
-    LIFT_CHECK_EQ_U32(h.f.m.mem().rd32(container + 0x10u), kDeadBeef);
-    LIFT_CHECK_EQ_U32(h.f.m.mem().rd32(container + 0x14u), kDeadBeef);
-    LIFT_CHECK_EQ_U32(h.f.m.mem().rd32(container + 0x18u), kDeadBeef);
-    LIFT_CHECK_EQ_U32(h.f.m.mem().rd32(container + 0x1Cu), kDeadBeef);
-    LIFT_CHECK_EQ_U32(h.f.m.mem().rd32(h.md_scratch + 0x00u), 1u);  // D3DXMESHTYPE_MESH
+    LIFT_CHECK_EQ_U32(h.f.m.mem.rd32(container + 0x04u), kDeadBeef);
+    LIFT_CHECK_EQ_U32(h.f.m.mem.rd32(container + 0x08u), kDeadBeef);
+    LIFT_CHECK_EQ_U32(h.f.m.mem.rd32(container + 0x0Cu), kDeadBeef);
+    LIFT_CHECK_EQ_U32(h.f.m.mem.rd32(container + 0x10u), kDeadBeef);
+    LIFT_CHECK_EQ_U32(h.f.m.mem.rd32(container + 0x14u), kDeadBeef);
+    LIFT_CHECK_EQ_U32(h.f.m.mem.rd32(container + 0x18u), kDeadBeef);
+    LIFT_CHECK_EQ_U32(h.f.m.mem.rd32(container + 0x1Cu), kDeadBeef);
+    LIFT_CHECK_EQ_U32(h.f.m.mem.rd32(h.md_scratch + 0x00u), 1u);  // D3DXMESHTYPE_MESH
     const std::uint32_t mesh = h.meshObject();
     LIFT_CHECK_NE_U32(mesh, 0u);
     if (mesh == 0) return;
-    LIFT_CHECK_NE_U32(h.f.m.mem().rd32(h.rec + 0x08u), 0u);  // pMaterials
-    LIFT_CHECK_EQ_U32(h.f.m.mem().rd32(h.rec + 0x0Cu), 1u);  // NumMaterials
+    LIFT_CHECK_NE_U32(h.f.m.mem.rd32(h.rec + 0x08u), 0u);  // pMaterials
+    LIFT_CHECK_EQ_U32(h.f.m.mem.rd32(h.rec + 0x0Cu), 1u);  // NumMaterials
     // ★ create 回调**内部**就调过 pMesh->GetFVF ⇒ 那一刻 mesh 已完整可用
-    LIFT_CHECK_EQ_U32(h.f.m.mem().rd32(h.rec + 0x10u), kExpectedFvf);
+    LIFT_CHECK_EQ_U32(h.f.m.mem.rd32(h.rec + 0x10u), kExpectedFvf);
     LIFT_CHECK(h.guestString(h.tex_scratch, 32u) == kTextureName);
 
     // ④ 经 guest 调 ID3DXMesh
@@ -1252,13 +1063,13 @@ void caseLoadSynthetic() {
     const std::uint32_t decl = h.f.placeZero(32u * 8u);
     LIFT_CHECK_NE_U32(decl, 0u);
     LIFT_CHECK_EQ_U32(h.f.method(mesh, 0x1Cu, {decl}), 0u);
-    LIFT_CHECK_EQ_U32(h.f.m.mem().rd16(decl + 0x00u), 0u);  // Stream
-    LIFT_CHECK_EQ_U32(h.f.m.mem().rd16(decl + 0x02u), 0u);  // Offset
-    LIFT_CHECK_EQ_U32(h.f.m.mem().rd8(decl + 0x04u), 2u);   // D3DDECLTYPE_FLOAT3
-    LIFT_CHECK_EQ_U32(h.f.m.mem().rd8(decl + 0x06u), 0u);   // D3DDECLUSAGE_POSITION
+    LIFT_CHECK_EQ_U32(h.f.m.mem.rd16(decl + 0x00u), 0u);  // Stream
+    LIFT_CHECK_EQ_U32(h.f.m.mem.rd16(decl + 0x02u), 0u);  // Offset
+    LIFT_CHECK_EQ_U32(h.f.m.mem.rd8(decl + 0x04u), 2u);   // D3DDECLTYPE_FLOAT3
+    LIFT_CHECK_EQ_U32(h.f.m.mem.rd8(decl + 0x06u), 0u);   // D3DDECLUSAGE_POSITION
     bool saw_end = false;
     for (std::uint32_t i = 0; i < 32u; ++i) {
-        if (h.f.m.mem().rd16(decl + i * 8u) == 0x00FFu) {
+        if (h.f.m.mem.rd16(decl + i * 8u) == 0x00FFu) {
             saw_end = true;
             break;
         }
@@ -1268,13 +1079,13 @@ void caseLoadSynthetic() {
     // LockVertexBuffer：4*stride 字节逐字节等于测试写进 `.x` 的源顶点
     const std::uint32_t vb_ptr_ea = h.f.placeU32(kDeadBeef);
     LIFT_CHECK_EQ_U32(h.f.method(mesh, 0x3Cu, {0u, vb_ptr_ea}), 0u);
-    const std::uint32_t vb_ptr = h.f.m.mem().rd32(vb_ptr_ea);
+    const std::uint32_t vb_ptr = h.f.m.mem.rd32(vb_ptr_ea);
     LIFT_CHECK_NE_U32(vb_ptr, 0u);
     LIFT_CHECK_NE_U32(vb_ptr, kDeadBeef);
     if (vb_ptr != 0 && vb_ptr != kDeadBeef) {
         const std::vector<std::uint8_t> expected = expectedVertexBytes();
         std::vector<std::uint8_t> got(expected.size(), 0u);
-        h.f.m.mem().readBytes(vb_ptr, got.data(), got.size());
+        h.f.m.mem.readBytes(vb_ptr, got.data(), got.size());
         LIFT_CHECK(std::memcmp(got.data(), expected.data(), expected.size()) == 0);
     }
     LIFT_CHECK_EQ_U32(h.f.method(mesh, 0x40u, {}), 0u);  // UnlockVertexBuffer
@@ -1283,16 +1094,16 @@ void caseLoadSynthetic() {
     // ★ 这条单独打死"索引写反 / 写错顺序"的变异（源索引 0,1,2,2,1,3 的反序是 3,1,2,2,1,0）。
     const std::uint32_t ib_ptr_ea = h.f.placeU32(kDeadBeef);
     LIFT_CHECK_EQ_U32(h.f.method(mesh, 0x44u, {0u, ib_ptr_ea}), 0u);  // LockIndexBuffer
-    const std::uint32_t ib_ptr = h.f.m.mem().rd32(ib_ptr_ea);
+    const std::uint32_t ib_ptr = h.f.m.mem.rd32(ib_ptr_ea);
     LIFT_CHECK_NE_U32(ib_ptr, 0u);
     LIFT_CHECK_NE_U32(ib_ptr, kDeadBeef);
     if (ib_ptr != 0 && ib_ptr != kDeadBeef) {
         const std::vector<std::uint8_t> expected = expectedIndexBytes();
         std::vector<std::uint8_t> got(expected.size(), 0u);
-        h.f.m.mem().readBytes(ib_ptr, got.data(), got.size());
+        h.f.m.mem.readBytes(ib_ptr, got.data(), got.size());
         LIFT_CHECK(std::memcmp(got.data(), expected.data(), expected.size()) == 0);
         for (int i = 0; i < 6; ++i) {
-            LIFT_CHECK_EQ_U32(h.f.m.mem().rd16(ib_ptr + static_cast<std::uint32_t>(i) * 2u),
+            LIFT_CHECK_EQ_U32(h.f.m.mem.rd16(ib_ptr + static_cast<std::uint32_t>(i) * 2u),
                               kFaces[i / 3][i % 3]);
         }
     }
@@ -1303,33 +1114,33 @@ void caseLoadSynthetic() {
     const std::uint32_t ib_out = h.f.placeU32(kDeadBeef);
     LIFT_CHECK_EQ_U32(h.f.method(mesh, 0x34u, {vb_out}), 0u);
     LIFT_CHECK_EQ_U32(h.f.method(mesh, 0x38u, {ib_out}), 0u);
-    const std::uint32_t vb = h.f.m.mem().rd32(vb_out);
-    const std::uint32_t ib = h.f.m.mem().rd32(ib_out);
+    const std::uint32_t vb = h.f.m.mem.rd32(vb_out);
+    const std::uint32_t ib = h.f.m.mem.rd32(ib_out);
     LIFT_CHECK_NE_U32(vb, 0u);
     LIFT_CHECK_NE_U32(ib, 0u);
     if (vb == 0 || ib == 0) return;
     LIFT_CHECK_EQ_U32(h.f.method(mesh, 0x34u, {vb_out}), 0u);
-    LIFT_CHECK_EQ_U32(h.f.m.mem().rd32(vb_out), vb);
-    LIFT_CHECK_EQ_U32(h.f.m.cpu().com->refCount(vb), 1u);  // mesh 自己那一份
-    LIFT_CHECK_EQ_U32(h.f.m.cpu().com->refCount(ib), 1u);
+    LIFT_CHECK_EQ_U32(h.f.m.mem.rd32(vb_out), vb);
+    LIFT_CHECK_EQ_U32(h.f.m.cpu.com->refCount(vb), 1u);  // mesh 自己那一份
+    LIFT_CHECK_EQ_U32(h.f.m.cpu.com->refCount(ib), 1u);
     // 返回对象是**真 COM 对象**：guest 的 AddRef / Release 成对生效
     LIFT_CHECK_EQ_U32(h.f.method(vb, 0x04u, {}), 2u);
     LIFT_CHECK_EQ_U32(h.f.method(vb, 0x08u, {}), 1u);
     LIFT_CHECK_EQ_U32(h.f.method(ib, 0x04u, {}), 2u);
     LIFT_CHECK_EQ_U32(h.f.method(ib, 0x08u, {}), 1u);
     // mesh 自身的引用计数
-    LIFT_CHECK_EQ_U32(h.f.m.cpu().com->refCount(mesh), 1u);
+    LIFT_CHECK_EQ_U32(h.f.m.cpu.com->refCount(mesh), 1u);
     LIFT_CHECK_EQ_U32(h.f.method(mesh, 0x04u, {}), 2u);
     LIFT_CHECK_EQ_U32(h.f.method(mesh, 0x08u, {}), 1u);
-    LIFT_CHECK_EQ_U32(h.f.m.cpu().com->objectCount(), objects_before + 3u);  // mesh + vb + ib
+    LIFT_CHECK_EQ_U32(h.f.m.cpu.com->objectCount(), objects_before + 3u);  // mesh + vb + ib
 
     // ⑤ Release mesh ⇒ 状态块 + VB + IB 一起回收；guest 堆回到加载前基线
     LIFT_CHECK_EQ_U32(h.f.method(mesh, 0x08u, {}), 0u);
-    LIFT_CHECK(!h.f.m.cpu().com->find(mesh));
-    LIFT_CHECK(!h.f.m.cpu().com->find(vb));
-    LIFT_CHECK(!h.f.m.cpu().com->find(ib));
-    LIFT_CHECK_EQ_U32(h.f.m.cpu().com->objectCount(), objects_before);
-    LIFT_CHECK_EQ_U32(h.f.m.heap().bytesInUse(), heap_before);
+    LIFT_CHECK(!h.f.m.cpu.com->find(mesh));
+    LIFT_CHECK(!h.f.m.cpu.com->find(vb));
+    LIFT_CHECK(!h.f.m.cpu.com->find(ib));
+    LIFT_CHECK_EQ_U32(h.f.m.cpu.com->objectCount(), objects_before);
+    LIFT_CHECK_EQ_U32(h.f.m.heap.bytesInUse(), heap_before);
 }
 
 // =====================================================================================
@@ -1345,8 +1156,8 @@ void caseBadMagic() {
     file[0] = 'X';
     const std::uint32_t x_ea = h.f.placeBytes(file);
     h.resetRecorders();
-    const std::uint32_t heap_before = h.f.m.heap().bytesInUse();
-    const std::size_t objects_before = h.f.m.cpu().com->objectCount();
+    const std::uint32_t heap_before = h.f.m.heap.bytesInUse();
+    const std::size_t objects_before = h.f.m.cpu.com->objectCount();
 
     const std::uint32_t hr = h.callLoad(x_ea, static_cast<std::uint32_t>(file.size()), kExpectedOptions);
     LIFT_CHECK(static_cast<std::int32_t>(hr) < 0);
@@ -1354,8 +1165,8 @@ void caseBadMagic() {
     LIFT_CHECK_EQ_U32(h.meshCalls(), 0u);
     LIFT_CHECK_EQ_U32(h.outFrame(), kDeadBeef);
     LIFT_CHECK_EQ_U32(h.outAnim(), kDeadBeef);
-    LIFT_CHECK_EQ_U32(h.f.m.heap().bytesInUse(), heap_before);
-    LIFT_CHECK_EQ_U32(h.f.m.cpu().com->objectCount(), objects_before);
+    LIFT_CHECK_EQ_U32(h.f.m.heap.bytesInUse(), heap_before);
+    LIFT_CHECK_EQ_U32(h.f.m.cpu.com->objectCount(), objects_before);
 }
 
 // =====================================================================================
@@ -1401,9 +1212,9 @@ void caseUnimplementedSlot() {
     if (mesh == 0) return;
 
     // ① vtable[+0x58] 必须是**我们发的哨兵 stub**（不是堆里的下一个 DWORD）
-    const std::uint32_t vtbl = h.f.m.mem().rd32(mesh);
-    const std::uint32_t stub = h.f.m.mem().rd32(vtbl + 0x58u);
-    const lift::ShimDef* def = h.f.m.shims().byStubEa(stub);
+    const std::uint32_t vtbl = h.f.m.mem.rd32(mesh);
+    const std::uint32_t stub = h.f.m.mem.rd32(vtbl + 0x58u);
+    const lift::ShimDef* def = h.f.m.shims.byStubEa(stub);
     LIFT_CHECK(def != nullptr);
     if (def) {
         LIFT_CHECK(def->name.find("ID3DXMesh") != std::string::npos);
@@ -1412,20 +1223,19 @@ void caseUnimplementedSlot() {
         LIFT_CHECK(def->fn == &lift::comUnsupported);
     }
 
-    // ② 从 guest 真调一次：机器停在 loud trap 上，出参不动
+    // ② 真调一次：机器停在 loud trap 上，出参不动。
+    // ★ 2C-B：旧 `RunResult.reason` / `!r.ok()` / `r.detail` 换成**置位点写的同一份字段**
+    //   （`comUnsupported` 自己写 running / stop_kind / stop_why）；`r.detail` 的名字面已由上面
+    //   ①的 def（同一条 def，名字带 iface + 偏移）覆盖 ⇒ 不再重复断言 detail 串。
     const std::uint32_t adjacency = h.f.placeU32(kDeadBeef);
-    lift::RunResult r;
-    h.f.methodRaw(mesh, 0x58u, {adjacency}, &r);
-    LIFT_CHECK(r.reason != lift::StopReason::UntilEa);
-    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(r.reason), static_cast<std::uint32_t>(lift::StopReason::Trap));
-    LIFT_CHECK(!r.ok());
-    LIFT_CHECK(h.f.m.cpu().running == false);
-    LIFT_CHECK(std::string(h.f.m.cpu().stop_why ? h.f.m.cpu().stop_why : "") ==
+    h.f.methodTrap(mesh, 0x58u, {adjacency});
+    LIFT_CHECK(!h.f.m.cpu.running);
+    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(h.f.m.cpu.stop_kind),
+                      static_cast<std::uint32_t>(lift::HostStopKind::Trap));
+    LIFT_CHECK(std::string(h.f.m.cpu.stop_why ? h.f.m.cpu.stop_why : "") ==
                "unimplemented COM vtable slot");
-    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(h.f.m.cpu().shim.unimplemented_calls), 1u);
-    LIFT_CHECK(r.detail.find("ID3DXMesh") != std::string::npos);
-    LIFT_CHECK(r.detail.find("+0x58") != std::string::npos);
-    LIFT_CHECK_EQ_U32(h.f.m.mem().rd32(adjacency), kDeadBeef);
+    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(h.f.m.cpu.shim.unimplemented_calls), 1u);
+    LIFT_CHECK_EQ_U32(h.f.m.mem.rd32(adjacency), kDeadBeef);
 }
 
 // =====================================================================================
@@ -1449,26 +1259,26 @@ void caseQueryInterface() {
     const std::uint32_t base_iid = h.f.placeData(kIidBaseMesh, sizeof(kIidBaseMesh));
     LIFT_CHECK_NE_U32(base_iid, 0u);
     LIFT_CHECK_EQ_U32(h.f.method(mesh, 0x00u, {base_iid, out}), 0u);
-    LIFT_CHECK_EQ_U32(h.f.m.mem().rd32(out), mesh);
-    LIFT_CHECK_EQ_U32(h.f.m.cpu().com->refCount(mesh), 2u);
+    LIFT_CHECK_EQ_U32(h.f.m.mem.rd32(out), mesh);
+    LIFT_CHECK_EQ_U32(h.f.m.cpu.com->refCount(mesh), 2u);
     // ② IID_ID3DXMesh 同样接受
     const std::uint32_t mesh_iid = h.f.placeData(kIidMesh, sizeof(kIidMesh));
     LIFT_CHECK_NE_U32(mesh_iid, 0u);
     LIFT_CHECK_EQ_U32(h.f.method(mesh, 0x00u, {mesh_iid, out}), 0u);
-    LIFT_CHECK_EQ_U32(h.f.m.mem().rd32(out), mesh);
-    LIFT_CHECK_EQ_U32(h.f.m.cpu().com->refCount(mesh), 3u);
+    LIFT_CHECK_EQ_U32(h.f.m.mem.rd32(out), mesh);
+    LIFT_CHECK_EQ_U32(h.f.m.cpu.com->refCount(mesh), 3u);
     // ③ 随便一个 16 字节 GUID ⇒ E_NOINTERFACE；按 COM 约定 *ppv 置 NULL（⛔ 不留旧指针）
     const std::uint32_t junk = h.f.placeData(kJunkGuid, sizeof(kJunkGuid));
     LIFT_CHECK_NE_U32(junk, 0u);
-    h.f.m.mem().wr32(out, kDeadBeef);
+    h.f.m.mem.wr32(out, kDeadBeef);
     LIFT_CHECK_EQ_U32(h.f.method(mesh, 0x00u, {junk, out}), kENoInterface);
-    LIFT_CHECK_EQ_U32(h.f.m.mem().rd32(out), 0u);
-    LIFT_CHECK_EQ_U32(h.f.m.cpu().com->refCount(mesh), 3u);  // 失败不加引用
+    LIFT_CHECK_EQ_U32(h.f.m.mem.rd32(out), 0u);
+    LIFT_CHECK_EQ_U32(h.f.m.cpu.com->refCount(mesh), 3u);  // 失败不加引用
     // 收尾：还掉两次 QI 的引用 + 对象自己那份
     LIFT_CHECK_EQ_U32(h.f.method(mesh, 0x08u, {}), 2u);
     LIFT_CHECK_EQ_U32(h.f.method(mesh, 0x08u, {}), 1u);
     LIFT_CHECK_EQ_U32(h.f.method(mesh, 0x08u, {}), 0u);
-    LIFT_CHECK(!h.f.m.cpu().com->find(mesh));
+    LIFT_CHECK(!h.f.m.cpu.com->find(mesh));
 }
 
 // =====================================================================================
@@ -1487,11 +1297,11 @@ void caseVtableSentinel() {
     LIFT_CHECK_NE_U32(mesh, 0u);
     if (mesh == 0) return;
 
-    const std::uint32_t vtbl = h.f.m.mem().rd32(mesh);
+    const std::uint32_t vtbl = h.f.m.mem.rd32(mesh);
     LIFT_CHECK_NE_U32(vtbl, 0u);
     // ① +0x70 = SetAttributeTable（真实方法，⛔ 不是哨兵）
-    const std::uint32_t slot70 = h.f.m.mem().rd32(vtbl + 0x70u);
-    const lift::ShimDef* def70 = h.f.m.shims().byStubEa(slot70);
+    const std::uint32_t slot70 = h.f.m.mem.rd32(vtbl + 0x70u);
+    const lift::ShimDef* def70 = h.f.m.shims.byStubEa(slot70);
     LIFT_CHECK(def70 != nullptr);
     if (def70) {
         LIFT_CHECK(def70->name.find("ID3DXMesh") != std::string::npos);
@@ -1499,28 +1309,25 @@ void caseVtableSentinel() {
         LIFT_CHECK(def70->fn != &lift::comUnsupported);
     }
     // ② +0x74 = 接口外哨兵：注册名带 iface + 偏移，fn = comUnsupported（⛔ 不野跳）
-    const std::uint32_t slot74 = h.f.m.mem().rd32(vtbl + 0x74u);
-    const lift::ShimDef* def74 = h.f.m.shims().byStubEa(slot74);
+    const std::uint32_t slot74 = h.f.m.mem.rd32(vtbl + 0x74u);
+    const lift::ShimDef* def74 = h.f.m.shims.byStubEa(slot74);
     LIFT_CHECK(def74 != nullptr);
     if (def74) {
         LIFT_CHECK(def74->name.find("ID3DXMesh") != std::string::npos);
         LIFT_CHECK(def74->name.find("+0x74") != std::string::npos);
         LIFT_CHECK(def74->fn == &lift::comUnsupported);
     }
-    // ③ 从 guest 真调一次：机器停在 loud trap 上，传进去的出参未写
+    // ③ 真调一次：机器停在 loud trap 上，传进去的出参未写。
+    // ★ 2C-B：旧 `RunResult` 三连换成置位点写的同一份 `X86` 字段；detail 的名字面由 ② 的 def 覆盖。
     const std::uint32_t out = h.f.placeU32(kDeadBeef);
-    lift::RunResult r;
-    h.f.methodRaw(mesh, 0x74u, {out}, &r);
-    LIFT_CHECK(r.reason != lift::StopReason::UntilEa);
-    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(r.reason), static_cast<std::uint32_t>(lift::StopReason::Trap));
-    LIFT_CHECK(!r.ok());
-    LIFT_CHECK(h.f.m.cpu().running == false);
-    LIFT_CHECK(std::string(h.f.m.cpu().stop_why ? h.f.m.cpu().stop_why : "") ==
+    h.f.methodTrap(mesh, 0x74u, {out});
+    LIFT_CHECK(!h.f.m.cpu.running);
+    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(h.f.m.cpu.stop_kind),
+                      static_cast<std::uint32_t>(lift::HostStopKind::Trap));
+    LIFT_CHECK(std::string(h.f.m.cpu.stop_why ? h.f.m.cpu.stop_why : "") ==
                "unimplemented COM vtable slot");
-    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(h.f.m.cpu().shim.unimplemented_calls), 1u);
-    LIFT_CHECK(r.detail.find("ID3DXMesh") != std::string::npos);
-    LIFT_CHECK(r.detail.find("+0x74") != std::string::npos);
-    LIFT_CHECK_EQ_U32(h.f.m.mem().rd32(out), kDeadBeef);
+    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(h.f.m.cpu.shim.unimplemented_calls), 1u);
+    LIFT_CHECK_EQ_U32(h.f.m.mem.rd32(out), kDeadBeef);
 }
 
 // =====================================================================================
@@ -1543,10 +1350,8 @@ void caseFrameFind() {
     const std::uint32_t x_ea = h.f.placeBytes(file);
     LIFT_CHECK_NE_U32(x_ea, 0u);
     h.resetRecorders();
-    lift::RunResult load_r;
-    LIFT_CHECK_EQ_U32(h.callLoad(x_ea, static_cast<std::uint32_t>(file.size()), kExpectedOptions, &load_r),
-                      0u);
-    LIFT_CHECK(load_r.reason == lift::StopReason::UntilEa);
+    LIFT_CHECK_EQ_U32(h.callLoad(x_ea, static_cast<std::uint32_t>(file.size()), kExpectedOptions), 0u);
+    LIFT_CHECK(h.f.m.cpu.running);  // = 旧 `reason==UntilEa`
     LIFT_CHECK_EQ_U32(h.frameCalls(), 3u);
     LIFT_CHECK_EQ_U32(h.outFrame(), h.frame_ea);
 
@@ -1565,83 +1370,82 @@ void caseFrameFind() {
     LIFT_CHECK_NE_U32(name_missing, 0u);
 
     // ① 命中 root / child / sibling：各自返回对应 guest 帧 EA，机器不 trap。
-    lift::RunResult r;
-    LIFT_CHECK_EQ_U32(h.callFrameFind(h.frame_ea, name_root, &r), h.frame_ea);
-    LIFT_CHECK(r.reason == lift::StopReason::UntilEa);
-    LIFT_CHECK(h.f.m.cpu().running);
-    LIFT_CHECK_EQ_U32(h.callFrameFind(h.frame_ea, name_child, &r), h.child_frame_ea);
-    LIFT_CHECK(r.reason == lift::StopReason::UntilEa);
-    LIFT_CHECK_EQ_U32(h.callFrameFind(h.frame_ea, name_sibling, &r), h.sibling_frame_ea);
-    LIFT_CHECK(r.reason == lift::StopReason::UntilEa);
+    LIFT_CHECK_EQ_U32(h.callFrameFind(h.frame_ea, name_root), h.frame_ea);
+    LIFT_CHECK(h.f.m.cpu.running);
+    LIFT_CHECK_EQ_U32(h.callFrameFind(h.frame_ea, name_child), h.child_frame_ea);
+    LIFT_CHECK(h.f.m.cpu.running);
+    LIFT_CHECK_EQ_U32(h.callFrameFind(h.frame_ea, name_sibling), h.sibling_frame_ea);
+    LIFT_CHECK(h.f.m.cpu.running);
 
     // ② 未命中 ⇒ NULL，且**不是**错误（机器继续跑）。
-    LIFT_CHECK_EQ_U32(h.callFrameFind(h.frame_ea, name_missing, &r), 0u);
-    LIFT_CHECK(r.reason == lift::StopReason::UntilEa);
+    LIFT_CHECK_EQ_U32(h.callFrameFind(h.frame_ea, name_missing), 0u);
+    LIFT_CHECK(h.f.m.cpu.running);
 
     // ③ 精确 strcmp：大小写不同 / 前缀都不算命中。
-    LIFT_CHECK_EQ_U32(h.callFrameFind(h.frame_ea, h.placeCString("root"), &r), 0u);
-    LIFT_CHECK(r.reason == lift::StopReason::UntilEa);
-    LIFT_CHECK_EQ_U32(h.callFrameFind(h.frame_ea, h.placeCString("RootX"), &r), 0u);
-    LIFT_CHECK(r.reason == lift::StopReason::UntilEa);
+    LIFT_CHECK_EQ_U32(h.callFrameFind(h.frame_ea, h.placeCString("root")), 0u);
+    LIFT_CHECK(h.f.m.cpu.running);
+    LIFT_CHECK_EQ_U32(h.callFrameFind(h.frame_ea, h.placeCString("RootX")), 0u);
+    LIFT_CHECK(h.f.m.cpu.running);
 
     // ④ 重复名 = 先序第一个：Child 与 Sibling 都叫 "Dup" ⇒ 返回 Child（子树先于兄弟）。
-    const std::uint32_t child_name_ptr = h.f.m.mem().rd32(h.child_frame_ea + 0x00u);
-    const std::uint32_t sibling_name_ptr = h.f.m.mem().rd32(h.sibling_frame_ea + 0x00u);
+    const std::uint32_t child_name_ptr = h.f.m.mem.rd32(h.child_frame_ea + 0x00u);
+    const std::uint32_t sibling_name_ptr = h.f.m.mem.rd32(h.sibling_frame_ea + 0x00u);
     LIFT_CHECK_NE_U32(child_name_ptr, 0u);
     LIFT_CHECK_NE_U32(sibling_name_ptr, 0u);
-    h.f.m.mem().writeBytes(child_name_ptr, "Dup", 4u);
-    h.f.m.mem().writeBytes(sibling_name_ptr, "Dup", 4u);
-    LIFT_CHECK_EQ_U32(h.callFrameFind(h.frame_ea, h.placeCString("Dup"), &r), h.child_frame_ea);
-    LIFT_CHECK(r.reason == lift::StopReason::UntilEa);
-    h.f.m.mem().writeBytes(child_name_ptr, kChildFrameName, std::strlen(kChildFrameName) + 1u);
-    h.f.m.mem().writeBytes(sibling_name_ptr, kSiblingFrameName, std::strlen(kSiblingFrameName) + 1u);
+    h.f.m.mem.writeBytes(child_name_ptr, "Dup", 4u);
+    h.f.m.mem.writeBytes(sibling_name_ptr, "Dup", 4u);
+    LIFT_CHECK_EQ_U32(h.callFrameFind(h.frame_ea, h.placeCString("Dup")), h.child_frame_ea);
+    LIFT_CHECK(h.f.m.cpu.running);
+    h.f.m.mem.writeBytes(child_name_ptr, kChildFrameName, std::strlen(kChildFrameName) + 1u);
+    h.f.m.mem.writeBytes(sibling_name_ptr, kSiblingFrameName, std::strlen(kSiblingFrameName) + 1u);
 
     // ⑤ 空 name ⇒ 参数错误，loud trap（⛔ 不当成"没找到"）。
-    lift::RunResult fail_r;
-    LIFT_CHECK_EQ_U32(h.callFrameFind(h.frame_ea, h.placeCString(""), &fail_r), 0u);
-    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(fail_r.reason),
-                      static_cast<std::uint32_t>(lift::StopReason::Trap));
-    LIFT_CHECK(!h.f.m.cpu().running);
-    LIFT_CHECK(std::string(h.f.m.cpu().stop_why ? h.f.m.cpu().stop_why : "") == "invalid D3DX frame tree");
-    LIFT_CHECK(fail_r.detail.find("d3dx9_43!D3DXFrameFind") != std::string::npos);
+    // ★ 2C-B：旧 `RunResult.reason` / `detail`（= `stop_why + "（shim d3dx9_43!D3DXFrameFind）"`）
+    //   换成置位点写的 `running` / `stop_kind` / `stop_why` + **同一条 def 名**（detail 就是它拼的）。
+    const lift::ShimDef* ff_def = h.f.m.shims.find("d3dx9_43", "D3DXFrameFind");
+    LIFT_CHECK(ff_def != nullptr);
+    if (ff_def) LIFT_CHECK(ff_def->name.find("D3DXFrameFind") != std::string::npos);
+    LIFT_CHECK_EQ_U32(h.callFrameFind(h.frame_ea, h.placeCString("")), 0u);
+    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(h.f.m.cpu.stop_kind),
+                      static_cast<std::uint32_t>(lift::HostStopKind::Trap));
+    LIFT_CHECK(!h.f.m.cpu.running);
+    LIFT_CHECK(std::string(h.f.m.cpu.stop_why ? h.f.m.cpu.stop_why : "") == "invalid D3DX frame tree");
 
     // ⑥ pName 为 NULL / 指向未提交内存 ⇒ 同一失败面（不静默）。
-    LIFT_CHECK_EQ_U32(h.callFrameFind(h.frame_ea, 0u, &fail_r), 0u);
-    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(fail_r.reason),
-                      static_cast<std::uint32_t>(lift::StopReason::Trap));
-    LIFT_CHECK(std::string(h.f.m.cpu().stop_why ? h.f.m.cpu().stop_why : "") == "invalid D3DX frame tree");
+    LIFT_CHECK_EQ_U32(h.callFrameFind(h.frame_ea, 0u), 0u);
+    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(h.f.m.cpu.stop_kind),
+                      static_cast<std::uint32_t>(lift::HostStopKind::Trap));
+    LIFT_CHECK(std::string(h.f.m.cpu.stop_why ? h.f.m.cpu.stop_why : "") == "invalid D3DX frame tree");
     constexpr std::uint32_t kUnreadableEa = 0x00000010u;  // 夹具没有提交这一页
-    LIFT_CHECK(!h.f.m.mem().committed(kUnreadableEa, 1u));
-    LIFT_CHECK_EQ_U32(h.callFrameFind(h.frame_ea, kUnreadableEa, &fail_r), 0u);
-    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(fail_r.reason),
-                      static_cast<std::uint32_t>(lift::StopReason::Trap));
+    LIFT_CHECK(!h.f.m.mem.committed(kUnreadableEa, 1u));
+    LIFT_CHECK_EQ_U32(h.callFrameFind(h.frame_ea, kUnreadableEa), 0u);
+    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(h.f.m.cpu.stop_kind),
+                      static_cast<std::uint32_t>(lift::HostStopKind::Trap));
 
     // ⑦ 根帧为 NULL ⇒ 参数错误（⛔ 不沿 0 走）。
-    LIFT_CHECK_EQ_U32(h.callFrameFind(0u, name_root, &fail_r), 0u);
-    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(fail_r.reason),
-                      static_cast<std::uint32_t>(lift::StopReason::Trap));
-    LIFT_CHECK(std::string(h.f.m.cpu().stop_why ? h.f.m.cpu().stop_why : "") == "invalid D3DX frame tree");
+    LIFT_CHECK_EQ_U32(h.callFrameFind(0u, name_root), 0u);
+    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(h.f.m.cpu.stop_kind),
+                      static_cast<std::uint32_t>(lift::HostStopKind::Trap));
+    LIFT_CHECK(std::string(h.f.m.cpu.stop_why ? h.f.m.cpu.stop_why : "") == "invalid D3DX frame tree");
 
     // ⑧ 环：Child 的 FirstChild 指回 Root ⇒ 深度上限必须是 **loud trap**（⛔ 静默返回 NULL / 挂死）。
-    h.f.m.mem().wr32(h.child_frame_ea + 0x4Cu, h.frame_ea);
-    LIFT_CHECK_EQ_U32(h.callFrameFind(h.frame_ea, name_missing, &fail_r), 0u);
-    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(fail_r.reason),
-                      static_cast<std::uint32_t>(lift::StopReason::Trap));
-    LIFT_CHECK(!h.f.m.cpu().running);
-    LIFT_CHECK(std::string(h.f.m.cpu().stop_why ? h.f.m.cpu().stop_why : "") == "invalid D3DX frame tree");
-    LIFT_CHECK(fail_r.detail.find("D3DXFrameFind") != std::string::npos);
-    h.f.m.mem().wr32(h.child_frame_ea + 0x4Cu, 0u);
+    h.f.m.mem.wr32(h.child_frame_ea + 0x4Cu, h.frame_ea);
+    LIFT_CHECK_EQ_U32(h.callFrameFind(h.frame_ea, name_missing), 0u);
+    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(h.f.m.cpu.stop_kind),
+                      static_cast<std::uint32_t>(lift::HostStopKind::Trap));
+    LIFT_CHECK(!h.f.m.cpu.running);
+    LIFT_CHECK(std::string(h.f.m.cpu.stop_why ? h.f.m.cpu.stop_why : "") == "invalid D3DX frame tree");
+    h.f.m.mem.wr32(h.child_frame_ea + 0x4Cu, 0u);
 
     // ⑨ 兄弟环：Sibling 的 +0x48 指回自己 ⇒ **节点上限**（loud trap，且兄弟链是循环遍历，
     //    ⛔ 不能把宿主栈打爆）。`Sibling` 名不匹配 `NoSuchFrame` ⇒ 一圈一圈走到上限。
-    h.f.m.mem().wr32(h.sibling_frame_ea + 0x48u, h.sibling_frame_ea);
-    LIFT_CHECK_EQ_U32(h.callFrameFind(h.frame_ea, name_missing, &fail_r), 0u);
-    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(fail_r.reason),
-                      static_cast<std::uint32_t>(lift::StopReason::Trap));
-    LIFT_CHECK(!h.f.m.cpu().running);
-    LIFT_CHECK(std::string(h.f.m.cpu().stop_why ? h.f.m.cpu().stop_why : "") == "invalid D3DX frame tree");
-    LIFT_CHECK(fail_r.detail.find("D3DXFrameFind") != std::string::npos);
-    h.f.m.mem().wr32(h.sibling_frame_ea + 0x48u, 0u);
+    h.f.m.mem.wr32(h.sibling_frame_ea + 0x48u, h.sibling_frame_ea);
+    LIFT_CHECK_EQ_U32(h.callFrameFind(h.frame_ea, name_missing), 0u);
+    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(h.f.m.cpu.stop_kind),
+                      static_cast<std::uint32_t>(lift::HostStopKind::Trap));
+    LIFT_CHECK(!h.f.m.cpu.running);
+    LIFT_CHECK(std::string(h.f.m.cpu.stop_why ? h.f.m.cpu.stop_why : "") == "invalid D3DX frame tree");
+    h.f.m.mem.wr32(h.sibling_frame_ea + 0x48u, 0u);
 }
 
 // =====================================================================================
@@ -1664,9 +1468,8 @@ std::uint32_t loadNoNormalMesh(Harness& h, const float positions[4][3], const st
     const std::uint32_t x_ea = h.f.placeBytes(file);
     if (x_ea == 0) return 0;
     h.resetRecorders();
-    lift::RunResult r;
-    if (h.callLoad(x_ea, static_cast<std::uint32_t>(file.size()), kExpectedOptions, &r) != 0) return 0;
-    if (r.reason != lift::StopReason::UntilEa) return 0;
+    if (h.callLoad(x_ea, static_cast<std::uint32_t>(file.size()), kExpectedOptions) != 0) return 0;
+    if (!h.f.m.cpu.running) return 0;  // = 旧 `reason==UntilEa`
     return h.meshObject();
 }
 
@@ -1675,7 +1478,7 @@ std::uint32_t cloneAddNormalMesh(Harness& h, std::uint32_t src) {
     const std::uint32_t out_ea = h.f.placeU32(kDeadBeef);
     if (out_ea == 0) return 0;
     if (h.f.method(src, 0x2Cu, {kExpectedOptions, kWidenedFvf, h.device, out_ea}) != 0) return 0;
-    return h.f.m.mem().rd32(out_ea);
+    return h.f.m.mem.rd32(out_ea);
 }
 
 // 加宽后顶点的三块：POSITION@0 / NORMAL@12 / TEXCOORD@24（NORMAL 按参数要求的值）。
@@ -1683,14 +1486,14 @@ bool widenedVertexOk(Harness& h, std::uint32_t vb, const float positions[4][3]) 
     for (int v = 0; v < 4; ++v) {
         const std::uint32_t base = vb + static_cast<std::uint32_t>(v) * kWidenedStride;
         for (int k = 0; k < 3; ++k)
-            if (!(std::fabs(readGuestFloat(h.f.m, base + static_cast<std::uint32_t>(k) * 4u) - positions[v][k]) <=
+            if (!(std::fabs(readGuestFloat(h.f.m.mem, base + static_cast<std::uint32_t>(k) * 4u) - positions[v][k]) <=
                   1e-6f))
                 return false;
         for (int k = 0; k < 3; ++k)
-            if (readGuestFloat(h.f.m, base + kWidenedNormalOffset + static_cast<std::uint32_t>(k) * 4u) != 0.0f)
+            if (readGuestFloat(h.f.m.mem, base + kWidenedNormalOffset + static_cast<std::uint32_t>(k) * 4u) != 0.0f)
                 return false;
         for (int k = 0; k < 2; ++k)
-            if (!(std::fabs(readGuestFloat(h.f.m,
+            if (!(std::fabs(readGuestFloat(h.f.m.mem,
                                            base + kWidenedUvOffset + static_cast<std::uint32_t>(k) * 4u) -
                             kUvs[v][k]) <= 1e-6f))
                 return false;
@@ -1703,12 +1506,12 @@ bool readNormals(Harness& h, std::uint32_t mesh, float out[4][3]) {
     const std::uint32_t out_ea = h.f.placeU32(kDeadBeef);
     if (out_ea == 0) return false;
     if (h.f.method(mesh, 0x3Cu, {0u, out_ea}) != 0) return false;
-    const std::uint32_t vb = h.f.m.mem().rd32(out_ea);
+    const std::uint32_t vb = h.f.m.mem.rd32(out_ea);
     if (vb == 0) return false;
     for (int v = 0; v < 4; ++v) {
         const std::uint32_t base =
             vb + static_cast<std::uint32_t>(v) * kWidenedStride + kWidenedNormalOffset;
-        for (int k = 0; k < 3; ++k) out[v][k] = readGuestFloat(h.f.m, base + static_cast<std::uint32_t>(k) * 4u);
+        for (int k = 0; k < 3; ++k) out[v][k] = readGuestFloat(h.f.m.mem, base + static_cast<std::uint32_t>(k) * 4u);
     }
     if (h.f.method(mesh, 0x40u, {}) != 0) return false;
     return true;
@@ -1733,7 +1536,7 @@ void caseCloneAddNormal() {
     const std::uint32_t out_ea = h.f.placeU32(kDeadBeef);
     LIFT_CHECK_NE_U32(out_ea, 0u);
     LIFT_CHECK_EQ_U32(h.f.method(mesh, 0x2Cu, {kExpectedOptions, kWidenedFvf, h.device, out_ea}), 0u);
-    const std::uint32_t clone = h.f.m.mem().rd32(out_ea);
+    const std::uint32_t clone = h.f.m.mem.rd32(out_ea);
     LIFT_CHECK_NE_U32(clone, 0u);
     LIFT_CHECK_NE_U32(clone, mesh);
     if (clone == 0 || clone == mesh) return;
@@ -1749,7 +1552,7 @@ void caseCloneAddNormal() {
     const std::uint32_t vb_out = h.f.placeU32(kDeadBeef);
     LIFT_CHECK_NE_U32(vb_out, 0u);
     LIFT_CHECK_EQ_U32(h.f.method(clone, 0x3Cu, {0u, vb_out}), 0u);
-    const std::uint32_t vb = h.f.m.mem().rd32(vb_out);
+    const std::uint32_t vb = h.f.m.mem.rd32(vb_out);
     LIFT_CHECK_NE_U32(vb, 0u);
     if (vb != 0) LIFT_CHECK(widenedVertexOk(h, vb, kQuadPositions));
     LIFT_CHECK_EQ_U32(h.f.method(clone, 0x40u, {}), 0u);  // UnlockVertexBuffer
@@ -1758,12 +1561,12 @@ void caseCloneAddNormal() {
     const std::uint32_t ib_out = h.f.placeU32(kDeadBeef);
     LIFT_CHECK_NE_U32(ib_out, 0u);
     LIFT_CHECK_EQ_U32(h.f.method(clone, 0x44u, {0u, ib_out}), 0u);
-    const std::uint32_t ib = h.f.m.mem().rd32(ib_out);
+    const std::uint32_t ib = h.f.m.mem.rd32(ib_out);
     LIFT_CHECK_NE_U32(ib, 0u);
     if (ib != 0) {
         const std::uint32_t expect[6] = {0u, 1u, 2u, 0u, 2u, 3u};
         for (int i = 0; i < 6; ++i)
-            LIFT_CHECK_EQ_U32(h.f.m.mem().rd16(ib + static_cast<std::uint32_t>(i) * 2u), expect[i]);
+            LIFT_CHECK_EQ_U32(h.f.m.mem.rd16(ib + static_cast<std::uint32_t>(i) * 2u), expect[i]);
     }
     LIFT_CHECK_EQ_U32(h.f.method(clone, 0x48u, {}), 0u);  // UnlockIndexBuffer
 
@@ -1771,25 +1574,26 @@ void caseCloneAddNormal() {
     const std::uint32_t attr_size = h.f.placeU32(kDeadBeef);
     LIFT_CHECK_NE_U32(attr_size, 0u);
     LIFT_CHECK_EQ_U32(h.f.method(clone, 0x4Cu, {0u, attr_size}), 0u);
-    LIFT_CHECK_EQ_U32(h.f.m.mem().rd32(attr_size), 1u);
+    LIFT_CHECK_EQ_U32(h.f.m.mem.rd32(attr_size), 1u);
 
     // 负控：**不是**"加 NORMAL"的异 FVF（0x202 = XYZ|TEX2）仍 loud trap，点名两个 FVF。
+    // ★ 2C-B：旧 `RunResult.reason` 换成置位点写的 `stop_kind` / `stop_why`。
     const std::uint32_t bad_out = h.f.placeU32(kDeadBeef);
     LIFT_CHECK_NE_U32(bad_out, 0u);
     StderrCapture capture;
     LIFT_CHECK(capture.begin());
-    lift::RunResult r;
     const std::uint32_t hr =
-        h.f.methodRaw(mesh, 0x2Cu, {kExpectedOptions, 0x202u, h.device, bad_out}, &r);
+        h.f.method(mesh, 0x2Cu, {kExpectedOptions, 0x202u, h.device, bad_out});
     const std::string log = capture.end();
     LIFT_CHECK_EQ_U32(hr, 0x80004005u);  // E_FAIL（shim 的返回值）
-    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(r.reason), static_cast<std::uint32_t>(lift::StopReason::Trap));
-    LIFT_CHECK(!h.f.m.cpu().running);
-    LIFT_CHECK(std::string(h.f.m.cpu().stop_why ? h.f.m.cpu().stop_why : "") == "unimplemented D3DX9 call");
+    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(h.f.m.cpu.stop_kind),
+                      static_cast<std::uint32_t>(lift::HostStopKind::Trap));
+    LIFT_CHECK(!h.f.m.cpu.running);
+    LIFT_CHECK(std::string(h.f.m.cpu.stop_why ? h.f.m.cpu.stop_why : "") == "unimplemented D3DX9 call");
     LIFT_CHECK(log.find("CloneMeshFVF") != std::string::npos);
     LIFT_CHECK(log.find("0x102") != std::string::npos);
     LIFT_CHECK(log.find("0x202") != std::string::npos);
-    LIFT_CHECK_EQ_U32(h.f.m.mem().rd32(bad_out), 0u);  // ⛔ 不返回半成品
+    LIFT_CHECK_EQ_U32(h.f.m.mem.rd32(bad_out), 0u);  // ⛔ 不返回半成品
     // 停机后可继续跑 guest：源 mesh 仍然可用（trap 前没有改任何状态）
     LIFT_CHECK_EQ_U32(h.f.method(mesh, 0x18u, {}), kNoNormalFvf);
 
@@ -1810,12 +1614,10 @@ void caseComputeNormals() {
     {
         StderrCapture capture;
         LIFT_CHECK(capture.begin());
-        lift::RunResult r;
-        const std::uint32_t hr = h.callComputeNormals(plain, 0u, &r);
+        const std::uint32_t hr = h.callComputeNormals(plain, 0u);
         const std::string log = capture.end();
         LIFT_CHECK_EQ_U32(hr, kMeshInvalidData);
-        LIFT_CHECK(r.reason == lift::StopReason::UntilEa);  // 失败码而不是停机
-        LIFT_CHECK(h.f.m.cpu().running);
+        LIFT_CHECK(h.f.m.cpu.running);  // 失败码而不是停机
         LIFT_CHECK(log.find("D3DXComputeNormals") != std::string::npos);
         LIFT_CHECK(log.find("NORMAL") != std::string::npos);
     }
@@ -1832,11 +1634,10 @@ void caseComputeNormals() {
         {
             StderrCapture capture;
             LIFT_CHECK(capture.begin());
-            lift::RunResult r;
-            const std::uint32_t hr = h.callComputeNormals(clone, 0u, &r);
+            const std::uint32_t hr = h.callComputeNormals(clone, 0u);
             const std::string log = capture.end();
             LIFT_CHECK_EQ_U32(hr, 0u);
-            LIFT_CHECK(r.reason == lift::StopReason::UntilEa);
+            LIFT_CHECK(h.f.m.cpu.running);
             LIFT_CHECK(log.find("D3DXComputeNormals") == std::string::npos);  // 成功不 warn
         }
         float n[4][3] = {};
@@ -1852,11 +1653,10 @@ void caseComputeNormals() {
         {
             StderrCapture capture;
             LIFT_CHECK(capture.begin());
-            lift::RunResult r;
-            const std::uint32_t hr = h.callComputeNormals(clone, adjacency, &r);
+            const std::uint32_t hr = h.callComputeNormals(clone, adjacency);
             const std::string log = capture.end();
             LIFT_CHECK_EQ_U32(hr, 0u);
-            LIFT_CHECK(r.reason == lift::StopReason::UntilEa);
+            LIFT_CHECK(h.f.m.cpu.running);
             LIFT_CHECK(log.find("pAdjacency") != std::string::npos);
             LIFT_CHECK(log.find("D3DXComputeNormals") != std::string::npos);
         }
@@ -1871,23 +1671,21 @@ void caseComputeNormals() {
         const std::uint32_t ib_out = h.f.placeU32(kDeadBeef);
         LIFT_CHECK_NE_U32(ib_out, 0u);
         LIFT_CHECK_EQ_U32(h.f.method(clone, 0x44u, {0u, ib_out}), 0u);
-        const std::uint32_t ib = h.f.m.mem().rd32(ib_out);
+        const std::uint32_t ib = h.f.m.mem.rd32(ib_out);
         LIFT_CHECK_NE_U32(ib, 0u);
         if (ib != 0) {
-            h.f.m.mem().wr16(ib + 0u, 0u);
-            h.f.m.mem().wr16(ib + 2u, 0u);
-            h.f.m.mem().wr16(ib + 4u, 1u);
+            h.f.m.mem.wr16(ib + 0u, 0u);
+            h.f.m.mem.wr16(ib + 2u, 0u);
+            h.f.m.mem.wr16(ib + 4u, 1u);
         }
         LIFT_CHECK_EQ_U32(h.f.method(clone, 0x48u, {}), 0u);
         {
             StderrCapture capture;
             LIFT_CHECK(capture.begin());
-            lift::RunResult r;
-            const std::uint32_t hr = h.callComputeNormals(clone, 0u, &r);
+            const std::uint32_t hr = h.callComputeNormals(clone, 0u);
             const std::string log = capture.end();
             LIFT_CHECK_EQ_U32(hr, kMeshInvalidData);
-            LIFT_CHECK(r.reason == lift::StopReason::UntilEa);
-            LIFT_CHECK(h.f.m.cpu().running);
+            LIFT_CHECK(h.f.m.cpu.running);
             LIFT_CHECK(log.find("退化") != std::string::npos);
             LIFT_CHECK(log.find("第 0 面") != std::string::npos);  // 点名面号（⛔ 不静默跳过）
         }
@@ -1948,17 +1746,16 @@ void caseSample(const char* path) {
     if (h.device == 0 || h.alloc_obj == 0) return;
     const std::uint32_t x_ea = h.f.placeBytes(file);
     h.resetRecorders();
-    const std::uint32_t heap_before = h.f.m.heap().bytesInUse();
-    lift::RunResult r;
-    const std::uint32_t hr = h.callLoad(x_ea, static_cast<std::uint32_t>(file.size()), kExpectedOptions, &r);
-    LIFT_CHECK(r.reason == lift::StopReason::UntilEa);
+    const std::uint32_t heap_before = h.f.m.heap.bytesInUse();
+    const std::uint32_t hr = h.callLoad(x_ea, static_cast<std::uint32_t>(file.size()), kExpectedOptions);
+    LIFT_CHECK(h.f.m.cpu.running);  // = 旧 `reason==UntilEa`
     LIFT_CHECK_EQ_U32(hr, 0u);
     LIFT_CHECK_EQ_U32(h.frameCalls(), 1u);
     LIFT_CHECK_EQ_U32(h.meshCalls(), 1u);
     LIFT_CHECK_EQ_U32(h.outAnim(), 0u);
     LIFT_CHECK(h.guestString(h.name_scratch, 32u) == "Line001");
-    LIFT_CHECK_EQ_U32(h.f.m.mem().rd32(h.rec + 0x0Cu), 1u);
-    LIFT_CHECK_EQ_U32(h.f.m.mem().rd32(h.rec + 0x10u), 0x112u);  // 回调内部读到的 GetFVF
+    LIFT_CHECK_EQ_U32(h.f.m.mem.rd32(h.rec + 0x0Cu), 1u);
+    LIFT_CHECK_EQ_U32(h.f.m.mem.rd32(h.rec + 0x10u), 0x112u);  // 回调内部读到的 GetFVF
     LIFT_CHECK(h.guestString(h.tex_scratch, 32u) == "sakura1.BMP");
     const std::uint32_t mesh = h.meshObject();
     LIFT_CHECK_NE_U32(mesh, 0u);
@@ -1970,12 +1767,12 @@ void caseSample(const char* path) {
     LIFT_CHECK_EQ_U32(faces, 92u);
     std::printf("sample readings: frame=\"%s\" materials=%u texture=\"%s\" vertices=%u faces=%u fvf=0x%03X\n",
                 h.guestString(h.name_scratch, 32u).c_str(),
-                static_cast<unsigned>(h.f.m.mem().rd32(h.rec + 0x0Cu)),
+                static_cast<unsigned>(h.f.m.mem.rd32(h.rec + 0x0Cu)),
                 h.guestString(h.tex_scratch, 32u).c_str(), verts, faces,
                 h.f.method(mesh, 0x18u, {}));
     LIFT_CHECK_EQ_U32(h.f.method(mesh, 0x08u, {}), 0u);
-    LIFT_CHECK(!h.f.m.cpu().com->find(mesh));
-    LIFT_CHECK_EQ_U32(h.f.m.heap().bytesInUse(), heap_before);
+    LIFT_CHECK(!h.f.m.cpu.com->find(mesh));
+    LIFT_CHECK_EQ_U32(h.f.m.heap.bytesInUse(), heap_before);
 }
 
 }  // namespace
