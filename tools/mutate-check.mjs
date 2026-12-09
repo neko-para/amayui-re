@@ -1914,8 +1914,8 @@ const MUTATIONS = [
 
   {
     // ★ 代表 "guest 退出码映射被改成**透传**"这一类错（`REQ-01M7HP2YRZG222E0NE2H6MW6NK` 的
-    //   纯函数面）：`exitCodeForGuestExit` 是解释器臂与 AOT 臂**共用**的那一份映射，现在住在
-    //   `src/core/guest_exit.h`（AOT ⛔ 不 include `machine.h`，所以它必须自成一个纯头）。
+    //   纯函数面）：`exitCodeForGuestExit` 曾由解释器臂与 AOT 臂**共用**（解释器臂已随批次 4 删除，
+    //   今天只有 AOT 一个消费者），住在 `src/core/guest_exit.h`（纯头，⛔ 不 include `machine.h`）。
     //   判据：`apps/emulator-lift/tests/guest_exit.cpp` —— 0 ⇒ 0；非 0（含 127/128/255/256/259/
     //   0x7FFFFFFF/0xFFFFFFFF）⇒ 2 且**不等于 n**。改成透传 ⇒ 1/3/... 落回自己 ⇒ 当场红。
     //   ★ 为什么变异点选这里（不是 `aot_main` 的接线）：纯用例够不到 AOT 的 e2e 退出码面
@@ -1934,14 +1934,17 @@ const MUTATIONS = [
   {
     // ★ 代表 "`rep movs*` 快路径的**方向 × 重叠**闸门写反" 这一类错
     //   （REQ-01M75XK0XRTSWCZ4G8A5W2GW8）。
-    //   判据：`apps/emulator-lift/tests/rep_bulk.cpp` 的 `diff/*` —— 同一份 guest 字节、`X86::rep_bulk`
-    //   开/关两臂，比目标区逐字节 + ECX/ESI/EDI/EAX/EFLAGS + insns + `g_access`。
-    //   闸门写反 ⇒ "逆向涂抹"（`DF=0 && dst>src` 重叠 / `DF=1 && dst<src` 重叠）也走 4 B 分块
-    //   ⇒ 位移 1..size-1 的那几档被涂抹（实测首个差异落在目标区中段），且 hits/declines 互换。
+    //   判据：`apps/emulator-lift/tests/rep_bulk.cpp` 的 `gate/direction-overlap` —— 直接断
+    //   `repBulkPlan` 的判定：`DF=0 && dst<src` / `DF=1 && dst>src` ⇒ `Ok`（可块搬），
+    //   `DF=0 && dst>src` / `DF=1 && dst<src` ⇒ `ReverseOverlap`（退回逐元素臂）。
+    //   闸门写反 ⇒ 那**四条**正/逆断言逐条翻转 ⇒ 当场红。
     //   ★ 为什么挑这一条（而不是 committed / 64 位乘）：那两个闸门在 **guest 可见状态**上观察不到
     //     （放过去就是 fault / 读出界），只能靠 `repBulkPlan` 的直接断言抓；而"方向 × 重叠"是本单
-    //     唯一会**静默改字节**的闸门，红的方向就是"两臂内存不同"。
+    //     唯一会**静默改字节**的闸门（逆向涂抹把位移 1..size-1 写坏），红的方向就是那四条断言翻转。
     //   ★ 编号/落点说明：判据在 `tests/rep_bulk.cpp`，注册在 lift 的 CMakeLists 顶层（pure ⇒ 默认跑）。
+    //   ★ 2026-12-10（P0b §5）：原来的"`diff/*` 两臂逐字节差分（34 例）+ hits/declines 断言"随解释器
+    //     退役**已删** ⇒ 这条变异今天能红的**只有** `gate/*` 的判定断言；`gate/direction-overlap`
+    //     是其中被点名的那一个（`tests/rep_bulk.cpp:127-147`）。
     file: 'apps/emulator-lift/src/aot/exec_string.cpp',
     from: '            const bool reverse = df ? (dlo < slo) : (dlo > slo);',
     to: '            const bool reverse = df ? (dlo > slo) : (dlo < slo);',
@@ -1950,8 +1953,8 @@ const MUTATIONS = [
     buildDir: 'apps/emulator-lift/out',
     buildTarget: 'lift-rep-bulk',
     what:
-      '`rep movs*` 快路径的方向闸门写反（正/逆涂抹互换）⇒ 逆向重叠的 4 B 分块把源字节涂抹：' +
-      'rep-bulk 的 diff 矩阵逐字节差分（34 例）与 hits/declines 断言当场红',
+      '`rep movs*` 快路径的方向闸门写反（正/逆涂抹互换）⇒ ' +
+      '`gate/direction-overlap` 的**四条**正/逆重叠断言（`Ok` / `ReverseOverlap` 两组互换）当场红',
   },
 
 

@@ -289,8 +289,9 @@ bool AotHost::prepare(std::string* err) {
     // ★ bind：给每个导入分配唯一 guest 地址并把地址写回 IAT 槽（未实现的导入**也**分到地址，
     //   执行到就响亮停机 —— 那是解释器臂的语义，AOT 只把地址铺好）。
     if (!shims_.bind(mem_, image_, layout_.shim_page, layout_.shim_slots, err)) return false;
-    // ⛔ **不** `cache_.installShim`：AOT 没有 BlockCache。桩 EA → id 由 `lift_shim` 的
-    //   `ShimRegistry::idForStub` / `byStubEa` 反查（`lift_abi.cpp:46-58` 的回退路径）。
+    // ⛔ **不** `cache_.installShim`：`BlockCache` 已于批次 4（2026-12-10）删除，AOT 从来没有它。
+    //   桩 EA → id 由 `lift_shim` 的 `ShimRegistry::idForStub` / `byStubEa` 反查
+    //   （`lift_abi.cpp:46-58` 的回退路径）。
     // ★ 产品槽 `0x3F2`（cmd 自解析）：插件私有脚本 opcode 的宿主 shim。**必须在 bind 之后**
     //   —— `addRuntime` 从 bind 结束时记下的下一个空槽继续发号（bind 之前没有桩页）。
     //   ★ handler 表项的写入**不在这里**：Engine 是堆对象、`0x4BAA3A` 才发布（`prepare` 在 `run`

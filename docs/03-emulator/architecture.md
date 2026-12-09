@@ -13,7 +13,9 @@ AOT 臂的 guest 指令执行**只有两个来源**：
 2. 按语义命名的 AOT 辅助函数（`lift_rep_bulk` / `lift_x87_sem` / …，参数是**已解析的操作数**）。
 
 ⛔ **没有第三个来源**：产品运行期不得再按 EA 解码一条指令并执行。
-`lift_one` 删除（S0）；解释器 feeder（`runFeederGuest` + `BlockCache`）与 `Machine` 移出产品（S1a）。
+`lift_one` 删除（S0）；解释器 feeder（`runFeederGuest` + `BlockCache`）与 `Machine` 移出产品（S1a），
+并在 **P0b 批次 4（2026-12-10）从本仓整套删除**（`src/interp/` · `src/session/` · `lift-interp` ·
+`lift-session` 都不存在了；测试面改用 `tests/fake_x86.h` 的直调夹具 ⇒ 见 §7）。
 ⛔ 不允许为某个 EA 加"宿主重实现"（native override 已整套删除，`AGENTS.md` §12.8）。
 
 **诊断例外**（用户 2026-12-04 裁决）：`Decoder` 可以作为**显式诊断依赖**留在产品，
@@ -69,8 +71,8 @@ rg -n 'decoder\(' apps/emulator-lift/src/aot/lift_abi.cpp    # 无命中
 - **core 是底层**：execution core + 小对象原语（`heap` / `handles` / `com` / `surface` / `region` /
   `critical_sections`）+ **shim 框架 `shims.{h,cpp}`** + `decode`（诊断）。
   ⛔ core 不 include `aot/`、`Machine`、`win32-obj` 的实现头。
-  `BlockCache` 从 `x86.cpp` 拆到 `interp/block_cache.cpp`，`X86` 只留 `void* cache` + 函数指针钩子：
-  否则 core 会反向依赖 interp。
+  （历史：`BlockCache` 曾从 `x86.cpp` 拆到 `interp/block_cache.cpp`、`X86` 只留 `void* cache` + 函数指针钩子，
+  避免 core 反向依赖 interp；块缓存与那个目录都已随 P0b 批次 4 删除 ⇒ 今天 core 里没有任何"块缓存"面。）
   `opIsControl` / `opIsX87` / `opImplemented` / `opName` 从 `exec.cpp` 拆到 `core/op_class.cpp`
   （gen / decode / 产品都要用；留在 `exec.cpp` 会把整个 hub 拖进构建期闭包）。
 - **host → core**：宿主平台只经 core 的访存 / 时钟 / 日志原语；⛔ 不 include `win32-shim`。
@@ -92,7 +94,7 @@ rg -n 'decoder\(' apps/emulator-lift/src/aot/lift_abi.cpp    # 无命中
 | 目录 | 放什么 | 谁编它 |
 |---|---|---|
 | `src/gen/` | `lift_gen*` / `lift_struct*` / `lift_iat*` / `closure_*` / `lift_aot_text.h` | `lift-build` |
-| `src/interp/` | `execInsn` 调度器（`exec.cpp` 的执行段）、`exec_integer`、`exec_control`、`machine`、`block_cache` | `lift-interp` / `lift-session`（不属产品） |
+| ~~`src/interp/`~~ | **已删**（P0b 批次 4，2026-12-10）：原放 `execInsn` 调度器（`exec.cpp` 的执行段）、`exec_integer`、`exec_control`、`machine`、`block_cache` | 无（`lift-interp` / `lift-session` 同批删除） |
 | `src/core/` | `x86`、`memory`、`guest_token`、`seh`、`sha256`、`image`、`mnemonics`、`cp932`、`vfs`、`host_encoding`、`clock.h` / `log.h`、`fault_diag_seed`、`op_class`、`aot_hook_ea.h`、`lst_index`、`heap` / `handles` / `com` / `surface` / `region` / `critical_sections`、`shims.{h,cpp}` 框架、`decode` + `dumpAtEa`/`dumpRecentInsns`（诊断） | 产品与 `lift-build` 各一份 |
 | `src/host/` | `audio`、`video/**`、`present*`、`cursor_map` / `window_scale` / `host_cursor`、`font` 栅格、`message_box`、`clipboard`、`bundle_manifest`、`instr_hook` / `budget`、`frame_blit`、`screen_sample` | `host` |
 | `src/win32-obj/` | `d3d9*` / `d3dx9*`、`ddraw_surface`、`dshow/**`、`winmm_context` / `winmm_timers`、`host_window`、`input*`、`control_*` / `pointer_core`、`present_sdl`、`math`、`png_decode`、GDI 字体对象 | `win32-obj` |
@@ -102,7 +104,7 @@ rg -n 'decoder\(' apps/emulator-lift/src/aot/lift_abi.cpp    # 无命中
 | `src/gui/` | GUI 启动器（`config_ui` / `config_window`） | `amayui` 壳 |
 | `src/ui/` | 游戏内 UI（display list / 光栅 / Present 合成 / 命中 / 脚本接口 / 插件面）+ UI 侧配置模型（`appdata` / `config` / `patch_view` / `intent` / `engine_*`） | `ui` |
 | `src/plugin/` | 单插件运行时适配层（QJS）+ 注入引擎脚本派发表的 opcode 业务层（`plugin_opcode` = 0x3F0 POC / `plugin_script_opcode` = 0x3F2 / `plugin_script_operands` = 操作数取值器） | `plugin` |
-| `src/session/` | `Machine` 装配 + 解释器 feeder（`FeederGuestRunner` 实现）+ 诊断适配 | `lift-session` |
+| ~~`src/session/`~~ | **已删**（P0b 批次 4，2026-12-10）：原放 `Machine` 装配 + 解释器 feeder（`FeederGuestRunner` 实现）+ 诊断适配 | 无（`lift-session` 同批删除） |
 
 > 目录名是**职责名**：`aot` 只放 AOT 执行（生成器在 `gen`）；`ui` 只放游戏内 UI（GUI 启动器在 `gui`）；
 > `runtime` 这个名字**不再使用**（它把"对象模型 / host / 执行核心"混在一起，正是本单要拆的）。
@@ -123,8 +125,8 @@ rg -n 'decoder\(' apps/emulator-lift/src/aot/lift_abi.cpp    # 无命中
 | `lift-build` | STATIC | `lift_gen_emit` + `lift_struct` + `lift_iat` + **自己那份 core** + `decode` + `op_class`（⛔ 不含两个 `main`） | `emulator-lift-gen` / `-closure` / 生成器类测试 | 与产品**不共享 target** |
 | `emulator-lift-gen` | EXECUTABLE | `emulator-lift-gen`（target 名与产物名都保持） | 构建 / CTest | 生成 `.ll` / 派发表 / pin |
 | `emulator-lift-closure` | EXECUTABLE | `emulator-lift-closure`（同上） | 构建 / 工具 | 写 `aot/closure.txt` |
-| `lift-interp` | STATIC | `execInsn` / `exec_integer` / `exec_control` / `block_cache`（不含 core） | `lift-session` / 测试 | 与 `lift-build` 各自一份 |
-| `lift-session` | STATIC | `Machine` + 解释器 `FeederGuestRunner` + 诊断适配 | 测试 | 链 `amayui-runtime` + `lift-interp` |
+| ~~`lift-interp`~~ | ~~STATIC~~ | **已删**（P0b 批次 4，2026-12-10）：原放 `execInsn` / `exec_integer` / `exec_control` / `block_cache` | 无 | 当年与 `lift-build` 各自一份 |
+| ~~`lift-session`~~ | ~~STATIC~~ | **已删**（P0b 批次 4，2026-12-10）：原放 `Machine` + 解释器 `FeederGuestRunner` + 诊断适配 | 无 | 测试面改用 `tests/fake_x86.h` + `amayui-runtime` |
 | `lift-config` | STATIC（**只给测试**） | `app_config*` 的值类型 / 严格 JSON | `lift-gui-config` | 产品侧配置在 `entry`（`LIFT_CORE_API` 导出）；⛔ 不是第二个产品配置层 |
 | `amayui-stage` | custom | `<build>/gui-stage`（**目录名保持 `gui-stage`**） | package / preflight | 原 `emulator-lift-gui-stage` |
 | `amayui-resources` | custom | mac 图标资源 | `amayui` | 原 `emulator-lift-gui-resources` |
@@ -137,7 +139,8 @@ rg -n 'decoder\(' apps/emulator-lift/src/aot/lift_abi.cpp    # 无命中
 
 - 7 个生成器类测试改链 `lift-build`（删掉 `add_executable` 里的生成器源），⛔ 不同时链 `amayui-runtime`。
   3 个**测试侧例外**（只为不产生两份 core；不影响产品闭包）：`lift-shim-import` / `lift-shim-import-reg`
-  要构造 `Machine` ⇒ 直接编生成器 TU + 链 `lift-session`；`lift-s7-iat` 要编译期 `LIFT_S7_IAT=1`
+  要拿生成器 TU 的符号 ⇒ 直接编生成器 TU（**不再**链 `lift-session` —— 它在 P0b 批次 4 已删除，
+  两个用例现在用 `tests/fake_x86.h` 的 `BareFixture` 当容器）；`lift-s7-iat` 要编译期 `LIFT_S7_IAT=1`
   ⇒ 直接编 `lift_struct.cpp` + `lift_gen_emit.cpp`。⛔ 不要为这三条再造第二份 `lift-build`。
 - 4 个 dispatch 测试（`lift-x87-diff` / `lift-ops-diff` / `lift-s7-structured` / `lift-s7-indirect`）
   仍各自编 `aot_dispatch.cpp` + `call_diag.cpp` + 自己的 `lift_table.inc`；`amayui-runtime` **不收**这两个 TU，
@@ -172,14 +175,18 @@ rg -n 'decoder\(' apps/emulator-lift/src/aot/lift_abi.cpp    # 无命中
 - 默认档 `lift-gen` 不链产品 target。`LIFT_S7_IAT=ON` 是显式例外（§2 末）；该档闭包扩大要登记读数。
 - 生成物的 pin / 派发表 / `.ll` 落 `out/aot/`（gitignored）；`aot/closure.txt` 是入库件。
 
-## 7. 测试 / session 面
+## 7. 测试面
 
-- `lift-interp` = `execInsn` / `exec_integer` / `exec_control` / `block_cache`；
-  `lift-session` = `Machine` + 解释器 `FeederGuestRunner` + 诊断适配。
-- 测试链 `amayui-runtime` + `lift-interp` / `lift-session`：复用产品那份 `core`（同一 exe 只一份），
-  ⛔ 不另编一份 core。
-- 解释器臂与 AOT 臂共用同一份 `win32-shim`；⛔ 不复制 shim。
-- ⛔ 不为覆盖率保留只为测试拆出来的 header / target。
+- 测试**不再**有自己的解释器库：`lift-interp` / `lift-session` 已于 P0b 批次 4（2026-12-10）删除
+  （原内容是 `execInsn` / `exec_integer` / `exec_control` / `block_cache` + `Machine` + 解释器
+  `FeederGuestRunner` + 诊断适配）。
+- 测试一律复用**产品那份** `core`（正常链 `amayui-runtime`；生成器类 / 上条那 3 个例外另算，
+  见 §4）—— 同一个 exe 里只许一份 core，⛔ 不另编一份。
+- 执行面用 `tests/fake_x86.h` 的 `BareFixture`（直接调 shim / 判定函数，**不跑 guest 机码**）；
+  ⛔ 不再新建第二套解释器夹具。
+- 唯一的执行臂是 AOT 臂；⛔ 不为覆盖率保留只为测试拆出来的 header / target。
+  退役掉的那批判据（run-loop 停因 / 两臂差分 / 解释器 oracle）逐条登记在
+  `docs/03-emulator/p0b-retired-tests.md`。
 
 ## 8. 迁移阶段（每阶段独立验收；⛔ 不一次性全搬）
 
@@ -187,7 +194,7 @@ rg -n 'decoder\(' apps/emulator-lift/src/aot/lift_abi.cpp    # 无命中
 |---|---|---|
 | S0a | 原子五类改 inline + C2 闸（`kLiftStopAtomic` + `lift_stop`）+ 其余 `unsupportedReasonOf` 分支改生成期 `fail()` | 新 `lift-atomic-inline` **改前红→改后绿**（无 `call i1 @lift_one`；五类站点有 inline RMW + `@lift_stop(..., i32 9)` 冷块；闸的条件来自 `cpu` 两个 bool）；`lift-ops-diff` / `winmm-no-atomic` 只作回归（不是红→绿） |
 | S0b | 删 `lift_one` / `decode_cache` / `--profile` 的 `liftone:`+`decode-cache:`；删 `.ll` 头注释与 `declare` | `rg -c 'call i1 @lift_one' out/aot -g '*.ll'` = 0 且无 `declare i1 @lift_one`；`lift-decode-cache` CTest 与 mutate 条目已删；默认档 AOT e2e 指纹（`exit` / `frames` / `stop @ EA` / arena / `table misses`）不变 |
-| S1a | 只重排库 / 闭包（**保留旧 target 名与 `--config`/`--no-ui`**）：建 `core` / `host` / `win32-obj` / `win32-shim` / `aot` / `entry` / `lift-build` / `lift-interp` / `lift-session`；删 `core` / `app` / `app-config` 旧结构；`BlockCache` 出 `x86.cpp`、`op_class` 出 `exec.cpp`；音频 feeder 出产品 | configure 通过（重写后的 `lift_assert_aot_shape`）；具名 target 构建；`lift-gui-config` 纯模型；`amayui-core` 的 PDB 里无 `lift_one`/`decodeCached`/`BlockCache`/`runFeederGuest`/`machine.cpp.obj` |
+| S1a | 只重排库 / 闭包（**保留旧 target 名与 `--config`/`--no-ui`**）：建 `core` / `host` / `win32-obj` / `win32-shim` / `aot` / `entry` / `lift-build` / `lift-interp` / `lift-session`；删 `core` / `app` / `app-config` 旧结构；`BlockCache` 出 `x86.cpp`、`op_class` 出 `exec.cpp`；音频 feeder 出产品（★ `lift-interp` / `lift-session` / `src/interp/` / `src/session/` 又于 P0b 批次 4，2026-12-10，**删除**） | configure 通过（重写后的 `lift_assert_aot_shape`）；具名 target 构建；`lift-gui-config` 纯模型；`amayui-core` 的 PDB 里无 `lift_one`/`decodeCached`/`BlockCache`/`runFeederGuest`/`machine.cpp.obj` |
 | S1b-1 | 改名 `amayui` / `amayui-cli` / `amayui-core`；RC / Info.plist / install / package / 用户可见前缀；**保留** `--config`/`--no-ui` | `llvm-readobj --coff-exports amayui-core.dll` = `runApp` + 配置 API；`gui-config-preflight` / `cli-aot-flags` / `bundle-manifest-exit2` / `package.test.mjs`；stage 里旧名 0 条 |
 | S1b-2 | 删 `--config` / `--no-ui`；GUI 最小参数面；preflight 改纯模型 / 新见证；需求锚点同改 | `lift-gui-config` 纯模型；`pnpm tools requirements validate`（3 条 `gui_config` 锚已改）；`amayui --help` 不含开发开关 |
 | S2 | 目录搬迁到 §3；include / CMake 路径 / 工具白名单 / 需求锚点**同一提交** | `pnpm tools requirements validate`；`node tools/mutate-check.mjs --list`；`node --test tools/test/core-shape.test.mjs`；`overrides.json` 的 `impl` 全部存在；`rg` 旧 include 归零 |
@@ -232,7 +239,8 @@ ctest --test-dir out -R '<本改动相关用例>' --output-on-failure
 - **GUI 参数面**：产品 GUI 只接受 `--user-run`（体验锁，`AGENTS.md` §17）与产品必需的
   `--appdata` / `--game-dir`；`--config` / `--no-ui` 与调试开关从产品入口移除（走 CLI 或测试夹具）。
   `runApp` 在 product_mode 下对未知参数 `exit 2`。
-- **测试面**：`lift-session` 的解释器只服务测试 / 分析；它的存在不构成"产品还有第三条执行路径"。
+- **测试面**：测试没有自己的执行臂（`lift-session` 的解释器已于 P0b 批次 4 删除）；
+  唯一的执行臂是 AOT，它也不构成"产品还有第三条执行路径"。
 - **静态库环（已知）**：`ui → win32-obj`（`intent_executor` → `WindowManager`）与
   `win32-obj → ui`（`present_sdl` → 合成入口）互为依赖。win32（MSVC / lld-link 多趟）已验证；
   GNU ld / ld64 若报未定义，用 `$<LINK_GROUP:RESCAN,...>` 显式解，⛔ 不要靠调源顺序掩盖。
@@ -245,4 +253,5 @@ ctest --test-dir out -R '<本改动相关用例>' --output-on-failure
   - `ui → win32-obj`：`intent_*` / `plugin.h` include `win32-obj/{input,pointer_core,host_window}.h`；
     CMake 的 `win32-obj → ui` 是另一条边（见上条静态库环）。
   - `host/gpu_raster.h` / `host/ui_readings.h` 的实现在 `win32-obj/d3d9_gpu.cpp`（头在 host、实现在上层）。
-  - `lift-interp` / `lift-session` include `aot/` / `win32-*`：测试面，随 `lift-session` 链 `amayui-runtime`。
+  - （已消除）`lift-interp` / `lift-session` 曾 include `aot/` / `win32-*`：那是测试面的越层边，
+    随两条 target 在 P0b 批次 4（2026-12-10）删除**结构性消失**（不再是"登记未修"）。

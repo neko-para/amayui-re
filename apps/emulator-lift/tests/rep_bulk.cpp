@@ -6,10 +6,11 @@
 //   原测试是"两臂差分"（`X86::rep_bulk = true/false` 各起一台 `Machine`，跑同一份合成机器码，
 //   逐字节 / 逐寄存器 / 诊断面 / 命中计数全比）。解释器退役后**没有**那个执行面 ⇒ 删掉：
 //     · `runDifferential()`（全矩阵两臂差分）与 `X86::rep_bulk` 开关的用法
-//       （产品开关本身留到批次 4 的 C2 删）；
+//       （产品开关已在批次 4 的 C2 删除 —— `exec_string.cpp` 的快路径现在恒开）；
 //     · `runEcxZeroUncommitted()`（`ECX == 0` × 未提交页的"不 fault / 寄存器不动"——那是 run loop 的产物）。
-//   **执行面**交给 AOT 的真实 run：`@lift_rep_bulk` 与解释器共用同一个 `repBulkPlan` /
-//   `repBulkExecute`（`src/gen/lift_gen_emit.cpp:5881-5897`、`aot/rep_bulk.h:74-80`）。
+//   **执行面**交给 AOT 的真实 run：`@lift_rep_bulk` 走的就是同一个 `repBulkPlan` /
+//   `repBulkExecute`（`src/gen/lift_gen_emit.cpp:5881-5897`、`aot/rep_bulk.h:74-80`；
+//   解释器那条同名路径已随批次 4 删除）。
 //   ⛔ 闸门的 5 组判定（`Ok / NotApplicable / CrossBoundary / Uncommitted / ReverseOverlap`）
 //   **一条没删** —— 这正是本文件今天唯一能独立证明的东西。
 //

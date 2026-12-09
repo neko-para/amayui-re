@@ -1471,8 +1471,8 @@ void AudioEngine::joinFeeder() {
 }
 
 void AudioEngine::installFeederShim(std::uint32_t stub_ea, std::uint32_t shim_id) {
-    // ★ S1a：私有块缓存归**解释器臂**（`lift-session` 的 `InterpFeederGuest`）。引擎只转发；
-    //   AOT 臂 `runner_.installShim == nullptr` ⇒ no-op（它按 `byStubEa` 路由桩 EA）。
+    // ★ 原来 S1a：私有块缓存归**解释器臂**（`lift-session` 的 `InterpFeederGuest`，已随批次 4 删除）。
+    //   引擎只转发；AOT 臂从不设 `runner_.installShim`（它按 `byStubEa` 路由桩 EA）⇒ 转发是 no-op。
     if (runner_.installShim != nullptr) runner_.installShim(runner_.ctx, stub_ea, shim_id);
 }
 
@@ -1821,7 +1821,8 @@ void AudioEngine::feederEvent(const AudioNotifyEvent& ev) {
     const std::uint32_t witness_pre = witness_pre_ok ? mem_->rd32(stream + kStreamWrittenLaps) : 0u;
     token.release();
     // ★ 执行器接缝（audio.h 的 `FeederGuestRunner`）：**唯一来源 = 注入的 runner**
-    //   （AOT = `runAotFeederGuest`；解释器 = `lift-session` 的 `InterpFeederGuest`）。
+    //   （今天只有 AOT 的 `runAotFeederGuest`；解释器那条 `lift-session` 的 `InterpFeederGuest`
+    //   已随批次 4 删除）。
     //   返回 false + err ⇒ 下面置 `feeder_error_` 并停。`entry/return` 常量只在**本文件**。
     //   `setupFeederContext` 已拒绝"没有 runner"的装配；这里再判一次是为了任何绕过它的路径
     //   也**响亮**失败（⛔ 不是静默 no-op）。

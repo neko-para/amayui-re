@@ -403,6 +403,8 @@ cmake -S apps/emulator-lift -B .tmp/lto/build-b0 -G Ninja \
 ⇒ 静态是**变大**的（每个内联点复制"判空 + 取 + 加 + 存"），换来的是动态减少 ~88k 个 `bl` + 参数装配 + `ret`。
 `_lift_note_write` 在 B 里连符号都没有（被 internalize + 内联，内联体改调
 `lift::noteGuestWrite(BlockCache*,uint,uint)`，38,698 个站点）。
+（历史读数：那个签名与 `BlockCache` 一起在 P0b 批次 4 —— 2026-12-10 —— 删除；
+`lift_note_write` 今天只剩 `LIFT_WATCH` 的写观察半边。）
 
 ### 10.3 窗口（FELLOW 进入段，`profile_begin/end fellow-init`；10 run 交错 A,B×5）
 

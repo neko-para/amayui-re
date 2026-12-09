@@ -5,7 +5,8 @@
 //     `ResumeThread` 启动**真宿主 feeder 线程**；线程体里的 12 段 native + 1 段 guest
 //     （`0x4B5B03 call sub_4B6C30`）由 feeder 在自己的 guest 上下文里跑。
 //   - feeder 有自己的 guest 栈 / TEB / 寄存器现场；`sub_4B6C30` 由宿主注入的 guest 执行器跑
-//     （AOT 臂 = `runAotFeederGuest`；解释器臂 = `lift-session` 的 `InterpFeederGuest`）。lead = 100 ms。
+//     （今天只有 AOT 臂 = `runAotFeederGuest`；解释器臂 `lift-session` 的 `InterpFeederGuest`
+//     已随 P0b 批次 4 —— 2026-12-10 —— 删除）。lead = 100 ms。
 //   - `--audio` **只决定输出位置**（sdl 设备 / 无输出 / `--audio-dump` 的 WAV）。⛔ 没有主线程泵
 //     （D 泵）这条第二路线，也没有 600 ms 的 D 档 lead（2026-11-27 用户裁决）。
 //   - 设备模型（游标 / 4 个位置通知 / 状态机 / 混音）在宿主；PCM 仍由 guest 解码器产生。
@@ -45,10 +46,10 @@ struct GuestLayout;
 enum class LogLevel : int;
 
 // ★ 音频 feeder 的 guest 执行器（**引擎只转发**；⛔ `audio.cpp` 不 include 任何 aot / interp 头）。
-//   · `run` 由宿主注入：AOT = `runAotFeederGuest`；解释器 = `lift-session` 的
-//     `InterpFeederGuest`（`src/session/audio_interp_feeder.cpp`）。
-//   · `installShim` 可选：解释器臂用它把运行期新增的 COM vtable 桩预先装进**私有**块缓存；
-//     AOT 臂不填（它没有块缓存，桩 EA → id 走 `byStubEa` 的无锁快路径）。
+//   · `run` 由宿主注入：今天只有 AOT = `runAotFeederGuest`（解释器那条 `lift-session` 的
+//     `InterpFeederGuest` / `src/session/audio_interp_feeder.cpp` 已随批次 4 删除）。
+//   · `installShim` 可选：**曾**给解释器臂用，把运行期新增的 COM vtable 桩预先装进**私有**块缓存；
+//     块缓存已随批次 4 删除 ⇒ 今天没有注入者，这一格是 no-op（AOT 的桩 EA → id 走 `byStubEa` 无锁快路径）。
 //   · `entry_ea` / `return_ea` **由引擎传入**（`kSub4B6C30` / `kFeederReturnEa` 的唯一来源在
 //     `audio.cpp`）⇒ ⛔ 不要在宿主侧另写 `0x7FFEF00C`。
 //   · 返回 false + `*err` ⇒ 调用方置 `feeder_error_`（失败面不是静默）。
@@ -531,8 +532,9 @@ private:
     std::uint32_t fill_inf_ea_ = 0;
 
     AudioStats stats_;
-    // ★ feeder（真宿主线程）：自己的 guest CPU / 栈 / 私有块缓存 / 私有回调栈。
-    //   ⛔ 不与主线程共用 `X86` / `BlockCache` / `GuestCallStack`。
+    // ★ feeder（真宿主线程）：自己的 guest CPU / 栈 / 私有回调栈。
+    //   ⛔ 不与主线程共用 `X86` / `GuestCallStack`（原来这里还写着"不与主线程共用 `BlockCache`"——
+    //     块缓存已随批次 4 删除）。
     std::thread feeder_thread_;
     std::condition_variable feeder_cv_;
     std::mutex pending_mutex_;

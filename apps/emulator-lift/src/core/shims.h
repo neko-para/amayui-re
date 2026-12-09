@@ -236,7 +236,8 @@ public:
     }
     void resetStubIndexStats() const { stub_index_slow_.store(0, std::memory_order_relaxed); }
     const std::deque<ShimDef>& all() const { return defs_; }
-    // ★ 方案 C：给 feeder 的私有 BlockCache 预装 shim 块时用（拷贝，避免 defs_ 并发扩容）。
+    // ★ 原方案 C：给 feeder 的私有 BlockCache 预装 shim 块时用（拷贝，避免 defs_ 并发扩容）。
+    //   块缓存已随 P0b 批次 4（2026-12-10）删除 ⇒ 这条用途消失（今天没有调用方）。
     std::vector<ShimDef> snapshot() const;
     std::size_t size() const;
 

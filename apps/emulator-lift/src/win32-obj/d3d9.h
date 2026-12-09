@@ -12,7 +12,8 @@
 //     "Width/Height/Format/RefreshRate" ⇒ 见下面的 `DisplayModeOff`（Format 在 **+0x0C**）。
 // ★ 状态放哪儿（与 DDraw 同一套理由）：设备的**后缓冲像素**在 `SurfaceArena`（P0，guest 地址空间），
 //   设备的**状态块**（'D9D1'）从 guest 堆分配、EA 挂在对象 `obj+8` 的扩展位（`ComRegistry::createObject(..., user)`）。
-//   ⇒ 生命周期跟着 refcount 走，⛔ 不需要宿主侧静态表（Machine 反复建在同一栈地址时会串台）。
+//   ⇒ 生命周期跟着 refcount 走，⛔ 不需要宿主侧静态表（否则同一栈地址上反复建宿主时会串台；
+//     当年那句话写的是解释器的 `Machine` —— 它已随批次 4 删除，但"不放宿主侧静态表"的理由不变）。
 // ★ 适配器显示模式 = **与 DDraw 共用同一台虚拟显示器**（`ddraw::displayMode`）：本安装的
 //   `set:ScreenX/ScreenY/FullScreenBit` 落在这份设备状态里，D3D9 报同一份 ⇒ 两个 API 不会互相矛盾。
 #pragma once
@@ -27,7 +28,6 @@
 namespace lift {
 
 struct X86;
-class Machine;
 
 // IDirect3DVertexDeclaration9 的状态块（'VDCL'）：**唯一一份**布局定义。
 //   shim（创建/回收/Get）与流水线（按声明取顶点）都读这一份；⛔ 不要在别处再写一遍。

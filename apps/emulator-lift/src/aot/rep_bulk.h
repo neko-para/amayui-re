@@ -1,13 +1,16 @@
 // emulator-lift · `rep movs*` / `rep stos*` 的**宿主侧快路径**：闸门（本文件是它的唯一真源）
 //
-// ★ 它**不是** guest 语义的一部分：本快路径在 `execInsn` 之后、`execString` 里面 —— 优先级：
-//       本快路径 > 逐元素臂（`exec_string.cpp` 的宿主 `while`）
+// ★ 它**不是** guest 语义的一部分：快路径在 AOT 生成物里由 `@lift_rep_bulk`（`lift_abi.cpp`）
+//   发射 —— 优先级：
+//       本快路径 > 逐元素臂（生成物里那对 DF 正向 / 反向的 IR 循环）
 //   （2026-12-04 之前还有一层"函数级 native override"在块入口先拦；那套机制已整体删除，
 //    所以旧读数里被 override 吃掉的 `_memcpy` / `_memcpy_0` 流量今天都会走这里。）
+//   ★ 2026-12-10（P0b 批次 4）：解释器的 `execString` 入口已随 `Machine` 删除 ⇒ 上面"`execString`
+//     里面"那句描述的是**当年**的解释器臂，今天只剩 AOT 一条（`execString` 本体已无调用方）。
 //   规格与裁决：REQ-01M75XK0XRTSWCZ4G8A5W2GW8（"rep movs/stos 解释器快路径"）；
 //   评估（落点 / 成本 / 299 站点 / 方向×重叠的风险）：`.tmp/audio-perf/rep.md`。
 //
-// ★ 为什么闸门单独一个可调用的函数（而不是埋在 `execString` 的 if 里）：
+// ★ 为什么闸门单独一个可调用的函数（而不是埋在调用点的 if 里）：
 //   其中两条闸门（`CrossBoundary` / `Uncommitted`）在**guest 可见状态上观察不到** —— 闸门失效时
 //   逐元素臂会 fault / 读出界，那样"证明闸门在"的夹具自己先崩，红得没有信息量。
 //   所以把**判定**提出来，让 `tests/rep_bulk.cpp` 直接断言"这个组合必须被判为退回"。
@@ -71,13 +74,15 @@ struct RepBulkPlan {
 // ★ 传进来的 `size` 必须是解码器归一化后的元素宽度（1 / 2 / 4，见 `decode.cpp`）。
 RepBulkPlan repBulkPlan(const X86& cpu, const Insn& in, std::uint8_t size);
 
-// ★ **判 + 执行 + 计数**的唯一入口（解释器的 `execString` 与 AOT 臂的 `lift_rep_bulk` 都走这里）。
+// ★ **判 + 执行 + 计数**的唯一入口（今天只有 AOT 臂的 `lift_rep_bulk` 走这里；当年解释器的
+//   `execString` 也走这里，`execString` 已随批次 4 无调用方）。
 //   返回 `true`  = 闸门放行 ⇒ 整段已搬完：guest 内存、ECX / ESI / EDI 都写好，**EFLAGS 一位未动**；
 //   返回 `false` = 闸门拒绝（或形态不适用）⇒ 调用方**必须**退回逐元素臂。
 //   ★ 拒绝路径**不写任何 guest 状态**：`repBulkPlan` 是 const，唯一的副作用是 `rep_bulk_declines`。
 //     这一条是 AOT 发射器的形状前提之一（它在合并点之后才读到寄存器），所以写在这里而不是靠调用方自觉。
-//   ★ 为什么把"判 + 执行"合成一个函数而不是分别导出：两臂各调一次 `repBulkPlan` 再各判一次
+//   ★ 为什么把"判 + 执行"合成一个函数而不是分别导出：当年两臂各调一次 `repBulkPlan` 再各判一次
 //     `why == Ok` ⇒ 计数口径迟早分叉（`rep_bulk_declines` 的"只算本来够格的"那条判据就散了）。
+//     今天只剩一条臂，但"判 + 执行 + 计数"合成一个入口的理由不变（⛔ 不要拆开导出）。
 bool repBulkTry(X86& cpu, const Insn& in, std::uint8_t size);
 
 }  // namespace lift

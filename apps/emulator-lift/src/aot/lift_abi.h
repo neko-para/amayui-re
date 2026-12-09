@@ -110,8 +110,9 @@ inline constexpr std::uint32_t kLiftRepStos = 1;
 //     不可扩。生成器在**块边界**发一次静态条数、在**任何宿主调用之前**把挂账的先 flush 掉，
 //     于是任何观测点（一次 shim 调用 = guest 读时钟）看到的 `insns` 都是精确的。
 //   ★ D2b：时钟 = **wall clock** ⇒ 这里**只**记条数，⛔ 不推进虚拟时间（那部分是恒等操作）。
-//   ★ `rep` 类按**1 条**算（与解释器同一口径：`execString` 在一条 `Insn` 里循环元素，
-//     `machine.cpp` 的 `++cpu_.insns` 一条一次）。
+//   ★ `rep` 类按**1 条**算（口径沿用已退役解释器：`execString` 在一条 `Insn` 里循环元素、
+//     `machine.cpp` 的 `++cpu_.insns` 一条一次；`execString` / `Machine` 均已随批次 4 删除，
+//     但 AOT 的计数口径**不变**）。
 //   `cpu` **必须非空**；Debug 档 `assert` 点名，Release/NDEBUG 下零代码零分支。
 //   ★ 2026-11-17 用户裁决：旧的"`cpu == nullptr` ⇒ 响亮退出"分支已删 —— 唯一调用方是生成物
 //     （恒传 `&AotRunner::cpu_`），`runtime/` 与 `tests/` 零调用，也没有测试断言过 null 行为。
@@ -202,8 +203,9 @@ extern std::atomic<std::uint64_t> liftDynCalls;
 //   ① **没有 `st` 参数**（P1b）：寄存器现场就是 `cpu.r[]`（生成物入口把 `%st` 派生到同一块内存）。
 //      `cpu.eip = stub_ea`，与解释器 dispatcher 命中 shim 块时同一口径 —— 因为 `invoke` 第一条
 //      就读 `[esp]` 取返回地址、`ShimCall::u32` 全部基于 ESP；
-//   ② 用**桩 EA 反查 id**（块缓存里的 `installShim` 记录，与 dispatcher 同一个来源；缺块时回退
-//      `ShimRegistry::idForStub`），再 `ShimRegistry::invokeById(id, cpu)` —— ⛔ 不要自己新建
+//   ② 用**桩 EA 反查 id**（`ShimRegistry::byStubEa` / `idForStub` —— 唯一来源；原来还有一条
+//      "块缓存里 `installShim` 记下的 id"的快路，已随批次 4 删除），再
+//      `ShimRegistry::invokeById(id, cpu)` —— ⛔ 不要自己新建
 //      `ShimCall`：invoke 自己读 `[esp]` 当返回地址、弹参、置 eip；
 //   ③ shim 体直接改 `cpu.r[]`（`QueryPerformanceCounter` 会自己写 EDX，落的就是同一份现场）——
 //      P1b 之前这里还有一次"回读到 `*st`"，现在 `st` 与 `cpu.r[]` 是同一块内存，那一步结构性消失；

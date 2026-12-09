@@ -3,7 +3,10 @@
 # 这两个 EA 是**手写 golden** 的函数入口（tests/ir/lift_436D00.ll / lift_4D4B40.ll）：
 #   0x436D00 = 存档 CRC-32（反射变体）的冷/热路径根
 #   0x4D4B40 = Shape A 阶段 B 的 shim/vtable 合规件
-# ⇒ `lift-ir-gen-proto` / `lift-ir-gen-shim` 用**同一份测试体**跑"生成物 vs 解释器"的逐位差分。
+# ⇒ `lift-ir-gen-proto` / `lift-ir-gen-shim` 用**同一份测试体**跑生成物。
+#   ★ 2026-12-10（P0b §5）：原来这句还写"生成物 **vs 解释器**的逐位差分"—— 解释器臂已随批次 4
+#     删除 ⇒ 今天这些根只用于**生成 / 编译**，逐位差分的断言不存在了（失去的守卫见
+#     `docs/03-emulator/p0b-retired-tests.md` 的 "P0b 批次 2 / 2C / §5" 一节）。
 #
 # ★ 格式口径：只认"一行一个 EA"（`0x` 前缀可省；大小写不敏感）；⛔ 不写派生值
 #   （函数名 / 字节范围 / 指令数都能从 PE 重算）。T1c 换 `closure.txt` 格式时只改解析。
@@ -32,6 +35,8 @@
 # ★ 2026-11-15 · S3-c 新增两条（**`div`/`idiv` 与 flags 的两臂逐位 oracle**；判据见
 #   `tests/lift_ir_proto.cpp` §2d）。它们是本步（块间活性 + 死标志位消除）唯一的
 #   "死位仍然逐位对"的守卫：死位按定义不可观察，300 帧的六项不变量看不见它，只有这两条能红。
+#   ⚠ 2026-12-10（P0b §5）：那两条 oracle 的**解释器臂已删** ⇒ 这两个根今天只剩"必须能被生成 / 编译"
+#     这一层，**死位逐位对**的断言不再存在（失去的守卫登记在 `p0b-retired-tests.md`）。
 #     0x48D500 = `mov eax,[ecx+26E4h] / imul eax,3E8h / xor edx,edx / div [ecx+26F0h] / retn`
 #                ⇒ 两条屏障 + escape(retn)；EFLAGS&0x8D5 出口必须是 0x44
 #     0x419F0D = `idiv [esi+77614h] / pop edi / pop esi / mov [ecx],edx / retn`

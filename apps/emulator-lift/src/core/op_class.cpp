@@ -4,7 +4,8 @@
 //   **构建期**（`lift_gen*` / `closure_build.cpp`）、`decode.cpp` 与产品使用；它们原先住在
 //   `exec.cpp`（那个 TU 是 hub：include `corpus/lst_index.h` / `host_services.h`，还定义
 //   `unimplemented` / `dumpAtEa`）⇒ 构建期会为了一个纯函数把整个 exec hub 拖进闭包。
-//   ⇒ 拆到 `core/op_class.cpp`，`exec.cpp` 只剩解释器调度器（`lift-interp`）。
+//   ⇒ 拆到 `core/op_class.cpp`，`exec.cpp` 只剩解释器调度器（`lift-interp` —— 那套档位已于
+//     P0b 批次 4（2026-12-10）整体删除）。
 // ★ 纯函数、零依赖（只认 `Op` 枚举）。
 #include "core/op_class.h"
 

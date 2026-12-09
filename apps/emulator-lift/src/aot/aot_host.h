@@ -7,7 +7,9 @@
 //     X86（cpu 状态）·
 //     **T2b 新增**：Decoder · SurfaceArena · HeadlessPresenter · Seh · Clock · HandleTable ·
 //     ComRegistry · GuestCallStack · WindowManager · FontEngine · AudioEngine。
-//   ⛔ 不 include `machine.h`、⛔ 不实例化 `Machine`、⛔ 不碰 `BlockCache` / `Machine::run`。
+//   ⛔ 不 include `machine.h`、⛔ 不实例化 `Machine`、⛔ 不碰 `BlockCache` / `Machine::run`
+//     （`Machine` / `BlockCache` 已随批次 4 —— 2026-12-10 —— 删除；这条禁令现在的意思是
+//      "⛔ 不要把解释器执行路径装回来"）。
 //
 // ★ 为什么这些类能**脱离 `Machine` 单独实例化**（T2b 逐个核过）：
 //   `Machine` 里它们都是**普通成员**（`machine.h:475-543`，缺省构造），构造参数一个都没有；
@@ -326,8 +328,8 @@ public:
     bool loadImage(const std::string& exe_path, std::string* err);
 
     // ③ 装配 guest 进程结构（栈 / TEB / PEB / TLS / 命令行 / 环境块）+ guest 堆 + shim 桩页
-    //    注册与 bind + cpu 初始寄存器。**不 installShim**（AOT 没有 BlockCache：桩 EA → id 由
-    //    `ShimRegistry::byStubEa` / `lift_shim` 自己反查）。
+    //    注册与 bind + cpu 初始寄存器。**不 installShim**（`BlockCache` 已于批次 4 删除，AOT 从来没有它：
+    //    桩 EA → id 由 `ShimRegistry::byStubEa` / `lift_shim` 自己反查）。
     bool prepare(std::string* err);
 
     // ③' AGERC.DLL：作为**真实 guest 模块**装载（真源 `Machine::loadAgercModule`，

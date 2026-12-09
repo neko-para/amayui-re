@@ -238,10 +238,12 @@ RepBulkPlan repBulkPlan(const X86& cpu, const Insn& in, std::uint8_t size) {
     return plan;
 }
 
-// ---- 判 + 执行 + 计数（唯一入口；两臂共用，见 `runtime/rep_bulk.h`）----
+// ---- 判 + 执行 + 计数（唯一入口；判据真源 = `runtime/rep_bulk.h` 的 `repBulkPlan`）----
 // ★ 这里的四行就是**全部**计数口径：放行 ⇒ `rep_bulk_hits`；本来够格被闸门拦下 ⇒ `rep_bulk_declines`
 //   （`NotApplicable` 的形态差异不算退回 —— 那是"不需要快路径"，不是"被拦住"）。
-//   ⛔ 两臂不要各写一份：解释器（`execString`）与 AOT（`lift_rep_bulk`）都调这一个。
+//   ★ 2026-12-10（批次 4）：原来**两条臂**（解释器 `execString` 与 AOT `lift_rep_bulk`）都调这一个；
+//     解释器随 `Machine` 退役后只剩 AOT 一条（`src/gen/lift_gen_emit.cpp` 发射 `@lift_rep_bulk`）。
+//     ⛔ 不要给任何第二实现再开一份：本函数是判定 / 实现 / 计数的唯一落点。
 bool repBulkTry(X86& cpu, const Insn& in, std::uint8_t size) {
     const RepBulkPlan bulk = repBulkPlan(cpu, in, size);
     // ★ 临时诊断（`LIFT_MEMCPY_DIAG=1`）：**只增计数**，不改任何 guest 状态 / 不回写寄存器。
@@ -351,6 +353,8 @@ bool execString(X86& cpu, const Insn& in) {
     //   ⛔ 这里的顺序不许动：本分支在 `execInsn` 之后（override 已在块入口吃过流量），
     //   而快路径**失败就退回**下面的 `while`（不许有第三条路）。
     //   ★ AOT 臂（`lift_rep_bulk`）调的是**同一个** `repBulkTry` ⇒ 计数与闸门口径只有一份。
+    //   ★ 2026-12-10（批次 4）：`execString`（下面 :290）今天**已无调用方**（解释器已删）⇒
+    //     它里面这一支同样是死路径。要清的是 `execString` 本体，⛔ 不是这道闸门。
     if (repBulkTry(cpu, in, size)) return true;
 
     while (cpu.ecx() != 0) {

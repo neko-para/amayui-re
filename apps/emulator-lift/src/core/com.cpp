@@ -4,7 +4,8 @@
 //   未填槽 = loud trap、释放规则（到 0 才 free）。
 //
 // ★ 一句话机制：`createObject` 在 guest 堆上建 [obj, vtable]，把每个槽写成**桩页里的唯一地址**
-//   （`ShimRegistry::addRuntime` + `BlockCache::installShim`），于是 guest 的
+//   （`ShimRegistry::addRuntime` 发唯一桩 EA + 桩表 `byStubEa` 反查；原来的
+//   `BlockCache::installShim` 那半步已随解释器在批次 4 删除 ⇒ **只剩桩表一条路**），于是 guest 的
 //   `call dword ptr [eax+off]` 与 `call [IAT]` 在 dispatcher 眼里是同一件事。
 //   `comTrampoline` 是这些槽共用的 ShimFn：靠 `call.def->stub_ea` 从 `methods_` 里找出真正的实现。
 //

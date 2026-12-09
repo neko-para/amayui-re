@@ -5793,7 +5793,8 @@ void FnEmit::emitDivIdiv(const Insn& in) {
 //     `true` = 闸门放行、整段已搬完（跳过逐元素 IR）；`false` = 闸门拒绝 ⇒ 落回下面那对
 //     **真实 IR 循环**（DF 正向 / 反向各一份 ⇒ 正向那份本来指望 `LoopIdiomRecognize` 认成 memcpy）。
 //     ★ 判据不在发射器里：闸门**唯一真源** = `runtime/rep_bulk.h` 的 `repBulkPlan`，执行 = 同一个
-//       `repBulkExecute`（`exec_string.cpp`）⇒ 解释器臂与 AOT 臂共用一条判定 + 一份实现 + 一份计数。
+//       `repBulkExecute`（`exec_string.cpp`）⇒ 今天只有 AOT 臂，仍是"一条判定 + 一份实现 + 一份计数"
+//       （当年解释器臂也共用同一套，那条臂已随批次 4 删除）。
 //       ⛔ 这里不许出现第二条"跨 4 GiB / committed / 方向×重叠"的判断（那是第二套闸门）。
 //   · `scas`/`cmps`：单循环 + 运行期步长（每元素写 EFLAGS，且 `repe/repne` 会提前结束）。
 //   ★ DF 的**唯一来源**是 `%st` 的 eflags 基字（`exec_string.cpp` 的 `advance` 读 `cpu.df()`）。

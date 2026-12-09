@@ -696,12 +696,12 @@ void shimGetLocaleInfoA(X86& cpu, ShimCall& call) {
 // ★ 续延桩的 guest 地址**不是一个常量**：它是注册表发给 `lift!__guest_callback_return` 的那条
 //   `ShimDef::stub_ea`（形状 = `桩页基 + 槽号*4`，发号点见 `shims.cpp:352-367`）。生产路径上由
 //   `ShimRegistry::bind` 的 extras 循环发号（`shims.cpp:421-433`），裸夹具上由调用期 `addRuntime`
-//   现发（见 `shimEnumSystemLocalesA`）⇒ **两条臂都认得它**：
-//     解释器：`BlockCache::installShim(cont_ea, id)`（dispatcher 先查 shim 表，`x86.cpp`）；
-//     AOT   ：桩页内 + `byStubEa` 命中（`aot_run.cpp:729-731`）。
+//   现发（见 `shimEnumSystemLocalesA`）⇒ **今天只剩 AOT 一条臂认得它**：
+//     AOT：桩页内 + `byStubEa` 命中（`aot_run.cpp:729-731`）。
+//     （历史：解释器那条 `BlockCache::installShim(cont_ea, id)` 能装**任意** EA，已随批次 4 删除。）
 // ★ 下面这个常量**只是历史 / 诊断用**：它曾经就是"续延桩地址"，但那是个**在桩页之外**的字面量
 //   （桩页 = `[0x7FFE1000, 0x7FFE9000)` = 0x2000 槽 × 4 字节，`image.h` 的 `GuestLayout::shim_page`）⇒ AOT 的识别集合
-//   永远不认它，只有解释器的块缓存认得。⛔ 不要再把它铺进 guest 栈。
+//   永远不认它；当年只有解释器的块缓存认得（块缓存已于 2026-12-10 删除）。⛔ 不要再把它铺进 guest 栈。
 constexpr std::uint32_t kCallbackContinuationEa = 0x7FFEF000u;
 // locale 串的**固定**暂存页（1 页；不借 guest 堆 —— 那样纯档夹具还必须先初始化堆，
 // 而这里要的只是"一块确定的 guest 内存"）。0x7FFFD000 在 TEB/PEB/TLS/argv/env 之外、桩页之下。
@@ -719,7 +719,7 @@ void startGuestCallback(X86& cpu, ShimCall& call) {
         shimAbort("lift", kCallbackContinuationName, "续延状态非法（active=%d next=%zu size=%zu）",
                   st.active ? 1 : 0, st.next, st.args.size());
     }
-    // ★ 铺出去的 EA 必须是真桩 EA：它是 guest `ret` 之后**两条臂唯一的落点**。发起方
+    // ★ 铺出去的 EA 必须是真桩 EA：它是 guest `ret` 之后**唯一**的落点（今天只有 AOT 一条臂）。发起方
     //   （`shimEnumSystemLocalesA`）已经证过"它可被路由"，这里再兜一道 —— 静默铺 0 会让 guest
     //   `ret` 到 0，归因跑到很远的地方去。
     if (st.cont_ea == 0) {
@@ -852,7 +852,8 @@ void shimEnumSystemLocalesA(X86& cpu, ShimCall& call) {
     const std::uint32_t cont_ea = cont != nullptr ? cont->stub_ea : 0u;
     if (cont_ea == 0) {
         // 连"真实地址"都不存在（既没 bind、也没有可用桩页）⇒ 响亮停。
-        // ⛔ 不退回字面量 kCallbackContinuationEa：它在桩页外，只有解释器的块缓存认得（本 bug 的成因）。
+        // ⛔ 不退回字面量 kCallbackContinuationEa：它在桩页外，当年只有解释器的块缓存认得
+        //   （块缓存已随批次 4 删除；本 bug 的成因）。
         std::fprintf(stderr,
                      "[kernel32] %s：续延 shim `lift!%s` 没有桩 EA —— 注册表还没给它发号"
                      "（`bind()` 没跑过，这台 cpu 也没有可用桩页 `configureStubPage`）⇒ 铺不进 guest 栈。\n"
@@ -906,7 +907,8 @@ void shimEnumSystemLocalesA(X86& cpu, ShimCall& call) {
     st.callback_ea = callback;
     st.scratch_ea = scratch;
     st.scratch_len = count * stride;
-    // ★ 续延桩 EA（真桩页地址）：`startGuestCallback` 把它铺成回调的返回地址，两条臂都认它。
+    // ★ 续延桩 EA（真桩页地址）：`startGuestCallback` 把它铺成回调的返回地址，`byStubEa` 认它
+    //   （今天只有 AOT 一条臂；解释器的块缓存路已删）。
     st.cont_ea = cont_ea;
     st.args.clear();
     st.next = 0;

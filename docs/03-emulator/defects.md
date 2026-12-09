@@ -612,6 +612,12 @@
   断言 2 个 locale 的回调都真的发生、停因不是 `Trap`、且栈上那个 EA 能被 `byStubEa` 查到。
   ★ **修前它红**（`568 checks, 12 failures`，退出 1，打的就是用户看到的那句话）；**修后绿**。
   变异：把 `cont_ea` 改回字面量 ⇒ 该用例当场红。
+  ⚠ 现状（2026-12-10，P0b 2C-B）：`locale-ext` 的 4 个 `EnumSystemLocalesA` guest 回调 case **已删**
+  （解释器代跑 guest 回调的执行面随 `Machine` 退役）⇒ **`enum-locales-no-cache` 不再是活守卫**。
+  今天这条不变量只剩"铺出去的 EA 必须被 `byStubEa` 路由"的**代码路径**（`kernel32_string.cpp`
+  的响亮停 + `startGuestCallback`），没有 CTest 断言它。失去的守卫登记在
+  `docs/03-emulator/p0b-retired-tests.md` 的「P0b 批次 2/2C/§5」一节；锚 `REQ-01M7G61MEJ0W0SQ5F3NBDJ6H4D`
+  的迁移由父级收口处理。
 - **可证伪读数（本轮实测）**：解释器 `--trace-shims` 193,182 行**修前修后 SHA256 相同、逐行 0 差异**；
   AOT 300 帧语义指纹逐位相同（`exit 0` / `frames 300` / `stop @ 00498AE4` / arena 三元组 / `table misses=0`）。
 - **未做（如实记）**：AOT 侧那条 `LIFT_AOT_SHIM_TRACE=1` 的「1 行 `kernel32!EnumSystemLocalesA` + 2 行续延」

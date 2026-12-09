@@ -1,7 +1,8 @@
 // amayui-cli · 入口 / CLI（Shape A）
 //
 // ★ 本文件是**新的** main：⛔ 不 include `machine.h`、⛔ 不实例化 `Machine`、⛔ 不调用
-//   `Machine::run` / `BlockCache::get`。它只做四件事：
+//   `Machine::run` / `BlockCache::get`（`Machine` / `BlockCache` 已随批次 4 —— 2026-12-10 —— 删除；
+//   这条禁令现在的意思是"⛔ 不要把解释器执行路径装回来"）。它只做四件事：
 //     ① 定位执行源（**照已退役解释器臂 `main.cpp` 的默认 / 环境变量口径**，⛔ 不自己编路径）；
 //     ② 调 `AotHost` 做平台 bring-up（映射 PE、建 guest 栈 / 堆 / TEB、装配宿主服务、注册并 bind shim）；
 //        —— 其中 `loadImage` **先核对构建期 pin**（D1：sha256 + entry），不一致 ⇒ 打印两个哈希 + exit 2；

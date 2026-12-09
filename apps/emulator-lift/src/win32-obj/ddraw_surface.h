@@ -5,8 +5,9 @@
 // ★ 状态放哪儿：DDraw 的设备状态与每个 surface 的状态都放在 **guest 内存**里
 //   （设备状态在固定页 0x7FFFC000，surface 状态块从 guest 堆分配；块 EA 挂在对象 `obj+8`
 //   的扩展位上，见 com.h 的 `createObject(..., user)`）。
-//   这样"一台机器一份 + 生命周期跟着对象"是天然的：⛔ 不需要宿主侧静态表（那会在
-//   Machine 反复建在同一栈地址时串台）。像素本身在 `SurfaceArena`（P0 / G4）。
+//   这样"一台机器一份 + 生命周期跟着对象"是天然的：⛔ 不需要宿主侧静态表（否则同一栈地址上
+//   反复建宿主时会串台；当年那句话写的是解释器的 `Machine` —— 它已随批次 4 删除）。
+//   像素本身在 `SurfaceArena`（P0 / G4）。
 //
 // ★ DDSURFACEDESC 的偏移**不是凭记忆**：108 字节 / 字段偏移来自 Windows SDK 的 `ddraw.h`
 //   （`_DDSURFACEDESC` + `DDSCAPS` 只有 1 个 DWORD ⇒ 104 处是 ddsCaps.dwCaps、末尾 108）
@@ -26,7 +27,6 @@
 namespace lift {
 
 struct X86;
-class Machine;
 
 namespace ddraw {
 
@@ -176,7 +176,7 @@ struct DcInfo {
     SurfaceFormat format;
 };
 
-// ---- 设备状态（每台 Machine 一份；固定 guest 页）----
+// ---- 设备状态（每个宿主装配一份；固定 guest 页）----
 // 取设备状态块 EA（首次调用时提交固定页并初始化默认显示模式）；0 = 失败（why 有点名原因）。
 std::uint32_t deviceState(X86& cpu, std::string* why);
 // 当前显示模式（宽 / 高 / bpp / 像素格式）

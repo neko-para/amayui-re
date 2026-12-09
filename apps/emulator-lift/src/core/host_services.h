@@ -47,7 +47,7 @@ public:
     virtual const Seh& seh() const = 0;
     // 诊断反汇编（`dumpRecentInsns` / `dumpAtEa` 用；⛔ 不是执行路径）。
     virtual Decoder& decoder() = 0;
-    // 可选 GPU 光栅化后端。语义与 `Machine::gpuRaster()` 逐字相同：显式 override 优先，
+    // 可选 GPU 光栅化后端。语义与已删除的 `Machine::gpuRaster()` 逐字相同：显式 override 优先，
     // 否则取 presenter 的 sink（sink 也没有 ⇒ nullptr）。
     virtual GpuRaster* gpuRaster() = 0;
     virtual const GpuRaster* gpuRaster() const = 0;
@@ -66,10 +66,11 @@ public:
     //   `host != nullptr` 对 feeder 的**私有副本**同样成立。而 feeder 在**另一个线程**上跑
     //   guest 代码，`SurfaceArena` / `GpuRaster` 却没有任何锁（`surface.h` / `gpu_raster.h`）
     //   ⇒ 只靠 `host != nullptr` 放行 = 允许非主线程碰它们（真数据竞争）。
-    //   ★ 判据 = `&this->cpu() == &cpu`（`Machine` 的实现）：`host != nullptr && host->ownsCpu(cpu)`
+    //   ★ 判据 = `&this->cpu() == &cpu`（今天的唯一实现是 `AotHost`；原来的解释器 `Machine`
+    //     已随批次 4 —— 2026-12-10 —— 删除）：`host != nullptr && host->ownsCpu(cpu)`
     //     与解耦前那 7 处 `&m->cpu() == &cpu` **逐字等价**，同时保住 null 安全。
     //   ⛔ 不要改成"把 feeder 副本的 `host` 清空"：那会顺手改掉 `_ShowDialog` 在 feeder 上
-    //     读到的 `--close-confirm` 策略（今天是真读 Machine 的 policy）。
+    //     读到的 `--close-confirm` 策略（今天是真读**装配方**的 policy；原来的措辞是"真读 Machine 的 policy"）。
     virtual bool ownsCpu(const X86& cpu) const = 0;
 };
 

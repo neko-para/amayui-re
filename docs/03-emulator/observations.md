@@ -966,10 +966,15 @@
   （导入表绑定 / `use()` 分配）；两者只在"注册顺序恰好等于发号顺序"时一致 —— 实测夹具 `kStubBase = 0x7FFE2000`
   下那个公式给出 `0x800`，是一个**不存在的 id**。正确做法：走块缓存 `BlockCache::peek(ea)->shim_id`
   （与 dispatcher 的 `is_shim` 同源），缺块时回退 `idForStub`。
+  ⚠ 现状（2026-12-10，P0b 批次 4）：`BlockCache` **已删** ⇒ "走 `BlockCache::peek`"这条路不存在了；
+  今天的唯一来源 = `ShimRegistry::byStubEa` / `idForStub`（`aot/lift_abi.cpp` 的 `liftShimCommon`）。
+  本条保留为历史推证（"不能拿 `(ea-base)>>2` 算 id"这个结论仍然成立）。
   同理 **桩页范围是 32 KiB**（`GuestLayout`），不是 256 B ⇒ `isShimEa` 用 `[shim_page, shim_page + slots*4)`。
 - **SMC**：lifted 代码的 data 写（`mov [esi+800h],1`）调 `lift_note_write` ⇒ `BlockCache` 的 misses/失效 +1，
   与解释器 `writeMem` 同一路径（探针实测）。`push` 不调（解释器 `push32` 也不调）—— 这是**复刻解释器的真实行为**，
   不是遗漏。
+  ⚠ 现状（2026-12-10，P0b 批次 4）：`BlockCache` 与 `lift_note_write` 的 SMC 半边都已删除；
+  今天 `lift_note_write` 只剩 `LIFT_WATCH` 的写观察。本条保留为历史观察（解释器那半边的行为已不可复现）。
 - **未测**：lifted 侧的 x87 / SSE / SMC 写自身代码 / 跳表 · arm64 实跑 · 整 `.text`（`.ll` 仍是手写的，
   生成器未做）· 真实负载（本原型是 hermetic 真字节，不是整机 boot）。
 - **复现**：上面那条 `ctest -R`（或单跑 `lift-ir-proto` / `lift-ir-shim` 看打印的读数行）；`--lifted-only`

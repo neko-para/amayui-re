@@ -91,7 +91,8 @@ bool isDataRegion(RegionKind kind) {
 // ★ 前 8 条给带操作数的反汇编：只打助记符看不出"那条 call 的目标是谁 / 立即数是多少"。
 void dumpRecentInsns(const X86& cpu, std::FILE* out) {
     // ★ feeder 线程的 CPU **不维护** ring：feeder 的块执行路径刻意不调 `noteInsn`
-    //   （Ogg 解码热路径；见 `lift-session` 的 `InterpFeederGuest::run`）⇒ 它里面的是
+    //   （Ogg 解码热路径；原实现见已删的 `lift-session` 的 `InterpFeederGuest::run`，
+    //   今天的 AOT 执行器 `runAotFeederGuest` 同样不调）⇒ 它里面的是
     //   **启动时从主 CPU 拷来的快照**。⛔ 不要把这段当 feeder 的现场 —— feeder 侧的现场看
     //   `[esp]` / `region` / guest stack。
     //   判据是 `X86::audio_feeder`（这份 CPU 是不是 feeder 的私有副本；`audio.cpp` 的
@@ -125,11 +126,13 @@ void dumpRecentInsns(const X86& cpu, std::FILE* out) {
 void dumpAtEa(X86& cpu, std::uint32_t ea, std::FILE* out) {
     std::string text;
     // ★ 判据 = "有没有宿主服务"（`hostOf`），不是"有没有块缓存"：`.lst` 已不挂在 `X86` 上。
-    //   没装配 / 解不出来 ⇒ 只打"(没有文本)"（⛔ 不崩、⛔ 不猜）。
+    //   两种情况才没有文本：① 没装配宿主服务；② 解码器初始化失败（`Decoder::text` 返回空串）。
+    //   ⚠ "解码失败"**不**是这里：`Decoder::text` 对单条解码失败返回 `"?"`（`decode.cpp:516`）⇒
+    //     那会原样打出来，不会落进下面的"没有文本"。
     if (cpu.mem) {
         if (HostServices* m = hostOf(cpu)) text = m->decoder().text(*cpu.mem, ea);
     }
-    std::fprintf(out, "  at %08X : %s\n", ea, text.empty() ? "(没有文本：解不出来 / 没有宿主服务)" : text.c_str());
+    std::fprintf(out, "  at %08X : %s\n", ea, text.empty() ? "(没有文本：没有宿主服务 / 解码器不可用)" : text.c_str());
 }
 
 bool unimplemented(X86& cpu, const Insn& in, const char* why) {

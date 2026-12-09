@@ -76,7 +76,8 @@ struct X87State {
     void reset();
 };
 
-// guest 回调的续延状态（目前只有 `EnumSystemLocalesA` 用；一台 Machine 一份 ⇒ 放进 ShimState）
+// guest 回调的续延状态（目前只有 `EnumSystemLocalesA` 用；一个宿主装配一份 ⇒ 放进 ShimState）
+//   ★ 原话是"一台 `Machine` 一份" —— `Machine` 已随批次 4（2026-12-10）删除，今天只有 `AotHost`。
 //
 // ★ 机制（为什么需要它）：shim 是"被 dispatcher 调用的宿主函数"，它**不能**在栈里直接调 guest
 //   代码。所以把控制权交回去：
@@ -111,9 +112,9 @@ constexpr std::uint32_t kTimerCallbackReturnEa = 0x7FFEF004u;
 
 // shim 需要跨调用保存的**进程级**状态（⛔ 不要用 C++ 静态变量：一台机器一份）。
 // ★ 进程级标量（`va_cursor` / `va_limit` / 发号 / TLS 位图）在 P2 收归 `ProcessState`（见
-//   `runtime/process_state.h`）：装配后的宿主（`Machine` / `AotHost`）另有一份并经 `X86::proc`
-//   共享。**没有 proc 的旧夹具**仍用本结构里的三个旧字段 —— `processOf(cpu)` 的视图会把
-//   "有 proc / 没有 proc"统一成同一组读写入口（⛔ 不复制存储、⛔ 不删这些字段）。
+//   `runtime/process_state.h`）：装配后的宿主（今天只有 `AotHost`；`Machine` 已随批次 4 删除）
+//   另有一份并经 `X86::proc` 共享。**没有 proc 的旧夹具**仍用本结构里的三个旧字段 —— `processOf(cpu)`
+//   的视图会把"有 proc / 没有 proc"统一成同一组读写入口（⛔ 不复制存储、⛔ 不删这些字段）。
 struct ShimState {
     std::uint32_t last_error = 0;        // GetLastError / SetLastError
     std::uint32_t process_id = 0x00001000u;
@@ -128,7 +129,9 @@ struct ShimState {
     std::uint32_t heap_handle = 0x00010000u;      // GetProcessHeap 的返回
     std::uint32_t module_handle = 0;              // 主模块（= image_base）
     std::uint32_t module_size = 0;                // 主模块的映射长度（SizeOfImage；GetModuleHandleEx(FROM_ADDRESS) 用）
-    // ★ 2026-11-04 改口径：AGERC.DLL 是**真实装载的 guest 模块**（见 `Machine::loadAgercModule`）。
+    // ★ 2026-11-04 改口径：AGERC.DLL 是**真实装载的 guest 模块**（今天的落点是
+    //   `core/agerc_load.h` 的 `loadAgercModuleImage`；当初写在 `Machine::loadAgercModule`，
+    //   `Machine` 已随批次 4 删除）。
     //   `agerc_base` 是它真实的 HINSTANCE / ImageBase（节已映射进 guest）；`agerc_image` 指向
     //   那份 `PeImage`（资源 / 版本从这里解析，⛔ 不重读宿主文件）。
     //   两者为 0 / nullptr ⇒ **没有装载 AGERC 镜像**（LoadLibrary 返回 0 + 126，⛔ 不假装成功）。
@@ -157,13 +160,14 @@ struct ShimState {
 };
 
 // ★ 停机**种类**（纯宿主状态，`X86` 上的一份提示）：`shim` 置 `running=false` 时顺手写下
-//   "这不是正常结局"，`Machine::run` 在 shim 返回后据此把 `RunResult::reason` 归到
-//   `StopReason::ResourceExhausted` / `StopReason::Trap`。
-//   ★ 为什么必须有它：`machine.cpp` 的汇入点只能看 `def->fn != nullptr`（`had_impl`），
+//   "这不是正常结局"，宿主 run 循环（今天 = `AotHost::run`，`aot_run.cpp`；原 `Machine::run`
+//   已随批次 4 删除）在 shim 返回后据此把停机原因归到
+//   `AotStop::ResourceExhausted` / `AotStop::Trap`（原 `RunResult::reason` / `StopReason` 已删）。
+//   ★ 为什么必须有它：run 循环的汇入点只能看 `def->fn != nullptr`（`had_impl`），
 //     而 `ExitProcess` 与 `d3dxResourceStop` / `comUnsupported` 的 `had_impl` **都是真** ——
 //     没有这份提示就只能一律落 `Stopped`（ok ⇒ exit 0，正是本单要消掉的缝）。
-//   ★ 生命周期：`Machine::run` 每轮开头重置成 `None`（同一台 Machine 可以跑多轮，tests 的
-//     `runAsmRaw` 就是）；**只有** shim 的停机点写它，⛔ 不进 guest 内存、不影响 guest 布局 / API。
+//   ★ 生命周期：run 循环每轮开头重置成 `None`（`aot_run.cpp` 的"按轮重置"；原 `Machine::run`
+//     的同一处置已随批次 4 删除）；**只有** shim 的停机点写它，⛔ 不进 guest 内存、不影响 guest 布局 / API。
 enum class HostStopKind : std::uint8_t {
     None = 0,           // 正常主动停（ExitProcess / TerminateProcess / --max-frames / 影片放完 …）
     ResourceExhausted,  // 我方 arena / guest 堆不够
@@ -252,10 +256,13 @@ struct X86 {
     bool guest_thread_is_main = true;
 
     // ---- 最近执行过的指令（诊断用环形缓冲；停在 eip=0 这类地方时能看见"从哪来"）----
-    // ★ 2026-11-14（阶段 B 复审判 P2-1）：24 → 64。原因不是"诊断想多看几条"，而是
-    //   `tests/lift_ir_shim.cpp` 现在**真的**从这个缓冲拼解释器臂的控制流序列（28 条）：
+    // ★ 2026-11-14（阶段 B 复审判 P2-1）：24 → 64。原因不是"诊断想多看几条"，而是当年
+    //   `tests/lift_ir_shim.cpp` 要**真的**从这个缓冲拼解释器的控制流序列（28 条）：
     //   24 时前 4 条（含函数入口自己）已经滚出窗口，"三个目标 EA 都在窗口里"只是**载荷长度**
     //   的巧合，不是机制。64 让 28 条完整可见；测试另断言 `last_count == insns`（截断即红）。
+    // ★ 2026-12-10（P0b §5）：解释器臂已从 `lift-ir-shim` 删除 ⇒ 那条"拼控制流序列"的用法**不再存在**
+    //   （今天没有任何用例读 `last_count` / `last_eip`）。缓冲与 `kLastInsns=64` 只为诊断保留：
+    //   `dumpRecentInsns` 仍读它，停机现场仍需"从哪来"。⛔ 不要按它曾经的长度需求去调参数。
     static constexpr int kLastInsns = 64;
     std::uint32_t last_eip[kLastInsns] = {};
     const char* last_mnemonic[kLastInsns] = {};
@@ -274,8 +281,8 @@ struct X86 {
     bool running = true;
     std::uint64_t insns = 0;      // 已执行指令数（确定性 trace / bench 用）
     const char* stop_why = nullptr;
-    // ★ 停机种类提示（见上面的 `HostStopKind`）：只由 shim 的停机点写，`Machine::run` 每轮重置；
-    //   纯宿主状态，⛔ 不进 guest 内存 / 不改 guest 可见地址。
+    // ★ 停机种类提示（见上面的 `HostStopKind`）：只由 shim 的停机点写，宿主 run 循环
+    //   （`AotHost::run`）每轮重置；纯宿主状态，⛔ 不进 guest 内存 / 不改 guest 可见地址。
     HostStopKind stop_kind = HostStopKind::None;
 
     // ★ 宿主 stop 的**控制层原因**（控制层 `bye.reason` 用；`runtime/host_stop.h` 那一族）。
@@ -283,16 +290,17 @@ struct X86 {
     //   唯一生产者 = 关窗观察点（`noteHostStopIfRequested`，定义在 `host_window.cpp`），
     //   它只装 `PresentSink::controlStopReason()`（如 `"window-closed"`），**不装**普通关窗的
     //   文本 —— 普通关窗靠 `stop_why == kPresenterWindowClosedWhy` 的指针同一性识别。
-    //   `AotHost::run` / `Machine::run` 每轮清空；收口把它拷进 `AotRunResult::host_stop_reason`。
+    //   `AotHost::run` 每轮清空（原 `Machine::run` 的同一处置已随批次 4 删除）；
+    //   收口把它拷进 `AotRunResult::host_stop_reason`。
     //   ⚠ `AudioEngine` 的 feeder 副本（`audio_cpu_ = *cpu_`）会把它一起拷走，但 feeder 上的写入
     //     被 `HostServices::ownsCpu` 拒掉（`noteHostStopIfRequested` 第一行）。
     const char* host_stop_reason = nullptr;
 
     // ★ 诊断面（**纯宿主状态**）：这份 `X86` 是不是 `AudioEngine` 的 feeder **私有副本**
     //   （`audio.cpp` 的 `setupFeederContext` 在 `audio_cpu_ = *cpu_` 之后置 true；
-    //   ⛔ 主 CPU 永远 false ⇒ 同一台 Machine 的另一个视图不会被误认成 feeder）。
+    //   ⛔ 主 CPU 永远 false ⇒ 同一个宿主的另一个视图不会被误认成 feeder）。
     //   唯一用途 = `dumpRecentInsns` 的"feeder 不维护 ring ⇒ 下面是启动时快照"提示行：
-    //   feeder 的块执行路径刻意不调 `noteInsn`（Ogg 解码热路径，见 `audio.cpp` 的 `runFeederGuest`），
+    //   feeder 的块执行路径刻意不调 `noteInsn`（Ogg 解码热路径，见 `aot/aot_feeder.cpp`），
     //   所以它那份 ring 是启动时从主 CPU 拷来的，不能当 feeder 现场读。
     //   ⛔ 不是 guest 状态、不进 guest 内存、不改任何执行语义；也⛔ 不用它替代
     //   `AudioEngine::onFeederThread()`（后者的消费者是 message_box / user32_menu 的"我是不是
@@ -357,7 +365,8 @@ struct X86 {
     //   那会让 core 重新长出一份执行语义。
     std::uint32_t eaOf(const MemOperand& m) const;
 
-    // ---- I6：宿主 call 深度守卫（**纯宿主诊断**；AOT 的 `AotHost::run` 安装，解释器恒不安装）----
+    // ---- I6：宿主 call 深度守卫（**纯宿主诊断**；AOT 的 `AotHost::run` 安装，
+    //      解释器那条"恒不安装"的口径已随 `Machine` 在批次 4 删除）----
     //   ★ 为什么是 `X86` 的字段：探针在 `lift_tick` 里，而生成物把 `lift_tick` 声明成
     //     `argmemonly`（只许读写 `%cpu` 指向的内存）⇒ 状态不能是全局 / TLS。详见 `runtime/host_depth.h`。
     //   ★ 按 CPU 实例隔离 ⇒ 天然按线程隔离：`AudioEngine` 的 `audio_cpu_` 是另一份副本，

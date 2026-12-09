@@ -13,14 +13,16 @@
  * ⇒ 用一条**源码形状**守卫钉住"这块代码不存在"。
  *
  * ## 它守什么 / 守不了什么（诚实边界）
- * ① 只扫**一个文件**：`src/aot/aot_run.cpp`。⛔ 不声称"全树没有边界泵"：
- *    `Machine::run` 的块边界泵**有意保留**（退役解释器夹具，`present-window` P3 依赖它；
- *    `machine.cpp` 那段注释写着 ⛔ 不要拿它证明产品行为）。
+ * ① 只扫**一个文件**：`src/aot/aot_run.cpp`。⛔ 不声称"全树没有边界泵"。
+ *    （历史：`Machine::run` 的块边界泵当年**有意保留**在退役解释器夹具里、`present-window` P3 依赖它 ——
+ *    解释器已于 P0b 批次 4（2026-12-10）连同 `machine.cpp` 删除 ⇒ 那一处**不存在了**；
+ *    本守卫的扫描面仍只有 `aot_run.cpp`。）
  * ② 禁用词 = 宿主事件泵的两个词 + 设计 v2 §3.1 的定时器块词表：
  *    `pumpHostEvents` / `next_present_check` / `fireDueTimer` / `kTimerCallbackReturnEa` /
  *    `timer_due_hint` / `next_timer_check` / `earliestTimerDue` / `pumpTimers`。
  *    定时器词在 P5 之后与事件泵同档：**AOT 块边界不许再有定时器语义**（服务已在 P4 接管）。
- *    `Machine` 的旧协作式路径（`machine.cpp`）照旧保留，不在本守卫的扫描面里。
+ *    （历史：`Machine` 的旧协作式路径 `machine.cpp` 当年保留、不在本守卫的扫描面里；
+ *    它已随 P0b 批次 4 删除 ⇒ 今天这条脚注没有对象了。）
  * ③ 先 `stripComments` 再扫：文件头与段注释**必须**能写"块边界不再泵宿主事件 / 不再触发定时器"
  *    （不剥注释就会假红）。字符串字面量**保留**（"代码"包括日志文案里的词）。
  * ④ 正白名单（`kContinuationEa` / `pumpSeh` / `seh_.busy()` / `kSehDispatchEa` /
