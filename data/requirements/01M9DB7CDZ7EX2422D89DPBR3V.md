@@ -53,15 +53,14 @@ LTO 已内联 `_lift_cc_4E74B0`（最终二进制 0 个 `bl`）⇒ 旧读数只�
 - ⛔ 历史 16:07 单点不再当基线；单点方差 ±12%。后续收益判断用同机交替 A/B，⛔ <5% 不当通过条件。
 
 ## 进展与未做（2026-12-09）
-
 - 已做：P0a（gate/do + `--no-intrinsics` + `lift-intrinsics` CTest/夹具删除；旧锚迁 `lift-emit-edges`）·
   P2a（`--tick-inline`，74,710 站点）· P1a（3 参 `LiftFn` + `%st = gep(%cpu,0)` + feeder 走别名）；静态读数与 A/B 见 `repo:docs/03-emulator/aot-tick-inline-p1.md`。
-- P0 测试面：批次 1 已做（A 组 + 纯 oracle 删除、71 target 改链，`9b01cafe`）；批次 2/3 未做（55 个
-  B 组改 fake-X86/AotHost；7 个 run-loop 状态机需按“缩水 / 保留”裁决）；批次 4 未做
-  （删 `src/interp` / `lift-session`）。P1b / P2b / guard ON / 音频 feeder 端到端仍未做。
+- P0 测试面：批次 1 已做（A 组 + 纯 oracle 删除、71 target 改链，`9b01cafe`）；批次 2 低风险 21 个
+  已做（`fake_x86.h` + 2a/2b/2c，`7c986ca0` / `e88a2820` / `b4007794`）；中风险 23 + 高风险 11
+  （其中 7 个 run-loop 需按“缩水 / 保留”裁决）未做；批次 4（删 `src/interp` / `lift-session`）未做。
+  P1b / P2b / guard ON / 音频 feeder 端到端仍未做。
 - 判据口径：P2 的“调用点 0 个 `call _lift_cc_4E74B0`”**不适用**（P2b 延后）；当前判据 = guard OFF IR
   无 `call @lift_tick`、`_memcpy` 根入口有 `llvm.memmove`、语义指纹（exit / stop 原因 / arena）不变。
-
 ## 判据
 - `cmake --build --preset macos-arm64` 绿；只跑改动面具名 CTest，不跑全量（AGENTS §18）；
   `pnpm tools requirements validate` 绿（含锚点迁移）。
