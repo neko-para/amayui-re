@@ -1,0 +1,936 @@
+# 插件 hook 的 O(1) 派发门设计（2026-12-10）
+
+> 状态：设计稿，未实现；输入口径 = REQ-01M9DWBT2FWCK0917TF2TX0Y83 + 用户 2026-12-10 裁决
+> 读数来源 = .tmp/plugin-profile/alchemy-lag-report.md
+> 范围：`apps/emulator-lift`（`src/host/instr_hook.{h,cpp}` · `src/core/` 新增索引模块 · `src/plugin/plugin_host.cpp` ·
+> `src/ui/script_quickjs.cpp` · `scripts/plugins/plugin.d.ts`）。
+> 起点 = 用户要的 **O(1) BIN / opcode 门**（需求单的「用户裁决」1–3），⛔ **不是**读数报告 §8 的负缓存候选
+> （那条已由"启动期固定索引 + 拒绝 `{script}` 单键"取代）。
+> 口径：AGENTS §18（测试不是常驻门禁；验证用已有产品路径）/ §12.6（墙钟要同机交替、取中位）/ §10（读数不进 test）。
+
+---
+
+## 0 结论速览
+
+| 问题 | 结论 |
+|---|---|
+| 无命中时最坏每指令读 guest | **3 次**（`engine` / `cur` / `frame+0x3C`）——条件是"这个 BIN 没有任何订阅"**且**没有全局 `{opcode}` |
+| 被监听 BIN 但未命中 | **5 次**（pos 形：+`body`/`pc`；opcode 形：+`pc`/`opcode`） |
+| 真命中（门通过） | **10–11 次**（现有 `sampleFrame` 的 10 读全部回来，但只在这一拍） |
+| 名字解析 | **0 次**（`id → 名字` 改查启动索引，不再是 5+ 次 guest 读 + CP932 + 两次分配） |
+| BIN 查表 | 1 次 `zone_span` 载入 + 1 次 `slot_bucket` 载入（**3 次 dependent load**，无探测链） |
+| opcode 查表 | 1 次掩码字载入（1024-bit 里的一个 word）；**只有该 BIN / 全局存在 opcode 条目时才读 `rd32(pc)`** |
+| pos 查表 | 1 次有序区间表线性扫描，**最坏 8 次比较**，典型 1–2 次 |
+| `once` / `waitAny` / `ctx.off` 的增删 | 登记点**整表重建**（O(n log n)，n = Entry 数，µs 级），快路径 **0 锁 / 0 原子 RMW** |
+| 一次性内存 | ≈ 0.6 MB（启动名字索引）+ ≈ 40 KB（门）；见 §3.4 |
+
+**一句话**：把"每条指令先采 10 格再逐条比"换成"先采 3 格 → 查这张 BIN 有没有人在等 → 有才继续采"。
+
+> ★ **2026-12-10 补充裁决**（见 **§13**）：① 重复的 `g_active` 判定只保留**入口**一处（§13.1）；
+> ② `cpu_ptr` / `cpu.mem` 的纯判空降级为 `assert`（§13.2）；③ **删除 `tick.patch` 与整条 one-shot
+> 恢复链**，只保留 scriptlet 的**窄的、非公开**一次性重定向（§13.3）⇒ §4 的第 ④ / ⑰ 步、§5 的
+> 5.3 / 5.13 / 5.16 作废。**本节的 3 / 5 / 10–11 读结论不受影响**（§13.3.5：删 patch 省的是命中路径代码，
+> 不是 guest 读）。
+
+---
+
+## 1 目标 / 非目标 / 不变量
+
+### 1.1 目标
+
+1. 读数报告 §7.2 的 0.57–0.64 µs/次（`{script}` 未命中）与 G2 的 285 ns/次（pos/opcode 形未命中）
+   都要降到"接近一次查表"的量级：**无命中的每指令成本不再随订阅数增长**。
+2. 命中路径的**语义逐位不变**（`hits` / `on_hits` 顺序 / `Tick.now` / `tick.edit.local` / scriptlet）；`tick.patch` 面按 §13.3 整体删除（2026-12-10 补充裁决）。
+3. 索引生命周期与用户裁决一致：**启动期建一次**（`SYS4INI.BIN` + `APPEND0N.AAI` + `start()` 期 mount 的 zone-6），
+   **不支持运行期追加 / 重载**，**不用运行时 cache**。
+
+### 1.2 非目标（明确不做）
+
+- ⛔ 让"每条指令都命中"的订阅变便宜（`{script}` 单键已**拒绝**；命中 = 全量派发 + JS，见 §9）。
+- ⛔ 缓存 guest 状态（engine / 帧记录指针 / body）跨指令复用 —— 那正是"运行时 cache"，且 body 会随
+  `call-script` 换帧而变。
+- ⛔ 运行期重扫 BIN 索引 / 重载索引 / 按拍失效。
+- ⛔ 为每指令加锁、加原子 RMW、加版本比较（§7）。
+- ⛔ 改 `pos` 坐标系 / `where` 的匹配语义 / `tick.edit.local` 与 `tick.scriptlet` 的窗口。
+
+### 1.3 硬不变量（门必须满足）
+
+> **门通过 ⟺ 这一拍至少有一条 Entry 会命中**（在 `id`/`pos`/`opcode` 可读、且没有退化的前提下）。
+
+唯一例外是**退化**（§7.3）：某桶合并后的区间超过 8 段 ⇒ `pos_always`，门变成**保守超集**（多放行、
+不会漏）。超集仍然安全：后面既有的条目循环与 `n_hits == 0` 守卫（`instr_hook.cpp:1293`）会把它收回来，
+代价只是那一拍白付一次循环。推导见 §3.3（桶里条目的形状只有 `{script,pos}` / `{script,lo,hi}` /
+`{script}`* / `{script,opcode}` / `{opcode}`；`*` = 若 runtime 保留该 form，见 §11-③）。
+
+---
+
+## 2 采样序列：现状 10 读 → 门 3 读（有全局 `{opcode}` 时 4–5 读）
+
+### 2.1 现状（`src/host/instr_hook.cpp:384-408` 的 `sampleFrame`，逐条编号）
+
+| # | 读 | 用途 | 新设计里 |
+|---|---|---|---|
+| 1 | `rd32(0x55E1BC)` = `engine` | 定位单例 | **门（保留）** |
+| 2 | `rd32(engine+0x5D880)` = `cur` | 帧槽 | **门（保留）** |
+| 3 | `rd32(frame+0x00)` = `body` | `pos` 换算 | 延后：只在"这条 BIN 被监听"或 dispatch sink / scriptlet 时才读 |
+| 4 | `rd32(frame+0x04)` = `pc` | `pos` / opcode / scriptlet | 同上（全局 `{opcode}` 时必读） |
+| 5 | `rd32(frame+0x3C)` = `id` | 脚本身份 | **门（提前到 #3 之前）** |
+| 6 | `rd32(frame+0x08)` = `int_count` | locals 视图 | **命中后**（`InstrHit` / capture / patch 都要） |
+| 7 | `rd32(frame+0x20)` = `int_base` | 同上 | **命中后** |
+| 8 | `rd32(frame+0x14)` = `ptr_count` | 同上 | **命中后** |
+| 9 | `rd32(frame+0x2C)` = `ptr_base` | 同上 | **命中后** |
+| 10 | `rd32(engine+0x5EC8C)` = `key`（best-effort） | ENC/DEC | **命中后** |
+| 11 | `rd32(pc)` = `opcode`（`has_opcode_entry` 时） | `{opcode}` | **按桶掩码决定**（见 §3.3 / §4 第 ⑫ 步） |
+
+外加每拍必跑的：`restorePendingLocked()`（空表 = 一次 `empty()`）、`scriptletSettle`（空栈 = 一次 `empty()`）、
+`has_dispatch_sink` 的逐 sink 回调（当前**生产里没有任何 sink 设 `wants_dispatch`**，见 §5.7）、
+以及每条 Entry 的 `matchEntry`（`instr_hook.cpp:1230` 的循环）。
+
+### 2.2 新设计的序列（读次数）
+
+| 路径 | 读（guest） | 说明 |
+|---|---:|---|
+| `g_active == false` | **0** | 同今天（`instr_hook.cpp:1190`） |
+| 有 hook，门为空（无桶、无全局 opcode）且**无** dispatch sink / scriptlet | **0** | probe **第一步**就直接返回（2026-12-10 起不再有"先恢复"那一步，§13.3） |
+| 门为空但**有** scriptlet active 栈 | **3** | `engine`/`cur`/`pc`（`scriptletSettle` 只需要它） |
+| 门为空但**有** dispatch sink | **4** | `engine`/`cur`/`body`/`pc`（`on_dispatch` 要判"是不是脚本体里的指令"） |
+| `id` **不在任何桶**，无全局 opcode | **3** | `engine`、`cur`、`id` —— 这一档是 alchemy-helper 在 FIELD 的路径 |
+| 没有桶、只有全局 `{opcode}` | **4** | `engine`、`cur`、`pc`、`opcode`（⛔ 不读 `id`） |
+| `id` 不在桶，但存在全局 `{opcode}` | **5** | 上 3 + `pc` + `opcode` |
+| `id` 在桶里，只有 pos 条目，pos 不命中 | **5** | +`body`、`pc` |
+| `id` 在桶里，只有 opcode 条目，opcode 不命中 | **5** | +`pc`、`opcode`（`body` 只在掩码命中后才读） |
+| `id` 在桶里，pos+opcode 都有，且存在全局 opcode | **6** | 最坏未命中 |
+| **门通过**（真命中） | **10–11** | 5 + 5（locals/key）+ `body`（opcode 形）/ opcode（如果还没读） |
+| 名字（`Tick.now.script` / `InstrHit::script`） | **0** | 启动索引指针；旧的 `frameName` 只留给退化路径 |
+
+> ★ 3 次读的这 3 格在**同一页**（`Engine+0x5D880` / `Engine+0x5D894+0x78*cur` / `Engine+0x5EC8C` 附近）；
+> 剩下的 `pc` 指向脚本体（另一块 2 MB 区），`locals` 指向 local 池 —— 所以"少读 7 次"省的正是
+> 最容易 cache-miss 的那几格。
+
+### 2.3 为什么顺序是 `engine → cur → id → (桶) → body/pc → opcode → pos → locals/key`
+
+1. **`id` 先于 `body`/`pc`**：`id` 在帧记录 `+0x3C`，和 `body`（`+0x00`）同一页；先读 `id` 能让"没人在等这本脚本"
+   的指令在第 3 次读就结束（今天它要先把 10 格全采完才轮到第一个 Entry 比较）。
+2. **`body`/`pc` 只为 pos / opcode / scriptlet / dispatch sink 付**：没有 pos 条目的桶不读 body。
+3. **`opcode` 最后**：它是唯一"读 `pc` 处的字节"的读（`pc` 在脚本体，冷缓存），且**只有**
+   `桶.opmask ≠ 0 || 全局.opmask ≠ 0` 时才读 —— 这把"只要有一个 `{opcode}` 就每拍读"（`instr_hook.cpp:1224`）
+   收窄成"只有真关心 opcode 的那一层"。
+4. **locals / key 只在门通过之后**：它们是 `InstrHit` 的字段，只有命中才有读者。
+
+---
+
+## 3 数据结构
+
+### 3.1 启动期 BIN 索引（`ScriptIndex`，一次建好、之后只读）
+
+来源（用户裁决 2/3）：`SYS4INI.BIN`（根 TOC，S4IC + LZSS 目录区）+ `APPEND01..05.AAI`（区索引；
+本机 `links/install` 里 5 个都在，`SYS4INI.BIN` = 446,558 B）+ `start()` 期 `mountScriptBins` /
+`mountScriptFiles` 合成的 zone-6（`0x06000000 | i`，`plugin_script_bins.cpp:16`、`plugin_host.cpp:551`）。
+**没有运行期追加**（`mountScriptBins` 的门就是 `start()`；见 `plugin.d.ts:464-471`）。
+★ 区号取 **AAI 头里的区号**（不是文件名里的数字）—— 实现时对一次（`APPEND01..05` 的区号是否恰为 1..5
+本稿未取证）。
+
+```cpp
+// core/script_index.h（新；纯数据 + 纯函数，只依赖 core/vfs + core/lzss + core/cp932）
+constexpr std::uint32_t kMaxZones = 256;          // id 的高 8 位 = 区号（engine_marker.cpp:52 的 volume）
+constexpr std::uint32_t kNoScriptId = 0xFFFFFFFFu; // 哨兵：⛔ 不能用 0（0 是合法根 id = SYSTEM4.BIN）
+
+struct ScriptIndex {
+    // ① id → slot：slot = zone_base[z] + i（i < zone_count[z]）。两格打包成一次 64-bit 载入。
+    std::uint64_t zone_span[kMaxZones];   // (base << 32) | count；count == 0 ⇒ 该区未知 ⇒ miss
+    std::uint32_t slot_count;             // Σ zone_count（≈ 2.5–3 万）
+    // ② slot → 名字（UTF-8，口径 = `MarkerSampler::resolveName`：CP932 → UTF-16 → UTF-8；
+    //    zone-6 条目带 `$6$` 前缀 —— 与引擎给 `Tick.now.script` 的名字逐字节相同）
+    std::string names;                    // Σ(len + 1)
+    std::vector<std::uint32_t> name_off;  // slot → names 偏移（4 B × slot_count）
+    // ③ 注册期：name → slot（按名字排序的 slot 数组；只在 add 时二分，⛔ 不进热路径）
+    std::vector<std::uint32_t> by_name;
+    bool trusted = false;                 // 与引擎 FileDB 对过账（§6.3）
+};
+```
+
+- **建表**：`PluginHost::startAll()`（`plugin_host.cpp:776`）**开头**、进入第一个 `runStartOne` **之前**。
+  ⛔ 不能放进 `runStartOne`：`start` 回调有 2 ms JS / 20 ms 宿主安全网（`plugin_host.cpp:821-828`），
+  446 KB 的 LZSS 目录区 + 2.1 万条名字解析会把第一个插件的 start 预算打爆 —— 那会变成"插件装载失败"。
+- **zone-6 增量**：`mountScriptBins` 拿到 `ids`（`plugin_host.cpp:548-553`）之后**同步**把
+  `$6$<name>` 追加进索引（名字是宿主自己造的，`plugin_script_bins.cpp:74-95`）⇒ 索引顺序天然一致，
+  不需要再解析合成出来的 AAI。
+- **内存**：`name_off` 4·M + `by_name` 4·M + `names` ≈ M·(平均名字长 + 1)。M ≈ 25.5k（根 21,109 +
+  APPEND01..05 解出的条目 + zone-6 ≤ 256）⇒ 名字按平均 16 B 算 ≈ 410 KB，总 **≈ 0.6 MB**；
+  最坏（每条名字都 64 B）≈ 1.7 MB。一次性的，不进热路径。
+
+**名字优先序**：同一个名字可能在根表与某个 APPEND 区同时存在（`tools/test/emulator-new-aai.test.mjs:128-131`
+的夹具就是拿这个形状钉"基础优先"）⇒ 解析规则 = **区号 0 优先，然后区号 1..255 升序**，与文件系统的装载优先
+一致；⛔ 不做"同名多 id 全部订阅"（那会让一个 `ctx.at` 变成 N 条 Entry，且 `Tick.now.script` 无法区分）。
+
+### 3.2 `id → slot`：两级 zone 表（推荐），对比其它方案
+
+| 方案 | 内存 | 最坏查找 | 结论 |
+|---|---|---|---|
+| 全局 bitset（按 32-bit id） | 4 GiB / 8 = **512 MB** | 1 load | ⛔ 不可行（值域大） |
+| bitset 按 slot（M bits） | 3.2 KB | 1 load + 1 次 slot→bucket | ✅ 可行；多一次分支 |
+| 排序数组 + 二分（只存被监听的 id） | 8 B × ≤64 = 512 B | 5 次比较 | ✅ 简单；但每步都是分支、不好内联 |
+| 开放寻址（id → bucket，容量 64） | 64 × 8 B = 512 B | 1–3 步探测（worst 64） | ✅ 可行；探测链不确定 |
+| **两级 zone 表（推荐）** | `zone_span` 2 KB + `slot_bucket` M B ≈ **26 KB** + 桶 ≈ 13 KB（64 桶） | **3 次 dependent load，无回退** | ✅ 常量、可利用 `zone<<24` |
+
+```
+slotOf(index, id):
+    span = index.zone_span[id >> 24]          // 1 load
+    i    = id & 0x00FFFFFF
+    if (i >= span.count) return kNoSlot        // 区未装载 / i 越界（帧里的垃圾 id 走这里）
+    return span.base + i
+```
+
+- **为什么不用纯 hash**：id 的高 8 位本来就是"区号"（`engine_marker.cpp:52` 的 `volume`），
+  每区内部是 **0..count-1 连续**的（区索引数组的下标）⇒ `base + i` 是天然 O(1)，比哈希更少分支、
+  且"未装载的区"天然 miss（count == 0）。
+- **`slot_bucket`**：`std::vector<std::uint8_t>`，下标 = slot，值 = `bucket + 1`（0 = 没人监听）。
+  只有被监听过的 slot 会被写；重建时只清上一轮写过的那 ≤ 32 格（不 memset 整表）。
+
+### 3.3 门：桶 / 全局 opcode 掩码 / 有序区间表
+
+```cpp
+constexpr std::uint32_t kMaxBuckets   = 64;   // 同时被监听的**不同 BIN** 上限（不是条目上限）
+constexpr std::uint32_t kMaxIntervals = 8;    // 每桶合并后的区间上限
+
+struct GateBucket {
+    std::uint32_t script_id;        // 诊断（日志 / status）
+    std::uint16_t n_entries;        // 本 BIN 的条目数（诊断）
+    bool any_pos;                   // 有一条**没有 pos 条件**的条目（`InstrHookForm::Script` 遗留 / 保留形态）
+    bool pos_always;                // 区间表溢出 ⇒ 保守放行 pos（仍精确，只是更贵）
+    std::uint8_t n_iv;
+    std::uint32_t opmask[kOpmaskWords];  // 1024 位：本 BIN 里 `{script,opcode}` 的并集；全 0 = 本 BIN 不关心 opcode
+    std::uint32_t iv_lo[kMaxIntervals];
+    std::uint32_t iv_hi[kMaxIntervals];   // [lo,hi)
+};
+
+struct InstrGate {
+    bool disabled;                  // 桶满 / 索引不可信 / 存在 name-only 条目 ⇒ 退回旧全量路径（一次 warn）
+    std::uint32_t opmask_global[kOpmaskWords]; // `{opcode}`（无 script）；全 0 = 没有全局 opcode 订阅
+    std::uint32_t n_buckets;
+    GateBucket buckets[kMaxBuckets];
+    std::uint32_t bucket_slot[kMaxBuckets];
+    std::vector<std::uint8_t> slot_bucket;   // 大小 = index.slot_count（≈ 26 KB）
+};
+// constexpr std::uint32_t kOpmaskWords = 32;  // 1024 位；见 §11-④（⛔ 不要用"截断到 256 位"的实现）
+```
+
+**区间的排序 / 合并规则**
+
+- 点（`{script,pos}`）= 半开区间 `[p, p+1)`；`{script,lo,hi}` = `[lo, hi)`（`lo < hi` 已在注册时校验）。
+- 同一桶内：按 `lo` 升序排序；**相邻 / 重叠即合并**（`next.lo <= cur.hi` ⇒ 合并，`cur.hi = max`）。
+  `pos` 是 dword 网格（`0x3C + 4k`），合并相邻不改变成员判据。
+- `{script}`（若 runtime 保留该 form，见 §11-③）⇒ 置 `any_pos = true`，**不**进区间表（它等于"整本脚本放行"）。
+- 合并后 `n_iv > kMaxIntervals` ⇒ 置 `pos_always = true`（保守放行）——典型触发条件是
+  `ctx.waitAny` 的 32 条臂落在同一本脚本上。**精确性不变**（放行只会让 `matchEntry` 多跑几条）。
+- 查找：线性扫 ≤ 8 条（`iv_lo[i] <= pos && pos < iv_hi[i]`）。**最坏 8 次比较**、典型 1–2 次；
+  桶数上限 64，所以门的判定总步数 ≤ `1 zone_span + 1 slot_bucket + 1 opmask 字 + 8 比较`。
+
+**门的判定（精确；`any_pos` 仍精确，`pos_always` 退化成保守超集 —— 见 §1.3 / §7.3）**
+
+```
+pass = false
+if (bucket) {
+    if (bucket.any_pos || bucket.pos_always) pass = true
+    else if (bucket.n_iv)                    pass = intervalTest(bucket, pos)
+    if (!pass && bucket.opmask 非全 0 && opcode_ok) pass = bit(bucket.opmask, opcode)
+}
+if (!pass && 全局 opmask 非全 0 && opcode_ok)      pass = bit(gate.opmask_global, opcode)
+```
+
+- **为什么精确**：桶 = 一条 `script_id`；桶里只有两类条目 —— 有 pos 条件的（相邻/重叠已合并 ⇒
+  `pos ∈ 并集` ⟺ 某条覆盖 `pos`）和无 pos 条件的（`{script,opcode}` 看 opcode；`{script}` 恒真）。
+  所以"桶内任一条会命中"⟺ 上面的 `pass`；再与全局 `{opcode}` 取或。
+- **opcode 掩码的位宽 = 1024**（`kOpmaskWords = 32`）：`where.opcode` 是 32 位，而引擎派发表是 1024 槽
+  （`plugin-script-opcode` 那条链）；`ctx.at` 实测只有 0x70 / 0x79 / 0x1c1 这类小值，但**不能据此收窄**
+  —— 用 256 位时的"≥256 的 opcode"只能走保守通道，而"截断高位的掩码"会**静默漏命中**。
+  代价 = 64 桶 × 128 B = 8 KB（掩码本身），买掉一整类静默失效。★ 这一格仍留在 §11-④ 请裁决。
+
+### 3.4 内存 / 复杂度总账
+
+| 结构 | 大小 | 写频 | 读频 |
+|---|---|---:|---|
+| `zone_span[256]` | 2 KB | 启动一次 | 每指令 1 次 |
+| `names` + `name_off` + `by_name` | ≈ 0.6 MB（最坏 1.7 MB） | 启动一次（mount 时追加尾部） | 只在注册期 / 命中时取 `const char*` |
+| `slot_bucket` | M B ≈ **26 KB** | 每次 rebuild（只清 ≤64 格） | 每指令 1 次 |
+| `buckets[64]` | ≈ 64 × 210 B ≈ 13 KB（1024 位掩码 + 8 段区间） | 每次 rebuild | 门通过 / 掩码命中时 |
+| `InstrGate.opmask_global` | 128 B | 每次 rebuild | 每指令（只有非全 0 时载入） |
+
+- 查表步数：**BIN 3 次 load**（`zone_span` → `slot_bucket` → `buckets[i].*`）；**opcode 1 次 load**；
+  **pos ≤ 8 次比较**。
+- `rebuild` = O(n log n + I)，n = Entry 数（≤ 几百）、I = 区间数（≤ 64 × 8）；**µs 级**，只在登记点跑。
+
+### 3.5 与"启动期 name→id 索引"的关系：**合成一份**
+
+- **两份索引的键不同**（name→id vs id→bucket），但**生命周期同源**：都从"那批固定 BIN"派生。
+- ⇒ 落成**一个** `ScriptIndex`（§3.1）+ 一个**挂在它上面**的门（§3.3）：
+  - `slot` 是两者共用的唯一坐标（`id ↔ slot` 双向 O(1)）；
+  - `name_off`（slot→名字）与 `by_name`（name→slot）只服务**注册期**；
+  - `slot_bucket`（slot→bucket）只服务**热路径**；
+  - `mountScriptBins` 只改一处（追加 zone-6 的 slot / 名字）⇒ 两半同时生效，不可能出现"名字能解析但门找不到"。
+- ⛔ 不要做成两份（一份 `name→id`、一份 `id→pos`）：`mount` / 索引构建 / 失效都要各写一遍，
+  而两者只要有一处漂移就是**静默不命中**（用户明确讨厌的那个失效模式）。
+- 也不要把 `slot` 做成"只有脚本才有"：脚本判定要读 ALF 载荷头（941 个 SYS4450），启动期要多解 941 个文件；
+  按**全部文件**建 slot（≈ 25.5k）只多 ~100 KB，却把"哪些是脚本"这个判断从门里彻底拿掉。
+
+---
+
+## 4 快速路径伪代码（`instrHookProbe` 的新开头）
+
+> ★ **2026-12-10 补充裁决（§13）改了三处**：第 ① 步（`g_active` 判定）**删除**（§13.1：只在入口保留）；
+> `cpu.mem == nullptr` 的判空**改成前置条件 + assert**（§13.2）；第 ④ 步的 `restorePendingLocked()`
+> 换成 scriptlet 的单槽 redirect 恢复（§13.3.3），第 ⑰ 步的 one-shot 应用段**删除**。
+> 其余步骤与 §2.2 的读次数**不变**。
+
+```cpp
+void instrHookProbe(X86& cpu) {
+    // ① 删除（2026-12-10，§13.1）：`g_active` 只在入口 `lift_instr_hook` 判一次。
+    // ☆ `cpu.mem != nullptr` 是**前置条件**（§13.2：debug assert；⛔ 热路径不再判）。
+    State& st = state();
+
+    // ② 退化 + 取门：`probeSlowPath` = 现在这 ~190 行原样搬走（它自己置 `st.mem` / 恢复 pending /
+    //    采样 / 名字解析）。⛔ 不要在快路径上先恢复一遍再进慢路径 —— 会付两次。
+    if (st.gate.disabled) { probeSlowPath(cpu); return; }
+    const InstrGate& g = st.gate;        // 单线程就地；将来 = `g_gate.load(acquire)`
+
+    GuestMemory& mem = *cpu.mem;
+    st.mem = &mem;                                                  // ③ 原样（clear / scriptlet 恢复要用）
+
+    // ④ ★ 2026-12-10（§13.3.3）：原 `restorePendingLocked()`（每条指令的恢复义务）删除；
+    //    只剩 scriptlet 的单槽 redirect —— 只有它 arm 着时才有事做。
+    if (st.redirect.armed) restoreScriptletRedirect();
+
+    const ScriptIndex& ix = scriptIndex();                          // 启动期只读
+
+    // ⑤ 定位帧：3 读里的前 2 个（#1/#2）
+    std::uint32_t engine = 0, cur = 0;
+    if (!read32(mem, kEngineSingletonGlobal, &engine) || engine == 0) return;
+    if (!read32(mem, engine + kEngineCurOffset, &cur) || cur >= kFrameCount) return;
+    const std::uint32_t frame = engine + kFrameBase + kFrameStride * cur;
+
+    std::uint32_t body = 0, pc = 0, id = 0;
+    bool have_pc = false;                       // pc 是否已读（opcode 分支只需要它）
+    bool have_bp = false;                       // body/pc 是否都已读
+    bool in_body = false;                       // 原 `instr_hook.cpp:1205` 的判据，只在需要时算
+    const auto loadPc = [&]() -> bool {         // 1 读
+        if (have_pc) return true;
+        if (!read32(mem, frame + kFramePcOffset, &pc)) return false;
+        have_pc = true;
+        return true;
+    };
+    const auto loadBodyPc = [&]() -> bool {     // 最多 2 读（顺序与今天 sampleFrame 相同：body 先、pc 后）
+        if (have_bp) return true;
+        if (!read32(mem, frame + kFrameBodyBaseOffset, &body)) return false;
+        if (!loadPc()) return false;
+        have_bp = true;
+        in_body = body != 0 && pc >= body && (pc - body) <= kMaxScriptBodyBytes;
+        return true;
+    };
+
+    // ⑥ scriptlet active 栈：非空才需要 pc（`scriptletSettle` 只读 pc / cur）；判据与今天逐字相同
+    //    （今天 = sampleFrame 之后立刻 scriptletSettle；空栈时它第一行就 return false）
+    if (!st.scriptlets.empty()) {
+        if (!loadPc()) return;
+        if (scriptletSettle(pc, cur)) return;   // scratch 内部（或 arena 孤儿）⇒ 对外不可见
+    }
+
+    // ⑦ dispatch sink：**每一条**脚本指令一次（今天也在 body/pc 门之后；instr_hook.cpp:1208-1212）
+    if (st.has_dispatch_sink) {
+        if (!loadBodyPc()) return;
+        if (!in_body) return;                   // 今天同一条门（:1205）
+        for (const InstrHookSink& s : st.sinks)
+            if (s.wants_dispatch && s.on_dispatch != nullptr) s.on_dispatch(s.user);
+    }
+
+    // ⑧ 门的静态空判：没有任何桶、也没有全局 `{opcode}` ⇒ 这条 run 没有订阅（只剩 dispatch sink）
+    const bool want_opcode_global = !opmaskEmpty(g.opmask_global);
+    if (g.n_buckets == 0 && !want_opcode_global) return;
+
+    // ⑨ BIN 门：只有存在桶时才需要 id（全局 `{opcode}` 用不到它）
+    if (g.n_buckets != 0) {
+        if (!read32(mem, frame + kFrameIdentityOffset, &id)) return;
+    }
+    const GateBucket* b = (g.n_buckets != 0) ? gateFind(ix, g, id) : nullptr;
+
+    // ⑩ 没有桶、也没有全局 opcode ⇒ ★ 3 读快路径到此结束
+    if (b == nullptr && !want_opcode_global) return;
+
+    // ⑪ pos 门：只有"这个桶有 pos 条目"才需要 body/pc
+    bool pass = false;
+    const bool bucket_has_pos = (b != nullptr) && (b->any_pos || b->pos_always || b->n_iv != 0);
+    if (bucket_has_pos) {
+        if (!loadBodyPc()) return;
+        if (!in_body) return;                   // 今天同一条门（:1205）——pos 只在脚本体里有意义
+        pass = (b->any_pos || b->pos_always) || intervalTest(*b, kScriptHeaderLen + (pc - body));
+    }
+
+    // ⑫ opcode 门：**只有** 本桶关心 opcode 或 全局关心 opcode 时才付 rd32(pc)
+    //    ★ `body` 延到"掩码命中之后"才读（opcode 只看 `pc`）：opcode 形未命中 = 5 读，不是 6
+    std::uint32_t opcode = 0;
+    bool opcode_ok = false;
+    const bool bucket_has_opcode = (b != nullptr) && !opmaskEmpty(b->opmask);
+    if (!pass && (bucket_has_opcode || want_opcode_global)) {
+        if (!loadPc()) return;                  // 1 读（pos 分支已经读过 ⇒ 0 读）
+        opcode_ok = read32(mem, pc, &opcode);   // 1 读
+        if (opcode_ok) {
+            if (bucket_has_opcode) pass = opmaskTest(b->opmask, opcode);
+            if (!pass && want_opcode_global) pass = opmaskTest(g.opmask_global, opcode);
+        }
+        if (pass) {                             // ★ 放行前必须过 body/pc 门（与今天同一条）
+            if (!loadBodyPc()) return;
+            if (!in_body) return;
+        }
+    }
+    if (!pass) return;                          // ⑤–⑫ 的读到此为止
+
+    const std::uint32_t pos = kScriptHeaderLen + (pc - body);   // 此刻 in_body 已成立
+
+    // ⑬ 门通过 ⇒ 现在才付"其余的 5 读"（locals + key），并装配 Frame
+    //    ★ 退化（pos_always）时门是超集 ⇒ 这一拍可能没有命中；既有循环会把 n_hits 留在 0，
+    //      随后 `:1293` 的 `n_hits == 0` 守卫直接 return（⛔ 不用在这里加第二个判据）
+    //    ★ **必须补读 opcode**：本桶 / 全局存在 opcode 条目时，`matchEntry` 的 Opcode 分支要求
+    //      `f.opcode_ok`（`:457-460`）。pos 命中而没读 opcode 的话，同一拍里"另一条 `{script,opcode}`
+    //      也命中"会被静默丢掉 —— 这与今天的 `has_opcode_entry` 每拍先读（`:1224`）不等价。
+    if (!opcode_ok && (bucket_has_opcode || want_opcode_global)) opcode_ok = read32(mem, pc, &opcode);
+    Frame f;
+    f.engine = engine; f.cur = cur; f.body = body; f.pc = pc; f.id = id; f.pos = pos;
+    f.opcode = opcode; f.opcode_ok = opcode_ok;         // 已读的复用，⛔ 不重读
+    if (!read32(mem, frame + kLocalIntCount, &f.int_count)) return;
+    if (!read32(mem, frame + kLocalIntBase, &f.int_base)) return;
+    if (!read32(mem, frame + kLocalPtrCount, &f.ptr_count)) return;
+    if (!read32(mem, frame + kLocalPtrBase, &f.ptr_base)) return;
+    f.has_key = read32(mem, engine + kCodecKeyOffset, &f.key);
+    st.probe_serial += 1;
+
+    // ⑭ 既有条目循环（matchEntry 逐字不变）+ 命中记账 + capture：
+    //    原 instr_hook.cpp:1220-1292，**扣掉 patch 段**（`if (!e.patch) continue;` / `targetAddressIn` /
+    //    `recordPending` —— 2026-12-10 §13.3 全删）；命中记账 / hit_ids / capture 一行不改
+    // ⑮ 命中之后：opcode（若未读）→ 名字（改为 index.nameOf(id)，0 次 guest 读）→ 物化 InstrHit
+    //    原 :1293-1330；`h.script` = ix.nameOf(id)（生命周期 = 进程；比现在的"本拍 Frame"更强）
+    // ⑯ on_hits（一次派发一次；dispatching/probe_frame/probe_mem 设置）→ 原 :1331-1342
+    // ⑰ ★ 2026-12-10（§13.3.3）：原"本拍 tick.patch 的 one-shot 覆盖"（:1344-1381）**整段删除**；
+    //    这里改成"应用 scriptlet 的单槽 redirect"（`wr32(redirect.addr, redirect.written)`）
+}
+```
+
+**必须保留的既有语义（逐条，见 §5）**：
+scriptlet redirect 的恢复（④）、`scriptletSettle` 在匹配之前（⑥）、`on_dispatch` 每拍一次且在
+body/pc 门之后（⑦）、`hit_serial`/`on_hits` 的顺序（⑬–⑰）、`Tick.now` 的 script/pos/opcode。
+⛔ `restorePendingLocked()` / `tick.patch` 不再是必须保留的语义（2026-12-10 补充裁决，§13.3）。
+
+---
+
+## 5 语义保持清单（对照 `instrHookProbe` 的现有 17 段）
+
+| # | 现有语义 | 位置 | 新设计里 |
+|---|---|---|---|
+| 5.1 | `g_active` 是唯一缺省闸门；一条 hook 都没有 ⇒ 0 成本 | `:1190`、`:168` | 不变 |
+| 5.2 | 每拍 `st.mem = cpu.mem`；恢复用同一份 | `:1193` | 不变（在读任何 guest 之前，第 ③ 步） |
+| 5.3 | `restorePendingLocked()` 每拍调用（空表 = 无副作用） | `:1196` | ⛔ **作废**（2026-12-10 §13.3）：patch/pending 整条链删除；只剩 scriptlet 的单槽 redirect 恢复（`if (armed)`） |
+| 5.4 | `scriptletSettle` 在**匹配插件之前**；命中 scratch ⇒ 直接 return | `:1202` | 不变（第 ⑥ 步）；只是"空栈不读 pc"（等价：今天它第一行就 `entries.empty()` 返回 false） |
+| 5.5 | `body == 0 \|\| pc < body \|\| pc-body > 16 MiB` ⇒ 不派发 | `:1205` | 不变（`in_body`），且**所有**放行路径都要过它（⑦ / ⑪ / ⑫） |
+| 5.6 | `pos = 0x3C + (pc − body)`；非法时 0 | `:402-405` | 不变（`in_body` 的同一公式） |
+| 5.7 | `on_dispatch` 每拍一次、在任何匹配之前、只对 `wants_dispatch` sink | `:1208-1212` | 不变（门之前，第 ⑦ 步；当前生产无消费者，`wants_dispatch` 全仓只出现在 `instr_hook.{h,cpp}` 的默认值 / 闸门） |
+| 5.8 | `probe_serial += 1` 每拍；`e.hit_serial == probe_serial` = 本拍命中 | `:1214`、`:1238` | 移到"门通过之后"（第 ⑬ 步；只有那里才可能有命中）；语义不变 |
+| 5.9 | opcode 读闸门：有 `{opcode}` 条目才每拍读 | `:1224` | 未命中时收窄成"本桶 / 全局有 opcode 条目才读"；**命中之后若存在 opcode 条目必须补读**（否则同拍的 `{script,opcode}` 会漏，见 §4-⑬） |
+| 5.10 | `matchEntry` 的四形态判定 + `script_id` 缓存写回 | `:444-470`、`:1234` | **逐字不变**；`script_id` 改为**登记时**解析（`e.script_id == 0` 的懒解析只留给退化路径） |
+| 5.11 | `hits += 1` / `last_id` / `hit_serial` / hit_ids 在**任何 continue 之前** | `:1236-1248` | 不变（循环体不动） |
+| 5.12 | capture（locals / operands）只在命中条目上 | `:1249-1250` | 不变 |
+| 5.13 | 持久 patch：`targetAddress` → 读 raw → 编码 → 写 → `recordPending`（同址合并 / 槽满记 `skips`） | `:1251-1291` | ⛔ **作废**（§13.3）：`instrHookSetPatch` 无产品调用者，连同 `targetAddressIn` / `recordPending` / `PendingSlot` 一起删 |
+| 5.14 | 命中物化：`findEntry` 重查、`hits[i].script` = 本次脚本名、`codec_ok`/`opcode_ok` 诚实位 | `:1302-1330` | 不变；`script` 改指索引里的名字（生命周期更长，仍是 `const char*`） |
+| 5.15 | `on_hits` 一次派发一次；`dispatching` / `probe_frame` / `probe_mem` 只在回调期间有效 | `:1331-1342` | 不变 |
+| 5.16 | `tick.patch` 在 handler **之后**应用；条目在派发期间被摘 ⇒ 覆盖无处落地 | `:1344-1381` | ⛔ **作废**（§13.3）：`tick.patch` 删除；scriptlet 的 redirect 仍在 handler 之后应用（同一时序，单槽） |
+| 5.17 | `once` 的临时条目、`releaseOwner` / `clear` 的结算、`notifyReleased` 顺序 | `:1071-1141` | 不变；只多一次 `rebuildGate()`（在表改完之后、`notifyReleased` 之前）；pending 结算换成 `scriptletReleaseAll` 里的 redirect 恢复 |
+
+**唯一**的语义变化（用户已裁决的两条）：
+
+1. `AtWhere` 不再有 `{script}` 单键（`plugin.d.ts:105-110` 的第三支删掉；`readAtWhere` `:3919-3922` 的
+   fallthrough 改成 `bad_where`）⇒ `ctx.at({script})` 变 TypeError，**这是有意的 API 破坏**。
+2. `script` 名在**登记时**解析成 id，未命中 ⇒ 注册失败（`unknown_script`），⛔ 不再"装上了但永不命中"。
+
+---
+
+## 6 边界与退路
+
+### 6.1 读不到 / 未提交 / 越界
+
+| 情况 | 今天 | 新设计 |
+|---|---|---|
+| `engine` 读不到 / 为 0 | `sampleFrame` false ⇒ 不派发 | 同（第 ⑤ 步 return） |
+| `cur` 读不到 / ≥ 40 | 同上 | 同 |
+| 帧记录 `+0x3C` 读不到 | 今天它排在 `body`/`pc` 之后（顺序不同、结论相同：不派发） | return（不派发） |
+| `id` 是垃圾（区未装载 / i 越界 / 高位为负） | 按名字解析失败 ⇒ 不命中 | `slotOf` 越界 ⇒ 无桶 ⇒ **3 读 return**（同样的"不派发"） |
+| `body == 0` / `pc < body` / 偏移 > 16 MiB | `:1205` return | 同（`in_body` false，所有放行路径都挡） |
+| `rd32(pc)` 读不到 | `opcode_ok=false` ⇒ opcode 条目不命中；pos 条目照常 | 同（`opcode_ok=false` 只影响 opcode 分支） |
+| 帧记录在 boot 期"未装好 → 装好" | 早期读不到 ⇒ 不派发；装好后正常 | 同（没有缓存任何"帧记录位置"，每拍重算 `frame`） |
+
+★ **`id = 0` 是合法根 id**（`SYSTEM4.BIN`）⇒ 哨兵必须是 `kNoScriptId = 0xFFFFFFFF` 或独立的 `bool`，
+⛔ 不能用 0 表示"没有脚本"（`engine_marker.cpp:318-325` 也说过 `id=0` 的合法性）。
+
+### 6.2 `script_id` 的解析：索引是唯一真源
+
+- 登记时 `name → id`；`id` 不在索引 ⇒ **注册失败**（`unknown_script`），不产生 Entry。
+- 运行期：`id` 不在索引 ⇒ 无桶 ⇒ 不派发。**允许**：脚本集合是固定的（用户裁决），
+  所以"索引里没有的 id"= "不是脚本 BIN"= 不该被 `ctx.at` 命中。
+- `e.script_id == 0` 的懒解析（`instr_hook.cpp:1234`）**只保留在退化路径**里（§6.3）：
+  生产路径上每条 Entry 都有 `script_id`，`matchEntry` 只比整数。
+
+### 6.3 索引与引擎 FileDB 不一致（最重要的退路）
+
+索引是宿主自己从**文件**解析出来的；引擎的 FileDB 是它自己 boot 时建的（`engine_marker.h:60-67` 的根表 /
+卷表）。两者可能漂（装的不是同一套文件 / 引擎把某个 APPEND 忽略 / 我们的 LZSS/CP932 解读错）。
+
+**处置（推荐）**：
+1. boot 后第一次 probe（或 boot 完成点）做**一次性对账**：
+   - 根条目数：索引的 `zone_count[0]` vs `rd32(engine + 0xA609C + 0x40C)`；
+   - 每个非零区的 `count` vs 卷表 / 子索引的 `+8`（`engine_marker.cpp:62-66`）；
+   - 抽样 N（如 32）个 slot：索引名字 vs `MarkerSampler::resolveName` 的 id→名字（逐字节）。
+2. 全对 ⇒ `index.trusted = true`，门启用；
+   **任一对不上** ⇒ `index.trusted = false` + **一行** stderr（"脚本索引与引擎文件表不一致：…（ctx.at 退回名字匹配，
+   变慢但正确）"）+ 门 `disabled`，probe 走**今天的全量路径**。
+3. ⛔ 不做"只 warn 但仍然用新门"：那会让"插件永不命中"变成静默故障。
+4. ⛔ 也不做"对不上就 exit"：没有 `--plugin` 的 run 不该因为索引而死；且索引坏是**能力降级**，不是 guest 语义错。
+
+### 6.4 动态 zone-6 / mount
+
+- `start()` 期 `mountScriptBins` 是唯一入口（`plugin.d.ts:464-471` 的门）；索引在拿到 `ids` 的同一处
+  追加 `$6$<name>`（`plugin_host.cpp:548-553`）⇒ 与引擎 boot 枚举出来的顺序 / 条数天然一致。
+- `updateScriptBin`（等长替换）**不改名字 / 不改 id** ⇒ 索引不动。
+- 运行期再 mount ⇒ 现在就被 `start()` 门拒绝（不是本设计新增的约束）。
+
+### 6.5 opcode 读闸门的代价与替代
+
+| 场景 | 每指令 opcode 读 | 说明 |
+|---|---|---|
+| 没有任何 `{opcode}`（含 `{script,opcode}`） | **0** | 与今天的 `has_opcode_entry == false` 相同 |
+| 有 `{script,opcode}` | 只在**该 BIN** 命中时 1 次 | 新收益（今天是全局 1 次） |
+| 有 `{opcode}`（无 script） | **每拍 1 次** | 不可省：没有 id 可以过滤（`adv-jp-hover` 的 G2 就吃这一档） |
+
+⇒ G2 的 285 ns 里约 2 读（`pc` + `opcode`）是**全局 opcode 订阅的固有成本**；要再往下压只能改那个插件
+（例如把 3 条 `{opcode}` 合并成 1 条 `{script,opcode}` 逐脚本装，或改成 ADV 脚本的 pos 门），那不是本设计的事。
+
+---
+
+## 7 运行期增删（`once` / `waitAny` / `ctx.off` / owner 收口）与并发
+
+### 7.1 事实：登记点都是"低频、非派发中"
+
+- `ctx.at`（`script_quickjs.cpp:4091`）、`ctx.once`（`:3602`）、`ctx.waitAny`（`:4049-4062`）、`ctx.off`、
+  `releaseOwner`、`clear` 全都在 **Run 侧入口**（`runSideAllowed`）里，**不在 `instrHookProbe` 的 `on_hits` 里面**
+  —— 唯一例外：`on_hits` 里可以调 `ctx.off` / `instHookRemove`（头文件明确允许，分发在遍历之后、hits 已物化）。
+- ⇒ **重建点**：`instrHookAddEx` / `instrHookRemove` / `instrHookReleaseOwner` / `instrHookClear` 的**尾部**
+  （表已改完、`notifyReleased` 之前）。`instrHookSetPatch` / `SetCapture` / `SetOperandCapture` **不重建**（不改匹配）。
+- 重建代价：n ≤ 64 条 ⇒ 排序 + 合并 ≈ 1–3 µs。`once` 每帧一次 = 每帧 1–3 µs（16 ms 帧的 0.02%）。
+
+### 7.2 并发方案（三层，按今天的实际线程模型选第一层）
+
+**L0（今天就是对的）：单线程就地 + 版本号只作诊断**
+- 与现有 hook 表同一口径（`instr_hook.h:204-206`："`instrHookAddSink` 不做线程同步：与 hook 表同一口径"；
+  [plugin-runtime.md:862](plugin-runtime.md#L862) 的入口也只有 AOT 派发点的 `call`）。probe 与 JS 回调**同一线程**
+  （JS 由读点 / 泵驱动，读点在 guest 线程上）⇒ 就地改，不需要任何同步。
+- `std::uint32_t gate_version` 只给日志 / 断言用（"这次 rebuild 之后第 N 版"）。
+
+**L1（推荐作为实现目标）：COW 快照 + 一次 acquire load**
+```cpp
+std::atomic<const InstrGate*> g_gate;   // 发布用；读者每拍 1 次 load(acquire)，⛔ 无锁 / 无 RMW
+```
+- 写者（登记点，仍取一把 `std::mutex`，**只在登记路径**）：在全量 Entry 表上建**新的** `InstrGate`
+  （堆上，或预分配的 2 槽环形缓冲里交替），`g_gate.store(next, release)`。
+- 读者：`const InstrGate* g = g_gate.load(acquire);` 然后整段只用它 ⇒ 看到的一定是一份自洽快照。
+- 回收：读者生命周期 = 一次 `instrHookProbe`（一条指令内），所以**保留最近 2 份**（双缓冲）就够；
+  第 3 次 rebuild 时回收最老的（此刻不可能还有读者拿着它 —— 除非将来 probe 能被抢占；
+  那就退化成"Run 收口时一次性回收"，内存上界 = rebuild 次数 × ~30 KB，**要设上限并在超限时退化**）。
+- 成本：每指令 1 次 acquire load（x86 = 普通 load）+ 一次指针间接，**没有锁**。
+
+**L2（⛔ 不做）：每指令加锁 / 每指令读版本号再重试 / 引用计数** —— 全部会把"3 读"变成"3 读 + 原子"。
+
+> 结论：**今天 L0 就够**；设计里把数据结构做成"可整体替换的 `InstrGate`"（纯 POD + `slot_bucket` 向量），
+> 就是为了将来 U2 一旦变成多线程，只改发布方式（L1），**不改热路径的代码形状**。
+
+### 7.3 退化与上限
+
+| 情况 | 处置 |
+|---|---|
+| 桶数 > 64（不同 BIN 的订阅太多） | `gate.disabled = true` + 一次 warn ⇒ 走今天的全量路径（正确，慢） |
+| 某桶区间 > 8 段 | `pos_always = true`（保守放行，仍精确） |
+| 存在 name-only 条目（旧 `InstrHookWhere.script` 没有 id，只有测试会这么用） | `gate.disabled = true`（见 §10 的测试迁移） |
+| 索引不可信（§6.3） | `gate.disabled = true` ⇒ 全量路径（语义 = 今天） |
+
+---
+
+## 8 预期收益与测量方案
+
+### 8.1 收益模型（⛔ 不是断言）
+
+已知读数（读数报告 §5.2 / §7.2，win32 · RelWithDebInfo · 同机交替 · 中位）：
+
+| 组 | spikeB 中位 | Δ vs G0 | 每派发（Δ ÷ 217,865 次） |
+|---|---:|---:|---:|
+| G0 | 578.0 ms | 0 | — |
+| G2（hud+vortex+adv-jp；全是 pos/opcode 形） | 640.0 ms | **+62.0 ms** | **285 ns**（报告 §7 的口径） |
+| G1（alchemy-helper，含 1 条 `{script}`） | 790.9 ms | +212.8 ms | 977 ns（spikeB 单帧摊法；报告 §7.2 的 mid5 摊法是 **637 ns**） |
+| G3（只装一条 `{script}` no-op） | 780.8 ms | +202.8 ms | 931 ns（同上；mid5 摊法 568 ns） |
+| G4（同条目改 `{script,pos}`，永不命中） | 626.4 ms | +48.4 ms | 222 ns |
+
+新门的**读次数模型**（假设一次 guest 读含 `committed` + `rd32` ≈ 10–25 ns，冷缓存取下限偏差向大）：
+
+| 组 | 现状每派发 | 新门每派发（读次数 × 单价 + 查表） | 期望 |
+|---|---:|---:|---|
+| G2 | 285 ns | 5 读（`engine/cur/id/pc/opcode`）+ 1 掩码 = **60–130 ns** | 降 2–4×（`pc`/`opcode` 是全局 opcode 订阅的固有成本） |
+| G1/G3（`{script}` 删掉后，FIELD 里 3 读） | 931–977 ns | 3 读（`engine/cur/id`）= **35–80 ns** | 降 10–20×；G1 应回到 G2 量级或更好 |
+| G4（pos 形、永不命中） | 222 ns | 5 读 = 60–130 ns | 降 2–3.5× |
+
+**验收目标（写成目标，不写成 test 断言）**：
+- G2 的每派发税 **< 100 ns**（期望 60–130 ns；若落在 150 ns 以上，说明 `pc`/`opcode` 的读或
+  `matchEntry` 的循环还在为**未命中的**指令付费 —— 那是实现 bug，不是模型偏差）。
+- 删掉 `{script}` + 索引就位后，**G1 ≈ G0**（在 ±5% 噪声内；报告的噪声是 ±12% 单点、中位 3–8 跑）。
+- `insns` 组间差 ≤0.01%（guest 语义不变的指纹，报告 §6.3）。
+
+### 8.2 一次性的测量方案（⛔ 不把墙钟单点当断言）
+
+```powershell
+# cwd = apps/emulator-lift；完整命令行 = 报告 §3（scenario-save23-field + 私有 appdata + 180 s）
+.\out\amayui-cli.exe --exe ..\..\corpus\assets\age\AGE.EXE__dumped.sectfix.EXE `
+  --game-dir ..\..\links\install --appdata <本次私有 appdata> `
+  --present window --present-hidden --skip-logo --audio off --time-limit 180 --log-level info `
+  --profile --profile-slow-frames 32 [--plugin-profile] --no-clipboard `
+  --plugin scenario-save23-field [--plugin alchemy-helper | --plugin hud --plugin vortex-hud --plugin adv-jp-hover]
+# ① 数派发（只有计数是精确的；⛔ --age-profile 的 wall 不参与 A/B）
+#    在同一命令行上加 --age-profile <csv>
+# ② 主 A/B：G0 / G1 / G2 交替 ≥3 对（报告 §5 的跑法），取中位；
+#    spikeB 与 mid5 从 `frame-ms` 行差分取（报告 §4.1 的两个陷阱）
+# ③ 仅作对照：--plugin-profile（它只看得见 JS 入口；G5 的盲区 = 18.6 ms vs +1.2 s）
+```
+
+- 每组读数写进**一次性报告**（不进仓库；⛔ 不写进 test —— §12.6 / §10）。
+- 判据顺序：先看 `insns` / `frames` 指纹一致 ⇒ 再看 `spikeB` / `mid5` 中位差 ⇒ 最后才看每派发折算。
+- ⛔ 不拿单次 run 的墙钟当结论；⛔ 不用 `--plugin-profile` 的 `total_ns` 证明"宿主没成本"。
+
+---
+
+## 9 风险 / 不做
+
+### 9.1 风险（按严重度）
+
+| # | 风险 | 失效样子 | 缓解 |
+|---|---|---|---|
+| R1 | 启动索引解析错（LZSS / TOC 偏移 / 区号 / 名字 CP932） | 订阅装了但**永不命中**（静默） | §6.3 的 boot 对账 + `trusted=false` 回退 + 一行 stderr；索引构建要有一份离线夹具（真 `SYS4INI.BIN` 的字节 → 名字表） |
+| R2 | 同名多 id 的优先序与引擎实际装载不同 | 订阅命中的是另一个 BIN（更难查） | 规则写成"基础优先"（`emulator-new-aai.test.mjs:128-131` 的既有口径）；对账时抽样覆盖它 |
+| R3 | 门的精确性被破坏（漏合 / 漏掩码） | 少派发（静默） | 门是**纯投影**：`rebuildGate` 从 Entry 表整体重算（⛔ 不做增量改桶）；`matchEntry` 不动 ⇒ 双重判据 |
+| R4 | 桶满 / 区间溢出 / 退化路径 | 性能回退（可观察），语义不变 | `disabled` / `pos_always` 都有明确日志；用 ≥ 32 条臂的 `waitAny` 压一次 |
+| R5 | `{script}` 删除是 API 破坏 | `pnpm typecheck` 红（仓库内 4 处） | 同一轮改掉 4 处（§10.5）；插件作者按"必须给触发点"写 |
+| R6 | 把 `pc`/`opcode` 读放进"未命中也要付"的路径 | G2 不降 | §8.1 的 100 ns 目标就是这条的探针 |
+| R7 | `InstrHit::script` 生命周期变化 | 消费者若存指针会看到更长的生命周期（**更强**，不破坏）；但若索引退化回 `Frame::name`，语义回到"本拍" | 两种来源都是 `const char*`；契约仍写"生命周期 ≥ 本次 `on_hits`" |
+
+### 9.2 明确不做
+
+- ⛔ `{script}` 单键（用户裁决 1）；⛔ 运行期索引重载 / 追加；⛔ 运行时 cache（负缓存 / 正缓存都不做）。
+- ⛔ 每指令加锁 / 原子 RMW / 版本重试（§7.2 L2）。
+- ⛔ 缓存 guest 状态（engine / 帧记录 / body）跨指令。
+- ⛔ 改 `pos` 坐标、`where` 形态、`tick.edit`/`tick.scriptlet` 的窗口、`on_hits` 的批量语义。
+- ⛔ 让"命中"变便宜：一条订阅在**当前脚本的每一条指令**上都命中 ⇔ 每拍全量派发 + JS
+  （报告 §6.4 的 G5：~11 µs/次）——那是**拒绝 `{script}` 的理由**，不是门的缺陷。
+- ⛔ 新增 mutation 条目 / 新的常驻 test（§5.3 / §16 / §18：没有新的"用户可见且静默"的不变量；
+  回归面 = 既有 `instr-hook` CTest + `plugin/*` 用例）。
+
+---
+
+## 10 实现切分建议（实现轮用）
+
+| # | 文件 | 改什么 | 判据（实现轮） |
+|---|---|---|---|
+| 10.1 | **新** `src/core/script_index.{h,cpp}` | S4IC / S4AI-AAI 读取（`core/lzss.h` 已有 `lzssDecode`，只缺 12 B 段头 + TOC 循环）+ `zone_span` / `names` / `name_off` / `by_name` + `slotOf` / `nameOf` / `findIdByName` | 离线夹具：真 `SYS4INI.BIN`（446,558 B，`links/install` 在场）⇒ `zone_count[0] == 21109`（`data/requirements/01M68Q1T7X85TPSXPPPPWBDCZN.md:30`、`tools/test/emulator-new-boot.assets.test.mjs:47` 的读数）；`ALCHEMY.BIN` 能解析到 id |
+| 10.2 | `plugin_host.{h,cpp}` | `startAll()` 开头建索引（**在** `runStartOne` 之前，避开 2 ms/20 ms 预算，`plugin_host.cpp:821-828`）；`mountScriptBins` 追加 `$6$` 条目；`instrHookAddWhere`（`:890`）把 `where.script` 解析成 `where.script_id`，失败 ⇒ `unknown_script`；boot 后对账 | 一次 run 的 stderr 有索引一行读数（`index: zones=… slots=… names=… trusted=…`，**一次性**，符合 §12.8-3） |
+| 10.3 | `src/host/instr_hook.{h,cpp}` | `InstrHookWhere` 加 `std::uint32_t script_id = kNoScriptId`；`State` 加 `InstrGate`；`rebuildGate()` 在 AddEx/Remove/ReleaseOwner/Clear 尾部；`instrHookProbe` 换成 §4（旧实现原样改名 `probeSlowPath`）；`has_opcode_entry` 删除（被桶/全局掩码取代）；`Frame::name` 只留给慢路径；**另外按 §13 做**：删 `g_active` 重复判定 + 指针判空改 assert + 删 patch/pending 链、只留 scriptlet 单槽 redirect（**清单见 §13.3.4**） | `ctest -R 'instr-hook'` 绿（夹具改传 `script_id`，见 10.6） |
+| 10.4 | `src/ui/script_quickjs.cpp` + `scripts/plugins/plugin.d.ts` | 删 `AtWhere` 的 `{script}` 支（`:108`）；`readAtWhere` 的 fallthrough（`:3919-3922`）⇒ `bad_where`；`describeAtWhere` 的 `Script` 分支删；**另按 §13.3.4 删 `Tick.patch` 面** | `pnpm typecheck`（类型面就是门禁，见需求单 §修法 1） |
+| 10.5 | 4 处 `{script}` 调用点 + `field-point-visible` | 4 处：`alchemy-helper.ts:397`（模式门移到 `ALCHEMY` 的真实写点 `label_000026cc` 或循环尾 jmp `0xD50`）、`routes/scenario-save17-alchemy.ts:194`、`routes/scenario-save17-alchemy-helper-info.ts:200`、`routes/scenario-save20-vortex-turns.ts:173`；`field-point-visible.ts` 的静态门改成 **§13.3.2** 的形状（`pos=0x3BC` + `tick.edit.local.set(0xC,1)`） | 每个 `{script}` 都换成 `{script,pos}` / `{script,lo,hi}` / `{script,opcode}`；`pnpm typecheck` |
+| 10.6 | `tests/instr_hook.cpp` | `addExHook`（`:198-214`）填 `where.script_id`（夹具里 `FIELD.BIN`=3、`OTHER.BIN`=4，`:102-104`）；保留 `Script` form 的 2 条用例走慢路径；**按 §13.3.4 删 patch/pending 用例、保留 scriptlet 用例** | `ctest -R instr-hook` |
+| 10.7 | 文档 / 锚点 / 变异 | [plugin-runtime.md](plugin-runtime.md)（§指令点钩子 / `:862`）、[architecture.md](architecture.md)（若列 `instr_hook` 能力）；`tools/mutate-check.mjs` 的 6 条 patch 机制条目（§13.3.4）；**没有** CTest 改名 ⇒ 需求单锚点不动 | `git diff --stat`；`node tools/mutate-check.mjs --list` 里没有指向已删符号的条目 |
+
+> ★ **2026-12-10 补充裁决（§13）落在 10.3 / 10.4 / 10.5 / 10.6 / 10.7 五格**：它不是一次独立的改动面，
+> 而是**先把 patch 链拆掉、再在更小的 `instr_hook` 上做门**。理由：删完 patch 之后 `instrHookProbe`
+> 的形状才稳定，门的伪代码不用写两遍。
+
+**顺序**：§13.1（删 `g_active` 重复判定）→ §13.2（assert）→ §13.3（删 patch/pending + 换
+`field-point-visible`；对应 10.4 / 10.5 / 10.6 / 10.7 里被 §13 标注的部分）→ 10.1（索引模块）→
+10.2 与 10.3（可并行，接口是 `ScriptIndex`）→ 10.4 的 `{script}` 部分 → 10.5 的 4 处调用点 → 10.6 →
+10.7 → 测量轮（§8.2）。
+
+---
+
+## 11 必须先裁决的事（实现轮开始之前）
+
+1. **索引的构建时机**（与需求单「用户裁决」3 的原话有出入）：
+   需求单写"索引在 `startAll` 之后（mount 全部完成、引擎 boot 之前）构建即可"，但 `ctx.at` 在 `start()` 里就会被调用、且要求"名字打错 ⇒ 注册失败"
+   ⇒ 索引必须在**第一个 `start()` 之前**就绪。两种落法：
+   - **A（推荐）**：`startAll()` 开头从**盘上**（`SYS4INI.BIN` + `APPEND01..05.AAI`）建；zone-6 由
+     `mountScriptBins` 的返回值**同步追加**。⇒ 注册期可判定，契约不变。
+   - **B**：`startAll` 之后建，`ctx.at` 的名字改成"延迟解析"⇒ 注册不再能报错（`ctx.at` 只能返回句柄，
+     错误留给一行日志）⇒ 契约退化。**不建议**。
+2. **索引不可信时的策略**：`trusted=false` 时 ①退回名字匹配（慢但正确，一行 stderr）还是 ②照用新门
+   （快但可能静默不命中）？本文推荐 ①。②的唯一好处是"性能不降级"，代价正好是用户最恨的失效模式。
+3. **`{script}` 在 runtime 里的去留**：只在 `AtWhere` / `readAtWhere` 拒绝（runtime 的
+   `InstrHookForm::Script` 保留，`tests/instr_hook.cpp` 的 2 条用例继续覆盖"整本脚本"语义），
+   还是连 runtime 的 form + `matchEntry` 的 `Script` 分支一起删？
+   - 保留 = 门多一个 `any_pos` 布尔（本文按这个写），C++ 测试不动；
+   - 删除 = 门的形状更窄（只有 pos 桶与 opcode 掩码），但那 2 条 CTest 要删/改（§12.4：删 CTest 前先
+     `rg` 需求单锚点）。
+4. **opcode 掩码的位宽**（256 vs 1024）：取决于"`ctx.at` 的 opcode 只可能是 < 256 吗"。⛔ 不要用
+   "截断到 256 位"的实现 —— 那会让 `{opcode: 0x1c1}` 这类订阅**静默永不命中**。本设计默认 **1024 位**
+   （128 B/桶，64 桶 = 8 KB），只有在确认值域后才可以收窄。
+
+---
+
+## 12 出处与复核
+
+**输入**
+
+- 需求单 `data/requirements/01M9DWBT2FWCK0917TF2TX0Y83.md`：现象 / 根因（`instr_hook.cpp:1198` 的每拍
+  `Frame`、`:444` `matchEntry` 的 `Script` 无 pos 前置、`:1234` 的 `script_id` 只在命中时回写）/「用户裁决」
+  1–3 /「修法」1–6。
+- 读数（一次性，不进仓库）：`.tmp/plugin-profile/alchemy-lag-report.md` §5（原始读数）/ §6（判据核对）/
+  §7（根因）/ §8（**已被本稿取代**的负缓存候选）。
+
+**代码锚（本稿引用到的；实现轮以当时 HEAD 为准）**
+
+| 事实 | 锚 |
+|---|---|
+| 采样 10 读 / `Frame` 局部量 / `pos` 公式 | `apps/emulator-lift/src/host/instr_hook.cpp:384-408` |
+| 四种 form 的匹配 / 名字缓存 | `apps/emulator-lift/src/host/instr_hook.cpp:444-470`、`:428-435` |
+| probe 的顺序（恢复 → settle → dispatch → 匹配 → on_hits → one-shot） | `apps/emulator-lift/src/host/instr_hook.cpp:1189-1382` |
+| `g_active` / `has_opcode_entry` / `recomputeGates` | `apps/emulator-lift/src/host/instr_hook.cpp:168`、`:1224`、`:473-491` |
+| 帧记录 / 单例 / 位置公式的常量 | `apps/emulator-lift/src/core/engine_marker.h:35-40`、`:52-57` |
+| id → 名字（卷表 / 子索引 / 80 B 名字） | `apps/emulator-lift/src/core/engine_marker.cpp:44-107`、`:154-198` |
+| zone-6 mount（`$6$` 前缀 / `0x06000000+i`） | `apps/emulator-lift/src/plugin/plugin_script_bins.cpp:16-95`、`plugin_host.cpp:523-563` |
+| `AtWhere` 五形态（`{script}` 单键在这里） | `apps/emulator-lift/scripts/plugins/plugin.d.ts:105-110` |
+| `readAtWhere` 的 fallthrough | `apps/emulator-lift/src/ui/script_quickjs.cpp:3820-3923` |
+| `startAll` 的预算窗（2 ms JS / 20 ms 宿主） | `apps/emulator-lift/src/plugin/plugin_host.cpp:776-828` |
+| S4IC / S4AI 的盘上布局（`hdrSize=300` / `filEntry=80` / LZSS 段） | `packages/age-format/src/alf.mts:107-110`、`:158-193` |
+| LZSS 解码（已在本仓） | `apps/emulator-lift/src/core/lzss.h`、`core/lzss.cpp:12` |
+| 根 TOC 21,109 条的读数 | `data/requirements/01M68Q1T7X85TPSXPPPPWBDCZN.md:30`、`tools/test/emulator-new-boot.assets.test.mjs:47` |
+| 同名"基础优先"的既有口径 | `tools/test/emulator-new-aai.test.mjs:128-131` |
+
+**怎么复核（实现轮）**
+
+```bash
+# ① 名字索引的读数（本机 links/install 在场时）：SYS4INI.BIN = 446,558 B；根条目 21,109
+#    实现后的一次性 readout 应打 "index: zones=… slots=… names=… trusted=…"
+# ② 门没改变匹配语义：既有 CTest 具名回归（不是全量）
+ctest --test-dir apps/emulator-lift/out -R 'instr-hook' --output-on-failure
+# ③ {script} 已从 API 消失（类型面 + 调用点）
+rg -n 'AtWhere|readAtWhere' apps/emulator-lift/scripts/plugins/plugin.d.ts apps/emulator-lift/src/ui/script_quickjs.cpp
+rg -n '(at|once)\(\s*\{\s*script\s*:[^{}]*\}\s*,' apps/emulator-lift/scripts/plugins   # ⇒ 应为 0
+#    （`{script,pos}` / `{script,opcode}` 仍合法：上面的正则只匹配"对象里只有 script"的单键形态）
+# ④ 收益：§8.2 的 A/B（读数进一次性报告，⛔ 不进 test）
+```
+
+⛔ 本稿不引 `data/spec/**`（spec 层短期冻结，AGENTS §11）；⛔ 不复述 `data/requirements/README.md` 的字段语义。
+
+---
+
+## 13 2026-12-10 补充裁决（g_active / assert / 删 patch）
+
+> 三条都来自用户同日补充裁决。**它们不改 §1.3 的门精度、也不改 §2.2 的读次数**，改的是
+> "probe 开头长什么样"和"哪些机制根本不需要存在"。本节优先于 §4 / §5 / §10 的对应步骤。
+
+### 13.1 重复的 `g_active` 判定：只在**入口**保留一处
+
+**现状（同一条判断做了两次）**：
+- `lift_instr_hook`（`apps/emulator-lift/src/host/instr_hook.cpp:1394`）：`if (!lift::instrHooksActive()) return;`
+- `instrHookProbe`（`:1190`）：`if (!g_active.load(std::memory_order_relaxed)) return;`
+
+**裁决：保留 `lift_instr_hook` 那一处，删除 `instrHookProbe` 开头那一处。**
+
+理由（⛔ 不是"反正 LLVM 会优化"）：
+
+1. **无插件是默认路径**（`--plugin` 为空时每条脚本指令都会走 `lift_instr_hook`）。入口那一处的存在意义
+   就是"**不调用** probe"：删它 ⇒ 每条脚本指令多付一次跨函数调用（量级 = 1.1 M 派发/run，见 §8）。
+   反过来删 probe 里的那一处，成本是 0：probe 只在装了 hook 时才被调用。
+2. **`instrHookProbe` 的唯一生产调用方就是 `lift_instr_hook`**（AOT 在 3 个脚本派发点注入
+   `aot/aot_hook_ea.h` 的 `kScriptDispatchEas`）。其余调用方是夹具：
+   `apps/emulator-lift/tests/instr_hook.cpp:176`、`tests/plugin_runtime.cpp:555` —— 两者都**先装表再派发**
+   （`instrHooksActive()` 的断言在 `tests/instr_hook.cpp:316` / `:345`）⇒ 前置条件恒成立。
+3. 两处判定**语义不同**：入口 = "要不要进 probe"；probe 开头 = "表里有没有东西"。后者的细粒度版本由
+   `InstrGate` 的空判（§4 第 ⑧ 步）承担，且能区分"只有 dispatch sink / scriptlet active 栈"这两种
+   不为空但也不该匹配的情形（§4 第 ⑥⑦ 步）。⇒ 删掉粗判不会丢任何行为。
+
+**改动**：
+- 删 `instrHookProbe` 的 `g_active` 读；`instr_hook.h:459` 的 `instrHookProbe` 注释写**前置条件**：
+  "调用方必须先过 `instrHooksActive()`（唯一生产调用方 `lift_instr_hook` 已做）"。
+- ⛔ 不要把 `instrHooksActive()` 挪进 probe 再让入口直接调 probe：那是把默认路径变贵。
+- 行为不变：`g_active` 只在"`entries` 空 且 无 `wants_dispatch` sink"时置 false（`:692` / `:1124` / `:1138`），
+  与 `instrHookList().empty()` 同源。
+
+### 13.2 纯指针判空 → `assert`（`cpu_ptr` / `cpu.mem`）
+
+口径 = REQ-01M8P4WMQ19KF308X3044M6VET（`data/requirements/01M8P4WMQ19KF308X3044M6VET.md`）：
+**入口只收前置条件**；纯指针 null 检查降级为 `assert`（debug 断，release 由平台 fault handler 兜），
+⛔ 不要再用"带消息的 `_Exit`/halt"兜这种违反契约。
+
+| 位置 | 现状 | 改成 | 判据 |
+|---|---|---|---|
+| `lift_instr_hook`（`:1389`） | `if (cpu_ptr == nullptr) return;` | `assert(cpu_ptr != nullptr);` | AOT 注入点恒传 `%cpu`；没有测试调 `lift_instr_hook(nullptr)`（`rg 'lift_instr_hook' tests/` 只有 IR 断言与注释） |
+| `instrHookProbe`（`:1192`） | `if (cpu.mem == nullptr) return;` | `assert(cpu.mem != nullptr);` | **同一口径 ⇒ 也改**。理由：唯一生产调用方由 AOT 注入、`cpu.mem` 在 `aot_run` 里无条件装配；两处夹具都显式 `cpu.mem = &mem`（`tests/instr_hook.cpp` 24 处、`tests/plugin_runtime.cpp:554`）⇒ 这个分支**从未被任何用例覆盖**，是"跟着检查写的"自证（同 REQ 依据第 18 行） |
+
+**保留**的检查（它们是语义性判据，不是指针判空）：`engine == 0`（单例未发布）、`cur >= kFrameCount`、
+帧记录 / `pc` 的 `committed()`、`body` 边界、`rd32(pc)` 失败 ⇒ 仍然返回"这一拍不派发"（§6.1）。
+
+`X86::mem` 的缺省值是 `nullptr`（`src/core/x86.h:211`）⇒ 夹具必须显式设（现状已经如此）；
+release 下违反契约 = 解引用空指针（REQ 接受，调试变难是已知代价）。
+
+### 13.3 删除 `tick.patch` / one-shot 覆盖链（本轮重点）
+
+#### 13.3.1 现状与唯一消费者
+
+- `Tick.patch`（JS）= `jsTickPatch`（`src/ui/script_quickjs.cpp:4202`）→
+  `PluginCallHost::instrHookSetTickPatch` → `lift::instrHookSetTickPatch`（`instr_hook.cpp:769`）→
+  probe 在 `on_hits` **之后**写、`recordPending` 登记、**下一拍** `restorePendingLocked` 按 CAS 写回。
+- **唯一产品消费者**：`apps/emulator-lift/scripts/plugins/field-point-visible.ts:296`
+  （`{localPtrInt: 2} → 1`，挂在 `DRAWOBJ.BIN` 的 `DRAWOBJ_GATE_EQ = 0x03A0`）。其余出现都是示例 / 文档句。
+- **持久 patch**（`instrHookSetPatch`，`instr_hook.h:228`）在产品里**一个调用者都没有**（`rg` 全仓：只有
+  `instr_hook.cpp` 自身与 `tests/instr_hook.cpp` 的 **19 处**）⇒ 它和多槽 pending 一起删。
+- `readPatchTargetArg`（`:4163`）还接受内部/夹具用的 `{scriptArg:n}`，`plugin.d.ts` 的 `InstrHookTarget`
+  从不暴露它 ⇒ 随 patch 一起删。
+
+#### 13.3.2 `field-point-visible` 的替代写法（**已核 `DRAWOBJ.BIN`**）
+
+**读数方法**（本稿复核）：按视图逐条累加 `4 + 8×argc` 重建字节偏移，17 个 `label_xxxxxxxx` **全部**与
+视图里的标签一致；另有两处独立对照 —— `0x0C90` 是 `jmp label_00000cc0`、`0xCC0` 是 `ret`
+（与 `docs/03-emulator/plugin-script-bins/scriptlet-render.md` 的同一读数吻合）、体末 `0xCC4`。
+（`DRAWOBJ.BIN` 在 `DATA1.ALF` 里，安装根没有松散件 ⇒ 未与文件长度对账。）
+
+**静态门那一段（`DRAWOBJ.BIN`）**：
+
+```
+0x033C  lookup-array    (local-ptr 0) (global-int 511080) (local-int 1)              ; 类型 → 0xFA+类型 的源
+0x0358  eq              (local-int a) (local-ptr 0) 3                                ; a = (type == 3)   ← 腿①
+0x0374  lookup-array-2d (local-ptr 2) (global-int eb5c1) (global-int b222) 32 (local-int 2)
+0x03A0  eq              (local-int c) (local-ptr 2) 1                                ; c = (eb5c1[map*50+slot] == 1)  ← 旧 patch 点
+0x03BC  and             (local-int d) (local-int a) (local-int c)                    ; d = a & c           ← ★ 新写点
+0x03D8  lookup-array    (local-ptr 3) (global-int 50ff9f) (local-int 2)
+0x03F4  and             (local-int e) (local-ptr 3) 6
+0x0410  eq              (local-int f) (local-int e) 2
+0x042C  and             (local-int 10) (local-int d) (local-int f)
+```
+
+**替代**：订阅 **`{ script: "DRAWOBJ.BIN", pos: 0x03BC }`**，handler 里
+`if (enabled) tick.edit.local.set(0xC, 1)`（`Tick.edit` 的持久写；`local-int c` = **下标 12**）。
+
+- **为什么是 0x3BC 而不是 0x3A0**：`lift_instr_hook` 在**本条指令执行前**跑。挂在 0x3BC 上 ⇒ 写发生在
+  `eq`（0x3A0）**之后**、`and`（0x3BC）**之前** ⇒ `and` 读到 c=1。挂在 0x3A0 上写 `c` 则会被 `eq` 立刻
+  覆盖成真实比较结果（**无效**）——这正是"不能再用 patch、只能换写点"的原因。
+- **下标 12 的界内判据**：DRAWOBJ 的 `local_vars = { 1a 1 1 9 1 1 }` ⇒ `local_integer_1 = 0x1a = 26`
+  个 int（帧记录映射：`+0x08` = int 计数 ↔ `+0x20` = int 基址，`docs/03-emulator/address-space.md:67-68`）；
+  全脚本用的最大 `local-int` 是 `24` ⇒ `12 < 26`，`tick.edit.local.set` 的 `index < int_count` 成立。
+- **副作用面（已核）**：`(local-int c)` 在 `DRAWOBJ.BIN` 全文只有 4 处 —— `0x3A0` 写、`0x3BC` 读、
+  `0x0A74` / `0x0A90` 重新赋值（`mul (local-int c) (local-int 4) 64`）⇒ **0x3BC 之后到 0xA74 之前没有读者**；
+  下一次走到 `0x3A0` 时 `eq` 也会重写它 ⇒ **不需要"每拍 / 每屏重置"**。
+- **不污染存档**：`local-int` 是**帧内**数组（不是 global、不进存档）；`eb5c1` 一个字节都不写
+  （旧 patch 的"净变化 0"也不再需要，因为它本来就不写）。
+- **残余风险（已声明边界，不是 bug）**：帧 local 数组的**生命期 / 复用是否清零**未取证（loader 在 guest 侧）。
+  若某脚本复用同一帧槽、且**读 local 12 前不写**，会看到 1。DRAWOBJ 自己每处读都前有写；其它脚本读
+  未初始化 local 本来就不可靠。要"零风险"只能回到 patch 机制（用户已裁决不要）。
+- **回执**：`tick.edit.local.set` 返回 `{accepted, code}`；失败码 `bad_target` / `no_key` 只影响"这一次没生效"
+  ⇒ handler 里**最多记一次** warn（⛔ 不逐拍刷，同 `vortex-hud` 的 `reportReceipt` 口径）。
+- `on=0` ⇒ 不装订阅 ⇒ 不写（与今天完全一致）；`enabled` 仍由 `fp:draw`（0x3C）当拍设置。
+- `lib/script-positions.ts` 的常量：`DRAWOBJ_GATE_EQ = 0x03A0` 的注释要改成"门 `eq` 的**结果**在
+  `local-int c`；写点在它下一格 0x3BC"，并建议把这一个常量改名 / 新增 `DRAWOBJ_GATE_WRITE = 0x03BC`
+  （一次改名，⛔ 不要两处各留一个语义模糊的 `GATE_EQ`）。
+
+#### 13.3.3 scriptlet：**必须**保留一个窄的、非公开的一次性重定向
+
+**结论：不能换掉，但可以收窄。** 依据链（逐条）：
+
+1. `scriptletInstall`（`instr_hook.cpp:377`）今天用
+   `instrHookSetTickPatch(handle, InstrPatchKind::ScriptArg, 1u, delta, &err)` 把**入口 `0x8C jmp`
+   的 raw 操作数**（`pc+8`）改成 `(slot − body) >>> 2`。
+2. payload 必须**在 guest VM 里、用当前帧**执行 ⇒ 唯一入口是让 PC 进 arena 槽；宿主能做的只有
+   "在本条指令执行前改它的字节"。
+3. 出口靠 payload 尾条 `jmp <入口原 raw>` 回原目标 ⇒ 入口 raw 必须在**下一条脚本指令派发前**改回原值；
+   不改回 = 每次走到那个 `jmp` 都重新进 arena（无限重入）。
+4. payload 的白名单 4 种 op（`movGlobal/movLocal/callScript/callGuest`）**写不了脚本体** ⇒ 没法让
+   payload 自己恢复。
+5. 改 `frame+0x04`（PC 槽）**不作为替代**（至少未证）：注入点是 3 个 `call eax/edx` 的派发站点
+   （`aot/aot_hook_ea.h` 的 `kScriptDispatchEas`），handler 已按当前 `pc` 的 opcode 选好；改 PC 槽
+   不保证影响本条指令，而且会让 `pos`/scriptlet 的坐标口径分叉。
+
+**收窄后的形状（私有，不进任何公开头）**：
+
+```cpp
+// State 里一个槽（不是 8 槽、没有 entry 归属、没有同址合并、没有每 entry 账）
+struct ScriptletRedirect {
+    bool armed = false;
+    std::uint32_t addr = 0;     // = 入口 jmp 的 `pc + 8`（raw 操作数）
+    std::uint32_t raw = 0;      // 入口原 raw（恢复目标）
+    std::uint32_t written = 0;  // 我写进去的 delta（CAS 比对）
+};
+```
+
+- `scriptletInstall` 末段：校验通过后 `st.redirect = {true, f.pc + 8, resume_raw, delta}`（替换 `:377`）。
+- probe 在 `on_hits` **之后**（原 §4 第 ⑰ 步的位置）应用：`rd32(addr)` → `wr32(addr, delta)`。
+- probe **开头**（原 §4 第 ④ 步的位置）恢复：`if (armed) { if (rd32(addr) == written) wr32(addr, raw); armed = false; }`。
+- `scriptletReleaseAll()` 里也恢复一次 —— 它已经被 `instrHookClear` / `instrHookReleaseOwner` /
+  `instrHookRemove`（表空时）调用 ⇒ Run 收口 / 最后一个 hook 被撤时不会把脚本体留在 arena 指向。
+  ⇒ **`State::mem` 保留**（就为这一处恢复用）。
+- `State::probe_serial` / `Entry::hit_serial` **保留**：`instrHookScriptlet` 的 `not_hit` 判据还用它们
+  （`:941`）。`Entry::tick_*` / `max_hits` / `patch` / `skips` / `restores` / `restore_conflicts` 删。
+- `InstrPatchKind` 整个枚举删（`ScriptArg` 的那段地址算术变成"`f.pc + 8` + `scriptletEntryRaw` 已有的
+  校验"）；`targetAddressIn` 四个 case 全删（`instrHookEditLocal` 自带 `int_base + 4*index`）。
+- 失败码：`scriptletInstall` 少一个 `too_many_slots`（没有 pending 槽上限）；`once_tick` 仍由
+  `instrHookScriptlet`/`Image` 自己判。
+
+> ★ 一句话：**`Tick.patch` 的通用面全删；scriptlet 保留"单槽、只写 `pc+8`、只活一拍"的重定向。**
+> 不许为了删 patch 把 scriptlet 换成"永久改 BIN / 复制 dispatcher / 宿主嵌套执行"。
+
+#### 13.3.4 删除清单（文件 / 符号）
+
+| 文件 | 删什么 |
+|---|---|
+| `src/host/instr_hook.h` | `InstrPatchKind` + `instrPatchKindName` · `instrHookSetPatch` · `instrHookSetTickPatch` · `instrHookCancelPendingAt` · `kMaxPatchSlots` · `InstrHookStatus` 的 `patch/kind/index/value/max_hits/restores/restore_conflicts/skips` · "③ 改"那一段合同注释 |
+| `src/host/instr_hook.cpp` | `PendingSlot` · `State::pendings` · `settleSlot` · `restorePendingLocked` · `restorePendingForEntry` · `recordPending` · `instrHookCancelPendingAt` · `instrHookSetPatch` · `instrHookSetTickPatch` · `instrPatchKindName` · `targetAddressIn` · `Entry` 的 `patch/kind/index/value/max_hits/tick_patch/tick_kind/tick_index/tick_value/tick_addr/skips/restores/restore_conflicts` · 条目循环里的 patch 段（`:1251-1291`）· `on_hits` 之后的 one-shot 段（`:1344-1381`）· `instrHookEditLocal` 里的 `instrHookCancelPendingAt` 调用；**新增** §13.3.3 的单槽 redirect |
+| `src/ui/plugin.h` | `PluginCallHost::instrHookSetTickPatch`（`:239`）· 头注里的 patch 句（`:101`） |
+| `src/plugin/plugin_host.{h,cpp}` | 同名 override（`:200` / `:913`） |
+| `src/ui/script_quickjs.cpp` | `jsTickPatch`（`:4202`）· `readPatchTargetArg`（`:4163`）· `"patch"` 绑定（`:4764`）；`tick_writer` **保留**（scriptlet 的归属判据也用它，`:4404` / `:4572`） |
+| `src/ui/script_globals.cpp` · `src/ui/guest_string.cpp` | `instrHookCancelPendingAt` 的 4 个调用点（pending 已不存在 ⇒ 删；⛔ 不是改成 assert） |
+| `scripts/plugins/plugin.d.ts` | `Tick.patch` · `InstrHookTarget` · `Tick` 注释里的 patch 句 · `EditApi.local` 的"与 tick.patch 相反"对照句 |
+| `scripts/plugins/field-point-visible.ts` | `syncGate` 换成 §13.3.2 的形状（`tick.edit.local.set(12, 1)`）；头注第 35-38 / 77-79 行同步 |
+| `scripts/plugins/lib/script-positions.ts` | `DRAWOBJ_GATE_EQ` 的注释 + 常量改名（§13.3.2） |
+| `scripts/plugins/README.md` · `examples/*.ts` | 提到 `tick.patch` 的文档句（`:187`、`examples/hud-at-pos.ts:8` 等） |
+| `tests/instr_hook.cpp` | `instrHookSetPatch` 的 **19 处**调用（用例）（`patch-restore-cas` / `patch-restore-clean` / `patch-edit-cancels-pending` / `pending-multi-slot` / `pending-same-addr` / `pending-remove-isolation` / `pending-slot-limit` …）与 `instrHookSetTickPatch`（`:1896`）→ 删；**scriptlet 用例保留**（改用 redirect 后行为不变：`instr-hook/scriptlet-entry` / `-image` 那几条断言仍然成立） |
+| `tests/plugin_runtime.cpp` | `plugin/tick-patch-{cas,limit,local-ptr-int,once-tick}`（`:3546-3700`、`:4126-4140` 与注册处）→ 删 |
+| `tools/mutate-check.mjs` | 6 条以 patch 为机制的条目：S0 CAS（`:4441`）· `sink-hit-fields`（`:4479`，注入锚是 `if (!e.patch) continue;`）· `pending-same-addr`（`:4570`）· `pending-multi-slot`（`:4638`）· `tick.patch` 顺序（`:4655`）· `tick.patch`/`once`（`:4689`）→ 删或改写（⛔ 别留"改坏一行但守卫已不存在"的条目） |
+| `docs/03-emulator/plugin-runtime.md` | S0 / S2c-2 的 patch 段与 CTest 名（`:858`、`:1618-1620`、`:2137`、`:2141`）→ 实现轮同步（本轮不改） |
+
+**判据（静态）**：`rg 'InstrPatchKind|instrHookSetPatch|instrHookSetTickPatch|recordPending|restorePending|instrHookCancelPendingAt|tick\.patch' apps/emulator-lift/src apps/emulator-lift/scripts` ⇒
+只剩 §13.3.3 的私有名（`ScriptletRedirect` 之类）与注释里的历史说明；`ctest -R 'instr-hook'` 绿；
+`pnpm typecheck` 绿。
+
+#### 13.3.5 热路径简化（诚实口径：**0 次读**，但命中路径掉一大块）
+
+- **guest 读次数不变**：miss 路径的 3 / 5 读（§2.2）一个不少也一个不多；`restorePendingLocked()` 在空表时
+  本来就是一次 `empty()` 判断。⇒ ⛔ 不要拿"删 patch 省了读"当收益。
+- **每拍代码**：少一次 `restorePendingLocked()` 调用（换成 `redirect.armed` 的一个可预测分支，同价）。
+- **命中路径**（真正的简化）：条目循环里少 `if (!e.patch) continue;` 与 `max_hits` 两个分支、
+  `targetAddressIn` 四个 case、每拍 pending 扫描，以及 `on_hits` 之后整段 one-shot 应用
+  （~35 行：每命中一次 `findEntry` + 读 raw + 编码 + 写 + `recordPending`）。
+- **源码量**：`instr_hook.{h,cpp}` 约 **−250 行**（含注释）；`Entry` 少 13 个字段；`InstrHookStatus` 少 8 个。
+- **语义面（最值钱的一条）**：**"每条脚本指令前必须恢复上一拍的写"这个义务消失** ⇒ 门设计里
+  "所有提前返回都要先恢复"的约束（§4 第 ④ 步 / §5.3）作废；早退路径不可能再"漏恢复 = 静默改 guest"。
+  这也是把 `field-point-visible` 从"每拍瞬时覆盖"改成"一次性持久写"的正当性来源：**写入的东西不再是
+  需要偿还的债**。
+
+#### 13.3.6 门设计里随之作废 / 变化的假设
+
+| 位置 | 原来 | 现在 |
+|---|---|---|
+| §2.2 首行 | "门为空 ⇒ 恢复之后直接返回（0 读）" | 空判可以提到**读任何 guest 之前**（probe 第一步）⇒ 仍然是 0 读，少一次 `restore` 分支 |
+| §4 第 ④ 步 | `restorePendingLocked()`（每条指令的义务） | **删**；换成 `if (redirect.armed) restoreRedirect()`（只在 scriptlet 活着的少数拍为真） |
+| §4 第 ⑰ 步 | 本拍 `tick.patch` 的 one-shot 应用 | **删**；scriptlet 的 redirect 应用挪到这里（同一位置、单槽） |
+| §5.3 | 每拍 restore（空表无副作用） | 作废（写 §13.3.5 的那条替代） |
+| §5.13 | 持久 patch（`targetAddressIn` / `recordPending`） | 作废（`instrHookSetPatch` 无产品调用者） |
+| §5.16 | `tick.patch` 在 handler 之后应用 | 作废；scriptlet redirect 仍在 handler 之后应用（同一条时序） |
+| §5.17 | owner/clear 结算 pending | 只剩"恢复 scriptlet redirect"（`scriptletReleaseAll` 里做） |
+| §5.8 | `probe_serial` / `hit_serial` 服务 `tick.patch` | **保留**（`instrHookScriptlet` 的 `not_hit` 判据用它们） |
+| §10.3 | `instr_hook` 改动面 | 追加 §13.3.4 的删除清单；`instrHookWhere.script_id` / `InstrGate` 的部分不变 |
+| §11 | 3+1 条待裁决 | **不变**（`{script}` 去留仍是第 3 条；scriptlet 的去留已由 §13.3.3 给出结论，不再是裁决项） |
+| §13.1 / §13.2 | — | 新增（`g_active` 一处 + 指针判空 assert） |

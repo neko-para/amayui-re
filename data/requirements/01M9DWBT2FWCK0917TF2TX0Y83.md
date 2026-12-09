@@ -76,3 +76,4 @@ SAVE23 → FIELD 点击后的第二尖峰与"点击后一簇 5 个绘制帧"在*
 - `startAll` 的顺序：索引必须在所有 `start()` 的 mount 之后、引擎 boot 之前构建。
 - 名字大小写 / CP932：索引比较口径必须与 `MarkerSampler` 的名字一致（脚本名是 ASCII 文件名，仍需定口径）。
 - 删 `{script}` 形态是 **API 破坏**：仓库内先 `rg 'at\(\{ *script'` 清理；发行插件若用到，按"必须给触发点"改。
+- 设计稿：`repo:docs/03-emulator/plugin-hook-gate-design.md`（O(1) 门 / 采样序列表 / 删 patch 的 §13）。
