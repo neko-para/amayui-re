@@ -5,6 +5,10 @@
 //   ② 入口落在某个可执行节里；
 //   ③ 导入表里每个 IAT 槽在 `prepare()` 之后都指向 **shim 桩页**（每个导入一个唯一地址）；
 //   ④ 越界访问会 fault 而不是静默返回 0 —— 用"未提交页"探针断言（safe mode 下直接判）。
+//
+// ★ 执行面（P0b 2B-C）：`Machine` → `BareFixture`。`prepare()` 原来的一把调用拆成夹具的
+//   **三段显式调用**（`setupProcess()` / `bindShims()` / `enterImage()`，逐句对应
+//   `Machine::prepare()`）；`image()` / `setup()` 用夹具成员。⛔ 不跑 guest 字节。
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -14,8 +18,9 @@
 
 #include "check.h"
 #include "core/lst_index.h"
-#include "interp/machine.h"
+#include "fake_x86.h"
 #include "core/sha256.h"
+#include "win32-shim/register.h"
 
 // ★ AGERC 的真实导出表问答（实现与签名真源 = `src/shims/kernel32_agerc.cpp`）。
 //   声明**故意**写在这里而不是某个头文件：头文件不在本缺陷单
@@ -53,29 +58,29 @@ std::string siblingAgercPath(const char* exe) {
 // 直接调一条**已注册**的 shim，不铺 guest 机器码：把 `[esp]` 放哨兵返回地址、`[esp+4…]` 放参数。
 // ★ loader 这条测试不执行 guest 代码 ⇒ 借用栈顶下面一段空白当临时帧是安全的。
 // ★ 走 `ShimRegistry::invoke` 而不是手搓参数：调用约定 / 弹参 / 返回值那条路径与真跑时**同一份**代码。
-std::uint32_t callShim(lift::Machine& m, const char* module, const char* name,
+std::uint32_t callShim(lift_fixture::Bare& f, const char* module, const char* name,
                        const std::vector<std::uint32_t>& args) {
-    lift::ShimDef* def = m.shims().findMutable(module, name);
+    lift::ShimDef* def = f.shims.findMutable(module, name);
     if (def == nullptr || def->stub_ea == 0) {
         std::printf("SKIP: shim 没注册（%s!%s）⇒ 这个用例没验到东西\n", module, name);
         return 0;
     }
-    const std::uint32_t sp = m.setup().stack_top - 0x80u;
+    const std::uint32_t sp = f.setup().stack_top - 0x80u;
     std::uint32_t cursor = sp;
-    m.mem().wr32(cursor, 0xFFFFFFFFu);  // 返回地址哨兵
+    f.mem.wr32(cursor, 0xFFFFFFFFu);  // 返回地址哨兵
     cursor += 4u;
     for (const std::uint32_t a : args) {
-        m.mem().wr32(cursor, a);
+        f.mem.wr32(cursor, a);
         cursor += 4u;
     }
-    m.cpu().esp() = sp;
-    m.shims().invoke(m.cpu(), *def);
-    return m.cpu().eax();
+    f.cpu.esp() = sp;
+    f.shims.invoke(f.cpu, *def);
+    return f.cpu.eax();
 }
 
 // 把一个 C 串写进 guest 的临时区（用同一块地址反复覆盖 ⇒ 不需要分配器）
-std::uint32_t guestScratchString(lift::Machine& m, std::uint32_t ea, const std::string& s) {
-    std::memcpy(m.mem().host(ea), s.c_str(), s.size() + 1u);
+std::uint32_t guestScratchString(lift_fixture::Bare& f, std::uint32_t ea, const std::string& s) {
+    std::memcpy(f.mem.host(ea), s.c_str(), s.size() + 1u);
     return ea;
 }
 
@@ -90,10 +95,10 @@ int main() {
     if (!lst_path || !*lst_path) LIFT_SKIP("没有 LIFT_AGE_LST");
 
     g_current_case = "load";
-    lift::Machine m;
+    lift_fixture::Bare f;
     std::string err;
-    if (!m.init(&err)) {
-        std::fprintf(stderr, "init: %s\n", err.c_str());
+    if (!f.ok) {
+        std::fprintf(stderr, "fixture init: %s\n", f.err.c_str());
         return 1;
     }
     // ① sha256 对齐（A3 ⓪）：这里**直接**做，不依赖 main.cpp 的那条路径
@@ -237,53 +242,64 @@ int main() {
         }
     }
 
-    if (!m.loadImage(exe, &err)) {
+    if (!f.loadImage(exe, &err)) {
         std::fprintf(stderr, "loadImage: %s\n", err.c_str());
         return 1;
     }
-    if (!m.loadLst(lst_path, &err)) {
+    if (!f.loadLst(lst_path, &err)) {
         std::fprintf(stderr, "loadLst: %s\n", err.c_str());
         return 1;
     }
-    if (!m.prepare(0, &err)) {
-        std::fprintf(stderr, "prepare: %s\n", err.c_str());
+    // ★ `Machine::prepare()` 的**三段**（`tests/fake_x86.h` 逐句对应）—— 拆开显式调：
+    //   ① 进程结构（栈 / TEB / PEB / 命令行 / 环境）+ 主堆 + 提交桩页；
+    //   ② 注册（与 `Machine::prepare` 同一组：kernel32 + bootstrap）+ `shims.bind`；
+    //   ③ 入口状态（eip / fs / 栈哨兵 / shim 命令行 + 进程级 VA 区间）。
+    if (!f.setupProcess(&err)) {
+        std::fprintf(stderr, "setupProcess: %s\n", err.c_str());
         return 1;
     }
+    lift::registerKernel32Shims(f.shims);
+    lift::registerBootstrapShims(f.shims);
+    if (!f.bindShims(&err)) {
+        std::fprintf(stderr, "bindShims: %s\n", err.c_str());
+        return 1;
+    }
+    f.enterImage(0);
 
     // ③ IAT 槽都指向桩页
     {
         g_current_case = "iat-bound";
-        const std::uint32_t page = m.layout().shim_page;
+        const std::uint32_t page = f.layout.shim_page;
         std::size_t bound = 0;
-        for (const lift::PeImportInfo& imp : m.image().imports) {
-            const std::uint32_t slot = m.mem().rd32(m.image().image_base + imp.iat_rva);
-            if (slot >= page && slot < page + m.layout().shim_slots * 4u) ++bound;
+        for (const lift::PeImportInfo& imp : f.image().imports) {
+            const std::uint32_t slot = f.mem.rd32(f.image().image_base + imp.iat_rva);
+            if (slot >= page && slot < page + f.layout.shim_slots * 4u) ++bound;
         }
-        LIFT_CHECK_EQ_I64(bound, m.image().imports.size());
+        LIFT_CHECK_EQ_I64(bound, f.image().imports.size());
         std::printf("imports bound to stub page: %zu\n", bound);
         // 每个导入一个**唯一**地址
-        LIFT_CHECK(m.shims().size() >= m.image().imports.size());
+        LIFT_CHECK(f.shims.size() >= f.image().imports.size());
     }
 
     // ④ 未提交页：`committed` 必须说 false（这条是"越界不静默"的机械前提）
     {
         g_current_case = "uncommitted-probe";
         // 栈 guard 页（栈底再往下一页）—— setupProcessStructures 只 annotate、不提交
-        const std::uint32_t guard = m.setup().stack_bottom - 0x1000u;
-        LIFT_CHECK(!m.mem().committed(guard, 1));
-        LIFT_CHECK(m.mem().committed(m.setup().stack_bottom, 1));
+        const std::uint32_t guard = f.setup().stack_bottom - 0x1000u;
+        LIFT_CHECK(!f.mem.committed(guard, 1));
+        LIFT_CHECK(f.mem.committed(f.setup().stack_bottom, 1));
         // 4 GiB 顶端也没有提交
-        LIFT_CHECK(!m.mem().committed(0xFFFFF000u, 1));
+        LIFT_CHECK(!f.mem.committed(0xFFFFF000u, 1));
     }
 
     // ⑤ TEB 自指 + fs_base（CRT 启动要读 fs:[0x18] / fs:[0x2C]）
     {
         g_current_case = "teb-peb";
-        LIFT_CHECK_EQ_U32(m.cpu().fs_base, m.setup().teb);
-        LIFT_CHECK_EQ_U32(m.mem().rd32(m.cpu().fs_base + 0x18), m.setup().teb);
-        LIFT_CHECK_EQ_U32(m.mem().rd32(m.cpu().fs_base + 0x04), m.setup().stack_top);
-        LIFT_CHECK_EQ_U32(m.mem().rd32(m.setup().peb + 0x08), m.image().image_base);
-        LIFT_CHECK_EQ_U32(m.mem().rd8(m.setup().cmdline_ea), static_cast<std::uint32_t>('"'));
+        LIFT_CHECK_EQ_U32(f.cpu.fs_base, f.setup().teb);
+        LIFT_CHECK_EQ_U32(f.mem.rd32(f.cpu.fs_base + 0x18), f.setup().teb);
+        LIFT_CHECK_EQ_U32(f.mem.rd32(f.cpu.fs_base + 0x04), f.setup().stack_top);
+        LIFT_CHECK_EQ_U32(f.mem.rd32(f.setup().peb + 0x08), f.image().image_base);
+        LIFT_CHECK_EQ_U32(f.mem.rd8(f.setup().cmdline_ea), static_cast<std::uint32_t>('"'));
     }
 
     // ⑦ 真实 AGERC 的**导出表**（REQ-01M75SDKZGY87B8SK7GBP92PXD）
@@ -304,30 +320,30 @@ int main() {
             std::printf("SKIP: 没有 <exe 上级>/agerc/AGERC.DLL ⇒ 不验真实 AGERC 导出表\n");
         } else {
             std::string aerr;
-            const bool mapped = m.loadAgercModule(agerc_asset, &aerr);
+            const bool mapped = f.loadAgercModule(agerc_asset, &aerr);
             if (!mapped) std::fprintf(stderr, "loadAgercModule(%s): %s\n", agerc_asset.c_str(), aerr.c_str());
             LIFT_CHECK(mapped);
-            const std::uint32_t base = m.agercBase();
+            const std::uint32_t base = f.agercBase();
             LIFT_CHECK_NE_U32(base, 0u);
             // guest 调 LoadLibraryA("AGERC.DLL") ⇒ 真实模块基址（GetProcAddress 的前提）
-            const std::uint32_t str_ea = m.setup().stack_top - 0x200u;  // 临时字符串区（不跑 guest 代码）
+            const std::uint32_t str_ea = f.setup().stack_top - 0x200u;  // 临时字符串区（不跑 guest 代码）
             const std::uint32_t lib_ea =
-                callShim(m, "kernel32", "LoadLibraryA", {guestScratchString(m, str_ea, "AGERC.DLL")});
+                callShim(f, "kernel32", "LoadLibraryA", {guestScratchString(f, str_ea, "AGERC.DLL")});
             LIFT_CHECK_EQ_U32(lib_ea, base);
 
             // ---- ① 白名单 ⊇ 真实导出表 ----
-            const std::size_t export_count = lift::agercExportCount(m.agercImage());
+            const std::size_t export_count = lift::agercExportCount(f.agercImage());
             std::printf("AGERC real exports: %zu (base=%08X imageBase=%08X)\n", export_count,
                         static_cast<unsigned>(base),
-                        static_cast<unsigned>(m.agercImage().image_base));
+                        static_cast<unsigned>(f.agercImage().image_base));
             LIFT_CHECK(export_count > 0);  // 读不出 ⇒ 下面的循环没有意义（真空绿）
             std::size_t resolved = 0;
             for (std::size_t i = 0; i < export_count; ++i) {
-                const std::string proc = lift::agercExportName(m.agercImage(), i);
+                const std::string proc = lift::agercExportName(f.agercImage(), i);
                 LIFT_CHECK(!proc.empty());
                 if (proc.empty()) continue;
-                const std::uint32_t name_ea = guestScratchString(m, str_ea + 0x40u, proc);
-                const std::uint32_t ea = callShim(m, "kernel32", "GetProcAddress", {base, name_ea});
+                const std::uint32_t name_ea = guestScratchString(f, str_ea + 0x40u, proc);
+                const std::uint32_t ea = callShim(f, "kernel32", "GetProcAddress", {base, name_ea});
                 // ★ 差集必须为空：真实导出一条都不许解析成 0
                 if (ea == 0) std::fprintf(stderr, "AGERC!%s 解析成 0（差集非空）\n", proc.c_str());
                 LIFT_CHECK_NE_U32(ea, 0u);
@@ -338,9 +354,9 @@ int main() {
             // ---- ② 引擎实际取的那一条：**已登记的实现** + 真实返回值 0 ----
             const std::string want = "_SetNameLenMax@20";
             const std::uint32_t want_ea =
-                callShim(m, "kernel32", "GetProcAddress", {base, guestScratchString(m, str_ea + 0x40u, want)});
+                callShim(f, "kernel32", "GetProcAddress", {base, guestScratchString(f, str_ea + 0x40u, want)});
             LIFT_CHECK_NE_U32(want_ea, 0u);
-            const lift::ShimDef* def = m.shims().find("agerc", want.c_str());
+            const lift::ShimDef* def = f.shims.find("agerc", want.c_str());
             LIFT_CHECK(def != nullptr);
             if (def != nullptr) {
                 // ⛔ 不是"有这个导出但还没实现"（那种 thunk 的 fn 是 nullptr，调用即响亮失败）
@@ -349,13 +365,22 @@ int main() {
             }
             // 真实实现（AGERC export 20 → 体 0x100367D0）= 存 `*arg1` 进 g_nameLenMax、**返回 0**
             const std::uint32_t value_ea = str_ea + 0x80u;
-            m.mem().wr32(value_ea, 24u);
-            LIFT_CHECK_EQ_U32(callShim(m, "agerc", want.c_str(), {0u, value_ea, 0u, 0u, 0u}), 0u);
+            f.mem.wr32(value_ea, 24u);
+            LIFT_CHECK_EQ_U32(callShim(f, "agerc", want.c_str(), {0u, value_ea, 0u, 0u, 0u}), 0u);
         }
     }
 
-    std::printf("entry=%08X sections=%zu imports=%zu\n", m.image().entry_ea, m.image().sections.size(),
-                m.image().imports.size());
-    m.reportBaseGaps(stdout);
+    std::printf("entry=%08X sections=%zu imports=%zu\n", f.image().entry_ea, f.image().sections.size(),
+                f.image().imports.size());
+    // `Machine::reportBaseGaps` 的夹具等价物（同一份判据：`shims.importedButUnimplemented()`）。
+    {
+        const std::vector<const lift::ShimDef*> gaps = f.shims.importedButUnimplemented();
+        std::printf("导入总数 = %zu, 已实现 = %zu, 缺口 = %zu\n", f.shims.importedCount(),
+                    f.shims.importedCount() - gaps.size(), gaps.size());
+        for (const lift::ShimDef* d : gaps) {
+            std::printf("  缺口 %s!%s  —— %s\n", d->module.c_str(), d->name.c_str(),
+                        d->reason ? d->reason : "(未登记理由)");
+        }
+    }
     return finish("loader");
 }

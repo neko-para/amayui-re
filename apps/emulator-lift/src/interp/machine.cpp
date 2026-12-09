@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "win32-obj/d3d9_pipeline.h"
+#include "core/agerc_load.h"
 #include "core/exec.h"
 #include "core/guest_token.h"
 #include "core/log.h"
@@ -416,111 +417,24 @@ bool Machine::loadLst(const std::string& lst_path, std::string* err) { return ls
 // ★ AGERC.DLL 的真实装载（2026-11-04 用户改口径）：把它当**普通 guest 模块**——
 //   节映射进 guest、真实 ImageBase 当 HINSTANCE、资源 / 版本从这份镜像解析。
 //   ⛔ 不再造"假实例 / 假句柄"；没有镜像时 LoadLibrary 返回 0 + 126（见 kernel32_process.cpp）。
+// ★ P0b 2B-C：函数体（读 PE / 选 base / 映射 / 错误文本）已原样搬到 `core/agerc_load.cpp`
+//   （产品与测试面共用同一份逻辑；`tests/fake_x86.h` 的 `loadAgercModule` 调同一个纯函数）。
+//   这里只剩"把结果接回成员 + `cpu_.shim` 三格"。
 bool Machine::loadAgercModule(const std::string& path, std::string* err) {
-    auto setErr = [err](const char* step, const std::string& why) {
-        if (err) *err = std::string("AGERC 装载失败（") + step + "）：" + why;
-    };
     if (!initialized_) {
-        setErr("init", "Machine 未 init");
+        if (err) *err = "AGERC 装载失败（init）：Machine 未 init";
         return false;
     }
-    PeImage img;
-    std::string perr;
-    if (!loadPeFile(path, &img, &perr)) {
-        setErr("读/解析 PE", perr + "（路径 " + path + "）");
-        return false;
-    }
-    if (img.size_of_image == 0) {
-        setErr("校验 PE", "SizeOfImage 为 0（无法确定映射长度）");
+    LoadedAgerc loaded;
+    const PeImage* main_image = image_loaded_ ? &image_ : nullptr;
+    if (!loadAgercModuleImage(mem_, layout_, main_image, proc_.va_cursor, proc_.va_limit, path,
+                              &loaded, err)) {
         return false;
     }
 
-    // ---- 选一个不与现有 guest 布局冲突的 base ----
-    // ★ 优先用 PE 头里的 ImageBase（真机 loader 也尽量尊重它）；冲突 ⇒ 用 `GuestLayout::agerc_fallback_base`。
-    //   冲突表 = 主镜像 / 堆 / 栈（含 guard）/ TEB·PEB·TLS / 命令行块 / 桩页 / VirtualAlloc 区间
-    //   / **surface arena** + **已经提交或登记过的所有区域**（bare 夹具的 placeCode、上一份 AGERC 等）。
-    //   ★ arena 必须显式在表里：它在 `init()` 里整段 commit ⇒ 通常也已出现在 `mem_.regions()`，
-    //     但"AGERC 的基址不许落进 arena"应是**结构**判断，⛔ 不依赖装配顺序。
-    const std::uint32_t kFallbackBase = layout_.agerc_fallback_base;
-    struct Range {
-        std::uint64_t begin = 0;
-        std::uint64_t end = 0;
-    };
-    std::vector<Range> used;
-    auto addRange = [&used](std::uint64_t begin, std::uint64_t end) {
-        if (end > begin) used.push_back({begin, end});
-    };
-    if (image_loaded_) addRange(image_.image_base, static_cast<std::uint64_t>(image_.image_base) + image_.size_of_image);
-    addRange(layout_.heap_base, static_cast<std::uint64_t>(layout_.heap_base) + layout_.heap_size);
-    addRange(layout_.arena_base, static_cast<std::uint64_t>(layout_.arena_base) + layout_.arena_size);
-    addRange(static_cast<std::uint64_t>(layout_.stack_top) - layout_.stack_size - layout_.stack_guard,
-             layout_.stack_top);
-    addRange(layout_.teb_ea, static_cast<std::uint64_t>(layout_.teb_ea) + 0x1000u);
-    addRange(layout_.peb_ea, static_cast<std::uint64_t>(layout_.peb_ea) + 0x1000u);
-    addRange(layout_.tls_array_ea, static_cast<std::uint64_t>(layout_.tls_array_ea) + 0x1000u);
-    addRange(layout_.argv_block, static_cast<std::uint64_t>(layout_.argv_block) + 0x1000u);
-    addRange(layout_.shim_page, static_cast<std::uint64_t>(layout_.shim_page) +
-                                    static_cast<std::uint64_t>(layout_.shim_slots) * 4u);
-    // ★ 音频 feeder 的两页（`GuestLayout::feeder_teb` / `feeder_stack_top-size..top`）也算已用区间：
-    //   `AudioEngine::setupFeederContext()` 会在运行中提交它们 ⇒ AGERC 的基址不能落进去。
-    addRange(layout_.feeder_teb, static_cast<std::uint64_t>(layout_.feeder_teb) + 0x1000u);
-    if (layout_.feeder_stack_size != 0) {
-        addRange(static_cast<std::uint64_t>(layout_.feeder_stack_top) - layout_.feeder_stack_size,
-                 layout_.feeder_stack_top);
-    }
-    // ★ winmm 第二 guest 上下文的 TEB / TLS / 1 MiB 栈（winmm 设计 v2 §1.2 #5）也算已用区间：
-    //   P3 会在运行中提交它们 ⇒ AGERC 的基址不能落进去。★ 设计只写了 `AotHost`，`Machine` 也要，
-    //   否则解释器夹具的 AGERC 可能换到 winmm 栈上。
-    addRange(layout_.winmm_teb, static_cast<std::uint64_t>(layout_.winmm_teb) + 0x1000u);
-    addRange(layout_.winmm_tls_array, static_cast<std::uint64_t>(layout_.winmm_tls_array) + 0x1000u);
-    if (layout_.winmm_stack_size != 0) {
-        addRange(static_cast<std::uint64_t>(layout_.winmm_stack_top) - layout_.winmm_stack_size,
-                 layout_.winmm_stack_top);
-    }
-    addRange(proc_.va_cursor, proc_.va_limit);
-    // 假模块句柄空间（kernel32_process.cpp 的 `0x7F000000 + 序号*64KiB`）：AGERC 的 base 不能落在
-    // 里面，否则 `GetProcAddress` 的"句柄 → 模块"反查会与某个假句柄撞（同一个整数两种含义）。
-    addRange(0x7F000000u, 0x7FF00000u);
-    for (const Region& r : mem_.regions()) addRange(r.begin, r.end);
-
-    auto fits = [&](std::uint32_t base) {
-        if (base == 0) return false;
-        const std::uint64_t end = static_cast<std::uint64_t>(base) + img.size_of_image;
-        if (end > GuestMemory::kSpace) return false;  // 越界（含 uint32 回绕）
-        for (const Range& r : used) {
-            if (static_cast<std::uint64_t>(base) < r.end && r.begin < end) return false;
-        }
-        return true;
-    };
-
-    std::uint32_t base = img.image_base;
-    if (!fits(base)) {
-        // ★ 正常布局下这里**不该发生**（heap 已移开 `0x10000000`）⇒ 一旦打出来就是布局 bug 的回声；
-        //   仍按 Info 记（不是告警：行为不变、只是可查），默认 `--log-level warn` 静默、
-        //   `--log-level info` / `-v` 时可见（⛔ 不删这个事实）。
-        logAt(LogLevel::Info, LogGeneral, "[lift] ",
-              "AGERC 的 ImageBase 0x%08X（+0x%X）与现有 guest 布局冲突 ⇒ 改用 0x%08X"
-              "（layout bug：heap 移开后 fallback 应永不触发）",
-              img.image_base, img.size_of_image, kFallbackBase);
-        base = kFallbackBase;
-        if (!fits(base)) {
-            // ★ 基址写进文本（不写死字面量：它来自 `GuestLayout`，搬一次不该再漏一条旧地址）。
-            char why[160];
-            std::snprintf(why, sizeof(why),
-                          "PE 的 ImageBase 冲突，备选 0x%08X 也冲突（没有可用的 guest 基址）",
-                          kFallbackBase);
-            setErr("选基址", why);
-            return false;
-        }
-    }
-    if (!mapPeImageAt(mem_, img, base, &perr)) {
-        setErr("映射镜像", perr);
-        return false;
-    }
-
-    agerc_image_ = std::move(img);
+    agerc_image_ = std::move(loaded.image);
     agerc_path_ = path;
-    agerc_base_ = base;
+    agerc_base_ = loaded.base;
     agerc_loaded_ = true;
     // 交给 shim 的**唯一**令牌：真实 ImageBase + 镜像指针（资源 / 版本从这里读）。
     // `agerc_loaded` 仍是 false：只有 guest 真的调 LoadLibrary("AGERC.DLL") 才置 true。

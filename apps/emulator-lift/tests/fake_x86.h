@@ -40,10 +40,21 @@
 //     否则 dsound / winmm 那批已迁用例会突然走进"真音频"分支）+ `initMainTeb()`
 //     （`setupProcessStructures` + `cpu.fs_base`，照 `Machine::prepare()`）+
 //     `critical_sections_`（`initCriticalSections()` opt-in：`cpu.cs_table`）。
+//   ★ 2B-C 增量（shims_core / loader / present-readback / agerc-module）：
+//     · `initHeapAt(base, bytes)`（堆不落在 `layout.heap_base` 时用；`initHeap(n)` 仍是它的一层）；
+//     · `com_`（`initCom()` opt-in：`cpu.com`；COM vtable 槽要它。⛔ 仍没有 `BlockCache`，
+//       `ComRegistry` 的 `cpu.cache == nullptr` 分支本来就靠宿主桩表反查）；
+//     · `gpu_raster_`（`setGpuRaster()`：显式 override 优先，与 `Machine::gpuRaster()` 同一条）；
+//     · `invokeEa(stub_ea, …)`（按**桩 EA** 直调，走 `byStubEa` + `invokeById`；⛔ 不写块缓存）；
+//     · `image_` / `lst_` / `setup_` / `exe_path_` + 三段 `setupProcess()` / `bindShims()` /
+//       `enterImage()`（= `Machine::prepare()` 的逐段等价物，拆开由用例显式调）+
+//       `loadImage()` / `loadLst()` / `loadAgercModule()`。
 //     ⛔ 仍没有 `BlockCache` / run / pumpSeh / 真 feeder 线程。
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <initializer_list>
 #include <string>
@@ -51,12 +62,15 @@
 #include <utility>
 #include <vector>
 
+#include "core/agerc_load.h"
 #include "core/clock.h"
+#include "core/com.h"
 #include "core/critical_sections.h"
 #include "core/guest_call.h"
 #include "core/handles.h"
 #include "core/heap.h"
 #include "core/image.h"
+#include "core/lst_index.h"
 #include "core/memory.h"
 #include "core/process_state.h"
 #include "core/seh.h"
@@ -114,10 +128,26 @@ struct BareFixture : public lift::HostServices {
     //     `guestTryEnterCriticalSectionAs` 会走"guest 字段当锁"的退化路径。
     lift::AudioEngine audio_;
     lift::CriticalSectionTable critical_sections_;
+    // ★ 2B-C 增量（opt-in）：COM 对象表 + 显式 GPU 后端。
+    //   · `com_` 由 `initCom()` 接上 `cpu.com`（`ComRegistry` 的 `cpu.cache == nullptr` 分支
+    //     本来就靠宿主桩表反查 ⇒ 本夹具没有块缓存也能建对象 / 直调 vtable 槽）。
+    //   · `gpu_raster_` 是**显式 override**（`setGpuRaster`）：非空时优先于 presenter 的 sink，
+    //     与 `Machine::gpuRaster()` 同一条；默认 nullptr ⇒ 行为与加它之前逐字相同。
+    lift::ComRegistry com_;
+    lift::GpuRaster* gpu_raster_ = nullptr;
     lift::Seh seh_;
     lift::Decoder decoder_;
     lift::InputScript input_script_;
     lift::CloseConfirmPolicy close_confirm_ = lift::CloseConfirmPolicy::Ask;
+    // ★ 2B-C（L）：PE / `.lst` / 进程结构 / AGERC 镜像（默认全空 ⇒ 已迁用例的可见状态不变）。
+    lift::PeImage image_;
+    lift::LstIndex lst_;
+    lift::ProcessSetup setup_;
+    std::string exe_path_;
+    bool image_loaded_ = false;
+    lift::PeImage agerc_image_;
+    std::uint32_t agerc_base_ = 0;
+    bool agerc_mapped_ = false;
 
     std::string err;
     bool ok = true;
@@ -137,13 +167,18 @@ struct BareFixture : public lift::HostServices {
     const lift::Seh& seh() const override { return seh_; }
     lift::Decoder& decoder() override { return decoder_; }
     lift::GpuRaster* gpuRaster() override {
+        // ★ 显式 override 优先（与 `Machine::gpuRaster()` 同一条）；默认 nullptr ⇒ 只看 sink。
+        if (gpu_raster_ != nullptr) return gpu_raster_;
         lift::PresentSink* s = presenter_.sink();
         return s != nullptr ? s->gpuRaster() : nullptr;
     }
     const lift::GpuRaster* gpuRaster() const override {
+        if (gpu_raster_ != nullptr) return gpu_raster_;
         const lift::PresentSink* s = presenter_.sink();
         return s != nullptr ? const_cast<lift::PresentSink*>(s)->gpuRaster() : nullptr;
     }
+    // `Machine::setGpuRaster` 的夹具等价物（2B-C：present-readback 的 Mock 后端 / 2B-D 的 GPU 臂）。
+    void setGpuRaster(lift::GpuRaster* gpu) { gpu_raster_ = gpu; }
     lift::CloseConfirmPolicy closeConfirmPolicy() const override { return close_confirm_; }
     // 夹具侧的 `--close-confirm` 注入（生产里只有 `Machine::setCloseConfirmPolicy`）。
     void setCloseConfirmPolicy(lift::CloseConfirmPolicy p) { close_confirm_ = p; }
@@ -206,8 +241,12 @@ struct BareFixture : public lift::HostServices {
     // `GuestHeap::init`：`bytes == 0` ⇒ `GuestLayout::heap_size`；用例要旧夹具的 1 MiB 就显式给
     // （与 `tests/host_services_owns_cpu.cpp` / 旧 gdi 夹具同参）。
     bool initHeap(std::uint32_t bytes = 0) {
-        const std::uint32_t n = bytes == 0 ? layout.heap_size : bytes;
-        if (!heap.init(&mem, layout.heap_base, n)) {
+        return initHeapAt(layout.heap_base, bytes == 0 ? layout.heap_size : bytes);
+    }
+    // 基址不在 `layout.heap_base` 时用（例：`shims_core` 的 1 MiB 落在主堆**末尾**
+    // —— `GuestLayout{}.heap_base + GuestLayout{}.heap_size`，与旧夹具同参）。
+    bool initHeapAt(std::uint32_t base, std::uint32_t bytes) {
+        if (!heap.init(&mem, base, bytes)) {
             ok = false;
             err = heap.lastError();
             return false;
@@ -244,14 +283,13 @@ struct BareFixture : public lift::HostServices {
     // ★ 它会重新 `commitZeroed` 主栈（`commitZeroed` 对已提交区域是**静默清零**）⇒ 这里重铺
     //   栈顶哨兵，保持 `init()` 的可见状态。⛔ 不重抄 TEB 偏移（那会变成第二份布局真源）。
     bool initMainTeb() {
-        lift::ProcessSetup setup;
         std::string setup_err;
-        if (!lift::setupProcessStructures(mem, lift::PeImage{}, layout, vfs, &setup, &setup_err)) {
+        if (!lift::setupProcessStructures(mem, lift::PeImage{}, layout, vfs, &setup_, &setup_err)) {
             ok = false;
             err = setup_err.empty() ? "setupProcessStructures 失败" : setup_err;
             return false;
         }
-        cpu.fs_base = setup.teb;
+        cpu.fs_base = setup_.teb;
         cpu.esp() = layout.stack_top - 4u;
         mem.wr32(cpu.esp(), kSentinel);
         return true;
@@ -262,6 +300,97 @@ struct BareFixture : public lift::HostServices {
     void initCriticalSections() { cpu.cs_table = &critical_sections_; }
     lift::CriticalSectionTable& criticalSections() { return critical_sections_; }
     const lift::CriticalSectionTable& criticalSections() const { return critical_sections_; }
+
+    // ---- 2B-C 公共增量 ----------------------------------------------------------------
+    // COM 对象表：与 `Machine::wire()`（`machine.cpp:340`）同一条（`cpu.com = &com_`）。
+    // ★ 没有 `BlockCache` 也能用：`ComRegistry::createObject` 的 `cpu.cache == nullptr` 分支靠
+    //   宿主桩表（`byStubEa`）反查；本夹具按桩 EA 直调（`invokeEa`）正好走那一层。
+    void initCom() { cpu.com = &com_; }
+    lift::ComRegistry& com() { return com_; }
+    const lift::ComRegistry& com() const { return com_; }
+
+    // ---- 2B-C（L）：PE / `.lst` / AGERC 装载 -------------------------------------------
+    // 与 `Machine::loadImage` 逐句等价（含"ImageBase 与缺省不同 ⇒ 按 PE 头为准"那行事实）。
+    bool loadImage(const std::string& path, std::string* err) {
+        if (!lift::loadPeFile(path, &image_, err)) return false;
+        exe_path_ = path;
+        if (image_.image_base != layout.image_base) {
+            std::fprintf(stderr, "[lift] 镜像基址 %.8X 与缺省 %.8X 不同，按 PE 头为准（M1 不做重定位）\n",
+                         image_.image_base, layout.image_base);
+            layout.image_base = image_.image_base;
+        }
+        if (!lift::mapPeImage(mem, image_, err)) return false;
+        image_loaded_ = true;
+        cpu.shim.module_handle = image_.image_base;
+        cpu.shim.module_size = image_.size_of_image;
+        return true;
+    }
+    // `Machine::loadLst` 的等价物（= `LstIndex::load`）。
+    bool loadLst(const std::string& path, std::string* err) { return lst_.load(path, err); }
+    const lift::PeImage& image() const { return image_; }
+    const lift::LstIndex& lst() const { return lst_; }
+    const lift::ProcessSetup& setup() const { return setup_; }
+
+    // ★ `Machine::prepare()` 的**三段**，拆开由用例显式调（⛔ 本夹具不提供"一把 prepare"）：
+    //   ① `setupProcess`  = VFS overlay + `setupProcessStructures` + 主堆 + 提交桩页；
+    //   ② `bindShims`     = `shims.bind`（注册由用例自己做：`registerKernel32Shims` 等）；
+    //   ③ `enterImage`    = 入口寄存器 / fs / 栈哨兵 / shim 命令行 + 进程级 VA 区间。
+    //   ⛔ 不装块缓存（旧 `prepare()` 的最后一步 `cache_.installShim` 在这里没有对应面 ——
+    //      本夹具按桩 EA 直调，不经过块缓存）。
+    bool setupProcess(std::string* err) {
+        // ① 与 `Machine::prepare()` 的第一句同一件事：guest 打开 exe 拿到**真正在跑的那份字节**。
+        vfs.setExeOverlay(vfs.guestExePath(), exe_path_, image_.sha256);
+        if (!lift::setupProcessStructures(mem, image_, layout, vfs, &setup_, err)) return false;
+        if (!heap.init(&mem, layout.heap_base, layout.heap_size)) {
+            if (err) *err = heap.lastError();
+            return false;
+        }
+        if (!mem.commitZeroed(layout.shim_page, static_cast<std::size_t>(layout.shim_slots) * 4u,
+                              lift::RegionKind::ShimPage, "shim-page")) {
+            if (err) *err = "提交 shim 桩页失败";
+            return false;
+        }
+        return true;
+    }
+    bool bindShims(std::string* err) {
+        return shims.bind(mem, image_, layout.shim_page, layout.shim_slots, err);
+    }
+    void enterImage(std::uint32_t entry_override = 0) {
+        cpu.eip = entry_override ? entry_override : image_.entry_ea;
+        cpu.fs_base = setup_.teb;
+        cpu.gs_base = 0;
+        cpu.esp() = setup_.stack_top - 4u;
+        mem.wr32(cpu.esp(), 0xFFFFFFFFu);  // 栈顶的返回地址哨兵
+        cpu.shim.cmdline_ea = setup_.cmdline_ea;
+        cpu.shim.exe_path_ea = setup_.exe_path_ea;
+        cpu.shim.env_ea = setup_.env_ea;
+        proc.va_cursor = 0x20000000u;
+        proc.va_limit = layout.arena_base;
+        proc.tls_bitmap_ea = layout.tls_array_ea + 0x100u;
+    }
+
+    // `Machine::loadAgercModule` 的夹具等价物：主体是 `core/agerc_load.h` 的纯函数（产品与
+    // 本夹具**共用**同一份映射 / 选基址逻辑），这里只接 `cpu.shim` 的三格（与 `Machine` 同形）。
+    bool loadAgercModule(const std::string& path, std::string* err) {
+        lift::LoadedAgerc loaded;
+        const lift::PeImage* main_img = image_loaded_ ? &image_ : nullptr;
+        if (!lift::loadAgercModuleImage(mem, layout, main_img, proc.va_cursor, proc.va_limit, path,
+                                        &loaded, err)) {
+            return false;
+        }
+        agerc_image_ = std::move(loaded.image);
+        agerc_base_ = loaded.base;
+        agerc_mapped_ = true;
+        // 交给 shim 的**唯一**令牌：真实 ImageBase + 镜像指针（资源 / 版本从这里读）。
+        // `agerc_loaded` 仍是 false：只有 guest 真的调 LoadLibrary("AGERC.DLL") 才置 true。
+        cpu.shim.agerc_image = &agerc_image_;
+        cpu.shim.agerc_base = agerc_base_;
+        cpu.shim.agerc_loaded = false;
+        return true;
+    }
+    const lift::PeImage& agercImage() const { return agerc_image_; }
+    std::uint32_t agercBase() const { return agerc_base_; }
+    bool agercModuleLoaded() const { return agerc_mapped_; }
 
     // 2B-1（`gdi.cpp` 的 `EnumFontFamiliesExA`）：把 `GuestCallStack` 接上（opt-in）。
     // ⛔ 这不是 run loop：下面 `resumeCallback()` 直接进 shim 的宿主续延，**一条 guest 指令都不执行**。
@@ -326,24 +455,23 @@ struct BareFixture : public lift::HostServices {
             err = std::string("shim 没注册：") + module + "!" + name;
             return 0;
         }
-        const std::uint32_t n = static_cast<std::uint32_t>(args.size());
-        // ★ stdcall 的 `argc` 就是弹参字节数：个数不符会让 invokePrepared 多弹 / 少弹 ×4，
-        //   静默改写 esp（后续调用的参数位置全错）⇒ 在调用前响亮失败。
-        if (def->conv == lift::Conv::Stdcall && def->argc != static_cast<int>(n)) {
+        return invokeAt(*def, std::vector<std::uint32_t>(args), module, name);
+    }
+
+    // ★ 2B-C（R）：按**桩 EA** 直调（COM vtable 槽 / `use()` 发出的号都走这里）。
+    //   与 `invoke` 的唯一差别是"怎么拿到 def"：走 `ShimRegistry::byStubEa`（= AOT 派发用的
+    //   同一张表），⛔ 不写块缓存、⛔ 不按名字猜。
+    std::uint32_t invokeEa(std::uint32_t stub_ea, std::initializer_list<std::uint32_t> args) {
+        return invokeEaV(stub_ea, std::vector<std::uint32_t>(args));
+    }
+    std::uint32_t invokeEaV(std::uint32_t stub_ea, const std::vector<std::uint32_t>& args) {
+        const lift::ShimDef* def = shims.byStubEa(stub_ea);
+        if (def == nullptr) {
             ok = false;
-            err = std::string("stdcall 参数个数不符：") + module + "!" + name + "（argc=" +
-                  std::to_string(def->argc) + "，给了 " + std::to_string(n) + "）";
+            err = "桩页里没有可调用的 shim：" + std::to_string(stub_ea);
             return 0;
         }
-        cpu.esp() = layout.stack_top - 8u - 4u * n;
-        mem.wr32(cpu.esp(), kSentinel);
-        std::uint32_t at = cpu.esp() + 4u;
-        for (const std::uint32_t a : args) {
-            mem.wr32(at, a);
-            at += 4u;
-        }
-        shims.invoke(cpu, *def);
-        return cpu.eax();
+        return invokeAt(*def, args, def->module.c_str(), def->name.c_str());
     }
 
     // 旧夹具 `call(stub_ea, {…})` 的形状：`use()` 时记下 (module,name)，这里按桩 EA 直调。
@@ -357,6 +485,34 @@ struct BareFixture : public lift::HostServices {
             return 0;
         }
         return invoke(it->second.first.c_str(), it->second.second.c_str(), args);
+    }
+
+    // `invoke` / `invokeEa` 的公共下半段：铺栈 + `invokeById`（= 与旧 `shims.invoke` 同一条
+    // 执行路径：取 def → 按约定弹参 → 写 eax）。
+    std::uint32_t invokeAt(const lift::ShimDef& def, const std::vector<std::uint32_t>& args,
+                           const char* module, const char* name) {
+        const std::uint32_t n = static_cast<std::uint32_t>(args.size());
+        // ★ stdcall 的 `argc` 就是弹参字节数：个数不符会让 invokePrepared 多弹 / 少弹 ×4，
+        //   静默改写 esp（后续调用的参数位置全错）⇒ 在调用前响亮失败。
+        if (def.conv == lift::Conv::Stdcall && def.argc != static_cast<int>(n)) {
+            ok = false;
+            err = std::string("stdcall 参数个数不符：") + module + "!" + name + "（argc=" +
+                  std::to_string(def.argc) + "，给了 " + std::to_string(n) + "）";
+            return 0;
+        }
+        cpu.esp() = layout.stack_top - 8u - 4u * n;
+        mem.wr32(cpu.esp(), kSentinel);
+        std::uint32_t at = cpu.esp() + 4u;
+        for (const std::uint32_t a : args) {
+            mem.wr32(at, a);
+            at += 4u;
+        }
+        if (!shims.invokeById(cpu, def.id)) {
+            ok = false;
+            err = std::string("invokeById 失败（id 不存在）：") + module + "!" + name;
+            return 0;
+        }
+        return cpu.eax();
     }
 
     // ---- 指令式输入时间线（`runtime/input_script.h`）----

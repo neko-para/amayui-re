@@ -31,6 +31,8 @@ set(LIFT_CORE_SOURCES
     core/fault_diag_seed.cpp
     core/sha256.cpp
     core/image.cpp
+    # AGERC.DLL 当真实 guest 模块装载的纯函数体（`Machine::loadAgercModule` 与测试夹具共用）。
+    core/agerc_load.cpp
     core/mnemonics.cpp
     core/decode.cpp
     core/x86.cpp

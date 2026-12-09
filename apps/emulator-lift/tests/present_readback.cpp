@@ -30,7 +30,9 @@
 //
 // ★ 为什么在 d3d9 分派层守：`HeadlessPresenter` 自己只能守"拿到的是不是这一帧"；"要不要拿"是
 //   `d3d9.cpp` 的接线，漏了不会报错、只有旧帧（`[present-readback]` 的静默错面）。
-// ★ 夹具：裸 `GuestMemory` + `SurfaceArena` + 自造 guest 机器码调 COM 槽；不碰 SDL / GPU / 游戏。
+// ★ 夹具：`BareFixture`（guest 堆 + surface arena + COM 表 + 桩页）+ 自造 D3D9 设备；
+//   COM vtable 槽按**桩 EA 直调**（`invokeEa`，⛔ 不生成 guest 机器码、不跑 `Machine::run`）。
+//   ⛔ 不碰 SDL / GPU / 游戏。
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -45,11 +47,10 @@
 #endif
 
 #include "check.h"
-#include "fixture.h"
+#include "fake_x86.h"
 #include "win32-obj/d3d9.h"
 #include "host/gpu_raster.h"
 #include "core/guest_token.h"
-#include "interp/machine.h"
 #include "core/memory.h"
 #include "host/present.h"
 #include "core/surface.h"
@@ -238,72 +239,23 @@ std::size_t countOccurrences(const std::string& hay, const std::string& needle) 
 }
 
 // ---------------------------------------------------------------------------------------
-// guest 侧的 COM 调用：`mov eax,[vtbl]; push args…; push obj; call [eax+off]; ret`
-// （形状照 `tests/d3dx9_effect.cpp`；⛔ 不直接调宿主函数 —— 测的是 guest 可见的分派）
+// guest 侧的 COM 调用（旧形状 `mov eax,[vtbl]; push args…; push obj; call [eax+off]; ret`）：
+//   P0b 2B-C 起改为**按桩 EA 直调** —— 从对象里读 vtable、再读槽里的桩 EA，然后
+//   `invokeEa(stub_ea, {obj, args…})`（`this` 是第 0 个栈参数，与 COM 登记 `argc+1` 同口径）。
+//   ⛔ 不生成机器码、不跑 `Machine::run`；⛔ 不写块缓存（`invokeEa` 走 `byStubEa`）。
 // ---------------------------------------------------------------------------------------
-struct GuestAsm {
-    std::vector<std::uint8_t> b;
-    void u8(std::uint8_t v) { b.push_back(v); }
-    void u32(std::uint32_t v) {
-        for (int i = 0; i < 4; ++i) u8(static_cast<std::uint8_t>((v >> (8 * i)) & 0xFFu));
-    }
-    void pushImm(std::uint32_t v) {
-        u8(0x68);
-        u32(v);
-    }
-    void movEaxImm(std::uint32_t v) {
-        u8(0xB8);
-        u32(v);
-    }
-    void callMemEax(std::uint32_t off) {
-        if (off <= 0x7Fu) {
-            u8(0xFF);
-            u8(0x50);
-            u8(static_cast<std::uint8_t>(off));
-        } else {
-            u8(0xFF);
-            u8(0x90);
-            u32(off);
-        }
-    }
-    void ret() { u8(0xC3); }
-};
-
-std::uint32_t placeAndRun(lift_fixture::Fixture& f, GuestAsm& a) {
-    const std::uint32_t code_ea = f.code_cursor;
-    f.code_cursor += 0x100u;
-    if (!f.m.placeCode(code_ea, a.b.data(), a.b.size(), &f.err)) {
-        f.ok = false;
-        return 0;
-    }
-    f.rearmStack();
-    f.m.cpu().eip = code_ea;
-    lift::RunOptions o;
-    o.until_ea = lift_fixture::kSentinel;
-    o.max_insns = 200000;
-    const lift::RunResult r = f.m.run(o);
-    if (r.reason != lift::StopReason::UntilEa) {
-        f.ok = false;
-        f.err = std::string("意外停机：") + lift::stopReasonName(r.reason) + " — " + r.detail;
-    }
-    return f.m.cpu().eax();
-}
-
-std::uint32_t callMethod(lift_fixture::Fixture& f, std::uint32_t obj, std::uint32_t off,
+std::uint32_t callMethod(lift_fixture::Bare& f, std::uint32_t obj, std::uint32_t off,
                          std::initializer_list<std::uint32_t> args) {
-    const std::uint32_t vtbl = f.m.mem().rd32(obj);
-    GuestAsm a;
-    a.movEaxImm(vtbl);
-    const std::vector<std::uint32_t> v(args);
-    for (auto it = v.rbegin(); it != v.rend(); ++it) a.pushImm(*it);
-    a.pushImm(obj);
-    a.callMemEax(off);
-    a.ret();
-    return placeAndRun(f, a);
+    const std::uint32_t vtbl = f.mem.rd32(obj);
+    const std::uint32_t stub_ea = f.mem.rd32(vtbl + off);
+    std::vector<std::uint32_t> argv;
+    argv.push_back(obj);  // this = 第 0 个栈参数（见 `ComRegistry::createObject` 的 argc+1）
+    argv.insert(argv.end(), args.begin(), args.end());
+    return f.invokeEaV(stub_ea, argv);
 }
 
 // 64×64 / X8R8G8B8 的 D3D9 设备（Present = 槽 0x44）。
-bool createDevice(lift_fixture::Fixture& f, std::uint32_t d3d9, std::uint32_t* out) {
+bool createDevice(lift_fixture::Bare& f, std::uint32_t d3d9, std::uint32_t* out) {
     std::vector<std::uint8_t> pp(lift::d3d9::kPresentParamsBytes, 0);
     auto wr = [&pp](std::uint32_t off, std::uint32_t v) {
         for (int i = 0; i < 4; ++i)
@@ -321,47 +273,49 @@ bool createDevice(lift_fixture::Fixture& f, std::uint32_t d3d9, std::uint32_t* o
     wr(lift::d3d9::kPpFlags, lift::d3d9::kPresentFlagLockableBackbuffer);
     wr(lift::d3d9::kPpPresentationInterval, 0x80000000u);
     const std::uint32_t pp_ea = f.data(pp.data(), pp.size());
-    const std::uint32_t out_ea = f.u32data(0u);
+    const std::uint32_t out_ea = f.u32(0u);
     if (callMethod(f, d3d9, 0x40u, {0u, 1u, 0x00001234u, 0x44u, pp_ea, out_ea}) != lift::d3d9::kOk) return false;
-    *out = f.m.mem().rd32(out_ea);
+    *out = f.mem.rd32(out_ea);
     return *out != 0;
 }
 
 // ---------------------------------------------------------------------------------------
-// 夹具：机器 + d3d9 桩 + 设备 + mock 后端（dirty = 本帧有 GPU 绘制，target 是后缓冲）
+// 夹具：`BareFixture` + d3d9 桩 + 设备 + mock 后端（dirty = 本帧有 GPU 绘制，target 是后缓冲）
 // ---------------------------------------------------------------------------------------
 struct Fixture {
-    lift_fixture::Fixture f;
+    lift_fixture::Bare f;
     MockRaster mock;
     std::uint32_t d3d9 = 0;
     std::uint32_t device = 0;
     std::uint32_t state = 0;
     lift::d3d9::DeviceInfo info;
 
-    ~Fixture() { f.m.setGpuRaster(nullptr); }
+    ~Fixture() { f.setGpuRaster(nullptr); }
 
     bool setup() {
         if (!f.ok) return false;
-        if (!f.m.heap().init(&f.m.mem(), f.m.layout().heap_base, kFixtureHeapBytes)) return false;
-        f.m.shims().configureStubPage(kStubPage, kStubSlots);
-        lift::registerD3D9Shims(f.m.shims());
+        if (!f.initSurfaces()) return false;
+        if (!f.initHeap(kFixtureHeapBytes)) return false;
+        f.shims.configureStubPage(kStubPage, kStubSlots);
+        f.initCom();  // `Direct3DCreate9` 要 `cpu.com`（建 guest 可见的 COM 对象）
+        lift::registerD3D9Shims(f.shims);
         const std::uint32_t proc = f.use("d3d9", "Direct3DCreate9");
         if (proc == 0) return false;
         d3d9 = f.call(proc, {lift::d3d9::kSdkVersion});
         if (d3d9 == 0) return false;
         if (!createDevice(f, d3d9, &device)) return false;
-        state = f.m.cpu().com->userOf(device);
+        state = f.cpu.com->userOf(device);
         if (state == 0) return false;
-        if (!lift::d3d9::deviceInfoOfState(f.m.cpu(), state, &info, nullptr)) return false;
-        lift::GuestSurface* gs = f.m.surfaces().find(info.arena);
+        if (!lift::d3d9::deviceInfoOfState(f.cpu, state, &info, nullptr)) return false;
+        lift::GuestSurface* gs = f.surfaces().find(info.arena);
         if (gs == nullptr) return false;
-        f.m.setGpuRaster(&mock);
-        mock.target_base = f.m.surfaces().pixels(*gs);
+        f.setGpuRaster(&mock);
+        mock.target_base = f.surfaces().pixels(*gs);
         mock.dirty = true;  // 模拟"这一帧在 GPU 上画过"（Present 的 dirty 分支）
         return true;
     }
 
-    lift::GuestSurface* backBuffer() { return f.m.surfaces().find(info.arena); }
+    lift::GuestSurface* backBuffer() { return f.surfaces().find(info.arena); }
 
     std::uint32_t present() { return callMethod(f, device, 0x44u, {0u, 0u, 0u, 0u}); }
     // `IDirect3DDevice9::Clear(Count, pRects, Flags, Color, Z, Stencil)`（槽 0xAC）
@@ -392,10 +346,10 @@ void caseNoConsumer() {
     LIFT_CHECK_EQ_U32(x.present(), 0u);
     LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(x.mock.sync_count), 0u);   // ⛔ 没有整幅回读
     LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(x.mock.flush_count), 1u);  // 队列真的落了 target
-    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(x.f.m.presenter().frameCount()), 1u);
-    LIFT_CHECK(x.f.m.presenter().lastHash() == 0);  // 未算（⛔ 不是旧 hash）
+    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(x.f.presenter().frameCount()), 1u);
+    LIFT_CHECK(x.f.presenter().lastHash() == 0);  // 未算（⛔ 不是旧 hash）
     std::printf("[gate-no-consumer] sync=%d flush=%d lastHash=0x%llX\n", x.mock.sync_count, x.mock.flush_count,
-                static_cast<unsigned long long>(x.f.m.presenter().lastHash()));
+                static_cast<unsigned long long>(x.f.presenter().lastHash()));
 }
 
 // ---------------------------------------------------------------------------------------
@@ -407,7 +361,7 @@ void caseDumpFresh() {
     if (!x.f.ok) return;
     const char* path = "lift-present-readback-fresh.bmp";
     std::remove(path);
-    x.f.m.cpu().shim.frame_dump = path;
+    x.f.cpu.shim.frame_dump = path;
     LIFT_CHECK_EQ_U32(x.present(), 0u);
     LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(x.mock.sync_count), 1u);
     const std::string bmp = readFile(path);
@@ -419,8 +373,8 @@ void caseDumpFresh() {
         LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(static_cast<unsigned char>(bmp[56])), 0xABu);
     }
     // 同一帧的 guest 后缓冲也是 sentinel（= 先材质化，再写盘）。
-    LIFT_CHECK_EQ_U32(x.f.m.mem().rd32(x.info.arena), kSentinelWord);
-    LIFT_CHECK(x.f.m.presenter().lastDump() == path);
+    LIFT_CHECK_EQ_U32(x.f.mem.rd32(x.info.arena), kSentinelWord);
+    LIFT_CHECK(x.f.presenter().lastDump() == path);
     std::remove(path);
     std::printf("[gate-dump-fresh] sync=%d bmp=%zu bytes\n", x.mock.sync_count, bmp.size());
 }
@@ -474,22 +428,22 @@ void caseLastHashPending() {
     if (!x.f.ok) return;
     LIFT_CHECK_EQ_U32(x.present(), 0u);
     LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(x.mock.sync_count), 0u);
-    LIFT_CHECK(x.f.m.presenter().lastHash() == 0);
-    LIFT_CHECK(!x.f.m.presenter().hasFrameHash());
+    LIFT_CHECK(x.f.presenter().lastHash() == 0);
+    LIFT_CHECK(!x.f.presenter().hasFrameHash());
     // 显式补算：只在 target-base 等式成立时写回 guest。
     std::string err;
-    LIFT_CHECK(x.f.m.presenter().captureLastFrameHash(x.f.m.gpuRaster(), &err));
+    LIFT_CHECK(x.f.presenter().captureLastFrameHash(x.f.gpuRaster(), &err));
     LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(x.mock.sync_count), 1u);
     const lift::GuestSurface* gs = x.backBuffer();
     LIFT_CHECK(gs != nullptr);
     if (gs == nullptr) return;
-    LIFT_CHECK_EQ_U32(x.f.m.mem().rd32(x.info.arena), kSentinelWord);
-    LIFT_CHECK(x.f.m.presenter().lastHash() == x.f.m.surfaces().hash(*gs));
-    LIFT_CHECK(x.f.m.presenter().lastHash() != 0);
-    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(x.f.m.presenter().hashFailures()), 0u);
+    LIFT_CHECK_EQ_U32(x.f.mem.rd32(x.info.arena), kSentinelWord);
+    LIFT_CHECK(x.f.presenter().lastHash() == x.f.surfaces().hash(*gs));
+    LIFT_CHECK(x.f.presenter().lastHash() != 0);
+    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(x.f.presenter().hashFailures()), 0u);
     std::printf("[last-hash-pending] captured=0x%llX hashFailures=%llu\n",
-                static_cast<unsigned long long>(x.f.m.presenter().lastHash()),
-                static_cast<unsigned long long>(x.f.m.presenter().hashFailures()));
+                static_cast<unsigned long long>(x.f.presenter().lastHash()),
+                static_cast<unsigned long long>(x.f.presenter().hashFailures()));
 
     // ④b target-base 不匹配 ⇒ ⛔ 不写错 arena、hashFailures+1、lastHash 保持 0
     lift_test::g_current_case = "present-readback/capture-target-mismatch";
@@ -498,17 +452,17 @@ void caseLastHashPending() {
     if (!y.f.ok) return;
     LIFT_CHECK_EQ_U32(y.present(), 0u);
     y.mock.target_base = nullptr;  // 镜像身份不再是这块后缓冲
-    const std::uint32_t before = y.f.m.mem().rd32(y.info.arena);
+    const std::uint32_t before = y.f.mem.rd32(y.info.arena);
     std::string err2;
-    LIFT_CHECK(!y.f.m.presenter().captureLastFrameHash(y.f.m.gpuRaster(), &err2));
+    LIFT_CHECK(!y.f.presenter().captureLastFrameHash(y.f.gpuRaster(), &err2));
     LIFT_CHECK(!err2.empty());
-    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(y.f.m.presenter().hashFailures()), 1u);
-    LIFT_CHECK(y.f.m.presenter().lastHash() == 0);
-    LIFT_CHECK_EQ_U32(y.f.m.mem().rd32(y.info.arena), before);  // guest 一个字节没被写
+    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(y.f.presenter().hashFailures()), 1u);
+    LIFT_CHECK(y.f.presenter().lastHash() == 0);
+    LIFT_CHECK_EQ_U32(y.f.mem.rd32(y.info.arena), before);  // guest 一个字节没被写
     LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(y.mock.sync_count), 0u);
     std::printf("[capture-target-mismatch] hashFailures=%llu lastHash=0x%llX\n",
-                static_cast<unsigned long long>(y.f.m.presenter().hashFailures()),
-                static_cast<unsigned long long>(y.f.m.presenter().lastHash()));
+                static_cast<unsigned long long>(y.f.presenter().hashFailures()),
+                static_cast<unsigned long long>(y.f.presenter().lastHash()));
 }
 
 // ---------------------------------------------------------------------------------------
@@ -522,7 +476,7 @@ void caseGateSink() {
         auto sink = std::make_unique<NeedsSink>();
         sink->needs = false;
         NeedsSink* raw = sink.get();
-        x.f.m.presenter().setSink(std::move(sink));
+        x.f.presenter().setSink(std::move(sink));
         LIFT_CHECK_EQ_U32(x.present(), 0u);
         LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(x.mock.sync_count), 0u);
         LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(raw->submitted), 1u);
@@ -535,7 +489,7 @@ void caseGateSink() {
         auto sink = std::make_unique<NeedsSink>();
         sink->needs = true;
         NeedsSink* raw = sink.get();
-        x.f.m.presenter().setSink(std::move(sink));
+        x.f.presenter().setSink(std::move(sink));
         LIFT_CHECK_EQ_U32(x.present(), 0u);
         LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(x.mock.sync_count), 1u);
         LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(raw->submitted), 1u);
@@ -555,21 +509,21 @@ void caseReadbackFailureNoHash() {
         Fixture x;
         LIFT_CHECK(x.setup());
         if (!x.f.ok) return;
-        x.f.m.presenter().setFrameHash(true);  // 让 needs 谓词真的去回读（否则 Present 根本不下载）
+        x.f.presenter().setFrameHash(true);  // 让 needs 谓词真的去回读（否则 Present 根本不下载）
         x.mock.fail_sync = true;
         LIFT_CHECK_EQ_U32(x.present(), 0u);
         LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(x.mock.sync_count), 1u);   // 真的试过读回
         LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(x.mock.flush_count), 0u);  // 读回失败不是"只 flush"
-        LIFT_CHECK(x.f.m.presenter().lastHash() == 0);   // ⛔ 不是旧字节的 hash（W1 修前红）
-        LIFT_CHECK(!x.f.m.presenter().hasFrameHash());   // ⇒ 收口补算会重试
-        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(x.f.m.presenter().dumpFailures()), 0u);  // 本块没 dump
+        LIFT_CHECK(x.f.presenter().lastHash() == 0);   // ⛔ 不是旧字节的 hash（W1 修前红）
+        LIFT_CHECK(!x.f.presenter().hasFrameHash());   // ⇒ 收口补算会重试
+        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(x.f.presenter().dumpFailures()), 0u);  // 本块没 dump
         LIFT_CHECK(std::fopen("lift-present-readback-fail.bmp", "rb") == nullptr);
         // 失败解除之后，收口补算真的会重试（前提就是上面 hasFrameHash()==false）
         x.mock.fail_sync = false;
         std::string err;
-        LIFT_CHECK(x.f.m.presenter().captureLastFrameHash(x.f.m.gpuRaster(), &err));
-        LIFT_CHECK(x.f.m.presenter().lastHash() != 0);
-        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(x.f.m.presenter().hashFailures()), 0u);
+        LIFT_CHECK(x.f.presenter().captureLastFrameHash(x.f.gpuRaster(), &err));
+        LIFT_CHECK(x.f.presenter().lastHash() != 0);
+        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(x.f.presenter().hashFailures()), 0u);
         std::printf("[readback-failure-no-hash] failed lastHash=0 → retried ok\n");
     }
     {
@@ -579,14 +533,14 @@ void caseReadbackFailureNoHash() {
         if (!x.f.ok) return;
         const char* path = "lift-present-readback-fail.bmp";
         std::remove(path);
-        x.f.m.cpu().shim.frame_dump = path;
+        x.f.cpu.shim.frame_dump = path;
         x.mock.fail_sync = true;
         LIFT_CHECK_EQ_U32(x.present(), 0u);
-        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(x.f.m.presenter().dumpFailures()), 1u);
+        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(x.f.presenter().dumpFailures()), 1u);
         LIFT_CHECK(std::fopen(path, "rb") == nullptr);
-        LIFT_CHECK(x.f.m.presenter().lastHash() == 0);
+        LIFT_CHECK(x.f.presenter().lastHash() == 0);
         std::printf("[readback-failure-no-hash] dumpFailures=%llu no-bmp\n",
-                    static_cast<unsigned long long>(x.f.m.presenter().dumpFailures()));
+                    static_cast<unsigned long long>(x.f.presenter().dumpFailures()));
     }
 }
 
@@ -651,7 +605,7 @@ void caseClearArmsNotDownloads() {
     lift::GuestSurface* gs = x.backBuffer();
     LIFT_CHECK(gs != nullptr);
     if (gs == nullptr) return;
-    std::uint8_t* base = x.f.m.surfaces().pixels(*gs);
+    std::uint8_t* base = x.f.surfaces().pixels(*gs);
     LIFT_CHECK(base != nullptr);
     if (base == nullptr) return;
     // 后缓冲先写成"上一帧"的字节：清色**不该**覆盖它们（= 没有材质化）。
@@ -659,13 +613,13 @@ void caseClearArmsNotDownloads() {
         std::memset(base + static_cast<std::size_t>(y) * gs->pitch, 0x5A,
                     static_cast<std::size_t>(gs->width) * 4u);
     }
-    const std::uint32_t before = x.f.m.mem().rd32(x.info.arena);
+    const std::uint32_t before = x.f.mem.rd32(x.info.arena);
     LIFT_CHECK_EQ_U32(before, 0x5A5A5A5Au);
 
     LIFT_CHECK_EQ_U32(x.clearTarget(0xFF102030u), 0u);
     LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(x.mock.color_clear_count), 1u);  // 修前 0（没这条虚函数）
     LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(x.mock.sync_count), 0u);         // 修前 1
-    LIFT_CHECK_EQ_U32(x.f.m.mem().rd32(x.info.arena), before);                    // guest 一个字节没被写
+    LIFT_CHECK_EQ_U32(x.f.mem.rd32(x.info.arena), before);                    // guest 一个字节没被写
     // 清值逐位 = `pixelFromColor(X8R8G8B8, 0xFF102030)`（A 字节归一化为 0）
     LIFT_CHECK_EQ_U32(x.mock.color_clear_bgra, 0x00102030u);
     // arm 时后端队列必须为空（= 调用方先 flush 再 arm；否则 CLEAR 会落到含更早 draw 的 pass 开头）
@@ -693,7 +647,7 @@ void caseClearMaterializesOnRead() {
     if (!x.f.ok) return;
     const char* path = "lift-present-readback-clear.bmp";
     std::remove(path);
-    x.f.m.cpu().shim.frame_dump = path;
+    x.f.cpu.shim.frame_dump = path;
     x.mock.dirty = false;  // 起点干净：这一帧的"脏"只由 Clear 的 arm 造成
     LIFT_CHECK_EQ_U32(x.clearTarget(0xFF102030u), 0u);
     LIFT_CHECK_EQ_U32(x.mock.color_clear_count == 1 ? 1u : 0u, 1u);
@@ -702,7 +656,7 @@ void caseClearMaterializesOnRead() {
     LIFT_CHECK(x.mock.rasterDirty());
     LIFT_CHECK_EQ_U32(x.present(), 0u);
     LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(x.mock.sync_count), 1u);  // 读点材质化了一次
-    LIFT_CHECK(x.f.m.presenter().lastDump() == path);                     // 真的写出了这一帧
+    LIFT_CHECK(x.f.presenter().lastDump() == path);                     // 真的写出了这一帧
     LIFT_CHECK(std::fopen(path, "rb") != nullptr);
     std::remove(path);
     std::printf("[clear-materializes-on-read] clear-sync=%d read-sync=%d dump=ok\n",
@@ -723,7 +677,7 @@ void caseClearMirrorMismatch() {
     lift::GuestSurface* gs = x.backBuffer();
     LIFT_CHECK(gs != nullptr);
     if (gs == nullptr) return;
-    std::uint8_t* base = x.f.m.surfaces().pixels(*gs);
+    std::uint8_t* base = x.f.surfaces().pixels(*gs);
     LIFT_CHECK(base != nullptr);
     if (base == nullptr) return;
     std::vector<std::uint8_t> other(gs->pitch * static_cast<std::size_t>(gs->height), 0);
@@ -736,9 +690,9 @@ void caseClearMirrorMismatch() {
     LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(x.mock.color_clear_count), 0u);  // ⛔ 不 arm（清错目标）
     LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(x.mock.sync_count), 0u);         // ⛔ 不下载别的 target
     LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(x.mock.flush_count), 1u);        // 队列照样落成 pass
-    LIFT_CHECK_EQ_U32(x.f.m.mem().rd32(x.info.arena), 0x00102030u);               // ★ guest 仍被填对
+    LIFT_CHECK_EQ_U32(x.f.mem.rd32(x.info.arena), 0x00102030u);               // ★ guest 仍被填对
     std::printf("[clear-mirror-mismatch-fills-guest] arm=%d sync=%d guest=0x%08X\n", x.mock.color_clear_count,
-                x.mock.sync_count, x.f.m.mem().rd32(x.info.arena));
+                x.mock.sync_count, x.f.mem.rd32(x.info.arena));
 }
 
 // ---------------------------------------------------------------------------------------
@@ -769,9 +723,9 @@ void caseClearRectStillMaterializes() {
     LIFT_CHECK_EQ_U32(x.clear(1u, rect_ea, 1u, 0xFF102030u), 0u);
     LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(x.mock.color_clear_count), 0u);  // ⛔ 不 arm
     LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(x.mock.sync_count), 1u);         // 仍整幅下载
-    LIFT_CHECK_EQ_U32(x.f.m.mem().rd32(x.info.arena), 0x00102030u);               // guest 被填对
+    LIFT_CHECK_EQ_U32(x.f.mem.rd32(x.info.arena), 0x00102030u);               // guest 被填对
     std::printf("[clear-rect-keeps-materializing] arm=%d sync=%d guest=0x%08X\n", x.mock.color_clear_count,
-                x.mock.sync_count, x.f.m.mem().rd32(x.info.arena));
+                x.mock.sync_count, x.f.mem.rd32(x.info.arena));
 }
 
 }  // namespace

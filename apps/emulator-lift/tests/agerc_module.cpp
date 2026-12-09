@@ -1,10 +1,10 @@
 // emulator-lift · AGERC.DLL 作为**真实 guest 模块**装载（用户 2026-11-04 改口径）
 //
 // ★ 判据（@env pure；自造最小 PE，不碰游戏 / LFS）：
-//   ① `Machine::loadAgercModule` 真的把 PE 头 + 节映射进 guest：
+//   ① `loadAgercModule` 真的把 PE 头 + 节映射进 guest：
 //      `agerc_base != 0`、`MZ` / 节字节逐字节对、`cpu.shim.agerc_image` 指向同一份镜像、
 //      `cpu.shim.agerc_base == agercBase()`，且 `cpu.shim.agerc_loaded == false`（还没 LoadLibrary）；
-//   ② base 选择：空闲时优先 PE 的 ImageBase；与已占区域（这里用 placeCode 占住 0x400000）冲突时
+//   ② base 选择：空闲时优先 PE 的 ImageBase；与已占区域（这里用 placeData 占住 0x400000）冲突时
 //      改用 `GuestLayout::agerc_fallback_base`（唯一真源 `runtime/image.h`）；
 //   ③ 句柄口径：`LoadLibraryA` / `GetModuleHandleA` 返回**同一个**真实 base；`GetProcAddress`
 //      返回 stub thunk，`call thunk` ⇒ `_GetInstance@0` 返回同一个 base；
@@ -13,6 +13,8 @@
 //
 // ★ 为什么自造 PE：AGERC 的拆壳件不在仓库（在 win 设备上），而这一层是**纯字节工作** + guest 映射，
 //   不需要真资产。⛔ 不用 `LIFT_AGE_EXE` 的 exe 冒充 AGERC（那会把 ImageBase / 资源语义混在一起）。
+// ★ 执行面（P0b 2B-C）：`Machine` → `BareFixture`；`loadAgercModule` 的映射 / 选基址逻辑已提成
+//   `core/agerc_load.{h,cpp}` 的纯函数（产品 `Machine` 与本夹具**共用同一份**）。`fx.call` 直调。
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -24,7 +26,7 @@
 #include <vector>
 
 #include "check.h"
-#include "fixture.h"
+#include "fake_x86.h"
 #include "core/pe_resource.h"
 #include "win32-shim/register.h"
 
@@ -277,7 +279,7 @@ std::string missingPath() {
 
 int main() {
     using namespace lift_test;
-    using lift_fixture::Fixture;
+    using lift_fixture::Bare;
 
     TempPeFile pe;
     if (!pe.ok()) LIFT_SKIP("临时目录不可写，造不出自造 PE");
@@ -285,7 +287,7 @@ int main() {
     // =====================================================================================
     // ① 真实装载：节映射 + shim 状态
     // =====================================================================================
-    Fixture fx;
+    Bare fx;
     LIFT_CHECK(fx.ok);
     if (!fx.ok) {
         std::fprintf(stderr, "fixture init: %s\n", fx.err.c_str());
@@ -294,28 +296,28 @@ int main() {
     {
         g_current_case = "load-maps-image";
         std::string err;
-        LIFT_CHECK(fx.m.loadAgercModule(pe.path(), &err));
+        LIFT_CHECK(fx.loadAgercModule(pe.path(), &err));
         if (!err.empty()) std::printf("loadAgercModule err = %s\n", err.c_str());
-        const std::uint32_t base = fx.m.agercBase();
+        const std::uint32_t base = fx.agercBase();
         LIFT_CHECK_NE_U32(base, 0u);
         // bare 机器上 0x400000 空闲 ⇒ 优先用 PE 的 ImageBase（不换基址）
         LIFT_CHECK_EQ_U32(base, kImageBase);
-        LIFT_CHECK(fx.m.agercModuleLoaded());
-        LIFT_CHECK(fx.m.cpu().shim.agerc_image == &fx.m.agercImage());
-        LIFT_CHECK_EQ_U32(fx.m.cpu().shim.agerc_base, base);
+        LIFT_CHECK(fx.agercModuleLoaded());
+        LIFT_CHECK(fx.cpu.shim.agerc_image == &fx.agercImage());
+        LIFT_CHECK_EQ_U32(fx.cpu.shim.agerc_base, base);
         // loadAgercModule 只"映射"；只有 guest 调 LoadLibrary 才置 loaded
-        LIFT_CHECK(!fx.m.cpu().shim.agerc_loaded);
+        LIFT_CHECK(!fx.cpu.shim.agerc_loaded);
 
         // guest 里能读到 MZ + 整个 .rsrc 节（逐字节 = 文件里的 raw 数据）
-        LIFT_CHECK_EQ_U32(fx.m.mem().rd8(base), 'M');
-        LIFT_CHECK_EQ_U32(fx.m.mem().rd8(base + 1), 'Z');
-        LIFT_CHECK(fx.m.mem().committed(base, 0x400));
-        LIFT_CHECK(fx.m.mem().committed(base + kRsrcRva, 0x400));
-        LIFT_CHECK_EQ_U32(fx.m.mem().rd32(base + kRsrcRva + kMarker), kMarkerValue);
-        const lift::PeImage& ai = fx.m.agercImage();
+        LIFT_CHECK_EQ_U32(fx.mem.rd8(base), 'M');
+        LIFT_CHECK_EQ_U32(fx.mem.rd8(base + 1), 'Z');
+        LIFT_CHECK(fx.mem.committed(base, 0x400));
+        LIFT_CHECK(fx.mem.committed(base + kRsrcRva, 0x400));
+        LIFT_CHECK_EQ_U32(fx.mem.rd32(base + kRsrcRva + kMarker), kMarkerValue);
+        const lift::PeImage& ai = fx.agercImage();
         LIFT_CHECK(ai.sections.size() == 1);
         LIFT_CHECK(std::strcmp(ai.sections.front().name, ".rsrc") == 0);
-        LIFT_CHECK(std::memcmp(fx.m.mem().host(base + kRsrcRva), ai.bytes.data() + kRsrcRaw, 0x400) ==
+        LIFT_CHECK(std::memcmp(fx.mem.host(base + kRsrcRva), ai.bytes.data() + kRsrcRaw, 0x400) ==
                    0);
     }
 
@@ -324,12 +326,12 @@ int main() {
     // =====================================================================================
     {
         g_current_case = "handles-are-the-real-base";
-        lift::registerProcessShims(fx.m.shims());
-        lift::registerAgercShims(fx.m.shims());
-        lift::registerUser32ResourceShims(fx.m.shims());
-        lift::registerVersionShims(fx.m.shims());
+        lift::registerProcessShims(fx.shims);
+        lift::registerAgercShims(fx.shims);
+        lift::registerUser32ResourceShims(fx.shims);
+        lift::registerVersionShims(fx.shims);
 
-        const std::uint32_t base = fx.m.agercBase();
+        const std::uint32_t base = fx.agercBase();
         const std::uint32_t lib_ea = fx.use("LoadLibraryA");
         const std::uint32_t gmh_ea = fx.use("GetModuleHandleA");
         const std::uint32_t gpa_ea = fx.use("GetProcAddress");
@@ -343,7 +345,7 @@ int main() {
 
         // LoadLibraryA("AGERC.DLL") ⇒ 真实 base（并置 agerc_loaded）
         LIFT_CHECK_EQ_U32(fx.call(lib_ea, {mod_ea}), base);
-        LIFT_CHECK(fx.m.cpu().shim.agerc_loaded);
+        LIFT_CHECK(fx.cpu.shim.agerc_loaded);
 
         // GetModuleHandleA 用**同一个**句柄回答（全名 / 去 .dll 两种写法）
         LIFT_CHECK_EQ_U32(fx.call(gmh_ea, {mod_ea}), base);
@@ -352,7 +354,7 @@ int main() {
         // GetProcAddress(base, "_GetInstance@0") ⇒ stub thunk；call 它 ⇒ 同一个 base
         const std::uint32_t thunk = fx.call(gpa_ea, {base, proc_ea});
         LIFT_CHECK_NE_U32(thunk, 0u);
-        const lift::ShimDef* def = fx.m.shims().find("agerc", "_GetInstance@0");
+        const lift::ShimDef* def = fx.shims.find("agerc", "_GetInstance@0");
         LIFT_CHECK(def != nullptr);
         if (def) LIFT_CHECK_EQ_U32(thunk, def->stub_ea);
         LIFT_CHECK_EQ_U32(fx.call(thunk, {}), base);
@@ -383,28 +385,28 @@ int main() {
         const std::uint32_t size = fx.call(vsize_ea, {mod_ea, 0u});
         LIFT_CHECK_EQ_U32(size, kVersionBlobSize);
         // 引擎按 2×size 申请缓冲（0x48E66E），这里照做
-        const std::uint32_t block = fx.zeroData(static_cast<std::size_t>(size) * 2u);
+        const std::uint32_t block = fx.zero(static_cast<std::size_t>(size) * 2u);
         LIFT_CHECK_NE_U32(block, 0u);
         LIFT_CHECK_EQ_U32(fx.call(vinfo_ea, {mod_ea, 0u, size, block}), 1u);
 
         const std::uint32_t sub_ea = fx.cstr("\\StringFileInfo\\041103a4\\FileVersion");
-        const std::uint32_t ptr_out = fx.u32data(0);
-        const std::uint32_t len_out = fx.u32data(0);
+        const std::uint32_t ptr_out = fx.u32(0);
+        const std::uint32_t len_out = fx.u32(0);
         LIFT_CHECK_EQ_U32(fx.call(vquery_ea, {block, sub_ea, ptr_out, len_out}), 1u);
 
-        const std::uint32_t ptr = fx.m.mem().rd32(ptr_out);
-        const std::uint32_t len = fx.m.mem().rd32(len_out);
+        const std::uint32_t ptr = fx.mem.rd32(ptr_out);
+        const std::uint32_t len = fx.mem.rd32(len_out);
         LIFT_CHECK_NE_U32(ptr, 0u);
         // 真机口径：puLen = 含结尾 NUL 的**字节数**（"39.1.0.0" ⇒ 9）
         LIFT_CHECK_EQ_U32(len, 9u);
         // ★ 单字节串：相邻字节是 '3','9','.' …（UTF-16 那边第二个字节是 0 ⇒ 这两条会红）
-        LIFT_CHECK_EQ_U32(fx.m.mem().rd8(ptr + 0u), '3');
-        LIFT_CHECK_EQ_U32(fx.m.mem().rd8(ptr + 1u), '9');
-        LIFT_CHECK_EQ_U32(fx.m.mem().rd8(ptr + 2u), '.');
-        LIFT_CHECK_EQ_U32(fx.m.mem().rd8(ptr + 8u), 0u);
-        LIFT_CHECK(std::memcmp(fx.m.mem().host(ptr), "39.1.0.0", 9) == 0);
+        LIFT_CHECK_EQ_U32(fx.mem.rd8(ptr + 0u), '3');
+        LIFT_CHECK_EQ_U32(fx.mem.rd8(ptr + 1u), '9');
+        LIFT_CHECK_EQ_U32(fx.mem.rd8(ptr + 2u), '.');
+        LIFT_CHECK_EQ_U32(fx.mem.rd8(ptr + 8u), 0u);
+        LIFT_CHECK(std::memcmp(fx.mem.host(ptr), "39.1.0.0", 9) == 0);
         // 引擎实际判的量：`atoi` 截到第一个 ',' 再取整数 ⇒ 必须是 39（不是 3）
-        LIFT_CHECK_EQ_U32(atoiAt(fx.m.mem(), ptr), 39u);
+        LIFT_CHECK_EQ_U32(atoiAt(fx.mem, ptr), 39u);
     }
 
     // =====================================================================================
@@ -412,19 +414,21 @@ int main() {
     // =====================================================================================
     {
         g_current_case = "base-conflict-falls-back";
-        Fixture fx2;
+        // 占住 PE 的 ImageBase（`placeData` = 旧夹具 `placeCode` 的提交 + 写字节，
+        // ⛔ 本夹具没有 eip，所以"顺手设 eip"那一半没有对应面）。
+        Bare fx2;
         LIFT_CHECK(fx2.ok);
         std::string err;
         const std::uint8_t nop = 0x90;
-        LIFT_CHECK(fx2.m.placeCode(kImageBase, &nop, 1, &err));  // 占住 PE 的 ImageBase
-        LIFT_CHECK(fx2.m.loadAgercModule(pe.path(), &err));
+        LIFT_CHECK(fx2.placeData(kImageBase, &nop, 1));
+        LIFT_CHECK(fx2.loadAgercModule(pe.path(), &err));
         if (!err.empty()) std::printf("loadAgercModule(conflict) err = %s\n", err.c_str());
         // ★ 判据跟着**模型常量**走（唯一真源 `runtime/image.h` 的 `GuestLayout`），⛔ 不抄字面量：
         //   这条断言要守的是"冲突 ⇒ 用布局里那个 fallback base"，不是"它恰好等于某个数"。
-        const std::uint32_t fallback = fx2.m.layout().agerc_fallback_base;
-        LIFT_CHECK_EQ_U32(fx2.m.agercBase(), fallback);
-        LIFT_CHECK_EQ_U32(fx2.m.cpu().shim.agerc_base, fallback);
-        LIFT_CHECK_EQ_U32(fx2.m.mem().rd8(fallback), 'M');
+        const std::uint32_t fallback = fx2.layout.agerc_fallback_base;
+        LIFT_CHECK_EQ_U32(fx2.agercBase(), fallback);
+        LIFT_CHECK_EQ_U32(fx2.cpu.shim.agerc_base, fallback);
+        LIFT_CHECK_EQ_U32(fx2.mem.rd8(fallback), 'M');
     }
 
     // =====================================================================================
@@ -432,26 +436,26 @@ int main() {
     // =====================================================================================
     {
         g_current_case = "missing-file";
-        lift::Machine m;
+        Bare m;
         std::string err;
-        LIFT_CHECK(m.initBare(&err));
+        LIFT_CHECK(m.ok);
         LIFT_CHECK(!m.loadAgercModule(missingPath(), &err));
         LIFT_CHECK(!err.empty());
         LIFT_CHECK_EQ_U32(m.agercBase(), 0u);
-        LIFT_CHECK(m.cpu().shim.agerc_image == nullptr);
-        LIFT_CHECK_EQ_U32(m.cpu().shim.agerc_base, 0u);
+        LIFT_CHECK(m.cpu.shim.agerc_image == nullptr);
+        LIFT_CHECK_EQ_U32(m.cpu.shim.agerc_base, 0u);
     }
     {
         g_current_case = "loadlibrary-without-image";
-        Fixture fx3;
+        Bare fx3;
         LIFT_CHECK(fx3.ok);
-        lift::registerProcessShims(fx3.m.shims());
-        lift::registerAgercShims(fx3.m.shims());
+        lift::registerProcessShims(fx3.shims);
+        lift::registerAgercShims(fx3.shims);
         const std::uint32_t lib_ea = fx3.use("LoadLibraryA");
         LIFT_CHECK(lib_ea != 0);
         LIFT_CHECK_EQ_U32(fx3.call(lib_ea, {fx3.cstr("AGERC.DLL")}), 0u);
-        LIFT_CHECK_EQ_U32(fx3.m.cpu().shim.last_error, 126u);  // ERROR_MOD_NOT_FOUND
-        LIFT_CHECK(!fx3.m.cpu().shim.agerc_loaded);
+        LIFT_CHECK_EQ_U32(fx3.cpu.shim.last_error, 126u);  // ERROR_MOD_NOT_FOUND
+        LIFT_CHECK(!fx3.cpu.shim.agerc_loaded);
     }
 
     return finish("agerc-module");

@@ -2713,35 +2713,37 @@ const MUTATIONS = [
       '`peek-filter-keeps-messages` 的第二次 Peek(hwnd=B) 拿到 0、`peek-filter-range` 第一条断言拿到 0 ⇒ 当场红',
   },
 
-  // ── 归属判据 `HostServices::ownsCpu`：**恒真** = 只判 `host` 非空 ────────────────
+  // ── 归属判据 `HostServices::ownsCpu`：**产品调用点恒放行** = 只判 `host` 非空 ──────────
   //   故障形态（F1 修掉的那个**静默**缺陷）：`AudioEngine` 的 feeder 持一份 `X86` 的**整份拷贝**
   //   （`audio.cpp` 的 `audio_cpu_ = *cpu_`）⇒ `host` / `machine` 两个指针被一并复制 ⇒
   //   "`host != nullptr`" 对这份**非主线程的私有副本**同样成立。7 处 ddraw / d3d9 / pipeline / sprite
   //   判据里凡是没有第二道门的，就靠 `host->ownsCpu(cpu)` 挡住它；而 `SurfaceArena` / `GpuRaster`
   //   都**没有锁** ⇒ 放行 = 真数据竞争，且**静默**（不崩、不报、偶发错像素 / 堆结构损坏）。
   //   守卫：`apps/emulator-lift/tests/host_services_owns_cpu.cpp`（CTest `lift-host-services-owns-cpu`）：
-  //   ① 真 owner 的那份 cpu ⇒ `ownsCpu == true`；② `X86 copy = machine.cpu()` ⇒ `host` **非空**但
-  //   `ownsCpu(copy) == false`；③ 真实入口 `ddraw::createSurfaceState`（第一句就是 `requireMachine`）
-  //   对副本**拒绝**（返回 0）而对 owner 成功。
-  //   ★ 变异形态**必须吃掉参数**（`(void)cpu; return true;`）：`emulator-lift-runtime` 是 `/W4 /WX`，
-  //     裸 `return true;` 会因 `-Wunused-parameter` **编不过** ⇒ 那会被记成「不可判定（构建失败）」，
-  //     而不是「守卫红了」（实测：`error: unused parameter 'cpu' [-Werror,-Wunused-parameter]`）。
-  //   ⛔ 也不用 `if (false)`：`/W4 /WX` 的 C4127（条件恒真）同样让工具记「无法判定」。
+  //   ① 真 owner 的那份 cpu ⇒ `ownsCpu == true`；② `X86 copy = f.cpu`（= `audio.cpp` 的
+  //   `audio_cpu_ = *cpu_`）⇒ `host` **非空**但 `ownsCpu(copy) == false`；③ 真实入口
+  //   `ddraw::createSurfaceState`（第一句就是 `requireMachine`）对副本**拒绝**（返回 0）而对 owner 成功。
+  //   ★ 变异必须落在**产品调用点** `src/win32-obj/ddraw_surface.cpp`（`requireMachine` 的归属判据）：
+  //     P0b 2B-C（2026-12-10）起这条 CTest 已不链 `lift-session`、也不实例化 `Machine` ⇒ 变异
+  //     `interp/machine.h` 的 `Machine::ownsCpu` 连重建都不触发（`ninja -t deps` 的 `interp` 命中 0）
+  //     ⇒ 工具会记「❌ 守卫没红」。`Machine` 在批次 4 删除，这条变异点必须一直留在产品调用点。
+  //   ★ `from` 在 ddraw_surface.cpp 里**唯一命中**（另 3 个同形调用点分别在 d3d9 / d3d9_pipeline /
+  //     d3dx9_sprite，`file:` 已限定到 ddraw_surface.cpp）。
   //   ★ `buildDir` = `apps/emulator-lift/out`（§12.3「构建树只有一个」）。原先写的是 `out-g2`
   //     ——"本轮自己的构建目录"—— 那棵树**早就不存在**了 ⇒ 这条只会永远记「不可判定（其它）」，
   //     一次也证明不了"守卫会红"。
   {
-    file: 'apps/emulator-lift/src/interp/machine.h',
-    from: '    bool ownsCpu(const X86& cpu) const override { return &cpu_ == &cpu; }',
-    to: '    bool ownsCpu(const X86& cpu) const override { (void)cpu; return true; }  // 变异：恒真（副本也能过）',
+    file: 'apps/emulator-lift/src/win32-obj/ddraw_surface.cpp',
+    from: '    if (m == nullptr || !m->ownsCpu(cpu)) {',
+    to: '    if (m == nullptr) {  // 变异：去掉归属判据（副本也能过）',
     guard: 'ctest:lift-host-services-owns-cpu',
     ctest: 'lift-host-services-owns-cpu',
     buildDir: 'apps/emulator-lift/out',
     buildTarget: 'lift-host-services-owns-cpu',
     what:
-      '`Machine::ownsCpu` 恒真（归属判据退化成"只判 host 非空"）⇒ 音频 feeder 的私有 `X86` 副本也能过 ' +
-      '⇒ `lift-host-services-owns-cpu` 当场红：② 的两条 `ownsCpu(copy)` 失败 + ③ 的真实入口真的给副本' +
-      '建出了一块（返回非 0，而不是被拒的 0）',
+      '`requireMachine` 退化成只判 `host != nullptr`（归属判据被去掉）⇒ `createSurfaceState` 对音频 ' +
+      'feeder 的私有副本**真的建出一块 surface** ⇒ `lift-host-services-owns-cpu` 当场红：' +
+      '`:80` 期望 0 却拿到块地址（复审实测 0x00800008）+ `:81` 拒绝原因 why 为空',
   },
   // ---- S1/S3 性能修（2026-11-15）：桩 EA 解析 = 槽位索引表，**存 id 不存槽号** ----
   // ★ 为什么这条值得一条变异：`idForStub` 的返回值就是 `ShimRegistry::invokeById` 的键；把"槽号"

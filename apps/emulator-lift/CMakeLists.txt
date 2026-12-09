@@ -331,7 +331,7 @@ target_link_libraries(lift-control-snapshot PRIVATE amayui-runtime)
 add_test(NAME lift-control-snapshot COMMAND lift-control-snapshot)
 
 # ---- pure：`HostServices::ownsCpu` 的**归属**判据（"这份 X86 是谁的"）----# 判据见 tests/host_services_owns_cpu.cpp 的头注释：① 真 owner 的那份 cpu ⇒ true；
-# ② `X86 copy = machine.cpu()`（= `audio.cpp` 的 `audio_cpu_ = *cpu_`）⇒ `host` 非空
+# ② `X86 copy = f.cpu`（= `audio.cpp` 的 `audio_cpu_ = *cpu_`）⇒ `host` 非空
 # 但 `ownsCpu(copy) == false`；③ 真实入口 `ddraw::createSurfaceState`（第一句就是
 # `requireMachine(...)`）对副本**拒绝**、对 owner 成功。
 # 红了意味着：`ownsCpu` 退化成"只判 host 非空" ⇒ 音频 feeder 的私有 `X86` 副本能从**非主线程**
@@ -339,9 +339,10 @@ add_test(NAME lift-control-snapshot COMMAND lift-control-snapshot)
 # ★ **顶层无条件**注册 ⇒ pure 档（判据 = 注册位置，见 AGENTS.md §5）：`initBare()` 不载 PE、
 #   不读 LFS、不碰游戏安装。
 # ★ 用例名 = `lift-host-services-owns-cpu`：`tools/mutate-check.mjs` 的
-#   `ctest:lift-host-services-owns-cpu` 指向它（变异 = `Machine::ownsCpu` 恒真）。
+#   `ctest:lift-host-services-owns-cpu` 指向它（变异 = `ddraw_surface.cpp` 的 `requireMachine`
+#   去掉归属判据 ⇒ 副本也能过；⛔ 不再变异 `Machine::ownsCpu` —— 该 target 已不链 `lift-session`）。
 add_executable(lift-host-services-owns-cpu tests/host_services_owns_cpu.cpp)
-target_link_libraries(lift-host-services-owns-cpu PRIVATE lift-session)
+target_link_libraries(lift-host-services-owns-cpu PRIVATE amayui-runtime)
 add_test(NAME lift-host-services-owns-cpu COMMAND lift-host-services-owns-cpu)
 set_tests_properties(lift-host-services-owns-cpu PROPERTIES SKIP_RETURN_CODE 77)
 
@@ -791,7 +792,7 @@ set_tests_properties(pe-resource PROPERTIES
     ENVIRONMENT "LIFT_AGE_EXE=${AGE_SECTFIX_EXE}" SKIP_RETURN_CODE 77)
 
 add_executable(lift-agerc-module tests/agerc_module.cpp)
-target_link_libraries(lift-agerc-module PRIVATE lift-session)
+target_link_libraries(lift-agerc-module PRIVATE amayui-runtime)
 add_test(NAME agerc-module COMMAND lift-agerc-module)
 set_tests_properties(agerc-module PROPERTIES SKIP_RETURN_CODE 77)
 
@@ -902,7 +903,7 @@ add_test(NAME kernel32-time COMMAND lift-kernel32-time)
 # ★ 补的是"最常走的那条路"没有可再校验观察的缺口（审计单 REQ-01M6JFZ73GTZE9F6967RRSH6CE）；
 #   判据见 tests/shims_core.cpp 的文件头（每条至少两个断言，含宿主可见状态）。
 add_executable(lift-shims-core tests/shims_core.cpp)
-target_link_libraries(lift-shims-core PRIVATE lift-session)
+target_link_libraries(lift-shims-core PRIVATE amayui-runtime)
 add_test(NAME shims-core COMMAND lift-shims-core)
 
 # ---- pure：advapi32 注册表 no-op 的**参数校验**（API 合同，REQ-01M7ATN3WPB14TVZJWZXTPQW3V）----
@@ -927,7 +928,7 @@ add_test(NAME advapi32-registry COMMAND lift-advapi32-registry)
 
 # ---- 默认：执行源（拆壳件）的真实 PE 载入 ----
 add_executable(lift-loader tests/loader.cpp)
-target_link_libraries(lift-loader PRIVATE lift-session)
+target_link_libraries(lift-loader PRIVATE amayui-runtime)
 add_test(NAME loader COMMAND lift-loader)
 set_tests_properties(loader PROPERTIES
     ENVIRONMENT "LIFT_AGE_EXE=${AGE_SECTFIX_EXE};LIFT_AGE_LST=${AGE_LST}" SKIP_RETURN_CODE 77)
@@ -1252,7 +1253,7 @@ set_tests_properties(frame-dump-failure PROPERTIES SKIP_RETURN_CODE 77)
 # ★ Mock GpuRaster + 真 D3D9 设备夹具（⛔ 不碰 SDL / GPU / 游戏）。
 # ★ 顶层无条件注册 ⇒ pure 档（`AGENTS.md §12.4`）。
 add_executable(lift-present-readback tests/present_readback.cpp)
-target_link_libraries(lift-present-readback PRIVATE lift-session)
+target_link_libraries(lift-present-readback PRIVATE amayui-runtime)
 add_test(NAME present-readback COMMAND lift-present-readback)
 
 # =====================================================================================
