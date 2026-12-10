@@ -15,15 +15,20 @@ local_vars = { 20 0 2 3 0 1 }
 //   （`0x700600` 槽号 / `0x700601` dstX / `0x700602` dstY / `0x700603` 类型 / `0x700604` band）。
 // ★ ⛔ 本 BIN 里没有任何坐标算术：`0x1FB` 的 dst 直接就是 scratch 里的引擎 dst（§9 不重算投影）。
 //
-// ★★ 存在门（**槽号护栏之后、band 自增之前**）：读 `50ff9f[slot]`，`(flags & 0x2) == 0` ⇒ 该点位
-//   **已消耗 / 消失** ⇒ 直接 `exit`、不画面板。依据 `docs/03-emulator/scripts/FIELD.md` §④/§⑦：
-//   `3e2a0[b222][slot] >= 5111ac[type]`（採集 / 発掘刷新完）⇒ `SETOBJ` 不置 bit1 ⇒ `DRAWOBJ` 两态
-//   都不画（点消失）。`50ff9f` 是引擎**每渲染帧重建**的派生表 ⇒ 比 `14dd22` / `14dc8c`（持久输入）
-//   更接近"这个点现在还存不存在"，也正好是 `DRAWOBJ` 自己用的那张表。
-//   ⛔ 门必须在 band 自增之前：否则被消耗的点会白吃一个 band，后面存活面板的位置全错。
-//   ⚠ 只判 bit1（0x2）：bit0 是"画不画"，而本钩子只在 `DRAWOBJ` 已通过 bit0 的那条路上到达
-//   （`DRAWOBJ` #7 的 `and … 1` 不成立就整段跳过，到不了 `0x0C90`）⇒ 再要求 bit0 只会多一个
-//   "引擎 bit0=0 但点位仍活"的误杀面。bit2 是静态 / 动效的选择位，与存在与否无关。
+// ★★ 存在门（**槽号护栏之后、band 自增之前**）：读 `50ff9f[slot]`，`(flags & 6) != 6` ⇒ 该点位
+//   **已消耗 / 已消失** ⇒ 直接 `exit`、不画面板。两位各管一种"消失"（2026-12-10 实测，SAVE24）：
+//   · **bit1 = 0 ⇒ 已消耗**（採集 / 発掘刷新完）：`3e2a0[b222][slot] >= 5111ac[type]` ⇒ `SETOBJ`
+//     不置 bit1 ⇒ 两态都不画。实测 p10：`mapState=1`（= `5111ac[5]`）、`flags=0x1`。
+//   · **bit2 = 0 ⇒ 引擎此刻画不出这个点**（动效 alpha 被清零；`DRAWOBJ` #25/#26 的
+//     `and 50ff9f … 4` ⇒ `set-draw-color-alpha 0`）。**封鎖（ブロック）走的是这一位**：实测
+//     在 (545,460) 点掉一个漩涡（hint「魔物漩渦已封鎖！」）后，逐字段 diff 的**唯一**变化是
+//     `50ff9f[p9] 0x7 → 0x3`（bit1 仍是 1、`mapState` 仍是 0、`eb5c1` 仍是 0）⇒ 只判 bit1 不够。
+//   · **bit0 不判**：本钩子只在 `DRAWOBJ` #7 的 `and … 1` 已通过的那条路上到达（bit0=0 到不了 `0x0C90`）。
+//   ⇒ **判决：`0x7` = 还存在（画）；`0x3` / `0x1` 都 exit。** 2026-12-10 SAVE24 实测（点 (545,460)）：
+//     点击后 hint 段 `flags 0x7 → 0x3`（`mapState` 仍 0、`eb5c1` 仍 0）→ 关掉 hint（= 确认）`0x7 → 0x1`
+//     且 `mapState 0 → 1`（= `5111ac[5]`）⇒ 中间态与完成态都不该有面板。
+//   ⛔ 门必须在 band 自增之前：否则被消耗 / 已封鎖的点会白吃一个 band，后面存活面板的位置全错。
+//   ⚠ 本门只读 `50ff9f`（引擎每渲染帧重建的派生表，也是 `DRAWOBJ` 自己用的那张表）；⛔ 不写它。
 //
 // ---- 局部变量（`local_vars` = 20 0 2 3 0 1 ⇒ int / float / string / ptr / float-ptr / string-ptr）----
 //   int 0  band            1  bandY (= band*104)
@@ -45,11 +50,15 @@ local_vars = { 20 0 2 3 0 1 }
 //   · 标签 / 数字行：文本是 **`u"…"`（type 2，UTF-8 + Std face）**，`style = 0`，`int0/int1` 按出现顺序吃 `%d`。
 //   ⛔ 不再写引擎字体状态（字号 / 主色 / 副色三条已删），也不再做"整数 → 文本"的拼接。
 //
-//   ★ 五条的分布（2 行面板；`plugin-script-cmd-schema.test.mjs` 钉住条数 = 5）：
-//     ① 名字行 ×1（每个候选单位一行，≤ 3 行）；
-//     ② 合并行第一段 `u"%d / %d"`（x = 8）×1；
-//     ③ 合并行第二段（同一 y、x = x2）三选一 ×1：`, %d 回合后` / `, 本回合` / `, 已达上限`。
-//     ⇒ 第二、三行（旧 `出 %d / 上限 %d` + 下次行）现在在**同一行**：`1 / 10, 1 回合后`。
+//   ★ 面板的行序（**2026-12-10 用户口径**）：**line 0 = 回合信息行**，line 1..n = 候选单位名（≤ 3）。
+//     · line 0（y = bandY + 4）：`1 / 10, 1 回合后` —— 同一 y 上**两段** `cmd=0`；
+//     · line 1..n（y = bandY + 4 + line*18，line 从 **1** 起）：每个候选单位一行（旧名字行）；
+//     · 面板高仍 `h = (n + 1) * 18 + 8`（信息行 1 + 名字行 n）。
+//   ★ 五条的分布（`plugin-script-cmd-schema.test.mjs` 钉住条数 = 5）：
+//     ① 回合信息 第一段 `u"%d / %d"`（x = 8）×1；
+//     ② 回合信息 第二段（同一 y、x = x2）三选一 ×1：`, %d 回合后` / `, 本回合` / `, 已达上限`；
+//     ③ 名字行 ×1（`text` = type 14 字符串指针，≤ 3 行 ⇒ 同一指令、运行期画 n 次）。
+//     ⇒ 旧的第二、三行（`出 %d / 上限 %d` + 下次行）已合成**一行**：`1 / 10, 1 回合后`，且移到最上面。
 //     第二段自带 `", "` ⇒ 第一段与第二段之间不需要额外空格，只需要 x2 落在第一段的右边。
 //     ⛔ 不新增 `cmd`（`0x3F2` 的 ABI 不变 = 别的 `cmd` 会撞 handler 表 / schema 断言）。
 //
@@ -92,11 +101,13 @@ jcc (local-int 5) label_00000010 ffffffff
 gr (local-int 5) (local-int 6) 1f
 jcc (local-int 5) label_00000010 ffffffff
 
-// ---- 存在门：`50ff9f[slot]` 的 bit1（0x2）= 0 ⇒ 该点位已消耗 / 消失 ⇒ 不画面板 ----
-//   `and` 结果非 0 ⇒ 未用完 ⇒ 继续（`jcc`：cond != 0 ⇒ 落 `ffffffff` = 不跳）；
-//   结果 0 ⇒ 跳 `label_00000010`（exit）。★ 必须在 band 自增之前（见文件头）。
+// ---- 存在门：`50ff9f[slot]` 的 bit1（未消耗）+ bit2（引擎此刻画得出来）都要在 ----
+//   `(flags & 6) == 6` ⇒ 继续；否则 ⇒ exit（不画面板）。
+//   cond 直接取 `(flags & 6) == 6` 的 0/1（`eq`），`jcc` 非 0 落 `ffffffff` = 不跳。
+//   ★ 必须在 band 自增之前（见文件头）。
 lookup-array (local-ptr 0) (global-int 50ff9f) (local-int 6)
-and (local-int 5) (local-ptr 0) 2
+and (local-int 5) (local-ptr 0) 6
+eq (local-int 5) (local-int 5) 6
 jcc (local-int 5) ffffffff label_00000010
 
 // ---- band：**先取、再自增**（下一块面板用下一个 band；每批由 `0x0064` 的 plan 清 0）----
@@ -154,7 +165,7 @@ label_00000050
 
 // ============================================================================
 // 面板底色：h = (n + 1) * 18 + 8（n = 名字行数 ≤ 3 ⇒ h ≤ 80 < band 步长 104；
-//   面板 = n 行名字 + **一行**合并行 ⇒ 比旧的三行口径少一行）
+//   面板 = **一行**回合信息（line 0）+ n 行名字（line 1..n）⇒ 比旧的三行口径少一行）
 // ============================================================================
 add (local-int 11) (local-int 3) 1
 mul (local-int e) (local-int 11) 12
@@ -163,14 +174,16 @@ add (local-int e) (local-int e) 8
 i20b 29 0 (local-int 1) e0 (local-int e) 99 101820
 
 // ============================================================================
-// 第二遍：画名字行（一个候选名一行；y = bandY + 4 + line*18；x = 8）
+// 名字行（line = 1..n；一个候选名一行；y = bandY + 4 + line*18；x = 8）
+//   ★ 画序在信息行之前但**几何上不重叠**（line 0 在 y = bandY+4），纹理只是像素载体。
 // ============================================================================
-mov (local-int 12) 0
+mov (local-int 12) 1
 mov (local-int 2) 1
 label_00000060
 gr (local-int 5) (local-int 2) 1d
 jcc (local-int 5) label_00000080 ffffffff
-gre (local-int 5) (local-int 12) 3
+// line = 1..3（line 0 是回合信息行）⇒ 停在第 4 行
+gr (local-int 5) (local-int 12) 3
 jcc (local-int 5) label_00000080 ffffffff
 lookup-array (local-ptr 0) (global-int 14dd22) (local-int 2)
 mov (local-int 11) (local-ptr 0)
@@ -201,33 +214,34 @@ jmp label_00000060
 label_00000080
 
 // ============================================================================
-// 合并行：`<spawned> / <cap>, <状态>`（**同一 y** 上两段文本；旧"数量行 + 下次行"合成的）
+// 回合信息行（**line 0**，y = bandY + 4）：`<spawned> / <cap>, <状态>`
 //   · 第一段 `u"%d / %d"`：x = 8，`%d` 吃 int0 = spawned（`local-int 8`）/ int1 = cap（`local-int 9`）；
-//   · 第二段（同一 x 之外的 x2）：`, %d 回合后` / `, 本回合` / `, 已达上限` 三选一。
+//   · 第二段（同一 y、x = x2）：`, %d 回合后` / `, 本回合` / `, 已达上限` 三选一。
 //   ★ 两段都是 UTF-8（`u"…"`，type 2）+ style=0；第二段自带 `", "` ⇒ 不需要额外空格。
 // ============================================================================
 lookup-array (local-ptr 0) (global-int 56944) (local-int 6)
 mov (local-int 8) (local-ptr 0)
 lookup-array (local-ptr 0) (global-int 14d89a) (local-int 6)
 mov (local-int 9) (local-ptr 0)
-// y = bandY + 4 + n * 18（与旧数量行同一行）
-mul (local-int f) (local-int 3) 12
-add (local-int f) (local-int f) (local-int 1)
-add (local-int f) (local-int f) 4
-// x2 = 8 + 1d + 7 * (digits(spawned) + digits(cap))
-//   · `1d`（29）= 面板左沿 8 + 第一段里 `" / "` 三个 ASCII 字的宽度（3 × 7 = 21）；
-//     每个**数字**按 7 px 估算 —— 7 px/ASCII 是 `size = 15` 的实测 advance：
-//     旧面板 `出 3 / 上限 3` 的墨迹跨 67 px = 3 个 CJK（≈10.4 px/字）+ 约 5 个 ASCII 字宽（≈7 px/字）
-//     （读数：`.tmp/p2-204/save22/turn8.bmp` 面板 (790..1013, 90..151) 的逐行墨迹包围盒）。
-//   · 位数由下面的 `label_0000e000` 子程序数（⛔ 不用固定 x：cap 的位数会变，`10` 与 `3` 差 7 px）。
-//   · ⚠ 唯一的调节点 = `mul … 7` 那一条（字宽变化时只改这里；`1d` 里含 `" / "` 的 21）。
+// y = bandY + 4（**line 0**：信息行在最上面，名字行在它下面 line 1..n）
+add (local-int f) (local-int 1) 4
+// x2 = 29 + 9 * (digits(spawned) + digits(cap))
+//   · `27`（39）= 面板左沿 8 + 第一段里固定的 `" / "` 3 个字（3 × 9 = 27）+ **4 px 间隙**；
+//   · ASCII 字宽按 **9 px/字** —— 实测（`size = 15`；2026-12-10 SAVE24 帧
+//     `.tmp/save24-vortex/frames/frame-0113.bmp` 信息行逐列墨迹分段；面板左沿 490、文字 x = 8）：
+//     `"1 / 10"`（6 字）的墨迹跨 **≈ 56 px**（`1` 起 502 / `0` 止 552）⇒ 平均 ≈ 9.4 px/字
+//     （CJK = 15 px/字 = 1 em，同一行 `回合后` 的步进实测 15）；
+//     ⚠ 4 px 间隙是必须的：数字墨迹几乎顶满 advance，`x2` 正好等于宽度时逗号会压到最后一位数字上
+//     （实测 `1 / 1.01 回合后` 那个"点"就是压在 `0` 上的逗号）。
+//   · 位数由下面的 `label_0000e000` 子程序数（⛔ 不用固定 x：cap 的位数会变，`10` 与 `3` 差 9 px）。
+//   · ⚠ 唯一的两个调节点 = `mul … 9` 与 `add … 27`（`27` 里含 8 左沿 + 27 的 `" / "` + 4 间隙）。
 mov (local-int 11) 0
 mov (local-int 12) (local-int 8)
 call label_0000e000
 mov (local-int 12) (local-int 9)
 call label_0000e000
-mul (local-int 11) (local-int 11) 7
-add (local-int 11) (local-int 11) 1d
+mul (local-int 11) (local-int 11) 9
+add (local-int 11) (local-int 11) 27
 // ★ 第一段（UTF-8 type 2；style=0）
 plugin-op 0 29 8 (local-int f) f ffffff 0 (local-int 8) (local-int 9) u"%d / %d"
 

@@ -217,31 +217,41 @@ shim **自己实现**这两个解析器（⛔ 不调 `sub_41BF50` / `sub_41B640`
 文本**在纹理里**，所以"跟随目标 UI 元素的变换"由 `0x1FB` + 相机键带完成；⛔ 不做 D3D filter、⛔ 不改采样器。
 每批重注册（不是每帧重建）。
 
-**HUD 的全部文本调用点（名字 1 + 合并行第一段 1 + 合并行第二段三分支 3 = 五条；`plugin-op` 后第一个操作数
-恒为 `cmd`，下表全是 `cmd=0`；`f` = 15 px，`ffffff` = 白；面板 = n 行名字 + 一行合并行）**
+**HUD 的全部文本调用点（信息行第一段 1 + 信息行第二段三分支 3 + 名字行 1 = 五条；`plugin-op` 后第一个操作数
+恒为 `cmd`，下表全是 `cmd=0`；`f` = 15 px，`ffffff` = 白）**
+
+★ **行序（2026-12-10 用户口径）**：**line 0 = 回合信息行**（`1 / 10, 1 回合后`），line 1..n = 候选单位名（≤ 3）。
+`y = bandY + 4`（信息行）/ `bandY + 4 + line*18`（名字行，line 从 **1** 起）。
 
 | 行 | 指令 |
 |---|---|
-| 名字（CP932 → Amayui CN，`style=2`，x = 8） | `plugin-op 0 29 8 (local-int f) f ffffff 2 0 0 (local-string-ptr 0)` |
-| 合并行 第一段（`spawned / cap`，x = 8） | `plugin-op 0 29 8 (local-int f) f ffffff 0 (local-int 8) (local-int 9) u"%d / %d"` |
-| 合并行 第二段 · A（已达上限，x = x2） | `plugin-op 0 29 (local-int 11) (local-int f) f ffffff 0 0 0 u", 已达上限"` |
-| 合并行 第二段 · B（本回合，x = x2） | `plugin-op 0 29 (local-int 11) (local-int f) f ffffff 0 0 0 u", 本回合"` |
-| 合并行 第二段 · C（n 回合后，x = x2） | `plugin-op 0 29 (local-int 11) (local-int f) f ffffff 0 (local-int d) 0 u", %d 回合后"` |
+| 信息行 第一段（`spawned / cap`，x = 8，y = bandY+4） | `plugin-op 0 29 8 (local-int f) f ffffff 0 (local-int 8) (local-int 9) u"%d / %d"` |
+| 信息行 第二段 · A（已达上限，x = x2） | `plugin-op 0 29 (local-int 11) (local-int f) f ffffff 0 0 0 u", 已达上限"` |
+| 信息行 第二段 · B（本回合，x = x2） | `plugin-op 0 29 (local-int 11) (local-int f) f ffffff 0 0 0 u", 本回合"` |
+| 信息行 第二段 · C（n 回合后，x = x2） | `plugin-op 0 29 (local-int 11) (local-int f) f ffffff 0 (local-int d) 0 u", %d 回合后"` |
+| 名字（CP932 → Amayui CN，`style=2`，x = 8，line 1..n） | `plugin-op 0 29 8 (local-int f) f ffffff 2 0 0 (local-string-ptr 0)` |
 
-- **合并行**：第二段与第三段（旧 `出 %d / 上限 %d` + 下次行）合成**同一 y 的一行** —— `1 / 10, 1 回合后`。
+- **信息行**：旧"数量行 + 下次行"合成**同一 y 的一行** —— `1 / 10, 1 回合后`（且在最上面）。
   两段都在 x 方向上各自画一次 `cmd=0`（宿主 S1 只写墨迹、不擦除 ⇒ 同一条纹理上两段互不干扰）。
   第二段自带 `", "` ⇒ 不额外留空格。
-- **x2（第二段的 x）按位数估算**：`x2 = 8 + 29 + 7 * (digits(spawned) + digits(cap))`
-  （`29` = 左沿 8 + `" / "` 三个 ASCII 的 21；7 px/ASCII 是 `size = 15` 的**实测** advance —— 旧面板
-  `出 3 / 上限 3` 的墨迹跨 67 px = 3 个 CJK（≈10.4 px/字）+ 约 5 个 ASCII 字宽（≈7 px/字））。位数由 BIN 里的
-  `label_0000e000` 子程序数（`0x8F call` / `0x05 ret`，同帧）。⛔ 不用固定 x：`cap` 的位数会变。
-- **面板高**：`h = (n + 1) * 18 + 8`（n = 名字行数；少的那一行就是合并掉的那个）。`y = bandY + 4 + n * 18`。
+- **x2（第二段的 x）按位数估算**：`x2 = 0x27 + 9 * (digits(spawned) + digits(cap))`（= `39 + 9n`）。
+  `0x27`（39）= 左沿 8 + 第一段里 `" / "` 三个 ASCII 的 27（3 × 9）+ **4 px 间隙**。
+  `size = 15` 下 ASCII 的**实测**平均宽 ≈ **9.4 px/字**（2026-12-10 SAVE24 帧 `frame-0139`：面板左沿 490、
+  文字 x = 8 ⇒ `"1 / 10"` 的墨迹 502..552 ≈ 56 px / 6 字；同一行 CJK 步进 15 px = 1 em）。
+  位数由 BIN 里的 `label_0000e000` 子程序数（`0x8F call` / `0x05 ret`，同帧）。⛔ 不用固定 x：`cap` 的位数会变。
+  ⚠ 4 px 间隙是必须的：数字墨迹几乎顶满 advance，`x2` 正好等于宽度时逗号会压到最后一位数字上。
+- **面板高**：`h = (n + 1) * 18 + 8`（n = 名字行数；1 行信息 + n 行名字）。
 - **底色 alpha**：`i20b … 99 101820`（0x99/255 ≈ 60% 不透明 = **请求**）。alpha 是 `0x20B` 的**独立操作数**
   （颜色高 8 位置 1），文字墨迹由宿主写成 `0xFF` ⇒ 同一张纹理上是"半透明底 + 不透明字"。
+  ★ 2026-12-10 SAVE24 帧实测：面板内避开文字处 ≈(75,32,38)、紧邻外侧地形 ≈(140,35,47)、文字 `(255,255,255)`
+  ⇒ 按 `a*src+(1-a)*terrain` 反解 a ≈ 0.52(R)/0.60(B)（≈ 60%），字**不透明白**。
   ⚠ `0x20B` 的**像素结果**在 spec 里属残差（只规定"交给填充入口"）⇒ 这半透明不是逐像素合同，观感由视觉验收判。
   ⛔ 不用 `set-draw-color-alpha` 的整项透明度（那会连文字一起变淡）。
-- **存在门**：槽号护栏之后读 `50ff9f[slot]`，`(flags & 0x2) == 0`（该点位已消耗）⇒ `exit`、不画面板
-  （依据 `../03-emulator/scripts/FIELD.md` §④/§⑦；⛔ 不写 `50ff9f`）。
+- **存在门**：槽号护栏之后读 `50ff9f[slot]`，**`(flags & 6) == 6` 才画**，否则 `exit`（`and 6` / `eq 6` / `jcc`）。
+  · **bit1 = 0** ⇒ 该点位**已消耗**（`3e2a0[b222][slot] >= 5111ac[type]` ⇒ `SETOBJ` 不置 bit1）——实测 `flags=0x1`；
+  · **bit2 = 0** ⇒ 引擎此刻**画不出**它（动效 alpha 被清零）——**封鎖（ブロック）走这一位**：SAVE24 点 (545,460)
+    后 hint 段 `flags 0x7→0x3`（bit1 仍 1、`mapState` 仍 0），关掉 hint（确认）才 `0x7→0x1` + `mapState 0→1`。
+  ⇒ `0x7` = 还存在；`0x3` / `0x1` 都 `exit`。依据 `../03-emulator/scripts/FIELD.md` §④/§⑦；⛔ 不写 `50ff9f`。
 - 名字行保留 `lookup-array (local-string-ptr 0) (global-string 17ab6) (local-int 7)` 取记录地址——**type 14 直接可用**。
 - **删**：`i075/76/77`、`draw-string` 名字行、`set-string`/`concat` 与它们依赖的 `0x193` 数字转文本；`local-int f/8/9/d` 原样传。
 - **HUD 本轮只用 type 2 / type 14**；§3.2 的 int / float 物化是**通用解析器能力**，不是 HUD 合同（`u""` 占位留 1 B + U8HDR）。
