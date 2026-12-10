@@ -28,6 +28,7 @@
 #include "aot/aot_host.h"
 
 #include <algorithm>
+#include <cassert>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -37,7 +38,10 @@
 #include "aot/call_diag.h"    // 临时诊断：`LIFT_CALL_DIAG=1`（缺省零输出 / 每派发一次表查找判定）
 #include "core/lift_instrument.h"  // `LIFT_INSTRUMENT`：每派发 / 每 shim 仪器的编译期门
 #include "core/log.h"       // `--log-level`（缺省 warn）：闸 `probe` 这类启动细节
+#if LIFT_DEV_CONTROL
 #include "win32-obj/control.h"  // Control（PIMPL 门面：⛔ 不含 beast / nlohmann / guest 头）
+#endif
+#include "core/lift_dev_control.h"  // `LIFT_DEV_CONTROL`：块边界 dev 闸门的编译期开关（记录项 4）
 #include "core/fault_state.h"  // guest fault 现场（AOT 没有 Machine；只登记 / 清除，零周期输出）
 #include "core/guest_token.h"  // Phase-0 的 `arm()`（与解释器 `Machine::run` 同一个单例）
 #include "host/age_insn_profile.h"  // `--age-profile`：帧桶边界（缺省关 ⇒ 每帧一次 bool 判定）
@@ -257,6 +261,11 @@ AotHost::Pump AotHost::pumpSeh(AotRunResult& r) {
 // =====================================================================================
 AotRunResult AotHost::run(const AotRunOptions& opts) {
     AotRunResult r;
+#if !LIFT_DEV_CONTROL
+    // ★ 产品档：`--until` / `--max-insns` 的解析器不存在（未知参数 + exit 2）⇒ 这两格必须恒 0。
+    //   字段留在 `AotRunOptions` 里只是为了两种档的结构体形状相同（零成本）；⛔ 不要从别处写它们。
+    assert(opts.until_ea == 0 && opts.max_insns == 0);
+#endif
     // ★ S7（D53）：给生成代码的 `lift_dyn` 装上**唯一的派发表查找**（`aot/aot_dispatch.h` 的
     //   `lookup` = 与 trampoline 同一张表）⇒ 间接 `jmp` / `call reg|mem` 的尾调用能路由到目标。
     //   缺省 `nullptr` 时 `lift_dyn` 会**响亮停**（⛔ 不静默）；这里装上之后才允许跑生成代码。
@@ -470,6 +479,7 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
     };
     // ★ 控制层 **Present 闸门**（S2）：装一次，`present()` 在 sink / dump 之后回调它。
     //   位置只在 `present.cpp`（⛔ 不在这里另找时机）；没接控制层时不装 ⇒ `present()` 里一次判空。
+#if LIFT_DEV_CONTROL
     if (control_ != nullptr) {
         presenter_.setPresentGate(&AotHost::presentGateThunk, this);
         // ★ **冻结最后呈现帧的像素副本**（`REQ-01M7JAGEKMYWWQPMWGV01Y1FNQ`）：唯一产品调用点，
@@ -478,6 +488,7 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
         //   ⛔ `--dump-frame` 不走副本（它是"当场写"的独立对照）。
         presenter_.setFreezeFrame(true);
     }
+#endif
     // ★ 起点：`cpu_.eip` 已经是 PE entry（`prepare` 设的）。★ A′ 之后 lifted 侧现场**就是** `cpu_`
     //   （生成物入口的 `%st` 由 `%cpu` 派生，P1a 起连参数都不再传）⇒ 不再需要把任何 `LiftRegs`
     //   抄进 `cpu_`。
@@ -486,9 +497,11 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
     // ★ **AOT 产品臂不再有块边界宿主事件泵**（设计 v2 §3.1 / §4.1）：宿主事件只在
     //   Present 之后与消息读点（Peek/Wait/Get）观察；停因由 `noteHostStopIfRequested` 写进
     //   `cpu_`，收口拷进 `AotRunResult`。形状由 `tools/test/aot-boundary-shape.test.mjs` 钉住。
+#if LIFT_DEV_CONTROL
     // ★ 控制层**重停谓词**（`resume --for-*`）的轮询节流（与上面同一个 kCheckStride 口径）：
     //   `watching()` 是一次 atomic load；只有真的武装了谓词才读 `steady_clock` / `frameCount`。
     std::uint64_t next_control_check = 0;
+#endif
     // ★ P5：块边界**没有定时器块** —— P4 起 `timeSetEvent` / `timeKillEvent` 走 `WinmmTimerService`，
     //   回调在第二 guest 上下文里跑；主循环**没有**定时器表、不取宿主时钟判到期。
     //   形状由 `tools/test/aot-boundary-shape.test.mjs` 钉住（事件泵 / 定时器块都是禁用词）。
@@ -576,9 +589,13 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
     //   · 两个**一次性 latch**（④ recovery / ④' skip-logo）合成一个 bool：两者都是"命中一次就
     //     再也不看"的判据，中间没有能改它们的语句 ⇒ 一次 load 代替三次。
     const bool has_time_limit = opts.time_limit_sec > 0.0;
+#if LIFT_DEV_CONTROL
+    // ★ dev control（记录项 4）：`--until` / `--max-insns` 只在 ON 档存在；OFF 档解析器不认这两个参数
+    //   ⇒ `AotRunOptions` 的这两格恒 0（下面的 `devBoundaryAfterPump` 也整块不编）。
     const bool has_until = opts.until_ea != 0;
     const std::uint32_t until_ea = opts.until_ea;
     const std::uint64_t max_insns = opts.max_insns;
+#endif
     const bool* const stop_requested = opts.stop_requested;
     // ★ 停因来源 / code：热路径仍只读 `stop_requested`（一次 bool load）；这两格只在它成立后才读。
     const std::uint8_t* const stop_source = opts.stop_source;
@@ -592,6 +609,76 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
                      "[aot] ⚠ LIFT_CALL_DIAG=1 且音频未关（--audio off 才是计数口径）："
                      "音频 feeder 线程的 guest 调用不计入 ⇒ 本 run 的 call-diag 读数不可信\n");
     }
+    // =====================================================================================
+    // ★ 块边界**外**的 dev-control 判定（记录项 4 / `.tmp/cleanup/boundary-design.md` §2.2）：
+    //   控制层闸门 + `--until` / `--max-insns`。外提的理由：边界区间里只许有 guest 路由 /
+    //   profile / 停机观察，dev 类逻辑放在循环外的 lambda 里（文本上不在边界区间内）。
+    //   ★ 产品档（`kDevControl == false`）：两个 lambda 的体**整块不编**（`#if`）⇒ 不产生 `Control`
+    //     符号引用（`control_ws.cpp` 不进 target），边界上只剩一条恒假分支。
+    //   ★ ON 档的判定顺序 / 语义逐字不变：先「重停谓词」，再「置停标志」；`UntilEa`、`MaxInsns` 照旧。
+    // =====================================================================================
+    auto devBoundaryBeforePump = [&](std::uint32_t cur_ea) -> bool {
+#if LIFT_DEV_CONTROL
+        (void)cur_ea;
+        // ---- ⓪− 控制层闸门（`--control-root`；缺省 nullptr ⇒ 只有一次判空）----
+        //   ★ 位置 = 寄存器同步之后、合成 EA 泵之前（`design-review.md` §1 第 2 条的裁决）：
+        //     此刻 `cpu_` 已与 lifted 侧一致、`ea` = 本轮块入口、没有 in-flight shim。
+        //   ★ **只写一个数据槽的语义**：`serve()` 动宿主对象（时钟冻结 / `postQuit` / 置停标志），
+        //     唯一会改 guest 内存的是 `global-set`（主线程在这里写**一个** global 数据槽；⛔ 不写
+        //     `cpu_`）⇒ 返回后**不需要**反向同步；下一块从内存重新加载，写完立刻可见。
+        //     暂停对 guest 不可见（寄存器现场没被改）。
+        //   ★ 返回 true = 已置停（客户端 `quit` / idle / orphan）⇒ 立即收口，⛔ 不再进下一块。
+        //   ★ lift-opt #5：两次 `control_ != nullptr` 判空合并成一层（两次判空之间没有任何
+        //     能改 `control_` 的语句）⇒ 每派发省一次 load + 一次分支。判据与顺序逐字不变：
+        //     先「重停谓词」，再「置停标志」。
+        if (control_ != nullptr) {
+            if (control_->pending() || (control_->watching() && cpu_.insns >= next_control_check)) {
+                Control::Context gate_ctx;
+                gate_ctx.clock = &clock_;
+                gate_ctx.windows = &windows_;
+                gate_ctx.stop_requested = &control_stop_;
+                gate_ctx.paused_at = "block";
+                gate_ctx.host = this;
+                if (control_->serve(gate_ctx)) {
+                    r.reason = AotStop::Stopped;
+                    r.detail = "control: quit";
+                    cpu_.running = false;
+                    return true;
+                }
+                next_control_check = cpu_.insns + kCheckStride;
+            }
+            // ★ 置停可能发生在**上一个块边界之后**（Present 闸门里的 `quit` / idle / orphan）：
+            //   块边界读一次 bool（`control_ == nullptr` 时连这一读都不付）⇒ 立即收口，⛔ 不再进下一块。
+            if (control_stop_) {
+                r.reason = AotStop::Stopped;
+                r.detail = "control: quit";
+                cpu_.running = false;
+                return true;
+            }
+        }
+#else
+        (void)cur_ea;
+#endif
+        return false;
+    };
+    auto devBoundaryAfterPump = [&](std::uint32_t cur_ea) -> bool {
+#if LIFT_DEV_CONTROL
+        // ---- ③ `--until` / `--max-insns`（块边界；machine.cpp:1356-1363）----
+        //   ★ lift-opt #5：`until_ea` / `max_insns` 外提到循环外（`opts` 是 const 引用）。
+        if (has_until && cur_ea == until_ea) {
+            r.reason = AotStop::UntilEa;
+            return true;
+        }
+        if (max_insns != 0 && cpu_.insns >= max_insns) {
+            r.reason = AotStop::MaxInsns;
+            return true;
+        }
+#else
+        (void)cur_ea;
+#endif
+        return false;
+    };
+
     bool one_shot_pending = !recovery_bypass_checked_ || (skip_logo_ && !skip_logo_checked_);
 
     for (;;) {
@@ -637,41 +724,10 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
             }
         }
 
-        // ---- ⓪− 控制层闸门（`--control-root`；缺省 nullptr ⇒ 只有一次判空）----
-        //   ★ 位置 = 寄存器同步之后、合成 EA 泵之前（`design-review.md` §1 第 2 条的裁决）：
-        //     此刻 `cpu_` 已与 lifted 侧一致、`ea` = 本轮块入口、没有 in-flight shim。
-        //   ★ **只写一个数据槽的语义**：`serve()` 动宿主对象（时钟冻结 / `postQuit` / 置停标志），
-        //     唯一会改 guest 内存的是 `global-set`（主线程在这里写**一个** global 数据槽；⛔ 不写
-        //     `cpu_`）⇒ 返回后**不需要**反向同步；下一块从内存重新加载，写完立刻可见。
-        //     暂停对 guest 不可见（寄存器现场没被改）。
-        //   ★ 返回 true = 已置停（客户端 `quit` / idle / orphan）⇒ 立即收口，⛔ 不再进下一块。
-        //   ★ lift-opt #5：两次 `control_ != nullptr` 判空合并成一层（两次判空之间没有任何
-        //     能改 `control_` 的语句）⇒ 每派发省一次 load + 一次分支。判据与顺序逐字不变：
-        //     先「重停谓词」，再「置停标志」。
-        if (control_ != nullptr) {
-            if (control_->pending() || (control_->watching() && cpu_.insns >= next_control_check)) {
-                Control::Context gate_ctx;
-                gate_ctx.clock = &clock_;
-                gate_ctx.windows = &windows_;
-                gate_ctx.stop_requested = &control_stop_;
-                gate_ctx.paused_at = "block";
-                gate_ctx.host = this;
-                if (control_->serve(gate_ctx)) {
-                    r.reason = AotStop::Stopped;
-                    r.detail = "control: quit";
-                    cpu_.running = false;
-                    break;
-                }
-                next_control_check = cpu_.insns + kCheckStride;
-            }
-            // ★ 置停可能发生在**上一个块边界之后**（Present 闸门里的 `quit` / idle / orphan）：
-            //   块边界读一次 bool（`control_ == nullptr` 时连这一读都不付）⇒ 立即收口，⛔ 不再进下一块。
-            if (control_stop_) {
-                r.reason = AotStop::Stopped;
-                r.detail = "control: quit";
-                cpu_.running = false;
-                break;
-            }
+        // ---- ⓪− 控制层闸门（`--control-root`；判定在循环外的 `devBoundaryBeforePump`）----
+        //   ★ 产品档（`kDevControl == false`）这里是一条恒假分支 ⇒ 边界上没有 `Control` 符号引用。
+        if constexpr (lift::kDevControl) {
+            if (devBoundaryBeforePump(ea)) break;
         }
 
         // ---- ⓪ 外部停止请求（`--input-plan` 的 `quit`；`AotRunOptions::stop_requested`）----
@@ -741,15 +797,10 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
             continue;
         }
 
-        // ---- ③ `--until` / `--max-insns`（块边界；machine.cpp:1356-1363）----
-        //   ★ lift-opt #5：`until_ea` / `max_insns` 外提到循环外（`opts` 是 const 引用）。
-        if (has_until && ea == until_ea) {
-            r.reason = AotStop::UntilEa;
-            break;
-        }
-        if (max_insns != 0 && cpu_.insns >= max_insns) {
-            r.reason = AotStop::MaxInsns;
-            break;
+        // ---- ③ `--until` / `--max-insns`（判定在循环外的 `devBoundaryAfterPump`）----
+        //   ★ 产品档（`kDevControl == false`）这两个参数根本不存在 ⇒ 这里是一条恒假分支。
+        if constexpr (lift::kDevControl) {
+            if (devBoundaryAfterPump(ea)) break;
         }
 
         // ★ lift-opt #5：两个**一次性 latch** 合成一个 bool 门（`one_shot_pending`）。

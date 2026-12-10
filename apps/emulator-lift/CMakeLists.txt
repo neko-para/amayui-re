@@ -18,6 +18,19 @@ option(LIFT_INSTRUMENT
 #   ⛔ 不要改成某个 target 的 PUBLIC 定义。
 add_compile_definitions(LIFT_INSTRUMENT=$<BOOL:${LIFT_INSTRUMENT}>)
 
+# ★ **dev control：编译期开关，缺省 OFF**（记录项 4；产品 / 体验档不编这条命令面）。
+#   · ON  = dev / 验收档（三个 preset 显式 `-DLIFT_DEV_CONTROL=ON`）：`--until` / `--max-insns` /
+#           `--control-*` 的解析、`Control` 端点与块边界闸门都在。
+#   · OFF = 产品档：这些参数**根本不认识**（落到文件末尾的"未知参数" + exit 2，帮助里也不出现），
+#           `control_ws.cpp` / `control_input.cpp` 不进 target，块边界只留 guest 路由 + profile。
+#   ⛔ 缺省值**不按** `CMAKE_BUILD_TYPE` / `LIFT_INSTRUMENT` / `LIFT_BUILD_TESTS` 推：它就是 OFF。
+#   ★ 目录级（与 `LIFT_INSTRUMENT` 同一个落点）：`src/` 的 win32-obj 与 `core/lift_dev_control.h`
+#     必须看到**同一个值**，否则头里的 `kDevControl` 与源列表会各说一套。
+option(LIFT_DEV_CONTROL
+    "Compile dev-control surfaces (--until/--max-insns/--control-* + Control endpoint)"
+    OFF)
+add_compile_definitions(LIFT_DEV_CONTROL=$<BOOL:${LIFT_DEV_CONTROL}>)
+
 # ★ **D3D9 / D3DX9 逐调用日志：编译期开关，默认 OFF**（用户 2026-12-09 裁决）。
 #   · OFF = 产品二进制里**没有**这 279 个调用点（宏展开成 `(void)sizeof(discard(...))`：
 #     调用消失、实参不求值）；默认档的 `*Warn` / `*Trap` / 一次性 readout **不受影响**。
@@ -48,6 +61,16 @@ if(LIFT_BUILD_TESTS AND NOT LIFT_INSTRUMENT)
         "instrumentation (gap list / frame readouts / profile tables). "
         "To run tests pass -DLIFT_INSTRUMENT=ON; product/experience builds keep "
         "LIFT_INSTRUMENT=OFF and must not set LIFT_BUILD_TESTS=ON.")
+endif()
+# ★ 与上面同形的硬闸（记录项 4）：控制层三件套（endpoint / snapshot / globals）与
+#   `--until` / `--max-insns` 是 **dev 面** ⇒ 不编 dev control 的树里没有这些用例可跑。
+#   ⛔ 不要改成"测试里各自 skip"：那会让"没跑"与"跑绿了"在 ctest 输出里长得一样。
+if(LIFT_BUILD_TESTS AND NOT LIFT_DEV_CONTROL)
+    message(FATAL_ERROR
+        "LIFT_BUILD_TESTS=ON requires LIFT_DEV_CONTROL=ON: control-endpoint / control-snapshot / "
+        "control-globals / --until / --max-insns are dev surfaces. "
+        "To run tests pass -DLIFT_DEV_CONTROL=ON; product builds keep LIFT_DEV_CONTROL=OFF "
+        "and must not set LIFT_BUILD_TESTS=ON.")
 endif()
 
 # ★ **目录级** `/utf-8`：源码里有中日文注释 / 字面量；MSVC 默认按本地码页（中文 Windows = 936）

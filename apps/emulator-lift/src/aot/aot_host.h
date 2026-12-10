@@ -133,6 +133,9 @@ bool aotStopOk(AotStop r);
 constexpr std::uint32_t kSkipLogoFieldOffset = 0x0005EB5Cu;
 
 struct AotRunOptions {
+    // ★ `--until` / `--max-insns` 是 **dev control 面**（`LIFT_DEV_CONTROL=ON` 才有解析器；OFF 档
+    //   这两个参数是"未知参数" + exit 2）。字段留着 = 两种档结构体形状相同（零成本）；`run()` 在
+    //   OFF 档用 `assert` 钉住它们恒 0，⛔ 不要从别处写它们。
     std::uint32_t until_ea = 0;
     std::uint64_t max_insns = 0;     // 绝对值（与解释器同口径：`cpu.insns >= max`）
     std::uint32_t max_frames = 0;    // 0 = 不限；Present 计数达到即停

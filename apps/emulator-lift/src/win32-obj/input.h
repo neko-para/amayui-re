@@ -23,9 +23,12 @@
 #include <cstdint>
 #include <vector>
 
+#include "core/lift_dev_control.h"  // 先定 `LIFT_DEV_CONTROL`（缺省 0），下面的 `#if` 才有一份判据
 #include "win32-obj/host_window.h"
 #include "win32-obj/input_device.h"
+#if LIFT_DEV_CONTROL
 #include "win32-obj/control_input.h"
+#endif
 #include "core/read_point.h"  // ReadPointObserver（四个投递口的第二个接收者；C2a）
 
 namespace lift {
@@ -108,28 +111,36 @@ std::vector<LevelRef> dropOsLevels(WindowManager& wm, std::uint32_t time_ms);
 //   判据只用 `wm.onOwnerThread()`（只读，不计数、不打印）；真正的越线程误用仍由
 //   `WindowManager::checkMainThread` 抓（`--assert-guest-token` 判红）。
 // =====================================================================================
-inline void deliverLevel(WindowManager& wm, InputPoint point) {
-    if (!wm.onOwnerThread()) return;
+// ★ 控制层输入队列（`ControlInput::atPoint`）是 **dev control 面**：OFF 档 `control_input.cpp`
+//   不进 target ⇒ 这里必须整段不编，否则每个读点都会产生一个 Control 符号引用（链接不过）。
+//   `WindowManager::controlInput()` 在 OFF 档恒 `nullptr`（没人 `setControlInput`）。
+inline void deliverControlPoint(WindowManager& wm, InputPoint point) {
+#if LIFT_DEV_CONTROL
     ControlInput* input = wm.controlInput();
     if (input != nullptr) input->atPoint(wm, point);
+#else
+    (void)wm;
+    (void)point;
+#endif
+}
+inline void deliverLevel(WindowManager& wm, InputPoint point) {
+    if (!wm.onOwnerThread()) return;
+    deliverControlPoint(wm, point);
     if (ReadPointObserver* observer = wm.readPointObserver()) observer->onReadPoint(wm, point);
 }
 inline void deliverQueue(WindowManager& wm, InputPoint point) {
     if (!wm.onOwnerThread()) return;
-    ControlInput* input = wm.controlInput();
-    if (input != nullptr) input->atPoint(wm, point);
+    deliverControlPoint(wm, point);
     if (ReadPointObserver* observer = wm.readPointObserver()) observer->onReadPoint(wm, point);
 }
 inline void deliverWrite(WindowManager& wm, InputPoint point) {
     if (!wm.onOwnerThread()) return;
-    ControlInput* input = wm.controlInput();
-    if (input != nullptr) input->atPoint(wm, point);
+    deliverControlPoint(wm, point);
     if (ReadPointObserver* observer = wm.readPointObserver()) observer->onReadPoint(wm, point);
 }
 inline void deliverFileRead(WindowManager& wm, InputPoint point) {
     if (!wm.onOwnerThread()) return;
-    ControlInput* input = wm.controlInput();
-    if (input != nullptr) input->atPoint(wm, point);
+    deliverControlPoint(wm, point);
     if (ReadPointObserver* observer = wm.readPointObserver()) observer->onReadPoint(wm, point);
 }
 

@@ -37,7 +37,10 @@
 #include "aot/call_diag.h"        // 临时诊断：`LIFT_CALL_DIAG=1`（缺省零输出）
 #include "core/lift_instrument.h"  // `LIFT_INSTRUMENT`：`dispatch :` / 窗口 profile 的 OFF 档口径
 #include "host/clipboard.h"     // 剪贴板（切片 3：overlay 的 PROFILE 桥在 profile_end 里写）
+#if LIFT_DEV_CONTROL
 #include "win32-obj/control.h"       // 控制层 Present 闸门 / Context（轻头：⛔ 无 beast / nlohmann）
+#endif
+#include "core/lift_dev_control.h"   // `LIFT_DEV_CONTROL`：控制层闸门的编译期开关（记录项 4）
 #include "core/fault_state.h"   // guest fault 现场（AOT 没有 Machine ⇒ 本臂自己登记；见该头注）
 #include "core/guest_token.h"   // Phase-0（`arm()` 在 `AotHost::run`；这里只读）
 #include "win32-obj/input.h"         // S4：`controlOnResume` 的 `input::dropOsLevels`（暂停恢复收口）
@@ -1168,6 +1171,7 @@ void AotHost::printSlowFrames(std::FILE* out) const {
 //     `runtime/script_globals.h`）。⛔ 不改 `cpu_`、⛔ 不进执行循环。
 // =====================================================================================
 bool AotHost::presentGateThunk(void* user) {
+#if LIFT_DEV_CONTROL
     auto* self = static_cast<AotHost*>(user);
     Control* control = self->control_;
     if (control == nullptr) return false;
@@ -1181,6 +1185,12 @@ bool AotHost::presentGateThunk(void* user) {
     ctx.host = self;
     // 返回 true = 已置停（`quit` / idle / orphan）；块边界读 `control_stop_` 后收口。
     return control->serve(ctx);
+#else
+    // ★ 产品档没有 `Control` 符号可引用（`control_ws.cpp` 不进 target）⇒ 闸门恒 false。
+    //   函数本身保留是为了 `AotHost::presentGateThunk` 的声明两种档同形（调用点已被 `#if` 摘掉）。
+    (void)user;
+    return false;
+#endif
 }
 
 void AotHost::fillControlSnapshot(ControlSnapshot& out) {

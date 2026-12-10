@@ -148,6 +148,8 @@ lift_enable_warnings(ui)
 # `win32-obj`：guest 可见对象模型（窗口 / 消息 / 定时器 / D3D9 / DDraw / DShow / 输入状态机）。
 # ★ 输入与控制的"施加"函数要 `WindowManager`（本 target 的对象）⇒ 它们也归这里：
 #   `input*` / `control_input` / `pointer_core` / `control_ws` / `control_snapshot`。
+#   ★ `control_input` / `control_ws` 是 **dev control 面** ⇒ 只在 `LIFT_DEV_CONTROL=ON` 时进 target
+#     （见本块末尾的 `target_sources`）。`control_snapshot` 恒编（无 beast；值类型被宿主共用）。
 # =====================================================================================
 add_library(win32-obj STATIC
     win32-obj/host_window.cpp
@@ -156,10 +158,8 @@ add_library(win32-obj STATIC
     win32-obj/input.cpp
     win32-obj/input_device.cpp
     win32-obj/input_script.cpp
-    win32-obj/control_input.cpp
     win32-obj/pointer_core.cpp
     win32-obj/control_snapshot.cpp
-    win32-obj/control_ws.cpp
     win32-obj/d3d9.cpp
     win32-obj/d3d9_pipeline.cpp
     win32-obj/d3d9_gpu.cpp
@@ -194,6 +194,18 @@ if(APPLE)
 endif()
 target_compile_features(win32-obj PUBLIC cxx_std_20)
 lift_enable_warnings(win32-obj)
+
+# ★ dev control（记录项 4）：控制层源**只在 `LIFT_DEV_CONTROL=ON` 时进 target**。
+#   `control_ws.cpp` 是唯一带 beast / nlohmann 的 TU，`control_input.cpp` 是暂停态 click/move 的
+#   落地面；两者都只服务 `--control-root`。OFF 档产品里这条命令面不存在 ⇒ 整个 TU 不编，
+#   链接面自然没有 `Control` / `ControlInput` 符号（`input.h` 的 `atPoint` 调用也在 `#if` 内）。
+#   ★ `control_snapshot.cpp`（无 beast）留在上面：它的值类型是 `ControlHostSide` 的一部分，
+#     与端点是否编译无关。
+if(LIFT_DEV_CONTROL)
+    target_sources(win32-obj PRIVATE
+        win32-obj/control_input.cpp
+        win32-obj/control_ws.cpp)
+endif()
 
 # =====================================================================================
 # `win32-shim`：guest Win32 / D3D9 / DDraw / DSound / DShow / winmm 的接口层（`win32-shim/**`）。

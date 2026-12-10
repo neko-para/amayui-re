@@ -6,7 +6,9 @@
 //     ① 定位执行源（**照已退役解释器臂 `main.cpp` 的默认 / 环境变量口径**，⛔ 不自己编路径）；
 //     ② 调 `AotHost` 做平台 bring-up（映射 PE、建 guest 栈 / 堆 / TEB、装配宿主服务、注册并 bind shim）；
 //        —— 其中 `loadImage` **先核对构建期 pin**（D1：sha256 + entry），不一致 ⇒ 打印两个哈希 + exit 2；
-//     ③ 调 `AotHost::run` 跑到停机判据（`--max-frames` / `--max-insns` / `--until` / 停因）；
+//     ③ 调 `AotHost::run` 跑到停机判据（`--max-frames` / ·`--max-insns` / ·`--until` / 停因）；
+//        ·= 只在 `LIFT_DEV_CONTROL=ON` 的构建里存在（记录项 4；OFF 档是**未知参数** + exit 2，
+//        `--help` 里也不出现）。产品口径的停机面只有 `--max-frames` / `--time-limit` / guest 自己退出。
 //     ④ 打印读数与运行摘要，按 `ok()` 给退出码（0 / 2，与解释器臂同一口径）。
 //
 // ★ 为什么执行源要跟解释器臂同一套解析：读数（base / entry / 节表 / 导入数）必须与
@@ -34,14 +36,19 @@
 #include "plugin/plugin_search.h"    // S1：`--plugin <id|path>` 的**纯**解析器（id 只查两个白名单根）
 #include "host/bundle_manifest.h"  // 发行 bundle 清单（`<bundle>/manifest.json`）缺件硬错
 #include "win32-obj/capability.h"      // ★ 能力面（`caps=` 的**唯一真源**：与 hello 同一张表）
+#if LIFT_DEV_CONTROL
 #include "win32-obj/control.h"          // 控制层端点（`--control-root`；PIMPL，⛔ 不含 beast / nlohmann）
+#endif
+#include "core/lift_dev_control.h"  // `LIFT_DEV_CONTROL`：dev 命令面的编译期开关（记录项 4）
 #include "entry/experience_lock.h"  // `--user-run`：机器级体验锁（header-only；⛔ 不加 CMake 源文件）
 #include "core/guest_exit.h"       // guest 退出码 → 宿主退出码（与解释器臂**同一份**映射；纯头）
 #include "host/font.h"             // `--baseline-lift` / `--baseline-lift-by-size`（任何 FontEngine 之前）
 #include "host/age_insn_profile.h"  // `--age-profile`：逐 AGE 脚本指令 profile（缺省关）
 #include "host/host_cursor.h"      // `--cursor-warp` 的平台闸门（与解释器臂同一条判据）
 #include "core/host_encoding.h"
+#if LIFT_DEV_CONTROL
 #include "win32-obj/control_input.h"     // 控制层 `click` / `move` 的立即队列（guest 读点上施加）
+#endif
 #include "core/log.h"              // `--log-level`（缺省 warn；AOT 臂过去没有这个开关）
 #include "core/lift_instrument.h"  // `LIFT_INSTRUMENT=OFF` 档的 `--profile` 响亮拒绝 / 读数口径
 #include "core/memory.h"           // guest fault 的文本钩子（LIFT_FAULT_DUMP 等）
@@ -120,8 +127,7 @@ void usage(bool gui) {
         "  --vfs-cache-mb N        只读安装树内容缓存 MiB（缺省 256；0 = 关；需 --appdata）\n"
         "  --vfs-dir-index 0|1     安装树目录索引（缺省 1；需 --appdata）\n"
         "  --max-frames N          Present N 帧后停（缺省 0 = 不限）\n"
-        "  --max-insns N           guest 指令数上限（缺省 0 = 不限）\n"
-        "  --until EA              跑到 EA（块边界）后停（hex；缺省关）\n"
+        "%s"  // dev control：`--max-insns` / `--until`（OFF 档整段是空串 ⇒ 帮助里不出现）
         "  --time-limit SEC        墙钟上限（缺省 0 = 不限）\n"
         "  --skip-logo             把 T_Command + 0x5EB5C 写 0（一次性；缺省关）\n"
         "  --audio off|sdl         音频后端（缺省 off）\n"
@@ -147,13 +153,7 @@ void usage(bool gui) {
         "  --cli-config [path]     从 JSON 预置启动参数（CLI-only；缺省 <cwd>/amayui-cli.json）\n"
         "                          形状 {\"schema\":1,\"args\":[...]}；裸写 = 不跟路径；config args\n"
         "                          在显式 argv 之前展开 ⇒ 标量后写覆盖、--plugin 累积；⛔ GUI 不认\n"
-        "\n"
-        "★ 控制层（缺省不启动；需显式 --control-root）：\n"
-        "  --control-root <dir>      端点文件目录\n"
-        "  --control-port N          端口（缺省 0 = 系统分配）\n"
-        "  --control-idle-timeout S  暂停且无命令 S 秒后自行 quit（缺省 300）\n"
-        "  --control-orphan-timeout S  客户端断开且仍暂停 S 秒后自行 quit（缺省 10）\n"
-        "  --control-predicate-timeout S  resume --for-ms/--for frames 等不到谓词的超时秒数（缺省 30）\n"
+        "%s"  // dev control：`★ 控制层` 整段（OFF 档空串 ⇒ 帮助里不出现）
         "\n"
         "★ 呈现（缺省 headless）：\n"
         "  --present headless|window|auto   headless = 隐藏窗口；auto = 可见窗口打不开则隐藏\n"
@@ -188,7 +188,8 @@ void usage(bool gui) {
         "  LIFT_FAULT_DUMP=<spec>   guest fault 时 dump 内存（spec 见 docs/03-emulator/measurement.md）\n"
         "  LIFT_WATCH=<spec>        观察 guest / shim 写入（spec 见 docs/03-emulator/measurement.md）\n"
         "  --help                   这份说明\n",
-        lift::kAotSoundHelp, lift::kCursorWarpHelp);
+        lift::kDevControlRunLimitUsage, lift::kAotSoundHelp, lift::kDevControlEndpointUsage,
+        lift::kCursorWarpHelp);
 }
 
 // ★ 执行源定位**照抄**已退役解释器臂的四处顺序（--exe → env → 仓库内入库件 → 拒绝启动）。
@@ -594,7 +595,9 @@ int runApp(int argc, char** argv, const AppOptions& options) {
     //   本文件只做"解析 + 交给 sink + 打印"。两个 flag 落进**同一个** `ScaleSpec`（滤波器不是第二份真源）。
     lift::ScaleSpec scale_spec;
     std::string frame_dump;  // --dump-frame（guest 后缓冲 BMP；`cpu.shim.frame_dump`）
+#if LIFT_DEV_CONTROL
     // ★ 控制层（`--control-*`；缺省全不给 ⇒ 控制层**完全不启动**，默认档逐字节不变）。
+    //   ★ OFF 档这些**声明也不存在**（参数根本不认识）⇒ 不会留下"接受但静默忽略"的路径。
     std::string control_root;
     std::uint32_t control_port = 0;
     bool control_port_set = false;
@@ -604,6 +607,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
     bool control_idle_set = false;
     bool control_orphan_set = false;
     bool control_predicate_set = false;
+#endif
 
     for (std::size_t i = 1; i < args.size(); ++i) {
         const std::string& a = args[i];
@@ -699,7 +703,9 @@ int runApp(int argc, char** argv, const AppOptions& options) {
                 return 2;
             }
             run_opts.max_frames = static_cast<std::uint32_t>(n);
-        } else if (a == "--max-insns") {
+        }
+#if LIFT_DEV_CONTROL
+        else if (a == "--max-insns") {
             std::string v;
             if (!needValue("--max-insns", &v)) return 2;
             char* endp = nullptr;
@@ -716,7 +722,9 @@ int runApp(int argc, char** argv, const AppOptions& options) {
                 std::fprintf(stderr, "amayui-cli: --until 需要一个 hex EA：`%s`\n", v.c_str());
                 return 2;
             }
-        } else if (a == "--time-limit") {
+        }
+#endif
+        else if (a == "--time-limit") {
             std::string v;
             if (!needValue("--time-limit", &v)) return 2;
             char* endp = nullptr;
@@ -910,7 +918,9 @@ int runApp(int argc, char** argv, const AppOptions& options) {
         } else if (a == "--present") {
             if (!needValue("--present", &present_mode)) return 2;
             present_set = true;
-        } else if (a == "--control-root") {
+        }
+#if LIFT_DEV_CONTROL
+        else if (a == "--control-root") {
             if (!needValue("--control-root", &control_root)) return 2;
         } else if (a == "--control-port") {
             std::string v;
@@ -958,7 +968,9 @@ int runApp(int argc, char** argv, const AppOptions& options) {
             }
             control_predicate_s = d;
             control_predicate_set = true;
-        } else if (a == "--present-driver") {
+        }
+#endif
+        else if (a == "--present-driver") {
             if (!needValue("--present-driver", &present_driver)) return 2;
             present_driver_set = true;
         } else if (a == "--present-vsync") {
@@ -1355,9 +1367,11 @@ int runApp(int argc, char** argv, const AppOptions& options) {
         return 2;
     }
 
+#if LIFT_DEV_CONTROL
     // ---- 控制层参数校验：`--control-*` 只要给了一个就必须有 `--control-root` ----
     //   ★ 缺省（一个都不给）⇒ 控制层**完全不启动** ⇒ 默认档逐字节不变（判据 1）。
     //   ⛔ 不静默忽略 `--control-port`：那会让人以为在控制、其实端点没起来。
+    //   ★ OFF 档整块不存在（`--control-*` 在解析循环里就是未知参数）。
     const bool control_any = !control_root.empty() || control_port_set || control_idle_set ||
                              control_orphan_set || control_predicate_set;
     if (control_any && control_root.empty()) {
@@ -1366,6 +1380,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
                      "--control-predicate-timeout 需要同时给 --control-root <dir>\n");
         return 2;
     }
+#endif
 
     // =====================================================================================
     // `--plugin`（C2a）：互斥 + `--plugin-param` 的消费者检查
@@ -1373,12 +1388,14 @@ int runApp(int argc, char** argv, const AppOptions& options) {
     //     否则用户会先看到一整屏 readout 再看到拒绝（测绘 §3.1 第 4 条 / D-C2-2）。
     // =====================================================================================
     if (!plugin_specs.empty()) {
+#if LIFT_DEV_CONTROL
         if (control_any) {
             std::fprintf(stderr,
                          "amayui-cli: --plugin 与 --control-root 互斥（控制层的 click/move 也走"
                          "输入写预算；C4 统一控制面之后再放开）⇒ exit 2\n");
             return 2;
         }
+#endif
         // ★ S3：`--ui` 已从 CLI 面删除（⇒ 未知参数 exit 2）；这里只剩插件自己的语义。
     } else if (plugin_param_count > 0) {
         // ★ F6：`--plugin-param` 是给插件的 ⇒ 没有 `--plugin` 时它**没有消费者**。
@@ -1844,6 +1861,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
     //   ★ **回调边界**（闸门 ②′）：帧线是**拉取** `presenter.frameCount()`（Present 完成计数）
     //     ⇒ 抬起必须在按下之后跨过一个完整 guest 回调。⛔ 缺了这条线 = 抬起永不放行
     //     （`frames` 恒 0），所以装配点必须同时 `setFrameSource` + `requireCallbackBoundary`。
+#if LIFT_DEV_CONTROL
     lift::ControlInput control_input;
     if (control_any) {
         // ★ 暂停补偿：守卫钟 = 宿主单调毫秒 − 累计暂停毫秒（暂停不该把兜底窗口走掉）。
@@ -1852,6 +1870,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
         control_input.requireCallbackBoundary();
         host.cpu().windows->setControlInput(&control_input);
     }
+#endif
 
     // ---- ③''' `--plugin` 装配（C2a / 多插件）：编译 + 沙箱 → guest 内存 → 读点观察者 → 停止请求 ----
     //   ★ 位置与控制层输入队列的装配同一处（`init()` / `prepare()` 之后、`run()` 之前）：
@@ -2246,6 +2265,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
     //     （⛔ 不由 `--present` 推：`auto` 会静默回落隐藏窗 —— `design-review.md` §2-2）。
     //   ★ 监听失败 ⇒ **exit 2 + 点名端口**（判据 12）；⛔ 不静默换端口、⛔ 不降级成"没有控制层"。
     // =====================================================================================
+#if LIFT_DEV_CONTROL
     lift::Control control;
     bool control_started = false;
     if (control_any) {
@@ -2279,6 +2299,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
             control_orphan_s, control_predicate_s, control_caps.c_str());
         std::fflush(stdout);
     }
+#endif
 
     // ---- ⑥ 执行 ----
     // ★ `--age-profile`（缺省关）：开档在 run **之前**（第一帧的墙钟从这一刻算起，与
@@ -2303,6 +2324,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
     //   那会让"端点已消失"这句话晚于摘要出去，人就会读到假象）。
     //   `bye.reason` = run 的停机原因（⛔ 不等于命令名；`requested_by` 另有一格区分 client/idle/orphan）
     //   `bye` 先于摘要 ⇒ 判据 14 的"bye 先于摘要"。
+#if LIFT_DEV_CONTROL
     host.setControl(nullptr);
     if (control_started) {
         // ★ `bye` 两个字段各管一件事（父级裁决）：`reason` = run 为什么结束（窗口类停机用
@@ -2312,10 +2334,13 @@ int runApp(int argc, char** argv, const AppOptions& options) {
         const char* requested_by = r.host_stop_reason == "window-closed" ? "client" : nullptr;
         control.shutdown(run_reason, requested_by);
     }
+#endif
     // ---- ⑥' 控制层输入队列收口：**跑结束前必须抬**（否则下一次 run 会看到"按钮一直按着"）----
     //   `releaseAll()` 抬起待办的按钮 + 把 Program 的电平交还 OS；不是 step、不推进入口。
     //   ★ 控制会话**不按会话收口**（没有 `closeSessionIfDone`）：所有权保持到这一句。
+#if LIFT_DEV_CONTROL
     if (control_any) control_input.releaseAll(*host.cpu().windows);
+#endif
     // ---- ⑥'` `--plugin` 收口：**一次性** readout（⛔ 不周期；§12.8 第 3 条）----
     //   ★ 顺序：先摘读点观察者（run 之后⛔ 不再有读点回调），再释放本 owner 的武装 / 输入状态，
     //     最后打一行。`releaseOwner` 只抬本 owner 的（⛔ 不 `releaseProgram` 全抬）。
