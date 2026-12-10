@@ -188,13 +188,11 @@ int main() {
         openAt(w, 0);
         lift::PresentBreakdown pb;
         pb.readback_ns = 1'000'000;
-        pb.hash_ns = 200'000;
         pb.sink_ns = 300'000;
         w.notePresent(pb);
         w.notePresent(pb, 2);  // 一次 shim 里 2 帧（拆分只有最后一帧 ⇒ 只增计数）
         LIFT_CHECK(w.present_calls == 3);
         LIFT_CHECK(w.present_readback_ns == 2'000'000);
-        LIFT_CHECK(w.present_hash_ns == 400'000);
         LIFT_CHECK(w.present_sink_ns == 600'000);
     }
 

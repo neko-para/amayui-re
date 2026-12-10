@@ -3158,8 +3158,8 @@ const UiFrameInfo* topRenderFrame(const std::vector<UiFrameInfo>& frames) {
 // d.ts `FrameInfo` = `{ index, script, pos?, hash?, presented? }`：
 //   · `index` ↔ 宿主槽号（`UiFrameInfo::slot`；README 的"index"就是玩家的槽号）；
 //   · `pos` **只有**宿主给了值才装（非 top 帧没有执行点 ⇒ 缺键，⛔ 不拿 0 冒充）；
-//   · `hash` / `presented` 在 runtime 里**没有源**（唯一实现是宿主的 `Presenter::lastHash`）
-//     ⇒ **不安装**（C2 不编 0 / false；d.ts 保留可选声明 —— C4 的策略同 `read.frameHash`）。
+//   · `hash` / `presented` 在 runtime 里**永远没有源**（宿主的逐帧整帧 hash 已删，2026-12-10）
+//     ⇒ **不安装**（不编 0 / false；d.ts 保留可选声明；`read.frameHash` 同一条负合同）。
 Value makeRenderFrameObject(JSContext* ctx, const UiFrameInfo& frame) {
     Value obj = qjs::newObject(ctx);
     if (obj.isException()) return obj;

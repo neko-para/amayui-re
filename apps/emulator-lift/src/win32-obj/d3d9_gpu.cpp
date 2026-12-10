@@ -1618,7 +1618,7 @@ public:
     //     · **`dirty_ = true`** —— 本单最承重的一行。arm 之后 target 就"可能 != guest"，
     //       clear-only 的 flush（`if (had_draws) dirty_ = true` 不执行）之后也必须继续脏，
     //       否则 `!rasterDirty()` 的三条路径把**旧 guest** 上传回去盖掉清色（静默），
-    //       并且所有诊断点（dump / freeze / sampler / frameStats / lastHash）读到旧帧。
+    //       并且所有诊断点（dump / freeze / frameStats）读到旧帧。
     void rasterRequestColorClear(std::uint32_t bgra8_pixel) override {
         if (gpuTraceEnabled()) {
             std::fprintf(stderr, "[gpu-color] arm=clear seq=%llu queue=%zu pixel=0x%08X target=%p\n",

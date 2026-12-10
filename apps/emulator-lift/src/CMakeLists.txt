@@ -95,7 +95,6 @@ add_library(host STATIC
     host/video/mpeg1_layer1.cpp
     host/budget.cpp
     host/present.cpp
-    host/screen_sample.cpp
     host/frame_blit.cpp
     host/cursor_map.cpp
     host/window_scale.cpp
@@ -284,7 +283,6 @@ add_library(aot STATIC
     aot/exec_fpu.cpp
     aot/exec_string.cpp
     aot/fpu_bridge.cpp
-    aot/memcpy_diag.cpp
     aot/window_prof.cpp
     aot/frame_bucket.cpp
     aot/window_profile.cpp)

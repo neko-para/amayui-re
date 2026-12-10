@@ -12,7 +12,7 @@
  *    所以删掉它不该改变任何行为；反过来，一旦它被谁加回来（或加了第二条装配路径），
  *    同一份 `--appdata` / 同一份 pin 下的读数就不再代表"构建期 lift 出来的代码"。
  * ② **逐帧 `[frame] n=… hash=…`**：每次 Present 一行，缺省档 300 帧 = 300 行（占默认 stdout 的 78%）。
- *    它是画面序列读数（"在动 / 卡住"），不是判据；末帧 hash 另有一份（摘要 `present : … lastHash=`）。
+ *    它是画面序列读数（"在动 / 卡住"），不是判据；逐帧整帧 hash 已删（2026-12-10），行只有帧号。
  *    它的正确形态是 **opt-in**（`--frame-log`，或既有的 `--profile` 档顺带保留 —— 那是存档的可比面）。
  *
  * ## 它守不了什么（诚实边界）
@@ -111,7 +111,7 @@ test('① AOT 臂里不许再出现 override 机制的标识符（第三份语�
   );
 });
 
-test('② 逐帧 `[frame]` 必须在 `frame_log`（或 `prof_.on`）的条件里 —— 缺省档 0 行', () => {
+test('② 逐帧 `[frame]` 必须在 `frame_log_on` 的条件里 —— 缺省档 0 行', () => {
   const text = read(AOT_RUN);
   const lines = text.split('\n');
   const prints = [];
@@ -124,8 +124,8 @@ test('② 逐帧 `[frame]` 必须在 `frame_log`（或 `prof_.on`）的条件里
   for (const i of prints) {
     const window = lines.slice(Math.max(0, i - 2), i + 1).join('\n');
     assert.ok(
-      /frame_log|prof_\.on/.test(window),
-      `aot_run.cpp:${i + 1}：这条逐帧 \`[frame]\` printf 不在 frame_log / prof_.on 的条件里\n` +
+      /frame_log_on/.test(window),
+      `aot_run.cpp:${i + 1}：这条逐帧 \`[frame]\` printf 不在 frame_log_on 的条件里\n` +
         `  ⇒ 缺省档会每 Present 打一行（300 帧 = 300 行）。闸门要写成紧邻的 \`if (frame_log_on) {\`。\n` +
         `  附近源码：\n${window}`,
     );

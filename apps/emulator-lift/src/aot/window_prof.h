@@ -111,7 +111,6 @@ struct AotWindowProf {
     // ---- present 子桶（ns 累计；直接来自 `presentBreakdown()`，零额外成本）----
     std::uint64_t present_calls = 0;
     std::uint64_t present_readback_ns = 0;
-    std::uint64_t present_hash_ns = 0;
     std::uint64_t present_freeze_ns = 0;
     std::uint64_t present_sink_ns = 0;
     std::uint64_t present_stats_ns = 0;
@@ -182,7 +181,6 @@ struct AotWindowProf {
     void notePresent(const PresentBreakdown& pb, std::uint64_t n = 1) {
         present_calls += n;
         present_readback_ns += pb.readback_ns;
-        present_hash_ns += pb.hash_ns;
         present_freeze_ns += pb.freeze_ns;
         present_sink_ns += pb.sink_ns;
         present_stats_ns += pb.stats_ns;

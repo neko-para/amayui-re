@@ -227,7 +227,7 @@ std::uint32_t releaseDC(X86& cpu, std::uint32_t hdc, std::string* why);
 std::uint32_t surfaceLockCount(X86& cpu, const SurfaceInfo& s);
 
 // ---- 呈现 ----
-// 把 primary 交给 HeadlessPresenter（frameCount++ / lastHash 更新）；返回 HRESULT。
+// 把 primary 交给 HeadlessPresenter（frameCount++）；返回 HRESULT。
 std::uint32_t flip(X86& cpu, const SurfaceInfo& s, std::uint32_t back_surface, std::uint32_t flags,
                    std::string* why);
 

@@ -58,7 +58,6 @@ struct ControlSnapshot {
     std::uint64_t state_seq = 0;
     std::uint64_t insns = 0;
     std::uint64_t frame = 0;         // `HeadlessPresenter::frameCount()`
-    std::uint64_t last_hash = 0;     // `HeadlessPresenter::lastHash()`
     std::string present;             // "visible" | "hidden"（`windowHidden()` 的同一判据）
     std::uint64_t guest_ms = 0;
     std::uint64_t paused_total_ms = 0;  // **已结算**暂停毫秒（见头注）
@@ -75,9 +74,10 @@ struct ControlScreenshot {
     std::string path;
     std::uint64_t bytes = 0;
     std::uint64_t frame = 0;
-    // 语义 = **写出的这份字节仍等于 presenter 记录的那一帧**（`last_surface_hash_`），与暂停无关。
-    // ★ 冻结路径下**恒 true** ⇒ 它只回答"冻结有没有生效"，⛔ 不能当"图对不对"的判据
-    //   （判内容要判非全黑 / 与同帧 `--dump-frame` 对照）。
+    // 语义 = **写出的这份字节就是 Present 当场冻结的那一帧**（⛔ 不再算 hash；字段名是历史包袱）：
+    // 冻结路径恒 true / 退回写现场 false，与暂停无关。
+    // ★ 它只回答"冻结有没有生效"，⛔ 不能当"图对不对"的判据（判内容要判非全黑 /
+    //   与同帧 `--dump-frame` 对照）。
     bool hash_still_matches = false;
     const char* source = "guest-backbuffer";
 };

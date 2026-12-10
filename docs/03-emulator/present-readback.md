@@ -1,4 +1,9 @@
-# Present 每帧整幅回读 · Phase A（按需回读 + 诊断 opt-in + 惰性 `lastHash`）
+# Present 每帧整幅回读 · Phase A（按需回读 + 诊断 opt-in）
+
+★ **2026-12-10**：逐帧整帧 hash 已整块删除（`lastHash` / `setFrameHash` / `captureLastFrameHash` /
+摘要 `present : … lastHash=` / `sample.screen.last_hash` / `[frame] hash=` / profile 的 `hash` 桶 /
+`FrameSampler`）。`--frame-log` 保留，行退化为 `[frame] n=<帧号>`。本文件里带日期的 A/B 与 Phase B
+读数是**历史读数**（当时的口径），⛔ 不要按当前二进制复现它们。
 
 **口径（⛔ 不是 DX9 语义）**："guest 后缓冲在帧边界权威"是**我们的模型**（Phase B 才动它）。
 真 DX9 的后缓冲内容在 GPU，CPU 读回只有 `GetRenderTargetData` / lockable back buffer 的 `LockRect`
@@ -11,11 +16,11 @@
 - **要 guest 像素**（Present 当场回读）：
   - `SdlWindow::submitFrame` 的 renderer 回退路径（`SDL_UpdateTexture(arena.pixels)`，`present_sdl.cpp`）；
   - `HeadlessPresenter::present` 的 `--dump-frame` 分支（`present.cpp`）；
-  - `--frame-log` / `--profile` / `FrameSampler`（`setFrameHash` / `sampler_`，`present.cpp` / `aot_run.cpp`）；
   - 控制层 freeze（`--control-root`；`freezePresentedFrame`，`present.cpp`）；
   - `--log-level info` 的 frameStats（`d3d9::present`，`d3d9.cpp`）。
 - **不要**：GPU 直出（target 才是最新；`SdlWindow::submitDirect`）、overlay / UI / 插件 /
-  `--present-screenshot`（读窗口 / target，不读 guest）、`present-tail` / `lastHash` 的缺省摘要（收口补算一次）。
+  `--present-screenshot`（读窗口 / target，不读 guest）、`--frame-log` 的缺省档（2026-12-10 起它
+  ⛔ 不再强制回读）。
 - 7 个**显式**读点（`GetRenderTargetData` / `LockRect` / `UpdateSurface` / `LoadSurfaceFromSurface` /
   纹理 `LockRect` / `SetRenderTarget` 旧目标 / `Clear`）与 `Clear`→`rasterFlush` 的屏障**一字未改**（Phase B）。
 - 叠层 / UI / 插件 / 截图**不读** guest 的硬证据：`src/ui/**` 对 `arena` 零引用；直出叠层只画 swapchain
@@ -27,13 +32,11 @@
   `!(impl_ && direct_present && direct != nullptr)`（三个条件：直出真的建起来了才不要 guest 字节）；
   `d3d9::present` 内联 needs 谓词：`sink 要 || dump || presenter.wantsGuestPixels() || frameStats`。
   无消费者 ⇒ 只 `rasterFlush`（不下载、不等 fence）⇒ `materialized=false`。
-- **dump 拒写旧帧**：`materialized=false` 时 `present()` 不写盘、`dumpFailures++` + 一次 warn；
-  退回路径的 `dumpLastFrame` 没有 "Present 时 recorded hash" 时 `hash_still_matches=false`（⛔ 不拿现算值冒充）。
-- **惰性 `lastHash`**：`0 = 本帧没算`。`captureLastFrameHash()` 只在收口（1 次/run）与控制层
-  `sample`/`screenshot` 时补算；冻结副本优先；无副本时只在 `gpu->rasterTargetBase() ==
-  last_arena_->pixels(last_surface_)` 时 `rasterSyncToGuest` 补一次（**会写 guest 后缓冲**，已接受），
-  不匹配/失败 ⇒ `hashFailures++` + 一次 warn + `lastHash()` 保持 0。
-- `LIFT_PRESENT_EAGER=1` = 回退开关（强制每帧回读 + 每帧 hash）；缺省不设、不进 `--help`。
+- **dump 拒写旧帧**：`materialized=false` 时 `present()` 不写盘、`dumpFailures++` + 一次 warn。
+- **`hash_still_matches`（字段名是历史包袱，控制协议仍在用）**：⛔ 不再算任何 hash，只答
+  "写的是不是 Present 当场冻结的那一帧" —— 冻结路径（`freeze_ && frozen_valid_`）⇒ `true`
+  （构造保证）；退回写现场 ⇒ `false`。控制层生产路径恒开 freeze ⇒ 可观测值不变。
+- `LIFT_PRESENT_EAGER=1` = 回退开关（强制每帧回读）；缺省不设、不进 `--help`。
 - 守卫：CTest `present-readback`（pure，Mock `GpuRaster` + 真 D3D9 设备夹具），判据见
   `apps/emulator-lift/tests/present_readback.cpp` 头注释；变异条目见 `tools/mutate-check.mjs`。
 
@@ -56,7 +59,7 @@
 
 差 −1.7%（逐对 −0.15 / −0.91 / +0.12）⇒ **低于本机 5% 分辨力，不宣称收益**。两臂 `frames=600`、
 `stop @ eip=00498AE4`、`region : arena in_use=… peak=… surfaces=…`、`table … misses=` 逐位相同
-（`lookups` 每轮抖动、`lastHash` 每轮不同 ⇒ 都不是指纹，`AGENTS.md §12.6`）。
+（`lookups` 每轮抖动 ⇒ 不是指纹，`AGENTS.md §12.6`；读数里的 `lastHash` 一项已于 2026-12-10 删除）。
 
 - base 臂按 `git checkout 7f108ac` + 同一 preset **重建**；⛔ 不必保留 19 MB 的 exe 副本（库外临时文件）。
   Phase B 的 A/B 若还要 base，先核对新构建的 `stop @ eip` / `frames` 与本表两臂一致。
@@ -130,12 +133,16 @@ $env:LIFT_GPU_SUBMITS="1"
 | before + `--frame-log` | 602 | 0 | 600 | 602 | 4 |
 | after + `--frame-log` | 603 | 0 | 600 | 4 | 4 |
 
+★ 这两行是**历史读数**：2026-12-10 起 `--frame-log` 不再强制每帧回读（它只打 `[frame] n=<帧号>`）
+⇒ 当前二进制上"`--frame-log` 档 `rb_present=600`"不会再出现。
+
 - **归因闭合**：600 帧里 599 次整幅下载来自 `Clear`，另 2 次来自换 target（`targets=4`）⇒"只改
   `Clear`"这条路吃到绝大部分（这也是走 A 路而不是 per-target 镜像的读数依据）。
 - `upload=` 602 → 4：`Clear` 不再写 guest ⇒ `dirty_` 跨帧为真 ⇒ `rasterSyncFromGuest` 不再每帧把
   旧 guest 传回去。
-- `--frame-log` 档每帧仍然读一次（`rb_present=600`）：诊断档**照旧拿得到本帧像素**，只是归因从
-  `Clear` 换成了 `Present`（Phase A 那段"成本从 Present 迁到 `Clear`"的反向）。
+- `--frame-log` 档每帧仍然读一次（`rb_present=600`，**历史读数**）：当时诊断档照旧拿得到本帧像素，
+  只是归因从 `Clear` 换成了 `Present`（Phase A 那段"成本从 Present 迁到 `Clear`"的反向）。
+  2026-12-10 起 `--frame-log` 不再请求 guest 像素，这一行只作为历史。
 - **语义指纹**（600 帧同场景，两臂）：`exit=5`、`frames=600`、`stop @ eip=00498AE4`、
   `region : arena in_use=89340944 peak=119683880 surfaces=181 heap_blocks=7888`、`table misses=0`
   逐位相同。⚠ `insns` 两轮差 9–13%、`synthetic : 续延=` 30→29：`save05-move` 是 **real-time**
@@ -145,7 +152,8 @@ $env:LIFT_GPU_SUBMITS="1"
   不是 pre-Phase-B 二进制——那个构建已被覆盖；且 E 臂的 `Clear` 仍走 Phase B）。命令 = 上面那条
   **去掉 `--max-frames` 与 `--frame-log`**：带 `--max-frames 600` 会在配方 `wait 20000` 处 exit 5
   （`pending=51`）且**没有** `[profile-window]` 行；带 `--frame-log` 会让缺省臂也每帧回读
-  （实测两臂 `readback` 1055.8 vs 1045.8 ms / 161 帧）⇒ 那是空比较。
+  （实测两臂 `readback` 1055.8 vs 1045.8 ms / 161 帧）⇒ 那是空比较。★ 2026-12-10 起
+  `--frame-log` 不再强制回读，这个"空比较"的前提消失。
   - 窗口墙钟 7494 / 7515 / 7509 → 7487 / 7507 / 7495 ms（逐对 −0.09 / −0.11 / −0.19%，中位 **−0.11%**）
     ⇒ **只有本机分辨力的 1/50，不可分辨**。
   - `Present` 子桶 **8.28 → 4.88 ms/帧**（差 3.40 = 回读 ~2.4 + hash ~0.93，折窗宽 ~7.3%）⇒ 成本确实
@@ -161,9 +169,9 @@ $env:LIFT_GPU_SUBMITS="1"
   真要做就 per-target 镜像 + 让"RT 当纹理采样"直接绑 GPU target（另开单，按需）。
 - **rect `Clear`（`Count != 0`）保持材质化**：仍整幅下载 + CPU 填色。本引擎在 SAVE05 窗口里是否真用
   rect `Clear` 仍是 `<待核>`（`clear-shape` 统计**没做**，要开单才做；本单只把它列进需求单的 `## 未做`）。
-- **诊断点**：`--dump-frame` / `freeze` / `frameStats` / `lastHash` 都经 `materialized` 闸门；
-  `FrameSampler`（`present.cpp`）是唯一不看 `materialized` 的点，但它在 `wantsGuestPixels()` 里
-  （`present.h`）⇒ needs 谓词必先回读，Phase B 之后仍拿到本帧字节。⇒ 本阶段**未改**诊断点：
-  根因是 `dirty_`，已由"arm ⇒ dirty"修掉；若将来新增不看 `materialized` 的消费者，那条要重审。
+- **诊断点**：`--dump-frame` / `freeze` / `frameStats` 都经 `materialized` 闸门，且都在
+  `wantsGuestPixels()` / needs 谓词里 ⇒ 必先回读，Phase B 之后仍拿到本帧字节。⇒ 本阶段**未改**
+  诊断点：根因是 `dirty_`，已由"arm ⇒ dirty"修掉；若将来新增不看 `materialized` 的消费者，那条要重审。
+  （`FrameSampler` 已于 2026-12-10 随逐帧整帧 hash 一起删除。）
 - `downloadInto` 仍是**唯一**把 `dirty_` 置假的下载路径（`rasterPrepare` / `rasterSyncFromGuest` /
   `rasterDiscardTarget` 各自在别的语义下置假，语义未变）。

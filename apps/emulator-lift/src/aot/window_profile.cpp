@@ -89,9 +89,8 @@ void WindowProfiler::snapshotShims(const ShimRegistry& shims) {
 void WindowProfiler::snapshotPresent() {
     const PresentBreakdown& pb = presentBreakdown();
     present_at_begin_[0] = pb.readback_ns;
-    present_at_begin_[1] = pb.hash_ns;
-    present_at_begin_[2] = pb.stats_ns;
-    present_at_begin_[3] = pb.sink_ns;
+    present_at_begin_[1] = pb.stats_ns;
+    present_at_begin_[2] = pb.sink_ns;
 }
 
 void WindowProfiler::finishShims(const ShimRegistry& shims) {
@@ -112,9 +111,8 @@ void WindowProfiler::finishPresent() {
     const PresentBreakdown& pb = presentBreakdown();
     auto delta = [](std::uint64_t now, std::uint64_t before) { return now > before ? now - before : 0ull; };
     gpu_readback_ns_ = delta(pb.readback_ns, present_at_begin_[0]);
-    gpu_hash_ns_ = delta(pb.hash_ns, present_at_begin_[1]);
-    gpu_stats_ns_ = delta(pb.stats_ns, present_at_begin_[2]);
-    gpu_sink_ns_ = delta(pb.sink_ns, present_at_begin_[3]);
+    gpu_stats_ns_ = delta(pb.stats_ns, present_at_begin_[1]);
+    gpu_sink_ns_ = delta(pb.sink_ns, present_at_begin_[2]);
 }
 
 bool WindowProfiler::takeReport(const std::function<std::uint32_t(std::uint32_t)>& fn_key,
@@ -270,7 +268,6 @@ bool WindowProfiler::takeReport(const std::function<std::uint32_t(std::uint32_t)
     });
     // Present 次数由 AOT 侧打印时补（只有它认得出 `com!IDirect3DDevice9::Present`）
     r.gpu_readback_ns = gpu_readback_ns_;
-    r.gpu_hash_ns = gpu_hash_ns_;
     r.gpu_stats_ns = gpu_stats_ns_;
     r.gpu_sink_ns = gpu_sink_ns_;
 

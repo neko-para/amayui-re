@@ -142,15 +142,15 @@ std::uint64_t hashPixels(const GuestSurface& desc, const std::uint8_t* p) {
 }
 
 std::uint64_t SurfaceArena::hash(const GuestSurface& s) const {
-    // ★ 全帧像素指纹（Present 的 `hash=` / DDraw Flip / `--dump-frame` 判据都用它）。
-    //   判据不变：**确定性 · 内容敏感（改 1 字节就变）· 非 0**；同内容同值、跨机同值。
+    // ★ 全帧像素指纹（诊断 / 测试的**确定性**判据用；⛔ 与 Present 无关 —— 逐帧整帧 hash 已删，
+    //   2026-12-10）。判据不变：**确定性 · 内容敏感（改 1 字节就变）· 非 0**；同内容同值、跨机同值。
     //   实现要点（常数优化，不改语义）：
     //     · 按 8 字节字读（小端假设：本线三个目标平台 x64/arm64 都是小端）；
     //     · 长度先混进去（否则"末尾补零"与"不加"会撞成同一个值）；
     //     · 末尾做一次 finalizer（乘法 + 异或右移），让高位也参与 —— 旧实现是逐字节 FNV，
     //       在没有 finalizer 时低位雪崩很好、高位很差。
     //   ⛔ 不要拿它当"顺序无关"的集合哈希：它有位置语义（同一帧、同一字节序才可比）。
-    //   本体只有一份（`hashPixels`）⇒ 冻结副本可以用**同一个函数**在副本字节上重算。
+    //   本体只有一份（`hashPixels`）。
     return hashPixels(s, pixels(s));
 }
 

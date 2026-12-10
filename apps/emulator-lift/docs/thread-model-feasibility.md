@@ -90,7 +90,7 @@
 | R9 | `SurfaceArena` | `surfaces_`（`std::map`）、`lock_count`（`surface.h:34,68`） | Lock/Unlock 计数错 ⇒ `texture`/`surface` 被当没锁而改写 |
 | R10 | 进程级单例 | `g_active`（`machine.cpp:25`）、`g_memory` + `g_hook`（`memory.cpp:37-38`）、`presentBreakdown()`（`present.cpp:19-22`）、`g_gpu_coverage`（`d3d9_pipeline.cpp:57`）、`next_texture_serial`（`d3d9.cpp:777`，函数内 `static`）、`logConfig()`（`log.h:52-55`） | fault 报告读**主线程**的寄存器（`machine.cpp:57-70` ⇒ 线程 2 崩了会打印线程 1 的现场）；`next_texture_serial` 是 `++` 无保护 ⇒ 纹理身份撞号；`logV` 是 6 次 `fputs`+`vfprintf`（`log.h:140-154`）⇒ **一行日志被另一线程插进来** |
 | R11 | `Vfs` / 文件句柄 | `vfs.cpp` 的打开表 + 影子复制 + 临时文件名序号 | 两个线程同时 `CreateFileA` ⇒ 序号/表项竞争；影子 copy-up 半写 |
-| R12 | 呈现链路 | `present.h:7` 的单线程契约、`HeadlessPresenter::frame_count_`/`last_hash_`（`present.h:81-88`） | 任何线程 Present ⇒ 帧号/hash 账本竞争；SDL 事件泵必须主线程 |
+| R12 | 呈现链路 | `present.h` 的单线程契约、`HeadlessPresenter::frame_count_`（逐帧整帧 hash 已删 2026-12-10） | 任何线程 Present ⇒ 帧号账本竞争；SDL 事件泵必须主线程 |
 
 > ⚠ **最容易被低估的一条是 R2 + R3**：它们不是"数据偶尔错"，而是**指针生死**问题（`Block*` / `ShimDef*`）。这类错误在 x86 上通常表现为随机崩溃，在 arm64 上可能表现为"跑通一次、下次不通"——正是"没有稳定可重现"的来源。
 

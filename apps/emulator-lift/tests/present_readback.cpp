@@ -1,24 +1,19 @@
 // emulator-lift · Present 的**按需回读**（`[present-readback]` Phase A）
 //
 // 判据（红了意味着什么）：`d3d9::present` 的 needs 谓词（"这一帧有没有消费者要 guest 后缓冲的 CPU
-//   字节"）接线漏了一个消费者 ⇒ 静默旧帧 / 旧 hash / dump 写旧帧。⛔ 不抽纯函数（R5：风险面是接线），
+//   字节"）接线漏了一个消费者 ⇒ 静默旧帧 / dump 写旧帧。⛔ 不抽纯函数（R5：风险面是接线），
 //   所以这里用 **Mock GpuRaster + 真 D3D9 设备夹具**走 `d3d9::present` 的真分派。
+//   ★ 逐帧整帧 hash 已删（2026-12-10）：本用例不再断言任何宿主 hash，只守 needs 接线。
 //
-//   · `present-readback/gate-no-consumer`：无 sink / 无 dump / 无 frame-hash ⇒ **不下载**
-//     （`sync==0 && flush==1`），`lastHash()==0`（显式未算，⛔ 不是旧值）。
+//   · `present-readback/gate-no-consumer`：无 sink / 无 dump / 无 freeze ⇒ **不下载**
+//     （`sync==0 && flush==1`）。
 //     改动前红：老代码无条件 `rasterSyncToGuest` ⇒ `sync==1`。
 //   · `present-readback/gate-dump-fresh`：`cpu.shim.frame_dump` 非空 ⇒ `sync==1`，且 BMP 像素是
 //     **本帧**的 sentinel（= 先材质化再写盘）。needs 谓词漏 `dump_path` ⇒ BMP 不存在 / 是旧字节 ⇒ 红。
 //   · `present-readback/dump-refuses-stale`：`present(..., materialized=false)` + dump ⇒ `dumpFailures()`
 //     计数、**不产生文件**（⛔ 不静默写旧帧）。改动前红：今天会写出旧字节。
-//   · `present-readback/last-hash-pending`：跳过回读后 `lastHash()==0`；`captureLastFrameHash` 补算后
-//     == sentinel 那一帧的 hash。+ `capture-target-mismatch`：镜像 target-base 不匹配 ⇒ `hashFailures()`
-//     +1、`lastHash()==0`、⛔ 不往 arena 写。
-//   · `present-readback/readback-failure-no-hash`（复审 W1）：`rasterSyncToGuest` 返回 false ⇒
-//     `lastHash()==0`、`hasFrameHash()==false`（⛔ 不拿旧字节算 hash；收口会重试）；要 dump 时也拒写、
-//     **不产生 BMP**。修前红：旧字节 hash 被记成 `hash_valid_`。
-//   · `present-readback/dump-last-frame-no-recorded`（复审 W4）：退回路径没有 Present 时 recorded hash ⇒
-//     `hash_still_matches==false`，`hashFailures()` 每次 +1，但 warn **只一次**。
+//   · `present-readback/readback-failure-refuses-dump`（复审 W1）：`rasterSyncToGuest` 返回 false ⇒
+//     guest 那块不是这一帧；要 dump 时**拒写、不产生 BMP**（⛔ 不静默写旧帧）。
 //   · `present-readback/gate-sink`：`PresentSink::needsGuestPixels()==false` ⇒ sync 0；`true` ⇒ sync 1
 //     （renderer 回退路径的接线）。
 //   · ★ Phase B（`REQ-01M7W2FR9EJEMG2QDMZNG6N7WV`，全幅 `Clear` 走 GPU 侧 color clear）：
@@ -39,12 +34,6 @@
 #include <memory>
 #include <string>
 #include <vector>
-
-#if defined(_WIN32)
-#include <io.h>  // _dup / _dup2 / _fileno / _close / _write（stderr 捕获用）
-#else
-#include <unistd.h>  // dup / dup2 / fileno / close / write
-#endif
 
 #include "check.h"
 #include "fake_x86.h"
@@ -150,93 +139,6 @@ public:
     }
     bool needsGuestPixels() const override { return needs; }
 };
-
-// ---------------------------------------------------------------------------------------
-// stderr 捕获（跨平台 dup/dup2）：数"只第一次 warn"（形状照 tests/d3dx9_effect.cpp 的 StderrTee）。
-//   ★ 用完把捕获内容**回写**真 stderr ⇒ 断言失败时的现场不会丢。
-// ---------------------------------------------------------------------------------------
-class StderrCapture {
-public:
-#if defined(_WIN32)
-    using FdT = int;
-    static FdT dupFd(int fd) { return _dup(fd); }
-    static int dup2Fd(int from, int to) { return _dup2(from, to); }
-    static int filenoOf(std::FILE* f) { return _fileno(f); }
-    static void closeFd(FdT fd) { _close(fd); }
-    static int writeFd(FdT fd, const void* buf, unsigned n) { return _write(fd, buf, n); }
-#else
-    using FdT = int;
-    static FdT dupFd(int fd) { return ::dup(fd); }
-    static int dup2Fd(int from, int to) { return ::dup2(from, to); }
-    static int filenoOf(std::FILE* f) { return ::fileno(f); }
-    static void closeFd(FdT fd) { ::close(fd); }
-    static int writeFd(FdT fd, const void* buf, unsigned n) {
-        return static_cast<int>(::write(fd, buf, n));
-    }
-#endif
-
-    bool begin() {
-        tmp_ = std::tmpfile();
-        if (tmp_ == nullptr) return false;
-        std::fflush(stderr);
-        saved_ = dupFd(2);
-        if (saved_ < 0) {
-            std::fclose(tmp_);
-            tmp_ = nullptr;
-            return false;
-        }
-        if (dup2Fd(filenoOf(tmp_), 2) < 0) {
-            closeFd(saved_);
-            saved_ = -1;
-            std::fclose(tmp_);
-            tmp_ = nullptr;
-            return false;
-        }
-        active_ = true;
-        return true;
-    }
-
-    std::string finish() {
-        std::string log;
-        if (!active_) return log;
-        std::fflush(stderr);
-        std::fseek(tmp_, 0, SEEK_END);
-        const long size = std::ftell(tmp_);
-        if (size > 0) {
-            std::fseek(tmp_, 0, SEEK_SET);
-            std::vector<char> chunk(static_cast<std::size_t>(size));
-            const std::size_t got = std::fread(chunk.data(), 1, chunk.size(), tmp_);
-            log.assign(chunk.data(), got);
-            std::size_t off = 0;
-            while (off < got) {  // 回写真 stderr（现场不丢）
-                const int n = writeFd(saved_, chunk.data() + off, static_cast<unsigned>(got - off));
-                if (n <= 0) break;
-                off += static_cast<std::size_t>(n);
-            }
-        }
-        dup2Fd(saved_, 2);
-        closeFd(saved_);
-        saved_ = -1;
-        active_ = false;
-        std::fclose(tmp_);
-        tmp_ = nullptr;
-        return log;
-    }
-
-private:
-    std::FILE* tmp_ = nullptr;
-    FdT saved_ = -1;
-    bool active_ = false;
-};
-
-std::size_t countOccurrences(const std::string& hay, const std::string& needle) {
-    if (needle.empty()) return 0;
-    std::size_t n = 0;
-    for (std::size_t pos = hay.find(needle); pos != std::string::npos; pos = hay.find(needle, pos + needle.size())) {
-        ++n;
-    }
-    return n;
-}
 
 // ---------------------------------------------------------------------------------------
 // guest 侧的 COM 调用（旧形状 `mov eax,[vtbl]; push args…; push obj; call [eax+off]; ret`）：
@@ -347,9 +249,7 @@ void caseNoConsumer() {
     LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(x.mock.sync_count), 0u);   // ⛔ 没有整幅回读
     LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(x.mock.flush_count), 1u);  // 队列真的落了 target
     LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(x.f.presenter().frameCount()), 1u);
-    LIFT_CHECK(x.f.presenter().lastHash() == 0);  // 未算（⛔ 不是旧 hash）
-    std::printf("[gate-no-consumer] sync=%d flush=%d lastHash=0x%llX\n", x.mock.sync_count, x.mock.flush_count,
-                static_cast<unsigned long long>(x.f.presenter().lastHash()));
+    std::printf("[gate-no-consumer] sync=%d flush=%d\n", x.mock.sync_count, x.mock.flush_count);
 }
 
 // ---------------------------------------------------------------------------------------
@@ -406,7 +306,6 @@ void caseDumpRefusesStale() {
     LIFT_CHECK(!err.empty());
     LIFT_CHECK(presenter.lastDump().empty());
     LIFT_CHECK(std::fopen(path, "rb") == nullptr);  // ⛔ 一个字节都没写
-    LIFT_CHECK(presenter.lastHash() == 0);
     // 第二帧照旧：失败只计数（只第一次 warn，⛔ 不刷屏）
     LIFT_CHECK(presenter.present(arena, *surface, path, &err, false));
     LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(presenter.dumpFailures()), 2u);
@@ -420,53 +319,7 @@ void caseDumpRefusesStale() {
 }
 
 // ---------------------------------------------------------------------------------------
-// ④ 惰性 lastHash：跳过回读 ⇒ 0；显式补算 ⇒ sentinel 那一帧的 hash
-// ---------------------------------------------------------------------------------------
-void caseLastHashPending() {
-    Fixture x;
-    LIFT_CHECK(x.setup());
-    if (!x.f.ok) return;
-    LIFT_CHECK_EQ_U32(x.present(), 0u);
-    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(x.mock.sync_count), 0u);
-    LIFT_CHECK(x.f.presenter().lastHash() == 0);
-    LIFT_CHECK(!x.f.presenter().hasFrameHash());
-    // 显式补算：只在 target-base 等式成立时写回 guest。
-    std::string err;
-    LIFT_CHECK(x.f.presenter().captureLastFrameHash(x.f.gpuRaster(), &err));
-    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(x.mock.sync_count), 1u);
-    const lift::GuestSurface* gs = x.backBuffer();
-    LIFT_CHECK(gs != nullptr);
-    if (gs == nullptr) return;
-    LIFT_CHECK_EQ_U32(x.f.mem.rd32(x.info.arena), kSentinelWord);
-    LIFT_CHECK(x.f.presenter().lastHash() == x.f.surfaces().hash(*gs));
-    LIFT_CHECK(x.f.presenter().lastHash() != 0);
-    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(x.f.presenter().hashFailures()), 0u);
-    std::printf("[last-hash-pending] captured=0x%llX hashFailures=%llu\n",
-                static_cast<unsigned long long>(x.f.presenter().lastHash()),
-                static_cast<unsigned long long>(x.f.presenter().hashFailures()));
-
-    // ④b target-base 不匹配 ⇒ ⛔ 不写错 arena、hashFailures+1、lastHash 保持 0
-    lift_test::g_current_case = "present-readback/capture-target-mismatch";
-    Fixture y;
-    LIFT_CHECK(y.setup());
-    if (!y.f.ok) return;
-    LIFT_CHECK_EQ_U32(y.present(), 0u);
-    y.mock.target_base = nullptr;  // 镜像身份不再是这块后缓冲
-    const std::uint32_t before = y.f.mem.rd32(y.info.arena);
-    std::string err2;
-    LIFT_CHECK(!y.f.presenter().captureLastFrameHash(y.f.gpuRaster(), &err2));
-    LIFT_CHECK(!err2.empty());
-    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(y.f.presenter().hashFailures()), 1u);
-    LIFT_CHECK(y.f.presenter().lastHash() == 0);
-    LIFT_CHECK_EQ_U32(y.f.mem.rd32(y.info.arena), before);  // guest 一个字节没被写
-    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(y.mock.sync_count), 0u);
-    std::printf("[capture-target-mismatch] hashFailures=%llu lastHash=0x%llX\n",
-                static_cast<unsigned long long>(y.f.presenter().hashFailures()),
-                static_cast<unsigned long long>(y.f.presenter().lastHash()));
-}
-
-// ---------------------------------------------------------------------------------------
-// ⑤ sink 的 needsGuestPixels 真的被问（renderer 回退路径的接线）
+// ④ sink 的 needsGuestPixels 真的被问（renderer 回退路径的接线）
 // ---------------------------------------------------------------------------------------
 void caseGateSink() {
     {
@@ -498,99 +351,30 @@ void caseGateSink() {
 }
 
 // ---------------------------------------------------------------------------------------
-// ⑥ 读回**失败** ⇒ 那一帧的 hash 记为"没算"（复审 W1）
+// ⑤ 读回**失败** + 要 dump ⇒ 拒写、**不产生 BMP**（复审 W1）
 //
-// 红意味着什么：`compute_hash` 没看 `materialized` ⇒ 拿**旧 guest 字节**算一个 hash、置 `hash_valid_`,
-//   于是 `lastHash()` 把它当本帧、`hasFrameHash()` 变真使收口不再重试 ⇒ 摘要里的 hash 与帧对不上，
-//   而且没有任何症状（旧 hash 看着完全正常）。
+// 红意味着什么：读回失败（`materialized=false`）却仍把这块**旧 guest 字节**写盘 ⇒ 一张旧帧
+//   被当成"这一帧"，而且没有任何症状（BMP 看着完全正常）。
 // ---------------------------------------------------------------------------------------
-void caseReadbackFailureNoHash() {
-    {
-        Fixture x;
-        LIFT_CHECK(x.setup());
-        if (!x.f.ok) return;
-        x.f.presenter().setFrameHash(true);  // 让 needs 谓词真的去回读（否则 Present 根本不下载）
-        x.mock.fail_sync = true;
-        LIFT_CHECK_EQ_U32(x.present(), 0u);
-        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(x.mock.sync_count), 1u);   // 真的试过读回
-        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(x.mock.flush_count), 0u);  // 读回失败不是"只 flush"
-        LIFT_CHECK(x.f.presenter().lastHash() == 0);   // ⛔ 不是旧字节的 hash（W1 修前红）
-        LIFT_CHECK(!x.f.presenter().hasFrameHash());   // ⇒ 收口补算会重试
-        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(x.f.presenter().dumpFailures()), 0u);  // 本块没 dump
-        LIFT_CHECK(std::fopen("lift-present-readback-fail.bmp", "rb") == nullptr);
-        // 失败解除之后，收口补算真的会重试（前提就是上面 hasFrameHash()==false）
-        x.mock.fail_sync = false;
-        std::string err;
-        LIFT_CHECK(x.f.presenter().captureLastFrameHash(x.f.gpuRaster(), &err));
-        LIFT_CHECK(x.f.presenter().lastHash() != 0);
-        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(x.f.presenter().hashFailures()), 0u);
-        std::printf("[readback-failure-no-hash] failed lastHash=0 → retried ok\n");
-    }
-    {
-        // 读回失败 + 要 dump ⇒ 拒写、**不产生 BMP**（同一帧的旧字节不许写盘）
-        Fixture x;
-        LIFT_CHECK(x.setup());
-        if (!x.f.ok) return;
-        const char* path = "lift-present-readback-fail.bmp";
-        std::remove(path);
-        x.f.cpu.shim.frame_dump = path;
-        x.mock.fail_sync = true;
-        LIFT_CHECK_EQ_U32(x.present(), 0u);
-        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(x.f.presenter().dumpFailures()), 1u);
-        LIFT_CHECK(std::fopen(path, "rb") == nullptr);
-        LIFT_CHECK(x.f.presenter().lastHash() == 0);
-        std::printf("[readback-failure-no-hash] dumpFailures=%llu no-bmp\n",
-                    static_cast<unsigned long long>(x.f.presenter().dumpFailures()));
-    }
+void caseReadbackFailureRefusesDump() {
+    Fixture x;
+    LIFT_CHECK(x.setup());
+    if (!x.f.ok) return;
+    const char* path = "lift-present-readback-fail.bmp";
+    std::remove(path);
+    x.f.cpu.shim.frame_dump = path;
+    x.mock.fail_sync = true;
+    LIFT_CHECK_EQ_U32(x.present(), 0u);
+    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(x.mock.sync_count), 1u);   // 真的试过读回
+    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(x.mock.flush_count), 0u);  // 读回失败不是"只 flush"
+    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(x.f.presenter().dumpFailures()), 1u);
+    LIFT_CHECK(std::fopen(path, "rb") == nullptr);
+    std::printf("[readback-failure-refuses-dump] dumpFailures=%llu no-bmp\n",
+                static_cast<unsigned long long>(x.f.presenter().dumpFailures()));
 }
 
 // ---------------------------------------------------------------------------------------
-// ⑦ `dumpLastFrame` 的退回路径**没有 Present 时的 recorded hash** ⇒ `hash_still_matches=false`
-//    （复审 W4）：⛔ 不拿"现在现算的值"冒充同一帧；计数随每次读 +1，但 warn **只一次**。
-// ---------------------------------------------------------------------------------------
-void caseDumpNoRecordedHash() {
-    lift::GuestMemory mem;
-    LIFT_CHECK(mem.reserve());
-    lift::SurfaceArena arena;
-    LIFT_CHECK(arena.init(&mem, 0x28000000u, 0x00400000u));
-    std::uint32_t ea = 0;
-    lift::GuestSurface* surface = nullptr;
-    {
-        lift::GuestToken::Guard guard(lift::guestToken());
-        ea = arena.create(4, 4, lift::SurfaceFormat{});
-        if (ea != 0) surface = arena.find(ea);
-    }
-    LIFT_CHECK(surface != nullptr);
-    if (surface == nullptr) return;
-    lift::HeadlessPresenter presenter;  // ⛔ 不 setFrameHash、不 freeze ⇒ Present 时 recorded = 0
-    std::string err;
-    LIFT_CHECK(presenter.present(arena, *surface, std::string(), &err));
-    const char* path = "lift-present-readback-no-recorded.bmp";
-    std::remove(path);
-    bool m1 = true;
-    bool m2 = true;
-    StderrCapture cap;
-    LIFT_CHECK(cap.begin());
-    LIFT_CHECK(presenter.dumpLastFrame(path, &m1, &err));
-    LIFT_CHECK(presenter.dumpLastFrame(path, &m2, &err));
-    const std::string log = cap.finish();
-    LIFT_CHECK(!m1);  // ⛔ 不拿现算值冒充同一帧
-    LIFT_CHECK(!m2);
-    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(presenter.hashFailures()), 2u);  // 每次读都计数
-    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(countOccurrences(log, "最后帧 hash 不可用")), 1u);  // 只 warn 一次
-    LIFT_CHECK(std::fopen(path, "rb") != nullptr);  // 帧照旧写（退回现场 = 今天的行为）
-    std::remove(path);
-    {
-        lift::GuestToken::Guard guard(lift::guestToken());
-        (void)arena.destroy(ea);
-    }
-    std::printf("[dump-no-recorded-hash] matches=0/0 hashFailures=%llu warns=%zu\n",
-                static_cast<unsigned long long>(presenter.hashFailures()),
-                countOccurrences(log, "最后帧 hash 不可用"));
-}
-
-// ---------------------------------------------------------------------------------------
-// ⑧ 全幅 `Clear(TARGET)` 走 GPU 侧（`REQ-01M7W2FR9EJEMG2QDMZNG6N7WV`）：**不下载、不写 guest**
+// ⑥ 全幅 `Clear(TARGET)` 走 GPU 侧（`REQ-01M7W2FR9EJEMG2QDMZNG6N7WV`）：**不下载、不写 guest**
 //
 // 红了意味着什么：`Clear` 又回到"整幅下载 + 在 guest 里填色"（Phase B 的收益全丢），或者反过来
 //   "arm 了但把 guest 也填了"（等于没省 CPU 填色，而且掩盖了"读点必须材质化"这条语义）。
@@ -632,7 +416,7 @@ void caseClearArmsNotDownloads() {
 }
 
 // ---------------------------------------------------------------------------------------
-// ⑨ 清色是"派生"的：**读点**才把它材质化（`--dump-frame` 是文档化的消费者）
+// ⑦ 清色是"派生"的：**读点**才把它材质化（`--dump-frame` 是文档化的消费者）
 //
 // 红了意味着什么：① `Clear` 自己又下载了一次（收益丢）；② arm 之后 `rasterDirty()` 回 false
 //   （clear-only 的 flush 把"待执行"吃掉了）⇒ Present 以为"本帧没有 GPU 写"⇒ 不下载也不写盘
@@ -664,7 +448,7 @@ void caseClearMaterializesOnRead() {
 }
 
 // ---------------------------------------------------------------------------------------
-// ⑩ 镜像**不是**本次 Clear 的目标 ⇒ 逐字保留现状：只 flush，guest 仍被 CPU 填成清色
+// ⑧ 镜像**不是**本次 Clear 的目标 ⇒ 逐字保留现状：只 flush，guest 仍被 CPU 填成清色
 //
 // 红了意味着什么：把整个全幅分支换成"只 arm"（复审点名的那个错误切法）⇒ 这一支**既不清目标
 //   也不写 guest**，清色静默丢失，而所有"非背景像素"判据照样绿。
@@ -696,7 +480,7 @@ void caseClearMirrorMismatch() {
 }
 
 // ---------------------------------------------------------------------------------------
-// ⑪ 带 rect 的 Clear（`Count != 0`）⇒ **保持材质化**（形状不参与改道）
+// ⑨ 带 rect 的 Clear（`Count != 0`）⇒ **保持材质化**（形状不参与改道）
 //
 // 红了意味着什么：把"带 rect 的 Clear"也 route 到 GPU 全幅清 ⇒ 清掉整屏而不是那几条矩形，
 //   或者反过来"rect 分支不再写 guest" ⇒ 那几条矩形的清色没落地。
@@ -739,12 +523,8 @@ int main() {
     caseDumpFresh();
     g_current_case = "present-readback/dump-refuses-stale";
     caseDumpRefusesStale();
-    g_current_case = "present-readback/last-hash-pending";
-    caseLastHashPending();
-    g_current_case = "present-readback/readback-failure-no-hash";
-    caseReadbackFailureNoHash();
-    g_current_case = "present-readback/dump-last-frame-no-recorded";
-    caseDumpNoRecordedHash();
+    g_current_case = "present-readback/readback-failure-refuses-dump";
+    caseReadbackFailureRefusesDump();
     g_current_case = "present-readback/gate-sink";
     caseGateSink();
     // ★ `REQ-01M7W2FR9EJEMG2QDMZNG6N7WV`（Phase B）：全幅 `Clear` 走 GPU 侧 color clear

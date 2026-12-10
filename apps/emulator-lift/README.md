@@ -350,7 +350,7 @@ root script 的 `0x130` 因而读到 0、不执行 `call-script 5262`（LOGO）�
 
 ## 4.2 可切换呈现后端（`--present`）
 
-**缺省 `--present headless`**：guest 侧的 hash / frameCount / `--dump-frame` / `--max-frames` 与窗口档
+**缺省 `--present headless`**：guest 侧的 frameCount / `--dump-frame` / `--max-frames` 与窗口档
 同一套口径；它**仍建一个隐藏的离屏窗口**（GPU 是唯一光栅实现，见 §4.2b —— 不出现可见窗口，
 不是"不碰 SDL 视频"）。**`--present window`** 打开真实 SDL 窗口，呈现路径按**实测**二选一
 （见 §4.2b 的"直出"）：
@@ -518,8 +518,8 @@ click 1070 480                     # ⛔ 不带 timeout（没有可等待的东�
   帧锚点在这种路径上会**永远等不到**（这是时间线在 EU-ROOM 上点不到「戻る」的实证原因）。
 - **门只有两个源**：引擎脚本身份（marker，纯读 guest 内存）与**脚本内位置**（`await position`；
   读数只有一份 —— `runtime/engine_marker.h` 的 `readScriptPositionSample`）。
-  ⇒ 配方**不消费画面采样**：整帧 hash / 矩形均值那一路服务 HUD / 插件叠层与夹具的采样计数
-  （效果级判据的 CLI 已随 `--input-script` 退役，见 §4.2c）。
+  ⇒ 配方**不消费画面采样**：采样器（整帧 hash / 矩形均值）已于 2026-12-10 整块删除（消费者归零；
+  效果级判据的 CLI 更早随 `--input-script` 退役，见 §4.2c）。
 - **`wait <ms>` 是宿主墙钟** ⇒ 同一份配方两次跑的完成时刻不可复现（判定只能看完成度 / `pending`，
   ⛔ 不要拿两次跑的墙钟差当读数）。
 - ⚠ **输入所有权是全局一份**：脚本 / 配方的键与按钮所有权都记在 `WindowManager`（按 vk），
@@ -565,8 +565,8 @@ T&L / 裁剪 / 状态机 / 失败码仍全在 CPU（三角形顶点已经是屏�
   没读过回（本帧没有 GPU 绘制 / 不是 D3D9 Present，例如 DDraw `Flip`）⇒ sink 在 blit 之前先把
   guest 后缓冲上传到 target（16bpp / 非 BGRA8 的 32bpp 按同一份掩码语义转成 BGRA8）。
   ⛔ 不靠"target 里大概是对的"来猜 —— 猜错的表现就是窗口停在上一帧。
-- 直出只换**呈现**：`d3d9::Present` 的 guest 回读（hash / frameCount / `--dump-frame` / 后缓冲语义）
-  照旧每帧做，`--present-screenshot` 从 target 回读（swapchain 是 write-only）。
+- 直出只换**呈现**：`d3d9::Present` 的 guest 回读（frameCount / `--dump-frame` / 后缓冲语义）
+  照旧——按 needs 谓词（⛔ 不是无条件每帧），`--present-screenshot` 从 target 回读（swapchain 是 write-only）。
 
 ### 能力范围（准入在 `d3d9::gpuEligible`；守卫 `tests/gpu_batch.cpp` 的 `gpu-batch/sampler-filter-eligibility` / `d3d9p/render-to-texture` / `d3d9p/render-to-texture-feedback`）
 
@@ -737,8 +737,8 @@ CTest `gpu-direct-present` 把这条做成守卫（含 16bpp 转换 / 尺寸变�
 
 现状口径：TITLE 段**仍未达 33 ms**（也不把验收阈值改绿）。直出去掉了"GPU→guest 读回之外的
 两次全帧搬运"之后，Present 的大头是 `d3d9::Present` 里那条 Info 日志的**全帧像素直方图**
-（逐像素 `std::map`），其次才是 GPU 读回；guest 像素哈希（`SurfaceArena::hash`，按 8 字节字 +
-末尾 finalizer）与直方图各自的耗时看 `LIFT_FRAME_TRACE=1` 的 `pres :` 行（§4.3.1）。再往下要动的是
+（逐像素 `std::map`），其次才是 GPU 读回；直方图的耗时看 `LIFT_FRAME_TRACE=1` 的 `pres :` 行（§4.3.1；
+逐帧整帧 hash 已于 2026-12-10 删除）。再往下要动的是
 sprite 合批与那条直方图的算法。⛔ 不把逐帧数字写进 README。
 
 ## 4.3 热点 profile 与 native override（函数级 + 段级）—— **解释器侧，已随解释器退役**（2026-11-16）
@@ -856,7 +856,7 @@ partial / instrument / unaccounted / coverage / lift_dyn / verdict`）。
 总帧数那一行已删）。
 拿不到的字段**整行省略**（⛔ 不编数字）。⛔ 只改**宿主送显的窗口像素**：不写 guest 内存。
 叠层只在**窗口**与 `--present-screenshot`（窗口像素）里可见；`--dump-frame` 是 **guest 帧**
-（`arena.dumpBmp`），不含叠层 —— 与"guest 像素 / 整帧 hash 零改动"同口径。
+（`arena.dumpBmp`），不含叠层 —— 与"guest 像素零改动"同口径。
 两条呈现路径（GPU 直出 / SDL_Renderer 上传）都画；守卫 = `tests/overlay.cpp`（CTest `overlay` /
 `overlay-gpu`）与 `tests/aot_overlay.cpp`（`aot-overlay`）。
 
@@ -909,7 +909,7 @@ LIFT_FRAME_TRACE=1 ./out/emulator-lift ... --max-frames 80 \
         guest: sub_XXXXXX=…ms ...
         shim : com!IDirect3DDevice9::Present=…ms×… …
         gpu  : draws=… sprite_gpu=… sprite_skipped=…
-        pres : readback=…ms hash=…ms stats=…ms sink=…ms direct=0/1
+        pres : readback=…ms stats=…ms sink=…ms direct=0/1
 ```
 
 - `wall` = 两次 Present 之间的宿主墙钟；`guest` = `--profile` 的块执行时间之和；
@@ -918,13 +918,13 @@ LIFT_FRAME_TRACE=1 ./out/emulator-lift ... --max-frames 80 \
 - `shim :` 每项带 **`×调用次数`**：同样的墙钟可能是"一次很慢"或"很多次很快"，
   这两者的下一步完全不同（前者查实现，后者查 guest 调用点）。
 - `pres :` 是 `com!IDirect3DDevice9::Present` 的拆解（四段之和 ≈ 上面那一项）：
-  `readback` = GPU target ↔ guest（读过回才有；没读回 ≈ 0）、`hash` = guest 像素哈希、
+  `readback` = GPU target ↔ guest（读过回才有；没读回 ≈ 0）、
   `stats` = 全帧像素直方图、`sink` = 呈现汇点（renderer 上传+`RenderPresent`，或直出 blit+submit）。
   `direct=1` ⇒ 这一帧呈现走 GPU 直出。**排序不是重点，数字才是** —— 别拿 shim 总时间猜瓶颈。
-- `stats` 是 `d3d9!Present` 那条 **Info** 日志（"第 N 帧 hash=… 背景像素…"）的输入，逐像素
+- `stats` 是 `d3d9!Present` 那条 **Info** 日志（"第 N 帧（…）背景像素…"）的输入，逐像素
   `std::map` 很贵 ⇒ 按**日志可见性**门控：缺省 `warn` 级别下不计算（`stats=0.0ms`），
   `--log-level info`（或 `--log-cat d3d9 --log-level info`）时照旧计算并逐字打印同一行。
-  ⛔ 这不是删功能：hash / frameCount / `--dump-frame` 都在别处，照旧每帧算。
+  ⛔ 这不是删功能：frameCount / `--dump-frame` 都在别处照旧；逐帧整帧 hash 已于 2026-12-10 删除。
 - `--profile` 的 shim 表末尾还有一行 `font!TEXTMETRIC-cache hits=… misses=… hit=…%`
   （`FontEngine::metrics` 的**度量缓存**命中率）：`gdi32!GetTextMetricsA` 的花费是现象，
   这一行才是"缓存到底有没有用"；它不是墙钟、**不进**上面那张表（两表不可相加）。
@@ -1006,7 +1006,7 @@ node --test --test-isolation=none tools/test/input-plan-shape.test.mjs   # 形�
   `host` = 音频泵 / 事件泵 / 脚本 tick / 定时器；
   `interp` = 一次迭代里**剩下的全部**（缓存查找 / 令牌 / 时钟 / 记账）；`unattributed = wall − 其余`。
   ⛔ 不吞掉差额：正 = 有没归因的时间，负 = 有重叠/重计。
-- **`gpu :` 那一行是 Present 的内部拆解（readback / hash / stats / sink），⊂ `shim` 的 Present 行**，
+- **`gpu :` 那一行是 Present 的内部拆解（readback / stats / sink），⊂ `shim` 的 Present 行**，
   ⛔ 不再加一遍（否则闭式立刻破）。
 - **guest 函数表区分 self / inclusive**：`self` = 该函数的块执行墙钟（互斥 ⇒ 求和 = `guest`）；
   `inclusive` = 该函数**在栈上**的墙钟（`call` 进入 → `ret` 离开，同一函数只算最外层一帧 ⇒ 递归不重复计）。

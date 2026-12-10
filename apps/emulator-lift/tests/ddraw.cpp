@@ -8,7 +8,8 @@
 //   ④ `BltFast` 越界裁剪：源/目标都超出时夹紧、⛔ 不越界写（用**后一块 surface** 当 canary 断言）；
 //   ⑤ `Lock` + `Unlock`：lPitch/lpSurface 往返、嵌套锁计数、多余的 Unlock 返回真实 DDERR_*；
 //   ⑥ `GetDC` / `ReleaseDC` 配对（引用计数），且 HDC 能折算回**同一块** surface 像素；
-//   ⑦ `Flip`：frameCount +1；同一串操作在**两台新机器**上 lastHash 相同（确定性）；
+//   ⑦ `Flip`：frameCount +1；同一串操作在**两台新机器**上 guest primary 的 `surfaces().hash()`
+//      相同（确定性；逐帧整帧 host hash 已删，2026-12-10）；
 //      ⑦' `--max-frames`：Flip 的 Present 之后 shim 自己置停（权威在 `ddraw_surface.cpp`）。
 //
 // ★ ⑧ / ⑨ 已删（P0b 2C-B，解释器退役）：
@@ -594,7 +595,7 @@ void caseGetDc() {
 }
 
 // ---------------------------------------------------------------------------------------
-// ⑦ Flip：frameCount +1 / 两次运行 lastHash 相同
+// ⑦ Flip：frameCount +1 / 两次运行 guest primary 内容相同
 // ---------------------------------------------------------------------------------------
 struct FlipResult {
     bool ok = false;
@@ -608,9 +609,6 @@ FlipResult runFlipFixture() {
     if (!f.boot()) return r;
     if (!f.createDirectDraw()) return r;
     if (f.device == 0) return r;
-    // ★ `[present-readback]`：hash 惰性化之后 `lastHash()` 不再逐帧算 ⇒ 这条用例要"两次 Flip 同
-    //   一帧"的 hash，用夹具开关显式请求一次（断言仍是两次 Flip 同 hash，阈值不动）。
-    f.m.presenter().setFrameHash(true);
     std::uint32_t primary = 0;
     if (f.createSurface(4, 4, 0x00000200u /* PRIMARYSURFACE */, &primary) != 0) return r;
     if (primary == 0) return r;
@@ -629,11 +627,17 @@ FlipResult runFlipFixture() {
     // Flip(+44)：back=NULL, flags=DDFLIP_WAIT(1)
     if (f.method(primary, 44u, {0u, 1u}) != 0) return r;
     r.frames = f.m.presenter().frameCount();
-    r.hash = f.m.presenter().lastHash();
-    // 第二次 Flip（内容不变）⇒ 同一个 hash
+    // ★ 确定性判据直接取 guest primary（DDraw 没有 GPU 镜像 ⇒ guest 就是权威），⛔ 不再读宿主 hash。
+    //   COM 对象 EA ≠ arena EA ⇒ 先 `surfaceInfo` 取 `arena`，再在 SurfaceArena 里找那块像素。
+    lift::ddraw::SurfaceInfo si;
+    if (!lift::ddraw::surfaceInfo(f.m.cpu, primary, &si, nullptr)) return r;
+    const lift::GuestSurface* gs = f.m.surfaces().find(si.arena);
+    if (gs == nullptr) return r;
+    r.hash = f.m.surfaces().hash(*gs);
+    // 第二次 Flip（内容不变）⇒ 同一个值
     if (f.method(primary, 44u, {0u, 1u}) != 0) return r;
     r.frames = f.m.presenter().frameCount();
-    if (f.m.presenter().lastHash() != r.hash) return r;
+    if (f.m.surfaces().hash(*gs) != r.hash) return r;
     r.ok = true;
 
     // 非 primary 的 Flip ⇒ DDERR_NOTFLIPPABLE
@@ -653,7 +657,7 @@ void caseFlip() {
     const FlipResult b = runFlipFixture();
     LIFT_CHECK(b.ok);
     LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(b.frames), static_cast<std::uint32_t>(a.frames));
-    LIFT_CHECK(a.hash == b.hash);  // ★ 确定性：两台新机器同输入 ⇒ 同帧哈希
+    LIFT_CHECK(a.hash == b.hash);  // ★ 确定性：两台新机器同输入 ⇒ guest primary 同值
 }
 
 // ---------------------------------------------------------------------------------------

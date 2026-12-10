@@ -533,7 +533,7 @@ test('formatSampleLine：TITLE.BIN:0x039C paused_at=… frame=…（不可用时
     paused: true,
     paused_at: 'block',
     state_seq: 1,
-    screen: { frame: 129, last_hash: '0x3AF490E99A387689' },
+    screen: { frame: 129 },
     script: { available: true, script: 'TITLE.BIN', pos_hex: '0x0000039C' },
   };
   assert.equal(L.formatSampleLine(sample), 'TITLE.BIN:0x0000039C paused_at=block frame=129');

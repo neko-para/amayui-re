@@ -5,7 +5,7 @@
 //   方法 shim 在 `shims/d3d9.cpp`；这里只提供它们调用的语义。
 // ★ 一切"真的做"的部分都在这里落地：
 //     · Clear  **真的**把后缓冲像素清成给定颜色（按像素格式换算，32bpp 写 0xAARRGGBB）
-//     · Present **真的**把后缓冲交给 HeadlessPresenter（frameCount / lastHash / 帧号日志）
+//     · Present **真的**把后缓冲交给 HeadlessPresenter（frameCount / 帧号日志）
 //   ⛔ 不是"返回 S_OK 就算做了"。
 #include "win32-obj/d3d9.h"
 
@@ -1119,7 +1119,7 @@ std::uint32_t present(X86& cpu, const DeviceInfo& dev, std::string* why) {
     //   所以判据在 `tests/present_readback.cpp` 的 mock 接线用例上，⛔ 不抽纯函数。
     //   · sink：renderer 回退路径要（`SdlWindow::needsGuestPixels()`）；直出 / headless / 测试替身不要；
     //   · `--dump-frame`：要（当场写的那张必须是这一帧）；
-    //   · presenter：freeze / sampler / `--frame-log` / `--profile`（`wantsGuestPixels()`）；
+    //   · presenter：freeze（控制层的最后帧副本；`wantsGuestPixels()`）；
     //   · `frameStats`：要（它数 guest 后缓冲像素，只在 Debug 日志可见时才跑）；
     //   · `LIFT_PRESENT_EAGER=1`：强制旧行为（Phase A 的回退开关，缺省不设）。
     const char* eager_env = std::getenv("LIFT_PRESENT_EAGER");
@@ -1127,12 +1127,11 @@ std::uint32_t present(X86& cpu, const DeviceInfo& dev, std::string* why) {
     // ★ 编译期开关先参与：OFF 档 `want_stats` 是常量 false ⇒ 整幅直方图连代码都不留
     //   （否则 OFF 档 + `--log-level debug` 会白付 ~54 ms/帧，而输出根本不可能出现）。
     const bool want_stats = LIFT_D3D9_LOG_ON && logVisible(LogLevel::Debug, LogD3d9);
-    const bool want_hash = want_stats || eager;
     const PresentSink* sink = m->presenter().sink();
-    const bool want_guest = eager || want_hash || !dump_path.empty() ||
+    const bool want_guest = eager || want_stats || !dump_path.empty() ||
                             (sink != nullptr && sink->needsGuestPixels()) ||
                             m->presenter().wantsGuestPixels();
-    // ★ 本帧的 guest 后缓冲是不是**这一帧**（交给 presenter 守 dump / freeze / hash 的帧归属）。
+    // ★ 本帧的 guest 后缓冲是不是**这一帧**（交给 presenter 守 dump / freeze 的帧归属）。
     //   镜像身份不符那一支（下面）flush 之后 guest 就是权威 ⇒ 仍是 true（= 今天写出的那块字节）。
     bool materialized = true;
     const std::uint64_t readback_begin = steadyNowNs();
@@ -1147,7 +1146,7 @@ std::uint32_t present(X86& cpu, const DeviceInfo& dev, std::string* why) {
             gpu_dirty = false;
         } else if (!want_guest) {
             // ★ 本帧没有消费者要 guest 像素 ⇒ 只把队列落到 target（`rasterFlush` 空队列零成本），
-            //   ⛔ 不下载、不等 fence。`materialized=false` ⇒ dump/freeze 拒写、`lastHash()==0`。
+            //   ⛔ 不下载、不等 fence。`materialized=false` ⇒ dump / freeze 拒写（静默写旧帧比不写更贵）。
             if (!gpu->rasterFlush(&gerr)) d3d9Log("Present", "GPU 队列 flush 失败：%s", gerr.c_str());
             materialized = false;
         } else if (!gpu->rasterSyncToGuest(back, gs->pitch, gs->width, gs->height, &gerr)) {
@@ -1167,7 +1166,7 @@ std::uint32_t present(X86& cpu, const DeviceInfo& dev, std::string* why) {
     //     就是最新 ⇒ 传 `gpu_dirty`（仍为 true）正确；⛔ 不要为了让旧契约成立改传 false —— 那会把
     //     guest 的旧字节上传，窗口停在上一帧（`present_sdl.cpp` 的 submitDirect）。
     if (direct_active) direct->directSetTargetCurrent(gpu_dirty);
-    if (!m->presenter().present(m->surfaces(), *gs, dump_path, &err, materialized, want_hash)) {
+    if (!m->presenter().present(m->surfaces(), *gs, dump_path, &err, materialized)) {
         if (why) *why = "D3D9：HeadlessPresenter.present 失败：" + err;
         return kFail;
     }
@@ -1224,7 +1223,7 @@ std::uint32_t present(X86& cpu, const DeviceInfo& dev, std::string* why) {
     //   `std::map` ⇒ 1280×720 的 TITLE 帧实测 ~54 ms（比整条呈现路径还贵）。
     //   ⇒ 按**日志可见性**门控：`--log-level debug` 时算法与输出逐字不变，
     //   默认级别下不再为一个看不见的行付一次全帧直方图。⛔ 这不是"删功能"，也不是跳过 guest 语义
-    //   （frameCount / dump 都在别处照旧；hash 按 needs 谓词算 —— 这里 `want_stats` 已进谓词）。
+    //   （frameCount / dump 都在别处照旧；`want_stats` 自己已进 needs 谓词）。
     //   ★ 同一判据只取一次（`want_stats`）：`logVisible` 不会在这个函数里改变，取两次没有意义。
     if (want_stats) {
         FrameStats st;
@@ -1234,16 +1233,14 @@ std::uint32_t present(X86& cpu, const DeviceInfo& dev, std::string* why) {
         presentBreakdown().stats_ns = steadyNowNs() - stats_begin;
         if (stats_ok) {
             d3d9Log("Present",
-                    "第 %llu 帧 hash=0x%016llX（%dx%d %ubpp）· 背景像素值 0x%08X（%u 个）· 非背景 %u / %u · "
+                    "第 %llu 帧（%dx%d %ubpp）· 背景像素值 0x%08X（%u 个）· 非背景 %u / %u · "
                     "不同颜色 %u · 像素哈希 0x%016llX",
-                    static_cast<unsigned long long>(m->presenter().frameCount()),
-                    static_cast<unsigned long long>(m->presenter().lastHash()), dev.width, dev.height, dev.bpp,
-                    st.background_color, st.background_pixels, st.non_background_pixels, st.total_pixels,
-                    st.distinct_colors, static_cast<unsigned long long>(st.hash));
+                    static_cast<unsigned long long>(m->presenter().frameCount()), dev.width, dev.height,
+                    dev.bpp, st.background_color, st.background_pixels, st.non_background_pixels,
+                    st.total_pixels, st.distinct_colors, static_cast<unsigned long long>(st.hash));
         } else {
-            d3d9Log("Present", "第 %llu 帧 hash=0x%016llX（像素统计失败：后缓冲指针/尺寸非法）",
-                    static_cast<unsigned long long>(m->presenter().frameCount()),
-                    static_cast<unsigned long long>(m->presenter().lastHash()));
+            d3d9Log("Present", "第 %llu 帧（像素统计失败：后缓冲指针/尺寸非法）",
+                    static_cast<unsigned long long>(m->presenter().frameCount()));
         }
     }
     if (cpu.shim.max_frames != 0 && m->presenter().frameCount() >= cpu.shim.max_frames) {

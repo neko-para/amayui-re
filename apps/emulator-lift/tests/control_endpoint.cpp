@@ -419,7 +419,6 @@ struct FakeHostSide final : lift::ControlHostSide {
         out = lift::ControlSnapshot{};
         out.insns = 1000;
         out.frame = frame.load();
-        out.last_hash = 0x1234567890ABCDEFull;
         out.present = "hidden";
         lift::fillControlScriptSample(mem, sampler, vfs, &out.script);
     }

@@ -18,7 +18,6 @@
 //        不同（实测：`--max-frames 2` 两轮 dump 不同；1 帧两轮 dump 逐字节相同）。
 //        判据测的是"叠层有没有改 guest 像素"，不是"游戏画面确定不确定"；另跑一条**纯对照复制**
 //        （第 4 次 run），若两条纯命令自己就不同 ⇒ 跳过逐字节判据（⛔ 不假红）。
-//   ④ 收口摘要的 `present : … lastHash=0x…` 两次相同（M0 判据 4 的 arena.hash 面；同样用 1 帧）。
 //   ⑤ 整轮 stderr 里没有 `[overlay]` / `[ui]` 的**周期行**（M0 判据 5；一次性收口行不算）。
 //      ★ 形状：这两类前缀出现次数 ≤ 1（允许将来一条一次性 readout），⛔ 不是"字符串不出现"。
 //
@@ -266,30 +265,6 @@ ChildRun runChild(const fs::path& exe, const std::vector<Arg>& args, const fs::p
 
 #endif  // _WIN32
 
-/**
- * 从收口摘要 `present   : … lastHash=0x…` 里取 `lastHash=0x…` 这一段（没有 ⇒ 空串）。
- * ★ 启动 readout 也打 `present   : driver=…`（**没有** `lastHash=`，`aot_main.cpp` 的 `describe()`）⇒
- *   必须按 `lastHash=` 认那一条，⛔ 不能只按前缀取第一行（那会永远取到启动行 ⇒ 本判据假红）。
- */
-std::string lastHashField(const std::string& out) {
-    const std::string prefix = "present   : ";
-    std::size_t pos = 0;
-    while (pos <= out.size()) {
-        const std::size_t nl = out.find('\n', pos);
-        const std::string line = out.substr(pos, nl == std::string::npos ? std::string::npos : nl - pos);
-        if (line.compare(0, prefix.size(), prefix) == 0) {
-            const std::size_t at = line.find("lastHash=");
-            if (at != std::string::npos) {
-                const std::size_t end = line.find(' ', at);
-                return line.substr(at, end == std::string::npos ? std::string::npos : end - at);
-            }
-        }
-        if (nl == std::string::npos) break;
-        pos = nl + 1;
-    }
-    return {};
-}
-
 std::size_t countOccurrences(const std::string& text, const std::string& needle) {
     std::size_t n = 0;
     for (std::size_t at = text.find(needle); at != std::string::npos; at = text.find(needle, at + needle.size())) ++n;
@@ -394,8 +369,8 @@ int main(int argc, char** argv) {
     common.push_back(argFromAscii("--game-dir"));
     common.push_back(game_dir.native());
     for (const char* a : {"--skip-logo", "--present", "window", "--present-hidden", "--time-limit", "60",
-                          // ★ 收口 readout（`present   : … lastHash=0x…`）是**开发者读数**，默认档不打
-                          //   （2026-11-27 用户判据）⇒ 要读它必须显式开 info。⛔ 判据没放宽。
+                          // ★ 启动 readout（`present   : driver=…`，② 要按它认呈现路径）是**开发者读数**，
+                          //   默认档不打（2026-11-27 用户判据）⇒ 要读它必须显式开 info。⛔ 判据没放宽。
                           "--log-level", "info"}) {
         common.push_back(argFromAscii(a));
     }
@@ -792,17 +767,10 @@ int main(int argc, char** argv) {
     LIFT_CHECK(!dump_overlay.empty());
     LIFT_CHECK(dump_overlay == dump_plain);
 
-    // ④ arena.hash（最后一次 Present 的后缓冲哈希）两次相同。
-    const std::string hash_overlay = lastHashField(outs[1].run.out);
-    const std::string hash_plain = lastHashField(outs[2].run.out);
-    std::printf("④ lastHash: overlay=%s plain=%s\n", hash_overlay.c_str(), hash_plain.c_str());
-    LIFT_CHECK(!hash_overlay.empty());
-    LIFT_CHECK(hash_overlay == hash_plain);
-
     // ⑦ 三条 HUD 入口等价：`--plugin hud`（id 形式，outs[1]）/ `--plugin <path>/hud.js`
     //   （`plugin-hud-path-form`）/ `--plugin hud` + 无 render 插件（`plugin-hud-with-run-only-plugin`）
     //   必须产出**同一个窗口 BMP / guest dump**。
-    //   ★ 判据是**逐字节**（比 hash 更直接）；可判定性由 ③/④ 的纯对照先证明。
+    //   ★ 判据是**逐字节**（比任何 hash 更直接）；可判定性由 ③ 的纯对照先证明。
     //   红了 ⇒ 入口不是同一条装配（HUD 行序 / 颜色 / 命中键 / bold，或 guest 像素被改写）。
     {
         g_current_case = "plugin-hud-equivalence";

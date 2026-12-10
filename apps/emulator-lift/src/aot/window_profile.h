@@ -135,7 +135,6 @@ struct WindowReport {
     std::uint64_t edge_overflow = 0;     // 超过上界未记的边对数（⛔ 不静默）
     std::vector<WindowShimRow> shims;  // 按 ns 降序
     std::uint64_t gpu_readback_ns = 0;
-    std::uint64_t gpu_hash_ns = 0;
     std::uint64_t gpu_stats_ns = 0;
     std::uint64_t gpu_sink_ns = 0;
     std::uint64_t gpu_frames = 0;   // 窗口内 D3D9 Present 次数
@@ -260,9 +259,9 @@ private:
     std::vector<std::uint64_t> shim_ns_at_begin_;
     std::vector<std::uint64_t> shim_calls_at_begin_;
     std::vector<WindowShimRow> shim_rows_;
-    std::uint64_t present_at_begin_[4] = {0, 0, 0, 0};
+    // 下标 = [readback, stats, sink]（逐帧整帧 hash 已删，2026-12-10）。
+    std::uint64_t present_at_begin_[3] = {0, 0, 0};
     std::uint64_t gpu_readback_ns_ = 0;
-    std::uint64_t gpu_hash_ns_ = 0;
     std::uint64_t gpu_stats_ns_ = 0;
     std::uint64_t gpu_sink_ns_ = 0;
 

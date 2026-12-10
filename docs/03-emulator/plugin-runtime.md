@@ -527,11 +527,12 @@ public:
     virtual GlobalValue globalGet(GlobalKind, uint32_t) = 0;
     virtual std::vector<FrameInfo> frames() = 0;
     virtual MarkerSample scriptPos() = 0;   // marker 纯读
-    virtual std::uint64_t frameHash() = 0;  // 纯 frame/hash 读
+    // ⛔ 没有 frameHash()：宿主的逐帧整帧 hash 已删（2026-12-10）⇒ 这个读口不再计划。
 };
 ```
 
-- **EngineRead（`ctx.read.*`）**：`global.get`/`frames`/`scriptPos`/纯 frame/hash；**同步、无暂停、便宜**；
+- **EngineRead（`ctx.read.*`）**：`global.get`/`frames`/`scriptPos`（**没有** `frameHash`：宿主逐帧整帧 hash 已删，
+  2026-12-10）；**同步、无暂停、便宜**；
   在 `onTrigger` 里与 **Edit 同点组合**：`read → edit → input`；`emu-ctl global-get` 是同一个 EngineRead
   的控制传输；**不暂停**（`control_ws` 现状 `leave_paused=!paused`）。
 - **`sample`/`screenshot` 不是 EngineRead，也不是核心操作类**：它们是 `emu-ctl` 的**组合命令**：
@@ -717,9 +718,9 @@ struct Context {
         GlobalValue globalGet(GlobalKind,uint32_t);
         MarkerSample scriptPos();
         std::vector<FrameInfo> frames();
-        std::uint64_t frameHash();
+        // ⛔ 没有 frameHash()：宿主逐帧整帧 hash 已删（2026-12-10）⇒ 该读口不再计划。
     };
-    ReadApi read;          // `ctx.read.global.get/scriptPos/frames/frameHash`
+    ReadApi read;          // `ctx.read.global.get/scriptPos/frames`（`frameHash` 已作废）
     // Edit（立即）
     struct EditApi { Receipt globalSet(GlobalKind,uint32_t,const GlobalValue&); };
     EditApi edit_api;       // `ctx.edit.global.set`

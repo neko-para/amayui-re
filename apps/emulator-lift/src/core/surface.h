@@ -65,8 +65,8 @@ struct GuestSurface {
 bool dumpBmpRaw(const GuestSurface& desc, const std::uint8_t* src, const std::string& host_path,
                 std::string* err);
 
-// ★ FNV-1a over `desc.pitch * desc.height` 字节（**唯一**算法；`SurfaceArena::hash` 与
-//   `dumpLastFrame` 的 `hash_still_matches` 都走它 ⇒ "在写出的那份字节上算 hash"与现场算的是同一个函数）。
+// ★ FNV-1a over `desc.pitch * desc.height` 字节（**唯一**算法）；只有 `SurfaceArena::hash`（诊断 /
+//   测试的确定性判据）走它 —— Present 的逐帧整帧 hash 已删（2026-12-10）。
 std::uint64_t hashPixels(const GuestSurface& desc, const std::uint8_t* src);
 
 class SurfaceArena {

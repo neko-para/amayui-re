@@ -112,10 +112,9 @@
   一个识别失败会静默改掉点击位置；
 - 需要"这一屏 + 就绪"时，`await position` 是**不依赖 Present** 的可判定谓词（PC 在脚本体内）。
 
-⇒ `runtime/screen_sample.*` **不是**为配方服务的：它服务**画面采样**（`FrameSampler` /
-`ScreenSample`）与 `--overlay` 的每帧读数。★ 2026-11-16：效果级判据的 CLI 已随 `--input-script`
-退役（`--expect-change-after` / `--expect-change-window` 不再是参数），但采样器本身仍有消费者
-（`--overlay` 与 pure CTest 夹具）⇒ ⛔ 不要因为"配方不用它"或"CLI 没了"就删掉。
+⇒ `screen_sample.*`（`FrameSampler` / `ScreenSample`）**不是**为配方服务的：它服务**画面采样**与
+`--overlay` 的每帧读数。★ 2026-11-16：效果级判据的 CLI 已随 `--input-script` 退役；
+★ **2026-12-10 已整块删除**（消费者归零：`setFrameSampler` 0 调用点、`--overlay` 已删、无 CTest）。
 
 ## 6. 实现边界（现在没有的）
 

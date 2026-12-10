@@ -7,8 +7,8 @@
 // ★ **C1 只有 `globalGet`**。另外三个读口各有各的**未完成前提**，⛔ 本切片不声明：
 //   · `scriptPos()`：要 `MarkerSampler`（`engine_marker.h` 有），但它的接线是 C4 的 control-point 面；
 //   · `frames()`：要 `EngineFrameSource` 的 UI 帧视图（C2/C4）；
-//   · `frameHash()`：runtime 里**没有**帧 hash 源（唯一实现在宿主的 `Presenter::lastHash()`，
-//     实例归 `AotHost`）⇒ 只能由宿主注入一个非 owning 指针（C4）。
+//   · `frameHash()`：**这个读口已作废** —— 宿主的逐帧整帧 hash 已删（2026-12-10），
+//     runtime 里不再有任何帧 hash 源（也不会有）⇒ 不再计划由宿主注入。
 //   声明了却返回 0 的"占位实现"比没有声明更糟：调用方会以为自己在读真实数据。
 //
 // ★ **无暂停**（合同 §4.4 507–509）：本口不许 pause / 不许要 `state_seq` / 不许序列化 ——

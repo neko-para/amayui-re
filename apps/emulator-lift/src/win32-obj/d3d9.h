@@ -579,7 +579,7 @@ std::uint32_t checkDeviceFormat(const CheckFormatQuery& q);
 std::uint32_t clear(X86& cpu, const DeviceInfo& dev, std::uint32_t count, std::uint32_t rects_ea,
                     std::uint32_t flags, std::uint32_t color, float z, std::uint32_t stencil,
                     std::string* why);
-// Present：后缓冲 → `HeadlessPresenter`（frameCount / lastHash），并打帧号。
+// Present：后缓冲 → `HeadlessPresenter`（frameCount），并打帧号。
 std::uint32_t present(X86& cpu, const DeviceInfo& dev, std::string* why);
 
 // 像素换算（导出给夹具算期望值用；与 Clear 同一份实现）

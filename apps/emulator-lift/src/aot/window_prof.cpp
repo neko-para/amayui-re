@@ -161,15 +161,13 @@ std::string formatWindowReportText(const AotWindowProf& w, const ShimNameFn& shi
                       static_cast<unsigned long long>(w.shim_calls));
     // present 子桶（⊂ shim；⛔ 不加进闭式）
     if (w.present_calls != 0) {
-        const double psum = static_cast<double>(w.present_readback_ns + w.present_hash_ns +
-                                                w.present_freeze_ns + w.present_sink_ns +
-                                                w.present_stats_ns);
+        const double psum = static_cast<double>(w.present_readback_ns + w.present_freeze_ns +
+                                                w.present_sink_ns + w.present_stats_ns);
         out += formatLine(
-            "  present   : %10.3f ms  %5.1f%%  n=%llu（readback %.3f / hash %.3f / freeze %.3f / "
+            "  present   : %10.3f ms  %5.1f%%  n=%llu（readback %.3f / freeze %.3f / "
             "sink %.3f / stats %.3f ms）\n",
             ms(psum), pct(psum), static_cast<unsigned long long>(w.present_calls),
             ms(static_cast<double>(w.present_readback_ns)),
-            ms(static_cast<double>(w.present_hash_ns)),
             ms(static_cast<double>(w.present_freeze_ns)),
             ms(static_cast<double>(w.present_sink_ns)),
             ms(static_cast<double>(w.present_stats_ns)));

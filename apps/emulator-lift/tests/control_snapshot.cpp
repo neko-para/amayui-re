@@ -225,7 +225,6 @@ void caseJsonStable() {
     s.state_seq = 7;
     s.insns = 123456789ull;
     s.frame = 42;
-    s.last_hash = 0xD6ED710894A39FA5ull;
     s.present = "hidden";
     s.guest_ms = 998877;
     s.paused_total_ms = 2000;
@@ -253,7 +252,7 @@ void caseJsonStable() {
 
     // 关键字段必须在（否则"稳定"可能只是"空对象"）。
     for (const char* key : {"\"paused\"", "\"paused_at\"", "\"state_seq\"", "\"insns\"", "\"screen\"",
-                            "\"frame\"", "\"last_hash\"", "\"clock\"", "\"guest_ms\"",
+                            "\"frame\"", "\"clock\"", "\"guest_ms\"",
                             "\"paused_total_ms\"", "\"present\"", "\"script\"", "\"available\"",
                             "\"script_sha\"", "\"script_sha_why\"", "\"script_sha_source\"",
                             "\"pos\"", "\"pos_hex\"", "\"pos_dwords\"", "\"header_len\""}) {
@@ -269,7 +268,8 @@ void caseJsonStable() {
 
 // =====================================================================================
 // ⑤ 截图是**同一帧**（判据 5 的机制面）：同一暂停点连拍两张**字节相同**；
-//    `hash_still_matches` 的语义 = "现场重算 == 记录的 last_surface_hash_"，⛔ 与暂停无关。
+//    `hash_still_matches` 的语义 = "写的是不是 Present 当场冻结的那一帧"（⛔ 不再算 hash）：
+//    本用例**不冻结** ⇒ 退回写现场 ⇒ 恒 false（与暂停无关）。
 // =====================================================================================
 void caseDumpLastFrame() {
     ::lift_test::g_current_case = "screenshot-same-frame";
@@ -300,9 +300,7 @@ void caseDumpLastFrame() {
     fillArgb(px, *surface, 0xFF204060u);  // ARGB 小端 = B,G,R,A
 
     lift::HeadlessPresenter presenter;
-    // ★ `[present-readback]`：`hash_still_matches` = "与 **Present 时** recorded 的 hash 比" ⇒ 必须显式
-    //   请求那一帧的 hash（惰性化之后缺省不逐帧算）。断言（改像素后 false）不变。
-    presenter.setFrameHash(true);
+    // ★ 不冻结 ⇒ `dumpLastFrame` 退回写现场 ⇒ `hash_still_matches` 恒 false（⛔ 不再算 hash）。
     std::string err;
     LIFT_CHECK(presenter.present(arena, *surface, std::string(), &err));
     LIFT_CHECK(presenter.frameCount() == 1);
@@ -321,15 +319,8 @@ void caseDumpLastFrame() {
                 "guest-backbuffer");
     LIFT_CHECK(!a.empty());
     LIFT_CHECK(a == b);        // ★ 同一暂停点连拍两张字节相同
-    LIFT_CHECK(hash_a);        // ★ 像素仍是被采样到的那一帧
-    LIFT_CHECK(hash_b);
-
-    // ★ 语义对照：guest 在**同一块后缓冲**上画了下一帧 ⇒ 现场重算 != 记录的 hash ⇒ false。
-    putArgb(px, *surface, 0u, 0u, 0xFF00FF00u);
-    bool hash_c = true;
-    LIFT_CHECK(presenter.dumpLastFrame((dir / "c.bmp").string(), &hash_c, &err));
-    std::printf("[judge5] after guest drew next frame: hash_still_matches=%d\n", hash_c ? 1 : 0);
-    LIFT_CHECK(!hash_c);  // ⛔ 不是"恒 true"的装饰字段
+    LIFT_CHECK(!hash_a);       // ★ 退回写现场 ⇒ false（冻结才会 true，见 ⑤b）
+    LIFT_CHECK(!hash_b);
     fs::remove_all(fs::path("control-snapshot-work"), ec);
 }
 
@@ -389,7 +380,7 @@ void caseScreenshotFreezesFrame() {
                 shot == ref ? 1 : 0, ref.size(), shot.size(), hash_still_matches ? 1 : 0);
     LIFT_CHECK(!ref.empty());
     LIFT_CHECK(shot == ref);         // ★ 清零之后截图仍是那一帧（今天这条红）
-    LIFT_CHECK(hash_still_matches);  // ★ 冻结路径下 = "这张 BMP 就是 presenter 记录的那一帧"
+    LIFT_CHECK(hash_still_matches);  // ★ 冻结路径下 = "这张 BMP 就是 Present 当场冻的那一帧"
     fs::remove_all(fs::path("control-snapshot-work"), ec);
 }
 

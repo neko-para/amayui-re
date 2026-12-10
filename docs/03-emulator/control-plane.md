@@ -71,7 +71,7 @@ node tools/emu-ctl.mjs quit                      # 收口：bye → 摘要 → �
 
 ## 3. `sample` 快照的字段与两个"反直觉"点
 
-`paused` · `paused_at ∈ {block, present}` · `state_seq` · `insns` · `frame` · `last_hash` · `present` ·
+`paused` · `paused_at ∈ {block, present}` · `state_seq` · `insns` · `frame` · `present` ·
 `clock.guest_ms` · `clock.paused_total_ms` · `script{available, why, name, script_id, cur, sha, sha_why, pos, pos_dwords, header_len}`
 
 1. **`state_seq` = 每次暂停状态变化 +1**（进入与离开都算）⇒ 断言只能写"单调增"，⛔ 不要写"恰好 +1"。
@@ -95,7 +95,7 @@ node tools/emu-ctl.mjs quit                      # 收口：bye → 摘要 → �
 | window 档 | **可用**（`--present window` + `--control-root`）。代价：暂停期间不泵事件 ⇒ OS 可能判"无响应"。**别停太久。** |
 | 陈旧事件 | **arm 点在 `Control::serve()` 的 Resume 分支**：普通 `resume` 与 `resume --for-*`（两者都放行 guest）各 arm 一次；`pause` / `sample` / `screenshot` / `click` 与 idle/orphan 收口**都不 arm**（它们不产生"恢复首轮"）。arm = 把"恢复时刻"记到宿主 sink 上。暂停期间事件**排在 Win32 队列**里（不跑 `SDL_PumpEvents` ⇒ 根本没进 SDL 队列；下一次 pump 才转换进来）。判据 = `SDL_Event.common.timestamp` 与"恢复时刻"比，**三档**：① **输入 ✅**：早于恢复时刻 ⇒ 丢弃（不进 guest）；② **ESC ✅**：早于恢复时刻 ⇒ 当**宿主 stop**（`bye.reason:"window-closed"`）—— 判得动是因为 Win32 后端用 `WIN_GetEventTimestamp()` 把戳回溯到投递时刻；③ **关窗 ❌ 不可判**：`WM_CLOSE` → `SDL_SendWindowEvent(…, SDL_EVENT_WINDOW_CLOSE_REQUESTED, 0, 0)` 把 `timestamp` 置 0、`SDL_PushEvent` 再填**当下**（pump 时刻，必晚于恢复时刻）⇒ `classifyStaleEvent` 恒 `Keep` ⇒ 暂停期间的关窗**仍是"投 `WM_CLOSE` 进 guest"**，见 `REQ-01M7JNVD59RD49RSKD9N2S9TXW` |
 | 截图来源 | `guest-backbuffer-frozen`：`present()` 当场冻结的 guest 后缓冲**像素副本**（只在 `--control-root` 时拷；1280×720×32bpp ≈ 3.7 MB/帧）。⛔ 不是窗口回读（不叠层 / 不带 letterbox / 不带光标），⛔ 也不是"暂停那一刻的现场后缓冲"——现场这时已被下一帧的 `Clear` / 回读改写（实测：`paused_at=block` 时现场是清除色、`present` 时才是画面） |
-| `hash_still_matches` | 语义 = "写出的这份字节仍等于 presenter 记录的那一帧"。**冻结路径下恒 true** ⇒ 它只回答"**冻结有没有生效**"（把冻结去掉会变 false —— 守卫就是靠这条红的）；⛔ **不能当"图对不对"的判据**：判内容要判 BMP 非全黑，或与同帧 `--dump-frame` 逐字节对照 |
+| `hash_still_matches` | 语义 = "写出的这份字节就是 Present 当场**冻结**的那一帧"（⛔ 不再算 hash；字段名是历史包袱）。冻结路径恒 true / 退回写现场 false ⇒ 它只回答"**冻结有没有生效**"（把冻结去掉会变 false —— 守卫就是靠这条红的）；⛔ **不能当"图对不对"的判据**：判内容要判 BMP 非全黑，或与同帧 `--dump-frame` 逐字节对照 |
 | 读不到的两处（残余） | 冻结**分配失败**时退回写现场（极端情况仍可能写出一张全黑图；只 warn 一次 + 计数）；计数与最近一次冻结耗时在 AOT 摘要的 `present :` 行（`freezeFailures=` / `freezeNs=`）。⛔ 没有协议级 `unavailable`（2026-11-16 收窄裁决：不为它扩协议） |
 | 病史 | `REQ-01M7JAGEKMYWWQPMWGV01Y1FNQ`（🐞S2，2026-11-16 收口）：旧实现只留"最后一张"的**描述符**、暂停时才读像素 ⇒ 读到的不是那一帧（`paused_at=block` 时全黑 0.000%，`present` 时 99.679%） |
 

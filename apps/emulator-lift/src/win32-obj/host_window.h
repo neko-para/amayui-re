@@ -324,7 +324,7 @@ public:
 
     // =====================================================================================
     // ★ 投递层接线（S1；`REQ-01M7G7EMX3JR272D8FVM7JFY9D`）
-    //   **非拥有指针**（形状照 `presenter_.setFrameSampler(&sampler_)`）：控制层输入队列的生命周期在
+    //   **非拥有指针**（与 `presenter_.setControlInput` 同一种装配形状）：控制层输入队列的生命周期在
     //   宿主装配处（S4），`WindowManager` 只借它。`nullptr` = 没有控制层输入 = 缺省档 ⇒ 每个读点
     //   只有**一次判空**（`controlInput()` 是 inline 裸读，⛔ 不要在这里加 checkMainThread；
     //   那会把"1 条 null 检查"变成"线程检查 + 判空"）。

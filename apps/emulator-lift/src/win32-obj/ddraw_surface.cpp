@@ -847,14 +847,10 @@ std::uint32_t flip(X86& cpu, const SurfaceInfo& s, std::uint32_t back_surface, s
     // ★ 关窗 / ESC 的**观察点**（与 `d3d9.cpp` 的 Present 逐字同形）：Flip/Present 之后、`--max-frames`
     //   之后（优先级一致：`--max-frames` 已置 `running=false` ⇒ helper 早退）。
     noteHostStopIfRequested(cpu);
-    // ★ 惰性 hash（`[present-readback]` Phase A）：`lastHash()` 的实参在这里求值，而 `ddrawLog` 直到
-    //   `logV` 里才查 `logVisible` ⇒ 不先门控的话，默认档每次 Flip 都白算一次全帧 hash。
-    if (logVisible(LogLevel::Info, LogGeneral)) {
-        ddrawLog("Flip", "帧 #%llu hash=0x%016llX（%dx%d %dbpp）",
-                 static_cast<unsigned long long>(m->presenter().frameCount()),
-                 static_cast<unsigned long long>(m->presenter().lastHash()), s.width, s.height,
-                 s.format.bpp);
-    }
+    // ★ 帧号读数：`ddrawLog` 内部已查 `logVisible` ⇒ 不需要在这里先门控
+    //   （逐帧整帧 hash 已删，2026-12-10）。
+    ddrawLog("Flip", "帧 #%llu（%dx%d %dbpp）", static_cast<unsigned long long>(m->presenter().frameCount()),
+             s.width, s.height, s.format.bpp);
     return kOk;
 }
 

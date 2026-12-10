@@ -1646,11 +1646,7 @@ std::string controlSnapshotJson(const ControlSnapshot& s) {
     j["state_seq"] = s.state_seq;
     j["insns"] = s.insns;
     j["present"] = s.present;
-    {
-        char hash[24];
-        std::snprintf(hash, sizeof(hash), "0x%016llX", static_cast<unsigned long long>(s.last_hash));
-        j["screen"] = json{{"frame", s.frame}, {"last_hash", hash}};
-    }
+    j["screen"] = json{{"frame", s.frame}};
     j["clock"] = json{{"guest_ms", s.guest_ms}, {"paused_total_ms", s.paused_total_ms}};
     json sc;
     sc["available"] = s.script.available;
