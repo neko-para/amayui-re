@@ -44,3 +44,31 @@
   Present-only（a）按 SDL_GPU 文档不可行。
 - `lift-profile-split` upper bound：8 s 的 lift+boundary = 836.0 ms（10.4% wall）；
   dispatch/trampoline 200–400 ms、helpers 95–120 ms（估计，待 counters/`sample` 替换）。
+## 2026-12-11 设计与实测（裁决）
+
+**第 1 条 render-thread b：不落地（回滚）**。依据 = 本机 SDL 3.4.18 线程合同 + Phase 0 读数
+（见 `docs/03-emulator/aot-render-thread-evaluation.md`）：
+- 可搬的纯 CPU 预加工 `prep / run_wall` = **0.101%**（SAVE23 窗口主臂）/ **0.025%**（FELLOW）；
+  把全 run 的 `prep` 全算到最小的尖峰帧也只有 **2.80%** ⇒ 低于 ≥5% 门槛。
+- 尖峰帧 `Present` 只占帧墙钟 **1.6–2.6%**（14.750 / 20.608 / <31.216 / 32.597 ms；帧 949–2209 ms）；
+  “27 → 17–19 ms”的估计不成立。
+- `record / run_wall` = 2.23% / 0.41%，且含 `GuestToken` 让出等待；按 draw 增量录制要改合批/段结构。
+- 保留 env 门控的 `LIFT_RENDER_PROF` 一行 `[gpu-timing]` 作读数工具（缺省零输出、不改语义）。
+
+**第 2 条 window counters：已满足（0 行代码）**。`dispatch_window_calls` / `iter` / `lift_dyn` 早于本单
+（`005a02bd` / `232bb4bc`）；一次真 run（FELLOW）6/6 窗口三样都可读、闭式成立、`C ≤ iter`。
+窗口 `boundary` = 50.7–65.2 ms / 0.7–0.9% wall，`19.9–25.7 ns/iter` ⇒ 用它替换“200–400 ms 派发/蹦床”估计。
+
+**第 3 条 `sample`：win32 不可用**。`Get-Command sample` 不存在（macOS 工具）；本机有
+`wpr` / `logman` / `typeperf` / `tracerpt`。`wpr` 的 CPU 采样需管理员 + WPA 符号解析，未执行。
+`836 ms / 10.4% wall` 是起点读数 `222.264 + 613.684` 的算术和，不是独立读数；那条 8 s 窗口配方未入库，
+不可逐字复现。替代口径 = 窗口 `boundary` / `boundary/iter` + `--profile` 的 lift/guest 桶。
+
+## 未做
+
+- `sample`（或 win32 的 `wpr` / mac 的同名工具）的一次真实 lift/guest 拆分与 836 ms 对账；
+  需用户裁决用哪台机器（win32 需管理员；mac 需另建）。
+- render-thread b 的全部实现：按 ≥5% 条款不落地；重开条件 = 干净机器上 `prep/wall` 仍 ≥5%
+  （命令与口径见上述文档 §3.2）。
+- 尖峰主项（`GetSurfaceLevel` / `Surface9::Release` / GDI 字体 shim）的归属：属 `shim 层 · 图形侧`；
+  本轮机器状态劣化（同帧比 click-spike 慢 2.2–2.6×、`GetSurfaceLevel` ≈410 µs/次），先要干净机器复核。
