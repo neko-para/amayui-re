@@ -150,10 +150,10 @@ struct AotRunOptions {
     //   run 结束时打**一张**表（⛔ 不每帧打）。口径 / 有界 / 主线程口径见 `aot/frame_bucket.h`。
     //   ★ 0 = 关 ⇒ 执行循环里一次取时都不多做（与"没给这个 flag"逐条相同）。
     std::uint64_t profile_slow_frames_ms = 0;
-    // ★ `--frame-log`：**缺省关**。开档才打逐帧 `[frame] n=<帧号> hash=<guest 后缓冲哈希>`。
+    // ★ `--frame-log`：**缺省关**。开档才打逐帧 `[frame] n=<帧号>`。
     //   为什么缺省关：行数 = 帧数（300 帧 ⇒ 300 行，占默认 stdout 的 78%），而它只是**画面序列**读数
-    //   （"在动 / 卡住同一帧"），不是判据；末帧 hash 另有一份（摘要的 `present : … lastHash=`）。
-    //   ★ 闸门 = `frame_log || prof_.on`：`--profile` 档**逐字不变**（那是已有存档的可比面）。
+    //   （"在动 / 卡住同一帧"），不是判据。
+    //   ★ **闸门 = `frame_log`**，行 = 帧号（`--profile` 不产 `[frame]`，它有自己的 `frame-ms:`）。
     bool frame_log = false;
     // ★ `--region-log`：**缺省关**。开档才打 `printReadout` 末尾的 guest 区域表
     //   （`regions   :` 一行 + 每段一行，共 **28 行**；`dumpRegions` 复用 `runtime/memory.cpp` 那份）。
@@ -162,25 +162,10 @@ struct AotRunOptions {
     //   `heap` / `stack` / `va` 那几行 + 复跑一次 `--region-log` 就能回答 ⇒ 属噪音。
     //   ★ 形态与 `--frame-log` **同族**：一类读数的 opt-in、⛔ 不是"总开关"（别的 readout 一行不动）。
     bool region_log = false;
-    // ★ M2′（2026-11-29）：`--no-shim-clock-fast`（**缺省 false = 快路径开**）。
-    //   关掉 ⇒ 派发循环的 shim 分支回退 `lift_shim_id`（同一二进制内的 A/B；IR 不变）。
-    //   ★ 唯一判据在 `runtime/shim_clock_fast.h` 的 `clockMsShimFastAllowed`（本字段只是它的
-    //     `no_clock_fast` 入参）。⛔ 收窄后 B2′ 直呼**没有**快路径，所以没有第二个读点。
-    bool no_shim_clock_fast = false;
-    // ★ direct-clock（2026-11-30）：`--no-clock-direct`（**缺省 false = direct 开**）。
-    //   关掉 ⇒ helper 在 gate 命中后返回 stub（走 trampoline 的 M2′），IR 不变 ⇒ 同一二进制 A/B。
-    //   ★ `--no-shim-clock-fast` 也等价于关 direct（快叶子被关 ⇒ direct 没有意义）；两者在
-    //     `AotHost::run` 开头合成一次 `lift::liftClockDirectOff`（唯一写点）。
-    bool no_clock_direct = false;
-    // ★ Peek direct（2026-11-30）：`--no-shim-direct`（**缺省 false = direct 开**）。
-    //   关掉 ⇒ `lift_peek_direct` 在 gate 命中后返回 stub（走 trampoline 的 M4 / 原路），IR 不变
-    //   ⇒ 同一二进制 A/B。★ `--no-shim-peek-fast` 也等价于关 direct（快叶子被关 ⇒ direct 没有意义）；
-    //   两者在 `AotHost::run` 开头合成一次 `lift::liftShimDirectOff`（唯一写点）。
-    bool no_shim_direct = false;
-    // ★ M4（2026-11-30）：`--no-shim-peek-fast`（**缺省 false = 快路径开**）。
-    //   关掉 ⇒ 派发循环的 shim 分支回退 `lift_shim_id`（同一二进制内的 A/B；IR 不变）。
-    //   ★ 唯一判据在 `runtime/shim_peek_fast.h` 的 `peekShimFastAllowed`（本字段只是它的 `no_flag`）。
-    bool no_shim_peek_fast = false;
+    // ★ 导入直呼的 A/B 已改**编译期**：`-DLIFT_CLOCK_DIRECT=OFF` / `-DLIFT_SHIM_DIRECT=OFF`
+    //   （`cmake/options.cmake` + `src/gen/CMakeLists.txt` 给 `lift-gen` 传 `--no-clock-direct` /
+    //   `--no-shim-direct`）。⇒ 本结构**没有** direct 的运行期开关；trampoline 的 M2′/M4 快分支
+    //   已删，`--no-shim-clock-fast` / `--no-shim-peek-fast` 一并消失。
     // ★ `--no-clipboard`（**缺省 false = 写**）：关掉 `profile_end` 的**系统剪贴板**写入。
     //   `profile_end` 的产品语义是"把结论文本复制给用户"；自动化 / 测试 / A/B 跑一次会覆盖
     //   用户剪贴板（2026-12-03 用户实测被 FELLOW 场景的 profile 数据覆盖）⇒ 测试一律带它。
@@ -384,7 +369,7 @@ public:
     //   ★ `detail` = `--log-level info` 及以上：**缺省 warn ⇒ 只打 `stop      :` 那 1 行**
     //     （"这一跑怎么结束的"，用户判据允许的唯一收口行）+ 可操作警告；其余收口 readout 全不打。
     //     ⚠ **显式 opt-in 的读数不受这道门限制**（`--profile` / `--profile-slow-frames` /
-    //     `LIFT_MEMCPY_DIAG` / `LIFT_CALL_DIAG` / Phase-0）：它们是用户点名要的，静默收掉等于
+    //     `LIFT_CALL_DIAG` / Phase-0）：它们是用户点名要的，静默收掉等于
     //     "开关给了、读数没了"。
     //   ★ `--profile` 的整块读数（`=== profile (sampling: …) ===` + 四张表 + `freq:`）也由它在
     //     **最后**打印 —— 这就是"落 stdout 末尾（进程退出前）"的落点（`aot_main.cpp` 在它之后

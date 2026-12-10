@@ -5,18 +5,14 @@ project(emulator-lift
     DESCRIPTION "Run AGE.EXE's real machine code on a guest-state x86 interpreter (SDL3 host)"
     LANGUAGES C CXX)
 
-# ★ **发布 / 体验档：不编译 AOT 的每派发 / 每 shim 仪器**。
-#   · ON  = dev / 验收（三个 preset 都是 RelWithDebInfo ⇒ 默认 ON ⇒ 现有 CTest 一条不改）
-#   · OFF = Release / 体验构建（`-DLIFT_INSTRUMENT=OFF`）
-#   ⛔ 缺省值**不按 `LIFT_BUILD_TESTS` 推**：那会让"只构建产品"的树与"要跑测"的树行为不同。
-if(CMAKE_BUILD_TYPE STREQUAL "Release")
-    set(_LIFT_INSTRUMENT_DEFAULT OFF)
-else()
-    set(_LIFT_INSTRUMENT_DEFAULT ON)
-endif()
+# ★ **产品 / 体验档：不编译 AOT 的每派发 / 每 shim 仪器**。
+#   · ON  = dev / 验收档：**显式**传 `-DLIFT_INSTRUMENT=ON`（三个 preset 都这么写；现有 CTest 一条不改）
+#   · OFF = 产品 / 体验档：**缺省**（体验构建也是 RelWithDebInfo，只是显式传 `-DLIFT_INSTRUMENT=OFF`）
+#   ⛔ 缺省值**恒 OFF**，⛔ 不按 `CMAKE_BUILD_TYPE` / `LIFT_BUILD_TESTS` 推断：
+#      产品与体验默认不带仪器；要读数的那一档必须显式开 —— "这个 exe 是哪一档"不靠猜。
 option(LIFT_INSTRUMENT
     "Compile AOT per-dispatch/per-shim instrumentation (--profile / window profile / shim-import counters)"
-    ${_LIFT_INSTRUMENT_DEFAULT})
+    OFF)
 # ★ **目录级**（与 `/utf-8` 同一个落点）：必须覆盖 core + runtime + aot + gen + 全部测试 target，
 #   否则 `shims.h` 的 inline `shimNoteCall` 在不同 TU 里编出两份体 = ODR 违规。
 #   ⛔ 不要改成某个 target 的 PUBLIC 定义。
@@ -36,20 +32,22 @@ option(LIFT_D3D9_LOG
 add_compile_definitions(LIFT_D3D9_LOG=$<BOOL:${LIFT_D3D9_LOG}>)
 
 # ---- 测试开关：`OFF` ⇒ 只构建产品二进制（不编测试 target / 不注册 CTest）----
-# ★ 缺省值随仪器开关走：ON ⇒ 测试 ON（现有门禁一条不改）；OFF ⇒ 测试 OFF
-#   （发布 / 体验档按设计本来就只构建产品；这样也不再有"OFF + 测试"的 4 条已知红）。
-#   ★ 用户**显式** `-DLIFT_BUILD_TESTS=ON` 时 CMake 用命令行值覆盖这个缺省 ⇒ 仍可按需编测试。
-#   ⛔ 不给每条测试加 `#if LIFT_INSTRUMENT`：那会把"发布档不测"变成"每个测试自己判档位"。
+# ★ 缺省值随仪器开关走：ON ⇒ 测试 ON（现有门禁一条不改）；OFF ⇒ 测试 OFF（产品档只构建产品）。
+# ★ **硬闸**：测试需要每派发 / 每 shim 的仪器（缺口清单 / 帧体读数 / profile 表都建在它上面）
+#   ⇒ `LIFT_BUILD_TESTS=ON` + `LIFT_INSTRUMENT=OFF` 在 configure 期直接红，⛔ 不编一棵"测试但没仪器"的树。
+#   ⛔ 不给每条测试加 `#if LIFT_INSTRUMENT`：那会把"产品档不测"变成"每个测试自己判档位"。
 if(LIFT_INSTRUMENT)
     set(_LIFT_BUILD_TESTS_DEFAULT ON)
 else()
     set(_LIFT_BUILD_TESTS_DEFAULT OFF)
 endif()
 option(LIFT_BUILD_TESTS "Build emulator-lift tests / CTest suite" ${_LIFT_BUILD_TESTS_DEFAULT})
-if(NOT LIFT_INSTRUMENT AND NOT LIFT_BUILD_TESTS)
-    message(STATUS
-        "LIFT_INSTRUMENT=OFF => LIFT_BUILD_TESTS defaults OFF (product-only; "
-        "pass -DLIFT_BUILD_TESTS=ON to build tests)")
+if(LIFT_BUILD_TESTS AND NOT LIFT_INSTRUMENT)
+    message(FATAL_ERROR
+        "LIFT_BUILD_TESTS=ON requires LIFT_INSTRUMENT=ON: tests need per-dispatch/per-shim "
+        "instrumentation (gap list / frame readouts / profile tables). "
+        "To run tests pass -DLIFT_INSTRUMENT=ON; product/experience builds keep "
+        "LIFT_INSTRUMENT=OFF and must not set LIFT_BUILD_TESTS=ON.")
 endif()
 
 # ★ **目录级** `/utf-8`：源码里有中日文注释 / 字面量；MSVC 默认按本地码页（中文 Windows = 936）
@@ -1275,8 +1273,8 @@ add_test(NAME frame-dump-failure COMMAND lift-frame-dump-failure)
 set_tests_properties(frame-dump-failure PROPERTIES SKIP_RETURN_CODE 77)
 
 # ---- pure：Present 的**按需回读**（`[present-readback]` Phase A）----
-# 判据见 tests/present_readback.cpp 头注释：needs 谓词的**接线**（sink / dump / frameStats / presenter）、
-# dump 新鲜度（拒写旧帧 + `dumpFailures`）、惰性 `lastHash` 的补算与 target-base 等式。
+# 判据见 tests/present_readback.cpp 头注释：needs 谓词的**接线**（sink / dump / frameStats / presenter / freeze）、
+# dump 新鲜度（拒写旧帧 + `dumpFailures`）。逐帧整帧 hash 已删（2026-12-10）。
 # ★ Mock GpuRaster + 真 D3D9 设备夹具（⛔ 不碰 SDL / GPU / 游戏）。
 # ★ 顶层无条件注册 ⇒ pure 档（`AGENTS.md §12.4`）。
 add_executable(lift-present-readback tests/present_readback.cpp)
@@ -2031,7 +2029,7 @@ set_tests_properties(aot-audio-wiring PROPERTIES SKIP_RETURN_CODE 77)
 # ★ `--overlay` 已于 2026-11-28 删除：判据改成 `--present window --present-hidden --plugin hud
 #   --max-frames 2` ⇒ exit 0；窗口截图在**画布原点**出现 HUD 底色；同一命令不带 `--plugin hud`
 #   ⇒ 那个像素是 guest 色；`--dump-frame` 两次逐字节相同（⛔ UI 不进 guest 后缓冲）；
-#   `present : … lastHash=` 相同；stderr 里 `[overlay]` / `[ui]` 至多一条（一次性收口行允许）。
+#   stderr 里 `[overlay]` / `[ui]` 至多一条（一次性收口行允许）。
 #   旧参数 `--overlay` ⇒ **未知参数 exit 2**（与其它已删 flag 同形）。
 # ★ 缺 GPU / 生成物 / 执行源 / 宿主字体 ⇒ 测试体自己 `LIFT_SKIP(77)`；`add_test` 在最外层
 #   ⇒ 档位 = pure（`AGENTS.md` §12.4：输入假定在场，缺了不改变档位）。

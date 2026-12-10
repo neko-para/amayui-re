@@ -35,10 +35,7 @@
 
 #include "aot/aot_dispatch.h"
 #include "aot/call_diag.h"    // 临时诊断：`LIFT_CALL_DIAG=1`（缺省零输出 / 每派发一次表查找判定）
-#include "aot/memcpy_diag.h"  // 临时诊断：`LIFT_MEMCPY_DIAG=1`（缺省零输出 / 每派发一次 bool）
 #include "core/lift_instrument.h"  // `LIFT_INSTRUMENT`：每派发 / 每 shim 仪器的编译期门
-#include "aot/shim_clock_fast.h"  // M2′：trampoline shim 分支的 ClockMs 快路径（判据 + 执行叶子）
-#include "aot/shim_peek_fast.h"  // M4：trampoline shim 分支的 PeekMessageA 直呼快路径
 #include "core/log.h"       // `--log-level`（缺省 warn）：闸 `probe` 这类启动细节
 #include "win32-obj/control.h"  // Control（PIMPL 门面：⛔ 不含 beast / nlohmann / guest 头）
 #include "core/fault_state.h"  // guest fault 现场（AOT 没有 Machine；只登记 / 清除，零周期输出）
@@ -329,16 +326,9 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
     cpu_.shim.max_frames = opts.max_frames;
     // ★ 时钟 = 墙钟（`Clock` 只有这一个档；⛔ 没有 `--clock=` 开关）。
     resetDispatchStats();
-    // ★ direct-clock（2026-11-30）：运行期开关的**唯一写点**（与 `liftShimImportOff` 同口径）。
-    //   · `--no-clock-direct`（同一二进制 A/B）或 `--no-shim-clock-fast`（快叶子被关 ⇒ direct 无意义）
-    //     ⇒ helper 在 gate 命中后返回 stub，走 trampoline 的 M2′ / 原路；
-    //   · `LIFT_AOT_SHIM_TRACE` 的 static bool 抄一份给 helper（`runtime` 库不能反向依赖这里）
-    //     ⇒ trace 时返回 stub，`[aot-shim]` 行照旧。
-    lift::liftClockDirectOff = opts.no_clock_direct || opts.no_shim_clock_fast;
-    // ★ Peek direct（2026-11-30）：同一条口径（`--no-shim-direct` 或 `--no-shim-peek-fast` ⇒
-    //   helper 在 gate 命中后返回 stub，走 trampoline 的 M4 / 原路）。唯一写点。
-    lift::liftShimDirectOff = opts.no_shim_direct || opts.no_shim_peek_fast;
-    // ★ OFF 档没有 trace 消费者（`[aot-shim]` 整段编译期消失）⇒ 连 env 读都省掉。
+    // ★ `LIFT_AOT_SHIM_TRACE` 的 static bool 在 run 开头抄一份给 runtime 库（`[aot-shim]` 行与
+    //   `lift_clock_ms_direct` / `lift_peek_direct` 的 trace 回退都读它；runtime 库不能反向依赖
+    //   这里的 static）。★ OFF 档恒 false（`kInstrument &&`）⇒ 消费方整段编译期消失。
     lift::liftAotShimTrace = lift::kInstrument && shimTraceOn();
     // ★ 后置段量法（设计 §5.2）：opt-in（`--profile` 或 `LIFT_CLOCK_DIRECT_GAP=1`）。默认关 ⇒
     //   helper 只付一次 bool 判空；trampoline 的 `last != 0` 判空恒不成立。
@@ -349,12 +339,6 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
     lift::liftClockDirectLastInsns.store(0, std::memory_order_relaxed);
     lift::liftClockDirectMaxGapInsns.store(0, std::memory_order_relaxed);
     lift::liftClockDirectMaxGapCount.store(0, std::memory_order_relaxed);
-    // ★ 临时诊断（`LIFT_MEMCPY_DIAG=1`）：`_memcpy` 里 `0x55F2E8` 是 SSE 分支的全局开关，
-    //   只读一次（缺省档 `on()==false` ⇒ 连这次读都不做）。
-    const bool memcpy_diag_on = memcpy_diag::on();
-    if (memcpy_diag_on && mem_.committed(0x0055F2E8u, 4u)) {
-        memcpy_diag::setSseSwitch(mem_.rd32(0x0055F2E8u));
-    }
     // ★ 临时诊断（`LIFT_CALL_DIAG=1`）：库函数候选的 per-function 计数。缺省档 `on()==false`
     //   ⇒ 循环里那两处 `call_diag_on && ...` 各只付一次 bool 判定，一次表查找都不做。
     const bool call_diag_on = call_diag::on();
@@ -395,29 +379,25 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
     skip_logo_applied_ = false;
     skip_logo_object_ = 0;
     skip_logo_prior_value_ = 0;
-    // ★ 逐帧 `lastHash` 读数（D）：**opt-in**（`--frame-log`；`--profile` 档顺带保留 ⇒ 存档逐字不变）。
+    // ★ 逐帧 `[frame] n=<帧号>` 读数（D）：**opt-in**，闸门 = `--frame-log`（**只**这个 flag；
+    //   `--profile` 有自己的 `frame-ms:` 逐帧行，⛔ 不再顺带产 `[frame]`）。
     //   Present 只可能由**shim** 触发（生成物里没有 inline 的 `lift_shim` 调用；
     //   `rg lift_shim src/aot/lift_gen_emit.cpp` = 0）⇒ 打点在下面 shim 分支里、`lift_shim` 返回之后
     //   （在 `!cpu_.running` 之前 —— `--max-frames` 恰好在 Present 里置停时那一帧不能丢）。
-    //   ★ 为什么缺省关：行数 = 帧数（300 帧 ⇒ 300 行，占默认 stdout 的 78%），而它只是**画面序列**读数；
-    //     末帧 hash 另有出口（摘要 `present : … lastHash=0x…`）。
-    const bool frame_log_on = opts.frame_log || prof_.on;  // ★ `|| prof_.on`：已有 profile 存档的可比面
-    // ★ 逐帧 hash 的**唯一**请求口（`[present-readback]` Phase A）：`--frame-log` 与 `--profile` 都走这一条
-    //   ⇒ 存档口径逐字不变（`[frame] … hash=` / profile 的 hash 仍是真的）；缺省关 ⇒ 默认档零逐帧 hash。
-    //   ★ 它同时让 `wantsGuestPixels()` 为真 ⇒ 这些档的 Present 仍每帧回读（仪器档不假装"优化后"）。
-    presenter_.setFrameHash(frame_log_on);
+    //   ★ 为什么缺省关：行数 = 帧数（300 帧 ⇒ 300 行，占默认 stdout 的 78%），而它只是**画面序列**读数
+    //     （"在动 / 卡住同一帧"），不是判据。
+    const bool frame_log_on = opts.frame_log;
     // ★ **帧体的唯一门**（设计 §2.2）：把"有没有人要帧读数"外提成一次 bool（每 shim 一次 load+branch），
     //   帧体本身仍在 shim 分支里、仍在 `!cpu_.running` 之前（末帧读数不能丢）。
     //   ⛔ 不要把它搬到块顶（那是每派发 ×14.2 次检查 = **计数回归**，设计 §2.3）。
-    //   ★ 必须含 `lift::vfsTimingOn()` / `memcpy_diag_on`：漏了它们就是**静默失效**的诊断。
+    //   ★ 必须含 `lift::vfsTimingOn()`：漏了它就是**静默失效**的诊断。
     //   ★ 不含 `opts.max_frames`：§2.1 之后 --max-frames 的权威在两条 Present shim 里。
     //   ★ 存成**成员**（`frame_readout_wanted_`）而不是循环里的局部量：窗口 profile 可以由插件 /
     //     控制层在**运行中**开（`beginWindow`）⇒ 那里会把它置 true。循环里每 shim 只读这一个 bool。
     //   ★ OFF 档整段 `if constexpr` 消失（连 `vfsTimingOn()` 都不调）。
     if constexpr (lift::kInstrument) {
         const bool frame_watch = frame_log_on || prof_.on || win_.on || frame_prof_.on ||
-                                 lift::ageInsnProfileActive() || memcpy_diag_on ||
-                                 lift::vfsTimingOn();
+                                 lift::ageInsnProfileActive() || lift::vfsTimingOn();
         frame_readout_wanted_ = frame_watch;
     }
     // ★ shim 名字解析（`--profile-slow-frames` 的具名行用）：只在**慢帧保存时**被调（⛔ 不在热路径上）。
@@ -433,10 +413,6 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
         if (lift::ageInsnProfileActive()) {
             lift::ageInsnProfileFrame(n, profileProcessMs(), cpu_.insns);
         }
-        // ★ 临时诊断（`LIFT_MEMCPY_DIAG=1`）：按 Present 做帧边界，记这一帧的 `_memcpy` 量。
-        //   ★ 从"每 shim 调一次"并进这里：`notePresent` 自己判 `frame_no <= last` 就 early-return
-        //     ⇒ 读数逐位不变，而每 shim 少一次调用（设计 §2.2）。
-        if (memcpy_diag_on) memcpy_diag::notePresent(n);
         // ★ 诊断（`LIFT_VFS_TIMING=1`）：**帧边界** —— 把这一帧里 `CreateFileA` 的分段计时收成一组。
         //   为什么在这里：shim 里读不到帧号，而"装载帧 vs 点击帧"的对比必须有帧边界；
         //   关档时它是一次静态 bool 判定（不取时、不记账）。
@@ -447,8 +423,7 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
         if (win_.on) win_.notePresent(presentBreakdown(), n - logged_frames);
         if (n == logged_frames + 1) {
             if (frame_log_on) {
-                std::printf("[frame] n=%llu hash=0x%016llX\n", static_cast<unsigned long long>(n),
-                            static_cast<unsigned long long>(presenter_.lastHash()));
+                std::printf("[frame] n=%llu\n", static_cast<unsigned long long>(n));
             }
             // ★ `--profile` 的**每帧时间戳**（1 行/帧，开销 = 一次 `GetSystemTimeAsFileTime`）。
             //   `t_ms` = 自**进程启动**到该帧 present 完成的毫秒（Windows 用 `GetProcessTimes` 的
@@ -465,13 +440,12 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
                 }
             }
         } else {
-            // 一次 shim 里发生了多次 Present（正常是 1 次）：hash 只有最后一帧那一份，⛔ 不冒充逐帧。
+            // 一次 shim 里发生了多次 Present（正常是 1 次）：如实打出帧号区间与次数，⛔ 不冒充逐帧。
             if (frame_log_on) {
-                std::printf("[frame] n=%llu..%llu（一次 shim 里 %llu 次 Present）hash=0x%016llX（只有最后一帧）\n",
+                std::printf("[frame] n=%llu..%llu（一次 shim 里 %llu 次 Present）\n",
                             static_cast<unsigned long long>(logged_frames + 1),
                             static_cast<unsigned long long>(n),
-                            static_cast<unsigned long long>(n - logged_frames),
-                            static_cast<unsigned long long>(presenter_.lastHash()));
+                            static_cast<unsigned long long>(n - logged_frames));
             }
             if (prof_.on) {
                 // 这一格里发生了多次 Present ⇒ 只有一个时刻（它们同一趟 shim 里跑完的）。
@@ -888,8 +862,9 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
                 ++r.shim_calls;
                 profileDispatchSample(ea);
             }
-            // ★ trace 的 env 判定也受编译期开关管：OFF 档 `trace_on` 恒 false（不读 env、不打行）。
-            const bool trace_on = lift::kInstrument && shimTraceOn();
+            // ★ trace 的 env 判定在 run 开头算一次（`lift::liftAotShimTrace`；OFF 档恒 false，
+            //   整段 `[aot-shim]` 编译期消失）。
+            const bool trace_on = lift::liftAotShimTrace;
             if constexpr (lift::kInstrument) {
                 if (trace_on) {
                     std::fprintf(stderr, "[aot-shim] %llu ins=%-9llu %s!%s stub=%08X ret=%08X\n",
@@ -931,30 +906,17 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
             if constexpr (lift::kInstrument) {
                 if (shim_timed) shim_wall_t0 = windowNowNs();
             }
-            // ★ M2′（2026-11-29）：`timeGetTime` 的**trampoline 内**快路径。
-            //   B2′ 只认 `call [IAT 槽]`；REIGN 卡顿帧的热站点是 `mov ebx, timeGetTime` + `call ebx`
-            //   （寄存器间接）⇒ 95.4 万次调用仍走 `lift_dyn` → 这里。M2′ 只换"**怎么执行 shim**"：
-            //   判据 = `runtime/shim_clock_fast.h` 的 `clockMsShimFastAllowed`（五个前提），执行 =
-            //   `liftClockMsShimFast`（读宿主 Clock + 写 EAX / `+4` ESP / 置 EIP + `called/call_count`）。
+            // ★ M2′ / M4 的 **trampoline 快分支已于 2026-12-10 删除**（用户裁决）：所有桩 EA 一律
+            //   `lift_shim_id` → `invokeById` → `invokePrepared`。`timeGetTime` / `PeekMessageA` 的
+            //   直呼只发生在**生成期**站点（`@lift_clock_ms_direct` / `@lift_peek_direct`，见
+            //   `lift_abi.h` 与 `aot/shim_{clock,peek}_fast.h`），不经过这条分支。
             //   ⛔ **不换**"执行完做什么"：下面的 `logPresentedFrames` / `!cpu_.running` 归类 /
             //      `kLiftHalt` / `ea = next` / `--max-frames` / `continue` 一行不动（design §1.5 的
             //      后置段就是那张表：帧读数、DDraw Flip 闸门、停机归类；P5 之后没有定时器泵）。
             //   ★ 不需要任何"旧表为空"闸门：P5 之后块边界**没有定时器块**，
             //     定时器回调由 winmm 服务的第二线程跑（`AotWinmmRunner`）；`timeGetTime` 自己不泵
             //     定时器（见 `shimTimeGetTime`），所以"本应在 shim 里跑的定时器回调"在本循环里不存在。
-            //   ★ 计时采样照旧包住这一段 ⇒ 快路径的 `shim_ms` 应≈0、`calls` 次数不变。
-            const bool clock_fast =
-                lift::clockMsShimFastAllowed(cpu_, def, trace_on, opts.no_shim_clock_fast);
-            // ★ M4（2026-11-30）：`PeekMessageA` 的**直呼**快路径（判据 + 执行叶子见
-            //   `runtime/shim_peek_fast.h`）。与 M2′ 同一条纪律：只换"**怎么执行 shim**"，
-            //   后置段（`logPresentedFrames` / `!cpu_.running` 归类 / `kLiftHalt` / `ea = next` /
-            //   `--max-frames` / `continue`）一行不动，计时采样仍包住。
-            //   ⛔ 不要在这里写"空队列早退"：消息队列语义只有 `shimPeekMessageA` 一份实现。
-            const bool peek_fast =
-                !clock_fast && lift::peekShimFastAllowed(cpu_, def, trace_on, opts.no_shim_peek_fast);
-            const std::uint32_t next = clock_fast ? lift::liftClockMsShimFast(cpu_, *def)
-                                        : peek_fast ? lift::liftPeekShimFast(cpu_, *def)
-                                                    : ::lift_shim_id(shim_id1, ea, &cpu_);
+            const std::uint32_t next = ::lift_shim_id(shim_id1, ea, &cpu_);
             if constexpr (lift::kInstrument) {
                 if (shim_timed) {
                     const std::uint64_t shim_dt = windowNowNs() - shim_wall_t0;
@@ -973,14 +935,14 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
                     st.ticks += delta;
                 }
             }
-            // ★ 每帧 `lastHash` 读数（D）：Present 只在 shim 路径上发生；必须在 `!cpu_.running`
+            // ★ 每帧 `[frame] n=` 读数（D）：Present 只在 shim 路径上发生；必须在 `!cpu_.running`
             //   **之前**打 —— `--max-frames` 现在是两条 Present shim 自己在 `present()` 之后置停的，
             //   晚一步就会丢掉最后一帧的读数。★ 位置/顺序**不动**，只加 `frame_watch` 门（设计 §2.2）。
             //   OFF 档整段编译期消失（连那一次 bool load 都没有）。
             if constexpr (lift::kInstrument) {
                 if (frame_readout_wanted_) logPresentedFrames();
             }
-            // `lift_shim` / 两条直呼快路径改的就是 `cpu_`（P1b 后没有 `*st`：`%st` 与 `cpu_.r[]`
+            // `lift_shim_id` 改的就是 `cpu_`（P1b 后没有 `*st`：`%st` 与 `cpu_.r[]`
             // 是同一块内存）⇒ 这里的 `cpu_` 就是刚执行完那次调用的现场。
             if (!cpu_.running) {
                 classifyShimStop(shim_id1, r);
@@ -1037,33 +999,8 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
             profileDispatchSample(ea);
             if (win_sample) win_.noteBoundary(win_a, win_b);
         }
-        // ★ 临时诊断（`LIFT_MEMCPY_DIAG=1`；缺省 `memcpy_diag_on == false` ⇒ 这整块不执行）。
-        //   `_memcpy` 的 cdecl 参数在 guest 栈上：`[esp+4]=dst [esp+8]=src [esp+12]=n`；
-        //   `_memset` 的 n 也在 `[esp+12]`。只读，⛔ 不写 guest 状态。
-        const bool diag_active = memcpy_diag_on && memcpy_diag::active();
-        const bool ea_in_memcpy =
-            diag_active && ea >= memcpy_diag::kMemcpyBegin && ea < memcpy_diag::kMemcpyEnd;
-        if (diag_active && (ea == memcpy_diag::kMemcpyBegin || ea == memcpy_diag::kMemsetBegin)) {
-            const std::uint32_t sp = cpu_.esp();
-            const std::uint64_t base = static_cast<std::uint64_t>(sp) + 4u;
-            const bool args_ok =
-                base + 12u <= 0x100000000ull && mem_.committed(static_cast<std::uint32_t>(base), 12u);
-            if (ea == memcpy_diag::kMemcpyBegin) {
-                const std::uint32_t dst =
-                    args_ok ? mem_.rd32(static_cast<std::uint32_t>(base)) : 0u;
-                const std::uint32_t src =
-                    args_ok ? mem_.rd32(static_cast<std::uint32_t>(base) + 4u) : 0u;
-                const std::uint32_t n =
-                    args_ok ? mem_.rd32(static_cast<std::uint32_t>(base) + 8u) : 0u;
-                memcpy_diag::noteMemcpyEntry(args_ok, sp, dst, src, n);
-            } else if (args_ok) {
-                memcpy_diag::noteMemsetCall(mem_.rd32(static_cast<std::uint32_t>(base) + 8u));
-            }
-        }
-        // ★ 区间内派发的 `cpu_.insns` 前后差 = 该派发执行的 guest 条数（`_memcpy` 的 rep/循环都算）。
-        const std::uint64_t insns_before = ea_in_memcpy ? cpu_.insns : 0;
         // ★ 临时诊断（`LIFT_CALL_DIAG=1`；缺省 `call_diag_on == false` ⇒ 下面三行全不执行）：
-        //   按"派发到该 EA"计数（与 memcpy_diag **同一处判定**，⛔ 不把派发份额换算成调用次数）。
+        //   按"派发到该 EA"计数（⛔ 不把派发份额换算成调用次数）。
         //   `calls` = 派发到入口 EA 的次数；`dispatches/insns` = 落在候选 `[ea,end)` 的派发量。
         const int cd_idx = (call_diag_on && call_diag::active()) ? call_diag::rangeIndex(ea) : -1;
         std::uint32_t cd_n = 0;
@@ -1081,7 +1018,6 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
         // ★ P1a：`LiftFn` 只有 `(cpu, mem, ea)` —— `%st` 由生成物入口自己从 `%cpu` 派生
         //   （`getelementptr i8, ptr %cpu, i64 0`），不再是调用方传的第二个指针。
         const std::uint32_t next = fn(&cpu_, mem_.host(0), ea);
-        if (ea_in_memcpy) memcpy_diag::noteDispatch(ea, cpu_.insns - insns_before);
         if (cd_idx >= 0) call_diag::noteDispatch(cd_idx, ea, cpu_.insns - cd_insns_before, cd_n_ok, cd_n);
         if constexpr (lift::kInstrument) {
             if (win_sample) win_.noteLift(win_b, windowNowNs());
@@ -1222,15 +1158,6 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
     //   "生成物在场"之后的路径只有这一个出口（`audio_.end()` 也只有这一处）。
     //   ⛔ 缺省档同样调用（`disarm()` 只关一个 bool，无输出、不改任何读数）。
     guestToken().disarm();
-    // ★ 收口补算最后帧 hash（`[present-readback]` Phase A；1 次/run，⛔ 不是周期性输出）：
-    //   惰性化之后 `lastHash` 可能还没算（上一帧按 needs 谓词跳过了回读）⇒ 在摘要打印前补一次，
-    //   让 `present : … lastHash=` 仍然是"这一帧"，⛔ 不是 0x0 的假读数。
-    //   失败（target-base 不匹配 / 回读失败）只在 presenter 里 warn 一次 ⇒ 摘要打 `lastHash=0x0`
-    //   表示**没算**（⛔ 不是旧值）。写回 guest 后缓冲这一副作用已被 R3 接受（`present.h` 的注释）。
-    if (presenter_.hasLastFrame() && !presenter_.hasFrameHash()) {
-        std::string hash_err;
-        (void)presenter_.captureLastFrameHash(gpuRaster(), &hash_err);
-    }
     // ★ 摘掉 Present 闸门：下一轮 `run()` 可能不带控制层（⛔ 留一条指向旧 Control 的回调）。
     presenter_.setPresentGate(nullptr, nullptr);
     return r;

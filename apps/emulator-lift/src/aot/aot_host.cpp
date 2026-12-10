@@ -35,7 +35,6 @@
 #include "plugin/plugin_script_opcode.h"  // 产品：插件私有 opcode 0x3F2（cmd 自解析的 draw-text）
 #include "aot/aot_feeder.h"       // feeder 的 IR 执行器（音频真线程用）
 #include "aot/call_diag.h"        // 临时诊断：`LIFT_CALL_DIAG=1`（缺省零输出）
-#include "aot/memcpy_diag.h"      // 临时诊断：`LIFT_MEMCPY_DIAG=1`（缺省零输出）
 #include "core/lift_instrument.h"  // `LIFT_INSTRUMENT`：`dispatch :` / 窗口 profile 的 OFF 档口径
 #include "host/clipboard.h"     // 剪贴板（切片 3：overlay 的 PROFILE 桥在 profile_end 里写）
 #include "win32-obj/control.h"       // 控制层 Present 闸门 / Context（轻头：⛔ 无 beast / nlohmann）
@@ -678,20 +677,18 @@ void AotHost::printRunSummary(const AotRunResult& r, std::FILE* out, bool detail
                      surfaces_.bytesInUse(), surfaces_.peak(), surfaces_.surfaceCount(),
                      heap_.blockCount());
         // ---- 呈现读数（可测性口径；与解释器 `present-tail` / `d3d9.cpp:845-863` 同一组字段名）----
-        //   ★ `lastHash` 是**最后一次 Present 的 guest 后缓冲哈希**（`arena.hash(surface)`）；逐帧读数由
-        //     `run()` 在每次 Present 之后打印（`[frame] n=… hash=…`）。`[present-readback]` Phase A 起它
-        //     **惰性**：`run()` 收口在打印前补算一次（`captureLastFrameHash`）⇒ `0x0` = **没算**（⛔ 不是旧值）。
+        //   ★ 逐帧整帧 hash 已删（2026-12-10）：这一行不再有 `lastHash=`；帧序列读数走 `--frame-log`
+        //     的 `[frame] n=<帧号>`（只读，不是判据）。
         //   ★ `sinkFailures` 与解释器同口径（提交失败**不改** guest 的 Present 结果）。
         //   ★ `freezeFailures` / `freezeNs`（`REQ-01M7JAGEKMYWWQPMWGV01Y1FNQ` 的 F1）：**一次性**读数，
         //     只在这一行出现（⛔ 不加周期性输出，`AGENTS.md` §12.8 第 3 条）。`freezeNs` = **最近一次**
         //     `present()` 冻像素副本的墙钟（`PresentBreakdown::freeze_ns`；缺省/没开控制层 = 0）。
         //     这两个字段只回答"冻结这条路有没有真的走通、花了多少"，⛔ 不参与任何语义判据。
         std::fprintf(out,
-                     "present   : sink=%s frames=%llu lastHash=0x%016llX sinkFailures=%llu "
+                     "present   : sink=%s frames=%llu sinkFailures=%llu "
                      "freezeFailures=%llu freezeNs=%llu%s\n",
                      presenter_.sink() != nullptr ? presenter_.sink()->describe().c_str() : "headless(no-sink)",
                      static_cast<unsigned long long>(r.frames),
-                     static_cast<unsigned long long>(presenter_.lastHash()),
                      static_cast<unsigned long long>(presenter_.sinkFailures()),
                      static_cast<unsigned long long>(presenter_.freezeFailures()),
                      static_cast<unsigned long long>(presentBreakdown().freeze_ns),
@@ -825,9 +822,6 @@ void AotHost::printRunSummary(const AotRunResult& r, std::FILE* out, bool detail
     // ★ `--profile-slow-frames`：**一次性**慢帧表（run 结束时打一次；⛔ 不每帧打）。
     //   关档时 `printSlowFrames` 第一行就返回 ⇒ 不开档一行都不打。
     printSlowFrames(out);
-    // ★ 临时诊断（`LIFT_MEMCPY_DIAG=1`）：`_memcpy` 画像 + `rep_bulk` 命中/decline。
-    //   一次性输出；缺省档 `on()==false` ⇒ 一行都不打。
-    memcpy_diag::print(out);
     // ★ 临时诊断（`LIFT_CALL_DIAG=1`）：库函数候选的 per-function 计数（每窗口一块）。
     //   一次性输出；缺省档 `on()==false` ⇒ 一行都不打。
     call_diag::print(out);
@@ -1193,15 +1187,6 @@ void AotHost::fillControlSnapshot(ControlSnapshot& out) {
     out = ControlSnapshot{};
     out.insns = cpu_.insns;
     out.frame = presenter_.frameCount();
-    // ★ 惰性 hash（`[present-readback]` Phase A）：**读 `last_hash` 之前**补一次。
-    //   `--control-root` 已开 freeze ⇒ 命中冻结副本路径（零 GPU 等待、⛔ 不碰 guest 后缓冲）；
-    //   还没 Present 过 ⇒ `hasLastFrame()` 为假、保持 0、不 warn（不是错误）。
-    //   控制层每次 `sample` / `screenshot` 才走到这里，⛔ 不是每帧。
-    if (presenter_.hasLastFrame()) {
-        std::string hash_err;
-        (void)presenter_.captureLastFrameHash(gpuRaster(), &hash_err);
-    }
-    out.last_hash = presenter_.lastHash();
     out.present = present_state_;
     out.guest_ms = clock_.nowMs();
     out.paused_total_ms = clock_.pausedCommittedMs();
@@ -1221,9 +1206,9 @@ ControlShotStatus AotHost::controlScreenshot(const std::string& path, ControlScr
     }
     // ★ 写的是 `present()` **当场冻结的那一帧**（`dumpLastFrame`）：控制层启用时是像素副本
     //   （`REQ-01M7JAGEKMYWWQPMWGV01Y1FNQ`）；没冻结 / 冻结失败时退回写现场（= 修复前的行为）。
-    //   ⛔ 不是窗口回读 —— 两者差叠层 / letterbox / 光标。`hash_still_matches` = 在**实际写出的
-    //   那份字节**上算 hash 与记录的 `last_surface_hash_` 比（副本路径下恒 true：这张 BMP 就是
-    //   presenter 记录的那一帧），`dumpLastFrame` 自己算。
+    //   ⛔ 不是窗口回读 —— 两者差叠层 / letterbox / 光标。`hash_still_matches`（字段名是历史包袱，
+    //   控制协议仍在用它）= 写的是不是 Present 当场冻结的那一帧：冻结路径 true / 退回写现场 false，
+    //   `dumpLastFrame` 按构造直接答（⛔ 不再算任何 hash）。
     bool hash_still_matches = false;
     std::string dump_err;
     if (!presenter_.dumpLastFrame(path, &hash_still_matches, &dump_err)) {
@@ -1292,8 +1277,6 @@ bool AotHost::beginWindow(const char* label) {
     //   （`win_.notePresent` / VFS 帧边界都在那里）。`frame_readout_wanted_` 只升不降。
     frame_readout_wanted_ = true;
     win_.label = (label != nullptr && *label != '\0') ? label : "(unnamed)";
-    // ★ 临时诊断（`LIFT_MEMCPY_DIAG=1`）：只对目标窗口（缺省 `move11`）开始收集；缺省档 no-op。
-    memcpy_diag::beginWindow(win_.label.c_str());
     // ★ 临时诊断（`LIFT_CALL_DIAG=1`）：每个窗口都开一段计数（缺省档 / env 未设 ⇒ no-op）。
     call_diag::beginWindow(win_.label.c_str());
     win_.t_open_ns = windowNowNs();
@@ -1350,8 +1333,6 @@ bool AotHost::beginWindow(const char* label) {
 bool AotHost::endWindowText(std::string* text) {
     // ★ 状态位是唯一判据（未开 ⇒ 没有表可取；幂等）。
     if (!win_.closeWindow()) return false;
-    // ★ 临时诊断（`LIFT_MEMCPY_DIAG=1`）：收窗时结算 `rep_bulk` 的窗口增量；缺省档 no-op。
-    memcpy_diag::endWindow();
     // ★ 临时诊断（`LIFT_CALL_DIAG=1`）：收窗时落一段计数；缺省档 no-op。
     call_diag::endWindow();
     win_.closeEdges(windowNowNs());

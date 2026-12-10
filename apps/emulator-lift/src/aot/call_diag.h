@@ -1,11 +1,12 @@
 // emulator-lift · **临时诊断**：库函数候选的 per-function 动态计数（`LIFT_CALL_DIAG=1`）。
 //
 // ★ 为什么有它：`--profile` 的 `window-dispatch-top` 是**派发份额**（1/4096 采样、`ms` 列不是该 EA
-//   的实测成本），给不出「调用了几次 / 每次多少条 guest 指令」；`memcpy_diag` 只画像 `_memcpy` 一个。
+//   的实测成本），给不出「调用了几次 / 每次多少条 guest 指令」；旧的那个只画像 `_memcpy`
+//   一个函数的临时诊断已于 2026-12-10 整体删除。
 //   内建普查（REQ-01M86NP9S7BEGSP1QR4VX51G9N）要按 `calls × ns/次` 排序 ⇒ 需要一张**小 EA 表**的精确计数。
 //
 // ★ 口径（与评测单 REQ-01M86VSP8CXH998HTJTD50MEGC 一致）：
-//   * **calls** = 派发（dispatch）到该候选**入口 EA** 的次数 —— 与 `memcpy_diag` 同一处判定
+//   * **calls** = 派发（dispatch）到该候选**入口 EA** 的次数 —— 与当时那处派发循环判定一致
 //     （`aot_run.cpp` 的派发循环）。⛔ 不是"派发份额换算"，⛔ 不是静态 call 站点数。
 //   * **dispatches / insns** = 派发 EA 落在 `[ea, ea+size)` 的次数 / 该派发执行的 guest 指令数之和
 //     （`cpu_.insns` 前后差；`lift_tick` 在块边界结算 ⇒ 前后差 = 该派发执行的条数）。

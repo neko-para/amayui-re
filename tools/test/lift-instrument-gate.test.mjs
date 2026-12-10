@@ -51,21 +51,25 @@ function assertConstexprGated(text, needle, label, window = 600) {
   assert.match(before, /if constexpr \(lift::kInstrument\)/, `${label}: \`${needle}\` 必须在 if constexpr (lift::kInstrument) 内`);
 }
 
-test('LIFT_INSTRUMENT 头：缺省 ON + kInstrument 的唯一判据', () => {
+test('LIFT_INSTRUMENT 头：缺省 OFF（CMake 显式定义优先）+ kInstrument 的唯一判据', () => {
   const text = read(HEADER);
-  assert.match(text, /#ifndef LIFT_INSTRUMENT\s*\n#\s*define LIFT_INSTRUMENT 1/);
+  assert.match(text, /#ifndef LIFT_INSTRUMENT\s*\n#\s*define LIFT_INSTRUMENT 0/);
   assert.match(text, /inline constexpr bool kInstrument = \(LIFT_INSTRUMENT != 0\);/);
 });
 
-test('CMake：目录级宏 + Release 缺省 OFF + 显式 -D 可覆盖', () => {
+test('CMake：目录级宏 + 缺省恒 OFF + 显式 -D 可覆盖 + LIFT_BUILD_TESTS 硬闸', () => {
   const text = read(CMAKE);
-  assert.match(text, /if\(CMAKE_BUILD_TYPE STREQUAL "Release"\)\s*\n\s*set\(_LIFT_INSTRUMENT_DEFAULT OFF\)/);
-  assert.match(text, /option\(LIFT_INSTRUMENT[\s\S]*?\$\{_LIFT_INSTRUMENT_DEFAULT\}\)/);
+  // ★ 缺省**恒 OFF**：⛔ 不许再按 `CMAKE_BUILD_TYPE` 推断（体验构建也是 RelWithDebInfo）。
+  assert.ok(!/CMAKE_BUILD_TYPE STREQUAL "Release"/.test(text), 'LIFT_INSTRUMENT 缺省不许再按 CMAKE_BUILD_TYPE 推');
+  assert.match(text, /option\(LIFT_INSTRUMENT[\s\S]*?\n    OFF\)/);
   // ★ 目录级（不是某个 target 的 PUBLIC 定义）：覆盖 core / runtime / aot / gen / tests。
   assert.match(text, /add_compile_definitions\(LIFT_INSTRUMENT=\$<BOOL:\$\{LIFT_INSTRUMENT\}>\)/);
-  // ★ OFF ⇒ 测试缺省 OFF（只构建产品）；显式 -DLIFT_BUILD_TESTS=ON 仍由 CMake 命令行覆盖。
+  // ★ OFF ⇒ 测试缺省 OFF（只构建产品）；显式 -DLIFT_BUILD_TESTS=ON 由 CMake 命令行覆盖。
   assert.match(text, /if\(LIFT_INSTRUMENT\)\s*\n\s*set\(_LIFT_BUILD_TESTS_DEFAULT ON\)\s*\nelse\(\)\s*\n\s*set\(_LIFT_BUILD_TESTS_DEFAULT OFF\)/);
   assert.match(text, /option\(LIFT_BUILD_TESTS[^\n]*\$\{_LIFT_BUILD_TESTS_DEFAULT\}\)/);
+  // ★ 硬闸：测试需要仪器 ⇒ `LIFT_BUILD_TESTS=ON` + `LIFT_INSTRUMENT=OFF` 必须 configure 期红。
+  assert.match(text, /if\(LIFT_BUILD_TESTS AND NOT LIFT_INSTRUMENT\)\s*\n\s*message\(FATAL_ERROR/);
+  assert.match(text, /LIFT_BUILD_TESTS=ON requires LIFT_INSTRUMENT=ON/);
 });
 
 test('frame_watch 表达式 + 帧体位置（!running 之前，唯一一次调用）', () => {
@@ -73,9 +77,9 @@ test('frame_watch 表达式 + 帧体位置（!running 之前，唯一一次调�
   const compact = text.replace(/\s+/g, ' ');
   assert.ok(
     compact.includes(
-      'const bool frame_watch = frame_log_on || prof_.on || win_.on || frame_prof_.on || memcpy_diag_on || lift::vfsTimingOn();',
+      'const bool frame_watch = frame_log_on || prof_.on || win_.on || frame_prof_.on || lift::ageInsnProfileActive() || lift::vfsTimingOn();',
     ),
-    'frame_watch 必须含 frame_log_on / prof_.on / win_.on / frame_prof_.on / memcpy_diag_on / vfsTimingOn()',
+    'frame_watch 必须含 frame_log_on / prof_.on / win_.on / frame_prof_.on / ageInsnProfileActive() / vfsTimingOn()',
   );
   const call = 'if (frame_readout_wanted_) logPresentedFrames();';
   const at = text.indexOf(call);

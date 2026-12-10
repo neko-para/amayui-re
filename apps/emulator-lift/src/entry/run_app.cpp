@@ -136,18 +136,12 @@ void usage(bool gui) {
         "                          （缺省关；需 LIFT_INSTRUMENT=ON 的构建）\n"
         "  --age-profile-min-frame-ms <ms>  只落 wall_ms ≥ 该值的帧（缺省 0 = 全部；计数仍精确；\n"
         "                          必须与 --age-profile 同用）\n"
-        "  --frame-log             每次 Present 打一行帧号 + guest 后缓冲哈希"
+        "  --frame-log             每次 Present 打一行帧号（逐帧整帧 hash 已删）"
         "（缺省关；需要 LIFT_INSTRUMENT=ON 的构建）\n"
         "  --region-log            启动 readout 末尾追加 guest 区域表（缺省关；需 --log-level info）\n"
         "  --no-clipboard          不把 profile_end 的结论文本写系统剪贴板（测试 / A/B 用）\n"
         "  --no-shim-import        关掉 B2′ 导入直呼（运行期：每条直呼都退回\"读槽 + trampoline\"，\n"
         "                          执行与改动前等价；生成物不变。A/B 用）\n"
-        "  --no-shim-clock-fast    关掉 M2′ 的 ClockMs 快路径（派发循环的 shim 分支回退 `lift_shim_id`；\n"
-        "                          同一二进制内的 A/B，IR 不变）\n"
-        "  --no-shim-peek-fast     关掉 M4 的 PeekMessageA 直呼快路径（派发循环的 shim 分支回退\n"
-        "                          `lift_shim_id`；同一二进制内的 A/B，IR 不变）\n"
-        "  --no-shim-direct        关掉 Peek direct（绝对 IAT 槽的 `@lift_peek_direct` 在 gate 命中后\n"
-        "                          返回 stub，走 trampoline 的 M4；同一二进制内的 A/B，IR 不变）\n"
         "  --user-run              标记「用户本人正在体验」：写机器级体验锁；杀进程前先看这里。\n"
         "                          同时把 host fault 交给系统写崩溃报告（.ips；缺省关，见 memory.h）\n"
         "  --cli-config [path]     从 JSON 预置启动参数（CLI-only；缺省 <cwd>/amayui-cli.json）\n"
@@ -901,7 +895,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
             age_profile_min_frame_ms = n;
             age_profile_min_frame_set = true;
         } else if (a == "--frame-log") {
-            // ★ 逐帧 `[frame] n=… hash=…`（**缺省关**；理由见 `AotRunOptions::frame_log`）。
+            // ★ 逐帧 `[frame] n=<帧号>`（**缺省关**；理由见 `AotRunOptions::frame_log`）。
             run_opts.frame_log = true;
         } else if (a == "--region-log") {
             // ★ 启动 readout 末尾的 guest 区域表 28 行（**缺省关**；理由见 `AotRunOptions::region_log`）。
@@ -913,24 +907,6 @@ int runApp(int argc, char** argv, const AppOptions& options) {
             // ★ B2′（运行期）：每条导入直呼都"返回槽值" ⇒ 交回 trampoline 裁决（= 改动前的执行面）。
             //   ⛔ 生成物不变：要"生成也回到今天"用 `lift-gen --no-shim-import`（构建期决定）。
             lift::liftShimImportOff = true;
-        } else if (a == "--no-shim-clock-fast") {
-            // ★ M2′ 的同一二进制 A/B：关掉派发循环 shim 分支里的 ClockMs 快路径 ⇒ 回退 `lift_shim_id`。
-            //   （B2′ 的直呼在 2026-11-29 收窄后**没有**快路径，所以这个开关只影响 M2′。）
-            //   ★ direct-clock（2026-11-30）：它同时让 direct 返回 stub（快叶子被关 ⇒ direct 无意义）。
-            run_opts.no_shim_clock_fast = true;
-        } else if (a == "--no-clock-direct") {
-            // ★ direct-clock 的同一二进制 A/B：只关 direct（IR 不变）⇒ helper gate 命中后返回 stub，
-            //   走 trampoline 的 M2′。⛔ 不要拿 `--no-shim-clock-fast` 当 direct 的 A/B 开关：
-            //   它同时关掉 M2′，会把两笔收益混在一起。
-            run_opts.no_clock_direct = true;
-        } else if (a == "--no-shim-peek-fast") {
-            // ★ M4 的同一二进制 A/B：关掉派发循环 shim 分支里的 PeekMessageA 直呼 ⇒ 回退 `lift_shim_id`。
-            run_opts.no_shim_peek_fast = true;
-        } else if (a == "--no-shim-direct") {
-            // ★ Peek direct 的同一二进制 A/B：只关 direct（IR 不变）⇒ helper 在 gate 命中后返回
-            //   stub，走 trampoline 的 M4。⛔ 不要拿 `--no-shim-peek-fast` 当 A/B 开关：它同时关掉
-            //   M4，会把两笔收益混在一起（与 `--no-clock-direct` 同一条）。
-            run_opts.no_shim_direct = true;
         } else if (a == "--present") {
             if (!needValue("--present", &present_mode)) return 2;
             present_set = true;
@@ -1335,7 +1311,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
     }
 
     // ---- `LIFT_INSTRUMENT=OFF` 档：`--profile` / `--frame-log` **响亮拒绝**（⛔ 不许静默 no-op）----
-    //   ★ 为什么是 exit 2：OFF 档的每派发 / 每 shim 采样、逐帧 hash 打印在编译期就不存在；
+    //   ★ 为什么是 exit 2：OFF 档的每派发 / 每 shim 采样、逐帧 `[frame]` 打印在编译期就不存在；
     //     接受 `--profile` 却打出一张全零的表 = "以为在量、其实没量"（设计 §3.2 / §3.6）。
     //     `--frame-log` 同一条纪律：帧体被 `if constexpr` 编译掉，接受了却 0 行 = 同样的静默失效。
     //   ★ `--profile-slow-frames` 离开 `--profile` 没有时间轴 ⇒ 一并拒绝，并点名编译开关。
@@ -2371,13 +2347,12 @@ int runApp(int argc, char** argv, const AppOptions& options) {
     host.printRunSummary(r, stdout, readout_detail);
     // ★ B2′（2026-11-29）：**一次性**读数（⛔ 不周期打；`AGENTS.md` §12.8-3 允许一次性输出）。
     //   缺省档也打这一行：它是"导入直呼真的被走到 / 回退到哪"的唯一读面，收口后没有第二个观测点。
-    //   · `fast`     = ClockMs 快路径（完全在宿主里跑完，没进 trampoline）
-    //   · `generic`  = 命中表但返回桩 EA（交回 trampoline 跑 shim + 后置段）
-    //   · `fallback` = 没命中 / 槽值被改写 / `--no-shim-import` ⇒ 返回**槽值**
     //   · `generic`  = 命中表且槽值 sane ⇒ 返回桩 EA（交回 trampoline 跑 shim + 后置段）
     //   · `fallback` = 没命中 / 槽值被改写 / `--no-shim-import` ⇒ 返回**槽值**
-    //   · `clock_fast` = M2′：**trampoline 的 shim 分支**走 ClockMs 快路径的次数（`call reg` 站点）
-    //   · `peek_fast`  = M4：同一分支走 PeekMessageA 直呼快路径的次数（**所有**到桩的调用形态：`call [IAT 槽]` 与 `call reg`）
+    //   · `clock_fast` = ClockMs 叶子（`liftClockMsShimFast`）执行次数 = `clock-direct: hits`
+    //     （2026-12-10 起 trampoline 的 M2′ 分支已删 ⇒ 唯一来源 = direct）
+    //   · `peek_fast`  = Peek 叶子（`liftPeekShimFast`）执行次数 = `peek-direct: hits`
+    //     （M4 trampoline 分支已删）
     {
         const lift::ShimImportReadout si = lift::shimImportReadout();
         if constexpr (lift::kInstrument) {
@@ -2396,15 +2371,16 @@ int runApp(int argc, char** argv, const AppOptions& options) {
         }
     }
     // ★ direct-clock（2026-11-30）：**一次性**行，只在 direct 真的走了一档时打 ⇒ 缺省档 /
-    //   `--no-clock-direct` / `--no-shim-import` / `--no-s7` 的 stdout 逐字节不变。
-    //   `hits` = 生成物 direct 站点执行快叶子的次数；`slow` = gate 命中但返回 stub（trace / off /
-    //   clock=null / fast 降级）的次数。⛔ `clock_fast` **包含** `hits`，两者不可相加。
+    //   `--no-shim-import` / `--no-s7` 的 stdout 逐字节不变。
+    //   `hits` = 生成物 direct 站点执行快叶子的次数；`slow` = gate 命中但返回 stub（trace（仅
+    //   `LIFT_INSTRUMENT` 档）/ fast 降级）的次数。★ 2026-12-10 起 `clock_fast` 与 `hits` **同值**
+    //   （M2′ 删除后没有第二条执行路径）⇒ 两栏互为自证，⛔ 不再有"子集/不可相加"的口径。
     {
         const lift::ShimImportReadout si = lift::shimImportReadout();
         if constexpr (lift::kInstrument) {
             if (si.clock_direct != 0 || si.clock_direct_slow != 0) {
                 std::printf(
-                    "clock-direct: hits=%llu slow=%llu（slow = trace/--no-shim-clock-fast/clock=null/"
+                    "clock-direct: hits=%llu slow=%llu（slow = trace（仅 LIFT_INSTRUMENT 档）/"
                     "fast!=ClockMs；返回 stub）\n",
                     static_cast<unsigned long long>(si.clock_direct),
                     static_cast<unsigned long long>(si.clock_direct_slow));
@@ -2413,7 +2389,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
             // ★ `hits` 是热路径计数（OFF 档没有）；`slow` 是冷路径、恒开 ⇒ n/a + 实数。
             std::printf(
                 "clock-direct: hits=n/a slow=%llu（LIFT_INSTRUMENT=OFF；slow = trace/"
-                "--no-shim-clock-fast/clock=null/fast!=ClockMs；返回 stub）\n",
+                "fast!=ClockMs；返回 stub）\n",
                 static_cast<unsigned long long>(si.clock_direct_slow));
         }
         // ★ 后置段量法（设计 §5.2，opt-in：`--profile` 或 `LIFT_CLOCK_DIRECT_GAP=1`）：
@@ -2429,18 +2405,18 @@ int runApp(int argc, char** argv, const AppOptions& options) {
     }
     // ★ Peek direct（2026-11-30）：**一次性**行，只在 direct 相关计数非零时打。
     //   · 缺省档（direct 命中）打 `peek-direct: hits=…`；
-    //   · `--no-shim-direct` / trace / windows=null / fast 降级会打 `hits=0 slow=…`；
+    //   · trace（仅 `LIFT_INSTRUMENT` 档）/ fast 降级 / `LIFT_WATCH` 会打 `hits=0 slow=…`；
     //   · 只有 `--no-shim-import` / `--no-s7` / 无 Peek 站点时**不打印**（stdout 与 B2′-only 相同）。
     //   `hits` = 绝对槽 direct 站点执行 `liftPeekShimFast` 的次数；`slow` = gate 命中但返回 stub
-    //   （trace / off / windows=null / fast 降级 / LIFT_WATCH）的次数。
-    //   ⛔ `peek_fast` **包含** `hits`，两者不可相加。
+    //   （trace / fast 降级 / LIFT_WATCH）的次数。★ `peek_fast` 与 `hits` **同值**（M4 删除后
+    //   没有第二条执行路径）。
     {
         const lift::ShimImportReadout si = lift::shimImportReadout();
         if constexpr (lift::kInstrument) {
             if (si.peek_direct != 0 || si.peek_direct_slow != 0) {
                 std::printf(
-                    "peek-direct: hits=%llu slow=%llu（slow = trace/--no-shim-direct/"
-                    "--no-shim-peek-fast/windows=null/fast!=PeekDirect/LIFT_WATCH；返回 stub）\n",
+                    "peek-direct: hits=%llu slow=%llu（slow = trace（仅 LIFT_INSTRUMENT 档）/"
+                    "fast!=PeekDirect/LIFT_WATCH；返回 stub）\n",
                     static_cast<unsigned long long>(si.peek_direct),
                     static_cast<unsigned long long>(si.peek_direct_slow));
             }
@@ -2448,8 +2424,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
             // ★ `hits` 是热路径计数（OFF 档没有）；`slow` 是冷路径、恒开 ⇒ n/a + 实数。
             std::printf(
                 "peek-direct: hits=n/a slow=%llu（LIFT_INSTRUMENT=OFF；slow = trace/"
-                "--no-shim-direct/--no-shim-peek-fast/windows=null/fast!=PeekDirect/LIFT_WATCH；"
-                "返回 stub）\n",
+                "fast!=PeekDirect/LIFT_WATCH；返回 stub）\n",
                 static_cast<unsigned long long>(si.peek_direct_slow));
         }
     }

@@ -161,7 +161,8 @@ calls = **50,099**，而同一次 run 的**当时**闸门计数器（`intrinsics
 原因（发射形状，2026-11-24 的 D2/D3 注记）：立即数 `call` 被发成
 `tail call i32 @lift_cc_<owner>(%st, %mem, <目标 EA>, %cpu)`（`emitTailCallTo`）⇒ 目标函数照常执行，
 但**既不回派发循环、也不进 `lift_dyn`**。
-⇒ 对**没有内建**的候选，任何派发侧诊断（本表 + 既有 `memcpy_diag` + `window-dispatch-top`）
+⇒ 对**没有内建**的候选，任何派发侧诊断（本表 + `window-dispatch-top`；原 `memcpy_diag` 已于
+2026-12-10 删除）
 都只能给**下界**，且各候选的倍数不同；⛔ 不能把它当调用数，⛔ 不能换算成时间。
 
 ### 7.2 对"第 2 个内建收谁"意味着什么
@@ -214,8 +215,8 @@ $objs += 'CMakeFiles\emulator-lift-aot.dir\src\aot\aot_main.cpp.obj',
          'CMakeFiles\emulator-lift-aot.dir\src\aot\aot_dispatch.cpp.obj',
          'CMakeFiles\emulator-lift-aot.dir\src\aot\aot_feeder.cpp.obj',
          'CMakeFiles\emulator-lift-aot.dir\src\aot\aot_run.cpp.obj',
-         'CMakeFiles\emulator-lift-aot.dir\src\aot\call_diag.cpp.obj',
-         'CMakeFiles\emulator-lift-aot.dir\src\aot\memcpy_diag.cpp.obj'
+         'CMakeFiles\emulator-lift-aot.dir\src\aot\call_diag.cpp.obj'
+         # ⚠ `memcpy_diag.cpp.obj` 已于 2026-12-10 随诊断源码删除；这条链接行不再带它。
 $libs = 'emulator-lift-runtime.lib', 'vcpkg_installed\x64-windows\lib\SDL3.lib',
         'vcpkg_installed\x64-windows\lib\Zydis.lib', 'vcpkg_installed\x64-windows\lib\Zycore.lib',
         'third_party\berkeley-softfloat\berkeley-softfloat.lib', 'shell32.lib', 'd3dcompiler.lib',
