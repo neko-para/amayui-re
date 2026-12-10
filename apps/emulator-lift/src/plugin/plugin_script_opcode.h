@@ -23,6 +23,8 @@
 
 #include <cstdint>
 
+#include "host/font_face.h"  // FontFace（零依赖头）
+
 namespace lift {
 
 class ShimRegistry;
@@ -35,6 +37,20 @@ inline constexpr std::uint32_t kPluginScriptOpcode = 0x3F2u;
 // ★ 唯一真源在这里（它原先与 POC 私有 opcode 共用一份头；POC 那条链路连同它的块边界探针已于
 //   2026-12-09 一起删除，那个文件不再存在）。
 inline constexpr std::uint32_t kPluginOpcodeTableOffset = 0x000A509Cu;
+
+// `cmd=0` 的 `style` 位（设计 §2.4）：其它位保留、非 0 ⇒ 作者错误（整条静默 no-op）。
+// ★ **唯一定义在这里**（原先私有在 `plugin_script_opcode.cpp`）：shim 与 pure 守卫共用一份真源。
+inline constexpr std::uint32_t kStyleBold = 1u << 0;      // Std face 无粗体档 ⇒ 对 Std 无视觉效果
+inline constexpr std::uint32_t kStyleAmayuiCn = 1u << 1;  // 置 1 ⇒ CP932 + FontFace::Host；置 0 ⇒ UTF-8 + Std
+inline constexpr std::uint32_t kStyleMask = kStyleBold | kStyleAmayuiCn;
+
+// `cmd=0` 的 face 选择（设计 §2.4）：**bit1 决定编码 + face**；
+// Std 可用性**只影响 bit1=0 的行**（缺 Std 才退回 Host）。bit0（bold）不换 face。
+// ★ 纯函数（只依赖 `<cstdint>` + `host/font_face.h`）⇒ pure 档 CTest 可直接调，红/绿机械可判。
+inline constexpr FontFace fontFaceForStyle(std::uint32_t style, bool std_available) noexcept {
+    if ((style & kStyleAmayuiCn) != 0u) return FontFace::Host;
+    return std_available ? FontFace::Std : FontFace::Host;
+}
 
 // `0x3F2` 的 **cmd 表**（设计 §2.1 的"本轮静态表 = 只装 cmd=0"）。`argc` **含 cmd 本身**；
 // 长度 = `1 + 2*argc` dwords（4 B opcode + 8 B/操作数）。handler 必须与汇编器

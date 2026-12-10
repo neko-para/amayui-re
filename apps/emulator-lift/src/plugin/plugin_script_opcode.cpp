@@ -36,10 +36,8 @@ constexpr std::uint32_t kTextureWrapperObjectOffset = 0x0000040Cu;              
 // 指令长度槽：`frame + 0x60`（= Engine + 0x5D8F4 + 0x78*cur；派发器 0x41346D..0x413487 读它推进 pc）。
 constexpr std::uint32_t kFrameInsnSizeOffset = 0x00000060u;
 
-// `cmd=0` 的 style 位（设计 §2.4）：其它位保留、非 0 ⇒ 作者错误（整条静默 no-op）。
-constexpr std::uint32_t kStyleBold = 1u << 0;       // Std face 无粗体档 ⇒ 对 Std 无视觉效果
-constexpr std::uint32_t kStyleAmayuiCn = 1u << 1;   // 置 1 ⇒ CP932 + FontFace::Host；置 0 ⇒ UTF-8 + Std
-constexpr std::uint32_t kStyleMask = kStyleBold | kStyleAmayuiCn;
+// `cmd=0` 的 `style` 位 / face 选择：唯一定义在 `plugin/plugin_script_opcode.h`
+// （`kStyleBold` / `kStyleAmayuiCn` / `kStyleMask` / `fontFaceForStyle`），此处不再重复定义。
 
 // 宿主画法的覆盖率二值门（与 `src/ui/raster.cpp` 的 `kCoverageThreshold` 同值同义）。
 constexpr std::uint8_t kCoverageThreshold = 128;
@@ -326,13 +324,16 @@ void shimPluginScript(X86& cpu, ShimCall& /*call*/) {
     if (tex.bpp != 32u) return;
     if (tex.arena == 0u || tex.pitch == 0u || tex.width == 0u || tex.height == 0u) return;
 
-    // ⑧ 字体：`style` bit1 只换解释表与 face（字号 / 颜色 / 布局公式对两个 face 相同，设计 §2.4）。
+    // ⑧ 字体：`style` bit1 决定**解释表 + face**（字号 / 颜色 / 布局公式对两个 face 相同，设计 §2.4）；
+    //   Std 的可用性**只影响 bit1=0 的行**（缺 Std 才退回 Host）。
     FontEngine* fonts = cpu.fonts;
     if (fonts == nullptr) {
         reportHostError(HostError::NoFont, "cpu.fonts 为空（宿主字体层没装配）");
         return;
     }
-    if (!g.checked_std) {
+    // 一次性探测 / latch：只对 bit1=0（本来要 Std）的第一次调用生效 —— 只画名字行（bit1=1）的 run
+    // 既不需要查 Std，也不该打那条误导性的 `available=0`。
+    if ((static_cast<std::uint32_t>(style) & kStyleAmayuiCn) == 0u && !g.checked_std) {
         g.checked_std = true;
         g.std_available = fonts->fontFileAvailable(/*bold=*/false, FontFace::Std);
         if (!g.std_available && !g.logged_std) {
@@ -343,7 +344,7 @@ void shimPluginScript(X86& cpu, ShimCall& /*call*/) {
                          fontConfig().std_path.c_str());
         }
     }
-    const FontFace face = g.std_available ? FontFace::Std : FontFace::Host;
+    const FontFace face = fontFaceForStyle(static_cast<std::uint32_t>(style), g.std_available);
 
     // 与 `FontEngine::glyph` 的 clamp 同界（1..512）。
     int pixel_size = static_cast<int>(size);

@@ -13,7 +13,9 @@
 //      参数不足 ⇒ 整条失败（作者错误）；模板**只作用于 type 2**（名字 / 记录里的 `%d` 是字面字符）。
 //   ⑥ 边界：4096 B 是**内容**上限（NUL 可在第 4097 字节）；type 5/11 的 `28*raw` 按 64 位算（⛔ 回绕）；
 //      `pc` 指向未提交内存 = 宿主不变量故障（`why = "pc-uncommitted"`，⛔ 作者错误 no-op）。
-//   ⑦ 取值断言都经 `expectInt`（同时查 `ok`）—— 读取失败不能被当成成功的 0。
+//   ⑦ `cmd=0` 的 **face 选择**（`style` bit1）：bit1=1 ⇒ Host（Amayui CN）；bit1=0 ⇒ Std（可用时）/ Host；
+//      bold（bit0）不换 face。⛔ 不断言字形（那是字体 cmap 的事）。
+//   ⑧ 取值断言都经 `expectInt`（同时查 `ok`）—— 读取失败不能被当成成功的 0。
 // ★ 夹具 = 假 Engine + 假池 + 假指令（全部合成；⛔ 不读游戏 / LFS）。布局照
 //   `tests/control_globals.cpp` 的假 Engine，操作数下标口径见 `plugin/plugin_script_operands.h` 头注。
 #include <cstdint>
@@ -144,6 +146,17 @@ void expectInt(const char* what, const lift::plugin_text::IntOperand& got, std::
         lift_test::failf(__FILE__, __LINE__, "%s: expected %d, got %d", what, static_cast<int>(want),
                          static_cast<int>(got.value));
     }
+}
+
+const char* faceName(lift::FontFace face) {
+    return face == lift::FontFace::Host ? "Host" : "Std";
+}
+
+// `cmd=0` 的 **face 选择**守卫（不是"字符串会变成哈尔皮亚"——那是字体 cmap 的事）。
+void expectFace(const char* what, lift::FontFace got, lift::FontFace want) {
+    ++lift_test::g_checks;
+    if (got == want) return;
+    lift_test::failf(__FILE__, __LINE__, "%s: face 选错（got %s, want %s）", what, faceName(got), faceName(want));
 }
 
 // =====================================================================================
@@ -536,6 +549,34 @@ void caseFrameInvariants() {
     LIFT_CHECK(!lift::plugin_text::readOperandSlot(f, 0, &type, &raw));  // 下标 0 不是操作数
 }
 
+// =====================================================================================
+// ⑦ `cmd=0` 的 face 选择（`style` bit1）：纯函数判据，⛔ 不依赖字体 / guest
+// =====================================================================================
+// ★ 只断言**选哪个 face**（设计 §2.4）：bit1=1 ⇒ Host（CP932 / Amayui CN）；bit1=0 ⇒ Std（可用时），
+//   缺 Std 才退回 Host；bold（bit0）不换 face。
+// ⛔ 不断言"字符串会变成哈尔皮亚"—— 那是字体 cmap 的映射，不是 shim 的决策。
+void caseFontFace() {
+    lift_test::g_current_case = "font-face";
+    // 名字行（HUD.asm.txt:162 的 `style=2`）：bit1=1 ⇒ 永远 Host，与 Std 是否可用无关。
+    expectFace("style-2-std-available", lift::fontFaceForStyle(2u, /*std_available=*/true),
+               lift::FontFace::Host);  // ← 修前（只看 std 可用性）必红
+    expectFace("style-2-std-missing", lift::fontFaceForStyle(2u, /*std_available=*/false),
+               lift::FontFace::Host);
+    // 数量 / 状态行（`style=0`）：Std 可用就用 Std，缺了才退回 Host。
+    expectFace("style-0-std-available", lift::fontFaceForStyle(0u, /*std_available=*/true),
+               lift::FontFace::Std);
+    expectFace("style-0-std-missing", lift::fontFaceForStyle(0u, /*std_available=*/false),
+               lift::FontFace::Host);
+    // bold（bit0）**不**改变 face 选择。
+    expectFace("style-1-bold-only", lift::fontFaceForStyle(1u, /*std_available=*/true), lift::FontFace::Std);
+    expectFace("style-3-bold-and-cn", lift::fontFaceForStyle(3u, /*std_available=*/true),
+               lift::FontFace::Host);
+    // 常量本身（唯一定义在 `plugin_script_opcode.h`）：bit 口径不许漂。
+    LIFT_CHECK_EQ_U32(lift::kStyleBold, 1u);
+    LIFT_CHECK_EQ_U32(lift::kStyleAmayuiCn, 2u);
+    LIFT_CHECK_EQ_U32(lift::kStyleMask, 3u);
+}
+
 }  // namespace
 
 int main() {
@@ -545,5 +586,6 @@ int main() {
     caseDecode();
     caseFormatAndTemplate();
     caseFrameInvariants();
+    caseFontFace();
     return lift_test::finish("plugin-script-text");
 }
