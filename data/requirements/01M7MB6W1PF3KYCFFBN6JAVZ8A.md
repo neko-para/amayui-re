@@ -51,3 +51,5 @@ mac 走 `sdl-gpu/metal/MSL`，win32 走 D3D12/DXBC —— 两条光栅后端不�
 - guest 后缓冲全黑而窗口也黑 ⇒ 回到 `Clear`/`Draw*`/`SetRenderTarget` 三者的入参读数（需 opt-in 只读行）。
 - ⛔ 在拿到上面的读数之前，不要为"黑"去补 `GetRenderTarget`/`CreateRenderTarget`/`StretchRect`/`ColorFill`
   （本装 0 调用）。
+
+> ★ 2026-12-10：`per-frame hash` 已删 ⇒ 本单的 hash 读数已不可用当前二进制复现（repro 锚保留，⛔ 不改）。

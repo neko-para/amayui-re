@@ -65,3 +65,9 @@ mac 基线（次 × 单次 ⇒ 折算）：`DrawIndexedPrimitive` 18,000 × 174.
    第 0 步没做时，用"同 argv 下**没改的 shim** 保持同区间"作对照 —— 本轮就是这么判的）。
 2. **语义不变量**：`exit` / `frames` / `stop @ <EA>` / arena 三元组 / `table misses` **逐位相同**；⛔ 不改 guest 可见语义。
 3. ⛔ **不得**用"跳过某个 draw / 少画一帧 / 少一次 Present"换速度 —— 那会改可见行为。
+
+## 2026-12-10 后续裁决
+
+- **反向裁决**：per-frame hash 已删（`setFrameHash` / `lastHash` / `captureLastFrameHash` / 摘要 `present : … lastHash=`）⇒
+  覆盖 2026-11-17「保留 `lastHash`」；第 5 项 drop 的理由（抽样会把 `last_hash` 弄脏）随之失效。
+- `--frame-log` 退化为 `[frame] n=<帧号>`；`hash_still_matches` 保留字段但改为**构造判定**（冻结副本 ⇒ `true`，退回 ⇒ `false`），⛔ 不再算 hash。

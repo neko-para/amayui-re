@@ -47,3 +47,9 @@
 - 通用化（`lift_shim_id`/`liftShimCommon`）；`Present`/会置停的 shim 的停因等价性。
 - win32 未测；318,068 里走 `0x41237D` 的份额由 `peek_direct: hits` 判，不猜。
 - fault 夹具若退化（桩 fn 置停）如实标注。
+
+## 2026-12-10 后续裁决
+
+- 运行期（产品 CLI）开关 `--no-shim-direct` / `--no-shim-peek-fast` 已删（未知参数 ⇒ exit 2）；A/B 改编译期
+  `-DLIFT_SHIM_DIRECT=OFF` + 重生成。`windows==null` 不再是运行期 slow 判据：改为 ABI 前置条件
+  `assert(cpu.windows != nullptr || !cpu.guest_thread_is_main)`（winmm 第二上下文是唯一例外）。

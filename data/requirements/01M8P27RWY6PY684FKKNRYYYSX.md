@@ -40,3 +40,8 @@
 - `logPresentedFrames` / `--max-frames` 在 direct 路径被跳过；`max_gap=7` 意味着下一个块边界在
   7 条 guest 指令内补上，但**未专门测试**；`0x412496` 静态长支本轮未命中。
 - 通用 shim 直呼未做（下一步：`lift_shim_id` 作为执行体 + host 后置段）。
+
+## 2026-12-10 后续裁决
+
+- 运行期 `--no-clock-direct` 已删；A/B 改编译期 `-DLIFT_CLOCK_DIRECT=OFF` + 重生成（生成器仍认 `--no-clock-direct`）。
+  M2′/M4 的 trampoline 快分支已删 ⇒ 只剩 IR 直呼 `@lift_clock_ms_direct`（非 direct 站点回慢路）。

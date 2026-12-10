@@ -63,3 +63,8 @@ C++ display list（无脚本、无输入）；两条路径都按窗口像素合�
 - 子进程脚手架已跨平台（Windows `CreateProcessW` / POSIX `fork+execv`）⇒ mac 不再 SKIP 77；
   只有资产/GPU/字体缺口才 SKIP。
 - win32 分支未在本机跑；建议 win32 验收一次 `ctest -R aot-overlay -V`。
+
+## 2026-12-10 后续裁决
+
+- `aot-overlay` 旧的 ④（摘要 `lastHash=` 两次一致）已随 per-frame hash 删除；③ `--dump-frame` 逐字节相同仍在，
+  现由 ③/④ 两次同命令纯对照证明该 run 的确定性（④ 是 ③ 的对照复制，不比 hash）。

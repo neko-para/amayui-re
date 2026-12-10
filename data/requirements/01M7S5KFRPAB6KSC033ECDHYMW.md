@@ -62,3 +62,10 @@ GPU 直出 + 窗口模式下，每个 Present 都做一次**整幅 GPU→guest �
 - ⛔ 不为提速改 guest 可见语义（候选 3 走 Phase B 单）。
 - ⛔ 不动 `DeleteObject` / 句柄表（另一张单）。
 - 本单只到「候选读数 + 裁决」；Phase A 实施与读数是它的验收。
+
+## 2026-12-10 后续裁决
+
+- 字段区的 `done_reason`（及本章「落地」）是旧读数：per-frame hash 已删，「惰性 `lastHash`」不存在；
+  `present-readback` 现 **9 case / 74 checks**（hash-only case `last-hash-pending` / `capture-target-mismatch` /
+  `dump-last-frame-no-recorded` 已删），**needs 谓词判据保留**（`gate-no-consumer` / `gate-dump-fresh` / …）。
+- `verify` 的 `present-readback/gate-no-consumer` 仍覆盖「无消费者 ⇒ 不回读」。

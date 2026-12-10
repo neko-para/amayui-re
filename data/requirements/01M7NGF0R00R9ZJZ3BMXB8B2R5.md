@@ -39,3 +39,8 @@ run 只会 time-limit（假阴性）。
 ## 未做
 
 - 若 `--time-limit` 确认同样只在主循环轮询，另开一条（不要在本单悄悄扩大范围）。
+
+## 2026-12-10 后续裁决
+
+- `--time-limit` 已搬 Present 观察点（每帧一次；既不 Present 也不读消息的循环**不触发**）；`--until` / `--max-insns`
+  仍在块边界，但在 `LIFT_DEV_CONTROL=ON` 档保留（产品档这两个参数是未知参数 ⇒ exit 2）。
