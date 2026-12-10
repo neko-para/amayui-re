@@ -154,6 +154,33 @@ std::uint64_t steadyNowNs() {
             .count());
 }
 
+// ★ Phase 0（`LIFT_RENDER_PROF`）：renderer 回退路径的计时门。`d3d9_gpu.cpp` 里的那份是**那个 TU** 的
+//   类内 static（不可见）⇒ 这里按同一口径再读一次 env（每 TU 只读一次；env 在进程生命周期内不变）。
+//   关档时 `SDL_UpdateTexture` / `SDL_RenderPresent` 两段都**一次取时都不做**。
+bool renderProfEnabled() {
+    static const bool on = [] {
+        const char* v = std::getenv("LIFT_RENDER_PROF");
+        return v != nullptr && v[0] != '\0';
+    }();
+    return on;
+}
+
+// prof 的作用域计时（与 `d3d9_gpu.cpp` 的 `GpuProfSpan` 同形；两边各自 TU-local，不引入跨 TU 接口）。
+// ★ `enabled == false` ⇒ 构造 / 析构都是空操作 ⇒ 缺省档零成本。
+struct RenderProfSpan {
+    bool on = false;
+    std::uint64_t start_ns = 0;
+    std::uint64_t* dst = nullptr;
+    RenderProfSpan(bool enabled, std::uint64_t* out) : on(enabled), dst(out) {
+        if (on) start_ns = steadyNowNs();
+    }
+    ~RenderProfSpan() {
+        if (on) *dst += steadyNowNs() - start_ns;
+    }
+    RenderProfSpan(const RenderProfSpan&) = delete;
+    RenderProfSpan& operator=(const RenderProfSpan&) = delete;
+};
+
 }  // namespace
 
 // ★ S9：`Impl` 同时是实现注入路由的 `UiInputRouter`（`runtime/ui_input.h`）。注入的 down/up
@@ -1342,6 +1369,9 @@ bool SdlWindow::submitFrame(const SurfaceArena& arena, const GuestSurface& surfa
     // ★ GPU 直出：target 已经是最新的（GPU 画完 / d3d9::present 上传过 guest）⇒ 直接 blit 到
     //   swapchain。这条路上没有 SDL_UpdateTexture，也没有 SDL_Renderer。
     if (impl_->direct_present && impl_->direct != nullptr) return impl_->submitDirect(arena, surface, err);
+    // ★ Phase 0（`LIFT_RENDER_PROF`）：只有 renderer 回退路径才计时（直出路径走 `directPresent`，
+    //   ⛔ 不在这里重复计；上一条 return 已把直出分走）。
+    const bool prof = renderProfEnabled();
     if (impl_->renderer == nullptr) {
         if (err) *err = "SDL 窗口未初始化";
         return false;
@@ -1412,7 +1442,14 @@ bool SdlWindow::submitFrame(const SurfaceArena& arena, const GuestSurface& surfa
         }
     }
 
-    if (!SDL_UpdateTexture(impl_->texture, nullptr, pixels, static_cast<int>(surface.pitch))) {
+    // ★ Phase 0 第 1 段：guest 像素 → 流式纹理（renderer 回退路径的"上传"）。
+    bool texture_updated = false;
+    {
+        RenderProfSpan span(prof, &gpuRasterTimings().renderer_present_ns);
+        texture_updated =
+            SDL_UpdateTexture(impl_->texture, nullptr, pixels, static_cast<int>(surface.pitch));
+    }
+    if (!texture_updated) {
         if (err) *err = std::string("SDL_UpdateTexture 失败：") + SDL_GetError();
         return false;
     }
@@ -1449,6 +1486,9 @@ bool SdlWindow::submitFrame(const SurfaceArena& arena, const GuestSurface& surfa
     bool presented = false;
     {
         GuestToken::YieldGuard yield(guestToken());
+        // ★ Phase 0 第 2 段：呈现（等呈现队列 / vsync 的那一段）。两段都累加进同一格
+        //   `renderer_present_ns`（口径见 `gpu_raster.h` 的 `GpuRasterTimings`）。
+        RenderProfSpan span(prof, &gpuRasterTimings().renderer_present_ns);
         presented = SDL_RenderPresent(impl_->renderer);
     }
     if (!presented) {

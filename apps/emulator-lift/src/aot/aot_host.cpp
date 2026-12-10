@@ -6,6 +6,7 @@
 #include "aot/aot_host.h"
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>  // std::getenv（LIFT_RENDER_PROF 的收口门）
 #include <cstring>
 #include <filesystem>
 #include <map>
@@ -37,6 +38,7 @@
 #include "aot/aot_feeder.h"       // feeder 的 IR 执行器（音频真线程用）
 #include "core/lift_instrument.h"  // `LIFT_INSTRUMENT`：`dispatch :` / 窗口 profile 的 OFF 档口径
 #include "host/clipboard.h"     // 剪贴板（切片 3：overlay 的 PROFILE 桥在 profile_end 里写）
+#include "host/gpu_raster.h"    // Phase 0：`gpuRasterTimings()`（与 `gpuRasterStats()` 同形的只读读数）
 #if LIFT_DEV_CONTROL
 #include "win32-obj/control.h"       // 控制层 Present 闸门 / Context（轻头：⛔ 无 beast / nlohmann）
 #endif
@@ -827,6 +829,33 @@ void AotHost::printRunSummary(const AotRunResult& r, std::FILE* out, bool detail
     // ★ 落点为什么在这里：`aot_main.cpp` 在 `printRunSummary` 之后只有 stderr 回声 + `return`，
     //   所以这里就是"stdout 末尾（进程退出前）"。⛔ 不改 main 的打印顺序。
     printProfile(out);
+    // ★ Phase 0（`LIFT_RENDER_PROF`；`REQ-01M9G4P5HTZKBNAWW5BD21F9HC` 第一刀）：run 收口**一次性**的
+    //   GPU 光栅计时。
+    //   · 门 = env，**不是** `detail`：这是显式 opt-in 的读数（与 `printProfile` 同级）；缺省档
+    //     **一个字节都不多**（下面 `getenv` 之前不读任何计时，`gpuRasterTimings()` 也不被调用）。
+    //   · 一次 run 只打一行（⛔ 不周期；⛔ 不放 stderr）。
+    //   · 门口径与 `d3d9_gpu.cpp::renderProfEnabled()` / `present_sdl.cpp::renderProfEnabled()` 一致：
+    //     env 存在且非空。（计时点本身在 env 关时一次取时都不做。）
+    //   · 单位 = us（整数除）。`frames == 0` 是**正常读数**（headless / renderer 回退路径），
+    //     不是"没量到"；`swap_wait` / `present_submit` 为 0 同理。
+    if (const char* prof_env = std::getenv("LIFT_RENDER_PROF");
+        prof_env != nullptr && prof_env[0] != '\0') {
+        const GpuRasterTimings t = gpuRasterTimings();
+        std::fprintf(out,
+                     "[gpu-timing] prep=%lluus tail_prep=%lluus record=%lluus tb=%lluus swap_wait=%lluus "
+                     "present_submit=%lluus readback_wait=%lluus readback_copy=%lluus renderer_present=%lluus "
+                     "flushes=%llu frames=%llu\n",
+                     static_cast<unsigned long long>(t.prep_ns / 1000ull),
+                     static_cast<unsigned long long>(t.tail_prep_ns / 1000ull),
+                     static_cast<unsigned long long>(t.record_ns / 1000ull),
+                     static_cast<unsigned long long>(t.tb_wait_ns / 1000ull),
+                     static_cast<unsigned long long>(t.swap_wait_ns / 1000ull),
+                     static_cast<unsigned long long>(t.present_submit_ns / 1000ull),
+                     static_cast<unsigned long long>(t.readback_wait_ns / 1000ull),
+                     static_cast<unsigned long long>(t.readback_copy_ns / 1000ull),
+                     static_cast<unsigned long long>(t.renderer_present_ns / 1000ull),
+                     static_cast<unsigned long long>(t.flushes), static_cast<unsigned long long>(t.frames));
+    }
     // ★ `--profile-slow-frames`：**一次性**慢帧表（run 结束时打一次；⛔ 不每帧打）。
     //   关档时 `printSlowFrames` 第一行就返回 ⇒ 不开档一行都不打。
     printSlowFrames(out);

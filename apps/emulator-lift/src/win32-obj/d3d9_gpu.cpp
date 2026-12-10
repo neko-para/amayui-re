@@ -51,6 +51,7 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <chrono>  // Phase 0（`LIFT_RENDER_PROF`）的 steady_clock 计时
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -106,6 +107,37 @@ namespace {
 
 // ★ 进程级诊断计数（理由见 gpu_raster.h 的 `GpuRasterStats`）：同一时刻只有一个 SDL_GPU 后端。
 GpuRasterStats g_stats;
+
+// ★ Phase 0 计时（`LIFT_RENDER_PROF`；理由与每一格的口径见 `gpu_raster.h` 的 `GpuRasterTimings`）。
+GpuRasterTimings g_timings;
+
+// prof 的墙钟取时：**只在 `renderProfEnabled()` 为真的分支里调用**（关档时一次都不调）。
+std::uint64_t profNowNs() {
+    return static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
+            .count());
+}
+
+// prof 的作用域计时：构造取一次时、析构（或 `stop()`）把差值累加进 `*dst`。
+// ★ `enabled == false` ⇒ 构造 / 析构都是空操作（一次 `now()` 都不调）⇒ 缺省档零成本。
+// ★ 用 RAII 而不是手写成对 `now()`：本文件这些块里有多个失败出口（map 失败 / submit 失败 /
+//   cmd 取不到），手写会在出口漏掉一次累加，读数就退化成"只统计成功路径"。
+struct GpuProfSpan {
+    bool on = false;
+    std::uint64_t start_ns = 0;
+    std::uint64_t* dst = nullptr;
+    GpuProfSpan(bool enabled, std::uint64_t* out) : on(enabled), dst(out) {
+        if (on) start_ns = profNowNs();
+    }
+    ~GpuProfSpan() { stop(); }
+    GpuProfSpan(const GpuProfSpan&) = delete;
+    GpuProfSpan& operator=(const GpuProfSpan&) = delete;
+    void stop() {
+        if (!on) return;
+        *dst += profNowNs() - start_ns;
+        on = false;
+    }
+};
 
 // ★ "当前活着的 effect 后端"：`Machine::gpuRaster()` 在生产路径上给的是 `SdlWindow`（转发包装）
 //   ⇒ `dynamic_cast<GpuEffectRaster*>` 对它永远失败。同一条"只有一个后端"的口径让我们可以按
@@ -787,6 +819,9 @@ public:
     // target → guest 像素（BGRA8；A 字节按 guest X8 语义归一化）。只做搬运，不碰队列；
     // 调用方必须先 flush（`rasterSyncToGuest` / `rasterPrepare` 的换 target 路径各自负责）。
     bool downloadInto(std::uint8_t* pixels, std::uint32_t pitch, int width, int height, std::string* err) {
+        // ★ Phase 0（`LIFT_RENDER_PROF`）：读回路径的两格（fence 等待 / fence 之后的 memcpy）+
+        //   下载 TB 的 create / map / unmap（进 `tb_wait_ns`）。关档时一次取时都不做。
+        const bool prof = renderProfEnabled();
         if (target_ == nullptr || width != width_ || height != height_) {
             if (err) *err = "SDL_GPU target 未准备";
             return false;
@@ -798,7 +833,11 @@ public:
         SDL_GPUTransferBufferCreateInfo ti{};
         ti.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD;
         ti.size = static_cast<Uint32>(static_cast<std::size_t>(width) * 4u * height);
-        SDL_GPUTransferBuffer* tb = SDL_CreateGPUTransferBuffer(device_, &ti);
+        SDL_GPUTransferBuffer* tb = nullptr;
+        {
+            GpuProfSpan tb_span(prof, &g_timings.tb_wait_ns);
+            tb = SDL_CreateGPUTransferBuffer(device_, &ti);
+        }
         if (tb == nullptr) {
             if (err) *err = std::string("SDL_CreateGPUTransferBuffer(download) 失败：") + SDL_GetError();
             return false;
@@ -845,24 +884,37 @@ public:
             //   让出期间只持有局部句柄 `tb` / `fence` 与 guest 平坦指针 `pixels`（数据面，不由令牌
             //   保护）；取回后不沿用任何放令牌之前的查表结论（`dirty_` 是成员，写在下面）。
             GuestToken::YieldGuard yield(guestToken());
+            GpuProfSpan wait_span(prof, &g_timings.readback_wait_ns);
             SDL_WaitForGPUFences(device_, true, &fence, 1);
         }
         SDL_ReleaseGPUFence(device_, fence);
-        const void* mapped = SDL_MapGPUTransferBuffer(device_, tb, false);
+        const void* mapped = nullptr;
+        {
+            GpuProfSpan tb_span(prof, &g_timings.tb_wait_ns);
+            mapped = SDL_MapGPUTransferBuffer(device_, tb, false);
+        }
         if (mapped == nullptr) {
             SDL_ReleaseGPUTransferBuffer(device_, tb);
             if (err) *err = "SDL_MapGPUTransferBuffer(download) 失败";
             return false;
         }
-        for (int y = 0; y < height; ++y) {
-            auto* out = pixels + static_cast<std::size_t>(y) * pitch;
-            std::memcpy(out, static_cast<const std::uint8_t*>(mapped) + static_cast<std::size_t>(y) * width * 4,
-                        static_cast<std::size_t>(width) * 4);
-            if (!alpha_) {
-                for (int x = 0; x < width; ++x) out[x * 4 + 3] = 0;
+        {
+            // ★ `readback_copy_ns` = fence 之后的逐行 memcpy（含 alpha 归一化）；map / unmap 不在
+            //   这一格里（它们在 `tb_wait_ns`）⇒ 两格不重叠。
+            GpuProfSpan copy_span(prof, &g_timings.readback_copy_ns);
+            for (int y = 0; y < height; ++y) {
+                auto* out = pixels + static_cast<std::size_t>(y) * pitch;
+                std::memcpy(out, static_cast<const std::uint8_t*>(mapped) + static_cast<std::size_t>(y) * width * 4,
+                            static_cast<std::size_t>(width) * 4);
+                if (!alpha_) {
+                    for (int x = 0; x < width; ++x) out[x * 4 + 3] = 0;
+                }
             }
         }
-        SDL_UnmapGPUTransferBuffer(device_, tb);
+        {
+            GpuProfSpan tb_span(prof, &g_timings.tb_wait_ns);
+            SDL_UnmapGPUTransferBuffer(device_, tb);
+        }
         SDL_ReleaseGPUTransferBuffer(device_, tb);
         dirty_ = false;
         return true;
@@ -944,6 +996,17 @@ public:
             const char* a = std::getenv("LIFT_GPU_FF_TEX");
             const char* b = std::getenv("LIFT_GPU_DEPTH_TRACE");
             return (a != nullptr && a[0] != '\0') || (b != nullptr && b[0] != '\0');
+        }();
+        return on;
+    }
+
+    // Phase 0 计时总开关：`LIFT_RENDER_PROF`（**只读一次**；关档时下面每个计时点的第一行就短路）。
+    // ★ 口径 = env 存在且非空（与 `gpuTraceEnabled` 同形；`present_sdl.cpp` 的同名门与这里一致）。
+    // ★ 关档 ⇒ 不取时、不写 `QueuedDraw::enqueue_ns`、不累加 `g_timings` ⇒ 缺省档零成本。
+    static bool renderProfEnabled() {
+        static const bool on = [] {
+            const char* v = std::getenv("LIFT_RENDER_PROF");
+            return v != nullptr && v[0] != '\0';
         }();
         return on;
     }
@@ -1106,6 +1169,8 @@ public:
                              draw.state.depth_write ? 1 : 0, draw.state.depth_func, px, py);
             }
         }
+        // ★ Phase 0：入队时刻只在 prof 开时取（关档一层 static bool 判断 ⇒ 零成本）。
+        if (renderProfEnabled()) draw.enqueue_ns = profNowNs();
         queue_.push_back(std::move(draw));
         return true;
     }
@@ -1160,6 +1225,8 @@ public:
         }
         draw.fx_texture_count = effect.texture_count;
         draw.batch_tag = gpuRasterBatchTag();
+        // ★ Phase 0：与 `rasterQueue` 同一口径（prof 开才取时）。
+        if (renderProfEnabled()) draw.enqueue_ns = profNowNs();
         queue_.push_back(std::move(draw));
         return true;
     }
@@ -1171,6 +1238,16 @@ public:
     //   · 所有段的上传合到**一个** transfer buffer，每块各自 512 对齐 offset、**只写一次**
     //     ⇒ 同一 command buffer 内不会覆盖仍在途的数据（SDL 在提交之后才执行 upload）。
     bool rasterFlush(std::string* err) override {
+        // ★ Phase 0 计时（`LIFT_RENDER_PROF`）：整段每格都是**累加**；`prof == false` 时下面每个
+        //   计时点都在构造函数里短路（不取时）。`flushes` 在**函数入口**加 —— 口径是"调用次数
+        //   （含空队列早退）"，所以下面那几处 `return true/false` 也计。
+        const bool prof = renderProfEnabled();
+        if (prof) ++g_timings.flushes;
+        // `tail_prep_ns` 估计的输入：drain 开始时刻 + 本 flush 的 prep 增量（用全局前后差算）。
+        const std::uint64_t prof_drain_start_ns = prof ? profNowNs() : 0;
+        const std::uint64_t prof_prep_before_ns = prof ? g_timings.prep_ns : 0;
+        std::uint64_t prof_total_verts = 0;
+        std::uint64_t prof_tail_verts = 0;
         const bool has_uploads = hasPendingUploads();
         const bool had_draws = !queue_.empty();
         // ★ 早退必须含**待执行的 color clear**（`REQ-01M7W2FR9EJEMG2QDMZNG6N7WV`）：清-only 的 flush
@@ -1213,25 +1290,40 @@ public:
             SDL_GPUTransferBufferCreateInfo ti{};
             ti.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
             ti.size = static_cast<Uint32>(texture_bytes);
-            tex_tb = SDL_CreateGPUTransferBuffer(device_, &ti);
+            {
+                GpuProfSpan tb_span(prof, &g_timings.tb_wait_ns);
+                tex_tb = SDL_CreateGPUTransferBuffer(device_, &ti);
+            }
             if (tex_tb == nullptr) {
                 if (err) *err = std::string("SDL_CreateGPUTransferBuffer(textures) 失败：") + SDL_GetError();
                 return false;  // 队列/段保留：下次还能重试
             }
-            auto* mapped = static_cast<std::uint8_t*>(SDL_MapGPUTransferBuffer(device_, tex_tb, false));
+            std::uint8_t* mapped = nullptr;
+            {
+                GpuProfSpan tb_span(prof, &g_timings.tb_wait_ns);
+                mapped = static_cast<std::uint8_t*>(SDL_MapGPUTransferBuffer(device_, tex_tb, false));
+            }
             if (mapped == nullptr) {
                 release_tbs();
                 if (err) *err = "SDL_MapGPUTransferBuffer(textures) 失败";
                 return false;
             }
-            std::size_t cursor = 0;
-            for_each_upload([&](PendingUpload& u) {
-                cursor = (cursor + 511u) & ~static_cast<std::size_t>(511u);
-                u.transfer_offset = static_cast<std::uint32_t>(cursor);
-                std::memcpy(mapped + cursor, staging_.data() + u.staging_offset, u.size);
-                cursor += u.size;
-            });
-            SDL_UnmapGPUTransferBuffer(device_, tex_tb);
+            {
+                // ★ prep 的**第一段**：staging_ → transfer buffer 的纹理 memcpy（只算这段，不含
+                //   create / map / unmap（那些进 `tb_wait_ns`））。
+                GpuProfSpan prep_span(prof, &g_timings.prep_ns);
+                std::size_t cursor = 0;
+                for_each_upload([&](PendingUpload& u) {
+                    cursor = (cursor + 511u) & ~static_cast<std::size_t>(511u);
+                    u.transfer_offset = static_cast<std::uint32_t>(cursor);
+                    std::memcpy(mapped + cursor, staging_.data() + u.staging_offset, u.size);
+                    cursor += u.size;
+                });
+            }
+            {
+                GpuProfSpan tb_span(prof, &g_timings.tb_wait_ns);
+                SDL_UnmapGPUTransferBuffer(device_, tex_tb);
+            }
         }
 
         // ---- 2) 所有顶点合到**一个** transfer buffer（在第一个 copy pass 里上传）----
@@ -1240,18 +1332,41 @@ public:
             SDL_GPUTransferBufferCreateInfo ti{};
             ti.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
             ti.size = static_cast<Uint32>(vertex_bytes);
-            vtx_tb = SDL_CreateGPUTransferBuffer(device_, &ti);
+            {
+                GpuProfSpan tb_span(prof, &g_timings.tb_wait_ns);
+                vtx_tb = SDL_CreateGPUTransferBuffer(device_, &ti);
+            }
             if (vtx_tb == nullptr) {
                 release_tbs();
                 if (err) *err = std::string("SDL_CreateGPUTransferBuffer(vertices) 失败：") + SDL_GetError();
                 return false;
             }
-            auto* mapped = static_cast<std::uint8_t*>(SDL_MapGPUTransferBuffer(device_, vtx_tb, false));
+            std::uint8_t* mapped = nullptr;
+            {
+                GpuProfSpan tb_span(prof, &g_timings.tb_wait_ns);
+                mapped = static_cast<std::uint8_t*>(SDL_MapGPUTransferBuffer(device_, vtx_tb, false));
+            }
             if (mapped == nullptr) {
                 release_tbs();
                 if (err) *err = "SDL_MapGPUTransferBuffer(vertices) 失败";
                 return false;
             }
+            if (prof) {
+                // `tail_prep_ns` 估计的输入（**在 prep 计时之外**算，不把它算进 prep）：本 flush
+                // 的总顶点数 + "drain 前 1 ms 内才入队"的 draw 的顶点数。
+                for (const QueuedDraw& d : queue_) {
+                    prof_total_verts += d.vertices.size();
+                    // ★ 入队时刻距本次 drain 的起点 < 1 ms。`enqueue_ns == 0` = 关档入队（不会出现在
+                    //   prof 臂）⇒ 不计入。
+                    if (d.enqueue_ns != 0 && prof_drain_start_ns >= d.enqueue_ns &&
+                        prof_drain_start_ns - d.enqueue_ns < 1000000ull) {
+                        prof_tail_verts += d.vertices.size();
+                    }
+                }
+            }
+            // ★ prep 的**第二段**：顶点屏幕→NDC 的逐顶点换算 + 写进已映射的 transfer buffer。
+            //   （create / map / unmap 不在这一格里 —— 它们在 `tb_wait_ns`。）
+            const std::uint64_t prof_vertex_prep_start_ns = prof ? profNowNs() : 0;
             for (const QueuedDraw& d : queue_) {
                 // ★ 屏幕空间 → NDC 必须用**这一批的视口矩形**换算（与下面 render pass 的
                 //   `SDL_SetGPUViewport`（NDC→窗口）互逆）。⛔ 不能用 target 尺寸：
@@ -1306,7 +1421,18 @@ public:
                     ++dst;
                 }
             }
-            SDL_UnmapGPUTransferBuffer(device_, vtx_tb);
+            if (prof) g_timings.prep_ns += profNowNs() - prof_vertex_prep_start_ns;
+            {
+                GpuProfSpan tb_span(prof, &g_timings.tb_wait_ns);
+                SDL_UnmapGPUTransferBuffer(device_, vtx_tb);
+            }
+        }
+        if (prof && prof_total_verts > 0) {
+            // ★ `tail_prep_ns` 是**估计**（不是逐 draw 计时）：本 flush 的 prep 增量 ×"drain 前 1 ms
+            //   内才入队"的 draw 的顶点占本 flush 总顶点的比例。前提见 §1.2：只有"入队即交给 worker"
+            //   才能重叠，帧尾才入队的部分重叠不了。
+            const std::uint64_t prep_delta_ns = g_timings.prep_ns - prof_prep_before_ns;
+            g_timings.tail_prep_ns += (prep_delta_ns * prof_tail_verts) / prof_total_verts;
         }
 
         // ★ M0.1：取 command buffer 是宿主调用（**同类覆盖**：D3D12 上 acquire 只是从池里取/新建、
@@ -1316,6 +1442,9 @@ public:
         //   不经过 d3d9/present ⇒ 让出期间没有第二条流会改它们。
         //   取回后：段循环本来就在 acquire **之后**、逐段重新索引 `segments_` ⇒ 不沿用让出前的索引；
         //   `had_draws`（取回前算的派生值）继续用，理由同上（不是"重新查了表"）。
+        // ★ Phase 0 `record_ns`：从取 command buffer 到 submit（含录 copy/render pass）的墙钟。
+        //   `stop()` 放在 submit 之后、清理之前（清理/记账/探针不属于"录制并提交"）。
+        GpuProfSpan prof_record_span(prof, &g_timings.record_ns);
         SDL_GPUCommandBuffer* cmd = nullptr;
         {   // ★ M0.1：只包 acquire 这一句；段遍历/录制全留在取回之后。
             GuestToken::YieldGuard yield(guestToken());
@@ -1503,6 +1632,7 @@ public:
             GuestToken::YieldGuard yield(guestToken());
             submitted = SDL_SubmitGPUCommandBuffer(cmd);
         }
+        prof_record_span.stop();
         if (!submitted) {
             release_tbs();
             if (err) *err = std::string("SDL_SubmitGPUCommandBuffer 失败：") + SDL_GetError();
@@ -1803,6 +1933,9 @@ public:
     bool directTargetCurrent() const override { return target_current_; }
 
     bool directPresent(std::string* err) override {
+        // ★ Phase 0（`LIFT_RENDER_PROF`）：`frames` = 本函数调用次数（含下面的每一个失败出口）。
+        const bool prof = renderProfEnabled();
+        if (prof) ++g_timings.frames;
         // ★ 呈现屏障：先把队列提交（正常路径 d3d9::Present 已经读过回、队列是空的，这里是零成本兜底）。
         if (!rasterFlush(err)) return false;
         if (!directActive()) {
@@ -1837,6 +1970,7 @@ public:
             //   让出期间只持有局部句柄 `cmd`（已取到的 command buffer）；`window_` 是设备句柄、
             //   `target_` 等成员都在取回**之后**才读 ⇒ 没有持有任何"别人会改"的容器引用。
             GuestToken::YieldGuard yield(guestToken());
+            GpuProfSpan swap_span(prof, &g_timings.swap_wait_ns);
             swap_ok = SDL_WaitAndAcquireGPUSwapchainTexture(cmd, window_, &swap, &sw, &sh);
         }
         if (!swap_ok) {
@@ -1848,6 +1982,8 @@ public:
             bool submitted = false;
             {   // ★ M0.1：只包 submit 这一句（不包记账与 return）。
                 GuestToken::YieldGuard yield(guestToken());
+                // ★ Phase 0：acquire 失败出口的兜底提交也计入 `present_submit_ns`（三个出口同一口径）。
+                GpuProfSpan submit_span(prof, &g_timings.present_submit_ns);
                 submitted = SDL_SubmitGPUCommandBuffer(cmd);  // 不 Cancel：Cancel 与 swapchain 的状态机容易踩边界
             }
             if (submitted) {
@@ -1865,6 +2001,8 @@ public:
             bool submitted = false;
             {   // ★ M0.1：只包 submit 这一句。
                 GuestToken::YieldGuard yield(guestToken());
+                // ★ Phase 0：零尺寸出口的提交也计入 `present_submit_ns`。
+                GpuProfSpan submit_span(prof, &g_timings.present_submit_ns);
                 submitted = SDL_SubmitGPUCommandBuffer(cmd);
             }
             if (submitted) {
@@ -1943,6 +2081,9 @@ public:
         bool submitted = false;
         {   // ★ M0.1：只包 submit 这一句。
             GuestToken::YieldGuard yield(guestToken());
+            // ★ Phase 0：这是**带 swapchain 的那一次**提交 = 真实的 Present（`IDXGISwapChain_Present`
+            //   就在这条命令缓冲的提交里）⇒ 成功出口也计入 `present_submit_ns`。
+            GpuProfSpan submit_span(prof, &g_timings.present_submit_ns);
             submitted = SDL_SubmitGPUCommandBuffer(cmd);
         }
         // ★ 叠层的顶点是**每帧**一小块（240 B）transfer buffer 上传的：它必须活到命令缓冲提交之后
@@ -2757,6 +2898,9 @@ private:
         // ★ 覆盖账本的批号（入队那一刻的 `gpuRasterBatchTag()`；0 = 生产者没标）。
         //   flush **提交成功之后**用它回报"这条 draw 真的进了 render pass"。
         std::uint64_t batch_tag = 0;
+        // ★ Phase 0（`LIFT_RENDER_PROF`）：入队时刻（`steady_clock` 绝对 ns；0 = 关档 ⇒ 零成本）。
+        //   `rasterFlush` 用它估"drain 前 1 ms 内才入队"的份额（`tail_prep_ns`，顶点数加权）。
+        std::uint64_t enqueue_ns = 0;
         // ---------------------------------------------------------------------------
         // ★ 诊断探针（`LIFT_GPU_FF_TEX=1`；`REQ-01M73P3GXW22Y467YGYPQSM571`）：入队时按 v0 的
         //   uv 从 **guest 像素**取同一 texel 的 4 字节（⛔ 不保存 guest 指针 —— 契约只允许在
@@ -3671,6 +3815,10 @@ private:
 }  // namespace
 
 GpuRasterStats gpuRasterStats() { return g_stats; }
+
+// ★ Phase 0 计时（`LIFT_RENDER_PROF`）：只读诊断，形状与 `gpuRasterStats()` 相同（进程级一份）。
+//   返回**引用**（调用方只读；写入点全在本文件的 prof 分支里）。
+GpuRasterTimings& gpuRasterTimings() { return g_timings; }
 
 // ---------------------------------------------------------------------------------------
 // 覆盖账本的批号通道（声明与"为什么"见 `gpu_raster.h`）

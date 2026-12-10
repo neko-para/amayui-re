@@ -529,6 +529,51 @@ struct GpuRasterStats {
 GpuRasterStats gpuRasterStats();
 
 // ---------------------------------------------------------------------------------------
+// Phase 0 计时（`LIFT_RENDER_PROF`；`REQ-01M9G4P5HTZKBNAWW5BD21F9HC` 第一刀）
+// ---------------------------------------------------------------------------------------
+// ★ 形状与 `GpuRasterStats` 相同（进程级一份）：同一时刻只有一个 SDL_GPU 后端；`SdlWindow` 是
+//   **转发壳**，加虚函数那一层就要再写一遍转发，而计时是纯诊断、也不该进接口契约。
+// ★ 门控：所有字段**只在 `LIFT_RENDER_PROF` 存在且非空时**写入（`d3d9_gpu.cpp` 的函数级 static
+//   短路 + `present_sdl.cpp` 的同口径门）；缺省档**一次取时都不做**（`renderProfEnabled()` 为假
+//   时连 `steady_clock::now()` 都不调）。
+// ★ 口径（每一格是**墙钟累加**，不是单次、不是中位数）：
+//   · prep_ns            = `rasterFlush` 里"顶点屏幕→NDC + staging 两次 memcpy"（纹理 staging→TB、
+//                          顶点→TB）；
+//   · tail_prep_ns       = 其中"drain 前 1 ms 内才入队"的 draw 的**估计**份额（顶点数加权；这是
+//                          估计、不是逐 draw 计时，算法见 `d3d9_gpu.cpp::rasterFlush`）；
+//   · record_ns          = `rasterFlush` 里 CB acquire + 录 copy/render pass + submit（**墙钟**：包含
+//                          acquire / submit 两处 `GuestToken::YieldGuard` 的让出与取回等待，不是纯
+//                          CPU 录制）；
+//   · tb_wait_ns         = transfer buffer 的 create / map / unmap（`rasterFlush` 的两个上传 TB +
+//                          `downloadInto` 的下载 TB）；
+//   · swap_wait_ns       = `directPresent` 的 `SDL_WaitAndAcquireGPUSwapchainTexture`；
+//   · present_submit_ns  = `directPresent` 里"呈现那一次" `SDL_SubmitGPUCommandBuffer`
+//                          （成功 / acquire 失败 / 零尺寸**三个出口都计**）；
+//   · readback_wait_ns   = `downloadInto` 的 `SDL_WaitForGPUFences`；
+//                          ★ 与 `record_ns` 相反：`swap_wait` / `present_submit` / `readback_wait`
+//                            三个 Span 都建在 `GuestToken::YieldGuard` **之后**、析构在 guard
+//                            **之前** ⇒ **不含**令牌的让出 / 取回等待（只包那三句 SDL 调用本身）。
+//   · readback_copy_ns   = `downloadInto` fence 之后的逐行 memcpy（含 alpha 归一化）；
+//   · renderer_present_ns= renderer 回退路径的 `SDL_UpdateTexture` + `SDL_RenderPresent`；
+//   · flushes            = `rasterFlush` 调用次数（**含**空队列早退）；
+//   · frames             = `directPresent` 调用次数。
+// ⛔ 这些是**读数**，不是行为断言的目标值：⛔ 不进任何 CTest 的期望值（AGENTS.md §12.6）。
+struct GpuRasterTimings {
+    std::uint64_t prep_ns = 0;             // 顶点 NDC + staging 两次 memcpy
+    std::uint64_t tail_prep_ns = 0;        // 其中：drain 前 1 ms 内入队的 draw 的估计份额（顶点加权）
+    std::uint64_t record_ns = 0;           // CB acquire / 录 pass / 提交（含两处 token 让出等待）
+    std::uint64_t tb_wait_ns = 0;          // transfer buffer create / map / unmap
+    std::uint64_t swap_wait_ns = 0;        // directPresent：SDL_WaitAndAcquireGPUSwapchainTexture
+    std::uint64_t present_submit_ns = 0;   // directPresent：带 swapchain 的那次 submit（三个出口都计）
+    std::uint64_t readback_wait_ns = 0;    // downloadInto：SDL_WaitForGPUFences
+    std::uint64_t readback_copy_ns = 0;    // downloadInto：fence 之后的 memcpy
+    std::uint64_t renderer_present_ns = 0; // present_sdl 回退：SDL_UpdateTexture + SDL_RenderPresent
+    std::uint64_t flushes = 0;             // rasterFlush 次数（含空队列）
+    std::uint64_t frames = 0;              // directPresent 次数
+};
+GpuRasterTimings& gpuRasterTimings();
+
+// ---------------------------------------------------------------------------------------
 // 覆盖账本的**批号**通道（`REQ-01M73PZN6R3AC3RCQ8WZEA0Y0M`）
 // ---------------------------------------------------------------------------------------
 // ★ 为什么需要这条通道：`rasterQueue` 的返回值只证明"**入队**成功"；"**真的**录进了一次
