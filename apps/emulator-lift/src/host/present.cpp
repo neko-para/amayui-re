@@ -193,15 +193,16 @@ bool HeadlessPresenter::present(const SurfaceArena& arena, const GuestSurface& s
             }
         }
     }
-    // ★ **控制层 Present 闸门**（S2）：位置 = sink（与 `--dump-frame`）**之后**、返回之前。
+    // ★ **Present 观察点**（S2 控制层 + 外部停 / `--time-limit` / 服务失败）：
+    //   位置 = sink（与 `--dump-frame`）**之后**、返回之前。
     //   理由（design-review §1 / §2b）：此刻 `++frame_count_` 已定稿、
     //   帧已交给 sink（`paused_at:"present"` 因此成立）；⛔ 不放在 sink 之前 —— 那样窗口里会是上一帧。
-    //   回调可以阻塞（`pause` / `sample`）；没接控制层时只是**一次判空**。
+    //   回调可以阻塞（`pause` / `sample`）；没装（run 收口后）时只是**一次判空**。
     if (gate_fn_ != nullptr) {
         try {
             (void)gate_fn_(gate_user_);
         } catch (...) {
-            // 控制层是只读宿主面：它的异常**不许**改变 guest 的 Present 结果（与 sink 同一条兜底）。
+            // 观察点是宿主面：它的异常**不许**改变 guest 的 Present 结果（与 sink 同一条兜底）。
         }
     }
     return true;

@@ -362,7 +362,8 @@ void caseScreenshotFreezesFrame() {
     fillArgb(px, *surface, 0xFF204060u);  // ARGB 小端 = B,G,R,A
 
     lift::HeadlessPresenter presenter;
-    // ★ 新开关（唯一产品调用点在 `aot_run.cpp`：与 `setPresentGate` 同处同条件 `control_ != nullptr`）。
+    // ★ 新开关（唯一产品调用点在 `aot_run.cpp`：`control_ != nullptr` 那一支；⛔ 不是"装了
+    //   Present 闸门"——闸门产品档恒装）。
     presenter.setFreezeFrame(true);
     std::string err;
     const fs::path ref_path = dir / "ref.bmp";  // 同一帧"当场写"（`--dump-frame` 那条独立路径）

@@ -839,7 +839,11 @@ std::uint32_t flip(X86& cpu, const SurfaceInfo& s, std::uint32_t back_surface, s
     //   帧数上限是宿主侧控制，停因走既有的 `HostStopKind::None` ⇒ `classifyShimStop` 归 `Stopped`。
     //   ⛔ 不要把这个判据挪回 AOT 主循环的每 shim 兜底：那会多付一次帧数读，且两条呈现路径
     //   只有一条负责置停。`present()` 失败时上面已 return ⇒ 没提交的帧不按帧数停（同 D3D9）。
-    if (cpu.shim.max_frames != 0 && m->presenter().frameCount() >= cpu.shim.max_frames) {
+    // ★ `cpu.running` 前置（与 `d3d9.cpp` 的 `Present` 逐字同形）：Present 观察点可能已经置停
+    //   （外部停 / `--time-limit` / 服务失败）⇒ 旧优先级是它们先于 `--max-frames`
+    //   ⇒ ⛔ 不让帧数上限的 `stop_why` 覆盖 `observePresentStop` 写好的 pending 停因。
+    if (cpu.running && cpu.shim.max_frames != 0 &&
+        m->presenter().frameCount() >= cpu.shim.max_frames) {
         cpu.running = false;
         cpu.stop_why = "max-frames";
         ddrawLog("Flip", "已到 --max-frames %u ⇒ 主动停", cpu.shim.max_frames);

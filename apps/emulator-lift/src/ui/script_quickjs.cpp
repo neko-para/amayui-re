@@ -6441,7 +6441,7 @@ JSValue jsCtxQuit(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValueCo
 }
 
 // ★ 第四个出口（2026-12-01，`IMPLEMENT(b)`）：`ctx.exit(code, reason?)` = 结束本 Run **并**请求
-//   宿主在**下一个块边界**停机（停因 `plugin-exit`）。与 `quit` 的区别只有 verdict：
+//   宿主在**下一个 Present 观察点**停机（停因 `plugin-exit`）。与 `quit` 的区别只有 verdict：
 //   `code == 0` ⇒ 正常结局 / 宿主 exit 0；`code != 0` ⇒ 非正常结局 / 宿主 exit 2
 //   （`runtime/guest_exit.h` 的既有口径；code 数值进 `detail` 与 stderr，不丢）。
 //   ★ 门 = 与 `quit` 完全相同（`runSideAllowed`：Run 回调 / task continuation / 泵）。

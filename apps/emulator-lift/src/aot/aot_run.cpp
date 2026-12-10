@@ -24,6 +24,10 @@
 //   · **宿主事件泵只在 Present / 消息读点**（设计 v2 §4.1）：块边界不再泵 SDL 事件 ⇒ 关窗 / ESC /
 //     OS 输入的响应上界变成"下一次 Present 或下一次 Peek/Get/Wait 命中限频"。既不 Present 也不读
 //     消息的长帧**没有上界**（boot→TITLE 单帧 ~7.3e8 条指令）——这是设计 §4.2 显式接受的代价。
+//     ★ **外部停（插件 `ctx.quit` / `ctx.exit`）/ `--time-limit` / 音频 feeder 失败 / winmm 回调失败**
+//       同样只在 **Present 观察点**（`aot_host.cpp` 的 `presentGateThunk`）生效，不在块边界：
+//       有 Present 的循环延迟 ≤ 一帧；**既不 Present 也不读消息的循环没有观察点**（设计 §3.5）⇒
+//       这几条永远不会被观察到，只能靠 guest 自己退出 / 进程被杀。⛔ 不要为了"兜底"把它们加回块边界。
 //     ⛔ 不要为"窗口假死"把泵加回块边界：`tools/test/aot-boundary-shape.test.mjs` 钉住它。
 // ★ 本文件的诊断开关读 getenv（`LIFT_AOT_SHIM_TRACE`）；MSVC 口径里那是 deprecated 警告，不是问题。
 #include "aot/aot_host.h"
@@ -62,8 +66,11 @@ namespace {
 //     保证这个 EA 留在派发边界上）。⛔ 块边界不再做这个判定。
 //   ★ 这个常量**只对 D1 pin 住的那一份 exe** 成立 —— 换 exe 会在 `loadImage` 就被 pin 拦下。
 
-// 每 4096 条查一次墙钟（与解释器 `machine.cpp` 同粒度）。
+// 控制层 `resume --for-*` 的重停谓词轮询节流（`watching()` 的 atomic 读不必每块取时）。
+// ★ `--time-limit` 已搬到 Present 观察点（每帧判一次）⇒ 这个常量**只服务 dev 控制层**（OFF 档整块不编）。
+#if LIFT_DEV_CONTROL
 constexpr std::uint64_t kCheckStride = 4096u;
+#endif
 
 #if defined(LIFT_AOT_HOST_DEPTH_GUARD) && LIFT_AOT_HOST_DEPTH_GUARD
 // ★ I6（宿主 call 深度守卫）的**缺省上限**（字节；`LIFT_AOT_HOST_DEPTH_LIMIT` 覆盖，0 = 关）。
@@ -133,6 +140,15 @@ AotStop AotHost::hostStopReason(const X86& cpu) {
 // 宿主置停的归类（shim 路径）
 // =====================================================================================
 void AotHost::classifyShimStop(std::uint32_t def_id_plus_one, AotRunResult& r) {
+    // ★ **先看 Present 观察点的 pending**（外部停 / `--time-limit` / audio / winmm 服务失败）：
+    //   那几条的归因在 `observePresentStop` 里已经按旧块边界的口径定死（含 `plugin_exit_code`），
+    //   ⛔ 不要让下面三条判据再改写它（shim 自己的 `stop_why` / `hostStopReason` 会把停因说成别的）。
+    if (pending_stop_reason_ != AotStop::None) {
+        r.reason = pending_stop_reason_;
+        r.detail = pending_stop_detail_;
+        r.plugin_exit_code = pending_stop_plugin_exit_code_;
+        return;
+    }
     // ★ 真源 `machine.cpp:1651-1675`。三种"停"要分清，顺序固定：
     //   ① 注册表里没有 fn（或桩 EA 根本不在注册表里）= 缺口（Unimplemented，红）；
     //   ② 有 fn + 宿主停机种类非 None = 不是正常结局（Trap / ResourceExhausted）；
@@ -336,6 +352,17 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
     cpu_.host_call_depth = lift::HostCallDepth{};
 #endif
     control_stop_ = false;               // 控制层的置停标志也是**按轮**的事实（不跨 run）
+    // ★ Present 观察点的**本轮输入**（`presentGateThunk` / `observePresentStop` 只读这些成员 ——
+    //   `present()` 拿不到 `AotRunOptions`）。同一台宿主可以跑多轮 ⇒ 每轮重新赋值。
+    //   ★ `pending_stop_*` 也在这里清：它是"上一轮没消费完的停因"不许漏进这一轮的唯一防线。
+    present_stop_requested_ = opts.stop_requested;
+    present_stop_source_ = opts.stop_source;
+    present_stop_code_ = opts.stop_code;
+    present_stop_detail_ = opts.stop_detail;
+    present_time_limit_sec_ = opts.time_limit_sec;
+    pending_stop_reason_ = AotStop::None;
+    pending_stop_detail_.clear();
+    pending_stop_plugin_exit_code_ = 0;
     cpu_.shim.max_frames = opts.max_frames;
     // ★ 时钟 = 墙钟（`Clock` 只有这一个档；⛔ 没有 `--clock=` 开关）。
     resetDispatchStats();
@@ -478,14 +505,15 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
         }
         logged_frames = n;
     };
-    // ★ 控制层 **Present 闸门**（S2）：装一次，`present()` 在 sink / dump 之后回调它。
-    //   位置只在 `present.cpp`（⛔ 不在这里另找时机）；没接控制层时不装 ⇒ `present()` 里一次判空。
+    // ★ **Present 观察点**（外部停 / `--time-limit` / audio / winmm 服务失败）：**无条件装**
+    //   （产品档也装 —— 前三条是产品面停因，不是 dev 控制面）。`present()` 在 sink / dump 之后
+    //   回调它；位置只在 `present.cpp`（⛔ 不在这里另找时机）。收口时摘掉。
+    presenter_.setPresentGate(&AotHost::presentGateThunk, this);
 #if LIFT_DEV_CONTROL
     if (control_ != nullptr) {
-        presenter_.setPresentGate(&AotHost::presentGateThunk, this);
-        // ★ **冻结最后呈现帧的像素副本**（`REQ-01M7JAGEKMYWWQPMWGV01Y1FNQ`）：唯一产品调用点，
-        //   与 `setPresentGate` **同处同条件**（`control_ != nullptr`）⇒ 缺省档零成本。
-        //   ⛔ 不要派生自 `hasPresentGate()`（那样任何新闸门都会静默背上 3.7 MB/帧）；
+        // ★ **冻结最后呈现帧的像素副本**（`REQ-01M7JAGEKMYWWQPMWGV01Y1FNQ`）：唯一产品调用点。
+        //   ⛔ **不要**派生成"装了 Present 闸门"（闸门产品档恒装 ⇒ 会让每帧静默背上 3.7 MB）；
+        //   这里的条件仍是"有控制层"（只有控制层会要 `screenshot` 的像素副本）。
         //   ⛔ `--dump-frame` 不走副本（它是"当场写"的独立对照）。
         presenter_.setFreezeFrame(true);
     }
@@ -494,7 +522,8 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
     //   （生成物入口的 `%st` 由 `%cpu` 派生，P1a 起连参数都不再传）⇒ 不再需要把任何 `LiftRegs`
     //   抄进 `cpu_`。
     const auto wall_start = std::chrono::steady_clock::now();
-    std::uint64_t next_time_check = 0;
+    // ★ Present 观察点的 `--time-limit` 基准（墙钟；暂停按 `clock_.pausedTotalMs()` 扣掉）。
+    present_run_start_ = wall_start;
     // ★ **AOT 产品臂不再有块边界宿主事件泵**（设计 v2 §3.1 / §4.1）：宿主事件只在
     //   Present 之后与消息读点（Peek/Wait/Get）观察；停因由 `noteHostStopIfRequested` 写进
     //   `cpu_`，收口拷进 `AotRunResult`。形状由 `tools/test/aot-boundary-shape.test.mjs` 钉住。
@@ -582,14 +611,11 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
 
     // ★ lift-opt #5（2026-11-22）：派发序言的**循环不变量外提** + 门重排。
     //   · `opts` 是 `const AotRunOptions&`（`run()` 的签名）⇒ 循环体**不可能**改它；
-    //     `time_limit_sec / until_ea / max_insns / stop_requested` 对整轮 run 是常量
-    //     ⇒ 每派发省 4-6 次 load（旧形状每次都读）。
+    //     `until_ea / max_insns` 对整轮 run 是常量 ⇒ 每派发省几次 load（旧形状每次都读）。
     //   · `audio_.enabled()` == `mode_ != AudioMode::Off`，而 `mode_` **只**在 `begin()`（在循环之前）
     //     与 `end()`（在循环之后）里被写（`audio.cpp` 的 Sdl⇒Off 回退也在 `begin()` 内）
-    //     ⇒ 对整轮 run 是常量。
-    //   · 两个**一次性 latch**（④ recovery / ④' skip-logo）合成一个 bool：两者都是"命中一次就
-    //     再也不看"的判据，中间没有能改它们的语句 ⇒ 一次 load 代替三次。
-    const bool has_time_limit = opts.time_limit_sec > 0.0;
+    //     ⇒ 对整轮 run 是常量；Present 观察点读的是**同一份**（`present_audio_enabled_`）。
+    //   ★ `--time-limit` / `stop_requested` 已不在边界上（Present 观察点每帧读一次成员）⇒ 没有外提项。
 #if LIFT_DEV_CONTROL
     // ★ dev control（记录项 4）：`--until` / `--max-insns` 只在 ON 档存在；OFF 档解析器不认这两个参数
     //   ⇒ `AotRunOptions` 的这两格恒 0（下面的 `devBoundaryAfterPump` 也整块不编）。
@@ -597,11 +623,8 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
     const std::uint32_t until_ea = opts.until_ea;
     const std::uint64_t max_insns = opts.max_insns;
 #endif
-    const bool* const stop_requested = opts.stop_requested;
-    // ★ 停因来源 / code：热路径仍只读 `stop_requested`（一次 bool load）；这两格只在它成立后才读。
-    const std::uint8_t* const stop_source = opts.stop_source;
-    const int* const stop_code = opts.stop_code;
     const bool audio_enabled = audio_.enabled();
+    present_audio_enabled_ = audio_enabled;
     // ★ 临时诊断（`LIFT_CALL_DIAG=1`）的**口径前提**：窗口状态是 thread_local ⇒ 音频 feeder 线程
     //   （它自己的 IR 执行器也会调 `lookupUncounted`）里的调用**不计入**。audio off 时没有 feeder
     //   ⇒ 全部计数都在主线程。audio 非 off + opt-in ⇒ **一行** stderr，⛔ 不让读数静默失真。
@@ -729,47 +752,10 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
             if (devBoundaryBeforePump(ea)) break;
         }
 
-        // ---- ⓪ 外部停止请求（`--input-plan` 的 `quit`；`AotRunOptions::stop_requested`）----
-        //   ★ 与解释器臂**同一条口径**（`machine.cpp:1270`：`actuator().quitRequested()` ⇒
-        //     `Stopped` + detail `… quit`）：本次运行在**下一个块边界**收口，⛔ 不等 guest 自己退出。
-        //     不等它的理由：guest 的停机路径可能不在闭包里（实测 WM_QUIT 之后停在 `00513B90`
-        //     ⇒ `decode-error`，退出码 2），那与"quit 是正常结局"这条语义冲突。
-        //   ★ 判据只读一个 bool（读点在主线程写、这里主线程读）⇒ 缺省 nullptr 时是一条判空。
-        if (stop_requested != nullptr && *stop_requested) {
-            // ★ 归因（C2a；2026-12-01 加 `exit`）：`stop_source` 说**谁**请求的停机 ——
-            //   2 = 插件 `ctx.exit(code)`（`PluginExit`，verdict 按 code），否则旧口径 `Stopped`。
-            //   ★ 优先级（design §4.5）：控制层 `serve()` 在更上面先判；块内 guest `ExitProcess` /
-            //     `--max-frames` 在 shim 返回后**立即** break（不回块顶）⇒ 它们先。
-            const std::uint8_t source = stop_source != nullptr ? *stop_source : kStopSourceNone;
-            if (source == kStopSourcePluginExit) {
-                r.reason = AotStop::PluginExit;
-                r.plugin_exit_code = stop_code != nullptr ? *stop_code : 0;
-                r.detail = "plugin: exit (code " + std::to_string(r.plugin_exit_code) + ")";
-            } else {
-                r.reason = AotStop::Stopped;
-                // ★ 唯一生产者 = `--input-plan` 的 `quit` 或 `--plugin` 的 `ctx.quit()`
-                //   （两者互斥）。缺省 `stop_detail == nullptr` ⇒ **逐字**保持旧文本。
-                r.detail = opts.stop_detail != nullptr ? opts.stop_detail : "input-plan: quit";
-            }
-            cpu_.running = false;
-            break;
-        }
-
-        // ---- ① `--time-limit`（每 4096 条查一次墙钟；machine.cpp:1148-1157）----
-        //   ★ lift-opt #5：`time_limit_sec > 0.0` 外提到循环外 ⇒ 每派发只剩一次整数比较。
-        if (has_time_limit && cpu_.insns >= next_time_check) {
-            const auto now = std::chrono::steady_clock::now();
-            // ★ 暂停不是运行时间（父级 2026-11-16 裁决 / 判据 6）：`--time-limit` 与 guest 时钟同口径
-            //   扣掉累计暂停。没有暂停过 ⇒ `pausedTotalMs() == 0` ⇒ 与改动前逐位等价。
-            double elapsed = std::chrono::duration<double>(now - wall_start).count();
-            elapsed -= static_cast<double>(clock_.pausedTotalMs()) / 1000.0;
-            if (elapsed >= opts.time_limit_sec) {
-                r.reason = AotStop::TimeLimit;
-                r.detail = "达到 --time-limit（墙钟上限，已扣暂停）";
-                break;
-            }
-            next_time_check = cpu_.insns + kCheckStride;
-        }
+        // ★ **外部停 / `--time-limit` / 服务失败**不在这里：它们的观察点 = Present 闸门
+        //   （`AotHost::presentGateThunk` → `observePresentStop`，`present()` 返回前每帧一次）。
+        //   块边界只剩 guest 路由 + profile + dev 控制层（`--until` / `--max-insns`）。
+        //   ⛔ 不要把这几条判据加回边界：那会让"停在哪一帧"依赖块切分（见设计 §3.3 / §3.5）。
 
         // ---- ② 两个合成 EA（必须在"桩 EA ⇒ lift_shim"之前）----
         //   ★ 顺序的真正理由：它们**不在派发表里**（是宿主合成的返回点，不是镜像里的代码），
@@ -802,27 +788,14 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
             if (devBoundaryAfterPump(ea)) break;
         }
 
-        // ---- ⑤ 音频 feeder 的**失败面**（块边界；只在音频开启时付一次原子读）----
-        //   ★ 混音 / 喂料都在宿主线程（mixer + feeder），主线程**不再泵**：块边界只剩这条只读判据。
-        //     feeder 挂了必须**停**并点名，⛔ 不许变成"继续跑但没声"。
-        //   ★ `--audio off` 是**缺省档** ⇒ 它的代价必须是循环外那一个 bool + 一次分支（零级）。
-        if (audio_enabled && audio_.feederFailed()) {
-            r.reason = AotStop::Unimplemented;
-            r.detail = "音频 feeder 线程失败：" + audio_.feederErrorText();
-            break;
-        }
-
-        // ---- ⑤' winmm 回调失败面（块边界；一次 relaxed atomic 读）----
-        //   ★ 不能每块写 `winmm_.failed(&why)`：它 lock mu_（与回调线程抢同一把锁，C0-2）。
-        //     `failedFast()` 是唯一的无锁判据；只有命中后才进冷路径（锁 + 字符串）。
-        //   ★ 停因归 `Unimplemented`（⛔ 不归 `Stopped`）：定时器回调跑不下去是我方执行能力缺口。
-        if (winmm_.failedFast()) {
-            std::string why;
-            (void)winmm_.failed(&why);
-            r.reason = AotStop::Unimplemented;
-            r.detail = "winmm 定时器线程失败：" + why;
-            break;
-        }
+        // ---- ⑤ 音频 feeder / ⑤' winmm 回调的失败面：**不在这里** ----
+        //   ★ 两者都只在服务线程里置自己的无锁失败位；观察点 = Present 闸门（每帧一次
+        //     `feederFailed()` / `failedFast()` 读），命中后才进冷路径取文本
+        //     （`observePresentStop`；`winmm_.failed(&why)` 会抢 `mu_`，⛔ 不在热路径）。
+        //   ★ 为什么可以每帧才看：服务自己只**置位**、主线程在观察点收口 —— 分工不变，只是
+        //     观察点从"每块"降到"每帧"（设计 §3.6）。收口补判仍在（`winmm_.failedFast() && r.ok()`）。
+        //   ⛔ 不要把这两读加回边界：那是每 4096 条一次的 atomic load（有成本），且会与 Present
+        //     观察点形成两个停点（优先级说不清）。
 
         // ---- ⑤'' 插件私有 opcode 的 handler 表安装：**不在这里** ----
         //   ★ POC 私有 opcode 的块边界探针已删（2026-12-09 用户裁决：测试用、无消费者）。
@@ -1058,7 +1031,8 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
         winmm_.stop();
     }
     // ②' 收口补判（P4 · C-2；设计 §1.6 / p4a-review §5）：主循环若是因 `--time-limit` / `--until` /
-    //    quit / 控制层先退出，而失败发生在 `stop()` 的 join 期间，块边界的 `failedFast()` 就没机会读。
+    //    quit / 控制层 / 服务失败观察点先退出，而失败发生在 `stop()` 的 join 期间，Present 观察点
+    //    （以及块边界 —— 那里已经没有 `failedFast()` 读）就没机会读到它。
     //    ★ 仍然**只看无锁快照**：`failedFast()` 命中后才进冷路径 `failed(&why)`（C0-2）。
     //    ★ 只覆盖"本来会判绿"的结局（`r.ok()`）：已有非正常停因不覆盖（⛔ 不改 `--time-limit` /
     //      `--until` / `--max-insns` / 控制层的 detail 文本）。`kill` 返回 12 / `start_refused`

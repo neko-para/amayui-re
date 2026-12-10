@@ -280,9 +280,10 @@ public:
     void pumpHostEvents();
     bool stopRequested() const;
 
-    // ★ **控制层 Present 闸门**（S2）：在 sink / dump **之后**、`present()` 返回之前调一次
-    //   （`present.cpp` 的落点；理由：`++frame_count_` 已定稿、帧已提交）。
-    //   nullptr = 没有控制层 ⇒ 一次判空（默认档逐位不变）。回调在主线程执行，可以阻塞（暂停）。
+    // ★ **Present 观察点**（S2 控制层 + 外部停 / `--time-limit` / 服务失败）：在 sink / dump **之后**、
+    //   `present()` 返回之前调一次（`present.cpp` 的落点；理由：`++frame_count_` 已定稿、帧已提交）。
+    //   ★ `AotHost::run` **无条件**装它（产品档也要外部停 / 时间上限 / 服务失败的观察点）。
+    //   nullptr = 本轮没装（run 收口后摘掉）⇒ 一次判空。回调在主线程执行，可以阻塞（暂停）。
     using PresentGateFn = bool (*)(void* user);
     void setPresentGate(PresentGateFn fn, void* user) {
         gate_fn_ = fn;
@@ -311,8 +312,8 @@ public:
     double msSinceLastPresent() const;
 
     // ★ **冻结最后呈现帧的像素副本**（`REQ-01M7JAGEKMYWWQPMWGV01Y1FNQ`）：唯一产品调用点 =
-    //   `aot_run.cpp` 里与 `setPresentGate` 同处同条件（`control_ != nullptr`）。缺省关 ⇒
-    //   `present()` 里一次判空、零拷贝。⛔ 不要派生自 `hasPresentGate()`（那样任何新闸门都会
+    //   `aot_run.cpp` 里"`control_ != nullptr`"那一支（⛔ **不是**"装了 Present 闸门"——闸门产品档恒装）。
+    //   缺省关 ⇒ `present()` 里一次判空、零拷贝。⛔ 不要派生自 `hasPresentGate()`（那样任何新闸门都会
     //   静默背上 3.7 MB/帧）；⛔ `--dump-frame` 不走副本（它是"当场写"的独立对照）。
     void setFreezeFrame(bool on);
     // 诊断：冻结失败**次数**（0 = 一次都没失败）。形状同 `dumpFailures()`：计数 + 只第一次 warn。

@@ -28,11 +28,13 @@
 // ★ **四个出口各有各的语义**（⛔ 不要合并）：
 //   · `ctx.fail(name, reason)` → 本次 Run 失败（readout `run=failed`）；
 //   · `ctx.finish(code, reason)` → 结束本次 Run + 记录 exit（**不改进程 exit**；R3）；
-//   · `ctx.quit(reason)` → `stop_requested`（宿主在**下一个块边界**以 `Stopped` 收口，
+//   · `ctx.quit(reason)` → `stop_requested`（宿主在**下一个 Present 观察点**以 `Stopped` 收口，
 //     `detail` 由 `AotRunOptions::stop_detail` 归因为 `plugin: quit`）；
 //   · `ctx.exit(code, reason)` → `stop_requested` + `stop_source=2` / `stop_code=code`
-//     （宿主在**下一个块边界**以 `PluginExit` 收口，`detail` = `plugin: exit (code N)`；
+//     （宿主在**下一个 Present 观察点**以 `PluginExit` 收口，`detail` = `plugin: exit (code N)`；
 //     `code == 0` ⇒ 正常结局 / 宿主 exit 0，否则非正常结局 / 宿主 exit 2）。
+//   ★ 观察点 = Present 闸门（`AotHost::observePresentStop`）：有 Present 的循环延迟 ≤ 一帧；
+//     **既不 Present 也不读消息的循环没有观察点**（设计 §3.5）—— 这是显式接受的代价。
 #pragma once
 
 #include <cstddef>
@@ -163,7 +165,7 @@ public:
 
     // `ctx.quit()` / `ctx.exit()` 的汇总位（非拥有；指向 `aot_main` 的 `plugin_quit` /
     //   `plugin_stop_source` / `plugin_exit_code`）。写法直写 ⇒ tick handler（指令点，不在读点）
-    //   里的 quit / exit 也在下一个块边界生效。
+    //   里的 quit / exit 也在下一个 Present 观察点生效。
     //   ★ **唯一写点纪律**：`stop_flag_` 只由 `quit()` / `exit()` 写，且在写它**之前**先把
     //     `stop_source_`（0 = none / 1 = quit / 2 = exit）与 `stop_code_` 写好（同线程、程序序）。
     void setStopBridge(bool* flag, std::uint8_t* source, int* code) {

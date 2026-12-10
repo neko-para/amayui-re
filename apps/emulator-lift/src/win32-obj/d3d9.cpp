@@ -1243,7 +1243,11 @@ std::uint32_t present(X86& cpu, const DeviceInfo& dev, std::string* why) {
                     static_cast<unsigned long long>(m->presenter().frameCount()));
         }
     }
-    if (cpu.shim.max_frames != 0 && m->presenter().frameCount() >= cpu.shim.max_frames) {
+    // ★ `cpu.running` 前置：Present 观察点（外部停 / `--time-limit` / 服务失败）可能已经置停
+    //   ⇒ 旧优先级是"外部停 / 服务失败（块边界）先于 `--max-frames`（Present 之后）"，这里必须让位，
+    //   ⛔ 不允许 `--max-frames` 的 `stop_why` 覆盖 `observePresentStop` 写好的 pending 停因。
+    if (cpu.running && cpu.shim.max_frames != 0 &&
+        m->presenter().frameCount() >= cpu.shim.max_frames) {
         // 帧数上限是宿主侧控制；停止原因走既有的 StopReason::Stopped。
         cpu.running = false;
         cpu.stop_why = "max-frames";

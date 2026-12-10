@@ -28,7 +28,8 @@
 //
 // ★ 执行模型（T2 §1.4 的五件 guest 语义，其余解释器实现细节一律不复刻）：
 //   `ea → 派发表 → lift_cc_<根>(regs, mem, ea, cpu)`；shim 桩 EA → `lift_shim`；两者都不是 ⇒ 响亮停。
-//   块边界：SEH 派发 / 两个合成 EA（① 续延 / ③ SEH）/ `--until` / `--max-insns` / `--time-limit` / 帧数闸门。
+//   块边界：SEH 派发 / 两个合成 EA（① 续延 / ③ SEH）/ `--until` / `--max-insns`（dev 档）；
+//   **外部停 / `--time-limit` / 音频 / winmm 服务失败**在 Present 观察点（`presentGateThunk`）。
 //
 // ★ **执行来源只有两个**：构建期 lift 出来的 IR，与 shim。⛔ 没有"按 EA 把 guest 函数体交给宿主 C++
 //   重实现"的第三条路（那套机制已于 2026-11-16 删除：它替换的是**执行来源**而不是 IR，
@@ -36,6 +37,7 @@
 #pragma once
 
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <map>
@@ -482,9 +484,14 @@ public:
     bool ownsCpu(const X86& cpu) const override { return &cpu == &cpu_; }
 
 private:
-    // ★ 控制层 Present 闸门的 C 函数指针（`HeadlessPresenter::setPresentGate` 的形状；
-    //   `user` = 本宿主）。只在主线程被调；`control_ == nullptr` 时已摘掉，不会进这里。
+    // ★ **Present 观察点**的 C 函数指针（`HeadlessPresenter::setPresentGate` 的形状；`user` = 本宿主）。
+    //   只在主线程被调；`run()` **无条件**装（产品档也装），收口时摘掉 ⇒ 闸门可以读 `cpu_` / 服务。
     static bool presentGateThunk(void* user);
+    // ★ Present 观察点的**停判据**（闸门调；`presentGateThunk` 先跑 dev 控制层 `serve` 再调这里）：
+    //   顺序 = 外部停 > `--time-limit` > audio feeder 失败 > winmm 回调失败（旧块边界的优先级）。
+    //   命中 ⇒ 写 `pending_stop_*` + `cpu_.running = false`，返回 true；否则 false。
+    //   ⛔ 这里只读 **本轮 run 开头存的成员**，不读 `opts`（`present()` 拿不到 `AotRunOptions`）。
+    bool observePresentStop();
     // ★ 宿主能力表的两个 thunk（`UiHostOps::profile_begin/end` 的形状；`ctx` = 本宿主）。
     //   只在 render（`drawOverlay`，Present 主线程）里被脚本间接调用。
     //   `profile_begin`：已开 ⇒ false + 一行 stderr（与配方路径同样的可见性，⛔ stdout 不动）。
@@ -505,6 +512,8 @@ private:
     // SEH 派发（拆自 `machine.cpp:2208-2280` 的 `Machine::pumpSeh`；影子栈部分不要 —— 那是 profiler）。
     Pump pumpSeh(AotRunResult& r);
     // shim 停机归类（真源 `machine.cpp:1651-1675`；⛔ 三条判据的顺序不许换）。
+    // ★ **先看 Present 观察点的 pending**：有 pending（外部停 / `--time-limit` / 服务失败）⇒ 直接用它
+    //   填 `r.reason` / `r.detail` / `r.plugin_exit_code` 并返回，⛔ 不再走下面三条判据（那会改写停因）。
     // ★ 收的是 **id + 1**（0 = 桩 EA 不在注册表）而不是 `const ShimDef*`：`lift_shim` 里可能
     //   `addRuntime`（COM 对象创建）⇒ `defs_` 扩容 ⇒ 调用前取到的指针会悬垂（`shims.h` 的警告）。
     //   这**不是**行为改动：`ShimDef::id` 就是下标，`byId()` 与调用前的 `def` 指向同一条。
@@ -586,6 +595,22 @@ private:
     // ★ 控制层 `quit` 的置停标志（`serve()` 也直接返回 true；这个 bool 是"下单点"的事实面）：
     //   与 `AotRunOptions::stop_requested`（`--input-plan` 的 quit）**分开** —— 两条来源各自可归因。
     bool control_stop_ = false;
+    // ---- Present 观察点（外部停 / `--time-limit` / audio / winmm；`run()` 开头赋值）----
+    // ★ 为什么存成员：`present()` 只拿到 `void* user`，拿不到 `AotRunOptions`；而 `run()` 是每轮
+    //   重新给值的唯一入口（同一台宿主可以跑多轮）。⛔ 不要把这几格塞进 `X86`（core 不依赖 aot）。
+    // ★ 指针指向 `run()` 的 `opts` 里的槽（生产者 = 插件桥）；本轮 run 期间有效。
+    const bool* present_stop_requested_ = nullptr;
+    const std::uint8_t* present_stop_source_ = nullptr;
+    const int* present_stop_code_ = nullptr;
+    const char* present_stop_detail_ = nullptr;
+    double present_time_limit_sec_ = 0.0;
+    bool present_audio_enabled_ = false;
+    std::chrono::steady_clock::time_point present_run_start_{};
+    // ★ Present 观察点写、`classifyShimStop` 读的**待收口停因**（每轮 run 开头清空）：
+    //   `reason == None` = 没有 pending。⛔ 不在这里存 `AotRunResult`（那会把 detail 的归属搞乱）。
+    AotStop pending_stop_reason_ = AotStop::None;
+    std::string pending_stop_detail_;
+    int pending_stop_plugin_exit_code_ = 0;
     // SEH 展开**不许跨过宿主 guest 回调帧**的判据（真源 `machine.cpp:2208-2236`）：
     // 0 = 不在任何回调里；非 0 = 最内层回调帧的返回槽 EA。影子栈那块是 profiler，⛔ 不复刻。
     std::uint32_t seh_guest_boundary_ = 0;

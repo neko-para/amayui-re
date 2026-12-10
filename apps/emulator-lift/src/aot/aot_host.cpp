@@ -1172,31 +1172,105 @@ void AotHost::printSlowFrames(std::FILE* out) const {
 }
 
 // =====================================================================================
-// 控制层（S2/S3/S4 + typed global）的**主线程取数口**：全部在主线程被调（`Control::serve` 在汇点里跑）
-//   ★ 这里只**读**宿主 / guest；唯一的写 = `controlGlobalSet`（一个 global 数据槽，经
-//     `runtime/script_globals.h`）。⛔ 不改 `cpu_`、⛔ 不进执行循环。
+// **Present 观察点**（每帧一次；`present()` 在 sink / dump 之后、返回之前回调）：
+//   ① dev 控制层 `serve`（`paused_at="present"`；`quit` / idle / orphan ⇒ pending `control: quit`）
+//   ② 外部停（插件 `ctx.quit` / `ctx.exit`）③ `--time-limit` ④ audio feeder ⑤ winmm 回调
+//   ★ 顺序 = **旧块边界的优先级**（控制 > 外部停 > time-limit > audio > winmm），⛔ 不许重排。
+//   ★ 命中只**记 pending + 置 `cpu_.running = false`**；真正的归因由 `classifyShimStop` 消费
+//     （shim 返回后那段 `!cpu_.running`）⇒ 它写的 `r.reason` / `r.detail` / `plugin_exit_code`
+//     不得被三条旧判据改写（⛔ 那是停因归因被 shim 自己的语义覆盖）。
+//   ★ 这里拿不到 `AotRunOptions`（`present()` 只给 `void*`）⇒ 读 `run()` 开头存的成员。
+//   产品档（`LIFT_DEV_CONTROL=0`）= 只有 ②–⑤（① 整块不编，也没有 `Control` 符号引用）。
 // =====================================================================================
 bool AotHost::presentGateThunk(void* user) {
-#if LIFT_DEV_CONTROL
     auto* self = static_cast<AotHost*>(user);
-    Control* control = self->control_;
-    if (control == nullptr) return false;
-    // 没有命令、也没武装谓词 ⇒ 一次判空就回（窗口档每帧都会走到这里）。
-    if (!control->pending() && !control->watching()) return false;
-    Control::Context ctx;
-    ctx.clock = &self->clock_;
-    ctx.windows = &self->windows_;
-    ctx.stop_requested = &self->control_stop_;
-    ctx.paused_at = "present";
-    ctx.host = self;
-    // 返回 true = 已置停（`quit` / idle / orphan）；块边界读 `control_stop_` 后收口。
-    return control->serve(ctx);
-#else
-    // ★ 产品档没有 `Control` 符号可引用（`control_ws.cpp` 不进 target）⇒ 闸门恒 false。
-    //   函数本身保留是为了 `AotHost::presentGateThunk` 的声明两种档同形（调用点已被 `#if` 摘掉）。
-    (void)user;
-    return false;
+    // 同一趟 shim 里可能多次 Present：**第一条停因定稿后不再重判**（收敛到 `classifyShimStop` 前
+    // 不会被后来的观察覆盖，也不会在已停之后再去 `serve` 控制层）。
+    if (self->pending_stop_reason_ != AotStop::None) return true;
+#if LIFT_DEV_CONTROL
+    if (Control* control = self->control_; control != nullptr) {
+        // 没有命令、也没武装谓词 ⇒ 跳过控制层（窗口档每帧都会走到这里）。
+        if (control->pending() || control->watching()) {
+            Control::Context ctx;
+            ctx.clock = &self->clock_;
+            ctx.windows = &self->windows_;
+            ctx.stop_requested = &self->control_stop_;
+            ctx.paused_at = "present";
+            ctx.host = self;
+            // 返回 true = 已置停（`quit` / idle / orphan）⇒ 控制层**最高优先**，不再看下面几条。
+            // ★ 这里是"控制层 > 外部停"的唯一执行点；`control_stop_` 仍照旧被 `serve` 写
+            //   （块边界 `devBoundaryBeforePump` 的旧读点保留，作为第二道事实面）。
+            if (control->serve(ctx)) {
+                self->pending_stop_reason_ = AotStop::Stopped;
+                self->pending_stop_detail_ = "control: quit";
+                self->pending_stop_plugin_exit_code_ = 0;
+                self->cpu_.running = false;
+                return true;
+            }
+        }
+    }
 #endif
+    return self->observePresentStop();
+}
+
+bool AotHost::observePresentStop() {
+    // ---- ② 外部停止请求（插件 `ctx.quit` / `ctx.exit`；旧块边界的第一条）----
+    //   ★ 归因口径**逐字照旧**（`stop_source` 2 = `PluginExit`，verdict 按 code；否则 `Stopped`
+    //     + `stop_detail`，缺省 `input-plan: quit`）。⛔ 不要改成"按有没有装插件分支"。
+    if (present_stop_requested_ != nullptr && *present_stop_requested_) {
+        const std::uint8_t source =
+            present_stop_source_ != nullptr ? *present_stop_source_ : kStopSourceNone;
+        if (source == kStopSourcePluginExit) {
+            pending_stop_reason_ = AotStop::PluginExit;
+            pending_stop_plugin_exit_code_ =
+                present_stop_code_ != nullptr ? *present_stop_code_ : 0;
+            pending_stop_detail_ =
+                "plugin: exit (code " + std::to_string(pending_stop_plugin_exit_code_) + ")";
+        } else {
+            pending_stop_reason_ = AotStop::Stopped;
+            pending_stop_detail_ =
+                present_stop_detail_ != nullptr ? present_stop_detail_ : "input-plan: quit";
+        }
+        cpu_.running = false;
+        return true;
+    }
+
+    // ---- ③ `--time-limit`（原块边界每 4096 条一次 ⇒ 现在每帧一次）----
+    //   ★ 暂停不是运行时间：与 guest 时钟同口径扣掉累计暂停。没有暂停过 ⇒ `pausedTotalMs() == 0`
+    //     ⇒ 与旧判据逐位等价。
+    if (present_time_limit_sec_ > 0.0) {
+        const auto now = std::chrono::steady_clock::now();
+        double elapsed = std::chrono::duration<double>(now - present_run_start_).count();
+        elapsed -= static_cast<double>(clock_.pausedTotalMs()) / 1000.0;
+        if (elapsed >= present_time_limit_sec_) {
+            pending_stop_reason_ = AotStop::TimeLimit;
+            pending_stop_detail_ = "达到 --time-limit（墙钟上限，已扣暂停）";
+            cpu_.running = false;
+            return true;
+        }
+    }
+
+    // ---- ④ 音频 feeder 失败（`--audio off` 缺省档 ⇒ 一个 bool 判空）----
+    //   ★ feeder 只**置位**、主线程在观察点收口；挂了必须停并点名（⛔ 不许"继续跑但没声"）。
+    if (present_audio_enabled_ && audio_.feederFailed()) {
+        pending_stop_reason_ = AotStop::Unimplemented;
+        pending_stop_detail_ = "音频 feeder 线程失败：" + audio_.feederErrorText();
+        cpu_.running = false;
+        return true;
+    }
+
+    // ---- ⑤ winmm 回调失败（先读无锁快照，命中后才进冷路径拿文本）----
+    //   ★ `failed()` 会 lock `mu_`（与回调线程抢同一把锁，C0-2）⇒ ⛔ 不要每帧直接调它。
+    //   ★ 停因归 `Unimplemented`（⛔ 不归 `Stopped`）：定时器回调跑不下去是我方执行能力缺口。
+    if (winmm_.failedFast()) {
+        std::string why;
+        (void)winmm_.failed(&why);
+        pending_stop_reason_ = AotStop::Unimplemented;
+        pending_stop_detail_ = "winmm 定时器线程失败：" + why;
+        cpu_.running = false;
+        return true;
+    }
+    return false;
 }
 
 void AotHost::fillControlSnapshot(ControlSnapshot& out) {

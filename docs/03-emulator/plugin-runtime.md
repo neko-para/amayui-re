@@ -810,7 +810,7 @@ struct Context {
     `--plugin field-point-visible --appdata <根>`（它自己在 module 顶层声明 `settings`）。
 - **`ctx.input.status(id)`**：`queued/applied/failed/unknown`；click 只保证入队，完成要查询。
 - **`ctx.finish(code, reason)`**：结束当前 Run（可映射历史 exit 5）；**`ctx.quit()`** 请求宿主停机；
-  **`ctx.exit(code, reason?)`** 结束当前 Run **并**请求宿主在下一个块边界停机（停因 `plugin-exit`；
+  **`ctx.exit(code, reason?)`** 结束当前 Run **并**请求宿主在下一个 Present 观察点停机（停因 `plugin-exit`；
   `code=0` ⇒ 正常结局 / 宿主 exit 0，`code≠0` ⇒ 非正常结局 / 宿主 exit 2；见 §4.14b）。
 - **`sample`/`screenshot` 不在 Context**：它们是 `emu-ctl` 的组合命令（pause + EngineRead/HostAction + 元数据）；
   插件要 script/pos 用 `ctx.read.scriptPos`（无暂停）。
@@ -1549,7 +1549,7 @@ int global `0xb1b6` → `|0x10` → 写回（`BATTLE_HELP_GLOBAL_ID` / `BATTLE_H
 | | `finish(code, reason?)` | `quit(reason?)` | **`exit(code, reason?)`** |
 |---|---|---|---|
 | 收口本 Run | ✅ | ✅ | ✅ |
-| 停宿主进程 | ⛔（R3） | ✅ 下一个块边界 | ✅ 下一个块边界 |
+| 停宿主进程 | ⛔（R3） | ✅ 下一个 Present 观察点 | ✅ 下一个 Present 观察点 |
 | 停因 / 名字 | —（Run 终态） | `Stopped` / `stopped` | **`PluginExit` / `plugin-exit`** |
 | `detail` | — | `plugin: quit` | **`plugin: exit (code N)`** |
 | verdict（`r.ok()`） | 记 code、不判 | 恒正常 | **`code == 0` 正常；否则非正常** |

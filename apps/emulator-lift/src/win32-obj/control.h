@@ -96,10 +96,11 @@ public:
     //     ★ M1 的 `click` / `move` **入队点**也在这里：`windows->controlInput()`
     //     （`WindowManager` 的非拥有指针）⇒ 入的是**同一个** `ControlInput`，施加点是它自己的
     //     guest 读点（⛔ 控制层不施加）；
-    //   · `stop_requested` = 置停（主线程每个块边界读；本轮由 `serve()` 的返回值同时表达）；
+    //   · `stop_requested` = 置停（主线程在块边界 / **Present 观察点**读；本轮由 `serve()` 的
+    //     返回值同时表达）；
     //   · `paused_at` = 本汇点的名字（`"block"` / `"present"`）—— 由**调用点**填，⛔ Control 不猜；
     //   · `host`     = 快照 / 截图 / resume / **global 读写**的宿主取数口（S2/S3/S4；nullptr ⇒ 该能力 `unavailable`）。
-    //     ★ `global-set` 是唯一会**写 guest 数据槽**的命令：`serve()` 在主线程块边界调
+    //     ★ `global-set` 是唯一会**写 guest 数据槽**的命令：`serve()` 在主线程（块边界 / Present 观察点）调
     //       `ControlHostSide::controlGlobalSet`（→ `runtime/script_globals.h`）；⛔ 不写 cpu_、
     //       ⛔ 不改执行流，下一块自然重新从内存加载 ⇒ 写完立刻对引擎可见。
     struct Context {
