@@ -56,7 +56,7 @@
 
 import type { PluginModule, Receipt, RunCtx, Tick } from "@amayui/lift-plugin";
 
-import { bootToTitle } from "../lib/boot-to-title.ts";
+import { bootToTitle } from "../lib/chains/boot-to-title.ts";
 import {
     FIELD_CURRENT_MAP_GLOBAL_ID,
     GOT_FLAG_GLOBAL_ID,
@@ -79,11 +79,11 @@ import {
     hex,
     readIntGlobal,
 } from "../lib/guest-globals.ts";
-import { candidateMapsForUnit } from "../lib/map-units.ts";
-import type { MapRef } from "../lib/map-units.ts";
-import { loadSave } from "../lib/save.ts";
+import { candidateMapsForUnit } from "../lib/drivers/map-units.ts";
+import type { MapRef } from "../lib/drivers/map-units.ts";
+import { loadSave } from "../lib/chains/save.ts";
 import { ALLMAP_SCRIPTLET_JMP_POS } from "../lib/script-positions.ts";
-import { submitLoadStage } from "../lib/scriptlet-plans.ts";
+import { submitLoadStage } from "../lib/drivers/load-stage-plan.ts";
 
 /** 存档槽 19（`SAVE19.DAT`）。 */
 const SLOT = 19;

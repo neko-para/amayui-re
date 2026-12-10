@@ -6,7 +6,7 @@
  * 也可独立跑：`node tools/script-positions.mjs gen`
  *
  * 它解决的那件事：`data/translations/patch.json` 的 `insert-after` / `delete` 会**移动**脚本内坐标
- * （每条 ±`4+argc*8` 字节），而插件消费方（`scenario-*.ts` / `lib/save.ts`）要在**补丁后坐标**上下门。
+ * （每条 ±`4+argc*8` 字节），而插件消费方（`scenario-*.ts` / `lib/chains/save.ts`）要在**补丁后坐标**上下门。
  * 译文只改字符串（字符串进池，指令长度只由 `argc` 定）⇒ 译文变长**不移动**坐标。
  *
  * 分工（⛔ 不要在这里再写一套 patch 逻辑）：

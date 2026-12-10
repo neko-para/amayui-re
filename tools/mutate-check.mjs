@@ -3989,7 +3989,7 @@ const MUTATIONS = [
   //     ⛔ 不选"改某个坐标 / 改某个门的值"当变异：那会被 CTest 的坐标断言先抓住，
   //       证明不了"裸写字面量"这条规则本身会红。
   {
-    file: 'apps/emulator-lift/scripts/plugins/lib/save.ts',
+    file: 'apps/emulator-lift/scripts/plugins/lib/chains/save.ts',
     from: 'const DEFAULT_GATE_TIMEOUT_MS = 30000;',
     to:
       'const BARE_0X9F8 = 0x9F8;  // 变异：裸写位置字面量（绕过 script-positions.js）\n' +
@@ -4001,19 +4001,19 @@ const MUTATIONS = [
   },
 
   // ── 同一守卫的另一半：**routes/ 里的路由入口**也必须被扫到（2026-11-28 插件布局 v2）──
-  //   ★ 为什么单列一条：`script-map` 扫根 + `lib/` + `lib/scene/` + `routes/`，只证明 `lib/` 会红
+  //   ★ 为什么单列一条：`script-map` 扫根 + `lib/**` + `routes/`，只证明 `lib/` 会红
   //     **证明不了** `routes/` 被扫（漏扫 routes ⇒ 路由入口里的裸字面量静默通过，而库那条变异
   //     照旧红 ⇒ 看起来"守卫好的"）。
   {
     file: 'apps/emulator-lift/scripts/plugins/routes/scenario-save07-battle.ts',
-    from: 'import { bootToTitle } from "../lib/boot-to-title.ts";',
+    from: 'import { bootToTitle } from "../lib/chains/boot-to-title.ts";',
     to:
       'const BARE_0X579C = 0x579C;  // 变异：路由入口裸写位置字面量（绕过 lib/script-positions.ts）\n' +
-      'import { bootToTitle } from "../lib/boot-to-title.ts";',
+      'import { bootToTitle } from "../lib/chains/boot-to-title.ts";',
     guard: 'tools/test/script-map.test.mjs',
     what:
       '往 `routes/scenario-save07-battle.ts` 塞一个裸 `0x579C` 常量 ⇒ `script-map/no-bare-hex` 红' +
-      '（`routes/` 确实被 `script-map` 扫到；别靠 `lib/save.ts` 那条变异冒充"routes 也扫了"）',
+      '（`routes/` 确实被 `script-map` 扫到；别靠 `lib/chains/save.ts` 那条变异冒充"routes 也扫了"）',
   },
 
   // ── S1：`--plugin <id>` 的歧义判据（`== 1` → 非空就取第一个）─────────────────────────────
@@ -4272,7 +4272,7 @@ const MUTATIONS = [
     //   ★ 2026-11-28 P1-fix S1：常量从 1200（读点单位）按**实测 61.9 SAVE 回调/s** 重算成 205
     //     （同一 ≈3.3 s 墙钟）⇒ 这条变异体的 `from`/`to` 跟着改；判据 / guard 不变
     //     （该 guard 现在 9/9 红属 P3，见 P1 复审 S3 —— 本条目在 P3 之前都不可信）。
-    file: 'apps/emulator-lift/scripts/plugins/lib/save.ts',
+    file: 'apps/emulator-lift/scripts/plugins/lib/chains/save.ts',
     from: 'const PAGE_STALL_LIMIT = 205;',
     to: 'const PAGE_STALL_LIMIT = 60;',
     guard: 'tools/test/plugin-loadsave-page.test.mjs',
@@ -4286,7 +4286,7 @@ const MUTATIONS = [
     //   ★ 代表"前置检查被静默绕过"这一类错：删掉 `if (!st.exists)` 之后，缺文件仍照常点 LoadData，
     //     症状退回 30 s 门超时（与"点击被吞"混在一起）——整条链照样能跑、只看 `run=done` 的断言抓不到。
     //   守卫 = `tools/test/plugin-loadsave-page.test.mjs` 的 `loadsave-page/save-missing`（pure）。
-    file: 'apps/emulator-lift/scripts/plugins/lib/save.ts',
+    file: 'apps/emulator-lift/scripts/plugins/lib/chains/save.ts',
     from: '    if (!st.exists) {\n',
     to: '    if (false) {  // 变异：缺文件不报\n',
     guard: 'tools/test/plugin-loadsave-page.test.mjs',

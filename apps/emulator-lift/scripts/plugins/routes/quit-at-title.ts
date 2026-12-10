@@ -24,8 +24,8 @@
 // ★ ⛔ 全篇零 `wait` / 零 `delay`：等的就是 guest 可见状态（门）。
 import type { PluginModule, RunCtx } from "@amayui/lift-plugin";
 
-import { bootToTitle } from "../lib/boot-to-title.ts";
-import { TITLE_BUTTONS } from "../lib/scene/TITLE.ts";
+import { bootToTitle } from "../lib/chains/boot-to-title.ts";
+import { TITLE_BUTTONS } from "../lib/engine/scene/TITLE.ts";
 
 const plugin = {
     name: "quit-at-title",

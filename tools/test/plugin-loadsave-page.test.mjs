@@ -8,7 +8,7 @@
  *     ⇒ **翻页那条链（`load:pg:*`）在两道门里一次也没跑过**。
  *   · 于是 `PAGE_STALL_LIMIT` 从 60 起就没有任何守卫：60 个读点 ≈ 164 ms，而一次箭头点击要跨
  *     **两个完整 guest 回调**（闸门②′）才抬起 ⇒ 真机上页号要 76–77 个读点才变（读数出处：
- *     `apps/emulator-lift/scripts/plugins/lib/save.ts` 文件头 §2026-11-25）。
+ *     `apps/emulator-lift/scripts/plugins/lib/chains/save.ts` 文件头 §2026-11-25）。
  *   ⇒ 本用例用一个**假的 ctx + 假的 guest** 把那条链跑起来，判三件事（都是"变了就是 bug、而且变了
  *     是静默的"）：
  *       ① 正常路径（第一下点击被消费）⇒ **只允许一次**箭头点击（多一次 = 页会被多翻一格 → 点到空槽）；
@@ -26,7 +26,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { loadSave } from '../../apps/emulator-lift/scripts/plugins/lib/save.ts';
+import { loadSave } from '../../apps/emulator-lift/scripts/plugins/lib/chains/save.ts';
 
 /** 模型参数：一次箭头点击从"提交"到"页号变"要跨过的读点数（读数出处见文件头）。 */
 const CLICK_LATENCY_READS = 76;
@@ -231,7 +231,7 @@ function makeWorld(model) {
     ctx.config = { available: false, domain() { throw new Error('no_appdata'); } };
     ctx.fail = (name, reason) => { failed = { name, reason }; };
     ctx.finish = (code, reason) => { finished = { code, reason: reason === undefined ? '' : reason }; };
-    // ★ 2026-12-01：门超时（`lib/gates.ts`）改走 `ctx.exit`；本驱动不实现 timeout、不会走到，
+    // ★ 2026-12-01：门超时（`lib/chains/gates.ts`）改走 `ctx.exit`；本驱动不实现 timeout、不会走到，
     //   但 mock 必须跟得上 API（缺了它，将来一旦走到超时就是 TypeError 而不是"记录一次收口"）。
     ctx.exit = (code, reason) => { finished = { code, reason: reason === undefined ? '' : reason }; };
 

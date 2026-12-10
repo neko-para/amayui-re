@@ -68,9 +68,9 @@
 
 import type { PluginModule, RunCtx } from "@amayui/lift-plugin";
 
-import { bootToTitle } from "../lib/boot-to-title.ts";
-import { awaitPosition, awaitScript } from "../lib/gates.ts";
-import { loadSave } from "../lib/save.ts";
+import { bootToTitle } from "../lib/chains/boot-to-title.ts";
+import { awaitPosition, awaitScript } from "../lib/chains/gates.ts";
+import { loadSave } from "../lib/chains/save.ts";
 import {
     FELLOW_POLL_HI,
     FELLOW_POLL_LO,

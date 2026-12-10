@@ -11,12 +11,12 @@
  *      点不进窗口 ⇒ 表现成"偶发 gate timeout"，没人能看出是哪份数字过期了。
  *   ② 常量表里的导出**重名**（ES module 同文件重名是语法错，但复制粘贴时很容易造成"以为用了新的、
  *      其实是旧的"的假象；这里按名字查一遍，报错时点名）。
- *   ③ 已知消费方（`lib/save.ts` / `lib/boot-to-title.ts` / `routes/scenario-save07-battle.ts`）不再
+ *   ③ 已知消费方（`lib/chains/save.ts` / `lib/chains/boot-to-title.ts` / `routes/scenario-save07-battle.ts`）不再
  *      import 常量表 —— 那意味着它们把值写成了十进制/字符串形式（钻字面量检查的空子）或者根本没接线。
  *
  * ★ **S1（2026-11-25）起扫两个目录**：入口搬到了 plugin 根，库留在 `lib/`。
  * ★ **2026-11-28（插件布局 v2）起扫 `routes/` + `lib/scene/`**：路由入口搬进 `routes/`（`--plugin`
- *   的 id 也按 `routes/` 找），TITLE 按钮坐标抽到 `lib/scene/TITLE.ts`。只扫其中一个 ⇒ 另一个里的
+ *   的 id 也按 `routes/` 找），TITLE 按钮坐标抽到 `lib/engine/scene/TITLE.ts`。只扫其中一个 ⇒ 另一个里的
  *   裸 `0x…` **静默漏检**（本文件的地板断言就是防这个）。`routes/` 只多这一层，⛔ 不递归更深。
  * ★ **2026-12-10（lib 清理 B1）起 `lib/` 递归（`lib/**`）**：常量表搬进 `lib/engine/locals/`、
  *   `lib/plugin-bin-poc/` 等子目录。只 `readdirSync` 一层 ⇒ 子目录里的裸 `0x…` 一个都不扫（静默变弱），
@@ -41,33 +41,35 @@ import { REPO_ROOT } from '../lib/paths.mjs';
 
 const PLUGIN_DIR = path.join(REPO_ROOT, 'apps', 'emulator-lift', 'scripts', 'plugins');
 const LIB_DIR = path.join(PLUGIN_DIR, 'lib');
+const CHAINS_DIR = path.join(LIB_DIR, 'chains');
 const ROUTES_DIR = path.join(PLUGIN_DIR, 'routes');
 
 /**
  * 唯一允许出现 `0x…` 的文件 —— **相对 `scripts/plugins/` 的路径**（⛔ 不是文件名）。
  * ★ 2026-12-10（lib 清理 B1）从"文件名集合"改成路径键：`lib/` 递归后同 basename 的两张表
- *   （如 `chains/save.ts` 与 `lib/save.ts`）不会再互相免检；文件搬家也必须显式改这里。
+ *   （如 `lib/chains/save.ts` 与将来别处的 `save.ts`）不会再互相免检；文件搬家也必须显式改这里。
  *   原 9 项逐一映射，⛔ 不删项。
  */
 const HEX_ALLOWED = new Set([
     'lib/script-positions.ts', // 脚本内位置（`pos`）
     'lib/guest-globals.ts', // guest global 的 id / 位
     'lib/gamedata.ts', // ★ 游戏数据类别**基址的唯一真源**（item/building/unit/skill 的 base；上界是十进制）
-    'lib/script-ids.ts', // ★ **unified file id** 的唯一真源（ALF 文件表下标；⛔ 不是 guest global）
+    'lib/engine/script-ids.ts', // ★ **unified file id** 的唯一真源（ALF 文件表下标；⛔ 不是 guest global）
     'lib/engine/locals/alchemy-input.ts', // ★ **guest local** 输入槽号 / 按钮位的唯一真源（← `lib/guest-input.ts`；⛔ 与 global 池不是同一空间）
     'lib/engine/locals/infoit.ts', // ★ **INFOIT 的 guest local**（tab / 滚动首行 / 每 tab 项数 / 列表表体）的唯一真源（← `lib/infoit-locals.ts`）
-    'lib/scriptlet-plans.ts', // ★ **构建期预编译的 scriptlet 字节镜像**（`LOAD_STAGE_PLAN` 等；0x… 是**数据字节**，不是位置 / global）
+    'lib/drivers/load-stage-plan.ts', // ★ **构建期预编译的 SETSTAGE 载入图字节**（`LOAD_STAGE_PLAN`；0x… 是**数据字节**，不是位置 / global）
+    'lib/plugin-vortex-hud/plans.ts', // ★ **魔物の渦 HUD 的两段预编译字节**（`VORTEX_HUD_*`；0x… 是**数据字节**）
     'lib/plugin-bin-poc/bin-builder.ts', // ★ v4 BIN 的**格式常量**（签名 / 头长 / opcode / 字段偏移；← `lib/bin-builder.ts`；位置与 global 仍走各自真源）
     'plugin-bin-poc.ts', // ★ 脚本 BIN 注册探针：0x… 是 **opcode / scratch global / 魔数**（数据），入口 pos 已 import `DRAWOBJ_SCRIPTLET_JMP`
 ]);
 
 /** 必须 import 常量表的消费方（③）；`dir` 区分根上的入口 / `lib/` 的库 / `routes/` 的路由。 */
 const CONSUMERS = [
-    { dir: LIB_DIR, file: 'save.ts', table: './script-positions.ts' },
+    { dir: CHAINS_DIR, file: 'save.ts', table: '../script-positions.ts' },
     // ★ 2026-12-08：「关帮助层」从 scenario 挪进共享链（bootToTitle + loadSave 各一次）
     //   ⇒ guest global 的消费方是这两个 lib，不再是路由。
-    { dir: LIB_DIR, file: 'save.ts', table: './guest-globals.ts' },
-    { dir: LIB_DIR, file: 'boot-to-title.ts', table: './guest-globals.ts' },
+    { dir: CHAINS_DIR, file: 'save.ts', table: '../guest-globals.ts' },
+    { dir: CHAINS_DIR, file: 'boot-to-title.ts', table: '../guest-globals.ts' },
     { dir: ROUTES_DIR, file: 'scenario-save07-battle.ts', table: '../lib/script-positions.ts' },
 ];
 
@@ -192,12 +194,12 @@ test('script-map/no-bare-hex：plugins 根 + lib/**（递归）+ routes/ 里除�
     // 地板：三个扫描面（`lib/**` / `routes/` / plugin 根）都真的扫到了（路径错 / 后缀变 / 漏扫 ⇒ 不许空扫描变绿）。
     assert.ok(files.length >= 10, `只扫到 ${files.length} 个 .ts（${PLUGIN_DIR}）—— 路径 / 后缀变了？`);
     const names = new Set(files.map((f) => f.rel));
-    assert.ok(names.has('lib/save.ts'), `lib/ 里没有 save.ts：${[...names].join(', ')}`);
+    assert.ok(names.has('lib/chains/save.ts'), `lib/chains/ 里没有 save.ts：${[...names].join(', ')}`);
     assert.ok(
         names.has('lib/script-positions.ts') && names.has('lib/guest-globals.ts'),
         `lib/ 里没有常量表：${[...names].join(', ')}`,
     );
-    assert.ok(names.has('lib/scene/TITLE.ts'), `lib/scene/ 里没有 TITLE.ts：${[...names].join(', ')}`);
+    assert.ok(names.has('lib/engine/scene/TITLE.ts'), `lib/engine/scene/ 里没有 TITLE.ts：${[...names].join(', ')}`);
     // ★ 2026-12-10（lib 清理 B1）：`lib/` 递归。新子目录必须真的被扫到 —— 一层 readdir 会漏掉
     //   被搬走的常量表（`bin-builder` / `infoit` / `alchemy-input`），而它们正是 `0x…` 的真源。
     assert.ok(
@@ -205,6 +207,19 @@ test('script-map/no-bare-hex：plugins 根 + lib/**（递归）+ routes/ 里除�
             names.has('lib/engine/locals/infoit.ts') &&
             names.has('lib/engine/locals/alchemy-input.ts'),
         `lib/ 递归没扫到 B1 搬走的文件（仍是只扫一层？）：${[...names].join(', ')}`,
+    );
+    // ★ 2026-12-10（lib 清理 B2）：基建目录 / 引擎目录 / 驱动目录也必须真的被扫到。
+    assert.ok(
+        names.has('lib/chains/gates.ts') &&
+            names.has('lib/chains/boot-to-title.ts') &&
+            names.has('lib/engine/script-ids.ts') &&
+            names.has('lib/engine/scene/ALCHEMY.ts') &&
+            names.has('lib/drivers/map-units.ts') &&
+            names.has('lib/drivers/map-units.generated.ts') &&
+            names.has('lib/drivers/load-stage-plan.ts') &&
+            names.has('lib/plugin-vortex-hud/plans.ts') &&
+            names.has('lib/scriptlet-image.ts'),
+        `lib/ 递归没扫到 B2 目录化的文件：${[...names].join(', ')}`,
     );
     // ★ 路由入口必须真的被扫到（v2 的移动就是把入口搬到这里；漏扫 ⇒ 整个 routes/ 目录静默失守）。
     assert.ok(

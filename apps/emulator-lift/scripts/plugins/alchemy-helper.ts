@@ -141,14 +141,14 @@ import {
     INFOIT_SCRIPTLET_JMP_POS,
     INFO_READ_INPUT_LO,
 } from "./lib/script-positions.ts";
-import { INFO_SCRIPT_ID } from "./lib/script-ids.ts";
+import { INFO_SCRIPT_ID } from "./lib/engine/script-ids.ts";
 import {
     ALCHEMY_DEBUG_LAYER,
     ALCHEMY_HELPER_MATERIAL_BUTTONS,
     ALCHEMY_HELPER_MATERIAL_LINE,
     ALCHEMY_HELPER_TITLE,
-} from "./lib/scene/ALCHEMY.ts";
-import { INFOIT_LIST_CLICK_X, INFOIT_ROW_H, INFOIT_ROW_Y0, INFO_ITEM_ROW } from "./lib/scene/INFO.ts";
+} from "./lib/engine/scene/ALCHEMY.ts";
+import { INFOIT_LIST_CLICK_X, INFOIT_ROW_H, INFOIT_ROW_Y0, INFO_ITEM_ROW } from "./lib/engine/scene/INFO.ts";
 
 // ---- 订阅 / 轮询（数字是**本插件的时间口径**，不是脚本读数）-------------------------------
 /** ALCHEMY 的 marker 文件名（宿主精确相等；带 `.BIN`）。 */

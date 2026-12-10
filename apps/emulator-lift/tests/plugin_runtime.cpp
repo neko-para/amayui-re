@@ -20,7 +20,7 @@
 //                                            click 坐标 = helper 的**运行期**导出（⛔ 不是"没报错"）。
 //   · `plugin/js-comparison-unchanged`（S1b）：`.js` 的 `f<a>(b)` 仍是比较（⛔ 不按泛型调用）。
 //   · `plugin/ts-uppercase-ext`（S1b）     ：扩展名判据 ASCII 大小写不敏感（`.TS` / `.MTS`）。
-//   · `control-script/start-on-trigger-chain`：**真库** `scripts/plugins/lib/save.ts`（假读数）；
+//   · `control-script/start-on-trigger-chain`：**真库** `scripts/plugins/lib/chains/save.ts`（假读数）；
 //                                            参考入口 = `scripts/plugins/routes/load-save.ts`（v2 布局）：
 //                                            `bootToTitle` + 载入链（2026-11-21 起 `loadSave`
 //                                            自己**不等 TITLE**；TITLE 门在 `lib/boot-to-title.ts`）：

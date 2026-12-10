@@ -74,8 +74,8 @@ import type { PluginModule, RunCtx } from "@amayui/lift-plugin";
 import type { AlchemyMaterial } from "../lib/guest-globals.ts";
 
 import { ALCHEMY_RECIPE_TYPE_ITEM } from "../lib/plugin-alchemy-helper/alchemy.ts";
-import { bootToTitle } from "../lib/boot-to-title.ts";
-import { awaitWhere } from "../lib/gates.ts";
+import { bootToTitle } from "../lib/chains/boot-to-title.ts";
+import { awaitWhere } from "../lib/chains/gates.ts";
 import {
     ALCHEMY_FACILITY_ID_GLOBAL_ID,
     ALCHEMY_ITEM_ID_GLOBAL_ID,
@@ -85,7 +85,7 @@ import {
     readAlchemyItemId,
     readAlchemyMaterials,
 } from "../lib/guest-globals.ts";
-import { loadSave } from "../lib/save.ts";
+import { loadSave } from "../lib/chains/save.ts";
 import {
     ALCHEMY_SCRIPTLET_JMP_POS,
     REIGN_READ_INPUT_HI,
@@ -96,10 +96,10 @@ import {
     ALCHEMY_FIRST_RECIPE,
     ALCHEMY_HOVER_AWAY,
     ALCHEMY_WORKSHOP_POINT,
-} from "../lib/scene/ALCHEMY.ts";
+} from "../lib/engine/scene/ALCHEMY.ts";
 // ★ 按钮 7（STUDIO）的**几何真源**（`lib/scene/REIGN.ts`）：本路由只断言"点落在 studio.rect 里"，
 //   ⛔ 不把矩形抄第二份（`REIGN.md` §输入点 的框表 / 两个基准平面 / `(1125,680)` 算术）。
-import { REIGN_BOTTOM_BUTTONS } from "../lib/scene/REIGN.ts";
+import { REIGN_BOTTOM_BUTTONS } from "../lib/engine/scene/REIGN.ts";
 
 // 槽 17 = 存档 `SAVE17.DAT`（页号由 `loadSave` 自己判断；本存档在第 1 页 = 页内行 7）。
 const SLOT: number = 17;

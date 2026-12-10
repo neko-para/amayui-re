@@ -26,15 +26,15 @@
 //   `slow-frame:` 表。两个卡顿是**各一帧**（2026-11-29 实测：≈1.32 s / 281 M insns、
 //   ≈1.33 s / 311 M insns）。口径与归因见 `docs/03-emulator/perf-reign-move.md`。
 //
-// ★ 坐标真源：1200,600 = `apps/emulator-lift/scripts/plugins/lib/scene/REIGN.ts` 的
+// ★ 坐标真源：1200,600 = `apps/emulator-lift/scripts/plugins/lib/engine/scene/REIGN.ts` 的
 //   `configMove`（本文件**读它**，⛔ 不复写一份）；其余是本次场景的实测点，动态菜单位置
-//   （160,210）**刻意不登记**到 `lib/scene/`（用户口径 2026-11-29）。
+//   （160,210）**刻意不登记**到 `lib/engine/scene/`（用户口径 2026-11-29）。
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const EMU_CTL = fileURLToPath(new URL("../../../tools/emu-ctl.mjs", import.meta.url));
-const SCENE_TS = fileURLToPath(new URL("../scripts/plugins/lib/scene/REIGN.ts", import.meta.url));
+const SCENE_TS = fileURLToPath(new URL("../scripts/plugins/lib/engine/scene/REIGN.ts", import.meta.url));
 
 function parseArgs(argv) {
     const out = { controlRoot: null, slot: 17, quit: true };

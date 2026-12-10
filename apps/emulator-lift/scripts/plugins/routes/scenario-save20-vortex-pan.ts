@@ -20,8 +20,8 @@
 
 import type { PluginModule, RunCtx } from "@amayui/lift-plugin";
 
-import { bootToTitle } from "../lib/boot-to-title.ts";
-import { awaitPosition } from "../lib/gates.ts";
+import { bootToTitle } from "../lib/chains/boot-to-title.ts";
+import { awaitPosition } from "../lib/chains/gates.ts";
 import {
     FIELD_CAMERA_MAX_X_GLOBAL_ID,
     FIELD_CAMERA_MAX_Y_GLOBAL_ID,
@@ -38,7 +38,7 @@ import {
     FIELD_VORTEX_SPAWNED_GLOBAL_ID,
 } from "../lib/guest-globals.ts";
 import { FIELD_MAIN_LOOP_HI, FIELD_MAIN_LOOP_LO } from "../lib/script-positions.ts";
-import { loadSave } from "../lib/save.ts";
+import { loadSave } from "../lib/chains/save.ts";
 
 const SLOT = 20;
 // 地图加载实测 ~10 s 级；主轮询体的等待上限给足。

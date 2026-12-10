@@ -135,8 +135,8 @@
 import type { AtWhere, RunCtx, Tick } from "@amayui/lift-plugin";
 
 import { awaitPosition, awaitWhere, waitFirst } from "./gates.ts";
-import { hideHelpLayer, readSavePage } from "./guest-globals.ts";
-import { TITLE_BUTTONS } from "./scene/TITLE.ts";
+import { hideHelpLayer, readSavePage } from "../guest-globals.ts";
+import { TITLE_BUTTONS } from "../engine/scene/TITLE.ts";
 import {
     SAVE_INPUT_CALLBACK_HI,
     SAVE_INPUT_CALLBACK_LO,
@@ -144,7 +144,7 @@ import {
     SBUNKI_CONFIRM_CLICK_LO,
     SBUNKI_CONFIRM_READ_SEG_HI,
     SBUNKI_CONFIRM_READ_SEG_LO,
-} from "./script-positions.ts";
+} from "../script-positions.ts";
 
 /** 一条终态臂。 */
 export interface LoadArm {

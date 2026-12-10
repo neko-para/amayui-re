@@ -54,10 +54,10 @@
 
 import type { ProfileCounters, ProfilePlugin, PluginModule, RunCtx } from "@amayui/lift-plugin";
 
-import { bootToTitle } from "../lib/boot-to-title.ts";
-import { awaitPosition, awaitWhere } from "../lib/gates.ts";
+import { bootToTitle } from "../lib/chains/boot-to-title.ts";
+import { awaitPosition, awaitWhere } from "../lib/chains/gates.ts";
 import { FIELD_MAIN_LOOP_HI, FIELD_MAIN_LOOP_LO } from "../lib/script-positions.ts";
-import { loadSave } from "../lib/save.ts";
+import { loadSave } from "../lib/chains/save.ts";
 
 /** 本插件的注册名（也是 `plugins()` 里要**排除**的那一行：场景自己不参与分析）。 */
 const PLUGIN_NAME = "scenario-save23-field";

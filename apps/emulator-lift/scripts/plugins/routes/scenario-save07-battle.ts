@@ -34,9 +34,9 @@
 
 import type { PluginModule, RunCtx, Tick } from "@amayui/lift-plugin";
 
-import { bootToTitle } from "../lib/boot-to-title.ts";
-import { awaitPosition } from "../lib/gates.ts";
-import { loadSave } from "../lib/save.ts";
+import { bootToTitle } from "../lib/chains/boot-to-title.ts";
+import { awaitPosition } from "../lib/chains/gates.ts";
+import { loadSave } from "../lib/chains/save.ts";
 import {
     BTL_MAIN_LOOP_HI,
     BTL_MAIN_LOOP_LO,

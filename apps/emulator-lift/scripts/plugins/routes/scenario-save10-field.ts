@@ -29,10 +29,10 @@
 
 import type { PluginModule, RunCtx } from "@amayui/lift-plugin";
 
-import { bootToTitle } from "../lib/boot-to-title.ts";
-import { awaitPosition, awaitWhere } from "../lib/gates.ts";
+import { bootToTitle } from "../lib/chains/boot-to-title.ts";
+import { awaitPosition, awaitWhere } from "../lib/chains/gates.ts";
 import { FIELD_MAIN_LOOP_HI, FIELD_MAIN_LOOP_LO } from "../lib/script-positions.ts";
-import { loadSave } from "../lib/save.ts";
+import { loadSave } from "../lib/chains/save.ts";
 
 // 点击点（用户报的坐标；1280×720 参考系，原样照抄 —— ⛔ 不要按"看起来像"改）。
 const CLICK_X = 540;

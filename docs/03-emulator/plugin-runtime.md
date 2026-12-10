@@ -1471,7 +1471,7 @@ int global `0xb1b6` → `|0x10` → 写回（`BATTLE_HELP_GLOBAL_ID` / `BATTLE_H
   "擦得掉但引擎不支持"的写法 ⇒ 类型门禁绿 + 运行期 smoke 跑通才是验收。
 - **装载**：`.ts` / `.mts`（ASCII 大小写不敏感）⇒ 带 flag；`.ts` 入口**强制 module**、跳过
   classic / `JS_DetectModule`（ng 的公开 `JS_DetectModule` 没有 flags 参数）；`moduleLoad` 对每个 `.ts`
-  模块也加同一 flag（`lib/*.ts` 不会被当 JS 解析）。`.js` 仍走原路径。
+  模块也加同一 flag（`lib/**/*.ts` 不会被当 JS 解析）。`.js` 仍走原路径。
 - **id 候选**：`.js` → `.ts` → `.mts`（扩展名优先于搜索根；同一 id 同时有 `.js` / `.ts` 时 **`.js` 优先**）。
   保留 id `hud` 的遮蔽检查**仍只看 `.js`**（用户 `hud.ts` 不参与遮蔽 —— 已知边界，不是 bug）。
 - **门禁**：CTest `quickts`（16 个发行 `.js` 的 flags off/on 字节码恒等 + 13 条内联 GLOBAL +
@@ -1564,8 +1564,8 @@ int global `0xb1b6` → `|0x10` → 写回（`BATTLE_HELP_GLOBAL_ID` / `BATTLE_H
 - **指纹不可比**：停点提前 ⇒ `insns` / `frames` / `stop @ EA` / `table` / arena 都会变；指纹只在
   **同一停点判据**下逐位可比（`AGENTS.md §12.6`）。⛔ 不要把 "plugin-exit 的 run" 去 diff "time-limit 的 run"
   并当成语义回归。
-- **失败收口**：`lib/gates.ts` 的门超时改成 `ctx.exit(5, …)`（停因 `plugin-exit`、宿主 exit 2）；
-  `ctx.finish(5)` 仍只收 Run、不改进程 exit（`lib/save.ts` 的缺档前置检查用它）。
+- **失败收口**：`lib/chains/gates.ts` 的门超时改成 `ctx.exit(5, …)`（停因 `plugin-exit`、宿主 exit 2）；
+  `ctx.finish(5)` 仍只收 Run、不改进程 exit（`lib/chains/save.ts` 的缺档前置检查用它）。
 - **守卫**：`plugin/exit-stops`（e2e：`--max-frames 1000` + `exit(0)` 后 `stop      : plugin-exit`、
   `frames < 1000`、exit 0、stderr 一行 reason；⛔ 不用墙钟）；`plugin/exit`（in-process：
   `exited()` / `exitCode()` / `stop_source=2`，且不污染 `finished` / `quitRequested` / `failed`）；
@@ -1648,7 +1648,7 @@ scriptletImage(bytes: readonly number[], opts?: ScriptletImageOptions): Receipt;
 | ⛔ 不校验 | 镜像内部指令结构（argc / `exit` / 操作数 type / 是否落在指令边界）、源脚本与 `sha256`、`pos`。这是**信任边界**：字节正确性归构建期（`scriptlet.md` §2.5） |
 | 语义口径 | `applied = true` 只到"写进 guest + 入口覆盖被接受 + 压栈"，**不表示指令已执行**；证据要用入口 hits / 副作用 / 下一拍同点读数 |
 
-**最小 plan 字节示例**（`LOAD_STAGE_PLAN`，32 B = 8 × u32 小端；真源 `lib/scriptlet-plans.ts`）：
+**最小 plan 字节示例**（`LOAD_STAGE_PLAN`，32 B = 8 × u32 小端；真源 `lib/drivers/load-stage-plan.ts`）：
 
 ```text
 偏移  0: 55 00 00 00   mov
@@ -1760,7 +1760,7 @@ scriptletImage(bytes: readonly number[], opts?: ScriptletImageOptions): Receipt;
 - **`--plugin-param`**：JSON object，按 domain/key 覆盖 appdata 的 `plugin-config`（测试/诊断，不落盘）；
   `ctx.params` 只是覆盖值的扁平 string 视图（测试用）；主业务读 `ctx.config`。
 - **布局**：业务插件在根（`adv-jp-hover.ts` / `field-point-visible.ts`）；基建 `settings.ts`；
-  纯库在 `lib/`（`boot-to-title` / `save` / `gates` / `scene/TITLE.ts`）；路由在 `routes/`
+  纯库在 `lib/`（`chains/boot-to-title` / `chains/save` / `chains/gates` / `engine/scene/TITLE.ts`）；路由在 `routes/`
   （`load-save` / `quit-at-title` / `scenario-*`）。`--plugin` id 同时查根与 `routes/`，歧义 ⇒ exit 2。
 - **GUI 自动装载 vs CLI `--plugin`（C1b，2026-12-03）**：两者是**同一个** `PluginHost` / 一个 QJS
   context 的两条来源，⛔ 不是两套运行时。
@@ -2389,7 +2389,7 @@ callback 链的可读性（进 `ctx.log`/设计文档）。
 - **新增的 v2 原语（迁移需要）**：`ctx.waitAny(arms,{timeoutMs})`（多臂等待，第一条命中胜出）、
   `ctx.delay(ms)`（墙钟 await，NON-DIFFABLE，不是 trigger）。
 - **发行插件全部 `.ts`**：`scripts/plugins/{load-save,quit-at-title,field-point-visible,scenario-*}.ts` +
-  `lib/*.ts`（12 个）；examples 9 个 `.ts`；`pnpm typecheck` 有 plugins 与 examples 两条 tsconfig
+  `lib/**/*.ts`（分 `chains/` / `drivers/` / `engine/` / `plugin-*/`）；examples 9 个 `.ts`；`pnpm typecheck` 有 plugins 与 examples 两条 tsconfig
   （`erasableSyntaxOnly`）。装载按扩展名加 `JS_EVAL_FLAG_TYPESCRIPT`；`.js` 仍可作测试夹具但不用于发行插件。
 - **运行模型**：`start(ctx)`（同步）→ `ctx.task`/`once`/`at` 注册 → 读点/render 泵推进 → 全部 settled +
   无订阅 ⇒ done；`ctx.finish/quit/fail` 收口；timeout = 失败截止（§4.14a）。

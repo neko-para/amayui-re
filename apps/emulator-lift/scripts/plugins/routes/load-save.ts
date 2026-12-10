@@ -38,9 +38,9 @@
 // ---------------------------------------------------------------------------
 import type { ConfigDomain, PluginModule, RunCtx } from "@amayui/lift-plugin";
 
-import { bootToTitle } from "../lib/boot-to-title.ts";
-import { loadSave, validateLoadSave } from "../lib/save.ts";
-import type { LoadSaveOptions } from "../lib/save.ts";
+import { bootToTitle } from "../lib/chains/boot-to-title.ts";
+import { loadSave, validateLoadSave } from "../lib/chains/save.ts";
+import type { LoadSaveOptions } from "../lib/chains/save.ts";
 import {
     boolSetting,
     intSetting,

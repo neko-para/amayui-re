@@ -34,9 +34,9 @@
 
 import type { PluginModule, RunCtx } from "@amayui/lift-plugin";
 
-import { bootToTitle } from "../lib/boot-to-title.ts";
-import { awaitWhere } from "../lib/gates.ts";
-import { loadSave } from "../lib/save.ts";
+import { bootToTitle } from "../lib/chains/boot-to-title.ts";
+import { awaitWhere } from "../lib/chains/gates.ts";
+import { loadSave } from "../lib/chains/save.ts";
 
 // 点击点（ADV 推进；1280×720 参考系）。SC2060 没有命中区，坐标只需落在客户区内。
 const CLICK_X = 500;

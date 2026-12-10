@@ -46,17 +46,17 @@
 
 import type { PluginModule, RunCtx, Tick } from "@amayui/lift-plugin";
 
-import { bootToTitle } from "../lib/boot-to-title.ts";
-import { awaitWhere } from "../lib/gates.ts";
+import { bootToTitle } from "../lib/chains/boot-to-title.ts";
+import { awaitWhere } from "../lib/chains/gates.ts";
 import { hex, readAlchemyItemId } from "../lib/guest-globals.ts";
 import {
     ALCHEMY_MODE_CRAFT,
     ALCHEMY_MODE_DISMANTLE,
     ALCHEMY_MODE_LOCAL_ID,
 } from "../lib/engine/locals/alchemy-input.ts";
-import { loadSave } from "../lib/save.ts";
+import { loadSave } from "../lib/chains/save.ts";
 import { REIGN_READ_INPUT_HI, REIGN_READ_INPUT_LO } from "../lib/script-positions.ts";
-import { ALCHEMY_FIRST_RECIPE, ALCHEMY_MODE_BUTTONS, ALCHEMY_WORKSHOP_POINT } from "../lib/scene/ALCHEMY.ts";
+import { ALCHEMY_FIRST_RECIPE, ALCHEMY_MODE_BUTTONS, ALCHEMY_WORKSHOP_POINT } from "../lib/engine/scene/ALCHEMY.ts";
 
 // 槽 17 = 存档 `SAVE17.DAT`（页号由 `loadSave` 自己判断；本存档在第 1 页 = 页内行 7）。
 const SLOT: number = 17;

@@ -19,7 +19,7 @@
  *     文件名带 `$N$` 的按"加装包（overlay）"处理：**同 mapNo 有不同名字时后扫到的（更高 `$N$`）优先**，
  *     并把冲突**报告**出来（⛔ 不静默取第一个）。
  *
- * 输出（入库件）：`apps/emulator-lift/scripts/plugins/lib/map-units.generated.ts`
+ * 输出（入库件）：`apps/emulator-lift/scripts/plugins/lib/drivers/map-units.generated.ts`
  *   · `MAP_NAMES` = mapNo → 名字（按 id 排序）；
  *   · `UNIT_MAPS` = unitId → mapIds（按 unitId 排序；mapIds 升序）；
  *   · **全部十进制**（`script-map` 守卫不许 `lib/*.ts` 出现裸 `0x…` 字面量；注释里印池基址是允许的，
@@ -48,6 +48,7 @@ export const GENERATED_TS = path.join(
     'scripts',
     'plugins',
     'lib',
+    'drivers',
     'map-units.generated.ts',
 );
 
@@ -69,14 +70,14 @@ const MAP_NAME_RE = /^set-string \(global-string ([0-9a-fA-F]+)\) "(.*)"$/;
 
 const HELP = `tools/map-units.mjs —— 单位 ↔ 地图（静态候选）索引的生成器
 
-  node tools/map-units.mjs --write            重新生成 lib/map-units.generated.ts（唯一写入口）
+  node tools/map-units.mjs --write            重新生成 lib/drivers/map-units.generated.ts（唯一写入口）
   node tools/map-units.mjs --check            生成结果 vs 磁盘逐字比较（不写盘；红 = 忘了 --write）
   node tools/map-units.mjs --unit 0x14a       打印该单位会出现的所有地图（id / 名 / 数量）
   node tools/map-units.mjs --help             本帮助
 
 输入（只读）：dist/views/data/*STINIT.BIN.txt（地图块 + 单位槽 14DD41..14DD5D）
               dist/views/data/*STINIT2.BIN.txt（地图名 0x121E2 + mapNo）
-输出（入库件）：apps/emulator-lift/scripts/plugins/lib/map-units.generated.ts
+输出（入库件）：apps/emulator-lift/scripts/plugins/lib/drivers/map-units.generated.ts
 
 ★ 静态候选：不应用存档进度 / 发现状态过滤（13D7 / 14DF3E 等）。
 `;

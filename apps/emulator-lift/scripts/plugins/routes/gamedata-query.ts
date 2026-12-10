@@ -28,10 +28,10 @@
 
 import type { PluginModule, RenderCtx, RunCtx } from "@amayui/lift-plugin";
 
-import { bootToTitle } from "../lib/boot-to-title.ts";
+import { bootToTitle } from "../lib/chains/boot-to-title.ts";
 import { KIND_INFO, lookup } from "../lib/gamedata.ts";
 import type { GamedataKind } from "../lib/gamedata.ts";
-import { loadSave, validateLoadSave } from "../lib/save.ts";
+import { loadSave, validateLoadSave } from "../lib/chains/save.ts";
 import { openConfigDomain, slotSetting, textListSetting } from "../settings.ts";
 
 /** 载入**落点**（工具不猜）：存档落在 FIELD 地图。 */

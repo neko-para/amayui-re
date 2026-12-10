@@ -14,27 +14,35 @@ scripts/plugins/
 ├── alchemy-helper.ts             # 业务插件：ALCHEMY 配方 hover 常驻 HUD（用户面；--plugin alchemy-helper）
 ├── field-point-visible.ts        # 业务插件：FIELD 点位常驻开关（用户面；--plugin field-point-visible）
 ├── lib/                          # **只被 import**：永远不是 --plugin 的 id 目标
-│   ├── engine/locals/
-│   │   ├── alchemy-input.ts      #   ALCHEMY 输入面 guest local 槽号 / 按钮位（⛔ 与 global 池不是同一空间）
-│   │   └── infoit.ts             #   ★ INFOIT 的 **guest local** 槽号唯一真源（tab / 滚动首行 / 每 tab 项数 / 列表表体；⛔ 不是 global）
+│   ├── chains/                   # 启动→读档的**共享流程**（不是常量、不是某插件业务）
+│   │   ├── boot-to-title.ts      #   纯工具：启动到 TITLE 的门（⛔ 不是插件）
+│   │   ├── gates.ts              #   门封装：`awaitPosition` / `awaitWhere` / `waitFirst`
+│   │   └── save.ts               #   loadSave / validateLoadSave / SAVE_DIR_REL / 前置检查（没有 default 导出）
+│   ├── drivers/                  # 只被路由消费的库（⛔ 不是插件、不是引擎常量）
+│   │   ├── map-units.generated.ts #  单位 ↔ 地图（**静态候选**）生成物（`tools/map-units.mjs --write`；⛔ 别手改）
+│   │   ├── map-units.ts          #   查询包装：`candidateMapsForUnit` / `unitsForMap` / `mapName`（⛔ 不复制数据）
+│   │   └── load-stage-plan.ts    #   ★ `LOAD_STAGE_PLAN` = `mov b222` + `call-script SETSTAGE`（只被 save19 路由消费）
+│   ├── engine/
+│   │   ├── script-ids.ts         #   ★ **unified file id** 的唯一真源（ALF 文件表下标；⛔ 不是 guest global）
+│   │   ├── locals/
+│   │   │   ├── alchemy-input.ts  #   ALCHEMY 输入面 guest local 槽号 / 按钮位（⛔ 与 global 池不是同一空间）
+│   │   │   └── infoit.ts         #   ★ INFOIT 的 **guest local** 槽号唯一真源（tab / 滚动首行 / 每 tab 项数 / 列表表体；⛔ 不是 global）
+│   │   └── scene/
+│   │       ├── TITLE.ts          #   TITLE 按钮坐标的**唯一**真源（1280×720；未取证不编）
+│   │       ├── REIGN.ts          #   REIGN 坐标的**唯一**真源（1280×720；配置&移動 + 固定 UI 底排 6/7/8）
+│   │       ├── ALCHEMY.ts        #   ALCHEMY 坐标的**唯一**真源（1280×720；STUDIO 按钮 / 首配方 / 调试 layer 框）
+│   │       └── INFO.ts           #   INFO / INFOIT 坐标的**唯一**真源（1280×720；FELLOW/ROOM/TITLE 入口 / 道具行 / 戻る / 8 tab）
 │   ├── plugin-alchemy-helper/
 │   │   └── alchemy.ts            #   纯共享逻辑：hover 配方解析（物品/施設 id 槽 → 配方行 → 材料+名字；⛔ 不是插件）
-│   ├── plugin-vortex-hud/
-│   │   └── vortex.ts             #   魔物の渦（FIELD 点位类型 5）的数据读取 + 三行文本（Run 侧；只被路由 import）
 │   ├── plugin-bin-poc/
 │   │   └── bin-builder.ts        #   最小 AGE v4 脚本 BIN 构造器（纯算术，不碰码表；1 个消费者）
-│   ├── boot-to-title.ts          #   纯工具：启动到 TITLE 的门（⛔ 不是插件）
-│   ├── save.ts                   #   loadSave / validateLoadSave / SAVE_DIR_REL / 前置检查（没有 default 导出）
-│   ├── gates.ts · guest-globals.ts · script-positions.ts
+│   ├── plugin-vortex-hud/
+│   │   ├── vortex.ts             #   魔物の渦（FIELD 点位类型 5）的数据读取 + 三行文本（Run 侧；只被路由 import）
+│   │   └── plans.ts              #   ★ 魔物の渦 HUD 的两段预编译字节（`VORTEX_HUD_*`；宿主 `tick.scriptletImage`）
 │   ├── gamedata.ts               #   游戏数据查询库：按 id 读全局字符串池（类别基址 / 上界的唯一真源；⛔ 不做字符映射）
-│   ├── map-units.generated.ts    #   单位 ↔ 地图（**静态候选**）生成物（`tools/map-units.mjs --write`；⛔ 别手改）
-│   ├── map-units.ts              #   查询包装：`candidateMapsForUnit` / `unitsForMap` / `mapName`（⛔ 不复制数据）
-│   ├── scriptlet-plans.ts        #   ★ **构建期预编译的 scriptlet 字节镜像**（`LOAD_STAGE_PLAN` = `mov b222` + `call-script SETSTAGE`；宿主 `tick.scriptletImage`）
-│   ├── settings.ts               #   插件侧**唯一**的取配置入口（config > params > 默认 + settings.schema）
-│   ├── scene/TITLE.ts            #   TITLE 按钮坐标的**唯一**真源（1280×720；未取证不编）
-│   ├── scene/REIGN.ts            #   REIGN 坐标的**唯一**真源（1280×720；配置&移動 + 固定 UI 底排 6/7/8）
-│   ├── scene/ALCHEMY.ts          #   ALCHEMY 坐标的**唯一**真源（1280×720；STUDIO 按钮 / 首配方 / 调试 layer 框）
-│   └── scene/INFO.ts             #   INFO / INFOIT 坐标的**唯一**真源（1280×720；FELLOW/ROOM/TITLE 入口 / 道具行 / 戻る / 8 tab）
+│   ├── guest-globals.ts · script-positions.ts
+│   ├── scriptlet-image.ts        #   ★ `tick.scriptletImage` 的机制层（预编译 plan 的提交口；plan 字节在 drivers/ 与 plugin-vortex-hud/）
+│   └── settings.ts               #   插件侧**唯一**的取配置入口（config > params > 默认 + settings.schema）
 └── routes/                       # 单独 `--plugin` 的入口；含**测试驱动**（⛔ 不随发行）
     ├── load-save.ts              #   save 的参考入口（id = load-save）
     ├── quit-at-title.ts          #   TITLE → Quit 的 e2e 驱动器（CTest aot-quit-exit）
@@ -119,7 +127,7 @@ scripts/plugins/
   `tick.scriptletImage(LOAD_STAGE_PLAN, {paramOffset, paramValue: mapNo})`（**构建期预编译的字节镜像**：
   `mov (global-int b222) <map>` + `call-script SETSTAGE`）→ 下一次同点命中 = 子 `SETSTAGE` 已返回 →
   按 `SELSTAGE label_000036D0` 的 A–G 条判该图 `visible` / `reason`（读数逐槽打日志）→ 还原 `b222`；
-  候选表 = `lib/map-units.ts` 的静态索引（⛔ 不是运行期扫 STINIT）。口径见
+  候选表 = `lib/drivers/map-units.ts` 的静态索引（⛔ 不是运行期扫 STINIT）。口径见
   `docs/03-emulator/map-units.md`）。
   它们只服务 CTest / 复现；
   不要在发行说明里把它们当插件卖点。
@@ -129,7 +137,7 @@ scripts/plugins/
 - **`examples/` 不搬**：`LIFT_EXAMPLES_DIR` 与 `quickts` 直接指本目录；它们是"只看 `plugin.d.ts`
   怎么写插件"的示例 / 文档，不参与构建，也**不是发行插件**。搬动需要同时改 CMake 注入与 CTest。
 - **一次性驱动 vs 常驻**：一次性驱动（`routes/scenario-*.ts`）跑完用 **`ctx.exit(0, reason)`** 收口
-  （停因 `plugin-exit`、宿主 exit 0；门超时由 `lib/gates.ts` 用 `ctx.exit(5, …)` ⇒ 宿主 exit 2）。
+  （停因 `plugin-exit`、宿主 exit 0；门超时由 `lib/chains/gates.ts` 用 `ctx.exit(5, …)` ⇒ 宿主 exit 2）。
   常驻插件（`field-point-visible.ts` / `alchemy-helper.ts`）⛔ 不调 `finish` / `quit` / `exit`（进程按
   `--time-limit` / 关窗结束）—— 用 `exit` 等于让宿主提前退出，e2e 仍可能是绿的。
 - 分类靠本说明与文件头注释，**不靠目录位置**；`routes/` 只是"要单独 `--plugin` 的入口"的落点
@@ -145,7 +153,7 @@ quickjs-ng 的 quickts E1 补丁（纯类型擦除），补丁口径见
 
 - **怎么判 TS**：只看来源的**扩展名**（ASCII 大小写不敏感）——`.ts` / `.mts` ⇒
   `JS_EVAL_FLAG_TYPESCRIPT`；`.js` **不加**（`.js` 行为逐字节不变）。四处 `JS_Eval` 共用同一个判定：
-  插件入口 / module loader（被 import 的 `lib/*.ts`）/ classic 探针 / 一般 `load`。
+  插件入口 / module loader（被 import 的 `lib/**/*.ts`）/ classic 探针 / 一般 `load`。
   `.ts` 入口**强制 module**（跳过 classic / `JS_DetectModule`：ng 的公开探测 API 没有 flags）。
 - **id 候选与 `.js` 优先**：`<id>.js` → `<id>.ts` → `<id>.mts`，**扩展名优先于根**；同一 id 同时有
   `.js` / `.ts` ⇒ **`.js` 优先**（`.js` 是历史行为；2026-11-28 起**发行件是 `.ts`** —— 给路径或让
@@ -166,7 +174,7 @@ quickjs-ng 的 quickts E1 补丁（纯类型擦除），补丁口径见
 - ★ **沙箱没有 `RegExp`**（宿主 `JS_NewContextRaw` 没有装它 ⇒ 用了会报 `RegExp are not supported`）：
   插件里 ⛔ 不要写**正则字面量** / `new RegExp` —— 这**只在运行期装载**时才炸，
   `quickts` 是 `COMPILE_ONLY` + 完整 context，**挡不住**这类"沙箱缺内建"。
-  需要切分 / 匹配就手写 `indexOf` / `slice` / 逐字符判（先例：`lib/save.ts`、`field-point-visible.ts`）。
+  需要切分 / 匹配就手写 `indexOf` / `slice` / 逐字符判（先例：`lib/chains/save.ts`、`field-point-visible.ts`）。
 - **门禁命令**：
 
   ```bash
@@ -238,7 +246,7 @@ quickjs-ng 的 quickts E1 补丁（纯类型擦除），补丁口径见
 
 | 域 id | key | owner（文件） |
 |---|---|---|
-| `save` | `slot` (number)、`expect` (string[] 或逗号串)、可选 `saveDir` (string，相对 appdata 根)、`timeoutMs` (number)、`precheck` (boolean，缺省 true；false = 跳过存档文件前置检查) | `routes/load-save.ts`（库 = `lib/save.ts`） |
+| `save` | `slot` (number)、`expect` (string[] 或逗号串)、可选 `saveDir` (string，相对 appdata 根)、`timeoutMs` (number)、`precheck` (boolean，缺省 true；false = 跳过存档文件前置检查) | `routes/load-save.ts`（库 = `lib/chains/save.ts`） |
 | `gamedata` | `queries`（`string[]` 或逗号串；元素 = `"<kind>:<id>"`，`kind ∈ item/building/unit/skill`，≤20 条） | `routes/gamedata-query.ts`（库 = `lib/gamedata.ts`；**测试驱动**） |
 | `field.point-visible` | `on` (bool / `0|1` / `"true"|"false"`，缺省 false)、`types` (hex 串 `"1f,20"` 或数组)、`diag` (bool，缺省 false)；旧配置里的 `static` / `poll` **无害忽略** | `field-point-visible.ts`（plugin 根） |
 | `adv` | `bg`/`fg`/`rubyFg`（色）、`size`/`rubySize`（字号覆盖）、`hover`（`0`/`1`）、`rect`（`{x,y,w,h}` 覆盖）、`bgPad`（0..24）、`bgInsetLeft`（0..24，缺省 15）、`wrapMargin`（0..256）、`bgWidth`（`"area"` 缺省 / `"bbox"`）、`bgLines`（1..3，缺省 3）、`pua`（`"dash"` 缺省 / `"strip"`）；细节见 `adv-jp-hover.ts` 一节 | `adv-jp-hover.ts`（plugin 根） |
@@ -271,8 +279,8 @@ quickjs-ng 的 quickts E1 补丁（纯类型擦除），补丁口径见
   ⇒ 插件写在这张派生表上的位必被抹掉（所以**两条 `FIELD.BIN` setmap 钩子已删**：它们写在 SETOBJ
   之后但同帧就会被重算，留着只是让日志看起来"做了事"）。`fp:draw` 每进一次 `DRAWOBJ` 就 fire ⇒ ⛔ **不刷屏**：
   首帧 / `matched/patched` 变化才一行（行里带 `map=`），逐槽行只为**真的改了**的槽打，`diag=1` 时每 60 次一行。
-  ⛔ 不轮询（没有 `afterDelay` / `poll` / `FIELD_MAIN_LOOP`）、⛔ 不读档（不 import `lib/save.ts` /
-  `lib/boot-to-title.ts` / `lib/chains.ts`）、
+  ⛔ 不轮询（没有 `afterDelay` / `poll` / `FIELD_MAIN_LOOP`）、⛔ 不读档（不 import `lib/chains/save.ts` /
+  `lib/chains/boot-to-title.ts` / `lib/chains.ts`（已删））、
   ⛔ 不点鼠标、⛔ 不写盘、⛔ 不 `finish`（正常路径常驻；进程按 `--time-limit` / 关窗结束）。
   ⇒ 验收用法 = **玩家自己读档**：`--plugin hud --plugin field-point-visible`（`--plugin` 与
   `--input-plan` / `--control-root` 互斥 ⇒ 没有"输入计划驱动"这条验收）；FIELD 的**自动化复现**仍归

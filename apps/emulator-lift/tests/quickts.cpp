@@ -456,14 +456,16 @@ void caseTsExamplesCompile() {
 // ---------------------------------------------------------------------------------------
 constexpr const char* kPluginTs[] = {
     "plugins/adv-jp-hover.ts",             "plugins/alchemy-helper.ts",
-    "plugins/field-point-visible.ts",      "plugins/lib/alchemy.ts",
-    "plugins/lib/boot-to-title.ts",        "plugins/lib/gamedata.ts",
-    "plugins/lib/gates.ts",                "plugins/lib/guest-globals.ts",
-    "plugins/lib/map-units.generated.ts",  "plugins/lib/map-units.ts",
-    "plugins/lib/infoit-locals.ts",        "plugins/lib/save.ts",
-    "plugins/lib/script-ids.ts",           "plugins/lib/script-positions.ts",
-    "plugins/lib/scriptlet-plans.ts",      "plugins/lib/settings.ts",             "plugins/lib/scene/ALCHEMY.ts",
-    "plugins/lib/scene/TITLE.ts",          "plugins/routes/gamedata-query.ts",
+    "plugins/field-point-visible.ts",      "plugins/lib/plugin-alchemy-helper/alchemy.ts",
+    "plugins/lib/chains/boot-to-title.ts", "plugins/lib/gamedata.ts",
+    "plugins/lib/chains/gates.ts",         "plugins/lib/guest-globals.ts",
+    "plugins/lib/drivers/map-units.generated.ts", "plugins/lib/drivers/map-units.ts",
+    "plugins/lib/engine/locals/infoit.ts", "plugins/lib/chains/save.ts",
+    "plugins/lib/engine/script-ids.ts",    "plugins/lib/script-positions.ts",
+    "plugins/lib/scriptlet-image.ts",      "plugins/lib/drivers/load-stage-plan.ts",
+    "plugins/lib/plugin-vortex-hud/plans.ts", "plugins/lib/settings.ts",
+    "plugins/lib/engine/scene/ALCHEMY.ts", "plugins/lib/engine/scene/TITLE.ts",
+    "plugins/routes/gamedata-query.ts",
     "plugins/routes/load-save.ts",         "plugins/routes/quit-at-title.ts",
     "plugins/routes/scenario-fellow-switch.ts",
     "plugins/routes/scenario-save07-battle.ts",
@@ -497,7 +499,7 @@ void caseTsPluginsCompile() {
             ++compiled;
         }
     }
-    LIFT_CHECK_EQ_I64(compiled, 31);
+    LIFT_CHECK_EQ_I64(compiled, 33);
 }
 
 // ---------------------------------------------------------------------------------------

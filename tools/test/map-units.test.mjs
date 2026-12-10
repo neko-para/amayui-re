@@ -1,6 +1,6 @@
 /** @env pure @kind gate @why 单位↔地图的静态索引被改坏（0x14A 的 10 张图 / 名字对不上生成物），而这是旧 toolkit 的对照表 —— 变了就说明生成器或视图源被改过 */
 /**
- * tools/test/map-units.test.mjs —— `lib/map-units.generated.ts` 的 **pure** 判据
+ * tools/test/map-units.test.mjs —— `lib/drivers/map-units.generated.ts` 的 **pure** 判据
  *
  * 只读仓库内的生成物文本（`dist/views` 是 `--write` 的输入，不在这里重扫）：判据是
  * **0x14A（雷精獣ギルラム）的 10 张图与名字逐项等于旧 toolkit 的那张表**。
@@ -26,6 +26,7 @@ const GENERATED = path.join(
     'scripts',
     'plugins',
     'lib',
+    'drivers',
     'map-units.generated.ts',
 );
 

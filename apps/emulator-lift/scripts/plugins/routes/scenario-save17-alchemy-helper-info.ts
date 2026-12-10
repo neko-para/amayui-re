@@ -43,8 +43,8 @@
 
 import type { PluginModule, RunCtx } from "@amayui/lift-plugin";
 
-import { bootToTitle } from "../lib/boot-to-title.ts";
-import { awaitPosition, awaitWhere, waitFirst } from "../lib/gates.ts";
+import { bootToTitle } from "../lib/chains/boot-to-title.ts";
+import { awaitPosition, awaitWhere, waitFirst } from "../lib/chains/gates.ts";
 import { hex, readAlchemyFacilityId, readAlchemyItemId } from "../lib/guest-globals.ts";
 import {
     ALCHEMY_INPUT_READ_POS,
@@ -55,9 +55,9 @@ import {
     REIGN_READ_INPUT_HI,
     REIGN_READ_INPUT_LO,
 } from "../lib/script-positions.ts";
-import { loadSave } from "../lib/save.ts";
-import { ALCHEMY_FIRST_RECIPE, ALCHEMY_HELPER_INFO_BUTTON, ALCHEMY_WORKSHOP_POINT } from "../lib/scene/ALCHEMY.ts";
-import { INFO_BACK } from "../lib/scene/INFO.ts";
+import { loadSave } from "../lib/chains/save.ts";
+import { ALCHEMY_FIRST_RECIPE, ALCHEMY_HELPER_INFO_BUTTON, ALCHEMY_WORKSHOP_POINT } from "../lib/engine/scene/ALCHEMY.ts";
+import { INFO_BACK } from "../lib/engine/scene/INFO.ts";
 
 // 槽 17 = 存档 `SAVE17.DAT`（页号由 `loadSave` 自己判断；本存档在第 1 页 = 页内行 7）。
 const SLOT: number = 17;

@@ -47,8 +47,8 @@
 
 import type { PluginModule, RunCtx, Tick } from "@amayui/lift-plugin";
 
-import { bootToTitle } from "../lib/boot-to-title.ts";
-import { awaitPosition, waitFirst } from "../lib/gates.ts";
+import { bootToTitle } from "../lib/chains/boot-to-title.ts";
+import { awaitPosition, waitFirst } from "../lib/chains/gates.ts";
 import {
     INFO_READ_INPUT_HI,
     INFO_READ_INPUT_LO,
@@ -65,7 +65,7 @@ import {
     INFO_ITEM_ROW,
     INFOIT_BACK,
     TITLE_ROOM,
-} from "../lib/scene/INFO.ts";
+} from "../lib/engine/scene/INFO.ts";
 
 // 启动到 TITLE 的上限（与 `routes/quit-at-title.ts` 同档：`--skip-logo` 下实测几秒内到）。
 const BOOT_TIMEOUT_MS = 120000;

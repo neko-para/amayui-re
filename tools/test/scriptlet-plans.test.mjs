@@ -1,6 +1,6 @@
 /** @env pure @kind gate @why scriptlet 镜像的 u32 字节序写反（0xB222 写成 b2 22 ⇒ 0x22B2）：`mov` 会写到**另一个 global**，真 VM 上"回执 accepted/applied=true 但什么都没发生"—— 静默错，只有逐字节断言能抓 */
 /**
- * tools/test/scriptlet-plans.test.mjs —— `lib/scriptlet-plans.ts` 的**字节**判据
+ * tools/test/scriptlet-plans.test.mjs —— `lib/drivers/load-stage-plan.ts` 的**字节**判据
  *
  * 红了意味着什么（变了就是 bug、而且**静默**）：
  *   `LOAD_STAGE_PLAN` 是**构建期已编码**的 guest 指令镜像。它不像运行期 `tick.scriptlet(ops)`
@@ -11,7 +11,7 @@
  *   ⇒ 本文件只钉**字节**：8 个 u32 的逐值 + 每个 u32 的小端字节 + param 偏移的位置
  *     （⛔ 不断言"跑起来会怎样"—— 那是 e2e 的事）。
  *
- * 怎么改：改 `lib/scriptlet-plans.ts` 的 `LOAD_STAGE_PLAN` 后，本文件应**照旧绿**；
+ * 怎么改：改 `lib/drivers/load-stage-plan.ts` 的 `LOAD_STAGE_PLAN` 后，本文件应**照旧绿**；
  *   若新的镜像确实换了指令，就同步改这里的 `WORDS`（并说明来源）。
  */
 import assert from 'node:assert/strict';
@@ -28,7 +28,8 @@ const SOURCE = path.join(
     'scripts',
     'plugins',
     'lib',
-    'scriptlet-plans.ts',
+    'drivers',
+    'load-stage-plan.ts',
 );
 
 /**
@@ -38,7 +39,7 @@ const SOURCE = path.join(
  */
 function readPlanBytes(text) {
     const m = /export const LOAD_STAGE_PLAN: readonly number\[\] = \[([\s\S]*?)\n\];/.exec(text);
-    assert.ok(m !== null, '`scriptlet-plans.ts` 里找不到 `LOAD_STAGE_PLAN: readonly number[] = [...]`（形态变了？）');
+    assert.ok(m !== null, '`load-stage-plan.ts` 里找不到 `LOAD_STAGE_PLAN: readonly number[] = [...]`（形态变了？）');
     const body = m[1]
         .split('\n')
         .map((line) => line.replace(/\/\/.*$/, ''))
@@ -65,7 +66,7 @@ function u32le(bytes, index) {
     return (bytes[o] | (bytes[o + 1] << 8) | (bytes[o + 2] << 16) | (bytes[o + 3] << 24)) >>> 0;
 }
 
-/** 期望的 8 个 u32（**唯一真源** = 本测试；与 `lib/scriptlet-plans.ts` 的注释同源）。 */
+/** 期望的 8 个 u32（**唯一真源** = 本测试；与 `lib/drivers/load-stage-plan.ts` 的注释同源）。 */
 const WORDS = [0x55, 3, 0xb222, 0, 0, 0x03, 0, 0x510a];
 
 test('scriptlet-plans/load-stage-le-u32：32 B 镜像的 8 个 u32 逐值正确（u32 小端）', () => {
