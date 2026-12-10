@@ -94,17 +94,17 @@ test('★ I-1：未知 cmd / cmd 非 type0 / text 给数字 / argc 错 —— �
         },
         {
             label: 'text 位置给数字',
-            source: text.replace('u"本回合"', '123'),
+            source: text.replace('u", 本回合"', '123'),
             pattern: /第 10 个操作数要求 str/,
         },
         {
             label: 'argc 少一个',
-            source: text.replace('u"本回合"', ''),
+            source: text.replace('u", 本回合"', ''),
             pattern: /需要 10 个操作数（含 cmd）/,
         },
         {
             label: 'argc 多一个',
-            source: text.replace('u"本回合"', 'u"本回合" 0'),
+            source: text.replace('u", 本回合"', 'u", 本回合" 0'),
             pattern: /需要 10 个操作数（含 cmd）/,
         },
     ];

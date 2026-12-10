@@ -187,7 +187,7 @@ shim **自己实现**这两个解析器（⛔ 不调 `sub_41BF50` / `sub_41B640`
 | S2 | 纹理内容版本 | `markTextureContentUnknown(tex.state)`：`version` / `write_version` / `prev_write_version` 置 0 + 该 serial 的 mip 链 `valid=false`（`d3d9.cpp:2586-2606`）；后端退回**内容哈希**，**不承诺立即重传** | 本次 draw **写过 ≥1 像素**就写（即使随后某个字形失败） | 纹理上传缓存、`TextureInfo::version` 读者 |
 | S3 | **指令长度槽** | **由当前 `cmd` 的解析器写 `1+2*argc(cmd)`**：`cmd=0` ⇒ `*(frame+0x60) = 21`；`cmd=1` 若实现 ⇒ 13（`frame+0x60` = `Engine+0x5D8F4+0x78*cur`） | **定位到帧记录、读完 `pc`、进入该 `cmd` 解析器后立刻写**，早于参数解析 / 绘制失败 | 派发器 `0x41346D..0x413487`（`pc += size*4`） |
 
-**调用方不变量**：S1 不擦除 ⇒ 文本可能变短时，调用方须先在同一矩形 `0x20B` 填满（HUD 在 `HUD.asm.txt:134` 每批都填）。
+**调用方不变量**：S1 不擦除 ⇒ 文本可能变短时，调用方须先在同一矩形 `0x20B` 填满（HUD 在 `HUD.asm.txt:160` 每批都填）。
 
 **⛔ 不写**（`已核` 写点；旧 `0x204` 链的持久副作用，本桥接一项都不碰）：
 
@@ -217,24 +217,38 @@ shim **自己实现**这两个解析器（⛔ 不调 `sub_41BF50` / `sub_41B640`
 文本**在纹理里**，所以"跟随目标 UI 元素的变换"由 `0x1FB` + 相机键带完成；⛔ 不做 D3D filter、⛔ 不改采样器。
 每批重注册（不是每帧重建）。
 
-**HUD 的全部文本调用点（名字 / 数量 / 状态三个分支；`plugin-op` 后第一个操作数恒为 `cmd`，下表全是 `cmd=0`；
-`f` = 15 px，`ffffff` = 白）**
+**HUD 的全部文本调用点（名字 1 + 合并行第一段 1 + 合并行第二段三分支 3 = 五条；`plugin-op` 后第一个操作数
+恒为 `cmd`，下表全是 `cmd=0`；`f` = 15 px，`ffffff` = 白；面板 = n 行名字 + 一行合并行）**
 
 | 行 | 指令 |
 |---|---|
-| 名字（CP932 → Amayui CN，`style=2`） | `plugin-op 0 29 8 (local-int f) f ffffff 2 0 0 (local-string-ptr 0)` |
-| 数量 | `plugin-op 0 29 8 (local-int f) f ffffff 0 (local-int 8) (local-int 9) u"出 %d / 上限 %d"` |
-| 状态 A（已达上限） | `plugin-op 0 29 8 (local-int f) f ffffff 0 0 0 u"已达上限"` |
-| 状态 B（本回合） | `plugin-op 0 29 8 (local-int f) f ffffff 0 0 0 u"本回合"` |
-| 状态 C（次 n 回合） | `plugin-op 0 29 8 (local-int f) f ffffff 0 (local-int d) 0 u"次: %d 回合"` |
+| 名字（CP932 → Amayui CN，`style=2`，x = 8） | `plugin-op 0 29 8 (local-int f) f ffffff 2 0 0 (local-string-ptr 0)` |
+| 合并行 第一段（`spawned / cap`，x = 8） | `plugin-op 0 29 8 (local-int f) f ffffff 0 (local-int 8) (local-int 9) u"%d / %d"` |
+| 合并行 第二段 · A（已达上限，x = x2） | `plugin-op 0 29 (local-int 11) (local-int f) f ffffff 0 0 0 u", 已达上限"` |
+| 合并行 第二段 · B（本回合，x = x2） | `plugin-op 0 29 (local-int 11) (local-int f) f ffffff 0 0 0 u", 本回合"` |
+| 合并行 第二段 · C（n 回合后，x = x2） | `plugin-op 0 29 (local-int 11) (local-int f) f ffffff 0 (local-int d) 0 u", %d 回合后"` |
 
+- **合并行**：第二段与第三段（旧 `出 %d / 上限 %d` + 下次行）合成**同一 y 的一行** —— `1 / 10, 1 回合后`。
+  两段都在 x 方向上各自画一次 `cmd=0`（宿主 S1 只写墨迹、不擦除 ⇒ 同一条纹理上两段互不干扰）。
+  第二段自带 `", "` ⇒ 不额外留空格。
+- **x2（第二段的 x）按位数估算**：`x2 = 8 + 29 + 7 * (digits(spawned) + digits(cap))`
+  （`29` = 左沿 8 + `" / "` 三个 ASCII 的 21；7 px/ASCII 是 `size = 15` 的**实测** advance —— 旧面板
+  `出 3 / 上限 3` 的墨迹跨 67 px = 3 个 CJK（≈10.4 px/字）+ 约 5 个 ASCII 字宽（≈7 px/字））。位数由 BIN 里的
+  `label_0000e000` 子程序数（`0x8F call` / `0x05 ret`，同帧）。⛔ 不用固定 x：`cap` 的位数会变。
+- **面板高**：`h = (n + 1) * 18 + 8`（n = 名字行数；少的那一行就是合并掉的那个）。`y = bandY + 4 + n * 18`。
+- **底色 alpha**：`i20b … 99 101820`（0x99/255 ≈ 60% 不透明 = **请求**）。alpha 是 `0x20B` 的**独立操作数**
+  （颜色高 8 位置 1），文字墨迹由宿主写成 `0xFF` ⇒ 同一张纹理上是"半透明底 + 不透明字"。
+  ⚠ `0x20B` 的**像素结果**在 spec 里属残差（只规定"交给填充入口"）⇒ 这半透明不是逐像素合同，观感由视觉验收判。
+  ⛔ 不用 `set-draw-color-alpha` 的整项透明度（那会连文字一起变淡）。
+- **存在门**：槽号护栏之后读 `50ff9f[slot]`，`(flags & 0x2) == 0`（该点位已消耗）⇒ `exit`、不画面板
+  （依据 `../03-emulator/scripts/FIELD.md` §④/§⑦；⛔ 不写 `50ff9f`）。
 - 名字行保留 `lookup-array (local-string-ptr 0) (global-string 17ab6) (local-int 7)` 取记录地址——**type 14 直接可用**。
 - **删**：`i075/76/77`、`draw-string` 名字行、`set-string`/`concat` 与它们依赖的 `0x193` 数字转文本；`local-int f/8/9/d` 原样传。
 - **HUD 本轮只用 type 2 / type 14**；§3.2 的 int / float 物化是**通用解析器能力**，不是 HUD 合同（`u""` 占位留 1 B + U8HDR）。
 - 验收（用户 2026-12-08 裁决）：**文字能出现**、名字字形来自 Amayui CN、字号 / 颜色用 HUD 参数（`size=15`、`color=0xFFFFFF`）。
   ⛔ 不与 stock `0x204` 做像素对比、⛔ 不要求 SAVE20/22 截图对比；副色 `i077` / AA 无等价物属**可接受**（HUD 是额外页面）。
 
-证据：`HUD.asm.txt:82-85,134,160-167,178-189,198-226,231-234` `已核`；键带 / dst 见
+证据：`HUD.asm.txt:92-97,112-115,155-160,186-193,200-229,231-251,256-260` `已核`；键带 / dst 见
 [plugin-script-bins.md](plugin-script-bins.md) §2.5。
 
 ## 8 AOT-only 与迁移序列
