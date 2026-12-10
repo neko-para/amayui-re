@@ -132,16 +132,14 @@ import {
     INFOIT_THUMB_LEN_LOCAL_ID,
     INFOIT_THUMB_Y_LOCAL_ID,
 } from "./lib/engine/locals/infoit.ts";
+import { ALCHEMY_INPUT_READ_POS, ALCHEMY_REGISTER_POS, ALCHEMY_SCRIPTLET_JMP_POS } from "./lib/engine/positions/ALCHEMY.ts";
+import { INFO_READ_INPUT_LO } from "./lib/engine/positions/INFO.ts";
 import {
-    ALCHEMY_INPUT_READ_POS,
-    ALCHEMY_REGISTER_POS,
-    ALCHEMY_SCRIPTLET_JMP_POS,
     INFOIT_DRAW_HILITE_POS,
     INFOIT_GEOMETRY_POS,
     INFOIT_SCROLL_STEP_POS,
     INFOIT_SCRIPTLET_JMP_POS,
-    INFO_READ_INPUT_LO,
-} from "./lib/script-positions.ts";
+} from "./lib/engine/positions/INFOIT.ts";
 import { INFO_SCRIPT_ID } from "./lib/engine/script-ids.ts";
 import {
     ALCHEMY_DEBUG_LAYER,

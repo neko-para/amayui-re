@@ -49,16 +49,10 @@ import type { PluginModule, RunCtx, Tick } from "@amayui/lift-plugin";
 
 import { bootToTitle } from "../lib/chains/boot-to-title.ts";
 import { awaitPosition, waitFirst } from "../lib/chains/gates.ts";
-import {
-    INFO_READ_INPUT_HI,
-    INFO_READ_INPUT_LO,
-    INFOIT_READ_INPUT_HI,
-    INFOIT_READ_INPUT_LO,
-    ROOM_READ_INPUT_HI,
-    ROOM_READ_INPUT_LO,
-    TITLE_INPUT_CALLBACK_HI,
-    TITLE_INPUT_CALLBACK_LO,
-} from "../lib/script-positions.ts";
+import { INFO_READ_INPUT_HI, INFO_READ_INPUT_LO } from "../lib/engine/positions/INFO.ts";
+import { INFOIT_READ_INPUT_HI, INFOIT_READ_INPUT_LO } from "../lib/engine/positions/INFOIT.ts";
+import { ROOM_READ_INPUT_HI, ROOM_READ_INPUT_LO } from "../lib/engine/positions/ROOM.ts";
+import { TITLE_INPUT_CALLBACK_HI, TITLE_INPUT_CALLBACK_LO } from "../lib/engine/positions/TITLE.ts";
 import {
     INFO_BACK,
     INFO_ENTRY_FROM_ROOM,

@@ -28,7 +28,7 @@
 //   脚本 / global 状态，所以真正生效的是 `loadSave` 那一次（它已在返回终态 Tick 之前完成）。
 // ★ 门 / 坐标与 `scripts/recipes/save07-battle.plan` 的 ④–⑧ 是**同一组读数**（⛔ 不在这里另立数值）：
 //   FIELD 主轮询体 → 结束回合 1220,45 → SELACT 主轮询体 → 決定 640,517 → BTL 主循环
-//   （位置值只在 `./lib/script-positions.ts` 里写一次；坐标是本文件的 1280×720 参考系常量）。
+//   （位置值只在 `./lib/engine/positions/*.ts` 里写一次；坐标是本文件的 1280×720 参考系常量）。
 // ★ 全篇**零 `wait`**：每一道等都是 guest 可见状态门（零宿主墙钟、零时间等待）。
 // ★ **无模块级进度状态**：所有进度都在这一次 `ctx.task` 的局部变量里（v2 的 async 链就是状态机）。
 
@@ -37,14 +37,9 @@ import type { PluginModule, RunCtx, Tick } from "@amayui/lift-plugin";
 import { bootToTitle } from "../lib/chains/boot-to-title.ts";
 import { awaitPosition } from "../lib/chains/gates.ts";
 import { loadSave } from "../lib/chains/save.ts";
-import {
-    BTL_MAIN_LOOP_HI,
-    BTL_MAIN_LOOP_LO,
-    FIELD_MAIN_LOOP_HI,
-    FIELD_MAIN_LOOP_LO,
-    SELACT_MAIN_LOOP_HI,
-    SELACT_MAIN_LOOP_LO,
-} from "../lib/script-positions.ts";
+import { BTL_MAIN_LOOP_HI, BTL_MAIN_LOOP_LO } from "../lib/engine/positions/BTL.ts";
+import { FIELD_MAIN_LOOP_HI, FIELD_MAIN_LOOP_LO } from "../lib/engine/positions/FIELD.ts";
+import { SELACT_MAIN_LOOP_HI, SELACT_MAIN_LOOP_LO } from "../lib/engine/positions/SELACT.ts";
 
 // ★ marker 身份 = **文件名**（含 `.BIN`；C1 的门是精确 `==`，⛔ 不剥后缀）。
 const SCRIPT_FIELD = "FIELD.BIN";

@@ -56,7 +56,7 @@ import {
     ALCHEMY_MODE_LOCAL_ID,
 } from "../lib/engine/locals/alchemy-input.ts";
 import { loadSave } from "../lib/chains/save.ts";
-import { REIGN_READ_INPUT_HI, REIGN_READ_INPUT_LO } from "../lib/script-positions.ts";
+import { REIGN_READ_INPUT_HI, REIGN_READ_INPUT_LO } from "../lib/engine/positions/REIGN.ts";
 import { ALCHEMY_FIRST_RECIPE, ALCHEMY_MODE_BUTTONS, ALCHEMY_WORKSHOP_POINT } from "../lib/engine/scene/ALCHEMY.ts";
 
 // 槽 17 = 存档 `SAVE17.DAT`（页号由 `loadSave` 自己判断；本存档在第 1 页 = 页内行 7）。

@@ -32,7 +32,7 @@ import { loadSave } from '../../apps/emulator-lift/scripts/plugins/lib/chains/sa
 const CLICK_LATENCY_READS = 76;
 /** 翻页链要读的页号 global（与 `lib/engine/globals/save.ts` 的 `SAVE_PAGE_GLOBAL_ID` 同一个数；本用例只做假读数）。 */
 const SAVE_PAGE_GLOBAL_ID = 0x138e;
-/** `SAVE.BIN` 的回调体（`load:page-ready` 的门区间；真值来自 `script-positions.ts`）。 */
+/** `SAVE.BIN` 的回调体（`load:page-ready` 的门区间；真值来自 `lib/engine/positions/SAVE.ts` / `SBUNKI.ts`）。 */
 const SAVE_BODY = [0x1104, 0x11c4];
 const SCRIPT_SAVE = 'SAVE.BIN';
 /** 目标槽 = 9（页 0 第 9 行）⇒ 页 1 进屏时必须翻到页 0。 */

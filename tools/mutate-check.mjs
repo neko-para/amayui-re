@@ -3981,7 +3981,7 @@ const MUTATIONS = [
   //   守卫 `tools/test/recipe-wait-policy.test.mjs`（`scripts/recipes/*.plan` 的 wait 白名单）
   //   只对 `.plan` 有意义 ⇒ 与本批的 `--input-plan` 退役一起删除（`.plan` 文件本身下一批删）。
 
-  // ── 脚本位置集中化：lib 里又出现裸 `0x…` 位置字面量（`scripts/plugins/lib/script-positions.ts`）──
+  // ── 脚本位置集中化：lib 里又出现裸 `0x…` 位置字面量（`scripts/plugins/lib/engine/positions/*.ts`）──
   //   ★ 这一类错长什么样：某次调试把"从 trace 抄来的区间"直接写进消费方（`save.js` / 场景文件），
   //     于是同一段读数有两份真源；改一处、另一处静默过期 ⇒ 门不命中 / 点击被吞，表现成偶发
   //     `gate timeout`，而**链照样能跑**（只看 `run=done` 抓不到）。
@@ -3992,7 +3992,7 @@ const MUTATIONS = [
     file: 'apps/emulator-lift/scripts/plugins/lib/chains/save.ts',
     from: 'const DEFAULT_GATE_TIMEOUT_MS = 30000;',
     to:
-      'const BARE_0X9F8 = 0x9F8;  // 变异：裸写位置字面量（绕过 script-positions.js）\n' +
+      'const BARE_0X9F8 = 0x9F8;  // 变异：裸写位置字面量（绕过 engine/positions/*.ts）\n' +
       'const DEFAULT_GATE_TIMEOUT_MS = 30000;',
     guard: 'tools/test/script-map.test.mjs',
     what:
@@ -4008,7 +4008,7 @@ const MUTATIONS = [
     file: 'apps/emulator-lift/scripts/plugins/routes/scenario-save07-battle.ts',
     from: 'import { bootToTitle } from "../lib/chains/boot-to-title.ts";',
     to:
-      'const BARE_0X579C = 0x579C;  // 变异：路由入口裸写位置字面量（绕过 lib/script-positions.ts）\n' +
+      'const BARE_0X579C = 0x579C;  // 变异：路由入口裸写位置字面量（绕过 lib/engine/positions/*.ts）\n' +
       'import { bootToTitle } from "../lib/chains/boot-to-title.ts";',
     guard: 'tools/test/script-map.test.mjs',
     what:

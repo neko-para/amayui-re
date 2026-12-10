@@ -11,7 +11,7 @@
 //     调用方拿它去点 TITLE 上的按钮 / 交给 `loadSave` 点 LoadData（那一下必须仍然在**吃 click
 //     的窗口**里提交，而 Tick 的写面只在产生它的那次入口内有效 ⇒ 调用要紧跟 `await`）。
 //   · 门 = `once({script:"TITLE.BIN", lo:TITLE_INPUT_CALLBACK_LO, hi:TITLE_INPUT_CALLBACK_HI})`：
-//     区间来自 `./script-positions.ts`（⛔ 本文件不写位置字面量；那条区间是**吃 click 的窗口**，
+//     区间来自 `../engine/positions/TITLE.ts`（⛔ 本文件不写位置字面量；那条区间是**吃 click 的窗口**，
 //     实测 15/15 —— 见 `docs/03-emulator/scripts/TITLE.md`）。`once` 的区间语义 = **首次命中**，
 //     与 v1 `afterPosition(..., mode:"once")` 逐条相同 ⇒ 不需要挑一个"安全单点"。
 //   · 门超时 ⇒ `ctx.finish(5, "boot: gate timeout (boot:title)")` 响亮收口（⛔ 不静默 done；
@@ -22,7 +22,7 @@ import type { RunCtx, Tick } from "@amayui/lift-plugin";
 
 import { awaitPosition } from "./gates.ts";
 import { hideHelpLayer } from "./help-layer.ts";
-import { TITLE_INPUT_CALLBACK_HI, TITLE_INPUT_CALLBACK_LO } from "../script-positions.ts";
+import { TITLE_INPUT_CALLBACK_HI, TITLE_INPUT_CALLBACK_LO } from "../engine/positions/TITLE.ts";
 
 // ★ 宿主 marker 的**精确拼写**（C1 的 `afterPosition` 是精确 `==`，⛔ 不剥 `.BIN`、不忽略大小写）。
 const SCRIPT_TITLE = "TITLE.BIN";

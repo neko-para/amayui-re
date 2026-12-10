@@ -466,7 +466,15 @@ constexpr const char* kPluginTs[] = {
     "plugins/lib/chains/help-layer.ts",    "plugins/lib/plugin-field-point-visible/apply.ts",
     "plugins/lib/drivers/map-units.generated.ts", "plugins/lib/drivers/map-units.ts",
     "plugins/lib/engine/locals/infoit.ts", "plugins/lib/chains/save.ts",
-    "plugins/lib/engine/script-ids.ts",    "plugins/lib/script-positions.ts",
+    "plugins/lib/engine/script-ids.ts",    "plugins/lib/engine/positions/TITLE.ts",
+    "plugins/lib/engine/positions/GAMESTART.ts", "plugins/lib/engine/positions/FELLOW.ts",
+    "plugins/lib/engine/positions/SAVE.ts", "plugins/lib/engine/positions/SBUNKI.ts",
+    "plugins/lib/engine/positions/FIELD.ts", "plugins/lib/engine/positions/DRAWOBJ.ts",
+    "plugins/lib/engine/positions/REIGN.ts", "plugins/lib/engine/positions/SELACT.ts",
+    "plugins/lib/engine/positions/BTL.ts", "plugins/lib/engine/positions/ROOM.ts",
+    "plugins/lib/engine/positions/INFO.ts", "plugins/lib/engine/positions/INFOIT.ts",
+    "plugins/lib/engine/positions/ALCHEMY.ts", "plugins/lib/engine/positions/MES.ts",
+    "plugins/lib/engine/positions/ALLMAP.ts",
     "plugins/lib/scriptlet-image.ts",      "plugins/lib/drivers/load-stage-plan.ts",
     "plugins/lib/plugin-vortex-hud/plans.ts", "plugins/lib/settings.ts",
     "plugins/lib/engine/scene/ALCHEMY.ts", "plugins/lib/engine/scene/TITLE.ts",
@@ -504,7 +512,7 @@ void caseTsPluginsCompile() {
             ++compiled;
         }
     }
-    LIFT_CHECK_EQ_I64(compiled, 43);
+    LIFT_CHECK_EQ_I64(compiled, 58);
 }
 
 // ---------------------------------------------------------------------------------------

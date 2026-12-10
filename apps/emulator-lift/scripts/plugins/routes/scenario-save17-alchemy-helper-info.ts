@@ -47,15 +47,9 @@ import { bootToTitle } from "../lib/chains/boot-to-title.ts";
 import { awaitPosition, awaitWhere, waitFirst } from "../lib/chains/gates.ts";
 import { hex } from "../lib/format.ts";
 import { readAlchemyFacilityId, readAlchemyItemId } from "../lib/plugin-alchemy-helper/alchemy.ts";
-import {
-    ALCHEMY_INPUT_READ_POS,
-    ALCHEMY_REGISTER_POS,
-    ALCHEMY_SCRIPTLET_RESUME_POS,
-    INFO_READ_INPUT_HI,
-    INFO_READ_INPUT_LO,
-    REIGN_READ_INPUT_HI,
-    REIGN_READ_INPUT_LO,
-} from "../lib/script-positions.ts";
+import { ALCHEMY_INPUT_READ_POS, ALCHEMY_REGISTER_POS, ALCHEMY_SCRIPTLET_RESUME_POS } from "../lib/engine/positions/ALCHEMY.ts";
+import { INFO_READ_INPUT_HI, INFO_READ_INPUT_LO } from "../lib/engine/positions/INFO.ts";
+import { REIGN_READ_INPUT_HI, REIGN_READ_INPUT_LO } from "../lib/engine/positions/REIGN.ts";
 import { loadSave } from "../lib/chains/save.ts";
 import { ALCHEMY_FIRST_RECIPE, ALCHEMY_HELPER_INFO_BUTTON, ALCHEMY_WORKSHOP_POINT } from "../lib/engine/scene/ALCHEMY.ts";
 import { INFO_BACK } from "../lib/engine/scene/INFO.ts";

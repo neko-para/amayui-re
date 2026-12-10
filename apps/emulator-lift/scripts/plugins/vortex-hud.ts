@@ -24,7 +24,7 @@
 
 import type { PluginModule } from "@amayui/lift-plugin";
 
-import { DRAWOBJ_ANIM_TAIL, DRAWOBJ_SCRIPTLET_JMP } from "./lib/script-positions.ts";
+import { DRAWOBJ_ANIM_TAIL, DRAWOBJ_SCRIPTLET_JMP } from "./lib/engine/positions/DRAWOBJ.ts";
 import { submitVortexHudDraw, submitVortexHudResetBand } from "./lib/plugin-vortex-hud/plans.ts";
 
 const PLUGIN_NAME = "vortex-hud";

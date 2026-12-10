@@ -16,7 +16,7 @@
  *
  * 三个落点：
  *   · `tools/script-positions.json` —— **锚表**（不透明数据；字段语义看 `--describe`，说明书 `tools/script-positions.md`）
- *   · `apps/emulator-lift/scripts/plugins/lib/script-positions.ts` —— **生成物**（`gen --write` 唯一写入口）
+ *   · `apps/emulator-lift/scripts/plugins/lib/engine/positions/<SCRIPT>.ts` —— **生成物**（每脚本一个；`gen --write` 唯一写入口）
  *   · `data/translations/patch.json` —— **只读**输入（改它之后要重跑 `gen`）
  *
  * ★ 锚为什么是"基线指令窗口 + 基线行序"：`insert-after` / `delete` 会改掉之后所有字节偏移，`label_XXXXXXXX`
@@ -51,24 +51,25 @@ export const SCRIPT_HEADER_LEN = 0x3c;
 
 /** 锚表（真源） */
 export const POSITIONS_JSON = path.join(REPO_ROOT, 'tools', 'script-positions.json');
-/** 生成物（消费方 import 的那份；⛔ 别手改） */
-export const POSITIONS_TS = path.join(
+/** 生成物目录（每个脚本一个 `.ts`；⛔ 别手改） */
+export const POSITIONS_DIR = path.join(
     REPO_ROOT,
     'apps',
     'emulator-lift',
     'scripts',
     'plugins',
     'lib',
-    'script-positions.ts',
+    'engine',
+    'positions',
 );
 
 /** 工具层自我声明：我动哪片数据、有哪些操作（`tools/cli.mjs` 的域地图从它派生） */
 export const DOMAIN = {
     id: 'script-positions',
-    title: '脚本内位置（pos）的锚表 → 生成物（`lib/script-positions.ts`）',
+    title: '脚本内位置（pos）的锚表 → 生成物（`lib/engine/positions/<SCRIPT>.ts`）',
     data: [
         '`tools/script-positions.json`（**锚表 = 唯一真源**：基线指令窗口 + 基线行序 + 基线下 `pos`）',
-        '`apps/emulator-lift/scripts/plugins/lib/script-positions.ts`（**生成物**；⛔ 别手改，`gen --write` 重写）',
+        '`apps/emulator-lift/scripts/plugins/lib/engine/positions/<SCRIPT>.ts`（**生成物目录**；每脚本一个文件，⛔ 别手改，`gen --write` 重写）',
         '输入（只读）：`data/translations/patch.json` + 基线安装树（清单 `roots.gameInstall`）' +
             ' ⇒ 补丁后视图由 `lib/patch.mjs` 的 `buildView(\'src\')` 现算（与 `pnpm tools patch view --kind src` 同一条路）',
     ],
@@ -88,16 +89,16 @@ export const OPERATIONS = [
         argv: ['--gen'],
         mutates: true,
         summary:
-            '按锚表 + 补丁后视图重算每个常量 ⇒ 整份重写生成物 ts（缺省 dry-run，`--write` 才落盘；' +
-            '任一锚命中 ≠ 1 次 ⇒ 拒绝写并点名）`[--write] [--patch <文件>] [--js <文件>] [--model <文件>]`',
+            '按锚表 + 补丁后视图重算每个常量 ⇒ 按脚本重写生成物目录（每脚本一个 `.ts`；缺省 dry-run，`--write` 才落盘；' +
+            '任一锚命中 ≠ 1 次 ⇒ 拒绝写并点名）`[--write] [--patch <文件>] [--js <目录>] [--model <文件>]`',
     },
     {
         name: 'check',
         argv: ['--check'],
         mutates: false,
         summary:
-            '① 每个锚在补丁后视图里**恰好命中 1 次** ② `gen` 的结果与磁盘 ts **逐字**比较（不写盘）；' +
-            '不一致 exit 1 并点名常量（红 = 忘了 `gen` / patch 动了坐标 / 锚歧义）`[--patch <文件>] [--js <文件>] [--model <文件>]`',
+            '① 每个锚在补丁后视图里**恰好命中 1 次** ② `gen` 的结果与磁盘上每个生成物 `.ts` **逐字**比较（不写盘）；' +
+            '不一致 exit 1 并点名常量（红 = 忘了 `gen` / patch 动了坐标 / 锚歧义 / 目录里多出文件）`[--patch <文件>] [--js <目录>] [--model <文件>]`',
     },
     {
         name: 'explain',
@@ -111,13 +112,13 @@ export const OPERATIONS = [
 const HELP = `tools/script-positions.mjs —— 脚本内位置的锚表 → 生成物
 
   node tools/script-positions.mjs describe                     自描述：字段 / 不变量 / 操作（schema 真源）
-  node tools/script-positions.mjs gen [--write]                按锚表重算并重写生成物 ts（缺省 dry-run）
-  node tools/script-positions.mjs check                        gen 的结果 vs 磁盘 ts + 锚唯一性（不写盘）
+  node tools/script-positions.mjs gen [--write]                按锚表重算并按脚本重写生成物目录（缺省 dry-run）
+  node tools/script-positions.mjs check                        gen 的结果 vs 磁盘上的每个 .ts + 锚唯一性（不写盘）
   node tools/script-positions.mjs explain <NAME>               人审一条：锚 → 命中行 → pos
 
 公共选项（诊断用；缺省就是仓里的真源）
   --patch <文件>    换一份 patch（例如 .tmp 里的临时视图）—— 只读，不落 data/
-  --js    <文件>    换一份生成物（.ts；例如把 gen 的结果写到 .tmp 再 check）
+  --js    <目录>    换一个生成物目录（每脚本一个 .ts；例如把 gen 的结果写到 .tmp 再 check）
   --model <文件>    换一份锚表（诊断用；缺省 tools/script-positions.json）
 
 ★ 坐标只有在 insert-after / delete 时移动（±4+argc*8）；译文只改字符串，不移动坐标。
@@ -425,70 +426,76 @@ export function computePositions(model, snapshot) {
 // ─────────────────────────────────────────────────────────── 生成物
 
 /**
- * 生成物的**文件头**（工具拥有；body 的注释逐字来自锚表 `note` / `layout[].banner`）。
- * ★ 生成物里数值的写法（`0x` + 小写、至少 4 位）由本工具的 `hexOf()` 唯一决定。
+ * 每个生成物文件的**文件头**（工具拥有；body 的注释逐字来自锚表 `note` / `layout[].banner`）。
+ * ★ 目录化（B4）：一个脚本一个文件；数值写法（`0x` + 小写、至少 4 位）仍由 `hexOf()` 唯一决定。
+ * @param {string} script 宿主脚本名（`*.BIN`）
  */
-const HEADER = [
-    '// scripts/plugins/lib/script-positions.ts —— **生成物**（由 tools/script-positions.mjs 生成，⛔ 别手改）',
-    '//',
-    '// 真源 = `tools/script-positions.json`（**锚表**：基线指令窗口 + 基线行序 ⇒ 补丁后 `pos`）。',
-    '// 怎么查：`pnpm tools script-positions explain <NAME>`（锚 → 命中的补丁后指令 → `pos`）。',
-    '// 怎么改：改锚表（或改 `data/translations/patch.json` 之后）跑',
-    '//         `pnpm tools script-positions gen --write`；`pnpm tools script-positions check` 红 = 忘了 gen。',
-    '// 字段语义 / 不变量：`pnpm tools script-positions describe`；说明书：`tools/script-positions.md`。',
-    '//',
-    '// 口径（下面每条数值都由"锚 + 补丁后视图"现算，⛔ 不要在这个文件里手改）：',
-    '//   1. `pos` = **脚本体内绝对字节偏移**，与 `dist/views/data/<NAME>.BIN.txt` 的 `label_%08x` 同坐标系',
-    '//      （`pos = 0x3C + Σ(4+argc*8)`；推导与实测见 `docs/03-emulator/input-plan.md` §2.6 / §2.8）。',
-    '//   2. 命名：`<SCRIPT>_<用途>_LO` / `_HI`（**半开区间** `[LO,HI)`）或 `<SCRIPT>_<用途>_POS`（单点）。',
-    '//      `<SCRIPT>` = 宿主 marker 的**裸名**（`TITLE` / `SBUNKI` / …）—— 这是位置表的命名，**不是** trigger 的',
-    '//      `script` 参数：C1 的门是精确 `==`，那边必须写带 `.BIN` 的宿主拼写（见 `save.ts` 头）。',
-    '//   3. ⛔ **别处不许再裸写这些字面量**。`scripts/plugins/lib/*.ts`（除本文件与 `guest-globals.ts`）里出现',
-    '//      `0x…` 字面量 ⇒ `tools/test/script-map.test.mjs` 红（它**剥注释**后扫，所以头注释里印区间是允许的）。',
-    '//      新增一条位置的正确做法：把锚加进 `tools/script-positions.json`，再 `gen --write`（消费方 `import` 名字）。',
-    '//',
-    '// 收录判据：**有读数支撑**（门命中 / 采样读数 / 清单行号旁证三者之一），且**当前有消费方或作负对照**。',
-    '//   · 出处 / 重复定义 / 名字映射 / `<待核>` 全在 `.tmp/script-map/provenance.md`（那只是取证台账，不参与运行）。',
-    '//   · 本文件**不收**：`<待核>` 且当前没有任何 lib 消费方的条目 —— `SBUNKI_CLICK_OLD`（0x09F8 旧窗口）、',
-    '//     `SC0000_LOAD_STOP`、`SC4000_FIRST/SECOND/TEXT/TEXT2/TEXT3/TEXT4`、`BUNKI_DIALOG`。',
-    '//     它们只被 `.plan` 当字面量用（不入 JS），清单与「为什么没收」见 provenance §4 第 1 / 5 条。',
-    '//   · 坐标（`1070,480` / `300` / `640,323` / `690,323` / `1220,45` / `640,517` …）**不是** `pos`，',
-    '//     ⛔ 不要塞进本文件（它们属于 1280×720 参考系；台账见 provenance §6）。',
-    '//   · **SN0000.BIN 的 10 个常量已移出本表**（8/10 不在补丁后指令网格上）—— 重锚之后再回来，见',
-    '//     `tools/script-positions.md` 的「未做 / 待核」。',
-    '//',
-    '// 坐标系的**唯一例外**：`SC0000` / `SC4000` / `BUNKI` 的位置值绑**安装修订版**（`links/raw` 与',
-    '// `links/install` 的清单差 `+0x20` / `−0x1C`，见 `docs/03-emulator/scripts/SC0000.md`）⇒ 换安装树会',
-    '// **静默不命中**。本文件目前不含这三个脚本（理由见上）。',
-];
+function headerFor(script) {
+    const base = script.replace(/\.BIN$/, '');
+    return [
+        `// scripts/plugins/lib/engine/positions/${base}.ts —— **生成物**（由 tools/script-positions.mjs 生成，⛔ 别手改）`,
+        '//',
+        `// 脚本 = \`${script}\`；真源 = \`tools/script-positions.json\`（锚表：基线指令窗口 + 基线行序 ⇒ 补丁后 \`pos\`）。`,
+        '// 怎么查：`pnpm tools script-positions explain <NAME>`（锚 → 命中的补丁后指令 → `pos`）。',
+        '// 怎么改：改锚表（或改 `data/translations/patch.json` 之后）跑',
+        '//         `pnpm tools script-positions gen --write`；`pnpm tools script-positions check` 红 = 忘了 gen。',
+        '// 字段语义 / 不变量：`pnpm tools script-positions describe`；说明书：`tools/script-positions.md`。',
+        '//',
+        '// 口径：`pos` = **脚本体内绝对字节偏移**，与 `dist/views/data/<NAME>.BIN.txt` 的 `label_%08x` 同坐标系；',
+        '//   ⛔ 别处不许裸写这些字面量（`tools/test/script-map.test.mjs` 扫 `lib/**`；本目录在 `HEX_ALLOWED` 里）。',
+        '//   ⛔ 不要在本文件里手改 —— `check` 逐字比较（红 = 忘了 `gen --write`）。',
+    ];
+}
 
 /** 生成物里数值的写法：`0x` + 小写十六进制（宽度缺省 4；历史写法不一致的条目在锚表里带 `width`） */
 export const hexOf = (n, width = 4) => `0x${n.toString(16).padStart(width, '0')}`;
 
 /**
- * 渲染整份生成物。`layout` 决定顺序与段落注释；数值只来自 `values`（锚 + 补丁后视图现算）。
+ * 渲染生成物**目录**：`layout` 的 `section` 决定文件（每个有常量的脚本一个 `.ts`），
+ * `note` / `banner` 逐字搬进文件；数值只来自 `values`（锚 + 补丁后视图现算）。
+ * ★ 没有常量的 section（如 `SETTOOLLIST.BIN`，只有"本表不收"的说明）**不出文件**。
  * @param {object} model 锚表
  * @param {Map<string, number>} values name → pos
+ * @returns {Map<string, string>} 文件名（`<SCRIPT>.ts`）→ 文件全文
  */
-export function renderTs(model, values) {
+export function renderTsFiles(model, values) {
     const byName = new Map(model.positions.map((p) => [p.name, p]));
-    const lines = [...HEADER, ''];
+    const groups = [];
+    let current = null;
     for (const block of model.layout) {
         if (block.kind === 'section') {
-            if (lines[lines.length - 1] !== '') lines.push('');
-            lines.push(...block.banner, '');
+            current = { script: block.script, banner: block.banner, names: [] };
+            groups.push(current);
             continue;
         }
-        const position = byName.get(block.name);
-        if (!position) throw new Error(`layout 引用了不存在的 position：${block.name}`);
-        if (!values.has(position.name)) throw new Error(`没有算出 ${position.name} 的 pos`);
-        if (position.note?.length) {
-            if (lines[lines.length - 1] !== '') lines.push('');
-            lines.push(...position.note);
-        }
-        lines.push(`export const ${position.name} = ${hexOf(values.get(position.name), position.width ?? 4)};`);
+        if (current === null) throw new Error(`layout 的第一块必须是 section（position ${block.name}）`);
+        current.names.push(block.name);
     }
-    return `${lines.join('\n')}\n`;
+
+    const files = new Map();
+    for (const group of groups) {
+        if (group.names.length === 0) continue;
+        const filename = `${group.script.replace(/\.BIN$/, '')}.ts`;
+        if (files.has(filename)) throw new Error(`两个 section 落到同一个生成物文件：${filename}`);
+        const lines = [...headerFor(group.script), ''];
+        lines.push(...group.banner, '');
+        for (const name of group.names) {
+            const position = byName.get(name);
+            if (!position) throw new Error(`layout 引用了不存在的 position：${name}`);
+            if (position.script !== group.script) {
+                throw new Error(`layout 的 section（${group.script}）里放了 ${name}，但它的 script 是 ${position.script}`);
+            }
+            if (!values.has(position.name)) throw new Error(`没有算出 ${position.name} 的 pos`);
+            if (position.note?.length) {
+                if (lines[lines.length - 1] !== '') lines.push('');
+                lines.push(...position.note);
+            }
+            lines.push(`export const ${position.name} = ${hexOf(values.get(position.name), position.width ?? 4)};`);
+        }
+        files.set(filename, `${lines.join('\n')}\n`);
+    }
+    if (files.size === 0) throw new Error('layout 里一个 position 都没有（生成物目录会是空的）');
+    return files;
 }
 
 /** 从生成物文本里抠出 `name → 字面量`（用于点名叫哪条不一致） */
@@ -506,43 +513,70 @@ function writeOut(stream, text) {
     stream.write(text.endsWith('\n') ? text : `${text}\n`);
 }
 
-/** 生成物的落点：`--js` 覆盖 > 锚表里的 `js` > 常量缺省 */
-function targetPath(model, args) {
+/** 生成物的落点（目录）：`--js` 覆盖 > 锚表里的 `js` > 常量缺省 */
+function targetDir(model, args) {
     if (args.jsPath) return args.jsPath;
-    return model.js ? path.resolve(REPO_ROOT, model.js) : POSITIONS_TS;
+    return model.js ? path.resolve(REPO_ROOT, model.js) : POSITIONS_DIR;
 }
 
-/** gen：算 → 渲染 →（`--write`）写盘 */
+/** 目标目录里现存的生成物 `.ts`（不存在 ⇒ 空数组；存在但不是目录 ⇒ null） */
+function existingFiles(dir) {
+    if (!fs.existsSync(dir)) return [];
+    if (!fs.statSync(dir).isDirectory()) return null;
+    return fs.readdirSync(dir).filter((name) => name.endsWith('.ts')).sort();
+}
+
+/** gen：算 → 渲染目录 →（`--write`）写盘 */
 function actionGen(args) {
     const model = loadModel(args.modelPath);
     const snapshot = loadSnapshot({ patchPath: args.patchPath, headerLen: model.scriptHeaderLen });
     let values;
+    let files;
     try {
         ({ values } = computePositions(model, snapshot));
+        files = renderTsFiles(model, values);
     } catch (err) {
         writeOut(process.stderr, `gen 拒绝写：${err.message}`);
         return 1;
     }
-    const text = renderTs(model, values);
-    const target = targetPath(model, args);
-    const prev = fs.existsSync(target) ? fs.readFileSync(target, 'utf8') : null;
-    const changed = prev !== text;
+    const target = targetDir(model, args);
+    const actualNames = existingFiles(target);
+    if (actualNames === null) {
+        writeOut(process.stderr, `gen 拒绝写：生成物落点不是目录（${path.relative(REPO_ROOT, target)}）`);
+        return 1;
+    }
+    const expectedNames = [...files.keys()].sort();
+    const extras = actualNames.filter((name) => !files.has(name));
+    const changed = expectedNames.filter((name) => {
+        const file = path.join(target, name);
+        return !fs.existsSync(file) || fs.readFileSync(file, 'utf8') !== files.get(name);
+    });
 
     if (!args.write) {
-        writeOut(process.stdout, `gen（dry-run）：${values.size} 个常量已算出；${changed ? '与磁盘**不同**' : '与磁盘逐字相同'}。`);
-        if (changed) writeOut(process.stdout, '  加 --write 才落盘（唯一写入口）。');
+        writeOut(
+            process.stdout,
+            `gen（dry-run）：${values.size} 个常量 / ${files.size} 个文件已算出；` +
+                (changed.length ? `与磁盘不同的文件 ${changed.length} 个（${changed.join(', ')}）` : '与磁盘逐字相同。'),
+        );
+        if (extras.length) {
+            writeOut(process.stdout, `  ⚠ 目标目录里多出 ${extras.length} 个 .ts（check 会红）：${extras.join(', ')}`);
+        }
+        if (changed.length || extras.length) writeOut(process.stdout, '  加 --write 才落盘（唯一写入口）。');
         return 0;
     }
-    if (changed) {
-        fs.writeFileSync(target, text);
-        writeOut(process.stdout, `gen：写入 ${values.size} 个常量 ⇒ ${path.relative(REPO_ROOT, target)}`);
-    } else {
-        writeOut(process.stdout, `gen：${values.size} 个常量与磁盘逐字相同，未改动 ${path.relative(REPO_ROOT, target)}`);
-    }
+    fs.mkdirSync(target, { recursive: true });
+    for (const name of changed) fs.writeFileSync(path.join(target, name), files.get(name));
+    for (const name of extras) fs.unlinkSync(path.join(target, name));
+    writeOut(
+        process.stdout,
+        `gen：${values.size} 个常量 ⇒ ${files.size} 个文件（${path.relative(REPO_ROOT, target)}）` +
+            (extras.length ? `；删除多出 ${extras.length} 个 .ts（${extras.join(', ')}）` : '') +
+            (changed.length === 0 ? '；与磁盘逐字相同，未改动' : ''),
+    );
     return 0;
 }
 
-/** check：锚唯一性 + `gen` 结果 vs 磁盘 ts（逐字）；不写盘 */
+/** check：锚唯一性 + 目录里每个生成物 `.ts` 逐字 vs `gen` 结果（不写盘） */
 function actionCheck(args) {
     const model = loadModel(args.modelPath);
     const snapshot = loadSnapshot({ patchPath: args.patchPath, headerLen: model.scriptHeaderLen });
@@ -568,21 +602,46 @@ function actionCheck(args) {
         }
     }
 
-    // ② 生成结果 vs 磁盘 ts（逐字）
-    const text = renderTs(model, computed.values);
-    const target = targetPath(model, args);
-    const actual = fs.existsSync(target) ? fs.readFileSync(target, 'utf8') : null;
-    if (actual === null) {
-        problems.push(`生成物不存在：${path.relative(REPO_ROOT, target)}（先跑 gen --write）`);
-    } else if (actual !== text) {
-        const want = parseExportValues(text);
-        const have = parseExportValues(actual);
-        for (const [name, value] of want) {
-            if (!have.has(name)) problems.push(`${name}: 生成物里没有这个导出（期望 ${value}）`);
-            else if (have.get(name) !== value) problems.push(`${name}: 期望 ${value} / 生成物 ${have.get(name)}`);
+    // ② 每个脚本的生成物 vs 渲染结果（逐字）+ 目录里不许有多余的 .ts
+    let files;
+    try {
+        files = renderTsFiles(model, computed.values);
+    } catch (err) {
+        problems.push(`渲染失败：${err.message}`);
+        files = new Map();
+    }
+    const target = targetDir(model, args);
+    const actualNames = existingFiles(target);
+    if (actualNames === null) {
+        problems.push(`生成物落点不是目录：${path.relative(REPO_ROOT, target)}`);
+    } else if (actualNames.length === 0) {
+        problems.push(`生成物目录不存在 / 没有 .ts：${path.relative(REPO_ROOT, target)}（先跑 gen --write）`);
+    } else {
+        for (const [filename, text] of [...files.entries()].sort()) {
+            const file = path.join(target, filename);
+            if (!fs.existsSync(file)) {
+                problems.push(`${filename}: 生成物不存在（先跑 gen --write）`);
+                continue;
+            }
+            const actual = fs.readFileSync(file, 'utf8');
+            if (actual === text) continue;
+            const want = parseExportValues(text);
+            const have = parseExportValues(actual);
+            const before = problems.length;
+            for (const [name, value] of want) {
+                if (!have.has(name)) problems.push(`${filename}: ${name} 生成物里没有这个导出（期望 ${value}）`);
+                else if (have.get(name) !== value) problems.push(`${filename}: ${name} 期望 ${value} / 生成物 ${have.get(name)}`);
+            }
+            for (const name of have.keys()) {
+                if (!want.has(name)) problems.push(`${filename}: ${name} 锚表里没有，但生成物里有`);
+            }
+            if (problems.length === before) {
+                problems.push(`${filename}: 与生成结果逐字不同（只有注释 / 文件头 / 空白差异 —— 别手改它）`);
+            }
         }
-        for (const name of have.keys()) if (!want.has(name)) problems.push(`${name}: 锚表里没有，但生成物里有`);
-        if (problems.length === 0) problems.push('生成物与生成结果逐字不同（只有注释 / 文件头 / 空白差异 —— 别手改它）');
+        for (const filename of actualNames) {
+            if (!files.has(filename)) problems.push(`${filename}: 生成物目录里多出文件（锚表里没有这个脚本）`);
+        }
     }
 
     if (problems.length) {
@@ -592,7 +651,7 @@ function actionCheck(args) {
     const scriptCount = new Set(model.positions.map((p) => p.script)).size;
     writeOut(
         process.stdout,
-        `check 绿：${model.positions.length} 个常量（${scriptCount} 支脚本）与生成物逐字一致；` +
+        `check 绿：${model.positions.length} 个常量（${scriptCount} 支脚本 / ${files.size} 个文件）与生成物逐字一致；` +
             `${model.positions.length} 个锚在补丁后视图里各命中 1 次；锚表 pos 与基线网格一致。`,
     );
     return 0;
@@ -682,12 +741,12 @@ export function describe() {
             '`gen` 再按**补丁后视图**现算每个常量。`pos` 是补丁后坐标（插件运行时读的是汉化 install 的 BIN）。',
         notHere:
             '译文不在这里（`data/translations/patch.json`）；补丁后视图也不在这里（由基线 BIN + patch 现算）。' +
-            '生成物 `apps/emulator-lift/scripts/plugins/lib/script-positions.ts` 只是渲染结果 —— 改它会被 `check` 判红。',
+            '生成物是 `apps/emulator-lift/scripts/plugins/lib/engine/positions/<SCRIPT>.ts`（每个脚本一个文件）—— 那只是渲染结果，改它会被 `check` 判红。',
         topLevel: {
             schemaVersion: 1,
             _doc: '由本工具拥有（指向这份自描述的指针；⛔ 不手改）',
             scriptHeaderLen: '`pos` 的坐标系原点 = 0x3C（`kScriptHeaderLen`）；与 `label_%08x` 同一坐标系',
-            js: '生成物（`.ts`）的仓库相对路径（渲染目标；`--js` 可覆盖，诊断用）',
+            js: '生成物**目录**的仓库相对路径（每脚本一个 `<SCRIPT>.ts`；`--js` 可覆盖，诊断用）',
             layout: '**生成物的顺序与段落**（`{kind:"section"|"position"}`）；`section.banner` 是逐字搬进生成物的整行注释',
             positions: '锚表本体（见字段表）；名字必须在 layout 里各出现一次',
         },
@@ -725,7 +784,7 @@ export function describe() {
             },
             {
                 id: 5,
-                text: '生成物是 `renderTs()` 的**逐字**结果（含文件头）；数值写法 = `0x` + 小写十六进制（宽度缺省 4，`width` 可覆盖历史写法）',
+                text: '生成物目录里的每个 `.ts` 都是 `renderTsFiles()` 的**逐字**结果（含文件头 / section banner / note）；数值写法 = `0x` + 小写十六进制（宽度缺省 4，`width` 可覆盖历史写法）',
                 enforcedBy: '`check` 的 ③ + `tools/test/script-map.test.mjs`（导出名唯一 / 裸 `0x` 只许在这两张表里）',
             },
             {
@@ -743,15 +802,15 @@ export function describe() {
         ],
         operations: OPERATIONS,
         writePath:
-            '**唯一写入口 = `gen --write`**，且它只写生成物 ts（缺省 dry-run）。锚表 `tools/script-positions.json` 是' +
+            '**唯一写入口 = `gen --write`**，且它只写生成物目录（每脚本一个 `.ts`；缺省 dry-run）。锚表 `tools/script-positions.json` 是' +
             '人工编辑的文本（本工具**不回写**它 —— `pos` 是基线参考值，patch 插入 / 删除只会让生成物的值平移）；' +
             '`data/translations/patch.json` **只读**（改完 patch 之后跑 gen 重算）。',
         howToCheck:
-            '`check`（纯读）：锚唯一性 + 锚表 pos 与基线网格一致 + 生成物逐字等于渲染结果；红 = 忘了 gen / 锚歧义 / ' +
-            '有人手改了生成物。人审一条：`explain <NAME>`。',
+            '`check`（纯读）：锚唯一性 + 锚表 pos 与基线网格一致 + 生成物目录里每个 `.ts` 逐字等于渲染结果 + ' +
+            '目录里没有锚表之外的文件；红 = 忘了 gen / 锚歧义 / 有人手改了生成物。人审一条：`explain <NAME>`。',
         howToChange:
             '① 新增位置：先定锚（脚本 + 基线行序 + 最小可唯一窗口，字符串写 `"?"`、label 写 `label_?`）⇒ 加进 `positions`，' +
-            '在 `layout` 里放到生成物的位置（`note` 写读数出处）⇒ `gen --write` ⇒ `check`；' +
+            '在 `layout` 里放到对应脚本的 section（`note` 写读数出处）⇒ `gen --write` ⇒ `check`；' +
             '② patch 改了（insert-after / delete 移动坐标）：`check` 会在具体常量上红 ⇒ `gen --write`；' +
             '③ ⛔ 不要手改生成物，也不要在消费方裸写 `0x…`。',
         patchSensitivity:

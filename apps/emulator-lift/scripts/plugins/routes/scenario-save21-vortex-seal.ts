@@ -28,7 +28,7 @@ import {
 } from "../lib/engine/globals/field.ts";
 import { readIntGlobal } from "../lib/engine/read.ts";
 import { loadSave } from "../lib/chains/save.ts";
-import { FIELD_MAIN_LOOP_HI, FIELD_MAIN_LOOP_LO } from "../lib/script-positions.ts";
+import { FIELD_MAIN_LOOP_HI, FIELD_MAIN_LOOP_LO } from "../lib/engine/positions/FIELD.ts";
 import { readVortexSnapshot, vortexLogLine } from "../lib/plugin-vortex-hud/vortex.ts";
 
 const SLOT = 21;

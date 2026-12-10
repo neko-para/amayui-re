@@ -116,7 +116,7 @@
 //   要"直接当插件跑"请用根入口 `scripts/plugins/load-save.ts`（`--plugin load-save` 或给路径）；
 //   它负责 `ctx.config`（含覆盖）> `ctx.params` 扁平视图 > 默认 的那套取值，再调本文件的 `loadSave`。
 // 库消费者请用具名 `export async function loadSave(ctx, slot, { expect, … }, titleTick)`。
-//   ★ 本文件只 import 库内模块（`./gates.ts` / `./help-layer.ts` / `../engine/globals/save.ts` / `../script-positions.ts`）：
+//   ★ 本文件只 import 库内模块（`./gates.ts` / `./help-layer.ts` / `../engine/globals/save.ts` / `../engine/positions/SAVE.ts` / `../engine/positions/SBUNKI.ts`）：
 //   宿主 QJS 的 import 根 = **入口文件所在目录** ⇒ 入口在根上时，根入口用 `./lib/…` import 本文件，
 //   本文件再用同目录 `./x.ts` 找兄弟（向下 import 允许；⛔ 向上 `..` 越根会被 QJS 拒）。
 //
@@ -130,7 +130,7 @@
 // ★ 本函数**不依赖**模块级进度状态：所有进度都在这一次 async 调用的局部变量里（v2 的 task 就是
 //   那条链本身）。
 
-// ★ 位置 / global 常量是库内模块（`../script-positions.ts` / `../engine/globals/save.ts`）。
+// ★ 位置 / global 常量是库内模块（`../engine/positions/SAVE.ts` / `../engine/positions/SBUNKI.ts` / `../engine/globals/save.ts`）。
 //   本文件从"已经在 TITLE"开始 ⇒ TITLE 门在 `./boot-to-title.ts` 里（由调用方组合），不在本文件。
 import type { AtWhere, RunCtx, Tick } from "@amayui/lift-plugin";
 
@@ -138,14 +138,13 @@ import { awaitPosition, awaitWhere, waitFirst } from "./gates.ts";
 import { hideHelpLayer } from "./help-layer.ts";
 import { SAVE_PAGE_GLOBAL_ID } from "../engine/globals/save.ts";
 import { TITLE_BUTTONS } from "../engine/scene/TITLE.ts";
+import { SAVE_INPUT_CALLBACK_HI, SAVE_INPUT_CALLBACK_LO } from "../engine/positions/SAVE.ts";
 import {
-    SAVE_INPUT_CALLBACK_HI,
-    SAVE_INPUT_CALLBACK_LO,
     SBUNKI_CONFIRM_CLICK_HI,
     SBUNKI_CONFIRM_CLICK_LO,
     SBUNKI_CONFIRM_READ_SEG_HI,
     SBUNKI_CONFIRM_READ_SEG_LO,
-} from "../script-positions.ts";
+} from "../engine/positions/SBUNKI.ts";
 
 /**
  * 读一页的页号（`SAVE.BIN` 的 int global）。
@@ -217,7 +216,7 @@ const SCRIPT_SAVE = "SAVE.BIN";
 const SCRIPT_SBUNKI = "SBUNKI.BIN";
 
 // 半开区间（实测；与 `scripts/recipes/save05-move.plan` / `save07-battle.plan` 逐字同源）。
-// ★ 数值只在 `./script-positions.ts` 里写一次（本文件 ⛔ 不写位置字面量；守卫
+// ★ 数值只在 `../engine/positions/*.ts` 里写一次（本文件 ⛔ 不写位置字面量；守卫
 //   `tools/test/script-map.test.mjs` 会把"裸写 0x…"判红）。名字里带上用途：
 //   · `SAVE_INPUT_CALLBACK_*` = SAVE 的回调体（★ 保存屏与加载屏共用 ⇒ 位置区分不了两屏）；
 //   · `SBUNKI_CONFIRM_CLICK_*` = 确认框**读段之后**的窗口（点击在这里 3/3 被消费）；

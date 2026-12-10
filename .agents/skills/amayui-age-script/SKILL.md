@@ -46,7 +46,7 @@ rg -n 'call-script|load-script' dist/views/data/<PARENT>.BIN.txt   # 谁调它
 ```powershell
 node --input-type=module -e 'const fs=await import("node:fs"); const m=await import("file:///E:/Projects/amayui-re/tools/script-positions.mjs"); const p=await import("file:///E:/Projects/amayui-re/tools/lib/patch.mjs"); const buf=new Uint8Array(fs.readFileSync("E:/Projects/amayui-re/dist/install/<NAME>.BIN")); const g=m.gridOf(p.disassemble(buf)); for(const w of [0x1234,0x1250]){const i=g.addr.indexOf(w); console.log(w.toString(16), i>=0?("ok len="+g.len[i]+" | "+g.rows[i]):"NOT-FOUND");}'
 ```
-- 已有常量进 `lib/script-positions.ts`（**生成物**）：新位置必须改 `tools/script-positions.json` 的锚表再 `gen --write`；
+- 已有常量进 `lib/engine/positions/<SCRIPT>.ts`（**生成物**）：新位置必须改 `tools/script-positions.json` 的锚表再 `gen --write`；
   ⛔ 不要手改生成物、⛔ 不要在消费方裸写 `0x…`（`tools/test/script-map.test.mjs` 会红）。
 - 新增一条位置的门槛：**有读数**（门命中 / 动作被消费 / 负对照）才进 `## 位置区间`；
   纯静态只能进 `## 待核` 或"候选表（未过 run）"。
@@ -74,7 +74,7 @@ node --input-type=module -e 'const fs=await import("node:fs"); const m=await imp
 | 屏 / 位置区间 / 输入点 / 待核 | `docs/03-emulator/scripts/<NAME>.md` | 四节；区间带复现命令 + 读数日期；没读数进待核 |
 | 界面坐标（按钮 / 面板 / hover 点） | `scripts/plugins/lib/engine/scene/<NAME>.ts` | 1280×720；只列有来源的点；⛔ 不写 `0x…` |
 | guest global id / 库存表 / 配方表 | `scripts/plugins/lib/engine/globals/<子系统>.ts` | 数字只在这里写一次；读失败不吞 |
-| 脚本内位置常量 | `lib/script-positions.ts`（生成） | 改 `tools/script-positions.json` 锚表后再 gen |
+| 脚本内位置常量 | `lib/engine/positions/<SCRIPT>.ts`（生成） | 改 `tools/script-positions.json` 锚表后再 gen |
 | 旧仓口径 / 离线元数据 | 只作对照 | ⛔ 不当运行期真源 |
 
 ## 4. 复现 / 验证

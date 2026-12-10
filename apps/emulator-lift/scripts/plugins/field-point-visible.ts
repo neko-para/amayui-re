@@ -122,11 +122,7 @@ import { readIntGlobal } from "./lib/engine/read.ts";
 import { hex } from "./lib/format.ts";
 import { forceFieldPointsVisible } from "./lib/plugin-field-point-visible/apply.ts";
 import { boolSetting, openConfigDomain, settingDefault } from "./settings.ts";
-import {
-    DRAWOBJ_ENTRY_HI,
-    DRAWOBJ_ENTRY_LO,
-    DRAWOBJ_GATE_WRITE,
-} from "./lib/script-positions.ts";
+import { DRAWOBJ_ENTRY_HI, DRAWOBJ_ENTRY_LO, DRAWOBJ_GATE_WRITE } from "./lib/engine/positions/DRAWOBJ.ts";
 
 /**
  * 本次 fire 的设置（`on` / `diag` **每次 fire 重读**；`types` 一个 Run 内不变）。
@@ -439,7 +435,7 @@ const plugin = {
         // ★ 位置表的不变量：静态门写点必须落在 DRAWOBJ 的入口窗口里（否则那条订阅永远不会命中）。
         //   这条检查同时把 `DRAWOBJ_ENTRY_HI` 的消费方留在代码里（表本身是生成物，数值不动）。
         if (!(DRAWOBJ_ENTRY_LO <= DRAWOBJ_GATE_WRITE && DRAWOBJ_GATE_WRITE < DRAWOBJ_ENTRY_HI)) {
-            ctx.fail("field-points", "静态门 pos 不在 DRAWOBJ 入口窗口里（script-positions.ts 的读数坏了？）");
+            ctx.fail("field-points", "静态门 pos 不在 DRAWOBJ 入口窗口里（engine/positions/DRAWOBJ.ts 的读数坏了？）");
             return;
         }
         const settings = settingsFor(ctx);

@@ -9,7 +9,7 @@
 //
 // 形状照 `routes/scenario-save17-alchemy.ts`：一条 `ctx.task` 的顺序 `await`；
 //   读档段复用 `lib/save.ts`（`bootToTitle` → `loadSave`），点工坊复用 `lib/scene/ALCHEMY.ts` 的
-//   `ALCHEMY_WORKSHOP_POINT` 与 `script-positions.ts` 的 `REIGN_READ_INPUT_*`。
+//   `ALCHEMY_WORKSHOP_POINT` 与 `lib/engine/positions/REIGN.ts` 的 `REIGN_READ_INPUT_*`。
 //
 // ★ **入口为什么是主轮询体的 `jmp label_00000d24`（`pos 0xD50`，不是入口初始化段的 `0x0F0`）**：
 //   `0x0F0` 是 `jcc (global-int 16dc) …` 的**条件支**；`16dc == 0` 时走 `0x0FC`、**跳过 `0x0F0`**。
@@ -50,14 +50,9 @@ import { awaitPosition, awaitWhere } from "../lib/chains/gates.ts";
 import { INFO_INFOIT_ROW_GLOBAL_ID } from "../lib/engine/globals/info.ts";
 import { loadSave } from "../lib/chains/save.ts";
 import { INFOIT_SCRIPT_ID } from "../lib/engine/script-ids.ts";
-import {
-    ALCHEMY_SCRIPTLET_JMP_POS,
-    ALCHEMY_SCRIPTLET_RESUME_POS,
-    INFOIT_READ_INPUT_HI,
-    INFOIT_READ_INPUT_LO,
-    REIGN_READ_INPUT_HI,
-    REIGN_READ_INPUT_LO,
-} from "../lib/script-positions.ts";
+import { ALCHEMY_SCRIPTLET_JMP_POS, ALCHEMY_SCRIPTLET_RESUME_POS } from "../lib/engine/positions/ALCHEMY.ts";
+import { INFOIT_READ_INPUT_HI, INFOIT_READ_INPUT_LO } from "../lib/engine/positions/INFOIT.ts";
+import { REIGN_READ_INPUT_HI, REIGN_READ_INPUT_LO } from "../lib/engine/positions/REIGN.ts";
 import { ALCHEMY_WORKSHOP_POINT } from "../lib/engine/scene/ALCHEMY.ts";
 import { INFOIT_BACK } from "../lib/engine/scene/INFO.ts";
 

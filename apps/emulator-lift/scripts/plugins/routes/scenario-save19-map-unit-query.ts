@@ -34,7 +34,7 @@
 //   ⚠ F 是 `== 1`、G 是 `!= 1`（方向相反）；D 与 E 读同一张 `14DCE6[slot]`。
 //   ⚠ 这些表是 `SETSTAGE` 清 + `STINIT` 填的「每图驻留」表 ⇒ 每张图都必须先提交 SETSTAGE 再读。
 //
-// 位置锚：`ALLMAP_SCRIPTLET_JMP_POS`（`lib/script-positions.ts` 生成物；锚在
+// 位置锚：`ALLMAP_SCRIPTLET_JMP_POS`（`lib/engine/positions/ALLMAP.ts` 生成物；锚在
 //   `tools/script-positions.json`）。⛔ 不在这里裸写 `pos` / global id（`tools/test/script-map.test.mjs`）。
 //
 // 用法（cwd = 仓库根；`--appdata` 必须是**副本**，⛔ 不写 `saves/`）：
@@ -82,7 +82,7 @@ import { hex } from "../lib/format.ts";
 import { candidateMapsForUnit } from "../lib/drivers/map-units.ts";
 import type { MapRef } from "../lib/drivers/map-units.ts";
 import { loadSave } from "../lib/chains/save.ts";
-import { ALLMAP_SCRIPTLET_JMP_POS } from "../lib/script-positions.ts";
+import { ALLMAP_SCRIPTLET_JMP_POS } from "../lib/engine/positions/ALLMAP.ts";
 import { submitLoadStage } from "../lib/drivers/load-stage-plan.ts";
 
 /** 存档槽 19（`SAVE19.DAT`）。 */

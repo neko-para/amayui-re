@@ -16,7 +16,7 @@
 //     --plugin scripts/plugins/routes/scenario-fellow-switch.ts
 //
 // 时序 / 门（**全部来自 `scripts/recipes/fellow-switch.plan` 已取证的那几个读数**，⛔ 本文件不另立数值；位置值只在
-// `../lib/script-positions.ts` 里写一次，坐标是本文件的 1280×720 参考系常量）：
+// `../lib/engine/positions/*.ts` 里写一次，坐标是本文件的 1280×720 参考系常量）：
 //   TITLE  回调体 `[0x0460,0x0520)`          → 载入屏（`boot-to-title.ts`）
 //   SAVE   回调体 `[0x1104,0x11C4)`          → 列表就绪；页号由 `loadSave` 自己判断（`save.ts`）
 //   SBUNKI 读段之后 `[0x0B18,0x0C58)`        → 「是」(640,323)
@@ -76,11 +76,13 @@ import {
     FELLOW_POLL_LO,
     FELLOW_READ_INPUT_HI,
     FELLOW_READ_INPUT_LO,
+} from "../lib/engine/positions/FELLOW.ts";
+import {
     REIGN_CALLBACK_HI,
     REIGN_CALLBACK_LO,
     REIGN_READ_INPUT_HI,
     REIGN_READ_INPUT_LO,
-} from "../lib/script-positions.ts";
+} from "../lib/engine/positions/REIGN.ts";
 
 // marker 身份 = **文件名**（含 `.BIN`；C1 的门是精确 `==`，⛔ 不剥后缀）。
 // ★ `SETTOOLLIST.BIN` 只当**脚本身份**用（`{script}` = 该脚本下一条指令），没有一个取证过的位置区间

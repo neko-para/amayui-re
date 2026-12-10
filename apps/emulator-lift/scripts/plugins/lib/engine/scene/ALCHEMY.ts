@@ -17,7 +17,7 @@
 //   · `hoverAway` = hover 离开点（**本路由选点**：列表外；引擎没有 leave 边沿，未命中才清选择）。
 //   · `backButton` = 右下「戻る」的命中点（ALCHEMY 唯一一条 `i12e` 的第 4 项；点击 ⇒ 脚本 `exit`
 //     ⇒ 父脚本 STUDIO ⇒ 换屏回 REIGN。推导与 run 读数见常量注释 + `ALCHEMY.md` §输入点）。
-// ⛔ 本文件不写位置 / global 的数字字面量（真源在 `../script-positions.ts` / `../globals/*.ts`）。
+// ⛔ 本文件不写位置 / global 的数字字面量（真源在 `../positions/ALCHEMY.ts` / `../globals/*.ts`）。
 
 /** REIGN 固定 UI 底排**按钮 7（STUDIO）**：点它 ⇒ `global 0 = 7` ⇒ STUDIO ⇒ ALCHEMY。**不是地图格。** */
 export const ALCHEMY_WORKSHOP_POINT = { x: 1125, y: 680 } as const;

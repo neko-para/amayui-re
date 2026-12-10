@@ -58,16 +58,10 @@ import {
     INFOIT_TAB_LOCAL_ID,
     INFOIT_THUMB_Y_LOCAL_ID,
 } from "../lib/engine/locals/infoit.ts";
-import {
-    ALCHEMY_INPUT_READ_POS,
-    INFO_READ_INPUT_HI,
-    INFO_READ_INPUT_LO,
-    INFOIT_READ_INPUT_HI,
-    INFOIT_READ_INPUT_LO,
-    INFOIT_SCRIPTLET_JMP_POS,
-    REIGN_READ_INPUT_HI,
-    REIGN_READ_INPUT_LO,
-} from "../lib/script-positions.ts";
+import { ALCHEMY_INPUT_READ_POS } from "../lib/engine/positions/ALCHEMY.ts";
+import { INFO_READ_INPUT_HI, INFO_READ_INPUT_LO } from "../lib/engine/positions/INFO.ts";
+import { INFOIT_READ_INPUT_HI, INFOIT_READ_INPUT_LO, INFOIT_SCRIPTLET_JMP_POS } from "../lib/engine/positions/INFOIT.ts";
+import { REIGN_READ_INPUT_HI, REIGN_READ_INPUT_LO } from "../lib/engine/positions/REIGN.ts";
 import { loadSave } from "../lib/chains/save.ts";
 import { ALCHEMY_FIRST_RECIPE, ALCHEMY_HELPER_MATERIAL_BUTTONS, ALCHEMY_WORKSHOP_POINT } from "../lib/engine/scene/ALCHEMY.ts";
 

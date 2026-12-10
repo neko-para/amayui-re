@@ -5,7 +5,7 @@
 //   复制的是**形状**，不是数值 —— 区间 / 超时按文件、按场景各不同（属读数）⇒ 本文件只收形状。
 //
 // ⛔ 三条边界（别把工具做成第二份真源）：
-//   · **不 import `./script-positions.ts`**：区间数字由调用方给（那张表是位置读数的唯一真源，
+//   · **不 import `../engine/positions/<SCRIPT>.ts`**：区间数字由调用方给（那张表是位置读数的唯一真源，
 //     本文件一格都不写）；门的**名字**（`boot:title` / `load:save` / `scenario:fellow:0` …）
 //     同样由调用方给 —— 名字是失败文案里的定位标签（`<label>: gate timeout (<name>)`）。
 //   · **不 import `./chains.ts`**（该文件已删）：v2 没有"按名字路由"，组合就是顺序 `await`。

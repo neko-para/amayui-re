@@ -85,11 +85,8 @@ import {
     readAlchemyMaterials,
 } from "../lib/plugin-alchemy-helper/alchemy.ts";
 import { loadSave } from "../lib/chains/save.ts";
-import {
-    ALCHEMY_SCRIPTLET_JMP_POS,
-    REIGN_READ_INPUT_HI,
-    REIGN_READ_INPUT_LO,
-} from "../lib/script-positions.ts";
+import { ALCHEMY_SCRIPTLET_JMP_POS } from "../lib/engine/positions/ALCHEMY.ts";
+import { REIGN_READ_INPUT_HI, REIGN_READ_INPUT_LO } from "../lib/engine/positions/REIGN.ts";
 import {
     ALCHEMY_BACK_BUTTON,
     ALCHEMY_FIRST_RECIPE,

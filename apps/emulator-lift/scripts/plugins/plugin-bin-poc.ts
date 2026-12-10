@@ -21,7 +21,7 @@
 import type { PluginModule } from "@amayui/lift-plugin";
 
 import { buildCallScriptPlan, buildScriptBin } from "./lib/plugin-bin-poc/bin-builder.ts";
-import { DRAWOBJ_SCRIPTLET_JMP } from "./lib/script-positions.ts";
+import { DRAWOBJ_SCRIPTLET_JMP } from "./lib/engine/positions/DRAWOBJ.ts";
 
 /** `0x55 mov` 的目标：一个 game int global（SAVE 页号；FIELD 不读，且本轮私有 appdata 用完即弃）。 */
 const SCRATCH_GLOBAL_ID = 0x138e;

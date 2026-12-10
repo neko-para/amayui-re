@@ -37,7 +37,7 @@ import {
     FIELD_VORTEX_SPAWN_CAP_GLOBAL_ID,
     FIELD_VORTEX_SPAWNED_GLOBAL_ID,
 } from "../lib/engine/globals/field.ts";
-import { FIELD_MAIN_LOOP_HI, FIELD_MAIN_LOOP_LO } from "../lib/script-positions.ts";
+import { FIELD_MAIN_LOOP_HI, FIELD_MAIN_LOOP_LO } from "../lib/engine/positions/FIELD.ts";
 import { loadSave } from "../lib/chains/save.ts";
 
 const SLOT = 20;

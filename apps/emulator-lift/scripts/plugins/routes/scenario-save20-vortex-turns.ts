@@ -40,7 +40,8 @@ import { awaitPosition } from "../lib/chains/gates.ts";
 import { FIELD_CURRENT_MAP_GLOBAL_ID, FIELD_TURN_GLOBAL_ID } from "../lib/engine/globals/field.ts";
 import { readIntGlobal } from "../lib/engine/read.ts";
 import { loadSave } from "../lib/chains/save.ts";
-import { FIELD_MAIN_LOOP_HI, FIELD_MAIN_LOOP_LO, MES_MAIN_LOOP_JMP_POS } from "../lib/script-positions.ts";
+import { FIELD_MAIN_LOOP_HI, FIELD_MAIN_LOOP_LO } from "../lib/engine/positions/FIELD.ts";
+import { MES_MAIN_LOOP_JMP_POS } from "../lib/engine/positions/MES.ts";
 import { readVortexSnapshot, vortexLogLine } from "../lib/plugin-vortex-hud/vortex.ts";
 
 const SLOT = 20;

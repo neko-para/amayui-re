@@ -37,6 +37,7 @@ scripts/plugins/
 │   │   ├── locals/
 │   │   │   ├── alchemy-input.ts  #   ALCHEMY 输入面 guest local 槽号 / 按钮位（⛔ 与 global 池不是同一空间）
 │   │   │   └── infoit.ts         #   ★ INFOIT 的 **guest local** 槽号唯一真源（tab / 滚动首行 / 每 tab 项数 / 列表表体；⛔ 不是 global）
+│   │   ├── positions/            #   脚本内位置（**生成物目录**：每脚本一个 `<SCRIPT>.ts`；`gen --write`）
 │   │   └── scene/
 │   │       ├── TITLE.ts          #   TITLE 按钮坐标的**唯一**真源（1280×720；未取证不编）
 │   │       ├── REIGN.ts          #   REIGN 坐标的**唯一**真源（1280×720；配置&移動 + 固定 UI 底排 6/7/8）
@@ -53,7 +54,6 @@ scripts/plugins/
 │   │   └── plans.ts              #   ★ 魔物の渦 HUD 的两段预编译字节（`VORTEX_HUD_*`；宿主 `tick.scriptletImage`）
 │   ├── format.ts                 #   十进制 → `0x…`（日志用；⛔ 不是位置常量）
 │   ├── gamedata.ts               #   游戏数据查询库：按 id 读全局字符串池（类别基址 / 上界的唯一真源；⛔ 不做字符映射）
-│   ├── script-positions.ts       #   脚本内位置（**生成物**；`tools/script-positions.mjs gen --write`）
 │   ├── scriptlet-image.ts        #   ★ `tick.scriptletImage` 的机制层（预编译 plan 的提交口；plan 字节在 drivers/ 与 plugin-vortex-hud/）
 │   └── settings.ts               #   插件侧**唯一**的取配置入口（config > params > 默认 + settings.schema）
 └── routes/                       # 单独 `--plugin` 的入口；含**测试驱动**（⛔ 不随发行）

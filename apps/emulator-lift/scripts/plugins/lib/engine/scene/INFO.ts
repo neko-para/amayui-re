@@ -7,7 +7,7 @@
 //   ⛔ 不要当成"已验证的门"；转正判据（门命中 / 动作被消费 / 负对照）见
 //   `docs/03-emulator/scripts/INFO.md` 与 `INFOIT.md` 的 §待核。
 // ★ 本文件只放坐标（十进制）；脚本内位置 / guest global 的数字字面量在
-//   `../script-positions.ts` / `../globals/*.ts`，⛔ 这里不写十六进制字面量
+//   `../positions/INFO.ts` / `../globals/*.ts`，⛔ 这里不写十六进制字面量
 //   （守卫 `tools/test/script-map.test.mjs`）。INFOIT 的 tab / 滚动都是 guest **local**
 //   （当前 tab / 滚动首行是 INFOIT 的 local，在 `lib/engine/globals/*` 里**没有**对应常量，也不该有：
 //   插件只能 `tick.local.int` 读）。
