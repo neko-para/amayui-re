@@ -13,6 +13,9 @@
 //      参数不足 ⇒ 整条失败（作者错误）；模板**只作用于 type 2**（名字 / 记录里的 `%d` 是字面字符）。
 //   ⑥ 边界：4096 B 是**内容**上限（NUL 可在第 4097 字节）；type 5/11 的 `28*raw` 按 64 位算（⛔ 回绕）；
 //      `pc` 指向未提交内存 = 宿主不变量故障（`why = "pc-uncommitted"`，⛔ 作者错误 no-op）。
+//   ⑨ 写侧：`readRecordOperand` 的 5/11/8/14 → 记录地址（只取地址、不解码文本）、2/0 → `ok=false`、
+//      8/14 的 rec==0 → false、`28*raw` 64 位不回绕；`encodeUtf8` 的 ASCII / BMP / U+FF10 / 4 字节 /
+//      孤立代理 → U+FFFD / >U+10FFFF → U+FFFD，且 `decodeText(encodeUtf8(s), Utf8) == s`。
 //   ⑦ `cmd=0` 的 **face 选择**（`style` bit1）：bit1=1 ⇒ Host（Amayui CN）；bit1=0 ⇒ Std（可用时）/ Host；
 //      bold（bit0）不换 face。⛔ 不断言字形（那是字体 cmap 的事）。
 //   ⑧ 取值断言都经 `expectInt`（同时查 `ok`）—— 读取失败不能被当成成功的 0。
@@ -516,6 +519,108 @@ void caseFormatAndTemplate() {
 }
 
 // =====================================================================================
+// ⑨ 写侧：`readRecordOperand`（只取记录地址）+ `encodeUtf8`（码位 → UTF-8）
+// =====================================================================================
+void caseRecordOperand() {
+    lift_test::g_current_case = "record-operand";
+    GuestMemory mem;
+    LIFT_CHECK(makeFakeEngine(mem));
+    const OperandFrame f = lift::plugin_text::readOperandFrame(mem, kEngine);
+    LIFT_CHECK(f.ok);
+
+    // type 11：本帧 local-string 池基址 + 28*raw。
+    putOperand(mem, 2, 11u, 3u);
+    {
+        const auto r = lift::plugin_text::readRecordOperand(f, 2);
+        LIFT_CHECK(r.ok);
+        LIFT_CHECK_EQ_U32(r.type, 11u);
+        LIFT_CHECK_EQ_U32(r.record, kLocalStringPool + 28u * 3u);
+    }
+    // type 5：global-string 池基址 + 28*raw。
+    putOperand(mem, 2, 5u, 2u);
+    {
+        const auto r = lift::plugin_text::readRecordOperand(f, 2);
+        LIFT_CHECK(r.ok);
+        LIFT_CHECK_EQ_U32(r.type, 5u);
+        LIFT_CHECK_EQ_U32(r.record, kGlobalStringPool + 28u * 2u);
+    }
+    // type 8：全局串指针池解引用（槽里是记录地址）。
+    put32(mem, kGlobalStringPtrPool + 4u * 1u, kGlobalStringPool + 28u * 4u);
+    putOperand(mem, 2, 8u, 1u);
+    {
+        const auto r = lift::plugin_text::readRecordOperand(f, 2);
+        LIFT_CHECK(r.ok);
+        LIFT_CHECK_EQ_U32(r.type, 8u);
+        LIFT_CHECK_EQ_U32(r.record, kGlobalStringPool + 28u * 4u);
+    }
+    // type 14：局部串指针池解引用（名字行）。
+    put32(mem, kLocalStringPtrPool + 4u * 2u, kLocalStringPool + 28u * 5u);
+    putOperand(mem, 2, 14u, 2u);
+    {
+        const auto r = lift::plugin_text::readRecordOperand(f, 2);
+        LIFT_CHECK(r.ok);
+        LIFT_CHECK_EQ_U32(r.type, 14u);
+        LIFT_CHECK_EQ_U32(r.record, kLocalStringPool + 28u * 5u);
+    }
+    // 8 / 14 的 rec == 0 ⇒ 不是记录（ok=false）。
+    put32(mem, kGlobalStringPtrPool + 4u * 3u, 0u);
+    putOperand(mem, 2, 8u, 3u);
+    LIFT_CHECK(!lift::plugin_text::readRecordOperand(f, 2).ok);
+    put32(mem, kLocalStringPtrPool + 4u * 3u, 0u);
+    putOperand(mem, 2, 14u, 3u);
+    LIFT_CHECK(!lift::plugin_text::readRecordOperand(f, 2).ok);
+    // type 2（内联）/ type 0（立即数）不是记录操作数。
+    putOperand(mem, 2, 2u, 0u);
+    LIFT_CHECK(!lift::plugin_text::readRecordOperand(f, 2).ok);
+    putOperand(mem, 2, 0u, 0u);
+    LIFT_CHECK(!lift::plugin_text::readRecordOperand(f, 2).ok);
+    // 28*raw 必须按 64 位算：32 位回绕会落到池前的已提交内存。
+    putOperand(mem, 2, 11u, 0x3FFFFFFDu);
+    LIFT_CHECK(!lift::plugin_text::readRecordOperand(f, 2).ok);
+    putOperand(mem, 2, 5u, 0x3FFFFFFDu);
+    LIFT_CHECK(!lift::plugin_text::readRecordOperand(f, 2).ok);
+}
+
+void expectBytes(const char* what, const std::string& got, std::string_view want) {
+    ++lift_test::g_checks;
+    if (got.size() == want.size() && std::memcmp(got.data(), want.data(), got.size()) == 0) return;
+    lift_test::failf(__FILE__, __LINE__, "%s: UTF-8 字节不一致（got %zu B, want %zu B）", what, got.size(),
+                     want.size());
+    std::string hex;
+    char buf[8];
+    for (const unsigned char b : got) {
+        std::snprintf(buf, sizeof(buf), "%02X ", static_cast<unsigned>(b));
+        hex += buf;
+    }
+    std::fprintf(stderr, "  got : %s\n", hex.c_str());
+}
+
+void caseEncodeUtf8() {
+    lift_test::g_current_case = "encode-utf8";
+    using lift::plugin_text::encodeUtf8;
+    expectBytes("ascii", encodeUtf8(U"Ab1"), std::string_view("Ab1"));
+    expectBytes("bmp", encodeUtf8(U"\u5929\u7D50"),
+                std::string_view("\xE5\xA4\xA9\xE7\xB5\x90"));  // 天結
+    expectBytes("fullwidth-digit", encodeUtf8(U"\uFF10"), std::string_view("\xEF\xBC\x90"));  // １０
+    expectBytes("non-bmp", encodeUtf8(U"\U0001F600"), std::string_view("\xF0\x9F\x98\x80"));  // 😀
+    // 孤立代理 / 超出 Unicode 范围 ⇒ U+FFFD（EF BF BD），⛔ 不抛、⛔ 不截断。
+    expectBytes("lone-surrogate", encodeUtf8(std::u32string(1, static_cast<char32_t>(0xD800))),
+                std::string_view("\xEF\xBF\xBD"));
+    expectBytes("lone-low-surrogate", encodeUtf8(std::u32string(1, static_cast<char32_t>(0xDFFF))),
+                std::string_view("\xEF\xBF\xBD"));
+    expectBytes("out-of-range", encodeUtf8(std::u32string(1, static_cast<char32_t>(0x110000))),
+                std::string_view("\xEF\xBF\xBD"));
+    // 往返：对解码器产出的合法码位，decodeText(encodeUtf8(s), Utf8) == s。
+    const std::u32string roundtrip[] = {std::u32string(), std::u32string(U"ASCII"),
+                                        std::u32string(U"\u5929\u7D50"),
+                                        std::u32string(U"\uFF11 / \uFF11\uFF10"),
+                                        std::u32string(U"\U0001F600")};
+    for (const std::u32string& s : roundtrip) {
+        expectText("utf8-roundtrip", lift::plugin_text::decodeText(encodeUtf8(s), TextEncoding::Utf8), s);
+    }
+}
+
+// =====================================================================================
 // ⑥ 帧现场：Engine / 帧记录 / key 读不到 ⇒ 宿主不变量故障（⛔ 作者错误）
 // =====================================================================================
 void caseFrameInvariants() {
@@ -583,6 +688,8 @@ int main() {
     caseIntCodec();
     caseIntTypes();
     caseTextTypes();
+    caseRecordOperand();
+    caseEncodeUtf8();
     caseDecode();
     caseFormatAndTemplate();
     caseFrameInvariants();

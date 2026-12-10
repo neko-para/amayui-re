@@ -39,28 +39,36 @@ local_vars = { 20 0 2 3 0 1 }
 //       e  h（面板高）       f  y（行 y）
 //       10 key（0x10C00+slot） 11 tmp / x2（合并行第二段的 x）   12 line / 位数子程序的被数
 //   ptr 0 = 取数表指针（type 12）；string-ptr 0 = 名字记录地址（type 14）。
-//   string 0（type 11）已不再作行缓冲 —— 数字 / 标签文本由下面 `0x3F2` 的 `%d` 物化。
+//   ★ string 0（type 11，`local-string 0`）= **格式化缓冲**：`cmd=1 format-text` 把带 `%d` 的整行
+//     写进这条本帧 local string 记录（UTF-8），紧接着 `cmd=2 draw-text` 按 UTF-8 读它画出来。
+//     写完立刻画、下一次 format 在其后 ⇒ 同一条记录可复用（不需要第二条 string 变量）。
 //
-// ---- 文本行的 opcode 集中点（★ 只有下面这五条 `plugin-op`）----
-//   全部走**插件私有指令 `0x3F2` + `cmd=0`（draw-text）**：
-//   `docs/03-emulator/utf8-text-bridge-design.md` §2 / §7。
-//   参数顺序 = `cmd tex x y size color style int0 int1 text`；文本由宿主栅格化进纹理槽 41，
-//   `0x1FB` 的键带 / dst 与相机变换照旧由本文件末尾那条 `draw-texture` 提交。
+// ---- 文本行的 opcode 集中点（★ 只有下面这七条 `plugin-op`）----
+//   全部走**插件私有指令 `0x3F2`**（三个 cmd，`docs/03-emulator/utf8-text-bridge-design.md` §2 / §7）：
+//   · `cmd=1 format-text`：参数 = `cmd dst(int0) (int1) r0..r4 text`；`dst` 只接受
+//     **type 11（local-string）**、`text` 只接受 **type 2（`u"…"`）**、5 个保留位必须 0；
+//     只做模板 + 写记录，**不碰纹理 / 像素 / 字体**。
+//   · `cmd=2 draw-text`：参数 = `cmd tex x y size color style r0 r1 text`（与旧 `cmd=0` 同形）；
+//     第 8/9 个操作数是保留位、必须 0；**不做模板**（记录文本原样画），与 `cmd=0` 共用同一套渲染。
+//   · `cmd=0 draw-text-legacy`：**逐字节冻结的旧路径**（含 `%d`）；HUD 已不再使用，仅为旧 BIN 保留。
+//   文本由宿主栅格化进纹理槽 41，`0x1FB` 的键带 / dst 与相机变换照旧由本文件末尾那条 `draw-texture`
+//   提交。⛔ 不再写引擎字体状态（字号 / 主色 / 副色三条已删），也不再做"整数 → 文本"的拼接。
 //   · 名字行：`text` 操作数是 **type 14**（`local-string-ptr 0` = 名字记录地址），`style = 2`（CP932 → Amayui CN）；
-//   · 标签 / 数字行：文本是 **`u"…"`（type 2，UTF-8 + Std face）**，`style = 0`，`int0/int1` 按出现顺序吃 `%d`。
-//   ⛔ 不再写引擎字体状态（字号 / 主色 / 副色三条已删），也不再做"整数 → 文本"的拼接。
+//   · 标签 / 数字行：文本是 **`u"…"`（type 2，UTF-8 + Std face）**，`style = 0`。
 //
 //   ★ 面板的行序（**2026-12-10 用户口径**）：**line 0 = 回合信息行**，line 1..n = 候选单位名（≤ 3）。
-//     · line 0（y = bandY + 4）：`1 / 10, 1 回合后` —— 同一 y 上**两段** `cmd=0`；
+//     · line 0（y = bandY + 4）：`1 / 10, 1 回合后` —— 同一 y 上**两段**（第一段 format+draw、
+//       第二段三选一）；
 //     · line 1..n（y = bandY + 4 + line*18，line 从 **1** 起）：每个候选单位一行（旧名字行）；
 //     · 面板高仍 `h = (n + 1) * 18 + 8`（信息行 1 + 名字行 n）。
-//   ★ 五条的分布（`plugin-script-cmd-schema.test.mjs` 钉住条数 = 5）：
-//     ① 回合信息 第一段 `u"%d / %d"`（x = 8）×1；
-//     ② 回合信息 第二段（同一 y、x = x2）三选一 ×1：`, %d 回合后` / `, 本回合` / `, 已达上限`；
-//     ③ 名字行 ×1（`text` = type 14 字符串指针，≤ 3 行 ⇒ 同一指令、运行期画 n 次）。
+//   ★ 七条的分布（`plugin-script-cmd-schema.test.mjs` 钉住条数 = 7、`counts = {1:2, 2:5}`、`cmd=0` 为 0）：
+//     ① 回合信息 第一段：`cmd=1 format-text` 写 `u"%d / %d"`（吃 spawned / cap）×1 + `cmd=2` 画它 ×1；
+//     ② 回合信息 第二段（同一 y、x = x2）三选一：`, %d 回合后` = `cmd=1 format-text` ×1 + `cmd=2` 画 ×1；
+//        `, 本回合` / `, 已达上限` 无 `%d` ⇒ 直接 `cmd=2`（每条 ×1）；
+//     ③ 名字行：`cmd=2` ×1（`text` = type 14 字符串指针，≤ 3 行 ⇒ 同一指令、运行期画 n 次）。
 //     ⇒ 旧的第二、三行（`出 %d / 上限 %d` + 下次行）已合成**一行**：`1 / 10, 1 回合后`，且移到最上面。
 //     第二段自带 `", "` ⇒ 第一段与第二段之间不需要额外空格，只需要 x2 落在第一段的右边。
-//     ⛔ 不新增 `cmd`（`0x3F2` 的 ABI 不变 = 别的 `cmd` 会撞 handler 表 / schema 断言）。
+//     ⛔ 不再新增 `cmd`（`0x3F2` 的 ABI：0 = 冻结 legacy / 1 = 格式化 / 2 = 渲染，三个都已满）。
 //
 // 键带：绘制键 = `0x10C00 + slot`（1..31 ⇒ 0x10C01..0x10C1F）。
 //   ★ 2026-12-08 逐帧 draw 序普查：旧基址 `0x3B40` 只保证在
@@ -205,8 +213,8 @@ lookup-array (local-string-ptr 0) (global-string 17ab6) (local-int 7)
 mul (local-int f) (local-int 12) 12
 add (local-int f) (local-int f) (local-int 1)
 add (local-int f) (local-int f) 4
-// ★ 名字行（type 14 记录地址；style=2 ⇒ CP932 → Amayui CN）
-plugin-op 0 29 8 (local-int f) f ffffff 2 0 0 (local-string-ptr 0)
+// ★ 名字行（cmd=2 纯渲染；type 14 记录地址、无 `%d` ⇒ 不需要 format；style=2 ⇒ CP932 → Amayui CN）
+plugin-op 2 29 8 (local-int f) f ffffff 2 0 0 (local-string-ptr 0)
 add (local-int 12) (local-int 12) 1
 label_00000070
 add (local-int 2) (local-int 2) 1
@@ -242,8 +250,10 @@ mov (local-int 12) (local-int 9)
 call label_0000e000
 mul (local-int 11) (local-int 11) 9
 add (local-int 11) (local-int 11) 27
-// ★ 第一段（UTF-8 type 2；style=0）
-plugin-op 0 29 8 (local-int f) f ffffff 0 (local-int 8) (local-int 9) u"%d / %d"
+// ★ 第一段：先 `cmd=1 format-text` 把 `%d / %d`（吃 spawned / cap）写进 `local-string 0`，
+//   再 `cmd=2` 把它画出来（style=0 ⇒ 按 UTF-8 读；cmd=2 不做模板）。
+plugin-op 1 (local-string 0) (local-int 8) (local-int 9) 0 0 0 0 0 u"%d / %d"
+plugin-op 2 29 8 (local-int f) f ffffff 0 0 0 (local-string 0)
 
 // ---- 第二段（状态）：spawned >= cap ⇒ `已达上限`；rem = start + spawned*interval - turn；
 //      rem <= 0 ⇒ `本回合`；否则 `回合后`（`%d` 吃 int0 = rem，`local-int d`）
@@ -259,13 +269,15 @@ add (local-int d) (local-int d) (local-int b)
 sub (local-int d) (local-int d) (local-int c)
 gre (local-int 5) (local-int d) 1
 jcc (local-int 5) label_000000b0 ffffffff
-plugin-op 0 29 (local-int 11) (local-int f) f ffffff 0 0 0 u", 本回合"
+plugin-op 2 29 (local-int 11) (local-int f) f ffffff 0 0 0 u", 本回合"
 jmp label_000000a0
 label_000000b0
-plugin-op 0 29 (local-int 11) (local-int f) f ffffff 0 (local-int d) 0 u", %d 回合后"
+// `, %d 回合后`：同一条 `local-string 0` 先 format（int0 = rem、int1 = 0）再 draw。
+plugin-op 1 (local-string 0) (local-int d) 0 0 0 0 0 0 u", %d 回合后"
+plugin-op 2 29 (local-int 11) (local-int f) f ffffff 0 0 0 (local-string 0)
 jmp label_000000a0
 label_00000090
-plugin-op 0 29 (local-int 11) (local-int f) f ffffff 0 0 0 u", 已达上限"
+plugin-op 2 29 (local-int 11) (local-int f) f ffffff 0 0 0 u", 已达上限"
 label_000000a0
 
 // ============================================================================

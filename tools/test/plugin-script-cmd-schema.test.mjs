@@ -5,12 +5,13 @@
  * 判据（两条，对应复核 I-1 / I-2）：
  *   ① **I-2 两表逐项一致**：`tools/plugin-bins.mjs` 的 HUD `cmdSchema`（`cmd → argc / kinds`）与
  *      `apps/emulator-lift/src/plugin/plugin_script_opcode.h` 的 `kPluginScriptCommands`（`cmd / argc / name`）
- *      必须逐项相同；`1 + 2*argc` 必须等于 S3 写进 `frame+0x60` 的长度（`cmd=0` ⇒ 21）。
+ *      必须逐项相同；`1 + 2*argc` 必须等于 S3 写进 `frame+0x60` 的长度（三个 cmd 都是 10 ⇒ 21）。
  *      **任一边单独改 ⇒ 红**（这就是设计 §2.1 的"一致性载体"）。
- *   ② **I-1 汇编期拒绝**：未知 `cmd` · `cmd` 不是 type 0 · `text` 位置给数字 · 操作数个数错
- *      —— 四类都必须 `throw`，⛔ 不能"汇编出 BIN、运行期再静默 no-op"。
+ *   ② **I-1 汇编期拒绝**：未知 `cmd` · `cmd` 不是 type 0 · `text` 位置给数字 · `cmd=1` 的 dst 给数字 ·
+ *      操作数个数错 —— 都必须 `throw`，⛔ 不能"汇编出 BIN、运行期再静默 no-op"。
  *
- * ★ 有效样本 = HUD 的五条 `plugin-op`（五条都必须通过；条数也钉住，防止校验被静默跳过）。
+ * ★ 有效样本 = HUD 的七条 `plugin-op`（cmd=1 ×2 format + cmd=2 ×5 render；cmd=0 冻结但在表里 ⇒ 0 条）。
+ *   条数与分种类计数都钉住，防止校验被静默跳过。
  * ★ 只读仓库文本 / 纯函数；不读游戏 / LFS / 构建产物。
  *
  * 运行：`node --test tools/test/plugin-script-cmd-schema.test.mjs`（或 `pnpm test`）
@@ -67,30 +68,43 @@ test('★ I-2：C++ kPluginScriptCommands 与 HUD cmdSchema 逐项一致（cmd /
         assert.ok(js.some((s) => s.cmd === mirror.cmd), `JS cmdSchema 缺少 C++ 表里的 cmd=${mirror.cmd}`);
     }
 
-    // 本轮 `cmd=0` 的参数种类：前 9 个 int（含 cmd）+ 最后 1 个 str。
-    const draw = js.find((s) => s.cmd === 0);
+    // `cmd=0 draw-text-legacy`（冻结）：前 9 个 int（含 cmd）+ 最后 1 个 str。
+    const legacy = js.find((s) => s.cmd === 0);
+    assert.deepEqual(legacy.kinds, ['int', 'int', 'int', 'int', 'int', 'int', 'int', 'int', 'int', 'str']);
+    // `cmd=1 format-text`：dst 是 **str**（type 11），中间 5 个保留 int，text 是 str（type 2）。
+    const format = js.find((s) => s.cmd === 1);
+    assert.deepEqual(format.kinds, ['int', 'str', 'int', 'int', 'int', 'int', 'int', 'int', 'int', 'str']);
+    // `cmd=2 draw-text`：与 cmd0 同形（不做模板；r0/r1 必须 0 —— schema 管不到"必须 0"，只判种类）。
+    const draw = js.find((s) => s.cmd === 2);
     assert.deepEqual(draw.kinds, ['int', 'int', 'int', 'int', 'int', 'int', 'int', 'int', 'int', 'str']);
 });
 
-test('★ I-1：有效 HUD 通过，且五条 plugin-op 都真的被校验到', () => {
+test('★ I-1：有效 HUD 通过，且七条 plugin-op 都真的被校验到', () => {
     const text = fs.readFileSync(HUD_ASM, 'utf8');
     const report = validateCmdSchemas(text, HUD_ENTRY);
-    assert.equal(report.instructions, 5, `HUD 应有 5 条 plugin-op 通过 schema 校验，实际 ${report.instructions} 条`);
-    assert.equal(report.counts.get(0), 5, '五条都应是 cmd=0');
+    assert.equal(report.instructions, 7, `HUD 应有 7 条 plugin-op 通过 schema 校验，实际 ${report.instructions} 条`);
+    assert.equal(report.counts.get(1), 2, 'cmd=1 format-text 应有 2 条（第一段 / `, %d 回合后`）');
+    assert.equal(report.counts.get(2), 5, 'cmd=2 draw-text 应有 5 条（名字 ×1 + 第一段 ×1 + 第二段三分支）');
+    assert.equal(report.counts.get(0), 0, 'cmd=0 仍是冻结兼容项，但 HUD 不再使用');
 });
 
-test('★ I-1：未知 cmd / cmd 非 type0 / text 给数字 / argc 错 —— 四类都在汇编期抛', () => {
+test('★ I-1：未知 cmd / cmd 非 type0 / text 给数字 / cmd1 dst 给数字 / argc 错 —— 都在汇编期抛', () => {
     const text = fs.readFileSync(HUD_ASM, 'utf8');
     const cases = [
         {
             label: '未知 cmd',
-            source: text.replace('plugin-op 0 29 8', 'plugin-op 9 29 8'),
+            source: text.replace('plugin-op 2 29 8', 'plugin-op 9 29 8'),
             pattern: /未知 cmd=9/,
         },
         {
             label: 'cmd 不是 type 0',
-            source: text.replace('plugin-op 0 29 8', 'plugin-op (local-int 8) 29 8'),
+            source: text.replace('plugin-op 2 29 8', 'plugin-op (local-int 8) 29 8'),
             pattern: /cmd 必须是 type 0 立即数/,
+        },
+        {
+            label: 'cmd1 dst 给数字',
+            source: text.replace('plugin-op 1 (local-string 0) (local-int 8)', 'plugin-op 1 5 (local-int 8)'),
+            pattern: /第 2 个操作数要求 str/,
         },
         {
             label: 'text 位置给数字',

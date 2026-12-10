@@ -31,11 +31,11 @@ constexpr std::uint32_t kLocalPtrPoolOffset = 0x0000002Cu;            // type 12
 constexpr std::uint32_t kLocalFloatPtrPoolOffset = 0x00000030u;       // type 13：局部浮点指针池基址
 constexpr std::uint32_t kLocalStringPtrPoolOffset = 0x00000034u;      // type 14：局部串指针池基址
 
-// 文本长度上限（设计 §3.2）：超限 = 作者错误（静默 no-op，⛔ 不截断半个字符）。
+// 文本长度上限 = `kMaxPluginTextBytes`（设计 §3.2）：超限 = 作者错误（静默 no-op，⛔ 不截断半个字符）。
 // ★ 4096 = **内容长度**上限；NUL 允许落在第 4097 字节（循环多读 1 B 只判终止符）。
-constexpr std::size_t kMaxTextBytes = 4096;
+// ★ 读侧与写侧（`cmd=1` 的 `too_long`）共用同一个常量 ⇒ 写进去的串必然读得回来。
 // atoi 的扫描上限：引擎 `_atoi` 扫到 NUL；这里用文本上限兜底（防"没有 NUL 的垃圾串"跑飞）。
-constexpr std::size_t kMaxAtoiBytes = kMaxTextBytes;
+constexpr std::size_t kMaxAtoiBytes = kMaxPluginTextBytes;
 // float → int 的截断：与 x86 `cvttss2si` 一致，越界 / NaN 给 INT_MIN。
 constexpr float kIntMinAsFloat = -2147483648.0f;
 constexpr float kIntMaxExclusive = 2147483648.0f;
@@ -126,12 +126,12 @@ bool readRecordBytes(const OperandFrame& f, std::uint32_t rec, std::string* out)
         if (!readU32(f, rec, &data) || data == 0) return false;
     }
     out->clear();
-    // ★ 内容上限 4096 B：i == kMaxTextBytes 时只多读 1 B 判 NUL（NUL 落在第 4097 字节仍合法）。
-    for (std::size_t i = 0; i <= kMaxTextBytes; ++i) {
+    // ★ 内容上限 4096 B：i == kMaxPluginTextBytes 时只多读 1 B 判 NUL（NUL 落在第 4097 字节仍合法）。
+    for (std::size_t i = 0; i <= kMaxPluginTextBytes; ++i) {
         std::uint8_t b = 0;
         if (!readU8(f, static_cast<std::uint64_t>(data) + i, &b)) return false;
         if (b == 0) return true;
-        if (i == kMaxTextBytes) break;  // 4096 B 内容 + 非 NUL ⇒ 超限 = 作者错误
+        if (i == kMaxPluginTextBytes) break;  // 4096 B 内容 + 非 NUL ⇒ 超限 = 作者错误
         out->push_back(static_cast<char>(b));
     }
     return false;
@@ -145,12 +145,12 @@ bool readInlineXorBytes(const OperandFrame& f, std::uint32_t raw, std::string* o
     const std::uint64_t ea = static_cast<std::uint64_t>(f.body) + off;
     out->clear();
     // ★ 同上：内容上限 4096 B，NUL 允许在第 4097 字节（多读 1 B 只判终止符）。
-    for (std::size_t i = 0; i <= kMaxTextBytes; ++i) {
+    for (std::size_t i = 0; i <= kMaxPluginTextBytes; ++i) {
         std::uint8_t b = 0;
         if (!readU8(f, ea + i, &b)) return false;
         const std::uint8_t decoded = static_cast<std::uint8_t>(b ^ 0xFFu);
         if (decoded == 0) return true;
-        if (i == kMaxTextBytes) break;
+        if (i == kMaxPluginTextBytes) break;
         out->push_back(static_cast<char>(decoded));
     }
     return false;
@@ -605,9 +605,63 @@ TextOperand readTextOperand(const OperandFrame& f, unsigned index, TextEncoding 
     }
 }
 
+RecordOperand readRecordOperand(const OperandFrame& f, unsigned index) {
+    RecordOperand r;
+    std::uint32_t type = 0;
+    std::uint32_t raw = 0;
+    if (!readOperandSlot(f, index, &type, &raw)) return r;
+    std::uint32_t rec = 0;
+    switch (type) {
+        case 5:  // global-string：池基址 + 28*raw
+            if (!recordAddress(f, RecordPool::GlobalString, raw, &rec)) return r;
+            break;
+        case 11:  // local-string：池基址 + 28*raw
+            if (!recordAddress(f, RecordPool::LocalString, raw, &rec)) return r;
+            break;
+        case 8:  // global string-ptr：池解引用；0 = 空
+            if (!recordAddress(f, RecordPool::GlobalStringPtr, raw, &rec) || rec == 0) return r;
+            break;
+        case 14:  // local string-ptr：池解引用；0 = 空
+            if (!recordAddress(f, RecordPool::LocalStringPtr, raw, &rec) || rec == 0) return r;
+            break;
+        default:
+            return r;  // 2（内联）/ 0（立即数）/ 数字物化 / 抛异常 type ⇒ 不是记录操作数
+    }
+    r.ok = true;
+    r.type = type;
+    r.record = rec;
+    return r;
+}
+
 std::u32string decodeText(std::string_view bytes, TextEncoding encoding) {
     if (encoding == TextEncoding::Cp932) return decodeCp932Codepoints(bytes);
     return decodeUtf8Codepoints(bytes);
+}
+
+std::string encodeUtf8(const std::u32string& text) {
+    std::string out;
+    out.reserve(text.size());
+    for (const char32_t raw : text) {
+        std::uint32_t cp = static_cast<std::uint32_t>(raw);
+        // 孤立代理 / 超出 Unicode 范围 ⇒ U+FFFD（与读侧的单字级降级同一口径，⛔ 不抛、⛔ 不截断）。
+        if (cp > 0x10FFFFu || (cp >= 0xD800u && cp <= 0xDFFFu)) cp = 0xFFFDu;
+        if (cp <= 0x7Fu) {
+            out.push_back(static_cast<char>(cp));
+        } else if (cp <= 0x7FFu) {
+            out.push_back(static_cast<char>(0xC0u | (cp >> 6)));
+            out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+        } else if (cp <= 0xFFFFu) {
+            out.push_back(static_cast<char>(0xE0u | (cp >> 12)));
+            out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+            out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+        } else {
+            out.push_back(static_cast<char>(0xF0u | (cp >> 18)));
+            out.push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
+            out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+            out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+        }
+    }
+    return out;
 }
 
 std::u32string formatInt(std::int32_t value) {

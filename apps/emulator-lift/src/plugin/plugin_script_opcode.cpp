@@ -17,6 +17,7 @@
 #include "core/plugin_opcode_ea.h"             // 安装点 EA / 重填目标 / 默认 handler（唯一真源）
 #include "plugin/plugin_script_opcode_install.h"  // 表项安装器（纯函数；测试也用它）
 #include "plugin/plugin_script_operands.h"  // 通用 int / str 操作数取值器
+#include "plugin/plugin_script_format.h"    // `cmd=1`：模板 → UTF-8 → local string 记录写
 #include "core/engine_marker.h"       // Engine 单例 / 帧记录 / key
 #include "core/memory.h"
 #include "core/shims.h"
@@ -223,62 +224,16 @@ bool drawScriptText(X86& cpu, const d3d9::TextureInfo& tex, const std::u32string
 }
 
 // ---------------------------------------------------------------------------------------
-// shim 本体（`cmd` 自解析；一个指令槽用 `cmd` 分发，⛔ 不新增 opcode 号）
+// 渲染一条 `cmd=0 draw-text-legacy` / `cmd=2 draw-text` —— **唯一一套**渲染路径
+//   `legacy_template = true`  ⇒ cmd0 旧语义（**逐字节不变**）：第 8/9 操作数 = int0/int1，
+//                                type 2 的文本走 `%d` 模板（`buildTextLine`）。
+//   `legacy_template = false` ⇒ cmd2：第 8/9 操作数是保留位（调用方已校验为 0），
+//                                `line = text.text` —— ⛔ 不做模板。
+//   编码（`style` bit1）/ face（`fontFaceForStyle`）/ 布局公式（`drawScriptText`）两者逐项相同。
 // ---------------------------------------------------------------------------------------
-void shimPluginScript(X86& cpu, ShimCall& /*call*/) {
-    ++g.calls;
-    GuestMemory* mem = cpu.mem;
-    if (mem == nullptr) {
-        reportHostError(HostError::NoMemory, "shim 进入时 cpu.mem 为空");
-        return;
-    }
-    // ① Engine：派发器在 0x412841 做 `mov ecx,esi`（ecx = Engine）；单例是同一个值，作兜底。
-    std::uint32_t engine = 0;
-    if (mem->committed(kEngineSingletonGlobal, 4u)) engine = mem->rd32(kEngineSingletonGlobal);
-    if (engine == 0) engine = cpu.ecx();
-    if (engine == 0) {
-        reportHostError(HostError::NoEngine, "Engine 单例与 ecx 都读不到（ecx=%08X）", cpu.ecx());
-        return;
-    }
-    // ② 帧记录 / 脚本体 / pc / key（宿主不变量；读不到 ⇒ 一次性诊断）。
-    const plugin_text::OperandFrame frame = plugin_text::readOperandFrame(*mem, engine);
-    if (!frame.ok) {
-        reportHostError(HostError::BadFrame, "Engine=%08X 的帧现场读不到（%s）", engine,
-                        frame.why != nullptr ? frame.why : "?");
-        return;
-    }
-
-    // ③ `cmd` 固定为操作数 1、必须是 type 0（设计 §2.0；派发在解析其它参数之前确定）。
-    std::uint32_t cmd_type = 0;
-    std::uint32_t cmd_raw = 0;
-    if (!plugin_text::readOperandSlot(frame, 1, &cmd_type, &cmd_raw)) {
-        // I-4：`readOperandFrame` 已保证 `pc` 起的 12 B 已提交 ⇒ 到这里的失败只可能是宿主状态被破坏
-        // （pc / 帧记录在两次读之间变化）。这不是作者错误：报一次宿主诊断，⛔ 不静默 no-op。
-        reportHostError(HostError::BadFrame, "pc=%08X 的 cmd 槽不可读（帧记录已通过，属宿主不变量故障）", frame.pc);
-        return;
-    }
-    if (cmd_type != 0) {
-        return;  // `cmd` 不是立即数 = 损坏 BIN（汇编器不会产出）⇒ 行为不定义（设计 §2.5-3）
-    }
-    const CommandDef* def = findCommand(cmd_raw);
-    if (def == nullptr) {
-        return;  // 运行时未知 cmd = 损坏 BIN：⛔ 不承诺 no-op / S3 / pc 推进（设计 §2.5-3）
-    }
-
-    // ④ S3：进入该 cmd 的解析器后**立刻**写长度槽（早于参数解析 / 绘制失败）。
-    //    `cmd=0` ⇒ 1 + 2*10 = 21 dwords。引擎派发器 0x41346D..0x413487 按它推进 pc。
-    const std::uint64_t size_ea = static_cast<std::uint64_t>(frame.frame) + kFrameInsnSizeOffset;
-    if (size_ea > 0xFFFFFFFFull || !mem->committed(static_cast<std::uint32_t>(size_ea), 4u)) {
-        reportHostError(HostError::BadFrame, "帧记录 %u 的指令长度格（%08X）未提交", frame.cur,
-                        static_cast<std::uint32_t>(size_ea));
-        return;
-    }
-    mem->wr32(static_cast<std::uint32_t>(size_ea), 1u + 2u * def->argc);
-
-    if (def->cmd != 0u) return;  // 本轮只装 cmd=0（设计 §2.1 / §8）
-
-    // ⑤ `cmd=0`（draw-text）的 9 个参数：tex · x · y · size · color · style · int0 · int1（int）
-    //    再是 text（str）。取数失败 = 作者错误 ⇒ 静默 no-op（S3 已写）。
+void renderText(X86& cpu, const plugin_text::OperandFrame& frame, bool legacy_template) {
+    // ⑤ `tex · x · y · size · color · style · int0/int1`（操作数 2..9，全是 int）。
+    //    取数失败 = 作者错误 ⇒ 静默 no-op（S3 已由调用方写）。
     std::int32_t values[8] = {};
     for (unsigned i = 0; i < 8; ++i) {
         const plugin_text::IntOperand operand = plugin_text::readIntOperand(frame, /*index=*/2u + i);
@@ -291,8 +246,6 @@ void shimPluginScript(X86& cpu, ShimCall& /*call*/) {
     const std::int32_t size = values[3];
     const std::int32_t color = values[4];
     const std::int32_t style = values[5];
-    const std::int32_t int0 = values[6];
-    const std::int32_t int1 = values[7];
 
     // style 保留位必须 0（设计 §2.4）；非 0 ⇒ 作者错误（静默）。
     if ((static_cast<std::uint32_t>(style) & ~kStyleMask) != 0u) return;
@@ -304,18 +257,23 @@ void shimPluginScript(X86& cpu, ShimCall& /*call*/) {
     const plugin_text::TextOperand text = plugin_text::readTextOperand(frame, /*index=*/10, encoding);
     if (!text.ok) return;
 
-    // ⑥ 文本 → 一行（`%d` 按出现顺序吃 int0 / int1；`%%`；其它 `%` 原样）。参数不足 ⇒ 作者错误。
-    //   ★ 只对 type 2（内联文本）做模板；名字 / 记录（type 14/8/5/11）原样输出 —— 见 `buildTextLine`。
-    const std::int32_t args[2] = {int0, int1};
+    // ⑥ 文本 → 一行。只有 cmd0（legacy）做 `%d` 模板（`%d` 按出现顺序吃 int0 / int1；`%%`；其它 `%`
+    //   原样；参数不足 ⇒ 作者错误）；cmd2 **不做模板**（`line = text.text`，记录里的 `%d` 是字面字符）。
     std::u32string line;
-    if (!plugin_text::buildTextLine(text, args, 2, &line)) return;
+    if (legacy_template) {
+        const std::int32_t args[2] = {values[6], values[7]};
+        if (!plugin_text::buildTextLine(text, args, 2, &line)) return;
+    } else {
+        line = text.text;
+    }
 
     // ⑦ 纹理：坏槽 / 非 32bpp / 寻址失败都是作者错误 ⇒ 静默 no-op。
     std::uint32_t object = 0;
     std::uint32_t slot_object = 0;
     std::uint32_t wrapper = 0;
     if (tex_slot < 0 ||
-        !resolveTextureObject(cpu, engine, static_cast<std::uint32_t>(tex_slot), &object, &slot_object, &wrapper)) {
+        !resolveTextureObject(cpu, frame.engine, static_cast<std::uint32_t>(tex_slot), &object, &slot_object,
+                              &wrapper)) {
         return;
     }
     d3d9::TextureInfo tex;
@@ -362,6 +320,92 @@ void shimPluginScript(X86& cpu, ShimCall& /*call*/) {
         ++g.draws;
     }
     // 空文本 / 全空白：不动纹理、不 mark（S1/S2 都无副作用）。
+}
+
+// ---------------------------------------------------------------------------------------
+// shim 本体（`cmd` 自解析；一个指令槽用 `cmd` 分发，⛔ 不新增 opcode 号）
+// ---------------------------------------------------------------------------------------
+void shimPluginScript(X86& cpu, ShimCall& /*call*/) {
+    ++g.calls;
+    GuestMemory* mem = cpu.mem;
+    if (mem == nullptr) {
+        reportHostError(HostError::NoMemory, "shim 进入时 cpu.mem 为空");
+        return;
+    }
+    // ① Engine：派发器在 0x412841 做 `mov ecx,esi`（ecx = Engine）；单例是同一个值，作兜底。
+    std::uint32_t engine = 0;
+    if (mem->committed(kEngineSingletonGlobal, 4u)) engine = mem->rd32(kEngineSingletonGlobal);
+    if (engine == 0) engine = cpu.ecx();
+    if (engine == 0) {
+        reportHostError(HostError::NoEngine, "Engine 单例与 ecx 都读不到（ecx=%08X）", cpu.ecx());
+        return;
+    }
+    // ② 帧记录 / 脚本体 / pc / key（宿主不变量；读不到 ⇒ 一次性诊断）。
+    const plugin_text::OperandFrame frame = plugin_text::readOperandFrame(*mem, engine);
+    if (!frame.ok) {
+        reportHostError(HostError::BadFrame, "Engine=%08X 的帧现场读不到（%s）", engine,
+                        frame.why != nullptr ? frame.why : "?");
+        return;
+    }
+
+    // ③ `cmd` 固定为操作数 1、必须是 type 0（设计 §2.0；派发在解析其它参数之前确定）。
+    std::uint32_t cmd_type = 0;
+    std::uint32_t cmd_raw = 0;
+    if (!plugin_text::readOperandSlot(frame, 1, &cmd_type, &cmd_raw)) {
+        // I-4：`readOperandFrame` 已保证 `pc` 起的 12 B 已提交 ⇒ 到这里的失败只可能是宿主状态被破坏
+        // （pc / 帧记录在两次读之间变化）。这不是作者错误：报一次宿主诊断，⛔ 不静默 no-op。
+        reportHostError(HostError::BadFrame, "pc=%08X 的 cmd 槽不可读（帧记录已通过，属宿主不变量故障）", frame.pc);
+        return;
+    }
+    if (cmd_type != 0) {
+        return;  // `cmd` 不是立即数 = 损坏 BIN（汇编器不会产出）⇒ 行为不定义（设计 §2.5-3）
+    }
+    const CommandDef* def = findCommand(cmd_raw);
+    if (def == nullptr) {
+        return;  // 运行时未知 cmd = 损坏 BIN：⛔ 不承诺 no-op / S3 / pc 推进（设计 §2.5-3）
+    }
+
+    // ④ S3：进入该 cmd 的解析器后**立刻**写长度槽（早于参数解析 / 绘制失败）。
+    //    三个 cmd 的 `argc` 都是 10 ⇒ 1 + 2*10 = 21 dwords。引擎派发器 0x41346D..0x413487 按它推进 pc。
+    const std::uint64_t size_ea = static_cast<std::uint64_t>(frame.frame) + kFrameInsnSizeOffset;
+    if (size_ea > 0xFFFFFFFFull || !mem->committed(static_cast<std::uint32_t>(size_ea), 4u)) {
+        reportHostError(HostError::BadFrame, "帧记录 %u 的指令长度格（%08X）未提交", frame.cur,
+                        static_cast<std::uint32_t>(size_ea));
+        return;
+    }
+    mem->wr32(static_cast<std::uint32_t>(size_ea), 1u + 2u * def->argc);
+
+    // ⑤ 按 `cmd` 分发（S3 已在上面写；三个 cmd 的长度都是 21 dwords）。
+    if (def->cmd == kPluginCmdFormat) {
+        // `cmd=1 format-text`：保留位 r0..r4（操作数 5..9）必须 0；`%d` 参数 = int0/int1（操作数 3/4）。
+        // 取数失败 / 保留位非 0 = 作者错误 ⇒ 静默 no-op。
+        for (unsigned i = 5; i <= 9; ++i) {
+            const plugin_text::IntOperand r = plugin_text::readIntOperand(frame, i);
+            if (!r.ok || r.value != 0) return;
+        }
+        const plugin_text::IntOperand int0 = plugin_text::readIntOperand(frame, /*index=*/3u);
+        const plugin_text::IntOperand int1 = plugin_text::readIntOperand(frame, /*index=*/4u);
+        if (!int0.ok || !int1.ok) return;
+        if (cpu.heap == nullptr) {
+            // `cpu.heap` 空 = 宿主状态故障（不是作者错误）：报一次、不写（设计 §3.4 / §6 S4）。
+            reportHostError(HostError::NoMemory, "cpu.heap 为空，cmd=1 format-text 无法写 local string 记录");
+            return;
+        }
+        const std::int32_t args[2] = {int0.value, int1.value};
+        (void)plugin_text::formatTextToRecord(frame, args, 2, *mem, *cpu.heap);
+        return;
+    }
+    if (def->cmd == kPluginCmdDraw) {
+        // `cmd=2 draw-text`：第 8/9 操作数（r0/r1）是保留位，必须 0；非 0 = 作者错误 ⇒ 静默 no-op。
+        for (unsigned i = 0; i < 2; ++i) {
+            const plugin_text::IntOperand r = plugin_text::readIntOperand(frame, /*index=*/8u + i);
+            if (!r.ok || r.value != 0) return;
+        }
+        renderText(cpu, frame, /*legacy_template=*/false);
+        return;
+    }
+    // `cmd=0 draw-text-legacy`：**逐字节冻结**的旧路径（含 `%d` 模板）。
+    renderText(cpu, frame, /*legacy_template=*/true);
 }
 
 }  // namespace

@@ -845,11 +845,25 @@ add_test(NAME codepage COMMAND lift-codepage)
 
 # ---- pure：`0x3F2` 桥接的**通用操作数取值器**（设计 utf8-text-bridge-design.md §3）----
 # 判据见 tests/plugin_script_text.cpp 的头注释：int 池编码（DEC 公式）/ int 表 type 0/1/3/9/0x8003、
-# 28 B 记录与 type 14 名字行、4096 B 上限、UTF-8 / CP932 坏字节的"照画"降级、全角数字 + `%d` 模板。
+# 28 B 记录与 type 14 名字行、4096 B 上限、UTF-8 / CP932 坏字节的"照画"降级、全角数字 + `%d` 模板、
+# `readRecordOperand`（只取记录地址）/ `encodeUtf8`（写侧，孤立代理 ⇒ U+FFFD）。
 # 夹具 = 假 Engine + 假池 + 假指令（全部合成）；⛔ 不读游戏 / LFS ⇒ 顶层无条件注册 = pure 档。
 add_executable(lift-plugin-script-text tests/plugin_script_text.cpp src/plugin/plugin_script_operands.cpp)
 target_link_libraries(lift-plugin-script-text PRIVATE core)
 add_test(NAME plugin-script-text COMMAND lift-plugin-script-text)
+
+# ---- pure：`0x3F2 cmd=1 format-text`（设计 utf8-text-bridge-design.md §2.3 / §3 / §6 S4）----
+# 判据见 tests/plugin_script_format.cpp 的头注释：模板 → UTF-8 → local string 记录（内联 / 不分配 /
+# grow / 第二次 grow / 不缩容）+ 六类失败（bad_target / bad_op / too_long / bad_record / out_of_memory）
+# 都保证记录 24 B 与 `bytesInUse()` 前后不变。
+# 夹具 = 假 Engine + 假帧 + local string 池 + 真 `GuestHeap`（≥64 KiB）；⛔ 不读游戏 / LFS
+# ⇒ 顶层无条件注册 = pure 档（AGENTS §12.4）。
+add_executable(lift-plugin-script-format tests/plugin_script_format.cpp
+               src/plugin/plugin_script_format.cpp
+               src/plugin/plugin_script_operands.cpp
+               src/ui/guest_string.cpp)
+target_link_libraries(lift-plugin-script-format PRIVATE core)
+add_test(NAME plugin-script-format COMMAND lift-plugin-script-format)
 
 # ---- pure：`0x3F2` 的 handler 表项**安装器**（设计 `.tmp/plugin-profile/design-opcode-probe.md` §4.2）----
 # 判据：桩未发号 ⇒ NoStub / 首次安装 old==默认 handler 且回读==桩 EA / 再调幂等（wrote==false）/

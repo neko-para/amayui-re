@@ -37,6 +37,10 @@ namespace plugin_text {
 //   0 ⇒ UTF-8、1 ⇒ CP932。⛔ 宿主不嗅探字节（用户 2026-12-08 口径：编码是作者的合同）。
 enum class TextEncoding : std::uint8_t { Utf8 = 0, Cp932 = 1 };
 
+// 文本**编码后**的字节上限（读侧 4096 B 内容上限的同一条：设计 §3.2 / §3.4）。
+// 写侧（`cmd=1 format-text`）的 `too_long` 与读侧的 `ok=false` 共用这一个数 ⇒ 写进去的串一定读得回来。
+inline constexpr std::size_t kMaxPluginTextBytes = 4096;
+
 // 一条脚本指令的取数现场（只读快照；池指针仍然**每次现读**，不在这里缓存）。
 struct OperandFrame {
     const GuestMemory* mem = nullptr;
@@ -74,6 +78,18 @@ struct TextOperand {
 // 1/4/10 是 float 物化（`%lf`，6 位小数）；7/13/0x8003/5/9/B 等 ⇒ false。
 TextOperand readTextOperand(const OperandFrame& f, unsigned index, TextEncoding encoding);
 
+// 记录操作数**只取记录地址**（⛔ 不解码文本；编码是调用方的事）：
+//   type 5（global-string）/ 11（local-string）= 池基址 + 28*raw；type 8 / 14 = 指针池解引用、
+//   `rec == 0` 算失败。type 2（内联）/ 0（立即数）/ 数字物化 / 抛异常 type ⇒ `ok = false`。
+// ★ 复用 `recordAddress()`（⛔ 不复制寻址知识）；"只接受哪种 type" 的政策留在调用方
+//   （`cmd=1` 只接受 11，见 `plugin/plugin_script_format.h`）。
+struct RecordOperand {
+    bool ok = false;
+    std::uint32_t type = 0;    // 原始操作数 type（5 / 11 / 8 / 14）
+    std::uint32_t record = 0;  // 28 B 记录地址
+};
+RecordOperand readRecordOperand(const OperandFrame& f, unsigned index);
+
 // 把文本操作数变成一行：**只有 type 2（内联文本）做 `%d` 模板替换**；type 5/11/8/14 是记录 / 名字，
 // 原样输出 —— CP932 名字里的 `%d` 是字符，不是模板（设计 §3.3 / §7）。false = 模板参数不足（作者错误）。
 bool buildTextLine(const TextOperand& text, const std::int32_t* args, std::size_t arg_count, std::u32string* out);
@@ -81,6 +97,11 @@ bool buildTextLine(const TextOperand& text, const std::int32_t* args, std::size_
 // ---- 纯函数（无 guest 内存；CTest 直接驱动）----
 // 编码 → 码位。坏字节 / 坏序列按设计 §3.4 的**单字级降级**处理（U+FFFD / 跳 1 B，⛔ 不整行失败）。
 std::u32string decodeText(std::string_view bytes, TextEncoding encoding);
+
+// 码位 → **UTF-8**（设计 §3.2 的写侧；`cmd=1` 的记录编码）。孤立代理 / > U+10FFFF ⇒ U+FFFD
+// （⛔ 不抛、⛔ 不截断半个字符）。与 `decodeText(…, Utf8)` 成对：解码器产出的合法码位满足
+// `decodeText(encodeUtf8(s), Utf8) == s`（全角数字 / BMP / 非 BMP 都逐码位往返）。
+std::string encodeUtf8(const std::u32string& text);
 
 // 数字物化（设计 §3.3）：十进制；int 按 int32、float 按 `%lf`；数字 → U+FF10..19、负号 → U+FF0D，
 // `.` 与指数符号原样。⛔ 不覆盖 `0x193` 的 `A-Z/a-z/+/#` 加宽（本桥接只产出数字与负号）。

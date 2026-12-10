@@ -5,7 +5,10 @@
 //       → 引擎 handler 表 `Engine + 0xA509C + 4*0x3F2` 被换成 `addRuntime` 发号的桩 EA
 //       → AOT trampoline 把它当普通 shim 调进来（本模块提供 shim 本体 + 一次性安装入口）
 //       → 本模块按 `cmd` 自己解析该命令的参数（`plugin/plugin_script_operands.*`）
-//       → `cmd=0`（draw-text）用宿主 `FontEngine` 把文本**直接写进引擎纹理槽的像素**
+//       → `cmd=0 draw-text-legacy` **冻结**（旧语义逐字节不变；HUD 不再使用）
+//       → `cmd=1 format-text` 模板 + UTF-8 → 写本帧 local string 记录（**不碰纹理**；
+//         `plugin/plugin_script_format.*`）
+//       → `cmd=2 draw-text` 用宿主 `FontEngine` 把文本**直接写进引擎纹理槽的像素**（不做模板）
 //       → 脚本用 `0x1FB` 提交上屏。
 //
 // ★ 表项**什么时候**被写（2026-12-09 用户裁决；设计 `.tmp/plugin-profile/design-opcode-probe.md`）：
@@ -17,8 +20,10 @@
 //
 // ★ 本模块不依赖 `aot/`：只依赖 `core` / `host` / `win32-obj`。`extern "C"` 入口给生成物直接 call。
 //
-// ★ 副作用只有四项（设计 §6 S0–S3）：handler 表项 · 纹理像素 · 纹理内容版本（写过 ≥1 像素才降级）·
-//   指令长度槽。⛔ 不碰引擎 `Font` / DC / 字形缓存 / scratch / 绘制项 / 纹理锁。
+// ★ 副作用只有五项（设计 §6 S0–S4）：handler 表项 · 纹理像素 · 纹理内容版本（写过 ≥1 像素才降级）·
+//   指令长度槽 · **本帧 local string 记录**（S4，仅 `cmd=1`：`_Ptr/_Mysize/_Myres` + 文本字节 + NUL；
+//   grow 时同一 guest 堆 alloc/free）。⛔ 不碰引擎 `Font` / DC / 字形缓存 / scratch / 绘制项 / 纹理锁；
+//   ⛔ `cmd=1` 连纹理 / 像素 / 字体都不碰。
 #pragma once
 
 #include <cstdint>
@@ -52,17 +57,33 @@ inline constexpr FontFace fontFaceForStyle(std::uint32_t style, bool std_availab
     return std_available ? FontFace::Std : FontFace::Host;
 }
 
-// `0x3F2` 的 **cmd 表**（设计 §2.1 的"本轮静态表 = 只装 cmd=0"）。`argc` **含 cmd 本身**；
+// `0x3F2` 的 **cmd 表**（设计 §2.1：三个 cmd，`argc` 全 10）。`argc` **含 cmd 本身**；
 // 长度 = `1 + 2*argc` dwords（4 B opcode + 8 B/操作数）。handler 必须与汇编器
 // （`tools/plugin-bins.mjs` 的 `cmd → argc / 参数种类` 表）**逐项一致**：本表是它的镜像，⛔ 不另立真源。
+//
+//   cmd=0 `draw-text-legacy`：**逐字节冻结**（含 `%d` 模板）；旧 HUD.BIN 仍可用，新 BIN 不再使用。
+//   cmd=1 `format-text`     ：`dst:str`(type 11) · int0 · int1 · r0..r4(必须 0) · `text:str`(type 2)。
+//   cmd=2 `draw-text`       ：tex · x · y · size · color · style · r0/r1(必须 0) · `text:str`（**不做模板**）。
+// ★ 三个 cmd 都用满 10 个参数 ⇒ 不需要 per-cmd argc（`OpcodeDef.argc` 保持 10）。
+inline constexpr std::uint32_t kPluginCmdLegacy = 0u;  // cmd=0 draw-text-legacy（冻结）
+inline constexpr std::uint32_t kPluginCmdFormat = 1u;  // cmd=1 format-text
+inline constexpr std::uint32_t kPluginCmdDraw = 2u;    // cmd=2 draw-text
+
 struct PluginScriptCommand {
     std::uint32_t cmd;
     std::uint32_t argc;  // 含 cmd
     const char* name;
 };
 inline constexpr PluginScriptCommand kPluginScriptCommands[] = {
-    {0u, 10u, "draw-text"},
+    {0u, 10u, "draw-text-legacy"},  // = kPluginCmdLegacy
+    {1u, 10u, "format-text"},       // = kPluginCmdFormat
+    {2u, 10u, "draw-text"},         // = kPluginCmdDraw
 };
+// 表里的字面量必须是 `readCppCommands()`（tools/test/plugin-script-cmd-schema.test.mjs）能解析的
+// `{<数字>u, …}` 形状；这三个 static_assert 把"数字 = 常量"钉在同一份真源上。
+static_assert(kPluginScriptCommands[0].cmd == kPluginCmdLegacy);
+static_assert(kPluginScriptCommands[1].cmd == kPluginCmdFormat);
+static_assert(kPluginScriptCommands[2].cmd == kPluginCmdDraw);
 
 // 在 `ShimRegistry::bind(...)` **之后**登记一次（`addRuntime` 需要桩页已经发号）。
 // 幂等：重复调用只保留第一次的桩 EA。⛔ 桩 EA 不写字面量（AGENTS §12.8 第 2 条）。

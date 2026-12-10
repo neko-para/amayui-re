@@ -27,8 +27,9 @@
  *   形状 `[{ cmd, argc, kinds, name? }]`，`argc` 含 `cmd` 本身，`kinds[i]` ∈ `'int' | 'str'`。
  *   `buildOne()` 在 `assemble()` **之前**逐条校验使用该 opcode 的指令：`cmd` 必须是 `type 0` 立即数、
  *   值必须在表里、操作数个数 = `argc`、其余每个操作数的种类必须与 `kinds` 一致；**不符 ⇒ throw、不生成 BIN**
- *   （⛔ 不是运行期 no-op）。`argc` 与 `OpcodeDef.argc` 必须相同 —— 本轮汇编器只有固定 `argc`，
- *   per-cmd 不同 `argc` 是将来能力（设计 §2.1）；`cmd → argc / 种类` 的 handler 侧镜像由
+ *   （⛔ 不是运行期 no-op）。`argc` 与 `OpcodeDef.argc` 必须相同 —— 本轮汇编器只有固定 `argc`；
+ *   HUD 的 `0x3F2` 三个 cmd（0/1/2）都用满 10 个参数 ⇒ 不需要 per-cmd argc（per-cmd 不同 `argc` 仍是将来能力）。
+ *   `cmd → argc / 种类` 的 handler 侧镜像由
  *   `tools/test/plugin-script-cmd-schema.test.mjs` 与 C++ 表逐项比对。
  *
  * ★ ⛔ 产物不入库（`apps/emulator-lift/scripts/plugins/bins/` 已 gitignore）。`--check` 只核对在场产物与源一致（发布前置用）。
@@ -91,8 +92,10 @@ export const BINS = [
         out: 'HUD.BIN',
         name: 'HUD.BIN',
         // ★ 桥接：`0x3F2 plugin-op`（`docs/03-emulator/utf8-text-bridge-design.md` §2）。
-        //   本轮只登记 `cmd=0`（10 参数 = cmd/tex/x/y/size/color/style/int0/int1/text）；
-        //   `cmd=1` 是设计草案、**不装**（`OpcodeDef.argc` 是固定值，per-cmd 表是将来才做的能力）。
+        //   三个 cmd 的 `argc` **全是 10**（`OpcodeDef.argc` 固定 10 ⇒ 不需要 per-cmd argc）：
+        //     cmd=0 `draw-text-legacy`（逐字节冻结，旧 BIN 兼容；HUD 不再使用）
+        //     cmd=1 `format-text`（模板 + UTF-8 写 local string 记录；不碰纹理）
+        //     cmd=2 `draw-text`（纯渲染，不做模板）
         //   `cmdSchema` = 汇编期静态真源（I-1）：未知 cmd / cmd 非 type 0 / 个数 / 种类不符都 **在汇编期 throw**。
         extraOpcodes: [
             {
@@ -103,8 +106,22 @@ export const BINS = [
                     {
                         cmd: 0,
                         argc: 10,
-                        name: 'draw-text',
+                        name: 'draw-text-legacy',
                         // cmd · tex · x · y · size · color · style · int0 · int1 = int；text = str
+                        kinds: ['int', 'int', 'int', 'int', 'int', 'int', 'int', 'int', 'int', 'str'],
+                    },
+                    {
+                        cmd: 1,
+                        argc: 10,
+                        name: 'format-text',
+                        // cmd:int · dst:str(type 11) · int0/int1:int · r0..r4:int(必须 0) · text:str(type 2)
+                        kinds: ['int', 'str', 'int', 'int', 'int', 'int', 'int', 'int', 'int', 'str'],
+                    },
+                    {
+                        cmd: 2,
+                        argc: 10,
+                        name: 'draw-text',
+                        // cmd · tex · x · y · size · color · style · r0 · r1 = int（r0/r1 必须 0）；text = str
                         kinds: ['int', 'int', 'int', 'int', 'int', 'int', 'int', 'int', 'int', 'str'],
                     },
                 ],
@@ -303,6 +320,11 @@ export function validateCmdSchemas(text, entry) {
     const counts = new Map();
     let instructions = 0;
     if (groups.length === 0) return { instructions, counts };
+    // ★ 已登记但**本条源里没出现**的 cmd 也留 0：这样调用方能直接断言
+    //   `counts.get(<冻结 cmd>) === 0`（cmd=0 仍在表里 = 兼容，但 HUD 不再用它）。
+    for (const group of groups) {
+        for (const cmd of group.byCmd.keys()) counts.set(cmd, 0);
+    }
 
     let lineNo = 0;
     let inBlock = false;

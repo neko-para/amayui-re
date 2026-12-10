@@ -255,10 +255,11 @@ add_library(plugin STATIC
     plugin/plugin_patch_index.cpp
     plugin/plugin_search.cpp
     plugin/plugin_index.cpp
-    # 注入引擎脚本派发表的 opcode 业务层（0x3F2 / 操作数取值器 / 表项安装器）。
+    # 注入引擎脚本派发表的 opcode 业务层（0x3F2 / 操作数取值器 / 表项安装器 / cmd=1 格式化）。
     # ★ POC 私有 opcode（块边界探针那条路）已于 2026-12-09 删除（测试用、无消费者；见 `core/plugin_opcode_ea.h` 头注）。
     plugin/plugin_script_opcode_install.cpp
     plugin/plugin_script_operands.cpp
+    plugin/plugin_script_format.cpp
     plugin/plugin_script_opcode.cpp)
 target_include_directories(plugin PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(plugin PUBLIC ui win32-obj core host)
