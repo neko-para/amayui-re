@@ -102,6 +102,30 @@ agent 做复现时仍按上文把需要的存档**复制**到本次私有的 `--
 - 行中心的 y（页内）：`{0:91, 1:150, 2:209, 3:269, 4:328, 5:388, 6:447, 7:507, 8:567, 9:626}`，
   x = 300（列表行）。读数与出处：`apps/emulator-lift/scripts/plugins/lib/save.js` 头注释。
 
+## 同步工具（`pnpm tools saves …`）
+
+**方向必须显式给一个**，方向本身就是写意图（没有单独的 `--write`）：
+
+```bash
+node tools/saves-sync.mjs --to-appdata --dry-run --verbose   # saves/ → <repo>/.appdata 的 SAVE/
+node tools/saves-sync.mjs --to-saves   --dry-run              # .appdata 的 SAVE/ → saves/
+```
+
+- `--appdata <dir>`（缺省 `<repo>/.appdata`）指的是 **`%AppData%` 这一层**，**不是** `SAVE/` 本身；
+  `--saves <dir>`（缺省 `<repo>/saves`）。每次都会打印**解析后的绝对路径**。
+- **白名单一条**（整名、大小写敏感）：`/^(?:SAVE\.DAT|RT\.DAT|SAVE[0-9]{2}\.(?:DAT|STH))$/`
+  ⇒ `SAVE980*` 这类三位自动 / 快速档、`SAVE.BAK`、`RT.BAK`、`README.md`、`$$SAVE.DAT`、小写名一律不同步。
+  目标侧多出的文件**永不删**（不 prune）：`saves/` 是复现素材，appdata 侧还混着自动档。
+- **mtime 守卫**（逐同名文件、容差 2 s）：字节相同 ⇒ 不写、不碰 mtime；源新 > 2 s ⇒ 复制并回写源 mtime；
+  `|Δt| ≤ 2 s` 且内容不同 / 源旧 > 2 s ⇒ **跳过 + 警告 + exit 1**，确认后才用 `--force` 覆盖。
+  已知退化：clone / LFS 检出会把 mtime 变成检出时刻 ⇒ 那一侧的 mtime 判据**无信息**，先 `--dry-run` 看内容差异。
+- **成对**：槽入选 = 源侧有 `SAVE<NN>.DAT`；源缺 `.STH` 默认整槽跳过（`--force` 才只拷 `.DAT`）；
+  源只有 `.STH` 没有 `.DAT` ⇒ 永不拷（`--force` 也不）；目标缺 `.STH` 不阻止补齐。
+- `--dry-run` **零写入**，决策类退出码与真跑一致 ⇒ 动真实目录前先看它；目标 `SAVE/` 缺失要显式 `--mkdir`。
+- `--to-saves` 写的是**工作树**：拷完要**用户显式** `git add saves/…`（工具不会 add、也不会 commit）。
+- LFS 指针（未 smudge，内容以 `version https://git-lfs` 开头且很小）⇒ 警告 + exit 1，**不把它当存档拷**。
+- 退出码：`0` 全部到位 / 已是同一份；`1` 有跳过或警告；`2` 拒绝开始（用法错 / 层级错 / 目标目录缺 / 在途名 / 游戏在跑且未 `--force`）。
+
 ## 怎么查
 
 - 存档二进制结构（头 / 字段 / 与引擎的交互）：`docs/03-emulator/save-format.md`。
