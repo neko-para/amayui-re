@@ -283,8 +283,8 @@ lift_enable_warnings(plugin)
 # =====================================================================================
 # `aot`：AOT 执行臂（aot_run / aot_host / aot_feeder / aot_winmm / host_hook / lift_abi /
 # exec_fpu / exec_string / fpu_bridge / 诊断）。
-# ★ `aot_dispatch.cpp` / `call_diag.cpp` **不在**这里：4 个 dispatch 测试各自编它们（各自的
-#   `lift_table.inc`）；产品 DLL 把它们直接列进源。否则会重复定义 / 两份派发表。
+# ★ `aot_dispatch.cpp` **不在**这里：dispatch 测试各自编它们（各自的 `lift_table.inc`）；
+#   产品 DLL 把它直接列进源。否则会重复定义 / 两份派发表。
 # =====================================================================================
 add_library(aot STATIC
     aot/aot_run.cpp
@@ -374,10 +374,10 @@ lift_enable_warnings(amayui-runtime)
 
 # =====================================================================================
 # `amayui-core`（SHARED）：唯一一份 AOT LTO 的落点（S1b 起 target / 产物名 = `amayui-core`）。
-# 组成 = part obj（IR）+ aot_dispatch + call_diag + WHOLE_ARCHIVE entry + amayui-runtime。
+# 组成 = part obj（IR）+ aot_dispatch + WHOLE_ARCHIVE entry + amayui-runtime。
 # 导出面 = `entry` 的 `runApp` + 配置 API；两个壳从 import lib 只导入这些符号。
 # =====================================================================================
-set(LIFT_AOT_PRODUCT_SOURCES aot/aot_dispatch.cpp aot/call_diag.cpp)
+set(LIFT_AOT_PRODUCT_SOURCES aot/aot_dispatch.cpp)
 if(LIFT_AOT_OBJS)
     add_library(amayui-core SHARED ${LIFT_AOT_OBJS} ${LIFT_AOT_PRODUCT_SOURCES})
     # ★ 2026-12-04（A 部分实测）：`EXTERNAL_OBJECT` 的 `.obj` 不会自动进 Ninja 图（见

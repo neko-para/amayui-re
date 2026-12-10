@@ -1558,10 +1558,12 @@ int global `0xb1b6` → `|0x10` → 写回（`BATTLE_HELP_GLOBAL_ID` / `BATTLE_H
 - **参数**：`code` 是 `0..255` 的整数（越界 / 非有限 / 非整数 ⇒ TypeError；比 `finish` 的"有限数字"
   更窄 —— 它是 verdict）；`reason` 可省略，进 `detail` 与一行 stderr（`[plugin <name>] exit: <reason>`）。
 - **门**：与 `quit` 相同（`runSideAllowed`：Run 回调 / task continuation / tick handler）；render 里 TypeError。
-- **不写 guest**：不改寄存器 / 内存 / shim 返回值，只在块边界让宿主不再派发下一块（控制面，不是 guest 语义）。
-- **优先级**（块顶检查顺序固定；块内 shim 置停在返回后**立即** break，不回块顶）：
-  控制层 `serve()` 先 → plugin `exit` / `quit` → `--time-limit` → 关窗 / 控制层 stop → `--until` /
-  `--max-insns`；**块内** guest `ExitProcess` / `--max-frames` 仍先 break。`--user-run` 不参与、也不拦 `exit`。
+- **不写 guest**：不改寄存器 / 内存 / shim 返回值，只在 **Present 观察点**让宿主不再派发下一块（控制面，不是 guest 语义）。
+- **优先级**（Present 闸门内的检查顺序固定；块内 shim 置停在返回后**立即** break，不回块顶）：
+  控制层 `serve()` 先 → plugin `exit` / `quit` → `--time-limit` → 音频 feeder 失败 → winmm 失败 →
+  关窗 / 控制层 stop；`--until` / `--max-insns`（**dev 档**）仍在块边界。
+  **块内** guest `ExitProcess` / `--max-frames` 仍先 break。`--user-run` 不参与、也不拦 `exit`。
+  ⚠ **既不 Present 也不读消息的 guest 循环没有观察点**（设计 §3.5）⇒ 其中的 `quit` / `exit` 永远等不到。
 - **指纹不可比**：停点提前 ⇒ `insns` / `frames` / `stop @ EA` / `table` / arena 都会变；指纹只在
   **同一停点判据**下逐位可比（`AGENTS.md §12.6`）。⛔ 不要把 "plugin-exit 的 run" 去 diff "time-limit 的 run"
   并当成语义回归。

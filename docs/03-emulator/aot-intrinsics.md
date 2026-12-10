@@ -116,16 +116,19 @@ out/amayui-cli --present window --present-hidden --game-dir ../../links/install 
 
 ## 7. 附录：候选普查（2026-11-25，历史口径）
 
-> ⚠ **本节是 2026-11-25 的测量记录，机制背景是 gate 时代**。阅读时注意三处已失效：
+> ⚠ **本节是 2026-11-25 的测量记录，机制背景是 gate 时代**。阅读时注意四处已失效：
 > ① `intrinsics: fast+decline` 是**当时的闸门计数器**（2026-12-09 随 gate/do 删除，无法再对账）；
 > ② 「契约测试 `lift-intrinsics`」与 `tests/ir/intrinsics_roots.txt` 已随夹具删除；
-> ③ §7.3 的 `--no-s7` 诊断构建仍可复跑，但它只用于**调用数普查**，与内建开关无关。
+> ③ §7.3 的 `--no-s7` 诊断构建仍可复跑，但它只用于**调用数普查**，与内建开关无关；
+> ④ **`call_diag` / `LIFT_CALL_DIAG` 已于 2026-12-10 整体删除**（临时诊断；边界纯度只留 guest 路由 +
+>    profile）⇒ 本节的 `call-diag:` 读数只能作为**历史读数**引用，⛔ 不要按 §7.5 的命令复跑它。
 > 需求单 `REQ-01M86VSP8CXH998HTJTD50MEGC`（内建普查的测量前置 M1–M4）·
 > 读数：win32 / `dc65c8f` / RelWithDebInfo / shape `split8-O2-lto-abi` / 2026-11-25 03:30–05:10
 > （§7.1–7.2 派发口径 03:30–05:00；§7.4 的 `--no-s7` 诊断构建 04:40–05:10）·
 > 原始日志与复现命令：`.tmp/reveq/REQ-01M86VSP8CXH998HTJTD50MEGC/`（report.md / report-nos7.md / run.ps1 / logs/）
 
-诊断：`src/aot/call_diag.*`（`LIFT_CALL_DIAG=1`）。缺省档的精确代价：**零输出、零表查找**，每派发一次
+诊断：`src/aot/call_diag.*`（`LIFT_CALL_DIAG=1`）—— **已于 2026-12-10 删除**，下面这一段的代价 / 候选表
+是**当时的**口径。当时缺省档的精确代价：**零输出、零表查找**，每派发一次
 `call_diag_on && active()`、每次 `lookupUncounted` 一次 `on() && active()`；两级都短路在**普通全局 bool**
 （`g_on_state`）上 ⇒ 缺省不碰 TLS、不碰 `g_cur`。候选表 = 评测单点名的 8 个
 （`_memcpy_0` / `_memset` / `__ftol2_sse` / `_sprintf_s` / `_strncpy_s` / `_strcpy_s` / `_rand` / `_memcmp`）
@@ -217,6 +220,7 @@ $objs += 'CMakeFiles\emulator-lift-aot.dir\src\aot\aot_main.cpp.obj',
          'CMakeFiles\emulator-lift-aot.dir\src\aot\aot_run.cpp.obj',
          'CMakeFiles\emulator-lift-aot.dir\src\aot\call_diag.cpp.obj'
          # ⚠ `memcpy_diag.cpp.obj` 已于 2026-12-10 随诊断源码删除；这条链接行不再带它。
+         # ⚠ `call_diag.cpp.obj` 也于 2026-12-10 随诊断源码删除 ⇒ 这一行是**历史命令**，复跑要去掉它。
 $libs = 'emulator-lift-runtime.lib', 'vcpkg_installed\x64-windows\lib\SDL3.lib',
         'vcpkg_installed\x64-windows\lib\Zydis.lib', 'vcpkg_installed\x64-windows\lib\Zycore.lib',
         'third_party\berkeley-softfloat\berkeley-softfloat.lib', 'shell32.lib', 'd3dcompiler.lib',
@@ -265,11 +269,15 @@ Copy-Item "$APP\out\*.dll" $D -Force      # 8 个宿主 DLL（诊断 exe 不在 
 
 **口径 nit（读 §7 时一起看）**：① `frames` **不作可比项 / 不当指纹**（墙钟驱动，实测 603/613/617/619）；
 ② `call_diag` 的 `host=` 腿在全部 11 份日志里 **0 次**（`_memcpy` 的 2.67 M 全是直呼、不经过 `lift_dyn`）
-⇒ `calls = 派发 + host` 的第二项没有读数支撑，保留它只是为了"万一某候选的调用方走间接 call"时不静默漏计；
+⇒ `calls = 派发 + host` 的第二项没有读数支撑，保留它只是为了"万一某候选的调用方走间接 call"时不静默漏计
+（**该诊断已于 2026-12-10 删除**，本条只是历史口径）；
 ③ 本诊断的窗口计数是 `thread_local`（只属于开窗的主线程）⇒ 只保证 `--audio off`；audio 非 off + opt-in 时
 `aot_run.cpp` 打**一行** stderr 说明读数不可信。
 
 ### 7.5 怎么复跑
+
+> ⛔ **已失效（2026-12-10）**：`LIFT_CALL_DIAG` / `LIFT_CALL_DIAG_WINDOW` 与 `src/aot/call_diag.*` 已整体删除，
+> 下面这段只在"回滚到删它之前"的历史树上可复跑。保留它是因为 §7 的读数需要一条可复核的出处。
 
 ```powershell
 cd apps/emulator-lift

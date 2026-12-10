@@ -975,7 +975,7 @@ int main() {
     //     `exitCodeForRun` ⇒ 2 / 0。这四个符号**全部在 `interp/machine.h`**（解释器，批次 4 整体删）
     //     ⇒ 本文件不能再 include 它。
     //   ★ 没有搬成 AOT 版：纯判据要调 `aotStopOk`，它拉进 `aot_run.cpp` → `aot_host.cpp` →
-    //     `aot_dispatch.cpp` / `call_diag.cpp`（那两份要各自的生成表 `lift_table.inc`）⇒ 为了
+    //     `aot_dispatch.cpp`（那份要自己的生成表 `lift_table.inc`）⇒ 为了
     //     一条映射级断言在一个机制夹具里造一棵 AOT 生成树，成本与判据不成比例。
     //   ⇒ 覆盖缺口登记在交付报告（`stop_kind` 的**置位面**仍由上面的 COM trap 用例逐字段钉住；
     //     `HostStopKind → AotStop` 的映射只在 AOT run loop 里被消费）。

@@ -154,6 +154,18 @@ add_test(NAME lift-aot-ir-target-attrs
                  --ir-target-features "${LIFT_AOT_IR_TARGET_FEATURES}")
 
 # =====================================================================================
+# ★ AOT 形状守卫 ③：**固定 EA 的宿主钩子注入**（顶层无条件 ⇒ `pure` 档）。
+#   判据在**被测二进制** `emulator-lift-gen --verify-host-hook`：`bb_4BA718` 块里恰好一条
+#   `call void @lift_host_hook(i32 0`（recovery）、`bb_4BAA33` 块里恰好一条 `... (i32 1`（skip-logo），
+#   全树合计 == 2；id 顺序 = `core/aot_hook_ea.h` 的 `kHostHookEas`。
+#   为什么这是判据（⛔ 不是风格检查）：注入丢失 ⇒ boot 弹 MessageBoxA **挂住**（recovery）或
+#   `--skip-logo` **静默不生效**；生成器退出码仍是 0，运行期没有早期症状。
+#   没有 `.ll` 产物（缺 clang / 执行源 / closure.txt）时 `--verify-host-hook` 自己 skip（exit 0，不红）。
+# =====================================================================================
+add_test(NAME lift-gen-host-hook
+         COMMAND emulator-lift-gen --verify-host-hook "${LIFT_AOT_DIR}")
+
+# =====================================================================================
 # 测试（`LIFT_BUILD_TESTS`，默认 ON；`-DLIFT_BUILD_TESTS=OFF` ⇒ 只构建产品二进制）
 # ★ 开关只包**测试 target 与 `add_test`**：产品二进制 `amayui-cli`（+ 构建期工具
 #   `emulator-lift-gen` / `-closure`）与依赖库 `lift-pl-mpeg` 在 `src/`（OFF 时照样能编）。
@@ -1558,7 +1570,7 @@ if(LIFT_IR_CLANG AND EXISTS "${LIFT_GEN_AGE_EXE}")
         COMMENT "lift-s7-structured: lift_aot.ll -> .obj (clang -c -O2)")
     set_source_files_properties("${LIFT_S7_DIR}/lift_aot.obj"
         PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
-    add_executable(lift-s7-structured tests/s7_structured.cpp src/aot/aot_dispatch.cpp src/aot/call_diag.cpp
+    add_executable(lift-s7-structured tests/s7_structured.cpp src/aot/aot_dispatch.cpp
                    "${LIFT_S7_DIR}/lift_aot.obj")
     target_compile_definitions(lift-s7-structured PRIVATE LIFT_AOT_HAS_GENERATED=1
         LIFT_S7_STRUCTURED=1 LIFT_S7_PE_PATH="${LIFT_GEN_AGE_EXE}"
@@ -1619,7 +1631,7 @@ if(LIFT_IR_CLANG AND EXISTS "${LIFT_GEN_AGE_EXE}")
         COMMENT "lift-s7-indirect: lift_aot.ll -> .obj (clang -c -O2)")
     set_source_files_properties("${LIFT_S7_INDIRECT_DIR}/lift_aot.obj"
         PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
-    add_executable(lift-s7-indirect tests/s7_indirect.cpp src/aot/aot_dispatch.cpp src/aot/call_diag.cpp
+    add_executable(lift-s7-indirect tests/s7_indirect.cpp src/aot/aot_dispatch.cpp
                    "${LIFT_S7_INDIRECT_DIR}/lift_aot.obj")
     target_compile_definitions(lift-s7-indirect PRIVATE LIFT_AOT_HAS_GENERATED=1
         LIFT_S7_INDIRECT=1 LIFT_S7_INDIRECT_PE_PATH="${LIFT_GEN_AGE_EXE}"

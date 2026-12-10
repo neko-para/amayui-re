@@ -140,7 +140,7 @@ struct AotRunOptions {
     std::uint32_t until_ea = 0;
     std::uint64_t max_insns = 0;     // 绝对值（与解释器同口径：`cpu.insns >= max`）
     std::uint32_t max_frames = 0;    // 0 = 不限；Present 计数达到即停
-    double time_limit_sec = 0.0;     // 0 = 不限（每 4096 条查一次墙钟，与解释器同粒度）
+    double time_limit_sec = 0.0;     // 0 = 不限（**Present 观察点每帧一次**；无 Present 循环不触发，设计 §3.5）
     // ★ `--skip-logo`：语义与解释器 `Machine::setSkipLogo` **逐条相同**（对同一份 exe pin 住的
     //   那一格 `T_Command + 0x5EB5C` 写 0）。判定 = 固定 EA 的 IR 注入
     //   （`aot/host_hook.cpp`：`bb_4BAA33` 块入口的 `call @lift_host_hook(1, %cpu)`）。
@@ -184,7 +184,12 @@ struct AotRunOptions {
     //   本次运行以 `Stopped`（正常结局）收口，⛔ **不等 guest 自己退出** —— 那会把 guest
     //   带进它的停机路径，而停机路径可能不在闭包里（实测：WM_QUIT 之后停在 `00513B90`
     //   ⇒ `decode-error`，退出码 2）。
-    //   读点在**主线程**里写这个 bool、主线程的块边界读它 ⇒ 不需要原子。
+    //   ★ 观察点 = **Present 闸门**（`presentGateThunk` → `observePresentStop`，`present()` 返回前
+    //     每帧一次）：生产者（插件 / 控制层）写在主线程，读点也在主线程 ⇒ 不需要原子。
+    //     ⚠ **既不 Present 也不读消息的 guest 循环没有观察点**（设计 §3.5）⇒ 这种循环里的
+    //     `ctx.quit` / `ctx.exit` 只能等 guest 自己退出或进程被杀。⛔ 不要为了兜底加回块边界。
+    //   ⚠ 语义位移（2026-12-10 起，已接受）：停点从"下一个块边界 EA"变成"Present 所在 shim 的
+    //     返回现场"（实测 `stop @ 00498AE4`），`frames` 可能 +1（§12.6 的指纹含这两项）。
     const bool* stop_requested = nullptr;
     // ★ **停因归因**（C2a；`c2-decisions.md` D-C2-9）：`stop_requested` 被触发时写进
     //   `AotRunResult::detail` 的文本。`nullptr`（缺省）⇒ 保持旧文本 `"plugin: quit"` 的兜底。
@@ -193,7 +198,7 @@ struct AotRunOptions {
     //   ⛔ 不要改成"按有没有装插件分支"：那是第二个判据，而这里只需要一个标签。
     const char* stop_detail = nullptr;
     // ★ **停因来源**（2026-12-01；`kStopSource*`）：`stop_requested` 被触发时区分
-    //   `quit` 与 `exit`。热路径**仍只读** `stop_requested`（bool）；只有它成立后才读这一格。
+    //   `quit` 与 `exit`。**观察点仍只读** `stop_requested`（bool）；只有它成立后才读这一格。
     //   `nullptr`（缺省）⇒ 旧口径（`Stopped` + `stop_detail`）。
     const std::uint8_t* stop_source = nullptr;
     // ★ `ctx.exit(code)` 的 code（只在 `stop_source == kStopSourcePluginExit` 时被读）。
@@ -376,7 +381,7 @@ public:
     //   ★ `detail` = `--log-level info` 及以上：**缺省 warn ⇒ 只打 `stop      :` 那 1 行**
     //     （"这一跑怎么结束的"，用户判据允许的唯一收口行）+ 可操作警告；其余收口 readout 全不打。
     //     ⚠ **显式 opt-in 的读数不受这道门限制**（`--profile` / `--profile-slow-frames` /
-    //     `LIFT_CALL_DIAG` / Phase-0）：它们是用户点名要的，静默收掉等于
+    //     Phase-0）：它们是用户点名要的，静默收掉等于
     //     "开关给了、读数没了"。
     //   ★ `--profile` 的整块读数（`=== profile (sampling: …) ===` + 四张表 + `freq:`）也由它在
     //     **最后**打印 —— 这就是"落 stdout 末尾（进程退出前）"的落点（`aot_main.cpp` 在它之后

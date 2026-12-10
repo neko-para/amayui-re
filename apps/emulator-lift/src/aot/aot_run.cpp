@@ -28,6 +28,9 @@
 //       同样只在 **Present 观察点**（`aot_host.cpp` 的 `presentGateThunk`）生效，不在块边界：
 //       有 Present 的循环延迟 ≤ 一帧；**既不 Present 也不读消息的循环没有观察点**（设计 §3.5）⇒
 //       这几条永远不会被观察到，只能靠 guest 自己退出 / 进程被杀。⛔ 不要为了"兜底"把它们加回块边界。
+//     ⚠ **语义位移（2026-12-10 起，已接受）**：这几类停因的 `stop @ <EA>` 从"下一个块边界"变成
+//       "Present 所在 shim 的返回现场"（实测 `00498AE4`），`frames` 可能 +1。`AGENTS.md §12.6` 的
+//       语义指纹含这两项 ⇒ 改动前的停因读数（`plugin: quit` / `time-limit` / 服务失败）不再逐位可比。
 //     ⛔ 不要为"窗口假死"把泵加回块边界：`tools/test/aot-boundary-shape.test.mjs` 钉住它。
 // ★ 本文件的诊断开关读 getenv（`LIFT_AOT_SHIM_TRACE`）；MSVC 口径里那是 deprecated 警告，不是问题。
 #include "aot/aot_host.h"
@@ -41,7 +44,6 @@
 
 #include "aot/aot_dispatch.h"
 #include "aot/host_hook.h"   // `resetHostHookState`：固定 EA 的宿主钩子（skip-logo / recovery）按轮状态
-#include "aot/call_diag.h"    // 临时诊断：`LIFT_CALL_DIAG=1`（缺省零输出 / 每派发一次表查找判定）
 #include "core/lift_instrument.h"  // `LIFT_INSTRUMENT`：每派发 / 每 shim 仪器的编译期门
 #include "core/log.h"       // `--log-level`（缺省 warn）：闸 `probe` 这类启动细节
 #if LIFT_DEV_CONTROL
@@ -379,9 +381,6 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
     lift::liftClockDirectLastInsns.store(0, std::memory_order_relaxed);
     lift::liftClockDirectMaxGapInsns.store(0, std::memory_order_relaxed);
     lift::liftClockDirectMaxGapCount.store(0, std::memory_order_relaxed);
-    // ★ 临时诊断（`LIFT_CALL_DIAG=1`）：库函数候选的 per-function 计数。缺省档 `on()==false`
-    //   ⇒ 循环里那两处 `call_diag_on && ...` 各只付一次 bool 判定，一次表查找都不做。
-    const bool call_diag_on = call_diag::on();
     // ★ P2 §3.2：本线程那份 `DispatchStats` 的引用**在循环外取一次**（TLS 访问 7.18e8 次 → 1 次/轮）。
     //   `resetDispatchStats()` 刚把这个对象清过 ⇒ 取引用与清账的先后无关（同一个对象）。
     //   ⛔ 不要在循环里传 `dispatchStatsRef()`（那等于没改）；它必须活过整个循环。
@@ -625,14 +624,6 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
 #endif
     const bool audio_enabled = audio_.enabled();
     present_audio_enabled_ = audio_enabled;
-    // ★ 临时诊断（`LIFT_CALL_DIAG=1`）的**口径前提**：窗口状态是 thread_local ⇒ 音频 feeder 线程
-    //   （它自己的 IR 执行器也会调 `lookupUncounted`）里的调用**不计入**。audio off 时没有 feeder
-    //   ⇒ 全部计数都在主线程。audio 非 off + opt-in ⇒ **一行** stderr，⛔ 不让读数静默失真。
-    if (call_diag_on && audio_enabled) {
-        std::fprintf(stderr,
-                     "[aot] ⚠ LIFT_CALL_DIAG=1 且音频未关（--audio off 才是计数口径）："
-                     "音频 feeder 线程的 guest 调用不计入 ⇒ 本 run 的 call-diag 读数不可信\n");
-    }
     // =====================================================================================
     // ★ 块边界**外**的 dev-control 判定（记录项 4 / `.tmp/cleanup/boundary-design.md` §2.2）：
     //   控制层闸门 + `--until` / `--max-insns`。外提的理由：边界区间里只许有 guest 路由 /
@@ -704,6 +695,12 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
     };
 
     for (;;) {
+        // [boundary-begin]
+        // ★ 每块边界的**全部**内容（设计 §2.2）：guest 路由（合成 EA / shim 桩 / 派发表）+
+        //   profile 取时 + dev 控制层闸门。⛔ 不许长出停机观察 / 服务失败 / 钩子判定 / 临时诊断 ——
+        //   那些分别在 Present 观察点（`aot_host.cpp` 的 `observePresentStop`）、固定 EA 的 IR 注入
+        //   （`aot/host_hook.cpp`）与各自的服务里。判据在 `tools/test/aot-boundary-shape.test.mjs`
+        //   的 `boundary-purity`（禁用词 0 命中 + 正白名单仍在）。
         // ★ 窗口 profile 的**第一个**取时点（`win_.on` 为假时这一步只付一次 bool 读）：
         //   `t_a` = 块顶（= boundary 桶的起点），`t_b` 在分派前取（见 ⑥ 之前）。
         //   只有被选中的迭代取时（小窗口全量 / 大窗口 1/64）⇒ 成本 ~1 ns/派发。
@@ -966,26 +963,9 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
             profileDispatchSample(ea);
             if (win_sample) win_.noteBoundary(win_a, win_b);
         }
-        // ★ 临时诊断（`LIFT_CALL_DIAG=1`；缺省 `call_diag_on == false` ⇒ 下面三行全不执行）：
-        //   按"派发到该 EA"计数（⛔ 不把派发份额换算成调用次数）。
-        //   `calls` = 派发到入口 EA 的次数；`dispatches/insns` = 落在候选 `[ea,end)` 的派发量。
-        const int cd_idx = (call_diag_on && call_diag::active()) ? call_diag::rangeIndex(ea) : -1;
-        std::uint32_t cd_n = 0;
-        bool cd_n_ok = false;
-        if (cd_idx >= 0 && ea == call_diag::candidate(static_cast<std::size_t>(cd_idx)).ea &&
-            call_diag::candidate(static_cast<std::size_t>(cd_idx)).has_n) {
-            // cdecl 实参在 guest 栈上：`[esp+12]` 是 n（`_memcpy` / `_memcpy_0` / `_memset` 同一个槽）。
-            // 只读；读不出来（未提交 / 越界）就记 n_ok=0，⛔ 不猜。
-            const std::uint64_t base = static_cast<std::uint64_t>(cpu_.esp()) + 4u;
-            cd_n_ok = base + 12u <= 0x100000000ull &&
-                      mem_.committed(static_cast<std::uint32_t>(base), 12u);
-            if (cd_n_ok) cd_n = mem_.rd32(static_cast<std::uint32_t>(base) + 8u);
-        }
-        const std::uint64_t cd_insns_before = cd_idx >= 0 ? cpu_.insns : 0;
         // ★ P1a：`LiftFn` 只有 `(cpu, mem, ea)` —— `%st` 由生成物入口自己从 `%cpu` 派生
         //   （`getelementptr i8, ptr %cpu, i64 0`），不再是调用方传的第二个指针。
         const std::uint32_t next = fn(&cpu_, mem_.host(0), ea);
-        if (cd_idx >= 0) call_diag::noteDispatch(cd_idx, ea, cpu_.insns - cd_insns_before, cd_n_ok, cd_n);
         if constexpr (lift::kInstrument) {
             if (win_sample) win_.noteLift(win_b, windowNowNs());
         }
@@ -1006,6 +986,7 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
             break;
         }
         ea = next;
+        // [boundary-end]
     }
 
     // ---- 收口（只留 guest 语义的读数；真源 machine.cpp:1806-1826）----

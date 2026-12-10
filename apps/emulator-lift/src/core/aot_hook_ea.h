@@ -1,7 +1,8 @@
 // emulator-lift · **宿主语义钩子的判定点 EA**（唯一一份；`lift-gen` 与 AOT 执行臂共用）
 //
 // ★ 为什么单独一个头：这两个常量有两类消费者，而它们的依赖面必须保持最小 ——
-//   · AOT 执行臂（`aot_run.cpp` / `aot_host.h`）：在派发边界上做 skip-logo / recovery 的判定；
+//   · IR 发射器（`gen/lift_gen_emit.cpp` + `aot/host_hook.cpp`）：在**固定 EA 的块入口**注入
+//     `call void @lift_host_hook(<id>, ptr %cpu)`，判定本体在 `host_hook.cpp`（⛔ 不在宿主块边界）；
 //   · 构建期生成器（`lift-gen`）：S7 之后控制流在生成代码里**不再逐函数回派发器**
 //     ⇒ 若某个钩子 EA 落在一条纯生成代码的路径中间，它就再也见不到 trampoline ⇒
 //     **`--skip-logo` / recovery 绕过会静默失效**（那会改变 300/3000 帧的读数与 boot 路径）。

@@ -99,7 +99,7 @@ rg -n 'decoder\(' apps/emulator-lift/src/aot/lift_abi.cpp    # 无命中
 | `src/host/` | `audio`、`video/**`、`present*`、`cursor_map` / `window_scale` / `host_cursor`、`font` 栅格、`message_box`、`clipboard`、`bundle_manifest`、`instr_hook` / `budget`、`frame_blit` | `host` |
 | `src/win32-obj/` | `d3d9*` / `d3dx9*`、`ddraw_surface`、`dshow/**`、`winmm_context` / `winmm_timers`、`host_window`、`input*`、`control_*` / `pointer_core`、`present_sdl`、`math`、`png_decode`、GDI 字体对象 | `win32-obj` |
 | `src/win32-shim/` | `shims/**`、`register*`、`dynamic_exports`、`time_zone.h` | `win32-shim` |
-| `src/aot/` | `aot_run` / `aot_host` / `aot_feeder` / `aot_winmm`、`lift_abi`、`exec_fpu` / `exec_string` / `fpu_bridge`、`call_diag` / `frame_bucket` / `window_prof` | `aot` |
+| `src/aot/` | `aot_run` / `aot_host` / `aot_feeder` / `aot_winmm`、`lift_abi`、`exec_fpu` / `exec_string` / `fpu_bridge`、`frame_bucket` / `window_prof` | `aot` |
 | `src/entry/` | `run_app.*`、`app_config*`、`app_paths.h`、`app_plugin.h`、`export.h`；`main.cpp` 只给 `amayui-cli`、`gui_main.cpp` 只给 `amayui` | `entry`（两个 main 除外） |
 | `src/gui/` | GUI 启动器（`config_ui` / `config_window`） | `amayui` 壳 |
 | `src/ui/` | 游戏内 UI（display list / 光栅 / Present 合成 / 命中 / 脚本接口 / 插件面）+ UI 侧配置模型（`appdata` / `config` / `patch_view` / `intent` / `engine_*`） | `ui` |
@@ -143,8 +143,9 @@ rg -n 'decoder\(' apps/emulator-lift/src/aot/lift_abi.cpp    # 无命中
   两个用例现在用 `tests/fake_x86.h` 的 `BareFixture` 当容器）；`lift-s7-iat` 要编译期 `LIFT_S7_IAT=1`
   ⇒ 直接编 `lift_struct.cpp` + `lift_gen_emit.cpp`。⛔ 不要为这三条再造第二份 `lift-build`。
 - 4 个 dispatch 测试（`lift-x87-diff` / `lift-ops-diff` / `lift-s7-structured` / `lift-s7-indirect`）
-  仍各自编 `aot_dispatch.cpp` + `call_diag.cpp` + 自己的 `lift_table.inc`；`amayui-runtime` **不收**这两个 TU，
-  产品侧把它们直接列进 `amayui-core` 的源（与 part obj 同一链接），否则会重复定义。
+  仍各自编 `aot_dispatch.cpp` + 自己的 `lift_table.inc`（`call_diag.cpp` 已于 2026-12-10 删除）；
+  `amayui-runtime` **不收**这个 TU，
+  产品侧把它直接列进 `amayui-core` 的源（与 part obj 同一链接），否则会重复定义。
 
 ## 5. 文件名与发行面
 

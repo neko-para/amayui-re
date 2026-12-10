@@ -35,7 +35,6 @@
 #include "aot/host_hook.h"        // skip-logo / recovery 的按轮状态（收口读数读**同一份**事实）
 #include "plugin/plugin_script_opcode.h"  // 产品：插件私有 opcode 0x3F2（cmd 自解析的 draw-text）
 #include "aot/aot_feeder.h"       // feeder 的 IR 执行器（音频真线程用）
-#include "aot/call_diag.h"        // 临时诊断：`LIFT_CALL_DIAG=1`（缺省零输出）
 #include "core/lift_instrument.h"  // `LIFT_INSTRUMENT`：`dispatch :` / 窗口 profile 的 OFF 档口径
 #include "host/clipboard.h"     // 剪贴板（切片 3：overlay 的 PROFILE 桥在 profile_end 里写）
 #if LIFT_DEV_CONTROL
@@ -831,9 +830,6 @@ void AotHost::printRunSummary(const AotRunResult& r, std::FILE* out, bool detail
     // ★ `--profile-slow-frames`：**一次性**慢帧表（run 结束时打一次；⛔ 不每帧打）。
     //   关档时 `printSlowFrames` 第一行就返回 ⇒ 不开档一行都不打。
     printSlowFrames(out);
-    // ★ 临时诊断（`LIFT_CALL_DIAG=1`）：库函数候选的 per-function 计数（每窗口一块）。
-    //   一次性输出；缺省档 `on()==false` ⇒ 一行都不打。
-    call_diag::print(out);
 }
 
 // =====================================================================================
@@ -1367,8 +1363,6 @@ bool AotHost::beginWindow(const char* label) {
     //   （`win_.notePresent` / VFS 帧边界都在那里）。`frame_readout_wanted_` 只升不降。
     frame_readout_wanted_ = true;
     win_.label = (label != nullptr && *label != '\0') ? label : "(unnamed)";
-    // ★ 临时诊断（`LIFT_CALL_DIAG=1`）：每个窗口都开一段计数（缺省档 / env 未设 ⇒ no-op）。
-    call_diag::beginWindow(win_.label.c_str());
     win_.t_open_ns = windowNowNs();
     win_.insns_open = cpu_.insns;
     win_.frames_open = presenter_.frameCount();
@@ -1423,8 +1417,6 @@ bool AotHost::beginWindow(const char* label) {
 bool AotHost::endWindowText(std::string* text) {
     // ★ 状态位是唯一判据（未开 ⇒ 没有表可取；幂等）。
     if (!win_.closeWindow()) return false;
-    // ★ 临时诊断（`LIFT_CALL_DIAG=1`）：收窗时落一段计数；缺省档 no-op。
-    call_diag::endWindow();
     win_.closeEdges(windowNowNs());
     win_.insns_close = cpu_.insns;
     win_.frames_close = presenter_.frameCount();

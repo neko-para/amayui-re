@@ -33,6 +33,13 @@
  * ## 自探针（防"0 命中是把代码一起剥掉/删光造成的恒真"）
  * 用例 ⑤ 往一份副本注入禁用词 ⇒ **必须命中**；只注入到注释里 ⇒ **不许命中**。
  *
+ * ## 记录项 3：边界**纯度**（2026-12-10）
+ * `for (;;) {` 体里的 `// [boundary-begin]` .. `// [boundary-end]` 之间**只许** guest 路由 +
+ * profile（+ dev 控制层闸门的调用点）。新用例 `boundary-purity` 在黑名单之外还断言**正白名单仍在**
+ * （防"把边界整段删掉也绿"）与**自探针**（往切片副本注入 ⇒ 必须命中；只注入注释 ⇒ 不许命中）。
+ * 同族两条：`hooks-only-in-ir`（钩子 EA 只在 `core/aot_hook_ea.h` 定义，`aot_run.cpp` 里 0 引用）
+ * 与 `dev-gate-only`（`devBoundary*` 的**调用点**在 `if constexpr (lift::kDevControl)` 之后）。
+ *
  * ★ 档位：与同族 shape 守卫（`aot-arm-shape` / `aot-token-shape`）一致用 **contract**
  *   （`pnpm test` 就跑到，代价 < 1 s）。设计写的是 toolchain 档 —— 这是对设计措辞的**显式偏离**，
  *   理由只是"同族一致 + 让它在合同档就红"，判据本身没弱。
@@ -44,6 +51,7 @@ import test from 'node:test';
 const ROOT = new URL('../../', import.meta.url);
 const AOT_RUN = new URL('apps/emulator-lift/src/aot/aot_run.cpp', ROOT);
 const AOT_APP = new URL('apps/emulator-lift/src/entry/run_app.cpp', ROOT);
+const AOT_HOOK_EA = new URL('apps/emulator-lift/src/core/aot_hook_ea.h', ROOT);
 
 function read(url) {
   return fs.readFileSync(url, 'utf8');
@@ -139,6 +147,175 @@ function forbiddenHits(code, tokens = FORBIDDEN) {
   }
   return hits;
 }
+
+/**
+ * 块边界**纯度**的禁用词（记录项 3；设计 §6.1）。
+ * 分组方便读：停/控制状态 · 时间上限 · 旧一次性 latch · 服务失败 · 临时诊断 · 钩子 EA · 节流计数。
+ * ⛔ 只加"真的不该在块边界上"的词；guest 路由 / profile 的正白名单在 `BOUNDARY_REQUIRED`。
+ */
+const BOUNDARY_FORBIDDEN = [
+  // 停机 / 控制状态（外部停与 dev 控制层各自的观察点都在循环外 / Present 闸门）
+  'stop_requested',
+  'control_',
+  'control_stop_',
+  // 时间上限（`--time-limit` 在 Present 观察点每帧一次）
+  'has_time_limit',
+  // dev 面（`--until` / `--max-insns` 外提到 `devBoundaryAfterPump`）
+  'has_until',
+  'max_insns',
+  'until_ea',
+  // 旧的一次性 latch（已迁到固定 EA 的 IR 注入）
+  'one_shot_pending',
+  'recovery_bypass',
+  'skip_logo',
+  // 服务失败面（音频 / winmm 的观察点也在 Present 闸门）
+  'feederFailed',
+  'failedFast',
+  // 临时诊断（`call_diag` 已于 2026-12-10 整体删除）
+  'call_diag',
+  // 钩子 EA（判定只在 `aot/host_hook.cpp`，由 IR 注入调用）
+  'kRecoveryCheckEa',
+  'kSkipLogoHookEa',
+  // 节流计数（随 `--time-limit` / 控制层外提后只属于循环外的 lambda）
+  'next_time_check',
+  'next_control_check',
+];
+
+/** 块边界**必须仍在**的正白名单（防"把边界整段删掉/搬走也绿"）。 */
+const BOUNDARY_REQUIRED = [
+  'cpu_.eip = ea',
+  'pumpSyntheticEas',
+  'kContinuationEa',
+  'seh_.busy()',
+  'stub_off',
+  'byStubEa',
+  'classifyShimStop',
+  'ea = next',
+  'profileDispatchSample',
+];
+
+const BOUNDARY_BEGIN = '// [boundary-begin]';
+const BOUNDARY_END = '// [boundary-end]';
+
+/**
+ * 从 `aot_run.cpp` 的原文本切出 `[boundary-begin, boundary-end)`。
+ * ★ 先切**原始文本**再 `stripComments`（注释标记不该被注释剥掉；而边界内的注释必须能被剥）。
+ */
+function sliceBoundary(text) {
+  const count = (needle) => text.split(needle).length - 1;
+  assert.equal(count(BOUNDARY_BEGIN), 1, `\`${BOUNDARY_BEGIN}\` 必须恰好出现 1 次（标记丢了 ⇒ 切片会静默扫错区间）`);
+  assert.equal(count(BOUNDARY_END), 1, `\`${BOUNDARY_END}\` 必须恰好出现 1 次（标记丢了 ⇒ 切片会静默扫错区间）`);
+  const a = text.indexOf(BOUNDARY_BEGIN);
+  const b = text.indexOf(BOUNDARY_END);
+  assert.ok(b > a, `\`${BOUNDARY_END}\` 必须在 \`${BOUNDARY_BEGIN}\` 之后`);
+  const slice = text.slice(a + BOUNDARY_BEGIN.length, b);
+  // ★ 防"切片几乎为空 ⇒ 所有断言恒绿"：产品闭包的边界体至少几百行。
+  assert.ok(
+    slice.length > 4000,
+    `边界切片只有 ${slice.length} B（< 4000）⇒ 标记可能被搬到循环外，本用例会扫一个空区间而恒绿`,
+  );
+  return slice;
+}
+
+test('aot-boundary-shape/boundary-purity：块边界的代码只含 guest 路由 + profile', () => {
+  const slice = sliceBoundary(read(AOT_RUN));
+  const code = stripComments(slice);
+  const hits = forbiddenHits(code, BOUNDARY_FORBIDDEN);
+  assert.deepEqual(
+    hits.map((h) => `${h.token} @ slice:${h.line}: ${h.text}`),
+    [],
+    'AOT 块边界又长回了非 guest 逻辑（记录项 3 / 设计 §6.1）：\n  ' +
+      '停机观察 / 服务失败 / 钩子判定 / 时间上限 / 临时诊断都必须在各自的观察点或 IR 注入里，\n  ' +
+      '⛔ 不要把它们加回 `for (;;) {` 的 `[boundary-begin]`..`[boundary-end]` 之间。',
+  );
+});
+
+test('aot-boundary-shape/boundary-seam-kept：边界的 guest 路由 / profile 正白名单仍在', () => {
+  const code = stripComments(sliceBoundary(read(AOT_RUN)));
+  const missing = BOUNDARY_REQUIRED.filter((token) => !code.includes(token));
+  assert.deepEqual(
+    missing,
+    [],
+    '块边界的 guest 路由 / profile 接缝被删掉了（本用例防的是"把边界整段搬走也绿"）：\n  ' +
+      missing.join('\n  '),
+  );
+});
+
+test('aot-boundary-shape/boundary-purity-self-probe：切片副本注禁用词会命中、只注注释不命中', () => {
+  const slice = sliceBoundary(read(AOT_RUN));
+  // ★ 负/正探针都相对"当前切片的命中数"比较：这样切片本身红了也不连累探针
+  //   （否则正红的时候负探针会被切片里已有的词带红，让人误以为 stripComments 坏了）。
+  const baseHits = forbiddenHits(stripComments(slice), BOUNDARY_FORBIDDEN).length;
+  // 正探针：代码里的禁用词必须被抓到 ⇒ 至少多出注入的两个。
+  const codeProbe = `${slice}\nvoid probe_boundary() { stop_requested = true; call_diag(); }\n`;
+  const codeHits = forbiddenHits(stripComments(codeProbe), BOUNDARY_FORBIDDEN);
+  assert.ok(
+    codeHits.length >= baseHits + 2,
+    '自探针失败：切片副本里注入的两个禁用词没有全部命中（切片 / stripComments 把代码剥掉了？）',
+  );
+  assert.ok(
+    codeHits.some((h) => h.token === 'stop_requested'),
+    '自探针失败：切片副本里注入的 `stop_requested` 没有命中',
+  );
+  assert.ok(
+    codeHits.some((h) => h.token === 'call_diag'),
+    '自探针失败：切片副本里注入的 `call_diag` 没有命中（BOUNDARY_FORBIDDEN 表没生效？）',
+  );
+  // 负探针：只注入注释 ⇒ 命中数**不增加**（否则正白名单 / 注释里的解释会假红）。
+  const commentProbe = `${slice}\n// stop_requested control_ one_shot_pending skip_logo\n`;
+  assert.equal(
+    forbiddenHits(stripComments(commentProbe), BOUNDARY_FORBIDDEN).length,
+    baseHits,
+    '自探针失败：只注入注释的禁用词被当成代码（stripComments 没剥注释）',
+  );
+});
+
+test('aot-boundary-shape/hooks-only-in-ir：钩子 EA 只在 core/aot_hook_ea.h 定义一次', () => {
+  const runCode = stripComments(read(AOT_RUN));
+  const runHits = forbiddenHits(runCode, ['kRecoveryCheckEa', 'kSkipLogoHookEa']);
+  assert.deepEqual(
+    runHits.map((h) => `${h.token} @ ${h.line}: ${h.text}`),
+    [],
+    'aot_run.cpp（块边界所在的 TU）又引用了钩子 EA 常量 ⇒ 判定可能被搬回宿主边界；\n  ' +
+      '它们只该在 `aot/host_hook.cpp` 里按 EA 语义消费，由 IR 在固定 EA 注入 `call @lift_host_hook`。',
+  );
+  const hookCode = stripComments(read(AOT_HOOK_EA));
+  for (const name of ['kRecoveryCheckEa', 'kSkipLogoHookEa']) {
+    const defs = hookCode.split('\n').filter((line) => new RegExp(`constexpr\\s+std::uint32_t\\s+${name}\\s*=`).test(line));
+    assert.equal(
+      defs.length,
+      1,
+      `core/aot_hook_ea.h 里 \`${name}\` 的 constexpr 定义应恰好 1 条，实际 ${defs.length}`,
+    );
+  }
+});
+
+test('aot-boundary-shape/dev-gate-only：devBoundary* 的调用点在 if constexpr (lift::kDevControl) 之后', () => {
+  const lines = stripComments(read(AOT_RUN)).split('\n');
+  const offenders = [];
+  let callSites = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (!/devBoundary(Before|After)Pump\s*\(/.test(line)) continue;
+    if (/=\s*\[/.test(line)) continue; // 定义行（`auto devBoundaryBeforePump = [&](...)`）不是调用点
+    callSites += 1;
+    const window = lines.slice(Math.max(0, i - 4), i).join('\n');
+    if (!window.includes('if constexpr (lift::kDevControl)')) {
+      offenders.push(`line ${i + 1}: ${line.trim()}`);
+    }
+  }
+  assert.ok(
+    callSites >= 1,
+    '一个 `devBoundary*` 调用点都没找到 ⇒ 本用例会空扫而恒绿（或 dev 闸门被整体删掉了）',
+  );
+  assert.deepEqual(
+    offenders,
+    [],
+    '`devBoundaryBeforePump` / `devBoundaryAfterPump` 的调用点不在 `if constexpr (lift::kDevControl)` 门内：\n  ' +
+      '产品档（`kDevControl == false`）会因此带上一段 dev 判定（记录项 4）。\n  ' +
+      offenders.join('\n  '),
+  );
+});
 
 test('① 被扫的源码都在、都非空（改名 / 搬走 ⇒ 不许静默扫空集合）', () => {
   for (const [label, url] of [

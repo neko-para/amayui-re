@@ -318,6 +318,11 @@ struct Options {
     //   `define i32 @lift_cc_*` 都挂着与运行库一致的 target 属性组"（CTest `lift-aot-ir-target-attrs`
     //   的被测入口）。⛔ 不需要 `--exe/--roots/--out`；没有生成物时 skip（exit 0），与 `--verify-split` 同口径。
     std::string verify_ir_target;
+    // ★ `--verify-host-hook <aot-dir>`：**独立模式**——只读 `out/aot/` 的产物，验"两个宿主语义钩子
+    //   （recovery / skip-logo）真的在固定 EA 的块入口注入了一次 `call @lift_host_hook`"
+    //   （CTest `lift-gen-host-hook` 的被测入口；判据见下面 verifyAotHostHook 的头注）。
+    //   ⛔ 不需要 `--exe/--roots/--out`；没有 `.ll` 产物时 skip（exit 0），与 `--verify-split` 同口径。
+    std::string verify_host_hook;
     // ★ `--note-write`（CMake `LIFT_AOT_NOTE_WRITE`，**缺省 false**）：发射 `lift_note_write`（当前只剩
     //   opt-in 的 `LIFT_WATCH` 写观察；SMC 记账半边已于 2026-12-10 删除）。
     //   缺省关 = Release / RelWithDebInfo 里完全不发
@@ -382,6 +387,10 @@ void usage() {
         "                        target attribute group as the runtime TU (CTest `lift-aot-ir-target-attrs` entry point;\n"
         "                        requires --split N together with --ir-target-cpu/--ir-target-features;\n"
         "                        no artifacts => skip, exit 0)\n"
+        "  --verify-host-hook <dir>  standalone mode: read <dir>/lift_aot*.ll and verify the fixed-EA host hooks\n"
+        "                        (`bb_4BA718` => exactly one `call void @lift_host_hook(i32 0`,\n"
+        "                        `bb_4BAA33` => exactly one `... (i32 1`, tree total == 2; CTest `lift-gen-host-hook`\n"
+        "                        entry point; no `.ll` artifacts => skip, exit 0)\n"
         "  --pin <file.h>        also write the exe sha256 + entry (AOT startup check, D1; NOT tracked in git)\n"
         "  --table <file.inc>    also write the dispatch table `EA -> lift_cc_<root>` (the AOT EA->LiftFn lookup; NOT tracked in git)\n"
         "  --intrinsics <file>   build-time library-intrinsic table (checked-in `aot/intrinsics.txt`):\n"
@@ -3854,6 +3863,132 @@ int verifyAotIrTarget(const std::string& arg, std::size_t split, const GenIrTarg
     return 0;
 }
 
+// =====================================================================================
+// ★ `--verify-host-hook <aot-dir>`：**宿主语义钩子的 IR 注入**（CTest `lift-gen-host-hook` 的被测入口）
+//
+// 判据（读 `<dir>/lift_aot.part*.ll`；单份形状也认 `<dir>/lift_aot.ll`；全树合计）：
+//   ① `bb_4BA718` 块里恰好一条 `call void @lift_host_hook(i32 0`（recovery，`kRecoveryCheckEa`）；
+//   ② `bb_4BAA33` 块里恰好一条 `call void @lift_host_hook(i32 1`（skip-logo，`kSkipLogoHookEa`）；
+//   ③ 全树 `call void @lift_host_hook(` 合计 == 2（产品闭包只有这两个站点）。
+//   id 顺序 = `core/aot_hook_ea.h` 的 `kHostHookEas = {kRecoveryCheckEa, kSkipLogoHookEa}`
+//   （生成器 `lift_gen.cpp` 的 `--closure-gate` 按这个顺序递增发号）。
+//
+// 为什么这是判据（⛔ 不是风格检查）：注入是 boot 的**唯一**出口 —— recovery 丢失 ⇒ boot 弹
+//   MessageBoxA **挂住**；skip-logo 丢失 ⇒ `--skip-logo` **静默不生效**。生成器退出码仍是 0，
+//   运行期只有"挂住"这一种很晚才炸的症状（`recovery :` / `skip-logo :` 读数只有 `--log-level info`
+//   才打）⇒ 必须有一条读产物的 pure 检查。
+//
+// ★ 没有 `.ll` 产物 ⇒ **skip（exit 0）**，与 `--verify-split` 同一条口径（AOT 侧的"没有生成物"
+//   由 `amayui-cli` 启动时响亮报告并 exit 1 覆盖）。
+// 退出码：0 = OK / skip；1 = 判据破了；2 = 参数或读文件错。
+// =====================================================================================
+int verifyAotHostHook(const std::string& arg) {
+    std::error_code ec;
+    std::filesystem::path dir(arg);
+    if (std::filesystem::is_regular_file(dir, ec)) dir = dir.parent_path();
+    std::vector<std::filesystem::path> parts;
+    if (std::filesystem::is_directory(dir, ec)) {
+        for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+            if (!entry.is_regular_file(ec)) continue;
+            const std::string name = entry.path().filename().string();
+            // 单份 = `lift_aot.ll`；多份 = `lift_aot.partNN.ll`。⛔ 不扫 `golden_gen.ll` 这类夹具产物。
+            const bool is_single = name == "lift_aot.ll";
+            const bool is_part = name.rfind("lift_aot.part", 0) == 0 && name.size() > 3 &&
+                                 name.compare(name.size() - 3, 3, ".ll") == 0;
+            if (is_single || is_part) parts.push_back(entry.path());
+        }
+    }
+    std::sort(parts.begin(), parts.end());
+    if (parts.empty()) {
+        std::printf(
+            "lift-gen --verify-host-hook: skip (no lift_aot*.ll under `%s`: this build has no AOT artifacts)\n",
+            dir.string().c_str());
+        return 0;
+    }
+    auto fail = [](const std::string& msg) {
+        std::fprintf(stderr, "emulator-lift-gen --verify-host-hook: %s\n", msg.c_str());
+        return 1;
+    };
+
+    // ★ id 顺序的**唯一来源** = `core/aot_hook_ea.h` 的 `kHostHookEas`（生成器按这个顺序发号 0,1,…）。
+    //   语义映射在 `aot/host_hook.h`：0 = recovery / 1 = skip-logo。这里把它钉死：
+    //   数组顺序一旦与语义常量不一致 ⇒ 生成器的 id 就与宿主侧解释不一致（静默错配）。
+    if (lift::aot::kHostHookEas[0] != lift::aot::kRecoveryCheckEa ||
+        lift::aot::kHostHookEas[1] != lift::aot::kSkipLogoHookEa) {
+        return fail("`kHostHookEas` order is not {kRecoveryCheckEa, kSkipLogoHookEa} (ids 0/1 must match "
+                    "`aot/host_hook.h`'s kHostHookRecovery / kHostHookSkipLogo)");
+    }
+    // 块标签由 EA 派生（⛔ 不手抄 `bb_4BA718`：EA 是唯一真源）。
+    // ★ 格式 = `%X`（**无前导零**），与发射器 `lift_gen_emit.cpp` 的 `hexEa` 逐字一致
+    //   （本文件的 `hexEa` 是 `%08X`，⛔ 不要用它：会得到 `bb_004BA718` 而永不命中）。
+    char recovery_label_buf[16];
+    char skiplogo_label_buf[16];
+    std::snprintf(recovery_label_buf, sizeof(recovery_label_buf), "bb_%X", lift::aot::kHostHookEas[0]);
+    std::snprintf(skiplogo_label_buf, sizeof(skiplogo_label_buf), "bb_%X", lift::aot::kHostHookEas[1]);
+    const std::string recovery_label = recovery_label_buf;
+    const std::string skiplogo_label = skiplogo_label_buf;
+
+    const std::string call_prefix = "call void @lift_host_hook(";
+    const std::string recovery_call = "call void @lift_host_hook(i32 0,";
+    const std::string skiplogo_call = "call void @lift_host_hook(i32 1,";
+    std::uint64_t recovery_calls = 0;   // 在 recovery EA 的块内（id 0）
+    std::uint64_t skiplogo_calls = 0;   // 在 skip-logo EA 的块内（id 1）
+    std::uint64_t total_calls = 0;      // 全树
+    std::uint64_t recovery_blocks = 0;  // `bb_<recovery EA>:` 出现次数
+    std::uint64_t skiplogo_blocks = 0;  // `bb_<skip-logo EA>:` 出现次数
+    for (const auto& p : parts) {
+        std::string text;
+        if (!readTextFile(p, &text)) return fail("cannot read `" + p.string() + "`");
+        std::string block;  // 当前块标签（含 ':' 之后的名字）；空 = 不在块内 / 函数体外
+        for (const std::string& line : splitTextLines(text)) {
+            // LLVM 文本 IR 的块标签在行首（不缩进）、以 ':' 结尾；`}` 收函数体。
+            if (!line.empty() && line[0] != ' ' && line[0] != '\t' && line.back() == ':') {
+                block = line.substr(0, line.size() - 1);
+                if (block == recovery_label) ++recovery_blocks;
+                if (block == skiplogo_label) ++skiplogo_blocks;
+                continue;
+            }
+            if (!line.empty() && line[0] == '}') block.clear();
+            if (line.find(call_prefix) == std::string::npos) continue;
+            ++total_calls;
+            if (block == recovery_label && line.find(recovery_call) != std::string::npos) ++recovery_calls;
+            if (block == skiplogo_label && line.find(skiplogo_call) != std::string::npos) ++skiplogo_calls;
+        }
+    }
+    // ★ 判据 ①/②：先报"块在不在"（块丢 = 闭包/发射器变了），再报"调用数"（注入丢了）。
+    if (recovery_blocks != 1) {
+        return fail("`" + recovery_label + ":` appears " + std::to_string(recovery_blocks) +
+                    " time(s) across the artifacts (expected exactly 1) => the recovery hook block is "
+                    "missing/duplicated; without `lift_host_hook(0)` boot pops MessageBoxA and hangs");
+    }
+    if (skiplogo_blocks != 1) {
+        return fail("`" + skiplogo_label + ":` appears " + std::to_string(skiplogo_blocks) +
+                    " time(s) across the artifacts (expected exactly 1) => the skip-logo hook block is "
+                    "missing/duplicated; without `lift_host_hook(1)` --skip-logo silently does nothing");
+    }
+    if (recovery_calls != 1) {
+        return fail("`" + recovery_label + "` contains " + std::to_string(recovery_calls) +
+                    " `call void @lift_host_hook(i32 0, ...)` (expected exactly 1) => recovery injection "
+                    "is missing/duplicated (design §5.5-2)");
+    }
+    if (skiplogo_calls != 1) {
+        return fail("`" + skiplogo_label + "` contains " + std::to_string(skiplogo_calls) +
+                    " `call void @lift_host_hook(i32 1, ...)` (expected exactly 1) => skip-logo injection "
+                    "is missing/duplicated (design §5.5-2)");
+    }
+    if (total_calls != 2) {
+        return fail("tree total `call void @lift_host_hook(` = " + std::to_string(total_calls) +
+                    " (expected 2: recovery + skip-logo) => an extra/unknown host-hook site exists, "
+                    "or one of the two is duplicated across parts");
+    }
+    std::printf(
+        "lift-gen --verify-host-hook: OK (parts=%zu; %s id0=%llu; %s id1=%llu; total=%llu)\n",
+        parts.size(), recovery_label.c_str(), static_cast<unsigned long long>(recovery_calls),
+        skiplogo_label.c_str(), static_cast<unsigned long long>(skiplogo_calls),
+        static_cast<unsigned long long>(total_calls));
+    return 0;
+}
+
 }  // namespace
 
 // =====================================================================================
@@ -3908,6 +4043,8 @@ int main(int argc, char** argv) {
             if (!needValue("--ir-target-features", &opt.ir_target.features)) return 2;
         } else if (a == "--verify-ir-target") {
             if (!needValue("--verify-ir-target", &opt.verify_ir_target)) return 2;
+        } else if (a == "--verify-host-hook") {
+            if (!needValue("--verify-host-hook", &opt.verify_host_hook)) return 2;
         } else if (a == "--pin") {
             if (!needValue("--pin", &opt.pin)) return 2;
         } else if (a == "--table") {
@@ -4052,6 +4189,10 @@ int main(int argc, char** argv) {
     // ★ `--verify-ir-target` 同族（独立模式）：只读 `out/aot/` 的产物 + 那两个期望值。
     if (!opt.verify_ir_target.empty()) {
         return verifyAotIrTarget(opt.verify_ir_target, opt.split, opt.ir_target);
+    }
+    // ★ `--verify-host-hook` 同族（独立模式）：只读 `out/aot/` 的 `.ll`，验两个固定 EA 的注入。
+    if (!opt.verify_host_hook.empty()) {
+        return verifyAotHostHook(opt.verify_host_hook);
     }
     // ★ `--check` 是**独立模式**：只吃 `--exe` + 一个 closure.txt，⛔ 不需要 `--roots/--out`。
     if (!opt.check.empty()) {
@@ -4853,6 +4994,14 @@ int main(int argc, char** argv) {
         promoted.size(), static_cast<unsigned long long>(stats.traps_unsupported + stats.traps_bad),
         static_cast<unsigned long long>(stats.traps_unsupported),
         static_cast<unsigned long long>(stats.traps_bad));
+    // ★ 宿主语义钩子的**一次性**读数（⛔ 不是每帧 / 每块）：产品闭包应 = 2（recovery + skip-logo）。
+    //   为什么必须打出来：`host_hook_sites` 以前只写不读 —— 注入丢了的话生成器仍然 exit 0，
+    //   唯一症状是很晚才炸的 boot 挂住。这里把它变成"生成那一趟就在 stdout 上的读数"；
+    //   读产物的 canonical 判据仍是 CTest `lift-gen-host-hook`（`--verify-host-hook`）。
+    if (!quiet()) std::printf(
+        "lift-gen: host-hook sites=%llu (fixed-EA IR injection: recovery + skip-logo; product closure "
+        "expected 2)\n",
+        static_cast<unsigned long long>(stats.host_hook_sites));
     if (!quiet()) std::printf("lift-gen: dropped derived leaders %zu (%zu undecodable + %zu inside already-emitted block bytes)\n",
                 drops.dropped.size(), drops.undecodable.size(), drops.inside_block.size());
     // ★ D14：静态调用闭包的账 —— 与上面"派生 leader"**分开报**（越界 / 解不出 / 重叠各一个数）。

@@ -10,7 +10,7 @@
 | 谁填 guest 环 | **feeder 线程**（guest 的 `0x004B5AA0` 线程体；`ResumeThread` 起真宿主线程） |
 | 预读 lead | `kThreadLeadBytes` = **100 ms**（19200 B @ 48k/16/2ch；唯一一份在 `runtime/audio_policy.h`） |
 | 谁混音 / 推设备 | 独立 **mixer 线程**（`AudioEngine::mixLoop`，5 ms 周期） |
-| 主线程做什么 | 只执行 guest；块边界只看 `feederFailed()`（**没有主线程泵**） |
+| 主线程做什么 | 只执行 guest；feeder 失败位**只在 Present 观察点**（`AotHost::presentGateThunk` → `observePresentStop`，每帧一次）读（**没有主线程泵**；无 Present 循环不触发，设计 §3.5） |
 
 ★ `lead` 是**预读字节数**，不是设备缓冲：它决定"这一刀 fill 之前先垫多少声音"，也就直接决定音效从 `Play` 到听见的间隔。
 
