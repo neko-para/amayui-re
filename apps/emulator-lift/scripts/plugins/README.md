@@ -14,12 +14,19 @@ scripts/plugins/
 ├── alchemy-helper.ts             # 业务插件：ALCHEMY 配方 hover 常驻 HUD（用户面；--plugin alchemy-helper）
 ├── field-point-visible.ts        # 业务插件：FIELD 点位常驻开关（用户面；--plugin field-point-visible）
 ├── lib/                          # **只被 import**：永远不是 --plugin 的 id 目标
-│   ├── alchemy.ts                #   纯共享逻辑：hover 配方解析（物品/施設 id 槽 → 配方行 → 材料+名字；⛔ 不是插件）
+│   ├── engine/locals/
+│   │   ├── alchemy-input.ts      #   ALCHEMY 输入面 guest local 槽号 / 按钮位（⛔ 与 global 池不是同一空间）
+│   │   └── infoit.ts             #   ★ INFOIT 的 **guest local** 槽号唯一真源（tab / 滚动首行 / 每 tab 项数 / 列表表体；⛔ 不是 global）
+│   ├── plugin-alchemy-helper/
+│   │   └── alchemy.ts            #   纯共享逻辑：hover 配方解析（物品/施設 id 槽 → 配方行 → 材料+名字；⛔ 不是插件）
+│   ├── plugin-vortex-hud/
+│   │   └── vortex.ts             #   魔物の渦（FIELD 点位类型 5）的数据读取 + 三行文本（Run 侧；只被路由 import）
+│   ├── plugin-bin-poc/
+│   │   └── bin-builder.ts        #   最小 AGE v4 脚本 BIN 构造器（纯算术，不碰码表；1 个消费者）
 │   ├── boot-to-title.ts          #   纯工具：启动到 TITLE 的门（⛔ 不是插件）
 │   ├── save.ts                   #   loadSave / validateLoadSave / SAVE_DIR_REL / 前置检查（没有 default 导出）
 │   ├── gates.ts · guest-globals.ts · script-positions.ts
 │   ├── gamedata.ts               #   游戏数据查询库：按 id 读全局字符串池（类别基址 / 上界的唯一真源；⛔ 不做字符映射）
-│   ├── infoit-locals.ts          #   ★ INFOIT 的 **guest local** 槽号唯一真源（tab / 滚动首行 / 每 tab 项数 / 列表表体；⛔ 不是 global）
 │   ├── map-units.generated.ts    #   单位 ↔ 地图（**静态候选**）生成物（`tools/map-units.mjs --write`；⛔ 别手改）
 │   ├── map-units.ts              #   查询包装：`candidateMapsForUnit` / `unitsForMap` / `mapName`（⛔ 不复制数据）
 │   ├── scriptlet-plans.ts        #   ★ **构建期预编译的 scriptlet 字节镜像**（`LOAD_STAGE_PLAN` = `mov b222` + `call-script SETSTAGE`；宿主 `tick.scriptletImage`）

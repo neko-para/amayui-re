@@ -22,13 +22,25 @@ import type { PluginModule, RunCtx } from "@amayui/lift-plugin";
 
 import { bootToTitle } from "../lib/boot-to-title.ts";
 import { awaitPosition } from "../lib/gates.ts";
+import {
+    FIELD_CAMERA_MAX_X_GLOBAL_ID,
+    FIELD_CAMERA_MAX_Y_GLOBAL_ID,
+    FIELD_CAMERA_MIN_X_GLOBAL_ID,
+    FIELD_CAMERA_MIN_Y_GLOBAL_ID,
+    FIELD_CAMERA_X_GLOBAL_ID,
+    FIELD_CAMERA_Y_GLOBAL_ID,
+    FIELD_CURRENT_MAP_GLOBAL_ID,
+    FIELD_DYN_TEXTURE_SLOT_GLOBAL_ID,
+    FIELD_OBJECT_FLAGS_GLOBAL_ID,
+    FIELD_POINT_TYPE_GLOBAL_ID,
+    FIELD_TURN_GLOBAL_ID,
+    FIELD_VORTEX_SPAWN_CAP_GLOBAL_ID,
+    FIELD_VORTEX_SPAWNED_GLOBAL_ID,
+} from "../lib/guest-globals.ts";
 import { FIELD_MAIN_LOOP_HI, FIELD_MAIN_LOOP_LO } from "../lib/script-positions.ts";
 import { loadSave } from "../lib/save.ts";
 
 const SLOT = 20;
-// FIELD 相机（`0x229` 场景自身变换的两个参数；写它是**测试驱动**，不是产品行为）。
-const CAMERA_X_GLOBAL = 0xb22c;
-const CAMERA_Y_GLOBAL = 0xb22d;
 // 地图加载实测 ~10 s 级；主轮询体的等待上限给足。
 const READY_TIMEOUT_MS = 60000;
 
@@ -58,24 +70,24 @@ const plugin = {
                 "timeout",
             );
             // ★ 诊断（测试用）：地图 / 类型 5 槽 / 运行期纹理槽的读数（`--log-level warn` 也看得到）。
-            const map = ctx.read.global.get("int", 0xb222);
-            const tex5 = ctx.read.global.get("int", 0x510439 + 5);
+            const map = ctx.read.global.get("int", FIELD_CURRENT_MAP_GLOBAL_ID);
+            const tex5 = ctx.read.global.get("int", FIELD_DYN_TEXTURE_SLOT_GLOBAL_ID + 5);
             let type5 = "";
             for (let slot = 0; slot < 32; slot += 1) {
-                if (ctx.read.global.get("int", 0x14d7a0 + slot) !== 5) continue;
+                if (ctx.read.global.get("int", FIELD_POINT_TYPE_GLOBAL_ID + slot) !== 5) continue;
                 type5 +=
                     ` s${slot}:flags=0x${ctx
-                        .read.global.get("int", 0x50ff9f + slot)
-                        .toString(16)}:cap=${ctx.read.global.get("int", 0x14d89a + slot)}` +
-                    `:spawn=${ctx.read.global.get("int", 0x56944 + slot)}`;
+                        .read.global.get("int", FIELD_OBJECT_FLAGS_GLOBAL_ID + slot)
+                        .toString(16)}:cap=${ctx.read.global.get("int", FIELD_VORTEX_SPAWN_CAP_GLOBAL_ID + slot)}` +
+                    `:spawn=${ctx.read.global.get("int", FIELD_VORTEX_SPAWNED_GLOBAL_ID + slot)}`;
             }
             log.warn(
                 `scenario-save20-vortex-pan: FIELD ready b222=0x${map.toString(16)} ` +
-                    `b236=${ctx.read.global.get("int", 0xb236)} ` +
-                    `cam=(${ctx.read.global.get("int", 0xb22c)},${ctx.read.global.get("int", 0xb22d)}) ` +
+                    `b236=${ctx.read.global.get("int", FIELD_TURN_GLOBAL_ID)} ` +
+                    `cam=(${ctx.read.global.get("int", FIELD_CAMERA_X_GLOBAL_ID)},${ctx.read.global.get("int", FIELD_CAMERA_Y_GLOBAL_ID)}) ` +
                     `510439[5]=0x${tex5.toString(16)} type5:${type5 === "" ? " (none)" : type5}` +
-                    ` camBounds=(${ctx.read.global.get("int", 0xb230)},${ctx.read.global.get("int", 0xb231)})` +
-                    `,(${ctx.read.global.get("int", 0xb232)},${ctx.read.global.get("int", 0xb233)})`,
+                    ` camBounds=(${ctx.read.global.get("int", FIELD_CAMERA_MIN_X_GLOBAL_ID)},${ctx.read.global.get("int", FIELD_CAMERA_MIN_Y_GLOBAL_ID)})` +
+                    `,(${ctx.read.global.get("int", FIELD_CAMERA_MAX_X_GLOBAL_ID)},${ctx.read.global.get("int", FIELD_CAMERA_MAX_Y_GLOBAL_ID)})`,
             );
             // ★ 测试驱动 C：**点小地图**（FIELD 的 minimap click 会写 b22c/b22d + i22f/i229；
             //   这条是真正的用户输入路径，比写全局可靠）。
@@ -90,8 +102,8 @@ const plugin = {
                 tc.input.click(mcx, mcy);
                 await t.delay(1200);
                 log.warn(
-                    `scenario-save20-vortex-pan: post-minimap cam=(${ctx.read.global.get("int", CAMERA_X_GLOBAL)},` +
-                        `${ctx.read.global.get("int", CAMERA_Y_GLOBAL)})`,
+                    `scenario-save20-vortex-pan: post-minimap cam=(${ctx.read.global.get("int", FIELD_CAMERA_X_GLOBAL_ID)},` +
+                        `${ctx.read.global.get("int", FIELD_CAMERA_Y_GLOBAL_ID)})`,
                 );
                 return;
             }
@@ -101,12 +113,12 @@ const plugin = {
                 log.warn("scenario-save20-vortex-pan: dx/dy 未给 ⇒ 不写相机（原位）");
                 return;
             }
-            const curX = ctx.read.global.get("int", CAMERA_X_GLOBAL);
-            const curY = ctx.read.global.get("int", CAMERA_Y_GLOBAL);
+            const curX = ctx.read.global.get("int", FIELD_CAMERA_X_GLOBAL_ID);
+            const curY = ctx.read.global.get("int", FIELD_CAMERA_Y_GLOBAL_ID);
             const wantX = curX + (dx === undefined ? 0 : dx);
             const wantY = curY + (dy === undefined ? 0 : dy);
-            const rx = tick.edit.global.set("int", CAMERA_X_GLOBAL, wantX);
-            const ry = tick.edit.global.set("int", CAMERA_Y_GLOBAL, wantY);
+            const rx = tick.edit.global.set("int", FIELD_CAMERA_X_GLOBAL_ID, wantX);
+            const ry = tick.edit.global.set("int", FIELD_CAMERA_Y_GLOBAL_ID, wantY);
             log.warn(
                 `scenario-save20-vortex-pan: b22c ${curX} → ${wantX} ` +
                     `(${rx.applied ? "applied" : "rejected:" + rx.code})，` +
@@ -115,8 +127,8 @@ const plugin = {
             // ★ 诊断：写后等一拍再读，确认 FIELD 没有把相机夹回去（它不是逐帧重算的）。
             await t.delay(1000);
             log.warn(
-                `scenario-save20-vortex-pan: post-write cam=(${ctx.read.global.get("int", CAMERA_X_GLOBAL)},` +
-                    `${ctx.read.global.get("int", CAMERA_Y_GLOBAL)})`,
+                `scenario-save20-vortex-pan: post-write cam=(${ctx.read.global.get("int", FIELD_CAMERA_X_GLOBAL_ID)},` +
+                    `${ctx.read.global.get("int", FIELD_CAMERA_Y_GLOBAL_ID)})`,
             );
         });
     },

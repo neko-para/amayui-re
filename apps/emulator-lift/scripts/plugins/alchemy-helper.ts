@@ -104,9 +104,9 @@
 
 import type { PluginModule, RenderCtx, RunCtx, Tick } from "@amayui/lift-plugin";
 
-import type { AlchemyHoverInfo } from "./lib/alchemy.ts";
+import type { AlchemyHoverInfo } from "./lib/plugin-alchemy-helper/alchemy.ts";
 
-import { resolveAlchemyHover } from "./lib/alchemy.ts";
+import { resolveAlchemyHover } from "./lib/plugin-alchemy-helper/alchemy.ts";
 import { hex, readAlchemyFacilityId, readAlchemyItemId } from "./lib/guest-globals.ts";
 import {
     ALCHEMY_MODE_CRAFT,
@@ -115,7 +115,7 @@ import {
     ALCHEMY_MOUSE_X_LOCAL_ID,
     ALCHEMY_MOUSE_Y_LOCAL_ID,
     GUEST_MOUSE_LEFT_BIT,
-} from "./lib/guest-input.ts";
+} from "./lib/engine/locals/alchemy-input.ts";
 import {
     INFOIT_LIST_LOCAL_BASE,
     INFOIT_LIST_STRIDE,
@@ -130,7 +130,7 @@ import {
     INFOIT_TAB_LOCAL_ID,
     INFOIT_THUMB_LEN_LOCAL_ID,
     INFOIT_THUMB_Y_LOCAL_ID,
-} from "./lib/infoit-locals.ts";
+} from "./lib/engine/locals/infoit.ts";
 import {
     ALCHEMY_INPUT_READ_POS,
     ALCHEMY_REGISTER_POS,

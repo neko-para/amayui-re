@@ -29,7 +29,7 @@ import {
 } from "../lib/guest-globals.ts";
 import { loadSave } from "../lib/save.ts";
 import { FIELD_MAIN_LOOP_HI, FIELD_MAIN_LOOP_LO } from "../lib/script-positions.ts";
-import { readVortexSnapshot, vortexLogLine } from "../lib/vortex.ts";
+import { readVortexSnapshot, vortexLogLine } from "../lib/plugin-vortex-hud/vortex.ts";
 
 const SLOT = 21;
 const READY_TIMEOUT_MS = 60000;

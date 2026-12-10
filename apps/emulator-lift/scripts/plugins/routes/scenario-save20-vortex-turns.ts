@@ -44,7 +44,7 @@ import {
 } from "../lib/guest-globals.ts";
 import { loadSave } from "../lib/save.ts";
 import { FIELD_MAIN_LOOP_HI, FIELD_MAIN_LOOP_LO, MES_MAIN_LOOP_JMP_POS } from "../lib/script-positions.ts";
-import { readVortexSnapshot, vortexLogLine } from "../lib/vortex.ts";
+import { readVortexSnapshot, vortexLogLine } from "../lib/plugin-vortex-hud/vortex.ts";
 
 const SLOT = 20;
 // 右上角「ターン終了」（结束回合）。与 `scenario-save07-battle.ts` 同一坐标；本轮用 b236 前后读数确认。

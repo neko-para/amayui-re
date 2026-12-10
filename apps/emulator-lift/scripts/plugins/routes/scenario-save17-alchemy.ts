@@ -73,7 +73,7 @@ import type { PluginModule, RunCtx } from "@amayui/lift-plugin";
 
 import type { AlchemyMaterial } from "../lib/guest-globals.ts";
 
-import { ALCHEMY_RECIPE_TYPE_ITEM } from "../lib/alchemy.ts";
+import { ALCHEMY_RECIPE_TYPE_ITEM } from "../lib/plugin-alchemy-helper/alchemy.ts";
 import { bootToTitle } from "../lib/boot-to-title.ts";
 import { awaitWhere } from "../lib/gates.ts";
 import {

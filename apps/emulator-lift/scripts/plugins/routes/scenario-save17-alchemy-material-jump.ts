@@ -38,9 +38,9 @@
 
 import type { PluginModule, RunCtx, Tick } from "@amayui/lift-plugin";
 
-import type { AlchemyHoverInfo } from "../lib/alchemy.ts";
+import type { AlchemyHoverInfo } from "../lib/plugin-alchemy-helper/alchemy.ts";
 
-import { resolveAlchemyHover } from "../lib/alchemy.ts";
+import { resolveAlchemyHover } from "../lib/plugin-alchemy-helper/alchemy.ts";
 import { bootToTitle } from "../lib/boot-to-title.ts";
 import { awaitPosition, awaitWhere } from "../lib/gates.ts";
 import {
@@ -62,7 +62,7 @@ import {
     INFOIT_TAB_COUNT_LOCAL_BASE,
     INFOIT_TAB_LOCAL_ID,
     INFOIT_THUMB_Y_LOCAL_ID,
-} from "../lib/infoit-locals.ts";
+} from "../lib/engine/locals/infoit.ts";
 import {
     ALCHEMY_INPUT_READ_POS,
     INFO_READ_INPUT_HI,

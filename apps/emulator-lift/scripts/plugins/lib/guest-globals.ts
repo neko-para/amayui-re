@@ -227,6 +227,21 @@ export const FIELD_CURRENT_MAP_GLOBAL_ID: number = 0xb222;
 export const FIELD_MAP_INSTANCE_GLOBAL_ID: number = 0x61c72;
 
 /**
+ * FIELD **相机**（int global）：`FIELD` 的 `i229 0 0x10D88 b22c b22d 0` 把相机作为额外变换乘给
+ * sprite 的 dst；拖动 / 小地图点击写 `b22c`/`b22d`，FIELD 自己的拖动处理再把它们夹到 `b230..b233`
+ * 四界（x/y 最小、x/y 最大）。只用于读数 / 测试驱动，⛔ 产品插件不写。
+ *
+ * 出处：`docs/03-emulator/plugin-script-bins.md` :124、`docs/03-emulator/plugin-script-bins/scriptlet-render.md`
+ * :295-302；读数复现入口 = `routes/scenario-save20-vortex-pan.ts`。
+ */
+export const FIELD_CAMERA_X_GLOBAL_ID: number = 0xb22c;
+export const FIELD_CAMERA_Y_GLOBAL_ID: number = 0xb22d;
+export const FIELD_CAMERA_MIN_X_GLOBAL_ID: number = 0xb230;
+export const FIELD_CAMERA_MIN_Y_GLOBAL_ID: number = 0xb231;
+export const FIELD_CAMERA_MAX_X_GLOBAL_ID: number = 0xb232;
+export const FIELD_CAMERA_MAX_Y_GLOBAL_ID: number = 0xb233;
+
+/**
  * 逐槽**行号 / 列号**（int global；`DRAWOBJ` #21/#23 把它们读进 `local 4/5`，
  * 再拿 `25c00[图像素行][行]` 的第 `列` 位做"这一格有地块要素"的门）。
  */

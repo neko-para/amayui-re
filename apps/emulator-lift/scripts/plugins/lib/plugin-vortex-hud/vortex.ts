@@ -16,7 +16,7 @@
 
 import type { RunCtx } from "@amayui/lift-plugin";
 
-import { lookup } from "./gamedata.ts";
+import { lookup } from "../gamedata.ts";
 import {
     FIELD_CURRENT_MAP_GLOBAL_ID,
     FIELD_POINT_TYPE_GLOBAL_ID,
@@ -32,7 +32,7 @@ import {
     SELSTAGE_UNIT_SLOT_LAST,
     SELSTAGE_UNIT_SPAWN_GLOBAL_ID,
     readIntGlobal,
-} from "./guest-globals.ts";
+} from "../guest-globals.ts";
 
 /** 点位环的容量（`FIELD` / `DRAWOBJ` / `SETOBJ` 的循环都是 `lt … 32`；点号 1..31）。 */
 export const VORTEX_POINT_COUNT = 32;

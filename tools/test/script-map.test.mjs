@@ -3,10 +3,10 @@
  * tools/test/script-map.test.mjs —— "脚本位置 / guest global 只有一个数字真源"的守卫
  *
  * 红了意味着什么（三件都是"变了就是 bug、而且变了**是静默的**）：
- *   ① `apps/emulator-lift/scripts/plugins/` 的三个目录（根 / `lib/` / `routes/`；`lib/scene/` 也扫）里
- *      出现了 `0x…` 字面量 —— 除了三张常量表
+ *   ① `apps/emulator-lift/scripts/plugins/` 的根 / `lib/**`（递归）/ `routes/` 里
+ *      出现了 `0x…` 字面量 —— 除了 `HEX_ALLOWED` 里列出的常量表
  *      （`lib/script-positions.ts` = 脚本内位置；`lib/guest-globals.ts` = guest global 的 id / 位；
- *      `lib/gamedata.ts` = 游戏数据类别的基址）。
+ *      `lib/gamedata.ts` = 游戏数据类别的基址 …）。
  *      危害不是"难读"：同一段区间被写死在两处之后，改一处读数另一处**照样跑**，只是门不命中 /
  *      点不进窗口 ⇒ 表现成"偶发 gate timeout"，没人能看出是哪份数字过期了。
  *   ② 常量表里的导出**重名**（ES module 同文件重名是语法错，但复制粘贴时很容易造成"以为用了新的、
@@ -15,13 +15,18 @@
  *      import 常量表 —— 那意味着它们把值写成了十进制/字符串形式（钻字面量检查的空子）或者根本没接线。
  *
  * ★ **S1（2026-11-25）起扫两个目录**：入口搬到了 plugin 根，库留在 `lib/`。
- * ★ **2026-11-28（插件布局 v2）起扫三个目录 + `lib/scene/`**：路由入口搬进 `routes/`（`--plugin`
+ * ★ **2026-11-28（插件布局 v2）起扫 `routes/` + `lib/scene/`**：路由入口搬进 `routes/`（`--plugin`
  *   的 id 也按 `routes/` 找），TITLE 按钮坐标抽到 `lib/scene/TITLE.ts`。只扫其中一个 ⇒ 另一个里的
  *   裸 `0x…` **静默漏检**（本文件的地板断言就是防这个）。`routes/` 只多这一层，⛔ 不递归更深。
+ * ★ **2026-12-10（lib 清理 B1）起 `lib/` 递归（`lib/**`）**：常量表搬进 `lib/engine/locals/`、
+ *   `lib/plugin-bin-poc/` 等子目录。只 `readdirSync` 一层 ⇒ 子目录里的裸 `0x…` 一个都不扫（静默变弱），
+ *   所以白名单同时从**文件名**改成**相对 `scripts/plugins/` 的路径**（`lib/...`），同名文件不再互相免检。
+ *   `routes/` 与 plugin 根仍只扫一层。
  * ★ **必须剥注释再扫**：`save.ts` / `scenario-save07-battle.ts` 的头注释里印着同一批区间
  *   （那是给人看的读数台账）—— 朴素扫描会在"已经改对了"的树上误报。`stripComments()` 同时
  *   认得字符串字面量（`//` 在字符串里不是注释），所以 `save.ts` 里 `"0x" + text` 这类写法不会被当成注释吃掉。
- * ★ 允许列表是**文件名**（不是 glob）：新增一张常量表要显式改这里 —— 那正是希望有人停下来想一下的地方。
+ * ★ 允许列表是**相对 `scripts/plugins/` 的路径**（⛔ 不是文件名 / glob）：新增一张常量表、或搬动
+ *   已有的一张，都要显式改这里 —— 那正是希望有人停下来想一下的地方。
  *
  * 怎么加一条新位置：把值加进 `lib/script-positions.ts`（带用途 + 读数出处），消费方 `import`。
  *   guest global 的 id / 位 ⇒ 加进 `lib/guest-globals.ts`。
@@ -36,19 +41,23 @@ import { REPO_ROOT } from '../lib/paths.mjs';
 
 const PLUGIN_DIR = path.join(REPO_ROOT, 'apps', 'emulator-lift', 'scripts', 'plugins');
 const LIB_DIR = path.join(PLUGIN_DIR, 'lib');
-const SCENE_DIR = path.join(LIB_DIR, 'scene');
 const ROUTES_DIR = path.join(PLUGIN_DIR, 'routes');
 
-/** 唯一允许出现 `0x…` 的文件（各自是**一张表的真源**；都在 `lib/` 下）。 */
+/**
+ * 唯一允许出现 `0x…` 的文件 —— **相对 `scripts/plugins/` 的路径**（⛔ 不是文件名）。
+ * ★ 2026-12-10（lib 清理 B1）从"文件名集合"改成路径键：`lib/` 递归后同 basename 的两张表
+ *   （如 `chains/save.ts` 与 `lib/save.ts`）不会再互相免检；文件搬家也必须显式改这里。
+ *   原 9 项逐一映射，⛔ 不删项。
+ */
 const HEX_ALLOWED = new Set([
-    'script-positions.ts', // 脚本内位置（`pos`）
-    'guest-globals.ts', // guest global 的 id / 位
-    'gamedata.ts', // ★ 游戏数据类别**基址的唯一真源**（item/building/unit/skill 的 base；上界是十进制）
-    'script-ids.ts', // ★ **unified file id** 的唯一真源（ALF 文件表下标；⛔ 不是 guest global）
-    'guest-input.ts', // ★ **guest local** 输入槽号 / 按钮位的唯一真源（⛔ 与 global 池不是同一空间）
-    'infoit-locals.ts', // ★ **INFOIT 的 guest local**（tab / 滚动首行 / 每 tab 项数 / 列表表体）的唯一真源
-    'scriptlet-plans.ts', // ★ **构建期预编译的 scriptlet 字节镜像**（`LOAD_STAGE_PLAN` 等；0x… 是**数据字节**，不是位置 / global）
-    'bin-builder.ts', // ★ v4 BIN 的**格式常量**（签名 / 头长 / opcode / 字段偏移）；位置与 global 仍走各自真源
+    'lib/script-positions.ts', // 脚本内位置（`pos`）
+    'lib/guest-globals.ts', // guest global 的 id / 位
+    'lib/gamedata.ts', // ★ 游戏数据类别**基址的唯一真源**（item/building/unit/skill 的 base；上界是十进制）
+    'lib/script-ids.ts', // ★ **unified file id** 的唯一真源（ALF 文件表下标；⛔ 不是 guest global）
+    'lib/engine/locals/alchemy-input.ts', // ★ **guest local** 输入槽号 / 按钮位的唯一真源（← `lib/guest-input.ts`；⛔ 与 global 池不是同一空间）
+    'lib/engine/locals/infoit.ts', // ★ **INFOIT 的 guest local**（tab / 滚动首行 / 每 tab 项数 / 列表表体）的唯一真源（← `lib/infoit-locals.ts`）
+    'lib/scriptlet-plans.ts', // ★ **构建期预编译的 scriptlet 字节镜像**（`LOAD_STAGE_PLAN` 等；0x… 是**数据字节**，不是位置 / global）
+    'lib/plugin-bin-poc/bin-builder.ts', // ★ v4 BIN 的**格式常量**（签名 / 头长 / opcode / 字段偏移；← `lib/bin-builder.ts`；位置与 global 仍走各自真源）
     'plugin-bin-poc.ts', // ★ 脚本 BIN 注册探针：0x… 是 **opcode / scratch global / 魔数**（数据），入口 pos 已 import `DRAWOBJ_SCRIPTLET_JMP`
 ]);
 
@@ -124,14 +133,33 @@ export function findHexLiterals(code) {
 }
 
 /**
+ * `lib/` **递归**下的全部 `.ts`（子目录 = 常量表的新落点，见 `lib/` 清理设计）：
+ * 一层 `readdirSync` 会让新子目录里的裸 `0x…` **静默漏检**（本文件的地板断言就是防这个）。
+ * @param {string} dir
+ * @param {string} prefix 相对 `scripts/plugins/` 的前缀（以 `/` 结尾）
+ * @param {{ rel: string, name: string, file: string }[]} entries
+ */
+function walkLib(dir, prefix, entries) {
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+        const rel = prefix + ent.name;
+        const file = path.join(dir, ent.name);
+        if (ent.isDirectory()) {
+            walkLib(file, rel + '/', entries);
+        } else if (ent.name.endsWith('.ts')) {
+            entries.push({ rel, name: ent.name, file });
+        }
+    }
+}
+
+/**
  * 各目录下的全部 `.ts`：`{ rel, name, file }`（`rel` 是相对 `scripts/plugins/` 的展示路径）。
+ * ★ `lib/` 递归（`lib/**`）；`routes/` 与 plugin 根仍只扫一层（`--plugin` 的 id 也只查这两层）。
  * ★ 读不到目录 ⇒ 直接抛 —— 路径错了不许变成"0 个文件 ⇒ 恒绿"。
  */
 function pluginFiles() {
     const entries = [];
+    walkLib(LIB_DIR, 'lib/', entries);
     for (const [dir, prefix] of [
-        [LIB_DIR, 'lib/'],
-        [SCENE_DIR, 'lib/scene/'],
         [ROUTES_DIR, 'routes/'],
         [PLUGIN_DIR, ''],
     ]) {
@@ -159,9 +187,9 @@ test('script-map/scanner-strips-comments：注释里的 0x 不算，代码里的
     assert.ok(!code.includes('0x999'), '行尾注释没被剥掉');
 });
 
-test('script-map/no-bare-hex：plugins 根 + lib/ + lib/scene/ + routes/ 里除常量表外不许出现 `0x…` 字面量（剥注释后）', () => {
+test('script-map/no-bare-hex：plugins 根 + lib/**（递归）+ routes/ 里除常量表外不许出现 `0x…` 字面量（剥注释后）', () => {
     const files = pluginFiles();
-    // 地板：四个目录都真的扫到了（路径错 / 后缀变 / 漏扫一个目录 ⇒ 不许空扫描变绿）。
+    // 地板：三个扫描面（`lib/**` / `routes/` / plugin 根）都真的扫到了（路径错 / 后缀变 / 漏扫 ⇒ 不许空扫描变绿）。
     assert.ok(files.length >= 10, `只扫到 ${files.length} 个 .ts（${PLUGIN_DIR}）—— 路径 / 后缀变了？`);
     const names = new Set(files.map((f) => f.rel));
     assert.ok(names.has('lib/save.ts'), `lib/ 里没有 save.ts：${[...names].join(', ')}`);
@@ -170,6 +198,14 @@ test('script-map/no-bare-hex：plugins 根 + lib/ + lib/scene/ + routes/ 里除�
         `lib/ 里没有常量表：${[...names].join(', ')}`,
     );
     assert.ok(names.has('lib/scene/TITLE.ts'), `lib/scene/ 里没有 TITLE.ts：${[...names].join(', ')}`);
+    // ★ 2026-12-10（lib 清理 B1）：`lib/` 递归。新子目录必须真的被扫到 —— 一层 readdir 会漏掉
+    //   被搬走的常量表（`bin-builder` / `infoit` / `alchemy-input`），而它们正是 `0x…` 的真源。
+    assert.ok(
+        names.has('lib/plugin-bin-poc/bin-builder.ts') &&
+            names.has('lib/engine/locals/infoit.ts') &&
+            names.has('lib/engine/locals/alchemy-input.ts'),
+        `lib/ 递归没扫到 B1 搬走的文件（仍是只扫一层？）：${[...names].join(', ')}`,
+    );
     // ★ 路由入口必须真的被扫到（v2 的移动就是把入口搬到这里；漏扫 ⇒ 整个 routes/ 目录静默失守）。
     assert.ok(
         names.has('routes/scenario-save07-battle.ts') && names.has('routes/load-save.ts'),
@@ -178,7 +214,7 @@ test('script-map/no-bare-hex：plugins 根 + lib/ + lib/scene/ + routes/ 里除�
 
     const violations = [];
     for (const entry of files) {
-        if (HEX_ALLOWED.has(entry.name)) continue;
+        if (HEX_ALLOWED.has(entry.rel)) continue;
         const code = stripComments(fs.readFileSync(entry.file, 'utf8'));
         for (const hit of findHexLiterals(code)) {
             violations.push(`${entry.rel}:${hit.line}  ${hit.literal}`);
@@ -190,7 +226,7 @@ test('script-map/no-bare-hex：plugins 根 + lib/ + lib/scene/ + routes/ 里除�
         '插件脚本里出现了裸 `0x…` 字面量（位置 / global 只有一个数字真源）：\n  ' +
             `${violations.join('\n  ')}\n` +
             '要么 `import { … } from "./lib/script-positions.ts"`（guest global 走 "./lib/guest-globals.ts"；' +
-            '`lib/` 内部用同目录 "./script-positions.ts"），' +
+            '`lib/` 内部按自身位置写相对路径），' +
             '要么把新值加进 `lib/script-positions.ts`。⛔ 不要为了方便就地写死 —— 换个读数时另一份会静默过期。',
     );
 });

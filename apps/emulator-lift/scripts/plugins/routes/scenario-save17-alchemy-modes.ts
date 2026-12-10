@@ -53,7 +53,7 @@ import {
     ALCHEMY_MODE_CRAFT,
     ALCHEMY_MODE_DISMANTLE,
     ALCHEMY_MODE_LOCAL_ID,
-} from "../lib/guest-input.ts";
+} from "../lib/engine/locals/alchemy-input.ts";
 import { loadSave } from "../lib/save.ts";
 import { REIGN_READ_INPUT_HI, REIGN_READ_INPUT_LO } from "../lib/script-positions.ts";
 import { ALCHEMY_FIRST_RECIPE, ALCHEMY_MODE_BUTTONS, ALCHEMY_WORKSHOP_POINT } from "../lib/scene/ALCHEMY.ts";

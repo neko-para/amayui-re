@@ -25,16 +25,16 @@
 
 import type { RunCtx } from "@amayui/lift-plugin";
 
-import type { GamedataEntry } from "./gamedata.ts";
-import type { AlchemyMaterial } from "./guest-globals.ts";
+import type { GamedataEntry } from "../gamedata.ts";
+import type { AlchemyMaterial } from "../guest-globals.ts";
 
-import { lookup } from "./gamedata.ts";
+import { lookup } from "../gamedata.ts";
 import {
     findAlchemyRecipeRow,
     readAlchemyFacilityId,
     readAlchemyItemId,
     readAlchemyMaterials,
-} from "./guest-globals.ts";
+} from "../guest-globals.ts";
 
 /** 配方类型：**物品**配方（`ALCHEMY_RECIPE_TYPE_GLOBAL_ID[row] == 1`）。 */
 export const ALCHEMY_RECIPE_TYPE_ITEM: number = 1;
