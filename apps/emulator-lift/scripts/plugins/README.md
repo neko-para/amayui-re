@@ -45,8 +45,6 @@ scripts/plugins/
 │   │       └── INFO.ts           #   INFO / INFOIT 坐标的**唯一**真源（1280×720；FELLOW/ROOM/TITLE 入口 / 道具行 / 戻る / 8 tab）
 │   ├── plugin-alchemy-helper/
 │   │   └── alchemy.ts            #   hover 配方解析 + 材料读数（`AlchemyMaterial` / `readAlchemy*`；⛔ 不是插件）
-│   ├── plugin-bin-poc/
-│   │   └── bin-builder.ts        #   最小 AGE v4 脚本 BIN 构造器（纯算术，不碰码表；1 个消费者）
 │   ├── plugin-field-point-visible/
 │   │   └── apply.ts              #   `forceFieldPointsVisible` + 类型（只补 `50ff9f` 的 bit0）
 │   ├── plugin-vortex-hud/

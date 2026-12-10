@@ -8,8 +8,8 @@
  * `dist/views/data/*.BIN.txt` 同形**的反汇编文本），用 `packages/age-format` 的 `assemble()` 生成 BIN，
  * 做**往返自检**（`disassemble(assemble(src))` → `assemble(…)` 逐字节相同），再写产物 + `manifest.json`。
  *
- * ★ 为什么有它（而不是运行期 `lib/bin-builder.ts`）：BIN 是**分发物**，必须可 diff、可审、可离线反汇编；
- *   运行期拼字节等于把"脚本逻辑"搬进 JS（`bin-builder.ts` 的注释已经这么写了）。产品路径上插件只
+ * ★ 为什么有它（而不是已删的 bin-poc 运行期构造器，历史）：BIN 是**分发物**，必须可 diff、可审、可离线反汇编；
+ *   运行期拼字节等于把"脚本逻辑"搬进 JS（那条路已随 `bin-poc` 删除）。产品路径上插件只
  *   `ctx.mountScriptFiles([{name, path}])` 交个**路径**，宿主自己读文件（`plugin.d.ts`）。
  *
  * ★ 判据（缺一条就**响亮失败**、退出码 1）：

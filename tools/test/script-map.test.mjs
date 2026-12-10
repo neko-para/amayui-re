@@ -19,7 +19,7 @@
  *   的 id 也按 `routes/` 找），TITLE 按钮坐标抽到 `lib/engine/scene/TITLE.ts`。只扫其中一个 ⇒ 另一个里的
  *   裸 `0x…` **静默漏检**（本文件的地板断言就是防这个）。`routes/` 只多这一层，⛔ 不递归更深。
  * ★ **2026-12-10（lib 清理 B1）起 `lib/` 递归（`lib/**`）**：常量表搬进 `lib/engine/locals/`、
- *   `lib/plugin-bin-poc/` 等子目录。只 `readdirSync` 一层 ⇒ 子目录里的裸 `0x…` 一个都不扫（静默变弱），
+ *   `lib/plugin-vortex-hud/` 等子目录。只 `readdirSync` 一层 ⇒ 子目录里的裸 `0x…` 一个都不扫（静默变弱），
  *   所以白名单同时从**文件名**改成**相对 `scripts/plugins/` 的路径**（`lib/...`），同名文件不再互相免检。
  *   `routes/` 与 plugin 根仍只扫一层。
  * ★ **必须剥注释再扫**：`save.ts` / `scenario-save07-battle.ts` 的头注释里印着同一批区间
@@ -72,8 +72,6 @@ const HEX_ALLOWED = new Set([
     'lib/engine/locals/infoit.ts', // ★ **INFOIT 的 guest local**（tab / 滚动首行 / 每 tab 项数 / 列表表体）的唯一真源（← `lib/infoit-locals.ts`）
     'lib/drivers/load-stage-plan.ts', // ★ **构建期预编译的 SETSTAGE 载入图字节**（`LOAD_STAGE_PLAN`；0x… 是**数据字节**，不是位置 / global）
     'lib/plugin-vortex-hud/plans.ts', // ★ **魔物の渦 HUD 的两段预编译字节**（`VORTEX_HUD_*`；0x… 是**数据字节**）
-    'lib/plugin-bin-poc/bin-builder.ts', // ★ v4 BIN 的**格式常量**（签名 / 头长 / opcode / 字段偏移；← `lib/bin-builder.ts`；位置与 global 仍走各自真源）
-    'plugin-bin-poc.ts', // ★ 脚本 BIN 注册探针：0x… 是 **opcode / scratch global / 魔数**（数据），入口 pos 已 import `DRAWOBJ_SCRIPTLET_JMP`
 ]);
 
 /** 必须 import 常量表的消费方（③）；`dir` 区分根上的入口 / `lib/` 的库 / `routes/` 的路由。 */
@@ -224,10 +222,9 @@ test('script-map/no-bare-hex：plugins 根 + lib/**（递归）+ routes/ 里除�
     );
     assert.ok(names.has('lib/engine/scene/TITLE.ts'), `lib/engine/scene/ 里没有 TITLE.ts：${[...names].join(', ')}`);
     // ★ 2026-12-10（lib 清理 B1）：`lib/` 递归。新子目录必须真的被扫到 —— 一层 readdir 会漏掉
-    //   被搬走的常量表（`bin-builder` / `infoit` / `alchemy-input`），而它们正是 `0x…` 的真源。
+    //   被搬走的常量表（`infoit` / `alchemy-input`），而它们正是 `0x…` 的真源。
     assert.ok(
-        names.has('lib/plugin-bin-poc/bin-builder.ts') &&
-            names.has('lib/engine/locals/infoit.ts') &&
+        names.has('lib/engine/locals/infoit.ts') &&
             names.has('lib/engine/locals/alchemy-input.ts'),
         `lib/ 递归没扫到 B1 搬走的文件（仍是只扫一层？）：${[...names].join(', ')}`,
     );

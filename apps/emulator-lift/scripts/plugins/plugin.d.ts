@@ -511,7 +511,6 @@ declare module "@amayui/lift-plugin" {
         /**
          * UTF-8 → **CP932 字节**（`number[]`，每个元素 0..255）。码表在宿主（`core/cp932.*`），
          * ⛔ 插件侧不维护第二张表；不可编码的码位按 Windows 语义落成 `'?'`。
-         * 给 `lib/plugin-bin-poc/bin-builder.ts` 的 type 2 内联串参数用。
          */
         encodeCp932(text: string): readonly number[];
         /**
