@@ -37,8 +37,8 @@ FELLOW 只有旧二进制的**整跑**表 ⇒ 无法按 `calls × ns/次` 排序
 
 ## 结果（2026-11-25 / win32 / dev）
 
-- **诊断**：`src/aot/call_diag.{h,cpp}`（9 个候选 EA 表；`LIFT_CALL_DIAG=1` opt-in，缺省零输出；
-  `calls = 派发 + lift_dyn`）；默认档 `call-diag` 行 0、profile 块逐字同、`stop`/arena/table 同。
+- **诊断**（**已删** 2026-12-10，随边界纯度清理；以下为当时读数）：`src/aot/call_diag.{h,cpp}`
+  （9 个候选 EA 表；`LIFT_CALL_DIAG=1` opt-in，缺省零输出；`calls = 派发 + lift_dyn`）；默认档 `call-diag` 行 0、profile 块逐字同、`stop`/arena/table 同。
 - **盲区修正**：S7 直呼（`tail call @lift_cc_*`）不进派发 / `lift_dyn` ⇒ 派发口径只看到 **0.1875%**。
   用 **`lift-gen --no-s7` 诊断构建**（同一源码、只改发射形状；`.tmp/.../nos7/`）取真 calls：
   `_memcpy` **26,721,353** vs `fast+decline` **26,721,503**（差 150 / **0.00056%**，`lift_dyn=0`）。
