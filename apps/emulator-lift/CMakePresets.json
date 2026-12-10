@@ -21,6 +21,8 @@
         "VCPKG_MANIFEST_DIR": "${sourceDir}",
         "LIFT_INSTRUMENT": "ON",
         "LIFT_DEV_CONTROL": "ON",
+        "LIFT_WATCH_BUILD": "ON",
+        "LIFT_SHIM_IMPORT": "ON",
         "LIFT_BUILD_TESTS": "ON"
       }
     },
@@ -39,6 +41,8 @@
         "CMAKE_CXX_COMPILER": "clang-cl",
         "LIFT_INSTRUMENT": "ON",
         "LIFT_DEV_CONTROL": "ON",
+        "LIFT_WATCH_BUILD": "ON",
+        "LIFT_SHIM_IMPORT": "ON",
         "LIFT_BUILD_TESTS": "ON"
       }
     },
@@ -55,6 +59,8 @@
         "VCPKG_MANIFEST_DIR": "${sourceDir}",
         "LIFT_INSTRUMENT": "ON",
         "LIFT_DEV_CONTROL": "ON",
+        "LIFT_WATCH_BUILD": "ON",
+        "LIFT_SHIM_IMPORT": "ON",
         "LIFT_BUILD_TESTS": "ON"
       }
     }

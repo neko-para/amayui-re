@@ -18,7 +18,17 @@
 #include <cstdint>
 #include <string_view>
 
+// ★ `LIFT_SHIM_IMPORT`（B2′/A 导入直呼的运行期闸门，编译期开关）：直接编 .cpp 时缺省 **ON**
+//   （与产品档一致）；CMake 显式传 ON/OFF 优先（目录级 `add_compile_definitions`）。
+//   OFF ⇒ `lift_abi.cpp` 的 `importGate` 整段编译期当 miss（返回槽值 / `regv`），不再读任何运行期 bool。
+//   ⛔ 与 `lift-gen --no-shim-import`（**生成期**参数，决定发不发 `@lift_shim_import`）不同层。
+#ifndef LIFT_SHIM_IMPORT
+#  define LIFT_SHIM_IMPORT 1
+#endif
+
 namespace lift {
+
+inline constexpr bool kShimImport = (LIFT_SHIM_IMPORT != 0);
 
 // ★ 闭集合：`ClockMs`（`winmm!timeGetTime`）+ `PeekDirect`（`user32!PeekMessageA`，M4/2026-11-30）。
 //   其余常量留给以后（`None` 恒占 0）。

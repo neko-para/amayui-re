@@ -31,6 +31,33 @@ option(LIFT_DEV_CONTROL
     OFF)
 add_compile_definitions(LIFT_DEV_CONTROL=$<BOOL:${LIFT_DEV_CONTROL}>)
 
+# ★ **guest / shim 写观察 `LIFT_WATCH`：编译期开关，缺省 OFF**（记录项 6 收尾）。
+#   · OFF = 产品 / 体验档：`watchOn()` 是 `constexpr false`，热路径**没有** `g_watch_count` load /
+#           分支；`memory.*` 的 watch 状态 / 解析 / 观察点 / shim 名作用域**都不编**（无符号）。
+#   · ON  = 诊断档：保留今天 `LIFT_WATCH=<spec>` 的全部行为（`fault-report` CTest 就在这一档）。
+#   ⛔ 缺省值不按 `CMAKE_BUILD_TYPE` / `LIFT_BUILD_TESTS` 推：产品就是 OFF，要观察就显式开回来。
+#   ★ 目录级：`core/memory.*` / `core/shims.cpp` / `aot/lift_abi.cpp` / `entry/run_app.cpp` 必须
+#     看到**同一个值**（否则 header 的 `watchOn()` 与实现 / 调用点各说一套）。
+option(LIFT_WATCH_BUILD
+    "Compile LIFT_WATCH guest/shim write observation (default OFF; fault-report requires ON)"
+    OFF)
+add_compile_definitions(LIFT_WATCH_BUILD=$<BOOL:${LIFT_WATCH_BUILD}>)
+
+# ★ **B2′/A 导入直呼闸门：编译期开关，缺省 ON**（记录项 6 收尾；与 `LIFT_CLOCK_DIRECT` /
+#   `LIFT_SHIM_DIRECT` 同族）。
+#   · ON  = 产品 / 验收档：`importGate` 照今天走 `byImportIndex` + 槽值一致性闸门。
+#   · OFF = 编译期回退档：`importGate` 直接当 miss（`lift_shim_import` / `lift_peek_direct` 返回槽值，
+#           `lift_shim_reg` / `lift_clock_ms_direct` 返回 `regv`）⇒ 等价于"这些站点从未直呼"。
+#           它是**另一档构建**，不是运行期 A/B：两臂 IR 不同，要对比就重配 + 重建（见
+#           `docs/03-emulator/call-sites-iat.md`）。
+#   ⛔ 与 `lift-gen --no-shim-import` 不同层：那个是**生成期**参数（决定发不发 `@lift_shim_import`），
+#     这个是**运行期闸门**的编译期开关（生成物不变）。
+#   ★ 目录级：`aot/lift_abi.cpp` 与 `core/shim_fast.h` 的 `kShimImport` 必须口径一致。
+option(LIFT_SHIM_IMPORT
+    "Compile the B2'/A import direct-call gate (default ON; OFF = gate misses at compile time)"
+    ON)
+add_compile_definitions(LIFT_SHIM_IMPORT=$<BOOL:${LIFT_SHIM_IMPORT}>)
+
 # ★ **D3D9 / D3DX9 逐调用日志：编译期开关，默认 OFF**（用户 2026-12-09 裁决）。
 #   · OFF = 产品二进制里**没有**这 279 个调用点（宏展开成 `(void)sizeof(discard(...))`：
 #     调用消失、实参不求值）；默认档的 `*Warn` / `*Trap` / 一次性 readout **不受影响**。
@@ -70,6 +97,16 @@ if(LIFT_BUILD_TESTS AND NOT LIFT_DEV_CONTROL)
         "LIFT_BUILD_TESTS=ON requires LIFT_DEV_CONTROL=ON: control-endpoint / control-snapshot / "
         "control-globals / --until / --max-insns are dev surfaces. "
         "To run tests pass -DLIFT_DEV_CONTROL=ON; product builds keep LIFT_DEV_CONTROL=OFF "
+        "and must not set LIFT_BUILD_TESTS=ON.")
+endif()
+# ★ 同形硬闸（记录项 6 收尾）：`fault-report` 整条 CTest 建在 `LIFT_WATCH` 的解析器 / 写观察上
+#   （`parseFaultWatchSpec` / `initFaultWatchFromEnv` 在 OFF 档**不编**）⇒ OFF 档没有这条用例可跑。
+#   ⛔ 不要改成"测试里自己跳过"：那会让"没跑"与"跑绿了"在 ctest 输出里长得一样。
+if(LIFT_BUILD_TESTS AND NOT LIFT_WATCH_BUILD)
+    message(FATAL_ERROR
+        "LIFT_BUILD_TESTS=ON requires LIFT_WATCH_BUILD=ON: fault-report (and its LIFT_WATCH "
+        "parser / write-observation cases) is compiled only in the watch tier. "
+        "To run tests pass -DLIFT_WATCH_BUILD=ON; product builds keep LIFT_WATCH_BUILD=OFF "
         "and must not set LIFT_BUILD_TESTS=ON.")
 endif()
 
@@ -655,11 +692,19 @@ target_link_libraries(lift-pe-loader PRIVATE amayui-runtime)
 add_test(NAME pe-loader COMMAND lift-pe-loader)
 
 # ---- pure：fault 归因（宿主 AV 不许被报成"上一次 guest 访存"）----
-# ★ 顶层无条件注册 ⇒ pure 档；两平台都**真跑**（POSIX = fork + 管道，Windows = 同一个 exe 再启动一次
+# ★ 原口径：顶层无条件注册 ⇒ pure 档；两平台都**真跑**（POSIX = fork + 管道，Windows = 同一个 exe 再启动一次
 #   + 临时文件，平台差异在 tests/fault_report.cpp 内部用 `#ifdef` 处理）。
 #   ⛔ 不 LIFT_SKIP、⛔ 不因为平台差异把它降成 assets（REQ-01M6JFZFN15MBPG7Y89WNZACFW #1）。
+# ★ 记录项 6：`fault-report` 的 `LIFT_WATCH` 解析器 / 写观察用例只在 `LIFT_WATCH_BUILD=ON` 档存在
+#   （OFF 档 `memory.*` 的 watch 实现不编 ⇒ 不能构建这条用例）。configure 硬闸保证任何
+#   `LIFT_BUILD_TESTS=ON` 的树都不可能 `LIFT_WATCH_BUILD=OFF` ⇒ 这个 `if` 在测试树里恒真。
+#   ★ 档位：`add_test` 留在 `if(LIFT_WATCH_BUILD)` **之外**（target 仍只在 ON 档编）⇒ 注册位置是
+#     "顶层无条件"（`cmakeTestTier()` 透明 `if(LIFT_BUILD_TESTS)`）⇒ 仍是 **pure** 档。
+#     硬闸已保证"测试树 ⇒ WATCH=ON" ⇒ `add_test` 指向的 target 一定存在；产品树（tests OFF）不注册。
+if(LIFT_WATCH_BUILD)
 add_executable(lift-fault-report tests/fault_report.cpp)
 target_link_libraries(lift-fault-report PRIVATE amayui-runtime)
+endif()
 add_test(NAME fault-report COMMAND lift-fault-report)
 
 # ---- pure：fault 报告的**追加现场**（host ctx / 脚本 / local-ptr 池）的格式化与采集保护 ----

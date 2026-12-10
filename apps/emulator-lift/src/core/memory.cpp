@@ -362,9 +362,12 @@ void printFaultDump(std::FILE* out) {
     }
 }
 
+#if LIFT_WATCH_BUILD
 // ---------------------------------------------------------------------------------------
 // opt-in 的 guest / shim **写观察**（`LIFT_WATCH`；BUG-32 的"谁在 P-8 写了那 16 字节"）
-// ★ 与 dump 同一条启动期口径：解析 / 安装全部在起线程之前完成；热路径只有一次 `watchOn()` 判断。
+// ★ 编译期档位：`LIFT_WATCH_BUILD=OFF`（产品 / 体验档缺省）⇒ 这一整段**不编**（无 `g_watch_count`
+//   符号、无解析器、无观察点）；header 里 `watchOn()` 是 `constexpr false`，调用点整段消失。
+// ★ 与 dump 同一条启动期口径：解析 / 安装全部在起线程之前完成；ON 档热路径只有一次 `watchOn()` 判断。
 // ★ follow 的观察段是**运行期**追加的（只增不改）⇒ release/acquire 发布：读者看到 count 就一定
 //   看到该段的字段（写者在 `count.store` 之前写好字段）。追加只发生在 follow 命中时（罕见），
 //   用一把进程级 spinlock 串行化两个线程同时追加。
@@ -632,6 +635,7 @@ bool initFaultWatchFromEnv(char* err, std::size_t err_len) {
     setFaultWatchProgram(program);
     return true;
 }
+#endif  // LIFT_WATCH_BUILD
 
 // ★ 进程级关掉"崩了就弹窗"（见 memory.h 的注释）。幂等；POSIX 上是空操作。
 //   ★ 关键：`_set_abort_behavior(0, …)` 关的是**整个进程**的 abort 行为 ⇒ 只调一次就覆盖
@@ -1336,16 +1340,20 @@ void GuestMemory::readBytes(std::uint32_t ea, void* dst, std::size_t n) {
 void GuestMemory::writeBytes(std::uint32_t ea, const void* src, std::size_t n) {
     g_access = {ea, static_cast<std::uint8_t>(n > 255 ? 255 : n), 1};
     if (safe_ && !committed(ea, n)) guestFault(g_access, "writeBytes 越过未提交页 (safe mode)");
-    // ★ opt-in 写观察（`LIFT_WATCH`；缺省 = 一次 load + 分支）：必须在 memcpy **之前** ——
+    // ★ opt-in 写观察（`LIFT_WATCH`；OFF 档整段不编）：必须在 memcpy **之前** ——
     //   follow 的 pending 要靠"下一次写在 store 之后开头补读"才看得到新值（见 memory.h 的契约）。
+#if LIFT_WATCH_BUILD
     if (watchOn()) watchShimWrite(ea, static_cast<std::uint32_t>(n > 0xFFFFFFFFull ? 0xFFFFFFFFu : n));
+#endif
     std::memcpy(base_ + ea, src, n);
 }
 
 void GuestMemory::fillBytes(std::uint32_t ea, std::uint8_t value, std::size_t n) {
     g_access = {ea, static_cast<std::uint8_t>(n > 255 ? 255 : n), 1};
     if (safe_ && !committed(ea, n)) guestFault(g_access, "fillBytes 越过未提交页 (safe mode)");
+#if LIFT_WATCH_BUILD
     if (watchOn()) watchShimWrite(ea, static_cast<std::uint32_t>(n > 0xFFFFFFFFull ? 0xFFFFFFFFu : n));
+#endif
     std::memset(base_ + ea, value, n);
 }
 

@@ -57,10 +57,12 @@ bool audioTraceEnabled() {
 // ★ `LIFT_WATCH` 的 shim 名作用域（契约见 `memory.h` 的 `setWatchShimName`）：
 //   `watchShimWrite` 的命中行要能回答"**哪个 shim** 写的"，所以 invoke 在 `def->fn` 前后
 //   设置/恢复本线程的名字（`def->name`；COM 方法也走这里 ⇒ 形如 `com!...::...`）。
-//   · 只在开档（`watchOn()`）时构造 ⇒ 缺省档除一次 load 外零成本；
+//   · 编译期档位：`LIFT_WATCH_BUILD=OFF`（产品 / 体验档缺省）⇒ 本作用域**不编**，热路径零成本；
+//   · ON 档只在开档（`watchOn()`）时构造 ⇒ 缺省一次 load + 分支；
 //   · 析构恢复**上一层**名字 ⇒ 嵌套 shim（shim 里回调 guest，guest 再调 shim）返回后
 //     外层名字仍然正确；异常路径也走析构（⛔ 不留一个悬垂/错误的名字）。
 //   ⛔ 不改 invoke 的任何语义 / 返回值：只写本线程的 `thread_local const char*`。
+#if LIFT_WATCH_BUILD
 struct WatchShimNameScope {
     bool on = false;
     const char* prev = nullptr;
@@ -75,6 +77,7 @@ struct WatchShimNameScope {
     WatchShimNameScope(const WatchShimNameScope&) = delete;
     WatchShimNameScope& operator=(const WatchShimNameScope&) = delete;
 };
+#endif  // LIFT_WATCH_BUILD
 }  // namespace
 
 const char* convName(Conv c) {
@@ -676,8 +679,10 @@ void ShimRegistry::invokePrepared(X86& cpu, const ShimCallDef& def, bool trace_o
         guestToken().check("shim.invoke");
         // ★ M1：计时起点在**取到令牌之后**（等令牌的时间⛔ 不进 ns，见上方注释）。
         if (time_wanted) time_begin = std::chrono::steady_clock::now();
-        // ★ 给 `LIFT_WATCH` 的命中行带上"哪个 shim"（只在开档时生效；见上面的 WatchShimNameScope）。
+        // ★ 给 `LIFT_WATCH` 的命中行带上"哪个 shim"（ON 档且开档时生效；OFF 档整行不编）。
+#if LIFT_WATCH_BUILD
         const WatchShimNameScope watch_shim_name(watchOn(), def.name);
+#endif
         def.fn(cpu, call);
     }
     if (time_wanted) {

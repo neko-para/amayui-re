@@ -21,6 +21,12 @@
 #include <string>
 #include <vector>
 
+// ★ `LIFT_WATCH_BUILD` 的 C++ 面：直接编 .cpp（不经 CMake 的夹具）时缺省 **OFF**（与产品档一致）；
+//   CMake 显式传的 ON/OFF 优先（目录级 `add_compile_definitions`）。⛔ 不要反过来缺省 ON。
+#ifndef LIFT_WATCH_BUILD
+#  define LIFT_WATCH_BUILD 0
+#endif
+
 namespace lift {
 
 enum class RegionKind : std::uint8_t {
@@ -105,6 +111,9 @@ void setFaultDumpProgram(const FaultDumpProgram& p);  // 启动期一次（早�
 void printFaultDump(std::FILE* out);                  // fault 上下文；测试可直接调用
 
 // ---- opt-in 的 guest / shim **写观察**（`LIFT_WATCH=<spec>`；缺省**零输出**）----
+// ★ 编译期档位（记录项 6 收尾）：`LIFT_WATCH_BUILD=OFF`（产品 / 体验档缺省）⇒ 本段**只留**
+//   `watchOn()` 的 `constexpr false` —— 热路径没有 `g_watch_count` load / 分支；下面的状态 /
+//   解析 / 写观察点 / shim 名作用域**都不编**（不产生符号）。ON = 诊断档，行为与文本逐字不变。
 // ★ 解决什么（BUG-32）：要回答"谁在 P-8 写了那 16 字节"。AOT 臂的 lifted store **不经过**任何
 //   可打的宿主函数（IR 直接发 store；只有 `lift_note_write` 做 SMC 记账）⇒ 观察点只能挂在
 //   `lift_note_write`（guest store）与 `GuestMemory::writeBytes/fillBytes/wr8..wr64`（shim 写）。
@@ -119,6 +128,7 @@ void printFaultDump(std::FILE* out);                  // fault 上下文；测�
 //   ⇒ 这正是"槽写 → 下一次写（BUG-32 里就是落在 P-8 的 16 字节写）"的判据。
 // ★ 上限：8 段 / spec ≤1024 字符；超限 ⇒ 启动期 `exit 2`（⛔ 不静默截断）。
 //   `armed` = 参与命中判定（解析出的段恒 true；follow 追加的段也是 true，可用它显式关掉一段）。
+#if LIFT_WATCH_BUILD
 struct FaultWatchRange {
     std::uint32_t ea = 0;
     std::uint32_t len = 0;   // 1..kMaxLen
@@ -137,7 +147,7 @@ bool parseFaultWatchSpec(const char* spec, FaultWatchProgram* out, char* err, st
 // 读 env `LIFT_WATCH` 并安装（未设 / 空 ⇒ true + count=0）。失败 ⇒ false + err（调用方 exit 2）。
 bool initFaultWatchFromEnv(char* err, std::size_t err_len);
 void setFaultWatchProgram(const FaultWatchProgram& p);  // 启动期一次（早于任何写观察）
-// ★ 热路径的**启用门**：已 armed 的段数（0 = 关闭）。缺省档每次写只多一次 relaxed load + 分支。
+// ★ 热路径的**启用门**：已 armed 的段数（0 = 关闭）。ON 档每次写只多一次 relaxed load + 分支。
 //   之所以把计数单独暴露：`wr32/wr16/wr8/wr64` 是内联 helper（shim 侧大量使用），门必须内联，
 //   否则每次 shim 写都要付一次跨 TU 调用。
 extern std::atomic<std::uint32_t> g_watch_count;
@@ -154,6 +164,11 @@ void watchShimWrite(std::uint32_t ea, std::uint32_t n);
 //   未设 / 空 ⇒ 命中行打 `shim=?`（⛔ 不编造名字）。
 void setWatchShimName(const char* name);
 const char* watchShimName();
+#else
+// ★ OFF 档：编译期恒 false ⇒ `if (watchOn())` 整段消失；`shim_peek_fast.h` 的 `!watchOn()` 恒 true。
+//   ⛔ 不要在这里留运行期 bool / 空实现函数：那正是记录项 6 要删的热路径判据。
+inline constexpr bool watchOn() { return false; }
+#endif
 
 // ---- fault 归因（两个平台的 handler 共用；纯函数，便于单测）----
 // ★ 判据是**异常地址**：落在 guest 空间 `[guest_base, guest_base + GuestMemory::kSpace)` 内 ⇒ guest fault
@@ -390,25 +405,33 @@ public:
     void wr8(std::uint32_t ea, std::uint8_t v) {
         g_access = {ea, 1, 1};
         if (safe_ && !committed(ea, 1)) guestFault(g_access, "写未提交页 (safe mode)");
-        if (watchOn()) watchShimWrite(ea, 1);  // ★ opt-in 写观察（缺省 = 一次 load + 分支）
+#if LIFT_WATCH_BUILD
+        if (watchOn()) watchShimWrite(ea, 1);  // ★ opt-in 写观察（ON 档 = 一次 load + 分支）
+#endif
         base_[ea] = v;
     }
     void wr16(std::uint32_t ea, std::uint16_t v) {
         g_access = {ea, 2, 1};
         if (safe_ && !committed(ea, 2)) guestFault(g_access, "写未提交页 (safe mode)");
+#if LIFT_WATCH_BUILD
         if (watchOn()) watchShimWrite(ea, 2);
+#endif
         std::memcpy(base_ + ea, &v, 2);
     }
     void wr32(std::uint32_t ea, std::uint32_t v) {
         g_access = {ea, 4, 1};
         if (safe_ && !committed(ea, 4)) guestFault(g_access, "写未提交页 (safe mode)");
+#if LIFT_WATCH_BUILD
         if (watchOn()) watchShimWrite(ea, 4);
+#endif
         std::memcpy(base_ + ea, &v, 4);
     }
     void wr64(std::uint32_t ea, std::uint64_t v) {
         g_access = {ea, 8, 1};
         if (safe_ && !committed(ea, 8)) guestFault(g_access, "写未提交页 (safe mode)");
+#if LIFT_WATCH_BUILD
         if (watchOn()) watchShimWrite(ea, 8);
+#endif
         std::memcpy(base_ + ea, &v, 8);
     }
 

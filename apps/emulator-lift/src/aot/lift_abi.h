@@ -333,16 +333,15 @@ extern "C" std::uint32_t lift_peek_direct(std::uint32_t import_index, std::uint3
                                           void* cpu);
 
 // ★ 运行期开关（**启动期写、运行期只读**）。
-//   · `--no-shim-import` ⇒ `liftShimImportOff = true`：每条直呼都"返回槽值"（= 今天
-//     `call [IAT]` → trampoline 的裁决面）⇒ 生成物不变、执行与今天等价（多一次空宿主调用）。
-//     （本轮未动：它不在记录项 6 的点名范围。）
+//   · 导入直呼闸门**没有**运行期开关了（记录项 6 收尾）：A/B 改**编译期**
+//     `-DLIFT_SHIM_IMPORT=OFF`（`core/shim_fast.h` 的 `kShimImport`；OFF ⇒ `importGate` 编译期
+//     当 miss，返回槽值 / `regv`）⇒ 两臂 IR 不同，要对比就重配 + 重建。
+//     ⛔ 与 `lift-gen --no-shim-import`（**生成期**参数）不同层：那个决定发不发 `@lift_shim_import`。
 //   · `liftAotShimTrace`：`LIFT_AOT_SHIM_TRACE` 的静态 bool 在 run 开头抄一份（helper 在
 //     `runtime` 库，不能反向依赖 `aot_run.cpp` 的 static）⇒ trace 时 helper 返回 stub，
-//     `[aot-shim]` 行照旧。★ direct 的 A/B 已改编译期（见上方两条 helper 的注记），
-//     这里**没有** direct 的运行期开关。
+//     `[aot-shim]` 行照旧。★ direct 的 A/B 已改编译期（见上方两条 helper 的注记）。
 namespace lift {
 
-extern bool liftShimImportOff;
 extern bool liftAotShimTrace;
 
 // ★ 最长"无 trampoline 区间"的量法（设计 §5.2，**opt-in**；默认档 helper 只付一次 bool 判空）。
@@ -362,7 +361,7 @@ extern std::atomic<std::uint64_t> liftClockDirectMaxGapCount;
 //     那三个字段会恒 0 ⇒ 删掉（⛔ 不留"永远 0"的读数面，它会被误读成"快路径没走到"）。
 struct ShimImportReadout {
     std::uint64_t generic = 0;      // 命中表且槽值 sane ⇒ 返回桩 EA，交回 trampoline 跑 shim
-    std::uint64_t fallback = 0;     // 没命中 / 槽值被改写 / `--no-shim-import` ⇒ 返回**槽值**
+    std::uint64_t fallback = 0;     // 没命中 / 槽值被改写 / `LIFT_SHIM_IMPORT=OFF` ⇒ 返回**槽值**
                                     // ★ A：`lift_shim_reg` 的失败也记在这里（回退目标是 `regv`）
     // ★ ClockMs 叶子（`liftClockMsShimFast`）执行次数。2026-12-10 起 trampoline 的 M2′ 分支已删
     //   ⇒ 唯一调用方是 `lift_clock_ms_direct` ⇒ 与 `clock_direct` 同值（互为自证）。

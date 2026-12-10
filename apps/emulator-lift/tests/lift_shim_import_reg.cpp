@@ -11,7 +11,7 @@
 //        且两条导入直呼都不出现（`@lift_shim_import` / `@lift_shim_reg` 均为 0 次）。
 //   ② **运行期闸门**（合成 `PeImage` + 真 `bind()`）：
 //      · `regv == slot == stub` ⇒ 返回 stub、`generic++`、**不**转 `lift_dyn`；
-//      · `regv != slot` / 槽被改写 / idx 越界 / 关档 ⇒ 失败 ⇒ **唯一**回退 `lift_dyn(cpu, regv)`
+//      · `regv != slot` / 槽被改写 / idx 越界 ⇒ 失败 ⇒ **唯一**回退 `lift_dyn(cpu, regv)`
 //        （本夹具把 `liftDynLookup` 设成假的：返回已知值并记录收到的 EA）。
 //      ★ "命中"与"回退值恰好等于 stub"必须由 `hit` 标志区分 —— 本用例的 (b) 就是 `regv` = 另一个桩。
 //   ③ **must 格的分析口径**（`analyzeStructure`）：
@@ -448,18 +448,8 @@ void caseRuntimeGate() {
     LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(g_dyn_calls), 1);
     LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(r4.fallback - r0.fallback), 1);
 
-    // ---- (e) 运行期关档（`--no-shim-import`）⇒ 回退 ----
-    lift::liftShimImportOff = true;
-    g_dyn_calls = 0;
-    g_dyn_ea = 0;
-    r0 = lift::shimImportReadout();
-    const std::uint32_t fb4 = ::lift_shim_reg(0u, slot0, d0->stub_ea, &cpu);
-    const lift::ShimImportReadout r5 = lift::shimImportReadout();
-    lift::liftShimImportOff = false;
-    LIFT_CHECK_EQ_U32(fb4, kFakeDynValue);
-    LIFT_CHECK_EQ_U32(g_dyn_ea, d0->stub_ea);
-    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(g_dyn_calls), 1);
-    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(r5.fallback - r0.fallback), 1);
+    // (e) 运行期关档（`--no-shim-import`）已删（记录项 6）：OFF 是另一档**编译期**构建
+    //     （`-DLIFT_SHIM_IMPORT=OFF`），不靠运行期 A/B；ON 档判据见 (a)–(d)。
 
     lift::liftDynLookup = nullptr;
 }
@@ -805,9 +795,7 @@ void caseDirectRuntime() {
     expectFallback(0u, slot0, d0->stub_ea);
     m.mem.wr32(slot0, d0->stub_ea);
     expectFallback(999u, slot0, d0->stub_ea);  // idx 越界
-    lift::liftShimImportOff = true;            // 运行期关档
-    expectFallback(0u, slot0, d0->stub_ea);
-    lift::liftShimImportOff = false;
+    // ★ 运行期关档（`--no-shim-import`）那一条已删（记录项 6）：OFF 是编译期另一档构建。
     lift::liftDynLookup = nullptr;
 
     // ---- direct-slow-*：gate 命中但不执行快叶子 ⇒ 返回 stub、寄存器一字不动 ----

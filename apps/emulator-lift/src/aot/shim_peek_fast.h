@@ -23,7 +23,9 @@
 //     !watchOn()                    —— `LIFT_WATCH` 的写命中行靠 `invokePrepared` 的
 //                                      `WatchShimNameScope` 带 shim 名；direct 不建那个 scope
 //                                      ⇒ 开档时一律回慢路，⛔ 不让诊断读数静默失去归属。
-//                                      （`LIFT_WATCH` 的编译期化是遗留项，本轮不动。）
+//                                      ★ 编译期档位：`LIFT_WATCH_BUILD=OFF`（产品 / 体验档缺省）
+//                                      ⇒ `watchOn()` 是 `constexpr false`，`!watchOn()` 恒 true
+//                                      ⇒ 这一项**编译期消失**（不是运行期 bool）。
 //   ★ `cpu.windows != nullptr` **不再是判据**：它是 ABI 前置条件（`lift_abi.h` 文件头；
 //     `lift_peek_direct` 入口的 `assert(cpu.windows != nullptr || !cpu.guest_thread_is_main)`）。
 //     主线程上下文由 `AotHost::init` / `BareFixture` 无条件装配；winmm 第二上下文**故意**
@@ -62,6 +64,7 @@ inline bool peekShimFastAllowed(const ShimDef* def, bool trace_on) {
     //   少了它，万一将来有人直写 `fast`，这里会调空指针而不是走 stub ⇒ trap 的原路。
     // ★ `!watchOn()`：`LIFT_WATCH` 的写命中行靠 `invokePrepared` 的 `WatchShimNameScope` 带 shim 名；
     //   快路径不建那个 scope ⇒ 开档时一律回慢路，⛔ 不让诊断读数静默失去归属。
+    //   OFF 档 `watchOn()` 恒 false ⇒ 这一项常量 true、整段编译期消失（见 `core/memory.h`）。
     // ★ trace 只在仪器档存在（`if constexpr`）：产品档整段编译期消失。
     if constexpr (lift::kInstrument) {
         if (trace_on) return false;

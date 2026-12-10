@@ -18,6 +18,7 @@
 #include "core/guest_token.h"
 #include "core/host_services.h"
 #include "core/lift_instrument.h"
+#include "core/memory.h"  // `LIFT_WATCH_BUILD` / watchOn（guest store 观察；OFF 档整段不编）
 #include "aot/rep_bulk.h"
 #include "aot/shim_clock_fast.h"
 #include "core/shim_fast.h"
@@ -104,7 +105,8 @@ static_assert(offsetof(lift::X86, r) + sizeof(LiftRegs) <= offsetof(lift::X86, i
 extern "C" void lift_note_write(void* cpu, std::uint32_t ea, std::uint32_t n) {
     assert(cpu != nullptr);  // 前置条件（`lift_abi.h` 文件头）；生成物恒传 `&AotRunner::cpu_`；release 零代码
     // ★ opt-in 的 guest **写观察**（`LIFT_WATCH`；BUG-32 的"谁在 P-8 写了那 16 字节"）。
-    //   热路径只有一次 `watchOn()`（relaxed load + 分支）；缺省关闭 ⇒ 一个字节的输出都不多。
+    //   编译期档位：`LIFT_WATCH_BUILD=OFF`（产品 / 体验档缺省）⇒ 下面两行**整段不编**
+    //   （header 的 `watchOn()` 也已是 `constexpr false`）；ON 档热路径只有一次 `watchOn()`。
     //   必须在 store **之前**（生成代码在 store 前 call 本函数）⇒ follow 的 pending 靠
     //   "下一次写在 store 之后开头补读"才拿得到新值（契约见 `runtime/memory.h`）。
     //   `cpu->eip` = 当前块 EA（lifted 代码不逐条更新 eip）⇒ 打出来就是 `lift_cc_<块EA>`。
@@ -113,7 +115,9 @@ extern "C" void lift_note_write(void* cpu, std::uint32_t ea, std::uint32_t n) {
     //   本函数只剩 watch 半边。`declare` 属性（`argmemonly nounwind willreturn`）**不动**：
     //   `LIFT_AOT_NOTE_WRITE` 缺省 OFF ⇒ 默认产品 IR 里根本没有这条 declare，动属性只会撞
     //   `lift-aot-ir-target-attrs` 与 LTO 内联行为，收益为零。
+#if LIFT_WATCH_BUILD
     if (lift::watchOn()) lift::watchGuestWrite(static_cast<lift::X86*>(cpu)->eip, ea, n);
+#endif
 }
 
 // ★ `rep movs*` / `rep stos*` 的整段快路径（AOT 臂）：判 + 执行 + 计数 = `lift::repBulkTry`。
@@ -403,7 +407,8 @@ extern "C" std::uint32_t lift_shim_id(std::uint32_t id_plus_one, std::uint32_t s
 //
 // ⛔ 不拿 shims 锁；⛔ 不改 `liftShimCommon` 的 id 判定顺序（它只被 `lift_shim` / `lift_shim_id` 调）。
 // ---------------------------------------------------------------------------------------
-bool lift::liftShimImportOff = false;
+// ⛔ 导入直呼闸门的运行期开关（`liftShimImportOff` / `--no-shim-import`）已于记录项 6 收尾删除：
+//   想回退整段直呼就 `-DLIFT_SHIM_IMPORT=OFF` 重配 + 重建（`core/shim_fast.h` 的 `kShimImport`）。
 // ★ trace 的运行期开关（启动期写、运行期只读；见 `lift_abi.h`）。
 //   ★ direct 的 A/B 已改编译期（`-DLIFT_CLOCK_DIRECT=OFF` / `-DLIFT_SHIM_DIRECT=OFF`）⇒ 这里
 //     不再有 direct 的运行期开关。
@@ -436,7 +441,7 @@ std::atomic<std::uint64_t> g_peekDirectSlow{0};
 //   **共用这一段**（⛔ 不写第二套 dispatch / 不复制 `rd32` + `stub_ea` 比较）。
 //
 //   成功判据：`def` 存在 && `rd32(slot_ea) == def->stub_ea`。
-//   失败判据：表没建 / idx 越界 / 运行期关档（`--no-shim-import`）⇒ 失败；
+//   失败判据：表没建 / idx 越界 / 编译期关档（`-DLIFT_SHIM_IMPORT=OFF`）⇒ 失败；
 //             槽值 != 该导入的桩 EA ⇒ 失败（真间接调用 / guest 改写过槽）。
 //   回退值**参数化**：`slot_fallback` = true ⇒ 回退槽的当前值（`lift_shim_import` 的今天契约）；
 //                       false ⇒ 回退 `reg_fallback`（`lift_shim_reg` 的 `regv`）。
@@ -455,9 +460,13 @@ ImportGateResult importGate(lift::X86& cpu, std::uint32_t import_index, std::uin
                             std::uint32_t reg_fallback, bool slot_fallback, bool require_reg) {
     assert(cpu.shims != nullptr);  // 前置条件（`lift_abi.h` 文件头）：`AotHost::prepare` 无条件装
     assert(cpu.mem != nullptr);    // 同上
-    // ① 表没建 / idx 越界 / 运行期关档（`--no-shim-import`）
-    const lift::ShimDef* def =
-        !lift::liftShimImportOff ? cpu.shims->byImportIndex(import_index) : nullptr;
+    // ① 表没建 / idx 越界 / 编译期关档（`LIFT_SHIM_IMPORT=OFF`）
+    //   ★ 记录项 6：运行期 bool（`liftShimImportOff` / `--no-shim-import`）已删；OFF 档
+    //     `if constexpr` 让 `byImportIndex` 整段不编 ⇒ `def` 恒空 ⇒ 直接走 miss（返回槽值 / `regv`）。
+    const lift::ShimDef* def = nullptr;
+    if constexpr (lift::kShimImport) {
+        def = cpu.shims->byImportIndex(import_index);
+    }
     if (def == nullptr) {
         return ImportGateResult{false, slot_fallback ? cpu.mem->rd32(slot_ea) : reg_fallback, nullptr};
     }

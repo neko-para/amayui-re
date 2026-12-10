@@ -110,6 +110,15 @@ const char* const kGuiUsage =
     "  --appdata <path>        AppData 的宿主目录（缺省 = <distRoot>/AppData）\n"
     "  --game-dir <path>       游戏安装目录（含 AGE.EXE；缺省按 <distRoot>/amayui.json）\n";
 
+// ★ `LIFT_WATCH` 的帮助行**只存在于 `LIFT_WATCH_BUILD=ON` 档**：OFF（产品 / 体验档缺省）里
+//   `runApp` 连这个 env 都不读、`memory.*` 的解析器也不编 ⇒ 帮助里不出现。
+#if LIFT_WATCH_BUILD
+constexpr const char* kWatchHelp =
+    "  LIFT_WATCH=<spec>        观察 guest / shim 写入（spec 见 docs/03-emulator/measurement.md）\n";
+#else
+constexpr const char* kWatchHelp = "";
+#endif
+
 void usage(bool gui) {
     if (gui) {
         std::printf("%s", kGuiUsage);
@@ -146,8 +155,6 @@ void usage(bool gui) {
         "（缺省关；需要 LIFT_INSTRUMENT=ON 的构建）\n"
         "  --region-log            启动 readout 末尾追加 guest 区域表（缺省关；需 --log-level info）\n"
         "  --no-clipboard          不把 profile_end 的结论文本写系统剪贴板（测试 / A/B 用）\n"
-        "  --no-shim-import        关掉 B2′ 导入直呼（运行期：每条直呼都退回\"读槽 + trampoline\"，\n"
-        "                          执行与改动前等价；生成物不变。A/B 用）\n"
         "  --user-run              标记「用户本人正在体验」：写机器级体验锁；杀进程前先看这里。\n"
         "                          同时把 host fault 交给系统写崩溃报告（.ips；缺省关，见 memory.h）\n"
         "  --cli-config [path]     从 JSON 预置启动参数（CLI-only；缺省 <cwd>/amayui-cli.json）\n"
@@ -186,10 +193,10 @@ void usage(bool gui) {
         "\n"
         "★ env（缺省不设 = 不做）：\n"
         "  LIFT_FAULT_DUMP=<spec>   guest fault 时 dump 内存（spec 见 docs/03-emulator/measurement.md）\n"
-        "  LIFT_WATCH=<spec>        观察 guest / shim 写入（spec 见 docs/03-emulator/measurement.md）\n"
+        "%s"  // `LIFT_WATCH` 帮助行：`LIFT_WATCH_BUILD=OFF` 档是空串 ⇒ 帮助里不出现
         "  --help                   这份说明\n",
         lift::kDevControlRunLimitUsage, lift::kAotSoundHelp, lift::kDevControlEndpointUsage,
-        lift::kCursorWarpHelp);
+        lift::kCursorWarpHelp, kWatchHelp);
 }
 
 // ★ 执行源定位**照抄**已退役解释器臂的四处顺序（--exe → env → 仓库内入库件 → 拒绝启动）。
@@ -438,12 +445,10 @@ int runApp(int argc, char** argv, const AppOptions& options) {
     //   v1 单次 run 也走这一遍（成本 = 一次赋值 + 一次配置代际自增；任何引擎都还没构造）。
     //   · 日志档：第二次不传 `--log-level` 不许继承上一次的 info/trace；
     //   · 字体配置：第二次不传 `--font-face` 不许静默用上一次的 face（最危险）；
-    //   · 导入直呼闸门：第二次没给 `--no-shim-import` 仍关着（读数面漂）；
     //   · host fault 崩溃报告：上一次 `--user-run` 不许留到下一次（env 仍可覆盖）。
     lift::logSetLevel("warn");
     lift::logSetCategories("");
     lift::fontSetConfig(lift::fontDefaultConfig());
-    lift::liftShimImportOff = false;
     lift::setHostFaultCrashReport(false);
     // ★ 进程入口三件事，顺序与已退役解释器臂 `main.cpp` 相同（理由见 runtime/memory.h / host_encoding.h）：
     //   ① 关掉 Windows 上"崩了就弹模态框"的默认行为（无人值守的整轮会被挂死）；
@@ -911,10 +916,6 @@ int runApp(int argc, char** argv, const AppOptions& options) {
         } else if (a == "--no-clipboard") {
             // ★ 2026-12-03：测试 / A/B 不许覆盖用户剪贴板（profile_end 的产品默认仍写）。
             run_opts.no_clipboard = true;
-        } else if (a == "--no-shim-import") {
-            // ★ B2′（运行期）：每条导入直呼都"返回槽值" ⇒ 交回 trampoline 裁决（= 改动前的执行面）。
-            //   ⛔ 生成物不变：要"生成也回到今天"用 `lift-gen --no-shim-import`（构建期决定）。
-            lift::liftShimImportOff = true;
         } else if (a == "--present") {
             if (!needValue("--present", &present_mode)) return 2;
             present_set = true;
@@ -1566,9 +1567,11 @@ int runApp(int argc, char** argv, const AppOptions& options) {
         }
     }
 
+#if LIFT_WATCH_BUILD
     // ---- `LIFT_WATCH`：同一条启动期口径（**早于** `AotHost::init` / 音频线程）----
+    // ★ 只在 `LIFT_WATCH_BUILD=ON` 档存在（OFF 档解析器 / 观察点都不编 ⇒ 这个 env 根本不读）。
     // ★ 超限 / 语法错 ⇒ exit 2 并点名第几段与原因（⛔ 不静默截断 / 不静默当成普通段）。
-    //   未设 / 空 ⇒ count=0 ⇒ 一条 watch 行都不打（热路径只剩一次 load + 分支）。
+    //   未设 / 空 ⇒ count=0 ⇒ 一条 watch 行都不打（ON 档热路径只剩一次 load + 分支）。
     {
         char watch_err[256] = {};
         if (!lift::initFaultWatchFromEnv(watch_err, sizeof(watch_err))) {
@@ -1576,6 +1579,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
             return 2;
         }
     }
+#endif
 
     // ---- 呈现后端参数校验（口径**逐条**照已退役解释器臂的参数校验；⛔ 不发明第三种语义）----
     // ★ `--cursor-warp` 是**平台**能力：Linux / 其它平台没有实现 ⇒ 启动即拒绝（exit 2）。
@@ -2373,7 +2377,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
     // ★ B2′（2026-11-29）：**一次性**读数（⛔ 不周期打；`AGENTS.md` §12.8-3 允许一次性输出）。
     //   缺省档也打这一行：它是"导入直呼真的被走到 / 回退到哪"的唯一读面，收口后没有第二个观测点。
     //   · `generic`  = 命中表且槽值 sane ⇒ 返回桩 EA（交回 trampoline 跑 shim + 后置段）
-    //   · `fallback` = 没命中 / 槽值被改写 / `--no-shim-import` ⇒ 返回**槽值**
+    //   · `fallback` = 没命中 / 槽值被改写 / `LIFT_SHIM_IMPORT=OFF`（编译期）⇒ 返回**槽值**
     //   · `clock_fast` = ClockMs 叶子（`liftClockMsShimFast`）执行次数 = `clock-direct: hits`
     //     （2026-12-10 起 trampoline 的 M2′ 分支已删 ⇒ 唯一来源 = direct）
     //   · `peek_fast`  = Peek 叶子（`liftPeekShimFast`）执行次数 = `peek-direct: hits`
@@ -2396,7 +2400,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
         }
     }
     // ★ direct-clock（2026-11-30）：**一次性**行，只在 direct 真的走了一档时打 ⇒ 缺省档 /
-    //   `--no-shim-import` / `--no-s7` 的 stdout 逐字节不变。
+    //   `LIFT_SHIM_IMPORT=OFF` / `--no-s7` 的 stdout 逐字节不变。
     //   `hits` = 生成物 direct 站点执行快叶子的次数；`slow` = gate 命中但返回 stub（trace（仅
     //   `LIFT_INSTRUMENT` 档）/ fast 降级）的次数。★ 2026-12-10 起 `clock_fast` 与 `hits` **同值**
     //   （M2′ 删除后没有第二条执行路径）⇒ 两栏互为自证，⛔ 不再有"子集/不可相加"的口径。
@@ -2431,7 +2435,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
     // ★ Peek direct（2026-11-30）：**一次性**行，只在 direct 相关计数非零时打。
     //   · 缺省档（direct 命中）打 `peek-direct: hits=…`；
     //   · trace（仅 `LIFT_INSTRUMENT` 档）/ fast 降级 / `LIFT_WATCH` 会打 `hits=0 slow=…`；
-    //   · 只有 `--no-shim-import` / `--no-s7` / 无 Peek 站点时**不打印**（stdout 与 B2′-only 相同）。
+    //   · 只有 `LIFT_SHIM_IMPORT=OFF`（编译期）/ `--no-s7` / 无 Peek 站点时**不打印**（stdout 与 B2′-only 相同）。
     //   `hits` = 绝对槽 direct 站点执行 `liftPeekShimFast` 的次数；`slow` = gate 命中但返回 stub
     //   （trace / fast 降级 / LIFT_WATCH）的次数。★ `peek_fast` 与 `hits` **同值**（M4 删除后
     //   没有第二条执行路径）。

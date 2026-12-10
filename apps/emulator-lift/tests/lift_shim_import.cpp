@@ -926,23 +926,9 @@ void casePeekDirect() {
         rig.m.mem.wr32(slot, d4->stub_ea);
     }
 
-    // ---- peek-direct-gate-off：`--no-shim-import` ⇒ 返回槽值（同上一条契约）----
-    lift_test::g_current_case = "lift-shim-import/peek-direct-gate-off";
-    {
-        const PeekScenario s;
-        armPeek(rig, &shadow, s);
-        const std::uint64_t cc0 = lift::shimCallCount(*d4);
-        const lift::ShimImportReadout r0 = lift::shimImportReadout();
-        lift::liftShimImportOff = true;
-        const std::uint32_t got =
-            ::lift_peek_direct(kPeekIdx, slot, &cpu);
-        lift::liftShimImportOff = false;
-        const lift::ShimImportReadout r1 = lift::shimImportReadout();
-        LIFT_CHECK_EQ_U32(got, d4->stub_ea);  // = rd32(slot)
-        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(lift::shimCallCount(*d4) - cc0), 0);
-        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(r1.fallback - r0.fallback), 1);
-        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(r1.peek_direct - r0.peek_direct), 0);
-    }
+    // ★ `peek-direct-gate-off`（运行期 `--no-shim-import` ⇒ 返回槽值）已删（记录项 6）：
+    //   OFF 档是另一档**编译期**构建（`-DLIFT_SHIM_IMPORT=OFF`），不再靠运行期 A/B；
+    //   本用例保留 ON 档判据（槽漂移 / 与 `lift_shim_import` 逐位相同）。
 
     // ---- peek-direct-slow-*：gate 命中但不执行叶子 ⇒ stub + slow +1，寄存器不动 ----
     auto expectSlow = [&](const char* label) {

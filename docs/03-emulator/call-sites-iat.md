@@ -63,7 +63,10 @@ call r2
 1. 独立一趟 **8 寄存器 must 格**：`mov r,[slot]` 置位；任何写 `r` 清位（覆盖 `mul/div/cdq/popad/rep/xchg`、8/16 位写）；`call` 清 `eax/ecx/edx`；块边界按前驱 meet；循环取不动点。
 2. `GenStructure.import_call_sites`：站点 EA → (import idx, slot)。
 3. `emitCall` 的间接分支在 `lift_dyn` **之前**识别，发 `@lift_shim_import`；再加三参闸门 `lift_shim_reg(idx, slot, expected)`（寄存器值 vs 槽值，不等回退）。
-4. `--no-shim-import` 整段回退；先落"只统计不发射"的读数，判据 = **317 / 127**（C++ 侧允许 ≥，差值逐个解释）。
+4. 整段回退 = **编译期** `-DLIFT_SHIM_IMPORT=OFF` + 重生成（`importGate` 编译期当 miss，返回槽值 /
+   `regv`）；运行期 `--no-shim-import` 已删（记录项 6）。⚠ 别与 `lift-gen --no-shim-import` 混：
+   那个是**生成期**参数（决定发不发 `@lift_shim_import`），两者不同层。先落"只统计不发射"的读数，
+   判据 = **317 / 127**（C++ 侧允许 ≥，差值逐个解释）。
 5. ⛔ **事实表不能挂 `structured`/`self_ok`**：250/317 个站点所在函数是 S7 降级，热函数 `0x412290` 是"调用图传染"降级（`self_ok=1`）。
 
 ## 5. 复现命令（自包含）
