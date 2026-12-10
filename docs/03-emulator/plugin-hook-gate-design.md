@@ -1127,3 +1127,16 @@ struct ScriptletRedirect {
   **单线程 L0**（`audio_feeder` 早退；无 seqlock / 无原子），§7.3 只剩"索引不可信"一条退路。
 - **与 §11 的关系**：本节是**裁决**，不新增待裁决项；§11 仍是 3+1 条。若 §11-3 选"连 runtime 的
   `InstrHookForm::Script` 一起删"，门里的 `any_pos` 随之消失（点集与 range 不受影响）。
+
+---
+
+## 15 实现注记（2026-12-10）
+
+> 实现轮（`REQ-01M9EBPVAG7P4F0CYE9ANNH5GY`）落地后与上文的两处差异。**不是推翻裁决**，是记录实际形状。
+
+- **`has_opcode_entry` 保留给慢路径**：§10.3 原写"被槽/全局掩码取代 ⇒ 删除"。实际保留它是为了让
+  `probeSlowPath`（`gate.index_untrusted` 的唯一退路）仍能在 name-only 条目 / 索引不可用时按旧闸门读 opcode；
+  快路径完全不读它，只看 `BinSlot::has_opcode` / `global_has_opcode`。
+- **`script_id` 的懒写回两条路径都删**：§5.10 / §6.2 原写"只保留在退化路径"。实际慢路径也**不**在 probe 里
+  改写 `Entry::script_id`（只在 `Frame` 内缓存名字）——避免"probe 改 entry id"与门/状态分叉；
+  name-only 条目由 `rebuildGate` 标 `index_untrusted`，整条 run 走慢路径。

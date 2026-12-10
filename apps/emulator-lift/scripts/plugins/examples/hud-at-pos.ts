@@ -5,7 +5,7 @@
 //   · v2 = **tick 不碰 UI**：`ctx.at` 的 handler 只改模块数据（要不要显示、画什么），
 //     `render(rctx)` 每帧读这份数据 + `rctx.ui` / `rctx.draw`。
 //   · 为什么这样分：tick handler 的入口不打开 `in_callback_`，RunCtx 的 `ui` / `trigger` / `fail`
-//     在那里都是 TypeError；能做的只有 `tick.log` / `tick.edit` / `tick.input` / `tick.patch`
+//     在那里都是 TypeError；能做的只有 `tick.edit` / `tick.input`
 //     和存下来的 RunCtx 的只读查询 + `ctx.off`。UI 状态天然属于 render。
 //
 // v2 新写法

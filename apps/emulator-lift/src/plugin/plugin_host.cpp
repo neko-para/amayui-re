@@ -376,6 +376,10 @@ void PluginHost::setPluginRoot(const std::string& root) { plugin_root_override_ 
 PluginHost::~PluginHost() {
     // ★ 卸载 = Run 收口的一条路径 ⇒ 先撤本 owner 的 hook（未还原的写按 CAS 结算）。
     releaseRunHooks();
+    // ★ Phase 2b：索引是**非拥有**指针（`instr_hook` 侧只存 `const ScriptIndex*`）⇒ 析构必须交还，
+    //   ⛔ 不留悬垂指针。`instrHookClearScriptIndex` 只在当前指针 == 本对象的 `&script_index_` 时清
+    //   （`plugin-runtime` 会反复建 / 拆 host，旧 host 的析构不许把新 host 的索引清掉）。
+    lift::instrHookClearScriptIndex(&script_index_);
     // ★ `setCallHost` 是**非拥有**指针 ⇒ 析构时先撤掉（⛔ 不把悬垂的 `this` 留给脚本对象）。
     if (script_ != nullptr) script_->setCallHost(nullptr);
 }
@@ -827,6 +831,9 @@ void PluginHost::ensureScriptIndex() {
         return;
     }
     script_index_ready_ = true;
+    // ★ Phase 2b（§3.1 / §6.2）：索引可用 ⇒ 交给 `instr_hook`（命中物化时 `nameOf(id)`，0 次 guest 读）。
+    //   索引不可用 / 没有 VFS ⇒ **不设**：条目保持 `kNoScriptId` ⇒ `gate.index_untrusted` ⇒ 慢路径。
+    lift::instrHookSetScriptIndex(&script_index_);
     // ★ 一次性读数（⛔ 不每帧 / 不每插件；AGENTS §12.8-3 的"一次性 readout 不许收"）。
     //   `named` = **有名字**的条目数（坏 CP932 / 空名 = 在这里少掉；S5 未取证只建 id→name，仍计入）；
     //   `skipped` = 被跳过的 S4AI 合成件个数（旧影子 `APPEND06.AAI`）—— 两者都是"索引没坏但少了
@@ -967,12 +974,13 @@ std::uint32_t PluginHost::instrHookAddWhere(const lift::InstrHookWhere& where, l
     const char* kind_name = kind == lift::InstrHookKind::Sub ? "ctx.at " : "ctx.once ";
     // ★ Phase 2a：`where.script` 在**登记期**解析成启动索引里的统一文件 id。
     //   · 索引可用 + 名字不在 ⇒ `unknown_script`（JS 侧 TypeError；⛔ 不装一条永不命中的订阅）；
-    //   · 索引不可用（没有 VFS 的纯夹具 / 根读不出）⇒ 留 `script_id == 0`，走旧的按名字匹配
-    //     （这条**不是静默**：根读不出时 `ensureScriptIndex` 已打一行 `plugin-index: 不可用`）。
-    //   · 解析结果是 0（根 id = `SYSTEM4.BIN`，合法）⇒ 仍留 0（matchEntry 走名字匹配，结果正确）。
+    //   · 索引不可用（没有 VFS 的纯夹具 / 根读不出）⇒ 留 `script_id == kNoScriptId`，走旧的按名字
+    //     匹配（这条**不是静默**：根读不出时 `ensureScriptIndex` 已打一行 `plugin-index: 不可用`）。
+    //   · 解析结果是 0（根 id = `SYSTEM4.BIN`，**合法**）⇒ 保留 0，照常按整数比较
+    //     （⛔ 不要把 0 当"未解析"的哨兵 —— 那会静默退化成 name-only / 慢路径）。
     lift::InstrHookWhere resolved = where;
-    if (resolved.script_id == 0 && !resolved.script.empty() && script_index_ready_) {
-        std::uint32_t script_id = 0;
+    if (resolved.script_id == lift::kNoScriptId && !resolved.script.empty() && script_index_ready_) {
+        std::uint32_t script_id = lift::kNoScriptId;
         if (!script_index_.findId(resolved.script, &script_id)) {
             if (err != nullptr) *err = "unknown_script";
             report(kind == lift::InstrHookKind::Sub ? "ctx.at" : "ctx.once",
@@ -1000,22 +1008,13 @@ std::uint32_t PluginHost::instrHookAddWhere(const lift::InstrHookWhere& where, l
     }
     // ★ 注册日志里带上解析出来的 id（Phase 2a 的可见证据：名字 → id 是**登记期**完成的）。
     std::string desc = describeInstrWhere(resolved);
-    if (resolved.script_id != 0) {
+    if (resolved.script_id != lift::kNoScriptId) {  // 根 id 0 也是合法 id，照样打印
         char id_hex[24];
         std::snprintf(id_hex, sizeof(id_hex), " id=0x%08X", resolved.script_id);
         desc += id_hex;
     }
     log("info", std::string(kind_name) + desc + " handle=" + std::to_string(handle));
     return handle;
-}
-
-bool PluginHost::instrHookSetTickPatch(std::uint32_t handle, lift::InstrPatchKind kind,
-                                       std::uint32_t index, std::uint32_t value, const char** err) {
-    const char* why = nullptr;
-    const bool ok = lift::instrHookSetTickPatch(handle, kind, index, value, &why);
-    if (err != nullptr) *err = why;
-    // ★ 不 log 成功（tick 可能每拍都调用）；失败由 JS 回执 `code` 带走。
-    return ok;
 }
 
 bool PluginHost::instrHookScriptlet(std::uint32_t handle, const std::vector<lift::ScriptletOp>& ops,

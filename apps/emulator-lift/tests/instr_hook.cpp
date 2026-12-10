@@ -1,20 +1,11 @@
 // emulator-lift · **脚本指令位置钩子**（`runtime/instr_hook.*`）—— S0 的 pure 守卫
 //
 // ★ 判据（红了意味着什么）：
-//   ① `instr-hook/patch-restore-cas`：覆盖窗口里**别人写了同一地址** ⇒ 恢复必须**不写回**
-//      （当前值仍是别人的），并计 `restore_conflicts`（`restores` 不动）。红了 = 无条件写回
-//      把别人的写静默抹掉（S0 缺陷 2 复发）。
-//   ② `instr-hook/patch-restore-clean`：窗口里没人写 ⇒ 恢复成**原 raw**、`restores == 1`、
-//      `restore_conflicts == 0`。红了 = CAS 把正常恢复也拒了（净变化不再是 0）。
 //   ③ `instr-hook/no-injection`：`instrHookSetInjectionSites(0)`（= `--no-s7` / 闭包没覆盖派发 EA）
 //      ⇒ `instrHookAddEx` **失败**且 `err == "no_injection"`；恢复非 0 后又能装。
 //      红了 = 返回一个"永远 hits=0"的假句柄（S0 缺陷 3 复发：插件只看到"什么都没发生"）。
 //   ④ `instr-hook/owner-release`：`instrHookReleaseOwner(a)` 只删 a 的（b 还在）；
 //      `instrHookClear()` 全清。红了 = Run 收口无法只撤自己的 hook（S0 缺陷 1 的机制面）。
-//   ⑤ `instr-hook/patch-edit-cancels-pending`：窗口里走**持久写**（`GuestEditSink::globalSet`，
-//      即 `tick.edit.global.set` 的唯一实现）写同一地址 ⇒ pending 被**主动撤销**：下一拍既不写回、
-//      也不记 `restores` / `restore_conflicts`，地址保持持久写的值。
-//      红了 = 持久写被瞬时覆盖的恢复盖掉（"持久写赢过瞬时覆盖"只在 CAS 下"碰巧"成立）。
 //   ⑥ `instr-hook/sink-hit-fields`（S2a）：命中后 `InstrHookSink::on_hits` 收到的
 //      handle / script / pos / opcode / hits / local counts 逐项正确；pos 过滤仍有效；
 //      注销 sink 之后不再分发、但 `stats().hits` 照旧（计数不依赖 sink）。
@@ -29,34 +20,31 @@
 //      `{Range}` + `{Pos}` 同拍各命中一次；`range_empty` / `bad_where` 两条形状校验。
 //      红了 = v2 同点多订阅被去重拒掉（`at-multi-same-pos` 会连带红）或形状校验缺失。
 //   ⑪ `instr-hook/add-ex-opcode`（S2c-1 复审 F6）：`{opcode}` 真按 opcode 匹配；撤掉 opcode 条目后
-//      `has_opcode_entry` 归 false ⇒ 普通 probe **不读 pc**（用 `g_access` 判）。
-//      红了 = opcode 匹配是假面 / 闸门恒 true（每拍多付一次 `rd32(pc)`）。
+//      门的全局掩码归空 ⇒ **不再为 opcode 读 pc**（`g_access` 记的是**最后一次** guest 访存；
+//      命中拍此后还要读 locals/key ⇒ 断言证明"pc 不是最后那次"，⛔ 不是"整拍 0 次 pc 读"）。
+//      红了 = opcode 匹配是假面 / 读闸门恒 true（每拍多付一次 `rd32(pc)`）。
 //   ⑫ `instr-hook/add-ex-range`（S2c-2）：`[lo,hi)` 四个边界（lo-1 / lo / hi-1 / hi）+ 脚本过滤。
 //      红了 = Range 变闭区间 / 只判 lo / 不判脚本。
 //   ⑬ `instr-hook/add-ex-script`（S2c-2）：`{script}` 命中整本脚本的任意指令、换脚本 ⇒ 0。
 //      红了 = 脚本过滤被忽略（别的脚本也命中）。
-//   ⑭ `instr-hook/add-ex-opcode-gate`（S2c-2）：`has_opcode_entry` 闸门的正/负控制（`g_access`）+
+//   ⑭ `instr-hook/add-ex-opcode-gate`（S2c-2）：门里 opcode 掩码（槽 / 全局）的正/负控制（`g_access`）+
 //      `{script,opcode}` 的脚本过滤 + 未提交 pc **不**命中（★ 用 `{opcode:0}` 订阅区分"编 0"）。
-//      红了 = 闸门恒 true/false 或 opcode 编 0。
-//   ⑮ `instr-hook/global-int-last-id`（S2c-2 复审 F7）：GlobalInt 的下标边界 = `index < count`
-//      （`count` 是槽数）⇒ `index == count` 不许写。红了 = off-by-one 把覆盖写到池外一格。
-//   ⑳ `instr-hook/scriptlet-build` / `scriptlet-entry` / `script-arg-raw`（scriptlet POC）：
+//      红了 = 读闸门恒 true/false 或 opcode 编 0。
+//   ⑳ `instr-hook/scriptlet-build` / `scriptlet-entry`（scriptlet POC）：
 //      `movGlobal`+`callScript`+尾条 jmp = 44 B 的逐字节编码；入口 `[pc+8]` 改成 `(slot−body)>>2`
-//      且下一拍恢复原 raw；进入 scratch 不派发、离开后 active 层弹出；`ScriptArg` 写**裸 raw**
-//      （⛔ 不 encodeInt）且操作数 type≠0 时不写。红了 = scriptlet 的编码/入口/隔离/恢复有一处失真。
+//      （**单槽**重定向，handler 之后应用）且下一拍恢复原 raw；进入 scratch 不派发、离开后 active
+//      层弹出；`once` 的 Tick ⇒ `once_tick`。红了 = scriptlet 的编码/入口/隔离/恢复有一处失真。
 //   ㉑ `instr-hook/scriptlet-mov-local`（`movLocal`）：`55 / 9 / id / 0 / value` 的 20 B 编码
 //      （与 `movGlobal` 只差 operand 1 的 type：9 vs 3）；`id ≥ 帧的 int_count` ⇒ `bad_target`
 //      （不写一个字节、不占槽）。红了 = local 形式编成 global（写错地址）或越界 id 静默写进池外。
 //   ㉒ `instr-hook/edit-local-persistent`（`tick.edit.local.set`）：本拍写 ⇒ 读回新值（ENC 编码）；
-//      **下一次派发后仍是新值**（⛔ 不登记恢复；与同址 `tick.patch` 的"下一拍恢复"对照）；
+//      **下一次派发后仍是新值**（⛔ 不登记恢复 —— 本模块已无"下一拍恢复"的机制）；
 //      窗口外 / 越界 / 地址不可写 / 无 key ⇒ `not_hit` / `bad_target` / `bad_target` / `no_key`，
-//      guest 不变。红了 = 持久写退化成 one-shot，或越界 / 无 key 静默写坏相邻槽。
-//   ㉓ `instr-hook/local-ptr-int`（`LocalPtrInt`）：patch `local-ptr N` **指向**的 dword（int 语义 / ENC）；
-//      指针槽本身不变；指针 0 / `index >= ptr_count` / `index > 63` ⇒ 不写 + `bad_target`。
-//      红了 = 解引用退化（改成 patch 指针槽）或坏目标静默落地。
+//      guest 不变。红了 = 持久写退化成一次性写，或越界 / 无 key 静默写坏相邻槽。
 //   ㉔ `instr-hook/scriptlet-image`（`tick.scriptletImage`）：构建期**已编码**的 32 B 镜像
 //      （`mov (global-int 0xB222) 0` + `call-script`）逐字节落槽；`paramValue` 写进 `paramOffset`
-//      （裸 u32、⛔ 不 ENC）；宿主尾条 = `8C/0/入口原 raw`；入口 `[pc+8]` = slot delta 且下一拍恢复；
+//      （裸 u32、⛔ 不 ENC）；宿主尾条 = `8C/0/入口原 raw`；入口 `[pc+8]` = slot delta 且下一拍恢复
+//      （与 `scriptlet(ops)` 同一个单槽重定向）；
 //      镜像内部派发对外不可见（active 进/出）；`bad_bytes` / `bad_param` / `bad_entry` /
 //      `once_tick` / `not_hit` 都不写一个字节、不占槽。红了 = 构建期镜像被当作运行期 ops 重编 /
 //      param 被 ENC / 入口/恢复/隔离与 `scriptlet(ops)` 不是同一套。
@@ -71,11 +59,10 @@
 #include <vector>
 
 #include "check.h"
-#include "ui/edit_sink.h"       // ★ tick.edit 的唯一实现（持久写那条判据）
 #include "core/engine_marker.h"   // Engine 单例 / 帧记录 / 名字表（与实现同一份偏移）
 #include "host/instr_hook.h"
 #include "core/memory.h"
-#include "ui/script_globals.h"  // GlobalValue（edit 的实参）
+#include "ui/script_globals.h"  // kScriptGlobal* 偏移（假 Engine 的池几何）
 #include "host/value_codec.h"     // encodeInt（⛔ 不写死编码后的数）
 #include "core/x86.h"
 
@@ -176,12 +163,6 @@ void dispatchAt(L::GuestMemory& mem, L::X86& cpu, std::uint32_t pos,
     L::instrHookProbe(cpu);
 }
 
-// 一次"另一条执行流直接写 guest"（模拟引擎自己 / 音频 feeder）。★ 故意**不走** `writeGlobal`：
-// 那条路是**持久写**，会主动撤销 pending（见 case ⑤），而这条判的是 CAS 的"别人写"。
-void foreignWrite(L::GuestMemory& mem, std::uint32_t ea, std::uint32_t raw) {
-    LIFT_CHECK(put32(mem, ea, raw));
-}
-
 std::uint32_t addExHook(std::uint64_t owner, L::InstrHookForm form, const std::string& script,
                         std::uint32_t a, std::uint32_t b, L::InstrHookKind kind, bool* ok);
 
@@ -200,6 +181,17 @@ std::uint32_t addExHook(std::uint64_t owner, L::InstrHookForm form, const std::s
     L::InstrHookWhere where;
     where.form = form;
     where.script = script;
+    // ★ Phase 2b：夹具里没有 VFS / 启动索引 ⇒ **显式**给 `script_id`（正常路径由
+    //   `PluginHost::instrHookAddWhere` 从索引解析）。⛔ 不给的后果 = 条目 name-only ⇒
+    //   `gate.index_untrusted` ⇒ 全部退化成慢路径，C++ 用例就测不到新门。
+    //   哨兵是 `kNoScriptId`（`0` 是合法根 id）：空 script（全局 `{opcode}`）保持哨兵。
+    if (script == kScript) {
+        where.script_id = kScriptId;
+    } else if (script == "OTHER.BIN") {
+        where.script_id = kOtherScriptId;
+    } else {
+        where.script_id = L::kNoScriptId;
+    }
     if (form == L::InstrHookForm::Pos) where.pos = a;
     if (form == L::InstrHookForm::Range) {
         where.lo = a;
@@ -213,82 +205,8 @@ std::uint32_t addExHook(std::uint64_t owner, L::InstrHookForm form, const std::s
     return h;
 }
 
-std::uint32_t targetGlobalAddr() {
-    return kIntPool + L::kScriptGlobalSlotBytes * kGlobalIndex;
-}
-
-// ★ S2c-2（多槽）：local-int N 的地址（`frame+0x20` = kIntPool、`4 * N`）。
+// local-int N 的地址（`frame+0x20` = kIntPool、`4 * N`）。
 std::uint32_t localIntAddr(std::uint32_t index) { return kIntPool + 4u * index; }
-
-// ★ S2c-2 复审 F7：全局池 id 的地址（`engine + kScriptGlobalIntBase` = kIntPool、槽 = 4 字节）。
-std::uint32_t globalIntAddr(std::uint32_t id) { return kIntPool + L::kScriptGlobalSlotBytes * id; }
-
-// =====================================================================================
-// ① 窗口里"别人写" ⇒ CAS 拒绝写回 + 记 restore_conflicts
-// =====================================================================================
-void casePatchRestoreCas() {
-    lift_test::g_current_case = "instr-hook/patch-restore-cas";
-    L::instrHookClear();
-    L::GuestMemory mem;
-    LIFT_CHECK(makeFakeEngine(mem));
-    L::X86 cpu;
-    cpu.mem = &mem;
-
-    bool added = false;
-    const std::uint32_t h = addHook(1u, kPosA, &added);
-    LIFT_CHECK(added);
-    const char* err = nullptr;
-    LIFT_CHECK(L::instrHookSetPatch(h, true, L::InstrPatchKind::LocalPtrInt, 0u, 7u, 0u, &err));
-
-    // 命中一次：地址变成我写进去的编码值。
-    dispatchAt(mem, cpu, kPosA);
-    LIFT_CHECK_EQ_U32(mem.rd32(kTarget), enc(7u));
-    L::InstrHookStatus st;
-    LIFT_CHECK(L::instrHookStats(h, &st));
-    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(st.hits), 1);
-    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(st.restores), 0);
-
-    // 窗口内：另一条执行流把同一地址写成 9（明文 9 也行 —— CAS 只比 4 字节原样）。
-    foreignWrite(mem, kTarget, 9u);
-    // 下一条脚本指令派发 ⇒ 先恢复上一拍的覆盖。
-    dispatchAt(mem, cpu, kPosB);
-    // ★ 判据：别人的写还在，而且账上记的是"冲突"，不是"恢复"。
-    LIFT_CHECK_EQ_U32(mem.rd32(kTarget), 9u);
-    LIFT_CHECK(L::instrHookStats(h, &st));
-    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(st.restores), 0);
-    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(st.restore_conflicts), 1);
-    L::instrHookReleaseOwner(1u);
-    LIFT_CHECK(L::instrHookList().empty());
-}
-
-// =====================================================================================
-// ② 窗口里没人写 ⇒ 恢复原 raw（净变化 0 的那一半）
-// =====================================================================================
-void casePatchRestoreClean() {
-    lift_test::g_current_case = "instr-hook/patch-restore-clean";
-    L::instrHookClear();
-    L::GuestMemory mem;
-    LIFT_CHECK(makeFakeEngine(mem));
-    L::X86 cpu;
-    cpu.mem = &mem;
-
-    bool added = false;
-    const std::uint32_t h = addHook(2u, kPosA, &added);
-    LIFT_CHECK(added);
-    const char* err = nullptr;
-    LIFT_CHECK(L::instrHookSetPatch(h, true, L::InstrPatchKind::LocalPtrInt, 0u, 7u, 0u, &err));
-
-    dispatchAt(mem, cpu, kPosA);
-    LIFT_CHECK_EQ_U32(mem.rd32(kTarget), enc(7u));
-    dispatchAt(mem, cpu, kPosB);
-    LIFT_CHECK_EQ_U32(mem.rd32(kTarget), enc(3u));  // 原 raw
-    L::InstrHookStatus st;
-    LIFT_CHECK(L::instrHookStats(h, &st));
-    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(st.restores), 1);
-    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(st.restore_conflicts), 0);
-    L::instrHookReleaseOwner(2u);
-    LIFT_CHECK(L::instrHookList().empty());
-}
 
 // =====================================================================================
 // ③ 没有注入站点 ⇒ at() 当场失败（不是"永远 hits=0"）
@@ -354,47 +272,6 @@ void caseOwnerRelease() {
 }
 
 // =====================================================================================
-// ⑤ 持久写（`tick.edit.global.set`）赢过瞬时覆盖：pending 被主动撤销
-// =====================================================================================
-void caseEditCancelsPending() {
-    lift_test::g_current_case = "instr-hook/patch-edit-cancels-pending";
-    L::instrHookClear();
-    L::instrHookSetInjectionSites(1u);
-    L::GuestMemory mem;
-    LIFT_CHECK(makeFakeEngine(mem));
-    L::X86 cpu;
-    cpu.mem = &mem;
-
-    bool added = false;
-    const std::uint32_t h = addHook(4u, kPosA, &added);
-    LIFT_CHECK(added);
-    const char* err = nullptr;
-    // 目标 = `globalInt 4`（与 `tick.edit.global.set("int", 4, …)` 同一个 id 空间）。
-    LIFT_CHECK(L::instrHookSetPatch(h, true, L::InstrPatchKind::GlobalInt, kGlobalIndex, 7u, 0u, &err));
-    dispatchAt(mem, cpu, kPosA);
-    LIFT_CHECK_EQ_U32(mem.rd32(targetGlobalAddr()), enc(7u));
-
-    // 窗口内走**持久写**（`tick.edit` 的唯一实现）写同一地址。
-    L::plugin::GuestEditSink sink(mem);
-    L::GlobalValue value;
-    value.kind = L::GlobalKind::Int;
-    value.u32 = 9u;
-    const L::plugin::Receipt receipt = sink.globalSet(L::GlobalKind::Int, kGlobalIndex, value);
-    LIFT_CHECK(receipt.accepted);
-    LIFT_CHECK_EQ_U32(mem.rd32(targetGlobalAddr()), enc(9u));
-
-    // 下一条脚本指令派发：恢复**不该**发生（持久写赢），也不该记 restore / conflict。
-    dispatchAt(mem, cpu, kPosB);
-    LIFT_CHECK_EQ_U32(mem.rd32(targetGlobalAddr()), enc(9u));
-    L::InstrHookStatus st;
-    LIFT_CHECK(L::instrHookStats(h, &st));
-    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(st.restores), 0);
-    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(st.restore_conflicts), 0);
-    L::instrHookReleaseOwner(4u);
-    LIFT_CHECK(L::instrHookList().empty());
-}
-
-// =====================================================================================
 // ⑥ S2a · sink 的命中字段（`instr-hook/sink-hit-fields`）
 //
 //   红 = 指令点命中后 ui 层收不到"现场"（或收到错的值）⇒ `ctx.at` 的 handler 永远不跑 / 参数漂。
@@ -405,6 +282,7 @@ void caseEditCancelsPending() {
 // =====================================================================================
 constexpr std::uint32_t kOpcode = 114u;
 constexpr std::uint32_t kPcA = kBody + (kPosA - L::kScriptHeaderLen);
+constexpr std::uint32_t kPcB = kBody + (kPosB - L::kScriptHeaderLen);  // "下一条指令"的 PC（负控制 / 正控制用）
 
 struct RecordingSink {
     std::vector<L::InstrHit> hits;
@@ -709,11 +587,12 @@ void caseAddExShared() {
 // =====================================================================================
 // ⑩ S2c-1 复审 F6 · `instr-hook/add-ex-opcode`
 //
-//   红 = `{opcode}` 的匹配 / `has_opcode_entry` 闸门是"写了但永不生效"的假面：
+//   红 = `{opcode}` 的匹配 / 门的全局 opcode 掩码是"写了但永不生效"的假面：
 //   · Opcode=X 的条目：pc 上是 X ⇒ 命中；换成 Y ⇒ 不命中（判据是**按 opcode 匹配**，不是"装上了"）；
-//   · 没有 `{opcode}` 订阅时 probe **不读 pc**：用 `lift::g_access`（最近一次 guest 访存的 EA）判。
-//     ② 里同一仪器读出"读了 pc"，③ 撤掉 opcode 条目之后读出"没读" ⇒ 这不是恒真断言：
-//     闸门恒 true / `recomputeGates` 不维护，都会当场红。
+//   · 没有 `{opcode}` 订阅时门**不为 opcode 读 pc**。⚠ `lift::g_access` 记的是**最后一次** guest
+//     访存（pos 门本身会读 pc，命中拍随后还读 locals/key）⇒ `!= kPcA` 证明的是"pc 不是最后那次"，
+//     ⛔ 不是"整拍 0 次 pc 读"。② 的正控制（`kPosB` 的非命中派发）读出 pc 是最后一次访存；
+//     ④ 撤掉 opcode 条目后同一断言读出"不是 pc" ⇒ 这不是恒真断言。
 // =====================================================================================
 void caseAddExOpcode() {
     lift_test::g_current_case = "instr-hook/add-ex-opcode";
@@ -727,20 +606,26 @@ void caseAddExOpcode() {
     constexpr std::uint32_t kOpcodeY = 0x73u;
     LIFT_CHECK(put32(mem, kPcA, kOpcodeX));
 
-    // ① 没有 opcode 订阅：普通 Pos 订阅先跑两拍（第二拍 script_id 已缓存 ⇒ 之后没有名字解析的读）。
+    // ① 没有 opcode 订阅：普通 Pos 订阅先跑两拍（夹具在登记期就给了 script_id ⇒ 没有名字解析的读）。
     bool pos_ok = false;
     const std::uint32_t pos_h = addExHook(0x51u, L::InstrHookForm::Pos, kScript, kPosA, 0,
                                           L::InstrHookKind::Sub, &pos_ok);
     LIFT_CHECK(pos_ok);
     dispatchAt(mem, cpu, kPosA);
     dispatchAt(mem, cpu, kPosA);
-    LIFT_CHECK(L::g_access.ea != kPcA);  // ★ 无 `{opcode}` 订阅 ⇒ probe 不读 pc
+    LIFT_CHECK(L::g_access.ea != kPcA);  // ★ 无 `{opcode}` 订阅 ⇒ 门不为 opcode 读 pc；最后访存 = locals/key（pos 门读过 pc）
 
     // ② `{opcode, X}`：pc 上是 X ⇒ 命中（同时证明闸门在"有 opcode 订阅"时真的读 pc）。
+    //   ★ 读序变了（2026-12-10 门，§4 ⑬）：命中那一拍最后读的是 locals/key（不是 pc）⇒ "读了 pc"
+    //     用**非命中**派发做正控制：`kPosB` 不在任何 pos 钩子上、pc 上是 Y（不匹配全局掩码）
+    //     ⇒ 门读完 pc / opcode 后返回，`g_access` 停在 `kPcB`。同一仪器仍能看见 pc 读。
     bool opx_ok = false;
     const std::uint32_t op_x = addExHook(0x51u, L::InstrHookForm::Opcode, std::string(), kOpcodeX, 0,
                                          L::InstrHookKind::Sub, &opx_ok);
     LIFT_CHECK(opx_ok);
+    LIFT_CHECK(put32(mem, kPcB, kOpcodeY));
+    dispatchAt(mem, cpu, kPosB);
+    LIFT_CHECK_EQ_U32(L::g_access.ea, kPcB);  // ★ 正控制：同一仪器确实能看见 pc 读
     dispatchAt(mem, cpu, kPosA);
     L::InstrHookStatus ox;
     L::InstrHookStatus ps;
@@ -750,7 +635,6 @@ void caseAddExOpcode() {
     LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(ps.hits), 3);
     LIFT_CHECK(ox.form == L::InstrHookForm::Opcode);
     LIFT_CHECK_EQ_U32(ox.opcode, kOpcodeX);
-    LIFT_CHECK_EQ_U32(L::g_access.ea, kPcA);  // ★ 正控制：同一仪器确实能看见 pc 读
 
     // ③ pc 换成 Y ⇒ 不命中（按 opcode 匹配，不是"装了就算"）。
     LIFT_CHECK(put32(mem, kPcA, kOpcodeY));
@@ -760,7 +644,8 @@ void caseAddExOpcode() {
     LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(ox.hits), 1);
     LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(ps.hits), 4);
 
-    // ④ 撤掉 opcode 条目 ⇒ `has_opcode_entry` 归 false（`recomputeGates` 真维护）⇒ 不再读 pc。
+    // ④ 撤掉 opcode 条目 ⇒ 门里既没有槽掩码也没有全局掩码 ⇒ 不再为 opcode 读 pc
+    //   （命中拍最后一次访存 = locals/key，不是 pc）。
     LIFT_CHECK(L::instrHookRemove(op_x));
     LIFT_CHECK(!L::instrHookStats(op_x, &ox));
     dispatchAt(mem, cpu, kPosA);
@@ -862,12 +747,14 @@ void caseAddExScript() {
 }
 
 // =====================================================================================
-// ⑭ S2c-2 · `instr-hook/add-ex-opcode-gate`：`{opcode}` 的匹配 + `has_opcode_entry` 闸门
+// ⑭ S2c-2 · `instr-hook/add-ex-opcode-gate`：`{opcode}` 的匹配 + 门的 opcode 读闸门
 //
-//   红 = ① 没有 `{opcode}` 订阅时仍每拍读 `rd32(pc)`（闸门恒 true）；② 有订阅时**不**读
-//        （闸门恒 false / `recomputeGates` 不维护）；③ 不判 opcode / 不判脚本；
+//   红 = ① 没有 `{opcode}` 订阅时门仍为 opcode 读 `rd32(pc)`（读闸门恒 true）；② 有订阅时**不**读
+//        （闸门恒 false / `rebuildGate` 不置位）；③ 不判 opcode / 不判脚本；
 //        ④ 读不到 opcode 时编 0（未提交 pc 被当成 opcode 0 命中）。
-//   ★ 仪器 = `lift::g_access`（最近一次 guest 访存的 EA）；②的正控制证明"没读"不是仪器坏了。
+//   ★ 仪器 = `lift::g_access`（最近一次 guest 访存的 EA）。⚠ 它判的是"pc 是不是**最后**一次访存"：
+//     命中拍最后读 locals/key ⇒ 负控制只能证明"不是 pc"；②的正控制（`kPosB` 的非命中派发）证明
+//     "同一仪器确实能看见 pc 读"（不是仪器坏了）。
 // =====================================================================================
 void caseAddExOpcodeGate() {
     lift_test::g_current_case = "instr-hook/add-ex-opcode-gate";
@@ -881,22 +768,26 @@ void caseAddExOpcodeGate() {
     constexpr std::uint32_t kOpY = 0x73u;
     LIFT_CHECK(put32(mem, kPcA, kOpX));
 
-    // 一条普通 Pos 订阅（无 `{opcode}`）：跑两拍把 `script_id` 缓存下来 ⇒ 之后没有名字解析的读。
+    // 一条普通 Pos 订阅（无 `{opcode}`）：夹具在登记期就给了 script_id ⇒ 没有名字解析的读。
     bool pos_ok = false;
     const std::uint32_t pos_h = addExHook(0x63u, L::InstrHookForm::Pos, kScript, kPosA, 0,
                                           L::InstrHookKind::Sub, &pos_ok);
     LIFT_CHECK(pos_ok);
     dispatchAt(mem, cpu, kPosA);
     dispatchAt(mem, cpu, kPosA);
-    LIFT_CHECK(L::g_access.ea != kPcA);  // ① 没有 {opcode} 订阅 ⇒ 不读 pc
+    LIFT_CHECK(L::g_access.ea != kPcA);  // ① 没有 {opcode} 订阅 ⇒ 门不为 opcode 读 pc；最后访存 = locals/key（pos 门读过 pc）
 
     // ② `{script,opcode,X}`：pc=X ⇒ 命中；同一个仪器读出"读了 pc"（正控制）。
-    //   ★ 跑两拍：第一拍 `matchEntry` 要解析脚本名（`frameName`，最后访问的是名字表），
-    //     第二拍 `Entry::script_id` 已缓存 ⇒ 本拍最后一次访存就是闸门读的 `rd32(pc)`。
+    //   ★ 读序变了（2026-12-10 门，§4 ⑬）：命中那一拍最后读的是 locals/key（不是 pc）⇒ 正控制改成
+    //     "在 `kPosB`（没有 pos 钩子）派发、pc 上是 Y"：门读 body/pc/opcode 后不命中并返回，
+    //     `g_access` 停在 `kPcB`。这仍证明"同一仪器能看见 pc 读"（①的负控制不是坏仪器）。
     bool op_ok = false;
     const std::uint32_t op_h = addExHook(0x63u, L::InstrHookForm::Opcode, kScript, kOpX, 0,
                                          L::InstrHookKind::Sub, &op_ok);
     LIFT_CHECK(op_ok);
+    LIFT_CHECK(put32(mem, kPcB, kOpY));
+    dispatchAt(mem, cpu, kPosB);
+    LIFT_CHECK_EQ_U32(L::g_access.ea, kPcB);  // ★ 闸门为真时确实读 pc
     dispatchAt(mem, cpu, kPosA);
     dispatchAt(mem, cpu, kPosA);
     L::InstrHookStatus os;
@@ -905,7 +796,6 @@ void caseAddExOpcodeGate() {
     LIFT_CHECK(os.form == L::InstrHookForm::Opcode);
     LIFT_CHECK(os.script == kScript);
     LIFT_CHECK_EQ_U32(os.opcode, kOpX);
-    LIFT_CHECK_EQ_U32(L::g_access.ea, kPcA);  // ★ 闸门为真时确实读 pc
 
     // ③ pc=Y ⇒ 不命中（按 opcode 匹配）。
     LIFT_CHECK(put32(mem, kPcA, kOpY));
@@ -942,10 +832,11 @@ void caseAddExOpcodeGate() {
     LIFT_CHECK(L::instrHookStats(op_h, &os));
     LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(os.hits), 2);  // 0 ≠ 0x72
     LIFT_CHECK(put32(mem, kPcA, kOpX));
-    // 撤掉 opcode==0 的订阅（否则 ⑥ 的"没有 {opcode} 条目 ⇒ 不读 pc"判不了）。
+    // 撤掉 opcode==0 的订阅（否则 ⑥ 的"不再为 opcode 读 pc ⇒ 最后访存不是 pc"判不了）。
     LIFT_CHECK(L::instrHookRemove(zero_h));
 
-    // ⑥ 撤掉 `{opcode}` 条目 ⇒ `has_opcode_entry` 归 false（`recomputeGates` 真维护）⇒ 不再读 pc。
+    // ⑥ 撤掉 `{opcode}` 条目 ⇒ 门里既没有槽掩码也没有全局掩码 ⇒ 不再为 opcode 读 pc
+    //   （命中拍最后一次访存 = locals/key，不是 pc）。
     LIFT_CHECK(L::instrHookRemove(op_h));
     dispatchAt(mem, cpu, kPosA);
     LIFT_CHECK(L::g_access.ea != kPcA);
@@ -953,270 +844,29 @@ void caseAddExOpcodeGate() {
     LIFT_CHECK(L::instrHookStats(pos_h, &ps));
     LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(ps.hits), 7);  // ①2 + ②2 + ③1 + ⑤b1 + ⑥1（④⑤不中）
 
-    // ⑦ `releaseOwner` 也要重算：装一条全局 `{opcode}`（空 script ⇒ 不解析名字，正控制干净）⇒ 读 pc；
-    //   释放 owner ⇒ 归 false ⇒ 不再读。
+    // ⑦ `releaseOwner` 也要重建门：装一条全局 `{opcode}`（空 script ⇒ 不解析名字，正控制干净）
+    //   ⇒ 非命中派发读 pc；释放 owner ⇒ 门空 ⇒ 本拍 **0 读**（`g_access` 停在上一拍的值）。
     bool rel_ok = false;
     addExHook(0x63u, L::InstrHookForm::Opcode, std::string(), kOpX, 0, L::InstrHookKind::Sub, &rel_ok);
     LIFT_CHECK(rel_ok);
-    dispatchAt(mem, cpu, kPosA);
-    LIFT_CHECK_EQ_U32(L::g_access.ea, kPcA);
+    LIFT_CHECK(put32(mem, kPcB, kOpY));
+    dispatchAt(mem, cpu, kPosB);
+    LIFT_CHECK_EQ_U32(L::g_access.ea, kPcB);  // ★ 全局 opcode ⇒ 真的读 pc（读到 Y，不命中）
     L::instrHookReleaseOwner(0x63u);
     LIFT_CHECK(L::instrHookList().empty());  // pos_h 也是这个 owner
     dispatchAt(mem, cpu, kPosA);
     LIFT_CHECK(L::g_access.ea != kPcA);
 
-    // ⑧ `clear()` 也要重算：再装一条 `{opcode}` ⇒ 读 pc；`instrHookClear()` ⇒ 不再读。
+    // ⑧ `clear()` 也要重建门：再装一条 `{opcode}` ⇒ 非命中派发读 pc；`instrHookClear()` ⇒ 本拍 **0 读**。
     bool clr_ok = false;
     addExHook(0x64u, L::InstrHookForm::Opcode, std::string(), kOpX, 0, L::InstrHookKind::Sub, &clr_ok);
     LIFT_CHECK(clr_ok);
-    dispatchAt(mem, cpu, kPosA);
-    LIFT_CHECK_EQ_U32(L::g_access.ea, kPcA);
+    LIFT_CHECK(put32(mem, kPcB, kOpY));
+    dispatchAt(mem, cpu, kPosB);
+    LIFT_CHECK_EQ_U32(L::g_access.ea, kPcB);  // ★ 全局 opcode ⇒ 真的读 pc（读到 Y，不命中）
     L::instrHookClear();
     dispatchAt(mem, cpu, kPosA);
     LIFT_CHECK(L::g_access.ea != kPcA);
-    LIFT_CHECK(L::instrHookList().empty());
-}
-
-// =====================================================================================
-// ⑮ S2c-2 · `instr-hook/pending-multi-slot`：同拍两条订阅各 patch 一个**不同**地址
-//
-//   红 = pending 仍是单槽（第二条把第一条的 raw 覆盖 / 提前写回）⇒ 下一拍只恢复一条、
-//        另一条的值留在 guest 里（净变化不再 0），或两条的 `restores` 不是各 1。
-//   判据：两条都生效 → 下一拍两条都恢复成**各自最初**的 raw、各 `restores == 1`、`conflicts == 0`。
-// =====================================================================================
-void casePendingMultiSlot() {
-    lift_test::g_current_case = "instr-hook/pending-multi-slot";
-    L::instrHookClear();
-    L::instrHookSetInjectionSites(1u);
-    L::GuestMemory mem;
-    LIFT_CHECK(makeFakeEngine(mem));
-    L::X86 cpu;
-    cpu.mem = &mem;
-    // 第二个地址的初值（local-int 1）：语义 5（⛔ 不是 0）。
-    LIFT_CHECK(put32(mem, localIntAddr(1u), enc(5u)));
-
-    bool a_ok = false;
-    bool b_ok = false;
-    const std::uint32_t a = addExHook(0x71u, L::InstrHookForm::Pos, kScript, kPosA, 0,
-                                      L::InstrHookKind::Sub, &a_ok);
-    const std::uint32_t b = addExHook(0x71u, L::InstrHookForm::Pos, kScript, kPosA, 0,
-                                      L::InstrHookKind::Sub, &b_ok);
-    LIFT_CHECK(a_ok);
-    LIFT_CHECK(b_ok);
-    const char* err = nullptr;
-    LIFT_CHECK(L::instrHookSetPatch(a, true, L::InstrPatchKind::LocalPtrInt, 0u, 7u, 0u, &err));
-    LIFT_CHECK(L::instrHookSetPatch(b, true, L::InstrPatchKind::LocalInt, 1u, 9u, 0u, &err));
-
-    dispatchAt(mem, cpu, kPosA);
-    LIFT_CHECK_EQ_U32(mem.rd32(kTarget), enc(7u));         // 第一条生效
-    LIFT_CHECK_EQ_U32(mem.rd32(localIntAddr(1u)), enc(9u));  // ★ 第二条也生效（修前被单槽吞掉）
-
-    // 下一条脚本指令派发：恢复**全部**槽（各自 CAS）。
-    dispatchAt(mem, cpu, kPosB);
-    LIFT_CHECK_EQ_U32(mem.rd32(kTarget), enc(3u));
-    LIFT_CHECK_EQ_U32(mem.rd32(localIntAddr(1u)), enc(5u));
-    L::InstrHookStatus as;
-    L::InstrHookStatus bs;
-    LIFT_CHECK(L::instrHookStats(a, &as));
-    LIFT_CHECK(L::instrHookStats(b, &bs));
-    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(as.restores), 1);
-    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(bs.restores), 1);
-    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(as.restore_conflicts), 0);
-    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(bs.restore_conflicts), 0);
-    L::instrHookReleaseOwner(0x71u);
-    LIFT_CHECK(L::instrHookList().empty());
-}
-
-// =====================================================================================
-// ⑯ S2c-2 · `instr-hook/pending-same-addr`：同址两次写 ⇒ 一个槽、恢复回**最初** raw
-//
-//   红 = 每条写各挂一个槽 ⇒ 恢复时第一条 CAS 冲突（当前值是第二条的 written）、只写回第二个 raw
-//        （= 第一次改后的值），净变化不再是 0；或 `written` 不是最后一次。
-//   判据：guest 最后一次 = enc(9)（后注册者）；下一拍 = enc(3)（**最初** raw，不是 enc(7)）；
-//        第一个开窗者 `restores == 1`，第二个 0（同址合并：一个窗口一个 owner），`conflicts == 0`。
-// =====================================================================================
-void casePendingSameAddr() {
-    lift_test::g_current_case = "instr-hook/pending-same-addr";
-    L::instrHookClear();
-    L::instrHookSetInjectionSites(1u);
-    L::GuestMemory mem;
-    LIFT_CHECK(makeFakeEngine(mem));
-    L::X86 cpu;
-    cpu.mem = &mem;
-
-    bool a_ok = false;
-    bool b_ok = false;
-    const std::uint32_t a = addExHook(0x72u, L::InstrHookForm::Pos, kScript, kPosA, 0,
-                                      L::InstrHookKind::Sub, &a_ok);
-    const std::uint32_t b = addExHook(0x72u, L::InstrHookForm::Pos, kScript, kPosA, 0,
-                                      L::InstrHookKind::Sub, &b_ok);
-    LIFT_CHECK(a_ok);
-    LIFT_CHECK(b_ok);
-    LIFT_CHECK(a < b);
-    const char* err = nullptr;
-    LIFT_CHECK(L::instrHookSetPatch(a, true, L::InstrPatchKind::LocalPtrInt, 0u, 7u, 0u, &err));
-    LIFT_CHECK(L::instrHookSetPatch(b, true, L::InstrPatchKind::LocalPtrInt, 0u, 9u, 0u, &err));
-
-    dispatchAt(mem, cpu, kPosA);
-    LIFT_CHECK_EQ_U32(mem.rd32(kTarget), enc(9u));  // written = 最后一次
-    dispatchAt(mem, cpu, kPosB);
-    LIFT_CHECK_EQ_U32(mem.rd32(kTarget), enc(3u));  // ★ 最初 raw（若两个槽 ⇒ 会剩 enc(7)）
-    L::InstrHookStatus as;
-    L::InstrHookStatus bs;
-    LIFT_CHECK(L::instrHookStats(a, &as));
-    LIFT_CHECK(L::instrHookStats(b, &bs));
-    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(as.restores), 1);
-    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(bs.restores), 0);
-    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(as.restore_conflicts), 0);
-    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(bs.restore_conflicts), 0);
-    L::instrHookReleaseOwner(0x72u);
-    LIFT_CHECK(L::instrHookList().empty());
-}
-
-// =====================================================================================
-// ⑰ S2c-2 · `instr-hook/pending-remove-isolation`：摘一条只结算**它开的**槽
-//
-//   红 = `instrHookRemove(a)` 调 `restorePendingLocked()`（把 b 的槽也提前写回）⇒ b 的地址在
-//        remove 之后就变回原值（b 的那次覆盖被静默取消）。
-//   判据：remove(a) 之后 a 的地址 = 最初 raw、b 的地址仍是 enc(9)；下一次派发才恢复 b
-//        （`b.restores == 1`）。**归属**：同址合并的槽归第一个开窗者 ⇒ 这里两条不同地址、各自开窗。
-// =====================================================================================
-void casePendingRemoveIsolation() {
-    lift_test::g_current_case = "instr-hook/pending-remove-isolation";
-    L::instrHookClear();
-    L::instrHookSetInjectionSites(1u);
-    L::GuestMemory mem;
-    LIFT_CHECK(makeFakeEngine(mem));
-    L::X86 cpu;
-    cpu.mem = &mem;
-    LIFT_CHECK(put32(mem, localIntAddr(1u), enc(5u)));
-
-    bool a_ok = false;
-    bool b_ok = false;
-    const std::uint32_t a = addExHook(0x73u, L::InstrHookForm::Pos, kScript, kPosA, 0,
-                                      L::InstrHookKind::Sub, &a_ok);
-    const std::uint32_t b = addExHook(0x73u, L::InstrHookForm::Pos, kScript, kPosA, 0,
-                                      L::InstrHookKind::Sub, &b_ok);
-    LIFT_CHECK(a_ok);
-    LIFT_CHECK(b_ok);
-    const char* err = nullptr;
-    LIFT_CHECK(L::instrHookSetPatch(a, true, L::InstrPatchKind::LocalPtrInt, 0u, 7u, 0u, &err));
-    LIFT_CHECK(L::instrHookSetPatch(b, true, L::InstrPatchKind::LocalInt, 1u, 9u, 0u, &err));
-
-    dispatchAt(mem, cpu, kPosA);
-    LIFT_CHECK_EQ_U32(mem.rd32(kTarget), enc(7u));
-    LIFT_CHECK_EQ_U32(mem.rd32(localIntAddr(1u)), enc(9u));
-
-    LIFT_CHECK(L::instrHookRemove(a));
-    LIFT_CHECK_EQ_U32(mem.rd32(kTarget), enc(3u));          // a 的槽：结算
-    LIFT_CHECK_EQ_U32(mem.rd32(localIntAddr(1u)), enc(9u)); // ★ b 的槽：一个字节都不动
-
-    dispatchAt(mem, cpu, kPosB);
-    LIFT_CHECK_EQ_U32(mem.rd32(localIntAddr(1u)), enc(5u));
-    L::InstrHookStatus bs;
-    LIFT_CHECK(L::instrHookStats(b, &bs));
-    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(bs.restores), 1);
-    L::instrHookReleaseOwner(0x73u);
-    LIFT_CHECK(L::instrHookList().empty());
-}
-
-// =====================================================================================
-// ⑱ S2c-2 · `instr-hook/pending-slot-limit`：槽上限 8 ⇒ 第 9 条 `skips += 1`（⛔ 不静默丢）
-//
-//   红 = 槽上限不存在 / 超限静默丢 ⇒ 第 9 条写了却没有恢复（净变化非 0），或 `skips` 不涨。
-//   判据：8 条各写一个不同地址 → 都生效；第 9 条**不写**、`skips == 1`；下一拍 8 条都恢复、
-//        各 `restores == 1`，第 9 条的地址保持最初 raw。
-// =====================================================================================
-void casePendingSlotLimit() {
-    lift_test::g_current_case = "instr-hook/pending-slot-limit";
-    L::instrHookClear();
-    L::instrHookSetInjectionSites(1u);
-    L::GuestMemory mem;
-    LIFT_CHECK(makeFakeEngine(mem));
-    L::X86 cpu;
-    cpu.mem = &mem;
-    // local-int 0..7 的初值 = 语义 0x20+i（8 个不同地址，int_count = 8）。
-    for (std::uint32_t i = 0; i < 8u; ++i) {
-        LIFT_CHECK(put32(mem, localIntAddr(i), enc(0x20u + i)));
-    }
-
-    std::uint32_t handles[9] = {};
-    for (std::uint32_t i = 0; i < 9u; ++i) {
-        bool ok = false;
-        handles[i] = addExHook(0x74u, L::InstrHookForm::Pos, kScript, kPosA, 0, L::InstrHookKind::Sub, &ok);
-        LIFT_CHECK(ok);
-        const char* err = nullptr;
-        // 第 9 条 patch 的是 localPtrInt 0（= kTarget，第 9 个不同地址）。
-        const bool set = i < 8u
-                             ? L::instrHookSetPatch(handles[i], true, L::InstrPatchKind::LocalInt, i, 0x30u + i, 0u, &err)
-                             : L::instrHookSetPatch(handles[i], true, L::InstrPatchKind::LocalPtrInt, 0u, 0x30u + i, 0u, &err);
-        LIFT_CHECK(set);
-    }
-    dispatchAt(mem, cpu, kPosA);
-    for (std::uint32_t i = 0; i < 8u; ++i) {
-        LIFT_CHECK_EQ_U32(mem.rd32(localIntAddr(i)), enc(0x30u + i));  // 前 8 条生效
-    }
-    LIFT_CHECK_EQ_U32(mem.rd32(kTarget), enc(3u));  // ★ 第 9 条：没写（没有槽可恢复）
-    L::InstrHookStatus ninth;
-    LIFT_CHECK(L::instrHookStats(handles[8], &ninth));
-    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(ninth.skips), 1);
-
-    dispatchAt(mem, cpu, kPosB);
-    for (std::uint32_t i = 0; i < 8u; ++i) {
-        LIFT_CHECK_EQ_U32(mem.rd32(localIntAddr(i)), enc(0x20u + i));  // 全部恢复
-        L::InstrHookStatus st;
-        LIFT_CHECK(L::instrHookStats(handles[i], &st));
-        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(st.restores), 1);
-    }
-    L::instrHookReleaseOwner(0x74u);
-    LIFT_CHECK(L::instrHookList().empty());
-}
-
-// =====================================================================================
-// ⑲ S2c-2 复审 F7 · `instr-hook/global-int-last-id`：GlobalInt 的下标边界（count 是槽数）
-//
-//   红 = 判据写成 `index > count`（off-by-one）⇒ `{globalInt: count}` 通过校验并写到**池外一格**。
-//   判据：`index == count-1` 命中（写到最后一个合法槽）；`index == count` **不命中**（skips += 1、
-//        池外那一格一个字节都不动）；下一拍合法槽恢复回最初 raw。
-// =====================================================================================
-void caseGlobalIntLastId() {
-    lift_test::g_current_case = "instr-hook/global-int-last-id";
-    L::instrHookClear();
-    L::instrHookSetInjectionSites(1u);
-    L::GuestMemory mem;
-    LIFT_CHECK(makeFakeEngine(mem));
-    L::X86 cpu;
-    cpu.mem = &mem;
-    // 池的槽数 = kIntCount（`makeFakeEngine` 摆的 `kScriptGlobalIntCountOffset`）⇒ 合法 id 0..kIntCount-1。
-    const std::uint32_t last = kIntCount - 1u;
-    LIFT_CHECK(put32(mem, globalIntAddr(last), enc(3u)));
-    // 池外一格：放一个可辨认的初值 ⇒ 越界写会被看见（⛔ 不靠"读到 0"判）。
-    LIFT_CHECK(put32(mem, globalIntAddr(kIntCount), enc(11u)));
-
-    bool a_ok = false;
-    bool b_ok = false;
-    const std::uint32_t a = addExHook(0x75u, L::InstrHookForm::Pos, kScript, kPosA, 0,
-                                      L::InstrHookKind::Sub, &a_ok);
-    const std::uint32_t b = addExHook(0x75u, L::InstrHookForm::Pos, kScript, kPosA, 0,
-                                      L::InstrHookKind::Sub, &b_ok);
-    LIFT_CHECK(a_ok);
-    LIFT_CHECK(b_ok);
-    const char* err = nullptr;
-    LIFT_CHECK(L::instrHookSetPatch(a, true, L::InstrPatchKind::GlobalInt, last, 7u, 0u, &err));
-    LIFT_CHECK(L::instrHookSetPatch(b, true, L::InstrPatchKind::GlobalInt, kIntCount, 13u, 0u, &err));
-
-    dispatchAt(mem, cpu, kPosA);
-    LIFT_CHECK_EQ_U32(mem.rd32(globalIntAddr(last)), enc(7u));       // 最后一个合法 id：命中
-    LIFT_CHECK_EQ_U32(mem.rd32(globalIntAddr(kIntCount)), enc(11u)); // ★ 池外一格：不动
-    L::InstrHookStatus as;
-    L::InstrHookStatus bs;
-    LIFT_CHECK(L::instrHookStats(a, &as));
-    LIFT_CHECK(L::instrHookStats(b, &bs));
-    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(as.skips), 0);
-    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(bs.skips), 1);  // 越界 ⇒ skip（有回执、不静默）
-    dispatchAt(mem, cpu, kPosB);
-    LIFT_CHECK_EQ_U32(mem.rd32(globalIntAddr(last)), enc(3u));  // 恢复最初 raw
-    L::instrHookReleaseOwner(0x75u);
     LIFT_CHECK(L::instrHookList().empty());
 }
 
@@ -1453,97 +1103,6 @@ void caseScriptletEntry() {
 
     L::instrHookRemoveSink(&call);
     L::instrHookReleaseOwner(0x91u);
-    LIFT_CHECK(L::instrHookList().empty());
-}
-
-void caseScriptArgPatch() {
-    lift_test::g_current_case = "instr-hook/script-arg-raw";
-    L::instrHookClear();
-    L::instrHookSetInjectionSites(1u);
-    L::GuestMemory mem;
-    LIFT_CHECK(makeFakeEngine(mem));
-    LIFT_CHECK(putJmp(mem, kJmpPc, kResumeRaw));
-    L::X86 cpu;
-    cpu.mem = &mem;
-
-    bool added = false;
-    const std::uint32_t h = addHook(0x92u, kPosJmp, &added);
-    LIFT_CHECK(added);
-    const char* err = nullptr;
-    // ★ 故意用与 ENC 可区分的一个值：如果实现走 encodeInt，下面这一条会红。
-    LIFT_CHECK(L::instrHookSetPatch(h, true, L::InstrPatchKind::ScriptArg, 1u, 0xDEADBEEFu, 0u, &err));
-    dispatchAt(mem, cpu, kPosJmp);
-    LIFT_CHECK_EQ_U32(mem.rd32(kJmpPc + 8), 0xDEADBEEFu);  // 裸 raw（⛔ 不 encode）
-    // 下一拍派发 ⇒ CAS 恢复入口原 raw。
-    dispatchAt(mem, cpu, kPosB);
-    LIFT_CHECK_EQ_U32(mem.rd32(kJmpPc + 8), kResumeRaw);
-
-    // 操作数 type ≠ 0 ⇒ 目标不成立 ⇒ skips += 1、一个字节都不写。
-    LIFT_CHECK(put32(mem, kJmpPc + 4, 5u));
-    LIFT_CHECK(L::instrHookSetPatch(h, true, L::InstrPatchKind::ScriptArg, 1u, 0x11111111u, 0u, &err));
-    dispatchAt(mem, cpu, kPosJmp);
-    LIFT_CHECK_EQ_U32(mem.rd32(kJmpPc + 8), kResumeRaw);
-    L::InstrHookStatus st;
-    LIFT_CHECK(L::instrHookStats(h, &st));
-    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(st.skips), 1);
-    LIFT_CHECK(put32(mem, kJmpPc + 4, 0u));
-
-    L::instrHookReleaseOwner(0x92u);
-    LIFT_CHECK(L::instrHookList().empty());
-}
-
-// =====================================================================================
-// ㉓ `instr-hook/local-ptr-int`：`LocalPtrInt` = "**解引用 + int 语义**"（⛔ 不是指针槽）
-//
-//   判据：
-//   ① `{LocalPtrInt:0}` 写 ⇒ raw = `ENC(7,key)`、`DEC(raw) == 7`；下一拍恢复最初 raw；
-//   ② 下标上界：`index > 63` ⇒ `instrHookSetPatch` 回 `bad_target`；
-//   ③ 目标解析：指针 0 / `index >= ptr_count` ⇒ 本拍 `skips += 1`、guest 一个字节都不写
-//      （⛔ 不静默改相邻槽，也不写指针槽本身）。
-//   红了 = 解引用退化 / 写错地址 / 坏目标静默落地。
-// =====================================================================================
-void caseLocalPtrIntTargets() {
-    lift_test::g_current_case = "instr-hook/local-ptr-int";
-    L::instrHookClear();
-    L::instrHookSetInjectionSites(1u);
-    L::GuestMemory mem;
-    LIFT_CHECK(makeFakeEngine(mem));
-    L::X86 cpu;
-    cpu.mem = &mem;
-
-    bool added = false;
-    const std::uint32_t h = addHook(0x96u, kPosA, &added);
-    LIFT_CHECK(added);
-    const char* err = nullptr;
-    // ② 下标上界（失败不改已有覆盖状态：此时还没装过）。
-    LIFT_CHECK(!L::instrHookSetPatch(h, true, L::InstrPatchKind::LocalPtrInt, 64u, 1u, 0u, &err));
-    LIFT_CHECK(err != nullptr && std::strcmp(err, "bad_target") == 0);
-
-    // ① LocalPtrInt：写语义值 7 ⇒ 目标 dword = ENC(7)；下一拍恢复最初 raw。
-    LIFT_CHECK(L::instrHookSetPatch(h, true, L::InstrPatchKind::LocalPtrInt, 0u, 7u, 0u, &err));
-    dispatchAt(mem, cpu, kPosA);
-    LIFT_CHECK_EQ_U32(mem.rd32(kTarget), enc(7u));
-    LIFT_CHECK_EQ_U32(L::decodeInt(mem.rd32(kTarget), kKey), 7u);
-    LIFT_CHECK_EQ_U32(mem.rd32(kPtrSlot), kTarget);  // ★ 指针槽本身没被改
-    dispatchAt(mem, cpu, kPosB);
-    LIFT_CHECK_EQ_U32(mem.rd32(kTarget), enc(3u));  // 最初 raw
-
-    // ③ 指针 0（ptr 1 = 0）⇒ 本拍不写、`skips += 1`。
-    LIFT_CHECK(L::instrHookSetPatch(h, true, L::InstrPatchKind::LocalPtrInt, 1u, 9u, 0u, &err));
-    dispatchAt(mem, cpu, kPosA);
-    LIFT_CHECK_EQ_U32(mem.rd32(kTarget), enc(3u));
-    L::InstrHookStatus st;
-    LIFT_CHECK(L::instrHookStats(h, &st));
-    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(st.skips), 1);
-
-    // ③ 越界（`index == ptr_count` = 2）⇒ 同样 `skips += 1`。
-    LIFT_CHECK(L::instrHookSetPatch(h, true, L::InstrPatchKind::LocalPtrInt, 2u, 9u, 0u, &err));
-    dispatchAt(mem, cpu, kPosA);
-    LIFT_CHECK_EQ_U32(mem.rd32(kTarget), enc(3u));
-    LIFT_CHECK(L::instrHookStats(h, &st));
-    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(st.skips), 2);
-
-    L::instrHookReleaseOwner(0x96u);
     LIFT_CHECK(L::instrHookList().empty());
 }
 
@@ -1870,18 +1429,16 @@ void caseScriptletImage() {
 // ㉒ `tick.edit.local.set`（**持久写**：只当前帧、立即生效、⛔ 不登记恢复）
 //
 //   判据：
-//   ① 本拍写入 ⇒ 读回新值（`decodeInt(raw,key) == value`），且不进 pending；
-//   ② **下一次派发**（另一条指令）⇒ 值仍是新值（与同址 `tick.patch` 对照：那条下一拍按 CAS
-//      恢复成写入前的 raw —— 本用例把两者摆在同一个槽上，先持久写、再 one-shot 覆盖）；
+//   ① 本拍写入 ⇒ 读回新值（`decodeInt(raw,key) == value`）；
+//   ② **下一次派发**（另一条指令）⇒ 值仍是新值（⛔ 没有"下一拍恢复"这回事）；
 //   ③ 越界下标（== 帧 int_count，判据是 `<`）/ 地址不可写 / 帧没有 key ⇒ 回执
 //      `bad_target` / `bad_target` / `no_key`，guest 一个字节都不变。
-//   红了 = local 的"持久写"退化成 one-shot（下一拍被恢复），或越界 / 无 key 静默写坏相邻槽。
+//   红了 = local 的"持久写"退化成一次性写（下一拍被恢复），或越界 / 无 key 静默写坏相邻槽。
 // =====================================================================================
 struct TickWriteCall {
     std::uint32_t handle = 0;
     std::uint32_t index = 0;
     std::uint32_t value = 0;
-    bool use_patch = false;  // false = `tick.edit.local.set`；true = `tick.patch`（对照）
     bool called = false;
     bool ok = false;
     const char* err = nullptr;
@@ -1892,11 +1449,7 @@ void tickWriteSinkOnHits(void* user, const L::InstrHit*, std::size_t) {
     TickWriteCall& c = *static_cast<TickWriteCall*>(user);
     c.called = true;
     c.err = nullptr;
-    if (c.use_patch) {
-        c.ok = L::instrHookSetTickPatch(c.handle, L::InstrPatchKind::LocalInt, c.index, c.value, &c.err);
-    } else {
-        c.ok = L::instrHookEditLocal(c.index, c.value, &c.err);
-    }
+    c.ok = L::instrHookEditLocal(c.index, c.value, &c.err);
 }
 
 void caseEditLocalSet() {
@@ -1931,7 +1484,6 @@ void caseEditLocalSet() {
     // ① 本拍写 → 立即生效（ENC 编码后的位模式，不是裸值）。
     call.index = 1u;
     call.value = 9u;
-    call.use_patch = false;
     call.called = false;
     dispatchAt(mem, cpu, kPosA);
     LIFT_CHECK(call.called);
@@ -1939,29 +1491,13 @@ void caseEditLocalSet() {
     LIFT_CHECK(call.err == nullptr);
     LIFT_CHECK_EQ_U32(mem.rd32(local1), enc(9u));
     LIFT_CHECK_EQ_U32(L::decodeInt(mem.rd32(local1), kKey), 9u);
-    L::InstrHookStatus st;
-    LIFT_CHECK(L::instrHookStats(h, &st));
-    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(st.restores), 0);  // ⛔ 没登记 pending
 
     // ② 下一次派发（另一条指令）⇒ **不恢复**（仍是 9）。
     call.called = false;
     dispatchAt(mem, cpu, kPosB);
     LIFT_CHECK_EQ_U32(mem.rd32(local1), enc(9u));
 
-    // ★ 对照：同一个槽上的 `tick.patch`（one-shot）下一拍按 CAS 恢复成写入前的 raw（= enc(9)）。
-    call.use_patch = true;
-    call.value = 7u;
-    call.called = false;
-    dispatchAt(mem, cpu, kPosA);
-    LIFT_CHECK(call.called);
-    LIFT_CHECK(call.ok);
-    LIFT_CHECK_EQ_U32(mem.rd32(local1), enc(7u));  // 本拍覆盖生效
-    call.called = false;
-    dispatchAt(mem, cpu, kPosB);
-    LIFT_CHECK_EQ_U32(mem.rd32(local1), enc(9u));  // 下一拍恢复（回到持久写的值）
-
     // ③ 越界下标（== int_count）⇒ `bad_target`，guest 不变。
-    call.use_patch = false;
     call.index = 8u;
     call.value = 0x33u;
     call.called = false;
@@ -2152,13 +1688,10 @@ void caseOnDispatch() {
 }
 
 int main() {
-    // 缺省 = 视作可用（纯 runtime 场景）；① 之后把它摆回原状，避免用例间串味。
+    // 缺省 = 视作可用（纯 runtime 场景）；`no-injection` 之后把它摆回原状，避免用例间串味。
     lift::instrHookSetInjectionSites(1u);
-    casePatchRestoreCas();
-    casePatchRestoreClean();
     caseNoInjection();
     caseOwnerRelease();
-    caseEditCancelsPending();
     // ---- S2a（反向 sink：指令点命中 → ui 层；摘条目 → on_released）----
     caseSinkHitFields();
     caseSinkReleaseEvents();
@@ -2171,23 +1704,14 @@ int main() {
     caseAddExRange();
     caseAddExScript();
     caseAddExOpcodeGate();
-    // ---- S2c-2b（多槽 pending：CAS 多槽 / 同址合并 / 摘条目隔离 / 槽上限）----
-    casePendingMultiSlot();
-    casePendingSameAddr();
-    casePendingRemoveIsolation();
-    casePendingSlotLimit();
-    // ---- S2c-2 复审收口（GlobalInt 下标边界 / opcode 0 的"编 0"判据见 add-ex-opcode-gate ⑤）----
-    caseGlobalIntLastId();
-    // ---- scriptlet（jmp 版 POC：编码 / 入口覆盖 / active 栈 / ScriptArg 裸 raw）----
+    // ---- scriptlet（jmp 版 POC：编码 / 单槽入口重定向 / active 栈）----
     caseScriptletBuild();
     caseScriptletCallGuest();
     caseScriptletCallGuestTarget();
     caseScriptletEntry();
-    caseScriptArgPatch();
-    caseLocalPtrIntTargets();
     caseScriptletMovLocal();
     caseScriptletImage();
-    // ---- `tick.edit.local.set`（持久写：只当前帧、不还原；与 tick.patch 对照）----
+    // ---- `tick.edit.local.set`（持久写：只当前帧、不还原）----
     caseEditLocalSet();
     // ---- Phase 1（渲染元素）：通用操作数求值 + on_dispatch ----
     caseOperandCapture();

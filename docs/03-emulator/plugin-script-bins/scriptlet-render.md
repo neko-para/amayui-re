@@ -26,7 +26,8 @@
   ⇒ **要文字（名字/标签），必须加宿主字符串桥**——这是真宿主改动，而且不是白名单级：要处理字符串记录的
   容量 / SSO / 扩容，核心代码注释把它列为「另一风险等级」。
 - **次级阻塞**：单条 payload **≤ 500 B**（`kScriptletImageMaxBytes`）、**每拍只能提交一条**
-  （同一 Tick 的 one-shot 只有一个位，最后一次赢）；`0x75/0x76/0x77/0x78` 是**全局字体对象**的状态，
+  （入口重定向是**私有单槽** `ScriptletRedirect`：同一次 `on_hits` 的第二次 install ⇒ 回执 `no_slot`，
+  ⛔ 不是"最后一次赢"）；`0x75/0x76/0x77/0x78` 是**全局字体对象**的状态，
   没有读回口 ⇒ **改了会漏到同一帧后面的游戏文字**；引擎**没有 measure**，面板只能定尺寸；
   纹理槽 / 绘制键**没有分配 API**，只能靠插件声明常量 + 语料/运行态避碰；headless 下 `0x1F8/0x204`
   这类 GPU 请求是否可用未证。
@@ -56,8 +57,10 @@ B 在现有 API 下就成立；after X 不改变这一点。
 
 - 本拍命中的指令**必须是 `0x8C jmp`**，操作数 1 的 `type == 0`，raw 可读，`body != 0 && pc >= body`；
   否则回执 **`bad_entry`**。
-- 入口改写 = 把这条 jmp 的 **raw** 用 one-shot patch 改成 `(slot − body) >>> 2`；
-  payload 尾部由宿主追加 `8C / 0 / <入口原 raw>`（12 B）。**payload 执行完由尾条 jmp 回到原目标。**
+- 入口改写 = 把这条 jmp 的 **raw** 写成 `(slot − body) >>> 2`，载体是**私有单槽重定向**
+  `ScriptletRedirect{armed, addr, raw, written}`（`addr = pc+8`；handler 之后应用、下一拍派发前 /
+  释放时按 CAS 收回）；payload 尾部由宿主追加 `8C / 0 / <入口原 raw>`（12 B）。
+  **payload 执行完由尾条 jmp 回到原目标。**
 - ⇒ 语义是「**在 jmp 生效的位置插入一段代码**」：payload 代替 jmp 执行，尾条再执行 jmp 原本要做的事。
   **不是**「在任意指令后面挂一段」，也**不是**只能在指令之前。
 
@@ -102,10 +105,12 @@ c90: 8c 00 00 00  00 00 00 00  21 03 00 00
 ★ 一个有用的边界：如果 payload 是**空数组**，宿主写的就是 `8C/0/0x321`——**逐字节等于原指令**。
 所以「`scriptletImage([])` 在这里 = 无操作」是验证注入机制本身的最小实验（见 §9 E0）。
 
-### 1.4 时序：handler 先跑，patch 后应用 [已证]
+### 1.4 时序：handler 先跑，重定向后应用 [已证]
 
-`instrHookProbe` 在**执行本拍指令之前**调用；`tick.scriptlet*` 只登记 one-shot patch，
-patch 在 handler 返回之后、指令执行之前应用（`instr_hook.cpp` 的 `instrHookSetTickPatch` 注释与实现）。
+`instrHookProbe` 在**执行本拍指令之前**调用；`tick.scriptlet*` 只**武装**那一个私有单槽重定向
+（`instr_hook.cpp` 的 `ScriptletRedirect{armed, addr, raw, written}`），它在 handler 返回之后、
+本条指令执行之前应用（probe 的 ⑥），下一拍派发前 / 释放时按 CAS 收回（probe 的 ① /
+`scriptletReleaseAll()`）。
 ⇒ 在 `ctx.at({script:"DRAWOBJ.BIN", pos:0x0C90})` 的 handler 里拿到的是**这条 jmp 执行前**的现场；
 handler 里读 `tick.local` 得到的正是 `0x0BA8` 刚算完的那组值。
 
@@ -371,7 +376,8 @@ B 的 HUD 与它同构，这是 B 最有力的可行性证据。
   `0x1F8(36) + 0x20B(60) + 0x203(36) + 0x75/76/77(36) + 3×0x204(108) + 0x1FB(68) + 2×add(40) = 384 B` ⇒ **放得下**。
 - 同样 3 行但用 `0x205` 画 3 个数字 + 3 个标签：`3×(36+52)=264` 替 108 ⇒ **+156**，
   再加字体/创建/填充/blit ⇒ **>500**，放不下。⇒ **字符串桥不仅解决文字，也解决 500 B 预算**。
-- ★ **每拍只能提交一条 scriptlet**：`instrHookSetTickPatch` 对同一 entry 是「最后一次赢」，
+- ★ **每拍只能提交一条 scriptlet**：入口重定向是**私有单槽**（`ScriptletRedirect`）⇒ 同一次
+  `on_hits` 里的**第二次** `install` 回执 `no_slot`（零副作用：不占槽、不写 payload、不压 active），
   `ctx.at` 的 handler 一次只能装一条。⇒ 一个 target 一拍一条 plan，不能「先画底、再画字」分两次。
 - ⇒ 3 行 HUD 的 plan 必须在 500 B 内**一次画完**；`0x1F8` 每帧重建 + `0x20B` + 3 行 + blit 刚好。
 
@@ -647,7 +653,7 @@ scriptletImageAfter(bytes: readonly number[], opts?: ScriptletImageOptions): Rec
 **与现有 API 的关系**：
 - `tick.scriptlet` / `scriptletImage`（jmp 容器版）**保留**：有 jmp 可用时它更便宜（只 patch 一个 dword），
   且已经实现、有守卫；after 版是**加法**，不是替换。
-- 两个版本共用 arena / active 栈 / `scriptletSettle` / one-shot；差别只在「入口 redirect」和
+- 两个版本共用 arena / active 栈 / `scriptletSettle` / **单槽入口重定向**；差别只在「入口 redirect」和
   「resume_raw 怎么来」：jmp 版从被劫持 jmp 的 raw 来，after 版从 `next_pc` 来。
 - `Tick.now`：after tick 必须带 `phase:"after"` 与 `nextPos`，否则插件无法区分「X 之前 / 之后」；
   `pos` 仍报 X 的 pos（插件用它过滤）。
@@ -714,7 +720,7 @@ scriptletImageAfter(bytes: readonly number[], opts?: ScriptletImageOptions): Rec
 ## 12. 关键引用
 
 - 宿主：`apps/emulator-lift/src/host/instr_hook.cpp`（`scriptletEntryRaw` / `scriptletInstall` /
-  `instrHookScriptletBuild` / `instrHookScriptletImage` / `instrHookSetTickPatch`）
+  `instrHookScriptletBuild` / `instrHookScriptletImage` / `restoreRedirect`（单槽 `ScriptletRedirect`））
 - JS 面：`apps/emulator-lift/src/ui/script_quickjs.cpp`（`jsTickScriptlet` / `jsTickScriptletImage`；
   `edit.global.set` 的 string 拒绝在 3617 附近）
 - 字符串写：`apps/emulator-lift/src/ui/script_globals.cpp`（`writeGlobal` 拒绝 `GlobalKind::String`）

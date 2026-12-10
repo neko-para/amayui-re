@@ -844,26 +844,25 @@ struct Context {
   · ⛔ `RenderCtx` 仍**没有** `edit`/`input`/`state`/`now`/`trigger`/`fail`/`finish`/`quit`/`exit`/
     `sample`/`screenshot`；存下来的 **RunCtx** 在 render 里调 `profile.*` 仍 TypeError
     （两份 trampoline，`plugin/render-stored-runctx-rejected`）。
-- **`ctx.hook`（脚本指令位置钩子；只 RunCtx）**：`at(script, pos)` → 句柄；句柄上 `patch` / `capture` /
+- **`ctx.hook`（脚本指令位置钩子；只 RunCtx）**：`at(script, pos)` → 句柄；句柄上 `capture` /
   `stats` / `clear`；另有 `ctx.hook.list()` / `ctx.hook.clear()`。
-  ★ **触发 / 读 / 改是三个独立能力**（用户裁决 2026-11-26 晚：触发 ≠ 修改）：`at` 只装"到点"（纯观察，
-  只计数，⛔ 不读不写 guest）；`capture({ints, ptrs})` + `stats()` 读该点的 local；`patch(target, value,
-  {maxHits})` 才做覆盖 —— 可以只触发、只读，或装好触发后再决定改什么（`patch` 可反复换 / `{enabled:false}` 撤）。
-  · 覆盖语义 = 在这条指令**读之前**改一个 dword，**下一条脚本指令派发前恢复**。★ **恢复是 CAS**
-    （S0，2026-11-27）：只有当"当前值仍是我写进去的编码值"才写回旧 raw；窗口里有人写过同一地址
-    （引擎 guest 写 / 另一条执行流）⇒ **不写回**、计 `restore_conflicts`（"别人的写赢"）。
-    ⇒ **净变化 0** 只在这个窗口没人写过时成立；窗口里出现持久写（`ctx.edit.global.set` / 控制层
-    `global-set`）时由**写方主动撤销** pending（"持久写赢过瞬时覆盖"，`instrHookCancelPendingAt`）。
-    ⛔ 不进存档；⛔ 与持久写不是一回事。`target` 三选一：
-    `{localPtrInt: N}`（`local-ptr N` **指向**的 dword，按 **int** 语义写：ENC(value)；名字 =
-    **local + 解引用 + int**，⛔ 不是指针槽本身）· `{localInt: N}`（int local 槽本身）·
-    `{globalInt: id}`（全局池槽本身）。
-    ★ 没有"改指针槽 / 改裸 raw dword"的目标（用不上，也容易把后续读取指到别处）。
+  ★ **触发 / 读是两个独立能力**（用户裁决 2026-11-26 晚：触发 ≠ 修改）：`at` 只装"到点"（纯观察，
+  只计数，⛔ 不读不写 guest）；`capture({ints, ptrs})` + `stats()` 读该点的 local。
+  · ★ **2026-12-10 删除**：旧的"本拍瞬时覆盖"（v1 `handle.patch` / `tick.patch` / `InstrPatchKind` /
+    多槽 pending / CAS 恢复）**整条删除**（`REQ-01M9EBPVAG7P4F0CYE9ANNH5GY`）。
+  ⇒ "本拍改一个值"改成 `tick.edit.local.set` + **一个更晚的写点**（`field-point-visible` 是示范：门
+    `eq` 的结果落在 `local-int c`，写点放在它下一条指令 `DRAWOBJ.BIN 0x03BC`）；它是真正的 guest 状态
+    修改，不再有"下一条脚本指令派发前必须恢复"的义务。⛔ 没有通用的"任意 dword 覆盖"面了。
+  · 唯一保留的一次性 guest 写 = **scriptlet** 的**私有单槽**重定向：把入口 `0x8C jmp` 的 `pc+8`
+    raw 指向 arena 槽，`on_hits` **之后**应用、下一拍派发前 / 释放时收回。它不进 JS / C++ 的公开面，
+    ⛔ 也**不是**通用 patch（没有目标选择、没有多槽、没有每 entry 账）。
   · 实现 = `src/runtime/instr_hook.cpp`；入口 = AOT 在 VM 的 3 个派发点（`aot/aot_hook_ea.h` 的
     `kScriptDispatchEas`）注入的 `call void @lift_instr_hook(ptr)`。⛔ **不要**改回"在 `lift_dyn` 里用
     `[esp]` 回溯判定"：那会让每次间接跳转（≈54.8k/帧）都付判定成本，而且"我是谁"靠猜。
-  · 判据（实测 2026-11-26 / 存档 012 / `DRAWOBJ 0x03A0`）：`ctx.hook.at` + `.patch({localPtrInt:2}, 1)`
-    ⇒ 静态纹理出现、右上动效不受影响、`SAVE12.DAT` hash 前后相同；`clear()` / Run 收口也会把未还原的那次写回。
+  · 判据（**历史读数**，机制已于 2026-12-10 删除）：实测 2026-11-26 / 存档 012 / `DRAWOBJ 0x03A0`
+    上 `at` + `{localPtrInt:2} → 1` ⇒ 静态纹理出现、右上动效不受影响、`SAVE12.DAT` hash 前后相同。
+    现行等价写法 = [`field-point-visible.ts`](../../apps/emulator-lift/scripts/plugins/field-point-visible.ts)
+    的 `{script:"DRAWOBJ.BIN", pos:0x3BC}` + `tick.edit.local.set(12, 1)`（判据 = `plugin-field-switch`）。
   · 生命周期（S0）：hook 归 **Run 序号（owner）**；`fail` / `finish` / `quit` / 预算超限 / `[]` 的 done /
     install 拒绝 / 卸载 / `~PluginHost` **每条收口路径**都 `instrHookReleaseOwner`（⛔ 不是 `clear()`：
     那会撤掉别的 Run 的）。Run 结束后 `instrHookList()` 必须为空。
@@ -871,8 +870,7 @@ struct Context {
     （⛔ 不许拿存下来的 RunCtx 在 render 里改 hook）。
   · `--no-s7` / 闭包没覆盖派发 EA ⇒ 生成器把注入站点数写进 `lift_pin.h`，AOT 启动交给 runtime；
     0 时 `at()` **当场**返回 `undefined`（`no_injection` + 一行 error），⛔ 不是"装上了、永远 hits=0"。
-  · 失败 ⇒ `at` 返回 `undefined`（`script_empty` / `pos_zero` / `duplicate` / `no_injection`，宿主另打一行 error）；
-    `patch` 失败 ⇒ 回执 `{accepted:false, code}`。
+  · 失败 ⇒ `at` 返回 `undefined`（`script_empty` / `pos_zero` / `duplicate` / `no_injection`，宿主另打一行 error）。
 - `ctx.fail/finish/quit/exit`：只影响 runner/owner，不直接改 guest；`ctx.finish(code, reason)` 结束本 Run
   （映射历史 exit 5；`loadSave` 的缺档前置检查用它），`ctx.quit()` 请求宿主停机，
   `ctx.exit(code, reason?)` 显式退出（停进程 + verdict；门超时用 `exit(5)`，见 §4.14b）。
@@ -1591,37 +1589,34 @@ int global `0xb1b6` → `|0x10` → 写回（`BATTLE_HELP_GLOBAL_ID` / `BATTLE_H
   忽略 + 一次性 warn（异步走 `task`/`once`）。
 - **`ctx.off(subscriptionId)`** → bool、幂等；门 = `call_host`（tick / render / 泵里都能撤）。
   `at` 订阅算 `hasPendingWork`（Run 不会在还有订阅时收口）；`ctx.hook.clear()` 仍全清（v1 语义）。
-- **`Tick`（S2c-2b 起完整）** = `{ id, now, local, edit, input, patch, log, scriptlet, scriptletImage }`
+- **`Tick`（S2c-2b 起完整）** = `{ id, now, local, edit, input, log, scriptlet, scriptletImage }`
   （`now = {script,pos,opcode?}`；`scriptlet` / `scriptletImage` 见 §4.15a）：
   `local.int(i)` / `local.ptr(i)` / `local.ptrDword(i)` —— `int`/`ptrDword` 是 **DEC 语义值**，`ptr` 是地址原样；
-  （★ 读 API 的 `ptrDword` 命名是另一件事：它的语义 = 写目标 `localPtrInt` 的同一语义；
-  写目标只叫 `localPtrInt` = **local + 解引用 + int**，没有 raw / 指针槽目标。）
+  （★ 读 API 的 `ptrDword` 命名是另一件事：它的语义 = 指针解引用后按 int 语义解码。）
   越界 / 未提交 / ptr 0 / **没有 codec key** ⇒ `undefined`（⛔ 不编 0）。
-  · `tick.edit.global.set` = **立即持久写**（与 v1 `ctx.edit` 同一个宿主方法/回执；走 `writeGlobal` ⇒ 自动撤销同址 pending）；
+  · `tick.edit.global.set` = **立即持久写**（与 v1 `ctx.edit` 同一个宿主方法/回执；走 `writeGlobal`）；
   · `tick.edit.local.set(index, value)` = **持久写当前帧的 int local**（`instrHookEditLocal`；⛔ 不走
-    `EditSink`）：立即写进 guest、**不登记恢复** ⇒ 下一拍 / 以后读到的仍是新值（与 `tick.patch` 的
-    **one-shot** 相反）。只作用于**产生这个 Tick 的那次入口**的那一帧（跨入口 ⇒ `stale_tick`；
-    窗口外 ⇒ 回执 `not_hit`）；失败码 `bad_target`（下标 ≥ 本帧 `int_count` / 地址不可写）/ `no_key`；
-    写成功会**撤销同址 pending**（`instrHookCancelPendingAt`）⇒ 持久写赢过本拍覆盖（与 `writeGlobal` 同口径）。
-  · `tick.input.*` = **入队、下一读点落地**（与 v1 `ctx.input` 同一个宿主方法）；
-  · `tick.patch(target, value)` = **本拍瞬时覆盖**：handler 里只登记，**`on_hits` 返回之后**才写（handler 看到打补丁前的值）；
-    失败码 `bad_target` / `no_key` / `too_many_slots` / `not_hit` / `once_tick`。
+    `EditSink`）：立即写进 guest、**不登记恢复** ⇒ 下一拍 / 以后读到的仍是新值。只作用于**产生这个
+    Tick 的那次入口**的那一帧（跨入口 ⇒ `stale_tick`；窗口外 ⇒ 回执 `not_hit`）；失败码 `bad_target`
+    （下标 ≥ 本帧 `int_count` / 地址不可写）/ `no_key`。
+  · `tick.input.*` = **入队、下一读点落地**（与 v1 `ctx.input` 同一个宿主方法）。
+  · ★ `tick.patch` / `InstrHookTarget` **已于 2026-12-10 删除**（`REQ-01M9EBPVAG7P4F0CYE9ANNH5GY`）：
+    要"本拍改一个值"就用 `tick.edit.local.set` + 一个**更晚的写点**（见 §4.5 的 `ctx.hook` 段）。
   · 写门 = `editAttached()` / `inputAttached()`（装配，**不含** `in_callback_`；⛔ 不打开 `in_callback_`）
     —— ⚠ 只覆盖 `tick.edit.global.set` / `tick.input.*`；`tick.edit.local.set` 走 `instr_hook` 的 probe
     窗口（**不查** `editAttached()`）。但三者都不打开 `in_callback_` ⇒
     tick handler 里 `ctx.fail` / `finish` / `quit` / `trigger` / `hook.*` / `profile` / `config` **仍 TypeError**。
-- **`Pending` 多槽（S2c-2b）**：`tick.patch` 与 v1 `patch` 共用一张**槽表**（上限 8 槽，超出计 `skips`）；
-  逐槽 CAS（`current == written` 才写回 raw，否则 `restore_conflicts`）；**同址合并**保留**最初** raw、`written` 取最后一次；
-  摘条目只结算该 handle / owner 的槽（别的订阅的 pending 一个字节都不动）；`ctx.edit`/控制层持久写撤销**所有**同址槽。
-  ⇒ v1 的"一条指令最多一次写、先注册者赢"被多槽取代（**有意语义变化**：每条订阅各自一个槽）。
+- **唯一的"下一拍要收回的写" = scriptlet 的单槽重定向**（`ScriptletRedirect`，`instr_hook.cpp` 私有）：
+  入口 `0x8C jmp` 的 `pc+8` 写成 slot delta，`on_hits` 之后应用，下一拍派发前按 CAS 收回（`当前值 == 我写的
+  delta` 才写回入口原 raw），`scriptletReleaseAll()`（表空 / Run 收口 / `clear`）也收回一次。
+  ⛔ 没有多槽、没有同址合并、没有每 entry 账（旧的 8 槽 pending 表随 `tick.patch` 一起删除）。
 - **有效期**：Tick 只在**产生它的那次 tick 入口**（含该入口的 drain）内有效；跨入口用 `local.*` ⇒
   `Error("stale_tick…")`；`now`（值快照）与 `log` 仍可用。实现 = `Impl::ticks`（`serial → TickRef` 值拷贝）+
   JS 对象隐藏键 `__tick`；入口末尾 `ticks.clear()`。
 - **门禁**：`plugin/at-chain-order` / `at-next-truncates` / `at-off` / `at-handler-error` / `tick-now` /
   `tick-local` / `tick-stale` / `at-multi-same-pos` / `at-keeps-run`；`at-where-{range,script,opcode,mixed}` /
-  `at-tick-id-attribution`；`tick-edit` / `tick-input` / `tick-patch-cas` / `tick-patch-limit` /
-  `tick-patch-local-ptr-int` /
-  `tick-stale-write` / `tick-once-tick-writable`；`instr-hook/pending-{multi-slot,same-addr,remove-isolation,slot-limit}`；
+  `at-tick-id-attribution`；`tick-edit` / `tick-edit-string` / `tick-input` / `tick-stale-write` /
+  `tick-once-tick-writable`；`instr-hook/{edit-local-persistent,scriptlet-build,scriptlet-entry,scriptlet-image}`；
   变异十余条（`--list` 为准）。
 - **仍未做（S3/S4）**：`Tick.now.carrier`（待核）、多 Run / 逻辑 timer；examples 迁 v2、`ctx.now` 退出 RunCtx、
   scenario/lib 迁移；全局 `log`。
@@ -1630,7 +1625,8 @@ int global `0xb1b6` → `|0x10` → 写回（`BATTLE_HELP_GLOBAL_ID` / `BATTLE_H
 
 > 设计 / 边界 / 复制与文本编译的评估见 `scriptlet.md`；本节只钉**合同**。入口仍是**本拍的 `0x8C jmp`**
 > （操作数 1 `type == 0`），与 `tick.scriptlet(ops)` **共用** arena（`0x39000000`，8 槽 × `0x200` B）/
-> active 栈 / settle 隔离 / one-shot 入口 patch / CAS 恢复 —— 不是第二套执行器。
+> active 栈 / settle 隔离 / **私有单槽入口重定向**（`ScriptletRedirect`；handler 之后应用、
+> 下一拍派发前 / 释放时按 CAS 收回）—— 不是第二套执行器。
 
 ```ts
 // plugin.d.ts:157-163 / :193
@@ -1648,7 +1644,7 @@ scriptletImage(bytes: readonly number[], opts?: ScriptletImageOptions): Receipt;
 | `paramOffset` | 4 字节对齐，`offset + 4 ≤ bytes.length`（按镜像本体判，⛔ 不按槽大小）；`paramValue` 是**裸 u32 小端** |
 | 只给 `paramValue` | 回执 `bad_param`（⛔ 不猜 0 偏移写坏首 dword） |
 | 长度 0 | 允许：槽里只有尾条 `jmp <原 raw>`（与 `scriptlet(ops = [])` 同形） |
-| 回执码 | `bad_entry` / `bad_bytes` / `bad_param` / `no_slot` / `bad_target` / `not_hit` / `once_tick` / `no_such_hook`（以及共用安装段的 `too_many_slots`）；成功 = `{accepted:true, applied:true}` |
+| 回执码 | `bad_entry` / `bad_bytes` / `bad_param` / `no_slot` / `bad_target` / `not_hit` / `once_tick` / `no_such_hook`；成功 = `{accepted:true, applied:true}`（`too_many_slots` 随 `tick.patch` 一起删除；单槽冲突现在也回 `no_slot`） |
 | ⛔ 不校验 | 镜像内部指令结构（argc / `exit` / 操作数 type / 是否落在指令边界）、源脚本与 `sha256`、`pos`。这是**信任边界**：字节正确性归构建期（`scriptlet.md` §2.5） |
 | 语义口径 | `applied = true` 只到"写进 guest + 入口覆盖被接受 + 压栈"，**不表示指令已执行**；证据要用入口 hits / 副作用 / 下一拍同点读数 |
 
@@ -2138,11 +2134,11 @@ C5 是单插件 Run/dispatch 线；三者可与 C2 并行/后置。v3 的 S1/S2 
 | 41 | **`ctx.config` 的文件形状 / 值 / 持久化 / 装载期上限**：信封 `version=1` + `domains` 对象 + 域值对象；未知顶层键 / 域内键保留；域自动创建；值只收原生六种（深度 8 / 节点 1024 / 串 8192 / key 128 / 域 256 / 每域 key 1024 / 文件 1 MiB；**set 与 attach 同一套**）；非法 UTF-8 在 set 期 TypeError、装载期 exit 2；`__proto__` / `prototype` / `constructor` 在域 id 与 key 都拒；没有 appdata ⇒ `domain()` 抛 `Error("no_appdata")`；`applied` = 内存已改（只有 `read_only` / `no_appdata` 两个 code）；`set` 只改内存 + **回调末**原子 flush（I/O 失败 warn 一次、后续不重试；序列化/超限失败不熔断）；`HostPause` 含值转换 | 配置文件被静默重写（丢前向兼容键）/ 深层文件在 `get` 递归爆栈而不是 exit 2 / 坏配置被当成"没有配置"继续跑 / `__proto__` 污染原型 / 写盘每 set 一次 / 宿主转换被记进用户 2 ms | `plugin-config` 的 `roundtrip` / `unknown-preserved` / `domain-autocreate` / `bad-json-exit2`（attach 判据）/ `bad-top-level` / `bad-domain-value` / `proto-key` / `limits` / `limits-on-load` / `invalid-utf8` / `no-appdata` / `missing-root` / `document-size` / `read-only-receipt` / `flush-on-callback` / `cross-instance-read` + `plugin/bad-config-exit2`（**进程 exit 2**）+ `control-script/config-roundtrip`（真宿主 + 回调末 flush）+ `plugin/config-host-pause` |
 | 42 | **内建插件参数来源 = config > params > 默认**（`has()` 判"给了"，falsy 也算）；没有 config 时**完全回退**到旧 params 行为 | 内建插件仍只认 `--plugin-param`（用户口径的迁移没发生）；或 `on:0` 被当成"没给" | `plugin/load-save-e2e`（⑥ 用 `plugin-config.json`、**不带** `--plugin-param`）+ `control-script/config-roundtrip` + 三个库文件的域表（`scripts/plugins/README.md`） |
 | 43 | **S2 `--overlay` = `--plugin hud` 预设**：`hud` 保留 id 先于普通根（exe → `LIFT_UI_SCRIPT_DIR`，exe 赢；ASCII 大小写不敏感）；用户插件根里的 `hud.js` ⇒ exit 2；`--overlay` 仍是窗口参数（headless exit 2）；`--plugin hud` 不隐含开窗；**`--overlay` + 显式 `--plugin` 保持旧形状**（有 render ⇒ adopt 取代；无 render ⇒ hud 照画，⛔ 静默无 HUD）；预设不改互斥（`--overlay --input-plan` 仍 exit 5 / `--plugin hud --input-plan` 仍 exit 2）；`--overlay` 不吃 `--plugin-param`；**`--overlay` / `--plugin hud` / 内部 hud 回退（`--overlay` + 无 render 的插件）三方窗口 BMP + guest dump 逐字节相同**；`RenderCtx` = 四成员（`ui/draw/game/config`）；`measure` 的 `bold` 真参与度量；`game` getter 与经典同口径 | `--overlay` 静默换 HUD（装了另一份 hud.js / 被用户文件遮住 / 入口像素不同 / 无 render 插件让 HUD 消失）；或预设把"要窗口"/互斥语义吃掉；或 PROFILE 少一态 / `measure.bold` 被静默忽略 | `plugin-resolve`（`resolve/hud-*` 含大小写）+ `cli-aot-flags`（`overlay-headless-rejected` / `overlay-plugin-param-rejected`，help 面）+ `aot-overlay`（`overlay-headless-rejected` / `plugin-hud-headless` / `plugin-hud-window` / `plugin-hud-equivalence` / `overlay-plus-plugin-wins` / `overlay-with-run-only-plugin` / `overlay-input-plan-exit5` / `overlay-plugin-hud-input-plan-mutex`）+ `plugin/hud-equivalence`（旧/新 loader display list 逐字段，含 INVALID）+ `plugin/render-surface`（四成员）+ `plugin/render-profile` + `plugin/ui-draw-measure-bold` |
-| 44 | **指令点钩子的收口 / CAS / 注入可见性（S0）**：hook 归 **Run owner**，Run 的每条收口路径都 `instrHookReleaseOwner`；`patch` 恢复 = **CAS**（当前值仍是我写的编码值才写回），否则计 `restore_conflicts`；持久写（`ctx.edit` / 控制层 `global-set`）**主动撤销** pending；render 期 7 个 `ctx.hook.*` trampoline 一律 TypeError；`--no-s7` / 注入站点 0 ⇒ `at()` 返回 `no_injection`（⛔ 不是永远 hits=0 的假句柄） | Run 结束后仍按条改 guest；窗口里别人的写被静默抹掉；render 里改 hook；插件"装上了但永不命中"且无消息 | `instr-hook`（`patch-restore-cas` / `patch-restore-clean` / `no-injection` / `owner-release` / `patch-edit-cancels-pending`）+ `plugin/hook-release-{fail,done,budget}` + `plugin/render-stored-runctx-rejected`（OPS 含 hook）+ 变异 `--match instr-hook` |
+| 44 | **指令点钩子的收口 / 注入可见性（S0）**：hook 归 **Run owner**，Run 的每条收口路径都 `instrHookReleaseOwner`；**`tick.patch` 的瞬时覆盖链已于 2026-12-10 整条删除**（`REQ-01M9EBPVAG7P4F0CYE9ANNH5GY`），剩下的唯一一次性写是 scriptlet 的**私有单槽**入口重定向（`on_hits` 之后应用、下一拍派发前 / 释放时按 CAS 收回）；render 期 7 个 `ctx.hook.*` trampoline 一律 TypeError；`--no-s7` / 注入站点 0 ⇒ `at()` 返回 `no_injection`（⛔ 不是永远 hits=0 的假句柄） | Run 结束后仍按条改 guest；入口重定向收不回（无限重入）；render 里改 hook；插件"装上了但永不命中"且无消息 | `instr-hook`（`no-injection` / `owner-release` / `scriptlet-entry` / `scriptlet-image`）+ `plugin/hook-release-{fail,done,budget}` + `plugin/render-stored-runctx-rejected`（OPS 含 hook）+ 变异 `--match instr-hook` |
 | 45 | **指令点回调只读 + 每入口 drain（S2a）**：sink 分发在 entries 遍历**之后**；`handle.onTick(fn)` 每句柄一个、tick 只有 `{id,script,pos,opcode?,log}`、`inCallback()` 恒 false；handler 失败只摘 handler（`hit #N` 一行）不 fail Run；每个 host→JS 入口在**同一 CPU 预算窗**内 drain microtask；Run 收口 `on_released` 释放 JS 值、之后 probe 不再调 JS | tick 里能改 guest / 跑 `fail`；JS 回调改 hook 表导致遍历 UB；`await` continuation 漏到下一入口；忙等 await 卡死 guest；Run 结束后仍在跑 JS | `instr-hook/sink-*` + `plugin/point-hit*` + `drain-per-entry` / `drain-budget` + `core-shape` ⑦/⑧ + 变异 `--match 'sink-hit'` / `--match 'drain'` |
 | 46 | **异步面（S2b）**：`once` 只收 `{script,pos}` + `timeoutMs>0`；超时 = reject → 泵 drain → `fail Run`；`task` 返回 Promise 才接受、rejected ⇒ fail Run；`pump` 只在读点 + `renderFrame`；Run 存活 = `tasks ∪ onces ∪ onTick 订阅` 为空才收口；`start` 可单独存在（`onTrigger` 单独仍拒） | 永不结束的 once / once 泄漏 hook；task 拒绝被静默吞；Run 提前 done 把 task 杀掉 / 或永不收口；loader 把 onTrigger-only 当可用 | `plugin/once-resolve` / `once-timeout` / `task-await` / `task-await-close` / `task-keeps-run` / `task-reject` / `pump-budget` / `module-start-only` + 3 条变异 |
 | 47 | **同步订阅（S2c-1）**：`ctx.at` 每条订阅一条 Entry、链按 handle 升序、`next()` 截断、二次幂等、链外抛；handler 抛错摘整条订阅；`Tick` = `{id,now,local,log}`、`local` 是 DEC 语义值、越界/无 key ⇒ undefined、跨入口 `local.*` 抛 `stale_tick`；`at` 算 Run 存活、`off` 幂等且门 = `call_host` | 链序/截断错；僵尸订阅让 Run 永不收口；stale Tick 读到别人视图；越界读编 0；`at` 不阻止 Run 提前收口 | 9 条 `plugin/at-*`/`tick-*` + `instr-hook/sink-hit-batch` + `add-ex-shared` + 6 条变异 |
-| 48 | **where 过滤 + Tick 写面 + 多槽 Pending（S2c-2）**：`where` 五形态（`{script,pos}` / `{script,lo,hi}` / `{script}` / `{opcode}` / `{script,opcode}`），`{opcode}` 才多付 `rd32(pc)`；`Tick.edit/input/patch` 走 `editAttached/inputAttached`（⛔ 不开 `in_callback_`），`tick.patch` 在 handler 之后写；`Pending` 多槽（≤8、逐槽 CAS、同址保留最初 raw、按 handle/owner 结算、持久写撤销全部同址槽）；Tick 归属本 Impl；stale 写零变化 | where 边界/形态错；`{opcode}` 让每拍多读；tick 写面把 `ctx.fail` 等一起放开；链上多 patch 静默丢一次覆盖；同址恢复抹掉别人的写；stale Tick 写 guest | `at-where-{range,script,opcode,mixed}` + `at-tick-id-attribution` + `tick-{edit,input,patch-cas,patch-limit,stale-write,once-tick-writable}` + `instr-hook/pending-{multi-slot,same-addr,remove-isolation,slot-limit}` + 变异 3 条（`--match` 实测） |
+| 48 | **where 过滤 + Tick 写面（S2c-2）**：`where` 五形态（`{script,pos}` / `{script,lo,hi}` / `{script}` / `{opcode}` / `{script,opcode}`），`{opcode}` 才多付 `rd32(pc)`；`Tick.edit/input` 走 `editAttached/inputAttached`（⛔ 不开 `in_callback_`），`tick.edit.local.set` 走 probe 的 `on_hits` 窗口；Tick 归属本 Impl；stale 写零变化 | where 边界/形态错；`{opcode}` 让每拍多读；tick 写面把 `ctx.fail` 等一起放开；stale Tick 写 guest | `at-where-{range,script,opcode,mixed}` + `at-tick-id-attribution` + `tick-{edit,input,stale-write,once-tick-writable}` + `instr-hook/edit-local-persistent` + 变异 3 条（`--match` 实测） |
 | 49 | **全局 `log`（S3）**：插件上下文有 `log.info/warn/error/debug(msg,data?)`，Run/tick/render/timeout 都可用；复用 `PluginCallHost::log`；只装插件路径（classic HUD 没有）；不可写/不可配置 | 超时 catch / render / tick 里无法记日志；把 `log` 泄给 classic 脚本；复制第二套格式化/上限 | `plugin/global-log` / `global-log-timeout` / `global-log-number` + `ui-script-quickjs/sandbox` 负控制 + 变异 `installGlobalLog` |
 | 50 | **ADV 日文 hover 叠层（§4.17）**：索引页级分组（`wait-for-input`）+ tokens 基线行序（含 `line`）+ 页字号/颜色；`ctx.patch` 只 RunCtx、缺索引 `available=false`；Std 字体（默认标准字体）；插件按 0x6e/0x196/0x6f site 反查、`(script,groupId)` 边沿、hover 才画不透明日文；不做文本反查 | 文本反查的歧义（字体/日↔中非双射）；把整份 patch 塞进 16 MiB heap；index 坏导致崩；日文落到 CN 字体缺字；一直显示叠层 | `plugin-patch-index` + `plugin/patch-api` + `ui-draw-font-*` + `quickts/ts-plugins-compile` + 真 exe 截图（SN0000 第 0 页） |
 | 51 | **单 context 多插件（§4.18）**：全部 `--plugin` 一个 QJS context；顶层 `registerPlugin`；依赖=普通 import；settings 自动预加载；`--plugin` 重复 warn；任一加载/start 失败 exit 2；运行期异常 log+ignore；readout 只名字；`--plugin-param` JSON 覆盖 config；`routes/` 路由 + `lib/` 纯库 | 多 context/多 host；default export；host 自造依赖图；输入门；一个坏 render 杀全部；`--plugin-param k=v`；固定 import 根 | `plugin/multi-*`（同 context 两 module）+ `plugin/input-gate`（删除/改共享）+ `cli-aot-flags`（重复 warn）+ `plugin-config` overlay + `quickts`（routes 路径）+ `plugin-resolve`（routes id） |

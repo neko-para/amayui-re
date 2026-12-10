@@ -11,7 +11,7 @@
 //
 // ⚠ v2 的门：`ctx.at` 只能在 **Run 回调**里调用（`start` / `onTrigger`；`ctx.task` 的同步首段也在
 //   Run 回调里）。tick handler / task continuation 里再 `ctx.at` 会 TypeError —— 那里的写面只有
-//   `tick.edit` / `tick.input` / `tick.patch`，加上只减的 `ctx.off`。
+//   `tick.edit` / `tick.input`，加上只减的 `ctx.off`。
 //   ⇒ 纯 v2 插件只有 `start` 一个 Run 回调：想在「一轮之后再来一轮」，
 //     (a) 在 start 里把几轮要用的订阅都装好，用 `ctx.off` 选择谁在生效；或
 //     (b) 结束当前 Run，由**下一个 Run 的 start** 重新装（跨 Run 的 re-arm）。

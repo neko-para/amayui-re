@@ -10,7 +10,8 @@ const plugin = {
     name: "hook-release",
     start(ctx) {
         const handle = ctx.at({ script: SCRIPT, pos: POS }, (tick) => {
-            tick.patch({ localPtrInt: 0 }, 1);
+            // 判据是 Run 收口释放订阅（不是 guest 写）⇒ handler 只做一次无害的持久写。
+            tick.edit.local.set(0, 1);
         });
         if (typeof handle !== "number" || handle <= 0) throw new Error("ctx.at failed（no_injection？）");
         log.info("hook-release: installed handle=" + handle);

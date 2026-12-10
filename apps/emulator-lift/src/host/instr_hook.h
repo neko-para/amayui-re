@@ -1,11 +1,13 @@
 // emulator-lift · **脚本指令位置钩子**（插件面能力；正式实现）
 //
-// 三种能力是**彼此独立**的（用户裁决 2026-11-26 晚：触发 ≠ 修改）：
+// 两种能力是**彼此独立**的（用户裁决 2026-11-26 晚：触发 ≠ 修改）：
 //   ① **触发**：`ctx.at` / `ctx.once` 装一条"到点"的观察 —— 只计数，⛔ 不做任何写；
-//   ② **读**：`tick.local.{int,ptr,ptrDword}` 在**命中那一拍**按需读 local；
-//   ③ **改**：`tick.patch(target, value)` 在**这条指令读之前**覆盖一个 dword，
-//      下一条脚本指令派发前逐字节恢复 ⇒ **净变化 0**（⛔ 不是持久写；持久写是 `tick.edit`）。
-//   ⇒ 插件可以只触发不读、只读不改、或装好触发后再决定改什么（`patch` 可反复覆盖/撤回）。
+//   ② **读**：`tick.local.{int,ptr,ptrDword}` 在**命中那一拍**按需读 local。
+//   ⇒ 持久写（`tick.edit`）与入队（`tick.input`）是**另外两条**操作类，不在这两个能力里。
+//   ★ 2026-12-10（`REQ-01M9EBPVAG7P4F0CYE9ANNH5GY`）：通用的"本拍瞬时覆盖"（`tick.patch` /
+//     `InstrPatchKind` / pending 链）**整条删除** —— 需要"本拍改一个值"的场景改用
+//     `tick.edit.local.set` + 一个更晚的写点（`field-point-visible` 是示范）。唯一留下的一次性
+//     重定向是 scriptlet 的**私有单槽**（`ScriptletRedirect`，不进本头文件面）。
 //
 // 入口（谁在什么时刻调本模块）：VM 的脚本派发是 3 个 `call eax/edx`（`aot/aot_hook_ea.h` 的
 //   `kScriptDispatchEas`），生成器在这 3 个站点注入 `call void @lift_instr_hook(ptr %cpu)`
@@ -16,7 +18,8 @@
 // 三条纪律：
 //   · **缺省零成本**：一条 hook 都没装时 `lift_instr_hook` 只读一个 latched atomic<bool>；
 //   · **判据只有 (脚本身份, pos)**：⛔ 没有"按 EA 特判"；
-//   · **恢复是义务**：覆盖前保存 raw（含 ENC 编码位），下一次任一派发先恢复；`clear()` / Run 收口也恢复。
+//   · **不做需要偿还的 guest 写**：本模块不再有"下一拍必须恢复"的义务（见上面那条 2026-12-10
+//     裁决）；唯一的写是 scriptlet 的入口重定向，它在下一拍派发前 / 释放时由本模块自己收回。
 //
 // 位置坐标：`pos = 0x3C + (pc − 脚本体基址)` —— 与 `dist/views/data/*.txt` 的 `label_%08x` 同坐标。
 #pragma once
@@ -29,23 +32,12 @@
 namespace lift {
 
 struct X86;
+class ScriptIndex;
 
-/** 覆盖目标。
- *  ★ `LocalPtrInt` 的 `index` = **指针 local 下标**（如 `local-ptr 2`）⇒ patch 它**指向**的那个 dword
- *    （⛔ **不是**指针槽本身；`{localInt}` / `{globalInt}` 才是 patch 槽本身）。
- *  ★ `value` 对 `LocalPtrInt` / `LocalInt` / `GlobalInt` 是**语义值**（写回时按引擎 key 做 ENC）；
- *    对 `ScriptArg` 是**裸 raw**（⛔ 不过 ENC —— 操作数 type 必须 0，见 `targetAddressIn`）。
- */
-enum class InstrPatchKind : std::uint8_t {
-    LocalPtrInt = 0,  // `index` = 指针 local 下标 ⇒ 改 `local-ptr index` **指向**的 dword（int 语义：ENC/DEC）
-    LocalInt = 1,     // `index` = int local 下标（`local-int N`）
-    GlobalInt = 2,    // `index` = 全局池 id（`global-int N`；与 `ctx.edit.global.set` 同一个 id 空间）
-    // ★ scriptlet（POC）：`index` = **操作数序号 1..N**（第 1 个操作数 raw 在 `PC+8`）。
-    //   `value` 是**裸 raw**（⛔ 不过 ENC）。
-    ScriptArg = 3,
-};
-
-const char* instrPatchKindName(InstrPatchKind kind);
+// ★ 2026-12-10（§6.1 / Phase 2b）：**"没有脚本 id"的哨兵**。
+//   ⛔ 不能用 `0`：`0` 是合法的根 id（`SYSTEM4.BIN`，见 `core/script_index.h:54`、`engine_marker.cpp`），
+//   用它当"未解析"会让根 id 的订阅退化成 name-only（→ 门的 `index_untrusted` → 静默变慢 / 漏命中）。
+inline constexpr std::uint32_t kNoScriptId = 0xFFFFFFFFu;
 
 // ---- 订阅形状（S2c）----
 // ★ 为什么 form 是枚举而不是"一个 pos + lo/hi 的联合"：`Pos` 的 `pos` 语义必须逐字保留
@@ -92,17 +84,18 @@ struct InstrHookWhere {
     std::string script;
     // ★ Phase 2a（REQ-01M9DWBT2FWCK0917TF2TX0Y83）：**登记期**从启动索引解析出来的统一文件 id
     //   （规则见 `core/script_index.h`：根 = 文件表下标，区 = `(zone<<24)|下标`）。
-    //   `0` = 还没解析（**兼容**：C++ 夹具 / 没有 VFS 的纯测试仍按名字匹配；⚠ 根 id 0 =
-    //   `SYSTEM4.BIN` 合法，那一格退回名字匹配，结果仍正确、只是不走整数快路径）。
-    //   ⛔ 不要在 `matchEntry` 里再按名字反查 id —— 那是 Phase 2b 的门的事。
-    std::uint32_t script_id = 0;
+    //   `kNoScriptId` = 还没解析（**兼容**：C++ 夹具 / 没有 VFS 的纯测试仍按名字匹配）。
+    //   ⚠ `0` **是合法根 id**（`SYSTEM4.BIN`）：解析结果 0 就保留 0，照常按整数比较。
+    //   ⛔ 不要在 `matchEntry` 里再按名字反查 id；Phase 2b 起 gate 依赖这一格，
+    //   `kNoScriptId` 的条目会让门保守退回慢路径（`InstrGate::index_untrusted`）。
+    std::uint32_t script_id = kNoScriptId;
     std::uint32_t pos = 0;     // Pos
     std::uint32_t lo = 0;      // Range
     std::uint32_t hi = 0;      // Range
     std::uint32_t opcode = 0;  // Opcode（form == Opcode 时总参与）
 };
 
-/** `Tick.local.*` 的三类读（与 `InstrPatchKind` 同一族概念：都是"local 的哪一格"）。 */
+/** `Tick.local.*` 的三类读（都是"local 的哪一格"）。 */
 enum class InstrLocalKind : std::uint8_t { Int = 0, Ptr = 1, PtrDword = 2 };
 
 /** 一次命中现场里 local 的**取址视图**（由 `InstrHit` 的散字段装配；值本身按需读）。
@@ -121,27 +114,13 @@ struct InstrHookStatus {
     std::string script;
     std::uint32_t pos = 0;
     // ★ S2c 的观测面：用例要能判"装进去的是什么形状"（`hook.list()`），否则只能判 hits。
-    //   ⛔ 复用不了 `kind`（下面那个是 **patch** 的种类，v1 语义）；这两个是新字段。
     //   `form != Pos` 时 `pos` 保持 0（form 决定哪个字段有意义，pos==0 不是错）。
     InstrHookKind hook_kind = InstrHookKind::Sub;
     InstrHookForm form = InstrHookForm::Pos;
     std::uint32_t lo = 0;
     std::uint32_t hi = 0;
     std::uint32_t opcode = 0;
-    bool patch = false;                   // 这条 hook 现在**是否**装了覆盖
-    InstrPatchKind kind = InstrPatchKind::LocalPtrInt;
-    std::uint32_t index = 0;
-    std::uint32_t value = 0;
-    std::uint32_t max_hits = 0;           // 0 = 不限
     std::uint64_t hits = 0;
-    std::uint64_t restores = 0;           // 已经恢复过多少次（每次覆盖之后 +1）
-    // ★ S0（缺陷 2）：恢复时**当前值已经不是我们写进去的那个** ⇒ 不写回、只记这一笔。
-    //   语义：窗口里有人写过同一地址（引擎自己的 guest 写 / 另一条执行流）⇒ **别人的写赢**，
-    //   ⛔ 不把过期的 raw 盖回去。★ 宿主侧的**持久写**（`ctx.edit` / 控制层 `global-set`）不走这一笔：
-    //   它在写的那一刻就把 pending 撤销了（见 `instrHookCancelPendingAt`）—— 那是"持久写赢"，
-    //   不是"冲突"。
-    std::uint64_t restore_conflicts = 0;
-    std::uint64_t skips = 0;              // 到点了但没能写（目标不可读 / 没 key / 超过 maxHits）
     std::uint32_t last_id = 0;            // 最近命中的脚本文件 id
     std::vector<std::uint32_t> last_ints;       // `capture({ints})` 的语义值（最近一次命中）
     std::vector<std::uint32_t> last_ptrs;       // `capture({ptrs})` 的指针值
@@ -168,7 +147,9 @@ struct InstrHit {
     // ★ S2c：`script` 的语义从"订阅注册名"收紧成"**本次派发的脚本名**"（`Frame::name`）——
     //   `{opcode}` / `{script}` 形态的注册名可能是空串或与当前脚本无关，而 `Tick.now.script`
     //   必须说"这一拍在哪"。两者在 `{script,pos}` 下构造上相等（只有名字相等才会命中）⇒ v1 无感。
-    //   生命周期 = **本次 `on_hits` 调用**（指向 probe 局部的 `Frame::name`）；消费者要拷贝。
+    //   生命周期 = **`on_hits` 调用期间**。Phase 2b 起优先指向**启动索引**（进程级、冻结后不变，
+    //   见 `core/script_index.h`）；索引不可用 / 该 id 没名字时才退回 probe 局部的 `Frame::name`。
+    //   消费者要跨调用持有就拷贝。
     const char* script = nullptr;
     std::uint32_t pos = 0;          // label 坐标 = 0x3C + (pc − body)
     std::uint32_t opcode = 0;       // PC 上的 opcode（`mem.rd32(pc)`）
@@ -227,14 +208,8 @@ std::uint32_t instrHookAddEx(std::uint64_t owner, const InstrHookWhere& where, I
                              const char** err);
 
 /**
- * ③ 改：给句柄装 / 换 / 撤覆盖。`value` = **语义值**（`LocalPtrInt` / `LocalInt` / `GlobalInt`）或
- * **裸 raw**（`ScriptArg`）；`maxHits` = 0 表示不限（只在前 N 次命中写）。
- * 传 `enabled=false` ⇒ 撤掉覆盖（hook 仍在，继续计数）。失败 ⇒ false + `*err`（`no_such_hook` / `bad_target`）。
+ * ② 读：给句柄设采样清单（最多 8 个 int / 8 个 ptr；空表 = 不采样）。
  */
-bool instrHookSetPatch(std::uint32_t handle, bool enabled, InstrPatchKind kind, std::uint32_t index,
-                       std::uint32_t value, std::uint32_t max_hits, const char** err);
-
-/** ② 读：给句柄设采样清单（最多 8 个 int / 8 个 ptr；空表 = 不采样）。 */
 bool instrHookSetCapture(std::uint32_t handle, const std::vector<std::uint32_t>& ints,
                          const std::vector<std::uint32_t>& ptrs);
 
@@ -252,20 +227,20 @@ bool instrHookSetCapture(std::uint32_t handle, const std::vector<std::uint32_t>&
  */
 bool instrHookSetOperandCapture(std::uint32_t handle, std::uint32_t count);
 
-/** 读一条句柄的读数（`hits` / `restores` / `restore_conflicts` / `skips` / 最近一次采样）；没有该句柄 ⇒ false。 */
+/** 读一条句柄的读数（`hits` / 最近一次采样）；没有该句柄 ⇒ false。 */
 bool instrHookStats(std::uint32_t handle, InstrHookStatus* out);
 
-/** 撤一条 hook（并把未还原的那次覆盖恢复）。没有该句柄 ⇒ false。 */
+/** 撤一条 hook。★ 表变空时顺带恢复 scriptlet 的入口重定向（见 `ScriptletRedirect`）。没有该句柄 ⇒ false。 */
 bool instrHookRemove(std::uint32_t handle);
 
 /**
- * 释放**某个 owner** 的全部 hook，并把属于它的未还原覆盖结算掉（CAS：见 `restorePendingLocked`）。
+ * 释放**某个 owner** 的全部 hook，并恢复 scriptlet 的入口重定向（单槽；见 `ScriptletRedirect`）。
  * ★ 这是 Run 收口的唯一入口（`PluginHost::releaseRunHooks`）：`fail` / `finish` / `quit` /
  *   预算超限 / 回调返回 `[]`（done）/ install 拒绝 / 卸载 / 进程退出都走它。
  */
 void instrHookReleaseOwner(std::uint64_t owner);
 
-/** 撤掉所有 hook（= 释放**全部** owner；并把未还原的写恢复）。进程级收口 / 纯测试夹具用。 */
+/** 撤掉所有 hook（= 释放**全部** owner；并恢复 scriptlet 的入口重定向）。进程级收口 / 纯测试夹具用。 */
 void instrHookClear();
 
 /** 当前所有 hook 的读数（安装顺序）。 */
@@ -282,60 +257,32 @@ std::vector<InstrHookStatus> instrHookList();
 void instrHookSetInjectionSites(std::uint32_t n);
 
 /**
- * ★ S0（缺陷 2 的另一半）：宿主侧的**持久写**落在当前 pending 覆盖的同一地址 ⇒ 主动撤销那次待恢复。
- * 语义 = "持久写赢过瞬时覆盖"（`ctx.edit.global.set` / 控制层 `global-set` 都是这一条）。
- * 由 `writeGlobal` 的唯一写点调（`runtime/script_globals.cpp`）⇒ 不要求调用方知道地址。
- * 为什么还要它（CAS 已经不会把别人的写盖回去了）：撤销让 pending **不再**挂着一个过时的 `raw`，
- * 否则下一次恢复会白读一次、而且 `hits/restores` 的账会显示"恢复过"（那是假读数）。
- * ★ S2c-2：pending 是**多槽**的（`State::pendings`）⇒ 本函数取消**所有** `addr` 相同的槽
- *   （同址合并后本来就只可能有一条，但语义按"所有"写 —— 别让将来的实现依赖"至多一条"）。
+ * ★ Phase 2b：把**启动期脚本索引**（`core/script_index.h`，`PluginHost::startAll` 开头建）交给本模块。
+ *   · 只赋值（⛔ 不 rebuild 门）：门的槽由 `rebuildGate` 按 Entry 表建，与索引用的是**两个**方向
+ *     （名→id 在登记期，id→名 只在命中物化时 `nameOf`）；
+ *   · 没有索引（`vfs_ == nullptr` 的纯夹具 / 根读不出）⇒ **不要调**：条目保持 `kNoScriptId`
+ *     ⇒ `gate.index_untrusted = true` ⇒ probe 走慢路径（唯一退路）；
+ *   · `instrHookClearScriptIndex` **只在当前指针 == 传入指针时清**（旧 host 析构不许清掉新 host 的）。
  */
-void instrHookCancelPendingAt(std::uint32_t addr);
+void instrHookSetScriptIndex(const ScriptIndex* index);
+void instrHookClearScriptIndex(const ScriptIndex* index);
 
 /** 有没有装 hook（热路径闸门；`lift_instr_hook` 只读这一位）。 */
 bool instrHooksActive();
 
 /**
- * ★ S2c-2：`Tick.patch`（**本条指令**的 one-shot 覆盖）。
- *
- * 语义 = 只在**本次派发**（`instrHookProbe` 的这一次 `on_hits`）生效：handler 里设、`on_hits`
- * 返回之后由 probe 应用（⛔ 不早于 handler —— handler 必须看到"打补丁前"的读数），下一拍派发前
- * 按 CAS 恢复。`handle` 必须是**本拍命中**的条目（`hit #` 与当前 probe 的序号相等），否则 false。
- *
- * 失败 ⇒ false + `*err` 静态字面量：
- *   `no_such_hook`（条目已撤）/ `not_hit`（不是本拍命中 / 不在派发中）/
- *   `once_tick`（`once` 的临时条目在 resolve 之后立刻撤 ⇒ 这次覆盖无处落地，⛔ 不假装收下）/
- *   `bad_target`（目标不可解析：下标越界 / 指针 0 / 全局池读不到）/
- *   `no_key`（本帧没有 ENC key ⇒ 不能把语义值写成 dword）/
- *   `too_many_slots`（本拍计划中的不同地址已到 `kMaxPatchSlots`）。
- * ★ 一个条目只有**一个** one-shot 位（同一 handler 多次调用 = 最后一次赢）；不同 handler 各自
- *   归到自己那条订阅（ui 层的 `tick_writer`），所以"同一 Tick 对象给多个 handler 用"不会互踩。
- */
-bool instrHookSetTickPatch(std::uint32_t handle, InstrPatchKind kind, std::uint32_t index,
-                           std::uint32_t value, const char** err);
-
-/** 本拍 pending 槽的上限（同址合并后仍按"不同地址"计；超出 ⇒ 该 entry `skips += 1`）。 */
-inline constexpr std::size_t kMaxPatchSlots = 8;
-
-/**
  * ★ **持久写**：`tick.edit.local.set(index, value)` —— 写**当前 tick 那一拍**当前帧的 int local，
- * **立即生效、不登记恢复**（与 `instrHookSetTickPatch` 的 one-shot 正好相反：
- * 那条只活一条脚本指令、下一拍按 CAS 恢复；这条是真正的 guest 状态修改）。
+ * **立即生效、不登记恢复**（本模块不再有"下一拍恢复"的机制 —— 见文件头的 2026-12-10 裁决）。
  *
- * 窗口与 `instrHookSetTickPatch` **同一个**：只在 `instrHookProbe` 的 `on_hits` 里有效
+ * 窗口 = 只在 `instrHookProbe` 的 `on_hits` 里有效
  * （`state().dispatching && probe_frame && probe_mem`）；窗口外调用 ⇒ `not_hit`
  * —— 因为"当前帧"只在那一拍存在（⛔ 不缓存帧 / 不猜帧）。
  *
- * 判据（与 `InstrPatchKind::LocalInt` 同一份地址算术）：
+ * 判据：
  *   · `index < frame.int_count`；否则 `bad_target`（⛔ 不 clamp、⛔ 不写相邻槽）；
  *   · `frame.has_key`；否则 `no_key`（不能把语义值编成 dword）；
  *   · 地址 = `frame.int_base + 4 * index`；写入 `encodeInt(value, frame.key)`。
  *   · 写失败（地址不可写）⇒ `bad_target`。
- *
- * ★ **不进 `pendings`**：本函数写完就结束，下一拍 probe 的"恢复上一拍临时写"不会碰它。
- *   反方向也要对：若同一地址上**已经**挂着一个 pending（`on_hits` 之前 entry 循环里的持久 patch
- *   写的），本函数按与 `writeGlobal` 相同的口径把它**撤销**（`instrHookCancelPendingAt`）——
- *   "持久写赢过瞬时覆盖"，⛔ 不把这次写记成下一拍的 `restore_conflicts`。
  *   ⇒ 越界 / 无 key 时**一个字节都不写**（回执 `bad_target` / `no_key`，guest 保持原值）。
  * ★ 没有 `handle` 参数：它不绑定某条订阅，只作用于**本拍现场**；"这一拍是不是我"由调用方
  *   （QJS 侧的 stale Tick 门）保证。
@@ -399,7 +346,7 @@ inline constexpr std::uint32_t kScriptletImageMaxBytes = kScriptletSlotBytes - k
  * ★ `tick.scriptletImage(bytes, opts?)` 的可选 param（**构建期**把立即数留空、运行期填）。
  * `offset` = `bytes` 内的**字节偏移**，必须 4 字节对齐且 `offset + 4 <= bytes.length`；
  * `value` = **裸 u32**（⛔ 不过 ENC —— 目标是 type 0 的立即操作数，如
- * `mov (global-int b222) <mapId>`，见 `InstrPatchKind::ScriptArg` 的同一口径）。
+ * `mov (global-int b222) <mapId>`；与 scriptlet 入口重定向写 raw 的同一口径）。
  * ★ `present` = 调用方给了 `paramOffset`（`paramValue` 缺省 0）；
  *   `malformed` = 给了 `paramValue` 却没给 `paramOffset`（回执 `bad_param`，⛔ 不猜 0 偏移）。
  */
@@ -424,12 +371,13 @@ bool instrHookScriptletBuild(const ScriptletOp* ops, std::size_t count, std::uin
 
 /**
  * ★ 从当前命中点起一段 scriptlet（**只在 `instrHookProbe` 的 `on_hits` 里调用**，与
- * `instrHookSetTickPatch` 同一个窗口）。成功 ⇒ payload 已写进 arena 槽、当前 `jmp` 的
- * `[PC+8]` 已登记 one-shot 覆盖（probe 在 handler 之后应用）、active 栈已压入一层。
+ * `tick.edit` 同一个窗口）。成功 ⇒ payload 已写进 arena 槽、当前 `jmp` 的 `[PC+8]` 已**武装**
+ * 单槽重定向（probe 在 handler 之后应用、下一拍派发前恢复）、active 栈已压入一层。
  * 失败 ⇒ false + `*err`（静态字面量）：
  *   `no_such_hook` / `not_hit` / `once_tick` / `bad_entry`（不是 0x8C / type≠0 / 地址不可读 /
- *   body 不可换算）/ `bad_op` / `too_many_ops` / `no_slot`（8 层全占）/
- *   `bad_target`（`callGuest` 目标越界 / `movLocal` 的 `id ≥ 当前帧 int_count` / patch 注册失败）。
+ *   body 不可换算）/ `bad_op` / `too_many_ops` / `no_slot`（8 层全占，**或**本窗口已有一次
+ *   重定向在等应用 —— 单槽语义，见 `ScriptletRedirect`）/
+ *   `bad_target`（`callGuest` 目标越界 / `movLocal` 的 `id ≥ 当前帧 int_count`）。
  */
 bool instrHookScriptlet(std::uint32_t handle, const ScriptletOp* ops, std::size_t count,
                         const char** err);
@@ -437,7 +385,7 @@ bool instrHookScriptlet(std::uint32_t handle, const ScriptletOp* ops, std::size_
 /**
  * ★ 从当前命中点起一段**构建期已编码**的镜像（`tick.scriptletImage` 的宿主侧）。
  *
- * 与 `instrHookScriptlet` **共用**入口容器 / arena 槽 / active 栈 / one-shot 入口 patch / 恢复
+ * 与 `instrHookScriptlet` **共用**入口容器 / arena 槽 / active 栈 / 入口重定向 / 恢复
  * （同一份安装尾段，⛔ 不是第二套执行器）；差别只是"字节早已编好"：拷贝 + 可选写 param + 尾条。
  *
  * 输入：`bytes[0..len)` = 指令流（u32 小端，**不含**尾条 `jmp`）；`len` 必须是 4 的倍数且
@@ -448,7 +396,7 @@ bool instrHookScriptlet(std::uint32_t handle, const ScriptletOp* ops, std::size_
  * 失败 ⇒ false + `*err`（静态字面量）：
  *   `no_such_hook` / `not_hit` / `once_tick` / `bad_entry`（同 `instrHookScriptlet`）/
  *   `bad_bytes`（`len` 非 4 倍数 / 超过槽 − 尾条）/ `bad_param`（param 越界 / 未对齐 /
- *   只有 `paramValue`）/ `no_slot`（8 层全占）/ `bad_target`（入口 patch 注册失败等）。
+ *   只有 `paramValue`）/ `no_slot`（8 层全占 / 本窗口已有一次重定向）/ `bad_target`（param 不可写）。
  * ★ 失败时**不占槽、不压 active、不改入口**（`bad_bytes` / `bad_param` 连 payload 都不写）。
  */
 bool instrHookScriptletImage(std::uint32_t handle, const std::uint8_t* bytes, std::size_t len,
@@ -458,9 +406,15 @@ bool instrHookScriptletImage(std::uint32_t handle, const std::uint8_t* bytes, st
 std::size_t instrHookScriptletActiveDepth();
 
 /**
- * 派发点探针（**唯一调用方** = AOT 注入的 `lift_instr_hook`）。
- * 做的事：恢复上一次未还原的**全部**写 → 找命中的 hook → 采样 / 每条 entry 各执行一次覆盖并登记
- * 待恢复 → 一次 `on_hits` → 应用本拍 `tick.patch` 的 one-shot 覆盖（再各登记一个槽）。
+ * 派发点探针（**唯一生产调用方** = AOT 注入的 `lift_instr_hook`）。
+ *
+ * ★ **前置条件**（2026-12-10 §13.1/§13.2）：调用方必须先过 `instrHooksActive()`（入口已做）且
+ *   `cpu.mem != nullptr`；`cpu.audio_feeder` 必须为 false（插件面只在主线程）。这些都**不**在
+ *   probe 里兜底 —— 删掉那几处判空是本轮裁决的一部分（`assert` 钉住，见 `.cpp`）。
+ *
+ * 做的事（Phase 2b 起）：`gate.index_untrusted` 时走 `probeSlowPath`（旧全量 probe）；否则走 O(1) 门：
+ * 恢复 scriptlet 入口重定向 → 定位帧 → scriptlet 结算 / `on_dispatch` → BIN 哈希门 → pos/opcode 门
+ * → 只有门通过才付 locals/key、跑匹配、一次 `on_hits` → 应用本拍 handler 里武装的 scriptlet 重定向。
  */
 void instrHookProbe(X86& cpu);
 

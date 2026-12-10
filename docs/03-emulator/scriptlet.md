@@ -49,14 +49,16 @@
    `kScriptletSlotCount`）。
 3. **payload 布局**：`[编码后的字节] + 尾条 12 B`；尾条 = `8C 00 00 00 · 00 00 00 00 · <入口 jmp 原 raw>`。
    镜像入口把尾条接在 `len` 之后；ops 入口由编码器写到末尾。
-4. **入口改写**：`delta = (slot − body) >>> 2`，用**现有** one-shot `ScriptArg` patch 写进入口 `[pc+8]`；
-   下一拍派发前由既有 CAS 恢复原 raw（`body` 必须可换算、`slot > body` 且 4 字节对齐，否则 `bad_entry`）。
+4. **入口改写**：`delta = (slot − body) >>> 2`，写进入口 `[pc+8]` 的是**私有单槽重定向**
+   `ScriptletRedirect{armed, addr, raw, written}`（`addr = pc + 8`）：安装时只**武装**，probe 在
+   `on_hits` **之后**应用，下一拍派发前 / `scriptletReleaseAll()` 按 CAS（`当前值 == written`）收回原 raw
+   （`body` 必须可换算、`slot > body` 且 4 字节对齐，否则 `bad_entry`）。
 5. **active 栈 / 隔离**：`scriptletInstall` 把 `{slot, start = slot, end = slot + len, frame_cur}` 压栈；
    probe 在**匹配插件之前**调 `scriptletSettle` —— pc 在 arena 内 ⇒ **不派发任何 handler**；pc 回脚本体 ⇒
    只弹"创建者帧自己"的层（`call-script` 切子帧时父层保留）。
 6. **`pos` 在 scratch 无效**：probe 走到 `pc` 不在脚本体（`body == 0 || pc < body || pc − body > 16 MiB`）
    直接 return ⇒ `Tick.now.pos = 0`、`{script}` 形态不会误命中。观测只在**入口 / 出口**。
-7. **回执口径**：`applied = true` 只表示"payload 写完 + param 写完 + 入口覆盖被接受 + 压栈"，
+7. **回执口径**：`applied = true` 只表示"payload 写完 + param 写完 + 入口重定向已武装 + 压栈"，
    **不表示指令已经执行**（§5 #9）。
 
 ---
@@ -102,7 +104,8 @@ scriptletImage(bytes: readonly number[], opts?: ScriptletImageOptions): Receipt;
 顺序（前一步失败就不再走后面；**任一步失败都不写一个字节、不占槽**）：
 
 `no_such_hook` → `once_tick` → `not_hit` → `bad_entry` → `bad_bytes` → `bad_param` →
-分配槽（`no_slot`）→ 写 payload / 写 param / 入口 patch（`bad_target` / `too_many_slots`）→ 压 active。
+分配槽（`no_slot`）→ 写 payload / 写 param（`bad_target`）→ 武装入口重定向（本窗口已有一次 ⇒ `no_slot`）
+→ 压 active。
 
 | 码 | 触发 |
 |---|---|
@@ -112,9 +115,8 @@ scriptletImage(bytes: readonly number[], opts?: ScriptletImageOptions): Receipt;
 | `bad_entry` | 本拍不是 `0x8C jmp` / 操作数 1 `type != 0` / raw 读不出 / body 不可换算 |
 | `bad_bytes` | 长度非 4 倍数 / > 0x1F4 / 非空指针为空 |
 | `bad_param` | 未 4 对齐 / 越出镜像 / 只给值没给偏移 |
-| `no_slot` | 8 个 active 槽全占 |
-| `bad_target` | 入口 one-shot 登记失败 / 槽不可写 |
-| `too_many_slots` | 本拍 one-shot 槽表（上限 8）已满（来自共用安装段） |
+| `no_slot` | 8 个 active 槽全占；**或**同一次 `on_hits` 里已经有一次入口重定向在等应用（单槽 ⇒ 后到者拒绝，零副作用） |
+| `bad_target` | param 写不进槽 |
 
 `tick.scriptlet(ops)` 的 JS 可见码 = 上述去掉 `bad_bytes` / `bad_param`，加上 `bad_op` / `too_many_ops` /
 `out_full`（编码器：未知 `ScriptletOpKind` / >16 条 / payload 超槽）。`null_out` / `null_ops` 是内部码，

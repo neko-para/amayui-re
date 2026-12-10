@@ -195,7 +195,7 @@ public:
     // ★ `tick.edit.local.set`：直接转发 `runtime/instr_hook.h` 的 `instrHookEditLocal`
     //   （⛔ 不经 `EditSink` —— 那个只持 `mem`，拿不到"当前帧"）。窗口 / 回执词表见头文件。
     bool editLocalSet(std::uint32_t index, std::uint32_t value, const char** code) override;
-    // ---- 脚本指令点订阅（`ctx.at` / `once` / `waitAny` / `Tick.patch` / `ctx.off`）----
+    // ---- 脚本指令点订阅（`ctx.at` / `once` / `waitAny` / `ctx.off`）----
     std::uint32_t instrHookAddWhere(const lift::InstrHookWhere& where, lift::InstrHookKind kind,
                                     const char** err) override;
     // ---- 启动期脚本索引（Phase 2a；口径见 `core/script_index.h`）----
@@ -205,8 +205,6 @@ public:
     bool scriptIdOf(const std::string& name, std::uint32_t* id) const override {
         return script_index_ready_ && script_index_.findId(name, id);
     }
-    bool instrHookSetTickPatch(std::uint32_t handle, lift::InstrPatchKind kind, std::uint32_t index,
-                               std::uint32_t value, const char** err) override;
     bool instrHookScriptlet(std::uint32_t handle, const std::vector<lift::ScriptletOp>& ops,
                             const char** err) override;
     bool instrHookScriptletImage(std::uint32_t handle, const std::uint8_t* bytes, std::size_t len,

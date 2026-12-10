@@ -184,8 +184,8 @@ quickjs-ng 的 quickts E1 补丁（纯类型擦除），补丁口径见
 - 宿主 QJS 装载后只收 `registerPlugin` 的注册；⛔ **没有 default 导出入口**。内置 `settings`
   module 在入口之前预加载一次（`import "./settings.ts"` 由 JS 去重）。
 - `sample` / `screenshot` 不在插件 API 里（它们是 `emu-ctl` 的控制面组合）；插件读 `scriptPos` 用 `ctx.read.scriptPos`。
-- guest 写**只走 `Tick`**：`tick.edit`（立即持久写）/ `tick.input`（入队、下一读点落地）/ `tick.patch`
-  （本拍瞬时覆盖、下一拍恢复）。`RunCtx` 没有 `edit` / `input`。合同见 `docs/03-emulator/plugin-runtime.md` §4.5 / §4.15。
+- guest 写**只走 `Tick`**：`tick.edit`（立即持久写）/ `tick.input`（入队、下一读点落地）。
+  `RunCtx` 没有 `edit` / `input`。合同见 `docs/03-emulator/plugin-runtime.md` §4.5 / §4.15。
 
 ## 内建插件的配置域
 

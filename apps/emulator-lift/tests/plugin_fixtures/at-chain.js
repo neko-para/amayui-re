@@ -37,17 +37,10 @@
 //   · `tick-edit`       ：tick 里 `edit.global.set` ⇒ guest int 立即变；同一 handler 里 v1
 //     `ctx.edit` 仍 TypeError（"写面不是把 in_callback_ 打开"的读数；P0 起 `ctx.fail` 允许）。
 //   · `tick-input`      ：tick 里 `input.click` ⇒ 回执 queued、下一读点 applied。
-//   · `stale-write`     ：旧 Tick 的 `edit` / `input` / `patch` ⇒ 抛 `stale_tick`，guest / 队列零变化。
-//   · `tick-patch`      ：tick 里 `patch({localInt:0},5)` ⇒ 该条指令读到 5；下一拍恢复；CAS 冲突读数。
-//   · `tick-patch-limit`：9 个不同地址 + 1 个越界 ⇒ 前 8 条生效、第 9 条 `too_many_slots` + `skips=1`、
-//     越界 target ⇒ `bad_target`。
-//   · `ptr-targets`     ：`{localPtrInt:N}` = 解引用 + int 语义（写 ENC）；旧名 `{ptrLocal}` ⇒ TypeError
-//     （文案点名 localPtrInt）；指针 0 / index 越界 ⇒ 回执 `bad_target`。
+//   · `stale-write`     ：旧 Tick 的 `edit` / `input` ⇒ 抛 `stale_tick`，guest / 队列零变化。
 //   · `once-tick-writable`：`once` resolve 的 `.then` 里 `tick.local` / `tick.edit` 可用（同一入口 drain）。
-//   · `once-tick-patch` ：同一个 `.then` 里 `tick.patch` ⇒ 回执 `code:"once_tick"`（⛔ 不是 no_such_hook）、
-//     guest 零变化；`tick.local` / `tick.edit` 仍可用。
 //
-// ★ Tick 入口的**写面**（S2c-2）：`tick.edit` / `tick.input` / `tick.patch` 可用；v1 写面
+// ★ Tick 入口的**写面**（S2c-2）：`tick.edit` / `tick.input` 可用；v1 写面
 //   （`ctx.edit/input/trigger/hook.*`）仍 TypeError。★ P0 起 Run 侧控制面（`fail/finish/quit/
 //   profile/config/once/at/task/delay`）在 tick 入口**可用**（门 = `in_run_entry`，与 `in_callback_` 正交）。
 // ★ `off` 是既有的例外：只减操作，门 = `call_host != nullptr` ⇒ tick handler 里也能撤（`tick-off`）。
@@ -107,31 +100,15 @@ let nullSub = 0;        // 正控制：合法形态拿到的 id（> 0 ⇒ 合法
 let seenTickId = 0;     // `tick-id`：本实例看到的 `tick.id`
 let seenTickRuns = 0;   // 它跑了几次
 
-// ---- S2c-2b：Tick 的写面（edit / input / patch）与 stale 写 ----
+// ---- S2c-2b：Tick 的写面（edit / input）与 stale 写 ----
 const TICK_TARGET = 0xb150;  // guest int 输出 / 写面的目标槽（int 池 0xB1B6 个槽 ⇒ 寻址得到）
-const PATCH_VALUE = 5;
 let editRec = null;         // `tick-edit`：回执 + v1 `ctx.edit` 是否仍 TypeError
 let editFailType = 0;
 let inputRec = null;        // `tick-input`：回执 + handler 内 status
 let inputStatusInTick = "";
-let patchRec = null;        // `tick-patch-cas`：回执
-let patchPreLocal = null;   // handler 里 patch 之后读到的 local.int(0)（必须是**打补丁前**的 7）
-let patchStat = null;       // 第二次 onTrigger 读到的 restores / restore_conflicts
-let patchReceipts = [];     // `tick-patch-limit`：10 条订阅的回执
-let patchSubs = [];         // 它们的句柄（第 9 条 = too_many_slots 的读数）
-// ---- ptr 目标：`{localPtrInt:N}` = 解引用 + int 语义（ENC）；旧名 `{ptrLocal}` 必须 TypeError ----
-let ptrLegacyTypeError = 0; // 旧名 `{ptrLocal}` ⇒ TypeError（⛔ 不静默当 localPtrInt）
-let ptrLegacyMessage = 0;   // 错误文案点名了新名字（localPtrInt）
-let localPtrIntRec = null;  // `{localPtrInt:0}` 的回执（写 ENC）
-let ptrNullRec = null;      // `{localPtrInt:1}`：local-ptr 1 == 0 ⇒ bad_target
-let ptrOobRec = null;       // `{localPtrInt:3}`：index == ptr_count ⇒ bad_target
 let onceLocal = UNDEF;      // `once-tick-writable`：continuation 读到的 local.int(0)
 let onceEdit = 0;           // 它的 tick.edit 回执 accepted&&applied
 let onceErr = 0;
-// ---- S2c-2 复审 F2：`once` 的 Tick 调 `tick.patch`（必须回执 `once_tick`）----
-let oncePatchCode = "";
-let oncePatchAccepted = 0;
-let oncePatchApplied = 0;
 // ---- `scriptlet-image`：构建期镜像 vs 运行期 ops（同一 jmp / 同一 Tick 形状）----
 let imgHit = 0;       // 命中次数（1 = image 路径，2 = ops 对照）
 let imgRec = null;    // `tick.scriptletImage(PLAN, {paramOffset,paramValue})` 的回执
@@ -173,14 +150,6 @@ function kindOf(hooks, handle) {
         if (row.id === handle) return row.kind;
     }
     return "?";
-}
-
-// 读 `hook.list()` 的某个统计字段（S2c-2b：`restores` / `restore_conflicts` / `skips`）。
-function statOf(hooks, handle, field) {
-    for (const row of hooks) {
-        if (row.id === handle) return row[field];
-    }
-    return -1;
 }
 
 function remember(tick) {
@@ -532,10 +501,10 @@ const plugin = {
             scheduleDump(ctx);
             return;
         }
-        // ---- S2c-2b：Tick 的写面（edit / input / patch）+ stale 写 + once 的 Tick ----
+        // ---- S2c-2b：Tick 的写面（edit / input）+ stale 写 + once 的 Tick ----
         if (mode === "tick-edit") {
             hNow = ctx.at({ script: SCRIPT, pos: POS }, (tick) => {
-                // ★ d.ts 的 Tick 成员表（S2c-2）：`edit` / `input` / `patch` 与 `now` / `local` 同形。
+                // ★ d.ts 的 Tick 成员表（S2c-2）：`edit` / `input` 与 `now` / `local` 同形。
                 if (typeof tick.edit !== "object" || tick.edit === null ||
                     typeof tick.edit.global !== "object" || tick.edit.global === null ||
                     typeof tick.edit.global.set !== "function") {
@@ -545,7 +514,6 @@ const plugin = {
                     typeof tick.input.click !== "function" || typeof tick.input.status !== "function") {
                     throw new Error("tick-edit: tick.input 形状错");
                 }
-                if (typeof tick.patch !== "function") throw new Error("tick-edit: tick.patch 形状错");
                 const r = tick.edit.global.set("int", TICK_TARGET, 42);
                 editRec = { accepted: r.accepted, applied: r.applied, queued: r.queued };
                 // ★ "写面不是把 in_callback_ 打开"的可判读数：同一个 tick handler 里 **v1 写面**
@@ -604,78 +572,6 @@ const plugin = {
             scheduleDump(ctx);
             return;
         }
-        if (mode === "tick-patch") {
-            hNow = ctx.at({ script: SCRIPT, pos: POS }, (tick) => {
-                const r = tick.patch({ localInt: 0 }, PATCH_VALUE);
-                // ★ handler 必须看到**打补丁前**的值（写发生在 `on_hits` 返回之后）。
-                patchPreLocal = tick.local.int(0);
-                patchRec = {
-                    accepted: r.accepted,
-                    applied: r.applied,
-                    code: r.code === undefined ? "" : String(r.code),
-                };
-            });
-            if (typeof hNow !== "number") throw new Error("tick-patch: at failed");
-            log.info( "at-chain: installed mode=tick-patch");
-            scheduleDump(ctx);
-            return;
-        }
-        if (mode === "tick-patch-limit") {
-            // 9 条各自 patch 一个**不同**地址（localInt 0..7 + localPtrInt 0），第 10 条越界。
-            for (let i = 0; i < 9; i += 1) {
-                const target = i < 8 ? { localInt: i } : { localPtrInt: 0 };
-                const value = 0x500 + i;
-                const id = ctx.at({ script: SCRIPT, pos: POS }, (tick, next) => {
-                    const r = tick.patch(target, value);
-                    patchReceipts.push({
-                        accepted: r.accepted,
-                        code: r.code === undefined ? "" : String(r.code),
-                    });
-                    next();
-                });
-                if (typeof id !== "number") throw new Error("tick-patch-limit: at failed #" + String(i));
-                patchSubs.push(id);
-            }
-            const bad = ctx.at({ script: SCRIPT, pos: POS }, (tick, next) => {
-                const r = tick.patch({ localInt: 8 }, 1);  // int_count = 8 ⇒ 越界
-                patchReceipts.push({
-                    accepted: r.accepted,
-                    code: r.code === undefined ? "" : String(r.code),
-                });
-                next();
-            });
-            if (typeof bad !== "number") throw new Error("tick-patch-limit: bad at failed");
-            patchSubs.push(bad);
-            log.info( "at-chain: installed mode=tick-patch-limit");
-            scheduleDump(ctx);
-            return;
-        }
-        if (mode === "ptr-targets") {
-            // ★ `{localPtrInt:N}` = patch `local-ptr N` **指向**的 dword（按 int 语义写 ENC），
-            //   ⛔ 不是指针槽本身。地址安排由 C++ 侧摆（installInstrLocalValues）：
-            //   ptr0 → kInstrLocalTarget（初值语义 9）、ptr1 = 0（指针 0）。
-            hNow = ctx.at({ script: SCRIPT, pos: POS }, (tick) => {
-                const receipt = (r) => ({
-                    accepted: r.accepted,
-                    applied: r.applied,
-                    code: r.code === undefined ? "" : String(r.code),
-                });
-                try {
-                    tick.patch({ ptrLocal: 2 }, 1);  // 旧名已删 ⇒ TypeError
-                } catch (e) {
-                    ptrLegacyTypeError = e && e.name === "TypeError" ? 1 : 0;
-                    const message = String(e && e.message ? e.message : e);
-                    ptrLegacyMessage = message.indexOf("localPtrInt") >= 0 ? 1 : 0;
-                }
-                localPtrIntRec = receipt(tick.patch({ localPtrInt: 0 }, 11));  // int：写 ENC(11)
-                ptrNullRec = receipt(tick.patch({ localPtrInt: 1 }, 1));       // 指针 0 ⇒ bad_target
-                ptrOobRec = receipt(tick.patch({ localPtrInt: 3 }, 1));        // 越界 ⇒ bad_target
-            });
-            if (typeof hNow !== "number") throw new Error("ptr-targets: at failed");
-            log.info( "at-chain: installed mode=ptr-targets");
-            scheduleDump(ctx);
-            return;
-        }
         if (mode === "once-tick-writable") {
             const pending = ctx.once({ script: SCRIPT, pos: POS }, { timeoutMs: 5000 });
             pending.then((tick) => {
@@ -691,30 +587,6 @@ const plugin = {
                 }
             });
             log.info( "at-chain: installed mode=once-tick-writable");
-            scheduleDump(ctx);
-            return;
-        }
-        if (mode === "once-tick-patch") {
-            // ★ S2c-2 复审 F2：`once` 的 Tick **不允许** `tick.patch`（订阅在 resolve 时已结算）⇒
-            //   回执 `code:"once_tick"`（⛔ 不是 `no_such_hook`，那是"句柄不存在"的错误读数）。
-            //   同一个 `.then` 里 `local` / `edit` 仍可用（写面不是把 in_callback_ 打开）。
-            const pending = ctx.once({ script: SCRIPT, pos: POS }, { timeoutMs: 5000 });
-            pending.then((tick) => {
-                onceRan += 1;
-                try {
-                    const v = tick.local.int(0);
-                    onceLocal = v === undefined ? UNDEF : v;
-                    const e = tick.edit.global.set("int", TICK_TARGET, 0x77);
-                    onceEdit = (e.accepted && e.applied) ? 1 : 0;
-                    const p = tick.patch({ localInt: 0 }, PATCH_VALUE);
-                    oncePatchCode = p.code === undefined ? "" : String(p.code);
-                    oncePatchAccepted = p.accepted ? 1 : 0;
-                    oncePatchApplied = p.applied ? 1 : 0;
-                } catch (err) {
-                    onceErr = 1;
-                }
-            });
-            log.info( "at-chain: installed mode=once-tick-patch");
             scheduleDump(ctx);
             return;
         }
@@ -1012,13 +884,11 @@ const plugin = {
             return true;
         }
         if (mode === "stale-write") {
-            // ★ Tick 跨入口：三个写面都必须抛 `stale_tick`，且 guest / 队列**零变化**。
+            // ★ Tick 跨入口：两个写面都必须抛 `stale_tick`，且 guest / 队列**零变化**。
             let throwEdit = 0;
             let msgEdit = 0;
             let throwInput = 0;
             let msgInput = 0;
-            let throwPatch = 0;
-            let msgPatch = 0;
             const stale = (e) => String(e && e.message ? e.message : e).indexOf("stale_tick") >= 0;
             try {
                 savedTick.edit.global.set("int", TICK_TARGET, 0x7f);
@@ -1032,64 +902,11 @@ const plugin = {
                 throwInput = 1;
                 msgInput = stale(e) ? 1 : 0;
             }
-            try {
-                savedTick.patch({ localInt: 0 }, PATCH_VALUE);
-            } catch (e) {
-                throwPatch = 1;
-                msgPatch = stale(e) ? 1 : 0;
-            }
             put(ctx, OUT_A, throwEdit);
             put(ctx, OUT_B, msgEdit);
             put(ctx, OUT_C, throwInput);
             put(ctx, OUT_N, msgInput);
-            put(ctx, OUT_F0, throwPatch);
-            put(ctx, OUT_F1, msgPatch);
             ctx.off(hNow);
-            return true;
-        }
-        if (mode === "tick-patch") {
-            if (phase === 0) {
-                const r = patchRec;
-                if (r === null) {
-                    ctx.fail("tick-patch", "no receipt");
-                    return true;
-                }
-                put(ctx, OUT_A, r.accepted ? 1 : 0);
-                put(ctx, OUT_B, r.applied ? 1 : 0);
-                put(ctx, OUT_C, r.code === "" ? 0 : 1);
-                put(ctx, OUT_F1, patchPreLocal === null ? UNDEF : patchPreLocal);
-                phase = 1;
-                return false;
-            }
-            ctx.off(hNow);
-            return true;
-        }
-        if (mode === "tick-patch-limit") {
-            let accepted = 0;
-            let tooMany = 0;
-            let badTarget = 0;
-            for (const r of patchReceipts) {
-                if (r.accepted) accepted += 1;
-                if (r.code === "too_many_slots") tooMany += 1;
-                if (r.code === "bad_target") badTarget += 1;
-            }
-            put(ctx, OUT_A, accepted);
-            put(ctx, OUT_B, tooMany);
-            put(ctx, OUT_C, badTarget);
-            put(ctx, OUT_N, patchReceipts.length);
-            for (const id of patchSubs) ctx.off(id);
-            return true;
-        }
-        if (mode === "ptr-targets") {
-            const okRec = (r) => (r && r.accepted && r.applied ? 1 : 0);
-            const codeIs = (r, code) => (r && r.code === code ? 1 : 0);
-            put(ctx, OUT_A, ptrLegacyTypeError);  // 旧名 ⇒ TypeError
-            put(ctx, OUT_B, ptrLegacyMessage);    // 文案点名 localPtrInt
-            put(ctx, OUT_C, okRec(localPtrIntRec));  // {localPtrInt:0} 回执 applied
-            put(ctx, OUT_N, codeIs(ptrNullRec, "bad_target"));  // 指针 0
-            put(ctx, OUT_F0, codeIs(ptrOobRec, "bad_target"));  // 越界
-            put(ctx, OUT_F1, localPtrIntRec && localPtrIntRec.code === "" ? 1 : 0);
-            // ★ 不在这里 `ctx.off(hNow)`：C++ 用例还要"下一拍派发 ⇒ 恢复"这条腿（收口由 Run 结束负责）。
             return true;
         }
         if (mode === "once-tick-writable") {
@@ -1097,17 +914,6 @@ const plugin = {
             put(ctx, OUT_B, onceLocal);
             put(ctx, OUT_C, onceEdit);
             put(ctx, OUT_N, onceErr);
-            return true;
-        }
-        if (mode === "once-tick-patch") {
-            put(ctx, OUT_A, onceRan);
-            put(ctx, OUT_B, oncePatchCode === "once_tick" ? 1 : 0);  // ★ 明确的 once_tick
-            put(ctx, OUT_C, oncePatchAccepted);
-            put(ctx, OUT_N, onceLocal);                              // local 仍可用（7）
-            put(ctx, OUT_F0, onceEdit);                              // edit 仍可用
-            put(ctx, OUT_F1, oncePatchApplied);
-            put(ctx, OUT_F2, oncePatchCode === "" ? 1 : 0);          // 0 = 回执带了 code（不是抛、不是空）
-            put(ctx, OUT_F3, onceErr);                               // 0 = 没有异常
             return true;
         }
         if (mode === "scriptlet-image") {

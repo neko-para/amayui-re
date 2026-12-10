@@ -148,8 +148,10 @@ node tools/emu-ctl.mjs sample --json     # 期望 script=INFO.BIN
 - **切换 tab = 同脚本重画**：`0x24F4` / `0x6580` / `0x7760` / `0x7BFC` 四个 `call`（`:559-562`）；
   没有 `call-script`、没有 `global 0`（见 §身份 的两条 0 命中）。
 - **只写 global 切不了 tab**：当前 tab `local 0xA44C` 与滚动 `local 0xA444` 都是 **guest local**
-  ⇒ 插件只能用 **`tick.local.int`** 读（`plugin.d.ts` 的 Tick 读口），**没有 local 写口**
-  （`EditApi` 只有 `global.set`；`tick.patch({localInt:…}, T)` 只是本拍瞬时覆盖）⇒ **必须点击**：
+  ⇒ 插件只能用 **`tick.local.int`** 读（`plugin.d.ts` 的 Tick 读口）；**写**它们要走
+  `tick.edit.local.set`（§2 的持久写口）。★ `tick.patch` / `InstrPatchKind` 已于 2026-12-10 整条删除
+  ⇒ "本拍临时改一个 local"也只能用 `tick.edit.local.set`，scriptlet 只剩单槽入口重定向
+  （`ScriptletRedirect`）。**点击仍是引擎自己的入口**（它顺手把 `a444` 清 0 并重画，见下面两条）：
   `move` 到 tab 中心 → 下一拍 `click`（同一个 tab 框内两个不同点，保证 hover 重算 + 命中）。
 
 ### 下方是**可切换面板 + 可滚动列表**（不是"子 tab"层级）
@@ -233,7 +235,7 @@ node tools/emu-ctl.mjs sample --json     # 期望 script=INFO.BIN
 |---|---|---|
 | `tick.edit.local.set(index, value)` | 立即写**这一拍当前帧**的 int local，**不登记恢复**；下一拍读到的仍是新值（`plugin.d.ts` 的 `EditApi.local`、`instr_hook.h` 的 `instrHookEditLocal`） | ✅ **用这个**（写一次就够） |
 | scriptlet `{op:"movLocal", id, value}` | 一次 scriptlet 里的**一条 `mov` 指令**；宿主在下一拍按 CAS **恢复**（one-shot） | ❌ 要让 tab/首行对**后续**绘制 / 点击分派继续生效，就得**每帧重写**，既慢又会和引擎自己的 `a444` 写点打架 |
-| `tick.patch({localInt:id}, v)` | 更窄：只对**本条指令的 handler** 生效 | ❌ 同样是一次性的 |
+| `tick.patch({localInt:id}, v)` | **已删除**（2026-12-10，`REQ-01M9EBPVAG7P4F0CYE9ANNH5GY`）：曾是"只对本条指令的 handler 生效"的瞬时覆盖，现在**不存在** | ❌ 不可用 —— 本拍临时改 local 用 `tick.edit.local.set`；scriptlet 只剩单槽 redirect |
 | 点击 tab / 拖滚动条 | 引擎自己的分派（`:558` 写 `a44c`、`:628` 清 `a444`） | ⚠ 点 tab 会**把滚动清 0**，行只在前 18 行可点 ⇒ "精确到行"做不到 |
 
 - 回执：`{accepted, applied, code?}`；失败码 `bad_target`（下标 ≥ 本帧 `int_count`）/ `no_key` /

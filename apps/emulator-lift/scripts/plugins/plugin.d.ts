@@ -10,9 +10,9 @@
 // 2. `ctx.at` / `ctx.once` / `ctx.task` / `ctx.delay` / `ctx.waitAny` / `ctx.off` / `ctx.finish` /
 //    `ctx.quit` / `ctx.exit` / `ctx.fail` / `ctx.profile` / `ctx.config` / `ctx.appdata` 的入口是 **Run 侧入口**
 //    （Run 回调 / task continuation / 泵）；render 里 TypeError。
-// 3. 指令点回调 / `once` 的 resolve 给一个 `Tick`：`now` / `local` / `edit` / `input` / `patch`。
-//    Tick 只在产生它的那次入口内有效（跨入口 `local`/`edit`/`input`/`patch` ⇒ stale_tick）。
-// 4. guest 写只走 `Tick`：`tick.edit` / `tick.input` / `tick.patch`（RunCtx 没有 `edit` / `input`；
+// 3. 指令点回调 / `once` 的 resolve 给一个 `Tick`：`now` / `local` / `edit` / `input`。
+//    Tick 只在产生它的那次入口内有效（跨入口 `local`/`edit`/`input` ⇒ stale_tick）。
+// 4. guest 写只走 `Tick`：`tick.edit` / `tick.input`（RunCtx 没有 `edit` / `input`；
 //    render 里也不做 guest 写）。
 // 5. `ctx.fail` = 当前 Run 失败；`ctx.finish` = 结束 Run + 记 exit（**不改进程 exit**）；
 //    `ctx.quit` = 请求宿主停机（无 verdict）；`ctx.exit(code)` = 结束 Run + 停宿主（code 定 verdict）。
@@ -83,7 +83,7 @@ declare module "@amayui/lift-plugin" {
         };
         /**
          * 当前 tick 那一拍**当前帧**的 int local。★ **持久**：立即写进 guest、**不登记恢复**，
-         * 下一拍（乃至以后）读到的仍是新值（与 `tick.patch` 的 one-shot 相反）。
+         * 下一拍（乃至以后）读到的仍是新值。
          * 只作用于**产生这个 Tick 的那次入口**的那一帧（`stale_tick` 与窗口外 ⇒ 回执 `not_hit`）。
          * 失败回执：`bad_target`（下标 ≥ 本帧 int_count / 地址不可写）、`no_key`（本帧没有 ENC key）。
          */
@@ -149,23 +149,12 @@ declare module "@amayui/lift-plugin" {
         readonly opcode?: number;
     }
     /** `Tick.local`：活读 guest local；越界 / 指针 0 / 没有 key ⇒ undefined。
-     *  ★ 读 API 的 `ptrDword` 是 **DEC 语义值**（= 写目标 `localPtrInt` 的同一语义）；读 API 的命名是
-     *    另一件事（本轮只改 patch 目标的名字）。 */
+     *  ★ 读 API 的 `ptrDword` 是 **DEC 语义值**（指针解引用后按 int 语义解码）。 */
     export interface TickLocal {
         int(index: number): number | undefined;
         ptr(index: number): number | undefined;
         ptrDword(index: number): number | undefined;
     }
-    /**
-     * `tick.patch` 的目标（三选一）。
-     * ★ `localPtrInt` 里的 `n` = **指针 local 的下标**（如 `local-ptr 2`），patch 的是**它指向的那个
-     *   dword**（按 **int** 语义：写时 ENC、读回 DEC），⛔ 不是指针槽本身；`localInt` / `globalInt`
-     *   才是 patch 槽本身。
-     */
-    export type InstrHookTarget =
-        | { readonly localInt: number }
-        | { readonly localPtrInt: number }
-        | { readonly globalInt: number };
     /**
      * `tick.scriptlet(ops)` 的一条操作（**白名单只有四种**；⛔ `exit` / `exit-script` / `abort`
      * 在 API 上不可表达）。字段集是**严格**的：多一个字段 ⇒ TypeError。
@@ -196,8 +185,6 @@ declare module "@amayui/lift-plugin" {
         readonly local: TickLocal;
         readonly edit: EditApi;
         readonly input: InputApi;
-        /** 本拍 one-shot 覆盖（下一拍按 CAS 恢复；`once` 的 Tick 回 `once_tick`）。 */
-        patch(target: InstrHookTarget, value: number): Receipt;
         /**
          * ★ scriptlet（POC）：入口 = 本拍的 **`0x8C jmp`**（操作数 type 必须 0）。宿主把
          * `ops` 编码 + 尾条 `jmp <原 raw>` 写到 guest 的 scratch 页，把这条 jmp 的 raw 改成

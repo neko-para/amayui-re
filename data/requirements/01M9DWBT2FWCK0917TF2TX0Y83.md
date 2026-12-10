@@ -2,8 +2,9 @@
 
 - id: REQ-01M9DWBT2FWCK0917TF2TX0Y83
 - type: req
-- status: doing
+- status: done
 - parent: REQ-01M7PE0D9MJA4REXQ1YJFVPHGF
+- verify: apps/emulator-lift/CMakeLists.txt#instr-hook
 - tags: [plugin, perf, hook]
 
 ## 现象
@@ -55,9 +56,10 @@ SAVE23 → FIELD 点击后的第二尖峰与"点击后一簇 5 个绘制帧"在*
 
 1. **形态校验（已做）**：`AtWhereAt` 只留 pos/script+opcode/opcode；`at` 注册期拒绝 `{script}` 与 lo/hi，`once`/`waitAny` 保留五形态；`range_too_wide` 上限 0x1000。
 2. **启动索引（已做）**：`startAll` 前建根+APPEND、start 期 mount 追加、末尾 `freeze`；`SYS4INI` 21,109 + `APPEND01..05` 3,971 = 25,080 条；`AtWhere` 登记期解析，未命中 TypeError；probe 只比 `(id,pos/opcode)`。
-3. **`{script}` 全指令路径（已做）**：`InstrHookWhere`/`Entry` 带 `script_id`，`matchEntry` 有 id 时只比 `f.id`；`frameName` 只在 `script_id==0`（根 `SYSTEM4.BIN`）回退。
+3. **`{script}` 全指令路径（已做）**：`InstrHookWhere`/`Entry` 带 `script_id`，`matchEntry` 有 id 时只比 `f.id`；`frameName` 只在 `kNoScriptId`（Phase 2b 的哨兵；根 id 0 是合法 id）回退。
 4. **alchemy-helper / field-point（已做）**：删整本订阅，mode/hover 移到 0xD50 + 输入读点；field-point 的 `tick.patch` 改 0x3BC + `edit.local.set(12,1)`。
-5. **验证**：`scenario-save17-alchemy-*` + SAVE23 G0/G1/G2（已跑：G1≈G2，spikeB −3.3%/mid5 −3.8%）；AGENTS §16/§18，不新增单测。\n6. **Phase 2b（未做）**：删 `tick.patch`/`InstrPatchKind`/pending 链（scriptlet 留窄 redirect）+ O(1) BIN/opcode 门；见 `repo:docs/03-emulator/plugin-hook-gate-design.md` §13。
+5. **验证**：`scenario-save17-alchemy-*` + SAVE23 G0/G1/G2（已跑：G1≈G2，spikeB −3.3%/mid5 −3.8%）；AGENTS §16/§18，不新增单测。
+6. **Phase 2b（已收口）**：删 `tick.patch`/`InstrPatchKind`/pending 链（scriptlet 留窄 redirect）+ O(1) BIN/opcode 门；由 `REQ-01M9EBPVAG7P4F0CYE9ANNH5GY` 落地，见 `repo:docs/03-emulator/plugin-hook-gate-design.md` §13。
 ## 风险
 
 - 启动索引需要一个索引读取器（S4 头 / LZSS 目录 / 区表）；必须用真实安装树 + 合成 zone-6 两种输入各测一次。

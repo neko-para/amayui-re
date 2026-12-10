@@ -34,7 +34,7 @@
 #include "ui/appdata.h"         // AppDataStat（ctx.appdata.stat 的结果对象；语言无关）
 #include "host/budget.h"          // Budget（每次 Run 回调的 CPU + op 上限；只有一个真源）
 #include "ui/config.h"          // ConfigValue / ConfigReceipt（ctx.config 的值与回执；语言无关）
-#include "host/instr_hook.h"      // InstrHookStatus / InstrPatchKind（Tick/at 的语言无关值）
+#include "host/instr_hook.h"      // InstrHookStatus / ScriptletOp（Tick/at 的语言无关值）
 #include "win32-obj/input_device.h"    // MouseButton
 #include "core/input_point.h"     // InputPoint
 #include "ui/intent.h"          // Receipt（Input 的回执；与 Edit 共用同一份形状）
@@ -94,11 +94,12 @@ inline const char* pluginInputStateName(PluginInputState state) {
 // =====================================================================================
 // `ctx.*` 的宿主侧（唯一实现 = `src/plugin/plugin_host.cpp` 的 `PluginHost`）
 //
-// ★ 四条操作类语义（⛔ 不要在这里合并成一个"exec"）：
-//   · **Edit**（`editGlobalSet`）：**立即**同步写，不排队；失败走 receipt 的 `code`；
+// ★ 三条操作类语义（⛔ 不要在这里合并成一个"exec"）：
+//   · **Edit**（`editGlobalSet` / `instrHookEditLocal`）：**立即**同步写，不排队；失败走回执的 `code`；
 //   · **Input**（`inputClick/Move/Down/Up`）：进 `IntentQueue`，**下一读点**才可能落地；
-//   · **EngineRead**（`readGlobal`）：同步只读、不暂停；失败走 `code`；
-//   · **Tick 写面**（`instrHookSetTickPatch`）：只作用于本拍命中的条目（one-shot）。
+//   · **EngineRead**（`readGlobal`）：同步只读、不暂停；失败走 `code`。
+//   ★ 2026-12-10：旧的"本拍瞬时覆盖"（`Tick.patch` / `instrHookSetTickPatch`）**整条删除**
+//     （`REQ-01M9EBPVAG7P4F0CYE9ANNH5GY`）；唯一剩下的一次性重定向是 scriptlet 的私有单槽。
 //
 // ★ `read` 在 `render` 里也会被调？—— 最终形态的 `RenderCtx` **没有 `read`**（只有
 //   `draw/ui/config/game`）⇒ `read` 只服务 RunCtx / Tick 语境，绑 `in_callback_` 与否由实现定。
@@ -157,7 +158,7 @@ public:
                               const char** code) = 0;
     // ---- Edit · **当前帧 local**（持久写；⛔ 不登记恢复）----
     // 语义 = `tick.edit.local.set(index, value)`：写**这一拍**当前帧的 int local，立即生效、**不还原**。
-    // 与 `Tick.patch`（one-shot、下一拍恢复）是**两件事**（用户口径：⛔ 不给 `tick.patch` 加持久模式）。
+    // （旧的 `Tick.patch` one-shot 覆盖已于 2026-12-10 整条删除；本模块不再有"下一拍恢复"的账。）
     // ★ 窗口 = `instrHookProbe` 的 `on_hits`（"当前帧"只在那时存在）⇒ 窗口外 `not_hit`。
     // 失败 ⇒ false + `*code`：`not_wired` / `not_hit` / `bad_target` / `no_key`。
     // ★ 默认实现 = "没接线"（`not_wired`）：⛔ 不静默成功 —— 那会让插件以为写进去了。
@@ -230,9 +231,8 @@ public:
     virtual bool readLocal(const lift::InstrLocalView& view, lift::InstrLocalKind kind,
                            std::uint32_t index, std::uint32_t* out) = 0;
 
-    // ---- 脚本指令点订阅（`ctx.at` / `once` / `waitAny` / `Tick.patch`；**只 RunCtx**）----
-    // ★ `instrHookAddWhere` 是 `ctx.at` / `once` / `waitAny` 的注册口；`instrHookSetTickPatch` 是
-    //   `Tick.patch` 的 one-shot 覆盖；`instrHookRemove` 是 `ctx.off`。
+    // ---- 脚本指令点订阅（`ctx.at` / `once` / `waitAny`；**只 RunCtx**）----
+    // ★ `instrHookAddWhere` 是 `ctx.at` / `once` / `waitAny` 的注册口；`instrHookRemove` 是 `ctx.off`。
     //   实现 = `runtime/instr_hook.h`（唯一一份）；本接口只是语言无关的那层。
     virtual std::uint32_t instrHookAddWhere(const lift::InstrHookWhere& where, lift::InstrHookKind kind,
                                             const char** err) = 0;
@@ -244,16 +244,13 @@ public:
     // ★ 纯虚：唯一实现者 = `PluginHost`（⛔ 不给默认 false —— 那会让"没接索引"静默退化成名字匹配）。
     virtual bool scriptIndexReady() const = 0;
     virtual bool scriptIdOf(const std::string& name, std::uint32_t* id) const = 0;
-    virtual bool instrHookSetTickPatch(std::uint32_t handle, lift::InstrPatchKind kind,
-                                       std::uint32_t index, std::uint32_t value,
-                                       const char** err) = 0;
-    // ★ scriptlet（POC）：`Tick.scriptlet(ops)` 的宿主侧。窗口 / 归属与 `Tick.patch` 同一份
-    //   （只在 `on_hits` 里、只作用于本拍命中的条目）；失败 ⇒ false + `*err`（`bad_entry` /
-    //   `once_tick` / `bad_op` / `too_many_ops` / `no_slot` / `bad_target` …）。
+    // ★ scriptlet（POC）：`Tick.scriptlet(ops)` 的宿主侧。窗口 = 只在 `on_hits` 里、只作用于本拍
+    //   命中的条目；失败 ⇒ false + `*err`（`bad_entry` / `once_tick` / `bad_op` / `too_many_ops` /
+    //   `no_slot` / `bad_target` …）。
     virtual bool instrHookScriptlet(std::uint32_t handle, const std::vector<lift::ScriptletOp>& ops,
                                     const char** err) = 0;
     // ★ scriptlet 的**镜像**入口（`Tick.scriptletImage(bytes, opts?)`）：`bytes` 是**构建期已编码**
-    //   的指令流（不含尾条 jmp），宿主只做拷贝 + 可选 param + 尾条 + 入口 patch。与
+    //   的指令流（不含尾条 jmp），宿主只做拷贝 + 可选 param + 尾条 + 入口重定向。与
     //   `instrHookScriptlet` 共用 arena / active / 恢复；失败 ⇒ false + `*err`
     //   （`bad_entry` / `bad_bytes` / `bad_param` / `no_slot` / `bad_target` / `not_hit` / `once_tick`）。
     virtual bool instrHookScriptletImage(std::uint32_t handle, const std::uint8_t* bytes,

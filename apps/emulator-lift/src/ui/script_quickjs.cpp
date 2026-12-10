@@ -255,8 +255,9 @@ struct TickRef {
     std::string script;
     lift::InstrLocalView local;
     // ★ S2c-2 复审 F2：这个 Tick 是 `ctx.once` resolve 交出来的。一旦 `once` 命中，临时条目在
-    //   resolve 之后**立刻**撤（`runOnceResolve`）⇒ 覆盖没有落地的地方。`tick.patch` 必须据这位
-    //   回执 `once_tick`（⛔ 不退化成 `no_such_hook` —— 那是"句柄不存在"，会误导插件作者去查 id）。
+    //   resolve 之后**立刻**撤（`runOnceResolve`）⇒ 那些"只作用于本拍命中条目"的写面没有落地的
+    //   地方。`tick.scriptlet*` 必须据这位回执 `once_tick`（⛔ 不退化成 `no_such_hook` —— 那是
+    //   "句柄不存在"，会误导插件作者去查 id）。
     bool once = false;
 };
 
@@ -350,9 +351,9 @@ struct Impl {
     // ★ `ticks`：serial → 本入口内的 Tick 值（见 `TickRef`）。入口末尾 clear ⇒ stale。
     std::map<std::uint32_t, TickRef> ticks;
     std::uint32_t next_tick_serial = 1;
-    // ★ S2c-2：**当前正在跑的 handler 的订阅句柄**（`tick.patch` 的归属；0 = 不在 handler 里）。
-    //   为什么需要：一次派发只有一个 Tick 对象（全链共享），而 `tick.patch` 的 one-shot 标记落在
-    //   **条目**上 ⇒ 必须知道"这个 handler 是哪一条订阅"，否则链上第二个 handler 的 patch 会归到
+    // ★ S2c-2：**当前正在跑的 handler 的订阅句柄**（`tick.scriptlet*` 的归属；0 = 不在 handler 里）。
+    //   为什么需要：一次派发只有一个 Tick 对象（全链共享），而 `tick.scriptlet*` 的"本拍命中"判据
+    //   落在**条目**上 ⇒ 必须知道"这个 handler 是哪一条订阅"，否则链上第二个 handler 会归到
     //   `tick.id`（第一个订阅）身上。嵌套派发时与预算字段一起保存-恢复。
     std::uint32_t tick_writer = 0;
     // ★ 本实例的**主线程** id（施工图 R1）：probe 若不是在本线程上跑（音频 feeder / 别的执行流），
@@ -512,7 +513,7 @@ struct RunEntryScope {
     RunEntryScope& operator=(const RunEntryScope&) = delete;
 };
 
-// ★ tick handler 的写面只有 `Tick`（`tick.edit/input/patch`）：RunCtx 没有写面，所以这里不需要
+// ★ tick handler 的写面只有 `Tick`（`tick.edit` / `tick.input` / `tick.scriptlet*`）：RunCtx 没有写面，所以这里不需要
 //   额外的"tick 入口禁止写"开关。
 
 // ★ S2a/S2c：sink 的自由函数（`createImpl` 要用，所以前置声明；定义在 hook trampoline 段之后，
@@ -2152,14 +2153,13 @@ bool runSideAllowed(Impl* impl, lift::ui::PluginCallHost* host) {
 //   函数体在下面（`ctx` 的成员构造之后），顺序与 d.ts 的成员顺序一致。
 // ★ S2c-2：Tick 的写面（门 = `editAttached()` / `inputAttached()` + tick 未 stale）。
 JSValue jsTickEditGlobalSet(JSContext*, JSValueConst, int, JSValueConst*);
-// ★ 持久 local 写（`tick.edit.local.set`）：只当前帧、**不登记恢复**（与 `tick.patch` 相反）。
+// ★ 持久 local 写（`tick.edit.local.set`）：只当前帧、**不登记恢复**（没有任何"下一拍恢复"的账）。
 JSValue jsTickEditLocalSet(JSContext*, JSValueConst, int, JSValueConst*);
 JSValue jsTickInputClick(JSContext*, JSValueConst, int, JSValueConst*);
 JSValue jsTickInputMove(JSContext*, JSValueConst, int, JSValueConst*);
 JSValue jsTickInputDown(JSContext*, JSValueConst, int, JSValueConst*);
 JSValue jsTickInputUp(JSContext*, JSValueConst, int, JSValueConst*);
 JSValue jsTickInputStatus(JSContext*, JSValueConst, int, JSValueConst*);
-JSValue jsTickPatch(JSContext*, JSValueConst, int, JSValueConst*);
 JSValue jsCtxReadGlobalGet(JSContext*, JSValueConst, int, JSValueConst*);
 // ---- B 片：`ctx.patch.*`（ADV 日文反查索引；只 RunCtx）----
 JSValue jsCtxPatchLookup(JSContext*, JSValueConst, int, JSValueConst*);
@@ -3407,7 +3407,7 @@ TickRef* tickRefOf(JSContext* ctx, JSValueConst obj, Impl* impl);
 // ★ S2c-2：`Tick.edit.global.set` 的门 = `tickRefOf`（这一拍没 stale）+ `host->editAttached()`
 //   （**装配**，不含 `in_callback_`）。P0 起 Run 侧控制面
 //   （`fail` / `finish` / `quit` / `profile` / `config` / `once` / `at` / `task` / `delay`）走的是
-//   `in_run_entry`（tick 里**允许**），与写面正交 ⇒ 写只能走 `tick.edit` / `tick.input` / `tick.patch`。
+//   `in_run_entry`（tick 里**允许**），与写面正交 ⇒ 写只能走 `tick.edit` / `tick.input`。
 bool tickStaleError(JSContext* ctx, JSValueConst this_val, Impl* impl, const char* fn) {
     if (impl == nullptr || tickRefOf(ctx, this_val, impl) == nullptr) {
         JS_ThrowPlainError(ctx, "%s: 这个 Tick 已过期（stale_tick：Tick 只在产生它的那次入口内有效）",
@@ -3486,7 +3486,7 @@ JSValue jsTickEditGlobalSet(JSContext* ctx, JSValueConst this_val, int argc, JSV
 }
 
 // ★ `tick.edit.local.set(index, value)` —— 写**当前 tick 那一拍**当前帧的 int local：
-//   **持久、不还原、只当前帧**（与 `tick.patch` 的 one-shot 相反）。门 = stale Tick + 宿主来路；
+//   **持久、不还原、只当前帧**。门 = stale Tick + 宿主来路；
 //   `index` / `value` 是结构错 ⇒ TypeError；宿主侧失败 ⇒ 回执 `{accepted:false,applied:false,code}`
 //   （`not_hit` / `bad_target` / `no_key`，由 `instr_hook` 给词）。
 JSValue editLocalSetTrampoline(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
@@ -3975,15 +3975,16 @@ bool readAtWhere(JSContext* ctx, JSValueConst obj, lift::InstrHookWhere* out, st
 //
 // 语义：
 //   · 解析成功 ⇒ `where.script_id` 填上（`matchEntry` 之后只比整数）；
-//   · 索引**没建**（宿主没有 VFS 的纯夹具 / 根索引读不出）⇒ 保留 `script_id == 0`，走旧的
-//     按名字匹配（根读不出时宿主已打一行 `plugin-index: 不可用`，⛔ 不是静默）；
+//   · 索引**没建**（宿主没有 VFS 的纯夹具 / 根索引读不出）⇒ 保留 `script_id == kNoScriptId`，走
+//     旧的按名字匹配（根读不出时宿主已打一行 `plugin-index: 不可用`，⛔ 不是静默）；
 //   · 索引可用而名字**不在** ⇒ false + `why` ⇒ 调用方 TypeError（⛔ 不装一条永不命中的订阅）。
-//   ★ 解析结果是 0（根 id = `SYSTEM4.BIN`，合法）⇒ 仍留 0（`matchEntry` 按名字匹配，结果正确）。
+//   ★ 解析结果是 0（根 id = `SYSTEM4.BIN`，**合法**）⇒ 保留 0，照常按整数比较。
+//     ⛔ 不能用 0 当"未解析"的哨兵：门会把它当 name-only ⇒ 静默退化成慢路径。
 // =====================================================================================
 bool resolveWhereScript(lift::ui::PluginCallHost* host, lift::InstrHookWhere* where, std::string* why) {
-    if (where->script.empty() || where->script_id != 0) return true;
+    if (where->script.empty() || where->script_id != lift::kNoScriptId) return true;
     if (host == nullptr || !host->scriptIndexReady()) return true;
-    std::uint32_t id = 0;
+    std::uint32_t id = lift::kNoScriptId;
     if (!host->scriptIdOf(where->script, &id)) {
         if (why != nullptr) {
             *why = "脚本 \"" + where->script +
@@ -4028,7 +4029,7 @@ std::string describeAtWhere(const lift::InstrHookWhere& where) {
 //     `ctx.at` 只有三种点 / opcode 形态）；
 //     形状非法 / 空数组 ⇒ **TypeError**（⛔ 不返回一个永远不会 settle 的 Promise）；
 //   · 返回 `Promise<{ index, tick }>`：`index` = 第几条臂（注册序），`tick` = 命中那一拍的 Tick
-//     （与 `ctx.once` 的 Tick 同形；它的临时条目已结算 ⇒ `tick.patch` 回执 `once_tick`）；
+//     （与 `ctx.once` 的 Tick 同形；它的临时条目已结算 ⇒ `tick.scriptlet*` 回执 `once_tick`）；
 //   · **第一条命中胜出**（同一次派发里按注册序），其余臂的临时 hook **立刻撤掉**（不留 pending）；
 //   · `timeoutMs` **必填且 > 0**：到期 ⇒ **先 reject**（reason 列出全部 arms；让 `catch` 在泵里
 //     drain 到、可以 log），随后泵记 timeout 并在 drain 之后 **fail Run**（与 `once` 的失败截止
@@ -4242,98 +4243,6 @@ JSValue jsCtxOff(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValueCon
         return qjs::newBool(ctx, host->instrHookRemove(static_cast<std::uint32_t>(d))).take();
     } catch (...) {
         return JS_ThrowTypeError(ctx, "ctx.off: 宿主异常（C++ exception at script boundary）");
-    }
-}
-
-// `{localInt|globalInt|localPtrInt}` 三选一（`handle.patch` 与 `tick.patch` **同一份**解析）。
-// ★ `localPtrInt` = patch `local-ptr n` **指向**的 dword（按 int 语义写：ENC），⛔ 不是指针槽本身；
-//   `localInt` / `globalInt` 才是槽本身。
-int readPatchTargetArg(JSContext* ctx, JSValueConst value, lift::InstrPatchKind* kind,
-                       std::uint32_t* index, std::string* why) {
-    std::int32_t local_ptr_int = -1;
-    std::int32_t local_int = -1;
-    std::int32_t global_int = -1;
-    // ★ scriptlet：`{scriptArg:n}` = 第 n 个操作数（1..N）的裸 raw。POC 不把它放进 `plugin.d.ts`
-    //   的 `InstrHookTarget`（JS 面的正式入口是 `tick.scriptlet`），但解析器支持它（内部 / 夹具）。
-    std::int32_t script_arg = -1;
-    if (!readInt32(ctx, value, "localPtrInt", false, -1, &local_ptr_int, why) ||
-        !readInt32(ctx, value, "localInt", false, -1, &local_int, why) ||
-        !readInt32(ctx, value, "globalInt", false, -1, &global_int, why) ||
-        !readInt32(ctx, value, "scriptArg", false, -1, &script_arg, why)) {
-        return -1;
-    }
-    int targets = 0;
-    if (local_ptr_int >= 0) targets += 1;
-    if (local_int >= 0) targets += 1;
-    if (global_int >= 0) targets += 1;
-    if (script_arg >= 0) targets += 1;
-    if (targets == 1) {
-        if (local_ptr_int >= 0) {
-            *kind = lift::InstrPatchKind::LocalPtrInt;
-            *index = static_cast<std::uint32_t>(local_ptr_int);
-        } else if (local_int >= 0) {
-            *kind = lift::InstrPatchKind::LocalInt;
-            *index = static_cast<std::uint32_t>(local_int);
-        } else if (global_int >= 0) {
-            *kind = lift::InstrPatchKind::GlobalInt;
-            *index = static_cast<std::uint32_t>(global_int);
-        } else {
-            *kind = lift::InstrPatchKind::ScriptArg;
-            *index = static_cast<std::uint32_t>(script_arg);
-        }
-    }
-    return targets;
-}
-
-
-// `tick.patch(target, value)`：one-shot 覆盖（只作用于本拍命中的条目；回执同其它写面）。
-JSValue jsTickPatch(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
-    try {
-        Impl* impl = implOf(ctx);
-        TickRef* tick = impl != nullptr ? tickRefOf(ctx, this_val, impl) : nullptr;
-        if (tick == nullptr) {
-            return JS_ThrowPlainError(
-                ctx, "tick.patch: 这个 Tick 已过期（stale_tick：Tick 只在产生它的那次入口内有效）");
-        }
-        lift::ui::PluginCallHost* host = callHost(ctx);
-        if (host == nullptr) return JS_ThrowTypeError(ctx, "tick.patch: 不在插件上下文里（没有宿主来路）");
-        // ★ 归属：在 at handler 的同步调用期间 = **那条订阅**；链外（drain / once）回落到 Tick.id。
-        const std::uint32_t handle = impl->tick_writer != 0 ? impl->tick_writer : tick->handle;
-        if (argc < 1) return JS_ThrowTypeError(ctx, "tick.patch(target, value)");
-        std::string why;
-        lift::InstrPatchKind kind = lift::InstrPatchKind::LocalInt;
-        std::uint32_t index = 0;
-        const int targets = readPatchTargetArg(ctx, argv[0], &kind, &index, &why);
-        if (targets < 0) return JS_ThrowTypeError(ctx, "tick.patch: %s", why.c_str());
-        if (targets != 1) {
-            return JS_ThrowTypeError(ctx, "tick.patch: 要给 localPtrInt / localInt / globalInt 之一");
-        }
-        if (argc < 2) return JS_ThrowTypeError(ctx, "tick.patch(target, value)");
-        double value_d = 0.0;
-        if (!JS_IsNumber(argv[1]) || !qjs::toDouble(ctx, argv[1], &value_d) || !std::isfinite(value_d)) {
-            qjs::clearException(ctx);
-            return JS_ThrowTypeError(ctx, "tick.patch: value 必须是有限数字");
-        }
-        // ★ `once` 的 Tick **不允许** `tick.patch`（订阅在 resolve 时已经结算 ⇒ 覆盖无处落地）。
-        if (tick->once) {
-            Value out = makeReceiptObject(ctx, false, false, false, "once_tick", 0, 0);
-            if (out.isException()) {
-                qjs::clearException(ctx);
-                return JS_ThrowTypeError(ctx, "tick.patch: 回执对象写入失败");
-            }
-            return out.take();
-        }
-        const char* code = nullptr;
-        const bool ok = host->instrHookSetTickPatch(
-            handle, kind, index, static_cast<std::uint32_t>(static_cast<std::int32_t>(value_d)), &code);
-        Value out = makeReceiptObject(ctx, ok, false, ok, code, 0, 0);
-        if (out.isException()) {
-            qjs::clearException(ctx);
-            return JS_ThrowTypeError(ctx, "tick.patch: 回执对象写入失败");
-        }
-        return out.take();
-    } catch (...) {
-        return JS_ThrowTypeError(ctx, "tick.patch: 宿主异常（C++ exception at script boundary）");
     }
 }
 
@@ -4768,7 +4677,7 @@ JSValue jsTickLocalPtrDword(JSContext* ctx, JSValueConst this_val, int argc, JSV
 }
 
 /** 组一个 Tick（值表 + JS 对象）；失败 ⇒ false（调用方一行 error，不 fail Run）。
- *  `once` = 这个 Tick 由 `runOnceResolve` 造（`ctx.once` 的 resolve 值）⇒ `tick.patch` 回执
+ *  `once` = 这个 Tick 由 `runOnceResolve` 造（`ctx.once` 的 resolve 值）⇒ `tick.scriptlet*` 回执
  *  `once_tick`（S2c-2 复审 F2）。`ctx.at` 的 Tick 一律 `once=false`。 */
 bool makeTickObject(Impl& impl, const lift::InstrHit& hit, bool once, Value* out) {
     JSContext* ctx = impl.ctx;
@@ -4822,7 +4731,7 @@ bool makeTickObject(Impl& impl, const lift::InstrHit& hit, bool once, Value* out
     if (ok) ok = setFunction(ctx, local.raw(), "int", jsTickLocalInt, 1, nullptr);
     if (ok) ok = setFunction(ctx, local.raw(), "ptr", jsTickLocalPtr, 1, nullptr);
     if (ok) ok = setFunction(ctx, local.raw(), "ptrDword", jsTickLocalPtrDword, 1, nullptr);
-    // ---- S2c-2：写面（`edit` / `input` / `patch`）----
+    // ---- S2c-2：写面（`edit` / `input`；`patch` 已于 2026-12-10 删除）----
     //   `edit` / `input` 是 guest 写的**唯一**入口（RunCtx 没有）。★ 子对象也必须带 `__tick`：
     //   trampoline 的 `this_val` 是 `edit.global` / `edit.local` / `input` 本身（不是 tick 对象）。
     Value edit = makeEditApi(impl);
@@ -4849,7 +4758,6 @@ bool makeTickObject(Impl& impl, const lift::InstrHit& hit, bool once, Value* out
     if (ok) ok = defineReadOnly(ctx, obj.raw(), "local", std::move(local));
     if (ok) ok = defineReadOnly(ctx, obj.raw(), "edit", std::move(edit));
     if (ok) ok = defineReadOnly(ctx, obj.raw(), "input", std::move(input));
-    if (ok) ok = setFunction(ctx, obj.raw(), "patch", jsTickPatch, 2, nullptr);
     if (ok) ok = setFunction(ctx, obj.raw(), "scriptlet", jsTickScriptlet, 1, nullptr);
     if (ok) ok = setFunction(ctx, obj.raw(), "scriptletImage", jsTickScriptletImage, 2, nullptr);
     if (!ok) {
@@ -5338,7 +5246,7 @@ void runInstrHits(Impl& impl, const lift::InstrHit* hits, std::size_t n) {
                     const std::size_t sub_profile_index = sub->second.profile_index;
                     Value fn(impl.ctx, JS_DupValue(impl.ctx, sub->second.handler.raw()));
                     impl.chain_step = Impl::ChainStep{true, false};
-                    impl.tick_writer = handle;  // `tick.patch` 归到**这条订阅**
+                    impl.tick_writer = handle;  // `tick.scriptlet*` 归到**这条订阅**
                     JSValueConst argv[2] = {tick.raw(), next_fn.raw()};
                     js_called = true;
                     const std::string saved_active = impl.active_plugin;

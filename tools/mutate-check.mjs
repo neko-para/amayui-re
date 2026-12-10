@@ -4411,26 +4411,6 @@ const MUTATIONS = [
       '（`status` 恒报 ACTIVE）',
   },
 
-  // ── S0（插件运行时 v2）：`patch` 恢复的 **CAS**（缺陷 2）────────────────────────────────
-  //   ★ 代表这一类错：恢复又退回"无条件写回 `pending.raw`"。窗口 = 写入覆盖值 → 下一条脚本指令派发，
-  //     而那一整条指令里引擎自己 / 读点回调 / 另一条执行流都可能写同一个 dword ⇒ 无条件写回会把
-  //     别人的写**静默抹掉**（文档的"净变化 0"只在这个窗口没人写过时才成立）。
-  //   ★ 红点 = `instr-hook/patch-restore-cas` 三项正面撞它（地址值仍是别人的 / `restore_conflicts==1` /
-  //     `restores==0`）；`patch-restore-clean` 是反向对照（正常恢复不许被 CAS 拒）。
-  //   ★ 只为 `lift-instr-hook` 一个 target 重建（新加 CTest 条目时必填 `buildTarget`）。
-  {
-    file: 'apps/emulator-lift/src/host/instr_hook.cpp',
-    from: '    if (current == slot.written) {\n',
-    to: '    if (true) {  // 变异：CAS 退化成无条件写回（别人的写被静默抹掉）\n',
-    guard: 'ctest:instr-hook',
-    ctest: 'instr-hook',
-    buildDir: 'apps/emulator-lift/out',
-    buildTarget: 'lift-instr-hook',
-    what:
-      '`patch` 的恢复退回**无条件写回** raw（CAS 判据失效）⇒ 窗口里别人写的同地址被静默抹掉；' +
-      '`instr-hook/patch-restore-cas` 的地址值 / `restore_conflicts` / `restores` 三项红',
-  },
-
   // ── S1a（quickts E1）：`JS_EVAL_FLAG_TYPESCRIPT` 真的被读 ──────────────────────────────
   //   ★ 代表这一类错：flag 加了但没人读（`s->ts = false`）⇒ 所有 `.ts` 仍在第一个类型注解处报错。
   //     这是**静默无效**型失败：`lift-qjs` 照常编过、`.js` 行为一字不变，只有 `.ts` 全炸。
@@ -4448,45 +4428,6 @@ const MUTATIONS = [
     what:
       '`__JS_EvalInternal` 不读 `JS_EVAL_FLAG_TYPESCRIPT`（把 `s->ts` 钉成 false）⇒ `.ts` 全部在第一个' +
       '类型注解处报错；`quickts` 的 `ts-hello` / `ts-examples-compile` 当场红',
-  },
-
-  // ── S2a：指令点 → JS 的反向 sink（命中 id 的记录位置）──────────────────────────────────
-  //   ★ 代表这一类错：把"记命中 id"写在**循环体尾部**（或 `if (!e.patch) continue;` 之后）。
-  //     只读订阅（S2a 的全部订阅）没装 patch ⇒ 循环在 `continue` 走掉 ⇒ sink 永远收不到命中
-  //     —— 症状是"`handle.onTick` 装了但永不跑"，没有报错、`stats().hits` 照样涨。
-  //   ★ 红点 = `instr-hook/sink-hit-fields`（0 条 hit）；`plugin/point-hit` 也会红（同一机制）。
-  //   ★ 只为 `lift-instr-hook` 一个 target 重建。
-  {
-    file: 'apps/emulator-lift/src/host/instr_hook.cpp',
-    from:
-      '        if (want_sink) {\n' +
-      '            if (n_hits < 8) {\n' +
-      '                hit_ids[n_hits++] = e.id;\n' +
-      '            } else {\n' +
-      '                hit_overflow.push_back(e.id);\n' +
-      '            }\n' +
-      '        }\n' +
-      '        if (!e.cap_ints.empty() || !e.cap_ptrs.empty()) captureLocals(*cpu.mem, f, &e);\n' +
-      '        if (e.cap_ops != 0) captureOperands(*cpu.mem, f, &e);\n' +
-      '        if (!e.patch) continue;\n',
-    to:
-      '        if (!e.cap_ints.empty() || !e.cap_ptrs.empty()) captureLocals(*cpu.mem, f, &e);\n' +
-      '        if (e.cap_ops != 0) captureOperands(*cpu.mem, f, &e);\n' +
-      '        if (!e.patch) continue;\n' +
-      '        if (want_sink) {  // 变异：记命中 id 挪到 `if (!e.patch) continue;` 之后\n' +
-      '            if (n_hits < 8) {\n' +
-      '                hit_ids[n_hits++] = e.id;\n' +
-      '            } else {\n' +
-      '                hit_overflow.push_back(e.id);\n' +
-      '            }\n' +
-      '        }\n',
-    guard: 'ctest:instr-hook',
-    ctest: 'instr-hook',
-    buildDir: 'apps/emulator-lift/out',
-    buildTarget: 'lift-instr-hook',
-    what:
-      '把"记命中 id"挪到 `if (!e.patch) continue;` **之后** ⇒ 只读订阅（没装 patch）在 continue 走掉、' +
-      'sink 永远收不到命中；`instr-hook/sink-hit-fields`（0 条 hit）或 `plugin/point-hit` 红',
   },
 
   // ── S2a：每个 host→JS 入口都 drain（这里选 `runInstrHits`；S2c 起它取代 `runHookEntry`）──────
@@ -4542,29 +4483,6 @@ const MUTATIONS = [
   //     （在 S2c-2 的写面上这等于"改错一帧"）；`now` 快照本来就可以读，所以判据只能看 local。
   //   ★ 红点 = `plugin/tick-stale`（local.int 不抛 ⇒ staleOk=0）。
 
-  // ── S2c-1 复审 F1（S2）+ S2c-2b：patch 写成功之后 ⛔ 不许 `break`（同点后面的订阅会被饿死）──
-  //   ★ 代表这一类错：写完立刻 `break;` ⇒ 同一点后面的 `ctx.at` 既不 `hits += 1`、也进不了
-  //     `hit_ids` ⇒ handler 静默不跑。
-  //   ★ 红点 = `instr-hook/pending-same-addr`（同址两条 Sub 各写一次：guest 必须是后注册的 enc(9)；
-  //     break 之后停在第一条的 enc(7) ⇒ 当场红）。
-  {
-    file: 'apps/emulator-lift/src/host/instr_hook.cpp',
-    from:
-      '        (void)recordPending(e.id, addr, raw, written, &e);\n' +
-      '    }\n',
-    to:
-      '        (void)recordPending(e.id, addr, raw, written, &e);\n' +
-      '        break;  // 变异：写成功就 break（同点后面的订阅被饿死）\n' +
-      '    }\n',
-    guard: 'ctest:instr-hook',
-    ctest: 'instr-hook',
-    buildDir: 'apps/emulator-lift/out',
-    buildTarget: 'lift-instr-hook',
-    what:
-      'patch 写成功后 `break;`（立刻跳出遍历）⇒ 同点后面的 Sub 既不 `hits += 1` 也进不了 sink；' +
-      '`instr-hook/pending-same-addr` 红（guest 停在第一条的 enc(7)）',
-  },
-
   // ── S2c-1 复审 F4（S3）：「Tick 的有效期**含本入口 drain**」的常驻变异 ─────────────────────────
   //   ★ 代表这一类错：`impl.ticks.clear();` 被挪到 drain **之前** ⇒ handler 里排的 continuation /
   //     once 的 `.then` 在 drain 里读 `tick.local.*` 就 stale（用户可见：读不到本拍 local，
@@ -4589,73 +4507,31 @@ const MUTATIONS = [
       '（`instr-hook/add-ex-opcode` / `add-ex-opcode-gate` 连带红）',
   },
 
-  // ── S2c-2：`{opcode}` 的闸门恒 true ⇒ 没有订阅也每拍多付一次 `rd32(pc)` ─────────────────────────
-  //   ★ 代表这一类错：`if (st.has_opcode_entry)` 被短路成 `if (true)` ⇒ 全进程每一拍都读 pc
-  //     （`{script,pos}` 这条最热的路径白付一次 guest 读，且没有任何症状）。
-  //   ★ JS 面看不到这次读 ⇒ 红点在 C++ 的 `instr-hook/add-ex-opcode-gate`（`g_access` 正/负控制）。
+  // ── Phase 2b：快路径的**槽 opcode 掩码恒通过** ⇒ 错 opcode 也放行（白付 locals/key）────────────
+  //   ★ 2026-12-10 改写：Phase 2b 的读序变了（pc 在 locals/key **之前**读），旧的"闸门恒 true
+  //     ⇒ 每拍多读 pc"在 `g_access` 上看不见了（命中拍最后一次访存是 locals/key）。等价的一处是
+  //     **opcode 门的掩码判定**：`pass = opmaskTest(...)` 短路成 `pass = true` ⇒ 槽里有
+  //     `{script,opcode}` 时，任何 opcode 都放行 ⇒ 进 locals/key 与条目循环（`n_hits` 守卫兜得住
+  //     语义，所以**没有症状**，只有白付的 guest 读）。
+  //   ★ 红点 = `instr-hook/add-ex-opcode-gate` ② 的正控制（`kPosB` 上 opcode=Y 的**非命中**派发
+  //     应停在 `g_access == kPcB`；放行后会读到 locals/key ⇒ 断言红）。
   {
     file: 'apps/emulator-lift/src/host/instr_hook.cpp',
-    from: '    if (st.has_opcode_entry) f.opcode_ok = read32(*cpu.mem, f.pc, &f.opcode);\n',
-    to: '    if (true) f.opcode_ok = read32(*cpu.mem, f.pc, &f.opcode);  // 变异：闸门恒 true（每拍都读 pc）\n',
+    from: '            if (slot_has_opcode) pass = opmaskTest(b->opmask, opcode);\n',
+    to: '            if (slot_has_opcode) pass = true;  // 变异：槽 opcode 掩码恒通过（不判 opcode）\n',
     guard: 'ctest:instr-hook',
     ctest: 'instr-hook',
     buildDir: 'apps/emulator-lift/out',
     buildTarget: 'lift-instr-hook',
     what:
-      '把 `{opcode}` 的读闸门短路成 `if (true)`（没有 `{opcode}` 订阅也每拍读 pc）⇒ ' +
-      '`instr-hook/add-ex-opcode-gate` 的 `g_access.ea != kPcA` 负控制红（`add-ex-opcode` 连带红）',
+      '把快路径的槽 opcode 掩码判定短路成 `pass = true`（错 opcode 也放行、白付 locals/key）⇒ ' +
+      '`instr-hook/add-ex-opcode-gate` 的 `g_access.ea == kPcB` 正控制红',
   },
 
   // ── S2c-2（复审 F2）：`Tick` 的 `hits[0]` 必须判归属 ────────────────────────────────────────────
   //   ★ 代表这一类错：多 Impl 同活时 `makeTickObject` 仍用全局 `hits[0]` ⇒ 后注册实例的 `Tick.id`
   //     是**别人的**句柄（文档说"第一条订阅"，实际是"第一个注册者"；用户拿它 `off` 会撤错）。
   //   ★ 红点 = `plugin/at-tick-id-attribution`（B 实例的 `tick.id` 必须是 hB，修前 = hA）。
-
-  // ── S2c-2b：多槽 pending 的恢复必须遍历**所有**槽 ───────────────────────────────────────────
-  //   ★ 代表这一类错：`restorePendingLocked` 只结算第一槽（单槽思维）⇒ 同拍第二条订阅的覆盖
-  //     永远留在 guest 里（净变化 ≠ 0），而 `restores` / `restore_conflicts` 都不算出错。
-  //   ★ 红点 = `instr-hook/pending-multi-slot`（b 的地址在下一拍仍是 patch 值、b.restores = 0）。
-  {
-    file: 'apps/emulator-lift/src/host/instr_hook.cpp',
-    from: '    for (const PendingSlot& slot : slots) settleSlot(slot);\n',
-    to: '    if (!slots.empty()) settleSlot(slots.front());  // 变异：只恢复第一槽\n',
-    guard: 'ctest:instr-hook',
-    ctest: 'instr-hook',
-    buildDir: 'apps/emulator-lift/out',
-    buildTarget: 'lift-instr-hook',
-    what:
-      '`restorePendingLocked` 只结算**第一槽**（多槽退回单槽思维）⇒ 同拍第二条订阅的覆盖留在 guest 里；' +
-      '`instr-hook/pending-multi-slot` 红（`pending-slot-limit` / `pending-same-addr` 连带红）',
-  },
-
-  // ── S2c-2b：`tick.patch` 的写必须在 handler **之后** ──────────────────────────────────────────
-  //   ★ 代表这一类错：在 `instrHookSetTickPatch` 里就把值写进 guest ⇒ handler 读到的是**打了补丁**
-  //     的值（需求：patch 是"本条指令读之前"的覆盖，不是"handler 读之前"）。
-  //   ★ 红点 = `plugin/tick-patch-cas` 的 `patchPreLocal`（handler 里 patch 之后必须读到 7，修前 = 5）。
-  {
-    file: 'apps/emulator-lift/src/host/instr_hook.cpp',
-    from:
-      '    e->tick_patch = true;\n' +
-      '    e->tick_kind = kind;\n' +
-      '    e->tick_index = index;\n' +
-      '    e->tick_value = value;\n' +
-      '    e->tick_addr = addr;\n',
-    to:
-      '    e->tick_patch = true;\n' +
-      '    e->tick_kind = kind;\n' +
-      '    e->tick_index = index;\n' +
-      '    e->tick_value = value;\n' +
-      '    e->tick_addr = addr;\n' +
-      '    // 变异：在 handler 里就写（handler 会读到自己打的补丁）\n' +
-      '    (void)write32(*st.probe_mem, addr, encodeInt(value, st.probe_frame->key));\n',
-    guard: 'ctest:plugin-runtime',
-    ctest: 'plugin-runtime',
-    buildDir: 'apps/emulator-lift/out',
-    buildTarget: 'lift-plugin-runtime',
-    what:
-      '`tick.patch` 在 handler 里**立刻**写（不等 `on_hits` 返回）⇒ handler 读到打了补丁的值；' +
-      '`plugin/tick-patch-cas` 的 `patchPreLocal` 红（连带"该条指令读到 5"仍绿 ⇒ 红点可归因）',
-  },
 
   // ── S2c-2b：Tick 写面的 stale 门必须在**任何写之前** ──────────────────────────────────────────
   //   ★ 代表这一类错：`tick.edit` 不查 `tickRefOf`（先写后查 / ★ 忘了查）⇒ 捕获的旧 Tick 跨入口
@@ -4666,11 +4542,6 @@ const MUTATIONS = [
   //   ★ 代表这一类错：`{script, pos: undefined}` 静默退化成 `{script}` 整本脚本订阅 —— 每拍命中、
   //     每拍一个 Tick（成本面最大的形态），而且**没有任何症状**（用户以为自己装的是单点）。
   //   ★ 红点 = `plugin/at-where-null-field`（6 条非法形态必须全抛；`hook.list()` 不许新增条目）。
-
-  // ── S2c-2 复审 F2：`once` 的 Tick 调 `tick.patch` 必须回执 `once_tick` ──────────────────────────
-  //   ★ 代表这一类错：不判 `TickRef::once`，落到 runtime 时 once 的临时条目已撤 ⇒ 回执
-  //     `no_such_hook`（"句柄不存在"的误导读数；d.ts / 合同点名的是 `once_tick`）。
-  //   ★ 红点 = `plugin/tick-patch-once-tick`（`code === "once_tick"` 的那一位）。
 
   // ── S3：独立全局 `log` 的**安装**（插件装载路径）──────────────────────────────────────────────
   //   ★ 代表这一类错：忘了在 `makeQuickJsPlugin` 装 `globalThis.log`（或把它挪进 `createImpl`，

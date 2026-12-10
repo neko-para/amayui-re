@@ -2,10 +2,13 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cassert>
+#include <cstdio>
 #include <cstring>
 
 #include "core/engine_marker.h"   // 脚本身份（id → 名字）与位置公式的唯一来源
 #include "core/memory.h"
+#include "core/script_index.h"    // Phase 2b：命中物化的 `id → 名字`（启动索引，只读）
 #include "host/age_insn_profile.h"  // `--age-profile`：每条脚本指令的精确计数 / 间隔（缺省关）
 #include "host/value_codec.h"     // int 槽是 ENC/DEC 编码的
 #include "core/x86.h"
@@ -65,41 +68,25 @@ struct Entry {
     // ★ S0：归属（`PluginHost` 传本 Run 的序号）⇒ Run 收口能只撤自己那批（见 `instrHookReleaseOwner`）。
     std::uint64_t owner = 0;
     // ★ S2c：用途 + 形状（去重 / 链 / matching 各读自己那几位；见头文件的三种 kind）。
-    //   ⛔ 不能叫 `kind`：下面还有 **patch** 的 `InstrPatchKind kind`（历史命名，逐字保留）。
     InstrHookKind hook_kind = InstrHookKind::Sub;
     InstrHookForm form = InstrHookForm::Pos;
     std::string script;
     // ★ Phase 2a：登记期解析出来的脚本 id（`InstrHookWhere::script_id`）。
-    //   ★ 不变式（复审 F6）：**`script_id != 0` ⇒ `script` 非空**。`matchEntry` 的顺序是
-    //     "有 id 只比整数、否则非空名字才判身份"；若将来出现 `script_id != 0 && script == ""`
+    //   ★ 不变式（复审 F6）：**`script_id != kNoScriptId` ⇒ `script` 非空**。`matchEntry` 的顺序是
+    //     "有 id 只比整数、否则非空名字才判身份"；若将来出现 `script_id != kNoScriptId && script == ""`
     //     的写者，语义会从"不判身份"变成"必须 `f.id == script_id`"—— ⛔ 那是静默改语义。
-    //     `0` = 还没解析（首次命中时按名字解析并缓存；仅退路 / 旧夹具）。
-    std::uint32_t script_id = 0;
+    //     `kNoScriptId` = 还没解析（**只**在退路 / 旧夹具里出现；Phase 2b 的门会因此保守走慢路径）。
+    std::uint32_t script_id = kNoScriptId;
     std::uint32_t pos = 0;        // Pos（其余 form 保持 0 —— form 决定哪个字段有意义）
     std::uint32_t lo = 0;         // Range
     std::uint32_t hi = 0;         // Range
     std::uint32_t opcode = 0;     // Opcode
-    // ③ 改（缺省关：`at` 只装触发，⛔ 不写）
-    bool patch = false;
-    InstrPatchKind kind = InstrPatchKind::LocalPtrInt;
-    std::uint32_t index = 0;
-    std::uint32_t value = 0;
-    std::uint32_t max_hits = 0;
     // 读数
     std::uint64_t hits = 0;
-    std::uint64_t restores = 0;
-    std::uint64_t restore_conflicts = 0;  // ★ S0：CAS 判定"窗口里有人写过"的次数（不写回）
-    std::uint64_t skips = 0;
     std::uint32_t last_id = 0;
-    // ★ S2c-2：`Tick.patch` 的 one-shot（只在**本拍命中**时由 handler 设，probe 在 `on_hits`
-    //   返回之后应用并清位）。`tick_addr` 是注册时解析好的目标地址（handler 里解析、handler 里
-    //   读到的是"打补丁前"的值；真正写发生在 handler 之后）。
-    bool tick_patch = false;
-    InstrPatchKind tick_kind = InstrPatchKind::LocalInt;
-    std::uint32_t tick_index = 0;
-    std::uint32_t tick_value = 0;
-    std::uint32_t tick_addr = 0;
-    std::uint64_t hit_serial = 0;  // == `State::probe_serial` ⇒ 本拍命中
+    // ★ S2c-2：本拍命中的序号（`instrHookScriptlet` 的 `not_hit` 判据用；与 `State::probe_serial`
+    //   相等 ⇒ "这条 entry 本拍命中"）。
+    std::uint64_t hit_serial = 0;
     // ② 读（采样清单 + 最近一次读数）
     std::vector<std::uint32_t> cap_ints;
     std::vector<std::uint32_t> cap_ptrs;
@@ -112,18 +99,118 @@ struct Entry {
     std::uint32_t last_ops_ok = 0;
 };
 
-// ★ S2c-2：pending 从"单槽"变成"多槽 + 同址合并"。
-//   为什么必须多槽：一条链上两个 handler 各 `tick.patch` 一个不同 local，或持久 patch 与
-//   `tick.patch` 同时存在 —— 单槽会把前一次的待恢复**提前写回**（静默丢一次覆盖）。
-//   同址合并的语义：**保留最初 raw**（窗口内多次改同一地址 ⇒ 恢复回最初的 raw），`written` 更新为
-//   最后一次写入的编码值（CAS 比的就是它）。`entry_id` 归属 = **第一个开窗的条目**（保留 raw 的那条）：
-//   ⇒ `instrHookRemove(handle)` / `instrHookSetPatch(handle,false)` 只结算"自己开的窗"；
-//     别的条目对同一地址的后继写由第一个开窗者统一结算（一个窗口只有一个 owner，账才不重复）。
-struct PendingSlot {
-    std::uint32_t entry_id = 0;  // 第一个开窗的条目（raw 的归属；`restores` 记在它账上）
-    std::uint32_t addr = 0;
-    std::uint32_t raw = 0;      // 窗口**最初**的 4 字节（恢复目标）
-    std::uint32_t written = 0;  // 我**最后一次**写进去的编码值（恢复前比对它 = CAS）
+// =====================================================================================
+// ★ 2026-12-10 Phase 2b（设计 §3.2–§3.4 / §4）：**O(1) BIN/opcode 门**
+//
+// 目的 = 把"每条脚本指令先采 10 格再逐条 matchEntry"换成"先采 3 格 → 查这本 BIN 有没有人在等
+// → 有才继续采"。门必须**精确**：`pass ⟺ 这一拍至少一条 Entry 会命中`（在 id/pos/opcode 可读的
+// 前提下）—— 点集 / 临时 range / opcode 掩码 / `any_pos` 四者取或，再与全局 `{opcode}` 取或。
+//
+// ★ **并发 = L0 单线程**（设计 §7.2）：`lift_instr_hook` 在 `cpu.audio_feeder` 早退 ⇒ probe 与
+//   注册点都在主线程 ⇒ 门**没有**原子 / 锁 / seqlock（⛔ 不要加）。
+// ★ 编辑点（`AddEx` / `Remove` / `ReleaseOwner` / `Clear`）整表 `rebuildGate`：用户 2026-12-10
+//   第二版裁决"编辑部分可以接受做额外工作"，优化只压在**未命中路径**上。
+// =====================================================================================
+
+constexpr std::uint32_t kOpmaskWords = 32;  // 1024 位（128 B / 槽）；`where.opcode` 是 32 位，
+                                            // 引擎派发表是 1024 槽 ⇒ ⛔ 不许截到 256 位（静默永不命中）
+constexpr std::uint32_t kOpmaskBits = kOpmaskWords * 32u;
+constexpr std::uint32_t kGateProbeLimit = 3;  // 开放寻址的探测上限（load ≤ 0.5 ⇒ 正常 ≤2 步）
+
+/** 一条 `{script,pos}` 订阅（`ctx.at` 的 pos 形；`once` 的区间不进这里）。 */
+struct GatePoint {
+    std::uint32_t pos = 0;
+    std::uint32_t entry_id = 0;  // 诊断 / 将来按条目撤销（门判定只比 pos）
+};
+/** 一条 `once` / `waitAny` 的 `{script,lo,hi}` 臂（**临时侧**；命中即撤）。 */
+struct GateTempRange {
+    std::uint32_t lo = 0;
+    std::uint32_t hi = 0;
+    std::uint32_t entry_id = 0;
+};
+
+/** 一个 BIN 的门槽（只为"有订阅的 script_id"建）。 */
+struct BinSlot {
+    std::uint32_t script_id = kNoScriptId;  // 诊断（哈希冲突时二次确认）
+    bool any_pos = false;                   // 有"既无 pos 也无 opcode"的条目（只有 `InstrHookForm::Script`）
+    bool has_opcode = false;                // `opmask` 非全 0 的便宜判据（= 有 `{script,opcode}`）
+    std::uint32_t opmask[kOpmaskWords] = {};
+    std::vector<GatePoint> points;      // 按 pos 升序；**n_bin < 10**（典型 1–3）
+    std::vector<GateTempRange> ranges;  // 按 lo 升序；只给 `once` / `waitAny`，典型 0–1 条
+};
+
+/** 整张门（只在主线程读写；rebuild 时整表重填）。 */
+struct InstrGate {
+    // ★ **唯一退路**：name-only 条目（`script_id == kNoScriptId`）/ `opcode ≥ 1024` 放不下 /
+    //   哈希探测超上限 ⇒ true ⇒ probe 走 `probeSlowPath`（旧全量 probe，名字匹配，慢但正确）。
+    bool index_untrusted = false;
+    std::uint32_t n_slots = 0;
+    std::uint32_t hash_mask = 0;        // = hash_.size() - 1（2 的幂 - 1）
+    std::vector<BinSlot> slots;         // 大小 = n_slots（首次出现顺序）
+    std::vector<std::uint32_t> hash_;   // 开放寻址：0 = 空，否则 `slot + 1`
+    bool global_has_opcode = false;     // 有 `{opcode}`（**无 script**）
+    std::uint32_t opmask_global[kOpmaskWords] = {};
+};
+
+bool opmaskTest(const std::uint32_t* mask, std::uint32_t bit) {
+    // ★ 边界防御（复审 C · F1）：注册期 `{opcode} >= 1024` 已让 `gate.index_untrusted`（保守退路），
+    //   但运行期 `rd32(pc)` 可能读到任意 32 位值（脚本体不是可信数据）⇒ 这里再夹一道，
+    //   ⛔ 不许用越界下标读掩码。合法 opcode（< 1024）的匹配行为一字不变。
+    if (bit >= kOpmaskWords * 32u) return false;
+    return ((mask[bit >> 5u] >> (bit & 31u)) & 1u) != 0;
+}
+
+void opmaskSet(std::uint32_t* mask, std::uint32_t bit) {
+    mask[bit >> 5u] |= (1u << (bit & 31u));
+}
+
+/** 探测超上限的**一次性** stderr（⛔ 不静默漏命中；也不逐拍刷）。 */
+void warnGateProbeOnce() {
+    static bool warned = false;
+    if (warned) return;
+    warned = true;
+    std::fprintf(stderr,
+                 "[instr-gate] 哈希探测超过 %u 步（建表逻辑异常）⇒ 这一次查表按 miss 处理\n",
+                 static_cast<unsigned>(kGateProbeLimit));
+    std::fflush(stderr);
+}
+
+/**
+ * 热路径唯一一次查表：`h = id * 2654435761u & mask`，最多 `kGateProbeLimit` 次线性探测。
+ * 空桶 / 探测超限 ⇒ -1。★ 超限不该发生（rebuild 会把触发它的表标成 `index_untrusted`）；
+ * 真发生了也⛔ 不静默 —— 打一次 stderr。
+ */
+int gateSlotOf(const InstrGate& g, std::uint32_t id) {
+    if (g.n_slots == 0 || g.hash_.empty()) return -1;
+    std::uint32_t h = (id * 2654435761u) & g.hash_mask;
+    for (std::uint32_t probe = 0; probe < kGateProbeLimit; ++probe, h = (h + 1u) & g.hash_mask) {
+        const std::uint32_t e = g.hash_[h];
+        if (e == 0) return -1;  // 空桶 ⇒ 没有订阅
+        if (g.slots[e - 1u].script_id == id) return static_cast<int>(e - 1u);
+    }
+    warnGateProbeOnce();
+    return -1;
+}
+
+/** 建表期用：按 `script_id` 找已分配的槽（O(n_slots)，n<10；⛔ 不进热路径）。 */
+int gateSlotOfBuild(const InstrGate& g, std::uint32_t id) {
+    for (std::uint32_t i = 0; i < g.n_slots; ++i) {
+        if (g.slots[i].script_id == id) return static_cast<int>(i);
+    }
+    return -1;
+}
+
+// ★ 2026-12-10（§13.3.3）：scriptlet 的**唯一**一次重定向。单槽、私有、只写入口 `0x8C jmp` 的
+//   `pc+8`（raw 操作数）、只活一拍。为什么必须保留（⛔ 不是通用 patch 的残党）：
+//   payload 必须在 guest VM 里用当前帧执行 ⇒ 唯一入口是让 PC 进 arena 槽；而入口 raw 必须在
+//   **下一条脚本指令派发前**改回原值（不改回 = 每次走到那个 jmp 都重新进 arena，无限重入）。
+//   payload 的白名单 4 种 op 写不了脚本体 ⇒ 没法让它自己恢复。
+//   ⛔ 没有通用目标（local / global / 任意操作数）、没有多槽、没有同址合并、没有每 entry 账。
+struct ScriptletRedirect {
+    bool armed = false;
+    std::uint32_t addr = 0;     // = 入口 jmp 的 `pc + 8`（raw 操作数）
+    std::uint32_t raw = 0;      // 入口原 raw（恢复目标）
+    std::uint32_t written = 0;  // 我写进去的 delta（恢复前比对它 = CAS）
 };
 
 // ★ scriptlet（POC）：一层正在执行的 scratch。`frame_cur` = 创建它的**帧序号**（`engine+0x5D880`）：
@@ -138,8 +225,14 @@ struct ScriptletActive {
 
 struct State {
     std::vector<Entry> entries;
-    std::vector<PendingSlot> pendings;  // ★ S2c-2：多槽（上限 `kMaxPatchSlots`）
-    // 最近一次 probe 用到的 guest 内存（`clear()` / `remove()` 在没有 X86 时也能把未还原的写恢复）。
+    // ★ 2026-12-10（§13.3.3）：scriptlet 的单槽入口重定向（唯一剩下的一次性 guest 写）。
+    ScriptletRedirect redirect;
+    // ★ Phase 2b（§3.2–§3.4）：O(1) 门。**只在主线程读写**（L0；见门注释），无原子 / 无锁。
+    InstrGate gate;
+    // ★ Phase 2b（§3.1 / §6.2）：启动期脚本索引（**非拥有**；`instrHookSetScriptIndex` 赋值，
+    //   `PluginHost` 析构时按指针比对清）。只在命中物化时 `nameOf(id)`（0 次 guest 读）。
+    const ScriptIndex* script_index = nullptr;
+    // 最近一次 probe 用到的 guest 内存（`clear()` / `remove()` 在没有 X86 时也能把重定向恢复）。
     GuestMemory* mem = nullptr;
     std::uint32_t next_id = 1;
     // ★ S2a：反向 sink（runtime → ui）。**不拥有** `user`；分发与通知都在本文件的锁外口径上
@@ -154,9 +247,9 @@ struct State {
     bool has_opcode_entry = false;
     // ★ Phase 1：表里有没有 `wants_dispatch=true` 的 sink（`on_dispatch` 的每拍闸门）。
     bool has_dispatch_sink = false;
-    // ★ S2c-2：`on_hits` 正在跑（`tick.patch` 的 one-shot 注册门）+ 本拍的序号与现场。
-    //   `probe_serial` 每拍 +1；`hit_serial == probe_serial` ⇒ "这条 entry 本次命中"。
-    //   `probe_frame` / `probe_mem` 只在 `on_hits` 期间非空（`instrHookSetTickPatch` 用它解析地址）。
+    // ★ S2c-2 / scriptlet：`on_hits` 正在跑（`tick.edit.local` / `tick.scriptlet*` 的窗口）+
+    //   本拍的序号与现场。`probe_serial` 每拍 +1；`hit_serial == probe_serial` ⇒ "这条 entry 本次命中"。
+    //   `probe_frame` / `probe_mem` 只在 `on_hits` 期间非空。
     bool dispatching = false;
     std::uint64_t probe_serial = 0;
     Frame* probe_frame = nullptr;
@@ -198,15 +291,6 @@ void putLe32(std::uint8_t* out, std::uint32_t value) {
     out[3] = static_cast<std::uint8_t>((value >> 24) & 0xFFu);
 }
 
-// ★ S0（缺陷 2）：恢复 = **CAS**，不是无条件写回。
-//   为什么必须比对：窗口 = "写入覆盖值" → "下一条脚本指令派发前"。那一段时间里**整条指令**都在跑
-//   （shim / 读点 / 另一个 Run 回调 / 音频 feeder 都可能写同一个 dword）。无条件写回 `raw` 会把
-//   别人的写**静默抹掉**（文档里的"净变化 0"只在这个窗口没人写过时才成立）。
-//   判据：`当前值 == slot.written`（我最后一次写进去的编码值）⇒ 写回 `raw` 并计 `restores`；
-//   否则**不写**、计 `restore_conflicts`（别人的写赢）。
-//   读不到（未提交）⇒ 既不写也不计数：那不是"有人写过"，是"这个地址现在不可读"（与旧口径一致）。
-// ★ S2c-2：**多槽**逐条独立结算（每条各自 CAS），然后清空。`owner_entry == nullptr`（条目已被摘）
-//   仍然结算写回，只是没有账可记 —— ⛔ 不许把一次待恢复的写留在 guest 里。
 Entry* findEntry(std::uint32_t handle) {
     for (Entry& e : state().entries) {
         if (e.id == handle) return &e;
@@ -214,71 +298,34 @@ Entry* findEntry(std::uint32_t handle) {
     return nullptr;
 }
 
-// 结算**一条**槽（CAS）。调用方负责把它从 `State::pendings` 里去掉（⛔ 不在遍历里 erase）。
-void settleSlot(const PendingSlot& slot) {
-    State& st = state();
-    if (st.mem == nullptr) return;
-    Entry* owner_entry = findEntry(slot.entry_id);
-    std::uint32_t current = 0;
-    if (!read32(*st.mem, slot.addr, &current)) return;
-    if (current == slot.written) {
-        if (write32(*st.mem, slot.addr, slot.raw) && owner_entry != nullptr) owner_entry->restores += 1;
-    } else if (owner_entry != nullptr) {
-        owner_entry->restore_conflicts += 1;
-    }
-}
-
-void restorePendingLocked() {
-    State& st = state();
-    if (st.pendings.empty()) return;
-    // 先 swap 出来：`settleSlot` 会查 entries，但不会碰 pendings（⛔ 不在遍历里 erase）。
-    std::vector<PendingSlot> slots;
-    slots.swap(st.pendings);
-    for (const PendingSlot& slot : slots) settleSlot(slot);
-}
-
-/** 只结算 `handle` 开的槽（`instrHookRemove` / `instrHookSetPatch(false)`）。别的条目一个字节都不动。 */
-void restorePendingForEntry(std::uint32_t handle) {
-    State& st = state();
-    std::vector<PendingSlot> keep;
-    keep.reserve(st.pendings.size());
-    for (const PendingSlot& slot : st.pendings) {
-        if (slot.entry_id == handle) {
-            settleSlot(slot);
-        } else {
-            keep.push_back(slot);
-        }
-    }
-    st.pendings.swap(keep);
-}
+// ---------------------------------------------------------------------------------------
+// scriptlet（POC）：arena / active 栈 / 单槽入口重定向
+// ---------------------------------------------------------------------------------------
 
 /**
- * 登记一次写（同址合并 + 槽上限）。`entry` 非空 ⇒ 超限时记它的 `skips`。
- * 返回 false = 槽已满（调用方**还没有**写 guest ⇒ 直接跳过本次写）。
- * ★ 同址：保留最初 `raw` 与最初 `entry_id`，只更新 `written`（最后一次写的编码值）。
+ * 收回 scriptlet 的入口重定向（幂等）。判据 = **CAS**：`当前值 == written`（我写进去的 delta）才写回
+ * 入口原 raw。
+ * 为什么必须比对：窗口 = "写入 delta" → "下一条脚本指令派发前"。那一段时间里**整条指令**都在跑
+ * （shim / 读点 / 另一个 Run 回调都可能碰脚本体）。无条件写回 `raw` 会把别人的写静默抹掉；
+ * 反过来若别人已经把它改成别的值，我写的 delta 已经不在那里（入口不再指向我的 arena 槽）⇒
+ * 不改不欠 —— 也不存在"无限重入"（那条只在我写的 delta 还活着时才可能）。
+ * 读不到（未提交）⇒ 不写：那不是"有人写过"，是"这个地址现在不可读"。
  */
-bool recordPending(std::uint32_t entry_id, std::uint32_t addr, std::uint32_t raw, std::uint32_t written,
-                   Entry* entry) {
+void restoreRedirect() {
     State& st = state();
-    for (PendingSlot& slot : st.pendings) {
-        if (slot.addr != addr) continue;
-        slot.written = written;
-        return true;
-    }
-    if (st.pendings.size() >= kMaxPatchSlots) {
-        if (entry != nullptr) entry->skips += 1;
-        return false;
-    }
-    st.pendings.push_back(PendingSlot{entry_id, addr, raw, written});
-    return true;
+    if (!st.redirect.armed) return;
+    st.redirect.armed = false;
+    if (st.mem == nullptr) return;
+    std::uint32_t current = 0;
+    if (!read32(*st.mem, st.redirect.addr, &current) || current != st.redirect.written) return;
+    (void)write32(*st.mem, st.redirect.addr, st.redirect.raw);
 }
 
-// ---------------------------------------------------------------------------------------
-// scriptlet（POC）：arena / active 栈
-// ---------------------------------------------------------------------------------------
-
-/** 释放**全部** active 槽（幂等；不清内存 —— 槽里的字节再也不执行）。 */
-void scriptletReleaseAll() { state().scriptlets.clear(); }
+/** 释放**全部** active 槽（幂等；不清内存 —— 槽里的字节再也不执行）。★ 顺带收回入口重定向。 */
+void scriptletReleaseAll() {
+    restoreRedirect();
+    state().scriptlets.clear();
+}
 
 /**
  * 派发前的 active 栈结算（★ 在**匹配插件之前**调）。
@@ -356,17 +403,24 @@ bool scriptletEntryRaw(GuestMemory& mem, const Frame& f, std::uint32_t* resume_r
 /**
  * 两个 scriptlet 入口**共用**的安装尾段（⛔ 不要各写一套执行器）：
  * 分配 arena 槽 → 写 payload（**含**尾条 `jmp resume_raw`）→ 可选写 param（裸 u32）→
- * 用 one-shot patch 把入口 jmp 的 raw 改成 slot delta → 压 active。
+ * **武装**单槽入口重定向（`ScriptletRedirect`：`pc+8` ← slot delta，probe 在 handler 之后应用）
+ * → 压 active。
  *
  * `payload` / `len` = 完整字节流（调用方已把尾条接在最后）；`len ≤ kScriptletSlotBytes`。
  * `param == nullptr` 或 `present == false` ⇒ 不写 param（ops 入口就是这样）。
- * 失败 ⇒ false + 静态字面量（`no_slot` / `bad_entry` / `bad_target` / 以及
- * `instrHookSetTickPatch` 的词表：`not_hit` / `once_tick` / `bad_target` / `too_many_slots`）。
+ * `resume_raw` = 入口原 raw（由调用方经 `scriptletEntryRaw` 读好并校验）。
+ * 失败 ⇒ false + 静态字面量（`no_slot` / `bad_entry` / `bad_target`）。
  * ★ 分配先于写：`no_slot` / `bad_entry` 时 payload 一个字节都没写；槽没压进 active ⇒ 立刻可复用。
+ * ★ **单槽语义**：`redirect.armed` 为真 ⇒ 本窗口**已经**有一次重定向在等应用（同一次 `on_hits`
+ *   里的第二次 install）。单槽只能指向一段 payload ⇒ 后到的这次**拒绝**（`no_slot`，零副作用：
+ *   不占槽、不写 payload、不压 active）。理由：接受它会静默丢掉第一次（它的 payload 再也不会被
+ *   跳到），而回执 `applied=true` 就成了假读数 —— 本仓不接受静默失效。设计只给单槽，没有
+ *   `too_many_slots`，所以复用已有的 `no_slot`（"没有可用的执行槽"）。
  */
-bool scriptletInstall(State& st, std::uint32_t handle, const Frame& f, GuestMemory& mem,
+bool scriptletInstall(State& st, const Frame& f, GuestMemory& mem, std::uint32_t resume_raw,
                       const std::uint8_t* payload, std::size_t len,
                       const ScriptletImageParam* param, const char** err) {
+    if (st.redirect.armed) return failWith(err, "no_slot");
     std::uint32_t slot = 0;
     if (!scriptletAllocate(mem, &slot)) return failWith(err, "no_slot");
     // 入口 raw = (slot − body) >>> 2 —— body 必须可换算、slot 必须 4 字节对齐且在其后。
@@ -378,8 +432,8 @@ bool scriptletInstall(State& st, std::uint32_t handle, const Frame& f, GuestMemo
         //   偏移 / 长度已由调用方按 `bytes.length` 校验；这里只兜"槽不可写"（正常不可能）。
         if (!write32(mem, slot + param->offset, param->value)) return failWith(err, "bad_target");
     }
-    // 用现有 one-shot patch 把入口 jmp 的 raw 改成 delta（probe 在 handler 之后应用）。
-    if (!instrHookSetTickPatch(handle, InstrPatchKind::ScriptArg, 1u, delta, err)) return false;
+    // ★ 武装（⛔ 不在这里写 guest）：probe 在 `on_hits` **之后**应用，下一拍派发前恢复。
+    st.redirect = ScriptletRedirect{true, f.pc + 8u, resume_raw, delta};
     st.scriptlets.push_back(
         ScriptletActive{slot, slot, slot + static_cast<std::uint32_t>(len), f.cur});
     if (err != nullptr) *err = nullptr;
@@ -442,9 +496,12 @@ bool frameName(X86& cpu, Frame* f) {
 /**
  * ★ S2c：一条 Entry 是否命中这一拍。`f` **非 const**：名字缓存要写回 `Frame`。
  * ① form 的**零读**判据先走；② `{opcode}` 才判 opcode（读不到 ⇒ 不命中，⛔ 不编 0）；
- * ③ 身份：`script_id != 0` ⇒ **只比整数**（Phase 2a 起登记期就解析好）；`script_id == 0` 且
- *   `script` 非空 ⇒ 旧的按名字解析（C++ 夹具 / 没有索引的纯测试；根 id 0 也走这条，结果仍正确）。
- * ★ 四种 form 在 S2c-1 一次写全（纯判定、零额外成本，C++ 用例直接驱动）；**JS 面只放开 Pos**。
+ * ③ 身份：`script_id != kNoScriptId` ⇒ **只比整数**（Phase 2a 起登记期就解析好；`0` 是合法根 id）；
+ *   `script_id == kNoScriptId` 且 `script` 非空 ⇒ 旧的按名字解析（只可能出现在
+ *   `gate.index_untrusted` 的慢路径 —— 快路径的条目都有 id）。
+ * ★ 四种 form 在 S2c-1 一次写全（纯判定、零额外成本，C++ 用例直接驱动）；**JS 面只放开点 / opcode**。
+ * ★ ⛔ 本函数**不写** `e.script_id`（没有"首次命中缓存 id"）：门是按 id 建的，probe 里改 id 会让
+ *   门 / 条目分叉（旧实现靠写回省一次名字解析，Phase 2b 起只保留 `Frame` 级缓存）。
  */
 bool matchEntry(X86& cpu, Frame& f, const Entry& e) {
     switch (e.form) {
@@ -463,7 +520,7 @@ bool matchEntry(X86& cpu, Frame& f, const Entry& e) {
         if (!f.opcode_ok) return false;
         if (f.opcode != e.opcode) return false;
     }
-    if (e.script_id != 0) {
+    if (e.script_id != kNoScriptId) {
         if (e.script_id != f.id) return false;
     } else if (!e.script.empty()) {
         if (!frameName(cpu, &f)) return false;
@@ -493,49 +550,145 @@ void recomputeGates() {
     st.has_dispatch_sink = dispatch;
 }
 
-bool targetAddressIn(GuestMemory& mem, const Frame& f, InstrPatchKind kind, std::uint32_t index,
-                     std::uint32_t* addr) {
-    switch (kind) {
-        // ★ `LocalPtrInt`：读 `local-ptr index` 的槽值（指针），patch 它**指向**的 dword（⛔ 不是槽本身）。
-        case InstrPatchKind::LocalPtrInt: {
-            if (index >= f.ptr_count) return false;
-            std::uint32_t p = 0;
-            if (!read32(mem, f.ptr_base + 4 * index, &p) || p == 0) return false;
-            *addr = p;
-            return true;
+/**
+ * ★ Phase 2b（设计 §3.4 / §7.1）：**整表重建门**。
+ * 调用点 = `instrHookAddEx` 尾部 / `instrHookRemove`（表改完、`notifyReleased` 之前）/
+ * `instrHookReleaseOwner`（erase 之后、notify 之前）/ `instrHookClear`（clear 之后）。
+ * ⛔ `instrHookAddSink` / `instrHookRemoveSink` 不碰门（sink 不参与匹配）。
+ *
+ * 顺序与落位（⛔ 不增量、不保留旧值）：
+ *   1. 清 `slots` / `hash_` / 全局掩码；按 Entry **首次出现顺序**给每个不同的 script_id 分配槽；
+ *   2. `hash_` 容量 = 下一个 ≥ `2·n_slots` 的 2 的幂（n_slots = 0 ⇒ 两张表都空）；
+ *   3. 每条 Entry 按 form 落位：`{opcode}` → 全局掩码；`{script,opcode}` → 槽掩码；
+ *      `{script,pos}` → `points`；`{script,lo,hi}` → `ranges`；`{script}` → `any_pos`；
+ *   4. 每槽 `points` 按 pos、`ranges` 按 lo 排序；⛔ 不做区间合并 / `kMaxIntervals` / `pos_always`。
+ *
+ * **保守退路**（⛔ 不许静默漏命中）：name-only（`script_id == kNoScriptId`）/
+ * `opcode ≥ 1024`（1024 位放不下）/ 哈希插入探测超上限 ⇒ `gate.index_untrusted = true`。
+ */
+void rebuildGate() {
+    State& st = state();
+    InstrGate& g = st.gate;
+    g.index_untrusted = false;
+    g.global_has_opcode = false;
+    std::memset(g.opmask_global, 0, sizeof g.opmask_global);
+    g.slots.clear();
+    g.hash_.clear();
+    g.n_slots = 0;
+    g.hash_mask = 0;
+
+    // ---- ① 分配槽（Entry 首次出现顺序）----
+    for (const Entry& e : st.entries) {
+        if (e.script.empty()) continue;  // 只有 `{opcode}`（无 script）会走到这里；没有槽
+        if (e.script_id == kNoScriptId) {
+            g.index_untrusted = true;  // name-only：门无法按 id 建 ⇒ 整条 run 走慢路径
+            continue;
         }
-        case InstrPatchKind::LocalInt: {
-            if (index >= f.int_count) return false;
-            *addr = f.int_base + 4 * index;
-            return true;
-        }
-        case InstrPatchKind::GlobalInt: {
-            std::uint32_t base = 0;
-            std::uint32_t count = 0;
-            if (!read32(mem, f.engine + kGlobalIntBase, &base) || base == 0) return false;
-            if (!read32(mem, f.engine + kGlobalIntCount, &count)) return false;
-            // ★ S2c-2 复审 F7：`count` 是**槽数**，合法 id = 0..count-1 ⇒ 判 `>=`（与 LocalInt /
-            //   LocalPtrInt 同口径）。修前是 `>`：`{globalInt: count}` 通过校验，随后写到池外一格。
-            if (index >= count) return false;
-            *addr = base + 4 * index;
-            return true;
-        }
-        case InstrPatchKind::ScriptArg: {
-            // ★ scriptlet：`index` = 操作数序号 **1..N**（第 1 个 raw 在 `PC+8`、type 在 `PC+4`）。
-            //   只接受 type 0（立即值）—— 其余 type 的 raw 不是"值"（3/9 是池下标，0xC 是指针槽）。
-            if (index == 0 || index > 63) return false;
-            const std::uint32_t type_ea = f.pc + 8 * index - 4;
-            std::uint32_t type = 0;
-            if (!read32(mem, type_ea, &type) || type != 0) return false;
-            *addr = f.pc + 8 * index;
-            return true;
+        if (gateSlotOfBuild(g, e.script_id) < 0) {
+            BinSlot slot;
+            slot.script_id = e.script_id;
+            g.slots.push_back(std::move(slot));
+            g.n_slots = static_cast<std::uint32_t>(g.slots.size());
         }
     }
-    return false;
-}
+    if (g.n_slots != 0) {
+        std::uint32_t cap = 1;
+        while (cap < 2u * g.n_slots) cap <<= 1u;
+        g.hash_mask = cap - 1u;
+        g.hash_.assign(cap, 0u);
+        for (std::uint32_t i = 0; i < g.n_slots; ++i) {
+            std::uint32_t h = (g.slots[i].script_id * 2654435761u) & g.hash_mask;
+            std::uint32_t probes = 0;
+            while (g.hash_[h] != 0) {
+                h = (h + 1u) & g.hash_mask;
+                if (++probes >= kGateProbeLimit) {
+                    // 插入就要 4 步 ⇒ 查表（上限 3）会漏。保守退到慢路径（正确但变慢），打一次。
+                    g.index_untrusted = true;
+                    warnGateProbeOnce();
+                }
+            }
+            g.hash_[h] = i + 1u;
+        }
+    }
 
-bool targetAddress(X86& cpu, const Frame& f, const Entry& e, std::uint32_t* addr) {
-    return targetAddressIn(*cpu.mem, f, e.kind, e.index, addr);
+    // ---- ② 按 form 落位 ----
+    for (const Entry& e : st.entries) {
+        switch (e.form) {
+            case InstrHookForm::Opcode: {
+                if (e.opcode >= kOpmaskBits) {
+                    // 1024 位放不下：⛔ 不许静默截断（那会让 `{opcode: 0x1c1}` 永不命中）⇒ 慢路径。
+                    g.index_untrusted = true;
+                    continue;
+                }
+                if (e.script.empty()) {
+                    g.global_has_opcode = true;
+                    opmaskSet(g.opmask_global, e.opcode);
+                    continue;
+                }
+                if (e.script_id == kNoScriptId) {
+                    g.index_untrusted = true;
+                    continue;
+                }
+                const int index = gateSlotOfBuild(g, e.script_id);
+                if (index < 0) {
+                    g.index_untrusted = true;  // 建表逻辑坏了（①已建槽）；保守
+                    continue;
+                }
+                BinSlot& b = g.slots[static_cast<std::size_t>(index)];
+                b.has_opcode = true;
+                opmaskSet(b.opmask, e.opcode);
+                continue;
+            }
+            case InstrHookForm::Script: {
+                if (e.script_id == kNoScriptId) {
+                    g.index_untrusted = true;
+                    continue;
+                }
+                const int index = gateSlotOfBuild(g, e.script_id);
+                if (index < 0) {
+                    g.index_untrusted = true;
+                    continue;
+                }
+                g.slots[static_cast<std::size_t>(index)].any_pos = true;
+                continue;
+            }
+            case InstrHookForm::Pos:
+            case InstrHookForm::Range: {
+                if (e.script_id == kNoScriptId) {
+                    g.index_untrusted = true;
+                    continue;
+                }
+                const int index = gateSlotOfBuild(g, e.script_id);
+                if (index < 0) {
+                    g.index_untrusted = true;
+                    continue;
+                }
+                BinSlot& b = g.slots[static_cast<std::size_t>(index)];
+                if (e.form == InstrHookForm::Pos) {
+                    b.points.push_back(GatePoint{e.pos, e.id});
+                } else {
+                    b.ranges.push_back(GateTempRange{e.lo, e.hi, e.id});
+                }
+                continue;
+            }
+            default:
+                g.index_untrusted = true;
+                continue;
+        }
+    }
+
+    // ---- ③ 排序（n_bin < 10；⛔ 不合并）----
+    for (BinSlot& b : g.slots) {
+        std::sort(b.points.begin(), b.points.end(),
+                  [](const GatePoint& x, const GatePoint& y) { return x.pos < y.pos; });
+        std::sort(b.ranges.begin(), b.ranges.end(),
+                  [](const GateTempRange& x, const GateTempRange& y) { return x.lo < y.lo; });
+    }
+
+    // `has_opcode_entry` / `has_dispatch_sink` 仍是**慢路径**的闸门（`probeSlowPath` 用前者，
+    // 每拍 `on_dispatch` 用后者）；快路径只读门。⛔ 不要把它挪走（`plugin/at-where-opcode` 的
+    // 慢路径判据在 `plugin-runtime` 夹具上就靠它）。
+    recomputeGates();
 }
 
 void captureLocals(const GuestMemory& mem, const Frame& f, Entry* e) {
@@ -653,20 +806,6 @@ void notifyReleased(std::uint32_t handle) {
 
 }  // namespace
 
-const char* instrPatchKindName(InstrPatchKind kind) {
-    switch (kind) {
-        case InstrPatchKind::LocalPtrInt:
-            return "localPtrInt";
-        case InstrPatchKind::LocalInt:
-            return "localInt";
-        case InstrPatchKind::GlobalInt:
-            return "globalInt";
-        case InstrPatchKind::ScriptArg:
-            return "scriptArg";
-    }
-    return "?";
-}
-
 bool instrHooksActive() { return g_active.load(std::memory_order_relaxed); }
 
 void instrHookAddSink(const InstrHookSink& sink) {
@@ -739,106 +878,10 @@ std::uint32_t instrHookAddEx(std::uint64_t owner, const InstrHookWhere& where, I
     entry.opcode = where.opcode;
     state().entries.push_back(std::move(entry));
     g_active.store(true, std::memory_order_relaxed);
-    recomputeGates();
+    // ★ Phase 2b：编辑点整表重建门（§7.1）。AddEx 是"表改完"⇒ 这里重建，probe 下一条指令就能用。
+    rebuildGate();
     if (err != nullptr) *err = nullptr;
     return state().entries.back().id;
-}
-
-bool instrHookSetPatch(std::uint32_t handle, bool enabled, InstrPatchKind kind, std::uint32_t index,
-                       std::uint32_t value, std::uint32_t max_hits, const char** err) {
-    auto fail = [err](const char* why) {
-        if (err != nullptr) *err = why;
-        return false;
-    };
-    Entry* e = findEntry(handle);
-    if (e == nullptr) return fail("no_such_hook");
-    // 换覆盖 / 撤覆盖之前先把**这条 entry 开的窗**结算掉（别的条目的 pending 一个字节都不动）。
-    restorePendingForEntry(handle);
-    if (!enabled) {
-        e->patch = false;
-        if (err != nullptr) *err = nullptr;
-        return true;
-    }
-    // ★ 指针 local 的下标上界（真正"槽在不在"仍由 `targetAddressIn` 按现场帧判）。
-    if (kind == InstrPatchKind::LocalPtrInt && index > 63) return fail("bad_target");
-    if (kind == InstrPatchKind::ScriptArg && (index == 0 || index > 63)) return fail("bad_target");
-    e->patch = true;
-    e->kind = kind;
-    e->index = index;
-    e->value = value;
-    e->max_hits = max_hits;
-    if (err != nullptr) *err = nullptr;
-    return true;
-}
-
-bool instrHookSetTickPatch(std::uint32_t handle, InstrPatchKind kind, std::uint32_t index,
-                           std::uint32_t value, const char** err) {
-    auto fail = [err](const char* why) {
-        if (err != nullptr) *err = why;
-        return false;
-    };
-    Entry* e = findEntry(handle);
-    if (e == nullptr) return fail("no_such_hook");
-    // ★ once 的临时条目在 resolve 之后立刻撤（`runOnceResolve`）⇒ 这次覆盖没有落地的地方。
-    //   ⛔ 不假装收下（那会让回执说 true、guest 却没变）。
-    //   ★ S2c-2 复审 F2：**JS 面已经先在 `TickRef::once` 上判**（`tick.patch` ⇒ 回执 `once_tick`，
-    //   ⛔ 不再等条目被撤之后退回 `no_such_hook`）。这条保留为 runtime 的兜底（非 JS 调用方 /
-    //   将来别的入口在条目还活着时调进来）。
-    if (e->hook_kind == InstrHookKind::Once) return fail("once_tick");
-    State& st = state();
-    if (!st.dispatching || st.probe_frame == nullptr || st.probe_mem == nullptr) return fail("not_hit");
-    if (e->hit_serial != st.probe_serial) return fail("not_hit");  // 本拍没命中（不是这个 Tick 的拍）
-    // ★ scriptlet：`ScriptArg` 写的是**裸 raw**（type 0 的立即操作数不过 ENC），不需要本帧 key。
-    const bool raw_patch = kind == InstrPatchKind::ScriptArg;
-    if (!raw_patch && !st.probe_frame->has_key) return fail("no_key");
-    std::uint32_t addr = 0;
-    if (!targetAddressIn(*st.probe_mem, *st.probe_frame, kind, index, &addr)) return fail("bad_target");
-    std::uint32_t raw = 0;
-    if (!read32(*st.probe_mem, addr, &raw)) return fail("bad_target");
-    // 槽上限：把"本拍计划中、尚未在 pendings 里的不同地址"算进来（tick.patch 全部登记在
-    // handler 里、统一在 `on_hits` 之后应用 ⇒ 只在 pendings 上判会全部通过、应用时才丢）。
-    bool covered = false;
-    for (const PendingSlot& slot : st.pendings) {
-        if (slot.addr == addr) {
-            covered = true;
-            break;
-        }
-    }
-    if (!covered) {
-        for (const Entry& other : st.entries) {
-            if (other.tick_patch && other.tick_addr == addr) {
-                covered = true;
-                break;
-            }
-        }
-    }
-    if (!covered) {
-        std::size_t planned = 0;
-        for (const Entry& other : st.entries) {
-            if (!other.tick_patch) continue;
-            // 自己已经登记过（这次是**换目标**）⇒ 旧目标会被覆盖，不能再占一个计划位。
-            if (&other == e) continue;
-            bool in_pending = false;
-            for (const PendingSlot& slot : st.pendings) {
-                if (slot.addr == other.tick_addr) {
-                    in_pending = true;
-                    break;
-                }
-            }
-            if (!in_pending) planned += 1;
-        }
-        if (st.pendings.size() + planned >= kMaxPatchSlots) {
-            e->skips += 1;
-            return fail("too_many_slots");
-        }
-    }
-    e->tick_patch = true;
-    e->tick_kind = kind;
-    e->tick_index = index;
-    e->tick_value = value;
-    e->tick_addr = addr;
-    if (err != nullptr) *err = nullptr;
-    return true;
 }
 
 bool instrHookEditLocal(std::uint32_t index, std::uint32_t value, const char** err) {
@@ -846,7 +889,7 @@ bool instrHookEditLocal(std::uint32_t index, std::uint32_t value, const char** e
         if (err != nullptr) *err = why;
         return false;
     };
-    // ★ 窗口与 `instrHookSetTickPatch` 同一份：只在 `on_hits` 里有效（"当前帧"只在那时存在）。
+    // ★ 窗口 = `on_hits` 里（"当前帧"只在那时存在；与 `tick.scriptlet*` 同一份现场）。
     State& st = state();
     if (!st.dispatching || st.probe_frame == nullptr || st.probe_mem == nullptr) return fail("not_hit");
     const Frame& f = *st.probe_frame;
@@ -855,13 +898,8 @@ bool instrHookEditLocal(std::uint32_t index, std::uint32_t value, const char** e
     if (index >= f.int_count) return fail("bad_target");
     if (!f.has_key) return fail("no_key");
     const std::uint32_t addr = f.int_base + 4 * index;
-    // ★ **持久写**：`encodeInt` → `write32`，**不** `recordPending`（下一拍不恢复）。
+    // ★ **持久写**：`encodeInt` → `write32`，写完就结束（本模块不再有"下一拍恢复"的账）。
     if (!write32(*st.probe_mem, addr, encodeInt(value, f.key))) return fail("bad_target");
-    // ★ 与 `writeGlobal` 同一条口径（S0 缺陷 2 的另一半）：**持久写赢过瞬时覆盖** ⇒ 把同一地址
-    //   上已挂的 pending 撤销（`on_hits` 之前 entry 循环里的持久 patch 可能已经写过这一格）。
-    //   不撤销的后果不是值错（CAS 也会拒绝写回），而是下一拍白记一次 `restore_conflicts`
-    //   （= 把"持久写赢"记成"冲突"，假读数）。
-    instrHookCancelPendingAt(addr);
     if (err != nullptr) *err = nullptr;
     return true;
 }
@@ -970,15 +1008,15 @@ bool instrHookScriptlet(std::uint32_t handle, const ScriptletOp* ops, std::size_
         }
     }
     // ★ `movLocal` 的 **帧相关**校验（编码器拿不到帧）：`id` 是当前帧的 int local **槽号** ⇒
-    //   必须 `< 帧的 int_count`（与 `InstrPatchKind::LocalInt` / `targetAddressIn` 同一个口径）。
+    //   必须 `< 帧的 int_count`（与 `instrHookEditLocal` 的同一个地址判据）。
     //   ⛔ 在写 guest / 占槽之前 —— 越界 ⇒ `bad_target`，不写一个字节、不消耗 slot（否则会写进
     //   相邻 local / 池外，静默坏）。
     for (std::size_t i = 0; i < count; ++i) {
         if (ops[i].kind != ScriptletOpKind::MovLocal) continue;
         if (ops[i].id >= f.int_count) return fail("bad_target");
     }
-    // 安装尾段（分配 / 写 payload / 入口 patch / 压 active）与镜像入口共用。
-    return scriptletInstall(st, handle, f, mem, payload, len, nullptr, err);
+    // 安装尾段（分配 / 写 payload / 武装入口重定向 / 压 active）与镜像入口共用。
+    return scriptletInstall(st, f, mem, resume_raw, payload, len, nullptr, err);
 }
 
 bool instrHookScriptletImage(std::uint32_t handle, const std::uint8_t* bytes, std::size_t len,
@@ -1019,7 +1057,7 @@ bool instrHookScriptletImage(std::uint32_t handle, const std::uint8_t* bytes, st
     putLe32(payload + len + 4u, 0u);
     putLe32(payload + len + 8u, resume_raw);
     const std::size_t total = len + kScriptletTrailerBytes;
-    return scriptletInstall(st, handle, f, mem, payload, total, &param, err);
+    return scriptletInstall(st, f, mem, resume_raw, payload, total, &param, err);
 }
 
 std::size_t instrHookScriptletActiveDepth() { return state().scriptlets.size(); }
@@ -1054,15 +1092,7 @@ bool instrHookStats(std::uint32_t handle, InstrHookStatus* out) {
     s.lo = e->lo;
     s.hi = e->hi;
     s.opcode = e->opcode;
-    s.patch = e->patch;
-    s.kind = e->kind;
-    s.index = e->index;
-    s.value = e->value;
-    s.max_hits = e->max_hits;
     s.hits = e->hits;
-    s.restores = e->restores;
-    s.restore_conflicts = e->restore_conflicts;
-    s.skips = e->skips;
     s.last_id = e->last_id;
     s.last_ints = e->last_ints;
     s.last_ptrs = e->last_ptrs;
@@ -1075,17 +1105,17 @@ bool instrHookStats(std::uint32_t handle, InstrHookStatus* out) {
 
 bool instrHookRemove(std::uint32_t handle) {
     State& st = state();
-    // ★ S2c-2：只结算**这条 entry 开的槽**（别的订阅的 pending 一个字节都不动）。
-    restorePendingForEntry(handle);
     for (auto it = st.entries.begin(); it != st.entries.end(); ++it) {
         if (it->id == handle) {
             st.entries.erase(it);
             if (st.entries.empty()) {
                 g_active.store(false, std::memory_order_relaxed);
-                // ★ scriptlet：没有 hook 了 ⇒ active 栈也一起收（否则槽永远占着）。
+                // ★ scriptlet：没有 hook 了 ⇒ active 栈 + 入口重定向一起收（否则槽永远占着、
+                //   入口 jmp 还指着 arena）。
                 scriptletReleaseAll();
             }
-            recomputeGates();
+            // ★ Phase 2b（§7.1）：表改完、`notifyReleased` 之前整表重建门。
+            rebuildGate();
             // ★ S2a：**摘完再通知** —— sink 会跑 JS，JS 在 S2c 之后可能改表 ⇒ 不能让它在
             //   遍历 / 谓词里被调（见 `notifyReleased` 的调用纪律）。
             notifyReleased(handle);
@@ -1097,42 +1127,27 @@ bool instrHookRemove(std::uint32_t handle) {
 
 void instrHookReleaseOwner(std::uint64_t owner) {
     State& st = state();
-    // ★ scriptlet：Run 收口 = 释放全部 active 槽（幂等；槽里的字节再也不执行）。
+    // ★ scriptlet：Run 收口 = 释放全部 active 槽并收回入口重定向（幂等；槽里的字节再也不执行）。
     scriptletReleaseAll();
     // ① 先收集本 owner 的 id（撤表之前；之后 `findEntry` 就查不到了）。
     std::vector<std::uint32_t> released;
     for (const Entry& e : st.entries) {
         if (e.owner == owner) released.push_back(e.id);
     }
-    // ② **只结算本 owner 的槽**（别的 owner 的 pending 一个字节都不动）。
-    //    找不到对应 entry 的槽（不该发生：`instrHookRemove` 会先结算自己那条）⇒ 也结算，
-    //    ⛔ 不许把一次待恢复的写留在 guest 里。
-    if (!st.pendings.empty()) {
-        std::vector<PendingSlot> keep;
-        keep.reserve(st.pendings.size());
-        for (const PendingSlot& slot : st.pendings) {
-            const Entry* pending_entry = findEntry(slot.entry_id);
-            if (pending_entry == nullptr || pending_entry->owner == owner) {
-                settleSlot(slot);
-            } else {
-                keep.push_back(slot);
-            }
-        }
-        st.pendings.swap(keep);
-    }
-    // ③ 撤掉本 owner 的全部 hook（别的 owner 原样）。
+    // ② 撤掉本 owner 的全部 hook（别的 owner 原样）。
     // ★ S2a：先把要摘的 id 收集到局部（⛔ 不在 `remove_if` 的谓词里调 sink）；
     //   摘完之后逐条 `notifyReleased` ⇒ ui 释放对应的 JS handler。
     st.entries.erase(std::remove_if(st.entries.begin(), st.entries.end(),
                                     [owner](const Entry& e) { return e.owner == owner; }),
                      st.entries.end());
     if (st.entries.empty()) g_active.store(false, std::memory_order_relaxed);
-    recomputeGates();
+    // ★ Phase 2b（§7.1）：erase 之后、notify 之前整表重建门。
+    rebuildGate();
     for (const std::uint32_t id : released) notifyReleased(id);
 }
 
 void instrHookClear() {
-    restorePendingLocked();
+    // ★ scriptlet：清表 = 释放全部 active 槽 + 收回入口重定向（幂等）。
     scriptletReleaseAll();
     State& st = state();
     // ★ S2a：同上 —— 先存 id、再 `clear`、最后逐条通知（sink 会跑 JS，⛔ 不在清表过程中调）。
@@ -1141,21 +1156,28 @@ void instrHookClear() {
     for (const Entry& e : st.entries) released.push_back(e.id);
     st.entries.clear();
     g_active.store(false, std::memory_order_relaxed);
-    recomputeGates();
+    // ★ Phase 2b（§7.1）：clear 之后整表重建门（结果 = 空门）。
+    rebuildGate();
     for (const std::uint32_t id : released) notifyReleased(id);
 }
 
 void instrHookSetInjectionSites(std::uint32_t n) { state().injection_sites = n; }
 
-void instrHookCancelPendingAt(std::uint32_t addr) {
+// ★ Phase 2b（§3.1 / §6.2）：启动期脚本索引只赋值（⛔ 不 rebuild 门 —— 门按 Entry 的 script_id 建，
+//   与"id → 名字"是两个方向）。
+//   ⚠ 没有索引 **不等于** 慢路径（复审 C · F4）：门只看 `Entry::script_id`；索引指针只服务命中物化的
+//   `h.script` 名字。⇒ 没有索引但条目有 id 时**仍走快路径**，只是 `nameOf` 不可用、退回
+//   `frameName`（guest 名字解析）。真正触发 `gate.index_untrusted` 的是**条目没有 id**
+//   （`script_id == kNoScriptId`），而那通常正是"索引不可用 ⇒ 登记期解析不出 id"的结果 ——
+//   两者相关但**不是同一件事**（例如夹具直接给 id 但没有索引）。
+void instrHookSetScriptIndex(const ScriptIndex* index) { state().script_index = index; }
+
+// ★ 只在**当前指针等于传入指针**时清：`plugin-runtime` 会反复建 / 拆 `PluginHost`，旧 host 的析构
+//   ⛔ 不许把新 host 刚设的索引清掉（那会让快路径静默退化成慢路径 / 名字物化走 guest 读）。
+void instrHookClearScriptIndex(const ScriptIndex* index) {
     State& st = state();
-    if (st.pendings.empty()) return;
-    // ★ 持久写赢过瞬时覆盖：**不**写回 raw（这次写是真的），也**不**记 restore / conflict
-    //   —— 什么都没发生，只是这些待恢复作废了（见头文件的口径）。
-    // ★ S2c-2：取消**所有** `addr` 相同的槽（同址合并后通常只有一条）。
-    st.pendings.erase(std::remove_if(st.pendings.begin(), st.pendings.end(),
-                                     [addr](const PendingSlot& s) { return s.addr == addr; }),
-                      st.pendings.end());
+    if (st.script_index != index) return;
+    st.script_index = nullptr;
 }
 
 std::vector<InstrHookStatus> instrHookList() {
@@ -1171,15 +1193,7 @@ std::vector<InstrHookStatus> instrHookList() {
         s.lo = e.lo;
         s.hi = e.hi;
         s.opcode = e.opcode;
-        s.patch = e.patch;
-        s.kind = e.kind;
-        s.index = e.index;
-        s.value = e.value;
-        s.max_hits = e.max_hits;
         s.hits = e.hits;
-        s.restores = e.restores;
-        s.restore_conflicts = e.restore_conflicts;
-        s.skips = e.skips;
         s.last_id = e.last_id;
         s.last_ints = e.last_ints;
         s.last_ptrs = e.last_ptrs;
@@ -1191,14 +1205,29 @@ std::vector<InstrHookStatus> instrHookList() {
     return out;
 }
 
-void instrHookProbe(X86& cpu) {
-    if (!g_active.load(std::memory_order_relaxed)) return;
+// =====================================================================================
+// ★ Phase 2b（§6.3 / §7.3）：**慢路径** = 唯一退路（`gate.index_untrusted`）
+//
+// 这是 Phase 2b-A 删完 `tick.patch` 之后的 probe **原样搬过来**（17 段里的 ①–⑰ 除 patch 段），
+// 只做 §13 的两处裁决：
+//   ① 删开头的 `g_active` 读（§13.1：只在 `lift_instr_hook` 判一次）；
+//   ② `cpu.mem == nullptr` 的判空改成前置条件 + `assert`（§13.2）。
+// 触发条件（保守，⛔ 不允许"装上了但永不命中"）：
+//   · Entry 是 name-only（`script_id == kNoScriptId`：没有 VFS 的纯夹具 / 索引不可用）；
+//   · `{opcode}` 的 opcode ≥ 1024（1024 位掩码放不下）；
+//   · 门的哈希插入探测超上限（建表异常）。
+// ★ 它**自己**恢复 scriptlet 重定向 / 采样 / 名字匹配 —— 快路径⛔ 不要先恢复一遍再进来（会付两次）。
+// =====================================================================================
+namespace {
+
+void probeSlowPath(X86& cpu) {
+    // ☆ 前置条件（§13.2）：调用方已保证 `cpu.mem != nullptr`（`instrHookProbe` 的 assert）。
+    assert(cpu.mem != nullptr);
     State& st = state();
-    if (cpu.mem == nullptr) return;
     st.mem = cpu.mem;
 
-    // ① 先恢复上一条指令的临时写（窗口 = 一条脚本指令）—— **全部槽**逐条 CAS。
-    restorePendingLocked();
+    // ① 先收回上一拍的 scriptlet 入口重定向（窗口 = 一条脚本指令；单槽，见 `ScriptletRedirect`）。
+    restoreRedirect();
 
     Frame f;
     if (!sampleFrame(cpu, &f)) return;
@@ -1215,17 +1244,13 @@ void instrHookProbe(X86& cpu) {
             if (sink.wants_dispatch && sink.on_dispatch != nullptr) sink.on_dispatch(sink.user);
         }
     }
-    // 本拍序号：`hit_serial == probe_serial` ⇒ "这条 entry 本拍命中"（`tick.patch` 的判据）。
+    // 本拍序号：`hit_serial == probe_serial` ⇒ "这条 entry 本拍命中"（`tick.scriptlet*` 的判据）。
     st.probe_serial += 1;
 
-    // ★ S2a：有 sink 才收集命中 id。为什么**不在遍历里**直接分发：
-    //   sink 会跑 JS；JS 一旦能调 `instrHookAddEx`（`push_back` ⇒ 重分配）或 `instrHookRemove`
-    //   （`erase`），遍历中的 `Entry& e` 立刻悬垂 ⇒ UB 且没有症状。把分发挪到循环结束之后，
-    //   就把它从"语义门"变成**结构保证**（S2c 放开写能力也不会踩）。
+    // ★ S2a：有 sink 才收集命中 id（遍历中不改表：sink 会跑 JS，分发挪到循环结束之后）。
     const bool want_sink = instrHookHasSink();
-    // ★ S2c：opcode 读闸门 —— 只有表里**存在** `{opcode}` 订阅时才每拍多付一次 `rd32(pc)`
-    //   （`recomputeGates()` 维护；S2c-1 的 JS 面不开这个形态 ⇒ 正常为 false）。命中之后要
-    //   materialize `InstrHit::opcode` 时另读一次（与 S2a 同一次开销，见下）。
+    // ★ S2c：opcode 读闸门 —— 慢路径保留 `has_opcode_entry`（`recomputeGates` 维护）：
+    //   存在 `{opcode}` 订阅才每拍多付一次 `rd32(pc)`（快路径不再用它，见 `rebuildGate`）。
     if (st.has_opcode_entry) f.opcode_ok = read32(*cpu.mem, f.pc, &f.opcode);
 
     std::uint32_t hit_ids[8];
@@ -1233,17 +1258,14 @@ void instrHookProbe(X86& cpu) {
     std::vector<std::uint32_t> hit_overflow;  // 只在 >8 命中时才分配（S2c 起可达：同点多条）
 
     for (Entry& e : st.entries) {
-        // ★ S2c：四种 form 的统一判定（`Pos` 仍是"先比 pos"那一支，代价同阶）。
+        // ★ S2c：四种 form 的统一判定（名字匹配只在这条退路上发生 —— 条目没有 script id）。
         if (!matchEntry(cpu, f, e)) continue;
-        // 身份缓存写回：首次命中按名字解析过（`matchEntry` 里），之后只比 id。
-        if (e.script_id == 0 && !e.script.empty()) e.script_id = f.id;
+        // ★ Phase 2b：⛔ 不再把 `f.id` 写回 `e.script_id`（门按 id 建；写回会让门 / 状态分叉）。
 
         e.hits += 1;
         e.last_id = f.id;
-        e.hit_serial = st.probe_serial;  // ★ S2c-2：本拍命中（`tick.patch` 的 one-shot 门）
-        // ★★ S2a：记命中 id 必须在**这里**（`e.hits += 1` 之后、任何 `continue` 之前）：
-        //    只读订阅（没装 patch）会在下面的 `if (!e.patch) continue;` 走掉 ⇒ 写在循环体尾部
-        //    就永远记不到（`instr-hook/sink-hit-fields` 会红）。
+        e.hit_serial = st.probe_serial;  // ★ S2c-2：本拍命中（`tick.scriptlet*` 的 `not_hit` 判据）
+        // ★★ S2a：记命中 id 必须在**这里**（`e.hits += 1` 之后、任何 `continue` 之前）。
         if (want_sink) {
             if (n_hits < 8) {
                 hit_ids[n_hits++] = e.id;
@@ -1253,47 +1275,6 @@ void instrHookProbe(X86& cpu) {
         }
         if (!e.cap_ints.empty() || !e.cap_ptrs.empty()) captureLocals(*cpu.mem, f, &e);
         if (e.cap_ops != 0) captureOperands(*cpu.mem, f, &e);
-        if (!e.patch) continue;
-        if (e.max_hits != 0 && e.hits > e.max_hits) continue;
-
-        std::uint32_t addr = 0;
-        if (!targetAddress(cpu, f, e, &addr)) {
-            e.skips += 1;
-            continue;
-        }
-        std::uint32_t raw = 0;
-        if (!read32(*cpu.mem, addr, &raw)) {
-            e.skips += 1;
-            continue;
-        }
-        // ★ scriptlet：`ScriptArg` 写**裸 raw**（type 0 的立即值不过 ENC），不需要 key。
-        const bool raw_patch = e.kind == InstrPatchKind::ScriptArg;
-        if (!raw_patch && !f.has_key) {
-            e.skips += 1;
-            continue;
-        }
-        // ★ S2c-2：多槽 —— 每条 entry 各写一个 slot（同址合并）。槽满 ⇒ 跳过**这一次写**
-        //   （⛔ 不写一个没有槽可恢复的值）、记 `skips`。"写成功后 ⛔ 不 break"：
-        //   上面的 hits / hit_ids / capture 已经记完，后面的条目继续跑（且它自己的 patch 也生效）。
-        bool covered = false;
-        for (const PendingSlot& slot : st.pendings) {
-            if (slot.addr == addr) {
-                covered = true;
-                break;
-            }
-        }
-        if (!covered && st.pendings.size() >= kMaxPatchSlots) {
-            e.skips += 1;
-            continue;
-        }
-        // ★ S0：`written` 必须留下来 —— 恢复时用它做 CAS 比对（`restorePendingLocked`）。
-        const std::uint32_t written = raw_patch ? e.value : encodeInt(e.value, f.key);
-        if (!write32(*cpu.mem, addr, written)) {
-            e.skips += 1;
-            continue;
-        }
-        // ★ S0：同址合并保留**最初** raw、更新 `written`（见 `recordPending`）。
-        (void)recordPending(e.id, addr, raw, written, &e);
     }
     if (!want_sink || (n_hits == 0 && hit_overflow.empty())) return;
 
@@ -1312,7 +1293,7 @@ void instrHookProbe(X86& cpu) {
     InstrHit* hits = total > 8 ? big.data() : small;
     std::size_t n = 0;
     const auto fill = [&](std::uint32_t id) {
-        // 重新查（S2a 的原写法）：遍历之后表可能已被 patch 路径之外的东西改过。
+        // 重新查（S2a 的原写法）：遍历之后表可能已被别的东西改过。
         Entry* e = findEntry(id);
         if (e == nullptr) return;
         InstrHit& h = hits[n++];
@@ -1334,8 +1315,6 @@ void instrHookProbe(X86& cpu) {
     for (const std::uint32_t id : hit_overflow) fill(id);
     if (n == 0) return;
     // ★ ⑤ 一次派发**一次** `on_hits`（注册序 = `hits[0..n)`）—— 链需要"这批就是全部"这个事实。
-    //   期间 `dispatching` / `probe_frame` 有效 ⇒ handler 里的 `tick.patch` 能解析目标地址、
-    //   知道"这一拍命中了谁"；⛔ 覆盖的**写**一律留到 `on_hits` 返回之后（见 ⑥）。
     st.dispatching = true;
     st.probe_frame = &f;
     st.probe_mem = cpu.mem;
@@ -1346,43 +1325,256 @@ void instrHookProbe(X86& cpu) {
     st.probe_frame = nullptr;
     st.probe_mem = nullptr;
 
-    // ★ ⑥ 应用本拍 `tick.patch` 的 one-shot 覆盖（**handler 之后**：handler 必须看到"打补丁前"
-    //   的读数）。逐条命中按注册序；目标地址在 `instrHookSetTickPatch` 里已解析/校验过，
-    //   这里只负责"读 raw → 写 → 记槽"。条目在派发期间被摘（`off(self)`）⇒ 覆盖无处落地
-    //   （回执已经给出；见头文件的口径）。
-    for (std::size_t i = 0; i < n; ++i) {
-        Entry* e = findEntry(hits[i].handle);
-        if (e == nullptr || !e->tick_patch) continue;
-        e->tick_patch = false;
-        const std::uint32_t addr = e->tick_addr;
-        // 本拍已有同址槽 ⇒ 合并；否则先判上限（⛔ 写一个没有槽可恢复的值）。
-        bool covered = false;
-        for (const PendingSlot& slot : st.pendings) {
-            if (slot.addr == addr) {
-                covered = true;
-                break;
+    // ★ ⑥ 应用本拍 handler 里**武装**的那一次 scriptlet 入口重定向（单槽；下一拍 probe 开头按 CAS 收回）。
+    if (st.redirect.armed) {
+        (void)write32(*cpu.mem, st.redirect.addr, st.redirect.written);
+    }
+}
+
+}  // namespace
+
+void instrHookProbe(X86& cpu) {
+    // ☆ 前置条件（§7.2 / §13.2）：**只在主线程**调用（`lift_instr_hook` 已保证 `!cpu.audio_feeder`）；
+    //   `cpu.mem != nullptr` 由入口 / 夹具保证。两者都用 assert 钉住，⛔ 热路径不再判空。
+    assert(!cpu.audio_feeder);
+    assert(cpu.mem != nullptr);
+    State& st = state();
+    GuestMemory& mem = *cpu.mem;
+    st.mem = &mem;
+
+    // ② 唯一退路（§6.3 / §7.3）：索引不可信 ⇒ 旧全量 probe（⛔ 不要先恢复一遍再进去）。
+    if (st.gate.index_untrusted) {
+        probeSlowPath(cpu);
+        return;
+    }
+    const InstrGate& g = st.gate;  // ★ L0（§7.2）：只在主线程读写，**无原子 / 无锁**
+
+    // ④ scriptlet 的单槽入口重定向：只有它 arm 着时才有事做（0 读）。
+    if (st.redirect.armed) restoreRedirect();
+
+    // ⑧' 空门且**没有** scriptlet / dispatch sink ⇒ 0 读直接返回（§2.2 首行 / §13.3.6）。
+    //     ★ 这两条非空条件不能省：`scriptletSettle` / `on_dispatch` 即使在门空时也必须跑。
+    if (g.n_slots == 0 && !g.global_has_opcode && st.scriptlets.empty() && !st.has_dispatch_sink) {
+        return;
+    }
+
+    // ⑤ 定位帧：3 读里的前 2 个（`engine` / `cur`）。
+    std::uint32_t engine = 0, cur = 0;
+    if (!read32(mem, lift::kEngineSingletonGlobal, &engine) || engine == 0) return;
+    if (!read32(mem, engine + lift::kEngineCurOffset, &cur) || cur >= lift::kFrameCount) return;
+    const std::uint32_t frame = engine + lift::kFrameBase + lift::kFrameStride * cur;
+
+    std::uint32_t body = 0, pc = 0, id = 0;
+    bool id_read = false;                 // `id` 已读（全局 `{opcode}` 的口子会延到命中之后）
+    bool have_pc = false;                 // pc 是否已读（opcode 分支只需要它）
+    bool have_bp = false;                 // body/pc 是否都已读
+    bool in_body = false;                 // 原 `body == 0 || pc < body || pc-body > 16 MiB` 判据
+    const auto loadPc = [&]() -> bool {   // 1 读
+        if (have_pc) return true;
+        if (!read32(mem, frame + lift::kFramePcOffset, &pc)) return false;
+        have_pc = true;
+        return true;
+    };
+    const auto loadBodyPc = [&]() -> bool {  // 最多 2 读（顺序与 `sampleFrame` 相同：body 先、pc 后）
+        if (have_bp) return true;
+        if (!read32(mem, frame + lift::kFrameBodyBaseOffset, &body)) return false;
+        if (!loadPc()) return false;
+        have_bp = true;
+        in_body = body != 0 && pc >= body && (pc - body) <= kMaxScriptBodyBytes;
+        return true;
+    };
+
+    // ⑥ scriptlet active 栈：非空才需要 pc（`scriptletSettle` 只读 pc / cur）；判据与慢路径逐字相同。
+    if (!st.scriptlets.empty()) {
+        if (!loadPc()) return;
+        if (scriptletSettle(pc, cur)) return;  // scratch 内部（或 arena 孤儿）⇒ 对外不可见
+    }
+
+    // ⑦ dispatch sink：**每一条**脚本指令一次（今天也在 body/pc 门之后、匹配之前）。
+    if (st.has_dispatch_sink) {
+        if (!loadBodyPc()) return;
+        if (!in_body) return;
+        for (const InstrHookSink& s : st.sinks) {
+            if (s.wants_dispatch && s.on_dispatch != nullptr) s.on_dispatch(s.user);
+        }
+    }
+
+    // ⑧ 门的静态空判（此刻 scriptlet / sink 已经处理完 ⇒ 可以安全返回）。
+    const bool want_opcode_global = g.global_has_opcode;
+    if (g.n_slots == 0 && !want_opcode_global) return;
+
+    // ⑨ BIN 门：只有存在槽时才需要 id（全局 `{opcode}` 用不到它）。
+    if (g.n_slots != 0) {
+        if (!read32(mem, frame + kFrameArgOffset, &id)) return;
+        id_read = true;
+    }
+    // ★ 1 次哈希查找（≤3 探测），不是全 id 空间的稠密映射。
+    const int slot_index = (g.n_slots != 0) ? gateSlotOf(g, id) : -1;
+    const BinSlot* b = (slot_index >= 0) ? &g.slots[static_cast<std::size_t>(slot_index)] : nullptr;
+
+    // ⑩ 没有槽、也没有全局 opcode ⇒ ★ 3 读快路径到此结束。
+    if (b == nullptr && !want_opcode_global) return;
+
+    // ⑪ pos 门：只有"这个槽有 pos 条件"才需要 body/pc。
+    bool pass = false;
+    const bool slot_has_pos = (b != nullptr) && (b->any_pos || !b->points.empty() || !b->ranges.empty());
+    if (slot_has_pos) {
+        if (!loadBodyPc()) return;
+        if (!in_body) return;  // pos 只在脚本体里有意义（与慢路径同一条门）
+        const std::uint32_t pos_now = kLocalScriptHeaderLen + (pc - body);
+        if (b->any_pos) {
+            pass = true;  // `{script}` 恒真（`InstrHookForm::Script` 保留，见 §11-3）
+        } else {
+            // 点集：**线性扫描**（≤ n_bin 次比较，n_bin < 10；实现只选这一种，⛔ 不要两套）。
+            for (const GatePoint& p : b->points) {
+                if (p.pos == pos_now) {
+                    pass = true;
+                    break;
+                }
+            }
+            // 临时 range（`once` / `waitAny`；典型 0–1 条，命中即撤）。
+            if (!pass) {
+                for (const GateTempRange& r : b->ranges) {
+                    if (pos_now >= r.lo && pos_now < r.hi) {
+                        pass = true;
+                        break;
+                    }
+                }
             }
         }
-        if (!covered && st.pendings.size() >= kMaxPatchSlots) {
-            e->skips += 1;
-            continue;
+    }
+
+    // ⑫ opcode 门：**只有**本槽关心 opcode 或全局关心 opcode 时才付 `rd32(pc)`。
+    std::uint32_t opcode = 0;
+    bool opcode_ok = false;
+    const bool slot_has_opcode = (b != nullptr) && b->has_opcode;
+    if (!pass && (slot_has_opcode || want_opcode_global)) {
+        if (!loadPc()) return;                 // 1 读（pos 分支已读过 ⇒ 0 读）
+        opcode_ok = read32(mem, pc, &opcode);  // 1 读（读不到 ⇒ opcode 条目不命中，⛔ 不编 0）
+        if (opcode_ok) {
+            if (slot_has_opcode) pass = opmaskTest(b->opmask, opcode);
+            if (!pass && want_opcode_global) pass = opmaskTest(g.opmask_global, opcode);
         }
-        std::uint32_t raw = 0;
-        if (!read32(*cpu.mem, addr, &raw)) {
-            e->skips += 1;
-            continue;
+        if (pass) {  // ★ 放行前必须过 body/pc 门（与慢路径同一条）
+            if (!loadBodyPc()) return;
+            if (!in_body) return;
         }
-        const bool raw_patch = e->tick_kind == InstrPatchKind::ScriptArg;
-        if (!raw_patch && !f.has_key) {
-            e->skips += 1;
-            continue;
+    }
+    if (!pass) return;
+    if (!have_bp) return;  // 构造上到不了（三条放行路径都过了 body/pc 门）
+
+    // ⑬ 门通过（⇒ 至少一条 Entry 会命中）：
+    //    · 只剩全局 `{opcode}` 时 id 还没读 —— 物化要 `script_id` / 名字，命中才付这 1 读；
+    //    · **必须补读 opcode**：本槽 / 全局有 opcode 条目时，`matchEntry` 的 Opcode 分支要求
+    //      `f.opcode_ok`；pos 命中而没读的话，同一拍里另一条 `{script,opcode}` 会被静默丢掉。
+    if (!id_read) {
+        if (!read32(mem, frame + kFrameArgOffset, &id)) return;
+    }
+    if (!opcode_ok && (slot_has_opcode || want_opcode_global)) {
+        opcode_ok = read32(mem, pc, &opcode);
+    }
+    const std::uint32_t pos = kLocalScriptHeaderLen + (pc - body);  // 此刻 in_body 已成立
+
+    st.probe_serial += 1;
+    Frame f;
+    f.engine = engine;
+    f.cur = cur;
+    f.body = body;
+    f.pc = pc;
+    f.id = id;
+    f.pos = pos;
+    f.opcode = opcode;
+    f.opcode_ok = opcode_ok;  // 已读的复用，⛔ 不重读
+    if (!read32(mem, frame + kLocalIntCount, &f.int_count)) return;
+    if (!read32(mem, frame + kLocalIntBase, &f.int_base)) return;
+    if (!read32(mem, frame + kLocalPtrCount, &f.ptr_count)) return;
+    if (!read32(mem, frame + kLocalPtrBase, &f.ptr_base)) return;
+    f.has_key = read32(mem, engine + kCodecKeyOffset, &f.key);
+
+    // ⑭ 既有条目循环（`matchEntry` 逐字不变）+ 命中记账 + capture；名字分支在快路径**不可达**
+    //    （没有 id 的条目会让 `rebuildGate` 把整条 run 标成 `index_untrusted` ⇒ 走慢路径）。
+    const bool want_sink = instrHookHasSink();
+    std::uint32_t hit_ids[8];
+    std::size_t n_hits = 0;
+    std::vector<std::uint32_t> hit_overflow;  // 只在 >8 命中时才分配（同点多条）
+    for (Entry& e : st.entries) {
+        if (!matchEntry(cpu, f, e)) continue;
+        // ★ ⛔ 不写回 `e.script_id`（门 / 条目会分叉；`Frame` 级缓存已经够）。
+        e.hits += 1;
+        e.last_id = f.id;
+        e.hit_serial = st.probe_serial;  // ★ `tick.scriptlet*` 的 `not_hit` 判据
+        // ★★ S2a：记命中 id 必须在**这里**（`e.hits += 1` 之后、任何 `continue` 之前）。
+        if (want_sink) {
+            if (n_hits < 8) {
+                hit_ids[n_hits++] = e.id;
+            } else {
+                hit_overflow.push_back(e.id);
+            }
         }
-        const std::uint32_t written = raw_patch ? e->tick_value : encodeInt(e->tick_value, f.key);
-        if (!write32(*cpu.mem, addr, written)) {
-            e->skips += 1;
-            continue;
+        if (!e.cap_ints.empty() || !e.cap_ptrs.empty()) captureLocals(mem, f, &e);
+        if (e.cap_ops != 0) captureOperands(mem, f, &e);
+    }
+    if (!want_sink || (n_hits == 0 && hit_overflow.empty())) return;
+
+    // ⑮ 命中之后才付：opcode（`InstrHit::opcode` / `Tick.now.opcode`；`{opcode}` / `{script,opcode}`
+    //    订阅已经读过就复用）—— 读不到 ⇒ 缺键，⛔ 不编 0。
+    if (!f.opcode_ok) f.opcode_ok = read32(mem, f.pc, &f.opcode);
+
+    // ⑯ 物化 InstrHit（**遍历之后**：此时没有任何 `Entry&` 活着；handler 可以安全改表）。
+    //    `script` 优先取启动索引（0 次 guest 读、进程级生命周期）；没有索引 / 没名字才退回
+    //    `Frame::name`（慢路径的旧行为；`Frame` 级缓存 ⇒ 每拍最多一次）。
+    const std::size_t total = n_hits + hit_overflow.size();
+    InstrHit small[8];
+    std::vector<InstrHit> big;
+    if (total > 8) big.resize(total);  // 只在 > 8 命中时才分配
+    InstrHit* hits = total > 8 ? big.data() : small;
+    std::size_t n = 0;
+    const auto fill = [&](std::uint32_t handle) {
+        // 重新查（S2a 的原写法）：遍历之后表可能已被别的东西改过（handler 还没跑，但链路靠它）。
+        Entry* e = findEntry(handle);
+        if (e == nullptr) return;
+        const char* script_name = nullptr;
+        if (st.script_index != nullptr) script_name = st.script_index->nameOf(f.id);
+        if (script_name == nullptr) {
+            (void)frameName(cpu, &f);
+            script_name = f.name_ok ? f.name.c_str() : "";
         }
-        (void)recordPending(e->id, addr, raw, written, e);
+        InstrHit& h = hits[n++];
+        h.handle = e->id;
+        h.script_id = f.id;
+        h.script = script_name;
+        h.pos = f.pos;
+        h.opcode = f.opcode;
+        h.opcode_ok = f.opcode_ok;
+        h.hits = e->hits;
+        h.int_base = f.int_base;
+        h.int_count = f.int_count;
+        h.ptr_base = f.ptr_base;
+        h.ptr_count = f.ptr_count;
+        h.codec_key = f.key;
+        h.codec_ok = f.has_key;
+    };
+    for (std::size_t i = 0; i < n_hits; ++i) fill(hit_ids[i]);
+    for (const std::uint32_t handle : hit_overflow) fill(handle);
+    if (n == 0) return;
+    // ★ ⑰ 一次派发**一次** `on_hits`（注册序 = `hits[0..n)`）；期间 `dispatching` / `probe_frame`
+    //    有效 ⇒ handler 里的 `tick.edit.local` / `tick.scriptlet*` 能用这块现场。
+    st.dispatching = true;
+    st.probe_frame = &f;
+    st.probe_mem = &mem;
+    for (const InstrHookSink& s : st.sinks) {
+        if (s.on_hits != nullptr) s.on_hits(s.user, hits, n);
+    }
+    st.dispatching = false;
+    st.probe_frame = nullptr;
+    st.probe_mem = nullptr;
+
+    // ★ ⑱ 应用本拍 handler 里**武装**的那一次 scriptlet 入口重定向（单槽；下一拍 probe 开头按 CAS 收回）。
+    //   时序 = handler **之后**（handler 必须看到入口原 raw 的读数）。它不挂在某条订阅的账上；
+    //   唯一的例外是**表被清空**（`ctx.off(自己)` 撤掉最后一条 / `hook.clear`）：那会走
+    //   `scriptletReleaseAll` → `restoreRedirect` ⇒ 本拍不再落地（入口还是原 raw ⇒ CAS 不写 ⇒ 0 字节）。
+    if (st.redirect.armed) {
+        (void)write32(mem, st.redirect.addr, st.redirect.written);
     }
 }
 
@@ -1391,11 +1583,16 @@ void instrHookProbe(X86& cpu) {
 // ★ AOT 在 3 个脚本派发点注入的入口（`aot/aot_hook_ea.h` 的 `kScriptDispatchEas`）。
 //   缺省只读一个 atomic<bool>；⛔ 不要挪进 `lift_dyn`（那会让每次间接跳转都付费）。
 extern "C" void lift_instr_hook(void* cpu_ptr) {
-    if (cpu_ptr == nullptr) return;
+    // ★ 2026-12-10（§13.2）：AOT 注入点恒传 `%cpu` ⇒ 纯指针判空降级为 assert（⛔ 不再 return 兜）。
+    assert(cpu_ptr != nullptr);
     lift::X86& cpu = *static_cast<lift::X86*>(cpu_ptr);
     // ★ `--age-profile`（缺省关）：独立闸门，**不**要求装 hook（`instrHooksActive()` 是插件面）。
     //   先取时（区间归给上一条指令），再做 probe：probe 自己的成本算进下一条的区间。
     if (lift::ageInsnProfileActive()) lift::ageInsnProfileTick(cpu);
+    // ★ 2026-12-10（§7.2）：插件是纯游戏业务、**不感知其它线程** ⇒ 音频 feeder 一律不进插件面。
+    //   ⛔ 这不是"支持 feeder 并发"，是**前置条件**（probe 的 assert 钉住；release 违反 = UB）。
+    if (cpu.audio_feeder) return;
+    // ★ 2026-12-10（§13.1）：`g_active` **只在入口判一次**（probe 里那处已删）。
     if (!lift::instrHooksActive()) return;
     lift::instrHookProbe(cpu);
 }

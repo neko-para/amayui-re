@@ -66,7 +66,8 @@ const plugin = {
         //   ★ 不在 start 里写 guest（RunCtx 没有 edit/input）；handler 命中一次就 finish。
         const handle = ctx.at({ script: SCRIPT_FOR_SHAPE, pos: 0x100 }, (tick) => {
             const tbad = [];
-            for (const key of ["id", "now", "local", "edit", "input", "patch"]) {
+            // ★ `patch` 已于 2026-12-10 删除（`REQ-01M9EBPVAG7P4F0CYE9ANNH5GY`）⇒ 成员表不再有它。
+            for (const key of ["id", "now", "local", "edit", "input"]) {
                 if (!(key in tick)) tbad.push("tick.missing:" + key);
             }
             // deprecated 平铺已删除（1 = 仍在）。

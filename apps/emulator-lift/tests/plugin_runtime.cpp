@@ -613,11 +613,6 @@ std::uint64_t instrHits(std::uint32_t handle) {
     return st.hits;
 }
 
-// ★ S2c-2b（`tick.patch`）：local-int `index` 的**语义值**（`installInstrLocalValues` 摆的那 8 个槽）。
-std::uint32_t readInstrLocalInt(Fixture& f, std::uint32_t index) {
-    return lift::decodeInt(f.mem.rd32(kInstrIntBase + 4u * index), kFxKey);
-}
-
 // ★ 脚本化的夹具**没有"进屏"这一步** ⇒ 必须把读档界面的**页号**（guest int global `0x138e`）种成
 //   **目标页**，否则 `save.js` 的 `readSavePage` 读到的不是 0：槽里存的是 `ENC(value, key)`，
 //   而零内存 ≠ 明文 0（`ENC(0) = key`）⇒ 它会去点左右箭头翻页 ⇒ 整条脚本链的坐标/拍数全部错位。
@@ -2260,9 +2255,8 @@ void caseUiState() {
 // =====================================================================================
 // S0（缺陷 1）· **Run 收口必须释放本 Run 的 hook**（每条收口路径一条用例）
 //
-//   红 = `start` 里 `ctx.hook.at` + `handle.patch` 装的覆盖活过 Run 收口 ⇒ 后续脚本指令仍按条
-//   改写 guest。三条收口各判一次：`ctx.fail` / `return []`（done，install 在回调**返回之后**置位）/
-//   2 ms CPU 预算超限。
+//   红 = `start` 里 `ctx.at` 装的订阅活过 Run 收口 ⇒ 后续脚本指令仍会跑该 Run 的 JS。三条收口各判
+//   一次：`ctx.fail` / `return []`（done，install 在回调**返回之后**置位）/ 2 ms CPU 预算超限。
 //   ★ 非空断言：夹具装成功时打一行 `hook-release: installed …` ⇒ `logLines() >= 1`
 //     （否则"at() 本来就失败"会让"Run 结束后表为空"假绿）。
 //   ★ 夹具 = `tests/plugin_fixtures/hook-release.js`（`mode` 选收口路径）。
@@ -3513,7 +3507,7 @@ void caseTickInput() {
     LIFT_CHECK(f.host->queue().status(click_id) == lift::plugin::IntentQueue::Status::Applied);
 }
 
-// `plugin/tick-stale-write`：旧 Tick 的 `edit` / `input` / `patch` ⇒ `stale_tick` 抛、guest/队列零变化。
+// `plugin/tick-stale-write`：旧 Tick 的 `edit` / `input` ⇒ `stale_tick` 抛、guest/队列零变化。
 void caseTickStaleWrite() {
     lift_test::g_current_case = "plugin/tick-stale-write";
     Fixture f;
@@ -3536,181 +3530,10 @@ void caseTickStaleWrite() {
     LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutB), 1u);  // 消息含 stale_tick
     LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutC), 1u);  // input 抛
     LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutN), 1u);
-    LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutF0), 1u);  // patch 抛
-    LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutF1), 1u);
     // ★ 门在写之前：guest 一个字节都没动、队列里一条都没有。
     LIFT_CHECK_EQ_U32(readFieldInt(f, kTickWriteTarget), 0u);
     LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.host->queue().depth()), 0);
 }
-
-// `plugin/tick-patch-cas`：tick 里 `patch({localInt:0},5)` ⇒ 该条指令读到 5；窗口里"别人写"
-//   ⇒ CAS 不写回、`restore_conflicts += 1`。`max`/越界 ⇒ 回执（另见 `tick-patch-limit`）。
-void caseTickPatchCas() {
-    // ---- ① 正常窗口：恢复回最初 raw（7），`restores == 1`、`conflicts == 0` ----
-    lift_test::g_current_case = "plugin/tick-patch-cas";
-    {
-        Fixture f;
-        if (!loadAtChain(f, "tick-patch")) return;
-        LIFT_CHECK(installInstrFrame(f.mem));
-        LIFT_CHECK(installInstrLocalValues(f.mem));
-        f.pump();
-        dumpFail(f);
-        LIFT_CHECK(!f.host->failed());
-        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.host->instrHookList().size()), 1);
-
-        dispatchInstr(f, kInstrPos);  // handler 设 one-shot；probe 在 handler **之后**应用
-        dumpFail(f);
-        LIFT_CHECK(!f.host->failed());
-        LIFT_CHECK_EQ_U32(readInstrLocalInt(f, 0u), 5u);  // ★ 该条指令读到 5（修前 = 7）
-
-        f.pump();  // phase 0：回执 + 重新 arm
-        dumpFail(f);
-        LIFT_CHECK(!f.host->failed());
-        LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutA), 1u);  // accepted
-        LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutB), 1u);  // applied
-        LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutC), 0u);  // 没有 code
-        LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutF1), 7u);  // handler 里读到的是**打补丁前**的 7
-
-        dispatchInstr(f, kInstrPos + 8u);  // 下一条指令派发 ⇒ 恢复
-        dumpFail(f);
-        LIFT_CHECK(!f.host->failed());
-        LIFT_CHECK_EQ_U32(readInstrLocalInt(f, 0u), 7u);  // 最初 raw
-        {
-            const std::vector<lift::InstrHookStatus> rows = f.host->instrHookList();
-            LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(rows.size()), 1);
-            if (rows.size() == 1) {
-                LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(rows[0].restores), 1);
-                LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(rows[0].restore_conflicts), 0);
-            }
-        }
-        f.pump();  // phase 1
-    }
-    // ---- ② 窗口里"别人写" ⇒ CAS 不写回、`restore_conflicts += 1` ----
-    {
-        Fixture f;
-        if (!loadAtChain(f, "tick-patch")) return;
-        LIFT_CHECK(installInstrFrame(f.mem));
-        LIFT_CHECK(installInstrLocalValues(f.mem));
-        f.pump();
-        dumpFail(f);
-        LIFT_CHECK(!f.host->failed());
-
-        dispatchInstr(f, kInstrPos);
-        dumpFail(f);
-        LIFT_CHECK(!f.host->failed());
-        LIFT_CHECK_EQ_U32(readInstrLocalInt(f, 0u), 5u);
-        // 另一条执行流写同一地址（明文也行：CAS 只比 4 字节原样）。
-        LIFT_CHECK(put32(f.mem, kInstrIntBase, 0xDEADBEEFu));
-        f.pump();  // phase 0
-        dumpFail(f);
-        LIFT_CHECK(!f.host->failed());
-
-        dispatchInstr(f, kInstrPos + 8u);
-        dumpFail(f);
-        LIFT_CHECK(!f.host->failed());
-        LIFT_CHECK_EQ_U32(f.mem.rd32(kInstrIntBase), 0xDEADBEEFu);  // 别人的写还在
-        {
-            const std::vector<lift::InstrHookStatus> rows = f.host->instrHookList();
-            LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(rows.size()), 1);
-            if (rows.size() == 1) {
-                LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(rows[0].restores), 0);
-                LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(rows[0].restore_conflicts), 1);
-            }
-        }
-        f.pump();  // phase 1
-    }
-}
-
-// `plugin/tick-patch-limit`：9 个不同地址 ⇒ 前 8 条生效、第 9 条回执 `too_many_slots` + `skips += 1`；
-//   越界 target ⇒ `bad_target`（⛔ 不静默变成 0 写）。
-void caseTickPatchLimit() {
-    lift_test::g_current_case = "plugin/tick-patch-limit";
-    Fixture f;
-    if (!loadAtChain(f, "tick-patch-limit")) return;
-    LIFT_CHECK(installInstrFrame(f.mem));
-    LIFT_CHECK(installInstrLocalValues(f.mem));
-    f.pump();
-    dumpFail(f);
-    LIFT_CHECK(!f.host->failed());
-    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.host->instrHookList().size()), 10);
-
-    dispatchInstr(f, kInstrPos);  // 10 条同点订阅一条链（每个 handler 调 next）
-    dumpFail(f);
-    LIFT_CHECK(!f.host->failed());
-    for (std::uint32_t i = 0; i < 8u; ++i) {
-        LIFT_CHECK_EQ_U32(readInstrLocalInt(f, i), 0x500u + i);  // 前 8 个地址生效
-    }
-    LIFT_CHECK_EQ_U32(readInstrLocalInt(f, 0u), 0x500u);  // 首个 = 0x500
-    LIFT_CHECK_EQ_U32(f.mem.rd32(kInstrLocalTarget), lift::encodeInt(9u, kFxKey));  // 第 9 个没写
-    {
-        const std::vector<lift::InstrHookStatus> rows = f.host->instrHookList();
-        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(rows.size()), 10);
-        if (rows.size() == 10) LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(rows[8].skips), 1);
-    }
-
-    f.pump();
-    dumpFail(f);
-    LIFT_CHECK(!f.host->failed());
-    LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutA), 8u);   // 8 条 accepted
-    LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutB), 1u);   // 1 条 too_many_slots
-    LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutC), 1u);   // 1 条 bad_target（越界）
-    LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutN), 10u);  // 10 条都调用了 `tick.patch`
-    f.pump();
-    dumpFail(f);
-    LIFT_CHECK(!f.host->failed());
-}
-
-// `plugin/tick-patch-local-ptr-int`：`{localPtrInt:N}` = patch `local-ptr N` **指向**的 dword
-//   （int 语义：写 ENC）；旧名 `{ptrLocal}` ⇒ TypeError（文案点名 `localPtrInt`）；
-//   指针 0 / index 越界 ⇒ 回执 `bad_target`。红 = 解引用退化 / 旧名被静默接受 / 坏目标写了字节。
-void caseTickPatchLocalPtrInt() {
-    lift_test::g_current_case = "plugin/tick-patch-local-ptr-int";
-    Fixture f;
-    if (!loadAtChain(f, "ptr-targets")) return;
-    LIFT_CHECK(installInstrFrame(f.mem));
-    LIFT_CHECK(installInstrLocalValues(f.mem));  // ptr0 → kInstrLocalTarget（语义 9）、ptr1 = 0
-    f.pump();
-    dumpFail(f);
-    LIFT_CHECK(!f.host->failed());
-    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.host->instrHookList().size()), 1);
-
-    dispatchInstr(f, kInstrPos);  // handler 设 one-shot；probe 在 handler 之后应用好的那一个
-    dumpFail(f);
-    LIFT_CHECK(!f.host->failed());
-    // ★ `{localPtrInt:0}`：写 ENC(11)（读回 DEC == 11）—— 地址是 ptr0 **指向**的 dword，不是 ptr 槽。
-    LIFT_CHECK_EQ_U32(f.mem.rd32(kInstrLocalTarget), lift::encodeInt(11u, kFxKey));
-    LIFT_CHECK_EQ_U32(lift::decodeInt(f.mem.rd32(kInstrLocalTarget), kFxKey), 11u);
-    LIFT_CHECK_EQ_U32(f.mem.rd32(kInstrPtrBase), kInstrLocalTarget);  // 指针槽本身没被改
-
-    f.pump();  // phase 0：回执读数
-    dumpFail(f);
-    LIFT_CHECK(!f.host->failed());
-    LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutA), 1u);  // 旧名 {ptrLocal} ⇒ TypeError
-    LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutB), 1u);  // 文案点名 localPtrInt
-    LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutC), 1u);  // {localPtrInt:0} applied
-    LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutN), 1u);  // 指针 0 ⇒ bad_target
-    LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutF0), 1u); // index 越界 ⇒ bad_target
-    LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutF1), 1u); // {localPtrInt:0} 没有 code
-
-    // 下一条指令派发 ⇒ 恢复**最初** raw（语义 9 的 ENC）。
-    dispatchInstr(f, kInstrPos + 8u);
-    dumpFail(f);
-    LIFT_CHECK(!f.host->failed());
-    LIFT_CHECK_EQ_U32(f.mem.rd32(kInstrLocalTarget), lift::encodeInt(9u, kFxKey));
-    {
-        const std::vector<lift::InstrHookStatus> rows = f.host->instrHookList();
-        LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(rows.size()), 1);
-        if (rows.size() == 1) {
-            LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(rows[0].restores), 1);
-            LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(rows[0].restore_conflicts), 0);
-            LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(rows[0].skips), 0);
-        }
-    }
-    f.pump();
-    dumpFail(f);
-    LIFT_CHECK(!f.host->failed());
-}
-
 
 // `plugin/tick-once-tick-writable`：`once` resolve 的 `.then` 里 `tick.local` / `tick.edit` 可用
 //   （continuation 在同一入口的 drain 里 ⇒ Tick 还没 stale）。
@@ -4152,41 +3975,6 @@ void caseAtWhereNullField() {
     LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutB), 6u);  // 抛的是 TypeError
     LIFT_CHECK(dumpInt(f, kAtOutN) > 0u);        // 正控制拿到了 id（合法面没坏）
     LIFT_CHECK(f.host->instrHookList().empty());
-}
-
-// `plugin/tick-patch-once-tick`（S2c-2 复审 F2）：`once` 的 Tick 调 `tick.patch` ⇒ 回执
-//   `code:"once_tick"`（⛔ 不是 `no_such_hook`），guest 零变化；同一个 `.then` 里 `local` / `edit` 仍可用。
-//   红了 = 回执是 `no_such_hook`（条目已撤的间接读数）或 patch 真的落进了 guest。
-void caseTickPatchOnceTick() {
-    lift_test::g_current_case = "plugin/tick-patch-once-tick";
-    Fixture f;
-    if (!loadAtChain(f, "once-tick-patch")) return;
-    LIFT_CHECK(installInstrFrame(f.mem));
-    LIFT_CHECK(installInstrLocalValues(f.mem));
-    LIFT_CHECK(seedFieldInt(f, kTickWriteTarget, 0u));
-    f.pump();
-    dumpFail(f);
-    LIFT_CHECK(!f.host->failed());
-
-    dispatchInstr(f, kInstrPos);  // once 命中 ⇒ resolve + `.then` 在本入口 drain 里跑
-    dumpFail(f);
-    LIFT_CHECK(!f.host->failed());
-    LIFT_CHECK_EQ_U32(readFieldInt(f, kTickWriteTarget), 0x77u);  // `.then` 里的 tick.edit 仍生效
-    LIFT_CHECK_EQ_U32(readInstrLocalInt(f, 0u), 7u);              // ★ patch 没有落地（仍是 7）
-    dispatchInstr(f, kInstrPos + 8u);  // 下一拍：没有待恢复的槽 ⇒ 值原样
-    LIFT_CHECK_EQ_U32(readInstrLocalInt(f, 0u), 7u);
-
-    f.pump();
-    dumpFail(f);
-    LIFT_CHECK(!f.host->failed());
-    LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutA), 1u);  // onceRan
-    LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutB), 1u);  // ★ code === "once_tick"
-    LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutC), 0u);  // accepted === false（⛔ 不假装收下）
-    LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutN), 7u);  // local.int(0) 仍可用
-    LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutF0), 1u); // tick.edit accepted && applied
-    LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutF1), 0u); // applied === false
-    LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutF2), 0u); // 回执带 code（不是抛、不是空回执）
-    LIFT_CHECK_EQ_U32(dumpInt(f, kAtOutF3), 0u); // 没有异常
 }
 
 // =====================================================================================
@@ -4792,11 +4580,8 @@ void caseRenderStoredRunCtx() {
                           static_cast<std::int64_t>(hooks_before.size()));
         if (hooks_before.size() == 1 && hooks_after.size() == 1) {
             LIFT_CHECK_EQ_U32(hooks_after[0].id, hooks_before[0].id);
-            LIFT_CHECK(hooks_after[0].patch == hooks_before[0].patch);
             LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(hooks_after[0].hits),
                               static_cast<std::int64_t>(hooks_before[0].hits));
-            LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(hooks_after[0].restores),
-                              static_cast<std::int64_t>(hooks_before[0].restores));
         }
     }
     // ③ 宿主侧的效果**一个都没发生**（拒绝在 trampoline，不是"生效之后才抛"）
@@ -5636,18 +5421,14 @@ int main() {
     caseTickNow();
     caseTickLocal();
     caseTickStale();
-    // ---- S2c-2b（Tick 的写面：edit / input / patch + stale 写 + once 的 Tick）----
+    // ---- S2c-2b（Tick 的写面：edit / input + stale 写 + once 的 Tick）----
     caseTickEdit();
     caseEditGlobalSetString();
     caseTickEditString();
     caseTickInput();
     caseTickStaleWrite();
-    caseTickPatchCas();
-    caseTickPatchLimit();
-    caseTickPatchLocalPtrInt();
     caseTickOnceTickWritable();
-    // ---- S2c-2 复审收口（F2 once 的 Tick 不许 patch / F1 where 的 null 字段）----
-    caseTickPatchOnceTick();
+    // ---- S2c-2 复审收口（F1 where 的 null 字段）----
     caseScriptletImageJs();
     caseAtMultiSamePos();
     caseAtKeepsRun();

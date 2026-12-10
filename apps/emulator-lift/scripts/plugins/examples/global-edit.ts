@@ -5,12 +5,11 @@
 //   · v2 = `ctx.at({script,pos}, handler)`：handler 在**指令点**跑，写面在 Tick 上。
 //   · `tick.edit.global.set` 与 v1 的 `ctx.edit.global.set` 是**同一个宿主方法**：
 //     立即持久写（不排队、不进 input 队列），下一读点就能读到新值。
-//     ⛔ 它不是 `tick.patch` —— patch 是本拍瞬时覆盖、下一拍按 CAS 恢复，净变化 0。
 //
 // v2 新写法
 //   · Tick 没有 read 面；要读旧值就在 start 里存下 RunCtx，用 `ctx.read.global.get`
 //     （read 是只读口，tick 入口仍允许；写类 `ctx.edit` / `ctx.input` 在 tick 里是 TypeError）。
-//   · 写只能走 `tick.edit` / `tick.input` / `tick.patch`。
+//   · 写只能走 `tick.edit` / `tick.input`。
 //
 // 占位值
 //   · script / pos / global id / 掩码全是占位；`script` 真实写法必须是 marker 文件名（含 .BIN），
