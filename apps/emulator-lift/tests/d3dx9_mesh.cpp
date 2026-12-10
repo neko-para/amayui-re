@@ -674,8 +674,7 @@ struct Fixture {
         for (const std::uint32_t a : args) all.push_back(a);
         m.cpu.running = true;
         m.cpu.stop_kind = lift::HostStopKind::None;
-        const std::uint32_t ret = m.invokeEaUnguarded(
-            slot, std::initializer_list<std::uint32_t>(all.data(), all.data() + all.size()));
+        const std::uint32_t ret = m.invokeEaUnguarded(slot, all);
         LIFT_CHECK(m.ok);
         return ret;
     }

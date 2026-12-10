@@ -480,15 +480,21 @@ struct BareFixture : public lift::HostServices {
     //   ⇒ 照 `this` 铺栈、调完不校验 argc（`invokePrepared` 按 argc=0 弹 4 字节，剩下的 `this`
     //   留在栈上 —— 与产品口径一致：trap 之后 `running == false`，栈不再被消费）。
     //   ⛔ 不要拿它调普通 shim：正常 shim 必须 argc 对照（那是防静默改 esp 的唯一闸门）。
-    std::uint32_t invokeEaUnguarded(std::uint32_t stub_ea, std::initializer_list<std::uint32_t> args) {
+    // ★ 两个重载行为完全一致：vector 版是实体，initializer_list 版只做转发。
+    //   vector 版存在的理由：调用点手里已经是 vector（`methodTrap` 拼好的 `this`+args）时，
+    //   libc++ 的 `std::initializer_list` **没有** iterator-pair 构造 ⇒ 只能直接传 vector。
+    std::uint32_t invokeEaUnguarded(std::uint32_t stub_ea, const std::vector<std::uint32_t>& args) {
         const lift::ShimDef* def = shims.byStubEa(stub_ea);
         if (def == nullptr) {
             ok = false;
             err = "桩页里没有可调用的 shim：" + std::to_string(stub_ea);
             return 0;
         }
-        return invokeAt(*def, std::vector<std::uint32_t>(args), def->module.c_str(), def->name.c_str(),
+        return invokeAt(*def, args, def->module.c_str(), def->name.c_str(),
                         /*check_argc=*/false);
+    }
+    std::uint32_t invokeEaUnguarded(std::uint32_t stub_ea, std::initializer_list<std::uint32_t> args) {
+        return invokeEaUnguarded(stub_ea, std::vector<std::uint32_t>(args));
     }
 
     // 旧夹具 `call(stub_ea, {…})` 的形状：`use()` 时记下 (module,name)，这里按桩 EA 直调。

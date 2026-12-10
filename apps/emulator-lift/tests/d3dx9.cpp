@@ -310,8 +310,7 @@ struct Fixture {
         lift::d3d9::gpuCoverageReset();
         m.cpu.running = true;
         m.cpu.stop_kind = lift::HostStopKind::None;
-        const std::uint32_t ret = m.invokeEaUnguarded(
-            slot, std::initializer_list<std::uint32_t>(all.data(), all.data() + all.size()));
+        const std::uint32_t ret = m.invokeEaUnguarded(slot, all);
         LIFT_CHECK(m.ok);  // 复审 F6：夹具侧失败要响亮（见 `callEa` 的注释）
         return ret;
     }

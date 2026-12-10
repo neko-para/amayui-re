@@ -10,7 +10,8 @@
 //      MaxTextureWidth/Height 非 0（+0x58/+0x5C）；**56 字节的 D3DPRESENT_PARAMETERS 一字节没被写坏**；
 //      caps 的 0xD4 字节**全部被写**（两块不同初值的缓冲得到逐字节相同的结果）+ 0xD4 外不被写。
 //   ⑤ `Clear(0,NULL,3,0,1.0f,0)`（以及带 D3DRECT 的 Clear）**真的**改后缓冲像素：颜色对、矩形外不变。
-//   ⑥ `Present` 之后 `frameCount()==1`、`lastHash()` 与 arena 哈希一致；**两台新机器同输入 ⇒ 同帧哈希**。
+//   ⑥ `Present` 之后 `frameCount()==1`、guest 后缓冲的 `arena.hash()` 非 0；**两台新机器同输入 ⇒ 同值**
+//      （pure 档无 GPU 镜像 ⇒ guest 后缓冲就是权威；逐帧整帧 host hash 已删，2026-12-10）。
 //   ⑦ CreateVertexBuffer 返回对象，SetStreamSource 接收同一对象（内部存**对象 EA + 绑定时代际**， //      Draw 时按身份校验换算成状态块）。
 //   ⑦b CreateVertexDeclaration / IDirect3DVertexDeclaration9（Live2D 的 3 元素声明）：GetDeclaration
 //      逐字节回读、Set/Get 往返、非本对象拒绝、SetFVF 清声明、Release 回堆基线。
@@ -144,8 +145,7 @@ struct Fixture {
         lift::d3d9::gpuCoverageReset();
         m.cpu.running = true;
         m.cpu.stop_kind = lift::HostStopKind::None;
-        const std::uint32_t ret = m.invokeEaUnguarded(
-            slot, std::initializer_list<std::uint32_t>(all.data(), all.data() + all.size()));
+        const std::uint32_t ret = m.invokeEaUnguarded(slot, all);
         LIFT_CHECK(m.ok);  // 复审 F6：夹具侧失败要响亮（见 `callEa` 的注释）
         return ret;
     }
@@ -568,7 +568,7 @@ void caseClear() {
 }
 
 // ---------------------------------------------------------------------------------------
-// ⑤ Present：frameCount == 1、lastHash 与 arena 一致、两台机器同输入 ⇒ 同哈希
+// ⑤ Present：frameCount == 1、arena.hash 非 0、两台机器同输入 ⇒ 同值
 // ---------------------------------------------------------------------------------------
 struct PresentResult {
     bool ok = false;
@@ -586,17 +586,15 @@ PresentResult runPresentFixture() {
     Fixture::Device dev;
     if (!f.createDevice(obj, 1u, 0x44u, 1280, 720, lift::d3d9::kFmtX8R8G8B8, &dev)) return out;
     if (dev.object == 0) return out;
-    // ★ `[present-readback]`：hash 惰性化之后 `lastHash()` 不再逐帧算 ⇒ 这条用例要的是"Present
-    //   当时那一帧"的 hash，用夹具开关显式请求一次（断言仍是 `lastHash == arena.hash`，阈值不动）。
-    f.m.presenter().setFrameHash(true);
     const std::uint32_t zero_z = 0x3F800000u;
     if (f.method(dev.object, 0xACu, {0u, 0u, 3u, 0x00112233u, zero_z, 0u}) != 0u) return out;
     if (f.method(dev.object, 0x44u, {0u, 0u, 0u, 0u}) != 0u) return out;  // Present(NULL,NULL,NULL,NULL)
     const lift::GuestSurface* gs = f.m.surfaces().find(dev.info.arena);
     if (!gs) return out;
     out.frames = f.m.presenter().frameCount();
-    out.hash = f.m.presenter().lastHash();
-    out.ok = out.hash == f.m.surfaces().hash(*gs);
+    // ★ 确定性判据直接取 guest 后缓冲（pure 档没有 GPU 镜像 ⇒ 它就是权威），⛔ 不再读宿主 hash。
+    out.hash = f.m.surfaces().hash(*gs);
+    out.ok = out.hash != 0;
     lift::d3d9::DeviceInfo after;
     if (lift::d3d9::deviceInfoOfState(f.m.cpu, dev.state, &after, nullptr)) out.presents = after.presents;
     return out;
@@ -609,7 +607,7 @@ void casePresent() {
     LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(a.frames), 1u);
     LIFT_CHECK_NE_U32(static_cast<std::uint32_t>(a.hash), 0u);
     LIFT_CHECK_EQ_U32(a.presents, 1u);
-    // ★ 确定性：两台新机器、同一串输入 ⇒ 同一帧哈希
+    // ★ 确定性：两台新机器、同一串输入 ⇒ guest 后缓冲同一份像素
     const PresentResult b = runPresentFixture();
     LIFT_CHECK(b.ok);
     LIFT_CHECK(a.frames == b.frames);
