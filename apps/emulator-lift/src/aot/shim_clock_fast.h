@@ -1,47 +1,48 @@
-// emulator-lift · M2′：`timeGetTime` 的**trampoline 内**快路径（shim 分支专用）
+// emulator-lift · ClockMs（`timeGetTime`）**direct 直呼**的判据 + 执行叶子
 //
-// ★ 为什么需要它（B2′ 的覆盖面缺口）：
-//   B2′（`call [IAT 槽]` → `@lift_shim_import`）只认**纯绝对 disp** 的 `call`。REIGN 卡顿帧的热站点是
-//   `.text:00412408 mov ebx, timeGetTime` + `.text:00412496 call ebx` —— **寄存器间接**，B2′ 结构上
-//   覆盖不到 ⇒ 那 95.4 万次 `timeGetTime` 仍走 `lift_dyn` → trampoline → `lift_shim_id`。
-//   M2′ 把"**怎么执行 shim**"换成宿主直算，但**不换"执行完做什么"**：
-//     · 判据 / 执行在本头 + `lift_abi.cpp`；
-//     · **shim 后置段一行不动** —— 仍在 `aot_run.cpp` 的同一条分支里（`logPresentedFrames` /
-//       `!cpu_.running` 归类 / `kLiftHalt` / `ea = next` / `--max-frames` / `continue`）。
-//   ⇒ 这是 design §1.5 那张表里**唯一**允许离开 `invokePrepared` 的部分（`timeGetTime` 的语义 =
-//   "读宿主 Clock + 写 EAX / 弹 4 字节 / 置 EIP"），定时器 / 帧读数 / 停机闸门全都照旧。
+// ★ 现行为（2026-12-10 起）：本头的判据与叶子**只服务** `lift_clock_ms_direct`（生成期在
+//   `def->fast == ClockMs` 的寄存器来源站点发 `@lift_clock_ms_direct`）。trampoline 的 shim 分支
+//   里的 M2′ 快叶子**已删除**：`aot_run.cpp` 对所有桩 EA 一律 `lift_shim_id`（没有直呼的站点走
+//   完整慢路）。⇒ 这里只回答"direct 命中后能不能执行叶子"，不再有 trampoline 侧的选择。
 //
-// ★ 与"B2′ 直呼"的关系：B2′ 只做"返回桩 EA / 槽值"，**不执行 shim**（2026-11-29 收窄，复审 S1-1）；
-//   所以 `timeGetTime` 全内联的**唯一**落点就是本头 + `lift_abi.cpp` 的 `liftClockMsShimFast`。
-//   ⛔ 不要再把它加回 `lift_shim_import`：P1b 起那个入口只收 `cpu`，寄存器现场就是 `cpu.r[]`；
-//      把它当 `LiftRegs&` 解引用仍然是严格别名 UB（`lift_abi.h` 的 `liftRegsView` 注记）。
+// ★ 为什么有这个 direct 档（B2′ 的覆盖面缺口，2026-11 的取证）：B2′（`call [IAT 槽]` →
+//   `@lift_shim_import`）只认**纯绝对 disp** 的 `call`。REIGN 卡顿帧的热站点是
+//   `.text:00412408 mov ebx, timeGetTime` + `.text:00412496 call ebx` —— **寄存器间接**，B2′
+//   结构上覆盖不到。生成期 A 分析能把"寄存器值来自 IAT 槽"的站点再分一档；命中且能快时
+//   **执行既有叶子**，否则返回 `stub_ea` 交回 trampoline（诊断 / 后置段一行不丢）。
 //
-// ★ direct-clock（2026-11-30）：`lift_clock_ms_direct` **复用本头的判据与叶子**（同一
-//   `clockMsShimFastAllowed` + 同一 `liftClockMsShimFast`，⛔ 不写第二套时钟语义）。生成期
-//   （`lift-gen`）也读 `runtime/shim_fast.h` 的 `fastShimFor`，但那只是**名字 → `ClockMs`** 的
-//   站点筛选（决定发不发 `@lift_clock_ms_direct`），⛔ 不做注册、不做执行、不判定运行期条件。
+// ★ ⛔ 不写第二套时钟语义：`nowMs()` / `shimNoteCall` / EAX/ESP/EIP 的写法全在
+//   `liftClockMsShimFast`（`lift_abi.cpp`，唯一一份）。生成期（`lift-gen`）也读
+//   `core/shim_fast.h` 的 `fastShimFor`，但那只是**名字 → `ClockMs`** 的站点筛选
+//   （决定发不发 `@lift_clock_ms_direct`），⛔ 不做注册、不做执行、不判定运行期条件。
 #pragma once
 
+#include <cassert>
 #include <cstdint>
 
+#include "core/lift_instrument.h"  // `lift::kInstrument`（trace 检查的编译期门）
 #include "core/shims.h"  // ShimDef / FastShim（唯一一份"允许全内联"的名单）
-#include "core/x86.h"    // X86（cpu.clock 判据 / EAX / ESP / EIP）
+#include "core/x86.h"    // X86（叶子驱动真 X86；EAX / ESP / EIP）
 
 namespace lift {
 
-// ★ M2′ 的**唯一判据**（`aot_run.cpp` 的 shim 分支与 CTest 共用；⛔ 不要在两处各写一份）。
-//   五个前提缺一 ⇒ 回退 `lift_shim_id`（今天的形状）：
-//   ① `def != nullptr`（桩 EA 已经解析出登记项）；
-//   ② `def->fast == ClockMs`（登记期硬检查已钉住 stdcall / 0 参 / 有实现）；
-//   ③ `cpu.clock != nullptr` —— 缺了就走原路，由 `shimTimeGetTime` 的 `requireClock` 报**同一条**
-//      诊断（⛔ 不在这里复制那句字符串）；
-//   ④ `!trace_on` —— `--shim-trace` 是**可判面**（`[aot-shim] …` 行），快路径不建 `ShimCall`、
-//      不拿 `def` 的名字，所以开 trace 时一律走原路（trace 行不能丢）；
-//   ⑤ `!no_clock_fast` —— `--no-shim-clock-fast`（同一二进制 A/B，IR 不变）。
-inline bool clockMsShimFastAllowed(const X86& cpu, const ShimDef* def, bool trace_on,
-                                   bool no_clock_fast) {
-    return def != nullptr && def->fast == FastShim::ClockMs && cpu.clock != nullptr && !trace_on &&
-           !no_clock_fast;
+// ★ direct 的**唯一判据**（`lift_clock_ms_direct` 与 CTest 共用；⛔ 不要在两处各写一份）。
+//   前置条件：`def != nullptr` —— `importGate` 命中已蕴含（`lift_abi.cpp` 的 gate）。
+//   ① `def->fast == ClockMs` —— **登记降级防线**：`bind()` 对不成立者降级 `None` + 一次 warn
+//      （**不 abort**，`shims.cpp`）⇒ 少了这一条，一个"fn 为空 / 形状不符"的 `winmm!timeGetTime`
+//      会被静默实现成可用时钟（guest 可见语义变化：该 trap 的导入没 trap）。⛔ 不要为省一格
+//      load 删掉它。
+//   ② trace：只在 `LIFT_INSTRUMENT` 档存在（`if constexpr`）—— trace 是 `[aot-shim]` 的可判面，
+//      而 `[aot-shim]` 只在 trampoline 的 shim 分支打；direct 不经过那里 ⇒ trace 开时返回 stub，
+//      让 trampoline 照打。产品档（OFF）整段编译期消失。
+//   ★ `cpu.clock != nullptr` **不再是判据**：它是 ABI 前置条件（`lift_abi.h` 文件头；
+//     `lift_clock_ms_direct` 入口的 `assert`），生产装配（`AotHost::init` / `BareFixture`）恒非空。
+inline bool clockMsShimFastAllowed(const ShimDef* def, bool trace_on) {
+    assert(def != nullptr);  // 前置条件：`importGate` 命中的 `gate.def`
+    if constexpr (lift::kInstrument) {
+        if (trace_on) return false;
+    }
+    return def->fast == FastShim::ClockMs;
 }
 
 // 执行一个 ClockMs shim（**等价于** `invokePrepared` 对 `timeGetTime` 的全部可见效果）：

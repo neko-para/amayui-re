@@ -1,8 +1,8 @@
 // emulator-lift · B2′/C：哪些导入允许走"全内联时钟"（**唯一一份名单**）
 //
 // ★ 为什么是 `runtime/` 的 `constexpr` 头，而不是 `aot/` 里的表：
-//   注册期（`ShimRegistry::add()`）与运行期（`aot_run.cpp` 的 M2′ 快路径判据 /
-//   `runtime/shim_clock_fast.h`）都要读它；生成期（`lift-gen`）只读它做**名字 → `ClockMs`** 的
+//   注册期（`ShimRegistry::add()`）与运行期（`aot/shim_clock_fast.h` 的 direct 判据 /
+//   `aot/shim_peek_fast.h`）都要读它；生成期（`lift-gen`）只读它做**名字 → `ClockMs`** 的
 //   判定（direct-clock 的站点子集，⛔ 不做注册 / 不做执行）；`槽 EA → 导入序号` 仍只从
 //   `PeImage::imports` 建 ⇒ 放 `runtime/` 让两侧都只是 `#include`。
 //

@@ -2777,20 +2777,20 @@ const MUTATIONS = [
   {
     // ★ 代表 "AOT 臂的逐帧 `[frame]` 读数从缺省档回来" 这一类错（2026-11-16 删 override / 收敛默认输出那轮）。
     //   守卫 `tools/test/aot-arm-shape.test.mjs` ② 的判据是：每条 `std::printf("[frame] …")` 必须落在
-    //   `frame_log` / `prof_.on` 的条件里（同一行或前两行）。把闸门 `if (frame_log_on)` 换成 `if (true)`
+    //   `frame_log_on` 的条件里（同一行或前两行）。把闸门 `if (frame_log_on)` 换成 `if (true)`
     //   ⇒ 该 printf 与条件脱钩 ⇒ 缺省档每 Present 一行（300 帧 = 300 行）⇒ 守卫 ② 当场红。
     //   ⛔ 不改成"删掉 printf"：那是把读数整段删掉，守卫 ①（找不到 printf）也会红，但证明不了"闸门"这件事。
     file: 'apps/emulator-lift/src/aot/aot_run.cpp',
     from:
       '            if (frame_log_on) {\n' +
-      '                std::printf("[frame] n=%llu hash=0x%016llX\\n", static_cast<unsigned long long>(n),',
+      '                std::printf("[frame] n=%llu\\n", static_cast<unsigned long long>(n));',
     to:
       '            if (true) {  // 变异：逐帧 [frame] 的闸门去掉（缺省档每 Present 一行）\n' +
-      '                std::printf("[frame] n=%llu hash=0x%016llX\\n", static_cast<unsigned long long>(n),',
+      '                std::printf("[frame] n=%llu\\n", static_cast<unsigned long long>(n));',
     guard: 'tools/test/aot-arm-shape.test.mjs',
     what:
       '`[frame]` 逐帧 printf 的 `frame_log` 闸门被去掉（`if (frame_log_on)` → `if (true)`）⇒ ' +
-      '缺省档每 Present 打一行（300 帧 = 300 行）⇒ aot-arm-shape ② 红：printf 不在 frame_log / prof_.on 条件里',
+      '缺省档每 Present 打一行（300 帧 = 300 行）⇒ aot-arm-shape ② 红：printf 不在 frame_log_on 条件里',
   },
   {
     // ★ 代表 "启动快照里的 guest 区域表从缺省档回来" 这一类错（2026-11-16 把区域表改 opt-in 那轮）。
@@ -3925,12 +3925,12 @@ const MUTATIONS = [
   {
     file: 'apps/emulator-lift/src/win32-obj/d3d9.cpp',
     from:
-      '    const bool want_guest = eager || want_hash || !dump_path.empty() ||\n' +
+      '    const bool want_guest = eager || want_stats || !dump_path.empty() ||\n' +
       '                            (sink != nullptr && sink->needsGuestPixels()) ||\n' +
       '                            m->presenter().wantsGuestPixels();',
     to:
       '    // 变异：needs 谓词漏掉 --dump-frame（那一帧不回读 ⇒ dump 写旧帧 / 被拒写）\n' +
-      '    const bool want_guest = eager || want_hash ||\n' +
+      '    const bool want_guest = eager || want_stats ||\n' +
       '                            (sink != nullptr && sink->needsGuestPixels()) ||\n' +
       '                            m->presenter().wantsGuestPixels();',
     guard: 'ctest:present-readback',
@@ -4600,11 +4600,12 @@ const MUTATIONS = [
     what:
       '寄存器直呼把 import_index 写成 index+1 ⇒ lift-shim-import-reg/ir-hit 的 `i32 7` 文本断言红',
   },
-  // ── M2′（2026-11-29）：trampoline 的 shim 快路径前提被短路 ────────────────────────────────────
-  //   ★ 这一类错长什么样：`def->fast == ClockMs` 这个前提被删 ⇒ **任何**有实现的导入在派发循环里
-  //     都被当成"无参 stdcall 时钟"执行（`take_control` / stdcall 1 参的 shim 会被错弹栈、副作用全丢）。
-  //     真实模块里前几个导入恰好是时间族 ⇒ 不崩、只是静默错。
-  //   ★ 红点 = `lift-shim-import` 的 M2′ 前提表（`fast != ClockMs` 的 def 必须返回 false）。
+  // ── ClockMs direct（原 M2′，2026-12-10 起判据只服务 `lift_clock_ms_direct`）：登记降级防线被短路 ──
+  //   ★ 这一类错长什么样：`def->fast == ClockMs` 这个前提被删 ⇒ **任何**有实现的导入在 direct
+  //     命中后都被当成"无参 stdcall 时钟"执行（`take_control` / stdcall 1 参的 shim 会被错弹栈、
+  //     副作用全丢）。真实模块里前几个导入恰好是时间族 ⇒ 不崩、只是静默错。
+  //   ★ 红点 = `lift-shim-import/bind-degrade`（`bind()` 把未实现的 timeGetTime 降级成 `None`，
+  //     direct 判据必须拒绝；短路后这里放行 ⇒ 红）。
   {
     file: 'apps/emulator-lift/src/aot/shim_clock_fast.h',
     from: 'def->fast == FastShim::ClockMs',
@@ -4614,30 +4615,30 @@ const MUTATIONS = [
     buildDir: 'apps/emulator-lift/out',
     buildTarget: 'lift-shim-import',
     what:
-      'M2′ 的 `def->fast == ClockMs` 前提被短路（任何导入都被当成无参 stdcall 时钟）⇒ ' +
-      '`lift-shim-import` 的 M2′ 前提表红（`fast == None` 的 def 也放行）',
+      'ClockMs direct 的 `def->fast == ClockMs` 前提被短路（任何导入都被当成无参 stdcall 时钟）⇒ ' +
+      '`lift-shim-import` 的 bind-degrade 红（`fast == None` 的 def 也放行）',
   },
-  // ── M2′（2026-11-29）：快路径的退栈字节写错 ──────────────────────────────────────────────────
+  // ── ClockMs 叶子（原 M2′，2026-12-10 起只由 `lift_clock_ms_direct` 调用）：退栈字节写错 ──────
   //   ★ 这一类错长什么样：`stdcall 0 参` 只该弹返回地址（`ESP += 4`），写成 `+= 8` 就多弹一个字：
   //     EAX 还是 `nowMs()`（看起来对），但返回后 guest 栈偏 4 字节 ⇒ 后续解析/返回全错、且**静默**。
-  //   ★ 红点 = `lift-shim-import` 的 M2′ 差分（ESP 与老路不同）。
+  //   ★ 红点 = `lift-shim-import-reg/direct-diff`（direct 与老路 `lift_shim_id` 逐位比较 ⇒ ESP 不同）。
   {
     file: 'apps/emulator-lift/src/aot/lift_abi.cpp',
     from: 'cpu.esp() += 4u;',
     to: 'cpu.esp() += 8u;',
-    guard: 'ctest:lift-shim-import',
-    ctest: 'lift-shim-import',
+    guard: 'ctest:lift-shim-import-reg',
+    ctest: 'lift-shim-import-reg',
     buildDir: 'apps/emulator-lift/out',
-    buildTarget: 'lift-shim-import',
+    buildTarget: 'lift-shim-import-reg',
     what:
-      'M2′ 快路径把 stdcall 0 参的退栈写成 `ESP += 8`（多弹一个字）⇒ ' +
-      '`lift-shim-import` 的 M2′ 差分红（ESP 与 `lift_shim_id` 不同）',
+      'ClockMs 叶子把 stdcall 0 参的退栈写成 `ESP += 8`（多弹一个字）⇒ ' +
+      '`lift-shim-import-reg` 的 direct-diff 红（ESP 与 `lift_shim_id` 不同）',
   },
-  // ── M4（2026-11-30）：Peek 直呼**不取令牌** ────────────────────────────────────────────────────
+  // ── Peek direct（原 M4，2026-12-10 起只由 `lift_peek_direct` 调用）：直呼**不取令牌** ──────────
   //   ★ 这一类错长什么样：`liftPeekShimFast` 直呼 `shimPeekMessageA`，但把 `GuestToken::Guard`
   //     那一步删掉 ⇒ 插件观察者（`onReadPoint`）可能在**共享容器外**跑，而 guest 可见状态一切照旧
   //     ⇒ 没有第二个症状。令牌是单例不变式，只能靠"观察者读 `heldByCurrentThread()`"抓。
-  //   ★ 红点 = `lift-shim-import` 的 `peek/observer-token`（`obs.held` 为假 / violations 涨 1）。
+  //   ★ 红点 = `lift-shim-import/peek-observer-token`（`obs.held` 为假 / violations 涨 1）。
   {
     file: 'apps/emulator-lift/src/aot/lift_abi.cpp',
     from: 'GuestToken::Guard peek_token(guestToken());',
@@ -4647,7 +4648,7 @@ const MUTATIONS = [
     buildDir: 'apps/emulator-lift/out',
     buildTarget: 'lift-shim-import',
     what:
-      'Peek 直呼不取 GuestToken（`peek_token` 那一步被删）⇒ `lift-shim-import` 的 peek/observer-token 红' +
+      'Peek direct 不取 GuestToken（`peek_token` 那一步被删）⇒ `lift-shim-import` 的 peek-observer-token 红' +
       '（插件读点在共享容器外跑，且无其它症状）',
   },
   // ── A（2026-11-30）：寄存器 must 格的"写即清"被去掉 ─────────────────────────────────────────
@@ -4718,12 +4719,10 @@ const MUTATIONS = [
     file: 'apps/emulator-lift/src/aot/aot_run.cpp',
     from:
       '        const bool frame_watch = frame_log_on || prof_.on || win_.on || frame_prof_.on ||\n' +
-      '                                 lift::ageInsnProfileActive() || memcpy_diag_on ||\n' +
-      '                                 lift::vfsTimingOn();\n',
+      '                                 lift::ageInsnProfileActive() || lift::vfsTimingOn();\n',
     to:
       '        const bool frame_watch = prof_.on || win_.on || frame_prof_.on ||  // 变异：漏 frame_log_on\n' +
-      '                                 lift::ageInsnProfileActive() || memcpy_diag_on ||\n' +
-      '                                 lift::vfsTimingOn();\n',
+      '                                 lift::ageInsnProfileActive() || lift::vfsTimingOn();\n',
     guard: 'ctest:aot-token-summary',
     ctest: 'aot-token-summary',
     buildDir: 'apps/emulator-lift/out',

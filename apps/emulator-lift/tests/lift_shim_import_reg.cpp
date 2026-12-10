@@ -835,15 +835,11 @@ void caseDirectRuntime() {
     expectSlow(0u, slot0, d0->stub_ea, d0->stub_ea);
     lift::liftAotShimTrace = false;
 
-    lift_test::g_current_case = "lift-shim-import-reg/direct-slow-no-fast";
-    lift::liftClockDirectOff = true;
-    expectSlow(0u, slot0, d0->stub_ea, d0->stub_ea);
-    lift::liftClockDirectOff = false;
-
-    lift_test::g_current_case = "lift-shim-import-reg/direct-slow-clock-null";
-    cpu.clock = nullptr;
-    expectSlow(0u, slot0, d0->stub_ea, d0->stub_ea);
-    cpu.clock = &m.clock;
+    // ★ `--no-clock-direct` / `--no-shim-clock-fast` 的运行期 A/B 已删（2026-12-10 用户裁决）：
+    //   direct 的 A/B 改编译期（`-DLIFT_CLOCK_DIRECT=OFF`），本档不覆盖"关 direct"这一面。
+    // ★ `cpu.clock == nullptr` 不再是判据（记录项 7）：它是 ABI 前置条件（`lift_abi.h` 文件头；
+    //   `lift_clock_ms_direct` 入口 `assert(cpu.clock != nullptr)`）⇒ 原来那条"clock 置空 ⇒ slow"
+    //   的用例已删；⛔ 不要加回来。
 
     // `def->fast != ClockMs`（timeBeginPeriod）⇒ 同一个慢路（交回 trampoline 走 generic shim）。
     lift_test::g_current_case = "lift-shim-import-reg/direct-slow-fast-none";

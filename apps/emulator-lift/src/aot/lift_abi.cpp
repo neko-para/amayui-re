@@ -396,18 +396,18 @@ extern "C" std::uint32_t lift_shim_id(std::uint32_t id_plus_one, std::uint32_t s
 // ★★ 2026-11-29 收窄（复审 `.tmp/m1-review/report.md` 的 S1-1）：本函数**从不碰寄存器镜像**。
 //   原先这里有一条"ClockMs 全内联"（把 `st` 当 `LiftRegs&` 写 EAX/ESP）——生产 AOT 的 `%st` 是
 //   `cpu.r[0]` 的**别名**，而 `lift_abi.h` 的 `liftRegsView` 注记明令禁止形成指向 `X86` 的
-//   `LiftRegs*`（严格别名 UB，LTO 下可能把回写重排掉）。⇒ 那条快路径整条删除；"`timeGetTime`
-//   全内联"改挂在 **trampoline 的 shim 分支**上（`runtime/shim_clock_fast.h` 的
-//   `liftClockMsShimFast`，驱动的是真 `X86`，不产生任何 `LiftRegs*`）。
+//   `LiftRegs*`（严格别名 UB，LTO 下可能把回写重排掉）。⇒ 那条快路径整条删除（`timeGetTime` 的
+//   执行改挂在 `aot/shim_clock_fast.h` 的 `liftClockMsShimFast`，驱动的是真 `X86`，不产生任何
+//   `LiftRegs*`）。★ 2026-12-10 起该叶子只由 direct helper 调用（trampoline 的 M2′ 分支已删）。
 //   ★ 2026-12-09（P1b）：连 `st` 参数都没有了 —— 这条收窄从"参数保留但不用"变成结构性事实。
 //
 // ⛔ 不拿 shims 锁；⛔ 不改 `liftShimCommon` 的 id 判定顺序（它只被 `lift_shim` / `lift_shim_id` 调）。
 // ---------------------------------------------------------------------------------------
 bool lift::liftShimImportOff = false;
-// ★ direct-clock（2026-11-30）：两个运行期开关（启动期写、运行期只读；见 `lift_abi.h`）。
-bool lift::liftClockDirectOff = false;
+// ★ trace 的运行期开关（启动期写、运行期只读；见 `lift_abi.h`）。
+//   ★ direct 的 A/B 已改编译期（`-DLIFT_CLOCK_DIRECT=OFF` / `-DLIFT_SHIM_DIRECT=OFF`）⇒ 这里
+//     不再有 direct 的运行期开关。
 bool lift::liftAotShimTrace = false;
-bool lift::liftShimDirectOff = false;
 // ★ 后置段量法（设计 §5.2，opt-in）：默认关 ⇒ helper 只付一次 bool 判空；trampoline 只付一次
 //   `last != 0` 判空（默认档 last 恒 0）。
 std::atomic<bool> lift::liftClockDirectGapOn{false};
@@ -418,9 +418,11 @@ std::atomic<std::uint64_t> lift::liftClockDirectMaxGapCount{0};
 namespace {
 std::atomic<std::uint64_t> g_importGeneric{0};
 std::atomic<std::uint64_t> g_importFallback{0};
-// ★ M2′（2026-11-29）：trampoline 的 shim 分支走快路径的次数（`--profile` 的两帧读数要它自证）。
+// ★ ClockMs 叶子（`liftClockMsShimFast`）执行次数。2026-12-10 起 trampoline 的 M2′ 分支已删
+//   ⇒ 它的唯一调用方是 `lift_clock_ms_direct` ⇒ 与 `g_clockDirect` 同值（两栏互为自证）。
 std::atomic<std::uint64_t> g_clockFastCalls{0};
-// ★ M4（2026-11-30）：trampoline 的 shim 分支走 `PeekMessageA` 直呼快路径的次数。
+// ★ Peek 叶子（`liftPeekShimFast`）执行次数。M4 trampoline 分支已删 ⇒ 唯一调用方是
+//   `lift_peek_direct` ⇒ 与 `g_peekDirect` 同值。
 std::atomic<std::uint64_t> g_peekFastCalls{0};
 // ★ direct-clock（2026-11-30）：生成物 direct 站点真的执行了快叶子的次数 / gate 命中但返回 stub 的次数。
 std::atomic<std::uint64_t> g_clockDirect{0};
@@ -528,6 +530,8 @@ extern "C" std::uint32_t lift_shim_reg(std::uint32_t import_index, std::uint32_t
 //   ⛔ 本函数**不写时钟语义**：`nowMs()` / `shimNoteCall` / EAX/ESP/EIP 的写法（以及"为什么这个叶子
 //      **不取 `GuestToken`**："只读 Clock + 自己的 `[esp]`，不碰容器"）全在 `liftClockMsShimFast` 里（唯一一份）。
 //   ⛔ 不复制 dispatch：gate 失败仍只有 `lift_dyn(cpu, regv)` 这一条回退。
+//   ★ 2026-12-10：trampoline 的 M2′ 快分支已删；direct 的 A/B 改**编译期**
+//     （`-DLIFT_CLOCK_DIRECT=OFF` ⇒ 生成期不发 `@lift_clock_ms_direct`，本 helper 不被调用）。
 // ---------------------------------------------------------------------------------------
 namespace {
 // ★ 变异锚（`tools/mutate-check.mjs` 的 `direct ClockMs 的 regv` 条目）：把 direct 自己的
@@ -539,6 +543,9 @@ extern "C" std::uint32_t lift_clock_ms_direct(std::uint32_t import_index, std::u
                                               std::uint32_t regv, void* cpu_ptr) {
     assert(cpu_ptr != nullptr);  // 前置条件（`lift_abi.h` 文件头）；生成物恒传有效状态
     lift::X86& cpu = *static_cast<lift::X86*>(cpu_ptr);
+    // ⓪ 服务前置条件（`lift_abi.h` 文件头）：`cpu.clock` 由 `AotHost::init` / `BareFixture`
+    //   **无条件**装配（winmm 第二上下文也整份拷贝同一个 Clock 指针）。
+    assert(cpu.clock != nullptr);
     // ⓪′ 内存没装配是**前置条件**（文件头）：`importGate` 入口的 `assert` 覆盖这一格。
     // ①②③ 共用闸门；失败**唯一**回退 `lift_dyn`（与 `lift_shim_reg` 逐位相同）。
     const ImportGateResult gate = importGate(cpu, import_index, slot_ea,
@@ -549,10 +556,13 @@ extern "C" std::uint32_t lift_clock_ms_direct(std::uint32_t import_index, std::u
         return ::lift_dyn(cpu_ptr, regv);
     }
     const lift::ShimDef* const def = gate.def;  // == byImportIndex(idx)，bind 后稳定
-    // ④ trace / `--no-clock-direct` / `--no-shim-clock-fast` / clock==nullptr / fast 降级
-    //    ⇒ 返回 stub，让 trampoline 的**既有** shim 分支执行（诊断 / 后置段一行不丢）。
-    const bool trace = lift::liftAotShimTrace || cpu.shims->trace();
-    if (!lift::clockMsShimFastAllowed(cpu, def, trace, lift::liftClockDirectOff)) {
+    // ④ trace（仅 `LIFT_INSTRUMENT` 档）/ `def->fast != ClockMs`（登记降级）⇒ 返回 stub，
+    //    让 trampoline 的**既有** shim 分支执行（诊断 / 后置段一行不丢）。
+    bool trace = false;
+    if constexpr (lift::kInstrument) {
+        trace = lift::liftAotShimTrace || cpu.shims->trace();
+    }
+    if (!lift::clockMsShimFastAllowed(def, trace)) {
         g_clockDirectSlow.fetch_add(1u, std::memory_order_relaxed);
         return def->stub_ea;  // `%next != resume` ⇒ 生成代码 `ret i32` 交回 trampoline
     }
@@ -577,18 +587,24 @@ extern "C" std::uint32_t lift_clock_ms_direct(std::uint32_t import_index, std::u
 // ★ Peek direct（2026-11-30，通用 shim 第二例）：`PeekMessageA` 的**绝对 IAT 槽**直呼。
 //   判定顺序照 `lift_shim_import` / `lift_clock_ms_direct`（⛔ 不重排）：
 //     ⓪ 调用方契约 → ⓪′ 内存没装配 → ①②③ 共用 `importGate`（失败**返回槽值**，与
-//     `lift_shim_import` 逐位相同）→ ④ 能快吗（trace / off / windows / fast / LIFT_WATCH）→
+//     `lift_shim_import` 逐位相同）→ ④ 能快吗（trace / fast / LIFT_WATCH）→
 //     ⑤ 执行**既有叶子** `liftPeekShimFast`。
 //   ★ 新增的语义只有一条（设计 §4.2 的硬点）：叶子**不看** `cpu.running`（trampoline 紧接着查）；
 //     `writeMsg` 的 guest 缓冲 fault 会置 `running=false` ⇒ 这里必须返回 `kLiftHalt`，
 //     否则生成代码会把一次 fault 当成"resume"，**继续跑 guest**。
 //   ★ 没有 `st`（P1b）：寄存器现场就是 `cpu.r[]`，执行前后不需要任何物化 / 回读。
 //   ⛔ 不复制消息队列语义（只有 `shimPeekMessageA` 一份）；⛔ 不重复记账（叶子内 `shimNoteCall`）。
+//   ★ 2026-12-10：trampoline 的 M4 快分支已删；direct 的 A/B 改**编译期**
+//     （`-DLIFT_SHIM_DIRECT=OFF` ⇒ 生成期不发 `@lift_peek_direct`，本 helper 不被调用）。
 // ---------------------------------------------------------------------------------------
 extern "C" std::uint32_t lift_peek_direct(std::uint32_t import_index, std::uint32_t slot_ea,
                                           void* cpu_ptr) {
     assert(cpu_ptr != nullptr);  // 前置条件（`lift_abi.h` 文件头）；生成物恒传有效状态
     lift::X86& cpu = *static_cast<lift::X86*>(cpu_ptr);
+    // ⓪ 服务前置条件（`lift_abi.h` 文件头）：主线程上下文由 `AotHost::init` / `BareFixture`
+    //   无条件装配 `windows`；winmm 第二上下文**故意** `windows = nullptr`（`winmm_context.cpp`），
+    //   它的 UI 入口由 `hostThreadGate` 在 shim 体内先拦。⛔ 不要给它接 WindowManager。
+    assert(cpu.windows != nullptr || !cpu.guest_thread_is_main);
     // ⓪′ 内存没装配是**前置条件**（文件头）：`importGate` 入口的 `assert` 覆盖这一格。
     // ①②③ 共用闸门；失败**返回槽值**（= 今天 `lift_shim_import` 的契约；⛔ 不转 `lift_dyn`）。
     //   ★ 与 `lift_shim_import` 同一栏 `fallback`：direct 替换了那个站点的调用，每个失败事件只记一次。
@@ -599,10 +615,14 @@ extern "C" std::uint32_t lift_peek_direct(std::uint32_t import_index, std::uint3
         return gate.value;  // == rd32(slot_ea)，逐位等同 lift_shim_import
     }
     const lift::ShimDef* const def = gate.def;  // == byImportIndex(idx)，bind 后稳定
-    // ④ trace / `--no-shim-direct` / `--no-shim-peek-fast` / windows==nullptr / fast 降级 / LIFT_WATCH
-    //    ⇒ 返回 stub，让 trampoline 的**既有** shim 分支执行（诊断 / 后置段 / 停因分类一行不丢）。
-    const bool trace = lift::liftAotShimTrace || cpu.shims->trace();
-    if (!lift::peekShimFastAllowed(cpu, def, trace, lift::liftShimDirectOff)) {
+    // ④ trace（仅 `LIFT_INSTRUMENT` 档）/ `def->fast != PeekDirect` / `fn == nullptr`（登记降级）/
+    //    `LIFT_WATCH` 开档 ⇒ 返回 stub，让 trampoline 的**既有** shim 分支执行
+    //    （诊断 / 后置段 / 停因分类一行不丢）。
+    bool trace = false;
+    if constexpr (lift::kInstrument) {
+        trace = lift::liftAotShimTrace || cpu.shims->trace();
+    }
+    if (!lift::peekShimFastAllowed(def, trace)) {
         g_peekDirectSlow.fetch_add(1u, std::memory_order_relaxed);  // 冷路径、恒开
         return def->stub_ea;  // `%next != resume` ⇒ 生成代码 `ret i32` 交回 trampoline
     }
@@ -634,7 +654,9 @@ ShimImportReadout shimImportReadout() {
 
 namespace lift {
 
-// ★ M2′（2026-11-29）：trampoline 的 shim 分支用的执行叶子（契约 / 判据见 `shim_clock_fast.h`）。
+// ★ ClockMs 叶子（2026-11-29）：`lift_clock_ms_direct` 用的执行叶子（契约 / 判据见
+//   `shim_clock_fast.h`）。**唯一调用方** = `lift_clock_ms_direct`（trampoline 的 M2′ 分支已于
+//   2026-12-10 删除）。
 //   这是**同一个** `timeGetTime`（`shims/kernel32_time.cpp` 的 `shimTimeGetTime`）的等价执行：
 //   它只做 `call.result = cpu.clock->nowMs()` 一件事，`invokePrepared` 再把它搬进 EAX、`+4` ESP、置 EIP。
 //   ⛔ 不要在这里补"shim 后置段"的任何一项（帧读数 / 停机归类 / 定时器）：那些仍由 `aot_run.cpp`
@@ -669,8 +691,9 @@ std::uint32_t liftClockMsShimFast(X86& cpu, const ShimDef& def) {
     return ret;  // = 老路的 `cpu.running ? cpu.eip : kLiftHalt`
 }
 
-// ★ M4（2026-11-30）：trampoline 的 shim 分支用的 `PeekMessageA` 执行叶子（契约 / 判据见
-//   `shim_peek_fast.h`）。**直呼同一个 `shimPeekMessageA`**（消息队列 / 过滤 / `WM_QUIT` /
+// ★ Peek 叶子（2026-11-30）：`lift_peek_direct` 用的 `PeekMessageA` 执行叶子（契约 / 判据见
+//   `shim_peek_fast.h`）。**唯一调用方** = `lift_peek_direct`（trampoline 的 M4 分支已于
+//   2026-12-10 删除）。**直呼同一个 `shimPeekMessageA`**（消息队列 / 过滤 / `WM_QUIT` /
 //   控制层 / 读点观察者全由它处理），只把 `invokeById` + `invokePrepared` 的**框架税**换成这里：
 //   · 不拿 shims 锁、不建 `prepareLocked` 的 48 B POD（`def` 已是稳定登记项）；
 //   · 仍**照 invokePrepared 的顺序**建 `ShimCall`（含 `call.def` 的栈上 POD 视图）、取 `GuestToken`
