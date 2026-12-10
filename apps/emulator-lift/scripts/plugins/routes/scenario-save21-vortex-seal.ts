@@ -25,8 +25,8 @@ import {
     FIELD_POINT_STATE_GLOBAL_ID,
     FIELD_POINT_TYPE_GLOBAL_ID,
     FIELD_TURN_GLOBAL_ID,
-    readIntGlobal,
-} from "../lib/guest-globals.ts";
+} from "../lib/engine/globals/field.ts";
+import { readIntGlobal } from "../lib/engine/read.ts";
 import { loadSave } from "../lib/chains/save.ts";
 import { FIELD_MAIN_LOOP_HI, FIELD_MAIN_LOOP_LO } from "../lib/script-positions.ts";
 import { readVortexSnapshot, vortexLogLine } from "../lib/plugin-vortex-hud/vortex.ts";

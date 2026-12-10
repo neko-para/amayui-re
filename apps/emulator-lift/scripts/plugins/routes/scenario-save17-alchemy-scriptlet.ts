@@ -27,7 +27,7 @@
 //     （0x39000000）并 patch 当前 jmp，末尾自动 `jmp` 回原目标；
 //   · 返回 `{accepted, applied, code?}`；`applied=false` ⇒ 本驱动 `exit(5)`（响亮收口）。
 //   ⚠ `INFOIT_SCRIPT_ID` 是 **unified file id**（`lib/script-ids.ts`；本安装 SYS4INI 文件表下标），
-//     ⛔ 不是 guest global；`INFO_INFOIT_ROW_GLOBAL_ID` 才是 global（`lib/guest-globals.ts`）。
+//     ⛔ 不是 guest global；`INFO_INFOIT_ROW_GLOBAL_ID` 才是 global（`lib/engine/globals/info.ts`）。
 //
 // 用法（cwd = apps/emulator-lift；`--appdata` 必须是**副本**，⛔ 不写 `saves/`）：
 //   .\out\amayui-cli.exe --game-dir ..\..\links\install --appdata <私有 appdata> --present headless `
@@ -47,7 +47,7 @@ import type { PluginModule, RunCtx } from "@amayui/lift-plugin";
 
 import { bootToTitle } from "../lib/chains/boot-to-title.ts";
 import { awaitPosition, awaitWhere } from "../lib/chains/gates.ts";
-import { INFO_INFOIT_ROW_GLOBAL_ID } from "../lib/guest-globals.ts";
+import { INFO_INFOIT_ROW_GLOBAL_ID } from "../lib/engine/globals/info.ts";
 import { loadSave } from "../lib/chains/save.ts";
 import { INFOIT_SCRIPT_ID } from "../lib/engine/script-ids.ts";
 import {

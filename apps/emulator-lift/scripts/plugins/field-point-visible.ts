@@ -117,10 +117,10 @@ import {
     FIELD_POINT_TYPE_DIG,
     FIELD_POINT_TYPE_GATHER,
     FIELD_TYPE_CLASS_GLOBAL_ID,
-    forceFieldPointsVisible,
-    hex,
-    readIntGlobal,
-} from "./lib/guest-globals.ts";
+} from "./lib/engine/globals/field.ts";
+import { readIntGlobal } from "./lib/engine/read.ts";
+import { hex } from "./lib/format.ts";
+import { forceFieldPointsVisible } from "./lib/plugin-field-point-visible/apply.ts";
 import { boolSetting, openConfigDomain, settingDefault } from "./settings.ts";
 import {
     DRAWOBJ_ENTRY_HI,

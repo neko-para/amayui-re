@@ -37,11 +37,8 @@ import type { PluginModule, RunCtx, Tick } from "@amayui/lift-plugin";
 
 import { bootToTitle } from "../lib/chains/boot-to-title.ts";
 import { awaitPosition } from "../lib/chains/gates.ts";
-import {
-    FIELD_CURRENT_MAP_GLOBAL_ID,
-    FIELD_TURN_GLOBAL_ID,
-    readIntGlobal,
-} from "../lib/guest-globals.ts";
+import { FIELD_CURRENT_MAP_GLOBAL_ID, FIELD_TURN_GLOBAL_ID } from "../lib/engine/globals/field.ts";
+import { readIntGlobal } from "../lib/engine/read.ts";
 import { loadSave } from "../lib/chains/save.ts";
 import { FIELD_MAIN_LOOP_HI, FIELD_MAIN_LOOP_LO, MES_MAIN_LOOP_JMP_POS } from "../lib/script-positions.ts";
 import { readVortexSnapshot, vortexLogLine } from "../lib/plugin-vortex-hud/vortex.ts";

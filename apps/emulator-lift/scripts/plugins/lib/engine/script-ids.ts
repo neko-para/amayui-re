@@ -1,10 +1,10 @@
 // scripts/plugins/lib/script-ids.ts —— **unified file id**（脚本标识）的唯一真源
 //
 // ★ 这里放的是 **unified file id**，⛔ **不是 guest global**：
-//   · global 的 id / 位在 `./guest-globals.ts`（`tick.edit.global.set` / `ctx.read.global.get` 的地址空间）；
+//   · global 的 id / 位在 `./globals/*.ts`（`tick.edit.global.set` / `ctx.read.global.get` 的地址空间）；
 //   · 本文件是 AGE **文件表**（`SYS4INI.BIN` 的 ALF entries 下标）里的 id —— 它标识"哪一个脚本文件"，
 //     用在 `tick.scriptlet([{ op: "callScript", id }])` 这类**按脚本**的宿主操作里。
-//   ⇒ 两者都是数字，但**不是同一套编号**：⛔ 不要把 script id 塞进 guest-globals，反之亦然。
+//   ⇒ 两者都是数字，但**不是同一套编号**：⛔ 不要把 script id 塞进 `lib/engine/globals/*`，反之亦然。
 //
 // ⚠ **随安装变**：下表是**本安装**（`links/install` = `dist/install`）的 `SYS4INI.BIN` 文件表下标。
 //   换安装 / 换修订版后同一脚本的 id 可能不同 ⇒ 新安装要在 run 前用 ALF 重新核对（见下）。

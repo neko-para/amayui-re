@@ -30,7 +30,7 @@ import { loadSave } from '../../apps/emulator-lift/scripts/plugins/lib/chains/sa
 
 /** 模型参数：一次箭头点击从"提交"到"页号变"要跨过的读点数（读数出处见文件头）。 */
 const CLICK_LATENCY_READS = 76;
-/** 翻页链要读的页号 global（与 `guest-globals.ts` 的 `SAVE_PAGE_GLOBAL_ID` 同一个数；本用例只做假读数）。 */
+/** 翻页链要读的页号 global（与 `lib/engine/globals/save.ts` 的 `SAVE_PAGE_GLOBAL_ID` 同一个数；本用例只做假读数）。 */
 const SAVE_PAGE_GLOBAL_ID = 0x138e;
 /** `SAVE.BIN` 的回调体（`load:page-ready` 的门区间；真值来自 `script-positions.ts`）。 */
 const SAVE_BODY = [0x1104, 0x11c4];

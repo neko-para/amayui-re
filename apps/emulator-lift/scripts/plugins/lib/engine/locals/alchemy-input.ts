@@ -1,7 +1,7 @@
 // scripts/plugins/lib/guest-input.ts —— **guest 输入面**的 local 槽号 / 按钮位（数字只在这里写一次）
 //
-// ★ 与 `guest-globals.ts` **不是同一地址空间**：
-//   · `guest-globals.ts` = 全局池下标（`ctx.read.global.get` / `tick.edit.global.set`）；
+// ★ 与 `lib/engine/globals/*.ts` **不是同一地址空间**：
+//   · `lib/engine/globals/*.ts` = 全局池下标（`ctx.read.global.get` / `tick.edit.global.set`）；
 //   · 本文件 = **当前帧的 local**（`tick.local.int`），只在产生它的那一拍有效。
 //   ⇒ ⛔ 不要拿本文件的常量去 `ctx.read.global.get`（那会静默读到另一个池里的无关值）。
 //

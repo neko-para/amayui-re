@@ -1,6 +1,6 @@
 // scripts/plugins/lib/infoit-locals.ts —— **INFOIT.BIN 的 guest local 槽号**（唯一真源）
 //
-// ★ 与 `guest-globals.ts` **不是同一地址空间**：那边是全局池下标（`ctx.read.global.get`），
+// ★ 与 `lib/engine/globals/*.ts` **不是同一地址空间**：那边是全局池下标（`ctx.read.global.get`），
 //   这边是**当前帧的 int local**（`tick.local.int` / `tick.edit.local.set`）——只在产生这个 Tick 的
 //   那一拍、那一帧有效。⇒ ⛔ 不要拿本文件的常量去 `ctx.read.global.get`（会静默读到另一个池）。
 //

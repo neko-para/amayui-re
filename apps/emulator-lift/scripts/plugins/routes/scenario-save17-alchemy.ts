@@ -14,7 +14,7 @@
 // 坐标 / 全局 id 的**唯一真源**（本文件不写裸 `0x…` 位置 / global 字面量 ——
 // `tools/test/script-map.test.mjs` 扫 `routes/`）：
 //   · 坐标 = `../lib/scene/ALCHEMY.ts`（1280×720 参考系）；
-//   · global id / 配方表基址 = `../lib/guest-globals.ts`
+//   · global id / 配方表基址 = `../lib/engine/globals/alchemy.ts`
 //     （`ALCHEMY_ITEM_ID_GLOBAL_ID` = 物品、`ALCHEMY_FACILITY_ID_GLOBAL_ID` = 施設、
 //      `ALCHEMY_RECIPE_*` = 配方表；反查 / 读材料的机械步骤也在那两个函数里）；
 //   · 配方类型名 `1` / `2` = `../lib/alchemy.ts`（该文件同时是 hover 解析的共享逻辑）。
@@ -71,20 +71,19 @@
 
 import type { PluginModule, RunCtx } from "@amayui/lift-plugin";
 
-import type { AlchemyMaterial } from "../lib/guest-globals.ts";
+import type { AlchemyMaterial } from "../lib/plugin-alchemy-helper/alchemy.ts";
 
 import { ALCHEMY_RECIPE_TYPE_ITEM } from "../lib/plugin-alchemy-helper/alchemy.ts";
 import { bootToTitle } from "../lib/chains/boot-to-title.ts";
 import { awaitWhere } from "../lib/chains/gates.ts";
+import { ALCHEMY_FACILITY_ID_GLOBAL_ID, ALCHEMY_ITEM_ID_GLOBAL_ID } from "../lib/engine/globals/alchemy.ts";
+import { hex } from "../lib/format.ts";
 import {
-    ALCHEMY_FACILITY_ID_GLOBAL_ID,
-    ALCHEMY_ITEM_ID_GLOBAL_ID,
     findAlchemyRecipeRow,
-    hex,
     readAlchemyFacilityId,
     readAlchemyItemId,
     readAlchemyMaterials,
-} from "../lib/guest-globals.ts";
+} from "../lib/plugin-alchemy-helper/alchemy.ts";
 import { loadSave } from "../lib/chains/save.ts";
 import {
     ALCHEMY_SCRIPTLET_JMP_POS,

@@ -57,8 +57,8 @@
 import type { PluginModule, Receipt, RunCtx, Tick } from "@amayui/lift-plugin";
 
 import { bootToTitle } from "../lib/chains/boot-to-title.ts";
+import { FIELD_CURRENT_MAP_GLOBAL_ID } from "../lib/engine/globals/field.ts";
 import {
-    FIELD_CURRENT_MAP_GLOBAL_ID,
     GOT_FLAG_GLOBAL_ID,
     SELSTAGE_UNIT_A_BIT_GLOBAL_ID,
     SELSTAGE_UNIT_A_MASK_GLOBAL_ID,
@@ -76,9 +76,9 @@ import {
     SELSTAGE_UNIT_SLOT_GLOBAL_ID,
     SELSTAGE_UNIT_SLOT_LAST,
     SELSTAGE_UNIT_SPAWN_GLOBAL_ID,
-    hex,
-    readIntGlobal,
-} from "../lib/guest-globals.ts";
+} from "../lib/engine/globals/selstage.ts";
+import { readIntGlobal } from "../lib/engine/read.ts";
+import { hex } from "../lib/format.ts";
 import { candidateMapsForUnit } from "../lib/drivers/map-units.ts";
 import type { MapRef } from "../lib/drivers/map-units.ts";
 import { loadSave } from "../lib/chains/save.ts";

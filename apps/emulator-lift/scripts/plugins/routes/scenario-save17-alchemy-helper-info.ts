@@ -45,7 +45,8 @@ import type { PluginModule, RunCtx } from "@amayui/lift-plugin";
 
 import { bootToTitle } from "../lib/chains/boot-to-title.ts";
 import { awaitPosition, awaitWhere, waitFirst } from "../lib/chains/gates.ts";
-import { hex, readAlchemyFacilityId, readAlchemyItemId } from "../lib/guest-globals.ts";
+import { hex } from "../lib/format.ts";
+import { readAlchemyFacilityId, readAlchemyItemId } from "../lib/plugin-alchemy-helper/alchemy.ts";
 import {
     ALCHEMY_INPUT_READ_POS,
     ALCHEMY_REGISTER_POS,

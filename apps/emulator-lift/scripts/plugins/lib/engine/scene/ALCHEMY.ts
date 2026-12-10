@@ -17,7 +17,7 @@
 //   · `hoverAway` = hover 离开点（**本路由选点**：列表外；引擎没有 leave 边沿，未命中才清选择）。
 //   · `backButton` = 右下「戻る」的命中点（ALCHEMY 唯一一条 `i12e` 的第 4 项；点击 ⇒ 脚本 `exit`
 //     ⇒ 父脚本 STUDIO ⇒ 换屏回 REIGN。推导与 run 读数见常量注释 + `ALCHEMY.md` §输入点）。
-// ⛔ 本文件不写位置 / global 的数字字面量（真源在 `../script-positions.ts` / `../guest-globals.ts`）。
+// ⛔ 本文件不写位置 / global 的数字字面量（真源在 `../script-positions.ts` / `../globals/*.ts`）。
 
 /** REIGN 固定 UI 底排**按钮 7（STUDIO）**：点它 ⇒ `global 0 = 7` ⇒ STUDIO ⇒ ALCHEMY。**不是地图格。** */
 export const ALCHEMY_WORKSHOP_POINT = { x: 1125, y: 680 } as const;
@@ -54,7 +54,7 @@ export const ALCHEMY_HELPER_MATERIAL_LINE = 30;
  *
  * 来源 = 用户口径：面板 `(840,260,380,180)` 内、每行右端一个 `72×24` 的小按钮
  * （`x = 1120` 起 ⇒ 右沿 1192，距面板右沿 1220 留 28 px）；`y` 步长 = `ALCHEMY_HELPER_MATERIAL_LINE`。
- * ★ **为什么是 3 个**：数据层**最多 3 个材料**（`lib/guest-globals.ts` 的 `readAlchemyMaterials`：
+ * ★ **为什么是 3 个**：数据层**最多 3 个材料**（`lib/plugin-alchemy-helper/alchemy.ts` 的 `readAlchemyMaterials`：
  *   6 份 `ALINIT` 并集的 458 条有效行里 slot3 **0 次**使用）⇒ 3 个矩形覆盖全部材料；只有 2 个会让
  *   第 3 个材料**没有按钮**（= "每个材料一行都能点"这条要求破洞）。
  * ★ 点击判据在**插件自己**手里：ALCHEMY 的输入回调读出光标 / 按钮位（`lib/guest-input.ts`），

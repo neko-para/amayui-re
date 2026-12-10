@@ -20,7 +20,7 @@
 // ★ **为什么 tab 的判据是"全局表"而不是 helper 的日志**：本驱动的 `ctx.at` 与 helper 的
 //   `ctx.at` 是同一条链上的两个 handler（helper 先注册），本驱动看不到 helper 的日志。⇒ 用
 //   **引擎自己的算法**独立算一遍：`tabOf(id) = 6ff5ac[55a685[id]]`（先判 `55b625[id] != 0`，
-//   见 `lib/guest-globals.ts` 的 INFOIT 段 + `INFOIT.BIN.txt:602-618`）。它和 helper 的
+//   见 `lib/engine/globals/info.ts` 的 INFOIT 段 + `INFOIT.BIN.txt:602-618`）。它和 helper 的
 //   "扫 INFOIT 的 local 列表"是**两条不同的路**：两者对得上，才说明 helper 扫到的是同一个 tab。
 //
 // ★ **为什么读 local 要放在 `at` handler 里**：`Tick.local` 只在产生它的那次入口内有效
@@ -43,15 +43,10 @@ import type { AlchemyHoverInfo } from "../lib/plugin-alchemy-helper/alchemy.ts";
 import { resolveAlchemyHover } from "../lib/plugin-alchemy-helper/alchemy.ts";
 import { bootToTitle } from "../lib/chains/boot-to-title.ts";
 import { awaitPosition, awaitWhere } from "../lib/chains/gates.ts";
-import {
-    hex,
-    INFOIT_CATEGORY_TAB_GLOBAL_ID,
-    INFOIT_ITEM_CATEGORY_GLOBAL_ID,
-    INFOIT_ITEM_FLAG_GLOBAL_ID,
-    readAlchemyFacilityId,
-    readAlchemyItemId,
-    readIntGlobal,
-} from "../lib/guest-globals.ts";
+import { INFOIT_CATEGORY_TAB_GLOBAL_ID, INFOIT_ITEM_CATEGORY_GLOBAL_ID, INFOIT_ITEM_FLAG_GLOBAL_ID } from "../lib/engine/globals/info.ts";
+import { readIntGlobal } from "../lib/engine/read.ts";
+import { hex } from "../lib/format.ts";
+import { readAlchemyFacilityId, readAlchemyItemId } from "../lib/plugin-alchemy-helper/alchemy.ts";
 import {
     INFOIT_LIST_LOCAL_BASE,
     INFOIT_LIST_STRIDE,

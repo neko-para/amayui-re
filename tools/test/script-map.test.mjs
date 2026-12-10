@@ -5,13 +5,13 @@
  * 红了意味着什么（三件都是"变了就是 bug、而且变了**是静默的**）：
  *   ① `apps/emulator-lift/scripts/plugins/` 的根 / `lib/**`（递归）/ `routes/` 里
  *      出现了 `0x…` 字面量 —— 除了 `HEX_ALLOWED` 里列出的常量表
- *      （`lib/script-positions.ts` = 脚本内位置；`lib/guest-globals.ts` = guest global 的 id / 位；
+ *      （`lib/script-positions.ts` = 脚本内位置；`lib/engine/globals/*` = guest global 的 id / 位；
  *      `lib/gamedata.ts` = 游戏数据类别的基址 …）。
  *      危害不是"难读"：同一段区间被写死在两处之后，改一处读数另一处**照样跑**，只是门不命中 /
  *      点不进窗口 ⇒ 表现成"偶发 gate timeout"，没人能看出是哪份数字过期了。
  *   ② 常量表里的导出**重名**（ES module 同文件重名是语法错，但复制粘贴时很容易造成"以为用了新的、
  *      其实是旧的"的假象；这里按名字查一遍，报错时点名）。
- *   ③ 已知消费方（`lib/chains/save.ts` / `lib/chains/boot-to-title.ts` / `routes/scenario-save07-battle.ts`）不再
+ *   ③ 已知消费方（`lib/chains/save.ts` / `lib/chains/help-layer.ts` / `routes/scenario-save07-battle.ts`）不再
  *      import 常量表 —— 那意味着它们把值写成了十进制/字符串形式（钻字面量检查的空子）或者根本没接线。
  *
  * ★ **S1（2026-11-25）起扫两个目录**：入口搬到了 plugin 根，库留在 `lib/`。
@@ -29,7 +29,7 @@
  *   已有的一张，都要显式改这里 —— 那正是希望有人停下来想一下的地方。
  *
  * 怎么加一条新位置：把值加进 `lib/script-positions.ts`（带用途 + 读数出处），消费方 `import`。
- *   guest global 的 id / 位 ⇒ 加进 `lib/guest-globals.ts`。
+ *   guest global 的 id / 位 ⇒ 按子系统加进 `lib/engine/globals/<子系统>.ts`。
  * 运行：`node --test tools/test/script-map.test.mjs`（`@env pure` ⇒ 也在 `pnpm test` 里）。
  */
 import assert from 'node:assert/strict';
@@ -52,7 +52,13 @@ const ROUTES_DIR = path.join(PLUGIN_DIR, 'routes');
  */
 const HEX_ALLOWED = new Set([
     'lib/script-positions.ts', // 脚本内位置（`pos`）
-    'lib/guest-globals.ts', // guest global 的 id / 位
+    'lib/engine/globals/help-layer.ts', // ★ 「帮助 / 教程提示层」的 global id / 位
+    'lib/engine/globals/save.ts', // ★ 存档界面（`SAVE.BIN`）的页号 global
+    'lib/engine/globals/field.ts', // ★ FIELD 的 global id / 位 / 槽范围
+    'lib/engine/globals/alchemy.ts', // ★ ALCHEMY 的 global id
+    'lib/engine/globals/info.ts', // ★ INFO / INFOIT 的 global id
+    'lib/engine/globals/fellow.ts', // ★ FELLOW / MENU 的 global id
+    'lib/engine/globals/selstage.ts', // ★ SELSTAGE 过滤链的 global id / 位 / 行宽
     'lib/gamedata.ts', // ★ 游戏数据类别**基址的唯一真源**（item/building/unit/skill 的 base；上界是十进制）
     'lib/engine/script-ids.ts', // ★ **unified file id** 的唯一真源（ALF 文件表下标；⛔ 不是 guest global）
     'lib/engine/locals/alchemy-input.ts', // ★ **guest local** 输入槽号 / 按钮位的唯一真源（← `lib/guest-input.ts`；⛔ 与 global 池不是同一空间）
@@ -68,8 +74,8 @@ const CONSUMERS = [
     { dir: CHAINS_DIR, file: 'save.ts', table: '../script-positions.ts' },
     // ★ 2026-12-08：「关帮助层」从 scenario 挪进共享链（bootToTitle + loadSave 各一次）
     //   ⇒ guest global 的消费方是这两个 lib，不再是路由。
-    { dir: CHAINS_DIR, file: 'save.ts', table: '../guest-globals.ts' },
-    { dir: CHAINS_DIR, file: 'boot-to-title.ts', table: '../guest-globals.ts' },
+    { dir: CHAINS_DIR, file: 'save.ts', table: '../engine/globals/save.ts' },
+    { dir: CHAINS_DIR, file: 'help-layer.ts', table: '../engine/globals/help-layer.ts' },
     { dir: ROUTES_DIR, file: 'scenario-save07-battle.ts', table: '../lib/script-positions.ts' },
 ];
 
@@ -196,7 +202,14 @@ test('script-map/no-bare-hex：plugins 根 + lib/**（递归）+ routes/ 里除�
     const names = new Set(files.map((f) => f.rel));
     assert.ok(names.has('lib/chains/save.ts'), `lib/chains/ 里没有 save.ts：${[...names].join(', ')}`);
     assert.ok(
-        names.has('lib/script-positions.ts') && names.has('lib/guest-globals.ts'),
+        names.has('lib/script-positions.ts') &&
+            names.has('lib/engine/globals/field.ts') &&
+            names.has('lib/engine/globals/alchemy.ts') &&
+            names.has('lib/engine/globals/help-layer.ts') &&
+            names.has('lib/engine/globals/save.ts') &&
+            names.has('lib/engine/globals/info.ts') &&
+            names.has('lib/engine/globals/fellow.ts') &&
+            names.has('lib/engine/globals/selstage.ts'),
         `lib/ 里没有常量表：${[...names].join(', ')}`,
     );
     assert.ok(names.has('lib/engine/scene/TITLE.ts'), `lib/engine/scene/ 里没有 TITLE.ts：${[...names].join(', ')}`);
@@ -219,6 +232,10 @@ test('script-map/no-bare-hex：plugins 根 + lib/**（递归）+ routes/ 里除�
             names.has('lib/drivers/load-stage-plan.ts') &&
             names.has('lib/plugin-vortex-hud/plans.ts') &&
             names.has('lib/scriptlet-image.ts'),
+            names.has('lib/format.ts') &&
+            names.has('lib/engine/read.ts') &&
+            names.has('lib/chains/help-layer.ts') &&
+            names.has('lib/plugin-field-point-visible/apply.ts'),
         `lib/ 递归没扫到 B2 目录化的文件：${[...names].join(', ')}`,
     );
     // ★ 路由入口必须真的被扫到（v2 的移动就是把入口搬到这里；漏扫 ⇒ 整个 routes/ 目录静默失守）。
@@ -240,7 +257,7 @@ test('script-map/no-bare-hex：plugins 根 + lib/**（递归）+ routes/ 里除�
         [],
         '插件脚本里出现了裸 `0x…` 字面量（位置 / global 只有一个数字真源）：\n  ' +
             `${violations.join('\n  ')}\n` +
-            '要么 `import { … } from "./lib/script-positions.ts"`（guest global 走 "./lib/guest-globals.ts"；' +
+            '要么 `import { … } from "./lib/script-positions.ts"`（guest global 走 "./lib/engine/globals/<子系统>.ts"；' +
             '`lib/` 内部按自身位置写相对路径），' +
             '要么把新值加进 `lib/script-positions.ts`。⛔ 不要为了方便就地写死 —— 换个读数时另一份会静默过期。',
     );

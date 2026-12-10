@@ -48,7 +48,8 @@ import type { PluginModule, RunCtx, Tick } from "@amayui/lift-plugin";
 
 import { bootToTitle } from "../lib/chains/boot-to-title.ts";
 import { awaitWhere } from "../lib/chains/gates.ts";
-import { hex, readAlchemyItemId } from "../lib/guest-globals.ts";
+import { hex } from "../lib/format.ts";
+import { readAlchemyItemId } from "../lib/plugin-alchemy-helper/alchemy.ts";
 import {
     ALCHEMY_MODE_CRAFT,
     ALCHEMY_MODE_DISMANTLE,

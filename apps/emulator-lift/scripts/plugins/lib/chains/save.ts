@@ -12,7 +12,7 @@
 //   · 调用方先 `await bootToTitle(t)` 拿到 TITLE 命中那一拍的 `Tick`，再
 //     `await loadSave(t, slot, { expect }, titleTick)`；返回值 = **载入终态命中那一拍的 Tick**
 //     （场景接续用它做输入 / 写）。
-//   · ★ 2026-12-08：本函数在**返回终态 Tick 之前**无条件调 `hideHelpLayer`（`./guest-globals.ts`）——
+//   · ★ 2026-12-08：本函数在**返回终态 Tick 之前**无条件调 `hideHelpLayer`（`./help-layer.ts`）——
 //     载入会还原脚本 / global 状态，这是「帮助 / 教程提示层」真正被关掉的那一次；场景不需要自己调。
 //   · 每道门 = `await ctx.once(where, { timeoutMs })`；失败文案 / `finish(5)` 语义由 `./gates.ts`
 //     逐字保留（`load-save: gate timeout (load:save)` …）。`ctx.once` 的门 = **Run 侧入口**
@@ -44,7 +44,7 @@
 //          `.tmp/fellow-profile/report.md`（槽 009 行中心 ≈ 626），8 = 91+59.5*8=567 与同两张截图逐行吻合）。
 //
 // ★ 2026-11-22（B 阶段）—— **`loadSave` 自己判断页**（读档界面每页 10 行；槽 010 在**第 2 页**）：
-//   页号是**可读的** guest int global `0x138e`（`./guest-globals.ts` 的 `readSavePage`；0 基、0..89）。
+//   页号是**可读的** guest int global `0x138e`（本文件的 `readSavePage`；0 基、0..89）。
 //   ⇒ `slot` → 目标页 `t = slot / 10`（向下取整）、页内行 `slot % 10`；进屏时先读当前页，再**翻过去**：
 //     · 翻页**只用左右大箭头**（左 `(45,357)` = −1 页、右 `(1235,357)` = +1 页，环形 0..89），
 //       方向按"更短的那一边"选（`pageStep`）。
@@ -116,7 +116,7 @@
 //   要"直接当插件跑"请用根入口 `scripts/plugins/load-save.ts`（`--plugin load-save` 或给路径）；
 //   它负责 `ctx.config`（含覆盖）> `ctx.params` 扁平视图 > 默认 的那套取值，再调本文件的 `loadSave`。
 // 库消费者请用具名 `export async function loadSave(ctx, slot, { expect, … }, titleTick)`。
-//   ★ 本文件只 import **同目录的兄弟文件**（`./gates.ts` / `./guest-globals.ts` / `./script-positions.ts`）：
+//   ★ 本文件只 import 库内模块（`./gates.ts` / `./help-layer.ts` / `../engine/globals/save.ts` / `../script-positions.ts`）：
 //   宿主 QJS 的 import 根 = **入口文件所在目录** ⇒ 入口在根上时，根入口用 `./lib/…` import 本文件，
 //   本文件再用同目录 `./x.ts` 找兄弟（向下 import 允许；⛔ 向上 `..` 越根会被 QJS 拒）。
 //
@@ -130,12 +130,13 @@
 // ★ 本函数**不依赖**模块级进度状态：所有进度都在这一次 async 调用的局部变量里（v2 的 task 就是
 //   那条链本身）。
 
-// ★ 位置常量是**同目录的兄弟模块**（`./script-positions.ts` / `./guest-globals.ts`）。
+// ★ 位置 / global 常量是库内模块（`../script-positions.ts` / `../engine/globals/save.ts`）。
 //   本文件从"已经在 TITLE"开始 ⇒ TITLE 门在 `./boot-to-title.ts` 里（由调用方组合），不在本文件。
 import type { AtWhere, RunCtx, Tick } from "@amayui/lift-plugin";
 
 import { awaitPosition, awaitWhere, waitFirst } from "./gates.ts";
-import { hideHelpLayer, readSavePage } from "../guest-globals.ts";
+import { hideHelpLayer } from "./help-layer.ts";
+import { SAVE_PAGE_GLOBAL_ID } from "../engine/globals/save.ts";
 import { TITLE_BUTTONS } from "../engine/scene/TITLE.ts";
 import {
     SAVE_INPUT_CALLBACK_HI,
@@ -145,6 +146,22 @@ import {
     SBUNKI_CONFIRM_READ_SEG_HI,
     SBUNKI_CONFIRM_READ_SEG_LO,
 } from "../script-positions.ts";
+
+/**
+ * 读一页的页号（`SAVE.BIN` 的 int global）。
+ *
+ * 读失败在 API 里没有错误通道 ⇒ 宿主抛 TypeError（见文件头）⇒ 本函数**不吞**。
+ *
+ * @param ctx RunCtx（需要 `ctx.read.global.get`）。
+ * @returns 0..89（⛔ 不夹取：越界说明读数不是页号，调用方要响亮拒绝）。
+ */
+export function readSavePage(ctx: RunCtx): number {
+    const page: unknown = ctx.read.global.get("int", SAVE_PAGE_GLOBAL_ID);
+    if (typeof page !== "number" || !Number.isFinite(page)) {
+        throw new TypeError(`readSavePage: global ${SAVE_PAGE_GLOBAL_ID} 不是数字（${typeof page}）`);
+    }
+    return page | 0;
+}
 
 /** 一条终态臂。 */
 export interface LoadArm {

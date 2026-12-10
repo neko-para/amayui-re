@@ -24,7 +24,7 @@
 //   v1 的 `boot:` / `load:` / `battle:` 前缀分流（`chains.ts` 的 `route`）**已删**：前缀只留在
 //   门名里（失败文案逐字沿用），不再参与路由。
 // ★ 「帮助 / 教程提示层」由**共享链**无条件关掉（`bootToTitle` 返回前 + `loadSave` 终态返回前各一次，
-//   同一个 helper = `guest-globals.ts` 的 `hideHelpLayer`）⇒ 本场景**不再**自己置位。载入会还原
+//   同一个 helper = `lib/chains/help-layer.ts` 的 `hideHelpLayer`）⇒ 本场景**不再**自己置位。载入会还原
 //   脚本 / global 状态，所以真正生效的是 `loadSave` 那一次（它已在返回终态 Tick 之前完成）。
 // ★ 门 / 坐标与 `scripts/recipes/save07-battle.plan` 的 ④–⑧ 是**同一组读数**（⛔ 不在这里另立数值）：
 //   FIELD 主轮询体 → 结束回合 1220,45 → SELACT 主轮询体 → 決定 640,517 → BTL 主循环

@@ -1053,7 +1053,7 @@ export default plugin;   // 宿主 QJS 读 default 导出；⛔ 不读 globalThi
   **读段之后** `[0x0B18,0x0C58)` 里 3/3 被消费。旧窗口 `[0x09F8,0x0B18)` 的落点多数在 `0x0AF8` ⇒ 点击被吞
   ⇒ 链停在那里（`REQ-01M7W2X81F1ASB488EJFQGMQSH` 的签名：`gate timeout (load:field-2)`）。
   `rowY = {0:91,1:150,2:209,3:269,4:328,5:388,6:447,7:507}`（实测表；`7` = `save07-battle.plan` 的槽 007 读数；⛔ 不用公式外推 8–9）。
-  ★ **数值只在 `scripts/plugins/lib/script-positions.js` 写一次**（位置）与 `guest-globals.js`（global id / 位）；
+  ★ **数值只在 `scripts/plugins/lib/script-positions.js` 写一次**（位置）与 `lib/engine/globals/*.js`（global id / 位）；
   消费方 `import`，⛔ 不裸写 `0x…`（守卫 `tools/test/script-map.test.mjs`）。
   ★ `script-positions.js` 现在是**生成物**（真源 = `tools/script-positions.json` 的锚表）；`patch.json` 改完后跑
   `pnpm tools script-positions check`（红 = 忘了 `gen`）。
@@ -1286,7 +1286,7 @@ const afterBoot = route((ev) => String(ev.name).startsWith("load:"), load, mySce
 export default route((ev) => String(ev.name).startsWith("boot:"), boot, afterBoot);
 ```
 
-**规则 4（场景第一件事：关掉「战斗中的帮助界面」）**：`guest-globals.js` 的 `hideBattleHelp(ctx)` 读
+**规则 4（场景第一件事：关掉「战斗中的帮助界面」）**：`lib/chains/help-layer.js` 的 `hideBattleHelp(ctx)` 读
 int global `0xb1b6` → `|0x10` → 写回（`BATTLE_HELP_GLOBAL_ID` / `BATTLE_HELP_HIDE_BIT`）。
 **必须在"载入之后、在 FIELD 上"做** —— 载入会还原脚本 / global 状态，在 TITLE 上置位会被覆盖。
 写失败（`applied === false`）⇒ `ctx.log("warn", …)` 带 `code` / `accepted` / `before` / `after` + 返回 `false`，
@@ -1303,7 +1303,7 @@ int global `0xb1b6` → `|0x10` → 写回（`BATTLE_HELP_GLOBAL_ID` / `BATTLE_H
   ⇒ "需要单独加载的东西"必须在根上（`load-save.js` / `scenario-*.js`）。
 - **每条链的 trigger 名字必须两两不相交**（`boot:` / `load:` / 场景自己的前缀，本案 `battle:`）：
   `route` 只看 `isFirst(ev)`，名字串了会被另一条链抢走、**静默不触发**。
-- **位置 / global 的数值只在常量表里写一次**（`lib/script-positions.js` / `lib/guest-globals.js`）：消费方 `import`，
+- **位置 / global 的数值只在常量表里写一次**（`lib/script-positions.js` / `lib/engine/globals/*.js`）：消费方 `import`，
   ⛔ 不裸写 `0x…`（守卫 `tools/test/script-map.test.mjs`，剥注释后扫 plugins 根**与** `lib/` 两个目录）。
 
 样板：`scripts/plugins/scenario-save07-battle.js`（启动到 TITLE → 载入 007 → 关战斗帮助 → 结束回合 →

@@ -12,7 +12,7 @@
 //     ⇒ 下一次刷 = `585FF[p] + 56944[p] * 14D868[p]`（本文件 `nextSpawnLine` 的公式；实测校正在报告里）。
 //   · 只有 `14D7A0[p] == 5` 的点才是魔物の渦。
 //
-// ★ 这里是**游戏语义常量**的消费方，不写数字：global id 全部来自 `./guest-globals.ts`。
+// ★ 这里是**游戏语义常量**的消费方，不写数字：global id 全部来自 `../engine/globals/*.ts`。
 
 import type { RunCtx } from "@amayui/lift-plugin";
 
@@ -27,12 +27,14 @@ import {
     FIELD_VORTEX_SPAWN_INTERVAL_GLOBAL_ID,
     FIELD_VORTEX_SPAWN_START_GLOBAL_ID,
     FIELD_VORTEX_SPAWNED_GLOBAL_ID,
+} from "../engine/globals/field.ts";
+import {
     SELSTAGE_UNIT_SLOT_FIRST,
     SELSTAGE_UNIT_SLOT_GLOBAL_ID,
     SELSTAGE_UNIT_SLOT_LAST,
     SELSTAGE_UNIT_SPAWN_GLOBAL_ID,
-    readIntGlobal,
-} from "../guest-globals.ts";
+} from "../engine/globals/selstage.ts";
+import { readIntGlobal } from "../engine/read.ts";
 
 /** 点位环的容量（`FIELD` / `DRAWOBJ` / `SETOBJ` 的循环都是 `lt … 32`；点号 1..31）。 */
 export const VORTEX_POINT_COUNT = 32;

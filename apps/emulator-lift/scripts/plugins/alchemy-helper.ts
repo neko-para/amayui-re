@@ -107,7 +107,8 @@ import type { PluginModule, RenderCtx, RunCtx, Tick } from "@amayui/lift-plugin"
 import type { AlchemyHoverInfo } from "./lib/plugin-alchemy-helper/alchemy.ts";
 
 import { resolveAlchemyHover } from "./lib/plugin-alchemy-helper/alchemy.ts";
-import { hex, readAlchemyFacilityId, readAlchemyItemId } from "./lib/guest-globals.ts";
+import { hex } from "./lib/format.ts";
+import { readAlchemyFacilityId, readAlchemyItemId } from "./lib/plugin-alchemy-helper/alchemy.ts";
 import {
     ALCHEMY_MODE_CRAFT,
     ALCHEMY_MODE_LOCAL_ID,

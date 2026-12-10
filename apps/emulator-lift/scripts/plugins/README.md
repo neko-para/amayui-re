@@ -17,12 +17,22 @@ scripts/plugins/
 │   ├── chains/                   # 启动→读档的**共享流程**（不是常量、不是某插件业务）
 │   │   ├── boot-to-title.ts      #   纯工具：启动到 TITLE 的门（⛔ 不是插件）
 │   │   ├── gates.ts              #   门封装：`awaitPosition` / `awaitWhere` / `waitFirst`
-│   │   └── save.ts               #   loadSave / validateLoadSave / SAVE_DIR_REL / 前置检查（没有 default 导出）
+│   │   ├── help-layer.ts         #   关闭「帮助 / 教程提示层」的共享流程（`hideHelpLayer` / `hideBattleHelp`）
+│   │   └── save.ts               #   loadSave / validateLoadSave / readSavePage / SAVE_DIR_REL / 前置检查（没有 default 导出）
 │   ├── drivers/                  # 只被路由消费的库（⛔ 不是插件、不是引擎常量）
 │   │   ├── map-units.generated.ts #  单位 ↔ 地图（**静态候选**）生成物（`tools/map-units.mjs --write`；⛔ 别手改）
 │   │   ├── map-units.ts          #   查询包装：`candidateMapsForUnit` / `unitsForMap` / `mapName`（⛔ 不复制数据）
 │   │   └── load-stage-plan.ts    #   ★ `LOAD_STAGE_PLAN` = `mov b222` + `call-script SETSTAGE`（只被 save19 路由消费）
 │   ├── engine/
+│   │   ├── read.ts               #   ★ guest global 的**唯一读原语**（`readIntGlobal`；读失败不吞）
+│   │   ├── globals/              #   guest global 的 id / 位（按子系统；数字只在这里写一次）
+│   │   │   ├── help-layer.ts     #     「帮助 / 教程提示层」的 id / 位
+│   │   │   ├── save.ts           #     存档界面（`SAVE.BIN`）的页号
+│   │   │   ├── field.ts          #     FIELD 全套（点位 / 渦 / 相机 / 纹理 / 槽范围）
+│   │   │   ├── alchemy.ts        #     ALCHEMY 的 id / 配方表
+│   │   │   ├── info.ts           #     INFO / INFOIT
+│   │   │   ├── fellow.ts         #     FELLOW / MENU
+│   │   │   └── selstage.ts       #     SELSTAGE 过滤链（含 `GOT_FLAG_GLOBAL_ID`）
 │   │   ├── script-ids.ts         #   ★ **unified file id** 的唯一真源（ALF 文件表下标；⛔ 不是 guest global）
 │   │   ├── locals/
 │   │   │   ├── alchemy-input.ts  #   ALCHEMY 输入面 guest local 槽号 / 按钮位（⛔ 与 global 池不是同一空间）
@@ -33,14 +43,17 @@ scripts/plugins/
 │   │       ├── ALCHEMY.ts        #   ALCHEMY 坐标的**唯一**真源（1280×720；STUDIO 按钮 / 首配方 / 调试 layer 框）
 │   │       └── INFO.ts           #   INFO / INFOIT 坐标的**唯一**真源（1280×720；FELLOW/ROOM/TITLE 入口 / 道具行 / 戻る / 8 tab）
 │   ├── plugin-alchemy-helper/
-│   │   └── alchemy.ts            #   纯共享逻辑：hover 配方解析（物品/施設 id 槽 → 配方行 → 材料+名字；⛔ 不是插件）
+│   │   └── alchemy.ts            #   hover 配方解析 + 材料读数（`AlchemyMaterial` / `readAlchemy*`；⛔ 不是插件）
 │   ├── plugin-bin-poc/
 │   │   └── bin-builder.ts        #   最小 AGE v4 脚本 BIN 构造器（纯算术，不碰码表；1 个消费者）
+│   ├── plugin-field-point-visible/
+│   │   └── apply.ts              #   `forceFieldPointsVisible` + 类型（只补 `50ff9f` 的 bit0）
 │   ├── plugin-vortex-hud/
 │   │   ├── vortex.ts             #   魔物の渦（FIELD 点位类型 5）的数据读取 + 三行文本（Run 侧；只被路由 import）
 │   │   └── plans.ts              #   ★ 魔物の渦 HUD 的两段预编译字节（`VORTEX_HUD_*`；宿主 `tick.scriptletImage`）
+│   ├── format.ts                 #   十进制 → `0x…`（日志用；⛔ 不是位置常量）
 │   ├── gamedata.ts               #   游戏数据查询库：按 id 读全局字符串池（类别基址 / 上界的唯一真源；⛔ 不做字符映射）
-│   ├── guest-globals.ts · script-positions.ts
+│   ├── script-positions.ts       #   脚本内位置（**生成物**；`tools/script-positions.mjs gen --write`）
 │   ├── scriptlet-image.ts        #   ★ `tick.scriptletImage` 的机制层（预编译 plan 的提交口；plan 字节在 drivers/ 与 plugin-vortex-hud/）
 │   └── settings.ts               #   插件侧**唯一**的取配置入口（config > params > 默认 + settings.schema）
 └── routes/                       # 单独 `--plugin` 的入口；含**测试驱动**（⛔ 不随发行）

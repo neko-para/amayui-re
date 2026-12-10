@@ -4352,7 +4352,7 @@ const MUTATIONS = [
   //   ★ 红点落在 `plugin/field-switch-apply`：假 guest 的 slot3 是 `0x5`（已触发），要求它**保持** 0x5；
   //     变异后变成 `0x7` 当场红。
   {
-    file: 'apps/emulator-lift/scripts/plugins/lib/guest-globals.ts',
+    file: 'apps/emulator-lift/scripts/plugins/lib/plugin-field-point-visible/apply.ts',
     from: '        const after = (before | FIELD_OBJECT_DRAW_BIT) >>> 0;\n',
     to:
       '        const after = (before | FIELD_OBJECT_DRAW_BIT | 0x4) >>> 0;  // 变异：把 bit2 也强加上去\n',

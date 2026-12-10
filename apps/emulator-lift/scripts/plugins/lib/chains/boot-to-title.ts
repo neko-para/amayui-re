@@ -21,7 +21,7 @@
 import type { RunCtx, Tick } from "@amayui/lift-plugin";
 
 import { awaitPosition } from "./gates.ts";
-import { hideHelpLayer } from "../guest-globals.ts";
+import { hideHelpLayer } from "./help-layer.ts";
 import { TITLE_INPUT_CALLBACK_HI, TITLE_INPUT_CALLBACK_LO } from "../script-positions.ts";
 
 // ★ 宿主 marker 的**精确拼写**（C1 的 `afterPosition` 是精确 `==`，⛔ 不剥 `.BIN`、不忽略大小写）。

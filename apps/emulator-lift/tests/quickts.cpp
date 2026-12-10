@@ -458,7 +458,12 @@ constexpr const char* kPluginTs[] = {
     "plugins/adv-jp-hover.ts",             "plugins/alchemy-helper.ts",
     "plugins/field-point-visible.ts",      "plugins/lib/plugin-alchemy-helper/alchemy.ts",
     "plugins/lib/chains/boot-to-title.ts", "plugins/lib/gamedata.ts",
-    "plugins/lib/chains/gates.ts",         "plugins/lib/guest-globals.ts",
+    "plugins/lib/chains/gates.ts",         "plugins/lib/engine/globals/help-layer.ts",
+    "plugins/lib/engine/globals/save.ts",  "plugins/lib/engine/globals/field.ts",
+    "plugins/lib/engine/globals/alchemy.ts", "plugins/lib/engine/globals/info.ts",
+    "plugins/lib/engine/globals/fellow.ts", "plugins/lib/engine/globals/selstage.ts",
+    "plugins/lib/engine/read.ts",          "plugins/lib/format.ts",
+    "plugins/lib/chains/help-layer.ts",    "plugins/lib/plugin-field-point-visible/apply.ts",
     "plugins/lib/drivers/map-units.generated.ts", "plugins/lib/drivers/map-units.ts",
     "plugins/lib/engine/locals/infoit.ts", "plugins/lib/chains/save.ts",
     "plugins/lib/engine/script-ids.ts",    "plugins/lib/script-positions.ts",
@@ -499,7 +504,7 @@ void caseTsPluginsCompile() {
             ++compiled;
         }
     }
-    LIFT_CHECK_EQ_I64(compiled, 33);
+    LIFT_CHECK_EQ_I64(compiled, 43);
 }
 
 // ---------------------------------------------------------------------------------------

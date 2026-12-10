@@ -1004,7 +1004,7 @@ void caseConfigHostPause() {
 // =====================================================================================
 
 // `50ff9f` 的 32 槽派生位 / `50ffd1` 的 32 槽类型（数值的唯一出处在
-// `scripts/plugins/lib/guest-globals.ts`；本用例是它的**消费者**，所以在这里重复一组只读常量）。
+// `scripts/plugins/lib/engine/globals/field.ts`；本用例是它的**消费者**，所以在这里重复一组只读常量）。
 constexpr std::uint32_t kFieldFlagsId = 0x50ff9Fu;
 constexpr std::uint32_t kFieldTypeId = 0x50ffD1u;
 constexpr std::uint32_t kFieldMapId = 0xB222u;        // 当前地图号（只读；日志用）
