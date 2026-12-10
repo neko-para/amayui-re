@@ -31,6 +31,9 @@ tmp/
 
 # —— 本机私有配置 ————————————————————————————————————————
 *.local.json
+# `amayui-cli --cli-config` 的参数预设（任意层：仓库根 / apps/emulator-lift / 别处都可能放一份）。
+# 入库模板是 `apps/emulator-lift/amayui-cli.example.json`（名字不同 ⇒ 不匹配这条）。
+amayui-cli.json
 
 /data/privileged-audit.log
 

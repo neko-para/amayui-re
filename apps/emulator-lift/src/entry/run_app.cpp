@@ -27,6 +27,7 @@
 #include "aot/aot_dispatch.h"
 #include "entry/run_app.h"
 #include "entry/app_paths.h"
+#include "entry/cli_config.h"  // `--cli-config [path]`：CLI 的 JSON 参数预设（CLI-only）
 #include "aot/aot_host.h"
 #include "plugin/plugin_host.h"      // C2a：QJS 插件（--plugin，可重复；一个 context + N 个自注册 module）
 #include "plugin/plugin_index.h"     // 随包清单 / 用户脚本目录 / plugins.disabled 的纯决策（GUI 自动装载）
@@ -149,6 +150,9 @@ void usage(bool gui) {
         "                          返回 stub，走 trampoline 的 M4；同一二进制内的 A/B，IR 不变）\n"
         "  --user-run              标记「用户本人正在体验」：写机器级体验锁；杀进程前先看这里。\n"
         "                          同时把 host fault 交给系统写崩溃报告（.ips；缺省关，见 memory.h）\n"
+        "  --cli-config [path]     从 JSON 预置启动参数（CLI-only；缺省 <cwd>/amayui-cli.json）\n"
+        "                          形状 {\"schema\":1,\"args\":[...]}；裸写 = 不跟路径；config args\n"
+        "                          在显式 argv 之前展开 ⇒ 标量后写覆盖、--plugin 累积；⛔ GUI 不认\n"
         "\n"
         "★ 控制层（缺省不启动；需显式 --control-root）：\n"
         "  --control-root <dir>      端点文件目录\n"
@@ -318,13 +322,11 @@ bool textIsUnderDir(const std::string& root, const std::string& path) {
 //   而那种调用的 cwd 本来就是"从哪跑"的显式输入；配置 / `--bundle-dir` 的相对值仍只按
 //   distRoot 解析（⛔ 不另开"相对谁"的第二套规则）。
 std::string absoluteHostText(const std::string& path) {
-    const std::string normalized = lexicalHostPath(path);
-    if (normalized.empty() || isAbsoluteHostPath(normalized)) return normalized;
     std::error_code ec;
-    const std::filesystem::path abs = std::filesystem::absolute(hostPathFromUtf8(normalized), ec);
-    if (ec) return normalized;
-    const std::u8string u = abs.lexically_normal().u8string();
-    return std::string(reinterpret_cast<const char*>(u.data()), u.size());
+    const std::filesystem::path cwd_path = std::filesystem::current_path(ec);
+    const std::string cwd =
+        ec ? std::string() : lift::experience::pathToUtf8(cwd_path);
+    return lift::aot::absoluteHostTextAgainst(cwd, path);
 }
 
 BundleStartup resolveBundleStartup(const std::string& cli_value, bool cli_set,
@@ -454,7 +456,34 @@ int runApp(int argc, char** argv, const AppOptions& options) {
     //   ③ argv 一律按 UTF-8 取（CRT 的 char** 是 ANSI 码页）。
     lift::suppressCrashDialogsOnce();
     lift::initConsoleUtf8();
-    const std::vector<std::string> args = lift::argvUtf8(argc, argv);
+    std::vector<std::string> args = lift::argvUtf8(argc, argv);
+    // ★ `gui_target` 在参数展开**之前**定下来：`--cli-config` 只给 CLI，GUI 参数面零改动
+    //   （GUI 拿到它仍是 `未知参数` + exit 2）。
+    const bool gui_target = options.hooks != nullptr && options.hooks->gui();
+
+    // =====================================================================================
+    // ★ `--cli-config [path]`（CLI-only；父级裁决 2026-12-10）：**先展开、再解析**。
+    //   · 展开顺序 = config args 在前、显式 argv 在后（`effective = [argv0] + config + argv[1:]`）；
+    //     解析器是 last-wins ⇒ 显式标量覆盖 preset，`--plugin` / `--plugin-param` 累积；
+    //   · 配置坏 ⇒ exit 2 且**不给 `--help`**（preset 写坏是这一档最想看见的事实）；
+    //   · 不给这个 flag ⇒ 一行文件都不读（⛔ 无自动装载），`args` 逐字不变；
+    //   · cwd 由这里注入（`expandCliConfigArgv` 是纯函数：纯测试可以给临时目录）。
+    // =====================================================================================
+    lift::aot::CliConfigExpand cli_config_info;
+    if (!gui_target) {
+        std::error_code cwd_ec;
+        const std::filesystem::path cwd_path = std::filesystem::current_path(cwd_ec);
+        const std::string cwd_text =
+            cwd_ec ? std::string() : lift::experience::pathToUtf8(cwd_path);
+        std::vector<std::string> expanded;
+        lift::aot::CliConfigError cli_config_err;
+        if (!lift::aot::expandCliConfigArgv(args, cwd_text, &expanded, &cli_config_info,
+                                            &cli_config_err)) {
+            std::fprintf(stderr, "%s\n", lift::aot::formatCliConfigError(cli_config_err).c_str());
+            return 2;
+        }
+        args.swap(expanded);
+    }
 
     std::string exe_path;
     std::string game_dir;
@@ -490,7 +519,6 @@ int runApp(int argc, char** argv, const AppOptions& options) {
     bool sound_set = false;
     // ★ 主 face（宿主 Amayui CN）的运行期覆盖：CLI `--font-face` > config `font.face` > …
     std::string font_face;
-    const bool gui_target = options.hooks != nullptr && options.hooks->gui();
     std::string audio_mode = "off";  // ★ 本臂缺省 off（不开设备 / 不跑混音：与改动前逐位相同）
     // ★ S1：`--audio-dump <path>`（缺省空 = 不写 WAV）。它**不是档位**：给了它而档位是 off ⇒
     //   引擎走"设备无关的 dump 路径"（墙钟游标；档位仍写 off、摘要 device=none）。
@@ -1079,6 +1107,10 @@ int runApp(int argc, char** argv, const AppOptions& options) {
         }
     }
     // =====================================================================================
+    // ★ 顺序（2026-12-10 起）：**展开 `--cli-config` → 解析 → `--user-run` 锁 → `--help`**。
+    //   展开在解析循环之前（`effective args` 就是下面这一份 `args`）；配置坏在展开那一步就
+    //   exit 2，⛔ 不会先给 help 再报"文件读不出来"。锁与插件解析都吃**展开后**的 argv
+    //   （`tools/experience.mjs` 的 `argv` 才看得见 config 里的 `--user-run`）。
     // ★ 用户体验锁（`--user-run`）：**解析后立刻写**，在 `--help` / 任何校验 / bring-up 之前。
     //   ⇒ "用户正在体验"从进程一开始就在盘上（`tools/experience.mjs` 的 status / guard 与命令行
     //     兜底都认它），agent 哪怕只抢到一小段时间也能看见并避开。
@@ -1284,6 +1316,14 @@ int runApp(int argc, char** argv, const AppOptions& options) {
     //   ⇒ 默认档只留"出错 / 警告（可操作）"、插件自己的日志，以及收口那 **1 行** `stop      :`
     //   （"这一跑怎么结束的"；判据允许的唯一一行）。
     const bool readout_detail = lift::logConfig().level >= lift::LogLevel::Info;
+
+    // ★ `--cli-config` 的一行读数（**只在 `--log-level info` 及以上**；缺省档静默）：
+    //   path = 实际读的文件；+N = 从 config 里拿到的 args 项数（不含 argv[0] / 显式 argv）。
+    //   ⛔ 不改任何解析结果：这一行只回答"这一跑到底读了哪份 preset、展开出几条"。
+    if (cli_config_info.triggered && readout_detail) {
+        std::fprintf(stderr, "[cli-config] %s ⇒ +%zu args\n", cli_config_info.path.c_str(),
+                     cli_config_info.arg_count);
+    }
 
     // ★ S1：`--audio` 的值域判据**只有一份**（`runtime/audio_policy.h` 的 `parseAudioMode`）。
     //   ⛔ 不放宽成"认不出就当 off"：非法值仍 exit 2，并**点名合法值域**（人照它改）。

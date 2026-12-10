@@ -267,6 +267,17 @@ target_link_libraries(lift-gui-config PRIVATE lift-config)
 add_test(NAME gui-config-preflight COMMAND lift-gui-config)
 set_tests_properties(gui-config-preflight PROPERTIES TIMEOUT 120)
 
+# ---- pure：`--cli-config`（CLI 的 JSON 参数预设）——**纯**解析 / 展开（不 spawn 产品 exe）----
+# 判据见 tests/cli_config.cpp：JSON 形状 + 展开语义的 16 组（args 顺序 / 缺省 / `_` 键 / schema /
+# 顶层非对象 / 未知键 / 语法错 / 空串 / 超长 / 超项数 / 递归 / 多路径 / 裸写缺省 / `=` 与分离写法 /
+# 展开顺序 + 触发 token 剥掉 / 无触发逐字返回且不读盘）。
+# ★ 顶层无条件注册 ⇒ pure 档（判据 = 注册位置，见 AGENTS.md §12.4）。
+# ★ 只编 `tests/cli_config.cpp` + `lift-config`（与 gui-config-preflight 同形）：
+#   ⛔ 不 spawn 产品 exe、不需要 GPU / 资产；配置路径由入参 cwd 注入 ⇒ ⛔ 不读真 `amayui-cli.json`。
+add_executable(lift-cli-config tests/cli_config.cpp)
+target_link_libraries(lift-cli-config PRIVATE lift-config)
+add_test(NAME cli-config COMMAND lift-cli-config)
+
 # ---- pure：跨平台子进程 helper 的自检（argv / 捕获 / 退出码 / 超时 / cwd）------------------
 # ★ 判据见 `tests/support/probe_child.cpp`；这个二进制**自己既是测试又是子进程**
 #   （`argv[1] == "--child"` 走子进程模式）⇒ 不需要资产 / GPU / 产品 exe。

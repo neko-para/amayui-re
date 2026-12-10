@@ -146,6 +146,7 @@ AmayuiCN-v<X.Y>-macos-arm64/            ← 分发根（zip 解开后就是这�
 ★ **两个 target**（用户 2026-12-02 裁决，见 `entry-binary.md` §⑥）：`emulator-lift-aot`（CLI，开发 / CTest）**永不读配置、永不弹窗**；
 新 **GUI target** 才是发行入口，配置与界面只在它里面。⇒ 不再需要"发行标记门"，`out/` 里放什么都影响不到测试。
 （可选的防误用：GUI 侧认 `<exeDir>/resources/manifest.json` 在场，缺了报"包不完整"。）写不进去（只读介质）⇒ 明确报错，不静默降级。
+★ CLI 侧另有 **`--cli-config [path]`**：预设的是 **CLI 启动参数**（`{"schema":1,"args":[…]}`），⛔ 与本节这个 `amayui.json` 无关、也不影响 GUI；用法见 `apps/emulator-lift/README.md` §4.6。
 
 **格式**：严格 JSON（**JSON 不支持注释**；模板里用 `"_readme": [...]` 写说明，载入器忽略一切 `_` 前缀键）。
 `nlohmann-json` 已在依赖里（header-only；`plugin_config.cpp` / `plugin_patch_index.cpp` / `control_ws.cpp` 已在用），

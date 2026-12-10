@@ -46,6 +46,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -87,6 +88,12 @@ std::string normalizedSeparators(const std::string& text) {
         if (c == '\\') c = '/';
     }
     return out;
+}
+
+/** 写一份 preset / 坏 JSON（判据文件在临时目录里，⛔ 不落仓库）。 */
+void writeTextFile(const fs::path& path, const std::string& text) {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out.write(text.data(), static_cast<std::streamsize>(text.size()));
 }
 
 // ★ ④ 用来认"那条被用户否决的运行期通告"的**唯一**标记：它的开头。
@@ -168,6 +175,11 @@ int main(int argc, char** argv) {
         //   删掉这条断言 ⇒ help 与解析器分叉（用户照着 help 写的 `--ui` 会变成未知参数）。
         LIFT_CHECK(r.out.find("--ui <path>") == std::string::npos);
         LIFT_CHECK(r.out.find("已弃用") == std::string::npos);
+        // ★ `--cli-config`（CLI 的 JSON 参数预设）：入口 / **CLI-only** / 缺省文件名三样都在 help 里
+        //   （否则用户既不知道 preset 从哪来，也不知道 GUI 不认它）。展开语义由 `cli-config` 纯用例判。
+        LIFT_CHECK(r.out.find("--cli-config [path]") != std::string::npos);
+        LIFT_CHECK(r.out.find("CLI-only") != std::string::npos);
+        LIFT_CHECK(r.out.find("amayui-cli.json") != std::string::npos);
     }
 
     // ---- ①⁰⁰⁰ 标准字体 CLI：`--std-font` 主名 + `--jp-font` 别名（用户口径 2026-11-28）----
@@ -729,6 +741,111 @@ int main(int argc, char** argv) {
         LIFT_CHECK_EQ_U32(r.exit_code, 2u);
         LIFT_CHECK(r.err.find("--present headless") != std::string::npos);
         LIFT_CHECK(countOccurrences(r.err, kSoundNoticeMarker) == 0u);
+    }
+
+    // ---- ⑧ `--cli-config`（CLI 的 JSON 参数预设）：展开进解析器 / 优先级 / 错误 / 无自动装载 ----
+    //   判据（红了意味着什么）：
+    //   ① preset 里的 `--audio bogus` 真的**进了解析器**（exit 2 + 「值非法」，⛔ 不是 `未知参数`）；
+    //   ② **优先级 = config 在前、显式 argv 在后**：preset `bogus` + argv `--audio sdl` ⇒ **不出现**
+    //      「值非法」（显式胜）；反序（preset `sdl` + argv `bogus`）⇒ exit 2（last-wins 被显式覆盖）；
+    //   ③ 缺文件 / 坏 JSON / 未知键 / 递归 / 空值 / 多路径 各 exit 2 且**点名**，且不是 `未知参数`；
+    //   ④ 负向：cwd 里有 `{"args":["--audio","bogus"]}` 但**不给** `--cli-config` ⇒ 不出现「值非法」
+    //      （⛔ 无自动装载；否则 `out/` 或仓库根放一份 preset 会静默改掉每一跑）。
+    //   ★ 用 `--audio` 当优先级判据：它在解析循环**之后**校验（`run_app.cpp` 的 `parseAudioMode`），
+    //     直接观察"最后一次赋值"；⛔ 不拿总退出码冒充（后面仍会因缺执行源 / 缺 GPU exit 2）。
+    g_current_case = "cli-config-expands-into-parser";
+    {
+        const fs::path dir = root / "cli-config";
+        fs::create_directories(dir, ec);
+        const fs::path bad_audio = dir / "bad-audio.json";
+        const fs::path good_audio = dir / "good-audio.json";
+        writeTextFile(bad_audio, R"({"schema":1,"args":["--audio","bogus"]})");
+        writeTextFile(good_audio, R"({"args":["--audio","sdl"]})");
+
+        // ① preset 的非法值进了解析器。
+        const ChildResult expanded =
+            runChild(exe, {"--cli-config", pathToUtf8(bad_audio)}, childOptions(dir));
+        LIFT_CHECK(expanded.started);
+        LIFT_CHECK(!expanded.timed_out);
+        LIFT_CHECK_EQ_U32(expanded.exit_code, 2u);
+        LIFT_CHECK(expanded.err.find("未知参数") == std::string::npos);
+        LIFT_CHECK(expanded.err.find("--audio") != std::string::npos);
+        LIFT_CHECK(expanded.err.find("值非法") != std::string::npos);
+        LIFT_CHECK(expanded.err.find("bogus") != std::string::npos);
+        LIFT_CHECK(!hasLineStartingWith(expanded.out, "stop"));
+
+        // ② 显式 argv 在后 ⇒ 覆盖 preset 的标量。
+        const ChildResult explicit_wins =
+            runChild(exe, {"--cli-config", pathToUtf8(bad_audio), "--audio", "sdl"},
+                     childOptions(dir));
+        LIFT_CHECK(explicit_wins.started);
+        LIFT_CHECK(!explicit_wins.timed_out);
+        LIFT_CHECK(explicit_wins.err.find("值非法") == std::string::npos);
+        LIFT_CHECK(explicit_wins.err.find("未知参数") == std::string::npos);
+        // 反序：preset 合法 + 显式非法 ⇒ exit 2（证明不是"config 永远赢"）。
+        const ChildResult explicit_bad =
+            runChild(exe, {"--cli-config", pathToUtf8(good_audio), "--audio", "bogus"},
+                     childOptions(dir));
+        LIFT_CHECK(explicit_bad.started);
+        LIFT_CHECK(!explicit_bad.timed_out);
+        LIFT_CHECK_EQ_U32(explicit_bad.exit_code, 2u);
+        LIFT_CHECK(explicit_bad.err.find("值非法") != std::string::npos);
+        LIFT_CHECK(explicit_bad.err.find("未知参数") == std::string::npos);
+
+        // ③ 错误面：每条都 exit 2 + 点名，且**不是** `未知参数`。
+        const fs::path missing = dir / "nope.json";
+        const fs::path bad_json = dir / "bad-json.json";
+        const fs::path unknown_key = dir / "unknown-key.json";
+        const fs::path recursion = dir / "recursion.json";
+        writeTextFile(bad_json, R"({"args":[})");
+        writeTextFile(unknown_key, R"({"args":[],"params":1})");
+        writeTextFile(recursion, R"({"args":["--cli-config"]})");
+        struct BadPreset {
+            const char* case_name;
+            std::vector<std::string> args;
+            const char* must;
+        };
+        const BadPreset bads[] = {
+            {"cli-config-missing", {"--cli-config", pathToUtf8(missing)}, "找不到配置文件"},
+            {"cli-config-bad-json", {"--cli-config", pathToUtf8(bad_json)}, "JSON"},
+            {"cli-config-unknown-key", {"--cli-config", pathToUtf8(unknown_key)}, "未知键"},
+            {"cli-config-recursion", {"--cli-config", pathToUtf8(recursion)}, "递归"},
+            {"cli-config-empty-value", {"--cli-config="}, "空"},
+            {"cli-config-two-paths",
+             {"--cli-config", pathToUtf8(bad_audio), "--cli-config", pathToUtf8(good_audio)},
+             "两份不同的配置路径"},
+        };
+        for (const BadPreset& b : bads) {
+            g_current_case = b.case_name;
+            const ChildResult r = runChild(exe, b.args, childOptions(dir));
+            LIFT_CHECK(r.started);
+            LIFT_CHECK(!r.timed_out);
+            LIFT_CHECK_EQ_U32(r.exit_code, 2u);
+            LIFT_CHECK(r.err.find("未知参数") == std::string::npos);
+            LIFT_CHECK(r.err.find("amayui-cli: --cli-config") != std::string::npos);
+            LIFT_CHECK(r.err.find(b.must) != std::string::npos);
+            LIFT_CHECK(!hasLineStartingWith(r.out, "stop"));
+        }
+        // 缺文件那一档要点名**绝对路径**（人照它找）。
+        g_current_case = "cli-config-missing";
+        {
+            const ChildResult r = runChild(exe, {"--cli-config", pathToUtf8(missing)},
+                                           childOptions(dir));
+            LIFT_CHECK(r.err.find(normalizedSeparators(pathToUtf8(missing))) != std::string::npos ||
+                       r.err.find(pathToUtf8(missing)) != std::string::npos);
+        }
+
+        // ④ 负向：cwd 里有缺省 `amayui-cli.json`，但**不给** `--cli-config` ⇒ 一行都不读。
+        g_current_case = "cli-config-no-auto-load";
+        const fs::path defaults = root / "cli-config-default";
+        fs::create_directories(defaults, ec);
+        writeTextFile(defaults / "amayui-cli.json", R"({"args":["--audio","bogus"]})");
+        const ChildResult no_trigger =
+            runChild(exe, {"--present", "headless"}, childOptions(defaults));
+        LIFT_CHECK(no_trigger.started);
+        LIFT_CHECK(!no_trigger.timed_out);
+        LIFT_CHECK(no_trigger.err.find("值非法") == std::string::npos);
+        LIFT_CHECK(no_trigger.err.find("未知参数") == std::string::npos);
     }
 
     fs::remove_all(root, ec);

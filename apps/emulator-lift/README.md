@@ -1147,6 +1147,37 @@ D3DX 建纹理失败的 reason 里带 `w×h / D3DFORMAT / 像素字节`，与 `s
 ★ COM 的两条**装配错**（`=== COM thunk 不在路由表里 ===` / `=== COM thunk 被调到，但 cpu.com 为空 ===`）
 同归 `unimplemented-slot`（非 ok）：它们不是"缺口"而是"装配对不上"，但修法同样不是改容量。
 
+## 4.6 `--cli-config`：从 JSON 预置 CLI 启动参数
+
+**只有 CLI 认**（`amayui-cli`）；GUI `amayui` 的参数面仍是 `--user-run` / `--appdata` / `--game-dir`，
+给它 `--cli-config` = `未知参数` + exit 2。⛔ 与 GUI 的 `amayui.json` 无关（不用 `--config` 那个历史名字）。
+
+```bash
+# 三种写法同结论
+./out/amayui-cli --cli-config                    # 裸写 ⇒ <cwd>/amayui-cli.json
+./out/amayui-cli --cli-config path/to/preset.json
+./out/amayui-cli --cli-config=path/to/preset.json
+```
+
+文件形状 = 顶层对象，严格 JSON（**不支持注释**；说明写 `_readme`，`_` 前缀键被忽略）：
+
+```json
+{ "schema": 1,
+  "args": ["--present", "window", "--audio", "sdl", "--plugin", "hud"] }
+```
+
+- `args` 可选（缺省空数组），必须是字符串数组；`schema` 可选、出现则必须是整数 `1`；
+  键只认 `schema` / `args`（其它未知键硬错）。
+- **优先级 = config 在前、显式 argv 在后**：`effective = [argv0] + config.args + argv[1:]`。
+  解析器是 last-wins ⇒ 显式标量覆盖 preset；`--plugin` / `--plugin-param` **累积**（preset 的插件 + 显式的都装）。
+- config args 只当**文本 token**：相对路径仍按 **cwd**（⛔ 不按配置文件所在目录）。
+  配置 args 里不许再出现 `--cli-config`（递归 ⇒ exit 2）。
+- `--help` 也是**先展开**：配置坏 ⇒ exit 2（不给 help）。**不给 `--cli-config` 就一行都不读**（⛔ 无自动装载）。
+- `--log-level info` 时打一行 `[cli-config] <path> ⇒ +N args`；缺省档静默。
+- 模板 = `amayui-cli.example.json`：复制成 `amayui-cli.json` 再改（实例已被 `.gitignore` 忽略）。
+- 这一跑不想用 preset ⇒ **不给** `--cli-config`（⛔ 没有 `--no-cli-config`；`--sound` / `--cursor-warp` 这类
+  开关在 preset 里给了就没有"本次关掉"的写法）。
+
 ## 5. 真源
 
 | 想知道 | 看哪 |

@@ -327,7 +327,9 @@ add_subdirectory(gen)
 add_library(entry STATIC
     entry/run_app.cpp
     entry/app_config.cpp
-    entry/app_config_json.cpp)
+    entry/app_config_json.cpp
+    entry/cli_config.cpp
+    entry/cli_config_json.cpp)
 target_include_directories(entry PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(entry PUBLIC aot)
 target_link_libraries(entry PRIVATE nlohmann_json::nlohmann_json)
@@ -478,7 +480,8 @@ endif()
 # 与 `entry` 编同一份 `app_config*`（不同二进制，不共享 target）；GUI 壳走 DLL 的导出面。
 # ⛔ 产品路径不要链它（产品用 `entry`）。
 # =====================================================================================
-add_library(lift-config STATIC entry/app_config.cpp entry/app_config_json.cpp)
+add_library(lift-config STATIC entry/app_config.cpp entry/app_config_json.cpp
+    entry/cli_config.cpp entry/cli_config_json.cpp)
 target_include_directories(lift-config PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(lift-config PUBLIC core)
 target_link_libraries(lift-config PRIVATE nlohmann_json::nlohmann_json)

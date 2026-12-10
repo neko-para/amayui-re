@@ -1,0 +1,25 @@
+{
+  "_readme": [
+    "amayui-cli --cli-config 的参数预设模板：复制成 amayui-cli.json（任意层，已被 .gitignore 忽略），",
+    "再跑 `amayui-cli --cli-config`（裸写 = 读 <cwd>/amayui-cli.json）。",
+    "args = 追加在显式 argv 之前的启动参数（相对路径按 cwd，⛔ 不按本文件所在目录）。",
+    "解析器是 last-wins：显式标量覆盖本文件；--plugin / --plugin-param 累积。",
+    "严格 JSON（⛔ 不支持注释）；键只认 schema / args；_ 前缀键被忽略；⛔ GUI (amayui) 不认 --cli-config。"
+  ],
+  "schema": 1,
+  "args": [
+    "--user-run",
+    "--appdata", "../../.appdata",
+    "--game-dir", "../../links/install",
+    "--present", "window",
+    "--audio", "sdl",
+    "--skip-logo",
+    "--cursor-warp",
+    "--sound",
+    "--plugin", "hud",
+    "--plugin", "field-point-visible",
+    "--plugin", "adv-jp-hover",
+    "--plugin", "alchemy-helper",
+    "--plugin", "vortex-hud"
+  ]
+}

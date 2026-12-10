@@ -76,6 +76,7 @@
 
 - **C1 门**：`discoverConfig()` 在 `<exeDir>/resources/manifest.json` 不在场时返回 none，且**不读任何文件、不打印、不弹窗**（= dev 树今天的行为）。`argv[0]` 无分隔符 ⇒ `exeDir` 空 ⇒ 同样 none（先例：`--plugin` 的空 exe 根，`aot_main.cpp:926-930`）。
 - **C2 开关**：`--no-config`（跳过发现，配置值全不参与）· `--no-ui`（不弹界面，缺键直接 exit 2 指路）· `--config <path>`（显式给一份，仍是 CLI 之下；这是唯一能在**不碰 `out/`** 的前提下测载入器的入口）。三者都必须进 `--help`（`cli-aot-flags` 会判）。
+  > ★ **防混（2026-12-10）**：本节这些 `--config` / `--no-config` / `--no-ui` **都没有实现**，`--config` 更是已随 S1b-2 从产品面删除 ⇒ 今天给它们 = `未知参数` + exit 2。CLI 侧新增的是 **`--cli-config [path]`**：它预置的是 **CLI 启动参数**（JSON 里的 `args` 数组），⛔ 与 `amayui.json` / 配置载入器没有任何关系（见 `apps/emulator-lift/README.md` §4.6）。看到 `--config` 一律按"不存在"处理，⛔ 不要把它接回来。
 - **C3 分层**：CLI > env > config > 内置，且 env 只对 `game_dir`/`exe` 存在（`:1176-1178`、`:210`），其余键没有 env 层；为此补 6 个 `_set`（见 S2）。⛔ 不在解析循环之前播种。
 - **C4 坏配置**：exit 2 + 点名"哪个文件 / 哪个键 / 期望什么"，⛔ 不回落、⛔ 不换目录试（§4:121）。但 `--no-config` 下**完全无视**该文件。
 - **C5 界面判据**：关键键缺失/无效 ∧ 无 CLI/env ∧ C1 成立 ∧ 非 `--no-ui` ∧ 视频层可用；关窗销毁必须在 `loadImage`（`aot_main.cpp:1218`）之前；无视频 ⇒ 不弹 + 一行指路 + 今天的 exit 2（⛔ 不做 stdin 交互提示：CI 上会挂）。

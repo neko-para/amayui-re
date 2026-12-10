@@ -1,7 +1,7 @@
 // emulator-lift · 配置文件（`<distRoot>/amayui.json`）的**中立值类型**与载入/写回声明
 //
-// ★ 本头**零第三方头**（nlohmann 只在 `app_config_json.cpp` 里 include）⇒ CLI target 也能安全地
-//   把 `AppConfig` 当 seed 结构用，且不把 JSON 依赖拖进产品二进制。
+// ★ 本头**零第三方头**（nlohmann 只在 `app_config_json.cpp` / `cli_config_json.cpp` 里 include）
+//   ⇒ CLI target 也能安全地把 `AppConfig` 当 seed 结构用，且不把 JSON 依赖拖进产品二进制。
 // ★ 键 / 值域 / 严格性见 `docs/03-emulator/release-packaging.md` §4 与本文件各字段注释。
 #pragma once
 

@@ -85,6 +85,18 @@ inline std::string joinHostPath(const std::string& dir, const char* rel) {
     return out;
 }
 
+// 相对路径按 `cwd` 绝对化（**纯词法**：⛔ 不 realpath、⛔ 不查文件系统）。
+//   · 已经是绝对路径 ⇒ 只做词法规范化；
+//   · `cwd` 空 ⇒ 原样返回规范化后的相对路径（调用方拿它当"按进程 cwd"的写法）。
+// ★ 这是"相对谁"的**唯一**一份实现：`--cli-config` 的配置文件路径 / 裸写缺省名、
+//   `runApp` 的 argv[0] 绝对化都调它（⛔ 不各写一份）。
+// ★ cwd 由调用方注入 ⇒ 纯测试可以给临时目录，⛔ 不读真 cwd。
+inline std::string absoluteHostTextAgainst(const std::string& cwd, const std::string& path) {
+    const std::string normalized = lexicalHostPath(path);
+    if (normalized.empty() || isAbsoluteHostPath(normalized) || cwd.empty()) return normalized;
+    return lexicalHostPath(joinHostPath(cwd, normalized.c_str()));
+}
+
 // 发行根（distRoot）：
 //   · win / 非 bundle：= exe 目录；
 //   · mac 且 exe 在 `*.app/Contents/MacOS/` 下：= **`.app` 的父目录**（资源与配置文件在 bundle 外，
