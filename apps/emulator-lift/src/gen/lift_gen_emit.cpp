@@ -2297,6 +2297,11 @@ private:
     //   作废寄存器缓存 + 六位 flags 回 `FromBase`（宿主调用可能改 `%st`；这里虽然不改，但纪律不破）。
     //   ⛔ 只由 `emitBlock` 在 `bb_<EA>:` + `emitJoinPhi` **之后**调用（phi 必须是块内第一条）。
     void emitPluginInitCall();
+    // ★ 固定 EA 的**宿主语义钩子**（`GenStructure::host_hook_eas` 的块入口）：skip-logo / recovery。
+    //   注入位置 / 纪律与 `emitPluginInitCall()` 逐条相同（块入口 tick=0、缓存空 ⇒ `syncBeforeHostCall()`
+    //   零条多余 IR）；`id` = 0（recovery）/ 1（skip-logo）。
+    //   ⛔ 只由 `emitBlock` 在 `bb_<EA>:` + `emitJoinPhi` **之后**调用（phi 必须是块内第一条）。
+    void emitHostHookCall(std::uint8_t id);
     // Phase 2 的 label 级硬校验（读已发射的 IR 文本；⛔ 不是按 owner 折叠的 `verifySsaPredsAgainstIr`）：
     //   ① 只认 `%bb_<EA>` 形式的 incoming；② 每个 phi 块的 incoming label 集合必须**等于** `preds_`
     //   （去重、无缺无多）；③ phi 行必须在 `bb_` 标签后连续出现（块内第一条）；④ 单前驱块不得有 phi。
@@ -3142,6 +3147,23 @@ void FnEmit::emitPluginInitCall() {
     add("call void @lift_plugin_opcode_init(ptr %cpu)");
     stats_->used_plugin_init = true;
     ++stats_->plugin_init_sites;
+    invalidateRegs();
+    for (int b = 0; b < 6; ++b) {
+        slot_[b] = Slot::FromBase;
+        slot_val_[b].clear();
+    }
+}
+
+// ★ 固定 EA 的**宿主语义钩子**（skip-logo / recovery；判据见 `aot/host_hook.h`）。
+//   与 `emitPluginInitCall()` 同形：`syncBeforeHostCall()`（块入口 tick=0、无脏寄存器 ⇒ 零条多余 IR）
+//   → call → `invalidateRegs()` + 六位 flags 回 `FromBase`（宿主调用可能改 `%st`）。
+//   ★ 语义等价性：helper 读写的就是 `cpu.r[]`（`%st` 别名）与 `cpu.mem` ⇒ 与旧块边界在
+//     "`fn` 之前、同一份 `cpu_` 现场"做这件事**逐位等价**；⛔ 不改 eip / 其他寄存器。
+void FnEmit::emitHostHookCall(std::uint8_t id) {
+    syncBeforeHostCall();
+    add("call void @lift_host_hook(i32 " + std::to_string(id) + ", ptr %cpu)");
+    stats_->used_host_hook = true;
+    ++stats_->host_hook_sites;
     invalidateRegs();
     for (int b = 0; b < 6; ++b) {
         slot_[b] = Slot::FromBase;
@@ -8438,6 +8460,16 @@ void FnEmit::emitBlock(const GenBlock& block) {
     //   触发集合见 `emitJoinPhi`；phi OFF / 没有需要它的槽 ⇒ 一条 IR 都不发。
     emitJoinPhi(block.ea);
     if (failed_) return;
+    // ★ 固定 EA 的宿主语义钩子（`--closure-gate` 填 `host_hook_eas`：recovery / skip-logo）：
+    //   必须在 phi **之后**（LLVM 要求 phi 是块首），且在块内第一条 guest 指令之前 —— 那也是旧
+    //   块边界判定发生的时刻（"`fn` 之前、同一份 `cpu_` 现场"）。缺省空集 ⇒ 对所有夹具逐字节无影响。
+    {
+        const auto hit = structure_.host_hook_eas.find(block.ea);
+        if (hit != structure_.host_hook_eas.end()) {
+            emitHostHookCall(hit->second);
+            if (failed_) return;
+        }
+    }
     // ★ 插件私有 opcode `0x3F2` 的一次性安装点（`--closure-gate` 填 `plugin_init_eas`，唯一 EA =
     //   `0x4BB412`）：必须在 phi **之后**（LLVM 要求 phi 是块首），且在块内第一条 guest 指令之前
     //   （那条指令就是"读重填后的 handler 表"）。缺省空集 ⇒ 这一行对所有夹具逐字节无影响。
@@ -9311,6 +9343,10 @@ std::string emitPrologue(const GenClosureStats& closure, const GenEmitStats* sta
     //   实现 = `plugin/plugin_script_opcode.cpp` 的 `extern "C" lift_plugin_opcode_init`。同样**无属性**：
     //   它经 `cpu->mem` 读写 guest（handler 表项那一格）。每份 split 各一条（每份独立可编译）。
     if (stats->used_plugin_init) text += "declare void @lift_plugin_opcode_init(ptr)\n";
+    // ★ 宿主语义钩子（skip-logo / recovery）的 IR 注入点（`GenStructure::host_hook_eas`）：
+    //   实现 = `aot/host_hook.cpp` 的 `extern "C" lift_host_hook`。同样**无属性**：
+    //   它经 `cpu->mem` 读写 guest 内存、并按 recovery 写 EAX ⇒ 一上属性就是静默数据损坏的许可。
+    if (stats->used_host_hook) text += "declare void @lift_host_hook(i32, ptr)\n";
     // ★ 检查点 2（D49）：x87 的宿主 helper 与它用到的 LLVM 内建。
     //   `@lift_x87_sem(ptr %cpu, i32 <Op>)` 的实现 = 解释器的 `execFpu`（`exec_fpu.cpp`，同一份语义）
     //   ⇒ 语义只有一处；这里只声明。⚠ **不加任何属性**：它读写 `%cpu` 指向的状态（两层指针），

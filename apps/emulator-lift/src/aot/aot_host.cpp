@@ -32,6 +32,7 @@
 #endif
 
 #include "aot/aot_dispatch.h"
+#include "aot/host_hook.h"        // skip-logo / recovery 的按轮状态（收口读数读**同一份**事实）
 #include "plugin/plugin_script_opcode.h"  // 产品：插件私有 opcode 0x3F2（cmd 自解析的 draw-text）
 #include "aot/aot_feeder.h"       // feeder 的 IR 执行器（音频真线程用）
 #include "aot/call_diag.h"        // 临时诊断：`LIFT_CALL_DIAG=1`（缺省零输出）
@@ -584,6 +585,9 @@ void AotHost::printReadout(std::FILE* out, bool region_log, bool detail) const {
 
 void AotHost::printRunSummary(const AotRunResult& r, std::FILE* out, bool detail) const {
     if (out == nullptr) return;
+    // ★ skip-logo / recovery 的按轮事实只存在一份：`aot/host_hook.h` 的线程局部状态
+    //   （IR 钩子写它，这里读它）。⛔ 不在这里另算一遍。
+    const HostHookState& hook = hostHookState();
 
     // ===== 默认档（`detail == false`）：只留**出错 / 警告（可操作）** + 1 行"怎么结束的" =====
     //   ⛔ 不是"少打几行"：insns / frames / 派发 / 派发表 / arena / present / recovery /
@@ -609,10 +613,10 @@ void AotHost::printRunSummary(const AotRunResult& r, std::FILE* out, bool detail
                              proc);
             }
         }
-        if (skip_logo_ && skip_logo_checked_ && !skip_logo_applied_) {
+        if (hook.skip_logo_on && hook.skip_logo_checked && !hook.skip_logo_applied) {
             std::fprintf(out,
                          "skip-logo : ⚠ NOT applied（钩子 @ 004BAA33 命中，但对象/字段不可写；对象=0x%08X）\n",
-                         skip_logo_object_);
+                         hook.skip_logo_object);
         }
     } else {
         DispatchStats ds = dispatchStats();
@@ -696,14 +700,15 @@ void AotHost::printRunSummary(const AotRunResult& r, std::FILE* out, bool detail
                      static_cast<unsigned long long>(presenter_.freezeFailures()),
                      static_cast<unsigned long long>(presentBreakdown().freeze_ns),
                      presenter_.sinkFailures() == 0 ? "" : "（最后一次错误见 stderr）");
-        // ★ 默认档就改写 guest 寄存器的那个钩子（T2 §1.2 #14 / `machine.cpp:1369`）的实际结局：
+        // ★ 默认档就改写 guest 寄存器的那个钩子（T2 §1.2 #14）的实际结局：
         //   "命中了并置 0" 与 "根本没走到" 是两件事，⛔ 不许只写一行模糊的 `bypassed`。
-        if (recovery_bypass_applied_) {
+        //   ★ 判定已迁到固定 EA 的 IR 注入（`aot/host_hook.cpp`）⇒ 这里读**同一份**钩子状态。
+        if (hook.recovery_applied) {
             std::fprintf(out,
                          "recovery  : applied @ 004BA718 (EAX %u -> 0)（--accept-recovery-dialog 默认绕过）\n",
-                         recovery_bypass_prior_eax_);
-        } else if (recovery_bypass_checked_) {
-            std::fprintf(out, "recovery  : 命中但未应用（EAX=%u）\n", recovery_bypass_prior_eax_);
+                         hook.recovery_prior_eax);
+        } else if (hook.recovery_checked) {
+            std::fprintf(out, "recovery  : 命中但未应用（EAX=%u）\n", hook.recovery_prior_eax);
         } else {
             std::fprintf(out, "recovery  : 未命中（本轮没走到 004BA718）\n");
         }
@@ -726,17 +731,18 @@ void AotHost::printRunSummary(const AotRunResult& r, std::FILE* out, bool detail
                 std::fprintf(out, "window    : guest 还没有窗口（primary=0）\n");
             }
         }
-        // ★ `--skip-logo` 的实际结局（**三种形态必须能机械区分**，口径照 `machine.cpp:2733-2742`）：
+        // ★ `--skip-logo` 的实际结局（**三种形态必须能机械区分**）：
         //   未要求这个开关时**不打**这一行（与解释器同口径：没有 `skip-logo :` 行 = 本轮没开）。
-        if (skip_logo_) {
-            if (skip_logo_applied_) {
+        //   ★ 判定已迁到固定 EA 的 IR 注入（`aot/host_hook.cpp`）⇒ 这里读**同一份**钩子状态。
+        if (hook.skip_logo_on) {
+            if (hook.skip_logo_applied) {
                 std::fprintf(out,
                              "skip-logo : applied @ T_Command=0x%08X (+0x%05X=0；写前 %u；钩子 EA=004BAA33)\n",
-                             skip_logo_object_, kSkipLogoFieldOffset, skip_logo_prior_value_);
-            } else if (skip_logo_checked_) {
+                             hook.skip_logo_object, kSkipLogoFieldOffset, hook.skip_logo_prior_value);
+            } else if (hook.skip_logo_checked) {
                 std::fprintf(out,
                              "skip-logo : NOT applied（钩子 @ 004BAA33 命中，但对象/字段不可写；对象=0x%08X）\n",
-                             skip_logo_object_);
+                             hook.skip_logo_object);
             } else {
                 std::fprintf(out, "skip-logo : 未命中（run 在 004BAA33 之前结束）\n");
             }

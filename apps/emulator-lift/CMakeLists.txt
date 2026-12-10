@@ -591,6 +591,16 @@ add_executable(lift-instr-hook tests/instr_hook.cpp)
 target_link_libraries(lift-instr-hook PRIVATE amayui-runtime)
 add_test(NAME instr-hook COMMAND lift-instr-hook)
 
+# ---- pure：**skip-logo / recovery 的宿主语义钩子**（`aot/host_hook.*`）----
+# ★ 判据（红了意味着什么）见 `tests/host_hook.cpp` 的头注（6 条 case）：
+#   ① recovery 第一次 EAX→0 + 记 prior、第二次 no-op；② skip-logo flag 关 ⇒ 一个字节都不写；
+#   ③ flag 开 ⇒ 写 0 + 记 prior、只写一次；④ object==0 / 未提交 ⇒ 命中但不写；
+#   ⑤ `resetHostHookState` 按轮清 latch；⑥ prior != 1 ⇒ 仍写 0 且 stderr 有告警。
+# ★ 顶层无条件注册 ⇒ **pure** 档（假 `GuestMemory` + 只填 `mem` 的 `X86`；零 AOT / 零安装 / 零 LFS）。
+add_executable(lift-host-hook tests/host_hook.cpp)
+target_link_libraries(lift-host-hook PRIVATE amayui-runtime)
+add_test(NAME host-hook COMMAND lift-host-hook)
+
 # ---- 2026-11-27：`tests/input_plan.cpp` 的 20 个子用例（CTest 注册已整块删）----
 #   `--input-plan` / `.plan` 整体退役（`REQ-01M875NDRETPPNN68VCE3VMCT1`）⇒ 这个纯 DSL 面的
 #   单元套件随类一起退场；`InputPlan` 类 / `recipe.*` / `interaction_graph.*` / `recipe_json.*`

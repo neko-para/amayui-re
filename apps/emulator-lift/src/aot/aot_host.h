@@ -126,11 +126,10 @@ const char* aotStopName(AotStop r);
 bool aotStopOk(AotStop r);
 
 // ★ `--skip-logo` 的两个 guest 事实（锚 **EA**，不锚行号；只对 D1 pin 住的那一份 exe 成立）：
-//   · 钩子点 = `kSkipLogoHookEa`（`aot/aot_hook_ea.h` —— **唯一一份**常量；S7 之后生成器也读它，
+//   · 钩子点 = `kSkipLogoHookEa`（`core/aot_hook_ea.h` —— **唯一一份**常量；S7 之后生成器也读它，
 //     以保证这个 EA 留在派发边界上，见那份头注）。
-//   · 字段 = `T_Command + 0x5EB5C`（解释器 `machine.cpp:38-39` 的 `kShowLogoInitEa` /
-//     `kShowLogoFieldOffset` 的**同一个字段**，只换钩子 EA）。
-constexpr std::uint32_t kSkipLogoFieldOffset = 0x0005EB5Cu;
+//   · 字段 = `T_Command + 0x5EB5C`（`aot/host_hook.h` 的 `kSkipLogoFieldOffset` —— **唯一一份**）。
+//   ★ 判定实现已迁到固定 EA 的 IR 注入（`aot/host_hook.cpp`），块边界不再看一眼。
 
 struct AotRunOptions {
     // ★ `--until` / `--max-insns` 是 **dev control 面**（`LIFT_DEV_CONTROL=ON` 才有解析器；OFF 档
@@ -140,9 +139,12 @@ struct AotRunOptions {
     std::uint64_t max_insns = 0;     // 绝对值（与解释器同口径：`cpu.insns >= max`）
     std::uint32_t max_frames = 0;    // 0 = 不限；Present 计数达到即停
     double time_limit_sec = 0.0;     // 0 = 不限（每 4096 条查一次墙钟，与解释器同粒度）
-    // ★ `--skip-logo`：一次性 latch，语义与解释器 `Machine::setSkipLogo` **逐条相同**
-    //   （`machine.cpp:1377-1401`；对同一份 exe pin 住的那一格 `T_Command + 0x5EB5C` 写 0）。
-    //   ⛔ 不跳过 boot / 不改 eip / 不改任何寄存器。AOT 的钩子点是 `0x004BAA33`（见 aot_run.cpp）。
+    // ★ `--skip-logo`：语义与解释器 `Machine::setSkipLogo` **逐条相同**（对同一份 exe pin 住的
+    //   那一格 `T_Command + 0x5EB5C` 写 0）。判定 = 固定 EA 的 IR 注入
+    //   （`aot/host_hook.cpp`：`bb_4BAA33` 块入口的 `call @lift_host_hook(1, %cpu)`）。
+    //   ⛔ 不跳过 boot / 不改 eip / 不改任何寄存器。钩子点是 `0x004BAA33`（不是解释器的
+    //   `0x4BAA37`：那只是同函数内部块，派发表里没有它）。`AotHost::run` 开头用
+    //   `resetHostHookState(opts.skip_logo)` 按轮写开关。
     bool skip_logo = false;
     // ★ `--profile`：**缺省关**。关着时执行循环里连一个计数器都不加（见 `AotProfile` 的三条硬口径）。
     //   开着的全部产物都落在 stdout 末尾的 `=== profile (sampling: …) ===` 块 + 每帧一行 `frame-ms:`。
@@ -566,18 +568,9 @@ private:
     bool prepared_ = false;
     bool pin_checked_ = false;   // 这一份 PE 是否已经过 pin 核对
     bool pin_mismatch_ = false;  // 核对没通过（D1：exit 2）
-    // 恢复判定的"只应用一次"（真源 `machine.cpp:1369`；常量 `kRecoveryCheckEa` 在 cpp 里）
-    bool recovery_bypass_checked_ = false;
-    bool recovery_bypass_applied_ = false;
-    std::uint32_t recovery_bypass_prior_eax_ = 0;
-    // ★ `--skip-logo`（`AotRunOptions::skip_logo` 在 `run()` 开头 arm）：一次性 latch。
-    //   四个字段与 `machine.h:555-558` 的 `skip_logo_*` **一一对应**，判据与 `machine.cpp:1377-1401`
-    //   逐条相同（唯一差别是钩子 EA = `0x004BAA33`，见 aot_run.cpp 的注释）。
-    bool skip_logo_ = false;
-    bool skip_logo_checked_ = false;
-    bool skip_logo_applied_ = false;
-    std::uint32_t skip_logo_object_ = 0;
-    std::uint32_t skip_logo_prior_value_ = 0;  // 写前的 +0x5EB5C（读数用；解释器只 warn 不打值）
+    // ★ skip-logo / recovery 的一次性 latch 已迁到 `aot/host_hook.h` 的 `HostHookState`
+    //   （`thread_local`；`AotHost::run` 开头 `resetHostHookState(opts.skip_logo)` 按轮清）。
+    //   ⛔ 不要在这里加回第二份状态：收口读数与 IR 钩子必须读**同一份**事实。
     // ★ GPU 光栅化后端（`Machine::gpu_raster_` 的同形）：由 `aot_main.cpp` 在第一条 guest 指令之前设。
     //   所有权**不在这里**（`SdlWindow` 由 main 的 `display` / presenter 的 sink 持有）。
     GpuRaster* gpu_raster_ = nullptr;

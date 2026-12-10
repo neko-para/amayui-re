@@ -4418,11 +4418,38 @@ int main(int argc, char** argv) {
     //   · 在入口集 ⇒ 指向它的边发 `ret i32 <EA>`（trampoline 跑钩子后再派发回来）；
     //   · 不在入口集 ⇒ 这一份模块里不存在"钩子必须生效"的路径 ⇒ 不列（⛔ 不发 `ret i32`：
     //     那会在 trampoline 里响亮停）。全量模块（`aot/closure.txt`）两个钩子都在入口集。
+    //   ★ **产品闭包硬校验**（`--closure-gate`）：缺任一钩子 = boot 会在 MessageBoxA 挂住 /
+    //     `--skip-logo` 静默失效 ⇒ `exit 2` 并点名 EA（⛔ 不降级成 note）。小根集模块不跑
+    //     `--closure-gate` ⇒ 仍然只打 note、产物逐字节不变。
+    std::uint8_t hook_id = 0;
     for (const std::uint32_t hook : lift::aot::kHostHookEas) {
-        if (entry_owner.count(hook) != 0) {
+        const std::uint8_t id = hook_id++;
+        const bool in_entries = entry_owner.count(hook) != 0;
+        if (opt.closure_gate) {
+            if (!in_entries) {
+                std::fprintf(stderr,
+                             "emulator-lift-gen: host hook EA %08X is NOT in the product closure's "
+                             "dispatch entry set\n"
+                             "  => recovery / skip-logo would be silently missing "
+                             "(boot can hang on MessageBoxA; --skip-logo becomes a no-op)\n"
+                             "  => refusing to emit (exit 2)\n",
+                             hook);
+                return 2;
+            }
+            if (blocks.count(hook) == 0) {
+                std::fprintf(stderr,
+                             "emulator-lift-gen: host hook EA %08X is NOT a block start\n"
+                             "  => the IR call site would never be emitted "
+                             "(recovery / skip-logo silently missing); refusing to emit (exit 2)\n",
+                             hook);
+                return 2;
+            }
+        }
+        if (in_entries) {
             gen_structure.hook_eas.insert(hook);
-        } else {
-            if (!quiet()) std::fprintf(stderr,
+            gen_structure.host_hook_eas.emplace(hook, id);
+        } else if (!quiet()) {
+            std::fprintf(stderr,
                          "lift-gen: [S7] host hook EA %08X is not in this module's entry set (small-root-set module) => not listing a checkpoint\n",
                          hook);
         }

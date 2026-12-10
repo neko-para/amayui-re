@@ -9,7 +9,8 @@
 //   ④ `insns` 由 `lift_tick` 记账（`X86::insns`，与解释器同一份语义；D2）；
 //   ⑤ 时钟 = **墙钟**（`Clock` 唯一档；⛔ 没有虚拟时钟 / `--real-time` 开关）。
 //   ★ 另有两条**默认档就改写 guest 状态**的 EA 钩子（T2 §1.2 #14）：`0x4BA718` 把 EAX 置 0
-//     （`--accept-recovery-dialog` 的默认"绕过"）—— 不实现它 boot 会弹 MessageBoxA 并挂住。
+//     （recovery：默认绕过、**没有开关**）—— 不实现它 boot 会弹 MessageBoxA 并挂住。
+//     ⚠ 判定已不在块边界：它们改成固定 EA 的 IR 注入（`aot/host_hook.cpp`，见该头注）。
 //
 // ★ 与解释器的**已知偏差**（都记在这里，⛔ 不装作没有）：
 //   · `--present` 只有 headless（presenter 没有 sink，`gpuRaster()` = nullptr）；
@@ -35,6 +36,7 @@
 #include <string>
 
 #include "aot/aot_dispatch.h"
+#include "aot/host_hook.h"   // `resetHostHookState`：固定 EA 的宿主钩子（skip-logo / recovery）按轮状态
 #include "aot/call_diag.h"    // 临时诊断：`LIFT_CALL_DIAG=1`（缺省零输出 / 每派发一次表查找判定）
 #include "core/lift_instrument.h"  // `LIFT_INSTRUMENT`：每派发 / 每 shim 仪器的编译期门
 #include "core/log.h"       // `--log-level`（缺省 warn）：闸 `probe` 这类启动细节
@@ -52,10 +54,12 @@ namespace lift {
 namespace aot {
 namespace {
 
-// ★ `--accept-recovery-dialog` 的默认"绕过"判定点（真源 `machine.cpp:47` 的 `kRecoveryCheckEa`）。
+// ★ recovery 的绕过判定点（`kRecoveryCheckEa` = `0x4BA718`）：**默认绕过、没有开关**（恒开）。
 //   它是 `sub_454730` 的返回地址（块起点）：EAX = "$$AGE.TMP 能不能打开" ⇒ 置 0 = "打不开" = 上次
 //   正常结束 ⇒ `cmp eax,1` 为假 ⇒ 走 0x4BA856 干净返回，**永不到 0x4BA825 的 MessageBoxA**。
-//   ★ 常量在 `aot/aot_hook_ea.h`（**唯一一份**：S7 之后生成器也读它，保证这个 EA 留在派发边界上）。
+//   ★ 实现已迁到固定 EA 的 IR 注入（`aot/host_hook.cpp`：`bb_4BA718` 块入口的
+//     `call @lift_host_hook(0, %cpu)`）；常量在 `core/aot_hook_ea.h`（**唯一一份**：生成器也读它，
+//     保证这个 EA 留在派发边界上）。⛔ 块边界不再做这个判定。
 //   ★ 这个常量**只对 D1 pin 住的那一份 exe** 成立 —— 换 exe 会在 `loadImage` 就被 pin 拦下。
 
 // 每 4096 条查一次墙钟（与解释器 `machine.cpp` 同粒度）。
@@ -378,16 +382,13 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
     if (opts.profile && opts.profile_slow_frames_ms != 0) {
         frame_prof_.begin(opts.profile_slow_frames_ms, profileProcessMs(), cpu_.insns, shims_.size());
     }
-    // ★ `--skip-logo`：一次性 latch 的**按轮**状态（语义 = `AotRunOptions::skip_logo`）。
-    //   解释器那四个成员是 Machine 的（`machine.h:555-558`，进程只跑一轮）；本宿主的 `run()` 可以
-    //   被调多次 ⇒ 在这里按轮重置，保证"同一台宿主第二轮不会假装命中过"。
-    skip_logo_ = opts.skip_logo;
-    // ★ `--no-clipboard`：只关 `profile_end` 的系统剪贴板写入（按轮重置，与 skip_logo 同段）。
+    // ★ `--skip-logo`：宿主钩子的**按轮**状态（语义 = `AotRunOptions::skip_logo`）。
+    //   钩子本体已迁到固定 EA 的 IR 注入点（`aot/host_hook.cpp`：`bb_4BA718` / `bb_4BAA33` 的块入口
+    //   发 `call @lift_host_hook`）⇒ 这里只按轮清 latch + 写开关。同一台宿主的 `run()` 可以被调多次
+    //   ⇒ 保证"第二轮不会假装命中过"。recovery 恒开、没有开关（`resetHostHookState` 只写 skip_logo）。
+    resetHostHookState(opts.skip_logo);
+    // ★ `--no-clipboard`：只关 `profile_end` 的系统剪贴板写入（按轮重置，与 skip-logo 同段）。
     clipboard_enabled_ = !opts.no_clipboard;
-    skip_logo_checked_ = false;
-    skip_logo_applied_ = false;
-    skip_logo_object_ = 0;
-    skip_logo_prior_value_ = 0;
     // ★ 逐帧 `[frame] n=<帧号>` 读数（D）：**opt-in**，闸门 = `--frame-log`（**只**这个 flag；
     //   `--profile` 有自己的 `frame-ms:` 逐帧行，⛔ 不再顺带产 `[frame]`）。
     //   Present 只可能由**shim** 触发（生成物里没有 inline 的 `lift_shim` 调用；
@@ -679,8 +680,6 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
         return false;
     };
 
-    bool one_shot_pending = !recovery_bypass_checked_ || (skip_logo_ && !skip_logo_checked_);
-
     for (;;) {
         // ★ 窗口 profile 的**第一个**取时点（`win_.on` 为假时这一步只付一次 bool 读）：
         //   `t_a` = 块顶（= boundary 桶的起点），`t_b` 在分派前取（见 ⑥ 之前）。
@@ -801,62 +800,6 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
         //   ★ 产品档（`kDevControl == false`）这两个参数根本不存在 ⇒ 这里是一条恒假分支。
         if constexpr (lift::kDevControl) {
             if (devBoundaryAfterPump(ea)) break;
-        }
-
-        // ★ lift-opt #5：两个**一次性 latch** 合成一个 bool 门（`one_shot_pending`）。
-        //   为什么等价：两者都是"命中一次就再也不看"的判据，二者之间**没有**任何能改
-        //   `recovery_bypass_checked_` / `skip_logo_checked_` 的语句，也不存在"先读完 ④ 才能
-        //   判 ④'"的依赖（④ 写的是 `cpu_.eax()`，④' 读的正是它 —— 顺序**原样保留**）。
-        //   门关掉之后（两个 latch 都不再可能命中）每派发只剩一次 load + 一次分支。
-        if (one_shot_pending) {
-        // ---- ④ `--accept-recovery-dialog` 的默认"绕过"（EAX := 0；machine.cpp:1369-1376）----
-        //   ★ 这是默认档就改写 guest 寄存器的钩子（T2 §1.2 #14）：不实现它 boot 会弹系统框并挂住。
-        //   只应用一次；`cpu_` 就是寄存器真源（A′：`%st` 别名）⇒ 只写这一处。
-        if (!recovery_bypass_checked_ && ea == kRecoveryCheckEa) {
-            recovery_bypass_checked_ = true;
-            recovery_bypass_prior_eax_ = cpu_.eax();
-            cpu_.eax() = 0;
-            recovery_bypass_applied_ = true;
-        }
-
-        // ---- ④' `--skip-logo`：一次性 latch，与解释器**同一格内存**（真源 `machine.cpp:1377-1401`）----
-        //   ★ 钩子点是 `0x004BAA33`，不是解释器的 `0x004BAA37`（理由见 `aot_host.h` 的常量注释：
-        //     0x4BAA37 只是同函数内部块，派发表里没有它 ⇒ 挂那里**永不命中**）。
-        //   ★ 此刻 `cpu_` 已经是 lifted 侧的最新现场（A′：`%st` 别名）⇒ `cpu_.eax()` 就是
-        //     `sub_415640`（`T_Command` 构造）的返回值；`0x4BAA33` → `0x4BAA37` 之间只有一条
-        //     `jmp short`（无语义）⇒ 在这里写 `+0x5EB5C` 与解释器在 `0x4BAA37` 写**逐位等价**，
-        //     而且同样发生在 `0x4BAA3A` 的 `mov ds:dword_55E1BC, eax`（指针发布）之前。
-        //   ★ 只写 **guest 内存**：不改 eip / 不改任何寄存器 ⇒ 不需要任何寄存器同步。
-        //   ★ "初值不是 1" / "对象不可写"两条异常分支照解释器保留（⛔ 不静默）。
-        if (skip_logo_ && !skip_logo_checked_ && ea == kSkipLogoHookEa) {
-            skip_logo_checked_ = true;
-            const std::uint32_t object = cpu_.eax();
-            skip_logo_object_ = object;
-            if (object != 0 && mem_.committed(object + kSkipLogoFieldOffset, 4)) {
-                skip_logo_prior_value_ = mem_.rd32(object + kSkipLogoFieldOffset);
-                mem_.wr32(object + kSkipLogoFieldOffset, 0);
-                skip_logo_applied_ = true;
-                // ★ latch 命中读数（A 的判据就是这一行）：命中 EA / 写入的 guest EA / 写入的值。
-                //   ★ 开发者读数 ⇒ 只给 `--log-level info`（默认档只留出错 / 警告；收口的
-                //     `skip-logo : applied …` 在同一道门里）。
-                if (lift::logConfig().level >= lift::LogLevel::Info) {
-                    std::printf("[skip-logo] hit @ %08X：T_Command=0x%08X ⇒ 写 [0x%08X] = 0（写前 %u）\n",
-                                kSkipLogoHookEa, object, object + kSkipLogoFieldOffset,
-                                skip_logo_prior_value_);
-                }
-                if (skip_logo_prior_value_ != 1) {
-                    std::fprintf(stderr,
-                                 "[skip-logo] ⚠ 初值不是 1（读到 %u）：写 0 仍执行，但钩子/字段可能已漂\n",
-                                 skip_logo_prior_value_);
-                }
-            } else {
-                std::fprintf(stderr,
-                             "[skip-logo] 钩子 @ %08X 命中，但对象指针 0x%08X 不可写（+0x%05X）⇒ 未应用\n",
-                             kSkipLogoHookEa, object, kSkipLogoFieldOffset);
-            }
-        }
-        // 门刷新：两个 latch 都"再也不可能命中" ⇒ 关掉（严格按上面两个判据重算，不是猜的）。
-        one_shot_pending = !recovery_bypass_checked_ || (skip_logo_ && !skip_logo_checked_);
         }
 
         // ---- ⑤ 音频 feeder 的**失败面**（块边界；只在音频开启时付一次原子读）----

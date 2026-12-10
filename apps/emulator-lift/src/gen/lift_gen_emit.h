@@ -154,6 +154,12 @@ struct GenStructure {
     //   （`ret i32 <EA>`）—— 否则 S7 之后它们再也见不到 trampoline ⇒ 钩子静默失效。
     //   见 `aot/aot_hook_ea.h` 的完整理由。
     std::set<std::uint32_t> hook_eas;
+    // ★ 固定 EA 的**宿主钩子注入点**（skip-logo / recovery；`--closure-gate` 唯一填充者）：
+    //   EA → `lift_host_hook` 的 id（0 = recovery / 1 = skip-logo）。这些 EA 是**块入口**，
+    //   发射器在 `bb_<EA>:` + phi **之后**、第一条 guest 指令之前发
+    //   `call void @lift_host_hook(i32 <id>, ptr %cpu)`（状态 / 语义见 `aot/host_hook.h`）。
+    //   ★ 缺省空 ⇒ 所有夹具 / `--no-s7` / 小根集模块**逐字节不变**（那两格不在入口集）。
+    std::map<std::uint32_t, std::uint8_t> host_hook_eas;
     // ★ 插件私有 opcode `0x3F2` 的**一次性安装点**（`lift-gen --closure-gate` 唯一填充者）：
     //   这些 EA 是**块入口**，发射器在 `bb_<EA>:` + phi **之后**发一条
     //   `call void @lift_plugin_opcode_init(ptr %cpu)`（整个模块一次；见 `core/plugin_opcode_ea.h`）。
@@ -317,6 +323,11 @@ struct GenEmitStats {
     //   **实际发射**的 `call void @lift_plugin_opcode_init(ptr %cpu)` 计（产品闭包应 = 1）。
     //   `used_plugin_init` 决定发不发 `declare void @lift_plugin_opcode_init(ptr)`。
     std::uint64_t plugin_init_sites = 0;
+    // ★ 宿主语义钩子（`GenStructure::host_hook_eas`）：按 `.ll` 里**实际发射**的
+    //   `call void @lift_host_hook(i32 <id>, ptr %cpu)` 计（产品闭包应 = 2：recovery + skip-logo）。
+    //   `used_host_hook` 决定发不发 `declare void @lift_host_hook(i32, ptr)`。
+    std::uint64_t host_hook_sites = 0;
+    bool used_host_hook = false;
     bool used_plugin_init = false;
     bool used_lift_dyn = false;
     bool used_instr_hook = false;

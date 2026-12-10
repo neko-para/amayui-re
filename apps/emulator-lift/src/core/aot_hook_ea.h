@@ -24,8 +24,9 @@ namespace aot {
 // 且同样发生在 `0x004BAA3A` 的 `mov ds:dword_55E1BC, eax`（指针发布）**之前**。
 constexpr std::uint32_t kSkipLogoHookEa = 0x004BAA33u;
 
-// `--accept-recovery-dialog` 的默认"绕过"判定点（真源 `machine.cpp:47` 的 `kRecoveryCheckEa`）：
-// 到达这个 EA 时把 EAX 置 0（一次）。S7 之下同样必须留在派发边界（见文件头）。
+// recovery 的"绕过"判定点（**默认绕过、没有开关**，恒开）：到达这个 EA 时把 EAX 置 0（每轮一次）。
+//   实现 = `aot/host_hook.cpp` 的 `lift_host_hook(0, cpu)`（IR 在 `bb_4BA718` 块入口注入）。
+//   S7 之下同样必须留在派发边界（见文件头）。
 constexpr std::uint32_t kRecoveryCheckEa = 0x004BA718u;
 
 // 生成器 / 执行臂共用的检查点集合（升序；⛔ 不要只改一处）。
