@@ -12,8 +12,8 @@
 
 - **节点图 runner**：`src/runtime/interaction_graph.{h,cpp}`（2026-11-27 已删：plan 退役）
   （行写法解析 / 状态机 / 三种失败 / trace / `failureReport()` / `defaultFailDumpPath`）。
-- **画面采样**：`repo:apps/emulator-lift/src/host/screen_sample.h` + `.cpp`，采样点 = Present（唯一呈现汇点）；
-  整帧 hash / 矩形均值 / 矩形 hash / "与上一次采样不同"的**单调计数**。
+- **画面采样**：**已删**（`screen_sample.{h,cpp}`，2026-12-10 随 per-frame hash 删除）；
+  原采样点 = Present（唯一呈现汇点），原整帧 hash / 矩形均值 / 矩形 hash / "与上一次采样不同"计数一并删除。
 - **CLI**：`--interaction-graph` / `--interaction-trace` / `--interaction-fail-dump`；三种失败 **exit 5**；
   "任务没走完"（guest 侧硬停）也 **exit 5** —— 见 `repo:apps/emulator-lift/README.md` §4.2d。
 - **动作仍走时间线那套注入**：图把动作**追加**进 `InputScript`，自动 hold / 延迟抬起 / profiler 窗口 / `quit` 只有一份实现
