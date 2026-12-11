@@ -11,15 +11,16 @@
 | 条目 | 裁决 | 依据 |
 |---|---|---|
 | **三个生成器开关**（`LIFT_AOT_RESUME_TAIL` / `LIFT_AOT_EDGE_TAIL` / `LIFT_AOT_HOST_CALL_NONSTRUCT`） | **默认 ON 落地**（仍可逐个 `-D…=OFF` 关） | 生成物 = 已测形状（§2：8 份 `.ll` 与 A/B 的 ON 臂逐字节相同） |
-| **loader 尖峰帧墙钟** | **真实改善**：856.8 → 737.9 ms（**−118.9 ms / −13.9%**，4/4 对同向） | **远大于本机 5% 分辨率**；ON 侧 735.1–739.5 ms、OFF 侧 833.2–869.9 ms（§3） |
-| **整轮进程墙钟** | 方向一致但**低于 5% 分辨率**：12 699 → 12 545 ms（**−1.2%**，4/4 同向） | 整轮被固定 8 s 插件采样窗稀释：**8 000 / 12 545 = 63.8%**；loader 帧只占整轮 **6.75%** ⇒ 整轮指标不是查找优化的灵敏度（§3.1） |
-| **语义** | **不变**：10/10（A/B 4 OFF + 4 ON，本轮默认 ON 再 2 次） | `exit 0` · `stop plugin-exit @ eip=00498AE4` · `table misses=0` · FIELD 四行全中（§5） |
-| **查找次数** | 整轮 `table lookups` 54.2–54.31 M → 22.44–22.46 M（**−58.6%**） | ≈ **5.9 ns/次**（用 loader 帧少掉的 19.59 M 次与 −118.9 ms 反推，扣除 shim 差后 ≈115 ms） |
+| **第一尖峰（存档加载帧）墙钟** | **真实改善**：101.5 → 90.1 ms（**−11.5 ms / −11.28%**，8/8 对同向） | **逐对都 >5%**；ON 下该帧已 **<100 ms**（100 ms 阈值下 0/8 出现、OFF 7/8），用 `--profile-slow-frames 50` 补 8 对（§3.2） |
+| **第二尖峰（loader）墙钟** | **真实改善**：821.2 → 715.8 ms（**−101.6 ms / −12.35%**，8/8 对同向） | **逐对都 >5%**（安静窗口 8 对 ABBA，§3.2）；首轮 4 对为 856.8→737.9（−13.9%，§3） |
+| **整轮进程墙钟** | 方向一致但**低于 5% 分辨率**：12 663.5 → 12 493.9 ms（**−1.40%**，15/16 同向） | 整轮被固定 8 s 插件采样窗稀释：约占 **63–64%**；loader 帧只占整轮 **~6.5%** ⇒ 整轮指标不是查找优化的灵敏度（§3.3） |
+| **语义** | **不变**：32/32（安静窗口 8 对 ABBA，§3.2；含 1 次 `max-frames` 先到的已登记偏差） | `exit 0` · `stop plugin-exit @ eip=00498AE4`（32/32） · `table misses=0` · `entries=35224`（§5） |
+| **查找次数** | 整轮 `table lookups` 54.2–54.4 M → 22.4–22.6 M（**−58.6%**） | ≈ **5–6 ns/次**（loader 帧少掉的 19.59 M 次与 −101.6…−118.9 ms 反推，扣除 shim 差后 ≈100–115 ms） |
 | **TCO 已知偏离** | 冷站点 `bl`：resume-tail **3/905**、edge-tail **12/541**；热站点已内联 | callee 常量返回被 LTO 折掉（§6）；冷、无环、不累积 |
 
-**一句话**：查找 / 派发侧的下降在 **loader 尖峰帧**里是 −13.9% 的真实时间；整轮墙钟因为
-固定 8 s 采样窗占 63.8%、loader 帧只占 6.75%，所以只能看到 −1.2%（< 5% 分辨率）。
-**主判据是 loader 帧，不是整轮。**
+**一句话**：安静窗口 8 对 ABBA 下，**两个尖峰都逐对 >5%**：存档加载帧 −11.28%、loader 帧 −12.35%
+（8/8 同向；ON 下第一尖峰已掉到 <100 ms）；整轮只有 −1.40%，因为固定 8 s 采样窗占 ~63%。
+**主判据是尖峰帧，不是整轮。**
 
 ## 1. 三个开关做什么
 
@@ -73,7 +74,10 @@ cmake --build --preset macos-arm64
 grep -hE 'resume-tail sites|edge-tail sites|host-call-nonstruct sites|宿主call' out/aot/lift_aot.part*.ll | sort -u
 ```
 
-## 3. A/B 读数（安静窗口，4 对逐对 OFF→ON）
+## 3. A/B 读数（首轮 4 对，顺序未交替）
+
+> 首轮 4 对都是 OFF→ON（没有 ABBA 抵消）；**安静窗口 8 对 ABBA（含两个尖峰）见 §3.2，那是主判据**。
+> 本节保留作第一轮读数。
 
 场景 = `scenario-save23-field`（SAVE23 → FIELD → move/click (640,550) → 8 s 采样 → `exit 0`），
 命令见 §8；两臂都带 `--profile --profile-slow-frames 100`（同一份税；loader 帧墙钟只能从 `slow-frame:` 读）。
@@ -93,17 +97,47 @@ loader 尖峰帧 = 每次 run 里 `insns` 最大的那一帧（≈2.157e9，两�
 - 整轮 `table lookups`：OFF 54.20–54.31 M → ON 22.44–22.46 M（**−31.8 M / −58.6%**）；
   `lift_dyn lookups` 两边相同（18.15–18.22 M）——本组开关不碰 `lift_dyn`，符合预期。
 
-### 3.1 为什么整轮只有 −1.2%，以及为什么整轮不是灵敏度
+### 3.2 安静窗口 8 对 ABBA（主判据；两个尖峰）
+
+2026-12-11 21:43:48 起跑：`cmake` / `ninja` / `clang` / `amayui-cli` / `--user-run` 均 0；
+loadavg `{5.25 12.33 36.72}`（15m 是上一段外部 clang 的衰减），32 次 run 期间 1m **3.7–6.2**，从未 >10。
+8 对 ABBA（OFF→ON 与 ON→OFF 交替），每轮 pristine appdata、同一条命令、同 `--profile --profile-slow-frames 100` 税。
+
+**第一尖峰在 ON 下已经 <100 ms**：100 ms 阈值下 ON **0/8** 出现该帧、OFF **7/8**（100.2–108.1 ms）
+⇒ 用 `--profile-slow-frames 50` 补 8 对；第二尖峰同时用 50 ms 复核（−13.22%，8/8）。
+
+| 指标 | OFF 中位 | ON 中位 | Δ | 逐对 Δ% | >5%？ |
+|---|---:|---:|---:|---|---|
+| **第一尖峰**（存档加载帧，1.1683e8 insns） | 101.5 ms | 90.1 ms | −11.5 ms / **−11.28%** | −12.70…−9.17%，8/8 | **是** |
+| **第二尖峰**（loader，2.157e9） | 821.2 ms | 715.8 ms | −101.6 ms / **−12.35%** | −11.0…−17.6%，8/8 | **是** |
+| 整轮 | 12 663.5 ms | 12 493.9 ms | −176.9 ms / −1.40% | 15/16 同向 | 否（~1%） |
+| boot（旁证） | 573.6 ms | 525.6 ms | −39.7 ms / −7.10% | 8/8（方差大） | 旁证 |
+| 过渡帧（旁证） | 136.8 ms | 133.6 ms | −2.6 ms / −1.90% | 5/8 | 否（混合方向） |
+
+- 同帧 `insns` 差 <0.01%，`shim_ms` 不变（loader 174.1→174.7、第一尖峰 63.6→63.8）⇒ 差值全在 guest 段。
+- **顺序效应**：OFF→ON vs ON→OFF 的中位 Δ%：第一尖峰 −9.94 vs −11.39（1.45 pp）、
+  第二尖峰 −12.88 vs −12.28（0.60 pp）、整轮 −1.49 vs −1.40 ⇒ 同号、量级差 ≤1.5 pp，
+  **未观察到系统性顺序效应**（n=4/方向）。
+- 32 run：`exit 0`、停点 `eip=00498AE4`、`table misses=0`、`table entries=35224` 全同；
+  `OFF-q3` 因 `--max-frames=400` 先到（8 s 采样未跑完、FIELD 第 4 行缺），exit 0 / eip 相同，
+  两个尖峰在 click 之前 ⇒ 读数有效，照实登记、未重跑替换。
+- `table lookups`：OFF 中位 54.43 M、ON 22.57 M（≈54.2/22.4 M 的预期）。
+
+### 3.3 为什么整轮只有 ~1.4%，以及为什么整轮不是灵敏度
 
 - 固定 8 s 插件采样窗是**场景脚本**的一部分（`scenario-save23-field` 的 16 × 500 ms），
-  占整轮 `8 000 / 12 545 = 63.8%`；这段时间里没有 loader 的那 2.157e9 条指令。
-- loader 帧占整轮墙钟 `856.8 / 12 699.1 = 6.75%` ⇒ 就算 loader 帧省 100%，整轮也只省 6.75%。
-  `−13.9% × 6.75% ≈ −0.94%`，与实测中位 −1.21% 相符。
-- 剩下 ~93% 的墙钟主要是固定采样窗与 shim / 等待（guest 总指令 ~4.07e9，除 loader 帧外的 1.9e9 条
+  占整轮 `8 000 / 12 493.9 = 64.0%`；这段时间里没有 loader 的那 2.157e9 条指令。
+- loader 帧占整轮墙钟 `821.2 / 12 663.5 = 6.49%` ⇒ 就算 loader 帧省 100%，整轮也只省 6.49%。
+  `−12.35% × 6.49% ≈ −0.80%`；实测整轮 −1.40%，多出的 ~0.6 pp 是 loader **之外**时段的
+  查找减少（整轮 lookups 54.4→22.6 M，loader 之外的 12 M 次 × ~5–6 ns ≈ −60…−75 ms）。
+- 剩下 ~94% 的墙钟主要是固定采样窗与 shim / 等待（guest 总指令 ~4.07e9，除 loader 帧外的 1.9e9 条
   指令跑了 ~11.8 s，每指令墙钟成本约是 loader 帧的 8 倍）⇒ **这些时段不是查找瓶颈**。
 - ⇒ **整轮墙钟指标不是查找优化的灵敏度**；判据用 loader 帧，整轮只作方向一致性旁证。
 
 ## 4. loader-only 确认（把固定 8 s 窗口去掉）
+
+> **§3.2 的安静 8 对是主判据**；本节是去掉 8 s 窗的补充。测量时用户正在体验（负载 ~9.5/12 核），
+> 只取同轮 OFF/ON 的相对差与方向，绝对 ms 不可与 §3 直接比。
 
 **做法**：用 dev 控制把进程停在 loader 之后（`--max-insns`），只量 boot + loader。
 `--until <EA>` 没有采用：场景插件 `scenario-save23-field` 的门是**脚本名 / 脚本位置**，
@@ -153,6 +187,9 @@ loader 帧结束时累计 ≈ **3.078e9**（`frame-ms` 实测）。取 `--max-in
 
 - 截断的 loader-only run 也全部 `exit 0` / `misses=0` / `reached FIELD.BIN` + `FIELD 主轮询体到了`。
 - ⚠ `frames` 随采样窗口抖动（同一臂内 386–394），**不作语义指纹**；可复核指纹是上表前三列 + FIELD 四行。
+- **安静窗口 8 对 ABBA（§3.2）再 32 run**：`exit 0` ×32、`eip=00498AE4` ×32、`misses=0` ×32、
+  `entries=35224` ×32；唯一偏差 `OFF-q3`（`--max-frames=400` 先到、8 s 采样未跑完、FIELD 第 4 行缺），
+  两个尖峰在 click 之前 ⇒ 读数有效，已照实登记。
 
 ## 6. TCO 已知偏离（objdump 里仍有 `bl`）
 
@@ -203,25 +240,30 @@ cp -a ../../.tmp/ab/appdata-pristine ../../.tmp/land-dispatch/appdata-<tag>
   --profile --profile-slow-frames 100 \
   --plugin scenario-save23-field --plugin hud --plugin field-point-visible --plugin vortex-hud
 
+# 3') 第一尖峰在 ON 下 <100 ms ⇒ 用 50 ms 阈值补测（§3.2；其余参数相同）
+#     --profile --profile-slow-frames 50
+
 # 4) loader-only（§4）：同一命令 + 停在 loader 之后
 ./out/amayui-cli ...同上... --max-insns 3100000000
 
 # 5) 读数
-grep '^slow-frame: n=' <tag>.out        # 取 insns 最大者 = loader 尖峰帧
+grep '^slow-frame: n=' <tag>.out        # insns 最大者 = loader 尖峰帧（≈2.157e9）
+                                        # boot 之后第一个 ≥50/100 ms、insns≈1.17e8 = 第一尖峰（存档加载帧）
 grep -E '^stop|^frames|^insns|^table' <tag>.out
 grep -E 'reached FIELD\.BIN|FIELD 主轮询体到了|click \(640,550\)|点击之后 \+8000 ms' <tag>.err
 ```
 
 - 两臂切换：`out/amayui-cli` + `out/libamayui-core.dylib` 逐轮换进 `out/`，跑前跑后各核一次 `sha256`
   （LC_RPATH 指向 `out/` 的绝对路径，不需要 `DYLD_LIBRARY_PATH`）。
-- A/B 封装脚本 / 原始日志：`.tmp/ab-wall/`（安静窗口 4 对 + 语义 8/8 + lookups）与
-  `.tmp/land-dispatch/`（本轮默认 ON 构建、语义 2 次、loader-only 3 对）。
+- A/B 封装脚本 / 原始日志：`.tmp/abba-spikes/`（安静窗口 8 对 ABBA + 两个尖峰 + 32 run 语义）、
+  `.tmp/ab-wall/`（首轮 4 对 + lookups）与 `.tmp/land-dispatch/`（默认 ON 构建、语义 2 次、loader-only 3 对）。
   `.tmp/` 是本地临时区、**不入库**；本文已带全部命令与读数。
 
 ## 9. 边界与未做
 
 - 只测了 **macOS arm64**；三个开关在生成器 / IR 层，平台无关，但 win32 的墙钟未测（开发平台 win32 优先，见 `AGENTS.md` §2）。
 - loader-only 的 3 对在**用户正在体验**（负载 ~9.5/12 核）时跑：相对差与方向可用，绝对 ms 不可与 §3 直接比。
-- 本轮**未 commit / 未 push**；patch 应用、默认值翻转、构建与读数全部落在工作树。
+- 本轮**已 commit**（`d55e376f`，三个开关默认 ON）；安静窗口 8 对 ABBA 与两个尖峰的读数在
+  `.tmp/abba-spikes/`（不入库，本文已带读数）。未 push。
 - 未做：`--until` 的 FIELD 入口 EA 取证（见 §4）；TCO 那 15 个冷站点的消除（见 §6）；
   requirements 台账锚点（本裁决只落文档与实现，锚点由收口方处理）。
