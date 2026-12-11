@@ -208,10 +208,29 @@ $env:LIFT_RENDER_PROF='1'
 
 ## 7. 边界与未做
 
-- ⛔ 没做：渲染线程（Phase 1a/1b/1c）、`LIFT_RENDER_THREAD`、job 队列 / `rasterStopAsync`、任何呈现语义改动。
-  第一版"只搬预加工"的收窄设计**作废**，下一轮按 §0.1 的全渲染线程继续（窗口 / swapchain 仍主线程）。
+- **render-thread b 已于 2026-12-11 尝试并否决**（见 §8）：Present-commit / 槽环 / N−1 / 帧内增量提交都没有
+  可重叠窗口；产品代码回退 HEAD、probe/槽环拆除。⛔ 不要再按 §0.1 继续实现。
 - ⛔ 没做：`sample` 的 win32 替代 trace（`wpr` 需管理员）；没有用 6 个转场窗口冒充那 8 s 窗口。
 - ⛔ 没做：把尖峰主项（`GetSurfaceLevel` / `Surface9::Release` / GDI 字体）当成本单的修法——它们属
   `shim 层 · 图形侧`；且本轮机器状态劣化，先要在干净机器上复核（见需求单的派生事项）。
 - 若将来要重开 render-thread：先按本文 §3.2 的同一命令重测 `prep/wall`；`prep` 仍 <5% 就不做，
   `record` 要重开必须同时给出"改合批/段结构后像素不变"的具名用例与 A/B（≥3 对）。
+
+## 8. 2026-12-11 追加：flush 分布测量与最终裁决（不落地）
+
+> 触发：用户质疑"Present 才 commit"的方向；要求先测提交节点到 Present 的分布。平台 **macOS arm64**，
+> HEAD `ea0107a2`，RelWithDebInfo，2 次独立 run，**无** `--profile` / `LIFT_RENDER_PROF`。
+> 逐帧读数与复现命令：`render-thread/flush-dist.md`（临时 `LIFT_FLUSH_DIST=1` 插桩，测完 `git restore`）。
+
+- field 每帧只有 **1 个非空 `rasterFlush`**，含该帧 **100% draws**；入口 pos 中位 **.73**、自身耗时中位 **11.6 ms**，
+  所以提交末尾 pos 中位 **.97**、`≥0.9` 占 **98.9–99.5%**。`rasterPrepare` 99.997% 同 target early-return，
+  steady field **0 次**换 target。
+- 入口到 Present 的中位窗口 **13.08 ms**，但该 flush 自身 **11.59 ms** ⇒ 真正可重叠的余量中位 **≈1.5 ms**（≈6% 帧；
+  快帧更小），且这 11.6 ms 含 acquire/submit/GPU 等待，worker 未必能全接走。
+- ⇒ **没有可预见的 ≥5% 稳定重叠窗口**：不是"Present 才 commit"的实现问题，而是 draws 本来就集中在 Present 前的
+  那一次 flush 里；换 commit 位置（每个组边界 / 每批）也改变不了这个余量。
+- 旧方向 A/B（3 对，普通帧中位）：off 25.060 ms；thread（`LIFT_RENDER_THREAD=1`）26.450 ms（**+5.55%**，3/3 同向）；
+  pipeline 24.761 ms（**−1.19%**，2/3）。⇒ 按需求单 <5% 回滚。
+- 处置：产品代码回退 HEAD；`render_thread_present_lag` / probe / 槽环 / `LIFT_RENDER_PIPELINE` 全部拆除；
+  需求单 `REQ-01M9G4P5HTZKBNAWW5BD21F9HC` = **dropped**（理由：无重叠窗口 + A/B <5%）。
+- 重开条件：出现"draws 不再集中在 Present 前"的帧形状；否则不要重做。

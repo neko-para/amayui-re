@@ -6,12 +6,6 @@
 - parent: REQ-01M7JHSEZVMYB4XHEN32V7V6HJ
 - tags: [emulator-lift, perf, shim, aot]
 
-- id: REQ-01M9HGNCCRHNT3VVVETPKAQ25D
-- type: req
-- status: open
-- parent: REQ-01M7JHSEZVMYB4XHEN32V7V6HJ
-- tags: [emulator-lift, perf, shim, aot]
-
 ## 收什么
 
 把 2026-12-11 手动测试里**调用次数高、单次成本正常但累计可观**的两类 shim 对象做成可缓存 / 可复用，
@@ -51,6 +45,20 @@
 - 缓存必须有界（字体对象与 surface wrapper 都要淘汰策略；⛔ 换内存换时间）。
 - ⛔ 不断言“当前 ms / 当前次数”为期望值；⛔ 不为单个 EA 开特判。
 
+## 2026-12-11 缓存可行性设计（裁决）
+
+★ 详细证据 / 成本模型 / P0 命令见 `repo:docs/03-emulator/shim-object-cache-evaluation.md`。
+- **身份缓存不做**（本单不改语义）：
+  - surface：同 `(texture, level)` 复用同一 EA 会改 guest 可见身份；pin 会打破
+    `tests/d3dx9.cpp:2070/2161/2813` 的 `Release⇒0/!find` 与 `tests/d3d9_pipeline.cpp:1735` 的 `e1!=e2`；
+    weak 只破后者，且本单读数 Get:Release 1:1 ⇒ 命中率很可能≈0。
+  - HFONT：微软文档保证每个 `CreateFont*` 返回新对象、`DeleteObject` 后句柄失效；共享句柄会毁掉另一 owner。
+- **只做固定宿主机税（P1，零语义）**：`comLog` 早退、同锁内取代际、`requireTexture` 合并查表、
+  `Surface9::Release` 一次加锁、`gdiCreateFont` 二次 `get` 合并、`SelectObject` 同值快路径；
+  上限估计 **win32 0.5–1.5 ms/帧**（次数 × 单价，不是读数保证）。字体 payload 池列 **P3**（win32 估 1–2 ms/帧），
+  P0 回落到 1–2 µs/次则整体 drop。
+- **P0 先做**：干净机器按 `--log-level warn`/`info`、`--max-frames 247`、SAVE23+4 插件、同一构建，win32 与 mac 分列复核；先解释读数 10–30× 差（首选假设 = info 日志放大 / 取时 / 样本数），再谈字体。
+
 ## 边界
 
 - 实现落点仍属 **shim 层 · 图形侧**（本单挂在 `lift 层 · 效率` 只为按 AOT 墙钟收敛；实现时按
@@ -66,4 +74,5 @@
 - 先核已有的 surface 所有权 / 引用计数单（`REQ-01M6ZZZ6PEVSFB93C6VJPKC04C`、
   `REQ-01M6X4NFHCW1Y6YDJ4DYFA92PS`）与 ComRegistry 槽缓存先例（`REQ-01M7VQNQ5E3ANQQR0RNSQRVX9K`），
   ⛔ 不要重复或冲突。
-- 未测字体缓存的内存上界与淘汰策略；未测缓存命中率。
+- 未测字体缓存的内存上界与淘汰策略；未测缓存命中率；P1/P3 的实现未做。
+- 真机 surface 身份若值得追，另开语义单（本单只评估，不实施）。

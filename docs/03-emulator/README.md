@@ -22,7 +22,8 @@
 | **AOT lift 的静态指令预算**（host/guest、块边界税、循环/派发上界；一次性读数与复核命令） | `aot-instruction-budget.md` |
 | **AOT 该不该开 LTO / 改回 single LL**（A/B0/B1/B2/C 对照；一次性读数、LSP 污染标注与复核命令） | `aot-lto-evaluation.md` |
 | **GPR `%st` 选择性写回（GPR-SSA）能不能省下 store**（阶段 0 基线：需求单前提的订正 · 静态 / native / 边级读数 · 动态硬指纹 · 本机墙钟可行性 · 不可得清单） | `aot-gpr-ssa-evaluation.md` |
-| **AOT 该不该做"渲染线程化"**（SDL 3.4.18 线程合同 · 尖峰帧 Present 只占 1.6–2.6% · 普通帧 Present 16.100 vs 8.181 ms / +19.3 ms/帧 · Phase 0 `[gpu-timing]` 的 `prep/wall` 0.10%/0.03% 只否掉"只搬预加工" · 窗口计数 6/6 · `sample` 在 win32 不可用） | `aot-render-thread-evaluation.md` |
+| **AOT 该不该做"渲染线程化"**（SDL 3.4.18 线程合同 · 尖峰帧 Present 只占 1.6–2.6% · 普通帧 Present 16.100 vs 8.181 ms / +19.3 ms/帧 · Phase 0 `[gpu-timing]` 的 `prep/wall` 0.10%/0.03% 只否掉"只搬预加工" · 窗口计数 6/6 · `sample` 在 win32 不可用 · **最终不落地：flush 分布每帧 1 个非空 flush、提交末尾 pos≈.97**） | `aot-render-thread-evaluation.md` |
+| **shim 对象能不能缓存**（surface 包装 / HFONT：**身份不能缓存**（代码快照 + 微软文档口径）· 能做的只有与身份无关的宿主工（上限估计 ~0.5–1.5 ms/帧）· 2026-12-11 读数复核命令与判定树（含 `--log-level` 假设）· 后续语义单） | `shim-object-cache-evaluation.md` |
 | **渲染线程化的设计与证据**（SDL 线程硬约束 · 18 条同步点 · v1 命令协议/失败/收尾 · D3D12 提交顺序 · 窗口计数审计 · Phase 0 实现与两次真 run 读数；**v1 拓扑已订正、证据可复用**） | `render-thread/README.md` |
 | **blind wipe（场景命令族 kind 2）转场为什么卡**（身份 EA · 每帧工作量模型 · H1–H6 · `--until` 盲区 · 配方 `scripts/recipes/sc0000-wipe.plan`（已退役） · timed 读数 · **按帧 shim 分桶**（`--profile-slow-frames`）的读数与未定项） | `wipe-profile.md` |
 | **D3DX math 的语义从哪来**（`D3DXMatrixDecompose` 的 native 对拍表 / 134 例 / 引擎 5 个调用点 EA / 容差与复现命令） | `d3dx-math.md` |

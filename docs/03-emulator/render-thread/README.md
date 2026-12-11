@@ -16,15 +16,16 @@
 6. `counters.md` —— 第 2 条（窗口计数）的审计：**已满足，0 行代码**；含 `lift-profile-split` / 836 ms 的出处考。
 7. `measure-baseline.md` / `measure-phase0.md` —— 2026-12-11 两次真 run 的命令与读数。
 8. `impl-phase0.md` / `review-phase0.md` —— 已落地的 Phase 0（`LIFT_RENDER_PROF`）及其复审。
+9. `flush-dist.md` —— **最终裁决的证据**：每帧 1 个非空 `rasterFlush`、提交末尾 pos≈.97；
+   Present 前没有可重叠窗口。详见 `../aot-render-thread-evaluation.md` §8。
 
 ## 当前状态（2026-12-11，勿重做）
 
-- **第 1 条**：v1 的"只搬预加工"拓扑作废；**全渲染线程方向** = 渲染线程拥有 GPU 设备与命令流，
-  窗口 / swapchain / 事件泵 / `SDL_RenderPresent` 仍在主线程；主线程提交后继续 guest；Present 只做
-  acquire / blit / submit，按**跨帧流水线**呈现已完成的上一帧；测量 / 截图 / dump / freeze / readback / 退出强制同步。
-  **尚未实现**。判据落在**普通帧与 8 s 窗口**（不是尖峰帧）；尖峰是 guest 侧另一单
-  `REQ-01M9GG8D2881D6VDXWCXJBY077`。
-- **驱动这条方向的读数**：普通帧（2.6–2.95 M insns）窗口臂 **70.088 ms** vs headless **50.816 ms**
+- **第 1 条：最终裁决 = 不落地**。flush 分布测量（`flush-dist.md`）显示每帧只有 1 个非空 flush、含 100% draws，
+  提交末尾 pos 中位 **.97**（`≥0.9` 占 98.9–99.5%）⇒ Present 前没有可重叠的帧内/跨帧窗口；旧方向 A/B 也 <5%
+  （thread **+5.55%**、pipeline **−1.19%**）。产品代码已回退 HEAD，probe / 槽环 / `LIFT_RENDER_PIPELINE` 已拆除。
+  需求单 `REQ-01M9G4P5HTZKBNAWW5BD21F9HC` = **dropped**。⛔ 不要再按本目录继续实现。
+- **历史驱动读数（已否定）**：普通帧（2.6–2.95 M insns）窗口臂 **70.088 ms** vs headless **50.816 ms**
   （+19.3 ms/帧）；`Present` shim **16.100 vs 8.181 ms**；Phase 0 的 `record` ≈3.32 ms/帧、`tb` ≈1.12 ms/帧、
   `swap_wait+present_submit` ≈0.63 ms/帧。**不要**再用 run 级总墙钟（被 4 个尖峰帧稀释）判 5%。
 - **第 2 条**：`dispatch_window_calls` / `iter` / `lift_dyn` 已存在；6/6 窗口可读，闭式成立；
