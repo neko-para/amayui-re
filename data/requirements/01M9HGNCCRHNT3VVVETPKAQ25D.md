@@ -6,6 +6,12 @@
 - parent: REQ-01M7JHSEZVMYB4XHEN32V7V6HJ
 - tags: [emulator-lift, perf, shim, aot]
 
+- id: REQ-01M9HGNCCRHNT3VVVETPKAQ25D
+- type: req
+- status: open
+- parent: REQ-01M7JHSEZVMYB4XHEN32V7V6HJ
+- tags: [emulator-lift, perf, shim, aot]
+
 ## 收什么
 
 把 2026-12-11 手动测试里**调用次数高、单次成本正常但累计可观**的两类 shim 对象做成可缓存 / 可复用，
@@ -29,7 +35,10 @@
 
 ## 判据
 
-- 缓存命中后**宿主调用次数**下降（`--profile` 的 shim 调用数 / `--profile-slow-frames` 的 calls 前后差）；
+- 判据是**宿主侧工作减少**，不是 guest 调用次数：本单不改 guest 逻辑 ⇒ guest 仍照常调用这些 shim，
+  `--profile` 的 `calls` 应**基本不变**（若变了说明接线错了）。要看的是：
+  - **新建 / 销毁对象数**（surface wrapper / HFONT 的新建数、缓存命中数）；
+  - **每次调用的宿主成本**（`--profile` 的 `平均ns` / `总ns`，或 `--profile-slow-frames` 的 `ms/calls`）。
   墙钟只作指示，⛔ 不作唯一判据（本机噪声大；A/B ≥3 对、同签名帧、取中位）。
 - 语义不变量（逐条具名用例）：
   - surface：同一 `(texture, level)` 的 guest 可见身份 / 引用计数 / 父纹理生命周期 / Lock-Unlock /
