@@ -69,6 +69,28 @@ endif()
 option(LIFT_AOT_S7_CONTAGION_RELAX
        "Drop the all-callee structured closure (default ON; OFF = byte-identical to round1/ll-off)" ON)
 
+# 落地（2026-12-11，用户裁决）：宿主 call / `lift_dyn` 正常返回（`%r == resume`）但 resume 块不在
+# 本分量时，把 `ret i32 resume`（回 trampoline 查表派发）换成对已知 owner 的 `tail call` + `ret i32 %r`。
+# 默认 **ON**；`-DLIFT_AOT_RESUME_TAIL=OFF` 回退到**逐字节相同**的旧形状。
+# 保守判据与 skip 分项见 `src/gen/lift_gen_emit.h`。
+option(LIFT_AOT_RESUME_TAIL
+       "Tail-call the known owner for cross-component host-call resume EAs (default ON; OFF = old byte-identical shape)" ON)
+
+# 落地（2026-12-11，用户裁决）：`emitEdge` 的跨分量出口（`ret i32 <EA>` 回 trampoline 查表派发）
+# 在目标 owner 已知且可结构化时，换成对 `lift_cc_<owner>` 的 `tail call` + `ret i32 %r`。
+# 默认 **ON**；`-DLIFT_AOT_EDGE_TAIL=OFF` 回退到**逐字节相同**的旧形状。
+# 判据（= `tailCallEdge` 同一套）与 skip 分项见 `src/gen/lift_gen_emit.h`。
+option(LIFT_AOT_EDGE_TAIL
+       "Tail-call the known owner for cross-component block-edge exits (default ON; OFF = old byte-identical shape)" ON)
+
+# 落地（2026-12-11，用户裁决）：`emitCall` 的静态目标分支把 caller 侧判据从 `selfStructured()` 放宽成
+# `selfStructured() || LIFT_AOT_HOST_CALL_NONSTRUCT` ⇒ 非结构化 caller 对可结构化 callee 的静态
+# `call` 也发宿主 `call`。callee 侧结构证明 / shim / 钩子判据**不动**；
+# 默认 **ON**；`-DLIFT_AOT_HOST_CALL_NONSTRUCT=OFF` 回退到**逐字节相同**的旧形状。
+# 转化站点数见 `.ll` 头行 `; host-call-nonstruct sites=N`。
+option(LIFT_AOT_HOST_CALL_NONSTRUCT
+       "Emit the host call for non-structured callers whose static callee is structurable (default ON; OFF = old byte-identical shape)" ON)
+
 # I6 宿主 call 深度探针；默认 OFF（探针从不触发，却会把 __text 抬高约 17%）。
 option(LIFT_AOT_HOST_DEPTH_GUARD
        "Emit the I6 host-call-depth probe in lift_tick (+_Exit(70)); default OFF = no probe (no __text cost)" OFF)

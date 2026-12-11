@@ -149,6 +149,37 @@ struct GenStructure {
     //   回到 D55 之前的形状（每个 `call`/`ret`/间接跳转都回 trampoline）。
     //   用途见 `lift_gen.cpp` 的 `Options::s7`：协议形状夹具（`lift-ir-gen-shim`）断言的是旧形状。
     bool enabled = true;
+    // ★ `--resume-tail`（CMake `LIFT_AOT_RESUME_TAIL`，**缺省 false**）：宿主 call / `lift_dyn`
+    //   **正常返回**（`%r == resume`）但 resume 块**不在本分量**时，把 else 分支的
+    //   `ret i32 resume`（回 trampoline 查表派发）改成对**已知 owner** 的
+    //   `tail call i32 @lift_cc_<owner>(ptr %cpu, ptr %mem, i32 resume)` + `ret i32 %r`。
+    //   ⛔ 只动"确实要回 trampoline"的那条 else 分支；`br` 分支一个字都不动。
+    //   保守条件（判据，不是启发式）见 `FnEmit::emitCallReturnCheck`：
+    //   owner != 0 · resume 是入口 EA · 不是钩子 · 未 dropped · 不是 intrinsic 根 ·
+    //   不在 shim 桩页 · 本单元结构化 · owner 单元结构化。任一不满足 ⇒ 保持 `ret i32 resume`。
+    //   false ⇒ 生成物与今天**逐字节相同**（else 分支的 IR 一个字节都不多）。
+    bool resume_tail = false;
+    // ★ `--edge-tail`（CMake `LIFT_AOT_EDGE_TAIL`，**缺省 false**）：`emitEdge` 的跨分量出口
+    //   （现在 `ret i32 <EA>` 回 trampoline 查表派发）在目标 owner 已知且可结构化时，改成
+    //   `tail call i32 @lift_cc_<owner>(ptr %cpu, ptr %mem, i32 <EA>)` + `ret i32 %r`。
+    //   ⛔ 只动 `emitEdge` 里发 `ret i32 <EA>` 的那一支；`br` 分支、`emitCallReturnCheck`、
+    //   `emitRet`、`emitJmp` / `emitJcc` 的尾巴调用**一个字都不动**。
+    //   判据 = `tailCallEdge` 的同一份（本开关只把"跨分量边出口"那一处接上它们）：
+    //   owner != 0 · EA 是入口 EA · 不是钩子 · 未 dropped · 不是 intrinsic 根 · 不在 shim 桩页 ·
+    //   本单元结构化 · owner 单元结构化。任一不满足 ⇒ 保持 `ret i32 <EA>`（并分桶计数）。
+    //   false ⇒ 生成物与今天**逐字节相同**（`ret i32` 分支的 IR 一个字节都不多）。
+    bool edge_tail = false;
+    // ★ `--host-call-nonstruct`（CMake `LIFT_AOT_HOST_CALL_NONSTRUCT`，**缺省 false**）：
+    //   `emitCall` 的**静态目标**分支把 caller 侧判据从 `selfStructured()` 放宽成
+    //   `selfStructured() || host_call_nonstruct` ⇒ 非结构化 caller 对**可结构化 callee** 的
+    //   静态 `call` 也发宿主 `call`（同一宿主帧里按 `%r == resume` 续接）。判据见
+    //   `FnEmit::emitCall` 的静态目标分支；`selfStructured()` **不在**宿主 call 的局部语义判据里
+    //   （分析单 `.tmp/aot/hostcall-gate.md` 的 A–E 五条）。
+    //   ⛔ 只改 caller 侧这一个条件：`!inShimPage(target)` / `!mustDispatchAt(target)` /
+    //   `owner != 0` / `structuredRoot(owner)`（callee 侧结构证明**必须**保留）/
+    //   `emitCallReturnCheck` / `emitRet` / `tailCallEdge` / `emitEdge` 一个字都不动。
+    //   false ⇒ 生成物与今天**逐字节相同**。
+    bool host_call_nonstruct = false;
     std::set<std::uint32_t> structured_roots;  // 可一对一转译的单元根（`analyzeStructure` 的 fixpoint 结果）
     // ★ 宿主语义钩子 EA（skip-logo / recovery）：指向它们的静态边**必须**留在派发边界
     //   （`ret i32 <EA>`）—— 否则 S7 之后它们再也见不到 trampoline ⇒ 钩子静默失效。
@@ -317,6 +348,41 @@ struct GenEmitStats {
     //   一个 `jcc` 可能给两个臂各发一个尾巴块 ⇒ 这个数按**臂**计，⛔ 不是按 jcc 计。
     std::uint64_t s7_jcc_tail = 0;
     std::uint64_t s7_tail_calls = 0;      // 所有**真** `tail call` 站点（jmp 尾调用 + 间接 jmp 的 lift_dyn）
+    // ★ `--resume-tail`（CMake `LIFT_AOT_RESUME_TAIL`，缺省 OFF）的生成期确定性读数：
+    //   `resume_tail_sites` = `emitCallReturnCheck` 的 else 分支里真的发成"对已知 owner 的
+    //   `tail call` + `ret i32 %r`"的站点数；其余分项 = 每个**被跳过**的站点只落进一个桶
+    //   （判据见 `FnEmit::emitCallReturnCheck`）。`resume_tail_mode` 决定 `.ll` 头行打不打
+    //   这一段 —— OFF 档恒 false ⇒ 头行一个字节都不多。
+    bool resume_tail_mode = false;
+    std::uint64_t resume_tail_sites = 0;
+    std::uint64_t resume_tail_skipped_owner = 0;      // owner 已结构化不了（structuredRoot(owner)==false）
+    std::uint64_t resume_tail_skipped_caller = 0;     // 本单元不可结构化（selfStructured()==false）
+    std::uint64_t resume_tail_skipped_hook = 0;       // resume 是宿主语义钩子 EA
+    std::uint64_t resume_tail_skipped_dropped = 0;    // resume 是被丢弃的派生 leader
+    std::uint64_t resume_tail_skipped_intrinsic = 0;  // resume 是 intrinsic 根
+    std::uint64_t resume_tail_skipped_shim = 0;       // resume 落在 shim 桩页
+    std::uint64_t resume_tail_skipped_noowner = 0;    // resume 不是入口 EA / 查不到 owner
+    // ★ `--edge-tail`（CMake `LIFT_AOT_EDGE_TAIL`，缺省 OFF）的生成期确定性读数：
+    //   `edge_tail_sites` = `FnEmit::emitEdge` 的 `ret i32 <EA>` 分支里真的发成"对已知 owner 的
+    //   `tail call` + `ret i32 %r`"的站点数；其余分项 = 每个**被跳过**的站点只落进一个桶
+    //   （判据与 `tailCallEdge` 同一套）。`edge_tail_mode` 决定 `.ll` 头行打不打这一段 ——
+    //   OFF 档恒 false ⇒ 头行一个字节都不多。
+    bool edge_tail_mode = false;
+    std::uint64_t edge_tail_sites = 0;
+    std::uint64_t edge_tail_skipped_owner = 0;      // owner 不可结构化（structuredRoot(owner)==false）
+    std::uint64_t edge_tail_skipped_caller = 0;     // 本单元不可结构化（selfStructured()==false）
+    std::uint64_t edge_tail_skipped_hook = 0;       // 目标是宿主语义钩子 EA
+    std::uint64_t edge_tail_skipped_dropped = 0;    // 目标是被丢弃的派生 leader
+    std::uint64_t edge_tail_skipped_intrinsic = 0;  // 目标是 intrinsic 根
+    std::uint64_t edge_tail_skipped_shim = 0;       // 目标落在 shim 桩页
+    std::uint64_t edge_tail_skipped_noowner = 0;    // 目标不是入口 EA / 查不到 owner
+    // ★ `--host-call-nonstruct`（CMake `LIFT_AOT_HOST_CALL_NONSTRUCT`，缺省 OFF）的生成期确定性读数：
+    //   `host_call_nonstruct_sites` = `FnEmit::emitCall` 的静态目标分支里**因为本开关**才发成宿主
+    //   `call` 的站点数（= caller 非结构化，但 shim/钩子/owner/callee 结构条件全部通过）。
+    //   `host_call_nonstruct_mode` 决定 `.ll` 头行打不打这一段 —— OFF 档恒 false ⇒ 头行一个字节都不多。
+    //   ⛔ 只作读数：判据在发射点，`[S7 criteria]` 的分析行不读这个开关。
+    bool host_call_nonstruct_mode = false;
+    std::uint64_t host_call_nonstruct_sites = 0;
     // ★ 脚本派发点注入的宿主钩子（`aot_hook_ea.h` 的 3 个 EA）：本数按**站点**计（应为 3）。
     std::uint64_t s7_instr_hook_sites = 0;
     // ★ 插件私有 opcode `0x3F2` 的一次性安装点（`GenStructure::plugin_init_eas`）：按 `.ll` 里

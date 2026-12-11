@@ -4591,7 +4591,44 @@ void FnEmit::emitEdge(std::uint32_t ea) {
         // 目标是入口 EA ⇒ 交回 trampoline（状态已经在 %st 里）。
         // 目标是被丢弃的派生 leader ⇒ 同样交回 trampoline（它没有块；解释器会自己解那段字节）。
         // 目标是宿主钩子 EA ⇒ 必须经过一次派发（trampoline 在那里跑钩子）。
-        add("ret i32 " + i32c(ea));
+        // ★ `--edge-tail`（CMake `LIFT_AOT_EDGE_TAIL`，缺省 OFF）：这是**控制转移** —— 本函数
+        //   之后没有工作，trampoline 对 `ea` 的全部动作就是 `lookup(ea) → lift_cc_<owner>` +
+        //   `fn(cpu, mem, ea)`（见 `aot_run.cpp` 的派发环）⇒ 目标 owner 已知且可结构化时，直接
+        //   `tail call` 到**同一个函数**，它的 `ret i32 %r` 原样回到我们的 caller。
+        //   判据**与 `tailCallEdge` 同一套**（⛔ 不猜：任一不满足就保持 `ret i32 ea`，只落一个桶）。
+        //   ⛔ 只改这一支：`br` / `emitCallReturnCheck` / `emitRet` / jmp / jcc 一个字都不动。
+        std::uint32_t owner = 0;
+        bool tail = false;
+        if (structure_.edge_tail) {
+            owner = ownerOf(ea);
+            if (mustDispatchAt(ea)) {
+                ++stats_->edge_tail_skipped_hook;
+            } else if (dropped_.count(ea) != 0) {
+                ++stats_->edge_tail_skipped_dropped;
+            } else if (structure_.intrinsic_roots.count(ea) != 0) {
+                ++stats_->edge_tail_skipped_intrinsic;
+            } else if (entries_.count(ea) == 0 || owner == 0) {
+                // 不是入口 EA ⇒ 派发表里没有它（trampoline 会响亮停）⇒ 那条路不可能被这次替换。
+                ++stats_->edge_tail_skipped_noowner;
+            } else if (inShimPage(ea)) {
+                // shim 桩 EA 不是 guest 单元（它由 trampoline / shim 分派处理）⇒ 必须派发。
+                ++stats_->edge_tail_skipped_shim;
+            } else if (!selfStructured()) {
+                // 本单元自己不可结构化 ⇒ 它的 `ret` 不按宿主返回约定收口，跨函数尾调用不成立。
+                ++stats_->edge_tail_skipped_caller;
+            } else if (!structuredRoot(owner)) {
+                // owner 单元不可结构化 ⇒ 不能按 `lift_cc_<owner>` 的宿主调用约定直接进它。
+                ++stats_->edge_tail_skipped_owner;
+            } else {
+                tail = true;
+                ++stats_->edge_tail_sites;
+            }
+        }
+        if (tail) {
+            emitTailCallTo(owner, ea);
+        } else {
+            add("ret i32 " + i32c(ea));
+        }
         return;
     }
     // ★ B1：phi 的 incoming 用**实际** IR 源 label（可能就是当前内联续接 label）。
@@ -4625,7 +4662,46 @@ void FnEmit::emitCallReturnCheck(const std::string& r, std::uint32_t resume) {
         add("br label %bb_" + hexEa(resume));
     } else {
         // resume EA 在别的单元 / 或被丢弃 / 是钩子点 ⇒ 交回派发器（一次派发；语义与今天相同）。
-        add("ret i32 " + i32c(resume));
+        // ★ `--resume-tail`（CMake `LIFT_AOT_RESUME_TAIL`，缺省 OFF）：owner 在生成期已知、且
+        //   resume 是那张派发表里的**入口 EA** 时，trampoline 对它的全部动作就是
+        //   `lookup(resume) → lift_cc_<owner>` + `fn(cpu, mem, resume)`（见 `aot_run.cpp` 的派发环）
+        //   ⇒ 可以直接 `tail call` 到**同一个函数**，回来时 `ret i32 %r` 原样上抛。
+        //   判据保守到"trampoline 那一步只可能是这一次查表 + 这一次调用"：任一不满足 ⇒ 保持
+        //   `ret i32 resume`，并只落进**一个** skip 桶（读数；⛔ 不猜）。
+        //   ⛔ 只在 else 分支改；上面 `br` 分支一个字都不动（那是同分量直连，与查表无关）。
+        std::uint32_t owner = 0;
+        bool tail = false;
+        if (structure_.resume_tail) {
+            owner = ownerOf(resume);
+            if (mustDispatchAt(resume)) {
+                ++stats_->resume_tail_skipped_hook;
+            } else if (dropped_.count(resume) != 0) {
+                ++stats_->resume_tail_skipped_dropped;
+            } else if (structure_.intrinsic_roots.count(resume) != 0) {
+                ++stats_->resume_tail_skipped_intrinsic;
+            } else if (entries_.count(resume) == 0 || owner == 0) {
+                // 不是入口 EA ⇒ 派发表里没有它（trampoline 会响亮停）⇒ 那条路不可能被这次替换。
+                ++stats_->resume_tail_skipped_noowner;
+            } else if (inShimPage(resume)) {
+                // shim 桩 EA 不是 guest 单元（它由 trampoline / shim 分派处理）⇒ 必须派发。
+                ++stats_->resume_tail_skipped_shim;
+            } else if (!selfStructured()) {
+                // 本单元自己不可结构化 ⇒ 它的 `ret` 不按宿主返回约定收口，跨函数尾调用不成立。
+                ++stats_->resume_tail_skipped_caller;
+            } else if (!structuredRoot(owner)) {
+                // owner 单元不可结构化 ⇒ 不能按 `lift_cc_<owner>` 的宿主调用约定直接进它。
+                // ★ 本桶就是"RAS / 结构化 host call 的剩余空间"的直接读数。
+                ++stats_->resume_tail_skipped_owner;
+            } else {
+                tail = true;
+                ++stats_->resume_tail_sites;
+            }
+        }
+        if (tail) {
+            emitTailCallTo(owner, resume);
+        } else {
+            add("ret i32 " + i32c(resume));
+        }
     }
 }
 
@@ -4773,12 +4849,21 @@ void FnEmit::emitCall(const Insn& in) {
     // 且目标的单元根也可结构化。⚠ 这些条件对"结构化 caller"是**由判据保证**的（`analyzeStructure`
     // 已经要求所有静态 callee 都可结构化）；写成显式判断是为了让发射器的形状**自证**。
     const std::uint32_t owner = ownerOf(target);
-    if (selfStructured() && !inShimPage(target) && !mustDispatchAt(target) && owner != 0 &&
+    // ★ `--host-call-nonstruct`（CMake `LIFT_AOT_HOST_CALL_NONSTRUCT`，缺省 OFF）：只把 **caller 侧**
+    //   判据从 `selfStructured()` 放宽成 `selfStructured() || structure_.host_call_nonstruct`。
+    //   其余条件（A 目标不是 shim/钩子、B callee 的单元根可结构化、owner != 0）**一个字不改**：
+    //   它们才是宿主 call 的局部语义判据（分析单 `.tmp/aot/hostcall-gate.md` 的 A–E）。
+    //   caller 的 `selfStructured()` 只决定本单元自己的 `ret` 能否按宿主返回约定收口；
+    //   `emitCallReturnCheck` 的 `%r == resume` continuation 本来就不看它（间接 call 同用一套）。
+    const bool host_caller_ok = selfStructured() || structure_.host_call_nonstruct;
+    if (host_caller_ok && !inShimPage(target) && !mustDispatchAt(target) && owner != 0 &&
         structuredRoot(owner)) {
         const std::string r = tmp();
         add(r + " = call i32 @" + genFunctionName(owner) + "(ptr %cpu, ptr %mem, i32 " +
             i32c(target) + ")");
         ++stats_->s7_call_host;
+        // ★ 读数：本开关**新增**的宿主 call 站点（caller 本来非结构化）。OFF 档不可能进这里。
+        if (!selfStructured()) ++stats_->host_call_nonstruct_sites;
         emitCallReturnCheck(r, ret);
         return;
     }
@@ -8721,6 +8806,14 @@ bool emitBodies(const std::vector<GenComponent>& components,
                 const std::set<std::uint32_t>& dropped_blocks, const GenStructure& structure,
                 GenEmitStats* stats, std::vector<GenUnsupported>* unsupported,
                 std::vector<std::string>* chunks, const GenIrTarget& ir_target) {
+    // ★ `--resume-tail` 的开关照进 stats：`emitPrologue` 只拿得到 `GenEmitStats`，而头行
+    //   `resume-tail sites=…` 必须**只在 ON 档**出现 ⇒ 用一个显式模式位，⛔ 不靠"计数非零"猜
+    //   （ON 档也可能所有站点都被保守条件跳过，那时仍要打出分项读数）。
+    stats->resume_tail_mode = structure.resume_tail;
+    // ★ `--edge-tail` 的开关照进 stats：同一条理由（头行只在 ON 档出现，⛔ 不靠计数非零猜）。
+    stats->edge_tail_mode = structure.edge_tail;
+    // ★ `--host-call-nonstruct` 的开关照进 stats：同一条理由（头行只在 ON 档出现，⛔ 不靠计数非零猜）。
+    stats->host_call_nonstruct_mode = structure.host_call_nonstruct;
     // ★ S7：入口 EA → 单元根（调用目标的归属）。**用 components 自己的 entries**（含 D21 跳表加进来的），
     //   与派发表同一份来源 ⇒ 不会出现"表里有、这里没有"。
     std::map<std::uint32_t, std::uint32_t> entry_owner;
@@ -9058,6 +9151,68 @@ std::string emitPrologue(const GenClosureStats& closure, const GenEmitStats* sta
                  static_cast<unsigned long long>(stats->s7_jmp_dispatch),
                  static_cast<unsigned long long>(stats->s7_jcc_tail),
                  static_cast<unsigned long long>(stats->s7_tail_calls));
+    // ★ `--resume-tail`（CMake `LIFT_AOT_RESUME_TAIL`，缺省 OFF）的**一次性读数**：站点数 + 每个
+    //   被跳过的分项。只在 ON 档出现（`resume_tail_mode` = `GenStructure::resume_tail`）⇒ OFF 档
+    //   的 `.ll` 头部与今天**逐字节相同**。⛔ 判据在发射点，这里只写读数。
+    if (stats->resume_tail_mode) {
+        text += "; resume-tail sites=" + std::to_string(stats->resume_tail_sites) +
+                " skipped_owner=" + std::to_string(stats->resume_tail_skipped_owner) +
+                " skipped_caller=" + std::to_string(stats->resume_tail_skipped_caller) +
+                " skipped_hook=" + std::to_string(stats->resume_tail_skipped_hook) +
+                " skipped_dropped=" + std::to_string(stats->resume_tail_skipped_dropped) +
+                " skipped_intrinsic=" + std::to_string(stats->resume_tail_skipped_intrinsic) +
+                " skipped_shim=" + std::to_string(stats->resume_tail_skipped_shim) +
+                " skipped_noowner=" + std::to_string(stats->resume_tail_skipped_noowner) + "\n";
+        if (!ir_target.quiet) std::fprintf(
+                     stderr,
+                     "lift-gen: [resume-tail] sites=%llu skipped_owner=%llu skipped_caller=%llu "
+                     "skipped_hook=%llu skipped_dropped=%llu skipped_intrinsic=%llu skipped_shim=%llu "
+                     "skipped_noowner=%llu\n",
+                     static_cast<unsigned long long>(stats->resume_tail_sites),
+                     static_cast<unsigned long long>(stats->resume_tail_skipped_owner),
+                     static_cast<unsigned long long>(stats->resume_tail_skipped_caller),
+                     static_cast<unsigned long long>(stats->resume_tail_skipped_hook),
+                     static_cast<unsigned long long>(stats->resume_tail_skipped_dropped),
+                     static_cast<unsigned long long>(stats->resume_tail_skipped_intrinsic),
+                     static_cast<unsigned long long>(stats->resume_tail_skipped_shim),
+                     static_cast<unsigned long long>(stats->resume_tail_skipped_noowner));
+    }
+    // ★ `--edge-tail`（CMake `LIFT_AOT_EDGE_TAIL`，缺省 OFF）的**一次性读数**：站点数 + 每个
+    //   被跳过的分项。只在 ON 档出现（`edge_tail_mode` = `GenStructure::edge_tail`）⇒ OFF 档
+    //   的 `.ll` 头部与今天**逐字节相同**。⛔ 判据在发射点，这里只写读数。
+    if (stats->edge_tail_mode) {
+        text += "; edge-tail sites=" + std::to_string(stats->edge_tail_sites) +
+                " skipped_owner=" + std::to_string(stats->edge_tail_skipped_owner) +
+                " skipped_caller=" + std::to_string(stats->edge_tail_skipped_caller) +
+                " skipped_hook=" + std::to_string(stats->edge_tail_skipped_hook) +
+                " skipped_dropped=" + std::to_string(stats->edge_tail_skipped_dropped) +
+                " skipped_intrinsic=" + std::to_string(stats->edge_tail_skipped_intrinsic) +
+                " skipped_shim=" + std::to_string(stats->edge_tail_skipped_shim) +
+                " skipped_noowner=" + std::to_string(stats->edge_tail_skipped_noowner) + "\n";
+        if (!ir_target.quiet) std::fprintf(
+                     stderr,
+                     "lift-gen: [edge-tail] sites=%llu skipped_owner=%llu skipped_caller=%llu "
+                     "skipped_hook=%llu skipped_dropped=%llu skipped_intrinsic=%llu skipped_shim=%llu "
+                     "skipped_noowner=%llu\n",
+                     static_cast<unsigned long long>(stats->edge_tail_sites),
+                     static_cast<unsigned long long>(stats->edge_tail_skipped_owner),
+                     static_cast<unsigned long long>(stats->edge_tail_skipped_caller),
+                     static_cast<unsigned long long>(stats->edge_tail_skipped_hook),
+                     static_cast<unsigned long long>(stats->edge_tail_skipped_dropped),
+                     static_cast<unsigned long long>(stats->edge_tail_skipped_intrinsic),
+                     static_cast<unsigned long long>(stats->edge_tail_skipped_shim),
+                     static_cast<unsigned long long>(stats->edge_tail_skipped_noowner));
+    }
+    // ★ `--host-call-nonstruct`（CMake `LIFT_AOT_HOST_CALL_NONSTRUCT`，缺省 OFF）的一次性读数：
+    //   **因为本开关**才发成宿主 `call` 的静态目标站点数（caller 非结构化、但 shim/钩子/owner/
+    //   callee 结构条件全部通过）。只在 ON 档出现（`host_call_nonstruct_mode`）⇒ OFF 档的 `.ll`
+    //   头部与今天**逐字节相同**。⛔ 判据在发射点，这里只写读数。
+    if (stats->host_call_nonstruct_mode) {
+        text += "; host-call-nonstruct sites=" + std::to_string(stats->host_call_nonstruct_sites) + "\n";
+        if (!ir_target.quiet) std::fprintf(
+                     stderr, "lift-gen: [host-call-nonstruct] sites=%llu\n",
+                     static_cast<unsigned long long>(stats->host_call_nonstruct_sites));
+    }
     // ★ 插件私有 opcode `0x3F2` 的一次性安装点（`--closure-gate` 的 `plugin_init_eas`；产品闭包 = 1）。
     //   只在**非零**时加这一行 ⇒ 所有小根集夹具 / `--no-s7` 的产物**逐字节不变**。
     if (stats->plugin_init_sites != 0) {

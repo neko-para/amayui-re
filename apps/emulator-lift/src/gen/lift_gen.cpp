@@ -258,6 +258,27 @@ struct Options {
     //     断言的是"派发序列 / call 后 esp 与 [esp]"—— 那是 S7 **故意改变**的形状。让那些夹具
     //     继续跑旧形状（它们自己的判据一字不改），S7 的形状由 `lift-s7-structured` + AOT 臂覆盖。
     bool s7 = true;
+    // ★ `--resume-tail`（CMake `LIFT_AOT_RESUME_TAIL`，**缺省 OFF**）：宿主 call / `lift_dyn`
+    //   正常返回（`%r == resume`）但 resume 块不在本分量时，把 `ret i32 resume`（回 trampoline
+    //   查表派发）换成对已知 owner 的 `tail call i32 @lift_cc_<owner>` + `ret i32 %r`。
+    //   判据 / 跳过桶见 `aot::GenStructure::resume_tail` 与 `FnEmit::emitCallReturnCheck`。
+    //   OFF ⇒ 生成物与今天**逐字节相同**（else 分支不多一个字节）。⛔ 与 `--no-s7` 一起给时
+    //   不生效（`selfStructured()` 已恒 false；这里再显式与 `s7` 相与，保证 no-s7 产物逐字节不变）。
+    bool resume_tail = false;
+    // ★ `--edge-tail`（CMake `LIFT_AOT_EDGE_TAIL`，**缺省 OFF**）：`emitEdge` 的跨分量出口
+    //   （`ret i32 <EA>` 回 trampoline 查表派发）在目标 owner 已知且可结构化时，改成对
+    //   `lift_cc_<owner>` 的 `tail call` + `ret i32 %r`。判据 / 跳过桶见
+    //   `aot::GenStructure::edge_tail` 与 `FnEmit::emitEdge`。OFF ⇒ 生成物与今天**逐字节相同**
+    //   （`ret i32` 分支不多一个字节）。⛔ 与 `--no-s7` 一起给时不生效（显式与 `s7` 相与，
+    //   保证 no-s7 产物逐字节不变）。
+    bool edge_tail = false;
+    // ★ `--host-call-nonstruct`（CMake `LIFT_AOT_HOST_CALL_NONSTRUCT`，**缺省 OFF**）：
+    //   `emitCall` 的静态目标分支把 caller 侧判据从 `selfStructured()` 放宽成
+    //   `selfStructured() || host_call_nonstruct` ⇒ 非结构化 caller 对可结构化 callee 的静态
+    //   `call` 也发宿主 `call`。判据 / 条件见 `aot::GenStructure::host_call_nonstruct` 与
+    //   `FnEmit::emitCall`。OFF ⇒ 生成物与今天**逐字节相同**。⛔ 与 `--no-s7` 一起给时不生效
+    //   （显式与 `s7` 相与，保证 no-s7 产物逐字节不变）。
+    bool host_call_nonstruct = false;
     // ★ 通用 no-ret 放宽（REQ-01M8QYD56FME3SM4KWRCZMZV4X，2026-12-01）：③ 的传递闭包里，
     //   无 guest `ret` 的单元不要求 callee 全 structured（语义见 `aot/lift_struct.h` 的
     //   `analyzeStructure` 头注）。**缺省 ON**（A/B：`iter` −35.7/−36.1%；clean wall −11.7%）。
@@ -436,6 +457,18 @@ void usage() {
         "  --dump-blocks <file>  read-only coverage readout: `start EA / byte length / instruction count` per final block (ascending text; does not change .ll / dispatch table)\n"
         "  --no-s7               disable S7 one-to-one structural translation (default on): back to the shape before D55\n"
         "                        (every call/ret goes back through the trampoline; protocol-shape fixtures use it)\n"
+        "  --resume-tail         host call / lift_dyn returning to a cross-component resume EA: tail call the known\n"
+        "                        owner `lift_cc_<owner>` instead of `ret i32 <resume>` (default OFF = byte-identical\n"
+        "                        output; conservative guard: structured caller+owner, entry EA, not hook/dropped/\n"
+        "                        intrinsic/shim; skipped sites are counted in the `.ll` header)\n"
+        "  --edge-tail           cross-component block-edge exit (`ret i32 <EA>` back to the trampoline): tail call\n"
+        "                        the known structured owner `lift_cc_<owner>` + `ret i32 <r>` (default OFF =\n"
+        "                        byte-identical output; same conservative guard as `tailCallEdge`; skipped sites\n"
+        "                        are counted in the `.ll` header). Only the `emitEdge` ret branch is touched\n"
+        "  --host-call-nonstruct\n"
+        "                        non-structured caller + static `call` to a structurable callee: emit the host\n"
+        "                        `call` too (`selfStructured() || this switch`; callee-side proof unchanged);\n"
+        "                        default OFF = byte-identical IR; converted sites are counted in the `.ll` header\n"
         "  --noret-relax         explicit ON (the default): a unit with no guest `ret` stays structured even if\n"
         "                        one of its callees is not structural (it never returns to its guest caller, so\n"
         "                        D53's caller-frame premise does not apply)\n"
@@ -4081,6 +4114,18 @@ int main(int argc, char** argv) {
             opt.close_calls = false;
         } else if (a == "--no-s7") {
             opt.s7 = false;
+        } else if (a == "--resume-tail") {
+            // ★ 实验开关（CMake LIFT_AOT_RESUME_TAIL，缺省 OFF）：else 分支的 `ret i32 resume`
+            //   在有已知结构化 owner 时换成尾巴调用。OFF ⇒ 产物逐字节不变。
+            opt.resume_tail = true;
+        } else if (a == "--edge-tail") {
+            // ★ 实验开关（CMake LIFT_AOT_EDGE_TAIL，缺省 OFF）：`emitEdge` 的 `ret i32 <EA>`
+            //   在有已知结构化 owner 时换成尾巴调用。OFF ⇒ 产物逐字节不变。
+            opt.edge_tail = true;
+        } else if (a == "--host-call-nonstruct") {
+            // ★ 实验开关（CMake LIFT_AOT_HOST_CALL_NONSTRUCT，缺省 OFF）：非结构化 caller 的
+            //   静态 `call`（callee 结构化）也发宿主 call。OFF ⇒ 产物逐字节不变。
+            opt.host_call_nonstruct = true;
         } else if (a == "--noret-relax") {
             // 显式开（= 缺省；保留旧命令行）。
             opt.noret_relax = true;
@@ -4431,6 +4476,12 @@ int main(int argc, char** argv) {
     // ★ S7：交给发射器的**结论**（判据在上面；发射器只消费）。
     lift::aot::GenStructure gen_structure;
     gen_structure.enabled = opt.s7;
+    // ★ `--resume-tail`：与 `s7` 相与（`--no-s7` 时恒关 ⇒ no-s7 产物逐字节不变，见 Options 头注）。
+    gen_structure.resume_tail = opt.s7 && opt.resume_tail;
+    // ★ `--edge-tail`：同样与 `s7` 相与（`--no-s7` 时恒关 ⇒ no-s7 产物逐字节不变）。
+    gen_structure.edge_tail = opt.s7 && opt.edge_tail;
+    // ★ `--host-call-nonstruct`：同样与 `s7` 相与（`--no-s7` 时恒关 ⇒ no-s7 产物逐字节不变）。
+    gen_structure.host_call_nonstruct = opt.s7 && opt.host_call_nonstruct;
     gen_structure.structured_roots = opt.s7 ? structure.structured : std::set<std::uint32_t>{};
     if (!opt.s7) {
         if (!quiet()) std::fprintf(stderr, "lift-gen: [S7] --no-s7 => structural translation disabled (all call/ret go back through the trampoline)\n");

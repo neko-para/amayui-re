@@ -203,6 +203,18 @@ if(LIFT_AOT_IR_CLANG AND EXISTS "${LIFT_AOT_AGE_EXE}" AND EXISTS "${LIFT_AOT_CLO
         if(NOT LIFT_SHIM_DIRECT)
             list(APPEND LIFT_AOT_GEN_STEP2 --no-shim-direct)
         endif()
+        # ★ `LIFT_AOT_RESUME_TAIL`（缺省 OFF）：ON 才追加 flag ⇒ OFF 的生成命令一字不变。
+        if(LIFT_AOT_RESUME_TAIL)
+            list(APPEND LIFT_AOT_GEN_STEP2 --resume-tail)
+        endif()
+        # ★ `LIFT_AOT_EDGE_TAIL`（缺省 OFF）：ON 才追加 flag ⇒ OFF 的生成命令一字不变。
+        if(LIFT_AOT_EDGE_TAIL)
+            list(APPEND LIFT_AOT_GEN_STEP2 --edge-tail)
+        endif()
+        # ★ `LIFT_AOT_HOST_CALL_NONSTRUCT`（缺省 OFF）：ON 才追加 flag ⇒ OFF 的生成命令一字不变。
+        if(LIFT_AOT_HOST_CALL_NONSTRUCT)
+            list(APPEND LIFT_AOT_GEN_STEP2 --host-call-nonstruct)
+        endif()
     else()
         set(LIFT_AOT_GEN_OUTS "${LIFT_AOT_DIR}/lift_aot.ll")
         set(LIFT_AOT_OBJS "${LIFT_AOT_DIR}/lift_aot.obj")
@@ -242,6 +254,18 @@ if(LIFT_AOT_IR_CLANG AND EXISTS "${LIFT_AOT_AGE_EXE}" AND EXISTS "${LIFT_AOT_CLO
         endif()
         if(NOT LIFT_SHIM_DIRECT)
             list(APPEND LIFT_AOT_GEN_STEP2 --no-shim-direct)
+        endif()
+        # ★ `LIFT_AOT_RESUME_TAIL`（缺省 OFF）：ON 才追加 flag ⇒ OFF 的生成命令一字不变。
+        if(LIFT_AOT_RESUME_TAIL)
+            list(APPEND LIFT_AOT_GEN_STEP2 --resume-tail)
+        endif()
+        # ★ `LIFT_AOT_EDGE_TAIL`（缺省 OFF）：ON 才追加 flag ⇒ OFF 的生成命令一字不变。
+        if(LIFT_AOT_EDGE_TAIL)
+            list(APPEND LIFT_AOT_GEN_STEP2 --edge-tail)
+        endif()
+        # ★ `LIFT_AOT_HOST_CALL_NONSTRUCT`（缺省 OFF）：ON 才追加 flag ⇒ OFF 的生成命令一字不变。
+        if(LIFT_AOT_HOST_CALL_NONSTRUCT)
+            list(APPEND LIFT_AOT_GEN_STEP2 --host-call-nonstruct)
         endif()
     endif()
     # `--quiet` 只加在这一条生成命令上（静音进度读数；错误 / 守卫失败照打）。
