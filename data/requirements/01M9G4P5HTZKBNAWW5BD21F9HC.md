@@ -44,16 +44,20 @@
   Present-only（a）按 SDL_GPU 文档不可行。
 - `lift-profile-split` upper bound：8 s 的 lift+boundary = 836.0 ms（10.4% wall）；
   dispatch/trampoline 200–400 ms、helpers 95–120 ms（估计，待 counters/`sample` 替换）。
-## 2026-12-11 设计与实测（裁决）
+## 2026-12-11 设计与实测（裁决与订正）
 
-**第 1 条 render-thread b：不落地（回滚）**。依据 = 本机 SDL 3.4.18 线程合同 + Phase 0 读数
-（见 `docs/03-emulator/aot-render-thread-evaluation.md`）：
-- 可搬的纯 CPU 预加工 `prep / run_wall` = **0.101%**（SAVE23 窗口主臂）/ **0.025%**（FELLOW）；
-  把全 run 的 `prep` 全算到最小的尖峰帧也只有 **2.80%** ⇒ 低于 ≥5% 门槛。
-- 尖峰帧 `Present` 只占帧墙钟 **1.6–2.6%**（14.750 / 20.608 / <31.216 / 32.597 ms；帧 949–2209 ms）；
-  “27 → 17–19 ms”的估计不成立。
-- `record / run_wall` = 2.23% / 0.41%，且含 `GuestToken` 让出等待；按 draw 增量录制要改合批/段结构。
-- 保留 env 门控的 `LIFT_RENDER_PROF` 一行 `[gpu-timing]` 作读数工具（缺省零输出、不改语义）。
+**第 1 条 render-thread b：继续设计与实现（第一版收窄设计作废）**。订正依据 = 普通帧实测 + 需求 b 的原文
+（见 `docs/03-emulator/aot-render-thread-evaluation.md` §0.1）：
+- 需求 b 要的是“主线程只提交、不等本帧完成”；尖峰帧的 guest 侧（`GetSurfaceLevel`/GDI 字体）与本条**不冲突**。
+- 普通帧（2.6–2.95 M insns）：窗口臂 **70.088 ms** vs headless **50.816 ms**（+19.3 ms/帧）；
+  `Present` shim **16.100 vs 8.181 ms** ⇒ 呈现链 / flush / 上传是普通帧的主要优化面。
+- Phase 0 只量了 `prep`（NDC + staging memcpy）：`prep/run_wall` 0.101% / 0.025% —— 那只是**一小段**；
+  `record` 3.32 ms/帧、`tb` 1.12 ms/帧、`swap_wait+present_submit` ~0.63 ms/帧（Present 的窗口侧不贵）。
+  run 级总墙钟被 4 个尖峰帧（5.57 s / 26.0 s）稀释，不能用来判“普通帧能省多少”。
+- 继续的拓扑：**渲染线程拥有 GPU 设备与命令流**（窗口 / swapchain / 事件仍主线程），主线程提交后继续 guest；
+  Present 做 acquire / blit / submit，按跨帧流水线呈现已完成的上一帧；测量 / 截图 / dump / freeze / readback / 退出强制同步。
+  A/B 判据 = **普通帧与 8 s 窗口**（不是尖峰帧），语义指纹逐位相同 + 呈现延迟的显式口径。
+- 保留 env 门控的 `LIFT_RENDER_PROF` 一行 `[gpu-timing]` 作读数工具（缺省零输出、不改语义）；设计与证据底稿见 `docs/03-emulator/render-thread/README.md`。
 
 **第 2 条 window counters：已满足（0 行代码）**。`dispatch_window_calls` / `iter` / `lift_dyn` 早于本单
 （`005a02bd` / `232bb4bc`）；一次真 run（FELLOW）6/6 窗口三样都可读、闭式成立、`C ≤ iter`。
@@ -68,7 +72,7 @@
 
 - `sample`（或 win32 的 `wpr` / mac 的同名工具）的一次真实 lift/guest 拆分与 836 ms 对账；
   需用户裁决用哪台机器（win32 需管理员；mac 需另建）。
-- render-thread b 的全部实现：按 ≥5% 条款不落地；重开条件 = 干净机器上 `prep/wall` 仍 ≥5%
-  （命令与口径见上述文档 §3.2）。
+- render-thread b 的全渲染线程实现（渲染线程拥有 GPU 设备/命令流 + 跨帧流水线 + 强制同步）；第一版
+  “只搬预加工”的收窄设计作废；A/B 判据落在普通帧与 8 s 窗口（见文档 §0.1）。
 - 尖峰主项（`GetSurfaceLevel` / `Surface9::Release` / GDI 字体 shim）的归属：属 `shim 层 · 图形侧`；
   本轮机器状态劣化（同帧比 click-spike 慢 2.2–2.6×、`GetSurfaceLevel` ≈410 µs/次），先要干净机器复核。

@@ -9,16 +9,34 @@
 
 | 条目 | 裁决 | 依据 |
 |---|---|---|
-| **render-thread b** | **不落地（回滚）** | 可搬的纯 CPU 预加工 `prep` 只占**整轮墙钟 0.101%**（SAVE23 窗口主臂）/ **0.025%**（FELLOW）；把**全 run 的 `prep`** 都算到最小的那个尖峰帧也只有 **2.80%**——低于需求单的 ≥5% 门槛（§3.2）。`record` 虽占 2.23% / 0.41%，但它含两处 `GuestToken` 让出等待，且要"按 draw 增量录制"就得改合批/段结构（需求单允许回滚，不值得） |
+| **render-thread b** | **第一版收窄设计作废；按需求 b 的全渲染线程继续（§0.1）** | 第一版只搬 `rasterFlush` 的纯 CPU `prep`（0.101% / 0.025% 整轮墙钟）——那不是需求 b 的目标；普通帧的 Present 链是 **16.100 vs 8.181 ms（+19.3 ms/帧）**，才是优化面。窗口 / swapchain 仍留主线程；渲染线程拥有 GPU 设备与命令流 + 跨帧流水线 |
 | **window-level dispatch counters** | **已满足（0 行代码）** | `dispatch_window_calls` / `iter` / `lift_dyn` 早于本单落地（`005a02bd` / `232bb4bc`）；一次真 run 6/6 窗口都能读出三样且闭式成立（§3.3） |
 | **`sample <pid> 8 1`** | **win32 不可用** | 本机 `Get-Command sample` 不存在（macOS 工具）；有 `wpr` / `logman` / `typeperf` / `tracerpt`。替代与口径见 §4.3 |
 | **`836 ms / 10.4% wall` upper bound** | **不是独立读数，不可复现** | 它 = 起点读数里 no-profile 档 `boundary 222.264 + lift 613.684` 的算术和；而那 8 s 窗口的配方未入库（§4.2）。窗口实测 `boundary` 是 50.7–65.2 ms / 窗口（0.7–0.9% wall）、19.9–25.7 ns/iter |
-| **`27 → 17–19 ms` 估计** | **被实测否定** | 4 个签名尖峰帧的 `Present` 只有 **14.750 / 20.608 / <31.216 / 32.597 ms**，占各自帧墙钟的 **1.6–2.6%**；尖峰的钱在 `GetSurfaceLevel` + `Surface9::Release`（410–1014 ms/帧）与 GDI 字体 shim（§3.1） |
+| **`27 → 17–19 ms` 估计** | **尖峰帧上不成立；普通帧才是 Present 的目标** | 4 个尖峰帧的 `Present` 只有 **14.750 / 20.608 / <31.216 / 32.597 ms**（占帧墙钟 1.6–2.6%）；但普通帧的 `Present` 是 **16.100 vs 8.181 ms**（窗口 / headless，2.7 M 帧中位）⇒ 要优化的是后者（§0.1） |
 
-**一句话**：SDL 3.4.18 把 swapchain / `SDL_RenderPresent` / 窗口事件泵钉在窗口线程（`SDL_gpu.h` 的
-"MUST NOT … any thread other than the one that created the window"），把 guest 读点钉在"下一步要读"的语义上；
-能搬的只剩 `rasterFlush` 里纯 CPU 的顶点 NDC 变换 + staging memcpy。实测这部分是**千分之一量级**，
-而真正贵的段不可搬或不可重叠 ⇒ 按需求单的 ≥5% 条款不落地。
+**一句话（2026-12-11 订正后）**：SDL 3.4.18 把 swapchain / `SDL_RenderPresent` / 窗口事件泵钉在**窗口线程**，
+但**不需要把窗口搬走**——渲染线程可以只拥有 GPU 设备与命令流；主线程 Present 只做 acquire / blit / submit
+（实测 ~0.63 ms/帧），把 flush / 上传 / 录制交给渲染线程、按**跨帧流水线**呈现已完成的上一帧，才是需求 b 的形态。
+尖峰帧的 guest 侧开销（§3.1）是另一件事，与本条不冲突。
+
+### 0.1 2026-12-11 订正：第一版设计的判据对象错了（尖峰 ≠ Present 的目标帧）
+
+第一版设计把"可搬部分"缩成 `rasterFlush` 的纯 CPU 预加工（顶点 NDC + staging memcpy），并用**整轮**墙钟判 5%；
+这是错的 scope：
+
+- 需求 b 的目标是**其余帧的 Present 链**（"主线程只提交、不等本帧完成"）；尖峰帧的 guest 侧开销是另一件事
+  （`GetSurfaceLevel` / GDI 字体 → `REQ-01M9GG8D2881D6VDXWCXJBY077`）。
+- 普通帧（2.6–2.95 M insns）实测：窗口臂 **70.088 ms** vs headless **50.816 ms**（+19.3 ms/帧）；
+  其中 `Present` shim **16.100 vs 8.181 ms**（中位）⇒ 窗口呈现链 + flush / 上传是普通帧的主要可优化面。
+- Phase 0 只量了 `prep`（NDC + memcpy）——那是**上传 / 录制之外**的一小段；`record`（CB acquire / 录 / 提交）
+  是 3.32 ms/帧、`tb` 1.12 ms/帧；`swap_wait + present_submit` 只有 ~0.63 ms/帧（Present 的**窗口侧不贵**）。
+- 整轮墙钟被 4 个尖峰帧（5.57 s / 26.0 s）稀释 ⇒ "run 级 `prep/wall`" 不能回答"普通帧能省多少"。
+
+⇒ 正确的设计与判据：**渲染线程拥有 GPU 设备与命令流**（窗口 / swapchain / 事件仍在主线程——SDL 的窗口线程约束），
+主线程把每帧的 draw / upload / target 命令交给渲染线程后继续跑 guest；Present 只做 acquire / blit / submit，
+按跨帧流水线呈现**已完成的上一帧**；测量 / 截图 / dump / freeze / readback / 退出时强制同步。
+A/B 判据落在**普通帧与 8 s 窗口**（不是尖峰帧），语义指纹仍须逐位相同（含"呈现延迟"的显式口径）。
 
 ## 1. 裁决所依据的 SDL 合同（本机 vcpkg 的 3.4.18 头/源码）
 
@@ -31,9 +49,11 @@
 | 一条 `SDL_GPUCommandBuffer` | 获取它的线程 acquire / record / submit / cancel | `SDL_gpu.h` 的 command buffer 文档块 |
 | `SDL_RenderPresent` / `SDL_UpdateTexture` / `SDL_RenderReadPixels` | 主线程（renderer 回退路径） | `SDL_render.h` 的对应文档块 |
 
-⇒ **Present-only 拆分（a）不可行**；"把 SdlWindow + device + present 整条搬到另一线程"也不可行。
-需求单的 b（全渲染线程 + 跨帧流水线）在当前 SDL 合同下**只能**缩成"主线程保留窗口/swapchain/读回，
-另一条线程只做离屏命令的预加工/录制"；而后者的收益上界就是 §3.2 的 `prep`（+ 有争议的 `record`）。
+⇒ **Present-only 拆分（a）不可行**；但需求单的 b（全渲染线程 + 跨帧流水线）**不要求把窗口搬走**：
+窗口 / swapchain / 事件泵 / `SDL_RenderPresent` 仍在主线程；渲染线程拥有 **GPU 设备与命令流**（离屏 target 的
+录像 / 录制 / 提交与上传），主线程只把每帧命令交出去后继续 guest，Present 只做 acquire / blit / submit
+（实测 ~0.63 ms/帧），按跨帧流水线呈现**已完成的上一帧**。第一版设计把 b 误缩成"只搬纯 CPU 预加工"，
+已作废（§0.1）。
 
 ## 2. 口径（怎么比、比什么）
 
@@ -76,7 +96,7 @@
   唯一干净的是 GPU 提交数：窗口臂稳态 `submits=3 (flush=1 upload=1 present=1)` vs headless `1 (flush=1)`，
   逐帧差恒为 `+1 upload +1 present`。
 
-### 3.2 Phase 0：可搬的 CPU 预加工只有千分之一量级
+### 3.2 Phase 0：只覆盖 `prep`（不是 Present 链全貌）
 
 `LIFT_RENDER_PROF=1` 的 run 收口一行（`[gpu-timing]`；单位 us）：
 
@@ -94,9 +114,8 @@ prep=23096 tail_prep=1834 record=378686 tb=177974 swap_wait=55907 present_submit
 | `(prep+record) / run_wall` | 2.33401% | 0.43668% |
 | `tail_prep / prep` | 4.6965% | 7.9408% |
 
-- **go/no-go 条件**（需求单）：`prep/wall < 5% ⇒ 不落地` ⇒ **不落地**。
-  按设计稿的 median 口径也 `<5%`：全帧中位 20.657 ms，单帧要 ≥1.033 ms 才够 5%，而全 run `prep` 只有 26.339 ms
-  （至多覆盖 175 帧里的 25 帧）。
+- **这组数的用途**（2026-12-11 订正）：`prep/wall < 5%` 只能否掉"只搬预加工"这个收窄设计；**不能**用来判
+  Present 链值不值得做（§0.1）。Present 链的 go/no-go = 普通帧与 8 s 窗口的 A/B（§1.4 的命令、≥3 对、取中位）。
 - 上界式：把**全 run 的 `prep`** 全算到**最小的**尖峰帧（940.373 ms）也只有 **2.80%**。
 - `record` 的 2.23% / 0.41% **不是纯 CPU 录制**：它含 `SDL_AcquireGPUCommandBuffer` 与
   `SDL_SubmitGPUCommandBuffer` 两处 `GuestToken::YieldGuard` 的让出/取回等待（墙钟口径）。把录制改成
@@ -174,11 +193,23 @@ $env:LIFT_RENDER_PROF='1'
 
 # 3) 尖峰归属（不靠猜）
 #    在 --profile 的 slow-frame / shim 表里看 top-N；尖峰的 Present 只占 1.6–2.6%
+
+# 4) 设计与证据底稿（入库版，不要重做普查）
+#    docs/03-emulator/render-thread/README.md
+#      ├─ sdl-threading.md      SDL 3.4.18 线程硬约束
+#      ├─ render-path.md        渲染入口 / 18 条同步点 / GPU 句柄归属
+#      ├─ design-v1.md          v1 命令协议 / 失败收尾 / 实验设计（拓扑已订正）
+#      ├─ design-review-v1.md   独立复审（D3D12 提交顺序等）
+#      ├─ counters.md           窗口计数审计（第 2 条已满足）
+#      ├─ impl-phase0.md        Phase 0 实现（LIFT_RENDER_PROF）
+#      ├─ review-phase0.md      变更复审
+#      └─ measure-{baseline,phase0}.md  两次真 run 的命令与读数
 ```
 
 ## 7. 边界与未做
 
 - ⛔ 没做：渲染线程（Phase 1a/1b/1c）、`LIFT_RENDER_THREAD`、job 队列 / `rasterStopAsync`、任何呈现语义改动。
+  第一版"只搬预加工"的收窄设计**作废**，下一轮按 §0.1 的全渲染线程继续（窗口 / swapchain 仍主线程）。
 - ⛔ 没做：`sample` 的 win32 替代 trace（`wpr` 需管理员）；没有用 6 个转场窗口冒充那 8 s 窗口。
 - ⛔ 没做：把尖峰主项（`GetSurfaceLevel` / `Surface9::Release` / GDI 字体）当成本单的修法——它们属
   `shim 层 · 图形侧`；且本轮机器状态劣化，先要在干净机器上复核（见需求单的派生事项）。
