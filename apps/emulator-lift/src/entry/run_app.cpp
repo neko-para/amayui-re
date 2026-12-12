@@ -27,6 +27,7 @@
 #include <vector>
 
 #include "aot/aot_dispatch.h"
+#include "aot/guest_state.h"  // P2a 单函数原型的读数（`protoDabiStats`；默认构建恒 0）
 #include "entry/run_app.h"
 #include "entry/app_paths.h"
 #include "entry/cli_config.h"  // `--cli-config [path]`：CLI 的 JSON 参数预设（CLI-only）
@@ -2374,6 +2375,18 @@ int runApp(int argc, char** argv, const AppOptions& options) {
         std::fflush(stdout);
     }
     host.printRunSummary(r, stdout, readout_detail);
+    // ★ P2a 原型的**一次性**读数（只在真的切过函数时出现；默认构建恒 0 ⇒ 一行都不打）。
+    //   `bytes` = 1,072 × dispatches（两次 268 B 拷贝）；⛔ 不进任何判据。
+    if (readout_detail) {
+        const lift::proto::ProtoDabiStats ps = lift::proto::protoDabiStats();
+        if (ps.dispatches != 0) {
+            std::printf("proto-dabi: dispatches=%llu copies=%llu bytes=%llu"
+                        "（每 dispatch 2×268 B；P2a 单函数原型）\n",
+                        static_cast<unsigned long long>(ps.dispatches),
+                        static_cast<unsigned long long>(ps.copies),
+                        static_cast<unsigned long long>(ps.bytes));
+        }
+    }
     // ★ B2′（2026-11-29）：**一次性**读数（⛔ 不周期打；`AGENTS.md` §12.8-3 允许一次性输出）。
     //   缺省档也打这一行：它是"导入直呼真的被走到 / 回退到哪"的唯一读面，收口后没有第二个观测点。
     //   · `generic`  = 命中表且槽值 sane ⇒ 返回桩 EA（交回 trampoline 跑 shim + 后置段）

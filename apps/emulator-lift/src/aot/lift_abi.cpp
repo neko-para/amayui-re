@@ -4,12 +4,15 @@
 // ★ `offsetof` 断言放这里（ABI TU）**并且**在 `tests/lift_abi_probe.cpp` 里再放一份
 //   （复审 §5.3 的"两侧都放"）：这里守着 `.ll` 编译期的偏移假设，测试守着"改布局会红"。
 #include "aot/lift_abi.h"
+#include "aot/guest_state.h"
 
 #include <cassert>
 #include <chrono>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <atomic>
 #include <string>
 
 #include "core/decode.h"
@@ -859,4 +862,94 @@ void liftCpuToRegs(const X86& cpu, LiftRegs& st) {
     st.eflags = cpu.eflags;
 }
 
+}  // namespace lift
+
+// =====================================================================================
+// P2a：单函数 D-ABI 原型的 canonical HostCtx（**原型，不是生产 ABI**）
+//
+// 设计 v9 §3.7 / §3.8 / §4.3 的 host 边界：`%host` 不透明、canonical 在 `host+0`。
+// 本轮只切 `lift_cc_42C74E` 一个 define：旧 ABI wrapper 在每次 dispatch 时
+//   `cpu 0..267 → state`（268 B）→ `@lift_enter` → `state → cpu 0..267`（268 B）
+// ⇒ 536 B 拷贝 / 1,072 B 流量 / dispatch（与 P1 的 `@lift_enter` 读数同一分母）。
+//
+// ⛔ 这不是 `HostCtx`：没有服务指针 / 计数器 / 返回哨兵；`thread_local` 只保证
+//    feeder / winmm 的第二上下文不会互踩。正式 P2 的 `HostCtx` 见设计 §4.3。
+// =====================================================================================
+namespace lift {
+namespace proto {
+
+namespace {
+// ★ 每个执行线程一份：主循环 / feeder / winmm 各有自己的 `cpu`；本原型的函数只在主线程
+//   被派发时也是安全的（不共享可变状态）。
+thread_local ProtoHost g_proto_host{};
+// ★ 观察计数器（原型构建才可能非零；默认构建里 helper 存在但没人调用 ⇒ 恒 0）。
+std::atomic<std::uint64_t> g_proto_dispatches{0};
+}  // namespace
+
+ProtoHost& protoHost() { return g_proto_host; }
+
+ProtoDabiStats protoDabiStats() {
+    const std::uint64_t n = g_proto_dispatches.load(std::memory_order_relaxed);
+    return ProtoDabiStats{n, 2u * n, 1072u * n};
+}
+
+extern "C" void* lift_proto_begin(void* cpu_ptr) {
+    assert(cpu_ptr != nullptr);
+    X86& cpu = *static_cast<X86*>(cpu_ptr);
+    g_proto_host.cpu = &cpu;
+    // 0..267 = `%GuestState`（§3.1 第二层断言在下面）；272.. 的 host-only 区**不搬**。
+    std::memcpy(&g_proto_host.state, cpu_ptr, kSyncBytes);
+    g_proto_dispatches.fetch_add(1, std::memory_order_relaxed);
+    return &g_proto_host;
+}
+
+extern "C" void lift_proto_end(void* host) {
+    assert(host != nullptr);
+    ProtoHost& h = *static_cast<ProtoHost*>(host);
+    assert(h.cpu != nullptr);
+    // ★ 显式转 `void*`：`X86` 不是 trivially copyable（含 `std::string`），但 0..267 是
+    //   POD 区（§3.1 的布局断言钉住）；⛔ 这不是对整份 `X86` 做 memcpy。
+    std::memcpy(static_cast<void*>(h.cpu), &h.state, kSyncBytes);
+}
+
+// ★ D 函数里的 tick：IR 只认 `%host`，⛔ 不把 `X86.insns=1664` 写回 `.ll`（§8.2 的 gate）。
+extern "C" void lift_tick_host(void* host, std::uint32_t n) {
+    ProtoHost& h = *static_cast<ProtoHost*>(host);
+    assert(h.cpu != nullptr);
+    h.cpu->insns += n;
+}
+
+// ★ `@lift_enter` 的 miss 臂：响亮停（`status=1` ⇒ wrapper 翻成 `kLiftHalt`）。
+extern "C" GuestRet lift_entry_miss(void* host, std::uint32_t target, std::uint32_t kind) {
+    ProtoHost& h = *static_cast<ProtoHost*>(host);
+    if (h.cpu != nullptr) {
+        h.cpu->running = false;
+        h.cpu->stop_why = "proto-dabi: @lookup_entry miss（原型只有一个 entry）";
+        (void)kind;
+    }
+    return GuestRet{1u, target};
+}
+
+// ---- 第二层布局断言（§3.1：对真实 `X86` 的 offsetof；win32 / mac 用 kStringAbiSkew）----
+static_assert(offsetof(X86, r) == 0, "X86.r 必须 +0");
+static_assert(offsetof(X86, eflags) == 32, "X86.eflags 必须 +32");
+static_assert(offsetof(X86, eip) == 36, "X86.eip 必须 +36");
+static_assert(offsetof(X86, seg) == 40, "X86.seg 必须 +40");
+static_assert(offsetof(X86, fs_base) == 52, "X86.fs_base 必须 +52");
+static_assert(offsetof(X86, gs_base) == 56, "X86.gs_base 必须 +56");
+static_assert(offsetof(X86, fpu) == 64, "X86.fpu 必须 +64");
+static_assert(offsetof(X86, xmm) == 136, "X86.xmm 必须 +136");
+static_assert(offsetof(X86, mxcsr) == 264, "X86.mxcsr 必须 +264");
+static_assert(offsetof(X86, mxcsr) + 4 == 268, "268 之前没有未归类字节");
+static_assert(offsetof(X86, shim) == 272, "X86.shim 必须 +272（host-only 起点）");
+static_assert(sizeof(X86) == 1784 + x87layout::kStringAbiSkew, "sizeof(X86) 必须 1784 + kStringAbiSkew");
+static_assert(offsetof(X86, running) > 268, "X86.running 必须是 host-only");
+static_assert(offsetof(X86, insns) > 268, "X86.insns 必须是 host-only");
+static_assert(offsetof(X86, stop_why) > 268, "X86.stop_why 必须是 host-only");
+static_assert(sizeof(GuestState) == 272 && alignof(GuestState) == 8, "GuestState 272/8");
+static_assert(sizeof(GuestRet) == 8, "GuestRet 8 B");
+static_assert(sizeof(LiftEntry) == 16 && alignof(LiftEntry) == 8, "LiftEntry 16/8");
+static_assert(offsetof(ProtoHost, state) == 0, "ProtoHost.state 必须在 +0（kHostCtxStateOff）");
+
+}  // namespace proto
 }  // namespace lift

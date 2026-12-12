@@ -2043,6 +2043,8 @@ public:
         a_on_ = ir_target_.gpr_ssa;
         b_on_ = ir_target_.gpr_ssa_join;
         phi_on_ = ir_target_.gpr_ssa_join && ir_target_.gpr_ssa_phi;
+        dabi_ = ir_target_.proto_dabi_ea != 0 && comp.root == ir_target_.proto_dabi_ea;
+        if (dabi_) stats_->proto_dabi_mode = true;
         ssa_stats_ = ssa_stats;
         join_flow_ = join_flow;
         join_stats_ = join_stats;
@@ -2436,6 +2438,13 @@ private:
     void emitJcc(const Insn& in);
     void emitRet(const Insn& in);
     void emitTrap(const Insn& in, const char* reason);
+    // ---- P2a：单函数 D-ABI 原型 ----
+    //   `emitProtoSupport` = `@lookup_entry` / `@lift_enter`（最小骨架，一个 `.ll` 一份）；
+    //   `emitProtoWrapper` = **同名旧 ABI wrapper**（`LiftFn` 签名不变）；
+    //   `dabiCommitAndReturn` = D 函数出口：10 store（8 GPR + eflags + eip）+ `%GuestRet`。
+    void emitProtoSupport();
+    void emitProtoWrapper();
+    void dabiCommitAndReturn(const std::string& target);
     const char* unsupportedReason(const Insn& in) const;
     const GenComponent& comp_;
     const std::set<std::uint32_t>& entries_;
@@ -2471,6 +2480,11 @@ private:
     //   为什么每函数一条就够：`entry` 支配所有 `flushTick()` 站点（`switch` 从 `entry` 出发；
     //   `bad` 只 trap），GEP 又是纯计算 ⇒ 全函数复用一个 SSA 值，而不是每站点一条。
     std::string insns_ptr_;
+    // ---- P2a：单函数 D-ABI 原型 ----
+    //   `dabi_` = 本 component 命中 `--proto-dabi`；入口 9 load（8 GPR + eflags）的值存在这里，
+    //   `emitBlock` 的 `invalidateRegs()` 之后按它 seed（块入口的缓存必须空起步）。
+    bool dabi_ = false;
+    std::string dabi_in_[9];
     // ★ S3-a：六个 flags 位的三态槽（下标 = EFLAGS 位位置：0=CF 1=PF 2=AF 3=ZF 4=SF 5=OF）。
     enum class Slot : std::uint8_t { FromBase, Value, Poison };
     Slot slot_[6] = {Slot::FromBase, Slot::FromBase, Slot::FromBase,
@@ -2758,6 +2772,9 @@ void FnEmit::recordExitMaskIfStats() {
 }
 
 void FnEmit::flushBlockExit(const std::vector<std::uint32_t>& targets, std::uint8_t mask) {
+    // P2a：D-ABI 的出口由 `dabiCommitAndReturn` 一次写全 10 字（8 GPR + eflags + eip），
+    //   这里再 flush 一次会重复（且会少写 eflags/eip）⇒ 整条跳过。
+    if (dabi_) return;
     // ★ A：非终结块的 flush 已提到 `emitBlock`（为了在 flush **之后**拍出口快照）⇒ `emitEdge`
     //   里的那次必须直接 return，否则同一条 flush 会发两遍（store 翻倍）。
     if (suppress_exit_flush_) return;
@@ -4935,6 +4952,12 @@ void FnEmit::emitRet(const Insn& in) {
         if (imm != 0) storeReg(4, bin("add", "i32", loadReg(4), i32c(imm)));
     }
     recordExitMaskIfStats();
+    if (dabi_) {
+        // P2a：D 函数出口 —— 10 store（8 GPR + eflags + eip）+ `%GuestRet`。
+        //   ⛔ 不再 `flushRegs()`：那次只会写 dirty 槽、且不写 eflags/eip。
+        dabiCommitAndReturn(ret);
+        return;
+    }
     flushRegs();  // 块出口（E2/S2）：弹出的返回地址 + `esp += 4 [+ imm]` 都要先写回 `%st`
     add("ret i32 " + ret);
 }
@@ -5046,6 +5069,16 @@ void FnEmit::emitTrap(const Insn& in, const char* reason) {
 // ---------------------------------------------------------------------------------------
 void FnEmit::flushTick() {
     if (pending_ticks_ <= 0) return;
+    if (dabi_) {
+        // P2a：D 函数只认 `%host` ⇒ tick 走 runtime 的 `@lift_tick_host`（它用
+        // `ProtoHost.cpu` 加 `insns`，⛔ 不把 `1664` 写回 `.ll`）。
+        // ⛔ 不置 `stats_->used_tick`：那会给**每一份** split 都加一条 `@lift_tick` declare，
+        //   让未切中的 part 也变（本原型的隔离判据是"只有命中 component 的 part 变"）。
+        add("call void @lift_tick_host(ptr %host, i32 " + std::to_string(pending_ticks_) + ")");
+        ++stats_->tick_call_sites;
+        pending_ticks_ = 0;
+        return;
+    }
     if (ir_target_.tick_inline) {
         // ★ 2026-12-09（P2a）：内联 `cpu.insns += n`（与 `lift_tick` 的 `+=` 逐位相同，含回绕）。
         //   · 宽度必须是 i64：`X86::insns` 是 `std::uint64_t`（`lift_abi.cpp` 的 static_assert 钉住）；
@@ -8506,6 +8539,16 @@ void FnEmit::emitBlock(const GenBlock& block) {
     //   跨块复用一个"只在本块里定义过"的 SSA 值会用到不支配本块的值（非法 IR，且语义错）。
     seeded_ = 0;  // 块入口的作废不是"seed 丢失"（`invalidateRegs` 只在有 pending seed 时记）
     invalidateRegs();
+    // P2a：D-ABI 的入口 9 load（8 GPR + eflags）在 `entry` 里发过（值支配本块），块首把它们放回缓存 ——
+    //   这样"callee 入口从 canonical 重新装载"在 IR 里是**真实存在**的 9 条 load，而不是
+    //   由块内 `loadReg` 惰性补（后者可能只 load 2 条，量不到 9/10）。
+    if (dabi_ && block.ea == comp_.root) {
+        for (int i = 0; i < 9; ++i) {
+            if (dabi_in_[i].empty()) continue;
+            reg_cache_[i] = dabi_in_[i];
+            reg_dirty_[i] = false;
+        }
+    }
     // ★ A（`--gpr-ssa`，**只做 load 侧**）：目标 Q 的 **guest 级**前驱恰好一个 P 且
     //   `cacheFree(P→Q)` ⇒ 用 P 的出口快照**恢复 0..7 的干净值**（不碰 flush：store 一条不变）。
     //   slot 8 / `st_gep_` 不跨（上面 `invalidateRegs()` 已清；slot 8 由本块 `need_in` 重新决定）。
@@ -8698,6 +8741,128 @@ void FnEmit::emitBlock(const GenBlock& block) {
     suppress_exit_flush_ = false;
 }
 
+// =====================================================================================
+// P2a：单函数 D-ABI 原型的三个发射件（只在 `--proto-dabi <EA>` 命中的 component 里跑）
+//
+//   ① `@lookup_entry` / `@lift_enter`：生成的 IR adapter（最小骨架；不是 runtime 符号）；
+//   ② `@lift_cc_<EA>` = **同名的旧 ABI wrapper**（`LiftFn` 签名不变 ⇒ 派发表 / `lift_dyn` /
+//      其它函数的 call 站点**零改动**）；
+//   ③ `@g_<EA>`：真正的 D-ABI 函数（`%host` + canonical + `%GuestRet`）。
+// =====================================================================================
+void FnEmit::emitProtoWrapper() {
+    const std::uint32_t root = comp_.root;
+    put("define i32 @" + genFunctionName(root) + "(ptr %cpu, ptr %mem, i32 %ea)" +
+        (ir_target_.empty() ? "" : " #0") + " {\n");
+    put("entry:\n");
+    const std::string ea_ok = tmp();
+    add(ea_ok + " = icmp eq i32 %ea, " + i32c(root));
+    add("br i1 " + ea_ok + ", label %pd_go, label %pd_bad");
+    put("pd_bad:\n");
+    add("call void @llvm.trap()");
+    add("unreachable");
+    put("pd_go:\n");
+    const std::string host = tmp();
+    add(host + " = call ptr @lift_proto_begin(ptr %cpu)");
+    const std::string r = tmp();
+    add(r + " = call %GuestRet @lift_enter(ptr " + host + ", ptr %mem, i32 0, i32 %ea)");
+    add("call void @lift_proto_end(ptr " + host + ")");
+    const std::string st = tmp();
+    add(st + " = extractvalue %GuestRet " + r + ", 0");
+    const std::string dt = tmp();
+    add(dt + " = extractvalue %GuestRet " + r + ", 1");
+    const std::string is_bail = tmp();
+    add(is_bail + " = icmp slt i32 " + st + ", 0");
+    add("br i1 " + is_bail + ", label %pd_bail, label %pd_notbail");
+    put("pd_bail:\n");
+    const std::string tgt = tmp();
+    add(tgt + " = and i32 " + st + ", 2147483647");
+    add("ret i32 " + tgt);
+    put("pd_notbail:\n");
+    const std::string is_ok = tmp();
+    add(is_ok + " = icmp eq i32 " + st + ", 0");
+    add("br i1 " + is_ok + ", label %pd_ok, label %pd_halt");
+    put("pd_ok:\n");
+    add("ret i32 " + dt);
+    put("pd_halt:\n");
+    add("ret i32 -2");  // kLiftHalt（status 1 / 其它）
+    put("}\n\n");
+}
+
+void FnEmit::emitProtoSupport() {
+    const std::uint32_t root = comp_.root;
+    // 类型 / declare 放在**本份 chunk**（module scope，split 的其它 part 一个字节都不变）。
+    //   ⚠ LLVM 允许命名类型与 declare 出现在函数定义之间；本 chunk 在 prologue 之后、wrapper 之前。
+    put("%GuestRet = type { i32, i32 }\n");
+    put("%LiftEntry = type { i32, ptr }\n");
+    put("declare void @lift_tick_host(ptr, i32)\n");
+    put("declare ptr @lift_proto_begin(ptr)\n");
+    put("declare void @lift_proto_end(ptr)\n");
+    put("declare %GuestRet @lift_entry_miss(ptr, i32, i32)\n\n");
+    // `{kind, fn}`：只有本原型的这一个 entry；miss = {-1, null}。
+    put("define %LiftEntry @lookup_entry(i32 %ea) {\n");
+    put("entry:\n");
+    const std::string is = tmp();
+    add(is + " = icmp eq i32 %ea, " + i32c(root));
+    add("br i1 " + is + ", label %le_hit, label %le_miss");
+    put("le_hit:\n");
+    add("ret %LiftEntry { i32 0, ptr @g_" + hexEa(root) + " }");
+    put("le_miss:\n");
+    add("ret %LiftEntry { i32 -1, ptr null }");
+    put("}\n\n");
+
+    // host 侧唯一入口（§3.7 / §4.5 的最小骨架）：lookup + `switch i32 %kind` 两臂。
+    put("define %GuestRet @lift_enter(ptr %host, ptr %mem, i32 %ret_ea, i32 %ea) {\n");
+    put("entry:\n");
+    const std::string e = tmp();
+    add(e + " = call %LiftEntry @lookup_entry(i32 %ea)");
+    const std::string kind = tmp();
+    add(kind + " = extractvalue %LiftEntry " + e + ", 0");
+    const std::string fn = tmp();
+    add(fn + " = extractvalue %LiftEntry " + e + ", 1");
+    add("switch i32 " + kind + ", label %en_miss [ i32 0, label %en_d i32 1, label %en_u ]");
+    put("en_d:\n");
+    const std::string r = tmp();
+    add(r + " = call %GuestRet " + fn + "(ptr %host, ptr %mem, i32 %ret_ea)");
+    add("ret %GuestRet " + r);
+    put("en_u:\n");
+    const std::string r2 = tmp();
+    add(r2 + " = call %GuestRet @lift_entry_miss(ptr %host, i32 %ea, i32 1)");
+    add("ret %GuestRet " + r2);
+    put("en_miss:\n");
+    const std::string r3 = tmp();
+    add(r3 + " = call %GuestRet @lift_entry_miss(ptr %host, i32 %ea, i32 2)");
+    add("ret %GuestRet " + r3);
+    put("}\n\n");
+}
+
+void FnEmit::dabiCommitAndReturn(const std::string& target) {
+    // 返回点全量提交（v0b）：8 GPR（含 ESP）+ eflags + eip = 10 个 4 B 字。
+    //   ⛔ 不走 `flushRegs()`：它只写 dirty 槽，且 eip（+36）根本不在 `%st` 的 9 槽里。
+    for (int i = 0; i < 9; ++i) {
+        const std::string v = loadReg(i);
+        add("store i32 " + v + ", ptr " + stGep(i) + ", align 4");
+        ++st_store_lines_;
+        ++stats_->proto_dabi_wrapper_stores;
+    }
+    const std::string eip_g = tmp();
+    add(eip_g + " = getelementptr i8, ptr %st, i64 36");
+    add("store i32 " + target + ", ptr " + eip_g + ", align 4");
+    ++stats_->proto_dabi_wrapper_stores;
+    // D-ABI 的 ret 令牌判断：`target == %ret_ea` ⇒ status 0；否则 BAIL|target。
+    //   本原型的 wrapper 传 `ret_ea = 0`（旧派发器没有 resume token），所以实际总是走 BAIL，
+    //   由 wrapper 再翻回旧 i32。见 `.tmp/radical-aot/p2a-plan.md` §3。
+    const std::string ok = tmp();
+    add(ok + " = icmp eq i32 " + target + ", %ret_ea");
+    const std::string bail = tmp();
+    add(bail + " = or i32 " + target + ", -2147483648");
+    const std::string st = tmp();
+    add(st + " = select i1 " + ok + ", i32 0, i32 " + bail);
+    // ⛔ 不能写 `ret %GuestRet { i32 %tN, i32 0 }`：聚合字面量里不许出现函数内 SSA 名。
+    const std::string rv = tmp();
+    add(rv + " = insertvalue %GuestRet zeroinitializer, i32 " + st + ", 0");
+    add("ret %GuestRet " + rv);
+}
+
 std::string FnEmit::run() {
     // ★ 三个开关都关 ⇒ **整段跳过**（连 preds/succs 都不算）⇒ 默认档逐字节不变是结构性的。
     if (a_on_ || ssa_stats_ != nullptr || join_stats_ != nullptr || b_on_) buildSsaGraph();
@@ -8708,36 +8873,76 @@ std::string FnEmit::run() {
     // ★ 本单：`ir_target_` 非空 ⇒ 定义行挂 `#0 {`（属性组在 `emitPrologue` 里发；两组值同源）；
     //   空 ⇒ **不挂属性组**（既有夹具 / `--check` / golden 走的就是这条路；P1a 之后 define 形状
     //   已是 3 参，⛔ 不要再按“与旧产物逐字节相同”理解）。
-    put("define i32 @" + genFunctionName(comp_.root) + "(ptr %cpu, ptr %mem, i32 %ea)" +
-        (ir_target_.empty() ? "" : " #0") + " {\n");
-    put("entry:\n");
-    // ★ 2026-12-09（P1a）：`%st` 不再由调用方传 —— 入口自己从 `%cpu` 派生（零偏移 i8 GEP =
-    //   `cpu.r[0]` 的别名）。所有 `%st` use（`stGep` / `loadReg` / `flushRegs` / 内建块）逐字不变。
-    //   ⚠ 优化后会折叠成 `%cpu`；这不影响正确性，只是"IR 文本里看得到 `%st = gep`"只在未优化
-    //   `.ll` 层成立。⛔ 不要改成非零偏移（会读错字段）。
-    put("  %st = getelementptr i8, ptr %cpu, i64 0\n");
-    // ★ 2026-12-09（P2a · `--tick-inline`）：`%cpu + kInsns` 的 GEP **每函数一条**，发在 entry 里。
-    //   它支配所有 `flushTick()` 站点（`switch` 从 `entry` 出发，`bad` 只 trap）⇒ 全函数复用。
-    //   OFF 档一行都不发 ⇒ 产物逐字节不变。
-    if (ir_target_.tick_inline) {
-        insns_ptr_ = tmp();
-        put("  " + insns_ptr_ + " = getelementptr i8, ptr %cpu, i64 " +
-            std::to_string(static_cast<long long>(x87l::kInsns)) + "\n");
-    }
-    // ★ A3：这里**不再**预先发 9 条 `%p_sN = getelementptr i8, ptr %st, i64 K`。
-    //   那些 GEP 在旧实现里**一次都没被用过**（`loadReg` / `flushRegs` 各自另发），
-    //   每函数 9 行纯死语句。现在 GEP 由 `stGep(i)` 在**首次使用处**按需发射、块内复用。
-    put("  switch i32 %ea, label %bad [\n");
-    for (std::uint32_t ea : entries) {
-        // ★ 内建表里的**单元根**：case 走内建块 `lintr_entry_<EA>`；其他 entry（含 resume EA）仍是 `bb_<EA>`。
-        put("    i32 " + i32c(ea) + ", label " + switchLabelFor(ea) + "\n");
-    }
-    put("  ]\n\n");
+    if (dabi_) {
+        // ---- P2a：单函数 D-ABI 原型（只允许"一个 entry / 一个块 / 以 ret 收尾"）----
+        //   ⛔ 放宽这条 = 需要 D↔old 桥 / shim 同步 / SEH，那是全量 P2，不是本原型。
+        if (entries.size() != 1 || entries[0] != comp_.root) {
+            fail("proto-dabi: component must have exactly one entry (the root)");
+            return body_;
+        }
+        if (structure_.intrinsic_roots.count(comp_.root) != 0) {
+            fail("proto-dabi: intrinsic root is out of scope");
+            return body_;
+        }
+        if (comp_.blocks.size() != 1) {
+            fail("proto-dabi: component must have exactly one block (needs D<->old bridge otherwise)");
+            return body_;
+        }
+        const GenBlock& only = comp_.blocks.begin()->second;
+        if (only.ea != comp_.root || !only.terminated || only.insns.empty() ||
+            only.insns.back().op != Op::Ret) {
+            fail("proto-dabi: block must end with guest `ret`");
+            return body_;
+        }
+        // ★ 先发 support（类型 / declare / `@lookup_entry` / `@lift_enter`），再发 wrapper：
+        //   LLVM 的命名类型必须先定义再使用（`extractvalue %GuestRet` 在 opaque 类型上非法）。
+        emitProtoSupport();
+        emitProtoWrapper();
+        put("define %GuestRet @g_" + hexEa(comp_.root) + "(ptr %host, ptr %mem, i32 %ret_ea) {\n");
+        put("entry:\n");
+        put("  %st = getelementptr i8, ptr %host, i64 0\n");
+        // 入口 9 load（8 GPR + eflags）：D-ABI 的"callee 入口从 canonical 重载"。
+        //   eip（+36）不是 callee 的输入，只在出口提交；`ret_ea` 不参与装载。
+        for (int i = 0; i < 9; ++i) {
+            const std::string g = stGep(i);
+            const std::string v = tmp();
+            add(v + " = load i32, ptr " + g + ", align 4");
+            dabi_in_[i] = v;
+            ++stats_->proto_dabi_wrapper_loads;
+        }
+        put("  br label %bb_" + hexEa(comp_.root) + "\n");
+    } else {
+        put("define i32 @" + genFunctionName(comp_.root) + "(ptr %cpu, ptr %mem, i32 %ea)" +
+            (ir_target_.empty() ? "" : " #0") + " {\n");
+        put("entry:\n");
+        // ★ 2026-12-09（P1a）：`%st` 不再由调用方传 —— 入口自己从 `%cpu` 派生（零偏移 i8 GEP =
+        //   `cpu.r[0]` 的别名）。所有 `%st` use（`stGep` / `loadReg` / `flushRegs` / 内建块）逐字不变。
+        //   ⚠ 优化后会折叠成 `%cpu`；这不影响正确性，只是"IR 文本里看得到 `%st = gep`"只在未优化
+        //   `.ll` 层成立。⛔ 不要改成非零偏移（会读错字段）。
+        put("  %st = getelementptr i8, ptr %cpu, i64 0\n");
+        // ★ 2026-12-09（P2a · `--tick-inline`）：`%cpu + kInsns` 的 GEP **每函数一条**，发在 entry 里。
+        //   它支配所有 `flushTick()` 站点（`switch` 从 `entry` 出发，`bad` 只 trap）⇒ 全函数复用。
+        //   OFF 档一行都不发 ⇒ 产物逐字节不变。
+        if (ir_target_.tick_inline) {
+            insns_ptr_ = tmp();
+            put("  " + insns_ptr_ + " = getelementptr i8, ptr %cpu, i64 " +
+                std::to_string(static_cast<long long>(x87l::kInsns)) + "\n");
+        }
+        // ★ A3：这里**不再**预先发 9 条 `%p_sN = getelementptr i8, ptr %st, i64 K`。
+        //   那些 GEP 在旧实现里**一次都没被用过**（`loadReg` / `flushRegs` 各自另发），
+        //   每函数 9 行纯死语句。现在 GEP 由 `stGep(i)` 在**首次使用处**按需发射、块内复用。
+        put("  switch i32 %ea, label %bad [\n");
+        for (std::uint32_t ea : entries) {
+            // ★ 内建表里的**单元根**：case 走内建块 `lintr_entry_<EA>`；其他 entry（含 resume EA）仍是 `bb_<EA>`。
+            put("    i32 " + i32c(ea) + ", label " + switchLabelFor(ea) + "\n");
+        }
+        put("  ]\n\n");
 
-    put("bad:\n");
-    add("call void @llvm.trap()");
-    add("unreachable");
-    ++stats_->traps_bad;
+        put("bad:\n");
+        add("call void @llvm.trap()");
+        add("unreachable");
+        ++stats_->traps_bad;
+    }
 
     // ★ 内建入口块（v1：`_memcpy`）必须在 block 之前发：它 `br` 到 `bb_<root>`（原函数体）。
     for (const auto& kv : structure_.intrinsic_roots) {
@@ -8754,6 +8959,19 @@ std::string FnEmit::run() {
         if (failed_) return body_;
     }
     in_block_body_ = false;  // 函数尾的 `bb_exit_*` / 停机出口不是任何 guest 块的内联子块
+    if (dabi_) {
+        // 单块 / ret 收尾的硬检查在 `run()` 开头已经做过；走到这里还有额外出口 = 判据漏了。
+        if (!exit_ea_.empty() || !halt_labels_.empty()) {
+            fail("proto-dabi: unexpected exit / halt site after block emission");
+            return body_;
+        }
+        put("}\n");
+        // 一次性头行（module scope 注释；出入口条数此时已经累计完）。
+        put("; P2a proto-dabi: root=" + hexEa(comp_.root) + " D-ABI entry-loads=" +
+            std::to_string(stats_->proto_dabi_wrapper_loads) + " exit-stores=" +
+            std::to_string(stats_->proto_dabi_wrapper_stores) + "\n\n");
+        return body_;
+    }
     for (std::uint32_t ea : exit_ea_) {
         put("\nbb_exit_" + hexEa(ea) + ":\n");
         add("ret i32 " + i32c(ea));
@@ -9478,6 +9696,10 @@ std::string emitPrologue(const GenClosureStats& closure, const GenEmitStats* sta
     //      会被当成"不碰 guest 内存"⇒ **静默重排/删 store**。今天没加 `noalias` 才看不出问题
     //      （见 §S1 的探针：`argmemonly` 单独上时 clang 连一条 `%st` 的 load 都消不掉）。
     //   `willreturn` 对 `lift_one` 也不成立（`execInsn` 会 `_Exit` / 报停机）。
+    // ★ P2a 单函数 D-ABI 原型（`lift-gen --proto-dabi <EA>`；CLI 缺省 0 ⇒ **一行都不加**，
+    //   既有夹具 / `--check` / golden 产物逐字节不变）。
+    //   ★ 类型 / declare / 头行都放在**命中 component 的 chunk 里**（`emitProtoSupport`），
+    //     ⛔ 不放 prologue：split 的 `prologue` 是每份共用的 ⇒ 放那里会让**未切中的 7 份也变**。
     if (stats->used_note_write)
         text += "declare void @lift_note_write(ptr, i32, i32) argmemonly nounwind willreturn\n";
     // ★ 2026-11-22：`rep movs*` / `rep stos*` 的整段快路径（闸门 = `runtime/rep_bulk.h`）。
@@ -9581,6 +9803,13 @@ bool emitModule(const std::vector<GenComponent>& components,
     if (!emitBodies(components, entry_set, dropped_blocks, structure, stats, unsupported, &chunks,
                     ir_target))
         return false;
+    // ★ P2a：请求了 `--proto-dabi` 却没有任何 component 命中 ⇒ **响亮失败**（⛔ 不静默 no-op）。
+    if (ir_target.proto_dabi_ea != 0 && !stats->proto_dabi_mode) {
+        std::fprintf(stderr,
+                     "emulator-lift-gen: --proto-dabi %08X matched no component root (nothing was cut)\n",
+                     ir_target.proto_dabi_ea);
+        return false;
+    }
     std::string text = emitPrologue(closure, stats, ir_target);
     for (const std::string& c : chunks) text += c;
     *out = std::move(text);
@@ -9608,6 +9837,13 @@ bool emitModuleSplit(const std::vector<GenComponent>& components,
     if (!emitBodies(components, entry_set, dropped_blocks, structure, stats, unsupported, &chunks,
                     ir_target))
         return false;
+    // ★ P2a：请求了 `--proto-dabi` 却没有任何 component 命中 ⇒ **响亮失败**（⛔ 不静默 no-op）。
+    if (ir_target.proto_dabi_ea != 0 && !stats->proto_dabi_mode) {
+        std::fprintf(stderr,
+                     "emulator-lift-gen: --proto-dabi %08X matched no component root (nothing was cut)\n",
+                     ir_target.proto_dabi_ea);
+        return false;
+    }
     // ★ 分桶（确定性纯函数）：分量根 EA 升序、贪心填到 `Σbody/split`。
     //   `components` 本身已按根升序 ⇒ 用下标顺序即可；这里仍显式排序，防上游顺序变动改变产物。
     std::vector<std::size_t> order(components.size());

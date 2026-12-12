@@ -219,6 +219,11 @@ if(LIFT_AOT_IR_CLANG AND EXISTS "${LIFT_AOT_AGE_EXE}" AND EXISTS "${LIFT_AOT_CLO
         if(LIFT_AOT_DEVIRT_JMPTAB)
             list(APPEND LIFT_AOT_GEN_STEP2 --devirt-jmptab)
         endif()
+        # ★ P2a 原型 `LIFT_AOT_PROTO_DABI`（缺省空 = OFF）：非空才追加 `--proto-dabi <EA>`
+        #   ⇒ 缺省生成命令 / 产物逐字节不变。
+        if(NOT LIFT_AOT_PROTO_DABI STREQUAL "")
+            list(APPEND LIFT_AOT_GEN_STEP2 --proto-dabi ${LIFT_AOT_PROTO_DABI})
+        endif()
     else()
         set(LIFT_AOT_GEN_OUTS "${LIFT_AOT_DIR}/lift_aot.ll")
         set(LIFT_AOT_OBJS "${LIFT_AOT_DIR}/lift_aot.obj")
@@ -274,6 +279,10 @@ if(LIFT_AOT_IR_CLANG AND EXISTS "${LIFT_AOT_AGE_EXE}" AND EXISTS "${LIFT_AOT_CLO
         # ★ P0 `LIFT_AOT_DEVIRT_JMPTAB`（缺省 ON）：ON 才追加 flag ⇒ OFF 的生成命令一字不变。
         if(LIFT_AOT_DEVIRT_JMPTAB)
             list(APPEND LIFT_AOT_GEN_STEP2 --devirt-jmptab)
+        endif()
+        # ★ P2a 原型 `LIFT_AOT_PROTO_DABI`（缺省空 = OFF）：非空才追加 `--proto-dabi <EA>`。
+        if(NOT LIFT_AOT_PROTO_DABI STREQUAL "")
+            list(APPEND LIFT_AOT_GEN_STEP2 --proto-dabi ${LIFT_AOT_PROTO_DABI})
         endif()
     endif()
     # `--quiet` 只加在这一条生成命令上（静音进度读数；错误 / 守卫失败照打）。

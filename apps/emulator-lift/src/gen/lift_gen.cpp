@@ -386,6 +386,10 @@ struct Options {
     //   **单前驱 store 删除**（不需要 phi）。**硬依赖 `--gpr-ssa`**（未给 ⇒ exit 2；理由见
     //   `GenIrTarget::gpr_ssa_join` 的头注）。false ⇒ 生成物与今天逐字节相同。
     bool gpr_ssa_join = false;
+    // ★ P2a（**只 CLI / CMake 原型开关**，缺省 0 = 关）：把**一个** component root 的 body 切成
+    //   `%GuestRet @g_<EA>` + 同名旧 ABI wrapper（派发表 / `lift_dyn` 零改动）。
+    //   0 ⇒ 一个字节都不改；非 0 只允许"单 entry / 单块 / ret 收尾"的 component（否则 exit 1）。
+    std::uint32_t proto_dabi_ea = 0;
     // ★ `--no-gpr-ssa-phi`（**只 CLI**，缺省 = true）：`--gpr-ssa-join` 缺省 = **Phase 1 + Phase 2**
     //   （join 处发 phi）；给 `--no-gpr-ssa-phi` ⇒ 只做 Phase 1（join 一律 deny、不发 phi），
     //   用来复现 Phase 1 的历史读数。判据 = `ir_target.gpr_ssa_join && ir_target.gpr_ssa_phi`。
@@ -431,6 +435,10 @@ void usage() {
         "  --tick-inline         emit `load i64 / add i64 / store i64 %%cpu.insns` at every tick site instead of\n"
         "                        `call void @lift_tick(ptr %%cpu, i32 N)` (CMake passes it when\n"
         "                        LIFT_AOT_HOST_DEPTH_GUARD is OFF; default OFF = byte-identical output)\n"
+        "  --proto-dabi <hex>    P2a prototype: cut exactly one component root to D-ABI\n"
+        "                        (`%%GuestRet @g_<EA>(ptr %%host, ptr %%mem, i32 %%ret_ea)` + a same-name legacy\n"
+        "                        ABI wrapper). default 0 = off = byte-identical output; only single-entry /\n"
+        "                        single-block / `ret`-terminated roots are accepted (else exit 1)\n"
         "  --gpr-live-flush      filter internal br/jcc block-exit `%%st` write-back by the target block's GPR\n"
         "                        live_in (CMake LIFT_AOT_GPR_LIVE_FLUSH; default OFF = byte-identical output;\n"
         "                        ON only removes those `%%st` store lines)\n"
@@ -4239,6 +4247,17 @@ int main(int argc, char** argv) {
         } else if (a == "--tick-inline") {
             // ★ P2a：tick 内联成 load/add/store `%cpu.insns`（缺省 OFF ⇒ 产物逐字节不变）。
             opt.tick_inline = true;
+        } else if (a == "--proto-dabi") {
+            // ★ P2a 原型：只切**一个** component root 的 body（缺省 0 = 关 ⇒ 产物逐字节不变）。
+            std::string v;
+            if (!needValue("--proto-dabi", &v)) return 2;
+            char* endp = nullptr;
+            const unsigned long parsed = std::strtoul(v.c_str(), &endp, 16);
+            if (v.empty() || endp == v.c_str() || *endp != '\0' || parsed > 0xFFFFFFFFul) {
+                std::fprintf(stderr, "emulator-lift-gen: --proto-dabi needs a 32-bit hex EA\n");
+                return 2;
+            }
+            opt.proto_dabi_ea = static_cast<std::uint32_t>(parsed);
         } else if (a == "--gpr-live-flush") {
             // ★ 回填活性过滤（缺省 OFF；ON 只影响内部 br/jcc/单元内 jmp 出口的 `%st` store 行）。
             opt.gpr_live_flush = true;
@@ -4383,6 +4402,8 @@ int main(int argc, char** argv) {
     opt.ir_target.note_write = opt.note_write;
     // ★ `--tick-inline`（P2a）落到同一份 target 旋钮（⛔ 不加并行参数链，避免"解析了但没传到"）。
     opt.ir_target.tick_inline = opt.tick_inline;
+    // ★ P2a 单函数 D-ABI 原型：同一份 target 旋钮（0 = 关）。
+    opt.ir_target.proto_dabi_ea = opt.proto_dabi_ea;
     // ★ `--gpr-live-flush` / `--gpr-live-stats` 落到**同一份** target 旋钮上（⛔ 不加并行参数链）。
     //   两者都缺省 false ⇒ OFF 档的产物与今天逐字节相同。
     opt.ir_target.gpr_live_flush = opt.gpr_live_flush;

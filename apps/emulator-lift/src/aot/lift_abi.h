@@ -58,6 +58,7 @@
 #include <type_traits>
 
 #include "core/x86.h"  // X86 的完整类型（`liftRegsView` 的内联定义需要它）
+#include "aot/guest_state.h"  // P2a 原型的 `GuestRet` / protoDabiStats（⛔ 不是生产 ABI）
 
 namespace lift {
 struct X86;
@@ -408,6 +409,15 @@ namespace lift {
 //     （先 `liftRegsToCpu`、调 `fn(&cpu, mem, ea)`、再 `liftCpuToRegs`）——那只是测试账本，
 //     ⛔ 不是产品路径。
 using LiftFn = std::uint32_t (*)(void* cpu, std::uint8_t* mem, std::uint32_t ea);
+
+// ★ P2a 原型（单函数 D-ABI）的 host 边界 helper —— 只有 `--proto-dabi` 的生成物会调：
+//   `@lift_cc_42C74E` 的旧 ABI wrapper 在每次 dispatch 时 `cpu → canonical` /
+//   `canonical → cpu`（各 268 B），`@g_42C74E` 里的 tick 走 `@lift_tick_host`。
+//   ⛔ 这不是生产 ABI：正式 P2 的 `@lift_enter` / `@lift_tick` / `HostCtx` 见设计 §3.7。
+extern "C" void* lift_proto_begin(void* cpu);                       // 返回 `proto::ProtoHost*`
+extern "C" void lift_proto_end(void* host);                         // canonical → cpu_（268 B）
+extern "C" void lift_tick_host(void* host, std::uint32_t n);        // 只 `cpu->insns += n`
+extern "C" proto::GuestRet lift_entry_miss(void* host, std::uint32_t target, std::uint32_t kind);
 
 // ★ S7：`lift_dyn` 的派发表查找**唯一安装点**。运行期由执行臂 / 生成物夹具设成
 //   `lift::aot::lookup`（见 `aot_dispatch.h`）。

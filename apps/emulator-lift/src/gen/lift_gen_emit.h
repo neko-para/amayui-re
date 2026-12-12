@@ -292,6 +292,12 @@ struct GenEmitStats {
     //   两者互斥（同一份产物里只会有一种形状）；`used_tick` 只由 call 路径置 true。
     std::uint64_t tick_inline_sites = 0;
     std::uint64_t tick_call_sites = 0;
+    // ★ P2a（单函数 D-ABI 原型）：被切的那个 component root（0 = 关）。
+    //   `proto_dabi_wrapper_loads/stores` = `@g_<EA>` 出入口的 `%st` 访问条数（应为 10 / 10）；
+    //   `proto_dabi_mode` 只让 `emitPrologue` 决定要不要发类型 / declare。
+    bool proto_dabi_mode = false;
+    std::uint64_t proto_dabi_wrapper_loads = 0;
+    std::uint64_t proto_dabi_wrapper_stores = 0;
     bool used_note_write = false;
     bool used_ctpop = false;
     bool used_cttz = false;
@@ -517,6 +523,13 @@ struct GenIrTarget {
     //   · B ON 的 diff **只允许少 `store i32 …, ptr %tN` 行**：⛔ Phase 1 不新增任何行（不发 phi / 不补 load）。
     //   · OFF ⇒ 一个字节都不改（所有 B 分支）⇒ `S0` / `A` / `S1` 产物逐字节不变。
     bool gpr_ssa_join = false;
+    // ★ P2a（单函数 D-ABI 原型，`lift-gen --proto-dabi <hex>`，**CLI 缺省 0 = 关**）：
+    //   命中这个 component root 时，它的 body 改成
+    //   `%GuestRet @g_<EA>(ptr %host, ptr %mem, i32 %ret_ea)` + 一个**同名的旧 ABI wrapper**
+    //   （wrapper 仍 `i32(ptr %cpu, ptr %mem, i32 %ea)`，派发表 / `lift_dyn` 零改动）。
+    //   ⇒ 其余所有 `lift_cc_*` 逐字节不变。生成期硬检查会拒绝"多 entry / 内部边 / guest call /
+    //   shim / stop / 非 ret 收尾"的 component（它们需要 D↔old 桥，超出单函数原型）。
+    std::uint32_t proto_dabi_ea = 0;
     // ★ `--no-gpr-ssa-phi`（**只 CLI、CMake 不传**；缺省 **true**）：`--gpr-ssa-join` 从此表示
     //   **Phase 1 + Phase 2**（join 处发逐槽 `phi i32`、前驱块出口 store 可删）。给
     //   `--no-gpr-ssa-phi` ⇒ 退回 **Phase 1**（只删单前驱 store、join 一律 deny、不发 phi）：

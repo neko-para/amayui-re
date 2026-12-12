@@ -104,3 +104,13 @@ option(LIFT_AOT_HOST_DEPTH_GUARD
 #   要回到真正改前的形状必须**同时**回退 closure.txt 的那 99 行。
 option(LIFT_AOT_DEVIRT_JMPTAB
        "P0: fold jump-table case roots back into the owner function and emit an in-function switch (default ON; OFF = old shape)" ON)
+
+# P2a（2026-12-13，原型，**缺省空 = OFF**）：只把**一个** component root 的 body 切成
+#   `%GuestRet @g_<EA>(ptr %host, ptr %mem, i32 %ret_ea)` + 一个**同名旧 ABI wrapper**
+#   （wrapper 仍 `i32(ptr %cpu, ptr %mem, i32 %ea)` ⇒ 派发表 / `lift_dyn` / 其它函数零改动）。
+#   空 ⇒ 生成命令一字不变、产物逐字节不变。
+#   非空 = `0x<hex EA>`：CMake 追加 `--proto-dabi <EA>`；生成器**硬拒绝**不是
+#   "单 entry / 单块 / `ret` 收尾"的 root（那种 root 需要 D↔old 桥 = 全量 P2，不是本原型）。
+#   ⛔ 这是**临时原型开关**，不是生产 ABI；正式 P2 见 `docs/03-emulator/aot-function-abi-design.md` v9。
+set(LIFT_AOT_PROTO_DABI "" CACHE STRING
+    "P2a prototype: cut exactly one component root (hex EA) to D-ABI; empty = off (byte-identical output)")
