@@ -37,6 +37,19 @@
 > ③ P2a 读数入册；摘要追加 **#63–#67**（#34–#62 仍是当前摘要的一部分，见 §1 的元规则）。
 > v11 **没有新 blocker**：P2a 已证明单函数隔离与 host 边界成本；v1 的引入点前移是**排期**变化，
 > 不是 ABI 语义变化（v1 的形状在 v10 §3.6 已写死），且 v0b 的 generic thunk 仍覆盖 BAIL/fallback。
+> **v14 与 v13 的关系**：v13 = `docs/03-emulator/aot-function-abi-design.md` @ **`b36d7437`**（3,022 行；
+> 本地副本 `.tmp/radical-aot/29-design-v13.md`）。v14 的输入 = 独立复审 `.tmp/radical-aot/30-design-review-v13.md`
+> （**1 Major（A1 调用点 / 账本）+ 5 Minor（N1–N5）+ 1 证据级（N6）**；0 blocker）。v14 是**定点补丁**：
+> ① **A1** 把 `st_abi_arg_store` 的站点定义从“guest call 调用点”改成 **直接 call site（callee 已知；含
+> thunk→specialized 的配对调用）**，分母写成 **guest 入口数**（thunk 路径 = thunk 入口数，含宿主 callback /
+> feeder / winmm / SEH / BAIL 派发）—— v13 的字面会把 thunk 自己构建 `%g_F_in` 再调 specialized body 的
+> 9–16 B 副本与 sret 缓冲写回排除在两本账之外；② **N1** gate 用名收窄成 `st_abi_store/load`（①）；
+> ③ **N2** 逐函数列把 load / store 拆开；④ **N3** #68 / R22 的列清单补齐；⑤ **N4** ② 只计**真的落内存**的
+> store（≤8 B 聚合拆字段进寄存器 = 0）；⑥ **N5** 把“改 `ptr`”从“回到寄存器”的并列项移出（不前置仍是第 5 槽）；
+> ⑦ **N6** 变更单落点 `#67(9)` → `#67`（行尾，只影响 changes 文件）。**用户六条裁决⛔ 不重新裁决**；方向 /
+> 阶段骨架 / v13 的正文编号与 #1–#79 全部保留；摘要追加 **#80**。v14 **没有新 blocker**（A1 是报数口径的
+> 二义，不改 gate / 默认档 / ABI 语义）。**v14 净 +35 行（3,022 → 3,057）** ⇒ §6.1 在 v14 文本 = **2127**、同步点 =
+> **2151 / 2154 / 2164 / 2182**（⛔ 仍按 §6.1 的锚点名引用，不按行号；v13 的 2093 系列是 v13 文本行号）。
 > **v13 与 v12 的关系**：v12 = `docs/03-emulator/aot-function-abi-design.md`（**`6cda8a15`**；2,925 行；
 > 本地副本 `.tmp/radical-aot/27-design-v12.md`）。v13 的输入：① 独立复审 `.tmp/radical-aot/28-design-review-v12.md`
 > （**3 Major（A1 / A2 / C）+ 8 Minor**；0 blocker）；② P2a 代码 `1b73d62d` + 两条 M2 对齐提交
@@ -65,7 +78,7 @@
 > B16/B17 + M39–M41 + 8 条 minor 打补丁，处置在 `16-design-v6-changes.md`。
 > v5 与 v4 的关系（历史）：v4 = `12-design-v4.md`（1,415 行）；v5 按 `13-design-review-v4.md` 的
 > B13/B14/B15 + M27–M38 + 两个待点头项 打补丁，处置在 `14-design-v5-changes.md`。
-> **状态**：v13 设计契约（2026-12-13）· **已入库**；v12 在历史 `6cda8a15`；
+> **状态**：v14 设计契约（2026-12-13）· **已入库**；v13 在历史 `b36d7437`；
 > **P2a scaffold 已提交 `1b73d62d` + M2 `e9a5a28c` / `27bc2423`（M2 已 4/4；不是最终 ABI；设计基线 `d676ecc9`）·
 > v12 在历史 `6cda8a15`，v11 在历史 `d676ecc9`，v10 在历史 `a2ecb79b`，v9 在历史 `0e8a14d4`；
 > 本轮修订只读（未构建 / 未跑游戏 / 未改 tracked 代码）。
@@ -183,7 +196,9 @@
    P3.5，**v11 提前到 P2b**（见本段末尾的 v11 注）。
    **v5 的计数口径（复审两个待点头项之 1，父级已按条件暂批准，写死）**：P3.5 同时报
    **`st_abi_store/load`**（ABI 物化）· **`fault_state_store`**（fault 冷块精确提交）· **`shim_bytes`**
-   （shim 边界字节成本）三个数；gate 只对 `st_abi_*`，**⛔ 不再用“全量 3,566”代表一切 `%st`**。
+   （shim 边界字节成本）三个数；gate 只对 **`st_abi_store/load`（①，canonical 分量）**，⛔ **不含 ②
+   `st_abi_arg_store`**（v14 / N1：v13 写的“gate 只对 `st_abi_*`”按通配字面包含 ②，会让 #6 的 0 永远不可达），
+   **⛔ 不再用“全量 3,566”代表一切 `%st`**。
    **v6 再单列 `fpu_state_store`**（`lift_x87_sem` 的 8 个 `GuestFPU` store，**不在 `%st`**）——
    于是 `st_abi` 的分母 = **3,572**，3,580 只是“真边界合计”（minor 1，§3.6）。
    **fault 影子不是每块 always-on**：只在 **fault 冷块**（`@guest_exception` / `@guest_exit_u` 之前）提交，
@@ -213,7 +228,8 @@
 > **元规则（v7 / M43 + v8 / M44 + v9 沿用同一条，单向断言，写死）**：**本文件正文 + 本节的
 > `修订摘要（#34–#79）` 是当前规范**（#34–#40 = v7；#41–#45 = v8；#46–#52 = v9 / P1；
 > #53–#55 = v9 / v8 复审 MA1–MA3 + minor；#56–#62 = v10 / M1 + 6 minor；#63–#67 = v11 / P2a + P2 目标改 v1；
-> #68–#75 = v12 / 5 Major（A–E）+ 11 Minor；#76–#79 = v13 / 3 Major（A1 / A2 / C）+ 8 Minor）；
+> #68–#75 = v12 / 5 Major（A–E）+ 11 Minor；#76–#79 = v13 / 3 Major（A1 / A2 / C）+ 8 Minor；
+> #80 = v14 / A1 调用点定义 + 6 条 Minor（N1–N6））；
 > **v4 / v5 / v6 三张摘要表只是历史**（“当时怎么改的”的记录），**不具规范力**。
 > 冲突处置只有一个方向：**正文 > 当前摘要（#34–#79） > 历史摘要**——正文与当前摘要冲突 ⇒ **正文对**，
 > 且当前摘要**当场改**（它属于当前规范，⛔ 不许留在原地假装历史）。
@@ -318,7 +334,7 @@
 | 65 | **v11：P2a 结果入册（读数是读数，不是最终 ABI）**。`0x42C74E`（`sub_42C720` 的收尾块）**1 block / 1 entry / 0 guest call / 0 shim / 0 stop**；默认 OFF 的 8 份 `.ll` 与 P0 full **8/8 逐字节相同**；ON **只改 part00**（part01–07 7/7 相同），`lift_table.inc` / `lift_pin.h` 不变；**≈77.4k dispatch（boot 240；多轮 77,388–77,430）/ ≈171.1k（SAVE10 全程；171,047–171,074）**，**82,988,880 B / 183,375,248 B**（= 1,072 × 当轮 dispatch）；`__text` **+112 B**（15,311,542 → 15,311,654），wrapper **176 B（map 口径；有效指令 164 B）**；**`ret_ea=0` 只测 BAIL 形状**（token 命中分支不可达，0 不是合法 next EA）；D 出口写 `eip = target`（旧块出口不写；消费者清单见 v12 / m4）；canonical 同步区间 = **268 B**（`%GuestState` 272 B 的 0..267；`pad2` 268..271 不参与）；`ProtoHost`（`state`@0 + `cpu` 指针）；`@lift_enter` / `@lookup_entry` 是本份 chunk 的**最小骨架**；`LIFT_AOT_PROTO_DABI` **缺省空 = OFF**，ON 只改一个 `define`。**这是 scaffold，不是 P2b 的最终形状** | **P2a 报告 §0 / §3 / §5；v12 / m1 m5** | §3.6 / §3.7 / §7 P2a 结果 / §11 |
 | 66 | **v11：v1 规避 `@lift_enter` 的 1,072 B/dispatch**。v1 让 canonical 成为**跨 dispatch 的持久真源**：正常 host dispatch **不做** 268 B 全量拷贝（entry 只按 live-in 从 canonical 取、exit 只按 live-out 回写，或直接由 specialized 返回结构承载）；**整块 268 B 同步只发生在**：谓词 P 的 5 个 helper（clock/peek/stub/rep/host hook）＝**`shim_bytes`**、`@seh_pump` 的入口 / 每 step、`@callback_pump`、feeder/winmm 入口、context `prepare`/收口＝**`host_bytes`**；fault / 可观察 `%st` / BAIL / fallback 是**精确或部分提交**，不是全量拷贝。`host_bytes` 口径（v12 / m3）：**单位 = 同步次数 × 268 B、按方向分报**；**正常 dispatch 0 次 + 宿主边界的同步次数**（泵入口 1 次、一个泵轮次 2 次；⛔ 不写“2×268 B/次”）；**helper 的 2 次单向同步仍记 `shim_bytes`**（⛔ 不重复计入 `host_bytes`）；P2a 的 1,072 B/dispatch 是**原型上界**，不是 v1 的终点。宿主循环只读 host-only 字段（`running` / `stop_why` / 计数器，在 `X86` 272 之后），不需要 canonical 全量。**边界纪律**：canonical 是**边界真源**；v1 的直接 D→D call 不写它，但 **helper / 泵 / fault / BAIL / 间接 / 跨函数 jmp** 之前必须先提交本站 live-out（§3.8 的 v1 例外） | **v11 / P2a 读数 + P1 的 268 B 布局；v12 / m3** | §3.6 / §3.7 / §3.8 / §4.4 / §4.5 / §8.2 / §8.3 |
 | 67 | **v11：P2b 的落地清单 + gate**。(1) v1 specialized body + generic thunk，直接 call site 走 specialized（`%st` ABI store/load = 0），表项/间接/host/U-D/BAIL 走 thunk；(2) `@lift_shim_post` = **cold + noinline + 真循环**（`llvm.loop.unroll.disable`），objdump **≤100 指令**（P1 243 / 71）；(3) rep = **整块 2×268 B**（默认，写死）；**20 B 进 + 12 B 出**只在 `shim_bytes` 证明 rep 在热路径时作**一次显式 ABI 修订**（并删 §3.7 的 rep 行），⛔ 不保留两套；(4) `%LiftEntry` 16 B **sret**（Win64 RCX / ARM64 x0/x1），P2b 沿用，不拆包除非另立决策；(5) `X86` 0..267 ↔ `HostCtx.state`@0 + `cpu` 指针，typed GEP（`%GuestState` 字段路径，`%state` 字节常量 = 0）；(6) shim / SEH / feeder / winmm / 回调全部经 `@lift_enter` + 三份 `HostCtx` + 桩页哨兵；(7) `ret_ea` token 的**正常返回 / BAIL / SEH** 三支都要有动态命中（P2a 只测 BAIL；token 命中 = status 0，BAIL 失配 = 上抛/宿主一次 lookup，SEH = `BAIL\|EA` → `@seh_pump`）；(8) **代码体积**：每函数两形（specialized + thunk）⇒ 报 `__text` 与 thunk 数；若膨胀失控，**先只给热函数 specialized、其余 thunk**（R36），⛔ 不静默退回“全部 v0b”；**(9) v12 / D + m7**：P2a 的 `lift_proto_begin/end`（无条件双向整块 268 B）**不是** P2b 的 thunk——v1 thunk 只做 live-in 装载 / live-out 写回（单向、按字段）；若早期复用 wrapper 做过渡，**fault 冷块的提交必须排在回写之后**并报 `fault_state_store` 非零；P2a 的两个临时 helper 名 `@lift_tick_host` / `@lift_entry_miss` 并回 §3.7 的表名（`@lift_tick(ptr %host,i32)` / `@entry_miss`；同名冲突随 `%cpu` 消失）。P2b 前置仍是 `M44（含 MA1 的第 0 步）/ M45 / MA2 / MA3` + **P2a 开关处置**（v12 / B；v13 / m1：先补 M1 的 20 行 `Op::Call` 扫描再删，或保留 default-OFF；P2a 无 shim/SEH/hook，故未消费前四项） | **v11 / P1 + P2a；v12 / D m7 B** | §3.2 / §3.6 / §3.7 / §4.4 / §7 / §8.2 / §8.6 / §12 |
-| 68 | **v12 / A：聚合 ABI 拆成两条判据**。§3.6 的“>8 B 实参也可能落内存副本 / >16 B 返回才 sret”自相矛盾（9–16 B 同时被判“内存副本”与“零成本”）；且 16 B `%LiftEntry` 在 Win64 **已实测 sret**。改成：**返回 Win64 ≤8 B（>8 B 即 sret；v13 / m2：指 `sizeof(%g_F_out)`，含 status/detail 8 B）/ ARM64 ≤16 B**；**实参目标形态 = Win64 ≤8 B 聚合 或 ≤4 个 i32 标量 / ARM64 ≤16 B**（当前签名在 `sret?=no` 时 `%ins` 只剩 R9 一个 8 B 槽；要 ≤4 标量须把 `%ins` 前置 = 显式签名修订，否则 >8 B 聚合走调用点内存副本；`sret?=yes` 见 #77）；逐函数报 **`fn, live_in_bytes, live_in_shape, n_scalar_args, live_out_total_bytes, live_out_payload_bytes, sret?, memarg?`**（v13 / m2 m3 定格式），任一为“是”进“非零成本”清单；**9–16 B live-in 只落 `st_abi`、⛔ 不落 `host_bytes`**（v13 / A1：`st_abi` 含 canonical 字段 store 与 guest-call 调用点写 `%ins` 的 `st_abi_arg_store`；`host_bytes` 只收 host 边界 268 B）。头部 / §3.2 的“D-ABI 没有状态参数”改成“**generic thunk 没有整块状态参数；v1 specialized 有函数私有的 live-in/out 聚合**” | **v11 复审 A** | §3.6 / §3.2 / §1 头部 / §9 R22 |
+| 68 | **v12 / A：聚合 ABI 拆成两条判据**。§3.6 的“>8 B 实参也可能落内存副本 / >16 B 返回才 sret”自相矛盾（9–16 B 同时被判“内存副本”与“零成本”）；且 16 B `%LiftEntry` 在 Win64 **已实测 sret**。改成：**返回 Win64 ≤8 B（>8 B 即 sret；v13 / m2：指 `sizeof(%g_F_out)`，含 status/detail 8 B）/ ARM64 ≤16 B**；**实参目标形态 = Win64 ≤8 B 聚合 或 ≤4 个 i32 标量 / ARM64 ≤16 B**（当前签名在 `sret?=no` 时 `%ins` 只剩 R9 一个 8 B 槽；要 ≤4 标量须把 `%ins` 前置 = 显式签名修订，否则 >8 B 聚合走调用点内存副本；`sret?=yes` 见 #77）；逐函数报 **`fn, live_in_bytes, live_in_shape, n_scalar_args, live_in_st_abi_loads, live_in_st_abi_stores, live_out_total_bytes, live_out_payload_bytes, sret?, memarg?`**（v13 / m2 m3 定格式；v14 / N3 补齐 load / store 两列，与正文 10 列同步），任一为“是”进“非零成本”清单；**9–16 B live-in 只落 `st_abi`、⛔ 不落 `host_bytes`**（v13 / A1：`st_abi` 含 canonical 字段 store 与直接 / 配对调用点（**含 thunk→specialized**；分母 = guest 入口数，v14 / A1）写 `%ins` 的 `st_abi_arg_store`；`host_bytes` 只收 host 边界 268 B）。头部 / §3.2 的“D-ABI 没有状态参数”改成“**generic thunk 没有整块状态参数；v1 specialized 有函数私有的 live-in/out 聚合**” | **v11 复审 A** | §3.6 / §3.2 / §1 头部 / §9 R22 |
 | 69 | **v12 / B：P2a 硬检查的实际范围**。`:8876-8896` 只查 **1 entry（= root）/ 非 intrinsic / 1 block / 以 guest `ret` 收尾**，`:8962-8967` 只查发完后多出 exit/halt；**没有** `Op::Call` / shim / host hook / SSE / `fs:`·`gs:` / x87 扫描——这些形状引用 `%cpu`，是 **clang 的 undefined 兜底（构建红）**，不是点名 `fail()`。§7 P2a 行 / §12 #31 改成实际范围；P2b 前置加一条：**删 `LIFT_AOT_PROTO_DABI` / `--proto-dabi` / `lift::proto`**（或先补 `p2a-review` M1 的 20 行扫描，否则是“不设防的单函数 D-ABI 开关”；**v13 / m1 已把这条收敛成“先补扫描再删 / 保留 default-OFF”二选一，见 #78**） | **v11 复审 B / p2a-review M1** | §7 P2a / §12 #31 / §7 “P2b 的前置” |
 | 70 | **v12 / C → v13 / C：P2a scaffold 的继承判据（可执行版）**。P2a 已提交 **`1b73d62d`**（9 文件 = 8 改 + 新建 `guest_state.h`）；M2 已由 **`e9a5a28c` + `27bc2423` 落满 4/4**。P2b **继承 ⇔ (a) M2 4/4 + (b) `guest_state.h` 的两层断言原样搬进 `lift::GuestState` / `HostCtx`**；**M1 是 P2b 的 20 行 `Op::Call` 扫描，⛔ 不假装它随 scaffold 落过**（§14.1 不许回头改 `1b73d62d`）。开关与 M1 二选一：**先补扫描再删开关，或保留 default-OFF 开关**。**回退只在 P2b 明确放弃扫描时**：`git restore --source a2ecb79b -- <8 个修改>` + **`git rm src/aot/guest_state.h`** + 新提交；⛔ `reset` / `amend`。cache 判据 = `CMakeCache.txt` 的 `LIFT_AOT_PROTO_DABI:STRING=`（值空），⛔ 不是 `out/.cache/` | **v11 复审 C / p2a-review M1 M2；v13 / C m1 m8** | §12 #33 / §7 P2a 结果 / §7 “P2b 的前置” |
 | 71 | **v12 / D：canonical 第二副本的方向不变量**。`lift_abi.cpp:895-912` 的 `lift_proto_begin/end` **无条件双向 268 B**，会覆盖 D 调用期间宿主对 `cpu_` 0..267 的写（fault VEH / SEH / hook）。写死：**出口不得整块 `state→cpu`；边界同步按方向**（泵入口 canonical→cpu_ 1×268、step 后 cpu_→canonical、嵌套 lift 后 canonical→cpu_，§6.1）；**P2a wrapper 不是 P2b 的 thunk**（thunk 只做 live-in 装载 / live-out 写回，单向按字段）；过渡期 fault 冷块提交排在回写之后 | **v11 复审 D / p2a-review M3** | §3.8 / §12 #67(9) / §7 P2b |
@@ -326,10 +342,11 @@
 | 73 | **v12 / m1 m5 m10：读数口径**。(a) boot 240 的 dispatch **不是常量**：多轮 **77,388 / 77,415 / 77,424 / 77,430**（spread 42 ≈ 0.054%）⇒ 写 **≈77.4k**，§8.6 的 P2a 行是**记录**、⛔ 不当可复跑 gate；SAVE10 同理 **171,047–171,074**；(b) wrapper **176 B 是 map next-symbol 口径，有效指令 164 B**（`0x1805b0a10`–`0x1805b0ab4`，填充到 `0xac0`）；`+112 B` 是 **OFF↔ON**，默认产品相对 P2a 之前 = **+128 B**（P0 对比，【推断】）；(c) **1.7 ms ≈ 0.012%**：**1.7 / 13,738 = 0.01237%**；**1.711 / 13,738 = 0.01245%**（= 171,059 × 10 ns 的读数）；两处都只写 ≈0.012%、⛔ 不写 0.013% 或 0.01245% | **v11 复审 m1 m5 m10** | §7 P2a 结果 / §8.6 / §11 / §1 #63 #65 |
 | 74 | **v12 / m3 m6 m7：单位 / pad / helper 名**。(a) `host_bytes` 单位 = **同步次数 × 268 B**、按方向分报；**泵入口只 1×268**，一个 loop 轮次才是 2 次（§6.1 泵入口 / step 后 / 嵌套 lift 后；v12 文本行号 2044 / 2047 / 2057 / 2075，⛔ 不要按行号引用）；⛔ 不写“2×268 B/次”；(b) `pad0` **不是“恒 0”**（60..63 来自 `X86` 的隐式 pad、被 268 B memcpy 带过来；`pad2` 也不在同步区间）⇒ ⛔ 不要断言 `pad0/pad2 == 0`；(c) `@lift_tick_host` / `@lift_entry_miss` 是 **P2a 临时名**（同名 `@lift_tick(ptr %cpu,i32)` 被 10,509 个函数占用），P2b 并回 §3.7 表名 | **v11 复审 m3 m6 m7** | §3.6 / §3.8 / §8.2 / §8.3 / §3.1 / §8.1 |
 | 75 | **v12 / m2 m4 m8 m9 m11：收口**。(a) **P2 → P2b**：未拆分的阶段名一次扫成 **P2b**（§8.3 的 6 行计数器 / §9 的 R5 R6 R8 R16 R25 R28 / rep 与 shadow 的“P2b 起” / `P2b 前置集合` 括注 / §12 #30），并在 §7 开头写死“**未拆分的 P2 = P2a + P2b，一律落 P2b**”（历史摘要 #1–#33 不改）；(b) `eip` 消费者清单补 **`aot_run.cpp:1077`** 与 **`aot_winmm.cpp:183/215/226`** ⇒ P2a 的 eip 写法**标【未证实】**、⛔ 不当“修正”定论；(c) #32 的“全量拷贝次数 = 0”**必须有计数器**：`host_full_copy`（整块 memcpy 处 +1，按方向分 in/out）+ 静态判据（thunk/派发路径 `movl $0x10C` = 0）；(d) §4.4 补 **v1 的返回点形状**（正常返回 `ret %g_F_out`、`status != 0` 才写 `%full_out` 回 canonical）；(e) **生成物形状夹具**：P2b 的 gate 加一条具名夹具（`@g_*` 两形 / 直接站点无 `%st` 访问 / thunk 入口首访 load / `switch %kind` 2 case），P2a 的一次性读数按 AGENTS §18 **明写不进常驻门禁** | **v11 复审 m2 m4 m8 m9 m11** | §7 / §8.2 / §8.3 / §8.6 / §9 / §12 #31 #32 #33 |
-| 76 | **v13 / A1：9–16 B live-in 的落账（替换 v12 的自相矛盾）**。`st_abi` 的分子**广定义 = ABI 物化**：① `st_abi_store/load` = canonical `%GuestState` 的字段 load/store（3,572 分母 / #6 gate 只对它）；② **`st_abi_arg_store` = guest call 调用点写 callee `%ins` 的字段 store**（9–16 B 临时副本、≤8 B 聚合拆字段进参数寄存器的 store、sret 返回缓冲写回都算）。**`host_bytes` 只收 host 边界的整块 268 B 同步**（单位 = 同步次数 × 268 B、按方向）；调用点副本 ⛔ 不进 `host_bytes`（分母 / 单位都不同）。**一个物化只落一本**（⛔ 两边都算 / 都不算）；写成调用点整块副本时仍记 ② 的**字段宽 store 等价次数**。**BAIL 归口**：走 thunk ⇒ 记 ① 的“通用 thunk 实际值”，**不计入 #6 的正常 call/return gate、也不进 #64 的入口类型例外清单**，P2b 单列 `bail` 读数 | **v11 复审 A1** | §3.6 / §8.2 / §8.3 / §9 R22 |
-| 77 | **v13 / A2：Win64 sret 吃 RCX ⇒ `%ins` 的预算按 `sret?` 拆两档**。`sret?=no`：`(host, mem, ret_ea, %ins)` 占 RCX/RDX/R8 ⇒ `%ins` 只剩 R9；`sret?=yes`：隐藏 sret 指针占 RCX，host/mem/ret_ea 顺移 RDX/R8/R9 ⇒ **`%ins` 无整数寄存器槽**（>8 B 聚合 = 临时副本 + 指针；≤8 B 聚合 = 第 5 参数栈槽）⇒ **8 B 聚合也 `memarg?=yes`**。ARM64 的 sret 走 **x8**（间接结果寄存器）⇒ 不占参数寄存器，`%ins` 仍是 x3–x7。**`memarg?` 必须结合 `sret?` 读**；要回到寄存器只有两条显式签名修订（`%g_F_out` 压回 8 B / `%ins` 前置或改 `ptr`） | **v11 复审 A2** | §3.6 / §9 R22 |
+| 76 | **v13 / A1：9–16 B live-in 的落账（替换 v12 的自相矛盾）**。`st_abi` 的分子**广定义 = ABI 物化**：① `st_abi_store/load` = canonical `%GuestState` 的字段 load/store（3,572 分母 / #6 gate 只对它）；② **`st_abi_arg_store` = 直接 call site（callee 已知；含 thunk→specialized 的配对调用）写 callee `%ins` 的落内存字段 store**（9–16 B 临时副本、参数溢出、sret 返回缓冲写回都算；≤8 B 聚合拆字段进参数寄存器 = 计 0，v14 / N4；分母 = guest 入口数（thunk 路径 = thunk 入口数，含宿主 callback / feeder / winmm / SEH / BAIL），v14 / A1）。**`host_bytes` 只收 host 边界的整块 268 B 同步**（单位 = 同步次数 × 268 B、按方向）；调用点副本 ⛔ 不进 `host_bytes`（分母 / 单位都不同）。**一个物化只落一本**（⛔ 两边都算 / 都不算）；写成调用点整块副本时仍记 ② 的**字段宽 store 等价次数**。**BAIL 归口**：走 thunk ⇒ 记 ① 的“通用 thunk 实际值”，**不计入 #6 的正常 call/return gate、也不进 #64 的入口类型例外清单**，P2b 单列 `bail` 读数 | **v11 复审 A1** | §3.6 / §8.2 / §8.3 / §9 R22 |
+| 77 | **v13 / A2：Win64 sret 吃 RCX ⇒ `%ins` 的预算按 `sret?` 拆两档**。`sret?=no`：`(host, mem, ret_ea, %ins)` 占 RCX/RDX/R8 ⇒ `%ins` 只剩 R9；`sret?=yes`：隐藏 sret 指针占 RCX，host/mem/ret_ea 顺移 RDX/R8/R9 ⇒ **`%ins` 无整数寄存器槽**（>8 B 聚合 = 临时副本 + 指针；≤8 B 聚合 = 第 5 参数栈槽）⇒ **8 B 聚合也 `memarg?=yes`**。ARM64 的 sret 走 **x8**（间接结果寄存器）⇒ 不占参数寄存器，`%ins` 仍是 x3–x7。**`memarg?` 必须结合 `sret?` 读**；要回到寄存器只有两条显式签名修订（`%g_F_out` 压回 8 B / `%ins` **前置**拿 RDX；只改 `ptr` 而⛔ 不前置仍落第 5 参数槽（栈），⛔ 不算回寄存器，v14 / N5） | **v11 复审 A2** | §3.6 / §9 R22 |
 | 78 | **v13 / C：scaffold 继承判据改成可执行版**。“随 scaffold 提交落掉”对已提交的 `1b73d62d` 不可执行（AGENTS §14.1 禁 amend）⇒ 补落项只能是之后的独立提交。今天：**M2 4/4**（`e9a5a28c` 三处 + `27bc2423` 的 `cmake/options.cmake:114`）；**M1 未落**，它是 **P2b 的 20 行 `Op::Call` 扫描**（`1b73d62d` 只有 5 条 `fail()`）。M1 与开关绑定：**先补扫描再删开关，或保留 default-OFF 开关**。**不 revert / 不 amend**；只有 P2b **明确放弃扫描**才回退，回退 = `git restore --source a2ecb79b -- <8 个修改>` + **`git rm src/aot/guest_state.h`** + 新提交。cache 判据看 `CMakeCache.txt` 的值 | **v11 复审 C；v13 / C m1 m8** | §12 #33 / §7 P2a 结果 / §7 P2b 前置 |
 | 79 | **v13 / 8 Minor 收口**。(a) B/C 二选一：**P2b 先补 M1 扫描再删开关，或保留 default-OFF 开关**（⛔ 两种半截状态）；(b) 返回阈值写 `sizeof(%g_F_out)` **含 status/detail 8 B**（Win64 ≤8 B ⇒ 载荷 0 B；ARM64 ≤16 B ⇒ 载荷 ≤8 B），报告同给 total / payload；(c) 报数加 **`live_in_shape` / `n_scalar_args`**（区分 16 B 聚合与 4 个 i32 标量）；(d) §6.1 自引用改成锚点名（v12 实际行号 2044 / 2047 / 2057 / 2075；旧的 1953 系列是 v11 行号）；(e) v5 历史 #24 的“2×268 B/次”标注旧读数；(f) `1.7 / 13,738 = 0.01237%`（0.01245% 是 1.711 ms）；(g) cache 检查 = `Select-String -Path out/CMakeCache.txt -Pattern '^LIFT_AOT_PROTO_DABI:STRING=$'` 命中 1 行，⛔ 不是 `out/.cache/`（clangd 索引 ≈2.9k 文件） | **v11 复审 8 Minor** | §3.6 / §7 / §8.2 / §8.3 / §9 R22 / §11 / §12 #33 |
+| 80 | **v14 / A1 调用点定义 + N1–N5 口径收口（只改报数 / 用名，不改 gate）**。(a) **A1**：`st_abi_arg_store` 的站点从“guest call 调用点”改成 **直接 call site（callee 已知；含 thunk→specialized 的配对调用）**，**分母 = guest 入口数**（guest 直接 call；thunk 路径 = thunk 入口数，含宿主 callback / feeder / winmm / SEH / BAIL 派发）⇒ thunk 自己构建 `%g_F_in` 再调 specialized body 的 9–16 B 副本与 sret 缓冲写回**必须落 ②**（v13 字面会两边都不落账）；(b) **N1**：gate 用名收窄成 **`st_abi_store/load`（①）**，⛔ 不再是通配 `st_abi_*`；§8.2 的行标题改成“`st_abi` 账本（① + ②）”；(c) **N2**：逐函数列**拆成 `live_in_st_abi_loads` / `live_in_st_abi_stores`**（入口装载是 load，⛔ 不装进 stores 列）；(d) **N3**：#68 / §9 R22 的列清单补齐这两列（元规则：正文 > 当前摘要 ⇒ 摘要当场改）；(e) **N4**：② **只计真的落内存**（alloca / 调用点副本 / 参数溢出），**≤8 B 聚合拆字段进参数寄存器 = 计 0**（寄存器里没有 store）；(f) **N5**：`%ins` 回到寄存器只有“**前置**（拿 RDX）”，**只改 `ptr` 不前置仍落第 5 参数槽（栈）**，⛔ 不算回寄存器；(g) **N6** 只改 changes 文件的落点（`#67(9)` → `#67`（行尾）） | **v13 复审 A1 / N1–N6** | §0 / §3.6 / §8.2 / §8.3 / §8.4 / §9 R22 / §12 #32 / #76 #77 #68 |
 
 **与 v3 的关系（不是推翻方向，是把 B11 选项 2 做彻底）**：
 
@@ -796,7 +813,10 @@ i32    @lift_x87_sem(ptr %host, ptr %state, ptr %mem, i32 %op)  ; 超越函数 /
       两者都**不是寄存器** ⇒ **8 B 聚合也 `memarg? = yes`**（v13 / A2 写死）。
       **有 sret 时 `%ins` 怎么传的判据** = **一律按调用点内存副本读**（`memarg?=yes`），⛔ 不许按
       “≤8 B ⇒ 寄存器”的表格填；要让它回到寄存器只有两条**显式签名修订**：① 把 `%g_F_out` 压回 8 B
-      （status/detail + 0 载荷）；② 把 `%ins` 前置 / 改成 `ptr`（⛔ 不是 P2b 的默认路径）。
+      （status/detail + 0 载荷）；② 把 `%ins` **前置**（拿 RDX）（⛔ 不是 P2b 的默认路径）。
+      **只改 `ptr` 而⛔ 不前置，不回到寄存器**（v14 / N5）：`sret?=yes` 时 RCX/RDX/R8/R9 已被 sret 指针 +
+      3 个前置参数占满，指针仍落**第 5 参数槽（栈）**（与上面 ≤8 B 聚合的落点相同）⇒ 那仍是 `memarg?=yes`。
+      若 `%ins` 仍 >8 B，则要**同时**前置**并**改成 `ptr`；⛔ 不许只改 `ptr` 就填 `memarg?=no`。
       **【推断·ABI 规则】**：这两条落点由 Win64 / AAPCS64 的 sret 规则推得（`%LiftEntry` 的 16 B sret 是
       P1 **实测**，但“4 参 + `%ins` + sret”的组合**没有单独 probe**）⇒ P2b 开工时先用一个 clang probe 复核
       参数落点，读数进 §7，⛔ 不要把本条当已实测。
@@ -813,9 +833,10 @@ i32    @lift_x87_sem(ptr %host, ptr %state, ptr %mem, i32 %op)  ; 超越函数 /
   - **16 B `%LiftEntry` 在 Win64 就是 sret**（P1 实测：`leaq 40(%rsp),%rcx` + `callq lookup_entry` +
     `movq 48(%rsp),%rax`）——这是**已实测的边界成本**，⛔ 不要拿它反推“16 B 聚合在 Win64 是寄存器返回”；
     8 B `%GuestRet` 才是寄存器返回（负对照）。
-  - **P2b 的判据（逐函数报数；v13 / m3 加标量列）**：每个函数一行，列写死为
-    **`fn, live_in_bytes, live_in_shape, n_scalar_args, live_in_st_abi_stores, live_out_total_bytes,
-    live_out_payload_bytes, sret?, memarg?`**：
+  - **P2b 的判据（逐函数报数；v13 / m3 加标量列；v14 / N2 拆 load/store）**：每个函数一行，列写死为
+    **`fn, live_in_bytes, live_in_shape, n_scalar_args, live_in_st_abi_loads, live_in_st_abi_stores,
+    live_out_total_bytes, live_out_payload_bytes, sret?, memarg?`**（10 列；`live_in_st_abi_loads` = **入口装载**
+    （canonical → SSA 的字段 load，**① 的 load 份额**），`live_in_st_abi_stores` = **只数 store**（**② 的该函数份额**）；v14 / N2（b））：
     `live_in_shape` ∈ {`aggregate`, `scalars`}；`n_scalar_args` = 拆成几个 i32 标量（`aggregate` 时留空 / 0）；
     `live_out_total_bytes` = `sizeof(%g_F_out)`（**含 status/detail 8 B**）；`live_out_payload_bytes` = total − 8。
     ⇒ **`live_in_bytes = 16` + `memarg? = no` 不再有歧义**：`aggregate` 与 4 个 i32 标量由 `live_in_shape` /
@@ -823,34 +844,47 @@ i32    @lift_x87_sem(ptr %host, ptr %state, ptr %mem, i32 %op)  ; 超越函数 /
     `sret?` / `memarg?` **任一为“是”就进“非零成本”清单**，⛔ 不许只写“≤16 B”就放行。
     **`memarg?` 必须结合 `sret?` 读**（v13 / A2）：`sret?=yes` 的函数在 Win64 上 `%ins` 没有整数寄存器槽
     ⇒ **即使 8 B 聚合也 `memarg?=yes`**；⛔ 不许按“≤8 B ⇒ 寄存器”填这张表。
-  - **9–16 B live-in 的落账（v13 / A1 写死；替换 v12 的两句自相矛盾）**：Win64 上 9–16 B 的 live-in 聚合是
+  - **9–16 B live-in 的落账（v13 / A1 写死；替换 v12 的两句自相矛盾；v14 / A1 N2 N4 校正站点 / 分母 / 列）**：Win64 上 9–16 B 的 live-in 聚合是
     **调用点的隐藏临时副本**（`memarg? = yes`）。它**只落 `st_abi`，⛔ 不落 `host_bytes`**：
     - **`st_abi` 的分子（v13 广定义）= ABI 物化，含两个分量**：
       ① **`st_abi_store/load`（canonical 分量，现名不变）** = canonical `%GuestState` 的**字段 load/store**
       （v0b thunk 的入口 load / 出口 store）——**§8.2 的 3,572 分母与 #6 / P3.5 的“= 0” gate 只对这一分量**；
-      ② **`st_abi_arg_store`（调用点分量）** = **guest call 调用点的 `%ins` / `%g_F_out` 物化 store**：
-      写 callee `%ins` 的字段 store（9–16 B 的临时副本、≤8 B 聚合拆字段进参数寄存器的 store）+
-      `sret?=yes` 时 callee 写 caller 的 `%g_F_out` 返回缓冲的 live-out store（分母同为 guest call）。
+      ② **`st_abi_arg_store`（调用点分量）** = **直接 call site（callee 已知；含 thunk→specialized 的配对调用）
+      的 `%ins` / `%g_F_out` 物化 store**：写 callee `%ins` 的**落内存**字段 store（9–16 B 的临时副本、
+      参数溢出）+ `sret?=yes` 时 callee 写 caller 的 `%g_F_out` 返回缓冲的 live-out store。
+      **分母 = guest 入口数**（guest 直接 call；thunk 路径 = **thunk 入口数**，含宿主 callback / feeder / winmm /
+      SEH / BAIL 派发）—— ⛔ 不是“只数 guest call 站点”：generic thunk 自己从 canonical 构建 `%g_F_in`
+      再**调 specialized body**（§3.2 的两形关系），那个 callee 已知的配对调用按 v13:831 的字面会被排除
+      ⇒ 它的 9–16 B 副本与 sret 缓冲写回**两边都不落账**（v14 / A1）。
+      **只计真的落内存**（alloca / 调用点副本 / 参数溢出）：**≤8 B 聚合拆字段进参数寄存器 = 计 0**
+      （寄存器里没有 store；v14 / N4）；需要时单列 reg-arg / `mov` 搬移次数，⛔ 不进 store 计数。
       **v12 的“`st_abi` 只数 canonical 的字段 store”的括号作废**——它把 ② 漏在账外。② 不是 canonical 的字段，
-      也不产生 `%st` 访问，但它是**同一本账的第二类 ABI 物化**（分母同为 guest call）。
+      也不产生 `%st` 访问，但它是**同一本账的第二类 ABI 物化**。
     - **`host_bytes` 的分子（v13 不变）= 仅 host 边界的整块 268 B 同步**（单位 = 同步次数 × 268 B、按方向；
-      §3.8 / §8.2）。**9–16 B 的调用点副本 ⛔ 不进 `host_bytes`**：分母 / 单位都不同（guest call vs host dispatch、
+      §3.8 / §8.2）。**9–16 B 的调用点副本 ⛔ 不进 `host_bytes`**：分母 / 单位都不同（guest 入口数 vs host dispatch、
       store 次数 vs 整块字节）——塞进去就是 v11 已经否掉的分母混账。
     - **一个物化只落一本**（⛔ 两边都算 / 都不算）：逐字段 store ⇒ 记 ②；若发射器 / LLVM 把它写成调用点
       **整块副本**（`memcpy` / 2×8 B 搬移），仍**记 ②**，按它写 `%ins` 的**字段宽度 store 等价次数**折算
       （9–16 B = 2–4 次），并在 `memarg?` 列标 `yes`；⛔ 不许因为“它是拷贝”就改记 `host_bytes`。
-    - **逐函数报数（A1 落账口径）**：`fn, live_in_bytes, live_in_st_abi_stores, sret?, memarg?`；
-      `live_in_st_abi_stores` = 入口装载 + **直接调用点写 `%ins`** 的字段 store 次数（即 ② 的该函数份额，
-      并入全树 `st_abi`）；报告同时给全树 `st_abi_store/load` 与 `st_abi_arg_store` 的**两个增量**，
-      写明“② 的份额”，⛔ 不许只报一个合计数字。
+    - **逐函数报数（A1 落账口径；v14 / N2 拆 load/store）**：
+      `fn, live_in_bytes, live_in_st_abi_loads, live_in_st_abi_stores, sret?, memarg?`；
+      `live_in_st_abi_loads` = **入口装载**（canonical → SSA 的字段 load，① 的 load 份额）；`live_in_st_abi_stores` = **只数 store**
+      ——**直接 / 配对调用点**（含 thunk→specialized）写 `%ins` 的**落内存**字段 store 次数（即 ② 的该函数份额，
+      并入全树 `st_abi_arg_store`；**thunk 入口的 ② 份额记在这个 thunk 所属的 guest 函数上**，v14 / A1）。
+      列名不再混装 load（v13 的 `live_in_st_abi_stores` 把“入口装载”也装进 stores 列，与 §8.3 的
+      `st_abi_store` / `st_abi_load` 双计数器不一致）。报告同时给全树 `st_abi_store/load` 与
+      `st_abi_arg_store` 的**两个增量**，写明“② 的份额”，⛔ 不许只报一个合计数字。
     - **BAIL 的归口（v13 / m5）**：BAIL 是**非正常返回**，走 generic thunk（§3.2 / §4.4）⇒ 它的 canonical
-      字段 store 记 ①，落在“**通用 thunk 的实际值**”那一档（不是 3,572 的热边界分母）；它**不计入 #6 的
+      字段 store 记 ①，落在“**通用 thunk 的实际值**”那一档（不是 3,572 的热边界分母）；它的
+      **thunk→specialized 配对调用**照样有 ② 份额（计入该函数的 `st_abi_arg_store`，v14 / A1）；它**不计入 #6 的
       “正常 call/return” gate**，也**不进 #64 的入口类型例外清单**（那张表列的是“仍走 thunk 的入口类型”，
       不是“非正常返回”）。P2b 报告**单列 `bail` 的 `%st` 次数**（入口数 / 函数数），⛔ 不要把它混进 #6 的 0。
   - **拆不动 / 超阈值**：先拆标量（优先，寄存器传），再退回 thunk（v0b）；⛔ 不许把“聚合返回”当“寄存器返回”的证据。
-- **直接 call site**（callee 已知）用 specialized 签名：caller 把 callee 的 live-in 从 SSA 值直接摆成参数
+- **直接 call site**（callee 已知；**含 thunk→specialized 的配对调用**——thunk 的 callee 已知，同属这一类，
+  v14 / A1）用 specialized 签名：caller 把 callee 的 live-in 从 SSA 值直接摆成参数
   （**不写 canonical**），返回时拿到 live-out 结构（**不从 canonical 读**）。⇒ 正常 call/return 的
-  **`%st` ABI store/load = 0**（只指 canonical 分量；`%ins` 的调用点 store 记 `st_abi_arg_store`，v13 / A1）。
+  **`st_abi_store/load` = 0**（只指 canonical 分量，② 不为 0 不违反本条；`%ins` 的调用点 store 记
+  `st_abi_arg_store`，v13 / A1；配对调用的 9–16 B `%g_F_in` 副本与 sret 缓冲写回同样记 ②，v14 / A1）。
 - **`%full_out`**：只在 `status != 0` 时由 callee 写回 canonical（异常 / 停机 / BAIL 的完整现场）；
   正常返回不写。
 - **尾调用**：两函数 live-in/out 结构逐字段相同 ⇒ `musttail`；否则 specialized 调用 + `ret`（**多一个宿主帧**，
@@ -890,7 +924,7 @@ i32    @lift_x87_sem(ptr %host, ptr %state, ptr %mem, i32 %op)  ; 超越函数 /
     的 FPU 边界（`GuestFPU`，**不在 `%st`**，`04-lift-conflation.md:357` 自己写明）⇒ **单列
     `fpu_state_store`，不进 `st_abi`**。⛔ 不要写“全量 3,566”（那只是四类之和），也⛔ 不要把 3,580
     叫成“`%st` 的分母”；
-  - P3.5 报告必须把 **`st_abi_*` / `fault_state_store` / `fpu_state_store` / `shim_bytes` 四个数并列**；
+  - P3.5 报告必须把 **`st_abi` 的 ① `st_abi_store/load` 与 ② `st_abi_arg_store` / `fault_state_store` / `fpu_state_store` / `shim_bytes` 并列**（v14 / N1：`st_abi_*` 通配会把 ② 扫进“gate 的 0”）；
   - **`fault_state_store`**：只在 **fault 冷块**（§3.8 / §6.5）提交，**不是每块 always-on**；
     正常路径 0 store；单独报（默认开、`LIFT_FAULT_STATE=0` 可 A/B），**不进热路径 gate**。
     它只写 8 GPR + eflags + esp + eip（**不写 x87/XMM**：SEH 的 CONTEXT 与 fault 报告不消费它们）。
@@ -1373,7 +1407,7 @@ shim 9、rep 10、host hook 11、instr hook 12），行数不变：
   **这是字节成本，不是 3,566 的“同量”**（M30）：3,572（纯 `%st`）/ 3,580（含 `GuestFPU` 8）是
   **store 次数**，不是字节；今天的 shim 边界只有 1 个 esp store（04 §4.3），新的 2×268 B 是**新成本**。
   **⛔ 不并进 `shim_bytes`**（那是 helper 站点，§8.3）；host 边界用独立的 `host_bytes` 读数（P2b 起实测）。
-  **v13 / A1**：`host_bytes` **只**收这里的整块 268 B 同步；guest call 调用点写 callee `%ins` 的副本（含 9–16 B
+  **v13 / A1（v14 / A1 补“配对调用”）**：`host_bytes` **只**收这里的整块 268 B 同步；直接 / 配对调用点写 callee `%ins` 的副本（含 9–16 B
   临时副本）**记 `st_abi_arg_store`，⛔ 不进 `host_bytes`**（分母 / 单位都不同）。
 - **helper 的 2×268 B 也是一个提交点（v6 / B17 + v7 / B18，写死）**：`@lift_clock_ms_direct` /
   `@lift_peek_direct` 的快路径与 `@shim_stub` 都在 `cpu_` 上执行，**返回前必须把 0..267 写回
@@ -2494,7 +2528,7 @@ host call/ret 已覆盖全部函数；顺序不变）。
 | `@lift_stop(` 的 declare | **0**（改 `@lift_stop_d` / `@guest_exit_u`） | P2b |
 | `call @lift_cc_*` / `tail call` / `call @lift_dyn` | 随 P3 下降；D-ABI 不以 `i32` 为返回 | P2b/P3 |
 | `ret i32` / `ret %GuestRet` | `ret i32` **只**在 4 个 U 函数（10 个 entry）+ `@lift_dyn_u` / `@lift_dyn` / `@lift_enter` 三个 adapter 里（minor 3；v3 的“只在 4 个 U 函数里”漏了 adapter）；**v1 的 specialized body 用 `%g_F_out`**，不是 `ret i32` | P2b/P3 |
-| `%st` ABI store/load（§3.6 的定义） | **v13 / A1：`st_abi` 账本 = ① `st_abi_store/load`（canonical `%st` 分量；下面所有 gate / 3,572 只对它）+ ② `st_abi_arg_store`（guest-call 调用点写 `%ins` 的字段 store，分母 guest call；含 9–16 B 临时副本、sret 返回缓冲写回；⛔ 不进 `host_bytes`）**。① 的读数：**`st_abi_store/load`**：178,501 / 142,948 → **P2b：直接 call/return 站点 = 0**；**P3.5：整棵树热路径 = 0**；分母 = **3,572**（3,566 + direct 6）+ thunk；**3,580** 只在“含 `GuestFPU` 8”时作真边界合计；⛔ 不写“全量 3,566”，⛔ 不把 3,580 叫 `%st` 分母（minor 1） | P2b / P3.5 / 回归 |
+| **`st_abi` 账本**（① `%st` ABI store/load + ② `st_abi_arg_store`；§3.6 的定义） | **v13 / A1（v14 / N1 改行标题、v14 / A1 N4 改口径）：`st_abi` 账本 = ① `st_abi_store/load`（canonical `%st` 分量；下面所有 gate / 3,572 只对它）+ ② `st_abi_arg_store`（直接 call site（callee 已知；含 thunk→specialized 的配对调用）写 `%ins` 的落内存字段 store，分母 = guest 入口数（thunk 路径 = thunk 入口数，含宿主 callback / feeder / winmm / SEH / BAIL）；含 9–16 B 临时副本、参数溢出、sret 返回缓冲写回；≤8 B 聚合拆字段进寄存器 = 0；⛔ 不进 `host_bytes`）**。① 的读数：**`st_abi_store/load`**：178,501 / 142,948 → **P2b：直接 call/return 站点 = 0**；**P3.5：整棵树热路径 = 0**；分母 = **3,572**（3,566 + direct 6）+ thunk；**3,580** 只在“含 `GuestFPU` 8”时作真边界合计；⛔ 不写“全量 3,566”，⛔ 不把 3,580 叫 `%st` 分母（minor 1） | P2b / P3.5 / 回归 |
 | `fault_state_store`（fault 冷块，单独计） | **只在 fault 冷块**（`@guest_exception` / `@guest_exit_u`）；正常路径 0；`LIFT_FAULT_STATE=0` 时 0；只写 GPR+eflags+esp+eip，不写 x87/XMM；**内存 fault（`@guest_fault`）不写**（M41） | P2b / P3.5 |
 | `fpu_state_store`（`GuestFPU` 边界，单独计） | `lift_x87_sem` 的 8 个 store（写 `%GuestFPU` 槽，**不是 `%st`**）；不进 `st_abi`（minor 1） | P3.5 |
 | `shim_bytes`（helper 边界字节） | **按来源、单位 = 同步次数 × 268 B**：③ = `@shim_stub` **2 次单向同步**；direct clock/peek 快路径 = 2 次；**`@lift_rep_bulk` = 2 次/次；`@lift_host_hook` = 2 次/次；`@lift_instr_hook` = 0**（v7 / B18）；①②④⑤ = 0（`lift_shim_import` / `_reg` **不执行 shim**，⛔ 不再写“每个 shim 4×268”）（B17 / minor 7）；P2b 起实测，P5 只降 shim 那一档。**不含 host 边界的同步**（见下一行 `host_bytes`） | P2b / P3.5 |
@@ -2534,7 +2568,7 @@ host call/ret 已覆盖全部函数；顺序不变）。
 | **`host_full_copy`**（v12 / m8） | **整块 268 B 全量 memcpy 的同步次数**（在 `lift_proto_*` 式的整块拷贝处 +1；**按方向分 in/out**）；P2b 的 gate 要求 **正常 dispatch = 0**；配套静态判据：thunk / 派发路径的 objdump 里 **`movl $0x10C` = 0**（P2a 的 wrapper 有 2 条） | P2b |
 | `u_host_miss` | `@u_host` 指针校验失败（响亮停） | P2b/P4 |
 | `fault_state_store` / `fault_precise` | fault 冷块提交次数 / 精确 EA 命中次数（**`@guest_exception` / `@guest_exit_u` 那条**；内存 fault 不计入 `fault_state_store`，M41） | P2b |
-| `st_abi_store` / `st_abi_load` | ABI 物化的 `%st` store/load（**P2b：直接 call/return = 0**；P3.5 gate 的分母 = 3,572）。**v13 / A1 单列 `st_abi_arg_store`** = guest-call 调用点写 callee `%ins` 的字段 store 次数（含 9–16 B 临时副本 / sret 返回缓冲写回；分母 guest call；⛔ 不记 `host_bytes`；P2b 逐函数报） | P2b/P3.5 |
+| `st_abi_store` / `st_abi_load` | ABI 物化的 `%st` store/load（**P2b：直接 call/return = 0**；P3.5 gate 的分母 = 3,572）。**v13 / A1 单列 `st_abi_arg_store`** = 直接 call site（callee 已知；含 thunk→specialized 的配对调用）写 callee `%ins` 的**落内存** store 次数（含 9–16 B 临时副本 / 参数溢出 / sret 返回缓冲写回；**≤8 B 聚合拆字段进寄存器 = 0**；**分母 = guest 入口数**（thunk 路径 = thunk 入口数，含宿主 callback / feeder / winmm / SEH / BAIL）；⛔ 不记 `host_bytes`；P2b 逐函数报；v14 / A1 N4） | P2b/P3.5 |
 | `fpu_state_store` | `lift_x87_sem` 的 `GuestFPU` store（8 个；**不是 `%st`**） | P3.5 |
 | `hot_st` | shim/rep/hook/stop 边界的 `%st` store 次数 | P5 |
 | `seh_enter` / `seh_unhandled` | SEH 进入 / 未处理 | P4 |
@@ -2550,7 +2584,8 @@ host call/ret 已覆盖全部函数；顺序不变）。
 - profile 的键是 **guest EA / `ir_block_id`**（用户裁决 #1）；host PGO/BOLT 只作单端调优。
 - v0/v0b/v1 的成本必须用 P1 / P2a / P2b / P3.5 的 objdump 读数说话；⛔ 不写“可被标量化”。
 - **v11 的分母纪律**：7.4×（IR 字段计数）与 100.7×（native store-等价）是**两个视图**，⛔ 不相加；
-  `st_abi` 分母 = guest call，`host_bytes` 分母 = host dispatch；墙钟只作归因（P2a 的 −0.88% 不可分辨）。
+  `st_abi` ① 的分母 = guest call、②（`st_abi_arg_store`）的分母 = **guest 入口数**（thunk 路径 = thunk 入口数；v14 / A1），
+  `host_bytes` 分母 = host dispatch；墙钟只作归因（P2a 的 −0.88% 不可分辨）。
 
 ### 8.5 Quit gate
 
@@ -2598,7 +2633,7 @@ host call/ret 已覆盖全部函数；顺序不变）。
 | **R19** | **同步 SEH 的宿主栈加深**（B12） | 每个 handler/catch 续延多一层 `@lift_enter`（冷路径）；用户裁决 #3/#4 明示接受 | P4（`LIFT_SEH_TRACE=1`） | Quit 的宿主栈比 v3 深 2–4 层；爆栈按缺陷 |
 | **R20** | **BAIL 逐帧匹配的语义扩展**（B12 / 待点头 2） | 只认本站 `%resume`；递归同址按 **LIFO 最内层先匹配**（不是“至多一帧”）；不命中 = 响亮停 | P3/P4 + 递归同址夹具 | 若出现“该停却续接”，说明某帧的 `%ret_ea` 与 guest 返回地址错配 ⇒ 缺陷；若同一 `%ret_ea` 有两个不同来源的语义歧义 ⇒ 缺陷 |
 | **R21** | **`@seh_pump` / `@callback_pump` 依赖 `@lift_enter`（runtime → 生成物）** | 用**安装的函数指针**（与 `liftDynLookup` 同型），⛔ 不让 runtime 直接引用生成的符号。**v7 / M42**：`@callback_pump` 的 ⑤ 降级也复用**同一个**安装点（⛔ 不为 `@lift_dyn` 加第二个） | P2b 链接期 | 测试 exe 出现 undefined symbol ⇒ 说明漏了函数指针 |
-| **R22** | **v1 的 per-function 签名不可实现**（v11：已提前到 P2b 的关键路径） | 备选 = **v0b thunk 兜底**（正确性不变、成本回到 7.4×）或统一 registers-ABI（§3.6），两者都满足 #6 的“不落 `%st`”（统一 ABI 仍 `%st`-free）；**聚合落点也是风险（v12 / A 拆开）**：**Win64 实参 >8 B 走调用点内存副本 / 返回 >8 B 走 sret**（16 B `%LiftEntry` 已实测 sret），**ARM64 实参/返回 ≤16 B 才走寄存器**⇒ live 集合要按平台阈值拆（§3.6，P2b 逐函数量） | **P2b**（先做 specialized 的可行性读数 + 每个热函数的 **live_in_bytes / live_in_shape / n_scalar_args / live_out_total_bytes / live_out_payload_bytes / sret? / memarg?**）；P3.5 只在 per-function 不可实现时切统一 ABI | thunk 数量 / 代码膨胀失控 ⇒ 切统一 ABI 并报读数；若退回“全部 v0b” ⇒ #6 不能兑现，必须请用户裁决（⛔ 不静默）；若 live 集合超平台阈值且无法拆 ⇒ 按“不是零成本”如实报并落进 `st_abi_arg_store`（调用点分量；⛔ 不记 `host_bytes`），⛔ 不写成寄存器返回 |
+| **R22** | **v1 的 per-function 签名不可实现**（v11：已提前到 P2b 的关键路径） | 备选 = **v0b thunk 兜底**（正确性不变、成本回到 7.4×）或统一 registers-ABI（§3.6），两者都满足 #6 的“不落 `%st`”（统一 ABI 仍 `%st`-free）；**聚合落点也是风险（v12 / A 拆开）**：**Win64 实参 >8 B 走调用点内存副本 / 返回 >8 B 走 sret**（16 B `%LiftEntry` 已实测 sret），**ARM64 实参/返回 ≤16 B 才走寄存器**⇒ live 集合要按平台阈值拆（§3.6，P2b 逐函数量） | **P2b**（先做 specialized 的可行性读数 + 每个热函数的 **live_in_bytes / live_in_shape / n_scalar_args / live_in_st_abi_loads / live_in_st_abi_stores / live_out_total_bytes / live_out_payload_bytes / sret? / memarg?**（v14 / N3：与正文 10 列同步））；P3.5 只在 per-function 不可实现时切统一 ABI | thunk 数量 / 代码膨胀失控 ⇒ 切统一 ABI 并报读数；若退回“全部 v0b” ⇒ #6 不能兑现，必须请用户裁决（⛔ 不静默）；若 live 集合超平台阈值且无法拆 ⇒ 按“不是零成本”如实报并落进 `st_abi_arg_store`（调用点分量，分母 = guest 入口数；⛔ 不记 `host_bytes`），⛔ 不写成寄存器返回 |
 | **R23** | **`0x41389A` 的 ebp/esp 由 `Seh` 状态机负责** | 现状已能走通 Quit（E5 的 `b6fb6d27`）；v5 不改 `seh.cpp` 的寄存器恢复 | P4（`LIFT_SEH_TRACE=1`） | `retn` 弹出错地址 / esp 不对 ⇒ `entry_miss` 或 `stop@` |
 | **R24** | **shim 五分类的 ③/⑤ 走不到**（B15） | ③ 是 `lift_shim_*` 的唯一慢路径；⑤ 是槽原值 / 回退。**P2b** 的 gate 要求两类都有动态命中；走不到 ⇒ 说明真实路径没被覆盖，不是“可省” | **P2b** | `shim_continue` 或 `callback_other` 恒 0；某个 shim 调用被误判成 ④ ⇒ **一次 ⑤ 回退**（v7 / M42，`callback_not_entry` 计数），回退也 miss 才响停 |
 | **R25** | **两条回调机制统一到桩页续延**（B15） | `GuestCallStack` 的续延改成 `lift!__guest_continuation` 内部 shim；`__guest_callback_return` 保持现状；`@callback_pump` 只做“嵌套 lift + 桩分派” | P2b | 回调 `ret` 落到桩 EA 后没人认领 / 多回调枚举停 / `calls_.resume` 返回 false |
@@ -2618,8 +2653,8 @@ host call/ret 已覆盖全部函数；顺序不变）。
 
 - 任意 EA resume；`setjmp` / `longjmp` / `iret` / obfuscation / overlay；
 - **把 v0b 当 P2b 之后的主 ABI**（v11：v0b 只做 BAIL/fallback 的 generic thunk；正常 D→D call/return 走 v1）；
-- **把 7.4× 与 100.7× 相加 / 用 1,072 B 当 `st_abi` 的分子**（v11 / #63 的分母纪律：`st_abi` = store 次数、
-  分母 guest call；`host_bytes` = 字节 / 流量、分母 host dispatch）；
+- **把 7.4× 与 100.7× 相加 / 用 1,072 B 当 `st_abi` 的分子**（v11 / #63 的分母纪律：`st_abi` ① = store 次数、
+  分母 guest call（② 的分母 = guest 入口数，v14 / A1）；`host_bytes` = 字节 / 流量、分母 host dispatch）；
 - **U 侧 `kLiftSeh` 的 `ExceptionContinueExecution`**（没有 U 中段入口；D 侧 fault 站点才承诺，§6.1）；
 - **运行期解析 FuncInfo / TryBlockMap / HandlerType**（`@seh_probe` 只认 `handler == 0x513B90`，§6.4；
   `seh.h:13` 的硬口径不推翻）；
@@ -2978,7 +3013,7 @@ llvm-objdump -d --no-show-raw-insn apps/emulator-lift/out/amayui-core.dll
     token 命中的正常返回、正式 `HostCtx` 命名空间、**`eip` 消费者清单**（`aot_run.cpp:1077` / `aot_winmm.cpp:183/215/226`）。⇒ 这些全部归 **P2b**。
 32. **P2b 的 v1 host 边界读数（新增 gate；v12 / m3 + m8 改口径；v13 / A1 划清边界）**：`host_bytes` 必须同时报
     **正常 dispatch 的整块拷贝次数 = 0** 与 **宿主边界的“同步次数 × 268 B”（按 in/out 分报）**；
-    **⛔ 不含 guest call 调用点写 callee `%ins` 的副本**（v13 / A1：那只记 `st_abi_arg_store`，分母 guest call）；
+    **⛔ 不含直接 / 配对调用点（含 thunk→specialized）写 callee `%ins` 的副本**（v13 / A1：那只记 `st_abi_arg_store`，分母 = guest 入口数；v14 / A1）；
     ⛔ 不写“2×268 B/次”（泵入口只 1 次、一个 loop 轮次才 2 次）。**“次数 = 0”必须有计数器**：
     `host_full_copy`（整块 memcpy 处 +1，按方向分）报 0；配套静态判据：thunk / 派发路径的 objdump 里
     `movl $0x10C` = 0（P2a 的 wrapper 有 2 条）。若正常 dispatch 仍有 268 B 拷贝 ⇒ 说明 canonical 没有持久化
