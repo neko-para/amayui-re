@@ -884,15 +884,30 @@ namespace {
 thread_local ProtoHost g_proto_host{};
 // ★ 观察计数器（原型构建才可能非零；默认构建里 helper 存在但没人调用 ⇒ 恒 0）。
 std::atomic<std::uint64_t> g_proto_dispatches{0};
+// ★ P2b v1：整块 268 B 同步次数（`lift_proto_begin` / `lift_proto_end` 各 +1）；v1 不再调它们 ⇒ 0。
+std::atomic<std::uint64_t> g_proto_full_copies{0};
 }  // namespace
 
 ProtoHost& protoHost() { return g_proto_host; }
 
 ProtoDabiStats protoDabiStats() {
     const std::uint64_t n = g_proto_dispatches.load(std::memory_order_relaxed);
-    return ProtoDabiStats{n, 2u * n, 1072u * n};
+    const std::uint64_t c = g_proto_full_copies.load(std::memory_order_relaxed);
+    return ProtoDabiStats{n, c, kSyncBytes * c};
 }
 
+// ★ P2b v1 的 host 边界入口：**只设 thread-local 的 `cpu` 指针，不做任何整块拷贝**。
+//   旧 ABI wrapper 的 live-in / live-out 字段同步是生成的 IR（按字段、按方向）；
+//   `lift_tick_host(host, n)` 仍然需要 `ProtoHost.cpu`。
+extern "C" void* lift_proto_host(void* cpu_ptr) {
+    assert(cpu_ptr != nullptr);
+    g_proto_host.cpu = static_cast<X86*>(cpu_ptr);
+    g_proto_dispatches.fetch_add(1, std::memory_order_relaxed);
+    return &g_proto_host;
+}
+
+// ★ 下面是 P2a（v0b 形状）的整块同步 helper：v1 的生成物**不再调用**它们；保留是为了让
+//   P2a scaffold 的回退路径 / 旧读数仍可解释。⛔ 不要在新生成物里重新接上（那会覆盖 cpu_ 现场）。
 extern "C" void* lift_proto_begin(void* cpu_ptr) {
     assert(cpu_ptr != nullptr);
     X86& cpu = *static_cast<X86*>(cpu_ptr);
@@ -900,6 +915,7 @@ extern "C" void* lift_proto_begin(void* cpu_ptr) {
     // 0..267 = `%GuestState`（§3.1 第二层断言在下面）；272.. 的 host-only 区**不搬**。
     std::memcpy(&g_proto_host.state, cpu_ptr, kSyncBytes);
     g_proto_dispatches.fetch_add(1, std::memory_order_relaxed);
+    g_proto_full_copies.fetch_add(1, std::memory_order_relaxed);
     return &g_proto_host;
 }
 
@@ -910,6 +926,7 @@ extern "C" void lift_proto_end(void* host) {
     // ★ 显式转 `void*`：`X86` 不是 trivially copyable（含 `std::string`），但 0..267 是
     //   POD 区（§3.1 的布局断言钉住）；⛔ 这不是对整份 `X86` 做 memcpy。
     std::memcpy(static_cast<void*>(h.cpu), &h.state, kSyncBytes);
+    g_proto_full_copies.fetch_add(1, std::memory_order_relaxed);
 }
 
 // ★ D 函数里的 tick：IR 只认 `%host`，⛔ 不把 `X86.insns=1664` 写回 `.ll`（§8.2 的 gate）。

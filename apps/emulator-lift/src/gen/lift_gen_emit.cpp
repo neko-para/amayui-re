@@ -2438,13 +2438,21 @@ private:
     void emitJcc(const Insn& in);
     void emitRet(const Insn& in);
     void emitTrap(const Insn& in, const char* reason);
-    // ---- P2a：单函数 D-ABI 原型 ----
-    //   `emitProtoSupport` = `@lookup_entry` / `@lift_enter`（最小骨架，一个 `.ll` 一份）；
-    //   `emitProtoWrapper` = **同名旧 ABI wrapper**（`LiftFn` 签名不变）；
-    //   `dabiCommitAndReturn` = D 函数出口：10 store（8 GPR + eflags + eip）+ `%GuestRet`。
+    // ---- P2a / P2b：单函数 D-ABI 原型（P2b v1：specialized body + generic thunk）----
+    //   `emitProtoSupport` = 类型 / declare / `@lookup_entry` / `@lift_enter`（一个 `.ll` 一份）；
+    //   `finalizeProtoV1`  = 把后置的 header / live-in prelude 插进 specialized body，再发 thunk / wrapper；
+    //   `emitProtoThunk`   = generic thunk（canonical → `%g_F_in` 装载 + 调 specialized + `%GuestRet`）；
+    //   `emitProtoWrapper` = **同名旧 ABI wrapper**（`LiftFn` 签名不变；host 边界按字段同步）；
+    //   `dabiCommitAndReturn` = specialized body 出口：live-out payload + status/detail（`%g_F_out`）。
     void emitProtoSupport();
+    void finalizeProtoV1();
+    void emitProtoThunk();
     void emitProtoWrapper();
     void dabiCommitAndReturn(const std::string& target);
+    // `%t = getelementptr i8, ptr <base>, i64 <off>`（P2b：字段同步的逐字 GEP；⛔ 不是 typed GEP）。
+    std::string protoGep(const std::string& base, long long off);
+    // live-out 槽（本函数写过的槽），按槽号升序 —— `%g_<F>_out` payload 与 canonical 提交的唯一顺序。
+    std::vector<int> protoLiveOutSlots() const;
     const char* unsupportedReason(const Insn& in) const;
     const GenComponent& comp_;
     const std::set<std::uint32_t>& entries_;
@@ -2480,11 +2488,17 @@ private:
     //   为什么每函数一条就够：`entry` 支配所有 `flushTick()` 站点（`switch` 从 `entry` 出发；
     //   `bad` 只 trap），GEP 又是纯计算 ⇒ 全函数复用一个 SSA 值，而不是每站点一条。
     std::string insns_ptr_;
-    // ---- P2a：单函数 D-ABI 原型 ----
-    //   `dabi_` = 本 component 命中 `--proto-dabi`；入口 9 load（8 GPR + eflags）的值存在这里，
-    //   `emitBlock` 的 `invalidateRegs()` 之后按它 seed（块入口的缓存必须空起步）。
+    // ---- P2a / P2b：单函数 D-ABI 原型（P2b v1）----
+    //   `dabi_` = 本 component 命中 `--proto-dabi`。specialized body **不从 canonical load**：
+    //   块内第一次读某槽 ⇒ 该槽是 live-in（记为 `%g_<F>_in` 的一个字段，由 prelude 的
+    //   `extractvalue` 绑到占位 SSA 名）；块内写某槽 ⇒ 该槽是 live-out（`%g_<F>_out` 的 payload）。
     bool dabi_ = false;
-    std::string dabi_in_[9];
+    std::string v1_in_[9];                              // 槽 → live-in 占位 SSA 名（空 = 尚未被读）
+    bool v1_in_used_[9] = {false, false, false, false, false, false, false, false, false};
+    bool v1_written_[9] = {false, false, false, false, false, false, false, false, false};
+    std::vector<int> v1_in_order_;                      // live-in 字段顺序（首次读的顺序）
+    std::size_t v1_fn_start_ = 0;                       // body_ 里 specialized body 的起点
+    std::size_t v1_prelude_pos_ = 0;                    // body_ 里 `%st` / extractvalue 的插入点
     // ★ S3-a：六个 flags 位的三态槽（下标 = EFLAGS 位位置：0=CF 1=PF 2=AF 3=ZF 4=SF 5=OF）。
     enum class Slot : std::uint8_t { FromBase, Value, Poison };
     Slot slot_[6] = {Slot::FromBase, Slot::FromBase, Slot::FromBase,
@@ -2635,6 +2649,25 @@ std::string FnEmit::loadReg(int index) {
         }
         return reg_cache_[index];  // 块内已有当前值 ⇒ 零 IR
     }
+    // ★ P2b v1：specialized body **禁止**从 canonical load（§3.2 / §3.8 的 B13）。
+    //   块内第一次读某槽 ⇒ 它是 live-in；用占位 SSA 名，header / `extractvalue` 由
+    //   `finalizeProtoV1` 后置插入（此时字段集合已经确定）。
+    if (dabi_) {
+        if (v1_written_[index]) {
+            // 写过之后又被 invalidate 清掉 ⇒ 唯一出路是读 canonical；那是 thunk / 边界，不是
+            // specialized body。⛔ 不许静默发射一条 `%st` load（那会把 v1 退化成 v0b）。
+            fail("proto-dabi v1: specialized body would re-read canonical for a written register");
+            return "%v1_error";
+        }
+        if (!v1_in_used_[index]) {
+            v1_in_used_[index] = true;
+            v1_in_[index] = tmp();
+            v1_in_order_.push_back(index);
+        }
+        reg_cache_[index] = v1_in_[index];
+        reg_dirty_[index] = false;
+        return reg_cache_[index];
+    }
     const std::string g = stGep(index);  // ★ A3：同块同槽只发一条 GEP（原来每次访问都重发）
     std::string v = tmp();
     add(v + " = load i32, ptr " + g + ", align 4");
@@ -2651,6 +2684,8 @@ std::string FnEmit::loadReg(int index) {
 void FnEmit::storeReg(int index, const std::string& v) {
     reg_cache_[index] = v;
     reg_dirty_[index] = true;
+    // ★ P2b v1：块内写过 ⇒ live-out（`%g_<F>_out` 的 payload；顺序在出口按槽号升序取）。
+    if (dabi_) v1_written_[index] = true;
     // ★ A：整写覆盖了 seed 进来的旧值 ⇒ 这个槽不再有"seed 省一条 load"的收益。
     if (index < 8) seeded_ = static_cast<std::uint8_t>(seeded_ & ~(1u << index));
 }
@@ -8539,16 +8574,8 @@ void FnEmit::emitBlock(const GenBlock& block) {
     //   跨块复用一个"只在本块里定义过"的 SSA 值会用到不支配本块的值（非法 IR，且语义错）。
     seeded_ = 0;  // 块入口的作废不是"seed 丢失"（`invalidateRegs` 只在有 pending seed 时记）
     invalidateRegs();
-    // P2a：D-ABI 的入口 9 load（8 GPR + eflags）在 `entry` 里发过（值支配本块），块首把它们放回缓存 ——
-    //   这样"callee 入口从 canonical 重新装载"在 IR 里是**真实存在**的 9 条 load，而不是
-    //   由块内 `loadReg` 惰性补（后者可能只 load 2 条，量不到 9/10）。
-    if (dabi_ && block.ea == comp_.root) {
-        for (int i = 0; i < 9; ++i) {
-            if (dabi_in_[i].empty()) continue;
-            reg_cache_[i] = dabi_in_[i];
-            reg_dirty_[i] = false;
-        }
-    }
+    // ★ P2b v1：specialized body 的 live-in 由 `loadReg` 惰性登记（不在这里预装 9 条 load）。
+    //   原 P2a 的 9 load 是 v0b 形状；v1 只按实际读到的槽建 `%g_<F>_in` 字段。
     // ★ A（`--gpr-ssa`，**只做 load 侧**）：目标 Q 的 **guest 级**前驱恰好一个 P 且
     //   `cacheFree(P→Q)` ⇒ 用 P 的出口快照**恢复 0..7 的干净值**（不碰 flush：store 一条不变）。
     //   slot 8 / `st_gep_` 不跨（上面 `invalidateRegs()` 已清；slot 8 由本块 `need_in` 重新决定）。
@@ -8641,6 +8668,10 @@ void FnEmit::emitBlock(const GenBlock& block) {
         emitPluginInitCall();
         if (failed_) return;
     }
+    // ★ P2b v1：`%st` / live-in 的 `extractvalue` 必须**跟在 block label / phi 之后、
+    //   第一条 guest 指令之前**。这里只记位置；文本在 `finalizeProtoV1` 里插入（live-in 集合
+    //   要到本块发射完才确定）。
+    if (dabi_ && block.ea == comp_.root) v1_prelude_pos_ = body_.size();
     for (std::size_t i = 0; i < block.insns.size(); ++i) {
         const int index = static_cast<int>(i);
         const Insn& in = block.insns[i];
@@ -8742,61 +8773,24 @@ void FnEmit::emitBlock(const GenBlock& block) {
 }
 
 // =====================================================================================
-// P2a：单函数 D-ABI 原型的三个发射件（只在 `--proto-dabi <EA>` 命中的 component 里跑）
+// P2a / P2b：单函数 D-ABI 原型的发射件（只在 `--proto-dabi <EA>` 命中的 component 里跑）
 //
 //   ① `@lookup_entry` / `@lift_enter`：生成的 IR adapter（最小骨架；不是 runtime 符号）；
-//   ② `@lift_cc_<EA>` = **同名的旧 ABI wrapper**（`LiftFn` 签名不变 ⇒ 派发表 / `lift_dyn` /
-//      其它函数的 call 站点**零改动**）；
-//   ③ `@g_<EA>`：真正的 D-ABI 函数（`%host` + canonical + `%GuestRet`）。
+//   ② `@g_<EA>_s(ptr %host, ptr %mem, i32 %ret_ea, %g_<EA>_in %ins)`：v1 specialized body
+//      （live-in 参数 + `%g_<EA>_out` 返回；**不从 canonical load**，正常返回**不写 canonical**）；
+//   ③ `@g_<EA>(ptr %host, ptr %mem, i32 %ret_ea) -> %GuestRet`：generic thunk（canonical → live-in
+//      装载 + 调 specialized + status 0 时 live-out 写回 canonical）；
+//   ④ `@lift_cc_<EA>` = **同名的旧 ABI wrapper**（`LiftFn` 签名不变 ⇒ 派发表 / `lift_dyn` /
+//      其它函数的 call 站点**零改动**）；host 边界只按字段同步，**0 次整块 268 B 拷贝**。
 // =====================================================================================
-void FnEmit::emitProtoWrapper() {
-    const std::uint32_t root = comp_.root;
-    put("define i32 @" + genFunctionName(root) + "(ptr %cpu, ptr %mem, i32 %ea)" +
-        (ir_target_.empty() ? "" : " #0") + " {\n");
-    put("entry:\n");
-    const std::string ea_ok = tmp();
-    add(ea_ok + " = icmp eq i32 %ea, " + i32c(root));
-    add("br i1 " + ea_ok + ", label %pd_go, label %pd_bad");
-    put("pd_bad:\n");
-    add("call void @llvm.trap()");
-    add("unreachable");
-    put("pd_go:\n");
-    const std::string host = tmp();
-    add(host + " = call ptr @lift_proto_begin(ptr %cpu)");
-    const std::string r = tmp();
-    add(r + " = call %GuestRet @lift_enter(ptr " + host + ", ptr %mem, i32 0, i32 %ea)");
-    add("call void @lift_proto_end(ptr " + host + ")");
-    const std::string st = tmp();
-    add(st + " = extractvalue %GuestRet " + r + ", 0");
-    const std::string dt = tmp();
-    add(dt + " = extractvalue %GuestRet " + r + ", 1");
-    const std::string is_bail = tmp();
-    add(is_bail + " = icmp slt i32 " + st + ", 0");
-    add("br i1 " + is_bail + ", label %pd_bail, label %pd_notbail");
-    put("pd_bail:\n");
-    const std::string tgt = tmp();
-    add(tgt + " = and i32 " + st + ", 2147483647");
-    add("ret i32 " + tgt);
-    put("pd_notbail:\n");
-    const std::string is_ok = tmp();
-    add(is_ok + " = icmp eq i32 " + st + ", 0");
-    add("br i1 " + is_ok + ", label %pd_ok, label %pd_halt");
-    put("pd_ok:\n");
-    add("ret i32 " + dt);
-    put("pd_halt:\n");
-    add("ret i32 -2");  // kLiftHalt（status 1 / 其它）
-    put("}\n\n");
-}
-
 void FnEmit::emitProtoSupport() {
     const std::uint32_t root = comp_.root;
     // 类型 / declare 放在**本份 chunk**（module scope，split 的其它 part 一个字节都不变）。
-    //   ⚠ LLVM 允许命名类型与 declare 出现在函数定义之间；本 chunk 在 prologue 之后、wrapper 之前。
+    //   ⚠ LLVM 允许命名类型与 declare 出现在函数定义之间；本 chunk 在 prologue 之后、body 之前。
     put("%GuestRet = type { i32, i32 }\n");
     put("%LiftEntry = type { i32, ptr }\n");
     put("declare void @lift_tick_host(ptr, i32)\n");
-    put("declare ptr @lift_proto_begin(ptr)\n");
-    put("declare void @lift_proto_end(ptr)\n");
+    put("declare ptr @lift_proto_host(ptr)\n");
     put("declare %GuestRet @lift_entry_miss(ptr, i32, i32)\n\n");
     // `{kind, fn}`：只有本原型的这一个 entry；miss = {-1, null}。
     put("define %LiftEntry @lookup_entry(i32 %ea) {\n");
@@ -8835,32 +8829,238 @@ void FnEmit::emitProtoSupport() {
     put("}\n\n");
 }
 
+std::string FnEmit::protoGep(const std::string& base, long long off) {
+    const std::string g = tmp();
+    add(g + " = getelementptr i8, ptr " + base + ", i64 " + std::to_string(off));
+    return g;
+}
+
+std::vector<int> FnEmit::protoLiveOutSlots() const {
+    std::vector<int> outs;
+    for (int i = 0; i < 9; ++i)
+        if (v1_written_[i]) outs.push_back(i);
+    return outs;
+}
+
 void FnEmit::dabiCommitAndReturn(const std::string& target) {
-    // 返回点全量提交（v0b）：8 GPR（含 ESP）+ eflags + eip = 10 个 4 B 字。
-    //   ⛔ 不走 `flushRegs()`：它只写 dirty 槽，且 eip（+36）根本不在 `%st` 的 9 槽里。
-    for (int i = 0; i < 9; ++i) {
-        const std::string v = loadReg(i);
-        add("store i32 " + v + ", ptr " + stGep(i) + ", align 4");
-        ++st_store_lines_;
-        ++stats_->proto_dabi_wrapper_stores;
-    }
-    const std::string eip_g = tmp();
-    add(eip_g + " = getelementptr i8, ptr %st, i64 36");
-    add("store i32 " + target + ", ptr " + eip_g + ", align 4");
-    ++stats_->proto_dabi_wrapper_stores;
-    // D-ABI 的 ret 令牌判断：`target == %ret_ea` ⇒ status 0；否则 BAIL|target。
-    //   本原型的 wrapper 传 `ret_ea = 0`（旧派发器没有 resume token），所以实际总是走 BAIL，
-    //   由 wrapper 再翻回旧 i32。见 `.tmp/radical-aot/p2a-plan.md` §3。
+    // ★ P2b v1 specialized body 的返回点（设计 v14 §4.4(b)）：
+    //   ① status/detail = { target == %ret_ea ? 0 : BAIL|target, 0 }；
+    //   ② live-out payload（本函数写过的槽，按槽号升序）装进 `%g_<F>_out`；
+    //   ③ status == 0 ⇒ **不写 canonical**，直接 ret；status != 0（BAIL / 停机 / 异常）⇒
+    //      先提交 live-out + eip 到 canonical（未触碰的字段在边界上已经是当前值，见 §3.8），再 ret。
+    //   ⛔ 不走 `flushRegs()`：它只写 dirty 槽，且 eip（+36）不在 `%st` 的 9 槽里。
     const std::string ok = tmp();
     add(ok + " = icmp eq i32 " + target + ", %ret_ea");
     const std::string bail = tmp();
     add(bail + " = or i32 " + target + ", -2147483648");
     const std::string st = tmp();
     add(st + " = select i1 " + ok + ", i32 0, i32 " + bail);
-    // ⛔ 不能写 `ret %GuestRet { i32 %tN, i32 0 }`：聚合字面量里不许出现函数内 SSA 名。
+    const std::string nz = tmp();
+    add(nz + " = icmp ne i32 " + st + ", 0");
+    add("br i1 " + nz + ", label %pd_v1_commit, label %pd_v1_out");
+    put("pd_v1_commit:\n");
+    // live-out 槽（按槽号升序）：值在 `reg_cache_` 里（本块写过）；⛔ 不再从 canonical load。
+    const std::vector<int> outs = protoLiveOutSlots();
+    for (const int i : outs) {
+        add("store i32 " + reg_cache_[i] + ", ptr " + stGep(i) + ", align 4");
+        ++st_store_lines_;
+        ++stats_->proto_dabi_wrapper_stores;
+    }
+    const std::string eip_g = protoGep("%st", 36);
+    add("store i32 " + target + ", ptr " + eip_g + ", align 4");
+    ++stats_->proto_dabi_wrapper_stores;
+    add("br label %pd_v1_out");
+    put("pd_v1_out:\n");
+    // `%g_<F>_out = { status, detail, <live-out payload…> }`。⛔ 聚合字面量里不许出现 SSA 名 ⇒ 逐字段 insertvalue。
+    const std::string o0 = tmp();
+    add(o0 + " = insertvalue %g_" + hexEa(comp_.root) + "_out zeroinitializer, i32 " + st + ", 0");
+    const std::string o1 = tmp();
+    add(o1 + " = insertvalue %g_" + hexEa(comp_.root) + "_out " + o0 + ", i32 0, 1");
+    std::string cur = o1;
+    for (std::size_t k = 0; k < outs.size(); ++k) {
+        const std::string n = tmp();
+        add(n + " = insertvalue %g_" + hexEa(comp_.root) + "_out " + cur + ", i32 " +
+            reg_cache_[outs[k]] + ", " + std::to_string(2 + k));
+        cur = n;
+    }
+    add("ret %g_" + hexEa(comp_.root) + "_out " + cur);
+}
+
+void FnEmit::emitProtoThunk() {
+    // ★ P2b generic thunk（v0b 形状；设计 v14 §3.2 / §3.6）：表项 / 间接 / host 边界 / BAIL 走它。
+    //   只做 **canonical → live-in 装载** + **live-out → canonical 写回**（status 0 分支）+ 调 specialized；
+    //   ⛔ 不做整块 268 B 拷贝。
+    const std::uint32_t root = comp_.root;
+    put("define %GuestRet @g_" + hexEa(root) + "(ptr %host, ptr %mem, i32 %ret_ea)" +
+        (ir_target_.empty() ? "" : " #0") + " {\n");
+    put("entry:\n");
+    invalidateRegs();  // 新函数：清掉 specialized body 的块内缓存 / GEP（SSA 值不跨函数）
+    const std::string stg = tmp();
+    add(stg + " = getelementptr i8, ptr %host, i64 0");
+    // live-in 字段装载（顺序 = `%g_<F>_in` 的字段顺序）。
+    std::vector<std::string> vals;
+    for (std::size_t k = 0; k < v1_in_order_.size(); ++k) {
+        const int slot = v1_in_order_[k];
+        const std::string g = tmp();
+        add(g + " = getelementptr i8, ptr " + stg + ", i64 " + std::to_string(4 * slot));
+        const std::string v = tmp();
+        add(v + " = load i32, ptr " + g + ", align 4");
+        vals.push_back(v);
+        ++stats_->proto_dabi_wrapper_loads;
+    }
+    std::string ins = "zeroinitializer";
+    if (!vals.empty()) {
+        std::string cur = "zeroinitializer";
+        for (std::size_t k = 0; k < vals.size(); ++k) {
+            const std::string n = tmp();
+            add(n + " = insertvalue %g_" + hexEa(root) + "_in " + cur + ", i32 " + vals[k] +
+                ", " + std::to_string(k));
+            cur = n;
+        }
+        ins = cur;
+    }
+    const std::string r = tmp();
+    add(r + " = call %g_" + hexEa(root) + "_out @g_" + hexEa(root) + "_s(ptr %host, ptr %mem, i32 %ret_ea, %g_" +
+        hexEa(root) + "_in " + ins + ")");
+    const std::string st = tmp();
+    add(st + " = extractvalue %g_" + hexEa(root) + "_out " + r + ", 0");
+    const std::string dt = tmp();
+    add(dt + " = extractvalue %g_" + hexEa(root) + "_out " + r + ", 1");
+    const std::string nz = tmp();
+    add(nz + " = icmp ne i32 " + st + ", 0");
+    add("br i1 " + nz + ", label %th_ret, label %th_live");
+    put("th_live:\n");
+    // status == 0：BAIL 之外的正常返回。thunk 的职责是把 live-out 写回 canonical（§3.8 host 边界的
+    // "状态有效"承诺）；status != 0 时 specialized body 已经在出口提交过（不重复写）。
+    const std::vector<int> outs = protoLiveOutSlots();
+    for (std::size_t k = 0; k < outs.size(); ++k) {
+        const std::string v = tmp();
+        add(v + " = extractvalue %g_" + hexEa(root) + "_out " + r + ", " + std::to_string(2 + k));
+        const std::string g = tmp();
+        add(g + " = getelementptr i8, ptr " + stg + ", i64 " + std::to_string(4 * outs[k]));
+        add("store i32 " + v + ", ptr " + g + ", align 4");
+        ++stats_->proto_dabi_wrapper_stores;
+    }
+    add("br label %th_ret");
+    put("th_ret:\n");
     const std::string rv = tmp();
     add(rv + " = insertvalue %GuestRet zeroinitializer, i32 " + st + ", 0");
-    add("ret %GuestRet " + rv);
+    const std::string rv2 = tmp();
+    add(rv2 + " = insertvalue %GuestRet " + rv + ", i32 " + dt + ", 1");
+    add("ret %GuestRet " + rv2);
+    put("}\n\n");
+}
+
+void FnEmit::emitProtoWrapper() {
+    const std::uint32_t root = comp_.root;
+    // ★ P2b v1：旧 ABI wrapper（`LiftFn` 签名不变）仍是 **host 边界**。它不再做 2×268 B 的整块
+    //   `cpu ↔ canonical`，只按字段同步：
+    //     · 入口：`%g_<F>_in` 的字段 `cpu → canonical`（thunk 从 canonical 装载 live-in）；
+    //     · 出口：live-out 字段（+ BAIL 的 eip）`canonical → cpu`（下一跳的旧函数 / 宿主读 `cpu_`）。
+    //   ⛔ 正常 dispatch **0 次整块拷贝**；host_bytes 的整块同步留给 §3.8 的真宿主边界。
+    put("define i32 @" + genFunctionName(root) + "(ptr %cpu, ptr %mem, i32 %ea)" +
+        (ir_target_.empty() ? "" : " #0") + " {\n");
+    put("entry:\n");
+    invalidateRegs();  // 新函数：清掉上一个函数的块内缓存 / GEP
+    const std::string ea_ok = tmp();
+    add(ea_ok + " = icmp eq i32 %ea, " + i32c(root));
+    add("br i1 " + ea_ok + ", label %pd_go, label %pd_bad");
+    put("pd_bad:\n");
+    add("call void @llvm.trap()");
+    add("unreachable");
+    put("pd_go:\n");
+    const std::string host = tmp();
+    add(host + " = call ptr @lift_proto_host(ptr %cpu)");
+    // 入口字段同步：live-in（thunk 从 canonical 装载它）。
+    for (const int slot : v1_in_order_) {
+        const std::string gc = protoGep("%cpu", 4 * slot);
+        const std::string v = tmp();
+        add(v + " = load i32, ptr " + gc + ", align 4");
+        const std::string gh = protoGep(host, 4 * slot);
+        add("store i32 " + v + ", ptr " + gh + ", align 4");
+    }
+    const std::string r = tmp();
+    add(r + " = call %GuestRet @lift_enter(ptr " + host + ", ptr %mem, i32 0, i32 %ea)");
+    const std::string st = tmp();
+    add(st + " = extractvalue %GuestRet " + r + ", 0");
+    const std::string dt = tmp();
+    add(dt + " = extractvalue %GuestRet " + r + ", 1");
+    const std::string is_bail = tmp();
+    add(is_bail + " = icmp slt i32 " + st + ", 0");
+    add("br i1 " + is_bail + ", label %pd_bail, label %pd_notbail");
+    put("pd_bail:\n");
+    // BAIL：canonical 的 live-out + eip 已是最终现场（specialized body 的出口提交）⇒ 同步回 `cpu_`。
+    for (const int slot : protoLiveOutSlots()) {
+        const std::string gh = protoGep(host, 4 * slot);
+        const std::string v = tmp();
+        add(v + " = load i32, ptr " + gh + ", align 4");
+        const std::string gc = protoGep("%cpu", 4 * slot);
+        add("store i32 " + v + ", ptr " + gc + ", align 4");
+    }
+    {
+        const std::string gh = protoGep(host, 36);
+        const std::string v = tmp();
+        add(v + " = load i32, ptr " + gh + ", align 4");
+        const std::string gc = protoGep("%cpu", 36);
+        add("store i32 " + v + ", ptr " + gc + ", align 4");
+    }
+    const std::string tgt = tmp();
+    add(tgt + " = and i32 " + st + ", 2147483647");
+    add("ret i32 " + tgt);
+    put("pd_notbail:\n");
+    const std::string is_ok = tmp();
+    add(is_ok + " = icmp eq i32 " + st + ", 0");
+    add("br i1 " + is_ok + ", label %pd_ok, label %pd_halt");
+    put("pd_ok:\n");
+    // status 0：thunk 已把 live-out 写回 canonical（见 `emitProtoThunk`），这里同步回 `cpu_`。
+    for (const int slot : protoLiveOutSlots()) {
+        const std::string gh = protoGep(host, 4 * slot);
+        const std::string v = tmp();
+        add(v + " = load i32, ptr " + gh + ", align 4");
+        const std::string gc = protoGep("%cpu", 4 * slot);
+        add("store i32 " + v + ", ptr " + gc + ", align 4");
+    }
+    add("ret i32 " + dt);
+    put("pd_halt:\n");
+    add("ret i32 -2");  // kLiftHalt（status 1 / 其它）
+    put("}\n\n");
+}
+
+void FnEmit::finalizeProtoV1() {
+    // ① 后置插入 header（`%g_<F>_in` / `%g_<F>_out` + specialized define）：live-in / live-out 集合
+    //    只有 body 发射完才知道（由 `loadReg` / `storeReg` 登记）。
+    // ② 在 block label / phi 之后插入 `%st` + live-in 的 `extractvalue`（占位 SSA 名的定义）。
+    const std::uint32_t root = comp_.root;
+    const std::string hx = hexEa(root);
+    const std::vector<int> outs = protoLiveOutSlots();
+    std::string h;
+    if (v1_in_order_.empty()) {
+        h += "%g_" + hx + "_in = type { }\n";
+    } else {
+        h += "%g_" + hx + "_in = type { ";
+        for (std::size_t k = 0; k < v1_in_order_.size(); ++k) h += (k == 0 ? "i32" : ", i32");
+        h += " }\n";
+    }
+    h += "%g_" + hx + "_out = type { i32, i32";
+    for (std::size_t k = 0; k < outs.size(); ++k) h += ", i32";
+    h += " }\n";
+    h += "define %g_" + hx + "_out @g_" + hx + "_s(ptr %host, ptr %mem, i32 %ret_ea, %g_" + hx +
+         "_in %ins)" + (ir_target_.empty() ? "" : " #0") + " {\n";
+    body_.insert(v1_fn_start_, h);
+    v1_prelude_pos_ += h.size();
+    std::string pre;
+    pre += "  %st = getelementptr i8, ptr %host, i64 0\n";
+    for (std::size_t k = 0; k < v1_in_order_.size(); ++k) {
+        pre += "  " + v1_in_[v1_in_order_[k]] + " = extractvalue %g_" + hx + "_in %ins, " +
+               std::to_string(k) + "\n";
+    }
+    body_.insert(v1_prelude_pos_, pre);
+    // ③ thunk / wrapper（两者都依赖 live-in / live-out 集合）。
+    emitProtoThunk();
+    emitProtoWrapper();
+    // ④ 一次性头行（读数；⛔ 不是 gate）。
+    put("; P2b v1 proto-dabi: root=" + hx + " live-in=" + std::to_string(v1_in_order_.size()) +
+        " live-out=" + std::to_string(outs.size()) + " full-host-copies=0\n\n");
 }
 
 // =====================================================================================
@@ -8919,6 +9119,13 @@ std::string FnEmit::run() {
     if (dabi_) {
         // ---- P2a：单函数 D-ABI 原型（只允许"一个 entry / 一个块 / 以 ret 收尾"）----
         //   ⛔ 放宽这条 = 需要 D↔old 桥 / shim 同步 / SEH，那是全量 P2，不是本原型。
+        // ★ P2b v1 的 header / live-in prelude 是**后置插入**的（集合在发射完才知道）。
+        //   `--gpr-live-flush` 维护的 `off_body_` 是 body_ 的另一份带被跳过 store 的文本，插入会错位
+        //   ⇒ 这条组合显式拒绝（默认 OFF，原型 route 也不用）。
+        if (track_off_body_) {
+            fail("proto-dabi: --gpr-live-flush is not supported with the v1 specialized body");
+            return body_;
+        }
         if (entries.size() != 1 || entries[0] != comp_.root) {
             fail("proto-dabi: component must have exactly one entry (the root)");
             return body_;
@@ -8968,23 +9175,13 @@ std::string FnEmit::run() {
                 }
             }
         }
-        // ★ 先发 support（类型 / declare / `@lookup_entry` / `@lift_enter`），再发 wrapper：
+        // ★ 先发 support（类型 / declare / `@lookup_entry` / `@lift_enter`）：
         //   LLVM 的命名类型必须先定义再使用（`extractvalue %GuestRet` 在 opaque 类型上非法）。
+        // ★ P2b v1：specialized body 的 live-in / live-out 集合要到 body 发射完才知道 ⇒ header /
+        //   `%g_<F>_in` / `%g_<F>_out` / `%st` / extractvalue 由 `finalizeProtoV1` 后置插入；
+        //   这里只记 body 起点，**不发 P2a 的 9 条入口 load**（那是 v0b 形状）。
         emitProtoSupport();
-        emitProtoWrapper();
-        put("define %GuestRet @g_" + hexEa(comp_.root) + "(ptr %host, ptr %mem, i32 %ret_ea) {\n");
-        put("entry:\n");
-        put("  %st = getelementptr i8, ptr %host, i64 0\n");
-        // 入口 9 load（8 GPR + eflags）：D-ABI 的"callee 入口从 canonical 重载"。
-        //   eip（+36）不是 callee 的输入，只在出口提交；`ret_ea` 不参与装载。
-        for (int i = 0; i < 9; ++i) {
-            const std::string g = stGep(i);
-            const std::string v = tmp();
-            add(v + " = load i32, ptr " + g + ", align 4");
-            dabi_in_[i] = v;
-            ++stats_->proto_dabi_wrapper_loads;
-        }
-        put("  br label %bb_" + hexEa(comp_.root) + "\n");
+        v1_fn_start_ = body_.size();
     } else {
         put("define i32 @" + genFunctionName(comp_.root) + "(ptr %cpu, ptr %mem, i32 %ea)" +
             (ir_target_.empty() ? "" : " #0") + " {\n");
@@ -9039,11 +9236,8 @@ std::string FnEmit::run() {
             fail("proto-dabi: unexpected exit / halt site after block emission");
             return body_;
         }
-        put("}\n");
-        // 一次性头行（module scope 注释；出入口条数此时已经累计完）。
-        put("; P2a proto-dabi: root=" + hexEa(comp_.root) + " D-ABI entry-loads=" +
-            std::to_string(stats_->proto_dabi_wrapper_loads) + " exit-stores=" +
-            std::to_string(stats_->proto_dabi_wrapper_stores) + "\n\n");
+        put("}\n");  // specialized body 的收尾（header 在 finalizeProtoV1 里后置插入）
+        finalizeProtoV1();
         return body_;
     }
     for (std::uint32_t ea : exit_ea_) {

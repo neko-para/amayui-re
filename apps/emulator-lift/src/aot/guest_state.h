@@ -91,10 +91,14 @@ struct ProtoHost {
 static_assert(offsetof(ProtoHost, state) == 0, "ProtoHost.state 必须在 +0");
 
 // 一次性读数（`run_app.cpp` 收口打一行；⛔ 不进判据）。
+//   ★ P2b v1：`copies` = **整块 268 B 同步的次数**（每次 `lift_proto_begin` / `lift_proto_end` 各 +1）；
+//     v1 的正常 dispatch 不再调用这两个 helper ⇒ `copies` / `bytes` 应为 0。
+//     字段级 live-in / live-out 同步是生成的 IR（static 计数在报告里），**不并入** `bytes`
+//     （单位不同，§3.6 的分母纪律）。
 struct ProtoDabiStats {
     std::uint64_t dispatches;
-    std::uint64_t copies;  // = 2 × dispatches（两次 268 B）
-    std::uint64_t bytes;   // = 1072 × dispatches（536 读 + 536 写）
+    std::uint64_t copies;  // 268 B memcpy 次数（v1 = 0）
+    std::uint64_t bytes;   // = 268 × copies（v1 = 0）
 };
 
 // `lift_abi.cpp` 里的 thread-local 实例 / 计数器。

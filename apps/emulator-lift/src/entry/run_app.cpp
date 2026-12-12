@@ -2375,13 +2375,14 @@ int runApp(int argc, char** argv, const AppOptions& options) {
         std::fflush(stdout);
     }
     host.printRunSummary(r, stdout, readout_detail);
-    // ★ P2a 原型的**一次性**读数（只在真的切过函数时出现；默认构建恒 0 ⇒ 一行都不打）。
-    //   `bytes` = 1,072 × dispatches（两次 268 B 拷贝）；⛔ 不进任何判据。
+    // ★ P2a / P2b 原型的**一次性**读数（只在真的切过函数时出现；默认构建恒 0 ⇒ 一行都不打）。
+    //   P2b v1：`copies` / `bytes` = 整块 268 B 同步次数 / 字节（正常 dispatch 应为 0）；
+    //   live-in / live-out 的字段同步是生成 IR 的 static 计数，⛔ 不并入 `bytes`（分母不同）。
     if (readout_detail) {
         const lift::proto::ProtoDabiStats ps = lift::proto::protoDabiStats();
         if (ps.dispatches != 0) {
-            std::printf("proto-dabi: dispatches=%llu copies=%llu bytes=%llu"
-                        "（每 dispatch 2×268 B；P2a 单函数原型）\n",
+            std::printf("proto-dabi: dispatches=%llu full-copies=%llu full-bytes=%llu"
+                        "（P2b v1：正常 dispatch 0 次整块 268 B；字段同步见报告）\n",
                         static_cast<unsigned long long>(ps.dispatches),
                         static_cast<unsigned long long>(ps.copies),
                         static_cast<unsigned long long>(ps.bytes));

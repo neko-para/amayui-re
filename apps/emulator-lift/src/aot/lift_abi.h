@@ -410,12 +410,13 @@ namespace lift {
 //     ⛔ 不是产品路径。
 using LiftFn = std::uint32_t (*)(void* cpu, std::uint8_t* mem, std::uint32_t ea);
 
-// ★ P2a 原型（单函数 D-ABI）的 host 边界 helper —— 只有 `--proto-dabi` 的生成物会调：
-//   `@lift_cc_42C74E` 的旧 ABI wrapper 在每次 dispatch 时 `cpu → canonical` /
-//   `canonical → cpu`（各 268 B），`@g_42C74E` 里的 tick 走 `@lift_tick_host`。
+// ★ P2a / P2b 原型（单函数 D-ABI）的 host 边界 helper —— 只有 `--proto-dabi` 的生成物会调：
+//   P2b v1 的 wrapper 用 `@lift_proto_host`（只设 thread-local `ProtoHost.cpu`，**0 次整块拷贝**）；
+//   `@lift_proto_begin` / `@lift_proto_end` 是 P2a（v0b）的 268 B 双向同步，v1 生成物**不再调用**。
 //   ⛔ 这不是生产 ABI：正式 P2 的 `@lift_enter` / `@lift_tick` / `HostCtx` 见设计 §3.7。
-extern "C" void* lift_proto_begin(void* cpu);                       // 返回 `proto::ProtoHost*`
-extern "C" void lift_proto_end(void* host);                         // canonical → cpu_（268 B）
+extern "C" void* lift_proto_host(void* cpu);                        // 设 `ProtoHost.cpu`（无拷贝）
+extern "C" void* lift_proto_begin(void* cpu);                       // P2a：返回 `proto::ProtoHost*`（268 B in）
+extern "C" void lift_proto_end(void* host);                         // P2a：canonical → cpu_（268 B out）
 extern "C" void lift_tick_host(void* host, std::uint32_t n);        // 只 `cpu->insns += n`
 extern "C" proto::GuestRet lift_entry_miss(void* host, std::uint32_t target, std::uint32_t kind);
 
