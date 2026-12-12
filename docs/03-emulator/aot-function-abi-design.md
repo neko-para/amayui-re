@@ -1,67 +1,163 @@
-# AOT 函数级真翻译：target-independent guest ABI（设计契约 v3）
+# AOT 函数级真翻译：target-independent guest ABI（设计契约 v7）
 
 > **这是什么**：实施契约（目标 ABI / entry 退役 / 前置 / 验收 / 未做），给实现者与后来者。
-> **v3 与 v2 的关系**：v2 = 已入库的 `docs/03-emulator/aot-function-abi-design.md`（commit `d8ce5e27`，664 行）；
-> v3 按独立复审 `.tmp/radical-aot/09-design-review-v2.md` 的 **3 blocker（B8/B9/B10）+ 9 major（M13–M21）**
-> 逐条修订；每条“复审条目 → 处置 → 证据”见 `.tmp/radical-aot/10-design-v3-changes.md`。
-> **状态**：v3 设计契约（2026-12-13）· **未实现** · 已入库；本轮修订只读（未构建 / 未跑游戏）。
-> **口径**：win32 / x64 / RelWithDebInfo / `split8-O2-lto-abi`；`out/aot/` 2026-12-13；HEAD `3beca5f6`。
+> **v7 与 v6 的关系**：v6 = `.tmp/radical-aot/16-design-v6.md`（1,888 行，2026-12-13）；
+> v7 按独立复审 `.tmp/radical-aot/17-design-review-v6.md` 的 **1 blocker（B18）+ M42 / M43 +
+> 5 条 minor** 做**定点补丁**；每条“复审条目 → 处置 → 证据”见
+> `.tmp/radical-aot/18-design-v7-changes.md`。v6 的结构与编号保留（只改必要小节）。
+> v6 与 v5 的关系（历史）：v5 = `14-design-v5.md`（1,711 行）；v6 按 `15-design-review-v5.md` 的
+> B16/B17 + M39–M41 + 8 条 minor 打补丁，处置在 `16-design-v6-changes.md`。
+> v5 与 v4 的关系（历史）：v4 = `12-design-v4.md`（1,415 行）；v5 按 `13-design-review-v4.md` 的
+> B13/B14/B15 + M27–M38 + 两个待点头项 打补丁，处置在 `14-design-v5-changes.md`。
+> **状态**：v7 设计契约（2026-12-13）· **未实现** · 已入库；本轮修订只读（未构建 / 未跑游戏）。
+> **口径**：win32 / x64 / RelWithDebInfo / `split8-O2-lto-abi`；`out/aot/` 2026-12-13；HEAD `353c5f74`。
+> ★ **行号口径（v7 补）**：本文所有 `lift_gen_emit.cpp:<N>` 都是 **HEAD `353c5f74` 的行号**。
+> 本树工作区当时有未提交改动（`lift_gen_emit.cpp` **+42 行**，插在 `:4955` 之后的 `emitTerminator`
+> 里）⇒ 直接读工作区文件时，`:4955` 之后的行号 = 本文行号 **+42**（例：本文的 `:8627`
+> 在工作区是 `:8669`）。引用前先 `git show HEAD:<file>` 对齐，⛔ 不要用工作区行号改本文数字。
 > 证据 = `.tmp/radical-aot/04-lift-conflation.md` / `05-entry-return.md` / `06-crash-history.md` /
-> `07-design-review.md` / `09-design-review-v2.md`，以及本轮只读复算（`%cpu` 偏移普查、`.lst` 计数、`lift_table.inc` 计数）。
+> `07-design-review.md` / `09-design-review-v2.md` / `11-design-review-v3.md` / `13-design-review-v4.md` /
+> `15-design-review-v5.md` / `17-design-review-v6.md`，以及本轮只读复算（`%cpu` 偏移普查、`.lst` 计数、
+> `lift_table.inc` 计数、`0x4BB517` 调用点、`stru_5447B4` 的 FuncInfo 展开、E5 注册节点形状、
+> clang 的 `%LiftEntry` ABI probe、`lift_abi.cpp` 的 helper 出口 / `guest_call.h` 的访问器面、
+> **v7：`@lift_rep_bulk` / `@lift_host_hook` / `@lift_instr_hook` 的 `cpu_` 写面与 `invalidateRegs()`
+> 位置（§11 的 v7 命令）**）。
 > **读数纪律**：§2 / §5 的数字是**读数**，不是断言；换 HEAD / 换生成物后先重跑 §11 的命令再改数字。
-> **v3 的一句话**：同一个翻译器发**同一份不含宿主布局**的 LLVM IR；D-ABI 与 U-ABI 都只认
-> `%GuestState`（272 B 固定布局）+ `%mem` + 不透明 `%host`；`%cpu` / `X86` 偏移 / `kStringAbiSkew`
+> **v7 的一句话**：同一个翻译器发**同一份不含宿主布局**的 LLVM IR；D-ABI 与 U-ABI 都只认
+> **一份 canonical `%GuestState`**（272 B 固定布局）+ `%mem` + 不透明 `%host`；**D-ABI 没有状态参数**
+> （既不 byval 也不传指针），状态只经 canonical 与 §3.8 的**完整提交点表（12 行）**（call / 跨函数 jmp /
+> 间接 jmp / U call / fault / 返回 / host 边界 / **shim helper 边界 / rep 边界 / host hook 边界 /
+> instr hook 边界（只读）**）流动；callee **只从 canonical 读**；SEH 在**调用点同步泵**
+> （`@seh_pump`，每次 step 前后 `cpu_ ↔ canonical` 同步），catch 续沿用 **BAIL 逐帧匹配 `%ret_ea`**
+> （**LIFO 最内层先匹配**）回到正确的宿主帧；shim 返回值按**五类**分派（含桩 EA / 两条回调机制，
+> **④ 的入口不匹配降级成 ⑤ 的一次派发**，v7 / M42），
+> **任何在 `cpu_` 上执行叶子 / shim / `rep` / hook 的 helper 都必须在执行前 `canonical → cpu_`、
+> 返回前 `cpu_ → canonical`**（v6 / B17 + **v7 / B18**：否则回 resume / 合并块重载的是旧 EAX/ESP/ECX/ESI/EDI）；
+> `@lift_instr_hook` 是**只读 guest GPR** 的唯一例外（v7 / B18，写死为契约）；fault 现场在**fault 冷块**精确提交（不是每块影子），
+> **内存 fault 只有“最近一次提交 + side table”**（v6 / M41）；`%cpu` / `X86` 偏移 / `kStringAbiSkew`
 > 一个都不进 lifted IR，宿主适配只在 runtime adapter。
 
-## 0. 用户裁决（v1/v2 原样保留，⛔ 不重新裁决）
+## 0. 用户裁决（v1/v2/v3 原样保留，⛔ 不重新裁决）
 
 1. **不为 x86 / ARM 各写一套实现**：同一个翻译器 → 同一份 **target-independent LLVM IR** → x86-64 / ARM64 两个后端；
    profile 用 guest/IR 级计数（`guest_ea` / `ir_block_id`），host PGO/BOLT 只作单端调优。
-   **v3 含义**：IR 里不得出现宿主 `X86` 偏移、`sizeof(std::string)` skew、`long double` / `x86_fp80`、
+   **v5 含义**：IR 里不得出现宿主 `X86` 偏移、`sizeof(std::string)` skew、`long double` / `x86_fp80`、
    `%cpu` 指针；guest 状态只经 `%GuestState` 的**类型化** GEP 或 §3.5 的 helper ABI。
 2. **可以完全不支持任意 EA 的 resume**：正常业务是 call/return；`setjmp` / `longjmp` / `iret` /
-   obfuscation / overlay 即使 crash 也可接受。**v3 含义**：入口表不承诺任意中段 EA；
+   obfuscation / overlay 即使 crash 也可接受。**v5 含义**：入口表不承诺任意中段 EA；
    进入未承诺 EA ⇒ `entry_miss` **响亮停**（§4.2 / §5.3）；BAIL 只做一次显式派发，不插回本地 CFG。
+   **v4/v5 新增含义**：BAIL 的 EA 若**恰好等于某个活着的宿主帧的 `%ret_ea`**，该帧本地续接（这是 SEH 的唯一续延机制，
+   §4.4）；**同类 `%ret_ea` 可因递归同时活着多帧 ⇒ 按 LIFO 最内层先匹配**（§4.4）；除此之外 BAIL 仍然是
+   “上抛 + 一次派发”，不命中仍响亮停。
 3. **SEH 保留为 Quit 正确性路径**：Quit / ESC / 关窗必须正确；SEH 走冷路径、性能不重要；
-   只保留 E5 的 2 个 **特殊入口**（`0x513B90` / `0x41389A`）。**v3 含义**：保留现有 `seh.cpp` 状态机、
-   **不用 LLVM landingpad**；2 个根 + 6 个 U-ABI 内部 entry（这 6 个是分量内部 call resume/jz case，
-   **不是新增特殊入口**，见 §5.2）；`kSehDispatchEa` **必须保留**（§5.6 / §6）。
+   只保留 E5 的 2 个 **特殊入口**（`0x513B90` / `0x41389A`）。**v5 含义**：保留现有 `seh.cpp` 状态机、
+   **不用 LLVM landingpad**；2 个根 + 6 个 U-ABI 内部 entry（§5.2）；`kSehDispatchEa` **必须保留**（§5.6 / §6）；
+   **v4 新增**：SEH 在 D 调用点**同步泵**（`@seh_pump`），不再把 `status=3` 沿 `ret` 逐层上抛后由宿主兜底（B12）；
+   **v5 补**：泵在**每次 `step` 之后、每次嵌套 `@lift_enter` 之前/之后**都做 `cpu_ ↔ canonical` 同步（M28），
+   `CallHandler` 收到 BAIL 必须退出泵并让 `step` 的弃帧分支清层（B14），`Transfer` 先判 `s.eip == ret_ea`（B14）。
 4. **不做 host 栈深度守卫**：信任 guest；若实际爆栈，按缺陷处理。`musttail` 只作实现选择，
-   不作正确性前置。**v3 含义**：验收不含栈深度阈值；`musttail` 失败退回 `tail` 并记录（§4.6）。
+   不作正确性前置。**v5 含义**：验收不含栈深度阈值；`musttail` 失败退回 `tail` 并记录（§4.7）；
+   同步 SEH / 回调泵**允许多一个宿主帧**（冷路径），这是裁决 #3/#4 明示接受的代价。
 5. **shim typed ABI 推迟**：`timeGetTime` / `PeekMessageA` 快路径保留；本轮不动 shim 热路径。
-   **v3 含义**：P5 才做 typed shim；P2 只做 shim **间接入口 ladder**（§4.2 / §4.3）。
+   **v5 含义**：P5 才做 typed shim；P2 只做 shim **间接入口 ladder**（§4.2 / §4.3）；
+   shim 的 2×268 B 状态同步（§3.8）在 P2 量成本，**P5 之前不改**。
 6. **`%st` 的最终去向**：正常 guest call/return 不落 `%st`；`%st` 只在 shim / SEH /
    可观察指令（`pushad/popad`、`pushfd/popfd`、`int/iret`、**`rep`**）/ 未翻译 fallback。
-   **v3 含义**：`%st` 不再是参数、也不是 `%cpu` 的别名；它只是 `%GuestState` 的前 36 B
-   （GPR + EFLAGS）在边界上的**物化值**。正常 call/return 用 v1 的 live-in/out 标量（§3.6），
-   v0 的 byval 只是正确性基线（§3.1 / §3.6）。
+   **v5 含义**：`%st` 不再是参数、也不是 `%cpu` 的别名；它只是 canonical `%GuestState`（§3.1）在边界上的物化值。
+   **v5 把它拆成两个阶段交付**：P3 用 **v0b**（canonical 提交，**仍然落 `%st`**，只作正确性基线）；
+   **P3.5 的 v1** 才兑现“正常 call/return 不落 `%st`”（§3.6 / §7），**有 gate、不是口号**（M25）。
+   **v5 的计数口径（复审两个待点头项之 1，父级已按条件暂批准，写死）**：P3.5 同时报
+   **`st_abi_store/load`**（ABI 物化）· **`fault_state_store`**（fault 冷块精确提交）· **`shim_bytes`**
+   （shim 边界字节成本）三个数；gate 只对 `st_abi_*`，**⛔ 不再用“全量 3,566”代表一切 `%st`**。
+   **v6 再单列 `fpu_state_store`**（`lift_x87_sem` 的 8 个 `GuestFPU` store，**不在 `%st`**）——
+   于是 `st_abi` 的分母 = **3,572**，3,580 只是“真边界合计”（minor 1，§3.6）。
+   **fault 影子不是每块 always-on**：只在 **fault 冷块**（`@guest_exception` / `@guest_exit_u` 之前）提交，
+   正常路径 0 store；这样它落在 **SEH 路径**（#6 的枚举）里，不是 #6 之外的新汇（M27 / M29）。
+   它也不覆盖 x87/XMM：SEH 的 CONTEXT / fault 报告只消费 8 GPR + eflags + esp + eip。
+   **v6 补（M41）**：这条“精确提交”只对 `@guest_exception` / `@guest_exit_u`（SEH / `#DE` / SSE）成立；
+   **内存 fault（`@guest_fault`）没有冷块**，只有最近一次提交 + side table 的精确 EA（§4.6 / §7）。
 
-## 1. v3 修订摘要（B8/B9/B10 + M13–M21）
+## 1. 修订摘要（v4 / v5 / v6 = 历史 · v7 = 当前）
 
-| # | 修订 | 复审条目 | v3 落点 |
+> **元规则（v7 / M43，单向断言，写死）**：**本文件正文 + 本节的 `v7 修订摘要（#34–#40）` 是当前规范**；
+> **v4 / v5 / v6 三张摘要表只是历史**（“当时怎么改的”的记录），**不具规范力**。
+> 冲突处置只有一条、且只有一个方向：**正文 > v7 摘要 > 历史摘要**——正文与 v7 摘要冲突 ⇒ **正文对**，
+> 且 v7 摘要**当场改**（它属于当前规范，⛔ 不许留在原地假装历史）。
+> ⇒ ⛔ 不再写“以正文与 vX 摘要为准”这种双源句（v6 的写法自相矛盾：同一段既说 v5/v6 摘要是历史、
+> 又说它们为准；那是 B16 的成因，不是它的解药）。
+> ⇒ 历史摘要里的旧句**保留原文** + 一条指针（例：v5 #12 的“立即再 `step` 一次”已由 v6 按 B16 改掉、
+> v7 按 M43 恢复原文并加脚注，见 #25），⛔ 不许一边改写一边叫历史。
+> 具体被正文修正过的旧口径：v4 的“全量 3,566”、`0x4E7094` 次判据、“块入口影子”（v5 修）；
+> v5 的 #12 BAIL 控制流（v6 修）；v5/v6 的“helper 同步表只覆盖三个 shim helper”（v7 修，B18）。
+
+| # | 修订 | 复审条目 | v4 落点 |
 |---:|---|---|---|
-| 1 | **U-ABI 改成 target-independent**：`i32 @u_F(ptr %state, ptr %mem, i32 %ea)`；`%state` 是 `%GuestState*`（固定布局），U-ABI 体只用 `%GuestState` 的类型化 GEP / helper，**不再有 `%cpu` / `%st`** | **B9** | §3.1 / §3.2 / §5.7 |
-| 2 | **定义 U/D adapter**：`%LiftEntry {kind, fn}`、`lookup_entry`、D-ABI / U-ABI 精确签名、IR 级的 `@lift_dyn` / `@lift_dyn_u`、D↔U 的 runtime 桥；`lift_dyn` 不再收 `%cpu` | **B8** | §3.2 / §3.7 / §4.2 / §4.3 / §5.7 |
-| 3 | **`kSehDispatchEa` 从“可退役”移到“必须保留”**；只退役 `kContinuationEa`（回调哨兵改桩页发号），并列出 5 个认它的站点 | **B10** | §5.6 / §6.1 / §4.5 |
-| 4 | `%GuestState` **精确布局 272 B / align 8**（不是 36 B，也不是 v2 推断的 304 B）；`%GuestRetFull` 280 B / align 8；给出 byval/return 的 P1 测量与 v0b 回退签名 | **M13** | §3.1 / §3.3 / §3.6 |
-| 5 | 定义 x87/seg/xmm 的 **helper ABI**（`@x87_load` / `@x87_store` / `@x87_arith` / `@x87_word_*` / `@xmm_*` / `@seg_*`），入参 `%GuestState*` + 固定索引 | **M14** | §3.5 / §3.7 |
-| 6 | fault 点 **`%GuestState` 物化机制**：每 D 函数入口取 canonical `HostCtx.state` + 块入口提交 + `host_pc→guest_ea` side table；`GuestFaultSite` 不再持有 `cpu` / `LiftRegs` | **M15** | §4.5 |
-| 7 | **`status=3` 的产生者**：D 侧 `@guest_exception(...) -> %GuestRetFull`；U 侧 `@guest_exit_u(...) -> i32`（`kLiftSeh`）；`@seh_probe` 是它们内部的**同一条**路径，不是没有代码的“先调一下” | **M16** | §6.4 / §3.2 |
-| 8 | **`seh_bad_return` 收窄**：只判“handler 帧仍在时，U 返回了既不是 `kSehHandlerReturnEa` 也不是 `kSehDispatchEa` 的 EA”；正常经合成返回点的 `ret` 不是错 | **M17** | §6.3 |
-| 9 | **删掉“3 条重复 `proc near` / 5,493 / Δ3”**：直接扫描得 3,813 + 1,683 = **5,496**，0 重复 / 0 交集；§11 给可复现命令 | **M18** | §1 / §5.1 / §11 |
-| 10 | `0x4BB412` 临时行**计入**迁移期物理表：**5,507 = 5,506 + 1**；P3 先 inline 再删，之后验 5,506 | **M19** | §5.1 / §5.5 / §7 |
-| 11 | `%GuestFPU.st` 保持 **8 B `double` 槽**；guest 可见的 10 B 扩展精度格式在**指令内**由 `doubleToM80` / `m80ToDouble` 与 guest 内存交换（现状，已实现的显式偏差），不把 10 B 塞进 `%GuestState` | **M20** | §3.5 / §9 R12 |
-| 12 | 锁定布局 / datalayout：**不用 `i128`**、显式 pad 字段、`align 8`；给 win32/mac 同一份 `.ll` 的布局检查 | **M21** | §3.1 / §11 |
-| 13 | **D1 / D11 / D12 / D13 在 P0/P1 前解决**（ABI 形状 / status 闭集合 / U-D 桥 / `%GuestState` 布局）；D2–D6 / D8 按 phase | **D1–D13** | §7 / §12 |
+| 1 | **状态真源唯一化（选复审的选项 2）**：canonical `HostCtx.state` 是唯一真源；**D-ABI 删掉 `%in`/`%out`**（既不 byval 也不传指针）；调用点在 `call` 前把 **call-site 的** live-out 提交到 canonical；callee 从 canonical 读；返回状态写回 canonical；**没有 caller 影子** | **B11** | §3.2 / §3.8 / §4.4 |
+| 2 | **三个提交点表**：块入口（fault 诊断）/ call site（ABI）/ host 边界（dispatch）三者不混写；给出 host `cpu_ ↔ HostCtx.state` 的 2×268 B 同步点与成本；递归/嵌套不保存 caller 影子（只覆盖 + 重新装载） | **B11** | §3.8 / §4.6 |
+| 3 | **SEH 执行模型 = 同步 SEH**：D 调用点收到 `kSehDispatchEa` / `status=3` 不返回 `status=3`，而是就地调 `@seh_pump(host, mem, ret_ea)`；泵在**当前 D 宿主帧仍在**时跑 `seh_.step` + 嵌套 `@lift_enter`，返回 resume EA；`== %ret_ea` ⇒ 本地续接，`!=` ⇒ BAIL。catch 的 `retn`（`0x4BB51C`）就是这样回到调用点的 | **B12** | §4.4 / §6.1 / §6.6 |
+| 4 | `@u_to_d` 增加 `%ret_ea`；U call site 的 `%ret_ea` 从 `[state.esp]` 读、jmp 传 0；U 的直接跨函数 `jmp`（`0x513B90`）写死降级 `%r = @lift_dyn_u(state, mem, 0, target); ret i32 %r`；`kSehHandlerReturnEa` / catch resume **先给泵**、⛔ 不先 `lookup_entry`；P4 gate 加 `entry_miss=0` | **B12** | §4.2 / §4.3 / §4.5 / §6.6 / §7 |
+| 5 | **`@seh_probe` 的 “E5 可达” 谓词写死**：沿 `fs:[0]` 逐层读 handler；`0x513B90` 命中；`0x4E7094`（`___CxxFrameHandler3`）时按 FuncInfo 的 catch 表判 E5 handler 簇；合成夹具验证命中/不命中 | **M22** | §6.4 |
+| 6 | `seh_guest_boundary_` 的扫描**移出** `if (cpu.eip == kSehDispatchEa)`：`seh_.busy() && calls_.active()` 就扫；winmm 同步 | **M23** | §4.6 / §6.1 |
+| 7 | **host 侧 `@lift_enter` 调度循环**：status 0/1/3/BAIL 的动作、先泵后查表、BAIL 一次 lookup/miss、计数器挂点；status 2（CALLBACK）**退役** | **M24** | §4.5 |
+| 8 | **v1（正常 call/return 不落 `%st`）有 phase/gate**：新增 **P3.5**（与 P4 并行）；gate = 热路径 `%st` ABI store/load → 0，全量 = 3,566 热边界 + 可观察 + 通用 thunk（报实际值）；指纹不变。若 gate 不可达 ⇒ v0b 是终点，**必须请用户改 #6，⛔ 不静默缩小** | **M25** | §3.6 / §7 / §8.6 |
+| 9 | `@u_host` 的 thread-local 在 feeder / winmm / 泵的入口设置、收口清除；`GuestFaultSite` 每线程登记 | **M26** | §4.3 / §4.6 |
+| 10 | minor 13 条逐条修（`kContinuationEa` 站点数、probe 对 `X86` 的 `offsetof`、`ret i32` gate、搬运量算法、`@lift_dyn` 无 byval、helper 的 LTO、`beginRaise` 失败、`%LiftEntry` C 镜像、旧 C++ `lift_dyn` 退役、`fpu_bridge.h` 路径、`@guest_exit_u` 的 `%access`、5,504/5,507 双口径、1.5× gate 的定位） | **minor 1–13** | 分散于 §3–§8，逐条见 changes |
 
-**与 v2 数字的关系（不是推翻，是重算）**：
+**v5 修订摘要（历史，不具规范力；B13 / B14 / B15 + M27–M38 + 两个待点头项）**：
 
-- v2 的 `%GuestState ≈ 304 B` 是按 v2 的 `%GuestFPU`（`[8 x i128]` + 多个 `i16` 字段）**推断**的；
-  v3 用类型化布局（无 `i128`、显式 pad）锁定为 **272 B**。**“不是 36 B”这条结论不变**。
-- v2 的 `%GuestRetFull ≈ 320 B` 同理由；v3 是 **280 B**（272 + status + detail）。
-- v2 的“31 个 `%cpu` 偏移”在 v3 拆成 **28 个 `%GuestState` 布局常量**（改成类型化 GEP / helper）
-  + **3 个纯宿主常量**（`616` / `1664` / `1696`，进 helper）。P6 的 gate 因此从“31 = 0”改成
-  “`%cpu` = 0；3 个宿主常量 = 0；`%state` 上不得出现 `i8` 字节常量 GEP”。
+| # | 修订 | 复审条目 | v5 落点 |
+|---:|---|---|---|
+| 11 | **提交点表补全**：§3.8 增加 **跨函数 `jmp` / 间接 `jmp` / U call site** 三行（另把“块入口”改成“callee 入口只重载”，并单列 fault 冷块）；§4.1 的 jmp 行从“无额外”改成“同 call-site 提交（`musttail` / `@lift_dyn` / `@lift_dyn_u` 前）”；**v0b callee 入口第一条语义动作 = canonical → SSA 重载**，⛔ 不沿用块入口值 | **B13** | §3.2 / §3.8 / §4.1 / §4.2 |
+| 12 | **同步泵的控制流写死**：`CallHandler` 的 `status 0` 继续 loop、`1` 退出、`BAIL\|EA` 立即再 `step` 一次并只接受“弃帧 Transfer(eip==EA)” → resume=EA 退出；`Transfer` **先判 `s.eip == ret_ea ⇒ {0,0}`**；`None` 分 `!busy` 与 `awaitingHandler()` 两源；Quit 续延 = **`0x4BB51C`**；P4 gate 加 `entry_miss=0`〔**v7 / M43 恢复 v5 原文**：本行是**历史**、⛔ 不是规范；其中“立即再 `step` 一次”与 §6.1 **相反**，已由 v6（B16）改掉——**现行口径见 #25 与 §6.1**，v7 不再在本行里改写〕 | **B14** | §6.1 / §6.6 / §7 / §8.5 / §8.6 |
+| 13 | **shim 返回值五分类**：① resume ② halt ③ 桩 EA（`@in_stub_page` + `@shim_stub`，同一 D 宿主帧）④ 回调（`@callback_pump`，**不**断言 `calls_.active()`；同时处理 `calls_` 与 `cpu.shim.callback` 两条机制）⑤ 其它 guest EA（`@lift_dyn` 一次）；`kContinuationEa` 字面量退役，续延哨兵一律**桩页发号**；`@callback_pump` 的哨兵 = `load [state.esp]` | **B15** | §3.7 / §4.4 / §4.6 / §5.6 |
+| 14 | **fault 现场精确提交**：删除“每块 fault 影子”；只在 **fault 冷块**（`@guest_exception` / `@guest_exit_u` 之前）flush **当前** GPR+eflags+esp+eip，`beginRaise` 拿精确 esp；正常路径 0 store；`fault_state_store` 单独计 | **M27 / M29 / M34** | §3.8 / §4.6 / §6.5 |
+| 15 | **U-ABI 体直写 canonical（不缓存）**：U call site 的 `%ret_ea = load [state.esp]` 天然是当前值；`@lift_dyn_u` 的 `%host` 只在 d / miss 分支取 | **B13 / minor 6** | §4.2 / §4.3 |
+| 16 | **`@seh_probe` 只认 `handler == 0x00513B90`**：⛔ 不解析 FuncInfo / TryBlockMap / HandlerType；`0x4E7094` 直接登记不是 E5 的链形状（E5 的 FuncInfo 由 `0x513B90` 硬编码进 EAX）；Quit **不走 probe** | **M33** | §6.4 |
+| 17 | **`%LiftEntry` 的 Win64 ABI 写对**：16 B 聚合走 **sret**（RAX:RDX 只用于 ≤8 B）；ARM64 走 x0/x1；`%GuestRet` 8 B 才是 RAX | **M31** | §3.1 / §3.7 / §11 |
+| 18 | **`@guest_state` 不再依赖 LTO 内联 `HostCtx`**：`kHostCtxStateOff = 0` + `static_assert(offsetof(HostCtx,state)==0)`；IR 里是这一条宿主偏移 GEP，`lift_abi.cpp` 不认识 `HostCtx` | **M32** | §3.7 / §4.3 |
+| 19 | **feeder / winmm 各自的 `HostCtx`**：`HostCtx` 持 `GuestState state` + `X86* cpu`（不是内嵌 `X86`）；三处上下文各自装配、`@u_host` TLS 指向自己 | **M36** | §4.3 / §4.6 |
+| 20 | **`%st` 基线对账 + 三个计数**：`st_abi` / `fault_state_store` / `shim_bytes`；3,580 = 3,566 + 14（x87 8 + direct 6）；178,501/142,948（04）与 174,378/188,029（region-SSA）是两个口径，P3.5 只用 `st_abi_*` 自己的前后读数（**v6 拆名**：`st_abi` 分母 = 3,572；3,580 含 8 个 `GuestFPU` store，单列 `fpu_state_store`，见 §3.6） | **M30 / M37 / 待点头 1** | §3.6 / §8.2 / §8.3 |
+| 21 | **BAIL 逐帧匹配 = LIFO 最内层先匹配**：不是“至多一帧”；递归同址夹具；不命中仍响亮停 | **待点头 2** | §4.4 / §9 R20 |
+| 22 | **6 个 SEH 内部 entry 的 P3/P4 口径**：P3 先保留（5,506 是**上界**）；P4 用 `ret i32 <EA>` 静态扫描 + `u_jmp` 计数证明死项后回落 5,500 | **M35** | §5.2 / §7 / §12 |
+| 23 | **初始返回哨兵**：`AotHost::prepare` 在初始栈顶写本上下文的**桩页发号哨兵**，主循环用它当 `%ret_ea`；`0xFFFFFFFF` 只作防御；winmm / feeder 同样发号 | **M38** | §4.5 / §4.6 |
+| 24 | **shim 边界字节成本**：3,566 是 **ABI store 次数**，不是字节；`shim_bytes` 在 P2/P3.5 实测（预计 ≈ 2×268 B/次），P5 才降 | **M30** | §3.6 / §3.7 / §8.3 |
+
+**v6 修订摘要（历史，不具规范力；B16 / B17 + M39–M41 + minor 1–8）**：
+
+| # | 修订 | 复审条目 | v6 落点 |
+|---:|---|---|---|
+| 25 | **摘要行与规范段对齐（规范只在 §6.1）**：`CallHandler` 收到 `BAIL\|EA` **不继续 loop**——先 `discardAbandoned` 清弃帧层，`!busy` ⇒ resume=EA 退出，`busy` 仍真 ⇒ 响亮停（v6 当时把 v5 #12 的原文**就地改写**了；**v7 / M43 已把 v5 #12 恢复原文 + 脚注**，`§1` 不再承载规范） | **B16** | §6.1 |
+| 26 | **shim helper 的 canonical 出口契约**：在 `cpu_` 上执行叶子 / shim 的 helper（`@lift_clock_ms_direct` / `@lift_peek_direct` / `@shim_stub`）**执行前 `canonical → cpu_`、返回前 `cpu_ → canonical`（268 B）**；`@lift_shim_import` / `@lift_shim_reg` 不执行、不碰寄存器 ⇒ 0 B；否则 `%bb_<resume>` 重载到**调用前**的 EAX/ESP（静默错值）〔**v7 / B18 已把表补齐**：`@lift_rep_bulk` / `@lift_host_hook` 也在 `cpu_` 上执行，见 #34；本行是 v6 历史〕 | **B17** | §3.7 / §3.8 / §8.2 / §8.6 |
+| 27 | **`_reg` / `_clock` 的 fallback 改成 `return regv`**：删掉 `::lift_dyn` 调用（P3 删掉 C++ `lift_dyn` 后会直接链接失败；留着则**双重派发**）；由 `@lift_shim_post` ⑤ 派发；P3 加 gate `rg '::lift_dyn' src/aot/lift_abi.cpp` = 0（`lift_abi.h` 的契约注释同改） | **B17** | §3.7 / §5.8 / §7 / §8.2 |
+| 28 | **④ 的判据收紧**：`@lift_shim_post` ④ 只判 `@callback_active(host)`；“`%next` 是不是**当前**回调入口”由 `@callback_pump` 的**入口校验**做（新增只读 `GuestCallStack::currentFn()` + `cpu.shim.callback.callback_ea`），不匹配 ⇒ 响亮停〔**v7 / M42 已改成“降级成 ⑤ 的一次派发”**，见 #35；本行是 v6 历史〕 | **M39** | §3.7 / §4.6 |
+| 29 | **“只有三个 adapter 可以 `switch kind`”统一**：保留三个 adapter，并**写死唯一站点级特例**——间接 `jmp` 站点可内联 `lookup_entry` + `switch`，但**只许 kind 0/1 两臂**；§4.2 / §3.2 / §5.7 / §8.2 四处同口径 | **M40** | §3.2 / §4.2 / §5.7 / §8.2 |
+| 30 | **P2 的 fault 判据分两档**：`@guest_exception` / `@guest_exit_u`（SEH / `#DE` / SSE）= 精确 EA + 精确 GPR/eflags/esp/eip；`@guest_fault`（内存 fault）= 精确 EA + **最近一次提交的**寄存器（诊断面，不声称精确） | **M41** | §4.6 / §7 / §9 R6 / §10 |
+| 31 | **minor 1**：纯 `%st` 的 `st_abi` 分母 = **3,572**（3,566 + direct 6）；3,580 是**真边界合计**（含 8 个 `GuestFPU` store），x87 8 单列 `fpu_state_store` | **minor 1** | §3.6 / §7 / §8.2 / §8.3 |
+| 32 | **minor 2**：`blockExitGprMask` 对 call / ret / 间接 jmp **恒 `0xFF`**（只有 `Jcc` 与单元内 imm `jmp` 收窄）⇒ “提交≠块出口 flush”的真实理由改写 | **minor 2** | §2 / §3.8 |
+| 33 | **minor 3–8**：`thread_local` 在 `fault_state.cpp:17`；§6.1 的 `{1, ea}` → `{1, r.detail}`、`ret_ea != 0 && resume == ret_ea`、None 无第三来源；M23 的帧槽 = `saved_esp - 8`；`shim_bytes` 按来源拆（③ = 2×268）；`lift_abi.h:275/:289` 是注释（代码在 `lift_abi.cpp:499-507 / 521-525`）、`HostCtx` 是**新类型** | **minor 3–8** | §3.7 / §4.3 / §4.6 / §6.1 / §8.2 / §8.3 |
+
+**v7 修订摘要（当前规范的一部分；B18 + M42 / M43 + minor 1–5）**：
+
+| # | 修订 | 复审条目 | v7 落点 |
+|---:|---|---|---|
+| 34 | **helper 的 canonical 同步义务表补齐**：`@lift_rep_bulk`（写 ECX/ESI/EDI）与 `@lift_host_hook`（写 EAX）**也在 `cpu_` 上执行**⇒ 与 clock/peek/stub 同一条双向 268 B；`@lift_instr_hook` 写成**显式契约“只读 guest GPR”**（0 B）。§3.8 的提交点表从 9 行扩到 **12 行**（rep / host hook / instr hook）；§8.2 的 gate 改成“所有在 `cpu_` 上执行的 helper”，P2 单测扩到 rep / recovery / instr_hook。顺带修 `@lift_rep_bulk` 的**签名**（4 参、无 `%mem`，见 §3.7 的证据） | **B18** | §3.7 / §3.8 / §7 P2 / §8.2 / §8.3 / §12 |
+| 35 | **④ 的入口不匹配不再响停，降级成 ⑤**：`@callback_pump` 的入口校验失败 ⇒ `%r = <安装的 @lift_enter 函数指针>(host, mem, %ret_ea, %next)` **一次**，原样返回（miss ⇒ `@entry_miss` 响亮停）；计数器 `callback_not_entry`。【推断】回调体内的“guest 改写 IAT 槽后间接调用”是合法 ⑤，不再被劫持成响停 | **M42** | §3.7 / §4.6 / §7 P2 / §8.3 / §9 R24 / §12 |
+| 36 | **元规则单向化**：正文 + **v7 摘要**是当前规范；v4/v5/v6 摘要**只是历史**；冲突只有一个方向（正文 > v7 摘要 > 历史）。**v5 #12 恢复原文** + “v6 已改，见 #25”脚注，⛔ 不再一边改写一边叫历史 | **M43** | §1 |
+| 37 | **minor 1**：`::lift_dyn` 的 P3 gate 扩到 **4 处 `.cpp` 注释**（`lift_abi.cpp:511 / 528-529 / 541 / 559`，它们不含 `::` ⇒ 旧 gate 会绿）＋ 明确“旧 `lift_dyn` 实现段（`:767-832`）随 P3 整段删除”是唯一允许的残留 | **minor 1** | §5.8 / §7 P3 / §8.2 |
+| 38 | **minor 2**：§4.6 不再另立“v0b 的提交点只有 call site / 返回点 / host 边界 / fault 冷块”清单 ⇒ 指回 §3.8 的 12 行表，结论（“同一块 push 之后 fault ⇒ 最近的是函数入口值”）不变 | **minor 2** | §4.6 |
+| 39 | **minor 3**：`kLiftHalt` 的括注从 `@lift_clock_ms_direct` 行**挪到 `@lift_peek_direct` 行**（clock 叶子恒 `return ret`；`kLiftHalt` 只在 peek `:646` 与 `@shim_stub`） | **minor 3** | §3.7 |
+| 40 | **minor 4 / 5**：(a) M40 的静态 gate 从“数站点”改成“**全树每个 `switch i32 %kind` 恰好 2 个 case**”（可判定、不需定位站点）；(b) §3.8 的 `joinExitSkipMask` 时序改写——它是**在 flush 之前算 `b_skip`、把 `final_mask` 交给 `flushBlockExit`**，抑制发生在 **flush 时**（`8624-8627`），不是 flush 之后 | **minor 4 / 5** | §8.2 / §12 / §3.8 / §2 |
+
+**与 v3 的关系（不是推翻方向，是把 B11 选项 2 做彻底）**：
+
+- v3 的 `%GuestState` 272 B / `%GuestRetFull` 280 B 布局断言**保留**（`%GuestRetFull` 降为 P1 原型，§3.2）。
+- v3 的 `%in` byval **删除**：复审 B11 的选项 2 明确允许“把 `%in` 从 D-ABI 签名里删掉”。v0b 的 `(ptr %in, ptr %out)`
+  也随之失去意义（canonical 就是那块内存）⇒ v0b = **8 B 返回 + canonical 写回**。这是比复审最小修法更彻底的形式
+  （理由与反证见 changes 的 B11 行）。
+- v3 的 `status=2（CALLBACK）` **退役**：同步 `@callback_pump` 在调用点接管；任何生产者都是宿主 bug（§3.3）。
+- v3 的 `BAIL` 语义**扩展**为“逐帧匹配 `%ret_ea`”（§4.4）；`BAIL` 的 `state.esp` 修正为“ret 已弹完”的值（§3.4）。
+- **不改**：target-independent `%GuestState`、5,500 / 5,506 / 5,507 的记账、P0–P6 的骨架（只插 P3.5）、
+  `seh.cpp` 状态机、验收口径（语义指纹 / 静态计数 / Quit gate）。
 
 ## 2. 当前形状（读数，不是断言）
 
@@ -87,14 +183,36 @@
 | `poly` 导入桩 | **289** 个 `j_*` 6 字节桩 + **3** 个 `poly:` 真实小函数；1,683 collapsed 里 `j_*` 是 **286** | 05 §2.2 / §5.1 |
 | 4 个 U 候选分量的 entry 数 | **168** = `4BA6B0` 17 + `4BA890` 143 + `41389A` 5 + `513B90` 3 | 本轮 `lift_table.inc` 只读计数；目标形状只保留其中 10 个（§5.7） |
 
+**v4 新增读数（B12 / M22 的证据）**：
+
+| 量 | 读数 | 来源 / 口径 |
+|---|---|---|
+| `sub_412290` 的唯一调用点 | `0x4BB517: call sub_412290`；resume = **`0x4BB51C`**（下一条指令） | `.lst` 296801-296802（§11 命令） |
+| `0x41389A` 的收尾 | `0x4138E0 mov esp,ebp / 0x4138E2 pop ebp / 0x4138E3 retn` ⇒ 弹出的是 **`sub_412290` 的返回地址 = `0x4BB51C`** | `.lst` 30818-30820；`0x41389A` 是 `sub_412290` 的 chunk（`:30821-30822`） |
+| `0x513B90` chunk | `SEH_412290`：`mov edx,[esp-4+arg_4]` … `mov eax, offset stru_5447B4` / `0x513BB3 jmp ___CxxFrameHandler3` | `.lst` 391060-391075 |
+| `0x4E7094` | **`___CxxFrameHandler3`**（36 B，collapsed） | `.lst` 381823 |
+| `stru_5447B4` | `FuncInfo <19930522h, 4, offset stru_544794, 2, offset stru_5447D8, 0,0,0, 0>`；TryBlockMap = `<2,2,3,1,stru_544784>` + `<0,0,3,5,stru_544800>`；`Command_Exit_Exception` 的 `HandlerType.handlerAddress = loc_413551` | `node tools/disasm.mjs --at --ea 0x5447B4 --bytes 48`（§11） |
+| `loc_413551` | catch funclet：`mov [ebp+var_75C],1` … `mov eax, offset loc_41389A; retn` ⇒ **`0x41389A` 是 catch 之后的续延，不是 catch funclet 本身** | `.lst` 30523-30531（M22 的修正，见 changes） |
+
+**v5 新增读数（B13 / B14 / B15 / M31 / M33 / M38 的证据）**：
+
+| 量 | 读数 | 来源 / 口径 |
+|---|---|---|
+| 每一个块出口都 flush | `emitRet` 在 `ret i32` 前 `flushRegs()`（`lift_gen_emit.cpp:4938-4939`）；`emitCall` 在宿主调用前（`:4776-4778`）；间接 `jmp` 的 `musttail` 前由块出口 `flushBlockExit(...,0xFF)` 完成（`:8627`，终止指令的 mask 在 `:2745-2746` 回 0xFF）；`emitBlock` 的块尾 `:8596` 也明说这一点 | 【实测·代码】 |
+| **但块出口 flush ≠ ABI 提交** | `flushBlockExit` 的 mask **只对 `Jcc` 与“单元内 imm `jmp`”可被 `--gpr-live-flush` 收窄**（`blockExitGprMask`，`:2733-2744`）；**call / guest `ret` / 尾巴调用 / 派发 / 间接控制流 / 停机面恒 `return 0xFF`**（`:2745-2746`）；另可被 region-SSA 的 `joinExitSkipMask` 抑制（`:8621-8627`：**抑制发生在 flush 时**——`b_skip` 在 flush 之前算好、`final_mask = exit_mask & ~b_skip` 交给 `flushBlockExit`，被抑制的槽**一条 store 都不发**，v7 / minor 5）。真正的两条理由是：① `eip`（+36）根本不在 `%st`（0..35）里；② `joinExitSkipMask`（`b_on_ && join_stats_ && join_flow_`，`:2927-2930` / `:8621-8627`）能把槽从 `final_mask` 里去掉。⇒ v0b 的“8 GPR + eflags + esp + eip”必须有一条**显式提交**，不能只靠块出口（minor 2） | 【实测·代码】+【推断·语义】 |
+| E5 的注册节点形状 | `sub_412290` prologue：`push ebp / mov ebp,esp / push 0FFFFFFFFh / push offset SEH_412290 / mov eax,fs:0 / push eax / sub esp,844h`（`.lst` 29162-29168）⇒ `pRN+0=Next`、`pRN+4=0x513B90`、`pRN+8=0xFFFFFFFF`（SEH state，**不是 FuncInfo**） | 【实测·语料】`node tools/disasm.mjs --at --ea 0x412290 --lines 12` |
+| `%LiftEntry` 16 B 的 Win64 ABI | `clang --target=x86_64-pc-windows-msvc -O1 -S` 的调用点：`leaq 40(%rsp), %rcx` 后 `callq lookup_entry` ⇒ **隐藏 sret 指针在 RCX**；ARM64：`bl __Z12lookup_entryj` 后 `mov x0, x1` ⇒ `x0/x1` | 【实测·编译 probe】§11 |
+| `%GuestRet` 8 B | 2×i32 ⇒ ≤8 B，Win64 走 RAX；ARM64 走 w0（/x0） | 【推断·ABI】+ 上面的 probe 同法可验 |
+| `0x4BB51C` | `0x4BB517: call sub_412290` 的下一条；`0x4138E3 retn` 弹出的就是它 | `.lst` 296801-296802 / 30818-30820（v4 已实测，v5 沿用） |
+
 **结论**：`LiftFn` 的 `ea` 只服务入口 `switch`；`ret i32` 是协程 yield；35,224 个 entry 里 68.8% 是 call resume。
-当前形状是“协程 + trampoline”，不是 guest 函数调用。v3 不改这个诊断，只改目标形状与 ABI。
+当前形状是“协程 + trampoline”，不是 guest 函数调用。v5 不改这个诊断，只改目标形状与 ABI。
 **每个 `lift_cc_*` 都含 `%cpu` GEP**（`%st = gep %cpu, 0` + `flushTick` 的 `1664`）⇒ P6 不可能在
-“函数仍收 `%cpu`”的前提下成立；v3 先把 `%cpu` 从函数签名里拿掉，再谈偏移审计。
+“函数仍收 `%cpu`”的前提下成立；v5 先把 `%cpu` 从函数签名里拿掉，再谈偏移审计。
 
 ## 3. 目标 ABI
 
-### 3.1 `%GuestState` 的精确布局（M13 / M21）
+### 3.1 `%GuestState` 的精确布局（M13 / M21，v3 保留）
 
 **目标类型的唯一真源**（`.ll` 里只出现这一份；runtime 的 C++ 镜像逐字段 `static_assert` 对齐）：
 
@@ -106,8 +224,11 @@
 %GuestState = type { %GuestRegs, %GuestSeg, i32, %GuestFPU, %GuestXMM, i32, i32 }
 ;                     0..39       40..59   60(pad) 64..135   136..263   264(mxcsr) 268(pad)
 ; size = 272, align = 8
-%GuestRetFull = type { %GuestState, i32, i32 }              ; size = 280, align = 8（status, detail）
-%LiftEntry    = type { i32, ptr }                           ; size = 16,  align = 8（kind, fn）
+%GuestRet     = type { i32, i32 }                           ; size = 8,  align = 4（status, detail）
+%GuestRetFull = type { %GuestState, i32, i32 }              ; size = 280, align = 8（P1 原型专用）
+%LiftEntry    = type { i32, ptr }                           ; size = 16, align = 8（kind, fn）
+; ⚠ Win64 的返回 ABI：16 B 聚合**不是** RAX:RDX，而是隐藏 sret 指针（RCX）；RAX:RDX 只用于 ≤8 B。
+;    v4 的“Win64 也是寄存器返回”是错的（M31）；IR 内部仍自洽（同一个 clang 降成同样的 sret）。
 ```
 
 **字节偏移表**（绝对偏移；`⛔` 不许在 IR 里写这些数字，见 §3.5 的访问规则）：
@@ -132,7 +253,7 @@
 | 268 | 4 | `pad2` | 恒 0 |
 
 - **为什么是 272 而不是 304**：v2 的 `%GuestFPU` 用 `[8 x i128]`（XMM）+ 多个裸 `i16`，在
-  `i128:128` 的假设下推出 292→304（按 align 16 上取整）。v3 **不用 `i128`**、XMM 用 `[2 x i64]`、
+  `i128:128` 的假设下推出 292→304（按 align 16 上取整）。v5 **不用 `i128`**、XMM 用 `[2 x i64]`、
   pad 显式写出 ⇒ 布局只由 `i32/i64/double/i16` 的 align（4/8/8/2，x86-64 与 ARM64 相同）决定。
   没有任何隐式 padding 依赖 datalayout。
 - **字段偏移与当前 `X86` 的 guest 前缀一致**（`x86.h:177-201` + `x87_layout.h:29-57`）：
@@ -143,23 +264,28 @@
   （`static_assert` 钉住字段偏移；pad 字节不参与语义），`X86` 的 268 之后（`insns` / 运行标志 /
   服务指针）永远不进 `%GuestState`。
 - `align 8` 不是“约等于”：`%GuestState` 的最大字段 align 是 8（`double` / `[2 x i64]`），
-  size 272 是 8 的倍数。`byval(%GuestState)` 的副本、canonical / 测试的 `%GuestState*` 都要求 8 对齐
-  （LLVM 类型自身保证；不需要 16）。
-- **P1 的布局门**（M21）：用 §11 的 C 镜像 + 两条 `clang --target=` 编译，`_Static_assert`
-  `sizeof(GuestState)==272` 且每个字段 offset 与上表一致；win32 与 mac 两目标都必须绿。
-  同一份 `.ll` 只需 `llvm-as` 能过；**P6 的 `.ll` diff 同时比 `%GuestState` 的 size/align**。
+  size 272 是 8 的倍数。canonical / 测试的 `%GuestState*` 都要求 8 对齐（LLVM 类型自身保证；不需要 16）。
+- **P1 的布局门**（M21 / minor 2）：两层断言，缺一不可：
+  1. **独立 C 镜像**：`sizeof(GuestState)==272` 且每个字段 offset 与上表一致；用两条 `clang --target=` 编译
+     （win32 / mac）都必须绿（§11 的 probe）。
+  2. **对 `X86` 的 `offsetof`**（v3 缺这一层）：在 `lift_abi.cpp`（或新的 `aot/guest_state.h`）里用
+     `x87_layout.h` 的同一组常量加
+     `static_assert(offsetof(X86, r)==0)` / `eflags==32` / `eip==36` / `seg==40` / `fs_base==52` /
+     `gs_base==56` / `fpu==64` / `xmm==136` / `mxcsr==264`，以及
+     `sizeof(lift::GuestState)==272` / `alignof==8` / `sizeof(lift::GuestRet)==8` /
+     `sizeof(lift::GuestRetFull)==280`（P1 原型）/ `sizeof(lift::LiftEntry)==16 && alignof(lift::LiftEntry)==8`。
+     ⛔ 这组断言是**构建期硬红**，不是运行期检查（R17）。
+- **`%GuestRet` 的 8 B**：`{i32 status, i32 detail}`，按寄存器返回（Win64 返回 RAX；ARM64 返回 w0/w1 或 x0）。
+  v3 的 `%GuestRetFull`（280 B）**只保留为 P1 原型**（量 sret 成本），P2 起生产 ABI 不再有 280 B 返回。
 
-**为什么 `%GuestRetFull` 多一个 `detail` 字段**：v2 只有 `{state, status}`，status 非 0 时
-`stop @ EA` / fault EA / CALLBACK 的 next EA 只能靠宿主另存。v3 加 `i32 detail` 后
-`{272, i32, i32}` = 280 B，**与不加 detail 时按 align 8 上取整的 280 B 完全相同**（零字节成本），
-却让 D-ABI 的返回值自带诊断/续延目标（§3.3）。
-
-### 3.2 D-ABI / U-ABI 签名（B8 / B9）
+### 3.2 D-ABI / U-ABI 签名（B9 / B11）
 
 ```llvm
-; ---- D-ABI：正常 guest 函数（5,496 个函数入口）----
-%GuestRetFull @g_<F>(ptr nonnull %host, ptr nonnull %mem, i32 %ret_ea,
-                     ptr byval(%GuestState) %in)
+; ---- 生产 D-ABI（P2 起；= v0b 形状）----
+%GuestRet @g_<F>(ptr nonnull %host, ptr nonnull %mem, i32 %ret_ea)
+
+; ---- P1 原型（只为量 280 B sret；P2 删除）----
+%GuestRetFull @g_<F>_v0(ptr nonnull %host, ptr nonnull %mem, i32 %ret_ea)
 
 ; ---- U-ABI：SEH 冷路径 / host hook（目标形状 4 个函数 / 10 个 entry）----
 i32 @u_<F>(ptr nonnull %state, ptr nonnull %mem, i32 %ea)
@@ -168,40 +294,63 @@ i32 @u_<F>(ptr nonnull %state, ptr nonnull %mem, i32 %ea)
 %LiftEntry @lookup_entry(i32 %ea)          ; kind: 0 = D-ABI, 1 = U-ABI, 0xFFFFFFFF = miss
 ```
 
-- **D-ABI**：`%host` 不透明、非空；`%mem` 是 guest 基址、非空、共享不拷贝；`%ret_ea` 是期望的返回令牌
-  （`0` = 没有宿主 caller：初始入口 / SEH / 迁移期 hook）。`%in` 是 **byval 的 `%GuestState` 副本**；
-  `%GuestRetFull` 按值返回完整状态 + status + detail。
-- **U-ABI**：`%state` 指向 adapter 的 **canonical `%GuestState`**（见 §4.3 的 `HostCtx.state` 约定），
-  caller-owned、可原地改、8 对齐、非空；`%ea` 是本函数的入口 EA（switch 选择器）。
-  **没有 `%host`、没有 `%cpu`、没有 `%st` 参数**。U-ABI 函数需要宿主时只经 `@u_host(%state)`（§4.3）。
+- **D-ABI 没有状态参数**（`⛔` 不是 byval、也 `⛔` 不是 `ptr %in/%out`）：题面 `%host` 不透明、非空；`%mem` 是
+  guest 基址、非空、共享不拷贝；`%ret_ea` 是期望的返回令牌（`0` = 没有宿主 caller：SEH 续延 / 迁移期 hook）。
+  状态的真源是 canonical `&HostCtx.state`（`@guest_state(%host)`）；callee 在入口读它、在出口写它（§3.8）。
+  返回 `%GuestRet`（8 B）。**这条签名与 v3 的差别**：删掉 `ptr byval(%GuestState) %in`、把 280 B 返回降成 8 B；
+  改动理由 = B11 的“唯一真源”要求 + `%in` 在 D→D 路径上本来没有消费者（v3 §4.4 的 callee 取
+  `@guest_state(%host)`，根本不读 `%in`）。
+  **v5 的硬约束（B13）**：D callee 的**第一条 guest 语义动作**必须是从 canonical **重新装载**它要用的寄存器
+  （v0b：8 GPR + eflags；v1：live-in 结构），⛔ **不得**沿用 caller 的 SSA 缓存、⛔ 不得把“块入口提交”当入口值；
+  IR 形状 gate 见 §8.2（每个 D 函数入口的第一条 `%st` 访问是 load，不是 store）。
+  **`@guest_state` 不是 runtime 调用**：v5 把它降成发射器内联的 `getelementptr i8, ptr %host, i64 kHostCtxStateOff`
+  （`kHostCtxStateOff = 0`，见 §3.7 / §4.3）；它不产生符号、不依赖 LTO 能看见 `HostCtx`（M32）。
+  下文出现的 `@guest_state(%host)` 都是**这条内联 GEP 的简写**，不是函数符号。
+- **U-ABI**：`%state` 指向 canonical `%GuestState`（`&HostCtx.state`），caller-owned、可原地改、8 对齐、非空；
+  `%ea` 是本函数的入口 EA（switch 选择器）。**没有 `%host`、没有 `%cpu`、没有 `%st` 参数**。
+  U-ABI 函数需要宿主时只经 `@u_host(%state)`（§4.3）。
 - **`%cpu` 不在任何 lifted 签名里**：生成物里 `%cpu` 这个名字应为 0 次（§8.2 gate）。
 - **粒度 = guest function**：`%GuestState` 让一个函数一个入口；不再有 `%ea` 入口 switch（D-ABI）。
   U-ABI 的 `%ea` switch 只保留给 SEH 分量的 3/5 个外部 entry 与 2 个 hook。
 - **`%host` 不得 `getelementptr` 宿主字段**：`%host` 只转交 helper；IR 不知道 `X86` 的布局。
 - **调用点按 kind 调用**：`lookup_entry` 返回 `%LiftEntry`；IR 只允许在 `@lift_enter` / `@lift_dyn` /
   `@lift_dyn_u` 三个**生成的 IR adapter** 里 `switch kind`（§3.7 / §4.2），⛔ 不在每个间接站点内联两套签名。
+  **唯一站点级特例（v6 / M40，写死）**：间接 `jmp` 站点（尾位置，§4.2）可以内联 `lookup_entry` +
+  `switch i32 %kind`，但**只许两臂**——kind 0 = `musttail call` + `ret`（签名与 caller 相同）；
+  kind 1 = `@call_u` + `@u_to_d` + `ret`；miss = `@entry_miss`。⛔ 不加第三臂、⛔ 不复制第二份
+  D/U 签名（它复用 §3.7 的 helper，不新定义 ABI）。
+  另有 `@lift_shim_post`（shim helper 返回值的五分类 adapter，§3.7）：它**不** `switch kind`，只按
+  `%next` 的语义分派；它调用 `@lift_dyn` 而不是自己复制一份。
+- **P1 的 v0 原型**：`%GuestRetFull` 只为量“280 B sret vs 8 B”的差；它**不**是可供 P2 之后使用的 ABI。
 
-### 3.3 status / detail 闭集合（M16）
+### 3.3 status / detail 闭集合（M16 / M24）
 
 ```text
-status = 0                 OK（状态有效；detail = 0）
-status = 1                 STOP（host 已置停 / stop_why 已写；detail = stop 站点 EA）
-status = 2                 CALLBACK（shim take_control / guest 回调；detail = 下一个 guest EA）
-status = 3                 SEH（异常已交给 seh.cpp；detail = fault 站点 EA；状态有效）
+status = 0                 OK（canonical 已是返回状态；detail = 0）
+status = 1                 STOP（host 已置停 / stop_why 已写；detail = stop 站点 EA；未知时为 0）
+status = 2                 （已退役：v3 的 CALLBACK）出现即响亮停（宿主自身 bug）
+status = 3                 SEH-PENDING（中间值：`@guest_exception` / `@u_to_d` 写；**接收者必须立即 @seh_pump**，
+                            ⛔ 不得沿返回链上抛；detail = fault 站点 EA（`kLiftSeh` 时为 0，fault EA 在 state 里））
 status = 0x8000_0000 | EA  BAIL（guest ret 的目标不是 %ret_ea；EA = 实际目标；detail = 0）
 其它值                      响亮停（宿主自身 bug）
 ```
 
-- **BAIL 是唯一允许把“动态 guest EA”当入口的慢路径**：调用者可以立即 `lookup_entry(target)` 做**一次**
+- **BAIL 是唯一允许把“动态 guest EA”当入口的慢路径**：调用者先做 `EA == 本站 %ret_ea` 的**一次**比较
+  （相等 ⇒ 本地续接，§4.4）；否则 `ret` 上抛。宿主持到 BAIL 时，可以立即 `lookup_entry(target)` 做**一次**
   显式派发，也可以原样上抛；**不把 target 当 resume 插回本地 CFG**；miss ⇒ 响亮停。
-- **status 2（CALLBACK）**：D-ABI 调用点的 shim 返回 `%next`，若 `%next` 既不是本地 resume、
-  也不是 `kLiftHalt` / `kSehDispatchEa`，就构造成 `{state, 2, %next}` 上抛；宿主按 `%next` 调度回调。
-  这是 v2 的 CALLBACK 语义（§3.3），只是改成 `%GuestRetFull` 携带。
-- **`status != 0` 时状态有效**：`%GuestRetFull.state` 一定是最终状态；调用者不得读调用前的本地缓存。
-- **U-ABI 的返回值**用同一套编码（i32）：正常 EA / `kLiftBail = 0x8000_0000|EA` / `kLiftSeh = 0xFFFFFFFD` /
-  `kLiftHalt = 0xFFFFFFFE`（§4.3 的 `d_to_u` / `u_to_d` 表）。
+- **status 3 不再“交给 seh.cpp”**：v3 的“SEH（异常已交给 seh.cpp；状态有效）”是**半成品**——
+  `seh.cpp` 拿到异常后仍需要一个还在的宿主帧来跑 handler/catch。v4 把它改成“**必须就地泵**”，
+  泵完只剩 status 0 / BAIL / 1（§4.4 / §6.1）。⇒ **status 3 是中间值，不是返回合同**。
+- **status 2 退役**（M24）：v3 的 CALLBACK 是“shim take_control / guest 回调；detail = 下一个 guest EA”，
+  由宿主循环调度。v4 把 take_control 的两条出路（SEH / 回调）都在**调用点**同步泵掉（§4.4 / §4.6），
+  宿主已没有“下一个 guest EA”要调度 ⇒ 任何产生 2 的路径都是 bug。
+- **`status != 0` 时状态有效**：canonical 一定是最终状态；调用者不得读调用前的本地缓存。
+- **U-ABI 的返回值**（i32）是一个小闭集合：**raw EA**（`< 0xFFFF0000`）· `kLiftSeh = 0xFFFFFFFD` ·
+  `kLiftHalt = 0xFFFFFFFE`；`kLiftBail` **退役**（BAIL 由“raw EA != `%ret_ea`”隐含，§4.3）；
+  `[0xFFFF0000, 0xFFFFFFFF)` 里的其它值 ⇒ 响亮停。`kSehDispatchEa` / `kSehHandlerReturnEa`（`0x7FFEF0xx`）
+  落在 raw EA 区，按 raw EA 处理（宿主先泵、不进表，§4.5）。
 
-### 3.4 guest ABI 约定表（v2 原样保留）
+### 3.4 guest ABI 约定表（v2/v3 保留 + v4 的 ESP 修正）
 
 | 约定 | 参数 | `this` | 清栈 | 返回值 | callee-saved | 备注 |
 |---|---|---|---|---|---|---|
@@ -211,21 +360,27 @@ status = 0x8000_0000 | EA  BAIL（guest ret 的目标不是 %ret_ea；EA = 实�
 | **fastcall** | 前两个进 ECX / EDX，其余压栈 | — | **callee** `ret imm16` | 同上 | 同上 | 语料站点未单独统计；P2 若统计为 0 则标“未用” |
 | **varargs** | cdecl；所有参数按栈传递（float 提升为 double） | — | caller | 同上 | 同上 | **x86-32 不用 AL**（AL = XMM 计数是 x64 约定） |
 | **`__int64` 返回** | — | — | — | **EDX:EAX** | — | 已取证：`.lst` `sub_4EE040` 返回 `unsigned __int64` |
-| **`__m128` 返回** | — | — | — | **XMM0** | — | v0 全量带 XMM；v1 只在 live-out 证明后才省 |
-| **float / double 返回** | — | — | — | **ST0**（x87）或 XMM0（SSE 路径） | — | v0 两个都带；不按“只 eax”收窄 |
+| **`__m128` 返回** | — | — | — | **XMM0** | — | v0/v0b 全量带 XMM；v1 只在 live-out 证明后才省 |
+| **float / double 返回** | — | — | — | **ST0**（x87）或 XMM0（SSE 路径） | — | v0/v0b 两个都带；不按“只 eax”收窄 |
 | **大结构返回（sret）** | caller 传隐藏指针 | — | — | callee 把该指针放 EAX | — | 在 lifted 代码里建模成**显式指针参数**，不依赖宿主 sret |
 | **`ret imm16`** | — | — | **callee**：`esp += 4 + imm16` | — | — | 顺序固定：先弹返回地址（+4），再加 imm16 |
 | **`ret`（无 imm）** | — | — | `esp += 4` | — | — | cdecl 的 `add esp,N` 是返回点后的普通 guest 指令，**不**由 callee 做 |
 | **EFLAGS** | — | — | — | 按 callee 实际留下的值 | — | guest ABI 不保证 flags 跨调用；DF 必须在调用边界为 0 |
 
-**ESP 的 pre/post 语义**（v2 保留）：
+**ESP 的 pre/post 语义（v3 保留 + v4 修正 BAIL）**：
 
-- `%GuestState.esp` = **callee 入口、caller 已压完参数和返回地址之后**的 ESP，**指向返回地址**。
+- **call site 提交**：caller 把 `%resume` 写到 `[mem + (esp-4)]`（guest 可见的返回地址），`esp -= 4`，
+  然后把 **call-site 的** esp（指向返回地址）提交到 canonical（§3.8）。
+- `%GuestState.esp`（callee 入口）= **caller 已压完参数和返回地址之后**的 ESP，**指向返回地址**。
 - 正常返回：`%GuestState.esp` = **弹出返回地址并加上 `imm16` 之后**的值（callee cleanup 已做）；
   cdecl 的 caller 再执行自己的 `add esp,N`。
-- BAIL：`%GuestState.esp` = **`ret` 站点的 ESP**（仍指向返回地址）；`bail_target = [mem+esp]`。
+- **BAIL（v4 修正）**：`%GuestState.esp` = **弹出返回地址并加上 `imm16` 之后**的 ESP（与正常 `ret` 相同）。
+  目标 EA 在 `status` 的 `0x8000_0000|EA` 里，**⛔ 不再从 `[mem+esp]` 重读**——v3 的
+  “BAIL 的 esp 仍是 ret 站点 esp / `bail_target=[mem+esp]`”会把 `[esp]` 读成返回地址的**下一个字**
+  （`ret` 已经弹过），是错的。这条修正对 B12 的 catch 续延是**必需**的：`0x41389A` 的 `retn` 之后
+  栈必须已经是“`sub_412290` 已返回”的形状，`0x4BB51C` 才能继续跑（§6.6）。
 
-### 3.5 x87 / SSE / FS / GS：target-independent 表示与 helper ABI（M14 / M20）
+### 3.5 x87 / SSE / FS / GS：target-independent 表示与 helper ABI（M14 / M20 / minor 6）
 
 **访问规则（写死，P6 按它审计）**：
 
@@ -255,54 +410,115 @@ i32    @lift_x87_sem(ptr %host, ptr %state, ptr %mem, i32 %op)  ; 超越函数 /
   由 LLVM 从类型算偏移）；**必须走 helper 的是**：超越函数族、`fprem/fscale/fxtract/fxam`、
   10 B 扩展精度内存格式的加宽/收窄、环境区保存/恢复、以及任何需要宿主语义的 x87 操作。
   两种写法都满足“IR 与后端无关”；helper 是硬缺口的安全出口。
-  如果 P1 在某个后端发现类型化 GEP 的降级不符合预期，退路是把该字段也移进 helper
-  （`@state_get_*` / `@state_set_*`），IR 仍然零字节常量；⛔ 退路不许变成 `%cpu` / 宿主偏移。
+- **LTO 约束也覆盖新 helper（minor 6）**：v3 只点名 `@lift_tick` / `@guest_atomic_gate`。v5 要求
+  `@x87_*` / `@xmm_*` / `@seg_*` 的实现**与 `lift_tick` 同一个 TU**（`lift_abi.cpp`，恒编 bitcode +
+  win32 `/Ob2`），否则“简单槽读写”会退化成真调用（x87 访问 **206,688** 次，量级不可接受）。
+  ⛔ 退路不是“把 helper 挪进 `shims/*.cpp`”（那要 `LIFT_AOT_LTO_RUNTIME=ON`）；是**把简单槽改成类型化 GEP**。
 - **10 B 扩展精度只在 guest 内存里**（M20）：`%GuestFPU.st` 是 **8 B `double` 槽**；
   `fnstenv` / `fnsave` 的 10 B 槽由 `doubleToM80` 从 double **加宽**写出，`fldenv` / `frstor`
-  由 `m80ToDouble` **收窄**读回（`lift_gen_emit.cpp:7952-7988` / `:7991-8019`；
-  `fpu_bridge.h:57-58` 明确“加宽无损、收窄就是 double 的舍入”）。⇒ **不需要**把 `%GuestState` 的
-  ST 槽改成 10 B；guest 可见的 80-bit 编码已经存在，只是寄存器精度仍是 double。
+  由 `m80ToDouble` **收窄**读回（**`lift_gen_emit.cpp:7953-7988`** 的 `emitX87SaveEnv` /
+  **`:7991-8020`** 的 `emitX87RestoreEnv`；`src/aot/fpu_bridge.h:57-60` 明确“加宽无损、收窄就是 double 的舍入”）。
+  ⇒ **不需要**把 `%GuestState` 的 ST 槽改成 10 B；guest 可见的 80-bit 编码已经存在，只是寄存器精度仍是 double。
 - **显式偏差（AGENTS §12.6，不是新裁决）**：尾数 80→53 位、PC 字段无效、PE 恒 0、超越函数用宿主 libm
-  （`fpu_bridge.h:9-24`）。v3 **不改变**这个偏差；如果哪天要 80-bit 算术，那是**新的精度裁决 + ABI 修订**
+  （`src/aot/fpu_bridge.h:9-33`）。v5 **不改变**这个偏差；如果哪天要 80-bit 算术，那是**新的精度裁决 + ABI 修订**
   （`%GuestFPU.st` 10 B ×8 ⇒ `%GuestState` 尺寸变化，`x87_load/store/arith` 的 ABI 也要换），
-  ⛔ 不能把它当实现细节混进 v3。
+  ⛔ 不能把它当实现细节混进 v4。
 - **FS/GS 不碰宿主 `%fs` / `%gs`**：guest `fs:[x]` = `%mem + %GuestState.fs_base + x`；
   `fs_base/gs_base` 是 guest 值（`x86.cpp` 的 `eaOf` 同口径）。
 - **`kStringAbiSkew` 不得出现在生成物里**：`sizeof(std::string)` 是宿主 ABI 细节；它只能出现在
   helper 的 C++ 实现里。`kGuestThreadIsMain` / `kAudioFeeder` / `kInsns` 三个偏移**只**在
   `@guest_atomic_gate` / `@lift_tick` 的实现里；`.ll` 里出现即 P6 红。
 
-### 3.6 byval 的测量与 v0b 回退（M13 / M1）
+### 3.6 状态搬运的测量、v0/v0b 与 v1（M13 / M25 / minor 4 / minor 13）
 
-- **v0 的搬运量（按 §3.1 精确布局）**：每次 call 的 byval 复制 **272 B**，返回 `%GuestRetFull` **280 B**；
-  一次 call/return 合计 **552 B**。按 4 B 字约 **138** 次 store/load，按 8 B 约 **69** 次。
-  与当前 `%st` 的 **1.36 store/call**（04 §4.3）比是 **~50–100×**，v2 的 1.5× 阈值**必然触发**。
-- **v0 只作正确性基线**：它保证“状态不丢”，不承诺热路径成本。P1 的第一件事是量它，不是假设它能赢。
-- **P1 的测量**（写死）：
-  1. 写 3–5 个 `noinline` 原型（`%GuestRetFull` 返回 + byval 入参），`clang -O2 -S` 与
-     `llvm-objdump -d` 数**每次 call 的 store/load**；
-  2. 同一组原型用 v0b（下）再量一次；
-  3. 判据：byval 的 store+load ≤ 当前 `%st` 的 **1.5×** ⇒ 保留 v0；否则切 **v0b**。
-- **v0b（预批准的回退，签名现在就定死，不要在 P1 临时发明）**：
+**v5 的搬运账（没有 byval；minor 2 重算）**：
+
+- **v0（P1 原型）**：每次 call 的返回是 `%GuestRetFull` **280 B**（sret），没有入参状态。
+  按 8 B 粒度 ≈ **35 次 copy = 35 读 + 35 写 ≈ 70 次访存**（一次 copy 是“读 + 写”，
+  v3 的“69 次 store/load”把一向当成了两向，minor 4）；按 4 B 粒度 ≈ 70 次 copy ≈ 140 次访存。
+- **v0b（P2 生产）**：返回 `%GuestRet` **8 B**；状态由 callee 在出口写回 canonical（全部 8 GPR + eflags + esp + eip，
+  ≈ 10 个 4 B store + 1 个 eip store），caller 只作废本地缓存，callee 入口再 **10 load**。
+  **每次 call/return 约 20 store + 20 load**：caller 提交 10 + callee 入口装载 10 + callee 出口提交 10 +
+  caller 返回后重装 10（v4 只写“约 10 store + 10 load”是少算一半，minor 2）。**结论（≈ 15–40× 于 1.36
+  store/call）不变**，但读数要按这一行复算。
+- **与当前 `%st` 的 1.36 store/call 比**：v0b ≈ **15–40×**，v0 ≈ **35–50×**。P1 的 1.5× 阈值**必然触发**
+  （minor 13）：P1 的读数不是“v0 还有机会”，而是 **v0b 的确认**；v5 把判据写成形式保留（“若 ≤1.5× 才留 v0”），
+  但**预期与决策都指向 v0b**，⛔ 不要假装是二选一。
+- **v0b（P2 的 ABI，签名现在就定死，不要在 P2 临时发明）**：
 
 ```llvm
-%GuestRet = type { i32, i32 }        ; status, detail；8 B，寄存器返回
-%GuestRet @g_<F>(ptr nonnull %host, ptr nonnull %mem, i32 %ret_ea,
-                 ptr nonnull %in, ptr nonnull %out)   ; 两个 %GuestState*
+%GuestRet = type { i32, i32 }                       ; status, detail；8 B，寄存器返回
+%GuestRet @g_<F>(ptr nonnull %host, ptr nonnull %mem, i32 %ret_ea)
 ```
 
-  - `%in` / `%out` 允许指向同一块（callee 必须先读后写）；因此**不加 `noalias`**。
-  - callee 在**所有** status 下都把最终状态写进 `%out`；caller 只读 `%out`。
-  - v0b 的 `%GuestRet` 是 8 B，按寄存器返回，没有 sret；这是它相对 v0 的主要收益。
+  - callee 在**所有** status 下都把最终状态写进 canonical（`@guest_state(%host)`）；caller 只读 canonical。
+  - 没有 `%in`/`%out`、没有 `noalias` 问题：canonical 只有一块。
   - v0 → v0b 是**一次明确的 ABI 修订**（P1 读数触发），不是“实现细节”；切换时同步改
-    `lookup_entry` 的 fn 类型与 `@lift_dyn` 的声明，并在 §8.2 记一次前后读数。
-- **v1 才是热路径的终点**：逐站点 live-in / live-out 标量 + `ptr %full_out`（只在 status != 0 时写全量）。
-  v0/v0b 只服务冷函数与迁移期；**正常 call/return 不落 `%st`** 靠 v1 兑现（用户裁决 #6）。
+    `lookup_entry` 的 fn 类型、`@lift_enter` / `@lift_dyn` 的声明，并在 §8.2 记一次前后读数。
+
+**v1（P3.5）：正常 call/return 不落 `%st`（用户裁决 #6 的兑现点）**：
+
+- **形状（写死）**：每个 D 函数有两形：
+  1. **specialized body**：`%g_F_out @g_F_s(ptr %host, ptr %mem, i32 %ret_ea, %g_F_in %ins)`；
+     `%g_F_in` / `%g_F_out` 是**该函数的 live-in / live-out 标量结构**（GPR、EFLAGS、用到的 XMM/ST），
+     由发射器的 SSA liveness 决定；
+  2. **generic thunk**：v0b 形状（§3.6 的签名），**只**做“canonical → live-in 结构”的装载 +
+     “live-out 结构 → canonical”的写回 + 调 specialized body。表项、间接调用、宿主边界、U/D 桥、BAIL 都进 thunk。
+- **直接 call site**（callee 已知）用 specialized 签名：caller 把 callee 的 live-in 从 SSA 值直接摆成参数
+  （**不写 canonical**），返回时拿到 live-out 结构（**不从 canonical 读**）。⇒ 正常 call/return 的
+  **`%st` ABI store/load = 0**。
+- **`%full_out`**：只在 `status != 0` 时由 callee 写回 canonical（异常 / 停机 / BAIL 的完整现场）；
+  正常返回不写。
+- **尾调用**：两函数 live-in/out 结构逐字段相同 ⇒ `musttail`；否则 specialized 调用 + `ret`（**多一个宿主帧**，
+  用户裁决 #4 接受；R11 的“间接 jmp 不涨栈”只对同签名成立）。
+- **gate（P3.5 收口，写死；v5 按复审两个待点头项之 1 改口径，v6 按 minor 1 拆名字）**：
+  - 热路径（直接 call/return 站点）的 `%st` ABI store/load = **0**；
+  - **`st_abi_store/load` 的分母 = 3,572**（= 3,566 热边界 [shim 2,258 + rep 1,249 + hook 3 + stop 56]
+    + **direct clock/peek 6**；minor 1）。
+  - **3,580 = 真边界合计**（= 3,572 + **8 个 `GuestFPU` store**）。那 8 个属于 `lift_x87_sem`
+    的 FPU 边界（`GuestFPU`，**不在 `%st`**，`04-lift-conflation.md:357` 自己写明）⇒ **单列
+    `fpu_state_store`，不进 `st_abi`**。⛔ 不要写“全量 3,566”（那只是四类之和），也⛔ 不要把 3,580
+    叫成“`%st` 的分母”；
+  - P3.5 报告必须把 **`st_abi_*` / `fault_state_store` / `fpu_state_store` / `shim_bytes` 四个数并列**；
+  - **`fault_state_store`**：只在 **fault 冷块**（§3.8 / §6.5）提交，**不是每块 always-on**；
+    正常路径 0 store；单独报（默认开、`LIFT_FAULT_STATE=0` 可 A/B），**不进热路径 gate**。
+    它只写 8 GPR + eflags + esp + eip（**不写 x87/XMM**：SEH 的 CONTEXT 与 fault 报告不消费它们）。
+  - **`fpu_state_store`**：`lift_x87_sem` 的 8 个 `GuestFPU` 边界 store（**不是 `%st`**）；单列，
+    不进 `st_abi`、不进 #6 的 `%st` 枚举（它写的是 `%GuestFPU` 槽，不是 GPR 物化）。
+  - **`shim_bytes`**：helper 边界的字节成本，**按来源拆**（B17 / minor 7 + v7 / B18）：③ 类 `@shim_stub`
+    = 2×268 B（`lift_shim_import` / `_reg` 自己不执行 shim ⇒ 不再多 2×268）；direct clock/peek 快路径
+    = 2×268 B；**`@lift_rep_bulk` = 2×268 B/次**；**`@lift_host_hook` = 2×268 B/次**；
+    **`@lift_instr_hook` = 0**（只读）；①②④⑤ = 0。单独报；P2 起量，P5 才降（rep / hook 那两档不随 P5 降，
+    P5 只降 shim 的 typed thunk）。
+  - **通用 thunk 的适配器**（每个被间接/宿主/U-D/BAIL 进入的函数一个）单独计，报实际值（静态 ≤ 5,496）；
+  - **语义指纹不变**（§8.1）。
+  - **为什么拆这些计数**：v4 把“ABI 物化”和“fault 影子”混在同一行（v3 §8.2 更是把 178,501/142,948 与
+    3,580 写在一起）；而 fault 影子若每块 always-on，3,566 永远不可达。v5 的处置不是“不数它”，而是
+    **把 fault 提交移到 fault 冷块**（M27：块入口 esp 是旧值，`beginRaise` 会踩 push 过的栈；今天的
+    `emitStop` 已经在 `@lift_stop` 前 `syncBeforeHostCall()`，见 `lift_gen_emit.cpp:5656-5662`）⇒
+    它只在真的 fault 时执行，落在 #6 的 **SEH 路径**里；既没有 #6 之外的新汇，也不需要用户扩 #6。
+- **如果 gate 不可达**：v0b 就是终点 ⇒ **必须**把“#6 无法兑现”写进设计并**请用户改 #6**，
+  ⛔ 不许静默把 #6 降级成“v1 是可选优化”。
+- **备选形状（P3.5 若证明 per-function 签名不可实现）**：**统一 registers-ABI**——
+  `%GuestRet @g_F(ptr %host, ptr %mem, i32 %ret_ea, i32 %eax, i32 %ecx, i32 %edx, i32 %ebx,
+  i32 %esi, i32 %edi, i32 %ebp, i32 %esp, i32 %eflags)` + 同序返回结构。它**不落 `%st`**、
+  签名统一（表项 / 间接 / 尾调用全部兼容）、不需要 thunk；代价是每次 call 传/返 9–10 个 i32。
+  P3.5 报实际读数后再选，**两种都满足 #6**。
+
+- **三个分母不要混（M37）**：
+  - `178,501 / 142,948` = **2026-12-13 全量 `%st` store/load**（04 §3 / §4.3），也是本文件 §2 的读数；
+  - `174,378 / 188,029` = **region-SSA 合同**（`docs/03-emulator/aot-region-ssa-design.md:209` /
+    `:267-268`；那份文档自己写“跨 component 的状态传递：`%st` 仍是边界，出口 flush 照旧”）；
+  - **P3.5 的 gate 只数 `st_abi_store/load` 的“改造前 vs 改造后”同一口径**（同一 HEAD / 同一生成物），
+    ⛔ 不拿 178,501 或 174,378 当“改造前”去和 3,572 比；region-SSA 落不落地不改变 v1 的 call-boundary gate。
+- **v0b 的 callee 入口**：`@g_F` 的第一条 guest 语义指令是 canonical → SSA 的 load（§3.2 / §3.8）；
+  caller 的 SSA 值**不得**被 callee 继承。这条是 B13 的直接落点，IR 形状 gate 见 §8.2。
 
 ### 3.7 host boundary ABI（IR 能看到的全部 `extern "C"`，⛔ 无 `%cpu`）
 
-**规则**：IR 只许调用下表的签名；新增 helper 必须同时进这张表与 §8.2 的审计。
-`%host` 是不透明 `HostCtx*`；`%state` 是 `%GuestState*`；`%mem` 是 guest 基址。
+**规则**：IR 只许调用下表的签名；新增 helper 必须同时进这张表与 §8.2 的审计，**并且**——如果它在
+`cpu_` 上执行——**必须进下方“helper 的 canonical 同步义务”表**（v7 / B18：漏一行就是静默错值，R28）。
+`%host` 是不透明 `HostCtx*`；`%state` 是 `%GuestState*`（canonical）；`%mem` 是 guest 基址。
 **没有任何 helper 收 `X86*` / `%cpu`**；唯一的函数指针参数是 `@call_u` 的 `%fn`
 （U-ABI 三参 `i32(ptr,ptr,i32)`，不是旧的 `LiftFn` 名字）。
 
@@ -310,67 +526,316 @@ i32    @lift_x87_sem(ptr %host, ptr %state, ptr %mem, i32 %op)  ; 超越函数 /
 |---|---|---|
 | `@lift_tick` | `void (ptr %host, i32 %n)` | `insns += n`；LTO 内联（替代 `1664` GEP） |
 | `@guest_atomic_gate` | `i32 (ptr %host)` | 1 = 放行，0 = 停；读 `616`/`1696`（LTO 内联） |
-| `@lift_stop_d` | `void (ptr %host, ptr %state, i32 %ea, i32 %kind)` | D 侧非 SEH 停机：置 `running=false` / `stop_why`；IR 随后返回 `{state,1,ea}` |
-| `@guest_exception` | `%GuestRetFull (ptr %host, ptr %mem, i32 %ea, i32 %kind, ptr byval(%GuestState))` | D 侧 fault：`@seh_probe` → `status=3` 或 `status=1`（§6.4） |
-| `@guest_exit_u` | `i32 (ptr %state, ptr %mem, i32 %ea, i32 %kind)` | U 侧 fault/停机：`kLiftSeh` / `kLiftHalt` |
+| `@lift_stop_d` | `void (ptr %host, i32 %ea, i32 %kind)` | D 侧非 SEH 停机：置 `running=false` / `stop_why`；IR 随后返回 `{1,ea}` |
+| `@guest_exception` | `%GuestRet (ptr %host, ptr %mem, i32 %ea, i32 %kind, i32 %access)` | D 侧同步 fault：`@seh_probe` → `{3,ea}` 或 `{1,ea}`（§6.5） |
+| `@guest_exit_u` | `i32 (ptr %state, ptr %mem, i32 %ea, i32 %kind, i32 %access)` | U 侧 fault/停机：`kLiftSeh` / `kLiftHalt`（minor 11：补 `%access`） |
 | `@lift_x87_sem` | `i32 (ptr %host, ptr %state, ptr %mem, i32 %op)` | 超越函数 / fprem / fscale / fxtract / fxam；0 = ok，1 = stop |
-| `@lift_shim_import` | `i32 (i32 %idx, i32 %slot_ea, ptr %host, ptr %state)` | 返回 next EA（§3.3 映射） |
-| `@lift_shim_reg` | `i32 (i32 %idx, i32 %slot_ea, i32 %regv, ptr %host, ptr %state)` | 同上 |
-| `@lift_clock_ms_direct` | `i32 (i32 %idx, i32 %slot_ea, i32 %regv, ptr %host, ptr %state)` | 同上 |
-| `@lift_peek_direct` | `i32 (i32 %idx, i32 %slot_ea, ptr %host, ptr %state)` | 同上 |
-| `@lift_rep_bulk` | `i1 (ptr %host, ptr %state, ptr %mem, i32 %ea, i32 %kind, i32 %size)` | `rep movs/stos` 快路径；true = 已整段完成 |
+| `@lift_shim_import` | `i32 (i32 %idx, i32 %slot_ea, ptr %host)` | 返回 next EA（§3.3 映射）；**不执行 shim、不碰 guest 寄存器** ⇒ 0 B 状态同步（v6 / B17） |
+| `@lift_shim_reg` | `i32 (i32 %idx, i32 %slot_ea, i32 %regv, ptr %host)` | 同上；**失败分支 = `return regv`**（v6 / B17：删掉 `::lift_dyn`） |
+| `@lift_clock_ms_direct` | `i32 (i32 %idx, i32 %slot_ea, i32 %regv, ptr %host)` | 命中且可快 ⇒ 在 `cpu_` 上跑 `liftClockMsShimFast`（写 EAX/ESP/EIP）⇒ **2×268 B 同步**（下方表）；**失败分支 = `return regv`** |
+| `@lift_peek_direct` | `i32 (i32 %idx, i32 %slot_ea, ptr %host)` | 命中且可快 ⇒ 在 `cpu_` 上跑 `liftPeekShimFast` ⇒ **2×268 B 同步**；失败返回槽值（同 `@lift_shim_import`） |
+| `@lift_rep_bulk` | `i1 (ptr %host, i32 %ea, i32 %kind, i32 %size)` | `rep movs/stos` 快路径；true = 已整段完成。**在 `cpu_` 上执行、写 guest GPR**（`repBulkExecute` 读 EDI/ESI/ECX/EAX 与 DF，写 **EDI/ESI/ECX**）⇒ **2×268 B 同步**（下方表；v7 / B18）。`%mem` **不在签名里**：`HostCtx.cpu->mem` 就是 guest 内存（今天的 `declare i1 @lift_rep_bulk(ptr, i32, i32, i32)` = 4 参，`lift_gen_emit.cpp:9446`；v6 写成 5 参是错的） |
 | `@lift_note_write` | `void (ptr %host, i32 %ea, i32 %n)` | 仅 `LIFT_WATCH` |
-| `@lift_host_hook` | `void (i32 %id, ptr %host, ptr %state)` | recovery / skip-logo 注入点 |
-| `@lift_instr_hook` | `void (ptr %host, ptr %state)` | 脚本派发点 |
-| `@lift_plugin_opcode_init` | `void (ptr %host, ptr %state)` | `0x4BB412` 一次性安装（P3 inline 后删表行） |
+| `@lift_host_hook` | `void (i32 %id, ptr %host)` | recovery / skip-logo 注入点。**在 `cpu_` 上执行、写 guest GPR**（recovery：`st.recovery_prior_eax = cpu.eax(); cpu.eax() = 0;`，`host_hook.cpp:48-49`；skip-logo 读 EAX、写 guest 内存）⇒ **2×268 B 同步**（v7 / B18） |
+| `@lift_instr_hook` | `void (ptr %host)` | 脚本派发点。**只读 guest GPR**（⛔ 不写 `r[]` / eflags / esp / eip；可写 guest 内存与宿主计数器）⇒ **0 B 同步**（v7 / B18，见下方契约）。证据：`instr_hook.cpp` 全文无 `cpu.<reg>() =` / `cpu.r[` / `cpu.eip =` / `cpu.eflags =`（0 命中），发射器注入后**也**不 `invalidateRegs()`（`lift_gen_emit.cpp:4781-4785`，与 host hook 的 `:3167` 写法相反） |
+| `@lift_plugin_opcode_init` | `void (ptr %host)` | `0x4BB412` 一次性安装（P3 inline 后删表行） |
 | `@lookup_entry` | `%LiftEntry (i32 %ea)` | `{kind, fn}`；miss 用 kind=-1 |
-| `@lift_enter` | `%GuestRetFull (ptr %host, ptr %mem, i32 %ret_ea, ptr %state, i32 %ea)` | **host 侧唯一入口**：lookup + 按 kind 调 D/U；`%state` 必须是 canonical `HostCtx.state`（`ptr`，不是 byval）；host 的 C++ 签名无 byval（§3.7 / §4.4） |
-| `@guest_state` | `ptr (ptr %host)` | 返回 `&HostCtx.state`（LTO 内联）；D 函数入口取一次，块入口 / 调用点把状态提交到它 |
-| `@u_host` | `ptr (ptr %state)` | canonical state → `HostCtx*`；runtime 用 **thread-local 当前 HostCtx** 校验 `&ctx->state == %state` 后返回，⛔ 不靠 offset 0 的指针算术 |
-| `@call_u` | `i32 (ptr %fn, ptr %host, ptr %mem, ptr %state, i32 %ea)` | D→U 桥（同步 canonical state） |
-| `@u_to_d` | `%GuestRetFull (ptr %host, ptr %state, i32 %uval)` | U→D 的返回映射 |
+| `@in_stub_page` | `i1 (i32 %ea)` | 桩页判据（`ShimRegistry` 的 page/span；**不查表**）；B15 的 ③ 类先用它分流 |
+| `@shim_stub` | `i32 (ptr %host, ptr %mem, i32 %stub_ea)` | **trampoline 第六段的单调用版**：`canonical → cpu_`（268 B）→ `byStubEa` / `invokeById` → `cpu_ → canonical`；返回 `cpu.running ? cpu.eip : kLiftHalt`。⛔ 不写第二套 shim 语义 |
+| `@callback_active` | `i1 (ptr %host)` | `GuestCallStack::active() \|\| cpu.shim.callback.active`；B15 的 ④ 类判据（**只判活动**，不是入口断言；入口校验在 `@callback_pump`，v6 / M39） |
+| `@lift_enter` | `%GuestRet (ptr %host, ptr %mem, i32 %ret_ea, i32 %ea)` | **host 侧唯一入口**：lookup + 按 kind 调 D/U；canonical 由 `%host` 取 |
+| `@u_host` | `ptr (ptr %state)` | canonical → `HostCtx*`；用 **thread-local 当前 HostCtx** + 指针相等校验 |
+| `@call_u` | `i32 (ptr %fn, ptr %host, ptr %mem, i32 %ea)` | D→U 桥（canonical 就是 U 的 `%state`） |
+| `@u_to_d` | `%GuestRet (ptr %host, i32 %uval, i32 %ret_ea)` | U→D 的返回映射（B12：加 `%ret_ea`） |
 | `@d_to_u` | `i32 (ptr %host, i32 %status, i32 %detail)` | D→U 的状态码映射 |
-| `@entry_miss` | `%GuestRetFull (ptr %host, ptr %state, i32 %target, i32 %kind)` | 响亮停（`status=1`；`stop_why` 已写） |
+| `@seh_pump` | `%GuestRet (ptr %host, ptr %mem, i32 %ret_ea)` | **同步 SEH 泵**（B12 / B14）：跑 `seh_.step` + 嵌套 `@lift_enter`，每次 step 前后 `cpu_ ↔ canonical` 同步，返回 resume |
+| `@callback_pump` | `%GuestRet (ptr %host, ptr %mem, i32 %next, i32 %ret_ea)` | **同步回调泵**（B15）：处理 `GuestCallStack` 与 `cpu.shim.callback` 两条机制；循环 = 嵌套 lift + 桩 EA 分派；**不**断言 `calls_.active()`；**入口判据不匹配 ⇒ ⑤ 降级一次**（v7 / M42，§4.6） |
+| `@entry_miss` | `%GuestRet (ptr %host, i32 %target, i32 %kind)` | 响亮停（`status=1`；`stop_why` 已写） |
 | `@entry_miss_u` | `i32 (ptr %host, ptr %state, i32 %target)` | 响亮停（`kLiftHalt`） |
 
-**shim helper 的返回语义**：沿用 v2/现状的 i32“next EA”；D 调用点按 §3.3 映射成
-`status=0/1/2/3`（`%next == resume` / `kLiftHalt` / 其它 / `kSehDispatchEa`）。
-shim helper 的 `%state` 是当前调用点的 `%GuestState`（canonical 或 `@lift_dyn` 的 byval 副本）；
-runtime 在 0..267 做 268 B memcpy 进/出 `X86`，
-shim 体仍然只改 `X86`（宿主侧），**这一层永远不进 `.ll`**。
+> **`@guest_state` 不在上表**：它不再是 runtime 符号，而是发射器内联的
+> `getelementptr i8, ptr %host, i64 kHostCtxStateOff`（`kHostCtxStateOff = 0`，`aot/guest_state.h`；
+> `static_assert(offsetof(HostCtx, state) == kHostCtxStateOff)` 在 `aot_host.h`）。这样
+> `lift_abi.cpp` **不认识 `HostCtx`**，也不依赖 LTO 能看见它（M32）。这是 §3.2 “`%host` 不得 GEP 宿主字段”
+> 的**唯一例外**；P6 的审计改为“`getelementptr i8, ptr %host` 只许 `i64 0`（`kHostCtxStateOff`），
+> 出现任何非零宿主偏移即红”（不是“0 次出现”）。
 
-**`@lift_enter` 是 host 与 D-ABI 的唯一接缝**：host（`AotHost::run` / feeder / winmm / 回调桥）
-不直接调用 `%GuestRetFull` 的 D 函数指针（那要求 C++ 侧按 byval 调），而是调 `@lift_enter`：
-它的 `%state` 是 `ptr`，C++ 侧的签名是
-`GuestRetFull (*)(void* host, uint8_t* mem, uint32_t ret_ea, GuestState* state, uint32_t ea)`；
-只有返回值是 280 B 的按值 struct（平台 ABI 两侧都是 sret，clang 同源）。`@lift_enter` 的 IR 体：
+**helper 的 canonical 同步义务（v6 / B17 + v7 / B18，写死）**：`%host` 上挂着**两份**状态——canonical
+`HostCtx.state`（IR 唯一真源）与 `HostCtx.cpu` 指向的 `X86`（runtime 的叶子 / shim / `rep` / hook 只认它）。
+**任何在 `cpu_` 上执行代码的 helper，都必须自己把这两份接上**（⛔ 不是“shim helper 才要”），否则 D 调用点回到
+`%bb_<resume>` / `st_done_` 合并块时按 §3.8 重载 canonical，读到的是**调用前**的 EAX/ESP（以及 rep 的
+ECX/ESI/EDI）（静默错值，不是诊断问题）：
+
+| helper | 在 `cpu_` 上执行什么 / 改哪些 guest GPR | `canonical → cpu_` | `cpu_ → canonical` |
+|---|---|---|---|
+| `@lift_shim_import` / `@lift_shim_reg` | **什么都不执行**：只读 `mem` 的槽 / `ShimRegistry`，返回 next EA；**不改任何 guest GPR** | 不需要（0 B） | 不需要（0 B） |
+| `@lift_clock_ms_direct`（快路径） | `liftClockMsShimFast`（读 `[cpu.esp]`，写 EAX/ESP/EIP） | **必须**（268 B） | **必须**（268 B） |
+| `@lift_peek_direct`（快路径） | `liftPeekShimFast`（读 `[cpu.esp]`，写 EAX/ESP/EIP、可能置 `running=false`） | **必须**（268 B） | **必须**（268 B；含 `running == false` → `kLiftHalt` 那条，`:646`；clock 叶子**恒 `return ret`**，`:700`） |
+| `@shim_stub`（③ 类） | `byStubEa` / `invokeById` 跑**整条** shim | **必须**（268 B） | **必须**（268 B） |
+| **`@lift_rep_bulk`**（v7 / B18） | `repBulkTry` → `repBulkPlan` + `repBulkExecute`：读 EDI/ESI/ECX/EAX + DF，**写 ECX/ESI/EDI**（`exec_string.cpp:89-128` 的 `:122-128`） | **必须**（268 B） | **必须**（268 B） |
+| **`@lift_host_hook`**（v7 / B18） | recovery **写 EAX**（`st.recovery_prior_eax = cpu.eax(); cpu.eax() = 0;`，`host_hook.cpp:48-49`）；skip-logo **只读** EAX（`cpu.eax()` 当对象指针）+ 写 guest 内存（不改 GPR） | **必须**（268 B） | **必须**（268 B） |
+| **`@lift_instr_hook`**（v7 / B18） | 脚本派发探针：**只读 guest GPR**；可写 guest 内存 / 宿主计数器 | 不需要（0 B） | 不需要（0 B） |
+
+- **完备性判据（v7 / B18，写死）**：本表必须覆盖 §3.7 helper 表里**每一个** `extern "C"` 符号——每个符号
+  要么在某一行（同步 / 不执行 / 只读），要么**不许进表**。⛔ 不许出现“表头写‘任何……’、表里只有三个 shim helper”
+  那种断言（v6 就是这样漏了 `@lift_rep_bulk` 与 `@lift_host_hook`）。审计口径见 §8.2 的“同步表完备性”行。
+- **`@lift_rep_bulk` 为什么漏不得（B18 的硬证据，静态可复现）**：快路径的写回**全靠 helper 已写进
+  `HostCtx.cpu`**——合并点 `st_done_` 的第一条动作是 `invalidateRegs()`（`lift_gen_emit.cpp:6079-6080`），
+  它把块内缓存作废、让后续 `loadReg` 从 canonical 重读；而慢路径在 `done` 之前是 `flushRegs()`
+  （`:6076`）+ `:6079-6080` 重载。⇒ canonical 不更新 ⇒ 重载到**调用前**的 ECX/ESI/EDI，
+  `rep movs/stos` 的整段完成在寄存器面上形同未做（数据面已搬、寄存器面回退 ⇒ 后续指令按旧 ECX 继续跑）。
+  这不是冷路径：04 的 3,566/3,572 里 **rep 占 1,249 个 `%st` store**（`04:355-356`），在 boot / 加载路径上。
+- **`@lift_host_hook` 为什么漏不得**：`emitHostHookCall` 是 `syncBeforeHostCall()` → `call` →
+  `invalidateRegs()` + 六位 flags 回 `FromBase`（`lift_gen_emit.cpp:3157-3172`）⇒ 后续块内 `loadReg(0)`
+  从 canonical 重读。recovery 的 `EAX=0` 是 boot 能过 MessageBox 的那一步 ⇒ canonical 不更新 ⇒
+  **recovery 静默失效**（R3 的失败症状）。skip-logo 那条读 EAX / 写 guest 内存同形。
+- **`@lift_instr_hook` 的显式契约（v7 / B18，写死）**：**只读 guest GPR**——⛔ 不写 `cpu.r[]` / eflags /
+  esp / eip；允许写 guest 内存（scriptlet 的单槽重定向）与宿主计数器。因此它 **0 B 同步**，并且发射器在
+  注入点**不** `invalidateRegs()`（`lift_gen_emit.cpp:4781-4785`）——这与 host hook 的写法相反，**不是笔误**，
+  是上面这条契约的落点。**若哪天它开始写 guest GPR，必须同时**：(a) 改本节这一行，(b) 在注入点补
+  `invalidateRegs()`，(c) 把 `shim_bytes` 的 `@lift_instr_hook = 0` 改成 2×268。
+  P2 的可执行判据见下（调用前后 canonical 的 8 GPR + eflags + esp + eip 逐字节相同）。
+  ⚠ **别把 04 的 `hook 3` 当成它的同步成本**：那 3 个 store 是注入点**前面**那次
+  `flushRegs()`（`lift_gen_emit.cpp:4778`，为紧随其后的 shim 调用做的）——`@lift_instr_hook` 自己被
+  注入在 flush **之后**、shim 调用**之前**（`:4781-4785`），它自己**一条 store 都不发**。
+  （`@lift_host_hook` 那边 `syncBeforeHostCall()` 在块入口、tick=0 且无脏寄存器 ⇒ 也是 0 条，
+  见 `:3158` 的注释；它的新成本只有 §3.7 表的 2×268 B。）
+
+- **为什么是 `cpu_` 双向、而不是把叶子改成读 canonical**：`liftClockMsShimFast` / `liftPeekShimFast`
+  是 `timeGetTime` / `PeekMessageA` **唯一一份**执行体（`lift_abi.h:251-252` / `:321`；用户裁决 #5
+  明示保留快路径），把它们改成吃 canonical 等于**复制一套 shim 语义**，也违背 AGENTS §12.8-1。
+  ⇒ 同步放在 helper 的入口 / 出口，叶子一行不改。
+  **v7 / B18 对 `@lift_rep_bulk` / `@lift_host_hook` 是同一条理由**（也是为什么**不**选“把签名改成吃
+  `%state`”那条路）：`repBulkTry` / `repBulkExecute` 的签名是 `X86&`、且**闸门要读** `cpu.mem->safeMode()` /
+  `committed()` / `cpu.df()`（`exec_string.cpp:138-199`）；`lift_host_hook` 读 `cpu.mem` 与 `cpu.eax()`。
+  把它们改成吃 `%state` 要么把 `rep_bulk.h` 的接口整体迁走（第二套闸门），要么再传一个 `%mem` 参数并
+  在 helper 里重建一个 `X86&` 视图（别名 / 生命周期风险）——**两种都比 536 B memcpy 更贵、更容易分叉**。
+  ⇒ **保留 `cpu_` + 双向同步**；代价用 `shim_bytes` 量（下方 bullet）。
+- **`@lift_rep_bulk` 的 2×268 B 是新增成本，必须量（【未证实】）**：每个**执行**的快路径多 536 B
+  memcpy；对 `rep movsb` 大块可忽略，对 `ECX=1` 的小块则是纯税。P2 用 `shim_bytes` 按来源量
+  （`@lift_rep_bulk` = 2×268 B/次）；**若读数表明它落在热路径**，处置不是“去掉同步”（那是 B18 的静默错值），
+  而是把 `rep` 快路径整体迁到 `%state`（= 一次显式接口修订，走 §3.2 的 ABI 修订口径），并**同时**删掉这一行。
+- **同步的落点**：`HostCtx.cpu`（非空，`prepare` 断言）→ `X86&`；两侧 0..267 同布局（§3.1）
+  ⇒ 一次 268 B `memcpy`（`state → *cpu`）+ 一次 268 B（`*cpu → state`），pad 不参与语义。
+- **慢路径（gate 失败 / trace / 登记降级）不执行任何东西**：`@lift_shim_import` / `@lift_peek_direct`
+  返回槽值、`@lift_shim_reg` / `@lift_clock_ms_direct` 返回 `regv` ⇒ **0 B 同步**；
+  这些 `%next` 走 ③（`@shim_stub` 自己同步）或 ⑤（`@lift_dyn` 的 callee 入口从 canonical 重载，
+  而 canonical 在 call site 已提交；M42 的降级路径用 `@lift_enter`，同一口径）⇒ 不需要在返回前补一次。
+- **单测（P2 gate；v7 / B18 扩到 4 组，⛔ 不能只测 clock/peek）**：每条都先把 canonical 与 `cpu_` 的
+  **同一字段**设成**不同**值，调 helper，再断言 canonical 等于**helper 写完的值**（⛔ 不是调用前的值）：
+  1. `@lift_clock_ms_direct` / `@lift_peek_direct` 快路径 ⇒ canonical 的 **EAX/ESP**（+ peek 的 `kLiftHalt`
+     情形：`cpu_.running = false` ⇒ 返回 `kLiftHalt`，canonical 也必须是 `running=false` 的那份）；
+  2. **`@lift_rep_bulk`**（`stos` 更简单）：canonical ECX/ESI/EDI 置 `n` / `a` / `b`、`cpu_` 置另一组 ⇒
+     快路径返回 true 后，canonical 的 **ECX == 0**、EDI/ESI == `±n`（DF 决定方向）；再跑一个 lifted
+     夹具（`rep stosd` + 之后一条 `mov ecx,1`）确认 `st_done_` 合并块读到的是新值；
+  3. **`@lift_host_hook(kHostHookRecovery, host)`**：canonical EAX 置 `X`、`cpu_` 置 `Y` ⇒ 调用后
+     canonical 的 **EAX == 0**，且 `hostHookState().recovery_prior_eax == X`（= 入口同步生效）；
+  4. **`@lift_instr_hook`（只读契约）**：调用前后 canonical 的 8 GPR + eflags + esp + eip **逐字节相同**。
+  这 4 组是 B17 + B18 的可执行判据；⛔ 只测第 1 组就把 B18 又漏掉一次。
+- **与 `@lift_enter` 的 2×268 B 是两件事**：那条是**函数边界**（§3.8 的 host 边界行），
+  这条是**helper 站点**（shim / rep / host hook）；`shim_bytes` 只数这一条（§8.3），⛔ 不要合并成“一次”。
+**shim helper 的返回语义（B15：五分类，顺序固定）**：shim helper 仍返回 i32“next EA”，但它有五种语义，
+D 调用点**不得**用 v4 的四路映射（`其它 ⇒ @callback_pump` 会把桩 EA / 槽原值都误当回调 ⇒ 响停）。
+v5 把这五类集中到**生成的 IR adapter `@lift_shim_post(host, mem, next, ret_ea)`**（一个函数一次，⛔ 不在每个 shim 站点内联）：
+
+| # | `%next` 的语义 | 动作 | 证据 / 备注 |
+|---:|---|---|---|
+| ① | `%next == %resume` | 返回 `{0,0}`；D 调用点作废本地缓存、`br %bb_<resume>` | 今天的 `emitCallReturnCheck` 同一判据（`lift_gen_emit.cpp:4645-4658`） |
+| ② | `kLiftHalt` / `kSehDispatchEa` | `kLiftHalt` ⇒ 返回 `{1, 0}`（detail 不承载 EA；host 读 `stop_why`）；`kSehDispatchEa` ⇒ 返回 `{3, next}`，由 D 调用点调 `@seh_pump` | `kSehDispatchEa` 由 `RaiseException` / `RtlUnwind` shim 写入（`kernel32_bootstrap.cpp:1067/1086`） |
+| ③ | **桩页内且 `byStubEa(%next)` 有定义** | `%next = call i32 @shim_stub(host, mem, %next)`，**回到 `@lift_shim_post` 的开头重新分类**（有界循环，≤8 次；`@shim_stub` 返回 `kLiftHalt` 也算 ②） | `lift_abi.h:243-246` 的 ①；`aot_run.cpp:804-822` 的第六段；`lift_shim_reg` 命中返回 `def->stub_ea`（**代码** `lift_abi.cpp:499-507` / `:521-525`；`lift_abi.h:275` / `:289` 只是契约**注释**） |
+| ④ | **`@callback_active(host)` 为真**（只判“有活动帧”，**不判入口**；v6 / M39） | `%r = call %GuestRet @callback_pump(host, mem, %next, %ret_ea)`，原样返回（**入口**再校验 `%next` 是不是当前回调入口；**不匹配 ⇒ 降级成 ⑤ 的一次派发**（miss 才响亮停），v7 / M42，§4.6） | 两条机制：`GuestCallStack`（`guest_call.h:37/44-46`）与 `cpu.shim.callback`（`kernel32_string.cpp:716-738` / `849-850`）；入口判据 `guest_call.h:57`（只有 `currentApi()`）+ `x86.h:89-94`（`callback_ea`） |
+| ⑤ | 其它 guest EA（`lift_shim_*` 的 ②“槽原值” / `regv` 回退 / 未命中） | `%r = call %GuestRet @lift_dyn(host, mem, %ret_ea, %next)` **一次**；miss ⇒ `@entry_miss` 响亮停。**v7 / M42**：④ 的入口不匹配也回到这一行的语义（runtime 侧用**已安装的 `@lift_enter` 函数指针**做同样的一次派发，⛔ 不新增安装点，§4.6 / R21） | `lift_abi.h:243-246` 的 ②；§4.2 的 ladder |
+
+- **③ 是“同一 D 宿主帧”**：`@shim_stub` 就是今天 trampoline 的第六段（`lift_shim_id` → `invokeById`），
+  只是从“回到主循环”改成“回到调用点”；它返回后 canonical 已同步，分类重新开始。
+  循环超过 8 次 ⇒ **响亮停**（shim 链打转 / 桩 EA 自指）。
+- **④ 的两条机制都归 `@callback_pump`**：`GuestCallStack` 的续延哨兵由 **桩页发号**（`start()` 写进
+  `[frame_esp]`），`cpu.shim.callback` 的续延 `cont_ea` 也是 `ShimRegistry` 发的桩 EA（`kernel32_string.cpp:843-852`）。
+  `@callback_pump` **不比较字面量**，只用 `load i32, [state.esp]` 取当前回调帧的哨兵 / `cpu.shim.callback.cont_ea`。
+- **④ 的“当前回调入口”判据（v6 / M39，写死）**：IR 侧**没有**可调用的入口判据——`@callback_active`
+  只回 `GuestCallStack::active() || cpu.shim.callback.active`，而 `GuestCallStack` 今天只有
+  `currentApi()`（`guest_call.h:57`）、`Frame::fn` 是 private（`:61-79`）。⇒ ④ **只按 active 分派**，
+  **入口校验放到 `@callback_pump`**（runtime，在 `host` 上）。为此新增一个**只读**
+  `GuestCallStack::currentFn()`（返回 `frames_.back().fn`；与 M23 要加的 `frameEspSet()` 同性质、同层）：
+  ```text
+  if      cpu.shim.callback.active && %next == cpu.shim.callback.callback_ea ⇒ 机制 2（EnumLocales 那条）
+  else if calls_.active()           && %next == calls_.currentFn()          ⇒ 机制 1（WndProc / 枚举 / 音频 fill）
+  else ⇒ **⑤ 降级**（v7 / M42）：%r = <已安装的 @lift_enter 函数指针>(host, mem, %ret_ea, %next) 一次；
+           miss ⇒ 响亮停（@entry_miss 已点名 EA）；命中 ⇒ 原样返回 %r（= ⑤ 的语义）
+  ```
+  ⛔ 不在 IR 里加 `@callback_matches(host, next)` helper：那要多一条 host 调用、多一条 §8.2 签名，
+  而 IR 只需要知道“有回调”；入口一致性是 runtime 的冷路径校验。
+- **为什么“不匹配”不能直接响停（v7 / M42）**：`calls_.active()` 在**整个回调体执行期间**都是真
+  （`frames_.push_back` 在 `guest_call.cpp:54`，只在续延 `resume()` 的 `:90` / `:139` 弹），而回调体
+  （WndProc / DDraw 枚举 / 音频 fill）里的每一次 `call [IAT]` 都发生在 `active() == true` 下。于是
+  “guest 改写了 IAT 槽后间接调用”“`@lift_shim_reg` 的静态候选被运行期闸门否掉”这类**合法**站点只要
+  落在回调体内，就会先命中 ④ ⇒ v6 的入口校验把它变成 `AotStop`——那不是用户裁决 #2 允许 crash 的几类
+  （setjmp / longjmp / iret / obfuscation / overlay），是普通 call。⇒ 不匹配必须回到 ⑤ 的**一次派发**。
+  ⛔ **不许两边都写**（v6 的另一半“⑤ 只在没有活动回调时可达 + 计数器”是**另一个**选项；v7 选前者，
+  因为 ⑤ 的输入是真实存在的契约面：`lift_abi.cpp:471/476`、`:507` 的 `gate.value`、`:530` 的 `regv`、
+  `:624` 的槽值）。命中频率用新计数器 `callback_not_entry` 量（§8.3），读数见 §6 / §12。
+- **为什么用 `@lift_enter` 而不是 `@lift_dyn` 做这次降级**：`@callback_pump` 是 **runtime C++**
+  （它在 `host` 上跑、用 R21 安装的 `@lift_enter` 函数指针进入生成物）。`@lift_dyn` 是**生成 IR 的
+  adapter**，runtime 引用它要么加**第二个**安装点（与 R21 同形的纯税）、要么直接引用生成符号
+  （⛔ 违反 R21）。`@lift_enter` 的语义与 `@lift_dyn` 在这条路上**逐位相同**：kind 0 ⇒
+  `%fn(host, mem, %ret_ea)`；kind 1 ⇒ `%fn(state, mem, ea)` + `@u_to_d(host, uv, %ret_ea)`；miss ⇒
+  `@entry_miss(host, ea, 2)` ⇒ `{1, …}` 响亮停。⇒ **一次派发、不插回 CFG、不制造 resume**。
+  （若实现者坚持用 `@lift_dyn`：语义等价，但**必须**新增一个与 R21 同形的安装点；那是 P2 的实现选择，
+  ⛔ 不改变本节的语义判据——判据是“降级成 ⑤ 的一次派发”，不是“必须用哪个 adapter”。）
+- **`%next` 是 0 / `0xFFFFFFFF` / `kNotStub` 等保留值** ⇒ 响亮停（不是 ⑤）。
+- **成本（v6 按 minor 7 按来源拆；v7 / B18 再补 rep / hook 两类，⛔ 不再写“每个 shim 调用 2×268”）**：
+  ③ 类 = `@shim_stub` 的 2×268 B ≈ 536 B（`lift_shim_import` / `_reg` **自己不执行 shim**，
+  所以不是 4×268）；direct clock/peek 快路径 = 2×268 B；**`@lift_rep_bulk` = 2×268 B/次**；
+  **`@lift_host_hook` = 2×268 B/次**（3 个注入点）；**`@lift_instr_hook` = 0**；①②④⑤ = 0。
+  这是用户裁决 #5 明示的已知成本，P5 的 typed thunk 降掉。P2 起用 `shim_bytes` 实测（§8.3），
+  ⛔ 不许把 rep / hook 的这 536 B 并进 `st_abi`（它们是整块 memcpy，不是 `%st` 的 GPR store）。
+- **`@lift_shim_post` 是生成的 IR adapter，不是 runtime 符号**：一个 `.ll` 一份（与 `@lift_dyn` /
+  `@lift_dyn_u` / `@lift_enter` 同级），由 D 调用点在 shim helper 返回后调用；它自己**不** `switch kind`
+  （`@lift_dyn` 做那件事），所以 §3.2 / §5.7 的“只有三个 adapter（+ 间接 `jmp` 站点的两臂特例）
+  可以 `switch kind`”仍然成立。
+  `@in_stub_page` / `@shim_stub` / `@callback_active` 是 runtime helper（进 §8.2 的签名审计）。
+
+**`@lift_enter` 是 host 与 D-ABI 的唯一接缝**：host（`AotHost::run` / feeder / winmm / 回调泵 / SEH 泵）
+不直接调用 `%GuestRet` 的 D 函数指针（那要求 C++ 侧知道 kind），而是调 `@lift_enter`：
+C++ 侧的签名是 `GuestRet (*)(void* host, uint8_t* mem, uint32_t ret_ea, uint32_t ea)`；
+返回值是 8 B 的 `{status, detail}`。`@lift_enter` 的 IR 体：
 
 ```llvm
-define %GuestRetFull @lift_enter(ptr %host, ptr %mem, i32 %ret_ea, ptr %state, i32 %ea) {
+define %GuestRet @lift_enter(ptr %host, ptr %mem, i32 %ret_ea, i32 %ea) {
   %e    = call %LiftEntry @lookup_entry(i32 %ea)
   %kind = extractvalue %LiftEntry %e, 0
   %fn   = extractvalue %LiftEntry %e, 1
   switch i32 %kind, label %miss [ i32 0, label %d  i32 1, label %u ]
 d:
-  %r  = call %GuestRetFull %fn(ptr %host, ptr %mem, i32 %ret_ea,
-                               ptr byval(%GuestState) %state)
-  ret %GuestRetFull %r
+  %r  = call %GuestRet %fn(ptr %host, ptr %mem, i32 %ret_ea)
+  ret %GuestRet %r
 u:
+  %state = getelementptr i8, ptr %host, i64 kHostCtxStateOff   ; = 0；见 §3.7 的注
   %uv = call i32 %fn(ptr %state, ptr %mem, i32 %ea)
-  %r2 = call %GuestRetFull @u_to_d(ptr %host, ptr %state, i32 %uv)
-  ret %GuestRetFull %r2
+  %r2 = call %GuestRet @u_to_d(ptr %host, i32 %uv, i32 %ret_ea)
+  ret %GuestRet %r2
 miss:
-  %r3 = call %GuestRetFull @entry_miss(ptr %host, ptr %state, i32 %ea, i32 2)
-  ret %GuestRetFull %r3
+  %r3 = call %GuestRet @entry_miss(ptr %host, i32 %ea, i32 2)
+  ret %GuestRet %r3
 }
 ```
 
-⇒ host 侧不再需要 `LiftFn` / `LiftEntry.fn` 的 C++ 函数指针类型；`@lift_enter` 是生成的 IR，
-`%fn` 的 byval 调用只发生在 IR 内部。
+⇒ host 侧不再需要 `LiftFn` / `LiftEntry.fn` 的 C++ 函数指针类型；`@lift_enter` 是生成的 IR。
 
 **`@lift_tick` / `@guest_atomic_gate` 的 LTO 约束**：它们必须在带 `/Ob2`（win32）的 LTO TU 里
 （与现状 `lift_tick` 同一条，AGENTS §12.8-3），否则每块一次真调用会把收益吃掉；
 缺省档的 `.ll` 里只有调用，机器码里应该 0 次（P6 的读数之一）。
+
+**`%LiftEntry` 的 C++ 镜像（minor 8）**：
+
+```cpp
+struct LiftEntry { std::uint32_t kind; void* fn; };
+static_assert(sizeof(LiftEntry) == 16 && alignof(LiftEntry) == 8, "");
+```
+
+`{i32, ptr}` **16 B** 的小聚合在 **Win64 不是寄存器返回**：MS x64 的规则是 1/2/4/8 字节走 RAX，
+其余走**隐藏 sret 指针**（RCX）；16 B ⇒ `ptr sret(%LiftEntry)` 在前。**ARM64** 的 ≤16 B 聚合才走 `x0/x1`。
+v4 写成“Win64 RAX:RDX”是错的（M31）；IR 内部仍自洽（同一 clang 降成同样的 sret），错的是那句断言与 P1 的
+“两目标编译钉住”读法。**P1 的 probe 必须看降级后的调用点**：Win64 侧 `leaq ..(%rsp), %rcx` + `callq lookup_entry`
+（隐藏指针），ARM64 侧 `bl lookup_entry` + `mov x0, x1`；证据命令见 §11。`lookup_entry` 的 `kind=-1` 是 miss。
+`%GuestRet`（8 B）才是 RAX（ARM64 的 w0/w1）。
+
+### 3.8 状态提交点（B11 的核心，写死）
+
+**唯一真源 = canonical `HostCtx.state`**。下表**只写同一块内存**，但**写入的值来源不同**，⛔ 不许混用
+（v3 的 “canonical = 最近一个块入口提交的值” 与 “调用点直接传 `%state`” 就是混写）。
+v5 按复审 B13 把表补全为 **8 行**：v4 的“块入口 / call site / host 边界 / 返回点”四行之外，
+增加 **跨函数 `jmp` / 间接 `jmp` / U call site**（并把“块入口”改成 **callee 入口只重载**，
+另单列 **fault 站点**——它不是块入口影子，见 M27 / M29）；v6 再补第 **9** 行
+**shim helper 边界**（B17：在 `cpu_` 上执行叶子 / shim 的 helper 自己同步，见 §3.7）；
+**v7 / B18 再补第 10 / 11 / 12 行**——`@lift_rep_bulk`（写 ECX/ESI/EDI）、`@lift_host_hook`（写 EAX）
+两个**同样在 `cpu_` 上执行**的 helper，以及 `@lift_instr_hook` 的**只读零同步**契约
+——共 **12 行**（§8.2 的“同步表完备性”行要求本表覆盖 §3.7 helper 表的每一个 `extern "C"` 符号）：
+
+| 提交点 | 谁写 | 写什么（v0b / v1） | 谁读 / 为什么 |
+|---|---|---|---|
+| **callee 入口** | D 函数发射器（每函数一次，prologue 后） | **不写**：`canonical → SSA` 重载本函数要用的寄存器（v0b = 8 GPR + eflags；v1 = live-in） | callee 自己；⛔ **不继承 caller 的 SSA / 块入口值**（B13） |
+| **call site** | D 函数发射器（`call` 前） | **call-site 的** live-out GPR + eflags + esp + eip（v0b = 全部 8 GPR；v1 = 本站 live-out 集合） | callee 入口读（v0b）；v1 的直接 callee 改从**参数**读，本提交点只剩 thunk 路径 |
+| **跨函数 `jmp`** | D 函数发射器（`musttail` 前） | **同 call site**：v0b = 8 GPR + eflags + esp + eip；v1 = 目标 callee 的 live-in（直接目标已知）；eip = 目标 EA | 被尾跳的 D 函数入口；⛔ 不写“无额外”（B13） |
+| **间接 `jmp`** | D 函数发射器（`musttail` / `@call_u` 前；站点内联 `lookup_entry` + 两臂 `switch`，§4.2） | **全部 8 GPR + eflags + esp + eip**（目标未知 ⇒ 只能按 generic thunk 的全量；kind 1 的 U 分支也要读 canonical） | 目标 callee / `@call_u`；⛔ 不写“无额外” |
+| **U call site** | U 函数发射器（`@lift_dyn_u` 前） | **无需 flush**：U 体**不缓存寄存器**，每次写直接落 canonical `%state`（选项 a，写死）；`state.esp` 已指向压好的返回地址；`%ret_ea = load i32, [state.esp]`，`jmp` 用 0 | `@lift_dyn_u` 的令牌校验 / `@u_to_d`；U 侧 B13 的落点 |
+| **fault 站点** | D/U 发射器（`@guest_exception` / `@guest_exit_u` 之前，**只在 fault 冷块**） | **当前**的 8 GPR + eflags + esp + eip；eip = **精确 fault EA**（`beginRaise` 的 `entry_esp` 必须是这里 push 之后的 esp） | `@guest_exception` / `Seh::beginRaise` / `GuestFaultSite`；⛔ 不是块入口值（M27）。**内存 fault 的 `@guest_fault` 没有这一步**（M41：它只有最近一次提交 + side table，§4.6） |
+| **host 边界** | runtime（`run` / feeder / winmm / 泵） | `cpu_` 0..267 → `HostCtx.state`（进 `@lift_enter` 前）；`%r` 返回后 `HostCtx.state` → `cpu_` 0..267 | dispatch 面：shim / `pumpSeh` / fault 只写 `cpu_`，IR 只写 canonical |
+| **shim helper 边界**（v6 / B17） | runtime helper 自己（`@lift_clock_ms_direct` / `@lift_peek_direct` / `@shim_stub`） | 执行叶子 / shim **前** `canonical → cpu_`（268 B）、**返回前** `cpu_ → canonical`（268 B，含 `kLiftHalt` 分支） | `%bb_<resume>` 的重载（§4.4）读它；⛔ 少了这一条就读到**调用前**的 EAX/ESP（静默错值）；`@lift_shim_import` / `_reg` 不执行 ⇒ 0 B（§3.7 的表） |
+| **rep 边界**（v7 / B18） | `@lift_rep_bulk` 自己 | 调 `repBulkTry` **前** `canonical → cpu_`（268 B）、**返回前** `cpu_ → canonical`（268 B） | `st_done_` 合并块的第一条动作是 `invalidateRegs()`（`lift_gen_emit.cpp:6079-6080`）⇒ 后续 `loadReg` 从 canonical 重读；⛔ 少了它 ⇒ ECX/ESI/EDI 回到**调用前**（`rep` 的寄存器面静默丢） |
+| **host hook 边界**（v7 / B18） | `@lift_host_hook` 自己 | 执行 hook **前** `canonical → cpu_`（268 B，hook 要读 `cpu.eax()` / `cpu.mem`）、**返回前** `cpu_ → canonical`（268 B） | `emitHostHookCall` 之后 `invalidateRegs()` + 六位 flags 回 `FromBase`（`:3157-3172`）⇒ recovery 的 `EAX = 0` 必须已经回到 canonical，否则块内后续读的是旧 EAX（recovery 静默失效） |
+| **instr hook 边界**（v7 / B18，**只读**） | `@lift_instr_hook` 自己 | **不需要**（0 B） | **不需要**（0 B）：契约 = 只读 guest GPR（不写 `r[]` / eflags / esp / eip）；发射器注入后**也**不 `invalidateRegs()`（`:4781-4785`）⇒ 块内缓存与 canonical 不会分叉。⛔ 若哪天它开始写 GPR，按 §3.7 的三步同改 |
+| **返回点**（call site 的对偶） | D callee（所有 status） | 最终 GPR + eflags + esp + eip → canonical | caller 读（v0b）；v1 由 live-out 返回结构承担 |
+
+**不混写的判据（可实现）**：
+
+- canonical 的“当前值” = **最近一次提交点的值**。call-site 提交晚于 callee 入口的重载 ⇒
+  callee 看到的总是 **call-site 值**，⛔ 不会看到块入口值（v3 的 B11 缺陷）；**跨函数 `jmp` / 间接 `jmp`
+  也必须先提交再跳**，否则 callee 读到的是“上一次 call-site 的值”（B13 的静默错值）。
+- **提交不是块出口 flush**（v6 / minor 2 把理由改对；v7 / minor 5 把时序改对）：对 call / guest `ret` /
+  尾巴调用 / 间接控制流 / 派发 / 停机面，`blockExitGprMask` **恒 `0xFF`**（`lift_gen_emit.cpp:2745-2746`；
+  只有 `Jcc` 与“单元内 imm `jmp`”会被 `--gpr-live-flush` 收窄，`:2733-2744`）；真正不能当 ABI 提交的
+  两条理由是：
+  ① region-SSA 的 `joinExitSkipMask` 能把槽从这次 flush 里去掉（`:2927-2930` / `:8621-8627`）——
+  **抑制发生在 flush 时、不是 flush 之后**：`b_skip` 在 flush **之前**（dirty 还在）算好，
+  `final_mask = exit_mask & ~b_skip`（`:8625`）交给 `flushBlockExit(exit_targets, final_mask)`（`:8627`），
+  **被抑制的槽一条 store 都不发**（v7 / minor 5；v6 的“flush 之后抑制”是反的）；
+  ② `eip`（+36）不在 `%st`（0..35）里，块出口 flush 根本不写它。v0b 在 `call` / `musttail` /
+  间接 `jmp` 的两臂 / `@lift_dyn` / `@lift_dyn_u` / `ret` 之前**另发**一条显式提交（GPR + eflags + esp + eip；
+  v1 的 specialized 路径按 live 结构）；IR-shape gate 见 §8.2。
+  **helper 自己的边界同步是另一类**（不进 IR 的显式提交）：`@lift_clock_ms_direct` / `@lift_peek_direct` /
+  `@shim_stub` / `@lift_rep_bulk` / `@lift_host_hook` 在自己的入口 / 出口做 2×268 B；`@lift_instr_hook`
+  只读 ⇒ 0 B（= 本表的第 9–12 行）。
+- **递归 / 嵌套没有 caller 影子**：callee 在它自己的提交点**覆盖** canonical；caller 的活在 SSA 值里，
+  不受影响；callee 返回后 caller **从 canonical 重新装载**它需要的值（v0b：全部；v1：live-in/out 结构），
+  **不假设** canonical 还是自己提交的值。⇒ **不需要 save/restore 影子**（这是选项 2 相对选项 1 的主要优势；
+  v3 的 `@call_u` “复制进 canonical、调用、写回” 之所以危险，就是它把 canonical 当成了 caller 私有的影子）。
+- **`%bb_<resume>` / BAIL 续接块 / 泵返回后的块（M34）**：块的**第一条动作**必须是 `canonical → SSA` 重载；
+  这包括 `bb_fault_<ea>`（continue-execution 的 `loadContext` 已把 CONTEXT 写回 canonical）。
+  任何 fault 冷块的提交只能排在重载**之后**（它 store 的是重载后的值）。⇒ 不会把 callee / 泵写好的 canonical
+  覆盖回旧值。IR-shape 检查：`%bb_<resume>` / `bb_fault_<ea>` 的首个 `%st` 访问是 load；该块的 `store` 在 load 之后。
+- **host 边界的 2×268 B**：每次 `@lift_enter` 进入前 `cpu_→state`、返回后 `state→cpu_`
+  （0..267 逐字节同布局，§3.1；`%GuestState` 的 pad0/pad2 不参与语义）。
+  **成本**：2×268 B = 536 B ≈ 34 次 16 B 搬移（或一次 `rep movsb`）；
+  **频率**：P3 之后 = 每 host 边界一次（一个 guest 函数全程一次，≈ 一次 `@lift_enter`）；
+  迁移期（P2，生成物仍每块 `ret`）每派发一次。P2 用 objdump / 计数器量，读数进文档。
+  **这是字节成本，不是 3,566 的“同量”**（M30）：3,572（纯 `%st`）/ 3,580（含 `GuestFPU` 8）是
+  **store 次数**，不是字节；今天的 shim 边界只有 1 个 esp store（04 §4.3），新的 2×268 B 是**新成本**，
+  P2 用 `shim_bytes` 实测（§8.3）。
+- **helper 的 2×268 B 也是一个提交点（v6 / B17 + v7 / B18，写死）**：`@lift_clock_ms_direct` /
+  `@lift_peek_direct` 的快路径与 `@shim_stub` 都在 `cpu_` 上执行，**返回前必须把 0..267 写回
+  canonical**（§3.7 的同步义务表）。这不是可选的诊断动作：D 调用点拿到 `%next == %resume` 后
+  `br %bb_<resume>`，而该块的第一条动作是 `canonical → SSA` 重载（M34）⇒ 少了这条同步，
+  `timeGetTime` 的返回值与 `esp` 就是**调用前**的旧值（静默错值，用户裁决 #5 的快路径直接失效）。
+  **v7 / B18 补的两类同形**：`@lift_rep_bulk`（`st_done_` 合并块的 `invalidateRegs()`，`:6079-6080`）
+  与 `@lift_host_hook`（`emitHostHookCall` 的 `invalidateRegs()`，`:3157-3172`）——它们的落点分别是
+  **`rep`（#6 明示的可观察指令）**与**宿主钩子边界（= `@lift_enter` 之外的另一个 host 边界；3 个注入点）**；
+  `@lift_instr_hook` 只读 ⇒ **0 B**。这三条与 shim helper 一样都是**整块 268 B 的 `memcpy`**，
+  **不产生任何 `%st` 的 GPR store** ⇒ `shim_bytes` 单独计（§8.3），⛔ 不并进 `st_abi`；
+  ⛔ 也不要拿“#6 没列 host hook”当理由省掉同步（那会静默废掉 recovery，R3）。
+- **call site 不带 x87/XMM（v0b）**：guest ABI 在调用边界把 x87 栈视为空（ST0 是返回值）、
+  XMM0 是返回值、XMM1..7 caller-saved ⇒ 8 GPR + EFLAGS + ESP/EIP 就够。**fault 冷块也只提交 GPR+eflags+esp+eip**：
+  SEH 的 CONTEXT / fault 报告不消费 x87/XMM（`seh.cpp:197-230` 的 `snapshotContext` 只取 8 GPR + eflags +
+  esp + 段选择子）⇒ 不需要每块影子，也不需要为 fault 物化 x87/XMM。v1 的 live-in/out 结构才按数据流带上
+  用到的 XMM/ST（§3.6）。
+- **fault 站点必须精确（M27）**：`Seh::placeStructures` 用 `base = (entry_esp - kStructBytes) & ~0xF`
+  **从 entry_esp 往下**铺（`seh.cpp:152-173`），若传的是块入口 esp，而 fault 发生在同一块 push 之后，
+  结构区会覆盖已 push 的参数 / 当前帧。⇒ 发射器在 `@guest_exception` / `@guest_exit_u` **之前**
+  发当前 esp / eip 的 store（今天的 `emitStop` 已经在 `@lift_stop` 前 `syncBeforeHostCall()`，
+  `lift_gen_emit.cpp:5656-5662`）；这条只走 fault 冷块，正常路径 0 成本。
+  **SSE 对齐闸门要改一处**：今天的 `emitSse` 在 `br i1 %bad` **之前**就 `flushRegs()`（`:6857-6863`）⇒
+  每条对齐 `movdqa/movaps` 都付一次 flush。v5 要求把这次 `flushRegs()` **移进 `sse_bad_` 冷块**
+  （只有未对齐才执行）；否则 `fault_state_store` 会在正常路径非 0，也违背 #6 的“只在 SEH 路径”。
+- **`%state` 的指针相等校验保留**：`@u_host(%state)` 仍要求 `%state == &tls_ctx->state`；
+  D-ABI 不再传 `%state` ⇒ 这条校验只服务 U-ABI（§4.3 / R16）。
+- **v0 的 `%in` 为什么必须删**：v3 的 `%in` 是 byval 的 `%GuestState`，但 D callee 取的是
+  `@guest_state(%host)`（canonical），**`%in` 在 D→D 路径上零消费者**；保留它只会造成
+  “两份真源”（B11 的原始症状）。删掉后 “call-site 提交” 是唯一的交接动作，语义只有一条路径。
+- **U 体直写 canonical（B13 的 U 侧，写死选项 a）**：U-ABI 函数**不做 SSA 寄存器缓存**，每个
+  `mov/push/pop/call` 的写都直接 store 到 `%state`；因此 `@lift_dyn_u` 读 `[state.esp]` 时天然是当前值，
+  U 侧不需要额外的 flush 点。U 是 SEH / hook 冷路径（用户裁决 #3），性能不重要；这条也避免
+  “缓存与 canonical 两份真源”在 U 侧复活。**如果 P4 证明某个 U 函数必须缓存**，必须在
+  `@lift_dyn_u` 前显式 flush —— 但那是 P4 的读数触发的例外，不是默认形状。
 
 ## 4. 控制转移
 
@@ -378,20 +843,22 @@ miss:
 
 | guest | 降级 | 状态搬运 |
 |---|---|---|
-| `call rel32` → 已知 / 可结构化 | **D-ABI host call** | live-in/out（v1）或 `%GuestState`（v0） |
-| `call r/m` → shim 桩页 | `lookup_shim(stub_ea)` → thunk（同一 `%GuestRetFull` 形状） | 仅 shim 声明的 args + `%GuestState` 边界 |
+| `call rel32` → 已知 / 可结构化 | **D-ABI host call**（v0b：`%GuestRet @g_C(host,mem,ret_ea)`；v1：specialized） | call-site 提交（v0b）/ live-in 参数（v1）；**提交在 `call` 前**，⛔ 不靠块出口 flush |
+| `call r/m` → shim 桩页 | `lookup_shim(stub_ea)` → thunk（同一 `%GuestRet` 形状） | shim 边界 2×268 B；helper 返回进 §3.7 的**五分类** |
 | `call r/m` → 已 devirt | `lookup_entry(target)`：kind 0 ⇒ D-ABI call；kind 1 ⇒ `@call_u` + `@u_to_d`（D→U 桥） | 同 D-ABI / 桥 |
 | `call r/m` → 未知 | **响亮停**（`entry_miss` / `AotStop::DecodeError` 点名 EA） | — |
-| `jmp rel32` 同函数 / 跨函数 | `br` / `musttail`（D-ABI，同签名） | 无额外 |
-| `jmp r/m` → 可 devirt | 比较链 / `switch` + D-ABI `musttail` | 无额外 |
-| `ret` | 令牌校验 → host `ret`；不匹配 → BAIL（完整状态） | BAIL 才全量 |
-| `push/pop` | guest 内存 + SSA esp | 无 |
-| shim | typed thunk（P5）或显式 args 慢路径 | 仅 shim |
-| SEH | **U-ABI + `seh.cpp` 状态机**（不是 landingpad） | 仅 SEH（冷路径，全量） |
-| guest 回调 | host call `g_<fn>`，续延 = C++ 栈；返回哨兵 = 桩页发号 | 无 |
-| fault | `%state` 影子 + side table（§4.5） | 仅 fault |
+| `jmp rel32` 同函数 | `br` | 无额外（同函数内 SSA 继续，canonical 不动） |
+| `jmp rel32` 跨函数（D 函数） | `musttail`（D-ABI 同签名；v1 只在 live 结构相同时） | **同 call-site 提交**（v0b = 8 GPR + eflags + esp + eip；v1 = 目标 live-in；`musttail` **之前**）；⛔ **不是“无额外”**（B13） |
+| `jmp rel32` 跨函数（**U 函数**） | **写死降级**：`%r = @lift_dyn_u(state, mem, 0, target); ret i32 %r`（B12；多一个宿主帧，冷路径可接受） | **U 体直写 canonical**（无缓存）；`jmp` 的 `%ret_ea = 0`；⛔ 不写“无额外” |
+| `jmp r/m` → 可 devirt | 比较链 / `switch`：kind 0 ⇒ D-ABI `musttail`；**kind 1（U entry）⇒ `@call_u` + `@u_to_d` + `ret`**（B12：`_JumpToContinuation` 的 `jmp` 目标就是 U 根 `0x41389A`；**不是** musttail，多一帧，冷路径可接受） | **间接 jmp 的全量提交**（8 GPR + eflags + esp + eip）在 `musttail` / `@call_u` **之前**（= 站点内联的两臂，M40）；`lookup_entry` 之前不提交（它只读 target） |
+| `ret` | 令牌校验（`target == %ret_ea`）→ status 0；不匹配 → BAIL\|target（完整状态） | 返回点全量提交（GPR + eflags + esp + eip） |
+| `push/pop` | guest 内存 + SSA esp | 无（U 体例外：直写 canonical） |
+| shim | typed thunk（P5）或显式 args 慢路径 | 仅 shim（2×268 B / 五分类） |
+| SEH | **U-ABI + `seh.cpp` 状态机**（不是 landingpad）；**调用点同步 `@seh_pump`** | 仅 SEH（冷路径，全量；每次 step 前后 `cpu_ ↔ canonical`） |
+| guest 回调 | `@callback_pump`：host call `g_<fn>`，续延 = 桩页发号的哨兵；**两条回调机制统一** | 仅回调边界 |
+| fault | **fault 冷块精确提交**（`@guest_exception` / `@guest_exit_u`：当前 esp/eip + GPR）+ side table 精确 EA；**内存 fault（`@guest_fault`）只有 side table + 最近一次提交**（M41） | 仅 fault（正常路径 0） |
 
-### 4.2 间接入口 ladder 与两个间接 IR adapter（B8）
+### 4.2 间接入口 ladder 与两个间接 IR adapter（B8 / B12）
 
 **唯一解析顺序**（`@lookup_entry` 是唯一入口；IR 不自己查表）：
 
@@ -399,197 +866,404 @@ miss:
    页内但注册表没有 ⇒ 响亮停。
 2. 否则 `lookup_entry(target)`：
    - `kind == 0` ⇒ D-ABI；
-   - `kind == 1` ⇒ U-ABI（**D 侧只允许在 `@lift_dyn` 里经 `@call_u` + `@u_to_d` 桥**；
-     间接 `jmp` 命中 U ⇒ 响亮停，因为 U entry 不是尾调用目标）；
+   - `kind == 1` ⇒ U-ABI（**D 侧只允许在 `@lift_dyn`（间接 `call`）或间接 `jmp` 站点的 kind 1 臂里
+     经 `@call_u` + `@u_to_d` 桥**——同一份 helper，站点不复制 ABI，M40）；
+     **`call` 与 `jmp` 两条都允许**：B12 的 `_JumpToContinuation` 就是 `jmp` 到 U 根 `0x41389A`，
+     它的 `retn` 就是 Quit 的续延。v3 的“间接 `jmp` 命中 U ⇒ 响亮停”在这条路径上会**误杀 Quit**，
+     v5 改成“映射后返回”，代价是多一个宿主帧（裁决 #4 接受））；
    - miss ⇒ `entry_miss` + 点名 EA，`table_misses++`。
 3. **禁止**把 `target` 原样作为 next PC 返回、禁止任意 EA resume。
 
 **`@lift_dyn`（生成的 IR adapter，D-ABI 间接 call 用）**：
 
 ```llvm
-define %GuestRetFull @lift_dyn(ptr %host, ptr %mem, i32 %ret_ea,
-                               ptr byval(%GuestState) %state, i32 %target) {
+define %GuestRet @lift_dyn(ptr %host, ptr %mem, i32 %ret_ea, i32 %target) {
 entry:
   %e    = call %LiftEntry @lookup_entry(i32 %target)
   %kind = extractvalue %LiftEntry %e, 0
   %fn   = extractvalue %LiftEntry %e, 1
   switch i32 %kind, label %miss [ i32 0, label %d  i32 1, label %u ]
 d:
-  %r = call %GuestRetFull %fn(ptr %host, ptr %mem, i32 %ret_ea,
-                              ptr byval(%GuestState) %state)
-  ret %GuestRetFull %r
+  %r = call %GuestRet %fn(ptr %host, ptr %mem, i32 %ret_ea)
+  ret %GuestRet %r
 u:                                   ; D→U：只经 runtime 桥，不在 IR 里强转签名
-  %uv = call i32 @call_u(ptr %fn, ptr %host, ptr %mem, ptr %state, i32 %target)
-  %r2 = call %GuestRetFull @u_to_d(ptr %host, ptr %state, i32 %uv)
-  ret %GuestRetFull %r2
+  %uv = call i32 @call_u(ptr %fn, ptr %host, ptr %mem, i32 %target)
+  %r2 = call %GuestRet @u_to_d(ptr %host, i32 %uv, i32 %ret_ea)
+  ret %GuestRet %r2
 miss:
-  %r3 = call %GuestRetFull @entry_miss(ptr %host, ptr %state, i32 %target, i32 2)
-  ret %GuestRetFull %r3
+  %r3 = call %GuestRet @entry_miss(ptr %host, i32 %target, i32 2)
+  ret %GuestRet %r3
 }
 ```
 
-- **间接 `jmp` 不走 `@lift_dyn`**：它在尾位置，要求真尾调用。站点发**内联**的
-  `lookup_entry` + `switch kind`；kind 0 分支用 `musttail call` + `ret`（签名与 caller 相同）；
-  kind 1 / miss ⇒ 响亮停（U entry 不是 jmp 目标）。这样动态 jmp 不涨宿主栈。
+- **`@lift_dyn` 没有状态参数**（minor 5 的 byval 双拷贝**结构性消失**）：调用点已经按 §3.8 提交过
+  call-site 值，D 分支直接进 callee；U 分支的 `@call_u` 用 canonical 作 U 的 `%state`。
+- **间接 `jmp` 不走 `@lift_dyn`**：它在尾位置，优先要求真尾调用。站点发**内联**的
+  `lookup_entry` + `switch kind`（**只两臂**；这是 §3.2 / §5.7 的**唯一站点级特例**，M40）；
+  kind 0 分支用 `musttail call` + `ret`（签名与 caller 相同）；
+  **kind 1（U entry）⇒ `@call_u` + `@u_to_d` + `ret`**（⛔ 不是 musttail：U 与 D 签名不同；
+  B12 的 `_JumpToContinuation` 就是这条；多一个宿主帧，冷路径可接受）；miss ⇒ 响亮停。
+  ⛔ 不出现第三臂、⛔ 不在站点复制第二份 D/U 签名（kind 1 复用 §3.7 的 `@call_u` / `@u_to_d`）。
+  **B13 的提交**：`lookup_entry` 之前**不**提交（它只读 `%target`）；在 `musttail call` / `@call_u`
+  **之前**必须发**间接 jmp 的全量提交**（8 GPR + eflags + esp + eip；目标未知 ⇒ 不能用 live 收窄），
+  否则 callee / U 体读到的是上一次提交的值。⛔ 不要用“块出口已经 flush”代替：`joinExitSkipMask`
+  能抑制它、`eip` 也不在 `%st` 里（minor 2）。
+  这样普通动态 jmp 不涨宿主栈，只有 SEH 续延那一跳多一帧。
   `musttail` 被 LLVM 拒绝时退回 `tail`（用户裁决 #4），记一条读数。
 - **`@lift_dyn` 只做“一次派发”**；它不把 `%target` 当 resume 插回本地 CFG。
 
-**`@lift_dyn_u`（生成的 IR adapter，U-ABI 内部 call 用）**：
+**`@lift_dyn_u`（生成的 IR adapter，U-ABI 内部 call / jmp 用）**：
 
 ```llvm
 define i32 @lift_dyn_u(ptr %state, ptr %mem, i32 %ret_ea, i32 %target) {
 entry:
-  %host = call ptr @u_host(ptr %state)          ; U→host：只有这一条桥
   %e    = call %LiftEntry @lookup_entry(i32 %target)
   %kind = extractvalue %LiftEntry %e, 0
   %fn   = extractvalue %LiftEntry %e, 1
   switch i32 %kind, label %miss [ i32 0, label %d  i32 1, label %u ]
 d:
-  %r  = call %GuestRetFull %fn(ptr %host, ptr %mem, i32 %ret_ea,
-                               ptr byval(%GuestState) %state)
-  %ns = extractvalue %GuestRetFull %r, 0
-  %st = extractvalue %GuestRetFull %r, 1
-  %dt = extractvalue %GuestRetFull %r, 2
-  store %GuestState %ns, ptr %state
+  %host = call ptr @u_host(ptr %state)          ; U→host：只在 d / miss 取
+  %r  = call %GuestRet %fn(ptr %host, ptr %mem, i32 %ret_ea)
+  %st = extractvalue %GuestRet %r, 0
   %ok = icmp eq i32 %st, 0
   br i1 %ok, label %done, label %map
 done:
   ret i32 %ret_ea
 map:
+  %dt = extractvalue %GuestRet %r, 1
   %u  = call i32 @d_to_u(ptr %host, i32 %st, i32 %dt)
   ret i32 %u
 u:                                              ; U→U：直接调用，状态原地
   %uv = call i32 %fn(ptr %state, ptr %mem, i32 %target)
   ret i32 %uv
 miss:
-  %u2 = call i32 @entry_miss_u(ptr %host, ptr %state, i32 %target)
+  %host_m = call ptr @u_host(ptr %state)         ; miss 也要 host（entry_miss_u 的 detail）
+  %u2 = call i32 @entry_miss_u(ptr %host_m, ptr %state, i32 %target)
   ret i32 %u2
 }
 ```
 
+- **U call site 的 `%ret_ea` 来源（B12 / B13）**：U 体**直写 canonical**（§3.8 选项 a），所以
+  `call` 前 `state.esp` 已指向压好的返回地址 ⇒ `%ret_ea = load i32, [state + esp 偏移]` 是**当前值**；
+  `jmp` ⇒ `%ret_ea = 0`。`0` 在 `ret` 目标里不可达（guest 不会 `ret` 到 0）⇒
+  `status 0` 在 `ret_ea=0` 时不可能发生，正常返回只会走 `BAIL|target ⇒ @d_to_u` 交出真实目标。
+  ⛔ 不要为 jmp 造第三个参数。U 侧没有“提交点”要补：它的每一次写就是提交（B13 的 U 侧落点）。
 - U 分量的 call 站点只做 `%r = call i32 @lift_dyn_u(...)` + `%r == %ret_ea` 的本地比较；
-  不等 ⇒ 把 `%r` 从 U 函数返回（上抛给 trampoline）。
-- ⛔ U 分量里**不直接** `call %GuestRetFull @g_X`；所有出站调用都经 `@lift_dyn_u`。
+  不等 ⇒ 把 `%r` 从 U 函数返回（上抛给调用者 / 泵）。
+- ⛔ U 分量里**不直接** `call %GuestRet @g_X`；所有出站调用都经 `@lift_dyn_u`。
   这是“U-ABI 体只用 `%GuestState` + helper”的具体落点。
 - **关于任务书的 `(ptr %state, ptr %mem, i32 %ea)`**：`%state` / `%mem` / `%ea` 是 U 侧的核心三参；
   `@lift_dyn_u` 多一个 `%ret_ea`，因为 BAIL 令牌校验需要“期望的返回地址”，而它不该由 U 分量
-  自己判 call/jmp。若坚持三参，也可以从 guest 栈 `[state.esp]` 读（call）或传 0（jmp）；
-  v3 选显式传，语义更清楚，仍然**没有** `%host` / `%cpu`。D 侧的“统一入口”是
-  `@lookup_entry` + `@lift_dyn`，`@lift_dyn` 的额外参数都是 D-ABI 本来就有的（`%host` / `%ret_ea`）。
+  自己判 call/jmp。仍然**没有** `%host` / `%cpu` / `%st`。
 
-### 4.3 D↔U 的精确桥（B8）
+### 4.3 D↔U 的精确桥（B8 / B12 / M26）
 
 | 方向 | 入口 | 签名 | 转换 / 返回 |
 |---|---|---|---|
-| D→U | `@call_u` | `i32 @call_u(ptr %fn, ptr %host, ptr %mem, ptr %state, i32 %ea)` | runtime 把 `%state` 复制进 `HostCtx.state`（canonical），调用 `fn(state, mem, ea)`，再把结果写回 `%state`；返回 U 的 i32 |
-| D→U | `@u_to_d` | `%GuestRetFull @u_to_d(ptr %host, ptr %state, i32 %uval)` | `uval` 是正常 EA ⇒ `status = BAIL|uval`；`kLiftHalt` ⇒ 1；`kLiftSeh` ⇒ 3；其它 ⇒ 响亮停；state 已由 `@call_u` 写回 |
-| U→D | `@d_to_u` | `i32 @d_to_u(ptr %host, i32 %status, i32 %detail)` | status 1 ⇒ `kLiftHalt`；3 ⇒ `kLiftSeh`；`BAIL|EA` ⇒ EA；0 不应被调用（响亮停）；其它 ⇒ 响亮停 |
-| U→host | `@u_host` | `ptr @u_host(ptr %state)` | 只接受 adapter 的 canonical state；runtime 用 thread-local 当前 `HostCtx*` + 指针相等校验返回；⛔ 不许对 D 帧的 byval 副本调用 |
-| U→D | `@lift_dyn_u` + `@d_to_u` | 见 §4.2 | 正常 D 返回 ⇒ `ret_ea`（本地续接）；非 0 ⇒ `d_to_u` 上抛 |
+| D→U | `@call_u` | `i32 @call_u(ptr %fn, ptr %host, ptr %mem, i32 %ea)` | U 的 `%state` = `@guest_state(%host)`（canonical）；调用 `fn(state, mem, ea)`；返回 U 的 i32。**不需要 `%ret_ea`**（比较在 `@u_to_d`） |
+| D→U | `@u_to_d` | `%GuestRet @u_to_d(ptr %host, i32 %uval, i32 %ret_ea)` | `ret_ea != 0 && uval == %ret_ea` ⇒ `{0,0}`（**normal local return**，B12 的修法）；`uval == 0` / `uval == 0xFFFFFFFF` ⇒ **响亮停**（0 不是合法续延，minor 11）；`kLiftHalt` ⇒ 1；`kLiftSeh` / `kSehDispatchEa` ⇒ 3（SEH pending，detail = 0；fault EA 在 state 里）；`kSehHandlerReturnEa` ⇒ `BAIL\|uval`（宿主先泵）；其它 raw EA ⇒ `BAIL\|uval`；`[0xFFFF0000,0xFFFFFFFF)` 的未知值 ⇒ 响亮停 |
+| U→D | `@d_to_u` | `i32 @d_to_u(ptr %host, i32 %status, i32 %detail)` | status 1 ⇒ `kLiftHalt`；3 ⇒ `kLiftSeh`；`BAIL\|EA` ⇒ EA；0 不应被调用（响亮停）；其它 ⇒ 响亮停 |
+| U→host | `@u_host` | `ptr @u_host(ptr %state)` | 只接受 canonical state；runtime 用 **thread-local 当前 `HostCtx*`** + 指针相等校验返回；⛔ 不许对 D 帧的旧副本调用（v1 后不存在这种副本） |
+| U→D | `@lift_dyn_u` + `@d_to_u` | 见 §4.2 | 正常 D 返回 ⇒ `%ret_ea`（本地续接）；非 0 ⇒ `d_to_u` 上抛 |
 
-**`HostCtx` 的约定（runtime 的私有布局，IR 不知道）**：
+**`HostCtx` 的约定（runtime 的私有布局，IR 不知道；**v5 新增类型，不是既有代码**）**：
+
+> ⚠ 事实核查（minor 8）：今天 `rg 'HostCtx' apps/emulator-lift/src/` = **0 命中**——`HostCtx` 是
+> 本设计**新引入**的类型（v4 复审 M32 的“它在 `aot_host.h` / `aot_run.cpp` 侧”是把**将来的落点**
+> 说成了现状；`14-design-v5-changes.md` 的 M32 行照抄了这句，是笔误）。落点：定义放
+> `aot/aot_host.h`（与 `AotHost` 同 TU 可见），`kHostCtxStateOff` 放 `aot/guest_state.h`。
 
 ```cpp
-struct HostCtx {            // 唯一一份；不进 .ll
+struct HostCtx {            // 每个执行上下文一份；不进 .ll
     lift::GuestState state; // 第一个字段：canonical guest 状态（U-ABI 的 %state 指这里）
-    lift::X86 cpu;          // 宿主执行上下文；0..267 与 state 同布局（static_assert）
-    // … counters / shim / seh / fault / services …
+    lift::X86* cpu;         // 指向**本上下文自己的** X86（主 / feeder / winmm 各一个；不内嵌）
+    // … counters / shim / seh / fault / services / 本上下文的返回哨兵 …
 };
+static_assert(offsetof(HostCtx, state) == 0, "kHostCtxStateOff");
 ```
 
-- `@u_host(%state)` 的判据是 **thread-local 的当前 `HostCtx*`**（`run()` 入口设置、收口清除）
-  加上 `&ctx->state == %state` 的指针相等校验；`state` 放第一个字段只是为了日志/复制方便，
-  **正确性不押在 `reinterpret_cast` / offset 0 上**。这是 U-ABI 没有 `%host` 参数的全部代价。
-- D-ABI 的 `%host` 就是 `HostCtx*`；D 函数的边界真源是 **canonical `HostCtx.state`**
-  （块入口提交），`%in` 的 byval 只是把 canonical 复制给 callee，**不另开每帧槽**。
-- `@call_u` 负责把它的 `%state`（canonical 或 `@lift_dyn` 的 byval 副本）复制进 canonical，
-  调用 U，再写回 `%state`；U 返回后 D 侧继续用返回的状态。这条路径只在 D 间接调用 U entry 时发生。
+- `@u_host(%state)` 的判据是 **thread-local 的当前 `HostCtx*`** 加上 `&ctx->state == %state` 的指针相等校验；
+  **命中后返回那个 `ctx`**（不是对任意 `%state` 做 `reinterpret_cast`）。`state` 放第一个字段
+  **不是“只为日志方便”**：v5 的 `kHostCtxStateOff = 0` + 上面的 `static_assert` 把
+  `@guest_state` 降成一条宿主偏移 GEP（§3.7），正确性押在**构建期断言**上，不是运行期猜测（M32）。
+- **三份 `HostCtx` 的所有权（M36，写死）**：`AotHost` 持主上下文（`cpu` 指向 `AotHost::cpu_`）·
+  `runAotFeederGuest` 的调用方（`AudioEngine` 侧）持 feeder 上下文（`cpu` 指向 `audio_cpu_`）·
+  `AotWinmmRunner` 持 winmm 上下文（`cpu` 指向 `ctx_->cpu()`）。三者**各自**有 `state` / 返回哨兵 / 计数器；
+  共享 `GuestMemory` / `ShimRegistry` / `Seh` 的边界按各自现有对象，⛔ 不复制 `X86`、⛔ 不共用一份 `state`。
+  `@lift_enter` 前 `*cpu → state`、返回后 `state → *cpu`（268 B）；`@u_host` 的 TLS 指向**当前**那一份。
+  `HostCtx.cpu` 在 prepare 时断言非空（否则“268 B 同步”无处可去）。
+- **thread-local 的设 / 清（M26，写死）**：下列每个入口在**进入时**设本线程的 `HostCtx*`、**收口时**清：
+  `AotHost::run` · `runAotFeederGuest` · `AotWinmmRunner::run` · `@seh_pump` · `@callback_pump`。
+  嵌套泵不覆盖（同一个 `HostCtx`，设一次即可；收口只在最外层清）。`GuestFaultSite` 同样是
+  **per-thread**：`thread_local GuestFaultSite g_site{}` 在 **`fault_state.cpp:17`**（`fault_state.h:42-49`
+  是字段表，`:51` 是注释、`:52-53` 只是 `setGuestFaultSite` / `clearGuestFaultSite` 的**声明**——
+  v5 写的“`fault_state.h:51-53` 已是 `thread_local`”是引错文件，minor 3），三个入口各自
+  `setGuestFaultSite` / `clearGuestFaultSite`。
+- D-ABI 的 `%host` 就是 `HostCtx*`；D 函数的边界真源是 **canonical `HostCtx.state`**（§3.8）。
+- `@call_u` 不做任何状态复制（canonical 就是 U 的 `%state`）⇒ v3 的“复制进 canonical、调用、写回”
+  这条**会覆盖 caller 影子**的动作**结构性消失**。
 
-### 4.4 调用点 / 返回点（D-ABI，v3 固定形状）
+**U 分量的 fault / 停机**：走 `@guest_exit_u(state, mem, ea, kind, access) -> i32`（§6.5）；
+宿主看到 `kLiftSeh` 时**不在宿主循环里兜底**——它沿 `@u_to_d` 变成 `status=3` 回到 D 调用点，
+由那个还在的 D 帧 `@seh_pump`（§4.4 / §6.1）。这是 B12 与 v3 的关键差别。
 
-- **host 进入 D 函数一律经 `@lift_enter`**（§3.7）：host 的 C++ 侧只认 `ptr %state` +
-  280 B 返回，不直接按 byval 调 `fn`；`@lift_enter` 负责 `lookup_entry` + 按 kind 调 D/U。
-- **每个 D 函数在入口取一次 canonical 状态指针**：`%state = call ptr @guest_state(%host)`
-  （返回 `&HostCtx.state`；LTO 内联）。**没有每帧 `alloca`**：块入口把 live GPR+eflags+eip
-  （以及本块用到的 x87/XMM）提交到 `%state`（类型化 GEP）；调用点直接以 `ptr byval(%GuestState) %state`
-  传；返回后 `status==0` 时把 `%r.state` 写回 `%state`。canonical 的“当前值”= 最内层函数
-  最近一个**块入口**提交的值（这正是 fault 要读的那一份）。
-- **调用点**：
-  ```llvm
-  %r  = call %GuestRetFull @g_C(ptr %host, ptr %mem, i32 <resume>, ptr byval(%GuestState) %state)
-  %ns = extractvalue %GuestRetFull %r, 0
-  %st = extractvalue %GuestRetFull %r, 1
-  %ok = icmp eq i32 %st, 0
-  br i1 %ok, label %keep, label %propagate
-  keep:
-  store %GuestState %ns, ptr %state
-  br label %bb_<resume>
-  propagate:
-  ret %GuestRetFull %r
-  ```
-  `status == 0` 时把 `%r.state` 写回 `%state`，继续本地 CFG；
-  非 0 时直接 `ret %r` 上抛（状态在 `%r` 里，不读本地缓存）。
-- **返回点**：`load i32 [mem + state.esp]` 与 `%ret_ea` 比较；相等 ⇒ 构造 `{state, 0, 0}`；
-  不等 ⇒ `{state, BAIL|target, 0}`；`state.esp` 按 §3.4 的 pre/post。
+### 4.4 调用点 / 返回点（D-ABI，v5 固定形状）
+
+**调用点（v0b；v1 只把 ①②换成参数，其余不变）**：
+
+```llvm
+; ① call-site 提交：把**本站**的 live-out（v0b = 全部 8 GPR；v1 = live-out 集合）写到 canonical
+;    （类型化 GEP；esp/eip 一起）。⛔ 不许只依赖块入口提交。
+;    eip 写成 %resume（只作诊断 / BAIL 的现场；callee 不读它）。
+; ② 返回地址压栈（guest 可见）+ esp -= 4
+%sp   = sub i32 %esp, 4
+%addr = getelementptr i8, ptr %mem, i32 %sp
+store i32 %resume, ptr %addr
+store i32 %sp, ptr (canonical.esp)
+store i32 %resume, ptr (canonical.eip)
+; ③ 调用：D-ABI 直接 call；shim helper 走 @lift_shim_post（五分类，§3.7），返回同一 %GuestRet 形状
+;    ★ shim 站点：helper 在返回前已把 cpu_ 0..267 写回 canonical（§3.7 的同步义务，B17）
+%r  = call %GuestRet @g_C(ptr %host, ptr %mem, i32 %resume)
+; 或（shim 站点）%r = call %GuestRet @lift_shim_post(ptr %host, ptr %mem, i32 %next, i32 %resume)
+%st = extractvalue %GuestRet %r, 0
+%dt = extractvalue %GuestRet %r, 1
+; ④ 分类（写死的四路）
+;   st == 0            ⇒ canonical 已是返回状态 ⇒ 作废本地缓存，br %bb_<resume>
+;   st == 3            ⇒ %p = call %GuestRet @seh_pump(%host, %mem, i32 %resume)
+;                       按 %p 重新分类（0 ⇒ br %bb_<resume>；BAIL|EA ⇒ 走 ⑤；1 ⇒ ret %p）
+;   BAIL|EA            ⇒ ⑤
+;   1 / 其它            ⇒ ret %r
+; ⑤ BAIL 的逐帧匹配（B12 的续延机制）。判据是**最高位**（`%st < 0`），⛔ 不是 `%st != 0`：
+%is_bail = icmp slt i32 %st, 0
+%t       = and i32 %st, 0x7FFFFFFF
+%mine    = icmp eq i32 %t, %resume
+br i1 %mine, label %bb_<resume>, label %propagate   ; 相等 ⇒ 本地续接（状态已在 canonical）
+propagate:
+ret %GuestRet %r
+```
+
+- **BAIL 匹配是 SEH catch 回到祖先帧的唯一机制**：`0x41389A` 的 `retn` 目标 = `0x4BB51C`；
+  `@seh_pump` 把它作为 `BAIL|0x4BB51C` 返回给**最深处**的 D 调用点；那个站点的 `%resume` 不是它 ⇒ `ret` 上抛；
+  每一层都做同一个 `icmp`；到“`call sub_412290` 的那个站点”（`%resume == 0x4BB51C`）⇒ 本地续接（§6.6）。
+  **返回地址在静态上唯一，但递归时同一个 call site 会同时活着多帧、`%ret_ea` 相同 ⇒ 按 LIFO 最内层先匹配**
+  （v5 修正 v4 的“至多一个活着的帧会匹配”，复审待点头项 2）。对正常返回与 SEH 续延，最内层都是正确的那一帧；
+  若同一个 `%ret_ea` 出现**两个不同来源**的语义歧义 ⇒ 缺陷（R20），不是“多帧都匹配就随便挑”。
+  匹配只认**本站点自己的 `%resume` 常量**（静态比较，不做表查找、不把 EA 插回 CFG）；
+  递归同址必须有合成夹具（P3/P4，§12）。
+- **不命中仍响亮停**：BAIL 的 EA 不等于本站 `%resume` ⇒ 原样 `ret` 上抛；宿主 `lookup_entry(EA)` 一次，
+  miss ⇒ `entry_miss++` + 响亮停。⛔ 不把“任意 EA”当 resume。
+- **成本**：每个调用点一个 `and` + 一个 `icmp` + 一个 `br`（外加 status 3 的 `icmp`）；不引入额外状态。
+- **`status == 0` 时 canonical 已有效**：v0b 的 callee 在出口提交；v1 的 callee 不写 canonical（正常返回），
+  caller 用 live-out 结构覆盖自己的 SSA 值 ⇒ **两种形状都不读调用前的本地缓存**。
+- **`%bb_<resume>` 的第一条动作（M34）**：`canonical → SSA` 重载（v0b：8 GPR + eflags；v1：live-in）；
+  该块的 fault 冷块提交只能排在重载之后。⛔ 不许先 store 再 load（那会把 callee / 泵写好的 canonical
+  覆盖回旧值）。IR-shape 检查见 §8.2 / M34。
 - **不再有** `ret i32 <EA>` / `bb_exit_*` / trampoline 的 `ea = next`（P3 后）。
 - **`%ea` 只在 U-ABI / dispatcher / BAIL 后**；D-ABI 的 `%ret_ea` 是返回令牌，不是“从哪开始执行”。
 
-### 4.5 回调 / feeder / winmm / fault（M4 / M15）
+**返回点（D callee 的所有出口）**：
 
-- **guest 回调**（shim 调 guest）：桥在 guest 栈上压一个**桩页发号**的返回哨兵（⛔ 不写字面量，
-  AGENTS §12.8-2），`%ret_ea` = 该哨兵；`call g_<fn>(%host, %mem, %ret_ea, ...)`；
-  guest `ret` 匹配 ⇒ 桥返回 C++ 调用者；不匹配 ⇒ BAIL 上抛。
-  **退役 `kContinuationEa` 时要同时改 5 个认它的站点**：`aot_run.cpp:186/225/772`、
-  `aot_winmm.cpp:111/209`、`guest_call.cpp:56`（写哨兵）——扫描条件从“等于 `kContinuationEa`”
-  改成“落在桩页且是发号哨兵”；`pumpSyntheticEas` 随回调桥删除。
-- **feeder**：`runAotFeederGuest` 用同一个 D-ABI wrapper，`return_ea` 作为哨兵；
-  入口 EA 必须是函数起点（P2 登记）。
-- **winmm 第二上下文**：`AotWinmmRunner` 用同一个 wrapper；第二份上下文承载 guest 状态，
-  不再通过旧 `LiftFn` 跑 IR。
-- **fault 的物化（M15，v3 新增）**：
-  - `GuestFaultSite.state` 在 `run()` 入口登记一次，指向 **canonical `HostCtx.state`**；每个 D 函数
-    在**块入口**把本块 live 的 GPR+eflags+eip 提交到同一块 canonical（x87/XMM 只在用到的块提交）。
-    这是**always-on** 的（不是 debug-only），成本 = 每块一组 store（最多 10 个 4 B store）；
-    P1 量它的指令数，必要时用 `LIFT_FAULT_STATE=0` 做 A/B。
+```llvm
+; ret 出口（正常 / BAIL 共用）
+%target = load i32, [canonical.esp 指向的那一格]
+; esp += 4 [+ imm16]（§3.4；guest 可见）
+; 提交最终 GPR + eflags + esp + eip 到 canonical（v0b：全部；v1：live-out 结构 / 只在异常时写 canonical）
+%ok  = icmp eq i32 %target, %ret_ea
+%st  = select i1 %ok, i32 0, i32 (0x80000000 | %target)
+ret %GuestRet { %st, 0 }
+```
+
+- **BAIL 也必须提交完整状态**：上抛的帧不读它，但最终匹配的祖先帧 / 宿主 `lookup_entry` 要读；
+  而且 `status != 0` 的“状态有效”承诺（§3.3）要求它。
+- **`ret i32` 不再出现在 D 函数里**：D 只 `ret %GuestRet`；`ret i32` 只留给 U 函数与两个 adapter（§8.2）。
+
+### 4.5 host 侧 `@lift_enter` 调度循环（M24）
+
+**三个 wrapper 同一形状**（`AotHost::run` / `runAotFeederGuest` / `AotWinmmRunner::run`）：
+
+```text
+prepare：本上下文向 ShimRegistry 发号一个返回哨兵（addRuntime "lift!__<ctx>_return"）；
+         在初始栈顶 [stack_top-4] 写这个哨兵（不是 0xFFFFFFFF）；0xFFFFFFFF 只作防御
+入口：设本线程 HostCtx*（M26）；setGuestFaultSite；cpu_ → canonical（268 B）
+loop:
+  r = @lift_enter(host, mem, ctx.ret_sentinel, ea)          ; 哨兵 = 桩页发号，⛔ 不写字面量
+  canonical → cpu_（268 B）                                  ; 宿主侧只看 cpu_
+  switch r.status:
+    0   ⇒ host_ret++；按上下文收口（主循环：正常结束；feeder/winmm：本次回调完成）
+    1   ⇒ 读 cpu_.stop_why / stop_kind → AotStop；break
+    2   ⇒ **响亮停**（status 2 已退役；出现即宿主 bug）
+    3   ⇒ cpu_ 已同步；先泵（宿主直接调 runtime 的 `sehPump`，与 `@seh_pump` 同一实现）——
+           **但 P3 之后这只会从 U-hook 的 host 入口出现**
+    BAIL|EA ⇒ 若 EA ∈ {kSehDispatchEa, kSehHandlerReturnEa} ⇒ **先泵**（`@seh_pump(host, mem, ctx.ret_sentinel)`；
+              ⛔ 不 lookup_entry；宿主帧没有 D 调用点的 `%resume`，用本上下文哨兵）；
+              否则 lookup_entry(EA) **一次**：kind 0/1 ⇒ ea = EA，continue；miss ⇒ entry_miss++ 并响亮停
+    其它 ⇒ 响亮停
+收口：clearGuestFaultSite；清 HostCtx*；canonical → cpu_（若还要给上层读）
+```
+
+**写死的五条**：
+
+1. **`kSehHandlerReturnEa` / `kSehDispatchEa` 先给泵**：它们不在表里（`0x7FFEF014/010` 高于桩页上界），
+   `lookup_entry` 必然 miss；先泵是唯一正确顺序（B12）。
+2. **BAIL 只查一次表**：`lookup_entry(EA)` 一次命中 ⇒ 用**同一个** EA 再进 `@lift_enter`（它自己再查一次是
+   adapter 的内部实现；宿主不重复解析）；miss ⇒ 响亮停并点名 EA（`entry_miss++`）。
+3. **计数器挂点**：`host_call` / `host_ret`（`@lift_enter` 前后）· `bail`（每次 BAIL 分类）·
+   `entry_miss`（`lookup_entry` miss）· `seh_pump` / `pump_resume` / `pump_stop`（泵内）·
+   `callback_pump` / `callback_resume`（回调泵）· `u_host_miss`（`@u_host` 校验失败）。
+   全部是**观察**，opt-in、默认零成本（§8.3）。
+4. **迁移期（P2）**：生成物还是每块 `ret`，所以循环每块一次 `@lift_enter`；**P3 后**一个 guest 函数全程一次。
+   `host_call` 的读数在 P2 / P3 口径不同，报告必须写明（§8.3）。
+5. **初始哨兵（M38）**：`AotHost::prepare` / feeder 的 `prepare` / `AotWinmmRunner::prepare` 各自在
+   初始栈顶写**本上下文发号的哨兵**（`ShimRegistry::addRuntime("lift","__<ctx>_return",...)` 的 `stub_ea`；
+   它的 handler 是**响亮停**——正常路径不会派发到它，因为 `%target == %ret_ea` 先命中 status 0）；
+   主循环 / feeder / winmm 用它当 `%ret_ea`。今天 `aot_host.cpp:310-317` 写的是 `0xFFFFFFFF`；
+   v5 改成发号哨兵后，guest 一路 `ret` 到栈顶 ⇒ `%target == %ret_ea` ⇒ status 0（正常结束），
+   ⛔ 不再走 `lookup_entry(0xFFFFFFFF)` 的响亮停。`0xFFFFFFFF` 只在“哨兵被踩掉”的防御分支里响亮停。
+
+**为什么 status 2 退役**：v3 的 CALLBACK 是“宿主拿到 `detail` 去调度下一个 guest EA”。
+v5 的 take_control 两条出路都在**调用点**解决（SEH ⇒ `@seh_pump`；guest 回调 ⇒ `@callback_pump`），
+宿主手里没有“下一个 guest EA”；`detail` 只作诊断。保留 2 只会让“谁跑回调”重新变成两个答案（M24 的问题）。
+
+### 4.6 回调 / feeder / winmm / fault（M4 / M15 / M23 / M26）
+
+- **guest 回调（同步泵，B15 写死）**：shim 铺好回调帧并 `take_control`（`cpu.eip = 回调入口`），
+  shim helper 返回 `%next = 回调入口`。D 调用点的 `@lift_shim_post` 在 ④ 类（**只判 `@callback_active`**，
+  §3.7 / M39）调 `@callback_pump(host, mem, %next, %resume)`。**泵入口不断言 `calls_.active()`**
+  （v4 的断言会让 `kernel32_string.cpp` 的 `cpu.shim.callback` 路径响停）；它接受**两条机制**，
+  并在入口校验 `%next` 就是**当前**回调入口——判据 = `cpu.shim.callback.active &&
+  %next == cpu.shim.callback.callback_ea`（机制 2）或 `calls_.active() && %next == calls_.currentFn()`
+  （机制 1）；两者都不匹配 ⇒ **⑤ 降级：用已安装的 `@lift_enter` 函数指针做一次派发**（miss ⇒ 响亮停），
+  v7 / M42；⛔ 既不停在“不匹配”上，也不把任意 EA 当回调（派发仍只走入口表）。
+  ★ `currentFn()` 是**新加的只读访问器**（今天只有 `currentApi()`，`guest_call.h:57`；`Frame::fn`
+  在 `:66` 且是 private）——它属于 P2 的 runtime 改动，⛔ 不是“已有 API”：
+  1. **`GuestCallStack`**（WndProc / DDraw 枚举 / 音频 fill 的通用回调；`guest_call.h:34-82`）：
+     `start()` 把**桩页发号的续延哨兵**写进 `[frame_esp]`（`guest_call.cpp:56` 今天写的是
+     `kContinuationEa = 0x7FFEF008` 字面量；v5 改成 `calls_.contEa()`，见下）；
+  2. **`cpu.shim.callback`**（`EnumSystemLocalesA` 的 `__guest_callback_return`；`kernel32_string.cpp:716-738`）：
+     `startGuestCallback` 把 `st.cont_ea`（`ShimRegistry` 发的真桩 EA；`:843-852`）写进 `[esp]`。
+  泵的循环（写死）：
+  ```text
+  sync(cpu_ → canonical)
+  loop (guard ≤ 256):
+    if %next == %ret_ea                  ⇒ {0,0}
+    if %next == kLiftHalt || !cpu.running ⇒ {1, detail}
+    if %next == kSehDispatchEa || seh_.busy() ⇒ 响亮停（异常不许跨宿主回调帧；M23）
+    if in_stub_page(%next)               ⇒ %next = @shim_stub(host, mem, %next); continue
+    if !@callback_active(host)           ⇒ 响亮停（既不是桩、也没有活动回调 ⇒ 宿主 bug）
+    if %next 不是当前回调入口            ⇒ ⑤ 降级（v7 / M42）：%r = <已安装 @lift_enter>(host, mem, %ret_ea, %next) 一次；
+                                            miss ⇒ 响亮停；否则原样返回 %r（= ⑤ 的语义，⛔ 不插回 CFG）（机制 2: %next != callback_ea；
+                                          机制 1: %next != currentFn()）
+    %sentinel = load i32, [canonical.esp] ; = start() / startGuestCallback 写进帧槽的那个 EA
+    %r = @lift_enter(host, mem, %sentinel, %next)
+    if %r.status != 0                    ⇒ 响亮停（BAIL/1/3 都不许跨宿主回调帧）
+    sync(canonical → cpu_)               ; cpu_.eip = %sentinel（续延桩 EA）
+    %next = cpu_.eip                     ; 下一轮：桩 EA → @shim_stub；或下一个回调 / %ret_ea
+  ```
+  - **两条机制现在都靠“续延是桩页里的普通 shim”**：`GuestCallStack` 的续延也注册成内部 shim
+    `lift!__guest_continuation`（`addRuntime`，不是导入；handler 调 `calls_.resume(cpu)` 并
+    `take_control = true`；`cpu.eax` 由 `resume` 写，⛔ handler 不覆盖 `call.result`），所以回调 `ret`
+    落到桩 EA 后由 `@shim_stub` 跑它，不需要 `@callback_pump` 直接调 `calls_.resume`。
+    `__guest_callback_return` 保持现状（它本身就是这种形状）。⇒ **两条机制同一形状、同一类 ③**。
+  - `calls_.resume` 的 false / true 判断不变（v4 这点没写错）：false = 帧栈坏 / 续延自相矛盾 ⇒
+    **响亮停**（handler 置 `cpu.running=false` / `cpu.stop_why`，`@shim_stub` 返回 `kLiftHalt`，
+    泵按 ② 返回 1）；true + `cpu.eip == f.ret_ea` ⇒ 收口；true + `cpu.eip != f.ret_ea` ⇒ 多回调枚举
+    （`start()` 已设好下一个回调入口）⇒ 下一轮。区别只是它现在由 `lift!__guest_continuation` 的
+    handler 调，不是泵直接调。
+  - **`kContinuationEa` 字面量退役**（AGENTS §12.8-2）：`GuestCallStack` 持 `cont_ea`（`AotHost::prepare`
+    在 `bind()` 后从 `byName("lift","__guest_continuation")->stub_ea` 取，feeder / winmm 共享同一个注册表）；
+    `start()` 写它；识别一律用 `calls_.contEa()` / `calls_.frame_esp` 集合 / `@in_stub_page`，
+    ⛔ 不再比较 `0x7FFEF008`。要改的旧位置（本轮实测）：
+    `aot_run.cpp:186/225/772` · `aot_winmm.cpp:113/209`（**113 是实际读；111 是注释**，minor 1）·
+    `guest_call.cpp:56/79` · 常量定义 `guest_call.h:37`；`pumpSyntheticEas` 的 cont 分支随回调桥删除。
+- **feeder**：`runAotFeederGuest` 用同一个 `@lift_enter` wrapper（入口 EA 必须是函数起点，P2 登记）；
+  签名增加一个 **`HostCtx&`**（由 `AudioEngine` 侧持有，`cpu` 指向 `audio_cpu_`；M36），
+  `return_ea` 用本上下文的发号哨兵。**入口设 `HostCtx*` / 清（M26）**。
+- **winmm 第二上下文**：`AotWinmmRunner::run` 用同一个 wrapper；第二份上下文承载 guest 状态，
+  **入口设 `HostCtx*` / 清**；`%ret_ea` = 本上下文的发号哨兵（`kTimerCallbackReturnEa` 常量退役，
+  `beginFrame` 改成用 `ctx.ret_sentinel`）。
+- **fault 的物化（M15 / M27 / M29，v5 改写）**：
+  - `GuestFaultSite.state` 在**每个宿主入口**登记一次（per-thread），指向 **canonical `HostCtx.state`**。
+    **不再每块提交**：v4 的“块入口影子”在 fault 发生在同一块 push 之后时会用**块入口 esp** 铺
+    `beginRaise` 的结构区（`seh.cpp:152-173` 从 `entry_esp` 往下铺）⇒ 覆盖已 push 的参数 / 当前帧（M27）。
+  - **只在 fault 冷块提交**：发射器在 `@guest_exception` / `@guest_exit_u` **之前**发当前
+    GPR + eflags + esp + eip 的 store（今天的 `emitStop` 已经在 `@lift_stop` 前 `syncBeforeHostCall()`，
+    `lift_gen_emit.cpp:5656-5662`；SSE 对齐路径在 `:6857-6863` 也先 `flushRegs()`）。
+    这些块只在**真的 fault** 时执行 ⇒ 正常路径 0 store；`fault_state_store` 单独计（不是 always-on）。
+    它只写 GPR + eflags + esp + eip，**不写 x87/XMM**：`Seh::snapshotContext` 只消费 8 GPR + eflags +
+    esp + 段选择子（`seh.cpp:197-230`），fault 报告也只打印这些。⇒ 不落在 #6 之外的新 `%st` 汇。
   - **release 的 side table** 只负责 `host_pc → guest_ea`（每函数一张紧凑表）；fault 时用
-    `host_pc` 查出**精确的 fault EA**。
+    `host_pc` 查出**精确的 fault EA**（这条对**所有** fault 都成立）；**fault 冷块**（只有
+    `@guest_exception` / `@guest_exit_u` 那条路）另外把 esp/eip 精确写进 canonical ——
+    内存 fault（`@guest_fault`）**没有这一步**（M41）。
   - **`GuestFaultSite` 改成不依赖 `cpu`**：
     ```cpp
     struct GuestFaultSite {
-        const GuestState* state = nullptr;   // canonical HostCtx.state（块入口提交的影子）
+        const GuestState* state = nullptr;   // canonical HostCtx.state
+                                             //   SEH/#DE/SSE：fault 冷块刚提交的精确现场
+                                             //   内存 fault ：**最近一次提交点**的值（M41）
         const uint32_t* block_ea = nullptr;  // 当前派发块（诊断）
         uint32_t stub_page = 0, stub_span = 0;
     };
     ```
     删除 `X86* cpu` / `const LiftRegs* regs` / `bool regs_aliased_cpu`。
-  - `printGuestFaultSite` 从 `state` 打印 8 GPR + eflags + eip，从 side table 打印精确 EA；
-    **显式偏差**：块内发生 fault 时，寄存器是**块入口**的值，不是 fault 指令处的值；EA 是精确的。
-    fault 在 **shim 内部**时，canonical 是**进入 shim 前**的值（shim 的现场由 shim 自己的错误面负责），
-    EA 仍精确。要精确寄存器就开 `LIFT_FAULT_STATE=exact`（在每条可能 fault 的指令前提交；诊断档）。
-  - 同步 guest 故障（`#DE` / SSE 对齐）不走 `@guest_fault`，走 §6.4 的 `@guest_exception`；
+  - **`printGuestFaultSite` 的精度分两档（v6 / M41，写死）**：从 `state` 打印 8 GPR + eflags + eip，
+    从 side table 打印精确 EA。**EA 恒精确**（`block_ea` + `host_pc → guest_ea`）；寄存器分两档：
+    1. **`@guest_exception` / `@guest_exit_u`**（`#DE` / SSE 对齐 / lifted 的同步 fault）：**精确**——
+       fault 冷块在调 helper **之前**刚把当前 GPR + eflags + esp + eip 写进 canonical；
+    2. **`@guest_fault`**（lifted 内存访问的 fault hook，**runtime-only、IR 不 declare**）：canonical
+       是**最近一次提交点**的值。**提交点一律见 §3.8 的 12 行表**（v7 / minor 2：⛔ 不在这里另立一张
+       “只有 call site / 返回点 / host 边界 / fault 冷块”的清单——那张旧清单漏了 shim helper / rep /
+       host hook 三个边界，也漏了跨函数 jmp / 间接 jmp / U call site），⇒ 对“同一块里 `push` 之后才
+       fault”的情形，最近的一次是**函数入口（上层 call-site）**的值——比 v4 的“块入口影子”**更旧**，
+       不是更近。⛔ 不许把它写成“精确寄存器”。
+    ⇒ v5 的“不再有‘寄存器是块入口值’的偏差”只对第 1 档成立（这一句在 v6 已改写）；
+    要第 2 档也精确，得在**每次内存访问前**选点提交（新 `%st` 汇 / 新成本），那是**新的取舍**，
+    不在本轮（§10 的非目标）。fault 在 **shim 内部**时，canonical 是**进入 shim 前**的值
+    （shim 的现场由 shim 自己的错误面负责），EA 仍精确。
+    `LIFT_FAULT_STATE=0` 只作为 A/B（关掉 fault 冷块提交）；`LIFT_FAULT_STATE=exact` **退役**
+    （没有“块入口 vs 精确”的两档了）。
+  - 同步 guest 故障（`#DE` / SSE 对齐）不走 `@guest_fault`，走 §6.5 的 `@guest_exception`；
     `@guest_fault(ptr %host, i32 %ea, i32 %access, ptr %state)` 是 **runtime-only** 的签名
     （`GuestMemory` 的 fault hook 调；IR 不 declare 它）。
   - `_Exit(3)` 保留为 guest fault 的退出码；有 E5 handler ⇒ SEH，否则打印 + 退出。
+- **`seh_guest_boundary_` 的扫描（M23，写死）**：在 `pumpSeh` / `AotWinmmRunner::pumpSeh` 的**入口**，
+  `if (seh_.busy() && @callback_active(host))` 就扫（⛔ 不再嵌在 `if (cpu_.eip == kSehDispatchEa)` 里；
+  `@callback_active` 同时覆盖 `GuestCallStack` 与 `cpu.shim.callback` 两条机制）；
+  用独立的 `seh_boundary_valid_` 防重复扫描，`seh_.reset()` / 新一轮 raise 时清 0。
+  扫描从 `cpu_.esp()` 往上找最内层回调帧的**帧槽**（`calls_.frameEspSet()` 的 `frame_esp` 集合，
+  或 `cpu.shim.callback.saved_esp - 8`；⛔ 不再比较 `kContinuationEa` 字面量）；找不到 ⇒ 响亮停
+  （`UnhandledException`，“无法证明展开不跨宿主帧”）。`GuestCallStack` 为此增加一个只读访问器，
+  暴露 `frames_` 的 `frame_esp` 集合；`GuestCallbackState` 的 `saved_esp` / `cont_ea` 已有。
+  ⚠ 注意帧槽**不是** `saved_esp`：`startGuestCallback` 把 `cont_ea` 写在 `st.saved_esp - 8`
+  （`kernel32_string.cpp:733-735`；`cpu.esp() = st.saved_esp - 8`）⇒ 判定要用 `saved_esp - 8`
+  （或给 `GuestCallbackState` 加一个 `frameEsp()` 访问器，minor 6）。
+  winmm 同形（它的“定时器帧返回槽 = `stack_top-24`”分支只在 `!@callback_active(host)` 时用）。
+- **同步 SEH 泵的入口顺序**：`pumpSeh` 先做 M23 的边界扫描（`seh_.busy() && calls_.active()`），
+  再 `seh_.step`；`kSehDispatchEa` 的 `setDispatchPending(false)` 也要在**任何** busy 路径上做
+  （不再只在 `cpu_.eip == kSehDispatchEa` 时做）。
 
-### 4.6 `musttail` / host 栈（用户裁决 #4）
+### 4.7 `musttail` / host 栈（用户裁决 #4）
 
-- 同签名 D-ABI 的尾调用用 `musttail`；U-ABI 与 D-ABI 签名不同，不能互 `musttail`。
+- 同签名 D-ABI 的尾调用用 `musttail`（v0b：所有 D 函数同签名 ⇒ 全部可 `musttail`；
+  v1：只有 live-in/out 结构逐字段相同的两函数可 `musttail`，其余走 host call + `ret`，多一帧）。
+- U-ABI 与 D-ABI 签名不同，不能互 `musttail`；U 的跨函数 `jmp` 按 §4.1 写死降级（`@lift_dyn_u`）。
 - `musttail` 只是实现选择；LLVM 拒绝时退回 `tail` 并记录，**不设** host 栈深度守卫。
 - 不把 guest esp 映射成 host rsp：guest 栈是 guest 可见内存。
-- 间接 `jmp` 的尾调用见 §4.2（内联 `switch` + `musttail`，不进 `@lift_dyn`），避免每个动态 jmp 多一帧。
+- 间接 `jmp` 的尾调用见 §4.2（内联 `switch`：kind 0 用 `musttail`，kind 1 用 `@call_u` + `@u_to_d` + `ret`），
+  普通动态 jmp 不涨栈；只有 SEH 续延那一跳（`_JumpToContinuation → 0x41389A`）多一帧（冷路径）。
 
 ## 5. entry 表
 
-### 5.1 可复算式（M18 / M19）
+### 5.1 可复算式（M18 / M19，v3 保留）
 
 ```text
 5,496 = 3,813 `proc near` + 1,683 `COLLAPSED FUNCTION`      ; IDA 函数起点；0 重复 / 0 交集
       = 5,397（当前 root ∩ IDA 起点：3,778 proc + 1,619 collapsed）+ 99（35 proc + 64 collapsed）
 +   2 = host hooks：0x4BAA33（skip-logo）、0x4BA718（recovery）   ; 迁移期 U-checkpoint
-+   2 = SEH roots：0x513B90（handler chunk）、0x41389A（catch landing pad）
++   2 = SEH roots：0x513B90（handler chunk）、0x41389A（catch 续延）
 = 5,500  承诺表（D-ABI 函数入口 + U-ABI hook/SEH 入口）
 +   6 = SEH U-ABI 内部 entry：0x513BA4 / 0x513BAE / 0x4138A1 / 0x4138A8 / 0x4138C8 / 0x4138E0
-= 5,506  物理表项（P3 gate；不含迁移期临时行）
+= 5,506  物理表项（P3 的上界；不含迁移期临时行；P4 证死 6 个内部 entry 后回 5,500）
 +   1 = 迁移期临时行 0x4BB412（plugin opcode init；P3 先 inline，再删）
 = 5,507  迁移期物理表项（P2/P3 之间；§5.5 / §7）
 ```
@@ -599,29 +1273,41 @@ struct HostCtx {            // 唯一一份；不进 .ll
   不是重复。⛔ 不要按“重复”去删 3 行 —— 那会丢 3 个真实函数。
 - **5,500 是表项数**（`lift_table.inc` 一行一项），不是源码行数。
 - **2 个 host hook 不是函数起点**：它们是 call resume / 块；在目标形状里可以改成 block 内 inline
-  `@lift_host_hook`（§5.5），那时物理表落到 **5,504**；v3 的 P3 gate 仍按任务口径记 **5,506**
-  （hook 保留为 U-checkpoint）。两种收口都合法，但交付必须报**实际值**并写明选的是哪种。
+  `@lift_host_hook`（§5.5），那时物理表落到 **5,504**；v5 的 P3 gate 按 **≤ 5,506** 记
+  （hook 保留为 U-checkpoint），P4 证死 6 个 SEH 内部 entry 后回 **5,500**。三种收口都合法，但交付必须报
+  **实际值**并写明选的是哪种（minor 12）。
 - **289 个 `j_*` 导入桩 + 3 个 `poly:` 真实小函数 + 1 个 `memcpy` intrinsic** 都在 5,496 里；
   1,619 collapsed 里 `j_*` 是 **286**；`289` 与 `286` **不是**“289 = 286 + 3”。
+- **B12 不增加表项**：v5 沿用同步 SEH（不是“保留 SEH 可达的 call resume”）⇒ Quit 的 `0x4BB51C`
+  **不进表**，表仍是 5,506。这是选项 1 的收益；代价是 `@seh_pump` + BAIL 逐帧匹配（§4.4）。
 
-### 5.2 SEH 的 3 + 5 内部 entry 逐项处置（B6 / B10）
+### 5.2 SEH 的 2 + 6 内部 entry 逐项处置（B6 / B10 / B12）
 
-| EA | 当前是什么 | 进入方式 | 处置（v3） | 证据 |
+| EA | 当前是什么 | 进入方式 | 处置（v5） | 证据 |
 |---|---|---|---|---|
-| `0x513B90` | `SEH_412290` handler chunk；`jmp ___CxxFrameHandler3` 收尾 | `seh.cpp` 设 `eip`（`SehStep::CallHandler`） | **保留为 SEH 根**（U-ABI）；**不返回** | 06 §3.1；`seh.cpp:410-434`；`lift_table.inc` |
+| `0x513B90` | `SEH_412290` handler chunk；`jmp ___CxxFrameHandler3` 收尾 | `seh.cpp` 设 `eip`（`SehStep::CallHandler`） | **保留为 SEH 根**（U-ABI）；**不返回**；它的 `jmp` 按 §4.1 降级 `@lift_dyn_u(...,0,target)` | 06 §3.1；`.lst` 391060-391075；`seh.cpp:410-434` |
 | `0x513BA4` | `0x513B9F: call sub_4E73EB` 的 resume | U-ABI 分量内 call 返回 | **U-ABI 内部 entry（保留，+1）**；P4 若证 `ret i32` 不指向它且 call 已本地化 ⇒ 可删 | 05 §5.2 |
 | `0x513BAE` | `0x513BA9: call` 的 resume | 同上 | 同上（+1） | 同上 |
-| `0x41389A` | catch 续延 / landing pad；`push 0; call _set_se_translator; …` | `SehStep::Transfer` 设 `eip`（`RtlUnwind` 后） | **保留为 SEH 根**（U-ABI） | 06 §3.2；`seh.cpp:398/470/545` |
+| `0x41389A` | catch **续延** / landing pad（`loc_413551` 的 `retn` 目标）；`push 0; call _set_se_translator; …` | `SehStep::Transfer` 设 `eip`（`RtlUnwind` 后） | **保留为 SEH 根**（U-ABI） | 06 §3.2；`.lst` 30791-30820；`seh.cpp:392-407/470/545` |
 | `0x4138A1` | `0x41389C: call _set_se_translator` 的 resume | U-ABI 分量内 call 返回 | **U-ABI 内部 entry（+1）** | 05 §5.2 |
 | `0x4138A8` | `0x4138A3: call _set_new_handler` 的 resume | 同上 | 同上（+1） | 同上 |
 | `0x4138C8` | `0x4138C8: jz` 目标（catch 续延内部） | 同分量 `jz` | **U-ABI 内部 entry（+1）**；若证无 `ret i32` 指向 ⇒ 并回 block、删 case | 07 B6 |
 | `0x4138E0` | `0x4138DB: call sub_4E73EB` 的 resume | U-ABI 分量内 call 返回 | 同上（+1） | 05 §5.2 |
 
-**结论**：2 个根 + 6 个 U-ABI 内部 entry = 8 个 entry；物理表 5,506。
+**结论**：2 个根 + 6 个 U-ABI 内部 entry = 8 个 entry；**P3 的物理表上界 = 5,506**。
 用户裁决 #3 的“只保留 E5 的 2 个 EA”指**特殊入口**只有 2 个；这 6 个是这两个分量内部的 call resume / jz case，
-**不是新增特殊入口**。它们能留的前提是 **SEH 分量保持 coroutine 形状**（`ret i32` 回 trampoline）——
-这是 v3 对 SEH 冷路径的唯一妥协；D 函数与 U-hook 都不这样。
-P4 若证明某个 call 已本地化且没有 `ret i32 <EA>` 指向，可按“证明死项”删，物理表回落到 5,500 —— **v3 不要求**这个回落。
+**不是新增特殊入口**。
+**v5 修正 v4 的保留理由（M35）**：v4 说它们能留的前提是“SEH 分量保持 coroutine 形状（`ret i32` 回调用者 / 泵）”，
+但 v4 自己已经把 U 内部 `call` 的续接本地化到 `@lift_dyn_u`（§4.2）⇒ `0x513BA4 / 0x513BAE / 0x4138A1 /
+0x4138A8 / 0x4138E0` 这 5 个 call resume 不再需要“回 trampoline / 回泵”；`0x4138C8` 是同分量 `jz` 目标。
+它们进表的唯一理由是旧 coroutine 形状。⇒ **P3 先保留（多 6 行，安全）；P4 用 `ret i32 <EA>` 静态扫描 +
+`u_jmp` 计数证明死项后回落 5,500**；`5,506` 是 P3 的**上界**，不是终值（§7 / §12）。
+**v5 的差别**：这些 `ret i32` 的接收者不再一定是 trampoline，而是 `@lift_dyn_u`（U 内部 call）或
+`@seh_pump` 的嵌套 `@lift_enter`（SEH 转移）；`ret_ea` 由调用方给（§4.2），所以 6 个 resume 的语义不变。
+P4 若证明某个 call 已本地化且没有 `ret i32 <EA>` 指向，可按“证明死项”删，物理表回落到 5,500 ——
+**v5 的口径是：P3 先保留这 6 行（`5,506` 是 P3 的**上界**，安全方向）；P4 用 `ret i32 <EA>` 静态扫描 +
+`u_jmp` 计数证明它们是死项后回落 `5,500`，并把实际值写进交付。⛔ 不要在 P3 之前删它们（那会把
+“还没证明”当成“已证明”）。
 
 ### 5.3 4,570 个 dynamic-only root 分类（v2 原样保留）
 
@@ -634,7 +1320,7 @@ P4 若证明某个 call 已本地化且没有 `ret i32 <EA>` 指向，可按“�
 | `function-start:collapsed` | **224** | 是（在 5,496） | 保留；正常函数入口 |
 | `jumptable-case` | **427** | 否 | **P0 devirt** 并回 owner 函数；devirt 后不再是 entry |
 | `addr-taken:push(SEH)` | **470** | 仅 `0x513B90`（1 个） | 1 个是 E5 根（保留）；其余 **469 个不承诺**，进入即响亮停 |
-| `addr-taken:mov` | **77** | 仅 `0x41389A`（1 个） | 1 个是 E5 catch 根（保留）；其余 **76 个**是 EH 续延，不承诺 |
+| `addr-taken:mov` | **77** | 仅 `0x41389A`（1 个） | 1 个是 E5 catch 续延（保留）；其余 **76 个**是 EH 续延，不承诺 |
 | `addr-taken:data` | **1,627** | 否 | 地址被 `.data` 取过的中段/回调候选；**P3 逐个审计**：函数起点/正常回调 ⇒ 补入 5,496；否则不承诺 |
 | `addr-taken:text-dd` | **115** | 否 | 同上 |
 | `call-resume` | **35** | 否 | P3 host call/ret 后删 |
@@ -661,7 +1347,7 @@ P4 若证明某个 call 已本地化且没有 `ret i32 <EA>` 指向，可按“�
 | `argliteral` | **30** | 19 个 `call-resume` + 11 个 `no-static-evidence` | 多数是 EH/catch 的 `tail call`/跳转目标；P4 分流 |
 | 合计 | **61** | 43 个与某条 `call` 相邻（多数是 **noreturn** 调用）+ 18 个无静态证据 | 不允许在 P3 缩表里静默丢掉 |
 
-### 5.5 外部入口 inventory（M11 / M19）
+### 5.5 外部入口 inventory（M11 / M19，v3 保留）
 
 | 类别 | 代表 EA / 来源 | 在 5,496 里？ | 发现面 | 验证方式 |
 |---|---|---|---|---|
@@ -686,29 +1372,33 @@ P4 若证明某个 call 已本地化且没有 `ret i32 <EA>` 指向，可按“�
 > inline `@plugin_opcode_init` 之前，**物理表 = 5,506 + 1 = 5,507**（§5.1）。
 > P3 的 gate 顺序固定：**先 inline 并删掉这一行，再验 5,506**；不允许“保留着临时行报 5,506”。
 
-### 5.6 保留 / 退役清单（B10）
+### 5.6 保留 / 退役清单（B10，v3 保留）
 
 **必须保留**：
 
 - 函数入口 EA→func（5,496）· **2 个 host hooks（迁移期 U-checkpoint）** · **2 个 SEH 根** · **6 个 SEH U-ABI 内部 entry**；
 - **`kSehDispatchEa = 0x7FFEF010`**（shim `RaiseException` / `RtlUnwind` 把 `cpu.eip` 设成它，
-  `aot_run.cpp:217` / `aot_winmm.cpp:105` 的 `pumpSeh` 认领）· **`kSehHandlerReturnEa = 0x7FFEF014`**
+  `@seh_pump` / `pumpSeh` 认领）· **`kSehHandlerReturnEa = 0x7FFEF014`**
   （合成 handler 帧的返回地址；`seh.cpp:423` 写、`:461` 认）；
+- **返回哨兵 = 每个上下文桩页发号**（`lift!__main_return` / `lift!__feeder_return` /
+  `lift!__winmm_return`；`AotHost::prepare` 写初始栈顶并用它当 `%ret_ea`，§4.5）——
+  **`kContinuationEa = 0x7FFEF008` / `kTimerCallbackReturnEa = 0x7FFEF004` 两个字面量退役**（§4.6 / M38）。
 - shim thunk（289 个 poly 桩 + 桩页发号）· 跳表识别（D21/D26）· 未对齐 imm32 扫描（D15/D17/D26）·
   响亮停机 · fault/SEH 边界 · 插件/钩子显式点。
 
 **可退役**：任意 EA resume · 24,245 个 call resume entry · 1,013 个“root = 返回点” ·
 ~598 个跳表 case root（devirt 后）· ~2,300 个 SEH/EH 中段（只留 E5 的 2 个 + 6 个内部）·
 898 个无证据中段（并入函数/证明死）· `%ea`（normal call）· 多入口 `switch`（D-ABI）·
-**合成 `kContinuationEa`**（回调桥改桩页哨兵；必须同步改 §4.5 的 5 个站点）·
+**`kContinuationEa` / `kTimerCallbackReturnEa` 字面量**（回调桥 / winmm 改桩页发号；同步改 §4.6 的旧位置）·
 `bb_exit_*` · `LiftRegs` 作为产品 ABI · `lift_tick` 在语义 IR 里（改成 `@lift_tick(host, n)`）·
-每块 `%st` 物化 · **`kSehDispatchEa` 不在本列表**（v2 §5.6 把它列入可退役是错误的，v3 修正）。
+每块 `%st` 物化 · **旧 C++ `lift_dyn` / `liftDynLookup`**（P3 后退役，§5.8）·
+**`kSehDispatchEa` 不在本列表**（v2 §5.6 把它列入可退役是错误的，v3 修正，v5 保留）。
 
 ### 5.7 U-ABI / D-ABI 两档与迁移顺序（B8 / B9）
 
 ```llvm
 ; D-ABI（正常 guest 函数）
-%GuestRetFull @g_<F>(ptr %host, ptr %mem, i32 %ret_ea, ptr byval(%GuestState) %in)
+%GuestRet @g_<F>(ptr %host, ptr %mem, i32 %ret_ea)
 
 ; U-ABI（SEH 分量 / host hook）
 i32 @u_<F>(ptr %state, ptr %mem, i32 %ea)
@@ -717,45 +1407,160 @@ i32 @u_<F>(ptr %state, ptr %mem, i32 %ea)
 %LiftEntry = type { i32, ptr }            ; { kind, fn }；kind: 0 = D-ABI, 1 = U-ABI, -1 = miss
 ```
 
-- `lookup_entry` 返回 `LiftEntry`；**只有 `@lift_dyn` / `@lift_dyn_u` 两个生成的 adapter 可以 `switch kind`**；
-  ⛔ 不在每个站点把 `ptr` 强转成另一种签名。
+- `lookup_entry` 返回 `LiftEntry`；**只有 `@lift_dyn` / `@lift_dyn_u` / `@lift_enter` 三个生成的
+  adapter（外加**间接 `jmp` 站点**这个唯一特例，只许 kind 0/1 两臂，§3.2 / §4.2 / M40）可以
+  `switch kind`**；⛔ 不在每个站点把 `ptr` 强转成另一种签名。
 - **目标形状 = 4 个 U 函数 / 10 个 entry**：2 个 U-hook（单入口、内部 call 本地续接；迁移期从当前
   混合分量切出来）+ 2 个 U-seh 分量（`41389A` 5 个 entry、`513B90` 3 个 entry；保留 coroutine 形状）。
   当前这 4 个 owner 是**混合分量**（`4BA6B0` 17 / `4BA890` 143 / `41389A` 5 / `513B90` 3 = **168** 个 entry）：
   P0/P3 的函数边界恢复必须把它们切成“D 函数 + 上述 4 个 U 函数”，否则物理表远不止 5,506。
 - **迁移顺序**：
-  - **P1**：1 个热函数 + 1 个冷函数走 D-ABI 原型（v0）；U-ABI 原型只做签名 / adapter 的单测；
-  - **P2**：1 个热函数走 D-ABI 全链路（host call/ret + ladder + 回调/feeder/winmm + fault）；
+  - **P1**：1 个热函数 + 1 个冷函数走 v0 原型（`%GuestRetFull`，量 280 B sret）；U-ABI 原型只做签名 / adapter 的单测；
+  - **P2**：1 个热函数走 D-ABI 全链路（v0b；host call/ret + ladder + 回调/feeder/winmm + fault + 同步 SEH 的 host 边界）；
     U-hook 先用“混合分量 + hook 单入口”的临时形状；SEH 仍走旧路径；
-  - **P3**：批量切 D-ABI；切分 4 个混合分量；删 24,245 resume；先删 `0x4BB412` 行再验 5,506；
-  - **P4**：SEH 分量保持 U-ABI；`status=3` 路径 + Quit；
+  - **P3**：批量切 D-ABI（v0b）；切分 4 个混合分量；删 24,245 resume；先删 `0x4BB412` 行再验 5,506；
+  - **P3.5**（与 P4 并行）：**v1 live-in/out 标量化**（§3.6）；gate 见 §8.6；
+  - **P4**：SEH 分量保持 U-ABI；同步 `@seh_pump` + `status=3` 路径 + Quit（§6）；
+  - **P5**：shim typed ABI（用户裁决 #5）；
   - **P6**：`%cpu` / 3 个宿主偏移全 0；两目标 `.ll` diff + `%GuestState` size/align。
 - `%ea` 只出现在 U-ABI / dispatcher / BAIL 后；D-ABI 的 `%ret_ea` 是返回令牌，不是入口 EA。
 
-### 5.8 `LiftRegs` / `liftRegsView` 的去向
+### 5.8 `LiftRegs` / `liftRegsView` / 旧 `lift_dyn` 的去向（minor 9）
 
 - `LiftRegs`（36 B：8 GPR + eflags）**不再是产品 ABI**；只保留为测试/边界 DTO。
 - `liftRegsToCpu` / `liftCpuToRegs` 只用于测试夹具与 shim 适配；正常 guest 函数用 `%GuestState`。
 - `liftRegsView` 只作边界视图；fault/SEH 在 P2/P4 改成 `%GuestState`（§4.5 / §6）。
-- **`LiftFn`（`i32(*)(void*, uint8_t*, uint32_t)`）不是产品入口**：它只作为迁移期 U-ABI 的
-  **runtime 内部适配类型**（`@call_u` 的函数指针），不再出现在 `.ll` 的 D-ABI 路径里。
+- **`LiftFn`（`i32(*)(void*, uint8_t*, uint32_t)`）在 P3 之后退役**：目标形状里 host 只认
+  `@lift_enter`（§3.7），D-ABI 的 `%GuestRet(*)(void*,uint8_t*,uint32_t)` 只出现在 `@LiftEntry.fn`。
+- **旧 C++ `lift_dyn` / `liftDynLookup` 退役（minor 9，写死）**：
+  `lift_abi.h:195` 的 `extern "C" lift_dyn(void* cpu, uint32_t ea)` 与
+  `lift::liftDynLookup`（同文件 `:420-421`）在 P3 后**删除**：
+  - `.ll` 里的 `@lift_dyn` 改成**生成的 IR adapter**（§4.2），与 C++ 同名的 `extern "C"` 函数
+    **会在链接期重名** ⇒ P3 必须同时删/改名 C++ 那一份（`lift_dyn_cpp` 只留给迁移期）；
+  - `@lookup_entry` 由 IR adapter 直接调用；`liftDynLookup` 这个函数指针安装点随之消失
+    （`AotHost::run` 开头的那次安装要同步删）。
+  - **判据**：`nm`/`llvm-nm` 里 `lift_dyn` 只有**一个**定义（生成的 IR adapter），且
+    `.ll` 里不再出现 `declare i32 @lift_dyn(ptr, i32)` 的**旧两参**形态（v4 写成“三参”是笔误，minor 4）。
+- **helper 里的 `::lift_dyn` 回退必须删掉（v6 / B17，写死）**：`lift_shim_reg`（`lift_abi.cpp:530`）与
+  `lift_clock_ms_direct`（`:565`）今天的失败分支是 `return ::lift_dyn(cpu_ptr, regv);`。它有两处硬冲突：
+  1. **链接期**：P3 删掉 C++ `lift_dyn` 之后，这两个 helper 直接 **undefined symbol**（`lift_dyn` 只剩
+     IR adapter，而 IR 符号在 `.ll` 里，runtime 的 C++ 不能反向引用它）；
+  2. **语义**：`::lift_dyn` 已经**进入目标并返回它的 next EA**，而 §3.7 的 ⑤ 会把这个返回值当
+     “回退 EA”**再派发一次** ⇒ 双重派发（第二次是对一个中段 resume 查表）⇒ miss / 响停。
+  ⇒ **改成 `return regv;`**（`lift_clock_ms_direct` 同样 `return regv;`），由 `@lift_shim_post` 的 ⑤
+  统一派发。同步改 `lift_abi.h:276` / `:297-298` 的契约注释（它们现在写“唯一回退 = `lift_dyn`”）。
+  - **P3 gate（v7 / minor 1 扩到注释面）**：三条一起跑，任何一条非 0 ⇒ 红：
+    1. `rg '::lift_dyn' src/aot/lift_abi.cpp` = **0**（v6 已有）；
+    2. `rg 'lift_dyn\(cpu_ptr, regv\)|唯一回退.*lift_dyn' src/aot/lift_abi.h` = **0**
+       （v6 已有；契约注释也要改，否则注释与代码再次分叉）；
+    3. **`rg -n '回退.*lift_dyn|lift_dyn\(cpu' src/aot/lift_abi.cpp` = 0**（v7 新增）。
+       为什么必须加：`.cpp` 里有 **4 处不含 `::` 的注释**仍写“失败的唯一回退 = `lift_dyn`”，
+       旧 gate 会绿、注释会留。**实测（HEAD `353c5f74`）**：
+       `:511`（“失败**唯一**的回退是 `lift_dyn`”）、`:528-529`（“失败的唯一回退：今天 `call reg` 那条路
+       （`lift_dyn` 查派发表 + 尾调用）”）、`:541`（“gate 失败仍只有 `lift_dyn(cpu, regv)` 这一条回退”）、
+       `:559`（“失败**唯一**回退 `lift_dyn`”）——这 4 处必须与 `return regv` 同批改。
+       ⚠ **唯一允许的残留**：旧 C++ `lift_dyn` 实现段本身（`lift_abi.cpp:767-832`，`lift_dyn` 的
+       定义在 `:795`、收尾在 `:832`，含 `:822-824` 的 `lift_dyn(cpu, ea)` 注释）——它随 P3 **整段删除**；⇒ 这一条 gate 必须在**删完之后**跑
+       （删之前它是“有意的红”，⛔ 不许为了让它变绿去改那段的注释）。
+  - **`lift_shim_import` / `lift_peek_direct` 不动**：它们的回退是**槽值**（`lift_abi.cpp:471/476/507`、
+    `:624`），与 ⑤ 自洽（槽值就是“真间接调用”的目标），⛔ 不要一起改成 `regv`。
 
-## 6. SEH / guest 异常（B6 / B10 / M16 / M17）
+## 6. SEH / guest 异常（B6 / B10 / B12 / M16 / M17 / M22）
 
-### 6.1 保留 `seh.cpp` 状态机，不用 LLVM landingpad
+### 6.1 执行模型：同步 SEH（B12 的选择，写死）
 
-- 现有 `src/core/seh.cpp` 的 `dispatchHandler` 直接写 `cpu.eip = handler` 并铺合成 handler 帧
-  （返回地址 = `kSehHandlerReturnEa`）；`aot_run.cpp` 的 `pumpSeh` 在**块边界**推进状态机。
-  v3 **保留**这条路径；**不引入** `landingpad` / `invoke` / `catch ptr @GuestException`。
-- **两种进入 SEH 的方式，同一个状态机**：
+**选“同步 SEH”，不选“保留 SEH 可达的 call resume”**。理由：
+
+- “保留 resume”要给 `RaiseException` / `RtlUnwind` 调用点的 resume、`0x41389A` 的 `retn` 目标
+  （**`0x4BB51C`**）都建表项，而它们是**函数中段**（`05` 的 24,245 个 call resume 之一）；
+  表会从 5,506 涨回去，且“哪些 resume 是 SEH 可达”只能靠动态证明（不可静态枚举）。
+- 同步 SEH 只多一个 `@seh_pump`（runtime C++，冷路径），表**不涨**，且把“异常展开”变成
+  “当前调用点的一次函数调用”——宿主帧的生死与 guest 帧的生死在同一个点上决定，不再有“帧已经弹掉、
+  异常还没接住”的窗口。
+
+**状态机仍然是 `src/core/seh.cpp`**：
+
+- 现有 `dispatchHandler` 直接写 `cpu.eip = handler` 并铺合成 handler 帧
+  （返回地址 = `kSehHandlerReturnEa`）；`@seh_pump`/`pumpSeh` 在**泵内**推进状态机。
+  v5 **保留**这条路径；**不引入** `landingpad` / `invoke` / `catch ptr @GuestException`。
+- **两种进入 SEH 的方式，同一个状态机、同一个同步泵**：
   1. **shim 交接**：`RaiseException` / `RtlUnwind` 的 shim 把 `cpu.eip = kSehDispatchEa`（`take_control`），
-     `pumpSeh` 在块边界认领（`aot_run.cpp:217` / `aot_winmm.cpp:105`）。**`kSehDispatchEa` 必须保留**。
-  2. **lifted 故障**：`@guest_exception` / `@guest_exit_u` 返回 `status=3` / `kLiftSeh`，宿主同步 state 后
-     直接 `pumpSeh`（`seh_.busy()` 已是块边界的判据，`aot_run.cpp:208`），**不需要**伪造 `eip`。
-- 旧设计“landingpad + 2 个固定入口”与“保留 `seh.cpp`”互斥；v3 明确选后者。
-- SEH 是**冷路径**：全量状态物化只发生在 handler/catch 入口与故障出口，不计入热路径。
+     D 调用点看到 `%next == kSehDispatchEa` ⇒ 调 `@seh_pump`。**`kSehDispatchEa` 必须保留**。
+  2. **lifted 故障**：`@guest_exception` / `@guest_exit_u` 置 `beginRaise` 后返回 `status=3` / `kLiftSeh`；
+     接收者（fault 站点 / D 调用点）**立即** `@seh_pump`，**不伪造 `eip`**。
+- **`@seh_pump(host, mem, ret_ea)` 的循环（B14 / M28 写死）**：
 
-### 6.2 两个根 + 六个内部 entry
+```text
+entry: 设本线程 HostCtx*（M26）；canonical → cpu_（268 B）；M23 的边界扫描（见 §4.6）
+loop:
+  s = seh_.step(cpu_, mem_, &why)
+  sync(cpu_ → canonical)                 ; ★ M28：step 改了 eip/esp/eax/CONTEXT ⇒ 必须先回 canonical
+  switch s.kind:
+    None        ⇒ 只有两个来源（`seh.cpp:452` 的 `levels_.empty()` 与 `:475` 的
+                  “awaiting 且 handler 还没返回到合成返回点”）：
+                  `!seh_.busy()` ⇒ 宿主 bug ⇒ **响亮停**（`:452`；`pending_stop_` 已在 `:444-451`
+                  先变成 Stop，所以这里 `busy()` 为假只可能是没有层）；
+                  `seh_.awaitingHandler()` ⇒ 泵在 handler 还在跑时被调用（本轮不该发生）⇒ **响亮停并点名**；
+                  ⛔ **没有第三种来源**（v5 的“其余 ⇒ 响亮停”是**不可达分支**，minor 5）：
+                  真出现第三种 ⇒ 宿主 bug，照响亮停处理，但⛔ 不要把它写成“已知路径”。
+    CallHandler ⇒ r = @lift_enter(host, mem, kSehHandlerReturnEa, s.handler_ea)（嵌套；宿主栈 +1）
+                  sync(canonical → cpu_)
+                  r.status == 0 ⇒ **继续 loop**（handler `ret` 到合成返回点；由 step 的 awaiting 分支读 EAX）
+                  r.status == 1 ⇒ 退出 loop {1, r.detail}（detail = stop 站点 EA；minor 4）
+                  r.status == 3 ⇒ **响亮停**（中间值不得从嵌套 lift 出来）
+                  r.status == BAIL|EA ⇒ **handler 已弃帧**（`EA = r.status & 0x7FFFFFFF`；例如
+                      `0x4138E3 retn` 落到 `0x4BB51C`）：
+                      ⛔ **不继续 loop**（v4 的“继续 loop”会让 step 对残留的 awaiting 层再走一次，
+                      要么 `:475` 的 None 响停，要么 `:462-473` 的弃帧 Transfer 再 `lookup_entry(EA)` miss）；
+                      调 `seh_.discardAbandoned(cpu_)`（= 把 `pruneAbandoned` 提升为 public；
+                      只清 `awaiting && esp > handler_frame_esp` 的层），然后：
+                        `!seh_.busy()` ⇒ resume = EA；退出 loop
+                        `seh_.busy()` 仍真 ⇒ **响亮停**（“CallHandler BAIL 但没清掉弃帧层”）
+    Transfer    ⇒ 目标 (s.eip, s.esp) 已写进 cpu_：
+                  **先判 `ret_ea != 0 && s.eip == ret_ea` ⇒ 直接 return {0,0}**（⛔ 不嵌套 @lift_enter；
+                  覆盖 continue-execution 的 fault EA 重执行与“handler 返回到 raise 的下一条”两种）；
+                  `ret_ea == 0` 时 `s.eip == 0` 是畸形 CONTEXT ⇒ **响亮停**（0 不是合法续延）
+                  `s.eip == kSehHandlerReturnEa` ⇒ 继续 loop
+                  否则 r = @lift_enter(host, mem, 0, s.eip)（**SEH 续延没有宿主返回令牌**）
+                  sync(canonical → cpu_)
+                  r.status == 0 ⇒ 不可能（ret_ea=0）⇒ 响亮停
+                  r.status == 1 ⇒ 退出 loop {1, r.detail}
+                  r.status == 3 ⇒ 响亮停
+                  r.status == BAIL|EA ⇒ **resume = EA**；退出 loop
+    Stop        ⇒ {1, 0}（why 已写进 stop_why；泵里的 Stop 来自 `pending_stop_` / 链走到底，
+                  没有“stop 站点 EA”可填 ⇒ detail = 0，与 §3.3“未知时为 0”同口径）
+```
+
+- **返回值的映射（写死）**：`ret_ea != 0 && resume == ret_ea` ⇒ `{0,0}`（本地续接）；
+  `ret_ea == 0 && resume == 0` ⇒ **响亮停**（畸形 CONTEXT / 没有令牌的泵不允许“续到 0”，minor 4）；
+  `resume != ret_ea` ⇒ `{BAIL|resume, 0}`；Stop ⇒ `{1, 0}`（见上）；嵌套 lift 的 `status 1`
+  ⇒ 透传它的 `r.detail`（`SehStep` 没有 detail 字段，`Stop` 的 detail 只在 `why` 里）。
+  **泵不产生 status 3**（嵌套 SEH 由 loop 继续吸收）。
+  **runtime 改动**：`Seh::pruneAbandoned` 提升为 public `discardAbandoned`（同一实现，只多一个
+  “已弃帧就 pop”的入口），供 `@seh_pump` 在 CallHandler BAIL 时调用。
+- **`ExceptionContinueExecution` 回 fault EA（只承诺 D 侧 fault 站点）**：`Seh::step` 的 `loadContext`
+  把 CONTEXT 装回 `cpu_`（eip = fault EA），`Transfer` 的 `s.eip == ret_ea` 判断直接返回 `{0,0}`；
+  fault 站点（§6.5）用 `ret_ea = fault EA` 调泵，收到 `{0,0}` 后 `br bb_fault_<ea>` **重执行该指令**。
+  **`bb_fault_<ea>` 是“泵返回后的块”**：第一条动作必须是 `canonical → SSA` 重载（`loadContext` 已经把
+  CONTEXT 写回 canonical）；⛔ 不许带着 fault 时的 SSA 缓存重执行（那会忽略 handler 改过的 CONTEXT）。
+  **U 侧（`@guest_exit_u` 的 `kLiftSeh`）不承诺 continue-execution**：它没有 U 中段入口，
+  若 handler 返回 disposition=1，`@seh_pump` 的 `Transfer.eip` 是 U 内部 EA、不是表入口 ⇒ `@lift_enter`
+  miss ⇒ 响亮停（符合用户裁决 #2“不支持任意 EA resume”；P4 的合成 `#DE` 夹具只走 D 侧）。
+  非连续异常（`EXCEPTION_NONCONTINUABLE`）仍然按 `seh.cpp` 的既有硬口径**响亮停**（§6.3）。
+- **B14 的 Quit 时序（写死）**：`RaiseException` shim → `kSehDispatchEa` → D 调用点 `@seh_pump` →
+  `CallHandler(0x513B90)` → 嵌套 lift → `___CxxFrameHandler3` → `RtlUnwind` shim → 内层泵 →
+  `finishUnwind` Transfer 到 `0x41389A`（U 根）→ 嵌套 lift → `0x4138E3 retn` 弹出 **`0x4BB51C`**
+  ⇒ `BAIL|0x4BB51C` 从内层泵上抛 → 外层泵的 `CallHandler` 拿到 BAIL ⇒ 按上面的
+  `discardAbandoned` 清掉弃帧的 Raise 层 ⇒ 外层泵以 `resume=0x4BB51C` 退出 → 逐层 D 调用点 `icmp` →
+  到 `call sub_412290` 的站点（`%resume == 0x4BB51C`）本地续接。**⛔ 不能在外层泵对
+  `0x4BB51C` 做 `lookup_entry`**（它是函数中段，P3 后不在表里）。
+- **SEH 是冷路径**：全量状态物化只发生在 handler/catch 入口与故障出口，不计入热路径。
+
+**v5 的一句话（与 v4 的差别）**：v4 说“在最内层的 D 调用点泵，宿主帧还在”——这句保留；
+v5 补的是**泵自己每次 step / 每次嵌套 lift 都要同步 canonical**（M28），以及 **BAIL 的 CallHandler
+必须退出 loop 并用 `discardAbandoned` 清掉弃帧层**（B14），**Transfer 必须先判 `ret_ea`**（B14）。
+
+### 6.2 两个根 + 六个内部 entry（v3 保留）
 
 - 根：`0x513B90`（handler chunk）、`0x41389A`（catch 续延）——U-ABI，表项 +2。
 - 内部：`0x513BA4` / `0x513BAE` / `0x4138A1` / `0x4138A8` / `0x4138C8` / `0x4138E0`——U-ABI，表项 +6。
@@ -764,9 +1569,11 @@ i32 @u_<F>(ptr %state, ptr %mem, i32 %ea)
 
 ### 6.3 `0x513B90` 不返回；`seh_bad_return` 的窄判据（M17）
 
-- `.lst`：`0x513B90` 以 `jmp ___CxxFrameHandler3` 收尾；它**没有正常 `ret` 出口**。
-- `___CxxFrameHandler3` 是 **guest 代码**（`0x4E7094`，`COLLAPSED FUNCTION`），它最终可能：
-  1. 走 `RtlUnwind`（shim）⇒ `kSehDispatchEa` ⇒ `Seh::step` 的 `Transfer`；或
+- `.lst`：`0x513B90` 以 `mov eax, offset stru_5447B4` / `jmp ___CxxFrameHandler3` 收尾；它**没有正常 `ret` 出口**。
+  v5 把这条 `jmp` 按 §4.1 降级成 `@lift_dyn_u(state, mem, 0, 0x4E7094)` + `ret i32 %r`
+  （U 分量跨函数 jmp 的唯一合法降级；多一个宿主帧，冷路径可接受）。
+- `___CxxFrameHandler3` 是 **guest 代码**（`0x4E7094`，`COLLAPSED FUNCTION`，`.lst` 381823），它最终可能：
+  1. 走 `RtlUnwind`（shim）⇒ `kSehDispatchEa` ⇒ `@seh_pump` 的 `Transfer`；或
   2. `ret` 到合成帧的 `kSehHandlerReturnEa` ⇒ `Seh::step` 读 EAX disposition。
   两条都是**正常投递**，不是“意外返回”。
 - **`seh_bad_return` 的判据（写死）**：仅当 `Seh::awaitingHandler()` 为真，且 U 分量返回的 EA
@@ -777,33 +1584,87 @@ i32 @u_<F>(ptr %state, ptr %mem, i32 %ea)
 - P4 用 `LIFT_SEH_TRACE=1` 跑 Quit/ESC/关窗，确认 `___CxxFrameHandler3` 走的是 1 还是 2；
   读数之前，本判据是设计规则（不会误伤正常路径）。
 
-### 6.4 `status=3` 的产生者（M16）
+### 6.4 `@seh_probe` 的 “E5 可达” 谓词（M22 / M33，v5 简化）
+
+`@seh_probe` 是 `@guest_exception` / `@guest_exit_u` 的**内部步骤**（不是 IR 里另一条调用）。
+**v5 只认一个判据，不解析任何 FuncInfo（M33）**：
+
+```text
+hit = false
+pRN = rd32(mem + fs_base)                       ; fs:[0]
+for depth in 0..63:
+  if pRN == 0xFFFFFFFF or pRN == 0: break       ; kSehChainEnd
+  handler = rd32(pRN + 4)                       ; EXCEPTION_REGISTRATION_RECORD.Handler
+  if handler == 0x00513B90:                     ; E5 的 __try handler chunk（SEH_412290）
+      hit = true; break
+  ; ⛔ 不读 pRN+8 当 FuncInfo，不遍历 TryBlockMap / HandlerType；
+  ;    0x4E7094 直接登记不是 E5 的链形状（E5 的 FuncInfo 由 0x513B90 硬编码进 EAX）。
+  pRN = rd32(pRN)                               ; Next
+if not hit: return false                        ; ⇒ UnhandledException（§6.5）
+```
+
+- **`handler == 0x513B90` 是唯一判据，不是猜**：`0x513B90` 是 `sub_412290` 的 `__try` handler chunk
+  （`.lst` 391060-391075），它把 **`stru_5447B4`** 硬编码进 EAX 后 `jmp ___CxxFrameHandler3` ⇒
+  链上出现它 = E5 的 C++ catch 表一定可达。
+- **为什么删掉 v4 的 `0x4E7094` + FuncInfo 次判据（反证，M33）**：
+  - 【实测·语料】E5 的注册节点是 `sub_412290` 的 prologue 铺的：
+    `push 0FFFFFFFFh / push offset SEH_412290 / mov eax,fs:0 / push eax / sub esp,844h`
+    （`.lst` 29162-29168）⇒ `pRN+0 = Next`、`pRN+4 = 0x513B90`、**`pRN+8 = 0xFFFFFFFF`（SEH state）**，
+    不是 FuncInfo。复审建议的 `rd32(pRN+8) == 0x5447B4` 在真实链上**永远不命中**；
+  - `0x4E7094` 是 `0x513B90` 用 `jmp` 进入的（EAX = FuncInfo），它**不作为 handler 登记在链上**；
+    v4 的“`0x4E7094` 直接登记”是合成形状，不是这条链；
+  - 因此保留 v4 的 `validFuncInfo` / `e5CatchIn` 只会**解析 guest 结构却永远判不中**，还会推翻
+    `seh.h:13` 的硬口径（“宿主不解析 FuncInfo / RTTI / TryBlockMap / HandlerType”）⇒ 删掉。
+  - 如果将来发现某个 E5 路径确实以 `0x4E7094` 直接登记，再按**实测的 `pRN+8` 布局**补判据；
+    ⛔ 不要先写一个“看起来对”的 FuncInfo 解析器。
+- **`@seh_probe` 的 scope 写死**：只服务 `@guest_exception` / `@guest_exit_u`（1,186 个 lifted fault /
+  合成 `#DE`）。**Quit 不走 probe**：Quit 是 `RaiseException` shim → `beginRaise`（§6.1）；
+  v4 的“否则真实的 Quit FuncInfo 会判不中”是错的，删掉。
+- **合成夹具（P4 之前，写死，5 条）**：在 `tests/` 里造假 `fs:[0]` 链：
+  - 夹具 A：`handler = 0x513B90` ⇒ 命中；
+  - 夹具 B：`handler = 0x4E7094`（直接登记）⇒ **不命中**（不是 E5 的链形状；这条是**反证夹具**，
+    取代 v4 的“命中”）；
+  - 夹具 C：`handler = 0x401000`（非 E5）⇒ 不命中；
+  - 夹具 D：链走到底 ⇒ 不命中；
+  - 夹具 E：按 `sub_412290` 的真实 prologue 造节点（`pRN+8 = 0xFFFFFFFF`、`handler = 0x513B90`）
+    ⇒ 命中，并断言 `pRN+8` **不被当 FuncInfo 读**（读它就红）。
+  这 5 条是 P4 的 gate（§8.6），⛔ 不许“只测命中不测不命中”。
+- **真值复算**：用 `stru_5447B4` 的读取做一次离线复算（§11 命令），确认 E5 的 FuncInfo 是
+  `0x5447B4`、catch handler 是 `loc_413551`；但**这个复算不进 `@seh_probe`**（它是文档证据，不是运行期解析）。
+
+### 6.5 `status=3` 的产生者（M16 / minor 7 / minor 11）
 
 **D-ABI（有 `%host`）**：
 
 ```llvm
-; fault 站点（kind 5/6/7/8）：
-%full = call %GuestRetFull @guest_exception(ptr %host, ptr %mem, i32 %ea,
-                                            i32 %kind, ptr byval(%GuestState) %state)
-ret %GuestRetFull %full
+; fault 冷块（kind 5/6/7/8）：先提交**当前** esp/eip + GPR/eflags（M27），再调 helper
+%full = call %GuestRet @guest_exception(ptr %host, ptr %mem, i32 %ea, i32 %kind, i32 %access)
+%st   = extractvalue %GuestRet %full, 0
+; st == 3 ⇒ %p = call %GuestRet @seh_pump(ptr %host, ptr %mem, i32 %ea)   ; ret_ea = fault EA
+;           %p 的 0 ⇒ br bb_fault_<ea>（**重执行该指令**）；BAIL|EA ⇒ ret %p；1 ⇒ ret %p
+; st == 1 ⇒ ret %full
 ```
 
 `@guest_exception` 的 runtime 实现（**唯一**路径，`@seh_probe` 是它的内部步骤，不是 IR 里另一条调用）：
 
-1. 把 `%state` 同步进 `HostCtx.cpu`（268 B）；
-2. **`@seh_probe`**：沿 `%mem + fs_base` 读 `fs:[0]` 链，判“是否有 E5 的两个根可达”：
-   - 命中 ⇒ `Seh::beginRaise(cpu, mem, code, flags, 0, 0, state.esp, %ea)`，
-     用 Windows 的硬件异常码（`#DE` = `STATUS_INTEGER_DIVIDE_BY_ZERO` 0xC0000094；
-     SSE 对齐 = `STATUS_DATATYPE_MISALIGNMENT` 0x80000002；nargs=0、flags=0），
-     然后返回 `{state(读回), 3, %ea}`；
-   - 不命中 ⇒ 写 `UnhandledException`（`running=false` / `stop_why`），返回 `{state, 1, %ea}`。
-3. IR 只负责把 `%full` `ret` 出去；**status 是 helper 写的，不是“先调 probe 再猜”**。
+1. 把 canonical 同步进 `*HostCtx.cpu`（268 B）；**`state.esp` / `state.eip` 已在 fault 冷块里写成精确值**
+   （发射器在 `@guest_exception` 之前发当前 esp/eip 的 store，§3.8 / §4.6；⛔ 不是块入口 esp）。
+2. **`@seh_probe`**（§6.4）：不命中 ⇒ 写 `UnhandledException`（`running=false` / `stop_why`），返回 `{1,%ea}`；
+   命中 ⇒ `Seh::beginRaise(cpu, mem, code, flags, 0, 0, state.esp, %ea)`，用 Windows 的硬件异常码
+   （`#DE` = `STATUS_INTEGER_DIVIDE_BY_ZERO` 0xC0000094；SSE 对齐 = `STATUS_DATATYPE_MISALIGNMENT` 0x80000002；
+   nargs=0、flags=0），然后返回 `{3,%ea}`；`state.esp` 是 fault 指令处的 esp ⇒ `placeStructures` 不会
+   覆盖已 push 的参数（M27）。
+3. **`beginRaise` 返回 false 也返回 `{3,%ea}`（minor 7，写死）**：`beginRaise` 失败时已经把原因写进
+   `pending_stop_`（`seh.h:106-110`），`Seh::step` 的**第一步**就把它变成 `Stop`（`seh.cpp:444-451`）⇒
+   泵会响亮停。⛔ 实现者不许在这里“吞掉 false 改成 status 1”：那会让 `pending_stop_` 的 detail 丢失，
+   也会让“铺不下结构”与“没人接异常”两个停因混成一个。
+4. IR 只负责按上面的形状分类；**status 是 helper 写的，不是“先调 probe 再猜”**。
 
 **U-ABI（没有 `%host`）**：
 
 ```llvm
 ; U 分量的 fault / stop 站点：
-%u = call i32 @guest_exit_u(ptr %state, ptr %mem, i32 %ea, i32 %kind)
+%u = call i32 @guest_exit_u(ptr %state, ptr %mem, i32 %ea, i32 %kind, i32 %access)
 ret i32 %u
 ```
 
@@ -811,28 +1672,51 @@ ret i32 %u
   `@seh_probe` → `Seh::beginRaise` 或置停），返回：
   - `kLiftSeh = 0xFFFFFFFD`（命中 E5，已 `beginRaise`）；
   - `kLiftHalt = 0xFFFFFFFE`（未处理 / 非 SEH 停机）。
-- 宿主 adapter 看到 `kLiftSeh` ⇒ 把 state 同步到 `X86`，`pumpSeh`；看到 `kLiftHalt` ⇒ 收口。
-- **非 SEH 的停机**（`hlt/int3/int/Other/Invalid/Atomic`）走 `@lift_stop_d(host, state, ea, kind)`
-  （置 `running=false` / `stop_why`），D 侧随后返回 `{state, 1, ea}`；U 侧走 `@guest_exit_u`（返回 `kLiftHalt`）。
-  `lift_stop` 本身仍是 runtime 的 C++ 实现，**但不再出现在 `.ll` 的 declare 里**（v2 的 `void` 返回不再被 IR 直接调用）。
+- **`%access`（minor 11）**：`0 = unknown / 1 = read / 2 = write / 3 = execute`，与 `FaultAccess` 同序。
+  `#DE` 三类（kind 5/6/7）恒 0；SSE 对齐（kind 8）按指令是 load/store 给 1/2。D 侧 `@guest_exception`
+  也收同一个 `%access`，两侧 fault 报告同形。
+- U 的 `kLiftSeh` 沿 `@u_to_d` 变成 `status=3` 回到 D 调用点（§4.4），由那个 D 帧泵；
+  **⛔ 不在宿主循环里兜底**（那会把宿主帧丢掉，回到 B12 的旧洞）。
+- **非 SEH 的停机**（`hlt/int3/int/Other/Invalid/Atomic`）走 `@lift_stop_d(host, ea, kind)`
+  （置 `running=false` / `stop_why`），D 侧随后返回 `{1,ea}`；U 侧走 `@guest_exit_u`（返回 `kLiftHalt`）。
+  `lift_stop` 本身仍是 runtime 的 C++ 实现，**但不再出现在 `.ll` 的 declare 里**。
 
-### 6.5 Quit 具体 route（v2 保留）
+### 6.6 Quit 具体 route（v2 保留 + v4 写出 retn 目标与宿主续接）
 
 - Route：boot 到 **TITLE** → 点 **Quit**（或 ESC / 关窗，三条都测）→
   `__CxxThrowException(Command_Exit_Exception)` → `RaiseException` → `seh.cpp` 沿 `fs:[0]` →
-  `0x513B90` → `___CxxFrameHandler3` → `RtlUnwind` → `0x41389A` → 退出。
-- 期望读数：`exit 0`；`frames` 与基线逐位相同；`stop @` 无；`table misses = 0`；
-  `seh_enter ≥ 1`、`seh_unhandled = 0`。P4 的 gate；**P2 不能拿 Quit 当 ABI 证据**。
+  `0x513B90` → `___CxxFrameHandler3` → `RtlUnwind` → `0x413551`（catch funclet）→ `0x41389A`（续延）→
+  `0x4138E3 retn` → **`0x4BB51C`**（`sub_412290` 的调用点 resume）→ 主循环继续收尾 → `ExitProcess`。
+- **`0x41389A` 的 `retn` 目标 = `0x4BB51C`**（证据链）：
+  1. `0x4BB517: call sub_412290`，下一条是 `0x4BB51C`（`.lst` 296801-296802）；
+  2. `0x41389A` 是 `sub_412290` 的 chunk，收尾 `mov esp,ebp / pop ebp / retn`（`.lst` 30818-30820）
+     ⇒ `retn` 弹出的是 `sub_412290` 的返回地址；
+  3. 所以它是 **call resume（函数中段）**，P3 后不在表里 ⇒ **⛔ 不能 `lookup_entry(0x4BB51C)`**。
+- **宿主续接（写死）**：`@seh_pump` 的 `Transfer`/嵌套 `@lift_enter` 跑到 `0x4138E3 retn` 时，
+  目标 `0x4BB51C != %ret_ea(0)` ⇒ `BAIL|0x4BB51C` 退出泵；最内层 D 调用点的 `%resume` 不是它 ⇒
+  `ret` 上抛；每一层都做 `icmp %t, %resume`；到“`call sub_412290` 的那个 D 调用点”
+  （`%resume == 0x4BB51C`）⇒ **本地续接**（`br %bb_4BB51C`，状态 = 泵留下的 canonical）。
+  **递归同址时按 LIFO 最内层先匹配**（§4.4）；Quit 的这条链上只有一个这样的站点，不受影响。
+  若没有帧匹配（例如调用链在 P2 迁移期被切断）⇒ 宿主 `lookup_entry(0x4BB51C)` 一次 ⇒ miss ⇒
+  `entry_miss` 响亮停。**P4 的 gate 要求 `entry_miss=0`**，所以这个“无匹配”分支只能是设计上的兜底。
+- **为什么必须有 `seh_guest_boundary_`**：Quit 的 raise 可能发生在 `GuestCallStack` 的回调里
+  （例如在 WndProc 的 WM_CLOSE 里 throw）；这时展开不许跨过宿主 guest 回调帧（真机 UB）。
+  M23 的扫描 + §4.6 的“回调帧返回槽（`calls_.frame_esp` / 发号哨兵）”⇒ 响亮停，就是这条守卫。
+  ⛔ 不再比较 `kContinuationEa` 字面量（B15）。
+- 期望读数：`exit 0`；`frames` 与基线逐位相同；`stop @` 无；`table misses = 0`；`entry_miss = 0`；
+  `seh_enter ≥ 1`、`seh_unhandled = 0`、`seh_pump ≥ 1`、`pump_resume ≥ 1`（Quit 的一次续延）。
+  P4 的 gate；**P2 不能拿 Quit 当 ABI 证据**。
 
-## 7. 阶段（P0–P6）
+## 7. 阶段（P0–P6 + P3.5）
 
 | 阶段 | 内容 | 判据 | 依赖 |
 |---|---|---|---|
 | **P0** | **函数边界恢复（至少含跳表 owner）+ 跳表 devirt**：56 张表 / 601 case / 598 root 降成 owner 分量内 `switch` / 比较链；99 个 IDA 起点、898 无证据、4,570/61 分类入账 | 不再 `jmp [table]` → `lift_dyn` miss；E1/E2 路由不回归；语义指纹不变 | — |
-| **P1** | **ABI v0 原型 + 布局锁 + byval 测量**：`%GuestState` 272 B 的 C 镜像两目标 `_Static_assert`；3–5 个函数用 `%GuestRetFull`；`%host` 非空；x87/seg 走类型化 GEP / helper；`%cpu` GEP 在原型 IR 为 0；byval vs v0b 的 objdump 读数 | 布局 probe 绿；原型能跑；byval ≤ 1.5× 当前 `%st` ⇒ 留 v0，否则切 v0b；语义指纹不变 | P0 |
-| **P2** | **host call/ret + ladder + 回调/feeder/winmm + fault 影子**：D-ABI 直接 call；间接走 `lookup_entry` + `@lift_dyn`；回调桥改 C++ 栈 + 桩页哨兵；feeder/winmm 同一 wrapper；`GuestFaultSite` 改 `%state` + side table | `host_call`/`host_ret` 计数出现；`lift_dyn_miss=0`；EnumSystemLocalesA / WndProc / 音频 fill 不回归；fault 报告有 EA + 块入口寄存器；语义指纹不变 | P1 |
-| **P3** | **entry 缩表 + S7 gate 退役 + 4 个混合分量切分**：5,500 承诺 + 6 U-ABI = 5,506；删 24,245 resume / 1,013 root resume / 跳表 root；删 callee 侧 `structuredRoot`；**先 inline `0x4BB412` 并删行**，再验 5,506；切出 2 个 U-hook + 2 个 U-seh | 表 **5,506**（迁移期含临时行时 5,507）；`%ea`/switch 下降；`structuredRoot` 不再是 callee 判据；`entry_miss=0`；语义指纹不变 | P0 / P2 |
-| **P4** | **SEH / guest 异常 + Quit route**：保留 `seh.cpp`；2 根 + 6 内部；1,186 路由（`@guest_exception` / `@guest_exit_u`）；`0x513B90` 不返回；`seh_bad_return` 窄判据；Quit/ESC/关窗 | Quit route `exit 0` / frames / `stop@` 无 / `table misses=0`；`seh_unhandled=0`；合成 `#DE` 路由正确 | P1（U-ABI 未变） |
+| **P1** | **ABI v0 原型 + 布局锁 + 搬运测量**：`%GuestState` 272 B 的 C 镜像两目标 `_Static_assert` + 对 `X86` 的 `offsetof` 断言；3–5 个函数用 `%GuestRetFull`（280 B）；`%host` 非空；x87/seg 走类型化 GEP / helper；`%cpu` GEP 在原型 IR 为 0；v0（280 B）vs v0b（8 B）的 objdump 读数；**`%LiftEntry` 的 sret probe**（Win64 隐藏指针 / ARM64 x0/x1） | 布局 probe 绿（两层）；原型能跑；**v0b 的确认**（1.5× 判据形式保留，预计 ≥10×）；sret 读数；语义指纹不变 | P0 |
+| **P2** | **host call/ret + ladder + 回调/feeder/winmm + fault 冷块 + 同步 SEH 的 host 边界**：D-ABI 直接 call（v0b）；间接走 `lookup_entry` + `@lift_dyn`；shim 返回走 **`@lift_shim_post` 五分类**；**`_reg` / `_clock` 的 fallback = `return regv`**；**helper 的 canonical 双向 268 B 同步（§3.7：clock / peek / stub / **rep** / **host hook**；`@lift_instr_hook` 只读 ⇒ 0 B）**；回调桥改 `@callback_pump` + 桩页发号哨兵（两条机制统一）+ **入口 `%next` 校验（`currentFn()` / `callback_ea`）**；feeder/winmm 各自 `HostCtx` + thread-local；`GuestFaultSite` 改 `%state` + 精确 fault 冷块；`@seh_pump` 先接 U-hook 的 host 边界；**M23 的边界扫描** | `host_call`/`host_ret` 计数出现；`lift_dyn_miss=0`；EnumSystemLocalesA / WndProc / 音频 fill 不回归；**fault 报告的 EA 恒精确；寄存器两档**（`@guest_exception` / `@guest_exit_u` = 精确；`@guest_fault` 内存 fault = 最近一次提交 + side table，§4.6）；**helper 同步单测 4 组**（canonical 与 `cpu_` 的同一字段设成不同值 ⇒ 返回后 canonical 必须是 helper 写完的值：clock/peek 的 EAX/ESP、**`@lift_rep_bulk` 的 ECX/ESI/EDI（+ `st_done_` 合并块夹具）**、**recovery 的 EAX==0 且 `recovery_prior_eax` == 调用前值**、**`@lift_instr_hook` 前后 canonical 逐字节相同**，§3.7）；`callback_pump` 路由 + **入口不匹配 ⇒ ⑤ 回退一次**（miss 才响停，v7 / M42；`callback_not_entry` 计数出现）；`shim_bytes` 读数（按来源）；语义指纹不变 | P1 |
+| **P3** | **entry 缩表 + S7 gate 退役 + 4 个混合分量切分**：5,500 承诺 + 6 U-ABI = **5,506（上界）**；删 24,245 resume / 1,013 root resume / 跳表 root；删 callee 侧 `structuredRoot`；**先 inline `0x4BB412` 并删行**，再验 5,506；切出 2 个 U-hook + 2 个 U-seh；**退役旧 C++ `lift_dyn`/`liftDynLookup`**（含 `lift_abi.h` 的“回退 = `lift_dyn`”契约注释） | 表 **≤ 5,506**（迁移期含临时行 5,507；hook inline 口径 5,504 —— minor 12；P4 证死 6 个内部 entry 后回 5,500）；`%ea`/switch 下降；`structuredRoot` 不再是 callee 判据；`entry_miss=0`；**`rg '::lift_dyn' src/aot/lift_abi.cpp` = 0**（`lift_abi.h` 的“回退 = `lift_dyn`”契约注释也 0；**v7 / minor 1 再加第三条**：`rg -n '回退.*lift_dyn\|lift_dyn\(cpu' src/aot/lift_abi.cpp` = 0，覆盖 `:511 / :528-529 / :541 / :559` 四处**不含 `::`** 的注释，§5.8）；语义指纹不变 | P0 / P2 |
+| **P3.5** | **v1 live-in/out 标量化（M25，与 P4 并行）**：specialized body + generic thunk；`%full_out` 只在 `status != 0`；热路径 `%st` ABI store/load → 0 | 热路径 0；`st_abi_store/load` = **3,572** + thunk（报实际；3,580 含 `GuestFPU` 8，单列 `fpu_state_store`）；**`fault_state_store` / `fpu_state_store` / `shim_bytes` 单独报**；**语义指纹不变** | P2 |
+| **P4** | **SEH / guest 异常 + Quit route**：保留 `seh.cpp`；2 根 + 6 内部；1,186 路由（`@guest_exception` / `@guest_exit_u`）；`@seh_pump` 同步泵；`0x513B90` 不返回（jmp 降级）；`seh_bad_return` 窄判据；`@seh_probe` 只认 `0x513B90` + 5 条合成夹具；Quit/ESC/关窗 | Quit route `exit 0` / frames / `stop@` 无 / `table misses=0` / **`entry_miss=0`**；`seh_unhandled=0`；`seh_pump ≥ 1` / `pump_resume ≥ 1`；合成 `#DE` 路由正确（**D 侧**含 continue-execution；U 侧不承诺） | P1 / P3.5（U-ABI 未变） |
 | **P5** | **shim typed ABI（推迟）**：只做热 shim 的 typed thunk；`timeGetTime` / `PeekMessageA` 快路径保留 | 热 shim `%st` 静态站点清零；语义不变 | P3 |
 | **P6** | **`%cpu` / 宿主偏移审计**：`%cpu` GEP = 0；`616/1664/1696` 在 `.ll` = 0；`%GuestState` size/align 两目标一致；win32/mac `.ll` diff | 三条 gate 全 0；布局 probe 绿；语义指纹 | P1 / P3 |
 
@@ -845,15 +1729,15 @@ ret i32 %u
 **P3 的“全量 host call/ret” = 删掉 `structuredRoot` gate**：当前 `emitCall` 的 callee 侧仍是
 `structuredRoot(owner)`（`lift_gen_emit.cpp:4858-4860`；`HOST_CALL_NONSTRUCT=ON` 只放宽 caller 侧），
 `structurable ≈ 9,533` / 10,979 ⇒ 1,446 个非结构化函数仍会 `ret i32`。P3 必须让它们走
-`%GuestRetFull` + BAIL/状态回退（D7 的具体形状在 P3 实现时定，见 §12）。
+`%GuestRet` + BAIL/状态回退（D7 的具体形状在 P3 实现时定，见 §12）。
 
-**P0/P1 前必须先解决的 4 件事（D1 / D11 / D12 / D13）**：
+**P0/P1 前必须先解决的 4 件事（D1 / D11 / D12 / D13）——v5 状态**：
 
-| # | 项 | v3 的解决位置 | 状态 |
+| # | 项 | v5 的解决位置 | 状态 |
 |---|---|---|---|
-| D1 | byval / `%GuestState` 的实际读数、v0 用 byval 还是 `(ptr,ptr)` | §3.1 / §3.6（v0b 签名已定） | **设计层已解决**；P1 实测决策 |
-| D11 | `@seh_probe` / `lift_stop`→`status=3` 的协议 | §6.4（`@guest_exception` / `@guest_exit_u`） | **已解决**；P4 实现 |
-| D12 | U/D-ABI 的 adapter / `lift_dyn` 签名 | §3.2 / §4.2 / §4.3 / §5.7 | **已解决** |
+| D1 | 状态真源 / 搬运形状、v0 用 byval 还是 `(ptr,ptr)` | §3.2 / §3.6 / §3.8 | **已解决**：canonical 唯一；无 byval；v0 = 280 B 原型、v0b = 8 B |
+| D11 | `@seh_probe` / `lift_stop`→`status=3` 的协议 | §6.4 / §6.5 | **已解决**：谓词 + 产生者 + 泵 |
+| D12 | U/D-ABI 的 adapter / `lift_dyn` 签名 | §3.2 / §4.2 / §4.3 / §5.7 / §5.8 | **已解决**：`@lift_dyn`/`@lift_dyn_u` 生成 adapter；旧 C++ 退役 |
 | D13 | `%GuestState` 的 size/align / `%GuestFPU` 10 B vs double | §3.1 / §3.5 | **已解决** |
 
 ## 8. 验收
@@ -867,16 +1751,28 @@ ret i32 %u
 
 | 计数 | 口径（目标） | 用途 |
 |---|---|---|
-| `lift_table.inc` 行数 / `lookup_entry` 表项 | **5,506**（P3 gate；迁移期含临时行 5,507） | P3 |
+| `lift_table.inc` 行数 / `lookup_entry` 表项 | **≤ 5,506**（P3 上界；迁移期含临时行 5,507；hook inline 口径 5,504；P4 证死 6 个内部 entry 后 5,500） | P3/P4 |
 | `define @g_*` / `define @u_*` / `switch i32 %ea` | 5,496 个 D 函数 / 4 个 U 函数（10 个 U entry） | P3 |
 | `getelementptr i8, ptr %cpu, i64 *` | **0** | P1/P6 |
 | `.ll` 里的 `1664` / `616` / `1696` | **0**（只许在 helper 的 C++ 实现里） | P1/P6 |
 | `getelementptr i8, ptr %state, i64 <N>` | **0**（只许类型化 GEP / helper） | P1/P6 |
 | `@lift_stop(` 的 declare | **0**（改 `@lift_stop_d` / `@guest_exit_u`） | P2 |
 | `call @lift_cc_*` / `tail call` / `call @lift_dyn` | 随 P3 下降；D-ABI 不以 `i32` 为返回 | P2/P3 |
-| `ret i32` / `ret %GuestRetFull` | 目标 `ret i32` 只在 4 个 U 函数（10 个 entry）里 | P2/P3 |
-| `%st` store/load；真边界 store | 178,501 / 142,948；3,580（热 3,566）→ 随 v1 下降 | P5 / 回归 |
+| `ret i32` / `ret %GuestRet` | `ret i32` **只**在 4 个 U 函数（10 个 entry）+ `@lift_dyn_u` / `@lift_dyn` / `@lift_enter` 三个 adapter 里（minor 3；v3 的“只在 4 个 U 函数里”漏了 adapter） | P2/P3 |
+| `%st` ABI store/load（§3.6 的定义） | **`st_abi_store/load`**：178,501 / 142,948 → 热路径 0（P3.5）；分母 = **3,572**（3,566 + direct 6）+ thunk；**3,580** 只在“含 `GuestFPU` 8”时作真边界合计；⛔ 不写“全量 3,566”，⛔ 不把 3,580 叫 `%st` 分母（minor 1） | P3.5 / 回归 |
+| `fault_state_store`（fault 冷块，单独计） | **只在 fault 冷块**（`@guest_exception` / `@guest_exit_u`）；正常路径 0；`LIFT_FAULT_STATE=0` 时 0；只写 GPR+eflags+esp+eip，不写 x87/XMM；**内存 fault（`@guest_fault`）不写**（M41） | P2 / P3.5 |
+| `fpu_state_store`（`GuestFPU` 边界，单独计） | `lift_x87_sem` 的 8 个 store（写 `%GuestFPU` 槽，**不是 `%st`**）；不进 `st_abi`（minor 1） | P3.5 |
+| `shim_bytes`（helper 边界字节） | **按来源**：③ = `@shim_stub` 2×268 B；direct clock/peek 快路径 = 2×268 B；**`@lift_rep_bulk` = 2×268 B/次；`@lift_host_hook` = 2×268 B/次；`@lift_instr_hook` = 0**（v7 / B18）；①②④⑤ = 0（`lift_shim_import` / `_reg` **不执行 shim**，⛔ 不再写“每个 shim 4×268”）（B17 / minor 7）；P2 起实测，P5 只降 shim 那一档 | P2 / P3.5 |
+| helper 的 canonical 同步（形状） | **每一个在 `cpu_` 上执行的 helper**：`@lift_clock_ms_direct` / `@lift_peek_direct` / `@shim_stub` / **`@lift_rep_bulk`** / **`@lift_host_hook`** 的调用点——返回后 `%bb_<resume>` / **`st_done_` 合并块** / host-hook 之后的块内 `loadReg` 必须看到 **helper 写完**的值；**`@lift_instr_hook` = 只读（0 B），判据 = 调用前后 canonical 逐字节相同**；P2 单测 4 组（§3.7） | P2 |
+| **同步表完备性**（v7 / B18） | §3.7 的同步表覆盖 §3.7 helper 表里**每一个** `extern "C"` 符号（`rg 'declare .*@lift_' out/aot/lift_aot.part*.ll` 的集合 ⊆ 同步表 / helper 表）；⛔ 出现“在 `cpu_` 上执行但不在同步表里”的 helper 即红 | P2 / P6 |
+| `::lift_dyn` 回退（P3 gate） | 三条全 0（§5.8）：`rg '::lift_dyn' src/aot/lift_abi.cpp`；`rg 'lift_dyn\(cpu_ptr, regv\)\|唯一回退.*lift_dyn' src/aot/lift_abi.h`；**`rg -n '回退.*lift_dyn\|lift_dyn\(cpu' src/aot/lift_abi.cpp`**（v7 / minor 1：覆盖 `:511 / :528-529 / :541 / :559` 四处注释；旧 `lift_dyn` 实现段 `:767-832` 先整段删再跑） | P3 |
+| 间接 `jmp` 站点的 `switch i32 %kind` | **全树每个 `switch i32 %kind` 恰好 2 个 case**（kind 0 / 1；miss 走 label）——v7 / minor 4：这样**不需要**定位站点（三个 adapter 本身就是 2 case + default，与站点内联的两臂同形）；⛔ 出现第 3 个 `i32 <常量>` case 即红 | P2/P3 |
 | `%GuestState` size / align | **272 / 8**（两目标一致） | P1/P6 |
+| `%GuestRet` / `%LiftEntry` | **8 / 16**（`alignof` 4 / 8）；`%LiftEntry` 在 Win64 是 **sret**（不是 RAX:RDX），ARM64 是 x0/x1 | P1 |
+| `kHostCtxStateOff` / `@guest_state` | 字面量 `getelementptr i8, ptr %host` 只许 1 个常量（0）；`lift_abi.cpp` 不含 `HostCtx` | P1/P6 |
+| D 函数入口的第一条 `%st` 访问 | **load**（canonical→SSA），不是 store；`%bb_<resume>` 同 | P3/P6 |
+| `%bb_<resume>` / 泵返回块 | 首个 `%st` 访问是 **load**；fault 冷块的 store 必须排在 load 之后（M34） | P3/P6 |
+| `call @lookup_entry` 的 `%LiftEntry` 返回 | Win64 隐藏 sret 指针（RCX）；P1 的 clang probe 读数 | P1 |
 
 ### 8.3 动态计数器（显式、opt-in、默认零成本）
 
@@ -884,75 +1780,109 @@ ret i32 %u
 
 | 计数器 | 含义 | 用于 |
 |---|---|---|
-| `host_call` / `host_ret` | 实际执行的 D-ABI host call / 令牌命中 | P2/P3 |
+| `host_call` / `host_ret` | 实际执行的 `@lift_enter` / 令牌命中（P2 每块、P3 每函数） | P2/P3 |
 | `bail` | 令牌失配 / BAIL | P2/P3 |
 | `lift_dyn_miss` | 间接目标不在 shim/entry 表 ⇒ 响亮停 | P0/P2 |
-| `entry_miss` | `lookup_entry` miss（含 BAIL target） | P3 |
+| `entry_miss` | `lookup_entry` miss（含 BAIL target）——**P4 gate 必须 0** | P3/P4 |
 | `u_entry` / `u_bridge` | U 入口调用 / D↔U 桥次数 | P4 |
-| `fault_state` | `LIFT_FAULT_STATE` 下提交 / 读取次数 | P2 |
+| `u_jmp` | 间接 jmp 命中 U entry（`_JumpToContinuation` 那条）的次数 | P4 |
+| `seh_pump` / `pump_resume` / `pump_stop` | 同步泵次数 / 泵出 resume / 泵出停 | P4 |
+| `callback_pump` / `callback_resume` / `callback_other` | 同步回调泵 / `resume` 次数 / 走另一条机制的次数 | P2 |
+| `callback_not_entry` | **④ 入口不匹配 ⇒ ⑤ 降级一次**的次数（v7 / M42；**P2 之前是【未证实】**——若恒 0，M42 降为口径问题，但**不撤**这条降级：它保的是合法性，不是频率） | P2 |
+| `shim_continue` | shim helper 返回 ③ 桩 EA 后由 `@shim_stub` 继续的次数 | P2 |
+| `shim_bytes` | helper 边界实际搬运字节（**按来源**：③ `@shim_stub` = 2×268 B/次；direct clock/peek = 2×268 B/次；**`@lift_rep_bulk` = 2×268 B/次；`@lift_host_hook` = 2×268 B/次；`@lift_instr_hook` = 0**（v7 / B18）；①②④⑤ = 0） | P2/P3.5 |
+| `u_host_miss` | `@u_host` 指针校验失败（响亮停） | P2/P4 |
+| `fault_state_store` / `fault_precise` | fault 冷块提交次数 / 精确 EA 命中次数（**`@guest_exception` / `@guest_exit_u` 那条**；内存 fault 不计入 `fault_state_store`，M41） | P2 |
+| `st_abi_store` / `st_abi_load` | ABI 物化的 `%st` store/load（P3.5 gate 的分母 = 3,572） | P3.5 |
+| `fpu_state_store` | `lift_x87_sem` 的 `GuestFPU` store（8 个；**不是 `%st`**） | P3.5 |
 | `hot_st` | shim/rep/hook/stop 边界的 `%st` store 次数 | P5 |
 | `seh_enter` / `seh_unhandled` | SEH 进入 / 未处理 | P4 |
 | `shim_miss` | 桩页内但注册表没有 | P2 |
 
 > 计数器是**观察**，不是“断言当前取值”的 test；读数进文档，不进 test（AGENTS §10 / §12.6）。
+> `host_call` 在 P2 / P3 的口径不同（每块 vs 每函数），报告必须写明是哪一个。
 
 ### 8.4 性能口径（`boundary ns` 只作归因）
 
 - **`boundary ns/回合` 只作归因，不作判据**（AGENTS §12.5）。
 - 效率判据优先用**静态计数**（`llvm-objdump -d` 的指令行数）；`.ll` 行数不是效率指标。
 - profile 的键是 **guest EA / `ir_block_id`**（用户裁决 #1）；host PGO/BOLT 只作单端调优。
-- v0 的 byval / `%GuestRetFull` 成本必须用 P1 的 objdump 读数说话；⛔ 不写“可被标量化”。
+- v0/v0b/v1 的成本必须用 P1/P3.5 的 objdump 读数说话；⛔ 不写“可被标量化”。
 
 ### 8.5 Quit gate
 
-- 只在 **P4** 收口；route 见 §6.5。
+- 只在 **P4** 收口；route 见 §6.6。
 - P2 的 Quit smoke 只证明“旧路径没回归”，**不能**证明 P2 的 D-ABI / SEH。
-- P4 必须同时测 **Quit / ESC / 关窗** 三条；任何一条 `exit != 0` 或 `stop@` 出现 ⇒ 红。
+- P4 必须同时测 **Quit / ESC / 关窗** 三条；任何一条 `exit != 0` 或 `stop@` 出现 ⇒ 红；
+  并且 `entry_miss = 0`（B12 的新 gate）、`seh_unhandled = 0`、`pump_resume ≥ 1`。
 
 ### 8.6 每阶段 gate 一览
 
 | 阶段 | 语义门 | 静态门 | 动态门 |
 |---|---|---|---|
 | P0 | E1/E2 route 指纹 | 56 表/601 case devirt；无 `jmp [table]` 落到 `lift_dyn` | `lift_dyn_miss=0`（E1/E2） |
-| P1 | 原型 route 指纹 | 布局 probe（272/8，两目标）；byval/v0b 读数；`%cpu`=0（原型） | — |
-| P2 | boot + SAVE 指纹 | `@lift_dyn` / `lookup_entry` / `@lift_stop_d` 签名齐；`1664/616/1696`=0 | `host_call`/`host_ret`/`lift_dyn_miss`/`shim_miss`/`fault_state` |
-| P3 | boot + SAVE + Quit（旧路径）指纹 | 5,506（临时行先删）；resume/switch 下降；`structuredRoot` 删除；4 个混合分量切分 | `entry_miss=0` |
-| P4 | Quit/ESC/关窗指纹 | 2 根 + 6 内部；`@guest_exception`/`@guest_exit_u`；`seh_bad_return` 窄判据 | `seh_enter`/`seh_unhandled`/`u_entry`/`u_bridge` |
+| P1 | 原型 route 指纹 | 布局 probe（272/8，两目标 + 对 `X86` 的 offsetof）；v0/v0b 读数；`%cpu`=0（原型） | — |
+| P2 | boot + SAVE 指纹 | `@lift_dyn` / `lookup_entry` / `@lift_stop_d` / `@seh_pump` / `@callback_pump` / `@shim_stub` / `@in_stub_page` 签名齐；`1664/616/1696`=0；shim 五分类的 ③/④ 各至少一条；**helper 的 canonical 同步单测 4 组**（B17 + B18：clock/peek、rep、recovery、instr_hook 只读）；**④ 只判 active、泵入口校验 `%next` 不匹配 ⇒ ⑤ 降级**（M39 + M42） | `host_call`/`host_ret`/`lift_dyn_miss`/`shim_miss`/`fault_state_store`/`shim_bytes`（按来源）/`callback_pump`/`shim_continue`；**`fault_state_store` 只来自 `@guest_exception` / `@guest_exit_u`**（M41） |
+| P3 | boot + SAVE + Quit（旧路径）指纹 | **≤ 5,506**（临时行先删；或 5,504）；resume/switch 下降；`structuredRoot` 删除；4 个混合分量切分；旧 C++ `lift_dyn` 消失；**`rg '::lift_dyn' src/aot/lift_abi.cpp` = 0**（+ `.h` 契约注释 0 + **`.cpp` 注释面 `回退.*lift_dyn\|lift_dyn\(cpu` = 0**，v7 / minor 1）；**全树每个 `switch i32 %kind` 恰好 2 个 case**（v7 / minor 4） | `entry_miss=0` |
+| P3.5 | 同 P3 | 热路径 `%st` ABI = 0；`st_abi_store/load` = **3,572** + thunk（3,580 含 `GuestFPU` 8，单列 `fpu_state_store`）；`fault_state_store` / `fpu_state_store` / `shim_bytes` 单独报；`ret i32` 只在 U+adapter；D 入口首访是 load | — |
+| P4 | Quit/ESC/关窗指纹 | 2 根 + 6 内部（P4 证死后回 5,500）；`@guest_exception`/`@guest_exit_u`；`@seh_probe` 只认 `0x513B90`；5 条合成夹具；`seh_bad_return` 窄判据 | `seh_enter`/`seh_unhandled`/`seh_pump`/`pump_resume`/`u_entry`/`u_bridge`/`u_jmp`；**`entry_miss=0`** |
 | P5 | shim route 指纹 | 热 shim `%st` 为 0 | `hot_st` |
-| P6 | 同 P3 | `%cpu`=0；`616/1664/1696`=0；`%state` 字节常量=0；两目标 `.ll` diff + 布局 | — |
+| P6 | 同 P3 | `%cpu`=0；`616/1664/1696`=0；`%state` 字节常量=0；`kHostCtxStateOff` 只出现 0；两目标 `.ll` diff + 布局 | — |
 
 ## 9. 风险 / 前置（接受，逐条写“为什么 / 何时验证 / 失败症状”）
 
 | # | 风险 | 为什么接受 | 何时验证 | 失败症状 |
 |---:|---|---|---|---|
-| R1 | **byval 272 B 的搬运成本**（M13） | v0 用完整状态换正确性；byval 只作基线，v1 才上热路径 | P1（objdump 读数） | 每次 call 的 store/load 远高于 1.36 store/call（预计 ~50–100×）⇒ 切 v0b |
-| R2 | **x87/seg 的 target-dependent**（B5） | 当前 IR 直接 GEP `%cpu` + `kStringAbiSkew`；v3 用 `%GuestState` + helper | P1 原型 / P6 审计 | 同一份 `.ll` 在另一后端编译失败/偏移错；`%host` null 解引用；x87 读写错槽 |
+| R1 | **v0 的 280 B sret / v0b 的每次 call 提交**（M13） | v0 只作 P1 基线；v0b 用 8 B 返回 + canonical 提交换正确性；v1 才上热路径 | P1（objdump）/ P3.5 | 每次 call 的 store/load 远高于 1.36 store/call（预计 ~15–40×）⇒ v0b 确认；v1 gate 见 §3.6 |
+| R2 | **x87/seg 的 target-dependent**（B5） | 当前 IR 直接 GEP `%cpu` + `kStringAbiSkew`；v5 用 `%GuestState` + helper | P1 原型 / P6 审计 | 同一份 `.ll` 在另一后端编译失败/偏移错；`%host` null 解引用；x87 读写错槽 |
 | R3 | **host hook / 99 / SEH entry 缺口**（B2） | 5,500 是承诺表；2,790 不承诺的进入即响亮停 | P0 补 99；P2/P3 hook；P4 SEH | skip-logo 静默失效；boot 停 `0x4BAA33`/`0x4BA718`；Quit 停 `0x513B90` |
 | R4 | **P1 顺序 / 缩表不可提前**（B3） | 不改 ABI 就删 resume ⇒ 合法返回点 miss | P3 | `guest ret` 弹到 resume 时 `entry_miss` |
 | R5 | **shim 间接目标**（B4） | poly 桩的 `jmp [IAT]` 槽是桩页 EA，靠 ladder 分流 | P2 | 一启动就停（每个 Win32 调用都 miss） |
-| R6 | **fault 影子成本 / 陈旧**（M15） | 块入口提交是诊断面，不是语义；块内寄存器是块入口值 | P2 | fault 报告显示块入口寄存器（EA 仍精确）；`LIFT_FAULT_STATE=exact` 可否 |
+| R6 | **fault 现场的精确性**（M15 / M27 / M29 / M41） | `@guest_exception` / `@guest_exit_u`（SEH / `#DE` / SSE）只在 fault 冷块提交**当前** GPR+eflags+esp+eip（正常路径 0 store）；**内存 fault（`@guest_fault`）只有最近一次提交 + side table，不声称精确**（M41） | P2 | 第 1 档的 fault 报告与 fault 指令处的寄存器 / esp 不一致（EA 已精确）；`fault_state_store` 在正常路径非 0 ⇒ 发射器把提交放错了块；若有人把第 2 档也写成“精确” ⇒ 文档缺陷（不是实现缺陷） |
 | R7 | **S7 `structuredRoot` gate**（M3） | 只放宽 caller 侧时，1,446 个非结构化 callee 仍 `ret i32` | P3 | 表缩不到 5,506；1,446 个函数继续派发 |
-| R8 | **回调 / feeder / winmm 仍绑旧 `LiftFn`**（M4） | P2 统一 wrapper；真实重入/第二上下文 | P2 | 回调不返回 / 音频 fill 停 / winmm 第二上下文崩 |
+| R8 | **回调 / feeder / winmm 仍绑旧 `LiftFn`**（M4） | P2 统一 `@lift_enter` wrapper + `@callback_pump` | P2 | 回调不返回 / 音频 fill 停 / winmm 第二上下文崩 |
 | R9 | **4,570 / 61 的未知项**（M6） | 2,790 不承诺；1,627+115 可能含正常回调 | P0/P3 | 玩家路径进入未承诺 EA ⇒ `entry_miss` |
 | R10 | **1,186 异常 vs 只有 2 个 handler**（M9） | 只有 E5 有崩溃史；其余 handler 不在表里 | P4 | `#DE`/对齐路径 `UnhandledException`；高频则登记缺陷单 |
-| R11 | **tail / host 栈**（用户裁决 #4） | 不设守卫；`musttail` 只作实现选择；间接 jmp 走内联 switch 避免多帧 | 里程碑抽检（可选） | 深递归宿主栈溢出；按缺陷处理 |
+| R11 | **tail / host 栈**（用户裁决 #4） | 不设守卫；`musttail` 只作实现选择；v1 的异签名尾调用多一帧 | 里程碑抽检（可选） | 深递归宿主栈溢出；按缺陷处理 |
 | R12 | **x87 精度**（M20，既有） | 8 B double 槽 + 10 B 内存格式转换；偏差见 `fpu_bridge.h` §3 | P1/P6 | 浮点结果偏离；必须在文档写成显式裁决（本文件 §3.5） |
 | R13 | **U/D-ABI 并存**（M7） | SEH 冷路径保留 U-ABI；迁移期需要 kind 标签 | P2/P3 | 调用点按错签名调用；栈错位/崩溃 |
-| R14 | **shim typed ABI 推迟**（用户裁决 #5） | `timeGetTime`/`PeekMessageA` 快路径已存在 | P5 | 热 shim `%st` 未清零（不是正确性） |
+| R14 | **shim typed ABI 推迟**（用户裁决 #5） | `timeGetTime`/`PeekMessageA` 快路径已存在 | P5 | 热 shim `%st` 未清零（不是正确性）；shim 2×268 B 成本见 §3.8 |
 | R15 | **4 个混合分量的 168 个 entry**（B8/M18） | 目标只留 10 个 U entry；其余是 IDA 起点（进 5,496）或 resume（P3 删） | P0/P3 | P3 表项远大于 5,506；U entry 与 D 函数重复 |
-| R16 | **`u_host(state)` 的 canonical 约定**（B8） | U-ABI 没有 `%host`；用 thread-local 当前 `HostCtx*` + `&ctx->state == state` 校验 | P2/P4 | 对 D 帧 byval 副本调 `u_host` ⇒ 指针校验失败（响亮停）；单测钉住 |
-| R17 | **`%GuestState` 与 `X86` 前缀漂移**（M21） | 0..267 有意同布局；`static_assert` 钉住 | 每次改 `X86` 字段顺序 | 改 `X86` 未同步 ⇒ 构建红（不是静默） |
+| R16 | **`u_host(state)` 的 canonical 约定**（B8） | U-ABI 没有 `%host`；用 thread-local 当前 `HostCtx*` + 指针相等校验 | P2/P4 | 对非 canonical 指针调 `u_host` ⇒ 校验失败（响亮停）；单测钉住 |
+| R17 | **`%GuestState` 与 `X86` 前缀漂移**（M21） | 0..267 有意同布局；两层 `static_assert` 钉住 | 每次改 `X86` 字段顺序 | 改 `X86` 未同步 ⇒ 构建红（不是静默） |
 | R18 | **hook 的迁移形状**（B10/M19） | 2 个 hook 是函数中段 block；迁移期 U-hook 单入口，目标可 inline | P2/P3 | 切分代价过高 ⇒ P3 改 inline，表 5,504（必须报实际值） |
+| **R19** | **同步 SEH 的宿主栈加深**（B12） | 每个 handler/catch 续延多一层 `@lift_enter`（冷路径）；用户裁决 #3/#4 明示接受 | P4（`LIFT_SEH_TRACE=1`） | Quit 的宿主栈比 v3 深 2–4 层；爆栈按缺陷 |
+| **R20** | **BAIL 逐帧匹配的语义扩展**（B12 / 待点头 2） | 只认本站 `%resume`；递归同址按 **LIFO 最内层先匹配**（不是“至多一帧”）；不命中 = 响亮停 | P3/P4 + 递归同址夹具 | 若出现“该停却续接”，说明某帧的 `%ret_ea` 与 guest 返回地址错配 ⇒ 缺陷；若同一 `%ret_ea` 有两个不同来源的语义歧义 ⇒ 缺陷 |
+| **R21** | **`@seh_pump` / `@callback_pump` 依赖 `@lift_enter`（runtime → 生成物）** | 用**安装的函数指针**（与 `liftDynLookup` 同型），⛔ 不让 runtime 直接引用生成的符号。**v7 / M42**：`@callback_pump` 的 ⑤ 降级也复用**同一个**安装点（⛔ 不为 `@lift_dyn` 加第二个） | P2 链接期 | 测试 exe 出现 undefined symbol ⇒ 说明漏了函数指针 |
+| **R22** | **v1 的 per-function 签名不可实现** | 备选 = 统一 registers-ABI（§3.6），仍满足 #6 | P3.5 | thunk 数量 / 代码膨胀失控 ⇒ 切统一 ABI 并报读数 |
+| **R23** | **`0x41389A` 的 ebp/esp 由 `Seh` 状态机负责** | 现状已能走通 Quit（E5 的 `b6fb6d27`）；v5 不改 `seh.cpp` 的寄存器恢复 | P4（`LIFT_SEH_TRACE=1`） | `retn` 弹出错地址 / esp 不对 ⇒ `entry_miss` 或 `stop@` |
+| **R24** | **shim 五分类的 ③/⑤ 走不到**（B15） | ③ 是 `lift_shim_*` 的唯一慢路径；⑤ 是槽原值 / 回退。P2 的 gate 要求两类都有动态命中；走不到 ⇒ 说明真实路径没被覆盖，不是“可省” | P2 | `shim_continue` 或 `callback_other` 恒 0；某个 shim 调用被误判成 ④ ⇒ **一次 ⑤ 回退**（v7 / M42，`callback_not_entry` 计数），回退也 miss 才响停 |
+| **R25** | **两条回调机制统一到桩页续延**（B15） | `GuestCallStack` 的续延改成 `lift!__guest_continuation` 内部 shim；`__guest_callback_return` 保持现状；`@callback_pump` 只做“嵌套 lift + 桩分派” | P2 | 回调 `ret` 落到桩 EA 后没人认领 / 多回调枚举停 / `calls_.resume` 返回 false |
+| **R26** | **fault 冷块的提交是否真的只在 fault 时执行**（M27） | 发射器把提交放在 fault 分支的冷块（与现有 `emitStop` 的 `syncBeforeHostCall` 同形）；正常路径不执行 | P2（`fault_state_store` 静态 + 动态） | 正常路径 `fault_state_store` 非 0 ⇒ 提交被放到了热块；fault 报告 esp 仍旧 ⇒ 提交顺序错 |
+| **R27** | **`%LiftEntry` 的 sret 成本**（M31） | 16 B 聚合在 Win64 走 sret（多一个隐藏指针参数）；IR 内部仍自洽；P1 决定要不要拆成 `{i64 packed}` | P1 | P1 的调用点没有隐藏指针 / 两目标签名不一致；若拆包则改 `lookup_entry` 的 C++ 镜像与 `@lift_enter` |
+| **R28** | **新增 helper 又漏进同步表**（v7 / B18 的复发面） | 类本身（“在 `cpu_` 上执行 ⇒ 必须双向同步”）已经写死，且 §8.2 有“同步表完备性”行；但**表是文本**，漏项不会自己红 | 每次新增 / 修改 `extern "C"` helper（§3.7 的表头规则）；P2 / P6 各审计一次 | **静默错值**：回 resume 块 / `st_done_` 合并块重载到调用前的 EAX/ESP/ECX/ESI/EDI；症状是 `timeGetTime` 返回值错、`rep` 寄存器面回退、recovery 失效 —— 都不报错 |
 
 ## 10. 非目标
 
 - 任意 EA resume；`setjmp` / `longjmp` / `iret` / obfuscation / overlay；
+- **U 侧 `kLiftSeh` 的 `ExceptionContinueExecution`**（没有 U 中段入口；D 侧 fault 站点才承诺，§6.1）；
+- **运行期解析 FuncInfo / TryBlockMap / HandlerType**（`@seh_probe` 只认 `handler == 0x513B90`，§6.4；
+  `seh.h:13` 的硬口径不推翻）；
+- **每块 always-on 的 fault 影子**（v5 改成 fault 冷块精确提交，§3.8 / §4.6）；
 - E5 以外的 SEH chunk（469 个只被取地址，无崩溃史）；
 - host 栈深度守卫（用户裁决 #4）；
 - 本轮 shim typed ABI（P5；`timeGetTime` / `PeekMessageA` 快路径保留）；
 - x87 精度重写（8 B double 现状，AGENTS §12.6 的既有偏差）；
 - 用 LLVM landingpad / `invoke` 替换 `seh.cpp`；
-- 为 x86 / ARM 各写一套翻译器或 helper 实现（helper 允许每后端实现，但 ABI / 布局固定）。
+- 为 x86 / ARM 各写一套翻译器或 helper 实现（helper 允许每后端实现，但 ABI / 布局固定）；
+- **“保留 SEH 可达的 call resume”**（B12 的选项 2；v5 明确不选，理由见 §6.1）；
+- **内存 fault（`@guest_fault`）的寄存器精确化**（M41）：它要“每次内存访问前选点提交”，那是新的
+  `%st` 汇 / 新成本 / 新取舍；v6 只承诺 **EA 精确 + 寄存器“最近一次提交”**（§4.6 / §7）。
+  想做就单开语义单，⛔ 不要顺手加进 fault hook 或每块影子。
+- **把 `@lift_rep_bulk` / `@lift_host_hook` 改成吃 `%state`**（v7 / B18 的另一条修法，本轮**不选**）：
+  理由见 §3.7（`repBulkPlan/Execute` 的接口是 `X86&`、闸门要读 `cpu.mem`；改成 `%state` 要么迁走整条
+  `rep_bulk.h` 接口 = 第二套闸门，要么再传 `%mem` 并重建 `X86&` 视图 = 别名风险）。
+  ⇒ 本轮用 **2×268 B 双向同步**；若 P2 的 `shim_bytes` 证明 rep 快路径在热路径上，再**单开 ABI 修订**。
 
 ## 11. 读数与复现
 
@@ -973,6 +1903,30 @@ node -e "const fs=require('fs'),p='apps/emulator-lift/out/aot';const m=new Map()
 node -e "const fs=require('fs');const L=fs.readFileSync('apps/emulator-lift/out/aot/lift_table.inc','utf8').split(/\r?\n/);const c={};for(const l of L){const m=/LIFT_AOT_ENTRY\(0x[0-9A-F]+u, lift_cc_([0-9A-F]+)\)/.exec(l);if(m)c[m[1]]=(c[m[1]]||0)+1}for(const k of ['4BA6B0','4BA890','41389A','513B90'])console.log(k,c[k]||0)"
 # 读数（2026-12-13）：17 / 143 / 5 / 3（合计 168）
 
+# ── B12：sub_412290 的调用点与 0x41389A 的 retn 目标（Quit 续延 = 0x4BB51C）
+node tools/disasm.mjs --at --ea 0x4BB500 --lines 22      # 0x4BB517: call sub_412290；下一条 0x4BB51C
+node tools/disasm.mjs --at --ea 0x4138D0 --lines 18      # mov esp,ebp / pop ebp / retn @0x4138E3
+node tools/disasm.mjs --at --ea 0x513B90 --lines 14      # SEH_412290：mov eax, offset stru_5447B4 / jmp ___CxxFrameHandler3
+node tools/disasm.mjs --at --ea 0x4E7094 --lines 4       # ___CxxFrameHandler3（collapsed）
+
+# ── M22：E5 FuncInfo 的真身（catch handler 0x413551 与续延 0x41389A）
+node tools/disasm.mjs --at --ea 0x5447B4 --bytes 48      # FuncInfo <19930522h, ...> + TryBlockMapEntry + HandlerType
+node tools/disasm.mjs --at --ea 0x413540 --lines 45      # loc_413551: mov eax, offset loc_41389A; retn
+
+# ── M33：E5 的注册节点形状（pRN+8 是 SEH state，不是 FuncInfo）
+node tools/disasm.mjs --at --ea 0x412290 --lines 12
+# 读数：push ebp / mov ebp,esp / push 0FFFFFFFFh / push offset SEH_412290 /
+#       mov eax,fs:0 / push eax / sub esp,844h ⇒ pRN+4 = 0x513B90，pRN+8 = 0xFFFFFFFF
+
+# ── M31：%LiftEntry 16 B 的 Win64 / ARM64 返回 ABI（clang probe）
+#   struct LiftEntry { unsigned kind; void* fn; };
+#   LiftEntry lookup_entry(unsigned);
+#   void* f(unsigned ea) { return lookup_entry(ea).fn; }
+# Win64：隐藏 sret 指针在 RCX（leaq ..(%rsp), %rcx; callq lookup_entry）
+clang --target=x86_64-pc-windows-msvc -O1 -S -x c++ - -o -   # 输入上面的片段
+# ARM64：x0/x1（bl lookup_entry; mov x0, x1）
+clang --target=aarch64-apple-darwin -O1 -S -x c++ - -o -      # 输入上面的片段
+
 # ── P1 的布局 probe（把这段写进 .tmp 后用两条 target 编译；两目标都必须绿）
 #   struct GuestRegs { unsigned r[8]; unsigned eflags; unsigned eip; };
 #   struct GuestSeg  { unsigned short seg[6]; unsigned fs_base; unsigned gs_base; };
@@ -987,12 +1941,44 @@ node -e "const fs=require('fs');const L=fs.readFileSync('apps/emulator-lift/out/
 #   _Static_assert(offsetof(struct GuestState, mxcsr) == 264, "");
 # clang --target=x86_64-pc-windows-msvc -fsyntax-only guest_state_probe.c
 # clang --target=aarch64-apple-darwin  -fsyntax-only guest_state_probe.c
+# ★ 第二层（对 X86 的 offsetof）在 lift_abi.cpp：见 §3.1；它不进 .tmp probe，进构建。
+
+# ── v6（B17 / M39 / minor 2/3/6）：helper 出口与访问器面
+Select-String -Path apps/emulator-lift/src/aot/lift_abi.cpp -Pattern '::lift_dyn|liftClockMsShimFast|liftPeekShimFast'
+#   读数（2026-12-13）：:530 / :565 两处 `return ::lift_dyn(cpu_ptr, regv)`；:591 / :642 两处叶子直呼
+Select-String -Path apps/emulator-lift/src/aot/lift_abi.cpp -Pattern 'cpu.eax\(\) = |cpu.esp\(\) \+=|cpu.eip = ret'
+#   读数：:697-699（ClockMs 叶子写 EAX/ESP/EIP）
+Select-String -Path apps/emulator-lift/src/core/guest_call.h -Pattern 'currentApi|currentFn|std::uint32_t fn'
+#   读数：:57 currentApi()；:66 `fn`（private Frame 字段）；**没有 currentFn()**
+Select-String -Path apps/emulator-lift/src/win32-shim/kernel32_string.cpp -Pattern 'saved_esp - 8'
+#   读数：:733-735（帧槽 = saved_esp - 8）
+Select-String -Path apps/emulator-lift/src/core/fault_state.h,apps/emulator-lift/src/core/fault_state.cpp -Pattern 'thread_local'
+#   读数：fault_state.cpp:17（`thread_local GuestFaultSite g_site{}`）；.h:51-53 只有注释 + 声明
+Select-String -Path apps/emulator-lift/src/gen/lift_gen_emit.cpp -Pattern 'blockExitGprMask|return 0xFFu'
+#   读数：:2733-2744（只有 Jcc / 单元内 imm jmp 收窄）；:2745-2746（其余恒 0xFF）
+
+# ── v7（B18 / M42 / M43 / minor 1–5）：helper 的 cpu_ 写面 + 注释面 + 泵入口
+Select-String -Path apps/emulator-lift/src/aot/exec_string.cpp -Pattern 'cpu\.edi\(\) [+\-]=|cpu\.esi\(\) [+\-]=|cpu\.ecx\(\) = 0'
+#   读数（HEAD 353c5f74；本文件未改）：:122-128（rep 写 EDI/ESI/ECX；:114 只读 EAX）
+Select-String -Path apps/emulator-lift/src/aot/host_hook.cpp -Pattern 'cpu\.eax\(\)'
+#   读数：:48 读、:49 写 0（recovery）；skip-logo 分支读 EAX / 写 guest 内存
+Select-String -Path apps/emulator-lift/src/gen/lift_gen_emit.cpp -Pattern 'call i1 @lift_rep_bulk|call void @lift_host_hook|call void @lift_instr_hook|declare i1 @lift_rep_bulk|declare void @lift_(host|instr)_hook'
+#   读数（★ HEAD 行号；工作区 +42）：rep = :5996-6006（sync→call→invalidateRegs）+ :6079-6080（st_done_ 合并点 invalidateRegs）+ declare :9446（**4 参**：ptr,i32,i32,i32）；
+#         host hook = :3157-3172（sync→call→invalidateRegs）+ declare :9504；instr hook = :4781-4785（**无** invalidateRegs）+ declare :9496
+Select-String -Path apps/emulator-lift/src/host/instr_hook.cpp -Pattern 'cpu\.(\w+)\(\)\s*[+\-]?=|cpu\.eip\s*=|exec|invoke'
+#   读数：0 命中 ⇒ `@lift_instr_hook` 只读 guest GPR（B18 的“只读契约”证据）
+Select-String -Path apps/emulator-lift/src/aot/lift_abi.cpp -Pattern '回退.*lift_dyn|lift_dyn\(cpu'
+#   读数：:511 / :528-529 / :541 / :559 四处**注释**（minor 1；不含 `::` ⇒ 旧 gate 漏）+ :530 / :565 两处代码 + :767-832 旧实现段自身
+Select-String -Path apps/emulator-lift/src/core/guest_call.cpp -Pattern 'frames_\.(push_back|pop_back)'
+#   读数：:54 push_back（start）；:90 / :139 pop_back（只在 resume）⇒ 回调体里 active() 恒真（M42）
+# M40 的 gate（minor 4）：全树数 case，不定位站点
+rg -n 'switch i32 %kind' apps/emulator-lift/out/aot/lift_aot.part*.ll
+rg -c 'switch i32 %kind, label .*\[ i32 0, label .* i32 1, label' apps/emulator-lift/out/aot/lift_aot.part*.ll
 
 # ── 既有工具（v2 保留）
 node apps/emulator-lift/tools/analysis/ir_census.mjs
 node .tmp/radical-aot/entry_census.mjs
 node .tmp/radical-aot/classify_dynroots.mjs
-node tools/disasm.mjs --at --ea 0x513B90
 node tools/disasm.mjs --at --ea 0x4BAA33
 node tools/disasm.mjs --cases --ea 0x4B92F0
 llvm-objdump -d --no-show-raw-insn apps/emulator-lift/out/amayui-core.dll
@@ -1005,24 +1991,61 @@ llvm-objdump -d --no-show-raw-insn apps/emulator-lift/out/amayui-core.dll
 
 ## 12. 未做 / 待核（按阶段归口）
 
-1. **P1**：byval vs v0b 的 objdump 读数（本轮只读，未构建）；布局 probe 的两目标实跑。
+1. **P1**：v0 / v0b 的 objdump 读数（本轮只读，未构建）；布局 probe 的两目标实跑（含对 `X86` 的 `offsetof`）；
+   **`%LiftEntry` 的 sret 读数**（Win64 隐藏指针 / ARM64 x0/x1，§11）。
 2. **P0/P3**：2,790 个“不承诺”dynamic-only root 的逐个 disposition（尤其 1,627 data + 115 text-dd）；
    61 个非根常量目标中的 59 个分流。
 3. **P0**：99 个 IDA 起点的补入；**4 个混合分量（168 entry）切成 4 个 U 函数 / 10 entry**。
-4. **P2**：回调/feeder/winmm 的具体入口 EA 登记；`kContinuationEa` 的 5 个识别站点改桩页判据；
-   fault side table 的生成形状（每函数表 / DWARF）；`GuestFaultSite` 的字段迁移。
-5. **P2**：fastcall 在语料中的实际站点统计（若 0，标“未用”）。
+4. **P2**：回调/feeder/winmm 的具体入口 EA 登记；**`kContinuationEa` 的 7 个旧位置改桩页发号**
+   （`guest_call.h:37` / `guest_call.cpp:56/79` / `aot_run.cpp:186/225/772` / `aot_winmm.cpp:113/209`）；
+   **`GuestCallStack` 的续延改成 `lift!__guest_continuation` 内部 shim**（B15 的统一机制）；
+   **shim 五分类的 ③/④/⑤ 各有动态命中**；fault side table 的生成形状（每函数表 / DWARF）；
+   `GuestFaultSite` 的字段迁移；**三份 `HostCtx` 的装配**（主 / feeder / winmm，M36）；
+   `@u_host` 两上下文单测；**`@seh_pump` / `@callback_pump` 的 `@lift_enter` 函数指针安装点**。
+5. **P2**：fastcall 在语料中的实际站点统计（若 0，标“未用”）；**shim 2×268 B 的实测成本（`shim_bytes`）**；
+   `fault_state_store` 在正常路径必须为 0 的读数。
 6. **P3**：`structuredRoot` 删除后的 1,446 个非结构化函数的 BAIL/状态回退形状（D7）；
-   `0x4BB412` 先 inline 再删；2 个 hook 的迁移形状（U-hook 单入口 vs block 内 inline，见 R18）。
-7. **P4**：1,186 个 guest 异常的逐站点 E5 可达性分类；Quit/ESC/关窗三条 route 的 frames 基线；
-   `___CxxFrameHandler3` 走 `RtlUnwind` 还是合成返回点（M17 的动态确认）。
-8. **P4**：合成 `#DE` / SSE 对齐夹具（不声称游戏内路径）；`@guest_exception` / `@guest_exit_u`
-   的假 E5 handler 单测（强制走 status=3）。
-9. **P6**：`%cpu` / `616/1664/1696` / `%state` 字节常量的三项审计；win32/mac 两份 `.ll` 的 diff
-   + `%GuestState` size/align。
-10. **P5**：shim typed ABI 的元数据面（385 shim；本轮推迟）。
-11. **未证实**：`__m128` / SSE 标量返回在语料中的具体站点；v0 全量带 XMM，不依赖这个存在性。
-12. **未证实**：外部入口 inventory 里的 COM / 计时器 / guest 线程 / winmm 最小复现；P2 逐类补，
+   `0x4BB412` 先 inline 再删；2 个 hook 的迁移形状（U-hook 单入口 vs block 内 inline，见 R18）；
+   旧 C++ `lift_dyn` / `liftDynLookup` 的删除清单；**6 个 SEH 内部 entry 的 `ret i32 <EA>` 静态扫描**。
+7. **P3.5**：v1 的 per-function live-in/out 集合能否落地；若不能 ⇒ 统一 registers-ABI（§3.6）并报读数；
+   **`st_abi_store/load` / `fault_state_store` / `shim_bytes` 三个计数的最终读数**（§3.6 / §8.2）；
+   `%st` 的 178,501/142,948（04）与 174,378/188,029（region-SSA）对账（M37）。
+8. **P4**：1,186 个 guest 异常的逐站点 E5 可达性分类；Quit/ESC/关窗三条 route 的 frames 基线；
+   `___CxxFrameHandler3` 走 `RtlUnwind` 还是合成返回点（M17 的动态确认）；
+   `@seh_probe` 的 5 条合成夹具（含“`0x4E7094` 直接登记 ⇒ 不命中”的反证夹具）；
+   `0x41389A` 的 ebp/esp 复证（R23）；**递归同址 BAIL 的合成夹具（LIFO 最内层，§4.4）**。
+9. **P4**：合成 `#DE` / SSE 对齐夹具（不声称游戏内路径）；continue-execution 的
+   `bb_fault_<ea>` 重执行（**只 D 侧**；U 侧不承诺，§6.1）。
+10. **P6**：`%cpu` / `616/1664/1696` / `%state` 字节常量的三项审计；win32/mac 两份 `.ll` 的 diff
+    + `%GuestState` size/align；**`kHostCtxStateOff` 的宿主偏移审计**（只许 0，`lift_abi.cpp` 不含 `HostCtx`）。
+11. **P5**：shim typed ABI 的元数据面（385 shim；本轮推迟）。
+12. **未证实**：`__m128` / SSE 标量返回在语料中的具体站点；v0/v0b 全量带 XMM，不依赖这个存在性。
+13. **未证实**：外部入口 inventory 里的 COM / 计时器 / guest 线程 / winmm 最小复现；P2 逐类补，
     补不上就标“未证实”。
-13. **未决（计数口径）**：P3 的 5,506 含 2 个 hook U-checkpoint；若 P3 直接把它们改成 block 内 inline，
-    表为 **5,504**。两种收口都合法，但 P3 交付必须报**实际形状 + 实际表项**，不能混报。
+14. **未决（计数口径）**：P3 的 5,506 含 2 个 hook U-checkpoint；若 P3 直接把它们改成 block 内 inline，
+    表为 **5,504**；P4 证死 6 个 SEH 内部 entry 后回 **5,500**。三种收口都合法，但交付必须报
+    **实际形状 + 实际表项**，不能混报。
+15. **未决（B12 的宿主栈）**：同步 SEH 在 Quit 上多 2–4 层宿主帧（R19）；如果 P4 实测爆栈，
+    退回“保留 SEH 可达的 call resume”（B12 的选项 2）**需要重新裁决**——那会把表从 5,506 涨回去，
+    ⛔ 不能由实现者私自换。
+16. **未决（`%LiftEntry` 的形状）**：P1 若认为 16 B sret 成本不可接受，可拆成 `{i64 packed}`
+    或两次返回（`kind` + `fn`）；这是 P1 的决策，不是 v5 的必须（M31 / R27）。
+17. **P2（v6 / B17 + v7 / B18）**：helper 的 canonical 同步单测 **4 组**（§3.7：clock/peek 的 EAX/ESP；
+    `@lift_rep_bulk` 的 ECX/ESI/EDI + `st_done_` 合并块夹具；recovery 的 EAX==0 / `recovery_prior_eax`；
+    `@lift_instr_hook` 前后 canonical 逐字节相同）；`shim_bytes` 按来源的前后读数（含 rep / hook 两档）；
+    `_reg` / `_clock` 的 `return regv` 改动与 `::lift_dyn` **三条** gate（P3 真删 C++ `lift_dyn` 之前先落
+    前两条，否则链接期才炸；第三条要等旧实现段删完才跑得绿）。
+18. **P2（v6 / M39 + v7 / M42）**：`GuestCallStack::currentFn()`（只读访问器）+ `@callback_pump` 的入口校验；
+    两个反向/正向夹具：(a) `@callback_active` 为真、`%next` 既不是桩也不是当前入口、且 `lookup_entry`
+    **miss** ⇒ 必须响亮停；(b) 同样的不匹配但 `lookup_entry` **命中** ⇒ 必须**一次 ⑤ 派发**、正常返回
+    （⛔ 不许响停——这是 M42 的判据）；`callback_not_entry` 计数器出现。
+19. **P2/P3（v6 / M40 / M41 + v7 / minor 4）**：**全树每个 `switch i32 %kind` 恰好 2 个 case**（⛔ 不定位
+    站点、⛔ 不用“只数站点”那种数不出来的口径）；内存 fault 的两档口径在 `docs/` 里写成显式读数
+    （EA 精确 / 寄存器 = 最近一次提交），⛔ 不要用“fault 报告精确寄存器”一句概括。
+20. **P2（v7 / B18 的完备性审计）**：`rg 'declare .*@lift_' out/aot/lift_aot.part*.ll` 的符号集合
+    ⊆ §3.7 helper 表，且每个“在 `cpu_` 上执行”的符号 ⊆ §3.8 的 12 行提交点表；**新增 helper 必须同批
+    进两张表 + §8.2**（R28）。这条审计是**文本一致性**，不是运行期断言。
+21. **【未证实】（v7 / M42 / B18）**：`callback_not_entry` 的真实命中频率（P2）；`@lift_rep_bulk` 的
+    2×268 B 在 boot / 加载路径上的实际次数与字节（P2 的 `shim_bytes`）；两者都不阻塞 v7 契约。
+
+
