@@ -24,7 +24,7 @@
 - 与基线视图的网格一致性：`dist/install/ALCHEMY.BIN` 的反汇编与 `dist/views/data/ALCHEMY.BIN.txt`
   **行数相同、`label_` 逐个相同、11 处差异全是字符串字面量** ⇒ 视图的 `label_%08x` 可以直接当 `pos`
   （补丁没有 `insert-after` / `delete`）。
-- 结构：所有鼠标读都在 **`mouse-callback 32`（十六进制 `0x20`）** 的回调体里；主轮询体一个鼠标都不读。
+- 结构：所有鼠标读都在 **`mouse-callback 32`（十六进制 `0x32` = 50 ms）** 的回调体里；主轮询体一个鼠标都不读。
   ⇒ 不给输入就什么都不会发生（`get-input-type` + `sleep 1` + `jmp`）。
 
 ## 位置区间

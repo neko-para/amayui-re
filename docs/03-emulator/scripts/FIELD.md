@@ -18,11 +18,11 @@
   所以链里必须写 `FIELD.BIN`（带后缀）。
 - 进图装载链：**未取证** ⇒ `## 待核` 1（只有 `SETFIELD.BIN`(20745) 这个旁证）。
 - 结构锚（本文区间都靠它，地址 = `label_%08x`）：
-  - **进图初始化段** `0x000D54..0x001004`：连排 `fill-zero` 清 32 槽表 ——
+  - **进图初始化段** `0x000D54..0x001004`：连排 `fill-zero` 清 **50 槽**表（视图里的 `32` = **0x32 = 50**；旧文写 32 是十六进制误读）——
     `fill-zero (global-int 6202a) 32`@`0x000E30` · `fill-zero (global-int 50ff9f) 32`@`0x000FA0` ·
     `fill-zero (global-int 585ff) 32`@`0x000FB4`（完整清单见 `## 地块特效渲染模型` ③）。
   - **格属性表构建** `0x00FCE4`（`instr#2864`，见模型 ②）。
-  - **32 槽点位环** `0x011354`（`instr#3074`）。
+  - **50 槽点位环** `0x011354`（`instr#3074`；1..49 使用，0 号不用）。
   - **格标记绘制** `0x03A6DC`（`instr#9852`）。
   - **主轮询体** `0x579C`（唯一被用过的门，读数与失败面见 `## 位置区间`）。
 
@@ -126,7 +126,7 @@ rg -n "await position FIELD" apps/emulator-lift/scripts/recipes/save07-battle.pl
 - 已知形态（静态，⛔ 不是语义结论）：
   - 主轮询体 `0x579C` 与 TITLE / GAMESTART / FELLOW 同形（`get-input-type` + `sleep` + `jmp`）——
     在那三份上它有"门命中但点击不生效"的读数，**FIELD 上未做**，⛔ 不要直接搬过来（`## 待核` 3）。
-  - 32 槽点位的**选中/命中**走局部表 `71f2`（列）/ `7576`（行）/ `65f2`（格属性），绘制环另见模型 ③；
+  - 50 槽点位的**选中/命中**走局部表 `71f2`（列）/ `7576`（行）/ `65f2`（格属性），绘制环另见模型 ③；
     命中判定在哪一段**没有定位**（`## 待核` 3）。
 - 与"地块特效"的关系：`!` / `?` / 环 / 53×53 都是**每帧按格属性重画**，与点击无关（读 `65f2`，不读输入）。
 
@@ -201,14 +201,14 @@ rg -n "await position FIELD" apps/emulator-lift/scripts/recipes/save07-battle.pl
   | **`0x400000`** | `50ffd1[槽] == 0x1F`（採集）**或**（`== 0x20`（発掘）**且** `62d72[61c72][0x33] == 1`，`0x33`=51=**発掘**技能） | **#3165 `0x011D28`** |
   | `0x1000000` | 同 #3072 的第二处（另一条类型分支） | #3185 `0x011F78` |
 
-  上面 `#3165` 那一条就是 `?` 的"类型 + 技能"半边（`report-so030` 的 `report` 口径一致：`50ffd1` = 32 槽类型表、
+  上面 `#3165` 那一条就是 `?` 的"类型 + 技能"半边（`report-so030` 的 `report` 口径一致：`50ffd1` = 50 槽类型表、
   `62d72[61c72][…]` = 逐地图 × 技能表）。
 
 ### ③ A 链的绘制段：`instr#9852..10045`（每帧，按 `78fa` 个可见格循环）
 
 ```
-9855 0x03A708  循环头  for (2fcf < 78fa)                ; 78fa = 本帧"要画的格数"（由 32 槽点位反推，见 ② 的 0x100000 位）
-9858 0x03A75C  格坐标  (71F2[i], 7576[i]) → 屏幕 = 格 * 64
+9855 0x03A708  循环头  for (2fcf < 78fa)                ; 78fa = 本帧"要画的格数"（由 50 槽点位反推，见 ② 的 0x100000 位）
+9858 0x03A75C  格坐标  (71F2[i], 7576[i]) → 屏幕 = 格 * 0x64（100）
 9864 0x03A7F4  jcc (global-int b22b) → 0x3A9F8          ; ★ b22b = 0 ⇒ 走"b224 分档"那半（见下）
       0x03A810  格 & 0x80      → 画槽 a5 的 112×64 + 槽 49 的 (0x237,0x459,0x3C,0x30)
       0x03A91C  格 & 0x20000   → 槽 49 的 (0x69C,0x176,0x64,0x19)
@@ -242,10 +242,16 @@ rg -n "await position FIELD" apps/emulator-lift/scripts/recipes/save07-battle.pl
 
 ### ④ B 链（真正的"点位精灵"）：`DRAWOBJ.BIN` 全文 119 条
 
+> ★ **2026-12-12 订正（SAVE25 p48 实测）**：点位环是 **0x32 = 50 槽（1..49 使用）**，不是 32 槽。
+> 视图里的立即数一律是十六进制（`FIELD.md` 的“读数口径”/`field.ts` 头注）：`lt … 32` = 0x32 = 50、
+> `fill-zero … 32` = 50 项。旧文按十进制读成“1..31”，HUD 的槽护栏 `1f`（31）因此漏掉 p48；
+> 修法见 `HUD.asm.txt` 的 2026-12-12 注释与 `field.ts` 的 `FIELD_OBJECT_SLOT_LAST = 49`。
+> 下面每条的 `instr#` 不变，只把“1..31”读成“1..49”。
+
 ```bash
 node .tmp/field-skill-hint/dis-one.mjs .tmp/field-skill-hint/DRAWOBJ.BIN --all   # 该文件从 ALF idx 20759 取出
 ```
-- 槽循环 `2 = 1..31`（`instr#1/#4`）；每槽：
+- 槽循环 `2 = 1..49`（`instr#1/#4`，`lt … 32` = 0x32 = 50）；每槽：
   - `instr#7` `and 50ff9f[槽] 1` → `jcc`（**cond==0 才跳**）⇒ **bit0=1 = 画；bit0=0 才整段跳过**；
   - `instr#9/#11/#14` 取 `类型 = 50ffd1[槽]`、列 `14d73c[槽]`、行 `14d76e[槽]`；
   - `instr#15` `511080[类型] == 1` ⇒ `缩放 = 4a5f0[b222][槽] * 510fb8[类型]`（否则 0）；
@@ -263,7 +269,7 @@ node .tmp/field-skill-hint/dis-one.mjs .tmp/field-skill-hint/DRAWOBJ.BIN --all  
     **位=0 ⇒ alpha 0、位=1 ⇒ alpha `5110e4[类型]`** ⇒ `25c00` 是"这一格有地块要素"的**共同门**
     （`SETLAND.BIN.txt:47-49` 置 / `DELLAND` 清 / 进图由 `510d73` 重建），**不是**静态/动效的选择位。
     ⇒ **清 `25c00` 的位会让静态与动效同时不画（点直接消失）**；两态的选择位是 `50ff9f` 的 bit2。
-  - `instr#44` `槽 = 0xFA + 类型`；`instr#47..#57` 目标 = `列*64+32 - w/2` / `行*64+32 - h/2 - 14`（**底对齐**）；
+  - `instr#44` `槽 = 0xFA + 类型`；`instr#47..#57` 目标 = `列*0x64 + 0x32 - w/2` / `行*0x64 + 0x32 - h/2 - 0x14`（**底对齐**；0x64=100、0x32=50、0x14=20）；
   - `instr#58` `draw-texture (0x3ACA+槽) (0xFA+类型) 0 0 w h dstx dsty`。
   - ★ **施加（2026-11-26 实测；2026-12-10 改写法）**：视图里的立即数是**十六进制** ⇒ `eb5c1` 的槽索引 = `b222*50 + 槽`
     （`50` = 0x32；按 32 读/写全是错位，之前"写了静态门也不过"就是这个原因）。
@@ -309,7 +315,7 @@ node .tmp/field-skill-hint/dis-one.mjs .tmp/field-skill-hint/SETMAPTEX.BIN --all
 | 3 | `0x000090` | `set-texture 5132 49 (local-int 7)` | `SO030.AGF`（ALF 20786）→ 槽 **`0x49`**（A 链的图集） |
 | 29..43 | — | 循环：`14d728[i]` / `510edb[i]` → 槽 `0x52+i`（i<20） | 逐槽绑定 |
 | 46 | `0x0004F4` | `fill-zero (global-int 510439) 64` | 类型→槽 登记表清零 |
-| 52..63 | — | 循环 32 槽：`14d7a0[i]` 当类型 → `call 0x9EC` | 类型→图（`510ef0` / `54524c`）绑定到 `0x66+` |
+| 52..63 | — | 循环 50 槽：`14d7a0[i]` 当类型 → `call 0x9EC` | 类型→图（`510ef0` / `54524c`）绑定到 `0x66+` |
 | **78** | **`0x0007DC`** | `set-texture 513D 119 (local-int 7)` | `MO031B.AGF`（ALF 20797）→ 槽 **`0x119`** = `0xFA+0x1F` |
 | **80** | **`0x000814`** | `set-texture 513E 11A (local-int 7)` | `MO032B.AGF`（ALF 20798）→ 槽 **`0x11A`** = `0xFA+0x20` |
 - 复现读数：`node .tmp/field-skill-hint/img-usage.mjs --prefix MO031` ⇒ 全语料 **1 个 `set-texture` 站点**、**0 个 draw 站点**。
@@ -364,7 +370,7 @@ node .tmp/field-skill-hint/dis-one.mjs .tmp/field-skill-hint/SETMAPTEX.BIN --all
 - **为什么每渲染帧都要补**：`SETOBJ` #2 的 `fill-zero` 在同一次渲染里必把上一次补的位抹掉（④ 的顺序铁律）；
   而 `DRAWOBJ` 入口的窗口 `[0x003C,0x06BC)` 严格晚于 `SETOBJ`、早于第一条 `draw-texture`（#58 @`0x66C`）
   ⇒ 每次进 `DRAWOBJ` 补一次（4 处 `call-script 5117` 全覆盖，§⑧）。
-- **代价**：每次 31 次类型读 + 命中槽的 flags 读；写只在 `flags` 缺 bit0 时发生（`after === before` 连写回执都不发）。
+- **代价**：每次 49 次类型读 + 命中槽的 flags 读；写只在 `flags` 缺 bit0 时发生（`after === before` 连写回执都不发）。
   `on=0` ⇒ 0 读 / 0 写。
 - ★ **日志不刷屏**：`fp:draw` 每进一次 `DRAWOBJ` 就 fire，但只在**首帧**或 `matched/patched` 变化时打一行
   `field-points: draw frame=… matched=… patched=… map=…`（首帧另带逐槽

@@ -301,7 +301,7 @@ const ROW_Y: Readonly<Record<number, number | undefined>> = {
 // 槽号上限：读档界面 = 90 页 × 10 行（页签条实测到"890"，页号 0..89 环形）⇒ 手选槽 0..899。
 // ⚠ 槽 ≥ 100 的**文件名字形**未取证（`saves/` 只到 `SAVE99`；`%2.2d` 遇 3 位数会照写）⇒ 本库只按
 //   "界面能选到的槽"放行，⛔ 不声称 SAVE100.DAT 一定能打开。
-const MAX_SLOT = 90 * SAVE_PAGE_ROWS - 1;
+const MAX_SLOT = SAVE_PAGES * SAVE_PAGE_ROWS - 1;
 
 // ---------------------------------------------------------------------------------------
 // 存档文件前置检查（2026-11-25）——缺 `SAVE<NN>.DAT` 时**在第一个 click 之前** `finish(5)`。
@@ -519,7 +519,7 @@ function sampleSave(ctx: RunCtx, name: string, timeoutMs: number): Promise<Tick>
 export function validateLoadSave(slot: number, options: LoadSaveOptions | null = {}): ValidatedLoadSave {
     const opts: LoadSaveOptions = options !== null && options !== undefined ? options : {};
     if (!Number.isInteger(slot) || slot < 0 || slot > MAX_SLOT) {
-        throw new Error(`loadSave: slot ${slot} 越界（0–${MAX_SLOT}；读档界面 = 90 页 × 10 行）`);
+        throw new Error(`loadSave: slot ${slot} 越界（0–${MAX_SLOT}；读档界面 = ${SAVE_PAGES} 页 × ${SAVE_PAGE_ROWS} 行）`);
     }
     const rowY = ROW_Y[slot % SAVE_PAGE_ROWS];
     if (rowY === undefined) {

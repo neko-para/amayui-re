@@ -210,7 +210,7 @@ const SELECT_WAIT_POLLS = 5;
 
 /**
  * INFO 的 `move` → `click` 之间隔**几个 guest 回调**。
- * ★ INFO 的鼠标回调间隔 = `mouse-callback 32`（视图 `:71`，`0x32` = **50 ms**）⇒ 4 拍 ≈ 200 ms。
+ * ★ INFO 的鼠标回调间隔 = `mouse-callback 32`（视图 `INFO.BIN.txt:72`，`0x32` = **50 ms**）⇒ 4 拍 ≈ 200 ms。
  * ★ 为什么不能"先 move 再下一拍就 click"（2026-12-06 实测踩过）：`input.move` 只改宿主的注入位置，
  *   guest 看到的坐标要等**引擎自己**下一次 `GetCursorPos` 刷新；INFO 的 hover（`i12e` 命中下标
  *   `103/104/106`）只在**位置变化**那一拍算。间隔太短 ⇒ 点击落在"命中下标还没算出来"的回调里，

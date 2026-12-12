@@ -7,6 +7,7 @@
 // ★★ 2026-11-26 最终模型（真机探针 + `DRAWOBJ.SETOBJ` 逐条指令；详见
 //   `docs/03-emulator/scripts/FIELD.md` §地块特效渲染模型）：
 //   · 引擎**每渲染帧**自己重建这张表：`SETOBJ.BIN` #2 `0x00005C` `fill-zero (global-int 50ff9f) 32`
+//     （**视图立即数是十六进制：32 = 0x32 = 50 项**；2026-12-12 订正，旧注释按十进制 32 读）
 //     之后逐槽按"发现 / 触发状态"重算（#34 `bit-set … 0` = 画、#84 `bit-set … 2` = 动效 alpha 正常、
 //     #86 `bit-set … 1` = 还没用完；全部 `0x00037C` 起）。
 //     ⇒ **bit1（静态门的一半）/ bit2（动效 alpha = 静态↔动效的选择位）由引擎决定，插件⛔ 不写。**
@@ -28,10 +29,10 @@
 //   ⛔ 不碰 bit2：那是引擎的静态 / 动效选择位（写完这一位就等于替引擎决定"这个点动没动过"）。
 //   ⇒ 已触发 = 动效、未触发 = 静态 —— 与引擎自己的读数逐位一致（`0x5` 保持 `0x5`、`0x3` 保持 `0x3`）。
 
-/** 地图点位**逐槽渲染标志**（int global，32 槽 × 1 dword；VM 每渲染帧重建）。 */
+/** 地图点位**逐槽渲染标志**（int global，50 槽 × 1 dword；VM 每渲染帧重建）。 */
 export const FIELD_OBJECT_FLAGS_GLOBAL_ID: number = 0x50ff9f;
 
-/** 地图点位**逐槽类型**（int global，32 槽；`SETOBJ` #3 把它拷进 `14d7a0`，`DRAWOBJ` #9 用它选图）。 */
+/** 地图点位**逐槽类型**（int global，50 槽；`SETOBJ` #3 把 `14d7a0`（持久表）拷进 `50ffd1`（每帧副本），`DRAWOBJ` #9 用它选图）。 */
 export const FIELD_OBJECT_TYPE_GLOBAL_ID: number = 0x50ffd1;
 
 /** `50ff9f[slot]` 位：**置位 ⇒ 该槽参与绘制**（`DRAWOBJ.BIN` #7 `and … 1` → `jcc` 的 cond 为 0 才跳 ⇒ bit0=0 才跳过）。 */
@@ -47,7 +48,7 @@ export const FIELD_POINT_TYPE_DIG: number = 0x20;
 export const FIELD_POINT_TYPE_VORTEX: number = 5;
 
 /**
- * 点位环（int global，步长 1；32 槽，点号 1..31）：
+ * 点位环（int global，步长 1；50 槽，点号 1..49；0 号不用）：
  * · `FIELD_POINT_TYPE_GLOBAL_ID + p` = 点位类型（`SETOBJ` 从 `0x14D7A0` 拷到 `0x50FFD1`）；
  * · `FIELD_VORTEX_SPAWN_INTERVAL_GLOBAL_ID + p` = 刷新间隔（回合）；
  * · `FIELD_VORTEX_SPAWN_CAP_GLOBAL_ID + p` = 累计刷新上限。
@@ -59,9 +60,9 @@ export const FIELD_VORTEX_SPAWN_INTERVAL_GLOBAL_ID: number = 0x14d868;
 export const FIELD_VORTEX_SPAWN_CAP_GLOBAL_ID: number = 0x14d89a;
 /** 点位状态 / 跟随字段（多数 = 7；SEAL 验证时看它是否变化）。 */
 export const FIELD_POINT_STATE_GLOBAL_ID: number = 0x14d8cc;
-/** 逐地图 × 逐点位的运行期状态（`3e2a0[b222][p]`；行宽 32）。 */
+/** 逐地图 × 逐点位的运行期状态（`3e2a0[b222][p]`；行宽 **0x32 = 50**）。 */
 export const FIELD_POINT_MAP_STATE_GLOBAL_ID: number = 0x3e2a0;
-export const FIELD_POINT_MAP_STATE_ROW: number = 32;
+export const FIELD_POINT_MAP_STATE_ROW: number = 50;
 
 /**
  * 魔物の渦的运行期计数（int global）：
@@ -81,9 +82,9 @@ export const FIELD_VORTEX_SPAWN_START_GLOBAL_ID: number = 0x585ff;
  */
 export const FIELD_UNIT_SPAWN_POINT_GLOBAL_ID: number = 0x14dc8c;
 
-/** 点位槽号范围（`DRAWOBJ.BIN` instr#1/#4：`local 2 = 1 … < 32`）⇒ 1..31（0 号不用）。 */
+/** 点位槽号范围（`DRAWOBJ.BIN` instr#1/#4：`local 2 = 1 … < 0x32` = 50）⇒ 1..49（0 号不用）。 */
 export const FIELD_OBJECT_SLOT_FIRST: number = 1;
-export const FIELD_OBJECT_SLOT_LAST: number = 31;
+export const FIELD_OBJECT_SLOT_LAST: number = 49;
 
 /**
  * 当前**地图号**（int global）：`STINIT` / `FIELD` / `SETOBJ` 的门都是 `eq … (global-int b222) <mapNo>`，
@@ -121,12 +122,15 @@ export const FIELD_POINT_ROW_GLOBAL_ID: number = 0x14d76e;
 export const FIELD_POINT_COL_GLOBAL_ID: number = 0x14d73c;
 
 /**
- * 每图一块的**格位图**（int global；行宽字面量 = 视图里的 `64` = **0x64 = 100** dword）。
+ * 每图一块的**格位图**（int global；`lookup-array-2d … 64` 的 `64` = **0x64 = 每图 100 行**；
+ * **每行 1 个 dword**，列是 `check-bit` 的位下标 —— ⛔ 不是"100 dword/行"）。
  * ★ 视图里的立即数一律是**十六进制** —— 按十进制读会整块错位（2026-11-26 的教训）。
  */
 export const FIELD_CELL_BITS_GLOBAL_ID: number = 0x25c00;
+/** `25c00` 的每图行跨度（dword）：视图 `lookup-array-2d … 64` = 0x64 = 100。 */
+export const FIELD_CELL_BITS_ROW_STRIDE: number = 100;
 
-/** `510439[type]` = 该类型**动效**纹理槽（`0x68`/`0x69`；静态是 `0xFA+type`）。 */
+/** `510439[type]` = 该类型**动效**纹理槽（示例 `0x68`/`0x69`；`SETMAPTEX` 实际按 `0x66+序号` 随地图变，⛔ 不可当固定值）。 */
 export const FIELD_DYN_TEXTURE_SLOT_GLOBAL_ID: number = 0x510439;
 
 /** `511080[type]` = 该类型的**类别**（静态门第一腿要 `== 3`）。 */

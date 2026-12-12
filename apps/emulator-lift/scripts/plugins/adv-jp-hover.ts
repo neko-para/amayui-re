@@ -1342,7 +1342,7 @@ function render(rctx: RenderCtx): void {
     const fontSize = sizeOverride ?? currentFont?.fontSize ?? FALLBACK_FONT_SIZE;
     const rubySize = rubySizeOverride ?? currentFont?.rubySize ?? FALLBACK_RUBY_SIZE;
 
-    // ★ 背景外扩 / 左沿右收 / 折行右界收缩（缺省 8 / 5 / 0；非法值 warn 一次 + 缺省）。
+    // ★ 背景外扩 / 左沿右收 / 折行右界收缩（缺省 8 / 15 / 0；非法值 warn 一次 + 缺省）。
     const bgPad = readIntInRange(domain, "bgPad", BG_PAD_MIN, BG_PAD_MAX, BG_PAD_DEFAULT);
     const bgInsetLeft = readIntInRange(
         domain,

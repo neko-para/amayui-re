@@ -282,7 +282,7 @@ quickjs-ng 的 quickts E1 补丁（纯类型擦除），补丁口径见
   `docs/03-emulator/scripts/FIELD.md` §⑧。
   `fp:draw` 里对类型命中（缺省 採集 1f / 発掘 20）的槽把派生渲染位 `50ff9f[slot]` **补上 bit0**
   （`flags | 0x1`；`DRAWOBJ` #7 的 bit0=1 才画）。**⛔ bit1 / bit2 一个都不写**：
-  `SETOBJ` 每渲染帧 `fill-zero (global-int 50ff9f) 32` 后按"发现 / 触发状态"自己重算
+  `SETOBJ` 每渲染帧 `fill-zero (global-int 50ff9f) 32`（**0x32 = 50 项**；视图立即数是十六进制）后按"发现 / 触发状态"自己重算
   ⇒ **bit2 = 静态 ↔ 动效的选择位**、bit1 = 静态门的一半（`(flags&6)==2`）。
   ⇒ **已触发 = 动效、未触发 = 静态**由引擎决定；插件的旧写法 `|= 0x5` 把 bit2 强加上去，
   才出现"没采集过的点也在动"（真机读数 2026-11-26 / 存档 012：slot3 `0x5`、slot4/5/6 `0x3`）。

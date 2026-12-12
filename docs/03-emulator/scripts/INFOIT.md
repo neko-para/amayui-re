@@ -293,8 +293,8 @@ node tools/emu-ctl.mjs sample --json     # 期望 script=INFO.BIN
   画左面板（`:1624-1627`）。`0x753C` **不重复调**（点击已经画过；它的绘制结果由 `b3f6` 决定）。
 - **hover 不改选中**：点击后鼠标停在该行，后续 hover 只改 `7E0` / 高亮 / `e7852` 的"New"标志，
   `b3f6` 只有点击分派会写；滚动条拖动也不写它（`:579-584` 只动 `a449`/`a44b`）。
-- 常量落点：`INFOIT_SELECTED_LOCAL_ID`（hex，`lib/infoit-locals.ts`）；`INFOIT_ROW_Y0` /
-  `INFOIT_ROW_H` / `INFOIT_LIST_CLICK_X`（十进制坐标，`lib/scene/INFO.ts`）。
+- 常量落点：`INFOIT_SELECTED_LOCAL_ID`（hex，`lib/engine/locals/infoit.ts`）；`INFOIT_ROW_Y0` /
+  `INFOIT_ROW_H` / `INFOIT_LIST_CLICK_X`（十进制坐标，`lib/engine/scene/INFO.ts`）。
   ⛔ 不在插件里写 `0x74/0x1C/0xB3F6` 字面量（`tools/test/script-map.test.mjs` 的 no-bare-hex）。
 
 ### 5. INFO 第 4 行那一步的两个坑（2026-12-06 实测踩过）

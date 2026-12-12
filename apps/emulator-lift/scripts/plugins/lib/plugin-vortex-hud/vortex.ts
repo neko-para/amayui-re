@@ -36,12 +36,14 @@ import {
 } from "../engine/globals/selstage.ts";
 import { readIntGlobal } from "../engine/read.ts";
 
-/** 点位环的容量（`FIELD` / `DRAWOBJ` / `SETOBJ` 的循环都是 `lt … 32`；点号 1..31）。 */
-export const VORTEX_POINT_COUNT = 32;
+/** 点位环的容量（`FIELD` / `DRAWOBJ` / `SETOBJ` 的循环都是 `lt … 32` = **0x32 = 50**，点号 1..49）。
+ *  ★ 2026-12-12 订正：视图里的立即数是十六进制，旧注释把 `32` 当十进制 32（点号 1..31）；
+ *    SAVE25 的 p48 证明 32..49 也是真实点位。0 号不用，但表有 50 项。 */
+export const VORTEX_POINT_COUNT = 50;
 
 /** 一个魔物の渦点位在**当前回合**的数据（只数据；坐标不在这里）。 */
 export interface VortexPoint {
-    /** 点位号（1..31；= `element.key − DRAWOBJ_ANIM_HANDLE_BASE`）。 */
+    /** 点位号（1..49；= `element.key − 0x3A98`（DRAWOBJ 的动效句柄基址））。 */
     readonly p: number;
     /** 候选单位名（去重；读不到名字时用 `#<hex id>` 占位并 warn 一次）。 */
     readonly names: readonly string[];

@@ -32,6 +32,7 @@ import {
     FIELD_CURRENT_MAP_GLOBAL_ID,
     FIELD_DYN_TEXTURE_SLOT_GLOBAL_ID,
     FIELD_OBJECT_FLAGS_GLOBAL_ID,
+    FIELD_OBJECT_SLOT_LAST,
     FIELD_POINT_TYPE_GLOBAL_ID,
     FIELD_TURN_GLOBAL_ID,
     FIELD_VORTEX_SPAWN_CAP_GLOBAL_ID,
@@ -73,7 +74,7 @@ const plugin = {
             const map = ctx.read.global.get("int", FIELD_CURRENT_MAP_GLOBAL_ID);
             const tex5 = ctx.read.global.get("int", FIELD_DYN_TEXTURE_SLOT_GLOBAL_ID + 5);
             let type5 = "";
-            for (let slot = 0; slot < 32; slot += 1) {
+            for (let slot = 0; slot <= FIELD_OBJECT_SLOT_LAST; slot += 1) {
                 if (ctx.read.global.get("int", FIELD_POINT_TYPE_GLOBAL_ID + slot) !== 5) continue;
                 type5 +=
                     ` s${slot}:flags=0x${ctx

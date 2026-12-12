@@ -7,7 +7,7 @@
 //   · 精灵画不画 = 派生渲染位 `FIELD_OBJECT_FLAGS_GLOBAL_ID`（`50ff9f[slot]`）的位：
 //     **bit0=1 ⇒ 画**（`DRAWOBJ` #7 `and … 1` → `jcc`：cond==0 才跳 ⇒ bit0=0 才整段跳过）。
 //   · ★★ **bit1 / bit2 由引擎决定（2026-11-26 最终模型）**：`SETOBJ.BIN` #2 每渲染帧
-//     `fill-zero (global-int 50ff9f) 32` 之后逐槽按"发现 / 触发状态"重算
+//     `fill-zero (global-int 50ff9f) 32`（**0x32 = 50 项**；视图立即数是十六进制）之后逐槽按"发现 / 触发状态"重算
 //     （#34 bit0 = 画 · #84 bit2 = 动效 alpha 正常 · #86 bit1 = 还没用完）⇒
 //     **bit2 就是静态 / 动效的选择位**（`DRAWOBJ` #26 `and … 4` 为 0 ⇒ #29 把动效 alpha 置 0），
 //     **bit1=1 且 bit2=0** 才是静态门（#46-55 的 `(flags & 6) == 2`）。
@@ -16,7 +16,7 @@
 //   · ⇒ 本插件**唯一的写 = `flags | 0x1`**（补"画"位：让"未发现但本应存在"的点也画出来）。
 //     ⛔ 不写 bit1（`flags & 2` 被 A 链格表与 `FIELD` 的战利品抽取消费）、⛔ 不写 bit2
 //     （那是引擎的静态 / 动效选择位；旧实现 `|= 0x5` 把 bit2 强加上去 ⇒ 未采集的点也在动）。
-//   · ★★ **为什么每渲染帧都要补**：`SETOBJ` #2 是 `fill-zero (global-int 50ff9f) 32`，之后逐槽重算
+//   · ★★ **为什么每渲染帧都要补**：`SETOBJ` #2 是 `fill-zero (global-int 50ff9f) 32`（**0x32 = 50 项**），之后逐槽重算
 //     ⇒ **插件写在这张派生表上的值，在同一次渲染里必被抹掉**。而 `SETOBJ` 只在 `RENDERMAP` 里跑
 //     （#117 `call-script 511a` → #118 `call-script 5117`）⇒ 施加点必须在 `SETOBJ` **之后**。
 //   · ★★ **为什么挂在 `DRAWOBJ.BIN` 入口**：全语料 `call-script 5117` 只有 **4 处**
@@ -108,6 +108,7 @@ import type { ConfigDomain, PluginModule, RunCtx, SettingsSpec, Tick } from "@am
 
 import {
     FIELD_CELL_BITS_GLOBAL_ID,
+    FIELD_CELL_BITS_ROW_STRIDE,
     FIELD_CURRENT_MAP_GLOBAL_ID,
     FIELD_DYN_TEXTURE_SLOT_GLOBAL_ID,
     FIELD_MAP_INSTANCE_GLOBAL_ID,
@@ -346,9 +347,9 @@ function syncGate(ctx: RunCtx, on: boolean): void {
 /**
  * **每次进 `DRAWOBJ` 时的施加**（`fp:draw`）：对类型命中的槽补 `50ff9f` 的 **bit0**。
  *
- * ★ **为什么每次进 DRAWOBJ 都要做**：`RENDERMAP` 那一趟先 SETOBJ（#2 `fill-zero 50ff9f 32` 再逐槽重算）
+ * ★ **为什么每次进 DRAWOBJ 都要做**：`RENDERMAP` 那一趟先 SETOBJ（#2 `fill-zero 50ff9f 32` = **0x32 = 50 项** 再逐槽重算）
  *   ⇒ 上一次补的 bit0 在那一次渲染里已被抹掉；其它入口沿用的是上一次的值。入口施加 = 四条路都成立。
- * ★ **代价**：每次 31 次类型读 + 命中槽的 flags 读；写只在 `after !== before` 时发生
+ * ★ **代价**：每次 49 次类型读 + 命中槽的 flags 读；写只在 `after !== before` 时发生
  *   （`forceFieldPointsVisible` 内部保证）。⚠ 若 SETOBJ 当帧把点位槽重算成 `0x2`（bit0=0），
  *   每帧会写一次 `0x2 → 0x3` —— 那是本开关唯一要改的东西。
  * ★ **写面**：本拍的 `Tick`（`tick.edit`）；⛔ `ctx.edit` 在 tick handler 里是 TypeError。
@@ -362,7 +363,7 @@ function syncGate(ctx: RunCtx, on: boolean): void {
  */
 function applyAtDraw(ctx: RunCtx, tick: Tick, settings: Settings): void {
     drawFrames += 1;
-    // ★ 命中槽（type 读在里面，31 次/次）；`applied=true` 的那些才是真的改了 flags。
+    // ★ 命中槽（type 读在里面，49 次/次）；`applied=true` 的那些才是真的改了 flags。
     const changed = forceFieldPointsVisible(ctx, tick, { types: settings.types });
     const patched = changed.filter((c) => c.applied);
     const state = `${changed.length}/${patched.length}`;
@@ -412,17 +413,18 @@ function applyAtDraw(ctx: RunCtx, tick: Tick, settings: Settings): void {
             const stage = readIntGlobal(ctx, FIELD_CURRENT_MAP_GLOBAL_ID) >>> 0;
             const row = readIntGlobal(ctx, FIELD_POINT_ROW_GLOBAL_ID + c.slot) >>> 0;
             const col = readIntGlobal(ctx, FIELD_POINT_COL_GLOBAL_ID + c.slot) >>> 0;
-            const cellA = (FIELD_CELL_BITS_GLOBAL_ID + stage * 100 + row) >>> 0;
-            const cellB = (FIELD_CELL_BITS_GLOBAL_ID + stage * 100 + row * 4) >>> 0;
-            const wA = readIntGlobal(ctx, cellA & ~3) >>> 0;
-            const wB = readIntGlobal(ctx, cellB & ~3) >>> 0;
+            const cellA = (FIELD_CELL_BITS_GLOBAL_ID + stage * FIELD_CELL_BITS_ROW_STRIDE + row) >>> 0;
+            // ★ `readIntGlobal` 的 id 是**池下标**，不是字节地址 ⇒ 直接把 `cellA` 传进去；
+            //   旧代码的 `& ~3` / `row * 4` 是把"字节地址"套在池下标上，`wA/wB` 不是
+            //   `25c00[map][row]` 的值（2026-12-12 审计 S4）。
+            const wA = readIntGlobal(ctx, cellA) >>> 0;
             const dynSlot = readIntGlobal(ctx, FIELD_DYN_TEXTURE_SLOT_GLOBAL_ID + c.type) >>> 0;
             const cls = readIntGlobal(ctx, FIELD_TYPE_CLASS_GLOBAL_ID + c.type) >>> 0;
             log.info(
                 `field-points: diag draw frame=${drawFrames} slot=${c.slot} type=${hex(c.type)} ` +
                     `flags=${hex(c.before)} applied=${c.applied ? 1 : 0} ` +
                     `stage=${hex(stage)} row=${row} col=${col} cellA=${hex(cellA)} wA=${hex(wA)} ` +
-                    `cellB=${hex(cellB)} wB=${hex(wB)} dyn=${hex(dynSlot)} cls=${cls}`,
+                    `dyn=${hex(dynSlot)} cls=${cls}`,
             );
         }
     }

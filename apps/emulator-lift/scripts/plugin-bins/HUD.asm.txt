@@ -70,7 +70,10 @@ local_vars = { 20 0 2 3 0 1 }
 //     第二段自带 `", "` ⇒ 第一段与第二段之间不需要额外空格，只需要 x2 落在第一段的右边。
 //     ⛔ 不再新增 `cmd`（`0x3F2` 的 ABI：0 = 冻结 legacy / 1 = 格式化 / 2 = 渲染，三个都已满）。
 //
-// 键带：绘制键 = `0x10C00 + slot`（1..31 ⇒ 0x10C01..0x10C1F）。
+// 键带：绘制键 = `0x10C00 + slot`（1..49 ⇒ 0x10C01..0x10C31）。
+//   ★ 2026-12-12 订正：点位环是 **0x32 = 50 槽（1..49 使用）**，不是 32 槽 ——
+//     视图里的立即数一律十六进制（`DRAWOBJ` 的 `lt … 32` = 0x32 = 50；`50ff9f` 的
+//     `fill-zero … 32` 同样是 50 项）。SAVE25 的 p48 就是被旧的 1..31 护栏挡掉的。
 //   ★ 2026-12-08 逐帧 draw 序普查：旧基址 `0x3B40` 只保证在
 //     旋涡 `0x3A98+slot` 之上，**不保证**在 FIELD 的贴图批次之上 —— 盖住面板的那批 768×640 批次
 //     是 `DRAWMAP.BIN` 的绘制项（键基址 `0x4E20` = 20000，见该脚本的 `mov (local-int 2) 4e20`），
@@ -80,8 +83,8 @@ local_vars = { 20 0 2 3 0 1 }
 //     ① 要在**场景自己的相机变换键窗**内：`FIELD.BIN` 的 `i229 0 0x10D88 …` ⇒ 键 < 0x10D88，
 //        否则面板不跟相机（`0x11000` 实测：dst (900,280) 画到 screen (899,279)，不再跟随）；
 //     ② 要在 FIELD 自己用到的场景键之上：语料里最大的是 `ea60+0x1DB3 = 0x10813`；
-//     ③ 要在 UI 基址 `0x11170` 之下（`FIELD.BIN` 的 `detach-texture 11170 …`）。
-//   ⇒ `0x10C00..0x10C1F`（0x10814..0x10D87 这一带）是三者唯一的交集。⚠ `0xEB00` 一带**不可用**：
+//     ③ 要在 UI 基址 `0x11170` 之下（`FIELD.BIN` 的 `add (local-int 819f) 11170 …`）。
+//   ⇒ `0x10C00..0x10C31`（0x10814..0x10D87 这一带）是三者唯一的交集。⚠ `0xEB00` 一带**不可用**：
 //     写进去的绘制项在普查里连元素都不存在（被场景自己的键区间接管 / 覆盖；与死带
 //     `[0x3B00,0x3B40)` 同形），实测面板不出现。
 // 混合：`set-draw-color-alpha` 的**第 2 个操作数 = 0**（正常 alpha 混合）。★ 旧值 `1` = 加色
@@ -102,11 +105,11 @@ mov (local-int 4) (global-int 700603)
 eq (local-int 5) (local-int 4) 5
 jcc (local-int 5) ffffffff label_00000010
 
-// ---- 槽号护栏 1..31（`0x61` 不检查越界 ⇒ 不判会读到池外，§6-5）----
+// ---- 槽号护栏 1..49（`0x61` 不检查越界 ⇒ 不判会读到池外，§6-5）----
 mov (local-int 6) (global-int 700600)
 lt (local-int 5) (local-int 6) 1
 jcc (local-int 5) label_00000010 ffffffff
-gr (local-int 5) (local-int 6) 1f
+gr (local-int 5) (local-int 6) 31
 jcc (local-int 5) label_00000010 ffffffff
 
 // ---- 存在门：`50ff9f[slot]` 的 bit1（未消耗）+ bit2（引擎此刻画得出来）都要在 ----
@@ -127,8 +130,8 @@ mul (local-int 1) (local-int 0) 68
 
 // ---- 每批只做一次（band == 0 = 本批第一块面板）----
 jcc (local-int 0) label_00000020 ffffffff
-// 清上一批可能残留的整段键（4 张表；不碰纹理）；带清 `[0x10C00, 0x10C00+32)`
-detach-texture 10c00 20
+// 清上一批可能残留的整段键（4 张表；不碰纹理）；带清 `[0x10C00, 0x10C00+50)`
+detach-texture 10c00 32
 // 建 HUD 纹理：槽 0x29，224 × (6 × 104 = 624)；种类 0（设计 §2.2）
 // ★ 2026-12-08 更正：早先读到的"本纹理上的 `0x20B` 填充零像素 / 已知缺陷 A"是**误判** ——
 //   填充一直是对的（guest 纹理 / GPU 下载 / 采样 texel 都是 FF101820），看不见的真因是
@@ -233,7 +236,7 @@ lookup-array (local-ptr 0) (global-int 14d89a) (local-int 6)
 mov (local-int 9) (local-ptr 0)
 // y = bandY + 4（**line 0**：信息行在最上面，名字行在它下面 line 1..n）
 add (local-int f) (local-int 1) 4
-// x2 = 29 + 9 * (digits(spawned) + digits(cap))
+// x2 = 39 + 9 * (digits(spawned) + digits(cap))
 //   · `27`（39）= 面板左沿 8 + 第一段里固定的 `" / "` 3 个字（3 × 9 = 27）+ **4 px 间隙**；
 //   · ASCII 字宽按 **9 px/字** —— 实测（`size = 15`；2026-12-10 SAVE24 帧
 //     `.tmp/save24-vortex/frames/frame-0113.bmp` 信息行逐列墨迹分段；面板左沿 490、文字 x = 8）：

@@ -302,7 +302,7 @@ export function scriptListSetting(
 
 /**
  * 存档槽：config 侧只判 `Number.isInteger`；params 侧 `Number(raw)`；空 ⇒ `fallback`。
- * **不做范围 / 负数校验**（范围真源 = `lib/save.ts` 的 `MAX_SLOT`）。
+ * **不做范围 / 负数校验**（范围真源 = `lib/chains/save.ts` 的 `MAX_SLOT`）。
  *
  * @param fallback params 没给时用它；省略 = `Number(params.slot)`（`load-save` 旧行为）。
  * @param domainId 报错用的域 id。
@@ -323,7 +323,9 @@ export function slotSetting(
     const text = paramOrUndefined(ctx.params, "slot");
     if (text === undefined) {
         // ★ 逐字保留旧行为：load-save 的"没给"是 `Number(undefined)` = NaN（由 loadSave 响亮 throw）；
-        //   `""` / 空白串是 Number("") = 0。save10 传了 fallback（10）⇒ 走 fallback。
+        //   `""` / 空白串是 Number("") = 0。当前没有调用方传 fallback（`load-save` / `gamedata-query`
+        //   都传 `undefined`）⇒ 走 `Number(ctx.params["slot"])`；`scenario-save10-field` 自己硬编码
+        //   `SLOT = 10`，不经过本函数。
         return fallback !== undefined ? fallback : Number(ctx.params["slot"]);
     }
     return Number(text);
