@@ -867,7 +867,7 @@ void liftCpuToRegs(const X86& cpu, LiftRegs& st) {
 // =====================================================================================
 // P2a：单函数 D-ABI 原型的 canonical HostCtx（**原型，不是生产 ABI**）
 //
-// 设计 v9 §3.7 / §3.8 / §4.3 的 host 边界：`%host` 不透明、canonical 在 `host+0`。
+// 设计 v10/v11 §3.7 / §3.8 / §4.3 的 host 边界：`%host` 不透明、canonical 在 `host+0`。
 // 本轮只切 `lift_cc_42C74E` 一个 define：旧 ABI wrapper 在每次 dispatch 时
 //   `cpu 0..267 → state`（268 B）→ `@lift_enter` → `state → cpu 0..267`（268 B）
 // ⇒ 536 B 拷贝 / 1,072 B 流量 / dispatch（与 P1 的 `@lift_enter` 读数同一分母）。

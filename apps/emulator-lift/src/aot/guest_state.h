@@ -1,4 +1,4 @@
-// emulator-lift · P2a 原型：canonical guest state 的 C++ 镜像（设计 v9 §3.1 的第一层）
+// emulator-lift · P2a 原型：canonical guest state 的 C++ 镜像（设计 v10/v11 §3.1 的第一层）
 //
 // ★ 唯一用途：`ProtoHost.state` 与 `X86` 的前 268 B 是**同一布局** ⇒
 //   `@lift_proto_begin` / `@lift_proto_end` 可以用一次 268 B memcpy 完成
@@ -16,7 +16,7 @@ namespace lift {
 struct X86;  // 全类型在 `core/x86.h`；这里只需要指针
 namespace proto {
 
-// 设计 v9 §3.1 的 C 镜像（字段名与 §11 的 probe 一致；`pad1` 是显式 1 B）。
+// 设计 v10/v11 §3.1 的 C 镜像（字段名与 §11 的 probe 一致；`pad1` 是显式 1 B）。
 struct GuestRegs {
     std::uint32_t r[8];
     std::uint32_t eflags;
