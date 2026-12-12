@@ -111,6 +111,6 @@ option(LIFT_AOT_DEVIRT_JMPTAB
 #   空 ⇒ 生成命令一字不变、产物逐字节不变。
 #   非空 = `0x<hex EA>`：CMake 追加 `--proto-dabi <EA>`；生成器**硬拒绝**不是
 #   "单 entry / 单块 / `ret` 收尾"的 root（那种 root 需要 D↔old 桥 = 全量 P2，不是本原型）。
-#   ⛔ 这是**临时原型开关**，不是生产 ABI；正式 P2 见 `docs/03-emulator/aot-function-abi-design.md` v9。
+#   ⛔ 这是**临时原型开关**，不是生产 ABI；正式 P2 见 `docs/03-emulator/aot-function-abi-design.md` v10/v11（v12 起为 P2b 基线）。
 set(LIFT_AOT_PROTO_DABI "" CACHE STRING
     "P2a prototype: cut exactly one component root (hex EA) to D-ABI; empty = off (byte-identical output)")
