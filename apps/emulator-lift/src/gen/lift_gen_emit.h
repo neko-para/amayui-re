@@ -180,6 +180,12 @@ struct GenStructure {
     //   `emitCallReturnCheck` / `emitRet` / `tailCallEdge` / `emitEdge` 一个字都不动。
     //   false ⇒ 生成物与今天**逐字节相同**。
     bool host_call_nonstruct = false;
+    // ★ P0：**跳表 devirt**（`--devirt-jmptab`）的生成期结论：间接 `jmp` 站点 EA → 该站点
+    //   在 **owner 分量内**的 local case 块 EA（升序）。发射器在 `emitTerminator` 的间接 `jmp`
+    //   分支把 `tail call @lift_dyn` 换成函数内 `switch`（默认边仍是 `@lift_dyn`，语义不变）。
+    //   ★ 缺省空 map ⇒ 所有直接调 `emitModule` 的夹具 / `--check` / 小根集模块**逐字节不变**。
+    //   ⛔ 只有每个 case 的块都在 `comp_.blocks` 里才会被发射；缺一个就整站回退 `lift_dyn`。
+    std::map<std::uint32_t, std::vector<std::uint32_t>> jmptab_devirt;
     std::set<std::uint32_t> structured_roots;  // 可一对一转译的单元根（`analyzeStructure` 的 fixpoint 结果）
     // ★ 宿主语义钩子 EA（skip-logo / recovery）：指向它们的静态边**必须**留在派发边界
     //   （`ret i32 <EA>`）—— 否则 S7 之后它们再也见不到 trampoline ⇒ 钩子静默失效。
@@ -344,6 +350,13 @@ struct GenEmitStats {
     std::uint64_t s7_jmp_tail = 0;        // 跨单元 `jmp` + 目标可结构化 ⇒ 尾调用
     std::uint64_t s7_jmp_lift_dyn = 0;    // 间接 `jmp` ⇒ `lift_dyn` 尾调用
     std::uint64_t s7_jmp_dispatch = 0;    // 跨单元 `jmp` + 目标不可结构化 ⇒ `ret i32`
+    // ★ P0：跳表 devirt 的生成期读数（**按 `.ll` 里实际发射的站点**计；⛔ 不是估值）。
+    //   `jmptab_devirt_sites` = 发成函数内 `switch` 的间接 `jmp` 站点数；
+    //   `jmptab_devirt_cases` = 这些 `switch` 的 case 总数；
+    //   `jmptab_devirt_fallback` = 有 devirt 结论但因"case 块不在本分量"整站回退 `lift_dyn` 的站点数。
+    std::uint64_t jmptab_devirt_sites = 0;
+    std::uint64_t jmptab_devirt_cases = 0;
+    std::uint64_t jmptab_devirt_fallback = 0;
     // ★ D2（2026-11-24）：跨单元 `jcc` 的**臂** ⇒ 尾巴调用（与静态 `jmp` 同一形态 / 同一判据）。
     //   一个 `jcc` 可能给两个臂各发一个尾巴块 ⇒ 这个数按**臂**计，⛔ 不是按 jcc 计。
     std::uint64_t s7_jcc_tail = 0;

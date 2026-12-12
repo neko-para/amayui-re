@@ -4955,6 +4955,42 @@ void FnEmit::emitTerminator(const Insn& in) {
                     ++stats_->s7_jmp_dispatch;
                     break;
                 }
+                // ★ P0：**跳表 devirt** —— 站点命中一条 S1 识别出的表，且表里的 local case
+                //   （= 已并回本 owner 分量的 case 块）全部在 `comp_.blocks` 里 ⇒ 发函数内
+                //   `switch`。默认边仍走 `@lift_dyn`：表项里那些"真函数入口 / 未合并"的项
+                //   与今天**逐位相同**，`--gpr-ssa` / flags 也照旧（间接 jmp 的块出口 mask=0xFF、
+                //   flags escape ALL，见 `emitBlock` / `blockExitGprMask`）。
+                {
+                    const auto jt = structure_.jmptab_devirt.find(in.ea);
+                    if (jt != structure_.jmptab_devirt.end() && !jt->second.empty()) {
+                        bool all_local = true;
+                        for (const std::uint32_t item : jt->second) {
+                            if (comp_.blocks.count(item) == 0) {
+                                all_local = false;
+                                break;
+                            }
+                        }
+                        if (all_local) {
+                            const std::string id = std::to_string(label_id_++);
+                            add("switch i32 " + target + ", label %jmptab_fb_" + id + " [");
+                            for (const std::uint32_t item : jt->second) {
+                                add("i32 " + i32c(item) + ", label %bb_" + hexEa(item));
+                            }
+                            put("  ]\n");
+                            put("\njmptab_fb_" + id + ":\n");
+                            const std::string r = tmp();
+                            add(r + " = tail call i32 @lift_dyn(ptr %cpu, i32 " + target + ")");
+                            add("ret i32 " + r);
+                            stats_->used_lift_dyn = true;
+                            ++stats_->s7_jmp_lift_dyn;
+                            ++stats_->s7_tail_calls;
+                            ++stats_->jmptab_devirt_sites;
+                            stats_->jmptab_devirt_cases += jt->second.size();
+                            break;
+                        }
+                        ++stats_->jmptab_devirt_fallback;
+                    }
+                }
                 const std::string r = tmp();
                 add(r + " = tail call i32 @lift_dyn(ptr %cpu, i32 " + target + ")");
                 add("ret i32 " + r);
@@ -9136,6 +9172,12 @@ std::string emitPrologue(const GenClosureStats& closure, const GenEmitStats* sta
     text += "；跨函数 jcc 尾巴调用=" + std::to_string(stats->s7_jcc_tail);
     text += "（D2：按**臂**计）";
     text += "；tail call 站点合计=" + std::to_string(stats->s7_tail_calls) + "\n";
+    // ★ P0：跳表 devirt 的一次性读数（站点数为 0 ⇒ 一行都不加 ⇒ 既有夹具逐字节不变）。
+    if (stats->jmptab_devirt_sites != 0 || stats->jmptab_devirt_fallback != 0) {
+        text += "; P0 跳表 devirt：函数内 switch 站点=" + std::to_string(stats->jmptab_devirt_sites) +
+                " case=" + std::to_string(stats->jmptab_devirt_cases) +
+                " 整站回退 lift_dyn=" + std::to_string(stats->jmptab_devirt_fallback) + "\n";
+    }
     if (!ir_target.quiet) std::fprintf(stderr,
                  "lift-gen: [S7 结构翻译] ret 站点 宿主ret=%llu 回派发器=%llu · call 站点 宿主call=%llu "
                  "lift_dyn=%llu shim派发=%llu 其余派发=%llu · 跨函数 jmp 尾巴调用=%llu lift_dyn=%llu "

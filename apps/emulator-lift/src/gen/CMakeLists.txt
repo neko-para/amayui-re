@@ -215,6 +215,10 @@ if(LIFT_AOT_IR_CLANG AND EXISTS "${LIFT_AOT_AGE_EXE}" AND EXISTS "${LIFT_AOT_CLO
         if(LIFT_AOT_HOST_CALL_NONSTRUCT)
             list(APPEND LIFT_AOT_GEN_STEP2 --host-call-nonstruct)
         endif()
+        # ★ P0 `LIFT_AOT_DEVIRT_JMPTAB`（缺省 ON）：ON 才追加 flag ⇒ OFF 的生成命令一字不变。
+        if(LIFT_AOT_DEVIRT_JMPTAB)
+            list(APPEND LIFT_AOT_GEN_STEP2 --devirt-jmptab)
+        endif()
     else()
         set(LIFT_AOT_GEN_OUTS "${LIFT_AOT_DIR}/lift_aot.ll")
         set(LIFT_AOT_OBJS "${LIFT_AOT_DIR}/lift_aot.obj")
@@ -266,6 +270,10 @@ if(LIFT_AOT_IR_CLANG AND EXISTS "${LIFT_AOT_AGE_EXE}" AND EXISTS "${LIFT_AOT_CLO
         # ★ `LIFT_AOT_HOST_CALL_NONSTRUCT`（缺省 OFF）：ON 才追加 flag ⇒ OFF 的生成命令一字不变。
         if(LIFT_AOT_HOST_CALL_NONSTRUCT)
             list(APPEND LIFT_AOT_GEN_STEP2 --host-call-nonstruct)
+        endif()
+        # ★ P0 `LIFT_AOT_DEVIRT_JMPTAB`（缺省 ON）：ON 才追加 flag ⇒ OFF 的生成命令一字不变。
+        if(LIFT_AOT_DEVIRT_JMPTAB)
+            list(APPEND LIFT_AOT_GEN_STEP2 --devirt-jmptab)
         endif()
     endif()
     # `--quiet` 只加在这一条生成命令上（静音进度读数；错误 / 守卫失败照打）。

@@ -71,6 +71,9 @@ struct Options {
     std::string exe;
     std::vector<std::string> census_files;  // ★ 可多份（D9：并集）；顺序不影响输出
     std::string out;
+    // ★ C3/M1：现有 `--out` 里**生成器不产**的 `# why:` 行（P0 的 `ida-fn-start` 手工 overlay）
+    //   默认拒绝覆盖（静默丢失 = P0 成果无声回退）；`--keep-manual` ⇒ 原样带过去、且仍是根。
+    bool keep_manual = false;
     bool verbose = false;
 };
 
@@ -81,6 +84,8 @@ void usage() {
         "  --census <file>   census：一行一个 hex 块 EA（`#` 起注释；严格 0x + 8 位）\n"
         "                    ★ 可重复给多次：多份 census 取并集（D9：含 LOGO ∪ skip-logo）\n"
         "  --out <file>      closure.txt 落点（aot/closure.txt 是入库件）\n"
+        "  --keep-manual     保留现有 `--out` 里生成器不产的 `# why:` 行（手工 overlay，如 `ida-fn-start`），\n"
+        "                    原 tag 逐行带过去；不给时这类行会让本工具拒绝写入（exit 2，⛔ 不静默丢）\n"
         "  --verbose         逐类读数\n"
         "  --help\n"
         "退出码：0 成功 · 2 参数/输入错 · 4 解码失败 · 1 内部不一致\n");
@@ -95,6 +100,23 @@ const char* whyName(RootWhy why) {
         case RootWhy::IndirectEntry: return "indirect-entry";
     }
     return "?";
+}
+
+// ★ C3/M1：生成器**只产**上面三类 tag；其余（`ida-fn-start`）是手工 overlay。
+bool isDerivedWhyTag(const std::string& tag) {
+    return tag == "pe-entry" || tag == "call-target" || tag == "indirect-entry";
+}
+
+// 取一行 `# why:` 后面的 tag（单 token；没有则空）。
+std::string whyTagOfLine(const std::string& line) {
+    const std::string key = "# why:";
+    const std::size_t p = line.find(key);
+    if (p == std::string::npos) return std::string();
+    std::string tag = line.substr(p + key.size());
+    const std::size_t b = tag.find_first_not_of(" \t\r\n");
+    if (b == std::string::npos) return std::string();
+    const std::size_t e = tag.find_last_not_of(" \t\r\n");
+    return tag.substr(b, e - b + 1);
 }
 
 // =====================================================================================
@@ -241,6 +263,8 @@ int main(int argc, char** argv) {
             opt.census_files.push_back(file);
         } else if (a == "--out") {
             if (!needValue("--out", &opt.out)) return 2;
+        } else if (a == "--keep-manual") {
+            opt.keep_manual = true;
         } else if (a == "--verbose") {
             opt.verbose = true;
         } else if (a == "--help" || a == "-h") {
@@ -256,6 +280,52 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "emulator-lift-closure: --exe / --census / --out 都是必需的\n");
         usage();
         return 2;
+    }
+
+    // ---- ③′ 手工 overlay（C3/M1）----
+    // ★ `aot/closure.txt` 里有生成器**不产**的 `# why:` 行（P0 的 99 个 `ida-fn-start`，函数边界恢复的根）。
+    //   ⛔ 直接 `--out` 覆盖会**静默丢掉**它们：下次 census 重建 ⇒ 那些函数被并进邻居、P0 成果无声回退，
+    //   而 `--check` 仍然绿（它只校验格式/升序/可解码/在 .text/entry 在）⇒ 这是静默失效。
+    //   ⇒ 现有 `--out` 里出现非派生 tag 时：要么 `--keep-manual`（原 tag 逐行带过、且仍是根），
+    //     要么**拒绝写入**（exit 2）。根治办法是给本工具加 `--ida <lst>`（见 p0-review M1）。
+    std::map<std::uint32_t, std::string> manual;  // EA -> 原 tag（只收生成器不产的那类）
+    {
+        std::error_code ec;
+        const std::filesystem::path out_path(opt.out);
+        if (std::filesystem::exists(out_path, ec)) {
+            std::ifstream in(out_path, std::ios::binary);
+            if (!in) {
+                std::fprintf(stderr, "emulator-lift-closure: 读不了现有 `%s`（判断手工 overlay 用）\n",
+                             opt.out.c_str());
+                return 2;
+            }
+            std::string line;
+            while (std::getline(in, line)) {
+                const std::size_t first = line.find_first_not_of(" \t\r\n");
+                if (first == std::string::npos || line[first] == '#') continue;
+                const std::string tag = whyTagOfLine(line);
+                if (tag.empty() || isDerivedWhyTag(tag)) continue;
+                const std::string token = lift::aot::stripCommentAndTrim(line);
+                std::uint32_t ea = 0;
+                if (token.empty() || !lift::aot::strictParseEa(token, &ea)) {
+                    std::fprintf(stderr,
+                                 "emulator-lift-closure: 现有 `%s` 有一行不是 `0x` + 8 位十六进制：`%s`\n",
+                                 opt.out.c_str(), line.c_str());
+                    return 2;
+                }
+                manual[ea] = tag;
+            }
+            if (!manual.empty() && !opt.keep_manual) {
+                std::fprintf(stderr,
+                             "emulator-lift-closure: `%s` 里有 %zu 行**手工 overlay**"
+                             "（`# why:` 是生成器不产的 tag，如 `%s`）\n"
+                             "  => 直接覆盖会静默丢掉这些根（P0 的函数边界恢复依赖它们）；拒绝写入（exit 2）\n"
+                             "  => 要保留：加 `--keep-manual`（原 tag 逐行带过、且仍是根）；"
+                             "确认要删：先删掉这些行再重生成\n",
+                             opt.out.c_str(), manual.size(), manual.begin()->second.c_str());
+                return 2;
+            }
+        }
     }
 
     // ---- 输入 ①：census（**多份取并集**；D9）----
@@ -371,6 +441,9 @@ int main(int argc, char** argv) {
 
     std::set<std::uint32_t> roots;
     for (const auto& kv : why) roots.insert(kv.first);
+    // ★ C3/M1：手工 overlay 行**仍然是根**（它们参与覆盖；丢了会让被覆盖的指令变成 IndirectEntry
+    //   提升 ⇒ 整个输出被改写，不只是少 99 行）。
+    for (const auto& kv : manual) roots.insert(kv.first);
 
     // ---- ④ 不动点：静态展开 ⇒ 没被覆盖的 census 块补成根 ⇒ 重展开 ----
     std::size_t promotions = 0;
@@ -407,16 +480,29 @@ int main(int argc, char** argv) {
     std::string text;
     text += "# closure.txt —— Shape A 静态 lift 的**分量根**（一行一个 hex 入口 EA，升序）。\n";
     text += "#\n";
-    text += "# ★ 本文件是**入库件**（可 review、可 diff、可复现），不是构建产物；生成器 =\n";
+    text += "# ★ 本文件是**入库件**（可 review、可 diff、可复现），不是构建产物；派生部分的生成器 =\n";
     text += "#   `apps/emulator-lift/src/gen/closure_build.cpp`（target `emulator-lift-closure`）：\n";
     text += "#   census（实际执行过的块 EA）+ PE 字节 ⇒ 本文件。\n";
-    text += "# ★ 一行一个根 EA；`# why:` = 它为什么是根（pe-entry / call-target / indirect-entry）。\n";
-    text += "#   ⛔ 不写派生值（字节范围 / 指令数 / 函数名 / 调用点 EA 都能从 PE 重算）。\n";
+    text += "# ★ 一行一个根 EA；`# why:` = 它为什么是根：\n";
+    text += "#   · pe-entry / call-target / indirect-entry —— 生成器**派生**的三类；\n";
+    text += "#   · ida-fn-start —— **手工 overlay**（P0，2026-12-13，99 行 = 35 `proc near` + 64\n";
+    text += "#     `COLLAPSED FUNCTION`）：IDA 认下的函数起点里、census 派生闭包没覆盖到的那些。\n";
+    text += "#     ⛔ `closure_build` **不生成**这一类。\n";
+    text += "# ★ ⚠ 重生成（下次 census）必须**保留** `ida-fn-start` 行：加 `--keep-manual` 让生成器把现有\n";
+    text += "#   手工行原 tag 带过去；不加时它会**拒绝写入**（exit 2）而不是静默丢掉。根治 = 给\n";
+    text += "#   `closure_build` 加 `--ida <lst>`（按『缺哪些 IDA 起点』的差集落这一类），见 p0-review M1。\n";
+    text += "# ★ 为什么这 99 行必须在：P0 的函数边界恢复（跳表 case 并回 owner / S7 形状）依赖它们是\n";
+    text += "#   **分量根**；丢了它们 ⇒ 那 99 个函数被并进邻居、边界恢复静默回退，而 `--check` 仍绿。\n";
     text += "# ★ 校验：`emulator-lift-gen --check aot/closure.txt`（格式 / 升序 / 可解码 / 在 .text / entry 必在）。\n";
     text += "# ★ 闭包靠『跑起来报缺 EA ⇒ 补一行 / 重跑 census』迭代增长（父级 D5）。\n";
-    char line[64];
-    for (const auto& kv : why) {
-        std::snprintf(line, sizeof(line), "0x%08X  # why: %s\n", kv.first, whyName(kv.second));
+    text += "#   ⛔ 不写派生值（字节范围 / 指令数 / 函数名 / 调用点 EA 都能从 PE 重算）。\n";
+    // ★ C3/M1：派生行 + 手工 overlay 行按 EA 升序合并（overlay 行的原 tag 逐字保留）。
+    std::map<std::uint32_t, std::string> out_why;
+    for (const auto& kv : why) out_why[kv.first] = whyName(kv.second);
+    for (const auto& kv : manual) out_why.emplace(kv.first, kv.second);
+    char line[128];
+    for (const auto& kv : out_why) {
+        std::snprintf(line, sizeof(line), "0x%08X  # why: %s\n", kv.first, kv.second.c_str());
         text += line;
     }
     {
@@ -445,15 +531,23 @@ int main(int argc, char** argv) {
     }
     std::printf(
         "closure: census=%zu in-text=%zu outside=%zu call-target=%zu call-outside=%zu indirect=%zu "
-        "roots=%zu covered-blocks=%zu covered-insns=%zu promotions=%zu\n",
-        census.size(), in_text.size(), outside, call_targets, call_outside, indirect, why.size(),
-        covered_blocks, covered_insns, promotions);
+        "roots=%zu manual=%zu covered-blocks=%zu covered-insns=%zu promotions=%zu\n",
+        census.size(), in_text.size(), outside, call_targets, call_outside, indirect, roots.size(),
+        manual.size(), covered_blocks, covered_insns, promotions);
     if (opt.verbose) {
         std::printf("  census-inputs=%zu（并集 %zu 个块 EA；★ 并集 ⇒ 输出与给定顺序无关）\n",
                     census_added.size(), census.size());
         for (std::size_t i = 0; i < census_added.size(); ++i) {
             std::printf("    [%zu] %s：%zu 个 EA（其中新增 %zu）\n", i, census_added[i].first.c_str(),
                         census_notes[i].second, census_added[i].second);
+        }
+        if (manual.empty()) {
+            std::printf("  manual-overlay=0（现有 `--out` 里没有生成器不产的 `# why:` 行）\n");
+        } else {
+            std::printf("  manual-overlay=%zu（`--keep-manual` 原 tag 带过；仍是根）\n", manual.size());
+            for (const auto& kv : manual) {
+                std::printf("    [manual] %08X  # why: %s\n", kv.first, kv.second.c_str());
+            }
         }
     }
     if (opt.verbose) {

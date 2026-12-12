@@ -94,3 +94,13 @@ option(LIFT_AOT_HOST_CALL_NONSTRUCT
 # I6 宿主 call 深度探针；默认 OFF（探针从不触发，却会把 __text 抬高约 17%）。
 option(LIFT_AOT_HOST_DEPTH_GUARD
        "Emit the I6 host-call-depth probe in lift_tick (+_Exit(70)); default OFF = no probe (no __text cost)" OFF)
+
+# P0（2026-12-13）：函数边界恢复 + 跳表 devirt。ON ⇒ 产品 AOT 生成命令带 `--devirt-jmptab`：
+# 分区收敛后把"跳表项自己的分量"并回 site 的 owner 函数，并把 `jmp ds:jpt_*` 发成函数内 `switch`
+# （默认边仍是 `@lift_dyn`，语义不变）。
+# ⚠ OFF 只关**这一条 flag**（生成命令除它之外一字不变），⛔ **不是"回到改前形状"**：
+#   `aot/closure.txt` 里 +99 行 `# why: ida-fn-start`（P0 的手工 overlay，见该文件头注）是**无条件的输入**
+#   ⇒ OFF 档仍是 11,078 个 `define`（3,376 根、不 devirt = gen99），不是改动前的 10,979 个。
+#   要回到真正改前的形状必须**同时**回退 closure.txt 的那 99 行。
+option(LIFT_AOT_DEVIRT_JMPTAB
+       "P0: fold jump-table case roots back into the owner function and emit an in-function switch (default ON; OFF = old shape)" ON)

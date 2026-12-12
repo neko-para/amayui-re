@@ -245,6 +245,15 @@ struct Options {
     bool close_jmptab_items = true;
     bool jmptab_audit = false;
     unsigned long jmptab_max_passes = 4;
+    // ★ P0：**跳表 devirt**（缺省 **OFF**；产品 AOT 生成命令显式带 `--devirt-jmptab`）。
+    //   开 ⇒ 分区收敛后把"表项自己的分量"并回 site 的 owner 函数，并把 `jmp ds:jpt_*` 发成
+    //   函数内 `switch`（默认边仍是 `lift_dyn`，语义不变）。OFF ⇒ **本开关不改变发射**
+    //   （`GenStructure::jmptab_devirt` 保持空 map ⇒ 发射器一个字节都不多）；⚠ 但闭包 +99 根是
+    //   **输入**、与开关无关 ⇒ 产品级 OFF 是 gen99，不是改动前的形状（见 `cmake/options.cmake`）。
+    //   `devirt_sites` 非空 = 只对 site EA 命中的表做 prototype（`--devirt-jmptab-site`，可重复）；
+    //   ★ C4/m7：请求的 site **一个表都没命中** ⇒ 退出码 2 + 点名 EA（⛔ 不再静默 no-op）。
+    bool devirt_jmptab = false;
+    std::set<std::uint32_t> devirt_sites;
     // ★ D18：只读覆盖率读数（块清单；⛔ 不参与 `.ll` / 派发表）。
     std::string dump_blocks;
     unsigned long max_components = 0;
@@ -454,6 +463,10 @@ void usage() {
         "  --jmptab-audit        read-only audit (P0): takes only --exe + --roots, runs until dispatch is final and returns early;\n"
         "                        does not emit IR / write .ll / dispatch table; exit code = 0 if P-1..P-4 all pass, else 1\n"
         "  --jmptab-max-passes N max restarts of the two-pass loop (default 4; no convergence => exit 1, never silently truncate)\n"
+        "  --devirt-jmptab         P0: fold jump-table case roots back into the site's owner function and emit an in-function\n"
+        "                          `switch` for the indirect `jmp [table]` (default edge still @lift_dyn; default OFF)\n"
+        "  --devirt-jmptab-site EA P0 control mode: only devirt the table whose indirect-jmp site EA matches (repeatable);\n"
+        "                          a site that matches no recognised table is an error (exit 2), never a silent no-op\n"
         "  --dump-blocks <file>  read-only coverage readout: `start EA / byte length / instruction count` per final block (ascending text; does not change .ll / dispatch table)\n"
         "  --no-s7               disable S7 one-to-one structural translation (default on): back to the shape before D55\n"
         "                        (every call/ret goes back through the trampoline; protocol-shape fixtures use it)\n"
@@ -1433,6 +1446,11 @@ public:
     const std::set<std::uint32_t>& leaders() const { return leaders_; }
     const std::set<std::uint32_t>& entries() const { return entries_; }
     const std::set<std::uint32_t>& softRoots() const { return soft_roots_; }
+    // ★ P0：**跳表项**（`SoftKind::JumpTableItem`）的软根集合。它们是 owner 函数内的 case
+    //   block：分区时**先照旧成一个分量根**（否则会被"没有分量 claim 的入口"提升回来），
+    //   收敛后由 `foldJumpTableCaseRoots` 把**表项自己的分量**并回 site 的 owner 函数。
+    //   ⛔ 只有这一类根允许合并；closure / D14 / D15 / D17 / D26 的根永不合并。
+    const std::set<std::uint32_t>& jumpTableItemRoots() const { return soft_roots_item_; }
     bool isSoftRoot(std::uint32_t ea) const { return soft_roots_.count(ea) != 0; }
     // 这个软根是哪一条判据收的（丢弃时要据此记到**对应那一类**的账上）。
     SoftKind softKindOf(std::uint32_t ea) const {
@@ -2455,6 +2473,8 @@ bool partitionComponents(const std::set<std::uint32_t>& roots, Explorer* explore
         const std::set<std::uint32_t>& resume_entries = explorer->entries();
         std::set<std::uint32_t> root_set = roots;
         // ★ D14：静态闭包收来的软根也是 **unit 根**（一个软根 = 一个 `.ll` 函数）。
+        // ★ P0：跳表项**先照旧成根**（否则分区会把它判成"没有分量 claim 的入口"再提升回来），
+        //   收敛后由 `foldJumpTableCaseRoots` 把**表项自己的分量**并回 site 的 owner 函数。
         root_set.insert(explorer->softRoots().begin(), explorer->softRoots().end());
         root_set.insert(promoted.begin(), promoted.end());
         all_entries = resume_entries;
@@ -2647,6 +2667,126 @@ bool partitionComponents(const std::set<std::uint32_t>& roots, Explorer* explore
     return true;
 }
 
+// =====================================================================================
+// ★ P0：**函数边界恢复 + 跳表 devirt**的落点（分区收敛之后、发射之前）
+//
+// 现象：S1 识别出的每张跳表，它的 case 目标被 `seedJumpTableItems()` 收成
+//   `SoftKind::JumpTableItem` 软根 ⇒ `partitionComponents` 给**每个 case 起一个独立分量**
+//   （一个 `.ll` 函数 + 一行派发表 + 一个 `switch i32 %ea` case）。于是 `jmp ds:jpt_*[reg*4]`
+//   在 IR 里是 `tail call @lift_dyn(<表里读出的 EA>)`：运行期查表 → 派发到 case 自己的函数。
+//   这既不是函数级翻译（case 是**同一个 guest 函数**里的 block），也让每个 case 多一次派发。
+//
+// 判据（写死）：
+//   · 只合并 **`item_roots`**（= `SoftKind::JumpTableItem` 的软根）里的分量根：
+//     closure.txt 根 / D14 call 目标 / D15 / D17 / D26 的根都是"已判过的入口"⇒ **永不合并**
+//     （它们可能是真函数入口；这类表项留给 `lift_dyn` fallback，语义与今天相同）。
+//   · 表项的块必须已经建出来（`blocks.count(item)`），否则不进 switch（fallback）。
+//   · site block 的归属 = **末条指令 EA == 表的 `site`** 的那个块所在分量
+//     （S1 的 `site` 就是那条间接 `jmp` 的 EA；间接 jmp 一定是块尾）。
+//   · 合并 = blocks + entries 原样搬到 owner，删掉被并分量；**不改** `all_entries` /
+//     `dispatch_entries`（派发表行数与今天逐位一致）。
+//
+// 返回：`jmp site EA → 该 site 在 owner 内的 local case EAs`（发射器据此发函数内 `switch`）。
+// =====================================================================================
+struct JumpTableFoldStats {
+    std::size_t tables = 0;             // 至少 1 个 local case 的表数（= 会发 switch 的站点数）
+    std::size_t cases = 0;              // local case 总数（switch 的 case 数）
+    std::size_t fallback_items = 0;     // 不是 local case 的表项（走 switch 默认边 → lift_dyn）
+    std::size_t merged_components = 0;  // 并回 owner 的分量数（= 不再是独立 root 的数）
+    std::size_t skipped_tables = 0;     // 没有 site 块 / 没有 local case 的表
+};
+
+namespace {
+
+std::size_t componentOfBlock(const std::vector<GenComponent>& comps, std::uint32_t block_ea) {
+    for (std::size_t i = 0; i < comps.size(); ++i) {
+        if (comps[i].blocks.count(block_ea) != 0) return i;
+    }
+    return static_cast<std::size_t>(-1);
+}
+
+// site = 间接 `jmp` 的指令 EA ⇒ 它所在的块（块尾就是它）的分量下标。
+std::size_t componentOfJmpSite(const std::vector<GenComponent>& comps, std::uint32_t site) {
+    for (std::size_t i = 0; i < comps.size(); ++i) {
+        for (const auto& kv : comps[i].blocks) {
+            const GenBlock& b = kv.second;
+            if (b.terminated && !b.insns.empty() && b.insns.back().ea == site) return i;
+        }
+    }
+    return static_cast<std::size_t>(-1);
+}
+
+void mergeComponentInto(std::vector<GenComponent>* comps, std::size_t dst, std::size_t src) {
+    GenComponent& d = (*comps)[dst];
+    GenComponent& s = (*comps)[src];
+    for (const auto& kv : s.blocks) d.blocks.emplace(kv.first, kv.second);
+    d.entries.insert(d.entries.end(), s.entries.begin(), s.entries.end());
+    std::sort(d.entries.begin(), d.entries.end());
+    d.entries.erase(std::unique(d.entries.begin(), d.entries.end()), d.entries.end());
+    s.blocks.clear();
+    s.entries.clear();
+}
+
+}  // namespace
+
+std::map<std::uint32_t, std::vector<std::uint32_t>> foldJumpTableCaseRoots(
+    const JmpTabRecognition& rec, const std::set<std::uint32_t>& item_roots,
+    const std::map<std::uint32_t, GenBlock>& blocks, std::vector<GenComponent>* components,
+    const std::set<std::uint32_t>& only_sites, JumpTableFoldStats* stats) {
+    std::map<std::uint32_t, std::vector<std::uint32_t>> devirt;
+    for (const auto& kv : rec.tables) {
+        const JmpTab& tab = kv.second;
+        if (!only_sites.empty() && only_sites.count(tab.site) == 0) continue;
+        std::size_t owner = componentOfJmpSite(*components, tab.site);
+        if (owner == static_cast<std::size_t>(-1)) {
+            ++stats->skipped_tables;
+            continue;
+        }
+        // ---- 第一遍：把"表项自己的分量根"并进 owner ----
+        std::vector<std::size_t> merges;
+        for (const std::uint32_t item : tab.items) {
+            if (blocks.count(item) == 0) continue;  // 没块 ⇒ 不可能是 case（fallback）
+            const std::size_t bi = componentOfBlock(*components, item);
+            if (bi == static_cast<std::size_t>(-1) || bi == owner) continue;
+            const GenComponent& c = (*components)[bi];
+            if (c.root == item && item_roots.count(item) != 0) merges.push_back(bi);
+        }
+        std::sort(merges.begin(), merges.end());
+        merges.erase(std::unique(merges.begin(), merges.end()), merges.end());
+        for (auto it = merges.rbegin(); it != merges.rend(); ++it) {
+            const std::size_t bi = *it;
+            if (bi == owner) continue;
+            mergeComponentInto(components, owner, bi);
+            components->erase(components->begin() + static_cast<std::ptrdiff_t>(bi));
+            if (bi < owner) --owner;
+            ++stats->merged_components;
+        }
+        // ---- 第二遍：收集 owner 内的 local case ----
+        std::vector<std::uint32_t> local;
+        std::size_t fallback = 0;
+        for (const std::uint32_t item : tab.items) {
+            if (blocks.count(item) != 0 && componentOfBlock(*components, item) == owner) {
+                local.push_back(item);
+            } else {
+                ++fallback;
+            }
+        }
+        stats->fallback_items += fallback;
+        if (local.empty()) {
+            ++stats->skipped_tables;
+            continue;
+        }
+        std::sort(local.begin(), local.end());
+        local.erase(std::unique(local.begin(), local.end()), local.end());
+        stats->tables += 1;
+        stats->cases += local.size();
+        devirt.emplace(tab.site, std::move(local));
+    }
+    std::sort(components->begin(), components->end(),
+              [](const GenComponent& a, const GenComponent& b) { return a.root < b.root; });
+    return devirt;
+}
+
 // 一次完整构建的产物（每趟的账都换成**最后一趟**的；⛔ 不要跨趟累加）。
 struct BuildRun {
     std::map<std::uint32_t, GenBlock> blocks;
@@ -2690,6 +2830,9 @@ struct BuildRun {
     std::uint64_t item_outside = 0;
     std::uint64_t item_in_range = 0;
     PartitionResult part;
+    // ★ P0：跳表 devirt（site → owner 函数内的 local case EAs）与并根读数。
+    std::map<std::uint32_t, std::vector<std::uint32_t>> devirt;
+    JumpTableFoldStats devirt_stats;
 };
 
 // ★ BUG-24：**唯一**的 pass 循环。`err_code` 区分两类失败：4 = 解码/建块失败（输入问题），
@@ -2838,6 +2981,13 @@ bool buildAll(const std::set<std::uint32_t>& roots, const lift::PeImage& image,
         if (!partitionComponents(roots, &explorer, out->blocks, &out->drops, image, &out->part, err)) {
             *err_code = 1;
             return false;
+        }
+        // ★ P0：分区收敛之后把**跳表项自己的分量**并回 site 的 owner 函数，并算出每个
+        //   间接 `jmp` 站点可以发成函数内 `switch` 的 local case 集合（缺省关 ⇒ 一个字节不变）。
+        if (opt.devirt_jmptab) {
+            out->devirt = foldJumpTableCaseRoots(out->jmptab, explorer.jumpTableItemRoots(), out->blocks,
+                                                 &out->part.components, opt.devirt_sites,
+                                                 &out->devirt_stats);
         }
         return true;
     }
@@ -4187,6 +4337,23 @@ int main(int argc, char** argv) {
                 return 2;
             }
             opt.jmptab_max_passes = n;
+        } else if (a == "--devirt-jmptab") {
+            opt.devirt_jmptab = true;
+        } else if (a == "--devirt-jmptab-site") {
+            // prototype / 抽检档：只对这条间接 `jmp` 站点（= IDA `jpt_<site>` 的 site EA）做 devirt。
+            std::string v;
+            if (!needValue("--devirt-jmptab-site", &v)) return 2;
+            std::string t = v;
+            if (t.size() > 2 && t[0] == '0' && (t[1] == 'x' || t[1] == 'X')) t = t.substr(2);
+            char* endp = nullptr;
+            const unsigned long ev = std::strtoul(t.c_str(), &endp, 16);
+            if (t.empty() || endp == t.c_str() || *endp != '\0' || ev > 0xFFFFFFFFul) {
+                std::fprintf(stderr, "emulator-lift-gen: --devirt-jmptab-site requires a 32-bit hex EA: `%s`\n",
+                             v.c_str());
+                return 2;
+            }
+            opt.devirt_jmptab = true;
+            opt.devirt_sites.insert(static_cast<std::uint32_t>(ev));
         } else if (a == "--dump-blocks") {
             if (!needValue("--dump-blocks", &opt.dump_blocks)) return 2;
         } else if (a == "--verbose") {
@@ -4405,6 +4572,36 @@ int main(int argc, char** argv) {
     if (opt.jmptab_audit) {
         return auditJumpTables(run, image, exec_ranges, decoder, mem, roots);
     }
+    // ★ P0（C4 / m7）：`--devirt-jmptab-site <EA>` 是 prototype / 抽检档。以前请求的 site 若**一个 S1 表
+    //   都没命中**，是静默 no-op（退出码 0、无日志）⇒ 抽检会误以为"已 devirt"、报告会写出假结论。
+    //   ⇒ 现在响亮失败（点名 EA）；同一口径见下面 intrinsics 的"静默失效硬闸"。
+    //   ⚠ "命中表但整表被跳过（没有 site 块 / 没有 local case）"也是 no-op，但那是**表**的性质、
+    //     仍按 warning 报出（不是参数错）。
+    if (!opt.devirt_sites.empty()) {
+        std::set<std::uint32_t> recognised_sites;
+        for (const auto& kv : run.jmptab.tables) recognised_sites.insert(kv.second.site);
+        std::vector<std::uint32_t> unmatched;
+        for (const std::uint32_t s : opt.devirt_sites) {
+            if (recognised_sites.count(s) == 0) unmatched.push_back(s);
+        }
+        if (!unmatched.empty()) {
+            std::fprintf(stderr, "emulator-lift-gen: --devirt-jmptab-site");
+            for (const std::uint32_t s : unmatched) std::fprintf(stderr, " %08X", s);
+            std::fprintf(stderr,
+                         " does not match any recognised S1 jump-table site\n"
+                         "  => nothing would be devirted at that site (silent no-op); refusing to emit (exit 2)\n"
+                         "  (the site EA is the EA of the indirect `jmp`; `--jmptab-audit` prints the recognised table sites)\n");
+            return 2;
+        }
+        for (const std::uint32_t s : opt.devirt_sites) {
+            if (run.devirt.count(s) == 0) {
+                std::fprintf(stderr,
+                             "emulator-lift-gen: [P0 jump-table devirt] warning: site %08X matched a table but no "
+                             "in-function `switch` was emitted (no site block, or no local case) => that site is a no-op\n",
+                             s);
+            }
+        }
+    }
     const std::vector<GenComponent>& components = run.part.components;
     const std::set<std::uint32_t>& all_entries = run.part.all_entries;
     const std::set<std::uint32_t>& dispatch_entries = run.part.dispatch_entries;
@@ -4488,6 +4685,19 @@ int main(int argc, char** argv) {
     }
     gen_structure.shim_begin = layout.shim_page;
     gen_structure.shim_end = layout.shim_page + layout.shim_slots * 4u;
+    // ★ P0：跳表 devirt 的**唯一**交接点（生成期算好 site → owner 内 local case EAs；
+    //   发射器只消费结论）。OFF 档保持空 map ⇒ 所有既有夹具 / `--check` 逐字节不变。
+    if (opt.devirt_jmptab) {
+        gen_structure.jmptab_devirt = run.devirt;
+        if (!quiet()) {
+            std::fprintf(stderr,
+                         "lift-gen: [P0 jump-table devirt] sites=%zu cases=%zu merged-components=%zu "
+                         "fallback-items=%zu skipped-tables=%zu\n",
+                         run.devirt_stats.tables, run.devirt_stats.cases,
+                         run.devirt_stats.merged_components, run.devirt_stats.fallback_items,
+                         run.devirt_stats.skipped_tables);
+        }
+    }
     // ★ B2′（2026-11-29）：`槽 EA → PeImage::imports 下标`。
     //   **无条件**从 PE 导入表建（与 `LIFT_S7_IAT` 无关、不碰 `ShimRegistry`）：`parsePeImage`
     //   本来就在 OFF 档跑，运行期 `bind()` 按**同一条** `img.imports` 顺序分槽 ⇒ 下标就是槽序号。
