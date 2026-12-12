@@ -59,6 +59,12 @@ constexpr std::int32_t kGwlStyle = -16;
 constexpr std::int32_t kGwlExStyle = -20;
 constexpr std::int32_t kGwlUserData = -21;
 
+// 窗口 style 的两个判据位（Win32 SDK 的 `winuser.h`；`WS_CAPTION = WS_BORDER | WS_DLGFRAME`）。
+// ★ 用途只有一处：`CreateWindowExA` 判"guest 的占满屏形态"。引擎的全屏主窗口 style = 0x90000000
+//   （无 `WS_CAPTION` / 无 `WS_CHILD`），窗口态 = 0x90CB0000（有 `WS_CAPTION` + `WS_VISIBLE`）。
+constexpr std::uint32_t kWsCaption = 0x00C00000u;
+constexpr std::uint32_t kWsChild = 0x40000000u;
+
 // WNDCLASSEXA (x86) 布局
 constexpr std::uint32_t kClassStyle = 4;
 constexpr std::uint32_t kClassProc = 8;
@@ -169,6 +175,26 @@ void shimCreateWindowExA(X86& cpu, ShimCall& call) {
     shimLog("user32", "CreateWindowExA",
             "class=\"%s\" style=%08X %dx%d ⇒ hwnd=%08X（headless；客户区 %dx%d；title=\"%s\"）", cls.c_str(), style,
             w, h, hwnd, win ? win->client_w : 0, win ? win->client_h : 0, title.c_str());
+    // ★ **全屏（borderless）的建窗同步点**：这是唯一能按 guest 给的窗口 style 判"占满屏形态"的时刻。
+    //   位置必须在 `startWndProc` **之前**：`startWndProc` 只铺 WM_CREATE 的续延（shim 到底后
+    //   `take_control`），WM_CREATE 跑在续延里，而那条路还有"WM_CREATE 返 -1 ⇒ destroyWindow"
+    //   的分支（窗口可能已被销毁）。切宿主形态**不改** guest 可见几何（`HostWindow.client_w/h` 不动，
+    //   `GetClientRect` 走虚拟值）⇒ 放在"之前"没有代价。
+    //   判据：只认**主窗口**（第一个未销毁窗口）且**不是子窗口**（`WS_CHILD`）。
+    //   ⛔ 不用 `style != 0` 当"顶层主窗口"判据：`WS_CHILD` 控件也非零且没有 `WS_CAPTION`。
+    if (win != nullptr) {
+        const bool is_primary = (hwnd == cpu.windows->primaryWindow());
+        if (is_primary && (style & kWsChild) == 0) {
+            // 无 `WS_CAPTION` ⇒ 引擎的占满屏形态（全屏 = borderless 覆盖显示器，虚拟屏仍是 1280×720）。
+            const bool fullscreen = (style & kWsCaption) == 0;
+            if (HostServices* host = hostOf(cpu); host != nullptr && host->presenter().hasSink()) {
+                if (!host->presenter().sink()->setGuestWindowMode(fullscreen)) {
+                    shimLogWarn("user32", "CreateWindowExA", "guest 形态 %s 未能应用到宿主窗口",
+                                fullscreen ? "fullscreen" : "windowed");
+                }
+            }
+        }
+    }
     if (win && win->proc != 0) {
         // 真实 Win32：CreateWindowEx 同步发 WM_NCCREATE / WM_CREATE。P0 只发 WM_CREATE
         // （WM_NCCREATE 的 CREATESTRUCT 尚未建模；本作 WndProc 对两者都走 DefWindowProc）。

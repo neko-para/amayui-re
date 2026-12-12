@@ -168,7 +168,7 @@ struct Fixture {
     std::uint32_t placePresentParams(int width, int height, std::uint32_t format,
                                      std::uint32_t present_flags = lift::d3d9::kPresentFlagLockableBackbuffer,
                                      std::uint32_t multisample_type = 0u, std::uint32_t swap_effect = 1u,
-                                     std::uint32_t back_buffer_count = 1u) {
+                                     std::uint32_t back_buffer_count = 1u, std::uint32_t windowed = 1u) {
         std::vector<std::uint8_t> pp(lift::d3d9::kPresentParamsBytes, 0);
         auto wr = [&pp](std::uint32_t off, std::uint32_t v) {
             for (int i = 0; i < 4; ++i)
@@ -181,7 +181,7 @@ struct Fixture {
         wr(lift::d3d9::kPpMultiSampleType, multisample_type);
         wr(lift::d3d9::kPpSwapEffect, swap_effect);   // D3DSWAPEFFECT_DISCARD
         wr(lift::d3d9::kPpHDeviceWindow, 0x00001234u);
-        wr(lift::d3d9::kPpWindowed, 1u);
+        wr(lift::d3d9::kPpWindowed, windowed);
         wr(lift::d3d9::kPpEnableAutoDepthStencil, 1u);
         wr(lift::d3d9::kPpAutoDepthStencilFormat, 75u);  // D3DFMT_D24S8
         wr(lift::d3d9::kPpFlags, present_flags);
@@ -190,12 +190,13 @@ struct Fixture {
     }
 
     // 0x40 Reset：**不断言**返回码（坏参数 / 空指针的负控要看 `D3DERR_INVALIDCALL`）。
+    // ★ `windowed` 只给"全屏形态同步"那条用例（缺省 1 = 既有用例逐字不变）。
     std::uint32_t reset(const Device& dev, int width, int height, std::uint32_t format,
                         std::uint32_t present_flags = lift::d3d9::kPresentFlagLockableBackbuffer,
                         std::uint32_t multisample_type = 0u, std::uint32_t swap_effect = 1u,
-                        std::uint32_t back_buffer_count = 1u) {
+                        std::uint32_t back_buffer_count = 1u, std::uint32_t windowed = 1u) {
         const std::uint32_t pp_ea = placePresentParams(width, height, format, present_flags, multisample_type,
-                                                       swap_effect, back_buffer_count);
+                                                       swap_effect, back_buffer_count, windowed);
         return method(dev.object, 0x40u, {pp_ea});
     }
 
@@ -1086,6 +1087,71 @@ void caseResetRecreatesTarget() {
     LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(now.height), 16u);
     LIFT_CHECK_EQ_U32(now.pitch, 16u * 4u);
     LIFT_CHECK_EQ_U32(f.m.surfaces().surfaceCount(), surfaces_before);
+}
+
+// ---------------------------------------------------------------------------------------
+// ⑫b 全屏（borderless）的 **Reset 同步点**
+//
+// 判据（红了意味着什么）：
+//   ① `Reset(pPresentationParameters.windowed = FALSE)` 成功之后 sink 收到 `setGuestWindowMode(true)`；
+//   ② `Reset(… windowed = TRUE)` 成功之后 sink 收到 `setGuestWindowMode(false)` —— 极性与 ① **相反**
+//      （把 `!pp.windowed` 写成 `pp.windowed` ⇒ ② 红）；
+//   ③ `Reset` 参数**非法**（MSAA=2 ⇒ `D3DERR_INVALIDCALL`，设备保持原状）⇒ **一次都不通知**
+//      （把同步点挪到失败分支之前 ⇒ ③ 红）。
+//   ★ 改前红：`PresentSink` 没有这个接口（编译失败）或 `shimReset` 不通知（计数 0）。
+//   ★ 判据只用 fake sink 的**调用序列**：真窗口 / SDL 行为归 `present-window` 的
+//     `guest-fullscreen-mode`；这里测的是"guest 的 `pp.windowed` 真的被翻译成一次宿主通知"。
+// ---------------------------------------------------------------------------------------
+// 只记 `setGuestWindowMode` 的 fake sink。`submitFrame` 是唯一的纯虚 ⇒ 必须实现；其余虚函数
+// 都吃 `PresentSink` 的默认实现（⚠ 新接口必须保持**默认实现**，否则所有既有 fake sink 编译不过）。
+struct GuestModeSink final : public lift::PresentSink {
+    std::vector<bool> calls;
+    bool submitFrame(const lift::SurfaceArena& /*arena*/, const lift::GuestSurface& /*surface*/,
+                     std::string* /*err*/) override {
+        return true;
+    }
+    bool setGuestWindowMode(bool fullscreen) override {
+        calls.push_back(fullscreen);
+        return true;
+    }
+};
+
+void caseResetGuestWindowMode() {
+    lift_test::g_current_case = "d3d9/reset-guest-window-mode";
+    Fixture f;
+    LIFT_CHECK(f.boot());
+    const std::uint32_t d3d9 = f.createDirect3D();
+    LIFT_CHECK_NE_U32(d3d9, 0u);
+    if (d3d9 == 0) return;
+    Fixture::Device dev;
+    LIFT_CHECK(f.createDevice(d3d9, 1u, 0x44u, 32, 32, lift::d3d9::kFmtX8R8G8B8, &dev));
+    if (dev.object == 0) return;
+
+    // 夹具的 presenter 可以装 sink（与 `Machine::wire()` 的装配缝同一条）。
+    auto* sink_raw = new GuestModeSink();
+    f.m.presenter().setSink(std::unique_ptr<lift::PresentSink>(sink_raw));
+    LIFT_CHECK(f.m.presenter().hasSink());
+    GuestModeSink* sink = sink_raw;
+
+    const std::uint32_t flags = lift::d3d9::kPresentFlagLockableBackbuffer;
+
+    // ① windowed=FALSE ⇒ guest 要全屏 ⇒ 宿主收 true
+    LIFT_CHECK_EQ_U32(f.reset(dev, 32, 32, lift::d3d9::kFmtX8R8G8B8, flags, 0u, 1u, 1u, /*windowed*/0u),
+                      lift::d3d9::kOk);
+    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(sink->calls.size()), 1u);
+    if (sink->calls.size() == 1) LIFT_CHECK(sink->calls[0]);
+
+    // ② windowed=TRUE ⇒ guest 要窗口 ⇒ 宿主收 false（极性相反；写反了这一条必红）
+    LIFT_CHECK_EQ_U32(f.reset(dev, 32, 32, lift::d3d9::kFmtX8R8G8B8, flags, 0u, 1u, 1u, /*windowed*/1u),
+                      lift::d3d9::kOk);
+    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(sink->calls.size()), 2u);
+    if (sink->calls.size() == 2) LIFT_CHECK(!sink->calls[1]);
+
+    // ③ 参数非法（MSAA=2）⇒ D3DERR_INVALIDCALL 且**不通知**（设备保持原状）
+    LIFT_CHECK_EQ_U32(f.reset(dev, 32, 32, lift::d3d9::kFmtX8R8G8B8, flags, /*msaa*/2u),
+                      lift::d3d9::kInvalidCall);
+    LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(sink->calls.size()), 2u);
+    LIFT_CHECK(f.m.cpu.running);  // 失败码，⛔ 不是 trap
 }
 
 // ---------------------------------------------------------------------------------------
@@ -3133,6 +3199,7 @@ int main(int argc, char** argv) {
         caseGetBackBufferAndRenderTarget();
         caseDeviceLostMinimal();
         caseResetRecreatesTarget();
+        caseResetGuestWindowMode();
         caseBackBufferLockRect();
         caseOffscreenSurfaceRenderTargetData();
         caseCreateRenderTarget();

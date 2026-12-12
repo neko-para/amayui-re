@@ -33,8 +33,10 @@
 #include "core/com.h"
 #include "core/d3d_log.h"
 #include "core/log.h"
+#include "host/present.h"   // ★ `PresentSink::setGuestWindowMode`（Reset 的全屏同步点）
 #include "win32-obj/d3d9.h"
 #include "win32-obj/d3d9_pipeline.h"
+#include "win32-obj/host_window.h"  // ★ Reset 同步点的 style 交叉核对（主窗口的 style 位）
 #include "core/exec.h"
 #include "core/memory.h"
 #include "core/x86.h"
@@ -487,7 +489,49 @@ void shimReset(X86& cpu, ShimCall& call) {
         call.result = d3d9::kInvalidCall;
         return;
     }
-    d3d9Log("Reset", "this=0x%08X ⇒ S_OK（后缓冲 / 深度 / 流水线状态已重置）", self);
+    // ★ **全屏（borderless）的运行期同步点**：0x2CF 路径是 `SetWindowLongA(0x90000000)` →
+    //   `SetWindowPos` → … → **Reset**（A-window.md：0x4140C6 / 0x4140EA / Reset 0x4144EB），
+    //   不重建窗口 ⇒ 运行期切换只能挂在这里。建窗期那一次在 `CreateWindowExA`（按 style）。
+    //   ★ `pp.windowed` 是 guest 的呈现参数（权威）；style 判据只在建窗时用过一次 —— 两者若
+    //   **不同向**，宿主会"按 Reset 切窗、按 style 的旧结论留在别处"，而那在过去没有一行日志能看出来
+    //   ⇒ 这里交叉核对一次并 Warn（只第一次；点名两个值）。
+    //   ★ 只对**拥有本 `X86` 的宿主**通知：`resetDeviceState` 的成功路径已由 `requireMachine`
+    //   （`ownsCpu`）限死（feeder / winmm 的副本先拿 `D3DERR_INVALIDCALL`），这里再显式带上是为了
+    //   让这条不变式**在代码里自明**。⛔ 不要加 `hostThreadGate`：那会把 feeder 上的 Reset 从
+    //   现在的 `INVALIDCALL` 变成 LoudStop，改的是既有行为。
+    {
+        HostServices* host = hostOf(cpu);
+        if (host != nullptr) {
+            constexpr std::uint32_t kWsCaption = 0x00C00000u;  // WS_CAPTION
+            constexpr std::uint32_t kWsChild = 0x40000000u;    // WS_CHILD
+            const std::uint32_t main_hwnd = cpu.windows != nullptr ? cpu.windows->primaryWindow() : 0u;
+            const HostWindow* main_window = main_hwnd != 0 ? cpu.windows->find(main_hwnd) : nullptr;
+            if (main_window != nullptr) {
+                const bool style_fullscreen =
+                    (main_window->style & kWsCaption) == 0 && (main_window->style & kWsChild) == 0;
+                if (style_fullscreen != !pp.windowed) {
+                    static bool style_mismatch_warned = false;  // 只喊一次（同 TestCooperativeLevel 的写法）
+                    if (!style_mismatch_warned) {
+                        style_mismatch_warned = true;
+                        d3d9Warn("Reset",
+                                 "pp.windowed=%d 与主窗口 style=0x%08X 的形态判据不同向"
+                                 "（pp=%s / style=%s）⇒ 按 pp.windowed 切换宿主形态",
+                                 pp.windowed ? 1 : 0, main_window->style,
+                                 pp.windowed ? "windowed" : "fullscreen",
+                                 style_fullscreen ? "fullscreen" : "windowed");
+                    }
+                }
+            }
+            if (host->ownsCpu(cpu) && host->presenter().hasSink()) {
+                if (!host->presenter().sink()->setGuestWindowMode(!pp.windowed)) {
+                    d3d9Warn("Reset", "guest 形态 %s 未能应用到宿主窗口",
+                             pp.windowed ? "windowed" : "fullscreen");
+                }
+            }
+        }
+    }
+    d3d9Log("Reset", "this=0x%08X windowed=%d ⇒ S_OK（后缓冲 / 深度 / 流水线状态已重置）", self,
+            pp.windowed ? 1 : 0);
     call.result = d3d9::kOk;
 }
 

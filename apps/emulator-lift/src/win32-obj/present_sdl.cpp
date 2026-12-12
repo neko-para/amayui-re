@@ -197,6 +197,10 @@ struct SdlWindow::Impl : public UiInputRouter {
     frame_blit::HostPixelFormat tex_fmt = frame_blit::HostPixelFormat::Unsupported;
     bool sdl_inited = false;
     bool sized = false;
+    // ★ **guest 的占满屏形态**（全屏 = borderless 覆盖显示器；⛔ 不是 SDL 的独占模式）。
+    //   只由 `SdlWindow::setGuestWindowMode` 写（并按其实际 flag 校正）；`submitFrame` / `submitDirect`
+    //   只读它决定要不要把窗口设成 `帧 × --scale`。`init` / `shutdown` 都清 false。
+    bool fullscreen = false;
     bool stop = false;
     bool capture = false;
     bool device_lost = false;
@@ -1063,6 +1067,9 @@ SdlWindow::~SdlWindow() { shutdown(); }
 
 bool SdlWindow::init(const SdlWindowOptions& options, std::string* err) {
     if (impl_->window != nullptr) return true;
+    // ★ 新一次 init 不继承上一次的窗口形态（`--present auto` 的重试会走 shutdown + init；
+    //   `shutdown` 已经清过，这里再钉一次 —— 影子字段漂移会让 `submitFrame` 静默跳过 `SetWindowSize`）。
+    impl_->fullscreen = false;
     // ★ C2b-2：新一次 `init` 不继承上一次 adopt 的脚本（`--present auto` 的重试 / 测试复用）；
     //   adopted 是**非拥有**指针 ⇒ 只摘，不销毁。
     impl_->adopted_script = nullptr;
@@ -1304,6 +1311,7 @@ void SdlWindow::shutdown() {
     impl_->tex_h = 0;
     impl_->tex_fmt = frame_blit::HostPixelFormat::Unsupported;
     impl_->sized = false;
+    impl_->fullscreen = false;
     impl_->stop = false;
     impl_->device_lost = false;
     impl_->capture = false;
@@ -1354,6 +1362,58 @@ void SdlWindow::shutdown() {
     impl_->warp_echo.clear();
 }
 
+// ★ `PresentSink::setGuestWindowMode`：guest 的占满屏形态 → 宿主窗口形态。
+//   进入 = **borderless 桌面全屏**：`SDL_SetWindowFullscreenMode(win, nullptr)`（NULL = 不切显示模式、
+//   不独占，SDL3 的 `SDL_WINDOW_FULLSCREEN_DESKTOP` **不存在**）+ `SDL_SetWindowFullscreen(win, true)`；
+//   退出 = 只 `SDL_SetWindowFullscreen(win, false)`（⛔ 退出时不再设 mode：全屏态下调它会让 SDL
+//   走一次 UPDATE 全屏往返，而本项目没有任何地方设过独占 mode）。
+//   ★ 请求可能被窗口系统拒绝（SDL3 文档原话）⇒ 之后用 `SDL_GetWindowFlags` 的**实际** flag 校正
+//   影子字段并按实际值返回（⛔ 不让影子字段与真实状态漂移：`submitFrame` 的跳过逻辑依赖它）。
+//   ⚠ **口径 = win32 / dummy**：这两个后端的 ENTER/LEAVE 事件在 `SDL_SetWindowFullscreen` 返回前
+//   就**同步**改了 `window->flags`（`SDL_windowevents.c:205-215`）⇒ 即时读 flag 可信。SDL3 文档也承认
+//   某些窗口系统是**异步**的（`SDL_video.h:2337-2340`："请求可能还没生效，要 `SDL_SyncWindow` 才同步"）
+//   ⇒ 在那些平台上"立刻读 flag"可能**假阴性**：会把"正在进全屏"记成 windowed，下一帧 `submitFrame`
+//   便去 `SDL_SetWindowSize(帧×scale)`、可能顶掉正在进行的全屏。本线只在 win32 / dummy 上验证过；
+//   ⛔ 本单不为此引入 `SDL_SyncWindow`（会阻塞到动画结束，且 guest shim 不该等窗口动画）。
+//   ★ 退出全屏置 `sized=false`：全屏期间帧尺寸可能变过（`display:FullScreenWidth/Height` ≠ 1280×720
+//   或运行期换后缓冲）⇒ 下一帧必须重新落一次 `帧 × --scale`。全屏期间 `submitFrame`/`submitDirect`
+//   仍**无条件**更新帧尺寸字段（`tex_w/h` / `direct_w/h`），否则 `presentGeometry` / `mapMouse` 会静默偏。
+//   ★ 没有窗口（init 前 / 已 shutdown）与隐藏窗口（`--present-hidden` / `--present auto` 的隐藏回退）
+//     ⇒ no-op 返回 true。`--present headless` 没有 sink（`run_app` 只在非 headless 时 `setSink`）
+//     ⇒ 根本到不了这里。
+//   ★ 日志分开写：设 mode 失败 / 切 fullscreen 失败 / 实际与请求不符，三处都能单独 grep。
+bool SdlWindow::setGuestWindowMode(bool fullscreen) {
+    if (impl_->window == nullptr) return true;   // init 前 / 已 shutdown：无形态可切
+    if (windowHidden()) return true;             // hidden sink：不切（见上面 headless 的说明）
+    if (impl_->fullscreen == fullscreen) return true;  // 已经是目标形态（幂等，不重复打日志）
+    if (fullscreen) {
+        // NULL = borderless 桌面模式（覆盖当前显示器、保持桌面分辨率）。失败 ⇒ ⛔ 不 fallback 到独占。
+        if (!SDL_SetWindowFullscreenMode(impl_->window, nullptr)) {
+            lift::logAt(lift::LogLevel::Warn, lift::LogGeneral, "[present] ",
+                        "进入全屏：SDL_SetWindowFullscreenMode(nullptr) 失败：%s", SDL_GetError());
+            return false;
+        }
+    }
+    if (!SDL_SetWindowFullscreen(impl_->window, fullscreen)) {
+        lift::logAt(lift::LogLevel::Warn, lift::LogGeneral, "[present] ", "%s全屏：SDL_SetWindowFullscreen 失败：%s",
+                    fullscreen ? "进入" : "退出", SDL_GetError());
+        return false;
+    }
+    const bool actual = (SDL_GetWindowFlags(impl_->window) & SDL_WINDOW_FULLSCREEN) != 0;
+    impl_->fullscreen = actual;
+    if (actual != fullscreen) {
+        lift::logAt(lift::LogLevel::Warn, lift::LogGeneral, "[present] ",
+                    "请求 %s 全屏但实际 = %s（窗口系统拒绝）", fullscreen ? "进入" : "退出",
+                    actual ? "fullscreen" : "windowed");
+        return false;
+    }
+    if (!fullscreen) impl_->sized = false;  // 下一帧恢复 帧×scale（全屏期间帧尺寸可能变过）
+    lift::logAt(lift::LogLevel::Info, lift::LogGeneral, "[present] ", "guest window mode: %s%s",
+                actual ? "fullscreen (borderless)" : "windowed",
+                actual ? "（--scale 不生效；画面按 letterbox 缩放）" : "");
+    return true;
+}
+
 // ★ `PresentSink::needsGuestPixels`（`[present-readback]`）：**只有** renderer 回退路径要 guest 字节
 //   （`submitFrame` 的 `SDL_UpdateTexture(arena.pixels)`）。GPU 直出走 `submitDirect`：target 是本帧最新
 //   ⇒ 不读 guest（`d3d9::Present` 只在 target 不 current 时把 guest 上传）。叠层 / 截图都不读 guest。
@@ -1398,6 +1458,30 @@ bool SdlWindow::submitFrame(const SurfaceArena& arena, const GuestSurface& surfa
     }
 
     const bool size_changed = (impl_->tex_w != w || impl_->tex_h != h);
+    // ★ **窗口尺寸与纹理创建解耦**（P1-1）：`sized` 的读点必须在纹理块**外面**。
+    //   退出全屏时置了 `sized=false`，而纹理通常已存在、帧尺寸 / 格式都没变 ⇒ 下一次
+    //   `if (texture == nullptr || size_changed || tex_fmt != fmt)` 整块跳过；若把这一块关在
+    //   纹理块里，`帧 × --scale` 就再没人落 ⇒ 窗口停在 **SDL 恢复的"进入前尺寸"**（= init /
+    //   旧 `帧×scale`），直到下一次纹理尺寸变化。触发：**启动即全屏且帧 ≠ 1280×720**
+    //   （`display:FullScreenWidth/Height`）或**全屏期间 Reset 换了后缓冲**。
+    //   直出路没有这个缺口（`!sized` 在 `submitDirect` 顶层，见 `:1749-1765`）。
+    //   ★ 判"这一帧尺寸变了"用 `tex_w/tex_h`（它们只在下面的纹理块里更新）⇒ 与 `size_changed` 同义。
+    if (!impl_->sized || size_changed) {
+        // ★ **全屏期间不动窗口尺寸**：guest 的占满屏形态由 `setGuestWindowMode` 交给窗口系统
+        //   （`SDL_SetWindowFullscreen`），`--scale` 在全屏不生效 —— 否则每帧把窗口设回
+        //   `帧×scale` 会把全屏顶掉。`sized` 仍无条件置 true（它只表示"这一帧的尺寸已记账"）。
+        if (!impl_->fullscreen) {
+            // ★ 窗口 = **帧尺寸 × scale**（`window_scale.h` 的 `windowSizeForFrame`：换算是唯一那份）。
+            //   `scale == 1.0` ⇒ 得到的就是 (w,h) ⇒ 与改动前逐字节相同；
+            //   `--scale` 是倍率、图像尺寸跟 guest ⇒ guest 改分辨率时窗口跟着帧走、倍率不变。
+            const WindowSize want = windowSizeForFrame(w, h, impl_->scale_report.scale);
+            if (!SDL_SetWindowSize(impl_->window, want.w, want.h)) {
+                if (err) *err = std::string("SDL_SetWindowSize 失败：") + SDL_GetError();
+                return false;
+            }
+        }
+        impl_->sized = true;
+    }
     if (impl_->texture == nullptr || size_changed || impl_->tex_fmt != fmt) {
         if (impl_->texture != nullptr) SDL_DestroyTexture(impl_->texture);
         impl_->texture = SDL_CreateTexture(impl_->renderer, sdlFormatFor(fmt), SDL_TEXTUREACCESS_STREAMING, w, h);
@@ -1429,17 +1513,6 @@ bool SdlWindow::submitFrame(const SurfaceArena& arena, const GuestSurface& surfa
         impl_->tex_w = w;
         impl_->tex_h = h;
         impl_->tex_fmt = fmt;
-        if (!impl_->sized || size_changed) {
-            // ★ 窗口 = **帧尺寸 × scale**（`window_scale.h` 的 `windowSizeForFrame`：换算是唯一那份）。
-            //   `scale == 1.0` ⇒ 得到的就是 (w,h) ⇒ 与改动前逐字节相同；
-            //   `--scale` 是倍率、图像尺寸跟 guest ⇒ guest 改分辨率时窗口跟着帧走、倍率不变。
-            const WindowSize want = windowSizeForFrame(w, h, impl_->scale_report.scale);
-            if (!SDL_SetWindowSize(impl_->window, want.w, want.h)) {
-                if (err) *err = std::string("SDL_SetWindowSize 失败：") + SDL_GetError();
-                return false;
-            }
-            impl_->sized = true;
-        }
     }
 
     // ★ Phase 0 第 1 段：guest 像素 → 流式纹理（renderer 回退路径的"上传"）。
@@ -1673,11 +1746,17 @@ bool SdlWindow::Impl::submitDirect(const SurfaceArena& arena, const GuestSurface
     }
     // 与 SDL_Renderer 路径一致：首帧 / 尺寸变化把窗口尺寸跟到后缓冲 —— **× scale**
     // （同一份换算 `windowSizeForFrame`，⛔ 两处各写一套就是这次的 bug）。
+    // ★ 全屏期间只跳过 `SDL_SetWindowSize`；`direct_w/direct_h/sized` **无条件**更新 ——
+    //   直出路 `tex_w == 0` ⇒ `frameImageW/H` 的**唯一来源**就是这两格。把它们一起包进
+    //   `if (!fullscreen)` 会让"全屏 + 帧尺寸变了"时帧尺寸停在旧值 ⇒ `presentGeometry` /
+    //   `mapMouse` / 叠层原点全静默偏（默认 1280×720 时只是碰巧对）。
     if (!sized || direct_w != w || direct_h != h) {
-        const WindowSize want = windowSizeForFrame(w, h, scale_report.scale);
-        if (!SDL_SetWindowSize(window, want.w, want.h)) {
-            if (err) *err = std::string("SDL_SetWindowSize 失败：") + SDL_GetError();
-            return false;
+        if (!fullscreen) {
+            const WindowSize want = windowSizeForFrame(w, h, scale_report.scale);
+            if (!SDL_SetWindowSize(window, want.w, want.h)) {
+                if (err) *err = std::string("SDL_SetWindowSize 失败：") + SDL_GetError();
+                return false;
+            }
         }
         // ★ 这两格仍是**帧**尺寸（判"要不要重设"用的是帧尺寸变化；窗口尺寸由 scale 唯一决定）。
         direct_w = w;

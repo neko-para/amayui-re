@@ -738,6 +738,127 @@ bool caseScaleFilter(bool gpu, std::string* skip_why) {
 }
 
 
+// =====================================================================================
+// ★ 全屏（borderless）的 **sink 形态**：`SdlWindow::setGuestWindowMode`
+//
+// 判据（红了意味着什么）：
+//   ① 进入全屏后 `SDL_GetWindowFlags` 含 `SDL_WINDOW_FULLSCREEN`（请求被窗口系统接受）；
+//   ② 全屏下 `submitFrame(1280×720)` **不把窗口设回帧×scale**（dummy 桌面 1024×768 不变），
+//      且 `presentGeometry()` 的 letterbox 正确：画面 1024×576 居中（上下各 96 黑边）；
+//   ③ 全屏期间提交 **640×480** 把纹理尺寸换掉，窗口仍 1024×768（全屏不做 `SetWindowSize`）；
+//   ④ 切回窗口态 ⇒ flag 清、SDL 恢复到**进入前**的 1920×1080（≠ 当前帧×scale = 960×720）；
+//   ⑤ **同帧尺寸**再提交 640×480 ⇒ `size_changed == false`，只能靠 `sized=false` 触发重设
+//      ⇒ 窗口 = 960×720（P1-1 的判据；靠 `size_changed` 的写法测不出它）；
+//   ⑥ 幂等退出。
+//   ★ 为什么必须**自己建 `hidden=false` 的窗口**：`openWindow()` 恒 `hidden=true`，而实现里
+//     隐藏窗口是 no-op（`windowHidden()` 早退）⇒ 复用它这条用例永远红。dummy 下"可见"不会真弹窗。
+//   ★ 只在 `SDL_VIDEODRIVER=dummy` 下跑：在真桌面上切 borderless 全屏会盖住整块屏幕
+//     （`present-window-gpu` 就是真驱动）⇒ 非 dummy 直接不打这条，只打一行读数（⛔ 不假绿别的用例）。
+// =====================================================================================
+void caseGuestFullscreenMode() {
+    ::lift_test::g_current_case = "present-window/guest-fullscreen-mode";
+    const char* driver_env = std::getenv("SDL_VIDEODRIVER");
+    if (driver_env == nullptr || std::string(driver_env) != "dummy") {
+        std::printf("[guest-fullscreen] SDL_VIDEODRIVER != dummy ⇒ 跳过本用例（避免在真桌面上切全屏）\n");
+        return;
+    }
+
+    lift::GuestMemory mem;
+    lift::SurfaceArena arena;
+    LIFT_CHECK(mem.reserve());
+    // 8 MiB：1280×720×4 ≈ 3.5 MiB + 640×480×4 ≈ 1.2 MiB（`make()` 的 1 MiB 装不下）
+    LIFT_CHECK(arena.init(&mem, 0x10000000u, 0x00800000u));
+    const std::uint32_t ea_big = arena.create(1280, 720, format32(0u));
+    const std::uint32_t ea_small = arena.create(640, 480, format32(0u));
+    lift::GuestSurface* big = arena.find(ea_big);
+    lift::GuestSurface* small = arena.find(ea_small);
+    LIFT_CHECK(big != nullptr);
+    LIFT_CHECK(small != nullptr);
+    if (big == nullptr || small == nullptr) return;
+
+    lift::SdlWindow win;
+    lift::SdlWindowOptions opt;
+    opt.title = "emulator-lift guest fullscreen test";
+    opt.driver_list = "software";
+    opt.hidden = false;  // ★ 关键：隐藏窗口按设计 no-op（见函数头）
+    opt.scale.kind = lift::ScaleSpec::Kind::Fixed;
+    opt.scale.value = 1.5;  // ⇒ 窗口 1920×1080（"帧×scale"在切换前后都可观察）
+    win.setCaptureForTest(true);
+    std::string err;
+    if (!win.init(opt, &err)) {
+        std::fprintf(stderr, "guest-fullscreen 窗口 init 失败（dummy+software 是机械守卫）：%s\n", err.c_str());
+        LIFT_CHECK(false);
+        return;
+    }
+    LIFT_CHECK(!win.windowHidden());  // 前提：真的可见窗口（否则本用例无意义）
+    SDL_Window* sw = SDL_GetWindowFromID(win.windowIdForTest());
+    LIFT_CHECK(sw != nullptr);
+    if (sw == nullptr) {
+        win.shutdown();
+        return;
+    }
+    int ww = -1;
+    int wh = -1;
+    SDL_GetWindowSizeInPixels(sw, &ww, &wh);
+    LIFT_CHECK_EQ_I64(ww, 1920);
+    LIFT_CHECK_EQ_I64(wh, 1080);
+
+    // ① 进入全屏 ⇒ flag 置上；窗口被 SDL 拉到 dummy 桌面 1024×768
+    LIFT_CHECK(win.setGuestWindowMode(true));
+    LIFT_CHECK((SDL_GetWindowFlags(sw) & SDL_WINDOW_FULLSCREEN) != 0);
+    SDL_GetWindowSizeInPixels(sw, &ww, &wh);
+    std::printf("[guest-fullscreen] 进入全屏：flags=%s 窗口=%dx%d（dummy 桌面 1024x768）\n",
+                (SDL_GetWindowFlags(sw) & SDL_WINDOW_FULLSCREEN) != 0 ? "FULLSCREEN" : "(none)", ww, wh);
+    LIFT_CHECK_EQ_I64(ww, 1024);
+    LIFT_CHECK_EQ_I64(wh, 768);
+
+    // ② 全屏下 Present 1280×720：⛔ 不把窗口设回 1920×1080；letterbox = 1024×576 上下居中
+    LIFT_CHECK(win.submitFrame(arena, *big, &err));
+    SDL_GetWindowSizeInPixels(sw, &ww, &wh);
+    LIFT_CHECK_EQ_I64(ww, 1024);
+    LIFT_CHECK_EQ_I64(wh, 768);
+    lift::PresentGeometry geom{};
+    LIFT_CHECK(win.presentGeometry(&geom));
+    std::printf("[guest-fullscreen] 帧 1280x720 全屏几何：window=%dx%d picture=(%d,%d %dx%d)\n", geom.window_w,
+                geom.window_h, geom.picture_x, geom.picture_y, geom.picture_w, geom.picture_h);
+    LIFT_CHECK_EQ_I64(geom.window_w, 1024);
+    LIFT_CHECK_EQ_I64(geom.window_h, 768);
+    LIFT_CHECK_EQ_I64(geom.picture_x, 0);
+    LIFT_CHECK_EQ_I64(geom.picture_y, 96);  // (768 - 576) / 2
+    LIFT_CHECK_EQ_I64(geom.picture_w, 1024);
+    LIFT_CHECK_EQ_I64(geom.picture_h, 576);
+
+    // ③ 全屏期间提交 **640×480**（把纹理尺寸换成 640×480；窗口仍 1024×768 —— 全屏不做 SetWindowSize）
+    LIFT_CHECK(win.submitFrame(arena, *small, &err));
+    SDL_GetWindowSizeInPixels(sw, &ww, &wh);
+    LIFT_CHECK_EQ_I64(ww, 1024);
+    LIFT_CHECK_EQ_I64(wh, 768);
+
+    // ④ 切回窗口态 ⇒ flag 清；SDL 恢复到**进入前**的尺寸 1920×1080
+    //    （≠ 当前帧 × scale = 960×720 ⇒ 下面必须由宿主补落一次）
+    LIFT_CHECK(win.setGuestWindowMode(false));
+    LIFT_CHECK((SDL_GetWindowFlags(sw) & SDL_WINDOW_FULLSCREEN) == 0);
+    SDL_GetWindowSizeInPixels(sw, &ww, &wh);
+    std::printf("[guest-fullscreen] 切回窗口：窗口=%dx%d（SDL 恢复进入前尺寸；当前帧×1.5 = 960x720）\n", ww, wh);
+    LIFT_CHECK_EQ_I64(ww, 1920);
+    LIFT_CHECK_EQ_I64(wh, 1080);
+
+    // ⑤ **同帧尺寸**再提交 640×480 ⇒ 纹理尺寸 / 格式都没变（`size_changed == false`）⇒
+    //    只能靠退出全屏置的 `sized=false` 触发窗口重设（= P1-1 的判据）。
+    //    ⚠ 这里**不是** `size_changed` 那条路：把它当 `size_changed` 的用例测不出 P1-1
+    //    （删掉/恒 true `sized` 时仍会绿）。修前红读数见 `report.md` 的"P1-1 修复"。
+    LIFT_CHECK(win.submitFrame(arena, *small, &err));
+    SDL_GetWindowSizeInPixels(sw, &ww, &wh);
+    std::printf("[guest-fullscreen] 同尺寸退出后再 Present：窗口=%dx%d（期望 960x720 = 帧×1.5）\n", ww, wh);
+    LIFT_CHECK_EQ_I64(ww, 960);
+    LIFT_CHECK_EQ_I64(wh, 720);
+
+    // ⑥ 幂等：已经是目标形态 ⇒ true 且不再切（`setGuestWindowMode` 的第一条早退）
+    LIFT_CHECK(win.setGuestWindowMode(false));
+    LIFT_CHECK((SDL_GetWindowFlags(sw) & SDL_WINDOW_FULLSCREEN) == 0);
+    win.shutdown();
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1232,6 +1353,8 @@ int main(int argc, char** argv) {
     // ★ SC2060：关窗只投递、永不停机（判据见这两段 case 上方的注释块）。
     caseClosePostsWmCloseNoStop();
     caseCloseNoStopAfterThirtyFrames();
+    // ★ 全屏（borderless）的 sink 形态（自己建 `hidden=false` 的窗口；判据见 case 上方的注释块）。
+    caseGuestFullscreenMode();
     return lift_test::finish("present-window");
 }
 

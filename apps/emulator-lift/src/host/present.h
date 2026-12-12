@@ -136,6 +136,16 @@ public:
     //   默认 false/false ⇒ headless / 测试替身零改动。
     virtual bool hostCursorWarpEnabled() const { return false; }
     virtual bool hostCursorWarp(int /*guest_client_x*/, int /*guest_client_y*/) { return false; }
+    // ★ **宿主窗口形态**（`guest` 的占满屏形态；全屏 = borderless 覆盖显示器 + 帧的 letterbox）。
+    //   只由 guest 的两条同步点调：`CreateWindowExA`（建主窗口时按 style 判一次）与
+    //   `IDirect3DDevice9::Reset`（运行期按 `D3DPRESENT_PARAMETERS.windowed`）。
+    //   `fullscreen == true` ⇒ 进入 borderless 全屏；`false` ⇒ 回到 `帧 × --scale` 的窗口。
+    //   ★ 返回 `true` = 已达成**或**无事可做；`false` = 宿主明确拒绝 / 平台拒绝
+    //     （调用方只 warn，⛔ 不改 guest 语义：虚拟显示器仍是 1280×720）。
+    //   ★ 默认 **no-op 返回 true**：headless / 测试替身没有"窗口形态"这一层，
+    //     既有 fake sink 一条都不用改（⛔ 不要写成纯虚）。
+    //   ⛔ 本接口保持 SDL-free（只一个 bool，零 SDL 类型）。
+    virtual bool setGuestWindowMode(bool /*fullscreen*/) { return true; }
 };
 
 // ---------------------------------------------------------------------------------------

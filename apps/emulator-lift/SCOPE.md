@@ -40,6 +40,25 @@
 ★ **3D 的前提（2026-12-03 更新）**：3D 默认要实现；若 Live2D 走 D3D 后端（`doc §6-2`），D3D9 更不能砍。
   只有拿到 EA / 调用点证据证明不在正常游玩路径时，才允许把某条 3D 接口标“不做”（参照 DDraw 的排除）。
 
+### 1.1 全屏（borderless；2026-12-12 用户裁决）
+
+> 本条是 §1"平台偏差"的追加；与 §1 冲突时以本节为准。用户口径：**实现全屏，实际仍是 borderless 窗口**。
+> 实现：`SdlWindow::setGuestWindowMode`（`src/win32-obj/present_sdl.cpp`）；同步点 =
+> `CreateWindowExA` 主窗口 style + `IDirect3DDevice9::Reset(windowed)`。
+
+| 类别 | 偏差 | 做法 | 用户可见代价 | 仍必须保留 |
+|---|---|---|---|---|
+| 平台偏差 | **全屏 = borderless 铺满 + letterbox** | `SDL_SetWindowFullscreenMode(win, nullptr)` + `SDL_SetWindowFullscreen(win, true)`；退出只 `SDL_SetWindowFullscreen(win, false)`。⛔ 不调 `ChangeDisplaySettings`、⛔ 不独占、⛔ 不切真实显示模式 | 分辨率不跟着"全屏"变；画面按 16:9 等比缩放、四周黑边由宿主画；Alt-Tab 不触发显示模式切换 | `Present` / letterbox 几何 / 鼠标映射每帧读实时窗口尺寸 |
+| 平台偏差 | **虚拟显示器固定 1280×720** | 全屏下 `GetSystemMetrics(SM_CXSCREEN/SM_CYSCREEN)`、`GetClientRect`、适配器模式仍按 1280×720 回答；**≠ 宿主桌面尺寸** | 全屏窗口在虚机里仍是 1280×720，宿主把它铺满显示器 | 虚拟屏是 guest 唯一的"屏幕真相"（布局 / 输入映射都按它算） |
+| 平台偏差 | **全屏时 `--scale` 不生效** | 两条呈现路径在全屏期间跳过 `SDL_SetWindowSize`；退出全屏置 `sized=false`，下一帧恢复 `帧 × --scale` | `--scale` 只对窗口态有意义；全屏倍率由显示器/letterbox 决定 | 窗口态 = 帧 × scale（`windowSizeForFrame` 唯一一份换算） |
+| 平台偏差 | **全屏不改变 guest 客户区 ⇒ 不发 `WM_SIZE` / `WM_WINDOWPOSCHANGED`** | 宿主切形态不碰 `HostWindow.client_w/h`；靠引擎自身兜底（该兜底 EA **未取证**，见 `<待核>`） | 消息驱动的重排不会发生（正常游玩路径未观察到依赖） | `ShowWindow` 的 `WM_SIZE`（既有行为） |
+| 平台偏差 | **隐藏窗口不切全屏** | `--present headless` 没有 sink；`--present-hidden` / `--present auto` 的隐藏回退在 `setGuestWindowMode` 第一句判 `windowHidden()` ⇒ no-op | 这些档位下 guest 的"全屏"对宿主不可见 | headless / hidden 的呈现与截图路径逐字节不变 |
+
+★ **`Reset` 的默认池资源**（真机 `Reset` 会让 `D3DPOOL_DEFAULT` 失效）与 **`DEVICELOST`/`DEVICENOTRESET` 状态机**
+仍不做：引用 `REQ-01M8X2N220R6649N6H801J0120` 的 `## 未做`；borderless 不独占 ⇒ 本线没有真丢设备。
+★ **`<待核>`**：0x2CF 路径的引擎兜底（窗口重排 / 绘制区）只读代码判断，**没有一次 run 证明它够用**；
+boot 的 `CreateDevice.windowed` 与建窗 style 是否同向也未取证（不一致时 `Reset` 会 Warn 一次并点名两值）。
+
 ★ **线程 = 伪线程的依据与退路**（2026-11-04 用户先批准"整族不做"，2026-11-05 改为伪线程；2026-11-07 音频改方案 C）：`README.md` §2.5 的当前口径 = **主线程 + 音频真 feeder/mixer；guest `CreateThread` 仍是伪线程**；`.lst` 里的线程全是**服务线程**（DirectShow 读文件 / 声音 / MF 回调 / 多媒体定时器），
 **纹理影片**已按方案 A 落地（`Run` 链由宿主驱动、渲染器的服务线程等待事件由宿主合成，见 §1 视频行）；
 **音频喂料线程**不再靠 silent 消化，而是由 `AudioEngine` 启动**真宿主 feeder 线程**
@@ -71,6 +90,9 @@
 - Live2D：模型 / 动作 / 渲染接口（SDK 内部）；若走游戏 renderer，则不在平台层。
 - 3D：`.x` 的**文本格式与 Skin·Animation 模板** / D3DX effect 的 shader 执行仍未做（D3D9 设备状态机、
   4 个 effect 对象槽、binary `.x` 帧树 + Mesh 已落地）；未取证槽**响亮拒绝**，不是"只保留 2D/ADV"。
+- 全屏：真显示模式切换 / 独占 / 全屏下的 `WM_SIZE`+`WM_WINDOWPOSCHANGED` 不做（borderless 口径，见 §1.1）；
+  `Reset` 的默认池失效与 `DEVICELOST`+`DEVICENOTRESET` 状态机另见
+  `REQ-01M8X2N220R6649N6H801J0120` 的 `## 未做`。
 
 ## 3. stub 的硬要求
 

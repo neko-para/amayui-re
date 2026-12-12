@@ -131,6 +131,21 @@ void scratchWide(lift_fixture::Bare& f, std::uint32_t ea, const std::u16string& 
     std::memcpy(f.mem.host(ea), s.c_str(), (s.size() + 1u) * 2u);
 }
 
+// ★ 全屏（borderless）**建窗同步点**的观察点：只记 `setGuestWindowMode` 的调用序列。
+//   `PresentSink` 的其余虚函数都有默认实现（`submitFrame` 是唯一纯虚）⇒ 只实现这两条。
+//   ⚠ 新接口必须保持**默认实现**：否则所有既有 fake sink（message_pump / winmm_gate / …）编译不过。
+struct CreateModeSink final : public lift::PresentSink {
+    std::vector<bool> calls;
+    bool submitFrame(const lift::SurfaceArena& /*arena*/, const lift::GuestSurface& /*surface*/,
+                     std::string* /*err*/) override {
+        return true;
+    }
+    bool setGuestWindowMode(bool fullscreen) override {
+        calls.push_back(fullscreen);
+        return true;
+    }
+};
+
 }  // namespace
 
 // ---- stderr 捕获（只给 `MessageBoxA` 的日志判据用；Windows 走 `_dup/_dup2`，POSIX 走 `dup/dup2`）----
@@ -1278,6 +1293,71 @@ int main() {
         LIFT_CHECK(log_mb.find("text=\"DirectSoundが使用できません\\r\\n音を出力出来ません\"") !=
                    std::string::npos);
         LIFT_CHECK(log_mb.find("headless / 没有窗口 sink") != std::string::npos);
+    }
+
+    // =================================================================================
+    // 第八阶段：全屏（borderless）的**建窗同步点**（`CreateWindowExA` 按 style 判一次）
+    //
+    // 判据（红了意味着什么）：
+    //   ① 主窗口 + style=0x90000000（**无** `WS_CAPTION`）⇒ sink 收到 `setGuestWindowMode(true)`；
+    //   ② 主窗口 + style=0x90CB0000（有 `WS_CAPTION`）⇒ sink 收到 `false`（极性与 ① 相反）；
+    //   ③ `WS_CHILD` 的主窗口 / **非主窗口**（第二窗口，含未注册的类）⇒ **不调用**。
+    //   ★ 改前红：`PresentSink` 没有这个接口（编译失败）或 `shimCreateWindowExA` 不通知（计数 0）。
+    //   ★ 实现判据（任务单第 3 条）= `hwnd == primaryWindow()` 且非 `WS_CHILD`，**不含**类名比较
+    //     ⇒ "不存在的类"这一条只能以**非主窗口**构造（它守的是"只碰主窗口"，不是"按类名过滤"）。
+    //     本阶段的窗口最后全部回收，不影响前面阶段的断言。
+    // =================================================================================
+    g_current_case = "create-window-mode";
+    {
+        // `primaryWindow()` = 第一个**未销毁**窗口 ⇒ 本阶段新建的那个必须成为主窗口。
+        // 先回收前几阶段留下的窗口（⛔ 不走 DestroyWindow shim：那会派发 WM_DESTROY，
+        // 与本阶段判据无关；`destroyWindow` 是同一份宿主状态的最小动作）。
+        for (int guard = 0; guard < 8 && f.cpu.windows->primaryWindow() != 0; ++guard) {
+            LIFT_CHECK(f.cpu.windows->destroyWindow(f.cpu.windows->primaryWindow()));
+        }
+        LIFT_CHECK_EQ_U32(f.cpu.windows->primaryWindow(), 0u);
+
+        auto* sink_raw = new CreateModeSink();
+        f.presenter().setSink(std::unique_ptr<lift::PresentSink>(sink_raw));
+        CreateModeSink* sink = sink_raw;
+        LIFT_CHECK(f.presenter().hasSink());
+
+        auto create = [&](std::uint32_t cls_ea, std::uint32_t style) {
+            return call(f, "user32", "CreateWindowExA",
+                        {0u, cls_ea, kTitle, style, 0u, 0u, 1286u, 764u, 0u, 0u, 0u, 0u});
+        };
+        auto drop = [&](std::uint32_t h) { LIFT_CHECK(f.cpu.windows->destroyWindow(h)); };
+
+        // ① 主窗口 + 0x90000000（无 WS_CAPTION）⇒ 全屏
+        const std::uint32_t w1 = create(kClassName, 0x90000000u);
+        LIFT_CHECK_NE_U32(w1, 0u);
+        LIFT_CHECK_EQ_U32(f.cpu.windows->primaryWindow(), w1);
+        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(sink->calls.size()), 1u);
+        if (sink->calls.size() == 1) LIFT_CHECK(sink->calls[0]);
+
+        // ② 第二窗口（**未注册的类**，同一 style）⇒ 不是主窗口 ⇒ 不调用
+        std::memcpy(f.mem.host(kDynScratch), "NotRegistered", sizeof("NotRegistered"));
+        const std::uint32_t w2 = create(kDynScratch, 0x90000000u);
+        LIFT_CHECK_NE_U32(w2, 0u);
+        LIFT_CHECK_NE_U32(w2, w1);
+        LIFT_CHECK_EQ_U32(f.cpu.windows->primaryWindow(), w1);  // 前提：主窗口仍是 w1
+        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(sink->calls.size()), 1u);
+
+        // ③ `WS_CHILD` 的主窗口（回收之后它是唯一窗口）⇒ 不调用（子窗口不是"占满屏形态"）
+        drop(w2);
+        drop(w1);
+        const std::uint32_t w3 = create(kClassName, 0x90000000u | 0x40000000u /*WS_CHILD*/);
+        LIFT_CHECK_NE_U32(w3, 0u);
+        LIFT_CHECK_EQ_U32(f.cpu.windows->primaryWindow(), w3);
+        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(sink->calls.size()), 1u);
+
+        // ④ 主窗口 + 0x90CB0000（有 WS_CAPTION）⇒ 窗口态；极性写反了这一条必红
+        drop(w3);
+        const std::uint32_t w4 = create(kClassName, 0x90CB0000u);
+        LIFT_CHECK_NE_U32(w4, 0u);
+        LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(sink->calls.size()), 2u);
+        if (sink->calls.size() == 2) LIFT_CHECK(!sink->calls[1]);
+        drop(w4);
     }
 
     return finish("user32-window");

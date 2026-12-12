@@ -84,6 +84,17 @@ public:
     bool init(const SdlWindowOptions& options, std::string* err);
     void shutdown();
 
+    // ★ `PresentSink`：guest 的占满屏形态（全屏 = **borderless 覆盖显示器**，⛔ 不独占 / 不切显示模式）。
+    //   进入：`SDL_SetWindowFullscreenMode(win, nullptr)`（NULL = borderless 桌面）+ `SDL_SetWindowFullscreen(win, true)`；
+    //   退出：只 `SDL_SetWindowFullscreen(win, false)`，并置 `sized=false` ⇒ 下一帧恢复到 `帧 × --scale`。
+    //   全屏期间 `submitFrame` / `submitDirect` **跳过** `SDL_SetWindowSize`（帧尺寸字段照常更新）。
+    //   ★ 没有窗口（init 前 / 已 shutdown）/ 隐藏窗口（`--present-hidden` / `--present auto` 的隐藏回退）
+    //     ⇒ 返回 true（no-op）。`--present headless` 根本**没有 sink**（`run_app` 只在非 headless 时
+    //     `setSink`）⇒ 到不了这里，与 `windowHidden()` 无关。
+    //   ★ 返回 false = SDL 拒绝（设 mode 失败 / 切 fullscreen 失败 / 实际 flag 与请求不符）⇒ 只 warn，
+    //     ⛔ 不改 guest 语义（虚拟显示器仍是 1280×720）。
+    bool setGuestWindowMode(bool fullscreen) override;
+
     bool submitFrame(const SurfaceArena& arena, const GuestSurface& surface, std::string* err) override;
     // ★ `PresentSink`（`[present-readback]`）：本 sink 这一帧要不要 guest 后缓冲的 CPU 字节。
     //   GPU 直出（claim 成功）⇒ **不要**（target 里才是最新像素）；renderer 回退 ⇒ **要**
