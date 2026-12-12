@@ -8863,6 +8863,49 @@ void FnEmit::dabiCommitAndReturn(const std::string& target) {
     add("ret %GuestRet " + rv);
 }
 
+// =====================================================================================
+// P2b / M1（v13 / #78；`p2a-review` M1 的 20 行扫描）：P2a 的 dabi 分支里"需要 %cpu"的形状
+//
+//   P2a 的硬检查只有 5 条（多 entry / intrinsic root / 多 block / 非 `ret` 收尾 / 发完后 exit-halt）；
+//   guest call / shim / host hook / SSE / `fs:`·`gs:` / x87 这些形状**引用 `%cpu`**，而 D-ABI 的
+//   `%g_<EA>(ptr %host, ptr %mem, i32 %ret_ea)` 没有 `%cpu` ⇒ 今天只会撞 clang 的 undefined value / 构建红。
+//   M1 把它们变成**点名 fail()**：命中 = 需要全量 P2（D↔old 桥 / shim 同步 / SEH），⛔ 不是本原型的放宽点。
+//
+//   判据 = 发射器对这条 insn 会引用 `%cpu`（逐条对照见 `.tmp/radical-aot/p2b-plan.md` §1.2）：
+//     `Op::Call`（lift_dyn / lift_cc / shim）· `Op::Sse` / `Op::Packed`（cpuGep kXmm/kRegs）·
+//     `opIsX87`（fpu 槽 / `@lift_x87_sem`）· 停机类与 Div/Idiv/原子闸（`@lift_stop`）·
+//     rep 串操作（`@lift_rep_bulk`）· `fs:` / `gs:` 内存操作数（eaOf 读 `%cpu.fs_base/gs_base`）。
+// =====================================================================================
+static const char* protoDabiNeedsCpuReason(const Insn& in) {
+    if (in.op == Op::Call) return "guest call / shim / host call";
+    if (in.op == Op::Sse) return "SSE";
+    if (in.op == Op::Packed) return "MMX/SSE packed";
+    if (opIsX87(in.op)) return "x87";
+    switch (in.op) {
+        case Op::Hlt:
+        case Op::Int3:
+        case Op::Int:
+        case Op::Other:
+        case Op::Invalid:
+            return "guest stop";
+        case Op::Div:
+        case Op::Idiv:
+            return "div/idiv #DE stop";
+        default:
+            break;
+    }
+    if (guestAtomicKindOf(in, nullptr)) return "guest atomic RMW (C2 gate)";
+    if (in.rep != 0 && (in.op == Op::Movs || in.op == Op::Stos || in.op == Op::Lods ||
+                        in.op == Op::Scas || in.op == Op::Cmps))
+        return "rep string op";
+    for (int i = 0; i < 3; ++i) {
+        const Operand& op = in.ops[i];
+        if (op.kind == OpKind::Mem && (op.mem.seg_fs || op.mem.seg_gs))
+            return "fs:/gs: memory operand";
+    }
+    return nullptr;
+}
+
 std::string FnEmit::run() {
     // ★ 三个开关都关 ⇒ **整段跳过**（连 preds/succs 都不算）⇒ 默认档逐字节不变是结构性的。
     if (a_on_ || ssa_stats_ != nullptr || join_stats_ != nullptr || b_on_) buildSsaGraph();
@@ -8893,6 +8936,37 @@ std::string FnEmit::run() {
             only.insns.back().op != Op::Ret) {
             fail("proto-dabi: block must end with guest `ret`");
             return body_;
+        }
+        // ---- P2b / M1（v13 / #78）：把"dabi 体里出现需要 %cpu 的形状"从 clang 的 undefined value
+        //   （构建红）改成**点名 fail()**。与上面 5 条并列，⛔ 不静默。
+        //   ⚠ `Op::Call` 这条今天是**防御性**的：`call` 是块分割点 ⇒ 含 call 的块不会以 `ret` 收尾，
+        //     `block must end with guest \`ret\`` 会先红（见 `.tmp/radical-aot/p2b-plan.md` §1.3）；
+        //     真正能被本扫描点名的是 SSE / fs-gs / x87 / Div·Idiv / 原子闸这类**块中途**形状。
+        //   `cur_ea_` 置成 root：`fail()` 会拼 `@ 0x<cur_ea_>`，不让它带上一轮/上一个块的陈旧 EA。
+        cur_ea_ = comp_.root;
+        for (const auto& bkv : comp_.blocks) {
+            const GenBlock& b = bkv.second;
+            const char* block_why = nullptr;
+            if (inShimPage(b.ea))
+                block_why = "shim stub page block entry";
+            else if (structure_.host_hook_eas.count(b.ea) != 0)
+                block_why = "host hook entry (@lift_host_hook)";
+            else if (structure_.plugin_init_eas.count(b.ea) != 0)
+                block_why = "plugin opcode init entry";
+            if (block_why != nullptr) {
+                fail(std::string("proto-dabi: guest call/shim/stop/SSE/fs-gs/x87 is out of scope "
+                                 "(needs full P2) [") +
+                     block_why + " @ block 0x" + hexEa(b.ea) + "]");
+                return body_;
+            }
+            for (const Insn& in : b.insns) {
+                if (const char* why = protoDabiNeedsCpuReason(in)) {
+                    fail(std::string("proto-dabi: guest call/shim/stop/SSE/fs-gs/x87 is out of scope "
+                                     "(needs full P2) [") +
+                         why + " @ insn 0x" + hexEa(in.ea) + "]");
+                    return body_;
+                }
+            }
         }
         // ★ 先发 support（类型 / declare / `@lookup_entry` / `@lift_enter`），再发 wrapper：
         //   LLVM 的命名类型必须先定义再使用（`extractvalue %GuestRet` 在 opaque 类型上非法）。
