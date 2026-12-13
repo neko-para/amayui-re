@@ -99,6 +99,8 @@ struct ProtoDabiStats {
     std::uint64_t dispatches;
     std::uint64_t copies;  // 268 B memcpy 次数（v1 = 0）
     std::uint64_t bytes;   // = 268 × copies（v1 = 0）
+    // ★ P2b-2：D→D 站点的观察次数（正常 dispatch 不搬整块）。
+    std::uint64_t d2d_calls;
 };
 
 // `lift_abi.cpp` 里的 thread-local 实例 / 计数器。

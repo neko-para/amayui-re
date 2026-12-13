@@ -175,6 +175,9 @@ extern "C" std::uint32_t lift_gs_base(void* cpu);
 //   报出来，⛔ 不许静默当成"跑完了"（那会把一次响亮停机变成一次假绿）。
 //   与"回到 trampoline 的哨兵" 0xFFFFFFFF 区分开：那个是**正常**结局（guest 自己 ret 到栈哨兵）。
 inline constexpr std::uint32_t kLiftHalt = 0xFFFFFFFEu;
+// ★ P2b-2 过渡：specialized body 在非 D→D 边界把控制交回宿主（`detail` = 下一 EA），
+//   host 用它继续旧 body；⛔ 不是 v14 的 status 闭集合（P2b-3 的 `@lift_shim_post` 会取代它）。
+inline constexpr std::uint32_t kProtoHandoff = 0x40000000u;
 
 // =====================================================================================
 // ★ S7（D53）：**动态入口** `lift_dyn(cpu, ea)` —— 查派发表 + **尾调用**进目标，
@@ -419,6 +422,10 @@ extern "C" void* lift_proto_begin(void* cpu);                       // P2a：返
 extern "C" void lift_proto_end(void* host);                         // P2a：canonical → cpu_（268 B out）
 extern "C" void lift_tick_host(void* host, std::uint32_t n);        // 只 `cpu->insns += n`
 extern "C" proto::GuestRet lift_entry_miss(void* host, std::uint32_t target, std::uint32_t kind);
+// ★ P2b-2 小闭包：非 D→D 边界交给宿主一次普通派发（HANDOFF）；停机走 `lift_proto_stop`；
+//   `lift_proto_d2d` 是 D→D 站点的观察计数（⛔ 不是产品税；closure 原型才调）。
+extern "C" void lift_proto_stop(void* host, std::uint32_t ea, std::uint32_t kind);
+extern "C" void lift_proto_d2d(void* host);
 
 // ★ S7：`lift_dyn` 的派发表查找**唯一安装点**。运行期由执行臂 / 生成物夹具设成
 //   `lift::aot::lookup`（见 `aot_dispatch.h`）。

@@ -886,6 +886,8 @@ thread_local ProtoHost g_proto_host{};
 std::atomic<std::uint64_t> g_proto_dispatches{0};
 // ★ P2b v1：整块 268 B 同步次数（`lift_proto_begin` / `lift_proto_end` 各 +1）；v1 不再调它们 ⇒ 0。
 std::atomic<std::uint64_t> g_proto_full_copies{0};
+// ★ P2b-2：D→D 站点的观察计数。
+std::atomic<std::uint64_t> g_proto_d2d_calls{0};
 }  // namespace
 
 ProtoHost& protoHost() { return g_proto_host; }
@@ -893,7 +895,8 @@ ProtoHost& protoHost() { return g_proto_host; }
 ProtoDabiStats protoDabiStats() {
     const std::uint64_t n = g_proto_dispatches.load(std::memory_order_relaxed);
     const std::uint64_t c = g_proto_full_copies.load(std::memory_order_relaxed);
-    return ProtoDabiStats{n, c, kSyncBytes * c};
+    const std::uint64_t d = g_proto_d2d_calls.load(std::memory_order_relaxed);
+    return ProtoDabiStats{n, c, kSyncBytes * c, d};
 }
 
 // ★ P2b v1 的 host 边界入口：**只设 thread-local 的 `cpu` 指针，不做任何整块拷贝**。
@@ -936,9 +939,22 @@ extern "C" void lift_tick_host(void* host, std::uint32_t n) {
     h.cpu->insns += n;
 }
 
-// ★ `@lift_enter` 的 miss 臂：响亮停（`status=1` ⇒ wrapper 翻成 `kLiftHalt`）。
-extern "C" GuestRet lift_entry_miss(void* host, std::uint32_t target, std::uint32_t kind) {
+
+// ★ P2b-2：闭包的停机面。只写宿主状态（running / stop_why），不搬 guest 状态。
+extern "C" void lift_proto_stop(void* host, std::uint32_t ea, std::uint32_t kind) {
     ProtoHost& h = *static_cast<ProtoHost*>(host);
+    if (h.cpu != nullptr) ::lift_stop(h.cpu, ea, kind);
+}
+
+// ★ P2b-2：D→D 站点的观察计数（原型读数；⛔ 不是产品税）。
+extern "C" void lift_proto_d2d(void* host) {
+    (void)host;
+    g_proto_d2d_calls.fetch_add(1, std::memory_order_relaxed);
+}
+
+
+// ★ `@lift_enter` 的 miss 臂：响亮停（`status=1` ⇒ wrapper 翻成 `kLiftHalt`）。
+extern "C" GuestRet lift_entry_miss(void* host, std::uint32_t target, std::uint32_t kind) {    ProtoHost& h = *static_cast<ProtoHost*>(host);
     if (h.cpu != nullptr) {
         h.cpu->running = false;
         h.cpu->stop_why = "proto-dabi: @lookup_entry miss（原型只有一个 entry）";

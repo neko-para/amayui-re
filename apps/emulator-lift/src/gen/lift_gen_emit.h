@@ -530,6 +530,12 @@ struct GenIrTarget {
     //   ⇒ 其余所有 `lift_cc_*` 逐字节不变。生成期硬检查会拒绝"多 entry / 内部边 / guest call /
     //   shim / stop / 非 ret 收尾"的 component（它们需要 D↔old 桥，超出单函数原型）。
     std::uint32_t proto_dabi_ea = 0;
+    // ★ P2b-2（小闭包）：`--proto-dabi` 可以给**逗号分隔的 root 集合**。集合非空时
+    //   `proto_dabi_closure = true`：闭包函数用固定 9 槽 live-in/out（过渡 ABI），多 block 用 phi，
+    //   直接 call 到集合内 root 走 D→D（`@g_<callee>_s` 直呼），其余 call / stop 走显式 D↔old 桥。
+    //   ⛔ 单 EA 时仍是 v1 的最小 live-in/live-out 形态（42C74E 的读数不变）。
+    std::set<std::uint32_t> proto_dabi_eas;
+    bool proto_dabi_closure = false;
     // ★ `--no-gpr-ssa-phi`（**只 CLI、CMake 不传**；缺省 **true**）：`--gpr-ssa-join` 从此表示
     //   **Phase 1 + Phase 2**（join 处发逐槽 `phi i32`、前驱块出口 store 可删）。给
     //   `--no-gpr-ssa-phi` ⇒ 退回 **Phase 1**（只删单前驱 store、join 一律 deny、不发 phi）：

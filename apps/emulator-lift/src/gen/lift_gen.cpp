@@ -390,6 +390,9 @@ struct Options {
     //   `%GuestRet @g_<EA>` + 同名旧 ABI wrapper（派发表 / `lift_dyn` 零改动）。
     //   0 ⇒ 一个字节都不改；非 0 只允许"单 entry / 单块 / ret 收尾"的 component（否则 exit 1）。
     std::uint32_t proto_dabi_ea = 0;
+    // ★ P2b-2：`--proto-dabi` 的 root 集合（逗号分隔）与 closure 模式；单 EA 时 `eas` 只有一项。
+    std::set<std::uint32_t> proto_dabi_eas;
+    bool proto_dabi_closure = false;
     // ★ `--no-gpr-ssa-phi`（**只 CLI**，缺省 = true）：`--gpr-ssa-join` 缺省 = **Phase 1 + Phase 2**
     //   （join 处发 phi）；给 `--no-gpr-ssa-phi` ⇒ 只做 Phase 1（join 一律 deny、不发 phi），
     //   用来复现 Phase 1 的历史读数。判据 = `ir_target.gpr_ssa_join && ir_target.gpr_ssa_phi`。
@@ -4249,15 +4252,35 @@ int main(int argc, char** argv) {
             opt.tick_inline = true;
         } else if (a == "--proto-dabi") {
             // ★ P2a 原型：只切**一个** component root 的 body（缺省 0 = 关 ⇒ 产物逐字节不变）。
+            // ★ P2b-2：也接受**逗号分隔的 root 集合**（小闭包）。集合 >1 个 ⇒ closure 模式。
             std::string v;
             if (!needValue("--proto-dabi", &v)) return 2;
-            char* endp = nullptr;
-            const unsigned long parsed = std::strtoul(v.c_str(), &endp, 16);
-            if (v.empty() || endp == v.c_str() || *endp != '\0' || parsed > 0xFFFFFFFFul) {
-                std::fprintf(stderr, "emulator-lift-gen: --proto-dabi needs a 32-bit hex EA\n");
-                return 2;
+            std::set<std::uint32_t> eas;
+            std::size_t pos = 0;
+            while (pos <= v.size()) {
+                const std::size_t comma = v.find(',', pos);
+                std::string one = v.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos);
+                // 允许空白；⛔ 不允许空项（`0x1,,0x2` / 末尾逗号都是输入错误）。
+                const std::size_t b = one.find_first_not_of(" \t");
+                const std::size_t e = one.find_last_not_of(" \t");
+                if (b == std::string::npos) {
+                    std::fprintf(stderr, "emulator-lift-gen: --proto-dabi has an empty EA item\n");
+                    return 2;
+                }
+                one = one.substr(b, e - b + 1);
+                char* endp = nullptr;
+                const unsigned long parsed = std::strtoul(one.c_str(), &endp, 16);
+                if (one.empty() || endp == one.c_str() || *endp != '\0' || parsed > 0xFFFFFFFFul) {
+                    std::fprintf(stderr, "emulator-lift-gen: --proto-dabi needs 32-bit hex EA (comma-separated)\n");
+                    return 2;
+                }
+                eas.insert(static_cast<std::uint32_t>(parsed));
+                if (comma == std::string::npos) break;
+                pos = comma + 1;
             }
-            opt.proto_dabi_ea = static_cast<std::uint32_t>(parsed);
+            opt.proto_dabi_eas = std::move(eas);
+            opt.proto_dabi_ea = opt.proto_dabi_eas.empty() ? 0u : *opt.proto_dabi_eas.begin();
+            opt.proto_dabi_closure = opt.proto_dabi_eas.size() > 1;
         } else if (a == "--gpr-live-flush") {
             // ★ 回填活性过滤（缺省 OFF；ON 只影响内部 br/jcc/单元内 jmp 出口的 `%st` store 行）。
             opt.gpr_live_flush = true;
@@ -4404,6 +4427,8 @@ int main(int argc, char** argv) {
     opt.ir_target.tick_inline = opt.tick_inline;
     // ★ P2a 单函数 D-ABI 原型：同一份 target 旋钮（0 = 关）。
     opt.ir_target.proto_dabi_ea = opt.proto_dabi_ea;
+    opt.ir_target.proto_dabi_eas = opt.proto_dabi_eas;
+    opt.ir_target.proto_dabi_closure = opt.proto_dabi_closure;
     // ★ `--gpr-live-flush` / `--gpr-live-stats` 落到**同一份** target 旋钮上（⛔ 不加并行参数链）。
     //   两者都缺省 false ⇒ OFF 档的产物与今天逐字节相同。
     opt.ir_target.gpr_live_flush = opt.gpr_live_flush;
