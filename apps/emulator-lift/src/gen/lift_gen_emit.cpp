@@ -5415,6 +5415,53 @@ void FnEmit::emitProtoCall(const Insn& in) {
             return;
         }
     }
+    // ---- ★ AOT v13 / S5 前置 B（`REQ-01M9R2K8N6WDR7M2577GY3MGVA` · 设计 §13.9 裁决 (c)）----
+    //   **未特化 guest 函数的调用**不再走 `mode 0` 派发 + 五分类，而是直接 HANDOFF：
+    //     压返回地址（SSA esp，写 guest 内存）→ 9 槽 + `eip = callee` 提交 canonical →
+    //     `emitProtoHandoff(callee, plain=true)` = `{0x40000000, callee}`。
+    //   本帧**明确放弃**：返回地址已经在 guest 栈上（callee 的 `ret` 会弹回 `ret` 那个 EA），
+    //   宿主从 callee 继续；callee 返回后宿主在 `ret` 上做一次普通派发（= S0 已收口的 resume 形状：
+    //   那个 EA 是 `call` 的下一条 ⇒ 它在派发表里，落到同一个分量的 `bb_<resume>`）。
+    //   判据（全部是**既有**的那几条，⛔ 不看 EA 数值 / 段名 / 助记符）：
+    //     ① 静态目标（`op.kind == Imm`）—— 间接目标运行期才知道，**不进**本分支；
+    //     ② 目标在**派发表**里（`dispatchable(target)`，见下）—— "宿主能从它继续"；
+    //     ③ 不是**导入 thunk**（`structure_.import_thunk_eas`，判据 = `absoluteSlotEa` +
+    //        `import_slots`，见 `lift_gen.cpp` 的解析）—— 经 thunk 的 shim 调用**保持现状**
+    //        （前置 A 的处置面；这里一个字节都不改）；
+    //     ④ 返回地址可派发（`dispatchable(ret)`）—— 本帧放弃后宿主必须能从 `ret` 继续，
+    //        否则与旧的 `pd_sp_ok_` 一样**响亮失败**（⛔ 不放宽成"任何 resume 都放行"）。
+    //   ★ `dispatchable` 与 S0 的 `resumeDispatchable()` **同一组谓词**（owner / dropped / 桩页），
+    //     只差第一项：这里用**派发入口集** `gpr_entries_`（components 的 entries 并集，含 D21
+    //     跳表 case —— 那才是 `lift_table.inc` 的真集合），而不是 `entries_`（= `all_entries`，
+    //     它只决定"边目标要不要 `ret i32`"）。26/28/50 三档上两者逐项相同（没有站点依赖那个差）；
+    //     差别只在"D21 跳表 case 当 callee"这一类 —— `entries_` 会把它误判成"不可派发"。
+    //     ⛔ 不改 `resumeDispatchable()` 本身（S0 的面一个字都不动）。
+    //   `call [IAT 槽]`（Mem）在上面两个分支里处置；清单外的槽仍走旧路。
+    auto dispatchable = [this](std::uint32_t ea) {
+        return gpr_entries_.count(ea) != 0 && ownerOf(ea) != 0 && dropped_.count(ea) == 0 &&
+               !inShimPage(ea);
+    };
+    if (op.kind == OpKind::Imm && target != 0 && dispatchable(target) &&
+        structure_.import_thunk_eas.count(target) == 0) {
+        if (!dispatchable(ret)) {
+            fail("proto-dabi v13 S5/B: guest-call resume 0x" + hexEa(ret) +
+                 " is outside the component and is not a dispatchable entry (lift_table.inc)");
+            return;
+        }
+        // ★ `bb_<resume>` 还在本分量里、且**多前驱**时，`emitProtoPhi` 会按 `preds_` 给每个前驱
+        //   找 IR 源 label（找不到就猜 `pd_sp_ok_<p>_<resume>` —— 那是旧路径的成功臂，本帧放弃后
+        //   **不再存在**）⇒ 把这条 guest 边从 `preds_` 里拿掉，让 phi / region-SSA 看到真实的
+        //   前驱集（否则一个不存在的 label 会进 phi ⇒ 非法 IR）。
+        //   单前驱时不必动：`emitProtoPhi` 只做 seed、不引用 label（改了只会让这条**死代码**的
+        //   取值来源变、diff 变大）。
+        if (comp_.blocks.count(ret) != 0) {
+            const auto pit = preds_.find(ret);
+            if (pit != preds_.end() && pit->second.size() > 1) pit->second.erase(cur_block_ea_);
+        }
+        pushValue(i32c(ret));
+        emitProtoHandoff(target, /*plain=*/true);
+        return;
+    }
     // ---- 非 D→D：**一次派发 + `@lift_shim_post` 五分类**（P2b-4；取代 P2b-3 的桥 / HANDOFF 两条）----
     //   ① 读动态目标（`call [esp+x]` 必须在 push 之前读）；
     //   ② `pushValue(resume)`（返回地址写 guest 内存，SSA esp）；

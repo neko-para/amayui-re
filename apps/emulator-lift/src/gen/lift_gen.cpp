@@ -4815,6 +4815,34 @@ int main(int argc, char** argv) {
         gen_structure.import_slots.emplace(image.image_base + image.imports[i].iat_rva,
                                            static_cast<std::uint32_t>(i));
     }
+    // ★ AOT v13 / S5 前置 B（`REQ-01M9R2K8N6WDR7M2577GY3MGVA`）：**导入 thunk 的解析**
+    //   （`poly` 段的 `j_<name>` = 一条 `jmp <纯绝对 IAT 槽>`）。
+    //   判据全部复用既有的两条：① 操作数是纯绝对地址（`absoluteSlotEa`，与 `IatModel` / B2′ 同一份）；
+    //   ② 那个地址是 PE 导入表的一项（`import_slots`）。形状 = 单元的**唯一指令**就是那条 `jmp`
+    //   （单块单指令 ⇒ "整段控制流只有一次尾跳到槽"）。
+    //   ⛔ 不按 EA 范围 / 段名猜；⛔ 不放宽成"任何间接 jmp"（`jmp *%eax` 解析不到槽 ⇒ 不进集合，
+    //   它的站点仍走旧路）。集合的消费者只有发射器的 D-ABI 调用点（见 `GenStructure::import_thunk_eas`）。
+    for (const GenComponent& comp : components) {
+        if (comp.blocks.size() != 1) continue;
+        const GenBlock& only = comp.blocks.begin()->second;
+        if (only.insns.size() != 1 || only.insns[0].op != lift::Op::Jmp) continue;
+        std::uint32_t thunk_slot = 0;
+        if (!lift::aot::absoluteSlotEa(only.insns[0].op0(), &thunk_slot)) continue;
+        if (gen_structure.import_slots.count(thunk_slot) == 0) continue;
+        gen_structure.import_thunk_eas.insert(comp.root);
+    }
+    if (!quiet() && !gen_structure.import_thunk_eas.empty()) {
+        // 一次性读数（确定性；⛔ 不进判据）：解析出了哪些导入 thunk（用于与 `[step] mode=0` 直方图对账）。
+        std::string list;
+        for (const std::uint32_t ea : gen_structure.import_thunk_eas) {
+            char b[16];
+            std::snprintf(b, sizeof(b), "%08X", ea);
+            if (!list.empty()) list += ",";
+            list += b;
+        }
+        std::fprintf(stderr, "lift-gen: [import-thunk] eas=%zu（%s）\n",
+                     gen_structure.import_thunk_eas.size(), list.c_str());
+    }
     // ★ AOT v13 / S1b（REQ-01M9R2K5NYTBZAGJEP1G009TA1）：**被选槽**（构建期常量清单，见
     //   `gen/lift_iat.h` 的 `shimShellMigrated`）。用的是**同一条** `PeImage::imports` 遍历
     //   （名字归一与 `bind()` 逐字相同：按序号导入叫 `#<n>`）⇒ 槽 EA 与运行期 `bind()` 同一个落点。

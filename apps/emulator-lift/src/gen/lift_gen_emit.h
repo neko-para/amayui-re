@@ -247,6 +247,15 @@ struct GenStructure {
     //   · `--no-shim-import` / `--no-s7` ⇒ 空（与 `import_slots` 的回退面同一口径）。
     //   ★ S5 时清空清单（改成全量槽）；⛔ 不要在这里按"哪些槽快"加条目。
     std::set<std::uint32_t> shim_shell_slots;
+    // ★ AOT v13 / S5 前置 B（`REQ-01M9R2K8N6WDR7M2577GY3MGVA`）：**导入 thunk** 的单元根 EA 集合。
+    //   形状（poly 段 `j_<name>`）= 单元的**唯一指令**是 `jmp <纯绝对 IAT 槽>`，且那个槽是 PE 导入
+    //   表的一项。两条判据都是**既有**的：`absoluteSlotEa`（纯绝对地址的唯一判据）+ `import_slots`
+    //   （`PeImage::imports` 的槽表）。⛔ 不按 EA 范围 / 段名 / 助记符猜。
+    //   唯一的消费者 = `emitProtoCall` 的非 D→D 分支：**调用 thunk 的站点语义上就是一次 shim 调用**
+    //   ⇒ 它**保持**旧的 `mode 0` 派发（前置 A 的处置面），只有"不是 thunk 的派发表入口"才按
+    //   §13.9 裁决 (c) 直接 HANDOFF。
+    //   ★ 空集 ⇒ 发射器一个字节都不改（既有夹具 / 不走 D-ABI 的产物）。
+    std::set<std::uint32_t> import_thunk_eas;
 };
 
 struct GenEmitStats {
