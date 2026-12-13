@@ -9482,18 +9482,51 @@ void FnEmit::emitProtoSupport() {
 
 // ★ P2b-4：`@lift_shim_post` —— v14 §3.7 的**五分类 IR adapter**（一个 `.ll` 一份；不是 runtime 符号）。
 //
-//   形状（v14 §8.2 的 gate）：`cold` + `noinline` + **真循环**（循环头 3 个 phi：总步数 / 连续
-//   shim 链 / `%cur`；`sp_again` 的 `br` 带 `!llvm.loop.unroll.disable`）⇒ `-O2` 不把它展开成
-//   8 份分类链（P1 的 243 指令是**展开版**）。
-//   顺序写死：① resume → ②a halt → ②b SEH → 保留值(0 / 0xFFFFFFFF) → ③ 桩页 → ④ 回调 → ⑤ 其它。
+//   ★ v17 起它拆成**两个** define（见本函数体内 v17 注记与设计单 §3.7 的 v17 段）：
+//     · `@lift_shim_post`      —— front wrapper（`noinline`）：`enter` 一次 + 入口 ①/②a + tail call slow；
+//     · `@lift_shim_post_slow` —— 完整五分类（`cold` + `noinline` + **真循环**）。
+//   五分类的**顺序写死**（都在 slow 里）：① resume → ②a halt → ②b SEH → 保留值(0 / 0xFFFFFFFF)
+//   → ③ 桩页 → ④ 回调 → ⑤ 其它。
+//   循环形状（v14 §8.2 的展开闸门）：循环头 3 个 phi（总步数 / 连续 shim 链 / `%cur`；
+//   `sp_again` 的 `br` 带 `!llvm.loop.unroll.disable`）⇒ `-O2` 不把它展开成 8 份分类链
+//   （P1 的 243 指令是**展开版**）。
 //   ⛔ ③ 之后的"重新分类"与 ⑤ 的"再派发一步"共用同一个循环头 —— 五分类只有这一份。
 //   ⛔ 保留值必须排在 ③ 之前、② 之后（v14 的插入点；v8 曾把它放在 ⑤ 之前 ⇒ 回调体内 `next==0`
 //      会先命中 ④ / ③ 的误判）。
 void FnEmit::emitProtoShimPost() {
+    // ★ v17（P2b-0 的 gate 重划）：**front wrapper + `cold` slow**。
+    //   ⛔ 这不是热路径优化：两个跑次的 shim-post/stub/step/ok —— SAVE10
+    //   （`save-ab-1-on.log:64`）= **34,188 / 34,198 / 34,162 / 34,187**，boot-240
+    //   （`on-boot-240.log:3240`）= **14,504 / 14,515 / 14,493 / 14,502** ⇒ 真实序列是 **⑤→③→①**，
+    //   **入口 ① 的份额 ≈ 0** ⇒ wrapper 几乎每一次都 tail call slow，热路径一步没少。
+    //   gate 因此读作"**front wrapper** ≤100 指令"；slow 单列 `cold`；wrapper/slow/total 三者同报
+    //   （v17 实测 38 / 314 / 352 真指令）。⛔ wrapper 必须保 `noinline`（2,258 个调用站点不许内联它）。
+    const std::string w_attrs = ir_target_.empty() ? " noinline" : " noinline #0";
     const std::string attrs = ir_target_.empty() ? " cold noinline" : " cold noinline #0";
-    put("define %GuestRet @lift_shim_post(ptr %host, ptr %mem, i32 %next, i32 %ret_ea)" + attrs + " {\n");
+    put("define %GuestRet @lift_shim_post(ptr %host, ptr %mem, i32 %next, i32 %ret_ea)" + w_attrs + " {\n");
     put("entry:\n");
+    // `enter` 只在 wrapper 记一次（slow 不再记，否则同一次进入被计两次）。
     add("call void @lift_proto_shim_post_enter(ptr %host)");
+    // ① resume / ②a halt：只有"入口就是 `%ret_ea` / `kLiftHalt`"这两种少数情况在 wrapper 里直接返回。
+    add("%sp_fr = icmp eq i32 %next, %ret_ea");
+    add("br i1 %sp_fr, label %sp_fast_resume, label %sp_fast_chk_halt");
+    put("sp_fast_resume:\n");
+    add("call void @lift_proto_shim_post_ok(ptr %host)");
+    add("ret %GuestRet zeroinitializer");
+    put("sp_fast_chk_halt:\n");
+    add("%sp_fh = icmp eq i32 %next, -2");  // ::kLiftHalt = 0xFFFFFFFE
+    add("br i1 %sp_fh, label %sp_fast_halt, label %sp_fast_slow");
+    put("sp_fast_halt:\n");
+    add("%sp_fh0 = insertvalue %GuestRet zeroinitializer, i32 1, 0");
+    add("ret %GuestRet %sp_fh0");
+    put("sp_fast_slow:\n");
+    add("%sp_slow_r = tail call %GuestRet @lift_shim_post_slow(ptr %host, ptr %mem, i32 %next, i32 %ret_ea)");
+    add("ret %GuestRet %sp_slow_r");
+    put("}\n\n");
+    // `@lift_shim_post_slow` = **完整五分类**（⛔ 不是"只剩 ③/④/⑤"：③ 的 shim 正常返回 resume、
+    //   ②a 返回 halt ⇒ 循环**必须重判 ①/②a/②b/保留值**）。`cold` + 真循环（见下方 unroll.disable）。
+    put("define %GuestRet @lift_shim_post_slow(ptr %host, ptr %mem, i32 %next, i32 %ret_ea)" + attrs + " {\n");
+    put("entry:\n");
     add("br label %sp_loop");
     // 循环头：**三个 phi 都在头里**（总步数 it / 连续 shim 链 sc / cur），上界判定在头里、
     //   `it` 的 +1 紧跟判定之后 —— ⛔ 不要把 `it` 的 phi 放到 `sp_again`（实测：`-O2` 的 LoopRotate

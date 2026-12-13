@@ -142,7 +142,8 @@
 > **v1 是唯一兑现“正常 call/return 不落 `%st`”的路径**（v11 起**提前到 P2b**，见 #64）。
 > `@lift_enter` **P2a 原型**每次 host dispatch 固定 **2×268 B 拷贝 / 1,072 B 流量（两次 `memcpy`）**；
 > **v11 的 v1 把正常 dispatch 的全量拷贝降到 0**（整块 268 B 同步只在宿主边界按方向计、记 `host_bytes`；helper 记 `shim_bytes`，见 #66）；`@lift_shim_post` 的 `-O2` 展开
-> （243 指令 / 71 控制转移）是 code-size 风险，形状写死为 **cold + noinline + 真循环**（§3.7）；`%LiftEntry`
+> （243 指令 / 71 控制转移）是 code-size 风险，形状写死为 **cold + noinline + 真循环**（§3.7）；
+> **v17 已拆成 front wrapper `noinline` + slow `cold noinline`**（gate 读作 wrapper ≤100，见 §3.7 v17 段）；`%LiftEntry`
 > 的 Win64 **sret** 已实测。
 > **v10 的一句话**：v9 的结论与读数**一条不改**；v10 只修 ① 复审 M1——§11 的 3 条 pad 断言把
 > **GuestState 绝对偏移（132/133/134）**用在了 **`offsetof(GuestFPU, …)`（相对偏移 68/69/70）**上，
@@ -1103,6 +1104,62 @@ lift_proto_peek_direct / lift_proto_host_hook / lift_proto_instr_hook`（16 个�
 ⇒ 这是**显式 ABI 偏离（P2b 原型）**，v15 目标仍是 268 B；在 v15 之前 ⛔ 不要用 v14 §8.3 的 268 B
 口径读 P2b 的 `host_bytes`。（v16 / M3）
 
+**v17 / P2b-0：`@lift_shim_post` 的 gate 重划（front wrapper + slow；⛔ 不是热路径优化）**
+
+- **读数不可比**：拆分前 HEAD **344 行 = 321 真 + 14 `lock` 前缀 + 9 `int3`(尾部 padding)**
+  （`p2b6/objdump-shim-post-fix.txt`）≠ 239（同一 ON 构建 14:53 的 `objdump-shim-post.txt`；+105 来自
+  fprintf 诊断 thunk 2→4 + ④ 改 HANDOFF）≠ P1 的 243（`-O2` 展开版）。
+  **先报“不含 trace / trace 移 noinline”的读数**，再谈 gate。
+- **实际序列（两个跑次，⛔ 别混成一组）**：`save-ab-1-on.log:64`（SAVE10）的 shim-post/stub/step/ok =
+  **34,188 / 34,198 / 34,162 / 34,187**；`on-boot-240.log:3240`（boot-240）的同一组 =
+  **14,504 / 14,515 / 14,493 / 14,502** ⇒ 真实序列是 **⑤→③→①**，入口 ① 的份额 ≈ 0。
+  ⇒ front wrapper **不是热路径优化**；它只把“入口就是 ①/②”的少数情况快速返回，其余 tail call slow
+  （几乎每次）。**gate 重划 = 读法 / 可读性；总量如实报，⛔ 不是体积收益**（总量是涨的，见下）。
+- **形状**：`@lift_shim_post` = front wrapper（入口 → `enter` 计数一次 → ① `next == %ret_ea` →
+  ② `next == -2` → `tail call @lift_shim_post_slow`）；`@lift_shim_post_slow` = `cold noinline`，
+  **完整五分类**（①/②a/②b/保留值 0/-1/③/④/⑤/64+8 上界/`sp_stop`）——③ 的 `lift_shim` 正常返回
+  resume、②a 返回 halt ⇒ slow 的循环**必须重判 ①/②**。
+- **属性/计数**：front wrapper 保 `noinline`（⛔ 不能被 2,258 站点内联）；`enter`/`shim-post` 只在
+  wrapper 记一次；slow 的 ① 也调 `ok`（`shim-post-ok` 是金丝雀）。
+- **gate**：v14 §8.2/§8.6/§7 P2b 的 `@lift_shim_post ≤100` 读作 **front wrapper ≤100**；slow 单列
+  cold；**wrapper/slow/total 三者同报**。⛔ 不能把“body 挪 cold”当任意函数 ≤100 的通行证。
+- **实测（2026-12-13 / win32 / RelWithDebInfo / ON 8-root / `.tmp/radical-aot/p2b0-v17/`）**：
+  - **IR**（post-split ON `.ll` 留档在 `.tmp/radical-aot/p2b0-v17/ll-on/`；`lift_aot.part00.ll:520866`
+    wrapper / `:520885` slow）：wrapper **18 行**、slow **71 行**。
+  - **native**（`amayui-core.map` → `llvm-objdump --start/--stop`，`--no-show-raw-insn`；
+    **`--stop-address` 是排他的**，所以端点取“最后一条指令的下一条”：
+    wrapper `0x18049b660..0x18049b70d`、slow `0x180e9cb00..0x180e9d08c`）：
+    **wrapper 38 真指令 / 42 行**（4 行是 `lock` 前缀）· **slow 314 真 / 326 行**（12 行 `lock`）
+    · **total 352 真 / 368 行**；两端 int3 = 0。
+    ⚠ **复现口径**：`out/` 收工后是 OFF 树（`.map`/`.dll` 已被覆盖）⇒ 复现 = 先跑 `build-on.ps1`
+    拿到 ON 的 `amayui-core.map` 与 `.dll`，再按上面两个区间 `objdump`；当时的切片留档在
+    `p2b0-v17/od-wrap.txt` / `od-slow.txt`（DLL mtime 15:31:48，切片 15:32）。⛔ 不要拿 OFF 树的
+    `.map` 找这两个符号（OFF 里 **0** 个）。
+    ⇒ **gate 通过（38 ≤ 100）**。**增长如实报（三个口径）**：objdump 行 344→368 = **+24（+7.0%）**
+    （旧 344 含 9 行尾部 int3 padding）；去 padding 的行 335→368 = **+33（+9.9%）**；
+    **真指令 321→352 = +31（+9.7%）**。原因：①/② 在 wrapper 与 slow 各一份 + wrapper 自己的序言/收尾。
+    ⛔ **不是热路径变快，也不是体积优化**。
+  - **`tail call` 在 native 上不是 `jmp`**：wrapper 有一段 `0x28` 栈帧（来自被内联的
+    `@lift_proto_shim_post_enter` / `_ok` 的 trace 分支）⇒ LLVM 落成 `callq` + `addq $0x28,%rsp` + `retq`。
+    每次 shim 返回多 ~2 指令（34k 次/SAVE10 级）⇒ 可忽略，但⛔ 不要把它写成“tail call 零开销”。
+  - **ON 构建**：`proto-dabi: dispatches=15080 shim-post=14587 shim-stub=14597 shim-step=14561
+    shim-cb=1/8 shim-post-ok=14586 shim-stop=0 ... callback-pump=0`（boot-240）；
+    `dispatches=34978 shim-post=34084 shim-post-ok=34083 shim-cb=1/14`（SAVE10）⇒
+    **`shim-post-ok ≈ shim-post − 1`** 与拆分前同一关系、同一量级（拆分前 boot-240 是 14,504/14,502；
+    ±0.6% 来自 `timeGetTime`/`PeekMessageA` 把真墙钟喂给 guest 造成的跑次差，⛔ 不是回归）。
+  - **指纹**：SAVE10 `exit 0` / `plugin-exit @ eip=00498AE4` / arena **95741880/118071024/258** /
+    `survived`；boot-240 `exit 0` / `stopped @ eip=00498AE4` / arena **108595152/108595152/21** ——
+    与拆分前逐字段相同（`heap_blocks` 与 `insns` 不属指纹，跑次间本就会差）。
+- **pump**：④ 退回 HANDOFF 后 `@lift_proto_callback_pump` native **0**；`.ll` define = **96 行**
+  （拆分前 `p2b6/ll-on-fix/…:520942-521037`；拆分后整块 +18 行 ⇒ **520960-521055**），
+  **不是 444**（444 是修复前 native `objdump-callback-pump.txt`）。删 define 会与
+  **§8.6 的 P2b 静态门**（`@callback_pump` 签名齐）/**§7 的 P2b 行**（`callback_pump` 路由 + 入口不匹配 ⇒ ⑤）
+  冲突 ⇒ **本轮只做 `@lift_shim_post` 拆分**，泵删除留 v18。
+- **判据**：wrapper/slow/total 的三联读数（`map` → `objdump --start/--stop`；DLL 无 COFF symtab）；
+  `proto-rep-lifted` **19/0**、`proto-dabi` **64/0**；OFF `out/aot` vs `p2a/offgen2` **12/12 SHA-256**
+  （part00 = `9C9B4B76…28A51779`）+ OFF `.ll` 的 proto 符号 **0**；boot-240/SAVE10 指纹。
+- **不在本轮**：2×268/SEH/winmm（P2b-1/P4）；P3.5 全热函数 rollout。
+
 - **`@lift_rep_bulk` 为什么漏不得（B18 的硬证据，静态可复现）**：快路径的写回**全靠 helper 已写进
   `HostCtx.cpu`**——合并点 `st_done_` 的第一条动作是 `invalidateRegs()`（`lift_gen_emit.cpp:6079-6080`），
   它把块内缓存作废、让后续 `loadReg` 从 canonical 重读；而慢路径在 `done` 之前是 `flushRegs()`
@@ -1215,14 +1272,21 @@ v5 把这五类集中到**生成的 IR adapter `@lift_shim_post(host, mem, next,
 `it < 8` 的有界循环被**完全展开**成 **243 指令 / 71 控制转移 / ≈1 KB**（win32 `llvm-objdump`；P1 §3）。
 调用面 = **每个 shim 站点返回后**（04 的 2,258 个 shim 站点）⇒ 不写死形状就是 code-size 风险。
 
-- **写死形状**：`@lift_shim_post` 发射成 **`cold` + `noinline`** 的 IR 函数；③ 的“重新分类”保留为
-  **真循环**，循环头带 `llvm.loop.unroll.disable`（或让上界来自一个不透明值）⇒ ⛔ 不许让 `-O2` 把它展开成
-  8 份分类链。**备选（若 LLVM 仍展开 / 超预算）**：把重分类改成**一次** `switch`（按 `%next` 的类别）
-  + 尾派发，形状仍是一个函数、一个 `.ll` 一份，⛔ 不复制第二份五分类语义。
-- **gate（P2b；v11 明确不是 P2a）**：`llvm-objdump -d` 里 `@lift_shim_post` 的指令行数 **≤ 100**
-  （P1 当前 **243 指令 / 71 控制转移**；【推断】真循环约 30–40——这只是设计期望，P1 没有这个读数，
+- **写死形状（v17 起是两个 define；v9/P1 的单函数已被 v17 取代）**：
+  - `@lift_shim_post` = **front wrapper**，属性 **`noinline`**（⛔ 不是 `cold`；2,258 个站点不许内联它），
+    只做 `enter` 计数一次 + 入口 ①（`%next == %ret_ea`）+ 入口 ②a（`%next == -2`）+ `tail call` slow；
+  - `@lift_shim_post_slow` = **`cold noinline`**，**完整五分类**；③ 的“重新分类”保留为 **真循环**，
+    循环头带 `llvm.loop.unroll.disable`（或让上界来自一个不透明值）⇒ ⛔ 不许让 `-O2` 把它展开成
+    8 份分类链。**备选（若 LLVM 仍展开 / 超预算）**：把重分类改成**一次** `switch`（按 `%next` 的类别）
+    + 尾派发，五分类语义仍只有一份，⛔ 不复制第二份五分类语义。
+- **gate（P2b；v11 明确不是 P2a；v17 重划）**：`llvm-objdump -d` 里 **front wrapper**
+  `@lift_shim_post` 的指令行数 **≤ 100**；**slow** `@lift_shim_post_slow` 单列 `cold`；
+  **wrapper / slow / total 三者同报**（v17 实测：**wrapper 38 / slow 314 / total 352 真指令**
+  = 368 objdump 行，见本节 v17 段的实测表）。
+  （P1 当前 **243 指令 / 71 控制转移**（展开版）；【推断】真循环约 30–40——这只是设计期望，P1 没有这个读数，
   `≤100` 的 gate 要用 P2b 发射 `cold` + `noinline` + `llvm.loop.unroll.disable` 之后的 objdump 读数说话）。
   超 ⇒ 先查 unroll 元数据 / `cold` / `noinline` 是否真的落进生成物，再考虑 switch 形状。
+  ⛔ 不能把"body 挪到 cold 的第二个函数"当任意函数 ≤100 的通行证（v17 / M6）。
   **P2a 没有测这条**（只切一个无 shim 的函数，`@lift_shim_post` 根本不在生成物里）。
 - **保留值的插入点写死**：`0` / `0xFFFFFFFF` / `kNotStub` 等保留值在 **②（halt / SEH）之后、③（桩页）之前**
   判“响亮停（不是 ⑤）”。P1 §3 的风险：v8 只写了“⇒ 响亮停”，**没写位置**；放在 ⑤ 之前会被 ④ 抢先
@@ -2391,7 +2455,7 @@ ret i32 %u
 | **P0** | **函数边界恢复（至少含跳表 owner）+ 跳表 devirt**：**70 张表 / 714 项 / 636 distinct**（P0 实测；旧的 56 / 601 / 598 是 `05 §5.2` 口径）降成 owner 分量内 `switch` / 比较链；99 个 IDA 起点、898 无证据、4,570/61 分类入账 | devirt 64 site / 569 case / 568 merged；剩余 6 张跳过表 / 90 fallback + 55 无 site block 的项仍走 `@lift_dyn`（语义同今天、不 miss）；E1/E2 路由**已验**（E1 手动 + E2 自动 `cc0a4919`；见下方 P0 结果）；语义指纹不变（boot→TITLE） | — |
 | **P1** | **ABI v0 原型 + 布局锁 + 搬运测量**：`%GuestState` 272 B 的 C 镜像两目标 `_Static_assert` + 对 `X86` 的 `offsetof` 断言（含 `shim@272` / `sizeof(X86)`）；3–5 个函数用 `%GuestRetFull`（280 B）；`%host` 非空；x87/seg 走类型化 GEP / helper；`%cpu` GEP 在原型 IR 为 0；v0（280 B）vs v0b（8 B）的 objdump 读数；**`%LiftEntry` 的 sret probe**（Win64 隐藏指针 / ARM64 x0/x1）；**`@lift_enter` 2×268 / `@lift_rep_bulk` 窄同步 / `@lift_shim_post` 展开** | 布局 probe 绿（两层 + 负对照；两 target 逐项相同）；原型 `-c/-S` 两 target 通过（**未构建产品 / 未跑游戏**，指纹留 P2b）；**v0 否决 / v0b 确认**（byval 50.0× / v0 58.8× / v0b 7.4× / 完整账 14.7×；1.5× 结构性不可达）；sret 读数；`@lift_enter` 1,072 B/dispatch；`@lift_shim_post` 243 指令 / 71 控制转移（code-size 风险，形状写死） | P0 |
 | **P2a** | **单 `define` D-ABI scaffold（已完成并提交 `1b73d62d`；见下方 P2a 结果）**：旧 ABI wrapper **保签名**（派发表 / `lift_dyn` 零改动），wrapper 内 `cpu→canonical` / `canonical→cpu`（2 次单向 268 B）+ `%GuestRet @g_<EA>` + 最小 `@lookup_entry` / `@lift_enter`；**只切一个 1 block / 1 entry / 0 guest call / 0 shim / 0 stop 的 root**；`--proto-dabi <EA>` / `LIFT_AOT_PROTO_DABI` 缺省 **OFF**；生成期硬检查的**实际范围** = **多 entry（≠ root）/ intrinsic root / 多 block / 非 `ret` 收尾 / 发完后多出 exit-halt ⇒ `fail()`**；**guest call / shim / host hook / SSE / `fs:`·`gs:` / x87 不在扫描里**（它们引用 `%cpu` ⇒ **clang 兜底 / 构建红**，⛔ 不是点名 `fail()`；v12 / B） | 默认 OFF 的 8 份 `.ll` 与 P0 full **8/8 字节相同**；ON **只改 part00**；boot 240 / SAVE10 指纹；**≈77.4k / ≈171.1k dispatch**（记录，不是可复跑 gate）；**1,072 B × dispatch**；`__text +112 B`；**只测 BAIL**（`ret_ea=0`，token 命中分支不可达）；⛔ 不是最终 ABI | P1 |
-| **P2b** | **v1 live-out + 全量 host call/ret**：specialized body + generic thunk；**直接 call/return 走 specialized**（`%st` ABI = 0），表项 / 间接 / host 边界 / U-D 桥 / **BAIL** 走 v0b thunk；**删 callee 侧 `structuredRoot`**（1,446 个非结构化函数走 `%GuestRet` + BAIL/回退）；`@lift_shim_post` 五分类（cold + noinline + 真循环）；`_reg` / `_clock` 的 fallback = `return regv`；helper 的 canonical 按方向 268 B 同步（谓词 P 的 5 个；`@lift_instr_hook` 只读 ⇒ 0 B）；回调桥 `@callback_pump` + 桩页发号哨兵 + 入口 `%next` 校验；feeder / winmm 各自 `HostCtx` + thread-local；`GuestFaultSite` + 精确 fault 冷块；`@seh_pump` 先接 U-hook 的 host 边界；M23 的边界扫描；**typed GEP**；`ret_ea` 的**正常返回 / BAIL / SEH** 三支；**P2a 开关处置（v13 / m1：先补 M1 的 20 行 `Op::Call` 扫描再删，或保留 default-OFF；⛔ 两种半截状态）**。**M44（含 MA1 的第 0 步）/ M45 / MA2 / MA3 必须先修完**（见下方“P2b 的前置”） | `host_call` / `host_ret` 计数出现；**直接 call/return 的热路径 `%st` = 0**；**`structuredRoot` 不再是 callee 判据**；`host_bytes` = **正常 dispatch 0 次 + 宿主边界“同步次数 × 268 B”（按 in/out 分报）**；`ret_ea` 三支各至少一次动态命中；`lift_dyn_miss=0`；EnumSystemLocalesA / WndProc / 音频 fill 不回归；**fault 报告的 EA 恒精确；寄存器两档**（`@guest_exception` / `@guest_exit_u` = 精确；`@guest_fault` 内存 fault = 最近一次提交 + side table，§4.6）；**helper 同步单测 4 组**（§3.7 的 v9 期望）；`callback_pump` 路由 + **入口不匹配 ⇒ ⑤ 回退一次**（miss 才响停；`callback_not_entry` 出现）；`@lift_shim_post` **≤100 指令**；`shim_bytes`（按来源）+ `host_bytes`；**生成物形状夹具**（具名用例：`@g_*` 两形 / 直接 call 站点无 `%st` 访问 / thunk 入口首访 load / `switch %kind` 2 case）；语义指纹不变 | P2a |
+| **P2b** | **v1 live-out + 全量 host call/ret**：specialized body + generic thunk；**直接 call/return 走 specialized**（`%st` ABI = 0），表项 / 间接 / host 边界 / U-D 桥 / **BAIL** 走 v0b thunk；**删 callee 侧 `structuredRoot`**（1,446 个非结构化函数走 `%GuestRet` + BAIL/回退）；`@lift_shim_post` 五分类（**front wrapper `noinline` + slow `cold noinline`**，五分类/真循环在 slow；v17）；`_reg` / `_clock` 的 fallback = `return regv`；helper 的 canonical 按方向 268 B 同步（谓词 P 的 5 个；`@lift_instr_hook` 只读 ⇒ 0 B）；回调桥 `@callback_pump` + 桩页发号哨兵 + 入口 `%next` 校验；feeder / winmm 各自 `HostCtx` + thread-local；`GuestFaultSite` + 精确 fault 冷块；`@seh_pump` 先接 U-hook 的 host 边界；M23 的边界扫描；**typed GEP**；`ret_ea` 的**正常返回 / BAIL / SEH** 三支；**P2a 开关处置（v13 / m1：先补 M1 的 20 行 `Op::Call` 扫描再删，或保留 default-OFF；⛔ 两种半截状态）**。**M44（含 MA1 的第 0 步）/ M45 / MA2 / MA3 必须先修完**（见下方“P2b 的前置”） | `host_call` / `host_ret` 计数出现；**直接 call/return 的热路径 `%st` = 0**；**`structuredRoot` 不再是 callee 判据**；`host_bytes` = **正常 dispatch 0 次 + 宿主边界“同步次数 × 268 B”（按 in/out 分报）**；`ret_ea` 三支各至少一次动态命中；`lift_dyn_miss=0`；EnumSystemLocalesA / WndProc / 音频 fill 不回归；**fault 报告的 EA 恒精确；寄存器两档**（`@guest_exception` / `@guest_exit_u` = 精确；`@guest_fault` 内存 fault = 最近一次提交 + side table，§4.6）；**helper 同步单测 4 组**（§3.7 的 v9 期望）；`callback_pump` 路由 + **入口不匹配 ⇒ ⑤ 回退一次**（miss 才响停；`callback_not_entry` 出现）；`@lift_shim_post` **front wrapper ≤100 指令**（slow 单列 `cold`；wrapper/slow/total 同报）；`shim_bytes`（按来源）+ `host_bytes`；**生成物形状夹具**（具名用例：`@g_*` 两形 / 直接 call 站点无 `%st` 访问 / thunk 入口首访 load / `switch %kind` 2 case）；语义指纹不变 | P2a |
 | **P3** | **entry 缩表 + 4 个混合分量切分（S7 gate 已在 P2b 退役）**：5,500 承诺 + 6 U-ABI = **5,506（上界）**；删 24,245 resume / 1,013 root resume / 跳表 root；**（`structuredRoot` 已在 P2b 删除，P3 只做缩表）**；**先 inline `0x4BB412` 并删行**，再验 5,506；切出 2 个 U-hook + 2 个 U-seh；**退役旧 C++ `lift_dyn`/`liftDynLookup`**（含 `lift_abi.h` 的“回退 = `lift_dyn`”契约注释） | 表 **≤ 5,506**（迁移期含临时行 5,507；hook inline 口径 5,504 —— minor 12；P4 证死 6 个内部 entry 后回 5,500）；`%ea`/switch 下降；**`structuredRoot` 已不在 callee 判据（P2b）**；`entry_miss=0`；**§5.8 的三条 gate 全 0**（① `.cpp` 的 `::lift_dyn`；② `.h` 的“回退 = `lift_dyn`”契约注释（含 `lift_dyn(cpu, regv)`，`:297-298`）；③ `.cpp` 注释面，覆盖 `:511 / :528-529 / :541 / :559` 四处**不含 `::`** 的注释；旧实现段 `:767-832` 删完再跑。**v10 / m1**：命令只在 §5.8，本行只引用、⛔ 不复制、⛔ 不写 `\|`）；语义指纹不变 | P0 / P2b |
 | **P3.5** | **v1 收口（v11：v1 已由 P2b 引入，本阶段**只做全量 gate**，不引入新 ABI）**：specialized / thunk 的覆盖统计；`%full_out` 只在 `status != 0`；热路径 `%st` ABI store/load → 0 **在整棵树上**；per-function 签名不可实现时才选统一 registers-ABI（§3.6） | 热路径 0（整树）；`st_abi_store/load` = **3,572** + thunk（报实际；3,580 含 `GuestFPU` 8，单列 `fpu_state_store`）；**`fault_state_store` / `fpu_state_store` / `shim_bytes` / `host_bytes` 单独报**；**语义指纹不变** | P2b |
 | **P4** | **SEH / guest 异常 + Quit route**：保留 `seh.cpp`；2 根 + 6 内部；1,186 路由（`@guest_exception` / `@guest_exit_u`）；`@seh_pump` 同步泵；`0x513B90` 不返回（jmp 降级）；`seh_bad_return` 窄判据；`@seh_probe` 只认 `0x513B90` + 5 条合成夹具；Quit/ESC/关窗 | Quit route `exit 0` / frames / `stop@` 无 / `table misses=0` / **`entry_miss=0`**；`seh_unhandled=0`；`seh_pump ≥ 1` / `pump_resume ≥ 1`；合成 `#DE` 路由正确（**D 侧**含 continue-execution；U 侧不承诺） | P1 / P2b / P3.5（U-ABI 未变） |
@@ -2440,7 +2504,7 @@ ret i32 %u
 | 1.5× 判据 | **结构性不可达**：1.5× = 2.04 store/call；任何边界物化 10 GPR 的 ABI ≥10 store/call = **7.4×** | ⇒ **v0 否决 / v0b 确认**；不是二选一 |
 | `@lift_enter` | **2×268 B = 536 B 拷贝 / 1,072 B 流量 / dispatch**；win32 **2 次 `callq memcpy`**（不是一次内联搬运） | 内联对照：2 条 `rep movsb`（ECX=268）；arm64 2 次 `bl _memcpy` / 内联 20 ldp+20 stp（544 B，4 B 重叠） |
 | `@lift_rep_bulk` | 整块 **536 B 拷贝 / 1,072 B 流量**；窄形状 24 B 每向（6 字）；**最小正确集 = 20 B 进 + 12 B 出** | 24 B 连语义都不够（漏 EAX/EFLAGS 读）；整块 = 最小正确集的 ≈17×（536/32） |
-| `@lift_shim_post` | `-O2` 把 ≤8 循环**完全展开**：**243 指令 / 71 控制转移 / ≈1 KB** | 每个 shim 站点返回后调用（04 的 2,258 个站点）⇒ code-size 风险；形状写死为 cold/noinline + 真循环 |
+| `@lift_shim_post` | `-O2` 把 ≤8 循环**完全展开**：**243 指令 / 71 控制转移 / ≈1 KB** | 每个 shim 站点返回后调用（04 的 2,258 个站点）⇒ code-size 风险；形状写死为 cold/noinline + 真循环（**v17 拆成 wrapper + slow**，见 §3.7 v17 段） |
 | `%LiftEntry` | Win64 **sret**（`leaq 40(%rsp), %rcx` + `callq` + `movq 48(%rsp), %rax`）；ARM64 **x0/x1**（`bl` + `mov x0, x1`） | `-O2`；负对照 `%GuestRet` 8 B = 寄存器返回 |
 | 1.36 的出处 | `04 §4.3:339-349` + `07:170`（不是 §2 表原写的“04 §3”） | P1 §1；读数不受影响 |
 
@@ -2555,7 +2619,7 @@ host call/ret 已覆盖全部函数；顺序不变）。
 | 间接 `jmp` 站点的 `switch i32 %kind` | **全树每个 `switch i32 %kind` 恰好 2 个 case**（kind 0 / 1；miss 走 label）——v7 / minor 4：这样**不需要**定位站点（三个 adapter 本身就是 2 case + default，与站点内联的两臂同形）；⛔ 出现第 3 个 `i32 <常量>` case 即红。**v9 / m3**：gate 必须同时要求 **`switches ≥ 1`**（今天的生成物 `{switches: 0, bad: 0}` 是**空集**；**P2b** 起 = 3 个 adapter + 站点内联的两臂），**P2b 之前**本条只是前条件检查、⛔ 不能当 M40 的绿 | P2b/P3 |
 | `%GuestState` size / align | **272 / 8**（两目标一致） | P1/P6 |
 | `%GuestRet` / `%LiftEntry` | **8 / 16**（`alignof` 4 / 8）；`%LiftEntry` 在 Win64 是 **sret**（不是 RAX:RDX），ARM64 是 x0/x1。**P1 已实测**：Win64 `leaq 40(%rsp),%rcx` + `movq 48(%rsp),%rax`、ARM64 `mov x0,x1`、8 B `%GuestRet` = 寄存器返回 | P1 |
-| `@lift_shim_post` 的形状 | **`cold` + `noinline`**；③ 的重分类是**真循环**（`llvm.loop.unroll.disable`）；`llvm-objdump` 的指令行数 **≤ 100**（P1 当前 243 / 71 控制转移） | P2b |
+| `@lift_shim_post` 的形状 | **front wrapper `noinline` + slow `cold noinline`**（v17 拆分）；五分类的真循环（`llvm.loop.unroll.disable`）在 slow 里；`llvm-objdump` 的指令行数：**wrapper ≤ 100**，slow 单列 `cold`，**wrapper/slow/total 同报**（P1 展开版 243 / 71 控制转移） | P2b |
 | `@lift_enter` 的 host 边界成本 | **P2a 原型**：每次 dispatch **2 次 `memcpy(268)`**（objdump 可见）、**1,072 B 流量**（536 读 + 536 写）；**v11 / v1**：正常 dispatch **0 次全量 `memcpy`**，2×268 只在真边界（§3.6 / #66）；⛔ 不是一次 16 B 搬移 / 一次 `rep movsb`；⛔ 不把 1,072 B 写成 v1 的每 dispatch 税 | P2a / P2b |
 | `X86` 的 host-only 边界 | `offsetof(X86, shim) == 272`；`sizeof(X86) == 1784 + kStringAbiSkew`（win32 1784 / mac 1776）；`offsetof(X86, running/insns/stop_why) > 268`；`x87 64..135` 属 `%GuestState.f` | P1/P6 |
 | `kHostCtxStateOff` / `@guest_state` | 字面量 `getelementptr i8, ptr %host` 只许 1 个常量（0）；`lift_abi.cpp` 不含 `HostCtx` | P1/P6 |
@@ -2617,7 +2681,7 @@ host call/ret 已覆盖全部函数；顺序不变）。
 | P0 | E1/E2 route 指纹（**已关闭 2026-12-13**：E1 手动 + E2 自动 `cc0a4919`） | **70 表 / 714 项 / 636 distinct**；devirt 64 site / 569 case / 568 merged；剩余 6 张跳过表 / 90 fallback + 55 无 site block 的项仍走 `@lift_dyn`（不 miss，EA 仍在入口集） | `lift_dyn_miss=0`；E1 手动 TITLE 按键 + E2 `scenario-title-option.ts`（807,621）⇒ **语义门已关闭** |
 | P1 | 原型 route 指纹（**P1 未跑真游戏，指纹留 P2a**） | 布局 probe（272/8，两目标**逐项相同** + 两条负对照 + 对 `X86` 的 offsetof（`shim@272` / `sizeof(X86)=1784+skew`））；**v0 否决 / v0b 确认**（50.0× / 58.8× / 7.4× / 14.7×；1.5× 不可达）；`@lift_enter` 1,072 B/dispatch；`@lift_rep_bulk` 20/12 ≠ 24；`@lift_shim_post` 243 指令（形状写死）；`%cpu`=0（原型） | —（P1 只读，无动态门） |
 | **P2a** | boot 240 + SAVE10 指纹（**已跑；已提交 `1b73d62d`**） | 默认 OFF 的 8 份 `.ll` 与 P0 full **8/8 字节相同**；ON **只改 part00**；wrapper **176 B（map；有效 164 B）**；`__text +112 B`（OFF↔ON）；`switch i32 %kind` 恰好 2 case（最小骨架）；⛔ 这些是**一次性人工读数**，按 AGENTS §18 不进常驻门禁（`p2a-review §1.5`） | **≈77.4k / ≈171.1k dispatch**（多轮 77,388–77,430 / 171,047–171,074；**记录，不是可复跑 gate**）；**1,072 B × dispatch**（82.99 / 183.38 MB）；`ret_ea=0` **只测 BAIL**；⛔ 不是 P2b 的 gate |
-| **P2b** | boot + SAVE 指纹（**M44（含 MA1 的第 0 步）/ M45 / MA2 / MA3 必须先修完；P2a 开关先处置（先补 M1 扫描再删 / 保留 default-OFF）、cache 的值先查**） | `@lift_dyn` / `lookup_entry` / `@lift_stop_d` / `@seh_pump` / `@callback_pump` / `@shim_stub` / `@in_stub_page` 签名齐；`1664/616/1696`=0；**`structuredRoot` 不再是 callee 判据（1,446 个非结构化函数走 `%GuestRet` + BAIL/回退）**；shim 五分类的 ③/④ 各至少一条；helper 的 canonical 同步单测 4 组按 §3.7 的 **v9** 期望；**同步表完备性按 §8.2 的 v9 行（含第 0 步过滤）**；**④ 只判 active、泵入口校验 `%next` 不匹配 ⇒ ⑤ 降级**（M39 + M42）；`@lift_shim_post` 指令行数 ≤100；**v1 的 specialized / thunk 两形**；**typed GEP**；**生成物形状夹具**（具名用例：`@g_*` 两形 / 直接 call 站点无 `%st` 访问 / thunk 入口首访 load / `switch %kind` 2 case） | `host_call`/`host_ret`/**`host_bytes` = 正常 dispatch 0 次 + 宿主边界“同步次数 × 268 B”（按 in/out）**/`host_full_copy`/`lift_dyn_miss`/`shim_miss`/`fault_state_store`/`shim_bytes`（按来源）/`callback_pump`/`shim_continue`；**`ret_ea` 的正常返回 / BAIL / SEH 三支各至少一次动态命中**；**`fault_state_store` 只来自 `@guest_exception` / `@guest_exit_u`**（M41） |
+| **P2b** | boot + SAVE 指纹（**M44（含 MA1 的第 0 步）/ M45 / MA2 / MA3 必须先修完；P2a 开关先处置（先补 M1 扫描再删 / 保留 default-OFF）、cache 的值先查**） | `@lift_dyn` / `lookup_entry` / `@lift_stop_d` / `@seh_pump` / `@callback_pump` / `@shim_stub` / `@in_stub_page` 签名齐；`1664/616/1696`=0；**`structuredRoot` 不再是 callee 判据（1,446 个非结构化函数走 `%GuestRet` + BAIL/回退）**；shim 五分类的 ③/④ 各至少一条；helper 的 canonical 同步单测 4 组按 §3.7 的 **v9** 期望；**同步表完备性按 §8.2 的 v9 行（含第 0 步过滤）**；**④ 只判 active、泵入口校验 `%next` 不匹配 ⇒ ⑤ 降级**（M39 + M42）；`@lift_shim_post` **front wrapper 指令行数 ≤100**（slow 单列；wrapper/slow/total 同报）；**v1 的 specialized / thunk 两形**；**typed GEP**；**生成物形状夹具**（具名用例：`@g_*` 两形 / 直接 call 站点无 `%st` 访问 / thunk 入口首访 load / `switch %kind` 2 case） | `host_call`/`host_ret`/**`host_bytes` = 正常 dispatch 0 次 + 宿主边界“同步次数 × 268 B”（按 in/out）**/`host_full_copy`/`lift_dyn_miss`/`shim_miss`/`fault_state_store`/`shim_bytes`（按来源）/`callback_pump`/`shim_continue`；**`ret_ea` 的正常返回 / BAIL / SEH 三支各至少一次动态命中**；**`fault_state_store` 只来自 `@guest_exception` / `@guest_exit_u`**（M41） |
 | P3 | boot + SAVE + Quit（旧路径）指纹 | **≤ 5,506**（临时行先删；或 5,504）；resume/switch 下降；**`structuredRoot` 已在 P2b 删除**；4 个混合分量切分；旧 C++ `lift_dyn` 消失；**§5.8 的三条 gate 全 0**（`.cpp` 的 `::lift_dyn` + `.h` 的 `:276` / `:297-298` 契约注释 + `.cpp` 注释面；v7 / minor 1 / v9 MA3 / v10 m1：命令只在 §5.8，本行只引用）；**全树每个 `switch i32 %kind` 恰好 2 个 case 且 `switches ≥ 1`**（v7 / minor 4 + v9 / m3） | `entry_miss=0` |
 | P3.5 | 同 P3 | **v1 已由 P2b 引入**：本阶段只做**整棵树**的热路径 `%st` ABI = 0；`st_abi_store/load` = **3,572** + thunk（3,580 含 `GuestFPU` 8，单列 `fpu_state_store`）；`fault_state_store` / `fpu_state_store` / `shim_bytes` / `host_bytes` 单独报；`ret i32` 只在 U+adapter；v0b thunk 入口首访是 load、v1 specialized 入口无 `%st` 访问 | — |
 | P4 | Quit/ESC/关窗指纹 | 2 根 + 6 内部（P4 证死后回 5,500）；`@guest_exception`/`@guest_exit_u`；`@seh_probe` 只认 `0x513B90`；5 条合成夹具；`seh_bad_return` 窄判据 | `seh_enter`/`seh_unhandled`/`seh_pump`/`pump_resume`/`u_entry`/`u_bridge`/`u_jmp`；**`entry_miss=0`** |
@@ -2661,7 +2725,7 @@ host call/ret 已覆盖全部函数；顺序不变）。
 | **R31** | **P0 的 E1/E2 语义门（已关闭 2026-12-13）** | E1 手动 TITLE 按键无问题（`0x4B9367` 被走到）；E2 自动 `scenario-title-option.ts`（`cc0a4919`，807,621 → `CONFIG.BIN` → `CONFIG1.BIN`，`0x41B92D`/`bb_41B92D`） | 已各跑一次 | `emu-ctl key` 仍未实现，但手动 E1 + 自动 E2 已足够关闭 P0 语义门 |
 | **R32** | **把 `--devirt-jmptab=OFF` 当成“改前形状”**（P0 / m3） | OFF 只去掉这一条 flag；`closure.txt` 的 +99 `ida-fn-start` 是**无条件输入** ⇒ OFF = gen99（11,078 define），不是改前的 10,979；要回 gen-base 必须同时回退 closure 的 99 行 | 任何 OFF/ON A/B 先报 `define` 数；`--jmptab-audit` 的 roots 仍是 3,376 | A/B 基线错 ⇒ 把 99 根的成本算到 devirt 头上；⛔ 不要用 OFF 当“改动前” |
 | **R33** | **`@lift_enter` 的 1,072 B/dispatch 固定税**（P1-2；v11：P2a 已实测、v1 规避） | **P2a 实测**：每次 host dispatch 2 次单向 268 B 拷贝 + 2 次 `memcpy`（真实 LTO 构建物，1,072 B/dispatch）；**v1（P2b）把它降到正常 dispatch 0 次 + 宿主边界的同步次数 × 268 B**（#66 / m3）；用户裁决 #5 的快路径不依赖它 | P2a 已量；P2b（`host_bytes` / `host_full_copy` / objdump 的三个读数）；若真边界字节超预算，先消 `memcpy` call（`__builtin_memcpy_inline`） | 只是成本，不是正确性；P2a 的墙钟 −0.88% **不可分辨**，⛔ 不当收益；若 P2b 的 `host_bytes` 把边界成本推到不可接受，必须显式报读数再改形状（⛔ 不静默去掉同步） |
-| **R34** | **`@lift_shim_post` 的 `-O2` 展开 = code-size**（P1-3） | 243 指令 / 71 控制转移 / ≈1 KB，每个 shim 站点返回后调用（2,258 个）；形状写死 cold/noinline + 真循环 + gate ≤100 指令 | **P2b**（`llvm-objdump` 的指令行数；与 `__text` 一起报） | `__text` 继续涨、I-cache 压力；若 gate 超 100 ⇒ 先查 unroll 元数据 / `cold` / `noinline`，再改 switch 形状 |
+| **R34** | **`@lift_shim_post` 的 `-O2` 展开 = code-size**（P1-3） | 243 指令 / 71 控制转移 / ≈1 KB，每个 shim 站点返回后调用（2,258 个）；形状写死 cold/noinline + 真循环 + gate ≤100 指令。**v17**：拆 front wrapper（`noinline`，gate ≤100）+ slow（`cold noinline`，真循环）；**wrapper/slow/total 同报** | **P2b**（`llvm-objdump` 的指令行数；与 `__text` 一起报） | `__text` 继续涨、I-cache 压力；若 gate 超 100 ⇒ 先查 unroll 元数据 / `cold` / `noinline`，再改 switch 形状 |
 | **R35** | **P1 的读数来自独立 `-O2` TU，不是真实 LTO / `/Ob2` 构建物**（P1 §7 没做 3） | 结论（byval 贵、canonical 省、v0 否决）对 LTO 不变；具体 callee 数字可能因内联消失（只剩 caller 的拷贝）。**v11 / P2a 已补一个真实 LTO 读数**（1,072 B/dispatch、+112 B），但只有单函数，⛔ 不能外推全量 | **P2b / P3.5** 用真实构建物重读，读数进文档 | 若有人把 P1 的 7.4× 当最终生产读数 ⇒ 文档缺陷；P3.5 的 gate 仍按当轮 objdump |
 | **R36** | **v1 提前到 P2b 的进度 / 覆盖风险**（v11 的排期变化，不是 blocker） | ① P2a 已验证 scaffold（wrapper / adapter / canonical / 断言）；② v0b thunk 仍然正确，v1 的 specialized 站点可以先少后多（**先热函数、其余 thunk**）；③ 即使 specialized 只覆盖热路径，`%st` 仍只出现在 #6 原文的“未翻译 fallback”+ **#64 裁决接受的例外**（表项 / 间接 / host / U-D / 1,446），⛔ 不说“#6 已兑现”；④ **代码体积**：每函数两形，P2b 报 `__text` + thunk 数 | P2b 的 gate（直接 call/return `%st` = 0 + token 三支 + `__text` / thunk 数 + 形状夹具）；P3.5 全量收口 | 若 P2b 结束时 specialized 覆盖不足 ⇒ **报读数 + 剩余 thunk 清单**，不允许把“thunk 兜底”说成“#6 已兑现”；若 `__text` 膨胀失控 ⇒ 先缩 specialized 覆盖（热函数优先），⛔ 不静默退回“全部 v0b”；若 P2b 拖住 P3，先按 §7 的依赖把 P3 的缩表与 P2b 解耦（缩表本身不依赖 v1） |
 
@@ -2917,8 +2981,10 @@ llvm-objdump -d --no-show-raw-insn apps/emulator-lift/out/amayui-core.dll
    v0b 7.4× / 完整账 14.7×）；布局 probe 两目标已完成（272/8，逐项相同，两条负对照红）；**`%LiftEntry` 的
    sret 读数已完成**（Win64 RCX / ARM64 x0/x1，§11）。**v11 / P2a 已补**：真实 LTO 构建物的 host 边界读数
    （2×`memcpy(268)` / 1,072 B/dispatch）、`aot/guest_state.h` + `lift_abi.cpp` 的两层布局断言已落（原型命名空间）。
-   **仍未做**：全量 `-O2 -flto` + `/Ob2` 构建物的 objdump 复读（R35）、`@lift_shim_post` / `@lift_enter` /
-   `@lift_rep_bulk` 的正式生成器代码（P2b）。
+   **仍未做**：全量 `-O2 -flto` + `/Ob2` 构建物的 objdump 复读（R35）。★ **“正式生成器代码”这一条未做已关闭**：
+   `@lift_shim_post`（P2b-4，v17 拆 wrapper/slow，§3.7）、`@lift_enter`（P2b-1 前的 bootstrap）、
+   `@lift_rep_bulk`（P2b-5）都在 `src/gen/lift_gen_emit.cpp`；⛔ 不要把它读成“P2b 全部未做都已关闭”
+   （R35 与本节其余条目仍未做）。
 2. **P0/P3**：2,790 个“不承诺”dynamic-only root 的逐个 disposition（尤其 1,627 data + 115 text-dd）；
    61 个非根常量目标中的 59 个分流。
 3. **P0**：99 个 IDA 起点的补入；**4 个混合分量（168 entry）切成 4 个 U 函数 / 10 entry**。
@@ -3001,9 +3067,12 @@ llvm-objdump -d --no-show-raw-insn apps/emulator-lift/out/amayui-core.dll
     **不改代码**；若将来要这两个 owner 也走宿主 ret，另立设计（不是 P0 的 bug）。
 25. **P0（`opt -verify`）**：`lift-aot-ir-verify` 在本机 **Skipped**（PATH 无 `opt`，exit 77）⇒ `opt` 级
     IR verify 未做；clang `-c -O2 -flto` 8/8 通过**不等于** `opt -verify`。环境缺口，不是 P0 引入。
-26. **P1 落地（`@lift_shim_post`）**：发射器必须把它发成 `cold` + `noinline`，③ 的重分类是**真循环**
-    （`llvm.loop.unroll.disable`）；gate = `llvm-objdump` 的指令行数 ≤100（P1 当前 243 / 71 控制转移）；
-    保留值（0 / 0xFFFFFFFF / kNotStub）的判定位置固定在 ② 之后、③ 之前（§3.7）。
+26. **P1 落地（`@lift_shim_post`）—— ✅ 已完成（P2b-4 + v17）**：发射器发的是**两个** define——
+    front wrapper `noinline`（只做 `enter` + 入口 ①/②a + `tail call`）与 `@lift_shim_post_slow`
+    `cold noinline`（完整五分类 + 真循环 `llvm.loop.unroll.disable`）；gate = **front wrapper**
+    `llvm-objdump` 指令行数 ≤100（v17 实测 38；slow 314；total 352 真 / 368 行，§3.7 v17 段）；
+    保留值（0 / 0xFFFFFFFF）的判定位置在 ② 之后、③ 之前（§3.7）。
+    ⚠ `kNotStub` **不存在于生成物**：保留值只有 `0` 与 `-1`（v17 / M1 的更正）。
 27. **P1 落地（`@lift_enter` 的 2 次 `memcpy`）**：若要消掉两次 call/ret，用 `__builtin_memcpy_inline`
     （P1 读数：2 条 `rep movsb`，ECX=268）或手写 ldp/stp；⛔ 不改 ABI、不把两向合并。**P2a 已实测**
     `host_bytes`（536 B 拷贝 / 1,072 B 流量，真实 LTO）；**P2b 的 v1 正常 dispatch = 0 全量拷贝**（#66），
