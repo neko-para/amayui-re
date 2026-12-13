@@ -3202,6 +3202,21 @@ llvm-objdump -d --no-show-raw-insn apps/emulator-lift/out/amayui-core.dll
    - 可用的判据只剩**行为级**：同一份 root 集下"跑满 240 帧（`stopped @ 00498AE4`）" vs
      "停在某个具体 EA（如 q1a 的 `0x4947CA`）" vs "崩"。这三态是**可复现**的
      （q1a 每次都停在 37,558 次派发后的 `0x4947CA`），足以当二分 oracle。
+   ★ **2026-12-13（第 13–14 轮）：最小复现集 = 25 根绿 + 1 根 `0x004034C0`**
+   - 协议：全新 appdata、`--max-frames 240`、`split=8`（并行编译 ~3 min/次）；
+     判据三态（`stopped @ 00498AE4` = 绿 / 停在别的 EA = 错 / `exit 3` 或 `decode-error` = 崩）。
+   - 几何递增：2/4/8/16/20/24 根**全绿**；**26/27/28/32/64/105/106/211/422/1688/3376** 全部失败，
+     且失败形态随集合变化（`decode-error @ 0x377299B1`、`0xEE43B7A0`、`0xAF0327C5`、
+     `0x4947CA`、`0x407D19`、`0x4F0ACE` 等）⇒ **不止一个坏 D 体**。
+   - **最小增量：25 根绿 → 加上第 26 根 `0x004034C0` 立刻失败**（`decode-error @ 0x377299B1`）；
+     27 根（`0x403500` 被 skip）同样失败。⇒ **`0x4034C0` 是第一个可以单根复现的坏 D 体。**
+   - 它的 guest 代码（`corpus/disasm/files/AGE.EXE__dumped.sectfix.EXE.lst`，`sub_4034C0`）：
+     `push ebp; mov ebp,esp; mov ecx,[ecx+4]; pop ebp; jmp sub_497620` ——
+     一个 **tail-jump 到另一个函数**的 thunk。D 体形状正确：9 槽 + `eip=0x497620` 的 HANDOFF，
+     然后 `pd_cont_*` 真续接循环（`@lift_proto_step` mode 1）等 `next == %ret_ea`。
+     **续接循环的 `cur` 最终变成了垃圾**（每次集合不同 ⇒ 从 guest 内存读出来的值）⇒
+     下一轮要查的是 **HANDOFF 写进 canonical 的 9 槽里哪一槽与 OFF 不同**（首选 `esp`/`ebp`：
+     `%t13 = (esp-4)+4`、`ebp = [esp-4]` 这两个 SSA 值与 OFF 的 `push/pop` 语义是否等价）。
 8. **P4**：1,186 个 guest 异常的逐站点 E5 可达性分类；Quit/ESC/关窗三条 route 的 frames 基线；
    `___CxxFrameHandler3` 走 `RtlUnwind` 还是合成返回点（M17 的动态确认）；
    `@seh_probe` 的 5 条合成夹具（含“`0x4E7094` 直接登记 ⇒ 不命中”的反证夹具）；
