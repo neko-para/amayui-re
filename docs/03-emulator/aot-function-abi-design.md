@@ -3217,6 +3217,17 @@ llvm-objdump -d --no-show-raw-insn apps/emulator-lift/out/amayui-core.dll
      **续接循环的 `cur` 最终变成了垃圾**（每次集合不同 ⇒ 从 guest 内存读出来的值）⇒
      下一轮要查的是 **HANDOFF 写进 canonical 的 9 槽里哪一槽与 OFF 不同**（首选 `esp`/`ebp`：
      `%t13 = (esp-4)+4`、`ebp = [esp-4]` 这两个 SSA 值与 OFF 的 `push/pop` 语义是否等价）。
+   ★ **2026-12-13（第 15 轮）：真续接循环是**其中一个** bug —— 已改成显式 opt-in（默认关）**
+   - **判定性实验**：把 `emitProtoHandoff` 的 `in_frame` 强制为 `false`（即不发射 `pd_cont_*`
+     嵌套续接循环）后，26 根最小复现集**跑满 240 帧** ⇒ **bug 在续接循环里**，不在
+     commit / HANDOFF 的 9 槽同步上（那部分与 OFF 的块级语义我已逐条对上：push/pop/`[ecx+4]`/esp/ebp 全等价）。
+   - 现场读数（`LIFT_PROTO_DABI_TRACE=1`，现成诊断）：续接的 `[step]` 链
+     `0x497620 → 0x438CC0 → 0x497663 → 0x417881 → …`，其间 `ebp` 从 `0x12FAEC` 跳到 `0x12FB78`、
+     `esp` 每步变化与 `push/mov ebp,esp` 的预期差 4 ⇒ 嵌套 `@lift_proto_step` 里**帧指针语义漂移**。
+   - **处置（正确性优先）**：`--proto-dabi-cont` / `LIFT_AOT_PROTO_DABI_CONT`（**缺省 OFF**）。
+     关掉后：26 根 **绿**（`stopped @ 00498AE4`）、OFF 侧 `out/aot` 仍 **12/12**。
+     ⚠ 全闭包（1,864 个 D 体）关掉续接后**仍崩**（`fault ea 0x54`）⇒ 还有**别的** bug，
+     续接只是其中之一；⛔ 不要把"续接关掉"当成全闭包已修好。
 8. **P4**：1,186 个 guest 异常的逐站点 E5 可达性分类；Quit/ESC/关窗三条 route 的 frames 基线；
    `___CxxFrameHandler3` 走 `RtlUnwind` 还是合成返回点（M17 的动态确认）；
    `@seh_probe` 的 5 条合成夹具（含“`0x4E7094` 直接登记 ⇒ 不命中”的反证夹具）；

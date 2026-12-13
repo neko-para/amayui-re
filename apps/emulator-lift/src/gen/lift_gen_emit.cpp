@@ -5113,7 +5113,11 @@ void FnEmit::emitProtoHandoff(std::uint32_t target) {
     //     · `-3`（没这条入口）/ 上界 64 ⇒ HANDOFF `%cur`（宿主继续；⛔ 已执行的 EA 不重跑）。
     //   为什么是循环而不是一次：target 自己的分量里可能还有跨分量出口（实测 `0x4E7860` 的
     //   `call __SEH_epilog4` 就是一条），一次 step 只把控制权交到下一个 EA。
-    const bool in_frame = entries_.count(target) != 0 && dropped_.count(target) == 0 &&
+    // ★ P3.5（2026-12-13）：**真续接默认关**（`--proto-dabi-cont` 才开）。为什么：26 根的最小复现集
+    //   在开着它时崩（`decode-error`），关掉后**跑满 240 帧**；全闭包另有别的 bug（`fault 0x54`）。
+    //   ⇒ 正确性优先：这段嵌套 `@lift_proto_step` 循环在修好前不参与默认 D-ABI 发射。
+    const bool in_frame = ir_target_.proto_dabi_cont && entries_.count(target) != 0 &&
+                          dropped_.count(target) == 0 &&
                           !inShimPage(target) && !mustDispatchAt(target);
     if (!in_frame) {
         emitOut(1073741824u, i32c(target), false);
