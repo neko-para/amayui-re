@@ -450,6 +450,9 @@ void usage() {
         "                        shim page / host hook / plugin-init / multi-entry / non-ret ...) falls\n"
         "                        back to the plain thunk and is listed in a one-shot coverage report\n"
         "                        (`proto-dabi: specialized=N skipped=K`); default OFF = those shapes fail\n"
+        "  --proto-dabi-file <path>  read the selected root EAs from a file (same grammar as\n"
+        "                        --proto-dabi; `#` comments, comma/whitespace separated, one per line).\n"
+        "                        Needed for a whole-closure rollout (>32 KB of EAs). Empty file = exit 2\n"
         "  --gpr-live-flush      filter internal br/jcc block-exit `%%st` write-back by the target block's GPR\n"
         "                        live_in (CMake LIFT_AOT_GPR_LIVE_FLUSH; default OFF = byte-identical output;\n"
         "                        ON only removes those `%%st` store lines)\n"
@@ -4285,6 +4288,54 @@ int main(int argc, char** argv) {
                 eas.insert(static_cast<std::uint32_t>(parsed));
                 if (comma == std::string::npos) break;
                 pos = comma + 1;
+            }
+            // ★ P3.5：与 `--proto-dabi-file` **可并用**（集合取并，⛔ 后出现的不要覆盖先出现的）。
+            for (const std::uint32_t one_ea : eas) opt.proto_dabi_eas.insert(one_ea);
+            opt.proto_dabi_ea = opt.proto_dabi_eas.empty() ? 0u : *opt.proto_dabi_eas.begin();
+            opt.proto_dabi_closure = opt.proto_dabi_eas.size() > 1;
+        } else if (a == "--proto-dabi-file") {
+            // ★ P3.5：`--proto-dabi` 的**文件形态** —— 全闭包 3,376 根 ≈37 KB，超 Windows 32 KB
+            //   命令行上限。文法与 `--proto-dabi` 等价：逗号 / 空白分隔的 hex EA，`#` 起行内注释，
+            //   可一行一个。与 `--proto-dabi` 并用时取并集。
+            std::string path;
+            if (!needValue("--proto-dabi-file", &path)) return 2;
+            std::ifstream in(path);
+            if (!in) {
+                std::fprintf(stderr, "emulator-lift-gen: --proto-dabi-file cannot open %s\n", path.c_str());
+                return 2;
+            }
+            std::set<std::uint32_t> eas = opt.proto_dabi_eas;
+            std::string line;
+            std::size_t items = 0;
+            while (std::getline(in, line)) {
+                const std::size_t hash = line.find('#');
+                if (hash != std::string::npos) line.resize(hash);
+                std::size_t pos = 0;
+                for (;;) {
+                    while (pos < line.size() &&
+                           (line[pos] == ',' || line[pos] == ' ' || line[pos] == '\t' || line[pos] == '\r'))
+                        ++pos;
+                    const std::size_t start = pos;
+                    while (pos < line.size() && line[pos] != ',' && line[pos] != ' ' &&
+                           line[pos] != '\t' && line[pos] != '\r')
+                        ++pos;
+                    if (start == pos) break;
+                    const std::string one = line.substr(start, pos - start);
+                    char* endp = nullptr;
+                    const unsigned long parsed = std::strtoul(one.c_str(), &endp, 16);
+                    if (one.empty() || endp == one.c_str() || *endp != '\0' || parsed > 0xFFFFFFFFul) {
+                        std::fprintf(stderr,
+                                     "emulator-lift-gen: --proto-dabi-file has a bad EA item '%s' in %s\n",
+                                     one.c_str(), path.c_str());
+                        return 2;
+                    }
+                    eas.insert(static_cast<std::uint32_t>(parsed));
+                    ++items;
+                }
+            }
+            if (items == 0) {
+                std::fprintf(stderr, "emulator-lift-gen: --proto-dabi-file %s has no EA item\n", path.c_str());
+                return 2;
             }
             opt.proto_dabi_eas = std::move(eas);
             opt.proto_dabi_ea = opt.proto_dabi_eas.empty() ? 0u : *opt.proto_dabi_eas.begin();

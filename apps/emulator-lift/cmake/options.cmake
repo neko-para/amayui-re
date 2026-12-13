@@ -123,3 +123,8 @@ set(LIFT_AOT_PROTO_DABI "" CACHE STRING
 #   把"整构建失败"变成"可量的覆盖缺口"正是 P3.5 的交付物。
 option(LIFT_AOT_PROTO_DABI_SKIP
        "proto-dabi: unsupported selected roots fall back to the plain thunk + coverage report (instead of failing)" OFF)
+# ★ P3.5（2026-12-13）：`LIFT_AOT_PROTO_DABI` 的**文件**形态 —— 全闭包 3,376 根 ≈37 KB，
+#   超 Windows 32 KB 命令行上限 ⇒ 从文件读（文法同 `--proto-dabi`：逗号/空白分隔的 hex EA，
+#   `#` 起注释，可一行一个）。缺省空 = 不追加 flag ⇒ 生成命令逐字节不变。
+set(LIFT_AOT_PROTO_DABI_FILE "" CACHE FILEPATH
+    "proto-dabi: read the selected root EAs from this file (same grammar as --proto-dabi); empty = off")

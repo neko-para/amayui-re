@@ -3082,14 +3082,18 @@ llvm-objdump -d --no-show-raw-insn apps/emulator-lift/out/amayui-core.dll
      （`0x40C210` 有 5 个 ret 块；过去 8 根每个函数恰好 1 个 ⇒ 从没露头）。改成**逐站点唯一**
      之后 ON-20 **编译通过**：`amayui-core.dll` 17,776,640 → 17,799,168（+22,528 B），
      15 个 `@g_*_s` + 15 个 `@g_*` thunk + 10,510 `@lift_cc_*`。
-   - **墙钟读数（两轮独立 A/B，各 3 对交错；同机 / RelWithDebInfo；`.tmp/radical-aot/p35/ab20.csv`）**：
-     · 第 1 轮：boot-240 中位 **5,623 vs 5,022 ms = 1.1197×**（对 1.104/1.042/1.120）；
-       SAVE10 中位 **15,349 vs 15,322 ms = 1.0018×**（对 1.0024/0.9964/0.9990）。
-     · 第 2 轮（换一版 ON 二进制）：boot 中位 **5,082 vs 4,989 = 1.0186×**（对 1.2245/1.0044/1.0250，
-       首对是离群）；SAVE10 中位 **15,297 vs 15,340 = 0.9972×**（对 0.9712/0.9972/0.9986）。
-     ⇒ **boot 只能当方向性结论**（ON 侧散度 20–32%，本机分辨不了这个量级）；**SAVE10 两轮都在
-     ±0.3% 内 ⇒ 分不出差别**。**结论：D-ABI 热集没有墙钟收益**。"host/guest ≈2–3×"若成立，
-     判据必须是**host/guest 指令比**，⛔ 不是 ON/OFF 墙钟 —— 两者不要混。
+   - **墙钟读数（有效 A/B 只用"工作量有界"的 run）**：**boot-240（`--max-frames 240`）** 两轮独立 A/B，
+     各 3 对交错：**1.1197×**（对 1.104/1.042/1.120）/ **1.0186×**（对 1.2245/1.0044/1.0250，首对离群）。
+     ON 侧散度 20–32% ⇒ **只能当方向性结论**。**结论：D-ABI 热集没有可辨的墙钟收益**。
+     "host/guest ≈2–3×"若成立，判据必须是**host/guest 指令比**，⛔ 不是 ON/OFF 墙钟。
+   - **⛔ 测量路径纪律（2026-12-13 用户点名，写死）**：
+     · `scenario-save10-field.ts` 结尾是 `await t.delay(SURVIVE_MS = 8000)` —— 它的文件头写明
+       "**墙钟、NON-DIFFABLE**…⛔ 不要拿它做 A/B 或指纹"。**本轮曾用它做 A/B，读数作废**
+       （8 s 的固定等待占 ~15 s 总量的一半 ⇒ 把差异**稀释**了）。
+     · `scenario-save23-field.ts` / `scenario-save25-field.ts` 的用途是**CPU 尖峰采样**，
+       预期是"点击后固定时长" ⇒ 量总量会**看错内容**（被稀释 / 覆盖更多帧），⛔ 不用它们做总量。
+     · ⇒ **A/B 只用"工作量有界、无 `t.delay`"的 run**（`--max-frames N` 的 boot-240 类）；
+       带 `t.delay` 的路由只用于**指纹 / 到达判据**（`exit` / `stop @ EA` / arena）。
    - 指纹口径（⛔ 别写成"逐字段"）：比较字段 = **`exit` / `stop @ EA` / arena 三元组**；
      `frames` / `insns` 在跑次间本就会抖（SAVE10 的 frames ON 447/447/428 vs OFF 448/450/426），
      ⛔ 不算指纹。24 次 run 的这三个字段全部与 OFF 一致。
@@ -3099,6 +3103,23 @@ llvm-objdump -d --no-show-raw-insn apps/emulator-lift/out/amayui-core.dll
      `cont-fallback` 0 → **81** 是"**续接未成、回退 HANDOFF**"（HANDOFF 是 pre-P2b-6 的既验证行为），
      且 `cont-ok=0` ⇒ 真续接成功那一支一次没走到 —— ⛔ 不要把它读成"跨分量续接在工作"。
      6 次 ON run 里 81 完全相同 ⇒ 是固定的早期相位事件集，不随帧 / 派发增长。
+   ★ **2026-12-13（第 8 轮）：全闭包 rollout（3,376 根）+ 两个更深的边界**
+   - 新 `--proto-dabi-file <path>`（CMake `LIFT_AOT_PROTO_DABI_FILE`）：3,376 个 EA ≈ 40 KB，
+     超 Windows 32 KB 命令行上限 ⇒ 必须走文件（文法同 `--proto-dabi`，与它取并集）。
+   - **覆盖读数：`specialized=1942 skipped=1434 of 3376`**（57.5% 的根能切；skip 原因以
+     x87 / fs-gs / `call` resume 不在本分量为三大类）。
+   - **边界 A（split=8 全闭包 ⇒ 生成器崩）**：打印完覆盖后 `host fault 0xC0000005 @ host 0x0`（空指针）。
+     **同一份输入用 `--out`（单文件）成功**（exit 0）⇒ 崩溃在**分桶 / manifest 写出**那一段
+     （`lift_gen.cpp` 的 `part_roots[i].front()` 对空桶无保护是首要嫌疑）。⛔ 未修。
+   - **边界 B（D 体里出现老形状的控制转移）**：单文件产物被 clang 拒：
+     `value doesn't match function result type '%g_401C50_out'` @ `ret i32 %t3`。
+     现场是 `@g_401C50_s` 里
+     `%t3 = tail call i32 @lift_cc_401AC0(ptr %cpu, ptr %mem, i32 4201152); ret i32 %t3`
+     —— **D 体里出现了 `--edge-tail` / `--resume-tail` 的老形状**（`i32` 返回 + `%cpu` 实参，
+     而 D 体只有 `%host`/`%mem`）。⇒ 这两条尾调用路径（以及它们背后"交回 trampoline"的
+     `ret i32 <EA>`）在 `dabi_` 下必须改走 `emitProtoHandoff`；手挑的 8 根从未触发。
+     ⛔ 未修；这是 P3.5 下一轮的主体工作（先把 `ret i32` / `%cpu` 的发射点按 `dabi_` 全部收口）。
+   - 判据纪律：`specialized=N` 只表示"发射器认为切了 N 个"，⛔ 不代表 N 个能编过/能跑。
 8. **P4**：1,186 个 guest 异常的逐站点 E5 可达性分类；Quit/ESC/关窗三条 route 的 frames 基线；
    `___CxxFrameHandler3` 走 `RtlUnwind` 还是合成返回点（M17 的动态确认）；
    `@seh_probe` 的 5 条合成夹具（含“`0x4E7094` 直接登记 ⇒ 不命中”的反证夹具）；

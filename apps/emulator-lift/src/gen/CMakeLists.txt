@@ -223,10 +223,16 @@ if(LIFT_AOT_IR_CLANG AND EXISTS "${LIFT_AOT_AGE_EXE}" AND EXISTS "${LIFT_AOT_CLO
         #   ⇒ 缺省生成命令 / 产物逐字节不变。
         if(NOT LIFT_AOT_PROTO_DABI STREQUAL "")
             list(APPEND LIFT_AOT_GEN_STEP2 --proto-dabi ${LIFT_AOT_PROTO_DABI})
-            # ★ P3.5：显式 ON 才加；⛔ OFF 时生成命令一字不变（既有读数 / 语义逐字不变）。
-            if(LIFT_AOT_PROTO_DABI_SKIP)
-                list(APPEND LIFT_AOT_GEN_STEP2 --proto-dabi-skip-unsupported)
-            endif()
+        endif()
+        # ★ P3.5：`LIFT_AOT_PROTO_DABI_FILE`（缺省空 = OFF）= 同一份 root 集合的文件形态
+        #   （全闭包 3,376 根 ≈37 KB，超 Windows 32 KB 命令行上限）。两者可并用。
+        if(NOT LIFT_AOT_PROTO_DABI_FILE STREQUAL "")
+            list(APPEND LIFT_AOT_GEN_STEP2 --proto-dabi-file "${LIFT_AOT_PROTO_DABI_FILE}")
+        endif()
+        # ★ P3.5：skip 只跟"真的选了 root"一起加；⛔ 缺省（两个都空）时生成命令一字不变。
+        if(LIFT_AOT_PROTO_DABI_SKIP AND (NOT LIFT_AOT_PROTO_DABI STREQUAL "" OR
+                                         NOT LIFT_AOT_PROTO_DABI_FILE STREQUAL ""))
+            list(APPEND LIFT_AOT_GEN_STEP2 --proto-dabi-skip-unsupported)
         endif()
     else()
         set(LIFT_AOT_GEN_OUTS "${LIFT_AOT_DIR}/lift_aot.ll")
@@ -287,9 +293,13 @@ if(LIFT_AOT_IR_CLANG AND EXISTS "${LIFT_AOT_AGE_EXE}" AND EXISTS "${LIFT_AOT_CLO
         # ★ P2a 原型 `LIFT_AOT_PROTO_DABI`（缺省空 = OFF）：非空才追加 `--proto-dabi <EA>`。
         if(NOT LIFT_AOT_PROTO_DABI STREQUAL "")
             list(APPEND LIFT_AOT_GEN_STEP2 --proto-dabi ${LIFT_AOT_PROTO_DABI})
-            if(LIFT_AOT_PROTO_DABI_SKIP)
-                list(APPEND LIFT_AOT_GEN_STEP2 --proto-dabi-skip-unsupported)
-            endif()
+        endif()
+        if(NOT LIFT_AOT_PROTO_DABI_FILE STREQUAL "")
+            list(APPEND LIFT_AOT_GEN_STEP2 --proto-dabi-file "${LIFT_AOT_PROTO_DABI_FILE}")
+        endif()
+        if(LIFT_AOT_PROTO_DABI_SKIP AND (NOT LIFT_AOT_PROTO_DABI STREQUAL "" OR
+                                         NOT LIFT_AOT_PROTO_DABI_FILE STREQUAL ""))
+            list(APPEND LIFT_AOT_GEN_STEP2 --proto-dabi-skip-unsupported)
         endif()
     endif()
     # `--quiet` 只加在这一条生成命令上（静音进度读数；错误 / 守卫失败照打）。
