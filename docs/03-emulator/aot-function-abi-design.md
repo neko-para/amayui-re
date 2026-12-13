@@ -3324,6 +3324,21 @@ llvm-objdump -d --no-show-raw-insn apps/emulator-lift/out/amayui-core.dll
      平均 0.119 次/shim-post、最深 22 步。⇒ **这条“迭代帧 + 上限”的机制本身已被判为不该存在**，
      目标形状与迁移判据见 **§13**（shim = 真调用）；在此之前只做 stopgap：预算耗尽改 `HANDOFF %sp_cur`
      （不再 `lift_stop` 冒称“没实现这条语义”）。
+   ★ **2026-12-14（第 17 轮）：stopgap 已落（`911a158a`），并推到下一个边界**
+   - 改动：`%sp_over` ⇒ 新块 `sp_handoff`，发 `{0x40000000, %sp_cur}`（与 ④ 回调出口同形）+ 新计数
+     `shim-bound`；`sp_stop` 保留，只服务保留值 `0`/`-1`、③ 连续桩链 ≥8、⑤ `-3` miss。
+     **64 未动**（它只是批处理长度）。
+   - 读数（win32 / RelWithDebInfo / `--max-frames 240` / 全新 appdata）：
+     · 50 根：改前 `00407D19` / frames 0 / arena `0/0/0` → 改后 `exit 0` / `stopped @ 00498AE4` /
+       frames 240 / arena `108595152/108595152/21`；`shim-post=608 = ok 607 + bound 1 + cb 0 + stop 0`
+       （逐项闭合，`_enter`/`_ok` 只是计数、不压弹帧）。
+     · 49 / 48 / 64 根：绿，指纹与改前逐位相同（48 是 37/11、49 是 38/11、64 是 49/15）。
+     · **105 根：新的红**（`exit 3`，host **WRITE fault @ `0x08800000`**，`eip=0040C8D5`，78/27）。
+       它已经**穿过** `00407D19` ⇒ 是**下一个边界**，不是本改动的回退；形态从"预算停"变成"写到坏地址"。
+     · OFF 默认档：`out/aot` 12/12 SHA-256 全等；具名用例 4/4。
+   - ⚠ **这是 stopgap，不是"机制已修"**：它只把"我不想再循环了"从错误出口挪开；该机制本身按 §13 拆除。
+     `%sp_cur` **不保证**在派发表里（它就是 ⑤ 下一步本要派发的值）：接不住时宿主 `lookup` miss ⇒
+     `DecodeError` 点名 EA（响亮，不是静默）。
 8. **P4**：1,186 个 guest 异常的逐站点 E5 可达性分类；Quit/ESC/关窗三条 route 的 frames 基线；
    `___CxxFrameHandler3` 走 `RtlUnwind` 还是合成返回点（M17 的动态确认）；
    `@seh_probe` 的 5 条合成夹具（含“`0x4E7094` 直接登记 ⇒ 不命中”的反证夹具）；
