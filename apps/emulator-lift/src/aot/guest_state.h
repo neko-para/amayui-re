@@ -145,6 +145,14 @@ struct ProtoDabiStats {
     std::uint64_t shim_post_bound;
     std::uint64_t shim_post_ok;
     std::uint64_t shim_bytes;
+    // ★ AOT v13 / S1b（REQ-01M9R2K5NYTBZAGJEP1G009TA1）：`%ShimOut` 薄壳的读数。
+    //   `shim_shell` = 薄壳**真的执行**的次数（需求单判据 2：`≥1` 才算"新路径被走到"）；
+    //   只在 `LIFT_PROTO_DABI_STATS=1` 时记账（与其它 `g_proto_ctr` 同一 opt-in 门）。
+    //   `shim_shell_esp_bad` = `%ShimOut.esp` 与 `sp + 4 + stdcall_bytes` 不一致的次数（判据 3）。
+    //   ★ 复审 P2：它是**无条件**计数（不过 stats 门；正常路径 0 次写入）⇒ 默认档也留得下痕迹；
+    //     run 结束时非 0 会**无条件**单独打一行（见 `run_app.cpp`），0 次一行都不打。
+    std::uint64_t shim_shell;
+    std::uint64_t shim_shell_esp_bad;
     // ★ P2b-5：rep 快路径（`@lift_proto_rep_bulk`）的按来源读数。
     //   `rep_bulk` = 调用次数 · `rep_bytes` = 2×40 B/次（本原型 canonical 的活镜像仍是 40 B；
     //   ⛔ 不是 v14 的 2×268 B）。与 ③ 的 `shim_bytes` **分开两栏**（分母不同，§8.3）。

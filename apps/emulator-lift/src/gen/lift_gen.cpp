@@ -4815,6 +4815,33 @@ int main(int argc, char** argv) {
         gen_structure.import_slots.emplace(image.image_base + image.imports[i].iat_rva,
                                            static_cast<std::uint32_t>(i));
     }
+    // ★ AOT v13 / S1b（REQ-01M9R2K5NYTBZAGJEP1G009TA1）：**被选槽**（构建期常量清单，见
+    //   `gen/lift_iat.h` 的 `shimShellMigrated`）。用的是**同一条** `PeImage::imports` 遍历
+    //   （名字归一与 `bind()` 逐字相同：按序号导入叫 `#<n>`）⇒ 槽 EA 与运行期 `bind()` 同一个落点。
+    //   · `--no-shim-import` 与 `--no-s7`：与 `import_slots` 的回退面同口径 ⇒ 空（产物逐字节不变）。
+    //   · 空集是**默认**（清单外的槽一个字节都不变）；非空才在 D 体里换成 `%ShimOut` 薄壳。
+    if (opt.s7 && opt.shim_import) {
+        for (std::size_t i = 0; i < image.imports.size(); ++i) {
+            const lift::PeImportInfo& imp = image.imports[i];
+            const std::string nm =
+                imp.by_ordinal ? ("#" + std::to_string(imp.ordinal)) : imp.name;
+            if (lift::aot::shimShellMigrated(imp.module, nm)) {
+                gen_structure.shim_shell_slots.insert(image.image_base + imp.iat_rva);
+            }
+        }
+        // 一次性读数（确定性；⛔ 不进判据）：清单是否命中镜像里的导入。
+        if (!gen_structure.shim_shell_slots.empty() && !quiet()) {
+            std::string list;
+            for (const std::uint32_t slot : gen_structure.shim_shell_slots) {
+                char b[16];
+                std::snprintf(b, sizeof(b), "%08X", slot);
+                if (!list.empty()) list += ",";
+                list += b;
+            }
+            std::fprintf(stderr, "lift-gen: [shim-shell] slots=%zu（%s）\n",
+                         gen_structure.shim_shell_slots.size(), list.c_str());
+        }
+    }
     gen_structure.enable_shim_import = opt.shim_import;
     // ★ A（2026-11-30）：寄存器来源的导入站点表（`analyzeStructure` 的 8 GPR must 格 → 发射器输入）。
     //   分析侧只给"站点 EA → 槽 EA"（**不**判导入）；这里用**同一份** `import_slots`
@@ -5112,6 +5139,11 @@ int main(int argc, char** argv) {
         return 1;
     }
     // ★ S7（D53）的覆盖率读数（stderr + `.ll` 头部都有；⛔ 只进读数、不进判据）。
+    // ★ AOT v13 / S1b：`%ShimOut` 薄壳的**站点数**（一次性；空清单时恒 0 ⇒ 一个字节都不打）。
+    if (stats.proto_dabi_shim_shell_sites != 0 && !quiet()) {
+        std::fprintf(stderr, "lift-gen: [shim-shell] sites=%llu（D 体里换成 `%%ShimOut` 真调用的站点）\n",
+                     static_cast<unsigned long long>(stats.proto_dabi_shim_shell_sites));
+    }
     {
         const lift::aot::StructStats& s7 = structure.stats;
         // ★ 放宽开关的形状读数（一次性；`--no-*` 两档都点名）。⛔ 不改下面 `[S7 criteria]` 的逐字格式

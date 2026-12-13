@@ -27,6 +27,8 @@
 
 #include <cstdint>
 #include <map>
+#include <string>
+#include <string_view>
 
 #include "core/insn.h"
 #include "core/shims.h"
@@ -88,6 +90,54 @@ inline const IatRow* iatOf(const Operand& op, const IatModel& m) {
     if (!absoluteSlotEa(op, &ea)) return nullptr;
     const auto it = m.find(ea);
     return it == m.end() ? nullptr : &it->second;
+}
+
+// =====================================================================================
+// ★ AOT v13 / S1b（`REQ-01M9R2K5NYTBZAGJEP1G009TA1`）：**迁移清单**（构建期常量；发射器消费）
+//
+// 判据 = 需求单的硬约束 + 设计单 §13.7 的 S1：
+//   ① stdcall；② 无快速路径（`fastShimFor` = `None`）；③ 无回调（不在 `kTakeControlImports`）；
+//   ④ 无浮点返回；⑤ **不写 guest 内存**；⑥ 在 **D 体**里有 `call [IAT 槽]` 站点
+//   （否则薄壳没有调用点可挂 —— 这是 S1b 的形状前提）。
+//
+// ★ 为什么不是设计单点名的 `timeGetTime` / `PeekMessageA`：它们有 `clock_fast` / `peek_fast`
+//   快速路径，迁移时必须保持那两个计数不变（父单判据），那是后面的事 ⇒ ⛔ 本清单不许选它们。
+// ★ 为什么不是需求单的最初候选 `kernel32!GetCurrentThreadId`（读数见 S1 报告 §2）：
+//   它在 boot-240 里**真被调用 4 次**，但调用点全部是 `jmp [IAT 槽]` 的导入 thunk
+//   （`0x5C34FE`）—— D 体里**没有** `call [IAT 槽]` 站点 ⇒ 13.3.2 的形状挂不上。
+//   按同一条判据在"**26 根的 D 体里真有 `call [IAT 槽]` 站点**"的 5 个导入里筛：
+//     `GlobalFree`(1 参) / `SetFilePointer`(4 参) / `ReadFile`(5 参) / `wsprintfA`(varargs)
+//     都会写 guest 内存（堆元数据 / `lpDistanceToMoveHigh` / 缓冲区）⇒ 只剩 `CreateFileA`
+//     （7 参 stdcall，只读 guest 串；无回调 / 无浮点 / 无快速路径 / 不写 guest 内存）。
+//   ⚠ 它**不是 0 参** ⇒ 需求单的 esp 断言是 `sp + 4 + 28`（不是 `sp + 4 + 0`）；见报告 §3。
+//
+// ★ S5 时**清空本清单**（"改成全量槽"由 S5 的收口单定）。
+// ⛔ 本清单只决定"哪些槽的 `call [IAT 槽]` 站点换成真调用"；不在清单里的槽一个字节都不变。
+//   入口 EA / 槽 EA 的口径 = `PeImage::imports`（与 `import_slots` / `bind()` 同一条遍历序）。
+// =====================================================================================
+namespace shim_shell_detail {
+inline char lowerAscii(char c) {
+    return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+}
+inline std::string lower(std::string_view s) {
+    std::string o;
+    o.reserve(s.size());
+    for (const char c : s) o.push_back(lowerAscii(c));
+    return o;
+}
+// 与 `shims.cpp` 的 `normalizeModule` / `shim_fast.h` 的 `stripDll` **同一条规则**
+// （小写 + 去掉尾部 `.dll`）：PE 写 `KERNEL32.dll`，注册表写 `kernel32`。
+inline std::string normalizeModule(std::string_view m) {
+    std::string o = lower(m);
+    if (o.size() > 4 && o.compare(o.size() - 4, 4, ".dll") == 0) o.resize(o.size() - 4);
+    return o;
+}
+}  // namespace shim_shell_detail
+
+// 这个导入是不是 S1b 的**被选槽**（名字大小写不敏感，模块名按上面的归一规则）。
+inline bool shimShellMigrated(std::string_view module, std::string_view name) {
+    return shim_shell_detail::normalizeModule(module) == "kernel32" &&
+           shim_shell_detail::lower(name) == "createfilea";
 }
 
 }  // namespace aot

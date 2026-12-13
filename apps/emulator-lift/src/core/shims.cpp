@@ -17,10 +17,12 @@
 #include "core/guest_token.h"
 #include "core/image.h"
 #include "core/memory.h"
+#include "core/seh.h"  // `kSehDispatchEa`（S1a：ShimOutcome 的 Seh 档判据，见 shims.h 的四档表）
 #include "core/sha256.h"
 #include "core/x86.h"
 
 namespace lift {
+
 
 // ★ 只读计量（**只给 `LIFT_AUDIO_TRACE` 的 fill 时间分解**；⛔ 不是契约、⛔ 不参与任何判定）：
 //   `ShimRegistry::invoke` 在**内层**取令牌（`GuestToken::Guard`）时，如果这一取真的被挡住，
@@ -578,7 +580,7 @@ void ShimRegistry::prepareLocked(const ShimDef& src, ShimCallDef* out, bool* tra
     }
 }
 
-bool ShimRegistry::invokeById(X86& cpu, std::uint32_t id) {
+bool ShimRegistry::prepareById(std::uint32_t id, ShimCallDef* out, bool* trace_on, bool* timing_on) {
     // ★ 方案 C：**不要**在 fn 执行期间持有 shims 锁（主线程的 Present/D3D shim 可能很长，
     //   feeder 的 Lock/Unlock 会被它卡住）。只锁住"拷贝 def + 计数"，fn 在锁外跑。
     //   ★ lift-opt #2/#3（2026-11-22）：旧形状是"这里取一份 → 调 `invoke` 再取一份"，
@@ -587,16 +589,33 @@ bool ShimRegistry::invokeById(X86& cpu, std::uint32_t id) {
     //     `fn` 里即使 `addRuntime` 也只 push_back），`called/call_count` 仍在锁内自增，
     //     `fn` 仍在锁外跑。
     //   ★ shim-fast #2：`local` 是 `ShimCallDef`（POD）⇒ 只拷 48 B，不碰字符串。
+    //   ★ S1a：本函数是 `invokeById` / `invokeByIdOutcome` 的**同一条**上半段（判 id + 取 def + 记账）。
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if (id >= defs_.size()) return false;
+    prepareLocked(defs_[id], out, trace_on, timing_on);
+    return true;
+}
+
+bool ShimRegistry::invokeById(X86& cpu, std::uint32_t id) {
     ShimCallDef local;
     bool trace_on = false;
     bool timing_on = false;
-    {
-        std::lock_guard<std::recursive_mutex> lock(mutex_);
-        if (id >= defs_.size()) return false;
-        prepareLocked(defs_[id], &local, &trace_on, &timing_on);
-    }
-    invokePrepared(cpu, local, trace_on, timing_on);
+    if (!prepareById(id, &local, &trace_on, &timing_on)) return false;
+    (void)invokePrepared(cpu, local, trace_on, timing_on);
     return true;
+}
+
+ShimOutcome ShimRegistry::invokeByIdOutcome(X86& cpu, std::uint32_t id) {
+    ShimCallDef local;
+    bool trace_on = false;
+    bool timing_on = false;
+    if (!prepareById(id, &local, &trace_on, &timing_on)) {
+        // 与 `liftShimCommon` 的"反查不到"**同一个**响亮停机点（⛔ 不新增静默路径）。
+        const std::uint32_t ret_ea = cpu.mem != nullptr ? cpu.mem->rd32(cpu.esp()) : 0u;
+        trapUnimplemented(cpu, "(lift)", "invokeByIdOutcome", "id 不在 shim 注册表里", ret_ea);
+        return ShimOutcome{ShimOutcomeKind::Stop, 0};
+    }
+    return invokePrepared(cpu, local, trace_on, timing_on);
 }
 
 void ShimRegistry::invoke(X86& cpu, ShimDef& def) {
@@ -610,10 +629,10 @@ void ShimRegistry::invoke(X86& cpu, ShimDef& def) {
         std::lock_guard<std::recursive_mutex> lock(mutex_);
         prepareLocked(def, &local, &trace_on, &timing_on);
     }
-    invokePrepared(cpu, local, trace_on, timing_on);
+    (void)invokePrepared(cpu, local, trace_on, timing_on);
 }
 
-void ShimRegistry::invokePrepared(X86& cpu, const ShimCallDef& def, bool trace_on, bool timing_on) {
+ShimOutcome ShimRegistry::invokePrepared(X86& cpu, const ShimCallDef& def, bool trace_on, bool timing_on) {
     const std::uint32_t ret_ea = cpu.mem->rd32(cpu.esp());
     ShimCall call;
     call.cpu = &cpu;
@@ -634,7 +653,8 @@ void ShimRegistry::invokePrepared(X86& cpu, const ShimCallDef& def, bool trace_o
         // **响亮失败**：未实现的导入。这里是 A5 缺口的执行期落点（与条件 trap 共用停机点，
         // 见上面的 `trapUnimplemented`）。
         trapUnimplemented(cpu, def.module, def.name, def.reason, ret_ea, def.stub_ea, def.conv, def.argc);
-        return;
+        // ★ S1a：`trapUnimplemented` 已置 `running = false` ⇒ 四档里就是 `Stop`。
+        return ShimOutcome{ShimOutcomeKind::Stop, 0};
     }
 
     // ★ 并发契约（guest_token.h）：**所有 guest 可见的共享容器访问都发生在 shim 实现里**
@@ -712,13 +732,41 @@ void ShimRegistry::invokePrepared(X86& cpu, const ShimCallDef& def, bool trace_o
         std::fprintf(trace_out_, ") -> %08X  ret=%08X\n", call.result, ret_ea);
     }
 
-    // ★ shim 接管了控制流（guest 回调 / 续延）：esp 与 eip 由它自己安排好，
-    //   这里**不许**再弹参或改写 eip（否则回调还没跑就被 return 掉了）。
-    if (call.take_control) return;
-
-    // `ret N`（stdcall）或 `ret`（cdecl）：先弹返回地址，再抬 argc*4
-    cpu.esp() += 4u + call.stdcall_bytes;
-    cpu.eip = ret_ea;
+    // ★ S1a：四档的**唯一**收口点（顺序写死，见 shims.h 的表）。
+    //   ★★ **先保留既有副作用，再分类**：改动前的这段是
+    //        `if (call.take_control) return; cpu.esp() += 4+bytes; cpu.eip = ret_ea;`
+    //      —— 它**不判** `cpu.running`。所以"shim 主动置停（ExitProcess / max-frames 的 Present
+    //      观察点 / 条件 trap）"时，旧行为**照常弹参并把 eip 写成 ret_ea**（`stop @ eip=` 读的就是
+    //      这个值，实测 26 根 ON = 00498AE4）。S1a 的判据是**零行为变化** ⇒ 这里必须逐字保留：
+    //      take_control 之外一律弹参 + 写 eip，然后才分类（分类本身是纯读）。
+    if (!call.take_control) {
+        // `ret N`（stdcall）或 `ret`（cdecl）：先弹返回地址，再抬 argc*4
+        cpu.esp() += 4u + call.stdcall_bytes;
+        cpu.eip = ret_ea;
+    }
+    //   ① 停机优先：`ExitProcess` / `TerminateProcess` / shim 主动置停 / 条件 trap 都已经把
+    //      `running` 置 false —— 这时不论 shim 有没有顺手写 esp/eip，结局都是"停"。
+    //   ② `take_control` 且 eip == `kSehDispatchEa` ⇒ SEH pending（`kernel32_bootstrap.cpp` 的
+    //      RaiseException / RtlUnwind 的交接协议值；⛔ 这不是"比较 eip 反推返回语义"，
+    //      而是那两个 shim **显式写下的**派发哨兵 —— 与调用点 ②b 判 `next == kSehDispatchEa` 同源）。
+    //   ③ `take_control` 且 eip == ret_ea ⇒ **正常返回**（★ 复审 P1：旧五分类的 ① 是"`next == ret_ea`
+    //      就收成 status 0"，而 take_control 的 `next` 就是 `cpu.eip` ⇒ 这一支必须归 `Normal`，
+    //      ⛔ 不能落到 ④ 的 `Redirect`。已知生产者 = `win32-shim/kernel32_string.cpp` 的
+    //      `finishGuestCallback`（`cpu.eip = st.ret_ea; call.take_control = true;`，回调同步跑完
+    //      回到原调用点）；它**不是 IAT 导入**（续延桩走 trampoline 的 `bool invokeById`），
+    //      所以 S1 的壳触达不到 —— 但 S5 把壳扩到非 IAT 派发前，这一支就是契约的一部分）。
+    //   ④ `take_control` 的其余站点 ⇒ 改道（guest 回调 / 续延桩：下一条 eip 由 shim 安排好）。
+    //   ⑤ 其余 ⇒ 正常返回（esp/eip 已在上面的副作用段写好），`next` = 调用点的下一条指令。
+    //   ⚠ 旧 ②a / 保留值的三个角落（`next ∈ {kLiftHalt(0xFFFFFFFE), 0, 0xFFFFFFFF}`）今天**没有**
+    //     `take_control` 生产者会把 `cpu.eip` 写成它们（只有 U-ABI 的返回值会）⇒ 这里不另设分支；
+    //     若将来出现，必须像 ③ 一样**显式**归到 `Stop`，⛔ 不许让它落进 `Redirect`。
+    if (!cpu.running) return ShimOutcome{ShimOutcomeKind::Stop, 0};
+    if (call.take_control) {
+        if (cpu.eip == kSehDispatchEa) return ShimOutcome{ShimOutcomeKind::Seh, cpu.eip};
+        if (cpu.eip == ret_ea) return ShimOutcome{ShimOutcomeKind::Normal, ret_ea};
+        return ShimOutcome{ShimOutcomeKind::Redirect, cpu.eip};
+    }
+    return ShimOutcome{ShimOutcomeKind::Normal, ret_ea};
 }
 
 }  // namespace lift

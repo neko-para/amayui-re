@@ -238,6 +238,15 @@ struct GenStructure {
     //   · `--no-shim-direct` / `--no-shim-import` / `--no-s7` ⇒ 空（生成物与今天逐字节相同）；
     //   · 发射器只在这些下标对应的**绝对槽**分支发 `@lift_peek_direct`，其余仍发 `@lift_shim_import`。
     std::set<std::uint32_t> peek_direct_imports;
+    // ★ AOT v13 / S1b（`REQ-01M9R2K5NYTBZAGJEP1G009TA1`）：**被选槽**的 IAT 槽 EA 集合。
+    //   · 生成期由 `lift_gen.cpp` 用 `gen/lift_iat.h` 的名字清单 `shimShellMigrated()` 从
+    //     **同一份** `PeImage::imports` 填（与 `import_slots` 同一条遍历 ⇒ 槽 EA 口径不可能漂）；
+    //   · 空集 ⇒ 发射器**一个字节都不改**（今天所有夹具 / `--proto-dabi` 的既有产物逐字节相同）；
+    //   · 非空 ⇒ 这些槽在 **D 体**里的 `call [IAT 槽]` 站点改走 `%ShimOut` 薄壳（§13.3.2），
+    //     其余站点（含不在本集合里的槽）照旧走 mode 0 派发 + 五分类。
+    //   · `--no-shim-import` / `--no-s7` ⇒ 空（与 `import_slots` 的回退面同一口径）。
+    //   ★ S5 时清空清单（改成全量槽）；⛔ 不要在这里按"哪些槽快"加条目。
+    std::set<std::uint32_t> shim_shell_slots;
 };
 
 struct GenEmitStats {
@@ -324,6 +333,10 @@ struct GenEmitStats {
     // ★ P2b-5：闭包里走 `@lift_proto_rep_bulk`（canonical ↔ cpu 各 40 B）的站点数。
     //   `used_rep_bulk` 对闭包**不置位**（不发 `@lift_rep_bulk` 的 declare）；两者互斥。
     std::uint64_t proto_dabi_rep_sites = 0;
+    // ★ AOT v13 / S1b（REQ-01M9R2K5NYTBZAGJEP1G009TA1）：D 体里走 `%ShimOut` 薄壳的**站点数**
+    //   （= `structure_.shim_shell_slots` 命中的 `call [IAT 槽]` 站点；生成期确定性计数）。
+    //   只进报告 / `[shim-shell]` 读数；⛔ 空清单时恒 0（产物逐字节不变）。
+    std::uint64_t proto_dabi_shim_shell_sites = 0;
     // ★ 构建期库内建（v1：`_memcpy`）的站点数。`used_intrinsic_memcpy` 决定发不发
     //   `llvm.memmove` 的 `declare`；每个带内建表的单元根入口 = 1 个站点（一次 `llvm.memmove`）。
     std::uint64_t intrinsic_memcpy_sites = 0;

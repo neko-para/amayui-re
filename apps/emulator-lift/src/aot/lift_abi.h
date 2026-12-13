@@ -507,6 +507,14 @@ extern "C" void lift_proto_shim_post_enter(void* host);
 extern "C" void lift_proto_shim_post_stop(void* host, std::uint32_t ea);
 // ★ 2026-12-14：⑤ 的 64 步预算耗尽 ⇒ HANDOFF `%sp_cur`（计数；⛔ 不是响亮停）。
 extern "C" void lift_proto_shim_post_bound(void* host);
+// ★ AOT v13 / S1b（`REQ-01M9R2K5NYTBZAGJEP1G009TA1`）：`%ShimOut` 薄壳的**唯一** runtime 面。
+//   IR 侧形状（生成期）：
+//     `%ShimOut = type { i32 status, i32 next, i32 eax, i32 edx, i32 esp, i64 st0, <2 x i64> xmm0 }`
+//     `@shim_p0_<slot>(ptr %host, ptr %mem, i32 %sp) -> %ShimOut`
+//   `out` 指向 48 B 的 `%ShimOut` 槽（字段顺序 / 偏移见 `lift_abi.cpp` 的 `ShimOutRaw` 断言）。
+//   语义：canonical → cpu 40 B → `invokeByIdOutcome` 四档 → cpu → canonical 40 B → 填 payload。
+extern "C" void lift_proto_shim_shell(void* host, std::uint32_t import_index, std::uint32_t slot_ea,
+                                      std::uint32_t sp, void* out);
 
 // ★ S7：`lift_dyn` 的派发表查找**唯一安装点**。运行期由执行臂 / 生成物夹具设成
 //   `lift::aot::lookup`（见 `aot_dispatch.h`）。

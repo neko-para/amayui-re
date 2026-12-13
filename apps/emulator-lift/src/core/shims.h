@@ -80,6 +80,39 @@ struct ShimCall {
 
 using ShimFn = void (*)(X86& cpu, ShimCall& call);
 
+// =====================================================================================
+// ★ AOT v13 / S1（`REQ-01M9R2K5NYTBZAGJEP1G009TA1`）：一次 shim 调用的**结果四档**
+//   （设计真源 `docs/03-emulator/aot-function-abi-design.md` §13.3.1；status 编码只用 §3.3 的闭集合）。
+//
+// ★ 为什么要有它：`ShimFn` 是 `void(*)(X86&, ShimCall&)`，**调用方拿不到**"正常返回 / 改道 /
+//   停机 / SEH"。v13 的 `%ShimOut` 薄壳必须把这件事当**返回值**交出去，⛔ 不许靠比较 `cpu.eip` 反推
+//   （§13.1 要消灭的正是那条推断）。
+//
+// ★ 四档的**唯一来源**（⛔ 不新增状态位、⛔ 不改 `ShimFn` 签名）——全部是 `invokePrepared` 里
+//   本来就有的三个事实的组合：
+//   · `Stop`     ← `cpu.running == false`（ExitProcess / shim 主动置停 / `trapUnimplemented` 的响亮停）；
+//   · `Seh`      ← `ShimCall::take_control && cpu.eip == kSehDispatchEa`（`kernel32_bootstrap.cpp` 的
+//                  RaiseException / RtlUnwind 把 eip 铺成 SEH 派发哨兵：那里的交接协议原文就是
+//                  "esp 铺成形如 stdcall 返回、eip = kSehDispatchEa"，见 `shimRaiseException` 注释）；
+//   · `Redirect` ← `take_control` 的其余站点（guest 回调 / 续延桩：eip 由 shim 自己安排好）；
+//   · `Normal`   ← 其余：`invokePrepared` 弹了返回地址 + `stdcall_bytes`，`cpu.eip = ret_ea`；
+//                  **以及 `take_control && cpu.eip == ret_ea`**（旧五分类的 ①：`next == ret_ea` ⇒ status 0。
+//                  已知生产者 = `kernel32_string.cpp` 的 `finishGuestCallback`。★ 复审 P1 补的这一支：
+//                  不补就会把它归成 `Redirect` ⇒ S5 扩壳后 HANDOFF 到一个**本地块** EA ⇒ 派发 miss ⇒ 响亮停）。
+//   ⚠ `src/gen/lift_iat.cpp` 的 10 条手写名单是**同一件事的生成期镜像**（只用于 `IatRow::modelled`），
+//     S1 不动它、也不从它派生运行期行为（运行期的事实仍只有 `take_control` / `running` 两条）。
+enum class ShimOutcomeKind : std::uint8_t {
+    Normal = 0,    // 正常返回：控制回到调用点（resume 在构建期已知）；`next` = 调用点的下一条指令
+    Redirect = 1,  // 改道：`next` = shim 安排的下一条 guest eip（HANDOFF 语义，本帧放弃）
+    Stop = 2,      // 停机：`next` = 0（停因在 `cpu.stop_why` / `stop_kind`）
+    Seh = 3,       // SEH pending：`next` = `kSehDispatchEa`；调用点必须立即交给 SEH 泵（⛔ 不上抛）
+};
+struct ShimOutcome {
+    ShimOutcomeKind kind = ShimOutcomeKind::Normal;
+    std::uint32_t next = 0;
+};
+
+
 // ★ 热路径的 **POD 视图**：`prepareLocked` 每次调用只拷下面这些字段（x64 上 48 B），
 //   ⛔ 不再按值拷 `ShimDef` 里的两个 `std::string`（旧形状里 `D3DXMatrixMultiply` 的 17 字符名
 //   > SSO ⇒ 每调用一次就 malloc / free 一次；其余名字也至少两段 memcpy）。
@@ -251,6 +284,15 @@ public:
     void invoke(X86& cpu, ShimDef& def);
     // 按 id 调（内部持锁取 def）——feeder 线程专用；返回 false = id 不存在。
     bool invokeById(X86& cpu, std::uint32_t id);
+    // ★ S1a：**旁路**返回四档 outcome 的入口（v13 的 `%ShimOut` 薄壳用）。
+    //   ⛔ `bool invokeById` 的语义一字不动（它现在只是"有没有这个 id"）；⛔ `ShimFn` 签名不动。
+    //   为什么是**第二个入口**而不是"把 outcome 记在注册表的一个槽里再由新方法取出"：
+    //     · 注册表是**共享**的（主 / feeder / winmm 三条线程各有一份上下文，回调可重入，§13.3.4）
+    //       ⇒ 存一个可变槽会引入"读到的是谁的最后一次"这一竞争，而返回值天然按调用栈分层；
+    //     · 不引入新的跨调用状态 ⇒ 重入（回调里再进 shim）不需要保存/恢复。
+    //   id 不存在 ⇒ 走与 `liftShimCommon` **同一处**响亮停（`trapUnimplemented`）并返回 `Stop`；
+    //   此时 `bool invokeById` 仍返回 false（它先判 id，行为与改动前逐字相同）。
+    ShimOutcome invokeByIdOutcome(X86& cpu, std::uint32_t id);
 
 private:
     // ★ lift-opt #2/#3（2026-11-22）：`invokeById` / `invoke` 的公共下半段。
@@ -262,7 +304,11 @@ private:
     //   两个 `std::string` 不再按值拷 —— `module` / `name` 改成指向 `defs_`（deque，引用稳定）
     //   里那两个字符串的 `const char*`。记账（`called` / `call_count`）仍在锁内、逐字未改。
     void prepareLocked(const ShimDef& src, ShimCallDef* out, bool* trace_on, bool* timing_on);
-    void invokePrepared(X86& cpu, const ShimCallDef& def, bool trace_on, bool timing_on);
+    // ★ S1a：`invokeById` / `invokeByIdOutcome` 的公共上半段（取 def + 记账，一次锁）。
+    //   返回 false = id 不存在（⛔ 不执行任何 shim、不改任何 guest 状态）。
+    bool prepareById(std::uint32_t id, ShimCallDef* out, bool* trace_on, bool* timing_on);
+    // ★ S1a：返回值从 void 改成 `ShimOutcome`（唯一实现；两个公开入口各自决定怎么用它）。
+    ShimOutcome invokePrepared(X86& cpu, const ShimCallDef& def, bool trace_on, bool timing_on);
     std::deque<ShimDef> defs_;
     bool trace_ = false;
     bool timing_ = false;

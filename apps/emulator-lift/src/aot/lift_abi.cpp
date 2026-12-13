@@ -923,6 +923,8 @@ enum Ctr : std::size_t {
     kCtrHostBytes,        // ★ P2b-6：host 边界单向同步字节（40 B/次）
     kCtrHostIn,           // ★ P2b-6：canonical → cpu 次数
     kCtrHostOut,          // ★ P2b-6：cpu → canonical 次数
+    kCtrShimShell,        // ★ S1b：`%ShimOut` 薄壳真的执行了（判据 2）
+    kCtrShimShellEspBad,  // ★ S1b：`%ShimOut.esp` != sp + 4 + stdcall_bytes（判据 3）
     kCtrCount
 };
 std::atomic<std::uint64_t> g_proto_ctr[kCtrCount];
@@ -992,6 +994,8 @@ ProtoDabiStats protoDabiStats() {
     s.shim_post_bound = ctr(kCtrShimPostBound);
     s.shim_post_ok = ctr(kCtrShimPostOk);
     s.shim_bytes = ctr(kCtrShimBytes);
+    s.shim_shell = ctr(kCtrShimShell);
+    s.shim_shell_esp_bad = ctr(kCtrShimShellEspBad);
     s.rep_bulk = ctr(kCtrRepBulk);
     s.rep_bytes = ctr(kCtrRepBytes);
     s.callback_pump = ctr(kCtrCallbackPump);
@@ -1214,6 +1218,158 @@ extern "C" std::uint32_t lift_proto_shim_stub(void* host, void* mem, std::uint32
     protoCount(kCtrShimPostStub);
     protoCountBy(kCtrShimBytes, 2u * sizeof(GuestRegs));
     return next;
+}
+
+// =====================================================================================
+// ★ AOT v13 / S1b（REQ-01M9R2K5NYTBZAGJEP1G009TA1）：`%ShimOut` 薄壳的**唯一** runtime 面
+//
+//   IR 侧形状（`lift_gen_emit.cpp` 的 `emitProtoShimShells` / `emitProtoCallShell`）：
+//     %ShimOut = type { i32 status, i32 next, i32 eax, i32 edx, i32 esp, i64 st0, <2 x i64> xmm0 }
+//     @shim_p0_<slot>(ptr %host, ptr %mem, i32 %sp) -> %ShimOut
+//   `%sp` = 调用点**压完返回地址之后**的 guest esp（`[%sp]` = 返回地址）。
+//
+//   顺序（⛔ 不要重排；每一步对应旧路径的一个既有事实）：
+//     ① canonical → cpu 40 B（与 ③ 的 `lift_proto_shim_stub` **同一口径**，⛔ 不是 268 B）；
+//     ② `cpu.esp = %sp`、`cpu.eip = 该导入的桩 EA`（与 `liftShimCommon` 的入口口径逐字相同）；
+//     ③ 槽一致性闸（与 `importGate` 同一条判据 `rd32(slot_ea) == def->stub_ea`）：
+//        不成立 ⇒ **响亮停 + Stop**（⛔ 不静默改道 —— 那是另一条控制流，S1 不发明）；
+//     ④ `invokeByIdOutcome`（S1a 的四档；⛔ 薄壳里不比较 `cpu.eip`）；
+//     ⑤ cpu → canonical 40 B（esc 出口 / 下一次边界要看到 shim 写完的现场）；
+//     ⑥ 填 `%ShimOut`：status 按 §3.3 的闭集合，eax/edx/esp/st0/xmm0 从 `X86` 取。
+//
+//   ⚠ `st0` 的口径 = ST(0) 的 64 位 IEEE 位型（本仓 x87 的寄存器模型就是 `double`，见
+//     `core/x86.h` 的 `X87State`）；`xmm0` = `cpu.xmm[0]` 的 16 字节。★ D 体在生成期就拒绝
+//     x87 / SSE ⇒ S1 的调用点**不消费**这两个字段（值在 `cpu` 里已是真值）；S3 才接返回值通道。
+//
+//   ⚠ **esp 断言**（需求单判据 3）：Normal 档下 `out->esp` 必须 == `sp + 4 + stdcall_bytes`。
+//     · 判定本身**不是零成本**：每 Normal 调用一次 `want` 计算 + 一次比较（`shimShellAssertOn()`
+//       的一次性 `getenv` 只在那一支里）；
+//     · 违反 ⇒ 计数 `g_proto_ctr[kCtrShimShellEspBad]` **无条件** +1（⛔ 不受 stats 门限）；
+//     · 读数面 = **默认零输出**：0 次时一行都不打；非 0 ⇒ run 结束时 `run_app` 无条件打一行
+//       （⛔ 不受 `LIFT_PROTO_DABI_STATS` / `--log-level` 门限）；stats 档的汇总行也带这两栏；
+//     · `LIFT_PROTO_DABI_SHELL_ASSERT=1` ⇒ 当场打印细节 + `std::abort()`（只用于取证，默认关）。
+// =====================================================================================
+namespace {
+
+// 与 IR 的 `%ShimOut` **逐字段同形**（48 B；`i64` 的对齐 ⇒ st0 在 +24、xmm0 在 +32）。
+struct ShimOutRaw {
+    std::uint32_t status;
+    std::uint32_t next;
+    std::uint32_t eax;
+    std::uint32_t edx;
+    std::uint32_t esp;
+    std::uint64_t st0;
+    std::uint64_t xmm0[2];
+};
+static_assert(sizeof(ShimOutRaw) == 48, "%ShimOut 必须 48 B（与 IR 的 { i32×5, i64, <2 x i64> } 同形）");
+static_assert(offsetof(ShimOutRaw, st0) == 24, "%ShimOut.st0 必须 +24（i64 对齐）");
+static_assert(offsetof(ShimOutRaw, xmm0) == 32, "%ShimOut.xmm0 必须 +32");
+
+// 一次性硬断言（缺省**关**：默认档一个字节都不打）。⚠ 它**不是零成本**：每次 Normal 调用都有
+// 一次 `out->esp != want` 的比较；这里只是"不打印 / 不 abort"，见上面 esp 断言那一段。
+bool shimShellAssertOn() {
+    static const bool on = std::getenv("LIFT_PROTO_DABI_SHELL_ASSERT") != nullptr;
+    return on;
+}
+
+// `status` 编码 = 设计单 §3.3 的闭集合（⛔ 不在这里自造编码）。
+std::uint32_t shimShellStatus(ShimOutcomeKind k) {
+    switch (k) {
+        case ShimOutcomeKind::Normal: return 0u;
+        case ShimOutcomeKind::Redirect: return 0x40000000u;
+        case ShimOutcomeKind::Stop: return 1u;
+        case ShimOutcomeKind::Seh: return 3u;
+    }
+    return 1u;
+}
+
+// 把 `cpu` 的可见现场写进 `%ShimOut`（status/next 由调用方给）。
+void shellFillPayload(const X86& cpu, ShimOutcomeKind kind, std::uint32_t next, ShimOutRaw* out) {
+    out->status = shimShellStatus(kind);
+    out->next = next;
+    out->eax = cpu.r[0];
+    out->edx = cpu.r[2];
+    out->esp = cpu.r[4];
+    // ST(0) = `regs[top]`（x87 寄存器栈模型见 `core/x86.h`）；`i64` 装的是 64 位 IEEE 位型。
+    const double st0 = cpu.fpu.regs[cpu.fpu.top & 7u];
+    std::memcpy(&out->st0, &st0, sizeof(std::uint64_t));
+    std::memcpy(out->xmm0, cpu.xmm[0], 16);
+}
+
+}  // namespace
+
+extern "C" void lift_proto_shim_shell(void* host, std::uint32_t import_index,
+                                      std::uint32_t slot_ea, std::uint32_t sp, void* out_ptr) {
+    assert(host != nullptr);
+    assert(out_ptr != nullptr);
+    HostCtx& h = *static_cast<HostCtx*>(host);
+    assert(h.cpu != nullptr);
+    X86& cpu = *h.cpu;
+    ShimOutRaw* out = static_cast<ShimOutRaw*>(out_ptr);
+    // ① canonical → cpu 40 B（与 ③ `lift_proto_shim_stub` **同一口径 / 同一笔记账**；
+    //    ⛔ 268 B 会把 40..267 的全零盖进 cpu ⇒ 清掉 x87 / fs·gs 基址）。
+    //    ★ 为什么不用 `protoSyncIn`：那会把这次同步记进 `host_bytes`（host 边界桶）。壳替的是 ③，
+    //      所以按 ③ 的口径记 `shim_bytes`（2×40/次），⛔ 不双计、⛔ 不改 host 桶的语义。
+    std::memcpy(static_cast<void*>(&cpu), &h.state, sizeof(GuestRegs));
+    const auto shellSyncOut = [&h, &cpu]() {
+        std::memcpy(&h.state, static_cast<const void*>(&cpu), sizeof(GuestRegs));
+        protoCountBy(kCtrShimBytes, 2u * sizeof(GuestRegs));
+    };
+    // ② 入口口径（逐字照 `liftShimCommon`：dispatcher 命中 shim 块时 cpu.eip 就是这个桩 EA）。
+    cpu.esp() = sp;
+    const ShimDef* def = cpu.shims != nullptr ? cpu.shims->byImportIndex(import_index) : nullptr;
+    if (def == nullptr || def->fn == nullptr) {
+        // 与 `liftShimCommon` / 未实现导入**同一个**响亮停（⛔ 不新增静默路径）。
+        const std::uint32_t ret_ea = cpu.mem != nullptr ? cpu.mem->rd32(sp) : 0u;
+        lift::trapUnimplemented(cpu, "(lift)", "lift_proto_shim_shell",
+                                def == nullptr ? "byImportIndex 找不到这个导入"
+                                               : "登记的 fn 为空（未实现导入）",
+                                ret_ea, slot_ea);
+        shellSyncOut();
+        shellFillPayload(cpu, ShimOutcomeKind::Stop, 0u, out);
+        protoCount(kCtrShimShell);
+        return;
+    }
+    cpu.eip = def->stub_ea;
+    // ③ 槽一致性闸：`call [IAT 槽]` 是真间接调用 —— 槽里不是这个导入的桩 ⇒ 与今天一样**不能**
+    //    当成"调这个 shim"（静态证明 AGE.EXE 0 处写 IAT 槽，所以这条不会被走到；走到就是响亮停）。
+    const std::uint32_t slotv = cpu.mem != nullptr ? cpu.mem->rd32(slot_ea) : 0u;
+    if (slotv != def->stub_ea) {
+        const std::uint32_t ret_ea = cpu.mem != nullptr ? cpu.mem->rd32(sp) : 0u;
+        lift::trapUnimplemented(cpu, "(lift)", "lift_proto_shim_shell",
+                                "IAT 槽值 != 该导入的桩 EA（槽被改写 / 表没 bind）", ret_ea, slot_ea);
+        shellSyncOut();
+        shellFillPayload(cpu, ShimOutcomeKind::Stop, 0u, out);
+        protoCount(kCtrShimShell);
+        return;
+    }
+    // ④ 四档（S1a 的**唯一**收口点；⛔ 壳里不比较 eip / 不重判调用约定）。
+    const ShimOutcome oc = cpu.shims->invokeByIdOutcome(cpu, def->id);
+    // ⑤ cpu → canonical 40 B（esc 出口逐槽 load、下一次边界都靠它）。
+    shellSyncOut();
+    // ⑥ payload + 判据 3 的 esp 断言。
+    shellFillPayload(cpu, oc.kind, oc.next, out);
+    if (oc.kind == ShimOutcomeKind::Normal) {
+        // `invokePrepared` 的唯一式子：`4 + (Stdcall ? argc*4 : 0)`（⛔ 不在这里另推 ABI 字节数）。
+        const std::uint32_t bytes =
+            (def->conv == Conv::Stdcall) ? static_cast<std::uint32_t>(def->argc) * 4u : 0u;
+        const std::uint32_t want = sp + 4u + bytes;
+        if (out->esp != want) {
+            // ★ 复审 P2：这一笔**无条件**记账（⛔ 不过 `protoCount` 的 `g_proto_host.stats` 门）——
+            //   判据 3 的不变量违反必须在**默认档**也留得下痕迹（正常路径 0 次写入 ⇒ 零结构成本）。
+            //   读数面：run 结束时 `run_app` 无条件打一行（0 次一行都不打）；stats 档的汇总行也带它。
+            g_proto_ctr[kCtrShimShellEspBad].fetch_add(1, std::memory_order_relaxed);
+            if (shimShellAssertOn()) {
+                std::fprintf(stderr,
+                             "[shim-shell] ⛔ esp 断言失败：slot=%08X %s!%s sp=%08X stdcall_bytes=%u "
+                             "want=%08X got=%08X\n",
+                             slot_ea, def->module.c_str(), def->name.c_str(), sp, bytes, want, out->esp);
+                std::fflush(stderr);
+                std::abort();
+            }
+        }
+    }
+    protoCount(kCtrShimShell);
 }
 
 // ★ P2b-5：rep 快路径的 **D-ABI 版本**（v1 闭包里没有 `%cpu`）。与 `@lift_rep_bulk` 同一条

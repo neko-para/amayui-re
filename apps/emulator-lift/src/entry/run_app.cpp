@@ -2385,6 +2385,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
                         " d2d-ok=%llu bridge-calls=%llu bridge-bytes=%llu"
                         " shim-post=%llu shim-stub=%llu shim-step=%llu shim-cb=%llu/%llu shim-stop=%llu"
                         " shim-bound=%llu shim-post-ok=%llu shim-bytes=%llu rep-bulk=%llu rep-bytes=%llu"
+                        " shim-shell=%llu shim-shell-esp-bad=%llu"
                         " callback-pump=%llu callback-resume=%llu callback-not-entry=%llu"
                         " cont-ok=%llu cont-fallback=%llu fault-state-store=%llu"
                         " host-bytes=%llu host-in=%llu host-out=%llu roles=%X"
@@ -2393,6 +2394,7 @@ int runApp(int argc, char** argv, const AppOptions& options) {
                         "shim-cb=④命中(进入泵)/④入口不匹配(降级⑤) / shim-post-ok=①回到 resume /"
                         "shim-bound=⑤的64步预算耗尽(交回宿主,⛔不是响亮停) /"
                         "shim-bytes=③的 2×40 B / rep-bulk=闭包 rep 快路径 / rep-bytes=2×40 B/次；"
+                        "shim-shell=%%ShimOut 薄壳执行次数 / shim-shell-esp-bad=esp 断言失败次数(sp+4+stdcall_bytes)；"
                         "callback-pump=内联泵进入 / callback-resume=回调在同一宿主调用里跑完 /"
                         "cont-ok=跨分量真续接 / cont-fallback=交回宿主 / fault-state-store=fault 冷块提交 /"
                         "host-bytes=宿主边界单向 40 B 同步（⛔ 不是 268）/ roles=已登记线程 role 位图"
@@ -2415,6 +2417,8 @@ int runApp(int argc, char** argv, const AppOptions& options) {
                         static_cast<unsigned long long>(ps.shim_bytes),
                         static_cast<unsigned long long>(ps.rep_bulk),
                         static_cast<unsigned long long>(ps.rep_bytes),
+                        static_cast<unsigned long long>(ps.shim_shell),
+                        static_cast<unsigned long long>(ps.shim_shell_esp_bad),
                         static_cast<unsigned long long>(ps.callback_pump),
                         static_cast<unsigned long long>(ps.callback_resume),
                         static_cast<unsigned long long>(ps.callback_not_entry),
@@ -2462,6 +2466,21 @@ int runApp(int argc, char** argv, const AppOptions& options) {
                 "shim-import: generic=n/a fallback=%llu clock_fast=n/a peek_fast=n/a"
                 "（LIFT_INSTRUMENT=OFF）\n",
                 static_cast<unsigned long long>(si.fallback));
+        }
+    }
+    // ★ AOT v13 / S1b 判据 3（复审 P2）：`%ShimOut.esp` 断言的**响亮面**。
+    //   · 计数是**无条件**的（`lift_proto_shim_shell` 直接写 `g_proto_ctr`，不过 stats 门）
+    //     ⇒ 这里也不受 `LIFT_PROTO_DABI_STATS` / `--log-level` 门限；
+    //   · 正常路径 0 次 ⇒ **一行都不打**（⛔ 不是周期性输出，也不是每 run 固定多一行）；
+    //   · 非 0 ⇒ 栈已经不平衡，后续 guest 结果不可信 ⇒ 必须响亮（⛔ 不许静默）。
+    {
+        const lift::proto::ProtoDabiStats shell_stats = lift::proto::protoDabiStats();
+        if (shell_stats.shim_shell_esp_bad != 0) {
+            std::printf(
+                "proto-dabi-shell: ⛔ esp 断言失败 %llu 次（%%ShimOut.esp != sp + 4 + stdcall_bytes；"
+                "栈已不平衡 ⇒ 后续 guest 结果不可信；LIFT_PROTO_DABI_SHELL_ASSERT=1 可当场 abort）\n",
+                static_cast<unsigned long long>(shell_stats.shim_shell_esp_bad));
+            std::fflush(stdout);
         }
     }
     // ★ direct-clock（2026-11-30）：**一次性**行，只在 direct 真的走了一档时打 ⇒ 缺省档 /

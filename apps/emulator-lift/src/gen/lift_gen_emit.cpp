@@ -1814,6 +1814,13 @@ std::string hexEa(std::uint32_t ea) {
     return b;
 }
 
+// ★ AOT v13 / S1b（REQ-01M9R2K5NYTBZAGJEP1G009TA1）：`%ShimOut` 薄壳的**唯一**名字口径
+//   （定义 = `emitProtoSupport`，调用点 = `emitProtoCallShell` ⇒ 两边共用这一个函数）。
+//   `<ctx>` = 模块 part 0：`--proto-dabi` 选中的 component **全部**放进 part 0
+//   （`emitModuleSplit` 的 P2b-2 注记）⇒ 薄壳与它的调用点永远在同一份 `.ll` 里。
+//   `internal` ⇒ 不导出符号；没被调用的薄壳由 LLVM 自己丢。
+std::string shimShellName(std::uint32_t slot_ea) { return "shim_p0_" + hexEa(slot_ea); }
+
 // =====================================================================================
 // `--gpr-live-stats` 的读数（生成期确定性计数；⛔ 不进 `.ll` 头部，只进 stderr）
 // =====================================================================================
@@ -2520,6 +2527,8 @@ private:
     // ★ P2b-4：`@lift_shim_post` —— v14 §3.7 的五分类 IR adapter（cold + noinline + 真循环）。
     //   ⛔ 五分类**只有这一份**：v1 调用点的非 D→D 路径（直接 / 间接 / shim / 非入口）全走它。
     void emitProtoShimPost();
+    // ★ AOT v13 / S1b：`%ShimOut` 类型 + 每个被选槽一个 `define internal @shim_p0_<slot>` 薄壳。
+    void emitProtoShimShells();
     // ★ P2b-6：`@lift_proto_callback_pump` —— ④ 的内联泵（v14 §4.6 的循环；一个 `.ll` 一份）。
     //   ⛔ 不复制五分类：③ 桩页 / ⑤ 一步派发 / 入口降级都复用既有 runtime helper。
     void emitProtoCallbackPump();
@@ -2530,6 +2539,10 @@ private:
     // ★ P2b-2：闭包的 9 槽 / 多块 / D→D。
     void emitProtoPhi(std::uint32_t block_ea);
     void emitProtoCall(const Insn& in);
+    // ★ AOT v13 / S1b（REQ-01M9R2K5NYTBZAGJEP1G009TA1）：**被选槽**的 `call [IAT 槽]` 站点 ⇒
+    //   13.3.2 的真调用形状（压返回地址 → `call %ShimOut @shim_…` → status 0 ⇒ 落回 SSA → `br bb_<resume>`）。
+    //   ⛔ 只由 `emitProtoCall` 在"槽 ∈ `structure_.shim_shell_slots`"时进入；其余站点一个字节都不变。
+    void emitProtoCallShell(const Insn& in, std::uint32_t slot_ea);
     void emitProtoStop(const Insn& in);
     // ★ P2b-2：把本帧 9 槽 + eip 提交到 canonical，并返回 HANDOFF（detail = next EA）。
     void emitProtoHandoff(std::uint32_t target);
@@ -5318,6 +5331,19 @@ void FnEmit::emitProtoCall(const Insn& in) {
         add("ret %g_" + hexEa(comp_.root) + "_out " + out);
         return;
     }
+    // ---- 非 D→D ----
+    //   ★ AOT v13 / S1b：**被选槽**的 `call [IAT 槽]` 站点走 13.3.2 的真调用（薄壳）。
+    //     判据只有两条：① 操作数是**纯绝对** IAT 槽（`absoluteSlotEa`，与 `IatModel` 同一份）；
+    //     ② 槽 ∈ `structure_.shim_shell_slots`（构建期常量清单，见 `gen/lift_iat.h`）。
+    //     ⛔ 其余站点（含清单外的槽 / 间接调用 / 直接调用）**一行都不改**：仍走 mode 0 派发 + 五分类。
+    {
+        std::uint32_t shell_slot = 0;
+        if (op.kind == OpKind::Mem && absoluteSlotEa(op, &shell_slot) &&
+            structure_.shim_shell_slots.count(shell_slot) != 0) {
+            emitProtoCallShell(in, shell_slot);
+            return;
+        }
+    }
     // ---- 非 D→D：**一次派发 + `@lift_shim_post` 五分类**（P2b-4；取代 P2b-3 的桥 / HANDOFF 两条）----
     //   ① 读动态目标（`call [esp+x]` 必须在 push 之前读）；
     //   ② `pushValue(resume)`（返回地址写 guest 内存，SSA esp）；
@@ -5396,6 +5422,100 @@ void FnEmit::emitProtoCall(const Insn& in) {
         sp_out = n;
     }
     add("ret %g_" + hexEa(comp_.root) + "_out " + sp_out);
+}
+
+// =====================================================================================
+// ★ AOT v13 / S1b（REQ-01M9R2K5NYTBZAGJEP1G009TA1）：**一个被选槽的真调用站点**（§13.3.2）
+//
+// 形状（构建期决定，运行期零分类）：
+//   push <resume>                        ; 与旧路径同一条 `pushValue`（SSA esp）
+//   9 槽 → canonical                    ; 与旧路径**逐字相同**（shim 看到的寄存器现场不变）
+//   %r = call %ShimOut @shim_p0_<slot>(ptr %host, ptr %mem, i32 %sp)
+//   status == 0 ⇒ eax/edx/esp 落回本站 SSA，`br bb_<resume>`（⛔ 不读 canonical）
+//   否则       ⇒ 与旧路径的 `pd_sp_esc_` **同形**（status 3 ⇒ HANDOFF；eip = next）
+//
+// ⛔ 不读 IAT 槽的值当目标（真调用的目标就是"这个槽的 shim"）：槽一致性由 runtime 薄壳判
+//    （`lift_proto_shim_shell` 的 `rd32(slot_ea) == def->stub_ea`；不成立 ⇒ 响亮停，⛔ 不静默改道）。
+// ⛔ `st0` / `xmm0` 字段由薄壳填好，但 S1 的调用点**不消费**它们：D 体在生成期就拒绝 x87 / SSE
+//    （`protoDabiNeedsCpuReason`）⇒ 那两个值在 `cpu` 里已经是真值，S3 才接返回值通道。
+// =====================================================================================
+void FnEmit::emitProtoCallShell(const Insn& in, std::uint32_t slot_ea) {
+    const std::uint32_t ret = in.ea + in.length;
+    const std::string pair = hexEa(cur_block_ea_) + "_" + hexEa(ret);  // ★ P2b-3：确定性 label
+    // ① 压返回地址（SSA esp；`%sp` = 压完之后的 esp —— 与 runtime 薄壳的 `[%sp]` = 返回地址同一口径）。
+    pushValue(i32c(ret));
+    // ② 本帧 9 槽 → canonical（**与旧的非 D→D 分支逐字相同**：shim 观察到的寄存器现场不变，
+    //    `proto_dabi_wrapper_stores` 的口径也不变）。
+    for (int s = 0; s < 9; ++s) {
+        add("store i32 " + loadReg(s) + ", ptr " + stGep(s) + ", align 4");
+        ++st_store_lines_;
+        ++stats_->proto_dabi_wrapper_stores;
+    }
+    const std::string sp = loadReg(4);  // = 压完返回地址之后的 SSA esp
+    // ③ 真调用薄壳（一个槽一个壳；壳里只有一次 `@lift_proto_shim_shell` + 一次 aggregate 返回）。
+    const std::string r = tmp();
+    add(r + " = call %ShimOut @" + shimShellName(slot_ea) + "(ptr %host, ptr %mem, i32 " + sp + ")");
+    const std::string st = tmp();
+    add(st + " = extractvalue %ShimOut " + r + ", 0");
+    const std::string ok = tmp();
+    add(ok + " = icmp eq i32 " + st + ", 0");
+    add("br i1 " + ok + ", label %pd_sh_ok_" + pair + ", label %pd_sh_esc_" + pair);
+    put("pd_sh_ok_" + pair + ":\n");
+    if (comp_.blocks.count(ret) == 0 || mustDispatchAt(ret)) {
+        fail("proto-dabi v13 S1: shim-shell resume 0x" + hexEa(ret) + " is outside the component");
+        return;
+    }
+    // ④ 返回值落回**本站 SSA**（⛔ 不读 canonical）：eax / edx / esp。
+    //   `%ShimOut.esp` 已含 `4 + stdcall_bytes`（runtime 的唯一实现 `invokePrepared` 弹的）⇒
+    //   这里**不再**做栈记账。其它 6 槽保持本站 SSA（薄壳只回设计 §13.3.1 的 6 个字段）。
+    struct SlotTake {
+        int slot;
+        int field;
+    };
+    static constexpr SlotTake kTaken[] = {{0, 2}, {2, 3}, {4, 4}};  // EAX / EDX / ESP
+    for (const SlotTake& t : kTaken) {
+        const std::string v = tmp();
+        add(v + " = extractvalue %ShimOut " + r + ", " + std::to_string(t.field));
+        reg_cache_[t.slot] = v;
+        reg_dirty_[t.slot] = false;  // 值已经是新的 ⇒ 不是"待回写 canonical"的脏值
+        if (dabi_) v1_written_[t.slot] = true;  // live-out / "写过又被清"的判据要看见它
+    }
+    ++stats_->proto_dabi_shim_shell_sites;
+    snapshotExit(cur_block_ea_);
+    edge_src_label_[cur_block_ea_][ret].insert("pd_sh_ok_" + pair);
+    add("br label %bb_" + hexEa(ret));
+    // ⑤ 非 0 出口：与今天的 `pd_sp_esc_` **同形**
+    //    （canonical 已是 runtime 薄壳写回的现场 ⇒ 逐槽 load；eip = next；status 3 ⇒ HANDOFF）。
+    //    ★ **S1 的显式临时偏离（复审 P3 点名）**：`status == 3`（SEH-pending）在这里翻成
+    //      `0x40000000`（HANDOFF）是**沿用旧 `pd_sp_esc_` 的翻法**，目的是 S1 的"零行为变化"；
+    //      设计 §13.3.2 的终态是**调用点立即 `@seh_pump`（⛔ 不上抛）**。
+    //      ⇒ S4/S5 必须把这一块换成就地泵；⛔ 不要在这里"顺手"改成泵（S1 的判据是别动旧路径）。
+    put("pd_sh_esc_" + pair + ":\n");
+    const std::string nx = tmp();
+    add(nx + " = extractvalue %ShimOut " + r + ", 1");
+    add("store i32 " + nx + ", ptr " + protoGep("%st", 36) + ", align 4");
+    const std::string is3 = tmp();
+    add(is3 + " = icmp eq i32 " + st + ", 3");
+    const std::string st2 = tmp();
+    add(st2 + " = select i1 " + is3 + ", i32 1073741824, i32 " + st);
+    for (int s = 0; s < 9; ++s) {
+        const std::string v = tmp();
+        add(v + " = load i32, ptr " + stGep(s) + ", align 4");
+        reg_cache_[s] = v;
+        reg_dirty_[s] = false;
+    }
+    const std::string o0 = tmp();
+    add(o0 + " = insertvalue %g_" + hexEa(comp_.root) + "_out zeroinitializer, i32 " + st2 + ", 0");
+    const std::string o1 = tmp();
+    add(o1 + " = insertvalue %g_" + hexEa(comp_.root) + "_out " + o0 + ", i32 " + nx + ", 1");
+    std::string out = o1;
+    for (int s = 0; s < 9; ++s) {
+        const std::string n = tmp();
+        add(n + " = insertvalue %g_" + hexEa(comp_.root) + "_out " + out + ", i32 " + reg_cache_[s] +
+            ", " + std::to_string(2 + s));
+        out = n;
+    }
+    add("ret %g_" + hexEa(comp_.root) + "_out " + out);
 }
 
 void FnEmit::emitCall(const Insn& in) {
@@ -9611,6 +9731,47 @@ void FnEmit::emitProtoSupport() {
     put("}\n\n");
     emitProtoShimPost();
     emitProtoCallbackPump();
+    emitProtoShimShells();
+}
+
+// =====================================================================================
+// ★ AOT v13 / S1b（REQ-01M9R2K5NYTBZAGJEP1G009TA1）：`%ShimOut` + **每个被选槽一个薄壳**
+//   （设计单 §13.3.1）。与 `emitProtoSupport` 同一份 chunk（`--proto-dabi` 选中的 component
+//   全在 part 0）⇒ 薄壳与调用点永远在同一个 `.ll` 里，`internal` 不需要跨份声明。
+//
+//   %ShimOut = type { i32 status, i32 next, i32 eax, i32 edx, i32 esp, i64 st0, <2 x i64> xmm0 }
+//     · status 只用 §3.3 的闭集合（0 正常 / 1 STOP / 0x40000000 HANDOFF / 3 SEH-pending）；
+//     · `%sp` 入参 = 调用点**压完返回地址之后**的 guest esp（`[%sp]` = 返回地址）；
+//     · 薄壳只做两件事：调 runtime 的**唯一**实现 `@lift_proto_shim_shell`、把 48 B aggregate 返回。
+//   ⛔ 空清单 ⇒ **一个字节都不发**（今天所有 `--proto-dabi` 产物逐字节不变）。
+//   ⛔ 薄壳里**不许**加分支 / 不许比较 `cpu.eip`（§13.1：那正是要消灭的推断）；四档由 runtime 返。
+// =====================================================================================
+void FnEmit::emitProtoShimShells() {
+    if (structure_.shim_shell_slots.empty()) return;
+    put("%ShimOut = type { i32, i32, i32, i32, i32, i64, <2 x i64> }\n");
+    // 参数：`(host, import_index, slot_ea, sp, out*)`。`import_index` = `PeImage::imports` 下标
+    // （运行期 `byImportIndex` 的**唯一**共同输入，与 B2′ 直呼同一口径）；`slot_ea` 只用于
+    // 槽一致性闸（`rd32(slot_ea) == def->stub_ea`）。
+    put("declare void @lift_proto_shim_shell(ptr, i32, i32, i32, ptr)\n\n");
+    for (const std::uint32_t slot : structure_.shim_shell_slots) {
+        const auto it = structure_.import_slots.find(slot);
+        if (it == structure_.import_slots.end()) {
+            // 不该发生（槽集合是从同一份 `PeImage::imports` 生成的）⇒ 点名，⛔ 不静默跳过。
+            fail("proto-dabi v13 S1: shim-shell slot 0x" + hexEa(slot) + " is not an import slot");
+            return;
+        }
+        put("define internal %ShimOut @" + shimShellName(slot) + "(ptr %host, ptr %mem, i32 %sp) {\n");
+        put("entry:\n");
+        const std::string o = tmp();
+        add(o + " = alloca %ShimOut, align 8");
+        // `%mem` 不传：runtime 从 `cpu.mem` 取（与 `@lift_proto_shim_stub` 同一条来源）。
+        add("call void @lift_proto_shim_shell(ptr %host, i32 " + i32c(it->second) + ", i32 " +
+            i32c(slot) + ", i32 %sp, ptr " + o + ")");
+        const std::string v = tmp();
+        add(v + " = load %ShimOut, ptr " + o + ", align 8");
+        add("ret %ShimOut " + v);
+        put("}\n\n");
+    }
 }
 
 // ★ P2b-4：`@lift_shim_post` —— v14 §3.7 的**五分类 IR adapter**（一个 `.ll` 一份；不是 runtime 符号）。
