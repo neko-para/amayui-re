@@ -55,6 +55,10 @@ public:
 
     // 诊断：当前帧的 API 名（空 = 没有）
     const char* currentApi() const { return frames_.empty() ? nullptr : frames_.back().api; }
+    // ★ P2b-4（v14 §3.7 / M39 要求的那条**只读**访问器）：当前回调帧的 guest 入口。
+    //   用途 = `@lift_shim_post` 的 ④ 类**入口校验**（`@callback_active` 只判"有活动帧"，不能判入口）；
+    //   ⛔ 只读，⛔ 不改续延 / 栈 / 帧语义；0 = 没有活动帧。
+    std::uint32_t currentFn() const { return frames_.empty() ? 0u : frames_.back().fn; }
     bool inContinuation() const { return in_continuation_; }
 
 private:

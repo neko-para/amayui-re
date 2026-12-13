@@ -18,10 +18,12 @@
 #include "core/decode.h"
 #include "core/exec.h"
 #include "core/guest_atomic.h"
+#include "core/guest_call.h"
 #include "core/guest_token.h"
 #include "core/host_services.h"
 #include "core/lift_instrument.h"
 #include "core/memory.h"  // `LIFT_WATCH_BUILD` / watchOn（guest store 观察；OFF 档整段不编）
+#include "core/seh.h"     // `kSehHandlerReturnEa`（P2b-4 的 ④ 入口校验：宿主合成 EA）
 #include "aot/rep_bulk.h"
 #include "aot/shim_clock_fast.h"
 #include "core/shim_fast.h"
@@ -893,6 +895,19 @@ std::atomic<std::uint64_t> g_proto_d2d_ok{0};
 // ★ P2b-3：D↔old 桥（一次普通派发）的站点数 / helper 侧字节（40 B in + 40 B out）。
 std::atomic<std::uint64_t> g_proto_bridge_calls{0};
 std::atomic<std::uint64_t> g_proto_bridge_bytes{0};
+// ★ P2b-4：`@lift_shim_post` 的读数（按类拆；⛔ 都不进语义判据，只证明每条臂真的执行过）。
+//   `shim_post` = 进入 adapter 的次数；`stub` = ③（桩页 ⇒ 跑 shim）；`step` = ⑤（嵌套派发一步）；
+//   `cb` = ④（分类命中，交回宿主）；`stop` = 保留值 / 循环上界 / ⑤ miss 的响亮停；
+//   `ok` = ①（status 0 回到 resume）；`shim_bytes` = ③ 的 2×40 B/次（`GuestRegs`；本原型的
+//   canonical 只有 40 B 活镜像，⛔ 不是 v14 的 2×268 B —— 见 `lift_proto_shim_stub` 的注记）。
+std::atomic<std::uint64_t> g_proto_shim_post{0};
+std::atomic<std::uint64_t> g_proto_shim_post_stub{0};
+std::atomic<std::uint64_t> g_proto_shim_post_step{0};
+std::atomic<std::uint64_t> g_proto_shim_post_cb{0};
+std::atomic<std::uint64_t> g_proto_shim_post_cb_deg{0};
+std::atomic<std::uint64_t> g_proto_shim_post_stop{0};
+std::atomic<std::uint64_t> g_proto_shim_post_ok{0};
+std::atomic<std::uint64_t> g_proto_shim_bytes{0};
 }  // namespace
 
 ProtoHost& protoHost() { return g_proto_host; }
@@ -904,7 +919,21 @@ ProtoDabiStats protoDabiStats() {
     const std::uint64_t o = g_proto_d2d_ok.load(std::memory_order_relaxed);
     const std::uint64_t bc = g_proto_bridge_calls.load(std::memory_order_relaxed);
     const std::uint64_t bb = g_proto_bridge_bytes.load(std::memory_order_relaxed);
-    return ProtoDabiStats{n, c, kSyncBytes * c, d, o, bc, bb};
+    return ProtoDabiStats{n,
+                          c,
+                          kSyncBytes * c,
+                          d,
+                          o,
+                          bc,
+                          bb,
+                          g_proto_shim_post.load(std::memory_order_relaxed),
+                          g_proto_shim_post_stub.load(std::memory_order_relaxed),
+                          g_proto_shim_post_step.load(std::memory_order_relaxed),
+                          g_proto_shim_post_cb.load(std::memory_order_relaxed),
+                          g_proto_shim_post_cb_deg.load(std::memory_order_relaxed),
+                          g_proto_shim_post_stop.load(std::memory_order_relaxed),
+                          g_proto_shim_post_ok.load(std::memory_order_relaxed),
+                          g_proto_shim_bytes.load(std::memory_order_relaxed)};
 }
 
 // ★ P2b v1 的 host 边界入口：**只设 thread-local 的 `cpu` 指针，不做任何整块拷贝**。
@@ -972,27 +1001,173 @@ extern "C" void lift_proto_d2d_ok(void* host) {
 //   同步口径：canonical 的 40 B（r0..7 + eflags + eip）→ `cpu`，派发，`cpu` → canonical 40 B。
 //   ⛔ 不是 268 B 整块（`full-copies` 保持 0）；`bridge_bytes` 只数 helper 自己搬的 80 B，
 //   发射器侧的 40 B store + 36 B load 单列在报告里（分母不同）。
-extern "C" std::uint32_t lift_proto_call_old(void* host, void* mem, std::uint32_t target) {
-    (void)mem;  // `lift_dyn` 走 `cpu.mem->host(0)`（与派发器同一条来源）
-    assert(host != nullptr);
-    ProtoHost& h = *static_cast<ProtoHost*>(host);
+//
+// ★ P2b-4：它现在是 `@lift_shim_post` 的**一次派发原语**（`mode` 参数区分两个调用面），不再自己
+//   循环 / 不再自己判 resume —— 五分类只有 IR 的那一份（v14 §3.7），runtime 只负责"走一步"：
+//     · `mode == 0`（v1 调用点的第一次派发）：miss ⇒ **返回 target**（⇒ adapter 把它分到 ③ 桩页 /
+//       ⑤ 其它 guest EA / 保留值）；计数 `bridge_calls/bridge_bytes`（与 P2b-3 同口径：一次 40 B
+//       单向 ×2）。⛔ 不再用 `::lift_dyn` 的"miss 原样返回"猜"执行过没有"。
+//     · `mode == 1`（adapter ③ 之后 / ⑤ 的嵌套一步）：miss ⇒ `kProtoNotDispatched`（⇒ 响亮停，
+//       ⛔ 不把同一个 EA 喂回循环）；计数 `shim_post_step`。
+//   两条都**不**改 guest 语义：`lift_dyn` 就是 trampoline 对同一个 EA 会做的那一跳。
+namespace {
+// ★ P2b-4：`@lift_shim_post` 走一步（`mode` 见上）。40 B 同步口径与 P2b-3 的桥**逐字相同**。
+std::uint32_t protoStepOnce(ProtoHost& h, std::uint32_t target, std::uint32_t mode) {
     assert(h.cpu != nullptr);
     X86& cpu = *h.cpu;
     // 40 B = GuestRegs（r[8] + eflags + eip）；与 `X86` 前 40 B 同布局（第二层静态断言在下面）。
     std::memcpy(static_cast<void*>(&cpu), &h.state, sizeof(GuestRegs));
-    const std::uint32_t next = ::lift_dyn(&cpu, target);
-    std::memcpy(&h.state, static_cast<const void*>(&cpu), sizeof(GuestRegs));
-    g_proto_bridge_calls.fetch_add(1, std::memory_order_relaxed);
-    g_proto_bridge_bytes.fetch_add(2 * sizeof(GuestRegs), std::memory_order_relaxed);
-    // ★ 诊断（`LIFT_PROTO_DABI_TRACE=1`；缺省一次 getenv，冷路径）：桥的逐站点读数。
-    //   ⛔ 不进判据；只用于把"d2d 为什么没到"定位到具体站点。
-    static const bool trace_bridge = std::getenv("LIFT_PROTO_DABI_TRACE") != nullptr;
-    if (trace_bridge) {
-        std::fprintf(stderr, "[bridge] target=%08X next=%08X eax=%08X esp=%08X ebp=%08X insns=%llu\n", target,
-                     next, cpu.r[0], cpu.esp(), cpu.r[5],
+    // ★ 派发表查找的**唯一安装点**是 `lift::liftDynLookup`（`AotHost::run` 无条件装）。
+    //   这里先查一次是为了区分"没这条入口"（miss）与"执行过"（`lift_dyn` 的 miss 原样返回
+    //   目标 EA 会让嵌套循环把同一个 EA 再喂回去 ⇒ 空转到上界才响亮停）。
+    const lift::LiftDynLookup lookup = lift::liftDynLookup;
+    assert(lookup != nullptr);  // 前置条件同 `lift_dyn`：生成代码只在装好之后跑
+    const lift::LiftFn fn = lookup(target);
+    std::uint32_t next = target;
+    if (fn == nullptr) {
+        if (mode == 1) {
+            std::memcpy(&h.state, static_cast<const void*>(&cpu), sizeof(GuestRegs));
+            return kProtoNotDispatched;
+        }
+        // mode 0：把目标原样交回 adapter 分类（桩页 ⇒ ③；其它 ⇒ ⑤ 再试一次并响亮停）。
+    } else {
+        next = fn(&cpu, cpu.mem != nullptr ? cpu.mem->host(0) : nullptr, target);
+        if (mode == 0) {
+            g_proto_bridge_calls.fetch_add(1, std::memory_order_relaxed);
+            g_proto_bridge_bytes.fetch_add(2 * sizeof(GuestRegs), std::memory_order_relaxed);
+        }
+    }
+    // ★ 诊断（`LIFT_PROTO_DABI_TRACE=1`；缺省一次 getenv，冷路径）：把"嵌套派发的每一步"打出来
+    //   —— 这是"`_malloc` → `_callnewh` → `DecodePointer` → resume"链条的唯一逐站点读数。
+    //   ⛔ 不进判据。
+    static const bool trace = std::getenv("LIFT_PROTO_DABI_TRACE") != nullptr;
+    if (trace) {
+        std::fprintf(stderr, "[step] mode=%u target=%08X next=%08X eax=%08X esp=%08X ebp=%08X insns=%llu\n",
+                     mode, target, next, cpu.r[0], cpu.esp(), cpu.r[5],
                      static_cast<unsigned long long>(cpu.insns));
     }
+    std::memcpy(&h.state, static_cast<const void*>(&cpu), sizeof(GuestRegs));
+    if (mode == 1) g_proto_shim_post_step.fetch_add(1, std::memory_order_relaxed);
     return next;
+}
+}  // namespace
+
+extern "C" std::uint32_t lift_proto_step(void* host, void* mem, std::uint32_t target, std::uint32_t mode) {
+    (void)mem;  // `lift_dyn` 走 `cpu.mem->host(0)`（与派发器同一条来源）
+    assert(host != nullptr);
+    return protoStepOnce(*static_cast<ProtoHost*>(host), target, mode);
+}
+
+// ★ P2b-4 ③：`@lift_shim_post` 的桩页判据 —— 与 `AotHost::run` 的 `stub_off < stub_span`
+//   **同一份来源**（`ShimRegistry::stubPage()/stubSlots()`，⛔ 不取 layout_、⛔ 不写字面量）。
+extern "C" std::uint32_t lift_proto_in_stub_page(void* host, std::uint32_t ea) {
+    assert(host != nullptr);
+    ProtoHost& h = *static_cast<ProtoHost*>(host);
+    assert(h.cpu != nullptr);
+    assert(h.cpu->shims != nullptr);  // 前置条件：`AotHost::prepare` 无条件装
+    const std::uint32_t page = h.cpu->shims->stubPage();
+    const std::uint32_t span = h.cpu->shims->stubSlots() * 4u;
+    return (ea - page) < span ? 1u : 0u;  // 无符号减法：ea < page ⇒ 巨大值 ⇒ 页外
+}
+
+// ★ P2b-4 ③：在 `cpu_` 上跑**整条** shim（与 trampoline 的 `lift_shim` 同一份实现，⛔ 不复制语义）。
+//   同步 = **40 B**（`GuestRegs`：r0..7 + eflags + eip）：本原型的 canonical（`ProtoHost.state`）只有
+//   这 40 B 是活的镜像，40..267（x87 / XMM / mxcsr / seg / fs_base / gs_base）**没有**镜像值。
+//   ⇒ ⛔ 不许在这里做 268 B：那会把 canonical 的 40..267（全零）盖进 `cpu`，**清掉 guest 的 x87 /
+//   XMM / fs·gs 基址**（2026-12-13 实测：boot 立即 0xC0000005 写未提交页 —— gs 基址被清）。
+//   v14 §3.7 的 `@shim_stub` = 2×268 B 成立的前提是**canonical 是 268 B 全镜像**（`HostCtx`，
+//   P2b-1 / P2b-6）⇒ 那两件事同批落地，本轮用 40 B（与 P2b-3 的桥**同一口径**），`shim_bytes` 按 2×40 记。
+//   返回 `lift_shim` 的 next（= `cpu.eip`，或 `kLiftHalt`）。
+extern "C" std::uint32_t lift_proto_shim_stub(void* host, void* mem, std::uint32_t stub_ea) {
+    assert(host != nullptr);
+    ProtoHost& h = *static_cast<ProtoHost*>(host);
+    assert(h.cpu != nullptr);
+    X86& cpu = *h.cpu;
+    assert(cpu.mem != nullptr);
+    (void)mem;
+    std::memcpy(static_cast<void*>(&cpu), &h.state, sizeof(GuestRegs));
+    const std::uint32_t next = ::lift_shim(stub_ea, &cpu);
+    std::memcpy(&h.state, static_cast<const void*>(&cpu), sizeof(GuestRegs));
+    // ★ 诊断（`LIFT_PROTO_DABI_TRACE=1`）：③ 每次的 stub / 返回槽 / next（⛔ 不进判据）。
+    static const bool trace_stub = std::getenv("LIFT_PROTO_DABI_TRACE") != nullptr;
+    if (trace_stub) {
+        std::fprintf(stderr,
+                     "[shim-post] stub=%08X next=%08X eax=%08X esp=%08X ebp=%08X insns=%llu\n",
+                     stub_ea, next, cpu.r[0], cpu.esp(), cpu.r[5],
+                     static_cast<unsigned long long>(cpu.insns));
+    }
+    g_proto_shim_post_stub.fetch_add(1, std::memory_order_relaxed);
+    g_proto_shim_bytes.fetch_add(2u * sizeof(GuestRegs), std::memory_order_relaxed);
+    return next;
+}
+
+// ★ P2b-4 ④：`@lift_shim_post` 的回调判据 —— 与 v14 §3.7 的 `@callback_active` 逐字同义：
+//   `GuestCallStack::active()` **or** `cpu.shim.callback.active`（**只判活动**，⛔ 不判入口）。
+extern "C" std::uint32_t lift_proto_callback_active(void* host) {
+    assert(host != nullptr);
+    ProtoHost& h = *static_cast<ProtoHost*>(host);
+    assert(h.cpu != nullptr);
+    const X86& cpu = *h.cpu;
+    const bool calls_active = cpu.calls != nullptr && cpu.calls->active();
+    return (calls_active || cpu.shim.callback.active) ? 1u : 0u;
+}
+
+// ★ P2b-4 ④：`@lift_shim_post` 的**入口校验**（v14 §3.7 / §4.6）。
+//   收到控制的三条来源（都必须由**宿主泵**接，⛔ 不能在 adapter 的嵌套循环里自己跑）：
+//     ① `GuestCallStack::kContinuationEa`（回调 `ret` 到的续延哨兵）
+//     ② `kTimerCallbackReturnEa`（winmm 定时器回调返回点）
+//     ③ `kSehHandlerReturnEa`（SEH handler 的合成返回点）
+//   两条回调机制（机制 2 优先，与 v14 的顺序一致）：
+//     · `cpu.shim.callback.active && next == callback_ea`；
+//     · `GuestCallStack::active() && next == currentFn()`（`currentFn()` = v14 要求新增的只读访问器）。
+//   都不命中 ⇒ **返回 0**（adapter 落 ⑤ 的"一次派发"）。这正是 P2b-3 的 ④ 之前的形状：
+//   ⛔ 不许"只要 active 就把任意 EA 当回调"（2026-12-13 实测：字体枚举回调体内再进 v1 帧时，
+//   `_malloc` 的 resume EA 被误判成回调 ⇒ HANDOFF 丢 D 帧、宿主停在一个垃圾 EA）。
+extern "C" std::uint32_t lift_proto_callback_match(void* host, std::uint32_t next) {
+    assert(host != nullptr);
+    ProtoHost& h = *static_cast<ProtoHost*>(host);
+    assert(h.cpu != nullptr);
+    const X86& cpu = *h.cpu;
+    const bool synthetic = next == GuestCallStack::kContinuationEa || next == kTimerCallbackReturnEa ||
+                           next == kSehHandlerReturnEa;
+    const bool cb2 = cpu.shim.callback.active && next == cpu.shim.callback.callback_ea;
+    const bool cb1 = cpu.calls != nullptr && cpu.calls->active() && next == cpu.calls->currentFn();
+    if (synthetic || cb2 || cb1) {
+        g_proto_shim_post_cb.fetch_add(1, std::memory_order_relaxed);
+        static const bool trace_cb = std::getenv("LIFT_PROTO_DABI_TRACE") != nullptr;
+        if (trace_cb) {
+            std::fprintf(stderr, "[shim-post] cb match next=%08X (%s) -> handoff(host pump)\n", next,
+                         synthetic ? "synthetic" : (cb2 ? "shim.callback" : "calls.currentFn"));
+        }
+        return 1u;
+    }
+    g_proto_shim_post_cb_deg.fetch_add(1, std::memory_order_relaxed);
+    static const bool trace_deg = std::getenv("LIFT_PROTO_DABI_TRACE") != nullptr;
+    if (trace_deg) {
+        std::fprintf(stderr, "[shim-post] cb NOT-entry next=%08X -> degrade to 5 (one dispatch)\n", next);
+    }
+    return 0u;
+}
+
+// ★ P2b-4 ①：`@lift_shim_post` 的 "status 0 返回" 计数（IR 的 `sp_resume` 块调）。
+extern "C" void lift_proto_shim_post_ok(void* host) {
+    (void)host;
+    g_proto_shim_post_ok.fetch_add(1, std::memory_order_relaxed);
+}
+
+// ★ P2b-4：`@lift_shim_post` 的入口计数（IR 的 `entry` 调一次）。
+extern "C" void lift_proto_shim_post_enter(void* host) {
+    (void)host;
+    g_proto_shim_post.fetch_add(1, std::memory_order_relaxed);
+}
+
+// ★ P2b-4：`@lift_shim_post` 的**响亮停**（保留值 0 / 0xFFFFFFFF、③ 的循环上界、⑤ 的 miss）。
+//   与 `@lift_proto_stop`（guest hlt / int3）分开计：这里的 EA 是"adapter 拒绝继续"的那个值。
+extern "C" void lift_proto_shim_post_stop(void* host, std::uint32_t ea) {
+    assert(host != nullptr);
+    ProtoHost& h = *static_cast<ProtoHost*>(host);
+    if (h.cpu != nullptr) ::lift_stop(h.cpu, ea, ::kLiftStopOther);
+    g_proto_shim_post_stop.fetch_add(1, std::memory_order_relaxed);
 }
 
 
