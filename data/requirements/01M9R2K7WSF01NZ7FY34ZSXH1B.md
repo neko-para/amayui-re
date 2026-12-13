@@ -19,3 +19,10 @@
 - 回调里再进 shim 可重入；shim 体的单字段状态（`shim.last_error` / `shim.callback`）要有重入夹具；
 - 退出路径（`WM_CLOSE` 不返回）走"异常族上行"：`1`（STOP）/ `3`（SEH），⛔ 不当正常返回；
 - Quit / SAVE10 **指纹**（⛔ SAVE10 不作 A/B，它结尾有 8 s `t.delay`）+ boot-240 指纹。
+
+## 前置（S1 复审的待核：扩壳到 take_control 站点前必须裁决）
+
+`take_control && eip == ret_ea ⇒ Normal` 这一支**不弹参** ⇒ 它的 `%ShimOut.esp` **不满足**
+`sp + 4 + stdcall_bytes`。S1 的壳只挂非 take_control 的槽（`CreateFileA`）所以今天不触发；
+S4 的回调本身就是 take_control 生产者 ⇒ 必须先把这条裁决掉：给 `ShimOutcome` 加"esp 是否已调整"的位，
+或把断言拆两档（⛔ 不许留着一个会对合法路径误报的断言）。

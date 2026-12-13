@@ -2,8 +2,9 @@
 
 - id: REQ-01M9R2K5NYTBZAGJEP1G009TA1
 - type: req
-- status: open
+- status: done
 - parent: REQ-01M9R2K0TRR800XA2K0HMDYM10
+- done_reason: S1 的能力已在默认构建里生效（不是靠开关）：kernel32!CreateFileA 的 2 个 call [IAT 槽] 站点走 §13.3.2 的真调用形状（%ShimOut 薄壳）。证据：26 根 exit 0 / stopped @ 00498AE4 / frames 240 / arena 108595152/108595152/21，shim-shell=354；对抗实验：迁移清单置 false ⇒ shim-shell=0 且 shim-post 223→577（证明 354 次真的从旧路径搬过来了）、esp 断言改错 ⇒ esp-bad=354（证明断言在跑）、把先副作用后分类的顺序反向 ⇒ 指纹变 7FFE16AC；OFF 默认档 out/aot 对 p2a/offgen2 12/12 SHA-256；具名用例 4/4。无常驻守卫（ON 构建的 26 根不在默认门禁）⇒ 以本记录 + 提交 81f1a01d 作收口凭据。
 
 ## 做什么
 
