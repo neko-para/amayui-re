@@ -3102,6 +3102,8 @@ llvm-objdump -d --no-show-raw-insn apps/emulator-lift/out/amayui-core.dll
      对比 8-root：`d2d-calls` 0 → **33,387**（热根之间真的走 D→D 了）；
      `cont-fallback` 0 → **81** 是"**续接未成、回退 HANDOFF**"（HANDOFF 是 pre-P2b-6 的既验证行为），
      且 `cont-ok=0` ⇒ 真续接成功那一支一次没走到 —— ⛔ 不要把它读成"跨分量续接在工作"。
+      （★ 这是**第 8 轮口径**：当时 `pd_cont_ok` 缺 status 0 的 eip 写、且只在特定根集才命中；
+      第 16 轮修好后默认参与，boot-240 的 `cont-ok` 读数见那一节。）
      6 次 ON run 里 81 完全相同 ⇒ 是固定的早期相位事件集，不随帧 / 派发增长。
    ★ **2026-12-13（第 8 轮）：全闭包 rollout（3,376 根）+ 两个更深的边界**
    - 新 `--proto-dabi-file <path>`（CMake `LIFT_AOT_PROTO_DABI_FILE`）：3,376 个 EA ≈ 40 KB，
@@ -3214,20 +3216,91 @@ llvm-objdump -d --no-show-raw-insn apps/emulator-lift/out/amayui-core.dll
      `push ebp; mov ebp,esp; mov ecx,[ecx+4]; pop ebp; jmp sub_497620` ——
      一个 **tail-jump 到另一个函数**的 thunk。D 体形状正确：9 槽 + `eip=0x497620` 的 HANDOFF，
      然后 `pd_cont_*` 真续接循环（`@lift_proto_step` mode 1）等 `next == %ret_ea`。
-     **续接循环的 `cur` 最终变成了垃圾**（每次集合不同 ⇒ 从 guest 内存读出来的值）⇒
+     ~~**续接循环的 `cur` 最终变成了垃圾**（每次集合不同 ⇒ 从 guest 内存读出来的值）⇒
      下一轮要查的是 **HANDOFF 写进 canonical 的 9 槽里哪一槽与 OFF 不同**（首选 `esp`/`ebp`：
-     `%t13 = (esp-4)+4`、`ebp = [esp-4]` 这两个 SSA 值与 OFF 的 `push/pop` 语义是否等价）。
-   ★ **2026-12-13（第 15 轮）：真续接循环是**其中一个** bug —— 已改成显式 opt-in（默认关）**
+     `%t13 = (esp-4)+4`、`ebp = [esp-4]` 这两个 SSA 值与 OFF 的 `push/pop` 语义是否等价）。~~
+     ⛔ **上面这条待查指令已被第 16 轮推翻，别再按它取证**：收口那步的 `next` 是合法 EA
+     （`0x00417881` = `%ret_ea`），垃圾 EA 是**收口之后**宿主二次派发同一条链链首的产物
+     （`__security_cookie ^ ebp` 被 `retn 4` 弹出）；`esp`/`ebp` 的 9 槽快照与 OFF 逐项相同
+     （`[step-in]` 的 `esp=0x12FAF0 / ebp=0x12FB78` 与帧算术手算值一致）。
+   ★ **2026-12-13（第 15 轮）：判定性实验把范围收到续接循环；当轮的处置已于第 16 轮撤销**
    - **判定性实验**：把 `emitProtoHandoff` 的 `in_frame` 强制为 `false`（即不发射 `pd_cont_*`
-     嵌套续接循环）后，26 根最小复现集**跑满 240 帧** ⇒ **bug 在续接循环里**，不在
-     commit / HANDOFF 的 9 槽同步上（那部分与 OFF 的块级语义我已逐条对上：push/pop/`[ecx+4]`/esp/ebp 全等价）。
-   - 现场读数（`LIFT_PROTO_DABI_TRACE=1`，现成诊断）：续接的 `[step]` 链
-     `0x497620 → 0x438CC0 → 0x497663 → 0x417881 → …`，其间 `ebp` 从 `0x12FAEC` 跳到 `0x12FB78`、
-     `esp` 每步变化与 `push/mov ebp,esp` 的预期差 4 ⇒ 嵌套 `@lift_proto_step` 里**帧指针语义漂移**。
-   - **处置（正确性优先）**：`--proto-dabi-cont` / `LIFT_AOT_PROTO_DABI_CONT`（**缺省 OFF**）。
-     关掉后：26 根 **绿**（`stopped @ 00498AE4`）、OFF 侧 `out/aot` 仍 **12/12**。
-     ⚠ 全闭包（1,864 个 D 体）关掉续接后**仍崩**（`fault ea 0x54`）⇒ 还有**别的** bug，
-     续接只是其中之一；⛔ 不要把"续接关掉"当成全闭包已修好。
+     嵌套续接循环）后，26 根最小复现集**跑满 240 帧** ⇒ 失败发生在**续接循环这条路径**上，
+     不在 commit / HANDOFF 的 9 槽同步上（那部分与 OFF 的块级语义逐条等价：push/pop/`[ecx+4]`/esp/ebp）。
+   - ⛔ **当轮"帧指针语义漂移"的推断已被第 16 轮推翻**：`[step]` 里 `ebp` 的 `0x12FAEC → 0x12FB78`
+     是 `0x497620` 自己的 `mov ebp,esp`（局部帧指针）与随后 `pop ebp`（恢复入口值），两者都对；
+     `esp` 也**一个 word 都没差**。真因是"续接成功收口时 canonical.eip 没被写"（见第 16 轮）。
+   - **当轮的处置（⛔ 已撤销）**：用 opt-in 开关把真续接关掉、默认不参与发射。关掉后 26 根绿，
+     但那只是**把 bug 藏起来**，不是修复 —— 实际发射路径仍然带着那个缺口。
+     ⚠ 全闭包（1,864 个 D 体）关掉续接后**仍崩**（`fault ea 0x54`）⇒ 还有别的 bug；
+     ⛔ 不要把"续接关掉"当成全闭包已修好。
+   ★ **2026-12-14（第 16 轮）：真续接的根因修掉 + 开关整套删除（默认参与发射）**
+   - **根因（静态 + 动态双证）**：`emitProtoHandoff` 的**成功收口**出口 `pd_cont_ok_<id>` 发
+     `status 0` 时**没有写 canonical.eip**；而 D-ABI wrapper 的 status 0 分支返回的**正是**
+     canonical.eip（`pd_ok`；它的注释就写着"body 在 status 0 写了 target"）。同一 emitter 的另一条
+     status 0 出口（`dabiCommitAndReturn` 的 `pd_v1_ok`）**写了**。⇒ 续接某一步命中 `%ret_ea` 后，
+     宿主拿到的是**陈旧的 handoff 目标**，把已经 `retn 4` 过的 `0x497620` 再跑一遍 ⇒ 栈错位
+     ⇒ 弹出 `__security_cookie ^ ebp` 当 EA ⇒ 随机 `decode-error`（每次不同）。
+   - **修法（两处；各自都足以消掉本复现，但钉的是不同的一条不变量）**：
+     ① **发射器**：`pd_cont_ok_<id>` 在 `emitOut` 前补 `store i32 %pd_cont_nxt_<id>, ptr <%st+36>, align 4`
+        （与 `dabiCommitAndReturn` 的 status 0 出口同一条不变量）；`emitOut` 的 detail 由写死的 `"0"`
+        改成 `%pd_cont_nxt_<id>`。生成物核对：`rg -n 'pd_cont_ok_0:' out/aot --glob '*.ll'` 后读上下文，
+        块里是 `%tNNN = getelementptr i8, ptr %st, i64 36` / `store i32 %pd_cont_nxt_0, ptr %tNNN` /
+        `insertvalue ... i32 0, 0` + `insertvalue ... i32 %pd_cont_nxt_0, 1`。
+     ② **runtime**：`protoStepOnce` 在 `fn(...)` 正常返回后、40 B 回写前把 `cpu.eip = next`
+        （仅当 `next` 是真 EA：排除 `kLiftHalt`（-2）/ `kProtoNotDispatched`（-3）/ 负哨兵）。
+        理由：宿主派发循环每块顶都 `cpu_.eip = ea`（`aot_run.cpp`），而这条"派发一个 lifted 函数"
+        的路**从不推进 eip** ⇒ 不变量不自洽。
+        ⚠ **不是"缺一不可"**：2×2 对照（只翻这两处、其余固定、每轮 `build_exit=0`）实测
+        (A)off/(B)on **绿**、(A)on/(B)off **绿**、两者都 off **崩**（`decode-error`，垃圾 EA 每次不同）
+        ⇒ 两处是**重叠的保险**，各自都能消掉这条轨迹。保留两处的理由是"各自自洽"：
+        (A) 让 **status 0 出口本身**满足 I1（不经 step 桥的消费方，如 `lift_enter` / `lift_shim_post`，也要它），
+        (B) 让 `[step]` 边界满足 I3（U-ABI callee 自己不写 eip）。
+        ⚠ 当初"（B）单独不能修"的推断是**错的**：`pd_cont_ok` 必然在**至少一步之后**到达，
+        那一刻的 callee 是普通 U-ABI 函数，它返回的 `next` 就是下一个 PC（`0x00417881`），
+        与陈旧 eip（`0x00497620`）**不相等**。
+     ③ **撤掉遮蔽**：真续接的 opt-in 开关整套删除（CLI flag / CMake option / `GenIrTarget` 字段 /
+        两处生成命令条件追加）⇒ **D-ABI 一旦开，真续接就参与发射**，不存在"再关一次"。
+        产品默认路径不变：`LIFT_AOT_PROTO_DABI=` 空 / `LIFT_AOT_PROTO_DABI_FILE=` 空 /
+        `LIFT_AOT_PROTO_DABI_SKIP=OFF`。
+   - **实测（win32 / RelWithDebInfo / `--max-frames 240` / 每次全新 appdata；三态 oracle 未改）**：
+     · 改前 27 根（= 26 根 + `0x00403500`；当时真续接是 opt-in 默认 OFF ⇒ 先一次 configure 把
+       cache 打开，再跑 `pwsh -NoProfile -File .tmp\radical-aot\p35\iterate.ps1 -Roots
+       'E:/Projects/amayui-re/.tmp/radical-aot/p35/r-g27.txt' -Label pre27`）：
+       `build_exit=0`、`proto-dabi: specialized=20 skipped=7 of 27`、**`run_exit=2` /
+       `decode-error @ eip=B909758D`**（红）。
+     · 改后 27 根（`iterate-info.ps1 … -Label post27info`）：`run_exit=0` /
+       `stopped @ eip=00498AE4` / arena `108595152/108595152/21` / frames 240
+       （`specialized=20 skipped=7 of 27`）。
+     · 改后 26 根（`-Label post26`）：`run_exit=0` / 同停点 / arena `108595152/108595152/21` /
+       frames 240（`specialized=20 skipped=6 of 26`）⇒ 与 25 根绿指纹逐位相同。
+     · 改后 25 根（`-Label post25`）：`run_exit=0` / 同停点 / arena `108595152/108595152/21` /
+       frames 240（`specialized=19 skipped=6 of 25`）⇒ 不回退。
+     · 真续接**真的走到了**（27 根 + `LIFT_PROTO_DABI_STATS=1` + `LIFT_PROTO_DABI_TRACE=1`）：
+       `proto-dabi: … cont-ok=55 cont-fallback=12 …`；`[step]` 的 `eip=` 列现在**逐步等于上一步
+       的 `next`**（`target=00497620 next=00438CC0 eip=00438CC0` →
+       `target=00438CC0 next=00497663 eip=00497663` →
+       `target=00497663 next=00417881 eip=00417881`），且每条链在 `next=00417881` 收口后
+       下一次 `0x497620` 的入口 `esp` 回到 `0012FAF0`（新的一次调用，不是旧栈上的重跑）。
+     · OFF 默认档：`-DLIFT_AOT_PROTO_DABI=` 空 + `_FILE=` 空 + `_SKIP=OFF` 重建后，
+       `out/aot` 的 12 个文件对 `.tmp/radical-aot/p2a/offgen2` 的 SHA-256 **12/12 全等**。
+   - **判据（写死）**：**把真续接默认关掉是把 bug 藏起来，不是修复**；本轮的判据是
+     "26/27 根在真续接**参与发射**时绿"。⚠ 全闭包（1,864 个 D 体）另有独立的 `fault ea 0x54`；
+     `0x403500` / `0x403630` / `0x4036B0…` 等根**没有**在本轮被宣布修好（失败形态可能来自别的机制）。
+   - **2×2 因果对照（独立复审实跑，每轮 `build_exit=0`）**：只翻 (A)/(B) 两处 eip 推进 ——
+     (A)off/(B)on **绿**、(A)on/(B)off **绿**、两者都 off **崩**（`decode-error`，垃圾 EA 每次不同）
+     ⇒ 崩的 locus 确认在这两处，但**"缺一不可"不成立**。读数出处：
+     `.tmp/radical-aot/p35/review-verify.md`（label `noA27` / `noB27` / `noAB27b`）。
+   - **信息性读数（⛔ 不据此宣布修好）**：`r-g32.txt`（32 根）在修后**也是绿**
+     （`specialized=24 skipped=8 of 32` / `stopped @ 00498AE4` / arena `108595152/108595152/21` /
+     frames 240）。28 / 32 里还有没有别的机制：**未判定**。
+   - **本轮登记的已知缺口（⛔ 未修，别当已修好）**：
+     ① 续接循环缺 `-2`（`kLiftHalt`）/ `-1` / `0` 判据：step 命中**停机**时会被当普通 next 再喂一步，
+        最后经 `pd_cont_fb` 交 `detail=0xFFFFFFFE` ⇒ 宿主仍**响亮停**（`stop_why` 保得住），
+        但晚一个块，且 detail 点名的是 D 帧而不是停机 EA（`review-inv.md` P-1）。
+     ② `@lift_shim_post` 的 `pd_sp_esc_*` 无条件把 `sp_dt` 写进 canonical.eip：halt 分支下 `r.ea`
+        会退化成 `0` / `0xFFFFFFFF`（既有问题，`review-inv.md` P-2）。
+     ③ 全闭包（3,376 根）另有独立的 `fault ea 0x54`；`split=8` 全闭包生成器 `0xC0000005` 空指针未修。
 8. **P4**：1,186 个 guest 异常的逐站点 E5 可达性分类；Quit/ESC/关窗三条 route 的 frames 基线；
    `___CxxFrameHandler3` 走 `RtlUnwind` 还是合成返回点（M17 的动态确认）；
    `@seh_probe` 的 5 条合成夹具（含“`0x4E7094` 直接登记 ⇒ 不命中”的反证夹具）；
