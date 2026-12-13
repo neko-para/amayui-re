@@ -38,6 +38,8 @@ bool GuestCallStack::start(X86& cpu, std::uint32_t fn, const std::vector<std::ui
     f.ret_ea = cpu.mem->rd32(cpu.esp());
     f.saved_esp = cpu.esp();
     f.frame_esp = frame_esp;
+    f.frame_value = kContinuationEa;  // 旧帧：槽里写的是续延哨兵
+    f.sync = false;
     f.cleanup_bytes = cleanup_bytes;
     f.fn = fn;
     f.api = api;
@@ -68,6 +70,13 @@ bool GuestCallStack::start(X86& cpu, std::uint32_t fn, const std::vector<std::ui
 bool GuestCallStack::resume(X86& cpu, std::string* err) {
     if (frames_.empty()) {
         if (err) *err = "guest-call 续延桩被调到，但没有活动帧";
+        return false;
+    }
+    // ★ S4a：同步帧没有续延哨兵。走到这里说明 guest 跳进了 `kContinuationEa`（不是同步调用的
+    //   正常出口）⇒ 响亮停（⛔ 不把同步帧当 resume 帧弹掉）。
+    if (frames_.back().sync) {
+        if (err) *err = std::string(frames_.back().api ? frames_.back().api : "guest-call") +
+                        ": 同步调用帧被当成续延桩（guest 跳到了 kContinuationEa？）";
         return false;
     }
     // ★ 诊断：回调帧的返回地址槽（= kContinuationEa）是否还在。
@@ -145,6 +154,56 @@ bool GuestCallStack::resume(X86& cpu, std::string* err) {
     if (std::getenv("LIFT_WATCH_SAMPLE") != nullptr)
         setWatchEa(frames_.empty() ? 0u : frames_.back().frame_esp);
     return true;
+}
+
+// =====================================================================================
+// ★ S4a（设计 §13.3.4）：同步调用帧的登记 / 注销（⛔ 不是 resume 调度）
+// =====================================================================================
+bool GuestCallStack::pushSyncFrame(X86& cpu, const char* api, std::uint32_t boundary_esp,
+                                   std::uint32_t slot_value, std::string* err) {
+    const char* name = api != nullptr ? api : "guest-sync-call";
+    if (cpu.mem == nullptr) {
+        if (err) *err = std::string(name) + ": cpu.mem 为空";
+        return false;
+    }
+    if (boundary_esp == 0 || slot_value == 0) {
+        if (err) *err = std::string(name) + ": 边界槽 / 槽值非法（未发号的哨兵？）";
+        return false;
+    }
+    if (!cpu.mem->committed(boundary_esp, 4u)) {
+        if (err) *err = std::string(name) + ": 边界槽落在未提交栈上";
+        return false;
+    }
+    Frame f;
+    f.ret_ea = 0;
+    f.saved_esp = boundary_esp;
+    f.frame_esp = boundary_esp;
+    f.frame_value = slot_value;
+    f.cleanup_bytes = 0;
+    f.fn = 0;
+    f.api = api;
+    f.nested = false;
+    f.sync = true;
+    f.caller_ecx = cpu.ecx();
+    f.callee_ecx = 0;
+    frames_.push_back(std::move(f));
+    if (std::getenv("LIFT_WATCH_SAMPLE") != nullptr) setWatchEa(boundary_esp);
+    return true;
+}
+
+void GuestCallStack::popSyncFrame() {
+    if (!frames_.empty() && frames_.back().sync) frames_.pop_back();
+    if (std::getenv("LIFT_WATCH_SAMPLE") != nullptr)
+        setWatchEa(frames_.empty() ? 0u : frames_.back().frame_esp);
+}
+
+std::uint32_t GuestCallStack::innermostBoundary(std::uint32_t* slot_value) const {
+    if (frames_.empty()) {
+        if (slot_value != nullptr) *slot_value = 0;
+        return 0;
+    }
+    if (slot_value != nullptr) *slot_value = frames_.back().frame_value;
+    return frames_.back().frame_esp;
 }
 
 }  // namespace lift

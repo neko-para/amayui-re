@@ -178,6 +178,14 @@ struct ProtoDabiStats {
     std::uint64_t host_bytes;
     std::uint64_t host_syncs_in;   // canonical → cpu
     std::uint64_t host_syncs_out;  // cpu → canonical
+    // ★ AOT v13 / S4a（设计 §13.3.4）：宿主 → guest 的**同步调用**（`@lift_call_guest_sync`）。
+    //   `sync_call` = 发起次数（**入口判据之前**；OFF 构建 / 不可用时不计）·
+    //   `sync_call_ok` = status 0（真的跑到了 callee 自己的 `ret`）·
+    //   `sync_call_stop` = 任何非 0 上行（Stop / SEH / HANDOFF / BAIL；⛔ 不吞）。
+    //   判据 2 的唯一执行读数 = 在能触发该回调的 run 里 `sync_call >= 1`。
+    std::uint64_t sync_call;
+    std::uint64_t sync_call_ok;
+    std::uint64_t sync_call_stop;
     // ★ P2b-5：三条宿主线程各自的 role（一次性读数；⛔ 不进语义判据）。
     std::uint32_t roles;  // bit i = `HostCtxRole(i)` 至少被一个线程登记过
     // ★ P2b-6：per-context 分栏（`g_proto_ctr[role][…]` 的关键列；主 / feeder / winmm / SEH）。

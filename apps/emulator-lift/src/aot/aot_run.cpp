@@ -221,19 +221,30 @@ AotHost::Pump AotHost::pumpSeh(AotRunResult& r) {
         seh_.setDispatchPending(false);
         // ★ "展开不许跨过宿主 guest 回调帧"的判据（真机上是 UB）。0 = 不在任何回调里。
         seh_guest_boundary_ = 0;
-        const std::uint32_t stack_top = setup_.stack_top != 0 ? setup_.stack_top : layout_.stack_top;
         if (calls_.active()) {
-            // 从当前 esp 往上找最内层回调帧：`GuestCallStack::start()` 在那一格写 `kContinuationEa`。
-            for (std::uint32_t ea = cpu_.esp(); ea + 4u <= stack_top; ea += 4u) {
-                if (mem_.rd32(ea) == GuestCallStack::kContinuationEa) {
-                    seh_guest_boundary_ = ea;
-                    break;
-                }
+            // ★ AOT v13 / S4a（设计 §13.3.4）：判据改用**帧登记**（⛔ 不再从 esp 往上扫栈）。
+            //   旧帧（`start()`）的槽里是 `kContinuationEa`；**同步调用帧**的槽里是桩页发号的
+            //   **哨兵**（不是同一个值）⇒ 只有登记能让两类帧走同一条判据，并顺带校验
+            //   "登记的边界槽没有被改写"（旧扫描做的也正是这件事）。
+            std::uint32_t expect = 0;
+            seh_guest_boundary_ = calls_.innermostBoundary(&expect);
+            if (seh_guest_boundary_ != 0 && mem_.rd32(seh_guest_boundary_) != expect) {
+                char buf[320];
+                std::snprintf(buf, sizeof(buf),
+                              "guest 异常发生在 GuestCallStack 回调里，但登记的边界槽 0x%08X 里的值"
+                              "不是 0x%08X（栈被改写？%s）⇒ 无法证明展开不跨宿主帧 ⇒ 本线不支持",
+                              seh_guest_boundary_, expect,
+                              calls_.currentApi() ? calls_.currentApi() : "?");
+                r.reason = AotStop::UnhandledException;
+                r.detail = buf;
+                seh_.reset();
+                seh_guest_boundary_ = 0;
+                cpu_.running = false;
+                return Pump::Stop;
             }
             if (seh_guest_boundary_ == 0) {
                 r.reason = AotStop::UnhandledException;
-                r.detail = std::string("guest 异常发生在 GuestCallStack 回调里，但栈上找不到回调帧的"
-                                       "返回槽（") +
+                r.detail = std::string("guest 异常发生在 GuestCallStack 回调里，但没有登记的边界槽（") +
                            (calls_.currentApi() ? calls_.currentApi() : "?") +
                            "）⇒ 无法证明展开不跨宿主帧 ⇒ 本线不支持";
                 seh_.reset();

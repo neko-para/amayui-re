@@ -518,6 +518,101 @@ extern "C" void lift_proto_shim_post_bound(void* host);
 //   ★ S3a：9 槽**全部**带回 ⇒ 调用点是类型保证（⛔ 不是"这个槽恰好不写 ECX/EBX/…"的经验契约）。
 extern "C" void lift_proto_shim_shell(void* host, std::uint32_t import_index, std::uint32_t slot_ea,
                                       std::uint32_t sp, void* out);
+// ★ S4a：`@lift_call_guest_sync` 的**响亮停**（设计 §13.3.4）。两处生产者共用：
+//   ① 入口判据 `@lookup_entry(%callee).kind != 0`（callee 不是 D-ABI 入口）；
+//   ② HANDOFF 续接里 `@lift_proto_step` miss（EA 不在派发表）。
+//   ⛔ 不静默退回 resume 风格；置停后 IR 返回 status 1（发起方按 Stop 上行）。
+extern "C" void lift_proto_sync_not_dabi(void* host, std::uint32_t callee);
+
+// =====================================================================================
+// ★ AOT v13 / S4a（`REQ-01M9R2K7WSF01NZ7FY34ZSXH1B`；设计 §13.3.4 / §13.7 的 S4）
+//
+//   **宿主 → guest 的同步调用**：shim（宿主 C++）在一个 guest 堆栈环境里把 callee 跑到
+//   它**自己的 `ret`**，然后拿回返回值继续跑自己的宿主续延。它取代的是历史上的
+//   "`GuestCallStack::start` + 续延哨兵 + resume"（那条路的退役是 S4b，⛔ 本段不删）。
+//
+//   IR 侧（生成期，`emitProtoSupport` / `emitProtoCallGuestSync`）：
+//     `%GuestOut = type { i32 status, i32 next, i32×9(槽), i64 st0, <2 x i64> xmm0 }`（80 B）
+//     `%GuestOut @lift_call_guest_sync(ptr %host, ptr %mem, i32 %callee, i32 %ret_sentinel,
+//                                      i32 %argc, ptr %args)`
+//       · 先 `@lookup_entry(%callee)`；`kind != 0` ⇒ `@lift_proto_sync_not_dabi(host, %callee)`
+//         （**响亮停并点名 EA**）+ status 1（⛔ 不静默退回 resume 风格）。
+//       · 然后把 `%argc` 个参数与 **桩页发号的哨兵**压到**当前 guest 栈**（`[esp]` = 哨兵），
+//         真调 `@g_<callee>` thunk（`%ret_ea = 哨兵`）。status 0 = 那个 thunk 的 `ret`
+//         真的从 `[esp]` 弹出了哨兵（**事实**，不是 §13.1 的"next == 哨兵"推断）。
+//       · 9 槽从 canonical 带回（EAX/EDX/ESP/…）；`st0/xmm0` 由 C++ 边界从 `cpu` 现填
+//         （S3b：本镜像没有 shim 用浮点通道返回；⛔ 不放宽 x87/SSE）。
+//
+//   ★ **C++ → IR 的接缝 = 链接期符号（复审 P0 修正，2026-12-14）**：
+//     ON 生成物**定义** `lift_call_guest_sync`（+ 探针 `lift_call_guest_sync_present`），
+//     C++ **直接调用**它（⛔ 不用 ctor + 函数指针 + 全局 hook —— 那条在接缝被丢时是**静默**
+//     退回旧路，实验 C 的证据见 `.tmp/radical-aot/p35/review-s4.md` §3.1）。
+//     OFF 构建 / 没有生成物的消费方（157 个测试 exe 都链 `aot.lib`）由 **弱符号 stub**
+//     （`aot/lift_sync_stub.cpp`）链接占位；ON 生成物的强定义在链接期覆盖它（lld-link 实测）
+//     ⇒ 缺接缝时 `lift_call_guest_sync_present()` 返回 0，`runApp` **启动即响亮停**
+//     （`LIFT_AOT_HAS_PROTO_DABI` 门内；OFF 合法缺席）。
+// =====================================================================================
+namespace proto {
+
+// `@lift_call_guest_sync` 的返回值（与 IR 的 `%GuestOut` / `%ShimOut` **逐字段同形**，80 B；
+//   布局断言在 `lift_abi.cpp` 与 `aot/lift_sync_stub.cpp` 两侧）。
+//   ★ 刻意**不带** default member initializer：`extern "C"` 函数的返回类型必须是 C 兼容的
+//     aggregate（Clang 的 `-Wreturn-type-c-linkage` + 本仓 `-Werror`）。
+struct alignas(16) GuestOut {
+    std::uint32_t status;   // 字段 0（§3.3 的闭集合）
+    std::uint32_t next;     // 字段 1
+    std::uint32_t r[9];     // 字段 2..10 = canonical 的 9 槽（EAX ECX EDX EBX ESP EBP ESI EDI EFLAGS）
+    std::uint64_t st0;      // 字段 11（IR 恒 0；C++ 边界从 `cpu` 现填）
+    alignas(16) std::uint64_t xmm0[2];  // 字段 12（同上）
+};
+static_assert(sizeof(GuestOut) == 80, "GuestOut 必须 80 B（与 IR 的 { i32×11, i64, <2 x i64> } 同形）");
+static_assert(offsetof(GuestOut, status) == 0, "GuestOut.status 必须 +0");
+static_assert(offsetof(GuestOut, next) == 4, "GuestOut.next 必须 +4");
+static_assert(offsetof(GuestOut, r) == 8, "GuestOut.r 必须 +8");
+static_assert(offsetof(GuestOut, st0) == 48, "GuestOut.st0 必须 +48");
+static_assert(offsetof(GuestOut, xmm0) == 64, "GuestOut.xmm0 必须 +64");
+static_assert(std::is_trivially_copyable_v<GuestOut>, "GuestOut 必须可平凡拷贝（跨 ABI）");
+
+// 同步调用的唯一实现（ON：生成物 `@lift_call_guest_sync`；OFF/测试：弱符号 stub）。
+//   ⛔ 签名必须与 IR 逐字一致（`ptr, ptr, i32, i32, i32, ptr` → `%GuestOut`）。
+extern "C" GuestOut lift_call_guest_sync(void* host, void* mem, std::uint32_t callee,
+                                         std::uint32_t ret_sentinel, std::uint32_t argc,
+                                         const std::uint32_t* args);
+// 接缝探针：ON 生成物返回 1；弱符号 stub 返回 0。`runApp` 在 ON 构建里启动时硬检查它。
+extern "C" std::int32_t lift_call_guest_sync_present(void);
+// 本构建的同步调用原语是否真的在场（= 生成物定义了接缝）。
+inline bool guestSyncAvailable() { return lift_call_guest_sync_present() == 1; }
+
+// 一次同步调用的结局（§4.4 ④ 的四档 + BAIL；`Unavailable` = 本构建没有该原语）。
+enum class GuestSyncKind : std::uint8_t {
+    Unavailable = 0,  // 本构建没有生成物（OFF / 测试夹具）⇒ 发起方保持旧路
+    Normal = 1,       // status 0：callee 真的 `ret` 到哨兵；`eax` 有效
+    Stop = 2,         // status 1（`cpu.running` 已置 false）
+    Seh = 3,          // status 3：`next` = `kSehDispatchEa`（调用点必须立即交给 SEH 泵）
+    Redirect = 4,     // status 0x4000_0000：`next` = 下一个 EA（本帧放弃）
+    Bail = 5,         // status 0x8000_0000|EA：`next` = 弹出的 `ret` 目标
+};
+struct GuestSyncResult {
+    GuestSyncKind kind = GuestSyncKind::Unavailable;
+    std::uint32_t next = 0;
+    std::uint32_t eax = 0;
+};
+
+// 桩页发号的哨兵返回地址（懒登记 `lift!__guest_sync_return`，`addRuntime` 发号；
+//   §12.8 第 2 条：⛔ 不写字面量）。哨兵被**派发** = 回调没有正常 `ret` / 栈被动过 ⇒ 那个
+//   shim 的实现是响亮停。返回 0 + `*why` ⇒ 这台 cpu 没有可用桩页 / 注册表。
+std::uint32_t guestSyncSentinel(X86& cpu, const char** why);
+
+// 在当前 guest 栈上压 `args` + 哨兵，真调用 `@g_<callee>` thunk 到它自己的 `ret`。
+//   `api` = 帧登记里的诊断名（字符串字面量）。`ret_sentinel` 必须来自 `guestSyncSentinel`。
+//   status 0 ⇒ 9 槽（含 ESP = 入口值）已写回 `cpu`，`eax` = 返回值；发起方按 Normal 收口。
+//   非 0 ⇒ **原样上行**（`kind` / `next`），⛔ 不吞。`Unavailable` ⇒ 发起方保持旧路。
+GuestSyncResult callGuestSync(X86& cpu, const char* api, std::uint32_t callee,
+                              std::uint32_t ret_sentinel, const std::uint32_t* args,
+                              std::uint32_t argc);
+
+}  // namespace proto
+
 
 // ★ S7：`lift_dyn` 的派发表查找**唯一安装点**。运行期由执行臂 / 生成物夹具设成
 //   `lift::aot::lookup`（见 `aot_dispatch.h`）。

@@ -925,6 +925,9 @@ enum Ctr : std::size_t {
     kCtrHostOut,          // ★ P2b-6：cpu → canonical 次数
     kCtrShimShell,        // ★ S1b：`%ShimOut` 薄壳真的执行了（判据 2）
     kCtrShimShellEspBad,  // ★ S1b/S2：`%ShimOut.esp` != sp + `ShimOutcome::cleanup`（判据 3）
+    kCtrSyncCall,         // ★ S4a：宿主 → guest 同步调用发起次数（入口判据之前）
+    kCtrSyncCallOk,       // ★ S4a：同步调用 status 0（callee 真的 `ret` 到哨兵）
+    kCtrSyncCallStop,     // ★ S4a：同步调用非 0 上行（Stop / SEH / HANDOFF / BAIL）
     kCtrCount
 };
 std::atomic<std::uint64_t> g_proto_ctr[kCtrCount];
@@ -1007,6 +1010,9 @@ ProtoDabiStats protoDabiStats() {
     s.host_bytes = ctr(kCtrHostBytes);
     s.host_syncs_in = ctr(kCtrHostIn);
     s.host_syncs_out = ctr(kCtrHostOut);
+    s.sync_call = ctr(kCtrSyncCall);
+    s.sync_call_ok = ctr(kCtrSyncCallOk);
+    s.sync_call_stop = ctr(kCtrSyncCallStop);
     s.roles = g_proto_roles.load(std::memory_order_relaxed);
     for (int r = 0; r < 4; ++r) {
         s.by_role[r].dispatches = g_proto_role_ctr[r][kCtrDispatches].load(std::memory_order_relaxed);
@@ -1390,6 +1396,170 @@ extern "C" void lift_proto_shim_shell(void* host, std::uint32_t import_index,
         }
     }
     protoCount(kCtrShimShell);
+}
+
+// =====================================================================================
+// ★ AOT v13 / S4a（`REQ-01M9R2K7WSF01NZ7FY34ZSXH1B`）：宿主 → guest 的**同步调用**
+//   （设计 §13.3.4；§13.7 的 S4 第一步）。IR 侧 = `@lift_call_guest_sync`（生成期，
+//   `emitProtoCallGuestSync`）；本文件只提供"必须落 C++"的三件事：
+//     ① 帧登记（`GuestCallStack::pushSyncFrame` / `popSyncFrame`）—— 边界槽里写**桩页哨兵**，
+//        `pumpSeh` 的"展开不跨宿主帧"判据改用它（⛔ 不再扫 `kContinuationEa`）；
+//     ② 桩页发号的哨兵（`addRuntime("lift","__guest_sync_return",…)`；被派发 = 响亮停）；
+//     ③ 入口判据失败的响亮停（`@lift_proto_sync_not_dabi`）。
+//   ⛔ 不在这里写第二套调用语义：压参 / 真调 thunk / 收 9 槽都在生成的 IR 里
+//     （只有 IR 能按 EA 取 `@g_<callee>` thunk —— C++ 拿不到 `@lookup_entry` 的表）。
+// =====================================================================================
+namespace {
+
+// 哨兵被**派发** = 同步调用没有正常 `ret`（guest 栈被动过 / 回调改道）⇒ 响亮停。
+//   ⛔ 正常路径上没人派发它（哨兵只该被 callee 的 `ret` 从 `[esp]` 弹出、不执行）。
+void shimGuestSyncReturn(X86& cpu, ShimCall& call) {
+    cpu.running = false;
+    cpu.stop_kind = HostStopKind::Trap;
+    cpu.stop_why =
+        "proto-dabi: 同步调用的哨兵返回地址被派发（callee 没有 `ret` 回哨兵 / guest 栈被动过）";
+    call.result = 0;
+    std::fprintf(stderr, "[sync-call] ⛔ 哨兵返回地址被派发（eip=%08X esp=%08X）⇒ 响亮停\n", cpu.eip,
+                 cpu.esp());
+}
+
+}  // namespace
+
+// ★ 复审 P0 修正（2026-12-14）：接缝 = **链接期符号**。
+//   ON 生成物（`emitProtoCallGuestSync`）**定义** `lift_call_guest_sync`（强符号）与
+//   `lift_call_guest_sync_present`（返回 1）；OFF / 没有生成物的消费方由弱符号 stub
+//   （`aot/lift_sync_stub.cpp`）占位。`callGuestSync` **直接调用**该符号（⛔ 没有 ctor /
+//   函数指针 / 全局 hook —— 那条在接缝被丢时是静默退回旧路，实验 C 的证据）。
+//   缺接缝 ⇒ 探针返回 0 ⇒ `runApp` 在 ON 构建里**启动即响亮停**（`LIFT_AOT_HAS_PROTO_DABI` 门内）。
+
+std::uint32_t guestSyncSentinel(X86& cpu, const char** why) {
+    if (why != nullptr) *why = nullptr;
+    if (cpu.shims == nullptr) {
+        if (why != nullptr) *why = "cpu.shims 为空（没有 shim 注册表）";
+        return 0;
+    }
+    ShimDef* d = cpu.shims->findMutable("lift", "__guest_sync_return");
+    if (d == nullptr || d->stub_ea == 0) {
+        // `addRuntime` 是幂等的（复用同一条登记、不改 id）；桩页没配置时它拒绝发号 ⇒ 返回 0。
+        d = cpu.shims->addRuntime("lift", "__guest_sync_return", Conv::Stdcall, 0,
+                                  &shimGuestSyncReturn);
+    }
+    if (d == nullptr || d->stub_ea == 0) {
+        if (why != nullptr)
+            *why = "桩页没有给 `lift!__guest_sync_return` 发号（bind 没跑过 / 没有可用桩页）";
+        return 0;
+    }
+    return d->stub_ea;
+}
+
+extern "C" void lift_proto_sync_not_dabi(void* host, std::uint32_t callee) {
+    assert(host != nullptr);
+    HostCtx& h = *static_cast<HostCtx*>(host);
+    if (h.cpu == nullptr) return;
+    X86& cpu = *h.cpu;
+    // 点名 EA（§13.3.4 的"响亮停并点名"）；置停由生成物返回 status 1 收口。
+    //   两处生产者共用本消息：① 入口 `@lookup_entry(%callee).kind != 0`；② HANDOFF 续接里
+    //   `@lift_proto_step` miss（EA 不在派发表）。
+    static thread_local char buf[224];
+    std::snprintf(buf, sizeof(buf),
+                  "proto-dabi: @lift_call_guest_sync 的 EA %08X 不是可派发的入口"
+                  "（入口判据 `@lookup_entry.kind != 0` / HANDOFF 续接 miss）⇒ 响亮停",
+                  callee);
+    cpu.stop_why = buf;
+    cpu.stop_kind = HostStopKind::Trap;
+    cpu.running = false;
+    std::fprintf(stderr, "[sync-call] ⛔ %s（⛔ 不退回 resume 风格）\n", buf);
+}
+
+GuestSyncResult callGuestSync(X86& cpu, const char* api, std::uint32_t callee,
+                              std::uint32_t ret_sentinel, const std::uint32_t* args,
+                              std::uint32_t argc) {
+    GuestSyncResult out;
+    // OFF 构建 / 没有生成物 ⇒ 原语不存在（发起方保持旧路；⛔ 不是入口判据的静默回退）。
+    if (!guestSyncAvailable()) return out;
+    if (cpu.mem == nullptr || cpu.calls == nullptr || cpu.shims == nullptr || callee == 0 ||
+        ret_sentinel == 0 || (argc != 0 && args == nullptr)) {
+        return out;
+    }
+    const std::uint32_t need = 4u * (argc + 1u);
+    if (cpu.esp() < need) return out;
+    const std::uint32_t frame_esp = cpu.esp() - need;
+    if (!cpu.mem->committed(frame_esp, need)) return out;
+
+    // ① 本线程的 canonical 与 cpu 对齐。从 D-ABI 上下文里进来时两者本来就一致；从旧 ABI
+    //    （trampoline）进来时这一步就是"一次临时宿主边界"（⛔ 不记 `host_bytes`：分母不同，
+    //    且它不是 v14 的 2×268 B 边界同步）。
+    HostCtx& h = g_proto_host;
+    h.cpu = &cpu;
+    if (!g_proto_stats_init) {
+        g_proto_stats_init = true;  // 与 `lift_proto_host` 的同一条一次性门（同一份 env）
+        h.stats = std::getenv("LIFT_PROTO_DABI_STATS") != nullptr;
+        g_proto_roles.fetch_or(1u << static_cast<std::uint32_t>(h.role), std::memory_order_relaxed);
+    }
+    std::memcpy(&h.state, static_cast<const void*>(&cpu), sizeof(GuestRegs));
+    ::lift::updateGuestFaultState(&h.state);
+
+    // ② 帧登记（api 名 + 边界槽地址；槽里 = 桩页哨兵，⛔ 不是 kContinuationEa）
+    const char* name = api != nullptr ? api : "guest-sync-call";
+    std::string err;
+    if (!cpu.calls->pushSyncFrame(cpu, api, frame_esp, ret_sentinel, &err)) {
+        std::fprintf(stderr, "[sync-call] %s：帧登记失败（%s）⇒ 本段保持旧路\n", name, err.c_str());
+        return out;
+    }
+    // 边界槽先写一遍（IR 会再写一次，同值幂等）⇒ 登记里"槽值"在任何时刻都成立。
+    cpu.mem->wr32(frame_esp, ret_sentinel);
+
+    protoCount(kCtrSyncCall);
+    // ★ 接缝 = 链接期符号：直接调（ON = 生成物的强定义；OFF/夹具 = 弱符号 stub，但上面的
+    //   `guestSyncAvailable()` 已经把 OFF 挡在旧路上了）。
+    const GuestOut r =
+        lift_call_guest_sync(&h, static_cast<void*>(cpu.mem->host(0)), callee, ret_sentinel, argc, args);
+    cpu.calls->popSyncFrame();
+
+    // ③ 9 槽回写 cpu（status 0 时 ESP = 入口值；非 0 时 = body 提交的最终现场）。
+    for (int s = 0; s < 8; ++s) cpu.r[s] = r.r[s];
+    cpu.eflags = r.r[8];
+
+    const std::uint32_t st = r.status;
+    if (st == 0u) {
+        protoCount(kCtrSyncCallOk);
+        out.kind = GuestSyncKind::Normal;
+        out.next = r.next;
+        out.eax = r.r[0];
+        return out;
+    }
+    protoCount(kCtrSyncCallStop);
+    if (st == 1u) {
+        out.kind = GuestSyncKind::Stop;
+        out.next = 0;
+        return out;
+    }
+    if (st == 3u) {
+        // SEH-PENDING：调用点必须立即交给 SEH 泵（§6.1）⇒ next 是派发哨兵，不是 detail。
+        out.kind = GuestSyncKind::Seh;
+        out.next = kSehDispatchEa;
+        return out;
+    }
+    if (st == kProtoHandoff) {
+        out.kind = GuestSyncKind::Redirect;
+        out.next = r.next;
+        return out;
+    }
+    if ((st & 0x80000000u) != 0u) {
+        out.kind = GuestSyncKind::Bail;
+        out.next = st & 0x7FFFFFFFu;
+        return out;
+    }
+    // 闭集合之外（宿主自身 bug）⇒ 响亮停（⛔ 不猜语义）。
+    cpu.running = false;
+    cpu.stop_kind = HostStopKind::Trap;
+    static thread_local char bad[160];
+    std::snprintf(bad, sizeof(bad),
+                  "proto-dabi: @lift_call_guest_sync 返回了闭集合之外的 status %08X（宿主 bug）", st);
+    cpu.stop_why = bad;
+    std::fprintf(stderr, "[sync-call] ⛔ %s\n", bad);
+    out.kind = GuestSyncKind::Stop;
+    return out;
 }
 
 // ★ P2b-5：rep 快路径的 **D-ABI 版本**（v1 闭包里没有 `%cpu`）。与 `@lift_rep_bulk` 同一条

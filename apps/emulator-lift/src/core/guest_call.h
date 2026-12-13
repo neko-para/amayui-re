@@ -49,6 +49,20 @@ public:
     // 返回 false + err ⇒ 没有活动帧 / 栈状态坏（调用方应停下并报错）。
     bool resume(X86& cpu, std::string* err);
 
+    // ★ AOT v13 / S4a（设计 §13.3.4）：**同步调用**的帧登记（不是 resume 调度）。
+    //   同步调用（`@lift_call_guest_sync`）在**当前 guest 栈**上压参数 + 桩页发号的哨兵，
+    //   然后在宿主 C++ 栈里把 callee 跑到它自己的 `ret` ⇒ 这期间**没有**续延哨兵、没有 resume。
+    //   但 `pumpSeh` 的"展开不跨宿主帧"判据需要知道"最内层的回调边界槽在哪"——
+    //   旧实现靠**扫描**栈找 `kContinuationEa`；同步帧的槽里写的是**桩页哨兵**（不是
+    //   `kContinuationEa`），扫描不到 ⇒ 本段把判据改成**登记**：`boundary_esp` = 那个槽，
+    //   `slot_value` = 槽里应有的值（旧帧 = `kContinuationEa`；同步帧 = 桩页哨兵）。
+    //   ⛔ 登记**不**改变 resume 语义（同步帧永远不会被 `resume()` 认领）。
+    bool pushSyncFrame(X86& cpu, const char* api, std::uint32_t boundary_esp,
+                       std::uint32_t slot_value, std::string* err);
+    void popSyncFrame();
+    // 最内层已登记帧的边界槽（0 = 没有帧）；`*slot_value` = 该槽里应有的值（可为 nullptr）。
+    std::uint32_t innermostBoundary(std::uint32_t* slot_value) const;
+
     bool active() const { return !frames_.empty(); }
     std::size_t depth() const { return frames_.size(); }
     void reset() { frames_.clear(); }
@@ -66,6 +80,11 @@ private:
         std::uint32_t ret_ea = 0;       // 原 shim 的返回地址（`nested` 帧不用它）
         std::uint32_t saved_esp = 0;    // 原 shim 入口的 esp（指向 ret_ea）
         std::uint32_t frame_esp = 0;    // 回调帧的 [esp]（= kContinuationEa 所在槽；诊断用）
+        // ★ S4a：这个槽里**应有的值**（旧帧 = kContinuationEa；同步帧 = 桩页发号的哨兵）。
+        //   `pumpSeh` 只读它做"登记槽没被改写"的校验，⛔ 不参与 resume。
+        std::uint32_t frame_value = kContinuationEa;
+        // ★ S4a：true = 这是**同步调用**的登记帧（没有续延 / 不可 resume）。
+        bool sync = false;
         std::uint32_t cleanup_bytes = 0;// 原 shim 完成后要抬的栈字节
         std::uint32_t fn = 0;           // guest 回调
         const char* api = nullptr;      // 诊断（字符串字面量；保持生命周期）

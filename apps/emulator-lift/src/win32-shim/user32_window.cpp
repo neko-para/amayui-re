@@ -15,6 +15,10 @@
 #include "core/cp932.h"
 #include "core/guest_call.h"
 #include "core/host_services.h"
+// ★ AOT v13 / S4a：`DispatchMessageA` 的 WndProc 走**同步调用**（`@lift_call_guest_sync`）。
+//   ⚠ 这只依赖 AOT 的 proto 原语；OFF 构建 / 没有生成物的消费方 `guestSyncAvailable()` 为假
+//   ⇒ `dispatchWndProcSync` 直接返回 false ⇒ 本文件保持旧路（`GuestCallStack`）。
+#include "aot/lift_abi.h"
 #include "win32-obj/host_stop.h"
 #include "win32-obj/host_thread_gate.h"
 #include "win32-obj/host_window.h"
@@ -22,6 +26,7 @@
 #include "host/message_box.h"
 #include "host/present.h"
 #include "core/region.h"
+#include "core/seh.h"  // ★ S4a：同步调用 status 3 ⇒ `cpu.eip = kSehDispatchEa`（SEH 泵的唯一入口）
 #include "core/x86.h"
 #include "win32-shim/register.h"
 
@@ -130,6 +135,61 @@ bool startWndProc(X86& cpu, std::uint32_t hwnd, std::uint32_t msg, std::uint32_t
 
 void finishShim(ShimCall& call, bool started) {
     if (started) call.take_control = true;
+}
+
+// ★ AOT v13 / S4a（设计 §13.3.4）：把 WndProc 跑到它**自己的 `ret`**（同步调用）。
+//   返回 true = 已处理（Normal / Stop / SEH / 改道都已写进 `call` / `cpu`）⇒ 调用方直接 return；
+//   返回 false = 本构建 / 本上下文**没有**同步调用原语（OFF 构建 / 没有桩页 / 帧登记失败）
+//   ⇒ 调用方保持旧路（`GuestCallStack` 的 resume 风格）。
+//   ⛔ 这不是"入口判据失败 ⇒ 静默回退"：callee 不是 D-ABI 入口时 `@lift_call_guest_sync`
+//   自己**响亮停并点名 EA**（`@lift_proto_sync_not_dabi`），本函数拿到的是 `Stop`。
+bool dispatchWndProcSync(X86& cpu, std::uint32_t hwnd, std::uint32_t msg, std::uint32_t wparam,
+                         std::uint32_t lparam, ShimCall& call) {
+    HostWindow* w = cpu.windows ? cpu.windows->find(hwnd) : nullptr;
+    if (!w || w->proc == 0) return false;
+    // ★ 复审 P0：接缝 = 链接期符号。没有生成物（OFF / 测试）⇒ 原语合法缺席，**先**挡掉：
+    //   ⛔ 不再白占一个哨兵桩槽（复审 S4b-⑥），也不打周期日志。
+    if (!proto::guestSyncAvailable()) return false;
+    const char* why = nullptr;
+    const std::uint32_t sentinel = proto::guestSyncSentinel(cpu, &why);
+    if (sentinel == 0) {
+        // 没有桩页 / 没有注册表 ⇒ 原语结构上不可用（⛔ 不写死字面量；旧路仍然正确）。
+        // ⛔ 不打周期日志（每次 DispatchMessageA 一行会违反"默认档不许有周期性输出"）：
+        //   OFF 构建靠 `off-sha` 的生成物指纹 + 本文件的旧路代码保证；ON 构建靠 `sync-call` 计数。
+        (void)why;
+        return false;
+    }
+    const std::uint32_t args[4] = {hwnd, msg, wparam, lparam};
+    const proto::GuestSyncResult r =
+        proto::callGuestSync(cpu, "DispatchMessageA/WndProc", w->proc, sentinel, args, 4);
+    switch (r.kind) {
+        case proto::GuestSyncKind::Unavailable:
+            return false;  // 旧路（OFF / 前置条件不满足）
+        case proto::GuestSyncKind::Normal:
+            // 9 槽（含 ESP = 入口值）已回写 `cpu`；invokePrepared 按 Normal 弹参 + 写 eip。
+            call.result = r.eax;
+            call.take_control = false;
+            return true;
+        case proto::GuestSyncKind::Stop:
+            // 停因在 `cpu.stop_why` / `stop_kind`（IR / runtime 写的）；与旧口径一致地弹参 + 写 eip。
+            call.result = 0;
+            call.take_control = false;
+            return true;
+        case proto::GuestSyncKind::Seh:
+            // §6.1：调用点必须**立即**交给 SEH 泵 ⇒ 显式写派发哨兵（`ShimOutcome::Seh` 的唯一来源）。
+            call.take_control = true;
+            cpu.eip = kSehDispatchEa;
+            call.result = 0;
+            return true;
+        case proto::GuestSyncKind::Redirect:
+        case proto::GuestSyncKind::Bail:
+            // 回调没有正常返回 / `ret` 到了别处：**原样上行**（⛔ 不吞），宿主从 next 继续。
+            call.take_control = true;
+            cpu.eip = r.next;
+            call.result = 0;
+            return true;
+    }
+    return false;
 }
 
 // ---- 窗口类 / 创建 / 销毁 ----
@@ -880,6 +940,9 @@ void shimDispatchMessageA(X86& cpu, ShimCall& call) {
         call.result = defWindowProcHost(m.hwnd, m.message, m.wparam, m.lparam);
         return;
     }
+    // ★ AOT v13 / S4a：**这一个生产者**走同步调用（其余 `startWndProc` 的调用点保持旧路）。
+    //   同步调用可用 ⇒ WndProc 已经在宿主 C++ 栈里跑完，`call` / `cpu` 就是最终现场。
+    if (dispatchWndProcSync(cpu, m.hwnd, m.message, m.wparam, m.lparam, call)) return;
     std::string err;
     const bool started = startWndProc(
         cpu, m.hwnd, m.message, m.wparam, m.lparam, 4u + call.stdcall_bytes, "DispatchMessageA/WndProc",

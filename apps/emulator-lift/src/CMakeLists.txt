@@ -293,6 +293,9 @@ add_library(aot STATIC
     aot/aot_winmm.cpp
     aot/host_hook.cpp
     aot/lift_abi.cpp
+    # ★ S4a（复审 P0）：`lift_call_guest_sync` 的**弱符号**占位（OFF / 没有生成物的消费方）。
+    #   ON 生成物的强定义在链接期覆盖它；缺接缝时探针返回 0 ⇒ `runApp` 启动即响亮停。
+    aot/lift_sync_stub.cpp
     aot/exec_fpu.cpp
     aot/exec_string.cpp
     aot/fpu_bridge.cpp
@@ -356,6 +359,13 @@ target_compile_definitions(entry PRIVATE
     LIFT_AOT_SPLIT=${LIFT_AOT_SPLIT_ACTUAL})
 if(LIFT_AOT_HOST_DEPTH_GUARD)
     target_compile_definitions(entry PRIVATE LIFT_AOT_HOST_DEPTH_GUARD=1)
+endif()
+# ★ S4a（复审 P0）：ON 构建（`LIFT_AOT_PROTO_DABI` / `_FILE` 任一非空）⇒ 生成物**必须**定义
+#   同步调用接缝（`@lift_call_guest_sync` + `@lift_call_guest_sync_present`）。
+#   `runApp` 在这条门下**启动即硬检查探针**：缺接缝 ⇒ 响亮停（exit 2），⛔ 不许静默退回旧 resume。
+#   ⛔ 不是新 option：由既有两个变量派生；OFF 不编这段（原语合法缺席）。
+if(NOT LIFT_AOT_PROTO_DABI STREQUAL "" OR NOT LIFT_AOT_PROTO_DABI_FILE STREQUAL "")
+    target_compile_definitions(entry PRIVATE LIFT_AOT_HAS_PROTO_DABI=1)
 endif()
 target_compile_features(entry PUBLIC cxx_std_20)
 lift_enable_warnings(entry)

@@ -2572,6 +2572,9 @@ private:
     // ★ P2b-6：`@lift_proto_callback_pump` —— ④ 的内联泵（v14 §4.6 的循环；一个 `.ll` 一份）。
     //   ⛔ 不复制五分类：③ 桩页 / ⑤ 一步派发 / 入口降级都复用既有 runtime helper。
     void emitProtoCallbackPump();
+    // ★ AOT v13 / S4a：`%GuestOut` + `@lift_call_guest_sync`（宿主 → guest 的**同步调用**；
+    //   设计 §13.3.4）。一个 `.ll` 一份；与 `@lift_enter` 在同一个 support chunk。
+    void emitProtoCallGuestSync();
     void finalizeProtoV1();
     void emitProtoThunk();
     void emitProtoWrapper();
@@ -9835,9 +9838,237 @@ void FnEmit::emitProtoSupport() {
     add(r3 + " = call %GuestRet @lift_entry_miss(ptr %host, i32 %ea, i32 2)");
     add("ret %GuestRet " + r3);
     put("}\n\n");
+    // ★ AOT v13 / S4a：同步调用（`%GuestOut` + `@lift_call_guest_sync`）。与 `@lift_enter`
+    //   同一个 support chunk（ON 只改 part00；OFF 一个字节都不发）。
+    emitProtoCallGuestSync();
     emitProtoShimPost();
     emitProtoCallbackPump();
     emitProtoShimShells();
+}
+
+// =====================================================================================
+// ★ AOT v13 / S4a（REQ-01M9R2K7WSF01NZ7FY34ZSXH1B）：`%GuestOut` + `@lift_call_guest_sync`
+//
+//   宿主 → guest 的**同步调用**（设计 §13.3.4）：在**当前 guest 栈**上按 stdcall 压 `%argc`
+//   个参数 + **桩页发号的哨兵返回地址**，真调 `@g_<callee>` thunk（`%ret_ea = 哨兵`），
+//   跑到它**自己的 `ret`** 返回。
+//     · 入口判据：`@lookup_entry(%callee)` 的 kind 必须是 0（D-ABI 入口）；否则
+//       `@lift_proto_sync_not_dabi`（响亮停并点名 EA）+ status 1（⛔ 不退回 resume 风格）。
+//     · status 0 = thunk 的 `ret` 真的从 `[esp]` 弹出了哨兵（**事实**，不是 §13.1 的
+//       "next == 哨兵"推断 —— 这正是 v13 要消灭的那条推断）。
+//     · `%GuestOut` 与 `%ShimOut` 同形（status / next / 9 槽 / st0 / xmm0）；st0/xmm0 留 0，
+//       由 C++ 边界（`callGuestSync`）从 `cpu` 现填（S3b：本镜像没有 shim 用浮点通道返回）。
+//     · 参数按 stdcall 压栈：`[esp]` = 哨兵，`[esp+4+4i]` = 第 i 个参数（§3.4）。
+//   ★ C++ → IR 的接缝 = **链接期符号**（复审 P0，2026-12-14）：本函数是外部可见的
+//     `define`，C++ 侧直接 `extern "C"` 调用；OFF / 没有生成物的消费方由
+//     `aot/lift_sync_stub.cpp` 的**弱符号**占位（链接期被这里覆盖）。同批再发一个探针
+//     `@lift_call_guest_sync_present`（返回 1）⇒ 缺接缝时 `runApp` **启动即响亮停**。
+//     ⛔ 不要改回 ctor + 函数指针 + 全局 hook：那条在接缝被丢时是**静默**退回旧 resume。
+// =====================================================================================
+void FnEmit::emitProtoCallGuestSync() {
+    {
+        std::string ty = "%GuestOut = type {";
+        for (int f = 0; f < kShimOutIFields; ++f) ty += (f == 0 ? " i32" : ", i32");
+        ty += ", i64, <2 x i64> }\n";
+        put(ty);
+    }
+    put("declare void @lift_proto_sync_not_dabi(ptr, i32)\n");
+    put("define %GuestOut @lift_call_guest_sync(ptr %host, ptr %mem, i32 %callee, i32 %ret_sentinel, "
+        "i32 %argc, ptr %args) {\n");
+    put("entry:\n");
+    const std::string e = tmp();
+    add(e + " = call %LiftEntry @lookup_entry(i32 %callee)");
+    const std::string kind = tmp();
+    add(kind + " = extractvalue %LiftEntry " + e + ", 0");
+    const std::string is_dabi = tmp();
+    add(is_dabi + " = icmp eq i32 " + kind + ", 0");
+    add("br i1 " + is_dabi + ", label %cs_go, label %cs_bad");
+
+    // 把 status / next + canonical 的 9 槽装进 `%GuestOut`（st0 / xmm0 保持 zeroinitializer）。
+    const auto build_out = [this](const std::string& st, const std::string& nx) -> std::string {
+        std::string cur = tmp();
+        add(cur + " = insertvalue %GuestOut zeroinitializer, i32 " + st + ", 0");
+        const std::string c1 = tmp();
+        add(c1 + " = insertvalue %GuestOut " + cur + ", i32 " + nx + ", 1");
+        cur = c1;
+        for (int s = 0; s < kShimOutSlots; ++s) {
+            const std::string gp = tmp();
+            add(gp + " = getelementptr i8, ptr %host, i64 " + std::to_string(4 * s));
+            const std::string v = tmp();
+            add(v + " = load i32, ptr " + gp + ", align 4");
+            const std::string n = tmp();
+            add(n + " = insertvalue %GuestOut " + cur + ", i32 " + v + ", " +
+                std::to_string(kShimOutSlotBase + s));
+            cur = n;
+        }
+        return cur;
+    };
+
+    put("cs_bad:\n");
+    add("call void @lift_proto_sync_not_dabi(ptr %host, i32 %callee)");
+    {
+        // status 1（STOP）+ next = callee（点名的那个 EA）；9 槽是当前现场。
+        const std::string o = build_out("1", "%callee");
+        add("ret %GuestOut " + o);
+    }
+    put("cs_go:\n");
+    const std::string fn = tmp();
+    add(fn + " = extractvalue %LiftEntry " + e + ", 1");
+    // canonical 的 esp（+16）；压栈后 = esp0 - 4*(argc+1)。
+    const std::string espg = tmp();
+    add(espg + " = getelementptr i8, ptr %host, i64 16");
+    const std::string esp0 = tmp();
+    add(esp0 + " = load i32, ptr " + espg + ", align 4");
+    const std::string n1 = tmp();
+    add(n1 + " = add i32 %argc, 1");
+    const std::string nb = tmp();
+    add(nb + " = shl i32 " + n1 + ", 2");
+    const std::string esp1 = tmp();
+    add(esp1 + " = sub i32 " + esp0 + ", " + nb);
+    const std::string sp64 = tmp();
+    add(sp64 + " = zext i32 " + esp1 + " to i64");
+    const std::string retp = tmp();
+    add(retp + " = getelementptr i8, ptr %mem, i64 " + sp64);
+    add("store i32 %ret_sentinel, ptr " + retp + ", align 4");
+    add("br label %cs_ah");
+    // 参数拷贝循环（argc 是运行期值；stdcall：`[esp+4+4i]` = 第 i 个参数）。
+    put("cs_ah:\n");
+    const std::string it = tmp();
+    const std::string it1 = tmp();
+    add(it + " = phi i32 [ 0, %cs_go ], [ " + it1 + ", %cs_ab ]");
+    const std::string done = tmp();
+    add(done + " = icmp uge i32 " + it + ", %argc");
+    add("br i1 " + done + ", label %cs_call, label %cs_ab");
+    put("cs_ab:\n");
+    const std::string ap = tmp();
+    add(ap + " = getelementptr i32, ptr %args, i32 " + it);
+    const std::string av = tmp();
+    add(av + " = load i32, ptr " + ap + ", align 4");
+    const std::string i64 = tmp();
+    add(i64 + " = zext i32 " + it + " to i64");
+    const std::string i4 = tmp();
+    add(i4 + " = shl i64 " + i64 + ", 2");
+    const std::string off = tmp();
+    add(off + " = add i64 " + i4 + ", 4");
+    const std::string a64 = tmp();
+    add(a64 + " = add i64 " + sp64 + ", " + off);
+    const std::string dp = tmp();
+    add(dp + " = getelementptr i8, ptr %mem, i64 " + a64);
+    add("store i32 " + av + ", ptr " + dp + ", align 4");
+    add(it1 + " = add i32 " + it + ", 1");
+    add("br label %cs_ah");
+    put("cs_call:\n");
+    add("store i32 " + esp1 + ", ptr " + espg + ", align 4");
+    const std::string r = tmp();
+    add(r + " = call %GuestRet " + fn + "(ptr %host, ptr %mem, i32 %ret_sentinel)");
+    const std::string st = tmp();
+    add(st + " = extractvalue %GuestRet " + r + ", 0");
+    const std::string dt = tmp();
+    add(dt + " = extractvalue %GuestRet " + r + ", 1");
+    const std::string is0 = tmp();
+    add(is0 + " = icmp eq i32 " + st + ", 0");
+    add("br i1 " + is0 + ", label %cs_done, label %cs_chk_ho");
+    // ---- HANDOFF（回调体把控制交给了另一段）⇒ 在**本宿主调用**里把那一帧跑完 ----
+    //   与 `emitProtoHandoff` 的 `pd_cont` 同一语义：`@lift_proto_step(mode 1)` 就是 trampoline
+    //   对同一个 EA 的那一跳；跑到**哨兵**（callee 的 `ret` 弹出了我们压的那一格）= 本帧真的结束。
+    //   ⛔ 不把 HANDOFF 交回宿主：同步调用的 C++ 帧还在栈上，控制流**不能**离开它。
+    put("cs_chk_ho:\n");
+    const std::string isho = tmp();
+    add(isho + " = icmp eq i32 " + st + ", 1073741824");
+    add("br i1 " + isho + ", label %cs_ho, label %cs_esc");
+    put("cs_ho:\n");
+    add("br label %cs_cont_hdr");
+    put("cs_cont_hdr:\n");
+    const std::string cur = tmp();
+    const std::string cit = tmp();
+    const std::string cit1 = tmp();
+    const std::string nxt_stub = tmp();
+    const std::string nxt_step = tmp();
+    const std::string nxt = tmp();
+    add(cur + " = phi i32 [ " + dt + ", %cs_ho ], [ " + nxt + ", %cs_cont_next ]");
+    // ★ 复审 P2（活性）：**步数上界 64**（与旧 `pd_cont` / ⑤ 同一常数）。旧的续接循环都有
+    //   上界；这里没有的话，guest 若在"到不了哨兵"的环上，宿主会卡死在这**一次 shim 调用**里，
+    //   `--time-limit` 的块边界检查永远轮不到。超限 ⇒ `cs_lost`（响亮停 + 点名 `%cur`）。
+    //   ⛔ 这里没有"交回宿主"的语义 —— 我们站在同步调用里，必须返回。
+    //   ⛔ 不要为了"不触发"调大：S5 才讨论批处理长度（设计 §13.7 的 S4 判据）。
+    add(cit + " = phi i32 [ 0, %cs_ho ], [ " + cit1 + ", %cs_cont_next ]");
+    const std::string over = tmp();
+    add(over + " = icmp uge i32 " + cit + ", 64");
+    add("br i1 " + over + ", label %cs_lost, label %cs_cont_body");
+    put("cs_cont_body:\n");
+    // 交接目标可能是**桩页 EA**（WndProc 的 `jmp DefWindowProc` 这类尾调用）⇒ 与宿主主循环
+    //   ⑥ 同一判据：页内 ⇒ `@lift_proto_shim_stub`（③ 的唯一实现）；页外 ⇒ `@lift_proto_step`（⑤）。
+    const std::string in_stub = tmp();
+    add(in_stub + " = call i32 @lift_proto_in_stub_page(ptr %host, i32 " + cur + ")");
+    const std::string has_stub = tmp();
+    add(has_stub + " = icmp ne i32 " + in_stub + ", 0");
+    add("br i1 " + has_stub + ", label %cs_cont_stub, label %cs_cont_step");
+    put("cs_cont_stub:\n");
+    add(nxt_stub + " = call i32 @lift_proto_shim_stub(ptr %host, ptr %mem, i32 " + cur + ")");
+    add("br label %cs_cont_chk");
+    put("cs_cont_step:\n");
+    add(nxt_step + " = call i32 @lift_proto_step(ptr %host, ptr %mem, i32 " + cur + ", i32 1)");
+    add("br label %cs_cont_chk");
+    put("cs_cont_chk:\n");
+    add(nxt + " = phi i32 [ " + nxt_stub + ", %cs_cont_stub ], [ " + nxt_step + ", %cs_cont_step ]");
+    // ②b SEH pending（kSehDispatchEa = 0x7FFEF010 = 2147414032）
+    const std::string is_seh = tmp();
+    add(is_seh + " = icmp eq i32 " + nxt + ", 2147414032");
+    add("br i1 " + is_seh + ", label %cs_seh, label %cs_cont_neg");
+    put("cs_cont_neg:\n");
+    const std::string neg = tmp();
+    add(neg + " = icmp slt i32 " + nxt + ", 0");
+    add("br i1 " + neg + ", label %cs_cont_neg2, label %cs_cont_chk2");
+    put("cs_cont_neg2:\n");
+    const std::string is_halt = tmp();
+    add(is_halt + " = icmp eq i32 " + nxt + ", -2");  // ::kLiftHalt = 0xFFFFFFFE
+    add("br i1 " + is_halt + ", label %cs_stop, label %cs_lost");
+    put("cs_cont_chk2:\n");
+    const std::string is_ret = tmp();
+    add(is_ret + " = icmp eq i32 " + nxt + ", %ret_sentinel");
+    add("br i1 " + is_ret + ", label %cs_done, label %cs_cont_next");
+    put("cs_cont_next:\n");
+    add(cit1 + " = add i32 " + cit + ", 1");
+    add("br label %cs_cont_hdr");
+    // ---- 非 0 / 非 HANDOFF：原样上行（Stop / SEH / BAIL；⛔ 不吞）----
+    put("cs_esc:\n");
+    {
+        const std::string o = build_out(st, dt);
+        add("ret %GuestOut " + o);
+    }
+    // 续接里跑出来的 SEH pending（桩页 shim 返回 `kSehDispatchEa`）⇒ 原样上行（status 3）。
+    put("cs_seh:\n");
+    {
+        const std::string o = build_out("3", nxt);
+        add("ret %GuestOut " + o);
+    }
+    put("cs_stop:\n");
+    {
+        const std::string o = build_out("1", "0");
+        add("ret %GuestOut " + o);
+    }
+    // HANDOFF 续接里 `@lift_proto_step` miss（EA 不在派发表）= 宿主缺口 ⇒ 响亮停并点名。
+    put("cs_lost:\n");
+    add("call void @lift_proto_sync_not_dabi(ptr %host, i32 " + cur + ")");
+    {
+        const std::string o = build_out("1", "0");
+        add("ret %GuestOut " + o);
+    }
+    put("cs_done:\n");
+    {
+        const std::string o = build_out("0", "0");
+        add("ret %GuestOut " + o);
+    }
+    put("}\n\n");
+    // ★ 复审 P0（2026-12-14）：接缝 = **链接期符号**，C++ **直接调用** `@lift_call_guest_sync`
+    //   （⛔ 没有 ctor / 函数指针 / 全局 hook —— 那条在接缝被丢时是静默退回旧路）。
+    //   本定义是外部可见的**强符号**；OFF / 测试消费方由 `aot/lift_sync_stub.cpp` 的弱符号
+    //   占位（链接期被本定义覆盖，lld-link 实测）。`present` 探针让"生成物缺这段"在 `runApp`
+    //   启动时**响亮停**（`LIFT_AOT_HAS_PROTO_DABI` 门内），⛔ 不再是"跑绿 + sync-call=0"。
+    put("define i32 @lift_call_guest_sync_present() {\n");
+    put("entry:\n");
+    add("ret i32 1");
+    put("}\n\n");
 }
 
 // =====================================================================================

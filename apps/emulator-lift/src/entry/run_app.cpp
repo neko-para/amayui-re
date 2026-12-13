@@ -28,6 +28,7 @@
 
 #include "aot/aot_dispatch.h"
 #include "aot/guest_state.h"  // P2a 单函数原型的读数（`protoDabiStats`；默认构建恒 0）
+#include "aot/lift_abi.h"    // ★ S4a：同步调用接缝的启动探针（`guestSyncAvailable`）
 #include "entry/run_app.h"
 #include "entry/app_paths.h"
 #include "entry/cli_config.h"  // `--cli-config [path]`：CLI 的 JSON 参数预设（CLI-only）
@@ -442,6 +443,21 @@ void printBundleOkOneLine(const lift::BundleManifestReport& rep) {
 }  // namespace
 
 int runApp(int argc, char** argv, const AppOptions& options) {
+#if LIFT_AOT_HAS_PROTO_DABI
+    // ★ AOT v13 S4a · 复审 P0（`review-s4.md` §3.1 实验 C）：ON 构建（`LIFT_AOT_PROTO_DABI` /
+    //   `_FILE` 非空）的生成物**必须**定义同步调用接缝（`@lift_call_guest_sync` +
+    //   `@lift_call_guest_sync_present`）。缺接缝时 `callGuestSync` 会走弱符号 stub ⇒
+    //   整条新路径**静默**退回旧 resume（构建绿 / 运行绿 / `sync-call=0`）——那是 P0。
+    //   ⇒ 这里**启动即响亮停**（exit 2 + 点名），⛔ 不许再"跑绿 + sync-call=0"。
+    //   OFF 不编这段（`LIFT_AOT_HAS_PROTO_DABI` 未定义 ⇒ 原语合法缺席，走旧路）。
+    if (!lift::proto::guestSyncAvailable()) {
+        std::fprintf(stderr,
+                     "[sync-call] ⛔ ON 构建（LIFT_AOT_PROTO_DABI/_FILE 非空）的生成物里没有 "
+                     "`@lift_call_guest_sync`（接缝缺失）⇒ 启动即停；"
+                     "⛔ 不许静默退回旧 resume（复审 P0 / 实验 C）\n");
+        return 2;
+    }
+#endif
     // ★ 进程级全局重置（父级裁决：GUI 若"改设置 → 再跑一次"调两次 runApp，必须从同一档起步）。
     //   v1 单次 run 也走这一遍（成本 = 一次赋值 + 一次配置代际自增；任何引擎都还没构造）。
     //   · 日志档：第二次不传 `--log-level` 不许继承上一次的 info/trace；
@@ -2388,7 +2404,8 @@ int runApp(int argc, char** argv, const AppOptions& options) {
                         " shim-shell=%llu shim-shell-esp-bad=%llu"
                         " callback-pump=%llu callback-resume=%llu callback-not-entry=%llu"
                         " cont-ok=%llu cont-fallback=%llu fault-state-store=%llu"
-                        " host-bytes=%llu host-in=%llu host-out=%llu roles=%X"
+                        " host-bytes=%llu host-in=%llu host-out=%llu"
+                        " sync-call=%llu sync-call-ok=%llu sync-call-stop=%llu roles=%X"
                         "（P2b v1/P2b-4/P2b-5/P2b-6：正常 dispatch 0 次整块 268 B；d2d-calls=站点进入 / d2d-ok=status 0；"
                         "bridge=调用点第一次派发；shim-post=@lift_shim_post 进入 / shim-stub=③ / shim-step=⑤ /"
                         "shim-cb=④命中(进入泵)/④入口不匹配(降级⑤) / shim-post-ok=①回到 resume /"
@@ -2397,7 +2414,9 @@ int runApp(int argc, char** argv, const AppOptions& options) {
                         "shim-shell=%%ShimOut 薄壳执行次数 / shim-shell-esp-bad=esp 断言失败次数(sp+4+stdcall_bytes)；"
                         "callback-pump=内联泵进入 / callback-resume=回调在同一宿主调用里跑完 /"
                         "cont-ok=跨分量真续接 / cont-fallback=交回宿主 / fault-state-store=fault 冷块提交 /"
-                        "host-bytes=宿主边界单向 40 B 同步（⛔ 不是 268）/ roles=已登记线程 role 位图"
+                        "host-bytes=宿主边界单向 40 B 同步（⛔ 不是 268）/"
+                        "sync-call=宿主→guest 同步调用（S4a；入口判据之前）/ sync-call-ok=status 0 /"
+                        "sync-call-stop=非 0 上行（Stop/SEH/HANDOFF/BAIL）/ roles=已登记线程 role 位图"
                         "（0=主 1=feeder 2=winmm 3=SEH））\n",
                         static_cast<unsigned long long>(ps.dispatches),
                         static_cast<unsigned long long>(ps.copies),
@@ -2428,6 +2447,9 @@ int runApp(int argc, char** argv, const AppOptions& options) {
                         static_cast<unsigned long long>(ps.host_bytes),
                         static_cast<unsigned long long>(ps.host_syncs_in),
                         static_cast<unsigned long long>(ps.host_syncs_out),
+                        static_cast<unsigned long long>(ps.sync_call),
+                        static_cast<unsigned long long>(ps.sync_call_ok),
+                        static_cast<unsigned long long>(ps.sync_call_stop),
                         static_cast<unsigned>(ps.roles));
             // ★ P2b-6：per-context 分栏（主 / feeder / winmm / SEH；只含关键列，一次性读数）。
             static const char* const kRoleName[4] = {"main", "feeder", "winmm", "seh"};
