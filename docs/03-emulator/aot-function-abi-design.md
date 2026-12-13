@@ -3714,6 +3714,13 @@ U-ABI 的 `lift_cc_*` 仍是“返回 EA”。两条路：(a) 靠覆盖率，让
      `proto_dabi_eas` 里的根发射（`emitProtoThunk` / `lookup_entry`），未特化 root 只有 `lift_cc_*`
      （返回 i32 EA）；而 49 根实测 `shim-stub=599 / shim-post=607` ⇒ 运行期分类在今天是**常态**，不是边角。
      两条路必须先选一条：(a) 覆盖率收敛后只走 thunk；(b) 给 U-ABI 加“跑到自己 `ret` 就返回”的薄壳。
+     ★ **裁决（2026-12-14）：选 (a) 的强形式 (c) —— 不引入 `@lift_call_guest` 这个新兜底原语**：
+     · 被调者是 **D-ABI** ⇒ **真调用**（`@g_<EA>` thunk / `@g_C_s` 直调，视站点而定）；
+     · 被调者**不是** D-ABI ⇒ **HANDOFF `{0x4000_0000, target}`**（trampoline 继续，本帧明确放弃）；
+     · 回调入口不是 D-ABI ⇒ **响亮停并点名 EA**（§13.3.4）。
+     理由：(b) 会把“`next == 哨兵` ⇒ 返回了”这条**不成立的推断**重新引入（只是缩小到未特化 callee），
+     而那正是 §13.1 要消灭的东西；HANDOFF 不是回退到旧语义，它是**如实说“这一帧到此为止”**。
+     代价：未特化 callee 的调用点要付一次宿主往返 —— 用覆盖率换，⛔ 不用启发式换。
   2. **SEH 在 shim 站点的产生者**：删掉 `@lift_shim_post` 的 ②b 之后，`status 3` 只能由
      `invokeById` 的 `ShimOutcome::Seh` 产生并在调用点**立即** `@seh_pump`（`0x41389A → 0x4BB51C`
      的就地泵靠这条）——⛔ 不许上抛。
