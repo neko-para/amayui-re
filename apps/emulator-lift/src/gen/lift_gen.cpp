@@ -393,6 +393,10 @@ struct Options {
     // ★ P2b-2：`--proto-dabi` 的 root 集合（逗号分隔）与 closure 模式；单 EA 时 `eas` 只有一项。
     std::set<std::uint32_t> proto_dabi_eas;
     bool proto_dabi_closure = false;
+    // ★ P3.5（`--proto-dabi-skip-unsupported`；CMake `LIFT_AOT_PROTO_DABI_SKIP`，**缺省 false**）：
+    //   选中但形状不支持的 root 退回普通 thunk + 一次性覆盖报告，⛔ 不再整趟失败。
+    //   false ⇒ 那些形状仍然 fail()（既有语义 / 读数逐字不变）。
+    bool proto_dabi_skip_unsupported = false;
     // ★ `--no-gpr-ssa-phi`（**只 CLI**，缺省 = true）：`--gpr-ssa-join` 缺省 = **Phase 1 + Phase 2**
     //   （join 处发 phi）；给 `--no-gpr-ssa-phi` ⇒ 只做 Phase 1（join 一律 deny、不发 phi），
     //   用来复现 Phase 1 的历史读数。判据 = `ir_target.gpr_ssa_join && ir_target.gpr_ssa_phi`。
@@ -442,6 +446,10 @@ void usage() {
         "                        (`%%GuestRet @g_<EA>(ptr %%host, ptr %%mem, i32 %%ret_ea)` + a same-name legacy\n"
         "                        ABI wrapper). default 0 = off = byte-identical output; only single-entry /\n"
         "                        single-block / `ret`-terminated roots are accepted (else exit 1)\n"
+        "  --proto-dabi-skip-unsupported  P3.5: a selected-but-unsupported root (x87 / SSE / fs-gs /\n"
+        "                        shim page / host hook / plugin-init / multi-entry / non-ret ...) falls\n"
+        "                        back to the plain thunk and is listed in a one-shot coverage report\n"
+        "                        (`proto-dabi: specialized=N skipped=K`); default OFF = those shapes fail\n"
         "  --gpr-live-flush      filter internal br/jcc block-exit `%%st` write-back by the target block's GPR\n"
         "                        live_in (CMake LIFT_AOT_GPR_LIVE_FLUSH; default OFF = byte-identical output;\n"
         "                        ON only removes those `%%st` store lines)\n"
@@ -4281,6 +4289,9 @@ int main(int argc, char** argv) {
             opt.proto_dabi_eas = std::move(eas);
             opt.proto_dabi_ea = opt.proto_dabi_eas.empty() ? 0u : *opt.proto_dabi_eas.begin();
             opt.proto_dabi_closure = opt.proto_dabi_eas.size() > 1;
+        } else if (a == "--proto-dabi-skip-unsupported") {
+            // ★ P3.5：选中但形状不支持的 root 退回普通 thunk（+ 一次性覆盖报告），⛔ 不整趟失败。
+            opt.proto_dabi_skip_unsupported = true;
         } else if (a == "--gpr-live-flush") {
             // ★ 回填活性过滤（缺省 OFF；ON 只影响内部 br/jcc/单元内 jmp 出口的 `%st` store 行）。
             opt.gpr_live_flush = true;
@@ -4429,6 +4440,7 @@ int main(int argc, char** argv) {
     opt.ir_target.proto_dabi_ea = opt.proto_dabi_ea;
     opt.ir_target.proto_dabi_eas = opt.proto_dabi_eas;
     opt.ir_target.proto_dabi_closure = opt.proto_dabi_closure;
+    opt.ir_target.proto_dabi_skip_unsupported = opt.proto_dabi_skip_unsupported;
     // ★ `--gpr-live-flush` / `--gpr-live-stats` 落到**同一份** target 旋钮上（⛔ 不加并行参数链）。
     //   两者都缺省 false ⇒ OFF 档的产物与今天逐字节相同。
     opt.ir_target.gpr_live_flush = opt.gpr_live_flush;

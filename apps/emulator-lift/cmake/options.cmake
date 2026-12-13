@@ -114,3 +114,12 @@ option(LIFT_AOT_DEVIRT_JMPTAB
 #   ⛔ 这是**临时原型开关**，不是生产 ABI；正式 P2 见 `docs/03-emulator/aot-function-abi-design.md` v10/v11（v12 起为 P2b 基线）。
 set(LIFT_AOT_PROTO_DABI "" CACHE STRING
     "P2a prototype: cut exactly one component root (hex EA) to D-ABI; empty = off (byte-identical output)")
+# ★ P3.5（2026-12-13）：选中但**形状不支持**的 root 退回普通 thunk，并打一次性覆盖报告
+#   （`specialized / skipped` + 每根原因），⛔ 不再让整趟生成失败。
+#   不支持的形状 = x87 / SSE / fs-gs / shim 桩页块入口 / host hook 入口 / plugin-init 入口 /
+#   （非闭包时）多 entry / 多 block / 非 `ret` 收尾 / intrinsic root。
+#   缺省 **OFF** ⇒ 那些形状仍然硬失败（P2a / P2b 的既有语义与读数逐字不变）。
+#   为什么需要它：P3.5 的"全热函数"第一步就撞上热集第 2 名含 x87（§12 item 7）；
+#   把"整构建失败"变成"可量的覆盖缺口"正是 P3.5 的交付物。
+option(LIFT_AOT_PROTO_DABI_SKIP
+       "proto-dabi: unsupported selected roots fall back to the plain thunk + coverage report (instead of failing)" OFF)

@@ -2023,6 +2023,10 @@ struct GprJoinStats {
 // =====================================================================================
 // 一个入口函数的发射器
 // =====================================================================================
+// ★ P3.5：`--proto-dabi-skip-unsupported` 的判据函数在下面（10157 行附近）定义；
+//   `FnEmit` 的构造函数要用它，所以在类之前前置声明。
+static const char* protoDabiNeedsCpuReason(const Insn& in, bool closure);
+
 class FnEmit {
 public:
     // ★ `gpr_entries` = **派发入口集**（`components` 的 `entries` 并集，含 D21 跳表 case），
@@ -2046,9 +2050,22 @@ public:
         b_on_ = ir_target_.gpr_ssa_join;
         phi_on_ = ir_target_.gpr_ssa_join && ir_target_.gpr_ssa_phi;
         dabi_ = !old_body_ && ir_target_.proto_dabi_eas.count(comp.root) != 0;
+        // ★ P3.5：选中但形状不支持的根 ⇒ **退回普通 thunk**（⛔ 不再让整趟生成失败）。
+        //   判据与 `emitProtoBody` 的硬检查同源；skip 关掉时它们仍然 fail()。
+        if (dabi_ && ir_target_.proto_dabi_skip_unsupported) {
+            const std::string why = dabiUnsupportedReason(ir_target_.proto_dabi_closure);
+            if (!why.empty()) {
+                dabi_ = false;
+                if (stats_ != nullptr)
+                    stats_->proto_dabi_skipped.push_back("0x" + hexEa(comp.root) + " " + why);
+            }
+        }
         dabi_closure_ = dabi_ && ir_target_.proto_dabi_closure;
         has_old_body_ = dabi_ && dabi_closure_ && comp_.entries.size() > 1;
-        if (dabi_) stats_->proto_dabi_mode = true;
+        if (dabi_) {
+            stats_->proto_dabi_mode = true;
+            ++stats_->proto_dabi_specialized;
+        }
         ssa_stats_ = ssa_stats;
         join_flow_ = join_flow;
         join_stats_ = join_stats;
@@ -2237,6 +2254,34 @@ private:
     }
     bool inShimPage(std::uint32_t ea) const {
         return ea >= structure_.shim_begin && ea < structure_.shim_end;
+    }
+    // ★ P3.5：`--proto-dabi-skip-unsupported` 的判据 —— 与 `emitProtoBody` 的硬检查**同源**
+    //   （那边保留作二次防线：skip 关掉时它们仍然 `fail()`）。
+    //   返回空串 = 可切 D-ABI；否则是"退回普通 thunk"的原因（进一次性覆盖报告）。
+    //   ⛔ 这里不改任何 IR：真发射路径仍只由 `dabi_` 决定。
+    std::string dabiUnsupportedReason(bool closure) const {
+        if (!closure) {
+            if (comp_.entries.size() != 1 || comp_.entries[0] != comp_.root)
+                return "component must have exactly one entry (the root)";
+            if (comp_.blocks.size() != 1) return "component must have exactly one block";
+            const GenBlock& only = comp_.blocks.begin()->second;
+            if (only.ea != comp_.root || !only.terminated || only.insns.empty() ||
+                only.insns.back().op != Op::Ret)
+                return "block must end with guest `ret`";
+        }
+        if (structure_.intrinsic_roots.count(comp_.root) != 0) return "intrinsic root is out of scope";
+        for (const auto& bkv : comp_.blocks) {
+            const GenBlock& b = bkv.second;
+            if (inShimPage(b.ea)) return "shim stub page block entry";
+            if (structure_.host_hook_eas.count(b.ea) != 0) return "host hook entry (@lift_host_hook)";
+            if (structure_.plugin_init_eas.count(b.ea) != 0) return "plugin opcode init entry";
+            for (const Insn& in : b.insns) {
+                if (const char* why = protoDabiNeedsCpuReason(in, closure)) {
+                    return std::string(why) + " @ insn 0x" + hexEa(in.ea);
+                }
+            }
+        }
+        return std::string();
     }
     bool mustDispatchAt(std::uint32_t ea) const { return structure_.hook_eas.count(ea) != 0; }
     std::uint32_t ownerOf(std::uint32_t ea) const;
@@ -2470,6 +2515,9 @@ private:
     //   的缓存（review M1：`%t128` 定义在另一个后继、不支配 `bb_exit_4E7860`）。判据与 `labelFor`
     //   的 exit 分支**同一份**（`protoExitTarget`）；`emitProtoHandoff` 用的就是分支点当刻的缓存。
     bool protoExitTarget(std::uint32_t ea) const;
+    // ★ P3.5 / M3：`dabiCommitAndReturn` 的**站点号**（每次 `ret` 一个，保证出口 label 唯一）。
+    //   一个 component 可以有多个 `ret` 块（0x40C210 = 5 个）⇒ 写死 label 会发出重复块名。
+    int proto_ret_site_ = 0;
     // ★ P2b-4：跨分量 jcc / jmp 的**一次性**读数（裁决依据，见 `run()` 的闭包收尾）。
     std::string proto_cross_exits_;
     // ★ P2b-3 / M2：延迟 phi 的占位 token。块按 EA 升序发射 ⇒ 回边前驱 / join 的某些前驱**还没发**，
@@ -9808,6 +9856,15 @@ std::vector<int> FnEmit::protoLiveOutSlots() const {
 }
 
 void FnEmit::dabiCommitAndReturn(const std::string& target) {
+    // ★ P3.5 / M3（2026-12-13）：**每个 `ret` 站点**必须有自己的出口 label。
+    //   一个 component 可以有 N 个以 guest `ret` 收尾的块（实测 `0x40C210` 有 5 个），写死
+    //   `pd_v1_ok/commit/out` 会让同一函数里出现 N 份同名 label ⇒ LLVM **不报重定义**，而是把第二份
+    //   当作同名块继续 ⇒ `Terminator found in the middle of a basic block! label %pd_v1_ok`（构建红）。
+    //   ⛔ 不要改回写死的名字；用单调站点号（确定性：块按 EA 升序发射）。
+    const std::string site = "_" + std::to_string(proto_ret_site_++);
+    const std::string lab_ok = "pd_v1_ok" + site;
+    const std::string lab_commit = "pd_v1_commit" + site;
+    const std::string lab_out = "pd_v1_out" + site;
     // ★ P2b v1 specialized body 的返回点（设计 v14 §4.4(b)）：
     //   ① status/detail = { target == %ret_ea ? 0 : BAIL|target, 0 }；
     //   ② live-out payload（本函数写过的槽，按槽号升序）装进 `%g_<F>_out`；
@@ -9821,8 +9878,8 @@ void FnEmit::dabiCommitAndReturn(const std::string& target) {
     add(st + " = select i1 " + ok + ", i32 0, i32 " + bail);
     const std::string nz = tmp();
     add(nz + " = icmp ne i32 " + st + ", 0");
-    add("br i1 " + nz + ", label %pd_v1_commit, label %pd_v1_ok");
-    put("pd_v1_ok:\n");
+    add("br i1 " + nz + ", label %" + lab_commit + ", label %" + lab_ok);
+    put(lab_ok + ":\n");
     // ★ P2b-2 / M4：status 0 也写 eip（只写 eip，不写 GPR）⇒ wrapper 的 status 0 分支能拿到 next EA。
     {
         const std::string eip_g = protoGep("%st", 36);
@@ -9830,8 +9887,8 @@ void FnEmit::dabiCommitAndReturn(const std::string& target) {
         ++st_store_lines_;
         ++stats_->proto_dabi_wrapper_stores;
     }
-    add("br label %pd_v1_out");
-    put("pd_v1_commit:\n");
+    add("br label %" + lab_out);
+    put(lab_commit + ":\n");
     const std::vector<int> outs = protoLiveOutSlots();
     // ★ P2b-2 / M1：%full_out = live-in ∪ live-out + eip（闭包 = 9 槽；42C74E = 3 字）。
     //   ⛔ 空 reg_cache_ 是 mid-block `invalidateRegs()`（M3）⇒ 生成期点名 fail，不许发空 SSA 名。
@@ -9866,8 +9923,8 @@ void FnEmit::dabiCommitAndReturn(const std::string& target) {
         add("store i32 " + target + ", ptr " + eip_g + ", align 4");
         ++stats_->proto_dabi_wrapper_stores;
     }
-    add("br label %pd_v1_out");
-    put("pd_v1_out:\n");
+    add("br label %" + lab_out);
+    put(lab_out + ":\n");
     // `%g_<F>_out = { status, detail, <live-out payload…> }`。⛔ 聚合字面量里不许出现 SSA 名 ⇒ 逐字段 insertvalue。
     const std::string o0 = tmp();
     add(o0 + " = insertvalue %g_" + hexEa(comp_.root) + "_out zeroinitializer, i32 " + st + ", 0");
@@ -10551,18 +10608,84 @@ bool emitBodies(const std::vector<GenComponent>& components,
     GprSsaStats ssa_total;
     GprJoinStats join_total;
     bool proto_support_emitted = false;
+    // ★ P3.5（`--proto-dabi-skip-unsupported`）：**先分类、再发射**。
+    //   为什么不能"发射失败再回退"：闭包模式下 D→D 站点 / `@g_<EA>` 的引用是**发射前**就决定的
+    //   （`d2d = proto_dabi_eas.count(target)`、`%g_<EA>_in/_out` 类型），中途丢掉一个根会在 IR 里
+    //   留下未定义引用（实测 `use of undefined value '@g_4C1EA0'`）。
+    //   ⇒ 先用**同一份发射器**对每个选中的根做一次"探针"发射（丢弃文本、用 scratch stats），
+    //   失败者从 `proto_dabi_eas` 里剔除并记进覆盖报告；主发射只看幸存者。
+    //   代价 = 选中根的一次额外发射（8 根约 1 s；⛔ 不影响 OFF 产物一个字节）。
+    GenIrTarget eff_proto = ir_target;
+    if (ir_target.proto_dabi_skip_unsupported && !ir_target.proto_dabi_eas.empty()) {
+        // ★ 探针必须**关掉 skip** 再跑：否则静态预检会把"不支持的根"直接当 thunk 发成功，
+        //   探针就会把它误判成幸存者 ⇒ `@lookup_entry` 仍然引用一个不存在的 `@g_<EA>`
+        //   （实测 `use of undefined value '@g_4C1EA0'`）。关掉 skip ⇒ D 体的硬检查真的 fire。
+        // ★ M1（复审）：**不动点迭代** —— 探针的输入必须是"当前候选集"（`eas` + `closure` 都跟着变），
+        //   否则 closure 翻转 / D→D↔桥翻转会让"探针通过的根在主发射里 fail()"（或反之）。
+        //   每轮只剔除、不新增 ⇒ 必然收敛（≤ |eas| 轮）。
+        std::set<std::uint32_t> candidates = ir_target.proto_dabi_eas;
+        // ★ M1 / 复审：上限**从输入推出来**（每轮至少少 1 个根 ⇒ ≤|eas| 轮必收敛）。
+        //   ⛔ 不要写死 64：|eas| ≥ 65 时会在"用上一轮超集探出来的幸存者"上退出 —— 那**不是**不动点，
+        //   而且最后一轮若收缩到 1 个根，closure 会在主发射翻成 false ⇒ 静默的覆盖损失。
+        for (std::size_t round = 0; round <= ir_target.proto_dabi_eas.size(); ++round) {
+            GenIrTarget probe_target = ir_target;
+            probe_target.proto_dabi_eas = candidates;
+            // ★ 复审 m（closure 同源）：用**用户请求的** closure，⛔ 不要用 `candidates.size()>1` ——
+            //   否则"请求 2 根、1 根被剔"会让主发射按单根模式重判（多块根被判 unsupported）。
+            //   闭包模式本身允许闭包只有 1 个根；探针与主发射从此看同一个 closure。
+            probe_target.proto_dabi_closure = ir_target.proto_dabi_closure;
+            probe_target.proto_dabi_skip_unsupported = false;
+            std::set<std::uint32_t> survivors;
+            std::vector<std::string> round_skips;
+            for (const GenComponent& comp : components) {
+                if (!candidates.count(comp.root)) continue;
+                GenEmitStats probe_stats{};
+                std::vector<GenUnsupported> probe_unsupported;
+                // 探针的文本会被丢弃 ⇒ **不发 support**（省一整份 `@lookup_entry` / `@lift_shim_post`），
+                //   也避免"support 自身 fail()"被误记成本根的原因。
+                FnEmit probe(comp, entry_set, gpr_entries, dropped_blocks, block_flags, structure,
+                             entry_owner, &probe_stats, &probe_unsupported, probe_target,
+                             want_gpr ? &gpr_live : nullptr, nullptr, nullptr,
+                             want_join ? &join_flow : nullptr, nullptr,
+                             /*old_body=*/false, std::string(), /*emit_support=*/false);
+                probe.run();
+                if (probe.failed()) {
+                    round_skips.push_back("0x" + hexEa(comp.root) + " " + probe.failWhy());
+                } else {
+                    survivors.insert(comp.root);
+                }
+            }
+            for (const std::string& s : round_skips) stats->proto_dabi_skipped.push_back(s);
+            if (survivors.size() == candidates.size()) break;
+            candidates = std::move(survivors);
+            if (candidates.empty()) break;
+        }
+        // ★ M2（复审）：点名**没匹配到任何 component root** 的 EA（打错一位不该静默 specialized=0）。
+        {
+            std::set<std::uint32_t> roots;
+            for (const GenComponent& c : components) roots.insert(c.root);
+            for (const std::uint32_t ea : ir_target.proto_dabi_eas) {
+                if (roots.count(ea) == 0)
+                    stats->proto_dabi_skipped.push_back("0x" + hexEa(ea) + " not a component in this module");
+            }
+        }
+        eff_proto.proto_dabi_eas = candidates;
+        eff_proto.proto_dabi_ea = candidates.empty() ? 0u : *candidates.begin();
+        eff_proto.proto_dabi_closure = ir_target.proto_dabi_closure;
+    }
+    const GenIrTarget& proto_target = eff_proto;
     for (const GenComponent& comp : components) {
         GprLiveStats gpr_comp;
         GprSsaStats ssa_comp;
         GprJoinStats join_comp;
-        const bool selected = ir_target.proto_dabi_eas.count(comp.root) != 0;
-        const bool closure_comp = ir_target.proto_dabi_closure && selected;
+        const bool selected = proto_target.proto_dabi_eas.count(comp.root) != 0;
+        const bool closure_comp = proto_target.proto_dabi_closure && selected;
         std::string oldone;
         if (closure_comp && comp.entries.size() > 1) {
             // ★ P2b-2：多 entry component 的 non-root entry 走旧 ABI body（`lift_old_<EA>`）。
             //   wrapper 只对 root entry 走 v1；其余 entry 原样保留旧路径（语义零改动）。
             FnEmit old_emit(comp, entry_set, gpr_entries, dropped_blocks, block_flags, structure,
-                            entry_owner, stats, unsupported, ir_target,
+                            entry_owner, stats, unsupported, proto_target,
                             want_gpr ? &gpr_live : nullptr,
                             ir_target.gpr_live_stats ? &gpr_comp : nullptr,
                             ir_target.gpr_ssa_stats ? &ssa_comp : nullptr,
@@ -10575,12 +10698,13 @@ bool emitBodies(const std::vector<GenComponent>& components,
                 return false;
             }
         }
+        const bool emit_support_here = selected ? !proto_support_emitted : true;
         FnEmit emit(comp, entry_set, gpr_entries, dropped_blocks, block_flags, structure,
-                    entry_owner, stats, unsupported, ir_target, want_gpr ? &gpr_live : nullptr,
+                    entry_owner, stats, unsupported, proto_target, want_gpr ? &gpr_live : nullptr,
                     ir_target.gpr_live_stats ? &gpr_comp : nullptr,
                     ir_target.gpr_ssa_stats ? &ssa_comp : nullptr,
                     want_join ? &join_flow : nullptr, want_join ? &join_comp : nullptr,
-                    /*old_body=*/false, std::string(), selected ? !proto_support_emitted : true);
+                    /*old_body=*/false, std::string(), emit_support_here);
         std::string one = emit.run();
         if (selected) proto_support_emitted = true;
         if (!oldone.empty()) {
@@ -11240,6 +11364,30 @@ std::string emitPrologue(const GenClosureStats& closure, const GenEmitStats* sta
 
 }  // namespace
 
+// ★ P3.5：`--proto-dabi-skip-unsupported` 的**一次性**覆盖汇总（⛔ 周期性输出；一次 run 一行 + 每跳过根一行）。
+//   只在开了 skip 时打；`--quiet` 不影响它（它是"被跳过的覆盖面"的唯一消息面）。
+//   ⛔ 不是判据：判据在 `GenEmitStats.proto_dabi_specialized / _skipped`（生成期确定性计数）。
+static void reportProtoDabiCoverage(const GenIrTarget& ir_target, const GenEmitStats& stats) {
+    if (!ir_target.proto_dabi_skip_unsupported) return;
+    const std::size_t requested = ir_target.proto_dabi_eas.size();
+    std::fprintf(stderr, "proto-dabi: specialized=%llu skipped=%zu of %zu\n",
+                 static_cast<unsigned long long>(stats.proto_dabi_specialized),
+                 stats.proto_dabi_skipped.size(), requested);
+    // ★ 不变量：`specialized + skipped == |eas|`（每根要么切了、要么记了一条原因）。
+    //   ⛔ 这不是判据（判据是生成器 exit code / 产物），但它让"ctor 悄悄拒掉一个幸存者"这类回归当场显形。
+    if (stats.proto_dabi_specialized + stats.proto_dabi_skipped.size() != requested) {
+        std::fprintf(stderr,
+                     "proto-dabi: WARNING: specialized+skipped=%llu != requested=%zu "
+                     "(one root was neither cut nor reported)\n",
+                     static_cast<unsigned long long>(stats.proto_dabi_specialized +
+                                                     stats.proto_dabi_skipped.size()),
+                     requested);
+    }
+    for (const std::string& s : stats.proto_dabi_skipped) {
+        std::fprintf(stderr, "proto-dabi:   skip %s\n", s.c_str());
+    }
+}
+
 bool emitModule(const std::vector<GenComponent>& components,
                 const std::set<std::uint32_t>& entry_set,
                 const std::set<std::uint32_t>& dropped_blocks, const GenClosureStats& closure,
@@ -11251,12 +11399,15 @@ bool emitModule(const std::vector<GenComponent>& components,
                     ir_target))
         return false;
     // ★ P2a：请求了 `--proto-dabi` 却没有任何 component 命中 ⇒ **响亮失败**（⛔ 不静默 no-op）。
-    if (ir_target.proto_dabi_ea != 0 && !stats->proto_dabi_mode) {
+    //   ★ P3.5：`--proto-dabi-skip-unsupported` 时**不**在这里失败 —— 跳过是有意的，由下面
+    //     的一次性覆盖汇总（`specialized=0 skipped=N` + 每根原因）承担消息面。
+    if (ir_target.proto_dabi_ea != 0 && !stats->proto_dabi_mode && !ir_target.proto_dabi_skip_unsupported) {
         std::fprintf(stderr,
                      "emulator-lift-gen: --proto-dabi %08X matched no component root (nothing was cut)\n",
                      ir_target.proto_dabi_ea);
         return false;
     }
+    reportProtoDabiCoverage(ir_target, *stats);
     std::string text = emitPrologue(closure, stats, ir_target);
     for (const std::string& c : chunks) text += c;
     *out = std::move(text);
@@ -11285,12 +11436,14 @@ bool emitModuleSplit(const std::vector<GenComponent>& components,
                     ir_target))
         return false;
     // ★ P2a：请求了 `--proto-dabi` 却没有任何 component 命中 ⇒ **响亮失败**（⛔ 不静默 no-op）。
-    if (ir_target.proto_dabi_ea != 0 && !stats->proto_dabi_mode) {
+    //   ★ P3.5：同 `emitModule` —— skip 模式下由覆盖汇总负责消息面。
+    if (ir_target.proto_dabi_ea != 0 && !stats->proto_dabi_mode && !ir_target.proto_dabi_skip_unsupported) {
         std::fprintf(stderr,
                      "emulator-lift-gen: --proto-dabi %08X matched no component root (nothing was cut)\n",
                      ir_target.proto_dabi_ea);
         return false;
     }
+    reportProtoDabiCoverage(ir_target, *stats);
     // ★ 分桶（确定性纯函数）：分量根 EA 升序、贪心填到 `Σbody/split`。
     //   `components` 本身已按根升序 ⇒ 用下标顺序即可；这里仍显式排序，防上游顺序变动改变产物。
     std::vector<std::size_t> order(components.size());

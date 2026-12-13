@@ -296,6 +296,12 @@ struct GenEmitStats {
     //   `proto_dabi_wrapper_loads/stores` = `@g_<EA>` 出入口的 `%st` 访问条数（应为 10 / 10）；
     //   `proto_dabi_mode` 只让 `emitPrologue` 决定要不要发类型 / declare。
     bool proto_dabi_mode = false;
+    // ★ P3.5 / v18：`--proto-dabi-skip-unsupported` 的覆盖读数（**生成期确定性计数**）。
+    //   `proto_dabi_specialized` = 真的切成 D-ABI 体的根数（= 选中且形状支持的根）；
+    //   `proto_dabi_skipped` = 选中但形状不支持、退回普通 thunk 的根，每项 `"0x<EA> <原因>"`，
+    //   由 `emitModule*` 打**一次性**汇总（⛔ 不是周期性输出）。
+    std::uint64_t proto_dabi_specialized = 0;
+    std::vector<std::string> proto_dabi_skipped;
     std::uint64_t proto_dabi_wrapper_loads = 0;
     std::uint64_t proto_dabi_wrapper_stores = 0;
     bool used_note_write = false;
@@ -539,6 +545,12 @@ struct GenIrTarget {
     //   ⛔ 单 EA 时仍是 v1 的最小 live-in/live-out 形态（42C74E 的读数不变）。
     std::set<std::uint32_t> proto_dabi_eas;
     bool proto_dabi_closure = false;
+    // ★ P3.5（`--proto-dabi-skip-unsupported`；CMake `LIFT_AOT_PROTO_DABI_SKIP`，**缺省 false**）：
+    //   被选中的 root 若形状不支持（x87 / SSE / fs-gs / shim 桩页块入口 / host hook 入口 /
+    //   plugin-init 入口 / 非闭包的多 entry / 多 block / 非 `ret` 收尾 / intrinsic），
+    //   **退回普通 thunk** 并记进覆盖报告 —— ⛔ 不再是整趟生成失败。
+    //   false ⇒ 那些形状仍然 `fail()`（P2a / P2b 的既有语义与读数逐字不变）。
+    bool proto_dabi_skip_unsupported = false;
     // ★ `--no-gpr-ssa-phi`（**只 CLI、CMake 不传**；缺省 **true**）：`--gpr-ssa-join` 从此表示
     //   **Phase 1 + Phase 2**（join 处发逐槽 `phi i32`、前驱块出口 store 可删）。给
     //   `--no-gpr-ssa-phi` ⇒ 退回 **Phase 1**（只删单前驱 store、join 一律 deny、不发 phi）：

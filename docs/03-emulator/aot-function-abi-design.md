@@ -3068,6 +3068,37 @@ llvm-objdump -d --no-show-raw-insn apps/emulator-lift/out/amayui-core.dll
    处置（写死）：先做 **`--proto-dabi-skip-unsupported`**（选中但不支持的根退回普通 thunk +
    一次性覆盖报告 `specialized/skipped` + 每根原因），把"整构建失败"变成"可量的覆盖缺口"；
    x87 进 D-ABI 体是**另一次 ABI 修订**（P4 级），⛔ 不要顺手塞进 P3.5。
+   ★ **2026-12-13（续）：skip 已实现（默认 OFF）+ 修掉一个既有 emitter bug，20-root 热集首次跑出
+   **可编译**的 ON 树**。
+   - `--proto-dabi-skip-unsupported`（CMake `LIFT_AOT_PROTO_DABI_SKIP`）：选中但形状不支持的根
+     退回普通 thunk + 一次性覆盖汇总（`specialized/skipped` + 每根原因）。分类 = **不动点迭代**
+     （每轮用"当前候选集"重探、只剔除不新增），因为 closure 翻转 / D→D↔桥翻转会让
+     "探针通过的主发射 fail()"。
+   - 20-root（8 既有 + 12 热点）⇒ **`specialized=15 skipped=5`**（x87×3 / fs-gs×1 /
+     **`call` 的 resume 不在本分量**×1；热集 12 个里 6 个能切）。
+   - **既有 bug（v17 之前就有、与 skip 无关）**：`dabiCommitAndReturn` 的三个出口 label **写死**，
+     而它每个 `ret` 站点调一次 ⇒ 一个 component 有 N 个 `ret` 块时发出 N 份同名 label，
+     LLVM **不报重定义**而是继续 ⇒ `Terminator found in the middle of a basic block!`
+     （`0x40C210` 有 5 个 ret 块；过去 8 根每个函数恰好 1 个 ⇒ 从没露头）。改成**逐站点唯一**
+     之后 ON-20 **编译通过**：`amayui-core.dll` 17,776,640 → 17,799,168（+22,528 B），
+     15 个 `@g_*_s` + 15 个 `@g_*` thunk + 10,510 `@lift_cc_*`。
+   - **墙钟读数（两轮独立 A/B，各 3 对交错；同机 / RelWithDebInfo；`.tmp/radical-aot/p35/ab20.csv`）**：
+     · 第 1 轮：boot-240 中位 **5,623 vs 5,022 ms = 1.1197×**（对 1.104/1.042/1.120）；
+       SAVE10 中位 **15,349 vs 15,322 ms = 1.0018×**（对 1.0024/0.9964/0.9990）。
+     · 第 2 轮（换一版 ON 二进制）：boot 中位 **5,082 vs 4,989 = 1.0186×**（对 1.2245/1.0044/1.0250，
+       首对是离群）；SAVE10 中位 **15,297 vs 15,340 = 0.9972×**（对 0.9712/0.9972/0.9986）。
+     ⇒ **boot 只能当方向性结论**（ON 侧散度 20–32%，本机分辨不了这个量级）；**SAVE10 两轮都在
+     ±0.3% 内 ⇒ 分不出差别**。**结论：D-ABI 热集没有墙钟收益**。"host/guest ≈2–3×"若成立，
+     判据必须是**host/guest 指令比**，⛔ 不是 ON/OFF 墙钟 —— 两者不要混。
+   - 指纹口径（⛔ 别写成"逐字段"）：比较字段 = **`exit` / `stop @ EA` / arena 三元组**；
+     `frames` / `insns` 在跑次间本就会抖（SAVE10 的 frames ON 447/447/428 vs OFF 448/450/426），
+     ⛔ 不算指纹。24 次 run 的这三个字段全部与 OFF 一致。
+   - ON 计数（boot-240）：`dispatches=138107 d2d-calls=33387 d2d-ok=33387 bridge-calls=95605
+     shim-post=95918 shim-post-ok=95917 cont-fallback=81 callback-pump=0 host-bytes=0`。
+     对比 8-root：`d2d-calls` 0 → **33,387**（热根之间真的走 D→D 了）；
+     `cont-fallback` 0 → **81** 是"**续接未成、回退 HANDOFF**"（HANDOFF 是 pre-P2b-6 的既验证行为），
+     且 `cont-ok=0` ⇒ 真续接成功那一支一次没走到 —— ⛔ 不要把它读成"跨分量续接在工作"。
+     6 次 ON run 里 81 完全相同 ⇒ 是固定的早期相位事件集，不随帧 / 派发增长。
 8. **P4**：1,186 个 guest 异常的逐站点 E5 可达性分类；Quit/ESC/关窗三条 route 的 frames 基线；
    `___CxxFrameHandler3` 走 `RtlUnwind` 还是合成返回点（M17 的动态确认）；
    `@seh_probe` 的 5 条合成夹具（含“`0x4E7094` 直接登记 ⇒ 不命中”的反证夹具）；
