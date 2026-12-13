@@ -114,6 +114,15 @@ inline const IatRow* iatOf(const Operand& op, const IatModel& m) {
 // ★ S5 时**清空本清单**（"改成全量槽"由 S5 的收口单定）。
 // ⛔ 本清单只决定"哪些槽的 `call [IAT 槽]` 站点换成真调用"；不在清单里的槽一个字节都不变。
 //   入口 EA / 槽 EA 的口径 = `PeImage::imports`（与 `import_slots` / `bind()` 同一条遍历序）。
+//
+// ★ AOT v13 / S0（REQ-01M9R8E746D8MJPTZY00TDRZ7P）：第二个迁移槽 = `user32!wsprintfA`
+//   （`Conv::Varargs` = 机械 cdecl / caller 清栈、写 `lpOut`、无快速路径 / 回调 / 浮点）。
+//   为什么是它：boot-240 里 3077 次调用，**热站点全在 `0x434FA0` 的旧 ABI body** 里
+//   （`ret = 0x434FB2` × 3063）；S0 的"call 的 resume 在分量外 ⇒ HANDOFF"让 `0x434FA0`
+//   第一次能进 D 体 ⇒ 这个槽才第一次有一个**热**的 D 体站点（判据 = `shim-shell`）。
+//   ⚠ 它不满足上面 S1b 的 ①/⑤（不是 stdcall、且写 guest 内存）：S1b 的判据是"S1 的零行为变化"，
+//     本槽是 S0 的**判据载体**（`shim-shell ≥ 3000` 证明热站点真的进了 D 体），
+//     而 cdecl 的栈口径与 S1b 同一条实现式子：`stdcall_bytes = 0` ⇒ `%ShimOut.esp = sp + 4`。
 // =====================================================================================
 namespace shim_shell_detail {
 inline char lowerAscii(char c) {
@@ -136,8 +145,13 @@ inline std::string normalizeModule(std::string_view m) {
 
 // 这个导入是不是 S1b 的**被选槽**（名字大小写不敏感，模块名按上面的归一规则）。
 inline bool shimShellMigrated(std::string_view module, std::string_view name) {
-    return shim_shell_detail::normalizeModule(module) == "kernel32" &&
-           shim_shell_detail::lower(name) == "createfilea";
+    const std::string m = shim_shell_detail::normalizeModule(module);
+    const std::string n = shim_shell_detail::lower(name);
+    // S1b：`kernel32!CreateFileA`（stdcall / 不写 guest 内存 ⇒ S1 的零行为变化）。
+    if (m == "kernel32" && n == "createfilea") return true;
+    // S0：`user32!wsprintfA`（varargs = cdecl；见上面的 S0 段）。
+    if (m == "user32" && n == "wsprintfa") return true;
+    return false;
 }
 
 }  // namespace aot

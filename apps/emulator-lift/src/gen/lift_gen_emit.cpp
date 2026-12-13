@@ -2312,6 +2312,17 @@ private:
         }
         return std::string();
     }
+    // ★ AOT v13 / S0（REQ-01M9R8E746D8MJPTZY00TDRZ7P）：`call` 的 resume 落在**本分量外**时，
+    //   本帧唯一合法的收口 = HANDOFF `{0x40000000, resume}`（宿主从 resume 继续）。前提 = 宿主
+    //   **真的**能从 resume 继续 ⇒ 它必须是派发表的一个入口（`lift_table.inc` 的一行 = 某个分量的
+    //   `entries` 之一），且不是被丢弃的 leader / 不在桩页。
+    //   ⛔ 不满足 ⇒ 调用点仍 `fail()`（响亮），⛔ 不放宽成"任何 resume 在外的都放行"。
+    //   为什么 `ownerOf` 也要查：`entries_` 只说明"它该是入口"，`owner_` 说明"它真的被某个分量
+    //   声明"（未声明 ⇒ 派发表里没有它 ⇒ 宿主那次派发是 `table misses` 响亮停）。
+    bool resumeDispatchable(std::uint32_t ea) const {
+        return entries_.count(ea) != 0 && ownerOf(ea) != 0 && dropped_.count(ea) == 0 &&
+               !inShimPage(ea);
+    }
     bool mustDispatchAt(std::uint32_t ea) const { return structure_.hook_eas.count(ea) != 0; }
     std::uint32_t ownerOf(std::uint32_t ea) const;
     // 宿主 `call` / `lift_dyn` 之后的**唯一** continuation 判据：
@@ -2545,7 +2556,10 @@ private:
     void emitProtoCallShell(const Insn& in, std::uint32_t slot_ea);
     void emitProtoStop(const Insn& in);
     // ★ P2b-2：把本帧 9 槽 + eip 提交到 canonical，并返回 HANDOFF（detail = next EA）。
-    void emitProtoHandoff(std::uint32_t target);
+    //   ★ AOT v13 / S0（REQ-01M9R8E746D8MJPTZY00TDRZ7P）：`plain = true` ⇒ **只**发这条收口，
+    //     ⛔ 不进"跨分量真续接"循环（`pd_cont_*` 是"把余下的帧跑完"，与"本帧放弃"是两件事）。
+    //     调用点只用它收口"`call` 的 resume 在本分量外"（设计 §13.3.3 的落地）。
+    void emitProtoHandoff(std::uint32_t target, bool plain = false);
     // ★ P2b-3 / M1：闭包 mode 的 `bb_exit_<EA>` **就地**发（唯一 label），⛔ 不再在函数尾用"最后一个块"
     //   的缓存（review M1：`%t128` 定义在另一个后继、不支配 `bb_exit_4E7860`）。判据与 `labelFor`
     //   的 exit 分支**同一份**（`protoExitTarget`）；`emitProtoHandoff` 用的就是分支点当刻的缓存。
@@ -5084,7 +5098,7 @@ void FnEmit::emitTailCallTo(std::uint32_t owner_root, std::uint32_t target) {
     ++stats_->s7_tail_calls;
 }
 
-void FnEmit::emitProtoHandoff(std::uint32_t target) {
+void FnEmit::emitProtoHandoff(std::uint32_t target, bool plain) {
     // ★ P2b-5：HANDOFF 结束一个块；**同一块可能有多条 cross-component 出口**（各发一个出口块）⇒
     //   ⛔ 不能复用上一个块里的 `%st` GEP（那样第二个块会引用不支配它的 SSA 值，clang 实测：
     //   `Instruction does not dominate all uses!`）。清掉 GEP 缓存 ⇒ 每个出口块重新发 GEP
@@ -5130,10 +5144,19 @@ void FnEmit::emitProtoHandoff(std::uint32_t target) {
     //   那只是把 `pd_cont_ok` 缺 canonical.eip 的 bug 藏起来（细节见 design §12 第 7 条）。
     //   修法两条同时落：`pd_cont_ok_<id>` 写 eip（本文件），`protoStepOnce` 把 `next` 推进到
     //   canonical.eip（`lift_abi.cpp`）—— 后者是同一不变量的类级补齐，不是替代方案。
-    const bool in_frame = entries_.count(target) != 0 && dropped_.count(target) == 0 &&
+    // ★ AOT v13 / S0：`plain` ⇒ **只**发这条收口（不跑下面的 pd_cont_* 真续接循环）。
+    //   语义 = "这一帧到此为止"：9 槽 + eip(resume) 已提交，宿主从 resume 继续。
+    //   ⛔ 这不是旧语义的复刻：pd_cont 的目标是"把余下的帧跑完再交回"；而 call 的 resume 在
+    //   本分量外时，本帧没有 SSA 块可以继续 ⇒ 唯一诚实的收口就是放弃本帧（设计 §13.3.3）。
+    //   调用点**先**用 `resumeDispatchable(resume)` 核过宿主真能从那里继续（否则 fail）。
+    const bool in_frame = !plain && entries_.count(target) != 0 && dropped_.count(target) == 0 &&
                           !inShimPage(target) && !mustDispatchAt(target);
     if (!in_frame) {
         emitOut(1073741824u, i32c(target), false);
+        // ★ 本函数刚刚用 `stGep` 发过 `%st` GEP（只在本块内支配）。调用方可能在**兄弟块**里
+        //   继续发 IR（例：`pd_sp_esc_*` 是同一个 `br i1` 的另一臂）⇒ 清掉缓存，让那个块发
+        //   自己的 GEP。⛔ 不清就是 `Instruction does not dominate all uses!`（实测 26 根构建红）。
+        for (auto& g : st_gep_) g.clear();
         return;
     }
     const std::string id = std::to_string(label_id_++);
@@ -5205,6 +5228,8 @@ void FnEmit::emitProtoHandoff(std::uint32_t target) {
     add("call void @lift_proto_callback_cont_fallback(ptr %host)");
     // detail = `%cur`（上界时它还没执行；-3 时它就是没执行的那个 EA）。
     emitOut(1073741824u, "%pd_cont_cur_" + id, true);
+    // ★ 同 `!in_frame` 那条：本函数发过的 `%st` GEP 只在本块内支配 ⇒ 兄弟块不许复用。
+    for (auto& g : st_gep_) g.clear();
 }
 
 void FnEmit::emitProtoStop(const Insn& in) {
@@ -5307,6 +5332,20 @@ void FnEmit::emitProtoCall(const Insn& in) {
             snapshotExit(cur_block_ea_);
             edge_src_label_[cur_block_ea_][ret].insert("pd_d2d_ok_" + pair);
             add("br label %bb_" + hexEa(ret));
+        } else if (comp_.blocks.count(ret) == 0 && resumeDispatchable(ret)) {
+            // ★ AOT v13 / S0（REQ-01M9R8E746D8MJPTZY00TDRZ7P）：`call` 的 resume 在**本分量外**
+            //   ⇒ 本帧在 SSA 里没有可继续的块。站点已经压过返回地址、callee 也已正常返回
+            //   （status 0）⇒ 此刻的 live-out 就是 resume 处的现场：提交 canonical 并 HANDOFF
+            //   `{0x40000000, resume}`，宿主从 resume 继续（设计 §13.3.3 的落地）。
+            //   ⛔ 不是 `br bb_<resume>`（那个块不在本分量里，发出来就是"标签不存在"）。
+            emitProtoHandoff(ret, /*plain=*/true);
+            // ⚠ 不能 `return`：下面 `pd_d2d_esc_` 仍是非 0 臂（status != 0）的唯一出口。
+        } else if (comp_.blocks.count(ret) == 0) {
+            // ★ S0 的**响亮失败面**：resume 在分量外、但宿主接不住它（不是派发表入口 / 被丢弃 /
+            //   桩页）⇒ ⛔ 不放宽成"任何 resume 在外的都放行"。点名 EA，让覆盖报告说清原因。
+            fail("proto-dabi v1: direct-call resume 0x" + hexEa(ret) +
+                 " is outside the component and is not a dispatchable entry (lift_table.inc)");
+            return;
         } else {
             fail("proto-dabi v1: direct-call resume 0x" + hexEa(ret) + " is outside the component");
             return;
@@ -5381,19 +5420,37 @@ void FnEmit::emitProtoCall(const Insn& in) {
     add(sp_ok + " = icmp eq i32 " + sp_st + ", 0");
     add("br i1 " + sp_ok + ", label %pd_sp_ok_" + pair + ", label %pd_sp_esc_" + pair);
     put("pd_sp_ok_" + pair + ":\n");
-    if (comp_.blocks.count(ret) != 0 && !mustDispatchAt(ret)) {
-        for (int s = 0; s < 9; ++s) {
-            const std::string v = tmp();
-            add(v + " = load i32, ptr " + stGep(s) + ", align 4");
-            reg_cache_[s] = v;
-            reg_dirty_[s] = false;
+    {
+        // status 0 ⇒ 现场在 canonical（`@lift_shim_post` / callee 刚写完）。
+        const bool resume_local = comp_.blocks.count(ret) != 0 && !mustDispatchAt(ret);
+        if (resume_local || (comp_.blocks.count(ret) == 0 && resumeDispatchable(ret))) {
+            for (int s = 0; s < 9; ++s) {
+                const std::string v = tmp();
+                add(v + " = load i32, ptr " + stGep(s) + ", align 4");
+                reg_cache_[s] = v;
+                reg_dirty_[s] = false;
+            }
         }
-        snapshotExit(cur_block_ea_);
-        edge_src_label_[cur_block_ea_][ret].insert("pd_sp_ok_" + pair);
-        add("br label %bb_" + hexEa(ret));
-    } else {
-        fail("proto-dabi v1: dispatched call resume 0x" + hexEa(ret) + " is outside the component");
-        return;
+        if (resume_local) {
+            snapshotExit(cur_block_ea_);
+            edge_src_label_[cur_block_ea_][ret].insert("pd_sp_ok_" + pair);
+            add("br label %bb_" + hexEa(ret));
+        } else if (comp_.blocks.count(ret) == 0 && resumeDispatchable(ret)) {
+            // ★ AOT v13 / S0（REQ-01M9R8E746D8MJPTZY00TDRZ7P）：`call` 的 resume 在**本分量外**
+            //   ⇒ 本帧在 SSA 里没有可继续的块（上面已把 helper 写完的 canonical 读回 SSA）。
+            //   收口 = HANDOFF `{0x40000000, resume}`：9 槽 + eip=resume 提交，宿主从 resume 继续。
+            //   ⛔ 不是 `br bb_<resume>`；⛔ 也不是"继续跑本帧"（那是 pd_cont_* 的语义）。
+            emitProtoHandoff(ret, /*plain=*/true);
+            // ⚠ 不能 `return`：下面 `pd_sp_esc_` 仍是非 0 臂（status != 0）的唯一出口。
+        } else if (comp_.blocks.count(ret) == 0) {
+            // ★ S0 的响亮失败面（理由见 `emitProtoCall` 的 D→D 分支同一条）。
+            fail("proto-dabi v1: dispatched call resume 0x" + hexEa(ret) +
+                 " is outside the component and is not a dispatchable entry (lift_table.inc)");
+            return;
+        } else {
+            fail("proto-dabi v1: dispatched call resume 0x" + hexEa(ret) + " is outside the component");
+            return;
+        }
     }
     put("pd_sp_esc_" + pair + ":\n");
     // 非 0：canonical 已是 helper 写完的现场 ⇒ 先把 eip 写成 detail（下一 EA / 派发 EA）。
@@ -5432,6 +5489,8 @@ void FnEmit::emitProtoCall(const Insn& in) {
 //   9 槽 → canonical                    ; 与旧路径**逐字相同**（shim 看到的寄存器现场不变）
 //   %r = call %ShimOut @shim_p0_<slot>(ptr %host, ptr %mem, i32 %sp)
 //   status == 0 ⇒ eax/edx/esp 落回本站 SSA，`br bb_<resume>`（⛔ 不读 canonical）
+//                 ★ 若 `%resume` 在**本分量外**（S0）⇒ 不 `br`，走 HANDOFF `{0x40000000, resume}`
+//                   （站点已压返回地址、shim 已正常返回 ⇒ 本帧明确放弃，宿主从 resume 继续）。
 //   否则       ⇒ 与旧路径的 `pd_sp_esc_` **同形**（status 3 ⇒ HANDOFF；eip = next）
 //
 // ⛔ 不读 IAT 槽的值当目标（真调用的目标就是"这个槽的 shim"）：槽一致性由 runtime 薄壳判
@@ -5461,10 +5520,6 @@ void FnEmit::emitProtoCallShell(const Insn& in, std::uint32_t slot_ea) {
     add(ok + " = icmp eq i32 " + st + ", 0");
     add("br i1 " + ok + ", label %pd_sh_ok_" + pair + ", label %pd_sh_esc_" + pair);
     put("pd_sh_ok_" + pair + ":\n");
-    if (comp_.blocks.count(ret) == 0 || mustDispatchAt(ret)) {
-        fail("proto-dabi v13 S1: shim-shell resume 0x" + hexEa(ret) + " is outside the component");
-        return;
-    }
     // ④ 返回值落回**本站 SSA**（⛔ 不读 canonical）：eax / edx / esp。
     //   `%ShimOut.esp` 已含 `4 + stdcall_bytes`（runtime 的唯一实现 `invokePrepared` 弹的）⇒
     //   这里**不再**做栈记账。其它 6 槽保持本站 SSA（薄壳只回设计 §13.3.1 的 6 个字段）。
@@ -5481,9 +5536,27 @@ void FnEmit::emitProtoCallShell(const Insn& in, std::uint32_t slot_ea) {
         if (dabi_) v1_written_[t.slot] = true;  // live-out / "写过又被清"的判据要看见它
     }
     ++stats_->proto_dabi_shim_shell_sites;
-    snapshotExit(cur_block_ea_);
-    edge_src_label_[cur_block_ea_][ret].insert("pd_sh_ok_" + pair);
-    add("br label %bb_" + hexEa(ret));
+    if (comp_.blocks.count(ret) != 0 && !mustDispatchAt(ret)) {
+        snapshotExit(cur_block_ea_);
+        edge_src_label_[cur_block_ea_][ret].insert("pd_sh_ok_" + pair);
+        add("br label %bb_" + hexEa(ret));
+    } else if (comp_.blocks.count(ret) == 0 && resumeDispatchable(ret)) {
+        // ★ AOT v13 / S0（REQ-01M9R8E746D8MJPTZY00TDRZ7P）：`call` 的 resume 在**本分量外**
+        //   ⇒ 本帧在 SSA 里没有可继续的块。status 0 的现场 = 本站 9 槽（其余 6 槽 shim 不写，
+        //   薄壳契约只回 eax/edx/esp）⇒ 提交 canonical + HANDOFF `{0x40000000, resume}`，
+        //   宿主从 resume 继续（设计 §13.3.3 的落地）。
+        //   ⛔ 不是 `br bb_<resume>`（那个块不在本分量里）。
+        emitProtoHandoff(ret, /*plain=*/true);
+        // ⚠ 不能 `return`：下面 `pd_sh_esc_` 仍是非 0 臂（status != 0）的唯一出口。
+    } else if (comp_.blocks.count(ret) == 0) {
+        // ★ S0 的响亮失败面（理由见 `emitProtoCall` 的 D→D 分支同一条）。
+        fail("proto-dabi v13 S1: shim-shell resume 0x" + hexEa(ret) +
+             " is outside the component and is not a dispatchable entry (lift_table.inc)");
+        return;
+    } else {
+        fail("proto-dabi v13 S1: shim-shell resume 0x" + hexEa(ret) + " is outside the component");
+        return;
+    }
     // ⑤ 非 0 出口：与今天的 `pd_sp_esc_` **同形**
     //    （canonical 已是 runtime 薄壳写回的现场 ⇒ 逐槽 load；eip = next；status 3 ⇒ HANDOFF）。
     //    ★ **S1 的显式临时偏离（复审 P3 点名）**：`status == 3`（SEH-pending）在这里翻成
