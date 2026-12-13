@@ -3057,6 +3057,17 @@ llvm-objdump -d --no-show-raw-insn apps/emulator-lift/out/amayui-core.dll
    统一 registers-ABI（§3.6）并报读数；**`st_abi_store/load` / `fault_state_store` / `shim_bytes` /
    `host_bytes` 四个计数的最终读数**（§3.6 / §8.2）；`%st` 的 178,501/142,948（04）与 174,378/188,029
    （region-SSA）对账（M37）。
+   ★ **2026-12-13 的实测边界（P3.5 第一步就撞到）**：按 boot-240 的 `--profile` 取热集
+   （`dispatch-top` top-20 = 52.9% 采样派发时间；4 项是 `0x7FFE*` 桩页 EA ⇒ 16 项 = 34.8%；
+   经 `lift_table.inc` 折成 **12 个函数根**），把 8 个既有根 + 这 12 个一起打开
+   （`-DLIFT_AOT_PROTO_DABI=<20 个>`）⇒ **生成器硬错**：
+   `proto-dabi: ... [x87 @ insn 0x4C1FF2] @ 0x004C1EA0`。⇒ **D-ABI 体不支持 x87**（也不支持
+   SSE / fs-gs / shim 页 / host hook / plugin-init 块入口），且**没有按根降级**：一个根命中就整趟失败。
+   热集**第 2 名**（5.9%）就是这种根。⚠ 既有 8 个根**不在**热表上（它们是按特性挑的）⇒
+   **8-root 的 A/B 读数不能当"热路径"读数**。
+   处置（写死）：先做 **`--proto-dabi-skip-unsupported`**（选中但不支持的根退回普通 thunk +
+   一次性覆盖报告 `specialized/skipped` + 每根原因），把"整构建失败"变成"可量的覆盖缺口"；
+   x87 进 D-ABI 体是**另一次 ABI 修订**（P4 级），⛔ 不要顺手塞进 P3.5。
 8. **P4**：1,186 个 guest 异常的逐站点 E5 可达性分类；Quit/ESC/关窗三条 route 的 frames 基线；
    `___CxxFrameHandler3` 走 `RtlUnwind` 还是合成返回点（M17 的动态确认）；
    `@seh_probe` 的 5 条合成夹具（含“`0x4E7094` 直接登记 ⇒ 不命中”的反证夹具）；
