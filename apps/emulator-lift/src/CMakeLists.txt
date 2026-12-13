@@ -288,6 +288,8 @@ lift_enable_warnings(plugin)
 # =====================================================================================
 add_library(aot STATIC
     aot/aot_run.cpp
+    # S4b：`pumpSeh` 的边界判据（可测的纯函数；`tests/seh_boundary.cpp` 直驱）。
+    aot/seh_boundary.cpp
     aot/aot_host.cpp
     aot/aot_feeder.cpp
     aot/aot_winmm.cpp

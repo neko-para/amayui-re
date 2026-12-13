@@ -382,6 +382,20 @@ add_executable(lift-seh tests/seh.cpp)
 target_link_libraries(lift-seh PRIVATE amayui-runtime)
 add_test(NAME seh COMMAND lift-seh)
 
+# ---- pure：SEH 边界判据（`pumpSeh` 的"展开不许跨宿主 guest 回调帧"）的 **可测**三态 ----------
+# 判据见 tests/seh_boundary.cpp 的头注释：① 同步帧登记（哨兵就是登记的那个 / pop 清空）·
+# ② 旧 resume 帧与同步帧嵌套取最内层（LIFO）· ③ `resume()` 遇同步帧**响亮错**（⛔ 不静默 pop）·
+# ④ `sehBoundaryOf` 三态（Found / SlotMismatch / NoBoundary）· ⑤ `stack_top` 边界 / 空栈不越界读
+# （退提交页当"读了就炸"的证据）。
+# 红了意味着：`pumpSeh` 的边界判据退化成静默放行（展开跨宿主帧 / 槽被改写仍继续跑），
+# 或者同步调用帧被 resume 静默弹掉。
+# ★ 为什么必须是夹具：游戏路由到不了这段（唯一真 raise 的 `aot-quit-exit` 在主循环里抛，无帧；
+#   guest 访问违例是 `_Exit(3)` 不进 SEH 泵）—— 取证见 `.tmp/radical-aot/p35/seh-route.md`。
+# ★ **顶层无条件**注册 ⇒ pure 档（判据 = 注册位置，AGENTS.md §12.4）。
+add_executable(lift-seh-boundary tests/seh_boundary.cpp)
+target_link_libraries(lift-seh-boundary PRIVATE amayui-runtime)
+add_test(NAME seh-boundary COMMAND lift-seh-boundary)
+
 # ---- pure：**控制层端点**（`--control-root`；S0 传输 + S1 闸门/时钟）----
 # 判据见 tests/control_endpoint.cpp 的头注释：监听失败点名端口 / 只绑 loopback /
 # 错 token 与带 Origin 被拒 / hello 与 `ctl.<pid>.<nonce8>.json` 逐字段一致 /

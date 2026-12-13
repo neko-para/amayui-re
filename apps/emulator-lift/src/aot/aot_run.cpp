@@ -47,6 +47,7 @@
 
 #include "aot/aot_dispatch.h"
 #include "aot/host_hook.h"   // `resetHostHookState`：固定 EA 的宿主钩子（skip-logo / recovery）按轮状态
+#include "aot/seh_boundary.h"  // S4b：`pumpSeh` 边界判据的可测三态（`tests/seh_boundary.cpp` 直驱）
 #include "core/lift_instrument.h"  // `LIFT_INSTRUMENT`：每派发 / 每 shim 仪器的编译期门
 #include "core/log.h"       // `--log-level`（缺省 warn）：闸 `probe` 这类启动细节
 #if LIFT_DEV_CONTROL
@@ -226,14 +227,20 @@ AotHost::Pump AotHost::pumpSeh(AotRunResult& r) {
             //   旧帧（`start()`）的槽里是 `kContinuationEa`；**同步调用帧**的槽里是桩页发号的
             //   **哨兵**（不是同一个值）⇒ 只有登记能让两类帧走同一条判据，并顺带校验
             //   "登记的边界槽没有被改写"（旧扫描做的也正是这件事）。
+            // ★ S4b：判据本体提成纯函数 `aot::sehBoundaryOf`（`aot/seh_boundary.{h,cpp}`；
+            //   CTest `seh-boundary` 直驱 —— 游戏路由到不了这里，见 `seh-route.md`）。
+            //   这里只做"三态 ⇒ 两条响亮停"的映射，⛔ 两个 detail 文案 / 成功赋值逐字不变。
+            std::uint32_t boundary = 0;
             std::uint32_t expect = 0;
-            seh_guest_boundary_ = calls_.innermostBoundary(&expect);
-            if (seh_guest_boundary_ != 0 && mem_.rd32(seh_guest_boundary_) != expect) {
+            const SehBoundaryKind sb =
+                sehBoundaryOf(mem_, calls_, layout_.stack_top, &boundary, &expect);
+            seh_guest_boundary_ = boundary;
+            if (sb == SehBoundaryKind::SlotMismatch) {
                 char buf[320];
                 std::snprintf(buf, sizeof(buf),
                               "guest 异常发生在 GuestCallStack 回调里，但登记的边界槽 0x%08X 里的值"
                               "不是 0x%08X（栈被改写？%s）⇒ 无法证明展开不跨宿主帧 ⇒ 本线不支持",
-                              seh_guest_boundary_, expect,
+                              boundary, expect,
                               calls_.currentApi() ? calls_.currentApi() : "?");
                 r.reason = AotStop::UnhandledException;
                 r.detail = buf;
@@ -242,7 +249,7 @@ AotHost::Pump AotHost::pumpSeh(AotRunResult& r) {
                 cpu_.running = false;
                 return Pump::Stop;
             }
-            if (seh_guest_boundary_ == 0) {
+            if (sb == SehBoundaryKind::NoBoundary) {
                 r.reason = AotStop::UnhandledException;
                 r.detail = std::string("guest 异常发生在 GuestCallStack 回调里，但没有登记的边界槽（") +
                            (calls_.currentApi() ? calls_.currentApi() : "?") +
