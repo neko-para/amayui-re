@@ -3324,6 +3324,39 @@ llvm-objdump -d --no-show-raw-insn apps/emulator-lift/out/amayui-core.dll
      平均 0.119 次/shim-post、最深 22 步。⇒ **这条“迭代帧 + 上限”的机制本身已被判为不该存在**，
      目标形状与迁移判据见 **§13**（shim = 真调用）；在此之前只做 stopgap：预算耗尽改 `HANDOFF %sp_cur`
      （不再 `lift_stop` 冒称“没实现这条语义”）。
+   ★ **2026-12-14（第 18–21 轮）：调用点 v13 的 S0–S3（shim = 真调用，落进真实代码）**
+     需求树：`REQ-01M9R2K0TRR800XA2K0HMDYM10`（父）+ S0/S1/S2/S3 四张子单（`JHS` 段）。
+   - **S1（`81f1a01d`）**：`ShimRegistry::invokeByIdOutcome` 旁路返回 `ShimOutcome{Normal,Redirect,Stop,Seh}`
+     （⛔ `ShimFn` 签名不动）+ `%ShimOut` 薄壳；首个槽 = `kernel32!CreateFileA`（7 参 stdcall，boot-240 354 次）。
+     ⚠ 两条要记：① **分类必须在旧副作用段之后**（先判停 ⇒ 26 根变 `7FFE16AC`）；② 候选
+     `GetCurrentThreadId` **被证伪**——它被调用 4 次但只有 `jmp [IAT]` thunk、**没有 `call [IAT 槽]` 站点**。
+     对抗：清单置 false ⇒ `shim-shell=0`、`shim-post` 223→577；断言改错 ⇒ `esp-bad=354`。
+   - **S0（`230bc1e3`）**：`call` 的 resume 在**分量外**时不再 skip 整个根，改为
+     `HANDOFF {0x40000000, resume}`（`emitProtoHandoff(target, plain=true)`，**不进** `pd_cont_*`）。
+     读数：26 根 `specialized 20/6 → 24/2`、50 根 `39/11 → 45/5`、28 根 `20/8 → 26/2`（剩下的只有 fs:/gs 与 x87）；
+     26/50 根**指纹不变**；`wsprintfA` 热站点进 D 体 ⇒ `shim-shell=3417 = 354 + 3063`、`esp-bad=0`。
+     ⚠ 三条要记：① **IR 探针不等于能编译**——真 clang 拦下两处（`pd_d2d_ok_` 的 `return` 丢了 `pd_d2d_esc_`
+     标签 ⇒ `use of undefined value`；HANDOFF 在 `pd_sp_ok_` 新发的 `%st` GEP 对兄弟块不支配 ⇒
+     `Instruction does not dominate all uses`，修法 = 新出口清 `st_gep_`）；② **`r-g28.txt` 不是 S0 的 28 根**
+     （含 `0x434FA0`/`0x434FB2` 的是 `r-g26-plus-434FA0-FB2.txt`），用错会假红；
+     ③ `resumeDispatchable` 里 `entries_` 那项**冗余**（`ownerOf != 0` 已保证 EA ∈ `comp.entries`）。
+   - **S2（`24aa68e2`）**：`cleanup` 收敛成**一份**（唯一计算点 `prepareLocked`；`ShimCallDef::cleanup` 总字节，
+     `invokePrepared` 反推 `stdcall_bytes = cleanup - 4`，薄壳断言只读 `ShimOutcome::cleanup`）⇒
+     S1 复审的"`take_control` 不弹参"待核从构造上消掉（那一支 `cleanup = 0`）。
+     `wsprintfA` 的 `lpOut` **逐字节对照**：28 根两趟 boot-240 的 dump `records=3077 bytes=95565`
+     **SHA-256 相同、diff=0**（`ret=0x434FB2 × 3063` 覆盖被迁热站点）；清单禁用那趟 `shim-shell=0`、
+     `shim-post=6709=3292+3417`。⚠ `pre` 只能比"到首个 NUL 的前像"：满 `len` 的 pre 在两趟
+     （甚至同一二进制连跑）都有 2/3077 条不同 —— 那是被 shim 整段覆盖的栈残留（含 host 时间），guest 观察不到。
+   - **S3a**：`%ShimOut` 从 6 槽扩到 **9 槽 + eflags**（13 字段 / 80 B，
+     `alignas(16)`；`static_assert` 钉 `80 B / r+8 / st0+48 / xmm0+64`），调用点**全量**落回 `reg_cache_`
+     ⇒ "shim 写不写 callee-saved"由**类型**保证，不再靠"这个槽恰好不写"的经验契约。
+     负对照：12 字段 + `extractvalue 10` ⇒ clang exit 1；26 + 28 根两套生成物 16/16 `.ll` SHA 相同。
+     **S3b（返回值通道）筛不到可测槽**：3,376 root 的 D 体里有 250 个 `call [IAT 槽]` 站点 / 80 个槽，
+     其中 **ST0 写者 0、XMM0 写者 0、sret 0**；唯一 EDX 写者 `GetTickCount64` 不在导入表；唯一 float 返回的
+     `d3dx9_43!D3DXVec3Normalize` 站点不可测（根不在闭包 + 函数体是 x87 + 返回值被丢弃）
+     ⇒ 浮点/`__m128`/sret 通道被 **x87/SSE 在 D 体的禁令**挡着，属 P3.5 的更大缺口（⛔ 没有放宽那条禁令）。
+     读数：26 根 `specialized=24/2` / 28 根 `26/2`，指纹与 `shim-shell`/`esp-bad` 与 S2 收尾逐项相同；
+     OFF 12/12；具名用例 4/4。
    ★ **2026-12-14（第 17 轮）：stopgap 已落（`911a158a`），并推到下一个边界**
    - 改动：`%sp_over` ⇒ 新块 `sp_handoff`，发 `{0x40000000, %sp_cur}`（与 ④ 回调出口同形）+ 新计数
      `shim-bound`；`sp_stop` 保留，只服务保留值 `0`/`-1`、③ 连续桩链 ≥8、⑤ `-3` miss。
