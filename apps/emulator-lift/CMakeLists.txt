@@ -659,56 +659,7 @@ add_executable(lift-proto-dabi tests/proto_dabi.cpp)
 target_link_libraries(lift-proto-dabi PRIVATE amayui-runtime)
 add_test(NAME proto-dabi COMMAND lift-proto-dabi)
 
-# =====================================================================================
-# M45-2 lifted fixture（P2b-0）：**生成物**的 `rep stosd` 之后，canonical 的 ECX/EDI/ESI
-# 是否来自 `st_done_` 合并块的重载，而不是调用前的旧值。
-#   · 合成 PE（`tools/make-rep-pe.mjs`）只有一个单 entry / 单 block / ret 的 root
-#     `0x401000`：`mov eax,0AAh ; mov ecx,8 ; mov edi,402000h ; rep stosd ; ret`
-#     （`--proto-dabi` 只接受这种形状）。
-#   · `lift-gen --proto-dabi 0x401000` 生成 `@g_401000`；clang 编成 .obj；测试体直接调它。
-#   · 与 `proto_dabi` 的 M45-2（直接调 `lift_proto_rep_bulk`）互补：那条是 helper 级，这条是
-#     **生成体**级（`st_done_` 重载）。
-#   · 缺 clang / node 时链 `tests/ir/lift_rep_stub.cpp`，测试体自己 `LIFT_SKIP(77)`；
-#     `add_test` 在**最外层**（pure 档；不依赖游戏资产 / 安装树）。
-# =====================================================================================
-find_program(NODE_EXECUTABLE node)
-set(LIFT_REP_DIR "${CMAKE_CURRENT_BINARY_DIR}/aot")
-set(LIFT_REP_PE "${LIFT_REP_DIR}/rep_stosd.exe")
-set(LIFT_REP_LL "${LIFT_REP_DIR}/rep_stosd.ll")
-set(LIFT_REP_OBJ "${LIFT_REP_DIR}/rep_stosd.obj")
-if(LIFT_IR_CLANG AND NODE_EXECUTABLE)
-    add_custom_command(OUTPUT "${LIFT_REP_PE}"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${LIFT_REP_DIR}"
-        COMMAND ${NODE_EXECUTABLE} "${PROJECT_SOURCE_DIR}/../../tools/make-rep-pe.mjs" "${LIFT_REP_PE}"
-        DEPENDS "${PROJECT_SOURCE_DIR}/../../tools/make-rep-pe.mjs"
-        COMMENT "lift-proto-rep-lifted: synthetic PE (rep stosd root @ 0x401000)")
-    add_custom_command(OUTPUT "${LIFT_REP_LL}"
-        COMMAND $<TARGET_FILE:emulator-lift-gen>
-                --exe "${LIFT_REP_PE}"
-                --roots "${CMAKE_CURRENT_SOURCE_DIR}/tests/ir/roots_rep.txt"
-                --out "${LIFT_REP_LL}"
-                --no-close-calls --no-close-stores --no-close-data --no-close-jmptab
-                --proto-dabi 0x401000,0x401100
-                --gpr-ssa --gpr-ssa-join --tick-inline
-        DEPENDS emulator-lift-gen "${LIFT_REP_PE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/ir/roots_rep.txt"
-        COMMENT "lift-proto-rep-lifted: PE -> @g_401000 (--proto-dabi, S7 structured)")
-    add_custom_command(OUTPUT "${LIFT_REP_OBJ}"
-        COMMAND ${LIFT_IR_CLANG} -c -O2 ${LIFT_IR_TARGET_FLAGS} -Wno-override-module
-                -o "${LIFT_REP_OBJ}" "${LIFT_REP_LL}"
-        DEPENDS "${LIFT_REP_LL}"
-        COMMENT "lift-proto-rep-lifted: @g_401000 -> .obj (clang -c -O2)")
-    set(LIFT_REP_SRC "${LIFT_REP_OBJ}")
-    set(LIFT_REP_DEFINE LIFT_REP_LIFTED=1)
-else()
-    message(STATUS "lift-proto-rep-lifted: missing clang/node => link tests/ir/lift_rep_stub.cpp (test SKIPs 77)")
-    set(LIFT_REP_SRC "${CMAKE_CURRENT_SOURCE_DIR}/tests/ir/lift_rep_stub.cpp")
-    set(LIFT_REP_DEFINE "")
-endif()
-add_executable(lift-proto-rep-lifted tests/proto_rep_lifted.cpp ${LIFT_REP_SRC})
-target_link_libraries(lift-proto-rep-lifted PRIVATE amayui-runtime)
-target_compile_definitions(lift-proto-rep-lifted PRIVATE ${LIFT_REP_DEFINE})
-add_test(NAME proto-rep-lifted COMMAND lift-proto-rep-lifted)
-set_tests_properties(proto-rep-lifted PROPERTIES SKIP_RETURN_CODE 77)
+
 
 # ---- 2026-11-27：`tests/input_plan.cpp` 的 20 个子用例（CTest 注册已整块删）----
 #   `--input-plan` / `.plan` 整体退役（`REQ-01M875NDRETPPNN68VCE3VMCT1`）⇒ 这个纯 DSL 面的
@@ -1587,6 +1538,63 @@ target_compile_definitions(lift-ir-gen-shim PRIVATE LIFT_IR_BUILD_TYPE="${CMAKE_
 target_compile_definitions(lift-ir-gen-shim PRIVATE _CRT_SECURE_NO_WARNINGS)
 add_test(NAME lift-ir-gen-shim COMMAND lift-ir-gen-shim)
 set_tests_properties(lift-ir-gen-shim PROPERTIES SKIP_RETURN_CODE 77)
+
+# =====================================================================================
+# M45-2 lifted fixture（P2b-0）：**生成物**的 `rep stosd` 之后，canonical 的 ECX/EDI/ESI
+# 是否来自 `st_done_` 合并块的重载，而不是调用前的旧值。
+#   · 合成 PE（`tools/make-rep-pe.mjs`）有两个 root：
+#       `0x401000` = `mov eax,0AAh ; mov ecx,8 ; mov edi,402000h ; rep stosd ; ret`
+#       （单 entry / 单 block / ret）；
+#       `0x401100` = `ret` —— **只为**让 `--proto-dabi` 的列表 >1 ⇒ 进入 P2b closure 模式。
+#     ⛔ 不要改回单 root：单 root 会走 P2a 检查，`rep string op` 被拒
+#     （`lift_gen.cpp:4283` 的 `proto_dabi_closure = size > 1`；`lift_gen_emit.cpp` 的 rep 拒绝）。
+#   · `lift-gen --proto-dabi 0x401000,0x401100` 生成 `@g_401000`（测试只调它）；
+#     clang 编成 .obj；测试体直接调它（不是 `lift_proto_rep_bulk`）。
+#   · 与 `proto_dabi` 的 M45-2（直接调 `lift_proto_rep_bulk`）互补：那条是 helper 级，这条是
+#     **生成体**级（`st_done_` 9 槽重载）。
+#   · 缺 clang / node 时链 `tests/ir/lift_rep_stub.cpp`，测试体自己 `LIFT_SKIP(77)`；
+#     `add_test` 在**最外层**（pure 档；不依赖游戏资产 / 安装树）。
+# ★ 本块必须在 `find_program(LIFT_IR_CLANG)` / `LIFT_IR_TARGET_FLAGS` **之后**，
+#   否则干净 configure 里 `LIFT_IR_CLANG` 未定义 ⇒ 退化成 stub/skip（2026-12-13 复审 B1）。
+# =====================================================================================
+find_program(NODE_EXECUTABLE node)
+set(LIFT_REP_DIR "${CMAKE_CURRENT_BINARY_DIR}/aot")
+set(LIFT_REP_PE "${LIFT_REP_DIR}/rep_stosd.exe")
+set(LIFT_REP_LL "${LIFT_REP_DIR}/rep_stosd.ll")
+set(LIFT_REP_OBJ "${LIFT_REP_DIR}/rep_stosd.obj")
+if(LIFT_IR_CLANG AND NODE_EXECUTABLE)
+    add_custom_command(OUTPUT "${LIFT_REP_PE}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${LIFT_REP_DIR}"
+        COMMAND ${NODE_EXECUTABLE} "${PROJECT_SOURCE_DIR}/../../tools/make-rep-pe.mjs" "${LIFT_REP_PE}"
+        DEPENDS "${PROJECT_SOURCE_DIR}/../../tools/make-rep-pe.mjs"
+        COMMENT "lift-proto-rep-lifted: synthetic PE (rep stosd root @ 0x401000)")
+    add_custom_command(OUTPUT "${LIFT_REP_LL}"
+        COMMAND $<TARGET_FILE:emulator-lift-gen>
+                --exe "${LIFT_REP_PE}"
+                --roots "${CMAKE_CURRENT_SOURCE_DIR}/tests/ir/roots_rep.txt"
+                --out "${LIFT_REP_LL}"
+                --no-close-calls --no-close-stores --no-close-data --no-close-jmptab
+                --proto-dabi 0x401000,0x401100
+                --gpr-ssa --gpr-ssa-join --tick-inline
+        DEPENDS emulator-lift-gen "${LIFT_REP_PE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/ir/roots_rep.txt"
+        COMMENT "lift-proto-rep-lifted: PE -> @g_401000 (--proto-dabi, P2b closure)")
+    add_custom_command(OUTPUT "${LIFT_REP_OBJ}"
+        COMMAND ${LIFT_IR_CLANG} -c -O2 ${LIFT_IR_TARGET_FLAGS} -Wno-override-module
+                -o "${LIFT_REP_OBJ}" "${LIFT_REP_LL}"
+        DEPENDS "${LIFT_REP_LL}"
+        COMMENT "lift-proto-rep-lifted: @g_401000 -> .obj (clang -c -O2)")
+    set(LIFT_REP_SRC "${LIFT_REP_OBJ}")
+    set(LIFT_REP_DEFINE LIFT_REP_LIFTED=1)
+else()
+    message(STATUS "lift-proto-rep-lifted: missing clang/node => link tests/ir/lift_rep_stub.cpp (test SKIPs 77)")
+    set(LIFT_REP_SRC "${CMAKE_CURRENT_SOURCE_DIR}/tests/ir/lift_rep_stub.cpp")
+    set(LIFT_REP_DEFINE "")
+endif()
+add_executable(lift-proto-rep-lifted tests/proto_rep_lifted.cpp ${LIFT_REP_SRC})
+target_link_libraries(lift-proto-rep-lifted PRIVATE amayui-runtime)
+target_compile_definitions(lift-proto-rep-lifted PRIVATE ${LIFT_REP_DEFINE})
+add_test(NAME proto-rep-lifted COMMAND lift-proto-rep-lifted)
+set_tests_properties(proto-rep-lifted PROPERTIES SKIP_RETURN_CODE 77)
 
 # =====================================================================================
 # guest 原子 RMW 的 **inline + C2 闸** 的纯 IR 断言（`lift-atomic-inline`）

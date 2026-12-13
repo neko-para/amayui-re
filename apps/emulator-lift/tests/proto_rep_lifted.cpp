@@ -4,8 +4,9 @@
 // 与 `tests/proto_dabi.cpp` 的 M45-2 的区别：那条**直接调 `lift_proto_rep_bulk`**（helper 级），
 // 证明不了生成的 `@g_<EA>` 体在 `rep` 之后回到合并块时重载的是**已更新**的 canonical。
 //
-// 夹具来源：`tools/make-rep-pe.mjs` 的合成 PE（单 entry / 单 block / ret），
-// `lift-gen --proto-dabi 0x401000` 生成 `@g_401000`，链接进本测试后直接调用。
+// 夹具来源：`tools/make-rep-pe.mjs` 的合成 PE（0x401000 单 entry / 单 block / ret；
+// 另一个 0x401100=ret 只为让 `--proto-dabi` 列表 >1、进入 P2b closure）。
+// `lift-gen --proto-dabi 0x401000,0x401100` 生成 `@g_401000`，链接进本测试后直接调用。
 //
 // 判据（红 = 生成体的 `st_done_` 重载错）：
 //   canonical ECX == 0；EDI == 0x402000 + 8*4；ESI == 0x403000（stos 不写 ESI）；
@@ -75,7 +76,10 @@ int main() {
     LIFT_CHECK_EQ_U32(h->state.r.r[0], 0x000000AAu);       // EAX = stosd 写的值
     LIFT_CHECK_EQ_U32(h->state.r.r[4], kStackTop);         // ret 弹掉返回地址
     LIFT_CHECK_EQ_U32(h->state.r.eip, kResumeEa);          // 返回调用者
-    LIFT_CHECK_MEM_U32(m.mem, kDst, 0x000000AAu);          // 目标内存真的写了
+    for (int i = 0; i < 8; ++i) {
+        LIFT_CHECK_MEM_U32(m.mem, kDst + 4u * static_cast<std::uint32_t>(i), 0x000000AAu);
+    }
+    LIFT_CHECK_MEM_U32(m.mem, kDst + 8u * 4u, 0u);  // 边界：第 9 个 dword 未写
 #else
     LIFT_SKIP("synthetic PE M45-2 fixture not generated (clang/node missing)");
 #endif

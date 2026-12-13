@@ -1,8 +1,9 @@
-// M45-2 lifted fixture · 合成 PE（`rep stosd` 单块 root）
+// M45-2 lifted fixture · 合成 PE（`rep stosd` root + 一个 ret root）
 // 函数 @ VA 0x401000（ImageBase 0x400000 + RVA 0x1000）：
 //   mov eax, 0AAh ; mov ecx, 8 ; mov edi, 402000h ; rep stosd ; ret
-// 目的：给 `emulator-lift-gen --proto-dabi 0x401000` 一个**单 entry / 单 block / ret 收尾**
-// 的根（`--proto-dabi` 只接受这种形状），让生成的 `@g_401000` 走 rep 快路径 + `st_done_` 重载。
+// 目的：给 `emulator-lift-gen --proto-dabi 0x401000,0x401100` 的 0x401000 一个**单 entry /
+// 单 block / ret 收尾**的根，让生成的 `@g_401000` 走 rep 快路径 + `st_done_` 重载；0x401100=ret
+// 只为让列表 >1、进入 P2b closure（单 root 会走 P2a 检查、`rep` 被拒）。
 // ⛔ 不是产品执行源；只由 CMake 的 `lift-proto-rep-lifted` 自定义命令生成。
 import { writeFileSync } from 'node:fs';
 
