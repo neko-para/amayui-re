@@ -109,7 +109,7 @@
 > clang 的 `%LiftEntry` ABI probe、`lift_abi.cpp` 的 helper 出口 / `guest_call.h` 的访问器面、
 > **v7：`@lift_rep_bulk` / `@lift_host_hook` / `@lift_instr_hook` 的 `cpu_` 写面与 `invalidateRegs()`
 > 位置（§11 的 v7 命令）**、**v8：P0 的 `--jmptab-audit` / `llvm-size` / S7 OFF-ON A/B / boot→TITLE
-> 指纹与 E1/E2 输入面缺口（§11 的 v8 命令；读数见 §7 的 P0 结果）**、
+> 指纹与 E1/E2（已关闭）（§11 的 v8 命令；读数见 §7 的 P0 结果）**、
 > **v9：P1 的 `-c -O2` 两 target 原型（byval / canonical / v0 / v0b 的 objdump 计数、`@lift_enter`
 > 2×268、`@lift_rep_bulk` 窄同步、`@lift_shim_post` 展开、`%LiftEntry` sret、`X86` 第二层
 > `offsetof`；§11 的 v9 命令；读数见 §3.6 / §3.7 / §3.8 / §7 的 P1 结果）**、
@@ -1086,6 +1086,22 @@ host-boundary helper**——今天 **1,783 条**非 `@llvm.*` declare（**unique
 “⊆ helper 表”恒真、证明不了任何事）。**新增 helper 必须同批进这两张表**（R28）。
 ⚠ 若将来生成器把“本 `.ll` 用到的 helper 集合”写进注释头，可直接与上表做集合比对；**本设计不以
 新增生成器输出为 gate**（v8 的审计只要求 `rg` 能枚举）。
+
+**v16 / P2b 新增 16 个 D-ABI 符号（R28 同批登记，2026-12-13）**：P2b-6 的 `lift_abi.cpp` 新增
+`lift_proto_callback_is_entry / _not_entry / _pump_enter / _after_call / _done / _cont_ok / _cont_fallback /
+_sentinel / _is_cont / _host_ea / _cont_resume / lift_proto_fault_commit / lift_proto_clock_ms_direct /
+lift_proto_peek_direct / lift_proto_host_hook / lift_proto_instr_hook`（16 个）。按上面三句话落类：
+
+| 类 | 符号 | 同步 | 依据 |
+|---|---|---|---|
+| **P：2×40 B（P2b 原型；v15 目标 268 B）** | `lift_proto_clock_ms_direct` · `lift_proto_peek_direct` · `lift_proto_host_hook` | canonical → cpu_ + cpu_ → canonical，**每向 40 B 活镜像** | 谓词 P 的三个 fast path；P2b 原型只同步 live-out 40 B，⛔ 不是 v14 §3.8 的 268 B |
+| **只读 / 0 B** | `lift_proto_instr_hook` · `lift_proto_fault_commit` | 无 / 只写 canonical | instr hook 只读 guest GPR；fault commit 是精确 fault 冷块，只提交本站状态 |
+| **泵边界（0 B，不执行 guest）** | 上述 11 个 `lift_proto_callback_* / _sentinel / _is_cont / _host_ea / _cont_resume` | 无 | 回调泵只读 canonical + 写宿主计数器 / 派发；`_pump_enter` / `_after_call` 是泵的步进边界 |
+
+**`host_bytes` 的 P2b 原型偏离（M3）**：v14 §3.8 的单位是**同步次数 × 268 B**；P2b-6 的原型是
+**每向 40 B 活镜像**（`run_app.cpp:2394` 的 `host-bytes=80 host-in=0 host-out=2` = 2×40 B out）。
+⇒ 这是**显式 ABI 偏离（P2b 原型）**，v15 目标仍是 268 B；在 v15 之前 ⛔ 不要用 v14 §8.3 的 268 B
+口径读 P2b 的 `host_bytes`。（v16 / M3）
 
 - **`@lift_rep_bulk` 为什么漏不得（B18 的硬证据，静态可复现）**：快路径的写回**全靠 helper 已写进
   `HostCtx.cpu`**——合并点 `st_done_` 的第一条动作是 `invalidateRegs()`（`lift_gen_emit.cpp:6079-6080`），
@@ -2372,7 +2388,7 @@ ret i32 %u
 
 | 阶段 | 内容 | 判据 | 依赖 |
 |---|---|---|---|
-| **P0** | **函数边界恢复（至少含跳表 owner）+ 跳表 devirt**：**70 张表 / 714 项 / 636 distinct**（P0 实测；旧的 56 / 601 / 598 是 `05 §5.2` 口径）降成 owner 分量内 `switch` / 比较链；99 个 IDA 起点、898 无证据、4,570/61 分类入账 | devirt 64 site / 569 case / 568 merged；剩余 6 张跳过表 / 90 fallback + 55 无 site block 的项仍走 `@lift_dyn`（语义同今天、不 miss）；E1/E2 路由**待验**（**语义门未关闭**：真 run 未做，见下方 P0 结果）；语义指纹不变（boot→TITLE） | — |
+| **P0** | **函数边界恢复（至少含跳表 owner）+ 跳表 devirt**：**70 张表 / 714 项 / 636 distinct**（P0 实测；旧的 56 / 601 / 598 是 `05 §5.2` 口径）降成 owner 分量内 `switch` / 比较链；99 个 IDA 起点、898 无证据、4,570/61 分类入账 | devirt 64 site / 569 case / 568 merged；剩余 6 张跳过表 / 90 fallback + 55 无 site block 的项仍走 `@lift_dyn`（语义同今天、不 miss）；E1/E2 路由**已验**（E1 手动 + E2 自动 `cc0a4919`；见下方 P0 结果）；语义指纹不变（boot→TITLE） | — |
 | **P1** | **ABI v0 原型 + 布局锁 + 搬运测量**：`%GuestState` 272 B 的 C 镜像两目标 `_Static_assert` + 对 `X86` 的 `offsetof` 断言（含 `shim@272` / `sizeof(X86)`）；3–5 个函数用 `%GuestRetFull`（280 B）；`%host` 非空；x87/seg 走类型化 GEP / helper；`%cpu` GEP 在原型 IR 为 0；v0（280 B）vs v0b（8 B）的 objdump 读数；**`%LiftEntry` 的 sret probe**（Win64 隐藏指针 / ARM64 x0/x1）；**`@lift_enter` 2×268 / `@lift_rep_bulk` 窄同步 / `@lift_shim_post` 展开** | 布局 probe 绿（两层 + 负对照；两 target 逐项相同）；原型 `-c/-S` 两 target 通过（**未构建产品 / 未跑游戏**，指纹留 P2b）；**v0 否决 / v0b 确认**（byval 50.0× / v0 58.8× / v0b 7.4× / 完整账 14.7×；1.5× 结构性不可达）；sret 读数；`@lift_enter` 1,072 B/dispatch；`@lift_shim_post` 243 指令 / 71 控制转移（code-size 风险，形状写死） | P0 |
 | **P2a** | **单 `define` D-ABI scaffold（已完成并提交 `1b73d62d`；见下方 P2a 结果）**：旧 ABI wrapper **保签名**（派发表 / `lift_dyn` 零改动），wrapper 内 `cpu→canonical` / `canonical→cpu`（2 次单向 268 B）+ `%GuestRet @g_<EA>` + 最小 `@lookup_entry` / `@lift_enter`；**只切一个 1 block / 1 entry / 0 guest call / 0 shim / 0 stop 的 root**；`--proto-dabi <EA>` / `LIFT_AOT_PROTO_DABI` 缺省 **OFF**；生成期硬检查的**实际范围** = **多 entry（≠ root）/ intrinsic root / 多 block / 非 `ret` 收尾 / 发完后多出 exit-halt ⇒ `fail()`**；**guest call / shim / host hook / SSE / `fs:`·`gs:` / x87 不在扫描里**（它们引用 `%cpu` ⇒ **clang 兜底 / 构建红**，⛔ 不是点名 `fail()`；v12 / B） | 默认 OFF 的 8 份 `.ll` 与 P0 full **8/8 字节相同**；ON **只改 part00**；boot 240 / SAVE10 指纹；**≈77.4k / ≈171.1k dispatch**（记录，不是可复跑 gate）；**1,072 B × dispatch**；`__text +112 B`；**只测 BAIL**（`ret_ea=0`，token 命中分支不可达）；⛔ 不是最终 ABI | P1 |
 | **P2b** | **v1 live-out + 全量 host call/ret**：specialized body + generic thunk；**直接 call/return 走 specialized**（`%st` ABI = 0），表项 / 间接 / host 边界 / U-D 桥 / **BAIL** 走 v0b thunk；**删 callee 侧 `structuredRoot`**（1,446 个非结构化函数走 `%GuestRet` + BAIL/回退）；`@lift_shim_post` 五分类（cold + noinline + 真循环）；`_reg` / `_clock` 的 fallback = `return regv`；helper 的 canonical 按方向 268 B 同步（谓词 P 的 5 个；`@lift_instr_hook` 只读 ⇒ 0 B）；回调桥 `@callback_pump` + 桩页发号哨兵 + 入口 `%next` 校验；feeder / winmm 各自 `HostCtx` + thread-local；`GuestFaultSite` + 精确 fault 冷块；`@seh_pump` 先接 U-hook 的 host 边界；M23 的边界扫描；**typed GEP**；`ret_ea` 的**正常返回 / BAIL / SEH** 三支；**P2a 开关处置（v13 / m1：先补 M1 的 20 行 `Op::Call` 扫描再删，或保留 default-OFF；⛔ 两种半截状态）**。**M44（含 MA1 的第 0 步）/ M45 / MA2 / MA3 必须先修完**（见下方“P2b 的前置”） | `host_call` / `host_ret` 计数出现；**直接 call/return 的热路径 `%st` = 0**；**`structuredRoot` 不再是 callee 判据**；`host_bytes` = **正常 dispatch 0 次 + 宿主边界“同步次数 × 268 B”（按 in/out 分报）**；`ret_ea` 三支各至少一次动态命中；`lift_dyn_miss=0`；EnumSystemLocalesA / WndProc / 音频 fill 不回归；**fault 报告的 EA 恒精确；寄存器两档**（`@guest_exception` / `@guest_exit_u` = 精确；`@guest_fault` 内存 fault = 最近一次提交 + side table，§4.6）；**helper 同步单测 4 组**（§3.7 的 v9 期望）；`callback_pump` 路由 + **入口不匹配 ⇒ ⑤ 回退一次**（miss 才响停；`callback_not_entry` 出现）；`@lift_shim_post` **≤100 指令**；`shim_bytes`（按来源）+ `host_bytes`；**生成物形状夹具**（具名用例：`@g_*` 两形 / 直接 call 站点无 `%st` 访问 / thunk 入口首访 load / `switch %kind` 2 case）；语义指纹不变 | P2a |
@@ -2396,18 +2412,18 @@ ret i32 %u
 | `__text` | 15,138,358 → **15,311,414 B** = **+173,056 B / +1.1432%** | 【推断】主要是 99 个新函数的 prologue + 入口 switch（99 × ~1.7 KB ≈ 168 KB）；【未证实】未做 OFF 全量 A/B 来分离“99 根 vs devirt” |
 | boot→TITLE 指纹 | exit 0 / stop `00498AE4` max-frames / frames 240 / table misses 0 / arena 同 | 设计 §8.1 的五个门字段逐位相同；`lookups` / `insns` 有抖动，**不作判据** |
 | recovery prior EAX | before `1 -> 0`；after ×2 + 复审复跑 `0 -> 0` | **不在 §8.1 的五个门字段里**；`host_hook.cpp:44-50` 无条件把 EAX 写 0（prior 只是读数）；原因未定（疑似 appdata / first-hit 时序），⛔ 不进判据 |
-| E1 / E2 | **未跑（open gap）** | 见下 |
+| E1 / E2 | **已关闭（2026-12-13）**：E1 手动 + E2 自动 `cc0a4919` | 见下 |
 
 - **2 个 S7 降级**：`0x47CFC0`（`define @lift_cc_47CFC0` 的 devirt switch **4** case）· `0x4C78F4`（**22** case），
   reason = **动态返回**（`ret` 的 esp 偏移不可知 / 非 0，`DynamicReturn`），**不是** `ret_cleanup` 的 `multi`。
   降级方向是**保守 / 安全**（`ret i32` 回 trampoline，语义等价）；代价 = 这 2 个 owner 不再走宿主 ret。
   ⛔ 不能用“宿主 ret 总量 +89 ⇒ 没有降级”推断（净升掩盖了 −2）。
-- **E1 / E2 是 open gap，P0 语义门未关闭**：`tools/emu-ctl.mjs` 的 `key` 仍未实现（传了回“未实现”+ exit 2）
-  ⇒ E1 的 `WM_KEYDOWN=0x100` 发不出去；`TITLE.ts` 只有 GameStart / Load / Quit，四个 scene 都没有 OPTION 坐标
-  ⇒ E2 点不出去；`--input-script` 已于 2026-11-16 退役。本轮只到“机制不回归”（静态 switch/case/owner 定点 +
-  `lift-jmptab-dispatch` P-1..P-4 + boot→TITLE 指纹），**boot 指纹没有发 `WM_KEYDOWN`、没有点 OPTION
-  ⇒ 不是 E1/E2 的直接证据**。最小后续：① 给 `emu-ctl` 加 `key <vk> [down|up]`；② 给 `TITLE.ts` 补 OPTION 的
-  **取证坐标**（沿用 `docs/03-emulator/scripts/<NAME>.md` 的“未取证不编”纪律）；然后各跑一次 E1 / E2 指纹。
+- **E1 / E2 已关闭（2026-12-13）**：**E1 手动**——用户在 `out-user` 的 TITLE 按键无问题（`jpt_4B9338` 的
+  `switch` / `0x4B9367` 被走到）；**E2 自动**——`scenario-title-option.ts`（`cc0a4919`）点 `TITLE` 的
+  `option:{x:807,y:621}`（第 3 矩形）→ `CONFIG.BIN` → `CONFIG1.BIN`；`0x41B92D` 在 `lift_cc_41B640` 的
+  `switch`（`i32 4307245 → bb_41B92D`），`lift_cc_41B92D` 已不存在；动态以 `CONFIG1` 初绘
+  `draw-string` type14（`sub_41B640` case14）证明 `bb_41B92D` 被执行；负对照 (640,400) ⇒ gate timeout + exit 5。
+  `emu-ctl key` 仍未实现（E1 手动）；`--input-script` 仍退役；⛔ 但这不再是 P0 的 open gap。
 - **`lift-aot-ir-verify` 在本机 Skipped**（PATH 无 `opt`，exit 77）⇒ `opt` 级 IR verify 未做；clang
   `-c -O2 -flto` 8/8 通过不等于 `opt -verify`。**不是 P0 引入的**，登记为环境缺口。
 
@@ -2598,7 +2614,7 @@ host call/ret 已覆盖全部函数；顺序不变）。
 
 | 阶段 | 语义门 | 静态门 | 动态门 |
 |---|---|---|---|
-| P0 | E1/E2 route 指纹（**未跑 / open gap**，见 §7 P0 结果） | **70 表 / 714 项 / 636 distinct**；devirt 64 site / 569 case / 568 merged；剩余 6 张跳过表 / 90 fallback + 55 无 site block 的项仍走 `@lift_dyn`（不 miss，EA 仍在入口集） | `lift_dyn_miss=0`；⚠ E1/E2 的 `key` / OPTION 输入面未就绪 ⇒ **语义门未关闭**（不是绿） |
+| P0 | E1/E2 route 指纹（**已关闭 2026-12-13**：E1 手动 + E2 自动 `cc0a4919`） | **70 表 / 714 项 / 636 distinct**；devirt 64 site / 569 case / 568 merged；剩余 6 张跳过表 / 90 fallback + 55 无 site block 的项仍走 `@lift_dyn`（不 miss，EA 仍在入口集） | `lift_dyn_miss=0`；E1 手动 TITLE 按键 + E2 `scenario-title-option.ts`（807,621）⇒ **语义门已关闭** |
 | P1 | 原型 route 指纹（**P1 未跑真游戏，指纹留 P2a**） | 布局 probe（272/8，两目标**逐项相同** + 两条负对照 + 对 `X86` 的 offsetof（`shim@272` / `sizeof(X86)=1784+skew`））；**v0 否决 / v0b 确认**（50.0× / 58.8× / 7.4× / 14.7×；1.5× 不可达）；`@lift_enter` 1,072 B/dispatch；`@lift_rep_bulk` 20/12 ≠ 24；`@lift_shim_post` 243 指令（形状写死）；`%cpu`=0（原型） | —（P1 只读，无动态门） |
 | **P2a** | boot 240 + SAVE10 指纹（**已跑；已提交 `1b73d62d`**） | 默认 OFF 的 8 份 `.ll` 与 P0 full **8/8 字节相同**；ON **只改 part00**；wrapper **176 B（map；有效 164 B）**；`__text +112 B`（OFF↔ON）；`switch i32 %kind` 恰好 2 case（最小骨架）；⛔ 这些是**一次性人工读数**，按 AGENTS §18 不进常驻门禁（`p2a-review §1.5`） | **≈77.4k / ≈171.1k dispatch**（多轮 77,388–77,430 / 171,047–171,074；**记录，不是可复跑 gate**）；**1,072 B × dispatch**（82.99 / 183.38 MB）；`ret_ea=0` **只测 BAIL**；⛔ 不是 P2b 的 gate |
 | **P2b** | boot + SAVE 指纹（**M44（含 MA1 的第 0 步）/ M45 / MA2 / MA3 必须先修完；P2a 开关先处置（先补 M1 扫描再删 / 保留 default-OFF）、cache 的值先查**） | `@lift_dyn` / `lookup_entry` / `@lift_stop_d` / `@seh_pump` / `@callback_pump` / `@shim_stub` / `@in_stub_page` 签名齐；`1664/616/1696`=0；**`structuredRoot` 不再是 callee 判据（1,446 个非结构化函数走 `%GuestRet` + BAIL/回退）**；shim 五分类的 ③/④ 各至少一条；helper 的 canonical 同步单测 4 组按 §3.7 的 **v9** 期望；**同步表完备性按 §8.2 的 v9 行（含第 0 步过滤）**；**④ 只判 active、泵入口校验 `%next` 不匹配 ⇒ ⑤ 降级**（M39 + M42）；`@lift_shim_post` 指令行数 ≤100；**v1 的 specialized / thunk 两形**；**typed GEP**；**生成物形状夹具**（具名用例：`@g_*` 两形 / 直接 call 站点无 `%st` 访问 / thunk 入口首访 load / `switch %kind` 2 case） | `host_call`/`host_ret`/**`host_bytes` = 正常 dispatch 0 次 + 宿主边界“同步次数 × 268 B”（按 in/out）**/`host_full_copy`/`lift_dyn_miss`/`shim_miss`/`fault_state_store`/`shim_bytes`（按来源）/`callback_pump`/`shim_continue`；**`ret_ea` 的正常返回 / BAIL / SEH 三支各至少一次动态命中**；**`fault_state_store` 只来自 `@guest_exception` / `@guest_exit_u`**（M41） |
@@ -2642,7 +2658,7 @@ host call/ret 已覆盖全部函数；顺序不变）。
 | **R28** | **新增 helper 又漏进同步表**（v7 / B18 的复发面；v8 / M44 收成谓词 P） | 类本身（“满足谓词 P ⇒ 必须双向同步”）已经写死，且 §8.2 有“同步表完备性”行；但**表是文本**，漏项不会自己红 | 每次新增 / 修改 `extern "C"` helper（§3.7 的表头规则与完备性账）；P2b / P6 各审计一次 | **静默错值**：回 resume 块 / `st_done_` 合并块重载到调用前的 EAX/ESP/ECX/EDI（`movs` 的 ESI）；症状是 `timeGetTime` 返回值错、`rep` 寄存器面回退、recovery 失效 —— 都不报错 |
 | **R29** | **P0 的 `__text` 固定成本**（P0 报告 §3.6） | 15,138,358 → 15,311,414 B = **+173,056 B / +1.1432%**；【推断】主要是 99 个新函数的 prologue + 入口 switch（99 × ~1.7 KB ≈ 168 KB），devirt 不复制 case 代码 | P0 已量；要分离“99 根 vs devirt”需下一轮做 `LIFT_AOT_DEVIRT_JMPTAB=OFF` 全量 A/B（OFF 仍是 gen99，见 R32） | 只是体积 / I-cache 风险，不是正确性；若后续函数边界恢复继续加根，`__text` 会继续涨 |
 | **R30** | **P0 的 2 个 S7 owner 降级**（P0 报告 §3.7） | `0x47CFC0`（4 case）/ `0x4C78F4`（22 case），reason = `DynamicReturn`；降级方向保守（`ret i32` 回 trampoline，语义等价），89 个 unit root 升级（净 +89 掩盖 −2） | P0 已用同闭包 OFF/ON A/B 复现；不改代码 | 这 2 个 owner 不再走宿主 ret；⛔ 不要用“宿主 ret 总量 +89 ⇒ 没有降级”推断 |
-| **R31** | **P0 的 E1/E2 语义门未关闭**（verification gap，不是代码 blocker） | 无 `emu-ctl key`、TITLE 无 OPTION 取证坐标、`--input-script` 退役 ⇒ E1 的 `WM_KEYDOWN` / E2 的 OPTION 真 run 驱动不了；boot→TITLE 指纹不是 E1/E2 的直接证据 | 输入面就绪后各跑一次；⛔ 不伪造 route | 把 P0 语义门写成“已绿”= 报告缺陷；P0 代码可接受，但门是 open |
+| **R31** | **P0 的 E1/E2 语义门（已关闭 2026-12-13）** | E1 手动 TITLE 按键无问题（`0x4B9367` 被走到）；E2 自动 `scenario-title-option.ts`（`cc0a4919`，807,621 → `CONFIG.BIN` → `CONFIG1.BIN`，`0x41B92D`/`bb_41B92D`） | 已各跑一次 | `emu-ctl key` 仍未实现，但手动 E1 + 自动 E2 已足够关闭 P0 语义门 |
 | **R32** | **把 `--devirt-jmptab=OFF` 当成“改前形状”**（P0 / m3） | OFF 只去掉这一条 flag；`closure.txt` 的 +99 `ida-fn-start` 是**无条件输入** ⇒ OFF = gen99（11,078 define），不是改前的 10,979；要回 gen-base 必须同时回退 closure 的 99 行 | 任何 OFF/ON A/B 先报 `define` 数；`--jmptab-audit` 的 roots 仍是 3,376 | A/B 基线错 ⇒ 把 99 根的成本算到 devirt 头上；⛔ 不要用 OFF 当“改动前” |
 | **R33** | **`@lift_enter` 的 1,072 B/dispatch 固定税**（P1-2；v11：P2a 已实测、v1 规避） | **P2a 实测**：每次 host dispatch 2 次单向 268 B 拷贝 + 2 次 `memcpy`（真实 LTO 构建物，1,072 B/dispatch）；**v1（P2b）把它降到正常 dispatch 0 次 + 宿主边界的同步次数 × 268 B**（#66 / m3）；用户裁决 #5 的快路径不依赖它 | P2a 已量；P2b（`host_bytes` / `host_full_copy` / objdump 的三个读数）；若真边界字节超预算，先消 `memcpy` call（`__builtin_memcpy_inline`） | 只是成本，不是正确性；P2a 的墙钟 −0.88% **不可分辨**，⛔ 不当收益；若 P2b 的 `host_bytes` 把边界成本推到不可接受，必须显式报读数再改形状（⛔ 不静默去掉同步） |
 | **R34** | **`@lift_shim_post` 的 `-O2` 展开 = code-size**（P1-3） | 243 指令 / 71 控制转移 / ≈1 KB，每个 shim 站点返回后调用（2,258 个）；形状写死 cold/noinline + 真循环 + gate ≤100 指令 | **P2b**（`llvm-objdump` 的指令行数；与 `__text` 一起报） | `__text` 继续涨、I-cache 压力；若 gate 超 100 ⇒ 先查 unroll 元数据 / `cold` / `noinline`，再改 switch 形状 |
@@ -2875,11 +2891,11 @@ out/emulator-lift-gen.exe --exe ../../corpus/assets/age/AGE.EXE__dumped.sectfix.
 # 4) P0 的 __text
 llvm-size out/amayui-core.dll
 #   读数（2026-12-13）：15,311,414 B；基线 15,138,358 B ⇒ +173,056 B / +1.1432%
-# 5) E1/E2 的输入面缺口（P0 语义门未关闭）
-Select-String -Path tools/emu-ctl.mjs -Pattern "key'|key "
-#   读数：key 仍是 M1 未实现（传了回“未实现”+ exit 2）⇒ WM_KEYDOWN=0x100 发不出去
-Select-String -Path apps/emulator-lift/scripts/plugins/lib/engine/scene/TITLE.ts -Pattern 'OPTION|gameStart|load|quit'
-#   读数：只有 GameStart / Load / Quit，没有 OPTION 坐标 ⇒ E2 点不出去；--input-script 已退役
+# 5) E1/E2 已关闭（2026-12-13：E1 手动 + E2 自动 cc0a4919）
+# E1：用户在 out-user 的 TITLE 按键无问题（jpt_4B9338 / 0x4B9367 被走到）
+# E2：out\amayui-cli.exe ... --plugin scripts\plugins\routes\scenario-title-option.ts
+#   读数：807,621 → CONFIG.BIN → CONFIG1.BIN；0x41B92D / bb_41B92D；负对照 (640,400) gate timeout + exit 5
+#   emu-ctl key 仍未实现（E1 手动）；--input-script 仍退役
 
 # ── 既有工具（v2 保留）
 node apps/emulator-lift/tools/analysis/ir_census.mjs
@@ -2973,9 +2989,9 @@ llvm-objdump -d --no-show-raw-insn apps/emulator-lift/out/amayui-core.dll
     `@u_*` / `@seh_pump` 等，恒真）。**M44 必须在 P2b 的 gate / 单测落地前修完；P1 / P2a 不阻塞。**
 21. **【未证实】（v7 / M42 / B18）**：`callback_not_entry` 的真实命中频率（P2b）；`@lift_rep_bulk` 的
     2×268 B 在 boot / 加载路径上的实际次数与字节（**P2b** 的 `shim_bytes`）；两者都不阻塞 v9 契约。
-22. **P0（2026-12-13 的 open gap）**：E1/E2 真 run 未做——`emu-ctl` 的 `key` 未实现、TITLE 无 OPTION 取证坐标、
-    `--input-script` 退役；boot→TITLE 指纹**不是** E1/E2 的直接证据。**P0 语义门未关闭**（verification gap，
-    不是代码 blocker）。最小后续：加 `key <vk> [down|up]`、补 TITLE 的 OPTION 取证坐标，然后各跑一次指纹。
+22. **P0 的 E1/E2（已关闭 2026-12-13）**：E1 由用户在 `out-user` 的 TITLE 手动按键验证（`0x4B9367` 被走到）；
+    E2 由 `scenario-title-option.ts`（`cc0a4919`，807,621）自动验证（`CONFIG.BIN` → `CONFIG1.BIN`，
+    `0x41B92D`/`bb_41B92D`）。`emu-ctl key` 仍未实现（E1 手动）；闭环已足够关闭 P0 语义门。
 23. **P0（成本 / 归因）**：`__text` 15,138,358 → 15,311,414 B（+173,056 / +1.1432%）；【推断】主要是
     99 个新函数的 prologue + 入口 switch（≈168 KB）；【未证实】未做 `LIFT_AOT_DEVIRT_JMPTAB=OFF` 全量 A/B
     来分离“99 根 vs devirt”。⚠ OFF 仍是 gen99（+99 闭包根无条件生效），**不能**当 gen-base；要分离必须
