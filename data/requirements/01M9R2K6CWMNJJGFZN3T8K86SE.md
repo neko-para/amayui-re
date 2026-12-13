@@ -2,8 +2,9 @@
 
 - id: REQ-01M9R2K6CWMNJJGFZN3T8K86SE
 - type: req
-- status: open
+- status: done
 - parent: REQ-01M9R2K0TRR800XA2K0HMDYM10
+- done_reason: S2 达成：(1) cleanup 收敛成一份 —— ShimCallDef::cleanup 唯一计算点 = prepareLocked，invokePrepared 由它反推 stdcall_bytes，%ShimOut 薄壳的 esp 断言只读 ShimOutcome::cleanup（want = sp + oc.cleanup）；take_control 的 Normal cleanup=0 ⇒ S1 复审待核 3 从构造上消掉。(2) wsprintfA 的 lpOut 逐字节对照：28 根（r-g26-plus-434FA0-FB2.txt）两趟 boot-240 的 dump records=3077 bytes=95565 sha256=F281D60A… 完全相同、compared=3077 diff=0，其中 ret=0x434FB2 x3063 正是被迁热站点；清单禁用那趟 shim-shell=0、shim-post=6709=3292+3417。(3) esp：Varargs cleanup=4 ⇒ want=sp+4，28 根 3417 次 / 26 根 354 次 esp-bad=0。读数：28 根 specialized=26/2、26 根 24/2，指纹不变；OFF 12/12（父级复跑 off-sha.ps1 亦 12/12）；具名用例 4/4。提交 24aa68e2。待核：ShimCallDef 48→56B 拷贝成本未量。
 
 ## 做什么
 
