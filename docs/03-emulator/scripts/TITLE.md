@@ -60,6 +60,46 @@ printf 'await position TITLE 0x0460 0x0520\nclick 1070 480 left\n' > /tmp/pos-cb
   `69=[126,192,1E5,21F,22A]` + 行 100 的 `i12e`，若读作"5 个 156×156 的矩形，左上角 = (5[i],69[i])"，
   则上面三个坐标分别落在第 0 / 1 / 4 个矩形（**3/3 相合**）。这只是自洽，**i12e 的操作数语义未取证**。
 
+### 5 个命中矩形 ↔ 菜单语义（下标 3 = **OPTION / Config**，2026-12-13 跑通）
+
+框表 = 5 份 `[0, 0x9C, 0, 0x9C]`（**0x9C = 156**，闭区间）；横基准 `5=[44E,3E0,365,2D9,453]`、
+纵基准 `69=[126,192,1E5,21F,22A]`；补偿四元组（`local 1`）未写 ⇒ 0。`i12e` 的 8 操作数语义见
+`data/spec/chapters/60-ops-input.md` §命中查找。中心 = 左上角 + 78,+78（1280×720 参考系）：
+
+| 0 基下标 | 左上角 | 中心 | 点它 ⇒ `call-script`（ALF 条目 = 文件名，机械读） | 证据 |
+|---|---|---|---|---|
+| 0 | 1102,294 | 1180,372 | `0x526b` = **GAMESTART.BIN** | 旧配方读数 `1186,373` |
+| 1 | 992,402 | 1070,480 | `0x33` = **SAVE.BIN**（LoadData） | 旧配方读数 `1070,480` |
+| 2 | 869,485 | 947,563 | `0x526c` = **ROOM.BIN** | `scene/INFO.ts` 的 `TITLE_ROOM` + `routes/scenario-title-room-info.ts` |
+| **3** | **729,543** | **807,621** | **`0x34` = CONFIG.BIN（OPTION / 設定）** | **2026-12-13 run**（下表复现命令） |
+| 4 | 1107,554 | 1185,632 | `0x37` = **QUIT.BIN** | 旧配方读数 `1180,640` + `routes/quit-at-title.ts` |
+
+- **下标 3 = OPTION**：`menu-dispatch` 下标 3 → `label_000014f0` → `call-script 34`；ALF 条目
+  `0x34` = `CONFIG.BIN`（`node -e "import('file:///…/packages/age-format/src/alf.mts').then(m=>console.log(m.readAlf('dist/install/SYS4INI.BIN').entries[0x34]?.filename))"` ⇒ `CONFIG.BIN`）。
+  `CONFIG.BIN` 自己的标签循环第一支是 `call-script 0x51cc` = `CONFIG1.BIN`（默认 tab 0）⇒ 设定页；
+  `CONFIG1.BIN` 的初绘里 `draw-string`（`0x204`）有 `(local-string-ptr …)` 操作数（**type 14**）
+  ⇒ 走文本读原语 `sub_41B640` 的 case 14（EA `0x41B92D`，见 `defects.md#BUG-24`）。
+- **下标 4 = QUIT**：`label_0000153c` 先 `call-script 37`（`0x37` = `QUIT.BIN`）；同段后面造
+  「デバッグメニュー」串的代码在它之后 ⇒ 与"下标 4 = Quit"**不矛盾**（下面待核 2 降级为
+  "`0x153c` 后半段是否可达"的待核）。
+- ⚠ `scene/TITLE.ts` 的 `TITLE_ROOM` 在 `scene/INFO.ts`（TITLE 的 ROOM 入口），
+  **OPTION 在 `scene/TITLE.ts` 的 `TITLE_BUTTONS.option`**；⛔ 两个矩形不是同一个（下标 2 vs 3）。
+
+**复现（TITLE → OPTION → CONFIG.BIN → CONFIG1.BIN 输入环；2026-12-13 / win32 / `out/` RelWithDebInfo）**
+
+```powershell
+cd apps/emulator-lift
+.\out\amayui-cli.exe --game-dir ..\..\links\install --appdata ..\..\.tmp\e2-option\appdata `
+  --present headless --skip-logo --audio off --time-limit 180 --log-level info `
+  --plugin scenario-title-option
+# 判据（stderr）：driver: TITLE.BIN reached → driver: click TITLE OPTION @ (807,621)
+#   → driver: CONFIG.BIN reached（pos=60）→ driver: CONFIG1.BIN reached（pos=60）
+#   → driver: CONFIG1.BIN input loop reached（get-input-type；pos=936）
+# 判据（stdout）：stop : plugin-exit @ eip=00498AE4（正常结局）；table misses=0；⛔ 无 decode-error
+# 负对照（点 TITLE 空点 (640,400)）：driver: gate timeout (driver:config) + exit code 5（宿主 exit 2）
+#   ⇒ CONFIG 门不是恒真；(807,621) 是"点中下标 3"的那一下。
+# ★ 加 --age-profile <csv> 可读 `total-opcode … CONFIG1.BIN,20940,516,<count>`（516 = draw-string）。
+
 ## 待核
 
 1. ~~**回调体的执行频次**~~ ⇒ **已由采样回答（2026-11-16）**：
@@ -76,10 +116,13 @@ printf 'await position TITLE 0x0460 0x0520\nclick 1070 480 left\n' > /tmp/pos-cb
      **8/8 命中且点击被消费**（`GAMESTART.md` ① 的读数链就是从这里起步的）。
    - ⚠ 由此得到的通用口径：**判"区间能不能当门"只能跑 `--input-plan`，⛔ 不能用采样命中率否门**
      （反方向的反例在 `SN0000.md`：粗区间采样 59/95、却点不动）。
-2. **5 个命中区 ↔ 菜单语义**：第 0/1/4 个矩形 ↔ はじめから / LoadData / Quit 是坐标相合推出来的；
-   而 `menu-bind` 的 5 个 handler（行 308–314 绑 `0x1184`/`0x1240`/`0x12C8`/`0x14F0`/`0x153C`）里，
-   `0x153C`（行 383–450）在造「デバッグメニュー」串 —— 与"第 4 个矩形 = Quit"**互相矛盾**，
-   要么矩形顺序 ≠ 菜单 id 顺序，要么 `1180,640` 的意图不是 Quit ⇒ 需一次 `sample` + 截图判据。
+2. **5 个命中区 ↔ 菜单语义**（2026-12-13 更新）：下标 0/1/2/3/4 分别对应
+   `call-script` 的 `0x526b`/`0x33`/`0x526c`/`0x34`/`0x37` = `GAMESTART`/`SAVE`/`ROOM`/`CONFIG`/`QUIT`
+   （ALF 条目机械读；0/1/2/4 有旧读数，3 = 上表的 run）。⇒ 旧说法"与 `0x153C` 造「デバッグメニュー」串
+   互相矛盾"**降级**：`label_0000153c` 的第一句是 `call-script 37` = **`QUIT.BIN`**（退出路径，
+   `routes/quit-at-title.ts` 的判据 = guest 自己的 `ExitProcess`），造串代码在它之后。
+   **待核（收窄）**：`0x153c` 后半段（造串 + `call-script 38` = `BUNKI.BIN` + `menu-dispatch global f8c52`）
+   在真机上是否可达 —— QUIT 若真的退出则**不可达**，但这需要 `0x37` 的退出语义读数（本文件未取）。
 3. **换屏后门何时变红**：离开 TITLE 后 `script` 身份切换的确切时刻没取过证（配方今天靠 `wait` 跨过去）。
 4. **`script_sha`**：`REQ-01M7HTXBADJC7R5CHKRJ1MMADG` 判据 4 要求位置谓词带脚本字节哈希
    （汉化 `insert-after` 会移偏移），而 `await position` 今天**没有**这个参数 ⇒ 属另一单，本文不假设它存在。

@@ -490,6 +490,7 @@ constexpr const char* kPluginTs[] = {
     "plugins/routes/scenario-save17-alchemy.ts",
     "plugins/routes/scenario-save19-map-unit-query.ts",
     "plugins/routes/scenario-title-room-info.ts",
+    "plugins/routes/scenario-title-option.ts",
 };
 
 void caseTsPluginsCompile() {
@@ -512,7 +513,7 @@ void caseTsPluginsCompile() {
             ++compiled;
         }
     }
-    LIFT_CHECK_EQ_I64(compiled, 58);
+    LIFT_CHECK_EQ_I64(compiled, 59);
 }
 
 // ---------------------------------------------------------------------------------------
