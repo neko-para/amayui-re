@@ -2040,7 +2040,8 @@ public:
            std::vector<GenUnsupported>* unsupported, const GenIrTarget& ir_target,
            const std::map<std::uint32_t, std::uint8_t>* gpr_live, GprLiveStats* gpr_stats,
            GprSsaStats* ssa_stats, const GprJoinFlow* join_flow, GprJoinStats* join_stats,
-           bool old_body = false, std::string fn_name = "", bool emit_support = true)
+           bool old_body = false, std::string fn_name = "", bool emit_support = true,
+           bool probe_mode = false)
         : comp_(comp), entries_(entries), gpr_entries_(gpr_entries), dropped_(dropped_blocks), flags_(flags),
           structure_(structure), owner_(entry_owner), stats_(stats), unsupported_(unsupported),
           ir_target_(ir_target), old_body_(old_body), emit_proto_support_(emit_support),
@@ -2049,15 +2050,27 @@ public:
         a_on_ = ir_target_.gpr_ssa;
         b_on_ = ir_target_.gpr_ssa_join;
         phi_on_ = ir_target_.gpr_ssa_join && ir_target_.gpr_ssa_phi;
+        cur_ea_ = comp.root;  // ★ P3.5：构造期 fail 也能点名 EA（否则报 `@ 0x00000000`）
         dabi_ = !old_body_ && ir_target_.proto_dabi_eas.count(comp.root) != 0;
         // ★ P3.5：选中但形状不支持的根 ⇒ **退回普通 thunk**（⛔ 不再让整趟生成失败）。
         //   判据与 `emitProtoBody` 的硬检查同源；skip 关掉时它们仍然 fail()。
-        if (dabi_ && ir_target_.proto_dabi_skip_unsupported) {
+        // ★ P3.5：静态判据**不管 skip 开关都要跑一次**——
+        //   · `probe_mode`（分类探针）：判据非空 ⇒ `fail()`，与主发射**同一份**输入/判据对齐
+        //     （否则"探针通过、主发射 skip" ⇒ `@g_<EA>` 悬空，实测 `use of undefined value '@g_40EA00'`）；
+        //   · 主发射 + skip ON：判据非空 ⇒ 退回普通 thunk（`dabi_=false`）+ 记进覆盖报告；
+        //   · 主发射 + skip OFF：**保持旧行为**（判据非空不在这里处理，交给体内的硬检查 fail）——
+        //     ⛔ 不要把静态判据升级成"skip OFF 时也 fail"：它比体内检查更**保守**，会把既有能过的
+        //     P2a/P2b 形状挡掉。
+        if (dabi_) {
             const std::string why = dabiUnsupportedReason(ir_target_.proto_dabi_closure);
             if (!why.empty()) {
-                dabi_ = false;
-                if (stats_ != nullptr)
-                    stats_->proto_dabi_skipped.push_back("0x" + hexEa(comp.root) + " " + why);
+                if (probe_mode) {
+                    fail("proto-dabi: " + why);
+                } else if (ir_target_.proto_dabi_skip_unsupported) {
+                    dabi_ = false;
+                    if (stats_ != nullptr)
+                        stats_->proto_dabi_skipped.push_back("0x" + hexEa(comp.root) + " " + why);
+                }
             }
         }
         dabi_closure_ = dabi_ && ir_target_.proto_dabi_closure;
@@ -2276,6 +2289,15 @@ private:
             if (structure_.host_hook_eas.count(b.ea) != 0) return "host hook entry (@lift_host_hook)";
             if (structure_.plugin_init_eas.count(b.ea) != 0) return "plugin opcode init entry";
             for (const Insn& in : b.insns) {
+                // ★ P3.5（复审后新增）：**段寄存器读写在 D 体里没有形状** ——
+                //   `readRegValue` / `writeRegValue` 的 `RegClass::Seg` 分支走 `cpuGep()`（发 `%cpu`），
+                //   而 D 体作用域里没有 `%cpu`（live-in/out 只有 r0..r7 + eflags + eip 共 9 槽）。
+                //   全闭包实测：`mov [mem], sreg` ⇒ `use of undefined value '%cpu'`。
+                for (int k = 0; k < 3; ++k) {
+                    const Operand& opn = in.ops[k];
+                    if (opn.kind == OpKind::Reg && regSpec(opn.reg).cls == RegClass::Seg)
+                        return "segment register access is out of scope";
+                }
                 if (const char* why = protoDabiNeedsCpuReason(in, closure)) {
                     return std::string(why) + " @ insn 0x" + hexEa(in.ea);
                 }
@@ -4902,6 +4924,16 @@ void FnEmit::emitEdge(std::uint32_t ea) {
     // ★ D1：同分量的块 ⇒ 直连（派发回来只会 `switch` 到**同一个** `%bb_<EA>`）。
     if (!localBlockEdge(ea) &&
         (entries_.count(ea) != 0 || dropped_.count(ea) != 0 || mustDispatchAt(ea))) {
+        // ★ P3.5（2026-12-13）：**D 体的非局部边一律 HANDOFF**。
+        //   `ret i32 <EA>` 与 `tail call i32 @lift_cc_*` 都是**老（U-ABI）形状**：它们用 `i32` 返回、
+        //   并且实参是 `%cpu` —— D 体里 `%cpu` 根本不存在、返回类型是 `%g_<F>_out`。
+        //   手挑的 8 根从没走过这条（它们的跨分量出口都走 jcc 的 `bb_exit_*` 臂）⇒ 全闭包 rollout
+        //   第一次撞上：`0x401C50` 的块以一条非局部 `jmp` 收尾，产物里出现
+        //   `tail call i32 @lift_cc_401AC0(ptr %cpu, …); ret i32 %t3`（clang 直接拒）。
+        if (dabi_) {
+            emitProtoHandoff(ea);
+            return;
+        }
         // 目标是入口 EA ⇒ 交回 trampoline（状态已经在 %st 里）。
         // 目标是被丢弃的派生 leader ⇒ 同样交回 trampoline（它没有块；解释器会自己解那段字节）。
         // 目标是宿主钩子 EA ⇒ 必须经过一次派发（trampoline 在那里跑钩子）。
@@ -5020,6 +5052,16 @@ void FnEmit::emitCallReturnCheck(const std::string& r, std::uint32_t resume) {
 }
 
 void FnEmit::emitTailCallTo(std::uint32_t owner_root, std::uint32_t target) {
+    // ★ P3.5（2026-12-13）：**D 体里不存在 old-ABI 尾调用这个形状** —— 它是
+    //   `%r = tail call i32 @lift_cc_<owner>(ptr %cpu, ptr %mem, i32 <EA>); ret i32 %r`，
+    //   而 D 体的返回类型是 `%g_<F>_out`、作用域里根本没有 `%cpu`。
+    //   ⇒ 非局部出口在 D 体里一律走 `emitProtoHandoff`（status = HANDOFF/BAIL + live-out payload）。
+    //   为什么在这一处收口而不是每个调用者各改一遍：`emitTailCallTo` 是**唯一**的老形状尾调用
+    //   发射点（`emitEdge` 的非局部边 / `emitCallReturnCheck` 的 resume 尾），漏一处就是非法 IR。
+    if (dabi_) {
+        emitProtoHandoff(target);
+        return;
+    }
     // ★ `tail` 关键字是**要求**而不是提示：`ret i32 %r` 紧跟其后 ⇒ LLVM 必须把它落成 jmp
     //   （否则宿主栈会随跨函数 `jmp` 增长）。真正的保证由构建期 objdump 守卫复核。
     const std::string r = tmp();
@@ -5341,7 +5383,10 @@ void FnEmit::emitProtoCall(const Insn& in) {
 }
 
 void FnEmit::emitCall(const Insn& in) {
-    if (dabi_closure_) {
+    // ★ P3.5：判据是 `dabi_`（⛔ 不是 `dabi_closure_`）—— 任何 D 体里都**不许**出现老形状
+    //   （`flushRegs()` + `ret i32 <EA>` / `call i32 @lift_cc_*(%cpu…)`）。单根模式本来就禁止
+    //   带 call 的分量，这里只是把"漏网 ⇒ 非法 IR"变成"走 D 路径 ⇒ 要么对、要么点名 fail"。
+    if (dabi_) {
         emitProtoCall(in);
         return;
     }
@@ -5612,6 +5657,13 @@ void FnEmit::emitTerminator(const Insn& in) {
         case Op::Ret: emitRet(in); break;
         case Op::Jmp: {
             const Operand& op = in.op0();
+            if (dabi_ && op.kind != OpKind::Imm) {
+                // ★ P3.5：**计算跳转在 D 体里没有形状** —— `@lift_dyn` / `ret i32 <运行期 EA>` 都是
+                //   老（U-ABI）出口（i32 返回 + `%cpu`）。静态判据已经整类挡掉（`computed jump`），
+                //   这里只是兜底：宁可点名 fail（分类探针会把这个根退回普通 thunk），⛔ 不许发非法 IR。
+                fail("proto-dabi v1: computed jump is out of scope");
+                break;
+            }
             if (op.kind != OpKind::Imm) {
                 // 间接 `jmp`：目标运行期才知道 ⇒ `lift_dyn` 尾调用（⛔ 不回宿主主循环）。
                 const std::string target = readValue(op);
@@ -5675,6 +5727,11 @@ void FnEmit::emitTerminator(const Insn& in) {
                 break;
             }
             if (mustDispatchAt(target)) {
+                // ★ P3.5：D 体 ⇒ HANDOFF（钩子点必须经过一次派发，语义由 HANDOFF 的 status 表达）。
+                if (dabi_) {
+                    emitProtoHandoff(target);
+                    break;
+                }
                 // 钩子 EA：必须经过一次派发（trampoline 在那里跑钩子后再派发回来）
                 flushRegs();
                 add("ret i32 " + i32c(target));
@@ -5689,6 +5746,11 @@ void FnEmit::emitTerminator(const Insn& in) {
                 break;
             }
             // 目标运行期才知道 / 不可结构化 ⇒ `ret i32 <目标>` 也是块出口（E2/S2：先写回缓存）。
+            // ★ P3.5：D 体 ⇒ HANDOFF（老形状是 `flushRegs + ret i32`，D 体里非法）。
+            if (dabi_) {
+                emitProtoHandoff(target);
+                break;
+            }
             flushRegs();
             add("ret i32 " + i32c(target));
             ++stats_->s7_jmp_dispatch;
@@ -9312,9 +9374,10 @@ void FnEmit::emitBlock(const GenBlock& block) {
         if (failed_) return;
     }
     // ★ P2b v1：`%st` / live-in 的 `extractvalue` 必须**跟在 block label / phi 之后、
-    //   第一条 guest 指令之前**。这里只记位置；文本在 `finalizeProtoV1` 里插入（live-in 集合
-    //   要到本块发射完才确定）。
-    if (dabi_ && block.ea == comp_.root) v1_prelude_pos_ = body_.size();
+    //   第一条 guest 指令之前**。这里只放一个**占位 marker 行**；文本在 `finalizeProtoV1`
+    //   里替换（live-in 集合要到本块发射完才确定）。
+    //   ★ P3.5（复审 M1）：⛔ 不要改回"记 `body_.size()`"—— phi token 的文本替换会让偏移变旧。
+    if (dabi_ && block.ea == comp_.root) put("; $PDABI_PRELUDE$\n");
     for (std::size_t i = 0; i < block.insns.size(); ++i) {
         const int index = static_cast<int>(i);
         const Insn& in = block.insns[i];
@@ -10181,14 +10244,29 @@ void FnEmit::finalizeProtoV1() {
     h += "define %g_" + hx + "_out @g_" + hx + "_s(ptr %host, ptr %mem, i32 %ret_ea, %g_" + hx +
          "_in %ins)" + (ir_target_.empty() ? "" : " #0") + " {\n";
     body_.insert(v1_fn_start_, h);
-    v1_prelude_pos_ += h.size();
+    // ★ P3.5（复审 M1）：**用占位 marker 而不是记字节偏移**。
+    //   为什么：`resolveProtoPhiTokens()` 在**所有块发完之后**才对 `body_` 做文本替换，把
+    //   `$PDABI_PHI_*$`（27 字符）换成 `%tNNN`（5/6 字符）⇒ 任何**先记下**的偏移都会变旧；
+    //   若 root 块不是最先发射的块，它前面的 token 缩短量就会把 prelude 插到半行/错块里
+    //   （实测全闭包 3/1688：`4C7010` / `4E2E2E` / `4F5286`，差 236 字符 = 11 个 token）。
+    //   marker 是**文本锚**，替换量不影响它；行首断言是第二道防线（⛔ 不静默拼坏）。
+    const std::string kPreludeMarker = "; $PDABI_PRELUDE$\n";
     std::string pre;
     pre += "  %st = getelementptr i8, ptr %host, i64 0\n";
     for (std::size_t k = 0; k < v1_in_order_.size(); ++k) {
         pre += "  " + v1_in_[v1_in_order_[k]] + " = extractvalue %g_" + hx + "_in %ins, " +
                std::to_string(k) + "\n";
     }
-    body_.insert(v1_prelude_pos_, pre);
+    const std::size_t at = body_.find(kPreludeMarker);
+    if (at == std::string::npos) {
+        fail("proto-dabi v1: prelude marker lost (root block was not emitted?)");
+        return;
+    }
+    if (at == 0 || body_[at - 1] != '\n') {
+        fail("proto-dabi v1: prelude marker is not at a line boundary");
+        return;
+    }
+    body_.replace(at, kPreludeMarker.size(), pre);
     // ③ thunk / wrapper（两者都依赖 live-in / live-out 集合）。
     emitProtoThunk();
     emitProtoWrapper();
@@ -10389,7 +10467,29 @@ std::string FnEmit::run() {
     }
     if (failed_) return body_;
 
+    // ★ P3.5（复审 M2）：**root 块必须先发**。
+    //   理由：LLVM 的 entry block = 第一条发射的块；而 prelude（`%st` + 全部 `%ins` extractvalue）
+    //   只发在 root 块里。组件 root 不一定是 EA 最小的块（D21 跳表 case / 共享尾块可以更低）
+    //   ⇒ entry≠root 时 prelude **不支配**后续块（全闭包实测 3/1688：`4C7010` / `4E2E2E` / `4F5286`）。
+    //   root-first 同时让 deferred-phi token 永远落在 prelude marker **之后**（M1 的第二道保险）。
+    const GenBlock* root_block = nullptr;
+    if (dabi_) {
+        for (const auto& kv : comp_.blocks) {
+            if (kv.first == comp_.root) {
+                root_block = &kv.second;
+                break;
+            }
+        }
+        if (root_block == nullptr) {
+            fail("proto-dabi v1: component root has no block");
+            return body_;
+        }
+        put("\n");
+        emitBlock(*root_block);
+        if (failed_) return body_;
+    }
     for (const auto& kv : comp_.blocks) {
+        if (dabi_ && kv.first == comp_.root) continue;
         put("\n");
         emitBlock(kv.second);
         // ★ 2026-12-04：生成期硬失败（不 inline 的形态 / flags 活性自相矛盾）⇒ 不再继续发射。
@@ -10647,7 +10747,8 @@ bool emitBodies(const std::vector<GenComponent>& components,
                              entry_owner, &probe_stats, &probe_unsupported, probe_target,
                              want_gpr ? &gpr_live : nullptr, nullptr, nullptr,
                              want_join ? &join_flow : nullptr, nullptr,
-                             /*old_body=*/false, std::string(), /*emit_support=*/false);
+                             /*old_body=*/false, std::string(), /*emit_support=*/false,
+                             /*probe_mode=*/true);
                 probe.run();
                 if (probe.failed()) {
                     round_skips.push_back("0x" + hexEa(comp.root) + " " + probe.failWhy());

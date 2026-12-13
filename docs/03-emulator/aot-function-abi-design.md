@@ -3120,6 +3120,35 @@ llvm-objdump -d --no-show-raw-insn apps/emulator-lift/out/amayui-core.dll
      `ret i32 <EA>`）在 `dabi_` 下必须改走 `emitProtoHandoff`；手挑的 8 根从未触发。
      ⛔ 未修；这是 P3.5 下一轮的主体工作（先把 `ret i32` / `%cpu` 的发射点按 `dabi_` 全部收口）。
    - 判据纪律：`specialized=N` 只表示"发射器认为切了 N 个"，⛔ 不代表 N 个能编过/能跑。
+   ★ **2026-12-13（第 9 轮）：把"老形状控制转移"整类收口 —— 五个发射点**
+   现象的统一描述：**D 体（`@g_<EA>_s`）里只要出现老（U-ABI）出口，产物就是非法 IR**
+   —— 老出口是 `ret i32 <EA>`（返回类型是 `%g_<EA>_out`）或 `%r = tail call i32 @lift_cc_*(ptr %cpu, …)`
+   （D 体作用域里根本没有 `%cpu`）。全闭包 rollout 逐个把它们撞了出来：
+   | # | 发射点 | 老形状 | D 体的正确形状 |
+   |---|---|---|---|
+   | 1 | `emitTailCallTo`（**唯一**尾调用点，4 个调用者） | `tail call i32 @lift_cc_*(%cpu…)` | `emitProtoHandoff(target)` |
+   | 2 | `emitJmp` 的钩子 / 不可结构化目标 | `flushRegs + ret i32 <EA>` | `emitProtoHandoff(target)` |
+   | 3 | `emitJmp` 计算跳转（`jmp reg/mem`）| `@lift_dyn` 尾调用 | 兜底 `fail()`（探针据此退回 thunk）|
+   | 4 | `emitCall` | 守门是 `dabi_closure_`（单根模式漏网）| 判据改成 `dabi_` ⇒ 一律走 `emitProtoCall` |
+   | 5 | `emitEdge` 非局部边 | `ret i32 <EA>` / 尾调用 | `emitProtoHandoff(ea)`（closure 下既有分支已覆盖；新增分支只对单根，属防线）|
+   ⚠ 归因订正（复审 M3）：修 `0x401C50` 的是 **#2/#1**，⛔ 不是"indirect call"。
+   **`indirect call` 不该挡**：closure 的 `emitProtoCall` 本来就支持非 Imm 目标（P2b-4 五分类）；
+   那条判据曾把 5 个热根 + 291 个闭包根误挡（`specialized` 15→10），**已删**。
+   真正要新挡的是另一类：**段寄存器读写**（`mov [mem], sreg` 走 `cpuGep()` 发 `%cpu`，
+   D 体里没有 `%cpu`；live-in/out 只有 9 槽）⇒ 静态判据 `segment register access`。
+   **两个"后置插入"级别的 bug（复审 M1/M2，各自独立、都已修）**：
+   - **M1 偏移失效**：`v1_prelude_pos_` 是"记下来的字节偏移"，而 `resolveProtoPhiTokens()` 在其后
+     对 `body_` 做**文本替换**（`$PDABI_PHI_*$` 27 字符 → `%tNNN` 5/6 字符）⇒ 偏移变旧，
+     prelude 插进**半行**。实测全闭包 **3/1688** 中招（`4C7010` / `4E2E2E` / `4F5286`，差 236 字符
+     = 11 个 token；表现为 `%t141 = icmp e  %st = getelementptr …` 这种拼坏行）。
+     修法：改用**占位 marker 行**（`; $PDABI_PRELUDE$`）+ 替换时断言行首。
+   - **M2 entry≠root**：块按 EA 升序发射，而 root 不一定是 EA 最小的块（D21 跳表 case / 共享尾块）
+     ⇒ 函数 entry 不是 root，而 prelude（`%st` + 全部 `%ins` extractvalue）只发在 root 块里
+     ⇒ **不支配**后续块。修法：**root 块第一个发射**。
+   - 读数：20-root 回到 **`specialized=15 skipped=5 of 20`**、构建绿；全闭包 **`specialized=1864
+     skipped=1512`**，clang 的错误从"文本拼坏"变成 **dominance**（`Instruction does not dominate all
+     uses!`，`%t323 = getelementptr i8, ptr %st, i64 4`）⇒ 下一处待查 = **哪些块能不经 root 用到 `%st`**
+     （首要嫌疑：`emitIntrinsicMemcpyEntry` 的 `lintr_entry` 入口块 / `bb_exit_*` 续接块）。
 8. **P4**：1,186 个 guest 异常的逐站点 E5 可达性分类；Quit/ESC/关窗三条 route 的 frames 基线；
    `___CxxFrameHandler3` 走 `RtlUnwind` 还是合成返回点（M17 的动态确认）；
    `@seh_probe` 的 5 条合成夹具（含“`0x4E7094` 直接登记 ⇒ 不命中”的反证夹具）；
