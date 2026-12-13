@@ -6867,6 +6867,11 @@ void FnEmit::emitString(const Insn& in) {
         // ===================== ③ 合并点（两条路都到这里；寄存器已在 `%st` / canonical 里）=========
         put(done + ":\n");
         if (dabi_) {
+            // ★ P3.5：合并点必须**重新发** `%st` 的 GEP。`done` 有两条前驱（快路径直接跳进来），
+            //   `after` 块里算出的 GEP **不支配**它 ⇒ 复用就是 `Instruction does not dominate all uses!`
+            //   （实测：`%t323 = getelementptr ... %st, i64 4` 在 `st_after_0`，被 `st_done_0` 的
+            //   `%t326 = load ...` 使用）。GEP 缓存是块内寿命 ⇒ 这里显式清掉。
+            for (auto& g : st_gep_) g.clear();
             // ★ P2b-5：快路径（helper 写了 canonical）/ 慢路径（`flushRegs` 刚写了 canonical）都让
             //   canonical 成为唯一真源 ⇒ 合并点**逐字段 reload 9 槽**（⛔ 不 invalidate：闭包里
             //   `written_this_block_` 会让后续 `loadReg` 撞 M2 的"值丢失"判据）。
@@ -9373,11 +9378,10 @@ void FnEmit::emitBlock(const GenBlock& block) {
         emitPluginInitCall();
         if (failed_) return;
     }
-    // ★ P2b v1：`%st` / live-in 的 `extractvalue` 必须**跟在 block label / phi 之后、
-    //   第一条 guest 指令之前**。这里只放一个**占位 marker 行**；文本在 `finalizeProtoV1`
-    //   里替换（live-in 集合要到本块发射完才确定）。
-    //   ★ P3.5（复审 M1）：⛔ 不要改回"记 `body_.size()`"—— phi token 的文本替换会让偏移变旧。
-    if (dabi_ && block.ea == comp_.root) put("; $PDABI_PRELUDE$\n");
+    // ★ P3.5：prelude 现在由 `run()` 在**第一个块之前**发的 synthetic entry 块承载
+    //   （`entry_pdabi:` + `br label %bb_<root>`）⇒ 这里**不再**往 root 块里插任何东西。
+    //   ⛔ 不要改回"记 `body_.size()` 偏移"或"插进 root 块"：前者会被 phi token 的文本替换弄旧，
+    //   后者在 entry≠root 时不支配后续块。
     for (std::size_t i = 0; i < block.insns.size(); ++i) {
         const int index = static_cast<int>(i);
         const Insn& in = block.insns[i];
@@ -10250,20 +10254,28 @@ void FnEmit::finalizeProtoV1() {
     //   若 root 块不是最先发射的块，它前面的 token 缩短量就会把 prelude 插到半行/错块里
     //   （实测全闭包 3/1688：`4C7010` / `4E2E2E` / `4F5286`，差 236 字符 = 11 个 token）。
     //   marker 是**文本锚**，替换量不影响它；行首断言是第二道防线（⛔ 不静默拼坏）。
+    // ★ P3.5：marker 在 `run()` 里**第一个块之前**就发（synthetic entry 的位置）——
+    //   这里不再往 root 块里插；保留这个注释提醒 ⛔ 不要改回"记偏移"或"插进 root 块"。
     const std::string kPreludeMarker = "; $PDABI_PRELUDE$\n";
     std::string pre;
+    pre += "entry_pdabi:\n";
     pre += "  %st = getelementptr i8, ptr %host, i64 0\n";
     for (std::size_t k = 0; k < v1_in_order_.size(); ++k) {
         pre += "  " + v1_in_[v1_in_order_[k]] + " = extractvalue %g_" + hx + "_in %ins, " +
                std::to_string(k) + "\n";
     }
+    pre += "  br label %bb_" + hx + "\n\n";
     const std::size_t at = body_.find(kPreludeMarker);
     if (at == std::string::npos) {
-        fail("proto-dabi v1: prelude marker lost (root block was not emitted?)");
+        fail("proto-dabi v1: prelude marker lost (run() did not emit it before the first block)");
         return;
     }
     if (at == 0 || body_[at - 1] != '\n') {
         fail("proto-dabi v1: prelude marker is not at a line boundary");
+        return;
+    }
+    if (comp_.blocks.count(comp_.root) == 0) {
+        fail("proto-dabi v1: component root has no block (synthetic entry would branch to a missing label)");
         return;
     }
     body_.replace(at, kPreludeMarker.size(), pre);
@@ -10426,6 +10438,14 @@ std::string FnEmit::run() {
         //   这里只记 body 起点，**不发 P2a 的 9 条入口 load**（那是 v0b 形状）。
         emitProtoSupport();
         v1_fn_start_ = body_.size();
+        // ★ P3.5（复审 M2 的结构版）：**synthetic entry 块**。
+        //   为什么不是"root 块第一个发射"：root 不一定是 CFG 的入口（回边可以跳回 root），
+        //   把它当 entry 会让"回到 root 的边"变成"entry 有前驱"⇒ LLVM 直接拒
+        //   （实测 `Entry block to function must not have predecessors!` @ `bb_42A550` / `bb_42CC60`）。
+        //   也不该把 prelude 放进 root 块：entry≠root 时 `%st`/`%ins` 的 extractvalue 不支配后续块。
+        //   ⇒ 单开一个只做 prelude 的 entry 块，末尾 `br label %bb_<root>`：它支配全部块，
+        //     且 root 块从此**有前驱**（回边合法）。块的发射顺序仍是 EA 升序（⛔ 不改）。
+        put("; $PDABI_PRELUDE$\n");
     } else {
         put("define i32 @" + fnName() + "(ptr %cpu, ptr %mem, i32 %ea)" +
             (ir_target_.empty() ? "" : " #0") + " {\n");
@@ -10467,29 +10487,13 @@ std::string FnEmit::run() {
     }
     if (failed_) return body_;
 
-    // ★ P3.5（复审 M2）：**root 块必须先发**。
-    //   理由：LLVM 的 entry block = 第一条发射的块；而 prelude（`%st` + 全部 `%ins` extractvalue）
-    //   只发在 root 块里。组件 root 不一定是 EA 最小的块（D21 跳表 case / 共享尾块可以更低）
-    //   ⇒ entry≠root 时 prelude **不支配**后续块（全闭包实测 3/1688：`4C7010` / `4E2E2E` / `4F5286`）。
-    //   root-first 同时让 deferred-phi token 永远落在 prelude marker **之后**（M1 的第二道保险）。
-    const GenBlock* root_block = nullptr;
-    if (dabi_) {
-        for (const auto& kv : comp_.blocks) {
-            if (kv.first == comp_.root) {
-                root_block = &kv.second;
-                break;
-            }
-        }
-        if (root_block == nullptr) {
-            fail("proto-dabi v1: component root has no block");
-            return body_;
-        }
-        put("\n");
-        emitBlock(*root_block);
-        if (failed_) return body_;
-    }
+    // ★ P3.5（复审 M2，**结构版**）：块的发射顺序**恢复 EA 升序**。
+    //   曾经试过"root 块第一个发射"（让 entry = root），但那会让"回到 root 的回边"变成
+    //   "entry 有前驱" ⇒ LLVM 拒：`Entry block to function must not have predecessors!`
+    //   （实测 `bb_42A550` / `bb_42CC60`）。现在的形状是：`run()` 先发一个 synthetic entry 块
+    //   （`entry_pdabi:`，只放 `%st` + 全部 `%ins` extractvalue，末尾 `br label %bb_<root>`）
+    //   ⇒ 它支配所有块；root 块有前驱（回边合法）；顺序不变。
     for (const auto& kv : comp_.blocks) {
-        if (dabi_ && kv.first == comp_.root) continue;
         put("\n");
         emitBlock(kv.second);
         // ★ 2026-12-04：生成期硬失败（不 inline 的形态 / flags 活性自相矛盾）⇒ 不再继续发射。

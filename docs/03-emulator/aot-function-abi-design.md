@@ -3149,6 +3149,29 @@ llvm-objdump -d --no-show-raw-insn apps/emulator-lift/out/amayui-core.dll
      skipped=1512`**，clang 的错误从"文本拼坏"变成 **dominance**（`Instruction does not dominate all
      uses!`，`%t323 = getelementptr i8, ptr %st, i64 4`）⇒ 下一处待查 = **哪些块能不经 root 用到 `%st`**
      （首要嫌疑：`emitIntrinsicMemcpyEntry` 的 `lintr_entry` 入口块 / `bb_exit_*` 续接块）。
+   ★ **2026-12-13（第 10 轮）：prelude 改用 synthetic entry 块 + rep-bulk 合并点的 GEP 缓存**
+   - **dominance 的真凶不是 `%st` 本身**：是 **rep bulk 快路径的合并点**。
+     `st_after_<id>`（慢路径收尾）里算出 `%t323 = getelementptr ... %st, i64 4`，
+     而 `st_done_<id>` **有两条前驱**（`br i1 %handled, label %st_done, label %st_slow`）⇒
+     复用那个 GEP 就是"不被支配"（clang 实测）。修法：`st_done_` 块开头**清 `st_gep_` 缓存**
+     （GEP 是块内寿命，⛔ 不该跨块复用）。
+   - **prelude 的最终形状（三次迭代后的结论）**：
+     · ①"记字节偏移" ⇒ 被 phi token 的文本替换弄旧（M1）；
+     · ②"root 块第一个发射" ⇒ **`Entry block must not have predecessors`**（回边跳回 root 时）
+       （实测 `bb_42A550` / `bb_42CC60`）；
+     · ③**synthetic entry 块**（当前）：`run()` 在第一个块之前发占位行，`finalizeProtoV1` 换成
+       `entry_pdabi:` + `%st` + 全部 `%ins` extractvalue + `br label %bb_<root>`；
+       块顺序仍是 EA 升序。⇒ 它支配所有块；root 块有前驱（回边合法）；⛔ 不要再改回 ①/②。
+   - **读数**：全闭包单文件 **`clang -c -O0` 通过**（`clang_O0=0`，1,864 个 D 体 / 188 MB `.ll`）；
+     20-root 仍 `15/5` 绿、`amayui-core.dll` 17,798,656（−512 B）。
+   - **全闭包真构建（split=1, `-O2 -flto`）成功**：`build_exit=0`、278 s、`amayui-core.dll`
+     **19,819,008 B**（OFF 17,776,640 ⇒ **+2,042,368 B / +11.5%**）。
+     ⛔ **但它跑不起来**：boot-240 `exit 3`、1.1 s、`fault ea 0x00000054`（READ）、`eip=0050CAB7`、
+     **全部 GPR = 0**、`esp=0012FFFC`（初始栈顶）⇒ **guest 状态被清零**，不是内存映射问题。
+     判据：**"能编译"与"语义正确"是两件事** —— 1,864 个 D 体里至少有一个在
+     live-out / D→D payload / handoff 上写错了现场。20-root（15 个 D 体）是绿的 ⇒
+     下一步 = **按根集二分**找出第一个把它弄坏的根（每轮 4 min 构建 + 1 s 启动），
+     首要嫌疑：phi / live-in 在"多前驱 + 非 root 入口"上的传播。
 8. **P4**：1,186 个 guest 异常的逐站点 E5 可达性分类；Quit/ESC/关窗三条 route 的 frames 基线；
    `___CxxFrameHandler3` 走 `RtlUnwind` 还是合成返回点（M17 的动态确认）；
    `@seh_probe` 的 5 条合成夹具（含“`0x4E7094` 直接登记 ⇒ 不命中”的反证夹具）；
