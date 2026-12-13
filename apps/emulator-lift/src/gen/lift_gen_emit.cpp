@@ -5030,6 +5030,18 @@ void FnEmit::emitProtoHandoff(std::uint32_t target) {
         return;
     }
     const std::string id = std::to_string(label_id_++);
+    // ★ P2b-6 fix（2026-12-13 SAVE10 回归）：回调帧（WndProc）里**不**跑跨分量 true-cont loop
+    //   （`@lift_proto_step` 会把 `004B984A`/`004BA0D6` 跑到续延哨兵，再 `resume` ⇒ guest AV）。
+    //   回调帧一律按 P2b-56 口径 HANDOFF `target`，交宿主侧回调处理；非回调帧
+    //   （`4E8BC7-cont` 探针 / 普通跨分量）仍走下面的 loop。
+    const std::string hid = std::to_string(label_id_++);
+    const std::string act = tmp();
+    add(act + " = call i32 @lift_proto_callback_active(ptr %host)");
+    const std::string has = tmp();
+    add(has + " = icmp ne i32 " + act + ", 0");
+    add("br i1 " + has + ", label %pd_handoff_" + hid + ", label %pd_cont_pre_" + id);
+    put("pd_handoff_" + hid + ":\n");
+    emitOut(1073741824u, i32c(target), false);
     // ★ 收口判据 = 某一步的 next 落到**本函数的返回地址**（`%ret_ea`，不是当前 `[esp]`）：
     //   cross-component 的 jmp/jcc 发生在本帧中途，`[esp]` 可能已被 push 改过；而 target 若真的
     //   `ret` 从本函数返回，它落到的就是入口那个 `%ret_ea`。
@@ -5046,7 +5058,21 @@ void FnEmit::emitProtoHandoff(std::uint32_t target) {
     add("%pd_cont_nxt_" + id + " = call i32 @lift_proto_step(ptr %host, ptr %mem, i32 %pd_cont_cur_" + id +
         ", i32 1)");
     add("%pd_cont_hit_" + id + " = icmp eq i32 %pd_cont_nxt_" + id + ", %ret_ea");
-    add("br i1 %pd_cont_hit_" + id + ", label %pd_cont_ok_" + id + ", label %pd_cont_chk_" + id);
+    // ★ P2b-6 fix（2026-12-13 SAVE10 回归）：跨分量 step 的 next 可能是
+    //   `GuestCallStack::kContinuationEa`（回调 `ret` 的续延哨兵）。它**不是**本函数的
+    //   `%ret_ea`（mode 1 的 `@lift_proto_step` 用 target 当 ret_ea）。只比 `%ret_ea`
+    //   会把它再喂进 step ⇒ 执行哨兵页 ⇒ guest AV；而按 status 0 收口会让泵的
+    //   `cp_after_call` 从 canonical.eip 续跑（也崩）。⇒ 命中哨兵走 **HANDOFF detail=nxt**
+    //   （P2b-56 已验证的路径），由泵的 `cp_chk_cont` 用 `resume()` 接。
+    //   判据用同一份 `@lift_proto_callback_is_cont`（`calls.active() && == kContinuationEa`）。
+    add("br i1 %pd_cont_hit_" + id + ", label %pd_cont_ok_" + id + ", label %pd_cont_chkcont_" + id);
+    put("pd_cont_chkcont_" + id + ":\n");
+    add("%pd_cont_iscont_" + id + " = call i32 @lift_proto_callback_is_cont(ptr %host, i32 %pd_cont_nxt_" + id + ")");
+    add("%pd_cont_hascont_" + id + " = icmp ne i32 %pd_cont_iscont_" + id + ", 0");
+    add("br i1 %pd_cont_hascont_" + id + ", label %pd_cont_handoff_" + id + ", label %pd_cont_chk_" + id);
+    put("pd_cont_handoff_" + id + ":\n");
+    add("call void @lift_proto_callback_cont_fallback(ptr %host)");
+    emitOut(1073741824u, "%pd_cont_nxt_" + id, true);
     put("pd_cont_chk_" + id + ":\n");
     // `-3` ⇒ 这个 EA 没被执行（不在派发表）⇒ `%cur` 没跑，HANDOFF 它（旧亮停语义）。
     add("%pd_cont_miss_" + id + " = icmp eq i32 %pd_cont_nxt_" + id + ", -3");
@@ -9536,9 +9562,15 @@ void FnEmit::emitProtoShimPost() {
     add(cb_matched + " = icmp ne i32 " + cb_m + ", 0");
     add("br i1 " + cb_matched + ", label %sp_cb, label %sp_other");
     put("sp_cb:\n");
-    const std::string cb_r = tmp();
-    add(cb_r + " = call %GuestRet @lift_proto_callback_pump(ptr %host, ptr %mem, i32 %sp_cur, i32 %ret_ea)");
-    add("ret %GuestRet " + cb_r);
+    // ★ P2b-6 fix（2026-12-13 SAVE10 回归）：④ 不进入 inline 泵，按 P2b-56 口径
+    //   交回宿主（`{kProtoHandoff, next}`）。inline 泵在 WndProc 的
+    //   `004B984A→004BA0D6→7FFEF008` 路径上把 guest 跑到续延哨兵后 `resume` 崩
+    //   （0xC0000005）；P2b-56 的宿主侧回调处理是已验证路径。
+    const std::string cb0 = tmp();
+    add(cb0 + " = insertvalue %GuestRet zeroinitializer, i32 1073741824, 0");
+    const std::string cb1 = tmp();
+    add(cb1 + " = insertvalue %GuestRet " + cb0 + ", i32 %sp_cur, 1");
+    add("ret %GuestRet " + cb1);
     // ⑤ 其它 guest EA：一次嵌套派发（mode 1），miss ⇒ 响亮停；否则回到循环头
     put("sp_other:\n");
     const std::string step_next = tmp();
@@ -9650,11 +9682,15 @@ void FnEmit::emitProtoCallbackPump() {
     add("br i1 %cp_is_entry, label %cp_do_call, label %cp_degrade");
     put("cp_degrade:\n");
     add("call void @lift_proto_callback_not_entry(ptr %host)");
-    const std::string dgn = tmp();
-    add(dgn + " = call i32 @lift_proto_step(ptr %host, ptr %mem, i32 %cp_cur, i32 1)");
-    const std::string dgm = tmp();
-    add(dgm + " = icmp eq i32 " + dgn + ", -3");
-    add("br i1 " + dgm + ", label %cp_stop, label %cp_again");
+    // ★ P2b-6 fix（2026-12-13 SAVE10 回归）：入口不匹配 ⇒ 按 P2b-56 口径**交回宿主**
+    //   （`{kProtoHandoff, cp_cur}`），⛔ 不在这里 `@lift_proto_step` + `cp_again`。
+    //   后者会执行本帧中途的块（004B984A/004BA0D6），把回调 `ret` 到续延哨兵后
+    //   再 `cont_resume` ⇒ guest AV（0xC0000005）。匹配的入口仍走下面的 inline 泵。
+    const std::string dg0 = tmp();
+    add(dg0 + " = insertvalue %GuestRet zeroinitializer, i32 1073741824, 0");
+    const std::string dg1 = tmp();
+    add(dg1 + " = insertvalue %GuestRet " + dg0 + ", i32 %cp_cur, 1");
+    add("ret %GuestRet " + dg1);
     // 同一宿主调用里跑回调：`%ret_ea = [canonical.esp]`（= `start()` 写进帧槽的续延 EA）
     put("cp_do_call:\n");
     const std::string sent = tmp();
@@ -9691,7 +9727,7 @@ void FnEmit::emitProtoCallbackPump() {
         add("br label %cp_again");
         put("cp_again:\n");
         add("%cp_nxt = phi i32 [ %cp_stub_next, %cp_stub ], [ %cp_cont_next, %cp_do_cont ], [ " + nx +
-            ", %cp_after_call ], [ " + dgn + ", %cp_degrade ], [ %cp_ho_dt, %cp_child_handoff ]");
+            ", %cp_after_call ], [ %cp_ho_dt, %cp_child_handoff ]");
     }
     add("br label %cp_loop, !llvm.loop !0");
     // 出口

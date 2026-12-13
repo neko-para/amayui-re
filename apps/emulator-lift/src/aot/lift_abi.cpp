@@ -1113,6 +1113,8 @@ std::uint32_t protoStepOnce(ProtoHost& h, std::uint32_t target, std::uint32_t mo
     std::uint32_t next = target;
     if (fn == nullptr) {
         if (mode == 1) {
+            static const bool trace_miss = std::getenv("LIFT_PROTO_DABI_TRACE") != nullptr;
+            if (trace_miss) std::fprintf(stderr, "[step-miss] target=%08X\n", target);
             std::memcpy(&h.state, static_cast<const void*>(&cpu), sizeof(GuestRegs));
             return kProtoNotDispatched;
         }
@@ -1340,8 +1342,13 @@ extern "C" std::uint32_t lift_proto_callback_is_cont(void* host, std::uint32_t e
     HostCtx& h = *static_cast<HostCtx*>(host);
     assert(h.cpu != nullptr);
     const X86& cpu = *h.cpu;
-    return (cpu.calls != nullptr && cpu.calls->active() && ea == GuestCallStack::kContinuationEa) ? 1u
-                                                                                                : 0u;
+    const bool active = cpu.calls != nullptr && cpu.calls->active();
+    static const bool trace = std::getenv("LIFT_PROTO_DABI_TRACE") != nullptr;
+    if (trace) {
+        std::fprintf(stderr, "[is-cont] ea=%08X calls=%d active=%d\n", ea, cpu.calls != nullptr ? 1 : 0,
+                     active ? 1 : 0);
+    }
+    return (active && ea == GuestCallStack::kContinuationEa) ? 1u : 0u;
 }
 
 // `kTimerCallbackReturnEa` / `kSehHandlerReturnEa` 是**宿主合成**返回点（不在桩页、不在派发表）：
