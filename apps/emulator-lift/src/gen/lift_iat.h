@@ -143,7 +143,18 @@ inline std::string normalizeModule(std::string_view m) {
 }
 }  // namespace shim_shell_detail
 
-// 这个导入是不是 S1b 的**被选槽**（名字大小写不敏感，模块名按上面的归一规则）。
+// 这个导入是不是**被选槽**（名字大小写不敏感，模块名按上面的归一规则）。
+//
+// ★ AOT v13 / S5 预备（2026-12-14）：把"**26/28/50 根里确有 D 体 `call [IAT 槽]` 站点、且不是
+//   回调生产者 / 不是快速路径 / 不是 x87·SSE 返回**"的槽**逐槽**迁到 `%ShimOut` 薄壳。
+//   判据与取证（站点 / 调用次数）见 `.tmp/radical-aot/p35/migrate-report.md` §1 / §2。
+//   ⛔ 这是**显式清单**，不是"全部槽"：清单外的槽一个字节都不变（S5 收口时才逐槽决定全量）。
+//   ⛔ 回调生产者（`kTakeControlImports` 的 10 项：EnumSystemLocalesA / RaiseException / RtlUnwind /
+//      EnumFontFamiliesExA / CreateWindowExA / DestroyWindow / ShowWindow / UpdateWindow /
+//      DispatchMessageA / SendMessageA）**不在**本清单里 —— 它们由 S4b 的同步调用取代，
+//      壳的 HANDOFF 语义会改掉那条续接形状。
+//   ⛔ `timeGetTime` / `PeekMessageA`（`clock_fast` / `peek_fast` 快速路径）**不在**本清单里：
+//      壳走 `invokeByIdOutcome`，不经过 trampoline 的快速路径叶子 ⇒ 迁了会改那两个计数。
 inline bool shimShellMigrated(std::string_view module, std::string_view name) {
     const std::string m = shim_shell_detail::normalizeModule(module);
     const std::string n = shim_shell_detail::lower(name);
@@ -151,6 +162,23 @@ inline bool shimShellMigrated(std::string_view module, std::string_view name) {
     if (m == "kernel32" && n == "createfilea") return true;
     // S0：`user32!wsprintfA`（varargs = cdecl；见上面的 S0 段）。
     if (m == "user32" && n == "wsprintfa") return true;
+    // -----------------------------------------------------------------------------------
+    // ★ S5 预备批次 1：26/28/50 根里**尚未**迁移、且满足全部判据的 4 个槽。
+    //   逐槽理由（站点 / boot-240 调用次数 / 为什么可迁 → migrate-report §1 的表）：
+    //   · `kernel32!SetFilePointer`（stdcall / argc 4）：1 个 D 体站点（0x4014BB），149 次；
+    //     ⚠ 条件写 `lpDistanceToMoveHigh`（`kernel32_file.cpp:1734`）—— 写 guest 内存**不是**迁移
+    //       障碍（S2 的 wsprintfA 已建立先例：壳与旧路是**同一个** shim 实现）。
+    //   · `kernel32!ReadFile`（stdcall / argc 5）：26/28 根 1 个站点（0x40162D）5 次，
+    //     50 根多一个站点（0x4036CC）6 次；写 `lpBuffer` / `lpNumberOfBytesRead`。
+    //   · `kernel32!GetFileAttributesA`（stdcall / argc 1）：仅 50 根 1 个站点（0x404925），0 次。
+    //   · `user32!GetClientRect`（stdcall / argc 2）：仅 50 根 1 个站点（0x404E74），0 次。
+    //   四者**都**：不在 `kTakeControlImports`、`fastShimFor` = None、返回值只走 EAX、
+    //   已实现（`fn != nullptr`）。
+    // -----------------------------------------------------------------------------------
+    if (m == "kernel32" && n == "setfilepointer") return true;
+    if (m == "kernel32" && n == "readfile") return true;
+    if (m == "kernel32" && n == "getfileattributesa") return true;
+    if (m == "user32" && n == "getclientrect") return true;
     return false;
 }
 
