@@ -7,6 +7,7 @@
 #include <cstdio>
 
 #include "aot/aot_dispatch.h"
+#include "aot/guest_state.h"   // ★ P2b-5：本线程的 `HostCtx.role`（feeder 的第二上下文）
 #include "core/fault_state.h"  // guest fault 现场（这条线程的登记 / 清除）
 #include "aot/lift_abi.h"
 #include "core/memory.h"
@@ -18,6 +19,9 @@ namespace aot {
 
 bool runAotFeederGuest(X86& cpu, GuestMemory& mem, const ShimRegistry& shims, std::uint32_t entry_ea,
                        std::uint32_t return_ea, std::string* err) {
+    // ★ P2b-5：本线程的 HostCtx 是**第二份上下文**（与主派发循环 / winmm 各一份）。
+    //   `state` 在 +0、`cpu` 由生成物入口的 `@lift_proto_host` 设；这里只登记 role。
+    proto::setHostCtxRole(proto::HostCtxRole::Feeder);
     // 引擎（`AudioEngine::feederEvent`）已经把 `audio_cpu_` 的 esp / ecx / eip / eflags / x87 / xmm
     // 铺成 fill 的入口现场。★ P1a：不再构造 `LiftRegs` 镜像 —— `cpu.r[0..7] + eflags` 就是唯一
     //   真源（生成物入口的 `%st` 由 `%cpu` 派生，执行期间的寄存器写直接落在 `cpu.r[]`）。

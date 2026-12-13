@@ -83,12 +83,33 @@ static_assert(std::is_trivially_copyable_v<GuestState>, "GuestState 必须可平
 constexpr std::size_t kSyncBytes = 268;
 static_assert(kSyncBytes <= sizeof(GuestState), "268 B 同步区间必须在 GuestState 内");
 
-// P2a 的 canonical HostCtx（**原型**）：`state` 必须在 +0（`@guest_state(%host)` = gep i8 0）。
-struct ProtoHost {
-    GuestState state;
-    X86* cpu;
+// ---------------------------------------------------------------------------------------
+// P2b-5：宿主上下文（`HostCtx`）。`state` 必须在 +0（`@guest_state(%host)` = gep i8 0）。
+//
+// ★ 三份上下文 = **三条宿主线程各一份** `thread_local HostCtx`：
+//     主派发循环（`AotHost::run`）/ 音频 feeder（`AudioEngine` 的 feeder 线程）/
+//     winmm 定时器（`AotWinmmRunner` 的服务线程）。三份 state / 计数器 / 哨兵**互不共享**；
+//     `GuestMemory` / `ShimRegistry` / `Seh` 仍按各自线程的现有对象（⛔ 本类型不复制 `X86`）。
+//   ★ `role` / `cpu` / `ret_sentinel` / `seh` 只是**读数与接线**：`cpu` 指向本线程的 `X86`，
+//     `state` 是它的 0..267 活镜像（P2b-5 仍只有 40 B 是活镜像，见 `lift_proto_shim_stub` 的注记）。
+//   ★ `stats` = 计数器 **opt-in**（v14 §8.3）：false ⇒ 所有 `g_proto_*` 的 fetch_add 不执行。
+//     打开 = `LIFT_PROTO_DABI_STATS=1`（每个线程第一次 `lift_proto_host` 时读一次 env）。
+// ---------------------------------------------------------------------------------------
+enum class HostCtxRole : std::uint32_t { Main = 0, Feeder = 1, Winmm = 2, Seh = 3 };
+
+struct HostCtx {
+    GuestState state;            // +0（kHostCtxStateOff = 0）
+    X86* cpu;                    // 本上下文执行的 `X86`（⛔ 不复制）
+    void* seh;                   // 宿主 SEH 状态机（本原型 nullptr；⛔ 不改 seh.cpp）
+    HostCtxRole role = HostCtxRole::Main;  // 主 / feeder / winmm / SEH 泵
+    std::uint32_t ret_sentinel = 0;        // 本上下文的发号哨兵（ShimRegistry；0 = 未发号）
+    bool stats = false;                    // 计数器 opt-in（默认 false）
 };
-static_assert(offsetof(ProtoHost, state) == 0, "ProtoHost.state 必须在 +0");
+static_assert(offsetof(HostCtx, state) == 0, "HostCtx.state 必须在 +0（kHostCtxStateOff）");
+static_assert(offsetof(HostCtx, cpu) == 272, "HostCtx.cpu 必须在 +272（state 之后）");
+
+// ★ 旧名保留：P2b-2/3/4 的报告与代码把这份原型叫 `ProtoHost`。⛔ 不要新增用法。
+using ProtoHost = HostCtx;
 
 // 一次性读数（`run_app.cpp` 收口打一行；⛔ 不进判据）。
 //   ★ P2b v1：`copies` = **整块 268 B 同步的次数**（每次 `lift_proto_begin` / `lift_proto_end` 各 +1）；
@@ -120,10 +141,22 @@ struct ProtoDabiStats {
     std::uint64_t shim_post_stop;
     std::uint64_t shim_post_ok;
     std::uint64_t shim_bytes;
+    // ★ P2b-5：rep 快路径（`@lift_proto_rep_bulk`）的按来源读数。
+    //   `rep_bulk` = 调用次数 · `rep_bytes` = 2×40 B/次（本原型 canonical 的活镜像仍是 40 B；
+    //   ⛔ 不是 v14 的 2×268 B）。与 ③ 的 `shim_bytes` **分开两栏**（分母不同，§8.3）。
+    std::uint64_t rep_bulk;
+    std::uint64_t rep_bytes;
+    // ★ P2b-5：三条宿主线程各自的 role（一次性读数；⛔ 不进语义判据）。
+    std::uint32_t roles;  // bit i = `HostCtxRole(i)` 至少被一个线程登记过
 };
 
 // `lift_abi.cpp` 里的 thread-local 实例 / 计数器。
-ProtoHost& protoHost();
+HostCtx& protoHost();
+// ★ P2b-5：本线程的 role 登记（feeder / winmm 入口各调一次；主线程缺省 Main）。
+void setHostCtxRole(HostCtxRole role);
+HostCtxRole hostCtxRole();
+// ★ P2b-5：计数器是否 opt-in 打开（`LIFT_PROTO_DABI_STATS=1`；缺省 false）。
+bool protoStatsEnabled();
 ProtoDabiStats protoDabiStats();
 
 }  // namespace proto

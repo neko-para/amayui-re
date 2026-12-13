@@ -9,6 +9,7 @@
 #include <string>
 
 #include "aot/aot_dispatch.h"        // `lookup` / `DispatchStats`（非桩 EA 的派发 + 统计）
+#include "aot/guest_state.h"      // ★ P2b-5：本线程的 `HostCtx.role`（winmm 的第二上下文）
 #include "core/fault_state.h"     // guest fault 现场（这条线程的登记 / 清除）
 #include "core/guest_call.h"      // `GuestCallStack::kContinuationEa`
 #include "aot/lift_abi.h"        // `lift_shim_id` / `kLiftHalt` / `liftDynLookup`
@@ -173,6 +174,9 @@ bool AotWinmmRunner::run(const WinmmTimerFire& fire, WinmmRunStats* stats, std::
         return false;
     }
     X86& cpu = ctx_->cpu();
+    // ★ P2b-5：本线程的 HostCtx 是**第三份上下文**（主派发循环 / audio feeder / winmm 服务线程各一份）。
+    //   `state` 在 +0、`cpu` 由生成物入口的 `@lift_proto_host` 设；这里只登记 role。
+    proto::setHostCtxRole(proto::HostCtxRole::Winmm);
     // 每次回调先把运行状态机复位（不清已提交的页 / TEB / 栈）。
     ctx_->resetRun();
     if (!ctx_->beginFrame(fire, kTimerCallbackReturnEa, err)) return false;

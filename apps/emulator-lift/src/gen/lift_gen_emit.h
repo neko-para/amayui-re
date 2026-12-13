@@ -315,6 +315,9 @@ struct GenEmitStats {
     //   ⚠ 这是"发过探针的站点数"，⛔ 不是"命中快路径的条数"（后者只有运行期 `rep_bulk_hits` 能说）。
     std::uint64_t rep_bulk_sites = 0;
     bool used_rep_bulk = false;
+    // ★ P2b-5：闭包里走 `@lift_proto_rep_bulk`（canonical ↔ cpu 各 40 B）的站点数。
+    //   `used_rep_bulk` 对闭包**不置位**（不发 `@lift_rep_bulk` 的 declare）；两者互斥。
+    std::uint64_t proto_dabi_rep_sites = 0;
     // ★ 构建期库内建（v1：`_memcpy`）的站点数。`used_intrinsic_memcpy` 决定发不发
     //   `llvm.memmove` 的 `declare`；每个带内建表的单元根入口 = 1 个站点（一次 `llvm.memmove`）。
     std::uint64_t intrinsic_memcpy_sites = 0;

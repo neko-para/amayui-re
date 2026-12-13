@@ -20,6 +20,7 @@
 #include "core/guest_atomic.h"
 #include "core/guest_call.h"
 #include "core/guest_token.h"
+#include "core/fault_state.h"  // ★ P2b-5：宿主入口把 canonical 登记进本线程的 fault 现场
 #include "core/host_services.h"
 #include "core/lift_instrument.h"
 #include "core/memory.h"  // `LIFT_WATCH_BUILD` / watchOn（guest store 观察；OFF 档整段不编）
@@ -881,10 +882,11 @@ namespace lift {
 namespace proto {
 
 namespace {
-// ★ 每个执行线程一份：主循环 / feeder / winmm 各有自己的 `cpu`；本原型的函数只在主线程
-//   被派发时也是安全的（不共享可变状态）。
-thread_local ProtoHost g_proto_host{};
-// ★ 观察计数器（原型构建才可能非零；默认构建里 helper 存在但没人调用 ⇒ 恒 0）。
+// ★ 每个执行线程一份：主循环 / feeder / winmm 各有自己的 `cpu`（P2b-5 的「三份上下文」=
+//   三条宿主线程各一份 `thread_local HostCtx`）。`state` 在 +0（`@guest_state(%host)`）。
+thread_local HostCtx g_proto_host{};
+thread_local bool g_proto_stats_init = false;
+// ★ 观察计数器（P2b-5 起 **opt-in**：`g_proto_host.stats == false` 时一个 fetch_add 都不执行）。
 std::atomic<std::uint64_t> g_proto_dispatches{0};
 // ★ P2b v1：整块 268 B 同步次数（`lift_proto_begin` / `lift_proto_end` 各 +1）；v1 不再调它们 ⇒ 0。
 std::atomic<std::uint64_t> g_proto_full_copies{0};
@@ -908,9 +910,31 @@ std::atomic<std::uint64_t> g_proto_shim_post_cb_deg{0};
 std::atomic<std::uint64_t> g_proto_shim_post_stop{0};
 std::atomic<std::uint64_t> g_proto_shim_post_ok{0};
 std::atomic<std::uint64_t> g_proto_shim_bytes{0};
+// ★ P2b-5：rep 快路径（`@lift_proto_rep_bulk`）与三条线程的 role 位图。
+std::atomic<std::uint64_t> g_proto_rep_bulk{0};
+std::atomic<std::uint64_t> g_proto_rep_bytes{0};
+std::atomic<std::uint32_t> g_proto_roles{0};
+
+// ★ P2b-5：计数器 opt-in 的统一入口。`stats == false` ⇒ 一次可预测分支 + 不写原子。
+inline void protoCount(std::atomic<std::uint64_t>& c) {
+    if (g_proto_host.stats) c.fetch_add(1, std::memory_order_relaxed);
+}
+inline void protoCountBy(std::atomic<std::uint64_t>& c, std::uint64_t n) {
+    if (g_proto_host.stats) c.fetch_add(n, std::memory_order_relaxed);
+}
 }  // namespace
 
-ProtoHost& protoHost() { return g_proto_host; }
+HostCtx& protoHost() { return g_proto_host; }
+
+void setHostCtxRole(HostCtxRole role) {
+    g_proto_host.role = role;
+    // ★ 一次性（每个宿主入口一次）⇒ 不受 stats 门限：`roles` 只是"哪几条线程登记过"的读数。
+    g_proto_roles.fetch_or(1u << static_cast<std::uint32_t>(role), std::memory_order_relaxed);
+}
+
+HostCtxRole hostCtxRole() { return g_proto_host.role; }
+
+bool protoStatsEnabled() { return g_proto_host.stats; }
 
 ProtoDabiStats protoDabiStats() {
     const std::uint64_t n = g_proto_dispatches.load(std::memory_order_relaxed);
@@ -933,16 +957,29 @@ ProtoDabiStats protoDabiStats() {
                           g_proto_shim_post_cb_deg.load(std::memory_order_relaxed),
                           g_proto_shim_post_stop.load(std::memory_order_relaxed),
                           g_proto_shim_post_ok.load(std::memory_order_relaxed),
-                          g_proto_shim_bytes.load(std::memory_order_relaxed)};
+                          g_proto_shim_bytes.load(std::memory_order_relaxed),
+                          g_proto_rep_bulk.load(std::memory_order_relaxed),
+                          g_proto_rep_bytes.load(std::memory_order_relaxed),
+                          g_proto_roles.load(std::memory_order_relaxed)};
 }
 
 // ★ P2b v1 的 host 边界入口：**只设 thread-local 的 `cpu` 指针，不做任何整块拷贝**。
 //   旧 ABI wrapper 的 live-in / live-out 字段同步是生成的 IR（按字段、按方向）；
-//   `lift_tick_host(host, n)` 仍然需要 `ProtoHost.cpu`。
+//   `lift_tick_host(host, n)` 仍然需要 `HostCtx.cpu`。
+//   ★ P2b-5：每个线程第一次进来读一次 `LIFT_PROTO_DABI_STATS`（计数器 opt-in）；并把 canonical
+//     地址登记进本线程的 `GuestFaultSite`（v14 §4.6 的「每个宿主入口登记一次」——不是每块物化）。
 extern "C" void* lift_proto_host(void* cpu_ptr) {
     assert(cpu_ptr != nullptr);
+    if (!g_proto_stats_init) {
+        g_proto_stats_init = true;
+        g_proto_host.stats = std::getenv("LIFT_PROTO_DABI_STATS") != nullptr;
+        // ★ `role` 由宿主入口（feeder / winmm）在第一次派发**之前**设；这里只登记当前 role 的位。
+        g_proto_roles.fetch_or(1u << static_cast<std::uint32_t>(g_proto_host.role),
+                               std::memory_order_relaxed);
+    }
     g_proto_host.cpu = static_cast<X86*>(cpu_ptr);
-    g_proto_dispatches.fetch_add(1, std::memory_order_relaxed);
+    protoCount(g_proto_dispatches);
+    lift::updateGuestFaultState(&g_proto_host.state);
     return &g_proto_host;
 }
 
@@ -954,8 +991,8 @@ extern "C" void* lift_proto_begin(void* cpu_ptr) {
     g_proto_host.cpu = &cpu;
     // 0..267 = `%GuestState`（§3.1 第二层断言在下面）；272.. 的 host-only 区**不搬**。
     std::memcpy(&g_proto_host.state, cpu_ptr, kSyncBytes);
-    g_proto_dispatches.fetch_add(1, std::memory_order_relaxed);
-    g_proto_full_copies.fetch_add(1, std::memory_order_relaxed);
+    protoCount(g_proto_dispatches);
+    protoCount(g_proto_full_copies);
     return &g_proto_host;
 }
 
@@ -966,7 +1003,7 @@ extern "C" void lift_proto_end(void* host) {
     // ★ 显式转 `void*`：`X86` 不是 trivially copyable（含 `std::string`），但 0..267 是
     //   POD 区（§3.1 的布局断言钉住）；⛔ 这不是对整份 `X86` 做 memcpy。
     std::memcpy(static_cast<void*>(h.cpu), &h.state, kSyncBytes);
-    g_proto_full_copies.fetch_add(1, std::memory_order_relaxed);
+    protoCount(g_proto_full_copies);
 }
 
 // ★ D 函数里的 tick：IR 只认 `%host`，⛔ 不把 `X86.insns=1664` 写回 `.ll`（§8.2 的 gate）。
@@ -986,14 +1023,14 @@ extern "C" void lift_proto_stop(void* host, std::uint32_t ea, std::uint32_t kind
 // ★ P2b-2：D→D 站点的观察计数（原型读数；⛔ 不是产品税）。
 extern "C" void lift_proto_d2d(void* host) {
     (void)host;
-    g_proto_d2d_calls.fetch_add(1, std::memory_order_relaxed);
+    protoCount(g_proto_d2d_calls);
 }
 
 // ★ P2b-3：D→D 站点里 callee **status 0 返回**（调用方的 `pd_d2d_ok` 块）。
 //   ⛔ 不是"站点进入"：HANDOFF / BAIL / halt 只 +`d2d-calls`。
 extern "C" void lift_proto_d2d_ok(void* host) {
     (void)host;
-    g_proto_d2d_ok.fetch_add(1, std::memory_order_relaxed);
+    protoCount(g_proto_d2d_ok);
 }
 
 // ★ P2b-3：D↔old 桥 —— 闭包 body 里的**直接静态 guest call** 不再 HANDOFF 出 v1 帧，而是在同一个
@@ -1033,8 +1070,8 @@ std::uint32_t protoStepOnce(ProtoHost& h, std::uint32_t target, std::uint32_t mo
     } else {
         next = fn(&cpu, cpu.mem != nullptr ? cpu.mem->host(0) : nullptr, target);
         if (mode == 0) {
-            g_proto_bridge_calls.fetch_add(1, std::memory_order_relaxed);
-            g_proto_bridge_bytes.fetch_add(2 * sizeof(GuestRegs), std::memory_order_relaxed);
+            protoCount(g_proto_bridge_calls);
+            protoCountBy(g_proto_bridge_bytes, 2 * sizeof(GuestRegs));
         }
     }
     // ★ 诊断（`LIFT_PROTO_DABI_TRACE=1`；缺省一次 getenv，冷路径）：把"嵌套派发的每一步"打出来
@@ -1047,7 +1084,7 @@ std::uint32_t protoStepOnce(ProtoHost& h, std::uint32_t target, std::uint32_t mo
                      static_cast<unsigned long long>(cpu.insns));
     }
     std::memcpy(&h.state, static_cast<const void*>(&cpu), sizeof(GuestRegs));
-    if (mode == 1) g_proto_shim_post_step.fetch_add(1, std::memory_order_relaxed);
+    if (mode == 1) protoCount(g_proto_shim_post_step);
     return next;
 }
 }  // namespace
@@ -1096,9 +1133,34 @@ extern "C" std::uint32_t lift_proto_shim_stub(void* host, void* mem, std::uint32
                      stub_ea, next, cpu.r[0], cpu.esp(), cpu.r[5],
                      static_cast<unsigned long long>(cpu.insns));
     }
-    g_proto_shim_post_stub.fetch_add(1, std::memory_order_relaxed);
-    g_proto_shim_bytes.fetch_add(2u * sizeof(GuestRegs), std::memory_order_relaxed);
+    protoCount(g_proto_shim_post_stub);
+    protoCountBy(g_proto_shim_bytes, 2u * sizeof(GuestRegs));
     return next;
+}
+
+// ★ P2b-5：rep 快路径的 **D-ABI 版本**（v1 闭包里没有 `%cpu`）。与 `@lift_rep_bulk` 同一条
+//   `repBulkTry` 闸门 / 实现（⛔ 不复制第二套），只负责 canonical ↔ cpu 的同步：
+//     canonical `→ cpu` 40 B → `::lift_rep_bulk`（判 + 执行）→ `cpu → canonical` 40 B。
+//   ★ 为什么是 40 B 而不是 v14 的 2×268：本原型的 canonical 只有 40 B 是活镜像（同 ③ 的注记）；
+//     2×268 会把 40..267 的全零盖进 cpu ⇒ 清 x87 / fs·gs 基址。2×268 与 canonical 全镜像同批落地。
+//   ★ 读数按来源：`rep-bulk` 次数 / `rep-bytes` = 2×40/次；⛔ 不并进 ③ 的 `shim_bytes`。
+extern "C" bool lift_proto_rep_bulk(void* host, std::uint32_t ea, std::uint32_t kind,
+                                    std::uint32_t size) {
+    assert(host != nullptr);
+    HostCtx& h = *static_cast<HostCtx*>(host);
+    assert(h.cpu != nullptr);
+    X86& cpu = *h.cpu;
+    std::memcpy(static_cast<void*>(&cpu), &h.state, sizeof(GuestRegs));
+    const bool done = ::lift_rep_bulk(&cpu, ea, kind, size);
+    std::memcpy(&h.state, static_cast<const void*>(&cpu), sizeof(GuestRegs));
+    protoCount(g_proto_rep_bulk);
+    protoCountBy(g_proto_rep_bytes, 2u * sizeof(GuestRegs));
+    static const bool trace_rep = std::getenv("LIFT_PROTO_DABI_TRACE") != nullptr;
+    if (trace_rep) {
+        std::fprintf(stderr, "[rep] ea=%08X kind=%u size=%u done=%d ecx=%08X esi=%08X edi=%08X\n", ea, kind,
+                     size, done ? 1 : 0, cpu.r[1], cpu.r[6], cpu.r[7]);
+    }
+    return done;
 }
 
 // ★ P2b-4 ④：`@lift_shim_post` 的回调判据 —— 与 v14 §3.7 的 `@callback_active` 逐字同义：
@@ -1133,7 +1195,7 @@ extern "C" std::uint32_t lift_proto_callback_match(void* host, std::uint32_t nex
     const bool cb2 = cpu.shim.callback.active && next == cpu.shim.callback.callback_ea;
     const bool cb1 = cpu.calls != nullptr && cpu.calls->active() && next == cpu.calls->currentFn();
     if (synthetic || cb2 || cb1) {
-        g_proto_shim_post_cb.fetch_add(1, std::memory_order_relaxed);
+        protoCount(g_proto_shim_post_cb);
         static const bool trace_cb = std::getenv("LIFT_PROTO_DABI_TRACE") != nullptr;
         if (trace_cb) {
             std::fprintf(stderr, "[shim-post] cb match next=%08X (%s) -> handoff(host pump)\n", next,
@@ -1141,7 +1203,7 @@ extern "C" std::uint32_t lift_proto_callback_match(void* host, std::uint32_t nex
         }
         return 1u;
     }
-    g_proto_shim_post_cb_deg.fetch_add(1, std::memory_order_relaxed);
+    protoCount(g_proto_shim_post_cb_deg);
     static const bool trace_deg = std::getenv("LIFT_PROTO_DABI_TRACE") != nullptr;
     if (trace_deg) {
         std::fprintf(stderr, "[shim-post] cb NOT-entry next=%08X -> degrade to 5 (one dispatch)\n", next);
@@ -1152,13 +1214,13 @@ extern "C" std::uint32_t lift_proto_callback_match(void* host, std::uint32_t nex
 // ★ P2b-4 ①：`@lift_shim_post` 的 "status 0 返回" 计数（IR 的 `sp_resume` 块调）。
 extern "C" void lift_proto_shim_post_ok(void* host) {
     (void)host;
-    g_proto_shim_post_ok.fetch_add(1, std::memory_order_relaxed);
+    protoCount(g_proto_shim_post_ok);
 }
 
 // ★ P2b-4：`@lift_shim_post` 的入口计数（IR 的 `entry` 调一次）。
 extern "C" void lift_proto_shim_post_enter(void* host) {
     (void)host;
-    g_proto_shim_post.fetch_add(1, std::memory_order_relaxed);
+    protoCount(g_proto_shim_post);
 }
 
 // ★ P2b-4：`@lift_shim_post` 的**响亮停**（保留值 0 / 0xFFFFFFFF、③ 的循环上界、⑤ 的 miss）。
@@ -1167,7 +1229,7 @@ extern "C" void lift_proto_shim_post_stop(void* host, std::uint32_t ea) {
     assert(host != nullptr);
     ProtoHost& h = *static_cast<ProtoHost*>(host);
     if (h.cpu != nullptr) ::lift_stop(h.cpu, ea, ::kLiftStopOther);
-    g_proto_shim_post_stop.fetch_add(1, std::memory_order_relaxed);
+    protoCount(g_proto_shim_post_stop);
 }
 
 

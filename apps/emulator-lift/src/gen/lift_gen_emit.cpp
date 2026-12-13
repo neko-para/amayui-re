@@ -4979,6 +4979,11 @@ void FnEmit::emitTailCallTo(std::uint32_t owner_root, std::uint32_t target) {
 }
 
 void FnEmit::emitProtoHandoff(const std::string& next) {
+    // ★ P2b-5：HANDOFF 结束一个块；**同一块可能有多条 cross-component 出口**（各发一个 HANDOFF
+    //   块）⇒ ⛔ 不能复用上一个 HANDOFF 块里的 `%st` GEP（那样第二个块会引用不支配它的 SSA 值，
+    //   clang 实测：`Instruction does not dominate all uses!`）。清掉 GEP 缓存 ⇒ 每个 HANDOFF
+    //   块在自己的块里重新发 GEP（值缓存 `reg_cache_` 不动：那是本块的入口值 / 已算出的 SSA）。
+    for (auto& g : st_gep_) g.clear();
     for (int s = 0; s < 9; ++s) {
         add("store i32 " + loadReg(s) + ", ptr " + stGep(s) + ", align 4");
         ++st_store_lines_;
@@ -6565,19 +6570,29 @@ void FnEmit::emitString(const Insn& in) {
         // ===================== ① 闸门快路径探针 =====================
         // 判据全在 runtime：`@lift_rep_bulk` → `lift::repBulkTry` → `repBulkPlan` + `repBulkExecute`。
         // 发射器只发**一次**调用，并把"放行了吗"当分支条件；拒绝 ⇒ 走下面那段逐元素 IR。
+        // ★ P2b-5：闭包（`dabi_`）走 `@lift_proto_rep_bulk(ptr %host, …)` —— 同一份闸门 / 执行，
+        //   只是同步改到 canonical ↔ cpu（各 40 B）；⛔ 闭包里没有 `%cpu`，也⛔ 不复制第二套闸门。
         const std::string handled = tmp();
         const std::string slow = "st_slow_" + id, done = "st_done_" + id;
-        syncBeforeHostCall();  // ★ 宿主调用前：挂账 tick 结算 + 脏寄存器物化（`%st` 才是最新）
-        add(handled + " = call i1 @lift_rep_bulk(ptr %cpu, i32 " + i32c(in.ea) + ", i32 " +
-            (in.op == Op::Stos ? "1" : "0") + ", i32 " + std::to_string(size) + ")");
-        stats_->used_rep_bulk = true;
+        syncBeforeHostCall();  // ★ 宿主调用前：挂账 tick 结算 + 脏寄存器物化（`%st` / canonical 才是最新）
+        if (dabi_) {
+            add(handled + " = call i1 @lift_proto_rep_bulk(ptr %host, i32 " + i32c(in.ea) + ", i32 " +
+                (in.op == Op::Stos ? "1" : "0") + ", i32 " + std::to_string(size) + ")");
+            ++stats_->proto_dabi_rep_sites;
+        } else {
+            add(handled + " = call i1 @lift_rep_bulk(ptr %cpu, i32 " + i32c(in.ea) + ", i32 " +
+                (in.op == Op::Stos ? "1" : "0") + ", i32 " + std::to_string(size) + ")");
+            stats_->used_rep_bulk = true;
+        }
         ++stats_->rep_bulk_sites;
         add("br i1 " + handled + ", label %" + done + ", label %" + slow);
         put(slow + ":\n");
         // ★ 拒绝路径**重新读**寄存器：宿主调用可能改了 8 GPR（放行时 ECX/ESI/EDI 都变了）⇒ 缓存作废。
         //   ⚠ `esi0`/`edi0`/`ecx0`/`n`/`dfb` 是**调用之前**算出来的 SSA 值 —— 它们在 `slow` 与 `done`
         //     两个块里都支配（`done` 的写回要用），而拒绝路径不写 guest 状态（`rep_bulk.h` 的契约）。
-        invalidateRegs();
+        //   ★ P2b-5：闭包不能 `invalidateRegs()`（`written_this_block_` 会撞 M2 的"值丢失"认据）；
+        //     拒绝时 canonical 未被写 ⇒ 这些 SSA 值仍是当前值，直接沿用。
+        if (!dabi_) invalidateRegs();
         // ---- ② 逐元素臂（闸门拒绝时唯一的路；与改动前逐字节相同）----
         // SMC：整段一次（只剩 `LIFT_WATCH` 的写观察；见函数头注）
         const std::string dn = bin("sub", "i32", edi0, n);
@@ -6640,7 +6655,7 @@ void FnEmit::emitString(const Insn& in) {
         put(xb + ":\n");
         add("br label %" + after);
         put(after + ":\n");
-        invalidateRegs();  // ★ 合并点之后：分支/循环里 load 过的缓存值不许再用
+        if (!dabi_) invalidateRegs();  // ★ 合并点之后：分支/循环里 load 过的缓存值不许再用
         // 收尾：ECX = 0；ESI/EDI 各走 `n`（32 位回绕）。两个方向都用 `dfb` 选 ⇒ 无 phi 合并。
         storeReg(1, "0");
         if (in.op == Op::Movs)
@@ -6649,9 +6664,22 @@ void FnEmit::emitString(const Insn& in) {
         // ★ 慢路径在**自己的块里**把写回落盘：`done` 是合并点，那里必须让缓存为空（快路径没有这些值）。
         flushRegs();
         add("br label %" + done);
-        // ===================== ③ 合并点（两条路都到这里；寄存器已在 `%st` 里）=====================
+        // ===================== ③ 合并点（两条路都到这里；寄存器已在 `%st` / canonical 里）=========
         put(done + ":\n");
-        invalidateRegs();
+        if (dabi_) {
+            // ★ P2b-5：快路径（helper 写了 canonical）/ 慢路径（`flushRegs` 刚写了 canonical）都让
+            //   canonical 成为唯一真源 ⇒ 合并点**逐字段 reload 9 槽**（⛔ 不 invalidate：闭包里
+            //   `written_this_block_` 会让后续 `loadReg` 撞 M2 的"值丢失"判据）。
+            for (int s = 0; s < 9; ++s) {
+                const std::string g = stGep(s);
+                const std::string v = tmp();
+                add(v + " = load i32, ptr " + g + ", align 4");
+                reg_cache_[s] = v;
+                reg_dirty_[s] = false;
+            }
+        } else {
+            invalidateRegs();
+        }
         return;
     }
 
@@ -9298,6 +9326,8 @@ void FnEmit::emitProtoSupport() {
     put("declare i32 @lift_proto_callback_active(ptr)\n");
     put("declare i32 @lift_proto_callback_match(ptr, i32)\n");
     put("declare i32 @lift_proto_step(ptr, ptr, i32, i32)\n");
+    // ★ P2b-5：rep 快路径的 D-ABI 版本（闭包里没有 `%cpu`；canonical ↔ cpu 各 40 B）。
+    put("declare i1 @lift_proto_rep_bulk(ptr, i32, i32, i32)\n");
     put("declare %GuestRet @lift_entry_miss(ptr, i32, i32)\n\n");
     // `{kind, fn}`：本切片的**全部** selected root；miss = {-1, null}。
     put("define %LiftEntry @lookup_entry(i32 %ea) {\n");
@@ -9873,8 +9903,12 @@ static const char* protoDabiNeedsCpuReason(const Insn& in, bool closure) {
         return "non-lock cmpxchg with memory destination (mid-block invalidateRegs)";
     if (guestAtomicKindOf(in, nullptr)) return "guest atomic RMW (C2 gate)";
     if (in.rep != 0 && (in.op == Op::Movs || in.op == Op::Stos || in.op == Op::Lods ||
-                        in.op == Op::Scas || in.op == Op::Cmps))
+                        in.op == Op::Scas || in.op == Op::Cmps)) {
+        // ★ P2b-5：闭包里的 rep 走 `@lift_proto_rep_bulk`（D-ABI 版本，canonical ↔ cpu 各 40 B）；
+        //   非 rep 的 scas/cmps 本来就是纯 IR，不引用 `%cpu`。单函数原型仍然拒绝 rep。
+        if (closure) return nullptr;
         return "rep string op";
+    }
     for (int i = 0; i < 3; ++i) {
         const Operand& op = in.ops[i];
         if (op.kind == OpKind::Mem && (op.mem.seg_fs || op.mem.seg_gs))
@@ -9885,7 +9919,12 @@ static const char* protoDabiNeedsCpuReason(const Insn& in, bool closure) {
 
 std::string FnEmit::run() {
     // ★ 三个开关都关 ⇒ **整段跳过**（连 preds/succs 都不算）⇒ 默认档逐字节不变是结构性的。
-    if (a_on_ || ssa_stats_ != nullptr || join_stats_ != nullptr || b_on_) buildSsaGraph();
+    // ★ P2b-5 / P4-M1：**闭包的块入口 phi 传播不依赖 A / JOIN 开关**。`emitProtoPhi` 读 `preds_`
+    //   / `succs_`，而它们只在 `buildSsaGraph()` 里建。OFF-SSA + closure 时若不建图，
+    //   `emitProtoPhi` 早退 ⇒ 跨块寄存器**静默回到 `v1EntryValue`（入口值）**——正是 P3-M2 的
+    //   形状（实测：`bb_4E8BDE` 的 ESP 用了入口值而不是 D→D callee 的 live-out）。
+    //   ⇒ `dabi_closure_` 也建图（只做分析，不改 A 的发射）；默认档 `dabi_closure_ == false` 不变。
+    if (a_on_ || ssa_stats_ != nullptr || join_stats_ != nullptr || b_on_ || dabi_closure_) buildSsaGraph();
     std::vector<std::uint32_t> entries = comp_.entries;
     std::sort(entries.begin(), entries.end());
     entries.erase(std::unique(entries.begin(), entries.end()), entries.end());

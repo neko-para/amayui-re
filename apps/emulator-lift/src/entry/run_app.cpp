@@ -2378,17 +2378,18 @@ int runApp(int argc, char** argv, const AppOptions& options) {
     // ★ P2a / P2b 原型的**一次性**读数（只在真的切过函数时出现；默认构建恒 0 ⇒ 一行都不打）。
     //   P2b v1：`copies` / `bytes` = 整块 268 B 同步次数 / 字节（正常 dispatch 应为 0）；
     //   live-in / live-out 的字段同步是生成 IR 的 static 计数，⛔ 不并入 `bytes`（分母不同）。
-    if (readout_detail) {
+    if (readout_detail && lift::proto::protoStatsEnabled()) {
         const lift::proto::ProtoDabiStats ps = lift::proto::protoDabiStats();
         if (ps.dispatches != 0) {
             std::printf("proto-dabi: dispatches=%llu full-copies=%llu full-bytes=%llu d2d-calls=%llu"
                         " d2d-ok=%llu bridge-calls=%llu bridge-bytes=%llu"
                         " shim-post=%llu shim-stub=%llu shim-step=%llu shim-cb=%llu/%llu shim-stop=%llu"
-                        " shim-post-ok=%llu shim-bytes=%llu"
-                        "（P2b v1/P2b-4：正常 dispatch 0 次整块 268 B；d2d-calls=站点进入 / d2d-ok=status 0；"
+                        " shim-post-ok=%llu shim-bytes=%llu rep-bulk=%llu rep-bytes=%llu roles=%X"
+                        "（P2b v1/P2b-4/P2b-5：正常 dispatch 0 次整块 268 B；d2d-calls=站点进入 / d2d-ok=status 0；"
                         "bridge=调用点第一次派发；shim-post=@lift_shim_post 进入 / shim-stub=③ / shim-step=⑤ /"
                         "shim-cb=④命中(交回宿主)/④入口不匹配(降级⑤) / shim-post-ok=①回到 resume /"
-                        "shim-bytes=③的 2×40 B（原型 canonical 只有 40 B 活镜像））\n",
+                        "shim-bytes=③的 2×40 B / rep-bulk=闭包 rep 快路径 / rep-bytes=2×40 B/次；"
+                        "roles=已登记线程 role 位图（0=主 1=feeder 2=winmm 3=SEH））\n",
                         static_cast<unsigned long long>(ps.dispatches),
                         static_cast<unsigned long long>(ps.copies),
                         static_cast<unsigned long long>(ps.bytes),
@@ -2403,7 +2404,10 @@ int runApp(int argc, char** argv, const AppOptions& options) {
                         static_cast<unsigned long long>(ps.shim_post_cb_deg),
                         static_cast<unsigned long long>(ps.shim_post_stop),
                         static_cast<unsigned long long>(ps.shim_post_ok),
-                        static_cast<unsigned long long>(ps.shim_bytes));
+                        static_cast<unsigned long long>(ps.shim_bytes),
+                        static_cast<unsigned long long>(ps.rep_bulk),
+                        static_cast<unsigned long long>(ps.rep_bytes),
+                        static_cast<unsigned>(ps.roles));
         }
     }
     // ★ B2′（2026-11-29）：**一次性**读数（⛔ 不周期打；`AGENTS.md` §12.8-3 允许一次性输出）。

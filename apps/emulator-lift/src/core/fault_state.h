@@ -46,11 +46,18 @@ struct GuestFaultSite {
     const std::uint32_t* block_ea = nullptr;
     std::uint32_t stub_page = 0;
     std::uint32_t stub_span = 0;
+    // ★ P2b-5（v14 §4.6）：canonical（`HostCtx.state`）的地址。**只在宿主入口登记一次**
+    //   （`lift_proto_host` 每个线程第一次进来时写；⛔ 不每块物化）。它给"cpu 不可用"的
+    //   场合一个只读兜底：从 8 GPR + eflags + eip 打现场，**EA 仍只来自 `block_ea` / side table**
+    //   ⇒ ⛔ 不声称寄存器是精确的（内存 fault 的寄存器 = 最近一次提交点）。
+    const proto::GuestState* state = nullptr;
 };
 
 // 当前线程的现场（登记 / 清除都只写一个 thread_local POD）。
 void setGuestFaultSite(const GuestFaultSite& site);
 void clearGuestFaultSite();
+// ★ P2b-5：宿主入口把 canonical 地址登记进本线程的现场（未登记现场时是 no-op）。
+void updateGuestFaultState(const proto::GuestState* state);
 
 // 打印现场（唯一实现；`fault-report` CTest 直接驱动它）：eip / block EA / 寄存器 / 32 字栈。
 // ★ `site.cpu == nullptr` ⇒ 打一行"没有登记现场"（⛔ 不伪造 0 寄存器）。

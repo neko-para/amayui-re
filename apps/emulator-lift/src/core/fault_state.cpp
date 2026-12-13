@@ -31,9 +31,29 @@ void aotFaultHook(const AccessSite& site) {
 
 void setGuestFaultSite(const GuestFaultSite& site) { g_site = site; }
 void clearGuestFaultSite() { g_site = GuestFaultSite{}; }
+void updateGuestFaultState(const proto::GuestState* state) {
+    // ★ 只在**已登记现场**的线程上写（主循环 / feeder / winmm 入口各一次）⇒ 其它线程 no-op。
+    if (g_site.cpu != nullptr) g_site.state = state;
+}
 
 void printGuestFaultSite(const GuestFaultSite& site, std::FILE* out) {
     if (site.cpu == nullptr) {
+        // ★ P2b-5：cpu 不可用时，若登记过 canonical（`HostCtx.state`），从它打 8 GPR + eflags + eip。
+        //   ⛔ EA 不从这里取（canonical 没有"精确 fault EA"）；⛔ 不写"精确寄存器"——这是
+        //   **最近一次提交点**的值（内存 fault 的第二档，v14 §4.6 / M41）。
+        if (site.state != nullptr) {
+            static const char* const reg_names[8] = {"eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi"};
+            char buf[32];
+            std::fprintf(out, "  aot        : (本线程没有 cpu 现场；从 canonical HostCtx.state 打 8 GPR + eflags + eip)\n");
+            for (int i = 0; i < 8; ++i) {
+                std::snprintf(buf, sizeof(buf), "%s", reg_names[i]);
+                std::fprintf(out, "  %-10s : %08X\n", buf, site.state->r.r[i]);
+            }
+            std::fprintf(out, "  eflags     : %08X\n", site.state->r.eflags);
+            std::fprintf(out, "  eip        : %08X  (canonical：最近一次提交点，⛔ 不是精确 fault 现场)\n",
+                         site.state->r.eip);
+            return;
+        }
         // 没有登记现场 ⇒ **明说**，⛔ 不打一份 0 寄存器冒充实测值。
         std::fprintf(out, "  aot        : (本线程没有登记 guest fault 现场：AOT 执行循环之外 / 音频 feeder 线程)\n");
         return;
