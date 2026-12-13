@@ -7,6 +7,7 @@
 #include "core/shims.h"
 
 #include <algorithm>
+#include <cassert>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
@@ -572,6 +573,10 @@ void ShimRegistry::prepareLocked(const ShimDef& src, ShimCallDef* out, bool* tra
     out->id = src.id;
     out->conv = src.conv;
     out->argc = src.argc;
+    // ★ S2：**唯一**计算 cleanup 的地方（见 shims.h 的 `ShimCallDef::cleanup`）。
+    //   `invokePrepared` 由它反推 `ShimCall::stdcall_bytes`，`%ShimOut` 薄壳的 esp 断言直接读它。
+    //   ⛔ 不要再在 `invokePrepared` / `lift_proto_shim_shell` 里按 `conv/argc` 现推第二份式子。
+    out->cleanup = 4u + ((src.conv == Conv::Stdcall) ? static_cast<std::uint32_t>(src.argc) * 4u : 0u);
     *trace_on = trace_;
     *timing_on = timing_;
     if (out->id < defs_.size()) {
@@ -588,7 +593,7 @@ bool ShimRegistry::prepareById(std::uint32_t id, ShimCallDef* out, bool* trace_o
     //     **一次锁**。为什么语义不变：两次拷贝的源都是 `defs_[id]`（表在 fn 之前不会变，
     //     `fn` 里即使 `addRuntime` 也只 push_back），`called/call_count` 仍在锁内自增，
     //     `fn` 仍在锁外跑。
-    //   ★ shim-fast #2：`local` 是 `ShimCallDef`（POD）⇒ 只拷 48 B，不碰字符串。
+    //   ★ shim-fast #2：`local` 是 `ShimCallDef`（POD）⇒ 只拷 56 B，不碰字符串。
     //   ★ S1a：本函数是 `invokeById` / `invokeByIdOutcome` 的**同一条**上半段（判 id + 取 def + 记账）。
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (id >= defs_.size()) return false;
@@ -613,7 +618,7 @@ ShimOutcome ShimRegistry::invokeByIdOutcome(X86& cpu, std::uint32_t id) {
         // 与 `liftShimCommon` 的"反查不到"**同一个**响亮停机点（⛔ 不新增静默路径）。
         const std::uint32_t ret_ea = cpu.mem != nullptr ? cpu.mem->rd32(cpu.esp()) : 0u;
         trapUnimplemented(cpu, "(lift)", "invokeByIdOutcome", "id 不在 shim 注册表里", ret_ea);
-        return ShimOutcome{ShimOutcomeKind::Stop, 0};
+        return ShimOutcome{ShimOutcomeKind::Stop, 0, 0};
     }
     return invokePrepared(cpu, local, trace_on, timing_on);
 }
@@ -642,7 +647,10 @@ ShimOutcome ShimRegistry::invokePrepared(X86& cpu, const ShimCallDef& def, bool 
     // ★ 运行期注册的 thunk（COM vtable 槽）靠它认出"我是哪个槽"（见 shims.h 的 ShimCall::def）。
     //   指向**本函数栈上的 POD 视图**：fn 执行期间有效，与改动前指向栈上拷贝的寿命相同。
     call.def = &def;
-    call.stdcall_bytes = (def.conv == Conv::Stdcall) ? static_cast<std::uint32_t>(def.argc) * 4u : 0u;
+    // ★ S2：`stdcall_bytes` 不再在这里按 `Conv/argc` 现推 —— 它由 `prepareLocked` 的
+    //   `ShimCallDef::cleanup`（总字节）减掉返回地址那 4 字节得到。⛔ 保持"一份式子"。
+    assert(def.cleanup >= 4u);
+    call.stdcall_bytes = def.cleanup - 4u;
 
     // ★ lift-opt #1（2026-11-22）+ shim-fast #2（2026-11-23）：这里**不再**拷
     //   `trace_module` / `trace_name` 两份 `std::string`：它们只在下面的 `if (trace_on)` 里被读，
@@ -654,7 +662,7 @@ ShimOutcome ShimRegistry::invokePrepared(X86& cpu, const ShimCallDef& def, bool 
         // 见上面的 `trapUnimplemented`）。
         trapUnimplemented(cpu, def.module, def.name, def.reason, ret_ea, def.stub_ea, def.conv, def.argc);
         // ★ S1a：`trapUnimplemented` 已置 `running = false` ⇒ 四档里就是 `Stop`。
-        return ShimOutcome{ShimOutcomeKind::Stop, 0};
+        return ShimOutcome{ShimOutcomeKind::Stop, 0, 0};
     }
 
     // ★ 并发契约（guest_token.h）：**所有 guest 可见的共享容器访问都发生在 shim 实现里**
@@ -760,13 +768,16 @@ ShimOutcome ShimRegistry::invokePrepared(X86& cpu, const ShimCallDef& def, bool 
     //   ⚠ 旧 ②a / 保留值的三个角落（`next ∈ {kLiftHalt(0xFFFFFFFE), 0, 0xFFFFFFFF}`）今天**没有**
     //     `take_control` 生产者会把 `cpu.eip` 写成它们（只有 U-ABI 的返回值会）⇒ 这里不另设分支；
     //     若将来出现，必须像 ③ 一样**显式**归到 `Stop`，⛔ 不许让它落进 `Redirect`。
-    if (!cpu.running) return ShimOutcome{ShimOutcomeKind::Stop, 0};
+    //   ★ S2：`popped` = 本次调用**实际**弹掉的栈字节。`take_control` 的调用**不弹参**（见上），
+    //     所以它必须是 0；否则 `%ShimOut` 壳的 esp 断言会把合法的回调同步返回误判成栈错。
+    const std::uint32_t popped = call.take_control ? 0u : def.cleanup;
+    if (!cpu.running) return ShimOutcome{ShimOutcomeKind::Stop, 0, popped};
     if (call.take_control) {
-        if (cpu.eip == kSehDispatchEa) return ShimOutcome{ShimOutcomeKind::Seh, cpu.eip};
-        if (cpu.eip == ret_ea) return ShimOutcome{ShimOutcomeKind::Normal, ret_ea};
-        return ShimOutcome{ShimOutcomeKind::Redirect, cpu.eip};
+        if (cpu.eip == kSehDispatchEa) return ShimOutcome{ShimOutcomeKind::Seh, cpu.eip, 0u};
+        if (cpu.eip == ret_ea) return ShimOutcome{ShimOutcomeKind::Normal, ret_ea, popped};
+        return ShimOutcome{ShimOutcomeKind::Redirect, cpu.eip, 0u};
     }
-    return ShimOutcome{ShimOutcomeKind::Normal, ret_ea};
+    return ShimOutcome{ShimOutcomeKind::Normal, ret_ea, popped};
 }
 
 }  // namespace lift

@@ -924,7 +924,7 @@ enum Ctr : std::size_t {
     kCtrHostIn,           // ★ P2b-6：canonical → cpu 次数
     kCtrHostOut,          // ★ P2b-6：cpu → canonical 次数
     kCtrShimShell,        // ★ S1b：`%ShimOut` 薄壳真的执行了（判据 2）
-    kCtrShimShellEspBad,  // ★ S1b：`%ShimOut.esp` != sp + 4 + stdcall_bytes（判据 3）
+    kCtrShimShellEspBad,  // ★ S1b/S2：`%ShimOut.esp` != sp + `ShimOutcome::cleanup`（判据 3）
     kCtrCount
 };
 std::atomic<std::uint64_t> g_proto_ctr[kCtrCount];
@@ -1241,7 +1241,8 @@ extern "C" std::uint32_t lift_proto_shim_stub(void* host, void* mem, std::uint32
 //     `core/x86.h` 的 `X87State`）；`xmm0` = `cpu.xmm[0]` 的 16 字节。★ D 体在生成期就拒绝
 //     x87 / SSE ⇒ S1 的调用点**不消费**这两个字段（值在 `cpu` 里已是真值）；S3 才接返回值通道。
 //
-//   ⚠ **esp 断言**（需求单判据 3）：Normal 档下 `out->esp` 必须 == `sp + 4 + stdcall_bytes`。
+//   ⚠ **esp 断言**（需求单判据 3）：Normal 档下 `out->esp` 必须 == `sp + 本次实际弹掉的字节`
+//     = `sp + oc.cleanup`（唯一来源 = `prepareLocked` 的 `ShimCallDef::cleanup`；Varargs 的槽是 4）。
 //     · 判定本身**不是零成本**：每 Normal 调用一次 `want` 计算 + 一次比较（`shimShellAssertOn()`
 //       的一次性 `getenv` 只在那一支里）；
 //     · 违反 ⇒ 计数 `g_proto_ctr[kCtrShimShellEspBad]` **无条件** +1（⛔ 不受 stats 门限）；
@@ -1350,10 +1351,11 @@ extern "C" void lift_proto_shim_shell(void* host, std::uint32_t import_index,
     // ⑥ payload + 判据 3 的 esp 断言。
     shellFillPayload(cpu, oc.kind, oc.next, out);
     if (oc.kind == ShimOutcomeKind::Normal) {
-        // `invokePrepared` 的唯一式子：`4 + (Stdcall ? argc*4 : 0)`（⛔ 不在这里另推 ABI 字节数）。
-        const std::uint32_t bytes =
-            (def->conv == Conv::Stdcall) ? static_cast<std::uint32_t>(def->argc) * 4u : 0u;
-        const std::uint32_t want = sp + 4u + bytes;
+        // ★ S2（REQ-01M9R2K6CWMNJJGFZN3T8K86SE）：esp 断言只读 `oc.cleanup` —— 它是
+        //   `invokePrepared` **实际**弹掉的栈字节，唯一来源 = `prepareLocked` 的 `ShimCallDef::cleanup`
+        //   （= `4 + (Stdcall ? argc*4 : 0)`）。本槽 Varargs ⇒ cleanup = 4 ⇒ `want = sp + 4`。
+        //   ⛔ 这里**不**按 `Conv/argc` 现推第二份式子（那是 S1 的旧形状）。
+        const std::uint32_t want = sp + oc.cleanup;
         if (out->esp != want) {
             // ★ 复审 P2：这一笔**无条件**记账（⛔ 不过 `protoCount` 的 `g_proto_host.stats` 门）——
             //   判据 3 的不变量违反必须在**默认档**也留得下痕迹（正常路径 0 次写入 ⇒ 零结构成本）。
@@ -1361,9 +1363,10 @@ extern "C" void lift_proto_shim_shell(void* host, std::uint32_t import_index,
             g_proto_ctr[kCtrShimShellEspBad].fetch_add(1, std::memory_order_relaxed);
             if (shimShellAssertOn()) {
                 std::fprintf(stderr,
-                             "[shim-shell] ⛔ esp 断言失败：slot=%08X %s!%s sp=%08X stdcall_bytes=%u "
+                             "[shim-shell] ⛔ esp 断言失败：slot=%08X %s!%s sp=%08X cleanup=%u "
                              "want=%08X got=%08X\n",
-                             slot_ea, def->module.c_str(), def->name.c_str(), sp, bytes, want, out->esp);
+                             slot_ea, def->module.c_str(), def->name.c_str(), sp, oc.cleanup, want,
+                             out->esp);
                 std::fflush(stderr);
                 std::abort();
             }

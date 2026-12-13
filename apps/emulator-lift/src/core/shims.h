@@ -110,10 +110,15 @@ enum class ShimOutcomeKind : std::uint8_t {
 struct ShimOutcome {
     ShimOutcomeKind kind = ShimOutcomeKind::Normal;
     std::uint32_t next = 0;
+    // ★ S2：本次调用**实际**弹掉的 guest 栈字节（含返回地址）—— 壳的 esp 断言只读它。
+    //   唯一来源 = `ShimCallDef::cleanup`（`prepareLocked` 算一次）；`take_control` 的 Normal
+    //   （回调同步跑完回到原调用点）**不弹参** ⇒ 这里是 0（所以断言对那一支也成立）。
+    //   Stop / Redirect / Seh 没有"弹了多少"的语义 ⇒ 0。
+    std::uint32_t cleanup = 0;
 };
 
 
-// ★ 热路径的 **POD 视图**：`prepareLocked` 每次调用只拷下面这些字段（x64 上 48 B），
+// ★ 热路径的 **POD 视图**：`prepareLocked` 每次调用只拷下面这些字段（x64 上 56 B），
 //   ⛔ 不再按值拷 `ShimDef` 里的两个 `std::string`（旧形状里 `D3DXMatrixMultiply` 的 17 字符名
 //   > SSO ⇒ 每调用一次就 malloc / free 一次；其余名字也至少两段 memcpy）。
 //   `module` / `name` 指向登记项里的 `std::string::c_str()`：`defs_` 是 `std::deque`
@@ -130,6 +135,12 @@ struct ShimCallDef {
     std::uint32_t id = 0;
     Conv conv = Conv::Stdcall;
     int argc = 0;
+    // ★ S2（REQ-01M9R2K6CWMNJJGFZN3T8K86SE）：一次**Normal 返回**要抬的 guest 栈**总字节**
+    //   = 4（返回地址）+ (Stdcall ? argc*4 : 0)。**唯一计算点 = `prepareLocked`**（shims.cpp）；
+    //   `invokePrepared` 用它填 `ShimCall::stdcall_bytes`（`cleanup - 4`），`%ShimOut` 薄壳的
+    //   esp 断言直接读它（`want = sp + cleanup`）。⛔ 不许在别处按 `Conv/argc` 现推第二份式子。
+    //   `take_control` 的 Normal（`finishGuestCallback`）不弹参 ⇒ 那个调用的 outcome 里是 0。
+    std::uint32_t cleanup = 4;
 };
 
 struct ShimDef {
@@ -300,7 +311,7 @@ private:
     //   ⇒ 每次 shim 调用付 **两把 `recursive_mutex` + 两次 `ShimDef` 拷贝**（每个 def 两个
     //   `std::string`）。现在"取 def + 记账"在**一次**加锁里完成（`prepareLocked`），
     //   然后把所有权交给这里 ⇒ **一次锁**。
-    // ★ 2026-11-23（shim-fast #2）：`prepareLocked` **只拷 POD 字段**（`ShimCallDef`，48 B），
+    // ★ 2026-11-23（shim-fast #2）：`prepareLocked` **只拷 POD 字段**（`ShimCallDef`，56 B），
     //   两个 `std::string` 不再按值拷 —— `module` / `name` 改成指向 `defs_`（deque，引用稳定）
     //   里那两个字符串的 `const char*`。记账（`called` / `call_count`）仍在锁内、逐字未改。
     void prepareLocked(const ShimDef& src, ShimCallDef* out, bool* trace_on, bool* timing_on);
