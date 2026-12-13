@@ -1782,6 +1782,8 @@ store i32 %resume, ptr %addr
 store i32 %sp, ptr (canonical.esp)
 store i32 %resume, ptr (canonical.eip)
 ; ③ 调用：D-ABI 直接 call；shim helper 走 @lift_shim_post（五分类，§3.7），返回同一 %GuestRet 形状
+;    ⛔ 2026-12-14 起这条 **shim 形状已定为要拆掉**：见 §13（shim = 真调用 + `%ShimRet` 薄壳 + 直接在
+;    `%bb_<resume>` 继续）。本节其余（直接 call / BAIL 匹配 / 返回点）不变。
 ;    ★ shim 站点：helper 在返回前已把 cpu_ 0..267 写回 canonical（§3.7 的同步义务，B17）
 %r  = call %GuestRet @g_C(ptr %host, ptr %mem, i32 %resume)
 ; 或（shim 站点）%r = call %GuestRet @lift_shim_post(ptr %host, ptr %mem, i32 %next, i32 %resume)
@@ -3311,7 +3313,12 @@ llvm-objdump -d --no-show-raw-insn apps/emulator-lift/out/amayui-core.dll
      shim-post-ok=4 cont-ok=0` ⇒ `-3` miss / 桩页 / `cur` 哨兵三种出口都能排掉，只剩 64 步上界。
      ⚠ **不单调**：64 / 105 根停**同一 EA**，但派发数 63,594 ≫ 325 ⇒ "边界 = 第 50 根"只对
      `r-g64.txt` 的前缀顺序成立，⛔ 不能读成"任何 ≥50 根的集合都必红"。211 根以上未跑。
-     ⛔ **未修**；下一条待查 = 这 64 步上界是**真长链**（shim 之后确实要走 ≥64 跳）还是**环**。
+     ⛔ **未修**；这 64 步上界**已判定为“预算太小”、不是环**（`.tmp/radical-aot/p35/diag-shimpost.md`）：
+     那 64 步是 **20 条记录 × 3 个组件跳**的真表遍历（第三槽 20 个块互不相同、各出现一次；`eax` 每轮变、
+     `esp` 恒定、`insns` 每轮 +3k~7k），第 65 个 `cur=00407D19` 在派发表里**有**入口；绿侧（49 根）⑤ 步
+     平均 0.119 次/shim-post、最深 22 步。⇒ **这条“迭代帧 + 上限”的机制本身已被判为不该存在**，
+     目标形状与迁移判据见 **§13**（shim = 真调用）；在此之前只做 stopgap：预算耗尽改 `HANDOFF %sp_cur`
+     （不再 `lift_stop` 冒称“没实现这条语义”）。
 8. **P4**：1,186 个 guest 异常的逐站点 E5 可达性分类；Quit/ESC/关窗三条 route 的 frames 基线；
    `___CxxFrameHandler3` 走 `RtlUnwind` 还是合成返回点（M17 的动态确认）；
    `@seh_probe` 的 5 条合成夹具（含“`0x4E7094` 直接登记 ⇒ 不命中”的反证夹具）；
@@ -3447,5 +3454,172 @@ llvm-objdump -d --no-show-raw-insn apps/emulator-lift/out/amayui-core.dll
     P2a 的 8/8、9/10、BAIL 映射、wrapper 164 B 是**一次性人工读数**（`p2a-review §1.5`：5 条具名用例对
     scaffold 不敏感），按 AGENTS §18 **明写不进常驻门禁**；若要把 P2a 的隔离变成常驻门禁，必须**新建**一条
     能对 scaffold 红的用例（OFF 逐字节 / ON 只改 part00），⛔ 不要留成“读者自己知道”。
+
+## 13. 调用点 v13：shim = 真调用（设计单，取代 `@lift_shim_post` 五分类与 64 步上界）
+
+> **状态：设计单，未实现。** 2026-12-14。触发 = 50 根边界（§12 第 7 条第 16 轮）+
+> 用户裁决：**“调用 shim 与调用 guest 函数没有本质区别，只多一层 guest-ABI 适配；‘迭代帧 + 上限’不该存在。”**
+> 本节是**目标形状 + 迁移判据**，⛔ 不是已落地的读数。现有的 `--proto-dabi` 路径在 S1–S5 完成前照旧。
+
+### 13.1 现状（读数，不是断言）
+
+- **形状**：D 体里**所有非 D→D 的调用点**（直接调用 / 间接调用 / shim / 非入口）都走同一条路：
+  `@lift_proto_step(…, mode 0)` 拿一个 `next` EA → `@lift_shim_post(%next, %ret_ea)` 五分类
+  （① `next == %ret_ea` ⇒ 帧返回；②a 停机；②b SEH；③ 桩页；④ 回调；⑤ 迭代派发，≤64 步）。
+  出处：`lift_gen_emit.cpp` 的 `emitProtoShimPost` 注释原文——“五分类**只有这一份**：v1 调用点的
+  非 D→D 路径（直接 / 间接 / shim / 非入口）全走它”。
+- **读数**：50 根停 `0x00407D19`（`frames 0`、arena `0/0/0`）；计数
+  `shim-post=5 shim-stub=3 shim-step=65 shim-stop=1 shim-post-ok=4`。
+  那 64 步是 **20 条记录 × 3 个组件跳**的真表遍历（第三槽 20 个块互不相同、各出现一次；
+  `eax` 每轮变、`esp` 恒定、`insns` 每轮 +3k~7k）⇒ **不是环**，是预算被数据顶穿；
+  绿侧（49 根）⑤ 步平均 0.119 次/shim-post、最深 22 步。
+- **三条不成立的推断**（本节的直接靶子）：
+  1. **`next == %ret_ea` ⇒ “我这一帧 return 了”**。它只说明控制到了那个 EA，不说明返回地址被 `pop` 过；
+     而 status 0 的语义是“调用者可以从 canonical 重载 live-out 并继续”——那是关于**栈**的断言。
+     ⚠ `dabiCommitAndReturn` 里的同一判据**是可靠的**：那里 `%ret_ea` 是真 `ret` 从 `[esp]` 弹出的值。
+  2. **用运行时循环代替 call/return**：调用者的 resume EA 在构建期就已知（`call` 的下一条指令），
+     却交给运行时去“迭代到帧返回”。
+  3. **用计数当判据**：64 是原型期样本（当时最深 ~15 步）的余量，不是任何不变量。
+     它唯一的结构性理由是“这个内联循环里没人看时钟”（`--max-frames` / `--time-limit` 在 Present 观察点执行）。
+
+### 13.2 判据：为什么现状是错的
+
+1. **x86 的调用深度只在 guest 栈上**。所以“把 next EA 交回宿主继续执行”本身**不是**破坏栈——
+   那是 trampoline 的 goto，扁平化成立的前提正是它**不对帧做任何断言**。
+2. 错的是把这个 goto **升级**成帧边界：D→D 调用点压了 `%resume` 再 `call @g_C_s`，C 返回 status 0 时
+   caller 就认为“我压的那格已被 `ret` 弹掉，栈平衡”并继续跑自己的 SSA。若 C 是靠 `jmp` 到同一 EA
+   （没有 `pop`），caller 之后自己的 `ret` 就会多弹一格 ⇒ **真的破坏栈**。
+3. shim 与 guest 调用同构：**适配层的契约是“像函数一样返回”**，不是“交出下一个 EA”。
+   一旦调用点是真调用，五分类、⑤ 迭代、64 上界、“帧返回推断”就**一起消失**（不是被调参）。
+
+### 13.3 目标形状
+
+#### 13.3.1 适配层：`%ShimRet` + 每个槽一个薄壳
+
+```llvm
+%ShimRet = type { i32 status, i32 next, i32 eax, i32 edx }   ; xmm0 / st0 按签名追加字段
+```
+
+- **生成期**：为 D 体实际调用到的每个 shim **槽**生成
+  `define %ShimRet @shim_<ctx>_<slot>(ptr %host, ptr %mem, i32 %resume)`。
+  薄壳复用现有 `ShimRegistry` 的 `fn`（`GuestCall` 已经按 ABI 取参、`ShimDef` 已带 `Conv` + `argc`）。
+- **薄壳职责**（全部按 §3.4 的约定表）：
+  取参（栈 / ECX=`this` / ECX+EDX）→ 调真实现 → 把返回值写回 guest 可见位置
+  （EAX / EDX:EAX / XMM0 / ST0）→ 按 `Conv` 做栈清理（stdcall/thiscall/fastcall 的
+  `ret imm16` = `esp += 4 + argc*4`；cdecl 的 `add esp,N` 是 caller 的 **guest 指令**，⛔ 薄壳不做）。
+- **`status` 只由“真实现是否正常返回”决定**，⛔ 不许由 EA 比较推断：
+  | status | 含义 | `next` |
+  |---|---|---|
+  | `0` | 正常返回：控制回到本次调用点 | 不消费 |
+  | `1` | HANDOFF：shim 把控制改道（回调未返回 / 模态泵 / 主动改变续接） | 真正的下一个 EA |
+  | `2` | 停机（`ExitProcess` / shim 主动置停） | — |
+  | `3` | SEH / guest 异常（沿用 §6） | — |
+
+#### 13.3.2 调用点 IR（构建期决定，运行期零分类）
+
+```llvm
+; 例：cdecl，2 参；%resume = call 的下一条指令（构建期常量）
+%sp   = sub i32 %esp, 4
+%addr = getelementptr i8, ptr %mem, i32 %sp
+store i32 <resume>, ptr %addr
+%r      = call %ShimRet @shim_kernel32__timeGetTime(ptr %host, ptr %mem, i32 %sp)
+%status = extractvalue %ShimRet %r, 0
+%ok     = icmp eq i32 %status, 0
+br i1 %ok, label %bb_<resume>, label %bb_<classify>
+```
+
+- `bb_<resume>`：**直接继续**（下一块的 `%esp` 已经是 SSA 值；canonical 只在边界提交）。
+  调用者自己压的参数由 guest 指令 `add esp,N` 清（cdecl），或已由薄壳按 `ret imm16` 清（stdcall/thiscall/fastcall）。
+- `bb_<classify>`：`status` 1/2/3 复用 §4.4 ④的既有分类（BAIL 逐帧匹配 / `ret %g_F_out` 上抛 / `@seh_pump`）。
+- ⛔ 调用点不再出现 `@lift_proto_step(…, mode 0)` 与 `@lift_shim_post`。
+
+#### 13.3.3 非 D→D 的 guest callee（未特化 / 间接 / 桩页）
+
+需要一个“**当成函数调用**”的入口：`@lift_call_guest(host, mem, target, %ret_ea) -> %GuestRet`
+（跑到 callee 自己的 `ret` 就返回 `status 0` + live-out 载荷）。调用点形状与 13.3.2 完全一致。
+⚠ **待核**：`@g_<EA>` thunk 已有“跑到自己 `ret` 就返回”的语义，但只对被特化的 root 生成；
+U-ABI 的 `lift_cc_*` 仍是“返回 EA”。两条路：(a) 靠覆盖率，让被调者先特化；(b) 给 U-ABI 加一层 run-to-return 薄壳。
+桩页 EA 由适配层直接派发（= 现状 ③ 的语义），**不进**运行时循环。间接调用先经 `@lift_dyn` 得到 target，再走同一入口。
+
+#### 13.3.4 回调（shim 内部回 guest）
+
+薄壳内部嵌套 `@lift_enter`（“宿主 → guest 回调”这一层本来就会长 host 栈；`callback_active` 门保留）。
+回调返回后薄壳继续执行 shim 的剩余逻辑，最后按 13.3.1 返回 `status 0`。
+⛔ 不再有“回调活动 ⇒ 整帧交回宿主”的 ④ 分支（那是 SAVE10 回归时给续接循环打的补丁）。
+
+#### 13.3.5 跨分量 `jmp`（不是 call）
+
+现状把 `jmp` 出去也变成 HANDOFF + `pd_cont_*` “迭代到本帧 `%ret_ea`”。v13 的处置：
+- **默认 HANDOFF 交宿主**（`{0x40000000, target}`），⛔ 不再声明帧边界；
+- 可选优化：按 §4.7 用 `musttail`（待核：LLVM 对同函数内跨分量 `jmp` 的 `musttail` 是否可达）。
+- `pd_cont_*` 整族随之删除（它的**唯一**目的就是替运行时“把余下的帧跑完”）。
+
+### 13.4 删除 / 保留清单
+
+| 删除 | 位置 | 理由 |
+|---|---|---|
+| `@lift_shim_post` / `@lift_shim_post_slow` 五分类 | `emitProtoShimPost` | 由真调用 + `%ShimRet` 取代 |
+| ⑤ 迭代循环与 **64 上界** | 同上 | 没有“需要迭代的帧”了 |
+| 调用点的 `@lift_proto_step(mode 0)` | `emitProtoCall` 的非 D→D 分支 | 改走薄壳 |
+| `pd_cont_*` 的 run-to-`%ret_ea` | `emitProtoHandoff` | 同上 |
+| `sp_resume` / `pd_cont_ok` 铸造 status 0 | 同上 | status 0 只能由真 `ret` 产生 |
+
+| 保留 | 理由 |
+|---|---|
+| `dabiCommitAndReturn` 的 status 0（真 `ret` 站点） | 唯一合法的“帧返回”来源（§4.4 返回点 b） |
+| HANDOFF `{0x40000000, EA}` | 显式“控制改道、本帧放弃”出口 |
+| `@lift_enter` / `@seh_pump` / BAIL 逐帧匹配 | §4.5 / §6 |
+| U-ABI 的 `ret i32 <EA>` | 只留 U 函数与 adapter（§8.2 的 IR 形状判据） |
+
+### 13.5 与覆盖率的关系
+
+两条调用路径共存（13.3.2 的薄壳 / 13.3.3 的 `@lift_call_guest`），判据是**可计数的**：
+`@lift_call_guest` 的调用次数应随 `specialized` 覆盖率上升而下降。⛔ **不许**用“把预算调大”换覆盖率。
+
+### 13.6 性能后果与替代
+
+- 代价：每次跨分量 `jmp` / 非特化调用各一次宿主往返（`fn(&cpu, mem, ea)` + 表查找）。
+- 现状这条路径的频率不高：27 根 boot-240 是 `cont-ok=55 / cont-fallback=12` ⇒ 先按读数走，⛔ 不预先优化。
+- 若成为瓶颈，顺序是：① 覆盖率（让被调者特化）；② `musttail`（§4.7）；③ 最后才讨论任何“批处理”，
+  且**批处理只决定“多久回一次宿主”，⛔ 不决定正确性**。
+
+### 13.7 迁移步骤（每步都要判据）
+
+| 步 | 做什么 | 判据（读数） |
+|---|---|---|
+| **S1** | 只把一个 **stdcall、无回调、无浮点返回** 的 shim（`timeGetTime`）改成 13.3.2 的形状 | 26 根 `exit 0` / `stopped @ 00498AE4` / arena `108595152/108595152/21`；OFF 12/12 |
+| **S2** | 扩到 cdecl + 指针参数（`GetSystemTime` 类：写 guest 内存） | 同上 + 该 shim 的调用计数不变 |
+| **S3** | `__int64`（EDX:EAX）/ `float·double`（ST0 或 XMM0）/ sret 大结构 | 同上；浮点路径要与 OFF 的字段一致 |
+| **S4** | 带回调的 shim（`Present` / `EnumXxx`），薄壳内嵌套 `@lift_enter` | SAVE10 路由**不作 A/B**（8 s `t.delay`），只作指纹；另跑 boot-240 |
+| **S5** | 删除 13.4 的对照物（五分类 / ⑤ / 64 / `pd_cont_*`） | `rg` 零命中；50 / 64 / 105 根如实报 |
+
+每步只动**该步涉及**的发射点；⛔ 不要一次全删（S1–S4 期间旧路径仍在，靠计数确认新路径被走到）。
+
+### 13.8 风险 / 反例（逐条写“症状 / 怎么验”）
+
+| 风险 | 症状 | 验证 |
+|---|---|---|
+| shim 内部转向（不返回本调用点） | 若被当成 `status 0` ⇒ 多跑/少跑一段 guest | 薄壳必须**显式**给 `status 1 + next`；用 `MessageBox`/模态泵类 shim 验 |
+| `longjmp` / `ExitProcess` / shim 主动置停 | 走成 `status 0` ⇒ 后续凭空执行 | 同上；停机必须 `status 2` |
+| SEH / `RaiseException` | 异常被吞 / 栈没展开 | 沿用 §6 的 `status 3` + `@seh_pump`；`0x41389A` 的 `retn` 续延必须仍匹配 |
+| 可变参数（`printf` / `wsprintfA`） | `argc` 只是诊断值 ⇒ 栈清理错 | 按 §3.4：varargs = cdecl，caller 清栈；⛔ 不让薄壳按 `argc` 清 |
+| `thiscall` 的 `this` 在 ECX / `fastcall` 的前两参 | 参数取错位 | 用 §3.4 表逐条对照；`Conv` 若未统计 fastcall ⇒ 先补统计 |
+| `ret imm16` 的归属 | `esp` 多减 / 少减 `argc*4` | 断言“薄壳出口 `esp` = 入口 `esp` + `4 + imm16`” |
+| `__int64` 返回 / `__m128` / ST0 | 只写 EAX ⇒ 高半错 | 按 §3.4 表逐类型验证（S3） |
+| DF 跨调用边界 | 方向标志泄漏 | §3.4：调用边界 DF 必须为 0 |
+| 回调嵌套的 host 栈深度 | 深递归回调 ⇒ host 栈增长 | 现状已如此（`@lift_enter` 嵌套）；量一次深度上界 |
+| 与 `%st` ABI=0 的冲突 | 薄壳要写 EAX/EDX ⇒ 必然碰 guest 寄存器 | 这是 P3.5 的下一步（`%st` 只在该薄壳边界出现），不是本节能消掉的 |
+
+### 13.9 非目标 / 待核
+
+- **非目标**：全闭包覆盖率（3,376 根）、SEH 的 P4 面、性能优化本身、`data/**`。
+- **待核**：
+  1. `@lift_call_guest` 的具体入口（13.3.3 的两条路选哪条 / 是否可以统一成“thunk 恒存在”）。
+  2. `musttail` 对跨分量 `jmp` 的可行性（§4.7）。
+  3. `ShimDef` 的 `Conv` 是否覆盖**全部**被 D 体调用的槽（fastcall 语料未单独统计）。
+  4. 薄壳内嵌套回调的 host 栈深度上界（现状没量过）。
+  5. 现有 shim 实现里 `stack_cleanup` / `cleanup_bytes` 与 `ret imm16` 是否**逐槽一致**
+     （例如 `wsprintfA` 声明 `argc=2` 只为诊断）。
+
 
 
