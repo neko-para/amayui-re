@@ -623,6 +623,11 @@ status = 2                 （已退役：v3 的 CALLBACK）出现即响亮停�
 status = 3                 SEH-PENDING（中间值：`@guest_exception` / `@u_to_d` 写；**接收者必须立即 @seh_pump**，
                             ⛔ 不得沿返回链上抛；detail = fault 站点 EA（`kLiftSeh` 时为 0，fault EA 在 state 里））
 status = 0x8000_0000 | EA  BAIL（guest ret 的目标不是 %ret_ea；EA = 实际目标；detail = 0）
+status = 0x4000_0000       HANDOFF（**不是帧返回**：本帧放弃，`detail` = 下一个 EA；调用点 / 宿主必须从
+                           detail 继续；⛔ 已执行的 EA 不重跑）。★ 2026-12-14 补齐：这条**代码里一直在用**
+                           （`emitProtoHandoff` 的出口、`@lift_shim_post` 的 ④），旧闭集合漏了它。
+                           与 BAIL 的区别：BAIL = "按 guest 的 `ret` 目标上抛"；HANDOFF = "主动把控制交出去，
+                           本帧不再恢复"。detail 字段承载 EA（⛔ 不是把 EA OR 进 status）。
 其它值                      响亮停（宿主自身 bug）
 ```
 
@@ -1782,7 +1787,7 @@ store i32 %resume, ptr %addr
 store i32 %sp, ptr (canonical.esp)
 store i32 %resume, ptr (canonical.eip)
 ; ③ 调用：D-ABI 直接 call；shim helper 走 @lift_shim_post（五分类，§3.7），返回同一 %GuestRet 形状
-;    ⛔ 2026-12-14 起这条 **shim 形状已定为要拆掉**：见 §13（shim = 真调用 + `%ShimRet` 薄壳 + 直接在
+;    ⛔ 2026-12-14 起这条 **shim 形状已定为要拆掉**：见 §13（shim = 真调用 + `%ShimOut` 薄壳 + 直接在
 ;    `%bb_<resume>` 继续）。本节其余（直接 call / BAIL 匹配 / 返回点）不变。
 ;    ★ shim 站点：helper 在返回前已把 cpu_ 0..267 写回 canonical（§3.7 的同步义务，B17）
 %r  = call %GuestRet @g_C(ptr %host, ptr %mem, i32 %resume)
@@ -3494,45 +3499,79 @@ llvm-objdump -d --no-show-raw-insn apps/emulator-lift/out/amayui-core.dll
 4. **回退只允许发生在三个地方**：停机、guest 异常/SEH、以及“回调没有正常返回”（控制改道，属异常族）。
    ⛔ **“需要回到 guest 执行”本身不是回退理由** —— 那是 13.3.4 的同步调用要解决的用例。
 
+> **审核结论（2026-12-14，`review-design13.md`）：本设计单第一版有 4 条 P0，已在下文逐条修正。**
+> ① **status 编码三套不一致**（§3.3 闭集合没有 `0x4000_0000`，第一版又自造了 `1=HANDOFF/2=停机`）
+> ⇒ 已补 §3.3 的 HANDOFF 行，§13 一律**只用 §3.3 的闭集合**。
+> ② **“shim 正常返回 / 改道 / 停机 / SEH”没有来源**（`ShimFn = void(*)(X86&, ShimCall&)`；`take_control`
+> 是局部量；`ShimDef` 没有状态位，`gen/lift_iat.cpp` 自己写着用 10 条手写名单兜）
+> ⇒ 13.3.1 改成**给 `invokeById` 加返回值**（`ShimOutcome`），⛔ 不靠比较 `cpu.eip`。
+> ③ **回调 ABI 写反**：实现是 **stdcall**（`core/guest_call.h`：只支持 stdcall 回调，`ret n` 由 guest 自己弹）
+> ⇒ 13.3.4 已改；⛔ 壳不许再清栈（否则双清）。
+> ④ **删 `GuestCallStack` 会连带删掉 SEH 的边界判据**（`aot_run.cpp` 的 `pumpSeh` 靠栈上 `kContinuationEa`
+> 那一格证明“展开不跨宿主帧”）⇒ 13.4 改成**只退役 resume 调度那半边，保留帧登记 + 边界槽**。
+
 ### 13.3 目标形状
 
-#### 13.3.1 适配层：`%ShimRet` + 每个槽一个薄壳
+#### 13.3.1 适配层：`%ShimOut` + 每个槽一个薄壳
 
 ```llvm
-%ShimRet = type { i32 status, i32 next, i32 eax, i32 edx }   ; xmm0 / st0 按签名追加字段
+; ⛔ 不能用 %GuestRet（8 B）：它装不下 XMM0（16 B）/ ST0（8 B），也没有 %esp。
+;    大结构按值返回由 LLVM 走 sret，和 %GuestRet 的"寄存器返回"不冲突（§11 的 clang probe 结论）。
+%ShimOut = type { i32 status, i32 next, i32 eax, i32 edx, i32 esp, i64 st0, <2 x i64> xmm0 }
 ```
 
-- **生成期**：为 D 体实际调用到的每个 shim **槽**生成
-  `define %ShimRet @shim_<ctx>_<slot>(ptr %host, ptr %mem, i32 %resume)`。
-  薄壳复用现有 `ShimRegistry` 的 `fn`（`GuestCall` 已经按 ABI 取参、`ShimDef` 已带 `Conv` + `argc`）。
-- **薄壳职责**（全部按 §3.4 的约定表）：
-  取参（栈 / ECX=`this` / ECX+EDX）→ 调真实现 → 把返回值写回 guest 可见位置
-  （EAX / EDX:EAX / XMM0 / ST0）→ 按 `Conv` 做栈清理（stdcall/thiscall/fastcall 的
-  `ret imm16` = `esp += 4 + argc*4`；cdecl 的 `add esp,N` 是 caller 的 **guest 指令**，⛔ 薄壳不做）。
-- **`status` 只由“真实现是否正常返回”决定**，⛔ 不许由 EA 比较推断：
-  | status | 含义 | `next` |
+- **`status` 只用 §3.3 的闭集合**（⛔ 本节不自造编码）：
+  | status | 含义 | 谁产生 |
   |---|---|---|
-  | `0` | 正常返回：控制回到本次调用点 | 不消费 |
-  | `1` | HANDOFF：shim 把控制改道（回调未返回 / 模态泵 / 主动改变续接） | 真正的下一个 EA |
-  | `2` | 停机（`ExitProcess` / shim 主动置停） | — |
-  | `3` | SEH / guest 异常（沿用 §6） | — |
+  | `0` | 正常返回：控制回到本次调用点（resume 在构建期已知） | `ShimOutcome::Normal` |
+  | `1` | STOP（`ExitProcess` / shim 主动置停 / host 已置停） | `ShimOutcome::Stop` |
+  | `0x4000_0000` + `next` | HANDOFF：shim 把控制改道（模态泵 / 回调没正常返回 / `take_control`） | `ShimOutcome::Redirect` |
+  | `3` | SEH-PENDING（中间值，调用点必须立即 `@seh_pump`，⛔ 不上抛） | `ShimOutcome::Seh` |
+- **来源必须显式**（P0-2 的修正）：`ShimRegistry::invokeById` 现在只返回 `bool`，`ShimFn` 是
+  `void(*)(X86&, ShimCall&)` ⇒ 薄壳**拿不到**“正常返回 / 改道 / 停机 / SEH”。
+  修法 = 给注册表加一个**旁路返回值**（⛔ 不改 `ShimFn` 的签名）：
+  `ShimOutcome ShimRegistry::invokeById(X86&, std::uint32_t id)`，`ShimOutcome{kind, next}`；
+  现有的 `take_control` 局部量改成写进 `ShimCall`（或注册表上的一个槽），由 `invokeById` 收口。
+  ⛔ **薄壳不许靠比较 `cpu.eip` 反推**（那正是 §13.1 要消灭的推断）。
+- **生成期**：为 D 体实际调用到的每个 shim **槽**生成
+  `define %ShimOut @shim_<ctx>_<slot>(ptr %host, ptr %mem, i32 %resume)`。
+  薄壳调用 `invokeById`（`GuestCall` 已按 ABI 取参；`ShimDef` 带 `Conv` + `argc`，但
+  ⚠ `Conv` 只有 `Stdcall / Cdecl / Varargs`（`core/shims.h`）——**thiscall/fastcall 不可表达**，
+  COM 槽把 `this` 当**栈 arg0**（`core/com.cpp`）⇒ 见 13.9 待核第 3 条）。
+- **返回值通道**：现有 shim 体是**直接写 `X86` 的寄存器字段**、`ShimFn` 返回 `void` ⇒ 薄壳把
+  `cpu.eax / edx / xmm0 / st0` 与**清理后的 `esp`** 一起塞进 `%ShimOut`；调用点再做
+  `extractvalue` 把它们落回 SSA（⛔ 调用点不读 canonical）。
+- **栈清理沿用每槽的实现值，⛔ 不按 `Conv` 现算**（P0 修正）：现有实现是
+  `4 + (Stdcall ? argc*4 : 0)`（`shims.cpp` 的 `invokePrepared` / `stdcall_bytes`），
+  实例：`timeGetTime` +4、`GetSystemTime` +8、varargs `wsprintfA` +4（caller 清）、
+  COM `Present` +24（`argc=5` 含 `this`）。v13 只要求“把那个数写进 `%ShimOut.esp`”，
+  ⛔ 不重新推导 ABI 字节数（`%ShimOut.esp` = `[esp]` 处弹掉返回地址 + `stdcall_bytes` 之后的值）。
 
 #### 13.3.2 调用点 IR（构建期决定，运行期零分类）
 
 ```llvm
-; 例：cdecl，2 参；%resume = call 的下一条指令（构建期常量）
+; 例：stdcall，0 参（timeGetTime）；%resume = call 的下一条指令（构建期常量）
 %sp   = sub i32 %esp, 4
 %addr = getelementptr i8, ptr %mem, i32 %sp
 store i32 <resume>, ptr %addr
-%r      = call %ShimRet @shim_kernel32__timeGetTime(ptr %host, ptr %mem, i32 %sp)
-%status = extractvalue %ShimRet %r, 0
+%r      = call %ShimOut @shim_kernel32__timeGetTime(ptr %host, ptr %mem, i32 %sp)
+%status = extractvalue %ShimOut %r, 0
 %ok     = icmp eq i32 %status, 0
-br i1 %ok, label %bb_<resume>, label %bb_<classify>
+br i1 %ok, label %sp_ret, label %bb_<classify>
+sp_ret:                                     ; 返回值落回本站 SSA，⛔ 不读 canonical
+%eax_  = extractvalue %ShimOut %r, 2
+%edx_  = extractvalue %ShimOut %r, 3
+%esp_  = extractvalue %ShimOut %r, 4      ; 已含 `4 + stdcall_bytes`
+%st0_  = extractvalue %ShimOut %r, 5
+%xmm0_ = extractvalue %ShimOut %r, 6
+br label %bb_<resume>
 ```
 
-- `bb_<resume>`：**直接继续**（下一块的 `%esp` 已经是 SSA 值；canonical 只在边界提交）。
-  调用者自己压的参数由 guest 指令 `add esp,N` 清（cdecl），或已由薄壳按 `ret imm16` 清（stdcall/thiscall/fastcall）。
-- `bb_<classify>`：`status` 1/2/3 复用 §4.4 ④的既有分类（BAIL 逐帧匹配 / `ret %g_F_out` 上抛 / `@seh_pump`）。
+- `bb_<resume>`：**直接继续**（`%esp` 来自 `%ShimOut.esp`；canonical 只在边界提交）。
+  `%resume` 是**本地块** ⇒ 不需要派发表条目。
+- `bb_<classify>`：`status` 1 / `0x4000_0000` / 3 复用 §4.4 ④的既有分类（BAIL 逐帧匹配 /
+  `ret %g_F_out` 上抛 / `@seh_pump`）。★ **HANDOFF 的 target 必须在 `lift_table.inc` 里**——
+  加一条**生成期 gate**（`rg` 表的 entry 集合），否则宿主那次派发只能响亮停（`review-design13` P1）。
 - ⛔ 调用点不再出现 `@lift_proto_step(…, mode 0)` 与 `@lift_shim_post`。
 
 #### 13.3.3 非 D→D 的 guest callee（未特化 / 间接 / 桩页）
@@ -3553,18 +3592,25 @@ U-ABI 的 `lift_cc_*` 仍是“返回 EA”。两条路：(a) 靠覆盖率，让
 
 - **形状**（每个回调种类一个薄壳；参数按 §3.4 压栈）：
   ```llvm
-  ; 例：WndProc(HWND, UINT, WPARAM, LPARAM) → LRESULT，cdecl（caller 清 16 B）
-  %r = call %GuestRet @lift_call_guest_sync(ptr %host, ptr %mem,
-                                            i32 <wndproc_ea>,      ; 运行期由 guest 注册得到
-                                            i32 <ret_sentinel>,    ; 本次调用的合成返回地址
+  ; 例：WndProc(HWND, UINT, WPARAM, LPARAM) → LRESULT。★ Win32 回调是 **stdcall**，
+  ;     `ret 16` 由 guest 自己弹参（`core/guest_call.h`：只支持 stdcall 回调）⇒ ⛔ 壳不许清栈。
+  %GuestOut = type { i32 status, i32 next, i32 eax, i32 edx, i64 st0, <2 x i64> xmm0 }
+  %r = call %GuestOut @lift_call_guest_sync(ptr %host, ptr %mem,
+                                            i32 <callback_ea>,     ; 运行期由 guest 注册得到
+                                            i32 <ret_sentinel>,    ; 桩页发号的合成返回地址
                                             i32 4, ptr %args_blob)  ; 参数按 §3.4 顺序
-  %st = extractvalue %GuestRet %r, 0    ; 0 = 正常返回（EAX = LRESULT）
+  %st = extractvalue %GuestOut %r, 0    ; 0 = 正常返回（EAX = LRESULT）
   ```
   语义：在**当前 guest 栈**上压 `%argc` 个参数与哨兵返回地址 ⇒ 同步跑 `%callee` 到它**自己的 `ret`**
   ⇒ 把返回值（EAX / EDX:EAX / XMM0 / ST0）带回来。
-- **为什么这次可靠**（与 §13.1 的“帧返回推断”区别）：`%callee` 必须是 **D-ABI 体**，所以它是
-  `@g_C_s(host, mem, %ret_ea = %ret_sentinel, …)` 的真调用；它执行 `ret` 时走 `dabiCommitAndReturn`
-  的**真 `ret` 站点**（`%ret_ea` 是从 `[esp]` 弹出来的哨兵值）⇒ status 0 是**事实**。
+- **为什么这次可靠**（与 §13.1 的“帧返回推断”区别）：`%callee` 必须是 **D-ABI 体**，所以调的是
+  **统一形状的 thunk `@g_<EA>`**（`lookup_entry` 的 kind 0，返回 `%GuestRet`；⛔ 运行期**不能**调
+  `@g_C_s`——那是每个函数私有的 `%g_C_in/out` 结构），`%ret_ea` = 哨兵；它执行 `ret` 时走
+  `dabiCommitAndReturn` 的**真 `ret` 站点**（`%ret_ea` 是从 `[esp]` 弹出来的哨兵值）⇒ status 0 是**事实**。
+- **哨兵必须来自桩页发号**（`addRuntime`），⛔ 不写字面量（§12.8 第 2 条）；哨兵 EA 的 handler = **响亮停**
+  （正常路径下没人派发它；被派发 ⇒ 栈被动过）。
+- **COM 回调**要走 `callee_ecx`（`core/guest_call.h` 的 `ShimCall::callee_ecx`，`dshow/guest_invoke.cpp` 已有先例），
+  ⛔ 不要把 `this` 当第 1 个栈参数（那是 COM **导入**槽的方向）。
 - **入口判据（响亮失败，⛔ 不静默回退）**：原子入口不许写死“必须有特化入口”这种构建期假设 ——
   `WndProc` 的 EA 是 guest 在 `RegisterClass` 里给的，**构建期不知道**。判据放在**运行期**：
   `@lift_call_guest_sync` 入口查 `@lookup_entry(%callee)` 是否为 D-ABI 入口（thunk），
@@ -3574,15 +3620,22 @@ U-ABI 的 `lift_cc_*` 仍是“返回 EA”。两条路：(a) 靠覆盖率，让
   这是允许的，且与 §4.7 / 用户裁决 #4 **不冲突**：那条约束的是 **guest→guest** 的控制转移
   （`jmp`/`ret` 不得长宿主栈）；这里多出来的是**回调的真实调用帧**，深度 = 回调嵌套层数（预期很浅）。
   ⛔ 不加 host 栈深度守卫（`LIFT_AOT_HOST_DEPTH_GUARD=OFF` 是用户裁决）；只登记“预期很浅”并量一次。
-- **回调里再进 shim**：允许，薄壳可重入；⚠ 但**同一个槽**的薄壳不得有可变 static 状态。
+- **回调里再进 shim**：允许，薄壳可重入；⚠ 但**同一个槽**的薄壳不得有可变 static 状态，
+  **且 shim 体本身有单字段状态**（`X86` 的 `shim.last_error` / `shim.callback`，`core/x86.h`）
+  ⇒ 13.8 的重入判据要覆盖 **shim 体**，不只是壳。
 - **回调没有正常返回**（`WM_CLOSE`/`DestroyWindow` 的退出路径、`longjmp`、置停、SEH）：属于**异常族**。
   处置 = 沿宿主调用栈**原样上行返回值**（shim 函数返回 `HANDOFF`/停机/SEH 状态，⛔ 不用 C++ 展开、
-  ⛔ 不用长跳），D 体按 §4.4 ④ 同一族处理：`status 1`（HANDOFF + 真 next）⇒ 宿主接手；`2` 停机；`3` SEH。
+  ⛔ 不用长跳），D 体按 §4.4 ④ 同一族处理：`0x4000_0000`（HANDOFF + 真 next）⇒ 宿主接手；
+  `1` 停机；`3` SEH。
   ★ 关键：**上行的是返回值，不是 EA 通道** ⇒ 不需要哨兵/泵/续延哨兵。
-- **退役（与泵一起，S4 之后才删）**：`GuestCallStack` / `kContinuationEa` 哨兵 / `@lift_proto_callback_pump` /
-  `mustDispatchAt` / `lift_proto_callback_{active,is_cont,cont_ok,cont_fallback}` /
-  “回调活动 ⇒ 整帧交回宿主”的 ④ 分支（SAVE10 回归时给续接循环打的补丁）。
-  退役前提 = 全部回调走同步调用，且 SAVE10 路由与 boot-240 的指纹都不变（SAVE10 只作指纹，
+- **退役（只退 resume 调度那半边）**：`kContinuationEa` 的**“续延哨兵 = 下一个该跑谁”语义**、
+  `@lift_proto_callback_pump`（今天已 0 调用者）、`lift_proto_callback_{is_cont,cont_ok,cont_fallback}`、
+  “回调活动 ⇒ 整帧交回宿主”的 ④ 分支。
+  ★ **保留 `GuestCallStack` 的帧登记与栈上边界槽**：`aot_run.cpp` 的 `pumpSeh` 靠它证明
+  “展开不跨宿主帧”（找不到那一格 ⇒ `UnhandledException`）⇒ ⛔ 不许连带删掉，否则 Quit/SEH 路由先红。
+  同步调用要把自己的帧**登记进同一张表**（api 名 + 边界槽地址），只是边界槽里写的是**桩页哨兵**而不是
+  `kContinuationEa`；`pumpSeh` 的判据改成“找最内层登记的边界槽”。
+  退役前提 = 全部回调走同步调用，且 SAVE10 与 boot-240 的**指纹**都不变（SAVE10 只作指纹，
   ⛔ 不作 A/B —— 它结尾有 8 s `t.delay`）。
 
 
@@ -3597,12 +3650,12 @@ U-ABI 的 `lift_cc_*` 仍是“返回 EA”。两条路：(a) 靠覆盖率，让
 
 | 删除 | 位置 | 理由 |
 |---|---|---|
-| `@lift_shim_post` / `@lift_shim_post_slow` 五分类 | `emitProtoShimPost` | 由真调用 + `%ShimRet` 取代 |
+| `@lift_shim_post` / `@lift_shim_post_slow` 五分类 | `emitProtoShimPost` | 由真调用 + `%ShimOut` 取代 |
 | ⑤ 迭代循环与 **64 上界** | 同上 | 没有“需要迭代的帧”了 |
 | 调用点的 `@lift_proto_step(mode 0)` | `emitProtoCall` 的非 D→D 分支 | 改走薄壳 |
 | `pd_cont_*` 的 run-to-`%ret_ea` | `emitProtoHandoff` | 同上 |
 | `sp_resume` / `pd_cont_ok` 铸造 status 0 | 同上 | status 0 只能由真 `ret` 产生 |
-| **resume 风格的整套**：`GuestCallStack` / `kContinuationEa` / `@lift_proto_callback_pump` / `mustDispatchAt` / `lift_proto_callback_*` / ④“回调活动 ⇒ 整帧交回宿主” | §4.6 / `lift_abi.cpp` / `emitProtoHandoff` | 由 13.3.4 的**同步调用**取代；止损前提见 13.3.4 末条 |
+| **resume 调度那半边**：`kContinuationEa` 的“下一个该跑谁”语义 / `@lift_proto_callback_pump` / `lift_proto_callback_{is_cont,cont_ok,cont_fallback}` / ④“回调活动 ⇒ 整帧交回宿主” | §4.6 / `lift_abi.cpp` / `emitProtoHandoff` | 由 13.3.4 的**同步调用**取代；⚠ `GuestCallStack` 的**帧登记 + 栈上边界槽**与 `mustDispatchAt` **不在此列**（前者是 SEH 判据，后者是 skip-logo 的 hook 边界，见 `aot_hook_ea.h`） |
 
 | 保留 | 理由 |
 |---|---|
@@ -3627,8 +3680,8 @@ U-ABI 的 `lift_cc_*` 仍是“返回 EA”。两条路：(a) 靠覆盖率，让
 
 | 步 | 做什么 | 判据（读数） |
 |---|---|---|
-| **S1** | 只把一个 **stdcall、无回调、无浮点返回** 的 shim（`timeGetTime`）改成 13.3.2 的形状 | 26 根 `exit 0` / `stopped @ 00498AE4` / arena `108595152/108595152/21`；OFF 12/12 |
-| **S2** | 扩到 cdecl + 指针参数（`GetSystemTime` 类：写 guest 内存） | 同上 + 该 shim 的调用计数不变 |
+| **S1** | 只把一个 **stdcall、无回调、无浮点返回** 的 shim（`timeGetTime`）改成 13.3.2 的形状 | ★ **必须证明新路径真的被走到**：加计数器 `shim-shell=<slot>` 并 `= 1`（否则 26 根那个绿可能只是壳没跑）；`esp` 逐调用断言 `= before + 4 + stdcall_bytes`；26 根指纹 + OFF 12/12 |
+| **S2** | 扩到 cdecl + 指针参数（`GetSystemTime` 类：写 guest 内存） | ⛔ 不用“调用计数不变”当判据（那证明不了参数取对）：改成**目标 guest 内存字节与 OFF 逐字节对照**，另加 `esp` 断言（cdecl：caller 的 `add esp,N` 之后 = before） |
 | **S3** | `__int64`（EDX:EAX）/ `float·double`（ST0 或 XMM0）/ sret 大结构 | 同上；浮点路径要与 OFF 的字段一致 |
 | **S4** | 带回调的 shim（`Present` / `EnumXxx`），薄壳内嵌套 `@lift_enter` | SAVE10 路由**不作 A/B**（8 s `t.delay`），只作指纹；另跑 boot-240 |
 | **S5** | 删除 13.4 的对照物（五分类 / ⑤ / 64 / `pd_cont_*`） | `rg` 零命中；50 / 64 / 105 根如实报 |
@@ -3639,8 +3692,8 @@ U-ABI 的 `lift_cc_*` 仍是“返回 EA”。两条路：(a) 靠覆盖率，让
 
 | 风险 | 症状 | 验证 |
 |---|---|---|
-| shim 内部转向（不返回本调用点） | 若被当成 `status 0` ⇒ 多跑/少跑一段 guest | 薄壳必须**显式**给 `status 1 + next`；用 `MessageBox`/模态泵类 shim 验 |
-| `longjmp` / `ExitProcess` / shim 主动置停 | 走成 `status 0` ⇒ 后续凭空执行 | 同上；停机必须 `status 2` |
+| shim 内部转向（不返回本调用点） | 若被当成 `status 0` ⇒ 多跑/少跑一段 guest | 薄壳必须**显式**给 `0x4000_0000` + next；用 `MessageBox`/模态泵类 shim 验 |
+| `longjmp` / `ExitProcess` / shim 主动置停 | 走成 `status 0` ⇒ 后续凭空执行 | 同上；停机必须 `1`（STOP） |
 | SEH / `RaiseException` | 异常被吞 / 栈没展开 | 沿用 §6 的 `status 3` + `@seh_pump`；`0x41389A` 的 `retn` 续延必须仍匹配 |
 | 可变参数（`printf` / `wsprintfA`） | `argc` 只是诊断值 ⇒ 栈清理错 | 按 §3.4：varargs = cdecl，caller 清栈；⛔ 不让薄壳按 `argc` 清 |
 | `thiscall` 的 `this` 在 ECX / `fastcall` 的前两参 | 参数取错位 | 用 §3.4 表逐条对照；`Conv` 若未统计 fastcall ⇒ 先补统计 |
@@ -3650,24 +3703,32 @@ U-ABI 的 `lift_cc_*` 仍是“返回 EA”。两条路：(a) 靠覆盖率，让
 | 回调入口**不是** D-ABI 体（例如 guest 运行期才注册、闭包没收到） | 同步调用退回“跑不到 `ret`”⇒ 若静默降级就是老 bug 复现 | `@lift_call_guest_sync` 入口查 `@lookup_entry` 的 kind；不是 ⇒ **响亮停并点名 EA**。造一个非特化回调的夹具验证它会红 |
 | 回调嵌套的 host 栈深度 | 深递归回调（WndProc 里再弹模态框）⇒ host 栈增长 / 溢出 | 同步调用允许嵌套；量一次深度上界（`LIFT_AOT_HOST_DEPTH_GUARD` 保持 OFF，⛔ 不靠守卫兜） |
 | 回调里的重入 | 同一薄壳被重入 ⇒ 状态被覆盖 | 每个回调种类的薄壳**无可变 static**；用一个“WndProc 里再发消息”的夹具验 |
-| 退出路径（`WM_CLOSE` → 退出） | 回调不返回，若被当成正常返回 ⇒ 继续跑已销毁的现场 | 走 13.3.4 的“异常族上行”：`status 2/3`；Quit route 的指纹必须不变（§8.5） |
+| 退出路径（`WM_CLOSE` → 退出） | 回调不返回，若被当成正常返回 ⇒ 继续跑已销毁的现场 | 走 13.3.4 的“异常族上行”：`1`（STOP）/ `3`（SEH）；Quit route 的指纹必须不变（§8.5） |
 | 与 `%st` ABI=0 的冲突 | 薄壳要写 EAX/EDX ⇒ 必然碰 guest 寄存器 | 这是 P3.5 的下一步（`%st` 只在该薄壳边界出现），不是本节能消掉的 |
 
 ### 13.9 非目标 / 待核
 
 - **非目标**：全闭包覆盖率（3,376 根）、SEH 的 P4 面、性能优化本身、`data/**`。
 - **待核**：
-  1. `@lift_call_guest` 的具体入口（13.3.3 的两条路选哪条 / 是否可以统一成“thunk 恒存在”）。
-  2. `musttail` 对跨分量 `jmp` 的可行性（§4.7）。
-  3. `ShimDef` 的 `Conv` 是否覆盖**全部**被 D 体调用的槽（fastcall 语料未单独统计）。
-  4. **回调入口 EA 的来源**：`WndProc` 是 guest 在 `RegisterClass`/`SetWindowLong` 里给的（运行期），
+  1. ★ **前置（不是待核，S1 之前必须定）**：`@lift_call_guest` **今天不存在** —— `@g_<EA>` thunk 只为
+     `proto_dabi_eas` 里的根发射（`emitProtoThunk` / `lookup_entry`），未特化 root 只有 `lift_cc_*`
+     （返回 i32 EA）；而 49 根实测 `shim-stub=599 / shim-post=607` ⇒ 运行期分类在今天是**常态**，不是边角。
+     两条路必须先选一条：(a) 覆盖率收敛后只走 thunk；(b) 给 U-ABI 加“跑到自己 `ret` 就返回”的薄壳。
+  2. **SEH 在 shim 站点的产生者**：删掉 `@lift_shim_post` 的 ②b 之后，`status 3` 只能由
+     `invokeById` 的 `ShimOutcome::Seh` 产生并在调用点**立即** `@seh_pump`（`0x41389A → 0x4BB51C`
+     的就地泵靠这条）——⛔ 不许上抛。
+  3. **`take_control` 的 9 个站点能不能都映射到 `ShimOutcome`**：`RaiseException` / `RtlUnwind`
+     （`kernel32_bootstrap.cpp`）这类今天靠**手写名单**兜的路径，必须逐个归到 `Normal / Redirect / Stop / Seh`
+     四档之一；归不进去的 ⇒ 先补 `ShimOutcome` 的字段，⛔ 不许留在壳里靠 `cpu.eip` 比较。
+  4. `musttail` 对跨分量 `jmp` 的可行性（§4.7）。
+  5. `Conv` 只有 `Stdcall / Cdecl / Varargs`：**thiscall / fastcall 不可表达**。要么扩 `Conv`，要么把
+     “每个槽的取参方式 + `stdcall_bytes`”做成生成期表（一次性审计，⛔ 不留运行时推导）。
+  6. **回调入口 EA 的来源**：`WndProc` 是 guest 在 `RegisterClass`/`SetWindowLong` 里给的（运行期），
      构建期不可枚举 ⇒ 闭包的 call-closure 软根能否把它收进来？收不进来就得接受“运行期响亮停”，
      那 S4 的判据要改成“在 boot-240 + SAVE10 上该停点 0 次触发”。
-  5. 薄壳内嵌套回调的 host 栈深度上界（现状没量过；用“WndProc 里再弹模态框”的夹具量一次）。
-  6. shim 侧怎么**知道**自己“没有正常返回”（回调里置停 / 改道）：现有 shim 返回值里有哪些状态位、
-     是否够表达 13.3.1 的 `status 1/2/3`，还是要给 `ShimResult` 加字段。
-  5. 现有 shim 实现里 `stack_cleanup` / `cleanup_bytes` 与 `ret imm16` 是否**逐槽一致**
-     （例如 `wsprintfA` 声明 `argc=2` 只为诊断）。
+  7. 同步调用的 host 栈深度上界（现状没量过；用“WndProc 里再弹模态框”的夹具量一次）。
+  8. `%ShimOut` 走 sret 的开销：每个 shim 调用点一次 48 B 结构返回 —— 在 S1 就量一次
+     （`__text` 增量 + 墙钟只作归因），⛔ 不许等到 S5 才发现它比五分类更贵。
 
 
 
