@@ -3301,6 +3301,17 @@ llvm-objdump -d --no-show-raw-insn apps/emulator-lift/out/amayui-core.dll
      ② `@lift_shim_post` 的 `pd_sp_esc_*` 无条件把 `sp_dt` 写进 canonical.eip：halt 分支下 `r.ea`
         会退化成 `0` / `0xFFFFFFFF`（既有问题，`review-inv.md` P-2）。
      ③ 全闭包（3,376 根）另有独立的 `fault ea 0x54`；`split=8` 全闭包生成器 `0xC0000005` 空指针未修。
+   - **续接修好后边界推到第 50 根**（`.tmp/radical-aot/p35/rollout-r16.md`，同一 HEAD `f8645161`，
+     按 `r-g64.txt` 的**前缀顺序**二分）：48 / 49 根绿、**50 根（= 前 49 + `0x00405730`）立刻红**，
+     停 `0x00407D19`（frames 0 / arena `0/0/0`）。形态**既不是崩、也不是缺 opcode**：
+     `@lift_shim_post` 慢循环触发 **64 步上界** ⇒ `lift_proto_shim_post_stop(host, cur=0x407D19)`
+     ⇒ `lift_stop(..., kLiftStopOther)` ⇒ 打的是"助记符认识但 M1a 没有实现这条语义"，
+     而落点是一条平凡的 `add esp,0x04`（**这句文案在这里是误导**）。
+     计数（50 根 + `LIFT_PROTO_DABI_STATS=1`）：`shim-post=5 shim-stub=3 shim-step=65 shim-stop=1
+     shim-post-ok=4 cont-ok=0` ⇒ `-3` miss / 桩页 / `cur` 哨兵三种出口都能排掉，只剩 64 步上界。
+     ⚠ **不单调**：64 / 105 根停**同一 EA**，但派发数 63,594 ≫ 325 ⇒ "边界 = 第 50 根"只对
+     `r-g64.txt` 的前缀顺序成立，⛔ 不能读成"任何 ≥50 根的集合都必红"。211 根以上未跑。
+     ⛔ **未修**；下一条待查 = 这 64 步上界是**真长链**（shim 之后确实要走 ≥64 跳）还是**环**。
 8. **P4**：1,186 个 guest 异常的逐站点 E5 可达性分类；Quit/ESC/关窗三条 route 的 frames 基线；
    `___CxxFrameHandler3` 走 `RtlUnwind` 还是合成返回点（M17 的动态确认）；
    `@seh_probe` 的 5 条合成夹具（含“`0x4E7094` 直接登记 ⇒ 不命中”的反证夹具）；
