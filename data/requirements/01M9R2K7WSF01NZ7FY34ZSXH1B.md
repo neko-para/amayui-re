@@ -1,0 +1,21 @@
+# AOT v13 S4 · 同步回调（stdcall + 桩页哨兵 + GuestCallStack 登记）+ 退役 resume 调度
+
+- id: REQ-01M9R2K7WSF01NZ7FY34ZSXH1B
+- type: req
+- status: open
+- parent: REQ-01M9R2K0TRR800XA2K0HMDYM10
+
+## 做什么
+
+1. 新增 `@lift_call_guest_sync(host, mem, callee, ret_sentinel, argc, args)`：在**当前 guest 栈**上按 §3.4
+   压参数 + **桩页发号**的哨兵返回地址，真调用 `@g_<EA>` thunk（`%ret_ea = 哨兵`）；
+2. 回调登记进 `GuestCallStack` 的**帧表 + 栈上边界槽**（`pumpSeh` 靠它证明展开不跨宿主帧）；
+3. 退役 resume 调度那半边：`kContinuationEa` 的"下一个该跑谁"语义 / `@lift_proto_callback_pump` /
+   `lift_proto_callback_{is_cont,cont_ok,cont_fallback}` / ④"回调活动 ⇒ 整帧交回宿主"。
+
+## 判据
+
+- Win32 回调是 **stdcall**（`ret n` 由 guest 弹参）；壳⛔ 不清栈（否则双清）；
+- 回调里再进 shim 可重入；shim 体的单字段状态（`shim.last_error` / `shim.callback`）要有重入夹具；
+- 退出路径（`WM_CLOSE` 不返回）走"异常族上行"：`1`（STOP）/ `3`（SEH），⛔ 不当正常返回；
+- Quit / SAVE10 **指纹**（⛔ SAVE10 不作 A/B，它结尾有 8 s `t.delay`）+ boot-240 指纹。
