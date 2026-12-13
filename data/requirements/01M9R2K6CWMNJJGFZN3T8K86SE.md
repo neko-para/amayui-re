@@ -2,9 +2,8 @@
 
 - id: REQ-01M9R2K6CWMNJJGFZN3T8K86SE
 - type: req
-- status: blocked
+- status: open
 - parent: REQ-01M9R2K0TRR800XA2K0HMDYM10
-- blocked_by: [01M9R8E746D8MJPTZY00TDRZ7P]
 
 ## 做什么
 
@@ -35,3 +34,13 @@
    S1 已对 CreateFileA 487 次 / wsprintfA 3077 次等比过：`changed=0`。
 2. **站点形状**：该槽必须在 D 体里有真站点。⚠ 判据不是 `@lift_shim_import`（它**不出现在 D 体里**，
    D 体是 `load + @lift_proto_step`）；要按 `emitProtoCall` 的结构判据数（`absoluteSlotEa` 那条）。
+
+## 追加（S0 落地后）
+
+S0 `REQ-01M9R8E746D8MJPTZY00TDRZ7P` 已让"call resume 在分量外"的根能进 D 体
+（26 根 `specialized` 20→24、50 根 39→45、28 根 20→26；指纹不变），并把 `wsprintfA` 加进迁移清单：
+28 根 boot-240 的 `shim-shell = 3417 = 354(CreateFileA) + 3063(wsprintfA@0x434FB2)`、`esp-bad=0`。
+
+⚠ **S2 仍必须做的一件事**：把 `cleanup` 收敛成**一份**。S0 以"`wsprintfA` 的 `stdcall_bytes=0` ⇒ 与 cdecl 口径一致"
+为由没有加 `ShimCallDef::cleanup` —— 那条理由只说明**这个槽**算出来相同，不解决"壳里按 `Conv` 现推"
+与 `shims.cpp` 的式子两份并存的事实（thiscall / fastcall 不可表达，见待核单）。收口前必须收敛。
