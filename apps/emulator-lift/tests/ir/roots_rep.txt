@@ -1,0 +1,6 @@
+# M45-2 lifted fixture：合成 PE 的单个 root（单 entry / 单 block / ret）
+# 由 `tools/make-rep-pe.mjs` 生成的 PE 里，函数 @ 0x401000 是
+#   mov eax,0AAh ; mov ecx,8 ; mov edi,402000h ; rep stosd ; ret
+0x401000
+# 第二个 root（只有 ret）：仅用于启用 `--proto-dabi` 的 P2b closure 模式（列表 >1）。
+0x401100
