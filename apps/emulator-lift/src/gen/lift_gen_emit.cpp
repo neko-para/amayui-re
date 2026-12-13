@@ -9542,6 +9542,8 @@ void FnEmit::emitProtoSupport() {
     put("declare void @lift_proto_shim_post_enter(ptr)\n");
     put("declare void @lift_proto_shim_post_ok(ptr)\n");
     put("declare void @lift_proto_shim_post_stop(ptr, i32)\n");
+    // ★ 2026-12-14：⑤ 的 64 步预算耗尽 ⇒ **交回宿主**（HANDOFF `%sp_cur`），⛔ 不是响亮停。
+    put("declare void @lift_proto_shim_post_bound(ptr)\n");
     put("declare i32 @lift_proto_in_stub_page(ptr, i32)\n");
     put("declare i32 @lift_proto_shim_stub(ptr, ptr, i32)\n");
     put("declare i32 @lift_proto_callback_active(ptr)\n");
@@ -9665,12 +9667,16 @@ void FnEmit::emitProtoShimPost() {
     //   两个上界：③ 的**连续** shim 链 ≤ 8（v14 §3.7：桩 EA 自指 / shim 链打转）；⑤ 的嵌套派发
     //   总步数 ≤ 64（原型：一次 guest `ret` 交接 = 一步；bad_alloc 那条链要 ~15 步；
     //   ⛔ 设计里的 "≤8" 只约束 ③ 的重分类，⛔ 不拿它卡 ⑤）。
+    //   ★ 2026-12-14：⑤ 的 64 只是**批处理长度**（"一次宿主调用里跑多少步"），不是正确性判据：
+    //     耗尽 ⇒ `sp_handoff` 交回宿主（`{kProtoHandoff(0x40000000), %sp_cur}`，与 ④ 的出口同形），
+    //     ⛔ 不再是 `sp_stop` / `lift_stop`（那会打出"助记符认识但 M1a 没有实现"的误导文案，
+    //     而实际只是"这次批处理做不下去了"）。③ 的 8 仍是真上界（保留值 / ③ 上界 ⇒ `sp_stop`）。
     put("sp_loop:\n");
     add("%sp_it = phi i32 [ 0, %entry ], [ %sp_it1, %sp_again ]");
     add("%sp_sc = phi i32 [ 0, %entry ], [ %sp_sc_b, %sp_again ]");
     add("%sp_cur = phi i32 [ %next, %entry ], [ %sp_nxt_b, %sp_again ]");
     add("%sp_over = icmp uge i32 %sp_it, 64");
-    add("br i1 %sp_over, label %sp_stop, label %sp_chk_resume");
+    add("br i1 %sp_over, label %sp_handoff, label %sp_chk_resume");
     put("sp_chk_resume:\n");
     add("%sp_it1 = add i32 %sp_it, 1");
     // ① resume
@@ -9759,6 +9765,16 @@ void FnEmit::emitProtoShimPost() {
     add("%sp_x0 = insertvalue %GuestRet zeroinitializer, i32 1, 0");
     add("%sp_x1 = insertvalue %GuestRet %sp_x0, i32 %sp_cur, 1");
     add("ret %GuestRet %sp_x1");
+    // ★ 2026-12-14：⑤ 的 64 步预算耗尽 ⇒ **HANDOFF `%sp_cur`**（与 ④ 的出口同形：
+    //   status = 0x40000000，detail = 还没执行的那个 cur）。⛔ 不进 `sp_stop` / `lift_stop`：
+    //   预算只是"一次宿主调用里跑多少步"，做不下去 ≠ guest 停住；宿主从 `detail` 继续即可。
+    //   canonical 已是当刻现场（每跳后 `protoStepOnce` 同步 40 B 并把 `eip` 推成 `next`），
+    //   前 64 步的推进都在里面 ⇒ 交出去不重跑已执行的 EA。
+    put("sp_handoff:\n");
+    add("call void @lift_proto_shim_post_bound(ptr %host)");
+    add("%sp_b0 = insertvalue %GuestRet zeroinitializer, i32 1073741824, 0");
+    add("%sp_b1 = insertvalue %GuestRet %sp_b0, i32 %sp_cur, 1");
+    add("ret %GuestRet %sp_b1");
     put("}\n\n");
     // `-O2` 的展开闸门（v14 §8.2：真循环 + unroll.disable）。
     put("!0 = distinct !{!0, !1}\n");

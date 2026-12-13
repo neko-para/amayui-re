@@ -909,6 +909,7 @@ enum Ctr : std::size_t {
     kCtrShimPostCb,       // ④ 分类命中（进入泵）
     kCtrShimPostCbDeg,    // ④ 分类时入口不匹配 ⇒ ⑤ 降级
     kCtrShimPostStop,     // adapter 响亮停
+    kCtrShimPostBound,    // ★ 2026-12-14：⑤ 的 64 步预算耗尽 ⇒ HANDOFF（⛔ 不是响亮停）
     kCtrShimPostOk,       // ① 回到 resume
     kCtrShimBytes,        // ③ 的 2×40 B
     kCtrRepBulk,          // rep 快路径调用
@@ -988,6 +989,7 @@ ProtoDabiStats protoDabiStats() {
     s.shim_post_cb = ctr(kCtrShimPostCb);
     s.shim_post_cb_deg = ctr(kCtrShimPostCbDeg);
     s.shim_post_stop = ctr(kCtrShimPostStop);
+    s.shim_post_bound = ctr(kCtrShimPostBound);
     s.shim_post_ok = ctr(kCtrShimPostOk);
     s.shim_bytes = ctr(kCtrShimBytes);
     s.rep_bulk = ctr(kCtrRepBulk);
@@ -1479,11 +1481,19 @@ extern "C" void lift_proto_shim_post_enter(void* host) {
 
 // ★ P2b-4：`@lift_shim_post` 的**响亮停**（保留值 0 / 0xFFFFFFFF、③ 的循环上界、⑤ 的 miss）。
 //   与 `@lift_proto_stop`（guest hlt / int3）分开计：这里的 EA 是"adapter 拒绝继续"的那个值。
+//   ★ 2026-12-14：⑤ 的 **64 步预算耗尽**不再走这里（⇒ HANDOFF `%sp_cur`，见 `_shim_post_bound`）。
 extern "C" void lift_proto_shim_post_stop(void* host, std::uint32_t ea) {
     assert(host != nullptr);
     ProtoHost& h = *static_cast<ProtoHost*>(host);
     if (h.cpu != nullptr) ::lift_stop(h.cpu, ea, ::kLiftStopOther);
     protoCount(kCtrShimPostStop);
+}
+
+// ★ 2026-12-14：⑤ 的 64 步预算耗尽（`%sp_it >= 64`）⇒ 交回宿主（IR 的 `sp_handoff` 块调，
+//   随后返回 `{kProtoHandoff(1073741824), %sp_cur}`）。预算 = 批处理长度，⛔ 不是 guest 停住。
+extern "C" void lift_proto_shim_post_bound(void* host) {
+    (void)host;
+    protoCount(kCtrShimPostBound);
 }
 
 

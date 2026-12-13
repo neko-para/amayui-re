@@ -505,6 +505,8 @@ extern "C" void lift_proto_shim_post_ok(void* host);
 // ★ P2b-4：`@lift_shim_post` 的入口计数 / 响亮停（保留值 / ③ 上界 / ⑤ miss）。
 extern "C" void lift_proto_shim_post_enter(void* host);
 extern "C" void lift_proto_shim_post_stop(void* host, std::uint32_t ea);
+// ★ 2026-12-14：⑤ 的 64 步预算耗尽 ⇒ HANDOFF `%sp_cur`（计数；⛔ 不是响亮停）。
+extern "C" void lift_proto_shim_post_bound(void* host);
 
 // ★ S7：`lift_dyn` 的派发表查找**唯一安装点**。运行期由执行臂 / 生成物夹具设成
 //   `lift::aot::lookup`（见 `aot_dispatch.h`）。

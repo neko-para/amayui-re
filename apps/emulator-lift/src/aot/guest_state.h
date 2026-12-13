@@ -133,6 +133,7 @@ struct ProtoDabiStats {
     // ★ P2b-4：`@lift_shim_post` 的按类读数（⛔ 都不进语义判据；只证明每条臂真的执行过）。
     //   `shim_post` = 进入 adapter 次数 · `stub` = ③（桩页跑 shim）· `step` = ⑤（嵌套一步）·
     //   `cb` = ④（分类命中、交回宿主）· `stop` = 保留值 / ③ 上界 / ⑤ miss 的响亮停 ·
+    //   `bound` = ⑤ 的 64 步预算耗尽 ⇒ HANDOFF（2026-12-14 起，⛔ 不再计入 `stop`）·
     //   `ok` = ①（status 0 回到 resume）· `shim_bytes` = ③ 的 2×40 B/次（`GuestRegs`；⛔ 本原型
     //   canonical 只有 40 B 活镜像 ⇒ 不是 v14 的 2×268 B，也不是 `host_bytes`）。
     std::uint64_t shim_post;
@@ -141,6 +142,7 @@ struct ProtoDabiStats {
     std::uint64_t shim_post_cb;
     std::uint64_t shim_post_cb_deg;  // ④ 命中 active 但**入口不匹配** ⇒ ⑤ 降级一次（v14 §4.6 / M42）
     std::uint64_t shim_post_stop;
+    std::uint64_t shim_post_bound;
     std::uint64_t shim_post_ok;
     std::uint64_t shim_bytes;
     // ★ P2b-5：rep 快路径（`@lift_proto_rep_bulk`）的按来源读数。
