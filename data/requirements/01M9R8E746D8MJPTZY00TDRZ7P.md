@@ -2,8 +2,9 @@
 
 - id: REQ-01M9R8E746D8MJPTZY00TDRZ7P
 - type: req
-- status: open
+- status: done
 - parent: REQ-01M9R2K0TRR800XA2K0HMDYM10
+- done_reason: S0 达成：让 call resume 在分量外的根能进 D 体。读数：specialized 26 根 20/6→24/2、50 根 39/11→45/5、28 根 20/8→26/2（S0 的 28 根集是 r-g26-plus-434FA0-FB2.txt，不是 r-g28.txt —— 用错会假红）；26/50 根指纹不变；wsprintfA 热站点进 D 体 ⇒ shim-shell=3417=354+3063、esp-bad=0；OFF 12/12；具名用例 4/4。独立复审：无静默跑错缺陷，三条对抗实验（删 st_gep_ 清空 ⇒ 支配性错误、分量外改回 br ⇒ use of undefined value、resumeDispatchable 恒假 ⇒ skip 点名）都按预期并逐字节还原。提交 230bc1e3。
 
 ## 背景（S2 的实测发现，2026-12-14）
 
