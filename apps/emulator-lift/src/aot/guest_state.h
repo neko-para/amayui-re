@@ -88,8 +88,10 @@ static_assert(kSyncBytes <= sizeof(GuestState), "268 B 同步区间必须在 Gue
 //
 // ★ 三份上下文 = **三条宿主线程各一份** `thread_local HostCtx`：
 //     主派发循环（`AotHost::run`）/ 音频 feeder（`AudioEngine` 的 feeder 线程）/
-//     winmm 定时器（`AotWinmmRunner` 的服务线程）。三份 state / 计数器 / 哨兵**互不共享**；
+//     winmm 定时器（`AotWinmmRunner` 的服务线程）。三份 `state` / `role` / `stats` **每线程一份**；
 //     `GuestMemory` / `ShimRegistry` / `Seh` 仍按各自线程的现有对象（⛔ 本类型不复制 `X86`）。
+//   ★ P2b-6：计数器按 `role` 分栏（`g_proto_ctr[4][…]`，读面 `ProtoDabiStats::by_role`）；
+//     `state` 仍是线程私有的，⛔ 不要把"分栏"读成"三份 state 在全局各有一份"。
 //   ★ `role` / `cpu` / `ret_sentinel` / `seh` 只是**读数与接线**：`cpu` 指向本线程的 `X86`，
 //     `state` 是它的 0..267 活镜像（P2b-5 仍只有 40 B 是活镜像，见 `lift_proto_shim_stub` 的注记）。
 //   ★ `stats` = 计数器 **opt-in**（v14 §8.3）：false ⇒ 所有 `g_proto_*` 的 fetch_add 不执行。
@@ -146,8 +148,37 @@ struct ProtoDabiStats {
     //   ⛔ 不是 v14 的 2×268 B）。与 ③ 的 `shim_bytes` **分开两栏**（分母不同，§8.3）。
     std::uint64_t rep_bulk;
     std::uint64_t rep_bytes;
+    // ★ P2b-6：内联回调泵（`@lift_proto_callback_pump`）。
+    //   `callback_pump` = 进入泵 · `callback_resume` = 一次回调在**同一个宿主调用**里跑完 ·
+    //   `callback_not_entry` = 泵内入口不匹配 ⇒ ⑤ 降级一次。
+    std::uint64_t callback_pump;
+    std::uint64_t callback_resume;
+    std::uint64_t callback_not_entry;
+    // ★ P2b-6：跨分量出口的真续接。
+    //   `cont_ok` = target 跑完并 `ret` 回**本函数的返回地址** ⇒ status 0 收口 · `cont_fallback` =
+    //   target 拐去了别处 ⇒ HANDOFF（target 只执行一次）。
+    std::uint64_t cont_ok;
+    std::uint64_t cont_fallback;
+    // ★ P2b-6：fault 冷块提交（`@lift_proto_fault_commit`；只写 GPR+eflags+eip，⛔ 不写 x87/XMM）。
+    //   本原型只从 **fault 类停机**（hlt/int3/int/invalid）的冷块发射；没有这类指令 ⇒ 0
+    //   （是"没有可发射的冷块"，不是"计数器未实现"）。
+    std::uint64_t fault_state_store;
+    // ★ P2b-6：host 边界单向同步（原型口径 = 40 B/次；⛔ 不是 v14 的 268 B）。
+    //   正常 dispatch = 0；回调泵的 canonical→cpu / cpu→canonical 与续延 resume 记在这里。
+    std::uint64_t host_bytes;
+    std::uint64_t host_syncs_in;   // canonical → cpu
+    std::uint64_t host_syncs_out;  // cpu → canonical
     // ★ P2b-5：三条宿主线程各自的 role（一次性读数；⛔ 不进语义判据）。
     std::uint32_t roles;  // bit i = `HostCtxRole(i)` 至少被一个线程登记过
+    // ★ P2b-6：per-context 分栏（`g_proto_ctr[role][…]` 的关键列；主 / feeder / winmm / SEH）。
+    struct RoleCol {
+        std::uint64_t dispatches;
+        std::uint64_t shim_bytes;
+        std::uint64_t rep_bulk;
+        std::uint64_t callback_pump;
+        std::uint64_t fault_state_store;
+    };
+    RoleCol by_role[4];
 };
 
 // `lift_abi.cpp` 里的 thread-local 实例 / 计数器。

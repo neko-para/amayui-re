@@ -650,6 +650,15 @@ add_executable(lift-host-hook tests/host_hook.cpp)
 target_link_libraries(lift-host-hook PRIVATE amayui-runtime)
 add_test(NAME host-hook COMMAND lift-host-hook)
 
+# ---- pure：**P2b-6 / M45 的 4 组 canonical 同步单测** + fault 冷块计数器 + canonical 兜底 ----
+# ★ 判据（红了意味着什么）见 `tests/proto_dabi.cpp` 的头注：canonical 与 cpu 同一字段设成**不同**
+#   值，helper 之后 canonical 必须等于 **helper 写完的值**（clock/peek 的 EAX/ESP/EIP、rep 的
+#   ECX/EDI/ESI（stos 不写 ESI）、host hook 的 EAX=0、instr hook 的逐字节不变）。
+# ★ 顶层无条件注册 ⇒ **pure** 档（假 GuestMemory / X86 / ShimRegistry / Clock；零 AOT / 零安装）。
+add_executable(lift-proto-dabi tests/proto_dabi.cpp)
+target_link_libraries(lift-proto-dabi PRIVATE amayui-runtime)
+add_test(NAME proto-dabi COMMAND lift-proto-dabi)
+
 # ---- 2026-11-27：`tests/input_plan.cpp` 的 20 个子用例（CTest 注册已整块删）----
 #   `--input-plan` / `.plan` 整体退役（`REQ-01M875NDRETPPNN68VCE3VMCT1`）⇒ 这个纯 DSL 面的
 #   单元套件随类一起退场；`InputPlan` 类 / `recipe.*` / `interaction_graph.*` / `recipe_json.*`

@@ -461,6 +461,44 @@ extern "C" std::uint32_t lift_proto_callback_active(void* host);
 //   宿主合成续延 EA"：1 = 是（调用点 HANDOFF，交回宿主）；0 = 不是（adapter 落 ⑤ 一次派发）。
 //   ⛔ 不在这里跑回调（那要 `GuestCallStack::resume` 与续延哨兵的重入语义，P2b-6）。
 extern "C" std::uint32_t lift_proto_callback_match(void* host, std::uint32_t next);
+// ★ P2b-6：泵内的**只读**入口判据（与 `_match` 同一份 `cb2/cb1`，但**不计数**、不含 synthetic EA ——
+//   合成续延由 `_host_ea` 单独交回宿主）。用它是为了不把 ④ 的分类计数重复记两次。
+extern "C" std::uint32_t lift_proto_callback_is_entry(void* host, std::uint32_t next);
+extern "C" void lift_proto_callback_not_entry(void* host);
+// ★ P2b-6：内联回调泵（`@lift_proto_callback_pump` 的 runtime 面；泵循环本身在生成的 IR 里）。
+//   · `lift_proto_callback_pump_enter` / `_after_call` / `_cont_ok` / `_cont_fallback` —— 只计数 +
+//     回调跑完后的 `canonical → cpu` 40 B 同步（方向不变量）；
+//   · `lift_proto_callback_sentinel` —— `[canonical.esp]`（= `GuestCallStack::start()` /
+//     `startGuestCallback` 写进回调帧槽的续延 EA；⛔ 不在 IR 里写字面量）；
+//   · `lift_proto_callback_is_cont` —— 只读判据：`calls_.active() && next == kContinuationEa`
+//     （`cpu.shim.callback` 的续延是**桩页 EA** ⇒ 走泵的 ③ 分支，不经过这里）；
+//   · `lift_proto_callback_cont_resume` —— 调既有 `GuestCallStack::resume()`；失败 ⇒ 响亮停并返回
+//     `kProtoNotDispatched`，成功 ⇒ 返回 `cpu.eip` 并做 `cpu → canonical` 40 B。
+//   ⛔ 不改 `GuestCallStack` 的帧 / 续延语义；`seh*` 一行不动。
+extern "C" void lift_proto_callback_pump_enter(void* host);
+extern "C" void lift_proto_callback_after_call(void* host);
+extern "C" void lift_proto_callback_done(void* host);
+extern "C" void lift_proto_callback_cont_ok(void* host);
+extern "C" void lift_proto_callback_cont_fallback(void* host);
+extern "C" std::uint32_t lift_proto_callback_sentinel(void* host);
+extern "C" std::uint32_t lift_proto_callback_is_cont(void* host, std::uint32_t ea);
+extern "C" std::uint32_t lift_proto_callback_cont_resume(void* host);
+// ★ P2b-6：跨分量出口的真续接（`@lift_proto_step` mode 1 + 收口判定**都在 IR 里**；收口判据 =
+//   target 的最后一条 `ret` 落到本函数的 `%ret_ea`）。⛔ 不是新语义：`@lift_proto_step` 就是
+//   trampoline 对同一个 EA 的那一跳。
+// ★ P2b-6：fault 冷块提交（`emitProtoStop` 的 fault 类停机在 `@lift_proto_stop` 之前调）：
+//   `cpu → canonical` 40 B（当前现场）+ `fault_state_store` 计数。⛔ 正常路径不发；
+//   ⛔ 不是 v14 的 `@guest_exception` / `@guest_exit_u`（那两条 = P4 + SEH，本轮不实现）。
+extern "C" void lift_proto_fault_commit(void* host);
+// ★ P2b-6 / M45：谓词 P 的 5 个 helper 的 **D-ABI 包装**（canonical ↔ cpu 40 B；instr hook 只读 0 B）。
+//   ⛔ 不改本体（`lift_clock_ms_direct` / `lift_peek_direct` / `lift_host_hook` / `lift_instr_hook`）；
+//   本原型的 canonical 只有 40 B 活镜像 ⇒ 仍是 40 B（⛔ 不是 v14 的 2×268 B）。
+extern "C" std::uint32_t lift_proto_clock_ms_direct(void* host, std::uint32_t import_index,
+                                                    std::uint32_t slot_ea, std::uint32_t regv);
+extern "C" std::uint32_t lift_proto_peek_direct(void* host, std::uint32_t import_index,
+                                                std::uint32_t slot_ea);
+extern "C" void lift_proto_host_hook(void* host, std::uint32_t id);
+extern "C" void lift_proto_instr_hook(void* host);
 extern "C" std::uint32_t lift_proto_step(void* host, void* mem, std::uint32_t target, std::uint32_t mode);
 // ★ P2b-4：`@lift_shim_post` 的 ① 类（status 0 返回）计数（IR 在 `sp_resume` 里调）。
 extern "C" void lift_proto_shim_post_ok(void* host);

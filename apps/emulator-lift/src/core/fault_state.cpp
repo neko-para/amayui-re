@@ -32,8 +32,11 @@ void aotFaultHook(const AccessSite& site) {
 void setGuestFaultSite(const GuestFaultSite& site) { g_site = site; }
 void clearGuestFaultSite() { g_site = GuestFaultSite{}; }
 void updateGuestFaultState(const proto::GuestState* state) {
-    // ★ 只在**已登记现场**的线程上写（主循环 / feeder / winmm 入口各一次）⇒ 其它线程 no-op。
-    if (g_site.cpu != nullptr) g_site.state = state;
+    // ★ P2b-6（review m8）：**无条件**写 —— 之前只在 `g_site.cpu != nullptr` 时写，而三个宿主入口
+    //   都设了 `cpu` ⇒ `printGuestFaultSite` 的 canonical 兜底（`cpu == nullptr && state != nullptr`）
+    //   永远不可达。现在：登记过现场 ⇒ 后续 fault 打印走 cpu；没登记（单测 / 生成物的裸入口）⇒
+    //   至少能从 canonical 打一份"最近一次提交点"（⛔ 不声称精确）。
+    g_site.state = state;
 }
 
 void printGuestFaultSite(const GuestFaultSite& site, std::FILE* out) {

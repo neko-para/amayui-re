@@ -2384,12 +2384,18 @@ int runApp(int argc, char** argv, const AppOptions& options) {
             std::printf("proto-dabi: dispatches=%llu full-copies=%llu full-bytes=%llu d2d-calls=%llu"
                         " d2d-ok=%llu bridge-calls=%llu bridge-bytes=%llu"
                         " shim-post=%llu shim-stub=%llu shim-step=%llu shim-cb=%llu/%llu shim-stop=%llu"
-                        " shim-post-ok=%llu shim-bytes=%llu rep-bulk=%llu rep-bytes=%llu roles=%X"
-                        "（P2b v1/P2b-4/P2b-5：正常 dispatch 0 次整块 268 B；d2d-calls=站点进入 / d2d-ok=status 0；"
+                        " shim-post-ok=%llu shim-bytes=%llu rep-bulk=%llu rep-bytes=%llu"
+                        " callback-pump=%llu callback-resume=%llu callback-not-entry=%llu"
+                        " cont-ok=%llu cont-fallback=%llu fault-state-store=%llu"
+                        " host-bytes=%llu host-in=%llu host-out=%llu roles=%X"
+                        "（P2b v1/P2b-4/P2b-5/P2b-6：正常 dispatch 0 次整块 268 B；d2d-calls=站点进入 / d2d-ok=status 0；"
                         "bridge=调用点第一次派发；shim-post=@lift_shim_post 进入 / shim-stub=③ / shim-step=⑤ /"
-                        "shim-cb=④命中(交回宿主)/④入口不匹配(降级⑤) / shim-post-ok=①回到 resume /"
+                        "shim-cb=④命中(进入泵)/④入口不匹配(降级⑤) / shim-post-ok=①回到 resume /"
                         "shim-bytes=③的 2×40 B / rep-bulk=闭包 rep 快路径 / rep-bytes=2×40 B/次；"
-                        "roles=已登记线程 role 位图（0=主 1=feeder 2=winmm 3=SEH））\n",
+                        "callback-pump=内联泵进入 / callback-resume=回调在同一宿主调用里跑完 /"
+                        "cont-ok=跨分量真续接 / cont-fallback=交回宿主 / fault-state-store=fault 冷块提交 /"
+                        "host-bytes=宿主边界单向 40 B 同步（⛔ 不是 268）/ roles=已登记线程 role 位图"
+                        "（0=主 1=feeder 2=winmm 3=SEH））\n",
                         static_cast<unsigned long long>(ps.dispatches),
                         static_cast<unsigned long long>(ps.copies),
                         static_cast<unsigned long long>(ps.bytes),
@@ -2407,7 +2413,28 @@ int runApp(int argc, char** argv, const AppOptions& options) {
                         static_cast<unsigned long long>(ps.shim_bytes),
                         static_cast<unsigned long long>(ps.rep_bulk),
                         static_cast<unsigned long long>(ps.rep_bytes),
+                        static_cast<unsigned long long>(ps.callback_pump),
+                        static_cast<unsigned long long>(ps.callback_resume),
+                        static_cast<unsigned long long>(ps.callback_not_entry),
+                        static_cast<unsigned long long>(ps.cont_ok),
+                        static_cast<unsigned long long>(ps.cont_fallback),
+                        static_cast<unsigned long long>(ps.fault_state_store),
+                        static_cast<unsigned long long>(ps.host_bytes),
+                        static_cast<unsigned long long>(ps.host_syncs_in),
+                        static_cast<unsigned long long>(ps.host_syncs_out),
                         static_cast<unsigned>(ps.roles));
+            // ★ P2b-6：per-context 分栏（主 / feeder / winmm / SEH；只含关键列，一次性读数）。
+            static const char* const kRoleName[4] = {"main", "feeder", "winmm", "seh"};
+            for (int r = 0; r < 4; ++r) {
+                std::printf("proto-dabi-ctx: role=%s dispatches=%llu shim-bytes=%llu rep-bulk=%llu"
+                            " callback-pump=%llu fault-state-store=%llu\n",
+                            kRoleName[r],
+                            static_cast<unsigned long long>(ps.by_role[r].dispatches),
+                            static_cast<unsigned long long>(ps.by_role[r].shim_bytes),
+                            static_cast<unsigned long long>(ps.by_role[r].rep_bulk),
+                            static_cast<unsigned long long>(ps.by_role[r].callback_pump),
+                            static_cast<unsigned long long>(ps.by_role[r].fault_state_store));
+            }
         }
     }
     // ★ B2′（2026-11-29）：**一次性**读数（⛔ 不周期打；`AGENTS.md` §12.8-3 允许一次性输出）。
