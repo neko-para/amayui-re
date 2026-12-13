@@ -253,6 +253,61 @@ int main() {
         L::instrHookClear();
     }
 
+    // ---- M45-5：边界同步的**宽度** = 40 B 活镜像（⛔ 不是 268 B 全镜像）----------------
+    //   canonical 只维护 `GuestRegs`（8 GPR + eflags + eip = 40 B）：生成的 IR 对 `%st` 的访问
+    //   **只有字节偏移 0..36**（`p2b0-v17/ll-on/lift_aot.part00.ll` 里 41,160 条
+    //   `getelementptr i8, ptr %st, i64 N`，min 0 / max 36；D 体 `%st = %host+0`、
+    //   thunk `%st = %cpu+0`，窗口相同）；段 / x87 / XMM / mxcsr 的
+    //   **权威面在 `cpu`**。⇒ 把 `protoSyncIn/Out` 加宽到 268 B 会把 canonical 里**从未维护**
+    //   的这些字节写进 `cpu`（clobber）。本组就是那条不变量：加宽即红。
+    g_current_case = "M45-5/sync-width-40-not-268";
+    {
+        armCanonical(h, cpu, kStackTop - 4u, 0u);
+        put32(m.mem, kStackTop - 4u, kResumeEa);
+        // cpu = 非活窗口（40..267）的权威值
+        cpu.seg[0] = 0x2Bu;              // ES（`X86` 偏移 40 = 非活窗口的第一个字）
+        cpu.fpu.regs[0] = 1.5;           // 物理槽 0（ST(0)，top = 0）
+        cpu.xmm[3][0] = 0x11223344u;     // XMM3 最低 dword
+        cpu.mxcsr = 0x1F81u;
+        // canonical 的非活窗口 = 垃圾（本原型从不维护它们）
+        h->state.s.seg[0] = 0xDEADu;
+        h->state.f.st[0] = 0.0;
+        h->state.x.q[3][0] = 0xFFFFFFFFFFFFFFFFull;
+        h->state.mxcsr = 0u;
+        // ★ 整块快照（比逐字段更强）：**任何** > 40 B 的加宽都会红 —— 41/42 B 只碰到 `seg[0]`
+        //   的那一点点也逃不掉。`X86` 40..267 = 228 B；`GuestState` 40..271 = 232 B。
+        std::uint8_t cpu_tail[228] = {};
+        std::uint8_t canon_tail[232] = {};
+        std::memcpy(cpu_tail, reinterpret_cast<const std::uint8_t*>(&cpu) + 40, sizeof(cpu_tail));
+        std::memcpy(canon_tail, reinterpret_cast<const std::uint8_t*>(&h->state) + 40, sizeof(canon_tail));
+        const std::uint32_t ret = L::lift_proto_clock_ms_direct(h, 0u, kIatEa, clock->stub_ea);
+        LIFT_CHECK_EQ_U32(ret, kResumeEa);
+        // 入方向：cpu 的非活窗口一个字节都不许变 …
+        LIFT_CHECK(std::memcmp(reinterpret_cast<const std::uint8_t*>(&cpu) + 40, cpu_tail,
+                               sizeof(cpu_tail)) == 0);
+        LIFT_CHECK(cpu.seg[0] == 0x2Bu);     // 可读的 canary（失败时一眼看出是谁被覆盖）
+        LIFT_CHECK(cpu.fpu.regs[0] == 1.5);
+        // … 出方向：canonical 的非活窗口同理。
+        LIFT_CHECK(std::memcmp(reinterpret_cast<const std::uint8_t*>(&h->state) + 40, canon_tail,
+                               sizeof(canon_tail)) == 0);
+        LIFT_CHECK(h->state.f.st[0] == 0.0);
+        // ★ 出方向单独测（否则入口方向的加宽会把它掩盖掉）：`fault_commit` **只**做
+        //   cpu → canonical，没有入口同步 ⇒ 这一段能把"只加宽出方向"单独判红。
+        cpu.seg[0] = 0x2Bu;
+        cpu.fpu.regs[0] = 1.5;
+        cpu.xmm[3][0] = 0x11223344u;
+        cpu.mxcsr = 0x1F81u;
+        h->state.s.seg[0] = 0xBEEFu;
+        h->state.f.st[0] = 0.0;
+        h->state.x.q[3][0] = 0ull;
+        h->state.mxcsr = 0u;
+        std::memcpy(canon_tail, reinterpret_cast<const std::uint8_t*>(&h->state) + 40, sizeof(canon_tail));
+        L::lift_proto_fault_commit(h);
+        LIFT_CHECK(std::memcmp(reinterpret_cast<const std::uint8_t*>(&h->state) + 40, canon_tail,
+                               sizeof(canon_tail)) == 0);
+        LIFT_CHECK(h->state.s.seg[0] == 0xBEEFu);
+    }
+
     // ---- fault 冷块：`lift_proto_fault_commit` 精确提交 + 真计数器 ----
     g_current_case = "fault/fault-state-store";
     {
