@@ -3491,6 +3491,8 @@ llvm-objdump -d --no-show-raw-insn apps/emulator-lift/out/amayui-core.dll
    （没有 `pop`），caller 之后自己的 `ret` 就会多弹一格 ⇒ **真的破坏栈**。
 3. shim 与 guest 调用同构：**适配层的契约是“像函数一样返回”**，不是“交出下一个 EA”。
    一旦调用点是真调用，五分类、⑤ 迭代、64 上界、“帧返回推断”就**一起消失**（不是被调参）。
+4. **回退只允许发生在三个地方**：停机、guest 异常/SEH、以及“回调没有正常返回”（控制改道，属异常族）。
+   ⛔ **“需要回到 guest 执行”本身不是回退理由** —— 那是 13.3.4 的同步调用要解决的用例。
 
 ### 13.3 目标形状
 
@@ -3541,11 +3543,48 @@ br i1 %ok, label %bb_<resume>, label %bb_<classify>
 U-ABI 的 `lift_cc_*` 仍是“返回 EA”。两条路：(a) 靠覆盖率，让被调者先特化；(b) 给 U-ABI 加一层 run-to-return 薄壳。
 桩页 EA 由适配层直接派发（= 现状 ③ 的语义），**不进**运行时循环。间接调用先经 `@lift_dyn` 得到 target，再走同一入口。
 
-#### 13.3.4 回调（shim 内部回 guest）
+#### 13.3.4 宿主 → guest 的**同步调用**（WndProc / `EnumXxx` / 定时器回调）
 
-薄壳内部嵌套 `@lift_enter`（“宿主 → guest 回调”这一层本来就会长 host 栈；`callback_active` 门保留）。
-回调返回后薄壳继续执行 shim 的剩余逻辑，最后按 13.3.1 返回 `status 0`。
-⛔ 不再有“回调活动 ⇒ 整帧交回宿主”的 ④ 分支（那是 SAVE10 回归时给续接循环打的补丁）。
+> ★ 用户裁决（2026-12-14）：**shim 侧必须能“在一个 guest 堆栈环境里同步调用 guest 代码”**。
+> 这是一等能力，不是回退路径。历史上的 **resume 风格**（哨兵 EA + `GuestCallStack` +
+> `@lift_proto_callback_pump` + “泵回来再 resume”）就是为这件事做的**临时绕过**：
+> 它把“回调返回”和“控制改道”压进同一个 EA 通道，因此必须靠哨兵、泵、续延哨兵来分辨 ⇒ 晦涩。
+> v13 用**真调用**取而代之；只有**停机 / 异常 / 回调没有正常返回**才回退。
+
+- **形状**（每个回调种类一个薄壳；参数按 §3.4 压栈）：
+  ```llvm
+  ; 例：WndProc(HWND, UINT, WPARAM, LPARAM) → LRESULT，cdecl（caller 清 16 B）
+  %r = call %GuestRet @lift_call_guest_sync(ptr %host, ptr %mem,
+                                            i32 <wndproc_ea>,      ; 运行期由 guest 注册得到
+                                            i32 <ret_sentinel>,    ; 本次调用的合成返回地址
+                                            i32 4, ptr %args_blob)  ; 参数按 §3.4 顺序
+  %st = extractvalue %GuestRet %r, 0    ; 0 = 正常返回（EAX = LRESULT）
+  ```
+  语义：在**当前 guest 栈**上压 `%argc` 个参数与哨兵返回地址 ⇒ 同步跑 `%callee` 到它**自己的 `ret`**
+  ⇒ 把返回值（EAX / EDX:EAX / XMM0 / ST0）带回来。
+- **为什么这次可靠**（与 §13.1 的“帧返回推断”区别）：`%callee` 必须是 **D-ABI 体**，所以它是
+  `@g_C_s(host, mem, %ret_ea = %ret_sentinel, …)` 的真调用；它执行 `ret` 时走 `dabiCommitAndReturn`
+  的**真 `ret` 站点**（`%ret_ea` 是从 `[esp]` 弹出来的哨兵值）⇒ status 0 是**事实**。
+- **入口判据（响亮失败，⛔ 不静默回退）**：原子入口不许写死“必须有特化入口”这种构建期假设 ——
+  `WndProc` 的 EA 是 guest 在 `RegisterClass` 里给的，**构建期不知道**。判据放在**运行期**：
+  `@lift_call_guest_sync` 入口查 `@lookup_entry(%callee)` 是否为 D-ABI 入口（thunk），
+  不是 ⇒ **响亮停并点名 EA**（⛔ 不许降级成“交回宿主续跑”）。
+  ⚠ 待核：闭包的 call-closure 软根能否把这类 EA 预先收进来，使该停点在实际运行中永不触发。
+- **host 栈**：同步调用**必然**在宿主栈上嵌套（host → guest 回调 → 它自己的 shim → 再回调 …）。
+  这是允许的，且与 §4.7 / 用户裁决 #4 **不冲突**：那条约束的是 **guest→guest** 的控制转移
+  （`jmp`/`ret` 不得长宿主栈）；这里多出来的是**回调的真实调用帧**，深度 = 回调嵌套层数（预期很浅）。
+  ⛔ 不加 host 栈深度守卫（`LIFT_AOT_HOST_DEPTH_GUARD=OFF` 是用户裁决）；只登记“预期很浅”并量一次。
+- **回调里再进 shim**：允许，薄壳可重入；⚠ 但**同一个槽**的薄壳不得有可变 static 状态。
+- **回调没有正常返回**（`WM_CLOSE`/`DestroyWindow` 的退出路径、`longjmp`、置停、SEH）：属于**异常族**。
+  处置 = 沿宿主调用栈**原样上行返回值**（shim 函数返回 `HANDOFF`/停机/SEH 状态，⛔ 不用 C++ 展开、
+  ⛔ 不用长跳），D 体按 §4.4 ④ 同一族处理：`status 1`（HANDOFF + 真 next）⇒ 宿主接手；`2` 停机；`3` SEH。
+  ★ 关键：**上行的是返回值，不是 EA 通道** ⇒ 不需要哨兵/泵/续延哨兵。
+- **退役（与泵一起，S4 之后才删）**：`GuestCallStack` / `kContinuationEa` 哨兵 / `@lift_proto_callback_pump` /
+  `mustDispatchAt` / `lift_proto_callback_{active,is_cont,cont_ok,cont_fallback}` /
+  “回调活动 ⇒ 整帧交回宿主”的 ④ 分支（SAVE10 回归时给续接循环打的补丁）。
+  退役前提 = 全部回调走同步调用，且 SAVE10 路由与 boot-240 的指纹都不变（SAVE10 只作指纹，
+  ⛔ 不作 A/B —— 它结尾有 8 s `t.delay`）。
+
 
 #### 13.3.5 跨分量 `jmp`（不是 call）
 
@@ -3563,6 +3602,7 @@ U-ABI 的 `lift_cc_*` 仍是“返回 EA”。两条路：(a) 靠覆盖率，让
 | 调用点的 `@lift_proto_step(mode 0)` | `emitProtoCall` 的非 D→D 分支 | 改走薄壳 |
 | `pd_cont_*` 的 run-to-`%ret_ea` | `emitProtoHandoff` | 同上 |
 | `sp_resume` / `pd_cont_ok` 铸造 status 0 | 同上 | status 0 只能由真 `ret` 产生 |
+| **resume 风格的整套**：`GuestCallStack` / `kContinuationEa` / `@lift_proto_callback_pump` / `mustDispatchAt` / `lift_proto_callback_*` / ④“回调活动 ⇒ 整帧交回宿主” | §4.6 / `lift_abi.cpp` / `emitProtoHandoff` | 由 13.3.4 的**同步调用**取代；止损前提见 13.3.4 末条 |
 
 | 保留 | 理由 |
 |---|---|
@@ -3607,7 +3647,10 @@ U-ABI 的 `lift_cc_*` 仍是“返回 EA”。两条路：(a) 靠覆盖率，让
 | `ret imm16` 的归属 | `esp` 多减 / 少减 `argc*4` | 断言“薄壳出口 `esp` = 入口 `esp` + `4 + imm16`” |
 | `__int64` 返回 / `__m128` / ST0 | 只写 EAX ⇒ 高半错 | 按 §3.4 表逐类型验证（S3） |
 | DF 跨调用边界 | 方向标志泄漏 | §3.4：调用边界 DF 必须为 0 |
-| 回调嵌套的 host 栈深度 | 深递归回调 ⇒ host 栈增长 | 现状已如此（`@lift_enter` 嵌套）；量一次深度上界 |
+| 回调入口**不是** D-ABI 体（例如 guest 运行期才注册、闭包没收到） | 同步调用退回“跑不到 `ret`”⇒ 若静默降级就是老 bug 复现 | `@lift_call_guest_sync` 入口查 `@lookup_entry` 的 kind；不是 ⇒ **响亮停并点名 EA**。造一个非特化回调的夹具验证它会红 |
+| 回调嵌套的 host 栈深度 | 深递归回调（WndProc 里再弹模态框）⇒ host 栈增长 / 溢出 | 同步调用允许嵌套；量一次深度上界（`LIFT_AOT_HOST_DEPTH_GUARD` 保持 OFF，⛔ 不靠守卫兜） |
+| 回调里的重入 | 同一薄壳被重入 ⇒ 状态被覆盖 | 每个回调种类的薄壳**无可变 static**；用一个“WndProc 里再发消息”的夹具验 |
+| 退出路径（`WM_CLOSE` → 退出） | 回调不返回，若被当成正常返回 ⇒ 继续跑已销毁的现场 | 走 13.3.4 的“异常族上行”：`status 2/3`；Quit route 的指纹必须不变（§8.5） |
 | 与 `%st` ABI=0 的冲突 | 薄壳要写 EAX/EDX ⇒ 必然碰 guest 寄存器 | 这是 P3.5 的下一步（`%st` 只在该薄壳边界出现），不是本节能消掉的 |
 
 ### 13.9 非目标 / 待核
@@ -3617,7 +3660,12 @@ U-ABI 的 `lift_cc_*` 仍是“返回 EA”。两条路：(a) 靠覆盖率，让
   1. `@lift_call_guest` 的具体入口（13.3.3 的两条路选哪条 / 是否可以统一成“thunk 恒存在”）。
   2. `musttail` 对跨分量 `jmp` 的可行性（§4.7）。
   3. `ShimDef` 的 `Conv` 是否覆盖**全部**被 D 体调用的槽（fastcall 语料未单独统计）。
-  4. 薄壳内嵌套回调的 host 栈深度上界（现状没量过）。
+  4. **回调入口 EA 的来源**：`WndProc` 是 guest 在 `RegisterClass`/`SetWindowLong` 里给的（运行期），
+     构建期不可枚举 ⇒ 闭包的 call-closure 软根能否把它收进来？收不进来就得接受“运行期响亮停”，
+     那 S4 的判据要改成“在 boot-240 + SAVE10 上该停点 0 次触发”。
+  5. 薄壳内嵌套回调的 host 栈深度上界（现状没量过；用“WndProc 里再弹模态框”的夹具量一次）。
+  6. shim 侧怎么**知道**自己“没有正常返回”（回调里置停 / 改道）：现有 shim 返回值里有哪些状态位、
+     是否够表达 13.3.1 的 `status 1/2/3`，还是要给 `ShimResult` 加字段。
   5. 现有 shim 实现里 `stack_cleanup` / `cleanup_bytes` 与 `ret imm16` 是否**逐槽一致**
      （例如 `wsprintfA` 声明 `argc=2` 只为诊断）。
 
