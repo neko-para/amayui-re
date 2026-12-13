@@ -509,10 +509,13 @@ extern "C" void lift_proto_shim_post_stop(void* host, std::uint32_t ea);
 extern "C" void lift_proto_shim_post_bound(void* host);
 // ★ AOT v13 / S1b（`REQ-01M9R2K5NYTBZAGJEP1G009TA1`）：`%ShimOut` 薄壳的**唯一** runtime 面。
 //   IR 侧形状（生成期）：
-//     `%ShimOut = type { i32 status, i32 next, i32 eax, i32 edx, i32 esp, i64 st0, <2 x i64> xmm0 }`
+//     `%ShimOut = type { i32 status, i32 next, i32×9(槽), i64 st0, <2 x i64> xmm0 }`
+//       （0 = status / 1 = next / 2+s = canonical 的槽 s：EAX ECX EDX EBX ESP EBP ESI EDI EFLAGS；
+//        11 = st0 / 12 = xmm0；0/1 的次序由 `kShimOutStatus/kShimOutNext` 与 `offsetof` 断言双向钉住）
 //     `@shim_p0_<slot>(ptr %host, ptr %mem, i32 %sp) -> %ShimOut`
-//   `out` 指向 48 B 的 `%ShimOut` 槽（字段顺序 / 偏移见 `lift_abi.cpp` 的 `ShimOutRaw` 断言）。
+//   `out` 指向 80 B 的 `%ShimOut` 槽（字段顺序 / 偏移见 `lift_abi.cpp` 的 `ShimOutRaw` 断言）。
 //   语义：canonical → cpu 40 B → `invokeByIdOutcome` 四档 → cpu → canonical 40 B → 填 payload。
+//   ★ S3a：9 槽**全部**带回 ⇒ 调用点是类型保证（⛔ 不是"这个槽恰好不写 ECX/EBX/…"的经验契约）。
 extern "C" void lift_proto_shim_shell(void* host, std::uint32_t import_index, std::uint32_t slot_ea,
                                       std::uint32_t sp, void* out);
 

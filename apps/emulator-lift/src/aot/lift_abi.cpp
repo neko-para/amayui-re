@@ -1224,7 +1224,8 @@ extern "C" std::uint32_t lift_proto_shim_stub(void* host, void* mem, std::uint32
 // ★ AOT v13 / S1b（REQ-01M9R2K5NYTBZAGJEP1G009TA1）：`%ShimOut` 薄壳的**唯一** runtime 面
 //
 //   IR 侧形状（`lift_gen_emit.cpp` 的 `emitProtoShimShells` / `emitProtoCallShell`）：
-//     %ShimOut = type { i32 status, i32 next, i32 eax, i32 edx, i32 esp, i64 st0, <2 x i64> xmm0 }
+//     %ShimOut = type { i32 status, i32 next, i32×9(槽), i64 st0, <2 x i64> xmm0 }
+//       字段 = 0 status / 1 next / 2+s = canonical 的槽 s（EAX..EFLAGS，s = 0..8）/ 11 st0 / 12 xmm0
 //     @shim_p0_<slot>(ptr %host, ptr %mem, i32 %sp) -> %ShimOut
 //   `%sp` = 调用点**压完返回地址之后**的 guest esp（`[%sp]` = 返回地址）。
 //
@@ -1235,13 +1236,19 @@ extern "C" std::uint32_t lift_proto_shim_stub(void* host, void* mem, std::uint32
 //        不成立 ⇒ **响亮停 + Stop**（⛔ 不静默改道 —— 那是另一条控制流，S1 不发明）；
 //     ④ `invokeByIdOutcome`（S1a 的四档；⛔ 薄壳里不比较 `cpu.eip`）；
 //     ⑤ cpu → canonical 40 B（esc 出口 / 下一次边界要看到 shim 写完的现场）；
-//     ⑥ 填 `%ShimOut`：status 按 §3.3 的闭集合，eax/edx/esp/st0/xmm0 从 `X86` 取。
+//     ⑥ 填 `%ShimOut`：status 按 §3.3 的闭集合，**canonical 的 9 槽 + st0/xmm0** 从 `X86` 取。
+//
+//   ★ S3a（REQ-01M9R2K74MHJKSTDXH7976KS4G）：9 槽（EAX ECX EDX EBX ESP EBP ESI EDI EFLAGS）**全部**
+//     带回，调用点也**全部**落回 SSA ⇒ "某个 shim 会不会写 ECX/EBX/ESI/EDI/EBP/EFLAGS" 不再是一条
+//     经验契约：漏带的槽在 IR 里根本没有来源，是**构建期**错误而不是静默回滚（S0 复审点名的缺口）。
+//     ⛔ 不许改回"只带 eax/edx/esp"。
 //
 //   ⚠ `st0` 的口径 = ST(0) 的 64 位 IEEE 位型（本仓 x87 的寄存器模型就是 `double`，见
 //     `core/x86.h` 的 `X87State`）；`xmm0` = `cpu.xmm[0]` 的 16 字节。★ D 体在生成期就拒绝
-//     x87 / SSE ⇒ S1 的调用点**不消费**这两个字段（值在 `cpu` 里已是真值）；S3 才接返回值通道。
+//     x87 / SSE，且本镜像**没有任何 shim 写 ST0 / XMM0 当返回值**（S3 报告 §4 的筛选读数）
+//     ⇒ 调用点**不消费**这两个字段（值在 `cpu` 里已是真值）；返回值通道的浮点/sret 面见 S3 报告。
 //
-//   ⚠ **esp 断言**（需求单判据 3）：Normal 档下 `out->esp` 必须 == `sp + 本次实际弹掉的字节`
+//   ⚠ **esp 断言**（需求单判据 3）：Normal 档下 `out->r[4]` 必须 == `sp + 本次实际弹掉的字节`
 //     = `sp + oc.cleanup`（唯一来源 = `prepareLocked` 的 `ShimCallDef::cleanup`；Varargs 的槽是 4）。
 //     · 判定本身**不是零成本**：每 Normal 调用一次 `want` 计算 + 一次比较（`shimShellAssertOn()`
 //       的一次性 `getenv` 只在那一支里）；
@@ -1252,22 +1259,31 @@ extern "C" std::uint32_t lift_proto_shim_stub(void* host, void* mem, std::uint32
 // =====================================================================================
 namespace {
 
-// 与 IR 的 `%ShimOut` **逐字段同形**（48 B；`i64` 的对齐 ⇒ st0 在 +24、xmm0 在 +32）。
-struct ShimOutRaw {
+// 与 IR 的 `%ShimOut` **逐字段同形**（80 B；`r[9]` = canonical 的 9 槽，`i64`/`<2 x i64>` 的对齐
+// ⇒ st0 在 +48、xmm0 在 +64）。★ 唯一权威是 `emitProtoShimShells` 里那行 `%ShimOut = type { … }`；
+// 两边的**任何**漂移（字段数 / 偏移 / **status↔next 次序**）都由这里的 `static_assert`（或生成端
+// `kShimOut*` 的 `static_assert`、IR 的 `extractvalue` 越界）在构建期拦下（⛔ 不静默）。
+//   ★ 为什么要单独断言 `status`/`next` 的 `offsetof`：`offsetof(r) == 8` 与 `sizeof == 80` 对这两个
+//     4 B 字段**换序是对称的**（换序后那几条全过）⇒ 只钉 r/st0/xmm0 挡不住"字段 0/1 谁是谁"。
+//     S3 复审实测：换序后旧断言全绿、构建绿，而 IR 仍把字段 0 当 status ⇒ 每站点把 ret_ea 当 status。
+//   `alignas(16)` 照抄 IR 的 `<2 x i64>`（128-bit vector 的自然对齐）：C 侧默认只给 8 ⇒ 不加就会
+//   让 xmm0 落到 +56（与 IR 的 +64 差 8 B），`static_assert` 会红。
+struct alignas(16) ShimOutRaw {
     std::uint32_t status;
     std::uint32_t next;
-    std::uint32_t eax;
-    std::uint32_t edx;
-    std::uint32_t esp;
+    std::uint32_t r[9];  // EAX ECX EDX EBX ESP EBP ESI EDI EFLAGS（槽号 = canonical `%st` 的 0..8）
     std::uint64_t st0;
-    std::uint64_t xmm0[2];
+    alignas(16) std::uint64_t xmm0[2];
 };
-static_assert(sizeof(ShimOutRaw) == 48, "%ShimOut 必须 48 B（与 IR 的 { i32×5, i64, <2 x i64> } 同形）");
-static_assert(offsetof(ShimOutRaw, st0) == 24, "%ShimOut.st0 必须 +24（i64 对齐）");
-static_assert(offsetof(ShimOutRaw, xmm0) == 32, "%ShimOut.xmm0 必须 +32");
+static_assert(sizeof(ShimOutRaw) == 80, "%ShimOut 必须 80 B（与 IR 的 { i32×11, i64, <2 x i64> } 同形）");
+static_assert(offsetof(ShimOutRaw, status) == 0, "%ShimOut.status 必须 +0（IR 字段 0）");
+static_assert(offsetof(ShimOutRaw, next) == 4, "%ShimOut.next 必须 +4（IR 字段 1）");
+static_assert(offsetof(ShimOutRaw, r) == 8, "%ShimOut.r 必须 +8（status/next 各 4 B）");
+static_assert(offsetof(ShimOutRaw, st0) == 48, "%ShimOut.st0 必须 +48（i64 对齐）");
+static_assert(offsetof(ShimOutRaw, xmm0) == 64, "%ShimOut.xmm0 必须 +64（<2 x i64> 的 16 B 对齐）");
 
 // 一次性硬断言（缺省**关**：默认档一个字节都不打）。⚠ 它**不是零成本**：每次 Normal 调用都有
-// 一次 `out->esp != want` 的比较；这里只是"不打印 / 不 abort"，见上面 esp 断言那一段。
+// 一次 `out->r[4] != want` 的比较；这里只是"不打印 / 不 abort"，见上面 esp 断言那一段。
 bool shimShellAssertOn() {
     static const bool on = std::getenv("LIFT_PROTO_DABI_SHELL_ASSERT") != nullptr;
     return on;
@@ -1285,12 +1301,13 @@ std::uint32_t shimShellStatus(ShimOutcomeKind k) {
 }
 
 // 把 `cpu` 的可见现场写进 `%ShimOut`（status/next 由调用方给）。
+// ★ S3a：**canonical 的 9 槽全部带回**（EAX ECX EDX EBX ESP EBP ESI EDI EFLAGS）。调用点据此把 9 槽
+//   一个不漏地落回 SSA ⇒ 这里少填一个槽在 IR 侧就是"那个槽没有来源"（构建期红），⛔ 不是静默回滚。
 void shellFillPayload(const X86& cpu, ShimOutcomeKind kind, std::uint32_t next, ShimOutRaw* out) {
     out->status = shimShellStatus(kind);
     out->next = next;
-    out->eax = cpu.r[0];
-    out->edx = cpu.r[2];
-    out->esp = cpu.r[4];
+    for (int s = 0; s < 8; ++s) out->r[s] = cpu.r[s];
+    out->r[8] = cpu.eflags;
     // ST(0) = `regs[top]`（x87 寄存器栈模型见 `core/x86.h`）；`i64` 装的是 64 位 IEEE 位型。
     const double st0 = cpu.fpu.regs[cpu.fpu.top & 7u];
     std::memcpy(&out->st0, &st0, sizeof(std::uint64_t));
@@ -1356,7 +1373,7 @@ extern "C" void lift_proto_shim_shell(void* host, std::uint32_t import_index,
         //   （= `4 + (Stdcall ? argc*4 : 0)`）。本槽 Varargs ⇒ cleanup = 4 ⇒ `want = sp + 4`。
         //   ⛔ 这里**不**按 `Conv/argc` 现推第二份式子（那是 S1 的旧形状）。
         const std::uint32_t want = sp + oc.cleanup;
-        if (out->esp != want) {
+        if (out->r[4] != want) {
             // ★ 复审 P2：这一笔**无条件**记账（⛔ 不过 `protoCount` 的 `g_proto_host.stats` 门）——
             //   判据 3 的不变量违反必须在**默认档**也留得下痕迹（正常路径 0 次写入 ⇒ 零结构成本）。
             //   读数面：run 结束时 `run_app` 无条件打一行（0 次一行都不打）；stats 档的汇总行也带它。
@@ -1366,7 +1383,7 @@ extern "C" void lift_proto_shim_shell(void* host, std::uint32_t import_index,
                              "[shim-shell] ⛔ esp 断言失败：slot=%08X %s!%s sp=%08X cleanup=%u "
                              "want=%08X got=%08X\n",
                              slot_ea, def->module.c_str(), def->name.c_str(), sp, oc.cleanup, want,
-                             out->esp);
+                             out->r[4]);
                 std::fflush(stderr);
                 std::abort();
             }

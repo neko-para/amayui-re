@@ -1819,6 +1819,35 @@ std::string hexEa(std::uint32_t ea) {
 //   `<ctx>` = 模块 part 0：`--proto-dabi` 选中的 component **全部**放进 part 0
 //   （`emitModuleSplit` 的 P2b-2 注记）⇒ 薄壳与它的调用点永远在同一份 `.ll` 里。
 //   `internal` ⇒ 不导出符号；没被调用的薄壳由 LLVM 自己丢。
+// =====================================================================================
+// ★ AOT v13 / S3a（REQ-01M9R2K74MHJKSTDXH7976KS4G）：`%ShimOut` 的**字段编号**（唯一口径）。
+//
+//   `%ShimOut = type { i32 status, i32 next, i32×9, i64 st0, <2 x i64> xmm0 }`
+//     0 = status · 1 = next · 2+s = canonical 的槽 s（EAX ECX EDX EBX ESP EBP ESI EDI EFLAGS）
+//     11 = st0 · 12 = xmm0
+//
+//   ★ 发类型串（`emitProtoShimShells`）与**所有** `extractvalue`（`emitProtoCallShell`：status /
+//     next / 9 槽）**都从这几个常量取**，代码里不留字段号字面量。
+//     第一道闸 = 本文件下面那组 `static_assert`（字段口径自洽；S3 复审实测：把
+//     `kShimOutSlotBase` 2→1 先在这里红 `10 == 11`）；绕过它才轮到第二道闸 ——
+//     `extractvalue` 越界（槽数与类型串不符时）与 `lift_abi.cpp` 里 `ShimOutRaw` 的布局断言。
+//   ★ 为什么要 `kShimOutStatus / kShimOutNext` 也是常量：`offsetof(r) == 8` / `sizeof == 80` 对
+//     "status 与 next 换序"是**对称**的（换序后那几条全过）⇒ 0/1 的次序必须由**同一组常量**
+//     同时决定类型串、`extractvalue` 与运行期结构的 `offsetof(status)==0 / next==4`。
+//   ⇒ "薄壳带回哪些寄存器"从一条经验契约变成**类型保证**（S0 复审点名的 6 槽静默回滚缺口）。
+// =====================================================================================
+constexpr int kShimOutStatus = 0;  // 字段 0 = status（§3.3 闭集合）
+constexpr int kShimOutNext = 1;    // 字段 1 = next（HANDOFF / 停机 / SEH 的目标 EA）
+constexpr int kShimOutSlots = 9;   // canonical 的槽数（= `reg_cache_` / `ShimOutRaw::r[9]`）
+constexpr int kShimOutSlotBase = kShimOutNext + 1;  // = 2；槽 s 的字段号 = kShimOutSlotBase + s
+constexpr int kShimOutSt0 = kShimOutSlotBase + kShimOutSlots;
+constexpr int kShimOutXmm0 = kShimOutSt0 + 1;
+constexpr int kShimOutIFields = kShimOutSt0;  // status/next + 9 槽 = 11 个 i32
+static_assert(kShimOutStatus == 0 && kShimOutNext == 1,
+              "status/next 必须是字段 0/1（与 ShimOutRaw 的 offsetof(status)==0 / next==4 同一条口径）");
+static_assert(kShimOutSlotBase == 2, "9 槽必须紧跟 status/next（字段 2..10）");
+static_assert(kShimOutSlots == 9, "canonical 的槽数必须与 reg_cache_ 的 9 槽一致");
+
 std::string shimShellName(std::uint32_t slot_ea) { return "shim_p0_" + hexEa(slot_ea); }
 
 // =====================================================================================
@@ -5488,15 +5517,22 @@ void FnEmit::emitProtoCall(const Insn& in) {
 //   push <resume>                        ; 与旧路径同一条 `pushValue`（SSA esp）
 //   9 槽 → canonical                    ; 与旧路径**逐字相同**（shim 看到的寄存器现场不变）
 //   %r = call %ShimOut @shim_p0_<slot>(ptr %host, ptr %mem, i32 %sp)
-//   status == 0 ⇒ eax/edx/esp 落回本站 SSA，`br bb_<resume>`（⛔ 不读 canonical）
-//                 ★ 若 `%resume` 在**本分量外**（S0）⇒ 不 `br`，走 HANDOFF `{0x40000000, resume}`
-//                   （站点已压返回地址、shim 已正常返回 ⇒ 本帧明确放弃，宿主从 resume 继续）。
+//   status == 0 ⇒ **9 槽**（含 ESP）全部从 `%ShimOut` 落回本站 SSA（⛔ 不读 canonical），
+//                 `br bb_<resume>`；★ 若 `%resume` 在**本分量外**（S0）⇒ 不 `br`，走
+//                 HANDOFF `{0x40000000, resume}`（站点已压返回地址、shim 已正常返回 ⇒
+//                 本帧明确放弃，宿主从 resume 继续）。
 //   否则       ⇒ 与旧路径的 `pd_sp_esc_` **同形**（status 3 ⇒ HANDOFF；eip = next）
 //
+// ★ AOT v13 / S3a（REQ-01M9R2K74MHJKSTDXH7976KS4G）：status 0 臂**一个槽都不许挑** ——
+//   `%ShimOut` 携带 canonical 的全部 9 槽（字段 2..10），这里 9 条 `extractvalue` 一一落回
+//   `reg_cache_`。这样"迁一个会写 ECX/EBX/ESI/EDI/EBP/EFLAGS 的槽会不会静默回滚"由**类型**回答：
+//   漏带 ⇒ `extractvalue` 越界 ⇒ 构建期红，而不是运行期悄悄用回本站 SSA 的旧值。
+//   ⛔ 不要退回"按需挑 eax/edx/esp"（S0 的 3 槽形状）。
 // ⛔ 不读 IAT 槽的值当目标（真调用的目标就是"这个槽的 shim"）：槽一致性由 runtime 薄壳判
 //    （`lift_proto_shim_shell` 的 `rd32(slot_ea) == def->stub_ea`；不成立 ⇒ 响亮停，⛔ 不静默改道）。
-// ⛔ `st0` / `xmm0` 字段由薄壳填好，但 S1 的调用点**不消费**它们：D 体在生成期就拒绝 x87 / SSE
-//    （`protoDabiNeedsCpuReason`）⇒ 那两个值在 `cpu` 里已经是真值，S3 才接返回值通道。
+// ⛔ `st0` / `xmm0` 字段由薄壳填好，但调用点**不消费**它们：D 体在生成期就拒绝 x87 / SSE
+//    （`protoDabiNeedsCpuReason`），且本镜像没有 shim 用这两个通道返回 ⇒ 值在 `cpu` 里已是真值；
+//    S3 的候选表（报告）说明为什么浮点 / sret 的返回值通道在本镜像**没有可测槽**。
 // =====================================================================================
 void FnEmit::emitProtoCallShell(const Insn& in, std::uint32_t slot_ea) {
     const std::uint32_t ret = in.ea + in.length;
@@ -5515,25 +5551,22 @@ void FnEmit::emitProtoCallShell(const Insn& in, std::uint32_t slot_ea) {
     const std::string r = tmp();
     add(r + " = call %ShimOut @" + shimShellName(slot_ea) + "(ptr %host, ptr %mem, i32 " + sp + ")");
     const std::string st = tmp();
-    add(st + " = extractvalue %ShimOut " + r + ", 0");
+    add(st + " = extractvalue %ShimOut " + r + ", " + std::to_string(kShimOutStatus));
     const std::string ok = tmp();
     add(ok + " = icmp eq i32 " + st + ", 0");
     add("br i1 " + ok + ", label %pd_sh_ok_" + pair + ", label %pd_sh_esc_" + pair);
     put("pd_sh_ok_" + pair + ":\n");
-    // ④ 返回值落回**本站 SSA**（⛔ 不读 canonical）：eax / edx / esp。
-    //   `%ShimOut.esp` 已含 `4 + stdcall_bytes`（runtime 的唯一实现 `invokePrepared` 弹的）⇒
-    //   这里**不再**做栈记账。其它 6 槽保持本站 SSA（薄壳只回设计 §13.3.1 的 6 个字段）。
-    struct SlotTake {
-        int slot;
-        int field;
-    };
-    static constexpr SlotTake kTaken[] = {{0, 2}, {2, 3}, {4, 4}};  // EAX / EDX / ESP
-    for (const SlotTake& t : kTaken) {
+    // ④ 返回值落回**本站 SSA**（⛔ 不读 canonical）：`%ShimOut` 携带 canonical 的**全部 9 槽**
+    //   （字段 2..10 = EAX ECX EDX EBX ESP EBP ESI EDI EFLAGS；`st0`/`xmm0` 在 11/12，S3 未消费）。
+    //   ★ S3a：**9 个一个不漏**地落回 `reg_cache_` —— 不看"这个 shim 写不写某个寄存器"。
+    //   `%ShimOut.ESP`（槽 4）已含 `4 + (Stdcall ? argc*4 : 0)`（runtime 的唯一实现
+    //   `invokePrepared` 弹的）⇒ 这里**不再**做栈记账。
+    for (int s = 0; s < kShimOutSlots; ++s) {
         const std::string v = tmp();
-        add(v + " = extractvalue %ShimOut " + r + ", " + std::to_string(t.field));
-        reg_cache_[t.slot] = v;
-        reg_dirty_[t.slot] = false;  // 值已经是新的 ⇒ 不是"待回写 canonical"的脏值
-        if (dabi_) v1_written_[t.slot] = true;  // live-out / "写过又被清"的判据要看见它
+        add(v + " = extractvalue %ShimOut " + r + ", " + std::to_string(kShimOutSlotBase + s));
+        reg_cache_[s] = v;
+        reg_dirty_[s] = false;             // 值已经是新的 ⇒ 不是"待回写 canonical"的脏值
+        if (dabi_) v1_written_[s] = true;  // live-out / "写过又被清"的判据要看见它
     }
     ++stats_->proto_dabi_shim_shell_sites;
     if (comp_.blocks.count(ret) != 0 && !mustDispatchAt(ret)) {
@@ -5542,8 +5575,8 @@ void FnEmit::emitProtoCallShell(const Insn& in, std::uint32_t slot_ea) {
         add("br label %bb_" + hexEa(ret));
     } else if (comp_.blocks.count(ret) == 0 && resumeDispatchable(ret)) {
         // ★ AOT v13 / S0（REQ-01M9R8E746D8MJPTZY00TDRZ7P）：`call` 的 resume 在**本分量外**
-        //   ⇒ 本帧在 SSA 里没有可继续的块。status 0 的现场 = 本站 9 槽（其余 6 槽 shim 不写，
-        //   薄壳契约只回 eax/edx/esp）⇒ 提交 canonical + HANDOFF `{0x40000000, resume}`，
+        //   ⇒ 本帧在 SSA 里没有可继续的块。status 0 的现场 = 上面刚从 `%ShimOut` 落回 SSA 的
+        //   **9 槽**（S3a 起一个不漏）⇒ 提交 canonical + HANDOFF `{0x40000000, resume}`，
         //   宿主从 resume 继续（设计 §13.3.3 的落地）。
         //   ⛔ 不是 `br bb_<resume>`（那个块不在本分量里）。
         emitProtoHandoff(ret, /*plain=*/true);
@@ -5565,7 +5598,7 @@ void FnEmit::emitProtoCallShell(const Insn& in, std::uint32_t slot_ea) {
     //      ⇒ S4/S5 必须把这一块换成就地泵；⛔ 不要在这里"顺手"改成泵（S1 的判据是别动旧路径）。
     put("pd_sh_esc_" + pair + ":\n");
     const std::string nx = tmp();
-    add(nx + " = extractvalue %ShimOut " + r + ", 1");
+    add(nx + " = extractvalue %ShimOut " + r + ", " + std::to_string(kShimOutNext));
     add("store i32 " + nx + ", ptr " + protoGep("%st", 36) + ", align 4");
     const std::string is3 = tmp();
     add(is3 + " = icmp eq i32 " + st + ", 3");
@@ -9812,16 +9845,25 @@ void FnEmit::emitProtoSupport() {
 //   （设计单 §13.3.1）。与 `emitProtoSupport` 同一份 chunk（`--proto-dabi` 选中的 component
 //   全在 part 0）⇒ 薄壳与调用点永远在同一个 `.ll` 里，`internal` 不需要跨份声明。
 //
-//   %ShimOut = type { i32 status, i32 next, i32 eax, i32 edx, i32 esp, i64 st0, <2 x i64> xmm0 }
+//   %ShimOut = type { i32 status, i32 next, i32×9(槽), i64 st0, <2 x i64> xmm0 }
 //     · status 只用 §3.3 的闭集合（0 正常 / 1 STOP / 0x40000000 HANDOFF / 3 SEH-pending）；
+//     · **字段 2..10 = canonical 的 9 槽**（EAX ECX EDX EBX ESP EBP ESI EDI EFLAGS）—— S3a 起
+//       `emitProtoCallShell` 把这 9 个全落回 SSA（字段号口径 = 上面的 `kShimOutSlotBase`）；
 //     · `%sp` 入参 = 调用点**压完返回地址之后**的 guest esp（`[%sp]` = 返回地址）；
-//     · 薄壳只做两件事：调 runtime 的**唯一**实现 `@lift_proto_shim_shell`、把 48 B aggregate 返回。
+//     · 薄壳只做两件事：调 runtime 的**唯一**实现 `@lift_proto_shim_shell`、把 80 B aggregate 返回。
 //   ⛔ 空清单 ⇒ **一个字节都不发**（今天所有 `--proto-dabi` 产物逐字节不变）。
 //   ⛔ 薄壳里**不许**加分支 / 不许比较 `cpu.eip`（§13.1：那正是要消灭的推断）；四档由 runtime 返。
 // =====================================================================================
 void FnEmit::emitProtoShimShells() {
     if (structure_.shim_shell_slots.empty()) return;
-    put("%ShimOut = type { i32, i32, i32, i32, i32, i64, <2 x i64> }\n");
+    // 字段号与 `emitProtoCallShell` 共用 `kShimOut*` 常量 ⇒ 类型串与消费不会各自漂移。
+    static_assert(kShimOutSt0 == 11 && kShimOutXmm0 == 12, "%ShimOut 的字段口径必须与 kShimOut* 一致");
+    {
+        std::string ty = "%ShimOut = type {";
+        for (int f = 0; f < kShimOutIFields; ++f) ty += (f == 0 ? " i32" : ", i32");
+        ty += ", i64, <2 x i64> }\n";
+        put(ty);
+    }
     // 参数：`(host, import_index, slot_ea, sp, out*)`。`import_index` = `PeImage::imports` 下标
     // （运行期 `byImportIndex` 的**唯一**共同输入，与 B2′ 直呼同一口径）；`slot_ea` 只用于
     // 槽一致性闸（`rd32(slot_ea) == def->stub_ea`）。
@@ -9836,12 +9878,16 @@ void FnEmit::emitProtoShimShells() {
         put("define internal %ShimOut @" + shimShellName(slot) + "(ptr %host, ptr %mem, i32 %sp) {\n");
         put("entry:\n");
         const std::string o = tmp();
-        add(o + " = alloca %ShimOut, align 8");
+        // ★ S3a（复审缺口 C）：`%ShimOut` 含 `<2 x i64>`（16 B 自然对齐）⇒ 槽本身必须 **16 对齐**：
+        //   runtime 的 `ShimOutRaw` 有 `alignas(16)`、`xmm0` 在 +64。写 `align 8` 会让实参落到
+        //   `8 mod 16`（今天 codegen 恰好用 movups 才没炸，LTO 下是对齐相关的潜在崩溃面）。
+        //   ⛔ 不要改回 8。
+        add(o + " = alloca %ShimOut, align 16");
         // `%mem` 不传：runtime 从 `cpu.mem` 取（与 `@lift_proto_shim_stub` 同一条来源）。
         add("call void @lift_proto_shim_shell(ptr %host, i32 " + i32c(it->second) + ", i32 " +
             i32c(slot) + ", i32 %sp, ptr " + o + ")");
         const std::string v = tmp();
-        add(v + " = load %ShimOut, ptr " + o + ", align 8");
+        add(v + " = load %ShimOut, ptr " + o + ", align 16");
         add("ret %ShimOut " + v);
         put("}\n\n");
     }
