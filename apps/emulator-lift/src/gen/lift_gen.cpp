@@ -397,8 +397,6 @@ struct Options {
     //   选中但形状不支持的 root 退回普通 thunk + 一次性覆盖报告，⛔ 不再整趟失败。
     //   false ⇒ 那些形状仍然 fail()（既有语义 / 读数逐字不变）。
     bool proto_dabi_skip_unsupported = false;
-    // ★ P3.5：HANDOFF 真续接（默认 **false**；见 `GenIrTarget::proto_dabi_cont`）。
-    bool proto_dabi_cont = false;
     // ★ `--no-gpr-ssa-phi`（**只 CLI**，缺省 = true）：`--gpr-ssa-join` 缺省 = **Phase 1 + Phase 2**
     //   （join 处发 phi）；给 `--no-gpr-ssa-phi` ⇒ 只做 Phase 1（join 一律 deny、不发 phi），
     //   用来复现 Phase 1 的历史读数。判据 = `ir_target.gpr_ssa_join && ir_target.gpr_ssa_phi`。
@@ -455,8 +453,6 @@ void usage() {
         "  --proto-dabi-file <path>  read the selected root EAs from a file (same grammar as\n"
         "                        --proto-dabi; `#` comments, comma/whitespace separated, one per line).\n"
         "                        Needed for a whole-closure rollout (>32 KB of EAs). Empty file = exit 2\n"
-        "  --proto-dabi-cont     re-enable the HANDOFF true-continuation loop (default OFF: it\n"
-        "                        currently breaks a minimal 26-root D-ABI set; see the design doc)\n"
         "  --gpr-live-flush      filter internal br/jcc block-exit `%%st` write-back by the target block's GPR\n"
         "                        live_in (CMake LIFT_AOT_GPR_LIVE_FLUSH; default OFF = byte-identical output;\n"
         "                        ON only removes those `%%st` store lines)\n"
@@ -4347,9 +4343,6 @@ int main(int argc, char** argv) {
         } else if (a == "--proto-dabi-skip-unsupported") {
             // ★ P3.5：选中但形状不支持的 root 退回普通 thunk（+ 一次性覆盖报告），⛔ 不整趟失败。
             opt.proto_dabi_skip_unsupported = true;
-        } else if (a == "--proto-dabi-cont") {
-            // ★ P3.5：HANDOFF 真续接（默认**关**；开着会让最小复现集崩，见 `GenIrTarget::proto_dabi_cont`）。
-            opt.proto_dabi_cont = true;
         } else if (a == "--gpr-live-flush") {
             // ★ 回填活性过滤（缺省 OFF；ON 只影响内部 br/jcc/单元内 jmp 出口的 `%st` store 行）。
             opt.gpr_live_flush = true;
@@ -4499,7 +4492,6 @@ int main(int argc, char** argv) {
     opt.ir_target.proto_dabi_eas = opt.proto_dabi_eas;
     opt.ir_target.proto_dabi_closure = opt.proto_dabi_closure;
     opt.ir_target.proto_dabi_skip_unsupported = opt.proto_dabi_skip_unsupported;
-    opt.ir_target.proto_dabi_cont = opt.proto_dabi_cont;
     // ★ `--gpr-live-flush` / `--gpr-live-stats` 落到**同一份** target 旋钮上（⛔ 不加并行参数链）。
     //   两者都缺省 false ⇒ OFF 档的产物与今天逐字节相同。
     opt.ir_target.gpr_live_flush = opt.gpr_live_flush;

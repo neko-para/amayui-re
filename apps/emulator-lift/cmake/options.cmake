@@ -128,8 +128,3 @@ option(LIFT_AOT_PROTO_DABI_SKIP
 #   `#` 起注释，可一行一个）。缺省空 = 不追加 flag ⇒ 生成命令逐字节不变。
 set(LIFT_AOT_PROTO_DABI_FILE "" CACHE FILEPATH
     "proto-dabi: read the selected root EAs from this file (same grammar as --proto-dabi); empty = off")
-# ★ P3.5（2026-12-13）：HANDOFF 的**真续接**（`emitProtoHandoff` 的 `pd_cont_*` 嵌套循环）。
-#   ⛔ 缺省 **OFF**：实测开着它会让 26 根的最小 D-ABI 复现集崩（`decode-error`），关掉后同一集
-#   **跑满 240 帧** ⇒ 正确性优先，修好前不参与默认发射。
-option(LIFT_AOT_PROTO_DABI_CONT
-       "proto-dabi: re-enable the HANDOFF true-continuation loop (currently breaks a 26-root set)" OFF)

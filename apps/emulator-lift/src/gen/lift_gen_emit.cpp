@@ -5113,11 +5113,11 @@ void FnEmit::emitProtoHandoff(std::uint32_t target) {
     //     · `-3`（没这条入口）/ 上界 64 ⇒ HANDOFF `%cur`（宿主继续；⛔ 已执行的 EA 不重跑）。
     //   为什么是循环而不是一次：target 自己的分量里可能还有跨分量出口（实测 `0x4E7860` 的
     //   `call __SEH_epilog4` 就是一条），一次 step 只把控制权交到下一个 EA。
-    // ★ P3.5（2026-12-13）：**真续接默认关**（`--proto-dabi-cont` 才开）。为什么：26 根的最小复现集
-    //   在开着它时崩（`decode-error`），关掉后**跑满 240 帧**；全闭包另有别的 bug（`fault 0x54`）。
-    //   ⇒ 正确性优先：这段嵌套 `@lift_proto_step` 循环在修好前不参与默认 D-ABI 发射。
-    const bool in_frame = ir_target_.proto_dabi_cont && entries_.count(target) != 0 &&
-                          dropped_.count(target) == 0 &&
+    // ★ 2026-12-14：**真续接无条件参与**（一旦 D-ABI 开）。第 15 轮曾用 opt-in 开关把它默认关掉，
+    //   那只是把 `pd_cont_ok` 缺 canonical.eip 的 bug 藏起来（细节见 design §12 第 7 条）。
+    //   修法两条同时落：`pd_cont_ok_<id>` 写 eip（本文件），`protoStepOnce` 把 `next` 推进到
+    //   canonical.eip（`lift_abi.cpp`）—— 后者是同一不变量的类级补齐，不是替代方案。
+    const bool in_frame = entries_.count(target) != 0 && dropped_.count(target) == 0 &&
                           !inShimPage(target) && !mustDispatchAt(target);
     if (!in_frame) {
         emitOut(1073741824u, i32c(target), false);
@@ -5175,7 +5175,19 @@ void FnEmit::emitProtoHandoff(std::uint32_t target) {
     add("br label %pd_cont_loop_" + id);
     put("pd_cont_ok_" + id + ":\n");
     add("call void @lift_proto_callback_cont_ok(ptr %host)");
-    emitOut(0u, "0", true);
+    // ★ 2026-12-14（D-ABI 真续接收口）：与 `dabiCommitAndReturn` 的 status 0 出口同一条不变量 ——
+    //   status 0 ⇒ canonical.eip = **下一个 PC**。wrapper 的 `pd_ok` 返回的正是 canonical.eip
+    //   （不是 detail）⇒ 不写这里就等于把陈旧的 handoff 目标当 resume（26 根在 `0x4034C0` 上就是
+    //   这样把已经 `retn 4` 过的 `0x497620` 又跑一遍）。
+    //   `%pd_cont_nxt_<id>` 定义在 `pd_cont_do_<id>`，支配本块。
+    {
+        const std::string eip_g = protoGep("%st", 36);
+        add("store i32 %pd_cont_nxt_" + id + ", ptr " + eip_g + ", align 4");
+        ++st_store_lines_;
+        ++stats_->proto_dabi_wrapper_stores;
+    }
+    // detail 也写真值（原来写死 "0"）：status 0 目前不消费 detail，但这个字段不该说谎。
+    emitOut(0u, "%pd_cont_nxt_" + id, true);
     put("pd_cont_fb_" + id + ":\n");
     add("call void @lift_proto_callback_cont_fallback(ptr %host)");
     // detail = `%cur`（上界时它还没执行；-3 时它就是没执行的那个 EA）。

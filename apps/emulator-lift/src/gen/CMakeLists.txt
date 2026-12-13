@@ -230,10 +230,6 @@ if(LIFT_AOT_IR_CLANG AND EXISTS "${LIFT_AOT_AGE_EXE}" AND EXISTS "${LIFT_AOT_CLO
             list(APPEND LIFT_AOT_GEN_STEP2 --proto-dabi-file "${LIFT_AOT_PROTO_DABI_FILE}")
         endif()
         # ★ P3.5：skip 只跟"真的选了 root"一起加；⛔ 缺省（两个都空）时生成命令一字不变。
-        if(LIFT_AOT_PROTO_DABI_CONT AND (NOT LIFT_AOT_PROTO_DABI STREQUAL "" OR
-                                             NOT LIFT_AOT_PROTO_DABI_FILE STREQUAL ""))
-            list(APPEND LIFT_AOT_GEN_STEP2 --proto-dabi-cont)
-        endif()
         if(LIFT_AOT_PROTO_DABI_SKIP AND (NOT LIFT_AOT_PROTO_DABI STREQUAL "" OR
                                          NOT LIFT_AOT_PROTO_DABI_FILE STREQUAL ""))
             list(APPEND LIFT_AOT_GEN_STEP2 --proto-dabi-skip-unsupported)
@@ -300,10 +296,6 @@ if(LIFT_AOT_IR_CLANG AND EXISTS "${LIFT_AOT_AGE_EXE}" AND EXISTS "${LIFT_AOT_CLO
         endif()
         if(NOT LIFT_AOT_PROTO_DABI_FILE STREQUAL "")
             list(APPEND LIFT_AOT_GEN_STEP2 --proto-dabi-file "${LIFT_AOT_PROTO_DABI_FILE}")
-        endif()
-        if(LIFT_AOT_PROTO_DABI_CONT AND (NOT LIFT_AOT_PROTO_DABI STREQUAL "" OR
-                                             NOT LIFT_AOT_PROTO_DABI_FILE STREQUAL ""))
-            list(APPEND LIFT_AOT_GEN_STEP2 --proto-dabi-cont)
         endif()
         if(LIFT_AOT_PROTO_DABI_SKIP AND (NOT LIFT_AOT_PROTO_DABI STREQUAL "" OR
                                          NOT LIFT_AOT_PROTO_DABI_FILE STREQUAL ""))

@@ -1120,10 +1120,33 @@ std::uint32_t protoStepOnce(ProtoHost& h, std::uint32_t target, std::uint32_t mo
         }
         // mode 0：把目标原样交回 adapter 分类（桩页 ⇒ ③；其它 ⇒ ⑤ 再试一次并响亮停）。
     } else {
+        // ★ 诊断（`LIFT_PROTO_DABI_TRACE=1`；缺省一次 getenv，冷路径）：**进入 `fn` 之前**的
+        //   canonical 40 B（GPR + eflags + eip）—— 这是"续接循环里的一步从哪份状态起跑"的唯一读数。
+        //   ⛔ 不进判据。
+        static const bool trace_in = std::getenv("LIFT_PROTO_DABI_TRACE") != nullptr;
+        if (trace_in) {
+            std::fprintf(stderr,
+                         "[step-in] mode=%u target=%08X eip=%08X eax=%08X ecx=%08X edx=%08X ebx=%08X "
+                         "esp=%08X ebp=%08X esi=%08X edi=%08X eflags=%08X insns=%llu\n",
+                         mode, target, cpu.eip, cpu.r[0], cpu.r[1], cpu.r[2], cpu.r[3], cpu.r[4],
+                         cpu.r[5], cpu.r[6], cpu.r[7], cpu.eflags,
+                         static_cast<unsigned long long>(cpu.insns));
+        }
         next = fn(&cpu, cpu.mem != nullptr ? cpu.mem->host(0) : nullptr, target);
         if (mode == 0) {
             protoCount(kCtrBridgeCalls);
             protoCountBy(kCtrBridgeBytes, 2 * sizeof(GuestRegs));
+        }
+        // ★ 2026-12-14（D-ABI 真续接）：**canonical.eip 必须与 `next` 绑定**，与宿主派发循环
+        //   每块顶的 `cpu_.eip = ea`（`aot_run.cpp`）同一口径。`fn` 只把"下一个 PC"放进返回值
+        //   （U-ABI body 不写 eip），而 wrapper 的 status 0 出口（`pd_ok`）返回的**就是**
+        //   canonical.eip ⇒ 不推进它，续接命中 `%ret_ea` 时宿主会拿到陈旧的 target。
+        //   ⛔ 只对**真 EA** 成立：负值全是哨兵（`kLiftHalt` = -2 / `kProtoNotDispatched` = -3 /
+        //   栈哨兵 0xFFFFFFFF = -1），写进 eip 会把"停机"变成"跳到 0xFFFFFFFE"。
+        //   `fn == nullptr` 的 miss 分支不走到这里（mode 1 提前 return / mode 0 原样交回 target）。
+        if (next != ::kLiftHalt && next != kProtoNotDispatched &&
+            static_cast<std::int32_t>(next) >= 0) {
+            cpu.eip = next;
         }
     }
     // ★ 诊断（`LIFT_PROTO_DABI_TRACE=1`；缺省一次 getenv，冷路径）：把"嵌套派发的每一步"打出来
@@ -1131,8 +1154,9 @@ std::uint32_t protoStepOnce(ProtoHost& h, std::uint32_t target, std::uint32_t mo
     //   ⛔ 不进判据。
     static const bool trace = std::getenv("LIFT_PROTO_DABI_TRACE") != nullptr;
     if (trace) {
-        std::fprintf(stderr, "[step] mode=%u target=%08X next=%08X eax=%08X esp=%08X ebp=%08X insns=%llu\n",
-                     mode, target, next, cpu.r[0], cpu.esp(), cpu.r[5],
+        std::fprintf(stderr,
+                     "[step] mode=%u target=%08X next=%08X eip=%08X eax=%08X esp=%08X ebp=%08X insns=%llu\n",
+                     mode, target, next, cpu.eip, cpu.r[0], cpu.esp(), cpu.r[5],
                      static_cast<unsigned long long>(cpu.insns));
     }
     std::memcpy(&h.state, static_cast<const void*>(&cpu), sizeof(GuestRegs));

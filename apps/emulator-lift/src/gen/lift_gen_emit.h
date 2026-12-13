@@ -551,11 +551,6 @@ struct GenIrTarget {
     //   **退回普通 thunk** 并记进覆盖报告 —— ⛔ 不再是整趟生成失败。
     //   false ⇒ 那些形状仍然 `fail()`（P2a / P2b 的既有语义与读数逐字不变）。
     bool proto_dabi_skip_unsupported = false;
-    // ★ P3.5（2026-12-13）：**HANDOFF 的真续接**（`emitProtoHandoff` 的 `pd_cont_*` 嵌套循环）。
-    //   ⛔ 默认 **false**：实测它会让 26 根的最小复现集崩（`decode-error`），关掉后同一集跑满 240 帧
-    //   ⇒ 在修好之前不参与默认 D-ABI 发射（正确性优先）。开 = `--proto-dabi-cont`（CMake
-    //   `LIFT_AOT_PROTO_DABI_CONT`，缺省 OFF），只为复现 / 后续修它时用。
-    bool proto_dabi_cont = false;
     // ★ `--no-gpr-ssa-phi`（**只 CLI、CMake 不传**；缺省 **true**）：`--gpr-ssa-join` 从此表示
     //   **Phase 1 + Phase 2**（join 处发逐槽 `phi i32`、前驱块出口 store 可删）。给
     //   `--no-gpr-ssa-phi` ⇒ 退回 **Phase 1**（只删单前驱 store、join 一律 deny、不发 phi）：
