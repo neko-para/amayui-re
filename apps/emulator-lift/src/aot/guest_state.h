@@ -101,6 +101,12 @@ struct ProtoDabiStats {
     std::uint64_t bytes;   // = 268 × copies（v1 = 0）
     // ★ P2b-2：D→D 站点的观察次数（正常 dispatch 不搬整块）。
     std::uint64_t d2d_calls;
+    // ★ P2b-3：D→D 站点里 **callee status 0 返回** 的次数（`d2d-calls` 只数"进入站点"）。
+    std::uint64_t d2d_ok;
+    // ★ P2b-3：D↔old 桥的站点数 / 字节（helper 侧 40 B in + 40 B out；发射器侧 40 B store + 36 B load
+    //   单列在报告里 —— 单位与 `bytes` 不同，⛔ 不合并）。
+    std::uint64_t bridge_calls;
+    std::uint64_t bridge_bytes;
 };
 
 // `lift_abi.cpp` 里的 thread-local 实例 / 计数器。

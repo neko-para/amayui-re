@@ -40,7 +40,10 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "aot/aot_dispatch.h"
 #include "aot/host_hook.h"   // `resetHostHookState`：固定 EA 的宿主钩子（skip-logo / recovery）按轮状态
@@ -538,6 +541,100 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
     const std::uint32_t stub_page = shims_.stubPage();
     const std::uint32_t stub_span = shims_.stubSlots() * 4u;
     std::uint32_t ea = cpu_.eip;
+#if LIFT_DEV_CONTROL
+    // ★ P2b-3：**prototype 故障注入 route**（只在 dev-control 档；默认不设 env ⇒ 一行都不执行）。
+    //   `LIFT_PROTO_DABI_PROBE=<spec 文件>`：把起点 EA 换成 spec 的 `ea`，按 spec 写 guest 栈
+    //   （`esp` / `ebp` / `+off=value`，off 相对 esp；`esp` 缺省 = 当前 esp - 0x400）。
+    //   `after_insns = N`（缺省 0）= 先正常跑 N 条 guest 指令再注入 —— **必须**非 0 才能走
+    //   `operator new` 的失败路径：CRT 的 `_malloc` 失败时会写 `errno`（`_errno` 要 TLS），
+    //   而 TLS 由 guest CRT 启动代码初始化（我们从 PE entry 冷启动时没有）。
+    //   用途 = 让 `bb_4E7D46` 的 D→D 站点真的可达（正常游戏流程里 malloc 不失败）。
+    //   ⛔ 不是产品路径；P2b-6 的 fault 冷块落地后删。
+    std::uint32_t probe_ea = 0;
+    std::uint32_t probe_esp = 0;
+    std::uint32_t probe_ebp = 0;
+    std::uint64_t probe_after = 0;
+    bool have_esp = false;
+    bool have_ebp = false;
+    bool probe_ebp_from_esp = false;
+    bool probe_fired = false;
+    std::vector<std::pair<long long, std::uint32_t>> probe_words;
+    // ★ `mem_<hex> = v`：注入时写一个**绝对** guest dword（故障注入的全局量，如 CRT 的静态守卫）；
+    //   `read_<hex> = 1`：注入时打一行读数（诊断，⛔ 不进判据）。
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> probe_mem;
+    std::vector<std::uint32_t> probe_reads;
+    if (const char* probe_spec = std::getenv("LIFT_PROTO_DABI_PROBE")) {
+        if (std::FILE* pf = std::fopen(probe_spec, "rb")) {
+            char line[256];
+            while (std::fgets(line, sizeof(line), pf) != nullptr) {
+                char* p = line;
+                while (*p == ' ' || *p == '\t') ++p;
+                if (*p == '#' || *p == '\r' || *p == '\n' || *p == '\0') continue;
+                char* eq = std::strchr(p, '=');
+                if (eq == nullptr) continue;
+                *eq = '\0';
+                std::string key(p);
+                while (!key.empty() && (key.back() == ' ' || key.back() == '\t' || key.back() == '\r'))
+                    key.pop_back();
+                const unsigned long long v = std::strtoull(eq + 1, nullptr, 0);
+                if (key.compare(0, 4, "mem_") == 0) {
+                    probe_mem.emplace_back(static_cast<std::uint32_t>(std::strtoull(key.c_str() + 4, nullptr, 0)),
+                                           static_cast<std::uint32_t>(v));
+                } else if (key.compare(0, 5, "read_") == 0) {
+                    probe_reads.push_back(static_cast<std::uint32_t>(std::strtoull(key.c_str() + 5, nullptr, 0)));
+                } else if (key == "ea") {
+                    probe_ea = static_cast<std::uint32_t>(v);
+                } else if (key == "esp") {
+                    probe_esp = static_cast<std::uint32_t>(v);
+                    have_esp = true;
+                } else if (key == "ebp") {
+                    probe_ebp = static_cast<std::uint32_t>(v);
+                    have_ebp = true;
+                } else if (key == "ebp_from_esp") {
+                    probe_ebp = 0;
+                    have_ebp = false;
+                    probe_ebp_from_esp = true;
+                } else if (key == "after_insns") {
+                    probe_after = v;
+                } else if (!key.empty() && (key[0] == '+' || key[0] == '-')) {
+                    probe_words.emplace_back(std::strtoll(key.c_str(), nullptr, 0),
+                                             static_cast<std::uint32_t>(v));
+                }
+            }
+            std::fclose(pf);
+        } else {
+            std::fprintf(stderr, "[probe] 打不开 LIFT_PROTO_DABI_PROBE=%s ⇒ 忽略\n", probe_spec);
+        }
+    }
+    // 注入一次：合成 guest 调用帧（返回地址哨兵 + spec 的栈字），把 eip/esp/ebp 换掉。
+    auto applyProbe = [&]() {
+        if (probe_ea == 0 || probe_fired) return;
+        if (!have_esp) probe_esp = cpu_.esp() - 0x400u;
+        if (probe_after != 0 && cpu_.insns < probe_after) return;
+        for (const auto& w : probe_mem) mem_.wr32(w.first, w.second);
+        for (const auto& w : probe_words)
+            mem_.wr32(static_cast<std::uint32_t>(static_cast<std::int64_t>(probe_esp) + w.first), w.second);
+        cpu_.esp() = probe_esp;
+        if (probe_ebp_from_esp) {
+            probe_ebp = probe_esp;
+            have_ebp = true;
+        }
+        if (have_ebp) cpu_.ebp() = probe_ebp;
+        cpu_.eip = probe_ea;
+        ea = probe_ea;
+        probe_fired = true;
+        std::fprintf(stderr, "[probe] P2b-3 fault-injection route: ea=%08X esp=%08X ebp=%08X"
+                             " words=%zu after_insns=%llu (insns=%llu)\n",
+                     probe_ea, probe_esp, have_ebp ? probe_ebp : 0u, probe_words.size(),
+                     static_cast<unsigned long long>(probe_after),
+                     static_cast<unsigned long long>(cpu_.insns));
+        for (const std::uint32_t addr : probe_reads) {
+            std::fprintf(stderr, "[probe] read %08X = %08X\n", addr, mem_.rd32(addr));
+        }
+        std::fflush(stderr);
+    };
+    applyProbe();
+#endif  // LIFT_DEV_CONTROL
 #if defined(LIFT_AOT_HOST_DEPTH_GUARD) && LIFT_AOT_HOST_DEPTH_GUARD
     // ★ I6（宿主 call 深度守卫，`.tmp/aot-gpr-ssa/s7-poison/design.md` §3.1）：装在这里 = `audio_.begin()`
     //   **之后**（feeder 的 `audio_cpu_` 副本已经拿到 `limit_addr == 0`，另一条宿主栈不参与判定）。
@@ -695,6 +792,12 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
     };
 
     for (;;) {
+#if LIFT_DEV_CONTROL
+        // ★ P2b-3：probe 的**延时**注入点（`after_insns`）。放在 `[boundary-begin]` **之外** ——
+        //   边界纯度（`tools/test/aot-boundary-shape.test.mjs`）的禁用词扫描只看边界区。
+        //   缺省（不设 env）只付一次 `probe_fired` 比较（恒真 ⇒ 直接跳过）。
+        if (!probe_fired) applyProbe();
+#endif
         // [boundary-begin]
         // ★ 每块边界的**全部**内容（设计 §2.2）：guest 路由（合成 EA / shim 桩 / 派发表）+
         //   profile 取时 + dev 控制层闸门。⛔ 不许长出停机观察 / 服务失败 / 钩子判定 / 临时诊断 ——

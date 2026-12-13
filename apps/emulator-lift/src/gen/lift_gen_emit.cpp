@@ -2459,6 +2459,30 @@ private:
     void emitProtoStop(const Insn& in);
     // ★ P2b-2：把本帧 9 槽 + eip 提交到 canonical，并返回 HANDOFF（detail = next EA）。
     void emitProtoHandoff(const std::string& next);
+    // ★ P2b-3 / M1：闭包 mode 的 `bb_exit_<EA>` **就地**发（唯一 label），⛔ 不再在函数尾用"最后一个块"
+    //   的缓存（review M1：`%t128` 定义在另一个后继、不支配 `bb_exit_4E7860`）。判据与 `labelFor`
+    //   的 exit 分支**同一份**（`protoExitTarget`）；`emitProtoHandoff` 用的就是分支点当刻的缓存。
+    bool protoExitTarget(std::uint32_t ea) const;
+    // ★ P2b-3 / M4：闭包 body 里"这次直接 guest call 走 D↔old 桥"的**唯一判据**
+    //   （`emitProtoCall` 与延迟 phi 的边 label 预测必须用同一份；⛔ 不许两处各写一遍）。
+    bool protoCallBridgeTarget(const Insn& in, std::uint32_t target) const;
+    // ★ P2b-3 / M2：延迟 phi 的占位 token。块按 EA 升序发射 ⇒ 回边前驱 / join 的某些前驱**还没发**，
+    //   旧代码静默取 `v1EntryValue`（一旦路径变活就是错值）。这里先记 token，全部块发完后按前驱
+    //   `exit_cache_` 文本替换（单前驱不需要 phi 指令：前驱支配它；多前驱照常发 phi）。
+    struct ProtoPhiFill {
+        std::string token;
+        std::uint32_t pred = 0;
+        int slot = 0;
+    };
+    std::vector<ProtoPhiFill> proto_phi_fills_;
+    void resolveProtoPhiTokens();
+    // ★ P2b-3 / M2：本块写过哪些槽（bit i）。块内 `invalidateRegs()` **不清**它 —— 那正是
+    //   "写过之后被清掉"的判据（review M2）；只有 `emitBlock` 的块首清。
+    std::uint8_t written_this_block_ = 0;
+    // ★ P2b-3 / M3：D→D 站点前 0 canonical 的**生成期机器判据**（块内增量，见 `emitProtoCall`）。
+    std::uint64_t st_store_lines_at_block_ = 0;
+    std::uint64_t st_gep_lines_at_block_ = 0;
+    std::uint64_t st_gep_lines_ = 0;  // 本分量发出的 `%st` GEP 行数（M3 的 canonical 判据分母）
     std::string v1EntryValue(int slot);
     std::string fnName() const { return fn_name_.empty() ? genFunctionName(comp_.root) : fn_name_; }
     // `%t = getelementptr i8, ptr <base>, i64 <off>`（P2b：字段同步的逐字 GEP；⛔ 不是 typed GEP）。
@@ -2485,6 +2509,7 @@ private:
     bool track_off_body_ = false;
     int tmp_ = 0;
     std::set<std::uint32_t> exit_ea_;  // 需要单独 `ret` 块的入口 EA（jcc 的两个出口）
+    int closure_exit_id_ = 0;          // ★ P2b-3：闭包出口块的唯一后缀（就地发）
     // ★ 块内寄存器缓存（E2 / S2）：下标 = `LiftRegs` 的 dword 下标（0..7 = GPR，8 = EFLAGS@+32）。
     //   非空 = 该槽的**当前值**（一个 i32 SSA 值名，不一定已经在 `%st` 里）；`reg_dirty_` = 还没写回。
     //   ★ EFLAGS 与 GPR 走**同一套**槽（索引 8）—— 这正是"只搬一次，而不是每条指令整份搬"的落点。
@@ -2652,6 +2677,7 @@ std::string FnEmit::stGep(int index) {
     if (g.empty()) {
         g = tmp();
         add(g + " = getelementptr i8, ptr %st, i64 " + std::to_string(4 * index));
+        ++st_gep_lines_;  // ★ P2b-3 / M3：canonical 访问的机器判据（D→D 站点前必须为 0 增量）
     }
     return g;
 }
@@ -2670,9 +2696,17 @@ std::string FnEmit::loadReg(int index) {
     //   块内第一次读某槽 ⇒ 它是 live-in；用占位 SSA 名，header / `extractvalue` 由
     //   `finalizeProtoV1` 后置插入（此时字段集合已经确定）。
     if (dabi_) {
-        // ★ P2b-2 闭包：9 槽固定 live-in；块内没有缓存 = 入口值（或前驱 phi 已放进缓存）。
-        //   ⛔ 不因为"别处写过"就判定必须读 canonical —— 多块下另一条路径仍可能是入口值。
+        // ★ P2b-2 闭包：9 槽固定 live-in；块内没有缓存 = **本块没写过**的入口值
+        //   （或前驱 phi / seed 已放进缓存）。
+        //   ★ P2b-3 / M2：块内写过又被 `invalidateRegs()` 清掉 ⇒ **点名 fail**，⛔ 不许拿入口值顶替
+        //   （那正是 review M2 要挡的静默错值）。判据 = 本块位图，⛔ 不是函数级的 `v1_written_`
+        //   （多块会误报）。
         if (dabi_closure_) {
+            if ((written_this_block_ & (1u << index)) != 0) {
+                fail("proto-dabi v1: closure register value lost (slot " + std::to_string(index) +
+                     ", written in this block then invalidated)");
+                return "%v1_error";
+            }
             reg_cache_[index] = v1EntryValue(index);
             reg_dirty_[index] = false;
             return reg_cache_[index];
@@ -2710,6 +2744,8 @@ void FnEmit::storeReg(int index, const std::string& v) {
     reg_dirty_[index] = true;
     // ★ P2b v1：块内写过 ⇒ live-out（`%g_<F>_out` 的 payload；顺序在出口按槽号升序取）。
     if (dabi_) v1_written_[index] = true;
+    // ★ P2b-3 / M2：块内位图（块内 `invalidateRegs()` 不清 ⇒ 空缓存 + 本块写过 = 丢失）。
+    written_this_block_ = static_cast<std::uint8_t>(written_this_block_ | (1u << index));
     // ★ A：整写覆盖了 seed 进来的旧值 ⇒ 这个槽不再有"seed 省一条 load"的收益。
     if (index < 8) seeded_ = static_cast<std::uint8_t>(seeded_ & ~(1u << index));
 }
@@ -3217,16 +3253,34 @@ void FnEmit::emitJoinPhi(std::uint32_t block_ea) {
 //   单前驱：直接从前驱出口快照恢复（没有快照的槽保持空 ⇒ `loadReg` 用 `%g_in` 的 entry 值）。
 //   多前驱：逐槽 phi；incoming = 前驱快照值，缺快照的前驱用 `%g_in` 的 entry 值。
 //   ⛔ 不在这里发任何 `%st` load（canonical 只在 commit / 桥边界碰）。
+// ★ P2b-3 / M2：块按 **EA 升序**发射 ⇒ 回边前驱（`bb_4E7D17` 的 `bb_4E7D2C`）与 join 的某些前驱
+//   （`bb_4E7D24` 的 `bb_4E7D1F`）在发射时**还没有** `exit_cache_`。旧代码静默 `v1EntryValue`
+//   （一旦路径变活就是错值）。现在改成**占位 token**，全部块发完后按前驱快照文本替换：
+//     · 单前驱 ⇒ 不需要 phi 指令（前驱支配它），直接把缓存设成 token；
+//     · 多前驱 ⇒ 照常发 phi，未发前驱的 incoming 用 token。
+//   替换时快照仍空 = 该槽沿那条路**没人写过** ⇒ 真正的入口值（seed/phi 链已保证）。
 void FnEmit::emitProtoPhi(std::uint32_t block_ea) {
+    auto tokenFor = [&](std::uint32_t pred, int slot) {
+        ProtoPhiFill f;
+        f.token = "$PDABI_PHI_" + hexEa(block_ea) + "_" + hexEa(pred) + "_" + std::to_string(slot) + "$";
+        f.pred = pred;
+        f.slot = slot;
+        proto_phi_fills_.push_back(f);
+        return f.token;
+    };
     const auto pit = preds_.find(block_ea);
     if (pit == preds_.end() || pit->second.empty()) return;
     std::vector<std::uint32_t> preds(pit->second.begin(), pit->second.end());
     if (preds.size() == 1) {
         const auto cit = exit_cache_.find(preds[0]);
-        if (cit == exit_cache_.end()) return;
         for (int s = 0; s < 9; ++s) {
-            if (cit->second.cache[s].empty()) continue;
-            reg_cache_[s] = cit->second.cache[s];
+            if (cit != exit_cache_.end() && !cit->second.cache[s].empty()) {
+                reg_cache_[s] = cit->second.cache[s];
+            } else if (cit == exit_cache_.end()) {
+                // 前驱还没发（EA 升序的回边）⇒ 延迟解析（⛔ 不静默取入口值）。
+                reg_cache_[s] = tokenFor(preds[0], s);
+            }
+            // 快照存在但该槽空 ⇒ 沿这条路没人写过 ⇒ 保持空（`loadReg` 用 entry 值）。
             reg_dirty_[s] = false;
         }
         return;
@@ -3244,7 +3298,26 @@ void FnEmit::emitProtoPhi(std::uint32_t block_ea) {
             hit->second.at(block_ea).empty()) {
             // ★ P2b-2：某些边（尾调用 / 内联续接）没有登记 IR 源 label。块的常规分支就是
             //   `bb_<p>`；先用它，LLVM 的结构校验会在错的时候红。
-            incoming.push_back(Incoming{p, "bb_" + hexEa(p)});
+            // ★ P2b-3：前驱若以 `call` 收尾，它的续接边在 `pd_d2d_ok_*` / `pd_call_ok_*` /
+            //   `pd_old_ok_*` 块里（**确定性 label**，见 `emitProtoCall`）⇒ 必须按那条边登记，
+            //   ⛔ 不能落回 `bb_<p>`（那个块以 `ret` 收尾，根本没有这条边）。
+            std::string guess = "bb_" + hexEa(p);
+            const auto bit = comp_.blocks.find(p);
+            if (bit != comp_.blocks.end() && !bit->second.insns.empty()) {
+                const Insn& term = bit->second.insns.back();
+                if (term.op == Op::Call && term.ea + term.length == block_ea) {
+                    const Operand& op = term.op0();
+                    const std::uint32_t tgt = (op.kind == OpKind::Imm) ? genBranchTarget(term) : 0;
+                    if (tgt != 0 && ir_target_.proto_dabi_eas.count(tgt) != 0) {
+                        guess = "pd_d2d_ok_" + hexEa(p) + "_" + hexEa(block_ea);
+                    } else if (protoCallBridgeTarget(term, tgt)) {
+                        guess = "pd_call_ok_" + hexEa(p) + "_" + hexEa(block_ea);
+                    } else {
+                        guess = "pd_old_ok_" + hexEa(p) + "_" + hexEa(block_ea);
+                    }
+                }
+            }
+            incoming.push_back(Incoming{p, guess});
             continue;
         }
         const std::set<std::string>& labs = hit->second.at(block_ea);
@@ -3265,13 +3338,40 @@ void FnEmit::emitProtoPhi(std::uint32_t block_ea) {
             const auto cit = exit_cache_.find(inc.pred);
             const std::string v = (cit != exit_cache_.end() && !cit->second.cache[s].empty())
                                       ? cit->second.cache[s]
-                                      : v1EntryValue(s);
+                                      : tokenFor(inc.pred, s);
             line += "[ " + v + ", %" + inc.label + " ]";
         }
         add(line);
         reg_cache_[s] = ph;
         reg_dirty_[s] = false;
     }
+}
+
+// ★ P2b-3 / M2：把延迟 phi 的占位 token 换成前驱出口快照里的真实 SSA 名（文本替换，全部块发完后）。
+//   前驱快照仍空 ⇒ 该槽沿那条路没人写过 ⇒ `v1EntryValue`（真正的入口值）。
+//   多趟：前驱的值本身可能是另一个 token（回边链）。
+void FnEmit::resolveProtoPhiTokens() {
+    if (proto_phi_fills_.empty()) return;
+    for (int pass = 0; pass < 4; ++pass) {
+        bool any = false;
+        for (const ProtoPhiFill& f : proto_phi_fills_) {
+            std::size_t pos = 0;
+            while ((pos = body_.find(f.token, pos)) != std::string::npos) {
+                any = true;
+                const auto cit = exit_cache_.find(f.pred);
+                std::string v;
+                if (cit != exit_cache_.end() && !cit->second.cache[f.slot].empty())
+                    v = cit->second.cache[f.slot];
+                else
+                    v = v1EntryValue(f.slot);
+                body_.replace(pos, f.token.size(), v);
+                pos += v.size();
+            }
+        }
+        if (!any || body_.find("$PDABI_PHI_") == std::string::npos) break;
+    }
+    if (body_.find("$PDABI_PHI_") != std::string::npos)
+        fail("proto-dabi v1: unresolved deferred phi token (predecessor snapshot never emitted)");
 }
 
 // ★ 插件私有 opcode `0x3F2` 的一次性安装调用（判据见 `core/plugin_opcode_ea.h` / 类内声明）。
@@ -4658,8 +4758,21 @@ std::string FnEmit::labelFor(std::uint32_t ea) {
     return "%bb_" + hexEa(ea);
 }
 
-std::string FnEmit::switchLabelFor(std::uint32_t ea) const {
-    if (ea == comp_.root && structure_.intrinsic_roots.count(ea) != 0) {
+// ★ P2b-3 / M1：`labelFor` 的 exit 判据（唯一一份）。闭包 mode 的就地出口块只认这三类；
+//   其它非本地目标 = 生成器不一致 ⇒ 点名 fail（⛔ 不发一个没有块的定义）。
+bool FnEmit::protoExitTarget(std::uint32_t ea) const {
+    if (localBlockEdge(ea)) return false;
+    return entries_.count(ea) != 0 || dropped_.count(ea) != 0 || mustDispatchAt(ea);
+}
+
+// ★ P2b-3 / M4：D↔old 桥的判据（唯一一份）。命中 = 目标是有 owner 的派发入口、且不是 shim 桩 /
+//   宿主钩子 / D→D（D→D 在 `emitProtoCall` 先判掉）。
+bool FnEmit::protoCallBridgeTarget(const Insn& in, std::uint32_t target) const {
+    return in.op0().kind == OpKind::Imm && target != 0 && ownerOf(target) != 0 &&
+           entries_.count(target) != 0 && !inShimPage(target) && !mustDispatchAt(target);
+}
+
+std::string FnEmit::switchLabelFor(std::uint32_t ea) const {    if (ea == comp_.root && structure_.intrinsic_roots.count(ea) != 0) {
         return "%lintr_entry_" + hexEa(ea);
     }
     return "%bb_" + hexEa(ea);
@@ -4924,9 +5037,19 @@ void FnEmit::emitProtoCall(const Insn& in) {
     const Operand& op = in.op0();
     const std::uint32_t target = (op.kind == OpKind::Imm) ? genBranchTarget(in) : 0;
     const bool d2d = (op.kind == OpKind::Imm) && ir_target_.proto_dabi_eas.count(target) != 0;
-    const std::string id = std::to_string(label_id_++);
+    const std::string pair = hexEa(cur_block_ea_) + "_" + hexEa(ret);  // ★ P2b-3：确定性 label
     if (d2d) {
         // ---- D→D：返回地址写 guest 内存（SSA esp），live-in 从本站 SSA 摆参数；⛔ 不写 canonical。
+        // ★ P2b-3 / M3：站点前 0 canonical 的**生成期机器判据**（块内增量）。发射器在闭包 body 里
+        //   唯一的 canonical 访问是 commit / HANDOFF / stop / 桥；D→D 站点前出现任何一条
+        //   ⇒ 点名 fail（⛔ 只留在报告里）。
+        if (st_store_lines_ != st_store_lines_at_block_ || st_gep_lines_ != st_gep_lines_at_block_) {
+            fail("proto-dabi v1: D-D site in bb_" + hexEa(cur_block_ea_) +
+                 " touches canonical before the call (stores=" +
+                 std::to_string(st_store_lines_ - st_store_lines_at_block_) + " gep=" +
+                 std::to_string(st_gep_lines_ - st_gep_lines_at_block_) + ")");
+            return;
+        }
         pushValue(i32c(ret));
         std::string cur = "zeroinitializer";
         for (int s = 0; s < 9; ++s) {
@@ -4938,7 +5061,6 @@ void FnEmit::emitProtoCall(const Insn& in) {
         const std::string r = tmp();
         add(r + " = call %g_" + hexEa(target) + "_out @g_" + hexEa(target) +
             "_s(ptr %host, ptr %mem, i32 " + i32c(ret) + ", %g_" + hexEa(target) + "_in " + cur + ")");
-        add("call void @lift_proto_d2d(ptr %host)");
         const std::string st = tmp();
         add(st + " = extractvalue %g_" + hexEa(target) + "_out " + r + ", 0");
         const std::string dt = tmp();
@@ -4951,21 +5073,27 @@ void FnEmit::emitProtoCall(const Insn& in) {
         }
         const std::string ok = tmp();
         add(ok + " = icmp eq i32 " + st + ", 0");
-        add("br i1 " + ok + ", label %pd_d2d_ok_" + id + ", label %pd_d2d_esc_" + id);
-        put("pd_d2d_ok_" + id + ":\n");
+        add("br i1 " + ok + ", label %pd_d2d_ok_" + pair + ", label %pd_d2d_esc_" + pair);
+        put("pd_d2d_ok_" + pair + ":\n");
+        // ★ P2b-3 / M3：`d2d-calls` = 站点**进入**（status 判定之后、两臂各记一次）；`d2d-ok` = callee
+        //   **status 0 返回**。⛔ 直呼之后立刻计数会把 HANDOFF / BAIL 也算成"正常返回"。
+        add("call void @lift_proto_d2d(ptr %host)");
+        add("call void @lift_proto_d2d_ok(ptr %host)");
         for (int s = 0; s < 9; ++s) {
             reg_cache_[s] = payload[s];
             reg_dirty_[s] = false;
         }
         if (comp_.blocks.count(ret) != 0 && !mustDispatchAt(ret)) {
             snapshotExit(cur_block_ea_);
-            edge_src_label_[cur_block_ea_][ret].insert("pd_d2d_ok_" + id);
+            edge_src_label_[cur_block_ea_][ret].insert("pd_d2d_ok_" + pair);
             add("br label %bb_" + hexEa(ret));
         } else {
             fail("proto-dabi v1: direct-call resume 0x" + hexEa(ret) + " is outside the component");
             return;
         }
-        put("pd_d2d_esc_" + id + ":\n");
+        put("pd_d2d_esc_" + pair + ":\n");
+        // ★ P2b-3 / M3：非 0 臂也记一次 `d2d-calls`（站点进入），但**不**记 `d2d-ok`。
+        add("call void @lift_proto_d2d(ptr %host)");
         // 非 0（BAIL / HALT / HANDOFF）：**原样传播 callee 的 status/detail/9 槽**。
         //   callee 已经在出口写过 `%full_out`（BAIL/HALT）或 handoff 的 eip；⛔ 不用本帧的
         //   cache 覆盖它（那会丢掉 callee 的现场）。
@@ -4983,12 +5111,71 @@ void FnEmit::emitProtoCall(const Insn& in) {
         add("ret %g_" + hexEa(comp_.root) + "_out " + out);
         return;
     }
-    // ---- 非 D→D：**交回宿主的一次普通派发**（旧 trampoline 形状）----
+    // ---- 非 D→D ①：**直接静态 guest call 的 D↔old 桥**（P2b-3 / M4）----
+    //   判据：`Imm` 目标 + 有 owner（派发表里的入口）+ 不是 shim 桩 / 宿主钩子。
+    //   做法：同一个 D 帧里做**宿主本来就要做的那一次普通派发**（`@lift_proto_call_old`：
+    //   canonical → cpu 40 B → `lift_dyn` → cpu → canonical 40 B），返回 `%resume` 就**留在 v1 body**
+    //   继续（这才让 `bb_4E7D24` / `bb_4E7D17` 之后的块可达）；否则按 HANDOFF 上抛。
+    //   ⛔ 不是 268 B 整块（`full-copies` 保持 0）；间接 / shim / 钩子 / 非入口目标仍走下面的 HANDOFF。
+    const bool bridge = protoCallBridgeTarget(in, target);
+    if (bridge) {
+        pushValue(i32c(ret));  // 返回地址写 guest 内存（SSA esp）；⛔ 不写 canonical（下面才写）
+        // 桥 helper 要读 canonical ⇒ 先把本帧 9 槽 + eip 写进去（40 B，逐字段）。
+        for (int s = 0; s < 9; ++s) {
+            add("store i32 " + loadReg(s) + ", ptr " + stGep(s) + ", align 4");
+            ++st_store_lines_;
+            ++stats_->proto_dabi_wrapper_stores;
+        }
+        add("store i32 " + i32c(target) + ", ptr " + protoGep("%st", 36) + ", align 4");
+        const std::string nxt = tmp();
+        add(nxt + " = call i32 @lift_proto_call_old(ptr %host, ptr %mem, i32 " + i32c(target) + ")");
+        // helper 已把 cpu → canonical ⇒ 逐字段重载 9 槽（36 B）。⛔ 不整块 memcpy。
+        for (int s = 0; s < 9; ++s) {
+            const std::string v = tmp();
+            add(v + " = load i32, ptr " + stGep(s) + ", align 4");
+            reg_cache_[s] = v;
+            reg_dirty_[s] = false;
+        }
+        const std::string ok = tmp();
+        add(ok + " = icmp eq i32 " + nxt + ", " + i32c(ret));
+        add("br i1 " + ok + ", label %pd_call_ok_" + pair + ", label %pd_call_esc_" + pair);
+        put("pd_call_ok_" + pair + ":\n");
+        if (comp_.blocks.count(ret) != 0 && !mustDispatchAt(ret)) {
+            snapshotExit(cur_block_ea_);
+            edge_src_label_[cur_block_ea_][ret].insert("pd_call_ok_" + pair);
+            add("br label %bb_" + hexEa(ret));
+        } else {
+            fail("proto-dabi v1: bridged call resume 0x" + hexEa(ret) + " is outside the component");
+            return;
+        }
+        put("pd_call_esc_" + pair + ":\n");
+        // 非 resume：`next` 就是宿主下一步要派发的 EA（含 `kLiftHalt` / SEH 派发 EA）。
+        add("store i32 " + nxt + ", ptr " + protoGep("%st", 36) + ", align 4");
+        const std::string is_halt = tmp();
+        add(is_halt + " = icmp eq i32 " + nxt + ", -2");  // ::kLiftHalt = 0xFFFFFFFE
+        const std::string stv = tmp();
+        add(stv + " = select i1 " + is_halt + ", i32 1, i32 1073741824");
+        const std::string o0 = tmp();
+        add(o0 + " = insertvalue %g_" + hexEa(comp_.root) + "_out zeroinitializer, i32 " + stv + ", 0");
+        const std::string o1 = tmp();
+        add(o1 + " = insertvalue %g_" + hexEa(comp_.root) + "_out " + o0 + ", i32 " + nxt + ", 1");
+        std::string out = o1;
+        for (int s = 0; s < 9; ++s) {
+            const std::string n = tmp();
+            add(n + " = insertvalue %g_" + hexEa(comp_.root) + "_out " + out + ", i32 " +
+                reg_cache_[s] + ", " + std::to_string(2 + s));
+            out = n;
+        }
+        add("ret %g_" + hexEa(comp_.root) + "_out " + out);
+        return;
+    }
+    // ---- 非 D→D ②：**交回宿主的一次普通派发**（旧 trampoline 形状）----
     //   ① 把本帧 9 槽 + eip 提交到 canonical；② 返回 HANDOFF（detail = 被调方 EA）给 wrapper；
     //   ③ wrapper 把 detail 交回宿主，宿主派发被调方；被调方 `ret` 到本帧压的返回地址，
     //      宿主再派发该 resume EA ⇒ 该 EA 的 wrapper 走 `@lift_old_<EA>`（旧 body）继续本函数。
     //   ⇒ v1 的 guest 栈帧留在栈上，旧 body 看到的正是它；⛔ 不在 v1 body 里直接 `call` 被调方
     //     （那会把 shim 桩 / 旧帧续接的复杂度带进来）。
+    //   ★ P2b-3：label 改成**确定性** `<pred>_<target>`（延迟 phi 在发射前驱之前就要知道它）。
     std::string dyn;
     if (op.kind == OpKind::Imm) {
         dyn = i32c(target);
@@ -5015,9 +5202,9 @@ void FnEmit::emitProtoCall(const Insn& in) {
     }
     add("ret %g_" + hexEa(comp_.root) + "_out " + hout);
     // 不可达块：只为 `bb_<resume>` 的 phi incoming 保留一条真实 EDGE（⛔ 不让 phi 指向不存在的边）。
-    put("pd_old_ok_" + id + ":\n");
+    put("pd_old_ok_" + pair + ":\n");
     if (comp_.blocks.count(ret) != 0 && !mustDispatchAt(ret)) {
-        edge_src_label_[cur_block_ea_][ret].insert("pd_old_ok_" + id);
+        edge_src_label_[cur_block_ea_][ret].insert("pd_old_ok_" + pair);
         add("br label %bb_" + hexEa(ret));
     } else {
         add("ret %g_" + hexEa(comp_.root) + "_out zeroinitializer");  // 不可达；保持块终结
@@ -5208,6 +5395,37 @@ void FnEmit::emitJcc(const Insn& in) {
     //   ⚠ 每个走尾巴调用的臂要**自己一个块**（`br` 只能带 label）⇒ IR 体积 +1 块 / 臂。
     const bool tail_hi = tailCallEdge(target);
     const bool tail_lo = tailCallEdge(fall);
+    // ★ P2b-3 / M1：闭包 mode 的**出口臂**就地发 `bb_exit_<EA>_<n>`（HANDOFF 用**分支点当刻**的缓存）。
+    //   ⛔ 不再 `exit_ea_.insert` 后统一在函数尾发（那读到的是最后一个块的缓存；review M1 的 `%t128`）。
+    if (dabi_closure_) {
+        struct ClosureExitSite {
+            std::uint32_t ea = 0;
+            std::string label;
+        };
+        std::vector<ClosureExitSite> exits;
+        auto labelForArm = [&](std::uint32_t ea) -> std::string {
+            if (localBlockEdge(ea)) return "%bb_" + hexEa(ea);
+            if (protoExitTarget(ea)) {
+                const std::string lab =
+                    "bb_exit_" + hexEa(ea) + "_" + std::to_string(closure_exit_id_++);
+                exits.push_back(ClosureExitSite{ea, lab});
+                return "%" + lab;
+            }
+            fail("proto-dabi v1: non-local closure branch target 0x" + hexEa(ea) + " is not an exit EA");
+            return "%bb_bad";
+        };
+        const std::string lt = labelForArm(target);
+        const std::string lf = labelForArm(fall);
+        // 内部臂的边源 label = 当前 `bb_<pred>`（phi incoming 要用）；出口臂没有 phi，记了也无害。
+        noteGuestEdge(target);
+        noteGuestEdge(fall);
+        add("br i1 " + cond + ", label " + lt + ", label " + lf);
+        for (const ClosureExitSite& x : exits) {
+            put(x.label + ":\n");
+            emitProtoHandoff(i32c(x.ea));
+        }
+        return;
+    }
     if (!tail_hi && !tail_lo) {
         noteGuestEdge(target);
         noteGuestEdge(fall);
@@ -8839,6 +9057,9 @@ void FnEmit::emitBlock(const GenBlock& block) {
     // ★ E2 / S2：块入口的寄存器状态**来自调用方**（`%st`），缓存必须空起步 ——
     //   跨块复用一个"只在本块里定义过"的 SSA 值会用到不支配本块的值（非法 IR，且语义错）。
     seeded_ = 0;  // 块入口的作废不是"seed 丢失"（`invalidateRegs` 只在有 pending seed 时记）
+    written_this_block_ = 0;  // ★ P2b-3 / M2：块内写过的槽（M2 的判据；`invalidateRegs` 不清它）
+    st_store_lines_at_block_ = st_store_lines_;  // ★ P2b-3 / M3：D→D 站点前 0 canonical 的基线
+    st_gep_lines_at_block_ = st_gep_lines_;
     invalidateRegs();
     // ★ P2b v1：specialized body 的 live-in 由 `loadReg` 惰性登记（不在这里预装 9 条 load）。
     //   原 P2a 的 9 load 是 v0b 形状；v1 只按实际读到的槽建 `%g_<F>_in` 字段。
@@ -9005,7 +9226,9 @@ void FnEmit::emitBlock(const GenBlock& block) {
             const std::uint8_t final_mask = static_cast<std::uint8_t>(exit_mask & ~b_skip);
             // ★ A：flush **照发**（store 一条不变）；B：final_mask 只是把 B 抑制的槽去掉。
             flushBlockExit(exit_targets, final_mask);
-            if (a_on_ || ssa_stats_ != nullptr) snapshotExit(block.ea);
+            // ★ P2b-3 / M2：闭包 mode **无条件**拍出口快照 —— 延迟 phi 要在前驱发完后读它
+            //   （旧条件只看 `--gpr-ssa`；闭包 body 的块入口值传递不能依赖那个开关）。
+            if (a_on_ || ssa_stats_ != nullptr || dabi_closure_) snapshotExit(block.ea);
             emitTerminator(in);
             return;
         }
@@ -9072,6 +9295,9 @@ void FnEmit::emitProtoSupport() {
     put("declare void @lift_tick_host(ptr, i32)\n");
     put("declare ptr @lift_proto_host(ptr)\n");
     put("declare void @lift_proto_d2d(ptr)\n");
+    // ★ P2b-3：`d2d-ok`（status 0 返回）与 D↔old 桥（一次普通派发 + 逐字段同步）。
+    put("declare void @lift_proto_d2d_ok(ptr)\n");
+    put("declare i32 @lift_proto_call_old(ptr, ptr, i32)\n");
     put("declare void @lift_proto_stop(ptr, i32, i32)\n");
     put("declare %GuestRet @lift_entry_miss(ptr, i32, i32)\n\n");
     // `{kind, fn}`：本切片的**全部** selected root；miss = {-1, null}。
@@ -9120,6 +9346,8 @@ void FnEmit::emitProtoSupport() {
 std::string FnEmit::protoGep(const std::string& base, long long off) {
     const std::string g = tmp();
     add(g + " = getelementptr i8, ptr " + base + ", i64 " + std::to_string(off));
+    // ★ P2b-3 / M3：`%st` 的 GEP 也是 canonical 访问（eip 用 `%st+36`）⇒ 计入 D→D 站点前的判据。
+    if (base == "%st") ++st_gep_lines_;
     return g;
 }
 
@@ -9178,7 +9406,13 @@ void FnEmit::dabiCommitAndReturn(const std::string& target) {
         std::sort(commit_slots.begin(), commit_slots.end());
     }
     for (const int i : commit_slots) {
-        // 闭包里没碰过的槽 = `%g_in` 的 entry 值（不是“丢失”）；单函数模式空 cache 才是 M3。
+        // 闭包里没碰过的槽 = `%g_in` 的 entry 值（不是“丢失”）；**本块写过又被清掉**才是 M2 的丢失
+        //   （P2b-3：判据 = 块内位图，⛔ 不是"空缓存就取入口值"）。
+        if (reg_cache_[i].empty() && dabi_closure_ && (written_this_block_ & (1u << i)) != 0) {
+            fail("proto-dabi v1: live-out value lost to mid-block invalidation (slot " +
+                 std::to_string(i) + ")");
+            return;
+        }
         const std::string v = reg_cache_[i].empty()
                                   ? (dabi_closure_ ? v1EntryValue(i) : std::string())
                                   : reg_cache_[i];
@@ -9205,6 +9439,12 @@ void FnEmit::dabiCommitAndReturn(const std::string& target) {
     std::string cur = o1;
     for (std::size_t k = 0; k < outs.size(); ++k) {
         const int slot = outs[k];
+        // ★ P2b-3 / M2：与 commit 循环同一条判据（本块写过 + 空缓存 = 丢失，⛔ 不用入口值顶替）。
+        if (reg_cache_[slot].empty() && dabi_closure_ && (written_this_block_ & (1u << slot)) != 0) {
+            fail("proto-dabi v1: live-out payload lost to mid-block invalidation (slot " +
+                 std::to_string(slot) + ")");
+            return;
+        }
         const std::string v = reg_cache_[slot].empty() ? v1EntryValue(slot) : reg_cache_[slot];
         const std::string n = tmp();
         add(n + " = insertvalue %g_" + hexEa(comp_.root) + "_out " + cur + ", i32 " + v + ", " +
@@ -9508,6 +9748,11 @@ static const char* protoDabiNeedsCpuReason(const Insn& in, bool closure) {
         if (in.op0().kind == OpKind::Mem && in.ops[2].kind == OpKind::Reg)
             return "mem-dest shld/shrd with register count (mid-block invalidateRegs)";
     }
+    // ★ P2b-3 / M2：**非 lock** 的 `cmpxchg [mem]` 也在块中途 `flushRegs()+invalidateRegs()`
+    //   （`emitCmpxchg` 的条件写分支），而 `guestAtomicKindOf` 只认 `in.lock` / `xchg [mem]`
+    //   ⇒ review M2 的第 4 条：它必须和两条 shift 并列进 M1 扫描（闭包 = 生成期拒绝）。
+    if (in.op == Op::Cmpxchg && in.op0().kind == OpKind::Mem)
+        return "non-lock cmpxchg with memory destination (mid-block invalidateRegs)";
     if (guestAtomicKindOf(in, nullptr)) return "guest atomic RMW (C2 gate)";
     if (in.rep != 0 && (in.op == Op::Movs || in.op == Op::Stos || in.op == Op::Lods ||
                         in.op == Op::Scas || in.op == Op::Cmps))
@@ -9649,15 +9894,23 @@ std::string FnEmit::run() {
     in_block_body_ = false;  // 函数尾的 `bb_exit_*` / 停机出口不是任何 guest 块的内联子块
     if (dabi_) {
         if (dabi_closure_) {
-            // ★ P2b-2：跨分量 jcc 臂 / 入口 EA 的 `bb_exit_<EA>` 用 HANDOFF（旧 `ret i32` 语义）。
-            for (const std::uint32_t ea : exit_ea_) {
-                put("\nbb_exit_" + hexEa(ea) + ":\n");
-                emitProtoHandoff(i32c(ea));
+            // ★ P2b-3 / M1：闭包出口块**已就地发**（`emitJcc` 的两臂 / `emitEdge` 的非本地边）——
+            //   用的是**分支点当刻**的寄存器缓存。函数尾再统一发会读到"最后一个块"的缓存
+            //   （review M1：`%t128` 不支配 `bb_exit_4E7860`）⇒ 这里只留**硬断言**，⛔ 不兜底。
+            if (!exit_ea_.empty()) {
+                fail("proto-dabi v1: exit block emitted without a branch-site snapshot (bb_exit_" +
+                     hexEa(*exit_ea_.begin()) + ")");
+                return body_;
             }
             if (!halt_labels_.empty()) {
                 fail("proto-dabi v1: unexpected halt site after block emission");
                 return body_;
             }
+            // ★ P2b-3 / M2：延迟 phi 的 token 必须在插入 header / prelude **之前**替换掉
+            //   （token 只出现在 specialized body 的块里 ⇒ 一定在 `v1_prelude_pos_` 之后，
+            //   替换不会让已记录的插入点偏移）。
+            resolveProtoPhiTokens();
+            if (failed_) return body_;
         } else if (!exit_ea_.empty() || !halt_labels_.empty()) {
             fail("proto-dabi: unexpected exit / halt site after block emission");
             return body_;

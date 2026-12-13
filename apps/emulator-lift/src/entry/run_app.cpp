@@ -2382,11 +2382,16 @@ int runApp(int argc, char** argv, const AppOptions& options) {
         const lift::proto::ProtoDabiStats ps = lift::proto::protoDabiStats();
         if (ps.dispatches != 0) {
             std::printf("proto-dabi: dispatches=%llu full-copies=%llu full-bytes=%llu d2d-calls=%llu"
-                        "（P2b v1/v2：正常 dispatch 0 次整块 268 B；D→D 站点计数）\n",
+                        " d2d-ok=%llu bridge-calls=%llu bridge-bytes=%llu"
+                        "（P2b v1/v3：正常 dispatch 0 次整块 268 B；d2d-calls=站点进入 / d2d-ok=status 0；"
+                        "桥只在非 D→D 直接 guest call）\n",
                         static_cast<unsigned long long>(ps.dispatches),
                         static_cast<unsigned long long>(ps.copies),
                         static_cast<unsigned long long>(ps.bytes),
-                        static_cast<unsigned long long>(ps.d2d_calls));
+                        static_cast<unsigned long long>(ps.d2d_calls),
+                        static_cast<unsigned long long>(ps.d2d_ok),
+                        static_cast<unsigned long long>(ps.bridge_calls),
+                        static_cast<unsigned long long>(ps.bridge_bytes));
         }
     }
     // ★ B2′（2026-11-29）：**一次性**读数（⛔ 不周期打；`AGENTS.md` §12.8-3 允许一次性输出）。

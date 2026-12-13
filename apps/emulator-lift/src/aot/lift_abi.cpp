@@ -888,6 +888,11 @@ std::atomic<std::uint64_t> g_proto_dispatches{0};
 std::atomic<std::uint64_t> g_proto_full_copies{0};
 // ★ P2b-2：D→D 站点的观察计数。
 std::atomic<std::uint64_t> g_proto_d2d_calls{0};
+// ★ P2b-3：D→D 站点里 callee **status 0 返回** 的次数（`d2d-calls` 只数"进入站点"）。
+std::atomic<std::uint64_t> g_proto_d2d_ok{0};
+// ★ P2b-3：D↔old 桥（一次普通派发）的站点数 / helper 侧字节（40 B in + 40 B out）。
+std::atomic<std::uint64_t> g_proto_bridge_calls{0};
+std::atomic<std::uint64_t> g_proto_bridge_bytes{0};
 }  // namespace
 
 ProtoHost& protoHost() { return g_proto_host; }
@@ -896,7 +901,10 @@ ProtoDabiStats protoDabiStats() {
     const std::uint64_t n = g_proto_dispatches.load(std::memory_order_relaxed);
     const std::uint64_t c = g_proto_full_copies.load(std::memory_order_relaxed);
     const std::uint64_t d = g_proto_d2d_calls.load(std::memory_order_relaxed);
-    return ProtoDabiStats{n, c, kSyncBytes * c, d};
+    const std::uint64_t o = g_proto_d2d_ok.load(std::memory_order_relaxed);
+    const std::uint64_t bc = g_proto_bridge_calls.load(std::memory_order_relaxed);
+    const std::uint64_t bb = g_proto_bridge_bytes.load(std::memory_order_relaxed);
+    return ProtoDabiStats{n, c, kSyncBytes * c, d, o, bc, bb};
 }
 
 // ★ P2b v1 的 host 边界入口：**只设 thread-local 的 `cpu` 指针，不做任何整块拷贝**。
@@ -950,6 +958,41 @@ extern "C" void lift_proto_stop(void* host, std::uint32_t ea, std::uint32_t kind
 extern "C" void lift_proto_d2d(void* host) {
     (void)host;
     g_proto_d2d_calls.fetch_add(1, std::memory_order_relaxed);
+}
+
+// ★ P2b-3：D→D 站点里 callee **status 0 返回**（调用方的 `pd_d2d_ok` 块）。
+//   ⛔ 不是"站点进入"：HANDOFF / BAIL / halt 只 +`d2d-calls`。
+extern "C" void lift_proto_d2d_ok(void* host) {
+    (void)host;
+    g_proto_d2d_ok.fetch_add(1, std::memory_order_relaxed);
+}
+
+// ★ P2b-3：D↔old 桥 —— 闭包 body 里的**直接静态 guest call** 不再 HANDOFF 出 v1 帧，而是在同一个
+//   D 帧里做**宿主本来就要做的那一次普通派发**（`lift_dyn` = 同一张派发表 + 尾调用）。
+//   同步口径：canonical 的 40 B（r0..7 + eflags + eip）→ `cpu`，派发，`cpu` → canonical 40 B。
+//   ⛔ 不是 268 B 整块（`full-copies` 保持 0）；`bridge_bytes` 只数 helper 自己搬的 80 B，
+//   发射器侧的 40 B store + 36 B load 单列在报告里（分母不同）。
+extern "C" std::uint32_t lift_proto_call_old(void* host, void* mem, std::uint32_t target) {
+    (void)mem;  // `lift_dyn` 走 `cpu.mem->host(0)`（与派发器同一条来源）
+    assert(host != nullptr);
+    ProtoHost& h = *static_cast<ProtoHost*>(host);
+    assert(h.cpu != nullptr);
+    X86& cpu = *h.cpu;
+    // 40 B = GuestRegs（r[8] + eflags + eip）；与 `X86` 前 40 B 同布局（第二层静态断言在下面）。
+    std::memcpy(static_cast<void*>(&cpu), &h.state, sizeof(GuestRegs));
+    const std::uint32_t next = ::lift_dyn(&cpu, target);
+    std::memcpy(&h.state, static_cast<const void*>(&cpu), sizeof(GuestRegs));
+    g_proto_bridge_calls.fetch_add(1, std::memory_order_relaxed);
+    g_proto_bridge_bytes.fetch_add(2 * sizeof(GuestRegs), std::memory_order_relaxed);
+    // ★ 诊断（`LIFT_PROTO_DABI_TRACE=1`；缺省一次 getenv，冷路径）：桥的逐站点读数。
+    //   ⛔ 不进判据；只用于把"d2d 为什么没到"定位到具体站点。
+    static const bool trace_bridge = std::getenv("LIFT_PROTO_DABI_TRACE") != nullptr;
+    if (trace_bridge) {
+        std::fprintf(stderr, "[bridge] target=%08X next=%08X eax=%08X esp=%08X ebp=%08X insns=%llu\n", target,
+                     next, cpu.r[0], cpu.esp(), cpu.r[5],
+                     static_cast<unsigned long long>(cpu.insns));
+    }
+    return next;
 }
 
 

@@ -424,8 +424,12 @@ extern "C" void lift_tick_host(void* host, std::uint32_t n);        // 只 `cpu-
 extern "C" proto::GuestRet lift_entry_miss(void* host, std::uint32_t target, std::uint32_t kind);
 // ★ P2b-2 小闭包：非 D→D 边界交给宿主一次普通派发（HANDOFF）；停机走 `lift_proto_stop`；
 //   `lift_proto_d2d` 是 D→D 站点的观察计数（⛔ 不是产品税；closure 原型才调）。
+// ★ P2b-3：`lift_proto_d2d_ok` = callee status 0 返回；`lift_proto_call_old` = D↔old 桥
+//   （canonical 40 B → cpu → `lift_dyn` → cpu → canonical 40 B；⛔ 不是 268 B 整块）。
 extern "C" void lift_proto_stop(void* host, std::uint32_t ea, std::uint32_t kind);
 extern "C" void lift_proto_d2d(void* host);
+extern "C" void lift_proto_d2d_ok(void* host);
+extern "C" std::uint32_t lift_proto_call_old(void* host, void* mem, std::uint32_t target);
 
 // ★ S7：`lift_dyn` 的派发表查找**唯一安装点**。运行期由执行臂 / 生成物夹具设成
 //   `lift::aot::lookup`（见 `aot_dispatch.h`）。
