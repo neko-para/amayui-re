@@ -97,10 +97,22 @@ test('null 路径的两种响亮停只剩 lift_stop 自己的 2 处 _Exit(4)', (
   const inStop = (stopBody.match(/std::_Exit\(4\)/g) ?? []).length;
   assert.equal(inStop, 2, `lift_stop 的 _Exit(4) 应恰好 2 处，实际 ${inStop} 处`);
 
-  // `::kLiftHalt` 只剩两个**生成物停机出口**（`cpu.running ? … : ::kLiftHalt`），
+  // `::kLiftHalt` 的合法出现只剩两个**生成物停机出口**（`return cpu.running ? … : ::kLiftHalt;`），
   // 不再有“诊断层置停 + kLiftHalt”的纯指针分支。
-  const halts = (code.match(/::kLiftHalt/g) ?? []).length;
-  assert.equal(halts, 2, `::kLiftHalt 应恰好 2 处（都是 running ? … : …），实际 ${halts} 处`);
+  // ★ 为什么不数 `::kLiftHalt` 的总出现次数：`protoStepOnce` 的
+  //   `next != ::kLiftHalt && next != kProtoNotDispatched …` 是在**读哨兵**（比较），
+  //   不是“置停 + 返回 kLiftHalt”的出口。把总数钉成 2 会把比较也算进去 ⇒ 判据形式比意图窄，
+  //   还会逼人改写比较（正常语义代码被守卫逼着变形）。⇒ 判据 = **非比较**的出现次数：
+  //   显式排除 `==` / `!=` 的引用，剩下的必须恰好是 2 个 `return cpu.running ? … : ::kLiftHalt;` 出口。
+  //   新增一处诊断层 `return ::kLiftHalt;` 或第 3 个三元出口 ⇒ 非比较计数变 3 ⇒ 照样红。
+  const haltRefs = (code.match(/::kLiftHalt/g) ?? []).length;
+  const haltComparisons = (code.match(/[!=]=\s*::kLiftHalt/g) ?? []).length;
+  const haltExits = haltRefs - haltComparisons;
+  assert.equal(
+    haltExits,
+    2,
+    `::kLiftHalt 作为停机出口应恰好 2 处（不计 == / != 比较），实际 ${haltExits} 处（总引用 ${haltRefs}，比较 ${haltComparisons}）`,
+  );
   const exitSites = code.match(/return cpu\.running \? [^;]+: ::kLiftHalt;/g) ?? [];
   assert.equal(exitSites.length, 2, `两个 kLiftHalt 都必须是 \`running ? … : …\` 出口，实际 ${exitSites.length} 处`);
 });

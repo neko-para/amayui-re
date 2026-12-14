@@ -41,10 +41,11 @@
  * ## 今天实测（2026-11-14，`node --test` 本文件）
  * - flag 判据：90 条 `add_test` / 0 条不满足（`--assets` / `--gpu` / `--stdout-quiet` /
  *   `--no-gpu-refuses-start` / `--expect-early-stop` 都在各自源文件里有字符串字面量）。
- * - 用例名判据：8 条**显式例外**（见 `NAME_DIVERGENCES`，逐条带"证据仍在"的断言，
- *   ⛔ 不是按模式放行）：改名的是历史命名（`feeder-seg-e2e` 的 finish 标签是 `feeder-seg`；
- *   `stress-*` 的用例名是 `s1/s2/s3/s9-*`），另外 3 条 conformance 是**表驱动 / ENVIRONMENT 选臂**，
- *   本来就没有"单个用例名"这一个判别子。例外表里任何一条失去证据（字面量 / env / 表注册消失）
+ * - 用例名判据：5 条**显式例外**（见 `NAME_DIVERGENCES`，逐条带"证据仍在"的断言，
+ *   ⛔ 不是按模式放行）：命名不一致是历史事实（`proto-dabi` 的用例名是 `M45-*` 段、
+ *   `sync-call` 的用例名是 `sync-call/*`、`d3dx9/x-parse` 是 `d3dx9-x/*`、
+ *   `d3dx9/mesh-hierarchy` 是 `d3dx9/mesh-hierarchy · *`、`proto-rep-lifted` 的 finish 标签
+ *   是 `lift-proto-rep-lifted`）。例外表里任何一条失去证据（源文件里的用例名字面量消失）
  *   都会让本守卫变红 —— 它不会"永远绿"。
  *
  * ★ 读取集合 = 顶层 `apps/emulator-lift/CMakeLists.txt` + `src/` 各级子目录的 `CMakeLists.txt`（递归）：
@@ -368,34 +369,49 @@ function appSourceText() {
 }
 
 /**
- * 用例名对不上的**显式例外**（3 条，逐条带证据断言）。
- * ⛔ 这不是"按模式永远放行"：每条都必须在源文件/CMake 里找到对应证据，否则本守卫红。
- * 命名不一致是历史事实（需求单的 `verify` 锚的是这些字面量，改名会断链），
- * 而 `conformance*` 三条本来就没有"单个用例名"这一个判别子。
+ * 用例名对不上的**显式例外**（5 条，逐条带证据断言）。
+ * ⛔ 这不是"按模式永远放行"：每条都必须在源文件里找到对应证据，否则本守卫红。
+ * 命名不一致是历史事实（需求单的 `verify` 锚的是这些字面量，改名会断链）。
+ * ★ 2026-12-14：删掉 `conformance` / `conformance-safe` / `conformance-rejects-hollow-case` 三条
+ *   （CMake 里已没有这些 `add_test`；本表自己的判据"过期例外 ⇒ 红"要求删）。
  * ★ 2026-11-16 删掉 5 条（`feeder-seg-e2e` / `stress-boot` / `stress-title-steady` / `stress-adv-audio` /
  *   `stress-gpu-coverage`）：那 6 条 `LIFT_STRESS` 压力用例随解释器臂退役删除，例外表跟着过期
  *   （这张表自己的判据就是"过期例外 ⇒ 红"，见 `tools/test` 的 `usedDivergences` 检查）。
  */
 const NAME_DIVERGENCES = new Map([
   [
-    'conformance',
+    'proto-dabi',
     {
-      table: true,
-      why: '表驱动：用例表由 conformance_cases.cpp 的 conformanceCases() 注册，没有单个用例名',
+      expectCase: 'M45-1/setup',
+      why: '用例名是表驱动的 `M45-*` 段；`tests/proto_dabi.cpp` 逐 case 设 `g_current_case`，从 M45-1/setup 起步',
     },
   ],
   [
-    'conformance-safe',
+    'sync-call',
     {
-      env: 'LIFT_SAFE_MEMORY',
-      why: '同一张用例表在 runtime 的 safe-memory 模式下重跑；判别子是 CTest 的 ENVIRONMENT，不是 argv/用例名',
+      expectCase: 'sync-call/seh-escape-keeps-boundary',
+      why: '用例名是 `sync-call/<case>`（不是 CTest 名 `sync-call`）；第一个注册的是 seh-escape-keeps-boundary',
     },
   ],
   [
-    'conformance-rejects-hollow-case',
+    'd3dx9/x-parse',
     {
-      env: 'LIFT_CONFORMANCE_SELFCHECK',
-      why: '同一张用例表 + 恒等判据负控；判别子是 CTest 的 ENVIRONMENT（源文件里 getenv 读取）',
+      expectCase: 'd3dx9-x/bin',
+      why: '用例名是 `d3dx9-x/<case>`（连字符，不是斜杠）；第一个注册的是 d3dx9-x/bin',
+    },
+  ],
+  [
+    'd3dx9/mesh-hierarchy',
+    {
+      expectCase: 'd3dx9/mesh-hierarchy · load-synthetic',
+      why: '用例名带 ` · <case>` 后缀；第一个注册的是 d3dx9/mesh-hierarchy · load-synthetic',
+    },
+  ],
+  [
+    'proto-rep-lifted',
+    {
+      expectCase: 'lift-proto-rep-lifted',
+      why: '`tests/proto_rep_lifted.cpp` 的 finish 标签是 lift-proto-rep-lifted（不是 CTest 名 proto-rep-lifted）',
     },
   ],
 ]);
