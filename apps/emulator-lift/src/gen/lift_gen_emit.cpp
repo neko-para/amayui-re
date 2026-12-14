@@ -70,6 +70,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
+#include <map>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -2441,6 +2443,12 @@ private:
     // 每条被跳过的 (edge, slot)，目标块沿后继闭包第一次访问必须是 store（或宿主屏障/`ret` 之前
     // 必须已经 store）；否则 `exit 1` 并点名 EA/slot。
     void verifyGprSkipsAgainstIr();
+    // ★ D 体 rep 边界的不变量（读**已发射的 IR 文本**）：调用 `@lift_proto_rep_bulk` 前的
+    //   canonical store 槽集合必须覆盖 `st_done_*` 合并点 reload 的槽集合。⛔ 不读发射器计数器
+    //   （否则删掉一条 store 语句判据不会跟着变 ⇒ 恒真）。
+    void verifyProtoRepStoresCoverReload(std::uint32_t ea, std::size_t store_begin,
+                                         std::size_t store_end, std::size_t load_begin,
+                                         std::size_t load_end);
     // ★ 2026-12-04：不 inline 的形态 = 生成期硬失败（`fail()` ⇒ lift-gen exit 1）。
     //   `lift_one` 已拆除；⛔ 不要再加"退回解释器"的分支。
     bool checkSupported(const Insn& in);
@@ -2947,6 +2955,22 @@ void FnEmit::syncBeforeHostCall() {
         seeded_ = 0;
     }
     flushTick();
+    if (dabi_) {
+        // ★ 2026-12-14（全闭包 M4）：D 体的 canonical **不在块出口物化** —— `flushBlockExit` 对
+        //   `dabi_` 直接 return，跨块值走 `emitProtoPhi` 的 SSA（并标 clean）。因此 `reg_dirty_`
+        //   只表示"本块写过"，**不等于** canonical 完整；此前只 flush dirty 槽 ⇒ `g_4745A0_s`
+        //   在 rep 前丢了从 `bb_4745A0` 带来的 edx/ebp/eflags（`%st+8/+20/+32`），`st_done_*`
+        //   又整份 reload 9 槽 ⇒ 旧值覆盖 SSA（崩溃根因）。
+        //   ⇒ 任何 D 体内的 helper 调用前按 host 契约把**整份 9 槽**物化（`loadReg` 在空缓存时
+        //     取 `%g_<F>_in` 的入口值，仍是正确值）。⛔ 下次别退回"只 store dirty"。
+        for (int s = 0; s < 9; ++s) {
+            const std::string g = stGep(s);
+            add("store i32 " + loadReg(s) + ", ptr " + g + ", align 4");
+            ++st_store_lines_;
+            reg_dirty_[s] = false;
+        }
+        return;
+    }
     flushRegs();
 }
 
@@ -6940,6 +6964,97 @@ void FnEmit::emitDivIdiv(const Insn& in) {
     halt_labels_.push_back(HaltSite{halt_ovf, in.ea, sign ? static_cast<std::uint32_t>(::kLiftStopIdivOverflow) : static_cast<std::uint32_t>(::kLiftStopDivOverflow)});
 }
 
+// ★ 2026-12-14（全闭包 M4 守卫）：D 体 rep 边界的 store/reload 对称性。
+//   判据（读**已发射的 IR 文本**，⛔ 不读发射器计数器）：
+//     ① `syncBeforeHostCall()` 区间（`dabi_` 下 = helper 前全 9 槽物化）里所有 `store i32 … ptr %st_slot`
+//        的槽集合；
+//     ② `st_done_*` 合并点 reload 区间里所有 `load i32, ptr %st_slot` 的槽集合；
+//     要求 ① ⊇ ②。缺一个 = 合并点会从 canonical 取回旧值覆盖 SSA（M4 崩溃根因：缺 edx/ebp/eflags）。
+//   解析不到 `%st` GEP 的指针 / reload 区间为空 ⇒ 点名 fail（⛔ 不许静默当"没缺"）。
+void FnEmit::verifyProtoRepStoresCoverReload(std::uint32_t ea, std::size_t store_begin,
+                                             std::size_t store_end, std::size_t load_begin,
+                                             std::size_t load_end) {
+    auto trim = [](std::string s) {
+        const std::size_t a = s.find_first_not_of(" \t\r\n");
+        if (a == std::string::npos) return std::string();
+        const std::size_t b = s.find_last_not_of(" \t\r\n");
+        return s.substr(a, b - a + 1);
+    };
+    static const std::string kGep = " = getelementptr i8, ptr %st, i64 ";
+    std::map<std::string, int> slot_of;
+    const std::size_t scan_end = std::max(store_end, load_end);
+    const std::size_t fn_start = v1_fn_start_ < scan_end ? v1_fn_start_ : 0;
+    {
+        std::istringstream in(body_.substr(fn_start, scan_end - fn_start));
+        std::string line;
+        while (std::getline(in, line)) {
+            const std::size_t at = line.find(kGep);
+            if (at == std::string::npos) continue;
+            const std::string name = trim(line.substr(0, at));
+            if (name.empty() || name[0] != '%') continue;
+            const std::size_t p = at + kGep.size();
+            std::size_t q = p;
+            while (q < line.size() && (line[q] == '-' || (line[q] >= '0' && line[q] <= '9'))) ++q;
+            if (q == p) continue;
+            const int off = std::atoi(line.substr(p, q - p).c_str());
+            if (off >= 0 && off <= 32 && off % 4 == 0) slot_of[name] = off / 4;
+        }
+    }
+    auto collect = [&](std::size_t b, std::size_t e, bool is_store, const char* kind) {
+        std::uint16_t mask = 0;
+        std::istringstream in(body_.substr(b, e - b));
+        std::string line;
+        while (std::getline(in, line)) {
+            const std::string t = trim(line);
+            if (t.empty() || t[0] == ';') continue;
+            std::size_t pstart = std::string::npos;
+            if (is_store) {
+                const std::size_t at = t.find("store i32 ");
+                if (at == std::string::npos) continue;
+                const std::size_t comma = t.find(", ptr ", at);
+                if (comma == std::string::npos) continue;
+                pstart = comma + 6;
+            } else {
+                const std::size_t at = t.find(" = load i32, ptr ");
+                if (at == std::string::npos) continue;
+                pstart = at + std::string(" = load i32, ptr ").size();
+            }
+            const std::size_t pend = t.find(',', pstart);
+            const std::string ptr = trim(t.substr(pstart, pend == std::string::npos ? std::string::npos : pend - pstart));
+            const auto it = slot_of.find(ptr);
+            if (it == slot_of.end()) {
+                fail("proto-dabi rep @ 0x" + hexEa(ea) + ": " + kind + " references pointer '" + ptr +
+                     "' that is not a %st slot GEP in this D body (guard cannot verify coverage)");
+                return mask;
+            }
+            mask = static_cast<std::uint16_t>(mask | (1u << it->second));
+        }
+        return mask;
+    };
+    const std::uint16_t store_mask = collect(store_begin, store_end, true, "store");
+    if (failed_) return;
+    const std::uint16_t load_mask = collect(load_begin, load_end, false, "load");
+    if (failed_) return;
+    if (load_mask == 0) {
+        fail("proto-dabi rep @ 0x" + hexEa(ea) + ": guard observed no canonical reload after rep (empty reload set)");
+        return;
+    }
+    const std::uint16_t missing = static_cast<std::uint16_t>(load_mask & ~store_mask);
+    if (missing != 0) {
+        static const char* const kSlotNames[9] = {"eax", "ecx", "edx", "ebx", "esp",
+                                                  "ebp", "esi", "edi", "eflags"};
+        std::string names;
+        for (int s = 0; s < 9; ++s) {
+            if ((missing & (1u << s)) == 0) continue;
+            if (!names.empty()) names += ", ";
+            names += std::string(kSlotNames[s]) + "(%st+" + std::to_string(4 * s) + ")";
+        }
+        fail("proto-dabi rep @ 0x" + hexEa(ea) +
+             ": canonical store set before @lift_proto_rep_bulk misses reloaded slots: " + names);
+        return;
+    }
+}
+
 // 串操作：逐行照 `exec_string.cpp:219-304`（`execString`）。
 //   · `movs`/`stos`（**带 `rep`**）：先在**解码那一层**认出"这是 `rep movs*` / `rep stos*`"
 //     （`in.rep != 0 && (in.op == Movs || in.op == Stos)`；`F3 A4/A5/AA/AB` 解码后就是这两个 op）
@@ -7042,7 +7157,12 @@ void FnEmit::emitString(const Insn& in) {
         //   只是同步改到 canonical ↔ cpu（各 40 B）；⛔ 闭包里没有 `%cpu`，也⛔ 不复制第二套闸门。
         const std::string handled = tmp();
         const std::string slow = "st_slow_" + id, done = "st_done_" + id;
+        // ★ D 体 rep 边界守卫的取样区间（见 `verifyProtoRepStoresCoverReload`）：
+        //   `syncBeforeHostCall()` 在 `dabi_` 下会物化**整份 9 槽**（P2b helper 契约）；
+        //   `st_done_*` 再整份 reload。守卫读**已发射的 IR 文本**核对 store ⊇ reload。
+        const std::size_t rep_store_begin = body_.size();
         syncBeforeHostCall();  // ★ 宿主调用前：挂账 tick 结算 + 脏寄存器物化（`%st` / canonical 才是最新）
+        const std::size_t rep_store_end = body_.size();
         if (dabi_) {
             add(handled + " = call i1 @lift_proto_rep_bulk(ptr %host, i32 " + i32c(in.ea) + ", i32 " +
                 (in.op == Op::Stos ? "1" : "0") + ", i32 " + std::to_string(size) + ")");
@@ -7143,6 +7263,9 @@ void FnEmit::emitString(const Insn& in) {
             // ★ P2b-5：快路径（helper 写了 canonical）/ 慢路径（`flushRegs` 刚写了 canonical）都让
             //   canonical 成为唯一真源 ⇒ 合并点**逐字段 reload 9 槽**（⛔ 不 invalidate：闭包里
             //   `written_this_block_` 会让后续 `loadReg` 撞 M2 的"值丢失"判据）。
+            // ★ 2026-12-14（全闭包 M4）：reload 集合必须 ⊆ 之前 `syncBeforeHostCall()` 的 store
+            //   集合（守卫从已发射文本核对；缺一个就是入口旧值覆盖 SSA）。
+            const std::size_t rep_load_begin = body_.size();
             for (int s = 0; s < 9; ++s) {
                 const std::string g = stGep(s);
                 const std::string v = tmp();
@@ -7150,6 +7273,10 @@ void FnEmit::emitString(const Insn& in) {
                 reg_cache_[s] = v;
                 reg_dirty_[s] = false;
             }
+            const std::size_t rep_load_end = body_.size();
+            verifyProtoRepStoresCoverReload(in.ea, rep_store_begin, rep_store_end,
+                                            rep_load_begin, rep_load_end);
+            if (failed_) return;
         } else {
             invalidateRegs();
         }
