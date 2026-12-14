@@ -3372,6 +3372,23 @@ llvm-objdump -d --no-show-raw-insn apps/emulator-lift/out/amayui-core.dll
    - ⚠ **这是 stopgap，不是"机制已修"**：它只把"我不想再循环了"从错误出口挪开；该机制本身按 §13 拆除。
      `%sp_cur` **不保证**在派发表里（它就是 ⑤ 下一步本要派发的值）：接不住时宿主 `lookup` miss ⇒
      `DecodeError` 点名 EA（响亮，不是静默）。
+   ★ **2026-12-14（第 22 轮）：全闭包 3,376 根 M3 绿 + 收益读数（macOS arm64 / RelWithDebInfo / `--max-frames 240` / 全新 appdata）**
+   - 配置：`--split 1` + `--proto-dabi-file aot/closure.txt` + `--proto-dabi-skip-unsupported`（ON）/
+     `LIFT_AOT_PROTO_DABI*` 空 + `SPLIT=1`（OFF，同形状对照）。`specialized=2635 skipped=741 of 3376`。
+   - **M1/M2/M3**：生成 18 s / 编译 116 s（OFF 78 s）/ 跑：**ON 与 OFF 都 `stop_ea=00498AE4`、`frames=240`、
+     arena `108595152/108595152/21`、`table misses=0`**（两侧指纹逐项相同）。实测根因两条（都被先前崩溃遮住）：
+     ① D 体 helper 边界只 store dirty ⇒ rep 前丢了 `%st+8/+20/+32`，`st_done_*` 整份 reload 9 槽把 SSA 值盖回入口值
+     （`320ea479`：`syncBeforeHostCall` 的 `dabi_` 分支物化整份 9 槽 + 生成期守卫 `verifyProtoRepStoresCoverReload`）；
+     ② D 体**根块有回边/自环时不发 proto phi**（`if (dabi_closure_ && block.ea != comp_.root)` 的旧假设）⇒
+     死循环（`ad3934f7`：根块也发 phi，incoming 补 `entry_pdabi` 边 + `ROOT-PHI` 硬守卫）。
+   - **收益（A/B，10 对交错，boot-240）**：OFF 中位 2.456 s / ON 中位 2.5285 s（**+2.95%，在本机 <5% 分辨率内**，
+     逐对 6/10 ON 更慢、4/10 OFF 更慢）⇒ **无可分辨收益、无一致方向**。`d2d-calls=141,685` / `d2d-ok=112,592.5`
+     是"调用点真的变成直接调用"的结构读数，但没转化成墙钟。⛔ `insns` 不作判据。
+   - **gate（`9edc7aef`，U in-frame→D root 改走 `lift_old_`）**：带/不带都绿 ⇒ **已不是正确性必需**；
+     全量回滚实测代价 `.ll +2.19%` / `.o +5.57%` / `dylib +1.94%`（任务书早先的 +16–20% 估计**未复现**）。
+     保留理由仅剩"渐进启用安全不变量"。
+   - **M5**：全闭包 ON + 并集 `0x004B92F0` 的 SAVE10 仍 `sync-call=42 ok=42 stop=0`（续延 69）。
+   - **尚未裁决**：D-ABI 要不要默认开 / gate 去留（读数不支持"默认开有收益"这一条）。
 8. **P4**：1,186 个 guest 异常的逐站点 E5 可达性分类；Quit/ESC/关窗三条 route 的 frames 基线；
    `___CxxFrameHandler3` 走 `RtlUnwind` 还是合成返回点（M17 的动态确认）；
    `@seh_probe` 的 5 条合成夹具（含“`0x4E7094` 直接登记 ⇒ 不命中”的反证夹具）；
