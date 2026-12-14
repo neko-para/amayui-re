@@ -2,8 +2,9 @@
 
 - id: REQ-01M9TDEF4TFXSVFTRVEMNKVMTM
 - type: req
-- status: open
+- status: done
 - parent: REQ-01M7JHSEKXW8KAKB6K2RS645M7
+- verify: apps/emulator-lift/CMakeLists.txt#lift-closure-unsplit
 - tags: [emulator-lift, aot, closure]
 
 ## 收什么
@@ -41,3 +42,18 @@
 - 严格 function-only（移出 161 个 imm/jpt 种子 + 软根折叠）与 entry-only 动态入口（独立设计）。
 - 新根集下的 `proto-dabi` 基线重钉（specialized 等）。
 - 设计详版 `.tmp/unsplit/design.md`（只读审计，未入库）。
+
+## 结果（2026-12-14 · `d34466ea` / `ca712329`）
+
+- `closure_build` 规则 ④ = 单种子提升 + 重展开 + 最小性回收；`--prune` / `--guard` 已加。
+  `--prune` 两次输出逐字节相同；`closure: prune-old-roots=3376 hard=1056 manual=99 seeds=276 roots=1332 uncovered-old-roots=0`。
+- 新 `aot/closure.txt`：**1,332 根**（pe-entry 1 / call-target 956 / ida-fn-start 99 / indirect-entry **276**；旧 3,376/2,320）。
+  新种子 276 形态：imm 127、after-ret 77、jpt 43、collapsed 18、span_start 6、after-jmp 5。
+- 守卫 CTest **`lift-closure-unsplit`**（`emulator-lift-closure --guard`，顶层 pure）：新 closure PASS；旧 closure / 改回整批提升 ⇒ FAIL 2044。
+- 五闸：`lift-gen --check: roots=1332 … => PASS`。
+- **OFF boot-240**：`00498AE4` / frames 240 / arena `108595152/108595152/21` / misses 0（`table lookups=1,832,237`）。
+- **ON 全闭包**：绿；`specialized=714 skipped=618 of 1332`；**`table lookups=1,749,554`**（旧 2,452,255；**已低于 OFF**）；
+  `d2d-calls=77,970`；`shim-shell=3,917`。静态跨分量尾转候选 1,822 → **92**（D-root 13 + 非 root 79）；环闸口 19 SCC/81 站点 → **0/0/0**；
+  运行期 handoff total 520,996 → 22,678、`cycle-keep` 39,451 → **0**、resume-* 全归零。
+- 具名回归：`lift-closure-imm32` / `lift-aot-ir-verify` / `proto-rep-lifted` / `lift-closure-unsplit` 4/4。
+- 残留记账：276 个 indirect-entry 种子仍留 root（170 imm/jpt + 6 span 起点 + ~100 静态不可判候选）；多根 IDA span 24 个；软根 7,132；pin funcs 8,331（旧 10,510）。

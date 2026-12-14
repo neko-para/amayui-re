@@ -3389,6 +3389,18 @@ llvm-objdump -d --no-show-raw-insn apps/emulator-lift/out/amayui-core.dll
      保留理由仅剩"渐进启用安全不变量"。
    - **M5**：全闭包 ON + 并集 `0x004B92F0` 的 SAVE10 仍 `sync-call=42 ok=42 stop=0`（续延 69）。
    - **尚未裁决**：D-ABI 要不要默认开 / gate 去留（读数不支持"默认开有收益"这一条）。
+   ★ **2026-12-14（第 23 轮）：闭包 root 不切碎 guest 函数（`aot/closure.txt` 3,376 → 1,332 根）**
+   - 根因：`closure_build` 规则 ④ **整批提升**所有未被 `Expand` 覆盖的 census 块（`Expand` 本来就跟着 call 返回与 jcc 两臂，
+     `closure_build.cpp`）⇒ `sub_401A70` 的 `0x401A7B`/`0x401A81` 等被同时提升成根、函数被切成多个分量；
+     跨分量 `jmp`/`jcc`/fallthrough 1,822 处里 **1,786 是同一 IDA 函数内 goto**（真跨函数 36）。
+   - 改法：规则 ④ = 单种子（最小 EA）提升 + 重展开 + 最小性回收；新 `--prune <旧 closure>`（原 census 输入不在仓库）
+     以旧根集为覆盖目标；`--keep-manual` 保留 99 个 `ida-fn-start`。新根 1,332（hard 1,056 + 276 种子；`uncovered-old-roots=0`）；
+     守卫 CTest `lift-closure-unsplit`（`--guard`；旧 closure / 改回整批提升 ⇒ FAIL 2044）。提交 `d34466ea` / `ca712329`。
+   - 读数：OFF boot-240 指纹不变；ON 全闭包绿 `specialized=714 skipped=618 of 1332`；`table lookups` 2,452,255 → **1,749,554**
+     （低于 OFF 2,243,809.5）；跨分量尾转候选 1,822 → **92**；环闸口 19 SCC/81 站点 → **0/0/0**；运行期 `cycle-keep` 39,451 → 0；
+     handoff total 520,996 → 22,678。
+   - 残留：276 个 indirect-entry 种子仍留 root（170 imm/jpt、6 span 起点、~100 静态不可判）；多根 IDA span 24 个；
+     严格 function-only / entry-only 未做（用户裁决：不引入多入口 D 体）。需求单 `REQ-01M9TDEF4TFXSVFTRVEMNKVMTM`。
 8. **P4**：1,186 个 guest 异常的逐站点 E5 可达性分类；Quit/ESC/关窗三条 route 的 frames 基线；
    `___CxxFrameHandler3` 走 `RtlUnwind` 还是合成返回点（M17 的动态确认）；
    `@seh_probe` 的 5 条合成夹具（含“`0x4E7094` 直接登记 ⇒ 不命中”的反证夹具）；
