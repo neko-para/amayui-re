@@ -1167,6 +1167,41 @@ extern "C" std::uint32_t lift_proto_step(void* host, void* mem, std::uint32_t ta
     return protoStepOnce(*static_cast<ProtoHost*>(host), target, mode);
 }
 
+// =====================================================================================
+// ★ D→U 直接调用（`emitProtoCallGuest` 发射；`A′`：静态 callee 由 IR 传函数指针）
+//
+//   `@lift_call_guest(host, mem, fn, target, ret_ea) -> %GuestOut`
+//     · 入向 canonical → cpu **36 B**（`r[8]` + `eflags`）：⛔ **不拷 eip**。
+//       D 体入口的 canonical.eip 是陈旧值（wrapper 只同步 9 槽）；OFF 的 in-frame U 调用也
+//       不改 `cpu.eip` ⇒ 拷贝 40 B 会把停点/下一块起跑弄偏。
+//     · `fn` = 生成期解析出的 `@lift_cc_<owner>`；**不查派发表**（⛔ 不碰 `liftDynLookup`）。
+//     · 出向 cpu → canonical **40 B**（含 callee 最终 `eip`）。
+//     · 返回值闭集合：`next == ret_ea` ⇒ `{0, ret_ea}`；其余一切（含 `kLiftHalt` /
+//       `kSehDispatchEa` / 任意 EA）⇒ `{kProtoHandoff, next}` —— 由 D wrapper 的 `pd_handoff`
+//       与 trampoline 按既有形状收口。⛔ 不返回 status 3（D wrapper 没有 status-3 臂，
+//       3 会落进 `pd_halt` 把 SEH 吞成停机）；⛔ 不检查 `cpu.running`（OFF 的 U call 点也不查）。
+// =====================================================================================
+extern "C" GuestOut lift_call_guest(void* host, void* mem, lift::LiftFn fn, std::uint32_t target,
+                                    std::uint32_t ret_ea) {
+    assert(host != nullptr);
+    HostCtx& h = *static_cast<HostCtx*>(host);
+    assert(h.cpu != nullptr);
+    assert(fn != nullptr);
+    X86& cpu = *h.cpu;
+    static_assert(offsetof(GuestRegs, eip) == 36, "入向拷贝必须恰好是 r[8] + eflags = 36 B");
+    // 入：只拷 36 B（canonical → cpu），保留 cpu.eip。
+    std::memcpy(static_cast<void*>(&cpu), &h.state, offsetof(GuestRegs, eip));
+    const std::uint32_t next = fn(&cpu, static_cast<std::uint8_t*>(mem), target);
+    // 出：拷 40 B（cpu → canonical，含 callee 最终 eip），与 OFF 的 `ret i32 next` 后现场一致。
+    std::memcpy(&h.state, static_cast<const void*>(&cpu), sizeof(GuestRegs));
+    GuestOut o{};
+    o.status = (next == ret_ea) ? 0u : kProtoHandoff;
+    o.next = next;
+    for (int s = 0; s < 8; ++s) o.r[s] = cpu.r[s];
+    o.r[8] = cpu.eflags;
+    return o;
+}
+
 // ★ P2b-4 ③：桩页判据（★ S4b 复审 R6 更正：唯一的活调用是 S4a 同步调用的 `cs_cont_body2`
 //   —— 死回调泵已在 ⑥a 删除，⛔ 不再是"回调泵的 ③ 分支"）—— 与 `AotHost::run` 的
 //   `stub_off < stub_span` **同一份来源**（`ShimRegistry::stubPage()/stubSlots()`，⛔ 不取 layout_、

@@ -27,6 +27,7 @@
 #include "core/engine_marker.h"
 #include "core/fault_state.h"
 #include "core/memory.h"
+#include "core/seh.h"
 #include "core/shims.h"
 #include "core/x86.h"
 #include "fake_x86.h"
@@ -91,6 +92,52 @@ void armCanonical(L::proto::HostCtx* h, L::X86& cpu, std::uint32_t canonical_esp
     cpu.eflags = 0x99u;
     cpu.running = true;
 }
+
+// ★ D→U 直接调用（`lift_call_guest`）的假 callee（G2）。静态量保证能直接当 `LiftFn` 传。
+struct DuCallProbe {
+    static bool saw_regs;
+    static bool saw_eip;
+    static bool saw_eflags;
+    static std::uint32_t expect_r[8];
+    static std::uint32_t expect_eip;
+    static std::uint32_t expect_eflags;
+    static std::uint32_t ret_value;
+    static std::uint32_t wrote_r[8];
+    static std::uint32_t wrote_eflags;
+    static std::uint32_t wrote_eip;
+    static std::uint32_t got_target;
+    static int calls;
+
+    static std::uint32_t run(void* cpu_ptr, std::uint8_t* mem, std::uint32_t target) {
+        (void)mem;
+        L::X86& c = *static_cast<L::X86*>(cpu_ptr);
+        ++calls;
+        got_target = target;
+        saw_regs = true;
+        for (int i = 0; i < 8; ++i)
+            if (c.r[i] != expect_r[i]) saw_regs = false;
+        saw_eflags = (c.eflags == expect_eflags);
+        // 入口只拷 36 B ⇒ cpu.eip 必须仍是调用前的值（D canonical.eip 是陈旧的，不能拿它覆盖）。
+        saw_eip = (c.eip == expect_eip);
+        for (int i = 0; i < 8; ++i) c.r[i] = wrote_r[i];
+        c.eflags = wrote_eflags;
+        c.eip = wrote_eip;  // 出向 40 B 必须把它带回 canonical
+        return ret_value;
+    }
+};
+
+bool DuCallProbe::saw_regs = false;
+bool DuCallProbe::saw_eip = false;
+bool DuCallProbe::saw_eflags = false;
+std::uint32_t DuCallProbe::expect_r[8] = {};
+std::uint32_t DuCallProbe::expect_eip = 0;
+std::uint32_t DuCallProbe::expect_eflags = 0;
+std::uint32_t DuCallProbe::ret_value = 0;
+std::uint32_t DuCallProbe::wrote_r[8] = {};
+std::uint32_t DuCallProbe::wrote_eflags = 0;
+std::uint32_t DuCallProbe::wrote_eip = 0;
+std::uint32_t DuCallProbe::got_target = 0;
+int DuCallProbe::calls = 0;
 
 bool saveOnStats() {
 #ifdef _WIN32
@@ -306,6 +353,76 @@ int main() {
         LIFT_CHECK(std::memcmp(reinterpret_cast<const std::uint8_t*>(&h->state) + 40, canon_tail,
                                sizeof(canon_tail)) == 0);
         LIFT_CHECK(h->state.s.seg[0] == 0xBEEFu);
+    }
+
+    // ---- G2：D→U 直接调用 helper（`lift_call_guest`）的单测 ------------------------------
+    //   判据：入向只拷 36 B（8 GPR + EFLAGS；⛔ 不碰 cpu.eip）、出向拷 40 B（含 callee 最终 eip）、
+    //   返回 9 槽；`next == ret_ea` ⇒ status 0；其余一切 next（含 kLiftHalt / kSehDispatchEa）
+    //   ⇒ HANDOFF + 原 next（⛔ 不返回 status 3 / ⛔ 不检查 running）。
+    {
+        constexpr std::uint32_t kDuTarget = 0x00401000u;
+        constexpr std::uint32_t kDuRet = kResumeEa;
+        auto runDu = [&](std::uint32_t ret_value, const char* case_name) {
+            g_current_case = case_name;
+            std::memset(&h->state, 0, sizeof(h->state));
+            for (int i = 0; i < 8; ++i) {
+                h->state.r.r[i] = 0xA0000000u + static_cast<std::uint32_t>(i);
+                DuCallProbe::expect_r[i] = h->state.r.r[i];
+                DuCallProbe::wrote_r[i] = 0xC0000000u + static_cast<std::uint32_t>(i);
+                cpu.r[i] = 0xB0000000u + static_cast<std::uint32_t>(i);
+            }
+            h->state.r.eflags = 0x246u;
+            h->state.r.eip = 0xDEAD0001u;  // 陈旧：⛔ 不许被拷进 cpu.eip
+            cpu.eflags = 0x99u;
+            cpu.eip = 0x00E1E1E0u;         // 调用前 eip（⛔ 不入向覆盖）
+            cpu.running = true;
+            DuCallProbe::expect_eflags = 0x246u;
+            DuCallProbe::expect_eip = 0x00E1E1E0u;
+            DuCallProbe::wrote_eflags = 0x287u;
+            DuCallProbe::wrote_eip = 0x00BEEF00u;
+            DuCallProbe::ret_value = ret_value;
+            DuCallProbe::got_target = 0;
+            DuCallProbe::calls = 0;
+            const L::proto::GuestOut out =
+                L::proto::lift_call_guest(h, m.mem.host(0), &DuCallProbe::run, kDuTarget, kDuRet);
+            LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(DuCallProbe::calls), 1u);
+            LIFT_CHECK_EQ_U32(DuCallProbe::got_target, kDuTarget);
+            LIFT_CHECK(DuCallProbe::saw_regs);     // 36 B 入向：8 GPR 全部来自 canonical
+            LIFT_CHECK(DuCallProbe::saw_eflags);   // 36 B 入向：EFLAGS 来自 canonical
+            LIFT_CHECK(DuCallProbe::saw_eip);      // ⛔ 入向不覆盖 eip
+            for (int s = 0; s < 8; ++s) {
+                LIFT_CHECK_EQ_U32(out.r[s], DuCallProbe::wrote_r[s]);
+                LIFT_CHECK_EQ_U32(h->state.r.r[s], DuCallProbe::wrote_r[s]);
+                LIFT_CHECK_EQ_U32(cpu.r[s], DuCallProbe::wrote_r[s]);
+            }
+            LIFT_CHECK_EQ_U32(out.r[8], DuCallProbe::wrote_eflags);  // 返回 9 槽
+            LIFT_CHECK_EQ_U32(h->state.r.eflags, DuCallProbe::wrote_eflags);
+            LIFT_CHECK_EQ_U32(h->state.r.eip, DuCallProbe::wrote_eip);  // 40 B 出向含 eip
+            // 出向 40 B：canonical == cpu 的活镜像（含 eip）。
+            LIFT_CHECK(std::memcmp(&h->state.r, &cpu, sizeof(L::proto::GuestRegs)) == 0);
+            LIFT_CHECK_EQ_U32(static_cast<std::uint32_t>(out.st0), 0u);
+            return out;
+        };
+        {
+            const L::proto::GuestOut out = runDu(kDuRet, "du-call/normal");
+            LIFT_CHECK_EQ_U32(out.status, 0u);
+            LIFT_CHECK_EQ_U32(out.next, kDuRet);
+        }
+        {
+            const L::proto::GuestOut out = runDu(0x00401234u, "du-call/non-ret-handoff");
+            LIFT_CHECK_EQ_U32(out.status, ::kProtoHandoff);
+            LIFT_CHECK_EQ_U32(out.next, 0x00401234u);
+        }
+        {
+            const L::proto::GuestOut out = runDu(::kLiftHalt, "du-call/halt-handoff");
+            LIFT_CHECK_EQ_U32(out.status, ::kProtoHandoff);
+            LIFT_CHECK_EQ_U32(out.next, ::kLiftHalt);
+        }
+        {
+            const L::proto::GuestOut out = runDu(L::kSehDispatchEa, "du-call/seh-handoff");
+            LIFT_CHECK_EQ_U32(out.status, ::kProtoHandoff);
+            LIFT_CHECK_EQ_U32(out.next, L::kSehDispatchEa);
+        }
     }
 
     // ---- fault 冷块：`lift_proto_fault_commit` 精确提交 + 真计数器 ----

@@ -544,6 +544,19 @@ static_assert(offsetof(GuestOut, st0) == 48, "GuestOut.st0 必须 +48");
 static_assert(offsetof(GuestOut, xmm0) == 64, "GuestOut.xmm0 必须 +64");
 static_assert(std::is_trivially_copyable_v<GuestOut>, "GuestOut 必须可平凡拷贝（跨 ABI）");
 
+// ★ D→U 直接调用的**唯一** runtime helper（`emitProtoCallGuest` 发射）：
+//   `@lift_call_guest(ptr %host, ptr %mem, ptr @lift_cc_<owner>, i32 target, i32 ret_ea) -> %GuestOut`
+//   · 入向 canonical → cpu **36 B（r[8] + eflags）**：⛔ 不碰 `cpu.eip`（D 体入口不同步 canonical.eip，
+//     且 OFF 的 in-frame U 调用也不改 eip ⇒ 与 OFF 现场一致）。
+//   · `fn(&cpu, mem, target)` = 静态解析出的 `@lift_cc_<owner>`（U 体 / D 非 root 走 `pd_old`）；
+//     **不查派发表**（`fn` 由生成期已知，`A′`）。
+//   · 出向 cpu → canonical **40 B（含 callee 最终 eip）**；返回 `{status, next, 9 槽}`。
+//   · 闭集合：`next == ret_ea` ⇒ `{0, ret_ea}`；**其余一切 next**（含 `kLiftHalt` / `kSehDispatchEa`）
+//     ⇒ `{kProtoHandoff, next}`（由现有 D wrapper / trampoline 收口；⛔ 不返回 status 3）。
+//   ⛔ 不查 `liftDynLookup`、⛔ 不检查 `cpu.running`、⛔ 不改 U 体 ABI / canonical 布局。
+extern "C" GuestOut lift_call_guest(void* host, void* mem, lift::LiftFn fn, std::uint32_t target,
+                                    std::uint32_t ret_ea);
+
 // 同步调用的唯一实现（ON：生成物 `@lift_call_guest_sync`；OFF/测试：弱符号 stub）。
 //   ⛔ 签名必须与 IR 逐字一致（`ptr, ptr, i32, i32, i32, ptr` → `%GuestOut`）。
 extern "C" GuestOut lift_call_guest_sync(void* host, void* mem, std::uint32_t callee,

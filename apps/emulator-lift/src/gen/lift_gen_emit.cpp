@@ -2599,6 +2599,12 @@ private:
     //   13.3.2 的真调用形状（压返回地址 → `call %ShimOut @shim_…` → status 0 ⇒ 落回 SSA → `br bb_<resume>`）。
     //   ⛔ 只由 `emitProtoCall` 在"槽 ∈ `structure_.shim_shell_slots`"时进入；其余站点一个字节都不变。
     void emitProtoCallShell(const Insn& in, std::uint32_t slot_ea);
+    // ★ D→U 真调用（`A′`）：静态 guest call（S5/B）在**闭包档**走
+    //   `syncBeforeHostCall()` → `call %GuestOut @lift_call_guest(host, mem, ptr @lift_cc_<owner>, target, ret)`。
+    //   status 0 ⇒ 9 槽全部落回 `reg_cache_` + `bb_<ret>`（或非本地 → HANDOFF(ret)）；
+    //   非 0 ⇒ 原样把 helper 的 status/next/9 槽装进 `%g_<root>_out` 上抛。
+    //   ⛔ 不改 U 体 ABI / D→D / shim 薄壳；目标不是 D root（D root 已在 d2d 分支）。
+    void emitProtoCallGuest(const Insn& in, std::uint32_t target);
     void emitProtoStop(const Insn& in);
     // ★ P2b-2：把本帧 9 槽 + eip 提交到 canonical，并返回 HANDOFF（detail = next EA）。
     //   ★ AOT v13 §13.3.5：跨分量 `jmp` / `call` resume 在本分量外 —— **所有** HANDOFF 都是这
@@ -5498,18 +5504,29 @@ void FnEmit::emitProtoCall(const Insn& in) {
                  " is outside the component and is not a dispatchable entry (lift_table.inc)");
             return;
         }
-        // ★ `bb_<resume>` 还在本分量里、且**多前驱**时，`emitProtoPhi` 会按 `preds_` 给每个前驱
-        //   找 IR 源 label（本帧放弃后这条 guest 边**没有**对应的成功臂块）⇒ 把这条 guest 边从
-        //   `preds_` 里拿掉，让 phi / region-SSA 看到真实的
-        //   前驱集（否则一个不存在的 label 会进 phi ⇒ 非法 IR）。
-        //   单前驱时不必动：`emitProtoPhi` 只做 seed、不引用 label（改了只会让这条**死代码**的
-        //   取值来源变、diff 变大）。
-        if (comp_.blocks.count(ret) != 0) {
+        // ★ D→U 真调用（`A′`，**只对闭包档 `dabi_closure_` 启用**）：
+        //   `emitProtoCallGuest` = `syncBeforeHostCall()`（物化 9 槽）→
+        //   `call %GuestOut @lift_call_guest(host, mem, ptr @lift_cc_<owner>, target, ret_ea)` →
+        //   status 0 ⇒ 9 槽落回 `reg_cache_` + 本地续接 `bb_<ret>`（或交回宿主）；
+        //   非 0 ⇒ 原样 HANDOFF 上抛（助手只返 `{0, kProtoHandoff}` 两档）。
+        //   ★ 单根模式（`!dabi_closure_`）保持现状 HANDOFF：没有 U 体 / 闭包形状可直调。
+        //   ★ `preds_` 清理必须按 `local` 条件化：旧路在本地块的多前驱里删本条 guest 边
+        //     （成功臂是 HANDOFF、没有 IR 边）；新路本地成功臂是**真实 `br`** ⇒ 必须保留
+        //     `preds_` 并登记 `edge_src_label_`。非本地（跨分量 / 钩子 / 内建根）仍保留旧清理。
+        const bool local_resume = dabi_closure_ && comp_.blocks.count(ret) != 0 &&
+                                  !mustDispatchAt(ret) &&
+                                  structure_.intrinsic_roots.count(ret) == 0;
+        if (!local_resume && comp_.blocks.count(ret) != 0) {
             const auto pit = preds_.find(ret);
             if (pit != preds_.end() && pit->second.size() > 1) pit->second.erase(cur_block_ea_);
         }
         pushValue(i32c(ret));
-        emitProtoHandoff(target);
+        if (dabi_closure_) {
+            emitProtoCallGuest(in, target);
+        } else {
+            // 单根模式保持 HANDOFF（无闭包 U 体可直调；SSA 重载与旧静态版同一份实现）。
+            emitProtoHandoff(i32c(target));
+        }
         return;
     }
     // ---- ★ AOT v13 / S5 前置 D（父单 S5 `REQ-01M9R2K8N6WDR7M2577GY3MGVA`）：**运行期才知道目标的调用** ----
@@ -5684,6 +5701,82 @@ void FnEmit::emitProtoCallShell(const Insn& in, std::uint32_t slot_ea) {
         const std::string n = tmp();
         add(n + " = insertvalue %g_" + hexEa(comp_.root) + "_out " + out + ", i32 " + reg_cache_[s] +
             ", " + std::to_string(2 + s));
+        out = n;
+    }
+    add("ret %g_" + hexEa(comp_.root) + "_out " + out);
+}
+
+void FnEmit::emitProtoCallGuest(const Insn& in, std::uint32_t target) {
+    // ★ D→U 真调用（`A′`）：**唯一**发射点 = `emitProtoCall` 的 S5/B（静态 guest call，非 D root）。
+    //   前置（由调用点保证）：`dabi_closure_` 且 `target` 已在 `dispatchable` 里、不是 D root
+    //   （D root 走 d2d 分支）。`pushValue(ret)` 已在调用点做过。
+    const std::uint32_t ret = in.ea + in.length;
+    const std::string pair = hexEa(cur_block_ea_) + "_" + hexEa(ret);  // 确定性 label
+    const std::uint32_t owner = ownerOf(target);
+    if (!dabi_closure_) {
+        fail("proto-dabi D→U: emitProtoCallGuest is only valid in closure mode");
+        return;
+    }
+    if (owner == 0) {
+        fail("proto-dabi D→U: target 0x" + hexEa(target) + " has no component owner");
+        return;
+    }
+    if (ir_target_.proto_dabi_eas.count(target) != 0) {
+        fail("proto-dabi D→U: target 0x" + hexEa(target) +
+             " is a specialized D root (must take the D→D path)");
+        return;
+    }
+    // ① 调用前 9 槽 → canonical（已含调用点 `pushValue` 后的 ESP；与 M4 的 host-call 契约同一份）。
+    syncBeforeHostCall();
+    // ② 真调用：`fn` = 生成期解析出的 `@lift_cc_<owner>`（U 体；D 分量非 root 经 wrapper 的
+    //   `pd_old` 落 U 体）。⛔ 不查 `liftDynLookup`；helper 内入向 36 B / 出向 40 B。
+    const std::string r = tmp();
+    add(r + " = call %GuestOut @lift_call_guest(ptr %host, ptr %mem, ptr @" +
+        genFunctionName(owner) + ", i32 " + i32c(target) + ", i32 " + i32c(ret) + ")");
+    const std::string st = tmp();
+    add(st + " = extractvalue %GuestOut " + r + ", " + std::to_string(kShimOutStatus));
+    const std::string ok = tmp();
+    add(ok + " = icmp eq i32 " + st + ", 0");
+    add("br i1 " + ok + ", label %pd_du_ok_" + pair + ", label %pd_du_esc_" + pair);
+    put("pd_du_ok_" + pair + ":\n");
+    // ③ status 0（helper 只在 `next == ret_ea` 时给 0）：**9 个槽一个不漏**从 `%GuestOut` 落回 SSA
+    //   （⛔ 不从 canonical load；`%GuestOut` 字段 2..10 = EAX..EFLAGS）。
+    for (int s = 0; s < kShimOutSlots; ++s) {
+        const std::string v = tmp();
+        add(v + " = extractvalue %GuestOut " + r + ", " + std::to_string(kShimOutSlotBase + s));
+        reg_cache_[s] = v;
+        reg_dirty_[s] = false;
+    }
+    // ④ 本地续接 ⇔ `ret` 在本分量里、不是钩子、不是内建根（与 d2d 的本地判据同源 + intrinsic 根）。
+    //   本地：真实 `br bb_<ret>` ⇒ 登记 `edge_src_label_` 并 `snapshotExit`（phi 的 IR 源 label）；
+    //   ⛔ `preds_` 已由调用点按 `local_resume` 条件化保留/清理（与这里同一套判据）。
+    //   非本地：沿用既有 HANDOFF(ret)（跨分量 / 钩子 / 内建根 ⇒ 宿主从 ret 继续）。
+    const bool local_resume = comp_.blocks.count(ret) != 0 && !mustDispatchAt(ret) &&
+                              structure_.intrinsic_roots.count(ret) == 0;
+    if (local_resume) {
+        snapshotExit(cur_block_ea_);
+        edge_src_label_[cur_block_ea_][ret].insert("pd_du_ok_" + pair);
+        add("br label %bb_" + hexEa(ret));
+    } else {
+        emitProtoHandoff(ret);
+    }
+    // ⑤ 非 0（helper 的闭集合只有 kProtoHandoff）：**原样**传播 status/next + 9 槽（与 d2d 的
+    //   `pd_d2d_esc` 同形）。helper 已把 cpu → canonical 40 B（含 callee 最终 eip）拷回 ⇒
+    //   ⛔ 这里**不**把 next 写进 canonical.eip（会在 halt/SEH 哨兵上把停点写坏）。
+    put("pd_du_esc_" + pair + ":\n");
+    const std::string nx = tmp();
+    add(nx + " = extractvalue %GuestOut " + r + ", " + std::to_string(kShimOutNext));
+    const std::string o0 = tmp();
+    add(o0 + " = insertvalue %g_" + hexEa(comp_.root) + "_out zeroinitializer, i32 " + st + ", 0");
+    const std::string o1 = tmp();
+    add(o1 + " = insertvalue %g_" + hexEa(comp_.root) + "_out " + o0 + ", i32 " + nx + ", 1");
+    std::string out = o1;
+    for (int s = 0; s < kShimOutSlots; ++s) {
+        const std::string v = tmp();
+        add(v + " = extractvalue %GuestOut " + r + ", " + std::to_string(kShimOutSlotBase + s));
+        const std::string n = tmp();
+        add(n + " = insertvalue %g_" + hexEa(comp_.root) + "_out " + out + ", i32 " + v + ", " +
+            std::to_string(2 + s));
         out = n;
     }
     add("ret %g_" + hexEa(comp_.root) + "_out " + out);
@@ -10029,6 +10122,9 @@ void FnEmit::emitProtoCallGuestSync() {
         ty += ", i64, <2 x i64> }\n";
         put(ty);
     }
+    // ★ D→U 直接调用（`A′`）：`%GuestOut` 类型已在上面定义 ⇒ 这里才能 declare（⚠ 顺序不能反）。
+    //   `fn` 是生成期已知的 `@lift_cc_<owner>` 函数指针（`emitProtoCallGuest` 发射）。
+    put("declare %GuestOut @lift_call_guest(ptr, ptr, ptr, i32, i32)\n");
     put("declare void @lift_proto_sync_not_dabi(ptr, i32)\n");
     // ★ S4b / ④：HANDOFF 续接失败的分档响亮停（`cs_lost_budget` / `cs_lost_miss` / `cs_lost_other`）。
     put("declare void @lift_proto_sync_lost(ptr, i32, i32)\n");
