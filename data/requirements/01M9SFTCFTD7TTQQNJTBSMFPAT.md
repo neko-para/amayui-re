@@ -63,6 +63,15 @@ ON `table lookups` 3,401,693.5 = `dispatches` 2,227,211.5（D root entry）+ 残
 现有 `lift_tick_host` 没有深度探针（对 D→D 嵌套是盲的）；**非 root 尾转必须写 `canonical.eip`**（status 0 ⇒ `%ret_ea`，HANDOFF ⇒ next）；
 split 无需开关（选中的 D root 全在 part 0；加同 part 断言）。分步：S1 handoff 来源记账 → S2 D-root 尾转 + 环闸口 → S3 非 root/U 复用 `@lift_call_guest`。
 
+## 尾转 S1–S3 已落（`c9ba7df5` / `fdf31d03` / `74b4b3bb`，2026-12-14）
+
+HANDOFF 来源分类 + 计数 → D-root 跨分量 `jmp`/`jcc`/fallthrough 尾转（1,259 处）+ SCC 环闸口（19 SCC/69 节点/81 站点）→
+非 root/U 尾转（482 处）复用 `@lift_call_guest` + 写 `canonical.eip`。三步 ON 全闭包都绿；
+`table lookups` 3,400,948 → **2,452,255**（OFF 2,243,809.5；达到 ≤OFF×1.10）。动态 `cycle-keep=39,451`（81 站点是热的）。
+守卫 `tools/test/tail-handoff.test.mjs`（环闸口/重装/`canonical.eip` 三处变异实测红）。
+**用户裁决**：同函数内的 jmp/jcc/fallthrough 是 goto，**不该按尾调用模拟** ⇒ 根因是闭包把函数切碎，另立
+`REQ-01M9TDEF4TFXSVFTRVEMNKVMTM`（闭包 root 集合不切碎 guest 函数）。S1–S3 代码保留给真跨函数尾跳。
+
 ## 未决 / 下一步
 
 - **D-ABI 默认开 / gate 去留**：gate 带不带都绿、已不是正确性必需（保留代价 `.ll +2.19%` / `.o +5.57%` / `dylib +1.94%`）；收益待静默重测。
