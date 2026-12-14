@@ -1492,7 +1492,21 @@ GuestSyncResult callGuestSync(X86& cpu, const char* api, std::uint32_t callee,
     //   `guestSyncAvailable()` 已经把 OFF 挡在旧路上了）。
     const GuestOut r =
         lift_call_guest_sync(&h, static_cast<void*>(cpu.mem->host(0)), callee, ret_sentinel, argc, args);
-    cpu.calls->popSyncFrame();
+    // ★ S4b / ③：注销同步帧失败（栈空 / 顶帧不是同步帧）⇒ **响亮停**（⛔ 不是静默 no-op：
+    //   以前这里是 `void popSyncFrame()`，没人知道它没弹 ⇒ 同步帧泄漏、`innermostBoundary` 指死帧）。
+    //   `assert` 在 RelWithDebInfo 里是死码（`-DNDEBUG`）⇒ 只有 bool + err 能被看见。
+    std::string perr;
+    if (!cpu.calls->popSyncFrame(&perr)) {
+        cpu.running = false;
+        cpu.stop_kind = HostStopKind::Trap;
+        static thread_local char pop_why[192];
+        std::snprintf(pop_why, sizeof(pop_why), "%s", perr.c_str());
+        cpu.stop_why = pop_why;
+        protoCount(kCtrSyncCallStop);
+        std::fprintf(stderr, "[sync-call] ⛔ %s\n", pop_why);
+        out.kind = GuestSyncKind::Stop;
+        return out;
+    }
 
     // ③ 9 槽回写 cpu（status 0 时 ESP = 入口值；非 0 时 = body 提交的最终现场）。
     for (int s = 0; s < 8; ++s) cpu.r[s] = r.r[s];

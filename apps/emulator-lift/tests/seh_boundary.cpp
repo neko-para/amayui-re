@@ -279,6 +279,50 @@ void caseStackTopDegenerate() {
     LIFT_CHECK_EQ_U32(expect, kSyncSentinel);
 }
 
+// =====================================================================================
+// ⑥ `popSyncFrame` 失败必须**响亮**：空栈 / 顶帧不是同步帧 ⇒ false + err，⛔ 不 pop
+// =====================================================================================
+void casePopNonSyncIsLoud() {
+    lift_test::g_current_case = "seh-boundary/pop-non-sync-is-loud";
+    Bare f;
+    LIFT_CHECK(f.ok);
+    if (!f.ok) return;
+
+    // ① 顶帧是旧 resume 帧（`start()` 压的）⇒ 同步帧不在它上面 ⇒ 失败，且**不动这个帧**。
+    f.cpu.esp() = f.layout.stack_top - 0x10u;
+    f.mem.wr32(f.cpu.esp(), lift_fixture::kSentinel);
+    std::string err;
+    LIFT_CHECK(f.guest_calls_.start(f.cpu, kCallee, {1u, 2u}, 4u + 2u * 4u, "test-old",
+                                    noopContinuation, &err));
+    LIFT_CHECK(err.empty());
+    const std::uint32_t old_esp = f.layout.stack_top - 0x10u - (4u + 2u * 4u);
+    err.clear();
+    LIFT_CHECK(!f.guest_calls_.popSyncFrame(&err));
+    LIFT_CHECK(!err.empty());
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.guest_calls_.depth()), 1);  // ⛔ 没有 pop
+    std::uint32_t got = 0;
+    LIFT_CHECK_EQ_U32(f.guest_calls_.innermostBoundary(&got), old_esp);       // 边界仍指旧帧
+    LIFT_CHECK_EQ_U32(got, lift::GuestCallStack::kContinuationEa);
+
+    // ② 空栈 ⇒ 同样 false + err（⛔ 不是"弹成功"，也⛔ 不是静默没事）。
+    f.guest_calls_.reset();
+    err.clear();
+    LIFT_CHECK(!f.guest_calls_.popSyncFrame(&err));
+    LIFT_CHECK(!err.empty());
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.guest_calls_.depth()), 0);
+
+    // ③ 正常路径：同步帧在栈顶 ⇒ true + 栈清空（成功分支行为逐字不变）。
+    const std::uint32_t slot = f.layout.stack_top - 0x40u;
+    f.mem.wr32(slot, kSyncSentinel);
+    err.clear();
+    LIFT_CHECK(f.guest_calls_.pushSyncFrame(f.cpu, "test-sync", slot, kSyncSentinel, &err));
+    LIFT_CHECK(err.empty());
+    err.clear();
+    LIFT_CHECK(f.guest_calls_.popSyncFrame(&err));
+    LIFT_CHECK(err.empty());
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.guest_calls_.depth()), 0);
+}
+
 }  // namespace
 
 int main() {
@@ -287,5 +331,6 @@ int main() {
     caseResumeOnSyncIsLoud();
     caseThreeStates();
     caseStackTopDegenerate();
+    casePopNonSyncIsLoud();
     return lift_test::finish("seh-boundary");
 }

@@ -59,7 +59,14 @@ public:
     //   ⛔ 登记**不**改变 resume 语义（同步帧永远不会被 `resume()` 认领）。
     bool pushSyncFrame(X86& cpu, const char* api, std::uint32_t boundary_esp,
                        std::uint32_t slot_value, std::string* err);
-    void popSyncFrame();
+    // ★ S4b / ③：注销同步帧。**返回 bool + 出参 err**，⛔ 不是静默 no-op。
+    //   理由：`RelWithDebInfo` 带 `-DNDEBUG` ⇒ `assert` 是死码，所以失败必须能被调用方**看见**。
+    //   · 帧栈为空（同步帧没有登记 / 已被弹掉）⇒ false + err，不 pop；
+    //   · 最内层帧**不是**同步帧（旧 resume 帧没正常收尾）⇒ false + err（点名 api 与 depth），
+    //     ⛔ 不 pop、⛔ 不从中间抽（抽掉它 = 把一个活帧静默毁掉，边界会指错）；
+    //   · 成功 ⇒ pop_back + 刷新 watch，true。
+    //   ⛔ 正常路径（顶帧是本函数的同步帧）行为逐字不变。
+    bool popSyncFrame(std::string* err = nullptr);
     // 最内层已登记帧的边界槽（0 = 没有帧）；`*slot_value` = 该槽里应有的值（可为 nullptr）。
     std::uint32_t innermostBoundary(std::uint32_t* slot_value) const;
 

@@ -191,10 +191,27 @@ bool GuestCallStack::pushSyncFrame(X86& cpu, const char* api, std::uint32_t boun
     return true;
 }
 
-void GuestCallStack::popSyncFrame() {
-    if (!frames_.empty() && frames_.back().sync) frames_.pop_back();
+bool GuestCallStack::popSyncFrame(std::string* err) {
+    // ★ S4b / ③：失败必须**响亮**（⛔ 不是静默 no-op）。`assert` 在 RelWithDebInfo 里是死码
+    //   （`-DNDEBUG`）⇒ 只有 bool + err 这条形态能在产品档里活下来。
+    if (frames_.empty()) {
+        if (err) *err = "popSyncFrame: 帧栈为空（同步帧没有登记 / 已被弹掉）";
+        return false;
+    }
+    if (!frames_.back().sync) {
+        // 旧 resume 帧没正常收尾（HANDOFF / 停机 / 报错）⇒ 同步帧不可能在被它压住的栈顶上。
+        // ⛔ 不 pop、⛔ 不从中间抽：抽掉它会把一个活帧静默毁掉，之后 `innermostBoundary` 会指错。
+        if (err) {
+            *err = std::string("popSyncFrame: 最内层帧不是同步帧（api=") +
+                   (frames_.back().api != nullptr ? frames_.back().api : "?") +
+                   " depth=" + std::to_string(frames_.size()) + "）";
+        }
+        return false;
+    }
+    frames_.pop_back();
     if (std::getenv("LIFT_WATCH_SAMPLE") != nullptr)
         setWatchEa(frames_.empty() ? 0u : frames_.back().frame_esp);
+    return true;
 }
 
 std::uint32_t GuestCallStack::innermostBoundary(std::uint32_t* slot_value) const {
