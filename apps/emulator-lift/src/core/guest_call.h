@@ -67,6 +67,18 @@ public:
     //   · 成功 ⇒ pop_back + 刷新 watch，true。
     //   ⛔ 正常路径（顶帧是本函数的同步帧）行为逐字不变。
     bool popSyncFrame(std::string* err = nullptr);
+    // ★ S4b / ⑤-1（设计 §13.3.4 的 P0-4）：status 3（SEH-PENDING）**逃出**同步调用时**延后注销**。
+    //   为什么不能当场 pop：SEH 派发发生在 `@lift_call_guest_sync` 返回**之后**（`AotHost` 的块
+    //   边界，C++ 帧已经没了），而 `pumpSeh` 的"展开不许跨宿主 guest 回调帧"判据要在**整个展开
+    //   期间**看见这条边界槽。⇒ 先把顶帧标成 `seh_retained`，等 `seh.busy()` 转 false 再注销。
+    //   · `retainSyncFrameForSeh()`：顶帧必须是同步帧（否则 false + err，⛔ 不静默）；
+    //     `innermostBoundary` 的语义不变（仍返回它）——这就是"延后 pop"要保住的东西。
+    //   · `hasRetainedSehFrame()`：最内层登记帧是不是那个"留给 SEH 的"同步帧。
+    //   · `popRetainedSehFrame()`：SEH 派发收口后注销它。⛔ 不弹参（那条 C++ 帧已经没了）；
+    //     逃出后 guest 若再 `ret` 到哨兵 ⇒ 仍由哨兵 shim 按异常族响亮停（⛔ 不重建帧）。
+    bool retainSyncFrameForSeh(std::string* err = nullptr);
+    bool hasRetainedSehFrame() const;
+    bool popRetainedSehFrame(std::string* err = nullptr);
     // 最内层已登记帧的边界槽（0 = 没有帧）；`*slot_value` = 该槽里应有的值（可为 nullptr）。
     std::uint32_t innermostBoundary(std::uint32_t* slot_value) const;
 
@@ -92,6 +104,9 @@ private:
         std::uint32_t frame_value = kContinuationEa;
         // ★ S4a：true = 这是**同步调用**的登记帧（没有续延 / 不可 resume）。
         bool sync = false;
+        // ★ S4b / ⑤-1：这个同步帧是**status 3（SEH-PENDING）逃出**时留下的 ⇒ 等 SEH 派发收口
+        //   才注销（`retainSyncFrameForSeh` / `popRetainedSehFrame`）。⛔ 非同步帧恒 false。
+        bool seh_retained = false;
         std::uint32_t cleanup_bytes = 0;// 原 shim 完成后要抬的栈字节
         std::uint32_t fn = 0;           // guest 回调
         const char* api = nullptr;      // 诊断（字符串字面量；保持生命周期）

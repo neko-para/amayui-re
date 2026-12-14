@@ -76,6 +76,8 @@
 
 #include "core/op_class.h"  // opIsControl / opIsX87（与解释器同一份判据）
 #include "core/guest_atomic.h"  // C2 原子闸的**唯一判据**（`guestAtomicKindOf` / `guestAtomicGate`）
+#include "core/seh.h"  // ★ S4b / ⑤-1：`kSehDispatchEa`（同步调用续接里判 SEH-PENDING 的**唯一**来源；
+                       //   ⛔ 不在发射器里写 2147414032 那种裸魔数）
 #include "aot/lift_abi.h"  // kLiftHalt（停机哨兵）/ kLiftStopAtomic（原子闸的停机 kind）
 #include "core/x87_layout.h"  // ★ 检查点 2：x87 状态在 %cpu 里的**生成代码契约**（唯一一份常量）
 
@@ -9827,6 +9829,12 @@ void FnEmit::emitProtoSupport() {
 //     · `%GuestOut` 与 `%ShimOut` 同形（status / next / 9 槽 / st0 / xmm0）；st0/xmm0 留 0，
 //       由 C++ 边界（`callGuestSync`）从 `cpu` 现填（S3b：本镜像没有 shim 用浮点通道返回）。
 //     · 参数按 stdcall 压栈：`[esp]` = 哨兵，`[esp+4+4i]` = 第 i 个参数（§3.4）。
+//   ★ S4b / ⑤-1（设计 §13.3.4 的 P0-4）：HANDOFF 续接的目标若就是 **SEH 派发哨兵**
+//     （`core/seh.h` 的 `kSehDispatchEa`）⇒ `cs_cont_body` 的第一步就认出它、**原样上行 status 3**
+//     （`cs_seh_cur`），⛔ 不再喂给 `@lift_proto_step` 走成"miss ⇒ 假失败"。status 3 时帧登记
+//     **不注销**（`proto::callGuestSync` 的 `retainSyncFrameForSeh`），SEH 派发收口后才 pop。
+//   ★ S4b / ④：HANDOFF 续接的三种失败（64 步预算 / 派发表 miss / 其它负数）走
+//     `@lift_proto_sync_lost` 的 `cause` 0/1/2，⛔ 不与入口判据 `@lift_proto_sync_not_dabi` 共用文案。
 //   ★ C++ → IR 的接缝 = **链接期符号**（复审 P0，2026-12-14）：本函数是外部可见的
 //     `define`，C++ 侧直接 `extern "C"` 调用；OFF / 没有生成物的消费方由
 //     `aot/lift_sync_stub.cpp` 的**弱符号**占位（链接期被这里覆盖）。同批再发一个探针
@@ -9841,6 +9849,8 @@ void FnEmit::emitProtoCallGuestSync() {
         put(ty);
     }
     put("declare void @lift_proto_sync_not_dabi(ptr, i32)\n");
+    // ★ S4b / ④：HANDOFF 续接失败的分档响亮停（`cs_lost_budget` / `cs_lost_miss` / `cs_lost_other`）。
+    put("declare void @lift_proto_sync_lost(ptr, i32, i32)\n");
     put("define %GuestOut @lift_call_guest_sync(ptr %host, ptr %mem, i32 %callee, i32 %ret_sentinel, "
         "i32 %argc, ptr %args) {\n");
     put("entry:\n");
@@ -9964,8 +9974,15 @@ void FnEmit::emitProtoCallGuestSync() {
     add(cit + " = phi i32 [ 0, %cs_ho ], [ " + cit1 + ", %cs_cont_next ]");
     const std::string over = tmp();
     add(over + " = icmp uge i32 " + cit + ", 64");
-    add("br i1 " + over + ", label %cs_lost, label %cs_cont_body");
+    add("br i1 " + over + ", label %cs_lost_budget, label %cs_cont_body");
     put("cs_cont_body:\n");
+    // ★ S4b / ⑤-1（设计 §13.3.4 的 P0-4）：交接目标就是 **SEH 派发哨兵** ⇒ 原样上行 status 3
+    //   （调用点立即交给 SEH 泵；⛔ 不再喂给 `@lift_proto_step` ⇒ miss ⇒ `cs_lost` 那条假失败）。
+    //   常数 = `core/seh.h` 的 `kSehDispatchEa`（0x7FFEF010），⛔ 不写字面量。
+    const std::string is_seh_cur = tmp();
+    add(is_seh_cur + " = icmp eq i32 " + cur + ", " + std::to_string(kSehDispatchEa));
+    add("br i1 " + is_seh_cur + ", label %cs_seh_cur, label %cs_cont_body2");
+    put("cs_cont_body2:\n");
     // 交接目标可能是**桩页 EA**（WndProc 的 `jmp DefWindowProc` 这类尾调用）⇒ 与宿主主循环
     //   ⑥ 同一判据：页内 ⇒ `@lift_proto_shim_stub`（③ 的唯一实现）；页外 ⇒ `@lift_proto_step`（⑤）。
     const std::string in_stub = tmp();
@@ -9981,9 +9998,9 @@ void FnEmit::emitProtoCallGuestSync() {
     add("br label %cs_cont_chk");
     put("cs_cont_chk:\n");
     add(nxt + " = phi i32 [ " + nxt_stub + ", %cs_cont_stub ], [ " + nxt_step + ", %cs_cont_step ]");
-    // ②b SEH pending（kSehDispatchEa = 0x7FFEF010 = 2147414032）
+    // ②b SEH pending（`core/seh.h` 的 `kSehDispatchEa` = 0x7FFEF010；⛔ 不写字面量）
     const std::string is_seh = tmp();
-    add(is_seh + " = icmp eq i32 " + nxt + ", 2147414032");
+    add(is_seh + " = icmp eq i32 " + nxt + ", " + std::to_string(kSehDispatchEa));
     add("br i1 " + is_seh + ", label %cs_seh, label %cs_cont_neg");
     put("cs_cont_neg:\n");
     const std::string neg = tmp();
@@ -9992,7 +10009,13 @@ void FnEmit::emitProtoCallGuestSync() {
     put("cs_cont_neg2:\n");
     const std::string is_halt = tmp();
     add(is_halt + " = icmp eq i32 " + nxt + ", -2");  // ::kLiftHalt = 0xFFFFFFFE
-    add("br i1 " + is_halt + ", label %cs_stop, label %cs_lost");
+    add("br i1 " + is_halt + ", label %cs_stop, label %cs_cont_neg3");
+    // ★ S4b / ④：非停机负数再分一档 —— `-3`（`kProtoNotDispatched` = 0xFFFFFFFD）是**派发表 miss**，
+    //   其它负数归"其它"（成因 2）。分档只改文案，不改行为（三条都是 status 1 响亮停）。
+    put("cs_cont_neg3:\n");
+    const std::string is_miss = tmp();
+    add(is_miss + " = icmp eq i32 " + nxt + ", -3");  // ::kProtoNotDispatched
+    add("br i1 " + is_miss + ", label %cs_lost_miss, label %cs_lost_other");
     put("cs_cont_chk2:\n");
     const std::string is_ret = tmp();
     add(is_ret + " = icmp eq i32 " + nxt + ", %ret_sentinel");
@@ -10012,14 +10035,36 @@ void FnEmit::emitProtoCallGuestSync() {
         const std::string o = build_out("3", nxt);
         add("ret %GuestOut " + o);
     }
+    // ★ S4b / ⑤-1：`cs_cont_body` 一进门就认出"交接目标 = SEH 派发哨兵"的那条边。
+    //   ⚠ `next` 只能用 `%cur`：`%cur` 就是 `kSehDispatchEa`；`%nxt` 定义在**没有到达**的
+    //   `cs_cont_chk`（phi），用它 = 非支配使用 ⇒ 非法 IR。
+    put("cs_seh_cur:\n");
+    {
+        const std::string o = build_out("3", cur);
+        add("ret %GuestOut " + o);
+    }
     put("cs_stop:\n");
     {
         const std::string o = build_out("1", "0");
         add("ret %GuestOut " + o);
     }
-    // HANDOFF 续接里 `@lift_proto_step` miss（EA 不在派发表）= 宿主缺口 ⇒ 响亮停并点名。
-    put("cs_lost:\n");
-    add("call void @lift_proto_sync_not_dabi(ptr %host, i32 " + cur + ")");
+    // HANDOFF 续接失败 = 宿主缺口 ⇒ 响亮停并点名 EA。
+    //   ★ S4b / ④：三条成因**分开**（runtime `@lift_proto_sync_lost` 的 `cause` 0/1/2），
+    //   ⛔ 不再与入口判据（`@lift_proto_sync_not_dabi`）共用一句文案。
+    put("cs_lost_budget:\n");
+    add("call void @lift_proto_sync_lost(ptr %host, i32 " + cur + ", i32 0)");
+    {
+        const std::string o = build_out("1", "0");
+        add("ret %GuestOut " + o);
+    }
+    put("cs_lost_miss:\n");
+    add("call void @lift_proto_sync_lost(ptr %host, i32 " + cur + ", i32 1)");
+    {
+        const std::string o = build_out("1", "0");
+        add("ret %GuestOut " + o);
+    }
+    put("cs_lost_other:\n");
+    add("call void @lift_proto_sync_lost(ptr %host, i32 " + cur + ", i32 2)");
     {
         const std::string o = build_out("1", "0");
         add("ret %GuestOut " + o);

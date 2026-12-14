@@ -673,6 +673,20 @@ add_executable(lift-proto-dabi tests/proto_dabi.cpp)
 target_link_libraries(lift-proto-dabi PRIVATE amayui-runtime)
 add_test(NAME proto-dabi COMMAND lift-proto-dabi)
 
+# ---- pure：**同步调用的 status 3 协议 + ④ 的文案分档**（S4b 批 3：⑤-1 + ④）-------------------
+# ★ 判据（红了意味着什么）见 `tests/sync_call.cpp` 的头注：
+#   ① status 3（SEH-PENDING）逃出同步调用时，帧登记与哨兵边界槽**必须还在**（`depth()==1` /
+#      `innermostBoundary` 仍是哨兵槽 / `sehBoundaryOf == Found` / `stop_why == nullptr`）；
+#      红了 ⇒ `pumpSeh` 的"展开不许跨宿主 guest 回调帧"判据看不到边界（设计 §13.3.4 的 P0-4）。
+#   ② 其它 status 的映射 + "当场注销"不变；闭集合外的 status 响亮停。
+#   ③ ④ 的文案分档：入口文案只讲入口（不含 HANDOFF）；续接的三条成因文案各自不同且点名 EA。
+# ★ 测试面 = 本 TU 里的**强符号** `lift_call_guest_sync` / `lift_call_guest_sync_present`（覆盖
+#   `src/aot/lift_sync_stub.cpp` 的弱符号）⇒ 只考 C++ 侧协议；生成物的 `cs_seh_cur` / `cs_lost_*`
+#   分支只有生成物形状读数（IR 级夹具见 `.tmp/v13-s4b/plan.md` 的 Q4）。
+# ★ **顶层无条件**注册 ⇒ pure 档（判据 = 注册位置，AGENTS.md §12.4）。
+add_executable(lift-sync-call tests/sync_call.cpp)
+target_link_libraries(lift-sync-call PRIVATE amayui-runtime)
+add_test(NAME sync-call COMMAND lift-sync-call)
 
 
 # ---- 2026-11-27：`tests/input_plan.cpp` 的 20 个子用例（CTest 注册已整块删）----

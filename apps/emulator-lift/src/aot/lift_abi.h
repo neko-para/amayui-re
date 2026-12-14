@@ -432,8 +432,10 @@ extern "C" proto::GuestRet lift_entry_miss(void* host, std::uint32_t target, std
 //   `lift_proto_d2d` 是 D→D 站点的观察计数（⛔ 不是产品税；closure 原型才调）。
 // ★ P2b-3：`lift_proto_d2d_ok` = callee status 0 返回。
 // ★ P2b-4：P2b-3 的 `lift_proto_call_old`（D↔old 桥）已被 `lift_proto_step` 取代 —— 桥只做
-//   **一次派发**；五分类 IR adapter 已在 S5a 删除（③ 桩页 / ④ 回调 / ⑤ 一步派发分别由
-//   回调泵与 HANDOFF 承接），⛔ 不在 C++ 复制。
+//   **一次派发**；五分类 IR adapter 已在 S5a 删除。★ S4b 复审 R6 更正：今天的承接者是
+//   `emitProtoCallGuestSync`（③ 桩页 = `cs_cont_body2` 的 `in_stub_page` / `shim_stub`，
+//   ⑤ 一步派发 = `cs_cont_step`）；④「回调活动 ⇒ 整帧交回宿主」已随 S5a 退役；
+//   死回调泵已在 ⑥a 整段删除（⛔ 不再是"回调泵承接"）。⛔ 不在 C++ 复制。
 extern "C" void lift_proto_stop(void* host, std::uint32_t ea, std::uint32_t kind);
 extern "C" void lift_proto_d2d(void* host);
 extern "C" void lift_proto_d2d_ok(void* host);
@@ -481,11 +483,17 @@ extern "C" std::uint32_t lift_proto_step(void* host, void* mem, std::uint32_t ta
 //   ★ S3a：9 槽**全部**带回 ⇒ 调用点是类型保证（⛔ 不是"这个槽恰好不写 ECX/EBX/…"的经验契约）。
 extern "C" void lift_proto_shim_shell(void* host, std::uint32_t import_index, std::uint32_t slot_ea,
                                       std::uint32_t sp, void* out);
-// ★ S4a：`@lift_call_guest_sync` 的**响亮停**（设计 §13.3.4）。两处生产者共用：
-//   ① 入口判据 `@lookup_entry(%callee).kind != 0`（callee 不是 D-ABI 入口）；
-//   ② HANDOFF 续接里 `@lift_proto_step` miss（EA 不在派发表）。
+// ★ S4a：`@lift_call_guest_sync` 的**响亮停**（设计 §13.3.4）。生产者只有一处：
+//   入口判据 `@lookup_entry(%callee).kind != 0`（callee 不是 D-ABI 入口，`cs_bad`）。
 //   ⛔ 不静默退回 resume 风格；置停后 IR 返回 status 1（发起方按 Stop 上行）。
+//   ★ S4b / ④（复审 R6 的"两处共用一句"）：HANDOFF 续接失败**不再**共用本消息 —— 那是
+//     `lift_proto_sync_lost`（见下）。⛔ 不要把两件事再压回一句话。
 extern "C" void lift_proto_sync_not_dabi(void* host, std::uint32_t callee);
+// ★ S4b / ④：`@lift_call_guest_sync` 的 **HANDOFF 续接失败**（生产者 = 生成物的 `cs_lost` 三条边）。
+//   `cause`：0 = 64 步预算耗尽；1 = 派发表 miss（`@lift_proto_step` 返回 `kProtoNotDispatched`）；
+//   2 = 其它负数（非停机的负返回）。三条**不同**文案，每条点名 `%08X` EA；置停方式与
+//   `lift_proto_sync_not_dabi` 同（Trap + stop_why + running=false，IR 返回 status 1）。
+extern "C" void lift_proto_sync_lost(void* host, std::uint32_t ea, std::uint32_t cause);
 
 // =====================================================================================
 // ★ AOT v13 / S4a（`REQ-01M9R2K7WSF01NZ7FY34ZSXH1B`；设计 §13.3.4 / §13.7 的 S4）
@@ -552,6 +560,8 @@ enum class GuestSyncKind : std::uint8_t {
     Normal = 1,       // status 0：callee 真的 `ret` 到哨兵；`eax` 有效
     Stop = 2,         // status 1（`cpu.running` 已置 false）
     Seh = 3,          // status 3：`next` = `kSehDispatchEa`（调用点必须立即交给 SEH 泵）
+                      //   ★ S4b / ⑤-1：同步帧**没有被注销**——它被 retain 了，等 SEH 派发收口
+                      //   （`AotHost::pumpSyntheticEas` 里 `seh_.busy()` 转 false）才 pop。
     Redirect = 4,     // status 0x4000_0000：`next` = 下一个 EA（本帧放弃）
     Bail = 5,         // status 0x8000_0000|EA：`next` = 弹出的 `ret` 目标
 };
@@ -570,6 +580,7 @@ std::uint32_t guestSyncSentinel(X86& cpu, const char** why);
 //   `api` = 帧登记里的诊断名（字符串字面量）。`ret_sentinel` 必须来自 `guestSyncSentinel`。
 //   status 0 ⇒ 9 槽（含 ESP = 入口值）已写回 `cpu`，`eax` = 返回值；发起方按 Normal 收口。
 //   非 0 ⇒ **原样上行**（`kind` / `next`），⛔ 不吞。`Unavailable` ⇒ 发起方保持旧路。
+//   ★ S4b / ⑤-1：status 3 ⇒ 9 槽（含 ESP）已回写 `cpu`，**帧登记被 retain**（`GuestCallStack`）；
 GuestSyncResult callGuestSync(X86& cpu, const char* api, std::uint32_t callee,
                               std::uint32_t ret_sentinel, const std::uint32_t* args,
                               std::uint32_t argc);

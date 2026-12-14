@@ -209,7 +209,23 @@ AotHost::Pump AotHost::pumpSyntheticEas(AotRunResult& r) {
     // ---- ③ SEH / C++ EH 派发（**只在块边界推进**；真源 `machine.cpp:1346-1355`）----
     //   ★ P5：原来的「② 定时器返回点」已删 —— 定时器回调在 winmm 服务的第二上下文里跑
     //     （`AotWinmmRunner` 认它自己的返回点），主线程不再识别那个返回点 EA。
-    if (seh_.busy()) return pumpSeh(r);
+    if (seh_.busy()) {
+        const Pump p = pumpSeh(r);
+        // ★ S4b / ⑤-1（设计 §13.3.4 的 P0-4）：status 3 逃出同步调用时，`proto::callGuestSync`
+        //   **没有** pop 帧登记，而是 `retainSyncFrameForSeh()`（展开期间 `pumpSeh` 的边界判据
+        //   还要看到那条哨兵槽）。这里就是"延后 pop"落地的**唯一**位置：
+        //   `seh_.busy()` 在这一轮里转 false（= 最后一级展开完 / 派发收口）⇒ 注销保留帧。
+        //   ⛔ 不弹参、⛔ 不重建帧（那条宿主 C++ 帧已经没了；逃出后 guest 再 `ret` 到哨兵
+        //   仍由哨兵 shim 按异常族响亮停）。⚠ 位置固定在 `pumpSeh` 返回后、本函数返回前。
+        if (!seh_.busy() && calls_.hasRetainedSehFrame()) {
+            std::string pop_err;
+            if (!calls_.popRetainedSehFrame(&pop_err)) {
+                // `hasRetainedSehFrame()` 刚判过 ⇒ 理论不可达；仍响亮（⛔ 不静默吞）。
+                std::fprintf(stderr, "[sync-call] ⛔ %s\n", pop_err.c_str());
+            }
+        }
+        return p;
+    }
 
     return Pump::NotHandled;
 }

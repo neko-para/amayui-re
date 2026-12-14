@@ -214,6 +214,57 @@ bool GuestCallStack::popSyncFrame(std::string* err) {
     return true;
 }
 
+// =====================================================================================
+// ★ S4b / ⑤-1（设计 §13.3.4 的 P0-4）：status 3 逃出同步调用时的**延后注销**
+// =====================================================================================
+//   `proto::callGuestSync` 拿到 status 3 ⇒ 不 pop，先 `retainSyncFrameForSeh()`；SEH 派发收口
+//   （`AotHost::pumpSyntheticEas` 看到 `seh_.busy()` 转 false）之后才 `popRetainedSehFrame()`。
+//   ⛔ 三个函数都不碰 guest 栈 / 不弹参：status 3 时 `%GuestOut` 的 9 槽是 canonical（含 ESP），
+//      那条宿主 C++ 帧已经不在了（设计 §13.3.4）。
+bool GuestCallStack::retainSyncFrameForSeh(std::string* err) {
+    if (frames_.empty()) {
+        if (err) *err = "retainSyncFrameForSeh: 帧栈为空（同步帧没有登记 / 已被弹掉）";
+        return false;
+    }
+    Frame& f = frames_.back();
+    if (!f.sync) {
+        // 与 `popSyncFrame` 同一条判据：顶帧不是同步帧 ⇒ 不能把别人的帧标成 SEH 保留帧。
+        if (err) {
+            *err = std::string("retainSyncFrameForSeh: 最内层帧不是同步帧（api=") +
+                   (f.api != nullptr ? f.api : "?") + " depth=" + std::to_string(frames_.size()) + "）";
+        }
+        return false;
+    }
+    f.seh_retained = true;
+    return true;
+}
+
+bool GuestCallStack::hasRetainedSehFrame() const {
+    return !frames_.empty() && frames_.back().sync && frames_.back().seh_retained;
+}
+
+bool GuestCallStack::popRetainedSehFrame(std::string* err) {
+    if (frames_.empty()) {
+        if (err) *err = "popRetainedSehFrame: 帧栈为空（SEH 保留帧没有登记 / 已被弹掉）";
+        return false;
+    }
+    Frame& f = frames_.back();
+    if (!f.sync || !f.seh_retained) {
+        // ⛔ 不静默：只有"被 retain 过的同步帧"才该被这里注销。
+        if (err) {
+            *err = std::string("popRetainedSehFrame: 最内层帧不是 SEH 保留帧（api=") +
+                   (f.api != nullptr ? f.api : "?") + " sync=" + (f.sync ? "1" : "0") +
+                   " retained=" + (f.seh_retained ? "1" : "0") + " depth=" +
+                   std::to_string(frames_.size()) + "）";
+        }
+        return false;
+    }
+    frames_.pop_back();
+    if (std::getenv("LIFT_WATCH_SAMPLE") != nullptr)
+        setWatchEa(frames_.empty() ? 0u : frames_.back().frame_esp);
+    return true;
+}
+
 std::uint32_t GuestCallStack::innermostBoundary(std::uint32_t* slot_value) const {
     if (frames_.empty()) {
         if (slot_value != nullptr) *slot_value = 0;

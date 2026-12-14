@@ -1155,8 +1155,10 @@ extern "C" std::uint32_t lift_proto_step(void* host, void* mem, std::uint32_t ta
     return protoStepOnce(*static_cast<ProtoHost*>(host), target, mode);
 }
 
-// ★ P2b-4 ③：桩页判据（S5a 后由回调泵的 ③ 分支调用）—— 与 `AotHost::run` 的 `stub_off < stub_span`
-//   **同一份来源**（`ShimRegistry::stubPage()/stubSlots()`，⛔ 不取 layout_、⛔ 不写字面量）。
+// ★ P2b-4 ③：桩页判据（★ S4b 复审 R6 更正：唯一的活调用是 S4a 同步调用的 `cs_cont_body2`
+//   —— 死回调泵已在 ⑥a 删除，⛔ 不再是"回调泵的 ③ 分支"）—— 与 `AotHost::run` 的
+//   `stub_off < stub_span` **同一份来源**（`ShimRegistry::stubPage()/stubSlots()`，⛔ 不取 layout_、
+//   ⛔ 不写字面量）。
 extern "C" std::uint32_t lift_proto_in_stub_page(void* host, std::uint32_t ea) {
     assert(host != nullptr);
     ProtoHost& h = *static_cast<ProtoHost*>(host);
@@ -1377,6 +1379,11 @@ extern "C" void lift_proto_shim_shell(void* host, std::uint32_t import_index,
 //        `pumpSeh` 的"展开不跨宿主帧"判据改用它（⛔ 不再扫 `kContinuationEa`）；
 //     ② 桩页发号的哨兵（`addRuntime("lift","__guest_sync_return",…)`；被派发 = 响亮停）；
 //     ③ 入口判据失败的响亮停（`@lift_proto_sync_not_dabi`）。
+//     ④ HANDOFF 续接失败的响亮停（`@lift_proto_sync_lost`；S4b 按成因分档，⛔ 不与入口共用文案）。
+//   ★ S4b / ⑤-1（设计 §13.3.4 的 P0-4）：status 3 逃出时**不 pop 帧登记**，改
+//     `GuestCallStack::retainSyncFrameForSeh()`；SEH 派发收口后由 `AotHost::pumpSyntheticEas`
+//     调 `popRetainedSehFrame()`。⚠ status 3 时 `%GuestOut` 的 9 槽 = canonical（**含 ESP**），
+//     shim 只改 eip ⇒ ⛔ 这里不弹参（那条 C++ 帧已经没了）。
 //   ⛔ 不在这里写第二套调用语义：压参 / 真调 thunk / 收 9 槽都在生成的 IR 里
 //     （只有 IR 能按 EA 取 `@g_<callee>` thunk —— C++ 拿不到 `@lookup_entry` 的表）。
 // =====================================================================================
@@ -1429,13 +1436,55 @@ extern "C" void lift_proto_sync_not_dabi(void* host, std::uint32_t callee) {
     if (h.cpu == nullptr) return;
     X86& cpu = *h.cpu;
     // 点名 EA（§13.3.4 的"响亮停并点名"）；置停由生成物返回 status 1 收口。
-    //   两处生产者共用本消息：① 入口 `@lookup_entry(%callee).kind != 0`；② HANDOFF 续接里
-    //   `@lift_proto_step` miss（EA 不在派发表）。
+    //   ★ S4b / ④（复审 R6）：本消息**只**讲入口判据。HANDOFF 续接失败是另一件事
+    //   （`lift_proto_sync_lost`）——⛔ 不要再把两件事压进一句（旧文案就是那样说谎的）。
     static thread_local char buf[224];
     std::snprintf(buf, sizeof(buf),
                   "proto-dabi: @lift_call_guest_sync 的 EA %08X 不是可派发的入口"
-                  "（入口判据 `@lookup_entry.kind != 0` / HANDOFF 续接 miss）⇒ 响亮停",
+                  "（入口判据 `@lookup_entry.kind != 0`）⇒ 响亮停",
                   callee);
+    cpu.stop_why = buf;
+    cpu.stop_kind = HostStopKind::Trap;
+    cpu.running = false;
+    std::fprintf(stderr, "[sync-call] ⛔ %s（⛔ 不退回 resume 风格）\n", buf);
+}
+
+// ★ S4b / ④：HANDOFF 续接失败的**分档**响亮停（生成物 `cs_lost` 的三条边）。
+//   `cause`：0 = 64 步预算耗尽（`cs_cont_hdr` 的 `%over`）；1 = 派发表 miss
+//   （`@lift_proto_step` 返回 `kProtoNotDispatched`）；2 = 其它负数（非停机的负返回）。
+//   三条文案**逐条不同**、每条都点名 `%08X` EA；置停方式与 `lift_proto_sync_not_dabi` 同。
+extern "C" void lift_proto_sync_lost(void* host, std::uint32_t ea, std::uint32_t cause) {
+    assert(host != nullptr);
+    HostCtx& h = *static_cast<HostCtx*>(host);
+    if (h.cpu == nullptr) return;
+    X86& cpu = *h.cpu;
+    static thread_local char buf[256];
+    switch (cause) {
+        case 0u:
+            std::snprintf(buf, sizeof(buf),
+                          "proto-dabi: @lift_call_guest_sync 的 HANDOFF 续接在 64 步预算内没有回到哨兵"
+                          "（最后一步 EA %08X）⇒ 响亮停",
+                          ea);
+            break;
+        case 1u:
+            std::snprintf(buf, sizeof(buf),
+                          "proto-dabi: @lift_call_guest_sync 的 HANDOFF 续接 miss：EA %08X 不在派发表里"
+                          "（`@lift_proto_step` 返回 -3）⇒ 响亮停",
+                          ea);
+            break;
+        case 2u:
+            std::snprintf(buf, sizeof(buf),
+                          "proto-dabi: @lift_call_guest_sync 的 HANDOFF 续接返回了非停机负数"
+                          "（EA %08X）⇒ 响亮停",
+                          ea);
+            break;
+        default:
+            std::snprintf(buf, sizeof(buf),
+                          "proto-dabi: @lift_call_guest_sync 的 HANDOFF 续接返回了非停机负数"
+                          "（EA %08X，未知成因 cause=%u）⇒ 响亮停",
+                          ea, cause);
+            break;
+    }
     cpu.stop_why = buf;
     cpu.stop_kind = HostStopKind::Trap;
     cpu.running = false;
@@ -1485,27 +1534,49 @@ GuestSyncResult callGuestSync(X86& cpu, const char* api, std::uint32_t callee,
     //   `guestSyncAvailable()` 已经把 OFF 挡在旧路上了）。
     const GuestOut r =
         lift_call_guest_sync(&h, static_cast<void*>(cpu.mem->host(0)), callee, ret_sentinel, argc, args);
-    // ★ S4b / ③：注销同步帧失败（栈空 / 顶帧不是同步帧）⇒ **响亮停**（⛔ 不是静默 no-op：
-    //   以前这里是 `void popSyncFrame()`，没人知道它没弹 ⇒ 同步帧泄漏、`innermostBoundary` 指死帧）。
-    //   `assert` 在 RelWithDebInfo 里是死码（`-DNDEBUG`）⇒ 只有 bool + err 能被看见。
-    std::string perr;
-    if (!cpu.calls->popSyncFrame(&perr)) {
-        cpu.running = false;
-        cpu.stop_kind = HostStopKind::Trap;
-        static thread_local char pop_why[192];
-        std::snprintf(pop_why, sizeof(pop_why), "%s", perr.c_str());
-        cpu.stop_why = pop_why;
-        protoCount(kCtrSyncCallStop);
-        std::fprintf(stderr, "[sync-call] ⛔ %s\n", pop_why);
-        out.kind = GuestSyncKind::Stop;
-        return out;
+    const std::uint32_t st = r.status;
+    // ★ S4b / ⑤-1（设计 §13.3.4 的 P0-4）：status 3（SEH-PENDING）⇒ **延后注销**。
+    //   为什么不能当场 pop：SEH 派发发生在本次调用返回**之后**（`AotHost` 的块边界），
+    //   而 `pumpSeh` 的"展开不许跨宿主 guest 回调帧"判据要在整个展开期间看见这条边界槽。
+    //   ⇒ 标 `seh_retained`，等 `seh.busy()` 转 false 后由 `AotHost::pumpSyntheticEas` 注销。
+    //   ⚠ status 3 时 `%GuestOut` 的 9 槽 = canonical（含 ESP），shim 只改 eip
+    //     ⇒ ⛔ 不弹参、⛔ 不重建帧（那条宿主 C++ 帧已经没了）。
+    if (st == 3u) {
+        std::string rerr;
+        if (!cpu.calls->retainSyncFrameForSeh(&rerr)) {
+            // 与 ③ 同一个"响亮停"形态（RelWithDebInfo 里 `assert` 是死码 ⇒ 只有置停能被看见）。
+            cpu.running = false;
+            cpu.stop_kind = HostStopKind::Trap;
+            static thread_local char retain_why[224];
+            std::snprintf(retain_why, sizeof(retain_why), "%s", rerr.c_str());
+            cpu.stop_why = retain_why;
+            protoCount(kCtrSyncCallStop);
+            std::fprintf(stderr, "[sync-call] ⛔ %s\n", retain_why);
+            out.kind = GuestSyncKind::Stop;
+            return out;
+        }
+    } else {
+        // ★ S4b / ③：注销同步帧失败（栈空 / 顶帧不是同步帧）⇒ **响亮停**（⛔ 不是静默 no-op：
+        //   以前这里是 `void popSyncFrame()`，没人知道它没弹 ⇒ 同步帧泄漏、`innermostBoundary` 指死帧）。
+        //   `assert` 在 RelWithDebInfo 里是死码（`-DNDEBUG`）⇒ 只有 bool + err 能被看见。
+        std::string perr;
+        if (!cpu.calls->popSyncFrame(&perr)) {
+            cpu.running = false;
+            cpu.stop_kind = HostStopKind::Trap;
+            static thread_local char pop_why[192];
+            std::snprintf(pop_why, sizeof(pop_why), "%s", perr.c_str());
+            cpu.stop_why = pop_why;
+            protoCount(kCtrSyncCallStop);
+            std::fprintf(stderr, "[sync-call] ⛔ %s\n", pop_why);
+            out.kind = GuestSyncKind::Stop;
+            return out;
+        }
     }
 
     // ③ 9 槽回写 cpu（status 0 时 ESP = 入口值；非 0 时 = body 提交的最终现场）。
     for (int s = 0; s < 8; ++s) cpu.r[s] = r.r[s];
     cpu.eflags = r.r[8];
 
-    const std::uint32_t st = r.status;
     if (st == 0u) {
         protoCount(kCtrSyncCallOk);
         out.kind = GuestSyncKind::Normal;
@@ -1521,6 +1592,7 @@ GuestSyncResult callGuestSync(X86& cpu, const char* api, std::uint32_t callee,
     }
     if (st == 3u) {
         // SEH-PENDING：调用点必须立即交给 SEH 泵（§6.1）⇒ next 是派发哨兵，不是 detail。
+        //   ★ S4b / ⑤-1：帧登记已在上面 retain（**没有** pop）⇒ 展开期间的边界判据还看得见它。
         out.kind = GuestSyncKind::Seh;
         out.next = kSehDispatchEa;
         return out;
