@@ -50,6 +50,15 @@ OFF 中位 **2.456 s** vs ON 中位 **2.5285 s**（**+2.95%**；逐对 6/10 ON �
 带/不带都绿 ⇒ **已不是正确性必需**（前提被派发环推翻：不是 9 槽覆盖）。全量回滚实测代价 `.ll +2.19%` / `.o +5.57%` /
 `dylib +1.94%`（早先 +16–20% 估计**未复现**）；只关 `uCallCallee` 两处条件几乎无差。保留理由仅剩"渐进启用的安全不变量"。
 
+## 为什么没有收益（结构读数，2026-12-14 复查）
+
+D-ABI 只把**一部分** trampoline 调用变成了真调用；**D→U 没变**（设计 §13.3.3 的 `@lift_call_guest` **发射器里/IR 里都没有**，
+`emitProtoCall` 的非 d2d 分支是 `emitProtoHandoff(target)`）：
+- 真调用：**D→D** `d2d-calls=141,685`（/ `dispatches=2,185,640`，≈6.5%）+ **已迁移 shim 槽** `shim-shell=3,915`（`shim-bytes=313,200`）。
+- **D→U**（741 个 skip 的根，含热 x87 `__ftol2`/`__CIpow`）仍是 HANDOFF ⇒ 一次调用 **2 次 trampoline 往返**；OFF 里同一调用是 in-frame。
+- 净效应：ON `table lookups` **3.89M vs OFF 2.23M（+75%）** ⇒ trampoline 流量**增加**而不是减少。⇒ "没收益"的准确读法是**这次迁移只做了 D→D + 部分 shim**，
+  不是"trampoline 改真调用没价值"。补完 D→U 真调用后再测才算数。
+
 ## 未决 / 下一步
 
 - **D-ABI 要不要默认开**：读数说"无收益" ⇒ 不支持"默认开"；**gate 去留**也是开问题（data 在 `.tmp/measure/report.md`）。
