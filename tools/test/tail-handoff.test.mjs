@@ -137,7 +137,7 @@ test('S1：每个 HANDOFF 调用点按来源传 kind（hook / dyn / resume-*）�
   // emitEdge 的闭包分支：钩子归 Hook，其余归 Other（S2 会把可转的 D-root 站点从这里拿走）。
   assert.match(
     code,
-    /if\s*\(\s*dabi_closure_\s*&&\s*!localBlockEdge\(ea\)\s*\)\s*\{\s*emitProtoHandoff\(\s*ea,\s*mustDispatchAt\(ea\)\s*\?\s*HandoffKind::Hook\s*:\s*HandoffKind::Other\s*\)/,
+    /if\s*\(\s*dabi_closure_\s*&&\s*!localBlockEdge\(ea\)\s*\)\s*\{[\s\S]{0,400}?emitProtoHandoff\(\s*ea,\s*mustDispatchAt\(ea\)\s*\?\s*HandoffKind::Hook\s*:\s*HandoffKind::Other\s*\)/,
   );
 });
 
@@ -169,4 +169,80 @@ test('S1：生成期静态站点计数是一次性报告（emitModule / emitModu
   assert.match(rep, /if\s*\(\s*!stats\.proto_dabi_mode\s*\)\s*return\s*;/);
   // 只读（std::fprintf 一次），没有周期性计数。
   assert.equal((rep.match(/fprintf/g) || []).length, 1);
+});
+
+test('S2：D-root 尾转 = 直呼 @g_<t>_s(host, mem, %ret_ea, in) + callee out 重装成 caller out 后 ret', () => {
+  const body = braceBody(code, 'void FnEmit::emitProtoTailTransferDroot(');
+  // 9 槽从当前 SSA 构 `%g_<t>_in`。
+  assert.match(body, /for \(int s = 0; s < 9; \+\+s\)[\s\S]*?insertvalue %g_" \+ hexEa\(target\) \+ "_in /);
+  assert.match(body, /loadReg\(s\)/);
+  // 同帧真调用：`%ret_ea` 原样透传（⛔ jmp 不压栈）。
+  assert.match(
+    body,
+    /call %g_" \+ hexEa\(target\) \+ "_out @g_" \+ hexEa\(target\) \+[\s\S]*?"_s\(ptr %host, ptr %mem, i32 %ret_ea, %g_"/,
+  );
+  // callee out 逐字段 extractvalue 后重装成 caller `%g_<root>_out`，最后 ret（尾转语义）。
+  assert.match(body, /extractvalue %g_" \+ hexEa\(target\) \+ "_out " \+ r \+ ", 1"/);
+  assert.match(
+    body,
+    /insertvalue %g_" \+ hexEa\(comp_\.root\) \+ "_out zeroinitializer, i32 " \+ st \+ ", 0"/,
+  );
+  assert.match(
+    body,
+    /insertvalue %g_" \+ hexEa\(comp_\.root\) \+ "_out " \+ o0 \+ ", i32 " \+ dt \+ ", 1"/,
+  );
+  assert.match(
+    body,
+    /for \(int s = 0; s < 9; \+\+s\)[\s\S]*?insertvalue %g_" \+ hexEa\(comp_\.root\) \+ "_out " \+ out/,
+  );
+  assert.match(body, /ret %g_" \+ hexEa\(comp_\.root\) \+ "_out " \+ out\)/);
+  // ⛔ 尾转不是 D→D：不压返回地址 / 不发 HANDOFF / 不造 status / 不续接本地块。
+  assert.doesNotMatch(body, /pushValue/);
+  assert.doesNotMatch(body, /HandoffKind/);
+  assert.doesNotMatch(body, /1073741824/);
+  assert.doesNotMatch(body, /bb_/);
+  // 环闸口内目标必须被拒绝（防御性 fail，不是静默 emit）。
+  assert.match(body, /if \(protoTailIsCycleSite\(target\)\)[\s\S]*?fail\("proto-dabi tail: target/);
+});
+
+test('S2：环闸口——SCC 集合内站点仍 HANDOFF(CycleKeep)；SCC 图 + 站点账后置条件', () => {
+  const tryBody = braceBody(code, 'bool FnEmit::tryProtoTailTransfer(');
+  const iCycle = tryBody.indexOf('if (protoTailIsCycleSite(target))');
+  const iTail = tryBody.indexOf('emitProtoTailTransferDroot(target)');
+  assert.notEqual(iCycle, -1, 'tryProtoTailTransfer 必须先判环闸口');
+  assert.notEqual(iTail, -1, 'tryProtoTailTransfer 必须能发 D-root 真转移');
+  assert.ok(iCycle < iTail, '环判断必须在真转移之前（否则环站点被转走）');
+  assert.match(tryBody, /emitProtoHandoff\(target, HandoffKind::CycleKeep\)/);
+  assert.match(tryBody, /proto_tail_skipped_cycle_sites/);
+  // SCC 算法必须真的算（Tarjan + 自环 + 非平凡分量）。
+  const gate = braceBody(code, 'static std::set<std::uint64_t> computeProtoTailCycleSites(');
+  assert.match(gate, /std::function<void\(int\)> strong/);
+  assert.match(gate, /comp_size\[c\] > 1/);
+  assert.match(gate, /self_loop/);
+  assert.match(gate, /proto_tail_cycle_gate_sites = gate\.size\(\)/);
+  // 后置条件：环上站点全落 skipped_cycle；站点账必须闭合。
+  assert.match(code, /proto_tail_skipped_cycle_sites != stats->proto_tail_cycle_gate_sites/);
+  assert.match(code, /proto_tail_droot_sites \+ stats->proto_tail_skipped_cycle_sites !=/);
+  // 三条静态出口都接上同一份资格判定（jcc 臂用 jcc bucket，emitEdge/Op::Jmp 用 inline bucket）。
+  const edge = braceBody(code, 'void FnEmit::emitEdge(');
+  assert.match(edge, /tryProtoTailTransfer\(ea, false\)/);
+  const jcc = braceBody(code, 'void FnEmit::emitJcc(');
+  assert.match(jcc, /protoTailConvertible\(ea\)/);
+  assert.match(jcc, /tryProtoTailTransfer\(x\.ea, true\)/);
+  const term = braceBody(code, 'void FnEmit::emitTerminator(');
+  assert.match(term, /tryProtoTailTransfer\(target, false\)/);
+  // 生成期读数是一行式（一次性）：候选 / 转化 / 环保留 / SCC。
+  const rep = braceBody(code, 'static void reportProtoDabiTailSites(');
+  assert.match(rep, /proto-dabi-tail:/);
+  for (const field of ['candidates-droot=', 'transferred-droot=', 'skipped-cycle=', 'cycle-sccs=']) {
+    assert.match(rep, new RegExp(field));
+  }
+});
+
+test('S2：split 断言——每个 @g_<EA>_s 引用必须在同一 part 定义', () => {
+  const split = braceBody(code, 'bool emitModuleSplit(');
+  assert.match(split, /part_roots_hex/);
+  assert.match(split, /body\.find\("@g_"\)/);
+  assert.match(split, /@g_%s_s referenced in part %zu but not /);
+  assert.match(split, /defined there; proto-dabi selected roots must stay in one part/);
 });

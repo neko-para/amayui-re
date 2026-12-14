@@ -69,6 +69,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <initializer_list>
 #include <map>
 #include <sstream>
@@ -2067,6 +2068,37 @@ struct GprJoinStats {
 //   `FnEmit` 的构造函数要用它，所以在类之前前置声明。
 static const char* protoDabiNeedsCpuReason(const Insn& in, bool closure);
 
+// =====================================================================================
+// ★ 2026-12-14（D 体静态跨分量 `jmp` / `jcc` / fallthrough → 同帧真转移）
+//   目标资格（生成期判定，唯一一份；调用点与 SCC 环闸口共用）：
+//     none / droot / uref —— 判据顺序必须是这一份（钩子 / shim / dropped / intrinsic / 导入 thunk
+//     先排除；D root 优先于非 root；非 root 必须是派发表入口且有 owner）。
+//   ⛔ 不在这里重新解码 / 不看助记符 / 不按 EA 数值猜。
+// =====================================================================================
+enum class ProtoTailKind { None, DRoot, URef };
+
+static ProtoTailKind protoTailKindOf(std::uint32_t ea, const GenIrTarget& ir_target,
+                                     const GenStructure& structure,
+                                     const std::set<std::uint32_t>& gpr_entries,
+                                     const std::set<std::uint32_t>& dropped,
+                                     const std::map<std::uint32_t, std::uint32_t>& owner) {
+    if (ea == 0) return ProtoTailKind::None;
+    if (structure.hook_eas.count(ea) != 0) return ProtoTailKind::None;  // 钩子必须经过一次派发
+    if (ea >= structure.shim_begin && ea < structure.shim_end) return ProtoTailKind::None;  // 桩页
+    if (dropped.count(ea) != 0) return ProtoTailKind::None;  // 没有块
+    if (structure.intrinsic_roots.count(ea) != 0) return ProtoTailKind::None;  // 内建根保守保留
+    if (structure.import_thunk_eas.count(ea) != 0) return ProtoTailKind::None;  // 导入 thunk 保持 HANDOFF
+    if (ir_target.proto_dabi_eas.count(ea) != 0) return ProtoTailKind::DRoot;  // D root（过滤后的集合）
+    const auto it = owner.find(ea);
+    if (gpr_entries.count(ea) != 0 && it != owner.end() && it->second != 0) return ProtoTailKind::URef;
+    return ProtoTailKind::None;
+}
+
+// 站点键 = (源块 EA << 32) | 目标 EA（`emitEdge` / `emitJcc` 臂 / `Op::Jmp` 的静态出口各一个站点）。
+static std::uint64_t protoTailSiteKey(std::uint32_t block_ea, std::uint32_t target) {
+    return (static_cast<std::uint64_t>(block_ea) << 32) | static_cast<std::uint64_t>(target);
+}
+
 class FnEmit {
 public:
     // ★ `gpr_entries` = **派发入口集**（`components` 的 `entries` 并集，含 D21 跳表 case），
@@ -2619,6 +2651,14 @@ private:
     // 上面两个入口的**唯一实现**（⛔ 不要复制第二份收口形状）：
     //   `target_operand` = 写进 eip / detail 的 IR 操作数（常量文本或 SSA）。
     void emitProtoHandoffImpl(const std::string& target_operand, HandoffKind kind = HandoffKind::Other);
+    // ★ 2026-12-14（S2）：D 体静态跨分量出口的**同帧真转移**（目标是 D root ⇒ 直呼 `@g_<t>_s`）。
+    //   目标资格判定唯一一份 = `protoTailKindOf`；环闸口集合在 `ir_target_.proto_tail_cycle_sites`。
+    ProtoTailKind protoTailTargetKind(std::uint32_t ea) const;
+    bool protoTailIsCycleSite(std::uint32_t target) const;
+    bool protoTailConvertible(std::uint32_t target) const;
+    // 返回 true = 本站点已处理（发真转移 / 环闸口发 CycleKeep HANDOFF）；false = 调用点落回 HANDOFF。
+    bool tryProtoTailTransfer(std::uint32_t target, bool jcc_bucket);
+    void emitProtoTailTransferDroot(std::uint32_t target);
     // ★ P2b-3 / M1：闭包 mode 的 `bb_exit_<EA>` **就地**发（唯一 label），⛔ 不再在函数尾用"最后一个块"
     //   的缓存（review M1：`%t128` 定义在另一个后继、不支配 `bb_exit_4E7860`）。判据与 `labelFor`
     //   的 exit 分支**同一份**（`protoExitTarget`）；`emitProtoHandoff` 用的就是分支点当刻的缓存。
@@ -5057,6 +5097,8 @@ void FnEmit::emitEdge(std::uint32_t ea) {
     // ★ P2b-2：闭包 body 的跨分量转移 = HANDOFF（旧的 `ret i32 <EA>` 语义，宿主派发）。
     //   本帧 9 槽 + eip 已提交；**不**在这里展开另一套调用约定。
     if (dabi_closure_ && !localBlockEdge(ea)) {
+        // ★ S2：D root 目标 ⇒ 同帧真转移（环闸口集合内仍 HANDOFF/CycleKeep）；其余保持 HANDOFF。
+        if (tryProtoTailTransfer(ea, /*jcc_bucket=*/false)) return;
         emitProtoHandoff(ea, mustDispatchAt(ea) ? HandoffKind::Hook : HandoffKind::Other);
         return;
     }
@@ -5270,6 +5312,104 @@ void FnEmit::emitProtoHandoffImpl(const std::string& target_operand, HandoffKind
     // ★ 本函数刚刚用 `stGep` 发过 `%st` GEP（只在本块内支配）。调用方可能在**兄弟块**里
     //   继续发 IR（例：`pd_d2d_esc_*` / `pd_sh_esc_*` 是同一个 `br i1` 的另一臂）⇒ 清掉缓存，让那个块发
     //   自己的 GEP。⛔ 不清就是 `Instruction does not dominate all uses!`（实测 26 根构建红）。
+    for (auto& g : st_gep_) g.clear();
+}
+
+ProtoTailKind FnEmit::protoTailTargetKind(std::uint32_t ea) const {
+    return protoTailKindOf(ea, ir_target_, structure_, gpr_entries_, dropped_, owner_);
+}
+
+bool FnEmit::protoTailIsCycleSite(std::uint32_t target) const {
+    return ir_target_.proto_tail_cycle_sites.count(protoTailSiteKey(cur_block_ea_, target)) != 0;
+}
+
+// 站点是否**真的**发真转移（资格 + 环闸口）。S2 只有 D-root 目标可转；非 root 在 S3 接上。
+bool FnEmit::protoTailConvertible(std::uint32_t target) const {
+    const ProtoTailKind k = protoTailTargetKind(target);
+    if (k == ProtoTailKind::None) return false;
+    if (k == ProtoTailKind::DRoot) return !protoTailIsCycleSite(target);
+    return false;  // ★ S3：非 root / U entry 走 @lift_call_guest（本提交保持 HANDOFF）
+}
+
+bool FnEmit::tryProtoTailTransfer(std::uint32_t target, bool jcc_bucket) {
+    const ProtoTailKind k = protoTailTargetKind(target);
+    if (k == ProtoTailKind::None) return false;
+    if (k == ProtoTailKind::DRoot) {
+        if (protoTailIsCycleSite(target)) {
+            // ★ 环闸口（S2）：静态转移图上在非平凡 SCC / 自环内的 D-root 边**保留 HANDOFF**。
+            //   源分类 = CycleKeep（与普通 HANDOFF 可区分）；站点计数 = `skipped_cycle`。
+            ++stats_->proto_tail_skipped_cycle_sites;
+            ++(jcc_bucket ? stats_->proto_tail_skipped_cycle_jcc
+                          : stats_->proto_tail_skipped_cycle_inline);
+            emitProtoHandoff(target, HandoffKind::CycleKeep);
+            return true;
+        }
+        emitProtoTailTransferDroot(target);
+        ++stats_->proto_tail_droot_sites;
+        ++(jcc_bucket ? stats_->proto_tail_droot_jcc : stats_->proto_tail_droot_inline);
+        return true;
+    }
+    return false;  // ★ S3：URef 本提交仍 HANDOFF
+}
+
+void FnEmit::emitProtoTailTransferDroot(std::uint32_t target) {
+    // ★ S2：目标 = D root ⇒ 同帧真调用（尾转语义：caller 这一帧结束）。
+    //   ⛔ 不是 D→D（不压返回地址、不继续本地块）；⛔ 不是 musttail（per-root 名义类型不可达）。
+    if (!dabi_closure_) {
+        fail("proto-dabi tail: D-root tail transfer is only valid in closure mode");
+        return;
+    }
+    if (ir_target_.proto_dabi_eas.count(target) == 0) {
+        fail("proto-dabi tail: target 0x" + hexEa(target) + " is not a specialized D root");
+        return;
+    }
+    if (ownerOf(target) != target) {
+        fail("proto-dabi tail: D root 0x" + hexEa(target) + " is not its own component owner");
+        return;
+    }
+    if (protoTailIsCycleSite(target)) {
+        fail("proto-dabi tail: target 0x" + hexEa(target) +
+             " is inside a cyclic SCC (must stay HANDOFF)");
+        return;
+    }
+    // 兄弟出口块不能复用 `%st` GEP（与 `emitProtoHandoffImpl` 同一理由）。
+    for (auto& g : st_gep_) g.clear();
+    // ① 当前 SSA 9 槽 → `%g_<target>_in`（D 体不从 canonical load；与 D→D 同一前提）。
+    std::string in = "zeroinitializer";
+    for (int s = 0; s < 9; ++s) {
+        const std::string n = tmp();
+        add(n + " = insertvalue %g_" + hexEa(target) + "_in " + in + ", i32 " + loadReg(s) + ", " +
+            std::to_string(s));
+        in = n;
+    }
+    // ② 同帧真调用：`%ret_ea` 原样透传（jmp 不压栈；⛔ 不重读 [esp]）。
+    const std::string r = tmp();
+    add(r + " = call %g_" + hexEa(target) + "_out @g_" + hexEa(target) +
+        "_s(ptr %host, ptr %mem, i32 %ret_ea, %g_" + hexEa(target) + "_in " + in + ")");
+    // ③ callee 的 out（status / detail / 9 槽）逐字段重装成 caller 的 `%g_<root>_out` 后 `ret`
+    //    （尾转语义：caller 这一帧结束；⛔ 不把 status 0 当回本地块的 D→D 语义）。
+    const std::string st = tmp();
+    add(st + " = extractvalue %g_" + hexEa(target) + "_out " + r + ", 0");
+    const std::string dt = tmp();
+    add(dt + " = extractvalue %g_" + hexEa(target) + "_out " + r + ", 1");
+    std::vector<std::string> payload;
+    for (int s = 0; s < 9; ++s) {
+        const std::string v = tmp();
+        add(v + " = extractvalue %g_" + hexEa(target) + "_out " + r + ", " + std::to_string(2 + s));
+        payload.push_back(v);
+    }
+    const std::string o0 = tmp();
+    add(o0 + " = insertvalue %g_" + hexEa(comp_.root) + "_out zeroinitializer, i32 " + st + ", 0");
+    const std::string o1 = tmp();
+    add(o1 + " = insertvalue %g_" + hexEa(comp_.root) + "_out " + o0 + ", i32 " + dt + ", 1");
+    std::string out = o1;
+    for (int s = 0; s < 9; ++s) {
+        const std::string n = tmp();
+        add(n + " = insertvalue %g_" + hexEa(comp_.root) + "_out " + out + ", i32 " + payload[s] +
+            ", " + std::to_string(2 + s));
+        out = n;
+    }
+    add("ret %g_" + hexEa(comp_.root) + "_out " + out);
     for (auto& g : st_gep_) g.clear();
 }
 
@@ -5983,14 +6123,16 @@ void FnEmit::emitJcc(const Insn& in) {
         struct ClosureExitSite {
             std::uint32_t ea = 0;
             std::string label;
+            bool tail = false;  // ★ S2：可转 ⇒ `bb_tail_`；保留 HANDOFF ⇒ `bb_exit_`
         };
         std::vector<ClosureExitSite> exits;
         auto labelForArm = [&](std::uint32_t ea) -> std::string {
             if (localBlockEdge(ea)) return "%bb_" + hexEa(ea);
             if (protoExitTarget(ea)) {
-                const std::string lab =
-                    "bb_exit_" + hexEa(ea) + "_" + std::to_string(closure_exit_id_++);
-                exits.push_back(ClosureExitSite{ea, lab});
+                const bool tail = protoTailConvertible(ea);
+                const std::string lab = std::string(tail ? "bb_tail_" : "bb_exit_") + hexEa(ea) + "_" +
+                                        std::to_string(closure_exit_id_++);
+                exits.push_back(ClosureExitSite{ea, lab, tail});
                 return "%" + lab;
             }
             fail("proto-dabi v1: non-local closure branch target 0x" + hexEa(ea) + " is not an exit EA");
@@ -6004,6 +6146,14 @@ void FnEmit::emitJcc(const Insn& in) {
         add("br i1 " + cond + ", label " + lt + ", label " + lf);
         for (const ClosureExitSite& x : exits) {
             put(x.label + ":\n");
+            // ★ S2：可转臂走同帧真转移；环闸口内 / 不可转臂保持 HANDOFF（环上站点由
+            //   `tryProtoTailTransfer` 发 CycleKeep，标签仍是 `bb_exit_`）。
+            if (tryProtoTailTransfer(x.ea, /*jcc_bucket=*/true)) continue;
+            if (x.tail) {
+                fail("proto-dabi tail: eligible closure branch target 0x" + hexEa(x.ea) +
+                     " could not tail-transfer");
+                return;
+            }
             emitProtoHandoff(x.ea, mustDispatchAt(x.ea) ? HandoffKind::Hook : HandoffKind::Other);
         }
         return;
@@ -6144,6 +6294,12 @@ void FnEmit::emitTerminator(const Insn& in) {
                 flushRegs();
                 add("ret i32 " + i32c(target));
                 ++stats_->s7_jmp_dispatch;
+                break;
+            }
+            if (dabi_closure_) {
+                // ★ S2：D 体静态跨分量 `jmp` 与 jcc 臂同一形状（jmp 不压栈）。
+                if (tryProtoTailTransfer(target, /*jcc_bucket=*/false)) break;
+                emitProtoHandoff(target, HandoffKind::Other);
                 break;
             }
             const std::uint32_t owner = ownerOf(target);
@@ -11171,6 +11327,153 @@ std::vector<GenEdge> genBlockEdges(const GenBlock& block) {
 
 namespace {
 
+// ★ 2026-12-14（S2）：**静态环闸口** —— 按当前 IR 重算"跨分量 jmp/jcc/fallthrough 的 D-root 目标边"
+//   转移图的 SCC。只把 **D-root 目标**的可转站点纳入图（非 root 目标不在 S2 的转化面里，
+//   S3 的 `@lift_call_guest` 也不在旧分析里产生新环）；节点 = D component root，边 = root → target root。
+//   ⚠ 这里**必须**与发射器用同一份资格判定（`protoTailKindOf`）与同一份本地块判据：否则闸口会
+//   "少挡 / 多挡"而站点账对不上（后置条件会红）。
+//   返回值 = 环上站点键集合；同时写 stats 的候选 / SCC 读数。
+static std::set<std::uint64_t> computeProtoTailCycleSites(
+    const std::vector<GenComponent>& components, const GenIrTarget& proto_target,
+    const GenStructure& structure, const std::set<std::uint32_t>& gpr_entries,
+    const std::set<std::uint32_t>& dropped,
+    const std::map<std::uint32_t, std::uint32_t>& entry_owner, GenEmitStats* stats) {
+    struct Site {
+        std::uint32_t root;
+        std::uint32_t block;
+        std::uint32_t target;
+        bool jcc;
+    };
+    std::map<std::uint32_t, std::set<std::uint32_t>> edges;
+    std::vector<Site> droot_sites;
+    std::vector<Site> uref_sites;
+    for (const GenComponent& comp : components) {
+        if (proto_target.proto_dabi_eas.count(comp.root) == 0) continue;
+        for (const auto& bkv : comp.blocks) {
+            const GenBlock& b = bkv.second;
+            if (b.insns.empty()) continue;
+            const Insn& last = b.insns.back();
+            struct Cand {
+                std::uint32_t ea;
+                bool jcc;
+            };
+            std::vector<Cand> cands;
+            if (!b.terminated) {
+                // fallthrough（`emitEdge(last.ea + last.length)`）
+                cands.push_back(Cand{last.ea + last.length, false});
+            } else if (last.op == Op::Jmp && last.op0().kind == OpKind::Imm) {
+                cands.push_back(Cand{genBranchTarget(last), false});
+            } else if (last.op == Op::Jcc) {
+                const std::uint32_t t = genBranchTarget(last);
+                const std::uint32_t f = last.ea + last.length;
+                cands.push_back(Cand{t, true});
+                if (f != t) cands.push_back(Cand{f, true});  // 退化 jcc 只走一次 emitEdge
+            }
+            for (const Cand& c : cands) {
+                // 三条发射路径都在 tail 之前先判本地块 ⇒ 本地块不是跨分量出口。
+                if (comp.blocks.count(c.ea) != 0) continue;
+                const ProtoTailKind k =
+                    protoTailKindOf(c.ea, proto_target, structure, gpr_entries, dropped, entry_owner);
+                if (k == ProtoTailKind::None) continue;
+                const Site site{comp.root, b.ea, c.ea, c.jcc};
+                if (k == ProtoTailKind::DRoot) {
+                    edges[comp.root].insert(c.ea);
+                    droot_sites.push_back(site);
+                } else {
+                    uref_sites.push_back(site);
+                }
+            }
+        }
+    }
+    for (const Site& site : droot_sites) {
+        ++stats->proto_tail_candidates_droot;
+        ++(site.jcc ? stats->proto_tail_candidates_droot_jcc
+                    : stats->proto_tail_candidates_droot_inline);
+    }
+    for (const Site& site : uref_sites) {
+        ++stats->proto_tail_candidates_uref;
+        ++(site.jcc ? stats->proto_tail_candidates_uref_jcc
+                    : stats->proto_tail_candidates_uref_inline);
+    }
+    // ---- Tarjan SCC（节点 = 边图里出现的 D-root；边数 = 候选 D-root 站点数，去重）----
+    std::set<std::uint32_t> nodeset;
+    for (const Site& site : droot_sites) {
+        nodeset.insert(site.root);
+        nodeset.insert(site.target);
+    }
+    const std::vector<std::uint32_t> nodes(nodeset.begin(), nodeset.end());
+    std::map<std::uint32_t, int> id;
+    for (std::size_t i = 0; i < nodes.size(); ++i) id[nodes[i]] = static_cast<int>(i);
+    std::vector<std::vector<int>> adj(nodes.size());
+    for (const auto& kv : edges) {
+        const int a = id.at(kv.first);
+        for (const std::uint32_t t : kv.second) adj[a].push_back(id.at(t));
+    }
+    std::vector<int> index(nodes.size(), -1);
+    std::vector<int> low(nodes.size(), 0);
+    std::vector<int> comp_id(nodes.size(), -1);
+    std::vector<char> on_stack(nodes.size(), 0);
+    std::vector<int> stack;
+    std::vector<int> comp_size;
+    int counter = 0;
+    int ncomp = 0;
+    std::function<void(int)> strong = [&](int v) {
+        index[v] = low[v] = counter++;
+        stack.push_back(v);
+        on_stack[v] = 1;
+        for (const int w : adj[v]) {
+            if (index[w] < 0) {
+                strong(w);
+                low[v] = std::min(low[v], low[w]);
+            } else if (on_stack[w]) {
+                low[v] = std::min(low[v], index[w]);
+            }
+        }
+        if (low[v] == index[v]) {
+            int sz = 0;
+            while (true) {
+                const int w = stack.back();
+                stack.pop_back();
+                on_stack[w] = 0;
+                comp_id[w] = ncomp;
+                ++sz;
+                if (w == v) break;
+            }
+            comp_size.push_back(sz);
+            ++ncomp;
+        }
+    };
+    for (int v = 0; v < static_cast<int>(nodes.size()); ++v)
+        if (index[v] < 0) strong(v);
+    std::vector<char> self_loop(nodes.size(), 0);
+    for (std::size_t a = 0; a < nodes.size(); ++a)
+        for (const int w : adj[a])
+            if (w == static_cast<int>(a)) self_loop[a] = 1;
+    std::vector<char> cyc_comp(ncomp, 0);
+    for (int c = 0; c < ncomp; ++c)
+        if (comp_size[c] > 1) cyc_comp[c] = 1;
+    for (std::size_t a = 0; a < nodes.size(); ++a)
+        if (self_loop[a]) cyc_comp[comp_id[a]] = 1;
+    std::uint64_t sccs = 0;
+    std::uint64_t cycle_nodes = 0;
+    for (int c = 0; c < ncomp; ++c) {
+        if (!cyc_comp[c]) continue;
+        ++sccs;
+        cycle_nodes += static_cast<std::uint64_t>(comp_size[c]);
+    }
+    stats->proto_tail_cycle_sccs = sccs;
+    stats->proto_tail_cycle_nodes = cycle_nodes;
+    std::set<std::uint64_t> gate;
+    for (const Site& site : droot_sites) {
+        const int a = id.at(site.root);
+        const int b = id.at(site.target);
+        if (comp_id[a] == comp_id[b] && cyc_comp[comp_id[a]] != 0)
+            gate.insert(protoTailSiteKey(site.block, site.target));
+    }
+    stats->proto_tail_cycle_gate_sites = gate.size();
+    return gate;
+}
+
 // ★ 所有 body 发射的**唯一**入口（`emitModule` 与 `emitModuleSplit` 都只经这里）。
 //   ★★ 红线（design.md §3.2-3）：`entry_owner` 与 `block_flags` 都在这里按 **全集** 算一次。
 //   拆分的每一份**复用**这一份结论；按份重算会让跨份静态 `call` 静默退化成 `ret i32`
@@ -11318,6 +11621,12 @@ bool emitBodies(const std::vector<GenComponent>& components,
         eff_proto.proto_dabi_ea = candidates.empty() ? 0u : *candidates.begin();
         eff_proto.proto_dabi_closure = ir_target.proto_dabi_closure;
     }
+    // ★ S2：发射前按当前 IR 重算 D-root 转移图的 SCC ⇒ 环闸口站点集合（写进 `eff_proto` 的拷贝）。
+    if (eff_proto.proto_dabi_closure && !eff_proto.proto_dabi_eas.empty()) {
+        eff_proto.proto_tail_cycle_sites = computeProtoTailCycleSites(
+            components, eff_proto, structure, gpr_entries, dropped_blocks, entry_owner, stats);
+        stats->proto_tail_mode = true;
+    }
     const GenIrTarget& proto_target = eff_proto;
     for (const GenComponent& comp : components) {
         GprLiveStats gpr_comp;
@@ -11432,6 +11741,29 @@ bool emitBodies(const std::vector<GenComponent>& components,
         }
         one += "\n";
         chunks->push_back(std::move(one));
+    }
+    // ★ S2 后置条件（能红；⛔ 不接受"资格判定说可转、但发射分支悄悄落 HANDOFF"）：
+    //   ① 环闸口集合的**每一个**站点都必须真的落进 `skipped_cycle`（漏挡 = 环变成宿主递归）；
+    //   ② `transferred_droot + skipped_cycle == candidates_droot`（站点账必须闭合）。
+    if (proto_target.proto_dabi_closure) {
+        if (stats->proto_tail_skipped_cycle_sites != stats->proto_tail_cycle_gate_sites) {
+            std::fprintf(stderr,
+                         "emulator-lift-gen: hard error: proto tail cycle gate mismatch: "
+                         "skipped_cycle=%llu gate_sites=%llu (site accounting must close)\n",
+                         static_cast<unsigned long long>(stats->proto_tail_skipped_cycle_sites),
+                         static_cast<unsigned long long>(stats->proto_tail_cycle_gate_sites));
+            return false;
+        }
+        if (stats->proto_tail_droot_sites + stats->proto_tail_skipped_cycle_sites !=
+            stats->proto_tail_candidates_droot) {
+            std::fprintf(stderr,
+                         "emulator-lift-gen: hard error: proto tail D-root accounting mismatch: "
+                         "transferred=%llu skipped_cycle=%llu candidates=%llu\n",
+                         static_cast<unsigned long long>(stats->proto_tail_droot_sites),
+                         static_cast<unsigned long long>(stats->proto_tail_skipped_cycle_sites),
+                         static_cast<unsigned long long>(stats->proto_tail_candidates_droot));
+            return false;
+        }
     }
     if (want_join && ir_target.gpr_ssa_join_stats) {
         // ★ Gate 0 读这三行（`--gpr-ssa-join-stats`；影子档，⛔ 不进 `.ll`）。
@@ -12055,6 +12387,38 @@ static void reportProtoDabiHandoffSites(const GenEmitStats& stats) {
                  static_cast<unsigned long long>(total));
 }
 
+// ★ 2026-12-14（S2）：D 体静态跨分量转移的生成期站点读数（一次性；只在真的跑了 D 闭包时出现）。
+//   口径：candidates = 资格判定为可转；transferred = 实际发成真转移；skipped-cycle = 环闸口保留
+//   HANDOFF；cycle-sccs/nodes/gate-sites = 当前 IR 的 D-root 转移图的 SCC 结果。
+static void reportProtoDabiTailSites(const GenEmitStats& stats) {
+    if (!stats.proto_tail_mode) return;
+    std::fprintf(stderr,
+                 "proto-dabi-tail: candidates-droot=%llu (jcc=%llu inline=%llu) "
+                 "transferred-droot=%llu (jcc=%llu inline=%llu) "
+                 "skipped-cycle=%llu (jcc=%llu inline=%llu) "
+                 "candidates-uref=%llu (jcc=%llu inline=%llu) "
+                 "transferred-uref=%llu (jcc=%llu inline=%llu) "
+                 "cycle-sccs=%llu cycle-nodes=%llu cycle-gate-sites=%llu\n",
+                 static_cast<unsigned long long>(stats.proto_tail_candidates_droot),
+                 static_cast<unsigned long long>(stats.proto_tail_candidates_droot_jcc),
+                 static_cast<unsigned long long>(stats.proto_tail_candidates_droot_inline),
+                 static_cast<unsigned long long>(stats.proto_tail_droot_sites),
+                 static_cast<unsigned long long>(stats.proto_tail_droot_jcc),
+                 static_cast<unsigned long long>(stats.proto_tail_droot_inline),
+                 static_cast<unsigned long long>(stats.proto_tail_skipped_cycle_sites),
+                 static_cast<unsigned long long>(stats.proto_tail_skipped_cycle_jcc),
+                 static_cast<unsigned long long>(stats.proto_tail_skipped_cycle_inline),
+                 static_cast<unsigned long long>(stats.proto_tail_candidates_uref),
+                 static_cast<unsigned long long>(stats.proto_tail_candidates_uref_jcc),
+                 static_cast<unsigned long long>(stats.proto_tail_candidates_uref_inline),
+                 static_cast<unsigned long long>(stats.proto_tail_uref_sites),
+                 static_cast<unsigned long long>(stats.proto_tail_uref_jcc),
+                 static_cast<unsigned long long>(stats.proto_tail_uref_inline),
+                 static_cast<unsigned long long>(stats.proto_tail_cycle_sccs),
+                 static_cast<unsigned long long>(stats.proto_tail_cycle_nodes),
+                 static_cast<unsigned long long>(stats.proto_tail_cycle_gate_sites));
+}
+
 bool emitModule(const std::vector<GenComponent>& components,
                 const std::set<std::uint32_t>& entry_set,
                 const std::set<std::uint32_t>& dropped_blocks, const GenClosureStats& closure,
@@ -12076,6 +12440,7 @@ bool emitModule(const std::vector<GenComponent>& components,
     }
     reportProtoDabiCoverage(ir_target, *stats);
     reportProtoDabiHandoffSites(*stats);
+    reportProtoDabiTailSites(*stats);
     std::string text = emitPrologue(closure, stats, ir_target);
     for (const std::string& c : chunks) text += c;
     *out = std::move(text);
@@ -12113,6 +12478,7 @@ bool emitModuleSplit(const std::vector<GenComponent>& components,
     }
     reportProtoDabiCoverage(ir_target, *stats);
     reportProtoDabiHandoffSites(*stats);
+    reportProtoDabiTailSites(*stats);
     // ★ 分桶（确定性纯函数）：分量根 EA 升序、贪心填到 `Σbody/split`。
     //   `components` 本身已按根升序 ⇒ 用下标顺序即可；这里仍显式排序，防上游顺序变动改变产物。
     std::vector<std::size_t> order(components.size());
@@ -12172,6 +12538,30 @@ bool emitModuleSplit(const std::vector<GenComponent>& components,
                 ++end;
             }
             referenced.insert(body.substr(pos + 1, end - pos - 1));  // 去掉 '@'
+        }
+        // ★ 2026-12-14（S2）：**同 part 的 `@g_<EA>_s` 引用**断言。所有选中的 D root 都钉在 part 0
+        //   （上面的桶分配）⇒ 任何 `@g_<hex>_s` 引用都必须在**同一份**里定义（`@g_<hex>_s` 的定义
+        //   只出现在它自己那个分量的 specialized body）。分桶逻辑以后改坏时，`.ll` 里会留一个
+        //   未解析的 `@g_..._s`（链接期才炸）——这里让它生成期就点名 fail。
+        {
+            std::set<std::string> part_roots_hex;
+            for (const std::size_t idx : idxs) part_roots_hex.insert(hexEa(components[idx].root));
+            for (std::size_t pos = body.find("@g_"); pos != std::string::npos;
+                 pos = body.find("@g_", pos + 1)) {
+                std::size_t end = pos + 3;
+                while (end < body.size() &&
+                       std::isxdigit(static_cast<unsigned char>(body[end])) != 0)
+                    ++end;
+                if (end + 1 >= body.size() || body[end] != '_' || body[end + 1] != 's') continue;
+                const std::string hx = body.substr(pos + 3, end - (pos + 3));
+                if (part_roots_hex.count(hx) == 0) {
+                    std::fprintf(stderr,
+                                 "emulator-lift-gen: split: @g_%s_s referenced in part %zu but not "
+                                 "defined there; proto-dabi selected roots must stay in one part\n",
+                                 hx.c_str(), b);
+                    return false;
+                }
+            }
         }
         std::string extra;
         for (const std::string& name : referenced) {

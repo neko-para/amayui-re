@@ -387,6 +387,31 @@ struct GenEmitStats {
     // ★ 2026-12-14（S1）：D 体 HANDOFF 的**生成期站点计数**，按 `HandoffKind` 分桶（一次 run 一次性
     //   汇总，⛔ 不是运行期埋点；默认 OFF 档恒 0 / 一行都不打）。运行期动态量在 `ProtoDabiStats`。
     std::uint64_t proto_dabi_handoff_sites[kHandoffKindCount] = {0, 0, 0, 0, 0, 0, 0};
+    // ★ 2026-12-14（S2）：D 体静态跨分量 `jmp`/`jcc`/fallthrough 的**生成期站点读数**。
+    //   `candidates_*` = 资格判定为可转的 D-root / 非 root 站点（**按当前 IR 重算**；SCC 图边数）；
+    //   `droot_*` / `uref_*` = 实际发成真转移的站点（转化）；`skipped_cycle_*` = 环闸口保留 HANDOFF；
+    //   `cycle_gate_sites` = 环闸口集合大小（后置条件：`skipped_cycle_sites == cycle_gate_sites`）；
+    //   `cycle_sccs` / `cycle_nodes` = 当前 IR 的 D-root 转移图上非平凡 SCC 数 / 环节点数。
+    //   分桶 = `jcc`（`emitJcc` 的非本地臂）与 `inline`（`emitEdge` / `Op::Jmp` 的静态出口）。
+    bool proto_tail_mode = false;
+    std::uint64_t proto_tail_candidates_droot = 0;
+    std::uint64_t proto_tail_candidates_droot_jcc = 0;
+    std::uint64_t proto_tail_candidates_droot_inline = 0;
+    std::uint64_t proto_tail_candidates_uref = 0;
+    std::uint64_t proto_tail_candidates_uref_jcc = 0;
+    std::uint64_t proto_tail_candidates_uref_inline = 0;
+    std::uint64_t proto_tail_droot_sites = 0;
+    std::uint64_t proto_tail_droot_jcc = 0;
+    std::uint64_t proto_tail_droot_inline = 0;
+    std::uint64_t proto_tail_uref_sites = 0;
+    std::uint64_t proto_tail_uref_jcc = 0;
+    std::uint64_t proto_tail_uref_inline = 0;
+    std::uint64_t proto_tail_skipped_cycle_sites = 0;
+    std::uint64_t proto_tail_skipped_cycle_jcc = 0;
+    std::uint64_t proto_tail_skipped_cycle_inline = 0;
+    std::uint64_t proto_tail_cycle_gate_sites = 0;
+    std::uint64_t proto_tail_cycle_sccs = 0;
+    std::uint64_t proto_tail_cycle_nodes = 0;
     // ★ 构建期库内建（v1：`_memcpy`）的站点数。`used_intrinsic_memcpy` 决定发不发
     //   `llvm.memmove` 的 `declare`；每个带内建表的单元根入口 = 1 个站点（一次 `llvm.memmove`）。
     std::uint64_t intrinsic_memcpy_sites = 0;
@@ -614,6 +639,12 @@ struct GenIrTarget {
     //   **退回普通 thunk** 并记进覆盖报告 —— ⛔ 不再是整趟生成失败。
     //   false ⇒ 那些形状仍然 `fail()`（P2a / P2b 的既有语义与读数逐字不变）。
     bool proto_dabi_skip_unsupported = false;
+    // ★ 2026-12-14（D 体静态跨分量转移 / S2）：**静态环闸口**的站点集合。键 =
+    //   `(源块 EA << 32) | 目标 EA`（`emitProtoTailTransfer` 的站点键，见 `lift_gen_emit.cpp`）。
+    //   `emitBodies` 在发射前按"跨分量 jmp/jcc/fallthrough 的 D-root 目标边"算一次 SCC；
+    //   位于非平凡 SCC（或自环）内的边**保留 HANDOFF**（`HandoffKind::CycleKeep`）。
+    //   空集 ⇒ 行为回到 S1（所有 D-root 站点都 HANDOFF）——仍是合法形状。
+    std::set<std::uint64_t> proto_tail_cycle_sites;
     // ★ `--no-gpr-ssa-phi`（**只 CLI、CMake 不传**；缺省 **true**）：`--gpr-ssa-join` 从此表示
     //   **Phase 1 + Phase 2**（join 处发逐槽 `phi i32`、前驱块出口 store 可删）。给
     //   `--no-gpr-ssa-phi` ⇒ 退回 **Phase 1**（只删单前驱 store、join 一律 deny、不发 phi）：
