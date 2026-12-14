@@ -47,18 +47,17 @@ v13（S0–S5）改了调用点的形状 ⇒ 105 根之上的边界必须**重�
 
 ## M3 现场 / M4 归因（2026-12-14，两轮读数）
 
-诊断面 = `111bd0ba`（派发环挂到 guest fault，一次性、产品档生效）。同一配置重跑 ⇒ 同一处崩、现场逐行相同：
-环末 `… → 004E7D2C(src=lifted) → 0045A540(src=lifted) → 崩`（32 格 = lifted 30 + shim 2）；最后 shim `kernel32!HeapAlloc` → `0x4EA564`。
+派发环读数（`111bd0ba` 挂到 guest fault；**`eb8301f1` 加 ebx/esp 快照**）在同一配置下逐行复现崩溃，并**推翻了第一版的 U→D 覆盖假设**：
 
-- `0x45A540` 是分量 `lift_cc_459F40`（**根 0x459F40，x87 skip**）的**返回地址块**（`0x45A53B call operator new[]`），不是根；
-  `0x4E7D2C` = `lift_cc_4E7D0D`（`operator new(uint)`）；`0x4EA519/4EA564` = `lift_cc_4EA519`（`_malloc`，U 体）。
-- 崩溃现场 `ebx=0`（`0x55B` 不是 `[ebx+584h]` ⇒ 与入口 ebx=0 不能同时成立，需读数定死）；
-- **根因候选（静态强）**：U caller（`lift_cc_459F40`）in-frame `call @lift_cc_4E6DB8`（`operator new[]`，**D 体**，
-  `g_4E6DB8_s` 出口是 **HANDOFF**）；D callee 的 `dabiCommitAndReturn` status 0 **只写 eip**，9 槽由 `th_live` 落 ctx、
-  `pd_handoff`/`pd_ok` **无条件 9 槽 ctx→cpu**（`protoLiveOutSlots()` 闭包档恒 9 槽）⇒ **覆盖 U caller 的 in-frame 寄存器**，
-  caller 的 `emitCallReturnCheck`（`invalidateRegs` + `br ∥ ret`）没有恢复路。OFF 无 D 体 ⇒ 不触发（26/50/105 根也没撞到这条链）。
-- 环只覆盖"派发"：U 分量里的 in-frame `call @lift_cc_*` / 尾调用 / `lift_dyn` / `proto_step` 不经 trampoline。
-- ⚠ `eip` 行写"当前块的 EA"在"返回地址被当 EA 派发"时是陈旧的（本现场 `block≠eip` 即反例）。
+- 环 32 格**没有一格 `ebx=0`**（`0x45A540` 派发时 `ebx=00816510`，与 `0x4E7D2C` 同）；D 往返（`0x4E6DB8/0x4E7D0D/0x4EA519`）期间 ebx 不变 ⇒ **不是 9 槽覆盖**。
+- 真正的 fault = **READ** `0x4745DA mov esi,[edx+558h]`，当时 `edx=3`（= D 体 `g_4745A0_s` 的**入口值**）⇒ EA `3+0x558=0x55B`；
+  前一跳是 `0x45A571 call sub_4745A0`（in-frame 进 D 体）。
+- **根因（D 体 rep 快路径的寄存器往返）**：`g_4745A0_s` 在 `rep movsd` 前只把 eax/ecx/ebx/esp/esi/edi 存进 `%st`
+  （`+0/+4/+12/+16/+24/+28`），**不存 `%st+8`(edx) / `%st+20`(ebp) / `%st+32`(eflags)**；`st_done_0` 又把 9 槽**全 load** 回来
+  （`.ll:1579237` 读 `%st+8`）⇒ `mov edx,ecx`（0x4745A3）的 SSA 值被**入口旧值 3** 覆盖。
+  ⇒ 修复面 = rep 快路径的"存/读"集合一致（存全 live/dirty，或只读回存过的槽）；**不是** U→D 契约。
+- 诊断文案：`eip` 行在"返回地址被当 EA 派发"时陈旧（`block≠eip` 即反例）。
 
-**下一步**：把"U caller → D callee in-frame 调用"的寄存器契约写成显式设计（保存/恢复路 + 守卫），
-或先做 `--until 0x45A540` 读数把 `ebx` 定死。详见 `.tmp/ebx-zero/plan.md` / `.tmp/du-bridge/plan.md`。
+**已落的 gate（`9edc7aef`）**：U 分量 in-frame 调 D root ⇒ 改走 `@lift_old_<root>`（闭包档每个 D 分量补 U 体；发射器 `fail()` +
+`tools/test/lift-ud-gate.test.mjs` 守）。⚠ 它**不是**本崩溃的修复 —— 它让 U→D 调用绕开 D 体，**遮住**上面这条 rep 缺陷；
+D 体经 trampoline 派发时仍会踩到。保留它的理由只剩"渐进启用的安全不变量"，而要决定去留需先修 rep 路径。
