@@ -58,6 +58,10 @@ ON `table lookups` 3,401,693.5 = `dispatches` 2,227,211.5（D root entry）+ 残
 **下一批**：D 体静态跨分量 `jmp`/`jcc`/fallthrough → 同帧真转移（D root 直调 `@g_<t>_s`；非 root/U 复用 `@lift_call_guest`）；
 钩子 / 动态目标 / 分量外 call-resume 继续 HANDOFF。风险：宿主栈深度（不能保证 `musttail`）、`%ret_ea`/ESP 语义、split=8 跨 part 可见性。
 目标：10 跑中位 `table lookups` ≤ OFF×1.10（≈2.47M）；残差由新增 `handoff_dyn + handoff_resume + 钩子` 计数解释。
+**设计要点（`.tmp/tail/design.md`）**：`musttail` **不可达**（每 root 名义类型 `%g_<EA>_in/out`，签名不同；统一类型是后续）；
+**环闸口**：跨分量 `jmp`/`jcc`/fallthrough 的 D-root 边图里有 **19 个非平凡 SCC / 69 节点 / 81 站点** ⇒ 这些**保留 HANDOFF**（否则无界宿主递归）；
+现有 `lift_tick_host` 没有深度探针（对 D→D 嵌套是盲的）；**非 root 尾转必须写 `canonical.eip`**（status 0 ⇒ `%ret_ea`，HANDOFF ⇒ next）；
+split 无需开关（选中的 D root 全在 part 0；加同 part 断言）。分步：S1 handoff 来源记账 → S2 D-root 尾转 + 环闸口 → S3 非 root/U 复用 `@lift_call_guest`。
 
 ## 未决 / 下一步
 
