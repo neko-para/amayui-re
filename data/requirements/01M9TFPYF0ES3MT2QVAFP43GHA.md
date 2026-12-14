@@ -48,3 +48,13 @@
 - **未做 / 下一步**：**B**（D 体跳表 devirt / local switch；`jmptab_devirt` 命中且 case 全 local 时发 `switch`，需补 `buildSsaGraph`/`preds_`/`noteGuestEdge`）；
   **C**（WndProc 的 S5 call 站点迁移：至少 `0x4B9373 PostMessageA`；`timeGetTime` 在快速路径排除清单里 —— 需裁决；`DefWindowProcA` 等）。
   只有 B+C 都做了，`0x4B92F0` 才重新成为 D-ABI 入口（`@lookup_entry(0x4B92F0).kind == 0`），S4a 同步路径与 12 处回调迁移才可能解锁。
+
+## 进展（2026-12-14 · B 已落 `bb8de21a`）
+
+- **B**：D 体 `jmptab_devirt` 命中且 case 全 local ⇒ 发函数内 `switch i32 target`（case → `bb_<item>`；default 块 → 动态 HANDOFF）；
+  新增 `FnEmit::protoDevirtCases`、`buildSsaGraph` 补 case 边；未命中仍走 A 的动态 HANDOFF。守卫 `tools/test/dabi-jmp-handoff.test.mjs` 5/5（两条变异实测红）。
+- ON 全闭包：`specialized=797 skipped=535`（与 A 相同）、`oracle=green`；D 体 switch **2 站点 / 2 函数 / 5 case**（`@g_4E4BF0_s`、`@g_4E78E0_s`）；
+  `table lookups` 1,749,827 → 1,750,948（同二进制重跑 1,750,616，**高负载下计数有抖动**，未归因）。
+- **仍未解锁**：`0x4B92F0` 被 `S5: call site 0x4B9373`（`call PostMessageA`）skip；`0x418CC0` 被 `S5/B resume`（`call __CxxThrowException@8`）skip。
+  下一步 **C**：wndproc 的 S5 call 站点迁移（`PostMessageA` / 后续 `DefWindowProcA` / `KillTimer` / `GetForegroundWindow` / `timeGetTime`；
+  `timeGetTime` 在快速路径排除清单里 ⇒ 政策裁决），另 `0x418CC0` 的 S5/B resume。
