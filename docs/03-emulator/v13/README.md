@@ -41,6 +41,8 @@
 | `cb-migration/plan.md` | 宿主→guest 回调旧路生产者（12 处）迁到 `@lift_call_guest_sync` 的逐处审计 |
 | `measure/`、`measure2/` | 全闭包 ON vs OFF 的 A/B 与结构计数（两轮；`measure2` 含 D→U 之后） |
 | `on-harness/` | macOS 上的迭代工具（`iterate.sh` / `roots.sh` / `st-abi.mjs`）与它们的 plan；用法见脚本头注释 |
+| `wndproc/` | **C1 / `0x4B92F0`（WndProc）的 S5 站点**：普查（analysis）、30 个安全 shim 槽入 `shimShellMigrated` 的设计复审、实现与变更复审 |
+| `split8/` | **全闭包 split=8 修复**（空份 `-`、support header/definitions、跨份 declare、LPT 分桶）：设计 / 复审 / 实现 / 变更复审 + 关键日志（`logs/`） |
 
 ## 怎么改
 

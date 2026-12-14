@@ -3119,7 +3119,8 @@ llvm-objdump -d --no-show-raw-insn apps/emulator-lift/out/amayui-core.dll
      x87 / fs-gs / `call` resume 不在本分量为三大类）。
    - **边界 A（split=8 全闭包 ⇒ 生成器崩）**：打印完覆盖后 `host fault 0xC0000005 @ host 0x0`（空指针）。
      **同一份输入用 `--out`（单文件）成功**（exit 0）⇒ 崩溃在**分桶 / manifest 写出**那一段
-     （`lift_gen.cpp` 的 `part_roots[i].front()` 对空桶无保护是首要嫌疑）。⛔ 未修。
+     （`lift_gen.cpp` 的 `part_roots[i].front()` 对空桶无保护是首要嫌疑）。⛔ 未修
+     （**2026-12-15 已修**：见 §13.3.3 与 `docs/03-emulator/v13/split8/`）。
    - **边界 B（D 体里出现老形状的控制转移）**：单文件产物被 clang 拒：
      `value doesn't match function result type '%g_401C50_out'` @ `ret i32 %t3`。
      现场是 `@g_401C50_s` 里
@@ -3307,7 +3308,8 @@ llvm-objdump -d --no-show-raw-insn apps/emulator-lift/out/amayui-core.dll
         但晚一个块，且 detail 点名的是 D 帧而不是停机 EA（`review-inv.md` P-1）。
      ② `@lift_shim_post` 的 `pd_sp_esc_*` 无条件把 `sp_dt` 写进 canonical.eip：halt 分支下 `r.ea`
         会退化成 `0` / `0xFFFFFFFF`（既有问题，`review-inv.md` P-2）。
-     ③ 全闭包（3,376 根）另有独立的 `fault ea 0x54`；`split=8` 全闭包生成器 `0xC0000005` 空指针未修。
+     ③ 全闭包（3,376 根）另有独立的 `fault ea 0x54`；`split=8` 全闭包生成器 `0xC0000005` 空指针未修
+     （**2026-12-15 已修**：见 §13.3.3 与 `docs/03-emulator/v13/split8/`）。
    - **续接修好后边界推到第 50 根**（`.tmp/radical-aot/p35/rollout-r16.md`，同一 HEAD `f8645161`，
      按 `r-g64.txt` 的**前缀顺序**二分）：48 / 49 根绿、**50 根（= 前 49 + `0x00405730`）立刻红**，
      停 `0x00407D19`（frames 0 / arena `0/0/0`）。形态**既不是崩、也不是缺 opcode**：
@@ -3676,9 +3678,19 @@ br label %bb_<resume>
 helper 做三件事：`canonical → cpu` **36 B（⛔ 不拷 eip）** → `fn(&cpu, mem, target)` → `cpu → canonical` **40 B**；
 只返回 `{0, 0x40000000}`：`next == ret_ea` ⇒ 0（正常返回），其余一切 next（含 `kLiftHalt`、`kSehDispatchEa`）⇒ HANDOFF + next。
 ⛔ 不返回 status 3（D wrapper 没有 status-3 臂，会落 `pd_halt` 吞掉 SEH）。
-调用点形状与 13.3.2 一致；**闭包档**的 D→U **直接**调用走它（`--split` 可见性靠"选中的 D 分量都在 part 0"）；
+调用点形状与 13.3.2 一致；**闭包档**的 D→U **直接**调用走它（`--split` 的跨份可见性靠生成物里的 declare：
+split=1 时 support 与 D 体同份；split>1 时 support 定义只在 part0、其它份按引用 declare，见
+`docs/03-emulator/v13/split8/`）；
 单根档 / 间接 / 动态目标仍 HANDOFF。生成物：1,213 处 `call %GuestOut @lift_call_guest(...)`（全闭包）。
 桩页 EA 由适配层直接派发（= 现状 ③ 的语义），**不进**运行时循环。
+
+★ **2026-12-15：全闭包 split=8 已能生成（提交 `ead92f79`，单 `REQ-01M9SCS8AKZ550C33N1R0FNG90` done）**：
+选中 D 分量不再全钉 part0 —— support 拆成"每份最小 header + part0 一次 definitions"，跨份
+`@lift_cc_`/`@lift_old_`/`@g_*_s`/`@g_` thunk/`@shim_p0_*`/`@lift_enter` 改为 declare，
+分桶改为确定性 LPT；空份 manifest 写 `-`（`verify-split` 只在 `functions==0` 接受）。
+读数（1,332 根 / ON / split=8 / C1 后）：`specialized=807 skipped=525`、`max-part=20,341,728 B`
+（< 20 MiB）、8 份 `functions>0`、8 份 define 集合与 split=1 相同（10,798 个名字 / `lift_cc_` 8,331）、
+boot-240 指纹不变。工作稿：`docs/03-emulator/v13/split8/`。
 
 #### 13.3.4 宿主 → guest 的**同步调用**（WndProc / `EnumXxx` / 定时器回调）
 

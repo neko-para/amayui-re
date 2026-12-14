@@ -1,0 +1,529 @@
+proto-dabi: specialized=807 skipped=525 of 1332
+proto-dabi:   skip 0x401100 proto-dabi: fs:/gs: memory operand @ insn 0x40110A @ 0x00401100
+proto-dabi:   skip 0x4016C0 proto-dabi: fs:/gs: memory operand @ insn 0x4016CA @ 0x004016C0
+proto-dabi:   skip 0x403500 proto-dabi: x87 @ insn 0x403543 @ 0x00403500
+proto-dabi:   skip 0x403F40 proto-dabi: fs:/gs: memory operand @ insn 0x403F4A @ 0x00403F40
+proto-dabi:   skip 0x404150 proto-dabi: fs:/gs: memory operand @ insn 0x40415A @ 0x00404150
+proto-dabi:   skip 0x407540 proto-dabi v13 S5: call site 0x40759B matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x0040759B
+proto-dabi:   skip 0x4078E0 proto-dabi v13 S5: call site 0x407926 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00407926
+proto-dabi:   skip 0x407CD0 proto-dabi: fs:/gs: memory operand @ insn 0x407CDA @ 0x00407CD0
+proto-dabi:   skip 0x407D70 proto-dabi: fs:/gs: memory operand @ insn 0x407D7A @ 0x00407D70
+proto-dabi:   skip 0x408A40 proto-dabi v13 S5: call site 0x408AA7 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00408AA7
+proto-dabi:   skip 0x409A40 proto-dabi v13 S5: call site 0x409AA7 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00409AA7
+proto-dabi:   skip 0x40A040 proto-dabi: fs:/gs: memory operand @ insn 0x40A04A @ 0x0040A040
+proto-dabi:   skip 0x40A0D0 proto-dabi: fs:/gs: memory operand @ insn 0x40A0DA @ 0x0040A0D0
+proto-dabi:   skip 0x40A160 proto-dabi: fs:/gs: memory operand @ insn 0x40A16A @ 0x0040A160
+proto-dabi:   skip 0x40A1C0 proto-dabi: fs:/gs: memory operand @ insn 0x40A1CA @ 0x0040A1C0
+proto-dabi:   skip 0x40AEE0 proto-dabi: fs:/gs: memory operand @ insn 0x40AEEA @ 0x0040AEE0
+proto-dabi:   skip 0x40B510 proto-dabi: fs:/gs: memory operand @ insn 0x40B51A @ 0x0040B510
+proto-dabi:   skip 0x40B660 proto-dabi: fs:/gs: memory operand @ insn 0x40B66A @ 0x0040B660
+proto-dabi:   skip 0x40BC60 proto-dabi: fs:/gs: memory operand @ insn 0x40BC6A @ 0x0040BC60
+proto-dabi:   skip 0x40C550 proto-dabi: fs:/gs: memory operand @ insn 0x40C55A @ 0x0040C550
+proto-dabi:   skip 0x40C5C0 proto-dabi: fs:/gs: memory operand @ insn 0x40C5CA @ 0x0040C5C0
+proto-dabi:   skip 0x40C910 proto-dabi: fs:/gs: memory operand @ insn 0x40C91A @ 0x0040C910
+proto-dabi:   skip 0x40C9F0 proto-dabi: fs:/gs: memory operand @ insn 0x40C9FA @ 0x0040C9F0
+proto-dabi:   skip 0x40CB00 proto-dabi: fs:/gs: memory operand @ insn 0x40CB0A @ 0x0040CB00
+proto-dabi:   skip 0x40DBD0 proto-dabi: fs:/gs: memory operand @ insn 0x40DBDA @ 0x0040DBD0
+proto-dabi:   skip 0x40DC30 proto-dabi v1: D-D site in bb_40DC83 touches canonical before the call (stores=12 gep=18) @ 0x0040DC9E
+proto-dabi:   skip 0x40DCD0 proto-dabi: fs:/gs: memory operand @ insn 0x40DCDA @ 0x0040DCD0
+proto-dabi:   skip 0x40DF10 proto-dabi: fs:/gs: memory operand @ insn 0x40DF1A @ 0x0040DF10
+proto-dabi:   skip 0x40E550 proto-dabi: fs:/gs: memory operand @ insn 0x40E55A @ 0x0040E550
+proto-dabi:   skip 0x40E5B0 proto-dabi: fs:/gs: memory operand @ insn 0x40E5BA @ 0x0040E5B0
+proto-dabi:   skip 0x40E740 proto-dabi: fs:/gs: memory operand @ insn 0x40E74A @ 0x0040E740
+proto-dabi:   skip 0x40E810 proto-dabi: fs:/gs: memory operand @ insn 0x40E81A @ 0x0040E810
+proto-dabi:   skip 0x40ED40 proto-dabi: fs:/gs: memory operand @ insn 0x40ED4A @ 0x0040ED40
+proto-dabi:   skip 0x40FCC0 proto-dabi: fs:/gs: memory operand @ insn 0x40FCCA @ 0x0040FCC0
+proto-dabi:   skip 0x412290 proto-dabi: fs:/gs: memory operand @ insn 0x41229A @ 0x00412290
+proto-dabi:   skip 0x414AC0 proto-dabi: fs:/gs: memory operand @ insn 0x414ACA @ 0x00414AC0
+proto-dabi:   skip 0x415460 proto-dabi: fs:/gs: memory operand @ insn 0x41546A @ 0x00415460
+proto-dabi:   skip 0x415640 proto-dabi: fs:/gs: memory operand @ insn 0x41564A @ 0x00415640
+proto-dabi:   skip 0x417800 proto-dabi: fs:/gs: memory operand @ insn 0x41780A @ 0x00417800
+proto-dabi:   skip 0x418CC0 proto-dabi v13 S5/B: guest-call resume 0x418E00 is outside the component and is not a dispatchable entry (lift_table.inc) @ 0x00418DFB
+proto-dabi:   skip 0x41A590 proto-dabi: fs:/gs: memory operand @ insn 0x41A59A @ 0x0041A590
+proto-dabi:   skip 0x41B490 proto-dabi: fs:/gs: memory operand @ insn 0x41B49A @ 0x0041B490
+proto-dabi:   skip 0x41B520 proto-dabi: fs:/gs: memory operand @ insn 0x41B52A @ 0x0041B520
+proto-dabi:   skip 0x41B640 proto-dabi: x87 @ insn 0x41B6A4 @ 0x0041B640
+proto-dabi:   skip 0x41BF50 proto-dabi: x87 @ insn 0x41C089 @ 0x0041BF50
+proto-dabi:   skip 0x41C300 proto-dabi: x87 @ insn 0x41C381 @ 0x0041C300
+proto-dabi:   skip 0x41C350 proto-dabi: x87 @ insn 0x41C350 @ 0x0041C350
+proto-dabi:   skip 0x41C439 proto-dabi: x87 @ insn 0x41C439 @ 0x0041C439
+proto-dabi:   skip 0x41ED80 proto-dabi v1: D-D site in bb_41EDB9 touches canonical before the call (stores=12 gep=18) @ 0x0041EE06
+proto-dabi:   skip 0x4218D0 proto-dabi v13 S5: call site 0x42195C matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x0042195C
+proto-dabi:   skip 0x422E70 proto-dabi: x87 @ insn 0x422EF4 @ 0x00422E70
+proto-dabi:   skip 0x4230F0 proto-dabi: x87 @ insn 0x42311A @ 0x004230F0
+proto-dabi:   skip 0x424970 proto-dabi: x87 @ insn 0x424AE7 @ 0x00424970
+proto-dabi:   skip 0x428520 proto-dabi: fs:/gs: memory operand @ insn 0x42852A @ 0x00428520
+proto-dabi:   skip 0x428E00 proto-dabi: div/idiv #DE stop @ insn 0x428E39 @ 0x00428E00
+proto-dabi:   skip 0x428F10 proto-dabi: div/idiv #DE stop @ insn 0x428F49 @ 0x00428F10
+proto-dabi:   skip 0x429020 proto-dabi: div/idiv #DE stop @ insn 0x4290A5 @ 0x00429020
+proto-dabi:   skip 0x429F60 proto-dabi: fs:/gs: memory operand @ insn 0x429F6A @ 0x00429F60
+proto-dabi:   skip 0x429FE0 proto-dabi: fs:/gs: memory operand @ insn 0x429FEA @ 0x00429FE0
+proto-dabi:   skip 0x42A250 proto-dabi: fs:/gs: memory operand @ insn 0x42A25A @ 0x0042A250
+proto-dabi:   skip 0x42A2C0 proto-dabi: fs:/gs: memory operand @ insn 0x42A2CA @ 0x0042A2C0
+proto-dabi:   skip 0x42A370 proto-dabi: fs:/gs: memory operand @ insn 0x42A37A @ 0x0042A370
+proto-dabi:   skip 0x42A420 proto-dabi: fs:/gs: memory operand @ insn 0x42A42A @ 0x0042A420
+proto-dabi:   skip 0x42AB70 proto-dabi: fs:/gs: memory operand @ insn 0x42AB7A @ 0x0042AB70
+proto-dabi:   skip 0x42ADD0 proto-dabi: fs:/gs: memory operand @ insn 0x42ADDA @ 0x0042ADD0
+proto-dabi:   skip 0x42AEA0 proto-dabi: fs:/gs: memory operand @ insn 0x42AEAA @ 0x0042AEA0
+proto-dabi:   skip 0x42B4B0 proto-dabi: fs:/gs: memory operand @ insn 0x42B4BA @ 0x0042B4B0
+proto-dabi:   skip 0x42B526 proto-dabi: fs:/gs: memory operand @ insn 0x42B55B @ 0x0042B526
+proto-dabi:   skip 0x42B604 proto-dabi: fs:/gs: memory operand @ insn 0x42B647 @ 0x0042B604
+proto-dabi:   skip 0x42B68A proto-dabi: fs:/gs: memory operand @ insn 0x42B6D5 @ 0x0042B68A
+proto-dabi:   skip 0x42BA00 proto-dabi: fs:/gs: memory operand @ insn 0x42BA0A @ 0x0042BA00
+proto-dabi:   skip 0x42BAC0 proto-dabi: x87 @ insn 0x42BAC2 @ 0x0042BAC0
+proto-dabi:   skip 0x42BF60 proto-dabi: fs:/gs: memory operand @ insn 0x42BF6A @ 0x0042BF60
+proto-dabi:   skip 0x430C30 proto-dabi: x87 @ insn 0x430C55 @ 0x00430C30
+proto-dabi:   skip 0x432150 proto-dabi: x87 @ insn 0x43221B @ 0x00432150
+proto-dabi:   skip 0x432600 proto-dabi: fs:/gs: memory operand @ insn 0x43260A @ 0x00432600
+proto-dabi:   skip 0x4328F0 proto-dabi: fs:/gs: memory operand @ insn 0x4328FA @ 0x004328F0
+proto-dabi:   skip 0x432DD0 proto-dabi: fs:/gs: memory operand @ insn 0x432DDA @ 0x00432DD0
+proto-dabi:   skip 0x433310 proto-dabi: fs:/gs: memory operand @ insn 0x43331A @ 0x00433310
+proto-dabi:   skip 0x433660 proto-dabi: fs:/gs: memory operand @ insn 0x43366A @ 0x00433660
+proto-dabi:   skip 0x433FD0 proto-dabi: fs:/gs: memory operand @ insn 0x433FDA @ 0x00433FD0
+proto-dabi:   skip 0x434830 proto-dabi: fs:/gs: memory operand @ insn 0x43483A @ 0x00434830
+proto-dabi:   skip 0x434910 proto-dabi: fs:/gs: memory operand @ insn 0x43491A @ 0x00434910
+proto-dabi:   skip 0x434D00 proto-dabi: div/idiv #DE stop @ insn 0x434D2B @ 0x00434D00
+proto-dabi:   skip 0x434E00 proto-dabi: div/idiv #DE stop @ insn 0x434E2B @ 0x00434E00
+proto-dabi:   skip 0x434FE0 proto-dabi: fs:/gs: memory operand @ insn 0x434FEA @ 0x00434FE0
+proto-dabi:   skip 0x4350F0 proto-dabi v13 S5: call site 0x435195 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00435195
+proto-dabi:   skip 0x438650 proto-dabi: fs:/gs: memory operand @ insn 0x43865A @ 0x00438650
+proto-dabi:   skip 0x4387F0 proto-dabi: fs:/gs: memory operand @ insn 0x4387FA @ 0x004387F0
+proto-dabi:   skip 0x4388C0 proto-dabi: fs:/gs: memory operand @ insn 0x4388CA @ 0x004388C0
+proto-dabi:   skip 0x438CC0 proto-dabi v13 S5: call site 0x438CE7 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00438CE7
+proto-dabi:   skip 0x43A4C0 proto-dabi: fs:/gs: memory operand @ insn 0x43A4CA @ 0x0043A4C0
+proto-dabi:   skip 0x43AA80 proto-dabi: fs:/gs: memory operand @ insn 0x43AA8A @ 0x0043AA80
+proto-dabi:   skip 0x43AC00 proto-dabi: fs:/gs: memory operand @ insn 0x43AC0A @ 0x0043AC00
+proto-dabi:   skip 0x44A7F0 proto-dabi: fs:/gs: memory operand @ insn 0x44A7FA @ 0x0044A7F0
+proto-dabi:   skip 0x452FE0 proto-dabi: fs:/gs: memory operand @ insn 0x452FEA @ 0x00452FE0
+proto-dabi:   skip 0x4530B0 proto-dabi: fs:/gs: memory operand @ insn 0x4530BA @ 0x004530B0
+proto-dabi:   skip 0x454710 proto-dabi v13 S5: call site 0x45471C matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x0045471C
+proto-dabi:   skip 0x454A20 proto-dabi: fs:/gs: memory operand @ insn 0x454A2A @ 0x00454A20
+proto-dabi:   skip 0x454D30 proto-dabi: div/idiv #DE stop @ insn 0x454EB2 @ 0x00454D30
+proto-dabi:   skip 0x455170 proto-dabi: div/idiv #DE stop @ insn 0x4551AB @ 0x00455170
+proto-dabi:   skip 0x455420 proto-dabi v13 S5: call site 0x4554AB matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004554AB
+proto-dabi:   skip 0x455560 proto-dabi v13 S5: call site 0x455594 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00455594
+proto-dabi:   skip 0x455620 proto-dabi v13 S5: call site 0x455674 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00455674
+proto-dabi:   skip 0x455750 proto-dabi: fs:/gs: memory operand @ insn 0x45575A @ 0x00455750
+proto-dabi:   skip 0x4559C0 proto-dabi v13 S5: call site 0x455B8D matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00455B8D
+proto-dabi:   skip 0x455C60 proto-dabi v13 S5: call site 0x455CA6 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00455CA6
+proto-dabi:   skip 0x455D20 proto-dabi: fs:/gs: memory operand @ insn 0x455D2A @ 0x00455D20
+proto-dabi:   skip 0x456C90 proto-dabi v13 S5: call site 0x456CDF matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00456CDF
+proto-dabi:   skip 0x456DF0 proto-dabi v13 S5: call site 0x456E3B matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00456E3B
+proto-dabi:   skip 0x456F40 proto-dabi v13 S5: call site 0x456F8B matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00456F8B
+proto-dabi:   skip 0x457080 proto-dabi: fs:/gs: memory operand @ insn 0x45708A @ 0x00457080
+proto-dabi:   skip 0x457C10 proto-dabi: fs:/gs: memory operand @ insn 0x457C1A @ 0x00457C10
+proto-dabi:   skip 0x458070 proto-dabi: fs:/gs: memory operand @ insn 0x45807A @ 0x00458070
+proto-dabi:   skip 0x4580F0 proto-dabi: fs:/gs: memory operand @ insn 0x4580FA @ 0x004580F0
+proto-dabi:   skip 0x4581F0 proto-dabi: x87 @ insn 0x45844B @ 0x004581F0
+proto-dabi:   skip 0x458AD0 proto-dabi: x87 @ insn 0x458D44 @ 0x00458AD0
+proto-dabi:   skip 0x4594A0 proto-dabi: fs:/gs: memory operand @ insn 0x4594AA @ 0x004594A0
+proto-dabi:   skip 0x459620 proto-dabi: fs:/gs: memory operand @ insn 0x45962A @ 0x00459620
+proto-dabi:   skip 0x459A20 proto-dabi v13 S5: call site 0x459AB9 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00459AB9
+proto-dabi:   skip 0x459C50 proto-dabi v13 S5: call site 0x459CFF matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00459CFF
+proto-dabi:   skip 0x459F40 proto-dabi: x87 @ insn 0x45A149 @ 0x00459F40
+proto-dabi:   skip 0x45A6E0 proto-dabi: x87 @ insn 0x45A7F8 @ 0x0045A6E0
+proto-dabi:   skip 0x45C520 proto-dabi: fs:/gs: memory operand @ insn 0x45C52A @ 0x0045C520
+proto-dabi:   skip 0x45CB20 proto-dabi: fs:/gs: memory operand @ insn 0x45CB2A @ 0x0045CB20
+proto-dabi:   skip 0x45CCE0 proto-dabi: fs:/gs: memory operand @ insn 0x45CCEA @ 0x0045CCE0
+proto-dabi:   skip 0x45D320 proto-dabi: fs:/gs: memory operand @ insn 0x45D32A @ 0x0045D320
+proto-dabi:   skip 0x45D5B0 proto-dabi: fs:/gs: memory operand @ insn 0x45D5BA @ 0x0045D5B0
+proto-dabi:   skip 0x45D660 proto-dabi: x87 @ insn 0x45D6C7 @ 0x0045D660
+proto-dabi:   skip 0x45DB90 proto-dabi: fs:/gs: memory operand @ insn 0x45DB9A @ 0x0045DB90
+proto-dabi:   skip 0x45EAC0 proto-dabi: fs:/gs: memory operand @ insn 0x45EACA @ 0x0045EAC0
+proto-dabi:   skip 0x45F6C0 proto-dabi: fs:/gs: memory operand @ insn 0x45F6CA @ 0x0045F6C0
+proto-dabi:   skip 0x464FD0 proto-dabi: fs:/gs: memory operand @ insn 0x464FDA @ 0x00464FD0
+proto-dabi:   skip 0x465390 proto-dabi: fs:/gs: memory operand @ insn 0x46539A @ 0x00465390
+proto-dabi:   skip 0x465840 proto-dabi: x87 @ insn 0x465846 @ 0x00465840
+proto-dabi:   skip 0x469260 proto-dabi: fs:/gs: memory operand @ insn 0x46926A @ 0x00469260
+proto-dabi:   skip 0x475D20 proto-dabi: x87 @ insn 0x475D8C @ 0x00475D20
+proto-dabi:   skip 0x475E80 proto-dabi: fs:/gs: memory operand @ insn 0x475E8A @ 0x00475E80
+proto-dabi:   skip 0x475F10 proto-dabi: fs:/gs: memory operand @ insn 0x475F1A @ 0x00475F10
+proto-dabi:   skip 0x476040 proto-dabi: fs:/gs: memory operand @ insn 0x47604A @ 0x00476040
+proto-dabi:   skip 0x476E40 proto-dabi v13 S5: call site 0x476E8B matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00476E8B
+proto-dabi:   skip 0x4770A0 proto-dabi v13 S5: call site 0x4770C6 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004770C6
+proto-dabi:   skip 0x477150 proto-dabi v13 S5: call site 0x47716D matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x0047716D
+proto-dabi:   skip 0x4771D0 proto-dabi v13 S5: call site 0x4771E4 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004771E4
+proto-dabi:   skip 0x477220 proto-dabi v13 S5: call site 0x477241 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00477241
+proto-dabi:   skip 0x4772E0 proto-dabi v13 S5: call site 0x47733D matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x0047733D
+proto-dabi:   skip 0x4774F0 proto-dabi v13 S5: call site 0x47754D matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x0047754D
+proto-dabi:   skip 0x477980 proto-dabi v13 S5: call site 0x477A21 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00477A21
+proto-dabi:   skip 0x477DD0 proto-dabi: fs:/gs: memory operand @ insn 0x477DDA @ 0x00477DD0
+proto-dabi:   skip 0x478270 proto-dabi: fs:/gs: memory operand @ insn 0x47827A @ 0x00478270
+proto-dabi:   skip 0x478490 proto-dabi: x87 @ insn 0x478496 @ 0x00478490
+proto-dabi:   skip 0x4784B0 proto-dabi: x87 @ insn 0x4784B6 @ 0x004784B0
+proto-dabi:   skip 0x47B460 proto-dabi v13 S5: call site 0x47B465 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x0047B465
+proto-dabi:   skip 0x47E3F0 proto-dabi: fs:/gs: memory operand @ insn 0x47E3FA @ 0x0047E3F0
+proto-dabi:   skip 0x4801D0 proto-dabi v13 S5: call site 0x480200 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00480200
+proto-dabi:   skip 0x481920 proto-dabi: fs:/gs: memory operand @ insn 0x48192A @ 0x00481920
+proto-dabi:   skip 0x4827D0 proto-dabi v13 S5: call site 0x482810 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00482810
+proto-dabi:   skip 0x484140 proto-dabi: fs:/gs: memory operand @ insn 0x48414A @ 0x00484140
+proto-dabi:   skip 0x485D40 proto-dabi: fs:/gs: memory operand @ insn 0x485D4A @ 0x00485D40
+proto-dabi:   skip 0x489970 proto-dabi: fs:/gs: memory operand @ insn 0x48997A @ 0x00489970
+proto-dabi:   skip 0x48A3C0 proto-dabi: fs:/gs: memory operand @ insn 0x48A3CA @ 0x0048A3C0
+proto-dabi:   skip 0x48A470 proto-dabi: fs:/gs: memory operand @ insn 0x48A47A @ 0x0048A470
+proto-dabi:   skip 0x48A520 proto-dabi: fs:/gs: memory operand @ insn 0x48A52A @ 0x0048A520
+proto-dabi:   skip 0x48A6B0 proto-dabi: fs:/gs: memory operand @ insn 0x48A6BA @ 0x0048A6B0
+proto-dabi:   skip 0x48A830 proto-dabi: fs:/gs: memory operand @ insn 0x48A83A @ 0x0048A830
+proto-dabi:   skip 0x48AB20 proto-dabi: fs:/gs: memory operand @ insn 0x48AB2A @ 0x0048AB20
+proto-dabi:   skip 0x48C790 proto-dabi: fs:/gs: memory operand @ insn 0x48C79A @ 0x0048C790
+proto-dabi:   skip 0x48CF70 proto-dabi: div/idiv #DE stop @ insn 0x48D2D5 @ 0x0048CF70
+proto-dabi:   skip 0x48D460 proto-dabi: fs:/gs: memory operand @ insn 0x48D46A @ 0x0048D460
+proto-dabi:   skip 0x48D610 proto-dabi: x87 @ insn 0x48D738 @ 0x0048D610
+proto-dabi:   skip 0x48D970 proto-dabi: fs:/gs: memory operand @ insn 0x48D97A @ 0x0048D970
+proto-dabi:   skip 0x48DB80 proto-dabi: fs:/gs: memory operand @ insn 0x48DB8A @ 0x0048DB80
+proto-dabi:   skip 0x48E640 proto-dabi v13 S5: call site 0x48E674 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x0048E674
+proto-dabi:   skip 0x48E730 proto-dabi v13 S5: call site 0x48E758 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x0048E758
+proto-dabi:   skip 0x48E8D0 proto-dabi: fs:/gs: memory operand @ insn 0x48E8DA @ 0x0048E8D0
+proto-dabi:   skip 0x48EAD0 proto-dabi: fs:/gs: memory operand @ insn 0x48EADA @ 0x0048EAD0
+proto-dabi:   skip 0x48EDD0 proto-dabi: fs:/gs: memory operand @ insn 0x48EDDA @ 0x0048EDD0
+proto-dabi:   skip 0x48EF70 proto-dabi: fs:/gs: memory operand @ insn 0x48EF7A @ 0x0048EF70
+proto-dabi:   skip 0x48F0E0 proto-dabi: fs:/gs: memory operand @ insn 0x48F0EA @ 0x0048F0E0
+proto-dabi:   skip 0x48F880 proto-dabi: fs:/gs: memory operand @ insn 0x48F88A @ 0x0048F880
+proto-dabi:   skip 0x48FAF0 proto-dabi: fs:/gs: memory operand @ insn 0x48FAFA @ 0x0048FAF0
+proto-dabi:   skip 0x4900F0 proto-dabi v13 S5: call site 0x49014D matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x0049014D
+proto-dabi:   skip 0x4903E0 proto-dabi: div/idiv #DE stop @ insn 0x49040F @ 0x004903E0
+proto-dabi:   skip 0x491060 proto-dabi: fs:/gs: memory operand @ insn 0x49106A @ 0x00491060
+proto-dabi:   skip 0x491620 proto-dabi: fs:/gs: memory operand @ insn 0x49162A @ 0x00491620
+proto-dabi:   skip 0x491800 proto-dabi: fs:/gs: memory operand @ insn 0x49180A @ 0x00491800
+proto-dabi:   skip 0x491880 proto-dabi: fs:/gs: memory operand @ insn 0x49188A @ 0x00491880
+proto-dabi:   skip 0x492C00 proto-dabi: fs:/gs: memory operand @ insn 0x492C0A @ 0x00492C00
+proto-dabi:   skip 0x492CB0 proto-dabi: fs:/gs: memory operand @ insn 0x492CBA @ 0x00492CB0
+proto-dabi:   skip 0x494220 proto-dabi: fs:/gs: memory operand @ insn 0x49422A @ 0x00494220
+proto-dabi:   skip 0x495F50 proto-dabi: fs:/gs: memory operand @ insn 0x495F5A @ 0x00495F50
+proto-dabi:   skip 0x496010 proto-dabi: fs:/gs: memory operand @ insn 0x49601A @ 0x00496010
+proto-dabi:   skip 0x4963E0 proto-dabi: fs:/gs: memory operand @ insn 0x4963EA @ 0x004963E0
+proto-dabi:   skip 0x496AB0 proto-dabi: fs:/gs: memory operand @ insn 0x496ABA @ 0x00496AB0
+proto-dabi:   skip 0x496DB0 proto-dabi v13 S5: call site 0x496DF5 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00496DF5
+proto-dabi:   skip 0x496EF0 proto-dabi v13 S5: call site 0x496F34 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00496F34
+proto-dabi:   skip 0x497250 proto-dabi: fs:/gs: memory operand @ insn 0x49725A @ 0x00497250
+proto-dabi:   skip 0x497570 proto-dabi: fs:/gs: memory operand @ insn 0x49757A @ 0x00497570
+proto-dabi:   skip 0x4977A0 proto-dabi: x87 @ insn 0x4977DC @ 0x004977A0
+proto-dabi:   skip 0x497810 proto-dabi: fs:/gs: memory operand @ insn 0x49781A @ 0x00497810
+proto-dabi:   skip 0x497880 proto-dabi: x87 @ insn 0x4978A5 @ 0x00497880
+proto-dabi:   skip 0x497FE0 proto-dabi v13 S5: call site 0x498034 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00498034
+proto-dabi:   skip 0x498390 proto-dabi: x87 @ insn 0x49839C @ 0x00498390
+proto-dabi:   skip 0x4983E0 proto-dabi: x87 @ insn 0x49844F @ 0x004983E0
+proto-dabi:   skip 0x498B60 proto-dabi: x87 @ insn 0x498B60 @ 0x00498B60
+proto-dabi:   skip 0x498BC0 proto-dabi: x87 @ insn 0x498C1A @ 0x00498BC0
+proto-dabi:   skip 0x498CC0 proto-dabi: x87 @ insn 0x498D8C @ 0x00498CC0
+proto-dabi:   skip 0x499290 proto-dabi: fs:/gs: memory operand @ insn 0x49929A @ 0x00499290
+proto-dabi:   skip 0x4995F0 proto-dabi: div/idiv #DE stop @ insn 0x499626 @ 0x004995F0
+proto-dabi:   skip 0x4996C0 proto-dabi: fs:/gs: memory operand @ insn 0x4996CA @ 0x004996C0
+proto-dabi:   skip 0x499750 proto-dabi: div/idiv #DE stop @ insn 0x499764 @ 0x00499750
+proto-dabi:   skip 0x499780 proto-dabi: fs:/gs: memory operand @ insn 0x49978A @ 0x00499780
+proto-dabi:   skip 0x4997D0 proto-dabi: fs:/gs: memory operand @ insn 0x4997DA @ 0x004997D0
+proto-dabi:   skip 0x499870 proto-dabi: div/idiv #DE stop @ insn 0x49990B @ 0x00499870
+proto-dabi:   skip 0x49A180 proto-dabi: x87 @ insn 0x49A18C @ 0x0049A180
+proto-dabi:   skip 0x49A300 proto-dabi: x87 @ insn 0x49A324 @ 0x0049A300
+proto-dabi:   skip 0x49AA30 proto-dabi: x87 @ insn 0x49AA4A @ 0x0049AA30
+proto-dabi:   skip 0x49CA10 proto-dabi: x87 @ insn 0x49CA19 @ 0x0049CA10
+proto-dabi:   skip 0x49DD70 proto-dabi: x87 @ insn 0x49DD70 @ 0x0049DD70
+proto-dabi:   skip 0x49DFD0 proto-dabi: x87 @ insn 0x49DFEA @ 0x0049DFD0
+proto-dabi:   skip 0x49E170 proto-dabi: x87 @ insn 0x49E18B @ 0x0049E170
+proto-dabi:   skip 0x49E9D0 proto-dabi: fs:/gs: memory operand @ insn 0x49E9DA @ 0x0049E9D0
+proto-dabi:   skip 0x49FB60 proto-dabi: fs:/gs: memory operand @ insn 0x49FB6A @ 0x0049FB60
+proto-dabi:   skip 0x49FCD0 proto-dabi: x87 @ insn 0x49FD04 @ 0x0049FCD0
+proto-dabi:   skip 0x4A07F0 proto-dabi: x87 @ insn 0x4A080A @ 0x004A07F0
+proto-dabi:   skip 0x4A1860 proto-dabi: fs:/gs: memory operand @ insn 0x4A186A @ 0x004A1860
+proto-dabi:   skip 0x4A1970 proto-dabi v13 S5: call site 0x4A197E matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004A197E
+proto-dabi:   skip 0x4A19F0 proto-dabi v13 S5: call site 0x4A19FE matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004A19FE
+proto-dabi:   skip 0x4A1D50 proto-dabi v1: D-D site in bb_4A1DC0 touches canonical before the call (stores=36 gep=36) @ 0x004A1DF5
+proto-dabi:   skip 0x4A1E90 proto-dabi: x87 @ insn 0x4A1E9F @ 0x004A1E90
+proto-dabi:   skip 0x4A1F00 proto-dabi: x87 @ insn 0x4A1F86 @ 0x004A1F00
+proto-dabi:   skip 0x4A2050 proto-dabi: x87 @ insn 0x4A20B9 @ 0x004A2050
+proto-dabi:   skip 0x4A2280 proto-dabi: x87 @ insn 0x4A2347 @ 0x004A2280
+proto-dabi:   skip 0x4A2C10 proto-dabi: fs:/gs: memory operand @ insn 0x4A2C1A @ 0x004A2C10
+proto-dabi:   skip 0x4A2D50 proto-dabi: x87 @ insn 0x4A2DFE @ 0x004A2D50
+proto-dabi:   skip 0x4A6EE0 proto-dabi: fs:/gs: memory operand @ insn 0x4A6EEA @ 0x004A6EE0
+proto-dabi:   skip 0x4A7210 proto-dabi: fs:/gs: memory operand @ insn 0x4A721A @ 0x004A7210
+proto-dabi:   skip 0x4A9E50 proto-dabi: fs:/gs: memory operand @ insn 0x4A9E5A @ 0x004A9E50
+proto-dabi:   skip 0x4AA570 proto-dabi: fs:/gs: memory operand @ insn 0x4AA57A @ 0x004AA570
+proto-dabi:   skip 0x4AAA50 proto-dabi v1: D-D site in bb_4AAA9C touches canonical before the call (stores=12 gep=18) @ 0x004AAAC3
+proto-dabi:   skip 0x4AAB80 proto-dabi v1: D-D site in bb_4AABBC touches canonical before the call (stores=12 gep=18) @ 0x004AABDA
+proto-dabi:   skip 0x4AACA0 proto-dabi v1: D-D site in bb_4AACEC touches canonical before the call (stores=12 gep=18) @ 0x004AAD13
+proto-dabi:   skip 0x4AAD40 proto-dabi v1: D-D site in bb_4AAD9E touches canonical before the call (stores=12 gep=18) @ 0x004AADC3
+proto-dabi:   skip 0x4AAEC0 proto-dabi v1: D-D site in bb_4AAF1E touches canonical before the call (stores=12 gep=18) @ 0x004AAF43
+proto-dabi:   skip 0x4AAF90 proto-dabi: fs:/gs: memory operand @ insn 0x4AAF9A @ 0x004AAF90
+proto-dabi:   skip 0x4AC750 proto-dabi: x87 @ insn 0x4AC76F @ 0x004AC750
+proto-dabi:   skip 0x4ADFE0 proto-dabi: x87 @ insn 0x4AE24D @ 0x004ADFE0
+proto-dabi:   skip 0x4AE2C0 proto-dabi: x87 @ insn 0x4AE2F4 @ 0x004AE2C0
+proto-dabi:   skip 0x4AEEA0 proto-dabi: x87 @ insn 0x4AEEE3 @ 0x004AEEA0
+proto-dabi:   skip 0x4AF1C0 proto-dabi: x87 @ insn 0x4AF25F @ 0x004AF1C0
+proto-dabi:   skip 0x4B0360 proto-dabi: x87 @ insn 0x4B03E2 @ 0x004B0360
+proto-dabi:   skip 0x4B06D0 proto-dabi v13 S5: call site 0x4B074B matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004B074B
+proto-dabi:   skip 0x4B4040 proto-dabi: x87 @ insn 0x4B413A @ 0x004B4040
+proto-dabi:   skip 0x4B4E60 proto-dabi: fs:/gs: memory operand @ insn 0x4B4E6A @ 0x004B4E60
+proto-dabi:   skip 0x4B5B50 proto-dabi: fs:/gs: memory operand @ insn 0x4B5B5A @ 0x004B5B50
+proto-dabi:   skip 0x4B5C50 proto-dabi v13 S5: call site 0x4B5C7C matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004B5C7C
+proto-dabi:   skip 0x4B5CF0 proto-dabi v13 S5: call site 0x4B5FE4 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004B5FE4
+proto-dabi:   skip 0x4B6210 proto-dabi: x87 @ insn 0x4B62CA @ 0x004B6210
+proto-dabi:   skip 0x4B6390 proto-dabi v13 S5: call site 0x4B63E0 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004B63E0
+proto-dabi:   skip 0x4B6570 proto-dabi: fs:/gs: memory operand @ insn 0x4B657A @ 0x004B6570
+proto-dabi:   skip 0x4B6A60 proto-dabi: fs:/gs: memory operand @ insn 0x4B6A6A @ 0x004B6A60
+proto-dabi:   skip 0x4B73E0 proto-dabi: div/idiv #DE stop @ insn 0x4B74D2 @ 0x004B73E0
+proto-dabi:   skip 0x4B7730 proto-dabi: fs:/gs: memory operand @ insn 0x4B773A @ 0x004B7730
+proto-dabi:   skip 0x4B7D60 proto-dabi: fs:/gs: memory operand @ insn 0x4B7D6A @ 0x004B7D60
+proto-dabi:   skip 0x4B88C0 proto-dabi: fs:/gs: memory operand @ insn 0x4B88CA @ 0x004B88C0
+proto-dabi:   skip 0x4B8E20 proto-dabi v13 S5: call site 0x4B8E6F matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004B8E6F
+proto-dabi:   skip 0x4B8EF0 proto-dabi v13 S5: call site 0x4B8F3F matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004B8F3F
+proto-dabi:   skip 0x4B92F0 proto-dabi v13 S5: call site 0x4B967B matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004B967B
+proto-dabi:   skip 0x4B99B7 proto-dabi v13 S5: call site 0x4B9A17 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004B9A17
+proto-dabi:   skip 0x4BA310 proto-dabi v13 S5: call site 0x4BA5CF matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004BA5CF
+proto-dabi:   skip 0x4BA6B0 proto-dabi: fs:/gs: memory operand @ insn 0x4BA6BA @ 0x004BA6B0
+proto-dabi:   skip 0x4BA890 proto-dabi: fs:/gs: memory operand @ insn 0x4BA89A @ 0x004BA890
+proto-dabi:   skip 0x4BB700 proto-dabi: fs:/gs: memory operand @ insn 0x4BB70A @ 0x004BB700
+proto-dabi:   skip 0x4BBAB0 proto-dabi: div/idiv #DE stop @ insn 0x4BBAFC @ 0x004BBAB0
+proto-dabi:   skip 0x4BBCC0 proto-dabi v13 S5: call site 0x4BBCEC matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004BBCEC
+proto-dabi:   skip 0x4BBD10 proto-dabi: fs:/gs: memory operand @ insn 0x4BBD1A @ 0x004BBD10
+proto-dabi:   skip 0x4BBEF0 proto-dabi v13 S5: call site 0x4BBF51 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004BBF51
+proto-dabi:   skip 0x4BC3E0 proto-dabi: fs:/gs: memory operand @ insn 0x4BC3EA @ 0x004BC3E0
+proto-dabi:   skip 0x4BC720 proto-dabi: fs:/gs: memory operand @ insn 0x4BC72A @ 0x004BC720
+proto-dabi:   skip 0x4BCA20 proto-dabi: fs:/gs: memory operand @ insn 0x4BCA2A @ 0x004BCA20
+proto-dabi:   skip 0x4BCEB0 proto-dabi: fs:/gs: memory operand @ insn 0x4BCEBA @ 0x004BCEB0
+proto-dabi:   skip 0x4BD0A0 proto-dabi: fs:/gs: memory operand @ insn 0x4BD0AA @ 0x004BD0A0
+proto-dabi:   skip 0x4BD1E0 proto-dabi: fs:/gs: memory operand @ insn 0x4BD1EA @ 0x004BD1E0
+proto-dabi:   skip 0x4BD310 proto-dabi: fs:/gs: memory operand @ insn 0x4BD31A @ 0x004BD310
+proto-dabi:   skip 0x4BD3A0 proto-dabi: x87 @ insn 0x4C4C63 @ 0x004BD3A0
+proto-dabi:   skip 0x4BD3E0 proto-dabi: x87 @ insn 0x4BD3E3 @ 0x004BD3E0
+proto-dabi:   skip 0x4BD560 proto-dabi: fs:/gs: memory operand @ insn 0x4BD56A @ 0x004BD560
+proto-dabi:   skip 0x4BD950 proto-dabi: fs:/gs: memory operand @ insn 0x4BD95A @ 0x004BD950
+proto-dabi:   skip 0x4BDB40 proto-dabi: x87 @ insn 0x4BDB77 @ 0x004BDB40
+proto-dabi:   skip 0x4BE290 proto-dabi: fs:/gs: memory operand @ insn 0x4BE29A @ 0x004BE290
+proto-dabi:   skip 0x4BE490 proto-dabi: fs:/gs: memory operand @ insn 0x4BE49A @ 0x004BE490
+proto-dabi:   skip 0x4BEDE0 proto-dabi: fs:/gs: memory operand @ insn 0x4BEDEA @ 0x004BEDE0
+proto-dabi:   skip 0x4BF060 proto-dabi: fs:/gs: memory operand @ insn 0x4BF06A @ 0x004BF060
+proto-dabi:   skip 0x4BF200 proto-dabi: fs:/gs: memory operand @ insn 0x4BF20A @ 0x004BF200
+proto-dabi:   skip 0x4BF2C0 proto-dabi: fs:/gs: memory operand @ insn 0x4BF2CA @ 0x004BF2C0
+proto-dabi:   skip 0x4BF360 proto-dabi: fs:/gs: memory operand @ insn 0x4BF36A @ 0x004BF360
+proto-dabi:   skip 0x4BF410 proto-dabi: fs:/gs: memory operand @ insn 0x4BF41A @ 0x004BF410
+proto-dabi:   skip 0x4BF940 proto-dabi: fs:/gs: memory operand @ insn 0x4BF94A @ 0x004BF940
+proto-dabi:   skip 0x4BFA20 proto-dabi: fs:/gs: memory operand @ insn 0x4BFA2A @ 0x004BFA20
+proto-dabi:   skip 0x4BFFB0 proto-dabi: x87 @ insn 0x4BFFB8 @ 0x004BFFB0
+proto-dabi:   skip 0x4BFFF0 proto-dabi: x87 @ insn 0x4C0073 @ 0x004BFFF0
+proto-dabi:   skip 0x4C02F0 proto-dabi: fs:/gs: memory operand @ insn 0x4C02FA @ 0x004C02F0
+proto-dabi:   skip 0x4C05C0 proto-dabi: fs:/gs: memory operand @ insn 0x4C05CA @ 0x004C05C0
+proto-dabi:   skip 0x4C07A0 proto-dabi: fs:/gs: memory operand @ insn 0x4C07AA @ 0x004C07A0
+proto-dabi:   skip 0x4C09A0 proto-dabi: fs:/gs: memory operand @ insn 0x4C09AA @ 0x004C09A0
+proto-dabi:   skip 0x4C0A60 proto-dabi: fs:/gs: memory operand @ insn 0x4C0A6A @ 0x004C0A60
+proto-dabi:   skip 0x4C0BC0 proto-dabi: fs:/gs: memory operand @ insn 0x4C0BCA @ 0x004C0BC0
+proto-dabi:   skip 0x4C0C50 proto-dabi: fs:/gs: memory operand @ insn 0x4C0C5A @ 0x004C0C50
+proto-dabi:   skip 0x4C0DF0 proto-dabi: x87 @ insn 0x4C0E00 @ 0x004C0DF0
+proto-dabi:   skip 0x4C1000 proto-dabi: fs:/gs: memory operand @ insn 0x4C100A @ 0x004C1000
+proto-dabi:   skip 0x4C11C0 proto-dabi: fs:/gs: memory operand @ insn 0x4C11CA @ 0x004C11C0
+proto-dabi:   skip 0x4C13A0 proto-dabi: fs:/gs: memory operand @ insn 0x4C13AA @ 0x004C13A0
+proto-dabi:   skip 0x4C14E0 proto-dabi: fs:/gs: memory operand @ insn 0x4C14EA @ 0x004C14E0
+proto-dabi:   skip 0x4C1660 proto-dabi: fs:/gs: memory operand @ insn 0x4C166A @ 0x004C1660
+proto-dabi:   skip 0x4C18A0 proto-dabi: fs:/gs: memory operand @ insn 0x4C18AA @ 0x004C18A0
+proto-dabi:   skip 0x4C1EA0 proto-dabi: x87 @ insn 0x4C1FF2 @ 0x004C1EA0
+proto-dabi:   skip 0x4C2960 proto-dabi: fs:/gs: memory operand @ insn 0x4C296A @ 0x004C2960
+proto-dabi:   skip 0x4C2F90 proto-dabi: fs:/gs: memory operand @ insn 0x4C2F9A @ 0x004C2F90
+proto-dabi:   skip 0x4C3A10 proto-dabi: fs:/gs: memory operand @ insn 0x4C3A1A @ 0x004C3A10
+proto-dabi:   skip 0x4C3B80 proto-dabi: fs:/gs: memory operand @ insn 0x4C3B8A @ 0x004C3B80
+proto-dabi:   skip 0x4C4320 proto-dabi: x87 @ insn 0x4C4383 @ 0x004C4320
+proto-dabi:   skip 0x4C43D0 proto-dabi: x87 @ insn 0x4C43D3 @ 0x004C43D0
+proto-dabi:   skip 0x4C4E90 proto-dabi: x87 @ insn 0x4C4EED @ 0x004C4E90
+proto-dabi:   skip 0x4C4FD0 proto-dabi: x87 @ insn 0x4C4FF4 @ 0x004C4FD0
+proto-dabi:   skip 0x4C5050 proto-dabi: fs:/gs: memory operand @ insn 0x4C505A @ 0x004C5050
+proto-dabi:   skip 0x4C5510 proto-dabi: fs:/gs: memory operand @ insn 0x4C551A @ 0x004C5510
+proto-dabi:   skip 0x4C5800 proto-dabi: fs:/gs: memory operand @ insn 0x4C580A @ 0x004C5800
+proto-dabi:   skip 0x4C59D0 proto-dabi: x87 @ insn 0x4C59D8 @ 0x004C59D0
+proto-dabi:   skip 0x4C5BB0 proto-dabi: fs:/gs: memory operand @ insn 0x4C5BBA @ 0x004C5BB0
+proto-dabi:   skip 0x4C5DC0 proto-dabi: fs:/gs: memory operand @ insn 0x4C5DCA @ 0x004C5DC0
+proto-dabi:   skip 0x4C6190 proto-dabi: fs:/gs: memory operand @ insn 0x4C619A @ 0x004C6190
+proto-dabi:   skip 0x4C6200 proto-dabi: fs:/gs: memory operand @ insn 0x4C620A @ 0x004C6200
+proto-dabi:   skip 0x4C6360 proto-dabi: fs:/gs: memory operand @ insn 0x4C636A @ 0x004C6360
+proto-dabi:   skip 0x4C6680 proto-dabi: fs:/gs: memory operand @ insn 0x4C668A @ 0x004C6680
+proto-dabi:   skip 0x4C68C0 proto-dabi: fs:/gs: memory operand @ insn 0x4C68CA @ 0x004C68C0
+proto-dabi:   skip 0x4C6C50 proto-dabi: fs:/gs: memory operand @ insn 0x4C6C5A @ 0x004C6C50
+proto-dabi:   skip 0x4C6E90 proto-dabi: fs:/gs: memory operand @ insn 0x4C6E9A @ 0x004C6E90
+proto-dabi:   skip 0x4C7030 proto-dabi: fs:/gs: memory operand @ insn 0x4C703A @ 0x004C7030
+proto-dabi:   skip 0x4C70D0 proto-dabi: fs:/gs: memory operand @ insn 0x4C70DA @ 0x004C70D0
+proto-dabi:   skip 0x4C71B0 proto-dabi: fs:/gs: memory operand @ insn 0x4C71BA @ 0x004C71B0
+proto-dabi:   skip 0x4C7220 proto-dabi: fs:/gs: memory operand @ insn 0x4C722A @ 0x004C7220
+proto-dabi:   skip 0x4C8320 proto-dabi: fs:/gs: memory operand @ insn 0x4C832A @ 0x004C8320
+proto-dabi:   skip 0x4C8620 proto-dabi: x87 @ insn 0x4C86B3 @ 0x004C8620
+proto-dabi:   skip 0x4C87B0 proto-dabi: x87 @ insn 0x4C87D2 @ 0x004C87B0
+proto-dabi:   skip 0x4C8BC0 proto-dabi: x87 @ insn 0x4C8C73 @ 0x004C8BC0
+proto-dabi:   skip 0x4C8D70 proto-dabi: x87 @ insn 0x4C8D73 @ 0x004C8D70
+proto-dabi:   skip 0x4C9140 proto-dabi: fs:/gs: memory operand @ insn 0x4C914A @ 0x004C9140
+proto-dabi:   skip 0x4C9370 proto-dabi: fs:/gs: memory operand @ insn 0x4C937A @ 0x004C9370
+proto-dabi:   skip 0x4C9700 proto-dabi: fs:/gs: memory operand @ insn 0x4C970A @ 0x004C9700
+proto-dabi:   skip 0x4C9910 proto-dabi: fs:/gs: memory operand @ insn 0x4C991A @ 0x004C9910
+proto-dabi:   skip 0x4C9AA0 proto-dabi: fs:/gs: memory operand @ insn 0x4C9AAA @ 0x004C9AA0
+proto-dabi:   skip 0x4C9D40 proto-dabi: x87 @ insn 0x4C9D80 @ 0x004C9D40
+proto-dabi:   skip 0x4C9F50 proto-dabi: fs:/gs: memory operand @ insn 0x4C9F5A @ 0x004C9F50
+proto-dabi:   skip 0x4CA280 proto-dabi: fs:/gs: memory operand @ insn 0x4CA28A @ 0x004CA280
+proto-dabi:   skip 0x4CA312 proto-dabi: fs:/gs: memory operand @ insn 0x4CA33C @ 0x004CA312
+proto-dabi:   skip 0x4CA348 proto-dabi: fs:/gs: memory operand @ insn 0x4CA372 @ 0x004CA348
+proto-dabi:   skip 0x4CA37E proto-dabi: fs:/gs: memory operand @ insn 0x4CA3A8 @ 0x004CA37E
+proto-dabi:   skip 0x4CA3B4 proto-dabi: fs:/gs: memory operand @ insn 0x4CA3DE @ 0x004CA3B4
+proto-dabi:   skip 0x4CA3EA proto-dabi: fs:/gs: memory operand @ insn 0x4CA414 @ 0x004CA3EA
+proto-dabi:   skip 0x4CA447 proto-dabi: fs:/gs: memory operand @ insn 0x4CA471 @ 0x004CA447
+proto-dabi:   skip 0x4CA47D proto-dabi: fs:/gs: memory operand @ insn 0x4CA4A7 @ 0x004CA47D
+proto-dabi:   skip 0x4CA4B3 proto-dabi: fs:/gs: memory operand @ insn 0x4CA4D9 @ 0x004CA4B3
+proto-dabi:   skip 0x4CA4E5 proto-dabi: fs:/gs: memory operand @ insn 0x4CA50B @ 0x004CA4E5
+proto-dabi:   skip 0x4CA960 proto-dabi: x87 @ insn 0x4CA96B @ 0x004CA960
+proto-dabi:   skip 0x4CAB10 proto-dabi: fs:/gs: memory operand @ insn 0x4CAB1A @ 0x004CAB10
+proto-dabi:   skip 0x4CAD50 proto-dabi: x87 @ insn 0x4CADE2 @ 0x004CAD50
+proto-dabi:   skip 0x4CAF40 proto-dabi: x87 @ insn 0x4CAFA9 @ 0x004CAF40
+proto-dabi:   skip 0x4CB570 proto-dabi: x87 @ insn 0x4CB5B7 @ 0x004CB570
+proto-dabi:   skip 0x4CBA60 proto-dabi: x87 @ insn 0x4CBAF0 @ 0x004CBA60
+proto-dabi:   skip 0x4CC2D0 proto-dabi: div/idiv #DE stop @ insn 0x4CC2DB @ 0x004CC2D0
+proto-dabi:   skip 0x4CC430 proto-dabi: div/idiv #DE stop @ insn 0x4CC44C @ 0x004CC430
+proto-dabi:   skip 0x4CC4E0 proto-dabi: div/idiv #DE stop @ insn 0x4CC541 @ 0x004CC4E0
+proto-dabi:   skip 0x4CC850 proto-dabi: x87 @ insn 0x4CC872 @ 0x004CC850
+proto-dabi:   skip 0x4CC8C0 proto-dabi: x87 @ insn 0x4CC8C8 @ 0x004CC8C0
+proto-dabi:   skip 0x4CC8F0 proto-dabi: x87 @ insn 0x4CC8F6 @ 0x004CC8F0
+proto-dabi:   skip 0x4CC960 proto-dabi: x87 @ insn 0x4CC982 @ 0x004CC960
+proto-dabi:   skip 0x4CCB60 proto-dabi: fs:/gs: memory operand @ insn 0x4CCB6A @ 0x004CCB60
+proto-dabi:   skip 0x4CCC60 proto-dabi: x87 @ insn 0x4CCC71 @ 0x004CCC60
+proto-dabi:   skip 0x4CCD40 proto-dabi: x87 @ insn 0x4CCD4B @ 0x004CCD40
+proto-dabi:   skip 0x4CCFB0 proto-dabi: x87 @ insn 0x4CD05B @ 0x004CCFB0
+proto-dabi:   skip 0x4CDB40 proto-dabi: x87 @ insn 0x4CDB74 @ 0x004CDB40
+proto-dabi:   skip 0x4CDD30 proto-dabi: x87 @ insn 0x4CDD38 @ 0x004CDD30
+proto-dabi:   skip 0x4CF050 proto-dabi: x87 @ insn 0x4CF05A @ 0x004CF050
+proto-dabi:   skip 0x4CF0F0 proto-dabi: x87 @ insn 0x4CF0FB @ 0x004CF0F0
+proto-dabi:   skip 0x4CF130 proto-dabi: x87 @ insn 0x4CF133 @ 0x004CF130
+proto-dabi:   skip 0x4CF190 proto-dabi: x87 @ insn 0x4CF196 @ 0x004CF190
+proto-dabi:   skip 0x4D7A10 proto-dabi: x87 @ insn 0x4D7A4D @ 0x004D7A10
+proto-dabi:   skip 0x4D81B0 proto-dabi: x87 @ insn 0x4D8310 @ 0x004D81B0
+proto-dabi:   skip 0x4D9230 proto-dabi: x87 @ insn 0x4D9240 @ 0x004D9230
+proto-dabi:   skip 0x4D9420 proto-dabi: x87 @ insn 0x4D9432 @ 0x004D9420
+proto-dabi:   skip 0x4D94A0 proto-dabi: x87 @ insn 0x4D94C9 @ 0x004D94A0
+proto-dabi:   skip 0x4DFDA0 proto-dabi: x87 @ insn 0x4DFDD7 @ 0x004DFDA0
+proto-dabi:   skip 0x4DFE40 proto-dabi: x87 @ insn 0x4DFF2A @ 0x004DFE40
+proto-dabi:   skip 0x4E0030 proto-dabi: x87 @ insn 0x4E0065 @ 0x004E0030
+proto-dabi:   skip 0x4E0230 proto-dabi: x87 @ insn 0x4E0236 @ 0x004E0230
+proto-dabi:   skip 0x4E02E0 proto-dabi: x87 @ insn 0x4E02E6 @ 0x004E02E0
+proto-dabi:   skip 0x4E03E0 proto-dabi: x87 @ insn 0x4E03E6 @ 0x004E03E0
+proto-dabi:   skip 0x4E0600 proto-dabi: x87 @ insn 0x4E0620 @ 0x004E0600
+proto-dabi:   skip 0x4E0760 proto-dabi: x87 @ insn 0x4E0780 @ 0x004E0760
+proto-dabi:   skip 0x4E09D0 proto-dabi: x87 @ insn 0x4E09D8 @ 0x004E09D0
+proto-dabi:   skip 0x4E0B40 proto-dabi: x87 @ insn 0x4E0B80 @ 0x004E0B40
+proto-dabi:   skip 0x4E1C00 proto-dabi: div/idiv #DE stop @ insn 0x4E1C10 @ 0x004E1C00
+proto-dabi:   skip 0x4E2A30 proto-dabi: x87 @ insn 0x4E2C33 @ 0x004E2A30
+proto-dabi:   skip 0x4E3210 proto-dabi: x87 @ insn 0x4E3314 @ 0x004E3210
+proto-dabi:   skip 0x4E4640 proto-dabi: div/idiv #DE stop @ insn 0x4E465C @ 0x004E4640
+proto-dabi:   skip 0x4E4E40 proto-dabi: div/idiv #DE stop @ insn 0x4E4E6A @ 0x004E4E40
+proto-dabi:   skip 0x4E4EC0 proto-dabi: div/idiv #DE stop @ insn 0x4E4EE0 @ 0x004E4EC0
+proto-dabi:   skip 0x4E6480 proto-dabi: x87 @ insn 0x4E6560 @ 0x004E6480
+proto-dabi:   skip 0x4E7039 proto-dabi: guest atomic RMW (C2 gate) @ insn 0x4E703B @ 0x004E7039
+proto-dabi:   skip 0x4E7400 proto-dabi: MMX/SSE packed @ insn 0x4F1055 @ 0x004E7400
+proto-dabi:   skip 0x4E74B0 proto-dabi: intrinsic root is out of scope @ 0x004E74B0
+proto-dabi:   skip 0x4E7F38 proto-dabi: x87 @ insn 0x4E7F4D @ 0x004E7F38
+proto-dabi:   skip 0x4E8030 proto-dabi: x87 @ insn 0x4E8055 @ 0x004E8030
+proto-dabi:   skip 0x4E8070 proto-dabi: x87 @ insn 0x4E8091 @ 0x004E8070
+proto-dabi:   skip 0x4E80CD proto-dabi: x87 @ insn 0x4E80D0 @ 0x004E80CD
+proto-dabi:   skip 0x4E82C0 proto-dabi: x87 @ insn 0x4E82D2 @ 0x004E82C0
+proto-dabi:   skip 0x4E861A proto-dabi v13 S5: call site 0x4E862F matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004E862F
+proto-dabi:   skip 0x4E86D0 proto-dabi v13 S5: call site 0x4E86E1 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004E86E1
+proto-dabi:   skip 0x4E8C21 proto-dabi v13 S5: call site 0x4E8C35 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004E8C35
+proto-dabi:   skip 0x4E9C30 proto-dabi: x87 @ insn 0x4E9C55 @ 0x004E9C30
+proto-dabi:   skip 0x4E9C70 proto-dabi: x87 @ insn 0x4E9C91 @ 0x004E9C70
+proto-dabi:   skip 0x4E9CC8 proto-dabi: x87 @ insn 0x4E9CC9 @ 0x004E9CC8
+proto-dabi:   skip 0x4E9D60 proto-dabi: x87 @ insn 0x4E9D85 @ 0x004E9D60
+proto-dabi:   skip 0x4E9DA0 proto-dabi: x87 @ insn 0x4E9DC1 @ 0x004E9DA0
+proto-dabi:   skip 0x4E9DF8 proto-dabi: x87 @ insn 0x4E9DF9 @ 0x004E9DF8
+proto-dabi:   skip 0x4E9F5D proto-dabi: div/idiv #DE stop @ insn 0x4EA021 @ 0x004E9F5D
+proto-dabi:   skip 0x4EA462 proto-dabi v13 S5: call site 0x4EA478 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004EA478
+proto-dabi:   skip 0x4EA519 proto-dabi v13 S5: call site 0x4EA55E matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004EA55E
+proto-dabi:   skip 0x4EBC90 proto-dabi: div/idiv #DE stop @ insn 0x4EBCA4 @ 0x004EBC90
+proto-dabi:   skip 0x4EC82C proto-dabi v13 S5: call site 0x4EC844 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004EC844
+proto-dabi:   skip 0x4ECDE0 proto-dabi: x87 @ insn 0x4ECE05 @ 0x004ECDE0
+proto-dabi:   skip 0x4ECE20 proto-dabi: x87 @ insn 0x4ECE41 @ 0x004ECE20
+proto-dabi:   skip 0x4ECE78 proto-dabi: x87 @ insn 0x4ECE79 @ 0x004ECE78
+proto-dabi:   skip 0x4ED000 proto-dabi: div/idiv #DE stop @ insn 0x4ED013 @ 0x004ED000
+proto-dabi:   skip 0x4ED080 proto-dabi: x87 @ insn 0x4ED0A5 @ 0x004ED080
+proto-dabi:   skip 0x4ED410 proto-dabi: x87 @ insn 0x4ED435 @ 0x004ED410
+proto-dabi:   skip 0x4ED5C0 proto-dabi: div/idiv #DE stop @ insn 0x4ED636 @ 0x004ED5C0
+proto-dabi:   skip 0x4EDA71 proto-dabi v13 S5: call site 0x4EDA81 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004EDA81
+proto-dabi:   skip 0x4EDF62 proto-dabi v13 S5: call site 0x4EDF9A matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004EDF9A
+proto-dabi:   skip 0x4EDFD5 proto-dabi v13 S5: call site 0x4EE009 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004EE009
+proto-dabi:   skip 0x4EE154 proto-dabi v13 S5: call site 0x4EE174 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004EE174
+proto-dabi:   skip 0x4EE9D0 proto-dabi: div/idiv #DE stop @ insn 0x4EE9E3 @ 0x004EE9D0
+proto-dabi:   skip 0x4EEA65 proto-dabi v13 S5: call site 0x4EEAA4 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004EEAA4
+proto-dabi:   skip 0x4EEB4C proto-dabi: x87 @ insn 0x4EEB64 @ 0x004EEB4C
+proto-dabi:   skip 0x4EEE60 proto-dabi: x87 @ insn 0x4EEE85 @ 0x004EEE60
+proto-dabi:   skip 0x4EFA56 proto-dabi: fs:/gs: memory operand @ insn 0x4EFA57 @ 0x004EFA56
+proto-dabi:   skip 0x4EFA89 proto-dabi: fs:/gs: memory operand @ insn 0x4EFA8A @ 0x004EFA89
+proto-dabi:   skip 0x4EFB2E proto-dabi: fs:/gs: memory operand @ insn 0x4EFB31 @ 0x004EFB2E
+proto-dabi:   skip 0x4F0941 proto-dabi v13 S5: call site 0x4F0943 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004F0943
+proto-dabi:   skip 0x4F0973 proto-dabi v13 S5: call site 0x4F097C matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004F097C
+proto-dabi:   skip 0x4F0A01 proto-dabi v13 S5: call site 0x4F0A12 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004F0A12
+proto-dabi:   skip 0x4F0AB5 proto-dabi v13 S5: call site 0x4F0AB9 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004F0AB9
+proto-dabi:   skip 0x4F0CE5 proto-dabi v13 S5: call site 0x4F0CED matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004F0CED
+proto-dabi:   skip 0x4F0EE4 proto-dabi v13 S5: call site 0x4F0EE9 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004F0EE9
+proto-dabi:   skip 0x4F0F4F proto-dabi: segment register access is out of scope @ 0x004F0F4F
+proto-dabi:   skip 0x4F1230 proto-dabi: fs:/gs: memory operand @ insn 0x4F1235 @ 0x004F1230
+proto-dabi:   skip 0x4F1275 proto-dabi: fs:/gs: memory operand @ insn 0x4F1278 @ 0x004F1275
+proto-dabi:   skip 0x4F1654 proto-dabi: x87 @ insn 0x4F1693 @ 0x004F1654
+proto-dabi:   skip 0x4F2502 proto-dabi v13 S5: call site 0x4F250E matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004F250E
+proto-dabi:   skip 0x4F2780 proto-dabi: x87 @ insn 0x4F2780 @ 0x004F2780
+proto-dabi:   skip 0x4F2795 proto-dabi: x87 @ insn 0x4F27A7 @ 0x004F2795
+proto-dabi:   skip 0x4F27C5 proto-dabi: x87 @ insn 0x4F27D4 @ 0x004F27C5
+proto-dabi:   skip 0x4F2855 proto-dabi: x87 @ insn 0x4F2858 @ 0x004F2855
+proto-dabi:   skip 0x4F2869 proto-dabi: x87 @ insn 0x4F286C @ 0x004F2869
+proto-dabi:   skip 0x4F2910 proto-dabi: x87 @ insn 0x4F2919 @ 0x004F2910
+proto-dabi:   skip 0x4F35BE proto-dabi: x87 @ insn 0x4F3571 @ 0x004F35BE
+proto-dabi:   skip 0x4F3601 proto-dabi: x87 @ insn 0x4F3601 @ 0x004F3601
+proto-dabi:   skip 0x4F3635 proto-dabi: x87 @ insn 0x4F363F @ 0x004F3635
+proto-dabi:   skip 0x4F3A1F proto-dabi v13 S5: call site 0x4F3A78 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004F3A78
+proto-dabi:   skip 0x4F3AC3 proto-dabi v13 S5: call site 0x4F3AEC matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004F3AEC
+proto-dabi:   skip 0x4F3B3F proto-dabi v13 S5: call site 0x4F3BB2 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004F3BB2
+proto-dabi:   skip 0x4F3D28 proto-dabi v1: D-D site in bb_4F3D73 touches canonical before the call (stores=12 gep=18) @ 0x004F3D86
+proto-dabi:   skip 0x4F3EE0 proto-dabi v13 S5: call site 0x4F3EF2 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004F3EF2
+proto-dabi:   skip 0x4F43C1 proto-dabi v13 S5: call site 0x4F43E2 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004F43E2
+proto-dabi:   skip 0x4F4406 proto-dabi v13 S5: call site 0x4F442E matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004F442E
+proto-dabi:   skip 0x4F44A0 proto-dabi v13 S5: call site 0x4F44CB matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004F44CB
+proto-dabi:   skip 0x4F4C1E proto-dabi v13 S5: call site 0x4F4FA5 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004F4FA5
+proto-dabi:   skip 0x4F544A proto-dabi: div/idiv #DE stop @ insn 0x4F5568 @ 0x004F544A
+proto-dabi:   skip 0x4F5968 proto-dabi v13 S5: call site 0x4F5990 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004F5990
+proto-dabi:   skip 0x4F59B2 proto-dabi v13 S5: call site 0x4F59CF matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004F59CF
+proto-dabi:   skip 0x4F5A09 proto-dabi v13 S5: call site 0x4F5A18 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004F5A18
+proto-dabi:   skip 0x4F5AE2 proto-dabi v13 S5: call site 0x4F5B0C matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004F5B0C
+proto-dabi:   skip 0x4F5B20 proto-dabi: x87 @ insn 0x4F5B2A @ 0x004F5B20
+proto-dabi:   skip 0x4F5B5E proto-dabi: x87 @ insn 0x4F5B68 @ 0x004F5B5E
+proto-dabi:   skip 0x4F5B9B proto-dabi: x87 @ insn 0x4F5BC1 @ 0x004F5B9B
+proto-dabi:   skip 0x4F5D2A proto-dabi: x87 @ insn 0x4F5D42 @ 0x004F5D2A
+proto-dabi:   skip 0x4F9988 proto-dabi v13 S5: call site 0x4F99D2 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004F99D2
+proto-dabi:   skip 0x4F9AF0 proto-dabi: x87 @ insn 0x4F9AF9 @ 0x004F9AF0
+proto-dabi:   skip 0x4F9CA0 proto-dabi: x87 @ insn 0x4F9CA9 @ 0x004F9CA0
+proto-dabi:   skip 0x4F9E68 proto-dabi: div/idiv #DE stop @ insn 0x4F9EF2 @ 0x004F9E68
+proto-dabi:   skip 0x4FA0B2 proto-dabi: x87 @ insn 0x4FA0CC @ 0x004FA0B2
+proto-dabi:   skip 0x4FA2D4 proto-dabi v13 S5: call site 0x4FA2DD matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004FA2DD
+proto-dabi:   skip 0x4FA70F proto-dabi: div/idiv #DE stop @ insn 0x4FA720 @ 0x004FA70F
+proto-dabi:   skip 0x4FBC51 proto-dabi: guest atomic RMW (C2 gate) @ insn 0x4FBC76 @ 0x004FBC51
+proto-dabi:   skip 0x4FC665 proto-dabi: non-lock cmpxchg with memory destination (mid-block invalidateRegs) @ insn 0x4FC6BE @ 0x004FC665
+proto-dabi:   skip 0x4FD063 proto-dabi: guest atomic RMW (C2 gate) @ insn 0x4FD098 @ 0x004FD063
+proto-dabi:   skip 0x4FD419 proto-dabi v13 S5: call site 0x4FD4DB matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004FD4DB
+proto-dabi:   skip 0x502AF0 proto-dabi: x87 @ insn 0x502AF9 @ 0x00502AF0
+proto-dabi:   skip 0x502D60 proto-dabi: x87 @ insn 0x502D7A @ 0x00502D60
+proto-dabi:   skip 0x503291 proto-dabi v13 S5: call site 0x503616 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00503616
+proto-dabi:   skip 0x503AD0 proto-dabi: x87 @ insn 0x503AD9 @ 0x00503AD0
+proto-dabi:   skip 0x503DFE proto-dabi v13 S5: call site 0x503E03 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00503E03
+proto-dabi:   skip 0x50419C proto-dabi v13 S5: call site 0x5041A6 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x005041A6
+proto-dabi:   skip 0x504233 proto-dabi v13 S5: call site 0x504240 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00504240
+proto-dabi:   skip 0x5044C4 proto-dabi v13 S5: call site 0x504517 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00504517
+proto-dabi:   skip 0x505240 proto-dabi: fs:/gs: memory operand @ insn 0x505251 @ 0x00505240
+proto-dabi:   skip 0x505300 proto-dabi: x87 @ insn 0x50530A @ 0x00505300
+proto-dabi:   skip 0x505393 proto-dabi: x87 @ insn 0x505398 @ 0x00505393
+proto-dabi:   skip 0x505755 proto-dabi: x87 @ insn 0x5057D7 @ 0x00505755
+proto-dabi:   skip 0x505CB5 proto-dabi: x87 @ insn 0x505CBB @ 0x00505CB5
+proto-dabi:   skip 0x505CE0 proto-dabi: x87 @ insn 0x505CEF @ 0x00505CE0
+proto-dabi:   skip 0x5060A0 proto-dabi: x87 @ insn 0x5060A9 @ 0x005060A0
+proto-dabi:   skip 0x506360 proto-dabi: x87 @ insn 0x506369 @ 0x00506360
+proto-dabi:   skip 0x50637E proto-dabi: SSE @ insn 0x50639A @ 0x0050637E
+proto-dabi:   skip 0x5068D0 proto-dabi v13 S5: call site 0x5068E3 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x005068E3
+proto-dabi:   skip 0x5069B9 proto-dabi: fs:/gs: memory operand @ insn 0x5069BB @ 0x005069B9
+proto-dabi:   skip 0x506A0F proto-dabi: x87 @ insn 0x506A16 @ 0x00506A0F
+proto-dabi:   skip 0x506F87 proto-dabi: x87 @ insn 0x507052 @ 0x00506F87
+proto-dabi:   skip 0x50B43B proto-dabi: guest atomic RMW (C2 gate) @ insn 0x50B4C3 @ 0x0050B43B
+proto-dabi:   skip 0x50C332 proto-dabi v13 S5: call site 0x50C3F0 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x0050C3F0
+proto-dabi:   skip 0x50C4D0 proto-dabi v13 S5: call site 0x50C54F matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x0050C54F
+proto-dabi:   skip 0x510D62 proto-dabi: x87 @ insn 0x510D6D @ 0x00510D62
+proto-dabi:   skip 0x511D18 proto-dabi v13 S5: call site 0x511D1F matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00511D1F
+proto-dabi:   skip 0x51C1C0 proto-dabi: fs:/gs: memory operand @ insn 0x51C1CA @ 0x0051C1C0
+proto-dabi:   skip 0x51C291 proto-dabi v13 S5: call site 0x51C296 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x0051C296
+proto-dabi-handoff-sites: hook=0 dyn=335 resume-d2d=0 resume-shell=0 resume-du=0 cycle-keep=0 other=0 total=335
+proto-dabi-tail: candidates-droot=13 (jcc=0 inline=13) transferred-droot=13 (jcc=0 inline=13) skipped-cycle=0 (jcc=0 inline=0) candidates-uref=89 (jcc=29 inline=60) transferred-uref=89 (jcc=29 inline=60) cycle-sccs=0 cycle-nodes=0 cycle-gate-sites=0
+lift-gen --check: roots=1332 soft-roots=7132(call=2579 store-imm=454 data-ptr=2856 jmptab=665 jmptab-item=578) blocks=74664 tables=70 passes=2 out-of-text=0 undecodable=0 order=ok entry=present => PASS
