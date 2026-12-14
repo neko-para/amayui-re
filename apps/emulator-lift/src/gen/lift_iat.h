@@ -197,8 +197,8 @@ inline bool shimShellMigrated(std::string_view module, std::string_view name) {
     //     ← thunk `0x005C35C1` = `j_MessageBoxA`（`FF 25 A4 D3 51 00`）。同上：1 个静态站点、0 次执行。
     //   五者**都**：不在 `kTakeControlImports`（`lift_iat.cpp` 的 10 项回调名单独兜，本清单不含回调）、
     //   `fastShimFor` = None（快速路径 `clock_fast` / `peek_fast` 结构性未动）、返回值只走 EAX、已实现。
-    //   ⛔ 这是**逐槽**显式清单，不是"全部导入 thunk"（328 个）：清单外的 thunk 槽一个字节都不变，
-    //     它们的站点仍走 `mode 0` + 五分类；S5 收口时才逐槽决定剩下那批。
+    //   ⛔ 这是**逐槽**显式清单，不是"全部导入 thunk"（328 个）：清单外的 thunk 槽**没有旧路可退**
+    //      （S5a 删掉了 `mode 0` + 五分类）；想走壳就必须在这里逐槽入单，否则生成期响亮 fail。
     //   ⛔ 上面已经入单的槽（`createfilea` 等）不再重复写（判据是名字，重复行没有语义）。
     // -----------------------------------------------------------------------------------
     if (m == "kernel32" && n == "getfilesize") return true;
@@ -230,7 +230,7 @@ inline bool shimShellMigrated(std::string_view module, std::string_view name) {
     //     / `ReadFile` 已建立先例（壳与旧路是**同一个** shim 实现）。
     //   ⛔ 这是**逐槽**显式清单：本批只加这一个槽；50 根里另外 4 个 `call %reg` 站点是
     //      `mov edx,[eax+2Ch]` / `[eax+4]` 的 **vtable 调用**（运行期才知道的 guest 函数），
-    //      `import_call_sites` 里**没有**它们 ⇒ 仍走 `mode 0` + 五分类（S5 不收这一类）。
+    //      `import_call_sites` 里**没有**它们 ⇒ 走前置 D 的**动态目标 HANDOFF**（S5 不收这一类）。
     // -----------------------------------------------------------------------------------
     if (m == "kernel32" && n == "globalfree") return true;
     return false;

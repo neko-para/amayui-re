@@ -2399,18 +2399,15 @@ int runApp(int argc, char** argv, const AppOptions& options) {
         if (ps.dispatches != 0) {
             std::printf("proto-dabi: dispatches=%llu full-copies=%llu full-bytes=%llu d2d-calls=%llu"
                         " d2d-ok=%llu bridge-calls=%llu bridge-bytes=%llu"
-                        " shim-post=%llu shim-stub=%llu shim-step=%llu shim-cb=%llu/%llu shim-stop=%llu"
-                        " shim-bound=%llu shim-post-ok=%llu shim-bytes=%llu rep-bulk=%llu rep-bytes=%llu"
+                        " shim-bytes=%llu rep-bulk=%llu rep-bytes=%llu"
                         " shim-shell=%llu shim-shell-esp-bad=%llu"
                         " callback-pump=%llu callback-resume=%llu callback-not-entry=%llu"
                         " cont-ok=%llu cont-fallback=%llu fault-state-store=%llu"
                         " host-bytes=%llu host-in=%llu host-out=%llu"
                         " sync-call=%llu sync-call-ok=%llu sync-call-stop=%llu roles=%X"
                         "（P2b v1/P2b-4/P2b-5/P2b-6：正常 dispatch 0 次整块 268 B；d2d-calls=站点进入 / d2d-ok=status 0；"
-                        "bridge=调用点第一次派发；shim-post=@lift_shim_post 进入 / shim-stub=③ / shim-step=⑤ /"
-                        "shim-cb=④命中(进入泵)/④入口不匹配(降级⑤) / shim-post-ok=①回到 resume /"
-                        "shim-bound=⑤的64步预算耗尽(交回宿主,⛔不是响亮停) /"
-                        "shim-bytes=③的 2×40 B / rep-bulk=闭包 rep 快路径 / rep-bytes=2×40 B/次；"
+                        "bridge=调用点第一次派发（S5a 后无发射点）；"
+                        "shim-bytes=③桩页 / %%ShimOut 壳的 2×40 B / rep-bulk=闭包 rep 快路径 / rep-bytes=2×40 B/次；"
                         "shim-shell=%%ShimOut 薄壳执行次数 / shim-shell-esp-bad=esp 断言失败次数(sp+4+stdcall_bytes)；"
                         "callback-pump=内联泵进入 / callback-resume=回调在同一宿主调用里跑完 /"
                         "cont-ok=跨分量真续接 / cont-fallback=交回宿主 / fault-state-store=fault 冷块提交 /"
@@ -2425,14 +2422,6 @@ int runApp(int argc, char** argv, const AppOptions& options) {
                         static_cast<unsigned long long>(ps.d2d_ok),
                         static_cast<unsigned long long>(ps.bridge_calls),
                         static_cast<unsigned long long>(ps.bridge_bytes),
-                        static_cast<unsigned long long>(ps.shim_post),
-                        static_cast<unsigned long long>(ps.shim_post_stub),
-                        static_cast<unsigned long long>(ps.shim_post_step),
-                        static_cast<unsigned long long>(ps.shim_post_cb),
-                        static_cast<unsigned long long>(ps.shim_post_cb_deg),
-                        static_cast<unsigned long long>(ps.shim_post_stop),
-                        static_cast<unsigned long long>(ps.shim_post_bound),
-                        static_cast<unsigned long long>(ps.shim_post_ok),
                         static_cast<unsigned long long>(ps.shim_bytes),
                         static_cast<unsigned long long>(ps.rep_bulk),
                         static_cast<unsigned long long>(ps.rep_bytes),

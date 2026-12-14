@@ -247,7 +247,8 @@ struct GenStructure {
     //     **同一份** `PeImage::imports` 填（与 `import_slots` 同一条遍历 ⇒ 槽 EA 口径不可能漂）；
     //   · 空集 ⇒ 发射器**一个字节都不改**（今天所有夹具 / `--proto-dabi` 的既有产物逐字节相同）；
     //   · 非空 ⇒ 这些槽在 **D 体**里的 `call [IAT 槽]` 站点改走 `%ShimOut` 薄壳（§13.3.2），
-    //     其余站点（含不在本集合里的槽）照旧走 mode 0 派发 + 五分类。
+    //     不在本集合里的槽**没有旧路可退**（S5a 删掉了 `mode 0` + 五分类）⇒ 生成期响亮 fail；
+    //     想走壳就逐槽入单，⛔ 不要静默退回旧语义。
     //     ★ S5 前置 C 起，两个**既有**站点形状的站点也消费本集合（同一个 `emitProtoCallShell`）：
     //       `call <导入 thunk>`（前置 A，`import_thunk_slots`）与 `mov %reg,[槽]` + `call %reg`
     //       （前置 C，`import_call_sites`）。三者只在"站点 → 槽"的解析方式上不同。
@@ -269,7 +270,8 @@ struct GenStructure {
     //   ⛔ 不在发射器里重新解码 / 重新猜；这里就是唯一一次解析（生成期、确定性）。
     //   消费者 = `emitProtoCall` 的 thunk 分支：`target ∈ 本表` ∧ `槽 ∈ shim_shell_slots`（**清单**才是
     //   "能不能走壳"的判据）⇒ `emitProtoCallShell(in, 槽)`（与 `call [IAT 槽]` 站点**同一个**形状）。
-    //   ★ 槽不在 `shim_shell_slots` ⇒ 这个分支不命中 ⇒ 仍走 `mode 0` + 五分类（清单外的槽一个字节都不变）。
+    //   ★ 槽不在 `shim_shell_slots` ⇒ 这个分支不命中 ⇒ 落到 `emitProtoCall` 末尾的响亮 fail
+    //     （清单外的槽已没有旧路可退；⛔ 不放宽成"所有 thunk 都走壳"）。
     std::map<std::uint32_t, std::uint32_t> import_thunk_slots;
 };
 

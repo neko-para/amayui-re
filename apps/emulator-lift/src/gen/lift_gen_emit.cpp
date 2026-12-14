@@ -2557,20 +2557,17 @@ private:
     void emitRet(const Insn& in);
     void emitTrap(const Insn& in, const char* reason);
     // ---- P2a / P2b：单函数 D-ABI 原型（P2b v1：specialized body + generic thunk）----
-    //   `emitProtoSupport` = 类型 / declare / `@lookup_entry` / `@lift_enter` / `@lift_shim_post`
-    //   （一个 `.ll` 一份）；
+    //   `emitProtoSupport` = 类型 / declare / `@lookup_entry` / `@lift_enter`（一个 `.ll` 一份）；
     //   `finalizeProtoV1`  = 把后置的 header / live-in prelude 插进 specialized body，再发 thunk / wrapper；
     //   `emitProtoThunk`   = generic thunk（canonical → `%g_F_in` 装载 + 调 specialized + `%GuestRet`）；
     //   `emitProtoWrapper` = **同名旧 ABI wrapper**（`LiftFn` 签名不变；host 边界按字段同步）；
     //   `dabiCommitAndReturn` = specialized body 出口：live-out payload + status/detail（`%g_F_out`）。
     void emitProtoSupport();
-    // ★ P2b-4：`@lift_shim_post` —— v14 §3.7 的五分类 IR adapter（cold + noinline + 真循环）。
-    //   ⛔ 五分类**只有这一份**：v1 调用点的非 D→D 路径（直接 / 间接 / shim / 非入口）全走它。
-    void emitProtoShimPost();
     // ★ AOT v13 / S1b：`%ShimOut` 类型 + 每个被选槽一个 `define internal @shim_p0_<slot>` 薄壳。
     void emitProtoShimShells();
     // ★ P2b-6：`@lift_proto_callback_pump` —— ④ 的内联泵（v14 §4.6 的循环；一个 `.ll` 一份）。
-    //   ⛔ 不复制五分类：③ 桩页 / ⑤ 一步派发 / 入口降级都复用既有 runtime helper。
+    //   ★ S5a 删掉五分类 IR adapter 后本泵**没有调用点**（S5c 一并清）；它的 ③ 桩页 / 入口降级
+    //     仍复用既有 runtime helper，⛔ 不复制第二份分类。
     void emitProtoCallbackPump();
     // ★ AOT v13 / S4a：`%GuestOut` + `@lift_call_guest_sync`（宿主 → guest 的**同步调用**；
     //   设计 §13.3.4）。一个 `.ll` 一份；与 `@lift_enter` 在同一个 support chunk。
@@ -3450,9 +3447,11 @@ void FnEmit::emitProtoPhi(std::uint32_t block_ea) {
             hit->second.at(block_ea).empty()) {
             // ★ P2b-2：某些边（尾调用 / 内联续接）没有登记 IR 源 label。块的常规分支就是
             //   `bb_<p>`；先用它，LLVM 的结构校验会在错的时候红。
-            // ★ P2b-3：前驱若以 `call` 收尾，它的续接边在 `pd_d2d_ok_*` / `pd_sp_ok_*`
-            //   块里（**确定性 label**，见 `emitProtoCall`）⇒ 必须按那条边登记，
+            // ★ P2b-3：前驱若以 `call` 收尾，D→D 的续接边在 `pd_d2d_ok_*` 块里
+            //   （**确定性 label**，见 `emitProtoCall`）⇒ 必须按那条边登记，
             //   ⛔ 不能落回 `bb_<p>`（那个块以 `ret` 收尾，根本没有这条边）。
+            //   ★ S5a：非 D→D 的调用点只剩"壳（`pd_sh_ok_*`，自己登记 `edge_src_label_`）"与
+            //   "HANDOFF（本帧放弃，不产生续接块）"两条出口 ⇒ 这里不再为它猜 label。
             std::string guess = "bb_" + hexEa(p);
             const auto bit = comp_.blocks.find(p);
             if (bit != comp_.blocks.end() && !bit->second.insns.empty()) {
@@ -3460,12 +3459,8 @@ void FnEmit::emitProtoPhi(std::uint32_t block_ea) {
                 if (term.op == Op::Call && term.ea + term.length == block_ea) {
                     const Operand& op = term.op0();
                     const std::uint32_t tgt = (op.kind == OpKind::Imm) ? genBranchTarget(term) : 0;
-                    // ★ P2b-4：非 D→D 的调用点现在统一经 `@lift_shim_post`，成功臂是 `pd_sp_ok_*`
-                    //   （P2b-3 的 `pd_call_ok_*` / `pd_old_ok_*` 已删 —— 那条边不存在了）。
                     if (tgt != 0 && ir_target_.proto_dabi_eas.count(tgt) != 0) {
                         guess = "pd_d2d_ok_" + hexEa(p) + "_" + hexEa(block_ea);
-                    } else {
-                        guess = "pd_sp_ok_" + hexEa(p) + "_" + hexEa(block_ea);
                     }
                 }
             }
@@ -4918,8 +4913,9 @@ bool FnEmit::protoExitTarget(std::uint32_t ea) const {
 }
 
 // ★ P2b-4：`protoCallBridgeTarget`（P2b-3 的 D↔old 桥判据）已删 —— 闭包 body 的**所有**非 D→D
-//   调用点现在走同一条形状（一次 `@lift_proto_step` + `@lift_shim_post` 五分类），不再按
-//   "直接静态 guest call / 其它"分两条发射路径。⛔ 不要把它加回来（那会让五分类在发射器里出现第二份）。
+//   调用点都由"壳 / HANDOFF / D→D"三条形状之一承接，不再按"直接静态 guest call / 其它"分两条
+//   发射路径。★ S5a 起旧路（`mode 0` 派发 + 五分类）已整条删除 ⇒ 不属于这三条的站点在
+//   `emitProtoCall` 末尾响亮 fail。⛔ 不要把旧路加回来。
 
 std::string FnEmit::switchLabelFor(std::uint32_t ea) const {    if (ea == comp_.root && structure_.intrinsic_roots.count(ea) != 0) {
         return "%lintr_entry_" + hexEa(ea);
@@ -5208,7 +5204,7 @@ void FnEmit::emitProtoHandoffImpl(const std::string& target_operand, std::uint32
     if (!in_frame) {
         emitOut(1073741824u, target_operand, false);
         // ★ 本函数刚刚用 `stGep` 发过 `%st` GEP（只在本块内支配）。调用方可能在**兄弟块**里
-        //   继续发 IR（例：`pd_sp_esc_*` 是同一个 `br i1` 的另一臂）⇒ 清掉缓存，让那个块发
+        //   继续发 IR（例：`pd_d2d_esc_*` / `pd_sh_esc_*` 是同一个 `br i1` 的另一臂）⇒ 清掉缓存，让那个块发
         //   自己的 GEP。⛔ 不清就是 `Instruction does not dominate all uses!`（实测 26 根构建红）。
         for (auto& g : st_gep_) g.clear();
         return;
@@ -5428,7 +5424,8 @@ void FnEmit::emitProtoCall(const Insn& in) {
     //   ★ AOT v13 / S1b：**被选槽**的 `call [IAT 槽]` 站点走 13.3.2 的真调用（薄壳）。
     //     判据只有两条：① 操作数是**纯绝对** IAT 槽（`absoluteSlotEa`，与 `IatModel` 同一份）；
     //     ② 槽 ∈ `structure_.shim_shell_slots`（构建期常量清单，见 `gen/lift_iat.h`）。
-    //     ⛔ 其余站点（含清单外的槽 / 间接调用 / 直接调用）**一行都不改**：仍走 mode 0 派发 + 五分类。
+    //   ★ S5a：旧路（`mode 0` 派发 + 五分类）已整条删除 ⇒ 不满足下面任一条迁移判据的静态站点
+    //     在本函数末尾**响亮 fail**（⛔ 不静默退回旧路）。
     {
         std::uint32_t shell_slot = 0;
         if (op.kind == OpKind::Mem && absoluteSlotEa(op, &shell_slot) &&
@@ -5449,8 +5446,8 @@ void FnEmit::emitProtoCall(const Insn& in) {
     //   满足 ⇒ 与上面 `call [IAT 槽]` 站点**同一个** `emitProtoCallShell(in, 槽)` 形状：压 `ret` →
     //   9 槽 → canonical → `call %ShimOut @shim_p0_<槽>(host, mem, %sp)` → status 0 时 9 槽落回 SSA +
     //   `br bb_<ret>`（槽的 runtime 闸仍是 `rd32(槽) == def->stub_ea`）。
-    //   ★ 不满足 ② 时**仍走旧路**（不是 `fail()`）：328 个 thunk 里本趟只有 5 个槽入单，其余槽的
-    //     调用站点必须保持现状（"清单外的槽一个字节都不变"）；S5 才逐槽决定剩下那批。
+    //   ★ 不满足 ② 时**不再有旧路可退**（S5a 已删）：落到本函数末尾的响亮 fail ⇒ 想走壳就
+    //     逐槽显式入单（"清单外的槽一个字节都不变"这条口径随旧路一起消失）。
     {
         std::uint32_t thunk_slot = 0;
         if (op.kind == OpKind::Imm && target != 0) {
@@ -5476,9 +5473,8 @@ void FnEmit::emitProtoCall(const Insn& in) {
     //   满足 ⇒ 与上面 `call [IAT 槽]` / 导入 thunk **同一个** `emitProtoCallShell(in, 槽)` 形状
     //   （压 `ret` → 9 槽 → canonical → `call %ShimOut @shim_p0_<槽>` → status 0 时 9 槽落回 SSA +
     //   `br bb_<ret>`；槽的 runtime 闸仍是 `rd32(槽) == def->stub_ea`）。
-    //   ★ 不满足 ①/② 时**仍走旧路**（不是 `fail()`）：清单外的槽一个字节都不变；
-    //     溯源不唯一（vtable `mov edx,[eax+2Ch]`、运行期才知道的目标）**本来就不在** ① 里 ⇒
-    //     它们继续走 `mode 0` + 五分类（S5 只删旧路，⛔ 不发明"任何间接调用都走壳"）。
+    //   ★ 不满足 ①/② 时**不再有旧路可退**（S5a 已删）：清单外的槽 / 溯源不唯一的站点由下面
+    //     的动态目标 HANDOFF 或本函数末尾的响亮 fail 承接（⛔ 不发明"任何间接调用都走壳"）。
     {
         std::uint32_t reg_slot = 0;
         if (op.kind == OpKind::Reg) {
@@ -5504,14 +5500,14 @@ void FnEmit::emitProtoCall(const Insn& in) {
     //        `import_slots`，见 `lift_gen.cpp` 的解析）—— 经 thunk 的 shim 调用**保持现状**
     //        （前置 A 的处置面；这里一个字节都不改）；
     //     ④ 返回地址可派发（`dispatchable(ret)`）—— 本帧放弃后宿主必须能从 `ret` 继续，
-    //        否则与旧的 `pd_sp_ok_` 一样**响亮失败**（⛔ 不放宽成"任何 resume 都放行"）。
+    //        否则与别的 HANDOFF 一样**响亮失败**（⛔ 不放宽成"任何 resume 都放行"）。
     //   ★ `dispatchable` 与 S0 的 `resumeDispatchable()` **同一组谓词**（owner / dropped / 桩页），
     //     只差第一项：这里用**派发入口集** `gpr_entries_`（components 的 entries 并集，含 D21
     //     跳表 case —— 那才是 `lift_table.inc` 的真集合），而不是 `entries_`（= `all_entries`，
     //     它只决定"边目标要不要 `ret i32`"）。26/28/50 三档上两者逐项相同（没有站点依赖那个差）；
     //     差别只在"D21 跳表 case 当 callee"这一类 —— `entries_` 会把它误判成"不可派发"。
     //     ⛔ 不改 `resumeDispatchable()` 本身（S0 的面一个字都不动）。
-    //   `call [IAT 槽]`（Mem）在上面两个分支里处置；清单外的槽仍走旧路。
+    //   `call [IAT 槽]`（Mem）在上面两个分支里处置；清单外的槽不再有旧路可退（S5a）。
     auto dispatchable = [this](std::uint32_t ea) {
         return gpr_entries_.count(ea) != 0 && ownerOf(ea) != 0 && dropped_.count(ea) == 0 &&
                !inShimPage(ea);
@@ -5524,8 +5520,8 @@ void FnEmit::emitProtoCall(const Insn& in) {
             return;
         }
         // ★ `bb_<resume>` 还在本分量里、且**多前驱**时，`emitProtoPhi` 会按 `preds_` 给每个前驱
-        //   找 IR 源 label（找不到就猜 `pd_sp_ok_<p>_<resume>` —— 那是旧路径的成功臂，本帧放弃后
-        //   **不再存在**）⇒ 把这条 guest 边从 `preds_` 里拿掉，让 phi / region-SSA 看到真实的
+        //   找 IR 源 label（本帧放弃后这条 guest 边**没有**对应的成功臂块）⇒ 把这条 guest 边从
+        //   `preds_` 里拿掉，让 phi / region-SSA 看到真实的
         //   前驱集（否则一个不存在的 label 会进 phi ⇒ 非法 IR）。
         //   单前驱时不必动：`emitProtoPhi` 只做 seed、不引用 label（改了只会让这条**死代码**的
         //   取值来源变、diff 变大）。
@@ -5571,8 +5567,8 @@ void FnEmit::emitProtoCall(const Insn& in) {
                      " is outside the component and is not a dispatchable entry (lift_table.inc)");
                 return;
             }
-            // 同前置 B 的 `preds_` 清理：`bb_<ret>` 还在本分量里、且多前驱时，旧路径的成功臂
-            // `pd_sp_ok_<pair>` 不再存在 ⇒ 把这条 guest 边从 `preds_` 里拿掉（否则 phi 引用一个
+            // 同前置 B 的 `preds_` 清理：`bb_<ret>` 还在本分量里、且多前驱时，本帧放弃后这条
+            // 调用边没有成功臂块 ⇒ 把这条 guest 边从 `preds_` 里拿掉（否则 phi 引用一个
             // 不存在的 label）。单前驱时不必动（与静态分支同一条理由）。
             if (comp_.blocks.count(ret) != 0) {
                 const auto pit = preds_.find(ret);
@@ -5589,105 +5585,15 @@ void FnEmit::emitProtoCall(const Insn& in) {
             return;
         }
     }
-    // ---- 非 D→D：**一次派发 + `@lift_shim_post` 五分类**（P2b-4；取代 P2b-3 的桥 / HANDOFF 两条）----
-    //   ★ S5 前置 D 起，**运行期才知道目标**的间接站点（`call %reg` / 非绝对 `call [mem]`）已在上面
-    //     走 HANDOFF 动态目标；到这里来的只剩"静态面解析得出"的站点（静态 Imm 目标 / 清单外的
-    //     绝对 IAT 槽 / 溯源唯一但槽不在清单里的 `call %reg`）—— 它们的处置**一个字节都没变**。
-    //   ① 读动态目标（`call [esp+x]` 必须在 push 之前读）；
-    //   ② `pushValue(resume)`（返回地址写 guest 内存，SSA esp）；
-    //   ③ 把本帧 9 槽 + eip 提交到 canonical（逐字段，⛔ 不是 268 B 整块）；
-    //   ④ `%nxt = @lift_proto_step(host, mem, target, 0)`：一次 `lift_dyn` 步（40 B 同步）；
-    //      miss ⇒ 原样返回 target（⇒ adapter 把它分到 ③ 桩页 / ⑤ 其它 guest EA / 保留值）；
-    //   ⑤ `%r = @lift_shim_post(host, mem, %nxt, resume)`：五分类 + 有界嵌套（③ 跑 shim / ⑤ 再派发）；
-    //   ⑥ status 0 ⇒ 从 canonical 逐字段重载 9 槽（36 B）+ `br bb_<resume>`（**留在 v1 body**）；
-    //      否则上抛：status 3（SEH）本轮翻 HANDOFF（detail = 派发 EA；泵 = P2b-6），
-    //      status 1（halt）/ kProtoHandoff（④ 回调交回宿主）原样。
-    //   ⇒ `4E7D0D` 的 `_malloc` → `_callnewh` → `DecodePointer` → resume 整条链留在同一个 D 帧里
-    //     （P2b-3 的阻断 A）；⛔ 不复制第二份五分类（③ / ⑤ 都在 adapter 的循环里）。
-    std::string dyn;
-    if (op.kind == OpKind::Imm) {
-        dyn = i32c(target);
-    } else {
-        dyn = readValue(op);  // 必须在 pushValue 之前读（call [esp+x] 的 esp 语义）
-    }
-    pushValue(i32c(ret));
-    for (int s = 0; s < 9; ++s) {
-        add("store i32 " + loadReg(s) + ", ptr " + stGep(s) + ", align 4");
-        ++st_store_lines_;
-        ++stats_->proto_dabi_wrapper_stores;
-    }
-    add("store i32 " + dyn + ", ptr " + protoGep("%st", 36) + ", align 4");
-    const std::string nxt = tmp();
-    add(nxt + " = call i32 @lift_proto_step(ptr %host, ptr %mem, i32 " + dyn + ", i32 0)");
-    const std::string sp_r = tmp();
-    add(sp_r + " = call %GuestRet @lift_shim_post(ptr %host, ptr %mem, i32 " + nxt + ", i32 " + i32c(ret) + ")");
-    const std::string sp_st = tmp();
-    add(sp_st + " = extractvalue %GuestRet " + sp_r + ", 0");
-    const std::string sp_dt = tmp();
-    add(sp_dt + " = extractvalue %GuestRet " + sp_r + ", 1");
-    const std::string sp_ok = tmp();
-    add(sp_ok + " = icmp eq i32 " + sp_st + ", 0");
-    add("br i1 " + sp_ok + ", label %pd_sp_ok_" + pair + ", label %pd_sp_esc_" + pair);
-    put("pd_sp_ok_" + pair + ":\n");
-    {
-        // status 0 ⇒ 现场在 canonical（`@lift_shim_post` / callee 刚写完）。
-        const bool resume_local = comp_.blocks.count(ret) != 0 && !mustDispatchAt(ret);
-        if (resume_local || (comp_.blocks.count(ret) == 0 && resumeDispatchable(ret))) {
-            for (int s = 0; s < 9; ++s) {
-                const std::string v = tmp();
-                add(v + " = load i32, ptr " + stGep(s) + ", align 4");
-                reg_cache_[s] = v;
-                reg_dirty_[s] = false;
-            }
-        }
-        if (resume_local) {
-            snapshotExit(cur_block_ea_);
-            edge_src_label_[cur_block_ea_][ret].insert("pd_sp_ok_" + pair);
-            add("br label %bb_" + hexEa(ret));
-        } else if (comp_.blocks.count(ret) == 0 && resumeDispatchable(ret)) {
-            // ★ AOT v13 / S0（REQ-01M9R8E746D8MJPTZY00TDRZ7P）：`call` 的 resume 在**本分量外**
-            //   ⇒ 本帧在 SSA 里没有可继续的块（上面已把 helper 写完的 canonical 读回 SSA）。
-            //   收口 = HANDOFF `{0x40000000, resume}`：9 槽 + eip=resume 提交，宿主从 resume 继续。
-            //   ⛔ 不是 `br bb_<resume>`；⛔ 也不是"继续跑本帧"（那是 pd_cont_* 的语义）。
-            emitProtoHandoff(ret, /*plain=*/true);
-            // ⚠ 不能 `return`：下面 `pd_sp_esc_` 仍是非 0 臂（status != 0）的唯一出口。
-        } else if (comp_.blocks.count(ret) == 0) {
-            // ★ S0 的响亮失败面（理由见 `emitProtoCall` 的 D→D 分支同一条）。
-            fail("proto-dabi v1: dispatched call resume 0x" + hexEa(ret) +
-                 " is outside the component and is not a dispatchable entry (lift_table.inc)");
-            return;
-        } else {
-            fail("proto-dabi v1: dispatched call resume 0x" + hexEa(ret) + " is outside the component");
-            return;
-        }
-    }
-    put("pd_sp_esc_" + pair + ":\n");
-    // 非 0：canonical 已是 helper 写完的现场 ⇒ 先把 eip 写成 detail（下一 EA / 派发 EA）。
-    add("store i32 " + sp_dt + ", ptr " + protoGep("%st", 36) + ", align 4");
-    // status 3 = SEH pending：本轮不泵（P2b-6），翻成 HANDOFF 交回宿主（detail = 派发 EA）
-    //   ⇒ 与 P2b-3 的 `pd_old_ok` / HANDOFF 行为一致（宿主 lookup miss ⇒ 响亮停，⛔ 不静默）。
-    const std::string sp_is3 = tmp();
-    add(sp_is3 + " = icmp eq i32 " + sp_st + ", 3");
-    const std::string sp_st2 = tmp();
-    add(sp_st2 + " = select i1 " + sp_is3 + ", i32 1073741824, i32 " + sp_st);
-    for (int s = 0; s < 9; ++s) {
-        const std::string v = tmp();
-        add(v + " = load i32, ptr " + stGep(s) + ", align 4");
-        reg_cache_[s] = v;
-        reg_dirty_[s] = false;
-    }
-    const std::string sp_o0 = tmp();
-    add(sp_o0 + " = insertvalue %g_" + hexEa(comp_.root) + "_out zeroinitializer, i32 " + sp_st2 + ", 0");
-    const std::string sp_o1 = tmp();
-    add(sp_o1 + " = insertvalue %g_" + hexEa(comp_.root) + "_out " + sp_o0 + ", i32 " + sp_dt + ", 1");
-    std::string sp_out = sp_o1;
-    for (int s = 0; s < 9; ++s) {
-        const std::string n = tmp();
-        add(n + " = insertvalue %g_" + hexEa(comp_.root) + "_out " + sp_out + ", i32 " + reg_cache_[s] +
-            ", " + std::to_string(2 + s));
-        sp_out = n;
-    }
-    add("ret %g_" + hexEa(comp_.root) + "_out " + sp_out);
+    // ---- ★ S5a：旧路（`mode 0` 派发 + 五分类）**整条已删除** ----
+    //   走到这里说明这个调用点**不属于任何已迁移的形状**：不是 D→D、不是被选槽的 `call [IAT 槽]` /
+    //   导入 thunk / `import_call_sites` 壳站点，也不是可派发的静态 guest call / 动态目标 HANDOFF。
+    //   ⛔ 不静默退回旧路：迁移清单是**全局**的，每一个槽都必须**逐槽显式入单**；没入单的站点
+    //   如果悄悄走旧语义，就正是"清单空了 = 全迁完了"的那种假绿。
+    //   ⇒ 生成期响亮 fail 并点名站点（覆盖报告据此说清原因），⛔ 不放宽成"任何调用都放行"。
+    fail("proto-dabi v13 S5: call site 0x" + hexEa(in.ea) +
+         " matches no migrated shape (shim shell / D->D / HANDOFF)");
+    return;
 }
 
 // =====================================================================================
@@ -5701,7 +5607,7 @@ void FnEmit::emitProtoCall(const Insn& in) {
 //                 `br bb_<resume>`；★ 若 `%resume` 在**本分量外**（S0）⇒ 不 `br`，走
 //                 HANDOFF `{0x40000000, resume}`（站点已压返回地址、shim 已正常返回 ⇒
 //                 本帧明确放弃，宿主从 resume 继续）。
-//   否则       ⇒ 与旧路径的 `pd_sp_esc_` **同形**（status 3 ⇒ HANDOFF；eip = next）
+//   否则       ⇒ 与一次普通调用出口**同形**（canonical 已是 runtime 薄壳写回的现场 / eip = next；status 3 ⇒ HANDOFF）。
 //
 // ★ AOT v13 / S3a（REQ-01M9R2K74MHJKSTDXH7976KS4G）：status 0 臂**一个槽都不许挑** ——
 //   `%ShimOut` 携带 canonical 的全部 9 槽（字段 2..10），这里 9 条 `extractvalue` 一一落回
@@ -5770,10 +5676,10 @@ void FnEmit::emitProtoCallShell(const Insn& in, std::uint32_t slot_ea) {
         fail("proto-dabi v13 S1: shim-shell resume 0x" + hexEa(ret) + " is outside the component");
         return;
     }
-    // ⑤ 非 0 出口：与今天的 `pd_sp_esc_` **同形**
+    // ⑤ 非 0 出口：与普通调用出口**同形**
     //    （canonical 已是 runtime 薄壳写回的现场 ⇒ 逐槽 load；eip = next；status 3 ⇒ HANDOFF）。
     //    ★ **S1 的显式临时偏离（复审 P3 点名）**：`status == 3`（SEH-pending）在这里翻成
-    //      `0x40000000`（HANDOFF）是**沿用旧 `pd_sp_esc_` 的翻法**，目的是 S1 的"零行为变化"；
+    //      `0x40000000`（HANDOFF）是**沿用旧的非 0 出口翻法**，目的是 S1 的"零行为变化"；
     //      设计 §13.3.2 的终态是**调用点立即 `@seh_pump`（⛔ 不上抛）**。
     //      ⇒ S4/S5 必须把这一块换成就地泵；⛔ 不要在这里"顺手"改成泵（S1 的判据是别动旧路径）。
     put("pd_sh_esc_" + pair + ":\n");
@@ -9944,12 +9850,10 @@ void FnEmit::emitProtoSupport() {
     // ★ P2b-3：`d2d-ok`（status 0 返回）与 D↔old 桥（一次普通派发 + 逐字段同步）。
     put("declare void @lift_proto_d2d_ok(ptr)\n");
     put("declare void @lift_proto_stop(ptr, i32, i32)\n");
-    // ★ P2b-4：`@lift_shim_post` 的 runtime 面（五分类在 IR；这里只有"必须落 C++"的动作）。
-    put("declare void @lift_proto_shim_post_enter(ptr)\n");
-    put("declare void @lift_proto_shim_post_ok(ptr)\n");
+    // ★ S5a：五分类 IR adapter 已删除 ⇒ 它自己独占的三个 declare（进入 / ok / 预算耗尽）不再发。
+    //   下面四个仍是**活引用**：响亮停 / 桩页判据 / 桩页执行 / 回调判据 —— 由 `emitProtoCallbackPump`
+    //   与 HANDOFF 的分支调用（泵本身是 S5c 的范围，⛔ 本批不动）⇒ 声明保留。
     put("declare void @lift_proto_shim_post_stop(ptr, i32)\n");
-    // ★ 2026-12-14：⑤ 的 64 步预算耗尽 ⇒ **交回宿主**（HANDOFF `%sp_cur`），⛔ 不是响亮停。
-    put("declare void @lift_proto_shim_post_bound(ptr)\n");
     put("declare i32 @lift_proto_in_stub_page(ptr, i32)\n");
     put("declare i32 @lift_proto_shim_stub(ptr, ptr, i32)\n");
     put("declare i32 @lift_proto_callback_active(ptr)\n");
@@ -10018,7 +9922,6 @@ void FnEmit::emitProtoSupport() {
     // ★ AOT v13 / S4a：同步调用（`%GuestOut` + `@lift_call_guest_sync`）。与 `@lift_enter`
     //   同一个 support chunk（ON 只改 part00；OFF 一个字节都不发）。
     emitProtoCallGuestSync();
-    emitProtoShimPost();
     emitProtoCallbackPump();
     emitProtoShimShells();
 }
@@ -10301,178 +10204,10 @@ void FnEmit::emitProtoShimShells() {
     }
 }
 
-// ★ P2b-4：`@lift_shim_post` —— v14 §3.7 的**五分类 IR adapter**（一个 `.ll` 一份；不是 runtime 符号）。
-//
-//   ★ v17 起它拆成**两个** define（见本函数体内 v17 注记与设计单 §3.7 的 v17 段）：
-//     · `@lift_shim_post`      —— front wrapper（`noinline`）：`enter` 一次 + 入口 ①/②a + tail call slow；
-//     · `@lift_shim_post_slow` —— 完整五分类（`cold` + `noinline` + **真循环**）。
-//   五分类的**顺序写死**（都在 slow 里）：① resume → ②a halt → ②b SEH → 保留值(0 / 0xFFFFFFFF)
-//   → ③ 桩页 → ④ 回调 → ⑤ 其它。
-//   循环形状（v14 §8.2 的展开闸门）：循环头 3 个 phi（总步数 / 连续 shim 链 / `%cur`；
-//   `sp_again` 的 `br` 带 `!llvm.loop.unroll.disable`）⇒ `-O2` 不把它展开成 8 份分类链
-//   （P1 的 243 指令是**展开版**）。
-//   ⛔ ③ 之后的"重新分类"与 ⑤ 的"再派发一步"共用同一个循环头 —— 五分类只有这一份。
-//   ⛔ 保留值必须排在 ③ 之前、② 之后（v14 的插入点；v8 曾把它放在 ⑤ 之前 ⇒ 回调体内 `next==0`
-//      会先命中 ④ / ③ 的误判）。
-void FnEmit::emitProtoShimPost() {
-    // ★ v17（P2b-0 的 gate 重划）：**front wrapper + `cold` slow**。
-    //   ⛔ 这不是热路径优化：两个跑次的 shim-post/stub/step/ok —— SAVE10
-    //   （`save-ab-1-on.log:64`）= **34,188 / 34,198 / 34,162 / 34,187**，boot-240
-    //   （`on-boot-240.log:3240`）= **14,504 / 14,515 / 14,493 / 14,502** ⇒ 真实序列是 **⑤→③→①**，
-    //   **入口 ① 的份额 ≈ 0** ⇒ wrapper 几乎每一次都 tail call slow，热路径一步没少。
-    //   gate 因此读作"**front wrapper** ≤100 指令"；slow 单列 `cold`；wrapper/slow/total 三者同报
-    //   （v17 实测 38 / 314 / 352 真指令）。⛔ wrapper 必须保 `noinline`（2,258 个调用站点不许内联它）。
-    const std::string w_attrs = ir_target_.empty() ? " noinline" : " noinline #0";
-    const std::string attrs = ir_target_.empty() ? " cold noinline" : " cold noinline #0";
-    put("define %GuestRet @lift_shim_post(ptr %host, ptr %mem, i32 %next, i32 %ret_ea)" + w_attrs + " {\n");
-    put("entry:\n");
-    // `enter` 只在 wrapper 记一次（slow 不再记，否则同一次进入被计两次）。
-    add("call void @lift_proto_shim_post_enter(ptr %host)");
-    // ① resume / ②a halt：只有"入口就是 `%ret_ea` / `kLiftHalt`"这两种少数情况在 wrapper 里直接返回。
-    add("%sp_fr = icmp eq i32 %next, %ret_ea");
-    add("br i1 %sp_fr, label %sp_fast_resume, label %sp_fast_chk_halt");
-    put("sp_fast_resume:\n");
-    add("call void @lift_proto_shim_post_ok(ptr %host)");
-    add("ret %GuestRet zeroinitializer");
-    put("sp_fast_chk_halt:\n");
-    add("%sp_fh = icmp eq i32 %next, -2");  // ::kLiftHalt = 0xFFFFFFFE
-    add("br i1 %sp_fh, label %sp_fast_halt, label %sp_fast_slow");
-    put("sp_fast_halt:\n");
-    add("%sp_fh0 = insertvalue %GuestRet zeroinitializer, i32 1, 0");
-    add("ret %GuestRet %sp_fh0");
-    put("sp_fast_slow:\n");
-    add("%sp_slow_r = tail call %GuestRet @lift_shim_post_slow(ptr %host, ptr %mem, i32 %next, i32 %ret_ea)");
-    add("ret %GuestRet %sp_slow_r");
-    put("}\n\n");
-    // `@lift_shim_post_slow` = **完整五分类**（⛔ 不是"只剩 ③/④/⑤"：③ 的 shim 正常返回 resume、
-    //   ②a 返回 halt ⇒ 循环**必须重判 ①/②a/②b/保留值**）。`cold` + 真循环（见下方 unroll.disable）。
-    put("define %GuestRet @lift_shim_post_slow(ptr %host, ptr %mem, i32 %next, i32 %ret_ea)" + attrs + " {\n");
-    put("entry:\n");
-    add("br label %sp_loop");
-    // 循环头：**三个 phi 都在头里**（总步数 it / 连续 shim 链 sc / cur），上界判定在头里、
-    //   `it` 的 +1 紧跟判定之后 —— ⛔ 不要把 `it` 的 phi 放到 `sp_again`（实测：`-O2` 的 LoopRotate
-    //   会把那个形状的计数器整个删掉，有界循环变无界）。这个形状在 `-O2` 下保留 `%exitcond`。
-    //   两个上界：③ 的**连续** shim 链 ≤ 8（v14 §3.7：桩 EA 自指 / shim 链打转）；⑤ 的嵌套派发
-    //   总步数 ≤ 64（原型：一次 guest `ret` 交接 = 一步；bad_alloc 那条链要 ~15 步；
-    //   ⛔ 设计里的 "≤8" 只约束 ③ 的重分类，⛔ 不拿它卡 ⑤）。
-    //   ★ 2026-12-14：⑤ 的 64 只是**批处理长度**（"一次宿主调用里跑多少步"），不是正确性判据：
-    //     耗尽 ⇒ `sp_handoff` 交回宿主（`{kProtoHandoff(0x40000000), %sp_cur}`，与 ④ 的出口同形），
-    //     ⛔ 不再是 `sp_stop` / `lift_stop`（那会打出"助记符认识但 M1a 没有实现"的误导文案，
-    //     而实际只是"这次批处理做不下去了"）。③ 的 8 仍是真上界（保留值 / ③ 上界 ⇒ `sp_stop`）。
-    put("sp_loop:\n");
-    add("%sp_it = phi i32 [ 0, %entry ], [ %sp_it1, %sp_again ]");
-    add("%sp_sc = phi i32 [ 0, %entry ], [ %sp_sc_b, %sp_again ]");
-    add("%sp_cur = phi i32 [ %next, %entry ], [ %sp_nxt_b, %sp_again ]");
-    add("%sp_over = icmp uge i32 %sp_it, 64");
-    add("br i1 %sp_over, label %sp_handoff, label %sp_chk_resume");
-    put("sp_chk_resume:\n");
-    add("%sp_it1 = add i32 %sp_it, 1");
-    // ① resume
-    add("%sp_is_resume = icmp eq i32 %sp_cur, %ret_ea");
-    add("br i1 %sp_is_resume, label %sp_resume, label %sp_chk_halt");
-    put("sp_resume:\n");
-    add("call void @lift_proto_shim_post_ok(ptr %host)");
-    add("ret %GuestRet zeroinitializer");
-    // ②a halt
-    put("sp_chk_halt:\n");
-    add("%sp_is_halt = icmp eq i32 %sp_cur, -2");  // ::kLiftHalt = 0xFFFFFFFE
-    add("br i1 %sp_is_halt, label %sp_halt, label %sp_chk_seh");
-    // ②b SEH pending（kSehDispatchEa = 0x7FFEF010 = 2147414032）
-    put("sp_chk_seh:\n");
-    add("%sp_is_seh = icmp eq i32 %sp_cur, 2147414032");
-    add("br i1 %sp_is_seh, label %sp_seh, label %sp_chk_res");
-    // 保留值（0 / 0xFFFFFFFF）⇒ 响亮停（⛔ 不是 ⑤）
-    put("sp_chk_res:\n");
-    add("%sp_is_zero = icmp eq i32 %sp_cur, 0");
-    add("%sp_is_ff = icmp eq i32 %sp_cur, -1");
-    add("%sp_is_res = or i1 %sp_is_zero, %sp_is_ff");
-    add("br i1 %sp_is_res, label %sp_stop, label %sp_chk_stub");
-    // ③ 桩页 ⇒ 在 cpu_ 上跑整条 shim（canonical ↔ cpu 各 40 B —— 本原型的 canonical 只有 40 B 活镜像，
-    //    ⛔ 不是 v14 的 2×268 B：那要求 canonical 是全镜像，见 `lift_proto_shim_stub` 的注记），
-    //    然后**回到循环头重新分类**
-    put("sp_chk_stub:\n");
-    const std::string in_stub = tmp();
-    add(in_stub + " = call i32 @lift_proto_in_stub_page(ptr %host, i32 %sp_cur)");
-    const std::string has_stub = tmp();
-    add(has_stub + " = icmp ne i32 " + in_stub + ", 0");
-    add("br i1 " + has_stub + ", label %sp_stub, label %sp_chk_cb");
-    put("sp_stub:\n");
-    add("%sp_sc1 = add i32 %sp_sc, 1");
-    add("%sp_sc_over = icmp uge i32 %sp_sc1, 8");
-    add("br i1 %sp_sc_over, label %sp_stop, label %sp_do_stub");
-    put("sp_do_stub:\n");
-    const std::string stub_next = tmp();
-    add(stub_next + " = call i32 @lift_proto_shim_stub(ptr %host, ptr %mem, i32 %sp_cur)");
-    add("br label %sp_again");
-    // ④ 回调：只按 active 进入**检查**，入口校验在 runtime（v14 §3.7 / M39 / M42）：
-    //   命中（`next` = 当前回调入口 / 宿主合成续延 EA）⇒ **内联泵**（P2b-6）：回调在同一个宿主
-    //   调用里跑完，控制流不回宿主主循环；不匹配 ⇒ **落 ⑤ 的一次派发**。
-    put("sp_chk_cb:\n");
-    const std::string cb_act = tmp();
-    add(cb_act + " = call i32 @lift_proto_callback_active(ptr %host)");
-    const std::string has_cb = tmp();
-    add(has_cb + " = icmp ne i32 " + cb_act + ", 0");
-    add("br i1 " + has_cb + ", label %sp_cb_chk, label %sp_other");
-    put("sp_cb_chk:\n");
-    const std::string cb_m = tmp();
-    add(cb_m + " = call i32 @lift_proto_callback_match(ptr %host, i32 %sp_cur)");
-    const std::string cb_matched = tmp();
-    add(cb_matched + " = icmp ne i32 " + cb_m + ", 0");
-    add("br i1 " + cb_matched + ", label %sp_cb, label %sp_other");
-    put("sp_cb:\n");
-    // ★ P2b-6 fix（2026-12-13 SAVE10 回归）：④ 不进入 inline 泵，按 P2b-56 口径
-    //   交回宿主（`{kProtoHandoff, next}`）。inline 泵在 WndProc 的
-    //   `004B984A→004BA0D6→7FFEF008` 路径上把 guest 跑到续延哨兵后 `resume` 崩
-    //   （0xC0000005）；P2b-56 的宿主侧回调处理是已验证路径。
-    const std::string cb0 = tmp();
-    add(cb0 + " = insertvalue %GuestRet zeroinitializer, i32 1073741824, 0");
-    const std::string cb1 = tmp();
-    add(cb1 + " = insertvalue %GuestRet " + cb0 + ", i32 %sp_cur, 1");
-    add("ret %GuestRet " + cb1);
-    // ⑤ 其它 guest EA：一次嵌套派发（mode 1），miss ⇒ 响亮停；否则回到循环头
-    put("sp_other:\n");
-    const std::string step_next = tmp();
-    add(step_next + " = call i32 @lift_proto_step(ptr %host, ptr %mem, i32 %sp_cur, i32 1)");
-    const std::string is_miss = tmp();
-    add(is_miss + " = icmp eq i32 " + step_next + ", -3");  // ::kProtoNotDispatched
-    add("br i1 " + is_miss + ", label %sp_stop, label %sp_again");
-    put("sp_again:\n");
-    add("%sp_nxt_b = phi i32 [ " + stub_next + ", %sp_do_stub ], [ " + step_next + ", %sp_other ]");
-    add("%sp_sc_b = phi i32 [ %sp_sc1, %sp_do_stub ], [ 0, %sp_other ]");
-    add("br label %sp_loop, !llvm.loop !0");
-    // 出口（⛔ 聚合字面量里不许出现函数内的 SSA 名 ⇒ 逐字段 insertvalue，与 `dabiCommitAndReturn` 同一手法）
-    put("sp_halt:\n");
-    add("%sp_h0 = insertvalue %GuestRet zeroinitializer, i32 1, 0");
-    add("ret %GuestRet %sp_h0");
-    put("sp_seh:\n");
-    add("%sp_s0 = insertvalue %GuestRet zeroinitializer, i32 3, 0");
-    add("%sp_s1 = insertvalue %GuestRet %sp_s0, i32 %sp_cur, 1");
-    add("ret %GuestRet %sp_s1");
-    put("sp_stop:\n");
-    add("call void @lift_proto_shim_post_stop(ptr %host, i32 %sp_cur)");
-    add("%sp_x0 = insertvalue %GuestRet zeroinitializer, i32 1, 0");
-    add("%sp_x1 = insertvalue %GuestRet %sp_x0, i32 %sp_cur, 1");
-    add("ret %GuestRet %sp_x1");
-    // ★ 2026-12-14：⑤ 的 64 步预算耗尽 ⇒ **HANDOFF `%sp_cur`**（与 ④ 的出口同形：
-    //   status = 0x40000000，detail = 还没执行的那个 cur）。⛔ 不进 `sp_stop` / `lift_stop`：
-    //   预算只是"一次宿主调用里跑多少步"，做不下去 ≠ guest 停住；宿主从 `detail` 继续即可。
-    //   canonical 已是当刻现场（每跳后 `protoStepOnce` 同步 40 B 并把 `eip` 推成 `next`），
-    //   前 64 步的推进都在里面 ⇒ 交出去不重跑已执行的 EA。
-    put("sp_handoff:\n");
-    add("call void @lift_proto_shim_post_bound(ptr %host)");
-    add("%sp_b0 = insertvalue %GuestRet zeroinitializer, i32 1073741824, 0");
-    add("%sp_b1 = insertvalue %GuestRet %sp_b0, i32 %sp_cur, 1");
-    add("ret %GuestRet %sp_b1");
-    put("}\n\n");
-    // `-O2` 的展开闸门（v14 §8.2：真循环 + unroll.disable）。
-    put("!0 = distinct !{!0, !1}\n");
-    put("!1 = !{!\"llvm.loop.unroll.disable\"}\n\n");
-}
-
 // ★ P2b-6：`@lift_proto_callback_pump` —— v14 §4.6 的**内联回调泵**（一个 `.ll` 一份；不是 runtime 符号）。
 //
-//   与 `@lift_shim_post` 同级的生成 adapter：④ 命中（`@lift_proto_callback_match`）后进入它，
-//   **回调在同一个宿主调用里跑完**（`@lift_enter` 嵌套一次），控制流不回宿主主循环。
+//   ★ S5a 删掉五分类 IR adapter 后本泵**没有调用点**（S5c 一并清）；下面仍是它的独立循环：
+//   回调分类命中后进入它，**回调在同一个宿主调用里跑完**（`@lift_enter` 嵌套一次），控制流不回宿主主循环。
 //   循环顺序（写死，来自 v14 §4.6）：
 //     resume → halt → SEH pending → ③ 桩页 → 合成续延（交回宿主）→ 机制 1 续延（resume）
 //     → active → 入口校验（不匹配 ⇒ ⑤ 降级一次）→ `@lift_enter(host, mem, [esp], cur)` → 下一轮
@@ -10613,6 +10348,10 @@ void FnEmit::emitProtoCallbackPump() {
     add("%cp_x1 = insertvalue %GuestRet %cp_x0, i32 %cp_cur, 1");
     add("ret %GuestRet %cp_x1");
     put("}\n\n");
+    // `-O2` 的展开闸门（v14 §8.2：真循环 + unroll.disable）。★ S5a：这段 metadata 原随五分类
+    // adapter 发；adapter 删掉后泵是 `!0` 的**唯一**使用者 ⇒ 定义移到这里（⛔ 不要再删）。
+    put("!0 = distinct !{!0, !1}\n");
+    put("!1 = !{!\"llvm.loop.unroll.disable\"}\n\n");
 }
 
 std::string FnEmit::protoGep(const std::string& base, long long off) {
@@ -11465,7 +11204,7 @@ bool emitBodies(const std::vector<GenComponent>& components,
                 if (!candidates.count(comp.root)) continue;
                 GenEmitStats probe_stats{};
                 std::vector<GenUnsupported> probe_unsupported;
-                // 探针的文本会被丢弃 ⇒ **不发 support**（省一整份 `@lookup_entry` / `@lift_shim_post`），
+                // 探针的文本会被丢弃 ⇒ **不发 support**（省一整份 `@lookup_entry` 等 support 定义），
                 //   也避免"support 自身 fail()"被误记成本根的原因。
                 FnEmit probe(comp, entry_set, gpr_entries, dropped_blocks, block_flags, structure,
                              entry_owner, &probe_stats, &probe_unsupported, probe_target,

@@ -176,9 +176,9 @@ extern "C" std::uint32_t lift_gs_base(void* cpu);
 //   与"回到 trampoline 的哨兵" 0xFFFFFFFF 区分开：那个是**正常**结局（guest 自己 ret 到栈哨兵）。
 inline constexpr std::uint32_t kLiftHalt = 0xFFFFFFFEu;
 // ★ P2b-2 过渡：specialized body 在非 D→D 边界把控制交回宿主（`detail` = 下一 EA），
-//   host 用它继续旧 body；⛔ 不是 v14 的 status 闭集合（P2b-3 的 `@lift_shim_post` 会取代它）。
+//   host 用它继续旧 body；⛔ 不是 v14 的 status 闭集合。
 inline constexpr std::uint32_t kProtoHandoff = 0x40000000u;
-// ★ P2b-4：`@lift_shim_post` 的 ⑤ 类「嵌套派发」原语（`lift_proto_step` mode 1）的 miss 哨兵 ——
+// ★ P2b-4：`lift_proto_step` 的 mode 1（嵌套一步 / 同步调用续接）miss 哨兵 ——
 //   `lift_dyn` 在"目标不在派发表"时会**原样返回目标 EA**（那是它的契约：交回 trampoline 裁决），
 //   但嵌套循环不能再把同一个 EA 喂回去（会空转到上界）⇒ 这一步必须能区分"执行过"与"没这条入口"。
 //   选 0xFFFFFFFD（= -3）：`kLiftHalt` 是 0xFFFFFFFE、栈哨兵是 0xFFFFFFFF，三者互不重叠；
@@ -432,23 +432,24 @@ extern "C" proto::GuestRet lift_entry_miss(void* host, std::uint32_t target, std
 //   `lift_proto_d2d` 是 D→D 站点的观察计数（⛔ 不是产品税；closure 原型才调）。
 // ★ P2b-3：`lift_proto_d2d_ok` = callee status 0 返回。
 // ★ P2b-4：P2b-3 的 `lift_proto_call_old`（D↔old 桥）已被 `lift_proto_step` 取代 —— 桥只做
-//   **一次派发**，五分类（含 ③ 桩页 / ⑤ 再派发）在生成的 `@lift_shim_post` 里，⛔ 不在 C++ 复制。
+//   **一次派发**；五分类 IR adapter 已在 S5a 删除（③ 桩页 / ④ 回调 / ⑤ 一步派发分别由
+//   回调泵与 HANDOFF 承接），⛔ 不在 C++ 复制。
 extern "C" void lift_proto_stop(void* host, std::uint32_t ea, std::uint32_t kind);
 extern "C" void lift_proto_d2d(void* host);
 extern "C" void lift_proto_d2d_ok(void* host);
-// ★ P2b-4：`@lift_shim_post`（v14 §3.7 的**五分类 IR adapter**）的 runtime 面。
-//   ⛔ 五分类本身在**生成的 IR**里（`emitProtoSupport` 的 `@lift_shim_post`）；这里只提供四类
-//   "必须落到 C++" 的动作 + 一个"走一步"的嵌套派发原语：
+// ★ P2b-4：五分类 IR adapter 的 runtime 面（S5a 删掉 adapter 后，这几个仍被保留的生成物使用）。
+//   五分类本身**曾**在生成的 IR 里；这里只提供"必须落到 C++"的动作 + 一个"走一步"的原语：
 //     · `lift_proto_in_stub_page` —— `ShimRegistry` 的页内判据（`stubPage` / `stubSlots`，与 trampoline 同源）；
-//     · `lift_proto_shim_stub`   —— ③ 类：在 `cpu_` 上跑**整条** shim（`::lift_shim`），
+//                                   ★ 仍由回调泵的 ③ 分支调用。
+//     · `lift_proto_shim_stub`   —— 在 `cpu_` 上跑**整条** shim（`::lift_shim`），
 //                                  `canonical → cpu` / `cpu → canonical` **各 40 B**（`GuestRegs`；
 //                                  ⛔ 本原型的 canonical 只有这 40 B 是活镜像 —— 268 B 会清掉 x87/XMM/fs·gs）；
-//     · `lift_proto_callback_active` —— ④ 类判据（`GuestCallStack::active() || cpu.shim.callback.active`）；
-//     · `lift_proto_callback_pump`   —— ④ 类动作：**本轮只分类 + 交回宿主**（`{kProtoHandoff, next}`）；
-//                                  真泵 = P2b-6（⛔ 本轮不改 `GuestCallStack` / `cpu.shim.callback`）；
-//     · `lift_proto_step` —— ⑤ 类 / 调用点第一次派发：一次 `lift_dyn` 步（40 B 同步）+ 目标查找。
-//                                  `mode == 0`（调用点）：miss 返回 `target`（让 adapter 分类成 ③/⑤）；
-//                                  `mode == 1`（嵌套）：miss 返回 `kProtoNotDispatched`（⇒ 响亮停）。
+//                                  ★ 仍由回调泵的 ③ 分支调用。
+//     · `lift_proto_callback_active` —— 回调判据（`GuestCallStack::active() || cpu.shim.callback.active`）；
+//                                  ★ 仍由 HANDOFF 与回调泵调用。
+//     · `lift_proto_callback_pump`   —— 生成物里的内联泵（P2b-6；S5a 后没有调用点，S5c 清）。
+//     · `lift_proto_step` —— 一次 `lift_dyn` 步（40 B 同步）+ 目标查找。
+//                                  `mode == 1`（嵌套 / 同步调用续接）：miss 返回 `kProtoNotDispatched`（⇒ 响亮停）。
 //   ⛔ 这不是生产 ABI；正式 P2 的 `@in_stub_page` / `@shim_stub` / `@callback_pump` / `@lift_dyn` 见 §3.7 / §4.2。
 extern "C" std::uint32_t lift_proto_in_stub_page(void* host, std::uint32_t ea);
 extern "C" std::uint32_t lift_proto_shim_stub(void* host, void* mem, std::uint32_t stub_ea);
@@ -456,13 +457,14 @@ extern "C" std::uint32_t lift_proto_shim_stub(void* host, void* mem, std::uint32
 //   闸门 / 执行仍是**唯一一份** `::lift_rep_bulk`；返回 true = 整段已搬完。
 extern "C" bool lift_proto_rep_bulk(void* host, std::uint32_t ea, std::uint32_t kind, std::uint32_t size);
 extern "C" std::uint32_t lift_proto_callback_active(void* host);
-// ★ P2b-4 ④：**入口校验**（v14 §3.7 / §4.6 的"只判 active、入口校验在泵里、不匹配 ⇒ ⑤ 降级一次"）。
+// ★ P2b-4 ④：**入口校验**（v14 §3.7 / §4.6 的"只判 active、入口校验在泵里、不匹配 ⇒ 降级一次"）。
 //   本原型的"泵"= 宿主 trampoline（回调泵本身是 P2b-6）⇒ 这里只回答"`next` 是不是当前回调入口 /
-//   宿主合成续延 EA"：1 = 是（调用点 HANDOFF，交回宿主）；0 = 不是（adapter 落 ⑤ 一次派发）。
+//   宿主合成续延 EA"：1 = 是；0 = 不是。
+//   ★ S5a 删掉五分类 IR adapter 后本函数**没有调用点**；符号保留（S5c 一并清，⛔ 不越批删）。
 //   ⛔ 不在这里跑回调（那要 `GuestCallStack::resume` 与续延哨兵的重入语义，P2b-6）。
 extern "C" std::uint32_t lift_proto_callback_match(void* host, std::uint32_t next);
 // ★ P2b-6：泵内的**只读**入口判据（与 `_match` 同一份 `cb2/cb1`，但**不计数**、不含 synthetic EA ——
-//   合成续延由 `_host_ea` 单独交回宿主）。用它是为了不把 ④ 的分类计数重复记两次。
+//   合成续延由 `_host_ea` 单独交回宿主）。
 extern "C" std::uint32_t lift_proto_callback_is_entry(void* host, std::uint32_t next);
 extern "C" void lift_proto_callback_not_entry(void* host);
 // ★ P2b-6：内联回调泵（`@lift_proto_callback_pump` 的 runtime 面；泵循环本身在生成的 IR 里）。
@@ -500,13 +502,9 @@ extern "C" std::uint32_t lift_proto_peek_direct(void* host, std::uint32_t import
 extern "C" void lift_proto_host_hook(void* host, std::uint32_t id);
 extern "C" void lift_proto_instr_hook(void* host);
 extern "C" std::uint32_t lift_proto_step(void* host, void* mem, std::uint32_t target, std::uint32_t mode);
-// ★ P2b-4：`@lift_shim_post` 的 ① 类（status 0 返回）计数（IR 在 `sp_resume` 里调）。
-extern "C" void lift_proto_shim_post_ok(void* host);
-// ★ P2b-4：`@lift_shim_post` 的入口计数 / 响亮停（保留值 / ③ 上界 / ⑤ miss）。
-extern "C" void lift_proto_shim_post_enter(void* host);
+// ★ P2b-4：adapter 的**响亮停**（保留值 / 桩页链上界）。S5a 删掉五分类读数后它不再计数，
+//   只置停 + `stop_kind`；**仍由 `emitProtoCallbackPump` 的两个响亮停出口调用**（S5c 随泵一起清）。
 extern "C" void lift_proto_shim_post_stop(void* host, std::uint32_t ea);
-// ★ 2026-12-14：⑤ 的 64 步预算耗尽 ⇒ HANDOFF `%sp_cur`（计数；⛔ 不是响亮停）。
-extern "C" void lift_proto_shim_post_bound(void* host);
 // ★ AOT v13 / S1b（`REQ-01M9R2K5NYTBZAGJEP1G009TA1`）：`%ShimOut` 薄壳的**唯一** runtime 面。
 //   IR 侧形状（生成期）：
 //     `%ShimOut = type { i32 status, i32 next, i32×9(槽), i64 st0, <2 x i64> xmm0 }`
