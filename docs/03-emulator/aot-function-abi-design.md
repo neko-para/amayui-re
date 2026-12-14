@@ -3748,6 +3748,19 @@ boot-240 指纹不变。工作稿：`docs/03-emulator/v13/split8/`。
   退役前提 = 全部回调走同步调用，且 SAVE10 与 boot-240 的**指纹**都不变（SAVE10 只作指纹，
   ⛔ 不作 A/B —— 它结尾有 8 s `t.delay`）。
 
+★ **2026-12-15：S4b WndProc 家族已迁（提交 `429cd2ca`；发射器 C2 是 `fbf75de9`）**：
+`CreateWindowExA`（WM_CREATE）/`DestroyWindow`（WM_DESTROY）/`ShowWindow`（WM_SIZE）/`UpdateWindow`（WM_PAINT）/
+`SendMessageA` 都走 `wndProcSyncCall`（`callGuestSync`；Normal 才做旧续延的副作用；`GuestSyncKind` 各档与 S4a
+一致）；OFF / 结构不可用仍走 `startWndProc`+`finishShim` 旧路。取得哨兵后 `callGuestSync` 返回 `Unavailable` ⇒
+**命名响亮停**（不再静默退回旧路）。`kTakeControlImports` 的 WndProc 家族 6 槽（含 S4a 的 `DispatchMessageA`）
+入 `shimShellMigrated`（42 → 48）；C2 把 `call [mem]` 的"静态已解析"限定为 PE `import_slots`（非 IAT 绝对 call
+走动态 HANDOFF）。读数（1,332 根 / ON / split=8）：`specialized=811 skipped=521`（807/525 → 811/521；
+`0x4B92F0`/`0x4B99B7`/`0x4BA310` 不再 skip，另解锁 `0x4EE154`），`@lookup_entry` 命中 `le_hit_4B92F0`
+（kind 0），`max-part=20,461,026 B`（< 20 MiB，余量 510,494 B）；boot-240 指纹不变（`sync-call=2/2/0`）；
+SAVE10 `sync-call=44/44/0`、`scenario-save10: survived`。已知偏差（需后续设计 + 夹具）：WndProc 内 SEH 的
+sync 边界（`shimGuestSyncReturn` 响亮停；嵌套 `retainSyncFrameForSeh` 只保留栈顶）与 Normal 回写 9 槽
+（ECX 差异）/Stop 停点差异；boot-240/SAVE10 未触发（`raise=0`）。工作稿：`docs/03-emulator/v13/s4b/`。
+
 
 #### 13.3.5 跨分量 `jmp`（不是 call）
 

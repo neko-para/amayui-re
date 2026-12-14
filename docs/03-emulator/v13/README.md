@@ -43,6 +43,7 @@
 | `on-harness/` | macOS 上的迭代工具（`iterate.sh` / `roots.sh` / `st-abi.mjs`）与它们的 plan；用法见脚本头注释 |
 | `wndproc/` | **C1 / `0x4B92F0`（WndProc）的 S5 站点**：普查（analysis）、30 个安全 shim 槽入 `shimShellMigrated` 的设计复审、实现与变更复审 |
 | `split8/` | **全闭包 split=8 修复**（空份 `-`、support header/definitions、跨份 declare、LPT 分桶）：设计 / 复审 / 实现 / 变更复审 + 关键日志（`logs/`） |
+| `s4b/` | **S4b WndProc 家族同步调用**（CreateWindowExA/DestroyWindow/ShowWindow/UpdateWindow/SendMessageA）+ 发射器 C2 + 6 槽入壳：设计 / 复审 / 实现 / 变更复审（含变异红）/ 剩余生产者分析 / fs/gs 设计 + 关键日志（`logs/`、`change-review/`） |
 
 ## 怎么改
 

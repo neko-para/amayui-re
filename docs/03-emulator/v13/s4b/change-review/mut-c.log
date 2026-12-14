@@ -1,0 +1,31 @@
+Test project E:/Projects/amayui-re-dev/apps/emulator-lift/out
+    Start 24: sync-call
+1/1 Test #24: sync-call ........................***Failed    0.16 sec
+[sync-call] ⛔ proto-dabi: @lift_call_guest_sync 返回了闭集合之外的 status 00000002（宿主 bug）
+[sync-call] ⛔ proto-dabi: @lift_call_guest_sync 的 EA 0040ABCD 不是可派发的入口（入口判据 `@lookup_entry.kind != 0`）⇒ 响亮停（⛔ 不退回 resume 风格）
+[sync-call] ⛔ proto-dabi: @lift_call_guest_sync 的 HANDOFF 续接在 64 步预算内没有回到哨兵（最后一步 EA 0040ABCD）⇒ 响亮停（⛔ 不退回 resume 风格）
+[sync-call] ⛔ proto-dabi: @lift_call_guest_sync 的 HANDOFF 续接 miss：EA 0040ABCD 不在派发表里（`@lift_proto_step` 返回 -3）⇒ 响亮停（⛔ 不退回 resume 风格）
+[sync-call] ⛔ proto-dabi: @lift_call_guest_sync 的 HANDOFF 续接返回了非停机负数（EA 0040ABCD）⇒ 响亮停（⛔ 不退回 resume 风格）
+FAIL [sync-call/wndproc-show-normal-old0] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:509: CHECK failed: oc.kind == lift::ShimOutcomeKind::Normal
+FAIL [sync-call/wndproc-show-normal-old0] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:510: expected 0x0000000C, got 0x00000000  (oc.cleanup)
+FAIL [sync-call/wndproc-show-normal-old0] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:512: expected 0x0012FF0C, got 0x0012FEEC  (f.m.cpu.esp())
+FAIL [sync-call/wndproc-show-normal-old0] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:513: expected 0x004B92F0, got 0x00000000  (s_last_callee)
+FAIL [sync-call/wndproc-show-normal-old0] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:514: expected 0x00000004, got 0x00000000  (s_last_argc)
+FAIL [sync-call/wndproc-show-normal-old0] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:515: expected 0x00010000, got 0x00000000  (s_last_args[0])
+FAIL [sync-call/wndproc-show-normal-old0] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:516: expected 0x00000005, got 0x00000000  (s_last_args[1])
+FAIL [sync-call/wndproc-show-normal-old0] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:518: expected 0x00500064, got 0x00000000  (s_last_args[3])
+FAIL [sync-call/wndproc-show-normal-old1] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:538: CHECK failed: oc.kind == lift::ShimOutcomeKind::Normal
+FAIL [sync-call/wndproc-show-normal-old1] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:539: expected 0x00000001, got 0x00000000  (f.m.cpu.eax())
+FAIL [sync-call/wndproc-show-stop] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:556: CHECK failed: oc.kind == lift::ShimOutcomeKind::Stop
+FAIL [sync-call/wndproc-show-stop] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:558: CHECK failed: !f.m.cpu.running
+[sync-call] ⛔ proto-dabi: WndProc 同步调用（DestroyWindow/WM_DESTROY）在取得哨兵后返回 Unavailable（运行期前置失败：栈不足 / 帧登记失败）⇒ 响亮停
+lift-sync-call: 239 checks, 12 failures
+
+
+0% tests passed, 1 tests failed out of 1
+
+Total Test time (real) =   0.18 sec
+
+The following tests FAILED:
+	 24 - sync-call (Failed)
+Errors while running CTest
