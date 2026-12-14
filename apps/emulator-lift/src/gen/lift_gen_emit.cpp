@@ -2592,6 +2592,17 @@ private:
     //     ⛔ 不进"跨分量真续接"循环（`pd_cont_*` 是"把余下的帧跑完"，与"本帧放弃"是两件事）。
     //     调用点只用它收口"`call` 的 resume 在本分量外"（设计 §13.3.3 的落地）。
     void emitProtoHandoff(std::uint32_t target, bool plain = false);
+    // ★ S5 前置 D（父单 S5 `REQ-01M9R2K8N6WDR7M2577GY3MGVA`）：**动态目标**（运行期才知道）的
+    //   HANDOFF —— detail / eip 都是 SSA 值。语义与上面静态版的 `plain = true` 出口**逐字相同**
+    //   （9 槽 + eip 提交 canonical → `{0x40000000, detail}`），只是不做 `pd_cont_*` 真续接：
+    //   静态上不知道 target 在哪，本帧**明确放弃**，由宿主派发循环从动态目标继续。
+    //   ⛔ 静态版的行为不因这个重载改变（同一份实现，静态版只是把 target 以常量文本传进来）。
+    void emitProtoHandoff(const std::string& target_ssa);
+    // 上面两个入口的**唯一实现**（⛔ 不要复制第二份收口形状）：
+    //   `target_operand` = 写进 eip / detail 的 IR 操作数（常量文本或 SSA）；
+    //   `target` = 同一个目标的**常量值**，只服务 `in_frame` / `pd_cont_*` 的生成期判定
+    //   （`plain = true` 时被短路，动态入口传 0）。
+    void emitProtoHandoffImpl(const std::string& target_operand, std::uint32_t target, bool plain);
     // ★ P2b-3 / M1：闭包 mode 的 `bb_exit_<EA>` **就地**发（唯一 label），⛔ 不再在函数尾用"最后一个块"
     //   的缓存（review M1：`%t128` 定义在另一个后继、不支配 `bb_exit_4E7860`）。判据与 `labelFor`
     //   的 exit 分支**同一份**（`protoExitTarget`）；`emitProtoHandoff` 用的就是分支点当刻的缓存。
@@ -5131,6 +5142,17 @@ void FnEmit::emitTailCallTo(std::uint32_t owner_root, std::uint32_t target) {
 }
 
 void FnEmit::emitProtoHandoff(std::uint32_t target, bool plain) {
+    emitProtoHandoffImpl(i32c(target), target, plain);
+}
+
+void FnEmit::emitProtoHandoff(const std::string& target_ssa) {
+    // ★ S5 前置 D：动态目标 = 运行期值。`plain = true`（本帧放弃）⇒ `in_frame` 被短路，
+    //   `target` 这个常量参数不参与任何生成期判定（传 0 只为走同一份实现）。
+    emitProtoHandoffImpl(target_ssa, 0, /*plain=*/true);
+}
+
+void FnEmit::emitProtoHandoffImpl(const std::string& target_operand, std::uint32_t target,
+                                  bool plain) {
     // ★ P2b-5：HANDOFF 结束一个块；**同一块可能有多条 cross-component 出口**（各发一个出口块）⇒
     //   ⛔ 不能复用上一个块里的 `%st` GEP（那样第二个块会引用不支配它的 SSA 值，clang 实测：
     //   `Instruction does not dominate all uses!`）。清掉 GEP 缓存 ⇒ 每个出口块重新发 GEP
@@ -5141,7 +5163,7 @@ void FnEmit::emitProtoHandoff(std::uint32_t target, bool plain) {
         ++st_store_lines_;
         ++stats_->proto_dabi_wrapper_stores;
     }
-    add("store i32 " + i32c(target) + ", ptr " + protoGep("%st", 36) + ", align 4");
+    add("store i32 " + target_operand + ", ptr " + protoGep("%st", 36) + ", align 4");
     auto emitOut = [&](std::uint32_t status, const std::string& detail, bool from_canonical) {
         const std::string h0 = tmp();
         add(h0 + " = insertvalue %g_" + hexEa(comp_.root) + "_out zeroinitializer, i32 " +
@@ -5184,7 +5206,7 @@ void FnEmit::emitProtoHandoff(std::uint32_t target, bool plain) {
     const bool in_frame = !plain && entries_.count(target) != 0 && dropped_.count(target) == 0 &&
                           !inShimPage(target) && !mustDispatchAt(target);
     if (!in_frame) {
-        emitOut(1073741824u, i32c(target), false);
+        emitOut(1073741824u, target_operand, false);
         // ★ 本函数刚刚用 `stGep` 发过 `%st` GEP（只在本块内支配）。调用方可能在**兄弟块**里
         //   继续发 IR（例：`pd_sp_esc_*` 是同一个 `br i1` 的另一臂）⇒ 清掉缓存，让那个块发
         //   自己的 GEP。⛔ 不清就是 `Instruction does not dominate all uses!`（实测 26 根构建红）。
@@ -5203,7 +5225,7 @@ void FnEmit::emitProtoHandoff(std::uint32_t target, bool plain) {
     add(has + " = icmp ne i32 " + act + ", 0");
     add("br i1 " + has + ", label %pd_handoff_" + hid + ", label %pd_cont_pre_" + id);
     put("pd_handoff_" + hid + ":\n");
-    emitOut(1073741824u, i32c(target), false);
+    emitOut(1073741824u, target_operand, false);
     // ★ 收口判据 = 某一步的 next 落到**本函数的返回地址**（`%ret_ea`，不是当前 `[esp]`）：
     //   cross-component 的 jmp/jcc 发生在本帧中途，`[esp]` 可能已被 push 改过；而 target 若真的
     //   `ret` 从本函数返回，它落到的就是入口那个 `%ret_ea`。
@@ -5212,7 +5234,7 @@ void FnEmit::emitProtoHandoff(std::uint32_t target, bool plain) {
     add("br label %pd_cont_loop_" + id);
     put("pd_cont_loop_" + id + ":\n");
     add("%pd_cont_it_" + id + " = phi i32 [ 0, %pd_cont_pre_" + id + " ], [ %pd_cont_it1_" + id + ", %pd_cont_next_" + id + " ]");
-    add("%pd_cont_cur_" + id + " = phi i32 [ " + i32c(target) + ", %pd_cont_pre_" + id + " ], [ %pd_cont_nxt_" + id + ", %pd_cont_next_" + id + " ]");
+    add("%pd_cont_cur_" + id + " = phi i32 [ " + target_operand + ", %pd_cont_pre_" + id + " ], [ %pd_cont_nxt_" + id + ", %pd_cont_next_" + id + " ]");
     add("%pd_cont_over_" + id + " = icmp uge i32 %pd_cont_it_" + id + ", 64");
     add("br i1 %pd_cont_over_" + id + ", label %pd_cont_fb_" + id + ", label %pd_cont_do_" + id);
     put("pd_cont_do_" + id + ":\n");
@@ -5515,7 +5537,62 @@ void FnEmit::emitProtoCall(const Insn& in) {
         emitProtoHandoff(target, /*plain=*/true);
         return;
     }
+    // ---- ★ AOT v13 / S5 前置 D（父单 S5 `REQ-01M9R2K8N6WDR7M2577GY3MGVA`）：**运行期才知道目标的调用** ----
+    //   `call %reg` / `call [esp+x]` 的目标**静态上解析不出**（不是纯绝对 IAT 槽，也不在
+    //   `import_call_sites` 的 must 格结论里）⇒ 不再走 `mode 0` 派发 + 五分类，而是：
+    //     ① 读目标（`call [esp+x]` 必须在 push 之前读）；② 压返回地址（SSA esp）；
+    //     ③ 9 槽 + `eip = <运行期目标>` 提交 canonical；④ `emitProtoHandoff(<SSA>)` =
+    //        `{0x40000000, <运行期目标>}` —— 本帧**明确放弃**，宿主派发循环从动态目标继续。
+    //   为什么不需要新原语：宿主派发循环（`aot_run.cpp` ⑥）本来就按 EA 分派 guest 函数与 shim 桩页，
+    //   动态目标只是"一个运行期才知道的 EA"；callee 的 `ret` 会回到本站压的 `ret`，而**每个 call
+    //   resume 都是派发表入口**（`writeAotTable` 的 `comp.entries` 含全部 call ret）⇒ 宿主能从
+    //   `ret` 继续。与前置 B 的静态版**同一条语义**（`{0x40000000, callee}`，本帧放弃），
+    //   只差 target 是运行期值 ⇒ ⛔ 不做 `pd_cont_*` 真续接（生成期不知道 target 在哪）。
+    //   判据（与上面三个静态分支互补，⛔ 不放宽到"所有间接调用"）：
+    //     · `call %reg` 且站点**不在** `structure_.import_call_sites`（must 格没有唯一定义 ⇒
+    //       vtable / 计算地址；前置 C 已把"溯源唯一且槽在清单里"的站点迁壳）；
+    //     · `call [mem]` 且操作数**不是** `absoluteSlotEa`（纯绝对 IAT 槽；那种站点的槽已知，
+    //       保持上面壳分支 / 旧路的现状）。
+    //   ⇒ 静态可解析的站点（`absoluteSlotEa` / 导入 thunk / `import_call_sites`）一个字节都不改；
+    //     不满足本分支的站点（命中上面任一静态面）也一个字节都不改。
+    if (op.kind == OpKind::Reg || op.kind == OpKind::Mem) {
+        bool statically_resolved = false;
+        if (op.kind == OpKind::Reg) {
+            statically_resolved = structure_.import_call_sites.count(in.ea) != 0;
+        } else {
+            std::uint32_t slot = 0;
+            statically_resolved = absoluteSlotEa(op, &slot);
+        }
+        if (!statically_resolved) {
+            // 与前置 B 同一条**响亮失败面**：本帧放弃后宿主必须能从 `ret` 继续（call resume 在
+            // `comp.entries` 里 ⇒ 三档上都成立；⛔ 不放宽成"任何 resume 都放行"）。
+            if (!dispatchable(ret)) {
+                fail("proto-dabi v13 S5/D: dynamic-call resume 0x" + hexEa(ret) +
+                     " is outside the component and is not a dispatchable entry (lift_table.inc)");
+                return;
+            }
+            // 同前置 B 的 `preds_` 清理：`bb_<ret>` 还在本分量里、且多前驱时，旧路径的成功臂
+            // `pd_sp_ok_<pair>` 不再存在 ⇒ 把这条 guest 边从 `preds_` 里拿掉（否则 phi 引用一个
+            // 不存在的 label）。单前驱时不必动（与静态分支同一条理由）。
+            if (comp_.blocks.count(ret) != 0) {
+                const auto pit = preds_.find(ret);
+                if (pit != preds_.end() && pit->second.size() > 1) pit->second.erase(cur_block_ea_);
+            }
+            const std::string dyn_target =
+                readValue(op);  // ⛔ 必须在 pushValue 之前读（`call [esp+x]` 的 esp 语义）
+            // ★ 静态站点面的一行标记（观测用；⛔ 不参与任何判据 —— IR 注释不影响 codegen）：
+            //   本趟把"运行期才知道目标"的站点从 `mode 0` 派发里拿掉后，`.ll` 里不再有
+            //   `@lift_proto_step(…, 0)` / `@shim_p0_*` 可数 ⇒ 这一行是这些站点的静态计数锚。
+            add("; S5/D dynamic-call @ " + hexEa(in.ea) + " — HANDOFF dynamic target（本帧放弃）");
+            pushValue(i32c(ret));
+            emitProtoHandoff(dyn_target);  // SSA 版：detail / eip 都是运行期值
+            return;
+        }
+    }
     // ---- 非 D→D：**一次派发 + `@lift_shim_post` 五分类**（P2b-4；取代 P2b-3 的桥 / HANDOFF 两条）----
+    //   ★ S5 前置 D 起，**运行期才知道目标**的间接站点（`call %reg` / 非绝对 `call [mem]`）已在上面
+    //     走 HANDOFF 动态目标；到这里来的只剩"静态面解析得出"的站点（静态 Imm 目标 / 清单外的
+    //     绝对 IAT 槽 / 溯源唯一但槽不在清单里的 `call %reg`）—— 它们的处置**一个字节都没变**。
     //   ① 读动态目标（`call [esp+x]` 必须在 push 之前读）；
     //   ② `pushValue(resume)`（返回地址写 guest 内存，SSA esp）；
     //   ③ 把本帧 9 槽 + eip 提交到 canonical（逐字段，⛔ 不是 268 B 整块）；
