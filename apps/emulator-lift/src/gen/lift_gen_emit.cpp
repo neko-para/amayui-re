@@ -6288,10 +6288,16 @@ void FnEmit::emitTerminator(const Insn& in) {
         case Op::Jmp: {
             const Operand& op = in.op0();
             if (dabi_ && op.kind != OpKind::Imm) {
-                // ★ P3.5：**计算跳转在 D 体里没有形状** —— `@lift_dyn` / `ret i32 <运行期 EA>` 都是
-                //   老（U-ABI）出口（i32 返回 + `%cpu`）。静态判据已经整类挡掉（`computed jump`），
-                //   这里只是兜底：宁可点名 fail（分类探针会把这个根退回普通 thunk），⛔ 不许发非法 IR。
-                fail("proto-dabi v1: computed jump is out of scope");
+                // ★ 间接 `jmp`（`jmp reg` / `jmp [mem]` / 跳表）：目标运行期才知道 ⇒ D 体**已有的动态
+                //   HANDOFF 形状**（与动态 `call reg/mem` 同一个出口，`HandoffKind::Dyn`）：
+                //   9 槽 + eip = 运行期 target 提交 canonical，返回 `{0x40000000, target}`，本帧放弃；
+                //   宿主派发循环从 target 继续。target 仍必须是派发表入口或 shim 桩，否则 trampoline
+                //   响亮停（与 U 路径 `lift_dyn` miss 同档）。
+                //   ⚠ 静态判据不挡它：`dabiUnsupportedReason` / `protoDabiNeedsCpuReason` 都不看
+                //   `Op::Jmp` —— 以前挡住 computed jump 的就是这里这条 `fail`（探针把它记成 skip）。
+                //   ⛔ 这里不做跳表 devirt（local `switch`）：那是另一条路线。
+                const std::string target = readValue(op);
+                emitProtoHandoff(target, HandoffKind::Dyn);
                 break;
             }
             if (op.kind != OpKind::Imm) {
