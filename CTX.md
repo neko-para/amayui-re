@@ -1,99 +1,127 @@
-# CTX — 交接快照（2026-12-04 10:45 · win32 x64 · 双工作树）
+# CTX — 交接快照（2026-12-14 · win32 x64 · `main` 单工作树）
 
-> 本文件只在"换设备 / 看交接"时重建；平时不维护。真源仍是 git + `docs/` + 需求树
+> 本文件只在"换设备 / 看交接"时重建，平时不维护。真源 = git + `docs/` + 需求树
 > （`pnpm tools requirements plan`）。
-> ★ 本版记录 **插件链收口 + A2 core DLL + 两个用户报的缺陷 + 雪景取证** 的现状；
-> 上一版（2026-12-03 22:50 · macOS）已被本版整体替换。
+> ★ 本版记录 **AOT 调用点 v13（shim = 真调用）S0–S5 + 四个前置** 的现状；
+> 上一版（2026-12-04 · 插件链 + core DLL + 雪景取证）已被本版整体替换。
 
 ## 0. 环境 / HEAD / 构建树
 
 | 项 | 值 |
 |---|---|
-| 设备 | **win32 x64**（clang-cl + lld-link 22.1.2 · Ninja · vcpkg · RelWithDebInfo） |
-| 工作树 | `E:\Projects\amayui-re` = `main`（真相 + 代码车道）· `E:\Projects\amayui-re-dev` = `dev`（已 ff 到 `main`，工作树干净） |
-| HEAD | `5c36b2e` + 本轮收尾提交（见 §1 最后一节） |
-| 构建树 | `apps/emulator-lift/out`（**唯一**；`--preset windows-x64`）；`out-user/` 是用户体感产物，⛔ agent 不碰 |
-| 关键档 | `LIFT_AOT_CORE_DLL=ON`（win32 默认）· `LIFT_AOT_LTO=ON` + `LTO_ABI=ON` · `LIFT_AOT_SPLIT=8` · `S7_CONTAGION_RELAX=ON` · `GPR_LIVE_FLUSH/SSA=OFF` |
-| 产物形状 | `emulator-lift-aot-core.dll` 16,989,184 B（`.text` ≈ 单份 IR，**只导出 `runApp`**）+ `emulator-lift-aot.exe` 330,240 B + `emulator-lift-gui.exe` 1,138,688 B |
-| 正在跑 | 无 |
+| 设备 | **win32 x64**（clang-cl + lld-link · Ninja · vcpkg · RelWithDebInfo） |
+| 工作树 | `E:\Projects\amayui-re` = `main`（本版记录的树）；`out-user/` 是用户体感产物，⛔ agent 不碰 |
+| HEAD | `0db6c878`（本快照写盘前 HEAD；之后若又提交，以 `git log -1` 为准） |
+| 构建树 | `apps/emulator-lift/out`（**唯一**；`--preset windows-x64`） |
+| 关键档（收尾状态） | `LIFT_AOT_PROTO_DABI=` 空 · `LIFT_AOT_PROTO_DABI_FILE=` 空 · `LIFT_AOT_PROTO_DABI_SKIP=OFF` · `LIFT_AOT_SPLIT=8` · `LIFT_AOT_LTO`/`LTO_ABI` 恒开（无开关） |
+| 正在跑 | 无（`measure-st-abi` 被停止，未产出；见 §4.2） |
 
-## 1. 本轮完成（插件链 → DLL → 两个缺陷 → 雪景取证）
+## 1. 这一轮做了什么（v13：调用点从"交回 next EA + 五分类"改成真调用）
+
+设计真源 = `docs/03-emulator/aot-function-abi-design.md` **§13**（含 2026-12-14 复审后的 4 条 P0 修正）；
+`docs/03-emulator/aot-function-abi-design.md` **§12 第 7 条** 第 16–21 轮是读数日志。
 
 | 提交 | 内容 |
 |---|---|
-| `c200f9a` | C2 复审落地：子层取消回设置菜单 / 跨来源同 id 两行 / 用户目录 warn / win32 夹具缺 DLL |
-| `f455659` | 插件与打包文档对齐（插件 k/N、摘要层 X=exit 2、已知偏离）+ 发行包 win64 实机 QA 读数 |
-| `9073bad` | **A2**：AOT IR 收进 core DLL，两个 exe 变薄壳（win32 默认 ON；改壳重链 1.4 s，touch runtime 99 s） |
-| `e99e3a6` | `SYSTEM_DLLS` 补 `mswsock`（win64 plan 恒红，旧形状也红） |
-| `716258b` | **崩点**：不再丢「确定 CFG 边」的块边界 leader（`bb_exit` 3 个目标）+ `--verify-split` 判据 5 |
-| `a12ef7c` | **关窗**：宿主只投递、不再看门狗抢停（引擎「終了」确认框恢复） |
-| `5c36b2e` | 需求树：两个缺陷收口 + mac DLL 形状 / `config_ui` pure 测试开单 |
-| 本轮收尾提交 | `ID3DXMesh::DrawSubset` 状态块句柄修复（见 §2 读数）+ `gpu-perspective`/`caps` 两处口径更正 + 本 CTX |
+| `f802baeb` | **真根因**：`pd_cont_ok` 返 status 0 时没写 `canonical.eip`（wrapper 返回的正是它）⇒ 宿主重跑已 `retn` 的函数 ⇒ 弹 `__security_cookie`；补 eip + `protoStepOnce` 推进 eip；**删掉 `--proto-dabi-cont` 开关** |
+| `911a158a` | stopgap：⑤ 的 64 步预算耗尽改 `HANDOFF %sp_cur`（不再冒称"没实现这条语义"） |
+| `81f1a01d` | **S1**：`ShimRegistry::invokeByIdOutcome` + `%ShimOut` 薄壳；首个槽 `kernel32!CreateFileA`（354 次） |
+| `230bc1e3` | **S0**：`call` 的 resume 在分量外 ⇒ `HANDOFF {0x40000000, resume}`（`plain`）；`specialized` 26 根 20→24、50 根 39→45；`wsprintfA` 热站点 3063 进 D 体 |
+| `24aa68e2` | **S2**：`cleanup` 收敛成一份（唯一计算点 `prepareLocked`）；`wsprintfA` 的 `lpOut` 两趟 dump **逐字节相同**（`records=3077 bytes=95565`，`diff=0`） |
+| `61068b99` | **S3a**：`%ShimOut` 6 槽 → **9 槽 + eflags**（13 字段 / 80 B / `align 16`）⇒ "shim 写不写 callee-saved"由**类型**保证 |
+| `2287fe57` | **S4a**：同步回调 `@lift_call_guest_sync`（桩页哨兵 + `pushSyncFrame` + `pumpSeh` 边界判据）；唯一生产者 `DispatchMessageA → WndProc`；SAVE10 `sync-call=42 ok=42`、续延 **111→69** |
+| `798449bd` | **S4b ①②**：`pumpSeh` 边界判据提成 `sehBoundaryOf` + 纯夹具（CTest `seh-boundary`，79 checks），两条变异都证明会红 |
+| `7adca4b1` | **前置 B**：非特化 guest 调用 ⇒ 直接 `HANDOFF`（`shim-post` 75→56 / 3138→56 / 106→60） |
+| `42331739` | **前置 A**：导入 thunk 形状站点走薄壳（`shim-post` 56→0 / 56→0 / 60→1） |
+| `f446cebd` | **前置 C**：间接站点按 IAT 槽**唯一溯源**走薄壳（静态 `call %reg` 2/2/6 → 0/0/4） |
+| `50c1717b` | **前置 D**：动态目标 ⇒ `emitProtoHandoff(<SSA>)`（`shim-post` 50 根 **1→0**；50 根 ON `.ll` 里 `@lift_shim_post(` = 0、`mode 0` = 0） |
+| `e760fd96` | **S5a**：删掉 `@lift_shim_post` 五分类整套（adapter / ⑤ / 64 上界 / 独占 runtime 面 / 七列汇总） |
+| `b13cc0a1` | **S5b**：删掉 `pd_cont_*` 真续接整族 ⇒ **status 0 只剩 `dabiCommitAndReturn` 的真 `ret` 站点** |
+| `0db6c878` | 台账：S5 与前置 A 收口 |
 
-雪景取证（2026-12-04，**结论不是"实现没画雪"**）：
-- 存档 018 → SC2060 的这段，脚本把 `global-int 4fdb`（天气型）写成 **3** ⇒ 走 **Leaf** 分支
-  （`i328` @`0x432300` → `0x4183F0` `Set3DEffectLeaf`；`i329` 的 `.x` loader → `Scene+0xC614+4i`）；
-  **雪 = `4fdb==2` → `i326` → `0x426E10` → `0x418340` → effect 202**（`.rsrc` 里 899 B 的 `technique Snow {…}` 是硬证据）。
-- **全库 941 份脚本的 189 个 `4fdb` 写点全是立即数（0×184 / 1×3 / 3×2），没有一处写 2** ⇒ 雪在现有语料里**不可达**；
-  "雪是地图数据驱动（`SETL2DMOC` 的 `i341/i345`）"**已被推翻**：`i341`=L2D 模型（`0x427BA0`）、`i345`=L2D 纹理（`0x427CF0`），
-  旧证据里的 `4fdb` 是**字面量纹理 id `0x4FDB`**。
-- 判据方法更正：AOT 臂把 guest `call` 编成直接 `lift_cc_<callee>` ⇒ **`--until <函数入口 EA>` 恒不命中**
-  （负控 `--until 0x415640` 30 s 0 命中、正控 `0x4EDBDE` 命中）⇒ 旧「`--until 0x418340` 0 命中」证据作废，
-  `gpu-perspective.md` §9 / `caps.md` 已就地加更正块（保留旧读数）。替代判据：opcode 钩子计数 / `LIFT_AOT_SHIM_TRACE=1`。
-- 顺带审出一个真缺陷并已修：`ID3DXMesh::DrawSubset` 把 `IDirect3DDevice9` 对象 EA 当"设备状态块"传给管线 ⇒ **540/540 失败**
-  （`0x8876086C`，magic 读成 0）；修 `deviceStateOf` 解析后 **失败 540→0、leaf 真画 0→540 个 primitive**。
+## 2. 当前形状（可复现的读数）
 
-## 2. 门禁现状（本机读数，2026-12-04）
+- **默认产品路径 = OFF**：`LIFT_AOT_PROTO_DABI` 空 / `_FILE` 空 / `_SKIP=OFF` / `SPLIT=8`；
+  `out/aot` 12 个文件对 `.tmp/radical-aot/p2a/offgen2` **12/12** SHA-256 全等（`off-sha.ps1`）。
+- **ON 实验（`-D` 覆盖，不是产品默认）**：26 / 28 / 50 / 64 / 105 五档全绿，
+  `specialized` = 24/26 · 26/28 · 45/50 · 52/64 · 79/105；指纹
+  `exit 0` / `stopped @ 00498AE4` / frames 240 / arena `108595152/108595152/21` / `misses=0`。
+- **计数（boot-240）**：`shim-shell` 564 / 3627 / 573、`shim-shell-esp-bad=0`、`shim-post=0`（三档）、
+  `shim-bytes = 80×(shim-shell)`；`cont-ok` / `cont-fallback` 两列**已随 `pd_cont_*` 删除**。
+- **已删除的机制**：`@lift_shim_post` 五分类 + ⑤ 迭代 + 64 步上界 + `pd_cont_*`（`rg` 均 0 命中；
+  `rg 'lift_shim_post|shim_post|%sp_over|sp_handoff'` 只剩 5 行死泵 `_stop` 引用 + 6 行 Win32 同名导入）。
+- **回调**：`@lift_call_guest_sync`（链接期符号 + `lift_sync_stub.cpp` 弱符号占位；缺接缝 ⇒ ON 启动 `exit 2` 点名）。
+  `DispatchMessageA → WndProc`（回调 EA `0x004B92F0`）是唯一迁移的生产者；**其它 6 个生产者仍走旧 `resume`**。
 
-- `gui-config-preflight` **211/0** · `plugin-index` **156/0** · `plugin-runtime` **1554/0** · `plugin-field-switch` **53/0**
-- `present-window` **305/0** · `message-pump` **54/0** · `lift-aot-split-manifest` **1/1**
-- A2 形状那一轮：8 条 spawn 两个 exe 的具名用例 **9/9 passed**；`--help` 与旧形状 **逐字节相同**（CLI 6,711 B / GUI 6,917 B）
-- `node tools/package.mjs --plan --platform win64` = **exit 0 / problems 0**（3 条 warning 均先前既有）
-- 发行包实机 QA：`--build --platform win64 --write` exit 0（zip 47,165,203 B）；三次玩家布局 `--no-ui` 全 exit 0，
-  `[bundle] 477 件 / 107.0 MiB ⇒ 全部一致`、`pin checked=yes`；随包插件装载 / 稀疏禁用 / `--no-ui` 不写配置 都有原文证据
-- 构建：`/W4 /WX /permissive-` 在编译行上、**0 warning**；configure 期形状硬闸（DLL 带 `-flto`、壳不许带）实测会红
-- `node tools/requirements.mjs validate` = **6/6**；`git status` 干净；**未 push**
+## 3. 需求树位置
 
-## 3. 未做 / 待复核（换设备先看这里）
+- 父单 `REQ-01M9R2K0TRR800XA2K0HMDYM10`「AOT · 调用点 v13：shim = 真调用」（在「lift 层 · 效率」
+  `REQ-01M7JHSEZVMYB4XHEN32V7V6HJ` 下）。
+- 子单：`S0` / `S1` / `S2` / `S3`（S3a 已交付，S3b 转单 `REQ-01M9RHFC9QPV6V8Z9SDPFX3P88`）/
+  `S4`（**doing**）/ `S5`（done）/ `S5 前置 A`（done）/ 三条待核 `K1`–`K3`。
+- 活节点 **89 / 100**（预算）；`pnpm tools requirements validate` 6/6 绿。
 
-1. **叶子仍不可见**（mesh 已修）：唯一 leaf 纹理 `0x00BA05C0` 是 BMP 64×64 **静默 stub**（只建不写、像素全零）
-   + `MODULATE(TEXTURE,DIFFUSE)` + `SRCALPHA/ONE` ⇒ 叠加 0 色。已开单 `REQ-01M8ZF6KDCFQK0K8JQ0SDE7NP1`
-   （补 BMP 16/24/32bpp + DDS 未压缩解码，走既有 lock/unlock 上传；判据 = 像素非全 0 + 同 route 帧 hash 变化 + 截图可见）。
-2. **雪景单保持 open（不做结论）**：`REQ-01M7NNNMPFB1GDB52J662Y1CMZ` —— 已证只是「**脚本**写不出 `4fdb=2`」
-   与「用户这份存档是落叶」；引擎 native 写点 / 存档是否持久化全局 / 其它数据源三面**未取证**。
-   ⇒ **用户 2026-12-04 裁决：不再继续分析，单保持 open**；三项都否证后才允许 drop。
-3. **mac 上的 A2 形状**（`REQ-01M8YJGESTN…`，open）：`.app/Contents/Frameworks` + `@rpath` + `package.mjs` dylib 闭包；
-   win32 默认 ON，mac/Linux 默认 OFF。
-4. **`config_ui.cpp` 进 pure 测试**（`REQ-01M8YJGF98X…`，open）：对话框 id→行为映射与 F1 调用点回归目前无守卫。
-5. `defWindowProcHost(WM_CLOSE)` 仍只 `return 0`（Win32 合同应 `DestroyWindow`）——未开单。
-6. pause（控制层）期间点 X 的落点**未取证**（`present.h` 与 `present_sdl.cpp` 注释互相矛盾）。
-7. C1b 残余 P2：`plugins.*` id 形状判据在配置/扫描/清单三处各一份；用户目录同 stem ≥3 时 warning 指名不精确。
-8. `defects.md` BUG-31 的阳性对照 `--until 0x4B06D0` 与"直接 call 不进派发"有表面张力，需下一轮取证（未动）。
-9. **未 push**；`CTX.md` 已按本版整体替换。
+## 4. 没做的事（下一步的入口）
 
-## 4. 文档 / 台账落点
+### 4.1 S4b 剩余（父单 S4 的 9 条里还有 7 条）
+③ `popSyncFrame` 的静默 no-op 改断言；④ `cs_lost` 文案分档（"入口不可派发" vs "回调体内旧路生产者 / HANDOFF miss"）；
+⑤ `status 3` 逃出同步调用时的哨兵 / ESP / 边界协议（需一条真 raise 的路由）；
+⑥ **退役回调那套**（`@lift_proto_callback_pump` / `_is_cont` / `_cont_resume` / `_shim_post_stop` /
+`callback_match` / `kContinuationEa` 的"下一个该跑谁"语义）；⑦ `guest_call.cpp` 末尾换行；
+⑧ 接缝"链接红"档的取舍（157 个测试 target 没有共同 helper ⇒ 今天落在"启动响亮停"）；
+⑨ 变异实验的 mtime 坑（已进纪律）。另有 ①（新原语 CTest 0 覆盖）与 ②（dynamic SEH 计数 0）已在 S4b ①② 里做完。
 
-- 插件链：`docs/03-emulator/plugin-management.md` · 插件运行时：`plugin-runtime.md` §4.6
-- 发行布局与实机 QA：`docs/03-emulator/release-packaging.md` §8
-- A2 形状与读数：`docs/03-emulator/aot-lto-evaluation.md` §13
-- 派发表缺目标类缺陷：`docs/03-emulator/defects.md` BUG-40
-- 关窗口径：`docs/03-emulator/host-pump.md` §6
-- 雪/天气/引擎口径更正：`docs/03-emulator/gpu-perspective.md` §9（两处 2026-12-04 更正块）· `caps.md` 同日更正块
-- 需求：`REQ-01M8S9QVY…`（插件，done）· `REQ-01M8YJG6PJ…`（bb_exit 崩点，done）· `REQ-01M8YJGC8A…`（关窗，done）·
-  `REQ-01M8YJGESTN…`（mac A2，open）· `REQ-01M8YJGF98X…`（config_ui pure，open）· `REQ-01M7NNNMPFB…`（雪景，口径待改写）
+### 4.2 目标后半段（收口项）
+1. **`%st` ABI = 0 的静态读数**：`measure-st-abi` 被**停止**、未产出 ⇒ 重派一次即可（读 `.ll` 快照或重建 ON 50 根，
+   按"边界类别"分类统计 `%st` 的 GEP/load/store，并点名**任何非边界访问**）。
+2. **host/guest 2–3× 比**（判据是 host/guest 指令比，⛔ 不是 ON/OFF 墙钟）。
+3. **ARM64 同源 IR**（x86-64 与 ARM64 同一份 IR 可编译）。
+4. **20 根 ON/OFF 墙钟 A/B**：≥3 对、中位数、只用量有界（`--max-frames`）的 run；⚠ 这台机器分辨不了 <5%。
 
-## 5. 交接后的第一条命令
+### 4.3 独立缺陷 / 已知边界
+- **全闭包 3,376 根**：105 之后没再往上测（**105 已绿**，`0x08800000` 的写故障在 S0–S5a 之间消失）；
+- `split=8` 全闭包**生成器空指针**（`part_roots[i].front()` 空桶嫌疑）未修；
+- `ledger.test.mjs` **53/54** 的既有红：`tools/make-rep-pe.mjs` 触发"工具侧不许第二处 PE 节表解析"守卫
+  —— **无单跟踪**，需要给一个落点；
+- **S3b 遗留**（浮点 / `__m128` / sret 返回值通道）被"D 体在生成期拒绝 x87/SSE"挡着；
+- 6 个回调生产者未迁移（字体回调 `0x0045EAC0` 被 `fs:` 拒；其余两趟 run 没触发）。
+
+## 5. 跑法与判据（照抄可用）
+
+```powershell
+cd E:\Projects\amayui-re\apps\emulator-lift
+cmake --preset windows-x64 "-DLIFT_AOT_PROTO_DABI=" "-DLIFT_AOT_PROTO_DABI_FILE=" "-DLIFT_AOT_PROTO_DABI_SKIP=OFF" "-DLIFT_AOT_SPLIT=8"
+cmake --build out
+
+# 一次 ON 迭代（configure + build + 跑 + 写 it-<Label>-result.txt）
+pwsh -NoProfile -File .tmp\radical-aot\p35\iterate-info.ps1 -Roots 'E:/Projects/amayui-re/.tmp/radical-aot/p35/r-g26.txt' -Label x26
+# OFF 产物核对
+pwsh -NoProfile -File .tmp\radical-aot\p35\off-sha.ps1      # 期望 === total=12 match=12 diff=0 ===
+```
+
+- **指纹 oracle**：`exit 0` + `stopped @ 00498AE4` + frames 240 + arena `108595152/108595152/21` + `misses=0`。
+- **根集文件**：`r-g26.txt` / `r-g26-plus-434FA0-FB2.txt`（⚠ **不是** `r-g28.txt`）/ `r-g50.txt` / `r-g64.txt` / `r-105a.txt`。
+- **计数**：`LIFT_PROTO_DABI_STATS=1`（汇总行）；站点面直方图用 `LIFT_PROTO_DABI_TRACE=1` 的 `[step] mode=0`。
+- **回调相关 run**：boot-240 无输入 ⇒ `sync-call=0`；要用 SAVE10 具名路由才能看到 `sync-call=42`。
+
+## 6. 陷阱（每条都咬过一次）
+
+1. **`r-g28.txt` ≠ S0 的 28 根**（含 `0x434FA0`/`0x434FB2` 的是 `r-g26-plus-434FA0-FB2.txt`）⇒ 用错会假红。
+2. **`Copy-Item` 还原保留旧 mtime** ⇒ Ninja 不重编 ⇒ 跑的是旧二进制 ⇒ 假读数；还原后必须 touch。
+3. **`clock_fast` / `peek_fast` 是跑次抖动**（同二进制 3 趟 131682–132091 / 43894–44031）
+   ⇒ ⛔ 不能拿"两次 run 相等"当判据；快速路径未动是**结构性**事实（清单不含它们、两个 fast 叶子未改）。
+4. **`LIFT_AOT_SHIM_TRACE` 对 D 体站点是盲的**（③ 走 `lift_proto_shim_stub`）⇒ 站点面必须用 `[step] mode=0`。
+5. **SAVE10 只作指纹/计数，⛔ 不作 A/B**（它结尾有 8 s `t.delay`，会把差异稀释）。
+6. **IR 探针 ≠ 能编译**：S0 有两处（label 丢、`%st` GEP 不支配）只有真 clang 构建才红。
+7. **删 runtime 符号后若测试 exe 仍 `declare` 它 ⇒ 链接红**——那是要抓的，不是要绕的。
+8. **宿主文件锁**会让 `vs_link_exe` 偶发失败（`tests/*.exe` 被占用）⇒ 原样重试，⛔ 别改代码。
+
+## 7. 第一条命令
 
 ```powershell
 cd E:\Projects\amayui-re
-pnpm tools requirements plan
-cd apps\emulator-lift
-cmake --preset windows-x64
-cmake --build --preset windows-x64
-ctest --test-dir out -R '^(present-window|message-pump|plugin-index|gui-config-preflight|lift-aot-split-manifest)$' --output-on-failure
+git status --porcelain                                   # 应为空
+git log --oneline -3
+node tools/requirements.mjs show 01M9R2K0TRR800XA2K0HMDYM10   # v13 子树
+node tools/requirements.mjs plan                          # 活节点 89/100
 ```
-
-下一件该做的事（按优先级）：
-① 叶子可见性 —— 补 BMP/DDS 上传，判据 = 同 route 帧 hash 变化 + 截图可见（§3-1）；
-② 请用户在真机上确认同一点是"落叶"还是"雪"，据此决定雪景单是改口径还是 dropped（§3-2）；
-③ mac 上的 A2 形状（§3-3）。
