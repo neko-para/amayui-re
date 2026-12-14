@@ -1,0 +1,71 @@
+# v13 目标态：单一 ABI / 无遗留 U 体 / 无冗余运行时判定 / 清除渐进接入成本（诊断性脚手架保留）
+
+- id: REQ-01M9TJXABC4XETHZWK6X9H229J
+- type: req
+- status: open
+- parent: REQ-01M9R2K0TRR800XA2K0HMDYM10
+- tags: [emulator-lift, aot, target-state]
+
+## 收什么
+
+**用户 2026-12-14 裁决**：本次 v13 重构是**目标状态**（不是测试/试验性质）。最终：
+- 不存在任何"非新模型"的遗留函数（U-ABI 体 / `@lift_old_<root>` / `lift_cc_<root>` 旧 wrapper / 旧 shim 叶子…）；
+- 运行时不保留任何 ABI/形态判定（`@lookup_entry.kind` · `@lift_enter` 的 kind switch · `lift_entry_miss` · `pd_old` · `uCallCallee` gate · 派发表的 kind）；
+- **每个函数的 ABI 唯一确定**（没有"这一只按 D 还是按 U"的编译期/运行期二义）；
+- **所有渐进接入的成本清除**：`shimShellMigrated` 显式槽清单、`--proto-dabi*` 选择 / skip 探测、gate + old body 发射、`--proto-dabi-skip-unsupported` 等。
+
+⛔ 因此"冻结为实验档 / 维持 OFF 默认"不是选项；当前所有渐进脚手架都是**待清除的债**，不是设计。
+
+## 现状盘点（2026-12-14；目标态差距）
+
+1. **两套 ABI 并存**：D-ABI（`%g_<EA>_in/out`、`@g_<EA>_s`、D wrapper/thunk）与 U-ABI（`@lift_cc_<root>` 返回 i32）；
+   闭包档里**每个** D 分量还发一份 U 旧体（`has_old_body_ = dabi_ && dabi_closure_`，`lift_gen_emit.cpp:2149-2152`；
+   wrapper `pd_old → @lift_old_<root>`，`10878-10888`）。
+2. **运行时 ABI 判定**：`@lookup_entry` 返回 `{kind, fn}`（kind 0=D / 1=U / -1=miss，`lift_gen_emit.cpp:10309-10340`）；
+   `@lift_enter` 按 kind switch；`@lift_entry_miss`；同步调用入口 `@lookup_entry.kind != 0` ⇒ `lift_proto_sync_not_dabi`（`lift_abi.cpp:1524`）。
+3. **渐进脚手架**：`shimShellMigrated` 显式 12 槽清单（`lift_iat.h:158+`；其余 298 槽未迁）⇒ D 体 S5 站点 skip 101 个函数；
+   `--proto-dabi` / `--proto-dabi-file` / `--proto-dabi-skip-unsupported` / `_SKIP`；(U→D) gate `9edc7aef` + old body。
+4. **覆盖缺口（全 D 之前必须补）**：D-ABI 全闭包 skip 直方图（1,332 根）：**fs/gs 234 · x87 152 · S5 call site 101 · div/idiv 29 ·
+   D-D canonical 9 · atomic 4 · S5/B resume 1 · 其它 5**。全部进 D 体 = 支持这些指令形状 + 全部 shim 站点真调用
+   （含 10 个 `kTakeControlImports` 回调生产者 → 同步调用；`timeGetTime`/`PeekMessageA` 的 direct 叶子按 2026-12-14 复核已不影响壳迁移）。
+5. **U-ABI 的 shim 面**：`@lift_shim_import` / `@lift_shim_reg` / `@lift_clock_ms_direct` / `@lift_peek_direct` / `@lift_dyn` 等；
+   目标态要么删，要么并入新模型。
+
+## 收口判据
+
+- 生成物里**不再有** `@lift_old_` / `@lift_cc_` 旧 ABI 体；`@lookup_entry` / `@lift_enter` 无 kind 判定；
+- `shimShellMigrated` 清单、skip 探测、`--proto-dabi*` 开关消失（D 是唯一 ABI）；
+- boot-240 + SAVE10 指纹绿；A/B 不劣（效率是本轮的真实目标）。
+
+## 顺序（建议）
+
+1. **补覆盖**（fs/gs · x87 · div/idiv · atomic · S5 站点 · 全部 shim 槽）；2. **删旧体 / 旧 wrapper / 运行时 kind 判定**；
+3. **删 flags / 清单 / 探测**；4. 指纹 + A/B 复核。
+
+## 已裁决（父级照此排活）
+
+- 目标态 = 单一 ABI，无遗留、无运行时判定、无渐进成本；⛔ 不冻结、⛔ 不以"实验档"收尾。
+- gate `9edc7aef` 归入"渐进脚手架"：**目标态必须删**；在 U-ABI 还在期间保留（撤掉会让 U→D in-frame 走 `lift_cc_ → pd_go`，
+  旧闭包结构流量 13×；见 `.tmp/measure/report.md`）；是否提前删由测量（gate A/B）与本单进度决定。
+- 壳迁移清单（`shimShellMigrated`）是临时显式清单：**目标态 = 全部站点真调用**；逐个槽先入单只是过渡。
+
+## 追加裁决（2026-12-14 晚，用户）
+
+- **脚手架去留的判据是"会不会影响后续开发时查问题"**，不是"能不能现在测"：
+  为渐进推进期 crash 提供**堆栈/溯源**的东西（响亮停并点名 EA、`@lookup_entry.kind` 入口判据、`lift_entry_miss`、
+  `lift_proto_sync_not_dabi` 这类诊断面）**保留**；⛔ 不要为了墙钟测量去移除必要的诊断工具。
+  要删的仍是"纯过渡、且删了不影响定位"的（如 `@lift_enter`→`@lookup_entry` 在 wrapper 里那次**冗余**查询——它不提供任何诊断）。
+- **测量暂停**：用户 2026-12-14 裁定 —— 当前中间态在理论上比 OFF **更糟**（见下），所以先不测；`measure3` 已取消
+  （代理被停，工作树/`out` 已确认干净：OFF / split=8）。等临时成本清掉、理论不劣后再测；结构计数仍可当进度尺。
+  · 账：新闭包 ON `table lookups 1,749,554` = **739,216 个 D 入口**（`dispatches`）+ 1,010,338 U 入口；OFF 1,832,237 入口。
+    净省 82,683 个入口，却把 739,216 个入口换成带**入口链**的 D 入口（wrapper 判 ea + 9 槽 cpu→state 拷贝 + `lift_proto_host`
+    + `@lift_enter` → `@lookup_entry`(797 项 switch) → thunk(9 load + call + 9 store) → status 分支 → 9 槽写回）。
+    要打平，入口附加成本须 < 82,683/739,216 ≈ **11%** 的 U 入口成本 ⇒ 现在测只会测到"脚手架拖慢"。
+  · 已真实存在的收益（但量级压不过）：`d2d-calls=77,970`、92 个尾转站点、`shim-shell=3,917`、净省 82,683 入口。
+- **`timeGetTime` / `PeekMessageA`**：`lift_iat.h` 的"快速路径排除"注释**过时**（trampoline 快分支 2026-12-10 已删）；
+  `shim_shell_slots`（D 体）与 `clock_direct_sites`/`peek_direct_imports`（U 体直呼叶子）互相独立
+  （`lift_gen.cpp:4860-4875` vs `4942/4972`）⇒ 把槽迁进壳**不改 `clock_fast`/`peek_fast`**。壳清单是临时显式清单；
+  目标 = 全 310 槽真调用、清单消失。（`timeGetTime` 的 U 体寄存器来源站点仍走 `@lift_clock_ms_direct`。）
+- **D 入口链的可删项**（父级已核，未派实现）：wrapper 已判 `ea == root` ⇒ 那次 `@lift_enter→@lookup_entry(ea)→kind 0→@g_<root>`
+  与直接 `call @g_<root>(host, mem, ret_ea)` 等价，属**冗余查询**（不是诊断）；9 槽拷贝属 canonical 模型（要等全 D / 改状态模型）。
+  ⚠ 用户 2026-12-14："不要继续研究" ⇒ 设计审计 `entry-slim-design` 已停，不再派研究。
