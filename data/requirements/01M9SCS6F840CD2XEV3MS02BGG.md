@@ -2,8 +2,9 @@
 
 - id: REQ-01M9SCS6F840CD2XEV3MS02BGG
 - type: bug
-- status: open
+- status: done
 - parent: REQ-01M7JHSFB2SSBBNSJ82YDED8M1
+- verify: tools/test/ledger.test.mjs#EA → 文件偏移只有一条路
 - repro: tools/test/ledger.test.mjs#★ EA → 文件偏移只有一条路
 - severity: S3
 - tags: [tools, guard]
