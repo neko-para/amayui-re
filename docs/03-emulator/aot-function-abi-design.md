@@ -3641,11 +3641,14 @@ br label %bb_<resume>
 
 #### 13.3.3 非 D→D 的 guest callee（未特化 / 间接 / 桩页）
 
-需要一个“**当成函数调用**”的入口：`@lift_call_guest(host, mem, target, %ret_ea) -> %GuestRet`
-（跑到 callee 自己的 `ret` 就返回 `status 0` + live-out 载荷）。调用点形状与 13.3.2 完全一致。
-⚠ **待核**：`@g_<EA>` thunk 已有“跑到自己 `ret` 就返回”的语义，但只对被特化的 root 生成；
-U-ABI 的 `lift_cc_*` 仍是“返回 EA”。两条路：(a) 靠覆盖率，让被调者先特化；(b) 给 U-ABI 加一层 run-to-return 薄壳。
-桩页 EA 由适配层直接派发（= 现状 ③ 的语义），**不进**运行时循环。间接调用先经 `@lift_dyn` 得到 target，再走同一入口。
+需要一个“**当成函数调用**”的入口：★ **已落地（2026-12-14，提交 `8b1723a3`；补裁见 §13.9 第 1 条）**
+`@lift_call_guest(ptr %host, ptr %mem, ptr @lift_cc_<owner>, i32 target, i32 ret_ea) -> %GuestOut`。
+helper 做三件事：`canonical → cpu` **36 B（⛔ 不拷 eip）** → `fn(&cpu, mem, target)` → `cpu → canonical` **40 B**；
+只返回 `{0, 0x40000000}`：`next == ret_ea` ⇒ 0（正常返回），其余一切 next（含 `kLiftHalt`、`kSehDispatchEa`）⇒ HANDOFF + next。
+⛔ 不返回 status 3（D wrapper 没有 status-3 臂，会落 `pd_halt` 吞掉 SEH）。
+调用点形状与 13.3.2 一致；**闭包档**的 D→U **直接**调用走它（`--split` 可见性靠"选中的 D 分量都在 part 0"）；
+单根档 / 间接 / 动态目标仍 HANDOFF。生成物：1,213 处 `call %GuestOut @lift_call_guest(...)`（全闭包）。
+桩页 EA 由适配层直接派发（= 现状 ③ 的语义），**不进**运行时循环。
 
 #### 13.3.4 宿主 → guest 的**同步调用**（WndProc / `EnumXxx` / 定时器回调）
 
@@ -3786,6 +3789,13 @@ U-ABI 的 `lift_cc_*` 仍是“返回 EA”。两条路：(a) 靠覆盖率，让
      理由：(b) 会把“`next == 哨兵` ⇒ 返回了”这条**不成立的推断**重新引入（只是缩小到未特化 callee），
      而那正是 §13.1 要消灭的东西；HANDOFF 不是回退到旧语义，它是**如实说“这一帧到此为止”**。
      代价：未特化 callee 的调用点要付一次宿主往返 —— 用覆盖率换，⛔ 不用启发式换。
+     ★ **补裁（2026-12-14，晚于上一条；提交 `8b1723a3`）**：全闭包 ON 绿后测 A/B **没有收益**，复查定位到
+     D→U 仍是 HANDOFF（`table lookups` ON 3.89M vs OFF 2.23M = **+75%**）：D→D 与部分 shim 变真调用，
+     但 D→U 每调用 2 次 trampoline 往返。⇒ 对 **D 体的静态 guest call、目标非特化 D root** 改为
+     **`@lift_call_guest`**（§13.3.3；IR 传生成期已知的 `ptr @lift_cc_<owner>`；helper 36 B 入 / 40 B 出，
+     只返回 0 / HANDOFF，不查表、不返回 status 3）。不变：U 体 ABI、D→D、shim 薄壳、U→D gate、`X86`/canonical 布局。
+     单根 / 间接 / 动态目标保持 HANDOFF。读数：`table lookups` 3,899,901 → 3,400,948（−12.79%），ON 全闭包仍绿。
+     设计详版 `.tmp/du-call/design.md`；守卫 = `tests/proto_dabi.cpp` 的 helper 单测 + `tools/test/du-call.test.mjs`。
   2. **SEH 在 shim 站点的产生者**：删掉 `@lift_shim_post` 的 ②b 之后，`status 3` 只能由
      `invokeById` 的 `ShimOutcome::Seh` 产生并在调用点**立即** `@seh_pump`（`0x41389A → 0x4BB51C`
      的就地泵靠这条）——⛔ 不许上抛。

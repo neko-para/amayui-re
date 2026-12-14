@@ -59,6 +59,15 @@ D-ABI 只把**一部分** trampoline 调用变成了真调用；**D→U 没变**
 - 净效应：ON `table lookups` **3.89M vs OFF 2.23M（+75%）** ⇒ trampoline 流量**增加**而不是减少。⇒ "没收益"的准确读法是**这次迁移只做了 D→D + 部分 shim**，
   不是"trampoline 改真调用没价值"。补完 D→U 真调用后再测才算数。
 
+## D→U 真调用（`8b1723a3`，2026-12-14）
+
+按 `.tmp/du-call/design.md` 的 **A′**：`@lift_call_guest(host, mem, ptr @lift_cc_<owner>, target, ret_ea) -> %GuestOut`；
+helper 36 B 入 / 40 B 出（⛔ 不拷 eip）、只返回 `0` / `HANDOFF+next`（`next==ret_ea` ⇒ 正常；含 `kLiftHalt`/`kSehDispatchEa` 原样上抛）、不返回 3、不查表。
+闭包档的 D→U **直接**调用走它（1,213 处 call）；单根/间接/handoff 不变。守卫：`tests/proto_dabi.cpp` 的 G2 单测 + `tools/test/du-call.test.mjs` 的 G1 形状（改回 handoff / 删 9 槽落回 ⇒ 红）。
+ON 全闭包仍绿（`00498AE4`/240/arena/`misses=0`/`specialized=2635`）；**`table lookups` 3,899,901 → 3,400,948（−12.79%）**；
+`dispatches` 2,209,466 → 2,239,415、`d2d-calls` 141,698 → 170,609、`shim-shell` 3,915 → 3,929（如实记）。
+⇒ 但 lookups 仍高于 OFF 的 2.23M；A/B 墙钟**还没重测**（下一步）。
+
 ## 未决 / 下一步
 
 - **D-ABI 要不要默认开**：读数说"无收益" ⇒ 不支持"默认开"；**gate 去留**也是开问题（data 在 `.tmp/measure/report.md`）。
