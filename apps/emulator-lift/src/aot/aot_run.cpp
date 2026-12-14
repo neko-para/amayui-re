@@ -113,8 +113,8 @@ bool shimTraceOn() {
 // ⇒ **guest 状态在此之前已被写坏**，只剩"谁把这个 EA 交回 trampoline"这一个未知。
 // 那棵树里没有任何派发证据面 ⇒ 本诊断**不挂 `kInstrument`**：产品档也编、也默认开。
 //
-// 成本纪律（这是热路径）：每块 **2 次 store + 一次索引自增**（`kDispatchRingSize` 是 2 的幂 ⇒
-// `&` 取模）；⛔ 无 `std::string` / 锁 / 分配 / 取时。关掉（`{ea, src}` 一个字节都不写）。
+// 成本纪律（这是热路径）：每块 **4 次 store + 2 次 load + 一次索引自增**（`kDispatchRingSize` 是 2 的幂 ⇒
+// `&` 取模）；⛔ 无 `std::string` / 锁 / 分配 / 取时。关掉（`{ea, src, ebx, esp}` 一个字节都不写）。
 // 输出纪律（`AGENTS.md §12.8-3`）：**只在停机点打一次**，⛔ 不是周期输出。
 bool dispatchRingEnabled() {
     // ★ 按进程读一次（与 `shimTraceOn` 同口径）：缺省 **ON**（= 产品档默认开），只有显式的 `0` 关。
@@ -929,6 +929,8 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
             DispatchRingEntry& ring_slot = dispatch_ring_[dispatch_ring_next_];
             ring_slot.ea = ea;
             ring_slot.src = ea_src;
+            ring_slot.ebx = cpu_.r[3];   // ebx（X86::r 下标见 core/x86.h：EAX ECX EDX EBX ESP …）
+            ring_slot.esp = cpu_.esp();  // esp（const 访问器，返回 r[kEsp]）
             dispatch_ring_next_ = (dispatch_ring_next_ + 1) & (kDispatchRingSize - 1);
             ++dispatch_ring_written_;
         }
@@ -1438,7 +1440,8 @@ void AotHost::writeDispatchRing(std::FILE* out, const DispatchSnapshot& s) {
                      ring_have);
         for (std::size_t i = 0; i < ring_have; ++i) {
             const DispatchRingEntry& e = s.ring[(start + i) & (kDispatchRingSize - 1)];
-            std::fprintf(out, "[dispatch]   ea=%08X src=%s\n", e.ea, dispatchSrcName(e.src));
+            std::fprintf(out, "[dispatch]   ea=%08X src=%s ebx=%08X esp=%08X\n", e.ea,
+                         dispatchSrcName(e.src), e.ebx, e.esp);
         }
     }
 }

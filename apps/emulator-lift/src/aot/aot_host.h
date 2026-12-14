@@ -533,8 +533,9 @@ private:
     // 体验构建）上撞到 `decode-error @ eip=00419261` 且**不可复现**；那棵树里没有任何派发证据面
     // ⇒ "谁把 `0x419261` 交回 trampoline" 只能靠猜（静态审计：`.tmp/ea419261/plan.md`）。
     //
-    // · **环**：固定 32 项 `{ea, src}`，在块边界 `cpu_.eip = ea` 旁边写一格（2 次 store + 一次索引
-    //   自增；`kDispatchRingSize` 是 2 的幂 ⇒ `&` 取模）。缺省**开**；`AMAYUI_DISPATCH_RING=0` 关。
+    // · **环**：固定 32 项 `{ea, src, ebx, esp}`，在块边界 `cpu_.eip = ea` 旁边写一格（4 次 store +
+    //   2 次 load + 一次索引自增；`kDispatchRingSize` 是 2 的幂 ⇒ `&` 取模）。缺省**开**；`AMAYUI_DISPATCH_RING=0` 关。
+    //   `ebx` / `esp` = 格子入口的 `cpu_` live 值（`cpu_.r[3]` / `cpu_.esp()`；2026-12-14 M4 加）。
     //   `src` = "这个 EA 由谁交回"：`lifted`（块的 `next`）/ `shim`（`lift_shim_id` 的 `next`）/
     //   `lift_dyn`（间接跳转 miss 后原样交回）/ `other`（入口 / 合成 EA 泵）。
     // · **现场**：打**一次**就够（`AGENTS.md §12.8-3`：一次性输出不许收，周期输出才要 opt-in）：
@@ -551,6 +552,12 @@ private:
     struct DispatchRingEntry {
         std::uint32_t ea = 0;
         DispatchSrc src = DispatchSrc::Other;
+        // ★ 2026-12-14（M4 · `ebx=0 @ lift_cc_0045A540`）：格子的**入口寄存器快照**（派发时
+        //   `cpu_` 的 live 值）。为什么至少 ebx + esp：块内 live-in 全部来自 canonical（`%st == %cpu`），
+        //   有了这一格就能回答"ebx 在哪一次派发第一次变 0 / 前一次 esp 有没有变"（.tmp/ebx-zero/plan.md Q3）。
+        //   成本 +8 B/项（32 项环 +256 B）+ 每派发 2 次 load/store；⛔ 只是读数，不作任何判据。
+        std::uint32_t ebx = 0;
+        std::uint32_t esp = 0;
     };
     static const char* dispatchSrcName(DispatchSrc src);
     std::array<DispatchRingEntry, kDispatchRingSize> dispatch_ring_{};
@@ -583,7 +590,7 @@ private:
     // ★ 2026-12-14（`AMAYUI_DISPATCH_RING` · guest fault）：**信号上下文的只读快照**
     //
     // guest fault 的追加段只能用 POD 快照 + `fprintf`（见 memory.h 的 `FaultHook` 注释）：
-    //   · 环是与 decode-error 完全相同的 32 项 `{ea, src}`（这里只是**拷贝**，⛔ 不是第二份环）；
+    //   · 环是与 decode-error 完全相同的 32 项 `{ea, src, ebx, esp}`（这里只是**拷贝**，⛔ 不是第二份环）；
     //   · 最后一个 shim 的 `module` / `name` 用上面登记好的 `const char*`，⛔ 不在 fault 里 `byId`；
     //   · `lift_dyn` / table 计数取自 `dispatchStats()`（每线程 POD 拷贝）。
     // 段落打印函数与 `dumpDispatchContext` **共用**（⛔ 不复制格式串）：decode-error 与 fault
