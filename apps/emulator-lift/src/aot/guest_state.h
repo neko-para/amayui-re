@@ -153,11 +153,6 @@ struct ProtoDabiStats {
     std::uint64_t callback_pump;
     std::uint64_t callback_resume;
     std::uint64_t callback_not_entry;
-    // ★ P2b-6：跨分量出口的真续接。
-    //   `cont_ok` = target 跑完并 `ret` 回**本函数的返回地址** ⇒ status 0 收口 · `cont_fallback` =
-    //   target 拐去了别处 ⇒ HANDOFF（target 只执行一次）。
-    std::uint64_t cont_ok;
-    std::uint64_t cont_fallback;
     // ★ P2b-6：fault 冷块提交（`@lift_proto_fault_commit`；只写 GPR+eflags+eip，⛔ 不写 x87/XMM）。
     //   本原型只从 **fault 类停机**（hlt/int3/int/invalid）的冷块发射；没有这类指令 ⇒ 0
     //   （是"没有可发射的冷块"，不是"计数器未实现"）。

@@ -2585,21 +2585,18 @@ private:
     void emitProtoCallShell(const Insn& in, std::uint32_t slot_ea);
     void emitProtoStop(const Insn& in);
     // ★ P2b-2：把本帧 9 槽 + eip 提交到 canonical，并返回 HANDOFF（detail = next EA）。
-    //   ★ AOT v13 / S0（REQ-01M9R8E746D8MJPTZY00TDRZ7P）：`plain = true` ⇒ **只**发这条收口，
-    //     ⛔ 不进"跨分量真续接"循环（`pd_cont_*` 是"把余下的帧跑完"，与"本帧放弃"是两件事）。
-    //     调用点只用它收口"`call` 的 resume 在本分量外"（设计 §13.3.3 的落地）。
-    void emitProtoHandoff(std::uint32_t target, bool plain = false);
+    //   ★ AOT v13 §13.3.5：跨分量 `jmp` / `call` resume 在本分量外 —— **所有** HANDOFF 都是这
+    //     一种形状（本帧明确放弃，宿主派发循环从 target 继续）。⛔ 不再有"在同一个宿主调用里
+    //     把余下的帧跑完"的收口（S5b 删除），也⛔ 不在发射器里铸造 status 0。
+    void emitProtoHandoff(std::uint32_t target);
     // ★ S5 前置 D（父单 S5 `REQ-01M9R2K8N6WDR7M2577GY3MGVA`）：**动态目标**（运行期才知道）的
-    //   HANDOFF —— detail / eip 都是 SSA 值。语义与上面静态版的 `plain = true` 出口**逐字相同**
-    //   （9 槽 + eip 提交 canonical → `{0x40000000, detail}`），只是不做 `pd_cont_*` 真续接：
-    //   静态上不知道 target 在哪，本帧**明确放弃**，由宿主派发循环从动态目标继续。
-    //   ⛔ 静态版的行为不因这个重载改变（同一份实现，静态版只是把 target 以常量文本传进来）。
+    //   HANDOFF —— detail / eip 都是 SSA 值。语义与上面静态版**逐字相同**（同一份实现）：
+    //   9 槽 + eip 提交 canonical → `{0x40000000, detail}`，本帧**明确放弃**，由宿主派发循环
+    //   从动态目标继续。⛔ 静态版的行为不因这个重载改变。
     void emitProtoHandoff(const std::string& target_ssa);
     // 上面两个入口的**唯一实现**（⛔ 不要复制第二份收口形状）：
-    //   `target_operand` = 写进 eip / detail 的 IR 操作数（常量文本或 SSA）；
-    //   `target` = 同一个目标的**常量值**，只服务 `in_frame` / `pd_cont_*` 的生成期判定
-    //   （`plain = true` 时被短路，动态入口传 0）。
-    void emitProtoHandoffImpl(const std::string& target_operand, std::uint32_t target, bool plain);
+    //   `target_operand` = 写进 eip / detail 的 IR 操作数（常量文本或 SSA）。
+    void emitProtoHandoffImpl(const std::string& target_operand);
     // ★ P2b-3 / M1：闭包 mode 的 `bb_exit_<EA>` **就地**发（唯一 label），⛔ 不再在函数尾用"最后一个块"
     //   的缓存（review M1：`%t128` 定义在另一个后继、不支配 `bb_exit_4E7860`）。判据与 `labelFor`
     //   的 exit 分支**同一份**（`protoExitTarget`）；`emitProtoHandoff` 用的就是分支点当刻的缓存。
@@ -5137,18 +5134,15 @@ void FnEmit::emitTailCallTo(std::uint32_t owner_root, std::uint32_t target) {
     ++stats_->s7_tail_calls;
 }
 
-void FnEmit::emitProtoHandoff(std::uint32_t target, bool plain) {
-    emitProtoHandoffImpl(i32c(target), target, plain);
+void FnEmit::emitProtoHandoff(std::uint32_t target) {
+    emitProtoHandoffImpl(i32c(target));
 }
 
 void FnEmit::emitProtoHandoff(const std::string& target_ssa) {
-    // ★ S5 前置 D：动态目标 = 运行期值。`plain = true`（本帧放弃）⇒ `in_frame` 被短路，
-    //   `target` 这个常量参数不参与任何生成期判定（传 0 只为走同一份实现）。
-    emitProtoHandoffImpl(target_ssa, 0, /*plain=*/true);
+    emitProtoHandoffImpl(target_ssa);
 }
 
-void FnEmit::emitProtoHandoffImpl(const std::string& target_operand, std::uint32_t target,
-                                  bool plain) {
+void FnEmit::emitProtoHandoffImpl(const std::string& target_operand) {
     // ★ P2b-5：HANDOFF 结束一个块；**同一块可能有多条 cross-component 出口**（各发一个出口块）⇒
     //   ⛔ 不能复用上一个块里的 `%st` GEP（那样第二个块会引用不支配它的 SSA 值，clang 实测：
     //   `Instruction does not dominate all uses!`）。清掉 GEP 缓存 ⇒ 每个出口块重新发 GEP
@@ -5182,103 +5176,16 @@ void FnEmit::emitProtoHandoffImpl(const std::string& target_operand, std::uint32
         }
         add("ret %g_" + hexEa(comp_.root) + "_out " + out);
     };
-    // ★ P2b-6：跨分量 exit 的**真续接**（能续接就续接）：
-    //   目标必须是派发表入口（不是 hook / 不是被丢弃的 leader / 不在桩页）⇒ 在**同一个宿主调用**里
-    //   用 `@lift_proto_step`（mode 1 = trampoline 的那一跳）一步步跑，直到：
-    //     · 某一步的 next == 本函数的 `%ret_ea` ⇒ 本帧真的结束了：canonical 已是 `ret`/`ret 0x10`
-    //       之后的现场，按 status 0 收口（caller 从 canonical 重载 live-out）；
-    //     · `-3`（没这条入口）/ 上界 64 ⇒ HANDOFF `%cur`（宿主继续；⛔ 已执行的 EA 不重跑）。
-    //   为什么是循环而不是一次：target 自己的分量里可能还有跨分量出口（实测 `0x4E7860` 的
-    //   `call __SEH_epilog4` 就是一条），一次 step 只把控制权交到下一个 EA。
-    // ★ 2026-12-14：**真续接无条件参与**（一旦 D-ABI 开）。第 15 轮曾用 opt-in 开关把它默认关掉，
-    //   那只是把 `pd_cont_ok` 缺 canonical.eip 的 bug 藏起来（细节见 design §12 第 7 条）。
-    //   修法两条同时落：`pd_cont_ok_<id>` 写 eip（本文件），`protoStepOnce` 把 `next` 推进到
-    //   canonical.eip（`lift_abi.cpp`）—— 后者是同一不变量的类级补齐，不是替代方案。
-    // ★ AOT v13 / S0：`plain` ⇒ **只**发这条收口（不跑下面的 pd_cont_* 真续接循环）。
-    //   语义 = "这一帧到此为止"：9 槽 + eip(resume) 已提交，宿主从 resume 继续。
-    //   ⛔ 这不是旧语义的复刻：pd_cont 的目标是"把余下的帧跑完再交回"；而 call 的 resume 在
-    //   本分量外时，本帧没有 SSA 块可以继续 ⇒ 唯一诚实的收口就是放弃本帧（设计 §13.3.3）。
-    //   调用点**先**用 `resumeDispatchable(resume)` 核过宿主真能从那里继续（否则 fail）。
-    const bool in_frame = !plain && entries_.count(target) != 0 && dropped_.count(target) == 0 &&
-                          !inShimPage(target) && !mustDispatchAt(target);
-    if (!in_frame) {
-        emitOut(1073741824u, target_operand, false);
-        // ★ 本函数刚刚用 `stGep` 发过 `%st` GEP（只在本块内支配）。调用方可能在**兄弟块**里
-        //   继续发 IR（例：`pd_d2d_esc_*` / `pd_sh_esc_*` 是同一个 `br i1` 的另一臂）⇒ 清掉缓存，让那个块发
-        //   自己的 GEP。⛔ 不清就是 `Instruction does not dominate all uses!`（实测 26 根构建红）。
-        for (auto& g : st_gep_) g.clear();
-        return;
-    }
-    const std::string id = std::to_string(label_id_++);
-    // ★ P2b-6 fix（2026-12-13 SAVE10 回归）：回调帧（WndProc）里**不**跑跨分量 true-cont loop
-    //   （`@lift_proto_step` 会把 `004B984A`/`004BA0D6` 跑到续延哨兵，再 `resume` ⇒ guest AV）。
-    //   回调帧一律按 P2b-56 口径 HANDOFF `target`，交宿主侧回调处理；非回调帧
-    //   （`4E8BC7-cont` 探针 / 普通跨分量）仍走下面的 loop。
-    const std::string hid = std::to_string(label_id_++);
-    const std::string act = tmp();
-    add(act + " = call i32 @lift_proto_callback_active(ptr %host)");
-    const std::string has = tmp();
-    add(has + " = icmp ne i32 " + act + ", 0");
-    add("br i1 " + has + ", label %pd_handoff_" + hid + ", label %pd_cont_pre_" + id);
-    put("pd_handoff_" + hid + ":\n");
+    // ★ AOT v13 §13.3.5 / §13.4：跨分量 `jmp` / `jcc` / `call` resume 在分量外 / 动态目标 ——
+    //   三者**同一条**出口：9 槽 + eip(target) 已提交 canonical，返回 HANDOFF
+    //   `{0x40000000, target}`，本帧到此为止；宿主派发循环从 target 继续。
+    //   ⛔ 不再有"在同一个宿主调用里迭代到本帧 `%ret_ea`"的收口（S5b 删除）：那条循环把帧边界
+    //   交给发射器，而 status 0 只能由真 `ret` 产生（§13.4 / 返回点 b）。
+    //   ⛔ 也不在这里判回调活动：HANDOFF 一律交回宿主，回调帧与普通帧没有分叉。
     emitOut(1073741824u, target_operand, false);
-    // ★ 收口判据 = 某一步的 next 落到**本函数的返回地址**（`%ret_ea`，不是当前 `[esp]`）：
-    //   cross-component 的 jmp/jcc 发生在本帧中途，`[esp]` 可能已被 push 改过；而 target 若真的
-    //   `ret` 从本函数返回，它落到的就是入口那个 `%ret_ea`。
-    add("br label %pd_cont_pre_" + id);
-    put("pd_cont_pre_" + id + ":\n");
-    add("br label %pd_cont_loop_" + id);
-    put("pd_cont_loop_" + id + ":\n");
-    add("%pd_cont_it_" + id + " = phi i32 [ 0, %pd_cont_pre_" + id + " ], [ %pd_cont_it1_" + id + ", %pd_cont_next_" + id + " ]");
-    add("%pd_cont_cur_" + id + " = phi i32 [ " + target_operand + ", %pd_cont_pre_" + id + " ], [ %pd_cont_nxt_" + id + ", %pd_cont_next_" + id + " ]");
-    add("%pd_cont_over_" + id + " = icmp uge i32 %pd_cont_it_" + id + ", 64");
-    add("br i1 %pd_cont_over_" + id + ", label %pd_cont_fb_" + id + ", label %pd_cont_do_" + id);
-    put("pd_cont_do_" + id + ":\n");
-    add("%pd_cont_it1_" + id + " = add i32 %pd_cont_it_" + id + ", 1");
-    add("%pd_cont_nxt_" + id + " = call i32 @lift_proto_step(ptr %host, ptr %mem, i32 %pd_cont_cur_" + id +
-        ", i32 1)");
-    add("%pd_cont_hit_" + id + " = icmp eq i32 %pd_cont_nxt_" + id + ", %ret_ea");
-    // ★ P2b-6 fix（2026-12-13 SAVE10 回归）：跨分量 step 的 next 可能是
-    //   `GuestCallStack::kContinuationEa`（回调 `ret` 的续延哨兵）。它**不是**本函数的
-    //   `%ret_ea`（mode 1 的 `@lift_proto_step` 用 target 当 ret_ea）。只比 `%ret_ea`
-    //   会把它再喂进 step ⇒ 执行哨兵页 ⇒ guest AV；而按 status 0 收口会让泵的
-    //   `cp_after_call` 从 canonical.eip 续跑（也崩）。⇒ 命中哨兵走 **HANDOFF detail=nxt**
-    //   （P2b-56 已验证的路径），由泵的 `cp_chk_cont` 用 `resume()` 接。
-    //   判据用同一份 `@lift_proto_callback_is_cont`（`calls.active() && == kContinuationEa`）。
-    add("br i1 %pd_cont_hit_" + id + ", label %pd_cont_ok_" + id + ", label %pd_cont_chkcont_" + id);
-    put("pd_cont_chkcont_" + id + ":\n");
-    add("%pd_cont_iscont_" + id + " = call i32 @lift_proto_callback_is_cont(ptr %host, i32 %pd_cont_nxt_" + id + ")");
-    add("%pd_cont_hascont_" + id + " = icmp ne i32 %pd_cont_iscont_" + id + ", 0");
-    add("br i1 %pd_cont_hascont_" + id + ", label %pd_cont_handoff_" + id + ", label %pd_cont_chk_" + id);
-    put("pd_cont_handoff_" + id + ":\n");
-    add("call void @lift_proto_callback_cont_fallback(ptr %host)");
-    emitOut(1073741824u, "%pd_cont_nxt_" + id, true);
-    put("pd_cont_chk_" + id + ":\n");
-    // `-3` ⇒ 这个 EA 没被执行（不在派发表）⇒ `%cur` 没跑，HANDOFF 它（旧亮停语义）。
-    add("%pd_cont_miss_" + id + " = icmp eq i32 %pd_cont_nxt_" + id + ", -3");
-    add("br i1 %pd_cont_miss_" + id + ", label %pd_cont_fb_" + id + ", label %pd_cont_next_" + id);
-    put("pd_cont_next_" + id + ":\n");
-    add("br label %pd_cont_loop_" + id);
-    put("pd_cont_ok_" + id + ":\n");
-    add("call void @lift_proto_callback_cont_ok(ptr %host)");
-    // ★ 2026-12-14（D-ABI 真续接收口）：与 `dabiCommitAndReturn` 的 status 0 出口同一条不变量 ——
-    //   status 0 ⇒ canonical.eip = **下一个 PC**。wrapper 的 `pd_ok` 返回的正是 canonical.eip
-    //   （不是 detail）⇒ 不写这里就等于把陈旧的 handoff 目标当 resume（26 根在 `0x4034C0` 上就是
-    //   这样把已经 `retn 4` 过的 `0x497620` 又跑一遍）。
-    //   `%pd_cont_nxt_<id>` 定义在 `pd_cont_do_<id>`，支配本块。
-    {
-        const std::string eip_g = protoGep("%st", 36);
-        add("store i32 %pd_cont_nxt_" + id + ", ptr " + eip_g + ", align 4");
-        ++st_store_lines_;
-        ++stats_->proto_dabi_wrapper_stores;
-    }
-    // detail 也写真值（原来写死 "0"）：status 0 目前不消费 detail，但这个字段不该说谎。
-    emitOut(0u, "%pd_cont_nxt_" + id, true);
-    put("pd_cont_fb_" + id + ":\n");
-    add("call void @lift_proto_callback_cont_fallback(ptr %host)");
-    // detail = `%cur`（上界时它还没执行；-3 时它就是没执行的那个 EA）。
-    emitOut(1073741824u, "%pd_cont_cur_" + id, true);
-    // ★ 同 `!in_frame` 那条：本函数发过的 `%st` GEP 只在本块内支配 ⇒ 兄弟块不许复用。
+    // ★ 本函数刚刚用 `stGep` 发过 `%st` GEP（只在本块内支配）。调用方可能在**兄弟块**里
+    //   继续发 IR（例：`pd_d2d_esc_*` / `pd_sh_esc_*` 是同一个 `br i1` 的另一臂）⇒ 清掉缓存，让那个块发
+    //   自己的 GEP。⛔ 不清就是 `Instruction does not dominate all uses!`（实测 26 根构建红）。
     for (auto& g : st_gep_) g.clear();
 }
 
@@ -5388,7 +5295,7 @@ void FnEmit::emitProtoCall(const Insn& in) {
             //   （status 0）⇒ 此刻的 live-out 就是 resume 处的现场：提交 canonical 并 HANDOFF
             //   `{0x40000000, resume}`，宿主从 resume 继续（设计 §13.3.3 的落地）。
             //   ⛔ 不是 `br bb_<resume>`（那个块不在本分量里，发出来就是"标签不存在"）。
-            emitProtoHandoff(ret, /*plain=*/true);
+            emitProtoHandoff(ret);
             // ⚠ 不能 `return`：下面 `pd_d2d_esc_` 仍是非 0 臂（status != 0）的唯一出口。
         } else if (comp_.blocks.count(ret) == 0) {
             // ★ S0 的**响亮失败面**：resume 在分量外、但宿主接不住它（不是派发表入口 / 被丢弃 /
@@ -5489,7 +5396,7 @@ void FnEmit::emitProtoCall(const Insn& in) {
     // ---- ★ AOT v13 / S5 前置 B（`REQ-01M9R2K8N6WDR7M2577GY3MGVA` · 设计 §13.9 裁决 (c)）----
     //   **未特化 guest 函数的调用**不再走 `mode 0` 派发 + 五分类，而是直接 HANDOFF：
     //     压返回地址（SSA esp，写 guest 内存）→ 9 槽 + `eip = callee` 提交 canonical →
-    //     `emitProtoHandoff(callee, plain=true)` = `{0x40000000, callee}`。
+    //     `emitProtoHandoff(callee)` = `{0x40000000, callee}`。
     //   本帧**明确放弃**：返回地址已经在 guest 栈上（callee 的 `ret` 会弹回 `ret` 那个 EA），
     //   宿主从 callee 继续；callee 返回后宿主在 `ret` 上做一次普通派发（= S0 已收口的 resume 形状：
     //   那个 EA 是 `call` 的下一条 ⇒ 它在派发表里，落到同一个分量的 `bb_<resume>`）。
@@ -5530,7 +5437,7 @@ void FnEmit::emitProtoCall(const Insn& in) {
             if (pit != preds_.end() && pit->second.size() > 1) pit->second.erase(cur_block_ea_);
         }
         pushValue(i32c(ret));
-        emitProtoHandoff(target, /*plain=*/true);
+        emitProtoHandoff(target);
         return;
     }
     // ---- ★ AOT v13 / S5 前置 D（父单 S5 `REQ-01M9R2K8N6WDR7M2577GY3MGVA`）：**运行期才知道目标的调用** ----
@@ -5543,7 +5450,7 @@ void FnEmit::emitProtoCall(const Insn& in) {
     //   动态目标只是"一个运行期才知道的 EA"；callee 的 `ret` 会回到本站压的 `ret`，而**每个 call
     //   resume 都是派发表入口**（`writeAotTable` 的 `comp.entries` 含全部 call ret）⇒ 宿主能从
     //   `ret` 继续。与前置 B 的静态版**同一条语义**（`{0x40000000, callee}`，本帧放弃），
-    //   只差 target 是运行期值 ⇒ ⛔ 不做 `pd_cont_*` 真续接（生成期不知道 target 在哪）。
+    //   只差 target 是运行期值（同一份实现；生成期不需要知道 target 在哪）。
     //   判据（与上面三个静态分支互补，⛔ 不放宽到"所有间接调用"）：
     //     · `call %reg` 且站点**不在** `structure_.import_call_sites`（must 格没有唯一定义 ⇒
     //       vtable / 计算地址；前置 C 已把"溯源唯一且槽在清单里"的站点迁壳）；
@@ -5665,7 +5572,7 @@ void FnEmit::emitProtoCallShell(const Insn& in, std::uint32_t slot_ea) {
         //   **9 槽**（S3a 起一个不漏）⇒ 提交 canonical + HANDOFF `{0x40000000, resume}`，
         //   宿主从 resume 继续（设计 §13.3.3 的落地）。
         //   ⛔ 不是 `br bb_<resume>`（那个块不在本分量里）。
-        emitProtoHandoff(ret, /*plain=*/true);
+        emitProtoHandoff(ret);
         // ⚠ 不能 `return`：下面 `pd_sh_esc_` 仍是非 0 臂（status != 0）的唯一出口。
     } else if (comp_.blocks.count(ret) == 0) {
         // ★ S0 的响亮失败面（理由见 `emitProtoCall` 的 D→D 分支同一条）。
@@ -9851,13 +9758,15 @@ void FnEmit::emitProtoSupport() {
     put("declare void @lift_proto_d2d_ok(ptr)\n");
     put("declare void @lift_proto_stop(ptr, i32, i32)\n");
     // ★ S5a：五分类 IR adapter 已删除 ⇒ 它自己独占的三个 declare（进入 / ok / 预算耗尽）不再发。
-    //   下面四个仍是**活引用**：响亮停 / 桩页判据 / 桩页执行 / 回调判据 —— 由 `emitProtoCallbackPump`
-    //   与 HANDOFF 的分支调用（泵本身是 S5c 的范围，⛔ 本批不动）⇒ 声明保留。
+    //   下面四个仍是**活引用**：响亮停 / 桩页判据 / 桩页执行 / 回调判据 —— 全部由
+    //   `emitProtoCallbackPump` 调用（泵本身是 S5c 的范围，⛔ 本批不动）⇒ 声明保留。
     put("declare void @lift_proto_shim_post_stop(ptr, i32)\n");
     put("declare i32 @lift_proto_in_stub_page(ptr, i32)\n");
     put("declare i32 @lift_proto_shim_stub(ptr, ptr, i32)\n");
     put("declare i32 @lift_proto_callback_active(ptr)\n");
     put("declare i32 @lift_proto_callback_match(ptr, i32)\n");
+    // ★ S5b：跨分量 HANDOFF 的续接收口已删除 ⇒ `@lift_proto_step` 的**唯一**发射点是 S4a 的
+    //   同步调用续接（`emitProtoCallGuestSync` 的 `cs_cont_step`，mode 1）⇒ 仍然声明。
     put("declare i32 @lift_proto_step(ptr, ptr, i32, i32)\n");
     // ★ P2b-5：rep 快路径的 D-ABI 版本（闭包里没有 `%cpu`；canonical ↔ cpu 各 40 B）。
     put("declare i1 @lift_proto_rep_bulk(ptr, i32, i32, i32)\n");
@@ -9867,8 +9776,6 @@ void FnEmit::emitProtoSupport() {
     put("declare void @lift_proto_callback_pump_enter(ptr)\n");
     put("declare void @lift_proto_callback_after_call(ptr)\n");
     put("declare void @lift_proto_callback_done(ptr)\n");
-    put("declare void @lift_proto_callback_cont_ok(ptr)\n");
-    put("declare void @lift_proto_callback_cont_fallback(ptr)\n");
     put("declare i32 @lift_proto_callback_sentinel(ptr)\n");
     put("declare i32 @lift_proto_callback_is_cont(ptr, i32)\n");
     put("declare i32 @lift_proto_callback_host_ea(ptr, i32)\n");
@@ -10049,8 +9956,10 @@ void FnEmit::emitProtoCallGuestSync() {
     add(is0 + " = icmp eq i32 " + st + ", 0");
     add("br i1 " + is0 + ", label %cs_done, label %cs_chk_ho");
     // ---- HANDOFF（回调体把控制交给了另一段）⇒ 在**本宿主调用**里把那一帧跑完 ----
-    //   与 `emitProtoHandoff` 的 `pd_cont` 同一语义：`@lift_proto_step(mode 1)` 就是 trampoline
-    //   对同一个 EA 的那一跳；跑到**哨兵**（callee 的 `ret` 弹出了我们压的那一格）= 本帧真的结束。
+    //   ★ 这条续接循环是**同步调用自己的**（S4a）：C++ 帧还在栈上，控制流不能离开它。
+    //   ⛔ 与 HANDOFF 出口无关 —— 那边已无续接收口（S5b 起一律交回宿主）。
+    //   `@lift_proto_step(mode 1)` 就是 trampoline 对同一个 EA 的那一跳；跑到**哨兵**
+    //   （callee 的 `ret` 弹出了我们压的那一格）= 本帧真的结束。
     //   ⛔ 不把 HANDOFF 交回宿主：同步调用的 C++ 帧还在栈上，控制流**不能**离开它。
     put("cs_chk_ho:\n");
     const std::string isho = tmp();
@@ -10066,7 +9975,7 @@ void FnEmit::emitProtoCallGuestSync() {
     const std::string nxt_step = tmp();
     const std::string nxt = tmp();
     add(cur + " = phi i32 [ " + dt + ", %cs_ho ], [ " + nxt + ", %cs_cont_next ]");
-    // ★ 复审 P2（活性）：**步数上界 64**（与旧 `pd_cont` / ⑤ 同一常数）。旧的续接循环都有
+    // ★ 复审 P2（活性）：**步数上界 64**（与 ⑤ 的 64 上界同一常数）。旧的续接循环都有
     //   上界；这里没有的话，guest 若在"到不了哨兵"的环上，宿主会卡死在这**一次 shim 调用**里，
     //   `--time-limit` 的块边界检查永远轮不到。超限 ⇒ `cs_lost`（响亮停 + 点名 `%cur`）。
     //   ⛔ 这里没有"交回宿主"的语义 —— 我们站在同步调用里，必须返回。

@@ -909,8 +909,6 @@ enum Ctr : std::size_t {
     kCtrCallbackPump,     // ★ P2b-6：内联回调泵进入
     kCtrCallbackResume,   // ★ P2b-6：一次回调在同一个宿主调用里跑完
     kCtrCallbackNotEntry, // ★ P2b-6：泵内入口不匹配 ⇒ ⑤ 降级一次
-    kCtrContOk,           // ★ P2b-6：跨分量真续接成功（target `ret` 回本帧返回地址）
-    kCtrContFallback,     // ★ P2b-6：跨分量续接回退 HANDOFF（target 只执行一次）
     kCtrFaultStateStore,  // ★ P2b-6：fault 冷块提交次数
     kCtrHostBytes,        // ★ P2b-6：host 边界单向同步字节（40 B/次）
     kCtrHostIn,           // ★ P2b-6：canonical → cpu 次数
@@ -988,8 +986,6 @@ ProtoDabiStats protoDabiStats() {
     s.callback_pump = ctr(kCtrCallbackPump);
     s.callback_resume = ctr(kCtrCallbackResume);
     s.callback_not_entry = ctr(kCtrCallbackNotEntry);
-    s.cont_ok = ctr(kCtrContOk);
-    s.cont_fallback = ctr(kCtrContFallback);
     s.fault_state_store = ctr(kCtrFaultStateStore);
     s.host_bytes = ctr(kCtrHostBytes);
     s.host_syncs_in = ctr(kCtrHostIn);
@@ -1662,19 +1658,9 @@ extern "C" void lift_proto_callback_done(void* host) {
     protoCount(kCtrCallbackResume);
 }
 
-extern "C" void lift_proto_callback_cont_ok(void* host) {
-    (void)host;
-    protoCount(kCtrContOk);
-}
-
 extern "C" void lift_proto_callback_not_entry(void* host) {
     (void)host;
     protoCount(kCtrCallbackNotEntry);
-}
-
-extern "C" void lift_proto_callback_cont_fallback(void* host) {
-    (void)host;
-    protoCount(kCtrContFallback);
 }
 
 // 回调帧槽里的续延 EA（`GuestCallStack::start()` / `startGuestCallback` 写的那一格）。

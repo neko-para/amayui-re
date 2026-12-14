@@ -468,7 +468,7 @@ extern "C" std::uint32_t lift_proto_callback_match(void* host, std::uint32_t nex
 extern "C" std::uint32_t lift_proto_callback_is_entry(void* host, std::uint32_t next);
 extern "C" void lift_proto_callback_not_entry(void* host);
 // ★ P2b-6：内联回调泵（`@lift_proto_callback_pump` 的 runtime 面；泵循环本身在生成的 IR 里）。
-//   · `lift_proto_callback_pump_enter` / `_after_call` / `_cont_ok` / `_cont_fallback` —— 只计数 +
+//   · `lift_proto_callback_pump_enter` / `_after_call` —— 只计数 +
 //     回调跑完后的 `canonical → cpu` 40 B 同步（方向不变量）；
 //   · `lift_proto_callback_sentinel` —— `[canonical.esp]`（= `GuestCallStack::start()` /
 //     `startGuestCallback` 写进回调帧槽的续延 EA；⛔ 不在 IR 里写字面量）；
@@ -480,8 +480,6 @@ extern "C" void lift_proto_callback_not_entry(void* host);
 extern "C" void lift_proto_callback_pump_enter(void* host);
 extern "C" void lift_proto_callback_after_call(void* host);
 extern "C" void lift_proto_callback_done(void* host);
-extern "C" void lift_proto_callback_cont_ok(void* host);
-extern "C" void lift_proto_callback_cont_fallback(void* host);
 extern "C" std::uint32_t lift_proto_callback_sentinel(void* host);
 extern "C" std::uint32_t lift_proto_callback_is_cont(void* host, std::uint32_t ea);
 extern "C" std::uint32_t lift_proto_callback_cont_resume(void* host);
