@@ -13,28 +13,40 @@ v13（S0–S5）改了调用点的形状 ⇒ 105 根之上的边界必须**重�
 
 ## 里程碑（每步一条判据；⛔ 不按 EA 前缀二分 —— 第 11 轮已判"非单调"）
 
-| 步 | 做什么 | 判据 |
-|---|---|---|
-| **M1 生成** | `lift-gen --split 1 --proto-dabi-file aot/closure.txt --proto-dabi-skip-unsupported` | `exit 0` + `specialized+skipped==3376` + `.ll` 落盘 |
-| **M2 编译** | 同一份 `.ll` 走 `clang -c -O2 -flto` | `build_exit=0`；红则贴**第一条** clang 错误 + 所属 `@g_<EA>_s` |
-| **M3 跑** | boot-240（三态 oracle） | `stop_ea=00498AE4` / `frames=240` / arena 三元组 / `misses=0` |
-| **M4 归因** | 只在 M3 红时做：按**形状类**分层 | 每个失败形态点名到 `@g_<EA>_s` 的形状（live-in/commit/handoff） |
-| **M5 具名 route** | SAVE10（⛔ 只作指纹，不作 A/B） | `sync-call=42 ok=42 stop=0`（回调 EA 需与根集取并集） |
-| **M6 形状** | 产物形状读数 | `rg 'lift_shim_post\|pd_cont_\|sp_over'` = 0 · seam define = 1 |
+| 步 | 做什么 | 判据 | 现状 |
+|---|---|---|---|
+| **M1 生成** | `lift-gen --split 1 --proto-dabi-file aot/closure.txt --proto-dabi-skip-unsupported` | `exit 0` + `specialized+skipped==3376` + `.ll` 落盘 | ✅ 绿 |
+| **M2 编译** | 同一份 `.ll` 走 `clang -c -O2 -flto` | `build_exit=0` | ✅ 绿 |
+| **M3 跑** | boot-240（三态 oracle） | `stop_ea=00498AE4` / `frames=240` / arena / `misses=0` | ❌ **崩** |
+| **M4 归因** | 只在 M3 红时做：按**形状类**分层 | 失败形态点名到 `@g_<EA>_s` 的形状 | 未做 |
+| **M5 具名 route** | SAVE10（⛔ 只作指纹，不作 A/B） | `sync-call=42 ok=42 stop=0`（回调 EA 需与根集取并集） | 未做（105 根档已验过） |
+| **M6 形状** | 产物形状读数 | `rg 'lift_shim_post\|pd_cont_\|sp_over'` = 0 · seam define = 1 | ✅（M1 产物 0/0/0、seam 1） |
 
-## 读数（2026-12-14 · macOS arm64 · HEAD `d223d8a8` · OFF 形状构建的生成器）
+## 读数（2026-12-14 · macOS arm64 · 产品代码 = `d223d8a8`，HEAD `15c8475e`）
 
-- **M1 绿**：`exit 0`、**18 s**（重跑 24 s）、`proto-dabi: specialized=2635 skipped=741 of 3376`、
-  闭包五闸 PASS（`roots=3376 blocks=74664 entry=present`）、
-  `lift_aot.ll` = **185,475,417 B / 5,123,233 行**、`sha256 536d7154…`（两次生成逐字节相同 ⇒ 确定性）；
-  `@g_<EA>_s` define = **2635**（= specialized）、`@lift_call_guest_sync(` = 1、三个旧符号 0/0/0。
-- ⚠ **2635/3376 ≠ 第 8 轮的 1942/3376**：那是 v13 之前的读数（S0 之后 call resume 不再整根 skip）；
-  ⛔ 不要把旧数当基线。skip 明细在 `.tmp/v13-full/logs/`。
-- **`split=8` 在全闭包上不可用**（独立缺陷 `REQ-01M9SCS8AKZ550C33N1R0FNG90`）：`exit 4`（`hostFault`）、
-  part00 = **109,473,143 B**（≫ `lift-aot-split-manifest` 的 20 MB 上界）⇒ 语义里程碑**必须** `split=1`。
+- **M1 绿**：`exit 0`、18 s、`specialized=2635 skipped=741 of 3376`、闭包五闸 PASS、
+  `lift_aot.ll` = **185,475,417 B / 5,123,233 行**、`sha256 536d7154…`（两次生成逐字节相同）。
+- **M2 绿**：`build_exit=0`、**288 s**（configure 8 s；win32 历史 278 s）、`.ll` sha 与 M1 逐字节相同、
+  `libamayui-core.dylib` **26,458,472 B**（OFF 23,195,688 ⇒ **+14.07%**）、12/12 步 0 warning、无 OOM。
+- **M3 红**（两次跑 32 行 fault block 逐行相同 ⇒ 可复现）：
+  `run_exit=3`（guest fault）· `fault ea = 0x0000055B` · `eip=004EA519` · `block=lift_cc_0045A540` ·
+  GPR **不是**全 0（`eax=00FFFFFF edx=00000003`）、`esp=0012F86C`、`ebp=0012FA9C`；
+  无 `stop` 行 / frames / arena / table / insns（`_Exit(3)` 走不到收口 readout）。
+  ⚠ 与 win32 第 10 轮的"全 GPR=0 / `fault ea 0x54`"**不是同一形态**，且那轮 `specialized=1864` ≠ 本机 2635
+  （早于第 16/18–21 轮修复）⇒ ⛔ 不可直接归因。
+- **OFF 还原**：27/27 文件 shasum 行全等；cache `PROTO_DABI=`/`_FILE=` 空、`SKIP=OFF`、`SPLIT=8`。
+- ⚠ **时序**：M2/M3 用的是 pre-K1 代码（`ba00ca4c` 的 `popped_bytes` 只改 outcome 字段，不应影响本形态，
+  但严格说 post-K1 未重跑）。
+- ⚠ **`split=8` 在全闭包上不可用**（独立缺陷 `REQ-01M9SCS8AKZ550C33N1R0FNG90`）：`exit 4`、part00 = **109,473,143 B**
+  （≫ `lift-aot-split-manifest` 的 20 MB 上界）⇒ 语义里程碑**必须** `split=1`。
+
+## 下一步（按审计的 M4）
+
+失败是**集合级交互**（第 11 轮已判非单调）⇒ 归因只能按**形状类**分层，⛔ 不要按 EA 前缀二分。
+起点：`eip=004EA519` 所属 root / `block=lift_cc_0045A540`（最近派发块）的 9 槽 live-in → 块内写 → commit/handoff 回写；
+`fault ea 0x55B` 是**被当 EA 用的值**（wild jump / 栈被改写），先查它从哪来。
 
 ## 未做
 
-- **M2 / M3**：编译 185 MB `.ll`（`-O2 -flto`，win32 历史 278 s / 188 MB）+ boot-240 三态 —— 本轮没跑。
-- M4–M6。
+- M4（形状类归因）、M5（全闭包 SAVE10）、post-K1 重跑。
 - `split=8` 的形状工作（散开选中分量 / support chunk 只发一份 / 重新裁决 20 MB 上界）。
