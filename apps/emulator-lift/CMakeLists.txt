@@ -2188,6 +2188,19 @@ add_test(NAME lift-closure-imm32
 set_tests_properties(lift-closure-imm32 PROPERTIES SKIP_RETURN_CODE 77)
 
 # =====================================================================================
+# 闭包「不切碎 guest 函数」守卫：`emulator-lift-closure --guard <closure> --exe <PE>`
+# ★ 判据（红了意味着什么）：closure.txt 里存在**被其它根静态展开覆盖**的 `indirect-entry` 根
+#   ⇒ 那不是最小种子，而是"整批提升"旧规则（或类似回归）把函数切碎的产物；exit 1。
+#   判据是"被覆盖的 indirect-entry 根 == 0"，⛔ 不是"不得是 call 下一句 / jcc 落点"
+#   （那种判据会误杀最小种子：最小种子可以是它们，只要不被其它根覆盖）。
+# ★ 只读（不写文件、不依赖 out/aot 生成物），输入 = PE + 入库的 aot/closure.txt；
+#   `--guard` / `--exe` 的分派在 `src/gen/closure_build.cpp` 里。
+# ★ 顶层无条件注册 ⇒ pure 档（AGENTS.md §12.4：判据 = 注册位置）。
+# =====================================================================================
+add_test(NAME lift-closure-unsplit
+    COMMAND emulator-lift-closure --guard "${LIFT_AOT_CLOSURE}" --exe "${LIFT_AOT_AGE_EXE}")
+
+# =====================================================================================
 # AOT 音频接线 S0–S2：**定档谓词 + 参数面**（pure）与**真音频设备档**（配置期 opt-in）
 #
 # ★ ① `aot-audio-flags`：纯头 `runtime/audio_policy.h` 的判据（S0 真值表 / S1 值域）
