@@ -70,6 +70,16 @@ ON 全闭包仍绿（`00498AE4`/240/arena/`misses=0`/`specialized=2635`）；**`
 **A/B 重测（`.tmp/measure2/report.md`）**：OFF 中位 3.9365 s vs ON 3.6630 s（中位 ON 快 6.95%；逐对差中位 2.73%；7/10 OFF 更慢）；
 ⚠ 测时机器 load ≈105–136（无关的 Xcode/bazel 构建）⇒ 跨轮绝对值不可比、逐对翻转 3/10 ⇒ **不能下"有可分辨收益"的结论**；须静默重测。
 
+## 剩余 1.16M lookups 的精确账（`.tmp/lookup-gap/plan.md`，2026-12-14）
+
+ON `table lookups` 3,401,693.5 = `dispatches` 2,227,211.5（D root entry）+ 残差 **U 1,174,482.0**（old/U body entry）；
+OFF 2,243,809.5 ⇒ 差 1,157,884 **几乎全在 U 残差**。**不是未迁 shim 槽**（D 体内未迁槽站点 = 0；12 个已迁槽的壳只跑 3,929 次，占差距 0.68%）。
+最大来源 = **D 体的非局部出口 HANDOFF**：静态最大类是跨分量 `jmp`/`jcc`/fallthrough（旧 ON 静态 1,822 处：jcc 1,251 + 内联 571；
+目标 1,340 个 D root、482 个非 root），其次 D 体动态调用 254 处。现有 stats 只能精确拆 D/U，**拆不了 HANDOFF 来源**。
+**下一批**：D 体静态跨分量 `jmp`/`jcc`/fallthrough → 同帧真转移（D root 直调 `@g_<target>_s`；非 root/U 复用 `@lift_call_guest`）；
+钩子 / 动态目标 / 分量外 call-resume 继续 HANDOFF。风险：宿主栈深度（不能保证 `musttail`）、`%ret_ea`/ESP 语义、split=8 跨 part 可见性。
+目标：10 跑中位 `table lookups` ≤ OFF×1.10 ≈ 2,470,000；残差由新增 `handoff_dyn + handoff_resume + 钩子` 计数解释。
+
 ## 未决 / 下一步
 
 - **D-ABI 要不要默认开**：读数说"无收益" ⇒ 不支持"默认开"；**gate 去留**也是开问题（data 在 `.tmp/measure/report.md`）。
