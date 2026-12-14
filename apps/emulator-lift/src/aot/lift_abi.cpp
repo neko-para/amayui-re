@@ -795,6 +795,12 @@ std::uint32_t liftPeekShimFast(X86& cpu, const ShimDef& def) {
 // ★ 语义边界：这里**一行 guest 语义都不写** —— 目标函数的语义在生成代码里，查表只是路由。
 namespace lift {
 LiftDynLookup liftDynLookup = nullptr;
+// ★ 2026-12-14：`lift_dyn` 的 miss 目标（派发环的 `src` 归因用它；理由与"一次提示"口径见头文件）。
+//   relaxed 够用：它只是"上一次 miss 的目标是谁"这一个 32 位事实，不与其他内存建立同步。
+std::atomic<std::uint32_t> liftDynPendingEa{0};
+// ★ 2026-12-14：proto 面"EA 不是可派发项"的一次性现场接缝（缺省未装 ⇒ 零成本；见头文件）。
+DispatchDumpFn liftDispatchDump = nullptr;
+void* liftDispatchDumpCtx = nullptr;
 }  // namespace lift
 
 // ★ 窗口 profile 的计数（缺省关 ⇒ `lift_dyn` 里只多一次 relaxed load）。
@@ -826,6 +832,9 @@ extern "C" std::uint32_t lift_dyn(void* cpu_ptr, std::uint32_t ea) {
         //   ⛔ 这不是"回到派发主循环"的块出口：生成代码的下一条仍是 `ret i32 %r`（guest `ret`
         //      同形状），只是这一个 EA 由宿主裁决。真正不认识的 EA 会在 trampoline 里响亮停
         //      （那里会打印 EA 并区分"栈哨兵 / 不在表里"）。
+        //   ★ 2026-12-14：**只多一次 relaxed store**（不取时、不分配、不加分支）—— 派发环靠它把
+        //     "这个 EA 由 `lift_dyn` 交回"与"某个 lifted 块自己的 `next`"分开（见 `liftDynPendingEa`）。
+        lift::liftDynPendingEa.store(ea, std::memory_order_relaxed);
         return ea;
     }
     assert(cpu.mem != nullptr);  // 前置条件（`lift_abi.h` 文件头）：生产装配恒非空
@@ -1401,6 +1410,16 @@ void shimGuestSyncReturn(X86& cpu, ShimCall& call) {
                  cpu.esp());
 }
 
+// ★ 2026-12-14（`AMAYUI_DISPATCH_RING`）：**"EA 不是可派发项"这一类响亮停**的一次性现场。
+//   与 trampoline 的 decode-error 同一份（接缝 = `lift::liftDispatchDump`；安装点 = `AotHost::run`）。
+//   ⛔ 只读：不改停因 / 不改文案 / 不改 `cpu` 的任何字段 / ⛔ 不继续执行那个 EA。
+//   没装钩子（测试夹具 / 没有 AotHost 的消费方）⇒ 一次判空 + 直接返回（零成本）。
+void noteNotDispatchableStop(X86& cpu, std::uint32_t ea, const char* why) {
+    const ::lift::DispatchDumpFn dump = ::lift::liftDispatchDump;
+    if (dump == nullptr) return;
+    dump(::lift::liftDispatchDumpCtx, &cpu, ea, why);
+}
+
 }  // namespace
 
 // ★ 复审 P0 修正（2026-12-14）：接缝 = **链接期符号**。
@@ -1446,6 +1465,10 @@ extern "C" void lift_proto_sync_not_dabi(void* host, std::uint32_t callee) {
     cpu.stop_why = buf;
     cpu.stop_kind = HostStopKind::Trap;
     cpu.running = false;
+    // ★ 2026-12-14（`AMAYUI_DISPATCH_RING`）：这一类 = "EA 不是可派发项" ⇒ 与 trampoline 的
+    //   decode-error 打**同一份**一次性现场（`AGENTS.md §12.8-3`：一次性输出不许收）。
+    //   ⛔ 不改上面三行 / 不改 buf 文案；⛔ 不继续执行 `callee`。
+    noteNotDispatchableStop(cpu, callee, "proto-entry-not-dispatchable");
     std::fprintf(stderr, "[sync-call] ⛔ %s（⛔ 不退回 resume 风格）\n", buf);
 }
 
@@ -1488,6 +1511,11 @@ extern "C" void lift_proto_sync_lost(void* host, std::uint32_t ea, std::uint32_t
     cpu.stop_why = buf;
     cpu.stop_kind = HostStopKind::Trap;
     cpu.running = false;
+    // ★ 2026-12-14（`AMAYUI_DISPATCH_RING`）：**只给 cause == 1**（= `@lift_proto_step` 的派发表
+    //   miss，`kProtoNotDispatched`）打现场 —— 这一类才是"EA 不是可派发项"。
+    //   cause 0（64 步预算耗尽）/ 2（其它负数）是**别的**面，⛔ 不在这里混进来。
+    //   ⛔ 不改上面三行 / 不改 buf 文案；⛔ 不继续执行 `ea`。
+    if (cause == 1u) noteNotDispatchableStop(cpu, ea, "proto-step-miss");
     std::fprintf(stderr, "[sync-call] ⛔ %s（⛔ 不退回 resume 风格）\n", buf);
 }
 

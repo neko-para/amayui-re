@@ -599,6 +599,24 @@ GuestSyncResult callGuestSync(X86& cpu, const char* api, std::uint32_t callee,
 using LiftDynLookup = LiftFn (*)(std::uint32_t ea);
 extern LiftDynLookup liftDynLookup;
 
+// ★ 2026-12-14：`lift_dyn` 的 **miss 目标**（`lift_dyn` 查到 `fn == nullptr` 时写一个 relaxed 值）。
+//   `lift_dyn` 的 miss 契约就是"把目标 EA 原样交回 trampoline 裁决"（见本文件 `lift_dyn` 的声明段与
+//   `lift_abi.cpp` 的实现），所以那个 EA 在派发环里的 `src` 应该记成 `lift_dyn`，而不是
+//   "某个 lifted 块的 `next`"。0 = 没有待消费的标记（执行循环会把它清 0）。
+//   ⚠ 这是**一次提示**、不是判据：音频 feeder 的第二上下文也会走 `lift_dyn`，
+//     它写的标记可能让主循环的那一格 `src` 文字变成 `lift_dyn`（只影响诊断文字，⚠ 不改任何语义）。
+extern std::atomic<std::uint32_t> liftDynPendingEa;
+
+// ★ 2026-12-14（`AMAYUI_DISPATCH_RING`）：**"EA 不是可派发项"这一类响亮停**的一次性现场接缝。
+//   与 `liftDynLookup` 同一条口径（缺省 nullptr ⇒ `lift_abi.cpp` 不直接依赖执行臂的 TU：
+//   那会给 ~100 个测试 exe 各加一个 undefined symbol）。安装点 = `AotHost::run`（收口摘掉）。
+//   调用点只有冷路径：`lift_proto_sync_lost(cause == 1)` / `lift_proto_sync_not_dabi`。
+//   ⛔ 回调只读：⛔ 不改 `cpu`、⛔ 不改 `stop_why` / `stop_kind` / `running`、⛔ 不继续执行。
+//   `why` = 停因名字（点名的来源）；`cpu` = 停点的 guest 状态（`AotHost::cpu_` 或 feeder 的副本）。
+using DispatchDumpFn = void (*)(void* ctx, void* cpu, std::uint32_t ea, const char* why);
+extern DispatchDumpFn liftDispatchDump;
+extern void* liftDispatchDumpCtx;
+
 void liftRegsToCpu(const LiftRegs&, X86&);  // 逐字段 8 行 + eflags，⛔ 不用 memcpy/offsetof 当正确性依据
 void liftCpuToRegs(const X86&, LiftRegs&);  // 同上
 }  // namespace lift

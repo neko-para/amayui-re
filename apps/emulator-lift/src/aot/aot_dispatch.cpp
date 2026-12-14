@@ -255,6 +255,31 @@ AotIntrinsic pinnedIntrinsic(std::size_t index) {
 
 std::size_t tableSize() { return kTableSize; }
 
+bool tableNeighbors(std::uint32_t ea, std::uint32_t* below, std::uint32_t* above) {
+    // ★ 冷路径（只在"EA 不是可派发项"的停机点调一次）：判据与派发**共用同一份表源**
+    //   （`kTable` = 生成器 `lift_table.inc` 的升序展开，`static_assert(tableIsSorted())` 钉着），
+    //   ⛔ 不读 `g_slots`（开放寻址表里的空槽 `ea == 0` 让"遍历"变成 131072 次读）。
+    //   ⛔ 不改任何统计（不是一次查找；`lookups/hits/misses` 一个字节都不动）。
+    if (kTablePtr == nullptr || kTableSize == 0) return false;
+    std::size_t lo = 0;
+    std::size_t hi = kTableSize;  // 找第一个 >= ea 的表项
+    while (lo < hi) {
+        const std::size_t mid = lo + (hi - lo) / 2;
+        if (kTablePtr[mid].ea < ea) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    // lo = 第一个 >= ea 的下标。严格升序 ⇒ 相等 = 命中（本函数正常不会被命中项调用，但仍按
+    // "**严格**小于 / 严格大于"给邻项：命中项本身不冒充自己的邻项）。
+    std::size_t above_at = lo;
+    if (above_at < kTableSize && kTablePtr[above_at].ea == ea) ++above_at;
+    if (below != nullptr) *below = (lo > 0) ? kTablePtr[lo - 1].ea : 0u;
+    if (above != nullptr) *above = (above_at < kTableSize) ? kTablePtr[above_at].ea : 0u;
+    return true;
+}
+
 void ensureDispatchTable() {
     buildSlotsOnce();
     // ★ S0（缺陷 3）：把"这一趟到底注入了几个 `lift_instr_hook` 站点"从构建期带到运行期。

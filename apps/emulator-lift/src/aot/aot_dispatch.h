@@ -67,6 +67,16 @@ std::uint32_t pinnedInstrHookSites();
 // 表长（= 入口 EA 数）。
 std::size_t tableSize();
 
+// ★ 2026-12-14 · 诊断（"EA 不是可派发项"的一次性现场）：表里**小于 / 大于** `ea` 的最近表项。
+//   ⛔ 不是派发判据、⛔ 不进任何语义读数；只有停机点调一次（冷路径）。
+//   · 返回 false = 这一趟没有生成物（表为空）⇒ `*below` / `*above` 不动。
+//   · `*below == 0` = 没有比它小的表项（入口 EA 不含 0，见 `.cpp` 的 `static_assert`）。
+//   · 实现 = 对**升序表源**（`kTable`，`static_assert(tableIsSorted())` 钉着）二分，
+//     ⛔ 不扫 131072 个哈希槽（那要遍历 `g_slots` 的空槽，慢且没必要 —— 内容与表源逐项相同）。
+//   ★ 为什么需要它：`lookup` 只认**精确 EA**，而表键是**块入口** ⇒ "落在这两个表项之间"
+//     就是"块中部 EA"的直接读数（`0x419261` 那种：`below=0x419260` / `above=0x419290`）。
+bool tableNeighbors(std::uint32_t ea, std::uint32_t* below, std::uint32_t* above);
+
 // ★ 预热派发表（**主线程**调，起第二条线程之前）：把"第一次摊表"显式钉在起 feeder 之前，
 //   而不是依赖"主线程恰好先查过一次"的时序。
 //   · 摊表本身已经是 `std::call_once`（feeder 的 IR 执行器也会查找，见 .cpp 的线程口径注记）；

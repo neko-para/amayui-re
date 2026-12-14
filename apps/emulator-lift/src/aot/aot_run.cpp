@@ -48,6 +48,8 @@
 #include "aot/aot_dispatch.h"
 #include "aot/host_hook.h"   // `resetHostHookState`：固定 EA 的宿主钩子（skip-logo / recovery）按轮状态
 #include "aot/seh_boundary.h"  // S4b：`pumpSeh` 边界判据的可测三态（`tests/seh_boundary.cpp` 直驱）
+#include "core/engine_marker.h"  // `kEngineSingletonGlobal`（engine 单例槽；现场只**读**它）
+#include "core/exec.h"           // `dumpGuestStack`（guest 栈快照；与 guest fault 报告同一份实现）
 #include "core/lift_instrument.h"  // `LIFT_INSTRUMENT`：每派发 / 每 shim 仪器的编译期门
 #include "core/log.h"       // `--log-level`（缺省 warn）：闸 `probe` 这类启动细节
 #if LIFT_DEV_CONTROL
@@ -100,6 +102,38 @@ bool shimTraceOn() {
     static const bool on = std::getenv("LIFT_AOT_SHIM_TRACE") != nullptr;
     return on;
 }
+
+// =====================================================================================
+// ★ 2026-12-14 · **派发环**（`AMAYUI_DISPATCH_RING`）—— "EA 不是可派发项"场景的现场
+// =====================================================================================
+// 起因（用户 2026-12-14 的不可复现事故）：`out-user`（产品档，`LIFT_INSTRUMENT` /
+// `LIFT_DEV_CONTROL` / `LIFT_WATCH_BUILD` 全 OFF）上 `stop : decode-error @ eip=00419261`，
+// 而 `0x419261` 是 `sub_419260` 的第二条指令（脚本 VM `opcode 0x96` 的 handler +1）：静态审计
+// （`.tmp/ea419261/plan.md`）证明全镜像 0 命中、表项只有 plain `offset sub_419260`
+// ⇒ **guest 状态在此之前已被写坏**，只剩"谁把这个 EA 交回 trampoline"这一个未知。
+// 那棵树里没有任何派发证据面 ⇒ 本诊断**不挂 `kInstrument`**：产品档也编、也默认开。
+//
+// 成本纪律（这是热路径）：每块 **2 次 store + 一次索引自增**（`kDispatchRingSize` 是 2 的幂 ⇒
+// `&` 取模）；⛔ 无 `std::string` / 锁 / 分配 / 取时。关掉（`{ea, src}` 一个字节都不写）。
+// 输出纪律（`AGENTS.md §12.8-3`）：**只在停机点打一次**，⛔ 不是周期输出。
+bool dispatchRingEnabled() {
+    // ★ 按进程读一次（与 `shimTraceOn` 同口径）：缺省 **ON**（= 产品档默认开），只有显式的 `0` 关。
+    //   为什么要留关的开关：0 成本是不可能的（每块 2 次 store），A/B 必须能把它们拿掉。
+    static const bool on = [] {
+        const char* v = std::getenv("AMAYUI_DISPATCH_RING");
+        if (v == nullptr) return true;
+        return !(v[0] == '0' && v[1] == '\0');
+    }();
+    return on;
+}
+
+// ★ 现场里的一个槽锚（`.lst`）：`engine + 0xA52F4` = 脚本 VM `opcode 0x96` 的 handler 槽。
+//   依据：`0x415DF6` 起 `rep stosd` 把 `0xA509C` 起 **0x400 项**（1024）的 `opcode → handler`
+//   表全装默认 handler；`0x416470` 的 `mov [esi+0A52F4h], offset sub_419260` 写这一格
+//   （`0xA509C + 4*0x96 = 0xA52F4`）。
+//   ⛔ 这个常量只用于**打印那个槽的值**：不声称"它本来就该是 0x419260"（那是静态审计的问题，
+//     不是本诊断的判据 —— 现场只给读数）。
+constexpr std::uint32_t kOpcodeHandlerSlotOffset = 0x000A52F4u;
 
 }  // namespace
 
@@ -545,6 +579,21 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
     //   （产品档也装 —— 前三条是产品面停因，不是 dev 控制面）。`present()` 在 sink / dump 之后
     //   回调它；位置只在 `present.cpp`（⛔ 不在这里另找时机）。收口时摘掉。
     presenter_.setPresentGate(&AotHost::presentGateThunk, this);
+    // ★ **派发环 + 一次性现场**（`AMAYUI_DISPATCH_RING`；见文件头那段）：按轮复位 + 装接缝。
+    //   ① 环按轮清零（同一台宿主可以跑多轮 ⇒ 上一轮的环不许漏进这一轮）；
+    //   ② `liftDynPendingEa` 清零（上一轮留下的标记会让这一轮的第一格 `src` 归因错）；
+    //   ③ 接缝 `lift::liftDispatchDump`：`lift_abi.cpp` 的 proto 面响亮停回调到这里
+    //      （与 `liftDynLookup` 同一个"函数指针而不是直接依赖"的口径 —— 见 `lift_abi.h`）。
+    //      ⛔ 产品档也装：这就是本单要的"OFF 构建也能采到现场"。
+    dispatch_ring_next_ = 0;
+    dispatch_ring_written_ = 0;
+    dispatch_dump_done_ = false;
+    dispatch_ring_on_ = dispatchRingEnabled();
+    last_shim_id1_ = 0;
+    last_shim_next_ = 0;
+    lift::liftDynPendingEa.store(0, std::memory_order_relaxed);
+    lift::liftDispatchDump = &AotHost::dispatchDumpThunk;
+    lift::liftDispatchDumpCtx = this;
 #if LIFT_DEV_CONTROL
     if (control_ != nullptr) {
         // ★ **冻结最后呈现帧的像素副本**（`REQ-01M7JAGEKMYWWQPMWGV01Y1FNQ`）：唯一产品调用点。
@@ -575,6 +624,11 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
     const std::uint32_t stub_page = shims_.stubPage();
     const std::uint32_t stub_span = shims_.stubSlots() * 4u;
     std::uint32_t ea = cpu_.eip;
+    // ★ 派发环的两个**每轮**局部量（见文件头的 `dispatchRingEnabled`）：
+    //   `ring_on` = 本轮的开关（只读一次成员，热路径上是一次可预测的分支）；
+    //   `ea_src` = "`ea` 由谁交回"（只在环开时维护；关档留在 `other`，没有读者）。
+    const bool ring_on = dispatch_ring_on_;
+    DispatchSrc ea_src = DispatchSrc::Other;
 #if LIFT_DEV_CONTROL
     // ★ P2b-3：**prototype 故障注入 route**（只在 dev-control 档；默认不设 env ⇒ 一行都不执行）。
     //   `LIFT_PROTO_DABI_PROBE=<spec 文件>`：把起点 EA 换成 spec 的 `ea`，按 spec 写 guest 栈
@@ -656,6 +710,8 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
         if (have_ebp) cpu_.ebp() = probe_ebp;
         cpu_.eip = probe_ea;
         ea = probe_ea;
+        // ★ 派发环（诊断）：这个 EA 是**注入**的 ⇒ `src=other`（⛔ 不冒充上一次块的 lifted next）。
+        if (ring_on) ea_src = DispatchSrc::Other;
         probe_fired = true;
         std::fprintf(stderr, "[probe] P2b-3 fault-injection route: ea=%08X esp=%08X ebp=%08X"
                              " words=%zu after_insns=%llu (insns=%llu)\n",
@@ -857,6 +913,18 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
         // ★ 块边界：lifted 代码已经把寄存器写进 `cpu_`（`%st` 别名）⇒ 这里只定 `cpu_.eip`。
         //   ⛔ A′ 之前这里是一次 `liftRegsToCpu`（22 条/派发）；现在结构上不存在。
         cpu_.eip = ea;
+        // ★ 2026-12-14 · **派发环**（诊断；`AMAYUI_DISPATCH_RING=0` 关，缺省 ON）。`ea` 在这里被确定为
+        //   本块入口 ⇒ 记一格 `{ea, src}`：2 次 store + 一次索引自增（`&` 取模，环长是 2 的幂）。
+        //   `src` 回答"这个 EA 由谁交回"（`lifted` 块的 next / `shim` 交回的 next / `lift_dyn`
+        //   交回的 miss 目标 / `other` = 入口或合成 EA 泵）—— 停点时按最旧→最新打印。
+        //   ⛔ 这里不读时钟、不分配、不建 string；⛔ 不是周期输出（只在停机点 dump 一次）。
+        if (ring_on) {
+            DispatchRingEntry& ring_slot = dispatch_ring_[dispatch_ring_next_];
+            ring_slot.ea = ea;
+            ring_slot.src = ea_src;
+            dispatch_ring_next_ = (dispatch_ring_next_ + 1) & (kDispatchRingSize - 1);
+            ++dispatch_ring_written_;
+        }
         // ★ direct-clock（§5.2，opt-in）：direct 命中到**本次** trampoline 边界的 guest 条数。
         //   · 默认档 `clock_gap_on == false` ⇒ 连这次 load 都不做；
         //   · 同一区间内多次 direct 只有**第一次**被记（helper 的 `last == 0` 才写）⇒ 量的是完整
@@ -913,6 +981,7 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
             // 泵可能改了 esp / eip / 寄存器（铺帧 / 恢复现场 / SEH 转移）—— 它改的就是 `cpu_`
             // 本身（A′：`%st` 已是别名）⇒ 反向同步不需要了，只要把块 EA 接上。
             ea = cpu_.eip;
+            if (ring_on) ea_src = DispatchSrc::Other;  // 合成 EA（续延 / SEH 派发）⇒ 不是 lifted / shim 交回
             continue;
         }
 
@@ -1018,6 +1087,11 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
             //     定时器回调由 winmm 服务的第二线程跑（`AotWinmmRunner`）；`timeGetTime` 自己不泵
             //     定时器（见 `shimTimeGetTime`），所以"本应在 shim 里跑的定时器回调"在本循环里不存在。
             const std::uint32_t next = ::lift_shim_id(shim_id1, ea, &cpu_);
+            // ★ 2026-12-14 · 现场的"最后一个 shim"（3 次 store / 次 shim；shim 只占派发 ~1.4%）：
+            //   记 `shim_id1`（= `def->id + 1`，就是上面那个入参）与它**交回**的 `next`。
+            //   ⛔ 只用 id 记，⛔ 不存 `def` 指针（与 `classifyShimStop` 同一条口径：按 id 重新解析）。
+            last_shim_id1_ = shim_id1;
+            last_shim_next_ = next;
             if constexpr (lift::kInstrument) {
                 if (shim_timed) {
                     const std::uint64_t shim_dt = windowNowNs() - shim_wall_t0;
@@ -1056,6 +1130,7 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
                 break;
             }
             ea = next;
+            if (ring_on) ea_src = DispatchSrc::Shim;  // 这个 EA 是 `lift_shim_id` 交回的 next
             // ★ `--max-frames` 的权威**不在这里**：两条呈现路径（D3D9 Present / DDraw Flip）
             //   都在 `present()` 之后自己置停 ⇒ 上面那条 `!cpu_.running` 先命中，`classifyShimStop`
             //   给出 `Stopped` + `max-frames（shim …）`。⛔ 不要再加一条每 shim 的帧数兜底
@@ -1071,6 +1146,11 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
         const LiftFn fn = lookup(ea, dispatch_stats, prof_.on ? &comparisons : nullptr);
         if (fn == nullptr) {
             // ★ **响亮停**并点名 EA（D10 P4）：⛔ 不设"返回哨兵 = 结束"的约定，也⛔ 不静默当普通 EA。
+            // ★ 2026-12-14 · **一次性现场**（`AMAYUI_DISPATCH_RING`；产品档无条件生效，⛔ 不挂
+            //   `kInstrument`）：这一次 dump 回答"`ea` 是从哪交回来的"（环 / 最近表项 / 最后一个 shim /
+            //   关键槽 / guest 栈 / `lift_dyn` 计数）。⛔ 它不改下面任何一行文案与停因；
+            //   ⛔ 打完仍然 `break`（不继续执行未知 EA）。
+            dumpDispatchContext(&cpu_, ea, "decode-error");
             r.reason = AotStop::DecodeError;
             if (ea == 0xFFFFFFFFu) {
                 r.detail = "EA 0xFFFFFFFF = 栈底返回地址哨兵：guest 一路 `ret` 到了栈哨兵，派发表里没有它"
@@ -1123,6 +1203,17 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
             break;
         }
         ea = next;
+        if (ring_on) {
+            // ★ 这个 EA 是 lifted 块的 `next`。`lift_dyn` 的 miss 会**原样**把目标 EA 交回 trampoline
+            //   （见 `lift_abi.cpp` 的 `lift_dyn`）⇒ 用一个 relaxed 标记把那一格标成 `lift_dyn`，
+            //   否则现场会把"间接跳转交回的目标"误报成"块自己的 next"（正是 `0x419261` 那一类）。
+            if (next == lift::liftDynPendingEa.load(std::memory_order_relaxed)) {
+                ea_src = DispatchSrc::LiftDyn;
+                lift::liftDynPendingEa.store(0, std::memory_order_relaxed);
+            } else {
+                ea_src = DispatchSrc::Lifted;
+            }
+        }
         // [boundary-end]
     }
 
@@ -1246,7 +1337,161 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
     guestToken().disarm();
     // ★ 摘掉 Present 闸门：下一轮 `run()` 可能不带控制层（⛔ 留一条指向旧 Control 的回调）。
     presenter_.setPresentGate(nullptr, nullptr);
+    // ★ 同样摘掉派发现场的接缝：⛔ 在全局里留一个指向 `this` 的回调（下一轮可能不装 / 宿主可能析构）。
+    lift::liftDispatchDump = nullptr;
+    lift::liftDispatchDumpCtx = nullptr;
     return r;
+}
+
+// =====================================================================================
+// ★ 2026-12-14 · **"EA 不是可派发项"这一类响亮停的一次性现场**
+//
+// 触发面（只有两处，都是冷路径、都是响亮停）：
+//   · `run()` 的 `lookup(ea) == nullptr`（`decode-error`）—— 产品档也有；
+//   · `lift_abi.cpp` 的 proto 面 miss（`proto-step-miss` / `proto-entry-not-dispatchable`），
+//     经由 `lift::liftDispatchDump` 接缝回调进来。
+// 输出纪律：**一个 run 只打一份**（`dispatch_dump_done_` latch；`AMAYUI_DISPATCH_RING=0` 时环那一段
+// 明说"已关"，其余各段照打）。⛔ 不改停因、⛔ 不改 stdout、⛔ 不改 guest 状态。
+// =====================================================================================
+const char* AotHost::dispatchSrcName(DispatchSrc src) {
+    switch (src) {
+        case DispatchSrc::Lifted: return "lifted";
+        case DispatchSrc::Shim: return "shim";
+        case DispatchSrc::LiftDyn: return "lift_dyn";
+        case DispatchSrc::Other: return "other";
+    }
+    return "?";
+}
+
+void AotHost::dispatchDumpThunk(void* ctx, void* cpu, std::uint32_t ea, const char* why) {
+    if (ctx == nullptr) return;
+    static_cast<AotHost*>(ctx)->dumpDispatchContext(static_cast<X86*>(cpu), ea, why);
+}
+
+void AotHost::dumpDispatchContext(X86* cpu, std::uint32_t ea, const char* stop_name) {
+    // ★ 只此一次：`AGENTS.md §12.8-3`（一次性输出不许收 / 周期输出才要 opt-in）。
+    //   proto 面先停、trampoline 后看到另一条停时也只留第一份现场（先到的那份更接近坏点）。
+    if (dispatch_dump_done_) return;
+    dispatch_dump_done_ = true;
+    if (cpu == nullptr) cpu = &cpu_;
+    const char* name = (stop_name != nullptr && stop_name[0] != '\0') ? stop_name : "?";
+
+    // ---- 1. 头行（停因 / EA / 表项数 / 指令数 / 帧数）----
+    //   `表 N 项` 与 `decode-error` 的 detail 里那个 `表 %zu 项` 同源（`tableSize()`）。
+    std::fprintf(stderr,
+                 "[dispatch] %s @ EA=%08X · 表 %zu 项 · insns=%llu frames=%llu\n", name, ea,
+                 tableSize(), static_cast<unsigned long long>(cpu->insns),
+                 static_cast<unsigned long long>(presenter_.frameCount()));
+
+    // ---- 2. 派发环（最旧 → 最新）----
+    //   `dispatch_ring_written_` 是**累计**写入数：< N ⇒ 从 0 起全部有效；≥ N ⇒ 环满了，最旧在 `next`。
+    const std::size_t ring_have = static_cast<std::size_t>(
+        dispatch_ring_written_ < kDispatchRingSize ? dispatch_ring_written_ : kDispatchRingSize);
+    if (!dispatch_ring_on_) {
+        std::fprintf(stderr,
+                     "[dispatch] 派发环：**已关**（AMAYUI_DISPATCH_RING=0）⇒ 没有派发来源可看；"
+                     "其余各段照打\n");
+    } else if (ring_have == 0) {
+        // 只有一种可能：这个 EA 是**第一次**派发就被拒的（环还没写过 —— 例如入口 EA 本身就是坏 EA）。
+        std::fprintf(stderr, "[dispatch] 派发环：空（这个 EA 是第一次派发就被拒的）\n");
+    } else {
+        const std::size_t start =
+            dispatch_ring_written_ > kDispatchRingSize ? dispatch_ring_next_ : 0;
+        std::fprintf(stderr, "[dispatch] 派发环（最近 %zu 次，最旧 → 最新；src = 这个 EA 由谁交回）：\n",
+                     ring_have);
+        for (std::size_t i = 0; i < ring_have; ++i) {
+            const DispatchRingEntry& e = dispatch_ring_[(start + i) & (kDispatchRingSize - 1)];
+            std::fprintf(stderr, "[dispatch]   ea=%08X src=%s\n", e.ea, dispatchSrcName(e.src));
+        }
+    }
+
+    // ---- 3. 最近的表项（表可枚举：图源是升序 EA 数组 ⇒ 二分；⛔ 不扫 131072 个哈希槽）----
+    //   `below` / `above` 是**严格**小于 / 严格大于 `ea` 的最近表项。表键是**块入口** ⇒
+    //   `below` 与 `above` 之间夹着 `ea` 就是"块中部 EA"的直接读数（`0x419261` 那种：
+    //   below=0x419260 / above=0x419290）。
+    std::uint32_t below = 0;
+    std::uint32_t above = 0;
+    if (!tableNeighbors(ea, &below, &above)) {
+        std::fprintf(stderr, "[dispatch] 最近表项：没有生成物（派发表为空）⇒ 无可枚举\n");
+    } else {
+        char below_buf[16] = "(无)";
+        char above_buf[16] = "(无)";
+        if (below != 0) std::snprintf(below_buf, sizeof(below_buf), "%08X", below);
+        if (above != 0) std::snprintf(above_buf, sizeof(above_buf), "%08X", above);
+        std::fprintf(stderr, "[dispatch] 最近表项：小于 EA 的最大项 = %s · 大于 EA 的最小项 = %s\n",
+                     below_buf, above_buf);
+    }
+
+    // ---- 4. 最后一个 shim（`module!name` + 它交回的 EA）----
+    //   `last_shim_id1_` 的来源 = 执行循环里 `def->id + 1`（`lift_shim_id` 的入参）；
+    //   `last_shim_next_` = 那次调用交回的 next。按 id 重新解析名字（与 `classifyShimStop` 同口径）。
+    const ShimDef* last = last_shim_id1_ != 0 ? shims_.byId(last_shim_id1_ - 1) : nullptr;
+    if (last != nullptr) {
+        std::fprintf(stderr,
+                     "[dispatch] 最后一个 shim：%s!%s（id=%u）交回 EA=%08X（stub=%08X）\n",
+                     last->module.c_str(), last->name.c_str(), last->id, last_shim_next_,
+                     last->stub_ea);
+    } else {
+        std::fprintf(stderr, "[dispatch] 最后一个 shim：（本轮没有走过 shim）\n");
+    }
+
+    // ---- 5. 关键槽（**只打值**；⛔ 不断言"这个槽本来就该是什么"）----
+    //   [0x0055E1BC] = engine 单例（`core/engine_marker.h` 的 `kEngineSingletonGlobal`；
+    //   唯一的发布点 `0x4BAA3A`，收尾置 0 ⇒ 0 = 未发布 / 已收尾）。
+    std::uint32_t engine = 0;
+    if (mem_.committed(kEngineSingletonGlobal, 4)) engine = mem_.rd32(kEngineSingletonGlobal);
+    std::fprintf(stderr, "[dispatch] [%08X] = %08X（engine 单例；0 = 未发布 / 已收尾）\n",
+                 kEngineSingletonGlobal, engine);
+    if (engine != 0) {
+        // 判据只用**现成的**结构信息（⛔ 不硬写"这就是 Command"）：
+        //   · 可执行节 = `PeImage::sectionOfRva` + `PeSectionInfo::executable()`（.text 的代码指针范围）；
+        //   · guest 堆 = `GuestLayout::heap_base/size`（engine 是堆上的引擎对象：实测 `T_Command` 就是
+        //     `[0x55E1BC]` 的值，见启动 readout 的 `skip-logo : applied @ T_Command=0x…`）。
+        //   ★ 任务书的门槛是"**若**落在 .text 的代码指针范围才读 +0xA52F4"；实测 engine 是**堆对象**
+        //     （0x0080xxxx），按那一条字面执行这一格就永远读不到 ⇒ 这里把"落点分类"打出来，
+        //     读不读只由**它是不是已提交的 guest 地址**决定（读之前 `committed()`，防二次 fault）。
+        //     ⛔ 仍然是只读 + 只打值：不声称这个槽"该不该是 0x419260"。
+        const PeSectionInfo* sec =
+            engine >= image_.image_base ? image_.sectionOfRva(engine - image_.image_base) : nullptr;
+        const bool in_code = sec != nullptr && sec->executable();
+        const bool in_heap = (engine - layout_.heap_base) < layout_.heap_size;
+        std::fprintf(stderr,
+                     "[dispatch] engine 落点：%s；%s（.text 判据 = 节表 executable；堆判据 = "
+                     "layout.heap_base..+size）\n",
+                     in_code ? "可执行节内（代码指针范围）" : "不在可执行节内",
+                     in_heap ? "是 guest 堆区间内的对象指针" : "不在 guest 堆区间内");
+        const std::uint32_t handler_slot = engine + kOpcodeHandlerSlotOffset;
+        if (handler_slot > engine && mem_.committed(handler_slot, 4)) {
+            // 依据（`.lst`）：`0x415DF6` 起的 `rep stosd` 装 `0xA509C` 起 0x400 项的表；
+            // `0x416470` 写 `[engine+0xA52F4] = offset sub_419260`（脚本 VM opcode 0x96 的 handler）。
+            std::fprintf(stderr,
+                         "[dispatch] [%08X+0xA52F4] = [%08X] = %08X（opcode 0x96 的 handler 槽；只打值）\n",
+                         engine, handler_slot, mem_.rd32(handler_slot));
+        } else {
+            std::fprintf(stderr,
+                         "[dispatch] [%08X+0xA52F4] = [%08X]：**未提交**的 guest 页（或地址回绕）⇒ 读不到\n",
+                         engine, handler_slot);
+        }
+    }
+
+    // ---- 6. guest 栈（esp 起 32 个 word）----
+    //   ⛔ 不写第二份格式：直接复用 guest fault 报告的 `dumpGuestStack`（`core/exec.h`）。
+    std::fprintf(stderr, "[dispatch] guest 栈现场（与 guest fault 报告同一份实现）：\n");
+    dumpGuestStack(*cpu, stderr, 32);
+
+    // ---- 7. `lift_dyn` 计数（S7 的间接跳转面；`DispatchStats` 是**本线程**那份）----
+    //   `lookups/misses` 是 `lookupUncounted` 的账（不混进 trampoline 的派发账）；
+    //   表那三个数就是收口摘要 `table :` 行的同一份（misses 已含**这一次** miss）。
+    const DispatchStats st = dispatchStats();
+    std::fprintf(stderr,
+                 "[dispatch] lift_dyn：lookups=%llu misses=%llu · table：lookups=%llu hits=%llu "
+                 "misses=%llu\n",
+                 static_cast<unsigned long long>(st.lift_dyn_lookups),
+                 static_cast<unsigned long long>(st.lift_dyn_misses),
+                 static_cast<unsigned long long>(st.lookups),
+                 static_cast<unsigned long long>(st.hits),
+                 static_cast<unsigned long long>(st.misses));
+    std::fflush(stderr);
 }
 
 }  // namespace aot

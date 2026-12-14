@@ -525,6 +525,48 @@ private:
     void classifyShimStop(std::uint32_t def_id_plus_one, AotRunResult& r);
     // 宿主置停的三分类（真源 `machine.cpp:75-80` 的 `hostStopReason`；那份是内部链接，抄判据不抄代码）。
     static AotStop hostStopReason(const X86& cpu);
+
+    // =====================================================================================
+    // ★ 2026-12-14（`AMAYUI_DISPATCH_RING`）：**派发环 + "EA 不是可派发项"的一次性现场**
+    //
+    // 为什么它在产品档（⛔ 不挂 `LIFT_INSTRUMENT`）：用户 2026-12-14 在 `out-user`（三个开关全 OFF 的
+    // 体验构建）上撞到 `decode-error @ eip=00419261` 且**不可复现**；那棵树里没有任何派发证据面
+    // ⇒ "谁把 `0x419261` 交回 trampoline" 只能靠猜（静态审计：`.tmp/ea419261/plan.md`）。
+    //
+    // · **环**：固定 32 项 `{ea, src}`，在块边界 `cpu_.eip = ea` 旁边写一格（2 次 store + 一次索引
+    //   自增；`kDispatchRingSize` 是 2 的幂 ⇒ `&` 取模）。缺省**开**；`AMAYUI_DISPATCH_RING=0` 关。
+    //   `src` = "这个 EA 由谁交回"：`lifted`（块的 `next`）/ `shim`（`lift_shim_id` 的 `next`）/
+    //   `lift_dyn`（间接跳转 miss 后原样交回）/ `other`（入口 / 合成 EA 泵）。
+    // · **现场**：只在"EA 不是可派发项"这一类响亮停下打**一次**（decode-error / proto 的 step miss）
+    //   —— `AGENTS.md §12.8-3`：一次性输出不许收，周期输出才要 opt-in。
+    // · ⛔ 不改 `r.reason` / `r.detail`；⛔ 不继续执行未知 EA；⛔ 不改任何 guest 可见状态。
+    // · 环是**普通成员**、不是 `thread_local`：mac 上本 TU 在 dylib 里，TLV 访问要 `tlv_get_addr`
+    //   调用（与 `aot_dispatch.h` 的 `dispatchStatsRef()` 同一条注记）⇒ 热路径付不起。写者只有主线程
+    //   的执行循环（音频 feeder 的第二上下文不写它）。
+    enum class DispatchSrc : std::uint8_t { Other = 0, Lifted, Shim, LiftDyn };
+    static constexpr std::size_t kDispatchRingSize = 32;
+    static_assert((kDispatchRingSize & (kDispatchRingSize - 1)) == 0, "派发环长必须是 2 的幂");
+    struct DispatchRingEntry {
+        std::uint32_t ea = 0;
+        DispatchSrc src = DispatchSrc::Other;
+    };
+    static const char* dispatchSrcName(DispatchSrc src);
+    std::array<DispatchRingEntry, kDispatchRingSize> dispatch_ring_{};
+    std::size_t dispatch_ring_next_ = 0;       // 下一格写哪里
+    std::uint64_t dispatch_ring_written_ = 0;  // 累计写入项数（决定"最旧"在哪一格）
+    bool dispatch_ring_on_ = false;            // `AMAYUI_DISPATCH_RING=0` ⇒ false（按轮读一次 env）
+    bool dispatch_dump_done_ = false;          // 一次性 latch：一次 run 只打一份现场
+    // 最后一个 shim（现场要回答"是不是某个 shim 交回的怪 EA"）。
+    //   `last_shim_id1_` 的来源 = 执行循环里 `def->id + 1`（`lift_shim_id` 的入参）；
+    //   `last_shim_next_` = 那次调用**交回**的 next（= 下一次要派发的 EA）。
+    //   存 id 而不是 `const ShimDef*`：与 `classifyShimStop` 同一条口径（按 id 重新解析）。
+    std::uint32_t last_shim_id1_ = 0;
+    std::uint32_t last_shim_next_ = 0;
+    // 打现场（冷路径；`cpu` = 停点的 guest 状态，`stop_name` = 停因名字）。
+    void dumpDispatchContext(X86* cpu, std::uint32_t ea, const char* stop_name);
+    // 接缝（`lift::liftDispatchDump`）的 C 函数指针形状，安装点 = `run()`（⛔ 不让 `lift_abi.cpp`
+    //   直接依赖本 TU：那会给 ~100 个测试 exe 各加一个 undefined symbol，见 `liftDynLookup` 的先例）。
+    static void dispatchDumpThunk(void* ctx, void* cpu, std::uint32_t ea, const char* why);
     // ★ A′（2026-11-20）：`regs_` 与两个 `sync*` 已删 —— lifted 代码的 `%st` 直接指到 `cpu_.r[0]`
     //   （`liftRegsView`），`cpu_` 就是唯一真源，块边界不需要任何寄存器搬运。
     // ★ 音频 feeder 的 guest 执行器 thunk（`AudioEngine::FeederGuestRunner` 的形状）：
