@@ -57,3 +57,13 @@
   运行期 handoff total 520,996 → 22,678、`cycle-keep` 39,451 → **0**、resume-* 全归零。
 - 具名回归：`lift-closure-imm32` / `lift-aot-ir-verify` / `proto-rep-lifted` / `lift-closure-unsplit` 4/4。
 - 残留记账：276 个 indirect-entry 种子仍留 root（170 imm/jpt + 6 span 起点 + ~100 静态不可判候选）；多根 IDA span 24 个；软根 7,132；pin funcs 8,331（旧 10,510）。
+
+## 风险 / 后续发现（2026-12-14，父级复核）
+
+**不切碎的代价**：函数合并后，"跳表 / computed-jump 在函数内"会让**整个函数**被 D-ABI skip（旧模型里它前面的片段还能特化）。
+实测：**WndProc `0x4B92F0`**（S4a/S4b 同步回调的 EA）在旧 closure 是 specialized；新 closure 里
+`skip 0x4B92F0 proto-dabi v1: computed jump is out of scope @ 0x4B9338`（`on-unsplit.build.log`）⇒ **不再是 D-ABI 入口**。
+⇒ `@lift_call_guest_sync` 的入口判据（`lookup_entry(callee).kind == 0`）对 WndProc 会**响亮停** ⇒
+**在该 closure 下 SAVE10/同步回调路径会退化**（旧 105 根+并集能 specialize 0x4B92F0，新 closure 不行）。
+另 `0x45EAC0`（字体回调）一直是 `fs:/gs` skip。⇒ 后续要么在 D-ABI 里支持 computed jump（另立单），
+要么接受"带 computed jump 的函数 = U 体"并重审 v13 同步回调的前提（`REQ-01M9R2KAWEN3VTFCGQVV3RPWQZ`）。
