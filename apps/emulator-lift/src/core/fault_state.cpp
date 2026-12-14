@@ -25,6 +25,15 @@ bool inStubPage(const GuestFaultSite& site, std::uint32_t ea) {
 void aotFaultHook(const AccessSite& site) {
     (void)site;
     printGuestFaultSite(g_site, stderr);
+    // ★ 2026-12-14（`AMAYUI_DISPATCH_RING`）：guest fault 报告的**末尾**追加派发现场
+    //   （环 / 最后一个 shim / lift_dyn 计数）。接缝的实现只做 POD 快照 + `fprintf`
+    //   （⛔ 不拿 `shims_` 锁 / ⛔ 不构造 `std::string` / ⛔ 分配）⇒ 信号上下文里安全。
+    //   没装（AotHost 不在跑 / 已收口）⇒ 一次判空就返回，fault 文本逐字不变。
+    const DispatchFaultDumpFn dump = liftDispatchFaultDump;
+    if (dump != nullptr) {
+        const FaultDiagSeed& seed = currentFaultDiagSeed();
+        dump(liftDispatchFaultDumpCtx, g_site.cpu, seed.fault_ea, seed.fault_ea_known);
+    }
 }
 
 }  // namespace

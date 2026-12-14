@@ -617,6 +617,20 @@ using DispatchDumpFn = void (*)(void* ctx, void* cpu, std::uint32_t ea, const ch
 extern DispatchDumpFn liftDispatchDump;
 extern void* liftDispatchDumpCtx;
 
+// ★ 2026-12-14（`AMAYUI_DISPATCH_RING` · guest fault）：**guest fault 报告末尾**的同一个派发现场。
+//   为什么单开一条而不是复用 `liftDispatchDump`：`guestFault` 跑在 SIGSEGV 处理器里
+//   （`core/memory.h` 的 `FaultHook` 注释）⇒ 实现必须**只读 POD 快照 + fprintf**
+//   （⛔ 不拿 `shims_` 锁 / ⛔ 不构造 `std::string`）；而 `liftDispatchDump` 是冷路径上的完整现场
+//   （会 `byId` 取名字、枚举派发表邻项）。两条共享**同一组段落打印函数**（⛔ 不复制格式）。
+//   安装点 = `AotHost::run`（收口摘掉）；调用点 = `core/fault_state.cpp` 的 `aotFaultHook`
+//   （在 `printGuestFaultSite` **之后** ⇒ 追加在报告末尾）。
+//   `fault_ea` / `fault_ea_known` = `fault ea` 行的同一个换算结果（safe-mode / 非平台路径 ⇒ known=false）。
+//   ⛔ 回调只读：⛔ 不改 `cpu`、⛔ 不改任何停机字段、⛔ 不分配 / 不加锁。
+using DispatchFaultDumpFn = void (*)(void* ctx, void* cpu, std::uint32_t fault_ea,
+                                     bool fault_ea_known);
+extern DispatchFaultDumpFn liftDispatchFaultDump;
+extern void* liftDispatchFaultDumpCtx;
+
 void liftRegsToCpu(const LiftRegs&, X86&);  // 逐字段 8 行 + eflags，⛔ 不用 memcpy/offsetof 当正确性依据
 void liftCpuToRegs(const X86&, LiftRegs&);  // 同上
 }  // namespace lift

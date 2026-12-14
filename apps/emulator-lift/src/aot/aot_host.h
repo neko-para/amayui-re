@@ -537,8 +537,10 @@ private:
     //   自增；`kDispatchRingSize` 是 2 的幂 ⇒ `&` 取模）。缺省**开**；`AMAYUI_DISPATCH_RING=0` 关。
     //   `src` = "这个 EA 由谁交回"：`lifted`（块的 `next`）/ `shim`（`lift_shim_id` 的 `next`）/
     //   `lift_dyn`（间接跳转 miss 后原样交回）/ `other`（入口 / 合成 EA 泵）。
-    // · **现场**：只在"EA 不是可派发项"这一类响亮停下打**一次**（decode-error / proto 的 step miss）
-    //   —— `AGENTS.md §12.8-3`：一次性输出不许收，周期输出才要 opt-in。
+    // · **现场**：打**一次**就够（`AGENTS.md §12.8-3`：一次性输出不许收，周期输出才要 opt-in）：
+    //   ① "EA 不是可派发项"这一类响亮停（decode-error / proto 的 step miss）—— 完整现场；
+    //   ② **guest fault 报告末尾**（`2026-12-14` 追加）—— SIGSEGV 处理器里只走下面的
+    //      `DispatchSnapshot` 只读快照，⛔ 不拿锁 / ⛔ 不构造 `std::string`。
     // · ⛔ 不改 `r.reason` / `r.detail`；⛔ 不继续执行未知 EA；⛔ 不改任何 guest 可见状态。
     // · 环是**普通成员**、不是 `thread_local`：mac 上本 TU 在 dylib 里，TLV 访问要 `tlv_get_addr`
     //   调用（与 `aot_dispatch.h` 的 `dispatchStatsRef()` 同一条注记）⇒ 热路径付不起。写者只有主线程
@@ -562,11 +564,58 @@ private:
     //   存 id 而不是 `const ShimDef*`：与 `classifyShimStop` 同一条口径（按 id 重新解析）。
     std::uint32_t last_shim_id1_ = 0;
     std::uint32_t last_shim_next_ = 0;
+    // ★ 2026-12-14（guest fault 现场）：最后一个 shim 的**名字缓冲指针**与 stub EA。
+    //   为什么不像 decode-error 那样在 dump 时 `byId()` 现查：`byId()` 拿 `recursive_mutex`，而
+    //   fault 报告跑在 SIGSEGV 处理器里（`core/memory.h` 的 `FaultHook` 注释：⛔ 不许加锁）。
+    //   `defs_` 是 `std::deque` ⇒ 已有元素的 `std::string` 缓冲在运行期**不移动、不析构**
+    //   （`addRuntime` 只 `push_back` 新元素 / 原地改 POD 字段，不碰 `module` / `name`）；
+    //   这两个指针只在**执行循环里**赋值（主线程）⇒ fault 侧只读是安全的。
+    const char* last_shim_module_ = nullptr;
+    const char* last_shim_name_ = nullptr;
+    std::uint32_t last_shim_stub_ea_ = 0;
     // 打现场（冷路径；`cpu` = 停点的 guest 状态，`stop_name` = 停因名字）。
     void dumpDispatchContext(X86* cpu, std::uint32_t ea, const char* stop_name);
     // 接缝（`lift::liftDispatchDump`）的 C 函数指针形状，安装点 = `run()`（⛔ 不让 `lift_abi.cpp`
     //   直接依赖本 TU：那会给 ~100 个测试 exe 各加一个 undefined symbol，见 `liftDynLookup` 的先例）。
     static void dispatchDumpThunk(void* ctx, void* cpu, std::uint32_t ea, const char* why);
+
+    // =====================================================================================
+    // ★ 2026-12-14（`AMAYUI_DISPATCH_RING` · guest fault）：**信号上下文的只读快照**
+    //
+    // guest fault 的追加段只能用 POD 快照 + `fprintf`（见 memory.h 的 `FaultHook` 注释）：
+    //   · 环是与 decode-error 完全相同的 32 项 `{ea, src}`（这里只是**拷贝**，⛔ 不是第二份环）；
+    //   · 最后一个 shim 的 `module` / `name` 用上面登记好的 `const char*`，⛔ 不在 fault 里 `byId`；
+    //   · `lift_dyn` / table 计数取自 `dispatchStats()`（每线程 POD 拷贝）。
+    // 段落打印函数与 `dumpDispatchContext` **共用**（⛔ 不复制格式串）：decode-error 与 fault
+    // 打出来的 `[dispatch] 派发环` / `[dispatch] 最后一个 shim` / `[dispatch] lift_dyn` 三段逐字同源。
+    // =====================================================================================
+    struct DispatchSnapshot {
+        std::array<DispatchRingEntry, kDispatchRingSize> ring{};
+        std::size_t ring_next = 0;
+        std::uint64_t ring_written = 0;
+        bool ring_on = false;
+        std::uint32_t shim_id1 = 0;
+        std::uint32_t shim_next = 0;
+        std::uint32_t shim_stub_ea = 0;
+        const char* shim_module = nullptr;
+        const char* shim_name = nullptr;
+        std::uint64_t lift_dyn_lookups = 0;
+        std::uint64_t lift_dyn_misses = 0;
+        std::uint64_t table_lookups = 0;
+        std::uint64_t table_hits = 0;
+        std::uint64_t table_misses = 0;
+    };
+    void captureDispatchSnapshot(DispatchSnapshot* out) const;
+    // 三个共用段落（decode-error 的现场与 fault 的追加段走同一份实现）。
+    static void writeDispatchRing(std::FILE* out, const DispatchSnapshot& s);
+    static void writeLastShim(std::FILE* out, const DispatchSnapshot& s);
+    static void writeLiftDynCounts(std::FILE* out, const DispatchSnapshot& s);
+    // guest fault 的追加段（只读快照 + fprintf；⛔ 分配 / 锁 / std::string / 可变长拼接）。
+    //   `fault_ea_known=false` ⇒ 头行打 `eip`（并标注"不是 fault EA"），⛔ 不把 eip 冒充 fault EA。
+    void dumpDispatchContextOnFault(X86* cpu, std::uint32_t fault_ea, bool fault_ea_known);
+    // 接缝（`lift::liftDispatchFaultDump`）的 C 函数指针形状，安装点 = `run()`。
+    static void dispatchFaultDumpThunk(void* ctx, void* cpu, std::uint32_t fault_ea,
+                                       bool fault_ea_known);
     // ★ A′（2026-11-20）：`regs_` 与两个 `sync*` 已删 —— lifted 代码的 `%st` 直接指到 `cpu_.r[0]`
     //   （`liftRegsView`），`cpu_` 就是唯一真源，块边界不需要任何寄存器搬运。
     // ★ 音频 feeder 的 guest 执行器 thunk（`AudioEngine::FeederGuestRunner` 的形状）：

@@ -801,6 +801,9 @@ std::atomic<std::uint32_t> liftDynPendingEa{0};
 // ★ 2026-12-14：proto 面"EA 不是可派发项"的一次性现场接缝（缺省未装 ⇒ 零成本；见头文件）。
 DispatchDumpFn liftDispatchDump = nullptr;
 void* liftDispatchDumpCtx = nullptr;
+// ★ 2026-12-14：guest fault 报告末尾的派发现场接缝（信号上下文专用；口径见头文件）。
+DispatchFaultDumpFn liftDispatchFaultDump = nullptr;
+void* liftDispatchFaultDumpCtx = nullptr;
 }  // namespace lift
 
 // ★ 窗口 profile 的计数（缺省关 ⇒ `lift_dyn` 里只多一次 relaxed load）。

@@ -591,9 +591,16 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
     dispatch_ring_on_ = dispatchRingEnabled();
     last_shim_id1_ = 0;
     last_shim_next_ = 0;
+    last_shim_module_ = nullptr;
+    last_shim_name_ = nullptr;
+    last_shim_stub_ea_ = 0;
     lift::liftDynPendingEa.store(0, std::memory_order_relaxed);
     lift::liftDispatchDump = &AotHost::dispatchDumpThunk;
     lift::liftDispatchDumpCtx = this;
+    // ★ 2026-12-14（guest fault 现场）：同一个环挂到 **guest fault 报告末尾**（信号上下文；
+    //   快照实现见 `aot_host.h` / 下面的 `dumpDispatchContextOnFault`）。⛔ 产品档也装。
+    lift::liftDispatchFaultDump = &AotHost::dispatchFaultDumpThunk;
+    lift::liftDispatchFaultDumpCtx = this;
 #if LIFT_DEV_CONTROL
     if (control_ != nullptr) {
         // ★ **冻结最后呈现帧的像素副本**（`REQ-01M7JAGEKMYWWQPMWGV01Y1FNQ`）：唯一产品调用点。
@@ -1070,6 +1077,12 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
             //   ★ `def_id` 在**下调之前**取：`lift_shim` 里可能 `addRuntime`（`defs_` 扩容）⇒ 调用后
             //     那个指针可能已失效（`shims.h` 的警告），⛔ 不要读 `def->id`。
             const std::uint32_t def_id = def != nullptr ? def->id : 0u;
+            // ★ 2026-12-14（guest fault 现场）：名字缓冲指针 / stub EA 在**调用之前**取。
+            //   为什么不 dump 时再 `byId()`：那要拿 `recursive_mutex`，fault 上下文里不允许
+            //   （见 `aot_host.h` 的 `DispatchSnapshot` 注释）。`defs_` 是 deque ⇒ 缓冲不移动。
+            const char* const def_module = def != nullptr ? def->module.c_str() : nullptr;
+            const char* const def_name = def != nullptr ? def->name.c_str() : nullptr;
+            const std::uint32_t def_stub_ea = def != nullptr ? def->stub_ea : 0u;
             const bool shim_timed =
                 lift::kInstrument && (win_.on || frame_prof_.on) && def != nullptr;
             std::uint64_t shim_wall_t0 = 0;
@@ -1089,9 +1102,14 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
             const std::uint32_t next = ::lift_shim_id(shim_id1, ea, &cpu_);
             // ★ 2026-12-14 · 现场的"最后一个 shim"（3 次 store / 次 shim；shim 只占派发 ~1.4%）：
             //   记 `shim_id1`（= `def->id + 1`，就是上面那个入参）与它**交回**的 `next`。
-            //   ⛔ 只用 id 记，⛔ 不存 `def` 指针（与 `classifyShimStop` 同一条口径：按 id 重新解析）。
+            //   ⛔ 不存 `def` / `ShimDef*`（按 id 重新解析是 `classifyShimStop` 的口径）；另记
+            //   `module` / `name` 的**缓冲指针**与 stub EA —— 那是 guest fault 的 SIGSEGV 上下文里
+            //   ⛔ 不能再查表（`byId` 拿锁）时的只读名字来源（deque 缓冲不移动，见头文件注释）。
             last_shim_id1_ = shim_id1;
             last_shim_next_ = next;
+            last_shim_module_ = def_module;
+            last_shim_name_ = def_name;
+            last_shim_stub_ea_ = def_stub_ea;
             if constexpr (lift::kInstrument) {
                 if (shim_timed) {
                     const std::uint64_t shim_dt = windowNowNs() - shim_wall_t0;
@@ -1340,16 +1358,23 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
     // ★ 同样摘掉派发现场的接缝：⛔ 在全局里留一个指向 `this` 的回调（下一轮可能不装 / 宿主可能析构）。
     lift::liftDispatchDump = nullptr;
     lift::liftDispatchDumpCtx = nullptr;
+    lift::liftDispatchFaultDump = nullptr;
+    lift::liftDispatchFaultDumpCtx = nullptr;
     return r;
 }
 
 // =====================================================================================
-// ★ 2026-12-14 · **"EA 不是可派发项"这一类响亮停的一次性现场**
+// ★ 2026-12-14 · 派发现场的**唯一实现** —— 三个入口，同一组段落打印函数（⛔ 不复制格式）
 //
-// 触发面（只有两处，都是冷路径、都是响亮停）：
+// 触发面：
 //   · `run()` 的 `lookup(ea) == nullptr`（`decode-error`）—— 产品档也有；
 //   · `lift_abi.cpp` 的 proto 面 miss（`proto-step-miss` / `proto-entry-not-dispatchable`），
-//     经由 `lift::liftDispatchDump` 接缝回调进来。
+//     经由 `lift::liftDispatchDump` 接缝回调进来；
+//   · **guest fault 报告末尾**（`core/fault_state.cpp` 的 `aotFaultHook`），经由
+//     `lift::liftDispatchFaultDump` 接缝回调进来。★ 这条在 **SIGSEGV 处理器**里执行 ⇒ 只读
+//     `DispatchSnapshot`（POD 环拷贝 + 已登记的名字指针）+ `fprintf`；⛔ 不分配 / 不加锁 /
+//     ⛔ 不构造 `std::string` / ⛔ 不 `byId()`（那要拿 `recursive_mutex`）。
+//     decode-error 与 fault 的 `派发环` / `最后一个 shim` / `lift_dyn` 三段**逐字同源**。
 // 输出纪律：**一个 run 只打一份**（`dispatch_dump_done_` latch；`AMAYUI_DISPATCH_RING=0` 时环那一段
 // 明说"已关"，其余各段照打）。⛔ 不改停因、⛔ 不改 stdout、⛔ 不改 guest 状态。
 // =====================================================================================
@@ -1368,6 +1393,84 @@ void AotHost::dispatchDumpThunk(void* ctx, void* cpu, std::uint32_t ea, const ch
     static_cast<AotHost*>(ctx)->dumpDispatchContext(static_cast<X86*>(cpu), ea, why);
 }
 
+void AotHost::dispatchFaultDumpThunk(void* ctx, void* cpu, std::uint32_t fault_ea,
+                                     bool fault_ea_known) {
+    if (ctx == nullptr) return;
+    static_cast<AotHost*>(ctx)->dumpDispatchContextOnFault(static_cast<X86*>(cpu), fault_ea,
+                                                           fault_ea_known);
+}
+
+// ★ 只读快照（口径见 `aot_host.h` 的 `DispatchSnapshot`）：纯 POD 拷贝 + `dispatchStats()` 的
+//   本线程拷贝。⛔ 不拿锁、⛔ 不构造 `std::string`、⛔ 分配 —— fault 上下文里也安全。
+void AotHost::captureDispatchSnapshot(DispatchSnapshot* out) const {
+    out->ring = dispatch_ring_;
+    out->ring_next = dispatch_ring_next_;
+    out->ring_written = dispatch_ring_written_;
+    out->ring_on = dispatch_ring_on_;
+    out->shim_id1 = last_shim_id1_;
+    out->shim_next = last_shim_next_;
+    out->shim_stub_ea = last_shim_stub_ea_;
+    out->shim_module = last_shim_module_;
+    out->shim_name = last_shim_name_;
+    const DispatchStats st = dispatchStats();
+    out->lift_dyn_lookups = st.lift_dyn_lookups;
+    out->lift_dyn_misses = st.lift_dyn_misses;
+    out->table_lookups = st.lookups;
+    out->table_hits = st.hits;
+    out->table_misses = st.misses;
+}
+
+// ---- 2. 派发环（最旧 → 最新）----
+//   `ring_written` 是**累计**写入数：< N ⇒ 从 0 起全部有效；≥ N ⇒ 环满了，最旧在 `next`。
+void AotHost::writeDispatchRing(std::FILE* out, const DispatchSnapshot& s) {
+    const std::size_t ring_have = static_cast<std::size_t>(
+        s.ring_written < kDispatchRingSize ? s.ring_written : kDispatchRingSize);
+    if (!s.ring_on) {
+        std::fprintf(out,
+                     "[dispatch] 派发环：**已关**（AMAYUI_DISPATCH_RING=0）⇒ 没有派发来源可看；"
+                     "其余各段照打\n");
+    } else if (ring_have == 0) {
+        // 只有一种可能：这个 EA 是**第一次**派发就被拒的（环还没写过 —— 例如入口 EA 本身就是坏 EA）。
+        std::fprintf(out, "[dispatch] 派发环：空（这个 EA 是第一次派发就被拒的）\n");
+    } else {
+        const std::size_t start = s.ring_written > kDispatchRingSize ? s.ring_next : 0;
+        std::fprintf(out, "[dispatch] 派发环（最近 %zu 次，最旧 → 最新；src = 这个 EA 由谁交回）：\n",
+                     ring_have);
+        for (std::size_t i = 0; i < ring_have; ++i) {
+            const DispatchRingEntry& e = s.ring[(start + i) & (kDispatchRingSize - 1)];
+            std::fprintf(out, "[dispatch]   ea=%08X src=%s\n", e.ea, dispatchSrcName(e.src));
+        }
+    }
+}
+
+// ---- 4. 最后一个 shim（`module!name` + 它交回的 EA）----
+//   `shim_id1` 的来源 = 执行循环里 `def->id + 1`（`lift_shim_id` 的入参）；`shim_next` = 那次
+//   调用交回的 next；`shim_module` / `shim_name` 是当时登记的 `const char*`（fault 上下文里
+//   ⛔ 不能再查表 —— 那要拿锁）。`id = shim_id1 - 1` 就是 `ShimDef::id`。
+void AotHost::writeLastShim(std::FILE* out, const DispatchSnapshot& s) {
+    if (s.shim_id1 != 0 && s.shim_module != nullptr && s.shim_name != nullptr) {
+        std::fprintf(out, "[dispatch] 最后一个 shim：%s!%s（id=%u）交回 EA=%08X（stub=%08X）\n",
+                     s.shim_module, s.shim_name, s.shim_id1 - 1u, s.shim_next, s.shim_stub_ea);
+    } else {
+        std::fprintf(out, "[dispatch] 最后一个 shim：（本轮没有走过 shim）\n");
+    }
+}
+
+// ---- 7. `lift_dyn` 计数（S7 的间接跳转面；`DispatchStats` 是**本线程**那份）----
+//   `lookups/misses` 是 `lookupUncounted` 的账（不混进 trampoline 的派发账）；
+//   表那三个数就是收口摘要 `table :` 行的同一份（misses 已含**这一次** miss）。
+void AotHost::writeLiftDynCounts(std::FILE* out, const DispatchSnapshot& s) {
+    std::fprintf(out,
+                 "[dispatch] lift_dyn：lookups=%llu misses=%llu · table：lookups=%llu hits=%llu "
+                 "misses=%llu\n",
+                 static_cast<unsigned long long>(s.lift_dyn_lookups),
+                 static_cast<unsigned long long>(s.lift_dyn_misses),
+                 static_cast<unsigned long long>(s.table_lookups),
+                 static_cast<unsigned long long>(s.table_hits),
+                 static_cast<unsigned long long>(s.table_misses));
+}
+
+
 void AotHost::dumpDispatchContext(X86* cpu, std::uint32_t ea, const char* stop_name) {
     // ★ 只此一次：`AGENTS.md §12.8-3`（一次性输出不许收 / 周期输出才要 opt-in）。
     //   proto 面先停、trampoline 后看到另一条停时也只留第一份现场（先到的那份更接近坏点）。
@@ -1375,6 +1478,10 @@ void AotHost::dumpDispatchContext(X86* cpu, std::uint32_t ea, const char* stop_n
     dispatch_dump_done_ = true;
     if (cpu == nullptr) cpu = &cpu_;
     const char* name = (stop_name != nullptr && stop_name[0] != '\0') ? stop_name : "?";
+    // ★ 先取一份只读快照（与 guest fault 的追加段**同一份**）：下面三段（环 / shim / lift_dyn）
+    //   由共用段落函数打印；表项 / engine / 栈仍是 decode-error 专属的深现场。
+    DispatchSnapshot snap;
+    captureDispatchSnapshot(&snap);
 
     // ---- 1. 头行（停因 / EA / 表项数 / 指令数 / 帧数）----
     //   `表 N 项` 与 `decode-error` 的 detail 里那个 `表 %zu 项` 同源（`tableSize()`）。
@@ -1383,27 +1490,7 @@ void AotHost::dumpDispatchContext(X86* cpu, std::uint32_t ea, const char* stop_n
                  tableSize(), static_cast<unsigned long long>(cpu->insns),
                  static_cast<unsigned long long>(presenter_.frameCount()));
 
-    // ---- 2. 派发环（最旧 → 最新）----
-    //   `dispatch_ring_written_` 是**累计**写入数：< N ⇒ 从 0 起全部有效；≥ N ⇒ 环满了，最旧在 `next`。
-    const std::size_t ring_have = static_cast<std::size_t>(
-        dispatch_ring_written_ < kDispatchRingSize ? dispatch_ring_written_ : kDispatchRingSize);
-    if (!dispatch_ring_on_) {
-        std::fprintf(stderr,
-                     "[dispatch] 派发环：**已关**（AMAYUI_DISPATCH_RING=0）⇒ 没有派发来源可看；"
-                     "其余各段照打\n");
-    } else if (ring_have == 0) {
-        // 只有一种可能：这个 EA 是**第一次**派发就被拒的（环还没写过 —— 例如入口 EA 本身就是坏 EA）。
-        std::fprintf(stderr, "[dispatch] 派发环：空（这个 EA 是第一次派发就被拒的）\n");
-    } else {
-        const std::size_t start =
-            dispatch_ring_written_ > kDispatchRingSize ? dispatch_ring_next_ : 0;
-        std::fprintf(stderr, "[dispatch] 派发环（最近 %zu 次，最旧 → 最新；src = 这个 EA 由谁交回）：\n",
-                     ring_have);
-        for (std::size_t i = 0; i < ring_have; ++i) {
-            const DispatchRingEntry& e = dispatch_ring_[(start + i) & (kDispatchRingSize - 1)];
-            std::fprintf(stderr, "[dispatch]   ea=%08X src=%s\n", e.ea, dispatchSrcName(e.src));
-        }
-    }
+    writeDispatchRing(stderr, snap);
 
     // ---- 3. 最近的表项（表可枚举：图源是升序 EA 数组 ⇒ 二分；⛔ 不扫 131072 个哈希槽）----
     //   `below` / `above` 是**严格**小于 / 严格大于 `ea` 的最近表项。表键是**块入口** ⇒
@@ -1423,17 +1510,8 @@ void AotHost::dumpDispatchContext(X86* cpu, std::uint32_t ea, const char* stop_n
     }
 
     // ---- 4. 最后一个 shim（`module!name` + 它交回的 EA）----
-    //   `last_shim_id1_` 的来源 = 执行循环里 `def->id + 1`（`lift_shim_id` 的入参）；
-    //   `last_shim_next_` = 那次调用交回的 next。按 id 重新解析名字（与 `classifyShimStop` 同口径）。
-    const ShimDef* last = last_shim_id1_ != 0 ? shims_.byId(last_shim_id1_ - 1) : nullptr;
-    if (last != nullptr) {
-        std::fprintf(stderr,
-                     "[dispatch] 最后一个 shim：%s!%s（id=%u）交回 EA=%08X（stub=%08X）\n",
-                     last->module.c_str(), last->name.c_str(), last->id, last_shim_next_,
-                     last->stub_ea);
-    } else {
-        std::fprintf(stderr, "[dispatch] 最后一个 shim：（本轮没有走过 shim）\n");
-    }
+    //   ⛔ 不复制格式：与 guest fault 的追加段共用 `writeLastShim`（快照里的名字指针在派发时登记）。
+    writeLastShim(stderr, snap);
 
     // ---- 5. 关键槽（**只打值**；⛔ 不断言"这个槽本来就该是什么"）----
     //   [0x0055E1BC] = engine 单例（`core/engine_marker.h` 的 `kEngineSingletonGlobal`；
@@ -1479,18 +1557,47 @@ void AotHost::dumpDispatchContext(X86* cpu, std::uint32_t ea, const char* stop_n
     std::fprintf(stderr, "[dispatch] guest 栈现场（与 guest fault 报告同一份实现）：\n");
     dumpGuestStack(*cpu, stderr, 32);
 
-    // ---- 7. `lift_dyn` 计数（S7 的间接跳转面；`DispatchStats` 是**本线程**那份）----
-    //   `lookups/misses` 是 `lookupUncounted` 的账（不混进 trampoline 的派发账）；
-    //   表那三个数就是收口摘要 `table :` 行的同一份（misses 已含**这一次** miss）。
-    const DispatchStats st = dispatchStats();
+    // ---- 7. `lift_dyn` 计数（与 guest fault 的追加段共用 `writeLiftDynCounts`）----
+    writeLiftDynCounts(stderr, snap);
+    std::fflush(stderr);
+}
+
+// =====================================================================================
+// ★ 2026-12-14（`AMAYUI_DISPATCH_RING`）· **guest fault 报告末尾的派发现场**
+//
+// 上下文：`guestFault` 的 `FaultHook`（`core/fault_state.cpp` 的 `aotFaultHook`）在 SIGSEGV
+// 处理器里调用本函数 ⇒ 只许 `fprintf` + 读快照（`memory.h` 的 `FaultHook` 注释）。因此：
+//   · 用 `captureDispatchSnapshot`（POD 环拷贝 + 派发时登记的名字指针 + `dispatchStats()` 的本线程拷贝）；
+//   · 不枚举派发表邻项 / 不读 engine 槽 / 不重复打 guest 栈（那三样要么要深现场，要么已在上面打过）；
+//   · 三段（环 / 最后一个 shim / lift_dyn）与 decode-error 的现场**共用同一组打印函数**。
+// 一次性：进程随即 `_Exit(3)`；`dispatch_dump_done_` 与其它入口共用同一个 latch。
+// =====================================================================================
+void AotHost::dumpDispatchContextOnFault(X86* cpu, std::uint32_t fault_ea,
+                                         bool fault_ea_known) {
+    if (dispatch_dump_done_) return;
+    dispatch_dump_done_ = true;
+    if (cpu == nullptr) cpu = &cpu_;
+    DispatchSnapshot snap;
+    captureDispatchSnapshot(&snap);
+    if (fault_ea_known) {
+        std::fprintf(stderr,
+                     "[dispatch] guest-fault @ EA=%08X · 表 %zu 项 · insns=%llu frames=%llu\n",
+                     fault_ea, tableSize(), static_cast<unsigned long long>(cpu->insns),
+                     static_cast<unsigned long long>(presenter_.frameCount()));
+    } else {
+        // safe-mode / 非平台路径：没有 `fault ea` ⇒ ⛔ 不拿 eip 冒充它。
+        std::fprintf(stderr,
+                     "[dispatch] guest-fault（没有平台 fault EA）@ eip=%08X · 表 %zu 项 · "
+                     "insns=%llu frames=%llu\n",
+                     cpu->eip, tableSize(), static_cast<unsigned long long>(cpu->insns),
+                     static_cast<unsigned long long>(presenter_.frameCount()));
+    }
+    writeDispatchRing(stderr, snap);
+    writeLastShim(stderr, snap);
+    writeLiftDynCounts(stderr, snap);
     std::fprintf(stderr,
-                 "[dispatch] lift_dyn：lookups=%llu misses=%llu · table：lookups=%llu hits=%llu "
-                 "misses=%llu\n",
-                 static_cast<unsigned long long>(st.lift_dyn_lookups),
-                 static_cast<unsigned long long>(st.lift_dyn_misses),
-                 static_cast<unsigned long long>(st.lookups),
-                 static_cast<unsigned long long>(st.hits),
-                 static_cast<unsigned long long>(st.misses));
+                 "[dispatch] （寄存器 / guest 栈见上面的 guest fault 报告；本段与 decode-error 的"
+                 "现场共用同一组段落实现）\n");
     std::fflush(stderr);
 }
 
