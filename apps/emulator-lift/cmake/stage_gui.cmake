@@ -7,7 +7,7 @@
 #
 # mac 上不需要额外 DLL；`.stamp` 是 custom command 的完成标记。
 if(NOT DEFINED BUILD_DIR OR NOT DEFINED STAGE_DIR OR NOT DEFINED GUI_APP_NAME)
-    message(FATAL_ERROR "stage_gui.cmake: 需要 -DBUILD_DIR=... -DSTAGE_DIR=... -DGUI_APP_NAME=...")
+    message(FATAL_ERROR "stage_gui.cmake: requires -DBUILD_DIR=... -DSTAGE_DIR=... -DGUI_APP_NAME=...")
 endif()
 
 file(MAKE_DIRECTORY "${STAGE_DIR}")
@@ -22,7 +22,7 @@ foreach(_dll IN LISTS _lift_stage_dlls)
     #   `file(GLOB *.dll)` 会把它们一起复制进 stage ⇒ package 静默打到旧件。
     #   这里只跳过**旧名**，并在下面做一次硬闸（⛔ 不靠人记得清 out/）。
     if(_lift_dll_name MATCHES "^(emulator-lift-|AGE-CN)")
-        message(STATUS "stage_gui: skip legacy artifact ${_lift_dll_name} (旧 target 名残留，⛔ 不进 stage)")
+        message(STATUS "stage_gui: skip legacy artifact ${_lift_dll_name} (old target name leftover, not staged)")
         continue()
     endif()
     file(COPY "${_dll}" DESTINATION "${STAGE_DIR}")
@@ -31,8 +31,8 @@ foreach(_lift_legacy IN ITEMS "emulator-lift-aot-core.dll" "emulator-lift-aot.ex
                               "libemulator-lift-aot-core.dylib")
     if(EXISTS "${STAGE_DIR}/${_lift_legacy}")
         message(FATAL_ERROR
-            "stage_gui: legacy artifact ${_lift_legacy} 出现在 stage ⇒ 清掉旧 out/ 产物后重跑"
-            "（改名后旧件静默打包 = 发行包里同时有两套 DLL）")
+            "stage_gui: legacy artifact ${_lift_legacy} found in stage => clean old out/ artifacts and rerun"
+            " (after rename, stale artifacts would be silently packaged = release would ship two DLL sets)")
     endif()
 endforeach()
 file(TOUCH "${STAGE_DIR}/.stamp")

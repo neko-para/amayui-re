@@ -557,7 +557,7 @@ if(APPLE)
 
     find_program(LIFT_NODE_EXECUTABLE NAMES node)
     if(NOT LIFT_NODE_EXECUTABLE)
-        message(FATAL_ERROR "mac GUI bundle: 需要 node 来生成 AppIcon.icns（CMake 找不到 node）")
+        message(FATAL_ERROR "mac GUI bundle: requires node to generate AppIcon.icns (CMake cannot find node)")
     endif()
     set(LIFT_MAC_ICON_SRC "${PROJECT_SOURCE_DIR}/assets/win/amayui.ico")
     set(LIFT_MAC_ICNS "${PROJECT_BINARY_DIR}/assets/mac/AppIcon.icns")
