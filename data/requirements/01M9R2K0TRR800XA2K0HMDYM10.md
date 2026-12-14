@@ -2,7 +2,7 @@
 
 - id: REQ-01M9R2K0TRR800XA2K0HMDYM10
 - type: req
-- status: open
+- status: doing
 - parent: REQ-01M7JHSEZVMYB4XHEN32V7V6HJ
 
 ## 收什么
@@ -24,13 +24,24 @@
 - 用户裁决（2026-12-14）：shim 与 guest 调用同构，只多一层 guest-ABI 适配；
   "迭代帧 + 上界"不该存在；**只有停机 / 异常 / 回调没有正常返回**才回退。
 
-## 判据（收口）
+## 判据（收口）与现状（2026-12-14 · macOS arm64 · HEAD `ba00ca4c`）
 
-1. S1–S5（子单）全部 done；
-2. `rg 'lift_shim_post|pd_cont_|sp_over'` 在发射器里零命中（对照物已删）；
-3. 26 根指纹：`exit 0` / `stopped @ 00498AE4` / arena `108595152/108595152/21` / frames 240；
-4. OFF 默认档 `out/aot` 对 `p2a/offgen2` **12/12** SHA-256 全等；
-5. 调用点的 IR 里**不出现 `%st`**（`%st` ABI = 0 的静态读数）。
+| # | 判据 | 现状 |
+|---|---|---|
+| 1 | S1–S5 全部 done | ✅ S1/S2/S3/S4/S5 全 done（S3b 已 dropped：0 个可测站点、阻塞在独立的 x87/SSE 禁令；⑥b 的前置已单列） |
+| 2 | 发射器里 `lift_shim_post|pd_cont_|sp_over` 零命中 | ✅ `rg` 在 `src/` 全树 = **0** |
+| 3 | 26 根指纹 | ✅ ON 26/50/105 根**全绿**：`stop_ea=00498AE4` / `frames=240` / arena `108595152/108595152/21` / `misses=0`；`specialized` = 24/2 · 45/5 · 79/26（与 win32 逐档相同） |
+| 4 | OFF 默认档 12/12 SHA-256 | ⚠ 本设备无 `.tmp/radical-aot/p2a/offgen2` 基线 ⇒ **替代判据**：ON 前后 `out/aot/*` **27/27 逐字节相同** + cache 两个 DABI 键为空；win32 侧记录为 12/12 |
+| 5 | 调用点 IR 不出现 `%st` | ✅ `%st` 静态读数：`d_body` 79 函数全部落在**边界**类别（`exit_commit` 1199 / `handoff` 1430 / `host_boundary_shim` 153 / `rep_region` 24+18+6 / `d2d_exit` 30 / `shim_shell_exit` 17）；**`non_boundary=0`、`guest_call_site=0`、`closed=yes`** |
+
+其他读数：SAVE10（105 根 **+ 并集 `0x004B92F0`**）`sync-call=42 ok=42 stop=0`、续延 69；裸 105 根（不带并集）按设计**响亮停并点名**该 EA。
+
+## 仍未收口的一件事（所以本单还开着）
+
+子单 `REQ-01M9SD822EK0PFE2X08YWET57S`「宿主→guest 回调旧路生产者迁移（12 处）」= S4 的 **⑥b** 的退役前提。
+设计 §13.3.4 写死"退役前提 = 全部回调走同步调用"，今天还有 12 处旧路（WndProc 的 5 个入口 / 字体 / DDraw / dshow /
+mesh / winmm / EnumSystemLocalesA）⇒ `kContinuationEa` 的"下一个该跑谁"语义与 `GuestCallStack::start/resume`
+**今天不能删**。⇒ 本单在那一张落地之前**保持 doing**（判据 1–5 已达成，但"退役 resume 调度"这半边未完成）。
 
 ## 已完成（stopgap，⛔ 不是"机制已修"）
 
@@ -40,6 +51,7 @@
 ## 不在本单
 
 - 全闭包 `fault 0x54`、105 根的 host WRITE fault `0x08800000`：D-ABI 的**状态/边界**缺陷，归"语义与覆盖"侧；
-  §13 落地后重测再定（载体在换）。
+  §13 落地后重测再定（载体在换）。**已重测**：全闭包 M1/M2 绿、M3 崩（`fault ea 0x0000055B`）——
+  见 `REQ-01M9SFTCFTD7TTQQNJTBSMFPAT`。
 - `timeGetTime` / `PeekMessageA` 的快速路径（`clock_fast` / `peek_fast`）：迁移时**必须保持**计数不变，
   ⛔ 不许在任何一步里"顺手改成通用路径"。
