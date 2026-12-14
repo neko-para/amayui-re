@@ -3418,7 +3418,7 @@ llvm-objdump -d --no-show-raw-insn apps/emulator-lift/out/amayui-core.dll
      `lift_abi.cpp` 纯指针判空 → 前置 `assert`（8 个函数）。
    - **A/B**：`measure`（旧 3,376 根）OFF 2.456 s vs ON 2.5285 s（+2.95%，不可分辨）；`measure2`（D→U 后）OFF 3.9365 s vs
      ON 3.6630 s（中位 ON 快 6.95%；逐对 2.73%；7/10 OFF 更慢；测时 load 105–136）⇒ **无结论**。
-   - 工作稿入库：`docs/03-emulator/v13/`（36 份 md/txt + on-harness 脚本）。
+   - 工作稿入库：`docs/03-emulator/v13/`（36 份 md/txt 工作稿 + 5 份 on-harness 工具/plan；见其 `README.md`）。
 8. **P4**：1,186 个 guest 异常的逐站点 E5 可达性分类；Quit/ESC/关窗三条 route 的 frames 基线；
    `___CxxFrameHandler3` 走 `RtlUnwind` 还是合成返回点（M17 的动态确认）；
    `@seh_probe` 的 5 条合成夹具（含“`0x4E7094` 直接登记 ⇒ 不命中”的反证夹具）；
