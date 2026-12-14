@@ -2631,6 +2631,8 @@ private:
         int slot = 0;
     };
     std::vector<ProtoPhiFill> proto_phi_fills_;
+    // ★ 实际发过 proto phi 的块（根块必须有回边时必在其中；生成期守卫 `run()` 用它点名）。
+    std::set<std::uint32_t> proto_phi_blocks_;
     void resolveProtoPhiTokens();
     // ★ P2b-3 / M2：本块写过哪些槽（bit i）。块内 `invalidateRegs()` **不清**它 —— 那正是
     //   "写过之后被清掉"的判据（review M2）；只有 `emitBlock` 的块首清。
@@ -3449,7 +3451,11 @@ void FnEmit::emitProtoPhi(std::uint32_t block_ea) {
     const auto pit = preds_.find(block_ea);
     if (pit == preds_.end() || pit->second.empty()) return;
     std::vector<std::uint32_t> preds(pit->second.begin(), pit->second.end());
-    if (preds.size() == 1) {
+    // ★ 根块也有 guest 前驱（自环 / 回边）⇒ 它除 guest 前驱外**还有** synthetic entry 的边
+    //   （`entry_pdabi` → `bb_<root>`）⇒ 不能走单前驱捷径，必须发本块 phi（否则回边读到的是
+    //   入口值，不是上一轮的出口值）。非根块维持原判据。
+    const bool is_root = (block_ea == comp_.root);
+    if (preds.size() == 1 && !is_root) {
         const auto cit = exit_cache_.find(preds[0]);
         for (int s = 0; s < 9; ++s) {
             if (cit != exit_cache_.end() && !cit->second.cache[s].empty()) {
@@ -3467,9 +3473,10 @@ void FnEmit::emitProtoPhi(std::uint32_t block_ea) {
     struct Incoming {
         std::uint32_t pred = 0;
         std::string label;
+        bool entry = false;  // ★ synthetic entry 边（根块专属；值 = `%g_<root>_in` 的抽取）
     };
     std::vector<Incoming> incoming;
-    incoming.reserve(preds.size());
+    incoming.reserve(preds.size() + (is_root ? 1u : 0u));
     for (const std::uint32_t p : preds) {
         const auto hit = edge_src_label_.find(p);
         if (hit == edge_src_label_.end() || hit->second.count(block_ea) == 0 ||
@@ -3504,6 +3511,10 @@ void FnEmit::emitProtoPhi(std::uint32_t block_ea) {
         }
         incoming.push_back(Incoming{p, *labs.begin()});
     }
+    // ★ 根块：`entry_pdabi:` 末尾的 `br label %bb_<root>` 是一条真实入边 ⇒ LLVM 要求 phi 的
+    //   incoming **覆盖所有前驱**（含它）。值就是入口的 `%g_<root>_in` 抽取（`v1EntryValue`），
+    //   与"根块无前驱、块首读入口值"的旧假设对齐。只给根块补，且只补一次。
+    if (is_root) incoming.push_back(Incoming{0u, "entry_pdabi", true});
     for (int s = 0; s < 9; ++s) {
         const std::string ph = phiTmp();
         std::string line = ph + " = phi i32 ";
@@ -3511,16 +3522,22 @@ void FnEmit::emitProtoPhi(std::uint32_t block_ea) {
         for (const Incoming& inc : incoming) {
             if (!first) line += ", ";
             first = false;
-            const auto cit = exit_cache_.find(inc.pred);
-            const std::string v = (cit != exit_cache_.end() && !cit->second.cache[s].empty())
-                                      ? cit->second.cache[s]
-                                      : tokenFor(inc.pred, s);
+            std::string v;
+            if (inc.entry) {
+                v = v1EntryValue(s);
+            } else {
+                const auto cit = exit_cache_.find(inc.pred);
+                v = (cit != exit_cache_.end() && !cit->second.cache[s].empty())
+                        ? cit->second.cache[s]
+                        : tokenFor(inc.pred, s);
+            }
             line += "[ " + v + ", %" + inc.label + " ]";
         }
         add(line);
         reg_cache_[s] = ph;
         reg_dirty_[s] = false;
     }
+    proto_phi_blocks_.insert(block_ea);
 }
 
 // ★ P2b-3 / M2：把延迟 phi 的占位 token 换成前驱出口快照里的真实 SSA 名（文本替换，全部块发完后）。
@@ -9750,8 +9767,10 @@ void FnEmit::emitBlock(const GenBlock& block) {
     in_block_body_ = true;  // 之后 `put()` 记到的非 bb_ 标签 = 本块的内联子块
     // ★ Phase 2：join 的逐槽 phi 必须是本块**第一条指令**（LLVM 的 phi 必须在 block 头部且连续）。
     //   触发集合见 `emitJoinPhi`；phi OFF / 没有需要它的槽 ⇒ 一条 IR 都不发。
-    // ★ P2b-2：闭包 mode 用自己的 9 槽 phi（含 EFLAGS），根块用 `%g_in` 的 entry 值。
-    if (dabi_closure_ && block.ea != comp_.root)
+    // ★ P2b-2：闭包 mode 用自己的 9 槽 phi（含 EFLAGS）——**根块也发**：根块有自环 / 回边时
+    //   它除 guest 前驱外还有 synthetic entry 的边，旧"根块永远读 `%g_in` 入口值"的假设不成立
+    //   （否则回边读到的是入口值 ⇒ 0x4942C0 的 mov cl,[eax]; inc eax; test; jnz 挂死）。
+    if (dabi_closure_)
         emitProtoPhi(block.ea);
     else
         emitJoinPhi(block.ea);
@@ -10919,6 +10938,18 @@ std::string FnEmit::run() {
             if (!halt_labels_.empty()) {
                 fail("proto-dabi v1: unexpected halt site after block emission");
                 return body_;
+            }
+            // ★ 生成期守卫（能红）：根块有 guest 前驱（自环 / 回边）⇒ 它除 `entry_pdabi` 外还有
+            //   真实入边 ⇒ **必须**发过本块 proto phi。把"根块也发 phi"的条件改回 / 漏补
+            //   synthetic entry 入边，都在这里点名（⛔ 不靠"生成物看起来对"）。
+            {
+                const auto rpit = preds_.find(comp_.root);
+                if (rpit != preds_.end() && !rpit->second.empty() &&
+                    proto_phi_blocks_.count(comp_.root) == 0) {
+                    fail("proto-dabi v1: ROOT-PHI: root bb_" + hexEa(comp_.root) +
+                         " has guest predecessors (back edge / self-loop) but emitted no block phi");
+                    return body_;
+                }
             }
             // ★ P2b-3 / M2：延迟 phi 的 token 必须在插入 header / prelude **之前**替换掉
             //   （token 只出现在 specialized body 的块里 ⇒ 一定在 `v1_prelude_pos_` 之后，
