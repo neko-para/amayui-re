@@ -40,31 +40,25 @@ v13（S0–S5）改了调用点的形状 ⇒ 105 根之上的边界必须**重�
 - ⚠ **`split=8` 在全闭包上不可用**（独立缺陷 `REQ-01M9SCS8AKZ550C33N1R0FNG90`）：`exit 4`、part00 = **109,473,143 B**
   （≫ `lift-aot-split-manifest` 的 20 MB 上界）⇒ 语义里程碑**必须** `split=1`。
 
-## 下一步（按审计的 M4）
-
-失败是**集合级交互**（第 11 轮已判非单调）⇒ 归因只能按**形状类**分层，⛔ 不要按 EA 前缀二分。
-起点：`eip=004EA519` 所属 root / `block=lift_cc_0045A540`（最近派发块）的 9 槽 live-in → 块内写 → commit/handoff 回写；
-`fault ea 0x55B` 是**被当 EA 用的值**（wild jump / 栈被改写），先查它从哪来。
-
 ## 未做
 
 - M4（形状类归因）、M5（全闭包 SAVE10）、post-K1 重跑。
 - `split=8` 的形状工作（散开选中分量 / support chunk 只发一份 / 重新裁决 20 MB 上界）。
 
-## M3 现场（第二版：派发环挂到 guest fault 后，2026-12-14）
+## M3 现场 / M4 归因（2026-12-14，两轮读数）
 
-诊断面 = `111bd0ba`（环挂到 guest fault，一次性、产品档生效）。同一份全闭包配置重跑 ⇒ 同一处崩、现场逐行相同：
-环末 `… → 004E7D2C(src=lifted) → 0045A540(src=lifted) → 崩`（32 格 = lifted 30 + shim 2，`lift_dyn` 0 格）；
-最后 shim = `kernel32!HeapAlloc` → `0x4EA564`（stub 7FFE12BC）；栈里 `.text` 值 `[+0x44]=004E7D2C` / `[+0x5C]=0045A540` / `[+0x68]=0045A576`。
+诊断面 = `111bd0ba`（派发环挂到 guest fault，一次性、产品档生效）。同一配置重跑 ⇒ 同一处崩、现场逐行相同：
+环末 `… → 004E7D2C(src=lifted) → 0045A540(src=lifted) → 崩`（32 格 = lifted 30 + shim 2）；最后 shim `kernel32!HeapAlloc` → `0x4EA564`。
 
-**映射（纠正第一版读法）**：`0x45A540` 归属分量 `lift_cc_459F40`（**根 0x459F40，因 x87 被 skip**）——它不是根，
-而是 `0x45A53B call operator new[]` 的**返回地址块**；`0x4E7D2C` 归属 `lift_cc_4E7D0D`（= `operator new(uint)`）；
-`0x4EA519/0x4EA564` 归属 `lift_cc_4EA519`（`_malloc` 区段）。
+- `0x45A540` 是分量 `lift_cc_459F40`（**根 0x459F40，x87 skip**）的**返回地址块**（`0x45A53B call operator new[]`），不是根；
+  `0x4E7D2C` = `lift_cc_4E7D0D`（`operator new(uint)`）；`0x4EA519/4EA564` = `lift_cc_4EA519`（`_malloc`，U 体）。
+- 崩溃现场 `ebx=0`（`0x55B` 不是 `[ebx+584h]` ⇒ 与入口 ebx=0 不能同时成立，需读数定死）；
+- **根因候选（静态强）**：U caller（`lift_cc_459F40`）in-frame `call @lift_cc_4E6DB8`（`operator new[]`，**D 体**，
+  `g_4E6DB8_s` 出口是 **HANDOFF**）；D callee 的 `dabiCommitAndReturn` status 0 **只写 eip**，9 槽由 `th_live` 落 ctx、
+  `pd_handoff`/`pd_ok` **无条件 9 槽 ctx→cpu**（`protoLiveOutSlots()` 闭包档恒 9 槽）⇒ **覆盖 U caller 的 in-frame 寄存器**，
+  caller 的 `emitCallReturnCheck`（`invalidateRegs` + `br ∥ ret`）没有恢复路。OFF 无 D 体 ⇒ 不触发（26/50/105 根也没撞到这条链）。
+- 环只覆盖"派发"：U 分量里的 in-frame `call @lift_cc_*` / 尾调用 / `lift_dyn` / `proto_step` 不经 trampoline。
+- ⚠ `eip` 行写"当前块的 EA"在"返回地址被当 EA 派发"时是陈旧的（本现场 `block≠eip` 即反例）。
 
-**定性**：崩在 `sub_459F40` 的块 `0x45A540`（`mov [ebx+584h], eax`），**`ebx=0`** ⇒ this 为空的写（fault ea `0x55B` 是同分量里
-对 null 基址的访问）。**不是**"EA 不在表里"（那是另一条单）。归因不能只看环：U 分量里的 in-frame `call @lift_cc_*`、
-尾调用、`lift_dyn` 命中、`proto_step` **都不经 trampoline** ⇒ 环只覆盖"派发"这一层。
-⚠ 诊断文案缺陷：fault 报告的 `eip` 行写"当前块的 EA"，但在"返回地址被当 EA 派发"时 `eip` 陈旧（本现场 `block≠eip` 即反例）。
-
-**下一步（进行中）**：沿 `0x45A53B` 那条链查"为什么续接块 `ebx=0`"，重点对比 **callee 被特化（D 体 `dabiCommitAndReturn`
-写全 9 槽）** 与 **caller 仍是 U 体（按 U 的 canonical 假设续接）** 的语义落差。
+**下一步**：把"U caller → D callee in-frame 调用"的寄存器契约写成显式设计（保存/恢复路 + 守卫），
+或先做 `--until 0x45A540` 读数把 `ebx` 定死。详见 `.tmp/ebx-zero/plan.md` / `.tmp/du-bridge/plan.md`。
