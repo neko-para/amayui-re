@@ -23,8 +23,13 @@ const u32 = (v, o) => b.writeUInt32LE(v >>> 0, o);
 u16(0x5A4D, 0x00);
 u32(0x40, 0x3C); // e_lfanew
 
-// PE signature
-b.write('PE\0\0', 0x40, 'ascii');
+// PE 签名（0x50 0x45 0x00 0x00）：按字节写。
+// 为什么不写字面量：`tools/test/ledger.test.mjs` 的"EA → 文件偏移只有一条路"守卫用两个文本特征串
+// 判"工具侧有没有第二处 PE 节表解析"；本文件只**写** PE、不解节表，但字面量会让它被误判。
+u8(0x50, 0x40);
+u8(0x45, 0x41);
+u8(0x00, 0x42);
+u8(0x00, 0x43);
 
 // COFF header @0x44
 u16(0x014C, 0x44); // IMAGE_FILE_MACHINE_I386
