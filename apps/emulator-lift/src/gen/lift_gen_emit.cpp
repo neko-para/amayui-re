@@ -2112,7 +2112,10 @@ public:
             }
         }
         dabi_closure_ = dabi_ && ir_target_.proto_dabi_closure;
-        has_old_body_ = dabi_ && dabi_closure_ && comp_.entries.size() > 1;
+        // ★ U→D gate：闭包档里**每个** D 分量都要有 U 体（`@lift_old_<root>`）。
+        //   判据 = `dabi_ && dabi_closure_`，⛔ 不再要求 `comp_.entries.size() > 1`：
+        //   U 分量的 in-frame 调用要落到 callee 的 U 体，单 entry 的 D 分量也必须有。
+        has_old_body_ = dabi_ && dabi_closure_;
         if (dabi_) {
             stats_->proto_dabi_mode = true;
             ++stats_->proto_dabi_specialized;
@@ -2574,6 +2577,13 @@ private:
     void emitProtoThunk();
     void emitProtoWrapper();
     void dabiCommitAndReturn(const std::string& target);
+    // ★ U→D gate（父级裁决）：U 分量 in-frame 的 call / tail call 到 **D 分量的 root**
+    //   必须执行 callee 的 U 体（`@lift_old_<root>`）；只有 trampoline 派发
+    //   （派发表 root entry → `@lift_cc_<root>` 的 `pd_go`）才允许进 D 体。
+    //   目标是非 root 入口时**不改道**：`lift_cc_` 的 `pd_old` 本来就落 U 体。
+    //   D 体内部的 D→D / D→U 不走这里（`emitCall` 在 `dabi_` 时早退到 `emitProtoCall`）。
+    //   返回 callee 符号名；若 U 分量里仍是 `@lift_cc_`（无 U 体 / gate 被改回）⇒ 点名 fail。
+    std::string uCallCallee(std::uint32_t owner_root, std::uint32_t target);
     // ★ P2b-2：闭包的 9 槽 / 多块 / D→D。
     void emitProtoPhi(std::uint32_t block_ea);
     void emitProtoCall(const Insn& in);
@@ -2674,8 +2684,8 @@ private:
     //   `extractvalue` 绑到占位 SSA 名）；块内写某槽 ⇒ 该槽是 live-out（`%g_<F>_out` 的 payload）。
     bool dabi_ = false;
     bool dabi_closure_ = false;  // ★ P2b-2：小闭包的 9 槽过渡 ABI + 多块 phi + D→D
-    bool old_body_ = false;      // ★ P2b-2：为多 entry component 额外发一份旧 ABI body（`lift_old_<EA>`）
-    bool has_old_body_ = false;
+    bool old_body_ = false;      // ★ P2b-2 / U→D gate：发一份旧 ABI body（`lift_old_<EA>` = U 体）
+    bool has_old_body_ = false;  // ★ 闭包里**每个** D 分量都发（判据 = dabi_ && dabi_closure_）
     bool emit_proto_support_ = true;
     std::string fn_name_;        // 空 = `genFunctionName(comp_.root)`；old body 用 `lift_old_<EA>`
     std::string v1_in_[9];                              // 槽 → live-in 占位 SSA 名（空 = 尚未被读）
@@ -4493,6 +4503,27 @@ void FnEmit::fail(const std::string& why) {
     fail_why_ = why + " @ " + b;
 }
 
+std::string FnEmit::uCallCallee(std::uint32_t owner_root, std::uint32_t target) {
+    // ★ 不变量：U 分量 in-frame 的 U→D 调用必须执行 callee 的 **U 体**；只有 trampoline
+    //   派发（派发表 root entry → `@lift_cc_<root>` 的 `pd_go`）才允许进 D 体。
+    //   U 体只在闭包档发射（D 分量上 `has_old_body_ = dabi_ && dabi_closure_`）⇒ 非闭包时没有
+    //   可用的 `@lift_old_`，此时⛔ 不能落回 `@lift_cc_`（会进 D 体），而是点名 fail。
+    const bool d_root = target == owner_root && ir_target_.proto_dabi_eas.count(owner_root) != 0;
+    std::string name = genFunctionName(owner_root);
+    // ⚠ 用**全局**闭包开关（`ir_target_.proto_dabi_closure`），⛔ 不是本分量的 `dabi_closure_`：
+    //   U 分量 / old body 的 `dabi_` 是 false ⇒ 那个成员恒 false，会永远走 fail 而不是改道。
+    if (!dabi_ && d_root && ir_target_.proto_dabi_closure)
+        name = "lift_old_" + hexEa(owner_root);
+    // ★ 生成期自检（防 gate 被改回）：U 分量里，目标是 D root 的 call/tail call 绝不许
+    //   发成 `@lift_cc_<root>`（那会经 `pd_go` 进 D 体）。
+    if (!dabi_ && d_root && name.compare(0, 8, "lift_cc_") == 0) {
+        fail("proto-dabi gate: U in-frame call/tail call to D root 0x" + hexEa(target) +
+             " would enter the D body (@lift_cc_ + pd_go)");
+        return "lift_cc_gate_bad";
+    }
+    return name;
+}
+
 std::uint8_t FnEmit::valueMask() const {
     std::uint8_t v = 0;
     for (int b = 0; b < 6; ++b)
@@ -5125,8 +5156,10 @@ void FnEmit::emitTailCallTo(std::uint32_t owner_root, std::uint32_t target) {
     }
     // ★ `tail` 关键字是**要求**而不是提示：`ret i32 %r` 紧跟其后 ⇒ LLVM 必须把它落成 jmp
     //   （否则宿主栈会随跨函数 `jmp` 增长）。真正的保证由构建期 objdump 守卫复核。
+    const std::string callee = uCallCallee(owner_root, target);
+    if (failed_) return;
     const std::string r = tmp();
-    add(r + " = tail call i32 @" + genFunctionName(owner_root) +
+    add(r + " = tail call i32 @" + callee +
         "(ptr %cpu, ptr %mem, i32 " + i32c(target) + ")");
     add("ret i32 " + r);
     ++stats_->s7_tail_calls;
@@ -5765,8 +5798,10 @@ void FnEmit::emitCall(const Insn& in) {
     const bool host_caller_ok = selfStructured() || structure_.host_call_nonstruct;
     if (host_caller_ok && !inShimPage(target) && !mustDispatchAt(target) && owner != 0 &&
         structuredRoot(owner)) {
+        const std::string callee = uCallCallee(owner, target);
+        if (failed_) return;
         const std::string r = tmp();
-        add(r + " = call i32 @" + genFunctionName(owner) + "(ptr %cpu, ptr %mem, i32 " +
+        add(r + " = call i32 @" + callee + "(ptr %cpu, ptr %mem, i32 " +
             i32c(target) + ")");
         ++stats_->s7_call_host;
         // ★ 读数：本开关**新增**的宿主 call 站点（caller 本来非结构化）。OFF 档不可能进这里。
@@ -11030,9 +11065,11 @@ bool emitBodies(const std::vector<GenComponent>& components,
         const bool selected = proto_target.proto_dabi_eas.count(comp.root) != 0;
         const bool closure_comp = proto_target.proto_dabi_closure && selected;
         std::string oldone;
-        if (closure_comp && comp.entries.size() > 1) {
-            // ★ P2b-2：多 entry component 的 non-root entry 走旧 ABI body（`lift_old_<EA>`）。
-            //   wrapper 只对 root entry 走 v1；其余 entry 原样保留旧路径（语义零改动）。
+        if (closure_comp) {
+            // ★ P2b-2 + U→D gate：closure 里**每个** D 分量都发旧 ABI body（`lift_old_<EA>`）。
+            //   多 entry：non-root entry 走它（wrapper 只对 root entry 走 v1，原有语义不动）。
+            //   单 entry：U 分量 in-frame 的 U→D root 调用要靠它执行 callee 的 U 体
+            //   （`FnEmit::uCallCallee` 把 call/tail call 改道到这里）。
             FnEmit old_emit(comp, entry_set, gpr_entries, dropped_blocks, block_flags, structure,
                             entry_owner, stats, unsupported, proto_target,
                             want_gpr ? &gpr_live : nullptr,
