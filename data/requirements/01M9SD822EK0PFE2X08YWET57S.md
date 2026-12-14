@@ -50,3 +50,9 @@ DDraw `0x43BEA0` / winmm `0x4D5E40` / locale `0x4F80E0` / mesh `0x47A1B0` 等**�
 具名路由：boot-240 触发 `CreateWindowExA/WM_CREATE`、`ShowWindow/WM_SIZE`、字体回调；SAVE10 触发 `DispatchMessageA`、
 `EnumSystemLocalesA`、dshow；DDraw/mesh/winmm 无现成路由。
 另：需求正文 ①–⑦ 只数到 11，审计表 12 行多出的第 12 行为 `DispatchMessageA` 的旧路兜底（`user32_window.cpp:947`）。
+
+## 进展（2026-12-15 · WndProc 家族 5 处迁完）
+
+- `429cd2ca`：WndProc 的 5 个旧路入口（CreateWindowExA/DestroyWindow/ShowWindow/UpdateWindow/SendMessageA）迁 `callGuestSync`（OFF/结构不可用保留旧路）；WndProc 家族 6 槽入 `shimShellMigrated`（42→48）。
+- 读数：1,332 根 ON split=8 `specialized=811 skipped=521`；`0x4B92F0`/`0x4B99B7`/`0x4BA310` 不再 skip；boot-240 `sync-call=2/2/0`、SAVE10 `sync-call=44/44/0`、无 `[sync-call] ⛔`、指纹不变。
+- 剩余：DispatchMessageA 的 OFF 兜底（等 resume 退役）、字体（`0x45EAC0` fs/gs）、DDraw、dshow、mesh、winmm、`EnumSystemLocalesA`（入口面/扩根见 `REQ-01M9TFPYF0ES3MT2QVAFP43GHA`）；本单仍 blocked。工作稿：`docs/03-emulator/v13/s4b/`。

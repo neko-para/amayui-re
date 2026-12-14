@@ -23,9 +23,9 @@
    wrapper `pd_old → @lift_old_<root>`，`10878-10888`）。
 2. **运行时 ABI 判定**：`@lookup_entry` 返回 `{kind, fn}`（kind 0=D / 1=U / -1=miss，`lift_gen_emit.cpp:10309-10340`）；
    `@lift_enter` 按 kind switch；`@lift_entry_miss`；同步调用入口 `@lookup_entry.kind != 0` ⇒ `lift_proto_sync_not_dabi`（`lift_abi.cpp:1524`）。
-3. **渐进脚手架**：`shimShellMigrated` 显式 42 槽清单（C1 后；其余 268 槽未迁）⇒ D 体 S5 站点 skip 91 个函数；
+3. **渐进脚手架**：`shimShellMigrated` 显式 48 槽清单（S4b 后；其余 262 槽未迁）⇒ D 体 S5 站点 skip 87 个函数；
    `--proto-dabi` / `--proto-dabi-file` / `--proto-dabi-skip-unsupported` / `_SKIP`；(U→D) gate `9edc7aef` + old body。
-4. **覆盖缺口（全 D 之前必须补）**：D-ABI 全闭包 skip 直方图（1,332 根）：**fs/gs 234 · x87 152 · S5 call site 91 · div/idiv 29 ·
+4. **覆盖缺口（全 D 之前必须补）**：D-ABI 全闭包 skip 直方图（1,332 根）：**fs/gs 234 · x87 152 · S5 call site 87 · div/idiv 29 ·
    D-D canonical 9 · atomic 4 · S5/B resume 1 · 其它 5**。全部进 D 体 = 支持这些指令形状 + 全部 shim 站点真调用
    （含 10 个 `kTakeControlImports` 回调生产者 → 同步调用；`timeGetTime`/`PeekMessageA` 的 direct 叶子按 2026-12-14 复核已不影响壳迁移）。
 5. **U-ABI 的 shim 面**：`@lift_shim_import` / `@lift_shim_reg` / `@lift_clock_ms_direct` / `@lift_peek_direct` / `@lift_dyn` 等；
@@ -74,4 +74,5 @@
 
 - `REQ-01M9SCS8AKZ550C33N1R0FNG90`（split=8 全闭包）**done**：`ead92f79`；1,332 根 ON split=8 生成/构建/boot-240 指纹绿、`max-part=20,341,728 B`。
 - C1：`shimShellMigrated` 12 → 42 槽（30 个 `0x4B92F0` 用槽，`31517791`）；`specialized=807 skipped=525`；`0x4B92F0` 仍被 `DestroyWindow`/`ShowWindow` 挡（S4b 同步调用未做）。
-- 下一步：S4b 回调生产者同步调用 + 发射器 C2（非 IAT 绝对 call）+ 覆盖缺口（fs/gs 234 · x87 152 · div/idiv 29 …）。
+- S4b（`fbf75de9` C2 + `429cd2ca`）：6 槽入壳（48 槽）；`specialized=811 skipped=521`；`0x4B92F0`/`0x4B99B7`/`0x4BA310` 不再 skip（`le_hit_4B92F0` kind 0）；`max-part=20,461,026 B`（余量 510,494 B）；boot-240/SAVE10 指纹不变。
+- 偏差/下一步：sync-SEH 遗留 `REQ-01M9V0ENYTWBNYF4HTQW875CNJ`；U1 fs/gs `REQ-01M9V0F5MZC2J9DAV6H2BKMY1K` 被 split 预算 `REQ-01M9V0EQNKQK90HRYVGVRX171T` 阻塞（max-part 预计超 20 MiB）。
