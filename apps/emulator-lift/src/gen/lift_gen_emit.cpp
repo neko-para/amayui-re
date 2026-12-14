@@ -2320,6 +2320,13 @@ private:
     //        `bb_<root>` 会跳过内建、静默退化成"没有内建快路径"；
     //     ③ `dropped_`（被丢弃的派生 leader）—— 它们**没有块**，直连会指向不存在的标签。
     bool localBlockEdge(std::uint32_t ea) const;
+    // ★ B（2026-12-14）：D 体跳表 devirt 的本地 case 集。
+    //   站点 EA 命中 `structure_.jmptab_devirt`（S1 表 + 并根后的 local case），且**所有** case
+    //   都能直连（在 `comp_.blocks` 里、且不是钩子 / intrinsic 根 / dropped / 桩页）⇒ 返回该集合，
+    //   发射器发函数内 `switch`（default = 动态 HANDOFF）；否则返回 nullptr（保持 A 的
+    //   动态 HANDOFF）。⛔ 判据只有这一份：`emitTerminator` 与 `buildSsaGraph` 都调它，
+    //   否则 SSA 图会缺 switch 的 case 边、目标块 phi incoming 静默缺项。
+    const std::vector<std::uint32_t>* protoDevirtCases(std::uint32_t site) const;
     // ★ D2：跨分量 `jcc` 的臂能否走**尾巴调用**——判据与静态 `jmp`（`emitTerminator`）**同一份**，
     //   参数 / 返回值约定也同一份（`emitTailCallTo`）。`false` ⇒ 保持今天的 `ret i32 <EA>`（派发）。
     bool tailCallEdge(std::uint32_t ea) const;
@@ -3864,6 +3871,19 @@ void FnEmit::buildSsaGraph() {
             succs_[ea].insert(e.ea);
             preds_[e.ea].insert(ea);
         }
+        // ★ B：D 体跳表 devirt 的 case 边。`genBlockEdges` 对非立即数 `Jmp` 只给 dynamic（默认
+        //   HANDOFF 边），但发射器对全 local 的 devirt 表会发 `switch` 直连 `%bb_<item>` ⇒ 这些
+        //   case 是**真实 SSA 边**，必须进 `preds_`（目标块 `emitProtoPhi` 的 incoming 要含它），
+        //   否则跨块值静默缺项。⛔ 不改 `genBlockEdges`（U 路径的 switch 边不在本轮改动面）。
+        if (dabi_ && !b.insns.empty() && b.insns.back().op == Op::Jmp &&
+            b.insns.back().op0().kind != OpKind::Imm) {
+            if (const std::vector<std::uint32_t>* cases = protoDevirtCases(b.insns.back().ea)) {
+                for (const std::uint32_t item : *cases) {
+                    succs_[ea].insert(item);
+                    preds_[item].insert(ea);
+                }
+            }
+        }
         // `stopped_mid(P)`：**非末条**出现停机类 ⇒ `emitStop` 提前 `ret`，声明的终结符不可达。
         for (std::size_t i = 0; i + 1 < b.insns.size(); ++i) {
             const Op op = b.insns[i].op;
@@ -4986,6 +5006,19 @@ bool FnEmit::localBlockEdge(std::uint32_t ea) const {
     if (dropped_.count(ea) != 0) return false;
     if (structure_.intrinsic_roots.count(ea) != 0) return false;
     return true;
+}
+
+// ★ B：D 体跳表 devirt 的唯一判据（发射器与 SSA 图共用）。
+//   `jmptab_devirt` 的值 = S1 表里**已并回本 owner 分量**的 local case（非 local 的表项本来就不在表里，
+//   它们由 `switch` 的 default 边走动态 HANDOFF）。这里再核一遍"这些 case 真的能直连"：
+//   在 `comp_.blocks` 里 + `localBlockEdge`（钩子 / intrinsic / dropped / 桩页 / `--no-s7` 全挡）。
+//   ⛔ 把非 local case 放进来 = switch 指向不存在的 `%bb_<EA>`；把钩子/intrinsic 直连 = 静默绕过派发。
+const std::vector<std::uint32_t>* FnEmit::protoDevirtCases(std::uint32_t site) const {
+    const auto jt = structure_.jmptab_devirt.find(site);
+    if (jt == structure_.jmptab_devirt.end() || jt->second.empty()) return nullptr;
+    for (const std::uint32_t item : jt->second)
+        if (comp_.blocks.count(item) == 0 || !localBlockEdge(item)) return nullptr;
+    return &jt->second;
 }
 
 // ★ D2（2026-11-24）：跨分量 `jcc` 的臂 ⇒ 与静态 `jmp` **同一个**尾巴调用形态。
@@ -6295,8 +6328,23 @@ void FnEmit::emitTerminator(const Insn& in) {
                 //   响亮停（与 U 路径 `lift_dyn` miss 同档）。
                 //   ⚠ 静态判据不挡它：`dabiUnsupportedReason` / `protoDabiNeedsCpuReason` 都不看
                 //   `Op::Jmp` —— 以前挡住 computed jump 的就是这里这条 `fail`（探针把它记成 skip）。
-                //   ⛔ 这里不做跳表 devirt（local `switch`）：那是另一条路线。
                 const std::string target = readValue(op);
+                // ★ B（2026-12-14）：S1 跳表 + devirt 命中（case 全可直连）⇒ 函数内 `switch`：
+                //   local case 直接进 `%bb_<item>`（留在 D 体，不再回 trampoline → U 旧体），
+                //   default（非 local 表项 / 越界）仍走 A 的**动态 HANDOFF**（同一份 target SSA）。
+                //   每条 case 调 `noteGuestEdge`：目标块 `emitProtoPhi` 用实际 IR 源 label 拼 incoming。
+                if (const std::vector<std::uint32_t>* cases = protoDevirtCases(in.ea)) {
+                    const std::string id = std::to_string(label_id_++);
+                    add("switch i32 " + target + ", label %pd_jmptab_fb_" + id + " [");
+                    for (const std::uint32_t item : *cases) {
+                        add("i32 " + i32c(item) + ", label %bb_" + hexEa(item));
+                        noteGuestEdge(item);
+                    }
+                    put("  ]\n");
+                    put("\npd_jmptab_fb_" + id + ":\n");
+                    emitProtoHandoff(target, HandoffKind::Dyn);
+                    break;
+                }
                 emitProtoHandoff(target, HandoffKind::Dyn);
                 break;
             }

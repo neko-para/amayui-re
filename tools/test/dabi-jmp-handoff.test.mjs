@@ -17,8 +17,13 @@
  * - 让 `readValue(op)` 挪到 `emitProtoHandoff` 之后（运行期 target 未定义）⇒ 测试 1 的次序断言红；
  * - 在 `dabiUnsupportedReason` / `protoDabiNeedsCpuReason` 里新增 `Op::Jmp` 判据（把根静态挡掉，
  *   探针都到不了发射器）⇒ 测试 2 红。
+ * - **B（跳表 devirt）**：
+ *   - 删掉 `emitTerminator` 里 `protoDevirtCases(in.ea)` 分支（回到直接动态 HANDOFF）⇒ 测试 3 红；
+ *   - 把 switch 的 default 写成 `fail(`（或在 default 块不发动态 HANDOFF）⇒ 测试 3 红；
+ *   - 去掉 `comp_.blocks` / `localBlockEdge` 守卫（把非 local / 钩子 / intrinsic case 直连）⇒ 测试 4 红；
+ *   - 去掉 `buildSsaGraph` 的 case 边（`preds_` 缺项 ⇒ 目标块 phi incoming 静默缺项）⇒ 测试 5 红。
  * ⚠ 这是**源码形状**判据（按标识符与字面量），换写法能绕过；那是一次显式改写，不是静默回归。
- * 运行期真值以 ON 全闭包 `proto-dabi: specialized/skipped` 与 skip 直方图为准（`.tmp/cjmp/report.md`）。
+ * 运行期真值以 ON 全闭包 `proto-dabi: specialized/skipped` 与 skip 直方图为准（`.tmp/cjmp/report-b.md`）。
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -139,4 +144,79 @@ test('静态判据面不看 Op::Jmp（挡住 computed jump 的只有发射器）
   assert.doesNotMatch(reason, /Op::Jmp/, 'dabiUnsupportedReason 不得加 Op::Jmp 判据');
   const needsCpu = braceBody(code, 'protoDabiNeedsCpuReason(');
   assert.doesNotMatch(needsCpu, /Op::Jmp/, 'protoDabiNeedsCpuReason 不得加 Op::Jmp 判据');
+});
+
+test('D 体跳表 devirt：命中全 local 表发函数内 switch（local case + default 动态 HANDOFF）', () => {
+  const term = braceBody(code, 'FnEmit::emitTerminator(');
+  const at = term.indexOf('if (dabi_ && op.kind != OpKind::Imm) {');
+  assert.notEqual(at, -1, 'emitTerminator 里找不到 D 体间接 jmp 分支');
+  const branch = braceAt(term, at);
+  const ifAt = branch.indexOf(
+    'if (const std::vector<std::uint32_t>* cases = protoDevirtCases(in.ea)) {',
+  );
+  assert.notEqual(
+    ifAt,
+    -1,
+    'D 体间接 jmp 分支必须先用 protoDevirtCases(in.ea) 查全 local 的 jmptab_devirt 表',
+  );
+  const devirt = braceAt(branch, ifAt);
+  // 发函数内 switch，case 直连本地块，且登记 guest 边（目标块 phi incoming 要它）。
+  assert.match(devirt, /switch i32 /, 'D 体跳表 devirt 必须发函数内 switch');
+  assert.match(
+    devirt,
+    /i32 " \+ i32c\(item\) \+ ", label %bb_" \+ hexEa\(item\)/,
+    'switch case 必须是本地块 %bb_<item>（不是 HANDOFF / lift_dyn）',
+  );
+  assert.match(devirt, /noteGuestEdge\(item\)/, 'switch 的每条 case 必须 noteGuestEdge(item)');
+  // default 块 = 动态 HANDOFF（⛔ fail / ⛔ 静态 target）。
+  const iSwitch = devirt.indexOf('switch i32 ');
+  const iDefaultDef = devirt.lastIndexOf(':\\n");');
+  const iHandoff = devirt.indexOf('emitProtoHandoff(target, HandoffKind::Dyn)');
+  assert.notEqual(iHandoff, -1, 'switch 的 default 块必须走动态 HANDOFF');
+  assert.ok(
+    iSwitch < iDefaultDef && iDefaultDef < iHandoff,
+    'default 块 label 必须在 switch 之后、动态 HANDOFF 之前定义',
+  );
+  assert.doesNotMatch(devirt, /fail\(/, 'D 体跳表 devirt 分支不得 fail()');
+  // 未命中 / 非全 local 时仍保持 A 的动态 HANDOFF（devirt if 之后的落空分支）。
+  const tail = branch.slice(branch.indexOf(devirt) + devirt.length);
+  assert.match(
+    tail,
+    /emitProtoHandoff\(target, HandoffKind::Dyn\)/,
+    'devirt 未命中时必须保持动态 HANDOFF（A 的形状）',
+  );
+});
+
+test('D 体跳表 devirt 判据：case 全在 comp_.blocks 且可直连', () => {
+  const helper = braceBody(code, 'FnEmit::protoDevirtCases(');
+  assert.match(helper, /structure_\.jmptab_devirt\.find\(site\)/, '必须查 jmptab_devirt');
+  assert.match(
+    helper,
+    /jt == structure_\.jmptab_devirt\.end\(\)/,
+    '未命中 / 空表必须回退（返回 nullptr）',
+  );
+  assert.match(
+    helper,
+    /comp_\.blocks\.count\(item\) == 0/,
+    '任一 case 不在本分量 ⇒ 整站回退（⛔ switch 指向不存在的 %bb_<item>）',
+  );
+  assert.match(
+    helper,
+    /localBlockEdge\(item\)/,
+    'case 必须可直连（钩子 / intrinsic / dropped / 桩页 / --no-s7 都要回退）',
+  );
+});
+
+test('buildSsaGraph 把 devirt 的 local case 边补进 preds_/succs_（phi incoming 要它们）', () => {
+  const graph = braceBody(code, 'FnEmit::buildSsaGraph()');
+  const at = graph.indexOf('if (dabi_ && !b.insns.empty()');
+  assert.notEqual(at, -1, 'buildSsaGraph 找不到 D 体跳表 devirt 的 case 边');
+  const block = braceAt(graph, at);
+  assert.match(
+    block,
+    /protoDevirtCases\(b\.insns\.back\(\)\.ea\)/,
+    'SSA 图必须用与发射器同一份 devirt 判据',
+  );
+  assert.match(block, /succs_\[ea\]\.insert\(item\)/, 'case 边必须进 succs_');
+  assert.match(block, /preds_\[item\]\.insert\(ea\)/, 'case 边必须进 preds_（目标块 phi incoming）');
 });

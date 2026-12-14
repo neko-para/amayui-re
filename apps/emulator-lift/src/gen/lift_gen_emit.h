@@ -182,9 +182,11 @@ struct GenStructure {
     bool host_call_nonstruct = false;
     // ★ P0：**跳表 devirt**（`--devirt-jmptab`）的生成期结论：间接 `jmp` 站点 EA → 该站点
     //   在 **owner 分量内**的 local case 块 EA（升序）。发射器在 `emitTerminator` 的间接 `jmp`
-    //   分支把 `tail call @lift_dyn` 换成函数内 `switch`（默认边仍是 `@lift_dyn`，语义不变）。
+    //   分支把 `tail call @lift_dyn`（U 路径）或动态 HANDOFF（D 路径）换成函数内 `switch`
+    //   （U 的默认边仍是 `@lift_dyn`；D 的默认边是动态 HANDOFF，语义不变）。
     //   ★ 缺省空 map ⇒ 所有直接调 `emitModule` 的夹具 / `--check` / 小根集模块**逐字节不变**。
-    //   ⛔ 只有每个 case 的块都在 `comp_.blocks` 里才会被发射；缺一个就整站回退 `lift_dyn`。
+    //   ⛔ 只有每个 case 的块都在 `comp_.blocks` 里才会被发射；缺一个就整站回退 `lift_dyn` /
+    //   D 路径的动态 HANDOFF。
     std::map<std::uint32_t, std::vector<std::uint32_t>> jmptab_devirt;
     std::set<std::uint32_t> structured_roots;  // 可一对一转译的单元根（`analyzeStructure` 的 fixpoint 结果）
     // ★ 宿主语义钩子 EA（skip-logo / recovery）：指向它们的静态边**必须**留在派发边界
