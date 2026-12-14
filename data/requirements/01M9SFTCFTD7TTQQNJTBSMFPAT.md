@@ -58,6 +58,14 @@ v13（S0–S5）改了调用点的形状 ⇒ 105 根之上的边界必须**重�
   ⇒ 修复面 = rep 快路径的"存/读"集合一致（存全 live/dirty，或只读回存过的槽）；**不是** U→D 契约。
 - 诊断文案：`eip` 行在"返回地址被当 EA 派发"时陈旧（`block≠eip` 即反例）。
 
+**rep 修复（`320ea479`）**：`syncBeforeHostCall()` 的 `dabi_` 分支在 helper 前**物化整份 9 槽**（根因 = `flushBlockExit` 对 dabi 直接 return +
+`emitProtoPhi` 把跨块值标 clean ⇒ `reg_dirty_` 只表示"本块写过"）；生成期守卫 `verifyProtoRepStoresCoverReload`（store ⊇ reload）。
+夹具 D 体 store `[0,1,7]`→`[0..8]`、reload `[0..8]`。**ON 两次对照（带 gate / 不带 gate）都越过了旧的 0x4745DA 崩溃**。
+
+**下一个阻塞（独立，旧缺口被遮住）**：`lift_cc_4942C0 +332` 挂死（`run_exit=137`，无 fault）——
+`0x4942C0` 是 `mov cl,[eax]; inc eax; test cl,cl; jnz` 的**根块自环**；`lift_gen_emit.cpp` 的 `if (dabi_closure_ && block.ea != comp_.root) emitProtoPhi(...)`
+⇒ **根块永远不调 proto phi**（"根块无前驱"的假设在自环时不成立）。⇒ 修法 = 根块有回边时也发 phi（incoming 补一条来自 synthetic entry 的 `%g_<root>_in`）。
+
 **已落的 gate（`9edc7aef`）**：U 分量 in-frame 调 D root ⇒ 改走 `@lift_old_<root>`（闭包档每个 D 分量补 U 体；发射器 `fail()` +
 `tools/test/lift-ud-gate.test.mjs` 守）。⚠ 它**不是**本崩溃的修复 —— 它让 U→D 调用绕开 D 体，**遮住**上面这条 rep 缺陷；
 D 体经 trampoline 派发时仍会踩到。保留它的理由只剩"渐进启用的安全不变量"，而要决定去留需先修 rep 路径。
