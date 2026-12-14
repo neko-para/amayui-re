@@ -224,6 +224,10 @@ struct GenStructure {
     //   值是 `(PeImage::imports 下标, 槽 EA)`。
     //   ⛔ 与上面的 `import_slots`（槽 EA → 下标）不是一回事；也**不**是"槽表"。
     //   只有 `lift-gen --no-shim-import` 时为空（那一档的生成物必须与今天逐字节相同）。
+    //   ★ S5 前置 C（2026-12-14）：第二个消费者 = `emitProtoCall` 的**寄存器来源**分支 ——
+    //     站点命中本表 ∧ 槽 ∈ `shim_shell_slots` ⇒ `emitProtoCallShell(in, 槽)`（D 体）。
+    //     本表就是"唯一到达定义可证是 `mov r32,[纯绝对地址]`"的**既有**判据（8-GPR must 格），
+    //     ⇒ ⛔ 不要在发射器里另写一份寄存器溯源。
     std::map<std::uint32_t, std::pair<std::uint32_t, std::uint32_t>> import_call_sites;
     // ★ direct-clock（2026-11-30）：`import_call_sites` 的一个**子集** —— 只含
     //   `fastShimFor(module, name) == FastShim::ClockMs` 的站点（键 = **站点 EA**，与上面同键）。
@@ -244,6 +248,9 @@ struct GenStructure {
     //   · 空集 ⇒ 发射器**一个字节都不改**（今天所有夹具 / `--proto-dabi` 的既有产物逐字节相同）；
     //   · 非空 ⇒ 这些槽在 **D 体**里的 `call [IAT 槽]` 站点改走 `%ShimOut` 薄壳（§13.3.2），
     //     其余站点（含不在本集合里的槽）照旧走 mode 0 派发 + 五分类。
+    //     ★ S5 前置 C 起，两个**既有**站点形状的站点也消费本集合（同一个 `emitProtoCallShell`）：
+    //       `call <导入 thunk>`（前置 A，`import_thunk_slots`）与 `mov %reg,[槽]` + `call %reg`
+    //       （前置 C，`import_call_sites`）。三者只在"站点 → 槽"的解析方式上不同。
     //   · `--no-shim-import` / `--no-s7` ⇒ 空（与 `import_slots` 的回退面同一口径）。
     //   ★ S5 时清空清单（改成全量槽）；⛔ 不要在这里按"哪些槽快"加条目。
     std::set<std::uint32_t> shim_shell_slots;

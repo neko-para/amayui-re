@@ -5440,6 +5440,34 @@ void FnEmit::emitProtoCall(const Insn& in) {
             return;
         }
     }
+    // ---- ★ AOT v13 / S5 前置 C（父单 = S5 `REQ-01M9R2K8N6WDR7M2577GY3MGVA`）：**寄存器来源的导入调用** ----
+    //   `mov %reg, [<纯绝对 IAT 槽>]` 之后的 `call %reg`：寄存器只是把槽值搬了一次，
+    //   所以该站点在 guest 语义上**就是**"调那个槽的 shim"，与 `call [IAT 槽]` 同一条形状。
+    //
+    //   判据（两条，全部是**既有**结论；⛔ 不放宽到"任何间接调用"）：
+    //     ① 站点在 `structure_.import_call_sites` 里 —— 键 = **站点 EA**，值 = (import 下标, 槽 EA)。
+    //        这张表是 `lift_struct.cpp` 的 8-GPR **must 格**结论：只有 `%reg` 的**唯一到达定义**
+    //        可证是 `mov %reg,[纯绝对地址]` 时才记一行（中间任何写清掉事实；join 上两臂事实
+    //        不一致 ⇒ kMustUndef；槽不是纯绝对地址 ⇒ 不记）。⛔ 不是"运行期猜寄存器值"。
+    //     ② 槽 ∈ `structure_.shim_shell_slots`（**构建期常量清单** `gen/lift_iat.h`）——
+    //        "哪些槽能走壳"仍只由清单回答（本批逐槽加了 `GlobalFree`，见该文件）。
+    //   满足 ⇒ 与上面 `call [IAT 槽]` / 导入 thunk **同一个** `emitProtoCallShell(in, 槽)` 形状
+    //   （压 `ret` → 9 槽 → canonical → `call %ShimOut @shim_p0_<槽>` → status 0 时 9 槽落回 SSA +
+    //   `br bb_<ret>`；槽的 runtime 闸仍是 `rd32(槽) == def->stub_ea`）。
+    //   ★ 不满足 ①/② 时**仍走旧路**（不是 `fail()`）：清单外的槽一个字节都不变；
+    //     溯源不唯一（vtable `mov edx,[eax+2Ch]`、运行期才知道的目标）**本来就不在** ① 里 ⇒
+    //     它们继续走 `mode 0` + 五分类（S5 只删旧路，⛔ 不发明"任何间接调用都走壳"）。
+    {
+        std::uint32_t reg_slot = 0;
+        if (op.kind == OpKind::Reg) {
+            const auto it = structure_.import_call_sites.find(in.ea);
+            if (it != structure_.import_call_sites.end()) reg_slot = it->second.second;
+        }
+        if (reg_slot != 0 && structure_.shim_shell_slots.count(reg_slot) != 0) {
+            emitProtoCallShell(in, reg_slot);
+            return;
+        }
+    }
     // ---- ★ AOT v13 / S5 前置 B（`REQ-01M9R2K8N6WDR7M2577GY3MGVA` · 设计 §13.9 裁决 (c)）----
     //   **未特化 guest 函数的调用**不再走 `mode 0` 派发 + 五分类，而是直接 HANDOFF：
     //     压返回地址（SSA esp，写 guest 内存）→ 9 槽 + `eip = callee` 提交 canonical →

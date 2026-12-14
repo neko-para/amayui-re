@@ -206,6 +206,33 @@ inline bool shimShellMigrated(std::string_view module, std::string_view name) {
     if (m == "kernel32" && n == "getlogicaldrives") return true;
     if (m == "kernel32" && n == "getvolumeinformationa") return true;
     if (m == "user32" && n == "messageboxa") return true;
+    // -----------------------------------------------------------------------------------
+    // ★ AOT v13 / S5 前置 C（父单 = S5 `REQ-01M9R2K8N6WDR7M2577GY3MGVA`）：**寄存器来源**
+    //   （`mov r32,[槽]` + `call r`）的站点所用的 1 个槽。
+    //   与上面两批不同：那些站点的操作数是 `call [IAT 槽]` / `call <导入 thunk>`，本批是
+    //   `call %reg` —— 寄存器先把槽值搬了一次。归因不是"任何间接调用"，而是**既有**的
+    //   `GenStructure::import_call_sites`（`lift_struct.cpp` 的 8-GPR must 格）：
+    //   只有当 `%reg` 的**唯一到达定义**可证是 `mov %reg, [纯绝对地址]` 才记一行
+    //   （任何别处写 ⇒ 清；join 上两臂事实不一致 ⇒ 清；槽不是纯绝对地址 ⇒ 不记）。
+    //   站点证据（`.tmp/radical-aot/p35/prereqC-report.md` §2；`out/aot` 的 50 根 IR）：
+    //   · `kernel32!GlobalFree`（stdcall / argc 1；槽 `0x0051D10C`，import#93）
+    //     两个 D 体站点，都在 `sub_4010C0`：`0x4010D5`（resume `0x4010D7`）与
+    //     `0x4010EC`（resume `0x4010EE`）；26/28/50 三档**都有**这两个静态站点。
+    //     两者都是 `mov edi, GlobalFree`（= `mov edi,[0x51D10C]`）+ `call edi`。
+    //     第二处的寄存器经过一次 join（`0x4010E1`）：另一条臂**没有**写 EDI ⇒ 唯一定义仍是
+    //     同一条 `mov`（must 格在两臂上的事实都是同一个槽）；⛔ 不是"多定义/phi 不一致"。
+    //   · 本趟 boot-240 三档里**执行 0 次**（`sub_4010C0` 的两个字段为 0 ⇒ 两条 free 分支都不进）。
+    //     这与上面 `GetVolumeInformationA` / `MessageBoxA` 同一条口径：入单靠"静态形状 + 与既有槽
+    //     同一个 shim 实现 + 同一个壳"，运行期证据留给能走到那条分支的 root 集（`## 未做` 点名）。
+    //   · 判据同前：不在 `kTakeControlImports`（`lift_iat.cpp` 的 10 项回调名）、
+    //     `fastShimFor` = None、返回值只走 EAX、已实现（`kernel32_mem.cpp:690`）。
+    //     写 guest 内存（堆元数据）**不是**障碍 —— S2 的 `wsprintfA` / 批次 1 的 `SetFilePointer`
+    //     / `ReadFile` 已建立先例（壳与旧路是**同一个** shim 实现）。
+    //   ⛔ 这是**逐槽**显式清单：本批只加这一个槽；50 根里另外 4 个 `call %reg` 站点是
+    //      `mov edx,[eax+2Ch]` / `[eax+4]` 的 **vtable 调用**（运行期才知道的 guest 函数），
+    //      `import_call_sites` 里**没有**它们 ⇒ 仍走 `mode 0` + 五分类（S5 不收这一类）。
+    // -----------------------------------------------------------------------------------
+    if (m == "kernel32" && n == "globalfree") return true;
     return false;
 }
 
