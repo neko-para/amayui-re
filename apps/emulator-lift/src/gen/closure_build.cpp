@@ -38,10 +38,19 @@
 //   ④ census 里出现、但静态展开到不了的块（间接跳 / 跳表 / `push`+`ret` 跳板 / `call reg`
 //      的落点 / 256 条分片的后半段）⇒ 补成根 ⇒ `# why: indirect-entry`。
 //      ★ 这是"用动态观测补静态枚举的洞"的那一步：不做的话 boot 一定在第一次间接跳转处断。
+//      ★ **一次只提升一个**（最小 EA 的 uncovered 种子），然后**重新展开到不动点**。
+//      `Expand` 本来就跟随 `call` 的返回地址与 `jcc` 的两臂 ⇒ 函数入口被选作种子后，
+//      同函数的 call 返回 / jcc 落点会被自然覆盖，**不再被批量提升成分量根**。
+//      （旧做法一次插整批 uncovered ⇒ 函数被切碎：入口、call 返回、jcc 落点全是根。）
 //      ★ **256 条分片**不算洞：它是解释器的块缓存把一条长直线切成两段，静态展开**已经**覆盖了
 //      那段直线（判据 = 该 EA 是静态展开解出来的某条指令的 EA）⇒ 不补根（补了反而会让
 //      `lift-gen` 的分区在同一块上冲突）。
 //   ⑤ 重复 ①–④ 到不动点（补进来的根会覆盖更多 census 块）。
+//   ⑥ `--prune <旧 closure>`（原 census 不在仓库时的可复现输入）：把旧 closure 的**全部根**当
+//      覆盖目标；hard 根（pe-entry / call-target）与 `--keep-manual` 的手工 overlay 原样保留，
+//      再用与 ④ 相同的单种子贪心补 `indirect-entry`，直到每个旧根都被静态展开覆盖。
+//      ⇒ 旧根覆盖过的 census 块仍是新根闭包的子集（覆盖不退化）。
+//      ⛔ 不把旧 `indirect-entry` 根全部加回去（那样等于没裁剪）。
 // ⛔ 不写派生值（字节范围 / 指令数 / 函数名 / 调用点 EA 都能从 PE 重算）。
 // ⛔ 不"为了计数好看"裁掉任何 census 块：落在**别的 guest 模块**（如 AGERC.DLL）的块
 //    **不是**被裁掉，而是**本 PE 里根本不存在这些字节** ⇒ 明确计数并报告，不静默。
@@ -70,6 +79,8 @@ namespace {
 struct Options {
     std::string exe;
     std::vector<std::string> census_files;  // ★ 可多份（D9：并集）；顺序不影响输出
+    std::string prune_file;                 // `--prune <old closure>`：旧根集当覆盖目标（无 census 时的可复现路径）
+    std::string guard_file;                 // `--guard <closure>`：只读守卫（不写文件）
     std::string out;
     // ★ C3/M1：现有 `--out` 里**生成器不产**的 `# why:` 行（P0 的 `ida-fn-start` 手工 overlay）
     //   默认拒绝覆盖（静默丢失 = P0 成果无声回退）；`--keep-manual` ⇒ 原样带过去、且仍是根。
@@ -79,16 +90,24 @@ struct Options {
 
 void usage() {
     std::printf(
-        "emulator-lift-closure —— Shape A / T1b：census + PE → `closure.txt`（分量根；入库件）\n"
+        "emulator-lift-closure —— Shape A / T1b：census/旧根集 + PE → `closure.txt`（分量根；入库件）\n"
         "  --exe <PE>        字节真源\n"
         "  --census <file>   census：一行一个 hex 块 EA（`#` 起注释；严格 0x + 8 位）\n"
         "                    ★ 可重复给多次：多份 census 取并集（D9：含 LOGO ∪ skip-logo）\n"
-        "  --out <file>      closure.txt 落点（aot/closure.txt 是入库件）\n"
-        "  --keep-manual     保留现有 `--out` 里生成器不产的 `# why:` 行（手工 overlay，如 `ida-fn-start`），\n"
+        "  --prune <file>    以现有 closure.txt 的**根集**为覆盖目标（原 census 不可得时的唯一可复现路径）：\n"
+        "                    保留它的 hard 根（pe-entry / call-target）与 `--keep-manual` 的手工 overlay，\n"
+        "                    再按『一次只提升一个最小的 uncovered 目标、重新展开到不动点』补 `indirect-entry`\n"
+        "                    种子，直到每个旧根都被静态展开覆盖。与 `--census` 二选一（⛔ 不能同时给）\n"
+        "  --guard <file>    只读守卫（不写文件、不需要 `--out`）：若某个 `indirect-entry` 根被**其它根**的\n"
+        "                    静态展开覆盖 ⇒ 失败（exit 1）。判据 = 被覆盖的 indirect-entry 根应为 0\n"
+        "  --out <file>      closure.txt 落点（aot/closure.txt 是入库件；`--guard` 档不需要）\n"
+        "  --keep-manual     保留手工 overlay（生成器不产的 `# why:` 行，如 `ida-fn-start`），\n"
         "                    原 tag 逐行带过去；不给时这类行会让本工具拒绝写入（exit 2，⛔ 不静默丢）\n"
-        "  --verbose         逐类读数\n"
+        "                    · census 档：读现有 `--out` 里的手工行；\n"
+        "                    · `--prune` 档：读 `--prune` 输入里的手工行（旧 closure 原样带过）\n"
+        "  --verbose         逐类读数（含新提升的种子清单）\n"
         "  --help\n"
-        "退出码：0 成功 · 2 参数/输入错 · 4 解码失败 · 1 内部不一致\n");
+        "退出码：0 成功 · 2 参数/输入错 · 4 解码失败 · 1 内部不一致 / `--guard` 红\n");
 }
 
 enum class RootWhy { PeEntry = 0, CallTarget = 1, IndirectEntry = 2 };
@@ -237,6 +256,104 @@ bool readCensus(const std::string& path, std::set<std::uint32_t>* eas, std::stri
     return true;
 }
 
+// closure.txt：一行一个根 EA + `# why: <tag>`（`--prune` / `--guard` 共用的严格读取）。
+bool readClosureTagged(const std::string& path, std::map<std::uint32_t, std::string>* eas,
+                       std::string* err) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        *err = "打不开 `" + path + "`";
+        return false;
+    }
+    std::string line;
+    int lineno = 0;
+    while (std::getline(in, line)) {
+        ++lineno;
+        const std::string token = lift::aot::stripCommentAndTrim(line);
+        if (token.empty()) continue;
+        std::uint32_t ea = 0;
+        if (!lift::aot::strictParseEa(token, &ea)) {
+            *err = "第 " + std::to_string(lineno) + " 行不是 `0x` + 8 位十六进制：`" + token + "`";
+            return false;
+        }
+        const std::string tag = whyTagOfLine(line);
+        if (tag.empty()) {
+            *err = "第 " + std::to_string(lineno) + " 行缺 `# why:` tag：`" + line + "`";
+            return false;
+        }
+        if (!eas->emplace(ea, tag).second) {
+            *err = "第 " + std::to_string(lineno) + " 行 EA 重复：`" + token + "`";
+            return false;
+        }
+    }
+    return true;
+}
+
+// `--guard`：读 closure.txt + PE，对每个 `indirect-entry` 根检查它是否被**其它根**的静态展开覆盖。
+// 判据 = 0。用法：任何不在 0 的覆盖都意味着该根不是最小种子（旧规则"整批提升"的产物）。
+int runGuard(const lift::Decoder& decoder, const lift::GuestMemory& mem, const std::string& path) {
+    std::map<std::uint32_t, std::string> closure;
+    std::string err;
+    if (!readClosureTagged(path, &closure, &err)) {
+        std::fprintf(stderr, "emulator-lift-closure: --guard 读不了：%s\n", err.c_str());
+        return 2;
+    }
+    std::set<std::uint32_t> all;
+    std::set<std::uint32_t> non_indirect;
+    std::set<std::uint32_t> indirect;
+    for (const auto& kv : closure) {
+        all.insert(kv.first);
+        if (kv.second == "indirect-entry") {
+            indirect.insert(kv.first);
+        } else {
+            non_indirect.insert(kv.first);
+        }
+    }
+    // ① 先从非 indirect 根展开一次：整批提升时代的旧根大面积在这一步就红（快）。
+    Expand base(decoder, mem);
+    std::uint32_t err_ea = 0;
+    if (!base.run(non_indirect, &err, &err_ea)) {
+        std::fprintf(stderr, "emulator-lift-closure: --guard 静态展开解码失败 @ %08X：%s\n", err_ea,
+                     err.c_str());
+        return 4;
+    }
+    std::set<std::uint32_t> covered;
+    for (const std::uint32_t ea : indirect) {
+        if (base.insns().find(ea) != base.insns().end()) covered.insert(ea);
+    }
+    // ② 剩下的：逐个别除自己后展开（= 被其它根覆盖？）。最小种子应全部不可达。
+    for (const std::uint32_t ea : indirect) {
+        if (covered.count(ea) != 0) continue;
+        std::set<std::uint32_t> without = all;
+        without.erase(ea);
+        Expand ex(decoder, mem);
+        if (!ex.run(without, &err, &err_ea)) {
+            std::fprintf(stderr, "emulator-lift-closure: --guard 静态展开解码失败 @ %08X：%s\n", err_ea,
+                         err.c_str());
+            return 4;
+        }
+        if (ex.insns().find(ea) != ex.insns().end()) covered.insert(ea);
+    }
+    if (!covered.empty()) {
+        std::fprintf(stderr,
+                     "emulator-lift-closure: --guard FAIL —— %zu 个 `indirect-entry` 根被其它根的静态展开"
+                     "覆盖（例：",
+                     covered.size());
+        std::size_t shown = 0;
+        for (const std::uint32_t ea : covered) {
+            if (shown++ == 16) {
+                std::fprintf(stderr, " …");
+                break;
+            }
+            std::fprintf(stderr, " %08X", ea);
+        }
+        std::fprintf(stderr, "）\n");
+        return 1;
+    }
+    std::printf("closure-guard: roots=%zu hard=%zu indirect=%zu covered-indirect-roots=0 => PASS\n",
+                all.size(), non_indirect.size(), indirect.size());
+    return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -261,6 +378,10 @@ int main(int argc, char** argv) {
             std::string file;
             if (!needValue("--census", &file)) return 2;
             opt.census_files.push_back(file);
+        } else if (a == "--prune") {
+            if (!needValue("--prune", &opt.prune_file)) return 2;
+        } else if (a == "--guard") {
+            if (!needValue("--guard", &opt.guard_file)) return 2;
         } else if (a == "--out") {
             if (!needValue("--out", &opt.out)) return 2;
         } else if (a == "--keep-manual") {
@@ -276,10 +397,34 @@ int main(int argc, char** argv) {
             return 2;
         }
     }
-    if (opt.exe.empty() || opt.census_files.empty() || opt.out.empty()) {
-        std::fprintf(stderr, "emulator-lift-closure: --exe / --census / --out 都是必需的\n");
-        usage();
-        return 2;
+    const bool guard_mode = !opt.guard_file.empty();
+    const bool prune_mode = !opt.prune_file.empty();
+    if (guard_mode) {
+        // 只读守卫：不要 --out，也不要 census/prune 输入（避免把"写路径"和"判据路径"混在一个调用里）。
+        if (!opt.census_files.empty() || prune_mode || !opt.out.empty()) {
+            std::fprintf(stderr,
+                         "emulator-lift-closure: --guard 是只读模式：⛔ 不能和 --census / --prune / --out 同用\n");
+            usage();
+            return 2;
+        }
+        if (opt.exe.empty()) {
+            std::fprintf(stderr, "emulator-lift-closure: --guard 需要 --exe <PE>\n");
+            usage();
+            return 2;
+        }
+    } else {
+        if (opt.exe.empty() || opt.out.empty()) {
+            std::fprintf(stderr, "emulator-lift-closure: --exe / --out 都是必需的\n");
+            usage();
+            return 2;
+        }
+        if (opt.census_files.empty() == opt.prune_file.empty()) {
+            std::fprintf(stderr,
+                         "emulator-lift-closure: --census 与 --prune 必须**二选一**（现在%s）\n",
+                         opt.census_files.empty() ? "两个都没给" : "两个都给了");
+            usage();
+            return 2;
+        }
     }
 
     // ---- ③′ 手工 overlay（C3/M1）----
@@ -289,7 +434,32 @@ int main(int argc, char** argv) {
     //   ⇒ 现有 `--out` 里出现非派生 tag 时：要么 `--keep-manual`（原 tag 逐行带过、且仍是根），
     //     要么**拒绝写入**（exit 2）。根治办法是给本工具加 `--ida <lst>`（见 p0-review M1）。
     std::map<std::uint32_t, std::string> manual;  // EA -> 原 tag（只收生成器不产的那类）
-    {
+    std::map<std::uint32_t, std::string> prune_roots;  // `--prune` 的全部旧根（EA -> 原 tag；覆盖目标）
+    if (prune_mode) {
+        std::string err;
+        if (!readClosureTagged(opt.prune_file, &prune_roots, &err)) {
+            std::fprintf(stderr, "emulator-lift-closure: --prune 读不了：%s\n", err.c_str());
+            return 2;
+        }
+        if (prune_roots.empty()) {
+            std::fprintf(stderr, "emulator-lift-closure: --prune 里一个根都没有：%s\n",
+                         opt.prune_file.c_str());
+            return 2;
+        }
+        for (const auto& kv : prune_roots) {
+            if (!isDerivedWhyTag(kv.second)) manual[kv.first] = kv.second;
+        }
+        if (!manual.empty() && !opt.keep_manual) {
+            std::fprintf(stderr,
+                         "emulator-lift-closure: `%s`（--prune 输入）里有 %zu 行**手工 overlay**"
+                         "（`# why:` 是生成器不产的 tag，如 `%s`）\n"
+                         "  => 直接重生成会静默丢掉这些根（P0 的函数边界恢复依赖它们）；拒绝写入（exit 2）\n"
+                         "  => 要保留：加 `--keep-manual`（原 tag 逐行带过、且仍是根）\n",
+                         opt.prune_file.c_str(), manual.size(), manual.begin()->second.c_str());
+            return 2;
+        }
+    }
+    if (!guard_mode && !prune_mode) {
         std::error_code ec;
         const std::filesystem::path out_path(opt.out);
         if (std::filesystem::exists(out_path, ec)) {
@@ -382,6 +552,9 @@ int main(int argc, char** argv) {
         return 2;
     }
 
+    // ---- `--guard`：只读守卫（不写文件）----
+    if (guard_mode) return runGuard(decoder, mem, opt.guard_file);
+
     // ---- ② 把 census 分成"本 PE 的 .text 内"与"别的 guest 模块"----
     std::set<std::uint32_t> in_text;
     std::size_t outside = 0;
@@ -440,15 +613,32 @@ int main(int argc, char** argv) {
     }
 
     std::set<std::uint32_t> roots;
+    if (prune_mode) {
+        // `--prune`：旧 closure 的 hard 根（pe-entry / call-target）原样保留；手工 overlay 已在
+        // `manual` 里（`--keep-manual` 带过）；旧 `indirect-entry` 根只是**覆盖目标**，不是根。
+        for (const auto& kv : prune_roots) {
+            if (kv.second == "pe-entry") {
+                why.emplace(kv.first, RootWhy::PeEntry);
+            } else if (kv.second == "call-target") {
+                why.emplace(kv.first, RootWhy::CallTarget);
+            }
+        }
+    }
     for (const auto& kv : why) roots.insert(kv.first);
     // ★ C3/M1：手工 overlay 行**仍然是根**（它们参与覆盖；丢了会让被覆盖的指令变成 IndirectEntry
     //   提升 ⇒ 整个输出被改写，不只是少 99 行）。
     for (const auto& kv : manual) roots.insert(kv.first);
 
-    // ---- ④ 不动点：静态展开 ⇒ 没被覆盖的 census 块补成根 ⇒ 重展开 ----
+    // ---- ④ 不动点：静态展开 ⇒ 每次只提升**一个**最小的 uncovered 种子 ⇒ 重展开 ----
+    // ★ 不是"整批提升"：Expand 已经跟随 call 返回地址与 jcc 两臂，所以函数入口一旦成为种子，
+    //   同函数的 call 返回 / jcc 落点随后被自然覆盖，不会再被提升成分量根。
     std::size_t promotions = 0;
     std::size_t covered_blocks = 0;
     std::size_t covered_insns = 0;
+    std::size_t uncovered_targets = 0;
+    std::size_t redundant_seeds = 0;
+    std::vector<std::uint32_t> promoted_seeds;
+    std::vector<std::uint32_t> dropped_seeds;
     for (;;) {
         Expand expand(decoder, mem);
         std::string err;
@@ -460,19 +650,116 @@ int main(int argc, char** argv) {
         covered_blocks = expand.leaders().size();
         covered_insns = expand.insns().size();
 
-        std::vector<std::uint32_t> uncovered;
-        for (const std::uint32_t ea : in_text) {
-            if (expand.insns().find(ea) == expand.insns().end()) uncovered.push_back(ea);
+        // 选**最小的** uncovered 目标（⛔ 一次只提升一个；确定性）。
+        std::uint32_t seed = 0;
+        bool found = false;
+        if (prune_mode) {
+            for (const auto& kv : prune_roots) {
+                if (expand.insns().find(kv.first) == expand.insns().end()) {
+                    seed = kv.first;
+                    found = true;
+                    break;
+                }
+            }
+        } else {
+            // `in_text` 是 std::set（升序）；第一个 uncovered 就是最小 EA。
+            for (const std::uint32_t ea : in_text) {
+                if (expand.insns().find(ea) == expand.insns().end()) {
+                    seed = ea;
+                    found = true;
+                    break;
+                }
+            }
         }
-        if (uncovered.empty()) break;
-        for (const std::uint32_t ea : uncovered) {
-            why[ea] = RootWhy::IndirectEntry;
-            roots.insert(ea);
-            ++promotions;
+        if (!found) {
+            // 收敛：再数一遍（prune 档要报 `uncovered-old-roots=0`；应为 0，否则是内部不一致）。
+            if (prune_mode) {
+                for (const auto& kv : prune_roots) {
+                    if (expand.insns().find(kv.first) == expand.insns().end()) ++uncovered_targets;
+                }
+                if (uncovered_targets != 0) {
+                    std::fprintf(stderr,
+                                 "emulator-lift-closure: --prune 收敛后仍有 %zu 个旧根未被覆盖 ⇒ 内部不一致\n",
+                                 uncovered_targets);
+                    return 1;
+                }
+            }
+            break;
         }
-        if (promotions > census.size()) {
-            std::fprintf(stderr, "emulator-lift-closure: 根数超过 census 块数 ⇒ 推导不收敛\n");
+        why[seed] = RootWhy::IndirectEntry;
+        roots.insert(seed);
+        promoted_seeds.push_back(seed);
+        ++promotions;
+        if (promotions > (prune_mode ? prune_roots.size() : census.size())) {
+            std::fprintf(stderr, "emulator-lift-closure: 提升次数超过覆盖目标数 ⇒ 推导不收敛\n");
             return 1;
+        }
+    }
+
+    // ---- ④′ 最小性：后补的种子可能覆盖先补的种子 ⇒ 逐个试删（仍覆盖全部目标才删）----
+    // ★ 判据：被其它根静态覆盖的 `indirect-entry` 根应为 0（`--guard`）。贪心按最小 EA 顺序提升，
+    //   晚补的种子可以回连到早补的种子 ⇒ 不做这一步 `--guard` 会红在那一个冗余种子上。
+    //   确定性：按提升顺序（= EA 升序）试删；覆盖率只随根集缩小而单调不增 ⇒ 一次扫描即不可约。
+    for (const std::uint32_t seed : promoted_seeds) {
+        std::set<std::uint32_t> without = roots;
+        without.erase(seed);
+        Expand probe(decoder, mem);
+        std::string err;
+        std::uint32_t err_ea = 0;
+        if (!probe.run(without, &err, &err_ea)) {
+            std::fprintf(stderr, "emulator-lift-closure: 静态展开解码失败 @ %08X：%s\n", err_ea, err.c_str());
+            return 4;
+        }
+        bool all_covered = true;
+        if (prune_mode) {
+            for (const auto& kv : prune_roots) {
+                if (probe.insns().find(kv.first) == probe.insns().end()) {
+                    all_covered = false;
+                    break;
+                }
+            }
+        } else {
+            for (const std::uint32_t ea : in_text) {
+                if (probe.insns().find(ea) == probe.insns().end()) {
+                    all_covered = false;
+                    break;
+                }
+            }
+        }
+        if (!all_covered) continue;
+        roots.erase(seed);
+        why.erase(seed);
+        dropped_seeds.push_back(seed);
+        ++redundant_seeds;
+    }
+    {
+        std::vector<std::uint32_t> kept;
+        for (const std::uint32_t seed : promoted_seeds) {
+            if (why.find(seed) != why.end() && why[seed] == RootWhy::IndirectEntry) kept.push_back(seed);
+        }
+        promoted_seeds = std::move(kept);
+    }
+    // 最终读数用**删冗余后**的根集重新展开一次（确定性；覆盖块 / 指令数取最终值）。
+    {
+        Expand final_expand(decoder, mem);
+        std::string err;
+        std::uint32_t err_ea = 0;
+        if (!final_expand.run(roots, &err, &err_ea)) {
+            std::fprintf(stderr, "emulator-lift-closure: 静态展开解码失败 @ %08X：%s\n", err_ea, err.c_str());
+            return 4;
+        }
+        covered_blocks = final_expand.leaders().size();
+        covered_insns = final_expand.insns().size();
+        if (prune_mode) {
+            for (const auto& kv : prune_roots) {
+                if (final_expand.insns().find(kv.first) == final_expand.insns().end()) ++uncovered_targets;
+            }
+            if (uncovered_targets != 0) {
+                std::fprintf(stderr,
+                             "emulator-lift-closure: --prune 删冗余后仍有 %zu 个旧根未被覆盖 ⇒ 内部不一致\n",
+                             uncovered_targets);
+                return 1;
+            }
         }
     }
 
@@ -482,19 +769,24 @@ int main(int argc, char** argv) {
     text += "#\n";
     text += "# ★ 本文件是**入库件**（可 review、可 diff、可复现），不是构建产物；派生部分的生成器 =\n";
     text += "#   `apps/emulator-lift/src/gen/closure_build.cpp`（target `emulator-lift-closure`）：\n";
-    text += "#   census（实际执行过的块 EA）+ PE 字节 ⇒ 本文件。\n";
+    text += "#   census（实际执行过的块 EA）或 `--prune` 的旧根集（覆盖目标）+ PE 字节 ⇒ 本文件。\n";
     text += "# ★ 一行一个根 EA；`# why:` = 它为什么是根：\n";
     text += "#   · pe-entry / call-target / indirect-entry —— 生成器**派生**的三类；\n";
-    text += "#   · ida-fn-start —— **手工 overlay**（P0，2026-12-13，99 行 = 35 `proc near` + 64\n";
-    text += "#     `COLLAPSED FUNCTION`）：IDA 认下的函数起点里、census 派生闭包没覆盖到的那些。\n";
-    text += "#     ⛔ `closure_build` **不生成**这一类。\n";
-    text += "# ★ ⚠ 重生成（下次 census）必须**保留** `ida-fn-start` 行：加 `--keep-manual` 让生成器把现有\n";
-    text += "#   手工行原 tag 带过去；不加时它会**拒绝写入**（exit 2）而不是静默丢掉。根治 = 给\n";
-    text += "#   `closure_build` 加 `--ida <lst>`（按『缺哪些 IDA 起点』的差集落这一类），见 p0-review M1。\n";
-    text += "# ★ 为什么这 99 行必须在：P0 的函数边界恢复（跳表 case 并回 owner / S7 形状）依赖它们是\n";
-    text += "#   **分量根**；丢了它们 ⇒ 那 99 个函数被并进邻居、边界恢复静默回退，而 `--check` 仍绿。\n";
-    text += "# ★ 校验：`emulator-lift-gen --check aot/closure.txt`（格式 / 升序 / 可解码 / 在 .text / entry 必在）。\n";
-    text += "# ★ 闭包靠『跑起来报缺 EA ⇒ 补一行 / 重跑 census』迭代增长（父级 D5）。\n";
+    text += "#   · ida-fn-start —— **手工 overlay**（P0 函数边界恢复的根）：\n";
+    text += "#     由旧 closure 经 `--keep-manual` 原样带过。⛔ `closure_build` **不生成**这一类。\n";
+    text += "# ★ 提升规则（`Expand` 跟随 `call` 的返回地址与 `jcc` 的两臂）：\n";
+    text += "#   静态展开到不了的块 / `--prune` 目标 ⇒ **一次只提升一个最小 EA 的种子**（indirect-entry）\n";
+    text += "#   并重新展开到不动点。⇒ 函数入口成为种子后，同函数的 call 返回 / jcc 落点被自然覆盖，\n";
+    text += "#   不再被批量提升成分量根（旧规则会把一个函数切成入口 + 返回 + 落点多个根）。\n";
+    text += "# ★ ⚠ 重生成必须**保留** `ida-fn-start` 行：加 `--keep-manual`（原 tag 逐行带过、且仍是根）；\n";
+    text += "#   不加时本工具**拒绝写入**（exit 2）而不是静默丢掉。\n";
+    text += "# ★ 为什么手工行必须在：P0 的函数边界恢复（跳表 case 并回 owner / S7 形状）依赖它们是\n";
+    text += "#   **分量根**；丢了它们 ⇒ 那些函数被并进邻居、边界恢复静默回退，而 `--check` 仍绿。\n";
+    text += "# ★ 校验：`emulator-lift-gen --check aot/closure.txt`（格式 / 升序 / 可解码 / 在 .text / entry 必在）；\n";
+    text += "#   守卫：`emulator-lift-closure --guard aot/closure.txt --exe <PE>`（被其它根静态覆盖的\n";
+    text += "#   `indirect-entry` 根必须为 0）。\n";
+    text += "# ★ 原 census 不在仓库 ⇒ 重生成走 `--prune aot/closure.txt`：旧根集当覆盖目标、只保留 hard 根\n";
+    text += "#   （pe-entry / call-target）+ 手工 overlay、贪心补最小种子，直到每个旧根都被静态展开覆盖。\n";
     text += "#   ⛔ 不写派生值（字节范围 / 指令数 / 函数名 / 调用点 EA 都能从 PE 重算）。\n";
     // ★ C3/M1：派生行 + 手工 overlay 行按 EA 升序合并（overlay 行的原 tag 逐字保留）。
     std::map<std::uint32_t, std::string> out_why;
@@ -529,25 +821,49 @@ int main(int argc, char** argv) {
     for (const auto& kv : why) {
         if (kv.second == RootWhy::IndirectEntry) ++indirect;
     }
-    std::printf(
-        "closure: census=%zu in-text=%zu outside=%zu call-target=%zu call-outside=%zu indirect=%zu "
-        "roots=%zu manual=%zu covered-blocks=%zu covered-insns=%zu promotions=%zu\n",
-        census.size(), in_text.size(), outside, call_targets, call_outside, indirect, roots.size(),
-        manual.size(), covered_blocks, covered_insns, promotions);
+    if (prune_mode) {
+        std::size_t hard = manual.size();
+        for (const auto& kv : why) {
+            if (kv.second != RootWhy::IndirectEntry) ++hard;
+        }
+        std::printf(
+            "closure: prune-old-roots=%zu hard=%zu manual=%zu seeds=%zu roots=%zu "
+            "uncovered-old-roots=%zu redundant-seeds-dropped=%zu covered-blocks=%zu covered-insns=%zu\n",
+            prune_roots.size(), hard, manual.size(), indirect, roots.size(), uncovered_targets,
+            redundant_seeds, covered_blocks, covered_insns);
+    } else {
+        std::printf(
+            "closure: census=%zu in-text=%zu outside=%zu call-target=%zu call-outside=%zu indirect=%zu "
+            "roots=%zu manual=%zu redundant-seeds-dropped=%zu covered-blocks=%zu covered-insns=%zu "
+            "promotions=%zu\n",
+            census.size(), in_text.size(), outside, call_targets, call_outside, indirect, roots.size(),
+            manual.size(), redundant_seeds, covered_blocks, covered_insns, promotions);
+    }
     if (opt.verbose) {
-        std::printf("  census-inputs=%zu（并集 %zu 个块 EA；★ 并集 ⇒ 输出与给定顺序无关）\n",
-                    census_added.size(), census.size());
-        for (std::size_t i = 0; i < census_added.size(); ++i) {
-            std::printf("    [%zu] %s：%zu 个 EA（其中新增 %zu）\n", i, census_added[i].first.c_str(),
-                        census_notes[i].second, census_added[i].second);
+        if (prune_mode) {
+            std::printf("  prune-input=%s old-roots=%zu（全部是覆盖目标；hard 根 + 手工 overlay 保留）\n",
+                        opt.prune_file.c_str(), prune_roots.size());
+        } else {
+            std::printf("  census-inputs=%zu（并集 %zu 个块 EA；★ 并集 ⇒ 输出与给定顺序无关）\n",
+                        census_added.size(), census.size());
+            for (std::size_t i = 0; i < census_added.size(); ++i) {
+                std::printf("    [%zu] %s：%zu 个 EA（其中新增 %zu）\n", i, census_added[i].first.c_str(),
+                            census_notes[i].second, census_added[i].second);
+            }
         }
         if (manual.empty()) {
-            std::printf("  manual-overlay=0（现有 `--out` 里没有生成器不产的 `# why:` 行）\n");
+            std::printf("  manual-overlay=0（输入里没有生成器不产的 `# why:` 行）\n");
         } else {
             std::printf("  manual-overlay=%zu（`--keep-manual` 原 tag 带过；仍是根）\n", manual.size());
             for (const auto& kv : manual) {
                 std::printf("    [manual] %08X  # why: %s\n", kv.first, kv.second.c_str());
             }
+        }
+        for (const std::uint32_t ea : promoted_seeds) {
+            std::printf("    [seed] %08X  # why: indirect-entry\n", ea);
+        }
+        for (const std::uint32_t ea : dropped_seeds) {
+            std::printf("    [seed-dropped-redundant] %08X（被其它根静态覆盖 ⇒ 不写）\n", ea);
         }
     }
     if (opt.verbose) {
