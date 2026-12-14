@@ -122,10 +122,12 @@ test('S1：HandoffKind 7 类，生成期按类站点计数在唯一 funnel 里�
   const iRet = body.indexOf('ret %g_');
   assert.notEqual(iStore, -1, 'funnel 必须发 @lift_proto_handoff(host, kind)');
   assert.ok(iStore < iRet, '计数 call 必须在 ret 之前');
-  // 全文件只有这一处发射 `@lift_proto_handoff`（唯一 funnel；多发一次就重复计数）。
-  const sites = (code.match(/@lift_proto_handoff/g) || []).length;
-  // 1 次 declare + 1 次 call 的字符串片段（两处都在 emit，declare 在 support chunk）。
-  assert.equal(sites, 2, 'emit 里 @lift_proto_handoff 只能有 1 条 declare + 1 条 call');
+  // 全文件只有这一处**调用** `@lift_proto_handoff`（唯一 funnel；多发一次就重复计数）。
+  // 允许 support / 每份 header 各有一条 declare 文本（split 跨份声明），但 call 只能有一条。
+  const calls = (code.match(/call void @lift_proto_handoff/g) || []).length;
+  assert.equal(calls, 1, 'emit 里 @lift_proto_handoff 只能有 1 条 call');
+  const declares = (code.match(/declare void @lift_proto_handoff/g) || []).length;
+  assert.equal(declares, 2, 'declare 必须恰有 support / 每份 header 两处文本');
 });
 
 test('S1：每个 HANDOFF 调用点按来源传 kind（hook / dyn / resume-*），不许全落 Other', () => {
@@ -239,12 +241,53 @@ test('S2：环闸口——SCC 集合内站点仍 HANDOFF(CycleKeep)；SCC 图 + 
   }
 });
 
-test('S2：split 断言——每个 @g_<EA>_s 引用必须在同一 part 定义', () => {
+test('S2：split 跨份 declare 路线——@g_<EA>_s / @lift_old_ / thunk / lift_enter / shim 都按“未定义则 declare”', () => {
   const split = braceBody(code, 'bool emitModuleSplit(');
-  assert.match(split, /part_roots_hex/);
-  assert.match(split, /body\.find\("@g_"\)/);
-  assert.match(split, /@g_%s_s referenced in part %zu but not /);
-  assert.match(split, /defined there; proto-dabi selected roots must stay in one part/);
+  // 旧“@g_<EA>_s 必须在同一份定义”的断言/文案已删除（跨份 declare 路线下它不再是错误）。
+  assert.doesNotMatch(split, /part_roots_hex/);
+  assert.doesNotMatch(split, /@g_%s_s referenced in part %zu but not /);
+  assert.doesNotMatch(split, /proto-dabi selected roots must stay in one part/);
+  // 新形状：addDecl 先扣本份定义、再按名字去重（每份未定义的符号补 declare，不重复 declare）。
+  assert.match(split, /auto addDecl = \[&\]\(const std::string& name, const std::string& line\)/);
+  assert.match(split, /if \(defined\.count\(name\) != 0\) return;/);
+  assert.match(split, /if \(!declared\.insert\(name\)\.second\) return;/);
+  // ① @lift_cc_ 保留原扫描（含地址引用子串）。
+  assert.match(split, /body\.find\("@lift_cc_"\)/);
+  // ② @lift_old_<EA> 扫描（原扫描完全没有）。
+  assert.match(split, /scan_body\.find\(pfx\)/);
+  assert.match(split, /const std::string pfx = "@lift_old_"/);
+  assert.match(split, /"declare i32 @" \+ name \+ "\(ptr, ptr, i32\)\\n"/);
+  // ③ @g_<EA>_s 跨份 declare 带目标 %g_*_in/_out；@g_<EA> thunk（取地址）declare。
+  assert.match(split, /const bool is_s = end \+ 1 < scan_body\.size\(\) && scan_body\[end\] == '_' &&/);
+  assert.match(split, /"declare %g_" \+ hx \+ "_out @" \+ name \+/);
+  assert.match(split, /"\(ptr, ptr, i32, %g_" \+ hx \+ "_in\)\\n"/);
+  assert.match(split, /"declare %GuestRet @" \+ name \+ "\(ptr, ptr, i32\)\\n"/);
+  // support 份对不在本份定义的全部实际 selected root 发 thunk declare（显式 eff_selected 集合）。
+  assert.match(split, /for \(const std::uint32_t ea : eff_selected\)/);
+  // ⑤ @shim_p0_<slot> / ⑥ @lift_enter declare（split>1 壳外部化一次定义）。
+  assert.match(split, /const std::string pfx = "@shim_p0_"/);
+  assert.match(split, /"declare %ShimOut @" \+ name \+ "\(ptr, ptr, i32\)\\n"/);
+  assert.match(split, /"declare %GuestRet @lift_enter\(ptr, ptr, i32, i32\)\\n"/);
+  // support 拆 header/definitions（一次、part0、body 之前）+ 非 support 份最小 header；旧钉桶改 eff + LPT。
+  assert.match(split, /const bool split_support = split > 1 && !eff_selected\.empty\(\);/);
+  assert.match(split, /support\.runSupportOnly\(\)/);
+  assert.match(split, /support_text\.find\("define "\)/);
+  assert.match(split, /const bool support_part = \(b == 0\);/);
+  assert.match(split, /if \(split_support\) \{/);
+  assert.match(split, /eff_selected/);
+  // 本份定义集合必须覆盖 selected root 的全部生成符号（含 g_/g_*_s/lift_old_）与 support 定义名。
+  assert.match(split, /defined\.insert\("g_" \+ hx\);/);
+  assert.match(split, /defined\.insert\("g_" \+ hx \+ "_s"\);/);
+  assert.match(split, /if \(closure_mode\) defined\.insert\("lift_old_" \+ hx\);/);
+  assert.match(split, /defined\.insert\("lookup_entry"\);/);
+  assert.match(split, /defined\.insert\("lift_call_guest_sync_present"\);/);
+  // `%g_*` 类型只在 closure 模式下由非 support 份 header 发。
+  assert.match(split, /if \(closure_mode\) \{/);
+  assert.match(split, /if \(loads\[b\] < loads\[best\]\) best = b;/);
+  assert.match(split, /return chunks\[a\]\.size\(\) > chunks\[b\]\.size\(\);/);
+  // OFF / split=1 / 实际 selected=0 仍走原分桶与原文拼装分支（保留原 @lift_cc_ 扫描）。
+  assert.match(split, /std::set<std::string> referenced;/);
+  assert.match(split, /if \(!extra\.empty\(\)\)/);
 });
 
 test('S3：非 root / U entry 尾转复用 @lift_call_guest，且必须写 canonical.eip = %nx', () => {

@@ -3862,7 +3862,7 @@ int verifyAotSplit(const std::string& arg, std::size_t split) {
                     std::to_string(split) + " (typical cause: LIFT_AOT_SPLIT changed without regenerating the manifest)");
     }
 
-    constexpr std::uint64_t kMaxPartBytes = 20971520;  // 20 MB（design.md §3.1）
+    constexpr std::uint64_t kMaxPartBytes = 20971520;  // 20 MiB（20,971,520 B；design.md §3.1 的固定上界）
     std::uint64_t sum_functions = 0;
     std::uint64_t max_part_bytes = 0;
     std::set<std::string> seen;
@@ -3878,6 +3878,31 @@ int verifyAotSplit(const std::string& arg, std::size_t split) {
         std::uint64_t want_fns = 0;
         if (!parseU64(f[4], &want_bytes) || !parseU64(f[5], &want_fns)) {
             return fail("manifest part " + idx + ": bytes/functions are not decimal integers: `" + line + "`");
+        }
+        // ★ split>1 全闭包（REQ-01M9SCS8AKZ550C33N1R0FNG90）：空份（functions==0）的首/末根
+        //   写 `-`；非空份必须是 `0x<hex>` 且不能是 `-`（⛔ 不写 0x00000000、不补哑 root、不少发份）。
+        //   其余字段（bytes/functions/sha/上界/Σ/派发表/可派发判据）口径不变。
+        {
+            auto isHexRoot = [](const std::string& s) -> bool {
+                if (s.size() < 3 || s[0] != '0' || (s[1] != 'x' && s[1] != 'X')) return false;
+                for (std::size_t k = 2; k < s.size(); ++k) {
+                    if (std::isxdigit(static_cast<unsigned char>(s[k])) == 0) return false;
+                }
+                return true;
+            };
+            if (want_fns == 0) {
+                if (f[6] != "-" || f[7] != "-") {
+                    return fail("manifest part " + idx +
+                                ": functions=0 requires first-root and last-root to be `-` (got `" +
+                                f[6] + "` `" + f[7] + "`)");
+                }
+            } else {
+                if (f[6] == "-" || f[7] == "-" || !isHexRoot(f[6]) || !isHexRoot(f[7])) {
+                    return fail("manifest part " + idx +
+                                ": non-empty part requires `0x<hex>` first-root/last-root (got `" +
+                                f[6] + "` `" + f[7] + "`)");
+                }
+            }
         }
         if (!std::filesystem::exists(part_path)) {
             return fail("manifest part " + idx + ": file does not exist: `" + part_path.string() + "`");
@@ -5282,7 +5307,15 @@ int main(int argc, char** argv) {
              << " - do not edit by hand, not tracked in git.\n";
         file << "# One line per part: `part <index> <file> <sha256> <bytes> <functions> <first-root> "
                 "<last-root>`; last line `split=... functions=... bytes=... max-bytes=...`.\n";
-        file << "# Bucketing rule (deterministic pure function): component roots in ascending EA order, greedily filled to sum(body)/N.\n";
+        if (stats.proto_dabi_specialized != 0) {
+            // ★ split>1 全闭包（REQ-01M9SCS8AKZ550C33N1R0FNG90）：新分桶说明只在 ON 分支写；
+            //   保持 OFF 的 manifest 逐字节不变（注释行属于 manifest 字节）。
+            file << "# Bucketing rule (deterministic pure function): first selected component (with the support "
+                    "block) pinned to part 0; remaining components by size descending, root EA ascending, LPT "
+                    "(min load, min bucket index).\n";
+        } else {
+            file << "# Bucketing rule (deterministic pure function): component roots in ascending EA order, greedily filled to sum(body)/N.\n";
+        }
         std::uint64_t total_bytes = 0;
         std::uint64_t total_functions = 0;
         std::uint64_t max_bytes = 0;
@@ -5290,10 +5323,13 @@ int main(int argc, char** argv) {
             total_bytes += bytes[i];
             total_functions += part_roots[i].size();
             if (bytes[i] > max_bytes) max_bytes = bytes[i];
+            // ★ 空份（part_roots 为空）首末根写 `-`（⛔ 不写 0x00000000、不补哑 root、不少发份）。
+            const std::string first_root =
+                part_roots[i].empty() ? std::string("-") : "0x" + hexEa(part_roots[i].front());
+            const std::string last_root =
+                part_roots[i].empty() ? std::string("-") : "0x" + hexEa(part_roots[i].back());
             file << "part " << i << " " << names[i] << " " << shas[i] << " " << bytes[i] << " "
-                 << part_roots[i].size() << " "
-                 << "0x" << hexEa(part_roots[i].front()) << " " << "0x" << hexEa(part_roots[i].back())
-                 << "\n";
+                 << part_roots[i].size() << " " << first_root << " " << last_root << "\n";
         }
         file << "split=" << parts.size() << " functions=" << total_functions << " bytes=" << total_bytes
              << " max-bytes=" << max_bytes << "\n";

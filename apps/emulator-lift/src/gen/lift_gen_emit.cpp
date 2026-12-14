@@ -1821,9 +1821,9 @@ std::string hexEa(std::uint32_t ea) {
 
 // ★ AOT v13 / S1b（REQ-01M9R2K5NYTBZAGJEP1G009TA1）：`%ShimOut` 薄壳的**唯一**名字口径
 //   （定义 = `emitProtoSupport`，调用点 = `emitProtoCallShell` ⇒ 两边共用这一个函数）。
-//   `<ctx>` = 模块 part 0：`--proto-dabi` 选中的 component **全部**放进 part 0
-//   （`emitModuleSplit` 的 P2b-2 注记）⇒ 薄壳与它的调用点永远在同一份 `.ll` 里。
-//   `internal` ⇒ 不导出符号；没被调用的薄壳由 LLVM 自己丢。
+//   split=1：薄壳与调用点在同一份 `.ll` 里，保持 `define internal`（不导出符号；没被调用的薄壳
+//   由 LLVM 自己丢）。split>1：薄壳只在 support 份（part0）定义一次、改为外部 linkage；其它份按
+//   引用到的槽发 `declare %ShimOut @shim_p0_<slot>(ptr, ptr, i32)`。
 // =====================================================================================
 // ★ AOT v13 / S3a（REQ-01M9R2K74MHJKSTDXH7976KS4G）：`%ShimOut` 的**字段编号**（唯一口径）。
 //
@@ -2113,10 +2113,11 @@ public:
            const std::map<std::uint32_t, std::uint8_t>* gpr_live, GprLiveStats* gpr_stats,
            GprSsaStats* ssa_stats, const GprJoinFlow* join_flow, GprJoinStats* join_stats,
            bool old_body = false, std::string fn_name = "", bool emit_support = true,
-           bool probe_mode = false)
+           bool probe_mode = false, bool split_external_support = false)
         : comp_(comp), entries_(entries), gpr_entries_(gpr_entries), dropped_(dropped_blocks), flags_(flags),
           structure_(structure), owner_(entry_owner), stats_(stats), unsupported_(unsupported),
           ir_target_(ir_target), old_body_(old_body), emit_proto_support_(emit_support),
+          split_external_support_(split_external_support),
           fn_name_(std::move(fn_name)), gpr_live_(gpr_live), gpr_stats_(gpr_stats) {
         track_off_body_ = ir_target_.gpr_live_flush;
         a_on_ = ir_target_.gpr_ssa;
@@ -2160,6 +2161,10 @@ public:
     }
 
     std::string run();
+    // ★ split>1 全闭包（REQ-01M9SCS8AKZ550C33N1R0FNG90）：**只发 support 文本**（类型 / declare /
+    //   `@lookup_entry` / `@lift_enter` / sync / present / shim 壳），不跑 body。由 `emitModuleSplit`
+    //   放在 part0 的 prologue 之后、所有 body 之前（LLVM 要求命名类型先定义后使用）。
+    std::string runSupportOnly();
     // ★ S3：生成期硬错（不是警告）。`emitModule` 见到 true ⇒ 返回 false ⇒ `lift-gen` 退出码 1。
     bool failed() const { return failed_; }
     const std::string& failWhy() const { return fail_why_; }
@@ -2753,6 +2758,9 @@ private:
     bool old_body_ = false;      // ★ P2b-2 / U→D gate：发一份旧 ABI body（`lift_old_<EA>` = U 体）
     bool has_old_body_ = false;  // ★ 闭包里**每个** D 分量都发（判据 = dabi_ && dabi_closure_）
     bool emit_proto_support_ = true;
+    // ★ split>1 全闭包：shim 壳在 split>1 时必须**外部 linkage**（定义一次在 part0，其它份 declare）；
+    //   split=1/OFF 保持 `define internal`（单文件字节不变）。
+    bool split_external_support_ = false;
     std::string fn_name_;        // 空 = `genFunctionName(comp_.root)`；old body 用 `lift_old_<EA>`
     std::string v1_in_[9];                              // 槽 → live-in 占位 SSA 名（空 = 尚未被读）
     bool v1_in_used_[9] = {false, false, false, false, false, false, false, false, false};
@@ -10297,8 +10305,9 @@ void FnEmit::emitBlock(const GenBlock& block) {
 // =====================================================================================
 void FnEmit::emitProtoSupport() {
     if (!emit_proto_support_) return;  // 同一份 split 里只发一次（第一个选中的 root）
-    // 类型 / declare 放在**本份 chunk**（module scope，split 的其它 part 一个字节都不变）。
-    //   ⚠ LLVM 允许命名类型与 declare 出现在函数定义之间；本 chunk 在 prologue 之后、body 之前。
+    // split=1：类型 / declare 嵌在首个 selected 分量的 chunk（module scope）；本 chunk 在 prologue
+    //   之后、body 之前。split>1：support 由 `emitModuleSplit` 单独发到 part0（body 之前），其它份
+    //   只发各自的最小 header / declare（不再嵌在本 chunk 里）。
     put("%GuestRet = type { i32, i32 }\n");
     put("%LiftEntry = type { i32, ptr }\n");
     // ★ P2b-2 闭包：所有 selected root 的 live-in/out 类型必须在**任何** D→D 调用点之前定义
@@ -10377,6 +10386,19 @@ void FnEmit::emitProtoSupport() {
     //   同一个 support chunk（ON 只改 part00；OFF 一个字节都不发）。
     emitProtoCallGuestSync();
     emitProtoShimShells();
+}
+
+// ★ split>1 全闭包：只产 support 文本（见头注）。`emit_proto_support_` 由调用方置 true 的实例
+//   调用；这里不跑任何 body 发射 / 不改 stats（构造时用 old_body=true 避免计 specialized）。
+std::string FnEmit::runSupportOnly() {
+    body_.clear();
+    if (track_off_body_) off_body_.clear();
+    tmp_ = 0;
+    const bool saved = emit_proto_support_;
+    emit_proto_support_ = true;
+    emitProtoSupport();
+    emit_proto_support_ = saved;
+    return body_;
 }
 
 // =====================================================================================
@@ -10654,8 +10676,10 @@ void FnEmit::emitProtoCallGuestSync() {
 
 // =====================================================================================
 // ★ AOT v13 / S1b（REQ-01M9R2K5NYTBZAGJEP1G009TA1）：`%ShimOut` + **每个被选槽一个薄壳**
-//   （设计单 §13.3.1）。与 `emitProtoSupport` 同一份 chunk（`--proto-dabi` 选中的 component
-//   全在 part 0）⇒ 薄壳与调用点永远在同一个 `.ll` 里，`internal` 不需要跨份声明。
+//   （设计单 §13.3.1）。split=1 时与 `emitProtoSupport` 同一份 chunk ⇒ 薄壳与调用点永远在同一个
+//   `.ll` 里，保持 `internal`、不需要跨份声明。
+//   ★ split>1 全闭包（REQ-01M9SCS8AKZ550C33N1R0FNG90）：薄壳只在 support 份（part0）定义一次、
+//   改为外部 linkage；其它份按引用到的槽发 `declare %ShimOut @shim_p0_<slot>(ptr, ptr, i32)`。
 //
 //   %ShimOut = type { i32 status, i32 next, i32×9(槽), i64 st0, <2 x i64> xmm0 }
 //     · status 只用 §3.3 的闭集合（0 正常 / 1 STOP / 0x40000000 HANDOFF / 3 SEH-pending）；
@@ -10687,7 +10711,10 @@ void FnEmit::emitProtoShimShells() {
             fail("proto-dabi v13 S1: shim-shell slot 0x" + hexEa(slot) + " is not an import slot");
             return;
         }
-        put("define internal %ShimOut @" + shimShellName(slot) + "(ptr %host, ptr %mem, i32 %sp) {\n");
+        // ★ split>1：薄壳的调用点可能落在别的 part ⇒ 必须外部 linkage；split=1/OFF 保持 internal
+        //   （单文件字节不变）。定义仍只在 support 份出现一次。
+        put(std::string("define ") + (split_external_support_ ? "" : "internal ") + "%ShimOut @" +
+            shimShellName(slot) + "(ptr %host, ptr %mem, i32 %sp) {\n");
         put("entry:\n");
         const std::string o = tmp();
         // ★ S3a（复审缺口 C）：`%ShimOut` 含 `<2 x i64>`（16 B 自然对齐）⇒ 槽本身必须 **16 对齐**：
@@ -11609,7 +11636,9 @@ bool emitBodies(const std::vector<GenComponent>& components,
                 const std::set<std::uint32_t>& entry_set,
                 const std::set<std::uint32_t>& dropped_blocks, const GenStructure& structure,
                 GenEmitStats* stats, std::vector<GenUnsupported>* unsupported,
-                std::vector<std::string>* chunks, const GenIrTarget& ir_target) {
+                std::vector<std::string>* chunks, const GenIrTarget& ir_target,
+                bool externalize_support = false,
+                std::set<std::uint32_t>* eff_selected = nullptr) {
     // ★ `--resume-tail` 的开关照进 stats：`emitPrologue` 只拿得到 `GenEmitStats`，而头行
     //   `resume-tail sites=…` 必须**只在 ON 档**出现 ⇒ 用一个显式模式位，⛔ 不靠"计数非零"猜
     //   （ON 档也可能所有站点都被保守条件跳过，那时仍要打出分项读数）。
@@ -11754,6 +11783,10 @@ bool emitBodies(const std::vector<GenComponent>& components,
         stats->proto_tail_mode = true;
     }
     const GenIrTarget& proto_target = eff_proto;
+    // ★ split>1 全闭包（REQ-01M9SCS8AKZ550C33N1R0FNG90）：把 `--proto-dabi-skip-unsupported`
+    //   剔除后的**实际 specialized 幸存者集合**显式交回调用方（`emitModuleSplit` 用它做
+    //   header / @lookup_entry / LPT 分桶）。⛔ 不要再用原始请求集 `ir_target.proto_dabi_eas`。
+    if (eff_selected != nullptr) *eff_selected = proto_target.proto_dabi_eas;
     for (const GenComponent& comp : components) {
         GprLiveStats gpr_comp;
         GprSsaStats ssa_comp;
@@ -11780,7 +11813,10 @@ bool emitBodies(const std::vector<GenComponent>& components,
                 return false;
             }
         }
-        const bool emit_support_here = selected ? !proto_support_emitted : true;
+        // ★ split>1 全闭包：support 不嵌进 chunk（由 `emitModuleSplit` 单独发到 part0）；split=1 保持
+        //   旧路径（support 嵌在第一个 selected 分量的 chunk 里，逐字节不变）。
+        const bool emit_support_here =
+            externalize_support ? false : (selected ? !proto_support_emitted : true);
         FnEmit emit(comp, entry_set, gpr_entries, dropped_blocks, block_flags, structure,
                     entry_owner, stats, unsupported, proto_target, want_gpr ? &gpr_live : nullptr,
                     ir_target.gpr_live_stats ? &gpr_comp : nullptr,
@@ -12582,6 +12618,28 @@ bool emitModule(const std::vector<GenComponent>& components,
     return true;
 }
 
+// split>1 全闭包（REQ-01M9SCS8AKZ550C33N1R0FNG90）：剥掉 IR 的 `;` 行注释后再扫符号引用。
+// 生成的 IR 没有字符串字面量里的 `;`，注释内容不是引用（避免注释里提到的符号被误发 declare）。
+static std::string stripIrLineComments(const std::string& text) {
+    std::string out;
+    out.reserve(text.size());
+    bool in_comment = false;
+    for (const char c : text) {
+        if (c == '\n') {
+            in_comment = false;
+            out += c;
+            continue;
+        }
+        if (in_comment) continue;
+        if (c == ';') {
+            in_comment = true;
+            continue;
+        }
+        out += c;
+    }
+    return out;
+}
+
 bool emitModuleSplit(const std::vector<GenComponent>& components,
                      const std::set<std::uint32_t>& entry_set,
                      const std::set<std::uint32_t>& dropped_blocks, const GenClosureStats& closure,
@@ -12599,9 +12657,12 @@ bool emitModuleSplit(const std::vector<GenComponent>& components,
     }
     if (split > components.size()) split = components.size();
     // ★ 全局分析一次（entry_owner / block_flags / body 全部在这里；⛔ 不按份重算）。
+    // ★ split>1 全闭包：把 skip 剔除后的实际 selected 集合带出来（⛔ 不用原始请求集）；
+    //   split>1 时 support 不嵌进 chunk（由本函数单独发到 part0）。
     std::vector<std::string> chunks;
+    std::set<std::uint32_t> eff_selected;
     if (!emitBodies(components, entry_set, dropped_blocks, structure, stats, unsupported, &chunks,
-                    ir_target))
+                    ir_target, /*externalize_support=*/split > 1, &eff_selected))
         return false;
     // ★ P2a：请求了 `--proto-dabi` 却没有任何 component 命中 ⇒ **响亮失败**（⛔ 不静默 no-op）。
     //   ★ P3.5：同 `emitModule` —— skip 模式下由覆盖汇总负责消息面。
@@ -12614,37 +12675,117 @@ bool emitModuleSplit(const std::vector<GenComponent>& components,
     reportProtoDabiCoverage(ir_target, *stats);
     reportProtoDabiHandoffSites(*stats);
     reportProtoDabiTailSites(*stats);
-    // ★ 分桶（确定性纯函数）：分量根 EA 升序、贪心填到 `Σbody/split`。
-    //   `components` 本身已按根升序 ⇒ 用下标顺序即可；这里仍显式排序，防上游顺序变动改变产物。
+    // ★ split>1 全闭包（REQ-01M9SCS8AKZ550C33N1R0FNG90）：新形状只在
+    //   `split > 1 && 实际 selected 非空` 生效；否则（OFF / split=1 / 实际 selected=0）走原分桶
+    //   与原文拼装（OFF 的 8 份产物逐字节不变）。
+    const bool split_support = split > 1 && !eff_selected.empty();
+    std::string support_text;
+    std::uint32_t support_anchor_root = 0;
+    if (split_support) {
+        support_anchor_root = *eff_selected.begin();
+        const GenComponent* anchor_comp = nullptr;
+        for (const GenComponent& c : components) {
+            if (c.root == support_anchor_root) {
+                anchor_comp = &c;
+                break;
+            }
+        }
+        if (anchor_comp == nullptr) {
+            std::fprintf(stderr,
+                         "emulator-lift-gen: split: proto-dabi selected root 0x%08X is not a component\n",
+                         support_anchor_root);
+            return false;
+        }
+        GenIrTarget eff_target = ir_target;
+        eff_target.proto_dabi_eas = eff_selected;
+        eff_target.proto_dabi_ea = support_anchor_root;
+        eff_target.proto_dabi_closure = ir_target.proto_dabi_closure;
+        // FnEmit 构造函数需要这些引用；support 发射不使用 owner/flags/gpr/join（只产 support 文本）。
+        std::map<std::uint32_t, BlockFlags> dummy_flags;
+        std::map<std::uint32_t, std::uint32_t> dummy_owner;
+        GenEmitStats support_stats{};
+        std::vector<GenUnsupported> support_unsupported;
+        FnEmit support(*anchor_comp, entry_set, entry_set, dropped_blocks, dummy_flags, structure,
+                       dummy_owner, &support_stats, &support_unsupported, eff_target,
+                       nullptr, nullptr, nullptr, nullptr, nullptr,
+                       /*old_body=*/true, std::string(), /*emit_support=*/true,
+                       /*probe_mode=*/false, /*split_external_support=*/true);
+        support_text = support.runSupportOnly();
+        if (support.failed()) {
+            std::fprintf(stderr, "emulator-lift-gen: split: support emission failed: %s\n",
+                         support.failWhy().c_str());
+            return false;
+        }
+    }
+    // ★ 分桶（确定性纯函数）：
+    //   · OFF / split=1 / 实际 selected=0：保持原规则 —— 分量根 EA 升序、贪心填到 `Σbody/split`
+    //     （实际 selected 用 eff 集合，⛔ 不再用原始请求集把 skip root 钉进 part0）。
+    //   · split>1 且实际 selected 非空：support 所在的第一块固定 part0（含 support 字节计入
+    //     part0 初始负载），其余分量按 (chunk 大小降序, root EA 升序) 做确定性 LPT
+    //     （每次放入当前负载最小的桶，负载相同取最小桶号）。split <= components 时无空桶。
     std::vector<std::size_t> order(components.size());
     for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;
     std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
         return components[a].root < components[b].root;
     });
-    std::uint64_t total = 0;
-    for (const std::string& c : chunks) total += static_cast<std::uint64_t>(c.size());
-    const std::uint64_t target = (total + split - 1) / split;
     std::vector<std::vector<std::size_t>> buckets(split);
-    // ★ P2b-2：`--proto-dabi` 选中的 component 全部放进**同一份**（part 0），这样
-    //   `@lookup_entry` / `@lift_enter` / `%GuestRet` 只在第一个选中的 chunk 里定义一次，
-    //   其余选中的 chunk 在同一份里看得到它。未选中的分量照旧按大小贪心分桶。
-    std::vector<bool> placed(order.size(), false);
-    for (const std::size_t idx : order) {
-        if (ir_target.proto_dabi_eas.count(components[idx].root) == 0) continue;
-        buckets[0].push_back(idx);
-        placed[idx] = true;
-    }
-    std::size_t bi = 0;
-    std::uint64_t acc = 0;
-    for (const std::size_t idx : order) {
-        if (placed[idx]) continue;
-        const std::uint64_t sz = static_cast<std::uint64_t>(chunks[idx].size());
-        if (!buckets[bi].empty() && acc + sz > target && bi + 1 < split) {
-            ++bi;
-            acc = 0;
+    if (split_support) {
+        std::size_t anchor_idx = components.size();
+        for (std::size_t i = 0; i < components.size(); ++i) {
+            if (components[i].root == support_anchor_root) {
+                anchor_idx = i;
+                break;
+            }
         }
-        buckets[bi].push_back(idx);
-        acc += sz;
+        if (anchor_idx == components.size()) {
+            std::fprintf(stderr,
+                         "emulator-lift-gen: split: proto-dabi support anchor 0x%08X is not a component\n",
+                         support_anchor_root);
+            return false;
+        }
+        std::vector<std::uint64_t> loads(split, 0);
+        buckets[0].push_back(anchor_idx);
+        loads[0] = static_cast<std::uint64_t>(chunks[anchor_idx].size()) +
+                   static_cast<std::uint64_t>(support_text.size());
+        std::vector<std::size_t> items;
+        items.reserve(order.size());
+        for (const std::size_t idx : order) {
+            if (idx != anchor_idx) items.push_back(idx);
+        }
+        std::stable_sort(items.begin(), items.end(), [&](std::size_t a, std::size_t b) {
+            if (chunks[a].size() != chunks[b].size()) return chunks[a].size() > chunks[b].size();
+            return components[a].root < components[b].root;
+        });
+        for (const std::size_t idx : items) {
+            std::size_t best = 0;
+            for (std::size_t b = 1; b < split; ++b) {
+                if (loads[b] < loads[best]) best = b;
+            }
+            buckets[best].push_back(idx);
+            loads[best] += static_cast<std::uint64_t>(chunks[idx].size());
+        }
+    } else {
+        std::uint64_t total = 0;
+        for (const std::string& c : chunks) total += static_cast<std::uint64_t>(c.size());
+        const std::uint64_t target = (total + split - 1) / split;
+        std::vector<bool> placed(order.size(), false);
+        for (const std::size_t idx : order) {
+            if (eff_selected.count(components[idx].root) == 0) continue;
+            buckets[0].push_back(idx);
+            placed[idx] = true;
+        }
+        std::size_t bi = 0;
+        std::uint64_t acc = 0;
+        for (const std::size_t idx : order) {
+            if (placed[idx]) continue;
+            const std::uint64_t sz = static_cast<std::uint64_t>(chunks[idx].size());
+            if (!buckets[bi].empty() && acc + sz > target && bi + 1 < split) {
+                ++bi;
+                acc = 0;
+            }
+            buckets[bi].push_back(idx);
+            acc += sz;
+        }
     }
     const std::string prologue = emitPrologue(closure, stats, ir_target);
     parts->clear();
@@ -12659,6 +12800,231 @@ bool emitModuleSplit(const std::vector<GenComponent>& components,
             body += chunks[idx];
             defined.insert(genFunctionName(components[idx].root));
         }
+        std::vector<std::uint32_t> roots;
+        roots.reserve(idxs.size());
+        for (const std::size_t idx : idxs) roots.push_back(components[idx].root);
+        if (split_support) {
+            // ---- split>1 全闭包的新形状 ----
+            const bool support_part = (b == 0);
+            // 本份定义的**全部**生成符号（不只是 lift_cc）：避免同 module declare+define（LLVM 硬错）。
+            const bool closure_mode = ir_target.proto_dabi_closure;
+            for (const std::size_t idx : idxs) {
+                const std::uint32_t root = components[idx].root;
+                if (eff_selected.count(root) == 0) continue;
+                const std::string hx = hexEa(root);
+                defined.insert("g_" + hx);
+                defined.insert("g_" + hx + "_s");
+                if (closure_mode) defined.insert("lift_old_" + hx);
+            }
+            if (support_part) {
+                defined.insert("lookup_entry");
+                defined.insert("lift_enter");
+                defined.insert("lift_call_guest_sync");
+                defined.insert("lift_call_guest_sync_present");
+                for (const std::uint32_t slot : structure.shim_shell_slots) {
+                    defined.insert(shimShellName(slot));
+                }
+            }
+            std::string scan_body = stripIrLineComments(body);
+            if (support_part) scan_body += stripIrLineComments(support_text);
+            std::string decls;
+            std::set<std::string> declared;
+            auto addDecl = [&](const std::string& name, const std::string& line) {
+                if (defined.count(name) != 0) return;
+                if (!declared.insert(name).second) return;
+                decls += line;
+            };
+            std::set<std::uint32_t> g_hexes;
+            auto parseHex = [](const std::string& hx) -> std::uint32_t {
+                char* endp = nullptr;
+                return static_cast<std::uint32_t>(std::strtoul(hx.c_str(), &endp, 16));
+            };
+            // ① `@lift_cc_<root>`：保留原扫描（子串匹配也覆盖 `ptr @lift_cc_` 地址引用）。
+            {
+                std::set<std::string> cc_refs;
+                for (std::size_t pos = body.find("@lift_cc_"); pos != std::string::npos;
+                     pos = body.find("@lift_cc_", pos + 1)) {
+                    std::size_t end = pos + 9;  // skip "@lift_cc_"
+                    while (end < body.size() &&
+                           std::isxdigit(static_cast<unsigned char>(body[end])) != 0) {
+                        ++end;
+                    }
+                    cc_refs.insert(body.substr(pos + 1, end - pos - 1));
+                }
+                for (const std::string& name : cc_refs) {
+                    addDecl(name, "declare i32 @" + name + "(ptr, ptr, i32)\n");
+                }
+            }
+            // ② `@lift_old_<EA>`（U/旧体 → D root 的 in-frame call / tail call；原扫描完全没有）。
+            {
+                const std::string pfx = "@lift_old_";
+                for (std::size_t pos = scan_body.find(pfx); pos != std::string::npos;
+                     pos = scan_body.find(pfx, pos + 1)) {
+                    const std::size_t hstart = pos + pfx.size();
+                    std::size_t end = hstart;
+                    while (end < scan_body.size() &&
+                           std::isxdigit(static_cast<unsigned char>(scan_body[end])) != 0) {
+                        ++end;
+                    }
+                    if (end == hstart) continue;
+                    const std::string name = "lift_old_" + scan_body.substr(hstart, end - hstart);
+                    addDecl(name, "declare i32 @" + name + "(ptr, ptr, i32)\n");
+                }
+            }
+            // ③ `@g_<EA>_s`（跨份 D→D / 尾转）与 `@g_<EA>` thunk（`@lookup_entry` 取地址）：
+            //    按 `_s` 后缀区分；`@g_<EA>_s` declare 带目标 `%g_*_in/_out` 类型。
+            {
+                for (std::size_t pos = scan_body.find("@g_"); pos != std::string::npos;
+                     pos = scan_body.find("@g_", pos + 1)) {
+                    const std::size_t hstart = pos + 3;
+                    std::size_t end = hstart;
+                    while (end < scan_body.size() &&
+                           std::isxdigit(static_cast<unsigned char>(scan_body[end])) != 0) {
+                        ++end;
+                    }
+                    if (end == hstart) continue;
+                    const std::string hx = scan_body.substr(hstart, end - hstart);
+                    const bool is_s = end + 1 < scan_body.size() && scan_body[end] == '_' &&
+                                      scan_body[end + 1] == 's';
+                    if (is_s) {
+                        const std::string name = "g_" + hx + "_s";
+                        if (defined.count(name) == 0) {
+                            addDecl(name, "declare %g_" + hx + "_out @" + name +
+                                              "(ptr, ptr, i32, %g_" + hx + "_in)\n");
+                            g_hexes.insert(parseHex(hx));
+                        }
+                    } else {
+                        const std::string name = "g_" + hx;
+                        addDecl(name, "declare %GuestRet @" + name + "(ptr, ptr, i32)\n");
+                    }
+                }
+            }
+            // ④ support 份：对不在本份定义的全部实际 selected root 发 thunk declare。
+            if (support_part) {
+                for (const std::uint32_t ea : eff_selected) {
+                    const std::string name = "g_" + hexEa(ea);
+                    addDecl(name, "declare %GuestRet @" + name + "(ptr, ptr, i32)\n");
+                }
+            }
+            // ⑤ `@shim_p0_<slot>`（split>1 时壳是外部定义一次在 support 份；其它份 declare）。
+            {
+                const std::string pfx = "@shim_p0_";
+                for (std::size_t pos = scan_body.find(pfx); pos != std::string::npos;
+                     pos = scan_body.find(pfx, pos + 1)) {
+                    const std::size_t hstart = pos + pfx.size();
+                    std::size_t end = hstart;
+                    while (end < scan_body.size() &&
+                           std::isxdigit(static_cast<unsigned char>(scan_body[end])) != 0) {
+                        ++end;
+                    }
+                    if (end == hstart) continue;
+                    const std::string name = "shim_p0_" + scan_body.substr(hstart, end - hstart);
+                    addDecl(name, "declare %ShimOut @" + name + "(ptr, ptr, i32)\n");
+                }
+            }
+            // ⑥ `@lift_enter`（非 support 份 declare；support 份有定义）。
+            {
+                const std::string pfx = "@lift_enter";
+                for (std::size_t pos = scan_body.find(pfx); pos != std::string::npos;
+                     pos = scan_body.find(pfx, pos + 1)) {
+                    const std::size_t after = pos + pfx.size();
+                    if (after < scan_body.size() &&
+                        (std::isalnum(static_cast<unsigned char>(scan_body[after])) != 0 ||
+                         scan_body[after] == '_' || scan_body[after] == '$' ||
+                         scan_body[after] == '.')) {
+                        continue;
+                    }
+                    addDecl("lift_enter", "declare %GuestRet @lift_enter(ptr, ptr, i32, i32)\n");
+                }
+            }
+            // ⑦ 本份 body 引用到的 `%g_<hex>_in/_out` 类型（closure 时；只发引用集合，
+            //    ⛔ 不要全量发 807 个）。
+            if (closure_mode) {
+                for (std::size_t pos = scan_body.find("%g_"); pos != std::string::npos;
+                     pos = scan_body.find("%g_", pos + 1)) {
+                    const std::size_t hstart = pos + 3;
+                    std::size_t end = hstart;
+                    while (end < scan_body.size() &&
+                           std::isxdigit(static_cast<unsigned char>(scan_body[end])) != 0) {
+                        ++end;
+                    }
+                    if (end == hstart || end >= scan_body.size() || scan_body[end] != '_') continue;
+                    const bool is_in = end + 3 <= scan_body.size() &&
+                                       scan_body.compare(end, 3, "_in") == 0;
+                    const bool is_out = end + 4 <= scan_body.size() &&
+                                        scan_body.compare(end, 4, "_out") == 0;
+                    if (!is_in && !is_out) continue;
+                    g_hexes.insert(parseHex(scan_body.substr(hstart, end - hstart)));
+                }
+            }
+            std::string head;
+            if (support_part) {
+                // support 完整块（类型 + 16 declare + 定义，外部 shim 壳）只发一次、放 part0 且置于
+                // body 之前；part0 不再重复同名类型/declare。跨份 declare 插在 support 的定义之前
+                // （类型已在 support 文本开头定义），避免任何"先用后声明"的顺序风险。
+                std::string support_head = support_text;
+                std::string support_defs;
+                const std::size_t first_define = support_text.find("define ");
+                if (first_define != std::string::npos) {
+                    support_head = support_text.substr(0, first_define);
+                    support_defs = support_text.substr(first_define);
+                }
+                head = support_head + decls + support_defs;
+            } else if (!idxs.empty()) {
+                // 非 support 份：最小命名类型（4 个基础类型 + 该份引用到的 %g_*）+ 同一份 16 条
+                // runtime declare + 跨份 declare。空份不发任何东西（纯 prologue）。
+                head += "%GuestRet = type { i32, i32 }\n";
+                head += "%LiftEntry = type { i32, ptr }\n";
+                {
+                    std::string ty = "%GuestOut = type {";
+                    for (int f = 0; f < kShimOutIFields; ++f) ty += (f == 0 ? " i32" : ", i32");
+                    ty += ", i64, <2 x i64> }\n";
+                    head += ty;
+                }
+                {
+                    std::string ty = "%ShimOut = type {";
+                    for (int f = 0; f < kShimOutIFields; ++f) ty += (f == 0 ? " i32" : ", i32");
+                    ty += ", i64, <2 x i64> }\n";
+                    head += ty;
+                }
+                if (closure_mode) {
+                    for (const std::uint32_t h : g_hexes) {
+                        const std::string hx = hexEa(h);
+                        head += "%g_" + hx +
+                                "_in = type { i32, i32, i32, i32, i32, i32, i32, i32, i32 }\n";
+                        head += "%g_" + hx +
+                                "_out = type { i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32 }\n";
+                    }
+                }
+                head += "declare void @lift_tick_host(ptr, i32)\n";
+                head += "declare ptr @lift_proto_host(ptr)\n";
+                head += "declare void @lift_proto_d2d(ptr)\n";
+                head += "declare void @lift_proto_d2d_ok(ptr)\n";
+                head += "declare void @lift_proto_handoff(ptr, i32)\n";
+                head += "declare void @lift_proto_stop(ptr, i32, i32)\n";
+                head += "declare i32 @lift_proto_in_stub_page(ptr, i32)\n";
+                head += "declare i32 @lift_proto_shim_stub(ptr, ptr, i32)\n";
+                head += "declare i32 @lift_proto_step(ptr, ptr, i32, i32)\n";
+                head += "declare i1 @lift_proto_rep_bulk(ptr, i32, i32, i32)\n";
+                head += "declare void @lift_proto_fault_commit(ptr)\n";
+                head += "declare %GuestRet @lift_entry_miss(ptr, i32, i32)\n";
+                head += "declare %GuestOut @lift_call_guest(ptr, ptr, ptr, i32, i32)\n";
+                head += "declare void @lift_proto_sync_not_dabi(ptr, i32)\n";
+                head += "declare void @lift_proto_sync_lost(ptr, i32, i32)\n";
+                head += "declare void @lift_proto_shim_shell(ptr, i32, i32, i32, ptr)\n";
+                head += decls;
+            }
+            std::string text = prologue;
+            if (!head.empty()) {
+                // 插在 prologue 末尾那个空行**之前**（header 与 body 之间仍隔一空行）。
+                text = prologue.substr(0, prologue.size() - 1) + head + "\n";
+            }
+            text += body;
+            parts->push_back(std::move(text));
+            part_roots->push_back(std::move(roots));
+            continue;
+        }
+        // ---- OFF / split=1 / 实际 selected=0：原形状（OFF 的 8 份产物逐字节不变）----
         // ★ 跨份静态 `call` / `tail call` 的目标在本份里**只有声明**（定义在别的份里）：LLVM 要求
         //   使用前可见 ⇒ 每份为自己的"外部 callee"补 `declare i32 @lift_cc_<root>(ptr, ptr, i32)`。
         //   签名与定义**逐字相同**（`FnEmit::run` 的 `define` 那一行）；名字集合 = body 里出现过的
@@ -12674,30 +13040,6 @@ bool emitModuleSplit(const std::vector<GenComponent>& components,
             }
             referenced.insert(body.substr(pos + 1, end - pos - 1));  // 去掉 '@'
         }
-        // ★ 2026-12-14（S2）：**同 part 的 `@g_<EA>_s` 引用**断言。所有选中的 D root 都钉在 part 0
-        //   （上面的桶分配）⇒ 任何 `@g_<hex>_s` 引用都必须在**同一份**里定义（`@g_<hex>_s` 的定义
-        //   只出现在它自己那个分量的 specialized body）。分桶逻辑以后改坏时，`.ll` 里会留一个
-        //   未解析的 `@g_..._s`（链接期才炸）——这里让它生成期就点名 fail。
-        {
-            std::set<std::string> part_roots_hex;
-            for (const std::size_t idx : idxs) part_roots_hex.insert(hexEa(components[idx].root));
-            for (std::size_t pos = body.find("@g_"); pos != std::string::npos;
-                 pos = body.find("@g_", pos + 1)) {
-                std::size_t end = pos + 3;
-                while (end < body.size() &&
-                       std::isxdigit(static_cast<unsigned char>(body[end])) != 0)
-                    ++end;
-                if (end + 1 >= body.size() || body[end] != '_' || body[end + 1] != 's') continue;
-                const std::string hx = body.substr(pos + 3, end - (pos + 3));
-                if (part_roots_hex.count(hx) == 0) {
-                    std::fprintf(stderr,
-                                 "emulator-lift-gen: split: @g_%s_s referenced in part %zu but not "
-                                 "defined there; proto-dabi selected roots must stay in one part\n",
-                                 hx.c_str(), b);
-                    return false;
-                }
-            }
-        }
         std::string extra;
         for (const std::string& name : referenced) {
             if (defined.count(name) != 0) continue;
@@ -12708,9 +13050,6 @@ bool emitModuleSplit(const std::vector<GenComponent>& components,
             // 插在 prologue 末尾那个空行**之前**（declare 与 body 之间仍隔一空行）。
             text = prologue.substr(0, prologue.size() - 1) + extra + "\n";
         }
-        std::vector<std::uint32_t> roots;
-        roots.reserve(idxs.size());
-        for (const std::size_t idx : idxs) roots.push_back(components[idx].root);
         text += body;
         parts->push_back(std::move(text));
         part_roots->push_back(std::move(roots));

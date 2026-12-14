@@ -18,7 +18,8 @@
 #   2. 各份 `define i32 @lift_cc_*` 的符号集合**两两不交**，并集 == `lift_table.inc` 的函数名集合
 #      ⇒ 一份重复定义另一份的函数 = 链接期 duplicate symbol（这里提前红）；
 #      一份漏了某个分量 = 并集缺项（这里提前红）
-#   3. 每份 `.ll` ≤ 20 MB（`design.md` §3.1 的上界：`max(20 MB, 最大分量)`）
+#   3. 每份 `.ll` ≤ 20 MiB（固定上界 20,971,520 B；与 `verifyAotSplit` 的 `kMaxPartBytes`
+#      同口径，⛔ 不是 `max(20 MB, 最大分量)`）
 #   4. 份数 == `LIFT_AOT_SPLIT`；清单里每份的 sha256 / 字节数与文件实际一致
 #      （防"清单说 8 份、树上是 7 份"或清单陈旧）
 #
@@ -122,6 +123,23 @@ else()
         list(GET _f 3 _sha)
         list(GET _f 4 _bytes)
         list(GET _f 5 _fns)
+        list(GET _f 6 _first_root)
+        list(GET _f 7 _last_root)
+        # 空份（functions==0）首末根写 `-`；非空份必须是 `0x<hex>` 且不能是 `-`
+        # （与 `verifyAotSplit` 同条判据；⛔ 不写 0x00000000 / 不补哑 root / 不少发份）。
+        if(_fns EQUAL 0)
+            if(NOT _first_root STREQUAL "-" OR NOT _last_root STREQUAL "-")
+                message(FATAL_ERROR
+                    "lift_aot_split: 第 ${_idx} 份 functions=0 要求首末根都是 `-`（实际 `${_first_root}` `${_last_root}`）")
+            endif()
+        else()
+            foreach(_root IN ITEMS "${_first_root}" "${_last_root}")
+                if(_root STREQUAL "-" OR NOT _root MATCHES "^0x[0-9A-Fa-f]+$")
+                    message(FATAL_ERROR
+                        "lift_aot_split: 第 ${_idx} 份非空但首末根不是 `0x<hex>`（实际 `${_first_root}` `${_last_root}`）")
+                endif()
+            endforeach()
+        endif()
         set(_path "${LIFT_AOT_DIR}/${_file}")
         if(NOT EXISTS "${_path}")
             message(FATAL_ERROR "lift_aot_split: 清单第 ${_idx} 份的文件不存在：`${_path}`")
@@ -135,9 +153,9 @@ else()
         if(NOT _real_bytes EQUAL _bytes)
             message(FATAL_ERROR "lift_aot_split: 第 ${_idx} 份字节数不一致（清单=${_bytes} 实际=${_real_bytes}）")
         endif()
-        # 上界：20 MB（design.md §3.1）
+        # 上界：20 MiB（固定 20,971,520 B）
         if(_real_bytes GREATER 20971520)
-            message(FATAL_ERROR "lift_aot_split: 第 ${_idx} 份 ${_real_bytes} B 超过 20 MB 上界")
+            message(FATAL_ERROR "lift_aot_split: 第 ${_idx} 份 ${_real_bytes} B 超过 20 MiB 上界")
         endif()
         if(_real_bytes GREATER _max_part_bytes)
             set(_max_part_bytes ${_real_bytes})

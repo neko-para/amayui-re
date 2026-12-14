@@ -682,7 +682,10 @@ bool emitModule(const std::vector<GenComponent>& components,
 //   按份重算会让跨份 `call` 静默退化成 `ret i32`、并改变 flags 物化）。
 //   `parts[i]` = 第 i 份的完整 `.ll` 文本（头部注释 + `declare` + 该份 body）；
 //   `part_roots[i]` = 该份里的分量根（升序；各份两两不交、并集 = 全部根）。
-//   分桶规则（确定性）：按分量根 EA 升序、贪心填到 `Σbody/N`。
+//   分桶规则（确定性）：
+//     · OFF / split=1 / 实际 selected=0：按分量根 EA 升序、贪心填到 `Σbody/N`（旧形状，字节不变）；
+//     · split>1 且实际 selected 非空：support 块与首个选中分量固定 part0，其余按 (chunk 大小降序,
+//       root EA 升序) 做 LPT（最小负载 / 最小桶号）；跨份引用走 per-part declare。
 //   `split == 1` ⇒ `parts[0]` 与 `emitModule` 的 `out` **逐字节相同**（同一份实现拼出来的）。
 bool emitModuleSplit(const std::vector<GenComponent>& components,
                      const std::set<std::uint32_t>& entry_set,
