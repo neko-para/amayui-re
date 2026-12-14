@@ -1,0 +1,36 @@
+✔ S1：HandoffKind 7 类，生成期按类站点计数在唯一 funnel 里自增 (2.564ms)
+✔ S1：每个 HANDOFF 调用点按来源传 kind（hook / dyn / resume-*），不许全落 Other (0.720042ms)
+✔ S1：运行期计数 opt-in（LIFT_PROTO_DABI_STATS）；默认 0 输出、0 原子写 (0.292084ms)
+✔ S1：生成期静态站点计数是一次性报告（emitModule / emitModuleSplit 都调） (0.33925ms)
+✔ S2：D-root 尾转 = 直呼 @g_<t>_s(host, mem, %ret_ea, in) + callee out 重装成 caller out 后 ret (0.243042ms)
+✔ S2：环闸口——SCC 集合内站点仍 HANDOFF(CycleKeep)；SCC 图 + 站点账后置条件 (0.871292ms)
+✔ S2：split 断言——每个 @g_<EA>_s 引用必须在同一 part 定义 (0.361458ms)
+✖ S3：非 root / U entry 尾转复用 @lift_call_guest，且必须写 canonical.eip = %nx (0.46575ms)
+ℹ tests 8
+ℹ suites 0
+ℹ pass 7
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 83.076958
+
+✖ failing tests:
+
+test at tools/test/tail-handoff.test.mjs:250:1
+✖ S3：非 root / U entry 尾转复用 @lift_call_guest，且必须写 canonical.eip = %nx (0.46575ms)
+  AssertionError [ERR_ASSERTION]: 必须写 canonical.eip = %nx
+      at TestContext.<anonymous> (file:///Users/nekosu/Documents/Projects/amayui-re/tools/test/tail-handoff.test.mjs:267:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1306:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:897:18)
+      at Test.postRun (node:internal/test_runner/test:1447:19)
+      at Test.run (node:internal/test_runner/test:1372:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:897:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: -1,
+    expected: -1,
+    operator: 'notStrictEqual',
+    diff: 'simple'
+  }

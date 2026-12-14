@@ -1,0 +1,49 @@
+✖ D 体间接 jmp 发动态 HANDOFF（Dyn），不再 fail 为 computed jump (3.144208ms)
+✔ 静态判据面不看 Op::Jmp（挡住 computed jump 的只有发射器） (0.15075ms)
+✖ D 体跳表 devirt：命中全 local 表发函数内 switch（local case + default 动态 HANDOFF） (0.368542ms)
+✔ D 体跳表 devirt 判据：case 全在 comp_.blocks 且可直连 (0.212208ms)
+✔ buildSsaGraph 把 devirt 的 local case 边补进 preds_/succs_（phi incoming 要它们） (0.102333ms)
+ℹ tests 5
+ℹ suites 0
+ℹ pass 3
+ℹ fail 2
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 79.100625
+
+✖ failing tests:
+
+test at tools/test/dabi-jmp-handoff.test.mjs:116:1
+✖ D 体间接 jmp 发动态 HANDOFF（Dyn），不再 fail 为 computed jump (3.144208ms)
+  AssertionError [ERR_ASSERTION]: D 体间接 jmp 分支不得再 fail()
+      at TestContext.<anonymous> (file:///Users/nekosu/Documents/Projects/amayui-re/tools/test/dabi-jmp-handoff.test.mjs:134:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1306:25)
+      at Test.start (node:internal/test_runner/test:1177:17)
+      at startSubtestAfterBootstrap (node:internal/test_runner/harness:385:17) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: '{\n                \n                \n                \n                \n                \n                \n                \n                const std::string target = readValue(op);\n                \n                \n                \n                \n                if (const std::vector<std::uint32_t>* cases = protoDevirtCases(in.ea)) {\n                    const std::string id = std::to_string(label_id_++);\n                    add("switch i32 " + target + ", label %pd_jmptab_fb_" + id + " [");\n                    for (const std::uint32_t item : *cases) {\n                        add("i32 " + i32c(item) + ", label %bb_" + hexEa(item));\n                        noteGuestEdge(item);\n                    }\n                    put("  ]\\n");\n                    put("\\npd_jmptab_fb_" + id + ":\\n");\n                    fail("mutation: default fail");\n                    break;\n                }\n                emitProtoHandoff(target, HandoffKind::Dyn);\n                break;\n            }',
+    expected: /fail\(/,
+    operator: 'doesNotMatch',
+    diff: 'simple'
+  }
+
+test at tools/test/dabi-jmp-handoff.test.mjs:149:1
+✖ D 体跳表 devirt：命中全 local 表发函数内 switch（local case + default 动态 HANDOFF） (0.368542ms)
+  AssertionError [ERR_ASSERTION]: switch 的 default 块必须走动态 HANDOFF
+      at TestContext.<anonymous> (file:///Users/nekosu/Documents/Projects/amayui-re/tools/test/dabi-jmp-handoff.test.mjs:175:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1306:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:897:18)
+      at Test.postRun (node:internal/test_runner/test:1447:19)
+      at Test.run (node:internal/test_runner/test:1372:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:897:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: -1,
+    expected: -1,
+    operator: 'notStrictEqual',
+    diff: 'simple'
+  }

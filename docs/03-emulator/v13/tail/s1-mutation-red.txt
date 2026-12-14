@@ -1,0 +1,471 @@
+✔ S1：HandoffKind 7 类，生成期按类站点计数在唯一 funnel 里自增 (1.601208ms)
+✖ S1：每个 HANDOFF 调用点按来源传 kind（hook / dyn / resume-*），不许全落 Other (0.987625ms)
+✔ S1：运行期计数 opt-in（LIFT_PROTO_DABI_STATS）；默认 0 输出、0 原子写 (0.274917ms)
+✔ S1：生成期静态站点计数是一次性报告（emitModule / emitModuleSplit 都调） (0.303875ms)
+ℹ tests 4
+ℹ suites 0
+ℹ pass 3
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 66.248958
+
+✖ failing tests:
+
+test at tools/test/tail-handoff.test.mjs:131:1
+✖ S1：每个 HANDOFF 调用点按来源传 kind（hook / dyn / resume-*），不许全落 Other (0.987625ms)
+  AssertionError [ERR_ASSERTION]: The input did not match the regular expression /emitProtoHandoff\(\s*ret\s*,\s*HandoffKind::ResumeD2d\s*\)/. Input:
+  
+  '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '#include "gen/lift_gen_emit.h"\n' +
+    '#include "core/aot_hook_ea.h"  \n' +
+    '#include "gen/lift_iat.h"     \n' +
+    '\n' +
+    '#include <algorithm>\n' +
+    '#include <cstdint>\n' +
+    '#include <cstdio>\n' +
+    '#include <cstdlib>\n' +
+    '#include <cstring>\n' +
+    '#include <initializer_list>\n' +
+    '#include <map>\n' +
+    '#include <sstream>\n' +
+    '#include <string>\n' +
+    '#include <utility>\n' +
+    '#include <vector>\n' +
+    '\n' +
+    '#include "core/op_class.h"  \n' +
+    '#include "core/guest_atomic.h"  \n' +
+    '#include "core/seh.h"  \n' +
+    '                       \n' +
+    '#include "aot/lift_abi.h"  \n' +
+    '#include "core/x87_layout.h"  \n' +
+    '\n' +
+    'namespace lift {\n' +
+    'namespace aot {\n' +
+    'namespace {\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    'namespace x87l = lift::x87layout;\n' +
+    '\n' +
+    '\n' +
+    'constexpr std::uint32_t kCf = 0x00000001u;\n' +
+    'constexpr std::uint32_t kPf = 0x00000004u;\n' +
+    'constexpr std::uint32_t kAf = 0x00000010u;\n' +
+    'constexpr std::uint32_t kZf = 0x00000040u;\n' +
+    'constexpr std::uint32_t kSf = 0x00000080u;\n' +
+    'constexpr std::uint32_t kDf = 0x00000400u;\n' +
+    'constexpr std::uint32_t kOf = 0x00000800u;\n' +
+    '\n' +
+    '\n' +
+    'constexpr std::uint32_t kSixFlags = kCf | kPf | kAf | kZf | kSf | kOf;\n' +
+    'static_assert(kSixFlags == 0x8D5u, "六位比较集合必须与 tests 的 kDiffFlags 一致");\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    'enum FlagBit : std::uint8_t { kBitCf = 0, kBitPf = 1, kBitAf = 2, kBitZf = 3, kBitSf = 4, kBitOf = 5 };\n' +
+    'constexpr std::uint8_t kAllBits = 0x3Fu;\n' +
+    '\n' +
+    'constexpr std::uint32_t kBitWeight[6] = {kCf, kPf, kAf, kZf, kSf, kOf};\n' +
+    'static_assert((kBitWeight[0] | kBitWeight[1] | kBitWeight[2] | kBitWeight[3] | kBitWeight[4] |\n' +
+    '               kBitWeight[5]) == 0x8D5u,\n' +
+    '              "六位集合必须与 tests 的 kDiffFlags 一致");\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    'std::uint8_t condBits(Cond cc) {\n' +
+    '    switch (cc) {\n' +
+    '        case Cond::O: return 1u << kBitOf;\n' +
+    '        case Cond::NO: return 1u << kBitOf;\n' +
+    '        case Cond::B: return 1u << kBitCf;\n' +
+    '        case Cond::AE: return 1u << kBitCf;\n' +
+    '        case Cond::E: return 1u << kBitZf;\n' +
+    '        case Cond::NE: return 1u << kBitZf;\n' +
+    '        case Cond::BE: return (1u << kBitCf) | (1u << kBitZf);\n' +
+    '        case Cond::A: return (1u << kBitCf) | (1u << kBitZf);\n' +
+    '        case Cond::S: return 1u << kBitSf;\n' +
+    '        case Cond::NS: return 1u << kBitSf;\n' +
+    '        case Cond::P: return 1u << kBitPf;\n' +
+    '        case Cond::NP: return 1u << kBitPf;\n' +
+    '        case Cond::L: return (1u << kBitSf) | (1u << kBitOf);\n' +
+    '        case Cond::GE: return (1u << kBitSf) | (1u << kBitOf);\n' +
+    '        case Cond::LE: return (1u << kBitZf) | (1u << kBitSf) | (1u << kBitOf);\n' +
+    '        case Cond::G: return (1u << kBitZf) | (1u << kBitSf) | (1u << kBitOf);\n' +
+    '        default: return 0;\n' +
+    '    }\n' +
+    '}\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    'const char* unsupportedReasonOf(const Insn& in) {\n' +
+    '    \n' +
+    '    \n' +
+    '    \n' +
+    '    if (in.op == Op::Invalid) return nullptr;\n' +
+    '    if (in.op == Op::Other) return nullptr;\n' +
+    '    \n' +
+    '    if (opIsX87(in.op)) {\n' +
+    '        switch (in.op) {\n' +
+    '            \n' +
+    '            \n' +
+    '            \n' +
+    '            \n' +
+    '            case Op::Fldenv:\n' +
+    '            case Op::Fnstenv:\n' +
+    '            case Op::Fnsave:\n' +
+    '            case Op::Frstor:\n' +
+    '                \n' +
+    '                break;\n' +
+    '            case Op::Fld:\n' +
+    '            case Op::Fst:\n' +
+    '            case Op::Fstp:\n' +
+    '                \n' +
+    '                break;\n' +
+    '            case Op::Fild:\n' +
+    '            case Op::Fist:\n' +
+    '            case Op::Fistp:\n' +
+    '            case Op::Fisttp:\n' +
+    '                if (in.op0().kind == OpKind::Mem && in.op0().mem.size != 2 &&\n' +
+    '                    in.op0().mem.size != 4 && in.op0().mem.size != 8)\n' +
+    '                    return "x87 整数内存操作数的宽度不是 16/32/64 ⇒ lift_one";\n' +
+    '                break;\n' +
+    '            default: break;\n' +
+    '        }\n' +
+    '        return nullptr;  \n' +
+    '    }\n' +
+    '    if (in.op == Op::Packed) {\n' +
+    '        \n' +
+    '        \n' +
+    '        \n' +
+    '        \n' +
+    '        return nullptr;\n' +
+    '    }\n' +
+    '    if (in.op == Op::Sse) {\n' +
+    '        \n' +
+    '        return nullptr;\n' +
+    '    }\n' +
+    '    if (in.op == Op::Div || in.op == Op::Idiv) return nullptr;  \n' +
+    '    if (in.op == Op::Hlt) return nullptr;                       \n' +
+    '    if (in.op == Op::Int3 || in.op == Op::Int) return nullptr;  \n' +
+    '    if (in.op == Op::Other) return nullptr;                     \n' +
+    '    if (in.op == Op::Movs || in.op == Op::Stos || in.op == Op::Lods || in.op == Op::Scas ||\n' +
+    '        in.op == Op::Cmps) {\n' +
+    '        \n' +
+    '        \n' +
+    '        if (in.op == Op::Lods) return "串操作：lods 本语料 0 站点（保留 lift_one 路径）";\n' +
+    '        return nullptr;\n' +
+    '    }\n' +
+    '    if (in.op == Op::Rcl) return "Rcl（要读旧 CF；本语料 0 站点）⇒ lift_one";\n' +
+    '    if (in.op == Op::Rcr) return nullptr;  \n' +
+    '    if (in.op == Op::Rol || in.op == Op::Ror) return nullptr;  \n' +
+    '    if (in.op == Op::Shld || in.op == Op::Shrd) return nullptr;  \n' +
+    '    if (in.op == Op::Imul) return nullptr;                        \n' +
+    '    if (in.op == Op::Cmpxchg) return nullptr;                     \n' +
+    '    if (in.op == Op::Cpuid) return nullptr;                       \n' +
+    '    \n' +
+    '    if (in.op == Op::Shl || in.op == Op::Shr || in.op == Op::Sar) {\n' +
+    '        if (in.op1().kind != OpKind::Imm && in.op1().kind != OpKind::Reg)\n' +
+    '            return "移位计数的操作数既不是立即数也不是寄存器 ⇒ lift_one";\n' +
+    '    }\n' +
+    '    if (in.op == Op::Setcc && in.op0().kind == OpKind::Mem) return nullptr;  \n' +
+    '    if (in.op == Op::Lea && in.op1().kind != OpKind::Mem) return "Lea 的第二操作数不是内存";\n' +
+    '    for (int i = 0; i < 3; ++i) {\n' +
+    '        const Operand& op = in.ops[i];\n' +
+    '        if (op.kind == OpKind::Xmm) return "XMM 操作数（只有 Packed/Sse 两族内联）";\n' +
+    '        \n' +
+    '        \n' +
+    '        \n' +
+    '        \n' +
+    '        if (op.kind == OpKind::Reg) {\n' +
+    '            const RegClass cls = regSpec(op.reg).cls;\n' +
+    '            \n' +
+    '            \n' +
+    '            \n' +
+    '            if (cls == RegClass::X87) return "x87 寄存器操作数（LiftRegs 没有 st[]）⇒ lift_one";\n' +
+    '        }\n' +
+    '        if (op.kind == OpKind::Mem) {\n' +
+    '            \n' +
+    '            \n' +
+    '            if (op.mem.size != 1 && op.mem.size != 2 && op.mem.size != 4)\n' +
+    '                return "64/80/128 位内存操作数（只有 Packed/Sse 会用，见各自的发射器）";\n' +
+    '        }\n' +
+    '    }\n' +
+    '    return nullptr;\n' +
+    '}\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    'struct GprRW {\n' +
+    '    std::uint8_t read = 0;\n' +
+    '    std::uint8_t write = 0;\n' +
+    '};\n' +
+    '\n' +
+    'void gprReadReg(GprRW* rw, lift::Reg reg) {\n' +
+    '    const lift::RegSpec spec = lift::regSpec(reg);\n' +
+    '    if (spec.cls == lift::RegClass::Gpr8 || spec.cls == lift::RegClass::Gpr16 ||\n' +
+    '        spec.cls == lift::RegClass::Gpr32)\n' +
+    '        rw->read = static_cast<std::uint8_t>(rw->read | (1u << spec.index));\n' +
+    '}\n' +
+    '\n' +
+    'void gprReadMem(GprRW* rw, const lift::MemOperand& m) {\n' +
+    '    if (m.base != lift::Reg::None) gprReadReg(rw, m.base);\n' +
+    '    if (m.index != lift::Reg::None) gprReadReg(rw, m.index);\n' +
+    '}\n' +
+    '\n' +
+    'void gprReadOperand(GprRW* rw, const lift::Operand& op) {\n' +
+    '    if (op.kind == OpKind::Reg) gprReadReg(rw, op.reg);\n' +
+    '    else if (op.kind == OpKind::Mem) gprReadMem(rw, op.mem);\n' +
+    '}\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    'void gprWriteDest(GprRW* rw, const lift::Operand& op) {\n' +
+    '    if (op.kind == OpKind::Mem) {\n' +
+    '        gprReadMem(rw, op.mem);\n' +
+    '        return;\n' +
+    '    }\n' +
+    '    if (op.kind != OpKind::Reg) return;\n' +
+    '    const lift::RegSpec spec = lift::regSpec(op.reg);\n' +
+    '    if (spec.cls == lift::RegClass::Gpr32) {\n' +
+    '        \n' +
+    '        if (op.size == 0 || op.size == 4)\n' +
+    '            rw->write = static_cast<std::uint8_t>(rw->write | (1u << spec.index));\n' +
+    '        else\n' +
+    '            rw->read = static_cast<std::uint8_t>(rw->read | (1u << spec.index));\n' +
+    '    } else if (spec.cls == lift::RegClass::Gpr8 || spec.cls == lift::RegClass::Gpr16) {\n' +
+    '        rw->read = static_cast<std::uint8_t>(rw->read | (1u << spec.index));\n' +
+    '    }\n' +
+    '}\n' +
+    '\n' +
+    '\n' +
+    'unsigned gprOperandSize(const Operand& op) { return op.size == 0 ? 4u : op.size; }\n' +
+    'unsigned gprBitsOf(unsigned size) { return size == 1 ? 8u : (size == 2 ? 16u : 32u); }\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    'bool gprX87HelperOp(Op op) {\n' +
+    '    switch (op) {\n' +
+    '        case Op::Fsin:\n' +
+    '        case Op::Fcos:\n' +
+    '        case Op::Fsincos:\n' +
+    '        case Op::Fptan:\n' +
+    '        case Op::Fpatan:\n' +
+    '        case Op::Fyl2x:\n' +
+    '        case Op::Fyl2xp1:\n' +
+    '        case Op::F2xm1:\n' +
+    '        case Op::Fscale:\n' +
+    '        case Op::Fprem:\n' +
+    '        case Op::Fprem1:\n' +
+    '        case Op::Fxtract:\n' +
+    '        case Op::Fxam: return true;\n' +
+    '        default: return false;\n' +
+    '    }\n' +
+    '}\n' +
+    '\n' +
+    'GprRW gprRWOf(const Insn& in) {\n' +
+    '    GprRW rw;\n' +
+    '    constexpr std::uint8_t kAllGpr = 0xFFu;\n' +
+    '    \n' +
+    '    if (unsupportedReasonOf(in) != nullptr) {\n' +
+    '        rw.read = kAllGpr;\n' +
+    '        return rw;\n' +
+    '    }\n' +
+    '    if (gprX87HelperOp(in.op)) {\n' +
+    '        rw.read = kAllGpr;\n' +
+    '        return rw;\n' +
+    '    }\n' +
+    '    switch (in.op) {\n' +
+    '        \n' +
+    '        case Op::Mov:\n' +
+    '        case Op::Movzx:\n' +
+    '        case Op::Movsx:\n' +
+    '        case Op::Lea:\n' +
+    '            gprReadOperand(&rw, in.op1());\n' +
+    '            gprWriteDest(&rw, in.op0());\n' +
+    '            return rw;\n' +
+    '        case Op::Pop:\n' +
+    '            rw.read = static_cast<std::uint8_t>(rw.read | (1u << lift::kEsp));\n' +
+    '            gprWriteDest(&rw, in.op0());\n' +
+    '            \n' +
+    '            rw.write = static_cast<std::uint8_t>(rw.write | (1u << lift::kEsp));\n' +
+    '            return rw;\n' +
+    '        \n' +
+    '        case Op::Push:\n' +
+    '            rw.read = static_cast<std::uint8_t>(rw.read | (1u << lift::kEsp));\n' +
+    '            gprReadOperand(&rw, in.op0());\n' +
+    '            \n' +
+    '            rw.write = static_cast<std::uint8_t>(rw.write | (1u << lift::kEsp));\n' +
+    '            return rw;\n' +
+    '        case Op::Pushad:\n' +
+    '            \n' +
+    '            rw.read = kAllGpr;\n' +
+    '            rw.write = static_cast<std::uint8_t>(1u << lift::kEsp);\n' +
+    '            return rw;\n' +
+    '        case Op::Popad:\n' +
+    '            \n' +
+    '            rw.read = kAllGpr;\n' +
+    '            rw.write = kAllGpr;\n' +
+    '            return rw;\n' +
+    '        case Op::Pushfd:\n' +
+    '        case Op::Popfd:\n' +
+    '            \n' +
+    '            rw.read = static_cast<std::uint8_t>(rw.read | (1u << lift::kEsp));\n' +
+    '            rw.write = static_cast<std::uint8_t>(rw.write | (1u << lift::kEsp));\n' +
+    '            return rw;\n' +
+    '        case Op::Xchg:\n' +
+    '        case Op::Xadd:\n' +
+    '            gprReadOperand(&rw, in.op0());\n' +
+    '            gprReadOperand(&rw, in.op1());\n' +
+    '            \n' +
+    '            \n' +
+    '            gprWriteDest(&rw, in.op0());\n' +
+    '            gprWriteDest(&rw, in.op1());\n' +
+    '            return rw;\n' +
+    '        case Op::Cmpxchg:\n' +
+    '            rw.read = static_cast<std::uint8_t>(rw.read | (1u << lift::kEax));\n' +
+    '            gprReadOperand(&rw, in.op0());\n' +
+    '            gprReadOperand(&rw, in.op1());\n' +
+    '            return rw;\n' +
+    '        case Op::Add:\n' +
+    '        case Op::Or:\n' +
+    '        case Op::And:\n' +
+    '        case Op::Sub:\n' +
+    '        case Op::Xor:\n' +
+    '        case Op::Adc:\n' +
+    '        case Op::Sbb:\n' +
+    '        case Op::Inc:\n' +
+    '        case Op::Dec:\n' +
+    '        case Op::Neg:\n' +
+    '        case Op::Not:\n' +
+    '            gprReadOperand(&rw, in.op0());\n' +
+    '            gprReadOperand(&rw, in.op1());\n' +
+    '            \n' +
+    '            \n' +
+    '            gprWriteDest(&rw, in.op0());'... 422016 more characters
+  
+      at TestContext.<anonymous> (file:///Users/nekosu/Documents/Projects/amayui-re/tools/test/tail-handoff.test.mjs:132:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1306:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:897:18)
+      at Test.postRun (node:internal/test_runner/test:1447:19)
+      at Test.run (node:internal/test_runner/test:1372:12)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:385:3) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: '\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n#include "gen/lift_gen_emit.h"\n#include "core/aot_hook_ea.h"  \n#include "gen/lift_iat.h"     \n\n#include <algorithm>\n#include <cstdint>\n#include <cstdio>\n#include <cstdlib>\n#include <cstring>\n#include <initializer_list>\n#include <map>\n#include <sstream>\n#include <string>\n#include <utility>\n#include <vector>\n\n#include "core/op_class.h"  \n#include "core/guest_atomic.h"  \n#include "core/seh.h"  \n                       \n#include "aot/lift_abi.h"  \n#include "core/x87_layout.h"  \n\nnamespace lift {\nnamespace aot {\nnamespace {\n\n\n\nnamespace x87l = lift::x87layout;\n\n\nconstexpr std::uint32_t kCf = 0x00000001u;\nconstexpr std::uint32_t kPf = 0x00000004u;\nconstexpr std::uint32_t kAf = 0x00000010u;\nconstexpr std::uint32_t kZf = 0x00000040u;\nconstexpr std::uint32_t kSf = 0x00000080u;\nconstexpr std::uint32_t kDf = 0x00000400u;\nconstexpr std::uint32_t kOf = 0x00000800u;\n\n\nconstexpr std::uint32_t kSixFlags = kCf | kPf | kAf | kZf | kSf | kOf;\nstatic_assert(kSixFlags == 0x8D5u, "六位比较集合必须与 tests 的 kDiffFlags 一致");\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\nenum FlagBit : std::uint8_t { kBitCf = 0, kBitPf = 1, kBitAf = 2, kBitZf = 3, kBitSf = 4, kBitOf = 5 };\nconstexpr std::uint8_t kAllBits = 0x3Fu;\n\nconstexpr std::uint32_t kBitWeight[6] = {kCf, kPf, kAf, kZf, kSf, kOf};\nstatic_assert((kBitWeight[0] | kBitWeight[1] | kBitWeight[2] | kBitWeight[3] | kBitWeight[4] |\n               kBitWeight[5]) == 0x8D5u,\n              "六位集合必须与 tests 的 kDiffFlags 一致");\n\n\n\nstd::uint8_t condBits(Cond cc) {\n    switch (cc) {\n        case Cond::O: return 1u << kBitOf;\n        case Cond::NO: return 1u << kBitOf;\n        case Cond::B: return 1u << kBitCf;\n        case Cond::AE: return 1u << kBitCf;\n        case Cond::E: return 1u << kBitZf;\n        case Cond::NE: return 1u << kBitZf;\n        case Cond::BE: return (1u << kBitCf) | (1u << kBitZf);\n        case Cond::A: return (1u << kBitCf) | (1u << kBitZf);\n        case Cond::S: return 1u << kBitSf;\n        case Cond::NS: return 1u << kBitSf;\n        case Cond::P: return 1u << kBitPf;\n        case Cond::NP: return 1u << kBitPf;\n        case Cond::L: return (1u << kBitSf) | (1u << kBitOf);\n        case Cond::GE: return (1u << kBitSf) | (1u << kBitOf);\n        case Cond::LE: return (1u << kBitZf) | (1u << kBitSf) | (1u << kBitOf);\n        case Cond::G: return (1u << kBitZf) | (1u << kBitSf) | (1u << kBitOf);\n        default: return 0;\n    }\n}\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\nconst char* unsupportedReasonOf(const Insn& in) {\n    \n    \n    \n    if (in.op == Op::Invalid) return nullptr;\n    if (in.op == Op::Other) return nullptr;\n    \n    if (opIsX87(in.op)) {\n        switch (in.op) {\n            \n            \n            \n            \n            case Op::Fldenv:\n            case Op::Fnstenv:\n            case Op::Fnsave:\n            case Op::Frstor:\n                \n                break;\n            case Op::Fld:\n            case Op::Fst:\n            case Op::Fstp:\n                \n                break;\n            case Op::Fild:\n            case Op::Fist:\n            case Op::Fistp:\n            case Op::Fisttp:\n                if (in.op0().kind == OpKind::Mem && in.op0().mem.size != 2 &&\n                    in.op0().mem.size != 4 && in.op0().mem.size != 8)\n                    return "x87 整数内存操作数的宽度不是 16/32/64 ⇒ lift_one";\n                break;\n            default: break;\n        }\n        return nullptr;  \n    }\n    if (in.op == Op::Packed) {\n        \n        \n        \n        \n        return nullptr;\n    }\n    if (in.op == Op::Sse) {\n        \n        return nullptr;\n    }\n    if (in.op == Op::Div || in.op == Op::Idiv) return nullptr;  \n    if (in.op == Op::Hlt) return nullptr;                       \n    if (in.op == Op::Int3 || in.op == Op::Int) return nullptr;  \n    if (in.op == Op::Other) return nullptr;                     \n    if (in.op == Op::Movs || in.op == Op::Stos || in.op == Op::Lods || in.op == Op::Scas ||\n        in.op == Op::Cmps) {\n        \n        \n        if (in.op == Op::Lods) return "串操作：lods 本语料 0 站点（保留 lift_one 路径）";\n        return nullptr;\n    }\n    if (in.op == Op::Rcl) return "Rcl（要读旧 CF；本语料 0 站点）⇒ lift_one";\n    if (in.op == Op::Rcr) return nullptr;  \n    if (in.op == Op::Rol || in.op == Op::Ror) return nullptr;  \n    if (in.op == Op::Shld || in.op == Op::Shrd) return nullptr;  \n    if (in.op == Op::Imul) return nullptr;                        \n    if (in.op == Op::Cmpxchg) return nullptr;                     \n    if (in.op == Op::Cpuid) return nullptr;                       \n    \n    if (in.op == Op::Shl || in.op == Op::Shr || in.op == Op::Sar) {\n        if (in.op1().kind != OpKind::Imm && in.op1().kind != OpKind::Reg)\n            return "移位计数的操作数既不是立即数也不是寄存器 ⇒ lift_one";\n    }\n    if (in.op == Op::Setcc && in.op0().kind == OpKind::Mem) return nullptr;  \n    if (in.op == Op::Lea && in.op1().kind != OpKind::Mem) return "Lea 的第二操作数不是内存";\n    for (int i = 0; i < 3; ++i) {\n        const Operand& op = in.ops[i];\n        if (op.kind == OpKind::Xmm) return "XMM 操作数（只有 Packed/Sse 两族内联）";\n        \n        \n        \n        \n        if (op.kind == OpKind::Reg) {\n            const RegClass cls = regSpec(op.reg).cls;\n            \n            \n            \n            if (cls == RegClass::X87) return "x87 寄存器操作数（LiftRegs 没有 st[]）⇒ lift_one";\n        }\n        if (op.kind == OpKind::Mem) {\n            \n            \n            if (op.mem.size != 1 && op.mem.size != 2 && op.mem.size != 4)\n                return "64/80/128 位内存操作数（只有 Packed/Sse 会用，见各自的发射器）";\n        }\n    }\n    return nullptr;\n}\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\nstruct GprRW {\n    std::uint8_t read = 0;\n    std::uint8_t write = 0;\n};\n\nvoid gprReadReg(GprRW* rw, lift::Reg reg) {\n    const lift::RegSpec spec = lift::regSpec(reg);\n    if (spec.cls == lift::RegClass::Gpr8 || spec.cls == lift::RegClass::Gpr16 ||\n        spec.cls == lift::RegClass::Gpr32)\n        rw->read = static_cast<std::uint8_t>(rw->read | (1u << spec.index));\n}\n\nvoid gprReadMem(GprRW* rw, const lift::MemOperand& m) {\n    if (m.base != lift::Reg::None) gprReadReg(rw, m.base);\n    if (m.index != lift::Reg::None) gprReadReg(rw, m.index);\n}\n\nvoid gprReadOperand(GprRW* rw, const lift::Operand& op) {\n    if (op.kind == OpKind::Reg) gprReadReg(rw, op.reg);\n    else if (op.kind == OpKind::Mem) gprReadMem(rw, op.mem);\n}\n\n\n\nvoid gprWriteDest(GprRW* rw, const lift::Operand& op) {\n    if (op.kind == OpKind::Mem) {\n        gprReadMem(rw, op.mem);\n        return;\n    }\n    if (op.kind != OpKind::Reg) return;\n    const lift::RegSpec spec = lift::regSpec(op.reg);\n    if (spec.cls == lift::RegClass::Gpr32) {\n        \n        if (op.size == 0 || op.size == 4)\n            rw->write = static_cast<std::uint8_t>(rw->write | (1u << spec.index));\n        else\n            rw->read = static_cast<std::uint8_t>(rw->read | (1u << spec.index));\n    } else if (spec.cls == lift::RegClass::Gpr8 || spec.cls == lift::RegClass::Gpr16) {\n        rw->read = static_cast<std::uint8_t>(rw->read | (1u << spec.index));\n    }\n}\n\n\nunsigned gprOperandSize(const Operand& op) { return op.size == 0 ? 4u : op.size; }\nunsigned gprBitsOf(unsigned size) { return size == 1 ? 8u : (size == 2 ? 16u : 32u); }\n\n\n\nbool gprX87HelperOp(Op op) {\n    switch (op) {\n        case Op::Fsin:\n        case Op::Fcos:\n        case Op::Fsincos:\n        case Op::Fptan:\n        case Op::Fpatan:\n        case Op::Fyl2x:\n        case Op::Fyl2xp1:\n        case Op::F2xm1:\n        case Op::Fscale:\n        case Op::Fprem:\n        case Op::Fprem1:\n        case Op::Fxtract:\n        case Op::Fxam: return true;\n        default: return false;\n    }\n}\n\nGprRW gprRWOf(const Insn& in) {\n    GprRW rw;\n    constexpr std::uint8_t kAllGpr = 0xFFu;\n    \n    if (unsupportedReasonOf(in) != nullptr) {\n        rw.read = kAllGpr;\n        return rw;\n    }\n    if (gprX87HelperOp(in.op)) {\n        rw.read = kAllGpr;\n        return rw;\n    }\n    switch (in.op) {\n        \n        case Op::Mov:\n        case Op::Movzx:\n        case Op::Movsx:\n        case Op::Lea:\n            gprReadOperand(&rw, in.op1());\n            gprWriteDest(&rw, in.op0());\n            return rw;\n        case Op::Pop:\n            rw.read = static_cast<std::uint8_t>(rw.read | (1u << lift::kEsp));\n            gprWriteDest(&rw, in.op0());\n            \n            rw.write = static_cast<std::uint8_t>(rw.write | (1u << lift::kEsp));\n            return rw;\n        \n        case Op::Push:\n            rw.read = static_cast<std::uint8_t>(rw.read | (1u << lift::kEsp));\n            gprReadOperand(&rw, in.op0());\n            \n            rw.write = static_cast<std::uint8_t>(rw.write | (1u << lift::kEsp));\n            return rw;\n        case Op::Pushad:\n            \n            rw.read = kAllGpr;\n            rw.write = static_cast<std::uint8_t>(1u << lift::kEsp);\n            return rw;\n        case Op::Popad:\n            \n            rw.read = kAllGpr;\n            rw.write = kAllGpr;\n            return rw;\n        case Op::Pushfd:\n        case Op::Popfd:\n            \n            rw.read = static_cast<std::uint8_t>(rw.read | (1u << lift::kEsp));\n            rw.write = static_cast<std::uint8_t>(rw.write | (1u << lift::kEsp));\n            return rw;\n        case Op::Xchg:\n        case Op::Xadd:\n            gprReadOperand(&rw, in.op0());\n            gprReadOperand(&rw, in.op1());\n            \n            \n            gprWriteDest(&rw, in.op0());\n            gprWriteDest(&rw, in.op1());\n            return rw;\n        case Op::Cmpxchg:\n            rw.read = static_cast<std::uint8_t>(rw.read | (1u << lift::kEax));\n            gprReadOperand(&rw, in.op0());\n            gprReadOperand(&rw, in.op1());\n            return rw;\n        case Op::Add:\n        case Op::Or:\n        case Op::And:\n        case Op::Sub:\n        case Op::Xor:\n        case Op::Adc:\n        case Op::Sbb:\n        case Op::Inc:\n        case Op::Dec:\n        case Op::Neg:\n        case Op::Not:\n            gprReadOperand(&rw, in.op0());\n            gprReadOperand(&rw, in.op1());\n            \n            \n            gprWriteDest(&rw, in.op0());'... 422016 more characters,
+    expected: /emitProtoHandoff\(\s*ret\s*,\s*HandoffKind::ResumeD2d\s*\)/,
+    operator: 'match',
+    diff: 'simple'
+  }

@@ -1,0 +1,97 @@
+✔ S1：HandoffKind 7 类，生成期按类站点计数在唯一 funnel 里自增 (1.623792ms)
+✔ S1：每个 HANDOFF 调用点按来源传 kind（hook / dyn / resume-*），不许全落 Other (0.639625ms)
+✔ S1：运行期计数 opt-in（LIFT_PROTO_DABI_STATS）；默认 0 输出、0 原子写 (0.272708ms)
+✔ S1：生成期静态站点计数是一次性报告（emitModule / emitModuleSplit 都调） (0.298334ms)
+✖ S2：D-root 尾转 = 直呼 @g_<t>_s(host, mem, %ret_ea, in) + callee out 重装成 caller out 后 ret (0.641833ms)
+✔ S2：环闸口——SCC 集合内站点仍 HANDOFF(CycleKeep)；SCC 图 + 站点账后置条件 (0.737ms)
+✔ S2：split 断言——每个 @g_<EA>_s 引用必须在同一 part 定义 (0.310958ms)
+ℹ tests 7
+ℹ suites 0
+ℹ pass 6
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 65.204584
+
+✖ failing tests:
+
+test at tools/test/tail-handoff.test.mjs:174:1
+✖ S2：D-root 尾转 = 直呼 @g_<t>_s(host, mem, %ret_ea, in) + callee out 重装成 caller out 后 ret (0.641833ms)
+  AssertionError [ERR_ASSERTION]: The input did not match the regular expression /ret %g_" \+ hexEa\(comp_\.root\) \+ "_out " \+ out\)/. Input:
+  
+  '{\n' +
+    '    \n' +
+    '    \n' +
+    '    if (!dabi_closure_) {\n' +
+    '        fail("proto-dabi tail: D-root tail transfer is only valid in closure mode");\n' +
+    '        return;\n' +
+    '    }\n' +
+    '    if (ir_target_.proto_dabi_eas.count(target) == 0) {\n' +
+    '        fail("proto-dabi tail: target 0x" + hexEa(target) + " is not a specialized D root");\n' +
+    '        return;\n' +
+    '    }\n' +
+    '    if (ownerOf(target) != target) {\n' +
+    '        fail("proto-dabi tail: D root 0x" + hexEa(target) + " is not its own component owner");\n' +
+    '        return;\n' +
+    '    }\n' +
+    '    if (protoTailIsCycleSite(target)) {\n' +
+    '        fail("proto-dabi tail: target 0x" + hexEa(target) +\n' +
+    '             " is inside a cyclic SCC (must stay HANDOFF)");\n' +
+    '        return;\n' +
+    '    }\n' +
+    '    \n' +
+    '    for (auto& g : st_gep_) g.clear();\n' +
+    '    \n' +
+    '    std::string in = "zeroinitializer";\n' +
+    '    for (int s = 0; s < 9; ++s) {\n' +
+    '        const std::string n = tmp();\n' +
+    '        add(n + " = insertvalue %g_" + hexEa(target) + "_in " + in + ", i32 " + loadReg(s) + ", " +\n' +
+    '            std::to_string(s));\n' +
+    '        in = n;\n' +
+    '    }\n' +
+    '    \n' +
+    '    const std::string r = tmp();\n' +
+    '    add(r + " = call %g_" + hexEa(target) + "_out @g_" + hexEa(target) +\n' +
+    '        "_s(ptr %host, ptr %mem, i32 %ret_ea, %g_" + hexEa(target) + "_in " + in + ")");\n' +
+    '    \n' +
+    '    \n' +
+    '    const std::string st = tmp();\n' +
+    '    add(st + " = extractvalue %g_" + hexEa(target) + "_out " + r + ", 0");\n' +
+    '    const std::string dt = tmp();\n' +
+    '    add(dt + " = extractvalue %g_" + hexEa(target) + "_out " + r + ", 1");\n' +
+    '    std::vector<std::string> payload;\n' +
+    '    for (int s = 0; s < 9; ++s) {\n' +
+    '        const std::string v = tmp();\n' +
+    '        add(v + " = extractvalue %g_" + hexEa(target) + "_out " + r + ", " + std::to_string(2 + s));\n' +
+    '        payload.push_back(v);\n' +
+    '    }\n' +
+    '    const std::string o0 = tmp();\n' +
+    '    add(o0 + " = insertvalue %g_" + hexEa(comp_.root) + "_out zeroinitializer, i32 " + st + ", 0");\n' +
+    '    const std::string o1 = tmp();\n' +
+    '    add(o1 + " = insertvalue %g_" + hexEa(comp_.root) + "_out " + o0 + ", i32 " + dt + ", 1");\n' +
+    '    std::string out = o1;\n' +
+    '    for (int s = 0; s < 9; ++s) {\n' +
+    '        const std::string n = tmp();\n' +
+    '        add(n + " = insertvalue %g_" + hexEa(comp_.root) + "_out " + out + ", i32 " + payload[s] +\n' +
+    '            ", " + std::to_string(2 + s));\n' +
+    '        out = n;\n' +
+    '    }\n' +
+    '    add("ret %g_" + hexEa(target) + "_out " + r);\n' +
+    '    for (auto& g : st_gep_) g.clear();\n' +
+    '}'
+  
+      at TestContext.<anonymous> (file:///Users/nekosu/Documents/Projects/amayui-re/tools/test/tail-handoff.test.mjs:198:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1306:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:897:18)
+      at Test.postRun (node:internal/test_runner/test:1447:19)
+      at Test.run (node:internal/test_runner/test:1372:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:897:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: '{\n    \n    \n    if (!dabi_closure_) {\n        fail("proto-dabi tail: D-root tail transfer is only valid in closure mode");\n        return;\n    }\n    if (ir_target_.proto_dabi_eas.count(target) == 0) {\n        fail("proto-dabi tail: target 0x" + hexEa(target) + " is not a specialized D root");\n        return;\n    }\n    if (ownerOf(target) != target) {\n        fail("proto-dabi tail: D root 0x" + hexEa(target) + " is not its own component owner");\n        return;\n    }\n    if (protoTailIsCycleSite(target)) {\n        fail("proto-dabi tail: target 0x" + hexEa(target) +\n             " is inside a cyclic SCC (must stay HANDOFF)");\n        return;\n    }\n    \n    for (auto& g : st_gep_) g.clear();\n    \n    std::string in = "zeroinitializer";\n    for (int s = 0; s < 9; ++s) {\n        const std::string n = tmp();\n        add(n + " = insertvalue %g_" + hexEa(target) + "_in " + in + ", i32 " + loadReg(s) + ", " +\n            std::to_string(s));\n        in = n;\n    }\n    \n    const std::string r = tmp();\n    add(r + " = call %g_" + hexEa(target) + "_out @g_" + hexEa(target) +\n        "_s(ptr %host, ptr %mem, i32 %ret_ea, %g_" + hexEa(target) + "_in " + in + ")");\n    \n    \n    const std::string st = tmp();\n    add(st + " = extractvalue %g_" + hexEa(target) + "_out " + r + ", 0");\n    const std::string dt = tmp();\n    add(dt + " = extractvalue %g_" + hexEa(target) + "_out " + r + ", 1");\n    std::vector<std::string> payload;\n    for (int s = 0; s < 9; ++s) {\n        const std::string v = tmp();\n        add(v + " = extractvalue %g_" + hexEa(target) + "_out " + r + ", " + std::to_string(2 + s));\n        payload.push_back(v);\n    }\n    const std::string o0 = tmp();\n    add(o0 + " = insertvalue %g_" + hexEa(comp_.root) + "_out zeroinitializer, i32 " + st + ", 0");\n    const std::string o1 = tmp();\n    add(o1 + " = insertvalue %g_" + hexEa(comp_.root) + "_out " + o0 + ", i32 " + dt + ", 1");\n    std::string out = o1;\n    for (int s = 0; s < 9; ++s) {\n        const std::string n = tmp();\n        add(n + " = insertvalue %g_" + hexEa(comp_.root) + "_out " + out + ", i32 " + payload[s] +\n            ", " + std::to_string(2 + s));\n        out = n;\n    }\n    add("ret %g_" + hexEa(target) + "_out " + r);\n    for (auto& g : st_gep_) g.clear();\n}',
+    expected: /ret %g_" \+ hexEa\(comp_\.root\) \+ "_out " \+ out\)/,
+    operator: 'match',
+    diff: 'simple'
+  }

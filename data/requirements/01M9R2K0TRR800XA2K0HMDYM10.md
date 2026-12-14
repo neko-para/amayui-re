@@ -55,3 +55,14 @@ mesh / winmm / EnumSystemLocalesA）⇒ `kContinuationEa` 的"下一个该跑谁
   见 `REQ-01M9SFTCFTD7TTQQNJTBSMFPAT`。
 - `timeGetTime` / `PeekMessageA` 的快速路径（`clock_fast` / `peek_fast`）：迁移时**必须保持**计数不变，
   ⛔ 不许在任何一步里"顺手改成通用路径"。
+
+## 收尾（2026-12-14，macOS arm64）
+
+- 之后落地的提交：`320ea479`（rep 9 槽）/ `ad3934f7`（根块 phi）/ `8b1723a3`（**D→U 真调用** `@lift_call_guest`）/
+  `c9ba7df5` `fdf31d03` `74b4b3bb`（D 体跨分量尾转 S1–S3 + 环闸口）/ `d34466ea` `ca712329`（闭包不切碎 3,376→1,332 根）/
+  `c337331a` `bb8de21a`（D-ABI computed jump：动态 HANDOFF + 跳表 devirt）/ `52891013` `556409eb`（门禁红修绿）。
+- 现状：闭包 1,332 根；D-ABI 全闭包 `specialized=797 skipped=535 of 1332`；ON boot-240 指纹绿；
+  `table lookups` 1,749,554（不切碎）→ 1,750,948（B 后，噪声）；OFF 单跑 1,832,237。墙钟 A/B 无结论（高负载）。
+- 仍未收口：`REQ-01M9SD822EK0PFE2X08YWET57S`（12 处回调迁移）**blocked** ← `REQ-01M9TFPYF0ES3MT2QVAFP43GHA`
+  （回调 EA 的 D-ABI 入口面：`0x4B92F0` 现被 `S5: call PostMessageA @0x4B9373` skip；`0x418CC0` S5/B resume；`0x45EAC0` fs/gs）。
+- 未决：D-ABI 默认开 / gate `9edc7aef` 去留；A/B 静默重测；工作稿入库 `docs/03-emulator/v13/`。

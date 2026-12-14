@@ -3401,6 +3401,24 @@ llvm-objdump -d --no-show-raw-insn apps/emulator-lift/out/amayui-core.dll
      handoff total 520,996 → 22,678。
    - 残留：276 个 indirect-entry 种子仍留 root（170 imm/jpt、6 span 起点、~100 静态不可判）；多根 IDA span 24 个；
      严格 function-only / entry-only 未做（用户裁决：不引入多入口 D 体）。需求单 `REQ-01M9TDEF4TFXSVFTRVEMNKVMTM`。
+   ★ **2026-12-14（第 24 轮）：D→U 真调用 · 跨分量尾转 · computed jump · 门禁红（macOS arm64）**
+   - **D→U 真调用**（`8b1723a3`）：`@lift_call_guest(host, mem, ptr @lift_cc_<owner>, target, ret_ea) -> %GuestOut`；
+     helper 36 B 入 / 40 B 出、只回 `0` / `HANDOFF+next`；闭包档 D→U 直接调用走它（1,213 处）。ON 全闭包绿；
+     `table lookups` 3,899,901 → **3,400,948**（−12.79%）。⚠ 别与回调的 `@lift_call_guest_sync` 混。
+   - **D 体跨分量 `jmp`/`jcc`/fallthrough 尾转**（`c9ba7df5` / `fdf31d03` / `74b4b3bb`）：D-root 直呼 `@g_<t>_s` + 把 callee out 重装成 caller out 返回；
+     非 root/U 复用 `@lift_call_guest` + 写 `canonical.eip`；**SCC 环闸口**（19 SCC / 69 节点 / 81 站点）保留 HANDOFF；
+     `table lookups` 3,400,948 → **2,452,255**；`cycle-keep=39,451`（81 站点是热的）。
+     用户裁决：同函数内的 jmp/jcc/fallthrough 是 goto ⇒ **不该按尾调用模拟** ⇒ 根因是闭包切碎（第 23 轮）；尾转代码保留给真跨函数尾跳。
+   - **不切碎之后**（第 23 轮）：`specialized=714 skipped=618 of 1332`；ON `table lookups` **1,749,554**；OFF 单跑 1,832,237。
+   - **computed jump**（`c337331a` / `bb8de21a`）：D 体间接 `jmp` → 动态 HANDOFF（不再 fail）；跳表命中且 case 全 local ⇒
+     函数内 `switch`（2 站点 / 2 函数 / 5 case）；`specialized=797 skipped=535 of 1332`；computed skip 74 → 0。
+     仍未解锁：`0x4B92F0` 被 `S5: call PostMessageA @0x4B9373` skip（之后还有 DefWindowProcA / KillTimer / GetForegroundWindow /
+     timeGetTime）；`0x418CC0` 被 `S5/B resume`（`call __CxxThrowException@8`）skip。
+   - **门禁红修绿**（`52891013` / `556409eb`）：`cmake-test-entry` 例外表 5 增 3 删；`lift-abi-shape` 的 `::kLiftHalt` 只数出口 +
+     `lift_abi.cpp` 纯指针判空 → 前置 `assert`（8 个函数）。
+   - **A/B**：`measure`（旧 3,376 根）OFF 2.456 s vs ON 2.5285 s（+2.95%，不可分辨）；`measure2`（D→U 后）OFF 3.9365 s vs
+     ON 3.6630 s（中位 ON 快 6.95%；逐对 2.73%；7/10 OFF 更慢；测时 load 105–136）⇒ **无结论**。
+   - 工作稿入库：`docs/03-emulator/v13/`（36 份 md/txt + on-harness 脚本）。
 8. **P4**：1,186 个 guest 异常的逐站点 E5 可达性分类；Quit/ESC/关窗三条 route 的 frames 基线；
    `___CxxFrameHandler3` 走 `RtlUnwind` 还是合成返回点（M17 的动态确认）；
    `@seh_probe` 的 5 条合成夹具（含“`0x4E7094` 直接登记 ⇒ 不命中”的反证夹具）；

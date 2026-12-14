@@ -20,6 +20,7 @@
 | **哪些调用能在生成期定死**（IAT 槽静态证明：310 槽 / 写 0 / 取地址 0 · `call reg` 普查 3,009 → 317 可证 · 其余 97.4% 是 C++ 虚调用 · ClockMs 链的收益与落点约束 · 自包含复现命令） | `call-sites-iat.md` |
 | **guest memory fault 报告怎么读**（旧字段三条陷阱 · 追加的 host ctx / 脚本位置 / local-ptr 池 · 2026-11-30 案例（2026-12-02 复核：lookup-array 写者 / 随机基址 / VirtualAlloc 别名已修）） | `guest-fault-report.md` |
 | **AOT lift 的静态指令预算**（host/guest、块边界税、循环/派发上界；一次性读数与复核命令） | `aot-instruction-budget.md` |
+| **AOT v13 / D-ABI 工作稿（`.tmp` 入库）**（D→U 真调用 · 尾转 · 闭包不切碎 · computed jump 的设计/审计/读数与守卫变异红） | `v13/README.md` |
 | **AOT 该不该开 LTO / 改回 single LL**（A/B0/B1/B2/C 对照；一次性读数、LSP 污染标注与复核命令） | `aot-lto-evaluation.md` |
 | **GPR `%st` 选择性写回（GPR-SSA）能不能省下 store**（阶段 0 基线：需求单前提的订正 · 静态 / native / 边级读数 · 动态硬指纹 · 本机墙钟可行性 · 不可得清单） | `aot-gpr-ssa-evaluation.md` |
 | **AOT 该不该做"渲染线程化"**（SDL 3.4.18 线程合同 · 尖峰帧 Present 只占 1.6–2.6% · 普通帧 Present 16.100 vs 8.181 ms / +19.3 ms/帧 · Phase 0 `[gpu-timing]` 的 `prep/wall` 0.10%/0.03% 只否掉"只搬预加工" · 窗口计数 6/6 · `sample` 在 win32 不可用 · **最终不落地：flush 分布每帧 1 个非空 flush、提交末尾 pos≈.97**） | `aot-render-thread-evaluation.md` |
