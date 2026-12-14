@@ -36,3 +36,15 @@
 
 - 未验证 SAVE10 在新 closure + 并集 `0x4B92F0` 下的读数（推断是 `sync-call=1 ok=0 stop=1`）。
 - 未查 D-ABI 是否已有 computed jump 的支持点（`lift_gen_emit.cpp` 的 computed jump 是 fail 还是 skip）。
+
+## 进展（2026-12-14 · A 已落 `c337331a`）
+
+- 设计：`.tmp/cjmp/design.md`（Q1：`computed jump` 不是静态判据，是 D 体发射器 `fail()` 被探针档成 skip；74 根 = 8 跳表 + 2 `jmp reg` + 64 `jmp [mem]`）。
+- **A（D 体间接 `jmp` → 动态 HANDOFF）** 已落：`lift_gen_emit.cpp` 的 `emitTerminator` 间接 jmp 分支改成 `readValue(op)` → `emitProtoHandoff(target, HandoffKind::Dyn)`；
+  守卫 `tools/test/dabi-jmp-handoff.test.mjs`（改回 fail ⇒ 红）。**ON 全闭包**：`specialized=797 skipped=535 of 1332`（旧 714/618）；
+  skip 直方图 `computed 74 → 0`；`table lookups 1,749,554 → 1,749,827`；oracle green。
+  74 个 computed 根中 72 个转 specialized；**2 个仍 skip**：`0x4B92F0` ⇒ `S5: call site 0x4B9373`（`call PostMessageA`），
+  `0x418CC0` ⇒ `S5/B: guest-call resume 0x418E00 ... not a dispatchable entry`（`call __CxxThrowException@8`）。
+- **未做 / 下一步**：**B**（D 体跳表 devirt / local switch；`jmptab_devirt` 命中且 case 全 local 时发 `switch`，需补 `buildSsaGraph`/`preds_`/`noteGuestEdge`）；
+  **C**（WndProc 的 S5 call 站点迁移：至少 `0x4B9373 PostMessageA`；`timeGetTime` 在快速路径排除清单里 —— 需裁决；`DefWindowProcA` 等）。
+  只有 B+C 都做了，`0x4B92F0` 才重新成为 D-ABI 入口（`@lookup_entry(0x4B92F0).kind == 0`），S4a 同步路径与 12 处回调迁移才可能解锁。
