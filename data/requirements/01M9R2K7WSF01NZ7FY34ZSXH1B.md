@@ -26,6 +26,7 @@
 `sp + 4 + stdcall_bytes`。S1 的壳只挂非 take_control 的槽（`CreateFileA`）所以今天不触发；
 S4 的回调本身就是 take_control 生产者 ⇒ 必须先把这条裁决掉：给 `ShimOutcome` 加"esp 是否已调整"的位，
 或把断言拆两档（⛔ 不许留着一个会对合法路径误报的断言）。
+（S2 已从构造上消掉：`cleanup` 唯一计算点 = `prepareLocked`，`take_control` 那一支 `cleanup = 0`。）
 
 ## 进度（2026-12-14）
 
@@ -33,15 +34,34 @@ S4 的回调本身就是 take_control 生产者 ⇒ 必须先把这条裁决掉�
   真调 `@g_<callee>`）+ `GuestCallStack::pushSyncFrame` + `pumpSeh` 的"最内层登记边界槽"判据 +
   唯一生产者 `DispatchMessageA → WndProc`；续接 `cs_cont_*` 加 64 步上界。
   **接缝 = 链接期符号**（⛔ ctor/函数指针/全局 hook 全删）：缺接缝 ⇒ ON 构建启动 `exit 2` 并打名，
-  ⛔ 不再"跑绿 + `sync-call=0`"（复审实验 C 复现）。
+  ⛔ 不再"跑绿 + `sync-call=0`"。
   读数：SAVE10 `sync-call=42 ok=42 stop=0`、续延 **111→69**（差额 42）；26/28 根指纹不变；OFF 12/12；4/4。
-- **S4b 待做**（复审 S4a 给的 9 条，⛔ 不许在 S4a 里顺手做）：
-  ① 新原语在 CTest 面 **0 覆盖**（含"回调里再进 shim"与 `shim.last_error`/`shim.callback` 重入夹具）；
-  ② dynamic SEH 两条 run 计数都是 0（`pumpSeh` 新分支**没被执行过**）⇒ 需要一条真 raise 的路由；
-  ③ `popSyncFrame` 的静默 no-op 改断言；④ `cs_lost` 文案把"入口不可派发"与"回调体内旧路生产者 / HANDOFF miss"分档；
-  ⑤ status 3 逃出同步调用时的哨兵 / ESP / 边界协议；⑥ 旧路径退役（`kContinuationEa` 的"下一个该跑谁"语义 /
-  `@lift_proto_callback_pump` / `@lift_proto_callback_*` / ④ 分支）；
-  ⑦ `guest_call.cpp` 末尾缺换行；⑧ 接缝"链接红"这一档的取舍（157 个测试 target 没有共同 helper ⇒ 今天落在
-  "启动响亮停"；若要坚持链接红需另立单）；⑨ 变异实验的 mtime 坑（`Copy-Item` 保留旧 mtime ⇒ Ninja 不重编 ⇒ 假读数）。
-- ⚠ 另 6 个生产者仍未迁移（字体 / DDraw / dshow / mesh / winmm / EnumSystemLocalesA）；字体回调 `0x0045EAC0`
-  被 D-ABI 拒（`fs:` @0x45EACA），其余在 boot-240 / SAVE10 里没触发。
+- **S4b ①② 已交付**（`798449bd`）：`pumpSeh` 边界判据提成 `sehBoundaryOf` + `CTest seh-boundary`（79 checks）。
+
+## S4b 拆分与父级裁决（2026-12-14 · 只读审计 `.tmp/v13-s4b/plan.md`）
+
+- **批1 ③+⑦**（`popSyncFrame` 改 `bool + err` + 调用方响亮停；`guest_call.cpp` 补尾 LF）——
+  不需要裁决（`assert` 在 `RelWithDebInfo` = `-DNDEBUG` 是死码）。守卫 = `seh-boundary/pop-non-sync-is-loud`。
+- **批2 ⑥a**（删死回调泵 + 只被它引用的 12 个 runtime + 读数三列，**必须一次原子提交**）——
+  审计读数：源 = 1 `define` / 0 `call`；生成物 = `call` 0 / `define` 1；`nm` = `T` + 10 `U`（-O2 无 DCE）
+  ⇒ 分两次提交必链接红。守卫 = `tools/test/aot-arm-shape.test.mjs` 的禁用词表。
+- **批3 ⑤+④**（status 3 协议 + `cs_lost` 文案分档）—— **父级裁决 ⑤-1（延后 pop）**：依据 = 设计 §13.3.4
+  的 P0-4（保留 `GuestCallStack` 帧登记 + 栈上边界槽；`pumpSeh` 找最内层登记边界槽），**不是新裁决**；
+  逃出后回调再 `ret` 到哨兵 ⇒ 按异常族响亮停（⛔ 不重建帧）。④ 并入同一张 `sync-call` 夹具，不单独立守卫（诊断）。
+- **⑥b 已移出本单**：退役前提（"全部回调走同步调用"）**不满足** —— 旧路生产者 **12 处**未迁移
+  （WndProc 的 5 个旧路入口 + 字体 `0x45EAC0` 被 `fs:` 拒 + DDraw / dshow / mesh / winmm 自有帧 /
+  `EnumSystemLocalesA`）⇒ 新单 `REQ-01M9SD822EK0PFE2X08YWET57S`（父 = v13 父单）；本单只收 ⑥a。
+- **⑧ 父级裁决 = 保持"启动响亮停"**：它是**响亮**的（`exit 2` + 点名），不满足 §10 三问的"静默"项；
+  不加构建期 gate、不做"真链接红"（139 个测试 target 无共同 helper）。折算成设计 §13.3.4 的一句取舍。
+- **⑨ 不配守卫**：工具侧 `writeFileSync` 必刷 mtime（`mutate-check.mjs`），只剩手工 A/B 的书面纪律。
+
+## 审计订正（⛔ 不要照抄旧数）
+
+- 链 `amayui-runtime` 的测试 target 是 **139**（不是 157）。
+- **64 步上界只删了 ⑤ 的**：同步调用自己的 `cs_cont_hdr` 仍有 `icmp uge i32 …, 64`（`emitProtoCallGuestSync`）。
+- "唯一生产者 DispatchMessageA"是 **shim 入口级**：同一个 WndProc 还有 5 个旧路入口（见 ⑥b 新单）。
+
+## 未做
+
+- ⑥b（见上，已另立单）。
+- ⑧ 的取舍只落文档，没有可红的用例。
