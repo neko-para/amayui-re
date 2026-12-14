@@ -66,7 +66,9 @@ helper 36 B 入 / 40 B 出（⛔ 不拷 eip）、只返回 `0` / `HANDOFF+next`�
 闭包档的 D→U **直接**调用走它（1,213 处 call）；单根/间接/handoff 不变。守卫：`tests/proto_dabi.cpp` 的 G2 单测 + `tools/test/du-call.test.mjs` 的 G1 形状（改回 handoff / 删 9 槽落回 ⇒ 红）。
 ON 全闭包仍绿（`00498AE4`/240/arena/`misses=0`/`specialized=2635`）；**`table lookups` 3,899,901 → 3,400,948（−12.79%）**；
 `dispatches` 2,209,466 → 2,239,415、`d2d-calls` 141,698 → 170,609、`shim-shell` 3,915 → 3,929（如实记）。
-⇒ 但 lookups 仍高于 OFF 的 2.23M；A/B 墙钟**还没重测**（下一步）。
+⇒ lookups 仍比 OFF 高 51.6%（差 1.16M，见下）。
+**A/B 重测（`.tmp/measure2/report.md`）**：OFF 中位 3.9365 s vs ON 3.6630 s（中位 ON 快 6.95%；逐对差中位 2.73%；7/10 OFF 更慢）；
+⚠ 测时机器 load ≈105–136（无关的 Xcode/bazel 构建）⇒ 跨轮绝对值不可比、逐对翻转 3/10 ⇒ **不能下"有可分辨收益"的结论**；须静默重测。
 
 ## 未决 / 下一步
 
