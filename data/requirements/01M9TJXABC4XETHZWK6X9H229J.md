@@ -16,16 +16,16 @@
 
 ⛔ 因此"冻结为实验档 / 维持 OFF 默认"不是选项；当前所有渐进脚手架都是**待清除的债**，不是设计。
 
-## 现状盘点（2026-12-14；目标态差距）
+## 现状盘点（2026-12-15 更新；目标态差距）
 
 1. **两套 ABI 并存**：D-ABI（`%g_<EA>_in/out`、`@g_<EA>_s`、D wrapper/thunk）与 U-ABI（`@lift_cc_<root>` 返回 i32）；
    闭包档里**每个** D 分量还发一份 U 旧体（`has_old_body_ = dabi_ && dabi_closure_`，`lift_gen_emit.cpp:2149-2152`；
    wrapper `pd_old → @lift_old_<root>`，`10878-10888`）。
 2. **运行时 ABI 判定**：`@lookup_entry` 返回 `{kind, fn}`（kind 0=D / 1=U / -1=miss，`lift_gen_emit.cpp:10309-10340`）；
    `@lift_enter` 按 kind switch；`@lift_entry_miss`；同步调用入口 `@lookup_entry.kind != 0` ⇒ `lift_proto_sync_not_dabi`（`lift_abi.cpp:1524`）。
-3. **渐进脚手架**：`shimShellMigrated` 显式 12 槽清单（`lift_iat.h:158+`；其余 298 槽未迁）⇒ D 体 S5 站点 skip 101 个函数；
+3. **渐进脚手架**：`shimShellMigrated` 显式 42 槽清单（C1 后；其余 268 槽未迁）⇒ D 体 S5 站点 skip 91 个函数；
    `--proto-dabi` / `--proto-dabi-file` / `--proto-dabi-skip-unsupported` / `_SKIP`；(U→D) gate `9edc7aef` + old body。
-4. **覆盖缺口（全 D 之前必须补）**：D-ABI 全闭包 skip 直方图（1,332 根）：**fs/gs 234 · x87 152 · S5 call site 101 · div/idiv 29 ·
+4. **覆盖缺口（全 D 之前必须补）**：D-ABI 全闭包 skip 直方图（1,332 根）：**fs/gs 234 · x87 152 · S5 call site 91 · div/idiv 29 ·
    D-D canonical 9 · atomic 4 · S5/B resume 1 · 其它 5**。全部进 D 体 = 支持这些指令形状 + 全部 shim 站点真调用
    （含 10 个 `kTakeControlImports` 回调生产者 → 同步调用；`timeGetTime`/`PeekMessageA` 的 direct 叶子按 2026-12-14 复核已不影响壳迁移）。
 5. **U-ABI 的 shim 面**：`@lift_shim_import` / `@lift_shim_reg` / `@lift_clock_ms_direct` / `@lift_peek_direct` / `@lift_dyn` 等；
@@ -69,3 +69,9 @@
 - **D 入口链的可删项**（父级已核，未派实现）：wrapper 已判 `ea == root` ⇒ 那次 `@lift_enter→@lookup_entry(ea)→kind 0→@g_<root>`
   与直接 `call @g_<root>(host, mem, ret_ea)` 等价，属**冗余查询**（不是诊断）；9 槽拷贝属 canonical 模型（要等全 D / 改状态模型）。
   ⚠ 用户 2026-12-14："不要继续研究" ⇒ 设计审计 `entry-slim-design` 已停，不再派研究。
+
+## 进展（2026-12-15）
+
+- `REQ-01M9SCS8AKZ550C33N1R0FNG90`（split=8 全闭包）**done**：`ead92f79`；1,332 根 ON split=8 生成/构建/boot-240 指纹绿、`max-part=20,341,728 B`。
+- C1：`shimShellMigrated` 12 → 42 槽（30 个 `0x4B92F0` 用槽，`31517791`）；`specialized=807 skipped=525`；`0x4B92F0` 仍被 `DestroyWindow`/`ShowWindow` 挡（S4b 同步调用未做）。
+- 下一步：S4b 回调生产者同步调用 + 发射器 C2（非 IAT 绝对 call）+ 覆盖缺口（fs/gs 234 · x87 152 · div/idiv 29 …）。

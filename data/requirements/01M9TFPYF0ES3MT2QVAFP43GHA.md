@@ -58,3 +58,11 @@
 - **仍未解锁**：`0x4B92F0` 被 `S5: call site 0x4B9373`（`call PostMessageA`）skip；`0x418CC0` 被 `S5/B resume`（`call __CxxThrowException@8`）skip。
   下一步 **C**：wndproc 的 S5 call 站点迁移（`PostMessageA` / 后续 `DefWindowProcA` / `KillTimer` / `GetForegroundWindow` / `timeGetTime`；
   `timeGetTime` 在快速路径排除清单里 ⇒ 政策裁决），另 `0x418CC0` 的 S5/B resume。
+
+## 进展（2026-12-15 · C1 30 槽 + split=8 修好）
+
+- 先决：split=8 全闭包已修（`REQ-01M9SCS8AKZ550C33N1R0FNG90` done，`ead92f79`）；C1 = 30 个安全 shim 槽入 `shimShellMigrated`（`31517791`）：`specialized=807 skipped=525`（797/535 → 807/525），S5 skip 101→91；ON split=8 与 split=1 define 集合相同。
+- `0x4B92F0` 仍 skip（`0x4B967B call DestroyWindow`；其后 `0x4B9689 ShowWindow`）——这两个是 `kTakeControlImports` 回调生产者，⛔ 不能入壳，要走 S4b 同步调用；`0x4B99B7` 仍 skip（`0x4B9A17 call SendMessageA`）。
+- `0x4B92F0` 分量内还有 4 个 `call [非 IAT 绝对地址]`（`0x4B9A2E/0x4B9A6D/0x4B9AE1/0x4B9F60`；槽 0x55E1B8/E1D0/E1CC）撞 `emitProtoCall` 的 `absoluteSlotEa` 判据——设计复审的 C2（改成 `absoluteSlotEa && import_slots.count(slot)`），未实现；拆开要等 S4b 一起才可观察。
+- 下一步：① 回调生产者（`DestroyWindow`/`ShowWindow`/`SendMessageA` 等）迁同步调用；② 非 IAT 绝对 call 的发射器判据（C2）；③ 其它回调 EA（`0x45EAC0` fs/gs 等）。⇒ `REQ-01M9SD822…` 仍 blocked 在本单。
+- 工作稿：`docs/03-emulator/v13/wndproc/` 与 `docs/03-emulator/v13/split8/`。
