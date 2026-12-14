@@ -1081,7 +1081,8 @@ extern "C" void lift_tick_host(void* host, std::uint32_t n) {
 // ★ P2b-2：闭包的停机面。只写宿主状态（running / stop_why），不搬 guest 状态。
 extern "C" void lift_proto_stop(void* host, std::uint32_t ea, std::uint32_t kind) {
     ProtoHost& h = *static_cast<ProtoHost*>(host);
-    if (h.cpu != nullptr) ::lift_stop(h.cpu, ea, kind);
+    assert(h.cpu != nullptr);
+    ::lift_stop(h.cpu, ea, kind);
 }
 
 // ★ P2b-2：D→D 站点的观察计数（原型读数；⛔ 不是产品税）。
@@ -1133,6 +1134,7 @@ namespace {
 std::uint32_t protoStepOnce(ProtoHost& h, std::uint32_t target, std::uint32_t mode) {
     assert(h.cpu != nullptr);
     X86& cpu = *h.cpu;
+    assert(cpu.mem != nullptr);
     // 40 B = GuestRegs（r[8] + eflags + eip）；与 `X86` 前 40 B 同布局（第二层静态断言在下面）。
     std::memcpy(static_cast<void*>(&cpu), &h.state, sizeof(GuestRegs));
     // ★ 派发表查找的**唯一安装点**是 `lift::liftDynLookup`（`AotHost::run` 无条件装）。
@@ -1163,7 +1165,7 @@ std::uint32_t protoStepOnce(ProtoHost& h, std::uint32_t target, std::uint32_t mo
                          cpu.r[5], cpu.r[6], cpu.r[7], cpu.eflags,
                          static_cast<unsigned long long>(cpu.insns));
         }
-        next = fn(&cpu, cpu.mem != nullptr ? cpu.mem->host(0) : nullptr, target);
+        next = fn(&cpu, cpu.mem->host(0), target);
         if (mode == 0) {
             protoCount(kCtrBridgeCalls);
             protoCountBy(kCtrBridgeBytes, 2 * sizeof(GuestRegs));
@@ -1383,6 +1385,8 @@ extern "C" void lift_proto_shim_shell(void* host, std::uint32_t import_index,
     HostCtx& h = *static_cast<HostCtx*>(host);
     assert(h.cpu != nullptr);
     X86& cpu = *h.cpu;
+    assert(cpu.mem != nullptr);
+    assert(cpu.shims != nullptr);
     ShimOutRaw* out = static_cast<ShimOutRaw*>(out_ptr);
     // ① canonical → cpu 40 B（与 ③ `lift_proto_shim_stub` **同一口径 / 同一笔记账**；
     //    ⛔ 268 B 会把 40..267 的全零盖进 cpu ⇒ 清掉 x87 / fs·gs 基址）。
@@ -1395,10 +1399,10 @@ extern "C" void lift_proto_shim_shell(void* host, std::uint32_t import_index,
     };
     // ② 入口口径（逐字照 `liftShimCommon`：dispatcher 命中 shim 块时 cpu.eip 就是这个桩 EA）。
     cpu.esp() = sp;
-    const ShimDef* def = cpu.shims != nullptr ? cpu.shims->byImportIndex(import_index) : nullptr;
+    const ShimDef* def = cpu.shims->byImportIndex(import_index);
     if (def == nullptr || def->fn == nullptr) {
         // 与 `liftShimCommon` / 未实现导入**同一个**响亮停（⛔ 不新增静默路径）。
-        const std::uint32_t ret_ea = cpu.mem != nullptr ? cpu.mem->rd32(sp) : 0u;
+        const std::uint32_t ret_ea = cpu.mem->rd32(sp);
         lift::trapUnimplemented(cpu, "(lift)", "lift_proto_shim_shell",
                                 def == nullptr ? "byImportIndex 找不到这个导入"
                                                : "登记的 fn 为空（未实现导入）",
@@ -1411,9 +1415,9 @@ extern "C" void lift_proto_shim_shell(void* host, std::uint32_t import_index,
     cpu.eip = def->stub_ea;
     // ③ 槽一致性闸：`call [IAT 槽]` 是真间接调用 —— 槽里不是这个导入的桩 ⇒ 与今天一样**不能**
     //    当成"调这个 shim"（静态证明 AGE.EXE 0 处写 IAT 槽，所以这条不会被走到；走到就是响亮停）。
-    const std::uint32_t slotv = cpu.mem != nullptr ? cpu.mem->rd32(slot_ea) : 0u;
+    const std::uint32_t slotv = cpu.mem->rd32(slot_ea);
     if (slotv != def->stub_ea) {
-        const std::uint32_t ret_ea = cpu.mem != nullptr ? cpu.mem->rd32(sp) : 0u;
+        const std::uint32_t ret_ea = cpu.mem->rd32(sp);
         lift::trapUnimplemented(cpu, "(lift)", "lift_proto_shim_shell",
                                 "IAT 槽值 != 该导入的桩 EA（槽被改写 / 表没 bind）", ret_ea, slot_ea);
         shellSyncOut();
@@ -1503,10 +1507,7 @@ void noteNotDispatchableStop(X86& cpu, std::uint32_t ea, const char* why) {
 
 std::uint32_t guestSyncSentinel(X86& cpu, const char** why) {
     if (why != nullptr) *why = nullptr;
-    if (cpu.shims == nullptr) {
-        if (why != nullptr) *why = "cpu.shims 为空（没有 shim 注册表）";
-        return 0;
-    }
+    assert(cpu.shims != nullptr);
     ShimDef* d = cpu.shims->findMutable("lift", "__guest_sync_return");
     if (d == nullptr || d->stub_ea == 0) {
         // `addRuntime` 是幂等的（复用同一条登记、不改 id）；桩页没配置时它拒绝发号 ⇒ 返回 0。
@@ -1524,7 +1525,7 @@ std::uint32_t guestSyncSentinel(X86& cpu, const char** why) {
 extern "C" void lift_proto_sync_not_dabi(void* host, std::uint32_t callee) {
     assert(host != nullptr);
     HostCtx& h = *static_cast<HostCtx*>(host);
-    if (h.cpu == nullptr) return;
+    assert(h.cpu != nullptr);
     X86& cpu = *h.cpu;
     // 点名 EA（§13.3.4 的"响亮停并点名"）；置停由生成物返回 status 1 收口。
     //   ★ S4b / ④（复审 R6）：本消息**只**讲入口判据。HANDOFF 续接失败是另一件事
@@ -1551,7 +1552,7 @@ extern "C" void lift_proto_sync_not_dabi(void* host, std::uint32_t callee) {
 extern "C" void lift_proto_sync_lost(void* host, std::uint32_t ea, std::uint32_t cause) {
     assert(host != nullptr);
     HostCtx& h = *static_cast<HostCtx*>(host);
-    if (h.cpu == nullptr) return;
+    assert(h.cpu != nullptr);
     X86& cpu = *h.cpu;
     static thread_local char buf[256];
     switch (cause) {
@@ -1597,7 +1598,9 @@ GuestSyncResult callGuestSync(X86& cpu, const char* api, std::uint32_t callee,
     GuestSyncResult out;
     // OFF 构建 / 没有生成物 ⇒ 原语不存在（发起方保持旧路；⛔ 不是入口判据的静默回退）。
     if (!guestSyncAvailable()) return out;
-    if (cpu.mem == nullptr || cpu.calls == nullptr || cpu.shims == nullptr || callee == 0 ||
+    assert(cpu.mem != nullptr);
+    assert(cpu.shims != nullptr);
+    if (cpu.calls == nullptr || callee == 0 ||
         ret_sentinel == 0 || (argc != 0 && args == nullptr)) {
         return out;
     }
@@ -1799,12 +1802,12 @@ extern "C" void lift_proto_instr_hook(void* host) {
 }
 
 // ★ `@lift_enter` 的 miss 臂：响亮停（`status=1` ⇒ wrapper 翻成 `kLiftHalt`）。
-extern "C" GuestRet lift_entry_miss(void* host, std::uint32_t target, std::uint32_t kind) {    ProtoHost& h = *static_cast<ProtoHost*>(host);
-    if (h.cpu != nullptr) {
-        h.cpu->running = false;
-        h.cpu->stop_why = "proto-dabi: @lookup_entry miss（原型只有一个 entry）";
-        (void)kind;
-    }
+extern "C" GuestRet lift_entry_miss(void* host, std::uint32_t target, std::uint32_t kind) {
+    ProtoHost& h = *static_cast<ProtoHost*>(host);
+    assert(h.cpu != nullptr);
+    h.cpu->running = false;
+    h.cpu->stop_why = "proto-dabi: @lookup_entry miss（原型只有一个 entry）";
+    (void)kind;
     return GuestRet{1u, target};
 }
 
