@@ -98,6 +98,22 @@ const CORE_FILES = [
   //   输入 / 文件写入，但它在 `src/plugin/**` 下 ⇒ 照 ⑥ 的覆盖检查**逐文件登记**（漏登记会红）。
   'apps/emulator-lift/src/plugin/plugin_search.h',
   'apps/emulator-lift/src/plugin/plugin_search.cpp',
+  // ★ 随包插件清单（`resources/plugins/index.json`）的纯解析 / 纯决策，以及插件脚本 BIN 注册
+  //   （`ctx.mountScriptBins`：合成 zone-6 扩展索引 / 影子或虚拟挂载）与插件私有脚本 opcode
+  //   `0x3F2` 的业务层（opcode / operands / format / 一次性表项安装）。它们都在 `src/plugin/**`
+  //   下、同属"插件能施加 guest / 宿主 I/O"的第二入口面 ⇒ 照 ⑥ 逐文件登记。
+  'apps/emulator-lift/src/plugin/plugin_index.h',
+  'apps/emulator-lift/src/plugin/plugin_index.cpp',
+  'apps/emulator-lift/src/plugin/plugin_script_bins.h',
+  'apps/emulator-lift/src/plugin/plugin_script_bins.cpp',
+  'apps/emulator-lift/src/plugin/plugin_script_format.h',
+  'apps/emulator-lift/src/plugin/plugin_script_format.cpp',
+  'apps/emulator-lift/src/plugin/plugin_script_opcode.h',
+  'apps/emulator-lift/src/plugin/plugin_script_opcode.cpp',
+  'apps/emulator-lift/src/plugin/plugin_script_opcode_install.h',
+  'apps/emulator-lift/src/plugin/plugin_script_opcode_install.cpp',
+  'apps/emulator-lift/src/plugin/plugin_script_operands.h',
+  'apps/emulator-lift/src/plugin/plugin_script_operands.cpp',
 ];
 
 /** ★ 核心不许出现的词（每条都是"配方 VM 的一个形状"；理由见头注 ②）。 */
