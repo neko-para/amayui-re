@@ -5802,9 +5802,11 @@ void FnEmit::emitProtoCall(const Insn& in) {
     //   判据（与上面三个静态分支互补，⛔ 不放宽到"所有间接调用"）：
     //     · `call %reg` 且站点**不在** `structure_.import_call_sites`（must 格没有唯一定义 ⇒
     //       vtable / 计算地址；前置 C 已把"溯源唯一且槽在清单里"的站点迁壳）；
-    //     · `call [mem]` 且操作数**不是** `absoluteSlotEa`（纯绝对 IAT 槽；那种站点的槽已知，
-    //       保持上面壳分支 / 旧路的现状）。
-    //   ⇒ 静态可解析的站点（`absoluteSlotEa` / 导入 thunk / `import_call_sites`）一个字节都不改；
+    //     · `call [mem]` 且操作数**不是 `import_slots` 中的一项**：纯绝对地址但不是 PE 导入槽
+    //       = 运行期才知道目标的绝对全局（如 WndProc 里的 `call [0x55E1B8]`）⇒ 本分支动态 HANDOFF；
+    //       未迁的 IAT 槽**仍是静态已解析**（不进本分支）⇒ 落到末尾 S5 响亮 fail（⛔ 不许用动态
+    //       HANDOFF 绕过壳的栈清理 / esp 断言与 S5 闸门）。
+    //   ⇒ 静态可解析的站点（`import_slots` 中的槽 / 导入 thunk / `import_call_sites`）一个字节都不改；
     //     不满足本分支的站点（命中上面任一静态面）也一个字节都不改。
     if (op.kind == OpKind::Reg || op.kind == OpKind::Mem) {
         bool statically_resolved = false;
@@ -5812,7 +5814,10 @@ void FnEmit::emitProtoCall(const Insn& in) {
             statically_resolved = structure_.import_call_sites.count(in.ea) != 0;
         } else {
             std::uint32_t slot = 0;
-            statically_resolved = absoluteSlotEa(op, &slot);
+            // ★ C2：`absoluteSlotEa` 只说明"操作数是纯绝对地址"，**不等于**它是 PE 导入槽。
+            //   未迁 IAT 槽要落 S5 fail；非 IAT 绝对 call 走运行期动态 HANDOFF。
+            statically_resolved =
+                absoluteSlotEa(op, &slot) && structure_.import_slots.count(slot) != 0;
         }
         if (!statically_resolved) {
             // 与前置 B 同一条**响亮失败面**：本帧放弃后宿主必须能从 `ret` 继续（call resume 在
