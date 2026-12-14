@@ -17,8 +17,8 @@ v13（S0–S5）改了调用点的形状 ⇒ 105 根之上的边界必须**重�
 |---|---|---|---|
 | **M1 生成** | `lift-gen --split 1 --proto-dabi-file aot/closure.txt --proto-dabi-skip-unsupported` | `exit 0` + `specialized+skipped==3376` + `.ll` 落盘 | ✅ 绿 |
 | **M2 编译** | 同一份 `.ll` 走 `clang -c -O2 -flto` | `build_exit=0` | ✅ 绿 |
-| **M3 跑** | boot-240（三态 oracle） | `stop_ea=00498AE4` / `frames=240` / arena / `misses=0` | ❌ **崩** |
-| **M4 归因** | 只在 M3 红时做：按**形状类**分层 | 失败形态点名到 `@g_<EA>_s` 的形状 | 🔜 **进行中**（见文末 `M3 现场`） |
+| **M3 跑** | boot-240（三态 oracle） | `stop_ea=00498AE4` / `frames=240` / arena / `misses=0` | ✅ **绿**（2026-12-14；见下） |
+| **M4 归因** | 只在 M3 红时做：按**形状类**分层 | 失败形态点名到 `@g_<EA>_s` 的形状 | ✅ 两条根因已修（rep `320ea479` / root-phi `ad3934f7`） |
 | **M5 具名 route** | SAVE10（⛔ 只作指纹，不作 A/B） | `sync-call=42 ok=42 stop=0`（回调 EA 需与根集取并集） | 未做（105 根档已验过） |
 | **M6 形状** | 产物形状读数 | `rg 'lift_shim_post\|pd_cont_\|sp_over'` = 0 · seam define = 1 | ✅（M1 产物 0/0/0、seam 1） |
 
@@ -44,6 +44,13 @@ v13（S0–S5）改了调用点的形状 ⇒ 105 根之上的边界必须**重�
 
 - M4（形状类归因）、M5（全闭包 SAVE10）、post-K1 重跑。
 - `split=8` 的形状工作（散开选中分量 / support chunk 只发一份 / 重新裁决 20 MB 上界）。
+
+## M3 绿（2026-12-14 · 全闭包 3,376 根 / split=1）
+
+两次对照（**带 U→D gate `9edc7aef`** 与 **不带 gate**，后者临时关 `uCallCallee` 改道并逐字节还原）**都绿**：
+`oracle=green`、`run_exit=0`、`stop_ea=00498AE4`、`frames=240`、arena `108595152/108595152/21`、`table misses=0`、
+`specialized=2635 skipped=741 of 3376`、`build_exit=0`（119 / 128 s）、`insns≈697–699M`。
+⇒ 全闭包 now 能跑满 240 帧。**gate 已不是正确性必需**（两次都绿）；它的去留 = 代价（.ll +16–20%） vs "渐进启用的安全不变量"，待测量后裁决。
 
 ## M3 现场 / M4 归因（2026-12-14，两轮读数）
 
