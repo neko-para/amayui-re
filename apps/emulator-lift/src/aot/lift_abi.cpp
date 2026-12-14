@@ -906,9 +906,6 @@ enum Ctr : std::size_t {
     kCtrShimBytes,        // ③ 桩页 / `%ShimOut` 壳的 2×40 B
     kCtrRepBulk,          // rep 快路径调用
     kCtrRepBytes,         // rep 的 2×40 B
-    kCtrCallbackPump,     // ★ P2b-6：内联回调泵进入
-    kCtrCallbackResume,   // ★ P2b-6：一次回调在同一个宿主调用里跑完
-    kCtrCallbackNotEntry, // ★ P2b-6：泵内入口不匹配 ⇒ ⑤ 降级一次
     kCtrFaultStateStore,  // ★ P2b-6：fault 冷块提交次数
     kCtrHostBytes,        // ★ P2b-6：host 边界单向同步字节（40 B/次）
     kCtrHostIn,           // ★ P2b-6：canonical → cpu 次数
@@ -983,9 +980,6 @@ ProtoDabiStats protoDabiStats() {
     s.shim_shell_esp_bad = ctr(kCtrShimShellEspBad);
     s.rep_bulk = ctr(kCtrRepBulk);
     s.rep_bytes = ctr(kCtrRepBytes);
-    s.callback_pump = ctr(kCtrCallbackPump);
-    s.callback_resume = ctr(kCtrCallbackResume);
-    s.callback_not_entry = ctr(kCtrCallbackNotEntry);
     s.fault_state_store = ctr(kCtrFaultStateStore);
     s.host_bytes = ctr(kCtrHostBytes);
     s.host_syncs_in = ctr(kCtrHostIn);
@@ -998,7 +992,6 @@ ProtoDabiStats protoDabiStats() {
         s.by_role[r].dispatches = g_proto_role_ctr[r][kCtrDispatches].load(std::memory_order_relaxed);
         s.by_role[r].shim_bytes = g_proto_role_ctr[r][kCtrShimBytes].load(std::memory_order_relaxed);
         s.by_role[r].rep_bulk = g_proto_role_ctr[r][kCtrRepBulk].load(std::memory_order_relaxed);
-        s.by_role[r].callback_pump = g_proto_role_ctr[r][kCtrCallbackPump].load(std::memory_order_relaxed);
         s.by_role[r].fault_state_store =
             g_proto_role_ctr[r][kCtrFaultStateStore].load(std::memory_order_relaxed);
     }
@@ -1579,169 +1572,6 @@ extern "C" bool lift_proto_rep_bulk(void* host, std::uint32_t ea, std::uint32_t 
     return done;
 }
 
-// ★ P2b-4 ④：回调判据 —— 与 v14 §3.7 的 `@callback_active` 逐字同义：
-//   `GuestCallStack::active()` **or** `cpu.shim.callback.active`（**只判活动**，⛔ 不判入口）。
-//   ★ S5a 删除五分类 adapter 后，它仍由 HANDOFF 的 `pd_handoff_*` 与回调泵的 `cp_chk_active` 调用。
-extern "C" std::uint32_t lift_proto_callback_active(void* host) {
-    assert(host != nullptr);
-    ProtoHost& h = *static_cast<ProtoHost*>(host);
-    assert(h.cpu != nullptr);
-    const X86& cpu = *h.cpu;
-    const bool calls_active = cpu.calls != nullptr && cpu.calls->active();
-    return (calls_active || cpu.shim.callback.active) ? 1u : 0u;
-}
-
-// ★ P2b-4 ④：**入口校验**（v14 §3.7 / §4.6）。
-//   收到控制的三条来源（都必须由**宿主泵**接，⛔ 不能在生成物里自己跑）：
-//     ① `GuestCallStack::kContinuationEa`（回调 `ret` 到的续延哨兵）
-//     ② `kTimerCallbackReturnEa`（winmm 定时器回调返回点）
-//     ③ `kSehHandlerReturnEa`（SEH handler 的合成返回点）
-//   两条回调机制（机制 2 优先，与 v14 的顺序一致）：
-//     · `cpu.shim.callback.active && next == callback_ea`；
-//     · `GuestCallStack::active() && next == currentFn()`（`currentFn()` = v14 要求新增的只读访问器）。
-//   都不命中 ⇒ **返回 0**。
-//   ★ S5a 删掉五分类 adapter 后本函数**没有调用点**（符号保留、S5c 一并清）；因此这里**不再计数**
-//     （它原来记的是 adapter ④ 的两档读数，那两列已随 adapter 删除）。
-//   ⛔ 不许"只要 active 就把任意 EA 当回调"（2026-12-13 实测：字体枚举回调体内再进 v1 帧时，
-//   `_malloc` 的 resume EA 被误判成回调 ⇒ HANDOFF 丢 D 帧、宿主停在一个垃圾 EA）。
-extern "C" std::uint32_t lift_proto_callback_match(void* host, std::uint32_t next) {
-    assert(host != nullptr);
-    ProtoHost& h = *static_cast<ProtoHost*>(host);
-    assert(h.cpu != nullptr);
-    const X86& cpu = *h.cpu;
-    const bool synthetic = next == GuestCallStack::kContinuationEa || next == kTimerCallbackReturnEa ||
-                           next == kSehHandlerReturnEa;
-    const bool cb2 = cpu.shim.callback.active && next == cpu.shim.callback.callback_ea;
-    const bool cb1 = cpu.calls != nullptr && cpu.calls->active() && next == cpu.calls->currentFn();
-    if (synthetic || cb2 || cb1) {
-        static const bool trace_cb = std::getenv("LIFT_PROTO_DABI_TRACE") != nullptr;
-        if (trace_cb) {
-            std::fprintf(stderr, "[callback] entry match next=%08X (%s)\n", next,
-                         synthetic ? "synthetic" : (cb2 ? "shim.callback" : "calls.currentFn"));
-        }
-        return 1u;
-    }
-    static const bool trace_deg = std::getenv("LIFT_PROTO_DABI_TRACE") != nullptr;
-    if (trace_deg) {
-        std::fprintf(stderr, "[callback] NOT-entry next=%08X\n", next);
-    }
-    return 0u;
-}
-
-// ★ P2b-6：泵内的只读入口判据（同一份 `cb2/cb1`，⛔ 不计数、不含 synthetic EA）。
-extern "C" std::uint32_t lift_proto_callback_is_entry(void* host, std::uint32_t next) {
-    assert(host != nullptr);
-    HostCtx& h = *static_cast<HostCtx*>(host);
-    assert(h.cpu != nullptr);
-    const X86& cpu = *h.cpu;
-    const bool cb2 = cpu.shim.callback.active && next == cpu.shim.callback.callback_ea;
-    const bool cb1 = cpu.calls != nullptr && cpu.calls->active() && next == cpu.calls->currentFn();
-    return (cb2 || cb1) ? 1u : 0u;
-}
-
-// =====================================================================================
-//
-//   v14 §4.6 的循环里各有一步"必须落到 C++"：`[canonical.esp]` 取值、`GuestCallStack::resume`
-//   （续延桩的既有实现）、跑完回调后的 `canonical → cpu` 同步、以及"合成续延 EA 交回宿主"。
-//   ⛔ 这里**不写第二套回调语义**：回调本身仍由生成的 `@lift_enter` 派发（= 入口表），
-//   续延仍是 `GuestCallStack::resume`（`cpu.shim.callback` 那条的续延是桩页 EA ⇒ 走 ③）。
-//   ⛔ 不比较 `kContinuationEa` 字面量在 IR 里 —— 判据在本文件的 `is_cont`（与 host 泵同一份来源）。
-// =====================================================================================
-extern "C" void lift_proto_callback_pump_enter(void* host) {
-    (void)host;
-    protoCount(kCtrCallbackPump);
-    static const bool trace = std::getenv("LIFT_PROTO_DABI_TRACE") != nullptr;
-    if (trace) {
-        HostCtx& h = *static_cast<HostCtx*>(host);
-        std::fprintf(stderr, "[cb-pump] enter host=%p cpu=%p state.esp=%08X state.eip=%08X\n", host,
-                     static_cast<void*>(h.cpu), h.state.r.r[4], h.state.r.eip);
-    }
-}
-
-// 回调跑完（`@lift_enter` 返回 status 0）之后：`canonical → cpu` 40 B（方向不变量）。
-// 下一轮从 `canonical.eip`（= `start()` 写的续延哨兵）继续。
-extern "C" void lift_proto_callback_after_call(void* host) {
-    assert(host != nullptr);
-    HostCtx& h = *static_cast<HostCtx*>(host);
-    protoSyncIn(h);
-}
-
-// 整条回调链回到调用点（泵的 `cp_resume`）：**一次**完整的回调在这一个宿主调用里跑完。
-extern "C" void lift_proto_callback_done(void* host) {
-    (void)host;
-    protoCount(kCtrCallbackResume);
-}
-
-extern "C" void lift_proto_callback_not_entry(void* host) {
-    (void)host;
-    protoCount(kCtrCallbackNotEntry);
-}
-
-// 回调帧槽里的续延 EA（`GuestCallStack::start()` / `startGuestCallback` 写的那一格）。
-//   `canonical.esp` 是当前值（调用点已提交 9 槽）⇒ `[esp]` 就是帧槽。
-extern "C" std::uint32_t lift_proto_callback_sentinel(void* host) {
-    assert(host != nullptr);
-    HostCtx& h = *static_cast<HostCtx*>(host);
-    assert(h.cpu != nullptr);
-    assert(h.cpu->mem != nullptr);
-    const std::uint32_t sent = h.cpu->mem->rd32(h.state.r.r[4]);
-    static const bool trace = std::getenv("LIFT_PROTO_DABI_TRACE") != nullptr;
-    if (trace) std::fprintf(stderr, "[cb-pump] sentinel @%08X = %08X\n", h.state.r.r[4], sent);
-    return sent;
-}
-
-// 只读判据：`calls_.active() && ea == kContinuationEa`（机制 1 的续延）。
-//   机制 2（`cpu.shim.callback`）的续延是`ShimRegistry` 发的**桩 EA** ⇒ 走泵的 ③（`in_stub_page`）。
-extern "C" std::uint32_t lift_proto_callback_is_cont(void* host, std::uint32_t ea) {
-    assert(host != nullptr);
-    HostCtx& h = *static_cast<HostCtx*>(host);
-    assert(h.cpu != nullptr);
-    const X86& cpu = *h.cpu;
-    const bool active = cpu.calls != nullptr && cpu.calls->active();
-    static const bool trace = std::getenv("LIFT_PROTO_DABI_TRACE") != nullptr;
-    if (trace) {
-        std::fprintf(stderr, "[is-cont] ea=%08X calls=%d active=%d\n", ea, cpu.calls != nullptr ? 1 : 0,
-                     active ? 1 : 0);
-    }
-    return (active && ea == GuestCallStack::kContinuationEa) ? 1u : 0u;
-}
-
-// `kTimerCallbackReturnEa` / `kSehHandlerReturnEa` 是**宿主合成**返回点（不在桩页、不在派发表）：
-//   P2b-4 的 ④ 把它们当"命中"是为了交回宿主；P2b-6 的内联泵同样只把它们**原样 HANDOFF**
-//   （winmm 的返回点属于第二上下文；SEH handler 返回点属于 SEH 泵 = P4）。
-extern "C" std::uint32_t lift_proto_callback_host_ea(void* host, std::uint32_t ea) {
-    (void)host;
-    return (ea == kTimerCallbackReturnEa || ea == kSehHandlerReturnEa) ? 1u : 0u;
-}
-
-// 机制 1 的续延：调**既有** `GuestCallStack::resume()`（它自己处理多回调 / nested / 令牌）。
-//   返回下一 EA；失败 ⇒ 响亮停并返回 `kProtoNotDispatched`（⇒ IR 的响亮停）。
-extern "C" std::uint32_t lift_proto_callback_cont_resume(void* host) {
-    assert(host != nullptr);
-    HostCtx& h = *static_cast<HostCtx*>(host);
-    assert(h.cpu != nullptr);
-    X86& cpu = *h.cpu;
-    if (cpu.calls == nullptr) {
-        cpu.running = false;
-        cpu.stop_why = "proto-dabi: callback pump 的续延没有 GuestCallStack";
-        return kProtoNotDispatched;
-    }
-    std::string err;
-    if (!cpu.calls->resume(cpu, &err)) {
-        std::fprintf(stderr, "[cb-pump] continuation resume 失败：%s\n", err.c_str());
-        cpu.running = false;
-        cpu.stop_why = "proto-dabi: GuestCallStack::resume 失败（详见 stderr）";
-        return kProtoNotDispatched;
-    }
-    // 方向不变量：resume 改了 esp / eip / eax（续延的 shim_result）⇒ 回写 canonical。
-    protoSyncOut(h);
-    static const bool trace = std::getenv("LIFT_PROTO_DABI_TRACE") != nullptr;
-    if (trace) {
-        std::fprintf(stderr, "[cb-pump] continuation resume next=%08X esp=%08X\n", cpu.eip, cpu.esp());
-    }
-    return cpu.eip;
-}
-
 // ★ P2b-6：fault 冷块提交。只从 fault 类停机（hlt/int3/int/invalid）的冷块调用 ⇒ 正常路径 0。
 //   `cpu → canonical` 40 B（精确当前现场）+ `fault_state_store` 计数；⛔ 不写 x87/XMM。
 extern "C" void lift_proto_fault_commit(void* host) {
@@ -1795,17 +1625,6 @@ extern "C" void lift_proto_instr_hook(void* host) {
     assert(h.cpu != nullptr);
     ::lift_instr_hook(h.cpu);  // 只读契约：⛔ 不做任何同步（M45-4 判据 = canonical 逐字节相同）
 }
-
-// ★ P2b-4：**响亮停**（保留值 0 / 0xFFFFFFFF、桩页链上界）。
-//   与 `lift_proto_stop`（guest hlt / int3）分开：这里的 EA 是"分类拒绝继续"的那个值。
-//   ★ S5a：五分类 adapter 已删除 ⇒ 只剩 `emitProtoCallbackPump` 的两个响亮停出口在调它；
-//     按类读数随 adapter 的计数列一起删除 ⇒ 这里只置停，不再计数。
-extern "C" void lift_proto_shim_post_stop(void* host, std::uint32_t ea) {
-    assert(host != nullptr);
-    ProtoHost& h = *static_cast<ProtoHost*>(host);
-    if (h.cpu != nullptr) ::lift_stop(h.cpu, ea, ::kLiftStopOther);
-}
-
 
 // ★ `@lift_enter` 的 miss 臂：响亮停（`status=1` ⇒ wrapper 翻成 `kLiftHalt`）。
 extern "C" GuestRet lift_entry_miss(void* host, std::uint32_t target, std::uint32_t kind) {    ProtoHost& h = *static_cast<ProtoHost*>(host);

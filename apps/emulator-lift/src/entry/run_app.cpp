@@ -2401,7 +2401,6 @@ int runApp(int argc, char** argv, const AppOptions& options) {
                         " d2d-ok=%llu bridge-calls=%llu bridge-bytes=%llu"
                         " shim-bytes=%llu rep-bulk=%llu rep-bytes=%llu"
                         " shim-shell=%llu shim-shell-esp-bad=%llu"
-                        " callback-pump=%llu callback-resume=%llu callback-not-entry=%llu"
                         " fault-state-store=%llu"
                         " host-bytes=%llu host-in=%llu host-out=%llu"
                         " sync-call=%llu sync-call-ok=%llu sync-call-stop=%llu roles=%X"
@@ -2409,7 +2408,6 @@ int runApp(int argc, char** argv, const AppOptions& options) {
                         "bridge=调用点第一次派发（S5a 后无发射点）；"
                         "shim-bytes=③桩页 / %%ShimOut 壳的 2×40 B / rep-bulk=闭包 rep 快路径 / rep-bytes=2×40 B/次；"
                         "shim-shell=%%ShimOut 薄壳执行次数 / shim-shell-esp-bad=esp 断言失败次数(sp+4+stdcall_bytes)；"
-                        "callback-pump=内联泵进入 / callback-resume=回调在同一宿主调用里跑完 /"
                         "fault-state-store=fault 冷块提交 /"
                         "host-bytes=宿主边界单向 40 B 同步（⛔ 不是 268）/"
                         "sync-call=宿主→guest 同步调用（S4a；入口判据之前）/ sync-call-ok=status 0 /"
@@ -2427,9 +2425,6 @@ int runApp(int argc, char** argv, const AppOptions& options) {
                         static_cast<unsigned long long>(ps.rep_bytes),
                         static_cast<unsigned long long>(ps.shim_shell),
                         static_cast<unsigned long long>(ps.shim_shell_esp_bad),
-                        static_cast<unsigned long long>(ps.callback_pump),
-                        static_cast<unsigned long long>(ps.callback_resume),
-                        static_cast<unsigned long long>(ps.callback_not_entry),
                         static_cast<unsigned long long>(ps.fault_state_store),
                         static_cast<unsigned long long>(ps.host_bytes),
                         static_cast<unsigned long long>(ps.host_syncs_in),
@@ -2442,12 +2437,11 @@ int runApp(int argc, char** argv, const AppOptions& options) {
             static const char* const kRoleName[4] = {"main", "feeder", "winmm", "seh"};
             for (int r = 0; r < 4; ++r) {
                 std::printf("proto-dabi-ctx: role=%s dispatches=%llu shim-bytes=%llu rep-bulk=%llu"
-                            " callback-pump=%llu fault-state-store=%llu\n",
+                            " fault-state-store=%llu\n",
                             kRoleName[r],
                             static_cast<unsigned long long>(ps.by_role[r].dispatches),
                             static_cast<unsigned long long>(ps.by_role[r].shim_bytes),
                             static_cast<unsigned long long>(ps.by_role[r].rep_bulk),
-                            static_cast<unsigned long long>(ps.by_role[r].callback_pump),
                             static_cast<unsigned long long>(ps.by_role[r].fault_state_store));
             }
         }

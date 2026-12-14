@@ -1,4 +1,4 @@
-/** @env pure @kind gate @why AOT 臂重新长出第三份语义实现（`--native-overrides`）· 逐帧日志回到缺省档（行数随帧数增长）· 或启动快照的区域表回到缺省档（28 行噪音）—— 三条都会让"缺省档的读数面"被静默改回去 */
+/** @env pure @kind gate @why AOT 臂重新长出第三份语义实现（`--native-overrides`）· 逐帧日志回到缺省档（行数随帧数增长）· 启动快照的区域表回到缺省档（28 行噪音）· 或死回调泵的发射器 / 只被它引用的 12 个 runtime 被分半加回来（分两次提交必链接红）—— 四条都会让"缺省档的读数面 / 构建形状"被静默改回去 */
 /**
  * `apps/emulator-lift/src/aot/` 的**源码形态守卫**（纯文本，不构建、不跑 exe）。
  *
@@ -33,6 +33,7 @@ const AOT_APP = new URL('apps/emulator-lift/src/entry/run_app.cpp', ROOT);
 const AOT_RUN = new URL('apps/emulator-lift/src/aot/aot_run.cpp', ROOT);
 const AOT_HOST_H = new URL('apps/emulator-lift/src/aot/aot_host.h', ROOT);
 const AOT_HOST_CPP = new URL('apps/emulator-lift/src/aot/aot_host.cpp', ROOT);
+const GEN_EMIT = new URL('apps/emulator-lift/src/gen/lift_gen_emit.cpp', ROOT);
 
 function read(url) {
   return fs.readFileSync(url, 'utf8');
@@ -91,6 +92,22 @@ const FORBIDDEN_OVERRIDE_TOKENS = [
   'override  :',
   // ---- 那句错措辞（AOT 没有解释器可回退；同族写的是"回退 lifted"）----
   '回退解释器',
+];
+
+/**
+ * ★ S4b / ⑥a（`REQ-01M9R2K7WSF01NZ7FY34ZSXH1B`）：删掉的是**死回调泵**。
+ *   `nm` 证明 `-O2` 后泵仍持 10 个 `U` 引用（`lift_proto_callback_{active,after_call,cont_resume,done,
+ *   host_ea,is_cont,is_entry,not_entry,pump_enter,sentinel}` + `lift_proto_shim_post_stop`）
+ *   ⇒ 发射器与 runtime **必须一次提交删完**；分两次 = `lift-proto-rep-lifted` 当场链接红。
+ *   判据因此是"三类符号一起消失"：`emitProtoCallbackPump`（发射器）、`lift_proto_callback_*`（runtime）、
+ *   `lift_proto_shim_post_stop`（只被泵的两个响亮停出口调用）。任何一样被加回来（哪怕只是
+ *   一条 `declare`）都说明那次原子删除被部分撤回。
+ *   ⛔ 不是"换个名字再实现一遍"能过：本表按**删除面的符号**列（与 `FORBIDDEN_OVERRIDE_TOKENS` 同口径）。
+ */
+const FORBIDDEN_CALLBACK_PUMP_TOKENS = [
+  'emitProtoCallbackPump',
+  'lift_proto_callback_',
+  'lift_proto_shim_post_stop',
 ];
 
 test('① AOT 臂里不许再出现 override 机制的标识符（第三份语义实现不许回来）', () => {
@@ -211,5 +228,29 @@ test('③ guest 区域表的打印必须在 `region_log`（`--region-log`）的�
   assert.ok(
     /bool region_log\s*=\s*false\s*;/.test(read(AOT_HOST_H)),
     'aot_host.h：`AotRunOptions` 里没有 `bool region_log = false;`（`--region-log` 的字段，且必须缺省关）',
+  );
+});
+
+test('④ 死回调泵（发射器 + 12 个 runtime）不许回来 —— 原子删除，任一样加回都红', () => {
+  // ★ 扫两个面：发射器（`src/gen/lift_gen_emit.cpp`）与 runtime（`src/aot/*`）。
+  //   `declare` 在发射器里、定义在 runtime 里 ⇒ 只扫一边会漏掉"加回一条 declare"这种半撤回。
+  const surfaces = [
+    ['src/gen/lift_gen_emit.cpp', read(GEN_EMIT)],
+    ...aotSources().map(({ name, text }) => [`src/aot/${name}`, text]),
+  ];
+  const hits = [];
+  for (const [label, text] of surfaces) {
+    const lines = text.split('\n');
+    for (const token of FORBIDDEN_CALLBACK_PUMP_TOKENS) {
+      for (let i = 0; i < lines.length; i += 1) {
+        if (lines[i].includes(token)) hits.push(`${label}:${i + 1}: ${token}`);
+      }
+    }
+  }
+  assert.deepEqual(
+    hits,
+    [],
+    `死回调泵的符号回来了（S4b / ⑥a 是**原子**删除：\`nm\` 证明 -O2 后泵仍持 10 个 U 引用 ⇒ ` +
+      `发射器与 runtime 分两次改必链接红）：\n  ${hits.join('\n  ')}`,
   );
 });

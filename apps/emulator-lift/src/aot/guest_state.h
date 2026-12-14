@@ -147,18 +147,12 @@ struct ProtoDabiStats {
     //   ⛔ 不是 v14 的 2×268 B）。与 ③ 的 `shim_bytes` **分开两栏**（分母不同，§8.3）。
     std::uint64_t rep_bulk;
     std::uint64_t rep_bytes;
-    // ★ P2b-6：内联回调泵（`@lift_proto_callback_pump`）。
-    //   `callback_pump` = 进入泵 · `callback_resume` = 一次回调在**同一个宿主调用**里跑完 ·
-    //   `callback_not_entry` = 泵内入口不匹配 ⇒ ⑤ 降级一次。
-    std::uint64_t callback_pump;
-    std::uint64_t callback_resume;
-    std::uint64_t callback_not_entry;
     // ★ P2b-6：fault 冷块提交（`@lift_proto_fault_commit`；只写 GPR+eflags+eip，⛔ 不写 x87/XMM）。
     //   本原型只从 **fault 类停机**（hlt/int3/int/invalid）的冷块发射；没有这类指令 ⇒ 0
     //   （是"没有可发射的冷块"，不是"计数器未实现"）。
     std::uint64_t fault_state_store;
     // ★ P2b-6：host 边界单向同步（原型口径 = 40 B/次；⛔ 不是 v14 的 268 B）。
-    //   正常 dispatch = 0；回调泵的 canonical→cpu / cpu→canonical 与续延 resume 记在这里。
+    //   正常 dispatch = 0；宿主边界 hook 的 canonical→cpu / cpu→canonical 记在这里。
     std::uint64_t host_bytes;
     std::uint64_t host_syncs_in;   // canonical → cpu
     std::uint64_t host_syncs_out;  // cpu → canonical
@@ -177,7 +171,6 @@ struct ProtoDabiStats {
         std::uint64_t dispatches;
         std::uint64_t shim_bytes;
         std::uint64_t rep_bulk;
-        std::uint64_t callback_pump;
         std::uint64_t fault_state_store;
     };
     RoleCol by_role[4];
