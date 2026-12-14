@@ -2,8 +2,9 @@
 
 - id: REQ-01M9RS451CP1XY2CZJ4BFABZE4
 - type: req
-- status: open
+- status: done
 - parent: REQ-01M9R2K0TRR800XA2K0HMDYM10
+- done_reason: S5 前置 A 达成（提交 42331739）：静态目标 ∈ import_thunk_eas 且其唯一 jmp [纯绝对 IAT 槽] 解析出的槽 ∈ shim_shell_slots ⇒ 走 emitProtoCallShell；清单逐槽 +5（GetFileSize / GetDriveTypeA / GetLogicalDrives / GetVolumeInformationA / MessageBoxA）；槽不在清单仍走旧路（不是 fail，否则别的根集会卡死生成）。读数：shim-post 56→0（26/28）、60→1（50）；[step] mode=0 直方图 Σ=0/0/1 == shim-post；静态 thunk 站点 1/1/5→0/0/0；三档指纹不变、shim-shell +56/+56/+59 逐位对账、esp-bad=0、shim-bytes 自洽；OFF 12/12；5/5。
 
 ## 背景（2026-12-14，迁移穷尽后的实测）
 

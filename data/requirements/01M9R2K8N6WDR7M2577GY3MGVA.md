@@ -2,8 +2,9 @@
 
 - id: REQ-01M9R2K8N6WDR7M2577GY3MGVA
 - type: req
-- status: open
+- status: done
 - parent: REQ-01M9R2K0TRR800XA2K0HMDYM10
+- done_reason: S5 达成：① S5a（e760fd96）删掉 @lift_shim_post 五分类整套（adapter 两个 define + ⑤ 迭代 + 64 上界 + 独占 runtime 面/计数/汇总列；rg 94→11 行，11 行逐条可解释：5 行死泵的 _stop 引用 + 6 行 Win32 同名导入）；② S5b（b13cc0a1）删掉 pd_cont_* 真续接整族（in_frame 判据 / 9 个块 / 64 上界 / pd_cont_ok 铸 status 0），两个 HANDOFF 入口合成同一实现 ⇒ status 0 只剩 dabiCommitAndReturn 的真 ret 站点；零引用的 cont_ok/cont_fallback 计数一起删，有活引用的保留并点名。读数：26/28/50/64/105 五档指纹逐位不变（exit 0 / stopped @ 00498AE4 / frames 240 / arena 108595152/108595152/21 / misses 0）；shim-shell 564/3627/573、esp-bad=0、shim-bytes=80×shell；ON 五次构建全绿、OFF 12/12、5/5；rg pd_cont_ → 0。★ 纠正：105 根在 S5b 之前就已绿（重建 HEAD 基线 specialized=79/105、exit 0、cont-ok=54）——不是本批功劳，之前的 host WRITE fault 0x08800000 在 S0–S5a 之间消失。回调那套退役（泵 / _is_cont / _cont_resume / _shim_post_stop / callback_match / kContinuationEa 语义）不在本单，属 S4b ⑥。
 
 ## 做什么
 
