@@ -5415,6 +5415,31 @@ void FnEmit::emitProtoCall(const Insn& in) {
             return;
         }
     }
+    // ---- ★ AOT v13 / S5 前置 A（`REQ-01M9RS451CP1XY2CZJ4BFABZE4`）：**经导入 thunk 的 shim 调用** ----
+    //   `poly` 段的 `j_<name>`（`REQ-01M9R2K8N6WDR7M2577GY3MGVA` 的前置 B 已把它收成
+    //   `structure_.import_thunk_eas`，共 328 个）是**一条** `jmp <纯绝对 IAT 槽>`。所以
+    //   `call <thunk EA>` 在 guest 语义上**就是**"调那个槽的 shim"——多出来的只有一次尾跳，而尾跳
+    //   不写内存 / 不写 flags / 不发异常 ⇒ 它没有 guest 可见的副作用可丢。
+    //   判据（两条，全部是**既有**结论；⛔ 不在发射器里重新解码 / 不看助记符 / 不看 EA 范围）：
+    //     ① 静态目标 ∈ `import_thunk_slots`（键集 = `import_thunk_eas`）—— 间接目标**不进**；
+    //     ② 解析出的槽 ∈ `structure_.shim_shell_slots`（**构建期常量清单**，`gen/lift_iat.h`）——
+    //        "哪些槽能走壳"仍只由清单回答（前置 A 已把 26/28/50 三档里 5 个 thunk 槽**逐槽**入单）。
+    //   满足 ⇒ 与上面 `call [IAT 槽]` 站点**同一个** `emitProtoCallShell(in, 槽)` 形状：压 `ret` →
+    //   9 槽 → canonical → `call %ShimOut @shim_p0_<槽>(host, mem, %sp)` → status 0 时 9 槽落回 SSA +
+    //   `br bb_<ret>`（槽的 runtime 闸仍是 `rd32(槽) == def->stub_ea`）。
+    //   ★ 不满足 ② 时**仍走旧路**（不是 `fail()`）：328 个 thunk 里本趟只有 5 个槽入单，其余槽的
+    //     调用站点必须保持现状（"清单外的槽一个字节都不变"）；S5 才逐槽决定剩下那批。
+    {
+        std::uint32_t thunk_slot = 0;
+        if (op.kind == OpKind::Imm && target != 0) {
+            const auto it = structure_.import_thunk_slots.find(target);
+            if (it != structure_.import_thunk_slots.end()) thunk_slot = it->second;
+        }
+        if (thunk_slot != 0 && structure_.shim_shell_slots.count(thunk_slot) != 0) {
+            emitProtoCallShell(in, thunk_slot);
+            return;
+        }
+    }
     // ---- ★ AOT v13 / S5 前置 B（`REQ-01M9R2K8N6WDR7M2577GY3MGVA` · 设计 §13.9 裁决 (c)）----
     //   **未特化 guest 函数的调用**不再走 `mode 0` 派发 + 五分类，而是直接 HANDOFF：
     //     压返回地址（SSA esp，写 guest 内存）→ 9 槽 + `eip = callee` 提交 canonical →

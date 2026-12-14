@@ -179,6 +179,33 @@ inline bool shimShellMigrated(std::string_view module, std::string_view name) {
     if (m == "kernel32" && n == "readfile") return true;
     if (m == "kernel32" && n == "getfileattributesa") return true;
     if (m == "user32" && n == "getclientrect") return true;
+    // -----------------------------------------------------------------------------------
+    // ★ AOT v13 / S5 前置 A（`REQ-01M9RS451CP1XY2CZJ4BFABZE4`）：**经导入 thunk 的站点**所用的 5 个槽。
+    //   它们**不是**上面那批 `call [IAT 槽]` 站点（`absoluteSlotEa` 命不中）—— 站点操作数是 poly 段的
+    //   `j_<name>` thunk EA，thunk 的唯一指令才 `jmp [槽]`。逐槽证据（`.lst` 的 PE 原始字节 + 运行期
+    //   `[step] mode=0` 直方图，见 `.tmp/radical-aot/p35/prereqA-report.md`）：
+    //   · `kernel32!GetFileSize`（stdcall / argc 2；槽 `0x0051D110`，import#94）
+    //     ← thunk `0x005C30AE` = `j_GetFileSize_0`（`FF 25 10 D1 51 00`）。26/28 根 56 次、50 根 56 次。
+    //   · `kernel32!GetDriveTypeA`（stdcall / argc 1；槽 `0x0051D174`，import#119）
+    //     ← thunk `0x005C31F8` = `j_GetDriveTypeA`（`FF 25 74 D1 51 00`）。仅 50 根 2 次。
+    //   · `kernel32!GetLogicalDrives`（stdcall / argc 0；槽 `0x0051D178`，import#120）
+    //     ← thunk `0x005C31FE` = `j_GetLogicalDrives`（`FF 25 78 D1 51 00`）。仅 50 根 1 次。
+    //   · `kernel32!GetVolumeInformationA`（stdcall / argc 8；槽 `0x0051D170`，import#118）
+    //     ← thunk `0x005C31F2` = `j_GetVolumeInformationA`（`FF 25 70 D1 51 00`）。50 根 1 个静态站点、
+    //       本趟 **0 次执行**（`sub_404820` 的盘符探测分支）。
+    //   · `user32!MessageBoxA`（stdcall / argc 4；槽 `0x0051D3A4`，import#235）
+    //     ← thunk `0x005C35C1` = `j_MessageBoxA`（`FF 25 A4 D3 51 00`）。同上：1 个静态站点、0 次执行。
+    //   五者**都**：不在 `kTakeControlImports`（`lift_iat.cpp` 的 10 项回调名单独兜，本清单不含回调）、
+    //   `fastShimFor` = None（快速路径 `clock_fast` / `peek_fast` 结构性未动）、返回值只走 EAX、已实现。
+    //   ⛔ 这是**逐槽**显式清单，不是"全部导入 thunk"（328 个）：清单外的 thunk 槽一个字节都不变，
+    //     它们的站点仍走 `mode 0` + 五分类；S5 收口时才逐槽决定剩下那批。
+    //   ⛔ 上面已经入单的槽（`createfilea` 等）不再重复写（判据是名字，重复行没有语义）。
+    // -----------------------------------------------------------------------------------
+    if (m == "kernel32" && n == "getfilesize") return true;
+    if (m == "kernel32" && n == "getdrivetypea") return true;
+    if (m == "kernel32" && n == "getlogicaldrives") return true;
+    if (m == "kernel32" && n == "getvolumeinformationa") return true;
+    if (m == "user32" && n == "messageboxa") return true;
     return false;
 }
 

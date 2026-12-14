@@ -4830,6 +4830,9 @@ int main(int argc, char** argv) {
         if (!lift::aot::absoluteSlotEa(only.insns[0].op0(), &thunk_slot)) continue;
         if (gen_structure.import_slots.count(thunk_slot) == 0) continue;
         gen_structure.import_thunk_eas.insert(comp.root);
+        // ★ S5 前置 A（REQ-01M9RS451CP1XY2CZJ4BFABZE4）：同一次解析把槽一起交给发射器
+        //   （键集 == `import_thunk_eas`；⛔ 不是第二份分类，只是把"这个 thunk 跳哪个槽"带过去）。
+        gen_structure.import_thunk_slots.emplace(comp.root, thunk_slot);
     }
     if (!quiet() && !gen_structure.import_thunk_eas.empty()) {
         // 一次性读数（确定性；⛔ 不进判据）：解析出了哪些导入 thunk（用于与 `[step] mode=0` 直方图对账）。

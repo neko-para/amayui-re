@@ -251,11 +251,19 @@ struct GenStructure {
     //   形状（poly 段 `j_<name>`）= 单元的**唯一指令**是 `jmp <纯绝对 IAT 槽>`，且那个槽是 PE 导入
     //   表的一项。两条判据都是**既有**的：`absoluteSlotEa`（纯绝对地址的唯一判据）+ `import_slots`
     //   （`PeImage::imports` 的槽表）。⛔ 不按 EA 范围 / 段名 / 助记符猜。
-    //   唯一的消费者 = `emitProtoCall` 的非 D→D 分支：**调用 thunk 的站点语义上就是一次 shim 调用**
-    //   ⇒ 它**保持**旧的 `mode 0` 派发（前置 A 的处置面），只有"不是 thunk 的派发表入口"才按
-    //   §13.9 裁决 (c) 直接 HANDOFF。
+    //   两个消费者：① 前置 B 的"非 D-ABI callee ⇒ HANDOFF"分支把它当**排除条件**（经 thunk 的调用
+    //   不是 guest callee）；② 前置 A 的 thunk 分支（见下）把它当**分类条件**。
     //   ★ 空集 ⇒ 发射器一个字节都不改（既有夹具 / 不走 D-ABI 的产物）。
     std::set<std::uint32_t> import_thunk_eas;
+    // ★ AOT v13 / S5 前置 A（`REQ-01M9RS451CP1XY2CZJ4BFABZE4`）：**导入 thunk → 它唯一的槽**。
+    //   键集**就是** `import_thunk_eas`（同一次遍历、同一个 `absoluteSlotEa` 判据填的；⛔ 不是第二份分类），
+    //   值 = 那个 thunk 的**唯一指令** `jmp <纯绝对 IAT 槽>` 的槽 EA（**同一个** `import_slots` 里的 EA）。
+    //   为什么要带过来：发射器拿不到别的单元的指令，而"调用 thunk ≡ 调用那个槽的 shim"必须先知道槽。
+    //   ⛔ 不在发射器里重新解码 / 重新猜；这里就是唯一一次解析（生成期、确定性）。
+    //   消费者 = `emitProtoCall` 的 thunk 分支：`target ∈ 本表` ∧ `槽 ∈ shim_shell_slots`（**清单**才是
+    //   "能不能走壳"的判据）⇒ `emitProtoCallShell(in, 槽)`（与 `call [IAT 槽]` 站点**同一个**形状）。
+    //   ★ 槽不在 `shim_shell_slots` ⇒ 这个分支不命中 ⇒ 仍走 `mode 0` + 五分类（清单外的槽一个字节都不变）。
+    std::map<std::uint32_t, std::uint32_t> import_thunk_slots;
 };
 
 struct GenEmitStats {
