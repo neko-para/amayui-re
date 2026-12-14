@@ -3729,40 +3729,45 @@ bool checkExitTargetsDispatchable(const std::string& text,
                                   const std::set<std::uint32_t>& hook_eas, std::uint32_t shim_begin,
                                   std::uint32_t shim_end, std::set<std::uint32_t>* bad,
                                   std::string* malformed) {
-    const std::string tag = "bb_exit_";
-    for (std::size_t at = text.find(tag); at != std::string::npos; at = text.find(tag, at + 1)) {
-        // ★ 标签是 `hexEa(ea)`（**不补前导 0**：0x479050 ⇒ `bb_exit_479050`，0x401A8A ⇒
-        //   `bb_exit_401A8A`）⇒ 取紧跟其后的 1..8 个 hex 数字（下一个字符是 `:` / `,` / 空白）。
-        const std::size_t hex_at = at + tag.size();
-        std::size_t hex_len = 0;
-        while (hex_at + hex_len < text.size() && hex_len < 9 &&
-               std::isxdigit(static_cast<unsigned char>(text[hex_at + hex_len])) != 0) {
-            ++hex_len;
+    // ★ 2026-12-14（S2/S3）：新增 `bb_tail_<EA>_<n>`（D 体同帧真转移的出口块）—— 它的 `<EA>` 也是
+    //   目标入口（D root / 非 root dispatchable entry），同样必须是派发表里的可派发 EA。
+    //   ⛔ 不改形状判据本身：两类标签都按 `hexEa(ea)`（不补前导 0）取 1..8 位 hex。
+    const std::string tags[2] = {"bb_exit_", "bb_tail_"};
+    for (const std::string& tag : tags) {
+        for (std::size_t at = text.find(tag); at != std::string::npos; at = text.find(tag, at + 1)) {
+            // ★ 标签是 `hexEa(ea)`（**不补前导 0**：0x479050 ⇒ `bb_exit_479050`，0x401A8A ⇒
+            //   `bb_exit_401A8A`）⇒ 取紧跟其后的 1..8 个 hex 数字（下一个字符是 `:` / `,` / 空白）。
+            const std::size_t hex_at = at + tag.size();
+            std::size_t hex_len = 0;
+            while (hex_at + hex_len < text.size() && hex_len < 9 &&
+                   std::isxdigit(static_cast<unsigned char>(text[hex_at + hex_len])) != 0) {
+                ++hex_len;
+            }
+            if (hex_len == 0 || hex_len > 8) {
+                *malformed = "`" + tag + "` label without 1..8 hex digits (a label shape changed)";
+                return false;
+            }
+            const std::string hex = text.substr(hex_at, hex_len);
+            char* endp = nullptr;
+            const unsigned long v = std::strtoul(hex.c_str(), &endp, 16);
+            if (endp != hex.c_str() + hex_len) {
+                *malformed = "`" + tag + hex + "` is not a hex EA";
+                return false;
+            }
+            const std::uint32_t ea = static_cast<std::uint32_t>(v);
+            if (table_eas.count(ea) != 0) continue;                       // 派发表入口
+            if (ea >= shim_begin && ea < shim_end) continue;              // shim 桩 EA（trampoline 派发）
+            if (hook_eas.count(ea) != 0) continue;                        // 宿主语义钩子（必须过一次派发）
+            bad->insert(ea);
         }
-        if (hex_len == 0 || hex_len > 8) {
-            *malformed = "`bb_exit_` label without 1..8 hex digits (a label shape changed)";
-            return false;
-        }
-        const std::string hex = text.substr(hex_at, hex_len);
-        char* endp = nullptr;
-        const unsigned long v = std::strtoul(hex.c_str(), &endp, 16);
-        if (endp != hex.c_str() + hex_len) {
-            *malformed = "`bb_exit_" + hex + "` is not a hex EA";
-            return false;
-        }
-        const std::uint32_t ea = static_cast<std::uint32_t>(v);
-        if (table_eas.count(ea) != 0) continue;                       // 派发表入口
-        if (ea >= shim_begin && ea < shim_end) continue;              // shim 桩 EA（trampoline 派发）
-        if (hook_eas.count(ea) != 0) continue;                        // 宿主语义钩子（必须过一次派发）
-        bad->insert(ea);
     }
     return bad->empty();
 }
 
-/** 表外 `bb_exit_` 目标的失败文案（点名 EA；⛔ 不静默、⛔ 不放宽成 warning）。 */
+/** 表外 `bb_exit_` / `bb_tail_` 目标的失败文案（点名 EA；⛔ 不静默、⛔ 不放宽成 warning）。 */
 std::string describeExitTargets(const std::set<std::uint32_t>& bad) {
     std::string msg =
-        "bb_exit_<EA> target(s) are not dispatchable (not in lift_table.inc, not in the shim stub "
+        "bb_exit_/bb_tail_<EA> target(s) are not dispatchable (not in lift_table.inc, not in the shim stub "
         "page, not a host hook EA):";
     for (const std::uint32_t ea : bad) msg += " " + hexEa(ea);
     msg += " => the AOT arm has no interpreter fallback, so `ret i32 <EA>` would stop with decode-error"

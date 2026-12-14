@@ -246,3 +246,58 @@ test('S2：split 断言——每个 @g_<EA>_s 引用必须在同一 part 定义'
   assert.match(split, /@g_%s_s referenced in part %zu but not /);
   assert.match(split, /defined there; proto-dabi selected roots must stay in one part/);
 });
+
+test('S3：非 root / U entry 尾转复用 @lift_call_guest，且必须写 canonical.eip = %nx', () => {
+  const body = braceBody(code, 'void FnEmit::emitProtoTailTransferUref(');
+  const iSync = body.indexOf('syncBeforeHostCall()');
+  const iCall = body.indexOf('@lift_call_guest');
+  assert.notEqual(iSync, -1, 'U-ref 尾转必须 syncBeforeHostCall()（helper 入向只拷 36 B）');
+  assert.notEqual(iCall, -1, 'U-ref 尾转必须 call @lift_call_guest');
+  assert.ok(iSync < iCall, 'syncBeforeHostCall() 必须在 helper 之前');
+  // 调用形状：`%GuestOut @lift_call_guest(host, mem, ptr @lift_cc_<owner>, target, %ret_ea)`。
+  assert.match(body, /call %GuestOut @lift_call_guest\(ptr %host, ptr %mem, ptr @/);
+  assert.match(body, /genFunctionName\(owner\)/);
+  assert.match(body, /i32 " \+ i32c\(target\) \+ ", i32 %ret_ea/);
+  // ★ 必须写 canonical.eip = %nx（U 体 ret 不更新 cpu.eip；删掉 ⇒ wrapper pd_ok 读到陈旧 eip）。
+  const iNx = body.indexOf('nx + " = extractvalue %GuestOut ');
+  const iEip = body.indexOf('protoGep("%st", 36)');
+  const iStoreEip = body.indexOf('store i32 " + nx + ", ptr " + eip_g');
+  assert.notEqual(iNx, -1, '必须 extractvalue %GuestOut 的 next 字段');
+  assert.notEqual(iEip, -1, '必须取 canonical.eip 的 GEP');
+  assert.notEqual(iStoreEip, -1, '必须写 canonical.eip = %nx');
+  assert.ok(iNx < iStoreEip, 'next 必须先从 %GuestOut 取出再写 canonical.eip');
+  // status 0 ⇒ detail 0；非 0（helper 只给 HANDOFF）⇒ detail = next。
+  assert.match(body, /select i1 " \+ is0 \+ ", i32 0, i32 " \+ nx/);
+  // 9 槽全部从 %GuestOut 落回（⛔ 不读 canonical）；重装 caller out 后 ret。
+  assert.match(
+    body,
+    /for \(int s = 0; s < kShimOutSlots; \+\+s\) \{[\s\S]*?extractvalue %GuestOut[\s\S]*?payload\.push_back\(v\)/,
+  );
+  assert.match(
+    body,
+    /insertvalue %g_" \+ hexEa\(comp_\.root\) \+ "_out zeroinitializer, i32 " \+ st \+ ", 0"/,
+  );
+  assert.match(body, /insertvalue %g_" \+ hexEa\(comp_\.root\) \+ "_out " \+ o0 \+ ", i32 " \+ dt \+ ", 1"/);
+  assert.match(
+    body,
+    /for \(int s = 0; s < kShimOutSlots; \+\+s\)[\s\S]*?insertvalue %g_" \+ hexEa\(comp_\.root\) \+ "_out " \+ out/,
+  );
+  assert.match(body, /ret %g_" \+ hexEa\(comp_\.root\) \+ "_out " \+ out\)/);
+  // ⛔ 尾转不是 D→U call：不压返回地址 / 不发 HANDOFF / 不造 status / 不续接本地块。
+  assert.doesNotMatch(body, /pushValue/);
+  assert.doesNotMatch(body, /HandoffKind/);
+  assert.doesNotMatch(body, /1073741824/);
+  assert.doesNotMatch(body, /pd_du_ok/);
+  // 既有 D→U 直接调用（emitProtoCallGuest）的 esc 臂**不变**：不写 canonical.eip。
+  const du = braceBody(code, 'void FnEmit::emitProtoCallGuest(');
+  assert.doesNotMatch(du, /protoGep\(\s*"%st"\s*,\s*36\s*\)/);
+  // URef 真正接上 tryProtoTailTransfer + 站点账后置条件。
+  assert.match(code, /if \(k == ProtoTailKind::DRoot\) return !protoTailIsCycleSite\(target\);\s*return true;/);
+  const tryBody = braceBody(code, 'bool FnEmit::tryProtoTailTransfer(');
+  assert.match(tryBody, /if \(k == ProtoTailKind::URef\)[\s\S]*?emitProtoTailTransferUref\(target\)/);
+  assert.match(code, /proto_tail_uref_sites != stats->proto_tail_candidates_uref/);
+  // verify-split 对 `bb_tail_` 也做"目标可派发"检查（新增标签不绕开既有判据）。
+  const gen = fs.readFileSync(new URL('apps/emulator-lift/src/gen/lift_gen.cpp', ROOT), 'utf8');
+  assert.match(gen, /"bb_tail_"/);
+  assert.match(gen, /bb_exit_\/bb_tail_<EA> target\(s\) are not dispatchable/);
+});

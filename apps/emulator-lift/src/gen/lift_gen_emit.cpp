@@ -2659,6 +2659,9 @@ private:
     // 返回 true = 本站点已处理（发真转移 / 环闸口发 CycleKeep HANDOFF）；false = 调用点落回 HANDOFF。
     bool tryProtoTailTransfer(std::uint32_t target, bool jcc_bucket);
     void emitProtoTailTransferDroot(std::uint32_t target);
+    // ★ 2026-12-14（S3）：目标 = 非 root / U entry ⇒ 复用 `@lift_call_guest`（并在 status 0 之外的
+    //   status 0 返回路径写 canonical.eip = `%nx` —— U 体的 `ret` 不更新 cpu.eip）。
+    void emitProtoTailTransferUref(std::uint32_t target);
     // ★ P2b-3 / M1：闭包 mode 的 `bb_exit_<EA>` **就地**发（唯一 label），⛔ 不再在函数尾用"最后一个块"
     //   的缓存（review M1：`%t128` 定义在另一个后继、不支配 `bb_exit_4E7860`）。判据与 `labelFor`
     //   的 exit 分支**同一份**（`protoExitTarget`）；`emitProtoHandoff` 用的就是分支点当刻的缓存。
@@ -5328,7 +5331,7 @@ bool FnEmit::protoTailConvertible(std::uint32_t target) const {
     const ProtoTailKind k = protoTailTargetKind(target);
     if (k == ProtoTailKind::None) return false;
     if (k == ProtoTailKind::DRoot) return !protoTailIsCycleSite(target);
-    return false;  // ★ S3：非 root / U entry 走 @lift_call_guest（本提交保持 HANDOFF）
+    return true;  // ★ S3：非 root / U entry 走 @lift_call_guest
 }
 
 bool FnEmit::tryProtoTailTransfer(std::uint32_t target, bool jcc_bucket) {
@@ -5349,7 +5352,14 @@ bool FnEmit::tryProtoTailTransfer(std::uint32_t target, bool jcc_bucket) {
         ++(jcc_bucket ? stats_->proto_tail_droot_jcc : stats_->proto_tail_droot_inline);
         return true;
     }
-    return false;  // ★ S3：URef 本提交仍 HANDOFF
+    if (k == ProtoTailKind::URef) {
+        // ★ S3：非 root / U entry ⇒ 复用 `@lift_call_guest`（不查派发表；helper 返回 {0, HANDOFF}）。
+        emitProtoTailTransferUref(target);
+        ++stats_->proto_tail_uref_sites;
+        ++(jcc_bucket ? stats_->proto_tail_uref_jcc : stats_->proto_tail_uref_inline);
+        return true;
+    }
+    return false;
 }
 
 void FnEmit::emitProtoTailTransferDroot(std::uint32_t target) {
@@ -5404,6 +5414,68 @@ void FnEmit::emitProtoTailTransferDroot(std::uint32_t target) {
     add(o1 + " = insertvalue %g_" + hexEa(comp_.root) + "_out " + o0 + ", i32 " + dt + ", 1");
     std::string out = o1;
     for (int s = 0; s < 9; ++s) {
+        const std::string n = tmp();
+        add(n + " = insertvalue %g_" + hexEa(comp_.root) + "_out " + out + ", i32 " + payload[s] +
+            ", " + std::to_string(2 + s));
+        out = n;
+    }
+    add("ret %g_" + hexEa(comp_.root) + "_out " + out);
+    for (auto& g : st_gep_) g.clear();
+}
+
+void FnEmit::emitProtoTailTransferUref(std::uint32_t target) {
+    // ★ S3：目标 = 非 root / U entry ⇒ 与 `emitProtoCallGuest` 同一 helper 的**真调用**，但这里是
+    //   **尾转**：caller 这一帧结束，不压 guest 返回地址、不续接本地块（jmp/jcc 不压栈）。
+    if (!dabi_closure_) {
+        fail("proto-dabi tail: U-ref tail transfer is only valid in closure mode");
+        return;
+    }
+    const auto it = owner_.find(target);
+    if (it == owner_.end() || it->second == 0) {
+        fail("proto-dabi tail: target 0x" + hexEa(target) + " has no component owner");
+        return;
+    }
+    const std::uint32_t owner = it->second;
+    if (ir_target_.proto_dabi_eas.count(target) != 0) {
+        fail("proto-dabi tail: target 0x" + hexEa(target) +
+             " is a specialized D root (must take the D-root path)");
+        return;
+    }
+    for (auto& g : st_gep_) g.clear();
+    // ① helper 入向只拷 36 B canonical ⇒ 先把整份 9 槽物化（与 `emitProtoCallGuest` 同一纪律）。
+    syncBeforeHostCall();
+    // ② 真调用：`fn` = 生成期解析出的 `@lift_cc_<owner>`；⛔ 不查派发表；`%ret_ea` 原样透传。
+    const std::string r = tmp();
+    add(r + " = call %GuestOut @lift_call_guest(ptr %host, ptr %mem, ptr @" + genFunctionName(owner) +
+        ", i32 " + i32c(target) + ", i32 %ret_ea)");
+    const std::string st = tmp();
+    add(st + " = extractvalue %GuestOut " + r + ", " + std::to_string(kShimOutStatus));
+    const std::string nx = tmp();
+    add(nx + " = extractvalue %GuestOut " + r + ", " + std::to_string(kShimOutNext));
+    std::vector<std::string> payload;
+    for (int s = 0; s < kShimOutSlots; ++s) {
+        const std::string v = tmp();
+        add(v + " = extractvalue %GuestOut " + r + ", " + std::to_string(kShimOutSlotBase + s));
+        payload.push_back(v);
+    }
+    // ③ ★ U 体的 `ret` 不更新 cpu.eip；helper 出向把 cpu 的 40 B 拷回 canonical（含陈旧 eip）。
+    //   caller 若 status 0 返回，wrapper 的 `pd_ok` 读 canonical.eip ⇒ **必须**写 `%nx`。
+    //   它同时覆盖 status 0（`%nx == %ret_ea`）与 HANDOFF（`%nx` = next，等价于旧 HANDOFF 写的 eip=target）。
+    {
+        const std::string eip_g = protoGep("%st", 36);
+        add("store i32 " + nx + ", ptr " + eip_g + ", align 4");
+    }
+    // ④ status 0 ⇒ detail 用 0（与 `dabiCommitAndReturn` 同口径）；非 0（helper 只给 HANDOFF）⇒ next。
+    const std::string is0 = tmp();
+    add(is0 + " = icmp eq i32 " + st + ", 0");
+    const std::string dt = tmp();
+    add(dt + " = select i1 " + is0 + ", i32 0, i32 " + nx);
+    const std::string o0 = tmp();
+    add(o0 + " = insertvalue %g_" + hexEa(comp_.root) + "_out zeroinitializer, i32 " + st + ", 0");
+    const std::string o1 = tmp();
+    add(o1 + " = insertvalue %g_" + hexEa(comp_.root) + "_out " + o0 + ", i32 " + dt + ", 1");
+    std::string out = o1;
+    for (int s = 0; s < kShimOutSlots; ++s) {
         const std::string n = tmp();
         add(n + " = insertvalue %g_" + hexEa(comp_.root) + "_out " + out + ", i32 " + payload[s] +
             ", " + std::to_string(2 + s));
@@ -11762,6 +11834,15 @@ bool emitBodies(const std::vector<GenComponent>& components,
                          static_cast<unsigned long long>(stats->proto_tail_droot_sites),
                          static_cast<unsigned long long>(stats->proto_tail_skipped_cycle_sites),
                          static_cast<unsigned long long>(stats->proto_tail_candidates_droot));
+            return false;
+        }
+        // ★ S3：非 root 站点（无环闸口）必须全部转走；漏一个 = 静默多一次派发。
+        if (stats->proto_tail_uref_sites != stats->proto_tail_candidates_uref) {
+            std::fprintf(stderr,
+                         "emulator-lift-gen: hard error: proto tail U-ref accounting mismatch: "
+                         "transferred=%llu candidates=%llu\n",
+                         static_cast<unsigned long long>(stats->proto_tail_uref_sites),
+                         static_cast<unsigned long long>(stats->proto_tail_candidates_uref));
             return false;
         }
     }
