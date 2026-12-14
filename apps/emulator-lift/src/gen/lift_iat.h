@@ -96,12 +96,15 @@ inline const IatRow* iatOf(const Operand& op, const IatModel& m) {
 // ★ AOT v13 / S1b（`REQ-01M9R2K5NYTBZAGJEP1G009TA1`）：**迁移清单**（构建期常量；发射器消费）
 //
 // 判据 = 需求单的硬约束 + 设计单 §13.7 的 S1：
-//   ① stdcall；② 无快速路径（`fastShimFor` = `None`）；③ 无回调（不在 `kTakeControlImports`）；
-//   ④ 无浮点返回；⑤ **不写 guest 内存**；⑥ 在 **D 体**里有 `call [IAT 槽]` 站点
-//   （否则薄壳没有调用点可挂 —— 这是 S1b 的形状前提）。
+//   ① stdcall；② 无回调（不在 `kTakeControlImports`）；③ 无浮点返回；④ **不写 guest 内存**；
+//   ⑤ 在 **D 体**里有 `call [IAT 槽]` 站点（否则薄壳没有调用点可挂 —— 这是 S1b 的形状前提）。
 //
-// ★ 为什么不是设计单点名的 `timeGetTime` / `PeekMessageA`：它们有 `clock_fast` / `peek_fast`
-//   快速路径，迁移时必须保持那两个计数不变（父单判据），那是后面的事 ⇒ ⛔ 本清单不许选它们。
+// ★ 2026-12-14 裁决（修订旧判据 ②「无快速路径」）：**不再按** `fastShimFor` 排除槽。
+//   `shim_shell_slots`（本清单）是 **D 体**壳清单；`clock_direct_sites` / `peek_direct_imports`
+//   是 **U 体**直呼叶子（`lift_gen.cpp` 分别从 `import_call_sites` / `PeekDirect` 导入建，
+//   与本清单的构造互相独立）⇒ 把 `timeGetTime` 加进壳清单**不改** `clock_fast` / `peek_fast`
+//   （U 体的寄存器来源站点仍走 `@lift_clock_ms_direct`）。
+//   `PeekMessageA` 同理；本轮（`0x4B92F0` 站点集）没有它的站点，所以不加。
 // ★ 为什么不是需求单的最初候选 `kernel32!GetCurrentThreadId`（读数见 S1 报告 §2）：
 //   它在 boot-240 里**真被调用 4 次**，但调用点全部是 `jmp [IAT 槽]` 的导入 thunk
 //   （`0x5C34FE`）—— D 体里**没有** `call [IAT 槽]` 站点 ⇒ 13.3.2 的形状挂不上。
@@ -120,7 +123,7 @@ inline const IatRow* iatOf(const Operand& op, const IatModel& m) {
 //   为什么是它：boot-240 里 3077 次调用，**热站点全在 `0x434FA0` 的旧 ABI body** 里
 //   （`ret = 0x434FB2` × 3063）；S0 的"call 的 resume 在分量外 ⇒ HANDOFF"让 `0x434FA0`
 //   第一次能进 D 体 ⇒ 这个槽才第一次有一个**热**的 D 体站点（判据 = `shim-shell`）。
-//   ⚠ 它不满足上面 S1b 的 ①/⑤（不是 stdcall、且写 guest 内存）：S1b 的判据是"S1 的零行为变化"，
+//   ⚠ 它不满足上面 S1b 的 ①/④（不是 stdcall、且写 guest 内存）：S1b 的判据是"S1 的零行为变化"，
 //     本槽是 S0 的**判据载体**（`shim-shell ≥ 3000` 证明热站点真的进了 D 体），
 //     而 cdecl 的栈口径与 S1b 同一条实现式子：`stdcall_bytes = 0` ⇒ `%ShimOut.esp = sp + 4`。
 // =====================================================================================
@@ -146,15 +149,17 @@ inline std::string normalizeModule(std::string_view m) {
 // 这个导入是不是**被选槽**（名字大小写不敏感，模块名按上面的归一规则）。
 //
 // ★ AOT v13 / S5 预备（2026-12-14）：把"**26/28/50 根里确有 D 体 `call [IAT 槽]` 站点、且不是
-//   回调生产者 / 不是快速路径 / 不是 x87·SSE 返回**"的槽**逐槽**迁到 `%ShimOut` 薄壳。
+//   回调生产者 / 不是 x87·SSE 返回**"的槽**逐槽**迁到 `%ShimOut` 薄壳。
 //   判据与取证（站点 / 调用次数）见 `.tmp/radical-aot/p35/migrate-report.md` §1 / §2。
 //   ⛔ 这是**显式清单**，不是"全部槽"：清单外的槽一个字节都不变（S5 收口时才逐槽决定全量）。
 //   ⛔ 回调生产者（`kTakeControlImports` 的 10 项：EnumSystemLocalesA / RaiseException / RtlUnwind /
 //      EnumFontFamiliesExA / CreateWindowExA / DestroyWindow / ShowWindow / UpdateWindow /
 //      DispatchMessageA / SendMessageA）**不在**本清单里 —— 它们由 S4b 的同步调用取代，
 //      壳的 HANDOFF 语义会改掉那条续接形状。
-//   ⛔ `timeGetTime` / `PeekMessageA`（`clock_fast` / `peek_fast` 快速路径）**不在**本清单里：
-//      壳走 `invokeByIdOutcome`，不经过 trampoline 的快速路径叶子 ⇒ 迁了会改那两个计数。
+//   ★ 2026-12-14 裁决：旧的"快速路径排除"不再是入单判据。`shim_shell_slots` 是 **D 体**壳清单，
+//      `clock_direct_sites` / `peek_direct_imports` 是 **U 体**直呼叶子（`lift_gen.cpp` 的两处
+//      构造与本清单独立）⇒ 把 `timeGetTime` 加进壳清单**不改** `clock_fast` / `peek_fast`。
+//      `PeekMessageA` 本轮不加：`0x4B92F0` 的函数里没有它的站点（将来有 D 体站点同理逐槽入单）。
 inline bool shimShellMigrated(std::string_view module, std::string_view name) {
     const std::string m = shim_shell_detail::normalizeModule(module);
     const std::string n = shim_shell_detail::lower(name);
@@ -233,6 +238,83 @@ inline bool shimShellMigrated(std::string_view module, std::string_view name) {
     //      `import_call_sites` 里**没有**它们 ⇒ 走前置 D 的**动态目标 HANDOFF**（S5 不收这一类）。
     // -----------------------------------------------------------------------------------
     if (m == "kernel32" && n == "globalfree") return true;
+    // -----------------------------------------------------------------------------------
+    // ★ AOT v13 / Commit C1（`REQ-01M9TFPYF0ES3MT2QVAFP43GHA`；目标态 `REQ-01M9TJXABC4XETHZWK6X9H229J`）：
+    //   `0x4B92F0`（WndProc）的 30 个安全 shim 槽（逐槽；站点 EA / 形态 / 资格见
+    //   `.tmp/v13-wndproc/analysis.md` §2/§3 与 `.tmp/v13-wndproc/design-review.md` §1）。
+    //   判据同前：stdcall / 非 `kTakeControlImports`（回调生产者）/ 返回只走 EAX / `fn != nullptr`；
+    //   菜单族 7 槽是 `addStub`（按 SCOPE 故意 no-op，壳与旧路是同一个 `fn`）；
+    //   `timeGetTime` 按 2026-12-14 裁决与快速路径独立（加槽不改 `clock_fast`/`peek_fast`）。
+    //   ⛔ `DestroyWindow` / `ShowWindow` / `SendMessageA`（`kTakeControlImports` 回调生产者）不在此列：
+    //      它们走 S4b 同步调用；`GetClientRect` / `MessageBoxA` 已在上面入单，不重复。
+    //   · kernel32!LoadLibraryA（stdcall/1，槽 0x0051D194）：0x4B9AA5 / 0x4B9F1E。
+    if (m == "kernel32" && n == "loadlibrarya") return true;
+    //   · kernel32!GetProcAddress（stdcall/2，槽 0x0051D2C8）：0x4B9ABB / 0x4B9F36。
+    if (m == "kernel32" && n == "getprocaddress") return true;
+    //   · user32!PostMessageA（stdcall/4，槽 0x0051D330）：0x4B9373 / 0x4BA0C1。
+    if (m == "user32" && n == "postmessagea") return true;
+    //   · user32!InvalidateRect（stdcall/3，槽 0x0051D334）：0x4B9420。
+    if (m == "user32" && n == "invalidaterect") return true;
+    //   · user32!ValidateRect（stdcall/2，槽 0x0051D338）：0x4B9482。
+    if (m == "user32" && n == "validaterect") return true;
+    //   · user32!GetWindowLongA（stdcall/2，槽 0x0051D33C）：0x4B94BF / 0x4B9E14。
+    if (m == "user32" && n == "getwindowlonga") return true;
+    //   · user32!DefWindowProcA（stdcall/4，槽 0x0051D340）：0x4B94F1 / 0x4B95D3 / 0x4B97B4 /
+    //     0x4B9831 / 0x4B9B0E / 0x4B9F8D。
+    if (m == "user32" && n == "defwindowproca") return true;
+    //   · user32!IsIconic（stdcall/1，槽 0x0051D344）：0x4B9533。
+    if (m == "user32" && n == "isiconic") return true;
+    //   · user32!PostQuitMessage（stdcall/1，槽 0x0051D350）：0x4B9691。
+    if (m == "user32" && n == "postquitmessage") return true;
+    //   · user32!GetSystemMenu（stdcall/2，槽 0x0051D354）：0x4B98C2 / 0x4B9918；addStub（SCOPE no-op）。
+    if (m == "user32" && n == "getsystemmenu") return true;
+    //   · user32!RemoveMenu（stdcall/3，槽 0x0051D358）：0x4B98D0；addStub（SCOPE no-op）。
+    if (m == "user32" && n == "removemenu") return true;
+    //   · user32!SetTimer（stdcall/4，槽 0x0051D360）：0x4B9BBB；站点 `lpTimerFunc = NULL`。
+    if (m == "user32" && n == "settimer") return true;
+    //   · user32!GetSubMenu（stdcall/2，槽 0x0051D388）：0x4B9E6F；addStub（SCOPE no-op）。
+    if (m == "user32" && n == "getsubmenu") return true;
+    //   · user32!TrackPopupMenu（stdcall/7，槽 0x0051D38C）：0x4B9E76；addStub（SCOPE no-op）。
+    if (m == "user32" && n == "trackpopupmenu") return true;
+    //   · user32!DestroyMenu（stdcall/1，槽 0x0051D390）：0x4B9E7D；addStub（SCOPE no-op）。
+    if (m == "user32" && n == "destroymenu") return true;
+    //   · user32!ShowCursor（stdcall/1，槽 0x0051D394）：`mov esi,[槽]` @0x4BA082；
+    //     站点 0x4BA092 / 0x4BA0A2（import_call_sites）。
+    if (m == "user32" && n == "showcursor") return true;
+    //   · user32!KillTimer（stdcall/2，槽 0x0051D398）：0x4B9674 / 0x4B981E / 0x4B9BD0 /
+    //     0x4B9D80 / 0x4B9DBF。
+    if (m == "user32" && n == "killtimer") return true;
+    //   · user32!GetForegroundWindow（stdcall/0，槽 0x0051D3A0）：0x4B9A02；
+    //     注意该站点在 `0x4B99B7` 分量，不在 `0x4B92F0` 分量。
+    if (m == "user32" && n == "getforegroundwindow") return true;
+    //   · user32!SetWindowPos（stdcall/7，槽 0x0051D3B4）：0x4B93FF / 0x4B94E4。
+    if (m == "user32" && n == "setwindowpos") return true;
+    //   · user32!SetCursor（stdcall/1，槽 0x0051D3C4）：0x4B96F2。
+    if (m == "user32" && n == "setcursor") return true;
+    //   · user32!ClientToScreen（stdcall/2，槽 0x0051D3DC）：0x4B9E51。
+    if (m == "user32" && n == "clienttoscreen") return true;
+    //   · user32!SetWindowLongA（stdcall/3，槽 0x0051D3E8）：0x4B94CE。
+    if (m == "user32" && n == "setwindowlonga") return true;
+    //   · user32!LoadMenuA（stdcall/2，槽 0x0051D3F0）：0x4B9E1B；addStub（SCOPE no-op）。
+    if (m == "user32" && n == "loadmenua") return true;
+    //   · user32!DrawMenuBar（stdcall/1，槽 0x0051D3F4）：0x4B9A35；addStub（SCOPE no-op）。
+    if (m == "user32" && n == "drawmenubar") return true;
+    //   · user32!SetCursorPos（stdcall/2，槽 0x0051D418）：0x4B93EC。
+    if (m == "user32" && n == "setcursorpos") return true;
+    //   · user32!GetSystemMetrics（stdcall/1，槽 0x0051D41C）：`mov esi,[槽]` @0x4B9743；
+    //     站点 0x4B974B / 0x4B9758 / 0x4B9764 / 0x4B9774（import_call_sites）。
+    if (m == "user32" && n == "getsystemmetrics") return true;
+    //   · kernel32!OutputDebugStringA（stdcall/1，槽 0x0051D1AC）：thunk 站点
+    //     0x4B950F→0x5C33D8、0x4B9592→0x5C33DE、0x4B969C→0x5C33E4。
+    if (m == "kernel32" && n == "outputdebugstringa") return true;
+    //   · kernel32!DeleteFileA（stdcall/1，槽 0x0051D1A0）：thunk 站点 0x4B966B→0x5C334E。
+    if (m == "kernel32" && n == "deletefilea") return true;
+    //   · kernel32!FreeLibrary（stdcall/1，槽 0x0051D190）：thunk 站点 0x4B9AEE→0x5C3306、
+    //     0x4B9B00→0x5C330C、0x4B9F6D→0x5C3312、0x4B9F7F→0x5C3318。
+    if (m == "kernel32" && n == "freelibrary") return true;
+    //   · winmm!timeGetTime（stdcall/0，槽 0x0051D450）：0x4B9BA9 / 0x4B9FF8；
+    //     FastShim::ClockMs 与壳清单独立（2026-12-14 裁决；加槽不改 clock_fast/peek_fast）。
+    if (m == "winmm" && n == "timegettime") return true;
     return false;
 }
 
