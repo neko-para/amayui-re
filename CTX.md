@@ -1,127 +1,115 @@
-# CTX — 交接快照（2026-12-14 · win32 x64 · `main` 单工作树）
+# CTX — 交接快照（2026-12-14 · macOS arm64 · `main` 单工作树）
 
-> 本文件只在"换设备 / 看交接"时重建，平时不维护。真源 = git + `docs/` + 需求树
-> （`pnpm tools requirements plan`）。
-> ★ 本版记录 **AOT 调用点 v13（shim = 真调用）S0–S5 + 四个前置** 的现状；
-> 上一版（2026-12-04 · 插件链 + core DLL + 雪景取证）已被本版整体替换。
+> 本文件只在"换设备 / 看交接"时重建（用户 2026-12-14 要求）。真源 = git + `docs/` + 需求树（`pnpm tools requirements plan`）。
+> 上一版（2026-12-14 · win32 · v13 S0–S5）已被本版整体替换；本版记录 **v13 之后（D→U 真调用 / 尾转 / 闭包不切碎 / computed jump）** 的收尾状态。
 
 ## 0. 环境 / HEAD / 构建树
 
 | 项 | 值 |
 |---|---|
-| 设备 | **win32 x64**（clang-cl + lld-link · Ninja · vcpkg · RelWithDebInfo） |
-| 工作树 | `E:\Projects\amayui-re` = `main`（本版记录的树）；`out-user/` 是用户体感产物，⛔ agent 不碰 |
-| HEAD | `0db6c878`（本快照写盘前 HEAD；之后若又提交，以 `git log -1` 为准） |
-| 构建树 | `apps/emulator-lift/out`（**唯一**；`--preset windows-x64`） |
-| 关键档（收尾状态） | `LIFT_AOT_PROTO_DABI=` 空 · `LIFT_AOT_PROTO_DABI_FILE=` 空 · `LIFT_AOT_PROTO_DABI_SKIP=OFF` · `LIFT_AOT_SPLIT=8` · `LIFT_AOT_LTO`/`LTO_ABI` 恒开（无开关） |
-| 正在跑 | 无（`measure-st-abi` 被停止，未产出；见 §4.2） |
+| 设备 | **macOS arm64**（clang · Ninja · CMake preset `macos-arm64`；RelWithDebInfo） |
+| 工作树 | `/Users/nekosu/Documents/Projects/amayui-re` = `main`（**单树**）；`out-user/` 是用户体感产物，⛔ agent 不碰 |
+| HEAD（写盘前） | `7a8195ac`（之后若又提交，以 `git log -1` 为准） |
+| 构建树 | `apps/emulator-lift/out`（**唯一**；dev 配置：`LIFT_INSTRUMENT=ON` / `LIFT_DEV_CONTROL=ON` / `LIFT_WATCH_BUILD=ON`） |
+| 收尾档位 | `LIFT_AOT_PROTO_DABI=` 空 · `_FILE=` 空 · `_SKIP=OFF` · `LIFT_AOT_SPLIT=8`（**OFF 产品档**；`--restore-off` 已跑） |
+| 体验锁 | **2026-12-14 23:0x = ACTIVE（pid 49389）** —— 用户正在跑游戏；⛔ 不 kill（先 `node tools/experience.mjs status`） |
+| 机器负载 | 本段长期高（load 5–45，别人的构建）⇒ **墙钟 A/B 不可用**；只做正确性 / 结构计数 |
 
-## 1. 这一轮做了什么（v13：调用点从"交回 next EA + 五分类"改成真调用）
-
-设计真源 = `docs/03-emulator/aot-function-abi-design.md` **§13**（含 2026-12-14 复审后的 4 条 P0 修正）；
-`docs/03-emulator/aot-function-abi-design.md` **§12 第 7 条** 第 16–21 轮是读数日志。
+## 1. 这一阶段做了什么（v13 之后的提交）
 
 | 提交 | 内容 |
 |---|---|
-| `f802baeb` | **真根因**：`pd_cont_ok` 返 status 0 时没写 `canonical.eip`（wrapper 返回的正是它）⇒ 宿主重跑已 `retn` 的函数 ⇒ 弹 `__security_cookie`；补 eip + `protoStepOnce` 推进 eip；**删掉 `--proto-dabi-cont` 开关** |
-| `911a158a` | stopgap：⑤ 的 64 步预算耗尽改 `HANDOFF %sp_cur`（不再冒称"没实现这条语义"） |
-| `81f1a01d` | **S1**：`ShimRegistry::invokeByIdOutcome` + `%ShimOut` 薄壳；首个槽 `kernel32!CreateFileA`（354 次） |
-| `230bc1e3` | **S0**：`call` 的 resume 在分量外 ⇒ `HANDOFF {0x40000000, resume}`（`plain`）；`specialized` 26 根 20→24、50 根 39→45；`wsprintfA` 热站点 3063 进 D 体 |
-| `24aa68e2` | **S2**：`cleanup` 收敛成一份（唯一计算点 `prepareLocked`）；`wsprintfA` 的 `lpOut` 两趟 dump **逐字节相同**（`records=3077 bytes=95565`，`diff=0`） |
-| `61068b99` | **S3a**：`%ShimOut` 6 槽 → **9 槽 + eflags**（13 字段 / 80 B / `align 16`）⇒ "shim 写不写 callee-saved"由**类型**保证 |
-| `2287fe57` | **S4a**：同步回调 `@lift_call_guest_sync`（桩页哨兵 + `pushSyncFrame` + `pumpSeh` 边界判据）；唯一生产者 `DispatchMessageA → WndProc`；SAVE10 `sync-call=42 ok=42`、续延 **111→69** |
-| `798449bd` | **S4b ①②**：`pumpSeh` 边界判据提成 `sehBoundaryOf` + 纯夹具（CTest `seh-boundary`，79 checks），两条变异都证明会红 |
-| `7adca4b1` | **前置 B**：非特化 guest 调用 ⇒ 直接 `HANDOFF`（`shim-post` 75→56 / 3138→56 / 106→60） |
-| `42331739` | **前置 A**：导入 thunk 形状站点走薄壳（`shim-post` 56→0 / 56→0 / 60→1） |
-| `f446cebd` | **前置 C**：间接站点按 IAT 槽**唯一溯源**走薄壳（静态 `call %reg` 2/2/6 → 0/0/4） |
-| `50c1717b` | **前置 D**：动态目标 ⇒ `emitProtoHandoff(<SSA>)`（`shim-post` 50 根 **1→0**；50 根 ON `.ll` 里 `@lift_shim_post(` = 0、`mode 0` = 0） |
-| `e760fd96` | **S5a**：删掉 `@lift_shim_post` 五分类整套（adapter / ⑤ / 64 上界 / 独占 runtime 面 / 七列汇总） |
-| `b13cc0a1` | **S5b**：删掉 `pd_cont_*` 真续接整族 ⇒ **status 0 只剩 `dabiCommitAndReturn` 的真 `ret` 站点** |
-| `0db6c878` | 台账：S5 与前置 A 收口 |
+| `320ea479` | rep 快路径寄存器往返：`syncBeforeHostCall` 的 `dabi_` 分支物化整份 9 槽 + 守卫 `verifyProtoRepStoresCoverReload` |
+| `ad3934f7` | D 体根块自环/回边也发 proto phi（+ `entry_pdabi` 边 + `ROOT-PHI` 硬守卫） |
+| `e61e65ba` | 记录"全闭包无收益"的复查：D→U 仍 HANDOFF、lookups +75% |
+| `e692bfb3` | §13.9 第 1 条补裁：D 体静态 D→U 调用改 `@lift_call_guest`；§13.3.3 签名更新 |
+| `8b1723a3` | **D→U 真调用**：`@lift_call_guest(host, mem, ptr @lift_cc_<owner>, target, ret_ea) -> %GuestOut`（1,213 处 call；守卫 G1/G2） |
+| `c9ba7df5` | **S1**：D 体 HANDOFF 来源分类（7 类）+ opt-in 计数 + 生成期静态站点计数 |
+| `fdf31d03` | **S2**：D-root 跨分量 `jmp`/`jcc`/fallthrough 尾转 + **SCC 环闸口**（19 SCC/69 节点/81 站点） |
+| `74b4b3bb` | **S3**：非 root/U 尾转复用 `@lift_call_guest` + 写 `canonical.eip` |
+| `d34466ea` | `closure_build` 规则 ④ = 单种子提升 + 重展开 + 最小性回收；`--prune` / `--guard` |
+| `ca712329` | **`aot/closure.txt` 不切碎**（3,376 → **1,332** 根）+ CTest `lift-closure-unsplit` |
+| `c337331a` | **A**：D 体间接 `jmp` → 动态 HANDOFF（不再 fail/computed-jump skip）；守卫 `tools/test/dabi-jmp-handoff.test.mjs` |
+| `bb8de21a` | **B**：D 体跳表 devirt（`jmptab_devirt` 全 local ⇒ 函数内 `switch`，default 动态 HANDOFF） |
+| `52891013` | `cmake-test-entry` 例外表：5 条加 `expectCase`/`why`、删 3 条过期 conformance 例外 |
+| `556409eb` | `lift-abi-shape`：`::kLiftHalt` 只数出口；`lift_abi.cpp` 纯指针判空 → 前置 `assert`（8 个函数） |
+| `7a8195ac` | `.tmp` 工作稿入库 `docs/03-emulator/v13/`；§12 第 24 轮；rollout 节点收尾 |
 
-## 2. 当前形状（可复现的读数）
+读数的完整前因后果在 `docs/03-emulator/aot-function-abi-design.md` §12 第 22–24 轮；工作稿/读数/守卫变异红在 `docs/03-emulator/v13/`。
 
-- **默认产品路径 = OFF**：`LIFT_AOT_PROTO_DABI` 空 / `_FILE` 空 / `_SKIP=OFF` / `SPLIT=8`；
-  `out/aot` 12 个文件对 `.tmp/radical-aot/p2a/offgen2` **12/12** SHA-256 全等（`off-sha.ps1`）。
-- **ON 实验（`-D` 覆盖，不是产品默认）**：26 / 28 / 50 / 64 / 105 五档全绿，
-  `specialized` = 24/26 · 26/28 · 45/50 · 52/64 · 79/105；指纹
-  `exit 0` / `stopped @ 00498AE4` / frames 240 / arena `108595152/108595152/21` / `misses=0`。
-- **计数（boot-240）**：`shim-shell` 564 / 3627 / 573、`shim-shell-esp-bad=0`、`shim-post=0`（三档）、
-  `shim-bytes = 80×(shim-shell)`；`cont-ok` / `cont-fallback` 两列**已随 `pd_cont_*` 删除**。
-- **已删除的机制**：`@lift_shim_post` 五分类 + ⑤ 迭代 + 64 步上界 + `pd_cont_*`（`rg` 均 0 命中；
-  `rg 'lift_shim_post|shim_post|%sp_over|sp_handoff'` 只剩 5 行死泵 `_stop` 引用 + 6 行 Win32 同名导入）。
-- **回调**：`@lift_call_guest_sync`（链接期符号 + `lift_sync_stub.cpp` 弱符号占位；缺接缝 ⇒ ON 启动 `exit 2` 点名）。
-  `DispatchMessageA → WndProc`（回调 EA `0x004B92F0`）是唯一迁移的生产者；**其它 6 个生产者仍走旧 `resume`**。
+## 2. 当前形状（可复现读数）
 
-## 3. 需求树位置
+- **闭包**：`aot/closure.txt` = **1,332 根**（pe-entry 1 · call-target 956 · ida-fn-start 99 · indirect-entry 276；旧 3,376/2,320）。
+  生成：`emulator-lift-closure --prune <旧 closure> --exe AGE.EXE --keep-manual`（原 census 输入不在仓库；`--keep-manual` 缺了会 exit 2）。
+- **D-ABI 全闭包**（`--split 1` + `--proto-dabi-file aot/closure.txt` + SKIP 探测）：**`specialized=797 skipped=535 of 1332`**。
+  skip 直方图：fs/gs 234 · x87 152 · S5 call site 101 · div/idiv 29 · D-D canonical 9 · atomic 4 · S5/B resume 1 · 其余 5 类各 1（computed jump 已 0）。
+- **boot-240 oracle**（ON 与 OFF 同）：`exit 0` / `stop_ea=00498AE4` / `frames=240` / arena `108595152/108595152/21` / `table misses=0`。
+- **结构计数**（单次 run，机器高负载）：ON `table lookups` 1,749,554（不切碎）→ 1,749,827（A）→ 1,750,948（B；同二进制重跑 1,750,616）；
+  OFF 单跑 1,832,237。跨分量尾转候选 1,822 → **92**；环闸口 **0 SCC**；运行期 handoff total 520,996 → 22,678（不切碎后）。
+- **A/B**：旧 3,376 根 OFF 2.456 s vs ON 2.5285 s（+2.95%，不可分辨）；D→U 后 OFF 3.9365 s vs ON 3.6630 s（中位 ON 快 6.95%；
+  逐对 2.73%；7/10 OFF 更慢）但 load 105–136 ⇒ **无结论**。新闭包下**还没测**。
+- **守卫/回归**：`cmake-test-entry` 3/3 · `lift-abi-shape` 3/3 · `dabi-jmp-handoff` 5/5；具名 CTest
+  `proto-dabi` / `sync-call` / `seh-boundary` / `lift-proto-rep-lifted` / `lift-closure-unsplit` / `lift-shim-outcome` 6/6；
+  `node tools/requirements.mjs --validate` 6/6；`out/` 已还原 OFF/split=8；工作树干净。
 
-- 父单 `REQ-01M9R2K0TRR800XA2K0HMDYM10`「AOT · 调用点 v13：shim = 真调用」（在「lift 层 · 效率」
-  `REQ-01M7JHSEZVMYB4XHEN32V7V6HJ` 下）。
-- 子单：`S0` / `S1` / `S2` / `S3`（S3a 已交付，S3b 转单 `REQ-01M9RHFC9QPV6V8Z9SDPFX3P88`）/
-  `S4`（**doing**）/ `S5`（done）/ `S5 前置 A`（done）/ 三条待核 `K1`–`K3`。
-- 活节点 **89 / 100**（预算）；`pnpm tools requirements validate` 6/6 绿。
+## 3. 需求树位置（`node tools/requirements.mjs plan`）
 
-## 4. 没做的事（下一步的入口）
+- **v13 父单** `REQ-01M9R2K0TRR800XA2K0HMDYM10`「AOT · 调用点 v13」**doing**（12 子，1 个未收口 = 下面的 blocked 单）。
+- **rollout** `REQ-01M9SFTCFTD7TTQQNJTBSMFPAT` **done**（收尾：M1–M6 绿、闭包不切碎、收益未证）· **不切碎** `REQ-01M9TDEF4TFXSVFTRVEMNKVMTM` **done**。
+- **阻塞链**：`REQ-01M9SD822EK0PFE2X08YWET57S`（12 处回调迁移）**blocked** ← `REQ-01M9TFPYF0ES3MT2QVAFP43GHA`（回调 EA 的 D-ABI 入口面，**open**）。
+- 其它 open（未动）：`REQ-01M9SCS8AKZ550C33N1R0FNG90`（split=8 生成器空指针）· `REQ-01M9SM32AQCZFMQ8GX2E3V1ETH`（6 个 ret 常量）·
+  `REQ-01M9SM2SSDV0NQ6P1ATPB3M01K`（0x419261）· `REQ-01M9SM3B81NR5XQC1DGMCH3WAM`（alchemy）。
+- 活节点约 91 / 100（预算）。
 
-### 4.1 S4b 剩余（父单 S4 的 9 条里还有 7 条）
-③ `popSyncFrame` 的静默 no-op 改断言；④ `cs_lost` 文案分档（"入口不可派发" vs "回调体内旧路生产者 / HANDOFF miss"）；
-⑤ `status 3` 逃出同步调用时的哨兵 / ESP / 边界协议（需一条真 raise 的路由）；
-⑥ **退役回调那套**（`@lift_proto_callback_pump` / `_is_cont` / `_cont_resume` / `_shim_post_stop` /
-`callback_match` / `kContinuationEa` 的"下一个该跑谁"语义）；⑦ `guest_call.cpp` 末尾换行；
-⑧ 接缝"链接红"档的取舍（157 个测试 target 没有共同 helper ⇒ 今天落在"启动响亮停"）；
-⑨ 变异实验的 mtime 坑（已进纪律）。另有 ①（新原语 CTest 0 覆盖）与 ②（dynamic SEH 计数 0）已在 S4b ①② 里做完。
+## 4. 没做完 / 需要人的决定
 
-### 4.2 目标后半段（收口项）
-1. **`%st` ABI = 0 的静态读数**：`measure-st-abi` 被**停止**、未产出 ⇒ 重派一次即可（读 `.ll` 快照或重建 ON 50 根，
-   按"边界类别"分类统计 `%st` 的 GEP/load/store，并点名**任何非边界访问**）。
-2. **host/guest 2–3× 比**（判据是 host/guest 指令比，⛔ 不是 ON/OFF 墙钟）。
-3. **ARM64 同源 IR**（x86-64 与 ARM64 同一份 IR 可编译）。
-4. **20 根 ON/OFF 墙钟 A/B**：≥3 对、中位数、只用量有界（`--max-frames`）的 run；⚠ 这台机器分辨不了 <5%。
+1. **12 处回调旧路生产者迁移（0/12 可迁）**：回调 EA 都不是 D-ABI specialized 入口。
+   `0x4B92F0`（WndProc，S4a 的 `DispatchMessageA→WndProc` 同步路径）现被 `S5: call site 0x4B9373`（`call PostMessageA`）skip；
+   之后还有 `DefWindowProcA` / `KillTimer` / `GetForegroundWindow` / `timeGetTime`。**C = 把这些 S5 站点迁到 `%ShimOut` 壳**
+   （`shimShellMigrated` 显式清单 + 逐槽证据）；其中 **`timeGetTime` 在"快速路径排除"清单里** ⇒ 政策裁决。
+   `0x418CC0` 被 `S5/B resume`（`call __CxxThrowException@8`）skip；`0x45EAC0`（字体）`fs:/gs` skip。
+2. **D-ABI 是否默认开 / gate `9edc7aef` 去留**：gate 带不带都绿、不是正确性必需；无收益读数支持默认开。
+3. **墙钟 A/B 静默重测**（新闭包：OFF 1.83M vs ON 1.75M lookups；load < ~8 时做 10 对交错）。
+4. **严格 function-only / entry-only**（移出 161 个 imm/jpt 种子等）：用户已裁决**不引入多入口 D 体** ⇒ 未做，记账。
+5. `split=8` 全闭包在 1,332 根下**未重测**（旧 3,376 根下有 `REQ-01M9SCS8AKZ550C33N1R0FNG90`）。
 
-### 4.3 独立缺陷 / 已知边界
-- **全闭包 3,376 根**：105 之后没再往上测（**105 已绿**，`0x08800000` 的写故障在 S0–S5a 之间消失）；
-- `split=8` 全闭包**生成器空指针**（`part_roots[i].front()` 空桶嫌疑）未修；
-- `ledger.test.mjs` **53/54** 的既有红：`tools/make-rep-pe.mjs` 触发"工具侧不许第二处 PE 节表解析"守卫
-  —— **无单跟踪**，需要给一个落点；
-- **S3b 遗留**（浮点 / `__m128` / sret 返回值通道）被"D 体在生成期拒绝 x87/SSE"挡着；
-- 6 个回调生产者未迁移（字体回调 `0x0045EAC0` 被 `fs:` 拒；其余两趟 run 没触发）。
+## 5. 跑法（macOS，照抄可用）
 
-## 5. 跑法与判据（照抄可用）
-
-```powershell
-cd E:\Projects\amayui-re\apps\emulator-lift
-cmake --preset windows-x64 "-DLIFT_AOT_PROTO_DABI=" "-DLIFT_AOT_PROTO_DABI_FILE=" "-DLIFT_AOT_PROTO_DABI_SKIP=OFF" "-DLIFT_AOT_SPLIT=8"
-cmake --build out
-
-# 一次 ON 迭代（configure + build + 跑 + 写 it-<Label>-result.txt）
-pwsh -NoProfile -File .tmp\radical-aot\p35\iterate-info.ps1 -Roots 'E:/Projects/amayui-re/.tmp/radical-aot/p35/r-g26.txt' -Label x26
-# OFF 产物核对
-pwsh -NoProfile -File .tmp\radical-aot\p35\off-sha.ps1      # 期望 === total=12 match=12 diff=0 ===
+```bash
+cd apps/emulator-lift
+cmake --preset macos-arm64 && cmake --build out          # dev 构建（≈2 min 增量）
+./out/amayui-cli --game-dir ../../links/install --appdata <fresh> --present headless \
+  --skip-logo --audio off --max-frames 240 --time-limit 180 --log-level info
 ```
 
-- **指纹 oracle**：`exit 0` + `stopped @ 00498AE4` + frames 240 + arena `108595152/108595152/21` + `misses=0`。
-- **根集文件**：`r-g26.txt` / `r-g26-plus-434FA0-FB2.txt`（⚠ **不是** `r-g28.txt`）/ `r-g50.txt` / `r-g64.txt` / `r-105a.txt`。
-- **计数**：`LIFT_PROTO_DABI_STATS=1`（汇总行）；站点面直方图用 `LIFT_PROTO_DABI_TRACE=1` 的 `[step] mode=0`。
-- **回调相关 run**：boot-240 无输入 ⇒ `sync-call=0`；要用 SAVE10 具名路由才能看到 `sync-call=42`。
+- harness（**未入库**，在这台机器的 `.tmp/v13-onmac/`；**入库副本**在 `docs/03-emulator/v13/on-harness/`）：
+  `bash .tmp/v13-onmac/roots.sh all` 从 `aot/closure.txt` 生成根集（`roots/prefix-1332.txt`）；
+  `bash .tmp/v13-onmac/iterate.sh --roots .tmp/v13-onmac/roots/prefix-1332.txt --label <L> --split 1 --stats`（ON 迭代）；
+  `bash .tmp/v13-onmac/iterate.sh --restore-off --label off-restore`（还原 OFF）。
+- 根集：`prefix-1332.txt`（新，当前）· `prefix-3376.txt`（旧，历史）· 还有 26/50/105 前缀。
+- 计数：`LIFT_PROTO_DABI_STATS=1`（`table lookups` / `dispatches` / `d2d-calls` / `shim-shell` / handoff 来源）；`insns` 不作判据。
+- SAVE10（⛔ 只作指纹 / 计数）：需要把 SAVE 文件复制进 `<appdata>/Local/Eushully/天結いキャッスルマイスター/SAVE/`（`tools/clean-appdata.sh`），
+  插件 `scripts/plugins/routes/scenario-save10-field.ts`；`--dabi-union 0x004B92F0` 在**新闭包下已无效**（skip 先于选择）。
+- 指纹：`exit 0` + `stopped @ 00498AE4` + frames 240 + arena `108595152/108595152/21` + `misses=0`。
 
-## 6. 陷阱（每条都咬过一次）
+## 6. 陷阱（这一阶段踩过的）
 
-1. **`r-g28.txt` ≠ S0 的 28 根**（含 `0x434FA0`/`0x434FB2` 的是 `r-g26-plus-434FA0-FB2.txt`）⇒ 用错会假红。
-2. **`Copy-Item` 还原保留旧 mtime** ⇒ Ninja 不重编 ⇒ 跑的是旧二进制 ⇒ 假读数；还原后必须 touch。
-3. **`clock_fast` / `peek_fast` 是跑次抖动**（同二进制 3 趟 131682–132091 / 43894–44031）
-   ⇒ ⛔ 不能拿"两次 run 相等"当判据；快速路径未动是**结构性**事实（清单不含它们、两个 fast 叶子未改）。
-4. **`LIFT_AOT_SHIM_TRACE` 对 D 体站点是盲的**（③ 走 `lift_proto_shim_stub`）⇒ 站点面必须用 `[step] mode=0`。
-5. **SAVE10 只作指纹/计数，⛔ 不作 A/B**（它结尾有 8 s `t.delay`，会把差异稀释）。
-6. **IR 探针 ≠ 能编译**：S0 有两处（label 丢、`%st` GEP 不支配）只有真 clang 构建才红。
-7. **删 runtime 符号后若测试 exe 仍 `declare` 它 ⇒ 链接红**——那是要抓的，不是要绕的。
-8. **宿主文件锁**会让 `vs_link_exe` 偶发失败（`tests/*.exe` 被占用）⇒ 原样重试，⛔ 别改代码。
+1. 机器 load 高时 `table lookups` / `insns` / `heap_blocks` 会**逐 run 抖动**（±~1k / 几万）⇒ 不拿它们归因单次改动；正确性看指纹。
+2. 跨轮墙钟**不可比**（load 不同）；A/B 必须同窗口、交替、取中位，且机器安静（<5% 分辨不了）。
+3. `--dabi-union 0x4B92F0` 不再让 WndProc 特化：`0x4B92F0` 因 `S5: call PostMessageA @0x4B9373` 被 skip（skip 判据先于选择集）。
+4. `closure_build --prune` 必须带 `--keep-manual`（否则 exit 2 拒绝写入，99 个 `ida-fn-start` 是手工 overlay）。
+5. 不切碎的代价：带 computed jump / 跳表的函数若整函数被 skip，旧模型里"前缀片段"的 D 体也没了（`0x4B92F0` 即此例）。
+6. `.tmp` 是 gitignored：需要长期保存的工作稿已入库 `docs/03-emulator/v13/`；**不要**把 `.tmp` 里的读数当唯一证据。
+7. `out/` 的 12 个产物与旧绝对路径无关；OFF 档已 `--restore-off`；`out-user/` 未动。
+8. `git index.lock` 偶发竞态（本段出现 1 次）⇒ 文件消失后重试即可，别删别人的锁。
 
 ## 7. 第一条命令
 
-```powershell
-cd E:\Projects\amayui-re
-git status --porcelain                                   # 应为空
-git log --oneline -3
-node tools/requirements.mjs show 01M9R2K0TRR800XA2K0HMDYM10   # v13 子树
-node tools/requirements.mjs plan                          # 活节点 89/100
+```bash
+cd /Users/nekosu/Documents/Projects/amayui-re
+git status --porcelain                                  # 应为空
+git log --oneline -5
+node tools/experience.mjs status                        # 用户是否在体验（ACTIVE ⇒ 别 kill）
+node tools/requirements.mjs show 01M9TFPYF0ES3MT2QVAFP43GHA   # 回调 EA 的 D-ABI 入口面（open；下一段入口）
+node tools/requirements.mjs show 01M9SD822EK0PFE2X08YWET57S   # 12 处回调迁移（blocked）
 ```
