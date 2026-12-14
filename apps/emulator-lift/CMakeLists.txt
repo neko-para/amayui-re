@@ -1968,6 +1968,20 @@ target_link_libraries(lift-shim-import-reg PRIVATE amayui-runtime)
 add_test(NAME lift-shim-import-reg COMMAND lift-shim-import-reg)
 
 # =====================================================================================
+# ★ K1（REQ-01M9R2K9CKW9R92QBB0TPD9MR6）：`ShimOutcome` 四档 + `cleanup` 字段口径的守卫
+# 判据（红了意味着什么，详见 `tests/lift_shim_outcome.cpp` 头注）：
+#   ① `Normal`（`take_control` 的回调同步返回）的 `cleanup` = 本次调用**实际**弹掉的栈字节。
+#      唯一生产者 = `finishGuestCallback`（`st.cleanup_bytes`；`EnumSystemLocalesA` argc=2 ⇒ 12）。
+#      报 0 ⇒ S5 把壳扩到非 IAT 派发后，合法的回调同步返回被 esp 断言（`want = sp + cleanup`）
+#      判成栈错 ⇒ `esp-bad` 静默 +1 / 取证档 abort（§10 三问全"是"）。
+#   ② `Seh` / `Redirect` / `Stop` 各落唯一一档，`next` 与 `cleanup` 按 `shims.h` 的表给值。
+# 档位 = **pure**（顶层无条件 `add_test`；合成 shim、不读 PE / `.lst` / clang ⇒ 毫秒级，AGENTS.md §12.4）。
+# =====================================================================================
+add_executable(lift-shim-outcome tests/lift_shim_outcome.cpp)
+target_link_libraries(lift-shim-outcome PRIVATE amayui-runtime)
+add_test(NAME lift-shim-outcome COMMAND lift-shim-outcome)
+
+# =====================================================================================
 # S7-IAT（REQ-01M86NMT0YJ9V78XS2DZZV364Q）：`call *<IAT 槽>` 的清理字节 + 尾跳壳的 ret_cleanup
 # ★ 判据（红了意味着什么）：`tests/s7_iat.cpp` 的 **9 个合成 case**（公式 / `modelled=false` /
 #   尾跳传递 / 发射形状）+ **生成期** 4 根集的 `[S7 criteria]` / `[S7 criteria/site accounts]` 逐字

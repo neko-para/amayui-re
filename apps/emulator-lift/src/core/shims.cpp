@@ -768,9 +768,11 @@ ShimOutcome ShimRegistry::invokePrepared(X86& cpu, const ShimCallDef& def, bool 
     //   ⚠ 旧 ②a / 保留值的三个角落（`next ∈ {kLiftHalt(0xFFFFFFFE), 0, 0xFFFFFFFF}`）今天**没有**
     //     `take_control` 生产者会把 `cpu.eip` 写成它们（只有 U-ABI 的返回值会）⇒ 这里不另设分支；
     //     若将来出现，必须像 ③ 一样**显式**归到 `Stop`，⛔ 不许让它落进 `Redirect`。
-    //   ★ S2：`popped` = 本次调用**实际**弹掉的栈字节。`take_control` 的调用**不弹参**（见上），
-    //     所以它必须是 0；否则 `%ShimOut` 壳的 esp 断言会把合法的回调同步返回误判成栈错。
-    const std::uint32_t popped = call.take_control ? 0u : def.cleanup;
+    //   ★ S2：`popped` = 本次调用**实际**弹掉的栈字节。分支只影响"从哪读"，语义不变：
+    //     非 `take_control` ⇒ `def.cleanup`（invokePrepared 自己弹的那份）；`take_control` ⇒
+    //     `call.popped_bytes`（缺省 0；唯一生产者 `finishGuestCallback` 填 `st.cleanup_bytes`）。
+    //     若恒取 0，`%ShimOut` 壳的 esp 断言会把合法的回调同步返回判成栈错（`esp-bad` +1 / abort）。
+    const std::uint32_t popped = call.take_control ? call.popped_bytes : def.cleanup;
     if (!cpu.running) return ShimOutcome{ShimOutcomeKind::Stop, 0, popped};
     if (call.take_control) {
         if (cpu.eip == kSehDispatchEa) return ShimOutcome{ShimOutcomeKind::Seh, cpu.eip, 0u};

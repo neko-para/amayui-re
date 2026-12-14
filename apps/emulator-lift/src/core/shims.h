@@ -57,6 +57,14 @@ struct ShimCall {
     //   `EnumSystemLocalesA` 把控制权交给 guest 回调，guest 返回后落到内部续延桩
     //   （见 kernel32_string.cpp）。⛔ 普通实现不要设它 —— 设了就绕过了调用约定。
     bool take_control = false;
+    // ★ S2 / K1：本次调用**实际**弹掉的 guest 栈字节（含返回地址；缺省 0 = 没弹）。
+    //   只有"接管控制权、但确实把栈抬回调用点之上"的 shim 才需要填它 —— 今天唯一生产者 =
+    //   `win32-shim/kernel32_string.cpp` 的 `finishGuestCallback`（`st.cleanup_bytes`）。⛔ 不要按
+    //   `Conv/argc` 现推：那会与 shim **实际做的事**脱钩（`take_control` 的调用本来就不归
+    //   `invokePrepared` 弹参，这里的值只能由实现自己报告）。
+    //   `invokePrepared` 在 `take_control` 分支用**它**（而不是 0）填 `ShimOutcome::cleanup`；
+    //   不弹栈的接管者（`startGuestCallback` / SEH 哨兵 / 改道）保持缺省 0。
+    std::uint32_t popped_bytes = 0;
 
     // ★ 正在执行的**这一条登记**（热路径 POD 视图：module / name / stub_ea / id / reason）。
     //   为什么要给 shim 看它：运行期注册的 thunk（`addRuntime` / COM vtable 槽）**共用同一个
@@ -111,8 +119,10 @@ struct ShimOutcome {
     ShimOutcomeKind kind = ShimOutcomeKind::Normal;
     std::uint32_t next = 0;
     // ★ S2：本次调用**实际**弹掉的 guest 栈字节（含返回地址）—— 壳的 esp 断言只读它。
-    //   唯一来源 = `ShimCallDef::cleanup`（`prepareLocked` 算一次）；`take_control` 的 Normal
-    //   （回调同步跑完回到原调用点）**不弹参** ⇒ 这里是 0（所以断言对那一支也成立）。
+    //   两个分支只有"这个数从哪来"的差别，**语义不变**：
+    //   · 非 `take_control`：来源 = `ShimCallDef::cleanup`（`prepareLocked` 算一次）；
+    //   · `take_control`：来源 = `ShimCall::popped_bytes`（缺省 0；只有真的把栈抬回调用点之上的
+    //     `finishGuestCallback` 会填 `st.cleanup_bytes`，其余接管者不弹 ⇒ 0）。
     //   Stop / Redirect / Seh 没有"弹了多少"的语义 ⇒ 0。
     std::uint32_t cleanup = 0;
 };
@@ -139,7 +149,7 @@ struct ShimCallDef {
     //   = 4（返回地址）+ (Stdcall ? argc*4 : 0)。**唯一计算点 = `prepareLocked`**（shims.cpp）；
     //   `invokePrepared` 用它填 `ShimCall::stdcall_bytes`（`cleanup - 4`），`%ShimOut` 薄壳的
     //   esp 断言直接读它（`want = sp + cleanup`）。⛔ 不许在别处按 `Conv/argc` 现推第二份式子。
-    //   `take_control` 的 Normal（`finishGuestCallback`）不弹参 ⇒ 那个调用的 outcome 里是 0。
+    //   `take_control` 的调用**不读**这个字段（`invokePrepared` 改读 `ShimCall::popped_bytes`）。
     std::uint32_t cleanup = 4;
 };
 

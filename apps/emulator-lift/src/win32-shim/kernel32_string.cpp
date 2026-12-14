@@ -742,6 +742,12 @@ void finishGuestCallback(X86& cpu, ShimCall& call, std::uint32_t result) {
     GuestCallbackState& st = cpu.shim.callback;
     cpu.esp() = st.saved_esp + st.cleanup_bytes;
     cpu.eip = st.ret_ea;
+    // ★ K1：这一支 `take_control`，`invokePrepared` **不会**替我们弹参 ⇒ 把"实际弹掉的字节"
+    //   交出去的只有这一个字段。值 = `st.cleanup_bytes`（发起方按 `4 + argc*4` 算好；
+    //   `EnumSystemLocalesA` argc=2 ⇒ 12），⛔ 不在这里现推第二份式子。
+    //   为什么要报：`%ShimOut` 薄壳的 esp 断言是 `want = sp + ShimOutcome::cleanup`；报 0 会让
+    //   S5 把壳扩到非 IAT 派发之后，把合法的"回调同步跑完回到原调用点"判成栈错。
+    call.popped_bytes = st.cleanup_bytes;
     st.active = false;
     st.args.clear();
     st.next = 0;
