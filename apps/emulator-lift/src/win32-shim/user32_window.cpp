@@ -15,9 +15,10 @@
 #include "core/cp932.h"
 #include "core/guest_call.h"
 #include "core/host_services.h"
-// ★ AOT v13 / S4a：`DispatchMessageA` 的 WndProc 走**同步调用**（`@lift_call_guest_sync`）。
-//   ⚠ 这只依赖 AOT 的 proto 原语；OFF 构建 / 没有生成物的消费方 `guestSyncAvailable()` 为假
-//   ⇒ `dispatchWndProcSync` 直接返回 false ⇒ 本文件保持旧路（`GuestCallStack`）。
+// ★ AOT v13 / S4a+S4b：WndProc 回调生产者（`DispatchMessageA` 是 S4a；`CreateWindowExA` /
+//   `DestroyWindow` / `ShowWindow` / `UpdateWindow` / `SendMessageA` 是 S4b）走**同步调用**
+//   （`@lift_call_guest_sync`）。⚠ 这只依赖 AOT 的 proto 原语；OFF 构建 / 没有生成物的消费方
+//   `guestSyncAvailable()` 为假 ⇒ 共用 helper 直接返回 false ⇒ 本文件保持旧路（`GuestCallStack`）。
 #include "aot/lift_abi.h"
 #include "win32-obj/host_stop.h"
 #include "win32-obj/host_thread_gate.h"
@@ -137,14 +138,19 @@ void finishShim(ShimCall& call, bool started) {
     if (started) call.take_control = true;
 }
 
-// ★ AOT v13 / S4a（设计 §13.3.4）：把 WndProc 跑到它**自己的 `ret`**（同步调用）。
+// ★ AOT v13 / S4a+S4b（设计 §13.3.4）：把 WndProc 跑到它**自己的 `ret`**（同步调用）。
+//   共用骨架：窗口 / proc 可用性 → 接缝可用性 → 哨兵 → `callGuestSync`；Normal 的宿主续延
+//   （返回值 / 副作用）由调用方 `on_normal(cpu, call, r)` 做，**只有 Normal 才做**。
 //   返回 true = 已处理（Normal / Stop / SEH / 改道都已写进 `call` / `cpu`）⇒ 调用方直接 return；
-//   返回 false = 本构建 / 本上下文**没有**同步调用原语（OFF 构建 / 没有桩页 / 帧登记失败）
-//   ⇒ 调用方保持旧路（`GuestCallStack` 的 resume 风格）。
+//   返回 false = **结构性**不可用（OFF 构建 / 没有生成物 / 没有桩页）⇒ 调用方保持旧路
+//   （`GuestCallStack` 的 resume 风格）。
 //   ⛔ 这不是"入口判据失败 ⇒ 静默回退"：callee 不是 D-ABI 入口时 `@lift_call_guest_sync`
 //   自己**响亮停并点名 EA**（`@lift_proto_sync_not_dabi`），本函数拿到的是 `Stop`。
-bool dispatchWndProcSync(X86& cpu, std::uint32_t hwnd, std::uint32_t msg, std::uint32_t wparam,
-                         std::uint32_t lparam, ShimCall& call) {
+//   ⛔ 取得哨兵后 `callGuestSync` 仍返回 `Unavailable` = 运行期前置失败（栈不足 / 回调帧未提交 /
+//   `cpu.calls==nullptr` / 帧登记失败）⇒ **响亮停并点名 api**，⛔ 不静默落回旧路（复审 S4b-①）。
+template <typename NormalFn>
+bool wndProcSyncCall(X86& cpu, std::uint32_t hwnd, std::uint32_t msg, std::uint32_t wparam,
+                     std::uint32_t lparam, const char* api, ShimCall& call, NormalFn&& on_normal) {
     HostWindow* w = cpu.windows ? cpu.windows->find(hwnd) : nullptr;
     if (!w || w->proc == 0) return false;
     // ★ 复审 P0：接缝 = 链接期符号。没有生成物（OFF / 测试）⇒ 原语合法缺席，**先**挡掉：
@@ -154,21 +160,36 @@ bool dispatchWndProcSync(X86& cpu, std::uint32_t hwnd, std::uint32_t msg, std::u
     const std::uint32_t sentinel = proto::guestSyncSentinel(cpu, &why);
     if (sentinel == 0) {
         // 没有桩页 / 没有注册表 ⇒ 原语结构上不可用（⛔ 不写死字面量；旧路仍然正确）。
-        // ⛔ 不打周期日志（每次 DispatchMessageA 一行会违反"默认档不许有周期性输出"）：
+        // ⛔ 不打周期日志（每次 WndProc 生产者一行会违反"默认档不许有周期性输出"）：
         //   OFF 构建靠 `off-sha` 的生成物指纹 + 本文件的旧路代码保证；ON 构建靠 `sync-call` 计数。
         (void)why;
         return false;
     }
     const std::uint32_t args[4] = {hwnd, msg, wparam, lparam};
-    const proto::GuestSyncResult r =
-        proto::callGuestSync(cpu, "DispatchMessageA/WndProc", w->proc, sentinel, args, 4);
+    const proto::GuestSyncResult r = proto::callGuestSync(cpu, api, w->proc, sentinel, args, 4);
     switch (r.kind) {
-        case proto::GuestSyncKind::Unavailable:
-            return false;  // 旧路（OFF / 前置条件不满足）
+        case proto::GuestSyncKind::Unavailable: {
+            // ★ 复审 S4b-①：结构性缺席已经在上面返回 false（合法走旧路）。走到这里说明原语
+            //   在场、哨兵已发出，但 `callGuestSync` 的运行期前置条件失败（栈不够 / 帧未提交 /
+            //   帧登记失败 / cpu.calls==nullptr）⇒ 响亮停，⛔ 不装作"没有同步原语"退回 resume。
+            cpu.running = false;
+            cpu.stop_kind = HostStopKind::Trap;
+            static thread_local char why_buf[192];
+            std::snprintf(why_buf, sizeof(why_buf),
+                          "proto-dabi: WndProc 同步调用（%s）在取得哨兵后返回 Unavailable"
+                          "（运行期前置失败：栈不足 / 帧登记失败）⇒ 响亮停",
+                          api);
+            cpu.stop_why = why_buf;
+            call.result = 0;
+            call.take_control = false;
+            std::fprintf(stderr, "[sync-call] ⛔ %s\n", why_buf);
+            return true;
+        }
         case proto::GuestSyncKind::Normal:
             // 9 槽（含 ESP = 入口值）已回写 `cpu`；invokePrepared 按 Normal 弹参 + 写 eip。
-            call.result = r.eax;
+            // 宿主续延（返回值 / 副作用）**只有 Normal 才做**。
             call.take_control = false;
+            on_normal(cpu, call, r);
             return true;
         case proto::GuestSyncKind::Stop:
             // 停因在 `cpu.stop_why` / `stop_kind`（IR / runtime 写的）；与旧口径一致地弹参 + 写 eip。
@@ -190,6 +211,14 @@ bool dispatchWndProcSync(X86& cpu, std::uint32_t hwnd, std::uint32_t msg, std::u
             return true;
     }
     return false;
+}
+
+// ★ AOT v13 / S4a：`DispatchMessageA` 的 WndProc 同步调用（结果 = 回调 EAX）。
+bool dispatchWndProcSync(X86& cpu, std::uint32_t hwnd, std::uint32_t msg, std::uint32_t wparam,
+                         std::uint32_t lparam, ShimCall& call) {
+    return wndProcSyncCall(
+        cpu, hwnd, msg, wparam, lparam, "DispatchMessageA/WndProc", call,
+        [](X86&, ShimCall& c, const proto::GuestSyncResult& r) { c.result = r.eax; });
 }
 
 // ---- 窗口类 / 创建 / 销毁 ----
@@ -258,6 +287,19 @@ void shimCreateWindowExA(X86& cpu, ShimCall& call) {
     if (win && win->proc != 0) {
         // 真实 Win32：CreateWindowEx 同步发 WM_NCCREATE / WM_CREATE。P0 只发 WM_CREATE
         // （WM_NCCREATE 的 CREATESTRUCT 尚未建模；本作 WndProc 对两者都走 DefWindowProc）。
+        // ★ S4b：同步可用 ⇒ WM_CREATE 已在宿主 C++ 栈里跑完；Normal 才执行 `-1 ⇒ destroyWindow`
+        //   / 返回 hwnd 的续延（⛔ 不在公共分支做副作用；回调后不再用回调前的 `win` 指针）。
+        if (wndProcSyncCall(cpu, hwnd, kWmCreate, 0, 0, "CreateWindowExA/WM_CREATE", call,
+                            [hwnd](X86& c, ShimCall& cl, const proto::GuestSyncResult& r) {
+                                if (r.eax == 0xFFFFFFFFu) {
+                                    if (c.windows) c.windows->destroyWindow(hwnd);
+                                    cl.result = 0;
+                                } else {
+                                    cl.result = hwnd;
+                                }
+                            })) {
+            return;
+        }
         std::string err;
         const bool started = startWndProc(
             cpu, hwnd, kWmCreate, 0, 0, 4u + call.stdcall_bytes, "CreateWindowExA/WM_CREATE",
@@ -287,6 +329,14 @@ void shimDestroyWindow(X86& cpu, ShimCall& call) {
     HostWindow* w = requireWindow(cpu, hwnd, "DestroyWindow");
     const bool has_proc = w->proc != 0;
     if (has_proc) {
+        // ★ S4b：Normal 才在回调返回后销毁窗口并置 1（⛔ 非 Normal 不销毁；旧路保留为 fallback）。
+        if (wndProcSyncCall(cpu, hwnd, kWmDestroy, 0, 0, "DestroyWindow/WM_DESTROY", call,
+                            [hwnd](X86& c, ShimCall& cl, const proto::GuestSyncResult&) {
+                                if (c.windows) c.windows->destroyWindow(hwnd);
+                                cl.result = 1;
+                            })) {
+            return;
+        }
         std::string err;
         const bool started = startWndProc(
             cpu, hwnd, kWmDestroy, 0, 0, 4u + call.stdcall_bytes, "DestroyWindow/WM_DESTROY",
@@ -318,6 +368,13 @@ void shimShowWindow(X86& cpu, ShimCall& call) {
         // 真实 Win32：ShowWindow 会发 WM_SIZE（本 P0 不发 WM_SHOWWINDOW / WM_MOVE）。
         const std::uint32_t lparam = (static_cast<std::uint32_t>(static_cast<std::uint16_t>(w->client_h)) << 16) |
                                      static_cast<std::uint16_t>(w->client_w);
+        // ★ S4b：Normal 结果 = **回调前**的 old（忽略回调 EAX）；只有 Normal 才这么写结果。
+        if (wndProcSyncCall(cpu, w->hwnd, kWmSize, 0, lparam, "ShowWindow/WM_SIZE", call,
+                            [old](X86&, ShimCall& cl, const proto::GuestSyncResult&) {
+                                cl.result = old ? 1u : 0u;
+                            })) {
+            return;
+        }
         std::string err;
         const bool started = startWndProc(
             cpu, w->hwnd, kWmSize, 0, lparam, 4u + call.stdcall_bytes, "ShowWindow/WM_SIZE",
@@ -347,6 +404,16 @@ void shimUpdateWindow(X86& cpu, ShimCall& call) {
     if (w->proc == 0) {
         cpu.windows->validateAll(*w);
         call.result = 1;
+        return;
+    }
+    // ★ S4b：只有 Normal 才在回调返回后 validateAll（重新 find：回调可能销毁窗口）+ 置 1。
+    if (wndProcSyncCall(cpu, hwnd, kWmPaint, 0, 0, "UpdateWindow/WM_PAINT", call,
+                        [hwnd](X86& c, ShimCall& cl, const proto::GuestSyncResult&) {
+                            // 真机：BeginPaint/EndPaint 在 WM_PAINT 里把无效区清空。
+                            if (HostWindow* ww = c.windows ? c.windows->find(hwnd) : nullptr)
+                                c.windows->validateAll(*ww);
+                            cl.result = 1;
+                        })) {
         return;
     }
     std::string err;
@@ -940,8 +1007,9 @@ void shimDispatchMessageA(X86& cpu, ShimCall& call) {
         call.result = defWindowProcHost(m.hwnd, m.message, m.wparam, m.lparam);
         return;
     }
-    // ★ AOT v13 / S4a：**这一个生产者**走同步调用（其余 `startWndProc` 的调用点保持旧路）。
-    //   同步调用可用 ⇒ WndProc 已经在宿主 C++ 栈里跑完，`call` / `cpu` 就是最终现场。
+    // ★ AOT v13 / S4a：`DispatchMessageA` 走同步调用（S4b 把其余 WndProc 生产者一并迁入）。
+    //   同步调用可用 ⇒ WndProc 已经在宿主 C++ 栈里跑完，`call` / `cpu` 就是最终现场；
+    //   OFF / 结构不可用仍走下面的旧 `startWndProc` 兜底。
     if (dispatchWndProcSync(cpu, m.hwnd, m.message, m.wparam, m.lparam, call)) return;
     std::string err;
     const bool started = startWndProc(
@@ -985,6 +1053,11 @@ void shimSendMessageA(X86& cpu, ShimCall& call) {
     HostWindow* w = cpu.windows->find(hwnd);
     if (!w || w->proc == 0) {
         call.result = defWindowProcHost(hwnd, msg, wp, lp);
+        return;
+    }
+    // ★ S4b：同步可用 ⇒ 回调已跑完，Normal 结果 = 回调 EAX；OFF / 结构不可用走旧路。
+    if (wndProcSyncCall(cpu, hwnd, msg, wp, lp, "SendMessageA/WndProc", call,
+                        [](X86&, ShimCall& cl, const proto::GuestSyncResult& r) { cl.result = r.eax; })) {
         return;
     }
     std::string err;

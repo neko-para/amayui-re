@@ -98,6 +98,8 @@ inline const IatRow* iatOf(const Operand& op, const IatModel& m) {
 // 判据 = 需求单的硬约束 + 设计单 §13.7 的 S1：
 //   ① stdcall；② 无回调（不在 `kTakeControlImports`）；③ 无浮点返回；④ **不写 guest 内存**；
 //   ⑤ 在 **D 体**里有 `call [IAT 槽]` 站点（否则薄壳没有调用点可挂 —— 这是 S1b 的形状前提）。
+//   ★ S4b 起：WndProc 家族的回调生产者已迁同步调用（Normal 不再改续接形状），按下方 S4b 段入单；
+//     判据 ②（"无回调"）仍约束其余未迁的 `kTakeControlImports` 槽。
 //
 // ★ 2026-12-14 裁决（修订旧判据 ②「无快速路径」）：**不再按** `fastShimFor` 排除槽。
 //   `shim_shell_slots`（本清单）是 **D 体**壳清单；`clock_direct_sites` / `peek_direct_imports`
@@ -152,10 +154,14 @@ inline std::string normalizeModule(std::string_view m) {
 //   回调生产者 / 不是 x87·SSE 返回**"的槽**逐槽**迁到 `%ShimOut` 薄壳。
 //   判据与取证（站点 / 调用次数）见 `.tmp/radical-aot/p35/migrate-report.md` §1 / §2。
 //   ⛔ 这是**显式清单**，不是"全部槽"：清单外的槽一个字节都不变（S5 收口时才逐槽决定全量）。
-//   ⛔ 回调生产者（`kTakeControlImports` 的 10 项：EnumSystemLocalesA / RaiseException / RtlUnwind /
-//      EnumFontFamiliesExA / CreateWindowExA / DestroyWindow / ShowWindow / UpdateWindow /
-//      DispatchMessageA / SendMessageA）**不在**本清单里 —— 它们由 S4b 的同步调用取代，
-//      壳的 HANDOFF 语义会改掉那条续接形状。
+//   ★ AOT v13 / S4b：WndProc 家族的 6 个回调生产者（CreateWindowExA / DestroyWindow /
+//      ShowWindow / UpdateWindow / SendMessageA / DispatchMessageA）已把宿主→guest 回调迁到
+//      **同步调用**（`@lift_call_guest_sync`；DispatchMessageA 是 S4a）⇒ Normal 不再改续接形状，
+//      可以像普通壳槽一样入单（见下面 S4b 段）；OFF / 结构不可用时 shim 仍走旧
+//      `GuestCallStack` 路径（fallback 保留），而 OFF 没有 D 体 / 壳，本清单只影响 ON 的 D 体。
+//   ⛔ 其余回调生产者（`kTakeControlImports` 的 EnumSystemLocalesA / RaiseException / RtlUnwind /
+//      EnumFontFamiliesExA）**不在**本清单里 —— 它们还没迁同步，壳的 HANDOFF 语义会改掉那条
+//      续接形状。
 //   ★ 2026-12-14 裁决：旧的"快速路径排除"不再是入单判据。`shim_shell_slots` 是 **D 体**壳清单，
 //      `clock_direct_sites` / `peek_direct_imports` 是 **U 体**直呼叶子（`lift_gen.cpp` 的两处
 //      构造与本清单独立）⇒ 把 `timeGetTime` 加进壳清单**不改** `clock_fast` / `peek_fast`。
@@ -200,7 +206,8 @@ inline bool shimShellMigrated(std::string_view module, std::string_view name) {
     //       本趟 **0 次执行**（`sub_404820` 的盘符探测分支）。
     //   · `user32!MessageBoxA`（stdcall / argc 4；槽 `0x0051D3A4`，import#235）
     //     ← thunk `0x005C35C1` = `j_MessageBoxA`（`FF 25 A4 D3 51 00`）。同上：1 个静态站点、0 次执行。
-    //   五者**都**：不在 `kTakeControlImports`（`lift_iat.cpp` 的 10 项回调名单独兜，本清单不含回调）、
+    //   五者**都**：不在 `kTakeControlImports`（`lift_iat.cpp` 的 10 项回调名单独兜；本批是回调迁移前
+    //   的槽，清单后续 S4b 段才加入 WndProc 家族 6 个已迁同步的回调槽）、
     //   `fastShimFor` = None（快速路径 `clock_fast` / `peek_fast` 结构性未动）、返回值只走 EAX、已实现。
     //   ⛔ 这是**逐槽**显式清单，不是"全部导入 thunk"（328 个）：清单外的 thunk 槽**没有旧路可退**
     //      （S5a 删掉了 `mode 0` + 五分类）；想走壳就必须在这里逐槽入单，否则生成期响亮 fail。
@@ -242,11 +249,13 @@ inline bool shimShellMigrated(std::string_view module, std::string_view name) {
     // ★ AOT v13 / Commit C1（`REQ-01M9TFPYF0ES3MT2QVAFP43GHA`；目标态 `REQ-01M9TJXABC4XETHZWK6X9H229J`）：
     //   `0x4B92F0`（WndProc）的 30 个安全 shim 槽（逐槽；站点 EA / 形态 / 资格见
     //   `.tmp/v13-wndproc/analysis.md` §2/§3 与 `.tmp/v13-wndproc/design-review.md` §1）。
-    //   判据同前：stdcall / 非 `kTakeControlImports`（回调生产者）/ 返回只走 EAX / `fn != nullptr`；
+    //   本批（C1）判据同前：stdcall / 非 `kTakeControlImports`（回调生产者）/ 返回只走 EAX /
+    //   `fn != nullptr`；S4b 段的 6 个已迁同步回调槽另按 S4b 段判据（见下）；
     //   菜单族 7 槽是 `addStub`（按 SCOPE 故意 no-op，壳与旧路是同一个 `fn`）；
     //   `timeGetTime` 按 2026-12-14 裁决与快速路径独立（加槽不改 `clock_fast`/`peek_fast`）。
-    //   ⛔ `DestroyWindow` / `ShowWindow` / `SendMessageA`（`kTakeControlImports` 回调生产者）不在此列：
-    //      它们走 S4b 同步调用；`GetClientRect` / `MessageBoxA` 已在上面入单，不重复。
+    //   ⚠ `DestroyWindow` / `ShowWindow` / `SendMessageA` 等回调生产者当时**不在**本清单
+    //      （C1 身份）；S4b 把 WndProc 家族 6 槽迁同步后已入下面 S4b 段，不重复。
+    //      `GetClientRect` / `MessageBoxA` 已在上面入单，不重复。
     //   · kernel32!LoadLibraryA（stdcall/1，槽 0x0051D194）：0x4B9AA5 / 0x4B9F1E。
     if (m == "kernel32" && n == "loadlibrarya") return true;
     //   · kernel32!GetProcAddress（stdcall/2，槽 0x0051D2C8）：0x4B9ABB / 0x4B9F36。
@@ -315,6 +324,28 @@ inline bool shimShellMigrated(std::string_view module, std::string_view name) {
     //   · winmm!timeGetTime（stdcall/0，槽 0x0051D450）：0x4B9BA9 / 0x4B9FF8；
     //     FastShim::ClockMs 与壳清单独立（2026-12-14 裁决；加槽不改 clock_fast/peek_fast）。
     if (m == "winmm" && n == "timegettime") return true;
+    // -----------------------------------------------------------------------------------
+    // ★ AOT v13 / S4b（`REQ-01M9TFPYF0ES3MT2QVAFP43GHA`）：WndProc 回调生产者 6 槽入壳。
+    //   这 6 个槽的宿主→guest 回调已迁到**同步调用**（`@lift_call_guest_sync`；DispatchMessageA
+    //   是 S4a）：Normal 直接返回、`call.take_control=false`，异常族按 S4a 同形上行 ⇒ 可以像
+    //   普通壳槽一样进 `%ShimOut` 壳。OFF / 没有生成物时 shim 仍走旧 `GuestCallStack` 路径
+    //   （fallback 保留），但 OFF 没有 D 体 / 壳 ⇒ 本清单只影响 ON 的 D 体站点。
+    //   ⛔ 不是"回调生产者全部可入壳"：`kTakeControlImports` 里其余 4 项（EnumSystemLocalesA /
+    //      RaiseException / RtlUnwind / EnumFontFamiliesExA）还没迁同步，仍不进本清单。
+    //   ⛔ `kTakeControlImports` 名单与 `IatModel::modelled=false` 不动（异常族仍可能 take_control）。
+    //   · user32!CreateWindowExA（stdcall/12，槽 0x0051D35C）：0x4BA5CF；WM_CREATE 同步回调。
+    if (m == "user32" && n == "createwindowexa") return true;
+    //   · user32!DestroyWindow（stdcall/1，槽 0x0051D348）：0x4B967B；WM_DESTROY 同步回调。
+    if (m == "user32" && n == "destroywindow") return true;
+    //   · user32!ShowWindow（stdcall/2，槽 0x0051D34C）：0x4B9689 / 0x4BA688；WM_SIZE 同步回调。
+    if (m == "user32" && n == "showwindow") return true;
+    //   · user32!UpdateWindow（stdcall/1，槽 0x0051D32C）：0x4BA68F；WM_PAINT 同步回调。
+    if (m == "user32" && n == "updatewindow") return true;
+    //   · user32!SendMessageA（stdcall/4，槽 0x0051D3B0）：0x4B9A17；WndProc 同步回调。
+    if (m == "user32" && n == "sendmessagea") return true;
+    //   · user32!DispatchMessageA（stdcall/1，槽 0x0051D404）：S4a 已同步（0x4123DD 等）；
+    //     旧 `startWndProc` 兜底保留给 OFF / 结构不可用。
+    if (m == "user32" && n == "dispatchmessagea") return true;
     return false;
 }
 

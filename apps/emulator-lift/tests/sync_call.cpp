@@ -26,6 +26,8 @@
 // ★ 顶层无条件注册 ⇒ **pure** 档（`BareFixture`：假 GuestMemory / X86 / ShimRegistry；零 AOT）。
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
+#include <initializer_list>
 #include <string>
 
 #include "aot/lift_abi.h"
@@ -35,6 +37,8 @@
 #include "core/image.h"
 #include "core/seh.h"
 #include "fake_x86.h"
+#include "win32-obj/host_window.h"
+#include "win32-shim/register.h"
 
 namespace {
 
@@ -57,6 +61,14 @@ struct FakeReply {
 FakeReply s_reply;
 std::uint32_t s_calls = 0;
 std::uint32_t s_canonical_esp_seen = 0;
+// ★ S4b WndProc producer 用例：Normal 必须回显**本次 shim 入口**的 ESP（`callGuestSync` status 0
+//   的契约是 9 槽 ESP = 入口值）；Stop 则必须把 `cpu.running` 置 false（否则 `invokePrepared`
+//   把 `take_control=false` 归成 Normal）。这两个开关只影响新增用例。
+bool s_echo_entry_esp = false;
+bool s_stop_on_call = false;
+std::uint32_t s_last_callee = 0;
+std::uint32_t s_last_argc = 0;
+std::uint32_t s_last_args[4] = {};
 
 }  // namespace
 
@@ -64,20 +76,26 @@ extern "C" lift::proto::GuestOut lift_call_guest_sync(void* host, void* mem, std
                                                       std::uint32_t ret_sentinel, std::uint32_t argc,
                                                       const std::uint32_t* args) {
     (void)mem;
-    (void)callee;
     (void)ret_sentinel;
-    (void)argc;
-    (void)args;
     ++s_calls;
+    s_last_callee = callee;
+    s_last_argc = argc;
+    for (std::uint32_t i = 0; i < 4u; ++i) s_last_args[i] = (args != nullptr && i < argc) ? args[i] : 0u;
     if (host != nullptr) {
         // canonical 的 ESP（`GuestRegs.r[4]`）—— 判"入口同步真的跑了"，⛔ 不是从 cpu 伪读。
-        const auto& h = *static_cast<lift::proto::HostCtx*>(host);
+        auto& h = *static_cast<lift::proto::HostCtx*>(host);
         s_canonical_esp_seen = h.state.r.r[4];
+        if (s_stop_on_call && h.cpu != nullptr) {
+            h.cpu->running = false;
+            h.cpu->stop_why = "fixture: sync-call/wndproc-stop";
+            h.cpu->stop_kind = lift::HostStopKind::Trap;
+        }
     }
     lift::proto::GuestOut out{};
     out.status = s_reply.status;
     out.next = s_reply.next;
     for (int s = 0; s < 9; ++s) out.r[s] = s_reply.regs[s];
+    if (s_echo_entry_esp) out.r[4] = s_canonical_esp_seen;  // Normal = 入口 ESP
     return out;
 }
 
@@ -126,6 +144,11 @@ void arm(Bare& m, std::uint32_t status, std::uint32_t next) {
     s_reply.next = next;
     s_calls = 0;
     s_canonical_esp_seen = 0;
+    s_echo_entry_esp = false;
+    s_stop_on_call = false;
+    s_last_callee = 0;
+    s_last_argc = 0;
+    std::memset(s_last_args, 0, sizeof(s_last_args));
     m.cpu.esp() = m.layout.stack_top - 4u;
     s_reply.regs[4] = m.layout.stack_top - 4u;  // status 0/1 的回写之一就是这个入口值
     m.cpu.stop_why = nullptr;
@@ -332,6 +355,507 @@ void caseLostMessagesDiffer() {
     LIFT_CHECK(lost[0] != lost[2]);
 }
 
+// =====================================================================================
+// ⑥ S4b：WndProc 生产者的 sync-if-available 接线（Normal 副作用 / Stop 不副作用 / 改道）
+//    ★ 强 fake seam 的三个必要形状（复审 S4b §8.1）：
+//      ① Normal 的 9 槽 ESP 必须回显**本次 shim 入口**（不是 arm() 的固定 stack_top-4）；
+//      ② Stop 时 fake 必须把 `cpu.running` 置 false（否则 `take_control=false` 被归成 Normal）；
+//      ③ 只有 Normal 才执行宿主续延（destroy / validateAll）；Stop / 改道不产生副作用。
+// =====================================================================================
+constexpr std::uint32_t kWndProcEa = 0x004B92F0u;
+constexpr std::uint32_t kWndRetEa = 0x00401357u;
+
+bool setupUser32(SyncFixture& f) {
+    if (!setupSync(f)) return false;
+    lift::registerUser32WindowShims(f.m.shims);
+    return true;
+}
+
+void pushUser32Call(Bare& m, std::uint32_t entry_esp, std::uint32_t ret_ea,
+                    std::initializer_list<std::uint32_t> args) {
+    m.cpu.esp() = entry_esp;
+    m.mem.wr32(entry_esp, ret_ea);
+    std::uint32_t at = entry_esp + 4u;
+    for (const std::uint32_t a : args) {
+        m.mem.wr32(at, a);
+        at += 4u;
+    }
+}
+
+void beginFake(Bare& m, std::uint32_t entry_esp, std::uint32_t status, std::uint32_t next,
+               bool stop) {
+    s_reply = FakeReply{};
+    s_reply.status = status;
+    s_reply.next = next;
+    s_calls = 0;
+    s_canonical_esp_seen = 0;
+    s_echo_entry_esp = true;
+    s_stop_on_call = stop;
+    s_last_callee = 0;
+    s_last_argc = 0;
+    std::memset(s_last_args, 0, sizeof(s_last_args));
+    m.cpu.esp() = entry_esp;
+    m.cpu.stop_why = nullptr;
+    m.cpu.stop_kind = lift::HostStopKind::None;
+    m.cpu.running = true;
+}
+
+std::uint32_t makeWndWindow(Bare& m, std::uint32_t style, int w, int h) {
+    m.windows_.registerClass("SyncCallClass", kWndProcEa, 0);
+    return m.windows_.createWindow("SyncCallClass", style, 0, 0, 0, w, h, 0);
+}
+
+// DestroyWindow：Normal 真的销毁窗口并返回 1；Stop 不销毁窗口；Redirect 不销毁、原样上行。
+void caseWndProcDestroy() {
+    const std::uint32_t entry = lift::GuestLayout{}.stack_top - 0x100u;
+    // ---- Normal ----
+    {
+        lift_test::g_current_case = "sync-call/wndproc-destroy-normal";
+        SyncFixture f;
+        LIFT_CHECK(f.m.ok);
+        if (!f.m.ok) return;
+        LIFT_CHECK(setupUser32(f));
+        if (f.sentinel == 0) return;
+        const std::uint32_t hwnd = makeWndWindow(f.m, 0, 100, 80);
+        LIFT_CHECK(hwnd != 0);
+        const lift::ShimDef* def = f.m.shims.find("user32", "DestroyWindow");
+        LIFT_CHECK(def != nullptr);
+        if (def == nullptr) return;
+        pushUser32Call(f.m, entry, kWndRetEa, {hwnd});
+        beginFake(f.m, entry, 0u, kWndRetEa, /*stop=*/false);
+        const lift::ShimOutcome oc = f.m.shims.invokeByIdOutcome(f.m.cpu, def->id);
+        LIFT_CHECK(oc.kind == lift::ShimOutcomeKind::Normal);
+        LIFT_CHECK_EQ_U32(oc.next, kWndRetEa);
+        LIFT_CHECK_EQ_U32(oc.cleanup, 8u);  // 4 + stdcall 1 参
+        LIFT_CHECK_EQ_U32(f.m.cpu.eax(), 1u);
+        LIFT_CHECK_EQ_U32(f.m.cpu.eip, kWndRetEa);
+        LIFT_CHECK_EQ_U32(f.m.cpu.esp(), entry + 8u);
+        LIFT_CHECK_EQ_U32(s_canonical_esp_seen, entry);  // fake 入口 ESP = 本次 shim 入口
+        LIFT_CHECK_EQ_U32(s_last_callee, kWndProcEa);
+        LIFT_CHECK_EQ_U32(s_last_argc, 4u);
+        LIFT_CHECK_EQ_U32(s_last_args[0], hwnd);
+        LIFT_CHECK_EQ_U32(s_last_args[1], 0x0002u);  // WM_DESTROY
+        LIFT_CHECK(f.m.windows_.find(hwnd) == nullptr);  // ★ Normal 的宿主副作用
+    }
+    // ---- Stop：不产生副作用 ----
+    {
+        lift_test::g_current_case = "sync-call/wndproc-destroy-stop";
+        SyncFixture f;
+        LIFT_CHECK(f.m.ok);
+        if (!f.m.ok) return;
+        LIFT_CHECK(setupUser32(f));
+        if (f.sentinel == 0) return;
+        const std::uint32_t hwnd = makeWndWindow(f.m, 0, 100, 80);
+        const lift::ShimDef* def = f.m.shims.find("user32", "DestroyWindow");
+        LIFT_CHECK(def != nullptr);
+        if (def == nullptr) return;
+        pushUser32Call(f.m, entry, kWndRetEa, {hwnd});
+        beginFake(f.m, entry, 1u, 0u, /*stop=*/true);
+        const lift::ShimOutcome oc = f.m.shims.invokeByIdOutcome(f.m.cpu, def->id);
+        LIFT_CHECK(oc.kind == lift::ShimOutcomeKind::Stop);
+        LIFT_CHECK_EQ_U32(oc.next, 0u);
+        LIFT_CHECK_EQ_U32(oc.cleanup, 8u);
+        LIFT_CHECK(!f.m.cpu.running);
+        LIFT_CHECK(f.m.cpu.stop_why != nullptr);
+        LIFT_CHECK_EQ_U32(f.m.cpu.eax(), 0u);
+        LIFT_CHECK_EQ_U32(f.m.cpu.eip, kWndRetEa);
+        LIFT_CHECK_EQ_U32(f.m.cpu.esp(), entry + 8u);
+        LIFT_CHECK(f.m.windows_.find(hwnd) != nullptr);  // ★ Stop：窗口仍在（⛔ 不执行续延）
+    }
+    // ---- Redirect：不产生副作用、take_control 上行、不弹参 ----
+    {
+        lift_test::g_current_case = "sync-call/wndproc-destroy-redirect";
+        SyncFixture f;
+        LIFT_CHECK(f.m.ok);
+        if (!f.m.ok) return;
+        LIFT_CHECK(setupUser32(f));
+        if (f.sentinel == 0) return;
+        const std::uint32_t hwnd = makeWndWindow(f.m, 0, 100, 80);
+        const lift::ShimDef* def = f.m.shims.find("user32", "DestroyWindow");
+        LIFT_CHECK(def != nullptr);
+        if (def == nullptr) return;
+        pushUser32Call(f.m, entry, kWndRetEa, {hwnd});
+        beginFake(f.m, entry, ::kProtoHandoff, 0x00401234u, /*stop=*/false);
+        const lift::ShimOutcome oc = f.m.shims.invokeByIdOutcome(f.m.cpu, def->id);
+        LIFT_CHECK(oc.kind == lift::ShimOutcomeKind::Redirect);
+        LIFT_CHECK_EQ_U32(oc.next, 0x00401234u);
+        LIFT_CHECK_EQ_U32(oc.cleanup, 0u);
+        LIFT_CHECK_EQ_U32(f.m.cpu.eip, 0x00401234u);
+        LIFT_CHECK_EQ_U32(f.m.cpu.esp(), entry);  // take_control ⇒ 不弹参
+        LIFT_CHECK(f.m.windows_.find(hwnd) != nullptr);
+        LIFT_CHECK(f.m.cpu.running);
+    }
+    // ---- Seh：status 3 ⇒ Seh + kSehDispatchEa、不销毁、sync 帧被 retain、take_control ----
+    {
+        lift_test::g_current_case = "sync-call/wndproc-destroy-seh";
+        SyncFixture f;
+        LIFT_CHECK(f.m.ok);
+        if (!f.m.ok) return;
+        LIFT_CHECK(setupUser32(f));
+        if (f.sentinel == 0) return;
+        const std::uint32_t hwnd = makeWndWindow(f.m, 0, 100, 80);
+        const lift::ShimDef* def = f.m.shims.find("user32", "DestroyWindow");
+        LIFT_CHECK(def != nullptr);
+        if (def == nullptr) return;
+        pushUser32Call(f.m, entry, kWndRetEa, {hwnd});
+        beginFake(f.m, entry, 3u, L::kSehDispatchEa, /*stop=*/false);
+        const lift::ShimOutcome oc = f.m.shims.invokeByIdOutcome(f.m.cpu, def->id);
+        LIFT_CHECK(oc.kind == lift::ShimOutcomeKind::Seh);
+        LIFT_CHECK_EQ_U32(oc.next, L::kSehDispatchEa);
+        LIFT_CHECK_EQ_U32(oc.cleanup, 0u);  // take_control ⇒ 不弹参
+        LIFT_CHECK_EQ_U32(f.m.cpu.eip, L::kSehDispatchEa);
+        LIFT_CHECK_EQ_U32(f.m.cpu.esp(), entry);
+        LIFT_CHECK(f.m.cpu.running);
+        LIFT_CHECK(f.m.windows_.find(hwnd) != nullptr);  // ⛔ 不执行 Normal 续延
+        LIFT_CHECK(f.m.guest_calls_.hasRetainedSehFrame());
+        std::string err;
+        LIFT_CHECK(f.m.guest_calls_.popRetainedSehFrame(&err));
+        LIFT_CHECK(err.empty());
+        LIFT_CHECK(!f.m.guest_calls_.hasRetainedSehFrame());
+    }
+    // ---- Bail：status 0x80000003 ⇒ 出口归 Redirect/next=3、不弹参、不销毁 ----
+    {
+        lift_test::g_current_case = "sync-call/wndproc-destroy-bail";
+        SyncFixture f;
+        LIFT_CHECK(f.m.ok);
+        if (!f.m.ok) return;
+        LIFT_CHECK(setupUser32(f));
+        if (f.sentinel == 0) return;
+        const std::uint32_t hwnd = makeWndWindow(f.m, 0, 100, 80);
+        const lift::ShimDef* def = f.m.shims.find("user32", "DestroyWindow");
+        LIFT_CHECK(def != nullptr);
+        if (def == nullptr) return;
+        pushUser32Call(f.m, entry, kWndRetEa, {hwnd});
+        beginFake(f.m, entry, 0x80000003u, 0u, /*stop=*/false);
+        const lift::ShimOutcome oc = f.m.shims.invokeByIdOutcome(f.m.cpu, def->id);
+        LIFT_CHECK(oc.kind == lift::ShimOutcomeKind::Redirect);
+        LIFT_CHECK_EQ_U32(oc.next, 3u);
+        LIFT_CHECK_EQ_U32(oc.cleanup, 0u);
+        LIFT_CHECK_EQ_U32(f.m.cpu.eip, 3u);
+        LIFT_CHECK_EQ_U32(f.m.cpu.esp(), entry);  // take_control ⇒ 不弹参
+        LIFT_CHECK(f.m.cpu.running);
+        LIFT_CHECK(f.m.windows_.find(hwnd) != nullptr);
+    }
+}
+
+// ShowWindow：Normal 结果 = 回调前 old（忽略回调 EAX）；Stop 不写结果（visible 已按旧语义先改）。
+void caseWndProcShow() {
+    const std::uint32_t entry = lift::GuestLayout{}.stack_top - 0x100u;
+    // ---- Normal old=false：结果 0（忽略回调 EAX=0x1234）----
+    {
+        lift_test::g_current_case = "sync-call/wndproc-show-normal-old0";
+        SyncFixture f;
+        LIFT_CHECK(f.m.ok);
+        if (!f.m.ok) return;
+        LIFT_CHECK(setupUser32(f));
+        if (f.sentinel == 0) return;
+        const std::uint32_t hwnd = makeWndWindow(f.m, 0, 100, 80);
+        const lift::ShimDef* def = f.m.shims.find("user32", "ShowWindow");
+        LIFT_CHECK(def != nullptr);
+        if (def == nullptr) return;
+        pushUser32Call(f.m, entry, kWndRetEa, {hwnd, 1u});
+        beginFake(f.m, entry, 0u, kWndRetEa, /*stop=*/false);
+        s_reply.regs[0] = 0x1234u;  // 回调 EAX 必须被忽略
+        const lift::ShimOutcome oc = f.m.shims.invokeByIdOutcome(f.m.cpu, def->id);
+        LIFT_CHECK(oc.kind == lift::ShimOutcomeKind::Normal);
+        LIFT_CHECK_EQ_U32(oc.cleanup, 12u);  // 4 + stdcall 2 参
+        LIFT_CHECK_EQ_U32(f.m.cpu.eax(), 0u);  // old=false
+        LIFT_CHECK_EQ_U32(f.m.cpu.esp(), entry + 12u);
+        LIFT_CHECK_EQ_U32(s_last_callee, kWndProcEa);
+        LIFT_CHECK_EQ_U32(s_last_argc, 4u);
+        LIFT_CHECK_EQ_U32(s_last_args[0], hwnd);
+        LIFT_CHECK_EQ_U32(s_last_args[1], 0x0005u);  // WM_SIZE
+        LIFT_CHECK_EQ_U32(s_last_args[2], 0u);
+        LIFT_CHECK_EQ_U32(s_last_args[3], (80u << 16) | 100u);  // client_h:client_w
+        const lift::HostWindow* w = f.m.windows_.find(hwnd);
+        LIFT_CHECK(w != nullptr && w->visible);  // 回调前已写 visible（既有语义）
+    }
+    // ---- Normal old=true：结果 1（忽略回调 EAX=0x1234）----
+    {
+        lift_test::g_current_case = "sync-call/wndproc-show-normal-old1";
+        SyncFixture f;
+        LIFT_CHECK(f.m.ok);
+        if (!f.m.ok) return;
+        LIFT_CHECK(setupUser32(f));
+        if (f.sentinel == 0) return;
+        const std::uint32_t hwnd = makeWndWindow(f.m, 0x10000000u, 100, 80);  // WS_VISIBLE
+        const lift::ShimDef* def = f.m.shims.find("user32", "ShowWindow");
+        LIFT_CHECK(def != nullptr);
+        if (def == nullptr) return;
+        pushUser32Call(f.m, entry, kWndRetEa, {hwnd, 1u});
+        beginFake(f.m, entry, 0u, kWndRetEa, /*stop=*/false);
+        s_reply.regs[0] = 0x1234u;
+        const lift::ShimOutcome oc = f.m.shims.invokeByIdOutcome(f.m.cpu, def->id);
+        LIFT_CHECK(oc.kind == lift::ShimOutcomeKind::Normal);
+        LIFT_CHECK_EQ_U32(f.m.cpu.eax(), 1u);  // old=true
+    }
+    // ---- Stop：不写 old 结果（结果 0），窗口仍有（visible 按旧语义已改）----
+    {
+        lift_test::g_current_case = "sync-call/wndproc-show-stop";
+        SyncFixture f;
+        LIFT_CHECK(f.m.ok);
+        if (!f.m.ok) return;
+        LIFT_CHECK(setupUser32(f));
+        if (f.sentinel == 0) return;
+        const std::uint32_t hwnd = makeWndWindow(f.m, 0, 100, 80);
+        const lift::ShimDef* def = f.m.shims.find("user32", "ShowWindow");
+        LIFT_CHECK(def != nullptr);
+        if (def == nullptr) return;
+        pushUser32Call(f.m, entry, kWndRetEa, {hwnd, 1u});
+        beginFake(f.m, entry, 1u, 0u, /*stop=*/true);
+        const lift::ShimOutcome oc = f.m.shims.invokeByIdOutcome(f.m.cpu, def->id);
+        LIFT_CHECK(oc.kind == lift::ShimOutcomeKind::Stop);
+        LIFT_CHECK_EQ_U32(f.m.cpu.eax(), 0u);  // ⛔ 不是 old?1:0
+        LIFT_CHECK(!f.m.cpu.running);
+        LIFT_CHECK(f.m.windows_.find(hwnd) != nullptr);
+        const lift::HostWindow* w = f.m.windows_.find(hwnd);
+        LIFT_CHECK(w != nullptr && w->visible);
+    }
+}
+
+// CreateWindowExA：Normal 下回调 0xFFFFFFFF ⇒ 销毁窗口且结果 0；否则结果 hwnd。
+void caseWndProcCreate() {
+    const std::uint32_t entry = lift::GuestLayout{}.stack_top - 0x100u;
+    // ---- Normal：回调 0xFFFFFFFF ⇒ destroyWindow + 结果 0 ----
+    {
+        lift_test::g_current_case = "sync-call/wndproc-create-normal-minus1";
+        SyncFixture f;
+        LIFT_CHECK(f.m.ok);
+        if (!f.m.ok) return;
+        LIFT_CHECK(setupUser32(f));
+        if (f.sentinel == 0) return;
+        const std::uint32_t cls_ea = f.m.cstr("SyncCallCreateCls");
+        const std::uint32_t title_ea = f.m.cstr("t");
+        f.m.windows_.registerClass("SyncCallCreateCls", kWndProcEa, 0);
+        const lift::ShimDef* def = f.m.shims.find("user32", "CreateWindowExA");
+        LIFT_CHECK(def != nullptr);
+        if (def == nullptr) return;
+        pushUser32Call(f.m, entry, kWndRetEa,
+                       {0u, cls_ea, title_ea, 0u, 0u, 0u, 100u, 80u, 0u, 0u, 0u, 0u});
+        beginFake(f.m, entry, 0u, kWndRetEa, /*stop=*/false);
+        s_reply.regs[0] = 0xFFFFFFFFu;
+        const lift::ShimOutcome oc = f.m.shims.invokeByIdOutcome(f.m.cpu, def->id);
+        LIFT_CHECK(oc.kind == lift::ShimOutcomeKind::Normal);
+        LIFT_CHECK_EQ_U32(oc.cleanup, 52u);  // 4 + stdcall 12 参
+        LIFT_CHECK_EQ_U32(f.m.cpu.eax(), 0u);
+        LIFT_CHECK_EQ_U32(s_last_callee, kWndProcEa);
+        LIFT_CHECK_EQ_U32(s_last_argc, 4u);
+        LIFT_CHECK_EQ_U32(s_last_args[0], lift::WindowManager::kFirstWindow);
+        LIFT_CHECK_EQ_U32(s_last_args[1], 0x0001u);  // WM_CREATE
+        LIFT_CHECK(f.m.windows_.find(lift::WindowManager::kFirstWindow) == nullptr);
+    }
+    // ---- Normal：回调非 -1 ⇒ 结果 hwnd，窗口保留 ----
+    {
+        lift_test::g_current_case = "sync-call/wndproc-create-normal-ok";
+        SyncFixture f;
+        LIFT_CHECK(f.m.ok);
+        if (!f.m.ok) return;
+        LIFT_CHECK(setupUser32(f));
+        if (f.sentinel == 0) return;
+        const std::uint32_t cls_ea = f.m.cstr("SyncCallCreateCls");
+        const std::uint32_t title_ea = f.m.cstr("t");
+        f.m.windows_.registerClass("SyncCallCreateCls", kWndProcEa, 0);
+        const lift::ShimDef* def = f.m.shims.find("user32", "CreateWindowExA");
+        LIFT_CHECK(def != nullptr);
+        if (def == nullptr) return;
+        pushUser32Call(f.m, entry, kWndRetEa,
+                       {0u, cls_ea, title_ea, 0u, 0u, 0u, 100u, 80u, 0u, 0u, 0u, 0u});
+        beginFake(f.m, entry, 0u, kWndRetEa, /*stop=*/false);
+        s_reply.regs[0] = 0x1234u;
+        const lift::ShimOutcome oc = f.m.shims.invokeByIdOutcome(f.m.cpu, def->id);
+        LIFT_CHECK(oc.kind == lift::ShimOutcomeKind::Normal);
+        LIFT_CHECK_EQ_U32(f.m.cpu.eax(), lift::WindowManager::kFirstWindow);
+        LIFT_CHECK(f.m.windows_.find(lift::WindowManager::kFirstWindow) != nullptr);
+    }
+    // ---- Stop：不销毁窗口、结果 0 ----
+    {
+        lift_test::g_current_case = "sync-call/wndproc-create-stop";
+        SyncFixture f;
+        LIFT_CHECK(f.m.ok);
+        if (!f.m.ok) return;
+        LIFT_CHECK(setupUser32(f));
+        if (f.sentinel == 0) return;
+        const std::uint32_t cls_ea = f.m.cstr("SyncCallCreateCls");
+        const std::uint32_t title_ea = f.m.cstr("t");
+        f.m.windows_.registerClass("SyncCallCreateCls", kWndProcEa, 0);
+        const lift::ShimDef* def = f.m.shims.find("user32", "CreateWindowExA");
+        LIFT_CHECK(def != nullptr);
+        if (def == nullptr) return;
+        pushUser32Call(f.m, entry, kWndRetEa,
+                       {0u, cls_ea, title_ea, 0u, 0u, 0u, 100u, 80u, 0u, 0u, 0u, 0u});
+        beginFake(f.m, entry, 1u, 0u, /*stop=*/true);
+        const lift::ShimOutcome oc = f.m.shims.invokeByIdOutcome(f.m.cpu, def->id);
+        LIFT_CHECK(oc.kind == lift::ShimOutcomeKind::Stop);
+        LIFT_CHECK_EQ_U32(f.m.cpu.eax(), 0u);
+        LIFT_CHECK(!f.m.cpu.running);
+        LIFT_CHECK(f.m.windows_.find(lift::WindowManager::kFirstWindow) != nullptr);
+    }
+}
+
+// UpdateWindow：只有 Normal 才 validateAll；!dirty / proc==0 不回调；Stop 不 validate。
+void caseWndProcUpdate() {
+    const std::uint32_t entry = lift::GuestLayout{}.stack_top - 0x100u;
+    // ---- Normal：dirty ⇒ validateAll + 结果 1 ----
+    {
+        lift_test::g_current_case = "sync-call/wndproc-update-normal";
+        SyncFixture f;
+        LIFT_CHECK(f.m.ok);
+        if (!f.m.ok) return;
+        LIFT_CHECK(setupUser32(f));
+        if (f.sentinel == 0) return;
+        const std::uint32_t hwnd = makeWndWindow(f.m, 0, 100, 80);
+        lift::HostWindow* w = f.m.windows_.find(hwnd);
+        LIFT_CHECK(w != nullptr);
+        if (w == nullptr) return;
+        f.m.windows_.invalidateRect(*w, nullptr);
+        LIFT_CHECK(w->dirty);
+        const lift::ShimDef* def = f.m.shims.find("user32", "UpdateWindow");
+        LIFT_CHECK(def != nullptr);
+        if (def == nullptr) return;
+        pushUser32Call(f.m, entry, kWndRetEa, {hwnd});
+        beginFake(f.m, entry, 0u, kWndRetEa, /*stop=*/false);
+        const lift::ShimOutcome oc = f.m.shims.invokeByIdOutcome(f.m.cpu, def->id);
+        LIFT_CHECK(oc.kind == lift::ShimOutcomeKind::Normal);
+        LIFT_CHECK_EQ_U32(oc.cleanup, 8u);
+        LIFT_CHECK_EQ_U32(f.m.cpu.eax(), 1u);
+        LIFT_CHECK_EQ_U32(s_last_callee, kWndProcEa);
+        LIFT_CHECK_EQ_U32(s_last_args[0], hwnd);
+        LIFT_CHECK_EQ_U32(s_last_args[1], 0x000Fu);  // WM_PAINT
+        w = f.m.windows_.find(hwnd);
+        LIFT_CHECK(w != nullptr && !w->dirty);  // ★ Normal 的 host validateAll
+    }
+    // ---- Stop：不 validate ----
+    {
+        lift_test::g_current_case = "sync-call/wndproc-update-stop";
+        SyncFixture f;
+        LIFT_CHECK(f.m.ok);
+        if (!f.m.ok) return;
+        LIFT_CHECK(setupUser32(f));
+        if (f.sentinel == 0) return;
+        const std::uint32_t hwnd = makeWndWindow(f.m, 0, 100, 80);
+        lift::HostWindow* w = f.m.windows_.find(hwnd);
+        LIFT_CHECK(w != nullptr);
+        if (w == nullptr) return;
+        f.m.windows_.invalidateRect(*w, nullptr);
+        LIFT_CHECK(w->dirty);
+        const lift::ShimDef* def = f.m.shims.find("user32", "UpdateWindow");
+        LIFT_CHECK(def != nullptr);
+        if (def == nullptr) return;
+        pushUser32Call(f.m, entry, kWndRetEa, {hwnd});
+        beginFake(f.m, entry, 1u, 0u, /*stop=*/true);
+        const lift::ShimOutcome oc = f.m.shims.invokeByIdOutcome(f.m.cpu, def->id);
+        LIFT_CHECK(oc.kind == lift::ShimOutcomeKind::Stop);
+        LIFT_CHECK_EQ_U32(f.m.cpu.eax(), 0u);
+        w = f.m.windows_.find(hwnd);
+        LIFT_CHECK(w != nullptr && w->dirty);  // ★ Stop：无效区未被清
+    }
+    // ---- !dirty 短路：不发回调（fake 若被调会 Stop）----
+    {
+        lift_test::g_current_case = "sync-call/wndproc-update-clean-short";
+        SyncFixture f;
+        LIFT_CHECK(f.m.ok);
+        if (!f.m.ok) return;
+        LIFT_CHECK(setupUser32(f));
+        if (f.sentinel == 0) return;
+        const std::uint32_t hwnd = makeWndWindow(f.m, 0, 100, 80);
+        const lift::ShimDef* def = f.m.shims.find("user32", "UpdateWindow");
+        LIFT_CHECK(def != nullptr);
+        if (def == nullptr) return;
+        pushUser32Call(f.m, entry, kWndRetEa, {hwnd});
+        beginFake(f.m, entry, 1u, 0u, /*stop=*/true);
+        const lift::ShimOutcome oc = f.m.shims.invokeByIdOutcome(f.m.cpu, def->id);
+        LIFT_CHECK(oc.kind == lift::ShimOutcomeKind::Normal);
+        LIFT_CHECK(f.m.cpu.running);
+        LIFT_CHECK_EQ_U32(f.m.cpu.eax(), 1u);
+        LIFT_CHECK_EQ_U32(s_canonical_esp_seen, 0u);  // 没进 fake seam
+    }
+    // ---- proc==0 短路：直接 validateAll + 结果 1，不发回调 ----
+    {
+        lift_test::g_current_case = "sync-call/wndproc-update-noproc-short";
+        SyncFixture f;
+        LIFT_CHECK(f.m.ok);
+        if (!f.m.ok) return;
+        LIFT_CHECK(setupUser32(f));
+        if (f.sentinel == 0) return;
+        const std::uint32_t hwnd =
+            f.m.windows_.createWindow("NoSuchClass", 0, 0, 0, 0, 100, 80, 0);
+        lift::HostWindow* w = f.m.windows_.find(hwnd);
+        LIFT_CHECK(w != nullptr && w->proc == 0);
+        if (w == nullptr) return;
+        f.m.windows_.invalidateRect(*w, nullptr);
+        const lift::ShimDef* def = f.m.shims.find("user32", "UpdateWindow");
+        LIFT_CHECK(def != nullptr);
+        if (def == nullptr) return;
+        pushUser32Call(f.m, entry, kWndRetEa, {hwnd});
+        beginFake(f.m, entry, 1u, 0u, /*stop=*/true);
+        const lift::ShimOutcome oc = f.m.shims.invokeByIdOutcome(f.m.cpu, def->id);
+        LIFT_CHECK(oc.kind == lift::ShimOutcomeKind::Normal);
+        LIFT_CHECK(f.m.cpu.running);
+        LIFT_CHECK_EQ_U32(f.m.cpu.eax(), 1u);
+        LIFT_CHECK_EQ_U32(s_canonical_esp_seen, 0u);
+        w = f.m.windows_.find(hwnd);
+        LIFT_CHECK(w != nullptr && !w->dirty);
+    }
+}
+
+// SendMessageA：Normal 结果 = 回调 EAX。
+void caseWndProcSend() {
+    lift_test::g_current_case = "sync-call/wndproc-send-normal";
+    const std::uint32_t entry = lift::GuestLayout{}.stack_top - 0x100u;
+    SyncFixture f;
+    LIFT_CHECK(f.m.ok);
+    if (!f.m.ok) return;
+    LIFT_CHECK(setupUser32(f));
+    if (f.sentinel == 0) return;
+    const std::uint32_t hwnd = makeWndWindow(f.m, 0, 100, 80);
+    const lift::ShimDef* def = f.m.shims.find("user32", "SendMessageA");
+    LIFT_CHECK(def != nullptr);
+    if (def == nullptr) return;
+    pushUser32Call(f.m, entry, kWndRetEa, {hwnd, 0x0400u, 7u, 0u});
+    beginFake(f.m, entry, 0u, kWndRetEa, /*stop=*/false);
+    s_reply.regs[0] = 0xA5A5A5A5u;
+    const lift::ShimOutcome oc = f.m.shims.invokeByIdOutcome(f.m.cpu, def->id);
+    LIFT_CHECK(oc.kind == lift::ShimOutcomeKind::Normal);
+    LIFT_CHECK_EQ_U32(oc.cleanup, 20u);  // 4 + stdcall 4 参
+    LIFT_CHECK_EQ_U32(f.m.cpu.eax(), 0xA5A5A5A5u);
+    LIFT_CHECK_EQ_U32(s_last_callee, kWndProcEa);
+    LIFT_CHECK_EQ_U32(s_last_args[0], hwnd);
+    LIFT_CHECK_EQ_U32(s_last_args[1], 0x0400u);
+    LIFT_CHECK_EQ_U32(s_last_args[2], 7u);
+    LIFT_CHECK_EQ_U32(s_last_args[3], 0u);
+}
+
+// 复审 S4b-①：取得哨兵后 `Unavailable`（这里 `cpu.calls == nullptr`）⇒ 响亮停，⛔ 不回旧路。
+void caseWndProcUnavailableIsLoud() {
+    lift_test::g_current_case = "sync-call/wndproc-post-sentinel-unavailable-loud";
+    const std::uint32_t entry = lift::GuestLayout{}.stack_top - 0x100u;
+    SyncFixture f;
+    LIFT_CHECK(f.m.ok);
+    if (!f.m.ok) return;
+    LIFT_CHECK(setupUser32(f));
+    if (f.sentinel == 0) return;
+    const std::uint32_t hwnd = makeWndWindow(f.m, 0, 100, 80);
+    const lift::ShimDef* def = f.m.shims.find("user32", "DestroyWindow");
+    LIFT_CHECK(def != nullptr);
+    if (def == nullptr) return;
+    pushUser32Call(f.m, entry, kWndRetEa, {hwnd});
+    beginFake(f.m, entry, 0u, kWndRetEa, /*stop=*/false);
+    f.m.cpu.calls = nullptr;  // 运行期前置失败：同步帧登记做不了 ⇒ callGuestSync 返回 Unavailable
+    const lift::ShimOutcome oc = f.m.shims.invokeByIdOutcome(f.m.cpu, def->id);
+    LIFT_CHECK(oc.kind == lift::ShimOutcomeKind::Stop);  // 不是旧路 Normal / Redirect
+    LIFT_CHECK(!f.m.cpu.running);
+    LIFT_CHECK(f.m.cpu.stop_kind == lift::HostStopKind::Trap);
+    LIFT_CHECK(f.m.cpu.stop_why != nullptr);
+    const std::string why = f.m.cpu.stop_why != nullptr ? f.m.cpu.stop_why : "";
+    LIFT_CHECK(why.find("Unavailable") != std::string::npos);
+    LIFT_CHECK(why.find("DestroyWindow/WM_DESTROY") != std::string::npos);
+    LIFT_CHECK_EQ_U32(f.m.cpu.eax(), 0u);
+    LIFT_CHECK_EQ_U32(f.m.cpu.eip, kWndRetEa);
+    LIFT_CHECK_EQ_U32(f.m.cpu.esp(), entry + 8u);
+    LIFT_CHECK_EQ_U32(s_canonical_esp_seen, 0u);  // 没进 fake seam
+    LIFT_CHECK(f.m.windows_.find(hwnd) != nullptr);  // ⛔ 没执行旧路 / 副作用
+}
+
 }  // namespace
 
 int main() {
@@ -346,5 +870,11 @@ int main() {
     caseStopMaps();
     caseBadStatusIsLoud();
     caseLostMessagesDiffer();
+    caseWndProcDestroy();
+    caseWndProcShow();
+    caseWndProcCreate();
+    caseWndProcUpdate();
+    caseWndProcSend();
+    caseWndProcUnavailableIsLoud();
     return lift_test::finish("lift-sync-call");
 }
