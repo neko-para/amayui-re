@@ -2610,15 +2610,15 @@ private:
     //   ★ AOT v13 §13.3.5：跨分量 `jmp` / `call` resume 在本分量外 —— **所有** HANDOFF 都是这
     //     一种形状（本帧明确放弃，宿主派发循环从 target 继续）。⛔ 不再有"在同一个宿主调用里
     //     把余下的帧跑完"的收口（S5b 删除），也⛔ 不在发射器里铸造 status 0。
-    void emitProtoHandoff(std::uint32_t target);
+    void emitProtoHandoff(std::uint32_t target, HandoffKind kind = HandoffKind::Other);
     // ★ S5 前置 D（父单 S5 `REQ-01M9R2K8N6WDR7M2577GY3MGVA`）：**动态目标**（运行期才知道）的
     //   HANDOFF —— detail / eip 都是 SSA 值。语义与上面静态版**逐字相同**（同一份实现）：
     //   9 槽 + eip 提交 canonical → `{0x40000000, detail}`，本帧**明确放弃**，由宿主派发循环
     //   从动态目标继续。⛔ 静态版的行为不因这个重载改变。
-    void emitProtoHandoff(const std::string& target_ssa);
+    void emitProtoHandoff(const std::string& target_ssa, HandoffKind kind = HandoffKind::Other);
     // 上面两个入口的**唯一实现**（⛔ 不要复制第二份收口形状）：
     //   `target_operand` = 写进 eip / detail 的 IR 操作数（常量文本或 SSA）。
-    void emitProtoHandoffImpl(const std::string& target_operand);
+    void emitProtoHandoffImpl(const std::string& target_operand, HandoffKind kind = HandoffKind::Other);
     // ★ P2b-3 / M1：闭包 mode 的 `bb_exit_<EA>` **就地**发（唯一 label），⛔ 不再在函数尾用"最后一个块"
     //   的缓存（review M1：`%t128` 定义在另一个后继、不支配 `bb_exit_4E7860`）。判据与 `labelFor`
     //   的 exit 分支**同一份**（`protoExitTarget`）；`emitProtoHandoff` 用的就是分支点当刻的缓存。
@@ -5057,7 +5057,7 @@ void FnEmit::emitEdge(std::uint32_t ea) {
     // ★ P2b-2：闭包 body 的跨分量转移 = HANDOFF（旧的 `ret i32 <EA>` 语义，宿主派发）。
     //   本帧 9 槽 + eip 已提交；**不**在这里展开另一套调用约定。
     if (dabi_closure_ && !localBlockEdge(ea)) {
-        emitProtoHandoff(ea);
+        emitProtoHandoff(ea, mustDispatchAt(ea) ? HandoffKind::Hook : HandoffKind::Other);
         return;
     }
     // ★ D1：同分量的块 ⇒ 直连（派发回来只会 `switch` 到**同一个** `%bb_<EA>`）。
@@ -5070,7 +5070,7 @@ void FnEmit::emitEdge(std::uint32_t ea) {
         //   第一次撞上：`0x401C50` 的块以一条非局部 `jmp` 收尾，产物里出现
         //   `tail call i32 @lift_cc_401AC0(ptr %cpu, …); ret i32 %t3`（clang 直接拒）。
         if (dabi_) {
-            emitProtoHandoff(ea);
+            emitProtoHandoff(ea, mustDispatchAt(ea) ? HandoffKind::Hook : HandoffKind::Other);
             return;
         }
         // 目标是入口 EA ⇒ 交回 trampoline（状态已经在 %st 里）。
@@ -5212,20 +5212,26 @@ void FnEmit::emitTailCallTo(std::uint32_t owner_root, std::uint32_t target) {
     ++stats_->s7_tail_calls;
 }
 
-void FnEmit::emitProtoHandoff(std::uint32_t target) {
-    emitProtoHandoffImpl(i32c(target));
+void FnEmit::emitProtoHandoff(std::uint32_t target, HandoffKind kind) {
+    emitProtoHandoffImpl(i32c(target), kind);
 }
 
-void FnEmit::emitProtoHandoff(const std::string& target_ssa) {
-    emitProtoHandoffImpl(target_ssa);
+void FnEmit::emitProtoHandoff(const std::string& target_ssa, HandoffKind kind) {
+    emitProtoHandoffImpl(target_ssa, kind);
 }
 
-void FnEmit::emitProtoHandoffImpl(const std::string& target_operand) {
+void FnEmit::emitProtoHandoffImpl(const std::string& target_operand, HandoffKind kind) {
     // ★ P2b-5：HANDOFF 结束一个块；**同一块可能有多条 cross-component 出口**（各发一个出口块）⇒
     //   ⛔ 不能复用上一个块里的 `%st` GEP（那样第二个块会引用不支配它的 SSA 值，clang 实测：
     //   `Instruction does not dominate all uses!`）。清掉 GEP 缓存 ⇒ 每个出口块重新发 GEP
     //   （值缓存 `reg_cache_` 不动：那是本块的入口值 / 已算出的 SSA）。
     for (auto& g : st_gep_) g.clear();
+    // ★ 2026-12-14（S1）：来源分类只在这里计一次（唯一 funnel）——
+    //   生成期站点数按 kind 分桶；运行期 helper 只在 LIFT_PROTO_DABI_STATS 打开时写原子计数
+    //   （⛔ 默认档只多一次普通 call，与 @lift_proto_d2d 同一先例；⛔ 无周期性输出）。
+    ++stats_->proto_dabi_handoff_sites[static_cast<int>(kind)];
+    add("call void @lift_proto_handoff(ptr %host, i32 " +
+        std::to_string(static_cast<std::uint32_t>(kind)) + ")");
     for (int s = 0; s < 9; ++s) {
         add("store i32 " + loadReg(s) + ", ptr " + stGep(s) + ", align 4");
         ++st_store_lines_;
@@ -5373,7 +5379,7 @@ void FnEmit::emitProtoCall(const Insn& in) {
             //   （status 0）⇒ 此刻的 live-out 就是 resume 处的现场：提交 canonical 并 HANDOFF
             //   `{0x40000000, resume}`，宿主从 resume 继续（设计 §13.3.3 的落地）。
             //   ⛔ 不是 `br bb_<resume>`（那个块不在本分量里，发出来就是"标签不存在"）。
-            emitProtoHandoff(ret);
+            emitProtoHandoff(ret, HandoffKind::ResumeD2d);
             // ⚠ 不能 `return`：下面 `pd_d2d_esc_` 仍是非 0 臂（status != 0）的唯一出口。
         } else if (comp_.blocks.count(ret) == 0) {
             // ★ S0 的**响亮失败面**：resume 在分量外、但宿主接不住它（不是派发表入口 / 被丢弃 /
@@ -5577,7 +5583,7 @@ void FnEmit::emitProtoCall(const Insn& in) {
             //   `@lift_proto_step(…, 0)` / `@shim_p0_*` 可数 ⇒ 这一行是这些站点的静态计数锚。
             add("; S5/D dynamic-call @ " + hexEa(in.ea) + " — HANDOFF dynamic target（本帧放弃）");
             pushValue(i32c(ret));
-            emitProtoHandoff(dyn_target);  // SSA 版：detail / eip 都是运行期值
+            emitProtoHandoff(dyn_target, HandoffKind::Dyn);  // SSA 版：detail / eip 都是运行期值
             return;
         }
     }
@@ -5661,7 +5667,7 @@ void FnEmit::emitProtoCallShell(const Insn& in, std::uint32_t slot_ea) {
         //   **9 槽**（S3a 起一个不漏）⇒ 提交 canonical + HANDOFF `{0x40000000, resume}`，
         //   宿主从 resume 继续（设计 §13.3.3 的落地）。
         //   ⛔ 不是 `br bb_<resume>`（那个块不在本分量里）。
-        emitProtoHandoff(ret);
+        emitProtoHandoff(ret, HandoffKind::ResumeShell);
         // ⚠ 不能 `return`：下面 `pd_sh_esc_` 仍是非 0 臂（status != 0）的唯一出口。
     } else if (comp_.blocks.count(ret) == 0) {
         // ★ S0 的响亮失败面（理由见 `emitProtoCall` 的 D→D 分支同一条）。
@@ -5758,7 +5764,7 @@ void FnEmit::emitProtoCallGuest(const Insn& in, std::uint32_t target) {
         edge_src_label_[cur_block_ea_][ret].insert("pd_du_ok_" + pair);
         add("br label %bb_" + hexEa(ret));
     } else {
-        emitProtoHandoff(ret);
+        emitProtoHandoff(ret, HandoffKind::ResumeDu);
     }
     // ⑤ 非 0（helper 的闭集合只有 kProtoHandoff）：**原样**传播 status/next + 9 槽（与 d2d 的
     //   `pd_d2d_esc` 同形）。helper 已把 cpu → canonical 40 B（含 callee 最终 eip）拷回 ⇒
@@ -5998,7 +6004,7 @@ void FnEmit::emitJcc(const Insn& in) {
         add("br i1 " + cond + ", label " + lt + ", label " + lf);
         for (const ClosureExitSite& x : exits) {
             put(x.label + ":\n");
-            emitProtoHandoff(x.ea);
+            emitProtoHandoff(x.ea, mustDispatchAt(x.ea) ? HandoffKind::Hook : HandoffKind::Other);
         }
         return;
     }
@@ -6131,7 +6137,7 @@ void FnEmit::emitTerminator(const Insn& in) {
             if (mustDispatchAt(target)) {
                 // ★ P3.5：D 体 ⇒ HANDOFF（钩子点必须经过一次派发，语义由 HANDOFF 的 status 表达）。
                 if (dabi_) {
-                    emitProtoHandoff(target);
+                    emitProtoHandoff(target, HandoffKind::Hook);
                     break;
                 }
                 // 钩子 EA：必须经过一次派发（trampoline 在那里跑钩子后再派发回来）
@@ -6150,7 +6156,7 @@ void FnEmit::emitTerminator(const Insn& in) {
             // 目标运行期才知道 / 不可结构化 ⇒ `ret i32 <目标>` 也是块出口（E2/S2：先写回缓存）。
             // ★ P3.5：D 体 ⇒ HANDOFF（老形状是 `flushRegs + ret i32`，D 体里非法）。
             if (dabi_) {
-                emitProtoHandoff(target);
+                emitProtoHandoff(target, HandoffKind::Other);
                 break;
             }
             flushRegs();
@@ -10028,6 +10034,7 @@ void FnEmit::emitProtoSupport() {
     put("declare void @lift_proto_d2d(ptr)\n");
     // ★ P2b-3：`d2d-ok`（status 0 返回）与 D↔old 桥（一次普通派发 + 逐字段同步）。
     put("declare void @lift_proto_d2d_ok(ptr)\n");
+    put("declare void @lift_proto_handoff(ptr, i32)\n");
     put("declare void @lift_proto_stop(ptr, i32, i32)\n");
     // ★ S5a：五分类 IR adapter 已删除 ⇒ 它自己独占的三个 declare（进入 / ok / 预算耗尽）不再发。
     //   ★ S4b / ⑥a：死回调泵（P2b-6 的内联泵）已整段删除 ⇒ 只被它引用的 12 条
@@ -12028,6 +12035,26 @@ static void reportProtoDabiCoverage(const GenIrTarget& ir_target, const GenEmitS
     }
 }
 
+// ★ 2026-12-14（S1）：D 体 HANDOFF 来源的**生成期站点计数**（一次性；只在真的切了 D 体时出现）。
+//   与运行期 `proto-dabi-handoff:`（`ProtoDabiStats`，只在 LIFT_PROTO_DABI_STATS 打开时）同名不同面：
+//   这一行是静态站点数（生成期确定性），那一行是动态执行次数。⛔ 周期性输出。
+static void reportProtoDabiHandoffSites(const GenEmitStats& stats) {
+    if (!stats.proto_dabi_mode) return;
+    std::uint64_t total = 0;
+    for (int i = 0; i < kHandoffKindCount; ++i) total += stats.proto_dabi_handoff_sites[i];
+    std::fprintf(stderr,
+                 "proto-dabi-handoff-sites: hook=%llu dyn=%llu resume-d2d=%llu resume-shell=%llu "
+                 "resume-du=%llu cycle-keep=%llu other=%llu total=%llu\n",
+                 static_cast<unsigned long long>(stats.proto_dabi_handoff_sites[static_cast<int>(HandoffKind::Hook)]),
+                 static_cast<unsigned long long>(stats.proto_dabi_handoff_sites[static_cast<int>(HandoffKind::Dyn)]),
+                 static_cast<unsigned long long>(stats.proto_dabi_handoff_sites[static_cast<int>(HandoffKind::ResumeD2d)]),
+                 static_cast<unsigned long long>(stats.proto_dabi_handoff_sites[static_cast<int>(HandoffKind::ResumeShell)]),
+                 static_cast<unsigned long long>(stats.proto_dabi_handoff_sites[static_cast<int>(HandoffKind::ResumeDu)]),
+                 static_cast<unsigned long long>(stats.proto_dabi_handoff_sites[static_cast<int>(HandoffKind::CycleKeep)]),
+                 static_cast<unsigned long long>(stats.proto_dabi_handoff_sites[static_cast<int>(HandoffKind::Other)]),
+                 static_cast<unsigned long long>(total));
+}
+
 bool emitModule(const std::vector<GenComponent>& components,
                 const std::set<std::uint32_t>& entry_set,
                 const std::set<std::uint32_t>& dropped_blocks, const GenClosureStats& closure,
@@ -12048,6 +12075,7 @@ bool emitModule(const std::vector<GenComponent>& components,
         return false;
     }
     reportProtoDabiCoverage(ir_target, *stats);
+    reportProtoDabiHandoffSites(*stats);
     std::string text = emitPrologue(closure, stats, ir_target);
     for (const std::string& c : chunks) text += c;
     *out = std::move(text);
@@ -12084,6 +12112,7 @@ bool emitModuleSplit(const std::vector<GenComponent>& components,
         return false;
     }
     reportProtoDabiCoverage(ir_target, *stats);
+    reportProtoDabiHandoffSites(*stats);
     // ★ 分桶（确定性纯函数）：分量根 EA 升序、贪心填到 `Σbody/split`。
     //   `components` 本身已按根升序 ⇒ 用下标顺序即可；这里仍显式排序，防上游顺序变动改变产物。
     std::vector<std::size_t> order(components.size());

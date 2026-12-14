@@ -164,6 +164,17 @@ struct ProtoDabiStats {
     std::uint64_t sync_call;
     std::uint64_t sync_call_ok;
     std::uint64_t sync_call_stop;
+    // ★ 2026-12-14（S1）：D 体 HANDOFF 的按来源动态计数（`@lift_proto_handoff`；编号 = `HandoffKind`）。
+    //   只在 LIFT_PROTO_DABI_STATS 打开时记账（其它 `g_proto_ctr` 同一 opt-in 门）。
+    //   `handoff_*` 的每项 = D 体经该来源返回 kProtoHandoff 的次数（一次调用一次"本帧放弃"）。
+    //   ⚠ 它不是 U 残差的完整解释项：U 还包含 U 体自己的 `ret` / 派发返回（设计 Q4.2）。
+    std::uint64_t handoff_hook;
+    std::uint64_t handoff_dyn;
+    std::uint64_t handoff_resume_d2d;
+    std::uint64_t handoff_resume_shell;
+    std::uint64_t handoff_resume_du;
+    std::uint64_t handoff_cycle_keep;
+    std::uint64_t handoff_other;
     // ★ P2b-5：三条宿主线程各自的 role（一次性读数；⛔ 不进语义判据）。
     std::uint32_t roles;  // bit i = `HostCtxRole(i)` 至少被一个线程登记过
     // ★ P2b-6：per-context 分栏（`g_proto_ctr[role][…]` 的关键列；主 / feeder / winmm / SEH）。

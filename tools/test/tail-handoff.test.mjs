@@ -1,0 +1,172 @@
+/** @env pure @kind gate @why D 体 HANDOFF 来源分类若被静默抹平（全落 Other）或计数不再 opt-in，S1 的"按来源看残差"与 S2 的环闸口计数就变成假读数，而默认档不会报错 */
+/**
+ * `apps/emulator-lift` 的 **D 体 HANDOFF 来源分类（S1）源码形态守卫**（纯文本，不构建、不跑 exe）。
+ *
+ * ## 它守什么
+ * 父级裁决 S1：`emitProtoHandoffImpl` 是 D 体所有 HANDOFF 的**唯一 funnel**；每个站点按来源带
+ * `HandoffKind`（hook / dyn / resume_d2d / resume_shell / resume_du / cycle_keep / other），
+ * 在 funnel 处发一次 `@lift_proto_handoff(host, i32 kind)`；运行期只走 `LIFT_PROTO_DABI_STATS`
+ * 的 opt-in 计数（默认 0 输出 / 0 原子写），生成期另有静态站点计数（一次性读数）。
+ *
+ * ## 改坏时为什么它会红
+ * - 把任一调用点的 `HandoffKind::ResumeD2d` / `ResumeShell` / `ResumeDu` / `Dyn` / `Hook` 改回
+ *   `Other` 或删掉 ⇒ 对应断言红（来源分桶被静默抹平）；
+ * - 把 `@lift_proto_handoff` 挪出 funnel / 多发一次 / 直接写 `g_proto_ctr` ⇒ funnel 断言红；
+ * - 删掉 `protoCount` 的 `stats` 门或把统计打印挪出 `protoStatsEnabled()` 门 ⇒ 默认档输出断言红。
+ * ⚠ 这是**源码形状**判据；运行期真值以 `--stats` 读数与 ON 全闭包指纹为准。
+ */
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import test from 'node:test';
+
+const ROOT = new URL('../../', import.meta.url);
+const EMIT = 'apps/emulator-lift/src/gen/lift_gen_emit.cpp';
+const EMIT_H = 'apps/emulator-lift/src/gen/lift_gen_emit.h';
+const ABI = 'apps/emulator-lift/src/aot/lift_abi.cpp';
+const APP = 'apps/emulator-lift/src/entry/run_app.cpp';
+const emit = fs.readFileSync(new URL(EMIT, ROOT), 'utf8');
+const emitH = fs.readFileSync(new URL(EMIT_H, ROOT), 'utf8');
+const abi = fs.readFileSync(new URL(ABI, ROOT), 'utf8');
+const app = fs.readFileSync(new URL(APP, ROOT), 'utf8');
+
+/** 只剥 `//` / 块注释（保留字符串字面量：下面的匹配要看到 IR 文本与 printf 文案）。 */
+function stripComments(src) {
+  let out = '';
+  let i = 0;
+  while (i < src.length) {
+    const c = src[i];
+    const d = src[i + 1];
+    if (c === '"' || c === "'") {
+      const quote = c;
+      out += c;
+      i += 1;
+      while (i < src.length) {
+        if (src[i] === '\\') {
+          out += src.slice(i, i + 2);
+          i += 2;
+          continue;
+        }
+        out += src[i];
+        if (src[i] === quote) {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
+    if (c === '/' && d === '/') {
+      while (i < src.length && src[i] !== '\n') i += 1;
+      continue;
+    }
+    if (c === '/' && d === '*') {
+      i += 2;
+      while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) i += 1;
+      i += 2;
+      continue;
+    }
+    out += c;
+    i += 1;
+  }
+  return out;
+}
+
+/** 取签名之后第一对配对 `{}` 的原文（跳过字符串 / 字符字面量里的花括号）。 */
+function braceBody(text, signature) {
+  const at = text.indexOf(signature);
+  assert.notEqual(at, -1, `源文本里找不到签名：${signature}`);
+  const open = text.indexOf('{', at + signature.length);
+  assert.notEqual(open, -1, `${signature} 没有函数体`);
+  let depth = 0;
+  for (let i = open; i < text.length; i += 1) {
+    const c = text[i];
+    if (c === '"' || c === "'") {
+      const quote = c;
+      i += 1;
+      while (i < text.length) {
+        if (text[i] === '\\') {
+          i += 2;
+          continue;
+        }
+        if (text[i] === quote) break;
+        i += 1;
+      }
+      continue;
+    }
+    if (c === '{') depth += 1;
+    else if (c === '}') {
+      depth -= 1;
+      if (depth === 0) return text.slice(open, i + 1);
+    }
+  }
+  assert.fail(`${signature} 的花括号不平衡`);
+}
+
+const code = stripComments(emit);
+
+test('S1：HandoffKind 7 类，生成期按类站点计数在唯一 funnel 里自增', () => {
+  const enumBody = braceBody(emitH, 'enum class HandoffKind');
+  for (const k of ['Hook', 'Dyn', 'ResumeD2d', 'ResumeShell', 'ResumeDu', 'CycleKeep', 'Other']) {
+    assert.match(enumBody, new RegExp(`\\b${k}\\b`), `HandoffKind 缺少 ${k}`);
+  }
+  assert.match(emitH, /kHandoffKindCount\s*=\s*7/);
+  assert.match(emitH, /proto_dabi_handoff_sites\[kHandoffKindCount\]/);
+  const body = braceBody(code, 'void FnEmit::emitProtoHandoffImpl(');
+  assert.match(code, /void FnEmit::emitProtoHandoffImpl\(const std::string& target_operand, HandoffKind kind\)/, 'funnel 必须接收 HandoffKind');
+  assert.match(
+    body,
+    /proto_dabi_handoff_sites\[static_cast<int>\(kind\)\]/,
+    '生成期站点计数必须按 kind 分桶',
+  );
+  const iStore = body.indexOf('call void @lift_proto_handoff');
+  const iRet = body.indexOf('ret %g_');
+  assert.notEqual(iStore, -1, 'funnel 必须发 @lift_proto_handoff(host, kind)');
+  assert.ok(iStore < iRet, '计数 call 必须在 ret 之前');
+  // 全文件只有这一处发射 `@lift_proto_handoff`（唯一 funnel；多发一次就重复计数）。
+  const sites = (code.match(/@lift_proto_handoff/g) || []).length;
+  // 1 次 declare + 1 次 call 的字符串片段（两处都在 emit，declare 在 support chunk）。
+  assert.equal(sites, 2, 'emit 里 @lift_proto_handoff 只能有 1 条 declare + 1 条 call');
+});
+
+test('S1：每个 HANDOFF 调用点按来源传 kind（hook / dyn / resume-*），不许全落 Other', () => {
+  assert.match(code, /emitProtoHandoff\(\s*ret\s*,\s*HandoffKind::ResumeD2d\s*\)/);
+  assert.match(code, /emitProtoHandoff\(\s*ret\s*,\s*HandoffKind::ResumeShell\s*\)/);
+  assert.match(code, /emitProtoHandoff\(\s*ret\s*,\s*HandoffKind::ResumeDu\s*\)/);
+  assert.match(code, /emitProtoHandoff\(\s*dyn_target\s*,\s*HandoffKind::Dyn\s*\)/);
+  assert.match(code, /emitProtoHandoff\(\s*target\s*,\s*HandoffKind::Hook\s*\)/);
+  // emitEdge 的闭包分支：钩子归 Hook，其余归 Other（S2 会把可转的 D-root 站点从这里拿走）。
+  assert.match(
+    code,
+    /if\s*\(\s*dabi_closure_\s*&&\s*!localBlockEdge\(ea\)\s*\)\s*\{\s*emitProtoHandoff\(\s*ea,\s*mustDispatchAt\(ea\)\s*\?\s*HandoffKind::Hook\s*:\s*HandoffKind::Other\s*\)/,
+  );
+});
+
+test('S1：运行期计数 opt-in（LIFT_PROTO_DABI_STATS）；默认 0 输出、0 原子写', () => {
+  const body = braceBody(code, 'void FnEmit::emitProtoHandoffImpl(');
+  assert.match(body, /call void @\s*lift_proto_handoff/);
+  const helper = braceBody(abi, 'extern "C" void lift_proto_handoff(');
+  assert.match(helper, /kind/);
+  assert.match(helper, /protoCount\(/, '运行期分桶必须走 protoCount 的 stats 门');
+  assert.doesNotMatch(helper, /g_proto_ctr\[/, '不许绕过 protoCount 直接写原子');
+  assert.doesNotMatch(helper, /printf|fprintf|puts/, 'helper 不许输出');
+  // protoCount 自身必须保留 stats 门（S1 的"默认 0 原子写"就是这一条）。
+  const cnt = braceBody(abi, 'inline void protoCount(Ctr c)');
+  assert.match(cnt, /if\s*\(\s*!g_proto_host\.stats\s*\)\s*return\s*;/);
+  // 打印在 run_app 的 stats 门内，且整份文件只出现一次（⛔ 周期性输出）。
+  assert.equal((app.match(/proto-dabi-handoff:/g) || []).length, 1, 'proto-dabi-handoff 只许一次性打印');
+  const iPrint = app.indexOf('proto-dabi-handoff:');
+  const iGate = app.lastIndexOf('if (readout_detail && lift::proto::protoStatsEnabled())', iPrint);
+  assert.notEqual(iGate, -1, '打印必须在 protoStatsEnabled() 门内');
+  assert.ok(iGate < iPrint);
+});
+
+test('S1：生成期静态站点计数是一次性报告（emitModule / emitModuleSplit 都调）', () => {
+  assert.match(code, /static void reportProtoDabiHandoffSites\(/);
+  const occ = (code.match(/reportProtoDabiHandoffSites\(\*stats\)/g) || []).length;
+  assert.equal(occ, 2, 'emitModule 与 emitModuleSplit 都必须调用静态计数报告');
+  const rep = braceBody(code, 'static void reportProtoDabiHandoffSites(');
+  assert.match(rep, /proto-dabi-handoff-sites:/);
+  assert.match(rep, /if\s*\(\s*!stats\.proto_dabi_mode\s*\)\s*return\s*;/);
+  // 只读（std::fprintf 一次），没有周期性计数。
+  assert.equal((rep.match(/fprintf/g) || []).length, 1);
+});

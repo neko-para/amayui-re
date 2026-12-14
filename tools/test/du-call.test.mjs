@@ -149,7 +149,7 @@ test('emitProtoCallGuest：syncBeforeHostCall → 真调用 → status 0 / 9 槽
   assert.match(body, /snapshotExit\(cur_block_ea_\)/);
   assert.match(body, /edge_src_label_\[cur_block_ea_\]\[ret\]\.insert\("pd_du_ok_" \+ pair\)/);
   assert.match(body, /br label %bb_/);
-  assert.match(body, /emitProtoHandoff\(ret\)/);
+  assert.match(body, /emitProtoHandoff\(ret, HandoffKind::ResumeDu\)/);
   // 非 0 臂：原样传播 status / next + 9 槽到 `%g_<root>_out`。
   assert.match(body, /std::to_string\(kShimOutNext\)/);
   assert.match(

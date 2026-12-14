@@ -2433,6 +2433,24 @@ int runApp(int argc, char** argv, const AppOptions& options) {
                         static_cast<unsigned long long>(ps.sync_call_ok),
                         static_cast<unsigned long long>(ps.sync_call_stop),
                         static_cast<unsigned>(ps.roles));
+            // ★ 2026-12-14（S1）：D 体 HANDOFF 的**按来源动态计数**（一次性；与上面同一 stats 门）。
+            //   只在 LIFT_PROTO_DABI_STATS 打开时走到这里 ⇒ 默认档 0 输出（⛔ 无周期性输出）。
+            {
+                const std::uint64_t total = ps.handoff_hook + ps.handoff_dyn + ps.handoff_resume_d2d +
+                                             ps.handoff_resume_shell + ps.handoff_resume_du +
+                                             ps.handoff_cycle_keep + ps.handoff_other;
+                std::printf("proto-dabi-handoff: hook=%llu dyn=%llu resume-d2d=%llu resume-shell=%llu"
+                            " resume-du=%llu cycle-keep=%llu other=%llu total=%llu"
+                            "（D 体 HANDOFF 按来源；S1：含全部现有来源，S2 后 cycle-keep = 静态环闸口保留）\n",
+                            static_cast<unsigned long long>(ps.handoff_hook),
+                            static_cast<unsigned long long>(ps.handoff_dyn),
+                            static_cast<unsigned long long>(ps.handoff_resume_d2d),
+                            static_cast<unsigned long long>(ps.handoff_resume_shell),
+                            static_cast<unsigned long long>(ps.handoff_resume_du),
+                            static_cast<unsigned long long>(ps.handoff_cycle_keep),
+                            static_cast<unsigned long long>(ps.handoff_other),
+                            static_cast<unsigned long long>(total));
+            }
             // ★ P2b-6：per-context 分栏（主 / feeder / winmm / SEH；只含关键列，一次性读数）。
             static const char* const kRoleName[4] = {"main", "feeder", "winmm", "seh"};
             for (int r = 0; r < 4; ++r) {

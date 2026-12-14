@@ -275,6 +275,27 @@ struct GenStructure {
     std::map<std::uint32_t, std::uint32_t> import_thunk_slots;
 };
 
+// ★ 2026-12-14（D 体静态跨分量转移 / S1）：D 体 `emitProtoHandoffImpl` 的**来源分类**（运行期计数
+//   与生成期站点计数共用一套编号；数值是 `.ll` 里 `@lift_proto_handoff(host, i32 <kind>)` 的
+//   立即数，⛔ 不可重排 —— 运行期 `lift_proto_handoff` 按同一份编号分桶）。
+//   · Hook        = 宿主语义钩子 EA（`mustDispatchAt`）
+//   · Dyn         = D 体动态 / 间接调用目标（S5/D）
+//   · ResumeD2d   = D→D 调用 resume 落在分量外
+//   · ResumeShell = `%ShimOut` 壳调用 resume 落在分量外
+//   · ResumeDu    = D→U 真调用 resume 落在分量外
+//   · CycleKeep   = 静态环闸口保留 HANDOFF 的 D-root 目标站点（S2 起）
+//   · Other       = 其余（静态 jmp/jcc/fallthrough 未转化者、单根 guest call 等）
+enum class HandoffKind : std::uint32_t {
+    Hook = 0,
+    Dyn = 1,
+    ResumeD2d = 2,
+    ResumeShell = 3,
+    ResumeDu = 4,
+    CycleKeep = 5,
+    Other = 6,
+};
+inline constexpr int kHandoffKindCount = 7;
+
 struct GenEmitStats {
     std::uint64_t traps_unsupported = 0;  // 未实现 op 的 `llvm.trap`（T1c 起应恒为 0）
     std::uint64_t traps_bad = 0;          // 每个入口函数 switch 的 `bad:` 一个 `llvm.trap`
@@ -363,6 +384,9 @@ struct GenEmitStats {
     //   （= `structure_.shim_shell_slots` 命中的 `call [IAT 槽]` 站点；生成期确定性计数）。
     //   只进报告 / `[shim-shell]` 读数；⛔ 空清单时恒 0（产物逐字节不变）。
     std::uint64_t proto_dabi_shim_shell_sites = 0;
+    // ★ 2026-12-14（S1）：D 体 HANDOFF 的**生成期站点计数**，按 `HandoffKind` 分桶（一次 run 一次性
+    //   汇总，⛔ 不是运行期埋点；默认 OFF 档恒 0 / 一行都不打）。运行期动态量在 `ProtoDabiStats`。
+    std::uint64_t proto_dabi_handoff_sites[kHandoffKindCount] = {0, 0, 0, 0, 0, 0, 0};
     // ★ 构建期库内建（v1：`_memcpy`）的站点数。`used_intrinsic_memcpy` 决定发不发
     //   `llvm.memmove` 的 `declare`；每个带内建表的单元根入口 = 1 个站点（一次 `llvm.memmove`）。
     std::uint64_t intrinsic_memcpy_sites = 0;

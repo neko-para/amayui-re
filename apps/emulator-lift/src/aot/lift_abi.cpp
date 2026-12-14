@@ -927,6 +927,16 @@ enum Ctr : std::size_t {
     kCtrSyncCall,         // ★ S4a：宿主 → guest 同步调用发起次数（入口判据之前）
     kCtrSyncCallOk,       // ★ S4a：同步调用 status 0（callee 真的 `ret` 到哨兵）
     kCtrSyncCallStop,     // ★ S4a：同步调用非 0 上行（Stop / SEH / HANDOFF / BAIL）
+    // ★ 2026-12-14（D 体静态跨分量转移 / S1）：HANDOFF 按来源分桶（编号与
+    //   `lift_gen_emit.h` 的 `HandoffKind` **逐项一致**；⛔ 不可重排）。只在 LIFT_PROTO_DABI_STATS
+    //   打开时写原子（与其它 `g_proto_ctr` 同一 opt-in 门）。
+    kCtrHandoffHook,        // 0 = 宿主语义钩子
+    kCtrHandoffDyn,         // 1 = 动态 / 间接调用目标
+    kCtrHandoffResumeD2d,   // 2 = D→D resume 在分量外
+    kCtrHandoffResumeShell, // 3 = %ShimOut 壳 resume 在分量外
+    kCtrHandoffResumeDu,    // 4 = D→U 真调用 resume 在分量外
+    kCtrHandoffCycleKeep,   // 5 = 静态环闸口保留（S2 起）
+    kCtrHandoffOther,       // 6 = 其余
     kCtrCount
 };
 std::atomic<std::uint64_t> g_proto_ctr[kCtrCount];
@@ -999,6 +1009,13 @@ ProtoDabiStats protoDabiStats() {
     s.sync_call = ctr(kCtrSyncCall);
     s.sync_call_ok = ctr(kCtrSyncCallOk);
     s.sync_call_stop = ctr(kCtrSyncCallStop);
+    s.handoff_hook = ctr(kCtrHandoffHook);
+    s.handoff_dyn = ctr(kCtrHandoffDyn);
+    s.handoff_resume_d2d = ctr(kCtrHandoffResumeD2d);
+    s.handoff_resume_shell = ctr(kCtrHandoffResumeShell);
+    s.handoff_resume_du = ctr(kCtrHandoffResumeDu);
+    s.handoff_cycle_keep = ctr(kCtrHandoffCycleKeep);
+    s.handoff_other = ctr(kCtrHandoffOther);
     s.roles = g_proto_roles.load(std::memory_order_relaxed);
     for (int r = 0; r < 4; ++r) {
         s.by_role[r].dispatches = g_proto_role_ctr[r][kCtrDispatches].load(std::memory_order_relaxed);
@@ -1078,6 +1095,23 @@ extern "C" void lift_proto_d2d(void* host) {
 extern "C" void lift_proto_d2d_ok(void* host) {
     (void)host;
     protoCount(kCtrD2dOk);
+}
+
+// ★ 2026-12-14（S1）：D 体 HANDOFF 的**按来源动态计数**（`emitProtoHandoffImpl` 的唯一 funnel 发
+//   `call void @lift_proto_handoff(ptr %host, i32 <kind>)`）。`kind` 编号 = `HandoffKind`。
+//   ⛔ 默认档（LIFT_PROTO_DABI_STATS 未设）`protoCount` 一次可预测分支后直接返回 ⇒ 0 输出 / 0 原子写。
+extern "C" void lift_proto_handoff(void* host, std::uint32_t kind) {
+    (void)host;
+    switch (kind) {
+        case 0: protoCount(kCtrHandoffHook); break;
+        case 1: protoCount(kCtrHandoffDyn); break;
+        case 2: protoCount(kCtrHandoffResumeD2d); break;
+        case 3: protoCount(kCtrHandoffResumeShell); break;
+        case 4: protoCount(kCtrHandoffResumeDu); break;
+        case 5: protoCount(kCtrHandoffCycleKeep); break;
+        case 6: protoCount(kCtrHandoffOther); break;
+        default: protoCount(kCtrHandoffOther); break;
+    }
 }
 
 // ★ P2b-3：D↔old 桥 —— 闭包 body 里的**直接静态 guest call** 不再 HANDOFF 出 v1 帧，而是在同一个
