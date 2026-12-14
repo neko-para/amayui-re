@@ -2,8 +2,9 @@
 
 - id: REQ-01M9SRSGSKGHVAFZGDDV0GTJV5
 - type: bug
-- status: open
+- status: done
 - parent: REQ-01M7JHSFB2SSBBNSJ82YDED8M1
+- verify: tools/test/lift-abi-shape.test.mjs#纯指针 null 分支片段
 - repro: tools/test/lift-abi-shape.test.mjs#纯指针 null 分支片段
 - severity: S3
 - tags: [tools, guard]
@@ -46,3 +47,14 @@
 
 - 没修（本轮只登记；工具链档 `pnpm verify` 因此是红的）。
 - 产生第 3 处 `::kLiftHalt` 与 `h.cpu` 判空的是哪条提交：未 `git log -S` 定位（`ebe3bced^` 已经红）。
+
+## 已修（2026-12-14 · `52891013` / `556409eb`）
+
+- `lift-abi-shape.test.mjs`：`::kLiftHalt` 计数改成**非比较出口计数**（显式排除 `==` / `!=`；保留 `exitSites == 2`）——比较不计，注释写明原因。
+- `lift_abi.cpp`：`lift_proto_sync_{not_dabi,lost}` 与另 6 个函数（`lift_proto_stop` / `lift_entry_miss` / `protoStepOnce` /
+  `lift_proto_shim_shell` / `guestSyncSentinel` / `callGuestSync`）的纯指针判空 → 前置 `assert`（按 `lift_abi.h` 的契约；
+  保留 `cpu.calls == nullptr`——opt-in 夹具状态）。`tests/sync_call.cpp` 的调用传 `lift_proto_host(&m.cpu)`，恒非空。
+- 读数：`node --test tools/test/lift-abi-shape.test.mjs` **3/3**；`cmake-test-entry.test.mjs` **3/3**；具名 CTest 6/6。
+- 变异实测红：`if (cpu_ptr == nullptr) return;` 加回 ⇒ 红；`assert(h.cpu != nullptr)` 改回 `if` ⇒ 红；
+  加第三个 `return cpu.running ? 0u : ::kLiftHalt;` ⇒ 红（总引用 4、比较 1、出口 3）。
+- `cmake-test-entry` 侧：`NAME_DIVERGENCES` 给 5 条具名 add_test 加 `expectCase` + `why`、删 3 条过期 conformance 例外（`52891013` 同提交）。
