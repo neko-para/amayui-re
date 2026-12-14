@@ -2,8 +2,9 @@
 
 - id: REQ-01M9SD822EK0PFE2X08YWET57S
 - type: req
-- status: open
+- status: blocked
 - parent: REQ-01M9R2K0TRR800XA2K0HMDYM10
+- blocked_by: [REQ-01M9TFPYF0ES3MT2QVAFP43GHA]
 - tags: [emulator-lift, aot, callback]
 
 ## 收什么
@@ -37,3 +38,15 @@
 
 - 每处"在哪些 run 里真的走到"的取证（今天只有静态清单）；
 - winmm 第二上下文的 `pumpSeh` 不读登记（它扫 `kContinuationEa`）—— 迁移时边界协议要同步改。
+
+## 审计结果（2026-12-14，`.tmp/cb-migration/plan.md`）
+
+**现在能新增迁移 0/12 处**：每一处的实际回调 EA 都**不是**新 closure 的 D-ABI specialized 入口
+（`0x4B92F0` WndProc 现为 skip `computed jump @ 0x4B9338`；`0x45EAC0` 字体 `fs:/gs @ 0x45EACA`；
+DDraw `0x43BEA0` / winmm `0x4D5E40` / locale `0x4F80E0` / mesh `0x47A1B0` 等**旧新都不在 closure 根集**）。
+⇒ 本单被 **`REQ-01M9TFPYF0ES3MT2QVAFP43GHA`**（D-ABI 回调 EA 的入口面）阻塞。
+最严重：新 closure 让 WndProc `0x4B92F0` 变 skip ⇒ **S4a 已迁移的 `DispatchMessageA → WndProc` 同步路径首次调用会响亮停**
+（`@lift_proto_sync_not_dabi`）；新 closure 下并集 `--proto-dabi 0x4B92F0` 也无效（skip 判据先于选择）。
+具名路由：boot-240 触发 `CreateWindowExA/WM_CREATE`、`ShowWindow/WM_SIZE`、字体回调；SAVE10 触发 `DispatchMessageA`、
+`EnumSystemLocalesA`、dshow；DDraw/mesh/winmm 无现成路由。
+另：需求正文 ①–⑦ 只数到 11，审计表 12 行多出的第 12 行为 `DispatchMessageA` 的旧路兜底（`user32_window.cpp:947`）。
