@@ -49,6 +49,7 @@
 | `u2-font/` | **U2 font `EnumFontFamiliesExA` 同步迁移**（`0x45EAC0` 经 D 入口）：设计 / 设计复审 / 实现报告 / 独立变更复审（含两处变异红）/ 关键日志（boot `sync-call=18/18/0`、SAVE10 `60/60/0`） |
 | `sync-seh/` | **sync 回调内 SEH / 嵌套 sync 帧保留**：设计 / 设计复审 / 实现报告 / 独立变更复审（4 处变异红）/ 日志（`62aa5dcc`；用户已接受显式差异：SEH 后回哨兵命名停，不恢复旧 resume 续延；boot/SAVE 指纹不变） |
 | `cb-target/` | **剩余回调 EA 的目标态入口**：只读设计 + 独立复审（GO-with-fixes；Route C 全分区 D 化；T0 全分量探针已实现并读数入库：`t0.md`；C1/C2/C3 尚未实施；4 U 例外 / entry 缩表纳入 / soft-root 暂缓 / 诊断保留已获用户同意） |
+| `c1-entry/` | **C1 目标入口模型**（`@lift_d_<root>` host entry、entry 缩表、非 root entry 内化、4 U 例外）：设计 + 独立复审（GO-with-fixes；**未实现**；C1a 诊断先行；promotion 政策待用户裁决） |
 
 ## 怎么改
 
