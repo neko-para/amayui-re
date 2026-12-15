@@ -70,4 +70,6 @@ DDraw/dshow/mesh/winmm/EnumSystemLocalesA 仍受回调 EA 入口面/扩根所阻
 ## 进展（2026-12-16）
 
 - U1 fs/gs done（`3e2f3ef7`）：ON split=8 `specialized=1003 skipped=329`；`0x45EAC0` 成为 D 入口（kind 0）；`max-part=21,376,838 B` ⇒ 固定上限 22 MiB（split 仍 8）；boot-240/SAVE10 指纹不变。工作稿：`docs/03-emulator/v13/u1-fsgs/`。
-- U2 font done（`cc196e82`，`REQ-01M9XA3KMC66B6TG4GBM2S1SGJ`）：`EnumFontFamiliesExA` 同步；boot-240 `sync-call=18/18/0`、SAVE10 `60/60/0`、指纹不变。工作稿：`docs/03-emulator/v13/u2-font/`。WndProc + font 已迁，剩余回调生产者仍受入口面/扩根与用户未裁决所阻。
+- U2 font done（`cc196e82`，`REQ-01M9XA3KMC66B6TG4GBM2S1SGJ`）：`EnumFontFamiliesExA` 同步；boot-240 `sync-call=18/18/0`、SAVE10 `60/60/0`、指纹不变。工作稿：`docs/03-emulator/v13/u2-font/`。
+- sync-SEH done（`62aa5dcc`）：sync 帧按 depth 保留整链到哨兵 / run reset；SEH 后回哨兵命名 Trap（用户裁决：SEH 仅退出路径、接受显式差异）；boot/SAVE 指纹不变。工作稿：`docs/03-emulator/v13/sync-seh/`。
+- 用户 2026-12-16 裁：剩余回调 EA 按**目标形式**（全 D ABI；允许破坏性改动、包括中间不构建；不设计临时兼容/选择方案）推进；`REQ-01M9TFPYF0ES3MT2QVAFP43GHA` 已改写。cb-target 只读设计/复审（`.tmp/v13-cb-target`，待入库）建议全部分量 D 化；下一步按该目标态推进。

@@ -6,7 +6,7 @@
 - parent: REQ-01M7JHSEKXW8KAKB6K2RS645M7
 - tags: [emulator-lift, aot, callback]
 
-> **2026-12-16 更新**：用户已裁：最终这些回调 EA 都成为 D ABI、按目标形式实现、允许破坏性改动（不设计临时兼容方案）；本单剩不在 closure 根集的回调 EA（`0x43BEA0`/`0x4D5E40`/`0x4F80E0`/`0x47A1B0` 等）成为 D 入口。以下旧审计为历史。
+> **2026-12-16 更新**：用户已裁：最终这些回调 EA 都成为 D ABI、按目标形式实现、允许破坏性改动（不设计临时兼容方案）；设计+复审已入库 `docs/03-emulator/v13/cb-target/`（Route C：全分区 D 化、分阶段；GO-with-fixes；4 个 U 函数例外 / entry 缩表 / soft-root 范围待父级裁决）。本单剩不在 closure 根集的回调 EA（`0x43BEA0`/`0x4D5E40`/`0x4F80E0`/`0x47A1B0` 等）成为 D 入口。以下旧审计为历史。
 
 ## 收什么
 

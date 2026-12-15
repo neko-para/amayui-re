@@ -2,8 +2,9 @@
 
 - id: REQ-01M9V0ENYTWBNYF4HTQW875CNJ
 - type: req
-- status: open
+- status: done
 - parent: REQ-01M9TJXABC4XETHZWK6X9H229J
+- verify: apps/emulator-lift/CMakeLists.txt#sync-call
 - tags: [emulator-lift, aot, sync, seh]
 
 ## 收什么
@@ -32,6 +33,12 @@
 
 ## 进展（2026-12-16）
 
-- 设计 + 设计复审已入库：`docs/03-emulator/v13/sync-seh/`（GO-with-fixes；未实现）。
+- 设计 / 设计复审 / 实现 / 变更复审已入库：`docs/03-emulator/v13/sync-seh/`（GO-with-fixes；实现提交 `62aa5dcc`）。
 - **用户裁决（2026-12-16）**：SEH 仅用于退出路径；若方案 A 满足用例则接受。⇒ 接受显式差异——SEH 处理后回 sync 哨兵时命名响亮停，不恢复旧 resume 的宿主续延 / 不补执行 producer Normal 副作用；按方案 A 的“按 sync 调用深度保留整链、保留到哨兵 / run 停止、按保留帧 + 入口 ESP 分类哨兵”实现；若后续实证发现正常控制流依赖 SEH 后继续，停下重审。
-- 实现前必须按复审修：M1 `pumpSyntheticEas` 收口 / 不 pop 决策的纯函数接缝（或父级书面豁免）、M2 行为红用例（不能用新 API 编译红冒充）、M3 第二次 episode / PostSehPending / EspMismatch / 混合帧 / reset 等转移、M4 裁决先落字。ON/split=8 boot-240/SAVE10 指纹需实现后复测（当前 `raise=0`）。
+- 复审 M1–M3 已落实：`aot::sehPumpStartsEpisode` / `aot::sehPumpSettlement` 纯决策接缝、HEAD 行为红（`lift-sync-call` 420 checks / 25 failures）、嵌套/第二次 episode/PostSehPending/EspMismatch/混合帧/reset/popSyncFrame 拒弹 retained 等用例。
+
+## 实现（2026-12-16，`62aa5dcc`）
+
+- sync 帧按 depth 保留整链（`retainSyncFramesForSeh`），保留到哨兵被派发或 run reset；`pumpSyntheticEas` 不在 `seh_.busy()` 转 false 时 pop；`shimGuestSyncReturn` 按最内层保留帧 + 哨兵槽 + 入口 ESP 分类并命名 Trap，保留帧整链注销；无保留帧仍用原 generic 文案。不改 guest ABI / roots / closure / shell 清单。
+- 具名测试：`sync-call` 489 checks / 0 fail、`seh-boundary` 206 / 0；CTest `sync-call`/`seh-boundary`/`seh`/`guest-call` 4/4；变更复审 4 类变异实测红后还原。ON split=8 生成不变（1003/329）；boot-240 / SAVE10 指纹不变（`raise=0`、`sync-call=18/18/0`、`60/60/0`）。
+- 残余：AotHost 两行接线点只能 code review（纯夹具覆盖决策逻辑与栈语义）；真实 SEH 路由仍 `raise=0` 未触发；入口 ESP / 共享哨兵归因 / 混合旧帧等按报告 §7 登记；若以后实证显示正常控制流依赖 SEH 后继续，停下重审。

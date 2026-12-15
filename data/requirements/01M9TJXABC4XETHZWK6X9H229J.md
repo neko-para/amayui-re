@@ -73,7 +73,7 @@
 
 ## 进展（2026-12-16）
 
-- split=8 全闭包 done（`ead92f79`）；S4b（`429cd2ca` + C2 `fbf75de9`）6 槽入壳（48）：`specialized=811 skipped=521`、`max-part=20,461,026 B`。
 - **U1 fs/gs done（`3e2f3ef7`）**：D 体 `%host → HostCtx.cpu → X86`；ON split=8 `specialized=1003 skipped=329`、fs/gs 234→0、`0x45EAC0` 成为 D 入口（kind 0）；实测 `max-part=21,376,838 B` ⇒ 固定上限 **22 MiB**（两处同步，split 仍 8）；boot-240/SAVE10 指纹不变。工作稿 `docs/03-emulator/v13/u1-fsgs/`。
 - **U2 font done（`cc196e82`，`REQ-01M9XA3KMC66B6TG4GBM2S1SGJ`）**：`EnumFontFamiliesExA` 同步；boot-240 `sync-call=18/18/0`、SAVE10 `60/60/0`、指纹不变；`0x45F6C0` 仍 S5 skip。工作稿 `docs/03-emulator/v13/u2-font/`。
-- 仍 open：sync-SEH `REQ-01M9V0ENY…`；其余回调生产者（DispatchMessageA OFF fallback / DDraw / dshow / mesh / winmm / locale）受阻于入口面/扩根（用户 2026-12-15 未裁）；fs/gs LEA/rep-string 另单 `REQ-01M9X80AARHHXPTKR15KGSPVD0`。
+- **sync-SEH done（`62aa5dcc`，`REQ-01M9V0ENYTWBNYF4HTQW875CNJ`）**：sync 帧按 depth 保留整链到哨兵 / run reset；SEH 后回哨兵命名 Trap（用户裁决：SEH 仅退出路径、接受显式差异）；`sync-call` 489 / `seh-boundary` 206 checks；boot/SAVE 指纹不变。工作稿 `docs/03-emulator/v13/sync-seh/`。
+- 仍 open：其余回调生产者（DispatchMessageA OFF fallback / DDraw / dshow / mesh / winmm / locale）——用户 2026-12-16 已裁按目标形式（全 D ABI；允许破坏性改动）推进，不设计临时兼容；设计/复审在 `.tmp/v13-cb-target`（待入库）。fs/gs LEA/rep-string 另单 `REQ-01M9X80AARHHXPTKR15KGSPVD0`。
