@@ -1,0 +1,11316 @@
+[
+ {
+  "root": "0x00401100",
+  "kind": "proc",
+  "funcStart": "0x00401100",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 5,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004016C0",
+  "kind": "proc",
+  "funcStart": "0x004016C0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 1,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x00403F40",
+  "kind": "proc",
+  "funcStart": "0x00403F40",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x00404150",
+  "kind": "proc",
+  "funcStart": "0x00404150",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x00407CD0",
+  "kind": "proc",
+  "funcStart": "0x00407CD0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x00407D70",
+  "kind": "proc",
+  "funcStart": "0x00407D70",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0040A040",
+  "kind": "proc",
+  "funcStart": "0x0040A040",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0040A0D0",
+  "kind": "proc",
+  "funcStart": "0x0040A0D0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0040A160",
+  "kind": "proc",
+  "funcStart": "0x0040A160",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0040A1C0",
+  "kind": "proc",
+  "funcStart": "0x0040A1C0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0040AEE0",
+  "kind": "proc",
+  "funcStart": "0x0040AEE0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 2,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0040B510",
+  "kind": "proc",
+  "funcStart": "0x0040B510",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0040B660",
+  "kind": "proc",
+  "funcStart": "0x0040B660",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0040BC60",
+  "kind": "proc",
+  "funcStart": "0x0040BC60",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0040C550",
+  "kind": "proc",
+  "funcStart": "0x0040C550",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0040C5C0",
+  "kind": "proc",
+  "funcStart": "0x0040C5C0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0040C910",
+  "kind": "proc",
+  "funcStart": "0x0040C910",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0040C9F0",
+  "kind": "proc",
+  "funcStart": "0x0040C9F0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0040CB00",
+  "kind": "proc",
+  "funcStart": "0x0040CB00",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0040DBD0",
+  "kind": "proc",
+  "funcStart": "0x0040DBD0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0040DCD0",
+  "kind": "proc",
+  "funcStart": "0x0040DCD0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0040DF10",
+  "kind": "proc",
+  "funcStart": "0x0040DF10",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 7,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0040E550",
+  "kind": "proc",
+  "funcStart": "0x0040E550",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0040E5B0",
+  "kind": "proc",
+  "funcStart": "0x0040E5B0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0040E740",
+  "kind": "proc",
+  "funcStart": "0x0040E740",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0040E810",
+  "kind": "proc",
+  "funcStart": "0x0040E810",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0040ED40",
+  "kind": "proc",
+  "funcStart": "0x0040ED40",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 2,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0040FCC0",
+  "kind": "proc",
+  "funcStart": "0x0040FCC0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x00412290",
+  "kind": "proc",
+  "funcStart": "0x00412290",
+  "cats": {
+   "x87": 5,
+   "sse": 0,
+   "div": 3,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 41,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x00414AC0",
+  "kind": "proc",
+  "funcStart": "0x00414AC0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 1,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 4,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x00415460",
+  "kind": "proc",
+  "funcStart": "0x00415460",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x00415640",
+  "kind": "proc",
+  "funcStart": "0x00415640",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x00417800",
+  "kind": "proc",
+  "funcStart": "0x00417800",
+  "cats": {
+   "x87": 8,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 42,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0041A590",
+  "kind": "proc",
+  "funcStart": "0x0041A590",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0041B490",
+  "kind": "proc",
+  "funcStart": "0x0041B490",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0041B520",
+  "kind": "proc",
+  "funcStart": "0x0041B520",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x00428520",
+  "kind": "proc",
+  "funcStart": "0x00428520",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x00429F60",
+  "kind": "proc",
+  "funcStart": "0x00429F60",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x00429FE0",
+  "kind": "proc",
+  "funcStart": "0x00429FE0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0042A250",
+  "kind": "proc",
+  "funcStart": "0x0042A250",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0042A2C0",
+  "kind": "proc",
+  "funcStart": "0x0042A2C0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0042A370",
+  "kind": "proc",
+  "funcStart": "0x0042A370",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0042A420",
+  "kind": "proc",
+  "funcStart": "0x0042A420",
+  "cats": {
+   "x87": 4,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0042AB70",
+  "kind": "proc",
+  "funcStart": "0x0042AB70",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0042ADD0",
+  "kind": "proc",
+  "funcStart": "0x0042ADD0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0042AEA0",
+  "kind": "proc",
+  "funcStart": "0x0042AEA0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0042B4B0",
+  "kind": "proc",
+  "funcStart": "0x0042B4B0",
+  "cats": {
+   "x87": 6,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0042B526",
+  "kind": "interior",
+  "funcStart": "0x0042B4B0",
+  "cats": {
+   "x87": 6,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0042B604",
+  "kind": "interior",
+  "funcStart": "0x0042B4B0",
+  "cats": {
+   "x87": 6,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0042B68A",
+  "kind": "interior",
+  "funcStart": "0x0042B4B0",
+  "cats": {
+   "x87": 6,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0042BA00",
+  "kind": "proc",
+  "funcStart": "0x0042BA00",
+  "cats": {
+   "x87": 14,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0042BF60",
+  "kind": "proc",
+  "funcStart": "0x0042BF60",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x00432600",
+  "kind": "proc",
+  "funcStart": "0x00432600",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004328F0",
+  "kind": "proc",
+  "funcStart": "0x004328F0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x00432DD0",
+  "kind": "proc",
+  "funcStart": "0x00432DD0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x00433310",
+  "kind": "proc",
+  "funcStart": "0x00433310",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x00433660",
+  "kind": "proc",
+  "funcStart": "0x00433660",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x00433FD0",
+  "kind": "proc",
+  "funcStart": "0x00433FD0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x00434830",
+  "kind": "proc",
+  "funcStart": "0x00434830",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 1,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x00434910",
+  "kind": "proc",
+  "funcStart": "0x00434910",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 2,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x00434FE0",
+  "kind": "proc",
+  "funcStart": "0x00434FE0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x00438650",
+  "kind": "proc",
+  "funcStart": "0x00438650",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004387F0",
+  "kind": "proc",
+  "funcStart": "0x004387F0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004388C0",
+  "kind": "proc",
+  "funcStart": "0x004388C0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0043A4C0",
+  "kind": "proc",
+  "funcStart": "0x0043A4C0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0043AA80",
+  "kind": "proc",
+  "funcStart": "0x0043AA80",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0043AC00",
+  "kind": "proc",
+  "funcStart": "0x0043AC00",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0044A7F0",
+  "kind": "proc",
+  "funcStart": "0x0044A7F0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x00452FE0",
+  "kind": "proc",
+  "funcStart": "0x00452FE0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 1,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004530B0",
+  "kind": "proc",
+  "funcStart": "0x004530B0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x00454A20",
+  "kind": "proc",
+  "funcStart": "0x00454A20",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x00455750",
+  "kind": "proc",
+  "funcStart": "0x00455750",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 1,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x00455D20",
+  "kind": "proc",
+  "funcStart": "0x00455D20",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 1,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x00457080",
+  "kind": "proc",
+  "funcStart": "0x00457080",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x00457C10",
+  "kind": "proc",
+  "funcStart": "0x00457C10",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x00458070",
+  "kind": "proc",
+  "funcStart": "0x00458070",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004580F0",
+  "kind": "proc",
+  "funcStart": "0x004580F0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004594A0",
+  "kind": "proc",
+  "funcStart": "0x004594A0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x00459620",
+  "kind": "proc",
+  "funcStart": "0x00459620",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0045C520",
+  "kind": "proc",
+  "funcStart": "0x0045C520",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0045CB20",
+  "kind": "proc",
+  "funcStart": "0x0045CB20",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0045CCE0",
+  "kind": "proc",
+  "funcStart": "0x0045CCE0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0045D320",
+  "kind": "proc",
+  "funcStart": "0x0045D320",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0045D5B0",
+  "kind": "proc",
+  "funcStart": "0x0045D5B0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0045DB90",
+  "kind": "proc",
+  "funcStart": "0x0045DB90",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0045EAC0",
+  "kind": "proc",
+  "funcStart": "0x0045EAC0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0045F6C0",
+  "kind": "proc",
+  "funcStart": "0x0045F6C0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x00464FD0",
+  "kind": "proc",
+  "funcStart": "0x00464FD0",
+  "cats": {
+   "x87": 3,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x00465390",
+  "kind": "proc",
+  "funcStart": "0x00465390",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x00469260",
+  "kind": "proc",
+  "funcStart": "0x00469260",
+  "cats": {
+   "x87": 174,
+   "sse": 0,
+   "div": 1,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 2,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x00475E80",
+  "kind": "proc",
+  "funcStart": "0x00475E80",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x00475F10",
+  "kind": "proc",
+  "funcStart": "0x00475F10",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x00476040",
+  "kind": "proc",
+  "funcStart": "0x00476040",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x00477DD0",
+  "kind": "proc",
+  "funcStart": "0x00477DD0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x00478270",
+  "kind": "proc",
+  "funcStart": "0x00478270",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0047E3F0",
+  "kind": "proc",
+  "funcStart": "0x0047E3F0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x00481920",
+  "kind": "proc",
+  "funcStart": "0x00481920",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 1,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x00484140",
+  "kind": "proc",
+  "funcStart": "0x00484140",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 2,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x00485D40",
+  "kind": "proc",
+  "funcStart": "0x00485D40",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x00489970",
+  "kind": "proc",
+  "funcStart": "0x00489970",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0048A3C0",
+  "kind": "proc",
+  "funcStart": "0x0048A3C0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0048A470",
+  "kind": "proc",
+  "funcStart": "0x0048A470",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0048A520",
+  "kind": "proc",
+  "funcStart": "0x0048A520",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0048A6B0",
+  "kind": "proc",
+  "funcStart": "0x0048A6B0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0048A830",
+  "kind": "proc",
+  "funcStart": "0x0048A830",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0048AB20",
+  "kind": "proc",
+  "funcStart": "0x0048AB20",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0048C790",
+  "kind": "proc",
+  "funcStart": "0x0048C790",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 2,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0048D460",
+  "kind": "proc",
+  "funcStart": "0x0048D460",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0048D970",
+  "kind": "proc",
+  "funcStart": "0x0048D970",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0048DB80",
+  "kind": "proc",
+  "funcStart": "0x0048DB80",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0048E8D0",
+  "kind": "proc",
+  "funcStart": "0x0048E8D0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0048EAD0",
+  "kind": "proc",
+  "funcStart": "0x0048EAD0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0048EDD0",
+  "kind": "proc",
+  "funcStart": "0x0048EDD0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0048EF70",
+  "kind": "proc",
+  "funcStart": "0x0048EF70",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0048F0E0",
+  "kind": "proc",
+  "funcStart": "0x0048F0E0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0048F880",
+  "kind": "proc",
+  "funcStart": "0x0048F880",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0048FAF0",
+  "kind": "proc",
+  "funcStart": "0x0048FAF0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x00491060",
+  "kind": "proc",
+  "funcStart": "0x00491060",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x00491620",
+  "kind": "proc",
+  "funcStart": "0x00491620",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x00491800",
+  "kind": "proc",
+  "funcStart": "0x00491800",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x00491880",
+  "kind": "proc",
+  "funcStart": "0x00491880",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x00492C00",
+  "kind": "proc",
+  "funcStart": "0x00492C00",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x00492CB0",
+  "kind": "proc",
+  "funcStart": "0x00492CB0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 8,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x00494220",
+  "kind": "proc",
+  "funcStart": "0x00494220",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 4,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x00495F50",
+  "kind": "proc",
+  "funcStart": "0x00495F50",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x00496010",
+  "kind": "proc",
+  "funcStart": "0x00496010",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004963E0",
+  "kind": "proc",
+  "funcStart": "0x004963E0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x00496AB0",
+  "kind": "proc",
+  "funcStart": "0x00496AB0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 1,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x00497250",
+  "kind": "proc",
+  "funcStart": "0x00497250",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 1,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x00497570",
+  "kind": "proc",
+  "funcStart": "0x00497570",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x00497810",
+  "kind": "proc",
+  "funcStart": "0x00497810",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x00499290",
+  "kind": "proc",
+  "funcStart": "0x00499290",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 2,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004996C0",
+  "kind": "proc",
+  "funcStart": "0x004996C0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x00499780",
+  "kind": "proc",
+  "funcStart": "0x00499780",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004997D0",
+  "kind": "proc",
+  "funcStart": "0x004997D0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0049E9D0",
+  "kind": "proc",
+  "funcStart": "0x0049E9D0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 14,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x0049FB60",
+  "kind": "proc",
+  "funcStart": "0x0049FB60",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 3,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004A1860",
+  "kind": "proc",
+  "funcStart": "0x004A1860",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004A2C10",
+  "kind": "proc",
+  "funcStart": "0x004A2C10",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 2,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004A6EE0",
+  "kind": "proc",
+  "funcStart": "0x004A6EE0",
+  "cats": {
+   "x87": 34,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 1,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004A7210",
+  "kind": "proc",
+  "funcStart": "0x004A7210",
+  "cats": {
+   "x87": 34,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 26,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004A9E50",
+  "kind": "proc",
+  "funcStart": "0x004A9E50",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004AA570",
+  "kind": "proc",
+  "funcStart": "0x004AA570",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004AAF90",
+  "kind": "proc",
+  "funcStart": "0x004AAF90",
+  "cats": {
+   "x87": 6,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004B4E60",
+  "kind": "proc",
+  "funcStart": "0x004B4E60",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004B5B50",
+  "kind": "proc",
+  "funcStart": "0x004B5B50",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004B6570",
+  "kind": "proc",
+  "funcStart": "0x004B6570",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 3,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004B6A60",
+  "kind": "proc",
+  "funcStart": "0x004B6A60",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004B7730",
+  "kind": "proc",
+  "funcStart": "0x004B7730",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004B7D60",
+  "kind": "proc",
+  "funcStart": "0x004B7D60",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004B88C0",
+  "kind": "proc",
+  "funcStart": "0x004B88C0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004BA6B0",
+  "kind": "proc",
+  "funcStart": "0x004BA6B0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 5,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004BA890",
+  "kind": "proc",
+  "funcStart": "0x004BA890",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 28,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004BB700",
+  "kind": "proc",
+  "funcStart": "0x004BB700",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004BBD10",
+  "kind": "proc",
+  "funcStart": "0x004BBD10",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004BC3E0",
+  "kind": "proc",
+  "funcStart": "0x004BC3E0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004BC720",
+  "kind": "proc",
+  "funcStart": "0x004BC720",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004BCA20",
+  "kind": "proc",
+  "funcStart": "0x004BCA20",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004BCEB0",
+  "kind": "proc",
+  "funcStart": "0x004BCEB0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004BD0A0",
+  "kind": "proc",
+  "funcStart": "0x004BD0A0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 1,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004BD1E0",
+  "kind": "proc",
+  "funcStart": "0x004BD1E0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004BD310",
+  "kind": "proc",
+  "funcStart": "0x004BD310",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004BD560",
+  "kind": "proc",
+  "funcStart": "0x004BD560",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 1,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004BD950",
+  "kind": "proc",
+  "funcStart": "0x004BD950",
+  "cats": {
+   "x87": 4,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004BE290",
+  "kind": "proc",
+  "funcStart": "0x004BE290",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004BE490",
+  "kind": "proc",
+  "funcStart": "0x004BE490",
+  "cats": {
+   "x87": 28,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 2,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004BEDE0",
+  "kind": "proc",
+  "funcStart": "0x004BEDE0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 3,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004BF060",
+  "kind": "proc",
+  "funcStart": "0x004BF060",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004BF200",
+  "kind": "proc",
+  "funcStart": "0x004BF200",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004BF2C0",
+  "kind": "proc",
+  "funcStart": "0x004BF2C0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004BF360",
+  "kind": "proc",
+  "funcStart": "0x004BF360",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004BF410",
+  "kind": "proc",
+  "funcStart": "0x004BF410",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004BF940",
+  "kind": "proc",
+  "funcStart": "0x004BF940",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004BFA20",
+  "kind": "proc",
+  "funcStart": "0x004BFA20",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004C02F0",
+  "kind": "proc",
+  "funcStart": "0x004C02F0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004C05C0",
+  "kind": "proc",
+  "funcStart": "0x004C05C0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004C07A0",
+  "kind": "proc",
+  "funcStart": "0x004C07A0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004C09A0",
+  "kind": "proc",
+  "funcStart": "0x004C09A0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004C0A60",
+  "kind": "proc",
+  "funcStart": "0x004C0A60",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004C0BC0",
+  "kind": "proc",
+  "funcStart": "0x004C0BC0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004C0C50",
+  "kind": "proc",
+  "funcStart": "0x004C0C50",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004C1000",
+  "kind": "proc",
+  "funcStart": "0x004C1000",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004C11C0",
+  "kind": "proc",
+  "funcStart": "0x004C11C0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004C13A0",
+  "kind": "proc",
+  "funcStart": "0x004C13A0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004C14E0",
+  "kind": "proc",
+  "funcStart": "0x004C14E0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004C1660",
+  "kind": "proc",
+  "funcStart": "0x004C1660",
+  "cats": {
+   "x87": 1,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004C18A0",
+  "kind": "proc",
+  "funcStart": "0x004C18A0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004C2960",
+  "kind": "proc",
+  "funcStart": "0x004C2960",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004C2F90",
+  "kind": "proc",
+  "funcStart": "0x004C2F90",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004C3A10",
+  "kind": "proc",
+  "funcStart": "0x004C3A10",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004C3B80",
+  "kind": "proc",
+  "funcStart": "0x004C3B80",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004C5050",
+  "kind": "proc",
+  "funcStart": "0x004C5050",
+  "cats": {
+   "x87": 7,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 2,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004C5510",
+  "kind": "proc",
+  "funcStart": "0x004C5510",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004C5800",
+  "kind": "proc",
+  "funcStart": "0x004C5800",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004C5BB0",
+  "kind": "proc",
+  "funcStart": "0x004C5BB0",
+  "cats": {
+   "x87": 12,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004C5DC0",
+  "kind": "proc",
+  "funcStart": "0x004C5DC0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004C6190",
+  "kind": "proc",
+  "funcStart": "0x004C6190",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004C6200",
+  "kind": "proc",
+  "funcStart": "0x004C6200",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004C6360",
+  "kind": "proc",
+  "funcStart": "0x004C6360",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004C6680",
+  "kind": "proc",
+  "funcStart": "0x004C6680",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004C68C0",
+  "kind": "proc",
+  "funcStart": "0x004C68C0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004C6C50",
+  "kind": "proc",
+  "funcStart": "0x004C6C50",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004C6E90",
+  "kind": "proc",
+  "funcStart": "0x004C6E90",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004C7030",
+  "kind": "proc",
+  "funcStart": "0x004C7030",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004C70D0",
+  "kind": "proc",
+  "funcStart": "0x004C70D0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004C71B0",
+  "kind": "proc",
+  "funcStart": "0x004C71B0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004C7220",
+  "kind": "proc",
+  "funcStart": "0x004C7220",
+  "cats": {
+   "x87": 18,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 1,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004C8320",
+  "kind": "proc",
+  "funcStart": "0x004C8320",
+  "cats": {
+   "x87": 49,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004C9140",
+  "kind": "proc",
+  "funcStart": "0x004C9140",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004C9370",
+  "kind": "proc",
+  "funcStart": "0x004C9370",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004C9700",
+  "kind": "proc",
+  "funcStart": "0x004C9700",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004C9910",
+  "kind": "proc",
+  "funcStart": "0x004C9910",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004C9AA0",
+  "kind": "proc",
+  "funcStart": "0x004C9AA0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004C9F50",
+  "kind": "proc",
+  "funcStart": "0x004C9F50",
+  "cats": {
+   "x87": 3,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004CA280",
+  "kind": "proc",
+  "funcStart": "0x004CA280",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004CA312",
+  "kind": "interior",
+  "funcStart": "0x004CA280",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004CA348",
+  "kind": "interior",
+  "funcStart": "0x004CA280",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004CA37E",
+  "kind": "interior",
+  "funcStart": "0x004CA280",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004CA3B4",
+  "kind": "interior",
+  "funcStart": "0x004CA280",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004CA3EA",
+  "kind": "interior",
+  "funcStart": "0x004CA280",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004CA447",
+  "kind": "interior",
+  "funcStart": "0x004CA280",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004CA47D",
+  "kind": "interior",
+  "funcStart": "0x004CA280",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004CA4B3",
+  "kind": "interior",
+  "funcStart": "0x004CA280",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004CA4E5",
+  "kind": "interior",
+  "funcStart": "0x004CA280",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004CAB10",
+  "kind": "proc",
+  "funcStart": "0x004CAB10",
+  "cats": {
+   "x87": 52,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004CCB60",
+  "kind": "proc",
+  "funcStart": "0x004CCB60",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ },
+ {
+  "root": "0x004EFA56",
+  "kind": "collapsed",
+  "funcStart": null,
+  "cats": null,
+  "fs": []
+ },
+ {
+  "root": "0x004EFA89",
+  "kind": "collapsed",
+  "funcStart": null,
+  "cats": null,
+  "fs": []
+ },
+ {
+  "root": "0x004EFB2E",
+  "kind": "collapsed",
+  "funcStart": null,
+  "cats": null,
+  "fs": []
+ },
+ {
+  "root": "0x004F1230",
+  "kind": "collapsed",
+  "funcStart": null,
+  "cats": null,
+  "fs": []
+ },
+ {
+  "root": "0x004F1275",
+  "kind": "collapsed",
+  "funcStart": null,
+  "cats": null,
+  "fs": []
+ },
+ {
+  "root": "0x00505240",
+  "kind": "collapsed",
+  "funcStart": null,
+  "cats": null,
+  "fs": []
+ },
+ {
+  "root": "0x005069B9",
+  "kind": "collapsed",
+  "funcStart": null,
+  "cats": null,
+  "fs": []
+ },
+ {
+  "root": "0x0051C1C0",
+  "kind": "proc",
+  "funcStart": "0x0051C1C0",
+  "cats": {
+   "x87": 0,
+   "sse": 0,
+   "div": 0,
+   "atomic": 0,
+   "seg": 0,
+   "shiftmem": 0,
+   "indirectCall": 0,
+   "lock": 0,
+   "cmpxchg": 0,
+   "xchgmem": 0
+  },
+  "fs": [
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "eax, large fs:0",
+    "dir": "read"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, eax",
+    "dir": "write"
+   },
+   {
+    "seg": "fs",
+    "off": "0",
+    "isZero": true,
+    "mn": "mov",
+    "ops": "large fs:0, ecx",
+    "dir": "write"
+   }
+  ]
+ }
+]

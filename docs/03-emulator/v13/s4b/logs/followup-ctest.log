@@ -1,0 +1,9 @@
+Test project E:/Projects/amayui-re-dev/apps/emulator-lift/out
+    Start 24: sync-call
+1/2 Test #24: sync-call ........................   Passed    0.06 sec
+    Start 32: user32-window
+2/2 Test #32: user32-window ....................   Passed    0.07 sec
+
+100% tests passed, 0 tests failed out of 2
+
+Total Test time (real) =   0.14 sec

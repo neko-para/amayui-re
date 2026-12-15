@@ -1,0 +1,13 @@
+# save10.log 关键行摘录（来源：.tmp/v13-s4b/impl/save10.log；命令 = Select-String -Pattern "plugin-exit|scenario-save10|proto-dabi: .*sync-call=|\[sync-call\]|stop      :|frames    :|shim-shell-esp-bad=|raise=" 的末 12 行）
+3: [plugin scenario-save10-field] info: boot: waiting for TITLE input callback
+4: [plugin scenario-save10-field] info: ctx.once script=TITLE.BIN range=[0x460,0x520) id=0x00005264 handle=1
+63194: [plugin plugin] info: scenario-save10: FIELD.BIN reached ⇒ 等主轮询体（地图就绪）
+64922: [plugin plugin] info: scenario-save10: FIELD 主轮询体到了 ⇒ move (540,450)
+64925: [plugin plugin] info: scenario-save10: click (540,450)
+72340: [plugin plugin] info: scenario-save10: 点击之后 8000 ms 仍在跑
+72341: [plugin scenario-save10-field] exit: scenario-save10: survived
+72345: plugin: scenario-save10-field
+72346: stop      : plugin-exit @ eip=00498AE4（正常结局） — plugin: exit (code 0)
+72348: frames    : 327（present 计数；本臂 --max-frames=0）
+72356: synthetic : 定时器回调=0 续延=67 SEH 派发(raise=0 handler=0 unhandled=0)
+72357: proto-dabi: dispatches=2461969 full-copies=0 full-bytes=0 d2d-calls=141626 d2d-ok=138168 bridge-calls=0 bridge-bytes=0 shim-bytes=832160 rep-bulk=491 rep-bytes=39280 shim-shell=10402 shim-shell-esp-bad=0 fault-state-store=0 host-bytes=0 host-in=0 host-out=0 sync-call=44 sync-call-ok=44 sync-call-stop=0 roles=1（P2b v1/P2b-4/P2b-5/P2b-6：正常 dispatch 0 次整块 268 B；d2d-calls=站点进入 / d2d-ok=status 0；bridge=调用点第一次派发（S5a 后无发射点）；shim-bytes=③桩页 / %ShimOut 壳的 2×40 B / rep-bulk=闭包 rep 快路径 / rep-bytes=2×40 B/次；shim-shell=%ShimOut 薄壳执行次数 / shim-shell-esp-bad=esp 断言失败次数(sp+4+stdcall_bytes)；fault-state-store=fault 冷块提交 /host-bytes=宿主边界单向 40 B 同步（⛔ 不是 268）/sync-call=宿主→guest 同步调用（S4a；入口判据之前）/ sync-call-ok=status 0 /sync-call-stop=非 0 上行（Stop/SEH/HANDOFF/BAIL）/ roles=已登记线程 role 位图（0=主 1=feeder 2=winmm 3=SEH））

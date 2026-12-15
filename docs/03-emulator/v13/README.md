@@ -33,6 +33,7 @@
 | `k1-impl/report.md` | shim `take_control` 清理字节（K1 popped_bytes）实现 |
 | `ledger-fix/report.md` | `make-rep-pe.mjs` 触发 ledger 守卫的修复（`cf4f492f`） |
 | `gate-reds/report.md` | 两处基线门禁红（`cmake-test-entry` 例外表 / `lift-abi-shape`）的修复 |
+| `gate-reds/report-20261215.md` | 2026-12-15 两条既有 `pnpm test` 红（CMake 打印字面量 ASCII / `src/plugin` 12 个文件进 `CORE_FILES`）的修复 |
 | `lookup-gap/plan.md` | 剩余 1.16M 额外 `table lookups` 的精确账与下一批（D 体非局部出口） |
 | `du-call/` | **D→U 真调用**（`@lift_call_guest`，`8b1723a3`）的设计与实现报告 |
 | `tail/` | D 体跨分量 `jmp`/`jcc`/fallthrough 尾转（S1–S3）的设计、报告与守卫变异红原文 |
@@ -43,7 +44,7 @@
 | `on-harness/` | macOS 上的迭代工具（`iterate.sh` / `roots.sh` / `st-abi.mjs`）与它们的 plan；用法见脚本头注释 |
 | `wndproc/` | **C1 / `0x4B92F0`（WndProc）的 S5 站点**：普查（analysis）、30 个安全 shim 槽入 `shimShellMigrated` 的设计复审、实现与变更复审 |
 | `split8/` | **全闭包 split=8 修复**（空份 `-`、support header/definitions、跨份 declare、LPT 分桶）：设计 / 复审 / 实现 / 变更复审 + 关键日志（`logs/`） |
-| `s4b/` | **S4b WndProc 家族同步调用**（CreateWindowExA/DestroyWindow/ShowWindow/UpdateWindow/SendMessageA）+ 发射器 C2 + 6 槽入壳：设计 / 复审 / 实现 / 变更复审（含变异红）/ 剩余生产者分析 / fs/gs 设计 + 关键日志（`logs/`、`change-review/`） |
+| `s4b/` | **S4b WndProc 家族同步调用**（CreateWindowExA/DestroyWindow/ShowWindow/UpdateWindow/SendMessageA）+ 发射器 C2 + 6 槽入壳：设计 / 复审 / 实现 / 变更复审（含变异红）/ 剩余生产者分析 / fs/gs 设计 + 关键日志（`logs/`、`change-review/`、`fsgs-analysis/`） |
 
 ## 怎么改
 

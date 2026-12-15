@@ -1,0 +1,154 @@
+ninja: warning: premature end of file; recovering
+[1/152] Building CXX object src\CMakeFiles\host.dir\host\token_phase0_report.cpp.obj
+[2/152] Building CXX object src\CMakeFiles\core.dir\core\x86.cpp.obj
+[3/152] Building CXX object src\CMakeFiles\core.dir\core\semantics.cpp.obj
+[4/152] Building CXX object src\CMakeFiles\core.dir\core\diag.cpp.obj
+[5/152] Building CXX object src\CMakeFiles\core.dir\core\seh.cpp.obj
+[6/152] Building CXX object src\CMakeFiles\core.dir\core\fault_state.cpp.obj
+[7/152] Building CXX object src\CMakeFiles\core.dir\core\guest_call.cpp.obj
+[8/152] Building CXX object src\CMakeFiles\core.dir\core\fault_diag.cpp.obj
+[9/152] Building CXX object src\CMakeFiles\host.dir\host\present.cpp.obj
+[10/152] Building CXX object src\CMakeFiles\ui.dir\ui\present_ui.cpp.obj
+[11/152] Building CXX object src\CMakeFiles\core.dir\core\com.cpp.obj
+[12/152] Building CXX object src\CMakeFiles\core.dir\core\shims.cpp.obj
+[13/152] Linking CXX static library src\core.lib
+[14/152] Building CXX object src\CMakeFiles\host.dir\host\age_insn_profile.cpp.obj
+[15/152] Building CXX object src\CMakeFiles\host.dir\host\instr_hook.cpp.obj
+[16/152] Building CXX object src\gen\CMakeFiles\lift-build.dir\__\core\x86.cpp.obj
+[17/152] Building CXX object src\CMakeFiles\host.dir\host\audio.cpp.obj
+[18/152] Building CXX object src\gen\CMakeFiles\lift-build.dir\__\core\fault_state.cpp.obj
+[19/152] Building CXX object src\gen\CMakeFiles\lift-build.dir\__\core\seh.cpp.obj
+[20/152] Building CXX object src\gen\CMakeFiles\lift-build.dir\__\core\semantics.cpp.obj
+[21/152] Building CXX object src\gen\CMakeFiles\lift-build.dir\__\core\fault_diag.cpp.obj
+[22/152] Building CXX object src\gen\CMakeFiles\lift-build.dir\__\core\guest_call.cpp.obj
+[23/152] Building CXX object src\gen\CMakeFiles\lift-build.dir\__\core\com.cpp.obj
+[24/152] Building CXX object src\gen\CMakeFiles\lift-build.dir\__\core\diag.cpp.obj
+[25/152] Building CXX object src\gen\CMakeFiles\lift-build.dir\__\core\script_index.cpp.obj
+[26/152] Building CXX object src\gen\CMakeFiles\lift-build.dir\__\core\shims.cpp.obj
+[27/152] Building CXX object src\gen\CMakeFiles\lift-build.dir\lift_iat.cpp.obj
+[28/152] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\input_device.cpp.obj
+[29/152] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\input.cpp.obj
+[30/152] Building CXX object src\gen\CMakeFiles\lift-build.dir\lift_struct.cpp.obj
+[31/152] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\winmm_context.cpp.obj
+[32/152] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\pointer_core.cpp.obj
+[33/152] Building CXX object src\CMakeFiles\host.dir\host\bundle_manifest.cpp.obj
+[34/152] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\winmm_timers.cpp.obj
+[35/152] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\control_snapshot.cpp.obj
+[36/152] Linking CXX static library src\host.lib
+[37/152] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\host_window.cpp.obj
+[38/152] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\png_decode.cpp.obj
+[39/152] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\input_script.cpp.obj
+[40/152] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\math.cpp.obj
+[41/152] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\dshow\audio_render.cpp.obj
+[42/152] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\d3dx9_sprite.cpp.obj
+[43/152] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\dshow\media_type.cpp.obj
+[44/152] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\ddraw_surface.cpp.obj
+[45/152] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\d3d9.cpp.obj
+[46/152] Building CXX object src\CMakeFiles\ui.dir\ui\script_quickjs.cpp.obj
+[47/152] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\d3dx9_x.cpp.obj
+[48/152] Building CXX object src\gen\CMakeFiles\lift-build.dir\__\core\vfs.cpp.obj
+[49/152] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\dshow\decoder_feed.cpp.obj
+[50/152] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\d3dx9_mesh.cpp.obj
+[51/152] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\dshow\graph.cpp.obj
+[52/152] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\dshow\objects.cpp.obj
+[53/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\register.cpp.obj
+[54/152] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\dshow\guest_invoke.cpp.obj
+[55/152] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\control_input.cpp.obj
+[56/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\register_import_gaps.cpp.obj
+[57/152] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\d3d9_gpu.cpp.obj
+[58/152] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\present_sdl.cpp.obj
+[59/152] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\d3d9_pipeline.cpp.obj
+[60/152] Building C object third_party\quickjs-ng\CMakeFiles\lift-qjs.dir\quickjs.c.obj
+[61/152] Linking C static library third_party\quickjs-ng\lift-qjs.lib
+[62/152] Linking CXX static library src\ui.lib
+[63/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\kernel32_error_tls.cpp.obj
+[64/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\kernel32_mem.cpp.obj
+[65/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\kernel32_sync.cpp.obj
+[66/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\kernel32_time.cpp.obj
+[67/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\kernel32_process.cpp.obj
+[68/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\kernel32_string.cpp.obj
+[69/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\kernel32_agerc.cpp.obj
+[70/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\gdi32_boot.cpp.obj
+[71/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\kernel32_version.cpp.obj
+[72/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\user32_menu.cpp.obj
+[73/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\kernel32_bootstrap.cpp.obj
+[74/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\user32_input.cpp.obj
+[75/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\user32_window.cpp.obj
+[76/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\user32_resource.cpp.obj
+[77/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\kernel32_file.cpp.obj
+[78/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\gdi32_object.cpp.obj
+[79/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\dynamic_exports.cpp.obj
+[80/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\gdi32_region.cpp.obj
+[81/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\gdi32_font.cpp.obj
+[82/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\ddraw.cpp.obj
+[83/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\shlwapi.cpp.obj
+[84/152] Building CXX object src\CMakeFiles\plugin.dir\plugin\guest_read.cpp.obj
+[85/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\shell32.cpp.obj
+[86/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\imagehlp.cpp.obj
+[87/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\d3dx9.cpp.obj
+[88/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\advapi32_registry.cpp.obj
+[89/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\d3d9.cpp.obj
+[90/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\dsound.cpp.obj
+[91/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\winmm_joystick.cpp.obj
+[92/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\winmm_audio.cpp.obj
+[93/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\mf_video.cpp.obj
+[94/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\d3dx9_mesh.cpp.obj
+[95/152] Building CXX object src\CMakeFiles\plugin.dir\plugin\plugin_script_opcode_install.cpp.obj
+[96/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\quartz_video.cpp.obj
+[97/152] Building CXX object src\CMakeFiles\plugin.dir\plugin\plugin_script_operands.cpp.obj
+[98/152] Building CXX object src\CMakeFiles\plugin.dir\plugin\plugin_script_format.cpp.obj
+[99/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\d3dx9_effect.cpp.obj
+[100/152] Building CXX object src\CMakeFiles\aot.dir\aot\seh_boundary.cpp.obj
+[101/152] Building CXX object src\CMakeFiles\plugin.dir\plugin\plugin_appdata.cpp.obj
+[102/152] Building CXX object src\CMakeFiles\plugin.dir\plugin\plugin_script_bins.cpp.obj
+[103/152] Building CXX object src\CMakeFiles\plugin.dir\plugin\plugin_script_opcode.cpp.obj
+[104/152] Building CXX object src\CMakeFiles\plugin.dir\plugin\plugin_search.cpp.obj
+[105/152] Building CXX object src\CMakeFiles\aot.dir\aot\fpu_bridge.cpp.obj
+[106/152] Building CXX object src\CMakeFiles\aot.dir\aot\aot_feeder.cpp.obj
+[107/152] Building CXX object src\CMakeFiles\aot.dir\aot\aot_winmm.cpp.obj
+[108/152] Building CXX object src\CMakeFiles\aot.dir\aot\aot_run.cpp.obj
+[109/152] Building CXX object src\CMakeFiles\plugin.dir\plugin\plugin_host.cpp.obj
+[110/152] Building CXX object src\CMakeFiles\aot.dir\aot\host_hook.cpp.obj
+[111/152] Building CXX object src\CMakeFiles\aot.dir\aot\lift_abi.cpp.obj
+[112/152] Building CXX object src\CMakeFiles\aot.dir\aot\lift_sync_stub.cpp.obj
+[113/152] Building CXX object src\CMakeFiles\amayui-runtime.dir\core\runtime_anchor.cpp.obj
+[114/152] Building CXX object src\gen\CMakeFiles\emulator-lift-gen.dir\lift_gen.cpp.obj
+[115/152] Building CXX object src\CMakeFiles\aot.dir\aot\exec_fpu.cpp.obj
+[116/152] Building CXX object src\CMakeFiles\aot.dir\aot\exec_string.cpp.obj
+[117/152] Building CXX object src\CMakeFiles\aot.dir\aot\frame_bucket.cpp.obj
+[118/152] Building CXX object src\CMakeFiles\aot.dir\aot\window_prof.cpp.obj
+[119/152] Building CXX object src\CMakeFiles\aot.dir\aot\aot_host.cpp.obj
+[120/152] Building CXX object src\CMakeFiles\plugin.dir\plugin\plugin_patch_index.cpp.obj
+[121/152] Building CXX object src\CMakeFiles\entry.dir\entry\app_config.cpp.obj
+[122/152] Building CXX object src\CMakeFiles\entry.dir\entry\cli_config.cpp.obj
+[123/152] Building CXX object src\CMakeFiles\plugin.dir\plugin\plugin_index.cpp.obj
+[124/152] Building CXX object src\CMakeFiles\aot.dir\aot\window_profile.cpp.obj
+[125/152] Building CXX object src\CMakeFiles\plugin.dir\plugin\plugin_config.cpp.obj
+[126/152] Building CXX object src\CMakeFiles\entry.dir\entry\cli_config_json.cpp.obj
+[127/152] Building CXX object src\CMakeFiles\entry.dir\entry\app_config_json.cpp.obj
+[128/152] Building CXX object src\CMakeFiles\entry.dir\entry\run_app.cpp.obj
+[129/152] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\control_ws.cpp.obj
+[130/152] Linking CXX static library src\win32-obj.lib
+[131/152] Linking CXX static library src\win32-shim.lib
+[132/152] Linking CXX static library src\plugin.lib
+[133/152] Linking CXX static library src\aot.lib
+[134/152] Linking CXX static library src\amayui-runtime.lib
+[135/152] Linking CXX static library src\entry.lib
+[136/152] Building CXX object src\gen\CMakeFiles\lift-build.dir\lift_gen_emit.cpp.obj
+[137/152] Linking CXX static library src\gen\lift-build.lib
+[138/152] Linking CXX executable emulator-lift-gen.exe
+[139/152] lift-aot: closure-gate + roots/PE -> out/aot/lift_aot*.ll (split=8) + lift_pin.h + lift_table.inc
+lift-gen --check: roots=1332 soft-roots=7132(call=2579 store-imm=454 data-ptr=2856 jmptab=665 jmptab-item=578) blocks=74664 tables=70 passes=2 out-of-text=0 undecodable=0 order=ok entry=present => PASS
+[140/152] lift-aot: E:/Projects/amayui-re-dev/apps/emulator-lift/out/aot/lift_aot.part03.ll -> E:/Projects/amayui-re-dev/apps/emulator-lift/out/aot/lift_aot.part03.obj (clang -c;-O2;-flto; no llc)
+[141/152] lift-aot: E:/Projects/amayui-re-dev/apps/emulator-lift/out/aot/lift_aot.part01.ll -> E:/Projects/amayui-re-dev/apps/emulator-lift/out/aot/lift_aot.part01.obj (clang -c;-O2;-flto; no llc)
+[142/152] lift-aot: E:/Projects/amayui-re-dev/apps/emulator-lift/out/aot/lift_aot.part05.ll -> E:/Projects/amayui-re-dev/apps/emulator-lift/out/aot/lift_aot.part05.obj (clang -c;-O2;-flto; no llc)
+[143/152] lift-aot: E:/Projects/amayui-re-dev/apps/emulator-lift/out/aot/lift_aot.part00.ll -> E:/Projects/amayui-re-dev/apps/emulator-lift/out/aot/lift_aot.part00.obj (clang -c;-O2;-flto; no llc)
+[144/152] lift-aot: E:/Projects/amayui-re-dev/apps/emulator-lift/out/aot/lift_aot.part02.ll -> E:/Projects/amayui-re-dev/apps/emulator-lift/out/aot/lift_aot.part02.obj (clang -c;-O2;-flto; no llc)
+[145/152] lift-aot: E:/Projects/amayui-re-dev/apps/emulator-lift/out/aot/lift_aot.part04.ll -> E:/Projects/amayui-re-dev/apps/emulator-lift/out/aot/lift_aot.part04.obj (clang -c;-O2;-flto; no llc)
+[146/152] lift-aot: E:/Projects/amayui-re-dev/apps/emulator-lift/out/aot/lift_aot.part06.ll -> E:/Projects/amayui-re-dev/apps/emulator-lift/out/aot/lift_aot.part06.obj (clang -c;-O2;-flto; no llc)
+[147/152] lift-aot: E:/Projects/amayui-re-dev/apps/emulator-lift/out/aot/lift_aot.part07.ll -> E:/Projects/amayui-re-dev/apps/emulator-lift/out/aot/lift_aot.part07.obj (clang -c;-O2;-flto; no llc)
+[148/152] Building RC object src\CMakeFiles\amayui-cli.dir\__\assets\win\amayui-cli.rc.res
+[149/152] Building CXX object src\CMakeFiles\amayui-cli.dir\entry\main.cpp.obj
+[150/152] Building CXX object src\CMakeFiles\amayui-core.dir\aot\aot_dispatch.cpp.obj
+[151/152] Linking CXX shared library amayui-core.dll
+[152/152] Linking CXX executable amayui-cli.exe
