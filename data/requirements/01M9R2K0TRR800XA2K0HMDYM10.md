@@ -39,9 +39,9 @@
 ## 仍未收口的一件事（所以本单还开着）
 
 子单 `REQ-01M9SD822EK0PFE2X08YWET57S`「宿主→guest 回调旧路生产者迁移（12 处）」= S4 的 **⑥b** 的退役前提。
-设计 §13.3.4 写死"退役前提 = 全部回调走同步调用"，今天还有 12 处旧路（WndProc 的 5 个入口 / 字体 / DDraw / dshow /
-mesh / winmm / EnumSystemLocalesA）⇒ `kContinuationEa` 的"下一个该跑谁"语义与 `GuestCallStack::start/resume`
-**今天不能删**。⇒ 本单在那一张落地之前**保持 doing**（判据 1–5 已达成，但"退役 resume 调度"这半边未完成）。
+设计 §13.3.4 写死"退役前提 = 全部回调走同步调用"：WndProc 5 处已迁（S4b）；font 的 U1 前置已解（U2 下一单元）；DispatchMessageA 只余 OFF 兜底；
+DDraw/dshow/mesh/winmm/EnumSystemLocalesA 仍受回调 EA 入口面/扩根所阻（用户 2026-12-15 未裁决）。
+⇒ `kContinuationEa` 的"下一个该跑谁"语义与 `GuestCallStack::start/resume` **今天不能删**；本单保持 doing。
 
 ## 已完成（stopgap，⛔ 不是"机制已修"）
 
@@ -66,3 +66,7 @@ mesh / winmm / EnumSystemLocalesA）⇒ `kContinuationEa` 的"下一个该跑谁
 - 仍未收口：`REQ-01M9SD822EK0PFE2X08YWET57S`（12 处回调迁移）**blocked** ← `REQ-01M9TFPYF0ES3MT2QVAFP43GHA`
   （回调 EA 的 D-ABI 入口面：`0x4B92F0` 现被 `S5: call PostMessageA @0x4B9373` skip；`0x418CC0` S5/B resume；`0x45EAC0` fs/gs）。
 - 未决：D-ABI 默认开 / gate `9edc7aef` 去留；A/B 静默重测；工作稿入库 `docs/03-emulator/v13/`。
+
+## 进展（2026-12-16）
+
+- U1 fs/gs done（`3e2f3ef7`）：ON split=8 `specialized=1003 skipped=329`；`0x45EAC0` 成为 D 入口（kind 0）；`max-part=21,376,838 B` ⇒ 固定上限 22 MiB（split 仍 8）；boot-240/SAVE10 指纹不变。工作稿：`docs/03-emulator/v13/u1-fsgs/`。U2 font 同步为下一单元。

@@ -1,10 +1,12 @@
-# D-ABI 回调 EA 的入口面：WndProc 家族已恢复（S4b）；0x45EAC0 fs/gs 与不在根集的回调 EA 待解
+# D-ABI 回调 EA 的入口面：WndProc / 0x45EAC0 已恢复；不在根集的回调 EA 待用户澄清
 
 - id: REQ-01M9TFPYF0ES3MT2QVAFP43GHA
 - type: req
 - status: open
 - parent: REQ-01M7JHSEKXW8KAKB6K2RS645M7
 - tags: [emulator-lift, aot, callback]
+
+> **2026-12-16 更新**：S4b 已恢复 WndProc 家族（`0x4B92F0`），U1 已恢复 `0x45EAC0`（`3e2f3ef7`）；两者现在都是 D 入口（`@lookup_entry` kind 0）。本单剩「不在 closure 根集的回调 EA（`0x43BEA0`/`0x4D5E40`/`0x4F80E0`/`0x47A1B0` 等）扩根/选中集」一项，用户 2026-12-15 表示尚不清楚、暂不裁决。以下旧审计保留为历史。
 
 ## 收什么
 

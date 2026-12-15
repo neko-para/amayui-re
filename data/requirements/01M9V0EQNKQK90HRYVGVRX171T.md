@@ -28,3 +28,7 @@
 ## 裁决（2026-12-15，用户）
 
 **选 1：接受边界扩大** —— 保持 `LIFT_AOT_SPLIT=8`，提高 `kMaxPartBytes`（`lift_gen.cpp` + `tests/cmake/lift_aot_split.cmake` 两处同步），因为**后续 IR 会缩减回来**（目标态继续删旧体/去重复）。新上界的数值由 U1 实现后按实测 `max-part` 定；⛔ 不改成无界、⛔ 不改 split。
+
+## 落地（2026-12-16）
+
+- U1 fs/gs 落地（`3e2f3ef7`）后实测 ON/split=8 `max-part=21,376,838 B`；按 `max(20 MiB, (ceil(M/1 MiB)+1)*1 MiB)` 固定新上界为 **22 MiB = 23,068,672 B**；两处同步，`--verify-split` 与手工脚本 OK。split 仍为 8，未改。

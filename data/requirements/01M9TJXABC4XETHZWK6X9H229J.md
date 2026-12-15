@@ -16,18 +16,19 @@
 
 ⛔ 因此"冻结为实验档 / 维持 OFF 默认"不是选项；当前所有渐进脚手架都是**待清除的债**，不是设计。
 
-## 现状盘点（2026-12-15 更新；目标态差距）
+## 现状盘点（2026-12-16 更新；目标态差距）
 
 1. **两套 ABI 并存**：D-ABI（`%g_<EA>_in/out`、`@g_<EA>_s`、D wrapper/thunk）与 U-ABI（`@lift_cc_<root>` 返回 i32）；
    闭包档里**每个** D 分量还发一份 U 旧体（`has_old_body_ = dabi_ && dabi_closure_`，`lift_gen_emit.cpp:2149-2152`；
    wrapper `pd_old → @lift_old_<root>`，`10878-10888`）。
 2. **运行时 ABI 判定**：`@lookup_entry` 返回 `{kind, fn}`（kind 0=D / 1=U / -1=miss，`lift_gen_emit.cpp:10309-10340`）；
    `@lift_enter` 按 kind switch；`@lift_entry_miss`；同步调用入口 `@lookup_entry.kind != 0` ⇒ `lift_proto_sync_not_dabi`（`lift_abi.cpp:1524`）。
-3. **渐进脚手架**：`shimShellMigrated` 显式 48 槽清单（S4b 后；其余 262 槽未迁）⇒ D 体 S5 站点 skip 87 个函数；
+3. **渐进脚手架**：`shimShellMigrated` 显式 48 槽清单（S4b 后；其余 262 槽未迁）⇒ D 体 S5 站点 skip 104 个函数；
    `--proto-dabi` / `--proto-dabi-file` / `--proto-dabi-skip-unsupported` / `_SKIP`；(U→D) gate `9edc7aef` + old body。
-4. **覆盖缺口（全 D 之前必须补）**：D-ABI 全闭包 skip 直方图（1,332 根）：**fs/gs 234 · x87 152 · S5 call site 87 · div/idiv 29 ·
-   D-D canonical 9 · atomic 4 · S5/B resume 1 · 其它 5**。全部进 D 体 = 支持这些指令形状 + 全部 shim 站点真调用
-   （含 10 个 `kTakeControlImports` 回调生产者 → 同步调用；`timeGetTime`/`PeekMessageA` 的 direct 叶子按 2026-12-14 复核已不影响壳迁移）。
+4. **覆盖缺口（全 D 之前必须补）**：D-ABI 全闭包 skip 直方图（1,332 根，2026-12-16 U1 后 329 条）：**x87 170 · S5 call site 104 · div/idiv 31 ·
+   D-D canonical 12 · atomic 4 · host hook 2 · S5/B resume 1 · segment register 1 · cmpxchg 1 · packed 1 · SSE 1 · intrinsic 1**。
+   全部进 D 体 = 支持这些指令形状 + 全部 shim 站点真调用（含 10 个 `kTakeControlImports` 回调生产者 → 同步调用；
+   `timeGetTime`/`PeekMessageA` 的 direct 叶子按 2026-12-14 复核已不影响壳迁移）。
 5. **U-ABI 的 shim 面**：`@lift_shim_import` / `@lift_shim_reg` / `@lift_clock_ms_direct` / `@lift_peek_direct` / `@lift_dyn` 等；
    目标态要么删，要么并入新模型。
 
@@ -39,7 +40,7 @@
 
 ## 顺序（建议）
 
-1. **补覆盖**（fs/gs · x87 · div/idiv · atomic · S5 站点 · 全部 shim 槽）；2. **删旧体 / 旧 wrapper / 运行时 kind 判定**；
+1. **补覆盖**（fs/gs 已落 · x87 · div/idiv · atomic · S5 站点 · 全部 shim 槽）；2. **删旧体 / 旧 wrapper / 运行时 kind 判定**；
 3. **删 flags / 清单 / 探测**；4. 指纹 + A/B 复核。
 
 ## 已裁决（父级照此排活）
@@ -72,7 +73,6 @@
 
 ## 进展（2026-12-15）
 
-- `REQ-01M9SCS8AKZ550C33N1R0FNG90`（split=8 全闭包）**done**：`ead92f79`；1,332 根 ON split=8 生成/构建/boot-240 指纹绿、`max-part=20,341,728 B`。
-- C1：`shimShellMigrated` 12 → 42 槽（30 个 `0x4B92F0` 用槽，`31517791`）；`specialized=807 skipped=525`；`0x4B92F0` 仍被 `DestroyWindow`/`ShowWindow` 挡（S4b 同步调用未做）。
-- S4b（`fbf75de9` C2 + `429cd2ca`）：6 槽入壳（48 槽）；`specialized=811 skipped=521`；`0x4B92F0`/`0x4B99B7`/`0x4BA310` 不再 skip（`le_hit_4B92F0` kind 0）；`max-part=20,461,026 B`（余量 510,494 B）；boot-240/SAVE10 指纹不变。
-- 偏差/下一步：sync-SEH 遗留 `REQ-01M9V0ENYTWBNYF4HTQW875CNJ`；split 预算 `REQ-01M9V0EQNKQK90HRYVGVRX171T` 已裁 **接受边界扩大**（保持 split=8、提高 `kMaxPartBytes`；后续 IR 缩减回来）⇒ U1 fs/gs `REQ-01M9V0F5MZC2J9DAV6H2BKMY1K` 已解阻、可动；回调 EA 扩根/扩选中集用户 2026-12-15 尚不清楚，暂不裁决。
+- split=8 全闭包 done（`ead92f79`）；S4b（`429cd2ca` + C2 `fbf75de9`）6 槽入壳（48）：`specialized=811 skipped=521`、`max-part=20,461,026 B`。
+- **U1 fs/gs done（`3e2f3ef7`）**：D 体 `%host → HostCtx.cpu → X86`；ON split=8 `specialized=1003 skipped=329`、fs/gs 234→0、`0x45EAC0` 成为 D 入口（kind 0）；实测 `max-part=21,376,838 B` ⇒ 固定上限 **22 MiB**（两处同步，split 仍 8）；boot-240/SAVE10 指纹不变。工作稿 `docs/03-emulator/v13/u1-fsgs/`。
+- 仍 open：sync-SEH `REQ-01M9V0ENY…`；U2 font 同步（下一单元）；其余回调生产者受阻于入口面/扩根（用户 2026-12-15 未裁）；fs/gs LEA/rep-string 另单 `REQ-01M9X80AARHHXPTKR15KGSPVD0`。
