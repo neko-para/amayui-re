@@ -2,18 +2,18 @@
 
 - id: REQ-01M9V0F5MZC2J9DAV6H2BKMY1K
 - type: req
-- status: blocked
+- status: open
 - parent: REQ-01M9TJXABC4XETHZWK6X9H229J
-- blocked_by: [REQ-01M9V0EQNKQK90HRYVGVRX171T]
 - tags: [emulator-lift, aot, fsgs]
 
 ## 收什么
 
 D-ABI 支持 `fs:` / `gs:` 内存操作数（当前 skip 234 根，最大一类；234 根全部只有 `fs:0`，32 位 `mov` 读写，无 gs/非零偏移）。设计已备：`docs/03-emulator/v13/s4b/fsgs-design.md`（方案 A：D 体 `eaOf` 经 `%host` → `HostCtx.cpu` → `X86.fs_base/gs_base`；删 `protoDabiNeedsCpuReason` 的 `fs:/gs` 拒因；保留 8/16/32 字节与段寄存器操作数门；不读 `%host+52`）。
 
-## 阻塞
+## 预算（2026-12-15 用户裁决：接受边界扩大）
 
-- `REQ-01M9V0EQNKQK90HRYVGVRX171T`：当前 `max-part=20,461,026 B`（余量 510,494 B）；fs/gs 预计新增约 210 个根、全树 +14.2–20.1 MB ⇒ 大概率越过 20 MiB。先裁决上界 / SPLIT，再动 U1（否则 ON split=8 的 `--verify-split` 会红）。
+- `REQ-01M9V0EQNKQK90HRYVGVRX171T` done：保持 `LIFT_AOT_SPLIT=8`，提高 `kMaxPartBytes`（`lift_gen.cpp` + `tests/cmake/lift_aot_split.cmake` 两处同步），因为后续 IR 会缩减回来。U1 实现时按实测 `max-part` 定新上界（⛔ 不做无界；⛔ 不改 split）。
+- 当前 `max-part=20,461,026 B`（余量 510,494 B）；fs/gs 预计新增约 210 个根、全树 +14.2–20.1 MB。
 
 ## 判据（实现后）
 
@@ -22,4 +22,4 @@ D-ABI 支持 `fs:` / `gs:` 内存操作数（当前 skip 234 根，最大一类�
 
 ## 未做
 
-- 等预算裁决；实现 + 守卫 + ON 验证；U2 font 同步依赖本单把 `0x45EAC0` 变成 D 入口。
+- 实现 + 守卫 + ON 验证；U2 font 同步依赖本单把 `0x45EAC0` 变成 D 入口。

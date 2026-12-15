@@ -2,8 +2,9 @@
 
 - id: REQ-01M9V0EQNKQK90HRYVGVRX171T
 - type: req
-- status: open
+- status: done
 - parent: REQ-01M9TJXABC4XETHZWK6X9H229J
+- done_reason: 用户 2026-12-15 裁决：接受边界扩大（保持 split=8、提高 kMaxPartBytes）；后续 IR 缩减后回收上界。
 - tags: [emulator-lift, aot, split, decision]
 
 ## 收什么
@@ -23,3 +24,7 @@
 ## 未做
 
 - 待用户裁决选 1/2/3；U1 的 `--verify-split` 实测值（设计估算不是读数）在实现后补。
+
+## 裁决（2026-12-15，用户）
+
+**选 1：接受边界扩大** —— 保持 `LIFT_AOT_SPLIT=8`，提高 `kMaxPartBytes`（`lift_gen.cpp` + `tests/cmake/lift_aot_split.cmake` 两处同步），因为**后续 IR 会缩减回来**（目标态继续删旧体/去重复）。新上界的数值由 U1 实现后按实测 `max-part` 定；⛔ 不改成无界、⛔ 不改 split。

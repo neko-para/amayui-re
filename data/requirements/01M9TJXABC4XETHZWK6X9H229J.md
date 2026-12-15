@@ -75,4 +75,4 @@
 - `REQ-01M9SCS8AKZ550C33N1R0FNG90`（split=8 全闭包）**done**：`ead92f79`；1,332 根 ON split=8 生成/构建/boot-240 指纹绿、`max-part=20,341,728 B`。
 - C1：`shimShellMigrated` 12 → 42 槽（30 个 `0x4B92F0` 用槽，`31517791`）；`specialized=807 skipped=525`；`0x4B92F0` 仍被 `DestroyWindow`/`ShowWindow` 挡（S4b 同步调用未做）。
 - S4b（`fbf75de9` C2 + `429cd2ca`）：6 槽入壳（48 槽）；`specialized=811 skipped=521`；`0x4B92F0`/`0x4B99B7`/`0x4BA310` 不再 skip（`le_hit_4B92F0` kind 0）；`max-part=20,461,026 B`（余量 510,494 B）；boot-240/SAVE10 指纹不变。
-- 偏差/下一步：sync-SEH 遗留 `REQ-01M9V0ENYTWBNYF4HTQW875CNJ`；U1 fs/gs `REQ-01M9V0F5MZC2J9DAV6H2BKMY1K` 被 split 预算 `REQ-01M9V0EQNKQK90HRYVGVRX171T` 阻塞（max-part 预计超 20 MiB）。
+- 偏差/下一步：sync-SEH 遗留 `REQ-01M9V0ENYTWBNYF4HTQW875CNJ`；split 预算 `REQ-01M9V0EQNKQK90HRYVGVRX171T` 已裁 **接受边界扩大**（保持 split=8、提高 `kMaxPartBytes`；后续 IR 缩减回来）⇒ U1 fs/gs `REQ-01M9V0F5MZC2J9DAV6H2BKMY1K` 已解阻、可动；回调 EA 扩根/扩选中集用户 2026-12-15 尚不清楚，暂不裁决。
