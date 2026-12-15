@@ -658,7 +658,9 @@ void shimEnumFontFamiliesExA(X86& cpu, ShimCall& call) {
                     call.take_control = false;
                     return;  // ⛔ 不继续、⛔ 不 free
                 case proto::GuestSyncKind::Seh:
-                    // 立即交给 SEH 泵：同步帧已 retain，等 pumpSyntheticEas 在 SEH 收口后 pop。
+                    // 立即交给 SEH 泵：整条 sync 链已按 depth retain，活到哨兵被派发（命名 Trap）
+                    // 或 run reset；⛔ 不在 `seh_.busy()` 转 false 时 pop。SEH 已处理后回哨兵也不会
+                    // 恢复本 shim 的 Normal 续延（⛔ 不 free / ⛔ 不继续，显式差异）。
                     call.take_control = true;
                     cpu.eip = kSehDispatchEa;
                     call.result = 0;

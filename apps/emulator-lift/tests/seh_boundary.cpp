@@ -50,13 +50,14 @@ void caseSyncFrameRegistration() {
     if (!f.ok) return;
 
     const std::uint32_t slot = f.layout.stack_top - 0x40u;
+    const std::uint32_t entry = f.layout.stack_top - 0x30u;  // shim 入口 ESP（≠ 边界槽）
     const std::uint32_t sentinel = kSyncSentinel;
     // `pushSyncFrame` **不写**内存（哨兵由发起方写：`lift_abi.cpp` 的 `callGuestSync`，IR 再写一遍同值）
     // ⇒ 夹具自己写，这正是"登记的槽值 == 现场值"的前提。
     f.mem.wr32(slot, sentinel);
 
     std::string err;
-    LIFT_CHECK(f.guest_calls_.pushSyncFrame(f.cpu, "test-sync", slot, sentinel, &err));
+    LIFT_CHECK(f.guest_calls_.pushSyncFrame(f.cpu, "test-sync", slot, entry, sentinel, &err));
     LIFT_CHECK(err.empty());
     LIFT_CHECK(f.guest_calls_.active());
     LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.guest_calls_.depth()), 1);
@@ -110,7 +111,8 @@ void caseNestedLifo() {
     // 同步帧更内层（esp 更低）⇒ 最内层必须是同步帧，不是旧帧。
     const std::uint32_t sync_slot = old_esp - 0x20u;
     f.mem.wr32(sync_slot, kSyncSentinel);
-    LIFT_CHECK(f.guest_calls_.pushSyncFrame(f.cpu, "test-sync", sync_slot, kSyncSentinel, &err));
+    LIFT_CHECK(f.guest_calls_.pushSyncFrame(f.cpu, "test-sync", sync_slot, sync_slot + 0x10u,
+                                            kSyncSentinel, &err));
     LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.guest_calls_.depth()), 2);
     LIFT_CHECK_EQ_U32(f.guest_calls_.innermostBoundary(&got), sync_slot);
     LIFT_CHECK_EQ_U32(got, kSyncSentinel);
@@ -143,7 +145,8 @@ void caseResumeOnSyncIsLoud() {
     const std::uint32_t slot = f.layout.stack_top - 0x40u;
     f.mem.wr32(slot, kSyncSentinel);
     std::string err;
-    LIFT_CHECK(f.guest_calls_.pushSyncFrame(f.cpu, "test-sync", slot, kSyncSentinel, &err));
+    LIFT_CHECK(f.guest_calls_.pushSyncFrame(f.cpu, "test-sync", slot, slot + 0x10u, kSyncSentinel,
+                                            &err));
 
     // guest 跳到了续延桩（同步帧永远没有续延哨兵）⇒ 必须失败并点名"同步调用帧"。
     f.cpu.eip = lift::GuestCallStack::kContinuationEa;
@@ -174,7 +177,8 @@ void caseThreeStates() {
         const std::uint32_t slot = f.layout.stack_top - 0x40u;
         f.mem.wr32(slot, kSyncSentinel);
         std::string err;
-        LIFT_CHECK(f.guest_calls_.pushSyncFrame(f.cpu, "test-sync", slot, kSyncSentinel, &err));
+        LIFT_CHECK(f.guest_calls_.pushSyncFrame(f.cpu, "test-sync", slot, slot + 0x10u,
+                                                kSyncSentinel, &err));
 
         std::uint32_t boundary = 0;
         std::uint32_t expect = 0;
@@ -235,7 +239,8 @@ void caseStackTopDegenerate() {
                             "fixture-above-stack"));
     std::string err;
     f.mem.wr32(outside, kSyncSentinel);
-    LIFT_CHECK(f.guest_calls_.pushSyncFrame(f.cpu, "test-above-stack", outside, kSyncSentinel, &err));
+    LIFT_CHECK(f.guest_calls_.pushSyncFrame(f.cpu, "test-above-stack", outside,
+                                            f.layout.stack_top - 4u, kSyncSentinel, &err));
 
     // `stack_top` 是**排他**上界 ⇒ 这个槽不在栈里 ⇒ NoBoundary。把槽值改成不一致的：
     // 若实现"先读后判界"就会报 SlotMismatch（这一条断言就是"没有越过上界去读"的证据）。
@@ -262,7 +267,8 @@ void caseStackTopDegenerate() {
     // 槽在界内、但**不是一个完整的 4 字节字**（栈顶下 2 字节）⇒ 同样 NoBoundary、同样不读。
     const std::uint32_t inner = f.layout.stack_top - 0x80u;
     f.mem.wr32(inner, kSyncSentinel);
-    LIFT_CHECK(f.guest_calls_.pushSyncFrame(f.cpu, "test-edge", inner, kSyncSentinel, &err));
+    LIFT_CHECK(f.guest_calls_.pushSyncFrame(f.cpu, "test-edge", inner, inner + 0x10u,
+                                            kSyncSentinel, &err));
     f.mem.wr32(inner, kRewriteValue);  // 读了就会是 SlotMismatch
     LIFT_CHECK(sehBoundaryOf(f.mem, f.guest_calls_, inner + 2u, &boundary, &expect) ==
                SehBoundaryKind::NoBoundary);
@@ -315,12 +321,295 @@ void casePopNonSyncIsLoud() {
     const std::uint32_t slot = f.layout.stack_top - 0x40u;
     f.mem.wr32(slot, kSyncSentinel);
     err.clear();
-    LIFT_CHECK(f.guest_calls_.pushSyncFrame(f.cpu, "test-sync", slot, kSyncSentinel, &err));
+    LIFT_CHECK(f.guest_calls_.pushSyncFrame(f.cpu, "test-sync", slot, slot + 0x10u, kSyncSentinel,
+                                            &err));
     LIFT_CHECK(err.empty());
     err.clear();
     LIFT_CHECK(f.guest_calls_.popSyncFrame(&err));
     LIFT_CHECK(err.empty());
     LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.guest_calls_.depth()), 0);
+}
+
+// =====================================================================================
+// ⑦ sync-SEH（REQ-01M9V0ENYTWBNYF4HTQW875CNJ）：按深度保留整链 / 混合帧拒收 / 整链原子注销
+// =====================================================================================
+void caseRetainChainMixedReject() {
+    lift_test::g_current_case = "seh-boundary/retain-chain-mixed-reject";
+    Bare f;
+    LIFT_CHECK(f.ok);
+    if (!f.ok) return;
+    const std::uint32_t top = f.layout.stack_top;
+
+    // ---- 旧帧在 base **之下**合法；base 之上含旧帧 ⇒ 拒绝且不部分标记 ----
+    f.cpu.esp() = top - 0x10u;
+    f.mem.wr32(f.cpu.esp(), lift_fixture::kSentinel);
+    std::string err;
+    LIFT_CHECK(f.guest_calls_.start(f.cpu, kCallee, {1u, 2u}, 4u + 2u * 4u, "test-old",
+                                    noopContinuation, &err));
+    LIFT_CHECK(err.empty());
+    const std::uint32_t old_esp = top - 0x10u - (4u + 2u * 4u);
+    const std::uint32_t sync_slot = old_esp - 0x20u;
+    const std::uint32_t sync_entry = old_esp - 0x10u;
+    f.mem.wr32(sync_slot, kSyncSentinel);
+    LIFT_CHECK(f.guest_calls_.pushSyncFrame(f.cpu, "test-sync", sync_slot, sync_entry,
+                                            kSyncSentinel, &err));
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.guest_calls_.depth()), 2);
+
+    err.clear();
+    LIFT_CHECK(!f.guest_calls_.retainSyncFramesForSeh(1u, &err));  // 范围含旧帧
+    LIFT_CHECK(!err.empty());
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.guest_calls_.depth()), 2);
+    LIFT_CHECK(!f.guest_calls_.hasRetainedSehFrame());  // ⛔ 不部分标记
+    LIFT_CHECK(!f.guest_calls_.hasRetainedSehChain());
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.guest_calls_.retainedSehCount()), 0);
+
+    // 旧帧在 base 之下合法：只保留 index 1 的同步帧。
+    err.clear();
+    LIFT_CHECK(f.guest_calls_.retainSyncFramesForSeh(2u, &err));
+    LIFT_CHECK(err.empty());
+    LIFT_CHECK(f.guest_calls_.hasRetainedSehFrame());
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.guest_calls_.retainedSehCount()), 1);
+
+    // ★ retained 顶帧不许被 `popSyncFrame` 静默弹掉。
+    err.clear();
+    LIFT_CHECK(!f.guest_calls_.popSyncFrame(&err));
+    LIFT_CHECK(!err.empty());
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.guest_calls_.depth()), 2);
+
+    // 整链注销只弹保留的同步帧；旧帧（base 之下）留下，边界语义不变。
+    err.clear();
+    LIFT_CHECK(f.guest_calls_.popRetainedSehFrame(&err));
+    LIFT_CHECK(err.empty());
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.guest_calls_.depth()), 1);
+    LIFT_CHECK(!f.guest_calls_.hasRetainedSehChain());
+    std::uint32_t got = 0;
+    LIFT_CHECK_EQ_U32(f.guest_calls_.innermostBoundary(&got), old_esp);
+    LIFT_CHECK_EQ_U32(got, lift::GuestCallStack::kContinuationEa);
+    err.clear();
+    LIFT_CHECK(!f.guest_calls_.popRetainedSehFrame(&err));  // 没有链（顶帧是旧帧）
+    LIFT_CHECK(!err.empty());
+
+    // ---- 两条同步帧：先保留内层、再由外层扩展 base；from_depth 越界响亮失败 ----
+    f.guest_calls_.reset();
+    const std::uint32_t s1 = top - 0x60u;
+    const std::uint32_t e1 = top - 0x50u;
+    const std::uint32_t s2 = top - 0x80u;
+    const std::uint32_t e2 = top - 0x70u;
+    f.mem.wr32(s1, kSyncSentinel);
+    f.mem.wr32(s2, kSyncSentinel);
+    LIFT_CHECK(f.guest_calls_.pushSyncFrame(f.cpu, "test-sync-1", s1, e1, kSyncSentinel, &err));
+    LIFT_CHECK(f.guest_calls_.pushSyncFrame(f.cpu, "test-sync-2", s2, e2, kSyncSentinel, &err));
+    err.clear();
+    LIFT_CHECK(!f.guest_calls_.retainSyncFramesForSeh(0u, &err));  // depth 0 非法
+    LIFT_CHECK(!err.empty());
+    err.clear();
+    LIFT_CHECK(!f.guest_calls_.retainSyncFramesForSeh(3u, &err));  // > depth 非法
+    LIFT_CHECK(!err.empty());
+    LIFT_CHECK(!f.guest_calls_.hasRetainedSehChain());
+    err.clear();
+    LIFT_CHECK(f.guest_calls_.retainSyncFramesForSeh(2u, &err));  // base=1（内层）
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.guest_calls_.retainedSehCount()), 1);
+    err.clear();
+    LIFT_CHECK(f.guest_calls_.retainSyncFramesForSeh(1u, &err));  // base=0（外层扩展）
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.guest_calls_.retainedSehCount()), 2);
+
+    // 新压一条**未保留**同步帧（另一个 in-flight 调用）：链不能越过它被注销（不部分 pop）。
+    const std::uint32_t s3 = top - 0xA0u;
+    const std::uint32_t e3 = top - 0x90u;
+    f.mem.wr32(s3, kSyncSentinel);
+    LIFT_CHECK(f.guest_calls_.pushSyncFrame(f.cpu, "test-sync-3", s3, e3, kSyncSentinel, &err));
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.guest_calls_.depth()), 3);
+    LIFT_CHECK(!f.guest_calls_.hasRetainedSehFrame());  // top 语义：顶帧未保留
+    LIFT_CHECK(f.guest_calls_.hasRetainedSehChain());
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.guest_calls_.retainedSehCount()), 2);
+    err.clear();
+    LIFT_CHECK(!f.guest_calls_.popRetainedSehFrame(&err));  // 链没到栈顶 ⇒ 不部分 pop
+    LIFT_CHECK(!err.empty());
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.guest_calls_.depth()), 3);
+    // 正常注销新同步帧后，链才可整链注销。
+    err.clear();
+    LIFT_CHECK(f.guest_calls_.popSyncFrame(&err));
+    LIFT_CHECK(err.empty());
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.guest_calls_.depth()), 2);
+    err.clear();
+    LIFT_CHECK(f.guest_calls_.popRetainedSehFrame(&err));
+    LIFT_CHECK(err.empty());
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.guest_calls_.depth()), 0);
+    LIFT_CHECK(!f.guest_calls_.hasRetainedSehChain());
+}
+
+// =====================================================================================
+// ⑧ `reset()` 必须清保留链状态：旧 base 不能把下一个 run 的新帧错误纳入保留链
+// =====================================================================================
+void caseResetClearsChainState() {
+    lift_test::g_current_case = "seh-boundary/reset-clears-chain";
+    Bare f;
+    LIFT_CHECK(f.ok);
+    if (!f.ok) return;
+    const std::uint32_t top = f.layout.stack_top;
+    std::string err;
+    // 旧 run：两条同步帧的链 base=0。
+    const std::uint32_t a1 = top - 0x40u;
+    const std::uint32_t a2 = top - 0x60u;
+    f.mem.wr32(a1, kSyncSentinel);
+    f.mem.wr32(a2, kSyncSentinel);
+    LIFT_CHECK(f.guest_calls_.pushSyncFrame(f.cpu, "test-run1-1", a1, top - 0x30u, kSyncSentinel, &err));
+    LIFT_CHECK(f.guest_calls_.pushSyncFrame(f.cpu, "test-run1-2", a2, top - 0x50u, kSyncSentinel, &err));
+    err.clear();
+    LIFT_CHECK(f.guest_calls_.retainSyncFramesForSeh(1u, &err));
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.guest_calls_.retainedSehCount()), 2);
+
+    f.guest_calls_.reset();  // run 边界
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.guest_calls_.depth()), 0);
+    LIFT_CHECK(!f.guest_calls_.hasRetainedSehChain());
+    LIFT_CHECK(!f.guest_calls_.hasRetainedSehFrame());
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.guest_calls_.retainedSehCount()), 0);
+
+    // 新 run：两条同步帧，只从 depth=2 保留 ⇒ 只能保留内层（若旧 base=0 还在，会把外层也标上）。
+    const std::uint32_t b1 = top - 0x80u;
+    const std::uint32_t b2 = top - 0xA0u;
+    f.mem.wr32(b1, kSyncSentinel);
+    f.mem.wr32(b2, kSyncSentinel);
+    LIFT_CHECK(f.guest_calls_.pushSyncFrame(f.cpu, "test-run2-1", b1, top - 0x70u, kSyncSentinel, &err));
+    LIFT_CHECK(f.guest_calls_.pushSyncFrame(f.cpu, "test-run2-2", b2, top - 0x90u, kSyncSentinel, &err));
+    err.clear();
+    LIFT_CHECK(f.guest_calls_.retainSyncFramesForSeh(2u, &err));
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.guest_calls_.retainedSehCount()), 1);
+    err.clear();
+    LIFT_CHECK(f.guest_calls_.popRetainedSehFrame(&err));
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.guest_calls_.depth()), 1);  // 外层新帧仍活着
+    std::uint32_t got = 0;
+    LIFT_CHECK_EQ_U32(f.guest_calls_.innermostBoundary(&got), b1);
+}
+
+// =====================================================================================
+// ⑨ 哨兵分类 + episode resolved/pending 迁移（纯 GuestCallStack 面）
+// =====================================================================================
+void caseSentinelClassification() {
+    lift_test::g_current_case = "seh-boundary/sentinel-classification";
+    Bare f;
+    LIFT_CHECK(f.ok);
+    if (!f.ok) return;
+    const std::uint32_t top = f.layout.stack_top;
+    const std::uint32_t slot = top - 0x40u;
+    const std::uint32_t entry = top - 0x30u;
+    f.mem.wr32(slot, kSyncSentinel);
+    std::string err;
+    const char* api = nullptr;
+    std::uint32_t ent = 0;
+    std::size_t dep = 0;
+
+    // 空栈：None + 出参清 0（note* 无链时也必须安全 no-op）。
+    f.guest_calls_.noteSyncSehPending();
+    f.guest_calls_.noteSyncSehResolved();
+    LIFT_CHECK(f.guest_calls_.classifySyncSentinel(kSyncSentinel, entry, &api, &ent, &dep) ==
+               lift::SyncSentinelClass::None);
+    LIFT_CHECK(api == nullptr);
+    LIFT_CHECK_EQ_U32(ent, 0u);
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(dep), 0);
+
+    // 非 retained 同步帧 ⇒ None（不误标 SEH）。
+    LIFT_CHECK(f.guest_calls_.pushSyncFrame(f.cpu, "test-sync", slot, entry, kSyncSentinel, &err));
+    LIFT_CHECK(f.guest_calls_.classifySyncSentinel(kSyncSentinel, entry) ==
+               lift::SyncSentinelClass::None);
+
+    // retain ⇒ pending；resolved/pending 迁移；ESP ≠ 入口 ⇒ EspMismatch；槽值不同 ⇒ None。
+    err.clear();
+    LIFT_CHECK(f.guest_calls_.retainSyncFramesForSeh(1u, &err));
+    LIFT_CHECK(f.guest_calls_.classifySyncSentinel(kSyncSentinel, entry, &api, &ent, &dep) ==
+               lift::SyncSentinelClass::PostSehPending);
+    LIFT_CHECK(api != nullptr && std::string(api) == "test-sync");
+    LIFT_CHECK_EQ_U32(ent, entry);
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(dep), 1);
+    LIFT_CHECK(f.guest_calls_.classifySyncSentinel(kSyncSentinel, entry - 4u) ==
+               lift::SyncSentinelClass::EspMismatch);
+    api = nullptr;
+    ent = 1u;
+    dep = 9;
+    LIFT_CHECK(f.guest_calls_.classifySyncSentinel(kSyncSentinel ^ 0x100u, entry, &api, &ent, &dep) ==
+               lift::SyncSentinelClass::None);
+    LIFT_CHECK(api == nullptr);
+    LIFT_CHECK_EQ_U32(ent, 0u);
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(dep), 0);
+    f.guest_calls_.noteSyncSehResolved();
+    LIFT_CHECK(f.guest_calls_.classifySyncSentinel(kSyncSentinel, entry) ==
+               lift::SyncSentinelClass::PostSehResolved);
+    f.guest_calls_.noteSyncSehPending();
+    LIFT_CHECK(f.guest_calls_.classifySyncSentinel(kSyncSentinel, entry) ==
+               lift::SyncSentinelClass::PostSehPending);
+    f.guest_calls_.noteSyncSehResolved();
+    // noteResolved 不是 pop：帧仍在，直到整链注销。
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.guest_calls_.depth()), 1);
+    err.clear();
+    LIFT_CHECK(f.guest_calls_.popRetainedSehFrame(&err));
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.guest_calls_.depth()), 0);
+
+    // 旧 resume 帧（非同步）在栈顶 ⇒ None（⛔ 不被误标成 SEH）。
+    f.cpu.esp() = top - 0x10u;
+    f.mem.wr32(f.cpu.esp(), lift_fixture::kSentinel);
+    LIFT_CHECK(f.guest_calls_.start(f.cpu, kCallee, {}, 4u, "test-old", noopContinuation, &err));
+    LIFT_CHECK(f.guest_calls_.classifySyncSentinel(kSyncSentinel, entry) ==
+               lift::SyncSentinelClass::None);
+}
+
+// =====================================================================================
+// ⑩ M1：`pumpSyntheticEas` 的 pending / resolved / no-pop 纯决策接缝
+// =====================================================================================
+void casePumpRetentionDecision() {
+    lift_test::g_current_case = "seh-boundary/pump-retention-decision";
+    using lift::aot::SehPumpSettlement;
+    using lift::aot::sehPumpSettlement;
+    using lift::aot::sehPumpStartsEpisode;
+
+    LIFT_CHECK(sehPumpStartsEpisode(true));   // 进入 SEH 泵 ⇒ episode pending
+    LIFT_CHECK(!sehPumpStartsEpisode(false)); // 非 SEH 泵 ⇒ 不标
+
+    // ★ 只有 Handled + 状态机真的闭合（busy_after=false）+ 不是 Stop 才 resolved。
+    SehPumpSettlement s = sehPumpSettlement(true, false, false);
+    LIFT_CHECK(s.mark_resolved);
+    // ⛔ pop_retained 必须恒 false：把旧行为（busy 转 false 就 pop）改回来 ⇒ 这条红。
+    LIFT_CHECK(!s.pop_retained);
+
+    s = sehPumpSettlement(true, true, false);  // 还有 handler 帧 / 仍在 busy
+    LIFT_CHECK(!s.mark_resolved);
+    LIFT_CHECK(!s.pop_retained);
+
+    s = sehPumpSettlement(false, false, true);  // Stop（未处理 / 非连续 / 跨宿主帧）
+    LIFT_CHECK(!s.mark_resolved);
+    LIFT_CHECK(!s.pop_retained);
+
+    s = sehPumpSettlement(false, true, false);  // NotHandled 且仍 busy
+    LIFT_CHECK(!s.mark_resolved);
+    LIFT_CHECK(!s.pop_retained);
+
+    s = sehPumpSettlement(false, false, false);  // NotHandled 且已不 busy
+    LIFT_CHECK(!s.mark_resolved);
+    LIFT_CHECK(!s.pop_retained);
+
+    s = sehPumpSettlement(true, false, true);  // Stop 优先（即使 contradictory）
+    LIFT_CHECK(!s.mark_resolved);
+    LIFT_CHECK(!s.pop_retained);
+
+    // 把决策接到 GuestCallStack 上：busy 转 false 只标 resolved、**不 pop**。
+    Bare f;
+    LIFT_CHECK(f.ok);
+    if (!f.ok) return;
+    const std::uint32_t top = f.layout.stack_top;
+    const std::uint32_t slot = top - 0x40u;
+    const std::uint32_t entry = top - 0x30u;
+    f.mem.wr32(slot, kSyncSentinel);
+    std::string err;
+    LIFT_CHECK(f.guest_calls_.pushSyncFrame(f.cpu, "test-sync", slot, entry, kSyncSentinel, &err));
+    err.clear();
+    LIFT_CHECK(f.guest_calls_.retainSyncFramesForSeh(1u, &err));
+    if (sehPumpStartsEpisode(true)) f.guest_calls_.noteSyncSehPending();
+    const SehPumpSettlement settle = sehPumpSettlement(true, false, false);
+    if (settle.mark_resolved) f.guest_calls_.noteSyncSehResolved();
+    if (settle.pop_retained) (void)f.guest_calls_.popRetainedSehFrame(nullptr);
+    // 旧实现在这里会 pop（depth 0）⇒ 保留帧在 SEH 收口后仍须活着（depth 1）。
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(f.guest_calls_.depth()), 1);
+    LIFT_CHECK(f.guest_calls_.classifySyncSentinel(kSyncSentinel, entry) ==
+               lift::SyncSentinelClass::PostSehResolved);
 }
 
 }  // namespace
@@ -332,5 +621,10 @@ int main() {
     caseThreeStates();
     caseStackTopDegenerate();
     casePopNonSyncIsLoud();
+    // ★ sync-SEH（REQ-01M9V0ENYTWBNYF4HTQW875CNJ）
+    caseRetainChainMixedReject();
+    caseResetClearsChainState();
+    caseSentinelClassification();
+    casePumpRetentionDecision();
     return lift_test::finish("seh-boundary");
 }

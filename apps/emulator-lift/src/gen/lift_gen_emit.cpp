@@ -10442,7 +10442,9 @@ std::string FnEmit::runSupportOnly() {
 //   ★ S4b / ⑤-1（设计 §13.3.4 的 P0-4）：HANDOFF 续接的目标若就是 **SEH 派发哨兵**
 //     （`core/seh.h` 的 `kSehDispatchEa`）⇒ `cs_cont_body` 的第一步就认出它、**原样上行 status 3**
 //     （`cs_seh_cur`），⛔ 不再喂给 `@lift_proto_step` 走成"miss ⇒ 假失败"。status 3 时帧登记
-//     **不注销**（`proto::callGuestSync` 的 `retainSyncFrameForSeh`），SEH 派发收口后才 pop。
+//     **不注销**（`proto::callGuestSync` 的 `retainSyncFramesForSeh` 按 depth 保留整条同步链）；
+//     链活到哨兵被派发（`shimGuestSyncReturn` 分类停）或 run reset，⛔ 不在 `seh_.busy()` 转
+//     false 时 pop（`ContinueExecution` 后 guest 回调可能继续执行 / 再抛 SEH）。
 //   ★ S4b / ④：HANDOFF 续接的三种失败（64 步预算 / 派发表 miss / 其它负数）走
 //     `@lift_proto_sync_lost` 的 `cause` 0/1/2，⛔ 不与入口判据 `@lift_proto_sync_not_dabi` 共用文案。
 //   ★ C++ → IR 的接缝 = **链接期符号**（复审 P0，2026-12-14）：本函数是外部可见的

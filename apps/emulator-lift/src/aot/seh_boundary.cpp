@@ -39,5 +39,23 @@ SehBoundaryKind sehBoundaryOf(const GuestMemory& mem, const GuestCallStack& call
     return SehBoundaryKind::Found;
 }
 
+// =====================================================================================
+// ★ sync-SEH / M1：`pumpSyntheticEas` 的 pending / resolved / no-pop 决策（纯函数；合同见头）。
+// =====================================================================================
+bool sehPumpStartsEpisode(bool busy_before) {
+    // 进入 SEH 泵 = 一个 episode 在飞；标记 pending（无保留链时 GuestCallStack 侧是 no-op）。
+    return busy_before;
+}
+
+SehPumpSettlement sehPumpSettlement(bool pump_handled, bool busy_after, bool stopped) {
+    SehPumpSettlement s;
+    // 只有 Handled 且状态机真的闭合（busy 转 false）才算本 episode 收口；Stop 是另一条出口
+    // （停因已接走，⛔ 不标 resolved；保留帧等 run reset / 已停机不再被读）。
+    s.mark_resolved = pump_handled && !busy_after && !stopped;
+    // ★ 永不在这里 pop：SEH 收口 ≠ sync 回调的 guest 控制终点。
+    s.pop_retained = false;
+    return s;
+}
+
 }  // namespace aot
 }  // namespace lift

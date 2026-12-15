@@ -1,5 +1,6 @@
 #include "core/guest_call.h"
 
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <utility>
@@ -160,14 +161,15 @@ bool GuestCallStack::resume(X86& cpu, std::string* err) {
 // ★ S4a（设计 §13.3.4）：同步调用帧的登记 / 注销（⛔ 不是 resume 调度）
 // =====================================================================================
 bool GuestCallStack::pushSyncFrame(X86& cpu, const char* api, std::uint32_t boundary_esp,
-                                   std::uint32_t slot_value, std::string* err) {
+                                   std::uint32_t entry_esp, std::uint32_t slot_value,
+                                   std::string* err) {
     const char* name = api != nullptr ? api : "guest-sync-call";
     if (cpu.mem == nullptr) {
         if (err) *err = std::string(name) + ": cpu.mem 为空";
         return false;
     }
-    if (boundary_esp == 0 || slot_value == 0) {
-        if (err) *err = std::string(name) + ": 边界槽 / 槽值非法（未发号的哨兵？）";
+    if (boundary_esp == 0 || entry_esp == 0 || slot_value == 0) {
+        if (err) *err = std::string(name) + ": 边界槽 / 入口 ESP / 槽值非法（未发号的哨兵？）";
         return false;
     }
     if (!cpu.mem->committed(boundary_esp, 4u)) {
@@ -176,7 +178,10 @@ bool GuestCallStack::pushSyncFrame(X86& cpu, const char* api, std::uint32_t boun
     }
     Frame f;
     f.ret_ea = 0;
-    f.saved_esp = boundary_esp;
+    // ★ sync-SEH：intentionally NOT boundary_esp —— 同步帧的 saved_esp = callGuestSync 入口 ESP。
+    //   boundary_esp 只属于 frame_esp（槽地址）；把两者分开是哨兵分类能验"ESP 回到入口"的前提。
+    //   ⛔ 不影响旧帧：旧帧的 saved_esp 由 `start()` 写，且 `resume()` 先拒绝 sync 帧。
+    f.saved_esp = entry_esp;
     f.frame_esp = boundary_esp;
     f.frame_value = slot_value;
     f.cleanup_bytes = 0;
@@ -184,6 +189,8 @@ bool GuestCallStack::pushSyncFrame(X86& cpu, const char* api, std::uint32_t boun
     f.api = api;
     f.nested = false;
     f.sync = true;
+    f.seh_retained = false;
+    f.seh_resolved = false;
     f.caller_ecx = cpu.ecx();
     f.callee_ecx = 0;
     frames_.push_back(std::move(f));
@@ -208,6 +215,17 @@ bool GuestCallStack::popSyncFrame(std::string* err) {
         }
         return false;
     }
+    // ★ sync-SEH：retained 链只能由 `popRetainedSehFrame` 从 base 到 top 原子注销。
+    //   这里若静默 pop 栈顶保留帧，链 base 会悬垂 / 外层保留帧会被截断 ⇒ 响亮拒绝。
+    if (frames_.back().seh_retained) {
+        if (err) {
+            *err = std::string("popSyncFrame: 最内层同步帧是 SEH 保留帧（api=") +
+                   (frames_.back().api != nullptr ? frames_.back().api : "?") +
+                   " depth=" + std::to_string(frames_.size()) +
+                   "）⇒ ⛔ 不 pop；保留链只能由 popRetainedSehFrame() 原子注销";
+        }
+        return false;
+    }
     frames_.pop_back();
     if (std::getenv("LIFT_WATCH_SAMPLE") != nullptr)
         setWatchEa(frames_.empty() ? 0u : frames_.back().frame_esp);
@@ -215,32 +233,102 @@ bool GuestCallStack::popSyncFrame(std::string* err) {
 }
 
 // =====================================================================================
-// ★ S4b / ⑤-1（设计 §13.3.4 的 P0-4）：status 3 逃出同步调用时的**延后注销**
+// ★ S4b / ⑤-1 → sync-SEH：status 3 逃出同步调用时的**按深度保留整链**
 // =====================================================================================
-//   `proto::callGuestSync` 拿到 status 3 ⇒ 不 pop，先 `retainSyncFrameForSeh()`；SEH 派发收口
-//   （`AotHost::pumpSyntheticEas` 看到 `seh_.busy()` 转 false）之后才 `popRetainedSehFrame()`。
-//   ⛔ 三个函数都不碰 guest 栈 / 不弹参：status 3 时 `%GuestOut` 的 9 槽是 canonical（含 ESP），
-//      那条宿主 C++ 帧已经不在了（设计 §13.3.4）。
-bool GuestCallStack::retainSyncFrameForSeh(std::string* err) {
+//   `proto::callGuestSync` 拿到 status 3 ⇒ 不 pop，按本次调用的 depth
+//   `retainSyncFramesForSeh(own_depth)`；链一直保留到**哨兵被派发**（`shimGuestSyncReturn`
+//   分类停）或 run reset。⛔ 三个函数都不碰 guest 栈 / 不弹参：status 3 时 `%GuestOut` 的 9 槽
+//   是 canonical（含 ESP），那条宿主 C++ 帧已经不在了（设计 §13.3.4）。
+//   ⛔ SEH 状态机 `busy()` 转 false 只是"派发层收口"（`ContinueExecution` 后 guest 回调可能还在
+//      继续执行，可能再抛第二次 SEH）⇒ 这里只记 `seh_resolved`，**不**在 busy 转 false 时 pop。
+bool GuestCallStack::retainSyncFramesForSeh(std::size_t from_depth, std::string* err) {
     if (frames_.empty()) {
-        if (err) *err = "retainSyncFrameForSeh: 帧栈为空（同步帧没有登记 / 已被弹掉）";
+        if (err) *err = "retainSyncFramesForSeh: 帧栈为空（同步帧没有登记 / 已被弹掉）";
         return false;
     }
-    Frame& f = frames_.back();
-    if (!f.sync) {
-        // 与 `popSyncFrame` 同一条判据：顶帧不是同步帧 ⇒ 不能把别人的帧标成 SEH 保留帧。
+    if (from_depth == 0 || from_depth > frames_.size()) {
         if (err) {
-            *err = std::string("retainSyncFrameForSeh: 最内层帧不是同步帧（api=") +
-                   (f.api != nullptr ? f.api : "?") + " depth=" + std::to_string(frames_.size()) + "）";
+            *err = std::string("retainSyncFramesForSeh: from_depth 非法（from_depth=") +
+                   std::to_string(from_depth) + " depth=" + std::to_string(frames_.size()) + "）";
         }
         return false;
     }
-    f.seh_retained = true;
+    std::size_t base = from_depth - 1u;
+    if (seh_chain_base_ != kNoSehChain && seh_chain_base_ < base) base = seh_chain_base_;
+    // 先**整段**校验再标记：混合旧帧 / 非同步帧 ⇒ false + err 且**不部分标记**。
+    //   旧帧在 base 之下合法（不在保留范围内）；旧帧在 base 之上非法。
+    for (std::size_t i = base; i < frames_.size(); ++i) {
+        if (!frames_[i].sync) {
+            if (err) {
+                *err = std::string("retainSyncFramesForSeh: 保留范围含非同步帧（api=") +
+                       (frames_[i].api != nullptr ? frames_[i].api : "?") +
+                       " depth=" + std::to_string(i + 1u) +
+                       " from_depth=" + std::to_string(from_depth) +
+                       " top=" + std::to_string(frames_.size()) +
+                       "）⇒ 混合旧帧 / sync 帧不支持（⛔ 不部分标记）";
+            }
+            return false;
+        }
+    }
+    seh_chain_base_ = base;
+    for (std::size_t i = base; i < frames_.size(); ++i) {
+        frames_[i].seh_retained = true;
+        frames_[i].seh_resolved = false;  // 新的 status 3 保留 = 新 episode 尚未收口
+    }
     return true;
 }
 
 bool GuestCallStack::hasRetainedSehFrame() const {
+    // ★ top 语义（兼容既有用法）：最内层登记帧是不是 retained 同步帧。
+    //   ⛔ 不是"任意位置有 retained"；AotHost 已不再用它做 pop 条件。
     return !frames_.empty() && frames_.back().sync && frames_.back().seh_retained;
+}
+
+std::size_t GuestCallStack::retainedSehCount() const {
+    if (seh_chain_base_ == kNoSehChain || seh_chain_base_ >= frames_.size()) return 0u;
+    // 从 base 起连续 sync && retained 的帧数（新压在上面的未保留同步帧不算；它是另一个
+    // in-flight 调用，链不能越过它被注销）。
+    std::size_t n = 0;
+    for (std::size_t i = seh_chain_base_; i < frames_.size(); ++i) {
+        if (!frames_[i].sync || !frames_[i].seh_retained) break;
+        ++n;
+    }
+    return n;
+}
+
+bool GuestCallStack::hasRetainedSehChain() const { return retainedSehCount() != 0u; }
+
+void GuestCallStack::noteSyncSehPending() {
+    if (seh_chain_base_ == kNoSehChain) return;
+    for (std::size_t i = seh_chain_base_; i < frames_.size(); ++i) {
+        if (frames_[i].sync && frames_[i].seh_retained) frames_[i].seh_resolved = false;
+    }
+}
+
+void GuestCallStack::noteSyncSehResolved() {
+    if (seh_chain_base_ == kNoSehChain) return;
+    for (std::size_t i = seh_chain_base_; i < frames_.size(); ++i) {
+        if (frames_[i].sync && frames_[i].seh_retained) frames_[i].seh_resolved = true;
+    }
+}
+
+SyncSentinelClass GuestCallStack::classifySyncSentinel(std::uint32_t sentinel, std::uint32_t esp,
+                                                       const char** api,
+                                                       std::uint32_t* out_entry_esp,
+                                                       std::size_t* depth) const {
+    if (api != nullptr) *api = nullptr;
+    if (out_entry_esp != nullptr) *out_entry_esp = 0;
+    if (depth != nullptr) *depth = 0;
+    if (frames_.empty()) return SyncSentinelClass::None;
+    const Frame& top = frames_.back();
+    if (!top.sync || !top.seh_retained) return SyncSentinelClass::None;
+    if (top.frame_value != sentinel) return SyncSentinelClass::None;
+    if (api != nullptr) *api = top.api;
+    if (out_entry_esp != nullptr) *out_entry_esp = top.saved_esp;
+    if (depth != nullptr) *depth = frames_.size();
+    if (esp != top.saved_esp) return SyncSentinelClass::EspMismatch;
+    return top.seh_resolved ? SyncSentinelClass::PostSehResolved
+                            : SyncSentinelClass::PostSehPending;
 }
 
 bool GuestCallStack::popRetainedSehFrame(std::string* err) {
@@ -248,21 +336,50 @@ bool GuestCallStack::popRetainedSehFrame(std::string* err) {
         if (err) *err = "popRetainedSehFrame: 帧栈为空（SEH 保留帧没有登记 / 已被弹掉）";
         return false;
     }
-    Frame& f = frames_.back();
-    if (!f.sync || !f.seh_retained) {
-        // ⛔ 不静默：只有"被 retain 过的同步帧"才该被这里注销。
+    if (seh_chain_base_ == kNoSehChain) {
         if (err) {
-            *err = std::string("popRetainedSehFrame: 最内层帧不是 SEH 保留帧（api=") +
-                   (f.api != nullptr ? f.api : "?") + " sync=" + (f.sync ? "1" : "0") +
-                   " retained=" + (f.seh_retained ? "1" : "0") + " depth=" +
+            *err = std::string("popRetainedSehFrame: 没有 SEH 保留链（最内层 api=") +
+                   (frames_.back().api != nullptr ? frames_.back().api : "?") +
+                   " depth=" + std::to_string(frames_.size()) + "）";
+        }
+        return false;
+    }
+    if (seh_chain_base_ >= frames_.size()) {
+        // 防御：链 base 悬垂（不该发生；reset 会清它）。清掉状态并响亮失败。
+        seh_chain_base_ = kNoSehChain;
+        if (err) {
+            *err = std::string("popRetainedSehFrame: 保留链 base 悬垂（depth=") +
                    std::to_string(frames_.size()) + "）";
         }
         return false;
     }
-    frames_.pop_back();
+    // 整链校验：base..top 必须全部 sync && retained；否则 **不部分 pop**。
+    for (std::size_t i = seh_chain_base_; i < frames_.size(); ++i) {
+        const Frame& f = frames_[i];
+        if (!f.sync || !f.seh_retained) {
+            if (err) {
+                *err = std::string("popRetainedSehFrame: 保留链不完整（api=") +
+                       (f.api != nullptr ? f.api : "?") +
+                       " depth=" + std::to_string(i + 1u) +
+                       " sync=" + (f.sync ? "1" : "0") +
+                       " retained=" + (f.seh_retained ? "1" : "0") +
+                       " base=" + std::to_string(seh_chain_base_ + 1u) +
+                       " top=" + std::to_string(frames_.size()) + "）⇒ ⛔ 不部分 pop";
+            }
+            return false;
+        }
+    }
+    const std::size_t base = seh_chain_base_;
+    frames_.erase(frames_.begin() + static_cast<std::ptrdiff_t>(base), frames_.end());
+    seh_chain_base_ = kNoSehChain;
     if (std::getenv("LIFT_WATCH_SAMPLE") != nullptr)
         setWatchEa(frames_.empty() ? 0u : frames_.back().frame_esp);
     return true;
+}
+
+void GuestCallStack::reset() {
+    frames_.clear();
+    seh_chain_base_ = kNoSehChain;  // ★ sync-SEH：run 边界必须清链（⛔ 留悬垂 base）
 }
 
 std::uint32_t GuestCallStack::innermostBoundary(std::uint32_t* slot_value) const {

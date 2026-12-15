@@ -43,5 +43,37 @@ SehBoundaryKind sehBoundaryOf(const GuestMemory& mem, const GuestCallStack& call
                               std::uint32_t stack_top, std::uint32_t* out_boundary,
                               std::uint32_t* out_slot_value = nullptr);
 
+// =====================================================================================
+// ★ sync-SEH（REQ-01M9V0ENYTWBNYF4HTQW875CNJ）/ M1：`AotHost::pumpSyntheticEas` 的
+//   "episode pending/resolved 与**不在 SEH 收口时 pop**"决策（**可测纯函数**；⛔ 不依赖 AotHost）。
+//
+// ★ 为什么单独提出来：`pumpSyntheticEas` 的旧代码在 `seh_.busy()` 转 false 时 pop 保留帧；
+//   而 `Seh::busy()==false` 只表示状态机层收口（`ContinueExecution` 后 guest 回调可能继续执行 /
+//   再抛第二次 SEH）⇒ 保留帧必须活到哨兵被派发或 run reset。这段决策以前**只**存在于 AotHost
+//   里，任何 pure 夹具都看不到（复审 M1）。这里把它变成两个可直驱的纯函数；AotHost 只做
+//   "按返回的布尔值调 `GuestCallStack` 的 note*/不 pop"。
+//   ⚠ 诚实边界：**调用点本身**（AotHost 里那两行接线）仍只有 code review 覆盖 —— 纯夹具证明
+//     的是"决策逻辑会红"，不是"调用点不会被删"。
+// =====================================================================================
+
+// 进入 `pumpSyntheticEas` 的 `seh_.busy()` 分支时：是否要把保留链标记为 "episode 在飞"。
+// `busy_before` = `seh_.busy()`（进入分支时）。true ⇒ 调用 `calls.noteSyncSehPending()`。
+// （没有保留链时 note* 是 no-op；这里不读 GuestCallStack，保持纯。）
+bool sehPumpStartsEpisode(bool busy_before);
+
+// `pumpSeh` 返回后的处置：
+//   `pump_handled` = `pumpSeh` 返回 `Pump::Handled`；`busy_after` = `seh_.busy()`；
+//   `stopped` = `pumpSeh` 返回 `Pump::Stop`（运行结束）。
+//   · mark_resolved 只在 `pump_handled && !busy_after && !stopped` 时为 true ⇒ 调
+//     `calls.noteSyncSehResolved()`。Stop / 仍在 busy / NotHandled ⇒ false（保持 pending）。
+//   · **pop_retained 恒为 false**：⛔ 不在 SEH 收口时注销保留链；生命周期只到哨兵被派发
+//     （`shimGuestSyncReturn`）或 run reset。若有人把这里改回旧行为（busy 转 false 就 pop），
+//     直接驱动本函数的守卫会红。
+struct SehPumpSettlement {
+    bool mark_resolved = false;
+    bool pop_retained = false;
+};
+SehPumpSettlement sehPumpSettlement(bool pump_handled, bool busy_after, bool stopped);
+
 }  // namespace aot
 }  // namespace lift

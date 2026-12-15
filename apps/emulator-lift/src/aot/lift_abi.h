@@ -573,8 +573,9 @@ enum class GuestSyncKind : std::uint8_t {
     Normal = 1,       // status 0：callee 真的 `ret` 到哨兵；`eax` 有效
     Stop = 2,         // status 1（`cpu.running` 已置 false）
     Seh = 3,          // status 3：`next` = `kSehDispatchEa`（调用点必须立即交给 SEH 泵）
-                      //   ★ S4b / ⑤-1：同步帧**没有被注销**——它被 retain 了，等 SEH 派发收口
-                      //   （`AotHost::pumpSyntheticEas` 里 `seh_.busy()` 转 false）才 pop。
+                      //   ★ S4b / ⑤-1 → sync-SEH：同步帧**没有被注销**——整条同步链被 retain，
+                      //   活到哨兵被派发（`shimGuestSyncReturn` 分类停）或 run reset；⛔ 不在
+                      //   `seh_.busy()` 转 false 时 pop（`ContinueExecution` 后回调可能继续执行）。
     Redirect = 4,     // status 0x4000_0000：`next` = 下一个 EA（本帧放弃）
     Bail = 5,         // status 0x8000_0000|EA：`next` = 弹出的 `ret` 目标
 };
@@ -593,7 +594,8 @@ std::uint32_t guestSyncSentinel(X86& cpu, const char** why);
 //   `api` = 帧登记里的诊断名（字符串字面量）。`ret_sentinel` 必须来自 `guestSyncSentinel`。
 //   status 0 ⇒ 9 槽（含 ESP = 入口值）已写回 `cpu`，`eax` = 返回值；发起方按 Normal 收口。
 //   非 0 ⇒ **原样上行**（`kind` / `next`），⛔ 不吞。`Unavailable` ⇒ 发起方保持旧路。
-//   ★ S4b / ⑤-1：status 3 ⇒ 9 槽（含 ESP）已回写 `cpu`，**帧登记被 retain**（`GuestCallStack`）；
+//   ★ S4b / ⑤-1 → sync-SEH：status 3 ⇒ 9 槽（含 ESP）已回写 `cpu`，**整条同步链被 retain**
+//     （`GuestCallStack`；含叠加的内层 sync 帧）；链活到哨兵被派发或 run reset；
 GuestSyncResult callGuestSync(X86& cpu, const char* api, std::uint32_t callee,
                               std::uint32_t ret_sentinel, const std::uint32_t* args,
                               std::uint32_t argc);

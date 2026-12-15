@@ -244,20 +244,24 @@ AotHost::Pump AotHost::pumpSyntheticEas(AotRunResult& r) {
     //   ★ P5：原来的「② 定时器返回点」已删 —— 定时器回调在 winmm 服务的第二上下文里跑
     //     （`AotWinmmRunner` 认它自己的返回点），主线程不再识别那个返回点 EA。
     if (seh_.busy()) {
+        // ★ S4b / ⑤-1 → sync-SEH（`REQ-01M9V0ENYTWBNYF4HTQW875CNJ`）/ M1：
+        //   status 3 逃出同步调用时，`proto::callGuestSync` **没有** pop 帧登记，而是按 depth
+        //   `retainSyncFramesForSeh()` 保留整链（展开期间 `pumpSeh` 的边界判据要看到那条哨兵槽）。
+        //   ⛔ **不在 `seh_.busy()` 转 false 时 pop**：那只表示 SEH 状态机层收口（`ContinueExecution`
+        //   后 guest 回调可能还在跑、可能再抛第二次 SEH）。保留帧活到哨兵被派发
+        //   （`shimGuestSyncReturn` 分类停）或 run reset。
+        //   pending / resolved / no-pop 的**决策**是纯函数 `aot::sehPumpStartsEpisode` /
+        //   `aot::sehPumpSettlement`（`aot/seh_boundary.{h,cpp}`；CTest `seh-boundary` 直驱，
+        //   见复审 M1）。这里只按决策调用 `noteSyncSehPending/Resolved`；`settle.pop_retained`
+        //   按合同恒 false ⇒ 本函数没有 pop 调用。
+        //   ⚠ 诚实边界：这**两行调用点**仍是 code-review 面（pure 夹具证明决策逻辑会红，
+        //     不证明调用点没被删）。
+        if (sehPumpStartsEpisode(seh_.busy())) calls_.noteSyncSehPending();
         const Pump p = pumpSeh(r);
-        // ★ S4b / ⑤-1（设计 §13.3.4 的 P0-4）：status 3 逃出同步调用时，`proto::callGuestSync`
-        //   **没有** pop 帧登记，而是 `retainSyncFrameForSeh()`（展开期间 `pumpSeh` 的边界判据
-        //   还要看到那条哨兵槽）。这里就是"延后 pop"落地的**唯一**位置：
-        //   `seh_.busy()` 在这一轮里转 false（= 最后一级展开完 / 派发收口）⇒ 注销保留帧。
-        //   ⛔ 不弹参、⛔ 不重建帧（那条宿主 C++ 帧已经没了；逃出后 guest 再 `ret` 到哨兵
-        //   仍由哨兵 shim 按异常族响亮停）。⚠ 位置固定在 `pumpSeh` 返回后、本函数返回前。
-        if (!seh_.busy() && calls_.hasRetainedSehFrame()) {
-            std::string pop_err;
-            if (!calls_.popRetainedSehFrame(&pop_err)) {
-                // `hasRetainedSehFrame()` 刚判过 ⇒ 理论不可达；仍响亮（⛔ 不静默吞）。
-                std::fprintf(stderr, "[sync-call] ⛔ %s\n", pop_err.c_str());
-            }
-        }
+        const SehPumpSettlement settle =
+            sehPumpSettlement(p == Pump::Handled, seh_.busy(), p == Pump::Stop);
+        if (settle.mark_resolved) calls_.noteSyncSehResolved();
+        (void)settle.pop_retained;  // 恒 false：保留链不在这里注销（合同见 seh_boundary.h）
         return p;
     }
 
@@ -412,7 +416,7 @@ AotRunResult AotHost::run(const AotRunOptions& opts) {
     // ---- 每轮开头（只留 guest 语义那几条；真源 `machine.cpp:943-1094`）----
     windows_.setOwnerThread(std::this_thread::get_id());
     seh_.reset();  // ★ 状态机**跨块存活、只跨 run 清**（machine.cpp:1007）
-    calls_.reset();  // 与 seh 同口径：一次 run 的嵌套回调状态不跨 run
+    calls_.reset();  // 与 seh 同口径：一次 run 的嵌套回调 / sync-SEH 保留链状态不跨 run
     cpu_.running = true;
     cpu_.stop_kind = HostStopKind::None;  // ★ 按轮重置（machine.cpp:1094）
     // ★ 宿主 stop 的**控制层原因**同样按轮重置：同一台 `AotHost` 可以跑多轮（见本函数

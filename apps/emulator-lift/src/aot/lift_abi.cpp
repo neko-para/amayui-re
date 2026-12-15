@@ -1465,10 +1465,12 @@ extern "C" void lift_proto_shim_shell(void* host, std::uint32_t import_index,
 //     ② 桩页发号的哨兵（`addRuntime("lift","__guest_sync_return",…)`；被派发 = 响亮停）；
 //     ③ 入口判据失败的响亮停（`@lift_proto_sync_not_dabi`）。
 //     ④ HANDOFF 续接失败的响亮停（`@lift_proto_sync_lost`；S4b 按成因分档，⛔ 不与入口共用文案）。
-//   ★ S4b / ⑤-1（设计 §13.3.4 的 P0-4）：status 3 逃出时**不 pop 帧登记**，改
-//     `GuestCallStack::retainSyncFrameForSeh()`；SEH 派发收口后由 `AotHost::pumpSyntheticEas`
-//     调 `popRetainedSehFrame()`。⚠ status 3 时 `%GuestOut` 的 9 槽 = canonical（**含 ESP**），
-//     shim 只改 eip ⇒ ⛔ 这里不弹参（那条 C++ 帧已经没了）。
+//   ★ S4b / ⑤-1 → sync-SEH（`REQ-01M9V0ENYTWBNYF4HTQW875CNJ`）：status 3 逃出时**不 pop 帧登记**，
+//     按本次调用 depth 调 `GuestCallStack::retainSyncFramesForSeh()` 保留整条同步链；保留帧活到
+//     哨兵被派发（`shimGuestSyncReturn` 分类停）或 run reset。⚠ SEH 状态机 `busy()` 转 false
+//     **不** pop（`ContinueExecution` 后 guest 回调可能继续执行 / 再抛 SEH）。
+//     ⚠ status 3 时 `%GuestOut` 的 9 槽 = canonical（**含 ESP**），shim 只改 eip ⇒ ⛔ 这里不弹参
+//     （那条 C++ 帧已经没了）。
 //   ⛔ 不在这里写第二套调用语义：压参 / 真调 thunk / 收 9 槽都在生成的 IR 里
 //     （只有 IR 能按 EA 取 `@g_<callee>` thunk —— C++ 拿不到 `@lookup_entry` 的表）。
 // =====================================================================================
@@ -1476,14 +1478,67 @@ namespace {
 
 // 哨兵被**派发** = 同步调用没有正常 `ret`（guest 栈被动过 / 回调改道）⇒ 响亮停。
 //   ⛔ 正常路径上没人派发它（哨兵只该被 callee 的 `ret` 从 `[esp]` 弹出、不执行）。
+//   ★ sync-SEH：先按**最内层保留帧**（哨兵槽 + 入口 ESP + episode resolved）分类，再给**准确**
+//     的命名停因：
+//       · PostSehResolved：SEH 已处理 / 状态机收口后回到哨兵 ⇒ 显式差异停（旧 resume 续延的
+//         宿主 C++ 帧已在 status 3 退出，⛔ 不伪造 Normal 续延 / ⛔ 不补执行 producer 副作用）；
+//       · PostSehPending：SEH 尚未收口时哨兵被派发 ⇒ 命名停；
+//       · EspMismatch：槽值匹配但 ESP 没回到登记入口 ⇒ 命名停；
+//       · None：没有匹配的保留帧 ⇒ **保留原来的 generic 文案**（⛔ 不把所有哨兵派发都误标成 SEH）。
+//     运行已停 ⇒ 匹配到保留帧时把整条保留链原子注销（失败仍打 stderr，⛔ 不静默）。
+//     **不改** shim 的调用约定 / 不重建 Normal 返回：置 running=false / Trap 后由 invokePrepared
+//     按既有 Stop 口径收口（与旧 handler 一致）。
 void shimGuestSyncReturn(X86& cpu, ShimCall& call) {
+    const std::uint32_t sentinel = call.def != nullptr ? call.def->stub_ea : 0u;
+    const char* api = nullptr;
+    std::uint32_t entry_esp = 0;
+    std::size_t depth = 0;
+    SyncSentinelClass cls = SyncSentinelClass::None;
+    if (cpu.calls != nullptr && sentinel != 0u) {
+        cls = cpu.calls->classifySyncSentinel(sentinel, cpu.esp(), &api, &entry_esp, &depth);
+    }
+    // ★ 稳定存储：thread_local 缓冲（⛔ 不指向局部 std::string / 栈上临时）。
+    static thread_local char why[384];
+    switch (cls) {
+        case SyncSentinelClass::PostSehResolved:
+            std::snprintf(why, sizeof(why),
+                          "proto-dabi: 同步调用 %s 的哨兵在 SEH 已处理 / 状态机收口后被派发："
+                          "status 3 返回时宿主 C++ 续延帧已退出，旧 resume 续延无法恢复（显式差异）"
+                          "⇒ 响亮停",
+                          api != nullptr ? api : "?");
+            break;
+        case SyncSentinelClass::PostSehPending:
+            std::snprintf(why, sizeof(why),
+                          "proto-dabi: 同步调用 %s 的哨兵在 SEH 尚未收口时被派发"
+                          "（保留帧仍在，depth=%zu）⇒ 响亮停",
+                          api != nullptr ? api : "?", depth);
+            break;
+        case SyncSentinelClass::EspMismatch:
+            std::snprintf(why, sizeof(why),
+                          "proto-dabi: 同步调用 %s 的 SEH 回哨兵 ESP 不等于入口 ESP"
+                          "（期望 %08X 实际 %08X，depth=%zu）⇒ 响亮停",
+                          api != nullptr ? api : "?", entry_esp, cpu.esp(), depth);
+            break;
+        case SyncSentinelClass::None:
+        default:
+            // ★ 只有这里（无匹配保留帧）才说 "callee 没有 ret / guest 栈被动过"。
+            std::snprintf(why, sizeof(why), "%s",
+                          "proto-dabi: 同步调用的哨兵返回地址被派发（callee 没有 `ret` 回哨兵 / "
+                          "guest 栈被动过）");
+            break;
+    }
     cpu.running = false;
     cpu.stop_kind = HostStopKind::Trap;
-    cpu.stop_why =
-        "proto-dabi: 同步调用的哨兵返回地址被派发（callee 没有 `ret` 回哨兵 / guest 栈被动过）";
+    cpu.stop_why = why;
     call.result = 0;
-    std::fprintf(stderr, "[sync-call] ⛔ 哨兵返回地址被派发（eip=%08X esp=%08X）⇒ 响亮停\n", cpu.eip,
-                 cpu.esp());
+    if (cls != SyncSentinelClass::None && cpu.calls != nullptr) {
+        std::string pop_err;
+        if (!cpu.calls->popRetainedSehFrame(&pop_err)) {
+            // 分类已证明链顶匹配 retained 帧；仍不静默吞失败（stderr 可见）。
+            std::fprintf(stderr, "[sync-call] ⛔ 保留链注销失败：%s\n", pop_err.c_str());
+        }
+    }
+    std::fprintf(stderr, "[sync-call] ⛔ %s（eip=%08X esp=%08X）\n", why, cpu.eip, cpu.esp());
 }
 
 // ★ 2026-12-14（`AMAYUI_DISPATCH_RING`）：**"EA 不是可派发项"这一类响亮停**的一次性现场。
@@ -1605,8 +1660,11 @@ GuestSyncResult callGuestSync(X86& cpu, const char* api, std::uint32_t callee,
         return out;
     }
     const std::uint32_t need = 4u * (argc + 1u);
-    if (cpu.esp() < need) return out;
-    const std::uint32_t frame_esp = cpu.esp() - need;
+    // ★ sync-SEH：入口 ESP = 压参数 / 哨兵**之前**的 guest ESP（shim 入口）。它与边界槽
+    //   `frame_esp` 分开登记：哨兵被 callee 的 `ret` 弹出后 ESP 应回到它，供哨兵 handler 分类。
+    const std::uint32_t entry_esp = cpu.esp();
+    if (entry_esp < need) return out;
+    const std::uint32_t frame_esp = entry_esp - need;
     if (!cpu.mem->committed(frame_esp, need)) return out;
 
     // ① 本线程的 canonical 与 cpu 对齐。从 D-ABI 上下文里进来时两者本来就一致；从旧 ABI
@@ -1625,10 +1683,14 @@ GuestSyncResult callGuestSync(X86& cpu, const char* api, std::uint32_t callee,
     // ② 帧登记（api 名 + 边界槽地址；槽里 = 桩页哨兵，⛔ 不是 kContinuationEa）
     const char* name = api != nullptr ? api : "guest-sync-call";
     std::string err;
-    if (!cpu.calls->pushSyncFrame(cpu, api, frame_esp, ret_sentinel, &err)) {
+    if (!cpu.calls->pushSyncFrame(cpu, api, frame_esp, entry_esp, ret_sentinel, &err)) {
         std::fprintf(stderr, "[sync-call] %s：帧登记失败（%s）⇒ 本段保持旧路\n", name, err.c_str());
         return out;
     }
+    // ★ sync-SEH：本次调用自己的帧深度（push 之后）。status 3 时从它到栈顶整链保留：
+    //   不能用返回时的 depth（嵌套内层 status 3 后会在上面留下内层帧；外层必须把自己的 depth
+    //   记下来，才能把整条链的 base 扩到底）。
+    const std::size_t own_depth = cpu.calls->depth();
     // 边界槽先写一遍（IR 会再写一次，同值幂等）⇒ 登记里"槽值"在任何时刻都成立。
     cpu.mem->wr32(frame_esp, ret_sentinel);
 
@@ -1638,15 +1700,17 @@ GuestSyncResult callGuestSync(X86& cpu, const char* api, std::uint32_t callee,
     const GuestOut r =
         lift_call_guest_sync(&h, static_cast<void*>(cpu.mem->host(0)), callee, ret_sentinel, argc, args);
     const std::uint32_t st = r.status;
-    // ★ S4b / ⑤-1（设计 §13.3.4 的 P0-4）：status 3（SEH-PENDING）⇒ **延后注销**。
+    // ★ S4b / ⑤-1 → sync-SEH：status 3（SEH-PENDING）⇒ **延后注销**。
     //   为什么不能当场 pop：SEH 派发发生在本次调用返回**之后**（`AotHost` 的块边界），
     //   而 `pumpSeh` 的"展开不许跨宿主 guest 回调帧"判据要在整个展开期间看见这条边界槽。
-    //   ⇒ 标 `seh_retained`，等 `seh.busy()` 转 false 后由 `AotHost::pumpSyntheticEas` 注销。
+    //   ⇒ 从 `own_depth` 到栈顶**整链**标 `seh_retained`；链保留到哨兵被派发（哨兵 handler
+    //     分类停）或 run reset。⚠ `seh.busy()` 转 false **不** pop（`ContinueExecution` 后
+    //     回调可能继续执行 / 再抛 SEH）。
     //   ⚠ status 3 时 `%GuestOut` 的 9 槽 = canonical（含 ESP），shim 只改 eip
     //     ⇒ ⛔ 不弹参、⛔ 不重建帧（那条宿主 C++ 帧已经没了）。
     if (st == 3u) {
         std::string rerr;
-        if (!cpu.calls->retainSyncFrameForSeh(&rerr)) {
+        if (!cpu.calls->retainSyncFramesForSeh(own_depth, &rerr)) {
             // 与 ③ 同一个"响亮停"形态（RelWithDebInfo 里 `assert` 是死码 ⇒ 只有置停能被看见）。
             cpu.running = false;
             cpu.stop_kind = HostStopKind::Trap;
