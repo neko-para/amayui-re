@@ -360,6 +360,12 @@ struct GenEmitStats {
     //   由 `emitModule*` 打**一次性**汇总（⛔ 不是周期性输出）。
     std::uint64_t proto_dabi_specialized = 0;
     std::vector<std::string> proto_dabi_skipped;
+    // ★ T0（`--proto-dabi-probe`）：只分类、不发射的探针模式跑了几轮不动点（每轮重跑当前幸存候选）。
+    //   只用于诊断读数；默认（不传探针旗标）恒 0，产物字节不变。
+    std::uint64_t proto_dabi_probe_rounds = 0;
+    // ★ T0：探针模式最后一轮仍留存的候选数（= D-eligible；⛔ 不是“已发 body”的 specialized）。
+    //   默认 0；只有 `--proto-dabi-probe` 会填（由 `emitBodies` 的分类结果直接给出）。
+    std::uint64_t proto_dabi_probe_eligible = 0;
     std::uint64_t proto_dabi_wrapper_loads = 0;
     std::uint64_t proto_dabi_wrapper_stores = 0;
     bool used_note_write = false;
@@ -641,6 +647,12 @@ struct GenIrTarget {
     //   **退回普通 thunk** 并记进覆盖报告 —— ⛔ 不再是整趟生成失败。
     //   false ⇒ 那些形状仍然 `fail()`（P2a / P2b 的既有语义与读数逐字不变）。
     bool proto_dabi_skip_unsupported = false;
+    // ★ T0（`--proto-dabi-probe`；**只 CLI / 诊断**，缺省 false）：
+    //   只跑 `--proto-dabi-skip-unsupported` 的**同一份** per-root 分类探针（`FnEmit(..., probe_mode=true)`），
+    //   把结果（eligible / skip 原因 / 不动点轮数）交给 `lift-gen` 打诊断报告，**不发 body / support /
+    //   prologue，不写 .ll / pin / table**，随后退出。
+    //   false ⇒ `emitBodies` / `emitModule*` 的既有路径与产物**逐字节不变**（⛔ 不要把这里接成 CMake 产品选择）。
+    bool proto_dabi_probe_only = false;
     // ★ 2026-12-14（D 体静态跨分量转移 / S2）：**静态环闸口**的站点集合。键 =
     //   `(源块 EA << 32) | 目标 EA`（`emitProtoTailTransfer` 的站点键，见 `lift_gen_emit.cpp`）。
     //   `emitBodies` 在发射前按"跨分量 jmp/jcc/fallthrough 的 D-root 目标边"算一次 SCC；

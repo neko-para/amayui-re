@@ -397,6 +397,10 @@ struct Options {
     //   选中但形状不支持的 root 退回普通 thunk + 一次性覆盖报告，⛔ 不再整趟失败。
     //   false ⇒ 那些形状仍然 fail()（既有语义 / 读数逐字不变）。
     bool proto_dabi_skip_unsupported = false;
+    // ★ T0（`--proto-dabi-probe`；**只 CLI / 诊断**，缺省 false）：只跑 per-root D-ABI 分类探针，
+    //   打全分量覆盖 / skip 直方图 / entry 统计后退出；⛔ 不发射、不写 .ll / pin / table / 派发表，
+    //   ⛔ 不接 CMake / 产品选择。默认 false ⇒ 既有路径与产物逐字节不变。
+    bool proto_dabi_probe_only = false;
     // ★ `--no-gpr-ssa-phi`（**只 CLI**，缺省 = true）：`--gpr-ssa-join` 缺省 = **Phase 1 + Phase 2**
     //   （join 处发 phi）；给 `--no-gpr-ssa-phi` ⇒ 只做 Phase 1（join 一律 deny、不发 phi），
     //   用来复现 Phase 1 的历史读数。判据 = `ir_target.gpr_ssa_join && ir_target.gpr_ssa_phi`。
@@ -453,6 +457,13 @@ void usage() {
         "  --proto-dabi-file <path>  read the selected root EAs from a file (same grammar as\n"
         "                        --proto-dabi; `#` comments, comma/whitespace separated, one per line).\n"
         "                        Needed for a whole-closure rollout (>32 KB of EAs). Empty file = exit 2\n"
+        "  --proto-dabi-probe    T0 probe-only diagnostic: classify D-ABI eligibility over the current\n"
+        "                        generator components (all component roots; or only the --proto-dabi /\n"
+        "                        --proto-dabi-file selection when one is given) using the SAME per-root\n"
+        "                        probe/emitter path as --proto-dabi-skip-unsupported; print per-root\n"
+        "                        eligible/skip (with reason), skip histogram, entry statistics, then exit.\n"
+        "                        Emits/writes NO .ll / pin / table / dispatch artifacts. Does not require\n"
+        "                        --out / --out-dir. Diagnostic only: not wired into CMake or the product.\n"
         "  --gpr-live-flush      filter internal br/jcc block-exit `%%st` write-back by the target block's GPR\n"
         "                        live_in (CMake LIFT_AOT_GPR_LIVE_FLUSH; default OFF = byte-identical output;\n"
         "                        ON only removes those `%%st` store lines)\n"
@@ -4228,6 +4239,218 @@ int verifyAotHostHook(const std::string& arg) {
     return 0;
 }
 
+// =====================================================================================
+// ★ T0（`--proto-dabi-probe`）：D-ABI 分类探针的一次性诊断报告（**只读**；不写任何产物）。
+//   · 分类本身来自 `emitBodies` 的同一个 per-root probe（`FnEmit(..., probe_mode=true)`）：
+//     `stats.proto_dabi_skipped` 每根一条原因，`stats.proto_dabi_probe_eligible` = 最后幸存数。
+//   · 本函数只做"同源原因的归类 / 汇总 / 逐根清单"；⛔ 不参与选择、不写 `.ll`、不影响默认产物。
+//   · 直方图分类只按既有 skip 原因文本做**语义分组**（与 U1 报告的类别同名），原因原文仍逐根打印。
+// =====================================================================================
+static std::string protoDabiSkipCategory(const std::string& reason) {
+    const auto has = [&reason](const char* needle) {
+        return reason.find(needle) != std::string::npos;
+    };
+    if (has("not a component")) return "not a component in this module";
+    if (has("S5: call site")) return "S5 call site";
+    if (has("S5/B")) return "S5/B resume";
+    if (has("S5/D")) return "S5/D resume";
+    if (has("S1: shim-shell")) return "S5/S1 shim-shell resume";
+    if (has("D-D site")) return "D-D canonical";
+    if (has("x87")) return "x87";
+    if (has("div/idiv")) return "div/idiv";
+    if (has("atomic RMW")) return "guest atomic RMW (C2 gate)";
+    if (has("non-lock cmpxchg")) return "non-lock cmpxchg with memory destination";
+    if (has("MMX/SSE packed")) return "MMX/SSE packed";
+    if (has("SSE")) return "SSE";
+    if (has("segment register")) return "segment register access is out of scope";
+    if (has("host hook")) return "host hook entry (@lift_host_hook)";
+    if (has("plugin opcode init")) return "plugin opcode init entry";
+    if (has("shim stub page")) return "shim stub page block entry";
+    if (has("intrinsic root")) return "intrinsic root is out of scope";
+    if (has("mem-dest shift")) return "mem-dest shift with register count";
+    if (has("mem-dest shld")) return "mem-dest shld/shrd with register count";
+    if (has("direct-call resume")) return "direct-call resume";
+    if (has("live-out value lost") || has("live-out payload lost")) return "live-out value lost";
+    if (has("closure register value lost")) return "closure register value lost";
+    if (has("proto-dabi tail") || has("tail transfer")) return "tail transfer";
+    if (has("guest call/shim/stop/SSE/x87")) return "guest call/shim/stop/SSE/x87 (generic)";
+    if (has("proto-dabi rep")) return "rep string op";
+    return "other";
+}
+
+static void reportProtoDabiProbe(const Options& opt, const std::vector<GenComponent>& components,
+                                 const std::set<std::uint32_t>& closure_roots,
+                                 const std::set<std::uint32_t>& dispatch_entries,
+                                 const GenEmitStats& stats) {
+    const std::set<std::uint32_t>& requested = opt.ir_target.proto_dabi_eas;
+    std::map<std::uint32_t, const GenComponent*> by_root;
+    for (const GenComponent& comp : components) by_root.emplace(comp.root, &comp);
+    // `stats.proto_dabi_skipped` 的每项 = `"0x<EA> <原因>"`（与 `--proto-dabi-skip-unsupported`
+    // 的覆盖报告**同一份**文本/来源）；这里只做去重解析，不改原因原文。
+    std::map<std::uint32_t, std::string> skip_reason;
+    for (const std::string& s : stats.proto_dabi_skipped) {
+        if (s.size() < 3 || s[0] != '0' || s[1] != 'x') continue;
+        char* endp = nullptr;
+        const unsigned long parsed = std::strtoul(s.c_str() + 2, &endp, 16);
+        if (endp == s.c_str() + 2 || parsed > 0xFFFFFFFFul) continue;
+        const std::string reason = (endp != nullptr && *endp == ' ') ? std::string(endp + 1)
+                                                                     : std::string("(no reason text)");
+        skip_reason.emplace(static_cast<std::uint32_t>(parsed), reason);
+    }
+    // 防御：被请求但既不是分量、又没有 skip 记录的 EA 也必须显形（⛔ 不能静默算作 eligible）。
+    for (const std::uint32_t ea : requested) {
+        if (by_root.count(ea) == 0 && skip_reason.count(ea) == 0) {
+            skip_reason.emplace(ea, "not a component in this module");
+        }
+    }
+    std::size_t comp_closure = 0;
+    std::size_t comp_nonclosure = 0;
+    std::size_t comp_entries_sum = 0;
+    std::size_t non_root_entries = 0;
+    std::size_t multi_entry_components = 0;
+    std::size_t max_entries = 0;
+    std::uint32_t max_entries_root = 0;
+    for (const GenComponent& comp : components) {
+        if (closure_roots.count(comp.root) != 0)
+            ++comp_closure;
+        else
+            ++comp_nonclosure;
+        comp_entries_sum += comp.entries.size();
+        for (const std::uint32_t ea : comp.entries) {
+            if (ea != comp.root) ++non_root_entries;
+        }
+        if (comp.entries.size() > 1) ++multi_entry_components;
+        if (comp.entries.size() > max_entries) {
+            max_entries = comp.entries.size();
+            max_entries_root = comp.root;
+        }
+    }
+    bool selection_all = requested.size() == components.size();
+    if (selection_all) {
+        for (const GenComponent& comp : components) {
+            if (requested.count(comp.root) == 0) {
+                selection_all = false;
+                break;
+            }
+        }
+    }
+    std::size_t selected_components = 0;
+    std::size_t selected_not_components = 0;
+    std::size_t selected_closure = 0;
+    std::size_t selected_nonclosure = 0;
+    std::size_t eligible_closure = 0;
+    std::size_t eligible_nonclosure = 0;
+    std::size_t skip_closure = 0;
+    std::size_t skip_nonclosure = 0;
+    std::map<std::string, std::size_t> histogram;
+    for (const std::uint32_t ea : requested) {
+        const bool in_component = by_root.count(ea) != 0;
+        const bool closure_root = in_component && closure_roots.count(ea) != 0;
+        if (in_component) {
+            ++selected_components;
+            if (closure_root)
+                ++selected_closure;
+            else
+                ++selected_nonclosure;
+        } else {
+            ++selected_not_components;
+        }
+        const auto sit = skip_reason.find(ea);
+        if (sit != skip_reason.end()) {
+            if (closure_root)
+                ++skip_closure;
+            else
+                ++skip_nonclosure;
+            ++histogram[protoDabiSkipCategory(sit->second)];
+        } else {
+            if (closure_root)
+                ++eligible_closure;
+            else
+                ++eligible_nonclosure;
+        }
+    }
+    const std::size_t skipped = skip_reason.size();
+    const std::size_t eligible = requested.size() >= skipped ? requested.size() - skipped : 0;
+    std::fprintf(stderr,
+                 "proto-dabi-probe: mode=probe-only (classification only; NO IR emitted; NO artifact written)\n");
+    std::fprintf(stderr,
+                 "proto-dabi-probe: selection=%s requested=%zu components=%zu "
+                 "closure-root-components=%zu non-closure-root-components=%zu "
+                 "selected-component-roots=%zu selected-non-component-EAs=%zu\n",
+                 selection_all ? "all-component-roots" : "explicit-subset", requested.size(),
+                 components.size(), comp_closure, comp_nonclosure, selected_components,
+                 selected_not_components);
+    std::fprintf(stderr,
+                 "proto-dabi: specialized=%zu skipped=%zu of %zu\n",
+                 eligible, skipped, requested.size());
+    std::fprintf(stderr,
+                 "proto-dabi-probe: eligible=%llu (from probe survivors) skipped(raw-lines)=%zu rounds=%llu\n",
+                 static_cast<unsigned long long>(stats.proto_dabi_probe_eligible),
+                 stats.proto_dabi_skipped.size(),
+                 static_cast<unsigned long long>(stats.proto_dabi_probe_rounds));
+    if (stats.proto_dabi_probe_eligible + stats.proto_dabi_skipped.size() != requested.size() ||
+        eligible + skipped != requested.size() ||
+        skip_reason.size() != stats.proto_dabi_skipped.size()) {
+        std::fprintf(stderr,
+                     "proto-dabi-probe: WARNING: eligible/skipped accounting mismatch "
+                     "(eligible=%zu skipped=%zu probe-eligible=%llu raw-skip-lines=%zu requested=%zu)\n",
+                     eligible, skipped,
+                     static_cast<unsigned long long>(stats.proto_dabi_probe_eligible),
+                     stats.proto_dabi_skipped.size(), requested.size());
+    }
+    std::fprintf(stderr,
+                 "proto-dabi-probe: selected-component-roots by origin: closure-root=%zu (eligible=%zu skipped=%zu) "
+                 "non-closure-root=%zu (eligible=%zu skipped=%zu)\n",
+                 selected_closure, eligible_closure, skip_closure, selected_nonclosure,
+                 eligible_nonclosure, skip_nonclosure);
+    std::fprintf(stderr,
+                 "proto-dabi-probe: skip-histogram (reason category -> count; total=%zu):\n", skipped);
+    std::vector<std::pair<std::string, std::size_t>> hist_rows(histogram.begin(), histogram.end());
+    std::sort(hist_rows.begin(), hist_rows.end(),
+              [](const std::pair<std::string, std::size_t>& a,
+                 const std::pair<std::string, std::size_t>& b) {
+                  if (a.second != b.second) return a.second > b.second;
+                  return a.first < b.first;
+              });
+    for (const auto& row : hist_rows) {
+        std::fprintf(stderr, "proto-dabi-probe:   %zu %s\n", row.second, row.first.c_str());
+    }
+    // ★ C1 输入：当前 dispatch shape 的 entry 统计（⛔ 不改任何 entry / 派发表语义）。
+    std::fprintf(stderr,
+                 "proto-dabi-probe: entries: dispatch-entries=%zu component-entries-sum=%zu "
+                 "non-root-entries=%zu multi-entry-components=%zu max-entries-per-component=%zu (root=0x%s)\n",
+                 dispatch_entries.size(), comp_entries_sum, non_root_entries,
+                 multi_entry_components, max_entries, hexEa(max_entries_root).c_str());
+    std::fprintf(stderr,
+                 "proto-dabi-probe: entry-definition: 1 entry = 1 EA in GenComponent::entries "
+                 "(same rows as --table / lift_table.inc LIFT_AOT_ENTRY; union = dispatch_entries = pin ENTRIES); "
+                 "non-root = entry != component.root; multi-entry = entries.size() > 1\n");
+    // 逐根结果：所有 requested 的 component root 都打印（含 eligible 的；⛔ 只打 skip 会让
+    // “未选中 / 没报”与“已通过”混在一起）。回调 EA 集合不写进生成器；分析脚本按 EA 取行。
+    std::fprintf(stderr, "proto-dabi-probe: per-root results (requested component roots):\n");
+    for (const GenComponent& comp : components) {
+        if (requested.count(comp.root) == 0) continue;
+        const bool closure_root = closure_roots.count(comp.root) != 0;
+        const auto sit = skip_reason.find(comp.root);
+        if (sit == skip_reason.end()) {
+            std::fprintf(stderr, "proto-dabi-probe: root=0x%s closure-root=%s entries=%zu result=eligible\n",
+                         hexEa(comp.root).c_str(), closure_root ? "yes" : "no", comp.entries.size());
+        } else {
+            std::fprintf(stderr,
+                         "proto-dabi-probe: root=0x%s closure-root=%s entries=%zu result=skip reason=%s\n",
+                         hexEa(comp.root).c_str(), closure_root ? "yes" : "no", comp.entries.size(),
+                         sit->second.c_str());
+        }
+    }
+    for (const std::uint32_t ea : requested) {
+        if (by_root.count(ea) != 0) continue;
+        const auto sit = skip_reason.find(ea);
+        std::fprintf(stderr,
+                     "proto-dabi-probe: root=0x%s closure-root=n/a entries=0 result=skip reason=%s\n",
+                     hexEa(ea).c_str(), sit != skip_reason.end() ? sit->second.c_str() : "not a component");
+    }
+}
+
 }  // namespace
 
 // =====================================================================================
@@ -4377,6 +4600,9 @@ int main(int argc, char** argv) {
         } else if (a == "--proto-dabi-skip-unsupported") {
             // ★ P3.5：选中但形状不支持的 root 退回普通 thunk（+ 一次性覆盖报告），⛔ 不整趟失败。
             opt.proto_dabi_skip_unsupported = true;
+        } else if (a == "--proto-dabi-probe") {
+            // ★ T0：只分类、不发射的诊断探针（缺省 OFF；⛔ 不是产品选择开关）。
+            opt.proto_dabi_probe_only = true;
         } else if (a == "--gpr-live-flush") {
             // ★ 回填活性过滤（缺省 OFF；ON 只影响内部 br/jcc/单元内 jmp 出口的 `%st` store 行）。
             opt.gpr_live_flush = true;
@@ -4526,6 +4752,8 @@ int main(int argc, char** argv) {
     opt.ir_target.proto_dabi_eas = opt.proto_dabi_eas;
     opt.ir_target.proto_dabi_closure = opt.proto_dabi_closure;
     opt.ir_target.proto_dabi_skip_unsupported = opt.proto_dabi_skip_unsupported;
+    // ★ T0（`--proto-dabi-probe`）：落在**同一份** target 旋钮上（缺省 false ⇒ 产物逐字节不变）。
+    opt.ir_target.proto_dabi_probe_only = opt.proto_dabi_probe_only;
     // ★ `--gpr-live-flush` / `--gpr-live-stats` 落到**同一份** target 旋钮上（⛔ 不加并行参数链）。
     //   两者都缺省 false ⇒ OFF 档的产物与今天逐字节相同。
     opt.ir_target.gpr_live_flush = opt.gpr_live_flush;
@@ -4567,10 +4795,10 @@ int main(int argc, char** argv) {
             return 2;
         }
     } else if (opt.exe.empty() || opt.roots.empty() ||
-               (opt.split <= 1 ? opt.out.empty() : opt.out_dir.empty())) {
+               (!opt.proto_dabi_probe_only && (opt.split <= 1 ? opt.out.empty() : opt.out_dir.empty()))) {
         std::fprintf(stderr,
                      "emulator-lift-gen: --exe / --roots are required; --split 1 needs --out, --split N>1 needs "
-                     "--out-dir\n");
+                     "--out-dir (--proto-dabi-probe is probe-only and writes no artifact)\n");
         usage();
         return 2;
     }
@@ -4748,6 +4976,18 @@ int main(int argc, char** argv) {
     const std::vector<GenComponent>& components = run.part.components;
     const std::set<std::uint32_t>& all_entries = run.part.all_entries;
     const std::set<std::uint32_t>& dispatch_entries = run.part.dispatch_entries;
+    // ★ T0（`--proto-dabi-probe`）：没有显式选择时，缺陷默认 = **当前生成器的全部分量根**
+    //   （`components` 是本次 `--roots` 闭包派生的真实分量集合，⛔ 不是 `--roots` 文本，
+    //   也⛔ 不是 `out/aot/lift_table.inc` 的旧产物）。显式给 `--proto-dabi` / `--proto-dabi-file`
+    //   时保留那份子集（用于对照 / sanity：例如只探 closure 根）。
+    if (opt.proto_dabi_probe_only) {
+        if (opt.ir_target.proto_dabi_eas.empty()) {
+            for (const GenComponent& comp : components) opt.ir_target.proto_dabi_eas.insert(comp.root);
+        }
+        opt.ir_target.proto_dabi_closure = opt.ir_target.proto_dabi_eas.size() > 1;
+        opt.ir_target.proto_dabi_ea =
+            opt.ir_target.proto_dabi_eas.empty() ? 0u : *opt.ir_target.proto_dabi_eas.begin();
+    }
     if (opt.max_components != 0 && components.size() > opt.max_components) {
         std::fprintf(stderr, "emulator-lift-gen: component count %zu exceeds --max-components %lu\n",
                      components.size(), opt.max_components);
@@ -5202,6 +5442,14 @@ int main(int argc, char** argv) {
                                       &ir, &stats, &unsupported, opt.ir_target)) {
         std::fprintf(stderr, "emulator-lift-gen: emitter internal error\n");
         return 1;
+    }
+    // ★ T0（`--proto-dabi-probe`）：分类在 `emitBodies` 里已经完成（`emitModule*` 没有发 body / support /
+    //   prologue，也没写任何产物）；这里从同一份 stats 打诊断报告，然后**在落盘之前**返回 0。
+    //   ⛔ 不写 `.ll` / `.split.txt` / `pin` / `table` / `unsupported.txt`；⛔ 不改报告口径里的
+    //   `specialized+skipped==requested` 不变量（探针模式下 specialized = D-eligible）。
+    if (opt.proto_dabi_probe_only) {
+        reportProtoDabiProbe(opt, components, roots, dispatch_entries, stats);
+        return 0;
     }
     // ★ S7（D53）的覆盖率读数（stderr + `.ll` 头部都有；⛔ 只进读数、不进判据）。
     // ★ AOT v13 / S1b：`%ShimOut` 薄壳的**站点数**（一次性；空清单时恒 0 ⇒ 一个字节都不打）。

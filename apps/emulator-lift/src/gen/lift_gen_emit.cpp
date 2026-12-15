@@ -11746,7 +11746,8 @@ bool emitBodies(const std::vector<GenComponent>& components,
     //   失败者从 `proto_dabi_eas` 里剔除并记进覆盖报告；主发射只看幸存者。
     //   代价 = 选中根的一次额外发射（8 根约 1 s；⛔ 不影响 OFF 产物一个字节）。
     GenIrTarget eff_proto = ir_target;
-    if (ir_target.proto_dabi_skip_unsupported && !ir_target.proto_dabi_eas.empty()) {
+    if ((ir_target.proto_dabi_skip_unsupported || ir_target.proto_dabi_probe_only) &&
+        !ir_target.proto_dabi_eas.empty()) {
         // ★ 探针必须**关掉 skip** 再跑：否则静态预检会把"不支持的根"直接当 thunk 发成功，
         //   探针就会把它误判成幸存者 ⇒ `@lookup_entry` 仍然引用一个不存在的 `@g_<EA>`
         //   （实测 `use of undefined value '@g_4C1EA0'`）。关掉 skip ⇒ D 体的硬检查真的 fire。
@@ -11758,6 +11759,8 @@ bool emitBodies(const std::vector<GenComponent>& components,
         //   ⛔ 不要写死 64：|eas| ≥ 65 时会在"用上一轮超集探出来的幸存者"上退出 —— 那**不是**不动点，
         //   而且最后一轮若收缩到 1 个根，closure 会在主发射翻成 false ⇒ 静默的覆盖损失。
         for (std::size_t round = 0; round <= ir_target.proto_dabi_eas.size(); ++round) {
+            // ★ T0（`--proto-dabi-probe`）：不动点轮数只作诊断读数（默认同样计数，但不打印）。
+            ++stats->proto_dabi_probe_rounds;
             GenIrTarget probe_target = ir_target;
             probe_target.proto_dabi_eas = candidates;
             // ★ 复审 m（closure 同源）：用**用户请求的** closure，⛔ 不要用 `candidates.size()>1` ——
@@ -11803,6 +11806,15 @@ bool emitBodies(const std::vector<GenComponent>& components,
         eff_proto.proto_dabi_eas = candidates;
         eff_proto.proto_dabi_ea = candidates.empty() ? 0u : *candidates.begin();
         eff_proto.proto_dabi_closure = ir_target.proto_dabi_closure;
+    }
+    // ★ T0（`--proto-dabi-probe`）：**只分类、不发射**。上面对每个被请求的 component root 做了与
+    //   `--proto-dabi-skip-unsupported` **同一份**探针（probe_mode / skip 原因文本 / 不动点），
+    //   结果已经在 `stats->proto_dabi_skipped`（每根一条原因）里；此处直接返回，⛔ 不发 SCC / body /
+    //   support / prologue。调用方（`lift-gen`）从 stats 打诊断报告并在落盘前退出。
+    //   false ⇒ 本行不参与任何路径，产物逐字节不变。
+    if (ir_target.proto_dabi_probe_only) {
+        stats->proto_dabi_probe_eligible = eff_proto.proto_dabi_eas.size();
+        return true;
     }
     // ★ S2：发射前按当前 IR 重算 D-root 转移图的 SCC ⇒ 环闸口站点集合（写进 `eff_proto` 的拷贝）。
     if (eff_proto.proto_dabi_closure && !eff_proto.proto_dabi_eas.empty()) {
@@ -12628,6 +12640,12 @@ bool emitModule(const std::vector<GenComponent>& components,
     if (!emitBodies(components, entry_set, dropped_blocks, structure, stats, unsupported, &chunks,
                     ir_target))
         return false;
+    // ★ T0（`--proto-dabi-probe`）：只分类、不发射（`emitBodies` 已在分类后返回）；`lift-gen`
+    //   会从 stats 打报告并在落盘前退出。这里给空文本，保证任何调用方都拿不到“半份产物”。
+    if (ir_target.proto_dabi_probe_only) {
+        out->clear();
+        return true;
+    }
     // ★ P2a：请求了 `--proto-dabi` 却没有任何 component 命中 ⇒ **响亮失败**（⛔ 不静默 no-op）。
     //   ★ P3.5：`--proto-dabi-skip-unsupported` 时**不**在这里失败 —— 跳过是有意的，由下面
     //     的一次性覆盖汇总（`specialized=0 skipped=N` + 每根原因）承担消息面。
@@ -12692,6 +12710,13 @@ bool emitModuleSplit(const std::vector<GenComponent>& components,
     if (!emitBodies(components, entry_set, dropped_blocks, structure, stats, unsupported, &chunks,
                     ir_target, /*externalize_support=*/split > 1, &eff_selected))
         return false;
+    // ★ T0（`--proto-dabi-probe`）：只分类、不发射（`emitBodies` 已在分类后返回）；给空分片
+    //   保证调用方拿不到任何产物文本。
+    if (ir_target.proto_dabi_probe_only) {
+        parts->assign(split, std::string());
+        part_roots->assign(split, std::vector<std::uint32_t>());
+        return true;
+    }
     // ★ P2a：请求了 `--proto-dabi` 却没有任何 component 命中 ⇒ **响亮失败**（⛔ 不静默 no-op）。
     //   ★ P3.5：同 `emitModule` —— skip 模式下由覆盖汇总负责消息面。
     if (ir_target.proto_dabi_ea != 0 && !stats->proto_dabi_mode && !ir_target.proto_dabi_skip_unsupported) {
