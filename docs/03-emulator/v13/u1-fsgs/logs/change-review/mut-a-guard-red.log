@@ -1,0 +1,32 @@
+✔ D 体 fs/gs base：%host → HostCtx.cpu（offsetof）→ X86.fs_base/gs_base 两级取址 (8.1139ms)
+✖ protoDabiNeedsCpuReason 不再拒 fs:/gs 内存操作数（gate 删除） (1.8789ms)
+✔ 保留段寄存器操作数门与 1/2/4 字节内存大小门 (1.0243ms)
+✔ emitProtoBody 的 fail 文案不再声称 fs-gs 不支持 (2.2172ms)
+ℹ tests 4
+ℹ suites 0
+ℹ pass 3
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 331.8122
+
+✖ failing tests:
+
+test at tools\test\dabi-fsgs.test.mjs:200:1
+✖ protoDabiNeedsCpuReason 不再拒 fs:/gs 内存操作数（gate 删除） (1.8789ms)
+  AssertionError [ERR_ASSERTION]: protoDabiNeedsCpuReason 不得再按 seg_fs/seg_gs 拒 fs/gs
+      at TestContext.<anonymous> (file:///E:/Projects/amayui-re-dev/tools/test/dabi-fsgs.test.mjs:207:10)
+      at Test.runInAsyncScope (node:async_hooks:228:14)
+      at Test.run (node:internal/test_runner/test:1118:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:787:18)
+      at Test.postRun (node:internal/test_runner/test:1247:19)
+      at Test.run (node:internal/test_runner/test:1175:12)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:358:3) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: '{\n    if (in.op == Op::Call) {\n        if (!closure) return "guest call / shim / host call";\n        return nullptr;  \n    }\n    if (in.op == Op::Sse) return "SSE";\n    if (in.op == Op::Packed) return "MMX/SSE packed";\n    if (opIsX87(in.op)) return "x87";\n    switch (in.op) {\n        case Op::Hlt:\n        case Op::Int3:\n        case Op::Int:\n        case Op::Other:\n        case Op::Invalid:\n            return closure ? nullptr : "guest stop";\n        case Op::Div:\n        case Op::Idiv:\n            return "div/idiv #DE stop";\n        default:\n            break;\n    }\n    \n    \n    if (in.op == Op::Shl || in.op == Op::Shr || in.op == Op::Sar || in.op == Op::Rol ||\n        in.op == Op::Ror || in.op == Op::Rcl || in.op == Op::Rcr) {\n        if (in.op0().kind == OpKind::Mem && in.ops[1].kind == OpKind::Reg)\n            return "mem-dest shift with register count (mid-block invalidateRegs)";\n    }\n    if (in.op == Op::Shld || in.op == Op::Shrd) {\n        if (in.op0().kind == OpKind::Mem && in.ops[2].kind == OpKind::Reg)\n            return "mem-dest shld/shrd with register count (mid-block invalidateRegs)";\n    }\n    \n    \n    \n    if (in.op == Op::Cmpxchg && in.op0().kind == OpKind::Mem)\n        return "non-lock cmpxchg with memory destination (mid-block invalidateRegs)";\n    if (guestAtomicKindOf(in, nullptr)) return "guest atomic RMW (C2 gate)";\n    if (in.rep != 0 && (in.op == Op::Movs || in.op == Op::Stos || in.op == Op::Lods ||\n                        in.op == Op::Scas || in.op == Op::Cmps)) {\n        \n        \n        if (closure) return nullptr;\n        return "rep string op";\n    }\n    for (int i = 0; i < 3; ++i) {\n        const Operand& op = in.ops[i];\n        if (op.kind == OpKind::Mem && (op.mem.seg_fs || op.mem.seg_gs))\n            return "fs:/gs: memory operand";\n    }\n    return nullptr;\n}',
+    expected: /seg_fs|seg_gs/,
+    operator: 'doesNotMatch',
+    diff: 'simple'
+  }

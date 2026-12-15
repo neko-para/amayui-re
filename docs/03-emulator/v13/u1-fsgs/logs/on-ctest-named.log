@@ -1,0 +1,13 @@
+Test project E:/Projects/amayui-re-dev/apps/emulator-lift/out
+    Start   1: lift-aot-split-manifest
+1/4 Test   #1: lift-aot-split-manifest ..........   Passed    4.51 sec
+    Start   2: lift-aot-ir-target-attrs
+2/4 Test   #2: lift-aot-ir-target-attrs .........   Passed    3.81 sec
+    Start   3: lift-gen-host-hook
+3/4 Test   #3: lift-gen-host-hook ...............   Passed    3.65 sec
+    Start 115: proto-fsgs-lifted
+4/4 Test #115: proto-fsgs-lifted ................   Passed    0.19 sec
+
+100% tests passed, 0 tests failed out of 4
+
+Total Test time (real) =  12.20 sec

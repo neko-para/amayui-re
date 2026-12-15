@@ -1,0 +1,20 @@
+--- le_hit_45EAC0 ---
+le_hit_45EAC0:
+  ret %LiftEntry { i32 0, ptr @g_45EAC0 }
+le_hit_45EBE0:
+--- g_45EAC0_s first fs site ---
+define %g_45EAC0_out @g_45EAC0_s(ptr %host, ptr %mem, i32 %ret_ea, %g_45EAC0_in %ins) #0 {
+entry_pdabi:
+  %st = getelementptr i8, ptr %host, i64 0
+  %t455 = extractvalue %g_45EAC0_in %ins, 0
+  %t454 = extractvalue %g_45EAC0_in %ins, 1
+  %t452 = extractvalue %g_45EAC0_in %ins, 2
+  %t29 = extractvalue %g_45EAC0_in %ins, 3
+  %t1 = extractvalue %g_45EAC0_in %ins, 4
+  %t0 = extractvalue %g_45EAC0_in %ins, 5
+  %t33 = extractvalue %g_45EAC0_in %ins, 6
+  %t37 = extractvalue %g_45EAC0_in %ins, 7
+  %t453 = extractvalue %g_45EAC0_in %ins, 8
+  br label %bb_45EAC0
+
+

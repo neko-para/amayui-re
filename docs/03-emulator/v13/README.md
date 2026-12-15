@@ -45,6 +45,7 @@
 | `wndproc/` | **C1 / `0x4B92F0`（WndProc）的 S5 站点**：普查（analysis）、30 个安全 shim 槽入 `shimShellMigrated` 的设计复审、实现与变更复审 |
 | `split8/` | **全闭包 split=8 修复**（空份 `-`、support header/definitions、跨份 declare、LPT 分桶）：设计 / 复审 / 实现 / 变更复审 + 关键日志（`logs/`） |
 | `s4b/` | **S4b WndProc 家族同步调用**（CreateWindowExA/DestroyWindow/ShowWindow/UpdateWindow/SendMessageA）+ 发射器 C2 + 6 槽入壳：设计 / 复审 / 实现 / 变更复审（含变异红）/ 剩余生产者分析 / fs/gs 设计 + 关键日志（`logs/`、`change-review/`、`fsgs-analysis/`） |
+| `u1-fsgs/` | **U1 D-ABI `fs:`/`gs:` 实现**（`0x45EAC0` 进入 D 入口；split=8 实测后固定上限 22 MiB）：设计复审 / 实现报告 / 独立变更复审（含两处变异红）/ 关键日志（设计在 `s4b/fsgs-design.md`） |
 
 ## 怎么改
 

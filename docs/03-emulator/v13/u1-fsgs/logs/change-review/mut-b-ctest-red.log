@@ -1,0 +1,18 @@
+Test project E:/Projects/amayui-re-dev/apps/emulator-lift/out
+    Start 115: proto-fsgs-lifted
+1/1 Test #115: proto-fsgs-lifted ................***Failed    0.20 sec
+FAIL [U1/fsgs-lifted] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\proto_fsgs_lifted.cpp:91: expected 0xAAAA0001, got 0xBBBB0002  (h->state.r.r[2])
+FAIL [U1/fsgs-lifted] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\proto_fsgs_lifted.cpp:92: value 0xBBBB0002 should differ  (h->state.r.r[2])
+FAIL [U1/fsgs-lifted] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\proto_fsgs_lifted.cpp:95: mem[0x00403000] expected 0x11223344, got 0xAAAA0001
+FAIL [U1/fsgs-lifted] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\proto_fsgs_lifted.cpp:96: mem[0x00402000] expected 0xBBBB0002, got 0x11223344
+FAIL [U1/fsgs-lifted] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\proto_fsgs_lifted.cpp:102: expected 0x11223344, got 0xAAAA0001  (get32(m.mem, kRight))
+lift-proto-fsgs-lifted: 13 checks, 5 failures
+
+
+0% tests passed, 1 tests failed out of 1
+
+Total Test time (real) =   0.26 sec
+
+The following tests FAILED:
+	115 - proto-fsgs-lifted (Failed)
+Errors while running CTest

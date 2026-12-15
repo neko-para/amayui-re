@@ -1,0 +1,12 @@
+✔ D 体 fs/gs base：%host → HostCtx.cpu（offsetof）→ X86.fs_base/gs_base 两级取址 (5.5071ms)
+✔ protoDabiNeedsCpuReason 不再拒 fs:/gs 内存操作数（gate 删除） (0.4697ms)
+✔ 保留段寄存器操作数门与 1/2/4 字节内存大小门 (0.7473ms)
+✔ emitProtoBody 的 fail 文案不再声称 fs-gs 不支持 (0.6673ms)
+ℹ tests 4
+ℹ suites 0
+ℹ pass 4
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 286.6117

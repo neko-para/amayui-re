@@ -1,0 +1,15 @@
+✔ CMakeLists 的每条 add_test / add_executable 都被解析到（解析器不静默漏条） (6.185ms)
+✔ 每个字面量 --flag 都作为字符串字面量出现在目标源文件里 (731.0251ms)
+✔ 没有 flag 的 add_test 与源文件里的用例名对得上（或落在显式例外表里且证据仍在） (386.5386ms)
+✔ D 体 fs/gs base：%host → HostCtx.cpu（offsetof）→ X86.fs_base/gs_base 两级取址 (13.6677ms)
+✔ protoDabiNeedsCpuReason 不再拒 fs:/gs 内存操作数（gate 删除） (2.0566ms)
+✔ 保留段寄存器操作数门与 1/2/4 字节内存大小门 (1.8263ms)
+✔ emitProtoBody 的 fail 文案不再声称 fs-gs 不支持 (2.1499ms)
+ℹ tests 7
+ℹ suites 0
+ℹ pass 7
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1630.8131

@@ -1,0 +1,171 @@
+ninja: warning: premature end of file; recovering
+[1/136] Building CXX object src\CMakeFiles\host.dir\host\token_phase0_report.cpp.obj
+[2/136] Building CXX object src\CMakeFiles\core.dir\core\x86.cpp.obj
+[3/136] Building CXX object src\CMakeFiles\core.dir\core\diag.cpp.obj
+[4/136] Building CXX object src\CMakeFiles\core.dir\core\semantics.cpp.obj
+[5/136] Building CXX object src\CMakeFiles\core.dir\core\fault_state.cpp.obj
+[6/136] Building CXX object src\CMakeFiles\core.dir\core\fault_diag.cpp.obj
+[7/136] Building CXX object src\CMakeFiles\core.dir\core\guest_call.cpp.obj
+[8/136] Building CXX object src\CMakeFiles\host.dir\host\present.cpp.obj
+[9/136] Building CXX object src\CMakeFiles\ui.dir\ui\present_ui.cpp.obj
+[10/136] Building CXX object src\CMakeFiles\core.dir\core\seh.cpp.obj
+[11/136] Building CXX object src\CMakeFiles\core.dir\core\shims.cpp.obj
+[12/136] Building CXX object src\CMakeFiles\core.dir\core\com.cpp.obj
+[13/136] Linking CXX static library src\core.lib
+[14/136] Building CXX object src\CMakeFiles\host.dir\host\instr_hook.cpp.obj
+[15/136] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\input_device.cpp.obj
+[16/136] Building CXX object src\CMakeFiles\host.dir\host\age_insn_profile.cpp.obj
+[17/136] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\input.cpp.obj
+[18/136] Building CXX object src\CMakeFiles\host.dir\host\audio.cpp.obj
+[19/136] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\pointer_core.cpp.obj
+[20/136] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\winmm_context.cpp.obj
+[21/136] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\control_snapshot.cpp.obj
+[22/136] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\host_window.cpp.obj
+[23/136] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\winmm_timers.cpp.obj
+[24/136] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\png_decode.cpp.obj
+[25/136] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\math.cpp.obj
+[26/136] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\input_script.cpp.obj
+[27/136] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\dshow\audio_render.cpp.obj
+[28/136] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\ddraw_surface.cpp.obj
+[29/136] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\d3d9.cpp.obj
+[30/136] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\d3dx9_x.cpp.obj
+[31/136] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\d3dx9_sprite.cpp.obj
+[32/136] Building CXX object src\CMakeFiles\host.dir\host\bundle_manifest.cpp.obj
+[33/136] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\dshow\media_type.cpp.obj
+[34/136] Linking CXX static library src\host.lib
+[35/136] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\d3dx9_mesh.cpp.obj
+[36/136] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\dshow\decoder_feed.cpp.obj
+[37/136] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\dshow\graph.cpp.obj
+[38/136] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\dshow\objects.cpp.obj
+[39/136] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\dshow\guest_invoke.cpp.obj
+[40/136] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\present_sdl.cpp.obj
+[41/136] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\d3d9_gpu.cpp.obj
+[42/136] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\register.cpp.obj
+[43/136] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\control_input.cpp.obj
+[44/136] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\d3d9_pipeline.cpp.obj
+[45/136] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\register_import_gaps.cpp.obj
+[46/136] Building CXX object src\CMakeFiles\ui.dir\ui\script_quickjs.cpp.obj
+[47/136] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\kernel32_mem.cpp.obj
+[48/136] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\kernel32_sync.cpp.obj
+[49/136] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\kernel32_error_tls.cpp.obj
+[50/136] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\kernel32_string.cpp.obj
+[51/136] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\kernel32_time.cpp.obj
+[52/136] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\kernel32_process.cpp.obj
+[53/136] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\gdi32_boot.cpp.obj
+[54/136] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\kernel32_version.cpp.obj
+[55/136] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\kernel32_bootstrap.cpp.obj
+[56/136] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\kernel32_agerc.cpp.obj
+[57/136] Building C object third_party\quickjs-ng\CMakeFiles\lift-qjs.dir\quickjs.c.obj
+[58/136] Linking C static library third_party\quickjs-ng\lift-qjs.lib
+[59/136] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\gdi32_object.cpp.obj
+[60/136] Linking CXX static library src\ui.lib
+[61/136] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\user32_menu.cpp.obj
+[62/136] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\user32_resource.cpp.obj
+[63/136] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\user32_window.cpp.obj
+[64/136] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\user32_input.cpp.obj
+[65/136] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\kernel32_file.cpp.obj
+[66/136] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\dynamic_exports.cpp.obj
+[67/136] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\gdi32_font.cpp.obj
+[68/136] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\ddraw.cpp.obj
+[69/136] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\gdi32_region.cpp.obj
+[70/136] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\shell32.cpp.obj
+[71/136] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\shlwapi.cpp.obj
+[72/136] Building CXX object src\CMakeFiles\plugin.dir\plugin\guest_read.cpp.obj
+[73/136] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\winmm_joystick.cpp.obj
+[74/136] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\advapi32_registry.cpp.obj
+[75/136] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\d3dx9.cpp.obj
+[76/136] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\imagehlp.cpp.obj
+[77/136] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\winmm_audio.cpp.obj
+[78/136] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\d3d9.cpp.obj
+[79/136] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\dsound.cpp.obj
+[80/136] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\mf_video.cpp.obj
+[81/136] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\d3dx9_mesh.cpp.obj
+[82/136] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\quartz_video.cpp.obj
+[83/136] Building CXX object src\CMakeFiles\plugin.dir\plugin\plugin_script_opcode_install.cpp.obj
+[84/136] Building CXX object src\CMakeFiles\plugin.dir\plugin\plugin_script_format.cpp.obj
+[85/136] Building CXX object src\CMakeFiles\plugin.dir\plugin\plugin_script_operands.cpp.obj
+[86/136] Building CXX object src\CMakeFiles\plugin.dir\plugin\plugin_appdata.cpp.obj
+[87/136] Building CXX object src\CMakeFiles\aot.dir\aot\seh_boundary.cpp.obj
+[88/136] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\d3dx9_effect.cpp.obj
+[89/136] Building CXX object src\CMakeFiles\plugin.dir\plugin\plugin_search.cpp.obj
+[90/136] Building CXX object src\CMakeFiles\aot.dir\aot\fpu_bridge.cpp.obj
+[91/136] Building CXX object src\CMakeFiles\plugin.dir\plugin\plugin_script_bins.cpp.obj
+[92/136] Building CXX object src\CMakeFiles\plugin.dir\plugin\plugin_script_opcode.cpp.obj
+[93/136] Building CXX object src\CMakeFiles\aot.dir\aot\aot_feeder.cpp.obj
+[94/136] Building CXX object src\CMakeFiles\aot.dir\aot\aot_winmm.cpp.obj
+[95/136] Building CXX object src\CMakeFiles\aot.dir\aot\host_hook.cpp.obj
+[96/136] Building CXX object src\CMakeFiles\aot.dir\aot\aot_run.cpp.obj
+[97/136] Building CXX object src\CMakeFiles\aot.dir\aot\lift_sync_stub.cpp.obj
+[98/136] Building CXX object src\CMakeFiles\aot.dir\aot\exec_string.cpp.obj
+[99/136] Building CXX object src\CMakeFiles\aot.dir\aot\lift_abi.cpp.obj
+[100/136] Building CXX object src\CMakeFiles\plugin.dir\plugin\plugin_host.cpp.obj
+[101/136] Building CXX object src\CMakeFiles\aot.dir\aot\frame_bucket.cpp.obj
+[102/136] Building CXX object src\CMakeFiles\aot.dir\aot\exec_fpu.cpp.obj
+[103/136] Building CXX object src\gen\CMakeFiles\lift-build.dir\__\core\x86.cpp.obj
+[104/136] Building CXX object src\CMakeFiles\aot.dir\aot\aot_host.cpp.obj
+[105/136] Building CXX object src\CMakeFiles\aot.dir\aot\window_prof.cpp.obj
+[106/136] Building CXX object src\CMakeFiles\plugin.dir\plugin\plugin_patch_index.cpp.obj
+[107/136] Building CXX object src\gen\CMakeFiles\lift-build.dir\__\core\com.cpp.obj
+[108/136] Building CXX object src\gen\CMakeFiles\lift-build.dir\__\core\guest_call.cpp.obj
+[109/136] Building CXX object src\CMakeFiles\amayui-runtime.dir\core\runtime_anchor.cpp.obj
+[110/136] Building CXX object src\gen\CMakeFiles\lift-build.dir\__\core\seh.cpp.obj
+[111/136] Building CXX object src\gen\CMakeFiles\lift-build.dir\__\core\fault_state.cpp.obj
+[112/136] Building CXX object src\gen\CMakeFiles\lift-build.dir\__\core\fault_diag.cpp.obj
+[113/136] Building CXX object src\CMakeFiles\aot.dir\aot\window_profile.cpp.obj
+[114/136] Building CXX object src\gen\CMakeFiles\lift-build.dir\__\core\semantics.cpp.obj
+[115/136] Building CXX object src\gen\CMakeFiles\lift-build.dir\__\core\shims.cpp.obj
+[116/136] Building CXX object src\gen\CMakeFiles\lift-build.dir\__\core\diag.cpp.obj
+[117/136] Building CXX object src\gen\CMakeFiles\lift-build.dir\__\core\script_index.cpp.obj
+[118/136] Building CXX object src\gen\CMakeFiles\lift-build.dir\lift_iat.cpp.obj
+[119/136] Building CXX object src\CMakeFiles\plugin.dir\plugin\plugin_index.cpp.obj
+[120/136] Building CXX object src\gen\CMakeFiles\lift-build.dir\lift_struct.cpp.obj
+[121/136] Building CXX object src\CMakeFiles\plugin.dir\plugin\plugin_config.cpp.obj
+[122/136] Building CXX object src\gen\CMakeFiles\lift-build.dir\__\core\vfs.cpp.obj
+[123/136] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\control_ws.cpp.obj
+[124/136] Linking CXX static library src\win32-obj.lib
+[125/136] Linking CXX static library src\win32-shim.lib
+[126/136] Linking CXX static library src\plugin.lib
+[127/136] Linking CXX static library src\aot.lib
+[128/136] Linking CXX static library src\amayui-runtime.lib
+[129/136] Building CXX object src\gen\CMakeFiles\emulator-lift-gen.dir\lift_gen.cpp.obj
+[130/136] Building CXX object src\gen\CMakeFiles\lift-build.dir\lift_gen_emit.cpp.obj
+[131/136] Linking CXX static library src\gen\lift-build.lib
+[132/136] Linking CXX executable emulator-lift-gen.exe
+[133/136] lift-proto-fsgs-lifted: PE -> @g_401000 (--proto-dabi, P2b closure)
+lift-gen: [IAT call-reg] sites=0 functions=0 imports=0 (slot_not_in_imports=0)
+lift-gen: [S7] host hook EA 004BA718 is not in this module's entry set (small-root-set module) => not listing a checkpoint
+lift-gen: [S7] host hook EA 004BAA33 is not in this module's entry set (small-root-set module) => not listing a checkpoint
+proto-dabi-handoff-sites: hook=0 dyn=0 resume-d2d=0 resume-shell=0 resume-du=0 cycle-keep=0 other=0 total=0
+proto-dabi-tail: candidates-droot=0 (jcc=0 inline=0) transferred-droot=0 (jcc=0 inline=0) skipped-cycle=0 (jcc=0 inline=0) candidates-uref=0 (jcc=0 inline=0) transferred-uref=0 (jcc=0 inline=0) cycle-sccs=0 cycle-nodes=0 cycle-gate-sites=0
+lift-gen: [D2 tick] 内联 load/add/store=2 · @lift_tick call=2
+lift-gen: [S7 结构翻译] ret 站点 宿主ret=4 回派发器=0 · call 站点 宿主call=0 lift_dyn=0 shim派发=0 其余派发=0 · 跨函数 jmp 尾巴调用=0 lift_dyn=0 派发=0 · 跨函数 jcc 尾巴调用（臂）=0 · tail call 合计=0
+lift-gen: [EFLAGS 活性 S3-c] 块=2 零 flags 块=0 need_in=ALL=2 need_out=ALL=2 escape=2（ret=2 间接=0 无块=0）静态边落空=0 · 物化站点=4（真的发 IR=0）· 块尾位数 cf/pf/af/zf/sf/of=2/2/2/2/2/2 · 屏障站点=0（必须 0）· 原子闸站点=0 · 融合读者=0
+lift-gen: [S7 relax] contagion-relax=on noret-relax=on（OFF 档 = 8 份 .ll 与 round1/ll-off 逐字节相同）
+lift-gen: [S7 criteria] unit roots=2 self-pass=2 structurable=2 (self-downgrade=0 - callgraph contagion=0) - primary causes variable-stack=0 writes-return-slot=0 indirect-call=0 dynamic-return=0 off-table-callee=0
+lift-gen: [S7 criteria/site accounts] ret=2 (in structured units=2) - call=0 (static=0 indirect=0) => host-call=0 lift_dyn=0 shim-dispatch=0 other-dispatch=0 - jmp=0(static=0 indirect=0)
+lift-gen: [S7 downgrade] total 0 unit roots are not structurable (one line each above)
+lift-gen: [static call closure D14/off] soft-roots=0 dropped: outside=0 undecodable=0 overlap=0 - shim targets skipped=0
+lift-gen: [code-pointer immediates D15/off] soft-roots=0 dropped: outside=0 undecodable=0 overlap=0 - shim targets skipped=0 - sites=0 (imm inside an executable section=0)
+lift-gen: [static code pointers D17/off] soft-roots=0 dropped: outside=0 undecodable=0 overlap=0 - shim targets skipped=0 - sites=0 (value inside an executable section=0) - distinct candidates=0 - already in entry set/already judged=0
+lift-gen: [executable jump table D26/off] soft-roots=0 (still in entry set at the end=0) dropped: outside=0 undecodable=0 overlap=0 - shim targets skipped=0 - rounds=0 - aligned dword sites=0 (value inside an executable section=0) - unaligned imm32 sites=1 (push=0 - mov=1 - value inside an executable section=0, found only by this scan=0) - distinct candidates (union)=0 - already in entry set/already judged=0 - already a block start=0 - decodable=0 - undecodable=0 - blocked by overlap=0
+lift-gen: [jump-table entries D21] added=0 (entries only, 0 new blocks) - executable-section 4-byte aligned dword sites=128 (value==an existing block start=0, distinct targets=0) - already in entry set=0 - orphan promotions=0
+lift-gen: roots=2 entries=2 functions=2 blocks=2 insns=6 promotions=0 traps=2(0 unsupported + 2 bad)
+lift-gen: host-hook sites=0 (fixed-EA IR injection: recovery + skip-logo; product closure expected 2)
+lift-gen: dropped derived leaders 0 (0 undecodable + 0 inside already-emitted block bytes)
+lift-gen: static call closure off soft-roots=0 (new unit roots) - dropped: outside=0 undecodable=0 overlap=0 - shim targets skipped=0
+lift-gen: code-pointer immediates (D15) off soft-roots=0 (new unit roots) - dropped: outside=0 undecodable=0 overlap=0 - shim targets skipped=0
+lift-gen: memory-writing mov imm32: sites=0 (of which imm falls inside an executable section=0)
+lift-gen: static code pointers (D17) off soft-roots=0 (new unit roots) - dropped: outside=0 undecodable=0 overlap=0 - shim targets skipped=0
+lift-gen: 4-byte aligned dwords in non-executable sections: sites=0 (value inside an executable section=0) - distinct candidates=0 - already in entry set/already judged=0
+lift-gen: of which blocked before acceptance (inside already-emitted block byte range) = 0
+lift-gen: executable-section jump-table targets (D26) off soft-roots=0 (new unit roots = **may add blocks**) - dropped: outside=0 undecodable=0 overlap=0 - shim targets skipped=0 - fixed-point rounds=0 - still in entry set=0
+lift-gen: unaligned imm32 candidate surface (D26 second scan): sites=1 (push imm32=0 - mov reg, imm32=1) - value inside an executable section=0 - distinct candidates=0 (of which found only by this scan=0)
+lift-gen: executable code-pointer candidate surface (aligned dwords union unaligned imm32): aligned dword sites=0 - value inside an executable section=0 - distinct candidates (union)=0 - already in entry set/already judged=0 - already a block start (handled as kind 4, D21)=0 - decodable=0 - undecodable=0 - blocked by overlap=0 - shim stubs=0
+lift-gen: jump-table items (S3/P2) on candidates=0 - accepted as leaders (before block building)=0 - already entries=0 - outside=0 - shim=0 - inside a table range=0 - undecodable=0 - overlaps an emitted block=0
+lift-gen: jump-table recognition (S1) on - sites=0 - candidate tables=0 - recognised=0 (srcA=0 srcB=0) - rejected=0 (of which (5) range covers a root/call target=0) - items=0 - passes=1 - switches exclude=1 items=1
+lift-gen: jump-table ranges excluded from decoding (S2/P1) on - leaders blocked by a range=0 (root exceptions=0) - call return EAs inside a range=0
+lift-gen: jump-table entries (D21) added=0 (entries only; 0 new blocks / 0 new instructions) - executable-section 4-byte aligned dword sites=128 (value==an existing block start=0, distinct targets=0) - already in entry set=0 - orphan promotions=0
+lift-gen: entry-set convergence guard: entry EAs without a block=0 (=> dropped from the entry set, edges to them emit ret i32)
+[134/136] lift-proto-fsgs-lifted: @g_401000 -> .obj (clang -c -O2)
+[135/136] Building CXX object CMakeFiles\lift-proto-fsgs-lifted.dir\tests\proto_fsgs_lifted.cpp.obj
+[136/136] Linking CXX executable tests\lift-proto-fsgs-lifted.exe

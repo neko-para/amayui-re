@@ -1,0 +1,1 @@
+lift-gen --verify-split: OK (LIFT_AOT_SPLIT=8; sum-functions=8331; max-part=21376838 B)

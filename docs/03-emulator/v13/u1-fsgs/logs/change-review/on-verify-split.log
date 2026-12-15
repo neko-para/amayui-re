@@ -1,0 +1,1 @@
+lift-gen --verify-split: skip (no lift_pin.h / lift_table.inc: this build has no AOT artifacts)

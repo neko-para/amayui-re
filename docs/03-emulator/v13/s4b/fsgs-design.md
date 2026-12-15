@@ -8,6 +8,8 @@
   - `docs/03-emulator/v13/split8/logs/on-repro-verify-split.log`：`max-part=20341728 B`（20 MiB 上界 `20971520`，余量 **629,792 B**）
   - 另注（不是本轮基线、但说明余量在动）：`.tmp/v13-s4b/impl/on-gen.log:20` 已有 `specialized=811 skipped=521`，`.tmp/v13-s4b/impl/on-verify-split.log` 已有 `max-part=20461026 B`（余量 510,494 B）——这应是 S4b/C2 在途树的读数，U1 必须在它落定后重读基线。
 
+> **2026-12-16 入库追记**：本设计的“超 20 MiB 就停下等裁决 / 不改 cap”条文已被 2026-12-15 用户裁决取代（保持 split=8、按实测 max-part 提高固定上界）。实现已落（提交 `3e2f3ef7`）：实测 `max-part=21,376,838 B`，新固定上界 **22 MiB = 23,068,672 B**；ON split=8 `specialized=1003 skipped=329`、`fs:/gs` 234→0、`0x45EAC0` 进入 D 入口。实现 / 复审 / 日志见 `docs/03-emulator/v13/u1-fsgs/`；以下旧基线 / 旧命令保留为当时记录。
+
 ## §1 结论与最小方案
 
 1. **234 个根的实际形状非常单一**：全部只有 **`fs:0`**，**没有 `gs:`**、没有非零/索引/基址形式的 fs/gs 偏移；全部是 32 位 `mov`，既有读也有写：

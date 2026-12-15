@@ -1,0 +1,486 @@
+ninja: warning: premature end of file; recovering
+[1/152] Building CXX object src\CMakeFiles\host.dir\host\token_phase0_report.cpp.obj
+[2/152] Building CXX object src\CMakeFiles\core.dir\core\x86.cpp.obj
+[3/152] Building CXX object src\CMakeFiles\core.dir\core\semantics.cpp.obj
+[4/152] Building CXX object src\CMakeFiles\core.dir\core\seh.cpp.obj
+[5/152] Building CXX object src\CMakeFiles\core.dir\core\fault_diag.cpp.obj
+[6/152] Building CXX object src\CMakeFiles\core.dir\core\fault_state.cpp.obj
+[7/152] Building CXX object src\CMakeFiles\core.dir\core\guest_call.cpp.obj
+[8/152] Building CXX object src\CMakeFiles\host.dir\host\present.cpp.obj
+[9/152] Building CXX object src\CMakeFiles\ui.dir\ui\present_ui.cpp.obj
+[10/152] Building CXX object src\CMakeFiles\core.dir\core\diag.cpp.obj
+[11/152] Building CXX object src\CMakeFiles\core.dir\core\com.cpp.obj
+[12/152] Building CXX object src\CMakeFiles\core.dir\core\shims.cpp.obj
+[13/152] Linking CXX static library src\core.lib
+[14/152] Building CXX object src\CMakeFiles\host.dir\host\instr_hook.cpp.obj
+[15/152] Building CXX object src\CMakeFiles\host.dir\host\age_insn_profile.cpp.obj
+[16/152] Building CXX object src\CMakeFiles\host.dir\host\audio.cpp.obj
+[17/152] Building CXX object src\gen\CMakeFiles\lift-build.dir\__\core\x86.cpp.obj
+[18/152] Building CXX object src\gen\CMakeFiles\lift-build.dir\__\core\fault_state.cpp.obj
+[19/152] Building CXX object src\gen\CMakeFiles\lift-build.dir\__\core\seh.cpp.obj
+[20/152] Building CXX object src\gen\CMakeFiles\lift-build.dir\__\core\semantics.cpp.obj
+[21/152] Building CXX object src\gen\CMakeFiles\lift-build.dir\__\core\fault_diag.cpp.obj
+[22/152] Building CXX object src\gen\CMakeFiles\lift-build.dir\__\core\com.cpp.obj
+[23/152] Building CXX object src\gen\CMakeFiles\lift-build.dir\__\core\guest_call.cpp.obj
+[24/152] Building CXX object src\gen\CMakeFiles\lift-build.dir\__\core\shims.cpp.obj
+[25/152] Building CXX object src\gen\CMakeFiles\lift-build.dir\lift_iat.cpp.obj
+[26/152] Building CXX object src\gen\CMakeFiles\lift-build.dir\__\core\script_index.cpp.obj
+[27/152] Building CXX object src\gen\CMakeFiles\lift-build.dir\__\core\diag.cpp.obj
+[28/152] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\input_device.cpp.obj
+[29/152] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\host_window.cpp.obj
+[30/152] Building CXX object src\CMakeFiles\host.dir\host\bundle_manifest.cpp.obj
+[31/152] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\input.cpp.obj
+[32/152] Building CXX object src\gen\CMakeFiles\lift-build.dir\lift_struct.cpp.obj
+[33/152] Linking CXX static library src\host.lib
+[34/152] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\control_snapshot.cpp.obj
+[35/152] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\winmm_context.cpp.obj
+[36/152] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\pointer_core.cpp.obj
+[37/152] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\winmm_timers.cpp.obj
+[38/152] Building CXX object src\CMakeFiles\ui.dir\ui\script_quickjs.cpp.obj
+[39/152] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\png_decode.cpp.obj
+[40/152] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\input_script.cpp.obj
+[41/152] Building CXX object src\gen\CMakeFiles\lift-build.dir\__\core\vfs.cpp.obj
+[42/152] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\d3dx9_sprite.cpp.obj
+[43/152] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\dshow\audio_render.cpp.obj
+[44/152] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\math.cpp.obj
+[45/152] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\d3dx9_x.cpp.obj
+[46/152] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\d3d9.cpp.obj
+[47/152] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\ddraw_surface.cpp.obj
+[48/152] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\dshow\media_type.cpp.obj
+[49/152] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\dshow\decoder_feed.cpp.obj
+[50/152] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\dshow\graph.cpp.obj
+[51/152] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\d3dx9_mesh.cpp.obj
+[52/152] Building C object third_party\quickjs-ng\CMakeFiles\lift-qjs.dir\quickjs.c.obj
+[53/152] Linking C static library third_party\quickjs-ng\lift-qjs.lib
+[54/152] Linking CXX static library src\ui.lib
+[55/152] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\d3d9_gpu.cpp.obj
+[56/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\register.cpp.obj
+[57/152] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\dshow\objects.cpp.obj
+[58/152] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\dshow\guest_invoke.cpp.obj
+[59/152] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\control_input.cpp.obj
+[60/152] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\d3d9_pipeline.cpp.obj
+[61/152] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\present_sdl.cpp.obj
+[62/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\register_import_gaps.cpp.obj
+[63/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\kernel32_mem.cpp.obj
+[64/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\kernel32_error_tls.cpp.obj
+[65/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\gdi32_boot.cpp.obj
+[66/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\kernel32_sync.cpp.obj
+[67/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\kernel32_time.cpp.obj
+[68/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\kernel32_string.cpp.obj
+[69/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\kernel32_process.cpp.obj
+[70/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\kernel32_bootstrap.cpp.obj
+[71/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\user32_menu.cpp.obj
+[72/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\kernel32_agerc.cpp.obj
+[73/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\kernel32_version.cpp.obj
+[74/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\user32_input.cpp.obj
+[75/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\user32_window.cpp.obj
+[76/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\user32_resource.cpp.obj
+[77/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\kernel32_file.cpp.obj
+[78/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\gdi32_region.cpp.obj
+[79/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\dynamic_exports.cpp.obj
+[80/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\gdi32_object.cpp.obj
+[81/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\gdi32_font.cpp.obj
+[82/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\ddraw.cpp.obj
+[83/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\shell32.cpp.obj
+[84/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\imagehlp.cpp.obj
+[85/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\shlwapi.cpp.obj
+[86/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\d3dx9.cpp.obj
+[87/152] Building CXX object src\CMakeFiles\plugin.dir\plugin\guest_read.cpp.obj
+[88/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\advapi32_registry.cpp.obj
+[89/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\d3d9.cpp.obj
+[90/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\winmm_audio.cpp.obj
+[91/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\d3dx9_mesh.cpp.obj
+[92/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\dsound.cpp.obj
+[93/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\winmm_joystick.cpp.obj
+[94/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\mf_video.cpp.obj
+[95/152] Building CXX object src\CMakeFiles\plugin.dir\plugin\plugin_script_operands.cpp.obj
+[96/152] Building CXX object src\CMakeFiles\plugin.dir\plugin\plugin_script_opcode_install.cpp.obj
+[97/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\d3dx9_effect.cpp.obj
+[98/152] Building CXX object src\CMakeFiles\plugin.dir\plugin\plugin_script_format.cpp.obj
+[99/152] Building CXX object src\CMakeFiles\plugin.dir\plugin\plugin_appdata.cpp.obj
+[100/152] Building CXX object src\CMakeFiles\win32-shim.dir\win32-shim\quartz_video.cpp.obj
+[101/152] Building CXX object src\CMakeFiles\plugin.dir\plugin\plugin_script_bins.cpp.obj
+[102/152] Building CXX object src\CMakeFiles\aot.dir\aot\seh_boundary.cpp.obj
+[103/152] Building CXX object src\CMakeFiles\plugin.dir\plugin\plugin_search.cpp.obj
+[104/152] Building CXX object src\CMakeFiles\aot.dir\aot\fpu_bridge.cpp.obj
+[105/152] Building CXX object src\CMakeFiles\plugin.dir\plugin\plugin_script_opcode.cpp.obj
+[106/152] Building CXX object src\gen\CMakeFiles\emulator-lift-gen.dir\lift_gen.cpp.obj
+[107/152] Building CXX object src\CMakeFiles\aot.dir\aot\host_hook.cpp.obj
+[108/152] Building CXX object src\CMakeFiles\aot.dir\aot\aot_feeder.cpp.obj
+[109/152] Building CXX object src\CMakeFiles\plugin.dir\plugin\plugin_host.cpp.obj
+[110/152] Building CXX object src\CMakeFiles\aot.dir\aot\lift_sync_stub.cpp.obj
+[111/152] Building CXX object src\CMakeFiles\aot.dir\aot\aot_winmm.cpp.obj
+[112/152] Building CXX object src\CMakeFiles\aot.dir\aot\aot_run.cpp.obj
+[113/152] Building CXX object src\CMakeFiles\aot.dir\aot\lift_abi.cpp.obj
+[114/152] Building CXX object src\CMakeFiles\amayui-runtime.dir\core\runtime_anchor.cpp.obj
+[115/152] Building CXX object src\CMakeFiles\aot.dir\aot\exec_fpu.cpp.obj
+[116/152] Building CXX object src\CMakeFiles\aot.dir\aot\exec_string.cpp.obj
+[117/152] Building CXX object src\CMakeFiles\aot.dir\aot\frame_bucket.cpp.obj
+[118/152] Building CXX object src\CMakeFiles\aot.dir\aot\window_prof.cpp.obj
+[119/152] Building CXX object src\CMakeFiles\aot.dir\aot\aot_host.cpp.obj
+[120/152] Building CXX object src\CMakeFiles\entry.dir\entry\app_config.cpp.obj
+[121/152] Building CXX object src\CMakeFiles\entry.dir\entry\cli_config.cpp.obj
+[122/152] Building CXX object src\CMakeFiles\plugin.dir\plugin\plugin_patch_index.cpp.obj
+[123/152] Building CXX object src\CMakeFiles\aot.dir\aot\window_profile.cpp.obj
+[124/152] Building CXX object src\CMakeFiles\plugin.dir\plugin\plugin_index.cpp.obj
+[125/152] Building CXX object src\CMakeFiles\entry.dir\entry\cli_config_json.cpp.obj
+[126/152] Building CXX object src\CMakeFiles\entry.dir\entry\app_config_json.cpp.obj
+[127/152] Building CXX object src\CMakeFiles\plugin.dir\plugin\plugin_config.cpp.obj
+[128/152] Building CXX object src\CMakeFiles\entry.dir\entry\run_app.cpp.obj
+[129/152] Building CXX object src\CMakeFiles\win32-obj.dir\win32-obj\control_ws.cpp.obj
+[130/152] Linking CXX static library src\win32-obj.lib
+[131/152] Linking CXX static library src\win32-shim.lib
+[132/152] Linking CXX static library src\plugin.lib
+[133/152] Linking CXX static library src\aot.lib
+[134/152] Linking CXX static library src\amayui-runtime.lib
+[135/152] Linking CXX static library src\entry.lib
+[136/152] Building CXX object src\gen\CMakeFiles\lift-build.dir\lift_gen_emit.cpp.obj
+[137/152] Linking CXX static library src\gen\lift-build.lib
+[138/152] Linking CXX executable emulator-lift-gen.exe
+[139/152] lift-aot: closure-gate + roots/PE -> out/aot/lift_aot*.ll (split=8) + lift_pin.h + lift_table.inc
+proto-dabi: specialized=1003 skipped=329 of 1332
+proto-dabi:   skip 0x401100 proto-dabi v13 S5: call site 0x401222 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00401222
+proto-dabi:   skip 0x4016C0 proto-dabi v13 S5: call site 0x40172A matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x0040172A
+proto-dabi:   skip 0x403500 proto-dabi: x87 @ insn 0x403543 @ 0x00403500
+proto-dabi:   skip 0x403F40 proto-dabi v13 S5: call site 0x403FC4 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00403FC4
+proto-dabi:   skip 0x407540 proto-dabi v13 S5: call site 0x40759B matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x0040759B
+proto-dabi:   skip 0x4078E0 proto-dabi v13 S5: call site 0x407926 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00407926
+proto-dabi:   skip 0x408A40 proto-dabi v13 S5: call site 0x408AA7 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00408AA7
+proto-dabi:   skip 0x409A40 proto-dabi v13 S5: call site 0x409AA7 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00409AA7
+proto-dabi:   skip 0x40AEE0 proto-dabi v13 S5: call site 0x40B207 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x0040B207
+proto-dabi:   skip 0x40DC30 proto-dabi v1: D-D site in bb_40DC83 touches canonical before the call (stores=12 gep=18) @ 0x0040DC9E
+proto-dabi:   skip 0x40DF10 proto-dabi v1: D-D site in bb_40E431 touches canonical before the call (stores=11 gep=18) @ 0x0040E44D
+proto-dabi:   skip 0x414AC0 proto-dabi: div/idiv #DE stop @ insn 0x4151DD @ 0x00414AC0
+proto-dabi:   skip 0x415640 proto-dabi v1: D-D site in bb_415C0F touches canonical before the call (stores=22 gep=27) @ 0x00415D60
+proto-dabi:   skip 0x417800 proto-dabi: x87 @ insn 0x418046 @ 0x00417800
+proto-dabi:   skip 0x418CC0 proto-dabi v13 S5/B: guest-call resume 0x418E00 is outside the component and is not a dispatchable entry (lift_table.inc) @ 0x00418DFB
+proto-dabi:   skip 0x41B640 proto-dabi: x87 @ insn 0x41B6A4 @ 0x0041B640
+proto-dabi:   skip 0x41BF50 proto-dabi: x87 @ insn 0x41C089 @ 0x0041BF50
+proto-dabi:   skip 0x41C300 proto-dabi: x87 @ insn 0x41C381 @ 0x0041C300
+proto-dabi:   skip 0x41C350 proto-dabi: x87 @ insn 0x41C350 @ 0x0041C350
+proto-dabi:   skip 0x41C439 proto-dabi: x87 @ insn 0x41C439 @ 0x0041C439
+proto-dabi:   skip 0x41ED80 proto-dabi v1: D-D site in bb_41EDB9 touches canonical before the call (stores=12 gep=18) @ 0x0041EE06
+proto-dabi:   skip 0x4218D0 proto-dabi v13 S5: call site 0x42195C matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x0042195C
+proto-dabi:   skip 0x422E70 proto-dabi: x87 @ insn 0x422EF4 @ 0x00422E70
+proto-dabi:   skip 0x4230F0 proto-dabi: x87 @ insn 0x42311A @ 0x004230F0
+proto-dabi:   skip 0x424970 proto-dabi: x87 @ insn 0x424AE7 @ 0x00424970
+proto-dabi:   skip 0x428E00 proto-dabi: div/idiv #DE stop @ insn 0x428E39 @ 0x00428E00
+proto-dabi:   skip 0x428F10 proto-dabi: div/idiv #DE stop @ insn 0x428F49 @ 0x00428F10
+proto-dabi:   skip 0x429020 proto-dabi: div/idiv #DE stop @ insn 0x4290A5 @ 0x00429020
+proto-dabi:   skip 0x42A420 proto-dabi: x87 @ insn 0x42A4CE @ 0x0042A420
+proto-dabi:   skip 0x42B4B0 proto-dabi: x87 @ insn 0x42B56C @ 0x0042B4B0
+proto-dabi:   skip 0x42BA00 proto-dabi: x87 @ insn 0x42BA76 @ 0x0042BA00
+proto-dabi:   skip 0x42BAC0 proto-dabi: x87 @ insn 0x42BAC2 @ 0x0042BAC0
+proto-dabi:   skip 0x430C30 proto-dabi: x87 @ insn 0x430C55 @ 0x00430C30
+proto-dabi:   skip 0x432150 proto-dabi: x87 @ insn 0x43221B @ 0x00432150
+proto-dabi:   skip 0x434910 proto-dabi: div/idiv #DE stop @ insn 0x4349DD @ 0x00434910
+proto-dabi:   skip 0x434D00 proto-dabi: div/idiv #DE stop @ insn 0x434D2B @ 0x00434D00
+proto-dabi:   skip 0x434E00 proto-dabi: div/idiv #DE stop @ insn 0x434E2B @ 0x00434E00
+proto-dabi:   skip 0x4350F0 proto-dabi v13 S5: call site 0x435195 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00435195
+proto-dabi:   skip 0x438CC0 proto-dabi v13 S5: call site 0x438CE7 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00438CE7
+proto-dabi:   skip 0x454710 proto-dabi v13 S5: call site 0x45471C matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x0045471C
+proto-dabi:   skip 0x454A20 proto-dabi v13 S5: call site 0x454AC3 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00454AC3
+proto-dabi:   skip 0x454D30 proto-dabi: div/idiv #DE stop @ insn 0x454EB2 @ 0x00454D30
+proto-dabi:   skip 0x455170 proto-dabi: div/idiv #DE stop @ insn 0x4551AB @ 0x00455170
+proto-dabi:   skip 0x455420 proto-dabi v13 S5: call site 0x4554AB matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004554AB
+proto-dabi:   skip 0x455560 proto-dabi v13 S5: call site 0x455594 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00455594
+proto-dabi:   skip 0x455620 proto-dabi v13 S5: call site 0x455674 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00455674
+proto-dabi:   skip 0x455750 proto-dabi v13 S5: call site 0x455838 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00455838
+proto-dabi:   skip 0x4559C0 proto-dabi v13 S5: call site 0x455B8D matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00455B8D
+proto-dabi:   skip 0x455C60 proto-dabi v13 S5: call site 0x455CA6 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00455CA6
+proto-dabi:   skip 0x456C90 proto-dabi v13 S5: call site 0x456CDF matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00456CDF
+proto-dabi:   skip 0x456DF0 proto-dabi v13 S5: call site 0x456E3B matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00456E3B
+proto-dabi:   skip 0x456F40 proto-dabi v13 S5: call site 0x456F8B matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00456F8B
+proto-dabi:   skip 0x4581F0 proto-dabi: x87 @ insn 0x45844B @ 0x004581F0
+proto-dabi:   skip 0x458AD0 proto-dabi: x87 @ insn 0x458D44 @ 0x00458AD0
+proto-dabi:   skip 0x459A20 proto-dabi v13 S5: call site 0x459AB9 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00459AB9
+proto-dabi:   skip 0x459C50 proto-dabi v13 S5: call site 0x459CFF matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00459CFF
+proto-dabi:   skip 0x459F40 proto-dabi: x87 @ insn 0x45A149 @ 0x00459F40
+proto-dabi:   skip 0x45A6E0 proto-dabi: x87 @ insn 0x45A7F8 @ 0x0045A6E0
+proto-dabi:   skip 0x45D660 proto-dabi: x87 @ insn 0x45D6C7 @ 0x0045D660
+proto-dabi:   skip 0x45F6C0 proto-dabi v13 S5: call site 0x45F767 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x0045F767
+proto-dabi:   skip 0x464FD0 proto-dabi: x87 @ insn 0x465156 @ 0x00464FD0
+proto-dabi:   skip 0x465390 proto-dabi v1: D-D site in bb_4654A2 touches canonical before the call (stores=12 gep=18) @ 0x004654E1
+proto-dabi:   skip 0x465840 proto-dabi: x87 @ insn 0x465846 @ 0x00465840
+proto-dabi:   skip 0x469260 proto-dabi: x87 @ insn 0x4692A9 @ 0x00469260
+proto-dabi:   skip 0x475D20 proto-dabi: x87 @ insn 0x475D8C @ 0x00475D20
+proto-dabi:   skip 0x476E40 proto-dabi v13 S5: call site 0x476E8B matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00476E8B
+proto-dabi:   skip 0x4770A0 proto-dabi v13 S5: call site 0x4770C6 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004770C6
+proto-dabi:   skip 0x477150 proto-dabi v13 S5: call site 0x47716D matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x0047716D
+proto-dabi:   skip 0x4771D0 proto-dabi v13 S5: call site 0x4771E4 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004771E4
+proto-dabi:   skip 0x477220 proto-dabi v13 S5: call site 0x477241 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00477241
+proto-dabi:   skip 0x4772E0 proto-dabi v13 S5: call site 0x47733D matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x0047733D
+proto-dabi:   skip 0x4774F0 proto-dabi v13 S5: call site 0x47754D matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x0047754D
+proto-dabi:   skip 0x477980 proto-dabi v13 S5: call site 0x477A21 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00477A21
+proto-dabi:   skip 0x478490 proto-dabi: x87 @ insn 0x478496 @ 0x00478490
+proto-dabi:   skip 0x4784B0 proto-dabi: x87 @ insn 0x4784B6 @ 0x004784B0
+proto-dabi:   skip 0x47B460 proto-dabi v13 S5: call site 0x47B465 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x0047B465
+proto-dabi:   skip 0x4801D0 proto-dabi v13 S5: call site 0x480200 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00480200
+proto-dabi:   skip 0x4827D0 proto-dabi v13 S5: call site 0x482810 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00482810
+proto-dabi:   skip 0x48CF70 proto-dabi: div/idiv #DE stop @ insn 0x48D2D5 @ 0x0048CF70
+proto-dabi:   skip 0x48D610 proto-dabi: x87 @ insn 0x48D738 @ 0x0048D610
+proto-dabi:   skip 0x48E640 proto-dabi v13 S5: call site 0x48E674 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x0048E674
+proto-dabi:   skip 0x48E730 proto-dabi v13 S5: call site 0x48E758 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x0048E758
+proto-dabi:   skip 0x4900F0 proto-dabi v13 S5: call site 0x49014D matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x0049014D
+proto-dabi:   skip 0x4903E0 proto-dabi: div/idiv #DE stop @ insn 0x49040F @ 0x004903E0
+proto-dabi:   skip 0x491060 proto-dabi v13 S5: call site 0x491402 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00491402
+proto-dabi:   skip 0x492CB0 proto-dabi v13 S5: call site 0x492DE0 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00492DE0
+proto-dabi:   skip 0x496AB0 proto-dabi v13 S5: call site 0x496CF0 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00496CF0
+proto-dabi:   skip 0x496DB0 proto-dabi v13 S5: call site 0x496DF5 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00496DF5
+proto-dabi:   skip 0x496EF0 proto-dabi v13 S5: call site 0x496F34 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00496F34
+proto-dabi:   skip 0x497250 proto-dabi v13 S5: call site 0x497308 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00497308
+proto-dabi:   skip 0x4977A0 proto-dabi: x87 @ insn 0x4977DC @ 0x004977A0
+proto-dabi:   skip 0x497880 proto-dabi: x87 @ insn 0x4978A5 @ 0x00497880
+proto-dabi:   skip 0x497FE0 proto-dabi v13 S5: call site 0x498034 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00498034
+proto-dabi:   skip 0x498390 proto-dabi: x87 @ insn 0x49839C @ 0x00498390
+proto-dabi:   skip 0x4983E0 proto-dabi: x87 @ insn 0x49844F @ 0x004983E0
+proto-dabi:   skip 0x498B60 proto-dabi: x87 @ insn 0x498B60 @ 0x00498B60
+proto-dabi:   skip 0x498BC0 proto-dabi: x87 @ insn 0x498C1A @ 0x00498BC0
+proto-dabi:   skip 0x498CC0 proto-dabi: x87 @ insn 0x498D8C @ 0x00498CC0
+proto-dabi:   skip 0x499290 proto-dabi v13 S5: call site 0x49953A matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x0049953A
+proto-dabi:   skip 0x4995F0 proto-dabi: div/idiv #DE stop @ insn 0x499626 @ 0x004995F0
+proto-dabi:   skip 0x499750 proto-dabi: div/idiv #DE stop @ insn 0x499764 @ 0x00499750
+proto-dabi:   skip 0x499870 proto-dabi: div/idiv #DE stop @ insn 0x49990B @ 0x00499870
+proto-dabi:   skip 0x49A180 proto-dabi: x87 @ insn 0x49A18C @ 0x0049A180
+proto-dabi:   skip 0x49A300 proto-dabi: x87 @ insn 0x49A324 @ 0x0049A300
+proto-dabi:   skip 0x49AA30 proto-dabi: x87 @ insn 0x49AA4A @ 0x0049AA30
+proto-dabi:   skip 0x49CA10 proto-dabi: x87 @ insn 0x49CA19 @ 0x0049CA10
+proto-dabi:   skip 0x49DD70 proto-dabi: x87 @ insn 0x49DD70 @ 0x0049DD70
+proto-dabi:   skip 0x49DFD0 proto-dabi: x87 @ insn 0x49DFEA @ 0x0049DFD0
+proto-dabi:   skip 0x49E170 proto-dabi: x87 @ insn 0x49E18B @ 0x0049E170
+proto-dabi:   skip 0x49E9D0 proto-dabi v13 S5: call site 0x49EB00 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x0049EB00
+proto-dabi:   skip 0x49FCD0 proto-dabi: x87 @ insn 0x49FD04 @ 0x0049FCD0
+proto-dabi:   skip 0x4A07F0 proto-dabi: x87 @ insn 0x4A080A @ 0x004A07F0
+proto-dabi:   skip 0x4A1860 proto-dabi v13 S5: call site 0x4A18B6 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004A18B6
+proto-dabi:   skip 0x4A1970 proto-dabi v13 S5: call site 0x4A197E matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004A197E
+proto-dabi:   skip 0x4A19F0 proto-dabi v13 S5: call site 0x4A19FE matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004A19FE
+proto-dabi:   skip 0x4A1D50 proto-dabi v1: D-D site in bb_4A1DC0 touches canonical before the call (stores=36 gep=36) @ 0x004A1DF5
+proto-dabi:   skip 0x4A1E90 proto-dabi: x87 @ insn 0x4A1E9F @ 0x004A1E90
+proto-dabi:   skip 0x4A1F00 proto-dabi: x87 @ insn 0x4A1F86 @ 0x004A1F00
+proto-dabi:   skip 0x4A2050 proto-dabi: x87 @ insn 0x4A20B9 @ 0x004A2050
+proto-dabi:   skip 0x4A2280 proto-dabi: x87 @ insn 0x4A2347 @ 0x004A2280
+proto-dabi:   skip 0x4A2D50 proto-dabi: x87 @ insn 0x4A2DFE @ 0x004A2D50
+proto-dabi:   skip 0x4A6EE0 proto-dabi: x87 @ insn 0x4A707C @ 0x004A6EE0
+proto-dabi:   skip 0x4A7210 proto-dabi: x87 @ insn 0x4A77F5 @ 0x004A7210
+proto-dabi:   skip 0x4AAA50 proto-dabi v1: D-D site in bb_4AAA9C touches canonical before the call (stores=12 gep=18) @ 0x004AAAC3
+proto-dabi:   skip 0x4AAB80 proto-dabi v1: D-D site in bb_4AABBC touches canonical before the call (stores=12 gep=18) @ 0x004AABDA
+proto-dabi:   skip 0x4AACA0 proto-dabi v1: D-D site in bb_4AACEC touches canonical before the call (stores=12 gep=18) @ 0x004AAD13
+proto-dabi:   skip 0x4AAD40 proto-dabi v1: D-D site in bb_4AAD9E touches canonical before the call (stores=12 gep=18) @ 0x004AADC3
+proto-dabi:   skip 0x4AAEC0 proto-dabi v1: D-D site in bb_4AAF1E touches canonical before the call (stores=12 gep=18) @ 0x004AAF43
+proto-dabi:   skip 0x4AAF90 proto-dabi: x87 @ insn 0x4AB19C @ 0x004AAF90
+proto-dabi:   skip 0x4AC750 proto-dabi: x87 @ insn 0x4AC76F @ 0x004AC750
+proto-dabi:   skip 0x4ADFE0 proto-dabi: x87 @ insn 0x4AE24D @ 0x004ADFE0
+proto-dabi:   skip 0x4AE2C0 proto-dabi: x87 @ insn 0x4AE2F4 @ 0x004AE2C0
+proto-dabi:   skip 0x4AEEA0 proto-dabi: x87 @ insn 0x4AEEE3 @ 0x004AEEA0
+proto-dabi:   skip 0x4AF1C0 proto-dabi: x87 @ insn 0x4AF25F @ 0x004AF1C0
+proto-dabi:   skip 0x4B0360 proto-dabi: x87 @ insn 0x4B03E2 @ 0x004B0360
+proto-dabi:   skip 0x4B06D0 proto-dabi v13 S5: call site 0x4B074B matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004B074B
+proto-dabi:   skip 0x4B4040 proto-dabi: x87 @ insn 0x4B413A @ 0x004B4040
+proto-dabi:   skip 0x4B5B50 proto-dabi v13 S5: call site 0x4B5BC5 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004B5BC5
+proto-dabi:   skip 0x4B5C50 proto-dabi v13 S5: call site 0x4B5C7C matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004B5C7C
+proto-dabi:   skip 0x4B5CF0 proto-dabi v13 S5: call site 0x4B5FE4 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004B5FE4
+proto-dabi:   skip 0x4B6210 proto-dabi: x87 @ insn 0x4B62CA @ 0x004B6210
+proto-dabi:   skip 0x4B6390 proto-dabi v13 S5: call site 0x4B63E0 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004B63E0
+proto-dabi:   skip 0x4B6570 proto-dabi v13 S5: call site 0x4B6607 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004B6607
+proto-dabi:   skip 0x4B73E0 proto-dabi: div/idiv #DE stop @ insn 0x4B74D2 @ 0x004B73E0
+proto-dabi:   skip 0x4B88C0 proto-dabi v13 S5: call site 0x4B8944 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004B8944
+proto-dabi:   skip 0x4B8E20 proto-dabi v13 S5: call site 0x4B8E6F matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004B8E6F
+proto-dabi:   skip 0x4B8EF0 proto-dabi v13 S5: call site 0x4B8F3F matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004B8F3F
+proto-dabi:   skip 0x4BA6B0 proto-dabi: host hook entry (@lift_host_hook) @ 0x004BA6B0
+proto-dabi:   skip 0x4BA890 proto-dabi: host hook entry (@lift_host_hook) @ 0x004BA890
+proto-dabi:   skip 0x4BBAB0 proto-dabi: div/idiv #DE stop @ insn 0x4BBAFC @ 0x004BBAB0
+proto-dabi:   skip 0x4BBCC0 proto-dabi v13 S5: call site 0x4BBCEC matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004BBCEC
+proto-dabi:   skip 0x4BBEF0 proto-dabi v13 S5: call site 0x4BBF51 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004BBF51
+proto-dabi:   skip 0x4BD3A0 proto-dabi: x87 @ insn 0x4C4C63 @ 0x004BD3A0
+proto-dabi:   skip 0x4BD3E0 proto-dabi: x87 @ insn 0x4BD3E3 @ 0x004BD3E0
+proto-dabi:   skip 0x4BD950 proto-dabi: x87 @ insn 0x4BD982 @ 0x004BD950
+proto-dabi:   skip 0x4BDB40 proto-dabi: x87 @ insn 0x4BDB77 @ 0x004BDB40
+proto-dabi:   skip 0x4BE490 proto-dabi: x87 @ insn 0x4BE5EC @ 0x004BE490
+proto-dabi:   skip 0x4BFFB0 proto-dabi: x87 @ insn 0x4BFFB8 @ 0x004BFFB0
+proto-dabi:   skip 0x4BFFF0 proto-dabi: x87 @ insn 0x4C0073 @ 0x004BFFF0
+proto-dabi:   skip 0x4C0DF0 proto-dabi: x87 @ insn 0x4C0E00 @ 0x004C0DF0
+proto-dabi:   skip 0x4C1660 proto-dabi: x87 @ insn 0x4C16EE @ 0x004C1660
+proto-dabi:   skip 0x4C1EA0 proto-dabi: x87 @ insn 0x4C1FF2 @ 0x004C1EA0
+proto-dabi:   skip 0x4C4320 proto-dabi: x87 @ insn 0x4C4383 @ 0x004C4320
+proto-dabi:   skip 0x4C43D0 proto-dabi: x87 @ insn 0x4C43D3 @ 0x004C43D0
+proto-dabi:   skip 0x4C4E90 proto-dabi: x87 @ insn 0x4C4EED @ 0x004C4E90
+proto-dabi:   skip 0x4C4FD0 proto-dabi: x87 @ insn 0x4C4FF4 @ 0x004C4FD0
+proto-dabi:   skip 0x4C5050 proto-dabi: x87 @ insn 0x4C53EE @ 0x004C5050
+proto-dabi:   skip 0x4C59D0 proto-dabi: x87 @ insn 0x4C59D8 @ 0x004C59D0
+proto-dabi:   skip 0x4C5BB0 proto-dabi: x87 @ insn 0x4C5BE2 @ 0x004C5BB0
+proto-dabi:   skip 0x4C7220 proto-dabi: x87 @ insn 0x4C73AD @ 0x004C7220
+proto-dabi:   skip 0x4C8320 proto-dabi: x87 @ insn 0x4C8444 @ 0x004C8320
+proto-dabi:   skip 0x4C8620 proto-dabi: x87 @ insn 0x4C86B3 @ 0x004C8620
+proto-dabi:   skip 0x4C87B0 proto-dabi: x87 @ insn 0x4C87D2 @ 0x004C87B0
+proto-dabi:   skip 0x4C8BC0 proto-dabi: x87 @ insn 0x4C8C73 @ 0x004C8BC0
+proto-dabi:   skip 0x4C8D70 proto-dabi: x87 @ insn 0x4C8D73 @ 0x004C8D70
+proto-dabi:   skip 0x4C9D40 proto-dabi: x87 @ insn 0x4C9D80 @ 0x004C9D40
+proto-dabi:   skip 0x4C9F50 proto-dabi: x87 @ insn 0x4C9FBA @ 0x004C9F50
+proto-dabi:   skip 0x4CA960 proto-dabi: x87 @ insn 0x4CA96B @ 0x004CA960
+proto-dabi:   skip 0x4CAB10 proto-dabi: x87 @ insn 0x4CAB5A @ 0x004CAB10
+proto-dabi:   skip 0x4CAD50 proto-dabi: x87 @ insn 0x4CADE2 @ 0x004CAD50
+proto-dabi:   skip 0x4CAF40 proto-dabi: x87 @ insn 0x4CAFA9 @ 0x004CAF40
+proto-dabi:   skip 0x4CB570 proto-dabi: x87 @ insn 0x4CB5B7 @ 0x004CB570
+proto-dabi:   skip 0x4CBA60 proto-dabi: x87 @ insn 0x4CBAF0 @ 0x004CBA60
+proto-dabi:   skip 0x4CC2D0 proto-dabi: div/idiv #DE stop @ insn 0x4CC2DB @ 0x004CC2D0
+proto-dabi:   skip 0x4CC430 proto-dabi: div/idiv #DE stop @ insn 0x4CC44C @ 0x004CC430
+proto-dabi:   skip 0x4CC4E0 proto-dabi: div/idiv #DE stop @ insn 0x4CC541 @ 0x004CC4E0
+proto-dabi:   skip 0x4CC850 proto-dabi: x87 @ insn 0x4CC872 @ 0x004CC850
+proto-dabi:   skip 0x4CC8C0 proto-dabi: x87 @ insn 0x4CC8C8 @ 0x004CC8C0
+proto-dabi:   skip 0x4CC8F0 proto-dabi: x87 @ insn 0x4CC8F6 @ 0x004CC8F0
+proto-dabi:   skip 0x4CC960 proto-dabi: x87 @ insn 0x4CC982 @ 0x004CC960
+proto-dabi:   skip 0x4CCC60 proto-dabi: x87 @ insn 0x4CCC71 @ 0x004CCC60
+proto-dabi:   skip 0x4CCD40 proto-dabi: x87 @ insn 0x4CCD4B @ 0x004CCD40
+proto-dabi:   skip 0x4CCFB0 proto-dabi: x87 @ insn 0x4CD05B @ 0x004CCFB0
+proto-dabi:   skip 0x4CDB40 proto-dabi: x87 @ insn 0x4CDB74 @ 0x004CDB40
+proto-dabi:   skip 0x4CDD30 proto-dabi: x87 @ insn 0x4CDD38 @ 0x004CDD30
+proto-dabi:   skip 0x4CF050 proto-dabi: x87 @ insn 0x4CF05A @ 0x004CF050
+proto-dabi:   skip 0x4CF0F0 proto-dabi: x87 @ insn 0x4CF0FB @ 0x004CF0F0
+proto-dabi:   skip 0x4CF130 proto-dabi: x87 @ insn 0x4CF133 @ 0x004CF130
+proto-dabi:   skip 0x4CF190 proto-dabi: x87 @ insn 0x4CF196 @ 0x004CF190
+proto-dabi:   skip 0x4D7A10 proto-dabi: x87 @ insn 0x4D7A4D @ 0x004D7A10
+proto-dabi:   skip 0x4D81B0 proto-dabi: x87 @ insn 0x4D8310 @ 0x004D81B0
+proto-dabi:   skip 0x4D9230 proto-dabi: x87 @ insn 0x4D9240 @ 0x004D9230
+proto-dabi:   skip 0x4D9420 proto-dabi: x87 @ insn 0x4D9432 @ 0x004D9420
+proto-dabi:   skip 0x4D94A0 proto-dabi: x87 @ insn 0x4D94C9 @ 0x004D94A0
+proto-dabi:   skip 0x4DFDA0 proto-dabi: x87 @ insn 0x4DFDD7 @ 0x004DFDA0
+proto-dabi:   skip 0x4DFE40 proto-dabi: x87 @ insn 0x4DFF2A @ 0x004DFE40
+proto-dabi:   skip 0x4E0030 proto-dabi: x87 @ insn 0x4E0065 @ 0x004E0030
+proto-dabi:   skip 0x4E0230 proto-dabi: x87 @ insn 0x4E0236 @ 0x004E0230
+proto-dabi:   skip 0x4E02E0 proto-dabi: x87 @ insn 0x4E02E6 @ 0x004E02E0
+proto-dabi:   skip 0x4E03E0 proto-dabi: x87 @ insn 0x4E03E6 @ 0x004E03E0
+proto-dabi:   skip 0x4E0600 proto-dabi: x87 @ insn 0x4E0620 @ 0x004E0600
+proto-dabi:   skip 0x4E0760 proto-dabi: x87 @ insn 0x4E0780 @ 0x004E0760
+proto-dabi:   skip 0x4E09D0 proto-dabi: x87 @ insn 0x4E09D8 @ 0x004E09D0
+proto-dabi:   skip 0x4E0B40 proto-dabi: x87 @ insn 0x4E0B80 @ 0x004E0B40
+proto-dabi:   skip 0x4E1C00 proto-dabi: div/idiv #DE stop @ insn 0x4E1C10 @ 0x004E1C00
+proto-dabi:   skip 0x4E2A30 proto-dabi: x87 @ insn 0x4E2C33 @ 0x004E2A30
+proto-dabi:   skip 0x4E3210 proto-dabi: x87 @ insn 0x4E3314 @ 0x004E3210
+proto-dabi:   skip 0x4E4640 proto-dabi: div/idiv #DE stop @ insn 0x4E465C @ 0x004E4640
+proto-dabi:   skip 0x4E4E40 proto-dabi: div/idiv #DE stop @ insn 0x4E4E6A @ 0x004E4E40
+proto-dabi:   skip 0x4E4EC0 proto-dabi: div/idiv #DE stop @ insn 0x4E4EE0 @ 0x004E4EC0
+proto-dabi:   skip 0x4E6480 proto-dabi: x87 @ insn 0x4E6560 @ 0x004E6480
+proto-dabi:   skip 0x4E7039 proto-dabi: guest atomic RMW (C2 gate) @ insn 0x4E703B @ 0x004E7039
+proto-dabi:   skip 0x4E7400 proto-dabi: MMX/SSE packed @ insn 0x4F1055 @ 0x004E7400
+proto-dabi:   skip 0x4E74B0 proto-dabi: intrinsic root is out of scope @ 0x004E74B0
+proto-dabi:   skip 0x4E7F38 proto-dabi: x87 @ insn 0x4E7F4D @ 0x004E7F38
+proto-dabi:   skip 0x4E8030 proto-dabi: x87 @ insn 0x4E8055 @ 0x004E8030
+proto-dabi:   skip 0x4E8070 proto-dabi: x87 @ insn 0x4E8091 @ 0x004E8070
+proto-dabi:   skip 0x4E80CD proto-dabi: x87 @ insn 0x4E80D0 @ 0x004E80CD
+proto-dabi:   skip 0x4E82C0 proto-dabi: x87 @ insn 0x4E82D2 @ 0x004E82C0
+proto-dabi:   skip 0x4E861A proto-dabi v13 S5: call site 0x4E862F matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004E862F
+proto-dabi:   skip 0x4E86D0 proto-dabi v13 S5: call site 0x4E86E1 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004E86E1
+proto-dabi:   skip 0x4E8C21 proto-dabi v13 S5: call site 0x4E8C35 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004E8C35
+proto-dabi:   skip 0x4E9C30 proto-dabi: x87 @ insn 0x4E9C55 @ 0x004E9C30
+proto-dabi:   skip 0x4E9C70 proto-dabi: x87 @ insn 0x4E9C91 @ 0x004E9C70
+proto-dabi:   skip 0x4E9CC8 proto-dabi: x87 @ insn 0x4E9CC9 @ 0x004E9CC8
+proto-dabi:   skip 0x4E9D60 proto-dabi: x87 @ insn 0x4E9D85 @ 0x004E9D60
+proto-dabi:   skip 0x4E9DA0 proto-dabi: x87 @ insn 0x4E9DC1 @ 0x004E9DA0
+proto-dabi:   skip 0x4E9DF8 proto-dabi: x87 @ insn 0x4E9DF9 @ 0x004E9DF8
+proto-dabi:   skip 0x4E9F5D proto-dabi: div/idiv #DE stop @ insn 0x4EA021 @ 0x004E9F5D
+proto-dabi:   skip 0x4EA462 proto-dabi v13 S5: call site 0x4EA478 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004EA478
+proto-dabi:   skip 0x4EA519 proto-dabi v13 S5: call site 0x4EA55E matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004EA55E
+proto-dabi:   skip 0x4EBC90 proto-dabi: div/idiv #DE stop @ insn 0x4EBCA4 @ 0x004EBC90
+proto-dabi:   skip 0x4EC82C proto-dabi v13 S5: call site 0x4EC844 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004EC844
+proto-dabi:   skip 0x4ECDE0 proto-dabi: x87 @ insn 0x4ECE05 @ 0x004ECDE0
+proto-dabi:   skip 0x4ECE20 proto-dabi: x87 @ insn 0x4ECE41 @ 0x004ECE20
+proto-dabi:   skip 0x4ECE78 proto-dabi: x87 @ insn 0x4ECE79 @ 0x004ECE78
+proto-dabi:   skip 0x4ED000 proto-dabi: div/idiv #DE stop @ insn 0x4ED013 @ 0x004ED000
+proto-dabi:   skip 0x4ED080 proto-dabi: x87 @ insn 0x4ED0A5 @ 0x004ED080
+proto-dabi:   skip 0x4ED410 proto-dabi: x87 @ insn 0x4ED435 @ 0x004ED410
+proto-dabi:   skip 0x4ED5C0 proto-dabi: div/idiv #DE stop @ insn 0x4ED636 @ 0x004ED5C0
+proto-dabi:   skip 0x4EDA71 proto-dabi v13 S5: call site 0x4EDA81 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004EDA81
+proto-dabi:   skip 0x4EDF62 proto-dabi v13 S5: call site 0x4EDF9A matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004EDF9A
+proto-dabi:   skip 0x4EDFD5 proto-dabi v13 S5: call site 0x4EE009 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004EE009
+proto-dabi:   skip 0x4EE9D0 proto-dabi: div/idiv #DE stop @ insn 0x4EE9E3 @ 0x004EE9D0
+proto-dabi:   skip 0x4EEA65 proto-dabi v13 S5: call site 0x4EEAA4 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004EEAA4
+proto-dabi:   skip 0x4EEB4C proto-dabi: x87 @ insn 0x4EEB64 @ 0x004EEB4C
+proto-dabi:   skip 0x4EEE60 proto-dabi: x87 @ insn 0x4EEE85 @ 0x004EEE60
+proto-dabi:   skip 0x4F0941 proto-dabi v13 S5: call site 0x4F0943 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004F0943
+proto-dabi:   skip 0x4F0973 proto-dabi v13 S5: call site 0x4F097C matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004F097C
+proto-dabi:   skip 0x4F0A01 proto-dabi v13 S5: call site 0x4F0A12 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004F0A12
+proto-dabi:   skip 0x4F0AB5 proto-dabi v13 S5: call site 0x4F0AB9 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004F0AB9
+proto-dabi:   skip 0x4F0CE5 proto-dabi v13 S5: call site 0x4F0CED matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004F0CED
+proto-dabi:   skip 0x4F0EE4 proto-dabi v13 S5: call site 0x4F0EE9 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004F0EE9
+proto-dabi:   skip 0x4F0F4F proto-dabi: segment register access is out of scope @ 0x004F0F4F
+proto-dabi:   skip 0x4F1654 proto-dabi: x87 @ insn 0x4F1693 @ 0x004F1654
+proto-dabi:   skip 0x4F2502 proto-dabi v13 S5: call site 0x4F250E matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004F250E
+proto-dabi:   skip 0x4F2780 proto-dabi: x87 @ insn 0x4F2780 @ 0x004F2780
+proto-dabi:   skip 0x4F2795 proto-dabi: x87 @ insn 0x4F27A7 @ 0x004F2795
+proto-dabi:   skip 0x4F27C5 proto-dabi: x87 @ insn 0x4F27D4 @ 0x004F27C5
+proto-dabi:   skip 0x4F2855 proto-dabi: x87 @ insn 0x4F2858 @ 0x004F2855
+proto-dabi:   skip 0x4F2869 proto-dabi: x87 @ insn 0x4F286C @ 0x004F2869
+proto-dabi:   skip 0x4F2910 proto-dabi: x87 @ insn 0x4F2919 @ 0x004F2910
+proto-dabi:   skip 0x4F35BE proto-dabi: x87 @ insn 0x4F3571 @ 0x004F35BE
+proto-dabi:   skip 0x4F3601 proto-dabi: x87 @ insn 0x4F3601 @ 0x004F3601
+proto-dabi:   skip 0x4F3635 proto-dabi: x87 @ insn 0x4F363F @ 0x004F3635
+proto-dabi:   skip 0x4F3A1F proto-dabi v13 S5: call site 0x4F3A78 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004F3A78
+proto-dabi:   skip 0x4F3AC3 proto-dabi v13 S5: call site 0x4F3AEC matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004F3AEC
+proto-dabi:   skip 0x4F3B3F proto-dabi v13 S5: call site 0x4F3BB2 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004F3BB2
+proto-dabi:   skip 0x4F3D28 proto-dabi v1: D-D site in bb_4F3D73 touches canonical before the call (stores=12 gep=18) @ 0x004F3D86
+proto-dabi:   skip 0x4F3EE0 proto-dabi v13 S5: call site 0x4F3EF2 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004F3EF2
+proto-dabi:   skip 0x4F43C1 proto-dabi v13 S5: call site 0x4F43E2 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004F43E2
+proto-dabi:   skip 0x4F4406 proto-dabi v13 S5: call site 0x4F442E matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004F442E
+proto-dabi:   skip 0x4F44A0 proto-dabi v13 S5: call site 0x4F44CB matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004F44CB
+proto-dabi:   skip 0x4F4C1E proto-dabi v13 S5: call site 0x4F4FA5 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004F4FA5
+proto-dabi:   skip 0x4F544A proto-dabi: div/idiv #DE stop @ insn 0x4F5568 @ 0x004F544A
+proto-dabi:   skip 0x4F5968 proto-dabi v13 S5: call site 0x4F5990 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004F5990
+proto-dabi:   skip 0x4F59B2 proto-dabi v13 S5: call site 0x4F59CF matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004F59CF
+proto-dabi:   skip 0x4F5A09 proto-dabi v13 S5: call site 0x4F5A18 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004F5A18
+proto-dabi:   skip 0x4F5AE2 proto-dabi v13 S5: call site 0x4F5B0C matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004F5B0C
+proto-dabi:   skip 0x4F5B20 proto-dabi: x87 @ insn 0x4F5B2A @ 0x004F5B20
+proto-dabi:   skip 0x4F5B5E proto-dabi: x87 @ insn 0x4F5B68 @ 0x004F5B5E
+proto-dabi:   skip 0x4F5B9B proto-dabi: x87 @ insn 0x4F5BC1 @ 0x004F5B9B
+proto-dabi:   skip 0x4F5D2A proto-dabi: x87 @ insn 0x4F5D42 @ 0x004F5D2A
+proto-dabi:   skip 0x4F9988 proto-dabi v13 S5: call site 0x4F99D2 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004F99D2
+proto-dabi:   skip 0x4F9AF0 proto-dabi: x87 @ insn 0x4F9AF9 @ 0x004F9AF0
+proto-dabi:   skip 0x4F9CA0 proto-dabi: x87 @ insn 0x4F9CA9 @ 0x004F9CA0
+proto-dabi:   skip 0x4F9E68 proto-dabi: div/idiv #DE stop @ insn 0x4F9EF2 @ 0x004F9E68
+proto-dabi:   skip 0x4FA0B2 proto-dabi: x87 @ insn 0x4FA0CC @ 0x004FA0B2
+proto-dabi:   skip 0x4FA2D4 proto-dabi v13 S5: call site 0x4FA2DD matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004FA2DD
+proto-dabi:   skip 0x4FA70F proto-dabi: div/idiv #DE stop @ insn 0x4FA720 @ 0x004FA70F
+proto-dabi:   skip 0x4FBC51 proto-dabi: guest atomic RMW (C2 gate) @ insn 0x4FBC76 @ 0x004FBC51
+proto-dabi:   skip 0x4FC665 proto-dabi: non-lock cmpxchg with memory destination (mid-block invalidateRegs) @ insn 0x4FC6BE @ 0x004FC665
+proto-dabi:   skip 0x4FD063 proto-dabi: guest atomic RMW (C2 gate) @ insn 0x4FD098 @ 0x004FD063
+proto-dabi:   skip 0x4FD419 proto-dabi v13 S5: call site 0x4FD4DB matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004FD4DB
+proto-dabi:   skip 0x502AF0 proto-dabi: x87 @ insn 0x502AF9 @ 0x00502AF0
+proto-dabi:   skip 0x502D60 proto-dabi: x87 @ insn 0x502D7A @ 0x00502D60
+proto-dabi:   skip 0x503291 proto-dabi v13 S5: call site 0x503616 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00503616
+proto-dabi:   skip 0x503AD0 proto-dabi: x87 @ insn 0x503AD9 @ 0x00503AD0
+proto-dabi:   skip 0x503DFE proto-dabi v13 S5: call site 0x503E03 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00503E03
+proto-dabi:   skip 0x50419C proto-dabi v13 S5: call site 0x5041A6 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x005041A6
+proto-dabi:   skip 0x504233 proto-dabi v13 S5: call site 0x504240 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00504240
+proto-dabi:   skip 0x5044C4 proto-dabi v13 S5: call site 0x504517 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00504517
+proto-dabi:   skip 0x505300 proto-dabi: x87 @ insn 0x50530A @ 0x00505300
+proto-dabi:   skip 0x505393 proto-dabi: x87 @ insn 0x505398 @ 0x00505393
+proto-dabi:   skip 0x505755 proto-dabi: x87 @ insn 0x5057D7 @ 0x00505755
+proto-dabi:   skip 0x505CB5 proto-dabi: x87 @ insn 0x505CBB @ 0x00505CB5
+proto-dabi:   skip 0x505CE0 proto-dabi: x87 @ insn 0x505CEF @ 0x00505CE0
+proto-dabi:   skip 0x5060A0 proto-dabi: x87 @ insn 0x5060A9 @ 0x005060A0
+proto-dabi:   skip 0x506360 proto-dabi: x87 @ insn 0x506369 @ 0x00506360
+proto-dabi:   skip 0x50637E proto-dabi: SSE @ insn 0x50639A @ 0x0050637E
+proto-dabi:   skip 0x5068D0 proto-dabi v13 S5: call site 0x5068E3 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x005068E3
+proto-dabi:   skip 0x506A0F proto-dabi: x87 @ insn 0x506A16 @ 0x00506A0F
+proto-dabi:   skip 0x506F87 proto-dabi: x87 @ insn 0x507052 @ 0x00506F87
+proto-dabi:   skip 0x50B43B proto-dabi: guest atomic RMW (C2 gate) @ insn 0x50B4C3 @ 0x0050B43B
+proto-dabi:   skip 0x50C332 proto-dabi v13 S5: call site 0x50C3F0 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x0050C3F0
+proto-dabi:   skip 0x50C4D0 proto-dabi v13 S5: call site 0x50C54F matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x0050C54F
+proto-dabi:   skip 0x510D62 proto-dabi: x87 @ insn 0x510D6D @ 0x00510D62
+proto-dabi:   skip 0x511D18 proto-dabi v13 S5: call site 0x511D1F matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00511D1F
+proto-dabi:   skip 0x51C291 proto-dabi v13 S5: call site 0x51C296 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x0051C296
+proto-dabi-handoff-sites: hook=0 dyn=396 resume-d2d=0 resume-shell=0 resume-du=0 cycle-keep=0 other=0 total=396
+proto-dabi-tail: candidates-droot=16 (jcc=0 inline=16) transferred-droot=16 (jcc=0 inline=16) skipped-cycle=0 (jcc=0 inline=0) candidates-uref=225 (jcc=93 inline=132) transferred-uref=225 (jcc=93 inline=132) cycle-sccs=0 cycle-nodes=0 cycle-gate-sites=0
+lift-gen --check: roots=1332 soft-roots=7132(call=2579 store-imm=454 data-ptr=2856 jmptab=665 jmptab-item=578) blocks=74664 tables=70 passes=2 out-of-text=0 undecodable=0 order=ok entry=present => PASS
+[140/152] lift-aot: E:/Projects/amayui-re-dev/apps/emulator-lift/out/aot/lift_aot.part01.ll -> E:/Projects/amayui-re-dev/apps/emulator-lift/out/aot/lift_aot.part01.obj (clang -c;-O2;-flto; no llc)
+[141/152] lift-aot: E:/Projects/amayui-re-dev/apps/emulator-lift/out/aot/lift_aot.part02.ll -> E:/Projects/amayui-re-dev/apps/emulator-lift/out/aot/lift_aot.part02.obj (clang -c;-O2;-flto; no llc)
+[142/152] lift-aot: E:/Projects/amayui-re-dev/apps/emulator-lift/out/aot/lift_aot.part04.ll -> E:/Projects/amayui-re-dev/apps/emulator-lift/out/aot/lift_aot.part04.obj (clang -c;-O2;-flto; no llc)
+[143/152] lift-aot: E:/Projects/amayui-re-dev/apps/emulator-lift/out/aot/lift_aot.part05.ll -> E:/Projects/amayui-re-dev/apps/emulator-lift/out/aot/lift_aot.part05.obj (clang -c;-O2;-flto; no llc)
+[144/152] lift-aot: E:/Projects/amayui-re-dev/apps/emulator-lift/out/aot/lift_aot.part06.ll -> E:/Projects/amayui-re-dev/apps/emulator-lift/out/aot/lift_aot.part06.obj (clang -c;-O2;-flto; no llc)
+[145/152] lift-aot: E:/Projects/amayui-re-dev/apps/emulator-lift/out/aot/lift_aot.part03.ll -> E:/Projects/amayui-re-dev/apps/emulator-lift/out/aot/lift_aot.part03.obj (clang -c;-O2;-flto; no llc)
+[146/152] lift-aot: E:/Projects/amayui-re-dev/apps/emulator-lift/out/aot/lift_aot.part07.ll -> E:/Projects/amayui-re-dev/apps/emulator-lift/out/aot/lift_aot.part07.obj (clang -c;-O2;-flto; no llc)
+[147/152] lift-aot: E:/Projects/amayui-re-dev/apps/emulator-lift/out/aot/lift_aot.part00.ll -> E:/Projects/amayui-re-dev/apps/emulator-lift/out/aot/lift_aot.part00.obj (clang -c;-O2;-flto; no llc)
+[148/152] Building RC object src\CMakeFiles\amayui-cli.dir\__\assets\win\amayui-cli.rc.res
+[149/152] Building CXX object src\CMakeFiles\amayui-cli.dir\entry\main.cpp.obj
+[150/152] Building CXX object src\CMakeFiles\amayui-core.dir\aot\aot_dispatch.cpp.obj
+[151/152] Linking CXX shared library amayui-core.dll
+[152/152] Linking CXX executable amayui-cli.exe

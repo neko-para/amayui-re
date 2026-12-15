@@ -3761,6 +3761,17 @@ SAVE10 `sync-call=44/44/0`、`scenario-save10: survived`。已知偏差（需后
 sync 边界（`shimGuestSyncReturn` 响亮停；嵌套 `retainSyncFrameForSeh` 只保留栈顶）与 Normal 回写 9 槽
 （ECX 差异）/Stop 停点差异；boot-240/SAVE10 未触发（`raise=0`）。工作稿：`docs/03-emulator/v13/s4b/`。
 
+★ **2026-12-16：U1 fs/gs 已落地（提交 `3e2f3ef7`）**：D 体 fs/gs 基址走 `%host` → `HostCtx.cpu`（`offsetof`）→
+`X86.fs_base/gs_base`；删除 `protoDabiNeedsCpuReason` 的 fs/gs 内存操作数拒因（保留段寄存器操作数与 1/2/4 字节门）。
+读数（1,332 根 / ON / split=8）：`specialized=1003 skipped=329`（811/521 → +192），`fs:/gs` 234→0，`skip 0x45EAC0` 消失；
+`0x45EAC0` 成为 D 入口（`le_hit_45EAC0`，kind 0），D 体 3×两级取址（无 `%host` 直读 52/56）。实测 `max-part=21,376,838 B`
+超过旧 20 MiB ⇒ 按用户 2026-12-15 裁决保持 split=8，固定上限上调为 **22 MiB = 23,068,672 B**
+（`lift_gen.cpp` / `tests/cmake/lift_aot_split.cmake` 两处同步，非动态上界）。boot-240/SAVE10 指纹不变
+（`sync-call=2/2/0`、`44/44/0`）。守卫：`tools/test/dabi-fsgs.test.mjs`（源码形状；变异红）+
+`proto-fsgs-lifted`（合成 PE：错 canonical vs 正确 live X86，读/写断言）。未覆盖 / 未做：运行期只验 `fs:0` 32 位 mov；
+`gs:` / 非零 disp / 回绕 / SEH 异常路径未做运行期断言；`lea` / rep-string 的 fs/gs 语义未实现、不声称支持
+（`REQ-01M9X80AARHHXPTKR15KGSPVD0`）。工作稿：`docs/03-emulator/v13/u1-fsgs/`。
+
 
 #### 13.3.5 跨分量 `jmp`（不是 call）
 
