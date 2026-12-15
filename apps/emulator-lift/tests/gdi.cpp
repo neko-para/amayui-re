@@ -21,8 +21,9 @@
 //   合成源给出确定的黑框 / origin / advance（advance = 6 = floor(6.5px)，变异"floor→round"会变 7）。
 // ★ 执行面（P0b 2B-1）：`BareFixture` 直调（`invoke()` 把参数铺到 guest 栈上再调 shim）；
 //   ⛔ 不生成、不执行任何 guest 字节。原来三段合成小程序逐句换成直调，断言不变。
-//   ★ `EnumFontFamiliesExA` 是**唯一**必须走 `GuestCallStack` 的 shim（它只能通过 `cpu.calls` 回调）：
-//     这里不让 guest 回调跑，而是由**宿主侧替身**逐条读 shim 铺好的 LOGFONT、照 guest `Proc`(0x45EAC0)
+//   ★ `EnumFontFamiliesExA` 的旧 `GuestCallStack` 路仍由本文件覆盖（OFF / 弱 seam：没有同步接缝）：
+//     正常路（U2 起）是生产者里的宿主同步循环，由 `tests/sync_call.cpp` 的强 seam 用例覆盖；这里
+//     不让 guest 回调跑，而是由**宿主侧替身**逐条读 shim 铺好的 LOGFONT、照 guest `Proc`(0x45EAC0)
 //     的记录动作写进同一批 guest 槽，再把"返回 1 = 继续 / 0 = 停止"交给 `resumeCallback()`。
 //     ⇒ 三条 `enum-font-families*` 的 case 名与断言**一条不删**，执行面仍然没有 guest 指令。
 #include <cstdint>

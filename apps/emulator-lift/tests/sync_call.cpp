@@ -17,6 +17,9 @@
 //   ④ `sync-call/lost-messages-differ`（④）：入口文案只讲入口（含"入口"、**不含**"HANDOFF"）；
 //      HANDOFF 续接的三条成因文案各自不同、都点名"续接"与 EA 的十六进制、都不等于入口文案。
 //      红了 = 两件事又被压回同一句话（复审 R6 点过的那条假消息）。
+//   ⑤ `sync-call/font-enum-*`（U2）：`EnumFontFamiliesExA` 生产者的宿主同步循环——多回调共享
+//      lf/tm、回调 EAX=0 是 API 正常返回 0、API 返回值 = 最后一次回调 EAX、Normal 才 free、
+//      `Stop`/取得哨兵后的 `Unavailable` 不继续且不落回旧路。
 //
 // ★ 测试面：本文件在**自己的 TU 里定义强符号** `lift_call_guest_sync` /
 //   `lift_call_guest_sync_present`，覆盖 `src/aot/lift_sync_stub.cpp` 的弱符号（OFF 构建没有
@@ -29,6 +32,7 @@
 #include <cstring>
 #include <initializer_list>
 #include <string>
+#include <vector>
 
 #include "aot/lift_abi.h"
 #include "aot/seh_boundary.h"
@@ -69,6 +73,12 @@ bool s_stop_on_call = false;
 std::uint32_t s_last_callee = 0;
 std::uint32_t s_last_argc = 0;
 std::uint32_t s_last_args[4] = {};
+// ★ U2 font producer 用例：按调用序号返回 EAX（每次不同；到达 `s_seq_stop_at` 时返回 0），
+//   并记录最后一次实际返回的 EAX。默认关闭 ⇒ 既有 WndProc 用例逐字不变。
+bool s_seq_eax = false;
+std::uint32_t s_seq_stop_at = 0;
+std::uint32_t s_last_fake_eax = 0;
+std::uint32_t s_first_args[4] = {};  // 第一次调用收到的参数（证明多轮回调的共享缓冲地址稳定）
 
 }  // namespace
 
@@ -81,6 +91,9 @@ extern "C" lift::proto::GuestOut lift_call_guest_sync(void* host, void* mem, std
     s_last_callee = callee;
     s_last_argc = argc;
     for (std::uint32_t i = 0; i < 4u; ++i) s_last_args[i] = (args != nullptr && i < argc) ? args[i] : 0u;
+    if (s_calls == 1u) {
+        for (std::uint32_t i = 0; i < 4u; ++i) s_first_args[i] = s_last_args[i];
+    }
     if (host != nullptr) {
         // canonical 的 ESP（`GuestRegs.r[4]`）—— 判"入口同步真的跑了"，⛔ 不是从 cpu 伪读。
         auto& h = *static_cast<lift::proto::HostCtx*>(host);
@@ -95,6 +108,13 @@ extern "C" lift::proto::GuestOut lift_call_guest_sync(void* host, void* mem, std
     out.status = s_reply.status;
     out.next = s_reply.next;
     for (int s = 0; s < 9; ++s) out.r[s] = s_reply.regs[s];
+    if (s_seq_eax) {
+        // 每次不同的非 0 EAX（`0x100 + 调用序号`）；到 `s_seq_stop_at`（非 0）时改成 0 = 停止枚举。
+        const std::uint32_t eax =
+            (s_seq_stop_at != 0u && s_calls >= s_seq_stop_at) ? 0u : (0x100u + s_calls);
+        out.r[0] = eax;
+        s_last_fake_eax = eax;
+    }
     if (s_echo_entry_esp) out.r[4] = s_canonical_esp_seen;  // Normal = 入口 ESP
     return out;
 }
@@ -146,9 +166,13 @@ void arm(Bare& m, std::uint32_t status, std::uint32_t next) {
     s_canonical_esp_seen = 0;
     s_echo_entry_esp = false;
     s_stop_on_call = false;
+    s_seq_eax = false;
+    s_seq_stop_at = 0;
+    s_last_fake_eax = 0;
     s_last_callee = 0;
     s_last_argc = 0;
     std::memset(s_last_args, 0, sizeof(s_last_args));
+    std::memset(s_first_args, 0, sizeof(s_first_args));
     m.cpu.esp() = m.layout.stack_top - 4u;
     s_reply.regs[4] = m.layout.stack_top - 4u;  // status 0/1 的回写之一就是这个入口值
     m.cpu.stop_why = nullptr;
@@ -371,6 +395,7 @@ bool setupUser32(SyncFixture& f) {
     return true;
 }
 
+// 通用铺栈（名字沿用首个调用方；任何 stdcall shim 的入口栈布局都同形）。
 void pushUser32Call(Bare& m, std::uint32_t entry_esp, std::uint32_t ret_ea,
                     std::initializer_list<std::uint32_t> args) {
     m.cpu.esp() = entry_esp;
@@ -391,9 +416,13 @@ void beginFake(Bare& m, std::uint32_t entry_esp, std::uint32_t status, std::uint
     s_canonical_esp_seen = 0;
     s_echo_entry_esp = true;
     s_stop_on_call = stop;
+    s_seq_eax = false;
+    s_seq_stop_at = 0;
+    s_last_fake_eax = 0;
     s_last_callee = 0;
     s_last_argc = 0;
     std::memset(s_last_args, 0, sizeof(s_last_args));
+    std::memset(s_first_args, 0, sizeof(s_first_args));
     m.cpu.esp() = entry_esp;
     m.cpu.stop_why = nullptr;
     m.cpu.stop_kind = lift::HostStopKind::None;
@@ -856,6 +885,168 @@ void caseWndProcUnavailableIsLoud() {
     LIFT_CHECK(f.m.windows_.find(hwnd) != nullptr);  // ⛔ 没执行旧路 / 副作用
 }
 
+// =====================================================================================
+// ⑦ U2：GDI 字体生产者 `EnumFontFamiliesExA` 的宿主同步循环（强 fake seam）
+//    ★ 判据：宿主侧 for 循环逐条 `callGuestSync(..., 4)`（共享 lf/tm、每次不同的 EAX）；
+//      回调 EAX=0 是 API **正常返回 0**（⛔ 不是 sync Stop）；API 返回值 = 最后一次回调 EAX；
+//      Normal 的停止/完成出口 free 一次（堆回基线）；Stop / Unavailable 不继续、不落旧路。
+// =====================================================================================
+constexpr std::uint32_t kFontProcEa = 0x0045EAC0u;  // 引擎回调 Proc 的真实 EA（fake 只记录、不执行）
+constexpr std::uint32_t kFontRetEa = 0x00401357u;
+constexpr std::uint32_t kFontLparam = 0x0000ABCDu;
+constexpr std::uint32_t kFontCharset = 0x80u;  // SHIFTJIS_CHARSET（引擎的枚举过滤器）
+constexpr std::uint32_t kFontCallSpill = 0x100u;  // 入口 ESP 留在栈顶下方（够 callGuestSync 压帧）
+
+struct FontFixture {
+    SyncFixture sync;
+    std::uint32_t hdc = 0;
+    std::uint32_t filter = 0;
+};
+
+// 字体枚举夹具：heap（lf/tm 分配）+ 合成字体源（gdiTextMetrics 成功）+ gdi32 注册 + 屏幕 DC
+// + 过滤器 LOGFONT（lfCharSet=0x80）。⚠ 不 initSurfaces（枚举不需要 arena）。
+bool setupFont(FontFixture& f) {
+    if (!setupSync(f.sync)) return false;
+    Bare& m = f.sync.m;
+    if (!m.initHeap()) return false;
+    m.fonts().setSyntheticForTest(true);
+    lift::registerGdiFontShims(m.shims);
+    const std::uint32_t display = m.cstr("DISPLAY");
+    f.hdc = m.invoke("gdi32", "CreateICA", {display, 0u, 0u, 0u});
+    if (f.hdc == 0) return false;
+    std::vector<std::uint8_t> filter(60, 0);
+    filter[23] = static_cast<std::uint8_t>(kFontCharset);
+    f.filter = m.data(filter.data(), filter.size());
+    return f.filter != 0;
+}
+
+// 一路继续：每次回调返回不同的非 0 EAX ⇒ 跑完整张名单，返回值 = 最后一次 EAX，堆回基线。
+void caseFontEnumComplete() {
+    lift_test::g_current_case = "sync-call/font-enum-complete";
+    const std::uint32_t entry = lift::GuestLayout{}.stack_top - kFontCallSpill;
+    FontFixture f;
+    LIFT_CHECK(f.sync.m.ok);
+    if (!f.sync.m.ok) return;
+    LIFT_CHECK(setupFont(f));
+    if (f.sync.sentinel == 0) return;
+    Bare& m = f.sync.m;
+    const lift::ShimDef* def = m.shims.find("gdi32", "EnumFontFamiliesExA");
+    LIFT_CHECK(def != nullptr);
+    if (def == nullptr) return;
+    const std::uint32_t heap_before = m.heap.bytesInUse();
+    pushUser32Call(m, entry, kFontRetEa, {f.hdc, f.filter, kFontProcEa, kFontLparam, 0u});
+    beginFake(m, entry, 0u, kFontRetEa, /*stop=*/false);
+    s_seq_eax = true;  // 每次不同的非 0 EAX（0x100 + 调用序号）；s_seq_stop_at==0 ⇒ 永不返回 0
+    const lift::ShimOutcome oc = m.shims.invokeByIdOutcome(m.cpu, def->id);
+    LIFT_CHECK(oc.kind == lift::ShimOutcomeKind::Normal);
+    LIFT_CHECK_EQ_U32(oc.next, kFontRetEa);
+    LIFT_CHECK_EQ_U32(oc.cleanup, 24u);  // 4 + stdcall 5 参（take_control=false ⇒ invokePrepared 弹）
+    LIFT_CHECK(m.cpu.running);
+    LIFT_CHECK_EQ_U32(m.cpu.eip, kFontRetEa);
+    LIFT_CHECK_EQ_U32(m.cpu.esp(), entry + 24u);
+    LIFT_CHECK(s_calls > 1u);  // ★ 宿主循环（不是一次回调）
+    LIFT_CHECK_EQ_U32(s_last_callee, kFontProcEa);
+    LIFT_CHECK_EQ_U32(s_last_argc, 4u);  // 回调自身 4 参，不是 shim 的 5 参
+    LIFT_CHECK_NE_U32(s_first_args[0], 0u);
+    LIFT_CHECK_NE_U32(s_first_args[1], 0u);
+    LIFT_CHECK_EQ_U32(s_last_args[0], s_first_args[0]);  // 共享 lf_ea 地址稳定
+    LIFT_CHECK_EQ_U32(s_last_args[1], s_first_args[1]);  // 共享 tm_ea 地址稳定
+    LIFT_CHECK_EQ_U32(s_last_args[2], 4u);  // TRUETYPE_FONTTYPE
+    LIFT_CHECK_EQ_U32(s_last_args[3], kFontLparam);
+    LIFT_CHECK(s_last_fake_eax != 0u);
+    LIFT_CHECK_EQ_U32(m.cpu.eax(), s_last_fake_eax);  // ★ 返回值 = 最后一次回调 EAX（不是第一次）
+    LIFT_CHECK_EQ_U32(m.heap.bytesInUse(), heap_before);  // 全部回调结束只 free 一次
+}
+
+// 回调返回 0：只调 1 条就停；API 正常返回 0（Normal，不是 GuestSyncKind::Stop）。
+void caseFontEnumStop() {
+    lift_test::g_current_case = "sync-call/font-enum-stop";
+    const std::uint32_t entry = lift::GuestLayout{}.stack_top - kFontCallSpill;
+    FontFixture f;
+    LIFT_CHECK(f.sync.m.ok);
+    if (!f.sync.m.ok) return;
+    LIFT_CHECK(setupFont(f));
+    if (f.sync.sentinel == 0) return;
+    Bare& m = f.sync.m;
+    const lift::ShimDef* def = m.shims.find("gdi32", "EnumFontFamiliesExA");
+    LIFT_CHECK(def != nullptr);
+    if (def == nullptr) return;
+    const std::uint32_t heap_before = m.heap.bytesInUse();
+    pushUser32Call(m, entry, kFontRetEa, {f.hdc, f.filter, kFontProcEa, kFontLparam, 0u});
+    beginFake(m, entry, 0u, kFontRetEa, /*stop=*/false);
+    s_seq_eax = true;
+    s_seq_stop_at = 1u;  // 第 1 次回调返回 0 = 停止枚举
+    const lift::ShimOutcome oc = m.shims.invokeByIdOutcome(m.cpu, def->id);
+    LIFT_CHECK(oc.kind == lift::ShimOutcomeKind::Normal);
+    LIFT_CHECK_EQ_U32(oc.cleanup, 24u);
+    LIFT_CHECK(m.cpu.running);
+    LIFT_CHECK_EQ_U32(m.cpu.eip, kFontRetEa);
+    LIFT_CHECK_EQ_U32(m.cpu.esp(), entry + 24u);
+    LIFT_CHECK_EQ_U32(s_calls, 1u);  // ⛔ 不再发第二次回调
+    LIFT_CHECK_EQ_U32(s_last_fake_eax, 0u);
+    LIFT_CHECK_EQ_U32(m.cpu.eax(), 0u);
+    LIFT_CHECK_EQ_U32(m.heap.bytesInUse(), heap_before);  // 停止出口也 free
+}
+
+// 取得哨兵后的 sync Stop：不继续下一回调；take_control=false ⇒ 弹 24 B / 写 ret_ea（S4b 同形）。
+// ⚠ 不断言堆保留（非 Normal 不 free 是已接受的临时取舍，⛔ 不锁成长期不变量）。
+void caseFontEnumSyncStop() {
+    lift_test::g_current_case = "sync-call/font-enum-sync-stop";
+    const std::uint32_t entry = lift::GuestLayout{}.stack_top - kFontCallSpill;
+    FontFixture f;
+    LIFT_CHECK(f.sync.m.ok);
+    if (!f.sync.m.ok) return;
+    LIFT_CHECK(setupFont(f));
+    if (f.sync.sentinel == 0) return;
+    Bare& m = f.sync.m;
+    const lift::ShimDef* def = m.shims.find("gdi32", "EnumFontFamiliesExA");
+    LIFT_CHECK(def != nullptr);
+    if (def == nullptr) return;
+    pushUser32Call(m, entry, kFontRetEa, {f.hdc, f.filter, kFontProcEa, kFontLparam, 0u});
+    beginFake(m, entry, 1u, 0u, /*stop=*/true);
+    const lift::ShimOutcome oc = m.shims.invokeByIdOutcome(m.cpu, def->id);
+    LIFT_CHECK(oc.kind == lift::ShimOutcomeKind::Stop);
+    LIFT_CHECK_EQ_U32(oc.next, 0u);
+    LIFT_CHECK_EQ_U32(oc.cleanup, 24u);
+    LIFT_CHECK(!m.cpu.running);
+    LIFT_CHECK(m.cpu.stop_kind == lift::HostStopKind::Trap);
+    LIFT_CHECK_EQ_U32(m.cpu.eax(), 0u);
+    LIFT_CHECK_EQ_U32(m.cpu.eip, kFontRetEa);
+    LIFT_CHECK_EQ_U32(m.cpu.esp(), entry + 24u);
+    LIFT_CHECK_EQ_U32(s_calls, 1u);  // 没有再调 fake
+}
+
+// 复审 S4b-① 同形：取得哨兵后 `Unavailable`（这里 `cpu.calls == nullptr`）⇒ 响亮停，⛔ 不回旧路。
+void caseFontEnumUnavailable() {
+    lift_test::g_current_case = "sync-call/font-enum-post-sentinel-unavailable-loud";
+    const std::uint32_t entry = lift::GuestLayout{}.stack_top - kFontCallSpill;
+    FontFixture f;
+    LIFT_CHECK(f.sync.m.ok);
+    if (!f.sync.m.ok) return;
+    LIFT_CHECK(setupFont(f));
+    if (f.sync.sentinel == 0) return;
+    Bare& m = f.sync.m;
+    const lift::ShimDef* def = m.shims.find("gdi32", "EnumFontFamiliesExA");
+    LIFT_CHECK(def != nullptr);
+    if (def == nullptr) return;
+    pushUser32Call(m, entry, kFontRetEa, {f.hdc, f.filter, kFontProcEa, kFontLparam, 0u});
+    beginFake(m, entry, 0u, kFontRetEa, /*stop=*/false);
+    m.cpu.calls = nullptr;  // 运行期前置失败：同步帧登记做不了 ⇒ callGuestSync 返回 Unavailable
+    const lift::ShimOutcome oc = m.shims.invokeByIdOutcome(m.cpu, def->id);
+    LIFT_CHECK(oc.kind == lift::ShimOutcomeKind::Stop);  // 不是旧路 Normal / Redirect
+    LIFT_CHECK(!m.cpu.running);
+    LIFT_CHECK(m.cpu.stop_kind == lift::HostStopKind::Trap);
+    LIFT_CHECK(m.cpu.stop_why != nullptr);
+    const std::string why = m.cpu.stop_why != nullptr ? m.cpu.stop_why : "";
+    LIFT_CHECK(why.find("Unavailable") != std::string::npos);
+    LIFT_CHECK(why.find("EnumFontFamiliesExA") != std::string::npos);
+    LIFT_CHECK_EQ_U32(s_calls, 0u);  // 没进 fake seam
+    LIFT_CHECK_EQ_U32(m.cpu.eax(), 0u);
+    LIFT_CHECK_EQ_U32(m.cpu.eip, kFontRetEa);
+    LIFT_CHECK_EQ_U32(m.cpu.esp(), entry + 24u);
+    LIFT_CHECK_EQ_I64(static_cast<std::int64_t>(m.guest_calls_.depth()), 0);  // ⛔ 没启动旧路帧
+}
+
 }  // namespace
 
 int main() {
@@ -876,5 +1067,9 @@ int main() {
     caseWndProcUpdate();
     caseWndProcSend();
     caseWndProcUnavailableIsLoud();
+    caseFontEnumComplete();
+    caseFontEnumStop();
+    caseFontEnumSyncStop();
+    caseFontEnumUnavailable();
     return lift_test::finish("lift-sync-call");
 }

@@ -159,9 +159,12 @@ inline std::string normalizeModule(std::string_view m) {
 //      **同步调用**（`@lift_call_guest_sync`；DispatchMessageA 是 S4a）⇒ Normal 不再改续接形状，
 //      可以像普通壳槽一样入单（见下面 S4b 段）；OFF / 结构不可用时 shim 仍走旧
 //      `GuestCallStack` 路径（fallback 保留），而 OFF 没有 D 体 / 壳，本清单只影响 ON 的 D 体。
-//   ⛔ 其余回调生产者（`kTakeControlImports` 的 EnumSystemLocalesA / RaiseException / RtlUnwind /
-//      EnumFontFamiliesExA）**不在**本清单里 —— 它们还没迁同步，壳的 HANDOFF 语义会改掉那条
-//      续接形状。
+//   ★ U2 起：`EnumFontFamiliesExA` 的**正常路**也已迁同步调用（`gdi32_font.cpp` 的宿主循环；
+//      旧 `GuestCallStack` 仅作 OFF / 无哨兵 fallback），但它**仍不在**本清单：唯一调用点
+//      `0x45F6C0` 的 D 体还有未入壳的 GDI 槽（调用方仍在 U 体）⇒ 只加这一槽不解锁调用方，只会
+//      改 skip 读数；是否入壳留作后续单独裁决。
+//   ⛔ 其余回调生产者（`kTakeControlImports` 的 EnumSystemLocalesA / RaiseException / RtlUnwind）
+//      还没迁同步，壳的 HANDOFF 语义会改掉那条续接形状。
 //   ★ 2026-12-14 裁决：旧的"快速路径排除"不再是入单判据。`shim_shell_slots` 是 **D 体**壳清单，
 //      `clock_direct_sites` / `peek_direct_imports` 是 **U 体**直呼叶子（`lift_gen.cpp` 的两处
 //      构造与本清单独立）⇒ 把 `timeGetTime` 加进壳清单**不改** `clock_fast` / `peek_fast`。
@@ -330,8 +333,9 @@ inline bool shimShellMigrated(std::string_view module, std::string_view name) {
     //   是 S4a）：Normal 直接返回、`call.take_control=false`，异常族按 S4a 同形上行 ⇒ 可以像
     //   普通壳槽一样进 `%ShimOut` 壳。OFF / 没有生成物时 shim 仍走旧 `GuestCallStack` 路径
     //   （fallback 保留），但 OFF 没有 D 体 / 壳 ⇒ 本清单只影响 ON 的 D 体站点。
-    //   ⛔ 不是"回调生产者全部可入壳"：`kTakeControlImports` 里其余 4 项（EnumSystemLocalesA /
-    //      RaiseException / RtlUnwind / EnumFontFamiliesExA）还没迁同步，仍不进本清单。
+    //   ⛔ 不是"回调生产者全部可入壳"：`kTakeControlImports` 里其余 4 项仍不进本清单——
+    //      EnumSystemLocalesA / RaiseException / RtlUnwind 还没迁同步；EnumFontFamiliesExA（U2 起
+    //      正常路已同步）因唯一调用点 `0x45F6C0` 仍在 U 体、入壳不解锁调用方而暂不入（见上）。
     //   ⛔ `kTakeControlImports` 名单与 `IatModel::modelled=false` 不动（异常族仍可能 take_control）。
     //   · user32!CreateWindowExA（stdcall/12，槽 0x0051D35C）：0x4BA5CF；WM_CREATE 同步回调。
     if (m == "user32" && n == "createwindowexa") return true;

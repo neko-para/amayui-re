@@ -32,10 +32,12 @@
 #include <string>
 #include <vector>
 
+#include "aot/lift_abi.h"  // U2：回调生产者走同步调用（callGuestSync / GuestSyncKind）
 #include "core/cp932.h"
 #include "host/font.h"
 #include "core/guest_call.h"
 #include "win32-obj/host_thread_gate.h"
+#include "core/seh.h"  // 同步调用 status 3 ⇒ cpu.eip = kSehDispatchEa（SEH 泵入口）
 #include "core/x86.h"
 #include "win32-shim/register.h"
 
@@ -460,9 +462,15 @@ void shimTextOutA(X86& cpu, ShimCall& call) {
 // ★ `@` 开头的竖排族名**不报**：`Proc` 在 `0x45EB4A` 调 `sub_457B90`（= 名字里第一个 '@' 的
 //   下标，无 '@' 返回 -1），`0x45EB4F test eax,eax / jz` ⇒ 下标 0 是 '@' 的条目被跳过；
 //   查表侧 `sub_428990` 又用 `&a2[*a2 == 64]` 剥掉查询名开头的一个 '@' ⇒ 报竖排名没有收益。
-// ★ 机制：`GuestCallStack` 的"续延里再 `start()` 并返回 false"（与 DDraw 的 `EnumDisplayModes`
-//   同形）⇒ 多回调是 LIFO 栈，⛔ 不是"一次 start 里循环"。`lf_ea` / `tm_ea` **只分配一次、
-//   全部回调结束后释放一次**。
+// ★ 机制（U2 起）：正常路是**同步调用**——宿主侧 `for` 循环逐条 `proto::callGuestSync`
+//   （每个回调跑到自己的 `ret`）。共享 `lf_ea` / `tm_ea` **只分配一次**，只在 Normal 的停止 /
+//   完成出口释放一次；非 Normal（Stop / Seh / Redirect / Bail / Unavailable）不释放（已接受）。
+//   ⚠ OFF / 无生成物 / 无桩页（取不到哨兵）时保留旧 `GuestCallStack` 路："续延里再 `start()`
+//   并返回 false"（与 DDraw 的 `EnumDisplayModes` 同形）⇒ 多回调是 LIFO 栈。同步路取得哨兵后
+//   的 `Unavailable` 是响亮停，⛔ 不落回旧路。
+//   ⚠ caller-ECX 已知差异（与 S4b 同形、已接受）：旧路 `GuestCallStack::resume` 恢复 caller ECX；
+//   同步路保留回调最终的 ECX。当前唯一调用点 `0x45F76D` 立刻重写 ECX、回调序言也不读 ECX
+//   ⇒ 本路不可观察；不为它改 `callGuestSync` ABI。
 // ★ `--font-engine-name`（`FontConfig::use_engine_name`）的 A/B 档保持**旧语义**：只报
 //   `reportedFamilyName(desc)` 那一条（日志里会明说这是 A/B 档）。
 
@@ -493,13 +501,13 @@ constexpr std::size_t kEnumFamilyCount = sizeof(kEnumFamilyNames) / sizeof(kEnum
 //   ⛔ 不能只看单点 CTest。末尾那 10 条 `.data:0x52985C` 族名目前**没有查表证据**（只被 `sub_491060`
 //   用来过滤 `FontLink\SystemLink` 的值名），保留它们是为了"用户把配置改成这些名字也不崩"。
 
-// EnumFontFamiliesExA 的续延状态（多回调：LIFO 帧栈上共享这一份）
+// EnumFontFamiliesExA 的枚举状态（同步循环与旧续延共用；多回调共享这一份）
 struct EnumFontCtx {
     std::uint32_t lf_ea = 0;         // guest 堆上的 LOGFONTA（全部回调共用）
     std::uint32_t tm_ea = 0;         // guest 堆上的 TEXTMETRICA（全部回调共用）
     std::uint32_t proc = 0;          // guest 回调
     std::uint32_t lparam = 0;
-    std::uint32_t cleanup = 0;       // 原 shim 返回时要抬的栈字节（stdcall 的 4 + argc*4）
+    std::uint32_t cleanup = 0;       // 原 shim 返回时要抬的栈字节（stdcall 的 4 + argc*4；只服务旧 fallback）
     std::uint8_t charset = 0;        // 回显的 lfCharSet（引擎 `Proc` 要求 0x80）
     GdiFontDesc desc;                // 值拷贝（⚠ 回调期间 DC 可能被释放 ⇒ ⛔ 不捕获 dc 指针）
     std::vector<std::string> names;  // 每条族名的 **CP932 字节**
@@ -551,14 +559,24 @@ void shimEnumFontFamiliesExA(X86& cpu, ShimCall& call) {
         call.result = 0;
         return;
     }
-    if (cpu.calls == nullptr || cpu.heap == nullptr || !cpu.heap->ready()) {
-        shimAbort("gdi32", "EnumFontFamiliesExA", "guest 回调栈 / 堆没装配");
-    }
     HostTextMetrics tm;
     if (!gdiTextMetrics(fonts, gdiEffectiveFont(dc->state), &tm)) {
         shimLog("gdi32", "EnumFontFamiliesExA", "没有可用的宿主字体 ⇒ 0");
         call.result = 0;
         return;
+    }
+    // ★ U2：先判**同步结构**（接缝 / 哨兵）。旧 fallback 才需要 `cpu.calls`；同步路已取得哨兵后
+    //   ⛔ 不在这里对 `cpu.calls == nullptr` 预 abort ⇒ 让 `callGuestSync` 返回 `Unavailable`、
+    //   由下面响亮停（与 S4b `wndProcSyncCall` 同形）。堆没装配仍然是硬 abort。
+    const bool sync_seam = proto::guestSyncAvailable();
+    const char* sync_why = nullptr;
+    const std::uint32_t sentinel = sync_seam ? proto::guestSyncSentinel(cpu, &sync_why) : 0u;
+    (void)sync_why;  // 没有桩页 / 注册表 ⇒ 结构不可用，走旧路（⛔ 不写死哨兵字面量）
+    if (sentinel == 0 && cpu.calls == nullptr) {
+        shimAbort("gdi32", "EnumFontFamiliesExA", "guest 回调栈 / 堆没装配");
+    }
+    if (cpu.heap == nullptr || !cpu.heap->ready()) {
+        shimAbort("gdi32", "EnumFontFamiliesExA", "guest 回调栈 / 堆没装配");
     }
     const std::uint32_t lf_ea = cpu.heap->alloc(kLogFontSize, true);
     const std::uint32_t tm_ea = cpu.heap->alloc(kTextMetricSize, true);
@@ -610,6 +628,97 @@ void shimEnumFontFamiliesExA(X86& cpu, ShimCall& call) {
     writeTextMetricA(*cpu.mem, tm_ea, tm);
     writeEnumLogFont(cpu, *ctx, 0);
 
+    // ★ U2 同步路（已取得哨兵）：宿主侧 for 循环逐条调用 guest 回调。
+    //   所有出口都 return，⛔ 不落进下面的旧路 `call.take_control = true`。
+    if (sentinel != 0) {
+        shimLog("gdi32", "EnumFontFamiliesExA",
+                "回调 %zu 条族名（首条 \"%s\"；charset=0x%02X；回调返回 0 即停止枚举）",
+                ctx->names.size(), first_family.c_str(), ctx->charset);
+        for (std::size_t index = 0;;) {
+            // 回调签名：int CALLBACK EnumFontFamExProcA(const LOGFONTA*, const TEXTMETRICA*, DWORD, LPARAM)
+            //   ⇒ argc=4（不是 shim 自己的 5 参）；不传 cleanup、不填 popped_bytes。
+            const std::uint32_t args[4] = {lf_ea, tm_ea, 4u /* TRUETYPE_FONTTYPE */, lparam};
+            const proto::GuestSyncResult r =
+                proto::callGuestSync(cpu, "EnumFontFamiliesExA", proc, sentinel, args, 4);
+            switch (r.kind) {
+                case proto::GuestSyncKind::Normal:
+                    // ★ 防御规则：Normal 却已 `!cpu.running`（异常组合）⇒ 不再用 EAX 极性 / 不再发
+                    //   下一次回调；按非正常完成收口（take_control=false + 0 ⇒ invokePrepared 归 Stop），
+                    //   ⛔ 不 free（与其它非 Normal 出口同口径）。
+                    if (!cpu.running) {
+                        call.result = 0;
+                        call.take_control = false;
+                        return;
+                    }
+                    break;
+                case proto::GuestSyncKind::Stop:
+                    // 停因在 `cpu.stop_why` / `stop_kind`；take_control=false ⇒ invokePrepared 弹发起
+                    // shim 的 24 B 并写 ret_ea（S4b 已接受的 Stop 现场差异）。
+                    call.result = 0;
+                    call.take_control = false;
+                    return;  // ⛔ 不继续、⛔ 不 free
+                case proto::GuestSyncKind::Seh:
+                    // 立即交给 SEH 泵：同步帧已 retain，等 pumpSyntheticEas 在 SEH 收口后 pop。
+                    call.take_control = true;
+                    cpu.eip = kSehDispatchEa;
+                    call.result = 0;
+                    return;  // ⛔ 不继续、⛔ 不 free（handler 可能还要用这些缓冲）
+                case proto::GuestSyncKind::Redirect:
+                case proto::GuestSyncKind::Bail:
+                    // 回调没有正常返回 / ret 到了别处：原样上行（⛔ 不吞）。
+                    call.take_control = true;
+                    cpu.eip = r.next;
+                    call.result = 0;
+                    return;  // ⛔ 不继续、⛔ 不 free
+                case proto::GuestSyncKind::Unavailable: {
+                    // 取得哨兵后仍 Unavailable = 运行期前置失败（栈不足 / 帧登记失败 /
+                    // cpu.calls==nullptr）⇒ 响亮停并点名 api，⛔ 静默落回旧路。
+                    // ⚠ `callGuestSync` 的 pushSyncFrame 失败子情形会打"本段保持旧路"——那是
+                    //   通用文案；本调用**不**回旧路（行为由下面三行收口）。
+                    cpu.running = false;
+                    cpu.stop_kind = HostStopKind::Trap;
+                    static thread_local char why_buf[256];  // ⛔ 不能指向局部 std::string（悬垂）
+                    std::snprintf(why_buf, sizeof(why_buf),
+                                  "proto-dabi: EnumFontFamiliesExA 同步调用在取得哨兵后返回 "
+                                  "Unavailable（运行期前置失败：栈不足 / 帧登记失败 / 回调栈缺失）"
+                                  "⇒ 响亮停");
+                    cpu.stop_why = why_buf;
+                    call.result = 0;
+                    call.take_control = false;
+                    std::fprintf(stderr, "[sync-call] ⛔ %s\n", why_buf);
+                    return;
+                }
+            }
+            // ---- Normal：回调 EAX 有业务含义（非 0 = 继续，0 = 停止；MSDN EnumFontFamExProc）----
+            if (r.eax == 0) {
+                shimLog("gdi32", "EnumFontFamiliesExA",
+                        "第 %zu 条族名后 guest 回调返回 0 ⇒ 停止枚举（共报出 %zu 条）", index + 1,
+                        index + 1);
+                if (cpu.heap != nullptr) {
+                    cpu.heap->free(lf_ea);
+                    cpu.heap->free(tm_ea);
+                }
+                call.result = 0;  // 文档：返回值 = 回调最后一次的返回值（这里就是那个 0）
+                call.take_control = false;
+                return;
+            }
+            ++index;
+            if (index >= ctx->names.size()) {
+                shimLog("gdi32", "EnumFontFamiliesExA",
+                        "枚举完成：%zu 条族名（回调全部返回非 0 = 继续）", ctx->names.size());
+                if (cpu.heap != nullptr) {
+                    cpu.heap->free(lf_ea);
+                    cpu.heap->free(tm_ea);
+                }
+                call.result = r.eax;  // 文档：返回值 = 回调最后一次的返回值
+                call.take_control = false;
+                return;
+            }
+            writeEnumLogFont(cpu, *ctx, index);  // 覆盖同一份共享 LOGFONTA 后继续下一条
+        }
+    }
+
+    // ---- 旧路 fallback（sentinel == 0：OFF / 无生成物 / 无桩页；`cpu.calls` 已在上面检查）----
     X86* const cp = &cpu;
     // 续延：`result` = 这一次 guest 回调的 EAX。
     // ★★ 极性（2026-11-10 实测 + 文档）：**非 0 = 继续枚举，0 = 停止**
