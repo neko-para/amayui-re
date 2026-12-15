@@ -366,6 +366,10 @@ struct GenEmitStats {
     // ★ T0：探针模式最后一轮仍留存的候选数（= D-eligible；⛔ 不是“已发 body”的 specialized）。
     //   默认 0；只有 `--proto-dabi-probe` 会填（由 `emitBodies` 的分类结果直接给出）。
     std::uint64_t proto_dabi_probe_eligible = 0;
+    // ★ C1a（`--c1a-audit`；只诊断）：探针模式最后一轮的幸存候选 EA 集合
+    //   （= eff_proto.proto_dabi_eas）。默认空；只由 `--proto-dabi-probe` / `--c1a-audit`
+    //   路径填，供 C1a 的 selection-dependent 尾转移口径复算；⛔ 不改产物。
+    std::set<std::uint32_t> proto_dabi_probe_survivors;
     std::uint64_t proto_dabi_wrapper_loads = 0;
     std::uint64_t proto_dabi_wrapper_stores = 0;
     bool used_note_write = false;

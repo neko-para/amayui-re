@@ -11814,6 +11814,9 @@ bool emitBodies(const std::vector<GenComponent>& components,
     //   false ⇒ 本行不参与任何路径，产物逐字节不变。
     if (ir_target.proto_dabi_probe_only) {
         stats->proto_dabi_probe_eligible = eff_proto.proto_dabi_eas.size();
+        // ★ C1a（只诊断）：把幸存集合留下，供 audit 的 selection-dependent 口径复算
+        //   （candidates / distinct target）。⛔ 不改变分类、不写任何产物。
+        stats->proto_dabi_probe_survivors = eff_proto.proto_dabi_eas;
         return true;
     }
     // ★ S2：发射前按当前 IR 重算 D-root 转移图的 SCC ⇒ 环闸口站点集合（写进 `eff_proto` 的拷贝）。

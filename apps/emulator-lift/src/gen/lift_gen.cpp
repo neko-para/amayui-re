@@ -401,6 +401,10 @@ struct Options {
     //   打全分量覆盖 / skip 直方图 / entry 统计后退出；⛔ 不发射、不写 .ll / pin / table / 派发表，
     //   ⛔ 不接 CMake / 产品选择。默认 false ⇒ 既有路径与产物逐字节不变。
     bool proto_dabi_probe_only = false;
+    // ★ C1a（`--c1a-audit`；**只 CLI / 诊断**，缺省 false）：在 T0 probe-only 的分类之上追加
+    //   entry-origin / 外部 target / N+promotion 不动点 / C1 依赖读数；**不写任何产物**。
+    //   ⛔ 不接 CMake / 产品选择；默认 false ⇒ 既有路径与产物逐字节不变。
+    bool c1a_audit = false;
     // ★ `--no-gpr-ssa-phi`（**只 CLI**，缺省 = true）：`--gpr-ssa-join` 缺省 = **Phase 1 + Phase 2**
     //   （join 处发 phi）；给 `--no-gpr-ssa-phi` ⇒ 只做 Phase 1（join 一律 deny、不发 phi），
     //   用来复现 Phase 1 的历史读数。判据 = `ir_target.gpr_ssa_join && ir_target.gpr_ssa_phi`。
@@ -464,6 +468,11 @@ void usage() {
         "                        eligible/skip (with reason), skip histogram, entry statistics, then exit.\n"
         "                        Emits/writes NO .ll / pin / table / dispatch artifacts. Does not require\n"
         "                        --out / --out-dir. Diagnostic only: not wired into CMake or the product.\n"
+        "  --c1a-audit           C1a diagnostic-only audit (implies `--proto-dabi-probe`; writes NO artifact):\n"
+        "                        entry-origin histogram, external target inventory (sites vs distinct EAs),\n"
+        "                        N / promotion fixed-point simulation, and C1 dependency counts. The D\n"
+        "                        selection is the `--proto-dabi`/`--proto-dabi-file` subset when given,\n"
+        "                        otherwise all current component roots. Diagnostic only.\n"
         "  --gpr-live-flush      filter internal br/jcc block-exit `%%st` write-back by the target block's GPR\n"
         "                        live_in (CMake LIFT_AOT_GPR_LIVE_FLUSH; default OFF = byte-identical output;\n"
         "                        ON only removes those `%%st` store lines)\n"
@@ -1479,6 +1488,12 @@ public:
     const std::set<std::uint32_t>& leaders() const { return leaders_; }
     const std::set<std::uint32_t>& entries() const { return entries_; }
     const std::set<std::uint32_t>& softRoots() const { return soft_roots_; }
+    // ★ C1a（只诊断）：按类读软根集合（entry-origin 直方图用；⛔ 不入产品语义）。
+    const std::set<std::uint32_t>& softRootsCall() const { return soft_roots_call_; }
+    const std::set<std::uint32_t>& softRootsStore() const { return soft_roots_store_; }
+    const std::set<std::uint32_t>& softRootsData() const { return soft_roots_data_; }
+    const std::set<std::uint32_t>& softRootsJumptab() const { return soft_roots_jumptab_; }
+    const std::set<std::uint32_t>& softRootsItem() const { return soft_roots_item_; }
     // ★ P0：**跳表项**（`SoftKind::JumpTableItem`）的软根集合。它们是 owner 函数内的 case
     //   block：分区时**先照旧成一个分量根**（否则会被"没有分量 claim 的入口"提升回来），
     //   收敛后由 `foldJumpTableCaseRoots` 把**表项自己的分量**并回 site 的 owner 函数。
@@ -2727,6 +2742,9 @@ struct JumpTableFoldStats {
     std::size_t fallback_items = 0;     // 不是 local case 的表项（走 switch 默认边 → lift_dyn）
     std::size_t merged_components = 0;  // 并回 owner 的分量数（= 不再是独立 root 的数）
     std::size_t skipped_tables = 0;     // 没有 site 块 / 没有 local case 的表
+    // ★ C1a（只诊断）：被 fold 并掉的分量 root → 它当时带进来、被并进 owner 的 entries。
+    //   ⛔ 不改 fold 语义；只给 entry-origin 直方图记录 overlap。
+    std::map<std::uint32_t, std::vector<std::uint32_t>> folded_component_entries;
 };
 
 namespace {
@@ -2789,6 +2807,8 @@ std::map<std::uint32_t, std::vector<std::uint32_t>> foldJumpTableCaseRoots(
         for (auto it = merges.rbegin(); it != merges.rend(); ++it) {
             const std::size_t bi = *it;
             if (bi == owner) continue;
+            // ★ C1a（只诊断）：merge 之前记下被并分量自身的 root/entries（origin overlap）。
+            stats->folded_component_entries.emplace((*components)[bi].root, (*components)[bi].entries);
             mergeComponentInto(components, owner, bi);
             components->erase(components->begin() + static_cast<std::ptrdiff_t>(bi));
             if (bi < owner) --owner;
@@ -2863,6 +2883,15 @@ struct BuildRun {
     std::uint64_t item_outside = 0;
     std::uint64_t item_in_range = 0;
     PartitionResult part;
+    // ★ C1a（只诊断）：最终一趟 Explorer 的五类软根集合快照（entry-origin 直方图用）。
+    //   ⛔ 不参与选择/发射；默认产物一个字节不变。
+    std::set<std::uint32_t> soft_roots_call;
+    std::set<std::uint32_t> soft_roots_store;
+    std::set<std::uint32_t> soft_roots_data;
+    std::set<std::uint32_t> soft_roots_jumptab;
+    std::set<std::uint32_t> soft_roots_item;
+    // ★ C1a（只诊断）：最终一趟 Explorer 的 entries 快照（分区模拟的固定输入；⛔ 不改产物）。
+    std::set<std::uint32_t> explorer_entries;
     // ★ P0：跳表 devirt（site → owner 函数内的 local case EAs）与并根读数。
     std::map<std::uint32_t, std::vector<std::uint32_t>> devirt;
     JumpTableFoldStats devirt_stats;
@@ -2962,6 +2991,13 @@ bool buildAll(const std::set<std::uint32_t>& roots, const lift::PeImage& image,
         out->item_shim = explorer.jumpTableItemShim();
         out->item_outside = explorer.jumpTableItemOutside();
         out->item_in_range = explorer.jumpTableItemInRange();
+        // ★ C1a（只诊断）：把这一趟的软根分类快照留下（默认不读、不改产物）。
+        out->soft_roots_call = explorer.softRootsCall();
+        out->soft_roots_store = explorer.softRootsStore();
+        out->soft_roots_data = explorer.softRootsData();
+        out->soft_roots_jumptab = explorer.softRootsJumptab();
+        out->soft_roots_item = explorer.softRootsItem();
+        out->explorer_entries = explorer.entries();
 
         bool converged = true;
         if (out->jmptab_on) {
@@ -4451,6 +4487,1095 @@ static void reportProtoDabiProbe(const Options& opt, const std::vector<GenCompon
     }
 }
 
+// =====================================================================================
+// ★ C1a（`--c1a-audit`；**只诊断**）：entry-origin / external target / N+promotion 模拟 /
+//   C1 依赖读数。⛔ 不参与选择、不发射 IR、不写任何产物；默认开关 false ⇒ 完全不执行。
+//   口径（全部从生成器自己的数据推导，不从标签/EA 数值猜）：
+//     · entry 的来源 = GenComponent::entries 的构造来源（root / call-return 边 / D21 /
+//       folded JumpTableItem 分量）∪ 组件/块的静态边（jmp / jcc / fallthrough）；
+//     · external target = 某分量的静态控制流边（call / jmp / jcc / fallthrough / call-return）
+//       或已识别跳表的表项（动态默认边）/ 已知宿主流入点，且目标不是源分量自己的块；
+//     · 目标类别按当前分量的 entries/root 归属分类（D root / 4-U 例外 entry / D 非 root entry /
+//       shim 桩 / dropped / 其它分量块 / unknown）；
+//     · N = 在目标单入口 D 模型下仍需外部入口的 **非 root entry**（按原因去重、按 EA 计）。
+// =====================================================================================
+static const std::set<std::uint32_t>& c1aUExceptionRoots() {
+    static const std::set<std::uint32_t> s = {0x0041389Au, 0x00513B90u, 0x004BA6B0u, 0x004BA890u};
+    return s;
+}
+
+static const std::set<std::uint32_t>& c1aKnownSehEas() {
+    static const std::set<std::uint32_t> s = {0x0041389Au, 0x00513B90u, 0x004BB51Cu};
+    return s;
+}
+
+static bool c1aIsMainReason(const std::string& r) {
+    return r == "static-tail" || r == "static-call" || r == "call-return" ||
+           r == "jump-table" || r == "known-external";
+}
+
+// C1a 的一份分区事实（可对初始 run 或 promotion 模拟 run 各算一次）。
+struct C1aFacts {
+    std::map<std::string, std::set<std::uint32_t>> distinct;
+    std::map<std::string, std::uint64_t> sites;
+    std::map<std::string, std::vector<std::pair<std::uint32_t, std::uint32_t>>> samples;
+    std::map<std::uint32_t, std::set<std::string>> n_reasons;
+    std::map<std::string, std::uint64_t> n_sites;
+    std::map<std::uint32_t, std::uint32_t> entry_owner;
+    std::map<std::uint32_t, std::uint32_t> block_owner;
+    std::set<std::uint32_t> roots;
+    std::set<std::uint32_t> d_roots;
+    std::set<std::uint32_t> u_entries;
+    std::size_t components = 0;
+    std::size_t d_components = 0;
+    std::size_t u_components = 0;
+    std::size_t entries = 0;
+    std::size_t nonroot = 0;
+    std::size_t d_nonroot = 0;
+    std::size_t u_entries_count = 0;
+
+    std::set<std::uint32_t> nSet(bool main_only) const {
+        std::set<std::uint32_t> out;
+        for (const auto& kv : n_reasons) {
+            for (const std::string& r : kv.second) {
+                if (main_only ? c1aIsMainReason(r) : !c1aIsMainReason(r)) {
+                    out.insert(kv.first);
+                    break;
+                }
+            }
+        }
+        return out;
+    }
+};
+
+static std::string c1aClassOf(std::uint32_t t, const C1aFacts& f,
+                              const lift::aot::GenStructure& structure,
+                              const std::set<std::uint32_t>& dropped) {
+    if (f.u_entries.count(t) != 0) return "UExceptionEntry";
+    if (f.d_roots.count(t) != 0) return "DRoot";
+    if (f.entry_owner.count(t) != 0) return "DNonRootEntry";
+    if (t >= structure.shim_begin && t < structure.shim_end) return "ShimStub";
+    if (dropped.count(t) != 0) return "Dropped";
+    if (f.block_owner.count(t) != 0) return "OtherCompBlock";
+    return "Unknown";
+}
+
+static C1aFacts computeC1aFacts(const std::vector<GenComponent>& comps, const BuildRun& run,
+                                const std::set<std::uint32_t>& dropped,
+                                const lift::aot::GenStructure& structure,
+                                const std::set<std::uint32_t>& u_roots, bool collect_inventory) {
+    C1aFacts f;
+    for (const GenComponent& comp : comps) {
+        ++f.components;
+        const bool is_u = u_roots.count(comp.root) != 0;
+        if (is_u)
+            ++f.u_components;
+        else
+            ++f.d_components;
+        f.roots.insert(comp.root);
+        for (const std::uint32_t ea : comp.entries) {
+            f.entry_owner.emplace(ea, comp.root);
+            ++f.entries;
+            if (ea != comp.root) ++f.nonroot;
+            if (is_u) {
+                f.u_entries.insert(ea);
+                ++f.u_entries_count;
+            } else if (ea != comp.root) {
+                ++f.d_nonroot;
+            }
+        }
+        for (const auto& bkv : comp.blocks) f.block_owner.emplace(bkv.first, comp.root);
+    }
+    for (const std::uint32_t r : f.roots) {
+        if (u_roots.count(r) == 0) f.d_roots.insert(r);
+    }
+    auto rec = [&](const std::string& key, bool has_target, std::uint32_t target,
+                   std::uint32_t src_root) {
+        if (!collect_inventory) return;
+        ++f.sites[key];
+        if (has_target) {
+            f.distinct[key].insert(target);
+            auto& v = f.samples[key];
+            if (v.size() < 4) v.push_back({target, src_root});
+        }
+    };
+    auto addN = [&](std::uint32_t ea, const char* reason) {
+        f.n_reasons[ea].insert(reason);
+        ++f.n_sites[reason];
+    };
+    for (const GenComponent& comp : comps) {
+        const bool src_u = u_roots.count(comp.root) != 0;
+        const char* src = src_u ? "U" : "D";
+        for (const auto& bkv : comp.blocks) {
+            const GenBlock& b = bkv.second;
+            if (b.insns.empty()) continue;
+            // ---- 静态 call 目标 + 动态 call/jmp 站点 ----
+            for (const lift::Insn& in : b.insns) {
+                if (in.op == lift::Op::Call) {
+                    if (in.op0().kind == lift::OpKind::Imm) {
+                        const std::uint32_t t = lift::aot::genBranchTarget(in);
+                        const bool local = comp.blocks.count(t) != 0;
+                        const std::string cls = local ? "Local" : c1aClassOf(t, f, structure, dropped);
+                        rec(std::string("target.call.") + src + "." + cls, true, t, comp.root);
+                        if (structure.import_thunk_eas.count(t) != 0)
+                            rec(std::string("calltarget.import-thunk.") + src, true, t, comp.root);
+                        if (!local) {
+                            if (cls == "DNonRootEntry") addN(t, "static-call");
+                            else if (cls == "OtherCompBlock") addN(t, "nonentry-block");
+                            else if (cls == "Unknown") addN(t, "unknown-target");
+                        }
+                    } else {
+                        const char* kind = "dynamic-call";
+                        if (in.op0().kind == lift::OpKind::Reg) {
+                            const auto it = structure.import_call_sites.find(in.ea);
+                            if (it != structure.import_call_sites.end()) {
+                                const std::uint32_t slot = it->second.second;
+                                kind = structure.shim_shell_slots.count(slot) != 0
+                                           ? "import-reg-shell"
+                                           : "import-reg-nonshell";
+                            }
+                        } else {
+                            std::uint32_t slot = 0;
+                            if (lift::aot::absoluteSlotEa(in.op0(), &slot) &&
+                                structure.import_slots.count(slot) != 0) {
+                                kind = structure.shim_shell_slots.count(slot) != 0
+                                           ? "import-slot-shell"
+                                           : "import-slot-nonshell";
+                            }
+                        }
+                        rec(std::string("dyncall.") + src + "." + kind, false, 0, comp.root);
+                    }
+                } else if (in.op == lift::Op::Jmp && in.op0().kind != lift::OpKind::Imm) {
+                    const bool thunk = structure.import_thunk_eas.count(comp.root) != 0;
+                    rec(std::string("dynjmp.") + src + (thunk ? ".import-thunk" : ".dynamic-jmp"),
+                        false, 0, comp.root);
+                }
+            }
+            // ---- 静态非 call 控制流边 + call 的 resume 边 ----
+            const lift::Insn& last = b.insns.back();
+            struct E {
+                std::uint32_t t;
+                const char* type;
+            };
+            std::vector<E> es;
+            if (!b.terminated) {
+                es.push_back({last.ea + last.length, "fallthrough"});
+            } else if (last.op == lift::Op::Call) {
+                es.push_back({last.ea + last.length, "call-return"});
+            } else if (last.op == lift::Op::Jmp && last.op0().kind == lift::OpKind::Imm) {
+                es.push_back({lift::aot::genBranchTarget(last), "jmp"});
+            } else if (last.op == lift::Op::Jcc) {
+                const std::uint32_t t = lift::aot::genBranchTarget(last);
+                const std::uint32_t fl = last.ea + last.length;
+                es.push_back({t, "jcc"});
+                if (fl != t) es.push_back({fl, "jcc-fall"});
+            }
+            for (const E& e : es) {
+                const bool local = comp.blocks.count(e.t) != 0;
+                const std::string cls =
+                    local ? "Local" : c1aClassOf(e.t, f, structure, dropped);
+                rec(std::string("target.") + e.type + "." + src + "." + cls, true, e.t, comp.root);
+                if (!local) {
+                    if (cls == "DNonRootEntry") {
+                        if (std::string(e.type) == "call-return")
+                            addN(e.t, "call-return");
+                        else
+                            addN(e.t, "static-tail");
+                    } else if (cls == "OtherCompBlock") {
+                        addN(e.t, "nonentry-block");
+                    } else if (cls == "Unknown") {
+                        addN(e.t, "unknown-target");
+                    }
+                }
+            }
+        }
+    }
+    // ---- 跳表（S1 识别出的表；item 可能是 local case，也可能是根/非 root entry）----
+    for (const auto& kv : run.jmptab.tables) {
+        const JmpTab& tab = kv.second;
+        int owner = -1;
+        for (std::size_t i = 0; i < comps.size(); ++i) {
+            for (const auto& bkv : comps[i].blocks) {
+                const GenBlock& bb = bkv.second;
+                if (bb.terminated && !bb.insns.empty() && bb.insns.back().ea == tab.site) {
+                    owner = static_cast<int>(i);
+                    break;
+                }
+            }
+            if (owner >= 0) break;
+        }
+        std::set<std::uint32_t> covered;
+        bool switch_emitted = false;
+        if (owner >= 0 && structure.enabled) {
+            const auto dvit = run.devirt.find(tab.site);
+            if (dvit != run.devirt.end() && !dvit->second.empty()) {
+                bool ok = true;
+                for (const std::uint32_t c : dvit->second) {
+                    if (comps[owner].blocks.count(c) == 0) {
+                        ok = false;
+                        break;
+                    }
+                    if (structure.hook_eas.count(c) != 0 || dropped.count(c) != 0 ||
+                        structure.intrinsic_roots.count(c) != 0) {
+                        ok = false;
+                        break;
+                    }
+                    covered.insert(c);
+                }
+                switch_emitted = ok;
+                if (!ok) covered.clear();
+            }
+        }
+        std::size_t local = 0;
+        for (const std::uint32_t it : tab.items) {
+            if (owner >= 0 && comps[owner].blocks.count(it) != 0) ++local;
+        }
+        const std::size_t nonlocal = tab.items.size() - local;
+        const char* cat =
+            (local > 0 && nonlocal > 0) ? "mixed" : (local > 0 ? "all-local" : "no-local");
+        rec(std::string("jmptab.table.") + cat, false, 0,
+            owner >= 0 ? comps[owner].root : 0);
+        rec(switch_emitted ? "jmptab.switch.emitted" : "jmptab.switch.not-emitted", false, 0,
+            owner >= 0 ? comps[owner].root : 0);
+        for (const std::uint32_t it : tab.items) {
+            const bool is_local = owner >= 0 && comps[owner].blocks.count(it) != 0;
+            const std::string cls = is_local ? "Local" : c1aClassOf(it, f, structure, dropped);
+            rec(std::string("jmptab.item.") + cls, true, it,
+                owner >= 0 ? comps[owner].root : 0);
+            const std::string tcls = c1aClassOf(it, f, structure, dropped);
+            if (covered.count(it) == 0) {
+                if (tcls == "DNonRootEntry") addN(it, "jump-table");
+                else if (tcls == "OtherCompBlock") addN(it, "jmptab-nonentry");
+                else if (tcls == "Unknown" && !is_local) addN(it, "unknown-target");
+            }
+        }
+    }
+    // ---- 已知宿主流入点（静态可枚举的那几条；运行期 SEH handler 链不在内）----
+    struct KnownEa {
+        std::uint32_t ea;
+        const char* role;
+    };
+    static const KnownEa known[] = {
+        {0x004BA718u, "host-hook-recovery"},
+        {0x004BAA33u, "host-hook-skip-logo"},
+        {0x004BB412u, "plugin-opcode-init"},
+        {0x0041389Au, "U-seh-root-41389A"},
+        {0x00513B90u, "U-seh-root-513B90"},
+        {0x004BA6B0u, "U-hook-root-4BA6B0"},
+        {0x004BA890u, "U-hook-root-4BA890"},
+        {0x004BB51Cu, "known-seh-continuation-4BB51C"},
+    };
+    for (const KnownEa& k : known) {
+        const auto it = f.entry_owner.find(k.ea);
+        const bool is_entry = it != f.entry_owner.end();
+        const bool is_root = f.roots.count(k.ea) != 0;
+        const std::string cls = is_entry ? (is_root ? (u_roots.count(k.ea) != 0 ? "UExceptionRoot" : "DRoot") : c1aClassOf(k.ea, f, structure, dropped)) : c1aClassOf(k.ea, f, structure, dropped);
+        rec(std::string("known.") + k.role + "." + (is_entry ? (is_root ? "root" : "entry") : "not-entry") + "." + cls,
+            true, k.ea, is_entry ? it->second : 0);
+        if (is_entry && !is_root && u_roots.count(it->second) == 0) addN(k.ea, "known-external");
+    }
+    return f;
+}
+
+// C1a 的 selection-dependent 尾候选复算：与 `protoTailKindOf` / `computeProtoTailCycleSites`
+// 同一份过滤与同一份源块候选形状（只用于诊断；不写 stats）。
+struct C1aTailSummary {
+    std::uint64_t droot_sites = 0;
+    std::uint64_t uref_sites = 0;
+    std::set<std::uint32_t> droot_targets;
+    std::set<std::uint32_t> uref_targets;
+    std::map<std::string, std::set<std::uint32_t>> uref_classes;
+    std::map<std::string, std::uint64_t> uref_class_sites;
+};
+
+static C1aTailSummary computeC1aTailCandidates(const std::vector<GenComponent>& comps,
+                                               const lift::aot::GenStructure& structure,
+                                               const std::set<std::uint32_t>& gpr_entries,
+                                               const std::set<std::uint32_t>& dropped,
+                                               const std::map<std::uint32_t, std::uint32_t>& owner,
+                                               const std::set<std::uint32_t>& selection,
+                                               const std::set<std::uint32_t>& roots,
+                                               const std::set<std::uint32_t>& u_entries) {
+    C1aTailSummary out;
+    auto kindOf = [&](std::uint32_t ea) -> int {
+        if (ea == 0) return 0;
+        if (structure.hook_eas.count(ea) != 0) return 0;
+        if (ea >= structure.shim_begin && ea < structure.shim_end) return 0;
+        if (dropped.count(ea) != 0) return 0;
+        if (structure.intrinsic_roots.count(ea) != 0) return 0;
+        if (structure.import_thunk_eas.count(ea) != 0) return 0;
+        if (selection.count(ea) != 0) return 1;
+        const auto it = owner.find(ea);
+        if (gpr_entries.count(ea) != 0 && it != owner.end() && it->second != 0) return 2;
+        return 0;
+    };
+    for (const GenComponent& comp : comps) {
+        if (selection.count(comp.root) == 0) continue;
+        for (const auto& bkv : comp.blocks) {
+            const GenBlock& b = bkv.second;
+            if (b.insns.empty()) continue;
+            const lift::Insn& last = b.insns.back();
+            struct Cand {
+                std::uint32_t ea;
+                bool jcc;
+            };
+            std::vector<Cand> cands;
+            if (!b.terminated) {
+                cands.push_back({last.ea + last.length, false});
+            } else if (last.op == lift::Op::Jmp && last.op0().kind == lift::OpKind::Imm) {
+                cands.push_back({lift::aot::genBranchTarget(last), false});
+            } else if (last.op == lift::Op::Jcc) {
+                const std::uint32_t t = lift::aot::genBranchTarget(last);
+                const std::uint32_t fl = last.ea + last.length;
+                cands.push_back({t, true});
+                if (fl != t) cands.push_back({fl, true});
+            }
+            for (const Cand& c : cands) {
+                if (comp.blocks.count(c.ea) != 0) continue;
+                const int k = kindOf(c.ea);
+                if (k == 0) continue;
+                if (k == 1) {
+                    ++out.droot_sites;
+                    out.droot_targets.insert(c.ea);
+                } else {
+                    ++out.uref_sites;
+                    out.uref_targets.insert(c.ea);
+                    std::string cls;
+                    if (u_entries.count(c.ea) != 0)
+                        cls = "UExceptionEntry";
+                    else if (roots.count(c.ea) != 0)
+                        cls = "Root";
+                    else if (gpr_entries.count(c.ea) != 0)
+                        cls = "NonRootEntry";
+                    else
+                        cls = "NotEntry";
+                    out.uref_classes[cls].insert(c.ea);
+                    ++out.uref_class_sites[cls];
+                }
+            }
+        }
+    }
+    return out;
+}
+
+// ★ C1a promotion 模拟：只重跑"分区 + D21 + fold"，**固定** blocks / S1 识别 / 软根面
+//   （= 设计 M3 的「外部 target 作为 partition 的 root seed，与既有 promoted 同路」）。
+//   ⛔ 不重跑解码 / S1（那会改变 protected_eas 与跳表识别，不是 promotion 的语义）；
+//   ⛔ 不写任何产物。promoted_seed 里的 EA 是硬根（fold 不会再把它并回去）。
+struct C1aPartitionSim {
+    std::vector<GenComponent> components;
+    JumpTableStats jump_table;
+    std::map<std::uint32_t, std::vector<std::uint32_t>> devirt;
+    JumpTableFoldStats devirt_stats;
+};
+
+static bool simulateC1aPartition(const lift::PeImage& image,
+                                 const std::map<std::uint32_t, GenBlock>& blocks,
+                                 const std::set<std::uint32_t>& closure_roots,
+                                 const std::set<std::uint32_t>& soft_roots,
+                                 const std::set<std::uint32_t>& item_roots,
+                                 const std::set<std::uint32_t>& resume_entries_in,
+                                 const JmpTabRecognition& jmptab,
+                                 const std::set<std::uint32_t>& promoted_seed,
+                                 const DropStats& base_drops,
+                                 const std::set<std::uint32_t>& only_devirt_sites,
+                                 C1aPartitionSim* out, std::string* err) {
+    std::set<std::uint32_t> promoted = promoted_seed;
+    std::set<std::uint32_t> resume_entries = resume_entries_in;
+    DropStats drops = base_drops;
+    std::set<std::uint32_t> unbuildable;
+    std::vector<GenComponent> components;
+    JumpTableStats jump_table;
+    for (;;) {
+        std::set<std::uint32_t> root_set = closure_roots;
+        root_set.insert(soft_roots.begin(), soft_roots.end());
+        root_set.insert(promoted.begin(), promoted.end());
+        const std::set<std::uint32_t> all_entries = [&]() {
+            std::set<std::uint32_t> a = resume_entries;
+            a.insert(promoted.begin(), promoted.end());
+            return a;
+        }();
+        std::map<std::uint32_t, std::uint32_t> block_owner;
+        std::map<std::uint32_t, std::uint32_t> entry_owner;
+        std::vector<GenComponent> comps;
+        std::uint32_t conflict = 0;
+        for (const std::uint32_t root : root_set) {
+            GenComponent comp;
+            comp.root = root;
+            comp.entries.push_back(root);
+            std::set<std::uint32_t> pending;
+            pending.insert(root);
+            std::set<std::uint32_t> processed;
+            auto claim = [&](std::uint32_t ea) -> bool {
+                const auto it = block_owner.find(ea);
+                if (it != block_owner.end() && it->second != root) return false;
+                const auto bit = blocks.find(ea);
+                if (bit == blocks.end()) return false;
+                block_owner[ea] = root;
+                comp.blocks[ea] = bit->second;
+                return true;
+            };
+            if (!claim(root)) {
+                conflict = root;
+                break;
+            }
+            while (!pending.empty() && conflict == 0) {
+                const std::uint32_t ea = *pending.begin();
+                pending.erase(pending.begin());
+                if (!processed.insert(ea).second) continue;
+                const GenBlock& block = blocks.at(ea);
+                for (const GenEdge& edge : lift::aot::genBlockEdges(block)) {
+                    if (edge.dynamic) continue;
+                    if (drops.dropped.count(edge.ea) != 0) continue;
+                    if (edge.call_ret) {
+                        const std::uint32_t ret = edge.ea;
+                        if (root_set.count(ret) != 0) continue;
+                        const auto eo = entry_owner.find(ret);
+                        if (eo == entry_owner.end()) {
+                            entry_owner[ret] = root;
+                            comp.entries.push_back(ret);
+                        } else if (eo->second != root) {
+                            conflict = ret;
+                            break;
+                        }
+                        if (!claim(ret)) {
+                            conflict = ret;
+                            break;
+                        }
+                        pending.insert(ret);
+                    } else {
+                        if (all_entries.count(edge.ea) != 0) continue;
+                        if (!claim(edge.ea)) {
+                            conflict = edge.ea;
+                            break;
+                        }
+                        pending.insert(edge.ea);
+                    }
+                }
+            }
+            if (conflict != 0) break;
+            components.push_back(std::move(comp));
+        }
+        if (conflict == 0) {
+            std::set<std::uint32_t> covered;
+            for (const GenComponent& c : components) covered.insert(c.entries.begin(), c.entries.end());
+            std::vector<std::uint32_t> uncovered;
+            for (const std::uint32_t ea : all_entries) {
+                if (covered.count(ea) == 0 && promoted.count(ea) == 0) uncovered.push_back(ea);
+            }
+            if (uncovered.empty()) {
+                if (addJumpTableEntries(image, blocks, all_entries, &components, &jump_table)) break;
+                std::size_t n_jump_promoted = 0;
+                for (const std::uint32_t ea : jump_table.unclaimed) {
+                    if (promoted.insert(ea).second) ++n_jump_promoted;
+                }
+                if (n_jump_promoted == 0) {
+                    if (err != nullptr) *err = "orphan promotion of a jump-table target does not converge";
+                    return false;
+                }
+                components.clear();
+                continue;
+            }
+            std::size_t n_unbuildable = 0;
+            for (const std::uint32_t ea : uncovered) {
+                if (blocks.count(ea) == 0) {
+                    unbuildable.insert(ea);
+                    drops.dropped.insert(ea);
+                    resume_entries.erase(ea);
+                    ++n_unbuildable;
+                    continue;
+                }
+                promoted.insert(ea);
+            }
+            (void)n_unbuildable;
+            components.clear();
+            continue;
+        }
+        if (blocks.count(conflict) == 0) {
+            unbuildable.insert(conflict);
+            drops.dropped.insert(conflict);
+            resume_entries.erase(conflict);
+            components.clear();
+            continue;
+        }
+        if (!promoted.insert(conflict).second) {
+            if (err != nullptr)
+                *err = "partition promotion does not converge (EA " + hexEa(conflict) +
+                       " conflicts repeatedly)";
+            return false;
+        }
+        components.clear();
+        continue;
+    }
+    std::sort(components.begin(), components.end(),
+              [](const GenComponent& a, const GenComponent& b) { return a.root < b.root; });
+    std::set<std::uint32_t> item_roots_eff = item_roots;
+    for (const std::uint32_t ea : promoted_seed) item_roots_eff.erase(ea);
+    JumpTableFoldStats fold_stats;
+    const std::map<std::uint32_t, std::vector<std::uint32_t>> devirt =
+        foldJumpTableCaseRoots(jmptab, item_roots_eff, blocks, &components, only_devirt_sites,
+                               &fold_stats);
+    out->components = std::move(components);
+    out->jump_table = jump_table;
+    out->devirt = devirt;
+    out->devirt_stats = fold_stats;
+    return true;
+}
+
+static void printC1aSamples(const std::map<std::string, std::vector<std::pair<std::uint32_t, std::uint32_t>>>& samples,
+                            const std::string& key, const char* prefix) {
+    const auto it = samples.find(key);
+    if (it == samples.end() || it->second.empty()) return;
+    std::string list;
+    for (const auto& p : it->second) {
+        if (!list.empty()) list += ",";
+        list += "0x" + hexEa(p.first) + "(src=0x" + hexEa(p.second) + ")";
+    }
+    std::fprintf(stderr, "c1a-audit: %s %s samples=%s\n", prefix, key.c_str(), list.c_str());
+}
+
+static void reportC1aEntryOrigins(const BuildRun& run,
+                                  const std::set<std::uint32_t>& closure_roots,
+                                  const lift::aot::GenStructure& structure,
+                                  const std::set<std::uint32_t>& dispatch_entries) {
+    const std::vector<GenComponent>& comps = run.part.components;
+    const std::set<std::uint32_t>& u_roots = c1aUExceptionRoots();
+    std::set<std::uint32_t> call_ret;
+    std::set<std::uint32_t> jcc_fall;
+    std::set<std::uint32_t> jmp_t;
+    for (const GenComponent& comp : comps) {
+        for (const auto& bkv : comp.blocks) {
+            const GenBlock& b = bkv.second;
+            if (b.insns.empty()) continue;
+            const lift::Insn& last = b.insns.back();
+            if (!b.terminated) {
+                jcc_fall.insert(last.ea + last.length);
+            } else if (last.op == lift::Op::Call) {
+                call_ret.insert(last.ea + last.length);
+            } else if (last.op == lift::Op::Jmp && last.op0().kind == lift::OpKind::Imm) {
+                jmp_t.insert(lift::aot::genBranchTarget(last));
+            } else if (last.op == lift::Op::Jcc) {
+                jcc_fall.insert(lift::aot::genBranchTarget(last));
+                jcc_fall.insert(last.ea + last.length);
+            }
+        }
+    }
+    std::set<std::uint32_t> folded;
+    for (const auto& kv : run.devirt_stats.folded_component_entries) {
+        for (const std::uint32_t ea : kv.second) folded.insert(ea);
+    }
+    const std::set<std::uint32_t>& soft_union_call = run.soft_roots_call;
+    const std::set<std::uint32_t>& soft_item = run.soft_roots_item;
+    auto is_soft_root = [&](std::uint32_t r) {
+        return soft_union_call.count(r) != 0 || run.soft_roots_store.count(r) != 0 ||
+               run.soft_roots_data.count(r) != 0 || run.soft_roots_jumptab.count(r) != 0 ||
+               soft_item.count(r) != 0;
+    };
+    std::map<std::string, std::set<std::uint32_t>> origin;
+    std::map<std::string, std::set<std::uint32_t>> role;
+    std::map<std::string, std::size_t> primary;
+    std::map<std::string, std::size_t> root_origin;
+    std::map<std::uint32_t, std::string> root_origin_by_ea;
+    std::set<std::uint32_t> seen;
+    std::set<std::uint32_t> d21 = run.part.jump_table.added;
+    const std::set<std::uint32_t>& seh_known = c1aKnownSehEas();
+    for (const GenComponent& comp : comps) {
+        const bool comp_u = u_roots.count(comp.root) != 0;
+        const bool comp_closure = closure_roots.count(comp.root) != 0;
+        const bool comp_soft = is_soft_root(comp.root);
+        const bool comp_promoted = run.part.promoted.count(comp.root) != 0;
+        for (const std::uint32_t ea : comp.entries) {
+            seen.insert(ea);
+            std::vector<std::string> of;
+            if (ea == comp.root) {
+                origin["component-root"].insert(ea);
+                of.push_back("component-root");
+                std::string ro;
+                if (comp_closure)
+                    ro = "closure-root";
+                else if (run.soft_roots_call.count(ea) != 0)
+                    ro = "soft-call";
+                else if (run.soft_roots_store.count(ea) != 0)
+                    ro = "soft-store";
+                else if (run.soft_roots_data.count(ea) != 0)
+                    ro = "soft-data";
+                else if (run.soft_roots_jumptab.count(ea) != 0)
+                    ro = "soft-jmptab";
+                else if (run.soft_roots_item.count(ea) != 0)
+                    ro = "soft-jmptab-item";
+                else if (comp_promoted)
+                    ro = "promoted";
+                else
+                    ro = "other-root";
+                ++root_origin[ro];
+                root_origin_by_ea[ea] = ro;
+            }
+            if (call_ret.count(ea) != 0) {
+                origin["call-return"].insert(ea);
+                of.push_back("call-return");
+            }
+            if (jcc_fall.count(ea) != 0) {
+                origin["static-jcc-fallthrough"].insert(ea);
+                of.push_back("static-jcc-fallthrough");
+            }
+            if (jmp_t.count(ea) != 0) {
+                origin["static-jmp"].insert(ea);
+                of.push_back("static-jmp");
+            }
+            if (d21.count(ea) != 0) {
+                origin["jump-table-d21"].insert(ea);
+                of.push_back("jump-table-d21");
+            }
+            if (folded.count(ea) != 0) {
+                origin["folded-jump-table-item"].insert(ea);
+                of.push_back("folded-jump-table-item");
+            }
+            if (of.empty())
+                ++primary["other"];
+            else
+                ++primary[of[0]];
+            if (ea != comp.root) {
+                if (comp_closure) role["closure-component-internal"].insert(ea);
+                if (comp_soft) role["soft-root-component-internal"].insert(ea);
+                if (comp_promoted) role["promoted-component-internal"].insert(ea);
+            }
+            if (comp_u) role["u-exception-component-entry"].insert(ea);
+            if (structure.host_hook_eas.count(ea) != 0) role["host-hook-entry"].insert(ea);
+            if (structure.plugin_init_eas.count(ea) != 0) role["plugin-init-entry"].insert(ea);
+            if (seh_known.count(ea) != 0) role["known-seh-entry"].insert(ea);
+        }
+    }
+    std::fprintf(stderr, "c1a-audit: === entry-origin-histogram (all components; selection independent) ===\n");
+    std::fprintf(stderr,
+                 "c1a-audit: origin-basis components=%zu entries(component-entries-sum)=%zu "
+                 "unique-eas=%zu dispatch-entries=%zu non-root=%zu\n",
+                 comps.size(), [&]() {
+                     std::size_t n = 0;
+                     for (const GenComponent& c : comps) n += c.entries.size();
+                     return n;
+                 }(), seen.size(), dispatch_entries.size(), [&]() {
+                     std::size_t n = 0;
+                     for (const GenComponent& c : comps)
+                         for (std::uint32_t ea : c.entries)
+                             if (ea != c.root) ++n;
+                     return n;
+                 }());
+    std::fprintf(stderr,
+                 "c1a-audit: origin-def: root=the component's own root seed; call-return=some call's resume EA "
+                 "(block terminator Call); static-jcc-fallthrough/static-jmp=static leader target reached by a "
+                 "component block; jump-table-d21=added by D21 addJumpTableEntries; folded-jump-table-item="
+                 "entry brought in by foldJumpTableCaseRoots; overlap is possible\n");
+    const char* origin_names[] = {"component-root", "call-return", "static-jcc-fallthrough",
+                                  "static-jmp", "jump-table-d21", "folded-jump-table-item"};
+    for (const char* name : origin_names) {
+        const auto it = origin.find(name);
+        std::fprintf(stderr, "c1a-audit: origin-flag %s entries=%zu distinct-eas=%zu\n", name,
+                     it == origin.end() ? 0 : it->second.size(),
+                     it == origin.end() ? 0 : it->second.size());
+    }
+    std::map<std::size_t, std::size_t> overlap_hist;
+    for (const std::uint32_t ea : seen) {
+        std::size_t n = 0;
+        for (const char* name : origin_names) {
+            const auto it = origin.find(name);
+            if (it != origin.end() && it->second.count(ea) != 0) ++n;
+        }
+        ++overlap_hist[n];
+    }
+    std::fprintf(stderr, "c1a-audit: origin-overlap-hist (flag-count -> entries):");
+    for (const auto& kv : overlap_hist)
+        std::fprintf(stderr, " %zu=%zu", kv.first, kv.second);
+    std::fprintf(stderr, "\n");
+    std::fprintf(stderr, "c1a-audit: origin-primary (precedence root>call-return>jcc>jmp>d21>folded):");
+    for (const char* name : {"component-root", "call-return", "static-jcc-fallthrough", "static-jmp",
+                             "jump-table-d21", "folded-jump-table-item", "other"}) {
+        std::fprintf(stderr, " %s=%zu", name, primary.count(name) ? primary[name] : 0);
+    }
+    std::fprintf(stderr, "\n");
+    std::fprintf(stderr, "c1a-audit: root-origin-hist:");
+    for (const auto& kv : root_origin) std::fprintf(stderr, " %s=%zu", kv.first.c_str(), kv.second);
+    std::fprintf(stderr, "\n");
+    std::fprintf(stderr, "c1a-audit: role-flags:");
+    for (const auto& kv : role)
+        std::fprintf(stderr, " %s=%zu", kv.first.c_str(), kv.second.size());
+    std::fprintf(stderr, "\n");
+    std::fprintf(stderr, "c1a-audit: role-def: soft-root-component-internal/promoted/closure = entry is a "
+                         "non-root entry inside a component whose root came from that origin; "
+                         "u-exception-component-entry = any entry of the 4 U components; host-hook/plugin-init/"
+                         "known-seh = EA in the generator's explicit policy set\n");
+    for (const GenComponent& comp : comps) {
+        if (u_roots.count(comp.root) == 0) continue;
+        std::fprintf(stderr, "c1a-audit: u-exception root=0x%s entries=%zu\n", hexEa(comp.root).c_str(),
+                     comp.entries.size());
+    }
+    for (const GenComponent& comp : comps) {
+        const auto oit = root_origin_by_ea.find(comp.root);
+        std::fprintf(stderr,
+                     "c1a-audit: root-origin root=0x%s origin=%s u-exception=%s entries=%zu\n",
+                     hexEa(comp.root).c_str(),
+                     oit == root_origin_by_ea.end() ? "unknown" : oit->second.c_str(),
+                     u_roots.count(comp.root) != 0 ? "yes" : "no", comp.entries.size());
+    }
+    // ---- 分类标签不能静态确定的面（显式列出，⛔ 不编造）----
+    std::fprintf(stderr,
+                 "c1a-audit: entry-origin-limits: runtime call/jmp targets (value on reg/stack/table), "
+                 "runtime SEH handler/transfer EAs from the exception chain, runtime shim stub EAs, "
+                 "and callbacks not in the known static set cannot be determined from generator data alone; "
+                 "the callback list is reported separately in the C1a report (not guessed from labels).\n");
+}
+
+static void reportC1aAudit(const Options& opt, const lift::PeImage& image,
+                           const BuildRun& run, const std::set<std::uint32_t>& closure_roots,
+                           const std::set<std::uint32_t>& dispatch_entries,
+                           const lift::aot::GenStructure& structure,
+                           const std::map<std::uint32_t, std::uint32_t>& entry_owner,
+                           const std::set<std::uint32_t>& dropped,
+                           const GenEmitStats& stats) {
+    const std::vector<GenComponent>& comps = run.part.components;
+    const std::set<std::uint32_t>& u_roots = c1aUExceptionRoots();
+    reportC1aEntryOrigins(run, closure_roots, structure, dispatch_entries);
+    // ---- selection ----
+    const std::set<std::uint32_t>& requested = opt.ir_target.proto_dabi_eas;
+    const std::set<std::uint32_t>& survivors = stats.proto_dabi_probe_survivors;
+    bool selection_all = requested.size() == comps.size();
+    if (selection_all) {
+        for (const GenComponent& c : comps)
+            if (requested.count(c.root) == 0) {
+                selection_all = false;
+                break;
+            }
+    }
+    std::set<std::uint32_t> target_d_survivors;
+    for (const std::uint32_t ea : survivors)
+        if (u_roots.count(ea) == 0) target_d_survivors.insert(ea);
+    std::set<std::uint32_t> target_d_requested;
+    for (const std::uint32_t ea : requested)
+        if (u_roots.count(ea) == 0) target_d_requested.insert(ea);
+    std::fprintf(stderr,
+                 "c1a-audit: selection requested=%zu (%s) probe-survivors=%zu target-D-requested=%zu "
+                 "target-D-survivors=%zu components=%zu\n",
+                 requested.size(), selection_all ? "all-component-roots" : "explicit-subset",
+                 survivors.size(), target_d_requested.size(), target_d_survivors.size(),
+                 comps.size());
+    // ---- facts / external target inventory ----
+    const C1aFacts facts = computeC1aFacts(comps, run, dropped, structure, u_roots, true);
+    std::fprintf(stderr,
+                 "c1a-audit: components total=%zu D-components=%zu U-components=%zu entries=%zu "
+                 "non-root=%zu D-non-root=%zu U-entries=%zu\n",
+                 facts.components, facts.d_components, facts.u_components, facts.entries, facts.nonroot,
+                 facts.d_nonroot, facts.u_entries_count);
+    std::fprintf(stderr,
+                 "c1a-audit: === external-target-inventory (sites vs distinct EAs; target class relative to "
+                 "current components; U exceptions=4 component roots) ===\n");
+    for (const auto& kv : facts.sites) {
+        const auto& key = kv.first;
+        if (key.compare(0, 7, "target.") != 0 && key.compare(0, 8, "dyncall.") != 0 &&
+            key.compare(0, 7, "dynjmp.") != 0 && key.compare(0, 7, "jmptab.") != 0 &&
+            key.compare(0, 6, "known.") != 0 && key.compare(0, 10, "calltarget") != 0)
+            continue;
+        const auto dit = facts.distinct.find(key);
+        std::fprintf(stderr, "c1a-audit: inv key=%s sites=%llu distinct=%zu\n", key.c_str(),
+                     static_cast<unsigned long long>(kv.second),
+                     dit == facts.distinct.end() ? 0 : dit->second.size());
+    }
+    // ---- N (initial) ----
+    const std::set<std::uint32_t> n_main = facts.nSet(true);
+    const std::set<std::uint32_t> n_extra = facts.nSet(false);
+    std::fprintf(stderr, "c1a-audit: N-initial distinct-main-needs=%zu distinct-extra-needs=%zu\n",
+                 n_main.size(), n_extra.size());
+    for (const char* r : {"static-tail", "static-call", "call-return", "jump-table", "known-external",
+                          "nonentry-block", "jmptab-nonentry", "unknown-target"}) {
+        std::size_t distinct = 0;
+        for (const auto& kv : facts.n_reasons)
+            if (kv.second.count(r) != 0) ++distinct;
+        const auto sit = facts.n_sites.find(r);
+        std::fprintf(stderr, "c1a-audit: N-reason %s distinct-eas=%zu reason-hits=%llu\n", r, distinct,
+                     static_cast<unsigned long long>(sit == facts.n_sites.end() ? 0 : sit->second));
+    }
+    {
+        std::size_t shown = 0;
+        for (const std::uint32_t ea : n_main) {
+            if (shown++ >= 200) break;
+            std::string reasons;
+            for (const std::string& r : facts.n_reasons.at(ea)) {
+                if (!reasons.empty()) reasons += "+";
+                reasons += r;
+            }
+            std::fprintf(stderr, "c1a-audit: N-ea 0x%s owner=0x%s reasons=%s\n", hexEa(ea).c_str(),
+                         facts.entry_owner.count(ea) ? hexEa(facts.entry_owner.at(ea)).c_str() : "-",
+                         reasons.c_str());
+        }
+    }
+    // ---- tail-candidate interpretation (sites vs distinct EAs; see design review M3) ----
+    std::fprintf(stderr,
+                 "c1a-audit: tail-candidates: definition=static cross-component jmp/jcc/fallthrough "
+                 "sites classified with the current protoTailKindOf rules (hook/shim/dropped/intrinsic/"
+                 "import-thunk first; selection=DRoot; else gpr-entry+owner=URef); counts are SITES, "
+                 "distinct targets reported separately\n");
+    {
+        auto print_tail = [&](const char* label, const std::set<std::uint32_t>& sel) {
+            const C1aTailSummary t = computeC1aTailCandidates(
+                comps, structure, [&]() {
+                    std::set<std::uint32_t> s;
+                    for (const GenComponent& c : comps)
+                        for (const std::uint32_t ea : c.entries) s.insert(ea);
+                    return s;
+                }(), dropped, facts.entry_owner, sel, facts.roots, facts.u_entries);
+            std::fprintf(stderr,
+                         "c1a-audit: tail %s selected=%zu droot-sites=%llu droot-distinct=%zu "
+                         "uref-sites=%llu uref-distinct=%zu\n",
+                         label, sel.size(), static_cast<unsigned long long>(t.droot_sites),
+                         t.droot_targets.size(), static_cast<unsigned long long>(t.uref_sites),
+                         t.uref_targets.size());
+            for (const auto& kv : t.uref_classes) {
+                const auto sit = t.uref_class_sites.find(kv.first);
+                std::fprintf(stderr, "c1a-audit: tail %s uref-class=%s sites=%llu distinct=%zu\n", label,
+                             kv.first.c_str(),
+                             static_cast<unsigned long long>(sit == t.uref_class_sites.end() ? 0 : sit->second),
+                             kv.second.size());
+            }
+        };
+        print_tail("survivors", survivors);
+        print_tail("target-D-survivors", target_d_survivors);
+        print_tail("requested", requested);
+        print_tail("target-D-requested", target_d_requested);
+    }
+    // ---- C1 dependencies (summary of the inventory keys) ----
+    std::fprintf(stderr, "c1a-audit: === C1-dependency-evidence (static generator data) ===\n");
+    const char* types[] = {"call", "call-return", "jmp", "jcc", "jcc-fall", "fallthrough"};
+    const char* srcs[] = {"D", "U"};
+    const char* classes[] = {"DRoot", "UExceptionEntry", "DNonRootEntry", "Local", "ShimStub",
+                             "Dropped", "OtherCompBlock", "Unknown"};
+    for (const char* type : types) {
+        for (const char* src : srcs) {
+            for (const char* cls : classes) {
+                const std::string key = std::string("target.") + type + "." + src + "." + cls;
+                const auto sit = facts.sites.find(key);
+                if (sit == facts.sites.end() || sit->second == 0) continue;
+                const auto dit = facts.distinct.find(key);
+                std::fprintf(stderr, "c1a-audit: dep-edge type=%s src=%s target-class=%s sites=%llu "
+                                     "distinct=%zu\n",
+                             type, src, cls, static_cast<unsigned long long>(sit->second),
+                             dit == facts.distinct.end() ? 0 : dit->second.size());
+            }
+        }
+    }
+    for (const auto& kv : facts.sites) {
+        const auto& key = kv.first;
+        if (key.compare(0, 8, "dyncall.") == 0) {
+            std::fprintf(stderr, "c1a-audit: dep-dyncall kind=%s sites=%llu\n", key.c_str() + 8,
+                         static_cast<unsigned long long>(kv.second));
+        } else if (key.compare(0, 7, "dynjmp.") == 0) {
+            std::fprintf(stderr, "c1a-audit: dep-dynjmp kind=%s sites=%llu\n", key.c_str() + 7,
+                         static_cast<unsigned long long>(kv.second));
+        } else if (key.compare(0, 7, "jmptab.") == 0) {
+            const auto dit = facts.distinct.find(key);
+            std::fprintf(stderr, "c1a-audit: dep-jmptab key=%s sites=%llu distinct=%zu\n", key.c_str(),
+                         static_cast<unsigned long long>(kv.second),
+                         dit == facts.distinct.end() ? 0 : dit->second.size());
+        } else if (key.compare(0, 6, "known.") == 0) {
+            std::fprintf(stderr, "c1a-audit: dep-known key=%s sites=%llu\n", key.c_str(),
+                         static_cast<unsigned long long>(kv.second));
+        } else if (key.compare(0, 10, "calltarget") == 0) {
+            std::fprintf(stderr, "c1a-audit: dep-%s sites=%llu distinct=%zu\n", key.c_str(),
+                         static_cast<unsigned long long>(kv.second),
+                         facts.distinct.count(key) ? facts.distinct.at(key).size() : 0);
+        }
+    }
+    {
+        std::set<std::uint32_t> gpr;
+        for (const GenComponent& c : comps)
+            for (const std::uint32_t ea : c.entries) gpr.insert(ea);
+        std::size_t thunk_shell = 0, thunk_nonshell = 0;
+        for (const std::uint32_t ea : structure.import_thunk_eas) {
+            const auto it = structure.import_thunk_slots.find(ea);
+            if (it != structure.import_thunk_slots.end() &&
+                structure.shim_shell_slots.count(it->second) != 0)
+                ++thunk_shell;
+            else
+                ++thunk_nonshell;
+        }
+        std::fprintf(stderr,
+                     "c1a-audit: dep-import-thunks roots=%zu slot-in-shell=%zu slot-not-in-shell=%zu "
+                     "shim-shell-slots=%zu\n",
+                     structure.import_thunk_eas.size(), thunk_shell, thunk_nonshell,
+                     structure.shim_shell_slots.size());
+        // 跳表单列：mixed / devirt / fallback
+        std::size_t tables = run.jmptab.tables.size();
+        std::size_t mixed = 0, no_local = 0, all_local = 0, emitted = 0, not_emitted = 0;
+        std::size_t items = 0, nonlocal_items = 0;
+        std::set<std::uint32_t> nonlocal_eas;
+        for (const auto& kv : run.jmptab.tables) {
+            const JmpTab& tab = kv.second;
+            std::size_t local = 0;
+            int owner = -1;
+            for (std::size_t i = 0; i < comps.size(); ++i) {
+                for (const auto& bkv : comps[i].blocks) {
+                    const GenBlock& bb = bkv.second;
+                    if (bb.terminated && !bb.insns.empty() && bb.insns.back().ea == tab.site) {
+                        owner = static_cast<int>(i);
+                        break;
+                    }
+                }
+                if (owner >= 0) break;
+            }
+            for (const std::uint32_t it : tab.items) {
+                ++items;
+                if (owner >= 0 && comps[owner].blocks.count(it) != 0)
+                    ++local;
+                else {
+                    ++nonlocal_items;
+                    nonlocal_eas.insert(it);
+                }
+            }
+            if (local > 0 && local < tab.items.size()) ++mixed;
+            else if (local == 0) ++no_local;
+            else ++all_local;
+            bool switch_emitted = false;
+            if (owner >= 0 && structure.enabled) {
+                const auto dvit = run.devirt.find(tab.site);
+                if (dvit != run.devirt.end() && !dvit->second.empty()) {
+                    bool ok = true;
+                    for (const std::uint32_t c : dvit->second) {
+                        if (comps[owner].blocks.count(c) == 0 || structure.hook_eas.count(c) != 0 ||
+                            dropped.count(c) != 0 || structure.intrinsic_roots.count(c) != 0) {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    switch_emitted = ok;
+                }
+            }
+            if (switch_emitted) ++emitted; else ++not_emitted;
+        }
+        std::fprintf(stderr,
+                     "c1a-audit: dep-jmptab-summary tables=%zu all-local=%zu mixed=%zu no-local=%zu "
+                     "switch-emitted=%zu switch-not-emitted=%zu items=%zu nonlocal-items=%zu "
+                     "distinct-nonlocal=%zu D21-added=%zu folded-components=%zu\n",
+                     tables, all_local, mixed, no_local, emitted, not_emitted, items, nonlocal_items,
+                     nonlocal_eas.size(), run.part.jump_table.added.size(),
+                     run.devirt_stats.merged_components);
+    }
+    // ---- N / promotion fixed point simulation ----
+    std::fprintf(stderr, "c1a-audit: === N / promotion fixed-point simulation (diagnostic only) ===\n");
+    std::set<std::uint32_t> promoted_total;
+    std::set<std::uint32_t> next = n_main;
+    std::uint64_t sim_rounds = 0;
+    bool fixed = next.empty();
+    std::size_t final_components = comps.size();
+    std::size_t final_u_entries = facts.u_entries_count;
+    std::size_t final_d_roots = facts.d_roots.size();
+    std::set<std::uint32_t> final_n;
+    std::string failure;
+    const unsigned kMaxSimRounds = 8;
+    // promotion 模拟的固定输入 = 初始 run 的 blocks / S1 表 / 软根 / explorer entries。
+    const std::set<std::uint32_t>& base_resume = run.explorer_entries;
+    std::set<std::uint32_t> soft_roots;
+    soft_roots.insert(run.soft_roots_call.begin(), run.soft_roots_call.end());
+    soft_roots.insert(run.soft_roots_store.begin(), run.soft_roots_store.end());
+    soft_roots.insert(run.soft_roots_data.begin(), run.soft_roots_data.end());
+    soft_roots.insert(run.soft_roots_jumptab.begin(), run.soft_roots_jumptab.end());
+    soft_roots.insert(run.soft_roots_item.begin(), run.soft_roots_item.end());
+    const std::set<std::uint32_t> item_roots = run.soft_roots_item;
+    const DropStats base_drops = run.drops;
+    // 基线校验：promoted_seed 为空时，分区模拟必须重现初始 run 的 components / N。
+    {
+        C1aPartitionSim base_sim;
+        std::string base_err;
+        if (!simulateC1aPartition(image, run.blocks, closure_roots, soft_roots, item_roots,
+                                  base_resume, run.jmptab, {}, base_drops, opt.devirt_sites,
+                                  &base_sim, &base_err)) {
+            std::fprintf(stderr, "c1a-audit: promotion-sim baseline FAILED: %s\n", base_err.c_str());
+        } else {
+            BuildRun base_run;
+            base_run.jmptab = run.jmptab;
+            base_run.devirt = base_sim.devirt;
+            const C1aFacts bf = computeC1aFacts(base_sim.components, base_run, base_drops.dropped,
+                                                structure, u_roots, false);
+            std::fprintf(stderr,
+                         "c1a-audit: promotion-sim baseline components=%zu (initial=%zu) D-roots=%zu "
+                         "U-entries=%zu N=%zu folded-components=%zu\n",
+                         bf.components, comps.size(), bf.d_roots.size(), bf.u_entries_count,
+                         bf.nSet(true).size(), base_sim.devirt_stats.merged_components);
+        }
+    }
+    for (unsigned round = 1; !next.empty() && round <= kMaxSimRounds; ++round) {
+        for (const std::uint32_t ea : next) promoted_total.insert(ea);
+        C1aPartitionSim sim;
+        std::string err;
+        if (!simulateC1aPartition(image, run.blocks, closure_roots, soft_roots, item_roots,
+                                  base_resume, run.jmptab, promoted_total, base_drops,
+                                  opt.devirt_sites, &sim, &err)) {
+            failure = "partition simulation failed: " + err;
+            break;
+        }
+        ++sim_rounds;
+        BuildRun sim_run;
+        sim_run.jmptab = run.jmptab;
+        sim_run.devirt = sim.devirt;
+        const C1aFacts f_sim = computeC1aFacts(sim.components, sim_run, base_drops.dropped,
+                                               structure, u_roots, false);
+        final_components = f_sim.components;
+        final_u_entries = f_sim.u_entries_count;
+        final_d_roots = f_sim.d_roots.size();
+        final_n = f_sim.nSet(true);
+        next = final_n;
+        std::fprintf(stderr,
+                     "c1a-audit: promotion round=%u promoted-cumulative=%zu components=%zu "
+                     "D-roots=%zu U-entries=%zu N-after-round=%zu folded-components=%zu\n",
+                     round, promoted_total.size(), f_sim.components, f_sim.d_roots.size(),
+                     f_sim.u_entries_count, next.size(), sim.devirt_stats.merged_components);
+        for (const std::uint32_t ea : next) {
+            std::string reasons;
+            const auto rit = f_sim.n_reasons.find(ea);
+            if (rit != f_sim.n_reasons.end()) {
+                for (const std::string& r : rit->second) {
+                    if (!reasons.empty()) reasons += "+";
+                    reasons += r;
+                }
+            }
+            std::fprintf(stderr,
+                         "c1a-audit: promotion round=%u new-N-ea 0x%s owner=0x%s reasons=%s\n", round,
+                         hexEa(ea).c_str(),
+                         f_sim.entry_owner.count(ea) ? hexEa(f_sim.entry_owner.at(ea)).c_str() : "-",
+                         reasons.c_str());
+        }
+        if (next.empty()) {
+            fixed = true;
+            break;
+        }
+    }
+    if (!fixed && failure.empty()) {
+        failure = "fixed point not reached within " + std::to_string(kMaxSimRounds) + " rounds";
+    }
+    if (!failure.empty()) fixed = false;
+    std::fprintf(stderr,
+                 "c1a-audit: promotion-sim result fixed-point=%s promoted-total=%zu sim-rounds=%llu "
+                 "components=%zu D-roots=%zu U-entries=%zu expected-table-rows=%zu "
+                 "remaining-N=%zu%s%s\n",
+                 fixed ? "yes" : "no", promoted_total.size(),
+                 static_cast<unsigned long long>(sim_rounds), final_components, final_d_roots,
+                 final_u_entries, final_d_roots + final_u_entries,
+                 fixed ? 0 : next.size(), failure.empty() ? "" : " failure=", failure.c_str());
+    if (!failure.empty())
+        std::fprintf(stderr, "c1a-audit: promotion-sim failure=%s\n", failure.c_str());
+    // ---- accounting checks ----
+    std::set<std::uint32_t> entry_union;
+    for (const GenComponent& c : comps)
+        for (const std::uint32_t ea : c.entries) entry_union.insert(ea);
+    std::fprintf(stderr,
+                 "c1a-audit: check entries-union=%zu dispatch-entries=%zu %s; "
+                 "N-subset-of-entries=%s\n",
+                 entry_union.size(), dispatch_entries.size(),
+                 entry_union.size() == dispatch_entries.size() ? "OK" : "MISMATCH",
+                 [&]() {
+                     for (const std::uint32_t ea : n_main)
+                         if (entry_union.count(ea) == 0) return "NO";
+                     return "OK";
+                 }());
+    std::fprintf(stderr, "c1a-audit: done\n");
+}
+
 }  // namespace
 
 // =====================================================================================
@@ -4602,6 +5727,10 @@ int main(int argc, char** argv) {
             opt.proto_dabi_skip_unsupported = true;
         } else if (a == "--proto-dabi-probe") {
             // ★ T0：只分类、不发射的诊断探针（缺省 OFF；⛔ 不是产品选择开关）。
+            opt.proto_dabi_probe_only = true;
+        } else if (a == "--c1a-audit") {
+            // ★ C1a：诊断-only 审计（复用 T0 分类；不发射、不写产物）。
+            opt.c1a_audit = true;
             opt.proto_dabi_probe_only = true;
         } else if (a == "--gpr-live-flush") {
             // ★ 回填活性过滤（缺省 OFF；ON 只影响内部 br/jcc/单元内 jmp 出口的 `%st` store 行）。
@@ -5449,6 +6578,10 @@ int main(int argc, char** argv) {
     //   `specialized+skipped==requested` 不变量（探针模式下 specialized = D-eligible）。
     if (opt.proto_dabi_probe_only) {
         reportProtoDabiProbe(opt, components, roots, dispatch_entries, stats);
+        if (opt.c1a_audit) {
+            reportC1aAudit(opt, image, run, roots, dispatch_entries, gen_structure, entry_owner,
+                           drops.dropped, stats);
+        }
         return 0;
     }
     // ★ S7（D53）的覆盖率读数（stderr + `.ll` 头部都有；⛔ 只进读数、不进判据）。
