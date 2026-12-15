@@ -8,7 +8,7 @@
 
 ## 收什么
 
-C1：Route C 的目标入口模型（host D entrance / entry 缩表 / 非 root entry 去向 / 4 个 U 例外）。设计 + 独立复审已入库：`docs/03-emulator/v13/c1-entry/`（复审 GO-with-fixes；**未实现**）。T0 读数：全分量 D 目标（去 4 U 例外后 8,327 分量）6,837 eligible / 1,490 skipped；当前 34,161 entries / 25,830 non-root / 5,311 multi-entry / max 242；49 回调 EA 33 eligible / 16 S5。
+C1：Route C 的目标入口模型（host D entrance / entry 缩表 / 非 root entry 去向 / 4 个 U 例外）。设计 + 独立复审已入库：`docs/03-emulator/v13/c1-entry/`（复审 GO-with-fixes；**C1a 已完成；C1b 未实现**）。C1a（`415773cf`，`REQ-01M9XRFVJZNCS0WWZDMS8H8E7F` done）：N0=76（59 static-tail / 1 call-return / 16 jump-table）；promotion 不动点=83（7 轮）；8,414 分量 / 8,410 D roots / 168 U entries / 8,578 表行；报告 `docs/03-emulator/v13/c1-entry/c1a.md`。T0 全分量 D 目标 6,837 eligible / 1,490 skipped（8,327 分量）；当前 34,161 entries / 25,830 non-root / 5,311 multi-entry / max 242；49 回调 EA 33 eligible / 16 S5。
 
 ## 目标模型（设计，待实现）
 
@@ -20,9 +20,9 @@ C1：Route C 的目标入口模型（host D entrance / entry 缩表 / 非 root e
 
 ## 阻塞 / 未决
 
-- **promotion 政策需用户裁决**：外部可达 D 非 root entry 是否提升为组件 root（`8,331 + N`）——与既有“不切碎 guest 函数”及已接受的当前分量级模型冲突；C1a 先测 `N`，之后由用户/父级裁决。决策节点：`REQ-01M9XM0V4ZXW7HK7TPBBHYTQXH`（C1 子节点，open）。
+- **promotion 政策需用户裁决**：外部可达 D 非 root entry 是否提升为组件 root（C1a 实测 N0=76 初始 / 83 不动点，见上）——与既有“不切碎 guest 函数”及已接受的当前分量级模型冲突。决策节点：`REQ-01M9XM0V4ZXW7HK7TPBBHYTQXH`（C1 子节点，open）。
 - C1b 在 C1a 测量与 promotion 裁决前不开工。C1b 最终生成/boot 还依赖 C2 覆盖闭合；全分量 IR/split/22 MiB 上限未测（T0 只探针不发射）。
-- C1a 是 diagnostic-only 实现（非字面只读）：需新增 entry origin / 外部 target 诊断，默认产物字节不变；`candidates-uref=225` 是站点数且含未选中分量 root，不等于非 root 目标（复审已更正）。
+- C1a（diagnostic-only）已完成并独立复审 ACCEPT：`--c1a-audit` 只读诊断、默认 golden/`out/aot` 未变；旧 `candidates-uref=225` = 110 sites/13 distinct 非 root + 115 sites/50 distinct 未选中 root。C1a 报告勘误：51 回调 = 2 closure / 3 soft-jmptab / 46 soft-data（N 贡献 0）。
 
 ## 父级已决（2026-12-16）
 
