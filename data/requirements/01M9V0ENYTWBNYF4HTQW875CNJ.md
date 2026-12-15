@@ -33,5 +33,5 @@
 ## 进展（2026-12-16）
 
 - 设计 + 设计复审已入库：`docs/03-emulator/v13/sync-seh/`（GO-with-fixes；未实现）。
-- 建议（待父级/用户裁决）：接受显式差异——SEH 处理后回 sync 哨兵时命名响亮停，不恢复旧 resume 的宿主续延 / 不补执行 producer Normal 副作用；只修“按 sync 调用深度保留整链、保留到哨兵 / run 停止、按保留帧 + 入口 ESP 分类哨兵”。替代路线（⑤-3 调内联泵 / 延迟续延）超出本单最小改动。
+- **用户裁决（2026-12-16）**：SEH 仅用于退出路径；若方案 A 满足用例则接受。⇒ 接受显式差异——SEH 处理后回 sync 哨兵时命名响亮停，不恢复旧 resume 的宿主续延 / 不补执行 producer Normal 副作用；按方案 A 的“按 sync 调用深度保留整链、保留到哨兵 / run 停止、按保留帧 + 入口 ESP 分类哨兵”实现；若后续实证发现正常控制流依赖 SEH 后继续，停下重审。
 - 实现前必须按复审修：M1 `pumpSyntheticEas` 收口 / 不 pop 决策的纯函数接缝（或父级书面豁免）、M2 行为红用例（不能用新 API 编译红冒充）、M3 第二次 episode / PostSehPending / EspMismatch / 混合帧 / reset 等转移、M4 裁决先落字。ON/split=8 boot-240/SAVE10 指纹需实现后复测（当前 `raise=0`）。

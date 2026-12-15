@@ -1,4 +1,4 @@
-# D-ABI 回调 EA 的入口面：WndProc / 0x45EAC0 已恢复；不在根集的回调 EA 待用户澄清
+# D-ABI 回调 EA 的入口面：按目标态让剩余回调 EA 成为 D 入口
 
 - id: REQ-01M9TFPYF0ES3MT2QVAFP43GHA
 - type: req
@@ -6,7 +6,7 @@
 - parent: REQ-01M7JHSEKXW8KAKB6K2RS645M7
 - tags: [emulator-lift, aot, callback]
 
-> **2026-12-16 更新**：S4b 已恢复 WndProc 家族（`0x4B92F0`），U1 已恢复 `0x45EAC0`（`3e2f3ef7`）；两者现在都是 D 入口（`@lookup_entry` kind 0）。本单剩「不在 closure 根集的回调 EA（`0x43BEA0`/`0x4D5E40`/`0x4F80E0`/`0x47A1B0` 等）扩根/选中集」一项，用户 2026-12-15 表示尚不清楚、暂不裁决。以下旧审计保留为历史。
+> **2026-12-16 更新**：用户已裁：最终这些回调 EA 都成为 D ABI、按目标形式实现、允许破坏性改动（不设计临时兼容方案）；本单剩不在 closure 根集的回调 EA（`0x43BEA0`/`0x4D5E40`/`0x4F80E0`/`0x47A1B0` 等）成为 D 入口。以下旧审计为历史。
 
 ## 收什么
 
@@ -75,5 +75,3 @@
 - `429cd2ca` S4b：CreateWindowExA/DestroyWindow/ShowWindow/UpdateWindow/SendMessageA 迁 `callGuestSync`（OFF/结构不可用保留 `startWndProc`+`finishShim`；取得哨兵后 `Unavailable` 响亮停）；6 个 WndProc 家族槽入 `shimShellMigrated`（42→48）。
 - 读数（1,332 根 / ON / split=8）：`specialized=811 skipped=521`（807/525→811/521；`0x4B92F0`/`0x4B99B7`/`0x4BA310` 不再 skip，另解锁 `0x4EE154`）；`@lookup_entry` 命中 `le_hit_4B92F0`（kind 0）；`max-part=20,461,026 B`（余量 510,494 B）；boot-240 指纹不变（`sync-call=2/2/0`）；SAVE10 `sync-call=44/44/0`、`survived`。
 - 仍未解决：`0x45EAC0`（字体）fs/gs skip；`0x43BEA0`/`0x4D5E40`/`0x4F80E0`/`0x47A1B0` 等回调 EA 不在 closure 根集（已是派发表 U 分量；扩根/选中集待裁决）。下一步 U1 fs/gs（`REQ-01M9V0F5MZC2J9DAV6H2BKMY1K`，被 split 预算单 `REQ-01M9V0EQNKQK90HRYVGVRX171T` 阻塞）→ U2 font → U3 根/选中 + locale。
-
-- **用户 2026-12-15**："回调 EA 扩根/扩选中集"这个问题**尚不清楚** ⇒ 暂不裁决；在用户明确之前不要把扩根/选中集当已定路线（可先准备解释/取证，但不实施）。
