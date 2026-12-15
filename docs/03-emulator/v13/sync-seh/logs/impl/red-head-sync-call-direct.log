@@ -1,0 +1,38 @@
+[sync-call] ⛔ proto-dabi: @lift_call_guest_sync 返回了闭集合之外的 status 00000002（宿主 bug）
+[sync-call] ⛔ proto-dabi: @lift_call_guest_sync 的 EA 0040ABCD 不是可派发的入口（入口判据 `@lookup_entry.kind != 0`）⇒ 响亮停（⛔ 不退回 resume 风格）
+[sync-call] ⛔ proto-dabi: @lift_call_guest_sync 的 HANDOFF 续接在 64 步预算内没有回到哨兵（最后一步 EA 0040ABCD）⇒ 响亮停（⛔ 不退回 resume 风格）
+[sync-call] ⛔ proto-dabi: @lift_call_guest_sync 的 HANDOFF 续接 miss：EA 0040ABCD 不在派发表里（`@lift_proto_step` 返回 -3）⇒ 响亮停（⛔ 不退回 resume 风格）
+[sync-call] ⛔ proto-dabi: @lift_call_guest_sync 的 HANDOFF 续接返回了非停机负数（EA 0040ABCD）⇒ 响亮停（⛔ 不退回 resume 风格）
+[sync-call] ⛔ proto-dabi: WndProc 同步调用（DestroyWindow/WM_DESTROY）在取得哨兵后返回 Unavailable（运行期前置失败：栈不足 / 帧登记失败）⇒ 响亮停
+[sync-call] ⛔ proto-dabi: EnumFontFamiliesExA 同步调用在取得哨兵后返回 Unavailable（运行期前置失败：栈不足 / 帧登记失败 / 回调栈缺失）⇒ 响亮停
+FAIL [sync-seh/nested-retain-chain] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:1153: expected 0, got 1  (static_cast<std::int64_t>(f.m.guest_calls_.depth()))
+FAIL [sync-seh/nested-retain-chain] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:1154: CHECK failed: !f.m.guest_calls_.active()
+[sync-call] ⛔ 哨兵返回地址被派发（eip=7FFE2000 esp=0012FFFC）⇒ 响亮停
+FAIL [sync-seh/handler-continue-return-sentinel] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:1215: CHECK failed: why.find("SEH") != std::string::npos
+FAIL [sync-seh/handler-continue-return-sentinel] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:1216: CHECK failed: why.find("sync-seh/handler-continue") != std::string::npos
+FAIL [sync-seh/handler-continue-return-sentinel] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:1217: CHECK failed: why.find("guest 栈被动过") == std::string::npos
+FAIL [sync-seh/handler-continue-return-sentinel] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:1218: expected 0, got 1  (static_cast<std::int64_t>(f.m.guest_calls_.depth()))
+[sync-call] ⛔ 哨兵返回地址被派发（eip=7FFE2000 esp=0012FF00）⇒ 响亮停
+FAIL [sync-seh/wndproc-seh-return-sentinel] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:1255: CHECK failed: why.find("SEH") != std::string::npos
+FAIL [sync-seh/wndproc-seh-return-sentinel] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:1256: CHECK failed: why.find("DestroyWindow/WM_DESTROY") != std::string::npos
+FAIL [sync-seh/wndproc-seh-return-sentinel] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:1257: CHECK failed: why.find("guest 栈被动过") == std::string::npos
+FAIL [sync-seh/wndproc-seh-return-sentinel] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:1258: CHECK failed: why.find("callee 没有") == std::string::npos
+FAIL [sync-seh/wndproc-seh-return-sentinel] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:1259: expected 0, got 1  (static_cast<std::int64_t>(f.m.guest_calls_.depth()))
+[sync-call] ⛔ 哨兵返回地址被派发（eip=7FFE2000 esp=0012FFFC）⇒ 响亮停
+FAIL [sync-seh/post-seh-pending-sentinel] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:1290: CHECK failed: why.find("SEH") != std::string::npos
+FAIL [sync-seh/post-seh-pending-sentinel] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:1291: CHECK failed: why.find("尚未收口") != std::string::npos
+FAIL [sync-seh/post-seh-pending-sentinel] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:1292: CHECK failed: why.find("sync-seh/pending") != std::string::npos
+FAIL [sync-seh/post-seh-pending-sentinel] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:1293: CHECK failed: why.find("guest 栈被动过") == std::string::npos
+FAIL [sync-seh/post-seh-pending-sentinel] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:1294: expected 0, got 1  (static_cast<std::int64_t>(f.m.guest_calls_.depth()))
+[sync-call] ⛔ 哨兵返回地址被派发（eip=7FFE2000 esp=0012FFF8）⇒ 响亮停
+FAIL [sync-seh/esp-mismatch-sentinel] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:1325: CHECK failed: why.find("ESP") != std::string::npos
+FAIL [sync-seh/esp-mismatch-sentinel] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:1326: CHECK failed: why.find("不等于") != std::string::npos
+FAIL [sync-seh/esp-mismatch-sentinel] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:1327: CHECK failed: why.find("sync-seh/esp-mismatch") != std::string::npos
+FAIL [sync-seh/esp-mismatch-sentinel] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:1328: CHECK failed: why.find("guest 栈被动过") == std::string::npos
+FAIL [sync-seh/esp-mismatch-sentinel] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:1329: expected 0, got 1  (static_cast<std::int64_t>(f.m.guest_calls_.depth()))
+[sync-call] ⛔ 哨兵返回地址被派发（eip=7FFE2000 esp=0012FFFC）⇒ 响亮停
+FAIL [sync-seh/pop-sync-frame-refuses-retained] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:1375: CHECK failed: !f.m.guest_calls_.popSyncFrame(&err)
+FAIL [sync-seh/pop-sync-frame-refuses-retained] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:1376: CHECK failed: !err.empty()
+FAIL [sync-seh/pop-sync-frame-refuses-retained] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:1377: expected 1, got 0  (static_cast<std::int64_t>(f.m.guest_calls_.depth()))
+FAIL [sync-seh/pop-sync-frame-refuses-retained] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:1378: CHECK failed: f.m.guest_calls_.hasRetainedSehFrame()
+lift-sync-call: 420 checks, 25 failures

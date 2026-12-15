@@ -1,0 +1,13 @@
+# SAVE10 excerpt (sync-SEH ON/split=8) - selected lines from .tmp/v13-seh/impl/on-save10.log
+# Full run log is large and not imported.
+
+[plugin plugin] info: scenario-save10: FIELD.BIN reached ⇒ 等主轮询体（地图就绪）
+[plugin plugin] info: scenario-save10: FIELD 主轮询体到了 ⇒ move (540,450)
+[plugin plugin] info: scenario-save10: click (540,450)
+[plugin plugin] info: scenario-save10: 点击之后 8000 ms 仍在跑
+[plugin scenario-save10-field] exit: scenario-save10: survived
+stop      : plugin-exit @ eip=00498AE4（正常结局） — plugin: exit (code 0)
+table     : entries=34161 lookups=6780294 hits=6780294 misses=0 comparisons=n/a avg_cmp=n/a（缺省档未记）
+region    : arena in_use=95741880 peak=120144696 surfaces=258 heap_blocks=8811
+synthetic : 定时器回调=0 续延=49 SEH 派发(raise=0 handler=0 unhandled=0)
+proto-dabi: dispatches=2764188 full-copies=0 full-bytes=0 d2d-calls=277788 d2d-ok=145893 bridge-calls=0 bridge-bytes=0 shim-bytes=746400 rep-bulk=461 rep-bytes=36880 shim-shell=9315 shim-shell-esp-bad=0 fault-state-store=0 host-bytes=0 host-in=0 host-out=0 sync-call=60 sync-call-ok=60 sync-call-stop=0 roles=1（P2b v1/P2b-4/P2b-5/P2b-6：正常 dispatch 0 次整块 268 B；d2d-calls=站点进入 / d2d-ok=status 0；bridge=调用点第一次派发（S5a 后无发射点）；shim-bytes=③桩页 / %ShimOut 壳的 2×40 B / rep-bulk=闭包 rep 快路径 / rep-bytes=2×40 B/次；shim-shell=%ShimOut 薄壳执行次数 / shim-shell-esp-bad=esp 断言失败次数(sp+4+stdcall_bytes)；fault-state-store=fault 冷块提交 /host-bytes=宿主边界单向 40 B 同步（⛔ 不是 268）/sync-call=宿主→guest 同步调用（S4a；入口判据之前）/ sync-call-ok=status 0 /sync-call-stop=非 0 上行（Stop/SEH/HANDOFF/BAIL）/ roles=已登记线程 role 位图（0=主 1=feeder 2=winmm 3=SEH））

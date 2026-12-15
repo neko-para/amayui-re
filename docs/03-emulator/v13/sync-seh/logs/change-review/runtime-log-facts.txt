@@ -1,0 +1,24 @@
+Runtime log verification (read-only; logs produced by implementer at 2026-12-16 02:02, not re-run by reviewer)
+
+on-boot240.log (ON/split=8; shape line: split8-O2-lto-abi)
+  line 3242: stop      : stopped @ eip=00498AE4（正常结局） — max-frames（shim com!IDirect3DDevice9::Present）
+  line 3244: frames    : 240
+  line 3246: table     : entries=34161 lookups=1761219 hits=1761219 misses=0
+  line 3247: region    : arena in_use=108595152 peak=108595152 surfaces=21 heap_blocks=6665
+  line 3252: synthetic : 定时器回调=0 续延=0 SEH 派发(raise=0 handler=0 unhandled=0)
+  line 3253: proto-dabi: ... sync-call=18 sync-call-ok=18 sync-call-stop=0 ... shim-shell-esp-bad=0
+  [sync-call] ⛔ occurrences: 0
+
+on-save10.log
+  line 72291: [plugin scenario-save10-field] exit: scenario-save10: survived
+  line 72296: stop      : plugin-exit @ eip=00498AE4（正常结局） — plugin: exit (code 0)
+  line 72298: frames    : 300（--max-frames=0）
+  line 72300: table     : entries=34161 lookups=6780094 hits=6780094 misses=0
+  line 72301: region    : arena in_use=95741880 peak=120144696 surfaces=258 heap_blocks=8811
+  line 72306: synthetic : 定时器回调=0 续延=49 SEH 派发(raise=0 handler=0 unhandled=0)
+  line 72307: proto-dabi: ... sync-call=60 sync-call-ok=60 sync-call-stop=0 ... shim-shell-esp-bad=0
+  [sync-call] ⛔ occurrences: 0
+
+Note: logs do not embed the numeric process exit code; the implementation report records exit 0 for both.
+The normal stop summaries and absence of traps support it. SAVE10 arena numbers differ by design from boot-240.
+Neither run triggers SEH (raise=0); these logs only confirm the default path fingerprint is unchanged.

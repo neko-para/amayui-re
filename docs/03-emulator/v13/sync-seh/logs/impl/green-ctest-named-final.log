@@ -1,0 +1,13 @@
+Test project E:/Projects/amayui-re-dev/apps/emulator-lift/out
+    Start 13: seh
+1/4 Test #13: seh ..............................   Passed    0.09 sec
+    Start 14: seh-boundary
+2/4 Test #14: seh-boundary .....................   Passed    0.07 sec
+    Start 24: sync-call
+3/4 Test #24: sync-call ........................   Passed    0.09 sec
+    Start 30: guest-call
+4/4 Test #30: guest-call .......................   Passed    0.17 sec
+
+100% tests passed, 0 tests failed out of 4
+
+Total Test time (real) =   0.43 sec

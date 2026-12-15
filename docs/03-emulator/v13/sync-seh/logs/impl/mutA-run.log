@@ -1,0 +1,7 @@
+FAIL [seh-boundary/pump-retention-decision] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\seh_boundary.cpp:571: CHECK failed: !s.pop_retained
+FAIL [seh-boundary/pump-retention-decision] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\seh_boundary.cpp:579: CHECK failed: !s.pop_retained
+FAIL [seh-boundary/pump-retention-decision] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\seh_boundary.cpp:587: CHECK failed: !s.pop_retained
+FAIL [seh-boundary/pump-retention-decision] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\seh_boundary.cpp:591: CHECK failed: !s.pop_retained
+FAIL [seh-boundary/pump-retention-decision] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\seh_boundary.cpp:610: expected 1, got 0  (static_cast<std::int64_t>(f.guest_calls_.depth()))
+FAIL [seh-boundary/pump-retention-decision] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\seh_boundary.cpp:612: CHECK failed: f.guest_calls_.classifySyncSentinel(kSyncSentinel, entry) == lift::SyncSentinelClass::PostSehResolved
+seh-boundary: 206 checks, 6 failures

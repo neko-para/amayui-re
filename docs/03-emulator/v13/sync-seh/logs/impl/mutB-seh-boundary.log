@@ -1,0 +1,10 @@
+FAIL [seh-boundary/retain-chain-mixed-reject] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\seh_boundary.cpp:359: CHECK failed: !f.guest_calls_.retainSyncFramesForSeh(1u, &err)
+FAIL [seh-boundary/retain-chain-mixed-reject] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\seh_boundary.cpp:360: CHECK failed: !err.empty()
+FAIL [seh-boundary/retain-chain-mixed-reject] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\seh_boundary.cpp:362: CHECK failed: !f.guest_calls_.hasRetainedSehFrame()
+FAIL [seh-boundary/retain-chain-mixed-reject] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\seh_boundary.cpp:363: CHECK failed: !f.guest_calls_.hasRetainedSehChain()
+FAIL [seh-boundary/retain-chain-mixed-reject] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\seh_boundary.cpp:364: expected 0, got 1  (static_cast<std::int64_t>(f.guest_calls_.retainedSehCount()))
+FAIL [seh-boundary/retain-chain-mixed-reject] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\seh_boundary.cpp:414: expected 2, got 1  (static_cast<std::int64_t>(f.guest_calls_.retainedSehCount()))
+FAIL [seh-boundary/retain-chain-mixed-reject] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\seh_boundary.cpp:424: expected 2, got 1  (static_cast<std::int64_t>(f.guest_calls_.retainedSehCount()))
+FAIL [seh-boundary/retain-chain-mixed-reject] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\seh_boundary.cpp:437: expected 0, got 1  (static_cast<std::int64_t>(f.guest_calls_.depth()))
+FAIL [seh-boundary/reset-clears-chain] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\seh_boundary.cpp:460: expected 2, got 1  (static_cast<std::int64_t>(f.guest_calls_.retainedSehCount()))
+seh-boundary: 206 checks, 9 failures

@@ -3781,6 +3781,14 @@ S5 call site `0x45F767` 为 skip，`EnumFontFamiliesExA` 仍未入 `shimShellMig
 accepted 差异：非 Normal 不 free、Stop 现场（弹 24 B / 写 ret_ea）、caller-ECX（当前不可观察）。
 工作稿：`docs/03-emulator/v13/u2-font/`。
 
+★ **2026-12-16：sync-SEH / 嵌套 sync 帧保留已落地（提交 `62aa5dcc`；用户裁决接受显式差异）**：sync 帧按调用深度保留
+整链（`retainSyncFramesForSeh`），保留到哨兵被派发或 run reset；`pumpSyntheticEas` 不再在 `seh_.busy()` 转 false 时 pop，
+pending/resolved 走纯决策接缝；`shimGuestSyncReturn` 按最内层保留帧 + 哨兵槽 + 入口 ESP 分类，SEH 已处理后回哨兵给出
+命名 Trap（不恢复 producer Normal 续延），保留帧整链注销；无保留帧时保留原 generic 文案。具名覆盖：`sync-call` 489 checks /
+`seh-boundary` 206 checks / `seh` / `guest-call` 4/4 CTest；ON boot-240/SAVE10 指纹不变（`raise=0`，
+`sync-call=18/18/0`、`60/60/0`）。残余：AotHost 两行接线点仍只有 code review，真实 SEH 路由未触发（`raise=0`）。
+工作稿：`docs/03-emulator/v13/sync-seh/`。
+
 
 #### 13.3.5 跨分量 `jmp`（不是 call）
 

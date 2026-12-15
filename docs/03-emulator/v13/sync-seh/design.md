@@ -1,6 +1,6 @@
 # REQ-01M9V0ENYTWBNYF4HTQW875CNJ · sync 回调内 SEH / 嵌套 sync 帧保留 · 设计
 
-> 状态（2026-12-16 入库）：设计已独立复审（`design-review.md`，GO-with-fixes）；**尚未实现**。显式差异（SEH 后回哨兵命名停、不恢复旧 resume 续延）与 AotHost 接线测试方案（复审 M1）等待父级/用户裁决与修订；M2 的红/绿声称以复审为准。
+> 状态（2026-12-16 入库）：设计已独立复审（`design-review.md`，GO-with-fixes），并已按用户裁决（SEH 仅用于退出路径；接受显式差异）实现（提交 `62aa5dcc`）。实现读数与 M1–M3 落实见 `impl.md`；独立变更复审见 `change-review.md`。设计正文中若干未修前的测试/时序声称以复审与实现报告为准。
 
 ## 结论 / 推荐方案
 

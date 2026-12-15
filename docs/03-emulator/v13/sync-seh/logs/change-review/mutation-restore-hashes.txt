@@ -1,0 +1,11 @@
+Mutation restore verification (SHA-256, lower-case hex)
+
+guest_call.cpp original/final: cbac70843ded4fd8ffb1fda8e0d9ff427399e6dec912cd58322fedb5306fd938
+  mutation 1 (top-only retain) restored: cbac7084... matches original
+  mutation 2 (disable popSyncFrame retained guard) restored: cbac7084... matches original
+  mutation 4 (classify always resolved) restored: cbac7084... matches original
+seh_boundary.cpp original/final: 22070066fac0052ae7e02026c0747831a8c05e9c855c781f235d944fdd015e4a
+  mutation 3 (pop_retained = true) restored: 22070066... matches original
+
+Final greps: no 'MUTATION' markers in apps/emulator-lift; no .orig/.rej files in dev tree.
+Backup copies removed after verification.

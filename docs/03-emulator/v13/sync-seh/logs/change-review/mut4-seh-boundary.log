@@ -1,0 +1,3 @@
+FAIL [seh-boundary/sentinel-classification] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\seh_boundary.cpp:520: CHECK failed: f.guest_calls_.classifySyncSentinel(kSyncSentinel, entry, &api, &ent, &dep) == lift::SyncSentinelClass::PostSehPending
+FAIL [seh-boundary/sentinel-classification] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\seh_boundary.cpp:539: CHECK failed: f.guest_calls_.classifySyncSentinel(kSyncSentinel, entry) == lift::SyncSentinelClass::PostSehPending
+seh-boundary: 206 checks, 2 failures

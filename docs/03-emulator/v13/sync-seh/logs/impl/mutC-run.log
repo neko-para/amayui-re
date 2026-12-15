@@ -1,0 +1,4 @@
+FAIL [seh-boundary/reset-clears-chain] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\seh_boundary.cpp:477: expected 1, got 2  (static_cast<std::int64_t>(f.guest_calls_.retainedSehCount()))
+FAIL [seh-boundary/reset-clears-chain] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\seh_boundary.cpp:480: expected 1, got 0  (static_cast<std::int64_t>(f.guest_calls_.depth()))
+FAIL [seh-boundary/reset-clears-chain] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\seh_boundary.cpp:482: expected 0x0012FF80, got 0x00000000  (f.guest_calls_.innermostBoundary(&got))
+seh-boundary: 206 checks, 3 failures

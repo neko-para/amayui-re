@@ -1,0 +1,3 @@
+Mutation 1: guest_call.cpp retainSyncFramesForSeh base reverted to top-only (ase = frames_.size() - 1u), ignoring from_depth.
+Mutation 2: guest_call.cpp popSyncFrame guard if (frames_.back().seh_retained) removed so retained top can be popped silently.
+Mutation 3: seh_boundary.cpp sehPumpSettlement pop_retained set true (old busy-false pop behavior).

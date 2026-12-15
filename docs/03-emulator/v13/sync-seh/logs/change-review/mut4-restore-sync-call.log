@@ -1,0 +1,13 @@
+[sync-call] ⛔ proto-dabi: @lift_call_guest_sync 返回了闭集合之外的 status 00000002（宿主 bug）
+[sync-call] ⛔ proto-dabi: @lift_call_guest_sync 的 EA 0040ABCD 不是可派发的入口（入口判据 `@lookup_entry.kind != 0`）⇒ 响亮停（⛔ 不退回 resume 风格）
+[sync-call] ⛔ proto-dabi: @lift_call_guest_sync 的 HANDOFF 续接在 64 步预算内没有回到哨兵（最后一步 EA 0040ABCD）⇒ 响亮停（⛔ 不退回 resume 风格）
+[sync-call] ⛔ proto-dabi: @lift_call_guest_sync 的 HANDOFF 续接 miss：EA 0040ABCD 不在派发表里（`@lift_proto_step` 返回 -3）⇒ 响亮停（⛔ 不退回 resume 风格）
+[sync-call] ⛔ proto-dabi: @lift_call_guest_sync 的 HANDOFF 续接返回了非停机负数（EA 0040ABCD）⇒ 响亮停（⛔ 不退回 resume 风格）
+[sync-call] ⛔ proto-dabi: WndProc 同步调用（DestroyWindow/WM_DESTROY）在取得哨兵后返回 Unavailable（运行期前置失败：栈不足 / 帧登记失败）⇒ 响亮停
+[sync-call] ⛔ proto-dabi: EnumFontFamiliesExA 同步调用在取得哨兵后返回 Unavailable（运行期前置失败：栈不足 / 帧登记失败 / 回调栈缺失）⇒ 响亮停
+[sync-call] ⛔ proto-dabi: 同步调用 sync-seh/handler-continue 的哨兵在 SEH 已处理 / 状态机收口后被派发：status 3 返回时宿主 C++ 续延帧已退出，旧 resume 续延无法恢复（显式差异）⇒ 响亮停（eip=7FFE2000 esp=0012E000）
+[sync-call] ⛔ proto-dabi: 同步调用 DestroyWindow/WM_DESTROY 的哨兵在 SEH 已处理 / 状态机收口后被派发：status 3 返回时宿主 C++ 续延帧已退出，旧 resume 续延无法恢复（显式差异）⇒ 响亮停（eip=7FFE2000 esp=0012FF00）
+[sync-call] ⛔ proto-dabi: 同步调用 sync-seh/pending 的哨兵在 SEH 尚未收口时被派发（保留帧仍在，depth=1）⇒ 响亮停（eip=7FFE2000 esp=0012FFFC）
+[sync-call] ⛔ proto-dabi: 同步调用 sync-seh/esp-mismatch 的 SEH 回哨兵 ESP 不等于入口 ESP（期望 0012FFFC 实际 0012FFF8，depth=1）⇒ 响亮停（eip=7FFE2000 esp=0012FFF8）
+[sync-call] ⛔ proto-dabi: 同步调用的哨兵返回地址被派发（callee 没有 `ret` 回哨兵 / guest 栈被动过）（eip=7FFE2000 esp=0012FFFC）
+lift-sync-call: 489 checks, 0 failures

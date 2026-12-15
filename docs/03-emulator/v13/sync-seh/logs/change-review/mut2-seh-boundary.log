@@ -1,0 +1,6 @@
+FAIL [seh-boundary/retain-chain-mixed-reject] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\seh_boundary.cpp:375: CHECK failed: !f.guest_calls_.popSyncFrame(&err)
+FAIL [seh-boundary/retain-chain-mixed-reject] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\seh_boundary.cpp:376: CHECK failed: !err.empty()
+FAIL [seh-boundary/retain-chain-mixed-reject] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\seh_boundary.cpp:377: expected 2, got 1  (static_cast<std::int64_t>(f.guest_calls_.depth()))
+FAIL [seh-boundary/retain-chain-mixed-reject] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\seh_boundary.cpp:381: CHECK failed: f.guest_calls_.popRetainedSehFrame(&err)
+FAIL [seh-boundary/retain-chain-mixed-reject] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\seh_boundary.cpp:382: CHECK failed: err.empty()
+seh-boundary: 206 checks, 5 failures

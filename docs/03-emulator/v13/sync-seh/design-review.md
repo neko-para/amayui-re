@@ -1,6 +1,6 @@
 # REQ-01M9V0ENYTWBNYF4HTQW875CNJ · sync-SEH / 嵌套 sync 帧保留 · 设计复审
 
-> 状态（2026-12-16 入库）：本复审针对尚未实现的 `design.md`；结论 GO-with-fixes，M1–M4 见正文。显式差异尚未落字裁决，实现尚未开始。
+> 状态（2026-12-16 入库）：本复审针对 `design.md`；结论 GO-with-fixes，M1–M4 见正文。其后用户已落字批准显式差异，实现已提交为 `62aa5dcc`（见 `impl.md` / `change-review.md`）。
 
 > 角色：只读复审子代理（非作者/实现者）。未改产品代码 / 文档 / 需求，未构建、未跑测试、未提交。
 > 核对基线：两棵树 `git rev-parse --short HEAD` = `141f1382`，`git status --porcelain` 均空（本次复核确认）。
